@@ -3329,7 +3329,8 @@ static int mac_apply_backdrop(int wid, int kind) {
 
 int32_t mb_host_window_backdrop_supported(void) { return 1; }
 int32_t mb_host_set_window_backdrop_rect(double x, double y, double w, double h, double radius) {
-  (void)x; (void)y; (void)radius;
+  (void)radius;
+  if (x - x != 0.0 || y - y != 0.0 || w - w != 0.0 || h - h != 0.0) return 0;
   return !(w > 0.0 && h > 0.0) ? 1 : 0;
 }
 

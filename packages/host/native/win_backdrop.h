@@ -98,10 +98,18 @@ static inline int mb_win_backdrop_mode(int clear, int frameless, double corner_r
   return clear ? 0 : 1;
 }
 
+// Classifies a clipped HostBackdropBrush rectangle request (x, y, w, h) in logical points:
+//  1: valid non-empty rect (all finite, w > 0 && h > 0) -> attach/update
+//  0: explicit clear (all finite, w <= 0 || h <= 0) -> clear and return true
+// -1: invalid (any non-finite coordinate or dimension) -> clear any active rect and return false
+static inline int mb_win_backdrop_rect_kind(double x, double y, double w, double h) {
+  if (x - x != 0.0 || y - y != 0.0 || w - w != 0.0 || h - h != 0.0) return -1;
+  return (w > 0.0 && h > 0.0) ? 1 : 0;
+}
+
 // Whether a clipped HostBackdropBrush rectangle (x, y, w, h) in logical points is finite and non-empty.
 static inline int mb_win_backdrop_rect_valid(double x, double y, double w, double h) {
-  if (x - x != 0.0 || y - y != 0.0 || w - w != 0.0 || h - h != 0.0) return 0;
-  return w > 0.0 && h > 0.0;
+  return mb_win_backdrop_rect_kind(x, y, w, h) > 0;
 }
 
 // Whether a clear composed surface (an embedded child HWND with a top-level host root opted into
@@ -111,6 +119,18 @@ static inline int mb_win_backdrop_rect_allowed(int is_embedded_child, int is_emb
                                                int panel_supported, int host_brush_enabled, int has_root) {
   if (is_embedded_texture || !clear || !composed || !panel_supported || !host_brush_enabled) return 0;
   if (is_embedded_child && !has_root) return 0;
+  return 1;
+}
+
+// Action for an active clipped backdrop rectangle given current eligibility, effective visibility,
+// root iconic/suspend state, and client dimensions:
+//  1: attach or update the lower target now
+//  0: release the lower target while keeping the request (hidden, ancestor-hidden, minimized, suspended, or empty)
+// -1: release the lower target (request off or ineligible/unsupported)
+static inline int mb_win_backdrop_rect_action(int rect_on, int allowed, int visible, int iconic, int suspended,
+                                              int client_w, int client_h) {
+  if (!rect_on || !allowed) return -1;
+  if (!visible || iconic || suspended || client_w <= 0 || client_h <= 0) return 0;
   return 1;
 }
 

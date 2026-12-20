@@ -497,6 +497,8 @@ static int win_making = -1;
 static int render_ready;
 static int embed_mode;
 static HWND embed_msg_hwnd;
+static HWND embed_sys_hwnd;
+static int embed_sys_wts_registered;
 static mb_unhandled_key_handler_fn embed_unhandled_key_handler_cb;
 static void *embed_unhandled_key_handler_ctx;
 // What is posted to the app (a wake, a call, a word from outside: from any thread) before its first window is made (as
@@ -792,6 +794,8 @@ static int win_sync_scale(HWND h) {
 
 static int win_apply_backdrop_rect(int wid);
 static void win_sync_backdrop_rect(int wid, WinSlot *w);
+static void win_reconcile_backdrop_rect_slot(int wid, WinSlot *w);
+static void win_reconcile_backdrop_rects(void);
 
 static void win_sync_panel(int wid, WinSlot *w) {
   if (!w->h) return;
@@ -832,7 +836,14 @@ static void win_panel_resync(int wid) {
     case -1: win_apply_backdrop(wid, 0); break;
     case 1: win_apply_backdrop(wid, w->backdrop_want); break;
   }
-  if (w->backdrop_rect_on) (void)win_apply_backdrop_rect(wid);
+  if (w->backdrop_rect_on) {
+    int was_host = w->backdrop_host;
+    (void)win_apply_backdrop_rect(wid);
+    if (w->backdrop_host != was_host) {
+      w->want_frame = 1;
+      if (embed_mode) embed_schedule_wake();
+    }
+  }
 }
 
 // Called from the renderer as a surface's composition or the device changes: only noted, run by WM_MB_PANEL_SYNC.
@@ -2395,6 +2406,27 @@ static void embed_tick_internal(int from_host);
 // A message of window `h`'s, handled with that window in place (win_use), the one in place before put back after.
 static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp);
 static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+  if (embed_mode && embed_sys_hwnd && h == embed_sys_hwnd) {
+    if (msg == WM_SETTINGCHANGE || msg == WM_DISPLAYCHANGE || msg == WM_POWERBROADCAST ||
+        msg == WM_WTSSESSION_CHANGE || msg == WM_DWMCOMPOSITIONCHANGED) {
+      mb_win_panel_backdrop_invalidate_support();
+      for (int k = 0; k < MB_WINS; ++k)
+        if (win_slots[k].backdrop_want || win_slots[k].backdrop || win_slots[k].backdrop_rect_on ||
+            win_slots[k].corner_radius > 0.0)
+          win_panel_changed(k);
+      return 0;
+    }
+    if (msg == WM_DESTROY) {
+      if (embed_sys_wts_registered && wts_mod) {
+        mb_wts_unreg_fn unreg = (mb_wts_unreg_fn)GetProcAddress(wts_mod, "WTSUnRegisterSessionNotification");
+        if (unreg) unreg(h);
+        embed_sys_wts_registered = 0;
+      }
+      embed_sys_hwnd = NULL;
+      return 0;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+  }
   if (embed_mode && h == embed_msg_hwnd) {
     switch (msg) {
       case WM_APP:
@@ -2656,7 +2688,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   }
   if ((msg == WM_SETTINGCHANGE || msg == WM_DISPLAYCHANGE || msg == WM_POWERBROADCAST ||
        msg == WM_WTSSESSION_CHANGE || msg == WM_DWMCOMPOSITIONCHANGED) &&
-      (h == hwnd || (embed_mode && h == ws->h && ws->backdrop_rect_on))) {
+      h == hwnd) {
     mb_win_panel_backdrop_invalidate_support();
     for (int k = 0; k < MB_WINS; ++k)
       if (win_slots[k].backdrop_want || win_slots[k].backdrop || win_slots[k].backdrop_rect_on ||
@@ -2934,7 +2966,10 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         // Restore/redraw on show (standalone/top-level windows were trimmed to 16x16; embedded children stay warm).
         ws->occluded = 0;
         win_sync_scale(h);
-        if (ws->backdrop_rect_on && !ws->backdrop_host) (void)win_apply_backdrop_rect(win_active);
+        if (ws->backdrop_rect_on && !ws->backdrop_host) {
+          if (embed_mode) mb_win_panel_backdrop_invalidate_support();
+          (void)win_apply_backdrop_rect(win_active);
+        }
         mb_win_restore_frame_on_show(&ws->want_frame, &ws->deferred_frame, 1);
         if (embed_mode) embed_schedule_wake();
         win_occlusion_schedule_check();
@@ -2954,10 +2989,14 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
       }
       if ((((const WINDOWPOS *)lp)->flags & SWP_SHOWWINDOW) && !win_slot_away(ws)) {
-        if (ws->backdrop_rect_on && !ws->backdrop_host) (void)win_apply_backdrop_rect(win_active);
+        if (ws->backdrop_rect_on && !ws->backdrop_host) {
+          if (embed_mode) mb_win_panel_backdrop_invalidate_support();
+          (void)win_apply_backdrop_rect(win_active);
+        }
         mb_win_restore_frame_on_show(&ws->want_frame, &ws->deferred_frame, 0);
         if (embed_mode) embed_schedule_wake();
       }
+      if (ws->backdrop_rect_on) win_reconcile_backdrop_rect_slot(win_active, ws);
       if (((const WINDOWPOS *)lp)->flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW)) {
         post_app(WM_MB_STATE, 0, 0);
       }
@@ -2992,6 +3031,10 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       }
       if (wp == SIZE_MINIMIZED) {
         ws->occluded = 0;
+        if (ws->backdrop_rect_on && ws->backdrop_host && !ws->backdrop) {
+          mb_win_panel_backdrop_release(h);
+          ws->backdrop_host = 0;
+        }
         mb_win_defer_frame_on_away(&ws->want_frame, &ws->paced_at, &ws->paced_margin, &ws->deferred_frame,
                                    mb_render_adaptive_settling(win_active));
         win_note_trimmed(mb_render_trim());
@@ -3969,6 +4012,7 @@ static void embed_tick_internal(int from_host) {
   // Re-sync app_visible / per-window visibility on tick entry: showing or hiding
   // an ancestor HWND does not always send WM_SHOWWINDOW to WS_CHILD surfaces.
   tell_state();
+  win_reconcile_backdrop_rects();
   embed_drain_deferred_releases();
   // (what closed windows drew with let go of once the device is done with it: win_render.cpp mb_render_reap)
   mb_render_reap();
@@ -7465,13 +7509,20 @@ static int win_apply_backdrop(int wid, int kind) {
     int mode = win_backdrop_mode_for_slot(wid);
     if (!mode) return 0;
     if (mode == 2) {
-      RECT c;
-      if (!GetClientRect(w->h, &c) ||
-          !mb_win_panel_backdrop_set(w->h, c.right, c.bottom, (float)(w->corner_hit_r * w->scale), 1)) {
-        if (w->backdrop_host) win_apply_backdrop(wid, 0);
-        return 0;
+      if (w->backdrop_rect_on) {
+        if (!win_apply_backdrop_rect(wid)) {
+          if (w->backdrop_host) win_apply_backdrop(wid, 0);
+          return 0;
+        }
+      } else {
+        RECT c;
+        if (!GetClientRect(w->h, &c) ||
+            !mb_win_panel_backdrop_set(w->h, c.right, c.bottom, (float)(w->corner_hit_r * w->scale), 1)) {
+          if (w->backdrop_host) win_apply_backdrop(wid, 0);
+          return 0;
+        }
+        w->backdrop_host = 1;
       }
-      w->backdrop_host = 1;
     } else {
       DWORD bt = (DWORD)mb_win_backdrop_dwm_type(kind);
       int m = mb_win_backdrop_frame_margin(w->no_redir, 1);
@@ -7521,6 +7572,18 @@ int32_t mb_host_set_window_backdrop(int32_t kind) {
   return 1;
 }
 
+static void embed_ensure_sys_listener(void) {
+  if (!embed_mode || embed_sys_hwnd || !*win_class) return;
+  embed_sys_hwnd = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, win_class, L"", WS_POPUP, 0, 0, 0, 0, NULL,
+                                   NULL, GetModuleHandleW(NULL), NULL);
+  if (!embed_sys_hwnd) return;
+  if (!wts_mod) wts_mod = LoadLibraryExW(L"wtsapi32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+  if (wts_mod) {
+    mb_wts_reg_fn reg = (mb_wts_reg_fn)GetProcAddress(wts_mod, "WTSRegisterSessionNotification");
+    if (reg && reg(embed_sys_hwnd, NOTIFY_FOR_THIS_SESSION)) embed_sys_wts_registered = 1;
+  }
+}
+
 static int win_ensure_host_brush(WinSlot *w) {
   if (!w->h) return 0;
   if (!w->is_embedded_child) return w->host_brush_enabled;
@@ -7543,23 +7606,45 @@ static int win_apply_backdrop_rect(int wid) {
   if (wid < 0 || wid >= MB_WINS) return 0;
   WinSlot *w = &win_slots[wid];
   if (!w->h || w->closing || !w->backdrop_rect_on) return 0;
-  int brush_ok = win_ensure_host_brush(w);
-  int has_root = w->is_embedded_child ? (w->backdrop_root_hwnd != NULL) : 1;
-  if (!mb_win_backdrop_rect_allowed(w->is_embedded_child, w->is_embedded_texture, w->clear, mb_render_composed(wid),
-                                    mb_win_panel_backdrop_supported(), brush_ok, has_root)) {
-    if (w->backdrop_host && !w->backdrop) {
+  int composed = mb_render_composed(wid);
+  int panel_ok = mb_win_panel_backdrop_supported();
+  if (w->is_embedded_texture || !w->clear || !composed || !panel_ok) {
+    if (w->backdrop_host) {
       mb_win_panel_backdrop_release(w->h);
       w->backdrop_host = 0;
     }
     return 0;
   }
-  RECT c;
-  if (!GetClientRect(w->h, &c) || c.right <= 0 || c.bottom <= 0) return 1;
+  int brush_ok = win_ensure_host_brush(w);
+  int has_root = w->is_embedded_child ? (w->backdrop_root_hwnd != NULL) : 1;
+  int allowed = mb_win_backdrop_rect_allowed(w->is_embedded_child, w->is_embedded_texture, w->clear, composed, panel_ok,
+                                             brush_ok, has_root);
+  HWND root = w->is_embedded_child ? w->backdrop_root_hwnd : w->h;
+  int visible = IsWindowVisible(w->h) != 0;
+  int iconic = root ? (IsIconic(root) != 0) : 0;
+  RECT c = {0, 0, 0, 0};
+  if (visible && !iconic) (void)GetClientRect(w->h, &c);
+  int act = mb_win_backdrop_rect_action(w->backdrop_rect_on, allowed, visible, iconic, win_render_suspended(), c.right,
+                                        c.bottom);
+  if (act < 0) {
+    if (w->backdrop_host) {
+      mb_win_panel_backdrop_release(w->h);
+      w->backdrop_host = 0;
+    }
+    return 0;
+  }
+  if (act == 0) {
+    if (w->backdrop_host && !w->backdrop) {
+      mb_win_panel_backdrop_release(w->h);
+      w->backdrop_host = 0;
+    }
+    return 1;
+  }
   double sc = w->scale > 0.0 ? w->scale : 1.0;
   if (!mb_win_panel_backdrop_set_rect(w->h, c.right, c.bottom, (float)(w->backdrop_rect[0] * sc),
                                       (float)(w->backdrop_rect[1] * sc), (float)(w->backdrop_rect[2] * sc),
                                       (float)(w->backdrop_rect[3] * sc), (float)(w->backdrop_rect[4] * sc), 1)) {
-    if (w->backdrop_host && !w->backdrop) {
+    if (w->backdrop_host) {
       mb_win_panel_backdrop_release(w->h);
       w->backdrop_host = 0;
     }
@@ -7569,8 +7654,36 @@ static int win_apply_backdrop_rect(int wid) {
   return 1;
 }
 
+static void win_reconcile_backdrop_rect_slot(int wid, WinSlot *w) {
+  if (!w->h || w->closing || !w->backdrop_rect_on) return;
+  HWND cur_root = w->is_embedded_child ? GetAncestor(w->h, GA_ROOT) : w->h;
+  int visible = IsWindowVisible(w->h) != 0;
+  int iconic = cur_root ? (IsIconic(cur_root) != 0) : 0;
+  if (!visible || iconic || win_render_suspended()) {
+    if (w->backdrop_host && !w->backdrop) {
+      mb_win_panel_backdrop_release(w->h);
+      w->backdrop_host = 0;
+    }
+    return;
+  }
+  int root_changed = w->is_embedded_child && cur_root != w->backdrop_root_hwnd;
+  if (!w->backdrop_host || root_changed) {
+    if (!w->backdrop_host && embed_mode) mb_win_panel_backdrop_invalidate_support();
+    (void)win_apply_backdrop_rect(wid);
+  }
+}
+
+static void win_reconcile_backdrop_rects(void) {
+  for (int k = 1; k < MB_WINS; ++k) {
+    if (win_slot_live(&win_slots[k]) && win_slots[k].backdrop_rect_on) {
+      win_reconcile_backdrop_rect_slot(k, &win_slots[k]);
+    }
+  }
+}
+
 static void win_sync_backdrop_rect(int wid, WinSlot *w) {
   if (!w->h || w->closing || !w->backdrop_rect_on) return;
+  win_reconcile_backdrop_rect_slot(wid, w);
   if (w->backdrop_host) {
     RECT c;
     if (GetClientRect(w->h, &c) && c.right > 0 && c.bottom > 0) {
@@ -7579,29 +7692,29 @@ static void win_sync_backdrop_rect(int wid, WinSlot *w) {
                                         (float)(w->backdrop_rect[1] * sc), (float)(w->backdrop_rect[2] * sc),
                                         (float)(w->backdrop_rect[3] * sc), (float)(w->backdrop_rect[4] * sc));
     }
-  } else if (IsWindowVisible(w->h)) {
-    (void)win_apply_backdrop_rect(wid);
   }
 }
 
 int32_t mb_host_set_window_backdrop_rect(double x, double y, double w, double h, double radius) {
   if (win_slot_is_overlay(win_active)) return 0;
-  int valid = mb_win_backdrop_rect_valid(x, y, w, h);
+  int kind = mb_win_backdrop_rect_kind(x, y, w, h);
   if (!render_ready || win_active < 0 || win_active >= MB_WINS || !win_slots[win_active].h ||
       win_slots[win_active].closing) {
-    return valid ? 0 : 1;
+    return kind == 0 ? 1 : 0;
   }
   WinSlot *s = &win_slots[win_active];
-  if (!valid) {
+  if (kind <= 0) {
     s->backdrop_rect_on = 0;
     if (s->backdrop_host && !s->backdrop) {
       mb_win_panel_backdrop_release(s->h);
       s->backdrop_host = 0;
-    } else if (s->backdrop_host && s->backdrop) {
-      win_sync_panel(win_active, s);
+    } else if (s->backdrop) {
+      if (s->backdrop_host) win_sync_panel(win_active, s);
+      else (void)win_apply_backdrop(win_active, s->backdrop);
     }
-    return 1;
+    return kind == 0 ? 1 : 0;
   }
+  if (embed_mode) embed_ensure_sys_listener();
   s->backdrop_rect[0] = x;
   s->backdrop_rect[1] = y;
   s->backdrop_rect[2] = w;
