@@ -12,6 +12,7 @@
 #include <windows.h>
 #include <objbase.h>
 #include <d3d11.h>
+#include <d3d11_1.h>
 #include <dxgi1_3.h>
 #include <dcomp.h>
 #include <dwmapi.h>
@@ -11598,12 +11599,16 @@ void mb_render_pace_resize(void) {
 // the target, the text at the list's scale. A frame drawn there is drawn as a window's is, and its snapshot is of it.
 static ID3D11Texture2D *off_target;
 
+static void win_imports_device_dropped(void);
+static void win_imports_mute_layer(int32_t layer_id);
+
 extern "C" int mb_render_init_offscreen(double w, double h, double scale) {
   bool warm_exited = false;
   bool had_warm = warm_taken(&warm_exited);
   if (warm_exited) return 0;
   is_offscreen_mode = 1;
   win_device_unpublish();
+  win_imports_device_dropped();
   // (the start's device let go of: drawn here by WARP's alone; what its pipeline holds of it is left, a run's)
   if (had_warm) {
     glass_free();
@@ -11720,6 +11725,7 @@ static void win_device_teardown(void) {
   InterlockedExchange(&dev_dying, 1);
   InterlockedIncrement64(&g_device_gen);
   ReleaseSRWLockExclusive(&dev_lock);
+  win_imports_device_dropped();
   win_gpu_reset_mark_lost();
   mb_views_device_lost();
   mb_image_device_lost();
@@ -12713,6 +12719,7 @@ extern "C" void mb_render_set_layer_destroy_hook(void (*fn)(int32_t)) {
 
 extern "C" void mb_host_layer_destroy(int32_t id) {
   if (id <= 0) return;
+  win_imports_mute_layer(id);
   win_layer_tex_dropped(id);
   if (win_layer_destroy_hook) win_layer_destroy_hook(id);
   for (int i = 0; i < win_layers_n; i++) {
@@ -12972,6 +12979,444 @@ extern "C" int32_t mb_host_layer_upload_rgba(int32_t id, int32_t pw, int32_t ph,
   for (int k = 0; k < MB_WINS; k++) render_win_invalidate_layer(&render_wins[k]);
   off_ok = 0;
   return 1;
+}
+
+// --- Embedder shared-texture import (UI thread only; adds no win_app.c symbol dependency) ---
+#define MB_WIN_IMPORT_CAP 8
+
+struct MBWinImportSlot {
+  uint32_t frame;
+  ID3D11Texture2D *tex;
+  IDXGIKeyedMutex *mutex;
+  int32_t w;
+  int32_t h;
+  uint64_t gen;
+};
+
+struct MBWinImportDone {
+  int32_t req;
+  int32_t layer;
+  uint64_t gen;
+  int32_t status;
+};
+
+static MBWinImportSlot win_imports[MB_WIN_IMPORT_CAP];
+static MBWinImportDone win_import_done[MB_WIN_IMPORT_CAP];
+static int win_import_done_n = 0;
+static int32_t win_import_next_req = 1;
+
+#ifdef MB_NO_MOONBIT_H
+static int test_import_acquire_count = 0;
+static int test_import_fail_release = 0;
+static int test_import_fail_device_removed = 0;
+static int test_import_fail_view_alloc = 0;
+static int test_import_cand_live = 0;
+extern "C" void mb_test_import_reset_acquire_count(void) { test_import_acquire_count = 0; }
+extern "C" int mb_test_import_acquire_count(void) { return test_import_acquire_count; }
+extern "C" void mb_test_import_fail_release(int n) { test_import_fail_release = n; }
+extern "C" void mb_test_import_fail_device_removed(int n) { test_import_fail_device_removed = n; }
+extern "C" void mb_test_import_fail_view_alloc(int n) { test_import_fail_view_alloc = n; }
+extern "C" void mb_test_import_reset_cand_live(void) { test_import_cand_live = 0; }
+extern "C" int mb_test_import_cand_live(void) { return test_import_cand_live; }
+extern "C" int mb_test_import_active_count(void) {
+  int n = 0;
+  for (int i = 0; i < MB_WIN_IMPORT_CAP; i++) {
+    if (win_imports[i].frame != 0) n++;
+  }
+  return n;
+}
+extern "C" void mb_test_import_set_next_req(int32_t next_req) { win_import_next_req = next_req; }
+#endif
+
+static int win_import_desc_valid(const D3D11_TEXTURE2D_DESC *d, uint32_t max_dim) {
+  if (!d || max_dim == 0) return 0;
+  if (d->Format != DXGI_FORMAT_B8G8R8A8_UNORM) return 0;
+  if (d->SampleDesc.Count != 1) return 0;
+  if (d->MipLevels != 1) return 0;
+  if (d->ArraySize != 1) return 0;
+  if (d->Width == 0 || d->Height == 0 || d->Width > max_dim || d->Height > max_dim) return 0;
+  if ((d->MiscFlags & D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX) == 0) return 0;
+  return 1;
+}
+
+#ifdef MB_NO_MOONBIT_H
+extern "C" int mb_test_import_desc_valid(const D3D11_TEXTURE2D_DESC *d, uint32_t max_dim) {
+  return win_import_desc_valid(d, max_dim);
+}
+#endif
+
+static int win_import_device_removed(ID3D11Device *d) {
+#ifdef MB_NO_MOONBIT_H
+  if (test_import_fail_device_removed > 0) {
+    test_import_fail_device_removed--;
+    return 1;
+  }
+#endif
+  if (!d) return 1;
+  return d->GetDeviceRemovedReason() != S_OK ? 1 : 0;
+}
+
+static void win_imports_slot_clear(MBWinImportSlot *s) {
+  if (!s) return;
+  if (s->mutex) s->mutex->Release();
+  if (s->tex) s->tex->Release();
+  memset(s, 0, sizeof *s);
+}
+
+static void win_imports_device_dropped(void) {
+  for (int i = 0; i < MB_WIN_IMPORT_CAP; i++) {
+    win_imports_slot_clear(&win_imports[i]);
+  }
+}
+
+static void win_imports_revoke_if(uint32_t frame, uint64_t gen) {
+  for (int i = 0; i < MB_WIN_IMPORT_CAP; i++) {
+    if (win_imports[i].frame == frame && win_imports[i].gen == gen) {
+      win_imports_slot_clear(&win_imports[i]);
+      return;
+    }
+  }
+}
+
+static void win_imports_mute_layer(int32_t layer_id) {
+  if (layer_id <= 0 || win_import_done_n <= 0) return;
+  int out = 0;
+  for (int i = 0; i < win_import_done_n; i++) {
+    if (win_import_done[i].layer != layer_id) {
+      win_import_done[out++] = win_import_done[i];
+    }
+  }
+  win_import_done_n = out;
+}
+
+extern "C" int32_t mb_render_import_offer(uint32_t frame, void *nt_handle) {
+  if (frame == 0 || frame > (uint32_t)INT32_MAX || !nt_handle) return 0;
+  uint64_t gen = 0;
+  ID3D11Device *d = (ID3D11Device *)mb_render_device_acquire(&gen);
+  if (!d) return 0;
+
+  int free_idx = -1;
+  for (int i = 0; i < MB_WIN_IMPORT_CAP; i++) {
+    if (win_imports[i].frame != 0 && win_imports[i].gen != gen) {
+      win_imports_slot_clear(&win_imports[i]);
+    }
+    if (win_imports[i].frame == frame) {
+      d->Release();
+      return 0;
+    }
+    if (win_imports[i].frame == 0 && free_idx < 0) free_idx = i;
+  }
+  if (free_idx < 0) {
+    d->Release();
+    return 0;
+  }
+
+  ID3D11Device1 *dev1 = NULL;
+  ID3D11Texture2D *tex = NULL;
+  IDXGIKeyedMutex *mutex = NULL;
+  int ok = 0;
+  D3D11_TEXTURE2D_DESC desc = {};
+
+  if (SUCCEEDED(d->QueryInterface(__uuidof(ID3D11Device1), (void **)&dev1)) && dev1) {
+    if (SUCCEEDED(dev1->OpenSharedResource1((HANDLE)nt_handle, __uuidof(ID3D11Texture2D), (void **)&tex)) && tex) {
+      tex->GetDesc(&desc);
+      D3D_FEATURE_LEVEL fl = d->GetFeatureLevel();
+      uint32_t max_dim =
+          (fl >= D3D_FEATURE_LEVEL_11_0) ? D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION : D3D10_REQ_TEXTURE2D_U_OR_V_DIMENSION;
+      if (win_import_desc_valid(&desc, max_dim) &&
+          SUCCEEDED(tex->QueryInterface(__uuidof(IDXGIKeyedMutex), (void **)&mutex)) && mutex) {
+        ok = 1;
+      }
+    }
+  }
+
+  if (ok) {
+    win_imports[free_idx].frame = frame;
+    win_imports[free_idx].tex = tex;
+    win_imports[free_idx].mutex = mutex;
+    win_imports[free_idx].w = (int32_t)desc.Width;
+    win_imports[free_idx].h = (int32_t)desc.Height;
+    win_imports[free_idx].gen = gen;
+    tex = NULL;
+    mutex = NULL;
+  }
+  if (mutex) mutex->Release();
+  if (tex) tex->Release();
+  if (dev1) dev1->Release();
+  d->Release();
+  return ok;
+}
+
+extern "C" void mb_render_import_revoke(uint32_t frame) {
+  if (frame == 0) return;
+  for (int i = 0; i < MB_WIN_IMPORT_CAP; i++) {
+    if (win_imports[i].frame == frame) {
+      win_imports_slot_clear(&win_imports[i]);
+      return;
+    }
+  }
+}
+
+// Drops this import's reference on one candidate object (texture or view). Until it is committed a
+// candidate is referenced from here only, so this is its last public reference: a test build counts the
+// object as gone from what Release() returns, not from a statement beside it.
+static void win_import_cand_drop(IUnknown *p) {
+  if (!p) return;
+  ULONG left = p->Release();
+#ifdef MB_NO_MOONBIT_H
+  if (left == 0) test_import_cand_live--;
+#else
+  (void)left;
+#endif
+}
+
+extern "C" int32_t mb_render_layer_import(uint32_t frame, int32_t layer_id, int32_t pw, int32_t ph, int32_t mipmaps) {
+  uint64_t gen = 0;
+  ID3D11DeviceContext *c = NULL;
+  ID3D11Device *d = (ID3D11Device *)mb_render_device_and_context_acquire((void **)&c, &gen);
+  ID3D11Texture2D *nt = NULL;
+  ID3D11RenderTargetView *nrt = NULL;
+  ID3D11ShaderResourceView *nsrv = NULL;
+  ID3D11Texture2D *src_tex = NULL;
+  IDXGIKeyedMutex *src_mutex = NULL;
+  int lost = 0;
+  int32_t ret = 0;
+  int mips = mipmaps ? 1 : 0;
+  MBWinImportSlot *slot = NULL;
+  MBWinLayer *existing = NULL;
+
+  if (!d || !c) goto cleanup;
+  if (frame == 0 || frame > (uint32_t)INT32_MAX) goto cleanup;
+  if (layer_id < 1 || layer_id > (0xffffff - MB_LAYER_TEX)) goto cleanup;
+  if (pw <= 0 || ph <= 0) goto cleanup;
+  if (win_import_next_req <= 0 || win_import_next_req >= INT32_MAX) goto cleanup;
+  if (win_import_done_n >= MB_WIN_IMPORT_CAP) goto cleanup;
+
+  for (int i = 0; i < MB_WIN_IMPORT_CAP; i++) {
+    if (win_imports[i].frame == frame && win_imports[i].gen == gen) {
+      slot = &win_imports[i];
+      break;
+    }
+  }
+  if (!slot || !slot->tex || !slot->mutex) goto cleanup;
+  if (slot->w != pw || slot->h != ph) goto cleanup;
+
+  for (int i = 0; i < win_layers_n; i++) {
+    if (win_layers[i].id == layer_id) {
+      existing = &win_layers[i];
+      break;
+    }
+  }
+  if (existing && existing->is_f16) goto cleanup;
+
+  // Reserve layer table capacity and allocate candidate texture/views before acquiring the keyed mutex.
+  if (!existing && win_layers_n == win_layers_cap) {
+    int ncap = win_layers_cap ? win_layers_cap * 2 : 16;
+    MBWinLayer *grown = (MBWinLayer *)realloc(win_layers, (size_t)ncap * sizeof(MBWinLayer));
+    if (!grown) goto cleanup;
+    win_layers = grown;
+    win_layers_cap = ncap;
+  }
+
+  {
+    HRESULT hr = S_OK;
+#ifdef MB_NO_MOONBIT_H
+    if (test_fail_layer_alloc > 0) {
+      test_fail_layer_alloc--;
+      hr = E_OUTOFMEMORY;
+    }
+#endif
+    if (SUCCEEDED(hr)) {
+      D3D11_TEXTURE2D_DESC td = {};
+      td.Width = (UINT)pw;
+      td.Height = (UINT)ph;
+      td.ArraySize = 1;
+      td.MipLevels = mips ? 0 : 1;
+      if (mips) td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+      td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+      td.SampleDesc.Count = 1;
+      td.Usage = D3D11_USAGE_DEFAULT;
+      td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+      hr = d->CreateTexture2D(&td, NULL, &nt);
+#ifdef MB_NO_MOONBIT_H
+      if (SUCCEEDED(hr) && nt) test_import_cand_live++;
+#endif
+      if (SUCCEEDED(hr) && nt) {
+        hr = d->CreateRenderTargetView(nt, NULL, &nrt);
+#ifdef MB_NO_MOONBIT_H
+        if (SUCCEEDED(hr) && nrt) test_import_cand_live++;
+#endif
+      }
+      if (SUCCEEDED(hr) && nrt) {
+#ifdef MB_NO_MOONBIT_H
+        if (test_import_fail_view_alloc > 0) {
+          test_import_fail_view_alloc--;
+          hr = E_OUTOFMEMORY;
+        } else
+#endif
+        {
+          hr = d->CreateShaderResourceView(nt, NULL, &nsrv);
+#ifdef MB_NO_MOONBIT_H
+          if (SUCCEEDED(hr) && nsrv) test_import_cand_live++;
+#endif
+        }
+      }
+    }
+    if (FAILED(hr) || !nt || !nrt || !nsrv) {
+      if (is_device_lost_hr(hr) || win_import_device_removed(d)) lost = 1;
+      goto cleanup;
+    }
+  }
+
+  // Take local refs and acquire keyed mutex (key 0, timeout 0).
+  src_tex = slot->tex;
+  src_tex->AddRef();
+  src_mutex = slot->mutex;
+  src_mutex->AddRef();
+  {
+#ifdef MB_NO_MOONBIT_H
+    test_import_acquire_count++;
+#endif
+    HRESULT hr_acq = src_mutex->AcquireSync(0, 0);
+    if (hr_acq != S_OK) {
+      if (hr_acq == WAIT_TIMEOUT) goto cleanup;
+      if (hr_acq == WAIT_ABANDONED) {
+        win_imports_revoke_if(frame, gen);
+        goto cleanup;
+      }
+      if (is_device_lost_hr(hr_acq) || win_import_device_removed(d)) lost = 1;
+      goto cleanup;
+    }
+  }
+
+  // Copy into candidate texture and generate mipmaps if requested.
+  c->CopySubresourceRegion(nt, 0, 0, 0, 0, src_tex, 0, NULL);
+  if (mips) c->GenerateMips(nsrv);
+
+  // Release keyed mutex, flush, check device removal and release status.
+  {
+    HRESULT hr_rel = src_mutex->ReleaseSync(0);
+#ifdef MB_NO_MOONBIT_H
+    if (test_import_fail_release > 0) {
+      test_import_fail_release--;
+      hr_rel = E_FAIL;
+    }
+#endif
+    c->Flush();
+    if (win_import_device_removed(d) || is_device_lost_hr(hr_rel)) {
+      lost = 1;
+      goto cleanup;
+    }
+    if (hr_rel != S_OK) {
+      win_imports_revoke_if(frame, gen);
+      goto cleanup;
+    }
+  }
+
+  // Commit candidate texture into live layer table (never fails after gen check).
+  if (gen != mb_render_device_gen()) goto cleanup;
+  {
+    MBWinLayer *L = NULL;
+    for (int i = 0; i < win_layers_n; i++) {
+      if (win_layers[i].id == layer_id) {
+        L = &win_layers[i];
+        break;
+      }
+    }
+    if (!L) {
+      if (win_layers_n >= win_layers_cap) goto cleanup;
+      L = &win_layers[win_layers_n++];
+      memset(L, 0, sizeof *L);
+      L->id = layer_id;
+    }
+    ID3D11ShaderResourceView *none[4] = {NULL, NULL, NULL, NULL};
+    c->PSSetShaderResources(0, 4, none);
+    win_layer_tex_dropped(layer_id);
+    if (L->srv) L->srv->Release();
+    if (L->rt) L->rt->Release();
+    if (L->t) L->t->Release();
+    L->t = nt;
+    L->rt = nrt;
+    L->srv = nsrv;
+    L->pw = pw;
+    L->ph = ph;
+    L->is_f16 = 0;
+    L->mipmaps = mips;
+    nt = NULL;
+    nrt = NULL;
+    nsrv = NULL;
+#ifdef MB_NO_MOONBIT_H
+    test_import_cand_live -= 3;
+#endif
+    slots_invalidate_layer(layer_id);
+    for (int k = 0; k < MB_WINS; k++) render_win_invalidate_layer(&render_wins[k]);
+    off_ok = 0;
+  }
+
+  // Assign monotonic request ID and enqueue settlement.
+  {
+    int32_t req = win_import_next_req++;
+    win_import_done[win_import_done_n].req = req;
+    win_import_done[win_import_done_n].layer = layer_id;
+    win_import_done[win_import_done_n].gen = gen;
+    win_import_done[win_import_done_n].status = 1;
+    win_import_done_n++;
+    ret = req;
+  }
+
+cleanup:
+  if (src_mutex) src_mutex->Release();
+  if (src_tex) src_tex->Release();
+  win_import_cand_drop(nsrv);
+  win_import_cand_drop(nrt);
+  win_import_cand_drop(nt);
+  if (c) c->Release();
+  if (d) d->Release();
+  if (lost) {
+    win_handle_device_lost();
+    return 0;
+  }
+  return ret;
+}
+
+extern "C" int mb_render_imports_untold(void) { return win_import_done_n > 0 ? 1 : 0; }
+
+extern "C" double mb_render_imports_ask_in_ms(void) { return win_import_done_n > 0 ? 0.0 : -1.0; }
+
+extern "C" void mb_render_imports_tell(mb_outside_get_fn get_fn) {
+  if (!get_fn || win_import_done_n <= 0) return;
+  int32_t limit = win_import_next_req - 1;
+  while (win_import_done_n > 0 && win_import_done[0].req <= limit) {
+    mb_outside_fn f = get_fn();
+    if (!f) return;
+    int32_t status = win_import_done[0].status;
+    if (win_import_done[0].gen != mb_render_device_gen()) {
+      status = 0;
+    } else if (status == 1) {
+      uint64_t cur_gen = 0;
+      ID3D11Device *d = (ID3D11Device *)mb_render_device_acquire(&cur_gen);
+      if (!d) {
+        status = 0;
+      } else {
+        int removed = win_import_device_removed(d);
+        d->Release();
+        if (cur_gen != win_import_done[0].gen) {
+          status = 0;
+        } else if (removed) {
+          win_import_done[0].status = 0;
+          win_handle_device_lost();
+          continue;
+        }
+      }
+    }
+    MBWinImportDone item = win_import_done[0];
+    item.status = status;
+    for (int i = 1; i < win_import_done_n; i++) {
+      win_import_done[i - 1] = win_import_done[i];
+    }
+    win_import_done_n--;
+    f(MB_OUTSIDE_LAYER_IMPORT, item.req, item.status);
+  }
 }
 
 extern "C" int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, double scale, const float *inst,

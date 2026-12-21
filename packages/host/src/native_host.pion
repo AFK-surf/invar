@@ -488,6 +488,12 @@ pub fn install() -> Unit {
   hostapi::set_display_capture_stream_hooks(fn(w, l, f, d, m) { c_capture_stream_start(w, l, f, d, m) }, fn(h) { c_capture_stream_stop(h) })
   hostapi::set_display_capture_stream_support_hook(fn() { c_capture_stream_supported() != 0 })
   hostapi::set_embed_capture_owner_hook(fn(w, h) { c_embed_set_capture_owner(w, h) != 0 })
+  hostapi::set_layer_import_hooks(
+    fn() { c_layer_import_supported() != 0 },
+    fn(frame, layer_id, pw, ph, mipmaps) {
+      c_layer_import(frame, layer_id, pw, ph, if mipmaps { 1 } else { 0 })
+    },
+  )
   hostapi::set_display_capture_hook(display_capture)
   hostapi::set_display_capture_cursor_hook(display_capture_at_cursor)
   hostapi::set_backdrop_warp_hooks(

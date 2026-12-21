@@ -2090,6 +2090,17 @@ int32_t mb_host_present_stages(double *out) {
   (void)out;
   return 0;
 }
+
+int32_t mb_host_layer_import_supported(void) { return 0; }
+
+int32_t mb_host_layer_import(int32_t frame, int32_t layer_id, int32_t pw, int32_t ph, int32_t mipmaps) {
+  (void)frame;
+  (void)layer_id;
+  (void)pw;
+  (void)ph;
+  (void)mipmaps;
+  return 0;
+}
 #endif
 
 #if !defined(_WIN32) && !(defined(__APPLE__) && TARGET_OS_OSX)

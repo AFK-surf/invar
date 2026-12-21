@@ -134,6 +134,7 @@ SHADERS_ROOTS = (
     "packages/host/tools/bake_win_shaders.c",
     "packages/host/native/win_render.cpp",
     "packages/host/tests/win_render_test.cpp",
+    "packages/host/tests/win_import_fixture.cpp",
     "packages/host/tests/win_vbuf_test.cpp",
     "packages/host/tests/win_gpu3d_test.cpp",
 )
@@ -143,6 +144,11 @@ SHADER_TESTS = (
     "packages/host/tests/win_gpu3d_test.cpp",
     "packages/host/tests/win_v19_portable_hlsl.h",
     "packages/host/tests/win_display_capture_stream_test.h",
+    "packages/host/tests/win_layer_import_test.h",
+)
+IMPORT_FIXTURE = (
+    "packages/host/tests/win_import_fixture.h",
+    "packages/host/tests/win_import_fixture.cpp",
 )
 TEST_SCRIPTS = ("scripts/ci-win-build.ps1", "scripts/ci-win-run.ps1")
 HOST_AND_EMBED = (
@@ -151,7 +157,7 @@ HOST_AND_EMBED = (
     "examples/embed_host/host_win.c",
 )
 INPUTS = {
-    "shaders": COMMON_ALL + TEST_SCRIPTS + SHADER_TESTS + (
+    "shaders": COMMON_ALL + TEST_SCRIPTS + SHADER_TESTS + IMPORT_FIXTURE + (
         "packages/host/tools/bake_win_shaders.c",
         "packages/host_gpu3d/pion.toml",
         "pion.lock",
@@ -169,7 +175,7 @@ INPUTS = {
     # Keep all package manifests in scope so any dependency graph edit triggers
     # win-embed-smoke, while limiting `.pion` inputs to the exact transitive
     # `[dependencies]` closure (excluding test files and nested sub-packages).
-    "embed": COMMON_ALL + HOST_AND_EMBED + (
+    "embed": COMMON_ALL + HOST_AND_EMBED + IMPORT_FIXTURE + (
         "scripts/ci-win-updater.ps1",
         "scripts/ci-win-embed.cmd",
         "pion.toml",
@@ -333,6 +339,7 @@ CASES = {
         "packages/host/native/first_window.h",
         "packages/host/native/embed_flags.h",
         "packages/host/compat/moonbit.h", "packages/host/compat/pion_mb_compat.c",
+        "packages/host/tests/win_import_fixture.h", "packages/host/tests/win_import_fixture.cpp",
     ),
     ("shaders", "embed"): (
         "packages/host/native/gpu3d_exec.h",
@@ -357,6 +364,7 @@ CASES = {
         "packages/host/tools/bake_win_shaders.c",
         "packages/host/tests/win_render_test.cpp", "packages/host/tests/WIN_VBUF_TEST.CPP",
         "packages/host/tests/win_v19_portable_hlsl.h", "packages/host/tests/win_display_capture_stream_test.h",
+        "packages/host/tests/win_layer_import_test.h",
     ),
     ("host",): (
         "scripts/ci-win-live-launch.cs", "scripts/ci-win-pe-entry-check.ps1",
