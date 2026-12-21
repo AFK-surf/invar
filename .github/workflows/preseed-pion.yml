@@ -468,7 +468,7 @@ jobs:
       - name: Configure pion toolchain env
         id: pion-env
         env:
-          CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.h', 'packages/**/*.pion', 'examples/**/*.pion') }}
+          CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.h', '!packages/host/native/apple.h', '!packages/host/native/apple_*', '!packages/host/native/ios_*', '!packages/host/native/mac_*', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**', 'packages/**/*.pion', 'examples/**/*.pion') }}
           # Native files only another platform compiles are left out: they never reach a Linux cstub.
           CSTUB_HASH: ${{ hashFiles('packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.h', '!packages/host/native/apple.h', '!packages/host/native/apple_*', '!packages/host/native/ios_*', '!packages/host/native/mac_*', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**') }}
           MESA_SHADER_HASH: ${{ hashFiles('packages/host/native/gles_render.h', 'packages/host/native/linux_render.c', 'packages/host/tests/gles_render_test.c') }}
@@ -533,8 +533,9 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/pion-cas
-          key: ${{ steps.pion-env.outputs.cas_base }}-full
+          key: ${{ steps.pion-env.outputs.cas_base }}-full-run
           restore-keys: |
+            ${{ steps.pion-env.outputs.cas_base }}-full-run-
             ${{ steps.pion-env.outputs.cas_base }}-full-
           lookup-only: true
 
@@ -546,8 +547,9 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/pion-cas
-          key: ${{ steps.pion-env.outputs.cas_base }}-full
+          key: ${{ steps.pion-env.outputs.cas_base }}-full-run
           restore-keys: |
+            ${{ steps.pion-env.outputs.cas_base }}-full-run-
             ${{ steps.pion-env.outputs.cas_base }}-full-
             ${{ steps.pion-env.outputs.cas_base }}
             ${{ steps.pion-env.outputs.cas_prefix }}-
@@ -589,7 +591,7 @@ jobs:
           if [ "$remaining" -gt 0 ]; then
             if timeout -k 1s "${remaining}s" bash -ec '
               bash scripts/ci-install-linux-deps.sh --cache-hit "$APT_HIT"
-              exec python3 scripts/invar test --no-run --jobs 4
+              exec bash scripts/ci-linux-seed.sh
             '; then
               kind=full
             else
@@ -706,7 +708,7 @@ jobs:
       - name: Configure pion toolchain env
         id: pion-env
         env:
-          CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'website/**/pion.toml', 'packages/**/*.c', 'packages/**/*.h', 'packages/**/*.pion', 'examples/**/*.pion', 'website/**/*.pion') }}
+          CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'website/**/pion.toml', 'packages/**/*.c', 'packages/**/*.h', '!packages/host/native/apple.h', '!packages/host/native/apple_*', '!packages/host/native/ios_*', '!packages/host/native/mac_*', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**', 'packages/**/*.pion', 'examples/**/*.pion', 'website/**/*.pion') }}
         run: |
           if [ -d "$GITHUB_WORKSPACE/.pion/release" ]; then
             SEARCH_ROOT="$GITHUB_WORKSPACE/.pion/release"
@@ -760,8 +762,9 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/pion-cas
-          key: ${{ steps.pion-env.outputs.cas_base }}-full
+          key: ${{ steps.pion-env.outputs.cas_base }}-full-run
           restore-keys: |
+            ${{ steps.pion-env.outputs.cas_base }}-full-run-
             ${{ steps.pion-env.outputs.cas_base }}-full-
           lookup-only: true
 
@@ -773,8 +776,9 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/pion-cas
-          key: ${{ steps.pion-env.outputs.cas_base }}-full
+          key: ${{ steps.pion-env.outputs.cas_base }}-full-run
           restore-keys: |
+            ${{ steps.pion-env.outputs.cas_base }}-full-run-
             ${{ steps.pion-env.outputs.cas_base }}-full-
             ${{ steps.pion-env.outputs.cas_base }}
             ${{ steps.pion-env.outputs.cas_prefix }}-
@@ -935,8 +939,8 @@ jobs:
       - name: Configure pion toolchain env
         id: pion-env
         env:
-          CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/**/*.pion', 'examples/**/*.pion') }}
-          CSTUB_HASH: ${{ hashFiles('packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h') }}
+          CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/host/native/corner.sl', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**', '!packages/host/native/linux.h', '!packages/host/native/linux_*', '!packages/host/native/ios_*', 'packages/**/*.pion', 'examples/**/*.pion') }}
+          CSTUB_HASH: ${{ hashFiles('packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/host/native/corner.sl', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**', '!packages/host/native/linux.h', '!packages/host/native/linux_*', '!packages/host/native/ios_*') }}
         run: |
           if [ -d "$GITHUB_WORKSPACE/.pion/release" ]; then
             SEARCH_ROOT="$GITHUB_WORKSPACE/.pion/release"
@@ -1004,8 +1008,9 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/pion-cas
-          key: ${{ steps.pion-env.outputs.cas_base }}-full
+          key: ${{ steps.pion-env.outputs.cas_base }}-full-run
           restore-keys: |
+            ${{ steps.pion-env.outputs.cas_base }}-full-run-
             ${{ steps.pion-env.outputs.cas_base }}-full-
           lookup-only: true
 
@@ -1017,8 +1022,9 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/pion-cas
-          key: ${{ steps.pion-env.outputs.cas_base }}-full
+          key: ${{ steps.pion-env.outputs.cas_base }}-full-run
           restore-keys: |
+            ${{ steps.pion-env.outputs.cas_base }}-full-run-
             ${{ steps.pion-env.outputs.cas_base }}-full-
             ${{ steps.pion-env.outputs.cas_base }}
             ${{ steps.pion-env.outputs.cas_prefix }}-

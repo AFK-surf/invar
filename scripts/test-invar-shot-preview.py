@@ -372,6 +372,9 @@ class TestInvarShotPreviewE2E(unittest.TestCase):
     def test_external_package_shot_preview_positive_and_negative(self):
         if UNIT_ONLY or os.environ.get("INVAR_SHOT_UNIT_ONLY", "") == "1":
             self.skipTest("skipped in --unit-only mode")
+        self._exercise_preview(build_only=False)
+
+    def _exercise_preview(self, *, build_only):
         pionc = INVAR_MOD.resolve_pionc()
         if not pionc["found"]:
             self.fail("pionc not found (set PIONC or add to PATH); pass --unit-only to run unit tests only")
@@ -470,6 +473,11 @@ pub fn main() -> Int {
 """
             with open(os.path.join(src_dir, "main.pion"), "w", encoding="utf-8") as f:
                 f.write(main_pion)
+
+            if build_only:
+                subprocess.run([pionc["path"], "build", "--jobs", "4", pkg_dir,
+                                "-o", os.path.join(td, "preview")], check=True)
+                return
 
             drive_path = os.path.join(td, "flow.drive")
             with open(drive_path, "w", encoding="utf-8") as f:
@@ -713,6 +721,9 @@ pub fn main() -> Int {
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--build-only"]:
+        TestInvarShotPreviewE2E()._exercise_preview(build_only=True)
+        sys.exit(0)
     if "--unit-only" in sys.argv:
         UNIT_ONLY = True
         sys.argv.remove("--unit-only")

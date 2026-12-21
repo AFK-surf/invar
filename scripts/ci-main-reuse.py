@@ -31,7 +31,7 @@ For partial macos-smoke PRs, a fresh full main run can supply the missing
 host_remote coverage if its complete input closure is unchanged.
 
 Path B — unchanged-input main baseline reuse (ci.yml only):
-  macos-arm64 and macos-smoke require a nonempty forward diff consisting
+  macos-arm64, macos-smoke, linux-x86_64 and linux-web-android require a nonempty forward diff consisting
   exclusively of known unrelated platform files against a fresh main run.
   When macos-native, linux-native, or linux-static-js-java still needs to run after Path A
   (for example because a rebase merge changed the tree SHA or the PR skipped/partially ran
@@ -68,6 +68,7 @@ PR_RUN_MAX_AGE_S = 86400  # 24 hours
 MAIN_CACHE_MAX_AGE_S = 7200  # 2 hours
 MAX_MAIN_RUNS_TO_INSPECT = 4
 MAX_NATIVE_MAIN_RUNS_TO_INSPECT = 12
+LINUX_BASELINE_JOBS = frozenset({"linux-x86_64", "linux-web-android"})
 MACOS_BASELINE_JOBS = frozenset({"macos-arm64", "macos-smoke"})
 PURE_NATIVE_JOBS = frozenset({"macos-native", "linux-native", "linux-static-js-java"})
 
@@ -186,6 +187,7 @@ JOB_INVALIDATE: dict[str, tuple[str, ...]] = {
         "scripts/ci-linux-mesa-env.sh",
         "scripts/ci-bootstrap-pion-linux.sh",
         "scripts/ci-linux-pkgs.py",
+        "scripts/ci-linux-seed.sh",
         "scripts/ci-linux-relevant.py",
         "packages/host/compat/**",
         "packages/host/pion.toml",
@@ -461,6 +463,20 @@ MACOS_SHARED_INPUTS = frozenset({
 })
 
 
+def unrelated_linux_source(job: str, path: str) -> bool:
+    if job not in LINUX_BASELINE_JOBS:
+        return False
+    # main-gate repeats the repository static audit. Only implementation
+    # files of other hosts qualify. Never exempt headers or shader inputs.
+    # The web job also scans win_* sources for first-window checks.
+    if re.fullmatch(r"packages/host/native/(?:apple|mac|ios)_[A-Za-z0-9_]+\.m", path):
+        return True
+    if path == "packages/host/native/android_host.c":
+        return True
+    return (job == "linux-x86_64" and path != "packages/host/native/win_render.cpp"
+            and bool(re.fullmatch(r"packages/host/native/win_[A-Za-z0-9_]+\.(?:c|cpp)", path)))
+
+
 def is_strictly_non_macos_path(path: str) -> bool:
     if path.rsplit("/", 1)[-1].startswith(("apple_", "mac_", "ios_", "egl_")):
         return False
@@ -733,7 +749,7 @@ def evaluate_reuse(
             if run.get("event") != "push" or run.get("status") != "completed":
                 continue
             branch = run.get("head_branch")
-            if branch is not None and branch != "main":
+            if branch != "main":
                 continue
             run_id = run.get("id")
             if not isinstance(run_id, int) or run_id <= 0:
@@ -947,7 +963,7 @@ def evaluate_reuse(
 
     # Step 5: share the same baseline scan and compare cache for partial PRs and Path B.
     if workflow == "ci.yml":
-        native_unresolved = [j for j in candidates if j in (PURE_NATIVE_JOBS | MACOS_BASELINE_JOBS) and decisions[j].run]
+        native_unresolved = [j for j in candidates if j in (PURE_NATIVE_JOBS | MACOS_BASELINE_JOBS | LINUX_BASELINE_JOBS) and decisions[j].run]
         if native_unresolved:
             workflow_runs, err = get_main_runs()
             if workflow_runs is not None:
@@ -965,7 +981,7 @@ def evaluate_reuse(
                     still_unresolved: list[str] = []
                     for job in native_unresolved:
                         job_obj = main_completed.get(job)
-                        if job_obj is None and job in MACOS_BASELINE_JOBS:
+                        if job_obj is None and job in (MACOS_BASELINE_JOBS | LINUX_BASELINE_JOBS):
                             decisions[job] = Decision(True, f"missing {job} in main run {main_run_id}")
                             continue
                         if job_obj is None or job_obj.get("conclusion") == "skipped":
@@ -985,7 +1001,7 @@ def evaluate_reuse(
                             )
                             continue
                         comp_ts = parse_iso8601(job_obj.get("completed_at"))
-                        if comp_ts is None or not 0 <= now - comp_ts <= MAIN_CACHE_MAX_AGE_S:
+                        if comp_ts is None or not 0 <= now - comp_ts < MAIN_CACHE_MAX_AGE_S:
                             decisions[job] = Decision(
                                 True,
                                 f"latest non-skipped main run {main_run_id} completed_at missing or >2h old",
@@ -1006,11 +1022,16 @@ def evaluate_reuse(
                     if cmp_err is not None:
                         decisions[job] = Decision(True, f"compare since green main run {rid} failed: {cmp_err}")
                         continue
-                    if job in MACOS_BASELINE_JOBS:
+                    if job in (MACOS_BASELINE_JOBS | LINUX_BASELINE_JOBS):
                         paths = complete_forward_paths(cmp_payload)
                         baseline = f"full main run {rid} ({baseline_sha[:12]})"
                         if not paths:
                             decisions[job] = Decision(True, f"empty or incomplete compare since {baseline}")
+                        elif job in LINUX_BASELINE_JOBS:
+                            if all(unrelated_linux_source(job, p) for p in paths):
+                                decisions[job] = Decision(False, f"only unrelated host sources since {baseline}")
+                            else:
+                                decisions[job] = Decision(True, f"possible {job} input changes since {baseline}")
                         elif (job == "macos-smoke" and partial_smoke_pr is not None
                               and not any(path_invalidates_host_remote(workflow, p) for p in paths)):
                             decisions[job] = Decision(
@@ -2024,6 +2045,42 @@ def self_test() -> int:
         if with_full_step:
             j["steps"] = full_steps(name, step_conclusion)
         return j
+
+    linux_jobs = sorted(LINUX_BASELINE_JOBS)
+    native = "packages/host/native/"
+    android = native + "android_host.c"
+    for name, files, want, result, completed in (
+        ("android", [{"filename": android}], False, "success", iso_recent),
+        ("apple", [{"filename": native + "mac_app.m"}], False, "success", iso_recent),
+        ("windows", [{"filename": native + "win_app.c"}], False, "success", iso_recent),
+        ("rename", [{"filename": android, "previous_filename": native + "linux_app.c"}], True, "success", iso_recent),
+        ("missing-old", [{"filename": android, "status": "renamed"}], True, "success", iso_recent),
+        ("incomplete", [{"filename": android}], True, "success", iso_recent),
+        ("diverged", [{"filename": android}], True, "success", iso_recent),
+        ("empty", [], True, "success", iso_recent),
+        ("truncated", [{"filename": android}] * 300, True, "success", iso_recent),
+        ("failure", [{"filename": android}], True, "failure", iso_recent),
+        ("stale", [{"filename": android}], True, "success", iso_stale),
+        *((path, [{"filename": path}], True, "success", iso_recent) for path in (
+            native + "web_audio_hook.h", native + "linux_app.c", native + "win_shaders_baked.h",
+            native + "win_render.cpp", "packages/host/tests/win_v19_portable_hlsl.h",
+            "packages/ui/src/native.pion", "README.md", "website/index.html")),
+    ):
+        payload = {"status": "ahead", "total_commits": 1, "commits": [{}], "files": files}
+        if name == "incomplete":
+            payload["commits"] = []
+        if name == "diverged":
+            payload["status"] = "diverged"
+        got = evaluate_reuse(
+            repo=repo, workflow="ci.yml", before=before, head=head, head_tree="b" * 40,
+            jobs=linux_jobs, now_epoch=now, fetcher=make_mock(
+                main_runs={"workflow_runs": [native_main_run(504), native_main_run(503), native_main_run(502)]},
+                main_jobs_by_id={
+                    504: {"jobs": [native_main_job(j, conclusion="skipped") for j in linux_jobs]},
+                    503: {"jobs": [native_main_job(j, conclusion=result, completed_at=completed) for j in linux_jobs]},
+                    502: {"jobs": [native_main_job(j) for j in linux_jobs]},
+                }, compare_by_base={base_sha: payload}))
+        expect("linux-baseline-" + name, got, {"linux-x86_64": want, "linux-web-android": want or name == "windows"})
 
     # 10a. Rebase merge (no PR tree match) + zero native changes since fresh full-coverage main baseline
     # => macos-native=False, linux-native=False, non-native jobs stay True; compare is deduplicated.

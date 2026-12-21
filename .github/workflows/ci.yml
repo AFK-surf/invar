@@ -378,8 +378,8 @@ jobs:
       - name: Configure pion toolchain env
         id: pion-env
         env:
-          CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/**/*.pion', 'examples/**/*.pion') }}
-          CSTUB_HASH: ${{ hashFiles('packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h') }}
+          CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/host/native/corner.sl', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**', '!packages/host/native/linux.h', '!packages/host/native/linux_*', '!packages/host/native/ios_*', 'packages/**/*.pion', 'examples/**/*.pion') }}
+          CSTUB_HASH: ${{ hashFiles('packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/host/native/corner.sl', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**', '!packages/host/native/linux.h', '!packages/host/native/linux_*', '!packages/host/native/ios_*') }}
         run: |
           if [ -d "$GITHUB_WORKSPACE/.pion/release" ]; then
             SEARCH_ROOT="$GITHUB_WORKSPACE/.pion/release"
@@ -472,8 +472,9 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/pion-cas
-          key: ${{ steps.pion-env.outputs.cas_base }}-full
+          key: ${{ steps.pion-env.outputs.cas_base }}-full-run
           restore-keys: |
+            ${{ steps.pion-env.outputs.cas_base }}-full-run-
             ${{ steps.pion-env.outputs.cas_base }}-full-
             ${{ steps.pion-env.outputs.cas_base }}
             ${{ steps.pion-env.outputs.cas_prefix }}-
@@ -682,7 +683,7 @@ jobs:
         # Only main seeds heavy caches (pion CAS, cstub, native host, Mesa shaders): a PR-scoped entry is reachable only
         # from its own PR and PR copies pushed the repo past the 10 GB cache cap, evicting main's. PRs restore main's
         # warm caches; a toolchain-bump PR with no matching CAS runs cold on every push (cold runs fit the 180s cap).
-        if: ${{ github.ref == 'refs/heads/main' && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
+        if: ${{ github.ref == 'refs/heads/main' && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-run-', steps.pion-env.outputs.cas_base)) }}
         run: |
           ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
           # Best-effort budget guard inside timeout-minutes: 3 (180s), counted from JOB_START_EPOCH, which misses
@@ -709,7 +710,7 @@ jobs:
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/pion-cas
-          key: ${{ steps.pion-env.outputs.cas_base }}-full-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ${{ steps.pion-env.outputs.cas_base }}-full-run-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Prune older main caches (keep newest 2 per prefix)
         # Each main save above lands under a fresh key and nothing deleted the old ones: 18 main pushes held 8,985 MB
@@ -732,7 +733,7 @@ jobs:
 
       - name: Prepare partial pion CAS cache on cancel
         id: partial-cas-prep
-        if: ${{ cancelled() && github.ref == 'refs/heads/main' && (steps.cas-cache.outcome == 'success' || steps.cas-cleanup.outcome == 'success') && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
+        if: ${{ cancelled() && github.ref == 'refs/heads/main' && (steps.cas-cache.outcome == 'success' || steps.cas-cleanup.outcome == 'success') && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-run-', steps.pion-env.outputs.cas_base)) }}
         timeout-minutes: 1
         continue-on-error: true
         env:
@@ -1025,8 +1026,8 @@ jobs:
       - name: Configure pion toolchain env
         id: pion-env
         env:
-          CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/**/*.pion', 'examples/**/*.pion') }}
-          CSTUB_HASH: ${{ hashFiles('packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h') }}
+          CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/host/native/corner.sl', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**', '!packages/host/native/linux.h', '!packages/host/native/linux_*', '!packages/host/native/ios_*', 'packages/**/*.pion', 'examples/**/*.pion') }}
+          CSTUB_HASH: ${{ hashFiles('packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/host/native/corner.sl', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**', '!packages/host/native/linux.h', '!packages/host/native/linux_*', '!packages/host/native/ios_*') }}
         run: |
           if [ -d "$GITHUB_WORKSPACE/.pion/release" ]; then
             SEARCH_ROOT="$GITHUB_WORKSPACE/.pion/release"
@@ -1099,8 +1100,9 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/pion-cas
-          key: ${{ steps.pion-env.outputs.cas_base }}-full
+          key: ${{ steps.pion-env.outputs.cas_base }}-full-run
           restore-keys: |
+            ${{ steps.pion-env.outputs.cas_base }}-full-run-
             ${{ steps.pion-env.outputs.cas_base }}-full-
             ${{ steps.pion-env.outputs.cas_base }}
             ${{ steps.pion-env.outputs.cas_prefix }}-
@@ -1649,8 +1651,9 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/pion-cas
-          key: ${{ steps.keys.outputs.cas_base }}-full
+          key: ${{ steps.keys.outputs.cas_base }}-full-run
           restore-keys: |
+            ${{ steps.keys.outputs.cas_base }}-full-run-
             ${{ steps.keys.outputs.cas_base }}-full-
           lookup-only: true
 
@@ -1699,8 +1702,9 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/pion-cas
-          key: ${{ steps.keys.outputs.cas_base }}-full
+          key: ${{ steps.keys.outputs.cas_base }}-full-run
           restore-keys: |
+            ${{ steps.keys.outputs.cas_base }}-full-run-
             ${{ steps.keys.outputs.cas_base }}-full-
             ${{ steps.keys.outputs.cas_base }}
             ${{ steps.keys.outputs.cas_prefix }}-
@@ -1922,6 +1926,11 @@ jobs:
             echo "linux_web_android=$linux_web_android"
             echo "linux_static_js_java=$linux_static_js_java"
           } | tee -a "$GITHUB_OUTPUT"
+
+      # Platform sources still participate in repository-wide static audits.
+      - name: Audit static inputs when Linux compilation is reused
+        if: steps.decide.outputs.linux_x86_64 == 'false'
+        run: python3 scripts/invar audit --no-reactive
 
       - name: Check 60s duration target
         if: always()
@@ -2289,7 +2298,7 @@ jobs:
       - name: Configure pion toolchain env
         id: pion-env
         env: &linux-pion-key-inputs
-          CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.h', 'packages/**/*.pion', 'examples/**/*.pion') }}
+          CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.h', '!packages/host/native/apple.h', '!packages/host/native/apple_*', '!packages/host/native/ios_*', '!packages/host/native/mac_*', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**', 'packages/**/*.pion', 'examples/**/*.pion') }}
           # Native files only another platform compiles are left out: they never reach a Linux cstub.
           CSTUB_HASH: ${{ hashFiles('packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.h', '!packages/host/native/apple.h', '!packages/host/native/apple_*', '!packages/host/native/ios_*', '!packages/host/native/mac_*', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**') }}
           MESA_SHADER_HASH: ${{ hashFiles('packages/host/native/gles_render.h', 'packages/host/native/linux_render.c', 'packages/host/tests/gles_render_test.c') }}
@@ -2375,8 +2384,9 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/pion-cas
-          key: ${{ steps.pion-env.outputs.cas_base }}-full
+          key: ${{ steps.pion-env.outputs.cas_base }}-full-run
           restore-keys: |
+            ${{ steps.pion-env.outputs.cas_base }}-full-run-
             ${{ steps.pion-env.outputs.cas_base }}-full-
             ${{ steps.pion-env.outputs.cas_base }}
             ${{ steps.pion-env.outputs.cas_prefix }}-
@@ -2763,7 +2773,7 @@ jobs:
         # Only main seeds heavy caches (pion CAS, cstub): a PR-scoped entry is reachable only
         # from its own PR and PR copies pushed the repo past the 10 GB cache cap, evicting main's. PRs restore main's
         # warm caches; a toolchain-bump PR with no matching CAS runs cold on every push (cold runs fit the 180s cap).
-        if: ${{ github.ref == 'refs/heads/main' && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
+        if: ${{ github.ref == 'refs/heads/main' && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-run-', steps.pion-env.outputs.cas_base)) }}
         run: |
           ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
           # A ~193 MB CAS upload can take over 33s. Reserve 45s for the
@@ -2784,7 +2794,7 @@ jobs:
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/pion-cas
-          key: ${{ steps.pion-env.outputs.cas_base }}-full-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ${{ steps.pion-env.outputs.cas_base }}-full-run-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Prune older main caches (keep newest 2 per prefix)
         # Only successful main saves add entries to these rolling caches.
@@ -2807,7 +2817,7 @@ jobs:
 
       - name: Prepare partial pion CAS cache on cancel
         id: partial-cas-prep
-        if: ${{ cancelled() && github.ref == 'refs/heads/main' && (steps.cas-cache.outcome == 'success' || steps.cas-cleanup.outcome == 'success') && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
+        if: ${{ cancelled() && github.ref == 'refs/heads/main' && (steps.cas-cache.outcome == 'success' || steps.cas-cleanup.outcome == 'success') && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-run-', steps.pion-env.outputs.cas_base)) }}
         timeout-minutes: 1
         continue-on-error: true
         env:
@@ -2862,8 +2872,7 @@ jobs:
 
   linux-cas-seed:
     # A cold main run can exhaust its upload budget on every push. Warm the CAS
-    # separately so the test job can keep its 45s upload reserve. As on macOS,
-    # keep --no-run here to seed test objects for later runs.
+    # separately so the test job can keep its 45s upload reserve.
     needs: linux-x86_64
     if: ${{ always() && github.ref == 'refs/heads/main' && (needs.linux-x86_64.outputs.cas_owed == 'true' || needs.linux-x86_64.result == 'cancelled') }}
     runs-on: ubuntu-latest
@@ -2909,8 +2918,9 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/pion-cas
-          key: ${{ steps.keys.outputs.cas_base }}-full
+          key: ${{ steps.keys.outputs.cas_base }}-full-run
           restore-keys: |
+            ${{ steps.keys.outputs.cas_base }}-full-run-
             ${{ steps.keys.outputs.cas_base }}-full-
           lookup-only: true
 
@@ -2955,8 +2965,9 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/pion-cas
-          key: ${{ steps.keys.outputs.cas_base }}-full
+          key: ${{ steps.keys.outputs.cas_base }}-full-run
           restore-keys: |
+            ${{ steps.keys.outputs.cas_base }}-full-run-
             ${{ steps.keys.outputs.cas_base }}-full-
             ${{ steps.keys.outputs.cas_base }}
             ${{ steps.keys.outputs.cas_prefix }}-
@@ -2994,7 +3005,7 @@ jobs:
           if [ "$remaining" -gt 0 ]; then
             if timeout -k 1s "${remaining}s" bash -ec '
               bash scripts/ci-install-linux-deps.sh --cache-hit "$APT_HIT"
-              exec python3 scripts/invar test --no-run --jobs 4
+              exec bash scripts/ci-linux-seed.sh
             '; then
               kind=full
             else
@@ -3518,7 +3529,7 @@ jobs:
       - name: Configure pion toolchain env
         id: pion-env
         env: &linux-web-pion-key-inputs
-          CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'website/**/pion.toml', 'packages/**/*.c', 'packages/**/*.h', 'packages/**/*.pion', 'examples/**/*.pion', 'website/**/*.pion') }}
+          CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'website/**/pion.toml', 'packages/**/*.c', 'packages/**/*.h', '!packages/host/native/apple.h', '!packages/host/native/apple_*', '!packages/host/native/ios_*', '!packages/host/native/mac_*', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**', 'packages/**/*.pion', 'examples/**/*.pion', 'website/**/*.pion') }}
         run: &linux-web-pion-env |
           if [ -d "$GITHUB_WORKSPACE/.pion/release" ]; then
             SEARCH_ROOT="$GITHUB_WORKSPACE/.pion/release"
@@ -3592,8 +3603,9 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/pion-cas
-          key: ${{ steps.pion-env.outputs.cas_base }}-full
+          key: ${{ steps.pion-env.outputs.cas_base }}-full-run
           restore-keys: |
+            ${{ steps.pion-env.outputs.cas_base }}-full-run-
             ${{ steps.pion-env.outputs.cas_base }}-full-
             ${{ steps.pion-env.outputs.cas_base }}
             ${{ steps.pion-env.outputs.cas_prefix }}-
@@ -3745,7 +3757,7 @@ jobs:
       - name: Check pion CAS cache save budget
         id: cas-save-budget
         # As in linux-x86_64: only main saves, never past 135 s, and not when this run restored its own key.
-        if: ${{ github.ref == 'refs/heads/main' && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
+        if: ${{ github.ref == 'refs/heads/main' && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-run-', steps.pion-env.outputs.cas_base)) }}
         run: |
           ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
           if [ "$ELAPSED" -le 135 ]; then
@@ -3763,7 +3775,7 @@ jobs:
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/pion-cas
-          key: ${{ steps.pion-env.outputs.cas_base }}-full-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ${{ steps.pion-env.outputs.cas_base }}-full-run-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Prune older main caches (keep newest 2 per prefix)
         # Only successful main saves add entries to these rolling caches.
@@ -3867,8 +3879,9 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/pion-cas
-          key: ${{ steps.keys.outputs.cas_base }}-full
+          key: ${{ steps.keys.outputs.cas_base }}-full-run
           restore-keys: |
+            ${{ steps.keys.outputs.cas_base }}-full-run-
             ${{ steps.keys.outputs.cas_base }}-full-
           lookup-only: true
 
@@ -3913,8 +3926,9 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/pion-cas
-          key: ${{ steps.keys.outputs.cas_base }}-full
+          key: ${{ steps.keys.outputs.cas_base }}-full-run
           restore-keys: |
+            ${{ steps.keys.outputs.cas_base }}-full-run-
             ${{ steps.keys.outputs.cas_base }}-full-
             ${{ steps.keys.outputs.cas_base }}
             ${{ steps.keys.outputs.cas_prefix }}-

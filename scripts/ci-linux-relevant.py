@@ -202,6 +202,7 @@ LINUX_X86_64_IRRELEVANT = (
     "packages/host/native/win_*",
     "packages/host/native/webview2/**",
     "packages/host/tests/win_*",
+    "!packages/host/tests/win_v19_portable_hlsl.h",  # film reads this fixture at runtime
     "packages/host/tools/bake_win_shaders.c",
     "packages/host/tools/fetch-webview2.sh",
     "examples/embed_host/host_win.c",
@@ -452,7 +453,7 @@ def format_decision(d):
     ]) + "\n"
 
 
-_INCLUDE_RE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*"([^"]+)"', re.M)
+_INCLUDE_RE = re.compile(r'^[ \t]*#[ \t]*(?:include|import)[ \t]*"([^"]+)"', re.M)
 
 
 def include_closure(root, roots, inc_dirs):
@@ -539,12 +540,9 @@ def static_web_js_scripts(root):
     return direct, sorted(seen)
 
 
-_LINUX_LINK_SECTION_RE = re.compile(r"^link(?:\.test)?(?:\.(?:linux|amd64_linux|arm64_linux))?$")
-
-
-def linux_cstub_closure(root):
-    """Every file the Linux C stubs of the workspace manifests read: each `[link]`/`[link.linux]`/`[link.test]`/
-    `[link.test.linux]` section's c_sources and the local headers they include through its relative -I flags."""
+def cstub_closure(root, platform):
+    """Read common, platform and test c_sources, then follow their local headers."""
+    section_re = re.compile(rf"^link(?:\.test)?(?:\.(?:amd64_|arm64_)?{platform})?$")
     files, unresolved, n = set(), [], 0
     for base in ("packages", "examples"):
         for dirpath, dirnames, filenames in os.walk(os.path.join(root, base)):
@@ -560,7 +558,7 @@ def linux_cstub_closure(root):
                     if m:
                         section, key = m.group(1).strip(), None
                         continue
-                    if not section or not _LINUX_LINK_SECTION_RE.match(section):
+                    if not section or not section_re.match(section):
                         continue
                     km = re.match(r"^([A-Za-z0-9_]+)\s*=", line)
                     if km:
@@ -590,6 +588,36 @@ def workflow_hash_patterns(root, job, var):
     """The hashFiles(...) patterns of `var:` in ci.yml's `job` (in order), or None."""
     v = re.search(r"^\s+" + re.escape(var) + r": \$\{\{ hashFiles\((.*)\) \}\}\s*$", workflow_job(root, job), re.M)
     return tuple(re.findall(r"'([^']*)'", v.group(1))) if v else None
+
+
+def check_cas_inputs(root, platform):
+    mac = platform == "macos"
+    jobs = ("macos-arm64", "macos-smoke") if mac else ("linux-x86_64", "linux-web-android")
+    native = ("packages/**/*.c",) + (("packages/**/*.m",) if mac else ()) + ("packages/**/*.h",)
+    if mac:
+        native += ("packages/host/native/corner.sl",)  # apple_views.m includes the scalar implementation
+    excluded = (("win.h", "win_*", "android_*", "android/**", "linux.h", "linux_*", "ios_*")
+                if mac else ("apple.h", "apple_*", "ios_*", "mac_*", "win.h", "win_*", "android_*", "android/**"))
+    native += tuple("!packages/host/native/" + pattern for pattern in excluded)
+    manifests = ("packages/**/pion.toml", "examples/**/pion.toml")
+    bad = []
+    for job in jobs:
+        web = job == "linux-web-android"
+        expected = (("pion.toml",) + manifests + (("website/**/pion.toml",) if web else ())
+                    + native + ("packages/**/*.pion", "examples/**/*.pion")
+                    + (("website/**/*.pion",) if web else ()))
+        if workflow_hash_patterns(root, job, "CAS_HASH") != expected:
+            bad.append(f"{job}: CAS_HASH inputs drifted")
+        if not web and workflow_hash_patterns(root, job, "CSTUB_HASH") != manifests + native:
+            bad.append(f"{job}: CSTUB_HASH inputs drifted")
+    if mac:
+        count, files, missing = cstub_closure(root, platform)
+        if not count or missing:
+            bad.append(f"macOS cstub closure incomplete: {missing}")
+        for path in files:
+            if not hashed(path, native):
+                bad.append(f"macOS cstub input missing from CAS_HASH and CSTUB_HASH: {path}")
+    return bad
 
 
 def _rec(fn, prev=None):
@@ -712,6 +740,10 @@ PR_FILES_SELF_TEST = {
         json.dumps([_rec("README.md"), _rec("packages/host/DESKTOP.md")]),
         False, False, False, False, False, False, False, False, False,
     ),
+    "film HLSL fixture renamed away": (
+        json.dumps([_rec("packages/host/native/win_old.h", "packages/host/tests/win_v19_portable_hlsl.h")]),
+        False, False, False, False, False, True, False, False, False,
+    ),
     "win_text.cpp only": (
         json.dumps([_rec("packages/host/native/win_text.cpp")]),
         False, False, False, False, False, False, False, False, False,
@@ -826,7 +858,7 @@ PR_FILES_SELF_TEST = {
 
 
 def self_test(root):
-    bad = []
+    bad = check_cas_inputs(root, "linux")
     for p, want in SELF_TEST.items():
         got = (
             needs_linux_native(p),
@@ -893,7 +925,7 @@ def self_test(root):
             bad.append(f"linux-host include closure: {p} is not a Linux native input")
     # Every file the Linux C stubs read is in ci.yml's Linux CSTUB_HASH (whose `!` patterns leave other platforms out).
     cstub = workflow_hash_patterns(root, "linux-x86_64", "CSTUB_HASH")
-    n_pkgs, cstub_files, unresolved = linux_cstub_closure(root)
+    n_pkgs, cstub_files, unresolved = cstub_closure(root, "linux")
     if not cstub:
         bad.append("ci.yml linux-x86_64 has no CSTUB_HASH")
     elif n_pkgs == 0:
@@ -939,6 +971,17 @@ def self_test(root):
         mod = importlib.util.module_from_spec(spec)
         sys.modules["_ci_main_reuse"] = mod
         spec.loader.exec_module(mod)
+        sources = set(SELF_TEST) | set(cstub_files)
+        sources.update("packages/host/native/" + f for f in os.listdir(os.path.join(root, "packages/host/native")))
+        for job, needs in (("linux-x86_64", needs_linux_x86_64), ("linux-web-android", needs_linux_web_android)):
+            for path in sources:
+                if mod.unrelated_linux_source(job, path) and needs(path):
+                    bad.append(f"{job}: baseline skip exceeds PR scope: {path}")
+            for name in ("android_host.c", "mac_app.m", "win_app.c", "win_render.cpp", "win_shaders_baked.h",
+                         "web_audio_hook.h", "linux_app.c"):
+                expected = name in ("android_host.c", "mac_app.m") or (name == "win_app.c" and job == "linux-x86_64")
+                if mod.unrelated_linux_source(job, "packages/host/native/" + name) != expected:
+                    bad.append(f"{job}: unsafe baseline classification for {name}")
         for p in sorted(set(SELF_TEST) | set(mjs_closure) | set(android_files) | set(wire_files)):
             if needs_static_wire(p) or needs_static_web_js(p) or needs_static_android_java(p):
                 if not mod.path_invalidates_job("linux-static-js-java", "ci.yml", p):
@@ -946,6 +989,9 @@ def self_test(root):
     # Regression guards for cross-job inputs read by test-native-incremental.sh and invar audit.
     if not needs_linux_web_android("scripts/check-ios-host.sh"):
         bad.append("linux_web_android drift: scripts/check-ios-host.sh is read by test-native-incremental.sh")
+    if ("        if: steps.decide.outputs.linux_x86_64 == 'false'\n"
+            "        run: python3 scripts/invar audit --no-reactive\n") not in workflow_job(root, "main-gate"):
+        bad.append("main-gate must audit static inputs on reuse")
     gate = workflow_job(root, "linux-gate")
     if ("        if: steps.decide.outputs.run_x86_64 == 'false'\n"
             "        run: python3 scripts/invar audit --no-reactive\n") not in gate:
