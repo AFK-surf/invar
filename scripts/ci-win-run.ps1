@@ -175,6 +175,7 @@ if ($Suite -eq 'shaders') {
     @{ Name = 'win_player_test'; Exe = "$binDir\win_player_test.exe"; Args = @(); Env = @{}; Priority = 'AboveNormal'; Live = 'still running after|overslept|hang stacks:' }
     @{ Name = 'win_text_test'; Exe = "$binDir\win_text_test.exe"; Args = @(); Env = @{} }
     @{ Name = 'iv_win_text_remote_test'; Exe = "$binDir\iv_win_text_remote_test.exe"; Args = @(); Env = @{} }
+    @{ Name = 'remote_win_test'; Exe = "$binDir\remote_win_test.exe"; Args = @(); Env = @{} }
     @{ Name = 'win_image_test'; Exe = "$binDir\win_image_test.exe"; Args = @(); Env = @{} }
     @{ Name = 'win_updater_test'; Exe = "$binDir\win_updater_test.exe"; Args = @(); Env = @{} }
     @{ Name = 'updater_sys_test'; Exe = "$binDir\updater_sys_test.exe"; Args = @(); Env = @{} }

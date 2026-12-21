@@ -308,6 +308,9 @@ static void test_input(void) {
   in.abi_version = IV_REMOTE_INPUT_ABI_V1;
   in.struct_size = sizeof(in) - 1;
   CHECK(iv_remote_validate_input_v1(&in, &out) == IV_INVALID);
+  // A struct holding its size alone: its version is never read.
+  struct { uint32_t struct_size; } size_only = {sizeof(size_only)};
+  CHECK(iv_remote_validate_input_v1((const iv_remote_input_v1 *)(const void *)&size_only, &out) == IV_INVALID);
   in.struct_size = sizeof(in);
   in.set_cursor = set_cursor;
   in.context = &in;

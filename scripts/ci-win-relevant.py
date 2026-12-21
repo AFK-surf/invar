@@ -96,6 +96,7 @@ SHADERS_EXCLUDED = (
     "packages/host/native/win_idle.h",
     "packages/host/native/win_image.cpp",
     "packages/host/native/win_ime.h",
+    "packages/host/native/win_orient.h",
     "packages/host/native/win_key_trace.h",
     "packages/host/native/win_keys.h",
     "packages/host/native/win_launch_queue.h",
@@ -151,8 +152,9 @@ IMPORT_FIXTURE = (
     "packages/host/tests/win_import_fixture.cpp",
 )
 TEST_SCRIPTS = ("scripts/ci-win-build.ps1", "scripts/ci-win-run.ps1")
-# The remote host's platform-neutral core and the headers it compiles with (remote_common_test), and the remote
-# producer's core and wire linked with DirectWrite text (iv_win_text_remote_test).
+# The remote host's platform-neutral core and the headers it compiles with (remote_common_test), the remote
+# producer's core and wire linked with DirectWrite text (iv_win_text_remote_test), and the Windows remote host
+# (remote_win_test).
 REMOTE_COMMON = (
     "packages/host/remote/iv_host.c",
     "packages/host/wire/iv_wire.c",
@@ -163,6 +165,8 @@ REMOTE_COMMON = (
     "packages/host_remote/native/iv_remote.h",
     "packages/host_remote/native/remote_common.*",
     "packages/host_remote/tests/remote_common_test.c",
+    "packages/host_remote/native/remote_win.cpp",
+    "packages/host_remote/tests/remote_win_test.cpp",
 )
 HOST_AND_EMBED = (
     "packages/host/tools/fetch-webview2.sh",
@@ -393,6 +397,7 @@ CASES = {
         "packages/host_remote/native/remote_common.h", "packages/host_remote/tests/remote_common_test.c",
         "packages/host/remote/iv_host.c", "packages/host/wire/iv_wire.c",
         "packages/host/tests/iv_win_text_remote_test.cpp",
+        "packages/host_remote/native/remote_win.cpp", "packages/host_remote/tests/remote_win_test.cpp",
     ),
     ("embed",): (
         "pion.toml", "packages/ui/pion.toml", "packages/nav/pion.toml",
@@ -500,6 +505,8 @@ def self_test():
             "packages/host/tests/wake_slots_test.c",
             "packages/host_remote/tests/remote_common_test.c",
             "packages/host/tests/iv_win_text_remote_test.cpp",
+            "packages/host_remote/native/remote_win.cpp",
+            "packages/host_remote/tests/remote_win_test.cpp",
             "packages/host/remote/iv_host.c",
             "packages/host/wire/iv_wire.c",
         ):

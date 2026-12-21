@@ -3,6 +3,7 @@
 #include "../../host/native/hit_rects.h"
 #include <math.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 
 iv_result iv_remote_validate_sink(const iv_remote_sink *config, uint64_t start, uint64_t epoch, int epoch_ops_sent,
@@ -178,6 +179,8 @@ iv_result iv_remote_validate_input_v1(const iv_remote_input_v1 *in, iv_remote_in
     memset(out, 0, sizeof(*out));
     return IV_OK;
   }
+  // (the version read only where the caller's struct holds it)
+  if (in->struct_size < offsetof(iv_remote_input_v1, abi_version) + sizeof(in->abi_version)) return IV_INVALID;
   if (in->abi_version != IV_REMOTE_INPUT_ABI_V1) return IV_UNSUPPORTED;
   if (in->struct_size < sizeof(*in)) return IV_INVALID;
   *out = *in;
@@ -218,7 +221,7 @@ static size_t put_utf8(uint32_t c, char *out, size_t capacity, size_t at) {
     b[3] = (unsigned char)(0x80 | (c & 0x3F));
     n = 4;
   }
-  if (out && at + n <= capacity) memcpy(out + at, b, n);
+  if (out && at <= capacity && n <= capacity - at) memcpy(out + at, b, n);  // (never at + n: it could wrap)
   return n;
 }
 
@@ -232,7 +235,8 @@ size_t iv_remote_utf16_to_utf8(const uint16_t *utf16, size_t length, char *out, 
     } else if (c >= 0xD800 && c <= 0xDFFF) {
       c = 0xFFFD;
     }
-    at += put_utf8(c, out, capacity, at);
+    size_t n = put_utf8(c, out, capacity, at);
+    at = n > SIZE_MAX - at ? SIZE_MAX : at + n;  // (a length past SIZE_MAX stays there: nothing more is written)
   }
   return at;
 }

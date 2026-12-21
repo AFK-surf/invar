@@ -243,9 +243,11 @@ moonbit_bytes_t pion_mb_bytes_from_raw(const uint8_t *data, int64_t len) {
   return b;
 }
 
+#ifndef INVAR_HOST_TEXT_ONLY  // (bytes go back only through the windowed bridges)
 static void *mb_bytes_to_pion(moonbit_bytes_t b) {
   return (void *)b;
 }
+#endif
 
 int32_t pion_mb_bytes_len(void *p) {
   if (!p) return 0;
@@ -256,6 +258,9 @@ int32_t pion_mb_bytes_len_opt(void *p) {
   if (!p) return -1;
   return Moonbit_array_length(p);
 }
+
+// INVAR_HOST_TEXT_ONLY (host_remote on Windows): the runtime shim and the text bridges alone, so a producer with
+// no window links without the windowed host's symbols (a COFF linker refuses an undefined one even in dead code).
 
 // ---- Upstream native declarations (unmodified native/*.m) ----
 
@@ -293,6 +298,7 @@ extern int32_t mb_embed_set_capture_owner(int32_t wid, void *top_level_hwnd);
 extern void mb_host_present(float *buf, int32_t count, double r, double g, double b);
 extern void mb_host_wake_now(void);
 
+#ifndef INVAR_HOST_TEXT_ONLY
 void *mb_host_wake_now_ptr(void) {
   return (void *)(uintptr_t)mb_host_wake_now;
 }
@@ -309,6 +315,8 @@ extern void mb_host_display_capture_stream_prewarm(void);
 void *mb_host_display_capture_stream_prewarm_ptr(void) {
   return (void *)(uintptr_t)mb_host_display_capture_stream_prewarm;
 }
+
+#endif
 
 extern int32_t mb_host_shape(moonbit_string_t text, double size, int32_t weight, int32_t style, double *out);
 extern int32_t mb_host_text_key(moonbit_string_t text, double size, int32_t weight, int32_t style);
@@ -550,6 +558,7 @@ extern int32_t mb_host_midi_open(const char *id);
 extern void mb_host_midi_close(int32_t handle);
 extern int32_t mb_host_midi_poll(double *out, int32_t max_len);
 
+#ifndef INVAR_HOST_TEXT_ONLY
 static char *pion_dup_cstr(const char *s, int64_t len) {
   if (!s || len <= 0) {
     char *empty = (char *)malloc(1);
@@ -830,6 +839,8 @@ void pion_host_spin_layers_end(void) {
 #endif
 }
 
+#endif
+
 // ---- Text & Glyph Atlas bridges ----
 
 // Stack-backed temporary MoonBit UTF-16 string for synchronous non-retaining FFI calls (shape, text_key).
@@ -1078,6 +1089,7 @@ void *pion_host_local_font_info(void) {
 #endif
 }
 
+#ifndef INVAR_HOST_TEXT_ONLY
 // ---- IME, Clipboard, Log, Perf, Env, Drive, A11y, Share, Update, Window, App ----
 
 void pion_host_text_menu_own(const char *words, int64_t len) {
@@ -2051,6 +2063,8 @@ int32_t pion_render_adaptive_settling(int32_t wid) {
   (void)wid;
   return (int32_t)mb_render_adaptive_settling();
 }
+#endif
+
 #endif
 
 // Test-only helper used by host_test.pion to remove temporary snapshot PNGs.

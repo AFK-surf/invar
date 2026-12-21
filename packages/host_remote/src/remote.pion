@@ -94,6 +94,7 @@ extern "C" fn group_set(id : Int, p : Ptr, moves : Ptr, n : Int) -> Unit = "ivr_
 extern "C" fn group_drop(id : Int) -> Unit = "ivr_group_drop"
 extern "C" fn ime(on : Int, x : Double, y : Double, w : Double, h : Double, p : Ptr, n : Int, a : Int, b : Int) -> Unit = "ivr_ime"
 extern "C" fn clipboard_set(p : Ptr, n : Int) -> Int = "ivr_clipboard_set"
+extern "C" fn cursor(kind : Int) -> Unit = "ivr_cursor"
 extern "C" fn ax_enabled() -> Int = "ivr_ax_enabled"
 extern "C" fn ax_tree(p : Ptr, n : Int) -> Unit = "ivr_ax_tree"
 extern "C" fn ax_count() -> Int = "ivr_ax_count"
@@ -369,6 +370,7 @@ pub fn install() -> Unit {
   h.set_ime = fn(on, x, y, w, height, v, a, b) {
     ime(bit(on), x, y, w, height, str_data_ptr(v), v.length(), a, b)
   }
+  h.set_cursor = cursor
   h.clipboard_set = fn(v) { clipboard_set(str_data_ptr(v), v.length()) |> ignore }
   h.clipboard_set_then = Some(fn(v, done) { done(clipboard_set(str_data_ptr(v), v.length()) != 0) })
   h.a11y_on = fn() { ax_enabled() != 0 }
@@ -393,7 +395,8 @@ pub fn install() -> Unit {
 }
 
 pub extern "C" fn iv_remote_attach(parent : Ptr, label : Ptr, clear : Int) -> Int {
-  if !cb.started || ptr_is_null(parent) { return -1 }
+  // (a null parent: a logical surface where the host has no OS view, refused where it needs one)
+  if !cb.started { return -1 }
   ui::embed_attach(parent, if ptr_is_null(label) { "" } else { cstr_to_str(label) }, clear_bg=clear != 0)
 }
 

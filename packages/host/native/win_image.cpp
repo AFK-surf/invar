@@ -27,6 +27,7 @@
 #include "invar_env.h"
 #include "cr_mips.h"
 #include "win.h"
+#include "win_orient.h"
 
 // (the tests fail them on purpose: memory out)
 #ifndef MB_IMAGE_REALLOC
@@ -247,39 +248,6 @@ static void finish_with_data(int id, int state, int w, int h, int ow, int oh, ID
 static void finish(int id, int state, int w, int h, int ow, int oh, ID3D11ShaderResourceView *srv, uint64_t dev_gen,
                    uint64_t job_epoch, uint64_t start_dev_gen) {
   finish_with_data(id, state, w, h, ow, oh, srv, dev_gen, job_epoch, start_dev_gen, NULL, 0);
-}
-
-static UINT16 orientation(IWICBitmapFrameDecode *frame) {
-  IWICMetadataQueryReader *q = NULL;
-  UINT16 o = 1;
-  if (FAILED(frame->GetMetadataQueryReader(&q))) return 1;
-  // the policy name covers JPEG, TIFF and HEIF; the path, JPEG without it
-  const wchar_t *names[] = {L"System.Photo.Orientation", L"/app1/ifd/{ushort=274}"};
-  for (const wchar_t *n : names) {
-    PROPVARIANT v;
-    PropVariantInit(&v);
-    HRESULT hr = q->GetMetadataByName(n, &v);
-    if (SUCCEEDED(hr) && v.vt == VT_UI2) o = v.uiVal;
-    PropVariantClear(&v);
-    if (SUCCEEDED(hr)) break;
-  }
-  q->Release();
-  return o >= 1 && o <= 8 ? o : 1;
-}
-
-// EXIF orientation to what turns the stored picture upright (WIC flips
-// before it rotates)
-static WICBitmapTransformOptions upright(UINT16 o) {
-  switch (o) {
-    case 2: return WICBitmapTransformFlipHorizontal;
-    case 3: return WICBitmapTransformRotate180;
-    case 4: return WICBitmapTransformFlipVertical;
-    case 5: return (WICBitmapTransformOptions)(WICBitmapTransformRotate270 | WICBitmapTransformFlipHorizontal);
-    case 6: return WICBitmapTransformRotate90;
-    case 7: return (WICBitmapTransformOptions)(WICBitmapTransformRotate90 | WICBitmapTransformFlipHorizontal);
-    case 8: return WICBitmapTransformRotate270;
-    default: return WICBitmapTransformRotate0;
-  }
 }
 
 struct CrMipBand {
