@@ -37,6 +37,7 @@ import "view"
 /// went (1 opening, -1 closing, 0 none yet), how far it went that way all told and from what, and how far back since;
 /// and the nodes whose words each line was, and those of the same words then fading (Tester::gaps_fading).
 struct GapWay {
+  mut visited : Bool
   mut top : Double
   mut under : Double
   mut top_id : Option[view::NodeId]
@@ -208,7 +209,6 @@ fn Tester::gaps_steady_faults(self : Tester, now : Double, period : Double) -> A
     gaps_steady.ways.clear()
     return out
   }
-  let here : collections::OrderedSet[String] = collections::ordered_set_new()
   let tree = view_tree()
   // Sort line indices by (y, original_index) so binary search + first qualifying match yields the exact same
   // nearest-below (minimum y, earliest original index on tie) without O(L^2) same_scroll_foot_split scans.
@@ -255,8 +255,6 @@ fn Tester::gaps_steady_faults(self : Tester, now : Double, period : Double) -> A
     // (each pair by its whole words: two pairs whose words begin alike, a message in a list and its row in a panel over
     // it cut short otherwise, are two ways, not one seen to jump between them)
     let key = a.0 + "\u{1}" + b.0
-    let said = gaps_said(a.0) + " | " + gaps_said(b.0)
-    here.insert(key)
     // Compare in the nearest common holder's units on every frame. Local
     // zooms still move the edges, even if the final line scales happen to match.
     let (holder, scale) = match (tree, a.6, b.6) {
@@ -275,6 +273,7 @@ fn Tester::gaps_steady_faults(self : Tester, now : Double, period : Double) -> A
       !gaps_crossfading(w.under_id, b.6, w.under_fading, under_fading) => w
       _ => {
         gaps_steady.ways.set(key, GapWay::{
+          visited: true,
           top: a.2,
           under: b.2,
           top_id: a.6,
@@ -293,6 +292,7 @@ fn Tester::gaps_steady_faults(self : Tester, now : Double, period : Double) -> A
         continue
       }
     }
+    w.visited = true
     let both = (a.2 - w.top).abs() >= gaps_moving_least && (b.2 - w.under).abs() >= gaps_moving_least
     let d = room - w.room
     w.top = a.2
@@ -331,6 +331,7 @@ fn Tester::gaps_steady_faults(self : Tester, now : Double, period : Double) -> A
     } else {
       w.back = w.back + d.abs()
       if w.went >= gaps_back_least && w.back >= gaps_back_least {
+        let said = gaps_said(a.0) + " | " + gaps_said(b.0)
         let peak = w.from + w.way * w.went
         out.push(said + ": the room between them went \{w.from.to_string()} to \{peak.to_string()} and back to \{room.to_string()} at \{now.to_string()}, both moving (" +
           (if w.way > 0.0 { "opened, then closed" } else { "closed, then opened" }) +
@@ -347,8 +348,12 @@ fn Tester::gaps_steady_faults(self : Tester, now : Double, period : Double) -> A
   let gone : Array[String] = []
   for si in 0..<gaps_steady.ways.slot_len() {
     guard gaps_steady.ways.slot_live(si) else { continue }
-    let k = gaps_steady.ways.slot_key(si)
-    if !here.contains(k) { gone.push(k) }
+    let w = gaps_steady.ways.slot_val(si)
+    if w.visited {
+      w.visited = false
+    } else {
+      gone.push(gaps_steady.ways.slot_key(si))
+    }
   }
   for k in gone {
     gaps_steady.ways.remove(k)

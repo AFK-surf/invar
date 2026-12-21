@@ -197,7 +197,8 @@ fn drawn_hash() -> Int64 {
   let named = image_numbers(c)
   let keys = glyph_keys_by_uv()
   for k in 0..<c.ninst {
-    for j in 0..<inst_size {
+    let base = k * inst_size
+    for j in 0..<40 {
       let x = inst_named(c, named, keys, k, j)
       // (a clip's corners' radii only where it has them: a picture with no rounded clip hashed as before they were kept;
       // a box's corners only where they are each its own, not all its radius)
@@ -207,15 +208,18 @@ fn drawn_hash() -> Int64 {
       if j >= 36 && j < 40 && x == c.inst[k * inst_size + 4].to_double() {
         continue
       }
-      // (its outer clip only where it has one: drawn as before they were kept elsewhere)
-      if j >= 40 && j < 60 && !inst_has_outer(c.inst, k * inst_size) {
-        continue
-      }
-      // (its rounded shape's rect only where it has one: a picture with none hashed as before)
-      if j >= 60 && !inst_has_round(c.inst, k * inst_size) {
-        continue
-      }
       h = hash_mix(h, (x * 64.0).round().to_int64())
+    }
+    // These slots have no image or glyph IDs. Each clip predicate is constant for the instance.
+    if inst_has_outer(c.inst, base) {
+      for j in 40..<60 {
+        h = hash_mix(h, (c.inst[base + j].to_double() * 64.0).round().to_int64())
+      }
+    }
+    if inst_has_round(c.inst, base) {
+      for j in 60..<inst_size {
+        h = hash_mix(h, (c.inst[base + j].to_double() * 64.0).round().to_int64())
+      }
     }
     // a stream's picture: its frame's size and time (stream.pion)
     if c.inst[k * inst_size + 5] == 4.0f {
