@@ -1028,6 +1028,12 @@ pub fn run_all_cpu(filter : String) -> Array[BenchResult] {
   if want("scene_encode_2k_and_damage_1") {
     out.push(bench_scene_encode_2k_and_damage_1().result)
   }
+  if want("damage_list_own_scroll_3x") {
+    out.push(bench_damage_list_own_scroll_3x().result)
+  }
+  if want("damage_list_tinted_image_scroll_3x") {
+    out.push(bench_damage_list_tinted_image_scroll_3x().result)
+  }
   if want("text_unicode_wrap_cjk") {
     out.push(bench_text_unicode_wrap_cjk())
   }

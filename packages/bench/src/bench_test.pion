@@ -200,3 +200,36 @@ test "bench: Linux /proc/self/status VmHWM parser" {
   debug_assert(parse_linux_vmhwm_kb("Name:\tfoo\nVmRSS:\t2048 kB\n") == 0L, "missing VmHWM returns 0")
   debug_assert(parse_linux_vmhwm_kb("") == 0L, "empty input returns 0")
 }
+
+fn dl_assert_scrolled(m : DamageListMetrics, label : String) -> Unit {
+  debug_assert(m.result.checksum != 0L, label + ": checksum non-zero")
+  debug_assert(m.rows == 40 && m.own_insts == 240, label + ": 40 rows, 240 own instances")
+  debug_assert(m.shift_hits == m.frames, label + ": every frame shifts, got " + m.shift_hits.to_string() + "/" + m.frames.to_string())
+  debug_assert(m.whole_dirty == 0, label + ": no frame drawn whole, got " + m.whole_dirty.to_string())
+  debug_assert(m.min_dirty_rects > 0, label + ": every frame has dirty rects")
+  debug_assert(
+    m.dirty_area_pct > 0.0 && m.dirty_area_pct < 25.0,
+    label + ": dirty area under 25%, got " + m.dirty_area_pct.to_string(),
+  )
+}
+
+test "bench: damage_list_own_scroll_3x shifts every frame" {
+  dl_assert_scrolled(bench_damage_list_own_scroll_3x(warmup=1, iters=4), "own")
+}
+
+test "bench: damage_list_tinted_image_scroll_3x shifts every frame with rows changed" {
+  let m = bench_damage_list_tinted_image_scroll_3x(warmup=1, iters=4)
+  dl_assert_scrolled(m, "tinted")
+  let plain = bench_damage_list_scroll("plain", tinted=true, changes=false, warmup=1, iters=4)
+  dl_assert_scrolled(plain, "tinted plain")
+  debug_assert(m.dirty_rects == plain.dirty_rects + 2, "each changed row adds one rect, got " + m.dirty_rects.to_string())
+  debug_assert(m.dirty_area_pct > plain.dirty_area_pct, "changed rows redraw more than the scroll alone")
+}
+
+test "bench: damage list scroll without shift_ok never shifts" {
+  for tinted in [false, true] {
+    let m = bench_damage_list_scroll("off", tinted~, changes=tinted, shift_ok=false, warmup=1, iters=4)
+    debug_assert(m.shift_hits == 0, "no shift with shift_ok off")
+    debug_assert(m.whole_dirty > 0 || m.dirty_area_pct >= 25.0, "without a shift the scroll redraws most of the window")
+  }
+}
