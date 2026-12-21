@@ -1,0 +1,244 @@
+// ── damage_list_own_scroll_3x / damage_list_tinted_image_scroll_3x ────
+// CPU-only `damage::Damage::next` cost of a list of 40 rows at 3x scrolled one row and back each frame: two list groups
+// (100: rows 10..49, 101: rows 11..50) drawn in turn, each row a header (its row's box, a group of its own) followed by
+// six instances the list holds itself (an icon at each end, four glyphs between: 240 of them). Every frame takes the
+// list scroll path (`Damage::list_diff_rows`) and pairs the list's own instances across the shift
+// (`Damage::list_own_pair`).
+//   1. `damage_list_own_scroll_3x`: plain box icons (kind 0) and glyphs (kind 1); nothing but the scroll changes.
+//   2. `damage_list_tinted_image_scroll_3x`: template-tinted pictures (kind 4: uv 0,0,1,1, texture below
+//      `damage::stream_tex_base`, pad.z -1) at each end; two visible rows of list 101 draw their left icon and glyphs
+//      retinted, so each frame also pairs those rows' own apart and redraws only what changed in them (two small
+//      rects).
+
+let dl_w : Double = 400.0
+let dl_h : Double = 600.0
+let dl_rows : Int = 40
+let dl_gap : Double = 56.0
+let dl_scale : Double = 3.0
+let dl_inst_size : Int = 64
+
+pub struct DamageListMetrics {
+  pub result : BenchResult
+  pub rows : Int
+  pub own_insts : Int
+  pub frames : Int
+  /// Dirty rects of the last measured frame.
+  pub dirty_rects : Int
+  /// Fewest dirty rects of any measured frame.
+  pub min_dirty_rects : Int
+  /// Measured frames drawn whole.
+  pub whole_dirty : Int
+  /// Measured frames whose damage took a scroll shift (`Damage::shift` is `Some`).
+  pub shift_hits : Int
+  /// Largest dirty area of any measured frame, as a share of the window.
+  pub dirty_area_pct : Double
+}
+
+/// A box (kind 0) or glyph (kind 1) `w` x `h` at (`x`, `y`), its colour by `tone`, cut to the window.
+fn dl_inst(x : Double, y : Double, w : Double, h : Double, kind : Int, tone : Double) -> FixedArray[Float] {
+  let g = FixedArray::make(dl_inst_size, 0.0f)
+  g[0] = x.to_float()
+  g[1] = y.to_float()
+  g[2] = w.to_float()
+  g[3] = h.to_float()
+  g[5] = Float::from_int(kind)
+  g[8] = tone.to_float()
+  g[9] = 0.4
+  g[10] = 0.8
+  g[11] = 1.0
+  g[18] = dl_w.to_float()
+  g[19] = dl_h.to_float()
+  g
+}
+
+/// A picture tinted as a template (kind 4) 24 x 24 at (`x`, `y`): its tint by `tone`, its whole texture `tex` (uv
+/// 0,0,1,1), cut to the window, pad.z -1.
+fn dl_icon(x : Double, y : Double, tone : Double, tex : Int) -> FixedArray[Float] {
+  let g = dl_inst(x, y, 24.0, 24.0, 4, tone)
+  g[14] = 1.0
+  g[15] = 1.0
+  g[20] = Float::from_int(tex)
+  g[22] = -1.0
+  g
+}
+
+/// Row `id`'s own six at `y`: an icon at each end, four glyphs between; `alt` retints the left icon and glyphs.
+fn dl_own(id : Int, y : Double, tinted : Bool, alt : Bool) -> Array[FixedArray[Float]] {
+  let shade = if alt { 0.35 } else { 0.0 }
+  let glyph = fn(x : Double, k : Int) -> FixedArray[Float] {
+    dl_inst(x, y + 18.0, 10.0, 16.0, 1, 0.1 + (id % k).to_double() * 0.1 + shade)
+  }
+  let left = if tinted { dl_icon(24.0, y + 14.0, 0.2 + shade, 3 + id % 4) } else { dl_inst(24.0, y + 14.0, 24.0, 24.0, 0, 0.2 + shade) }
+  let right = if tinted { dl_icon(352.0, y + 14.0, 0.6, 9) } else { dl_inst(352.0, y + 14.0, 24.0, 24.0, 0, 0.6) }
+  [left, glyph(60.0, 5), glyph(72.0, 3), glyph(84.0, 7), glyph(96.0, 2), right]
+}
+
+/// List group `list`: rows `from` on, `dl_gap` apart, each its row's header (group `id`) then its own six
+/// (`alt(id)` retinted); as many instances as its header stands for.
+fn dl_list(d : damage::Damage, list : Int, from : Int, tinted : Bool, alt : (Int) -> Bool) -> Int {
+  let n = dl_rows * 7
+  let g = FixedArray::make(n * dl_inst_size, 0.0f)
+  let moves = FixedArray::make(n, 15)
+  let mut k = 0
+  for i in 0..<dl_rows {
+    let y = i.to_double() * dl_gap
+    let id = from + i
+    let o = k * dl_inst_size
+    g[o + 1] = y.to_float()
+    g[o + 5] = 13.0
+    g[o + 12] = Float::from_int(id)
+    g[o + 14] = 1.0
+    k += 1
+    for a in dl_own(id, y, tinted, alt(id)) {
+      for s in 0..<dl_inst_size {
+        g[k * dl_inst_size + s] = a[s]
+      }
+      k += 1
+    }
+  }
+  d.group_set(list, g, n, moves~)
+  n
+}
+
+/// A frame: a white ground, then list `list`'s header standing for its `n` instances (the room after it, unwritten),
+/// cut to the window.
+fn dl_frame(list : Int, n : Int) -> FixedArray[Float] {
+  let a = FixedArray::make((1 + n) * dl_inst_size, 0.0f)
+  a[2] = dl_w.to_float()
+  a[3] = dl_h.to_float()
+  for s in 8..<12 {
+    a[s] = 1.0
+  }
+  a[18] = dl_w.to_float()
+  a[19] = dl_h.to_float()
+  let o = dl_inst_size
+  a[o + 5] = 13.0
+  a[o + 12] = Float::from_int(list)
+  a[o + 14] = Float::from_int(n)
+  a[o + 18] = dl_w.to_float()
+  a[o + 19] = dl_h.to_float()
+  a
+}
+
+/// Row `id`'s group: its box 368 x 52, its colour by `tone`.
+fn dl_row(d : damage::Damage, id : Int, tone : Double) -> Unit {
+  d.group_set(id, dl_inst(16.0, 0.0, 368.0, 52.0, 0, tone), 1, moves=FixedArray::make(1, 15))
+}
+
+/// The rows list 101 draws changed (their left icon and glyphs retinted), both visible in either frame.
+fn dl_changed(id : Int) -> Bool {
+  id == 14 || id == 18
+}
+
+/// A damage holding the rows' groups and both lists, and a frame of each: the first drawn.
+fn dl_setup(tinted : Bool, changes : Bool, shift_ok : Bool) -> (damage::Damage, FixedArray[Float], FixedArray[Float]) {
+  let d = damage::Damage::new()
+  for id in 10..<(11 + dl_rows) {
+    dl_row(d, id, id.to_double() / 100.0)
+  }
+  let none = fn(_id : Int) -> Bool { false }
+  let a = dl_frame(100, dl_list(d, 100, 10, tinted, none))
+  let b = dl_frame(101, dl_list(d, 101, 11, tinted, if changes { dl_changed } else { none }))
+  dl_next(d, a, shift_ok) |> ignore
+  (d, a, b)
+}
+
+fn dl_next(d : damage::Damage, a : FixedArray[Float], shift_ok : Bool) -> Array[(Double, Double, Double, Double)] {
+  d.next(a, a.length() / dl_inst_size, dl_w, dl_h, dl_scale, 1.0, 1.0, 1.0, groups=true, shift_ok~)
+}
+
+/// The list scrolled a row and back `warmup` + `iters` frames, each frame's `Damage::next` timed. `shift_ok` false
+/// turns the scroll path off (the counter-check: every frame then redraws without a shift).
+pub fn bench_damage_list_scroll(
+  name : String,
+  tinted~ : Bool,
+  changes~ : Bool,
+  shift_ok~ : Bool = true,
+  warmup~ : Int = 5,
+  iters~ : Int = 60,
+) -> DamageListMetrics {
+  let (d, a, b) = dl_setup(tinted, changes, shift_ok)
+  let mut on = false
+  for _ in 0..<warmup {
+    on = !on
+    dl_next(d, if on { b } else { a }, shift_ok) |> ignore
+  }
+  let samples : Array[Double] = []
+  let mut checksum : Int64 = 1469598103934665603L
+  let mut last_rects = 0
+  let mut min_rects = -1
+  let mut whole = 0
+  let mut shifts = 0
+  let mut max_pct = 0.0
+  let window = dl_w * dl_h
+  let hw = hw_sampler()
+  for _ in 0..<iters {
+    on = !on
+    let frame = if on { b } else { a }
+    hw.begin()
+    let t0 = now_ms()
+    let rects = dl_next(d, frame, shift_ok)
+    let t1 = now_ms()
+    hw.end()
+    samples.push(t1 - t0)
+    let shift = d.shift()
+    if shift is Some(_) {
+      shifts += 1
+    }
+    let mut area = 0.0
+    let mut is_whole = false
+    for r in rects {
+      let (_, _, rw, rh) = r
+      if rw < 0.0 || rh < 0.0 {
+        is_whole = true
+      } else {
+        area = area + rw * rh
+      }
+    }
+    if is_whole {
+      whole += 1
+      area = window
+    }
+    let pct = area * 100.0 / window
+    if pct > max_pct {
+      max_pct = pct
+    }
+    last_rects = rects.length()
+    if min_rects < 0 || last_rects < min_rects {
+      min_rects = last_rects
+    }
+    let dy = match shift {
+      Some(s) => s.dy_px
+      None => 0
+    }
+    checksum = mix_hash(checksum, (last_rects * 97 + area.round().to_int() + dy * 13).to_int64())
+  }
+  let own = dl_rows * 6
+  let counters = [
+    counter_int("rows", dl_rows),
+    counter_int("own_insts", own),
+    counter_int("dirty_rects", last_rects),
+    counter_int("whole_dirty", whole),
+    counter_int("shift_hits", shifts),
+    counter_f("dirty_area_pct", max_pct, digits=4),
+  ]
+  DamageListMetrics::{
+    result: summarize_samples(name, samples, checksum, hw.with_counters(counters)),
+    rows: dl_rows,
+    own_insts: own,
+    frames: iters,
+    dirty_rects: last_rects,
+    min_dirty_rects: if min_rects < 0 { 0 } else { min_rects },
+    whole_dirty: whole,
+    shift_hits: shifts,
+    dirty_area_pct: max_pct,
+  }
+}
+
+pub fn bench_damage_list_own_scroll_3x(warmup~ : Int = 5, iters~ : Int = 60) -> DamageListMetrics {
+  bench_damage_list_scroll("damage_list_own_scroll_3x", tinted=false, changes=false, warmup~, iters~)
+}
+
+pub fn bench_damage_list_tinted_image_scroll_3x(warmup~ : Int = 5, iters~ : Int = 60) -> DamageListMetrics {
+  bench_damage_list_scroll("damage_list_tinted_image_scroll_3x", tinted=true, changes=true, warmup~, iters~)
+}
