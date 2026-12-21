@@ -27,6 +27,21 @@ final class RawPremul {
         return new int[]{(int) w, (int) h};
     }
 
+    /**
+     * Levels of a full mipmap chain for a w x h texture (level 0 included), at most 16: the native hosts' count
+     * (cr_mips.h mb_cr_mip_count), so every host's sampler picks the same level.
+     */
+    static int mipCount(int w, int h) {
+        if (w <= 0 || h <= 0) return 1;
+        int mips = 1;
+        int m = Math.max(w, h);
+        while (m > 1 && mips < 16) {
+            m >>>= 1;
+            mips++;
+        }
+        return mips;
+    }
+
     static int[] targetSize(int w, int h, int maxPx) {
         if (maxPx <= 0 || (w <= maxPx && h <= maxPx)) return new int[]{w, h};
         double k = (double) maxPx / (double) Math.max(w, h);
