@@ -228,3 +228,284 @@ test "outgoing: old handles cannot mutate reused IDs on a replacement host" {
   if appended != 2 || finished != 2 { panic("missing callback") }
   set_host(saved)
 }
+
+test "outgoing: a partial host drop keeps later host posts behind earlier install replies" {
+  let saved = host()
+  let queue : Array[(String, String)] = [("chA", "A"), ("chB", "B")]
+  let h = Host::noop()
+  h.post_take = fn() { queue.length() }
+  h.post_peek_bytes = fn() {
+    if queue.is_empty() { -1 } else { (queue[0].0 + queue[0].1).to_bytes().length() }
+  }
+  h.post_next = fn() {
+    if queue.is_empty() { return Option::None }
+    let (ch, json) = queue.remove(0)
+    Some((ch, json, Bytes::new(0)))
+  }
+  h.post_drop = fn(channel) {
+    let kept : Array[(String, String)] = []
+    for m in queue {
+      if m.0 != channel { kept.push(m) }
+    }
+    queue.clear()
+    for m in kept { queue.push(m) }
+    true
+  }
+  set_host(h)
+  install_package_begin("I1") |> ignore
+  if post_take() != 3 { panic("first snapshot") }
+  if !post_drop("chA") || post_peek_bytes() != 4 { panic("partial drop") }
+  if post_take() != 2 { panic("trimmed snapshot") }
+  queue.push(("chC", "C"))
+  if post_take() != 3 { panic("new host post") }
+  expect_outgoing_post("chB", "B")
+  expect_outgoing_post(system_channel, rejected_install_json("I1"))
+  expect_outgoing_post("chC", "C")
+  if post_next() is Some(_) || post_take() != 0 { panic("extra post") }
+  set_host(saved)
+}
+
+fn outgoing_counting_host(ended : Array[String]) -> Host {
+  let h = Host::noop()
+  let mut next = 0
+  h.ip_begin = fn(_) {
+    next += 1
+    next
+  }
+  h.sh_begin = fn(_, _) {
+    next += 1
+    next
+  }
+  h.ip_append = fn(_, _) { true }
+  h.sh_append = h.ip_append
+  h.sh_finish = fn(_) { true }
+  h.ip_end = fn(id) { ended.push("ip" + id.to_string()) }
+  h.sh_end = fn(id) { ended.push("sh" + id.to_string()) }
+  h
+}
+
+fn outgoing_ended(ended : Array[String]) -> String {
+  let mut s = ""
+  for e in ended { s = s + e + ";" }
+  s
+}
+
+test "outgoing: replacing the host ends its open streams exactly once" {
+  let saved = host()
+  let ended : Array[String] = []
+  let first = outgoing_counting_host(ended)
+  set_host(first)
+  let pkg = match install_package_begin("open") { Some(v) => v, None => panic("install") }
+  let file = match share_begin("open", "") { Some(v) => v, None => panic("share") }
+  let done_pkg = match install_package_begin("done") { Some(v) => v, None => panic("install") }
+  let done_file = match share_begin("done", "") { Some(v) => v, None => panic("share") }
+  done_pkg.finish()
+  if !done_file.finish() { panic("finish") }
+  let second_ended : Array[String] = []
+  set_host(outgoing_counting_host(second_ended))
+  if outgoing_ended(ended) != "ip1;sh2;" { panic("old host ends: " + outgoing_ended(ended)) }
+  pkg.end()
+  file.end()
+  set_host(Host::noop())
+  if outgoing_ended(ended) != "ip1;sh2;" || !second_ended.is_empty() { panic("ended twice") }
+  set_host(saved)
+}
+
+test "outgoing: a host replaced inside begin ends the new stream on the old host" {
+  let saved = host()
+  let ended : Array[String] = []
+  let first = outgoing_counting_host(ended)
+  let second_ended : Array[String] = []
+  let second = outgoing_counting_host(second_ended)
+  first.ip_begin = fn(_) {
+    set_host(second)
+    5
+  }
+  first.sh_begin = fn(_, _) {
+    set_host(second)
+    6
+  }
+  set_host(first)
+  if install_package_begin("x") is Some(_) { panic("install kept") }
+  if outgoing_ended(ended) != "ip5;" { panic("install end: " + outgoing_ended(ended)) }
+  set_host(first)
+  if share_begin("x", "") is Some(_) { panic("share kept") }
+  if outgoing_ended(ended) != "ip5;sh6;" { panic("share end: " + outgoing_ended(ended)) }
+  set_host(Host::noop())
+  if !second_ended.is_empty() { panic("second host ended") }
+  set_host(saved)
+}
+
+test "outgoing: a host replaced inside finish or end closes nothing twice" {
+  let saved = host()
+  let ended : Array[String] = []
+  let first = outgoing_counting_host(ended)
+  let second_ended : Array[String] = []
+  let second = outgoing_counting_host(second_ended)
+  let mut finished = 0
+  first.ip_finish = fn(_) {
+    finished += 1
+    set_host(second)
+  }
+  set_host(first)
+  let pkg = match install_package_begin("a") { Some(v) => v, None => panic("install") }
+  let file = match share_begin("b", "") { Some(v) => v, None => panic("share") }
+  pkg.finish()
+  if finished != 1 || outgoing_ended(ended) != "sh2;" { panic("finish switch: " + outgoing_ended(ended)) }
+  file.end()
+  pkg.end()
+  ended.clear()
+  first.sh_end = fn(id) {
+    ended.push("sh" + id.to_string())
+    set_host(second)
+  }
+  set_host(first)
+  let pkg2 = match install_package_begin("c") { Some(v) => v, None => panic("install") }
+  let file2 = match share_begin("d", "") { Some(v) => v, None => panic("share") }
+  file2.end()
+  if outgoing_ended(ended) != "sh4;ip3;" { panic("end switch: " + outgoing_ended(ended)) }
+  file2.end()
+  pkg2.end()
+  set_host(Host::noop())
+  if outgoing_ended(ended) != "sh4;ip3;" || finished != 1 || !second_ended.is_empty() { panic("twice") }
+  set_host(saved)
+}
+
+test "outgoing: a closed handle leaves a stream that reuses its ID alone" {
+  let saved = host()
+  let h = Host::noop()
+  let mut appended = 0
+  let mut finished = 0
+  let mut ended = 0
+  h.ip_begin = fn(_) { 9 }
+  h.sh_begin = fn(_, _) { 9 }
+  h.ip_append = fn(_, _) {
+    appended += 1
+    true
+  }
+  h.sh_append = h.ip_append
+  h.ip_finish = fn(_) { finished += 1 }
+  h.sh_finish = fn(_) {
+    finished += 1
+    true
+  }
+  h.ip_end = fn(_) { ended += 1 }
+  h.sh_end = h.ip_end
+  set_host(h)
+  let old_pkg = match install_package_begin("a") { Some(v) => v, None => panic("install") }
+  let old_file = match share_begin("a", "") { Some(v) => v, None => panic("share") }
+  old_pkg.finish()
+  old_file.end()
+  let pkg = match install_package_begin("b") { Some(v) => v, None => panic("install") }
+  let file = match share_begin("b", "") { Some(v) => v, None => panic("share") }
+  let data = "x".to_bytes()
+  if old_pkg.append(data) || old_file.append(data) || old_file.finish() { panic("closed handle") }
+  old_pkg.finish()
+  old_pkg.end()
+  old_file.end()
+  if appended != 0 || finished != 1 || ended != 1 { panic("closed handle reached the host") }
+  if !pkg.append(data) || !file.append(data) || !file.finish() { panic("new stream") }
+  pkg.end()
+  if appended != 2 || finished != 2 || ended != 2 { panic("new stream callbacks") }
+  set_host(saved)
+}
+
+fn outgoing_channel_host(queue : Array[(String, String)]) -> Host {
+  let h = Host::noop()
+  h.post_take = fn() { queue.length() }
+  h.post_peek_bytes = fn() {
+    if queue.is_empty() { -1 } else { (queue[0].0 + queue[0].1).to_bytes().length() }
+  }
+  h.post_next = fn() {
+    if queue.is_empty() { return Option::None }
+    let (ch, json) = queue.remove(0)
+    Some((ch, json, Bytes::new(0)))
+  }
+  h.post_drop = fn(channel) {
+    let kept : Array[(String, String)] = []
+    for m in queue {
+      if m.0 != channel { kept.push(m) }
+    }
+    queue.clear()
+    for m in kept { queue.push(m) }
+    true
+  }
+  h
+}
+
+test "outgoing: a partial drop of a later host segment keeps the earlier host post first" {
+  let saved = host()
+  let queue : Array[(String, String)] = [("chA", "A")]
+  set_host(outgoing_channel_host(queue))
+  install_package_begin("I") |> ignore
+  if post_take() != 2 { panic("first snapshot") }
+  queue.push(("chB", "B"))
+  if post_take() != 3 { panic("second snapshot") }
+  if !post_drop("chB") || post_take() != 2 { panic("trimmed snapshot") }
+  if post_peek_bytes() != 4 { panic("host post first") }
+  expect_outgoing_post("chA", "A")
+  expect_outgoing_post(system_channel, rejected_install_json("I"))
+  if post_next() is Some(_) || post_take() != 0 { panic("extra post") }
+  set_host(saved)
+}
+
+test "outgoing: a host replaced inside append ends the stream once on the old host" {
+  let saved = host()
+  let ended : Array[String] = []
+  let first = outgoing_counting_host(ended)
+  let second_ended : Array[String] = []
+  let second = outgoing_counting_host(second_ended)
+  first.ip_append = fn(_, _) {
+    set_host(second)
+    true
+  }
+  first.sh_append = first.ip_append
+  set_host(first)
+  let pkg = match install_package_begin("a") { Some(v) => v, None => panic("install") }
+  let data = "x".to_bytes()
+  if !pkg.append(data) || outgoing_ended(ended) != "ip1;" { panic("install append: " + outgoing_ended(ended)) }
+  if pkg.append(data) { panic("stale install append") }
+  pkg.finish()
+  pkg.end()
+  set_host(first)
+  let file = match share_begin("b", "") { Some(v) => v, None => panic("share") }
+  if !file.append(data) || outgoing_ended(ended) != "ip1;sh2;" { panic("share append: " + outgoing_ended(ended)) }
+  if file.append(data) || file.finish() { panic("stale share") }
+  file.end()
+  set_host(Host::noop())
+  if outgoing_ended(ended) != "ip1;sh2;" || !second_ended.is_empty() { panic("ended twice") }
+  set_host(saved)
+}
+
+test "outgoing: a host replaced while set_host ends old streams leaves the new stream open" {
+  let saved = host()
+  let ended : Array[String] = []
+  let first = outgoing_counting_host(ended)
+  let second_ended : Array[String] = []
+  let second = outgoing_counting_host(second_ended)
+  let third_ended : Array[String] = []
+  let third = outgoing_counting_host(third_ended)
+  let mut appended = 0
+  third.ip_append = fn(_, _) {
+    appended += 1
+    true
+  }
+  let fresh : Array[PackageInstall] = []
+  first.ip_end = fn(id) {
+    ended.push("ip" + id.to_string())
+    set_host(third)
+    match install_package_begin("fresh") {
+      Some(v) => fresh.push(v)
+      None => panic("third install")
+    }
+  }
+  set_host(first)
+  install_package_begin("a") |> ignore
+  share_begin("b", "") |> ignore
+  set_host(second)
+  if outgoing_ended(ended) != "ip1;sh2;" || fresh.length() != 1 { panic("outer ends: " + outgoing_ended(ended)) }
+  if !fresh[0].append("x".to_bytes()) || appended != 1 || !third_ended.is_empty() { panic("fresh stream") }
+  set_host(Host::noop())
+  if outgoing_ended(third_ended) != "ip1;" || outgoing_ended(ended) != "ip1;sh2;" || !second_ended.is_empty() { panic("final ends") }
+  set_host(saved)
+}

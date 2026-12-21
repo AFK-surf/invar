@@ -4,34 +4,93 @@
 pub struct PackageInstall {
   priv id : Int
   priv gen : Int
+  priv serial : Int
+}
+
+// Streams the current host opened and nobody has finished or ended yet, as (serial, host ID). `set_host` ends them
+// on the host that opened them. Each handle owns a serial of its own, so once it has closed its stream it no longer
+// reaches a later stream to which the host gave the same ID.
+struct OpenStreams {
+  installs : Array[(Int, Int)]
+  shares : Array[(Int, Int)]
+  mut serial : Int
+}
+
+let open_streams : OpenStreams = OpenStreams::{ installs: [], shares: [], serial: 0 }
+
+fn open_stream(streams : Array[(Int, Int)], id : Int) -> Int {
+  open_streams.serial += 1
+  streams.push((open_streams.serial, id))
+  open_streams.serial
+}
+
+fn is_open_stream(streams : Array[(Int, Int)], gen : Int, serial : Int) -> Bool {
+  if gen != host_gen.v { return false }
+  for i in 0..<streams.length() {
+    if streams[i].0 == serial { return true }
+  }
+  false
+}
+
+// Forgets the stream before its host is told, so a callback that switches hosts cannot close it twice.
+fn close_open_stream(streams : Array[(Int, Int)], gen : Int, serial : Int) -> Bool {
+  if gen != host_gen.v { return false }
+  for i in 0..<streams.length() {
+    if streams[i].0 == serial {
+      let _ = streams.remove(i)
+      return true
+    }
+  }
+  false
+}
+
+// Hands the host IDs of the open streams to `set_host` and forgets them, before any old host callback can run.
+fn take_open_streams() -> (Array[Int], Array[Int]) {
+  let installs : Array[Int] = []
+  let shares : Array[Int] = []
+  for s in open_streams.installs { installs.push(s.1) }
+  for s in open_streams.shares { shares.push(s.1) }
+  open_streams.installs.clear()
+  open_streams.shares.clear()
+  (installs, shares)
 }
 
 ///|
 /// UI/render thread only. None means the host posted an install error or permission request on the system channel.
 pub fn install_package_begin(name : String) -> Option[PackageInstall] {
-  let id = (current.v.ip_begin)(name)
-  if id == 0 { Option::None } else { Some(PackageInstall::{ id: id, gen: host_gen.v }) }
+  let h = current.v
+  let gen = host_gen.v
+  let id = (h.ip_begin)(name)
+  if id == 0 { return Option::None }
+  // The host was replaced inside `ip_begin`: nobody could ever close this stream.
+  if host_gen.v != gen {
+    (h.ip_end)(id)
+    return Option::None
+  }
+  Some(PackageInstall::{ id: id, gen: gen, serial: open_stream(open_streams.installs, id) })
 }
 
 ///|
 /// Append a chunk. On failure, end the stream.
 pub fn PackageInstall::append(self : PackageInstall, data : Bytes) -> Bool {
-  if self.gen != host_gen.v { return false }
+  if !is_open_stream(open_streams.installs, self.gen, self.serial) { return false }
   (current.v.ip_append)(self.id, data)
 }
 
 ///|
 /// Hand the staged file to the system.
 pub fn PackageInstall::finish(self : PackageInstall) -> Unit {
-  if self.gen != host_gen.v { return () }
-  (current.v.ip_finish)(self.id)
+  let h = current.v
+  if !close_open_stream(open_streams.installs, self.gen, self.serial) { return () }
+  (h.ip_finish)(self.id)
 }
 
 ///|
 /// Discard an unfinished stream without posting a result.
 pub fn PackageInstall::end(self : PackageInstall) -> Unit {
-  if self.gen != host_gen.v { return () }
-  (current.v.ip_end)(self.id)
+  let h = current.v
+  if !close_open_stream(open_streams.installs, self.gen, self.serial) { return () }
+  (h.ip_end)(self.id)
 }
 
 ///|
@@ -40,34 +99,45 @@ pub fn PackageInstall::end(self : PackageInstall) -> Unit {
 pub struct ShareFile {
   priv id : Int
   priv gen : Int
+  priv serial : Int
 }
 
 ///|
 /// UI/render thread only. None means the host cannot share this file.
 pub fn share_begin(name : String, mime : String) -> Option[ShareFile] {
-  let id = (current.v.sh_begin)(name, mime)
-  if id == 0 { Option::None } else { Some(ShareFile::{ id: id, gen: host_gen.v }) }
+  let h = current.v
+  let gen = host_gen.v
+  let id = (h.sh_begin)(name, mime)
+  if id == 0 { return Option::None }
+  // The host was replaced inside `sh_begin`: nobody could ever close this stream.
+  if host_gen.v != gen {
+    (h.sh_end)(id)
+    return Option::None
+  }
+  Some(ShareFile::{ id: id, gen: gen, serial: open_stream(open_streams.shares, id) })
 }
 
 ///|
 /// Append a chunk. On failure, end the stream.
 pub fn ShareFile::append(self : ShareFile, data : Bytes) -> Bool {
-  if self.gen != host_gen.v { return false }
+  if !is_open_stream(open_streams.shares, self.gen, self.serial) { return false }
   (current.v.sh_append)(self.id, data)
 }
 
 ///|
 /// Hand the staged file to the system.
 pub fn ShareFile::finish(self : ShareFile) -> Bool {
-  if self.gen != host_gen.v { return false }
-  (current.v.sh_finish)(self.id)
+  let h = current.v
+  if !close_open_stream(open_streams.shares, self.gen, self.serial) { return false }
+  (h.sh_finish)(self.id)
 }
 
 ///|
 /// Discard an unfinished stream without posting a result.
 pub fn ShareFile::end(self : ShareFile) -> Unit {
-  if self.gen != host_gen.v { return () }
-  (current.v.sh_end)(self.id)
+  let h = current.v
+  if !close_open_stream(open_streams.shares, self.gen, self.serial) { return () }
+  (h.sh_end)(self.id)
 }
 
 // Hosts may replace every post callback and still inherit the default installer.
@@ -125,6 +195,26 @@ fn InstallPosts::advance(self : InstallPosts) -> Unit {
     self.head = 0
     self.taken = 0
   }
+}
+
+// The host's unread count shrank without reaching zero: `post_drop` removed some of its taken messages. Forget the
+// newest host slots first, so older unread host messages keep their place ahead of the install replies taken after
+// them, and later host messages queue behind the install replies taken before them.
+fn InstallPosts::trim_host(self : InstallPosts, excess : Int) -> Unit {
+  let mut left = if excess < self.host_tracked { excess } else { self.host_tracked }
+  if left <= 0 { return () }
+  self.host_tracked -= left
+  let mut i = self.segs.length()
+  while left > 0 && i > self.seg_head {
+    i -= 1
+    let seg = self.segs[i]
+    if !seg.is_install {
+      let cut = if left < seg.count { left } else { seg.count }
+      seg.count -= cut
+      left -= cut
+    }
+  }
+  self.advance()
 }
 
 fn InstallPosts::drop_segments(self : InstallPosts, is_install : Bool) -> Unit {
