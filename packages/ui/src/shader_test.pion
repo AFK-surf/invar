@@ -1020,3 +1020,313 @@ test "ShaderTarget: rev_sig sees updated layer_tex_rev across all 4 shader.pion 
   tgt.destroy()
   t.dispose()
 }
+
+test "ui: texture_import_to_target lifecycle, guards, gpu_reset, concurrent run, reentrancy, and window close" {
+  let t = Tester::tree(fn(_r : view::View) { () }, windows_beside=true)
+  sh_check(!texture_import_supported(), "default Tester has texture_import_supported == false")
+  sh_check(texture_import_waiters.is_empty(), "waiter table starts empty")
+  let nohook_tgt = ShaderTarget::new(16, 16)
+  let nohook_called = [0]
+  sh_check(
+    !texture_import_to_target(99, 16, 16, nohook_tgt, fn(_) { nohook_called[0] += 1 }),
+    "import without hooks returns false",
+  )
+  sh_check(nohook_called[0] == 0, "rejected import without hooks does not call on_done")
+  nohook_tgt.destroy()
+
+  let starts : Array[(Int, Int, Int, Int, Bool)] = []
+  let next_req = [10]
+  hostapi::set_layer_import_hooks(
+    fn() -> Bool { true },
+    fn(frame : Int, lid : Int, w : Int, h : Int, mips : Bool) -> Int {
+      starts.push((frame, lid, w, h, mips))
+      next_req[0] = next_req[0] + 1
+      next_req[0]
+    },
+  )
+  hostapi::set_shader_hooks(
+    fn(_id, _m, _g, _h) { true },
+    fn(_id) { () },
+    fn(_sid, _lid, _pw, _ph, _u, _nu, _tids, _nt, _flags) { true },
+  )
+  sh_check(texture_import_supported(), "texture_import_supported reflects installed hook")
+
+  // 1) Accepted -> event 1: size & rev updated BEFORE on_done(true), each exactly once
+  let tgt = ShaderTarget::new(16, 16)
+  let log1 : Array[(Bool, Int, Int, Int)] = []
+  sh_check(
+    texture_import_to_target(100, 48, 32, tgt, fn(ok : Bool) {
+      log1.push((ok, tgt.width(), tgt.height(), tgt.rev()))
+    }),
+    "import accepted",
+  )
+  let req1 = next_req[0]
+  sh_check(starts.length() == 1 && starts[0] == (100, tgt.layer_id(), 48, 32, false), "hook received args")
+  sh_check(tgt.width() == 16 && tgt.height() == 16 && tgt.rev() == 0, "not updated before event")
+  // Duplicate concurrent import on same target rejected
+  let dup_called = [0]
+  sh_check(
+    !texture_import_to_target(101, 48, 32, tgt, fn(_) { dup_called[0] += 1 }),
+    "duplicate in-flight import on same target must return false",
+  )
+  sh_check(dup_called[0] == 0 && starts.length() == 1, "rejected duplicate does not call hook or on_done")
+
+  on_outside(hostapi::outside_layer_import, req1, 1)
+  sh_check(log1.length() == 1, "on_done called once on event 1")
+  sh_check(log1[0] == (true, 48, 32, 1), "size and rev updated before on_done(true)")
+  // Late duplicate event ignored
+  on_outside(hostapi::outside_layer_import, req1, 1)
+  sh_check(log1.length() == 1 && tgt.rev() == 1, "duplicate event ignored")
+
+  // 2) Event 0 -> on_done(false), size & rev unchanged
+  let log2 : Array[(Bool, Int, Int, Int)] = []
+  sh_check(
+    texture_import_to_target(102, 64, 64, tgt, fn(ok : Bool) {
+      log2.push((ok, tgt.width(), tgt.height(), tgt.rev()))
+    }),
+    "second import accepted",
+  )
+  let req2 = next_req[0]
+  on_outside(hostapi::outside_layer_import, req2, 0)
+  sh_check(log2.length() == 1 && log2[0] == (false, 48, 32, 1), "event 0 calls on_done(false) without changing size or rev")
+
+  // 3) GPU reset while in flight -> NO callback; subsequent event 1 succeeds
+  let log3 : Array[Bool] = []
+  sh_check(
+    texture_import_to_target(103, 40, 20, tgt, fn(ok : Bool) { log3.push(ok) }),
+    "import before gpu_reset accepted",
+  )
+  let req3 = next_req[0]
+  on_outside(outside_gpu_reset, 0, 0)
+  sh_check(log3.is_empty(), "outside_gpu_reset must NOT cancel texture import waiter")
+  on_outside(hostapi::outside_layer_import, req3, 1)
+  sh_check(log3.length() == 1 && log3[0] && tgt.width() == 40 && tgt.height() == 20 && tgt.rev() == 2, "event 1 succeeds after gpu_reset")
+
+  // 4) CustomShader::run changes size while in flight -> event 1 keeps run's size & rev, still calls on_done(true)
+  guard CustomShader::compile_portable("vec4 invar_frag(vec2 uv) { return vec4(1.0, 0.0, 0.0, 1.0); }\n") is Ok(sh) else {
+    panic("compile_portable failed")
+  }
+  let log4 : Array[(Bool, Int, Int, Int)] = []
+  sh_check(
+    texture_import_to_target(104, 24, 24, tgt, fn(ok : Bool) {
+      log4.push((ok, tgt.width(), tgt.height(), tgt.rev()))
+    }),
+    "import before concurrent run accepted",
+  )
+  let req4 = next_req[0]
+  tgt.resize(60, 50)
+  sh_check(sh.run(tgt), "concurrent CustomShader::run succeeds")
+  let rev_after_run = tgt.rev()
+  on_outside(hostapi::outside_layer_import, req4, 1)
+  sh_check(log4.length() == 1 && log4[0] == (true, 60, 50, rev_after_run), "event 1 preserves concurrent run's size and rev")
+  sh.destroy()
+
+  // 5) Re-entrant import of same target inside on_done -> accepted, fires once
+  let reenter_outer : Array[Bool] = []
+  let reenter_inner : Array[Bool] = []
+  let inner_req = [0]
+  sh_check(
+    texture_import_to_target(105, 32, 32, tgt, fn(ok : Bool) {
+      reenter_outer.push(ok)
+      let acc = texture_import_to_target(106, 36, 36, tgt, fn(ok2 : Bool) {
+        reenter_inner.push(ok2)
+      })
+      sh_check(acc, "re-entrant import inside on_done must be accepted")
+      inner_req[0] = next_req[0]
+    }),
+    "outer import accepted",
+  )
+  on_outside(hostapi::outside_layer_import, next_req[0], 1)
+  sh_check(reenter_outer.length() == 1 && reenter_outer[0], "outer on_done fired once")
+  sh_check(reenter_inner.is_empty(), "inner import still pending")
+  on_outside(hostapi::outside_layer_import, inner_req[0], 1)
+  sh_check(reenter_inner.length() == 1 && reenter_inner[0] && tgt.width() == 36 && tgt.height() == 36, "inner on_done fired once")
+
+  // 6) Re-entrant destroy inside on_done -> only fires once (must not double-fire)
+  let reenter_destroy_calls = [0]
+  sh_check(
+    texture_import_to_target(107, 16, 16, tgt, fn(ok : Bool) {
+      reenter_destroy_calls[0] += 1
+      sh_check(ok, "re-entrant destroy callback gets true")
+      tgt.destroy()
+    }),
+    "import before re-entrant destroy accepted",
+  )
+  on_outside(hostapi::outside_layer_import, next_req[0], 1)
+  sh_check(reenter_destroy_calls[0] == 1 && !tgt.is_alive(), "re-entrant destroy inside on_done fires callback once")
+
+  // 7) Destroy while in flight -> on_done(false) once; late event 1 ignored
+  let tgt_d = ShaderTarget::new(16, 16)
+  let log_d : Array[Bool] = []
+  sh_check(texture_import_to_target(108, 16, 16, tgt_d, fn(ok : Bool) { log_d.push(ok) }), "import before destroy accepted")
+  let req_d = next_req[0]
+  tgt_d.destroy()
+  sh_check(log_d.length() == 1 && !log_d[0], "destroy fires on_done(false) once")
+  on_outside(hostapi::outside_layer_import, req_d, 1)
+  sh_check(log_d.length() == 1, "late event after destroy ignored")
+  let dead_called = [0]
+  sh_check(
+    !texture_import_to_target(1081, 16, 16, tgt_d, fn(_) { dead_called[0] += 1 }),
+    "import on destroyed target returns false",
+  )
+  sh_check(dead_called[0] == 0, "import on destroyed target does not call on_done")
+
+  // 8) Close secondary window while in flight -> on_done(false) once; late event 1 ignored
+  set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit { fn(_r : view::View) { () } })
+  t.draw()
+  let wid = window_open_here("imp")
+  sh_check(wid > 0, "secondary window opened")
+  let log_w : Array[Bool] = []
+  let req_w = [0]
+  as_window(wid, fn() {
+    let wt = ShaderTarget::new(16, 16)
+    sh_check(texture_import_to_target(109, 20, 20, wt, fn(ok : Bool) { log_w.push(ok) }), "secondary window import accepted")
+    req_w[0] = next_req[0]
+  })
+  sh_check(req_w[0] > 0, "secondary window started import")
+  on_outside(outside_window, wid, 0)
+  sh_check(log_w.length() == 1 && !log_w[0], "window close fires on_done(false) once")
+  on_outside(hostapi::outside_layer_import, req_w[0], 1)
+  sh_check(log_w.length() == 1, "late event after window close ignored")
+
+  // 9) Guards: float16 target, stream-attached target, destroyed target, invalid args, mipmaps OR
+  let f16_tgt = ShaderTarget::new(16, 16, float16=true)
+  sh_check(!texture_import_to_target(110, 16, 16, f16_tgt, fn(_) { () }), "float16 target rejected")
+  f16_tgt.destroy()
+
+  let stream_tgt = ShaderTarget::new(16, 16)
+  hostapi::set_display_capture_stream_hooks(
+    fn(_wid, _lid, _fps, _dim, _mips) { 77 },
+    fn(_h) { () },
+  )
+  let sh_handle = display_capture_stream_start(0, stream_tgt)
+  sh_check(sh_handle == 77, "stream started on target")
+  sh_check(!texture_import_to_target(111, 16, 16, stream_tgt, fn(_) { () }), "stream-attached target rejected")
+  display_capture_stream_stop(sh_handle)
+  stream_tgt.destroy()
+
+  let mip_tgt = ShaderTarget::new(16, 16, mipmaps=true)
+  sh_check(!texture_import_to_target(0, 16, 16, mip_tgt, fn(_) { () }), "frame <= 0 rejected")
+  sh_check(!texture_import_to_target(112, 0, 16, mip_tgt, fn(_) { () }), "width <= 0 rejected")
+  sh_check(!texture_import_to_target(112, 16, -1, mip_tgt, fn(_) { () }), "height <= 0 rejected")
+  let before_n = starts.length()
+  let dispose_called = [0]
+  sh_check(texture_import_to_target(112, 16, 16, mip_tgt, fn(_) { dispose_called[0] += 1 }), "mip target accepted")
+  sh_check(starts[before_n].4, "target.mipmaps ORs into layer_import mipmaps")
+
+  // 10) Cross-window fallback: target belongs to window 0, import submitted from secondary window A;
+  //     close A, deliver event 1 while window B is active -> callback runs in window 0, target resized.
+  let tgt0 = ShaderTarget::new(16, 16)
+  let wid_a = window_open_here("imp-a")
+  sh_check(wid_a > 0, "window A opened")
+  let observed_wid = [-1]
+  let observed_ok = [false]
+  let req_cw = [0]
+  as_window(wid_a, fn() {
+    sh_check(
+      texture_import_to_target(113, 28, 22, tgt0, fn(ok : Bool) {
+        observed_wid[0] = current_window_id()
+        observed_ok[0] = ok
+      }),
+      "cross-window import accepted",
+    )
+    req_cw[0] = next_req[0]
+  })
+  on_outside(outside_window, wid_a, 0)
+  sh_check(observed_wid[0] == -1 && tgt0.is_alive(), "closing submitting window A does not retire window 0 target")
+  let wid_b = window_open_here("imp-b")
+  sh_check(wid_b > 0, "window B opened")
+  as_window(wid_b, fn() {
+    on_outside(hostapi::outside_layer_import, req_cw[0], 1)
+  })
+  sh_check(observed_ok[0] && observed_wid[0] == 0, "closed submitting window falls back to window 0 context")
+  sh_check(tgt0.width() == 28 && tgt0.height() == 22, "cross-window fallback updated target size")
+  on_outside(outside_window, wid_b, 0)
+  tgt0.destroy()
+
+  // 11) Public images_reset() settles in-flight imports with false once, ignores late event 1,
+  //     and keeps a new target created & written inside on_done(false) alive after images_reset returns.
+  let reset_tgt = ShaderTarget::new(16, 16)
+  let reset_log : Array[Bool] = []
+  let created_in_cb : Array[ShaderTarget] = []
+  sh_check(
+    texture_import_to_target(114, 16, 16, reset_tgt, fn(ok : Bool) {
+      reset_log.push(ok)
+      let nt = ShaderTarget::new(24, 24)
+      nt.resize(32, 32)
+      created_in_cb.push(nt)
+    }),
+    "import before images_reset accepted",
+  )
+  let req_reset = next_req[0]
+  // Keep dispose_called waiter on mip_tgt separately; reset_tgt + mip_tgt both settle via images_reset here.
+  images_reset()
+  sh_check(reset_log.length() == 1 && !reset_log[0], "images_reset settles in-flight import false once")
+  sh_check(!reset_tgt.is_alive(), "images_reset retired old target")
+  sh_check(created_in_cb.length() == 1 && created_in_cb[0].is_alive(), "target created inside images_reset on_done stays alive")
+  on_outside(hostapi::outside_layer_import, req_reset, 1)
+  sh_check(reset_log.length() == 1, "late event after images_reset ignored")
+  created_in_cb[0].destroy()
+
+  // 12) Leave a fresh waiter pending on purpose to verify Tester::dispose discards it silently (no callback!)
+  let disp_tgt = ShaderTarget::new(16, 16)
+  let silent_dispose_called = [0]
+  sh_check(
+    texture_import_to_target(115, 16, 16, disp_tgt, fn(_) { silent_dispose_called[0] += 1 }),
+    "import before Tester::dispose accepted",
+  )
+  t.dispose()
+  sh_check(silent_dispose_called[0] == 0, "Tester::dispose silently discards pending import without calling on_done")
+
+  // 13) Next Tester run must see an empty waiter table
+  let t2 = Tester::tree(fn(_r : view::View) { () })
+  sh_check(texture_import_waiters.is_empty(), "waiter table empty between Tester runs")
+  t2.dispose()
+}
+
+test "ui: texture_import_to_target retry rejected during gpu_reset, accepted in on_done(false)" {
+  let retry_in_reset : Array[Bool] = []
+  let retry_in_on_done : Array[Bool] = []
+  let tgt_ref : Array[ShaderTarget] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let tgt = ShaderTarget::new(16, 16)
+    tgt_ref.push(tgt)
+    root.reacts(
+      fn() { gpu_surface_epoch() },
+      fn(_ep : Int) {
+        retry_in_reset.push(texture_import_to_target(202, 16, 16, tgt, fn(_) { () }))
+      },
+      at_start=false,
+    )
+  })
+  let next_req = [0]
+  hostapi::set_layer_import_hooks(
+    fn() -> Bool { true },
+    fn(_frame : Int, _lid : Int, _w : Int, _h : Int, _mips : Bool) -> Int {
+      next_req[0] += 1
+      next_req[0]
+    },
+  )
+  t.frame(ms=16.0)
+  let tgt = tgt_ref[0]
+
+  sh_check(
+    texture_import_to_target(201, 16, 16, tgt, fn(ok : Bool) {
+      sh_check(!ok, "first import must settle false")
+      retry_in_on_done.push(texture_import_to_target(203, 16, 16, tgt, fn(_) { () }))
+    }),
+    "initial import accepted",
+  )
+  let req1 = next_req[0]
+
+  // GPU reset arrives before on_done: retry inside gpu_surface_epoch listener is rejected (false)
+  on_outside(outside_gpu_reset, 0, 0)
+  sh_check(retry_in_reset.length() == 1 && !retry_in_reset[0], "retry during gpu_reset must return false while request is in flight")
+
+  // Old request settles false: retry inside on_done(false) is accepted (true)
+  on_outside(hostapi::outside_layer_import, req1, 0)
+  sh_check(retry_in_on_done.length() == 1 && retry_in_on_done[0], "retry inside on_done(false) must return true")
+
+  tgt.destroy()
+  t.dispose()
+}

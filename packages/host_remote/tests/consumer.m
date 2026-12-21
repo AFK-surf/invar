@@ -67,13 +67,16 @@ int main(int argc, char **argv) {
     int v2gpu3d_noapi = argc == 4 && strcmp(argv[3], "v2gpu3d_noapi") == 0;
     int v2gpu3d = v2gpu3d_noapi || (argc == 4 && strcmp(argv[3], "v2gpu3d") == 0);
     int v2mesh = argc == 4 && strcmp(argv[3], "v2mesh") == 0;
+    int v2import = argc == 4 && strcmp(argv[3], "v2import") == 0;
     int v2layer = v2gpu3d || v2mesh || (argc == 4 && strcmp(argv[3], "v2layer") == 0);
-    int v2 = v2layer || (argc == 4 && strcmp(argv[3], "v2") == 0);
+    int v2 = v2layer || v2import || (argc == 4 && strcmp(argv[3], "v2") == 0);
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     id<MTLCommandQueue> queue = [device newCommandQueue];
     uint32_t caps = v2gpu3d ? (IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_GPU3D)
                             : (v2mesh ? (IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH)
-                                      : (v2layer ? (IV_CAP_SHADER | IV_CAP_LAYER) : (v2 ? IV_CAP_SHADER : 0)));
+                                      : (v2import ? (IV_CAP_SHADER | IV_CAP_IMPORT)
+                                                  : (v2layer ? (IV_CAP_SHADER | IV_CAP_LAYER)
+                                                             : (v2 ? IV_CAP_SHADER : 0))));
     iv_gpu_device d = {.struct_size = sizeof(d), .abi_version = v2 ? IV_WIRE_V2 : IV_WIRE_V1,
       .capabilities = caps, .backend = IV_GPU_METAL,
       .epoch = strtoull(argv[1], NULL, 10), .native.metal = {(__bridge void *)device, (__bridge void *)queue},
@@ -95,6 +98,22 @@ int main(int argc, char **argv) {
 #pragma clang diagnostic pop
     desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
     id<MTLTexture> target = [device newTextureWithDescriptor:desc];
+    id<MTLTexture> import_tex = nil;
+    if (v2import) {
+      MTLTextureDescriptor *idesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+          width:32 height:32 mipmapped:NO];
+      idesc.usage = MTLTextureUsageShaderRead;
+      import_tex = [device newTextureWithDescriptor:idesc];
+      assert(import_tex);
+      uint8_t imp_px[32 * 32 * 4];
+      for (int p = 0; p < 32 * 32; ++p) {
+        imp_px[p * 4 + 0] = 0x33;
+        imp_px[p * 4 + 1] = 0xcc;
+        imp_px[p * 4 + 2] = 0x99;
+        imp_px[p * 4 + 3] = 0xff;
+      }
+      [import_tex replaceRegion:MTLRegionMake2D(0, 0, 32, 32) mipmapLevel:0 withBytes:imp_px bytesPerRow:32 * 4];
+    }
     uint32_t n;
     int after_drop = 0;
     while (fread(&n, sizeof(n), 1, stdin)) @autoreleasepool {
@@ -116,8 +135,21 @@ int main(int argc, char **argv) {
         target = [device newTextureWithDescriptor:desc];
       }
       id<MTLCommandBuffer> cb = [queue commandBuffer];
+      iv_gpu_import imp_list[IV_MAX_IMPORTS];
+      uint32_t imp_count = 0;
+      if (v2import && import_tex) {
+        uint32_t imp_frames[IV_MAX_IMPORTS];
+        size_t n_imp = iv_wire_import_frames(packet, n, imp_frames, IV_MAX_IMPORTS);
+        size_t cap_imp = n_imp < IV_MAX_IMPORTS ? n_imp : IV_MAX_IMPORTS;
+        for (size_t i = 0; i < cap_imp; ++i) {
+          if (imp_frames[i] == 777) {
+            imp_list[imp_count++] = (iv_gpu_import){.frame = 777, .texture = (__bridge void *)import_tex};
+          }
+        }
+      }
       iv_gpu_pass pass = {.struct_size = sizeof(pass), .backend = IV_GPU_METAL, .surface = surf,
-                          .native.metal = {(__bridge void *)cb, (__bridge void *)target, NULL}};
+                          .native.metal = {(__bridge void *)cb, (__bridge void *)target, NULL},
+                          .import_count = imp_count, .imports = imp_count ? imp_list : NULL};
       iv_gpu_lease lease;
       iv_result rc = iv_gpu_encode(gpu, &pass, packet, n, &lease);
       if (v2 && rc == IV_NEED_FULL) {

@@ -76,6 +76,9 @@ let g3d_pipe : signals::Ref[Option[ui::Gpu3dPipeline]] = signals::ref_new(None)
 let g3d_last_ok : signals::Ref[Int] = signals::ref_new(0)
 let el_lost_on : signals::Signal[Bool] = signals::signal(false)
 let el_lost_handle : signals::Ref[Option[ui::EffectLayer]] = signals::ref_new(None)
+let imp_tgt : signals::Ref[Option[ui::ShaderTarget]] = signals::ref_new(None)
+let imp_done : signals::Ref[Int] = signals::ref_new(0)
+let imp_count : signals::Ref[Int] = signals::ref_new(0)
 let el_lost_pass : ui::GpuPass = ui::GpuPass::portable(
   "vec4 invar_frag(vec2 uv) {\n  vec4 c = invar_tex0(uv);\n  return vec4(c.g, c.r, c.b, c.a);\n}\n",
 )
@@ -309,6 +312,11 @@ pub extern "C" fn guest_status(which : Int) -> Int {
       }
       None => 0
     }
+    40 => if ui::texture_import_supported() { 1 } else { 0 }
+    41 => imp_done.v
+    42 => imp_count.v
+    43 => match imp_tgt.v { Some(t) => t.width(); None => 0 }
+    44 => match imp_tgt.v { Some(t) => t.height(); None => 0 }
     _ => 0
   }
 }
@@ -1114,6 +1122,28 @@ pub extern "C" fn guest_change(which : Int) -> Unit {
     if which == 85 {
       el_lost_on.set(false)
       el_lost_handle.v = None
+    }
+    if which == 86 {
+      match box3_tgt.v { Some(old) => old.destroy(); None => () }
+      let t = ui::ShaderTarget::new(16, 16)
+      imp_tgt.v = Some(t)
+      box3_tgt.v = Some(t)
+      imp_done.v = 0
+      imp_count.v = 0
+      let ok = ui::texture_import_to_target(777, 32, 32, t, fn(res : Bool) {
+        imp_count.v += 1
+        imp_done.v = if res { 1 } else { -1 }
+        box3_ver.set(box3_ver.untracked() + 1)
+      })
+      if !ok {
+        imp_done.v = -2
+      }
+      box3_ver.set(box3_ver.untracked() + 1)
+    }
+    if which == 87 {
+      match imp_tgt.v { Some(t) => { t.destroy(); imp_tgt.v = None }; None => () }
+      box3_tgt.v = None
+      box3_ver.set(box3_ver.untracked() + 1)
     }
   })
 }

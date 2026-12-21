@@ -2275,6 +2275,8 @@ static void test_layer_render_v2(void) {
 
 extern int iv_gpu_test_layer_info(iv_gpu *gpu, uint32_t id, uint32_t *fmt_is_bgra8, uint32_t *mip_levels);
 extern uint64_t iv_gpu_test_g3d_rt_mem_bytes(iv_gpu *gpu);
+extern void *iv_gpu_test_layer_texture(iv_gpu *gpu, uint32_t id);
+extern size_t iv_gpu_test_set_live_bytes(iv_gpu *gpu, size_t bytes);
 extern void iv_gpu_test_poison_next_mesh_dst(void);
 extern void iv_gpu_test_shader_stats(iv_gpu *gpu, uint32_t *programs, uint32_t *layers, uint64_t *layer_bytes);
 extern int iv_gpu_test_mesh_ready(void);
@@ -4919,6 +4921,460 @@ static void test_configurable_live_bytes(void) {
   puts("configurable live_bytes (legacy/0 default, range fail-closed, 6K layers+f16-shader+f16-g3d+intermediates, budget overflow): ok");
 }
 
+static iv_result submit_imports(id<MTLCommandBuffer> cb, id<MTLTexture> t, id<MTLTexture> bg,
+                                const iv_gpu_import *imports, uint32_t import_count,
+                                uint32_t pass_size, iv_gpu_lease *lease) {
+  size_t size = 0;
+  assert(iv_wire_encode(&f, scene, sizeof(scene) / sizeof(float), packet, sizeof(packet), &size) == IV_OK);
+  iv_gpu_pass pass = {
+      .struct_size = pass_size ? pass_size : (uint32_t)sizeof(pass),
+      .backend = IV_GPU_METAL, .surface = f.surface, .slot = f.slot, .backdrop_id = f.backdrop,
+      .native.metal = {(__bridge void *)cb, (__bridge void *)t, (__bridge void *)bg},
+      .import_count = import_count, .imports = imports,
+  };
+  iv_result result = iv_gpu_encode(gpu, &pass, packet, size, lease);
+  assert(cb.status == MTLCommandBufferStatusNotEnqueued);
+  if (result == IV_OK) sync_managed_target(cb, t);
+  return result;
+}
+
+static void test_layer_import_v2(void) {
+  // IV_CAP_IMPORT without IV_CAP_SHADER must be rejected by iv_gpu_create.
+  {
+    iv_gpu_device bad = {
+        .struct_size = sizeof(bad), .backend = IV_GPU_METAL, .abi_version = IV_WIRE_V2,
+        .capabilities = IV_CAP_IMPORT, .epoch = 500,
+        .native.metal = {(__bridge void *)dev, (__bridge void *)injected},
+    };
+    iv_gpu *tmp = NULL;
+    assert(iv_gpu_create(&bad, &tmp) == IV_UNSUPPORTED && tmp == NULL);
+  }
+
+  // Without IV_CAP_IMPORT granted, import_count > 0 returns IV_INVALID.
+  {
+    iv_gpu_device d0 = {
+        .struct_size = sizeof(d0), .backend = IV_GPU_METAL, .abi_version = IV_WIRE_V2,
+        .capabilities = IV_CAP_SHADER, .epoch = 501,
+        .native.metal = {(__bridge void *)dev, (__bridge void *)injected},
+    };
+    assert(iv_gpu_create(&d0, &gpu) == IV_OK);
+    assert(iv_gpu_bind(gpu, 1, 1) == IV_OK);
+    id<MTLTexture> tgt = texture(16, 16, NULL);
+    id<MTLTexture> src = texture(16, 16, NULL);
+    f = (iv_frame){
+        .struct_size = sizeof(f), .abi_version = IV_WIRE_V2, .capabilities = IV_CAP_SHADER,
+        .flags = FULL, .epoch = 501, .generation = 1, .serial = 1, .surface = 1, .slot = 0,
+        .atlas_generation = 1, .width = 16, .height = 16, .scale = 1,
+        .logical_width = 16, .logical_height = 16, .clear = {0, 0, 0, 1},
+    };
+    iv_gpu_import one = {.frame = 1, .texture = (__bridge void *)src};
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    iv_gpu_lease l = {0};
+    assert(submit_imports(cb, tgt, nil, &one, 1, 0, &l) == IV_INVALID);
+    assert(iv_gpu_destroy(gpu) == IV_OK);
+    gpu = NULL;
+  }
+
+  iv_gpu_device d = {
+      .struct_size = sizeof(d), .backend = IV_GPU_METAL, .abi_version = IV_WIRE_V2,
+      .capabilities = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_MESH | IV_CAP_IMPORT, .epoch = 502,
+      .native.metal = {(__bridge void *)dev, (__bridge void *)injected},
+  };
+  assert(iv_gpu_create(&d, &gpu) == IV_OK);
+  assert(iv_gpu_bind(gpu, 1, 1) == IV_OK);
+
+  id<MTLTexture> target16 = texture(16, 16, NULL);
+  id<MTLTexture> backdrop16 = texture(16, 16, NULL);
+  uint8_t pat_a[16 * 16 * 4], pat_b[16 * 16 * 4], got[16 * 16 * 4];
+  for (int y = 0; y < 16; ++y) {
+    for (int x = 0; x < 16; ++x) {
+      int o = (y * 16 + x) * 4;
+      pat_a[o + 0] = (uint8_t)(x * 16);
+      pat_a[o + 1] = (uint8_t)(y * 16);
+      pat_a[o + 2] = (uint8_t)((x + y) * 8);
+      pat_a[o + 3] = 255;
+      // Semi-transparent premultiplied alpha gradient (b, g, r <= a) to catch alpha-forcing or blending bugs.
+      uint8_t a = (uint8_t)((x + y) * 8 + 15);
+      pat_b[o + 0] = (uint8_t)((200 * (int)a) / 255);
+      pat_b[o + 1] = (uint8_t)((x * 16 * (int)a) / 255);
+      pat_b[o + 2] = (uint8_t)((y * 16 * (int)a) / 255);
+      pat_b[o + 3] = a;
+    }
+  }
+  id<MTLTexture> tex_a = texture(16, 16, pat_a);
+  id<MTLTexture> tex_b = texture(16, 16, pat_b);
+
+  uint64_t next_seq = 1, serial = 1;
+  ParsedReport rep = {0};
+  iv_gpu_lease l = {0};
+
+  // (1) Known pattern -> import -> sample to target16 -> pixel-for-pixel identical.
+  {
+    iv_op op = {.kind = IV_OP_LAYER_IMPORT,
+                .u.layer_import = {.layer = 601, .frame = 10, .width = 16, .height = 16, .flags = 0}};
+    f = (iv_frame){
+        .struct_size = sizeof(f), .abi_version = IV_WIRE_V2,
+        .capabilities = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_MESH | IV_CAP_IMPORT,
+        .flags = FULL, .epoch = 502, .generation = 1, .serial = serial++, .surface = 1, .slot = 0,
+        .atlas_generation = 1, .width = 16, .height = 16, .scale = 1,
+        .logical_width = 16, .logical_height = 16, .clear = {0, 0, 0, 0},
+        .op_count = 1, .ops_first_seq = next_seq++, .ops = &op,
+    };
+    float *p = quad(4, 0, 0, 16, 16, 1, 1, 1);
+    p[14] = p[15] = 1; p[18] = 16; p[19] = 16; p[20] = (float)(MB_LAYER_TEX + 601);
+    iv_gpu_import imp = {.frame = 10, .texture = (__bridge void *)tex_a};
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    assert(submit_imports(cb, target16, nil, &imp, 1, 0, &l) == IV_OK);
+    commit_and_wait(cb);
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+    assert(take_report(gpu, &rep) && rep.ops_applied == next_seq - 1 && rep.count == 0);
+    read_synced_region(target16, got, 16 * 4, MTLRegionMake2D(0, 0, 16, 16));
+    assert(memcmp(got, pat_a, sizeof(pat_a)) == 0);
+    check_invariants(gpu);
+  }
+
+  // (2) Soft failures: missing frame, size mismatch, wrong pixel format, aliases target,
+  //     aliases backdrop, aliases dst. Each emits exactly one IV_OP_FAIL_LAYER_IMPORT with aux=frame
+  //     and leaves layer 601 with pat_a intact (even when the failing op requests a different size!).
+  {
+    MTLTextureDescriptor *bad_fmt_td = [MTLTextureDescriptor
+        texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:16 height:16 mipmapped:NO];
+    bad_fmt_td.storageMode = MTLStorageModePrivate;
+    bad_fmt_td.usage = MTLTextureUsageShaderRead;
+    id<MTLTexture> bad_fmt_tex = [dev newTextureWithDescriptor:bad_fmt_td];
+    assert(bad_fmt_tex);
+    id<MTLTexture> wrong_size_tex = texture(8, 8, NULL);
+    void *dst_601 = iv_gpu_test_layer_texture(gpu, 601);
+    assert(dst_601 != NULL);
+
+    struct {
+      uint32_t frame;
+      uint32_t w, h;
+      void *tex;
+      BOOL pass_tex;
+      BOOL with_bg;
+    } soft_cases[] = {
+        {99, 32, 32, NULL, NO, NO},                              // missing frame (and different size to catch early target prep)
+        {11, 16, 16, (__bridge void *)wrong_size_tex, YES, NO},  // size mismatch
+        {12, 16, 16, (__bridge void *)bad_fmt_tex, YES, NO},     // wrong pixel format
+        {13, 16, 16, (__bridge void *)target16, YES, NO},        // aliases pass target
+        {14, 16, 16, (__bridge void *)backdrop16, YES, YES},     // aliases pass backdrop
+        {15, 16, 16, dst_601, YES, NO},                          // aliases dst layer
+    };
+    for (size_t i = 0; i < sizeof(soft_cases) / sizeof(soft_cases[0]); ++i) {
+      iv_op op = {.kind = IV_OP_LAYER_IMPORT,
+                  .u.layer_import = {.layer = 601, .frame = soft_cases[i].frame,
+                                     .width = soft_cases[i].w, .height = soft_cases[i].h, .flags = 0}};
+      f.serial = serial++;
+      f.flags = IV_FULL_FRAME;
+      f.backdrop = soft_cases[i].with_bg ? 77 : 0;
+      f.op_count = 1;
+      f.ops_first_seq = next_seq++;
+      f.ops = &op;
+      f.instance_count = 0;
+      float *p = quad(4, 0, 0, 16, 16, 1, 1, 1);
+      p[14] = p[15] = 1; p[18] = 16; p[19] = 16; p[20] = (float)(MB_LAYER_TEX + 601);
+      iv_gpu_import imp = {.frame = soft_cases[i].frame, .texture = soft_cases[i].tex};
+      id<MTLCommandBuffer> cb = [injected commandBuffer];
+      assert(submit_imports(cb, target16, soft_cases[i].with_bg ? backdrop16 : nil,
+                            soft_cases[i].pass_tex ? &imp : NULL, soft_cases[i].pass_tex ? 1 : 0, 0, &l) == IV_OK);
+      commit_and_wait(cb);
+      assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      assert(take_report(gpu, &rep) && rep.ops_applied == next_seq - 1 && rep.count == 1);
+      assert(rep.reason[0] == IV_OP_FAIL_LAYER_IMPORT && rep.layer[0] == 601 &&
+             rep.aux[0] == soft_cases[i].frame && rep.seq[0] == (uint32_t)(next_seq - 1));
+      read_synced_region(target16, got, 16 * 4, MTLRegionMake2D(0, 0, 16, 16));
+      assert(memcmp(got, pat_a, sizeof(pat_a)) == 0);
+      assert(iv_gpu_test_layer_texture(gpu, 601) == dst_601);
+    }
+    f.backdrop = 0;
+  }
+
+  // (3) Two frames in one pass, two ops copying each to its own layer.
+  {
+    iv_op ops2[2] = {
+        {.kind = IV_OP_LAYER_IMPORT, .u.layer_import = {.layer = 602, .frame = 20, .width = 16, .height = 16}},
+        {.kind = IV_OP_LAYER_IMPORT, .u.layer_import = {.layer = 603, .frame = 21, .width = 16, .height = 16}},
+    };
+    iv_gpu_import imps2[2] = {
+        {.frame = 20, .texture = (__bridge void *)tex_a},
+        {.frame = 21, .texture = (__bridge void *)tex_b},
+    };
+    f.serial = serial++; f.flags = IV_FULL_FRAME; f.op_count = 2; f.ops_first_seq = next_seq; next_seq += 2;
+    f.ops = ops2; f.instance_count = 0;
+    float *p = quad(4, 0, 0, 16, 16, 1, 1, 1);
+    p[14] = p[15] = 1; p[18] = 16; p[19] = 16; p[20] = (float)(MB_LAYER_TEX + 603);
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    assert(submit_imports(cb, target16, nil, imps2, 2, 0, &l) == IV_OK);
+    commit_and_wait(cb);
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+    assert(take_report(gpu, &rep) && rep.ops_applied == next_seq - 1 && rep.count == 0);
+    read_synced_region(target16, got, 16 * 4, MTLRegionMake2D(0, 0, 16, 16));
+    assert(memcmp(got, pat_b, sizeof(pat_b)) == 0);
+
+    // Re-import a new frame (tex_b) into existing same-shape layer 602: must reuse the same MTLTexture object.
+    void *tex_602_before = iv_gpu_test_layer_texture(gpu, 602);
+    assert(tex_602_before != NULL);
+    iv_op reimp = {.kind = IV_OP_LAYER_IMPORT,
+                   .u.layer_import = {.layer = 602, .frame = 29, .width = 16, .height = 16}};
+    iv_gpu_import imp_re = {.frame = 29, .texture = (__bridge void *)tex_b};
+    f.serial = serial++; f.flags = IV_FULL_FRAME; f.op_count = 1; f.ops_first_seq = next_seq++;
+    f.ops = &reimp; f.instance_count = 0;
+    p = quad(4, 0, 0, 16, 16, 1, 1, 1);
+    p[14] = p[15] = 1; p[18] = 16; p[19] = 16; p[20] = (float)(MB_LAYER_TEX + 602);
+    cb = [injected commandBuffer];
+    assert(submit_imports(cb, target16, nil, &imp_re, 1, 0, &l) == IV_OK);
+    commit_and_wait(cb);
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+    assert(take_report(gpu, &rep) && rep.ops_applied == next_seq - 1 && rep.count == 0);
+    assert(iv_gpu_test_layer_texture(gpu, 602) == tex_602_before);
+    read_synced_region(target16, got, 16 * 4, MTLRegionMake2D(0, 0, 16, 16));
+    assert(memcmp(got, pat_b, sizeof(pat_b)) == 0);
+
+    // Restore layer 602 back to pat_a for (4)'s MESH_DRAW verification.
+    iv_op restore602 = {.kind = IV_OP_LAYER_IMPORT,
+                        .u.layer_import = {.layer = 602, .frame = 30, .width = 16, .height = 16}};
+    iv_gpu_import imp_r602 = {.frame = 30, .texture = (__bridge void *)tex_a};
+    f.serial = serial++; f.op_count = 1; f.ops_first_seq = next_seq++; f.ops = &restore602; f.instance_count = 0;
+    cb = [injected commandBuffer];
+    assert(submit_imports(cb, target16, nil, &imp_r602, 1, 0, &l) == IV_OK);
+    commit_and_wait(cb);
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+    assert(take_report(gpu, &rep) && rep.ops_applied == next_seq - 1 && rep.count == 0);
+    assert(iv_gpu_test_layer_texture(gpu, 602) == tex_602_before);
+  }
+
+  // (4) SHADER_RUN samples imported layer 603, MESH_DRAW uses imported layer 602, and mipmap flag + lod 2.0 content.
+  {
+    uint8_t solid_px[16 * 16 * 4];
+    for (int i = 0; i < 16 * 16; ++i) {
+      solid_px[i * 4 + 0] = 40;
+      solid_px[i * 4 + 1] = 120;
+      solid_px[i * 4 + 2] = 200;
+      solid_px[i * 4 + 3] = 255;
+    }
+    id<MTLTexture> tex_solid = texture(16, 16, solid_px);
+    const char *sh_src = "float4 invar_frag(float2 uv) { return invar_tex0(uv); }";
+    const char *lod_src = "float4 invar_frag(float2 uv) { return invar_tex0_lod(uv, 2.0); }";
+    const float verts[4 * 4] = {0, 0, 0, 0, 16, 0, 1, 0, 16, 16, 1, 1, 0, 16, 0, 1};
+    const uint32_t indices[6] = {0, 1, 2, 0, 2, 3};
+    float cmd[24];
+    mesh_fill_cmd(cmd, 0, 6, 0, MB_LAYER_TEX + 602, 0, 0, 0, 1.0f, 0,0,0,0, 0,0,0,0, 1,1,1);
+    iv_op chain[6] = {
+        {.kind = IV_OP_PROGRAM,
+         .u.program = {.id = 610, .lang = IV_SHADER_LANG_MSL, .length = (uint32_t)strlen(sh_src), .source = sh_src}},
+        {.kind = IV_OP_PROGRAM,
+         .u.program = {.id = 611, .lang = IV_SHADER_LANG_MSL, .length = (uint32_t)strlen(lod_src), .source = lod_src}},
+        {.kind = IV_OP_SHADER_RUN,
+         .u.shader_run = {.program = 610, .layer = 604, .width = 16, .height = 16,
+                          .inputs = {MB_LAYER_TEX + 603, 0, 0, 0}}},
+        {.kind = IV_OP_MESH_DRAW,
+         .u.mesh_draw = {.layer = 605, .width = 16, .height = 16, .flags = IV_MESH_FLAG_CLEAR,
+                         .vertex_count = 4, .index_count = 6, .command_count = 1,
+                         .verts = verts, .indices = indices, .cmds = cmd}},
+        {.kind = IV_OP_LAYER_IMPORT,
+         .u.layer_import = {.layer = 606, .frame = 22, .width = 16, .height = 16, .flags = IV_IMPORT_FLAG_MIPMAPS}},
+        {.kind = IV_OP_SHADER_RUN,
+         .u.shader_run = {.program = 611, .layer = 609, .width = 16, .height = 16,
+                          .inputs = {MB_LAYER_TEX + 606, 0, 0, 0}}},
+    };
+    iv_gpu_import imp = {.frame = 22, .texture = (__bridge void *)tex_solid};
+    f.serial = serial++; f.flags = IV_FULL_FRAME; f.op_count = 6; f.ops_first_seq = next_seq; next_seq += 6;
+    f.ops = chain; f.instance_count = 0;
+    float *p = quad(4, 0, 0, 16, 16, 1, 1, 1);
+    p[14] = p[15] = 1; p[18] = 16; p[19] = 16; p[20] = (float)(MB_LAYER_TEX + 604);
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    assert(submit_imports(cb, target16, nil, &imp, 1, 0, &l) == IV_OK);
+    commit_and_wait(cb);
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+    assert(take_report(gpu, &rep) && rep.ops_applied == next_seq - 1 && rep.count == 0);
+    read_synced_region(target16, got, 16 * 4, MTLRegionMake2D(0, 0, 16, 16));
+    assert(memcmp(got, pat_b, sizeof(pat_b)) == 0);
+    uint32_t is_bgra8 = 0, mip_levels = 0;
+    assert(iv_gpu_test_layer_info(gpu, 606, &is_bgra8, &mip_levels) && is_bgra8 == 1 && mip_levels > 1);
+
+    // Verify lod 2.0 sampled from mipmapped layer 606 (into layer 609) matches solid_px.
+    f.serial = serial++; f.op_count = 0; f.ops_first_seq = 0; f.ops = NULL; f.instance_count = 0;
+    p = quad(4, 0, 0, 16, 16, 1, 1, 1);
+    p[14] = p[15] = 1; p[18] = 16; p[19] = 16; p[20] = (float)(MB_LAYER_TEX + 609);
+    cb = [injected commandBuffer];
+    assert(submit_imports(cb, target16, nil, NULL, 0, 0, &l) == IV_OK);
+    commit_and_wait(cb);
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+    read_synced_region(target16, got, 16 * 4, MTLRegionMake2D(0, 0, 16, 16));
+    assert(memcmp(got, solid_px, sizeof(solid_px)) == 0);
+
+    // Verify MESH_DRAW layer 605 also matches pat_a.
+    f.serial = serial++; f.op_count = 0; f.ops_first_seq = 0; f.ops = NULL; f.instance_count = 0;
+    p = quad(4, 0, 0, 16, 16, 1, 1, 1);
+    p[14] = p[15] = 1; p[18] = 16; p[19] = 16; p[20] = (float)(MB_LAYER_TEX + 605);
+    cb = [injected commandBuffer];
+    assert(submit_imports(cb, target16, nil, NULL, 0, 0, &l) == IV_OK);
+    commit_and_wait(cb);
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+    read_synced_region(target16, got, 16 * 4, MTLRegionMake2D(0, 0, 16, 16));
+    assert(memcmp(got, pat_a, sizeof(pat_a)) == 0);
+  }
+
+  // (5) Over budget -> hard failure IV_OP_FAIL_LAYER_BUDGET and existing target removed.
+  {
+    assert(iv_gpu_test_has_layer(gpu, 606));
+    id<MTLTexture> tex32 = texture(32, 32, NULL);
+    size_t saved_budget = iv_gpu_test_set_live_bytes(gpu, 1024);
+    iv_op op = {.kind = IV_OP_LAYER_IMPORT,
+                .u.layer_import = {.layer = 606, .frame = 23, .width = 32, .height = 32}};
+    iv_gpu_import imp = {.frame = 23, .texture = (__bridge void *)tex32};
+    f.serial = serial++; f.flags = IV_FULL_FRAME; f.op_count = 1; f.ops_first_seq = next_seq++; f.ops = &op;
+    f.instance_count = 0;
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    assert(submit_imports(cb, target16, nil, &imp, 1, 0, &l) == IV_OK);
+    commit_and_wait(cb);
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+    iv_gpu_test_set_live_bytes(gpu, saved_budget);
+    assert(take_report(gpu, &rep) && rep.ops_applied == next_seq - 1 && rep.count == 1);
+    assert(rep.reason[0] == IV_OP_FAIL_LAYER_BUDGET && rep.layer[0] == 606 && rep.aux[0] == 0);
+    assert(!iv_gpu_test_has_layer(gpu, 606));
+    check_invariants(gpu);
+  }
+
+  // (6) Uncommitted command buffer rollback -> layer table & ops_applied restored; resend executes and succeeds.
+  {
+    uint64_t before_ops = iv_gpu_test_ops_applied(gpu);
+    iv_op op = {.kind = IV_OP_LAYER_IMPORT,
+                .u.layer_import = {.layer = 607, .frame = 24, .width = 16, .height = 16}};
+    iv_gpu_import imp = {.frame = 24, .texture = (__bridge void *)tex_b};
+    f.serial = serial++; f.flags = FULL; f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &op;
+    f.instance_count = 0;
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    assert(submit_imports(cb, target16, nil, &imp, 1, 0, &l) == IV_OK);
+    // Retire WITHOUT committing: must roll back.
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+    assert(iv_gpu_test_ops_applied(gpu) == before_ops);
+    assert(!iv_gpu_test_has_layer(gpu, 607));
+
+    // Resend same seq and commit: succeeds.
+    f.serial = serial++; f.flags = FULL; f.op_count = 1; f.ops_first_seq = next_seq++; f.ops = &op;
+    f.instance_count = 0;
+    float *p = quad(4, 0, 0, 16, 16, 1, 1, 1);
+    p[14] = p[15] = 1; p[18] = 16; p[19] = 16; p[20] = (float)(MB_LAYER_TEX + 607);
+    cb = [injected commandBuffer];
+    assert(submit_imports(cb, target16, nil, &imp, 1, 0, &l) == IV_OK);
+    commit_and_wait(cb);
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+    assert(take_report(gpu, &rep) && rep.ops_applied == next_seq - 1 && rep.count == 0);
+    assert(iv_gpu_test_has_layer(gpu, 607));
+    read_synced_region(target16, got, 16 * 4, MTLRegionMake2D(0, 0, 16, 16));
+    assert(memcmp(got, pat_b, sizeof(pat_b)) == 0);
+  }
+
+  // (7) Already-applied op resent with empty imports -> no failure, target unchanged.
+  {
+    uint64_t applied_seq = next_seq - 1;
+    iv_op op = {.kind = IV_OP_LAYER_IMPORT,
+                .u.layer_import = {.layer = 607, .frame = 24, .width = 16, .height = 16}};
+    f.serial = serial++; f.flags = IV_FULL_FRAME; f.op_count = 1; f.ops_first_seq = applied_seq; f.ops = &op;
+    f.instance_count = 0;
+    float *p = quad(4, 0, 0, 16, 16, 1, 1, 1);
+    p[14] = p[15] = 1; p[18] = 16; p[19] = 16; p[20] = (float)(MB_LAYER_TEX + 607);
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    assert(submit_imports(cb, target16, nil, NULL, 0, 0, &l) == IV_OK);
+    commit_and_wait(cb);
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+    assert(take_report(gpu, &rep) && rep.ops_applied == applied_seq && rep.count == 0);
+    read_synced_region(target16, got, 16 * 4, MTLRegionMake2D(0, 0, 16, 16));
+    assert(memcmp(got, pat_b, sizeof(pat_b)) == 0);
+  }
+
+  // (8) Already-applied A + new B in same packet; A's lent texture aliases pass target -> B still succeeds!
+  {
+    uint64_t seq_a = next_seq - 1;
+    iv_op ab[2] = {
+        {.kind = IV_OP_LAYER_IMPORT, .u.layer_import = {.layer = 607, .frame = 24, .width = 16, .height = 16}},
+        {.kind = IV_OP_LAYER_IMPORT, .u.layer_import = {.layer = 608, .frame = 25, .width = 16, .height = 16}},
+    };
+    iv_gpu_import imps_ab[2] = {
+        {.frame = 24, .texture = (__bridge void *)target16},  // aliases pass target, but A is already applied!
+        {.frame = 25, .texture = (__bridge void *)tex_a},
+    };
+    f.serial = serial++; f.flags = IV_FULL_FRAME; f.op_count = 2; f.ops_first_seq = seq_a; next_seq++;
+    f.ops = ab; f.instance_count = 0;
+    float *p = quad(4, 0, 0, 16, 16, 1, 1, 1);
+    p[14] = p[15] = 1; p[18] = 16; p[19] = 16; p[20] = (float)(MB_LAYER_TEX + 608);
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    assert(submit_imports(cb, target16, nil, imps_ab, 2, 0, &l) == IV_OK);
+    commit_and_wait(cb);
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+    assert(take_report(gpu, &rep) && rep.ops_applied == next_seq - 1 && rep.count == 0);
+    read_synced_region(target16, got, 16 * 4, MTLRegionMake2D(0, 0, 16, 16));
+    assert(memcmp(got, pat_a, sizeof(pat_a)) == 0);
+  }
+
+  // (9) Five structural import-list errors -> whole pass IV_INVALID (no-cap was tested above).
+  {
+    f.serial = serial++; f.flags = IV_FULL_FRAME; f.op_count = 0; f.ops_first_seq = 0; f.ops = NULL; f.instance_count = 0;
+    iv_gpu_import too_many[IV_MAX_IMPORTS + 1];
+    for (int i = 0; i <= IV_MAX_IMPORTS; ++i)
+      too_many[i] = (iv_gpu_import){.frame = (uint32_t)(100 + i), .texture = (__bridge void *)tex_a};
+    iv_gpu_import zero_frame = {.frame = 0, .texture = (__bridge void *)tex_a};
+    iv_gpu_import null_tex = {.frame = 50, .texture = NULL};
+    iv_gpu_import dup_frames[2] = {
+        {.frame = 51, .texture = (__bridge void *)tex_a},
+        {.frame = 51, .texture = (__bridge void *)tex_b},
+    };
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    assert(submit_imports(cb, target16, nil, too_many, IV_MAX_IMPORTS + 1, 0, &l) == IV_INVALID);
+    assert(submit_imports(cb, target16, nil, NULL, 1, 0, &l) == IV_INVALID);
+    assert(submit_imports(cb, target16, nil, &zero_frame, 1, 0, &l) == IV_INVALID);
+    assert(submit_imports(cb, target16, nil, &null_tex, 1, 0, &l) == IV_INVALID);
+    assert(submit_imports(cb, target16, nil, dup_frames, 2, 0, &l) == IV_INVALID);
+
+    // Boundary positive case: exactly IV_MAX_IMPORTS distinct entries with no ops referencing them -> IV_OK.
+    assert(submit_imports(cb, target16, nil, too_many, IV_MAX_IMPORTS, 0, &l) == IV_OK);
+    commit_and_wait(cb);
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+
+    // Stale/bogus gpu handle with an import list must return IV_STALE (find_surface before reading gpu->capabilities).
+    static uint8_t bogus_gpu[64];
+    cb = [injected commandBuffer];
+    size_t bogus_n = 0;
+    assert(iv_wire_encode(&f, NULL, 0, packet, sizeof(packet), &bogus_n) == IV_OK);
+    iv_gpu_pass bp = {
+        .struct_size = sizeof(bp), .backend = IV_GPU_METAL, .surface = 1, .slot = 0,
+        .native.metal = {(__bridge void *)cb, (__bridge void *)target16, NULL},
+        .import_count = 1, .imports = too_many,
+    };
+    assert(iv_gpu_encode((iv_gpu *)bogus_gpu, &bp, packet, bogus_n, &l) == IV_STALE);
+  }
+
+  // (10) struct_size three tiers: < old -> IV_INVALID; old / between old and new -> ignored imports; new -> read.
+  {
+    uint32_t old_sz = (uint32_t)offsetof(iv_gpu_pass, import_count);
+    uint32_t mid_sz = old_sz + (uint32_t)sizeof(uint32_t);
+    assert(mid_sz < sizeof(iv_gpu_pass));
+    iv_gpu_import bad_imp = {.frame = 0, .texture = NULL};
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    assert(submit_imports(cb, target16, nil, NULL, 0, old_sz - 1, &l) == IV_INVALID);
+
+    // Old size ignores import_count/imports (even if fields contain invalid values).
+    f.serial = serial++; f.flags = IV_FULL_FRAME; f.op_count = 0; f.ops_first_seq = 0; f.ops = NULL; f.instance_count = 0;
+    assert(submit_imports(cb, target16, nil, &bad_imp, 1, old_sz, &l) == IV_OK);
+    commit_and_wait(cb);
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+
+    // Between old and new size also treats as no imports.
+    cb = [injected commandBuffer];
+    f.serial = serial++;
+    assert(submit_imports(cb, target16, nil, &bad_imp, 1, mid_sz, &l) == IV_OK);
+    commit_and_wait(cb);
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+  }
+
+  assert(iv_gpu_unbind(gpu, 1, 1) == IV_OK);
+  assert(iv_gpu_destroy(gpu) == IV_OK);
+  gpu = NULL;
+  puts("remote layer_import_v2 (pixels, soft fails, multi, shader/mesh/mips, budget, rollback, replay, struct_size): ok");
+}
+
 int main(int argc, char **argv) {
   @autoreleasepool {
     setbuf(stdout, NULL);
@@ -4946,6 +5402,7 @@ int main(int argc, char **argv) {
     @autoreleasepool { test_report_v2_and_missing_input(); }
     @autoreleasepool { test_gpu3d_v2(); }
     @autoreleasepool { test_configurable_live_bytes(); }
+    @autoreleasepool { test_layer_import_v2(); }
     puts("iv_metal_test: ok");
   }
   return 0;

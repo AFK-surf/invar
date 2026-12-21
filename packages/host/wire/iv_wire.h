@@ -23,6 +23,8 @@ enum {
   // Service-wide shader target layer cap and per-packet new-source compile quota.
   IV_MAX_LAYERS = 256,
   IV_MAX_COMPILE_PER_PACKET = 4,
+  // Maximum unacknowledged embedder texture imports in flight and lent per pass.
+  IV_MAX_IMPORTS = 8,
   // Default and maximum service-wide device live resource cap (128 MiB .. 1 GiB).
   IV_GPU_LIVE_BYTES = 128 * 1024 * 1024,
   IV_GPU_LIVE_BYTES_MAX = 1024 * 1024 * 1024,
@@ -70,7 +72,7 @@ enum {
 };
 
 enum { IV_FULL_FRAME = 1, IV_FULL_RESOURCES = 2 };
-enum { IV_CAP_BACKDROP = 1, IV_CAP_SHADER = 2, IV_CAP_LAYER = 4, IV_CAP_MESH = 8, IV_CAP_GPU3D = 16 };
+enum { IV_CAP_BACKDROP = 1, IV_CAP_SHADER = 2, IV_CAP_LAYER = 4, IV_CAP_MESH = 8, IV_CAP_GPU3D = 16, IV_CAP_IMPORT = 32 };
 enum { IV_DROP = 0, IV_R8 = 1, IV_BGRA8_PREMUL = 2 };
 
 // Wire-owned 3D target flags and runtime capability bits (verified by _Static_assert against
@@ -126,10 +128,12 @@ enum {
   IV_OP_G3D_PIPELINE = 11,
   IV_OP_G3D_PIPELINE_DROP = 12,
   IV_OP_G3D_PASS = 13,
-  IV_OP_G3D_RESET = 14
+  IV_OP_G3D_RESET = 14,
+  IV_OP_LAYER_IMPORT = 15
 };
 enum { IV_SHADER_LANG_MSL = 1 };
 enum { IV_SHADER_FLAG_FLOAT16 = 1, IV_SHADER_FLAG_MIPMAPS = 2 };
+enum { IV_IMPORT_FLAG_MIPMAPS = 1 };
 enum { IV_MESH_FLAG_CLEAR = 1 };
 enum { IV_G3D_OBJ_BUFFER = 1, IV_G3D_OBJ_SAMPLER = 2, IV_G3D_OBJ_PIPELINE = 3 };
 
@@ -138,7 +142,8 @@ enum { IV_G3D_OBJ_BUFFER = 1, IV_G3D_OBJ_SAMPLER = 2, IV_G3D_OBJ_PIPELINE = 3 };
 //   u64 epoch, u64 instance, u64 ops_applied, u64 content_lost, u64 fail_total}.
 // Report v3 record layout (16 bytes): {u32 reason, u32 seq_lo, u32 layer_id, u32 aux}.
 // Program-class records put program_id in aux; layer-write records put target layer_id in layer_id
-// and 0 in aux; 3D resource records put IV_G3D_OBJ_* in layer_id and object id in aux.
+// and 0 in aux (except IV_OP_FAIL_LAYER_IMPORT, which puts the requested frame id in aux); 3D
+// resource records put IV_G3D_OBJ_* in layer_id and object id in aux.
 // All records carry the low 32 bits of the op's sequence number in seq_lo.
 typedef enum {
   IV_OP_FAIL_COMPILE = 1,               // invalid UTF-8 or shader compile failed; old program removed
@@ -152,6 +157,7 @@ typedef enum {
   IV_OP_FAIL_LAYER_INPUT_MISSING = 9,   // soft: op executed with stand-in / skipped missing input layer (target NOT removed)
   IV_OP_FAIL_G3D_OBJECT_CONTENT = 10,   // deterministic 3D resource failure (compile, descriptor, chunk order); old object removed, no reset
   IV_OP_FAIL_G3D_OBJECT_INTERNAL = 11,  // transient 3D resource failure (OOM, device lost, limit/budget mismatch); old object removed, throttled reset
+  IV_OP_FAIL_LAYER_IMPORT = 12,         // soft; the frame was not lent in the carrying pass, its size differs from the op, or the texture cannot be used; target NOT removed; layer_id = target, aux = frame
 } iv_op_fail_reason;
 
 typedef enum {
@@ -233,6 +239,9 @@ typedef struct {
       const uint8_t *data;           // structured input for iv_wire_encode
       const uint8_t *data_wire;      // borrowed wire bytes on iv_wire_op_read
     } g3d_pass;
+    struct {
+      uint32_t layer, frame, width, height, flags;
+    } layer_import;
   } u;
 } iv_op;
 
@@ -274,12 +283,19 @@ iv_result iv_wire_encode(const iv_frame *frame, const float *instances, size_t f
 iv_result iv_wire_decode(const uint8_t *src, size_t length, const iv_base *base,
                          iv_frame *out, float *instances, size_t capacity);
 
-// Validate a single GPU op using the exact same rules as iv_wire_encode (assuming SHADER | LAYER | MESH | GPU3D).
+// Validate a single GPU op using the exact same rules as iv_wire_encode (assuming SHADER | LAYER | MESH | GPU3D | IMPORT).
 iv_result iv_wire_op_check(const iv_op *op);
 
 // Decode the next validated op from out->ops_wire[0..out->ops_bytes). Start with *offset = 0.
 // Returns 1 when an op was decoded into *out, 0 at end of section or on invalid input.
 int iv_wire_op_read(const uint8_t *ops_wire, size_t ops_bytes, size_t *offset, iv_op *out);
+
+// The distinct frames named by the IV_OP_LAYER_IMPORT ops of a well-formed wire v2 packet, in order of first
+// appearance: writes at most `capacity` of them and returns how many there are (it may exceed `capacity`).
+// Structure only (the same checks iv_wire_decode makes on the packet, without a binding to compare it with);
+// 0 for wire v1, a packet without ops, or a malformed one. An embedder calls it on each packet it is handed
+// to learn which frames the pass that carries the packet must lend.
+size_t iv_wire_import_frames(const uint8_t *packet, size_t length, uint32_t *frames, size_t capacity);
 
 #ifdef __cplusplus
 }

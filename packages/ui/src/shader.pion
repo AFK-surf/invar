@@ -40,6 +40,8 @@ let shader_target_windows : collections::OrderedMap[String, Int] = collections::
 let shader_targets_by_lid : collections::OrderedMap[Int, ShaderTarget] = collections::ordered_map_new()
 // invar-process-global: process-wide GPU layer/shader/snapshot/perspective registry keyed by id/wid
 let shader_target_capture_reqs : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+// invar-process-global: pending async embedder texture import callbacks keyed by request id
+let texture_import_waiters : collections::OrderedMap[Int, (ShaderTarget, Int, Int, Int, Int, Int, Int, (Bool) -> Unit)] = collections::ordered_map_new()
 
 fn is_shader_target_src(src : String) -> Bool {
   src.starts_with(shader_target_src_prefix)
@@ -118,8 +120,23 @@ fn alloc_shader_layer_id() -> Option[Int] {
   Option::None
 }
 
-/// Destroy all live custom shaders and shader targets (called on `reset_globals` / `Tester::end_run`).
+fn shader_discard_import_waiters() -> Unit {
+  texture_import_waiters.clear()
+}
+
+/// Destroy all live custom shaders and shader targets (called on `images_reset` / `reset_globals` / `Tester::end_run`).
 pub fn shader_clear_all() -> Unit {
+  let pending_imports : Array[(Int, Int, (Bool) -> Unit)] = []
+  if !texture_import_waiters.is_empty() {
+    let it = collections::ordered_map_iter_lazy(texture_import_waiters)
+    while true {
+      match (it.next)() {
+        Some((_, (_, _, _, _, _, wid, win_gen, on_done))) => pending_imports.push((wid, win_gen, on_done))
+        None => break
+      }
+    }
+    texture_import_waiters.clear()
+  }
   if !shader_live_progs.is_empty() {
     let pids : Array[Int] = Array::with_capacity(shader_live_progs.length())
     for i in 0..<shader_live_progs.slot_len() {
@@ -156,6 +173,10 @@ pub fn shader_clear_all() -> Unit {
   }
   pending_window_dirty_tids.clear()
   gpu3d_clear_all()
+  for item in pending_imports {
+    let (wid, win_gen, on_done) = item
+    dispatch_layer_import_in_window(wid, win_gen, fn() { on_done(false) })
+  }
 }
 
 /// Destroy live shader targets bound to window `wid` (called on `window_gone`).
@@ -308,7 +329,8 @@ pub fn ShaderTarget::is_alive(self : ShaderTarget) -> Bool {
   self.alive
 }
 
-/// Monotonic revision counter incremented on each successful `CustomShader::run` into this target.
+/// Monotonic revision counter incremented on each write into this target (`CustomShader::run`,
+/// mesh draw, CPU upload, 3D pass, display capture, or `texture_import_to_target`).
 pub fn ShaderTarget::rev(self : ShaderTarget) -> Int {
   self.rev_n
 }
@@ -522,6 +544,117 @@ fn retire_shader_target(id : Int) -> Unit {
     None => ()
   }
   snapshot_cancel_layer_reads_for(id)
+  shader_cancel_layer_imports_for(id)
+}
+
+fn shader_cancel_layer_imports_for(layer_id : Int) -> Unit {
+  if layer_id <= 0 || texture_import_waiters.is_empty() {
+    return
+  }
+  let reqs : Array[(Int, Int, Int, (Bool) -> Unit)] = []
+  let it = collections::ordered_map_iter_lazy(texture_import_waiters)
+  while true {
+    match (it.next)() {
+      Some((req_id, (_, lid, _, _, _, w, wgen, on_done))) =>
+      if lid == layer_id {
+        reqs.push((req_id, w, wgen, on_done))
+      }
+      None => break
+    }
+  }
+  for item in reqs {
+    let (req_id, _, _, _) = item
+    texture_import_waiters.remove(req_id)
+  }
+  for item in reqs {
+    let (_, w, wgen, on_done) = item
+    dispatch_layer_import_in_window(w, wgen, fn() { on_done(false) })
+  }
+}
+
+fn dispatch_layer_import_in_window(wid : Int, win_gen : Int, deliver : () -> Unit) -> Unit {
+  dispatch_layer_read_in_window(wid, win_gen, deliver, fn() {
+    dispatch_layer_read_in_window(0, 0, deliver, deliver)
+  })
+}
+
+/// Whether the active host can import an embedder-provided GPU texture into a `ShaderTarget`.
+pub fn texture_import_supported() -> Bool {
+  hostapi::layer_import_supported()
+}
+
+/// Copies an embedder-provided GPU texture identified by `frame` (in `1..2^31-1`; `width x height`
+/// in physical pixels, BGRA8, premultiplied alpha, sRGB, top-left origin; communicated by the
+/// embedder over its own channel) into `target` on the GPU.
+///
+/// Returns `false` without calling `on_done` if the request was not accepted (host does not
+/// support import, `target` is destroyed, `float16=true`, or attached to a capture stream,
+/// invalid arguments, an import is already in flight for `target`, or the host rejected it).
+///
+/// When `true` is returned, `on_done` is invoked exactly once in the context of the submitting
+/// window if it is still open, or in the primary window (`wid == 0`) context if that window closed:
+/// - `true`: the device applied and submitted the copy in order. Before `on_done(true)` runs,
+///   `target` is resized to `width x height` and its revision is incremented (unless another write
+///   to `target` occurred while the import was in flight, in which case the later write's size
+///   and revision are preserved). A subsequent GPU reset still invalidates the target as usual.
+/// - `false`: the import did not take effect. This may mean nothing was written (e.g. the frame
+///   was not lent or dimensions mismatched, leaving `target` unchanged), or `target` was removed
+///   by a hard device failure (handled as layer loss), or the outcome is unknown (a report
+///   dropped records, followed by a GPU reset), or `target` was destroyed before settlement.
+///   Callers must not assume `false` guarantees the target pixels are unchanged.
+/// - Calling `texture_import_to_target` on a target that still has an import in flight from inside
+///   a GPU reset listener returns `false`; to retry after a reset, submit the retry from that
+///   request's `on_done` callback.
+pub fn texture_import_to_target(
+  frame : Int,
+  width : Int,
+  height : Int,
+  target : ShaderTarget,
+  on_done : (Bool) -> Unit,
+  mipmaps~ : Bool = false,
+) -> Bool {
+  if !target.alive || target.lid <= 0 || target.f16 || target.stream > 0 || frame <= 0 || width <= 0 || height <= 0 {
+    return false
+  }
+  if !texture_import_waiters.is_empty() {
+    let it = collections::ordered_map_iter_lazy(texture_import_waiters)
+    while true {
+      match (it.next)() {
+        Some((_, (_, lid, _, _, _, _, _, _))) =>
+        if lid == target.lid {
+          return false
+        }
+        None => break
+      }
+    }
+  }
+  let req_id = hostapi::layer_import(frame, target.lid, width, height, mipmaps=mipmaps || target.mipmaps)
+  if req_id <= 0 {
+    return false
+  }
+  let wid = current_window_id()
+  let win_gen = snapshot_win_gen(wid)
+  texture_import_waiters.set(req_id, (target, target.lid, width, height, target.rev_n, wid, win_gen, on_done))
+  true
+}
+
+fn shader_on_layer_import(req_id : Int, state : Int) -> Unit {
+  let waiter = match texture_import_waiters.get(req_id) {
+    Some(w) => {
+      texture_import_waiters.remove(req_id)
+      w
+    }
+    Option::None => return
+  }
+  let (target, lid, w, h, rev_at_req, wid, win_gen, on_done) = waiter
+  let ok = state == 1
+  let deliver = fn() {
+    if ok && target.alive && target.lid == lid && target.rev_n == rev_at_req {
+      target.apply_dimensions(w, h)
+    }
+    on_done(ok)
+  }
+  dispatch_layer_import_in_window(wid, win_gen, deliver)
 }
 
 fn start_target_stream(wid : Int, target : ShaderTarget, fps : Int, dim : Int, mips : Bool) -> Int {
@@ -652,11 +785,15 @@ fn shader_target_apply_display_capture(res : hostapi::DisplayCaptureResult) -> U
   }
 }
 
+fn ShaderTarget::apply_dimensions(self : ShaderTarget, w : Int, h : Int) -> Unit {
+  self.resize(w, h)
+  self.rendered_w = w
+  self.rendered_h = h
+  self.mark_updated_and_notify()
+}
+
 fn ShaderTarget::apply_capture(target : ShaderTarget, res : hostapi::DisplayCaptureResult) -> Unit {
-  target.resize(res.width, res.height)
-  target.rendered_w = res.width
-  target.rendered_h = res.height
-  target.mark_updated_and_notify()
+  target.apply_dimensions(res.width, res.height)
 }
 
 /// Compiled custom GPU fragment shader handle.
@@ -854,7 +991,8 @@ pub fn PingPongTarget::destroy(self : PingPongTarget) -> Unit {
   self.b.destroy()
 }
 
-/// Display a `ShaderTarget` inside `v` with automatic reactive repainting on each `CustomShader::run`.
+/// Display a `ShaderTarget` inside `v` with automatic reactive repainting on each write
+/// (`CustomShader::run`, mesh draw, CPU upload, 3D pass, display capture, or `texture_import_to_target`).
 /// Does not take ownership of `target` (targets may be shared across views); call `target.bind(v)`
 /// if the GPU texture should be destroyed automatically when `v` unmounts.
 pub fn shader_view(v : view::View, target : ShaderTarget, fit~ : Int = 2) -> view::View {

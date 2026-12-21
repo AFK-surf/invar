@@ -179,10 +179,11 @@ iv_result iv_host_set_abi(iv_host *h, uint32_t abi_version, uint32_t capabilitie
   if (drawing) return IV_NO_SPACE;
   if (abi_version != IV_WIRE_V1 && abi_version != IV_WIRE_V2) return IV_UNSUPPORTED;
   uint32_t allowed = abi_version == IV_WIRE_V2
-                         ? (IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D)
+                         ? (IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D | IV_CAP_IMPORT)
                          : IV_CAP_BACKDROP;
   if (capabilities & ~allowed) return IV_UNSUPPORTED;
-  if ((capabilities & (IV_CAP_LAYER | IV_CAP_MESH)) && !(capabilities & IV_CAP_SHADER)) return IV_UNSUPPORTED;
+  if ((capabilities & (IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_IMPORT)) && !(capabilities & IV_CAP_SHADER))
+    return IV_UNSUPPORTED;
   if ((capabilities & IV_CAP_GPU3D) &&
       (capabilities & (IV_CAP_SHADER | IV_CAP_LAYER)) != (IV_CAP_SHADER | IV_CAP_LAYER))
     return IV_UNSUPPORTED;
@@ -368,7 +369,7 @@ static iv_result encode(iv_host *h, const iv_frame *in, const float *data, size_
   f.backdrop = in->backdrop;
   if (f.backdrop) f.capabilities |= IV_CAP_BACKDROP;
   if (h->abi_version == IV_WIRE_V2 && (h->capabilities & IV_CAP_SHADER))
-    f.capabilities |= h->capabilities & (IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D);
+    f.capabilities |= h->capabilities & (IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D | IV_CAP_IMPORT);
   if (in->op_count) {
     if (h->abi_version != IV_WIRE_V2 || !(h->capabilities & IV_CAP_SHADER)) return IV_UNSUPPORTED;
     f.op_count = in->op_count;
