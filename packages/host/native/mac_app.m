@@ -3899,12 +3899,16 @@ static void mac_outside_disarm(MBWinSlot *slot) {
 // window_open_id's "excludeFromCapture", at any time): its sharing none, or read only again as AppKit makes a window,
 // and display_capture_* leaving it out (excludeFromCapture). The first window's said before mb_host_run makes it: kept
 // (first_exclude_capture_said) and put as it is made, before it is shown. 0 for an embedded view or no window.
+// The sharing type is read back after it is put: newer AppKit (macOS 27.3) keeps a window whose sharing was none at
+// none when read only is asked again, so excludeFromCapture follows what AppKit kept and a refused release says 0.
 static int first_exclude_capture_said = -1;  // -1 nothing said
 static void mac_streams_refilter(void);
-static void mac_apply_exclude_capture(MBWinSlot *slot, BOOL exclude) {
-  slot.excludeFromCapture = exclude;
+static BOOL mac_apply_exclude_capture(MBWinSlot *slot, BOOL exclude) {
   slot.win.sharingType = exclude ? NSWindowSharingNone : NSWindowSharingReadOnly;
+  BOOL actual = (slot.win.sharingType == NSWindowSharingNone);
+  slot.excludeFromCapture = actual;
   mac_streams_refilter();
+  return actual == exclude;
 }
 int32_t mb_host_window_set_exclude_from_capture(int32_t wid, int32_t exclude) {
   if (wid < 0) return 0;
@@ -3916,8 +3920,7 @@ int32_t mb_host_window_set_exclude_from_capture(int32_t wid, int32_t exclude) {
   }
   MBWinSlot *slot = win_slots ? win_slot_of(wid) : nil;
   if (!slot || !slot.win || slot.embedded || slot.overlay) return 0;
-  mac_apply_exclude_capture(slot, exclude ? YES : NO);
-  return 1;
+  return mac_apply_exclude_capture(slot, exclude ? YES : NO) ? 1 : 0;
 }
 
 void mb_host_window_set_hit_rects(int32_t wid, const double *rects, int32_t count) {
@@ -7961,7 +7964,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     first.inset = setup_inset != 0;
     first.backOn = back_on_pending;
     win_slot_set(0, first);
-    if (first_exclude_capture_said >= 0) mac_apply_exclude_capture(first, first_exclude_capture_said != 0);
+    if (first_exclude_capture_said >= 0) (void)mac_apply_exclude_capture(first, first_exclude_capture_said != 0);
     first_exclude_capture_said = -1;
     if (setup_backdrop != 0) mac_apply_backdrop(0, setup_backdrop);
     making_inset = -1;
