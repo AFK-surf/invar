@@ -15,6 +15,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <jni.h>
+#include <limits.h>
 #include <GLES3/gl3.h>
 #include <android/log.h>
 #include <math.h>
@@ -362,28 +363,48 @@ typedef struct {
   int told;  // its decode told to the app (outside_cb), once: not again when decoded anew for a new context
 } mb_image;
 
-static mb_image *imgs;  // by id; ids are not reused (the app's thread)
-static int nimgs, img_cap;
-// (the GL thread) each image's texture, and whether it was freed (its texture let go as it comes, if after)
-static GLuint *img_texs;
-static uint8_t *img_gone;
-static int img_tex_cap;
-
-static void img_texs_hold(int id) {
-  if (id < img_tex_cap) return;
-  int cap = img_tex_cap ? img_tex_cap : 256;
-  while (cap <= id) cap *= 2;
-  img_texs = realloc(img_texs, (size_t)cap * sizeof *img_texs);
-  img_gone = realloc(img_gone, (size_t)cap);
-  memset(img_texs + img_tex_cap, 0, (size_t)(cap - img_tex_cap) * sizeof *img_texs);
-  memset(img_gone + img_tex_cap, 0, (size_t)(cap - img_tex_cap));
-  img_tex_cap = cap;
-}
-
 // a stream's texture (Streams.java; its instances' image is MB_STREAM_TEX + its id: packages/hostapi/src/stream.pion), and a
 // native view's picture (NativeViews.Picture; MB_VIEW_TEX + its id: packages/hostapi/src/host.pion view_tex_base), below
 #define MB_STREAM_TEX 4194304
 #define MB_VIEW_TEX 8388608
+
+static mb_image *imgs;  // by id; ids are not reused (the app's thread)
+static int nimgs, img_cap;
+// (the GL thread) each image's texture, its mipmap levels (ImageMips.configure: 1 for level 0 alone), and whether
+// it was freed (its texture let go as it comes, if after)
+static GLuint *img_texs;
+static int *img_mips;
+static uint8_t *img_gone;
+static int img_tex_cap;
+
+// whether image `id` has a slot (grown to hold it); none for an id that is no image's (above MB_STREAM_TEX: a
+// stream's or a native view's picture) or out of memory: the arrays kept as they were
+static int img_texs_hold(int id) {
+  if (id <= 0 || id > MB_STREAM_TEX) return 0;
+  if (id < img_tex_cap) return 1;
+  int cap = img_tex_cap ? img_tex_cap : 256;
+  while (cap <= id) {
+    if (cap > INT_MAX / 2) return 0;
+    cap *= 2;
+  }
+  // (never wrapped round where size_t is 32 bits)
+  if ((size_t)cap > SIZE_MAX / sizeof *img_texs || (size_t)cap > SIZE_MAX / sizeof *img_mips) return 0;
+  GLuint *texs = realloc(img_texs, (size_t)cap * sizeof *img_texs);
+  if (!texs) return 0;
+  img_texs = texs;
+  int *mips = realloc(img_mips, (size_t)cap * sizeof *img_mips);
+  if (!mips) return 0;
+  img_mips = mips;
+  uint8_t *gone = realloc(img_gone, (size_t)cap);
+  if (!gone) return 0;
+  img_gone = gone;
+  memset(img_texs + img_tex_cap, 0, (size_t)(cap - img_tex_cap) * sizeof *img_texs);
+  memset(img_mips + img_tex_cap, 0, (size_t)(cap - img_tex_cap) * sizeof *img_mips);
+  memset(img_gone + img_tex_cap, 0, (size_t)(cap - img_tex_cap));
+  img_tex_cap = cap;
+  return 1;
+}
+
 #define MB_LAYER_TEX 12582912
 static GLuint stream_tex(int id);
 static GLuint mb_layer_gl_tex(int id);
@@ -455,7 +476,10 @@ static int images_lost(JNIEnv *env) {
     first = 0;
     return 0;
   }
-  if (img_tex_cap) memset(img_texs, 0, (size_t)img_tex_cap * sizeof *img_texs);
+  if (img_tex_cap) {
+    memset(img_texs, 0, (size_t)img_tex_cap * sizeof *img_texs);
+    memset(img_mips, 0, (size_t)img_tex_cap * sizeof *img_mips);
+  }
   white_tex = 0;
   if (one_thread) (*env)->CallStaticVoidMethod(env, images_cls, m_img_reload);
   streams_lost(env);
@@ -497,6 +521,13 @@ static int image_new(void) {
 #define MB_PROGS_AHEAD 1
 // Android draws a slide's frames alone on the GL thread while the app sleeps (@hostapi.self_drive, groups.h mb_drive)
 #define MB_DRIVE_HOST
+// the levels the renderer's 5x5 Catmull-Rom may pick from (u_img_mips) for picture `id`: an image's as uploaded, 1 for
+// anything else (the white texel, a stream's or a native view's picture) or an image not uploaded
+#define MB_IMAGE_MIPS_DEFINED 1
+static int image_mips(int id) {
+  return (id > 0 && id <= MB_STREAM_TEX && id < img_tex_cap && img_texs[id] && img_mips[id] > 0) ? img_mips[id] : 1;
+}
+
 #include "gles_render.h"
 // (frame_mail.h's, below: whether the surface shows the frame kept whole, told as it is drawn, made or sized anew)
 static void fm_shown(int ok);
@@ -3123,10 +3154,10 @@ void mb_host_image_free(int32_t id) {
 
 // (GL thread) image `id` freed: its texture let go, and one uploaded after let go as it comes
 JNIEXPORT void JNICALL Java_dev_invar_Native_imageGone(JNIEnv *env, jclass c, jint id) {
-  if (id <= 0) return;
-  img_texs_hold(id);
+  if (!img_texs_hold(id)) return;
   if (img_texs[id]) glDeleteTextures(1, &img_texs[id]);
   img_texs[id] = 0;
+  img_mips[id] = 0;
   img_gone[id] = 1;
 }
 
@@ -3162,22 +3193,29 @@ int32_t mb_host_image_pixels(int32_t id, moonbit_bytes_t out) {
   return gl_sync(3, id, NULL, 0, 0, 0, 0, 0, 0, 0, im->w, im->h, out);
 }
 
-// (GL thread) image `id` uploaded as texture `tex` (0: it did not decode): kept for the frames to draw it, unless it
-// was freed meanwhile; whether the app is to be told (Native.imageTold, on its thread).
-JNIEXPORT jboolean JNICALL Java_dev_invar_Native_imageDone(JNIEnv *env, jclass c, jint id, jint tex) {
+// (GL thread) image `id` uploaded as texture `tex` (0: it did not decode) with `mips` mipmap levels: kept for the
+// frames to draw it, unless it was freed meanwhile. What the app is told (Native.imageTold, on its thread; ImageMips):
+// 1 kept (ready, or failed with no texture), 0 freed meanwhile or no image (not told), -1 no room to keep it (`tex`
+// let go, told as failed, so it never waits as decoding).
+enum { MB_IMAGE_DONE_FAILED = -1, MB_IMAGE_DONE_GONE = 0, MB_IMAGE_DONE_KEPT = 1 };
+JNIEXPORT jint JNICALL Java_dev_invar_Native_imageDone(JNIEnv *env, jclass c, jint id, jint tex, jint mips) {
   GLuint t = (GLuint)tex;
   if (id <= 0) {
     if (t) glDeleteTextures(1, &t);
-    return JNI_FALSE;
+    return MB_IMAGE_DONE_GONE;
   }
-  img_texs_hold(id);
+  if (!img_texs_hold(id)) {
+    if (t) glDeleteTextures(1, &t);
+    return MB_IMAGE_DONE_FAILED;
+  }
   if (img_gone[id]) {  // freed meanwhile
     if (t) glDeleteTextures(1, &t);
-    return JNI_FALSE;
+    return MB_IMAGE_DONE_GONE;
   }
   if (img_texs[id] && img_texs[id] != t) glDeleteTextures(1, &img_texs[id]);
   img_texs[id] = t;
-  return JNI_TRUE;
+  img_mips[id] = t ? (mips > 0 ? mips : 1) : 0;
+  return MB_IMAGE_DONE_KEPT;
 }
 
 // (the app's thread) image `id`'s upload done: what it is, and the app told once (not again as it is decoded anew for

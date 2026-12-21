@@ -4176,6 +4176,7 @@ jobs:
               mkdir -p target/android_java target/android_api_java
               javac -d target/android_java \
                 android/app/src/main/java/dev/invar/RawPremul.java android/mail/RawPremulTest.java \
+                android/app/src/main/java/dev/invar/ImageMips.java android/mail/ImageMipsTest.java \
                 android/app/src/main/java/dev/invar/Hvcc.java android/stream/HvccTest.java \
                 android/app/src/main/java/dev/invar/FramePacer.java android/app/src/main/java/dev/invar/FrameScheduler.java android/app/src/main/java/dev/invar/RateVoter.java android/app/src/main/java/dev/invar/FrameTelemetry.java android/pacer/FramePacerTest.java android/pacer/FrameSchedulerPropertyTest.java android/app/src/main/java/dev/invar/ThermalState.java android/pacer/ThermalStateTest.java \
                 android/app/src/main/java/dev/invar/ImeRequest.java android/app/src/main/java/dev/invar/ImeSession.java android/ime/ImeRequestTest.java android/ime/ImeSessionTest.java \
@@ -4204,6 +4205,7 @@ jobs:
               JPIDS=()
               (
                 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.RawPremulTest
+                java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.ImageMipsTest
                 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.HvccTest
                 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.FramePacerTest
                 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.FrameSchedulerPropertyTest

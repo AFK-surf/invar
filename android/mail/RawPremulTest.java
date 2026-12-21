@@ -18,6 +18,24 @@ public final class RawPremulTest {
     }
 
     public static void main(String[] args) {
+        // Mip chain lengths (as cr_mips.h mb_cr_mip_count)
+        check(RawPremul.mipCount(0, 0) == 1, "mips 0x0");
+        check(RawPremul.mipCount(0, 64) == 1, "mips 0 width");
+        check(RawPremul.mipCount(64, 0) == 1, "mips 0 height");
+        check(RawPremul.mipCount(-4, 8) == 1, "mips negative");
+        check(RawPremul.mipCount(1, 1) == 1, "mips 1x1");
+        check(RawPremul.mipCount(2, 2) == 2, "mips 2x2");
+        check(RawPremul.mipCount(3, 3) == 2, "mips 3x3");
+        check(RawPremul.mipCount(4, 4) == 3, "mips 4x4");
+        check(RawPremul.mipCount(5, 5) == 3, "mips 5x5");
+        check(RawPremul.mipCount(1024, 1024) == 11, "mips 1024");
+        check(RawPremul.mipCount(4096, 4096) == 13, "mips 4096");
+        check(RawPremul.mipCount(65536, 65536) == 16, "mips 65536 capped");
+        check(RawPremul.mipCount(Integer.MAX_VALUE, 1) == 16, "mips max int capped");
+        check(RawPremul.mipCount(1, 300) == 9, "mips 1x300");
+        check(RawPremul.mipCount(1920, 1080) == 11, "mips 1920x1080");
+        check(RawPremul.mipCount(7, 1) == 3, "mips 7x1");
+
         // Non-magic inputs
         check(!RawPremul.isRawPremul(null), "null");
         check(!RawPremul.isRawPremul(new byte[0]), "empty");

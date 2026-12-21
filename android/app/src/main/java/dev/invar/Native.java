@@ -125,8 +125,11 @@ public final class Native {
     /** (The app's thread) A GL context made anew: its atlases one page each, as what is put from now on says. */
     static native void atlasReset();
     static native boolean snapshot(String path);
-    /** Image `id` uploaded as `tex` (0: not decoded), GL thread: whether the app is to be told (imageTold). */
-    static native boolean imageDone(int id, int tex);
+    /**
+     * Image `id` uploaded as `tex` (0: not decoded) with `mips` mipmap levels, GL thread: ImageMips.DONE_KEPT,
+     * DONE_GONE (freed meanwhile: not told) or DONE_FAILED (no room to keep it, `tex` let go: told as failed).
+     */
+    static native int imageDone(int id, int tex, int mips);
     /** Image `id`'s upload told to the app (its thread). */
     static native void imageTold(int id, boolean ok, int w, int h, int ow, int oh);
     /** Every image's upload to be told again (the app's thread: a new context). */

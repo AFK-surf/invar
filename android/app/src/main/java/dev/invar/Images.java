@@ -176,7 +176,7 @@ final class Images {
                 if (dims == null) {
                     toRender(() -> {
                         if (!live.containsKey(id)) return;
-                        finishUpload(id, 0, 0, 0, 0, 0);
+                        finishUpload(id, 0, 0, 0, 0, 0, 0);
                     });
                     return;
                 }
@@ -300,13 +300,31 @@ final class Images {
 
     // ---- GL thread ----
 
-    static void finishUpload(int id, int tex, int w, int h, int ow, int oh) {
+    static void finishUpload(int id, int tex, int mips, int w, int h, int ow, int oh) {
         // the app told on its thread (with both on this one, at once: offscreen render waits here for its images)
-        boolean ok = tex != 0;
-        if (!Native.imageDone(id, tex)) return;
-        if (MBView.ONE) Native.imageTold(id, ok, w, h, ow, oh);
-        else MBView.onApp(() -> Native.imageTold(id, ok, w, h, ow, oh));
+        int done = Native.imageDone(id, tex, tex != 0 ? mips : 0);
+        if (!ImageMips.tells(done)) return;  // freed meanwhile
+        // (not kept, ImageMips.DONE_FAILED: its texture let go, told as failed, so it never waits as decoding)
+        boolean ok = ImageMips.ready(done, tex);
+        int tw = ok ? w : 0, th = ok ? h : 0;
+        if (MBView.ONE) Native.imageTold(id, ok, tw, th, ow, oh);
+        else MBView.onApp(() -> Native.imageTold(id, ok, tw, th, ow, oh));
     }
+
+    /** ImageMips' GL calls on this thread's context. */
+    static final ImageMips.Gl GL = new ImageMips.Gl() {
+        @Override public void texParameteri(int target, int pname, int param) {
+            GLES30.glTexParameteri(target, pname, param);
+        }
+
+        @Override public void generateMipmap(int target) {
+            GLES30.glGenerateMipmap(target);
+        }
+
+        @Override public int getError() {
+            return GLES30.glGetError();
+        }
+    };
 
     static void uploadRawPremul(int id, byte[] data, int offset, int w, int h, int ow, int oh) {
         if (!live.containsKey(id)) return;
@@ -327,17 +345,18 @@ final class Images {
                         Host.log("image raw premul downscale: " + e);
                         toRender(() -> {
                             if (!live.containsKey(id)) return;
-                            finishUpload(id, 0, 0, 0, ow, oh);
+                            finishUpload(id, 0, 0, 0, 0, ow, oh);
                         });
                     }
                 });
             } catch (Throwable e) {
                 Host.log("image raw premul downscale submit: " + e);
-                finishUpload(id, 0, 0, 0, ow, oh);
+                finishUpload(id, 0, 0, 0, 0, ow, oh);
             }
             return;
         }
         int[] t = {0};
+        int mips = 1;
         try {
             for (int i = 0; i < 8 && GLES30.glGetError() != GLES30.GL_NO_ERROR; i++) {}
             GLES30.glGenTextures(1, t, 0);
@@ -354,16 +373,21 @@ final class Images {
                 if (GLES30.glGetError() != GLES30.GL_NO_ERROR) {
                     GLES30.glDeleteTextures(1, t, 0);
                     t[0] = 0;
+                } else if ((mips = ImageMips.configure(GL, w, h)) == 0) {
+                    GLES30.glDeleteTextures(1, t, 0);  // out of memory making its levels: failed, never half drawn
+                    t[0] = 0;
+                    mips = 1;
                 }
             }
         } catch (Throwable e) {
             Host.log("image raw premul upload: " + e);
+            mips = 1;
             if (t[0] != 0) {
                 try { GLES30.glDeleteTextures(1, t, 0); } catch (Throwable ignored) {}
                 t[0] = 0;
             }
         } finally {
-            finishUpload(id, t[0], t[0] != 0 ? w : 0, t[0] != 0 ? h : 0, ow, oh);
+            finishUpload(id, t[0], mips, t[0] != 0 ? w : 0, t[0] != 0 ? h : 0, ow, oh);
         }
     }
 
@@ -373,6 +397,7 @@ final class Images {
             return;
         }
         int[] t = {0};
+        int mips = 1;
         int w = 0, h = 0;
         try {
             // (no larger than the GL context takes: a thumbnail larger than asked, or decoded before that was known)
@@ -402,18 +427,25 @@ final class Images {
                     if (GLES30.glGetError() != GLES30.GL_NO_ERROR) {
                         GLES30.glDeleteTextures(1, t, 0);
                         t[0] = 0;
+                    } else if (b.getConfig() == Bitmap.Config.ARGB_8888
+                            && (mips = ImageMips.configure(GL, w, h)) == 0) {
+                        GLES30.glDeleteTextures(1, t, 0);  // out of memory making its levels: failed, never half drawn
+                        t[0] = 0;
+                        mips = 1;
                     }
+                    // (any other config, never expected here, keeps GL_LINEAR: drawn from level 0 alone, as before)
                 }
             }
         } catch (Throwable e) {
             Host.log("image upload: " + e);
+            mips = 1;
             if (t[0] != 0) {
                 try { GLES30.glDeleteTextures(1, t, 0); } catch (Throwable ignored) {}
                 t[0] = 0;
             }
         } finally {
             if (b != null) b.recycle();
-            finishUpload(id, t[0], t[0] != 0 ? w : 0, t[0] != 0 ? h : 0, ow, oh);
+            finishUpload(id, t[0], mips, t[0] != 0 ? w : 0, t[0] != 0 ? h : 0, ow, oh);
         }
     }
 }
