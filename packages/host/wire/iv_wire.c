@@ -988,6 +988,18 @@ iv_result iv_wire_decode(const uint8_t *src, size_t length, const iv_base *base,
   return IV_OK;
 }
 
+iv_result iv_wire_inspect(const uint8_t *src, size_t length, iv_frame *out) {
+  if (!src || !out || out->struct_size < sizeof(*out)) return IV_INVALID;
+  iv_frame f;
+  Layout l;
+  iv_result result = parse_header_and_layout(src, length, NULL, &f, &l);
+  if (result != IV_OK) return result;
+  result = validate_packet_sections(src, length, &f, &l, 1);
+  if (result != IV_OK) return result;
+  *out = f;
+  return IV_OK;
+}
+
 size_t iv_wire_import_frames(const uint8_t *packet, size_t length, uint32_t *frames, size_t capacity) {
   if (!packet) return 0;
   iv_frame f;

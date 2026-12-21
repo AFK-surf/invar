@@ -284,6 +284,12 @@ iv_result iv_wire_encode(const iv_frame *frame, const float *instances, size_t f
 iv_result iv_wire_decode(const uint8_t *src, size_t length, const iv_base *base,
                          iv_frame *out, float *instances, size_t capacity);
 
+// Validate wire packet structure (header, layout, damage, ops, updates, instances)
+// without session base state, and populate `out` (set out->struct_size before calling).
+// On success updates[i].pixels and ops_wire borrow immutable packet bytes; on error `out`
+// is left unchanged.
+iv_result iv_wire_inspect(const uint8_t *src, size_t length, iv_frame *out);
+
 // Validate a single GPU op using the exact same rules as iv_wire_encode (assuming SHADER | LAYER | MESH | GPU3D | IMPORT).
 iv_result iv_wire_op_check(const iv_op *op);
 
