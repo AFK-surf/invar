@@ -203,8 +203,16 @@ def idle(deadline, run_id, head):
         if data["total_count"] != len(runs) or any(run["id"] != run_id for run in runs):
             print("Other runs detected, deferring maintenance")
             return False
-    if api("git/ref/heads/main", deadline)["object"]["sha"] != head:
-        raise ValueError("Main moved")
+    ref = api("git/ref/heads/main", deadline)
+    try:
+        current = ref["object"]["sha"]
+    except (KeyError, TypeError):
+        raise ValueError("Invalid main SHA") from None
+    if not isinstance(current, str) or not re.fullmatch(SHA, current):
+        raise ValueError("Invalid main SHA")
+    if current != head:
+        print("Main moved, deferring maintenance")
+        return False
     return True
 
 
