@@ -13196,11 +13196,34 @@ extern "C" int32_t mb_render_layer_import(uint32_t frame, int32_t layer_id, int3
   }
   if (existing && existing->is_f16) goto cleanup;
 
-  // Reserve layer table capacity and allocate candidate texture/views before acquiring the keyed mutex.
+  // Mutation: acquire keyed mutex before allocating candidate texture/views.
+  src_tex = slot->tex;
+  src_tex->AddRef();
+  src_mutex = slot->mutex;
+  src_mutex->AddRef();
+  {
+#ifdef MB_NO_MOONBIT_H
+    test_import_acquire_count++;
+#endif
+    HRESULT hr_acq = src_mutex->AcquireSync(0, 0);
+    if (hr_acq != S_OK) {
+      if (hr_acq == WAIT_TIMEOUT) goto cleanup;
+      if (hr_acq == WAIT_ABANDONED) {
+        win_imports_revoke_if(frame, gen);
+        goto cleanup;
+      }
+      if (is_device_lost_hr(hr_acq) || win_import_device_removed(d)) lost = 1;
+      goto cleanup;
+    }
+  }
+
   if (!existing && win_layers_n == win_layers_cap) {
     int ncap = win_layers_cap ? win_layers_cap * 2 : 16;
     MBWinLayer *grown = (MBWinLayer *)realloc(win_layers, (size_t)ncap * sizeof(MBWinLayer));
-    if (!grown) goto cleanup;
+    if (!grown) {
+      (void)src_mutex->ReleaseSync(0);
+      goto cleanup;
+    }
     win_layers = grown;
     win_layers_cap = ncap;
   }
@@ -13250,28 +13273,8 @@ extern "C" int32_t mb_render_layer_import(uint32_t frame, int32_t layer_id, int3
       }
     }
     if (FAILED(hr) || !nt || !nrt || !nsrv) {
+      (void)src_mutex->ReleaseSync(0);
       if (is_device_lost_hr(hr) || win_import_device_removed(d)) lost = 1;
-      goto cleanup;
-    }
-  }
-
-  // Take local refs and acquire keyed mutex (key 0, timeout 0).
-  src_tex = slot->tex;
-  src_tex->AddRef();
-  src_mutex = slot->mutex;
-  src_mutex->AddRef();
-  {
-#ifdef MB_NO_MOONBIT_H
-    test_import_acquire_count++;
-#endif
-    HRESULT hr_acq = src_mutex->AcquireSync(0, 0);
-    if (hr_acq != S_OK) {
-      if (hr_acq == WAIT_TIMEOUT) goto cleanup;
-      if (hr_acq == WAIT_ABANDONED) {
-        win_imports_revoke_if(frame, gen);
-        goto cleanup;
-      }
-      if (is_device_lost_hr(hr_acq) || win_import_device_removed(d)) lost = 1;
       goto cleanup;
     }
   }
