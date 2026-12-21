@@ -153,6 +153,7 @@ if ($Suite -eq 'shaders') {
     @{ Name = 'win_gpu3d_test'; Exe = "$binDir\win_gpu3d_test.exe"; Args = @(); Env = @{ INVAR_NO_WARM = '1'; INVAR_REQUIRE_BAKED = '1' }},
     @{ Name = 'win_d3d_core_test'; Exe = "$binDir\win_d3d_core_test.exe"; Args = @(); Env = @{ INVAR_NO_WARM = '1'; INVAR_REQUIRE_BAKED = '1' }},
     @{ Name = 'win_d3d_passes_test'; Exe = "$binDir\win_d3d_passes_test.exe"; Args = @(); Env = @{ INVAR_NO_WARM = '1'; INVAR_REQUIRE_BAKED = '1' }},
+    @{ Name = 'iv_d3d11_test'; Exe = "$binDir\iv_d3d11_test.exe"; Args = @(); Env = @{ INVAR_NO_WARM = '1'; INVAR_REQUIRE_BAKED = '1' }},
     # pass2_baked_default runs the full numerical suite; atlas1024 checks only INVAR_ATLAS_SIZE=1024, the 26 baked
     # shader hits, the V-text-gamma atlas upload and V18-GlassOverlayDamage.
     @{ Name = 'pass2_baked_atlas1024'; Exe = "$binDir\win_render_test.exe"; Args = @('--pass2-atlas'); Env = @{
