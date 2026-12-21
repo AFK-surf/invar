@@ -8,6 +8,8 @@
 // 5. A browser that loaded the page but never answered is not retried either: one launch, exit 1.
 // 6. Both launches draw on one budget: a silent launch then a hung one fail within it, not within twice it.
 // 7. The browser is launched with the container-safe startup flags.
+// 8. Once a signal starts closing, late /compact-check and /host-check requests get 503 or a closed server, never a
+//    new browser, and the gate still exits at once.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -40,6 +42,10 @@ if (step === 'tree') {
   \`], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
   descendant.once('message', () => post({ ok: true }));
   idle();
+} else if (step === 'probe') {
+  // Load the page, then hold a connection to the test so it sees this browser die.
+  fetch(url).then((r) => r.text()).then(() => require('node:net').connect(Number(process.env.FAKE_PORT), '127.0.0.1'));
+  idle();
 } else if (step === 'crash') {
   process.stderr.write('[0101/000000.000:ERROR:network_service_instance_impl.cc] Network service crashed or was terminated, restarting service.\\n');
   idle();
@@ -65,7 +71,7 @@ if (step === 'tree') {
 }
 `;
 
-function runGate(plan, env = {}, probeServer) {
+function runGate(plan, env = {}, probeServer, onProbe) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'invar-shader-retry-'));
   const bin = path.join(dir, 'fake-chrome');
   const launches = path.join(dir, 'launches');
@@ -79,7 +85,8 @@ function runGate(plan, env = {}, probeServer) {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     probeServer?.once('connection', socket => {
-      if (env.FAKE_SIGNAL) child.kill(env.FAKE_SIGNAL);
+      if (onProbe) onProbe(socket, child, () => JSON.parse(fs.readFileSync(argsFile, 'utf8')).at(-1));
+      else if (env.FAKE_SIGNAL) child.kill(env.FAKE_SIGNAL);
       else socket.write('ready');
     });
     let out = '';
@@ -92,7 +99,7 @@ function runGate(plan, env = {}, probeServer) {
       const args = fs.existsSync(argsFile) ? JSON.parse(fs.readFileSync(argsFile, 'utf8')) : [];
       fs.rmSync(dir, { recursive: true, force: true });
       resolve({ code, report: out ? JSON.parse(out) : null, stderr: err, launches: times.length,
-        args, ms: ended - started, browserMs: ended - times[0] });
+        args, ms: ended - started, browserMs: ended - times[0], ended });
     });
   });
 }
@@ -207,3 +214,35 @@ for (const signal of ['', 'SIGINT', 'SIGTERM']) {
     }
   });
 }
+
+test('closing: late delegated checks launch no browser and the gate still exits at once',
+  { skip: process.platform === 'win32' }, async () => {
+  const server = net.createServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  let late;
+  let signalledAt;
+  try {
+    const r = await runGate('probe,pass', { FAKE_PORT: String(server.address().port), WEB_SHADER_TIMEOUT_MS: '10000' },
+      server, (socket, child, pageUrl) => {
+        const url = pageUrl();
+        signalledAt = Date.now();
+        child.kill('SIGTERM');
+        // The browser's socket closes only after the gate set `closing` and killed its process group.
+        const ask = p => fetch(new URL(p, url), { signal: AbortSignal.timeout(1000) })
+          .then(res => res.status, err => err.cause?.code || err.name);
+        late = new Promise(resolve => socket.once('close', resolve))
+          .then(() => Promise.all([ask('/compact-check'), ask('/host-check')]));
+      });
+    assert.equal(r.code, 143, r.stderr);
+    assert.equal(r.launches, 1, 'a late delegated check launched another browser');
+    const outcomes = await late;
+    for (const outcome of outcomes) {
+      assert.ok([503, 'ECONNREFUSED', 'ECONNRESET', 'UND_ERR_SOCKET'].includes(outcome), `late request got ${outcome}`);
+    }
+    // (from the signal to the gate's own exit, not counting the late requests' round trips)
+    const ms = r.ended - signalledAt;
+    assert.ok(ms < 1000, `the gate exited ${ms}ms after the signal`);
+  } finally {
+    server.close();
+  }
+});
