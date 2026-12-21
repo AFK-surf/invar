@@ -58,8 +58,10 @@ typedef struct {
 // Create off the frame thread: this builds the pipelines for the supplied device.
 // Device loss (Direct3D 11: DXGI_ERROR_DEVICE_REMOVED or DXGI_ERROR_DEVICE_RESET from a call, or
 // GetDeviceRemovedReason() != S_OK) is IV_DEVICE_LOST, distinct from IV_NEED_FULL: iv_gpu_create returns it for a
-// device already removed, and once iv_gpu_encode returns it the service is lost for good (every later encode
-// returns it too). The host then destroys the service (iv_gpu_destroy, allowed with leases
+// device already removed, and once iv_gpu_encode returns it the service is lost for good: every later
+// iv_gpu_encode returns it too, before the pass or packet is looked at further, once its arguments are well formed
+// (a NULL gpu, pass, packet or out, a short struct_size or a slot past IV_SLOTS still IV_INVALID first, and another
+// backend IV_UNSUPPORTED). The host then destroys the service (iv_gpu_destroy, allowed with leases
 // outstanding), makes a new device, creates and binds a new service under a newer epoch, and restarts the guest
 // with that epoch (iv_remote_restart) so it replays everything. IV_NEED_FULL alone keeps the device.
 iv_result iv_gpu_create(const iv_gpu_device *device, iv_gpu **out);

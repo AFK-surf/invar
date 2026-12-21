@@ -23,9 +23,11 @@ struct iv_d3d11_test_stats {
 };
 extern "C" void iv_d3d11_test_stats_of(iv_gpu *g, iv_d3d11_test_stats *out);
 extern "C" void iv_d3d11_test_set_live_bytes(iv_gpu *g, size_t bytes);
-// (iv_d3d11.cpp's IV_D3D11_FAULT_*: the call at `at` answers `hr` instead of being made; 0 disarms)
+// (iv_d3d11.cpp's IV_D3D11_FAULT_*: the call at `at` answers `hr` instead of being made, or once it has been made
+// `skip` times; 0 disarms)
 enum { F_REMOVED = 1, F_RES_TEXTURE, F_RES_VIEW, F_PASS_TEXTURE, F_VBUF, F_MAP, F_RTV, F_BACKDROP, F_PASS_LOST, F_CORE };
 extern "C" void iv_d3d11_test_fault(int at, long hr);
+extern "C" void iv_d3d11_test_fault_after(int at, long hr, int skip);
 
 static int failed;
 static int checks;
@@ -801,7 +803,9 @@ static ULONG settled_refs(IUnknown *u) {
 // A device removed or reset: IV_DEVICE_LOST from iv_gpu_create and from every call of a frame that can say it,
 // kept for every later frame; a call failing otherwise (out of memory) is IV_NO_SPACE and the next frame drawn. Once
 // lost, iv_gpu_destroy lets go of a lease in flight with its target (IV_NO_SPACE before), every reference given back.
-// Run on services of its own, the main one destroyed.
+// The device found removed only part way through a frame (its first look at GetDeviceRemovedReason still S_OK), and
+// leases in flight in two slots at once, one holding an atlas grown and the old one it was copied from, let go of
+// whole. Run on services of its own, the main one destroyed.
 static void test_device_lost(ID3D11Texture2D *t, ID3D11Texture2D *t2) {
   ULONG dev_base = settled_refs(dev), ctx_base = refs_of(ctx), t_base = refs_of(t), t2_base = refs_of(t2);
   iv_gpu_device dd = device_of(dev, ctx);
@@ -876,6 +880,77 @@ static void test_device_lost(ID3D11Texture2D *t, ID3D11Texture2D *t2) {
     CHECK(submit(t, NULL, &lease) == IV_DEVICE_LOST);
     CHECK(refs_of(t) == t_base + 1);
     CHECK(iv_gpu_destroy(gpu) == IV_OK);
+  }
+  // removed part way: GetDeviceRemovedReason is asked as a frame starts (iv_gpu_encode) and once it is drawn
+  // (draw); answered S_OK the first `skip` times, removed after. 0: refused before anything is drawn; 1: drawn, then
+  // lost; 2: that frame drawn whole and leased, the next one lost as it starts.
+  for (int skip = 0; skip <= 2; skip++) {
+    gpu = fresh_gpu();
+    if (!gpu) break;
+    iv_d3d11_test_fault_after(F_REMOVED, (long)DXGI_ERROR_DEVICE_REMOVED, skip);
+    faulted_frame(0, 0);
+    iv_result rc = submit(t, NULL, &lease);
+    iv_d3d11_test_stats st = stats();
+    iv_result next = IV_OK;
+    if (rc == IV_OK) {
+      CHECK(iv_gpu_retire(gpu, &lease) == IV_OK);
+      faulted_frame(1, 0);
+      next = submit(t, NULL, &lease);
+    }
+    iv_d3d11_test_fault(0, 0);
+    printf("iv_d3d11_test: removed after %d looks: %d (%d instances drawn), then %d\n", skip, (int)rc, st.submitted,
+           (int)next);
+    CHECK(rc == (skip < 2 ? IV_DEVICE_LOST : IV_OK));
+    CHECK(skip == 0 ? st.submitted == 0 : st.submitted > 0);
+    if (skip == 2) CHECK(next == IV_DEVICE_LOST);
+    // (lost for good, though the device itself answers S_OK again; nothing pending)
+    faulted_frame(0, 0);
+    CHECK(submit(t, NULL, &lease) == IV_DEVICE_LOST);
+    CHECK(stats().pending == 0 && refs_of(t) == t_base);
+    CHECK(iv_gpu_destroy(gpu) == IV_OK);
+  }
+  // leases in flight in slots 0 and 1 of surface 1 on two targets: slot 0's frame drew a glyph from a 1024 atlas
+  // and an image; slot 1's grew the atlas to 2048 (the old one its copy source, now leased by both) and drew from
+  // it. Lost, the service destroyed with both in flight: every texture let go of, every reference given back.
+  gpu = fresh_gpu();
+  if (gpu) {
+    const size_t mib = 1024 * 1024;
+    iv_gpu_lease l0, l1;
+    begin(1, 0, 0, IV_FULL_FRAME | IV_FULL_RESOURCES);
+    update(IV_ATLAS_MASK, IV_BGRA8_PREMUL, 0, 0, 64, 16, atlas_px);
+    update(IMAGE, IV_BGRA8_PREMUL, 0, 0, 4, 4, magenta);
+    glyph(60, 56, 32, 0.1, 0.9, 0.1);
+    float *im = inst(84, 8, 24, 24, 4, 1.0, 1.0, 1.0, 1.0, IMAGE);
+    im[14] = im[15] = 1.0f;
+    CHECK(submit(t, NULL, &l0) == IV_OK);
+    CHECK(stats().bytes == 4 * mib + 64 && stats().pending == 4 * mib + 64);
+    begin(1, 1, 0, IV_FULL_FRAME);
+    update(IV_ATLAS_MASK, IV_BGRA8_PREMUL, 1500, 0, 16, 16, atlas_px);
+    glyph(60, 56, 32, 0.1, 0.9, 0.1);
+    CHECK(submit(t2, NULL, &l1) == IV_OK);
+    iv_d3d11_test_stats st = stats();
+    printf("iv_d3d11_test: two leases in flight over a grown atlas: live %zu, pending %zu, targets %lu/%lu and "
+           "%lu/%lu references\n",
+           st.bytes, st.pending, (unsigned long)refs_of(t), (unsigned long)t_base, (unsigned long)refs_of(t2),
+           (unsigned long)t2_base);
+    // (live: the grown atlas and the image; pending: the old atlas, the grown one and the image, each once)
+    CHECK(st.bytes == 16 * mib + 64 && st.pending == 20 * mib + 64);
+    CHECK(refs_of(t) == t_base + 1 && refs_of(t2) == t2_base + 1);
+    CHECK(iv_gpu_destroy(gpu) == IV_NO_SPACE);
+    iv_d3d11_test_fault(F_REMOVED, (long)DXGI_ERROR_DEVICE_REMOVED);
+    begin(2, 0, 0, IV_FULL_FRAME);
+    inst(8, 8, 40, 24, 0, 0.9, 0.1, 0.1, 1.0, 0);
+    ID3D11Texture2D *t3 = target();
+    CHECK(t3 && submit(t3, NULL, &lease) == IV_DEVICE_LOST);
+    iv_d3d11_test_fault(0, 0);
+    if (t3) t3->Release();
+    CHECK(iv_gpu_destroy(gpu) == IV_OK);
+    ULONG d_now = settled_refs(dev), c_now = refs_of(ctx), t_now = refs_of(t), t2_now = refs_of(t2);
+    printf("iv_d3d11_test: lost with leases in slots 0 and 1 destroyed: device %lu/%lu, context %lu/%lu, targets "
+           "%lu/%lu and %lu/%lu references\n",
+           (unsigned long)d_now, (unsigned long)dev_base, (unsigned long)c_now, (unsigned long)ctx_base,
+           (unsigned long)t_now, (unsigned long)t_base, (unsigned long)t2_now, (unsigned long)t2_base);
+    CHECK(d_now == dev_base && c_now == ctx_base && t_now == t_base && t2_now == t2_base);
   }
   gpu = kept;
   ULONG dev_now = settled_refs(dev), ctx_now = refs_of(ctx), t_now = refs_of(t), t2_now = refs_of(t2);
