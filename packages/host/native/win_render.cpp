@@ -13290,7 +13290,7 @@ extern "C" int32_t mb_render_layer_import(uint32_t frame, int32_t layer_id, int3
     }
 #endif
     c->Flush();
-    if (win_import_device_removed(d) || is_device_lost_hr(hr_rel)) {
+    if (is_device_lost_hr(hr_rel)) {
       lost = 1;
       goto cleanup;
     }
