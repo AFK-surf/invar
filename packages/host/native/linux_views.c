@@ -176,8 +176,14 @@ static void *(*wk_eval_finish)(void *, GAsyncResult *, GError **);
 static gboolean (*wk_jsc_is_string)(void *);
 enum { WK_FIND_CASE_INSENSITIVE = 1 << 0, WK_FIND_BACKWARDS = 1 << 3, WK_FIND_WRAP_AROUND = 1 << 4 };
 enum { WK_WEBSITE_DATA_ALL = (1 << 12) - 1 };
+// (an unbridged site's network session's proxy, 2.40: unbridged_site_session)
+static void *(*wk_proxy_settings_new)(const char *, const char *const *);
+static void (*wk_proxy_settings_free)(void *);
+static void (*wk_session_set_proxy_settings)(void *, int, void *);
+enum { WK_NETWORK_PROXY_MODE_CUSTOM = 2 };
 static int wk_state;  // 0 not looked for, 1 here, -1 not
 static void *session;  // the views' network session (ephemeral)
+static void *unbridged_session;  // the unbridged sites' (unbridged_site_session): made at the first of them
 // the browsers' (kind 5): ephemeral too, one for each partition (NativeView::browser's `partition`, "" the default),
 // none of another's nor of the pages' and sites'; a partition dropped (browser_drop_partition) has its data cleared
 // and its session let go of: a browser opened with it after has a new one. A named partition kept on the device
@@ -273,6 +279,9 @@ static int wk_here(void) {
   *(void **)&wk_settings_set_ua = dlsym(h, "webkit_settings_set_user_agent");
   *(void **)&wk_eval_finish = dlsym(h, "webkit_web_view_evaluate_javascript_finish");
   *(void **)&wk_jsc_is_string = dlsym(h, "jsc_value_is_string");
+  *(void **)&wk_proxy_settings_new = dlsym(h, "webkit_network_proxy_settings_new");
+  *(void **)&wk_proxy_settings_free = dlsym(h, "webkit_network_proxy_settings_free");
+  *(void **)&wk_session_set_proxy_settings = dlsym(h, "webkit_network_session_set_proxy_settings");
   void *ctx = wk.webkit_web_context_get_default();
   // (a WebKitGTK that says its sandbox is off: so taken, whatever turned it off)
   gboolean (*sandboxed)(void *) = NULL;
@@ -2718,7 +2727,39 @@ static char *browser_arg(View *v, char *arg) {
   return NULL;
 }
 
+// The network session every unbridged site (an untrusted offline preview) shares: ephemeral, apart from the one pages
+// and bridged sites share, its every connection sent to a proxy that is not there (`invar.invalid`, a name that never
+// resolves; no host passed by it, loopback included: GLib's simple resolver proxies those too), whatever their pages'
+// CSP says (their own scheme and blob: never go there). Made once; NULL where this WebKitGTK cannot set its proxy: no
+// unbridged site opened, never one on the shared session.
+static void *unbridged_site_session(void) {
+  if (unbridged_session) return unbridged_session;
+  if (!wk_proxy_settings_new || !wk_proxy_settings_free || !wk_session_set_proxy_settings) return NULL;
+  void *s = wk.webkit_network_session_new_ephemeral();
+  if (!s) return NULL;
+  void *ps = wk_proxy_settings_new("http://invar.invalid:1", NULL);
+  if (!ps) {
+    g_object_unref(s);
+    return NULL;
+  }
+  wk_session_set_proxy_settings(s, WK_NETWORK_PROXY_MODE_CUSTOM, ps);
+  wk_proxy_settings_free(ps);
+  watch_downloads(s);
+  unbridged_session = s;
+  return s;
+}
+
+// The network session a page's or a site's view is made with: an unbridged site's its own offline one (NULL where there
+// is none), any other the views' shared one.
+static void *view_session(View *v) { return v->kind == 3 && v->unbridged ? unbridged_site_session() : session; }
+
 static void make_web(View *v) {
+  // (an unbridged site's network: its own offline session alone, none at all where there is none: the view failed)
+  void *net = v->kind == 5 ? NULL : view_session(v);
+  if (v->kind == 3 && v->unbridged && !net) {
+    fail(v, "this WebKitGTK cannot keep an unbridged site offline (no network proxy settings)");
+    return;
+  }
   void *ucm = wk.webkit_user_content_manager_new();
   // (a browser's page, or an unbridged site's: nothing of the app's in it: no host script, no message handler, no audio hook)
   if (v->kind != 5 && !(v->kind == 3 && v->unbridged)) {
@@ -2769,7 +2810,7 @@ static void make_web(View *v) {
     v->opts.persistent = 0;
     vlog("view %d: browser kept for the run alone (its partition being deleted)", v->vid);
   }
-  v->web = g_object_new(wk.webkit_web_view_get_type(), "network-session", v->kind == 5 ? browser_session_of(v->partition, v->opts.persistent) : session,
+  v->web = g_object_new(wk.webkit_web_view_get_type(), "network-session", v->kind == 5 ? browser_session_of(v->partition, v->opts.persistent) : net,
                         "user-content-manager", ucm, NULL);
   g_object_unref(ucm);
   void *settings = wk.webkit_web_view_get_settings(v->web);
@@ -2867,6 +2908,11 @@ int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
       g_free(site_start);
       return 0;
     }
+  }
+  if (kind == 3 && !site_bridged && !later && !unbridged_site_session()) {
+    vlog("view: unbridged site refused: this WebKitGTK cannot keep it offline (no network proxy settings)");
+    g_free(site_start);
+    return 0;
   }
   View *v = g_new0(View, 1);
   char *first = kind == 5 ? browser_arg(v, utf8(arg)) : NULL;

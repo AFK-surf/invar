@@ -612,8 +612,17 @@ fn page_leave_ok(url : String) -> Bool {
 /// is stopped before its request is sent. On Apple, Windows and Android a frame's is stopped quietly, never told to
 /// `leave`, and its main frame's link elsewhere is told as a bridged site's; Windows and Android also refuse every
 /// request of its that is neither the site's own nor `about:` / `blob:` (a frame's first load, a subresource of
-/// another origin), and Windows runs it in a browser of its own sent offline (every connection, a preconnect or a DNS
-/// lookup included, to a proxy whose name never resolves), so nothing it does reaches the network. Linux (WebKitGTK 6.0, whose navigation policy does not say whether the page or a frame asked)
+/// another origin, as the request is handed to the host). Windows, Apple (macOS 14 / iOS 17 and later) and Linux
+/// (WebKitGTK 6.0) also send its network offline, whatever its page's CSP says: Windows runs it in a browser
+/// environment of its own; Apple gives it a store of its own, kept nowhere, whose every connection goes to a proxy
+/// that never resolves (`invar.invalid:1`, no other way tried), and, as that proxy passes loopback, the device's own
+/// addresses and link-local ones by, a content rule list that blocks every `http`, `https`, `ws` and `wss` load of its
+/// page (a `preconnect` link and a subresource included) before any connection; Linux runs every unbridged site in
+/// one ephemeral network session kept apart from the one pages and bridged sites share, its every connection sent to
+/// the same proxy. Android sends it nowhere offline: it has only the navigation rule and the refused requests above.
+/// Where its host cannot send it offline (Apple before macOS 14 / iOS 17, a WebKitGTK without network proxy
+/// settings) none opens, or it fails as it is made (`page_error`), never on the shared network. Linux (WebKitGTK 6.0,
+/// whose navigation policy does not say whether the page or a frame asked)
 /// stops every one elsewhere quietly, its main frame's too: an unbridged site there tells `leave` nothing.
 pub fn NativeView::site(start : String, serve : (SiteRequest, SiteReply) -> Unit, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, said? : (String) -> Unit, media_ask? : (Int, String, Option[Bool], Array[String]) -> Unit, media_gone? : (Int) -> Unit, no_answer? : String, too_slow? : String, bridged? : Bool) -> NativeView {
   let no_answer = match no_answer { Some(v) => v, None => "no answer in 60 s" }

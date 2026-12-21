@@ -24,6 +24,7 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <VideoToolbox/VideoToolbox.h>
 #import <WebKit/WebKit.h>
+#import <Network/Network.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <errno.h>
 #import <fcntl.h>
@@ -32,6 +33,7 @@
 #import <stdlib.h>
 #import <unistd.h>
 __asm__(".linker_option \"-framework\", \"UniformTypeIdentifiers\"");
+__asm__(".linker_option \"-framework\", \"Network\"");
 #if TARGET_OS_OSX
 #import <Cocoa/Cocoa.h>
 typedef NSView PView;
@@ -623,6 +625,9 @@ void mb_views_forget(int wid) {
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, void (^)(NSString *)> *dialogs;
 @property(nonatomic) BOOL mediaAsk;
 @property(nonatomic) BOOL unbridged;
+// an unbridged site's: its offline rules not in place yet (offline_site_rules), the address it is to load once they are
+@property(nonatomic) BOOL offlineWaiting;
+@property(nonatomic, strong) NSURL *offlineWait;
 // a browser's opt-in bridge (NativeView::browser's `said` / `preload`): its page given `invarHost` and the `invar`
 // handler (`browserBridge`), and scripts of the app's run in it (`browserBridged`: either asked); neither by default
 @property(nonatomic) BOOL browserBridge;
@@ -2380,6 +2385,84 @@ static BOOL site_arg(NSString *arg, NSString **start, BOOL *mediaAsk, BOOL *brid
   return YES;
 }
 
+// An unbridged site (an untrusted offline preview) reaches no network, whatever its page's CSP says, a preconnect
+// included: two locks, as measured on WKWebView (apple_views_test.m's run_unbridged_site_offline):
+// - its store, its own and kept nowhere, sends every connection to a proxy that is not there (`invar.invalid`, a name
+//   that never resolves; no other way tried), so it connects to no host itself. Network.framework never
+//   proxies loopback, the device's own addresses nor link-local ones (169.254/16) though: those go straight;
+// - so its page loads nothing of http, https, ws or wss at all (a content rule list: WebKit blocks it before any
+//   connection, the preconnects included), its own scheme, about: and blob: untouched.
+// The store nil where the system has no proxy for one (before macOS 14 / iOS 17): the site not opened.
+static WKWebsiteDataStore *offline_site_store(void) {
+  if (@available(macOS 14.0, iOS 17.0, *)) {
+    nw_endpoint_t ep = nw_endpoint_create_host("invar.invalid", "1");
+    nw_proxy_config_t proxy = ep ? nw_proxy_config_create_http_connect(ep, nil) : nil;
+    if (!proxy) return nil;
+    nw_proxy_config_set_failover_allowed(proxy, false);
+    WKWebsiteDataStore *ds = [WKWebsiteDataStore nonPersistentDataStore];
+    ds.proxyConfigurations = @[ proxy ];
+    return ds;
+  }
+  return nil;
+}
+
+static NSString *const kOfflineRules = @"[{\"trigger\":{\"url-filter\":\"^https?:\"},\"action\":{\"type\":\"block\"}},"
+                                       @"{\"trigger\":{\"url-filter\":\"^wss?:\"},\"action\":{\"type\":\"block\"}}]";
+static WKContentRuleList *offline_rules;                  // compiled once
+static NSMutableArray<MBNative *> *offline_rules_waiting;  // the sites waiting on them (nil: not being compiled)
+
+// Site `v` (unbridged) given the offline rules: at once where compiled, else once they are (WebKit compiles them only
+// asynchronously), its page loading nothing meanwhile (site_go keeps its address). Where they fail to compile its page
+// never loads (said in the log; the next unbridged site tries again).
+static void offline_site_rules(MBNative *v) {
+  if (offline_rules) {
+    [v.web.configuration.userContentController addContentRuleList:offline_rules];
+    return;
+  }
+  v.offlineWaiting = YES;
+  if (offline_rules_waiting) {
+    [offline_rules_waiting addObject:v];
+    return;
+  }
+  offline_rules_waiting = [NSMutableArray arrayWithObject:v];
+  [WKContentRuleListStore.defaultStore
+      compileContentRuleListForIdentifier:@"invar-offline-site"
+                   encodedContentRuleList:kOfflineRules
+                        completionHandler:^(WKContentRuleList *rules, NSError *e) {
+                          NSArray<MBNative *> *waiting = offline_rules_waiting;
+                          offline_rules_waiting = nil;
+                          offline_rules = rules;
+                          for (MBNative *w in waiting) {
+                            if (w.closed || !w.web) continue;
+                            if (!rules) {
+                              // (failed, told as a page that could not load: never loaded, nothing kept for later)
+                              vlog(@"view %d: unbridged site not loaded: no offline rules (%@)", w.vid,
+                                   e.localizedDescription ?: @"none");
+                              w.offlineWait = nil;
+                              w.failed = YES;
+                              [w tell:-1];
+                              mb_host_request_frame();
+                              continue;
+                            }
+                            [w.web.configuration.userContentController addContentRuleList:rules];
+                            w.offlineWaiting = NO;
+                            NSURL *u = w.offlineWait;
+                            w.offlineWait = nil;
+                            if (u) [w.web loadRequest:[NSURLRequest requestWithURL:u]];
+                          }
+                        }];
+}
+
+// Site `v` loads `u` (its own scheme's): an unbridged one's kept till its offline rules are in place.
+static void site_go(MBNative *v, NSURL *u) {
+  if (!u) return;
+  if (v.offlineWaiting) {
+    if (!v.failed) v.offlineWait = u;
+    return;
+  }
+  [v.web loadRequest:[NSURLRequest requestWithURL:u]];
+}
+
 static MBNative *open_site(int32_t vid, NSString *arg) {
   CFTimeInterval made_from = CACurrentMediaTime();
   NSString *start = nil;
@@ -2387,6 +2470,11 @@ static MBNative *open_site(int32_t vid, NSString *arg) {
   BOOL bridged = YES;
   if (!site_arg(arg, &start, &mediaAsk, &bridged)) {
     vlog(@"view %d: site refused its settings", vid);
+    return nil;
+  }
+  WKWebsiteDataStore *store = bridged ? [WKWebsiteDataStore nonPersistentDataStore] : offline_site_store();
+  if (!store) {
+    vlog(@"view %d: unbridged site refused: no offline network here (macOS 14 / iOS 17 needed)", vid);
     return nil;
   }
   MBNative *v = [MBNative new];
@@ -2405,7 +2493,7 @@ static MBNative *open_site(int32_t vid, NSString *arg) {
   v.scale = 1;
   v.handler = [MBSiteHandler new];
   v.handler.view = v;
-  c.websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];
+  c.websiteDataStore = store;
   c.defaultWebpagePreferences.allowsContentJavaScript = YES;
   [c setURLSchemeHandler:v.handler forURLScheme:kSiteScheme];
 #if TARGET_OS_IOS
@@ -2429,7 +2517,8 @@ static MBNative *open_site(int32_t vid, NSString *arg) {
   v.content = wv;
   v.bgRgba = 0xFFFFFFFFu;  // (white, as its web view's)
   NSString *s = start.length ? start : @"/";
-  [wv loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"%@://svc%@", kSiteScheme, s]]]];
+  if (!bridged) offline_site_rules(v);
+  site_go(v, [NSURL URLWithString:[NSString stringWithFormat:@"%@://svc%@", kSiteScheme, s]]);
   vlog(@"view %d: open site at a path of %lu (%.0f ms)", vid, (unsigned long)s.length,
        (CACurrentMediaTime() - made_from) * 1000);
   return v;
@@ -4104,6 +4193,7 @@ void mb_host_view_close(int32_t vid) {
     [v.web loadHTMLString:@"" baseURL:nil];
     for (MBSiteReq *q in v.reqs.allValues) q.gone = YES;
     [v.reqs removeAllObjects];
+    v.offlineWait = nil;
     [v denyPendingMediaNotify:NO];
     vlog(@"view %d: closed", vid);
     // (the last browser of a partition dropped while it was open: its store on the device deleted once its web view
@@ -4483,8 +4573,7 @@ void mb_host_view_site_load(int32_t vid, moonbit_string_t path) {
   }
   if (!v || v.kind != 3) return;
   NSString *p = mb_ns_from_string(path);
-  NSURL *u = [NSURL URLWithString:[NSString stringWithFormat:@"%@://svc%@", kSiteScheme, p.length ? p : @"/"]];
-  if (u) [v.web loadRequest:[NSURLRequest requestWithURL:u]];
+  site_go(v, [NSURL URLWithString:[NSString stringWithFormat:@"%@://svc%@", kSiteScheme, p.length ? p : @"/"]]);
 }
 
 // ---- for the canvas's view and the renderer ----
