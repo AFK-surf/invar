@@ -733,7 +733,7 @@ jobs:
 
       - name: Prepare partial pion CAS cache on cancel
         id: partial-cas-prep
-        if: ${{ cancelled() && github.ref == 'refs/heads/main' && (steps.cas-cache.outcome == 'success' || steps.cas-cleanup.outcome == 'success') && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-run-', steps.pion-env.outputs.cas_base)) }}
+        if: ${{ cancelled() && github.ref == 'refs/heads/main' && (steps.cas-cache.outcome == 'success' || steps.cas-cleanup.outcome == 'success') && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
         timeout-minutes: 1
         continue-on-error: true
         env:
@@ -2817,7 +2817,7 @@ jobs:
 
       - name: Prepare partial pion CAS cache on cancel
         id: partial-cas-prep
-        if: ${{ cancelled() && github.ref == 'refs/heads/main' && (steps.cas-cache.outcome == 'success' || steps.cas-cleanup.outcome == 'success') && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-run-', steps.pion-env.outputs.cas_base)) }}
+        if: ${{ cancelled() && github.ref == 'refs/heads/main' && (steps.cas-cache.outcome == 'success' || steps.cas-cleanup.outcome == 'success') && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
         timeout-minutes: 1
         continue-on-error: true
         env:
@@ -2884,6 +2884,12 @@ jobs:
     env:
       PION_RELEASE_URL: ${{ vars.PION_RELEASE_URL_LINUX }}
       PION_RELEASE_SHA256: ${{ vars.PION_RELEASE_SHA256_LINUX }}
+      # The same build and llvmpipe settings as linux-x86_64, whose CAS this seeds.
+      INVAR_WEB_BROTLI: "0"
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      GALLIUM_DRIVER: "llvmpipe"
+      LP_NUM_THREADS: "1"
+      GALLIVM_PERF: "nopt"
     steps:
       - name: Record job start
         id: job-meta
@@ -3137,11 +3143,12 @@ jobs:
           field() { printf '%s\n' "$res" | awk -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }'; }
           if [ "$EVENT" != pull_request ]; then
             # push:main: the probe runs when the push changed one of its inputs; a before it cannot read (a new branch's
-            # all-zero one, a force push's gone one) or any other error runs it.
+            # all-zero one, a force push's gone one) or any other error runs it. --no-renames: a renamed input's old path is
+            # listed too, not folded into its new one.
             why="$EVENT: everything runs"
             if [ "$EVENT" = push ] && [ -n "${BEFORE//0/}" ] \
               && git fetch -q --no-tags --depth=1 origin "$BEFORE" \
-              && names=$(git diff --name-only "$BEFORE" "$HEAD_SHA") \
+              && names=$(git diff --no-renames --name-only "$BEFORE" "$HEAD_SHA") \
               && res=$(printf '%s\n' "$names" | python3 scripts/ci-linux-relevant.py --paths) \
               && [ -z "$(field failopen)" ]; then
               case "$(field webkit_probe)" in true|false) webkit=$(field webkit_probe) ;; esac
