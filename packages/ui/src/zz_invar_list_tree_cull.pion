@@ -311,7 +311,7 @@ fn list_cull_box_of(p : view::PaintNode, x : Double, y : Double, s : Double, ax0
     return false
   }
   if p.has_shadow {
-    let pad = p.shadow_blur.abs() * 3.0 * s + 2.0
+    let pad = dmax(p.shadow_blur, 0.0) * 3.0 * s + 2.0
     let sdy = p.shadow_dy * s
     x0 = x0 - pad
     x1 = x1 + pad

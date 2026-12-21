@@ -199,6 +199,7 @@ pub fn Content::draws(self : Content) -> Bool {
   self.glass is Some(_) ||
   self.blur > 0.0 ||
   self.shadow.0 > 0.0 ||
+  shadow_sharp(self.shadow) ||
   self.hosted
 }
 
@@ -225,6 +226,7 @@ fn look_draws_any(l : Look, words : String, hosted : Bool, ring : (Double, Doubl
     l.extra_part.rare.saturation < 1.0 ||
     l.extra_part.group_alpha < 1.0 ||
     l.extra_part.shadow.0 > 0.0 ||
+    shadow_sharp(l.extra_part.shadow) ||
     !l.extra_part.runs.is_empty() ||
     l.extra_part.rare.words_drawn is Some(_)
   )
@@ -28106,7 +28108,7 @@ fn Tree::release_node_bindings(self : Tree, n : Node) -> Unit {
 
 fn paint_reach(x : Double, y : Double, w : Double, h : Double, turn : Double, shadow_spec : (Double, Double, Int64), ring_spec : (Double, Double, Int64), has_glass : Bool, blur_radius : Double, drop : Double) -> (Double, Double, Double, Double) {
   let (sb, sy, sc) = shadow_spec
-  let shadow = if sc != 0L && sb > 0.0 { sb * 3.0 + sy.abs() } else { 0.0 }
+  let shadow = if sc != 0L && (sb > 0.0 || shadow_sharp(shadow_spec)) { dmax(sb, 0.0) * 3.0 + sy.abs() } else { 0.0 }
   let ring = if ring_spec.0 != 0.0 { ring_spec.0.abs() + ring_spec.1.abs() + 4.0 } else { 0.0 }
   let glass = if has_glass { 96.0 } else { 0.0 }
   let blur = blur_radius * 3.0

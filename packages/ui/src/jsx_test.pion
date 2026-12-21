@@ -1005,7 +1005,7 @@ test "jsx: Text invalid face falls back to mono with zero extra bindings, valid 
       if mode == 1 {
         <Text in={root} text="a" face={0} mono />
       } else if mode == 2 {
-        <Text in={root} text="a" face={16} />
+        <Text in={root} text="a" face={31} />
       } else {
         <Text in={root} text="a" />
       }
@@ -1022,8 +1022,8 @@ test "jsx: Text invalid face falls back to mono with zero extra bindings, valid 
   }
   let plain_n = count_bindings(0)
   let bad0_n = count_bindings(1)
-  let bad16_n = count_bindings(2)
-  debug_assert(plain_n == 0 && bad0_n == 0 && bad16_n == 0, "invalid face adds zero bindings")
+  let bad31_n = count_bindings(2)
+  debug_assert(plain_n == 0 && bad0_n == 0 && bad31_n == 0, "invalid face adds zero bindings")
 }
 
 test "jsx: Text mono combined with center, truncate, lines, wrap, color_by, weight_by" {

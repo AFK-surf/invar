@@ -215,6 +215,7 @@ test "needs_content gate preserves bones text bars and words_halo instances in r
   let halo_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
   let bone_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
   let zero_shadow_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let sharp_shadow_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
   let t = Tester::tree(
     fn(root : view::View) {
       let _ = root.width(view::Live::Is(Some(420.0))).height(view::Live::Is(Some(240.0)))
@@ -240,8 +241,17 @@ test "needs_content gate preserves bones text bars and words_halo instances in r
           .width(view::Live::Is(Some(120.0)))
           .height(view::Live::Is(Some(28.0)))
           .ground(view::Live::Is(0x224466FFL))
-          .shadow(view::Live::Is((0.0, 3.0, 0x000000FFL)))
+          .shadow(view::Live::Is((0.0, 0.0, 0x000000FFL)))
           .words(view::Live::Is("zero-blur shadow"))
+      })
+      let _ = root.box(fn(v : view::View) {
+        sharp_shadow_id.v = Some(v.id())
+        let _ = v
+          .width(view::Live::Is(Some(120.0)))
+          .height(view::Live::Is(Some(28.0)))
+          .ground(view::Live::Is(0x224466FFL))
+          .shadow(view::Live::Is((0.0, 3.0, 0x000000FFL)))
+          .words(view::Live::Is("sharp shadow"))
       })
     },
     w=420.0,
@@ -272,7 +282,20 @@ test "needs_content gate preserves bones text bars and words_halo instances in r
     }
   }
   vm_check(bblk.inst.length() > 0 && bone_marks > 0, "bones text node must emit bone bar instances")
-  // 3. Zero-blur shadow node stays on the zero-Content path and matches Content-backed ViewBlock bit-for-bit
+  // 3. A sharp shadow (no blur, some dy: view::shadow_sharp) falls back to Content and draws its foot first, under its
+  // ground: a plain rect of its colour moved down
+  let sid = match sharp_shadow_id.v { Some(id) => id, Option::None => { vm_check(false, "sharp_shadow_id"); return } }
+  let sblk = match view_blocks.get_at(sid.at, sid.gen) {
+    Some(b) => b
+    Option::None => { vm_check(false, "expected cached ViewBlock for sharp shadow node"); return }
+  }
+  vm_check(
+    sblk.inst.length() >= 2 * inst_size && sblk.inst[5] == 0.0f && sblk.inst[1] > 0.0f && sblk.inst[8] == 0.0f &&
+    sblk.inst[11] == 1.0f,
+    "sharp shadow node's ViewBlock must start with its foot: a black rect moved down",
+  )
+  // 4. A shadow of no blur and no offset (draws nothing) stays on the zero-Content path and matches Content-backed
+  // ViewBlock bit-for-bit
   let tree = match view_app.v { Some(tr) => tr, Option::None => { vm_check(false, "view_app"); return } }
   let ctx = Ctx::new()
   ctx.width = 420.0

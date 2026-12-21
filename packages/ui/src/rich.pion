@@ -2913,7 +2913,7 @@ fn RichLayout::pieces(self : RichLayout, k : Int) -> Array[(Int, Int, Int)] {
 /// (`w` Cut in a row with less room, a share, a width said), its line breaks spaces unless `breaks` keeps them (code
 /// shown as written); in what scrolls sideways it is as wide as it is, never cut. `words`: what people
 /// and agents wrote (a message, a composer's words), set in the face given for them (faces.pion, @hostapi.face_text) where
-/// there is one. `face`: every run in that face (4 to 15, face_add), where it is given (a face shown in itself).
+/// there is one. `face`: every run in that face (4 to 30, face_add), where it is given (a face shown in itself).
 /// `tabular`: digits all one width (as Ctx::text's; where unsaid, the theme's for the app's own words, none for what
 /// people wrote or a face shown in itself).
 pub fn Ctx::rich(self : Ctx, runs : Array[text::Run], key? : String, style? : TextStyle, size? : Double, weight? : Int, color? : Int64, line? : Double, line_em? : Double, trim? : Bool, wrap? : Bool, w? : Size, link_color? : Int64, pressed_bg? : Int64, code_color? : Int64, code_bg? : Int64, code_scale? : Double, tracking? : Double, max_lines? : Int, on_link? : (String) -> Unit, on_link_hold? : Option[(String, (Double, Double, Double, Double)) -> Unit], on_link_shown? : Option[(String, String, Int) -> Unit], words? : Bool, face? : Int, tabular? : Bool, breaks? : Bool, allow_ellipsis? : Bool) -> Int {
