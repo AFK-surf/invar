@@ -37,45 +37,92 @@ typedef struct {
   GThread *thread;
 } LiveListener;
 
-// An HTTP/1 request line, as RFC 9112 has it: an upper-case token method, one space, a non-empty target of visible
-// characters, one space, HTTP/1.<digit> and nothing after. A connection that sent nothing (a preconnect's) or bytes that
-// are not one (a TLS hello, a cut-off line) is still a connection, counted in conns, but not a request.
-static int live_is_request_line(const char *s) {
-  const char *p = s;
-  while (*p >= 'A' && *p <= 'Z') p++;
-  if (p == s || *p != ' ') return 0;
-  const char *t = ++p;
-  while ((unsigned char)*p > ' ' && *p != 0x7f) p++;
-  if (p == t || *p != ' ') return 0;
-  p++;
-  return !strncmp(p, "HTTP/1.", 7) && p[7] >= '0' && p[7] <= '9' && !p[8];
+// An HTTP/1 request line of the shape RFC 9112 gives, `len` bytes of `s` (a NUL among them is a byte like any other,
+// never an end): a method of upper-case ASCII letters (the subset the probe's pages send, not every token character),
+// one space, a non-empty target of visible characters, one space, HTTP/1.<digit> ending exactly at `len`. A connection
+// that sent nothing (a preconnect's) or bytes that are not one (a TLS hello, a cut-off line, a control character or
+// NUL inside) is still a connection, counted in conns, but not a request.
+static int live_is_request_line(const char *s, size_t len) {
+  size_t i = 0;
+  while (i < len && s[i] >= 'A' && s[i] <= 'Z') i++;
+  if (i == 0 || i == len || s[i] != ' ') return 0;
+  size_t t = ++i;
+  while (i < len && (unsigned char)s[i] > ' ' && (unsigned char)s[i] < 0x7f) i++;
+  if (i == t || i == len || s[i] != ' ') return 0;
+  i++;
+  return len - i == 8 && !memcmp(s + i, "HTTP/1.", 7) && s[i + 7] >= '0' && s[i + 7] <= '9';
 }
 
-// One accepted connection: counted, its first line read (300 ms at most) and written down, a request answered.
-static void live_take(LiveListener *l, int c, int v4) {
+// One accepted connection: counted, its first line read (300 ms at most in all, by the monotonic clock, poll()ed on a
+// non-blocking socket: never a recv left to block the listener's thread and its join) and written down, a request
+// answered. A line counts as a request only once its '\n' came (an optional '\r' before it dropped): one cut off by
+// the peer closing or resetting, the deadline or a full buffer does not. A socket that cannot be made non-blocking, or
+// poll or recv failing otherwise, marks the listener failed and stops it.
+static int live_take(LiveListener *l, int c, int v4) {
   g_atomic_int_inc(&l->conns);
-  // (Linux's accept() never gives the new socket the listener's O_NONBLOCK; made sure of, so SO_RCVTIMEO bounds a
-  // blocking recv rather than recv failing at once with EAGAIN and a request going uncounted)
   int fl = fcntl(c, F_GETFL);
-  if (fl >= 0 && (fl & O_NONBLOCK)) fcntl(c, F_SETFL, fl & ~O_NONBLOCK);
-  struct timeval tv = {0, 300000};
-  setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-  char buf[1024];
-  ssize_t got;
-  while ((got = recv(c, buf, sizeof buf - 1, 0)) < 0 && errno == EINTR) {
+  if (fl < 0 || fcntl(c, F_SETFL, fl | O_NONBLOCK) < 0) {
+    g_atomic_int_set(&l->listen_err, 1);
+    close(c);
+    return 0;
   }
-  buf[got > 0 ? got : 0] = 0;
-  buf[strcspn(buf, "\r\n")] = 0;
-  int req = got > 0 && live_is_request_line(buf);
+  char buf[1024];
+  size_t got = 0, line = 0;
+  int ended = 0, err = 0;
+  gint64 deadline = g_get_monotonic_time() + 300 * 1000;
+  while (got < sizeof buf - 1) {
+    gint64 left = deadline - g_get_monotonic_time();
+    if (left <= 0) break;
+    struct pollfd p = {c, POLLIN, 0};
+    int n = poll(&p, 1, (int)((left + 999) / 1000));
+    if (n < 0 && errno == EINTR) continue;
+    if (n < 0) {
+      err = 1;
+      break;
+    }
+    if (n == 0) continue;  // (the deadline checked again above)
+    ssize_t r = recv(c, buf + got, sizeof buf - 1 - got, 0);
+    if (r < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+    // (the peer aborting the connection, a cancelled preconnect's RST: its end, as a close is, not the listener's)
+    if (r < 0 && errno == ECONNRESET) break;
+    if (r < 0) {
+      err = 1;
+      break;
+    }
+    if (r == 0) break;  // (the peer closed)
+    char *nl = memchr(buf + got, '\n', (size_t)r);
+    got += (size_t)r;
+    if (nl) {
+      line = (size_t)(nl - buf);
+      ended = 1;
+      break;
+    }
+  }
+  if (err) {
+    g_atomic_int_set(&l->listen_err, 1);
+    close(c);
+    return 0;
+  }
+  if (!ended) line = got;
+  if (ended && line > 0 && buf[line - 1] == '\r') line--;
+  int req = ended && live_is_request_line(buf, line);
   if (req) g_atomic_int_inc(&l->http_reqs);
+  // (written down printable: a NUL, a control character or a byte past ASCII shown as '?', the line cut at 200)
+  char shown[201];
+  size_t k = 0;
+  for (; k < line && k < sizeof shown - 1; k++)
+    shown[k] = (unsigned char)buf[k] >= ' ' && (unsigned char)buf[k] < 0x7f ? buf[k] : '?';
+  shown[k] = 0;
   g_mutex_lock(&l->lock);
-  g_string_append_printf(l->lines, "    %s %s%s\n", v4 ? "v4" : "v6", got <= 0 ? "(nothing sent)" : req ? "" : "(not a request line) ",
-                         got > 0 ? buf : "");
+  g_string_append_printf(l->lines, "    %s %s%s%s\n", v4 ? "v4" : "v6",
+                         !got ? "(nothing sent)" : req ? "" : ended ? "(not a request line) " : "(no line end) ",
+                         got ? shown : "", line > k ? "..." : "");
   g_mutex_unlock(&l->lock);
   static const char ok[] = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n"
                            "Access-Control-Allow-Origin: *\r\nConnection: close\r\n\r\nok";
   if (req) (void)!send(c, ok, sizeof ok - 1, MSG_NOSIGNAL);
   close(c);
+  return 1;
 }
 
 static gpointer live_listen_loop(gpointer data) {
@@ -88,17 +135,18 @@ static gpointer live_listen_loop(gpointer data) {
       g_atomic_int_set(&l->listen_err, 1);
       break;
     }
-    // (a stop's byte, or its write end closed where the byte could not be written)
-    int stopping = (p[0].revents & (POLLIN | POLLHUP)) != 0, broken = 0;
+    // (a stop's byte, or its write end closed where the byte could not be written; an error on it, or on a listener
+    // (a hang-up included), is a failure: never a poll answering at once round after round)
+    int stopping = (p[0].revents & (POLLIN | POLLHUP)) != 0, broken = (p[0].revents & (POLLERR | POLLNVAL)) != 0;
     for (int i = 1; i < 3; i++) {
-      if (p[i].revents & (POLLERR | POLLNVAL)) broken = 1;
+      if (p[i].revents & (POLLERR | POLLHUP | POLLNVAL)) broken = 1;
       if (!(p[i].revents & POLLIN)) continue;
       // (every connection queued taken now, down to EAGAIN on the non-blocking listener: on the stop's round too, so
       // none left in the queue uncounted)
       for (;;) {
         int c = accept(p[i].fd, NULL, NULL);
         if (c >= 0) {
-          live_take(l, c, i == 1);
+          if (!live_take(l, c, i == 1)) broken = 1;
           continue;
         }
         if (errno == EINTR) continue;

@@ -486,9 +486,21 @@ static void steps(Consumer &a, Consumer &b, D3D_DRIVER_TYPE type, const char *la
   Packet held = packets.back();
   CHECK(held.lease.slot == 0);
   iv_gpu_lease held_gpu;
-  CHECK(play(a, held, &held_gpu) == IV_OK);
+  iv_result held_rc = play(a, held, &held_gpu);
+  CHECK(held_rc == IV_OK);
+  // (CHECK only counts: a step failed stops here, run() closing the consumers and giving back the producer's)
+  if (held_rc != IV_OK) {
+    iv_remote_retire(&held.lease, IV_CANCELED);
+    return;
+  }
   CHECK(refs_of(a.target) == a.target_base + 1);
-  CHECK(iv_gpu_destroy(a.gpu) == IV_NO_SPACE);  // (not lost: the lease kept)
+  iv_result busy_rc = iv_gpu_destroy(a.gpu);
+  CHECK(busy_rc == IV_NO_SPACE);  // (not lost: the lease kept)
+  if (busy_rc == IV_OK) {
+    a.gpu = NULL;
+    iv_remote_retire(&held.lease, IV_CANCELED);
+    return;
+  }
   iv_remote_invalidate(id);
   CHECK(tick() == 1);
   Packet next = packets.back();
@@ -501,8 +513,10 @@ static void steps(Consumer &a, Consumer &b, D3D_DRIVER_TYPE type, const char *la
   printf("iv_d3d11_e2e_test: [%s] device removed: %d, then %d and %d\n", label, (int)lost, (int)again,
          (int)held_again);
   CHECK(lost == IV_DEVICE_LOST && again == IV_DEVICE_LOST && held_again == IV_DEVICE_LOST);
-  CHECK(iv_gpu_destroy(a.gpu) == IV_OK);
-  a.gpu = NULL;
+  // (only a service destroyed is forgotten: one refused is consumer_close's to destroy)
+  iv_result drc = iv_gpu_destroy(a.gpu);
+  CHECK(drc == IV_OK);
+  if (drc == IV_OK) a.gpu = NULL;
   iv_remote_retire(&held.lease, IV_CANCELED);
   iv_remote_retire(&next.lease, IV_CANCELED);
   ULONG dev_now = settled(a, a.dev), ctx_now = refs_of(a.ctx), target_now = refs_of(a.target);
@@ -529,8 +543,9 @@ static void steps(Consumer &a, Consumer &b, D3D_DRIVER_TYPE type, const char *la
       if (px3) check_scene(px3, name, 1);
       free(px3);
     }
-    CHECK(iv_gpu_destroy(b.gpu) == IV_OK);
-    b.gpu = NULL;
+    iv_result brc = iv_gpu_destroy(b.gpu);
+    CHECK(brc == IV_OK);
+    if (brc == IV_OK) b.gpu = NULL;
     dev_now = settled(b, b.dev);
     ctx_now = refs_of(b.ctx);
     target_now = refs_of(b.target);

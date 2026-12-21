@@ -163,8 +163,9 @@ On macOS the application owns the main loop. The UI runs on the main thread.
    example by a pumped message loop, is queued and read synchronously in FIFO
    order once the outer report is done, before the outermost call returns; at
    most 64 wait, and a well-formed current-epoch report past that bound is
-   dropped: imports not settled by then settle with `false`, keeping their
-   `IV_MAX_IMPORTS` place until acknowledged or the stream restarts, and a
+   dropped: after the queue drains, imports not settled by then settle with
+   `false`, keeping their `IV_MAX_IMPORTS` place until acknowledged or the
+   stream restarts, and, with `IV_CAP_SHADER` (implied by `IV_CAP_IMPORT`), a
    throttled reset is requested; only a successful `iv_remote_configure` or
    `iv_remote_restart` discards reports queued before it; reports may be
    delayed or dropped, but not
