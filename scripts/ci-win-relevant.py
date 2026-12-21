@@ -142,6 +142,8 @@ SHADERS_ROOTS = (
     "packages/host/tests/win_gpu3d_test.cpp",
     "packages/host/tests/win_d3d_core_test.cpp",
     "packages/host/tests/win_d3d_passes_test.cpp",
+    "packages/host/tests/iv_d3d11_test.cpp",
+    "packages/host/remote/iv_d3d11.cpp",
 )
 SHADER_TESTS = (
     "packages/host/tests/win_render_test.cpp",
@@ -149,6 +151,7 @@ SHADER_TESTS = (
     "packages/host/tests/win_gpu3d_test.cpp",
     "packages/host/tests/win_d3d_core_test.cpp",
     "packages/host/tests/win_d3d_passes_test.cpp",
+    "packages/host/tests/iv_d3d11_test.cpp",
     "packages/host/tests/win_v19_portable_hlsl.h",
     "packages/host/tests/win_display_capture_stream_test.h",
     "packages/host/tests/win_layer_import_test.h",
@@ -158,6 +161,13 @@ IMPORT_FIXTURE = (
     "packages/host/tests/win_import_fixture.cpp",
 )
 TEST_SCRIPTS = ("scripts/ci-win-build.ps1", "scripts/ci-win-run.ps1")
+# The remote device on Direct3D 11 and the wire it decodes (iv_d3d11_test, built beside the passes' test).
+REMOTE_D3D11 = (
+    "packages/host/remote/iv_d3d11.cpp",
+    "packages/host/remote/iv_gpu.h",
+    "packages/host/wire/iv_wire.c",
+    "packages/host/wire/iv_wire.h",
+)
 # The remote host's platform-neutral core and the headers it compiles with (remote_common_test), the remote
 # producer's core and wire linked with DirectWrite text (iv_win_text_remote_test), and the Windows remote host
 # (remote_win_test).
@@ -180,7 +190,7 @@ HOST_AND_EMBED = (
     "examples/embed_host/host_win.c",
 )
 INPUTS = {
-    "shaders": COMMON_ALL + TEST_SCRIPTS + SHADER_TESTS + IMPORT_FIXTURE + (
+    "shaders": COMMON_ALL + TEST_SCRIPTS + SHADER_TESTS + IMPORT_FIXTURE + REMOTE_D3D11 + (
         "packages/host/tools/bake_win_shaders.c",
         "packages/host_gpu3d/pion.toml",
         "pion.lock",
@@ -369,7 +379,10 @@ CASES = {
         "packages/host/native/win_render.cpp", "Packages/Host/Native/WIN_SHADERS_BAKED.H",
         "pion.lock",
     ),
-    ("shaders", "host"): ("scripts/ci-win-build.ps1", "scripts/ci-win-run.ps1"),
+    ("shaders", "host"): (
+        "scripts/ci-win-build.ps1", "scripts/ci-win-run.ps1",
+        "packages/host/remote/iv_gpu.h", "packages/host/wire/iv_wire.h", "packages/host/wire/iv_wire.c",
+    ),
     ("host", "embed"): (
         "packages/host/tools/fetch-webview2.sh", "examples/embed_host/host_win.c",
         "packages/host/native/win_app.c", "packages/host/native/win_views.cpp",
@@ -388,6 +401,7 @@ CASES = {
         "packages/host/tests/win_render_test.cpp", "packages/host/tests/WIN_VBUF_TEST.CPP",
         "packages/host/tests/win_v19_portable_hlsl.h", "packages/host/tests/win_display_capture_stream_test.h",
         "packages/host/tests/win_layer_import_test.h",
+        "packages/host/remote/iv_d3d11.cpp", "packages/host/tests/iv_d3d11_test.cpp",
     ),
     ("host",): (
         "scripts/ci-win-live-launch.cs", "scripts/ci-win-pe-entry-check.ps1",
@@ -398,10 +412,10 @@ CASES = {
         "packages/host/tests/embed_flags_test.c", "packages/host/tests/wake_slots_test.c",
         "packages/film/native/film_bridge.c", "packages/film/native/film_bridge.h",
         "packages/film/tests/win_film_bridge_test.c",
-        "packages/host/remote/iv_host.h", "packages/host/remote/iv_layout.h", "packages/host/wire/iv_wire.h",
+        "packages/host/remote/iv_host.h", "packages/host/remote/iv_layout.h",
         "packages/host_remote/native/iv_remote.h", "packages/host_remote/native/remote_common.c",
         "packages/host_remote/native/remote_common.h", "packages/host_remote/tests/remote_common_test.c",
-        "packages/host/remote/iv_host.c", "packages/host/wire/iv_wire.c",
+        "packages/host/remote/iv_host.c",
         "packages/host/tests/iv_win_text_remote_test.cpp",
         "packages/host_remote/native/remote_win.cpp", "packages/host_remote/tests/remote_win_test.cpp",
     ),

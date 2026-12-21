@@ -11,7 +11,15 @@ $root = (Get-Location).Path
 $pwshExe = (Get-Process -Id $PID).Path
 New-Item -ItemType Directory -Force -Path "$BuildDir/bin", "$BuildDir/obj", "$BuildDir/logs", "$BuildDir/stamps" | Out-Null
 
+$quote = { param($a) "@(" + (($a | ForEach-Object { "'" + $_.Replace("'", "''") + "'" }) -join ',') + ")" }
 if ($Suite -eq 'shaders') {
+  # The remote device on Direct3D 11 (remote/iv_d3d11.cpp, on the passes and core alone) with the wire compiled as
+  # C11 at /W4 /WX, linked with d3d11.lib and d3dcompiler.lib alone, and driven by its test on WARP.
+  $ivD3d11Obj = "$BuildDir\obj\iv_d3d11_test"
+  $ivD3d11C = @('/nologo','/c','/O2','/std:c11','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','packages\host\wire\iv_wire.c',"/Fo:$ivD3d11Obj\")
+  $ivD3d11Cpp = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/DIV_D3D11_TEST','/Ipackages\host\native','/Ipackages\host\remote','packages\host\tests\iv_d3d11_test.cpp','packages\host\remote\iv_d3d11.cpp',"$ivD3d11Obj\iv_wire.obj","/Fo:$ivD3d11Obj\","/Fe:$BuildDir\bin\iv_d3d11_test.exe",'/link','d3d11.lib','d3dcompiler.lib')
+  $ivD3d11Cmd = "`$ErrorActionPreference = 'Stop'; New-Item -ItemType Directory -Force -Path '$ivD3d11Obj' | Out-Null; & cl.exe $(& $quote $ivD3d11C); if (`$LASTEXITCODE) { exit `$LASTEXITCODE }; & cl.exe $(& $quote $ivD3d11Cpp); exit `$LASTEXITCODE"
+  $ivD3d11Encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($ivD3d11Cmd))
   $targets = @(
     @{ Name = 'win_render_test'; Out = "$BuildDir\bin\win_render_test.exe"; Args = @('/nologo','/O2','/MP','/EHsc','/DMB_NO_MOONBIT_H','/Ipackages\host\native','packages\host\tests\win_render_test.cpp','packages\host\tests\win_import_fixture.cpp','packages\host\native\win_render.cpp',"/Fo:$BuildDir\obj\win_render_test\","/Fe:$BuildDir\bin\win_render_test.exe") },
     @{ Name = 'win_gpu3d_test'; Out = "$BuildDir\bin\win_gpu3d_test.exe"; Args = @('/nologo','/O2','/MP','/EHsc','/DMB_NO_MOONBIT_H','/DPION_GPU_HOST_ONLY','/Ipackages\host\native',"/I$BuildDir\gpu_native",'packages\host\tests\win_gpu3d_test.cpp','packages\host\native\win_render.cpp',"$BuildDir\gpu_native\pion_gpu.c","$BuildDir\gpu_native\pion_gpu_d3d11.c","/Fo:$BuildDir\obj\win_gpu3d_test\","/Fe:$BuildDir\bin\win_gpu3d_test.exe") },
@@ -20,6 +28,13 @@ if ($Suite -eq 'shaders') {
     @{ Name = 'win_d3d_core_test'; Out = "$BuildDir\bin\win_d3d_core_test.exe"; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_d3d_core_test.cpp',"/Fo:$BuildDir\obj\win_d3d_core_test\","/Fe:$BuildDir\bin\win_d3d_core_test.exe",'/link','d3d11.lib','d3dcompiler.lib') },
     # (the passes on the core alone, the same: no window or host linked)
     @{ Name = 'win_d3d_passes_test'; Out = "$BuildDir\bin\win_d3d_passes_test.exe"; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_d3d_passes_test.cpp',"/Fo:$BuildDir\obj\win_d3d_passes_test\","/Fe:$BuildDir\bin\win_d3d_passes_test.exe",'/link','d3d11.lib','d3dcompiler.lib') },
+    @{
+      Name = 'iv_d3d11_test'
+      Exe = $pwshExe
+      Out = "$BuildDir\bin\iv_d3d11_test.exe"
+      CustomFingerprint = { Get-TargetFingerprint @{ Args = @('iv-d3d11-v1') + $ivD3d11C + $ivD3d11Cpp } }
+      Args = @('-NoProfile', '-NonInteractive', '-EncodedCommand', $ivD3d11Encoded)
+    },
     @{ Name = 'bake_win_shaders'; Out = "$BuildDir\bin\bake_win_shaders.exe"; Args = @('/nologo','/O2','packages\host\tools\bake_win_shaders.c',"/Fo:$BuildDir\obj\bake_win_shaders\","/Fe:$BuildDir\bin\bake_win_shaders.exe") }
   )
 } else {
@@ -65,7 +80,6 @@ if ($Suite -eq 'shaders') {
   # (C4310: utf8_sanitize.h's (char)0xef bytes, left as they are: every native host includes that header)
   $remoteWinC = @('/nologo','/c','/O2','/std:c11','/W4','/WX','/wd4310','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/DINVAR_HOST_TEXT_ONLY','/Ipackages\host\native','/Ipackages\host\compat','packages\host\remote\iv_host.c','packages\host\wire\iv_wire.c','packages\host_remote\native\remote_common.c','packages\host\compat\pion_mb_compat.c',"/Fo:$remoteWinObj\")
   $remoteWinCpp = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','/Ipackages\host\compat','/Ipackages\host\remote','/Ipackages\host_remote\native','packages\host_remote\tests\remote_win_test.cpp','packages\host_remote\native\remote_win.cpp','packages\host\native\win_text.cpp',"$remoteWinObj\iv_host.obj","$remoteWinObj\iv_wire.obj","$remoteWinObj\remote_common.obj","$remoteWinObj\pion_mb_compat.obj","/Fo:$remoteWinObj\","/Fe:$BuildDir\bin\remote_win_test.exe",'/link','dwrite.lib','d2d1.lib','windowscodecs.lib','ole32.lib','user32.lib')
-  $quote = { param($a) "@(" + (($a | ForEach-Object { "'" + $_.Replace("'", "''") + "'" }) -join ',') + ")" }
   $remoteTextCmd = "`$ErrorActionPreference = 'Stop'; New-Item -ItemType Directory -Force -Path '$remoteTextObj' | Out-Null; & cl.exe $(& $quote $remoteTextC); if (`$LASTEXITCODE) { exit `$LASTEXITCODE }; & cl.exe $(& $quote $remoteTextCpp); exit `$LASTEXITCODE"
   $remoteTextEncoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($remoteTextCmd))
   $remoteWinCmd = "`$ErrorActionPreference = 'Stop'; New-Item -ItemType Directory -Force -Path '$remoteWinObj' | Out-Null; & cl.exe $(& $quote $remoteWinC); if (`$LASTEXITCODE) { exit `$LASTEXITCODE }; & cl.exe $(& $quote $remoteWinCpp); exit `$LASTEXITCODE"
