@@ -13413,11 +13413,11 @@ extern "C" void mb_render_imports_tell(mb_outside_get_fn get_fn) {
     }
     MBWinImportDone item = win_import_done[0];
     item.status = status;
+    f(MB_OUTSIDE_LAYER_IMPORT, item.req, item.status);
     for (int i = 1; i < win_import_done_n; i++) {
       win_import_done[i - 1] = win_import_done[i];
     }
     win_import_done_n--;
-    f(MB_OUTSIDE_LAYER_IMPORT, item.req, item.status);
   }
 }
 
