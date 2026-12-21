@@ -2254,6 +2254,11 @@ fn doc_surface_sync_ime(c : Ctx, focus : Int, ds : DocSurface, next_ime_seq : ()
 }
 
 ///|
+fn doc_surface_ime_pending(ds : DocSurface) -> Bool {
+  ds.retell || ds.let_go
+}
+
+///|
 fn doc_surface_ime_resync(c : Ctx, ds : DocSurface) -> Unit {
   ds.comp_a = -1
   ds.comp_b = -1

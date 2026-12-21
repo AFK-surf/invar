@@ -1307,13 +1307,19 @@ fn looks_frame(c : Ctx, t : Double) -> Double {
   if c.focus != 0 || c.ime_sig != "" || c.ime_session_told != 0 || c.ime_action_told != 0 {
     let ime_raw = c.typing_allowed()
     let ime_focus = if c.ime_held_by_sheet(ime_raw) { 0 } else { ime_raw }
+    let sig_pending = c.ime_sig == "" || c.ime_sig == "tap" || c.ime_sig == "-"
     let ime_desync = if ime_focus == 0 {
       c.ime_sig != "" || c.ime_session_told != 0 || c.ime_action_told != 0
     } else if c.dev.catchers.contains(ime_focus) {
-      c.ime_sig == "" || c.ime_session_told == 0 || c.ime_session_focus != ime_focus
+      sig_pending || c.ime_session_told == 0 || c.ime_session_focus != ime_focus
+    } else if doc_surface_hook_is_said(ime_focus) {
+      match doc_surface_hook_for_said(ime_focus) {
+        Some(ds) => sig_pending || doc_surface_ime_pending(ds) || c.ime_session_told == 0 || c.ime_session_focus != ime_focus
+        Option::None => false
+      }
     } else {
       match c.editors.get(ime_focus) {
-        Some(st) => st.tl is Some(_) && (c.ime_sig == "" || c.ime_session_told == 0 || c.ime_session_focus != ime_focus)
+        Some(st) => st.tl is Some(_) && (sig_pending || st.retell || st.let_go || c.ime_session_told == 0 || c.ime_session_focus != ime_focus)
         Option::None => false
       }
     }

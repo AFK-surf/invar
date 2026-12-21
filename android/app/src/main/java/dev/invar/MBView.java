@@ -2215,12 +2215,29 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         return super.onKeyUp(code, e);
     }
 
+    private boolean reacquiringFocusForIme;
+
     @Override
     protected void onFocusChanged(boolean focused, int direction, android.graphics.Rect previous) {
         super.onFocusChanged(focused, direction, previous);
-        if (!focused) {
+        if (!focused && !reacquiringFocusForIme) {
             tellSpace(false);
             releaseHeldKeys();
+        }
+    }
+
+    /**
+     * Cycles View focus so {@code ImeFocusController} re-marks this view as {@code mNextServedView}
+     * when Android focus remained on {@code MBView} but {@code InputMethodManager} stopped serving it.
+     */
+    void reacquireFocusForIme() {
+        if (!isFocused() || !hasWindowFocus()) return;
+        reacquiringFocusForIme = true;
+        try {
+            clearFocus();
+            requestFocus();
+        } finally {
+            reacquiringFocusForIme = false;
         }
     }
 
@@ -2365,6 +2382,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         volatile boolean composing;
         /** What is being composed (shown at the caret, not yet committed). */
         volatile String composingText = "";
+        private boolean closed;
 
         CatchInput(MBView v, int epoch, int gen) {
             super(v, false);
@@ -2375,7 +2393,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         }
 
         boolean isStale() {
-            return view != Host.view
+            return closed
+                    || view != Host.view
                     || view.catchInput != this
                     || view.viewGen != Host.activeViewGen
                     || viewGen != Host.activeViewGen
@@ -2383,6 +2402,13 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                     || !Host.imeSession.mainCatching
                     || Host.imeSession.mainSession != sessionEpoch
                     || Host.imeSession.mainCatcherGen != catcherGen;
+        }
+
+        @Override
+        public void closeConnection() {
+            super.closeConnection();
+            closed = true;
+            if (view.catchInput == this) view.catchInput = null;
         }
 
         @Override
@@ -2627,6 +2653,14 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             saidB = 0;
             saidCs = -1;
             saidCe = -1;
+        }
+
+        @Override
+        public void closeConnection() {
+            super.closeConnection();
+            if (!isStale()) flushForReconnect(Host.imeSession);
+            invalidate();
+            if (view.input == this) view.input = null;
         }
 
         boolean hasOpenBatchOrComposing() {

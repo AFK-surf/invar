@@ -701,6 +701,88 @@ test "ime focus sync: looks-only frame reconciles IME desync after view_focus_lo
   t.dispose()
 }
 
+test "ime focus sync: looks-only frame flushes pending tap, resync, retell, and let_go signals once" {
+  let f = Field::new(text="hello")
+  let t = Tester::tree(fn(r : view::View) {
+    r.box(fn(col : view::View) {
+      col.width(240.0).height(80.0)
+      let tf = field(col, f, label="Input", max_lines=1)
+      tf.width(200.0).height(32.0) |> ignore
+    })
+    |> ignore
+  })
+  t.check_looks(false)
+  t.frame()
+  f.focus()
+  t.frame()
+  debug_assert(t.fake.ime_active, "IME active while field focused")
+
+  // Re-tap on an already-focused field sets ime_sig = "tap" and may only trigger a looks-only frame.
+  let c0 = t.fake.ime_trace.length()
+  g().ime_sig = "tap"
+  let _ = looks_frame(g(), t.time() + 16.0)
+  debug_assert(t.fake.ime_trace.length() == c0 + 1, "looks_frame flushes ime_sig=tap once: \{t.fake.ime_trace.length() - c0}")
+  debug_assert(g().ime_sig != "tap" && t.fake.ime_active, "ime_sig=tap cleared and IME remains active")
+  let c1 = t.fake.ime_trace.length()
+  let _ = looks_frame(g(), t.time() + 32.0)
+  debug_assert(t.fake.ime_trace.length() == c1, "idle looks_frame after tap emits nothing")
+
+  // Pending resync sentinel "-" also flushes once on looks_frame.
+  g().ime_sig = "-"
+  let _ = looks_frame(g(), t.time() + 48.0)
+  debug_assert(t.fake.ime_trace.length() == c1 + 1 && g().ime_sig != "-", "looks_frame flushes ime_sig=- once")
+  let c2 = t.fake.ime_trace.length()
+  let _ = looks_frame(g(), t.time() + 64.0)
+  debug_assert(t.fake.ime_trace.length() == c2, "idle looks_frame after resync emits nothing")
+
+  // Editor retell and let_go flags flush once on looks_frame.
+  f.st.retell = true
+  let _ = looks_frame(g(), t.time() + 80.0)
+  debug_assert(t.fake.ime_trace.length() == c2 + 1 && !f.st.retell, "looks_frame flushes retell once")
+  let c3 = t.fake.ime_trace.length()
+  let _ = looks_frame(g(), t.time() + 96.0)
+  debug_assert(t.fake.ime_trace.length() == c3, "idle looks_frame after retell emits nothing")
+
+  let lg0 = t.ime_let_go()
+  f.st.let_go = true
+  let _ = looks_frame(g(), t.time() + 112.0)
+  debug_assert(t.fake.ime_trace.length() == c3 + 1 && !f.st.let_go && t.ime_let_go() == lg0 + 1, "looks_frame flushes let_go once")
+  let c4 = t.fake.ime_trace.length()
+  let _ = looks_frame(g(), t.time() + 128.0)
+  debug_assert(t.fake.ime_trace.length() == c4, "idle looks_frame after let_go emits nothing")
+
+  t.dispose()
+}
+
+test "ime focus sync: looks-only frame flushes pending tap and resync for key catcher once" {
+  let t = Tester::tree(fn(r : view::View) {
+    r.box(fn(col : view::View) { col.width(240.0).height(80.0) }) |> ignore
+  })
+  t.check_looks(false)
+  t.frame()
+  g().catch_keys("term1", true)
+  t.frame()
+  debug_assert(t.key_catching() && t.fake.ime_active, "key catcher active")
+
+  let c0 = t.fake.ime_trace.length()
+  g().ime_sig = "tap"
+  let _ = looks_frame(g(), t.time() + 16.0)
+  debug_assert(t.fake.ime_trace.length() == c0 + 1 && g().ime_sig != "tap", "looks_frame flushes key catcher ime_sig=tap once")
+  let c1 = t.fake.ime_trace.length()
+  let _ = looks_frame(g(), t.time() + 32.0)
+  debug_assert(t.fake.ime_trace.length() == c1, "idle looks_frame after catcher tap emits nothing")
+
+  g().ime_sig = "-"
+  let _ = looks_frame(g(), t.time() + 48.0)
+  debug_assert(t.fake.ime_trace.length() == c1 + 1 && g().ime_sig != "-", "looks_frame flushes key catcher ime_sig=- once")
+  let c2 = t.fake.ime_trace.length()
+  let _ = looks_frame(g(), t.time() + 64.0)
+  debug_assert(t.fake.ime_trace.length() == c2, "idle looks_frame after catcher resync emits nothing")
+
+  g().catch_keys("term1", false)
+  t.dispose()
+}
+
 test "ime focus sync: focused field skips redundant set_ime on idle full frames and re-emits on edit, caret, selection, or zoom change" {
   let f = Field::new(text="hello")
   let top = signals::signal(16.0)

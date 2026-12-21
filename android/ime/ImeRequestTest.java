@@ -137,6 +137,114 @@ public final class ImeRequestTest {
                 ImeRequest.shouldBlurOnImeHide(true, false, true, false, true, 0, false), false);
         expect("inactive field does not blur",
                 ImeRequest.shouldBlurOnImeHide(true, false, false, false, true, 1, false), false);
+        // Unserved-view focus reacquisition: only when MBView holds View focus inside a focused window
+        // while InputMethodManager does not serve it.
+        expect("reacquire focus when focused, window focused, and IMM inactive",
+                ImeRequest.shouldReacquireFocusForIme(true, true, false), true);
+        expect("no reacquire when view lacks focus",
+                ImeRequest.shouldReacquireFocusForIme(false, true, false), false);
+        expect("no reacquire when window lacks focus",
+                ImeRequest.shouldReacquireFocusForIme(true, false, false), false);
+        expect("no reacquire when IMM already active",
+                ImeRequest.shouldReacquireFocusForIme(true, true, true), false);
+        // One-shot post-show recovery: only while awaited, still hidden, not animating, field active,
+        // window focused, and no physical keyboard attached.
+        expect("retry unshown IME when all conditions hold",
+                ImeRequest.shouldRetryUnshownIme(true, false, false, true, true, false), true);
+        expect("no retry when not awaited",
+                ImeRequest.shouldRetryUnshownIme(false, false, false, true, true, false), false);
+        expect("no retry when already visible",
+                ImeRequest.shouldRetryUnshownIme(true, true, false, true, true, false), false);
+        expect("no retry while animating",
+                ImeRequest.shouldRetryUnshownIme(true, false, true, true, true, false), false);
+        expect("no retry when field inactive",
+                ImeRequest.shouldRetryUnshownIme(true, false, false, false, true, false), false);
+        expect("no retry when window unfocused",
+                ImeRequest.shouldRetryUnshownIme(true, false, false, true, false, false), false);
+        expect("no retry with hardware keyboard attached",
+                ImeRequest.shouldRetryUnshownIme(true, false, false, true, true, true), false);
+        // Hardware-key suppression prevents stale visible insets from re-arming hide-to-blur.
+        expect("hwKeySuppressed keeps softKbShown false even for docked visible inset",
+                ImeRequest.nextSoftKbShown(true, 280f, true, false, true), false);
+        expect("hwKeySuppressed false allows docked visible inset to arm softKbShown",
+                ImeRequest.nextSoftKbShown(true, 280f, true, false, false), true);
+        // Window-level IME focus rebind predicate (stale local InputConnection must not veto recovery).
+        expect("rebind window when view+window focused, inactive, not already rebinding",
+                ImeRequest.shouldRebindWindowImeFocus(true, true, false, false), true);
+        expect("no rebind while already rebinding",
+                ImeRequest.shouldRebindWindowImeFocus(true, true, false, true), false);
+        expect("no rebind when IMM active after focus cycle",
+                ImeRequest.shouldRebindWindowImeFocus(true, true, true, false), false);
+        expect("no rebind without window focus",
+                ImeRequest.shouldRebindWindowImeFocus(true, false, false, false), false);
+        expect("no rebind without view focus",
+                ImeRequest.shouldRebindWindowImeFocus(false, true, false, false), false);
+        // Existing local connection / same viewGen & session (editor and key catcher) with detached root: rebind once and keep owed until new connection serves ask().
+        for (int session : new int[]{10, -10}) {
+            ImeRequest r = new ImeRequest();
+            Window w = new Window();
+            w.focused = true;
+            w.served = false;
+            r.beginShow(2, session);
+            expect("detached root rebind allowed once for session " + session,
+                    r.canRebindWindowImeFocus(2, session, true, true, false, false), true);
+            r.consumeWindowRebind();
+            expect("detached root rebind bounded to one attempt for session " + session,
+                    r.canRebindWindowImeFocus(2, session, true, true, false, false), false);
+            expect("owed stays true while root rebind completes for session " + session,
+                    r.ask(w) == false && r.owedFor(2, session), true);
+            w.served = true;
+            expect("new connection fulfills owed show for session " + session,
+                    r.ask(w) && !r.owed(), true);
+        }
+        // Programmatic session switch A -> B without tap drops A's owed/pending show.
+        {
+            ImeRequest r = new ImeRequest();
+            r.beginShow(2, 10);
+            expect("dropIfTargetChanged keeps matching target",
+                    !r.dropIfTargetChanged(2, 10) && r.owedFor(2, 10), true);
+            expect("dropIfTargetChanged drops mismatched session A -> B",
+                    r.dropIfTargetChanged(2, 11) && !r.owedFor(2, 11) && !r.hasPendingShowFor(2, 11), true);
+        }
+        // WebView takeover / drop followed by late connection callback does not show.
+        {
+            ImeRequest r = new ImeRequest();
+            Window w = new Window();
+            w.focused = w.served = true;
+            r.beginShow(2, 10);
+            r.drop();
+            expect("late callback after drop does not fulfill or show",
+                    !r.owedFor(2, 10) && !r.hasPendingShowFor(2, 10) && !r.ask(w) && w.asked == 0, true);
+        }
+        // Scoped pending confirmation: late old-view confirm ignored; show accepted then unfocused >250ms resumes once on refocus; view switch carries pending intent.
+        {
+            ImeRequest r = new ImeRequest();
+            Window w = new Window();
+            w.focused = w.served = true;
+            r.beginShow(2, 10);
+            expect("accepted show clears owed but keeps hasPendingShow", r.ask(w) && !r.owed() && r.hasPendingShow(), true);
+            expect("late confirm from old viewGen 1 is ignored", r.confirmShown(1), false);
+            expect("still pending after stale old-view confirm", r.hasPendingShow(), true);
+            expect("250ms retry deferred while unfocused without consuming",
+                    r.canRetry(2, 10, false, false, true, false, false), false);
+            expect("wrong session does not resume",
+                    r.shouldResumeOnWindowFocus(2, 11, false, false, true, false), false);
+            expect("resumes on window focus regain when still hidden",
+                    r.shouldResumeOnWindowFocus(2, 10, false, false, true, false), true);
+            r.consumeRetry();
+            expect("consumeRetry re-arms owed and bounds to one attempt",
+                    r.owed() && !r.shouldResumeOnWindowFocus(2, 10, false, false, true, false)
+                            && !r.canRetry(2, 10, false, false, true, true, false), true);
+            expect("real confirm for viewGen 2 clears pending state",
+                    r.confirmShown(2) && !r.owed() && !r.hasPendingShow(), true);
+        }
+        {
+            ImeRequest r = new ImeRequest();
+            r.beginShow(3, 20);
+            r.drop();
+            expect("drop clears owed and pending confirmation",
+                    !r.owed() && !r.hasPendingShow() && !r.canRetry(3, 20, false, false, true, true, false), true);
+        }
         if (failures != 0) throw new AssertionError(failures + " IME request test(s) failed");
         System.out.println("IME request tests passed");
     }
