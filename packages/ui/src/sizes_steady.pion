@@ -1991,6 +1991,7 @@ fn Ctx::sizes_faults_from_buf(
   let holds_now = self.down || view_holds()
   let win_w = self.width
   for i in 0..<k {
+    if !t_draws_own[i] { continue }
     let nkind = t_kind[i]
     let words = nkind == kind_text || nkind == kind_rich || nkind == kind_editor
     let p = t_parent[i]
@@ -2014,7 +2015,7 @@ fn Ctx::sizes_faults_from_buf(
         nh = t_fh[p]
       }
     }
-    if (!unique_idents && scratch.count_get(ident) != 1) || !t_draws_own[i] {
+    if !unique_idents && scratch.count_get(ident) != 1 {
       continue
     }
     let fat = t_fid_at[i]

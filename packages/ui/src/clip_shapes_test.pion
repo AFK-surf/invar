@@ -390,3 +390,33 @@ test "a picture's hash says where its rounded shape is (drawn_hash, 60..63), as 
   }
   c.ninst = n0
 }
+
+test "drawn_hash: outer clips and rounded shapes contribute their own slots independently" {
+  let c = g()
+  let n0 = c.ninst
+  if c.inst.length() < inst_size { c.grow() }
+  let saved = FixedArray::make(inst_size, 0.0f)
+  for j in 0..<inst_size {
+    saved[j] = c.inst[j]
+    c.inst[j] = 0.0f
+  }
+  c.ninst = 1
+  c.inst[2] = 40.0f
+  c.inst[3] = 40.0f
+  c.inst[11] = 1.0f
+  for mode in 0..<6 {
+    c.inst[24] = if mode % 2 == 1 { 3.0f } else { 0.0f }
+    c.inst[44] = if mode < 2 { 0.0f } else if mode < 4 { 4.0f } else { -4.0f }
+    let before = drawn_hash()
+    for j in 40..<64 {
+      let prev = c.inst[j]
+      c.inst[j] = prev + 1.0f
+      let after = drawn_hash()
+      let expected = if j < 60 { mode >= 2 || (j >= 44 && j < 48) } else { mode % 2 == 1 }
+      cst_check((after != before) == expected, "mode \{mode}, slot \{j} changed the wrong clip contribution")
+      c.inst[j] = prev
+    }
+  }
+  for j in 0..<inst_size { c.inst[j] = saved[j] }
+  c.ninst = n0
+}

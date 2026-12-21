@@ -403,3 +403,39 @@ test "gaps_steady: a line's words going to another node at once, both living and
   }
   gsc_check(missed.is_empty(), "the room went 80 to 95 and back to 50 on one line: one fault each; \{missed.length()} of 12 not so: \{missed.join("; ")}")
 }
+
+test "gaps_steady: a pair that separates horizontally leaves no history when it returns" {
+  let ya = signals::signal(100.0)
+  let yu = signals::signal(200.0)
+  let x = signals::signal(20.0)
+  let t = Tester::tree(fn(root : view::View) {
+    gsc_line(root, "Title", ya, signals::signal(1.0))
+    root.box(fn(b : view::View) {
+      b.over(true, from_top=true)
+      .offset(fn() { (x.get(), yu.get()) })
+      .width(200.0)
+      .height(20.0)
+      .words("Body text", ink=0x111111FFL, look=view::words_plain)
+    })
+  }, w=640.0, h=900.0, corners_held=false, words_over_held=false)
+  gsc_step(t) |> ignore
+  // Keep both lines in the window. Only their horizontal overlap changes.
+  for k in 0..<6 {
+    x.set(if k == 2 { 320.0 } else { 20.0 })
+    ya.set(ya.get() + (if k < 3 { 5.0 } else { 15.0 }))
+    yu.set(yu.get() + 10.0)
+    let faults = gsc_step(t)
+    gsc_check(faults.is_empty(), "history survived a missing pair")
+    if k == 2 {
+      gsc_check(gaps_steady.ways.length() == 0, "a separated pair survived")
+    } else {
+      gsc_check(gaps_steady.ways.length() == 1, "the visible pair is missing")
+      guard gaps_steady.ways.get("Title\u{1}Body text") is Some(w) else { panic("wrong pair") }
+      gsc_check(!w.visited, "visit flag carried into the next frame")
+      if k == 3 {
+        gsc_check(w.way == 0.0 && w.went == 0.0 && w.back == 0.0, "reappearing pair reused old motion")
+      }
+    }
+  }
+  t.dispose()
+}
