@@ -66,6 +66,7 @@ static uint64_t import_nested_restart_epoch = 0;
 static int import_nested_restart_new_req = 0;
 static int import_nested_empty_restart_req = 0;
 static uint64_t import_nested_empty_restart_epoch = 0;
+static void (*outside_hook)(int kind, int b, int c) = NULL;
 void ivr_outside(int kind, int b, int c) {
   if (outside_log_count < 128) outside_log[outside_log_count++] = (outside_ev){kind, b, c};
   if (kind == 22) {
@@ -116,6 +117,7 @@ void ivr_outside(int kind, int b, int c) {
     import_nested_empty_restart_req = 0;
     assert(iv_remote_restart(import_nested_empty_restart_epoch) == IV_OK);
   }
+  if (outside_hook) outside_hook(kind, b, c);
 }
 void ivr_frame(int wid, double w, double h, double scale, double ms) {
   assert(iv_remote_restart(epoch + 1) == IV_NO_SPACE);
@@ -434,7 +436,7 @@ static uint64_t test_fail_total = 0;
 
 static uint32_t test_rep_g3d_caps = 0;
 
-static void feed_report_ex(uint64_t rep_epoch, uint64_t rep_inst, uint64_t rep_ops, uint64_t rep_lost,
+static NSData *make_report(uint64_t rep_epoch, uint64_t rep_inst, uint64_t rep_ops, uint64_t rep_lost,
                            uint32_t flags, uint64_t fail_total,
                            uint32_t count, const uint32_t *reasons, const uint32_t *seqs,
                            const uint32_t *layers, const uint32_t *auxs) {
@@ -456,7 +458,17 @@ static void feed_report_ex(uint64_t rep_epoch, uint64_t rep_inst, uint64_t rep_o
     put32_le(p + 8, layers ? layers[i] : 0);
     put32_le(p + 12, auxs ? auxs[i] : 0);
   }
-  iv_remote_ops_report(buf, IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES * count);
+  return [NSData dataWithBytes:buf length:IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES * count];
+}
+
+static void feed_data(NSData *report) { iv_remote_ops_report(report.bytes, report.length); }
+
+static void feed_report_ex(uint64_t rep_epoch, uint64_t rep_inst, uint64_t rep_ops, uint64_t rep_lost,
+                           uint32_t flags, uint64_t fail_total,
+                           uint32_t count, const uint32_t *reasons, const uint32_t *seqs,
+                           const uint32_t *layers, const uint32_t *auxs) {
+  feed_data(make_report(rep_epoch, rep_inst, rep_ops, rep_lost, flags, fail_total, count, reasons, seqs, layers,
+                        auxs));
 }
 
 static void feed_report(uint64_t rep_epoch, uint64_t rep_inst, uint64_t rep_ops, uint64_t rep_lost,
@@ -3101,6 +3113,325 @@ static void layer_import_guest_tests(NSView *parent) {
   iv_remote_set_layer_cooldown_for_test(2000.0, 64000.0, 0.0);
 }
 
+// Reports delivered from inside a listener callback are queued and read in order once the outer report is done.
+static NSArray<NSData *> *reenter_feed;  // fed, in order, by the hook at its trigger
+static int reenter_kind, reenter_b, reenter_c, reenter_fired;
+static void reenter_once(int kind, int b, int c) {
+  if (reenter_fired || kind != reenter_kind || (reenter_b && b != reenter_b) || (reenter_c >= 0 && c != reenter_c))
+    return;
+  reenter_fired = 1;
+  for (NSData *r in reenter_feed) feed_data(r);
+}
+// Scenario 2: a feed per trigger.
+static NSData *nest_on27, *nest_on28a, *nest_on28b;
+static int nest_req_a, nest_req_b;
+static uint64_t nest_seq_b;
+static void nest_hook(int kind, int b, int c) {
+  if (kind == 27 && nest_on27) {
+    NSData *r = nest_on27;
+    nest_on27 = nil;
+    feed_data(r);
+  } else if (kind == 28 && b == nest_req_a && nest_on28a) {
+    NSData *r = nest_on28a;
+    nest_on28a = nil;
+    feed_data(r);
+  } else if (kind == 28 && b == nest_req_b && nest_on28b) {
+    NSData *r = nest_on28b;
+    nest_on28b = nil;
+    assert(acked_op_seq == nest_seq_b);  // rep2 is read before either rep3
+    feed_data(r);
+    assert(in_ops_report && queued_ops_reports.count == 2);  // behind the first rep3, drained after it
+  }
+}
+// Scenario 3: restart or same-epoch reconfigure inside a settlement, after queuing a report of the old stream.
+static int bound_req;
+static NSData *bound_old;
+static uint64_t bound_restart_epoch;
+static const iv_remote_sink *bound_cfg;
+static uint64_t bound_cfg_epoch;
+static int bound_new_req;
+static uint64_t bound_new_inst;
+// bound_old and 64 copies more: the queue is full and has overflowed before the stream starts over.
+static void bound_fill(void) {
+  for (NSUInteger i = 0; i <= MaxQueuedOpsReports; ++i) feed_data(bound_old);
+  assert(queued_ops_reports.count == MaxQueuedOpsReports && ops_report_overflow);
+}
+static void bound_hook(int kind, int b, int c) {
+  if (kind != 28 || b != bound_req || c != 1) return;
+  bound_req = 0;
+  if (bound_restart_epoch) {
+    bound_fill();
+    assert(iv_remote_restart(bound_restart_epoch) == IV_OK);
+    assert(queued_ops_reports.count == 0 && !ops_report_overflow);
+    bound_new_req = ivr_layer_import(1, 141, 932, 16, 16, 0);
+    assert(bound_new_req > 0);
+    feed_data(make_report(bound_restart_epoch, bound_new_inst, next_op_seq, 0, 0, 0, 0, NULL, NULL, NULL, NULL));
+    assert(queued_ops_reports.count == 1);
+  } else {
+    ivr_detach(1);
+    bound_fill();
+    assert(iv_remote_configure(bound_cfg, bound_cfg_epoch) == IV_OK);
+    assert(queued_ops_reports.count == 0 && !ops_report_overflow);
+  }
+}
+
+// Scenario 4c: the flood at (22), then a ninth frame tried inside the first failure told.
+static int ninth_on_fail, ninth_req;
+static void full_hook(int kind, int b, int c) {
+  reenter_once(kind, b, c);
+  if (kind == 28 && c == 0 && ninth_on_fail) {
+    ninth_on_fail = 0;
+    ninth_req = ivr_layer_import(1, 169, 969, 16, 16, 0);
+  }
+}
+
+static int find_event(int kind, int b, int c) {
+  for (int i = 0; i < outside_log_count; ++i) {
+    if (outside_log[i].kind == kind && (!b || outside_log[i].b == b) && (c < 0 || outside_log[i].c == c)) return i;
+  }
+  return -1;
+}
+static int count_import_events(int req) {
+  int k = 0;
+  for (int i = 0; i < outside_log_count; ++i) {
+    if (outside_log[i].kind == 28 && outside_log[i].b == req) ++k;
+  }
+  return k;
+}
+
+static void fresh_import_stream(NSView *parent, const iv_remote_sink *cfg, uint64_t ep) {
+  ivr_detach(1);
+  assert(iv_remote_configure(cfg, ep) == IV_OK);
+  test_fail_total = 0;
+  assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
+  assert(iv_remote_resize(1, 100, 100, 1) == IV_OK);
+}
+
+static void ops_report_reentrancy_tests(NSView *parent) {
+  uint64_t ep = 500;
+  iv_remote_sink cfg = {sizeof(cfg), IV_WIRE_V2, NULL, notify, receive_packet, NULL, IV_CAP_SHADER | IV_CAP_IMPORT};
+
+  // 1) The entry flush_reset_tail() (22) callback delivers rep2 while rep1 is unread. rep1 acknowledges A with
+  //    one failure record, rep2 acknowledges B with one more. Read in order, neither looks like it dropped a
+  //    record: A then B settle with 1, and the failure total is exact.
+  fresh_import_stream(parent, &cfg, ep);
+  iv_remote_set_layer_cooldown_for_test(250.0, 2000.0, 70000.0);
+  int req_a = ivr_layer_import(1, 131, 901, 16, 16, 0);
+  uint64_t seq_a = next_op_seq;
+  int req_b = ivr_layer_import(1, 132, 902, 16, 16, 0);
+  uint64_t seq_b = next_op_seq;
+  assert(req_a > 0 && req_b > req_a && seq_b > seq_a);
+  layer_test_now_ms = 70010.0;
+  feed_report_ex(ep, 110, 0, 0, IV_REPORT_FLAG_OVERFLOW, 0, 0, NULL, NULL, NULL, NULL);
+  layer_test_now_ms = 70015.0;
+  feed_report_ex(ep, 110, 0, 0, IV_REPORT_FLAG_OVERFLOW, 0, 0, NULL, NULL, NULL, NULL);
+  assert(reset_pending_tail && imports_pending.count == 2);
+  uint32_t fr[1] = {IV_OP_FAIL_COMPILE}, fa1[1] = {999}, fa2[1] = {998};
+  NSData *rep1 = make_report(ep, 110, seq_a, 0, 0, 1, 1, fr, NULL, NULL, fa1);
+  NSData *rep2 = make_report(ep, 110, seq_b, 0, 0, 2, 1, fr, NULL, NULL, fa2);
+  reenter_feed = @[ rep2 ];
+  reenter_kind = 22, reenter_b = 0, reenter_c = -1, reenter_fired = 0;
+  outside_hook = reenter_once;
+  outside_log_count = 0;
+  int resets_before = outside_resets;
+  layer_test_now_ms = 70400.0;
+  feed_data(rep1);
+  outside_hook = NULL;
+  assert(reenter_fired && outside_resets == resets_before + 1);
+  int i22 = find_event(22, 0, -1), ia = find_event(28, req_a, 1), ib = find_event(28, req_b, 1);
+  assert(i22 >= 0 && ia > i22 && ib > ia);
+  assert(count_import_events(req_a) == 1 && count_import_events(req_b) == 1);
+  assert(outside_log_count == 3 && !reset_pending_tail);
+  assert(dev_fail_total == 2 && acked_op_seq == seq_b && dev_instance == 110);
+  assert(imports_pending.count == 0 && imports_settling.count == 0);
+  assert(!in_ops_report && queued_ops_reports.count == 0 && !ops_report_overflow);
+
+  // 2) Nested deliveries from outside_layer_lost (27) and from the settlements (28): rep2 is fed in (27),
+  //    rep3 in (28, A); while rep2 drains, (28, B) feeds rep3 again. Strict FIFO, each import told once.
+  ep += 1;
+  fresh_import_stream(parent, &cfg, ep);
+  iv_remote_set_layer_cooldown_for_test(250.0, 2000.0, 80000.0);
+  assert(ivr_shader_create(1, 911, "void main(){}", 13) == 1);
+  feed_report(ep, 120, next_op_seq, 0, 0, NULL, NULL, NULL);
+  int req_n1 = ivr_layer_import(1, 133, 912, 16, 16, 0);
+  assert(ivr_shader_run(1, 911, 913, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+  uint64_t seq_fail = next_op_seq;
+  int req_n2 = ivr_layer_import(1, 134, 914, 16, 16, 0);
+  uint64_t seq_n2 = next_op_seq;
+  nest_seq_b = seq_n2;
+  int req_n3 = ivr_layer_import(1, 135, 915, 16, 16, 0);
+  uint64_t seq_n3 = next_op_seq;
+  assert(req_n1 > 0 && req_n2 > req_n1 && req_n3 > req_n2);
+  uint32_t br[1] = {IV_OP_FAIL_LAYER_BUDGET}, bs[1] = {(uint32_t)seq_fail}, bl[1] = {913};
+  test_fail_total += 1;
+  NSData *n_rep1 = make_report(ep, 120, seq_fail, 0, 0, test_fail_total, 1, br, bs, bl, NULL);
+  nest_on27 = make_report(ep, 120, seq_n2, 0, 0, test_fail_total, 0, NULL, NULL, NULL, NULL);
+  NSData *n_rep3 = make_report(ep, 120, seq_n3, 0, 0, test_fail_total, 0, NULL, NULL, NULL, NULL);
+  nest_on28a = n_rep3;
+  nest_on28b = n_rep3;
+  nest_req_a = req_n1, nest_req_b = req_n2;
+  outside_hook = nest_hook;
+  outside_log_count = 0;
+  feed_data(n_rep1);
+  outside_hook = NULL;
+  assert(!nest_on27 && !nest_on28a && !nest_on28b);
+  int i27 = find_event(27, 913, 0), in1 = find_event(28, req_n1, 1), in2 = find_event(28, req_n2, 1),
+      in3 = find_event(28, req_n3, 1);
+  assert(i27 >= 0 && in1 > i27 && in2 > in1 && in3 > in2);
+  assert(count_import_events(req_n1) == 1 && count_import_events(req_n2) == 1 && count_import_events(req_n3) == 1);
+  assert(acked_op_seq == seq_n3 && dev_fail_total == test_fail_total && is_layer_blocked(913));
+  assert(!in_ops_report && queued_ops_reports.count == 0 && !ops_report_overflow);
+
+  // 3a) Inside (28, A, 1): queue a report of the old epoch, restart into ep + 1, import N and queue its report.
+  //     The old report is discarded; the new one drains on the new stream and settles N with 1.
+  ep += 1;
+  fresh_import_stream(parent, &cfg, ep);
+  int req_r = ivr_layer_import(1, 136, 931, 16, 16, 0);
+  assert(req_r > 0);
+  bound_req = req_r;
+  bound_old = make_report(ep, 130, next_op_seq, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+  bound_restart_epoch = ep + 1;
+  bound_new_inst = 131;
+  bound_new_req = 0;
+  outside_hook = bound_hook;
+  outside_log_count = 0;
+  feed_report(ep, 130, next_op_seq, 0, 0, NULL, NULL, NULL);
+  outside_hook = NULL;
+  ep += 1;
+  assert(bound_req == 0 && bound_new_req > req_r);
+  int ir = find_event(28, req_r, 1), ir22 = find_event(22, 0, -1), irn = find_event(28, bound_new_req, 1);
+  assert(ir >= 0 && ir22 > ir && irn > ir22);
+  assert(count_import_events(bound_new_req) == 1);
+  assert(epoch == ep && dev_instance == 131 && acked_op_seq == 1 && imports_pending.count == 0);
+  assert(!in_ops_report && queued_ops_reports.count == 0 && !ops_report_overflow);
+
+  // 3b) Inside (28, A, 1): detach, queue a report of this epoch, reconfigure the same epoch (no op sent yet).
+  //     The queued report would claim instance 140 for the new stream; it is discarded instead.
+  ep += 1;
+  fresh_import_stream(parent, &cfg, ep);
+  int req_c = ivr_layer_import(1, 137, 933, 16, 16, 0);
+  assert(req_c > 0 && !epoch_ops_sent);
+  bound_req = req_c;
+  bound_old = make_report(ep, 140, 0, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+  bound_restart_epoch = 0;
+  bound_cfg = &cfg;
+  bound_cfg_epoch = ep;
+  outside_hook = bound_hook;
+  outside_log_count = 0;
+  feed_report(ep, 139, next_op_seq, 0, 0, NULL, NULL, NULL);
+  outside_hook = NULL;
+  assert(bound_req == 0 && find_event(28, req_c, 1) >= 0 && count_import_events(req_c) == 1);
+  assert(epoch == ep && dev_instance == 0 && acked_op_seq == 0 && next_op_seq == 0);
+  assert(!in_ops_report && queued_ops_reports.count == 0 && !ops_report_overflow);
+
+  // 4a) The queue holds 64. Past that, a malformed report or one of an old epoch is simply dropped: no overflow,
+  //     the import still in flight stays in flight, no reset.
+  assert(MaxQueuedOpsReports == 64);
+  ep += 1;
+  fresh_import_stream(parent, &cfg, ep);
+  iv_remote_set_layer_cooldown_for_test(0.0, 0.0, 90000.0);
+  int req_q1 = ivr_layer_import(1, 138, 941, 16, 16, 0);
+  uint64_t seq_q1 = next_op_seq;
+  int req_q2 = ivr_layer_import(1, 139, 942, 16, 16, 0);
+  uint64_t seq_q2 = next_op_seq;
+  assert(req_q1 > 0 && req_q2 > req_q1);
+  NSData *idle = make_report(ep, 150, seq_q1, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+  NSMutableArray<NSData *> *full = [NSMutableArray new];
+  for (NSUInteger i = 0; i < MaxQueuedOpsReports; ++i) [full addObject:idle];
+  uint8_t junk[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+  [full addObject:[NSData dataWithBytes:junk length:sizeof(junk)]];
+  [full addObject:make_report(ep - 1, 150, seq_q1, 0, 0, 0, 0, NULL, NULL, NULL, NULL)];
+  [full addObject:make_report(ep, 0, seq_q1, 0, 0, 0, 0, NULL, NULL, NULL, NULL)];
+  reenter_feed = full;
+  reenter_kind = 28, reenter_b = req_q1, reenter_c = 1, reenter_fired = 0;
+  outside_hook = reenter_once;
+  outside_log_count = 0;
+  resets_before = outside_resets;
+  feed_data(idle);
+  outside_hook = NULL;
+  assert(reenter_fired && outside_log_count == 1 && outside_resets == resets_before);
+  assert(imports_pending.count == 1 && imports_pending[0]->request == req_q2 && count_import_events(req_q2) == 0);
+  assert(!in_ops_report && queued_ops_reports.count == 0 && !ops_report_overflow);
+
+  // 4b) 63 idle reports, a 64th acknowledging q2 and a 65th acknowledging q3: the 65th is dropped. The 64 drain
+  //     in order (q2 settles 1), then q3, still in flight, is told 0 (its acknowledgement was the one dropped)
+  //     and a reset is requested.
+  int req_q3 = ivr_layer_import(1, 140, 943, 16, 16, 0);
+  uint64_t seq_q3 = next_op_seq;
+  assert(req_q3 > req_q2);
+  NSMutableArray<NSData *> *over = [NSMutableArray new];
+  for (NSUInteger i = 0; i < MaxQueuedOpsReports - 1; ++i) [over addObject:idle];
+  [over addObject:make_report(ep, 150, seq_q2, 0, 0, 0, 0, NULL, NULL, NULL, NULL)];
+  [over addObject:make_report(ep, 150, seq_q3, 0, 0, 0, 0, NULL, NULL, NULL, NULL)];
+  reenter_feed = over;
+  reenter_kind = 22, reenter_b = 0, reenter_c = -1, reenter_fired = 0;
+  // Trigger: the reset of a dropped-record report (overflow flag) settles nothing and reads as (22).
+  outside_hook = reenter_once;
+  outside_log_count = 0;
+  resets_before = outside_resets;
+  layer_test_now_ms = 95000.0;
+  feed_report_ex(ep, 150, seq_q1, 0, IV_REPORT_FLAG_OVERFLOW, 0, 0, NULL, NULL, NULL, NULL);
+  outside_hook = NULL;
+  assert(reenter_fired);
+  int iq2 = find_event(28, req_q2, 1), iq3 = find_event(28, req_q3, 0);
+  assert(iq2 >= 0 && iq3 > iq2 && count_import_events(req_q2) == 1 && count_import_events(req_q3) == 1);
+  assert(outside_resets >= resets_before + 2 || reset_pending_tail);
+  // q3 keeps its place, muted, until its op is acknowledged.
+  assert(imports_pending.count == 1 && imports_pending[0]->request == req_q3 && imports_pending[0]->muted);
+  assert(imports_settling.count == 0 && acked_op_seq == seq_q2);
+  assert(!in_ops_report && queued_ops_reports.count == 0 && !ops_report_overflow);
+  outside_log_count = 0;
+  feed_report(ep, 150, seq_q3, 0, 0, NULL, NULL, NULL);
+  assert(count_import_events(req_q3) == 0 && imports_pending.count == 0);
+
+  // 4c) Overflow with IV_MAX_IMPORTS imports in flight: each is told 0 once, but keeps its place until its op is
+  //     acknowledged, so a ninth frame is refused (inside the settlement and after) and a packet never lends more
+  //     than IV_MAX_IMPORTS frames. A late acknowledgement frees a place without telling anything again.
+  ep += 1;
+  fresh_import_stream(parent, &cfg, ep);
+  iv_remote_set_layer_cooldown_for_test(0.0, 0.0, 100000.0);
+  int full_req[IV_MAX_IMPORTS];
+  uint64_t full_seq[IV_MAX_IMPORTS];
+  for (int i = 0; i < IV_MAX_IMPORTS; ++i) {
+    full_req[i] = ivr_layer_import(1, 151 + i, 951 + i, 16, 16, 0);
+    full_seq[i] = next_op_seq;
+    assert(full_req[i] > 0);
+  }
+  assert(imports_pending.count == IV_MAX_IMPORTS);
+  NSData *idle_c = make_report(ep, 160, 0, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+  NSMutableArray<NSData *> *flood = [NSMutableArray new];
+  for (NSUInteger i = 0; i < MaxQueuedOpsReports + 1; ++i) [flood addObject:idle_c];
+  reenter_feed = flood;
+  reenter_kind = 22, reenter_b = 0, reenter_c = -1, reenter_fired = 0;
+  ninth_on_fail = 1, ninth_req = -1;
+  outside_hook = full_hook;
+  outside_log_count = 0;
+  feed_report_ex(ep, 160, 0, 0, IV_REPORT_FLAG_OVERFLOW, 0, 0, NULL, NULL, NULL, NULL);
+  outside_hook = NULL;
+  assert(reenter_fired && ninth_req == 0);
+  for (int i = 0; i < IV_MAX_IMPORTS; ++i) {
+    assert(count_import_events(full_req[i]) == 1 && find_event(28, full_req[i], 0) >= 0);
+  }
+  assert(imports_pending.count == IV_MAX_IMPORTS && imports_settling.count == 0);
+  assert(!in_ops_report && queued_ops_reports.count == 0 && !ops_report_overflow);
+  assert(ivr_layer_import(1, 170, 970, 16, 16, 0) == 0);
+  assert(iv_remote_tick(ivr_now()) == IV_OK);
+  uint32_t lent[2 * IV_MAX_IMPORTS] = {0};
+  size_t lent_n = iv_wire_import_frames(last_raw_pkt[1].bytes, last_raw_pkt[1].length, lent, 2 * IV_MAX_IMPORTS);
+  assert(lent_n == IV_MAX_IMPORTS);
+  iv_remote_retire(&last[1], IV_RELEASED);
+  outside_log_count = 0;
+  feed_report(ep, 160, full_seq[0], 0, 0, NULL, NULL, NULL);
+  assert(outside_log_count == 0 && imports_pending.count == IV_MAX_IMPORTS - 1);
+  assert(ivr_layer_import(1, 170, 970, 16, 16, 0) > 0);
+
+  reenter_feed = nil;
+  nest_on27 = nest_on28a = nest_on28b = nil;
+  bound_old = nil;
+  ivr_detach(1);
+  iv_remote_set_layer_cooldown_for_test(2000.0, 64000.0, 0.0);
+}
+
 int main(void) {
   @autoreleasepool {
     iv_remote_sink cfg = {sizeof(cfg), IV_WIRE_V1, NULL, notify, receive_packet};
@@ -3120,6 +3451,7 @@ int main(void) {
     gpu3d_guest_tests(parent);
     configurable_live_bytes_tests(parent);
     layer_import_guest_tests(parent);
-    puts("delayed receipts, diagnostics, retained images, atlas and byte pressure, AX deltas, layer_render atlas/reasons, mesh_draw guest/parity, gpu3d guest/recovery, configurable live_bytes, layer_import guest and idle wake ok");
+    ops_report_reentrancy_tests(parent);
+    puts("delayed receipts, diagnostics, retained images, atlas and byte pressure, AX deltas, layer_render atlas/reasons, mesh_draw guest/parity, gpu3d guest/recovery, configurable live_bytes, layer_import guest, ops report re-entrancy and idle wake ok");
   }
 }
