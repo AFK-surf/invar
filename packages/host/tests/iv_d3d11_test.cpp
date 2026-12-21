@@ -2,7 +2,8 @@
 // replayed into BGRA8 targets of the test's, read back. ClearType's three coverages in their channels, an image, a
 // glyph from an R8 mask, frosted and liquid glass, a frame based on the one before drawn only where damaged (and whole
 // on a target that never held it), two surfaces with the same image ID under the same glass, leases, aliasing and
-// the budgets refused, and the device's, context's and targets' references given back whole.
+// the budgets refused, a lost device (IV_DEVICE_LOST) said at every call that can say it and kept, the service
+// destroyed over a lease in flight once lost, and the device's, context's and targets' references given back whole.
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -22,6 +23,9 @@ struct iv_d3d11_test_stats {
 };
 extern "C" void iv_d3d11_test_stats_of(iv_gpu *g, iv_d3d11_test_stats *out);
 extern "C" void iv_d3d11_test_set_live_bytes(iv_gpu *g, size_t bytes);
+// (iv_d3d11.cpp's IV_D3D11_FAULT_*: the call at `at` answers `hr` instead of being made; 0 disarms)
+enum { F_REMOVED = 1, F_RES_TEXTURE, F_RES_VIEW, F_PASS_TEXTURE, F_VBUF, F_MAP, F_RTV, F_BACKDROP, F_PASS_LOST, F_CORE };
+extern "C" void iv_d3d11_test_fault(int at, long hr);
 
 static int failed;
 static int checks;
@@ -752,6 +756,136 @@ static void test_grow(ID3D11Texture2D *t) {
   iv_d3d11_test_set_live_bytes(gpu, IV_GPU_LIVE_BYTES);
 }
 
+static iv_gpu_device device_of(ID3D11Device *d, ID3D11DeviceContext *c) {
+  iv_gpu_device dd = {};
+  dd.struct_size = sizeof dd;
+  dd.abi_version = IV_WIRE_V1;
+  dd.capabilities = IV_CAP_BACKDROP;
+  dd.backend = IV_GPU_D3D11;
+  dd.epoch = EPOCH;
+  dd.native.d3d11.device = d;
+  dd.native.d3d11.context = c;
+  return dd;
+}
+
+// A service of its own on the test's device, surfaces 1 and 2 bound (NULL when refused).
+static iv_gpu *fresh_gpu(void) {
+  iv_gpu_device dd = device_of(dev, ctx);
+  iv_gpu *g = NULL;
+  CHECK(iv_gpu_create(&dd, &g) == IV_OK && g != NULL);
+  if (g) CHECK(iv_gpu_bind(g, 1, GEN) == IV_OK && iv_gpu_bind(g, 2, GEN) == IV_OK);
+  return g;
+}
+
+// A frame that reaches every call a fault is armed at: a new image (res_make), the instance buffer, frosted glass
+// (the passes' own textures) and, with `backdrop`, a backdrop drawn under it.
+static void faulted_frame(uint32_t slot, int backdrop) {
+  begin(1, slot, 0, IV_FULL_FRAME | IV_FULL_RESOURCES);
+  update(IMAGE, IV_BGRA8_PREMUL, 0, 0, 4, 4, magenta);
+  if (backdrop) {
+    fr.backdrop = 99;
+    float *b = inst(0, 0, W, H, 4, 1.0, 1.0, 1.0, 1.0, 99);
+    b[14] = b[15] = 1.0f;
+  }
+  halves(5);
+  float *im = inst(84, 8, 24, 24, 4, 1.0, 1.0, 1.0, 1.0, IMAGE);
+  im[14] = im[15] = 1.0f;
+}
+
+static ULONG settled_refs(IUnknown *u) {
+  ctx->ClearState();
+  ctx->Flush();
+  return refs_of(u);
+}
+
+// A device removed or reset: IV_DEVICE_LOST from iv_gpu_create and from every call of a frame that can say it,
+// kept for every later frame; a call failing otherwise (out of memory) is IV_NO_SPACE and the next frame drawn. Once
+// lost, iv_gpu_destroy lets go of a lease in flight with its target (IV_NO_SPACE before), every reference given back.
+// Run on services of its own, the main one destroyed.
+static void test_device_lost(ID3D11Texture2D *t, ID3D11Texture2D *t2) {
+  ULONG dev_base = settled_refs(dev), ctx_base = refs_of(ctx), t_base = refs_of(t), t2_base = refs_of(t2);
+  iv_gpu_device dd = device_of(dev, ctx);
+  iv_gpu *g = NULL;
+  // created on a device already removed, or one lost as the pipelines are made; a pipeline failing otherwise
+  iv_d3d11_test_fault(F_REMOVED, (long)DXGI_ERROR_DEVICE_REMOVED);
+  CHECK(iv_gpu_create(&dd, &g) == IV_DEVICE_LOST && g == NULL);
+  iv_d3d11_test_fault(F_CORE, (long)DXGI_ERROR_DEVICE_RESET);
+  CHECK(iv_gpu_create(&dd, &g) == IV_DEVICE_LOST && g == NULL);
+  iv_d3d11_test_fault(F_CORE, (long)E_FAIL);
+  CHECK(iv_gpu_create(&dd, &g) == IV_UNSUPPORTED && g == NULL);
+  iv_d3d11_test_fault(0, 0);
+  CHECK(settled_refs(dev) == dev_base && refs_of(ctx) == ctx_base);
+  // each call of a frame: lost when it says so, kept lost; out of memory there, refused and drawn after
+  const int sites[] = {F_REMOVED, F_RES_TEXTURE, F_RES_VIEW, F_BACKDROP, F_VBUF, F_MAP, F_RTV, F_PASS_TEXTURE,
+                       F_PASS_LOST};
+  const char *names[] = {"removed", "res_texture", "res_view", "backdrop", "vbuf", "map", "rtv", "pass_texture",
+                         "pass_lost"};
+  iv_gpu *kept = gpu;
+  iv_gpu_lease lease;
+  int said = 0;
+  for (int i = 0; i < (int)(sizeof sites / sizeof sites[0]); i++)
+    for (int lost = 1; lost >= 0; lost--) {
+      // (the device's own loss and the passes' report are losses whatever the result)
+      if (!lost && (sites[i] == F_REMOVED || sites[i] == F_PASS_LOST)) continue;
+      gpu = fresh_gpu();
+      if (!gpu) break;
+      HRESULT hr = !lost ? E_OUTOFMEMORY : i % 2 ? DXGI_ERROR_DEVICE_RESET : DXGI_ERROR_DEVICE_REMOVED;
+      iv_d3d11_test_fault(sites[i], (long)hr);
+      faulted_frame(0, 1);
+      iv_result rc = submit(t, t2, &lease);
+      iv_d3d11_test_fault(0, 0);
+      if (rc != (lost ? IV_DEVICE_LOST : IV_NO_SPACE))
+        fprintf(stderr, "FAIL: fault at %s (hr 0x%08lx): %d\n", names[i], (unsigned long)hr, (int)rc);
+      CHECK(rc == (lost ? IV_DEVICE_LOST : IV_NO_SPACE));
+      CHECK(stats().pending == 0);
+      faulted_frame(1, 1);
+      rc = submit(t, t2, &lease);
+      CHECK(rc == (lost ? IV_DEVICE_LOST : IV_OK));
+      if (rc == IV_OK) CHECK(iv_gpu_retire(gpu, &lease) == IV_OK);
+      if (lost) {
+        // (kept lost: an invalid packet, an unbound surface, the same answer)
+        iv_gpu_pass none = {};
+        none.struct_size = sizeof none;
+        none.backend = IV_GPU_D3D11;
+        none.surface = 9;
+        CHECK(iv_gpu_encode(gpu, &none, packet, 4, &lease) == IV_DEVICE_LOST);
+        said++;
+      }
+      CHECK(iv_gpu_destroy(gpu) == IV_OK);
+    }
+  printf("iv_d3d11_test: device lost said at %d calls and kept\n", said);
+  CHECK(said == (int)(sizeof sites / sizeof sites[0]));
+  // a lease in flight: kept from destroy till lost, then let go of with its target
+  gpu = fresh_gpu();
+  if (gpu) {
+    iv_gpu_lease held;
+    faulted_frame(0, 0);
+    CHECK(submit(t, NULL, &held) == IV_OK);
+    CHECK(refs_of(t) == t_base + 1 && stats().pending > 0);
+    CHECK(iv_gpu_destroy(gpu) == IV_NO_SPACE);
+    CHECK(iv_gpu_unbind(gpu, 1, GEN) == IV_NO_SPACE);
+    iv_d3d11_test_fault(F_REMOVED, (long)DXGI_ERROR_DEVICE_REMOVED);
+    begin(1, 1, 0, IV_FULL_FRAME);
+    inst(8, 8, 40, 24, 0, 0.9, 0.1, 0.1, 1.0, 0);
+    CHECK(submit(t2, NULL, &lease) == IV_DEVICE_LOST);
+    iv_d3d11_test_fault(0, 0);
+    begin(1, 2, 0, IV_FULL_FRAME);
+    inst(8, 8, 40, 24, 0, 0.9, 0.1, 0.1, 1.0, 0);
+    CHECK(submit(t2, NULL, &lease) == IV_DEVICE_LOST);
+    begin(1, 0, 0, IV_FULL_FRAME);  // (its slot still held: lost said first)
+    CHECK(submit(t, NULL, &lease) == IV_DEVICE_LOST);
+    CHECK(refs_of(t) == t_base + 1);
+    CHECK(iv_gpu_destroy(gpu) == IV_OK);
+  }
+  gpu = kept;
+  ULONG dev_now = settled_refs(dev), ctx_now = refs_of(ctx), t_now = refs_of(t), t2_now = refs_of(t2);
+  printf("iv_d3d11_test: lost with a lease in flight destroyed: device %lu/%lu, context %lu/%lu, target %lu/%lu, "
+         "backdrop %lu/%lu references\n",
+         (unsigned long)dev_now, (unsigned long)dev_base, (unsigned long)ctx_now, (unsigned long)ctx_base,
+         (unsigned long)t_now, (unsigned long)t_base, (unsigned long)t2_now, (unsigned long)t2_base);
+  CHECK(dev_now == dev_base && ctx_now == ctx_base && t_now == t_base && t2_now == t2_base);
+}
+
 int main(void) {
   if (!make_device(&dev, &ctx)) return 1;
   fixtures();
@@ -793,6 +927,8 @@ int main(void) {
     CHECK(iv_gpu_unbind(gpu, 2, GEN) == IV_OK);
   }
   if (gpu) CHECK(iv_gpu_destroy(gpu) == IV_OK);
+  gpu = NULL;
+  if (t && t2) test_device_lost(t, t2);
   if (t) t->Release();
   if (t2) t2->Release();
   ctx->ClearState();

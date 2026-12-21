@@ -56,6 +56,12 @@ typedef struct {
 // Calling iv_gpu_bind with a newer generation on an already-bound surface rebinds
 // it in place without clearing service-scoped GPU objects (use this on resize).
 // Create off the frame thread: this builds the pipelines for the supplied device.
+// Device loss (Direct3D 11: DXGI_ERROR_DEVICE_REMOVED or DXGI_ERROR_DEVICE_RESET from a call, or
+// GetDeviceRemovedReason() != S_OK) is IV_DEVICE_LOST, distinct from IV_NEED_FULL: iv_gpu_create returns it for a
+// device already removed, and once iv_gpu_encode returns it the service is lost for good (every later encode
+// returns it too). The host then destroys the service (iv_gpu_destroy, allowed with leases
+// outstanding), makes a new device, creates and binds a new service under a newer epoch, and restarts the guest
+// with that epoch (iv_remote_restart) so it replays everything. IV_NEED_FULL alone keeps the device.
 iv_result iv_gpu_create(const iv_gpu_device *device, iv_gpu **out);
 // Runtime 3D capability bitmask supported by this device (0 if IV_CAP_GPU3D was not
 // granted, gpu3d_api was NULL, or 3D executor initialization failed). Reports the
@@ -169,6 +175,9 @@ size_t iv_gpu_take_report(iv_gpu *gpu, uint8_t *dst, size_t capacity);
 // IV_NO_SPACE means still in use. A failed buffer needs a full replay.
 iv_result iv_gpu_retire(iv_gpu *gpu, const iv_gpu_lease *lease);
 int iv_gpu_settling(iv_gpu *gpu, uint32_t surface);
+// IV_NO_SPACE while any lease is outstanding (the GPU may still read what it holds), unless the device is lost:
+// then every outstanding lease is let go of with the targets and resources it holds, and the service is freed
+// (IV_OK). Never retire a lease of a destroyed service.
 iv_result iv_gpu_destroy(iv_gpu *gpu);
 
 #ifdef __cplusplus

@@ -1,10 +1,25 @@
 // The remote device on Direct3D 11 (iv_gpu.h): a guest's packets replayed into a host's BGRA8 targets with the
 // Windows renderer's own core and passes (win_d3d_core.h, win_d3d_passes.h), nothing of a window. Each surface keeps
 // its replica of the guest's atlas and images, a lease holds what a frame drew from till the host retires it, and
-// every texture the service makes is counted against live_bytes. Granted: IV_CAP_BACKDROP alone (no ops).
+// every texture the service makes is counted against live_bytes. Granted: IV_CAP_BACKDROP alone (no ops). A device
+// removed or reset is IV_DEVICE_LOST, kept till the service is destroyed.
 #include "iv_gpu.h"
+// The retained groups' entry points (groups.h, through the passes) under names of their own, so the service links
+// beside a producer that holds them (iv_host.c, remote_win.cpp); it never takes a group.
+#define mb_host_groups_here iv_d3d11_groups_here
+#define mb_host_group_drop iv_d3d11_group_drop
+#define mb_host_group_set iv_d3d11_group_set
+#define mb_host_ways_here iv_d3d11_ways_here
+#define mb_host_group_way iv_d3d11_group_way
+#define mb_host_self_drive iv_d3d11_self_drive
 #include "../native/win_d3d_core.h"
 #include "../native/win_d3d_passes.h"
+#undef mb_host_groups_here
+#undef mb_host_group_drop
+#undef mb_host_group_set
+#undef mb_host_ways_here
+#undef mb_host_group_way
+#undef mb_host_self_drive
 #include <stddef.h>
 
 static_assert(IV_INSTANCE_FLOATS == MB_INST, "instance layout");
@@ -111,8 +126,53 @@ struct iv_gpu {
   IvSurface surfaces[IV_D3D11_SURFACES];
 };
 
+// Faults a test arms (IV_D3D11_TEST, iv_d3d11_test_fault): the call at `at` answers the armed HRESULT instead of
+// being made. Never armed otherwise.
+enum {
+  IV_D3D11_FAULT_REMOVED = 1,  // GetDeviceRemovedReason
+  IV_D3D11_FAULT_RES_TEXTURE,  // a replayed texture's CreateTexture2D (res_make)
+  IV_D3D11_FAULT_RES_VIEW,     // its CreateShaderResourceView
+  IV_D3D11_FAULT_PASS_TEXTURE, // a pass's own texture (hook_create_tex)
+  IV_D3D11_FAULT_VBUF,         // the instance buffer's CreateBuffer (ensure_vbuf)
+  IV_D3D11_FAULT_MAP,          // its Map
+  IV_D3D11_FAULT_RTV,          // the target's CreateRenderTargetView
+  IV_D3D11_FAULT_BACKDROP,     // the backdrop's CreateShaderResourceView
+  IV_D3D11_FAULT_PASS_LOST,    // the passes told of a lost device (hook_device_lost) as they encode
+  IV_D3D11_FAULT_CORE,         // win_d3d_core_init
+};
+#ifdef IV_D3D11_TEST
+static int fault_at;
+static HRESULT fault_hr;
+static HRESULT fault(int at) { return fault_at == at ? fault_hr : S_OK; }
+extern "C" void iv_d3d11_test_fault(int at, long hr) {
+  fault_at = at;
+  fault_hr = (HRESULT)hr;
+}
+#else
+static inline HRESULT fault(int) { return S_OK; }
+#endif
+
+static int is_device_lost_hr(HRESULT hr) { return hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET; }
+
+static HRESULT removed_reason(ID3D11Device *dev) {
+  HRESULT hr = fault(IV_D3D11_FAULT_REMOVED);
+  return FAILED(hr) ? hr : dev->GetDeviceRemovedReason();
+}
+
 // What is left of `cap` once `used` is taken (0 when none is).
 static size_t room(size_t cap, size_t used) { return used < cap ? cap - used : 0; }
+
+// Whether the device is lost (said by a call or by the device), kept once it is.
+static int device_removed(iv_gpu *g) {
+  if (!g->lost && removed_reason(g->dev) != S_OK) g->lost = 1;
+  return g->lost;
+}
+
+// A failed call's result taken in: lost when it or the device says so.
+static int lost_by(iv_gpu *g, HRESULT hr) {
+  if (is_device_lost_hr(hr)) g->lost = 1;
+  return device_removed(g);
+}
 
 static IUnknown *ident(void *o) {
   IUnknown *u = NULL;
@@ -184,8 +244,15 @@ static IvRes *res_make(iv_gpu *g, uint32_t w, uint32_t h, uint32_t pages, int ar
     vd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
     vd.Texture2D.MipLevels = 1;
   }
-  if (FAILED(g->dev->CreateTexture2D(&td, NULL, &r->t)) || !r->t ||
-      FAILED(g->dev->CreateShaderResourceView(r->t, &vd, &r->srv)) || !r->srv) {
+  HRESULT hr = fault(IV_D3D11_FAULT_RES_TEXTURE);
+  if (SUCCEEDED(hr)) hr = g->dev->CreateTexture2D(&td, NULL, &r->t);
+  if (SUCCEEDED(hr) && r->t) {
+    hr = fault(IV_D3D11_FAULT_RES_VIEW);
+    if (SUCCEEDED(hr)) hr = g->dev->CreateShaderResourceView(r->t, &vd, &r->srv);
+  }
+  if (FAILED(hr) || !r->t || !r->srv) {
+    // (a lost device marked: the packet fails with IV_DEVICE_LOST, not IV_NO_SPACE)
+    lost_by(g, hr);
     res_maybe_free(r);
     return NULL;
   }
@@ -331,9 +398,11 @@ static HRESULT hook_create_tex(void *user, const D3D11_TEXTURE2D_DESC *desc, con
     g->inter = grown;
     g->cap_inter = cap;
   }
-  HRESULT hr = g->dev->CreateTexture2D(desc, init, out);
+  HRESULT hr = fault(IV_D3D11_FAULT_PASS_TEXTURE);
+  if (SUCCEEDED(hr)) hr = g->dev->CreateTexture2D(desc, init, out);
   if (FAILED(hr) || !*out) {
-    if (g->pass_error == IV_OK) g->pass_error = IV_NO_SPACE;
+    if (lost_by(g, hr)) g->pass_error = IV_DEVICE_LOST;
+    else if (g->pass_error == IV_OK) g->pass_error = IV_NO_SPACE;
     return FAILED(hr) ? hr : E_FAIL;
   }
   (*out)->AddRef();
@@ -342,10 +411,11 @@ static HRESULT hook_create_tex(void *user, const D3D11_TEXTURE2D_DESC *desc, con
   return hr;
 }
 
+// (said first, over any other failure of the frame)
 static void hook_device_lost(void *user, HRESULT) {
   iv_gpu *g = (iv_gpu *)user;
   g->lost = 1;
-  if (g->pass_error == IV_OK) g->pass_error = IV_NEED_FULL;
+  g->pass_error = IV_DEVICE_LOST;
 }
 
 // ---- the service ----
@@ -371,6 +441,11 @@ extern "C" iv_result iv_gpu_create(const iv_gpu_device *d, iv_gpu **out) {
     if (dev) dev->Release();
     return IV_INVALID;
   }
+  if (removed_reason(dev) != S_OK) {
+    ctx->Release();
+    dev->Release();
+    return IV_DEVICE_LOST;
+  }
   iv_gpu *g = (iv_gpu *)calloc(1, sizeof *g);
   if (!g) {
     ctx->Release();
@@ -393,11 +468,14 @@ extern "C" iv_result iv_gpu_create(const iv_gpu_device *d, iv_gpu **out) {
   win_d3d_core_opts_from_env(&o);
   o.cache_dir = L"";
   o.async_kinds = false;
-  if (!win_d3d_core_init(&g->core, dev, &o)) {
+  HRESULT core_hr = fault(IV_D3D11_FAULT_CORE);
+  if (FAILED(core_hr) || !win_d3d_core_init(&g->core, dev, &o)) {
+    // (the pipelines not made on a device lost while they were: the device's loss said, not a lack of support)
+    iv_result why = is_device_lost_hr(core_hr) || removed_reason(dev) != S_OK ? IV_DEVICE_LOST : IV_UNSUPPORTED;
     ctx->Release();
     dev->Release();
     free(g);
-    return IV_UNSUPPORTED;
+    return why;
   }
   WinD3DPassEnv *e = &g->env;
   e->dev = dev;
@@ -447,8 +525,15 @@ extern "C" iv_result iv_gpu_unbind(iv_gpu *g, uint32_t surface, uint64_t generat
 
 extern "C" iv_result iv_gpu_destroy(iv_gpu *g) {
   if (!g) return IV_INVALID;
+  // (on a lost device nothing it held is read again: the leases let go of with what they hold)
+  int lost = device_removed(g);
   for (int i = 0; i < IV_D3D11_SURFACES; ++i)
-    if (busy(&g->surfaces[i])) return IV_NO_SPACE;
+    for (int j = 0; j < IV_SLOTS; ++j) {
+      IvSlot *slot = &g->surfaces[i].slot[j];
+      if (!slot->busy) continue;
+      if (!lost) return IV_NO_SPACE;
+      slot_release(g, slot);
+    }
   for (int i = 0; i < IV_D3D11_SURFACES; ++i) reset_surface(g, &g->surfaces[i]);
   win_d3d_passes_release(&g->passes);
   for (size_t i = 0; i < g->n_inter; ++i) g->inter[i].t->Release();
@@ -583,7 +668,7 @@ static iv_result apply_updates(iv_gpu *g, const iv_frame *f) {
         res_maybe_free(g->plan[j].made);
         g->plan[j].made = NULL;
       }
-      return IV_NO_SPACE;
+      return g->lost ? IV_DEVICE_LOST : IV_NO_SPACE;
     }
   }
   for (uint32_t i = 0; i < g->n_plan; ++i) {
@@ -631,8 +716,8 @@ static void commit_plan(iv_gpu *g, IvSurface *s) {
   s->bytes = bytes;
 }
 
-static int ensure_vbuf(iv_gpu *g, size_t bytes) {
-  if (g->vbuf && g->vbuf_cap >= bytes) return 1;
+static iv_result ensure_vbuf(iv_gpu *g, size_t bytes) {
+  if (g->vbuf && g->vbuf_cap >= bytes) return IV_OK;
   size_t most = (size_t)(IV_MAX_INSTANCES + 1) * MB_INST * sizeof(float);
   size_t cap = g->vbuf_cap * 2 > bytes ? g->vbuf_cap * 2 : bytes;
   if (cap > most) cap = most;
@@ -640,9 +725,12 @@ static int ensure_vbuf(iv_gpu *g, size_t bytes) {
   g->vbuf = NULL;
   g->vbuf_cap = 0;
   D3D11_BUFFER_DESC bd = {(UINT)cap, D3D11_USAGE_DYNAMIC, D3D11_BIND_VERTEX_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
-  if (cap < bytes || FAILED(g->dev->CreateBuffer(&bd, NULL, &g->vbuf)) || !g->vbuf) return 0;
+  if (cap < bytes) return IV_NO_SPACE;
+  HRESULT hr = fault(IV_D3D11_FAULT_VBUF);
+  if (SUCCEEDED(hr)) hr = g->dev->CreateBuffer(&bd, NULL, &g->vbuf);
+  if (FAILED(hr) || !g->vbuf) return lost_by(g, hr) ? IV_DEVICE_LOST : IV_NO_SPACE;
   g->vbuf_cap = cap;
-  return 1;
+  return IV_OK;
 }
 
 // The frame drawn with the passes as win_render.cpp submit draws a window's: its bare words' slots, its donors, its
@@ -705,10 +793,15 @@ static iv_result draw(iv_gpu *g, IvSurface *s, const iv_frame *f, ID3D11Texture2
   }
   size_t stride = MB_INST * sizeof(float);
   D3D11_MAPPED_SUBRESOURCE m;
-  if (!ensure_vbuf(g, ((size_t)count + 1) * stride) ||
-      FAILED(g->ctx->Map(g->vbuf, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+  iv_result made = ensure_vbuf(g, ((size_t)count + 1) * stride);
+  if (made == IV_OK) {
+    HRESULT hr = fault(IV_D3D11_FAULT_MAP);
+    if (SUCCEEDED(hr)) hr = g->ctx->Map(g->vbuf, 0, D3D11_MAP_WRITE_DISCARD, 0, &m);
+    if (FAILED(hr)) made = lost_by(g, hr) ? IV_DEVICE_LOST : IV_NO_SPACE;
+  }
+  if (made != IV_OK) {
     p->donor_plan_ready = 0;
-    return IV_NO_SPACE;
+    return made;
   }
   float *dst = (float *)m.pData;
   win_pack_insts(dst, v, count);
@@ -725,12 +818,16 @@ static iv_result draw(iv_gpu *g, IvSurface *s, const iv_frame *f, ID3D11Texture2
   g->ctx->Unmap(g->vbuf, 0);
   e->vbuf = g->vbuf;
   ID3D11RenderTargetView *rtv = NULL;
-  if (FAILED(g->dev->CreateRenderTargetView(target, NULL, &rtv)) || !rtv) {
+  HRESULT hr = fault(IV_D3D11_FAULT_RTV);
+  if (SUCCEEDED(hr)) hr = g->dev->CreateRenderTargetView(target, NULL, &rtv);
+  if (FAILED(hr) || !rtv) {
     p->donor_plan_ready = 0;
-    return IV_NO_SPACE;
+    return lost_by(g, hr) ? IV_DEVICE_LOST : IV_NO_SPACE;
   }
   win_d3d_passes_encode_rects(p, rtv, (int)f->width, (int)f->height, (int32_t)count, c, v,
                               n_parts < 0 ? NULL : parts, n_parts);
+  hr = fault(IV_D3D11_FAULT_PASS_LOST);
+  if (FAILED(hr)) hook_device_lost(g, hr);
   p->donor_plan_ready = 0;
   p->damage_pins.mask = 0;
   win_d3d_ad_finalize_frame(&s->state, n_parts < 0 || !kept, serial);
@@ -742,6 +839,8 @@ static iv_result draw(iv_gpu *g, IvSurface *s, const iv_frame *f, ID3D11Texture2
   if (p->glass_drawn) g->glass_idle = 0;
   else if (++g->glass_idle == IV_D3D11_GLASS_IDLE && p->lv_w > 0) win_d3d_passes_glass_free_shared(p);
   if (g->pass_error == IV_LIMIT) win_d3d_passes_glass_free_shared(p);
+  // (a device removed while the frame was encoded, whatever else the passes said)
+  if (g->pass_error == IV_DEVICE_LOST || device_removed(g)) return IV_DEVICE_LOST;
   if (g->pass_error != IV_OK) return g->pass_error;
   return p->encode_missing ? IV_NEED_FULL : IV_OK;
 }
@@ -827,10 +926,14 @@ static iv_result encode(iv_gpu *g, IvSurface *s, IvSlot *slot, const iv_gpu_pass
              !memcmp(&was, &now, sizeof was);
   target->SetPrivateData(iv_d3d11_kept_guid, 0, NULL);
   ID3D11ShaderResourceView *bsrv = NULL;
-  if (bg && (FAILED(g->dev->CreateShaderResourceView(bg, NULL, &bsrv)) || !bsrv)) {
-    copy_src_let_go(g);
-    reset_surface(g, s);
-    return IV_NO_SPACE;
+  if (bg) {
+    HRESULT hr = fault(IV_D3D11_FAULT_BACKDROP);
+    if (SUCCEEDED(hr)) hr = g->dev->CreateShaderResourceView(bg, NULL, &bsrv);
+    if (FAILED(hr) || !bsrv) {
+      copy_src_let_go(g);
+      reset_surface(g, s);
+      return lost_by(g, hr) ? IV_DEVICE_LOST : IV_NO_SPACE;
+    }
   }
   g->cur = s;
   g->backdrop_srv = bsrv;
@@ -874,6 +977,8 @@ extern "C" iv_result iv_gpu_encode(iv_gpu *g, const iv_gpu_pass *pass, const uin
       pass->slot >= IV_SLOTS)
     return IV_INVALID;
   if (pass->backend != IV_GPU_D3D11) return IV_UNSUPPORTED;
+  // (lost: said before anything else of the pass is looked at, every time)
+  if (device_removed(g)) return IV_DEVICE_LOST;
   // (IV_CAP_IMPORT is never granted here)
   if (pass->struct_size >= sizeof(*pass) && pass->import_count) return IV_INVALID;
   IvSurface *s = find_surface(g, pass->surface);
@@ -881,7 +986,6 @@ extern "C" iv_result iv_gpu_encode(iv_gpu *g, const iv_gpu_pass *pass, const uin
   if (length > IV_MAX_BYTES) return IV_LIMIT;
   IvSlot *slot = &s->slot[pass->slot];
   if (slot->busy) return IV_NO_SPACE;
-  if (g->lost) return IV_NEED_FULL;
   if (ident(pass->native.d3d11.context) != g->ctx_id || !g->ctx_id) return IV_INVALID;
   ID3D11Texture2D *target = texture_of(pass->native.d3d11.target);
   ID3D11Texture2D *bg = texture_of(pass->native.d3d11.backdrop);
