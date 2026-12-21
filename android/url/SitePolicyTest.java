@@ -36,15 +36,20 @@ public final class SitePolicyTest {
             }
         }
         int at = a.lastIndexOf('@');
-        if (at >= 0) a = a.substring(at + 1);
-        // (an IPv6 literal keeps its brackets, as Uri.getHost() gives "[::1]" for http://[::1]:8080/: its port is
-        // after the ']', its own colons inside)
-        if (a.startsWith("[")) {
-            int rb = a.indexOf(']');
-            return rb >= 0 ? a.substring(0, rb + 1) : a;
+        // (its port as Uri.findPortSeparator() finds it: from the end, ASCII digits back to a ':', none where anything
+        // else comes first. An IPv6 literal so keeps its brackets, "[::1]" for http://[::1]:8080/ (its ']' stops the
+        // search), and one missing its ']' is cut at its last colon as any host: "[:" for http://[::1/x, "[::1" for
+        // http://[::1:8080/x)
+        int port = -1;
+        for (int i = a.length() - 1; i >= 0; i--) {
+            char c = a.charAt(i);
+            if (c == ':') {
+                port = i;
+                break;
+            }
+            if (c < '0' || c > '9') break;
         }
-        int colon = a.indexOf(':');
-        return colon < 0 ? a : a.substring(0, colon);
+        return port < 0 ? a.substring(at + 1) : a.substring(at + 1, port);
     }
 
     private static SitePolicy.Nav nav(boolean unbridged, boolean main, String u) {
@@ -72,6 +77,11 @@ public final class SitePolicyTest {
         expect("host ipv6 userinfo port", host("http://user@[::1]:1234/q"), "[::1]");
         expect("host ipv4 port", host("https://127.0.0.1:8080/a"), "127.0.0.1");
         expect("host opaque blob ipv6", host("blob:https://[::1]/id"), null);
+        expect("host ipv6 no ']'", host("http://[::1/x"), "[:");
+        expect("host ipv6 no ']' port", host("http://[::1:8080/x"), "[::1");
+        expect("host ipv6 no ']' userinfo", host("http://u@[::1:8080/x"), "[::1");
+        expect("host empty port", host("https://" + HOST + ":/x"), HOST);
+        expect("host no port digits", host("http://a:b/x"), "a:b");
 
         // ---- the decision tables themselves, every combination of their inputs ----
         for (int bits = 0; bits < 64; bits++) {
@@ -99,7 +109,9 @@ public final class SitePolicyTest {
                 "https://" + HOST + ".evil.example/", "https://evil.example/", "http://127.0.0.1:8080/", "http://localhost/",
                 "https://[::1]/", "ws://127.0.0.1:9/ws", "wss://evil.example/", "file:///etc/passwd", "javascript:alert(1)",
                 "data:text/html,x", "about:settings", "about:", "blob:", "intent://x#Intent;end", "mailto:a@example.com",
-                "https://" + HOST + "/\n", "about:blank\t", "blob:https://" + HOST + "/\u0000", "https://" + HOST + "\\@evil.example/"};
+                "https://" + HOST + "/\n", "about:blank\t", "blob:https://" + HOST + "/\u0000", "https://" + HOST + "\\@evil.example/",
+                // (an IPv6 literal missing its ']', its own host's name bracketed so too: never the site's)
+                "http://[::1/x", "http://[::1:8080/x", "https://[" + HOST + "/x", "https://[" + HOST + ":443/x"};
         for (String u : own) {
             expect("unbridged main own " + u, nav(true, true, u), ALLOW);
             expect("unbridged sub own " + u, nav(true, false, u), ALLOW);
@@ -127,7 +139,8 @@ public final class SitePolicyTest {
         }
         for (String u : new String[] {"about:blank", "about:srcdoc", "about:settings"}) expect("bridged main about " + u, nav(false, true, u), ALLOW);
         for (String u : new String[] {"https://evil.example/", "http://127.0.0.1:8080/", "ws://127.0.0.1/", "file:///etc/passwd",
-                "javascript:alert(1)", "data:text/html,x", "blob:https://" + HOST + "/1", "mailto:a@example.com"}) {
+                "javascript:alert(1)", "data:text/html,x", "blob:https://" + HOST + "/1", "mailto:a@example.com",
+                "http://[::1/x", "http://[::1:8080/x", "https://[" + HOST + "/x"}) {
             expect("bridged main elsewhere " + u, nav(false, true, u), LEAVE);
             expect("bridged sub elsewhere " + u, nav(false, false, u), ALLOW);
         }
@@ -138,6 +151,8 @@ public final class SitePolicyTest {
         expect("bridged intercept elsewhere", intercept(false, "https://evil.example/"), PASS);
         expect("bridged intercept loopback", intercept(false, "http://127.0.0.1:8080/"), PASS);
         expect("bridged intercept blob", intercept(false, "blob:https://" + HOST + "/1"), PASS);
+        for (String u : new String[] {"http://[::1/x", "http://[::1:8080/x", "https://[" + HOST + "/x"})
+            expect("bridged intercept no ']' " + u, intercept(false, u), PASS);
         expect("bridged intercept null", intercept(false, null), PASS);
 
         if (failures > 0) {

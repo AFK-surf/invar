@@ -16,6 +16,7 @@
 
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -29,11 +30,53 @@ typedef struct {
   int fd4, fd6, stop[2];
   int port;
   gint conns;      // connections accepted (atomic)
-  gint http_reqs;  // of those, the ones that sent a request line (atomic)
+  gint http_reqs;  // of those, the ones whose first line is an HTTP request line (atomic)
+  gint listen_err; // the listener failed (poll, accept or its stop): its counts are not to be trusted (atomic)
   GMutex lock;
   GString *lines;  // each connection's first line (or "(nothing sent)"), one a line
   GThread *thread;
 } LiveListener;
+
+// An HTTP/1 request line, as RFC 9112 has it: an upper-case token method, one space, a non-empty target of visible
+// characters, one space, HTTP/1.<digit> and nothing after. A connection that sent nothing (a preconnect's) or bytes that
+// are not one (a TLS hello, a cut-off line) is still a connection, counted in conns, but not a request.
+static int live_is_request_line(const char *s) {
+  const char *p = s;
+  while (*p >= 'A' && *p <= 'Z') p++;
+  if (p == s || *p != ' ') return 0;
+  const char *t = ++p;
+  while ((unsigned char)*p > ' ' && *p != 0x7f) p++;
+  if (p == t || *p != ' ') return 0;
+  p++;
+  return !strncmp(p, "HTTP/1.", 7) && p[7] >= '0' && p[7] <= '9' && !p[8];
+}
+
+// One accepted connection: counted, its first line read (300 ms at most) and written down, a request answered.
+static void live_take(LiveListener *l, int c, int v4) {
+  g_atomic_int_inc(&l->conns);
+  // (Linux's accept() never gives the new socket the listener's O_NONBLOCK; made sure of, so SO_RCVTIMEO bounds a
+  // blocking recv rather than recv failing at once with EAGAIN and a request going uncounted)
+  int fl = fcntl(c, F_GETFL);
+  if (fl >= 0 && (fl & O_NONBLOCK)) fcntl(c, F_SETFL, fl & ~O_NONBLOCK);
+  struct timeval tv = {0, 300000};
+  setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+  char buf[1024];
+  ssize_t got;
+  while ((got = recv(c, buf, sizeof buf - 1, 0)) < 0 && errno == EINTR) {
+  }
+  buf[got > 0 ? got : 0] = 0;
+  buf[strcspn(buf, "\r\n")] = 0;
+  int req = got > 0 && live_is_request_line(buf);
+  if (req) g_atomic_int_inc(&l->http_reqs);
+  g_mutex_lock(&l->lock);
+  g_string_append_printf(l->lines, "    %s %s%s\n", v4 ? "v4" : "v6", got <= 0 ? "(nothing sent)" : req ? "" : "(not a request line) ",
+                         got > 0 ? buf : "");
+  g_mutex_unlock(&l->lock);
+  static const char ok[] = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n"
+                           "Access-Control-Allow-Origin: *\r\nConnection: close\r\n\r\nok";
+  if (req) (void)!send(c, ok, sizeof ok - 1, MSG_NOSIGNAL);
+  close(c);
+}
 
 static gpointer live_listen_loop(gpointer data) {
   LiveListener *l = data;
@@ -41,41 +84,59 @@ static gpointer live_listen_loop(gpointer data) {
     struct pollfd p[3] = {{l->stop[0], POLLIN, 0}, {l->fd4, POLLIN, 0}, {l->fd6, POLLIN, 0}};
     int n = poll(p, l->fd6 >= 0 ? 3 : 2, -1);
     if (n < 0 && errno == EINTR) continue;
-    if (n < 0) break;
-    // (a connection ready together with the stop is still taken and counted before the loop ends)
-    int stopping = (p[0].revents & POLLIN) != 0;
+    if (n < 0) {
+      g_atomic_int_set(&l->listen_err, 1);
+      break;
+    }
+    // (a stop's byte, or its write end closed where the byte could not be written)
+    int stopping = (p[0].revents & (POLLIN | POLLHUP)) != 0, broken = 0;
     for (int i = 1; i < 3; i++) {
+      if (p[i].revents & (POLLERR | POLLNVAL)) broken = 1;
       if (!(p[i].revents & POLLIN)) continue;
-      int c = accept(p[i].fd, NULL, NULL);
-      if (c < 0) continue;
-      g_atomic_int_inc(&l->conns);
-      struct timeval tv = {0, 300000};
-      setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-      char buf[1024];
-      ssize_t got = recv(c, buf, sizeof buf - 1, 0);
-      buf[got > 0 ? got : 0] = 0;
-      buf[strcspn(buf, "\r\n")] = 0;
-      if (got > 0) g_atomic_int_inc(&l->http_reqs);
-      g_mutex_lock(&l->lock);
-      g_string_append_printf(l->lines, "    %s %s\n", i == 1 ? "v4" : "v6", got > 0 ? buf : "(nothing sent)");
-      g_mutex_unlock(&l->lock);
-      static const char ok[] = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n"
-                               "Access-Control-Allow-Origin: *\r\nConnection: close\r\n\r\nok";
-      if (got > 0) (void)!send(c, ok, sizeof ok - 1, MSG_NOSIGNAL);
-      close(c);
+      // (every connection queued taken now, down to EAGAIN on the non-blocking listener: on the stop's round too, so
+      // none left in the queue uncounted)
+      for (;;) {
+        int c = accept(p[i].fd, NULL, NULL);
+        if (c >= 0) {
+          live_take(l, c, i == 1);
+          continue;
+        }
+        if (errno == EINTR) continue;
+        if (errno != EAGAIN && errno != EWOULDBLOCK) broken = 1;
+        break;
+      }
+    }
+    if (broken) {
+      g_atomic_int_set(&l->listen_err, 1);
+      break;
     }
     if (stopping) break;
   }
   return NULL;
 }
 
+// A listener given up part way: whatever of it was opened closed and freed, errno kept for the caller's message.
+static void live_listen_undo(LiveListener *l) {
+  int e = errno;
+  if (l->fd4 >= 0) close(l->fd4);
+  if (l->fd6 >= 0) close(l->fd6);
+  if (l->stop[0] >= 0) close(l->stop[0]);
+  if (l->stop[1] >= 0) close(l->stop[1]);
+  l->fd4 = l->fd6 = l->stop[0] = l->stop[1] = -1;
+  g_string_free(l->lines, TRUE);
+  l->lines = NULL;
+  g_mutex_clear(&l->lock);
+  errno = e;
+}
+
+// 1 with its thread taking connections; 0 with nothing of it left open (its errno says why).
 static int live_listen(LiveListener *l) {
   memset(l, 0, sizeof *l);
-  l->fd6 = -1;
+  l->fd4 = l->fd6 = l->stop[0] = l->stop[1] = -1;
   g_mutex_init(&l->lock);
   l->lines = g_string_new(NULL);
-  l->fd4 = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-  if (l->fd4 < 0) return 0;
+  l->fd4 = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+  if (l->fd4 < 0) return live_listen_undo(l), 0;
   int one = 1;
   setsockopt(l->fd4, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
   struct sockaddr_in a4 = {0};
@@ -84,10 +145,10 @@ static int live_listen(LiveListener *l) {
   socklen_t al = sizeof a4;
   if (bind(l->fd4, (struct sockaddr *)&a4, sizeof a4) || listen(l->fd4, 64) ||
       getsockname(l->fd4, (struct sockaddr *)&a4, &al))
-    return 0;
+    return live_listen_undo(l), 0;
   l->port = ntohs(a4.sin_port);
   // (::1 on the same port too, where the system has it: localhost may be either)
-  l->fd6 = socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  l->fd6 = socket(AF_INET6, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
   if (l->fd6 >= 0) {
     struct sockaddr_in6 a6 = {0};
     a6.sin6_family = AF_INET6;
@@ -96,18 +157,30 @@ static int live_listen(LiveListener *l) {
     setsockopt(l->fd6, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof one);
     if (bind(l->fd6, (struct sockaddr *)&a6, sizeof a6) || listen(l->fd6, 64)) close(l->fd6), l->fd6 = -1;
   }
-  if (pipe(l->stop)) return 0;
+  if (pipe(l->stop)) {
+    l->stop[0] = l->stop[1] = -1;
+    return live_listen_undo(l), 0;
+  }
   l->thread = g_thread_new("live-listener", live_listen_loop, l);
   return 1;
 }
 
 // The listener stopped: its thread joined (a connection it was reading counted and its line written down), its sockets
 // closed. Its counts and lines are read after this, never while it may still take one.
+// A stop that could not be written is a listener error, its write end closed instead (the loop sees it hung up).
 static void live_stop_listener(LiveListener *l) {
-  (void)!write(l->stop[1], "x", 1);
+  ssize_t w;
+  while ((w = write(l->stop[1], "x", 1)) < 0 && errno == EINTR) {
+  }
+  if (w != 1) {
+    g_atomic_int_set(&l->listen_err, 1);
+    close(l->stop[1]);
+    l->stop[1] = -1;
+  }
   g_thread_join(l->thread);
   l->thread = NULL;
-  close(l->stop[0]), close(l->stop[1]), close(l->fd4);
+  close(l->stop[0]), close(l->fd4);
+  if (l->stop[1] >= 0) close(l->stop[1]);
   if (l->fd6 >= 0) close(l->fd6);
   l->stop[0] = l->stop[1] = l->fd4 = l->fd6 = -1;
 }
@@ -238,7 +311,7 @@ static int live_run_site(const char *arg, int port, int full, int grace_ms, char
   return 1;
 }
 
-static int live_probe_child(void) {
+static int live_probe_run(void) {
   const char *want = getenv("INVAR_LIVE_WEBKIT_PROBE");
   int must = want && !strcmp(want, "1");
 #define LIVE_SKIP_BECAUSE(...)                                       \
@@ -290,10 +363,12 @@ static int live_probe_child(void) {
     int opened = live_run_site(phases[i].arg, l.port, phases[i].full, phases[i].bridged ? 3000 : 4000, &report);
     // (stopped first: a connection just accepted, or one whose first line is still being read, counted before it is read)
     live_stop_listener(&l);
-    int conns = g_atomic_int_get(&l.conns), reqs = g_atomic_int_get(&l.http_reqs);
-    printf("live unbridged webkit probe: %s port %d opened=%d report=%s egress_conns=%d http_reqs=%d\n", phases[i].label,
-           l.port, opened, report ? report : "(none)", conns, reqs);
+    int conns = g_atomic_int_get(&l.conns), reqs = g_atomic_int_get(&l.http_reqs), lerr = g_atomic_int_get(&l.listen_err);
+    printf("live unbridged webkit probe: %s port %d opened=%d report=%s egress_conns=%d http_reqs=%d listen_err=%d\n",
+           phases[i].label, l.port, opened, report ? report : "(none)", conns, reqs, lerr);
     printf("%s", l.lines->str);
+    // (a listener that failed may have stopped counting: never 0 connections taken for an unbridged pass)
+    if (lerr) printf("live unbridged webkit probe: FAIL (the listener failed: its counts cannot be trusted)\n"), ok = 0;
     if (!opened) printf("live unbridged webkit probe: FAIL (the site was refused)\n"), ok = 0;
     if (phases[i].bridged && conns < 1)
       printf("live unbridged webkit probe: FAIL (the control reached no listener: the probe cannot see egress)\n"), ok = 0;
@@ -312,8 +387,14 @@ static int live_probe_child(void) {
   live_under = NULL;
   gtk_window_destroy(GTK_WINDOW(win));
   printf("live unbridged webkit probe: %s\n", ok ? "ok" : "FAILED");
-  fflush(stdout);
   return ok ? LIVE_PASS : LIVE_FAIL;
+}
+
+// (its output flushed whichever way it ends: the child leaves by _exit, which flushes nothing)
+static int live_probe_child(void) {
+  int r = live_probe_run();
+  fflush(stdout);
+  return r;
 }
 
 // Run in a child (nothing of WebKit's or GTK's left in this process): 0 where it passed or was skipped, else 1.
@@ -329,7 +410,11 @@ static int live_unbridged_webkit_probe(void) {
     printf("live unbridged webkit probe: FAIL (fork: %s)\n", strerror(errno));
     return 1;
   }
-  if (pid == 0) _exit(live_probe_child());
+  if (pid == 0) {
+    int r = live_probe_child();
+    fflush(stdout);
+    _exit(r);
+  }
   int status = 0;
   pid_t w;
   while ((w = waitpid(pid, &status, 0)) < 0 && errno == EINTR) {
