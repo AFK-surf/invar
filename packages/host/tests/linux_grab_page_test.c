@@ -1002,10 +1002,140 @@ static void test_unbridged_site_policy(void) {
   g_object_unref(fake_obj);
 }
 
+// ---- An unbridged site's network session (bridged=false): its own, ephemeral, every connection sent to a proxy that
+// is not there; none at all where this WebKitGTK cannot set one (the site refused or failed, never on the shared one) ----
+static GType fake_net_session_type(void) {
+  static GType t;
+  if (!t) {
+    t = g_type_register_static_simple(G_TYPE_OBJECT, "FakeNetSession", sizeof(GObjectClass), NULL, sizeof(GObject), NULL, 0);
+    g_signal_new("download-started", t, G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 1, G_TYPE_POINTER);
+  }
+  return t;
+}
+static int fake_ephemeral_made;
+static void *fake_net_session_new(void) {
+  fake_ephemeral_made++;
+  return g_object_new(fake_net_session_type(), NULL);
+}
+static char *fake_proxy_uri;
+static int fake_proxy_ignore_null = -1, fake_proxy_freed, fake_proxy_mode = -1;
+static void *fake_proxy_settings, *fake_proxy_session;
+static void *fake_proxy_new(const char *uri, const char *const *ignore) {
+  g_free(fake_proxy_uri);
+  fake_proxy_uri = g_strdup(uri);
+  fake_proxy_ignore_null = ignore == NULL;
+  return fake_proxy_settings = g_malloc0(16);
+}
+static void fake_proxy_free(void *ps) {
+  assert(ps == fake_proxy_settings);
+  fake_proxy_freed++;
+  g_free(ps);
+}
+static void fake_proxy_set(void *s, int mode, void *ps) {
+  assert(ps == fake_proxy_settings);
+  fake_proxy_session = s;
+  fake_proxy_mode = mode;
+}
+static int fake_ucm_made;
+static void *fake_ucm_new(void) {
+  fake_ucm_made++;
+  return g_object_new(G_TYPE_OBJECT, NULL);
+}
+
+static void test_unbridged_site_session(void) {
+  void *(*real_ephemeral)(void) = wk.webkit_network_session_new_ephemeral;
+  void *(*real_ucm)(void) = wk.webkit_user_content_manager_new;
+  void *shared = session;
+  wk.webkit_network_session_new_ephemeral = fake_net_session_new;
+  wk.webkit_user_content_manager_new = fake_ucm_new;
+  wk_proxy_settings_new = fake_proxy_new;
+  wk_proxy_settings_free = fake_proxy_free;
+  wk_session_set_proxy_settings = fake_proxy_set;
+  session = g_object_new(fake_net_session_type(), NULL);
+  if (unbridged_session) g_object_unref(unbridged_session), unbridged_session = NULL;
+  fake_ephemeral_made = fake_proxy_freed = 0;
+
+  // made once: ephemeral, its own, its proxy one that is not there for every host (none passed by), its downloads
+  // watched; the same one after
+  void *s = unbridged_site_session();
+  assert(s && s != session && fake_ephemeral_made == 1);
+  assert(fake_proxy_session == s && fake_proxy_mode == WK_NETWORK_PROXY_MODE_CUSTOM);
+  assert(fake_proxy_uri && !strcmp(fake_proxy_uri, "http://invar.invalid:1") && fake_proxy_ignore_null == 1);
+  assert(fake_proxy_freed == 1);
+  assert(g_signal_handler_find(s, G_SIGNAL_MATCH_FUNC, 0, 0, NULL, (gpointer)on_download, NULL) != 0);
+  assert(unbridged_site_session() == s && fake_ephemeral_made == 1 && fake_proxy_freed == 1);
+  // an unbridged site's view made with it, a bridged one's and a page's with the shared one (as before)
+  View *vu = make_fake_view(8700, 3, NULL), *vb = make_fake_view(8701, 3, NULL), *vp = make_fake_view(8702, 2, NULL);
+  vu->unbridged = 1;
+  assert(view_session(vu) == s && view_session(vb) == session && view_session(vp) == session);
+  g_object_unref(s);
+  unbridged_session = NULL;
+
+  // fail-closed: any of the three missing, no session made (none on the shared one) and the view failed, no web view
+  for (int miss = 0; miss < 3; miss++) {
+    wk_proxy_settings_new = miss == 0 ? NULL : fake_proxy_new;
+    wk_proxy_settings_free = miss == 1 ? NULL : fake_proxy_free;
+    wk_session_set_proxy_settings = miss == 2 ? NULL : fake_proxy_set;
+    fake_ephemeral_made = 0;
+    assert(unbridged_site_session() == NULL && unbridged_session == NULL && fake_ephemeral_made == 0);
+    assert(view_session(vu) == NULL && view_session(vb) == session);
+  }
+  while (!g_queue_is_empty(&told)) g_queue_pop_head(&told);
+  fake_ucm_made = 0;
+  vu->failed = vu->loaded = 0;
+  vu->loading = 1;
+  make_web(vu);
+  assert(!vu->web && !vu->box && vu->failed && !vu->loading && fake_ucm_made == 0);
+  assert(g_queue_get_length(&told) == 2 && GPOINTER_TO_INT(g_queue_pop_head(&told)) == 8700 &&
+         GPOINTER_TO_INT(g_queue_pop_head(&told)) == -1);
+  double out[10];
+  assert(mb_host_view_info(8700, out) == -1);
+  for (int i = 0; i < 3; i++) {
+    View *v = views;
+    views = v->next;
+    g_queue_clear_full(&v->said, g_free);
+    g_ptr_array_unref(v->scripts);
+    g_array_unref(v->covers);
+    g_free(v);
+  }
+  // opened now: refused (0); opened before the first frame: failed as it is made after it, never on the shared one
+  int wk_was = wk_state;
+  wk_state = 1;
+  void *raw = NULL;
+  moonbit_string_t arg = make_u16_str("/\n{\"bridged\":false}", &raw);
+  fake_first_frame_done = 1;
+  assert(mb_host_view_open(3, arg) == 0);
+  fake_first_frame_done = 0;
+  int32_t later = mb_host_view_open(3, arg);
+  assert(later > 0 && find(later)->make_after_frame && find(later)->unbridged && !find(later)->web);
+  fake_first_frame_done = 1;
+  mb_views_after_first_frame();
+  View *lv = find(later);
+  assert(lv && !lv->web && !lv->box && lv->failed && fake_ucm_made == 0 && fake_ephemeral_made == 0);
+  assert(g_queue_get_length(&told) == 2 && GPOINTER_TO_INT(g_queue_pop_head(&told)) == later &&
+         GPOINTER_TO_INT(g_queue_pop_head(&told)) == -1);
+  assert(mb_host_view_info(later, out) == -1);
+  mb_host_view_close(later);
+  assert(find(later) == NULL);
+  g_free(raw);
+  wk_state = wk_was;
+
+  g_object_unref(session);
+  session = shared;
+  g_free(fake_proxy_uri);
+  fake_proxy_uri = NULL;
+  wk.webkit_network_session_new_ephemeral = real_ephemeral;
+  wk.webkit_user_content_manager_new = real_ucm;
+  wk_proxy_settings_new = NULL;
+  wk_proxy_settings_free = NULL;
+  wk_session_set_proxy_settings = NULL;
+}
+
 int main(void) {
   test_download_close();
   test_browser();
   test_unbridged_site_policy();
+  test_unbridged_site_session();
   test_page_and_site_grabs();
   test_player_cancel_op23();
   test_linux_async_cookies();

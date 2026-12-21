@@ -2323,6 +2323,136 @@ static void run_browser_bridge(void) {
   // the origin a frame is told with, as WebKit's security origin has it
   CHECK([frame_origin(nil) isEqualToString:@"null"]);
 }
+// ---- an unbridged site's network: nothing reaches the network, preconnects and DNS included ----
+
+// A loopback listener that counts the TCP connections made to it (accepted on the main queue, closed at once).
+typedef struct {
+  int fd, port, conns;
+  dispatch_source_t src;
+} EgressProbe;
+
+static BOOL egress_open(EgressProbe *p) {
+  p->port = p->conns = 0;
+  p->src = nil;
+  p->fd = socket(AF_INET, SOCK_STREAM, 0);
+  struct sockaddr_in a = {0};
+  a.sin_family = AF_INET;
+  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  socklen_t al = sizeof a;
+  if (p->fd < 0 || bind(p->fd, (struct sockaddr *)&a, sizeof a) || listen(p->fd, 64) ||
+      getsockname(p->fd, (struct sockaddr *)&a, &al) || fcntl(p->fd, F_SETFL, O_NONBLOCK)) {
+    if (p->fd >= 0) close(p->fd);
+    p->fd = -1;
+    return NO;
+  }
+  p->port = ntohs(a.sin_port);
+  p->src = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)p->fd, 0, dispatch_get_main_queue());
+  int fd = p->fd;
+  int *conns = &p->conns;
+  dispatch_source_set_event_handler(p->src, ^{
+    for (int c; (c = accept(fd, NULL, NULL)) >= 0;) {
+      (*conns)++;
+      close(c);
+    }
+  });
+  dispatch_source_set_cancel_handler(p->src, ^{
+    close(fd);
+  });
+  dispatch_resume(p->src);
+  return YES;
+}
+
+// Its connections, those still in its backlog counted too; the listener closed (by its source's cancel handler, as
+// libdispatch asks: never while the source may still read it).
+static int egress_close(EgressProbe *p) {
+  if (p->fd < 0) return 0;
+  for (int c; (c = accept(p->fd, NULL, NULL)) >= 0;) {
+    p->conns++;
+    close(c);
+  }
+  dispatch_source_cancel(p->src);
+  p->src = nil;
+  p->fd = -1;
+  CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+  return p->conns;
+}
+
+// Site `v`'s requests answered from `pages` (path → HTML; any other 404), its said events taken, until `until` says
+// so or `secs` went by.
+static void site_serve(MBNative *v, NSDictionary<NSString *, NSString *> *pages, double secs, BOOL (^until)(void)) {
+  for (CFAbsoluteTime t = CFAbsoluteTimeGetCurrent(); CFAbsoluteTimeGetCurrent() - t < secs;) {
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    NSArray<NSString *> *said = [v.said copy];
+    [v.said removeAllObjects];
+    for (NSString *s in said) {
+      NSDictionary *e = [NSJSONSerialization JSONObjectWithData:[s dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+      if (![e isKindOfClass:NSDictionary.class] || !e[@"req"]) continue;
+      MBSiteReq *q = v.reqs[e[@"req"]];
+      if (!q || q.gone) continue;
+      [v.reqs removeObjectForKey:e[@"req"]];
+      NSString *path = [e[@"path"] componentsSeparatedByString:@"?"].firstObject;
+      NSString *body = pages[path];
+      q.headed = YES;
+      [q.task didReceiveResponse:[[NSHTTPURLResponse alloc] initWithURL:q.url statusCode:body ? 200 : 404
+                                                             HTTPVersion:@"HTTP/1.1"
+                                                            headerFields:@{@"Content-Type" : @"text/html; charset=utf-8"}]];
+      [q.task didReceiveData:[(body ?: @"") dataUsingEncoding:NSUTF8StringEncoding]];
+      [q.task didFinish];
+    }
+    if (until && until()) return;
+  }
+}
+
+// An unbridged site (an untrusted offline preview, no CSP of its own) on a real WKWebView: its page's preconnects
+// (static, http and https, and one its script adds), its image, fetch and frame elsewhere (loopback too) open no
+// connection at all; its own document, a frame of its own, its scripts and blob: all work. A bridged site's network as
+// before: no proxy set on its store.
+static void run_unbridged_site_offline(void) {
+  EgressProbe pre, tls, dyn, sub;
+  CHECK(egress_open(&pre) && egress_open(&tls) && egress_open(&dyn) && egress_open(&sub));
+  NSString *shell = [NSString stringWithFormat:
+      @"<!doctype html><html><head>"
+      @"<link rel=preconnect href='http://127.0.0.1:%d/preconnect'>"
+      @"<link rel=preconnect href='https://127.0.0.1:%d/preconnect-tls'>"
+      @"</head><body><img src='http://127.0.0.1:%d/img'><iframe src='http://127.0.0.1:%d/frame'></iframe>"
+      @"<iframe src='/document'></iframe><script>"
+      @"window.addEventListener('message',function(e){window.__doc=String(e.data)});"
+      @"var l=document.createElement('link');l.rel='preconnect';l.href='http://127.0.0.1:%d/dyn';"
+      @"document.head.appendChild(l);"
+      @"fetch('http://127.0.0.1:%d/fetch').then(function(){window.__fetch='open'},function(){window.__fetch='stopped'});"
+      @"fetch(URL.createObjectURL(new Blob(['blob-ok']))).then(function(r){return r.text()})"
+      @".then(function(t){window.__blob=t});window.__js='ran';"
+      @"</script></body></html>",
+      pre.port, tls.port, sub.port, sub.port, dyn.port, sub.port];
+  NSDictionary *pages = @{
+    @"/" : shell,
+    @"/document" : @"<!doctype html><script>parent.postMessage('doc-ok','*')</script>",
+  };
+  int32_t un = mb_host_view_open(3, u16(@"/\n{\"bridged\":false}"));
+  int32_t br = mb_host_view_open(3, u16(@"/"));
+  MBNative *vu = views[@(un)], *vb = views[@(br)];
+  CHECK(un > 0 && br > 0 && vu.unbridged && !vb.unbridged);
+  if (@available(macOS 14.0, iOS 17.0, *)) {
+    CHECK(vu.web.configuration.websiteDataStore.proxyConfigurations.count == 1);
+    CHECK(vb.web.configuration.websiteDataStore.proxyConfigurations.count == 0);
+  }
+  mb_host_view_close(br);
+  __block NSString *state = @"";
+  site_serve(vu, pages, 15, ^BOOL {
+    state = page_eval(vu, @"[window.__js,window.__blob,window.__doc,window.__fetch].join('|')");
+    return [state isEqualToString:@"ran|blob-ok|doc-ok|stopped"];
+  });
+  CHECK([state isEqualToString:@"ran|blob-ok|doc-ok|stopped"]);
+  // (what WebKit would still open meanwhile: given its while)
+  site_serve(vu, pages, 0.8, nil);
+  mb_host_view_close(un);
+  int n_pre = egress_close(&pre), n_tls = egress_close(&tls), n_dyn = egress_close(&dyn), n_sub = egress_close(&sub);
+  CHECK(n_pre == 0 && n_tls == 0 && n_dyn == 0 && n_sub == 0);
+  if (n_pre + n_tls + n_dyn + n_sub || getenv("INVAR_EGRESS_VERBOSE"))
+    fprintf(stderr, "unbridged site egress_conns=%d (preconnect=%d preconnect_tls=%d dynamic=%d subresources=%d) page=%s\n",
+            n_pre + n_tls + n_dyn + n_sub, n_pre, n_tls, n_dyn, n_sub, state.UTF8String);
+}
+
 int main(void) {
   @autoreleasepool {
     // (the views' own lines, vlog's on stdout, kept out of the check's)
@@ -2343,6 +2473,7 @@ int main(void) {
     run_site_media_and_input();
     run_page_site_leave();
     run_unbridged_site_frames();
+    run_unbridged_site_offline();
     run_keep_save_path();
     fflush(stdout);
     dup2(out, 1);
