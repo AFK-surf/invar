@@ -1482,7 +1482,9 @@ export function attachHostBridge(rt, perfHooks = {}) {
       }
       return 0n;
     },
-    invar_hostapi_free_buf() {},
+    invar_hostapi_free_buf(ptr) {
+      if (ptr && rt.freePtr) rt.freePtr(ptr);
+    },
     invar_hostapi_call_native_pk_release(file) {
       const H = host();
       if (H && H.pickRelease) H.pickRelease(file | 0);
@@ -1533,18 +1535,19 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const H = host();
       const s = H && H.keepWhere ? String(H.keepWhere(id | 0) || "") : "";
       const enc = new TextEncoder().encode(s);
-      const outPtr = enc.length > 0 ? rt.alloc(enc.length) : 0n;
+      const outPtr = enc.length > 0 ? rt.imports.pion_rt.pion_ptr_alloc(BigInt(enc.length)) : 0n;
       const mem = rt.getMemory();
-      if (mem && enc.length > 0) {
+      const wrote = !!(mem && outPtr && enc.length > 0);
+      if (wrote) {
         new Uint8Array(mem.buffer, Number(outPtr), enc.length).set(enc);
       }
       const mp = Number(metaPtr);
       if (mem && mp > 0 && (mp & 3) === 0 && mp + 8 <= mem.buffer.byteLength) {
         const meta = new Int32Array(mem.buffer, mp, 2);
         meta[0] = 0;
-        meta[1] = enc.length;
+        meta[1] = wrote ? enc.length : 0;
       }
-      return outPtr;
+      return wrote ? outPtr : 0n;
     },
     invar_hostapi_call_native_kp_end(id) {
       const H = host();

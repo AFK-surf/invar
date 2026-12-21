@@ -208,12 +208,17 @@ const hMod = await WebAssembly.compile(hWasm);
 async function checkHostapiBridge(label, m) {
   const prevHost = globalThis.__mbhost;
   const logged = [];
+  const released = [];
   let woke = 0;
-  let released = 0;
   globalThis.__mbhost = {
     requestFrame() { woke++; },
     log(s) { logged.push(s); },
-    pickRelease(id) { released = id; },
+    pickRelease(id) { released.push(id); },
+    keepWhere(id) {
+      if (id === 7) return "report-报告.txt";
+      if (id === 8) return "x".repeat(4096);
+      return "";
+    },
   };
   try {
     const rt = m.createPionRuntime({});
@@ -262,7 +267,38 @@ async function checkHostapiBridge(label, m) {
     assert.equal(x.invar_hostapi_call_native_pk_read(1, 0n, 16n, 0n), 0n, `${label}: call_native_pk_read null meta`);
     assert.deepEqual(logged, ["hi-wasm"], `${label}: call_native_log forwarded UTF-8`);
     assert.equal(woke, 1, `${label}: call_native_wake requested frame`);
-    assert.equal(released, 42, `${label}: call_native_pk_release forwarded id`);
+    assert.deepEqual(released, [42], `${label}: call_native_pk_release forwarded id`);
+
+    // kp_where allocates via pion_ptr_alloc (utf-8 byte length) and free_buf releases via freePtr
+    const expected = Buffer.from("report-报告.txt", "utf8");
+    const kpPtr = x.invar_hostapi_call_native_kp_where(7, BigInt(scratch));
+    assert.equal(typeof kpPtr, "bigint", `${label}: kp_where returns bigint ptr`);
+    assert.ok(kpPtr !== 0n, `${label}: kp_where returns non-null ptr for non-empty path`);
+    assert.equal(dv().getInt32(scratch, true), 0, `${label}: kp_where writes meta[0] = 0`);
+    assert.equal(dv().getInt32(scratch + 4, true), expected.length, `${label}: kp_where writes utf-8 byte len`);
+    const decoded = Buffer.from(new Uint8Array(memory.buffer, Number(kpPtr), expected.length)).toString("utf8");
+    assert.equal(decoded, "report-报告.txt", `${label}: kp_where decoded utf-8 matches`);
+    x.invar_hostapi_free_buf(kpPtr);
+
+    dv().setInt32(scratch, 55, true);
+    dv().setInt32(scratch + 4, 66, true);
+    assert.equal(x.invar_hostapi_call_native_kp_where(99, BigInt(scratch)), 0n, `${label}: kp_where empty returns 0n`);
+    assert.equal(dv().getInt32(scratch, true), 0, `${label}: kp_where empty meta[0] = 0`);
+    assert.equal(dv().getInt32(scratch + 4, true), 0, `${label}: kp_where empty meta[1] = 0`);
+    x.invar_hostapi_free_buf(0n);
+
+    // Repeated 4 KiB alloc+free must not grow wasm memory
+    const warmPtr = x.invar_hostapi_call_native_kp_where(8, BigInt(scratch));
+    assert.ok(warmPtr !== 0n, `${label}: kp_where warm 4 KiB alloc`);
+    x.invar_hostapi_free_buf(warmPtr);
+    const bytesBefore = memory.buffer.byteLength;
+    for (let i = 0; i < 128; i++) {
+      const p = x.invar_hostapi_call_native_kp_where(8, BigInt(scratch));
+      assert.ok(p !== 0n, `${label}: kp_where loop alloc ${i}`);
+      assert.equal(dv().getInt32(scratch + 4, true), 4096, `${label}: kp_where loop len ${i}`);
+      x.invar_hostapi_free_buf(p);
+    }
+    assert.equal(memory.buffer.byteLength, bytesBefore, `${label}: free_buf must reclaim kp_where buffers without growing wasm memory`);
   } finally {
     if (prevHost === undefined) delete globalThis.__mbhost;
     else globalThis.__mbhost = prevHost;
