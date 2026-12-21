@@ -17,8 +17,9 @@ static inline iv_result iv_layout_extent(const iv_bounds *b, iv_extent *out) {
   double w = ceil(((double)b->x + b->width + b->right) * s) - x;
   double height = ceil(((double)b->y + b->height + b->bottom) * s) - y;
   if (!(w > 0 && w <= IV_MAX_SIDE && height > 0 && height <= IV_MAX_SIDE &&
-        fabs(x / s) <= 0x1p24 && fabs(y / s) <= 0x1p24 && w / s <= 0x1p24 && height / s <= 0x1p24)) return IV_LIMIT;
-  *out = (iv_extent){x / s, y / s, w / s, height / s, w, height};
+        fabs(x / s) <= 16777216.0 && fabs(y / s) <= 16777216.0 && w / s <= 16777216.0 && height / s <= 16777216.0)) return IV_LIMIT;
+  *out = (iv_extent){(float)(x / s), (float)(y / s), (float)(w / s), (float)(height / s),
+                     (uint32_t)w, (uint32_t)height};
   return IV_OK;
 }
 

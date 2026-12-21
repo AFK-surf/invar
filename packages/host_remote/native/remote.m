@@ -1,6 +1,6 @@
 #import <AppKit/AppKit.h>
 #import <ImageIO/ImageIO.h>
-#include "iv_remote.h"
+#include "remote_common.h"
 #include "../../host/remote/iv_layout.h"
 #include "raw_premul.h"
 
@@ -49,7 +49,6 @@ _Static_assert(IV_G3D_TARGET_FLOAT16 == MB_GPU3D_TARGET_FLOAT16 &&
                "wire 3D target flag bits must match gpu3d_exec.h");
 
 enum {
-  MaxScanoutFrames = 64,
   MaxUnackedOps = 1024,
   MaxQueuedOpBytes = 16 * 1024 * 1024,
   MaxQueuedG3dUploadBytes = 12 * 1024 * 1024
@@ -97,16 +96,12 @@ enum {
   iv_host *host;
   double layout_w, layout_h;
   iv_bounds target_bounds;
-  iv_gpu_lease slots[IV_SLOTS];
-  double starved_since_ms, last_starved_diag_ms, ax_last_query_ms;
+  iv_remote_slot_state frames;
+  double ax_last_query_ms;
   NSMutableDictionary<NSNumber *, NSNumber *> *bound_images;
   uint64_t image_frame_seq;
   unsigned image_drops;
   BOOL atlas_retry;
-  uint64_t wanted, due, slot_ticket[IV_SLOTS];
-  iv_gpu_lease released[MaxScanoutFrames];
-  unsigned release_index;
-  BOOL discarded[IV_SLOTS];
   BOOL *dragRequest;
   BOOL lastDownDragged;
   void *view;
@@ -238,28 +233,20 @@ static void diagnose(IVSurface *s, int kind, int detail, double elapsed) {
 }
 
 static unsigned available(IVSurface *s, double now) {
-  for (unsigned i = 0; i < IV_SLOTS; i++) if (!s->slots[i].serial) {
-    s->starved_since_ms = s->last_starved_diag_ms = 0;
-    return i;
+  unsigned slot;
+  double elapsed = 0;
+  int events = iv_remote_slots_available(&s->frames, now, &slot, &elapsed);
+  // A demand-driven sink may never tick again until a lease returns.
+  if ((events & IV_REMOTE_STARVE_BEGAN) && diagnostic_fn) {
+    __weak IVSurface *weak = s;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+      IVSurface *surface = weak;
+      if (surface && surface->host && surface->pending && !surface->paused && surface->frames.starved_since_ms == now)
+        available(surface, ivr_now());
+    });
   }
-  if (!s->starved_since_ms || now < s->starved_since_ms) {
-    s->starved_since_ms = now;
-    // A demand-driven sink may never tick again until a lease returns.
-    if (diagnostic_fn) {
-      __weak IVSurface *weak = s;
-      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-        IVSurface *surface = weak;
-        if (surface && surface->host && surface->pending && !surface->paused && surface->starved_since_ms == now)
-          available(surface, ivr_now());
-      });
-    }
-  }
-  double elapsed = now - s->starved_since_ms;
-  if (elapsed >= 100 && (!s->last_starved_diag_ms || now - s->last_starved_diag_ms >= 1000)) {
-    s->last_starved_diag_ms = now;
-    diagnose(s, IV_DIAG_SLOT_STARVATION, IV_SLOTS, elapsed);
-  }
-  return IV_SLOTS;
+  if (events & IV_REMOTE_STARVE_DIAG) diagnose(s, IV_DIAG_SLOT_STARVATION, IV_SLOTS, elapsed);
+  return slot;
 }
 
 static void schedule(IVSurface *s) {
@@ -785,35 +772,14 @@ static void handle_device_restart(uint64_t new_instance, uint64_t new_ops_applie
 
 iv_result iv_remote_configure(const iv_remote_sink *config, uint64_t start) {
   if (surfaces.count || ticking) return IV_NO_SPACE;
-  if (!config || config->struct_size < offsetof(iv_remote_sink, capabilities) ||
-      !config->packet || !config->wake || !start) return IV_INVALID;
-  if (config->abi_version != IV_WIRE_V1 && config->abi_version != IV_WIRE_V2) return IV_UNSUPPORTED;
-  uint32_t caps = config->struct_size >= offsetof(iv_remote_sink, capabilities) + sizeof(uint32_t)
-                      ? config->capabilities : 0;
-  uint32_t init_g3d_caps = config->struct_size >= offsetof(iv_remote_sink, gpu3d_caps) + sizeof(uint32_t)
-                               ? config->gpu3d_caps : 0;
-  uint64_t live_bytes = IV_GPU_LIVE_BYTES;
-  if (config->struct_size >= offsetof(iv_remote_sink, live_bytes) + sizeof(uint64_t) && config->live_bytes != 0) {
-    if (config->live_bytes < (uint64_t)IV_GPU_LIVE_BYTES || config->live_bytes > (uint64_t)IV_GPU_LIVE_BYTES_MAX)
-      return IV_INVALID;
-    live_bytes = config->live_bytes;
-  }
-  uint32_t allowed = config->abi_version == IV_WIRE_V2
-                         ? (IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D | IV_CAP_IMPORT)
-                         : IV_CAP_BACKDROP;
-  if (caps & ~allowed) return IV_UNSUPPORTED;
-  if ((caps & (IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_IMPORT)) && !(caps & IV_CAP_SHADER)) return IV_UNSUPPORTED;
-  if ((caps & IV_CAP_GPU3D) &&
-      (caps & (IV_CAP_SHADER | IV_CAP_LAYER)) != (IV_CAP_SHADER | IV_CAP_LAYER))
-    return IV_UNSUPPORTED;
-  if (start < epoch) return IV_STALE;
-  if ((caps & IV_CAP_IMPORT) && start == epoch && epoch_ops_sent) return IV_STALE;
+  iv_remote_sink_config valid;
+  iv_result rc = iv_remote_validate_sink(config, start, epoch, epoch_ops_sent, &valid);
+  if (rc != IV_OK) return rc;
   if (start != epoch) epoch_ops_sent = NO;
-  memset(&sink, 0, sizeof(sink));
-  memcpy(&sink, config, config->struct_size < sizeof(sink) ? config->struct_size : sizeof(sink));
-  sink_caps = caps;
-  sink_live_bytes = live_bytes;
-  g3d_runtime_caps = (caps & IV_CAP_GPU3D) ? init_g3d_caps : 0;
+  sink = valid.sink;
+  sink_caps = valid.caps;
+  sink_live_bytes = valid.live_bytes;
+  g3d_runtime_caps = valid.gpu3d_caps;
   epoch = start;
   surfaces = [NSMutableDictionary new];
   shader_programs = [NSMutableDictionary new];
@@ -1438,8 +1404,7 @@ void ivr_layer_destroy(int wid, int layer_id) {
 static iv_result rebind(IVSurface *s, uint64_t e) {
   iv_result rc = iv_host_bind(s->host, e, ++generation);
   if (rc == IV_OK) {
-    memset(s->released, 0, sizeof(s->released));
-    memset(s->slots, 0, sizeof(s->slots));
+    iv_remote_slots_reset(&s->frames);
     schedule(s);
   }
   return rc;
@@ -1452,7 +1417,7 @@ iv_result iv_remote_restart(uint64_t next) {
     iv_result rc = rebind(s, next);
     if (rc != IV_OK) return rc;
     epoch = next; // iv_host_bind has already advanced the process epoch.
-    s->due = 0;
+    s->frames.due = 0;
   }
   epoch = next;
   epoch_ops_sent = NO;
@@ -1468,23 +1433,15 @@ iv_result iv_remote_resize_with_target(int id, double w, double h, double scale,
   IVSurface *s = surfaces[@(id)];
   if (!s) return IV_STALE;
   if (ticking) return IV_NO_SPACE;
-  iv_bounds b = {.width = w, .height = h, .scale = scale};
-  if (!(b.width > 0 && b.height > 0 && b.scale > 0 && b.scale <= 16 &&
-        (double)b.width * b.scale <= IV_MAX_SIDE && (double)b.height * b.scale <= IV_MAX_SIDE &&
-        b.width <= 0x1p24 && b.height <= 0x1p24)) return IV_INVALID;
-  if (target) {
-    if (target->scale && target->scale != b.scale) return IV_INVALID;
-    b = *target;
-    b.scale = scale;
-  }
-  iv_extent e;
-  iv_result rc = iv_layout_extent(&b, &e);
+  iv_bounds b;
+  double layout_w, layout_h;
+  iv_result rc = iv_remote_compute_bounds(w, h, scale, target, &b, &layout_w, &layout_h);
   if (rc != IV_OK) return rc;
   rc = rebind(s, epoch);
   if (rc != IV_OK) return rc;
   s->target_bounds = b;
-  s->layout_w = target ? w : e.width;
-  s->layout_h = target ? h : e.height;
+  s->layout_w = layout_w;
+  s->layout_h = layout_h;
   [(__bridge NSView *)s->view setFrameSize:NSMakeSize(w, h)];
   return IV_OK;
 }
@@ -1562,11 +1519,11 @@ void iv_remote_set_paused(int id, int paused) {
   if (!s || s->paused == (paused != 0)) return;
   s->paused = paused != 0;
   if (s->paused) {
-    s->starved_since_ms = s->last_starved_diag_ms = 0;
+    s->frames.starved_since_ms = s->frames.last_starved_diag_ms = 0;
     return;
   }
   BOOL owed = [owed_surfaces containsObject:@(id)];
-  if (s->pending || s->wanted || s->due || owed) schedule(s);
+  if (s->pending || s->frames.wanted || s->frames.due || owed) schedule(s);
   if (owed && unacked_ops.count) arm_owed_timer();
 }
 
@@ -1576,66 +1533,33 @@ uint64_t iv_remote_request(int id) {
   IVSurface *s = surfaces[@(id)];
   if (!s) return 0;
   uint64_t ticket = iv_host_request(s->host);
-  s->wanted = ticket;
-  s->due = 0;
-  memset(s->released, 0, sizeof(s->released));
+  iv_remote_slots_request(&s->frames, ticket);
   schedule(s);
   return ticket;
 }
 void iv_remote_cancel(int id, uint64_t ticket) {
   IVSurface *s = surfaces[@(id)];
   if (!s) return;
-  if (s->wanted == ticket) s->wanted = 0;
-  if (s->due == ticket) s->due = 0;
+  iv_remote_slots_cancel(&s->frames, ticket);
   iv_host_cancel(s->host, ticket);
 }
 uint64_t iv_remote_take(int id) {
   IVSurface *s = surfaces[@(id)];
-  if (!s) return 0;
-  uint64_t ticket = s->due;
-  s->due = 0;
-  return ticket;
+  return s ? iv_remote_slots_take(&s->frames) : 0;
 }
 void iv_remote_presented(const iv_gpu_lease *l) {
   if (!l) return;
   IVSurface *s = surfaces[@(l->surface)];
-  if (!s || !s->wanted || !l->serial || l->slot >= IV_SLOTS) return;
-  // The wire host forgets a ticket on retire. Retain only released leases
-  // carrying the current request, and consume it exactly once on display.
-  iv_gpu_lease slot = s->slots[l->slot];
-  if (slot.epoch != l->epoch || slot.generation != l->generation) return;
-  if (slot.serial == l->serial) {
-    if (s->discarded[l->slot] || s->slot_ticket[l->slot] != s->wanted) return;
-  } else {
-    BOOL found = NO;
-    for (unsigned i = 0; i < MaxScanoutFrames; i++)
-      if (s->released[i].serial == l->serial && s->released[i].slot == l->slot) found = YES;
-    if (!found) return;
-  }
-  s->due = s->wanted;
-  iv_host_cancel(s->host, s->wanted);
-  s->wanted = 0;
+  if (!s) return;
+  uint64_t ticket = iv_remote_slots_presented(&s->frames, l);
+  if (ticket) iv_host_cancel(s->host, ticket);
 }
 void iv_remote_retire(const iv_gpu_lease *l, int outcome) {
-  if (!l || l->slot >= IV_SLOTS || outcome < IV_RELEASED || outcome > IV_CANCELED) return;
+  if (!l) return;
   IVSurface *s = surfaces[@(l->surface)];
-  if (!s) return;
-  iv_gpu_lease *slot = &s->slots[l->slot];
-  if (!slot->serial || slot->epoch != l->epoch || slot->generation != l->generation || slot->serial != l->serial) return;
-  if (outcome == IV_CANCELED && !s->discarded[l->slot]) {
-    for (unsigned i = 0; i < MaxScanoutFrames; i++)
-      if (s->released[i].serial > l->serial) s->released[i].serial = 0;
-    // No later delta built on a discarded packet may earn a receipt.
-    for (unsigned i = 0; i < IV_SLOTS; i++)
-      if (s->slots[i].serial > l->serial) s->discarded[i] = YES;
-  } else if (s->discarded[l->slot]) outcome = IV_HIDDEN;
-  if (outcome == IV_RELEASED && s->wanted && s->slot_ticket[l->slot] == s->wanted)
-    s->released[s->release_index++ % MaxScanoutFrames] = *l;
-  BOOL was_full = YES;
-  for (unsigned i = 0; i < IV_SLOTS; i++) if (!s->slots[i].serial) { was_full = NO; break; }
+  int was_full;
+  if (!s || !iv_remote_slots_retire(&s->frames, l, &outcome, &was_full)) return;
   iv_host_retire(s->host, l, outcome);
-  s->starved_since_ms = s->last_starved_diag_ms = 0;
-  slot->serial = 0;
   if (outcome == IV_CANCELED || (s->pending && (was_full || (!scheduled_in_tick && !scheduled_external)))) schedule(s);
 }
 void iv_remote_abort(int id) {
@@ -1646,18 +1570,7 @@ void iv_remote_abort(int id) {
 }
 
 void ivr_dirty(double x, double y, double w, double h) {
-  if (!drawing || drawing->full) return;
-  if (w < 0 || frame.damage_count == IV_MAX_DAMAGE) {
-    drawing->full = 1;
-    frame.damage_count = 0;
-    return;
-  }
-  x -= frame.origin_x;
-  y -= frame.origin_y;
-  double x0 = fmax(0, floor(x * frame.scale)), y0 = fmax(0, floor(y * frame.scale));
-  double x1 = fmin(frame.width, ceil((x + w) * frame.scale)), y1 = fmin(frame.height, ceil((y + h) * frame.scale));
-  if (x1 > x0 && y1 > y0)
-    frame.damage[frame.damage_count++] = (iv_rect){x0, y0, x1 - x0, y1 - y0};
+  if (drawing) iv_remote_dirty_rect(&frame, &drawing->full, x, y, w, h);
 }
 
 static iv_result expand_rows(const float **rows, int *count, float **storage) {
@@ -2188,9 +2101,7 @@ void ivr_present(const float *data, int count, double r, double g, double b) {
   }
   s->image_drops = 0;
   drawing = nil;
-  s->slots[lease.slot] = lease;
-  s->slot_ticket[lease.slot] = frame.ticket;
-  s->discarded[lease.slot] = NO;
+  iv_remote_slots_assign(&s->frames, &lease, frame.ticket);
   if (!sink.packet(sink.context, &lease, packet, length)) {
     iv_remote_retire(&lease, IV_CANCELED);
     result = IV_NO_SPACE;
