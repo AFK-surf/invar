@@ -76,6 +76,8 @@ int mb_atlas_upload(int x, int y, int w, int h, const void *px) {
 }
 int mb_atlas_fits(int x, int y, int w, int h) { return w > 0 && h > 0 && x >= 0 && y >= 0 && x + w <= 4096 && y + h <= 4096; }
 int mb_render_snapshot(const wchar_t *) { return 0; }
+int32_t mb_render_atlas_lost_bumps(void) { return 0; }
+void mb_render_atlas_reset(void) {}
 static int request_frame_n;
 void mb_host_request_frame(void) { request_frame_n++; }
 int mb_app_call(void (*fn)(void *), void *arg) { if (fn) fn(arg); return 1; }

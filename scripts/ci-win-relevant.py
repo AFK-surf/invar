@@ -151,8 +151,11 @@ IMPORT_FIXTURE = (
     "packages/host/tests/win_import_fixture.cpp",
 )
 TEST_SCRIPTS = ("scripts/ci-win-build.ps1", "scripts/ci-win-run.ps1")
-# The remote host's platform-neutral core and the headers it compiles with (remote_common_test).
+# The remote host's platform-neutral core and the headers it compiles with (remote_common_test), and the remote
+# producer's core and wire linked with DirectWrite text (iv_win_text_remote_test).
 REMOTE_COMMON = (
+    "packages/host/remote/iv_host.c",
+    "packages/host/wire/iv_wire.c",
     "packages/host/remote/iv_host.h",
     "packages/host/remote/iv_gpu.h",
     "packages/host/remote/iv_layout.h",
@@ -388,6 +391,8 @@ CASES = {
         "packages/host/remote/iv_host.h", "packages/host/remote/iv_layout.h", "packages/host/wire/iv_wire.h",
         "packages/host_remote/native/iv_remote.h", "packages/host_remote/native/remote_common.c",
         "packages/host_remote/native/remote_common.h", "packages/host_remote/tests/remote_common_test.c",
+        "packages/host/remote/iv_host.c", "packages/host/wire/iv_wire.c",
+        "packages/host/tests/iv_win_text_remote_test.cpp",
     ),
     ("embed",): (
         "pion.toml", "packages/ui/pion.toml", "packages/nav/pion.toml",
@@ -429,7 +434,7 @@ CASES = {
         "examples/embed_host/run_smoke.sh", "examples/jsx_app/src/main.pion",
         "scripts/check-ios-host.sh", ".github/workflows/ci.yml",
         "packages/host_remote/native/remote.m", "packages/host_remote/tests/check.sh",
-        "packages/host/remote/iv_mac.m", "packages/host/remote/iv_host.c", "packages/host/wire/iv_wire.c",
+        "packages/host/remote/iv_mac.m", "packages/host/remote/iv_metal.m", "packages/host/remote/iv_host_test.m",
     ),
 }
 
@@ -494,6 +499,9 @@ def self_test():
             "packages/host/tests/embed_flags_test.c",
             "packages/host/tests/wake_slots_test.c",
             "packages/host_remote/tests/remote_common_test.c",
+            "packages/host/tests/iv_win_text_remote_test.cpp",
+            "packages/host/remote/iv_host.c",
+            "packages/host/wire/iv_wire.c",
         ):
             if (repo_root / extra).is_file():
                 win_roots.append(extra)

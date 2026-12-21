@@ -312,6 +312,12 @@ void mb_render_set_win_text_tuning(int on);
 int mb_atlas_fits(int x, int y, int w, int h);
 // what the atlas held is gone: its generation moves on (win_text.cpp)
 void mb_atlas_lost(void);
+// The renderer's own count of atlas losses the text host has not seen (0 where the renderer moves the generation on
+// itself through mb_atlas_lost, as win_render.cpp does; a remote producer's iv_host.c counts each surface's epoch
+// lost), and what drops what it placed in the atlas as the generation moves on (win_text.cpp
+// mb_host_atlas_generation, as apple_text.m's)
+int32_t mb_render_atlas_lost_bumps(void);
+void mb_render_atlas_reset(void);
 extern int mb_atlas_size;
 void *mb_render_device(void);  // ID3D11Device *
 void *mb_render_device_acquire(uint64_t *gen_out);  // AddRef'd ID3D11Device * safe for worker threads
@@ -552,6 +558,8 @@ void mb_text_window(mb_text_refusals *r);
 void mb_text_flush_ahead(void);
 // side-effect-free read of the current atlas generation (does not sweep glyph keys)
 int32_t mb_atlas_gen_now(void);
+// side-effect-free read of the text generation alone, without the renderer's atlas losses (as apple_text.m's)
+int32_t mb_text_generation_now(void);
 
 #ifdef __cplusplus
 }

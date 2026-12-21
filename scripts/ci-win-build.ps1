@@ -50,6 +50,14 @@ if ($Suite -eq 'shaders') {
   $liveLaunchDll = "$BuildDir\bin\invar_live_launch.dll"
   $liveLaunchCmd = "`$ErrorActionPreference = 'Stop'; Remove-Item -LiteralPath '$liveLaunchDll' -Force -ErrorAction SilentlyContinue; Add-Type -Path 'scripts\ci-win-live-launch.cs' -OutputAssembly '$liveLaunchDll' -OutputType Library"
   $liveLaunchEncoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($liveLaunchCmd))
+  # A remote producer's text on Windows: iv_host.c and iv_wire.c compiled as C11 at /W4 /WX, then linked with
+  # win_text.cpp and its test, no win_render.cpp or Direct3D 11 (iv_win_text_remote_test.cpp).
+  $remoteTextObj = "$BuildDir\obj\iv_win_text_remote_test"
+  $remoteTextC = @('/nologo','/c','/O2','/std:c11','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\remote\iv_host.c','packages\host\wire\iv_wire.c',"/Fo:$remoteTextObj\")
+  $remoteTextCpp = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','/Ipackages\host\compat','/Ipackages\host\remote','packages\host\tests\iv_win_text_remote_test.cpp','packages\host\native\win_text.cpp',"$remoteTextObj\iv_host.obj","$remoteTextObj\iv_wire.obj","/Fo:$remoteTextObj\","/Fe:$BuildDir\bin\iv_win_text_remote_test.exe",'/link','dwrite.lib','d2d1.lib','windowscodecs.lib','user32.lib','ole32.lib')
+  $quote = { param($a) "@(" + (($a | ForEach-Object { "'" + $_.Replace("'", "''") + "'" }) -join ',') + ")" }
+  $remoteTextCmd = "`$ErrorActionPreference = 'Stop'; New-Item -ItemType Directory -Force -Path '$remoteTextObj' | Out-Null; & cl.exe $(& $quote $remoteTextC); if (`$LASTEXITCODE) { exit `$LASTEXITCODE }; & cl.exe $(& $quote $remoteTextCpp); exit `$LASTEXITCODE"
+  $remoteTextEncoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($remoteTextCmd))
   # Ordered longest-first (LPT from CI measurements) to minimize cold-build tail on bounded workers.
   $targets = @(
     @{
@@ -71,6 +79,13 @@ if ($Suite -eq 'shaders') {
         "v1|$EnvFp|$($PSVersionTable.PSVersion)|$dotnetDesc|live_launch=$(Get-FileSha256 (Join-Path $root 'scripts\ci-win-live-launch.cs'))"
       }
       Args = @('-NoProfile', '-NonInteractive', '-EncodedCommand', $liveLaunchEncoded)
+    },
+    @{
+      Name = 'iv_win_text_remote_test'
+      Exe = $pwshExe
+      Out = "$BuildDir\bin\iv_win_text_remote_test.exe"
+      CustomFingerprint = { Get-TargetFingerprint @{ Args = @('remote-text-v1') + $remoteTextC + $remoteTextCpp } }
+      Args = @('-NoProfile', '-NonInteractive', '-EncodedCommand', $remoteTextEncoded)
     },
     @{ Name = 'win_a11y_test'; Out = "$BuildDir\bin\win_a11y_test.exe"; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_a11y_test.cpp',"/Fo:$BuildDir\obj\win_a11y_test\","/Fe:$BuildDir\bin\win_a11y_test.exe",'/link','ole32.lib','oleaut32.lib','uiautomationcore.lib','runtimeobject.lib','user32.lib') },
     @{ Name = 'win_app_compile'; Exe = 'clang'; Out = $null; Args = @('--target=x86_64-pc-windows-msvc','-fsyntax-only','-O2','-Ipackages/host/compat','-Ipackages/host/native','packages/host/native/win_app.c') },
