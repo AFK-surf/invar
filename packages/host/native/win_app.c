@@ -4032,7 +4032,7 @@ static void embed_sync_timer(int force_rearm) {
     if (wake < 0.0 || g < wake) wake = g;
   }
   if (outside_cb) {
-    double imports_in = mb_render_imports_ask_in_ms();
+    double imports_in = -1.0;
     if (imports_in >= 0.0) {
       double imp_at = now + imports_in;
       if (wake < 0.0 || imp_at < wake) wake = imp_at;
