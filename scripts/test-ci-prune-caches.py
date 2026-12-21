@@ -1,0 +1,262 @@
+"""Offline retention and API boundary tests."""
+
+import importlib.util
+import os
+import time
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from io import BytesIO
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+
+spec = importlib.util.spec_from_file_location("prune", Path(__file__).with_name("ci-prune-caches.py"))
+p = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(p)
+PIN = "a" * 40
+HEAD = "b" * 40
+DIGEST = "c" * 64
+NOW = datetime.now(timezone.utc).replace(microsecond=0)
+OLD = (NOW - timedelta(days=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+EDGE = (NOW - timedelta(hours=72)).strftime("%Y-%m-%dT%H:%M:%SZ")
+RETIRED = "invar-pion-windows-x64-rt-v1-" + HEAD
+ENV = "win25-vs2026-20261213.340.1"
+CPU = "ubuntu26-123456abcdef"
+TAIL = CPU + "-" + DIGEST + "-1-1"
+
+
+def item(i, key=RETIRED, **fields):
+    return dict(dict(id=i, key=key, ref=p.MAIN, version=DIGEST, size_in_bytes=100,
+                     created_at=OLD, last_accessed_at=OLD), **fields)
+
+
+PINS = [item(i, prefix + PIN) for i, prefix in enumerate(p.TOOLS, 1)]
+
+
+def eligible(*rows):
+    return p.candidates(PINS + list(rows), PIN, NOW)
+
+
+class Retention(unittest.TestCase):
+    def test_pin_parse(self):
+        valid = "  PION_SHA: " + PIN
+        with patch.object(p, "git", return_value=valid):
+            self.assertEqual(p.read_pin(), PIN)
+        for other in ("", valid + "0", valid + "\n" + valid, "PION_SHA: " + HEAD, "# " + valid):
+            with patch.object(p, "git", side_effect=[valid, other]), self.assertRaises(ValueError):
+                p.read_pin()
+
+    def test_missing_tool(self):
+        for i in range(3):
+            rows = PINS.copy()
+            rows[i] = dict(rows[i], ref="refs/pull/1/merge")
+            with self.assertRaises(ValueError):
+                p.candidates(rows, PIN, NOW)
+
+    def test_protected(self):
+        for prefix in ("invar-webview2-v1-", "android-compile-jars-v1-", "linux-apt-debs-v5-",
+                       "pion-qbe-rt-v3-", "win-shaders-baked-ok-v1-", "unknown-", RETIRED):
+            self.assertFalse(eligible(*(item(i, prefix + DIGEST) for i in range(4, 8))))
+        for field, value in [("ref", "refs/heads/other"), ("version", ""), ("size_in_bytes", -1),
+                             ("created_at", "bad"), ("last_accessed_at", None),
+                             ("last_accessed_at", EDGE), ("last_accessed_at", "2099-01-01T00:00:00Z")]:
+            self.assertFalse(eligible(item(4, **{field: value})))
+        self.assertFalse(eligible(item(4, created_at=EDGE, last_accessed_at=EDGE)))
+        self.assertTrue(eligible(item(4)))
+
+    def test_toolchains(self):
+        for prefix in (*p.TOOLS, p.WIN_BASE):
+            rows = [item(i, prefix + f"{i:040x}") for i in range(5, 8)]
+            self.assertEqual(eligible(item(4, prefix + PIN), *rows), rows[:1])
+
+    def test_mesa(self):
+        legacy = item(4, "mesa-shader-v3-" + TAIL)
+        a = item(5, "mesa-shader-v4-linux-native-" + TAIL)
+        b = item(6, "mesa-shader-v4-linux-x86_64-" + TAIL)
+        for bad in (a, dict(b, version="d" * 64), dict(b, ref="refs/heads/dev"),
+                    dict(b, last_accessed_at="bad"), dict(b, key=b["key"].replace("26-", "24-")),
+                    dict(b, key=b["key"].replace("abcdef", "aaaaaa"))):
+            self.assertFalse(eligible(legacy, a, bad))
+        self.assertTrue(eligible(legacy, a, b))
+        self.assertFalse(eligible(dict(legacy, last_accessed_at=EDGE), a, b))
+        self.assertEqual(eligible(a, b, dict(a, id=7), dict(a, id=8)), [a])
+
+    def test_windows_groups(self):
+        for prefix in ("win-shaders-bin-v5-", "win-host-tests-bin-v1-"):
+            rows = [item(i, prefix + ENV + "-" + f"{i:064x}") for i in range(4, 7)]
+            other = item(7, prefix + ENV.replace("340", "335") + "-" + DIGEST)
+            self.assertEqual(eligible(*rows, other), rows[:1])
+
+    def test_other_rolling(self):
+        linux = "linux-x86_64-ubuntu26-cc-Ubuntu-15.2.0-16ubuntu1-15.2.0--"
+        for key in ("ccache-v1-" + linux + DIGEST, "native-host-v5-" + linux + DIGEST,
+                    "pion-cstub-v1-" + linux + DIGEST, "invar-win-embed-cas-v2-" + PIN + "-" + DIGEST,
+                    "invar-win-cstub-v1-clang-version-20.1.8-vc14.44.35207-sdk10.0.26100.0-" + DIGEST,
+                    "pion-cas-v6-" + linux + DIGEST + "-" + DIGEST + "-full-run-1-1"):
+            rows = [item(i, key) for i in range(4, 7)]
+            self.assertEqual(eligible(*rows), rows[:1], key)
+
+    def test_limits_and_order(self):
+        rows = [item(i) for i in range(4, 50)]
+        self.assertEqual(len(p.batch(rows)), 40)
+        large = item(51, size_in_bytes=512 * 1024**2)
+        self.assertEqual(p.batch(eligible(*rows, large)), [large])
+        self.assertEqual(p.batch([dict(large, size_in_bytes=513 * 1024**2)]), [])
+        tools = [item(i, p.WIN_BASE + f"{i:040x}", size_in_bytes=200) for i in range(60, 63)]
+        self.assertEqual(eligible(*tools, rows[0]), [rows[0], tools[0]])
+
+
+    def test_seed_keys(self):
+        base = "pion-cas-v6-linux-web-ubuntu26-cc-Ubuntu-15.2.0-16ubuntu1-15.2.0--"
+        for suffix in ("full-seed", "partial-seed-preseed", "full-seed-preseed", "partial-seed"):
+            key = f"{base}{DIGEST}-{DIGEST}-{suffix}"
+            rows = [item(i, f"{key}-{i}-1") for i in range(4, 7)]
+            self.assertEqual(eligible(*rows), rows[:1])
+            rows[0]["last_accessed_at"] = EDGE
+            self.assertFalse(eligible(*rows))
+
+    def test_rate_limit(self):
+        with patch.dict(os.environ, GH_TOKEN="test"), patch.object(p, "urlopen") as request:
+            response = request.return_value
+            response.headers = {"X-RateLimit-Remaining": "199"}
+            with self.assertRaises(p.BudgetExpired):
+                p.api("actions/caches", time.monotonic() + 20)
+            response.headers["X-RateLimit-Remaining"] = "200"
+            response.read.return_value = b"{}"
+            self.assertEqual(p.api("actions/caches", time.monotonic() + 20), {})
+            self.assertEqual(request.call_args.kwargs["timeout"], 15)
+            request.side_effect = p.HTTPError("https://api.github.com", 403, "quota",
+                                             {"X-RateLimit-Remaining": "0"}, BytesIO())
+            with self.assertRaises(p.BudgetExpired):
+                p.api("actions/caches", time.monotonic() + 20)
+
+    def test_deadline(self):
+        with patch.object(p, "urlopen") as request:
+            with self.assertRaises(p.BudgetExpired):
+                p.api("actions/caches/4", time.monotonic(), "DELETE")
+            request.assert_not_called()
+
+    def test_retired(self):
+        linux = "linux-x86_64-ubuntu26-cc-Ubuntu-15.2.0-16ubuntu1-15.2.0--"
+        mac = "macos-arm64-macos15-Apple-clang-version-17.0.0-clang-170-"
+        apt = "ubuntu26-gtk4-soup3-epoxy-mesa-ffmpeg-lld"
+        for key in ("mesa-shader-v2-" + TAIL, "win-shaders-bin-v4-" + ENV + "-" + DIGEST,
+                    "linux-apt-debs-v3-" + apt, "linux-apt-debs-v4-" + apt + "-ccache",
+                    "native-host-v4-" + linux + DIGEST, "native-host-v3-" + mac + "ios18.5--mac15.5--" + DIGEST,
+                    "pion-v6-linux-x86_64-" + HEAD, "pion-v6-macos-arm64-" + HEAD,
+                    "pion-tree-v2-" + linux + DIGEST, "pion-tree-v2-" + mac + DIGEST, RETIRED):
+            self.assertTrue(eligible(item(4, key)), key)
+            self.assertFalse(eligible(item(4, key + "-extra")))
+            self.assertFalse(eligible(item(4, key, last_accessed_at=EDGE)))
+
+
+class Maintenance(unittest.TestCase):
+    def setUp(self):
+        env = dict(GITHUB_REPOSITORY=p.REPO, GITHUB_REF=p.MAIN, GITHUB_RUN_ID="99",
+                   GITHUB_SHA=HEAD, JOB_START_EPOCH=str(int(time.time())), DRY_RUN="false")
+        self.enterContext(patch.dict(os.environ, env, clear=True))
+        self.enterContext(patch.object(p, "git", return_value=HEAD))
+        self.enterContext(patch.object(p, "read_pin", return_value=PIN))
+        self.enterContext(patch.object(p, "api", side_effect=self.fake))
+        self.rows = PINS + [item(4), item(5)]
+        self.deleted = []
+        self.head = HEAD
+        self.busy = ""
+        self.change = None
+
+    def fake(self, path, deadline, method="GET"):
+        if method == "DELETE":
+            self.deleted.append(path)
+            self.rows.pop(3)
+            if self.change:
+                self.change()
+        elif path.startswith("actions/runs?"):
+            runs = [{"id": 99}] if "in_progress" in path else []
+            if self.busy and self.busy in path:
+                runs.append({"id": 98})
+            return dict(total_count=len(runs), workflow_runs=runs)
+        elif path == "git/ref/heads/main":
+            return {"object": {"sha": self.head}}
+        else:
+            self.assertTrue(path.startswith("actions/caches?"))
+            params = parse_qs(urlsplit(path).query)
+            self.assertEqual(params["ref"], [p.MAIN])
+            self.assertEqual(params["per_page"], ["100"])
+            rows = self.rows
+            if "key" in params:
+                self.assertEqual(params["key"], [RETIRED])
+                rows = [r for r in rows if r["key"].startswith(RETIRED)]
+            start = (int(params.get("page", ["1"])[0]) - 1) * 100
+            return dict(total_count=len(rows), actions_caches=[r.copy() for r in rows[start:start + 100]])
+
+    def test_apply_and_dry(self):
+        for value in ("true", "", "False"):
+            os.environ["DRY_RUN"] = value
+            p.run()
+            self.assertFalse(self.deleted)
+        os.environ["DRY_RUN"] = "false"
+        p.run()
+        self.assertEqual(self.deleted, ["actions/caches/4", "actions/caches/5"])
+
+    def test_context(self):
+        for field in ("GITHUB_REPOSITORY", "GITHUB_REF", "GITHUB_SHA"):
+            with patch.dict(os.environ, {field: "other"}), self.assertRaises(ValueError):
+                p.run()
+        with patch.dict(os.environ, JOB_START_EPOCH=str(int(time.time()) - 150)), self.assertRaises(TimeoutError):
+            p.run()
+        self.assertFalse(self.deleted)
+
+    def test_busy(self):
+        for self.busy in ("queued", "in_progress"):
+            p.run()
+        self.assertFalse(self.deleted)
+
+    def test_changed_entry(self):
+        self.change = lambda: self.rows[-1].update(last_accessed_at=EDGE)
+        with self.assertRaises(ValueError):
+            p.run()
+        self.assertEqual(self.deleted, ["actions/caches/4"])
+
+    def test_metadata(self):
+        row = item(4)
+        for field, value in dict(id=42, key=RETIRED + "-extra", ref="refs/heads/dev",
+                                 version="f" * 64, size_in_bytes=1, created_at=EDGE,
+                                 last_accessed_at=EDGE).items():
+            self.rows = [dict(row, **{field: value})]
+            with self.assertRaisesRegex(ValueError, "Cache metadata or retention changed"):
+                p.verify_entry(row, 0)
+        self.rows = [row, row]
+        with self.assertRaises(ValueError):
+            p.verify_entry(row, 0)
+
+    def test_batch_requests(self):
+        self.rows = PINS + [item(i) for i in range(4, 44)] + [item(i, "unknown") for i in range(44, 653)]
+        with patch("builtins.print"):
+            p.run()
+        self.assertEqual(len(self.deleted), 40)
+        self.assertEqual(p.api.call_count, 114)  # 7 pages, 9 idle checks, 40 GET/DELETE pairs
+
+    def test_busy_after_five(self):
+        self.rows = PINS + [item(i) for i in range(4, 11)]
+        self.change = lambda: setattr(self, "busy", "queued")
+        p.run()
+        self.assertEqual(len(self.deleted), 5)
+
+    def test_head_moved(self):
+        self.rows = PINS + [item(i) for i in range(4, 11)]
+        self.change = lambda: setattr(self, "head", PIN)
+        with self.assertRaises(ValueError):
+            p.run()
+        self.assertEqual(len(self.deleted), 5)
+
+    def test_pagination(self):
+        first = dict(total_count=101, actions_caches=[item(i) for i in range(1, 101)])
+        for count, page in ((102, [item(101)]), (101, [item(1)]), (101, []),
+                            (101, [item(101, ref="refs/heads/dev")])):
+            p.api.side_effect = [first, dict(total_count=count, actions_caches=page)]
+            with self.assertRaises(ValueError):
+                p.snapshot(0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,47 @@
+name: Prune CI caches
+
+on:
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Report candidates without deleting them
+        type: boolean
+        default: true
+        required: true
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: ci-cache-prune
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    if: github.repository == 'AFK-surf/invar' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Start timer
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Check retention rules
+        run: python3 scripts/test-ci-prune-caches.py
+      - name: Prune stale main caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ github.event_name != 'schedule' && github.event.inputs.dry_run != 'false' }}
+        run: python3 scripts/ci-prune-caches.py
+      - name: Report duration
+        if: always()
+        run: |
+          elapsed=$(( $(date +%s) - JOB_START_EPOCH ))
+          echo "Duration: ${elapsed}s"
+          if [ "$elapsed" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::Cache pruning took ${elapsed}s"
+          fi
