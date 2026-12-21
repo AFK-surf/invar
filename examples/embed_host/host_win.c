@@ -15,6 +15,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include "../../packages/host/native/win_overlay.h"
+#include "../../packages/host/tests/win_import_fixture.h"
 
 typedef int (*init_fn)(void);
 typedef int (*attach_fn)(void *parent_hwnd, const char *label, int clear_bg);
@@ -152,17 +153,23 @@ static int rc_count(int wid, uint64_t ticket) {
 
 static int g_quit_seen = 0;
 
+static int pump_dispatch_one(MSG *m) {
+  if (m->message == WM_QUIT) {
+    g_quit_seen = 1;
+    PostQuitMessage((int)m->wParam);
+    return 0;
+  }
+  TranslateMessage(m);
+  DispatchMessageW(m);
+  return 1;
+}
+
 static void pump_ms(DWORD ms) {
   DWORD until = GetTickCount() + ms;
   MSG m;
   while ((LONG)(until - GetTickCount()) > 0) {
     while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
-      if (m.message == WM_QUIT) {
-        g_quit_seen = 1;
-        return;
-      }
-      TranslateMessage(&m);
-      DispatchMessageW(&m);
+      if (!pump_dispatch_one(&m)) return;
     }
     Sleep(5);
   }
@@ -208,7 +215,40 @@ static LRESULT CALLBACK cap_watch_wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp
   return CallWindowProcW(cap_watch_prev, h, msg, wp, lp);
 }
 
+static int g_gate22_pump_on_destroy = 0;
+static int g_gate22_pump_fired = 0;
+static int g_gate22_b_before_pump = -1;
+static int g_gate22_b_after_pump = -1;
+static int g_gate22_nested_wakes = 0;
+static HWND g_gate22_nested_wake_hwnd = NULL;
+static UINT g_gate22_nested_wake_msg = 0;
+static WPARAM g_gate22_nested_wake_wp = 0;
+static init_fn g_gate22_b_done_fn = NULL;
+
+static void gate22_dummy_outside(int32_t kind, int32_t a, int32_t b) {
+  (void)kind;
+  (void)a;
+  (void)b;
+}
+
 static LRESULT CALLBACK host_wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == WM_PARENTNOTIFY && LOWORD(wp) == WM_DESTROY && g_gate22_pump_on_destroy) {
+    g_gate22_pump_on_destroy = 0;
+    g_gate22_pump_fired = 1;
+    g_gate22_b_before_pump = g_gate22_b_done_fn ? g_gate22_b_done_fn() : -1;
+    MSG m;
+    while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
+      if (m.message == WM_APP) {
+        g_gate22_nested_wakes++;
+        g_gate22_nested_wake_hwnd = m.hwnd;
+        g_gate22_nested_wake_msg = m.message;
+        g_gate22_nested_wake_wp = m.wParam;
+      }
+      if (!pump_dispatch_one(&m)) break;
+    }
+    g_gate22_b_after_pump = g_gate22_b_done_fn ? g_gate22_b_done_fn() : -1;
+    return 0;
+  }
   return DefWindowProcW(h, msg, wp, lp);
 }
 
@@ -325,6 +365,32 @@ int main(int argc, const char **argv) {
   typedef int (*cap_warp_set_fn)(int dst_wid, int cap_wid, int mode);
   cap_warp_set_fn guest_cap_warp_set = (cap_warp_set_fn)GetProcAddress(lib, "guest_embed_cap_warp_set");
   read_px_fn guest_effect_read_px = (read_px_fn)GetProcAddress(lib, "guest_embed_effect_read_px");
+  typedef int32_t (*import_offer_fn)(uint32_t frame, void *nt_handle);
+  typedef void (*import_revoke_fn)(uint32_t frame);
+  typedef void *(*render_device_fn)(void);
+  typedef void (*outside_cb_fn)(int32_t kind, int32_t a, int32_t b);
+  typedef int32_t (*host_set_outside_fn)(outside_cb_fn fn);
+  typedef int (*import_start_fn)(int wid, int frame, int w, int h);
+  typedef int (*import_loop_start_fn)(int wid, int frame_a, int frame_b, int w, int h);
+  typedef int (*import_global_start_fn)(int frame, int w, int h);
+  import_offer_fn import_offer = (import_offer_fn)GetProcAddress(lib, "mb_embed_import_offer");
+  import_revoke_fn import_revoke = (import_revoke_fn)GetProcAddress(lib, "mb_embed_import_revoke");
+  render_device_fn get_render_device = (render_device_fn)GetProcAddress(lib, "mb_render_device");
+  host_set_outside_fn host_set_outside = (host_set_outside_fn)GetProcAddress(lib, "mb_host_set_outside");
+  import_start_fn guest_import_start = (import_start_fn)GetProcAddress(lib, "guest_embed_import_start");
+  import_loop_start_fn guest_import_loop_start = (import_loop_start_fn)GetProcAddress(lib, "guest_embed_import_loop_start");
+  import_global_start_fn guest_import_global_start = (import_global_start_fn)GetProcAddress(lib, "guest_embed_import_global_start");
+  tick_fn guest_import_cleanup = (tick_fn)GetProcAddress(lib, "guest_embed_import_cleanup");
+  init_fn guest_import_a_done = (init_fn)GetProcAddress(lib, "guest_embed_import_a_done");
+  init_fn guest_import_a_ok = (init_fn)GetProcAddress(lib, "guest_embed_import_a_ok");
+  init_fn guest_import_a_early = (init_fn)GetProcAddress(lib, "guest_embed_import_a_early");
+  init_fn guest_import_b_accepted = (init_fn)GetProcAddress(lib, "guest_embed_import_b_accepted");
+  init_fn guest_import_b_done = (init_fn)GetProcAddress(lib, "guest_embed_import_b_done");
+  init_fn guest_import_b_ok = (init_fn)GetProcAddress(lib, "guest_embed_import_b_ok");
+  init_fn guest_import_b_wid = (init_fn)GetProcAddress(lib, "guest_embed_import_b_wid");
+  init_fn guest_import_post_frames = (init_fn)GetProcAddress(lib, "guest_embed_import_loop_post_frames");
+  init_fn guest_import_live_surfaces = (init_fn)GetProcAddress(lib, "guest_embed_import_live_surfaces");
+  init_fn guest_import_supported = (init_fn)GetProcAddress(lib, "guest_embed_import_supported");
   if (!guest_tick || !guest_set_host_pump || !set_presented || !request_presented || !cancel_presented || !present_now ||
       !present_now_ex || !clear_visual || !set_bounds || !set_root_cloaked || !guest_attach_tex_mode ||
       !guest_effect_caps || !guest_effect_active || !guest_effect_read_center || !guest_warp_set_mode || !guest_warp_ok ||
@@ -332,8 +398,13 @@ int main(int argc, const char **argv) {
       !guest_gpu3d_read_px ||
       !guest_set_capture_owner || !host_cap_prewarm || !guest_cap_reset || !guest_cap_start || !guest_cap_stop ||
       !guest_cap_ok_frames || !guest_cap_last_w || !guest_cap_last_h || !guest_cap_end_count || !guest_cap_last_end_id ||
-      !guest_cap_read_px || !guest_cap_warp_set || !guest_effect_read_px) {
-    fprintf(stderr, "FAIL: missing guest_embed_tick/set_host_pump/effect_*/gpu3d_*/capture_* or mb_embed_* exports\n");
+      !guest_cap_read_px || !guest_cap_warp_set || !guest_effect_read_px ||
+      !import_offer || !import_revoke || !get_render_device || !host_set_outside ||
+      !guest_import_start || !guest_import_loop_start || !guest_import_global_start || !guest_import_cleanup ||
+      !guest_import_a_done || !guest_import_a_ok || !guest_import_a_early || !guest_import_b_accepted ||
+      !guest_import_b_done || !guest_import_b_ok || !guest_import_b_wid || !guest_import_post_frames ||
+      !guest_import_live_surfaces || !guest_import_supported) {
+    fprintf(stderr, "FAIL: missing guest_embed_tick/set_host_pump/effect_*/gpu3d_*/capture_*/import_* or mb_embed_* exports\n");
     return 1;
   }
   {
@@ -1476,18 +1547,19 @@ int main(int argc, const char **argv) {
     int b_ow = (caps & 32) ? 1 : 0;
     int b_bw = (caps & 64) ? 1 : 0;
     int b_dcs = (caps & 128) ? 1 : 0;
+    int b_ti = (caps & 256) ? 1 : 0;
     gate12_dcs = b_dcs;
-    if ((caps & 0x7F) != 0x1F) {
+    if ((caps & 0x7F) != 0x1F || b_ti != 1) {
       fprintf(stderr,
-              "FAIL: Gate 12 embed effect caps mask=0x%02x (want lower 7 bits 0x1f: layer=%d mesh=%d shader=%d "
-              "texture_warp=%d effect_layer=%d overlay_warp=%d backdrop_warp=%d; display_capture_stream=%d)\n",
-              caps, b_layer, b_mesh, b_shader, b_tw, b_el, b_ow, b_bw, b_dcs);
+              "FAIL: Gate 12 embed effect caps mask=0x%03x (want lower 7 bits 0x1f and texture_import=1: layer=%d mesh=%d shader=%d "
+              "texture_warp=%d effect_layer=%d overlay_warp=%d backdrop_warp=%d; display_capture_stream=%d texture_import=%d)\n",
+              caps, b_layer, b_mesh, b_shader, b_tw, b_el, b_ow, b_bw, b_dcs, b_ti);
       return 1;
     }
-    printf("Gate 12 embed effect caps ok (mask=0x%02x: layer=%d mesh=%d shader=%d texture_warp=%d effect_layer=%d "
-           "overlay_warp=%d backdrop_warp=%d display_capture_stream=%d [%s])\n",
+    printf("Gate 12 embed effect caps ok (mask=0x%03x: layer=%d mesh=%d shader=%d texture_warp=%d effect_layer=%d "
+           "overlay_warp=%d backdrop_warp=%d display_capture_stream=%d [%s] texture_import=%d)\n",
            caps, b_layer, b_mesh, b_shader, b_tw, b_el, b_ow, b_bw, b_dcs,
-           b_dcs ? "WGC available" : "WGC unavailable on this host");
+           b_dcs ? "WGC available" : "WGC unavailable on this host", b_ti);
   }
 
   // Gate 13: effect_layer R<->B swap shader on child HWND (desktop readback + is_active) and texture surface
@@ -2957,6 +3029,206 @@ int main(int argc, const char **argv) {
     }
     printf("Gate 21 Effect::warp ok (active=%d shifted625=(%d,%d,%d) right875=(%d,%d,%d))\n",
            act21, sr, sg, sb, rr, rg, rb);
+  }
+
+  // Gate 22: Embedder shared-texture import (adapter-aligned producer + display readback +
+  // nested message-loop regression + out-of-guard fallback timer + revoke bypass).
+  {
+    DWORD g22_t0 = GetTickCount();
+    void *invar_dev22 = get_render_device();
+    if (!invar_dev22) {
+      fprintf(stderr, "FAIL: Gate 22 mb_render_device() returned NULL\n");
+      return 1;
+    }
+    MbWinImportProducer *prod22 = mb_win_import_producer_create(invar_dev22);
+    MbWinImportTex *tex22a = prod22 ? mb_win_import_tex_create(prod22, 64, 64) : NULL;
+    MbWinImportTex *tex22b = prod22 ? mb_win_import_tex_create(prod22, 64, 64) : NULL;
+    if (!prod22 || !tex22a || !tex22b ||
+        !mb_win_import_tex_fill_rgba(prod22, tex22a, 220, 40, 30, 255) ||
+        !mb_win_import_tex_fill_rgba(prod22, tex22b, 30, 200, 40, 255)) {
+      fprintf(stderr, "FAIL: Gate 22 D3D11 producer fixture setup failed\n");
+      return 1;
+    }
+    if (import_offer(7001, mb_win_import_tex_handle(tex22a)) != 1 ||
+        import_offer(7002, mb_win_import_tex_handle(tex22b)) != 1) {
+      fprintf(stderr, "FAIL: Gate 22 mb_embed_import_offer failed\n");
+      return 1;
+    }
+
+    // Part 1: Direct ShaderTarget display + single-pixel readback + start-before-callback order.
+    SetWindowPos(winA, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    int wid22 = guest_attach((void *)winA, "ImportDemo", 0);
+    HWND child22 = wid22 > 0 ? (HWND)guest_view(wid22) : NULL;
+    if (wid22 <= 0 || !child22 || pump_until_frame(guest_frames, wid22, 0, 2000) <= 0) {
+      fprintf(stderr, "FAIL: Gate 22 ImportDemo attach/initial frame failed (wid=%d)\n", wid22);
+      return 1;
+    }
+    int acc1 = guest_import_start(wid22, 7001, 64, 64);
+    int early1 = guest_import_a_early();
+    if (acc1 != 1 || early1 != 0) {
+      fprintf(stderr, "FAIL: Gate 22 import_start failed or fired synchronously (acc=%d early=%d)\n", acc1, early1);
+      return 1;
+    }
+    DWORD dl22 = GetTickCount() + 2000;
+    while ((LONG)(dl22 - GetTickCount()) > 0 && !g_quit_seen && guest_import_a_done() == 0) {
+      pump_ms(10);
+    }
+    if (guest_import_a_done() != 1 || guest_import_a_ok() != 1) {
+      fprintf(stderr, "FAIL: Gate 22 Part 1 on_done mismatch (done=%d ok=%d)\n",
+              guest_import_a_done(), guest_import_a_ok());
+      return 1;
+    }
+    int ir = -1, ig = -1, ib = -1;
+    dl22 = GetTickCount() + 2000;
+    while ((LONG)(dl22 - GetTickCount()) > 0 && !g_quit_seen) {
+      present_now(wid22);
+      if (read_child_pixel_rgb(child22, 48, 48, &ir, &ig, &ib) &&
+          ir > 180 && ig < 80 && ib < 70) {
+        break;
+      }
+      pump_ms(20);
+    }
+    guest_detach(wid22);
+    pump_ms(160);
+    if (ir <= 180 || ig >= 80 || ib >= 70) {
+      fprintf(stderr, "FAIL: Gate 22 Part 1 pixel mismatch rgb=(%d,%d,%d) want (~220,~40,~30)\n", ir, ig, ib);
+      return 1;
+    }
+
+    // Part 2: Message-loop regression: inside A's callback, accept B on a live global target,
+    // detach the last surface (after its fence has reaped so no graves arm a stray timer),
+    // and pump messages inside WM_PARENTNOTIFY(WM_DESTROY) until WM_APP is eaten. Verify:
+    // - nested loop actually consumed a WM_APP wake;
+    // - immediately when the outer tick message returns (before pumping any next message), B == 0;
+    // - B is delivered once on the subsequent WM_TIMER tick with 0 live surfaces, wid==0, 0 post-detach frames.
+    int widM = guest_attach((void *)winA, "ImportLoop", 0);
+    if (widM <= 0 || pump_until_frame(guest_frames, widM, 0, 2000) <= 0) {
+      fprintf(stderr, "FAIL: Gate 22 ImportLoop attach/initial frame failed (wid=%d)\n", widM);
+      return 1;
+    }
+    // Let widM's initial frame fence map and reap so detaching widM leaves 0 graves.
+    pump_ms(200);
+    g_gate22_b_done_fn = guest_import_b_done;
+    g_gate22_pump_fired = 0;
+    g_gate22_b_before_pump = -1;
+    g_gate22_b_after_pump = -1;
+    g_gate22_nested_wakes = 0;
+    g_gate22_nested_wake_hwnd = NULL;
+    g_gate22_nested_wake_msg = 0;
+    g_gate22_nested_wake_wp = 0;
+    g_gate22_pump_on_destroy = 1;
+    int accA = guest_import_loop_start(widM, 7001, 7002, 64, 64);
+    if (accA != 1) {
+      fprintf(stderr, "FAIL: Gate 22 Part 2 loop_start failed (acc=%d)\n", accA);
+      return 1;
+    }
+    int b_after_outer_tick = -1;
+    dl22 = GetTickCount() + 2000;
+    while ((LONG)(dl22 - GetTickCount()) > 0 && !g_quit_seen && guest_import_a_done() == 0) {
+      MSG m;
+      if (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
+        if (!pump_dispatch_one(&m)) break;
+        if (guest_import_a_done() > 0) {
+          b_after_outer_tick = guest_import_b_done();
+          break;
+        }
+      } else {
+        Sleep(2);
+      }
+    }
+    UINT b_tick_msg = 0;
+    dl22 = GetTickCount() + 2000;
+    while ((LONG)(dl22 - GetTickCount()) > 0 && !g_quit_seen && guest_import_b_done() == 0) {
+      MSG m;
+      if (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
+        UINT cur_msg = m.message;
+        if (!pump_dispatch_one(&m)) break;
+        if (guest_import_b_done() > 0) {
+          b_tick_msg = cur_msg;
+          break;
+        }
+      } else {
+        Sleep(2);
+      }
+    }
+    pump_ms(40);
+    int post_frames = guest_import_post_frames();
+    int live_after = guest_import_live_surfaces();
+    int b_wid = guest_import_b_wid();
+    int a_done = guest_import_a_done(), a_ok = guest_import_a_ok();
+    int b_acc = guest_import_b_accepted(), b_done = guest_import_b_done(), b_ok = guest_import_b_ok();
+    if (!g_gate22_pump_fired || g_gate22_nested_wakes < 1 || !g_gate22_nested_wake_hwnd ||
+        g_gate22_nested_wake_msg != WM_APP || g_gate22_b_before_pump != 0 ||
+        g_gate22_b_after_pump != 0 || b_after_outer_tick != 0 || b_tick_msg != WM_TIMER ||
+        a_done != 1 || a_ok != 1 || b_acc != 1 || b_done != 1 || b_ok != 1 ||
+        b_wid != 0 || live_after != 0 || post_frames != 0) {
+      fprintf(stderr,
+              "FAIL: Gate 22 Part 2 message-loop regression failed (pump=%d wakes=%d wake_hwnd=%p wake_msg=0x%x "
+              "b_pre=%d b_post=%d b_outer=%d b_tick_msg=0x%x a=%d/%d b_acc=%d b=%d/%d b_wid=%d live=%d post_frames=%d)\n",
+              g_gate22_pump_fired, g_gate22_nested_wakes, (void *)g_gate22_nested_wake_hwnd,
+              g_gate22_nested_wake_msg, g_gate22_b_before_pump, g_gate22_b_after_pump,
+              b_after_outer_tick, b_tick_msg, a_done, a_ok, b_acc, b_done, b_ok, b_wid, live_after, post_frames);
+      return 1;
+    }
+
+    // Part 3a: Out-of-guard accept with 0 live surfaces; host eats the WM_APP wake without dispatching it.
+    // Result must still arrive via the WM_TIMER fallback armed by embed_sync_timer(0).
+    int accC = guest_import_global_start(7002, 64, 64);
+    int eaten_wakes = 0;
+    {
+      MSG m;
+      while (PeekMessageW(&m, NULL, WM_APP, WM_APP, PM_REMOVE)) {
+        eaten_wakes++;
+      }
+    }
+    UINT c_tick_msg = 0;
+    dl22 = GetTickCount() + 2000;
+    while ((LONG)(dl22 - GetTickCount()) > 0 && !g_quit_seen && guest_import_b_done() == 0) {
+      MSG m;
+      if (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
+        UINT cur_msg = m.message;
+        if (!pump_dispatch_one(&m)) break;
+        if (guest_import_b_done() > 0) {
+          c_tick_msg = cur_msg;
+          break;
+        }
+      } else {
+        Sleep(2);
+      }
+    }
+    int c_done = guest_import_b_done(), c_ok = guest_import_b_ok();
+    if (accC != 1 || eaten_wakes < 1 || c_done != 1 || c_ok != 1 || c_tick_msg != WM_TIMER) {
+      fprintf(stderr,
+              "FAIL: Gate 22 Part 3a out-of-guard fallback failed (acc=%d eaten_wakes=%d done=%d/%d tick_msg=0x%x)\n",
+              accC, eaten_wakes, c_done, c_ok, c_tick_msg);
+      return 1;
+    }
+
+    // Part 3b: mb_embed_import_revoke bypasses the admission gate (works while outside listener is NULL).
+    host_set_outside(NULL);
+    int sup_off = guest_import_supported();
+    import_revoke(7001);
+    host_set_outside(gate22_dummy_outside);
+    int sup_on = guest_import_supported();
+    int reoffer_ok = import_offer(7001, mb_win_import_tex_handle(tex22a));
+
+    guest_import_cleanup();
+    import_revoke(7001);
+    import_revoke(7002);
+    mb_win_import_tex_destroy(tex22b);
+    mb_win_import_tex_destroy(tex22a);
+    mb_win_import_producer_destroy(prod22);
+    DWORD g22_ms = GetTickCount() - g22_t0;
+    if (sup_off != 0 || sup_on != 1 || reoffer_ok != 1) {
+      fprintf(stderr,
+              "FAIL: Gate 22 Part 3b revoke bypass failed (sup_off=%d sup_on=%d reoffer_ok=%d elapsed=%lums)\n",
+              sup_off, sup_on, reoffer_ok, (unsigned long)g22_ms);
+      return 1;
+    }
+    printf("Gate 22 texture_import ok (px=(%d,%d,%d) nested_wakes=%d b_outer=%d b_tick=0x%x b=%d/%d b_wid=%d live=%d "
+           "post_frames=%d eaten_wakes=%d c_tick=0x%x revoke_bypass=%d elapsed=%lums)\n",
+           ir, ig, ib, g_gate22_nested_wakes, b_after_outer_tick, b_tick_msg, b_done, b_ok, b_wid, live_after,
+           post_frames, eaten_wakes, c_tick_msg, reoffer_ok, (unsigned long)g22_ms);
   }
   DestroyWindow(winA);
   DestroyWindow(winB);

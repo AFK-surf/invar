@@ -45,6 +45,17 @@ let cap_last_w : signals::Ref[Int] = signals::ref_new(0)
 let cap_last_h : signals::Ref[Int] = signals::ref_new(0)
 let cap_end_count : signals::Ref[Int] = signals::ref_new(0)
 let cap_last_end_id : signals::Ref[Int] = signals::ref_new(0)
+let import_target_by_wid : Map[Int, ui::ShaderTarget] = Map::new()
+let import_global_target : signals::Ref[Option[ui::ShaderTarget]] = signals::ref_new(Option::None)
+let import_a_done : signals::Ref[Int] = signals::ref_new(0)
+let import_a_ok : signals::Ref[Int] = signals::ref_new(0)
+let import_a_early : signals::Ref[Int] = signals::ref_new(0)
+let import_b_accepted : signals::Ref[Int] = signals::ref_new(0)
+let import_b_done : signals::Ref[Int] = signals::ref_new(0)
+let import_b_ok : signals::Ref[Int] = signals::ref_new(0)
+let import_b_wid : signals::Ref[Int] = signals::ref_new(-1)
+let import_loop_detached_wid : signals::Ref[Int] = signals::ref_new(0)
+let import_loop_post_frames : signals::Ref[Int] = signals::ref_new(0)
 let started : signals::Ref[Bool] = signals::ref_new(false)
 
 fn add_before_frame_for(wid : Int, f : () -> Unit) -> Unit {
@@ -98,6 +109,11 @@ fn ensure_started() -> Unit {
   }
   started.v = true
   host::install()
+  let _ = ui::on_before_frame(fn() -> Unit {
+    if import_loop_detached_wid.v > 0 {
+      import_loop_post_frames.v = import_loop_post_frames.v + 1
+    }
+  })
   ui::embed_start(
     fn(wid : Int, what : String) -> (view::View) -> Unit {
       let f = ui::Field::new()
@@ -136,6 +152,37 @@ fn ensure_started() -> Unit {
             .fill()
             .ground(fn() { if composed_sig.get() { 0x29251effL } else { 0xedeae5ffL } })
             .radius(fn() { if composed_sig.get() { 18.0 } else { 0.0 } })
+          })
+          return
+        }
+        if what == "ImportDemo" {
+          root.ground(ui::rgba(16, 16, 16, 255))
+          let tgt = ui::ShaderTarget::new(64, 64)
+          tgt.bind(root)
+          import_target_by_wid[wid] = tgt
+          let _ = root.box(fn(b : view::View) -> Unit {
+            let _ = ui::shader_view(b.over_xy(16.0, 16.0).width(64.0).height(64.0), tgt)
+          })
+          add_before_frame_for(wid, fn() -> Unit {
+            let cur = match frames_by_wid.get(wid) {
+              Some(n) => n
+              None => 0
+            }
+            frames_by_wid[wid] = cur + 1
+          })
+          return
+        }
+        if what == "ImportLoop" {
+          root.ground(ui::rgba(16, 16, 16, 255))
+          let tgt = ui::ShaderTarget::new(64, 64)
+          tgt.bind(root)
+          import_target_by_wid[wid] = tgt
+          add_before_frame_for(wid, fn() -> Unit {
+            let cur = match frames_by_wid.get(wid) {
+              Some(n) => n
+              None => 0
+            }
+            frames_by_wid[wid] = cur + 1
           })
           return
         }
@@ -728,6 +775,7 @@ pub extern "C" fn guest_embed_effect_caps() -> Int {
   if ui::overlay_warp_supported() { mask = mask + 32 }
   if ui::backdrop_warp_supported() { mask = mask + 64 }
   if ui::display_capture_stream_supported() { mask = mask + 128 }
+  if ui::texture_import_supported() { mask = mask + 256 }
   mask
 }
 
@@ -986,6 +1034,7 @@ pub extern "C" fn guest_embed_detach(wid : Int) -> Unit {
     cross_src_drawn.v = false
   }
   cap_targets_by_wid.remove(wid)
+  import_target_by_wid.remove(wid)
 }
 
 fn ensure_cap_listener() -> Unit {
@@ -1175,3 +1224,120 @@ pub extern "C" fn guest_embed_btn_center_y(wid : Int) -> Int {
 pub extern "C" fn guest_embed_app_visible() -> Int {
   if ui::app_visible() { 1 } else { 0 }
 }
+
+pub extern "C" fn guest_embed_import_start(wid : Int, frame : Int, w : Int, h : Int) -> Int {
+  ensure_started()
+  import_a_done.v = 0
+  import_a_ok.v = 0
+  import_a_early.v = 0
+  let returned = signals::ref_new(false)
+  let mut accepted = false
+  ui::in_window(wid, fn() -> Unit {
+    match import_target_by_wid.get(wid) {
+      Some(tgt) => {
+        accepted = ui::texture_import_to_target(frame, w, h, tgt, fn(ok : Bool) -> Unit {
+          if !returned.v {
+            import_a_early.v = 1
+          }
+          import_a_done.v = import_a_done.v + 1
+          if ok {
+            import_a_ok.v = import_a_ok.v + 1
+          }
+        })
+      }
+      Option::None => ()
+    }
+  })
+  returned.v = true
+  if accepted { 1 } else { 0 }
+}
+
+pub extern "C" fn guest_embed_import_loop_start(wid : Int, frame_a : Int, frame_b : Int, w : Int, h : Int) -> Int {
+  ensure_started()
+  import_a_done.v = 0
+  import_a_ok.v = 0
+  import_a_early.v = 0
+  import_b_accepted.v = 0
+  import_b_done.v = 0
+  import_b_ok.v = 0
+  import_b_wid.v = -1
+  import_loop_detached_wid.v = 0
+  import_loop_post_frames.v = 0
+  match import_global_target.v {
+    Some(old_g) => old_g.destroy()
+    Option::None => ()
+  }
+  let global_tgt = ui::ShaderTarget::new(w, h)
+  import_global_target.v = Some(global_tgt)
+  let returned = signals::ref_new(false)
+  let mut accepted = false
+  ui::in_window(wid, fn() -> Unit {
+    match import_target_by_wid.get(wid) {
+      Some(tgt_a) => {
+        accepted = ui::texture_import_to_target(frame_a, w, h, tgt_a, fn(ok_a : Bool) -> Unit {
+          if !returned.v {
+            import_a_early.v = 1
+          }
+          import_a_done.v = import_a_done.v + 1
+          if ok_a {
+            import_a_ok.v = import_a_ok.v + 1
+          }
+          let ok_b = ui::texture_import_to_target(frame_b, w, h, global_tgt, fn(done_b : Bool) -> Unit {
+            import_b_done.v = import_b_done.v + 1
+            import_b_wid.v = ui::current_window_id()
+            if done_b {
+              import_b_ok.v = import_b_ok.v + 1
+            }
+          })
+          import_b_accepted.v = if ok_b { 1 } else { 0 }
+          import_loop_detached_wid.v = wid
+          guest_embed_detach(wid)
+        })
+      }
+      Option::None => ()
+    }
+  })
+  returned.v = true
+  if accepted { 1 } else { 0 }
+}
+
+pub extern "C" fn guest_embed_import_global_start(frame : Int, w : Int, h : Int) -> Int {
+  ensure_started()
+  import_b_done.v = 0
+  import_b_ok.v = 0
+  import_b_wid.v = -1
+  let mut accepted = false
+  match import_global_target.v {
+    Some(global_tgt) => {
+      accepted = ui::texture_import_to_target(frame, w, h, global_tgt, fn(done_b : Bool) -> Unit {
+        import_b_done.v = import_b_done.v + 1
+        import_b_wid.v = ui::current_window_id()
+        if done_b {
+          import_b_ok.v = import_b_ok.v + 1
+        }
+      })
+    }
+    Option::None => ()
+  }
+  if accepted { 1 } else { 0 }
+}
+
+pub extern "C" fn guest_embed_import_cleanup() -> Unit {
+  import_loop_detached_wid.v = 0
+  match import_global_target.v {
+    Some(old_g) => old_g.destroy()
+    Option::None => ()
+  }
+  import_global_target.v = Option::None
+}
+
+pub extern "C" fn guest_embed_import_a_done() -> Int { import_a_done.v }
+pub extern "C" fn guest_embed_import_a_ok() -> Int { import_a_ok.v }
+pub extern "C" fn guest_embed_import_a_early() -> Int { import_a_early.v }
+pub extern "C" fn guest_embed_import_b_accepted() -> Int { import_b_accepted.v }
+pub extern "C" fn guest_embed_import_b_done() -> Int { import_b_done.v }
+pub extern "C" fn guest_embed_import_b_ok() -> Int { import_b_ok.v }
+pub extern "C" fn guest_embed_import_b_wid() -> Int { import_b_wid.v }
+pub extern "C" fn guest_embed_import_loop_post_frames() -> Int { import_loop_post_frames.v }
+pub extern "C" fn guest_embed_import_live_surfaces() -> Int { frames_by_wid.length() }
+pub extern "C" fn guest_embed_import_supported() -> Int { if ui::texture_import_supported() { 1 } else { 0 } }

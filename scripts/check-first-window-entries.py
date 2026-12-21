@@ -98,6 +98,8 @@ TABLE = {
     "mb_host_request_frame": ("as-is", "a frame owed, as the run asks one anyway"),
     "mb_host_request_frame_win": ("as-is", "a frame owed, as the run asks one anyway"),
     "mb_host_set_win_text_tuning": ("as-is", "the text's setting, no window needed"),
+    "mb_host_layer_import": ("as-is", "embed-only; embed_import_ready() is false before embedded host init, returning 0 without touching a window"),
+    "mb_host_set_outside": ("as-is", "stores outside_cb; embed_sync_timer(0) returns early when !embed_mode || !embed_msg_hwnd"),
     "mb_host_glyph_put": ("as-is", "a glyph refused asks a frame (request_frame), as the run asks one anyway"),
     "mb_host_glyph": ("as-is", "a glyph measure failure asks a frame (put_refused -> request_frame), as the run asks one anyway"),
     "mb_host_view_read_answer": ("as-is", "a site's answer: none asked before its web view is made"),
