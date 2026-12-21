@@ -3131,7 +3131,7 @@ def _win_shader_fnv(data_bytes, h=1469598103934665603):
 
 
 def _check_win_baked_shaders():
-    win_render_path = os.path.join(INVAR_ROOT, "packages", "host", "native", "win_render.cpp")
+    win_render_path = os.path.join(INVAR_ROOT, "packages", "host", "native", "win_d3d_core.h")
     corner_sl_path = os.path.join(INVAR_ROOT, "packages", "host", "native", "corner_sl.h")
     baked_h_path = os.path.join(INVAR_ROOT, "packages", "host", "native", "win_shaders_baked.h")
 
@@ -3149,7 +3149,7 @@ def _check_win_baked_shaders():
             "baked_keys_matched": 0,
             "baked_keys_expected": [],
             "baked_keys_missing": [],
-            "error": "missing win_render.cpp or corner_sl.h",
+            "error": "missing win_d3d_core.h or corner_sl.h",
         }
 
     # Parse MB_CORNER_SL macro from corner_sl.h
@@ -3170,7 +3170,7 @@ def _check_win_baked_shaders():
                 break
     mb_corner_sl = _extract_c_string_concat("\n".join(macro_body_lines) + ";", 0)
 
-    # Parse shader_src from win_render.cpp
+    # Parse shader_src from win_d3d_core.h (the Windows renderer's shaders)
     win_src = open(win_render_path, "r", encoding="utf-8", errors="replace").read()
     m_src = re.search(r"static\s+const\s+char\s*\*\s*shader_src\s*=", win_src)
     if not m_src:
@@ -3179,7 +3179,7 @@ def _check_win_baked_shaders():
             "baked_keys_matched": 0,
             "baked_keys_expected": [],
             "baked_keys_missing": [],
-            "error": "could not locate shader_src in win_render.cpp",
+            "error": "could not locate shader_src in win_d3d_core.h",
         }
     unknown_macros = []
     shader_src_str = _extract_c_string_concat(
@@ -4750,6 +4750,10 @@ RENDERER_LOCKSTEP = (
     ("web/host_webgpu.js", "webgpu"),
     ("web/host.js", "webgl2"),
 )
+# The headers a renderer's shaders and pipeline live in beside it, read with it as one renderer.
+RENDERER_PARTS = {
+    "packages/host/native/win_render.cpp": ("packages/host/native/win_d3d_core.h",),
+}
 
 
 def _destructures_from_bridge(src, name):
@@ -4798,7 +4802,13 @@ def renderer_lockstep_audit(root):
             out.append((rel, None))
             continue
         with open(fp, "r", encoding="utf-8", errors="replace") as f:
-            out.append((rel, _renderer_lockstep_missing(f.read(), kind)))
+            src = f.read()
+        for part in RENDERER_PARTS.get(rel, ()):
+            pp = os.path.join(root, part)
+            if os.path.isfile(pp):
+                with open(pp, "r", encoding="utf-8", errors="replace") as f:
+                    src += "\n" + f.read()
+        out.append((rel, _renderer_lockstep_missing(src, kind)))
     return out
 
 
@@ -4984,7 +4994,7 @@ def _cmd_audit_body(
                 "packages/host/native/win_shaders_baked.h",
                 1,
                 f"Could not verify Windows baked shader keys: {win_baked['error']}",
-                "Check packages/host/native/win_render.cpp and corner_sl.h.",
+                "Check packages/host/native/win_d3d_core.h and corner_sl.h.",
             )
         elif win_baked["baked_keys_matched"] < len(win_baked["baked_keys_expected"]):
             add_diag(

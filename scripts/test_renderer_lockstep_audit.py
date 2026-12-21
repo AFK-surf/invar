@@ -42,14 +42,15 @@ class RendererLockstep(unittest.TestCase):
         for rel in RENDERERS:
             if rel == drop:
                 continue
-            with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
-                src = f.read()
-            if edit and rel in edit:
-                src = edit[rel](src)
-            fp = os.path.join(td, rel)
-            os.makedirs(os.path.dirname(fp), exist_ok=True)
-            with open(fp, "w", encoding="utf-8") as f:
-                f.write(src)
+            for part in (rel,) + CLI.RENDERER_PARTS.get(rel, ()):
+                with open(os.path.join(ROOT, part), encoding="utf-8") as f:
+                    src = f.read()
+                if edit and part in edit:
+                    src = edit[part](src)
+                fp = os.path.join(td, part)
+                os.makedirs(os.path.dirname(fp), exist_ok=True)
+                with open(fp, "w", encoding="utf-8") as f:
+                    f.write(src)
         return dict(CLI.renderer_lockstep_audit(td))
 
     def test_repository_checks_all_five_in_lockstep(self):
@@ -83,6 +84,11 @@ class RendererLockstep(unittest.TestCase):
             head = s[:m.end()].replace("      INST,\n", "", 1)
             return head + "\n    const { INST } = B;" + s[m.end():]
         self.assertEqual(self.tree(edit={WGPU: move})[WGPU], [])
+
+    def test_d3d11_shaders_read_from_its_core(self):
+        core = "packages/host/native/win_d3d_core.h"
+        got = self.tree(edit={core: lambda s: s.replace("frect", "frest")})
+        self.assertEqual(got["packages/host/native/win_render.cpp"], ["frect/FS_RECT/WGPU_RECT_WGSL"])
 
     def test_webgl2_stride_still_checked(self):
         got = self.tree(edit={"web/host.js": lambda s: s.replace("const INST = 64;", "const INST = 48;")})

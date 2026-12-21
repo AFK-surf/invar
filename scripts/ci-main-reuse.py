@@ -356,7 +356,7 @@ def native_path_jobs(norm: str) -> frozenset[str]:
         or base.endswith((".m", ".mm", ".metal", ".swift"))
     ):
         return frozenset({"macos-arm64", "macos-native"})
-    if rel in ("win_render.cpp", "win_shaders_baked.h"):
+    if rel in ("win_render.cpp", "win_d3d_core.h", "win_shaders_baked.h"):
         return frozenset({"win-shaders", "win-embed-smoke"})
     if (
         rel == "win.h"
@@ -456,6 +456,7 @@ def path_invalidates_host_remote(workflow: str, path: str) -> bool:
 MACOS_SHARED_INPUTS = frozenset({
     "packages/host/tests/win_v19_portable_hlsl.h",  # Read by film tests on Metal.
     "packages/host/native/win_shaders_baked.h", "packages/host/native/win_render.cpp",
+    "packages/host/native/win_d3d_core.h",
     "packages/host/native/gles_render.h", "website/app/pion.lock",
     "packages/host_web/pion.lock", "packages/lg_web/pion.lock",
     "web/host.js", "web/host_webgpu.js", "web/pion_host_bridge.mjs",
@@ -1642,6 +1643,8 @@ def self_test() -> int:
         ("win-shaders.yml", "packages/host/native/win_render.h", all_win_jobs, True),
         ("win-shaders.yml", "Packages/Host/Native/WIN_RENDER.CPP", ["win-shaders", "win-embed-smoke"], True),
         ("win-shaders.yml", "packages/host/native/win_render.cpp", ["win-host-tests"], False),
+        ("win-shaders.yml", "packages/host/native/win_d3d_core.h", ["win-shaders", "win-embed-smoke"], True),
+        ("win-shaders.yml", "packages/host/native/win_d3d_core.h", ["win-host-tests"], False),
         ("win-shaders.yml", "packages/host/native/win_shaders_baked.h", ["win-shaders", "win-embed-smoke"], True),
         ("win-shaders.yml", "packages/host/native/win_shaders_baked.h", ["win-host-tests"], False),
         ("ci.yml", "packages/host/native/win_app.c", all_ci_jobs, False),

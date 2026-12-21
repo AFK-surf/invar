@@ -703,6 +703,7 @@ SELF_TEST = {
     "packages/host/native/mac_app.m": (False, False, False, False, False, False, False),
     "packages/host/native/ios_app.m": (False, False, False, False, False, False, False),
     "packages/host/native/win_render.cpp": (False, False, False, False, False, False, False),
+    "packages/host/native/win_d3d_core.h": (False, False, False, False, False, False, False),
     "packages/host/native/win_shaders_baked.h": (False, False, False, False, False, False, False),
     "packages/host/native/win_text.cpp": (False, False, False, False, False, False, False),
     "packages/host/native/win_backdrop.h": (True, False, False, False, False, False, False),

@@ -689,7 +689,7 @@ static void test_bare_veil_donor(void) {
   ad_cur_dt = 1.0 / 60.0;
   rw->ad_frame_serial++;
   CHECK(submit(sc, N, 1.0, 1.0, 1.0) == 1);
-  CHECK(veil_ps != NULL && veil_cb != NULL);
+  CHECK(d3d_core.veil_ps != NULL && d3d_core.veil_cb != NULL);
   CHECK(rw->veil_slots[0].who == 7.0f && rw->veil_tex[0].t != NULL);
   CHECK(last_inst[4 * MB_INST + 6] == -1.0f);
   compute_donor_plan(last_inst, last_count, 128.0f, 128.0f, 1.0f);
@@ -4094,29 +4094,29 @@ static void test_kinds_stop_cancel_and_recover(void) {
   for (int round = 0; round < 3; round++) {
     CHECK(mb_render_init(NULL) == 1);
     win_device_teardown();
-    CHECK(kinds_thread == NULL);
-    CHECK(InterlockedCompareExchange(&kinds_stop, 0, 0) == 0);
-    CHECK(InterlockedCompareExchange(&kinds_ready, 0, 0) == 0);
+    CHECK(d3d_core.kinds_thread == NULL);
+    CHECK(InterlockedCompareExchange(&d3d_core.kinds_stop, 0, 0) == 0);
+    CHECK(InterlockedCompareExchange(&d3d_core.kinds_ready, 0, 0) == 0);
     for (int k = 0; k < MB_KINDS; k++) {
-      CHECK(kps[k] == NULL);
+      CHECK(d3d_core.kps[k] == NULL);
     }
   }
 
   // Subsequent init runs background kind-shader compilation to completion and publishes specialized shaders.
   CHECK(mb_render_init(NULL) == 1);
-  if (kinds_thread) {
-    CHECK(WaitForSingleObject(kinds_thread, INFINITE) == WAIT_OBJECT_0);
+  if (d3d_core.kinds_thread) {
+    CHECK(WaitForSingleObject(d3d_core.kinds_thread, INFINITE) == WAIT_OBJECT_0);
   }
-  CHECK(InterlockedCompareExchange(&kinds_stop, 0, 0) == 0);
-  CHECK(InterlockedCompareExchange(&kinds_ready, 0, 0) == 1);
-  CHECK(InterlockedCompareExchangePointer((PVOID *)&kps[6], NULL, NULL) != NULL);
-  CHECK(InterlockedCompareExchangePointer((PVOID *)&kps[MB_KIND_LIQUID_SINGLE], NULL, NULL) != NULL);
+  CHECK(InterlockedCompareExchange(&d3d_core.kinds_stop, 0, 0) == 0);
+  CHECK(InterlockedCompareExchange(&d3d_core.kinds_ready, 0, 0) == 1);
+  CHECK(InterlockedCompareExchangePointer((PVOID *)&d3d_core.kps[6], NULL, NULL) != NULL);
+  CHECK(InterlockedCompareExchangePointer((PVOID *)&d3d_core.kps[MB_KIND_LIQUID_SINGLE], NULL, NULL) != NULL);
   win_device_teardown();
-  CHECK(kinds_thread == NULL);
-  CHECK(InterlockedCompareExchange(&kinds_stop, 0, 0) == 0);
-  CHECK(InterlockedCompareExchange(&kinds_ready, 0, 0) == 0);
+  CHECK(d3d_core.kinds_thread == NULL);
+  CHECK(InterlockedCompareExchange(&d3d_core.kinds_stop, 0, 0) == 0);
+  CHECK(InterlockedCompareExchange(&d3d_core.kinds_ready, 0, 0) == 0);
   for (int k = 0; k < MB_KINDS; k++) {
-    CHECK(kps[k] == NULL);
+    CHECK(d3d_core.kps[k] == NULL);
   }
 
   if (failed == f0) printf("win_vbuf: kinds_stop cancel and recover ok\n");
@@ -4190,7 +4190,7 @@ static int run_warm_embed_child(void) {
     }
     CHECK(wctx.rc == 1);
     CHECK(warm_thread == NULL);
-    CHECK(kinds_thread == NULL);
+    CHECK(d3d_core.kinds_thread == NULL);
     CHECK(warm_made);
     CHECK(dev != NULL);
     CHECK(ctx != NULL);
@@ -4213,7 +4213,7 @@ static int run_warm_embed_child(void) {
     CHECK(video_support == prev_video);
     CHECK(mb_render_warm_embed_sync() == 0);
     mb_render_warm_embed_discard();
-    CHECK(kinds_thread == NULL);
+    CHECK(d3d_core.kinds_thread == NULL);
     CHECK(!warm_made);
     CHECK(dev == NULL);
     CHECK(ctx == NULL);
@@ -4274,7 +4274,7 @@ static int run_warm_embed_child(void) {
     CHECK(cctx.rc == 1);
     CHECK(waiter_ctx.status == WARM_READY);
     CHECK(mb_render_warm_embed_status() == WARM_READY);
-    CHECK(kinds_thread == NULL);
+    CHECK(d3d_core.kinds_thread == NULL);
     ID3D11Device *warmed_dev = dev;
     CHECK(warmed_dev != NULL);
     uint64_t g_before_pub = 0;
@@ -4342,7 +4342,7 @@ static int run_warm_embed_child(void) {
     if (test_warm_pause_event) { CloseHandle(test_warm_pause_event); test_warm_pause_event = NULL; }
     CHECK(cctx.rc == 0);
     CHECK(mb_render_warm_embed_status() == WARM_SHUTDOWN);
-    CHECK(!warm_made && dev == NULL && ctx == NULL && kinds_thread == NULL);
+    CHECK(!warm_made && dev == NULL && ctx == NULL && d3d_core.kinds_thread == NULL);
     CHECK(mb_render_init_offscreen(64.0, 64.0, 1.0) == 0);
     CHECK(dev == NULL);
     warm_test_reset();
@@ -4355,7 +4355,7 @@ static int run_warm_embed_child(void) {
     test_fail_warm_pipeline = 0;
     CHECK(mb_render_warm_embed_status() == WARM_FAILED);
     CHECK(!warm_is_claimed());
-    CHECK(!warm_made && dev == NULL && ctx == NULL && kinds_thread == NULL);
+    CHECK(!warm_made && dev == NULL && ctx == NULL && d3d_core.kinds_thread == NULL);
     CHECK(mb_render_init(NULL) == 1);
     CHECK(dev != NULL);
     CHECK(mb_render_warm_embed_status() == WARM_CONSUMED);
@@ -4404,7 +4404,7 @@ static void test_warm_start_explicit_and_exit_teardown(void) {
   CHECK(warm_thread == NULL);
   CHECK(!warm_made);
   CHECK(dev == NULL);
-  CHECK(kinds_thread == NULL);
+  CHECK(d3d_core.kinds_thread == NULL);
   CHECK(mb_render_warm_embed_status() == WARM_IDLE);
   CHECK(!warm_is_claimed());
 
@@ -4421,7 +4421,7 @@ static void test_warm_start_explicit_and_exit_teardown(void) {
   CHECK(warm_thread != NULL);
   warm_test_reset();
   CHECK(warm_thread == NULL);
-  CHECK(kinds_thread == NULL);
+  CHECK(d3d_core.kinds_thread == NULL);
   CHECK(!warm_made);
   CHECK(dev == NULL);
   CHECK(ctx == NULL);
@@ -4448,7 +4448,7 @@ static void test_warm_start_explicit_and_exit_teardown(void) {
 
 int main(int argc, char **argv) {
   if (argc >= 2 && strcmp(argv[1], "--warm-cli-exit-child") == 0) {
-    if (warm_thread != NULL || warm_made || dev != NULL || kinds_thread != NULL) return 2;
+    if (warm_thread != NULL || warm_made || dev != NULL || d3d_core.kinds_thread != NULL) return 2;
     return 0;
   }
   if (argc >= 2 && strcmp(argv[1], "--warm-started-exit-child") == 0) {
