@@ -2,6 +2,11 @@
 #include "../native/embed_receipt.h"
 #include "../native/groups.h"
 #include <limits.h>
+#include <stdlib.h>
+#include <string.h>
+#ifdef _WIN32
+#include <wchar.h>
+#endif
 
 _Static_assert(MB_GROUP_INST == IV_INSTANCE_FLOATS, "instance layout");
 
@@ -64,30 +69,34 @@ static int fits_replay(const iv_host *h, size_t extra) {
 void mb_render_atlas_reset(void) {
   atlas_reset_count++;
   for (unsigned j = 0; j < tile_count; ++j) free((void *)tiles[j].pixels);
-  tile_count = tile_bytes = 0;
+  tile_count = 0;
+  tile_bytes = 0;
   for (iv_host *h = hosts; h; h = h->next) replay_resources(h);
 }
 
 int32_t mb_host_atlas_pages_now(int32_t color) {
-  return IV_MAX_SIDE / mb_host_atlas_size(color);
+  int32_t side = mb_host_atlas_size(color);
+  return side > 0 ? IV_MAX_SIDE / side : 0;
 }
+
+static unsigned bytes_per_pixel(uint32_t format) { return format == IV_R8 ? 1u : 4u; }
 
 // Text placement is process-wide. A surface consumes its own dirty tiles only
 // after a successful encode. Each tile is tightly packed, even across pages.
-static uint8_t *tile_at(int color, unsigned x, unsigned y, unsigned edge, unsigned bottom) {
-  uint32_t id = color ? IV_ATLAS_COLOR : IV_ATLAS_MASK;
+static uint8_t *tile_at(uint32_t id, uint32_t format, unsigned x, unsigned y, unsigned edge, unsigned bottom) {
+  unsigned bpp = bytes_per_pixel(format);
   unsigned j = 0;
   for (; j < tile_count; ++j)
-    if (tiles[j].id == id && tiles[j].rect.x == x && tiles[j].rect.y == y) break;
+    if (tiles[j].id == id && tiles[j].format == format && tiles[j].rect.x == x && tiles[j].rect.y == y) break;
   if (j == tile_count) {
-    unsigned bytes = edge * edge * (color ? 4 : 1);
+    unsigned bytes = edge * edge * bpp;
     if (j == IV_MAX_UPDATES) return NULL;
     // Every bound surface must be able to replay this process-wide tile.
     for (iv_host *h = hosts; h; h = h->next)
       if (h->epoch == process_epoch && !fits_replay(h, bytes)) return NULL;
     uint8_t *pixels = calloc(1, bytes);
     if (!pixels) return NULL;
-    tiles[j] = (iv_update){id, color ? IV_BGRA8_PREMUL : IV_R8, {x, y, edge, 0}, 0, pixels};
+    tiles[j] = (iv_update){id, format, {x, y, edge, 0}, 0, pixels};
     ++tile_count;
     tile_bytes += bytes;
   }
@@ -96,15 +105,17 @@ static uint8_t *tile_at(int color, unsigned x, unsigned y, unsigned edge, unsign
   unsigned rows = bottom - y < edge ? bottom - y : edge;
   if (rows > tiles[j].rect.height) {
     tiles[j].rect.height = rows;
-    tiles[j].length = rows * edge * (color ? 4 : 1);
+    tiles[j].length = rows * edge * bpp;
   }
   for (iv_host *h = hosts; h; h = h->next) h->dirty[j] = 1;
   return (uint8_t *)tiles[j].pixels;
 }
 
-int mb_atlas_upload(int color, int x, int y, int w, int h, const void *pixels) {
-  int side = mb_host_atlas_size(color);
-  int edge = color ? COLOR_TILE : MONO_TILE;
+// One atlas upload cut into `edge`-sided tiles of `format`: IV_R8 copies a byte a
+// pixel; IV_BGRA8_PREMUL takes RGBA and stores it BGRA, all four channels as given
+// (a Windows atlas's ClearType coverage and colour glyphs alike).
+static int atlas_upload_fmt(uint32_t id, uint32_t format, int side, int edge, int x, int y, int w, int h,
+                            const void *pixels) {
   if (side < edge) edge = side;
   if (edge <= 0 || side % edge || !drawing || !pixels || x < 0 || y < 0 || w <= 0 || h <= 0 || x > side - w ||
       y > IV_MAX_SIDE - h || y % side > side - h) {
@@ -113,7 +124,7 @@ int mb_atlas_upload(int color, int x, int y, int w, int h, const void *pixels) {
   }
   for (int ty = y / edge * edge; ty < y + h; ty += edge) {
     for (int tx = x / edge * edge; tx < x + w; tx += edge) {
-      uint8_t *tile = tile_at(color, tx, ty, edge, y + h);
+      uint8_t *tile = tile_at(id, format, (unsigned)tx, (unsigned)ty, (unsigned)edge, (unsigned)(y + h));
       if (!tile) {
         // Invalidate partial uploads even if the caller aborts before encode.
         if (!refused) lost = lost == INT32_MAX ? 1 : lost + 1;
@@ -122,12 +133,13 @@ int mb_atlas_upload(int color, int x, int y, int w, int h, const void *pixels) {
       }
       int start = x > tx ? x : tx, end = x + w < tx + edge ? x + w : tx + edge;
       for (int row = y > ty ? y : ty; row < y + h && row < ty + edge; ++row) {
-        size_t src = (row - y) * w + start - x, dst = (row - ty) * edge + start - tx;
+        size_t src = (size_t)(row - y) * (size_t)w + (size_t)(start - x);
+        size_t dst = (size_t)(row - ty) * (size_t)edge + (size_t)(start - tx);
         const uint8_t *p = pixels;
-        if (!color) memcpy(tile + dst, p + src, end - start);
+        if (format == IV_R8) memcpy(tile + dst, p + src, (size_t)(end - start));
         else for (int i = 0; i < end - start; ++i) {
-          const uint8_t *rgba = p + 4 * (src + i);
-          uint8_t *bgra = tile + 4 * (dst + i);
+          const uint8_t *rgba = p + 4 * (src + (size_t)i);
+          uint8_t *bgra = tile + 4 * (dst + (size_t)i);
           bgra[0] = rgba[2]; bgra[1] = rgba[1]; bgra[2] = rgba[0]; bgra[3] = rgba[3];
         }
       }
@@ -135,6 +147,45 @@ int mb_atlas_upload(int color, int x, int y, int w, int h, const void *pixels) {
   }
   return 1;
 }
+
+#ifndef _WIN32
+// Core Text: an R8 mask atlas and an RGBA colour atlas apart (apple_text.m).
+int mb_atlas_upload(int color, int x, int y, int w, int h, const void *pixels) {
+  return atlas_upload_fmt(color ? IV_ATLAS_COLOR : IV_ATLAS_MASK, color ? IV_BGRA8_PREMUL : IV_R8,
+                          mb_host_atlas_size(color), color ? COLOR_TILE : MONO_TILE, x, y, w, h, pixels);
+}
+#else
+// DirectWrite (win_text.cpp, win.h): one RGBA atlas holds every glyph, ClearType's
+// three coverages and colour glyphs alike, sent whole as IV_ATLAS_MASK in
+// IV_BGRA8_PREMUL tiles (never folded to R8). What win_render.cpp gives a window
+// is given here to a producer with no device.
+int mb_atlas_size = 4096;
+
+static int win_text_tuning;
+
+int mb_atlas_fits(int x, int y, int w, int h) {
+  int side = mb_host_atlas_size(0);
+  // (each bound taken apart before any sum, so a place or size near INT_MAX is refused, never wrapped round)
+  if (side <= 0 || w <= 0 || h <= 0 || w > side || h > side || x < 0 || y < 0) return 0;
+  int page = y / side, ly = y - page * side;
+  return page < mb_host_atlas_pages_now(0) && x <= side - w && ly <= side - h;
+}
+
+int mb_atlas_upload(int x, int y, int w, int h, const void *rgba) {
+  return atlas_upload_fmt(IV_ATLAS_MASK, IV_BGRA8_PREMUL, mb_host_atlas_size(0), COLOR_TILE, x, y, w, h, rgba);
+}
+
+// Text tuning changes how glyphs are drawn (win_text.cpp); the consumer's
+// renderer applies its gamma, so the producer only keeps the setting.
+void mb_render_set_win_text_tuning(int on) { win_text_tuning = on != 0; }
+int iv_host_win_text_tuning_for_test(void) { return win_text_tuning; }
+
+// No presented frame to read back here.
+int mb_render_snapshot(const wchar_t *path) {
+  (void)path;
+  return 0;
+}
+#endif
 
 static int live(iv_host *h) { return h && h->epoch == process_epoch; }
 
@@ -358,7 +409,7 @@ static iv_result encode(iv_host *h, const iv_frame *in, const float *data, size_
     if (v[5] == 8 && !(fabsf(v[12]) <= 0x1p24f)) return IV_INVALID;
     if (v[5] == MB_GROUP_HEAD) {
       if (!(v[12] > 0 && v[12] <= 0x1p24f && v[13] >= 0 && v[13] <= 0x1p24f &&
-            v[14] >= 1 && v[14] <= in->instance_count - j) ||
+            v[14] >= 1 && v[14] <= (float)(in->instance_count - j)) ||
           truncf(v[12]) != v[12] || truncf(v[13]) != v[13] || truncf(v[14]) != v[14]) return IV_INVALID;
       j += (unsigned)v[14] - 1;
       groups = 1;

@@ -6313,6 +6313,11 @@ static int atlas_occ_mark(int page, int x, int y, int w, int h) {
   return overlap;
 }
 
+// The window renderer moves the text generation on itself (mb_atlas_lost, its device made anew): it counts no losses
+// of its own for win_text.cpp's mb_host_atlas_generation, and its atlas keeps what was put until the app puts again.
+extern "C" int32_t mb_render_atlas_lost_bumps(void) { return 0; }
+extern "C" void mb_render_atlas_reset(void) {}
+
 // Whether x, y, w × h lies in one page the atlas has (y: page * side + where on it).
 extern "C" int mb_atlas_fits(int x, int y, int w, int h) {
   // (each bound taken apart before any sum, so a place or size near INT_MAX is refused, never wrapped round)

@@ -155,17 +155,21 @@ static std::atomic<size_t> pool_used;
 static std::atomic<int> keys_full;
 static int *table;  // (key_lock) open addressing: entry index + 1, 0 is empty
 static size_t table_cap;
-// (the frames' thread's) the generation; (any thread's) published_gen, the same, moved on with it wherever it moves;
-// sweep_epoch moves on as keys_sweep lets every key go, face_epoch as any face changes
+// (the frames' thread's) the generation and the renderer's atlas losses as last read (mb_render_atlas_lost_bumps);
+// (any thread's) published_gen: generation + last_atlas_bumps, as mb_host_atlas_generation answers it, moved on with it
+// wherever it moves; sweep_epoch moves on as keys_sweep lets every key go, face_epoch as any face changes
 static int generation;
+static int32_t last_atlas_bumps;
 static std::atomic<int32_t> published_gen;
 static std::atomic<int> sweep_epoch;
 static std::atomic<int> face_epoch;
 static int keys_stale;  // (the frames' thread's) set as the faces change: every key let go as the next frame starts
 
+static inline void publish_gen(void) { published_gen.store(generation + last_atlas_bumps, std::memory_order_release); }
+
 static inline void gen_moved(void) {
   generation++;
-  published_gen.store(generation, std::memory_order_release);
+  publish_gen();
 }
 
 // (the frames' thread's, with no lock; another's under key_lock) the keys made so far, and entry / text at `k`
@@ -2479,12 +2483,27 @@ extern "C" int32_t mb_atlas_gen_now(void) {
   return generation;
 }
 
+// Side-effect-free read of the current text generation (no key sweep, ahead flush, or atlas reset), as apple_text.m's.
+extern "C" int32_t mb_text_generation_now(void) { return generation; }
+
+static int32_t last_atlas_generation;
+
+// (what the threads shaping off the frames' one are held to, published_gen, said again with the renderer's atlas
+// losses: mb_render_atlas_lost_bumps is the frames' thread's alone; where the sum moves on, what the renderer kept
+// placed is dropped, mb_render_atlas_reset, as apple_text.m's)
 extern "C" int32_t mb_host_atlas_generation(void) {
   // Frame-start fallback: exit active-paint mode and flush any deferred foreground prewarm (e.g. if an earlier
   // off-paint glyph probe ran or present was skipped).
   mb_text_flush_ahead();
   keys_sweep();
-  return generation;
+  last_atlas_bumps = mb_render_atlas_lost_bumps();
+  publish_gen();
+  int32_t g = generation + last_atlas_bumps;
+  if (g != last_atlas_generation) {
+    last_atlas_generation = g;
+    mb_render_atlas_reset();
+  }
+  return g;
 }
 
 // (one atlas: colour glyphs in it with the others)
