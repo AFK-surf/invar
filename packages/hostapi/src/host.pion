@@ -899,11 +899,11 @@ pub fn Host::set_window_backdrop_rect(
   match self.set_window_backdrop_rect {
     Some(f) => f(x, y, w, h, radius)
     Option::None =>
-      if x - x != 0.0 || y - y != 0.0 || w - w != 0.0 || h - h != 0.0 {
-        false
-      } else {
-        !(w > 0.0 && h > 0.0)
-      }
+    if x - x != 0.0 || y - y != 0.0 || w - w != 0.0 || h - h != 0.0 {
+      false
+    } else {
+      !(w > 0.0 && h > 0.0)
+    }
   }
 }
 
@@ -1182,6 +1182,8 @@ let host_gen : collections::Cell[Int] = collections::cell(0)
 ///|
 /// Who answers from now on: the platform's (packages/host's init, as the program starts), a Tester's fake.
 pub fn set_host(h : Host) -> Unit {
+  let prev = current.v
+  let (installs, shares) = take_open_streams()
   host_gen.v += 1
   clear_install_posts()
   install_posts.host_supports_peek = false
@@ -1194,6 +1196,9 @@ pub fn set_host(h : Host) -> Unit {
   // (a new host has been handed nothing)
   nav_said.v = Option::None
   if host_caches.window_backdrop_by_id is Some(m) { m.clear() }
+  // Last, with the new host in place: an old host's callback may itself replace the host again.
+  for id in installs { (prev.ip_end)(id) }
+  for id in shares { (prev.sh_end)(id) }
 }
 
 ///|
@@ -3454,6 +3459,12 @@ pub fn post_take() -> Int {
   if q.head == q.items.length() && q.seg_head == q.segs.length() { return n }
   // The host counts its entire unread snapshot. Queue only the newly taken suffix.
   if n == 0 && q.host_tracked > 0 { q.drop_segments(false) }
+  // `post_drop` removed some taken host messages but not all of them. It returns only a `Bool`, so this count is the
+  // only signal, and it has two limits. New host messages that arrive in the same frame as a drop hide part of it
+  // (drop 2 and receive 1: only 1 is trimmed; receive as many as were dropped: nothing is), and those messages then
+  // take dropped slots ahead of install replies taken before them. Nor can it say which host segment lost messages:
+  // the newest are trimmed first, so older unread host messages keep their place.
+  if n > 0 && n < q.host_tracked { q.trim_host(q.host_tracked - n) }
   if n > q.host_tracked {
     q.enqueue(false, n - q.host_tracked)
     q.host_tracked = n
