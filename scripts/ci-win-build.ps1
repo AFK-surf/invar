@@ -18,6 +18,8 @@ if ($Suite -eq 'shaders') {
     @{ Name = 'win_vbuf_test'; Out = "$BuildDir\bin\win_vbuf_test.exe"; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_vbuf_test.cpp',"/Fo:$BuildDir\obj\win_vbuf_test\","/Fe:$BuildDir\bin\win_vbuf_test.exe",'/link','d3d11.lib','d3dcompiler.lib','dcomp.lib','dwmapi.lib','dxgi.lib','gdi32.lib','user32.lib','windowscodecs.lib','ole32.lib') },
     # (the core alone: d3d11.lib and d3dcompiler.lib, no window, composition or host linked)
     @{ Name = 'win_d3d_core_test'; Out = "$BuildDir\bin\win_d3d_core_test.exe"; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_d3d_core_test.cpp',"/Fo:$BuildDir\obj\win_d3d_core_test\","/Fe:$BuildDir\bin\win_d3d_core_test.exe",'/link','d3d11.lib','d3dcompiler.lib') },
+    # (the passes on the core alone, the same: no window or host linked)
+    @{ Name = 'win_d3d_passes_test'; Out = "$BuildDir\bin\win_d3d_passes_test.exe"; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_d3d_passes_test.cpp',"/Fo:$BuildDir\obj\win_d3d_passes_test\","/Fe:$BuildDir\bin\win_d3d_passes_test.exe",'/link','d3d11.lib','d3dcompiler.lib') },
     @{ Name = 'bake_win_shaders'; Out = "$BuildDir\bin\bake_win_shaders.exe"; Args = @('/nologo','/O2','packages\host\tools\bake_win_shaders.c',"/Fo:$BuildDir\obj\bake_win_shaders\","/Fe:$BuildDir\bin\bake_win_shaders.exe") }
   )
 } else {
