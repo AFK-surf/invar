@@ -1,0 +1,363 @@
+// A list's own instances (a row's icons and glyphs held by the list beside its rows' headers) as its clip shifts
+// (Damage::list_own_pair): each one the shift carries, alike in all but its place, moved by the shift's pixels and among
+// the same rows kept, in the order of both frames, is left to the pixels moved; the rest drawn again where they were
+// and where they are, those near each other told as one. A list that cannot be told one by one (its header fading, its
+// own not known) draws all of its own again, as before.
+
+fn lo_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    halt::saying("list_own_shift_test: " + msg, loc="list_own_shift_test.pion")
+  }
+}
+
+/// An icon 24 x 24 at (`x`, `y`): a picture tinted as a template (kind 4, or `kind`; pad.z -1) from texture `tex`, its
+/// tint by `tone`, cut to the window.
+fn lo_icon(x : Double, y : Double, tone~ : Double = 0.2, kind~ : Int = 4, tex~ : Double = 3.0, w~ : Double = 24.0) -> FixedArray[Float] {
+  let g = FixedArray::make(64, 0.0f)
+  g[0] = x.to_float()
+  g[1] = y.to_float()
+  g[2] = w.to_float()
+  g[3] = 24.0
+  g[5] = Float::from_int(kind)
+  g[8] = tone.to_float()
+  g[9] = 0.4
+  g[10] = 0.8
+  g[11] = 1.0
+  g[18] = 400.0
+  g[19] = 600.0
+  if kind == 4 {
+    g[20] = tex.to_float()
+    g[22] = -1.0
+    g[38] = 1.0
+    g[39] = 1.0
+  }
+  g
+}
+
+/// Rows `ids`, a box 368 x 56 each, set.
+fn lo_rows(d : Damage, ids : Array[Int]) -> Unit {
+  for id in ids {
+    let g = FixedArray::make(64, 0.0f)
+    g[0] = 16.0
+    g[2] = 368.0
+    g[3] = 56.0
+    g[8] = id.to_double().to_float() / 100.0
+    g[9] = 0.5
+    g[10] = 0.25
+    g[11] = 1.0
+    g[18] = 400.0
+    g[19] = 600.0
+    d.group_set(id, g, 1, moves=FixedArray::make(1, 15))
+  }
+}
+
+fn lo_ids(from : Int, n : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  for i in 0..<n {
+    out.push(from + i)
+  }
+  out
+}
+
+/// List group `list`: for each of `ids`, `gap` apart, its row's header, then its own instances `own(i, id, y)` (each
+/// with its bits `m`); as many as its header stands for.
+fn lo_list(d : Damage, list : Int, ids : Array[Int], own : (Int, Int, Double) -> Array[FixedArray[Float]], gap~ : Double = 64.0, m~ : Int = 0) -> Int {
+  let items : Array[FixedArray[Float]] = []
+  let heads : Array[Bool] = []
+  for i, id in ids {
+    let y = i.to_double() * gap
+    let h = FixedArray::make(64, 0.0f)
+    h[1] = y.to_float()
+    h[5] = 13.0
+    h[12] = Float::from_int(id)
+    h[14] = 1.0
+    items.push(h)
+    heads.push(true)
+    for a in own(i, id, y) {
+      items.push(a)
+      heads.push(false)
+    }
+  }
+  let n = items.length()
+  let g = FixedArray::make(n * 64, 0.0f)
+  let moves = FixedArray::make(n, 15)
+  for k, a in items {
+    for s in 0..<64 {
+      g[k * 64 + s] = a[s]
+    }
+    if !heads[k] {
+      moves[k] = m
+    }
+  }
+  d.group_set(list, g, n, moves~)
+  n
+}
+
+/// Two icons to each row: one at its left, one at its right (each row's alike).
+fn lo_two(_i : Int, _id : Int, y : Double) -> Array[FixedArray[Float]] {
+  [lo_icon(24.0, y + 16.0), lo_icon(352.0, y + 16.0)]
+}
+
+/// A frame: a white ground, then list `list`'s header (as many `n`) at (0, `y`), cut to the window; its fade `fade`.
+fn lo_frame(list : Int, n : Int, y~ : Double = 0.0, fade~ : Double = 0.0) -> FixedArray[Float] {
+  let a = FixedArray::make((1 + n) * 64, 0.0f)
+  a[2] = 400.0
+  a[3] = 600.0
+  a[8] = 1.0
+  a[9] = 1.0
+  a[10] = 1.0
+  a[11] = 1.0
+  a[18] = 400.0
+  a[19] = 600.0
+  let o = 64
+  a[o + 1] = y.to_float()
+  a[o + 5] = 13.0
+  a[o + 11] = fade.to_float()
+  a[o + 12] = Float::from_int(list)
+  a[o + 14] = Float::from_int(n)
+  a[o + 18] = 400.0
+  a[o + 19] = 600.0
+  a
+}
+
+fn lo_next(d : Damage, a : FixedArray[Float], scale : Double) -> Array[(Double, Double, Double, Double)] {
+  d.next(a, a.length() / 64, 400.0, 600.0, scale, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+}
+
+fn lo_area(parts : Array[(Double, Double, Double, Double)]) -> Double {
+  let mut s = 0.0
+  for p in parts {
+    s += p.2 * p.3
+  }
+  s
+}
+
+/// Whether any part meets the box (x0, y0)-(x1, y1).
+fn lo_meets(parts : Array[(Double, Double, Double, Double)], x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Bool {
+  for p in parts {
+    if p.0 < x1 && x0 < p.0 + p.2 && p.1 < y1 && y0 < p.1 + p.3 {
+      return true
+    }
+  }
+  false
+}
+
+fn lo_show(parts : Array[(Double, Double, Double, Double)]) -> String {
+  let mut s = ""
+  for p in parts {
+    s = s + " (\{p.0},\{p.1} \{p.2}x\{p.3})"
+  }
+  s
+}
+
+/// Rows from 10 (`n` of them, `gap` apart) in list 100 drawn, then rows from 11 in list 101, its own by `own_old` and
+/// `own_new`, the header at `y_old` (moved from 0 first where not 0) and 0: what the last frame drew again.
+fn lo_scroll(
+  own_old : (Int, Int, Double) -> Array[FixedArray[Float]],
+  own_new : (Int, Int, Double) -> Array[FixedArray[Float]],
+  scale~ : Double = 2.0,
+  gap~ : Double = 64.0,
+  n~ : Int = 10,
+  y_old~ : Double = 0.0,
+  y_new~ : Double = 0.0,
+  fade~ : Double = 0.0,
+  dirty~ : Int = -1,
+  m~ : Int = 0,
+) -> (Damage, Array[(Double, Double, Double, Double)]) {
+  let d = Damage::new()
+  lo_rows(d, lo_ids(10, n + 2))
+  let n0 = lo_list(d, 100, lo_ids(10, n), own_old, gap~, m~)
+  lo_next(d, lo_frame(100, n0, fade~), scale) |> ignore
+  if y_old != 0.0 {
+    lo_next(d, lo_frame(100, n0, y=y_old, fade~), scale) |> ignore
+  }
+  let n1 = lo_list(d, 101, lo_ids(11, n), own_new, gap~, m~)
+  if dirty >= 0 {
+    d.mark_tex_dirty(dirty)
+  }
+  let parts = lo_next(d, lo_frame(101, n1, y=y_new, fade~), scale)
+  (d, parts)
+}
+
+fn lo_shift_dy(d : Damage) -> Int {
+  match d.shift() {
+    Some(s) => s.dy_px
+    None => 0
+  }
+}
+
+test "list own shift: rows with an icon at each end scrolled shift, the icons carried and nothing but the bared strip drawn" {
+  let (d, parts) = lo_scroll(lo_two, lo_two)
+  lo_check(d.why() != 5, "not drawn whole (why=\{d.why()})")
+  lo_check(lo_shift_dy(d) == -128, "up 64pt at 2x (\{lo_shift_dy(d)})")
+  // (the strip bared at the foot alone: none of the icons the shift carries drawn again)
+  lo_check(!lo_meets(parts, 0.0, 64.0, 400.0, 520.0), "the icons carried left:" + lo_show(parts))
+  lo_check(lo_area(parts) <= 400.0 * 64.0 * 2.0, "the bared strip alone (\{lo_area(parts)}):" + lo_show(parts))
+}
+
+test "list own shift: at scales not a power of two the icons are paired as at 2x" {
+  for scale in [1.5, 2.625, 3.0] {
+    let (d, parts) = lo_scroll(lo_two, lo_two, scale~)
+    lo_check(d.why() != 5, "\{scale}: not drawn whole (why=\{d.why()})")
+    lo_check(lo_shift_dy(d) == (-64.0 * scale).to_int(), "\{scale}: up 64pt (\{lo_shift_dy(d)})")
+    lo_check(!lo_meets(parts, 0.0, 64.0, 400.0, 520.0), "\{scale}: the icons carried left:" + lo_show(parts))
+  }
+  // (boxes placed on a pixel's middle at 2.625x and 1.5x: each frame's place rounds either way, the pixels either side
+  // asked)
+  for case in [(2.625, 42.5), (1.5, 24.5)] {
+    let (scale, px) = case
+    let off = px / scale
+    let mid = fn(_i : Int, _id : Int, y : Double) -> Array[FixedArray[Float]] {
+      [lo_icon(24.0, y + off, kind=0), lo_icon(352.0, y + off, kind=0)]
+    }
+    let (d, parts) = lo_scroll(mid, mid, scale~)
+    lo_check(d.why() != 5, "\{scale}: on a middle not drawn whole (why=\{d.why()})")
+    lo_check(!lo_meets(parts, 0.0, 64.0, 400.0, 520.0), "\{scale}: the boxes on a middle carried left:" + lo_show(parts))
+  }
+}
+
+test "list own shift: a list moved by its header alone, then set again in place, pairs its icons across the move" {
+  // (the kept frame's list moved 32pt up by its header, this one's set again at 0, its rows 32pt further up)
+  let (d, parts) = lo_scroll(lo_two, lo_two, y_old=-32.0)
+  lo_check(d.why() != 5, "not drawn whole (why=\{d.why()})")
+  lo_check(lo_shift_dy(d) == -64, "up 32pt at 2x (\{lo_shift_dy(d)})")
+  lo_check(!lo_meets(parts, 0.0, 32.0, 400.0, 540.0), "the icons carried left:" + lo_show(parts))
+}
+
+test "list own shift: an icon changed in one row, or come, is drawn alone; one gone draws where it went" {
+  // (row 14's left icon tinted otherwise: drawn where it is, and where the old one went)
+  let tinted = fn(_i : Int, id : Int, y : Double) -> Array[FixedArray[Float]] {
+    if id == 14 { [lo_icon(24.0, y + 16.0, tone=0.9), lo_icon(352.0, y + 16.0)] } else { lo_two(0, id, y) }
+  }
+  let (d, parts) = lo_scroll(lo_two, tinted)
+  lo_check(d.shift() is Some(_), "shifted")
+  // (row 14 at 4 * 64 - 64 = 192 now)
+  lo_check(lo_meets(parts, 24.0, 208.0, 48.0, 232.0), "the icon changed drawn:" + lo_show(parts))
+  lo_check(!lo_meets(parts, 352.0, 64.0, 400.0, 520.0), "the right icons left:" + lo_show(parts))
+  lo_check(!lo_meets(parts, 0.0, 300.0, 400.0, 520.0), "the rows below left:" + lo_show(parts))
+  lo_check(lo_area(parts) <= 400.0 * 64.0 * 2.0 + 4.0 * 40.0 * 40.0, "small (\{lo_area(parts)})")
+}
+
+test "list own shift: an icon drawn among other rows kept, or two of one row swapped, are drawn again" {
+  // (row 14's left icon drawn before its row's header now: among other rows kept)
+  let moved = fn(_i : Int, id : Int, y : Double) -> Array[FixedArray[Float]] {
+    if id == 14 { [lo_icon(352.0, y + 16.0)] } else if id == 15 { [lo_icon(24.0, y - 48.0), lo_icon(24.0, y + 16.0), lo_icon(352.0, y + 16.0)] } else { lo_two(0, id, y) }
+  }
+  let (d, parts) = lo_scroll(lo_two, moved)
+  lo_check(d.shift() is Some(_), "shifted (moved)")
+  lo_check(lo_meets(parts, 24.0, 208.0, 48.0, 232.0), "the icon drawn after another row's header drawn:" + lo_show(parts))
+  // (row 14's two icons, told apart by their tints, swapped in order: one of them drawn again)
+  let two = fn(_i : Int, id : Int, y : Double) -> Array[FixedArray[Float]] {
+    [lo_icon(24.0, y + 16.0, tone=0.1), lo_icon(36.0, y + 16.0, tone=0.7)]
+  }
+  let swapped = fn(_i : Int, id : Int, y : Double) -> Array[FixedArray[Float]] {
+    if id == 14 { [lo_icon(36.0, y + 16.0, tone=0.7), lo_icon(24.0, y + 16.0, tone=0.1)] } else { two(0, id, y) }
+  }
+  let (d2, parts2) = lo_scroll(two, swapped)
+  lo_check(d2.shift() is Some(_), "shifted (swapped)")
+  lo_check(lo_meets(parts2, 24.0, 208.0, 60.0, 232.0), "one of the two swapped drawn:" + lo_show(parts2))
+  lo_check(!lo_meets(parts2, 0.0, 260.0, 400.0, 520.0), "the rows below left:" + lo_show(parts2))
+}
+
+test "list own shift: icons rounded or fading where they are draw the bands the shift cannot carry" {
+  // (each icon's rounded clip moving with it: the band along the pixels' edge as deep as its corners)
+  let round = fn(_i : Int, _id : Int, y : Double) -> Array[FixedArray[Float]] {
+    let a = lo_icon(24.0, y + 16.0)
+    a[40] = 24.0
+    a[41] = (y + 16.0).to_float()
+    a[42] = 48.0
+    a[43] = (y + 40.0).to_float()
+    for c in 44..<48 {
+      a[c] = 6.0
+    }
+    [a]
+  }
+  let (d, parts) = lo_scroll(round, round)
+  lo_check(d.shift() is Some(_), "shifted (rounded)")
+  // (the pixels kept end at 536: a band above it, across the clip)
+  lo_check(lo_meets(parts, 200.0, 528.0, 201.0, 534.0), "the rounded band drawn:" + lo_show(parts))
+  lo_check(!lo_meets(parts, 0.0, 64.0, 400.0, 500.0), "nothing else:" + lo_show(parts))
+  let one = fn(_i : Int, _id : Int, y : Double) -> Array[FixedArray[Float]] { [lo_icon(24.0, y + 16.0)] }
+  let (_, plain) = lo_scroll(one, one)
+  lo_check(!lo_meets(plain, 200.0, 528.0, 201.0, 534.0), "no band where none rounded:" + lo_show(plain))
+  // (each icon fading at the top of the clip, the fade left where it is: drawn again where it fades)
+  let fade = fn(_i : Int, _id : Int, y : Double) -> Array[FixedArray[Float]] {
+    let a = lo_icon(24.0, y + 16.0)
+    a[52] = 100.0
+    a[53] = 20.0
+    [a]
+  }
+  let (d2, parts2) = lo_scroll(fade, fade)
+  lo_check(d2.shift() is Some(_), "shifted (fading)")
+  lo_check(lo_meets(parts2, 200.0, 105.0, 201.0, 115.0), "the fade drawn:" + lo_show(parts2))
+  lo_check(!lo_meets(parts2, 0.0, 200.0, 400.0, 500.0), "below it left:" + lo_show(parts2))
+}
+
+/// Whether the frame was drawn whole.
+fn lo_whole(parts : Array[(Double, Double, Double, Double)]) -> Bool {
+  parts.length() == 1 && parts[0].2 < 0.0
+}
+
+test "list own shift: an icon drawn from a stream or a layer marked changed, or turned, is drawn again" {
+  // (a picture of a stream, or of a layer marked changed: nothing of the list's own told one by one, nor shifted)
+  for tex in [stream_tex_base + 2.0, layer_tex_base + 7.0] {
+    let streamed = fn(_i : Int, id : Int, y : Double) -> Array[FixedArray[Float]] {
+      if id == 14 { [lo_icon(24.0, y + 16.0, tex~), lo_icon(352.0, y + 16.0)] } else { lo_two(0, id, y) }
+    }
+    let (d, parts) = lo_scroll(streamed, streamed, dirty=tex.to_int())
+    lo_check(lo_whole(parts) || lo_meets(parts, 24.0, 208.0, 48.0, 232.0), "\{tex}: the picture drawn:" + lo_show(parts))
+    match d.groups.get(101) {
+      Some(g) => lo_check(g.own_inst is None, "\{tex}: the list's own not known")
+      None => lo_check(false, "\{tex}: the list set")
+    }
+  }
+  // (a box turned about its middle)
+  let turned = fn(_i : Int, id : Int, y : Double) -> Array[FixedArray[Float]] {
+    if id == 14 {
+      let a = lo_icon(24.0, y + 16.0, kind=0)
+      a[32] = 0.5
+      a[33] = 36.0
+      a[34] = (y + 28.0).to_float()
+      [a, lo_icon(352.0, y + 16.0)]
+    } else {
+      lo_two(0, id, y)
+    }
+  }
+  let (d2, parts2) = lo_scroll(turned, turned)
+  lo_check(d2.why() != 5, "turned: not drawn whole (why=\{d2.why()})")
+  match d2.shift() {
+    Some(_) => {
+      lo_check(lo_meets(parts2, 24.0, 208.0, 48.0, 232.0), "the turned box drawn:" + lo_show(parts2))
+      lo_check(!lo_meets(parts2, 352.0, 64.0, 400.0, 520.0), "turned: the right icons left:" + lo_show(parts2))
+    }
+    None => lo_check(false, "turned: shifted")
+  }
+}
+
+test "list own shift: a fading header draws all its own again" {
+  // (its fade fading each of its own as the hosts draw it: none carried alone)
+  let (_, parts) = lo_scroll(lo_two, lo_two, fade=0.5)
+  lo_check(lo_whole(parts) || lo_meets(parts, 24.0, 100.0, 48.0, 400.0), "the icons all drawn:" + lo_show(parts))
+}
+
+/// A line of twelve glyphs in a row; those of rows 11 and 18 tinted by `tone`.
+fn lo_line(_i : Int, id : Int, y : Double, tone : Double) -> Array[FixedArray[Float]] {
+  let out : Array[FixedArray[Float]] = []
+  for c in 0..<12 {
+    let t = if id == 11 || id == 18 { tone } else { 0.2 }
+    out.push(lo_icon(24.0 + 12.0 * c.to_double(), y + 16.0, tone=t, kind=1, w=10.0))
+  }
+  out
+}
+
+test "list own shift: glyphs come at the top and the foot are told row by row, never as one across the clip" {
+  // (a line of twelve glyphs in rows 11 and 18, tinted otherwise: those rows' glyphs drawn, the rows between left)
+  let (d, parts) = lo_scroll(fn(i, id, y) { lo_line(i, id, y, 0.2) }, fn(i, id, y) { lo_line(i, id, y, 0.8) })
+  lo_check(d.why() != 5, "not drawn whole (why=\{d.why()})")
+  lo_check(d.shift() is Some(_), "shifted")
+  // (row 11 now at 0, row 18 at 448)
+  lo_check(lo_meets(parts, 24.0, 16.0, 168.0, 40.0), "the top row's glyphs drawn:" + lo_show(parts))
+  lo_check(lo_meets(parts, 24.0, 464.0, 168.0, 488.0), "the foot row's glyphs drawn:" + lo_show(parts))
+  lo_check(!lo_meets(parts, 0.0, 120.0, 400.0, 400.0), "the rows between left:" + lo_show(parts))
+  lo_check(lo_area(parts) < 400.0 * 64.0 * 2.0 + 2.0 * 2.0 * 160.0 * 40.0, "small (\{lo_area(parts)})")
+}
