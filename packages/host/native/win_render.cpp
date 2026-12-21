@@ -13393,7 +13393,7 @@ extern "C" void mb_render_imports_tell(mb_outside_get_fn get_fn) {
     if (!f) return;
     int32_t status = win_import_done[0].status;
     if (win_import_done[0].gen != mb_render_device_gen()) {
-      status = 0;
+      status = 1;
     } else if (status == 1) {
       uint64_t cur_gen = 0;
       ID3D11Device *d = (ID3D11Device *)mb_render_device_acquire(&cur_gen);
