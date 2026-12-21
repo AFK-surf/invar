@@ -55,9 +55,17 @@ if ($Suite -eq 'shaders') {
   $remoteTextObj = "$BuildDir\obj\iv_win_text_remote_test"
   $remoteTextC = @('/nologo','/c','/O2','/std:c11','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\remote\iv_host.c','packages\host\wire\iv_wire.c',"/Fo:$remoteTextObj\")
   $remoteTextCpp = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','/Ipackages\host\compat','/Ipackages\host\remote','packages\host\tests\iv_win_text_remote_test.cpp','packages\host\native\win_text.cpp',"$remoteTextObj\iv_host.obj","$remoteTextObj\iv_wire.obj","/Fo:$remoteTextObj\","/Fe:$BuildDir\bin\iv_win_text_remote_test.exe",'/link','dwrite.lib','d2d1.lib','windowscodecs.lib','user32.lib','ole32.lib')
+  # The remote host on Windows: remote_win.cpp with the same C11 core and wire, win_text.cpp and WIC, no window, no
+  # win_render.cpp or Direct3D 11 (remote_win_test.cpp).
+  $remoteWinObj = "$BuildDir\obj\remote_win_test"
+  # (C4310: utf8_sanitize.h's (char)0xef bytes, left as they are: every native host includes that header)
+  $remoteWinC = @('/nologo','/c','/O2','/std:c11','/W4','/WX','/wd4310','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/DINVAR_HOST_TEXT_ONLY','/Ipackages\host\native','/Ipackages\host\compat','packages\host\remote\iv_host.c','packages\host\wire\iv_wire.c','packages\host_remote\native\remote_common.c','packages\host\compat\pion_mb_compat.c',"/Fo:$remoteWinObj\")
+  $remoteWinCpp = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','/Ipackages\host\compat','/Ipackages\host\remote','/Ipackages\host_remote\native','packages\host_remote\tests\remote_win_test.cpp','packages\host_remote\native\remote_win.cpp','packages\host\native\win_text.cpp',"$remoteWinObj\iv_host.obj","$remoteWinObj\iv_wire.obj","$remoteWinObj\remote_common.obj","$remoteWinObj\pion_mb_compat.obj","/Fo:$remoteWinObj\","/Fe:$BuildDir\bin\remote_win_test.exe",'/link','dwrite.lib','d2d1.lib','windowscodecs.lib','ole32.lib','user32.lib')
   $quote = { param($a) "@(" + (($a | ForEach-Object { "'" + $_.Replace("'", "''") + "'" }) -join ',') + ")" }
   $remoteTextCmd = "`$ErrorActionPreference = 'Stop'; New-Item -ItemType Directory -Force -Path '$remoteTextObj' | Out-Null; & cl.exe $(& $quote $remoteTextC); if (`$LASTEXITCODE) { exit `$LASTEXITCODE }; & cl.exe $(& $quote $remoteTextCpp); exit `$LASTEXITCODE"
   $remoteTextEncoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($remoteTextCmd))
+  $remoteWinCmd = "`$ErrorActionPreference = 'Stop'; New-Item -ItemType Directory -Force -Path '$remoteWinObj' | Out-Null; & cl.exe $(& $quote $remoteWinC); if (`$LASTEXITCODE) { exit `$LASTEXITCODE }; & cl.exe $(& $quote $remoteWinCpp); exit `$LASTEXITCODE"
+  $remoteWinEncoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($remoteWinCmd))
   # Ordered longest-first (LPT from CI measurements) to minimize cold-build tail on bounded workers.
   $targets = @(
     @{
@@ -86,6 +94,13 @@ if ($Suite -eq 'shaders') {
       Out = "$BuildDir\bin\iv_win_text_remote_test.exe"
       CustomFingerprint = { Get-TargetFingerprint @{ Args = @('remote-text-v1') + $remoteTextC + $remoteTextCpp } }
       Args = @('-NoProfile', '-NonInteractive', '-EncodedCommand', $remoteTextEncoded)
+    },
+    @{
+      Name = 'remote_win_test'
+      Exe = $pwshExe
+      Out = "$BuildDir\bin\remote_win_test.exe"
+      CustomFingerprint = { Get-TargetFingerprint @{ Args = @('remote-win-v1') + $remoteWinC + $remoteWinCpp } }
+      Args = @('-NoProfile', '-NonInteractive', '-EncodedCommand', $remoteWinEncoded)
     },
     @{ Name = 'win_a11y_test'; Out = "$BuildDir\bin\win_a11y_test.exe"; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_a11y_test.cpp',"/Fo:$BuildDir\obj\win_a11y_test\","/Fe:$BuildDir\bin\win_a11y_test.exe",'/link','ole32.lib','oleaut32.lib','uiautomationcore.lib','runtimeobject.lib','user32.lib') },
     @{ Name = 'win_app_compile'; Exe = 'clang'; Out = $null; Args = @('--target=x86_64-pc-windows-msvc','-fsyntax-only','-O2','-Ipackages/host/compat','-Ipackages/host/native','packages/host/native/win_app.c') },

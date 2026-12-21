@@ -2,8 +2,9 @@
 
 Use `host_remote` as the process's only native host. The ordinary `host` and
 `film` packages install or link a different implementation of the same ABI.
-On non-macOS targets `available()` returns false and `install()` leaves the
-current host untouched.
+It runs on macOS (AppKit views) and Windows (no window: logical surfaces fed
+by the `iv_remote_input_*` calls, wire v1); on other targets `available()`
+returns false and `install()` leaves the current host untouched.
 
 On macOS the application owns the main loop. The UI runs on the main thread.
 

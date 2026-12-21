@@ -23,6 +23,11 @@ extern "C" {
 // All calls on the main thread. Copy the packet and lease before returning
 // nonzero. A zero return cancels the submission. Schedule a later tick on
 // wake. Callbacks must not reenter the host.
+// Windowless (Windows): wake may also come from another thread (an image
+// decoded, a timer, a call posted to the main thread); the next tick takes
+// in what it brought. Such a wake only posts to the main thread and returns:
+// never wait on the main thread in it (the last detach waits for every wake
+// under way to return).
 typedef struct {
   uint32_t struct_size, abi_version;
   void *context;
@@ -198,8 +203,9 @@ IV_REMOTE_API void iv_remote_input_pointer(int id, int kind, double x, double y,
 IV_REMOTE_API void iv_remote_input_wheel(int id, double x, double y, double dx, double dy, int phase, int mods, double event_ms);
 IV_REMOTE_API void iv_remote_input_capture_lost(int id);  // every press held on the surface canceled
 IV_REMOTE_API void iv_remote_input_focus(int id, int focused);
-// Host key codes. A key down nothing handles goes to the surface's unhandled key handler; returns whether it was
-// consumed (0: let the platform go on with it).
+// Host key codes (as the app takes them; 0: the modifiers alone changed). A shortcut (a character key with Control or
+// the Windows key) goes first to the surface's unhandled key handler; one it consumes never reaches the app. Returns
+// whether the key was consumed (0: let the platform go on with it).
 IV_REMOTE_API int iv_remote_input_key(int id, int down, int keycode, int mods, double event_ms);
 // Text kinds as the host's text input (composition, commit, caret, selection); offsets in UTF-16 units.
 IV_REMOTE_API void iv_remote_input_text_utf16(int id, int kind, const uint16_t *utf16, size_t length, int sel_start,

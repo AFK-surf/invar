@@ -84,6 +84,9 @@ static int paste(int id) {
   return 1;
 }
 
+// The AppKit view keeps the cursor its own way: the app's cursor (hostapi::set_cursor) is for windowless hosts.
+void ivr_cursor(int kind) { (void)kind; }
+
 int ivr_clipboard_set(const char *p, int n) {
   NSString *words = n == 0 ? @"" : p && n > 0 ? [[NSString alloc] initWithBytes:p length:n encoding:NSUTF8StringEncoding] : nil;
   if (!words) return 0;

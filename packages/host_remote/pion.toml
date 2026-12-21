@@ -9,9 +9,9 @@ ui = { path = "../ui" }
 
 [targets]
 "src/remote_test.pion" = ["macos"]
-"src/unsupported_test.pion" = ["linux", "windows", "ios", "android", "wasm"]
-"src/remote.pion" = ["macos"]
-"src/unsupported.pion" = ["linux", "windows", "ios", "android", "wasm"]
+"src/unsupported_test.pion" = ["linux", "ios", "android", "wasm"]
+"src/remote.pion" = ["macos", "windows"]
+"src/unsupported.pion" = ["linux", "ios", "android", "wasm"]
 
 [link.macos]
 c_sources = [
@@ -26,6 +26,20 @@ c_sources = [
 cc_flags = ["-fobjc-arc", "-fno-autolink", "-fvisibility=hidden", "-O2", "-I../host/compat", "-I../host/native"]
 flags = ["-Wl,-dead_strip"]
 frameworks = ["Foundation", "AppKit", "QuartzCore", "CoreText", "CoreGraphics", "ImageIO", "CoreFoundation"]
+
+# No window and no Direct3D: DirectWrite text, WIC images and the wire (remote_win.cpp). pion_mb_compat.c gives the
+# runtime shim and the text bridges alone (INVAR_HOST_TEXT_ONLY), so no windowed host symbol is left unresolved.
+[link.windows]
+c_sources = [
+  "../host/remote/iv_host.c",
+  "../host/wire/iv_wire.c",
+  "../host/native/win_text.cpp",
+  "../host/compat/pion_mb_compat.c",
+  "native/remote_common.c",
+  "native/remote_win.cpp",
+]
+cc_flags = ["-O2", "-DINVAR_HOST_TEXT_ONLY", "-I../host/compat", "-I../host/native"]
+libs = ["dwrite", "d2d1", "windowscodecs", "ole32", "user32"]
 
 [link.test.macos]
 c_sources = ["tests/contract.m"]

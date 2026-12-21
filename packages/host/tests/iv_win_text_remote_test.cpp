@@ -17,6 +17,7 @@
 //    drops the tiles (mb_render_atlas_reset); so does a change of scale (mb_text_set_scale).
 // 5. mb_atlas_fits refuses places past a page or the pages; an upload outside a frame is refused, said by
 //    iv_host_atlas_refused, and mb_host_glyph_put then moves the text generation on and asks for a frame.
+// 6. An RGBA upload across four tiles (127, 127) keeps every pixel's four channels in its own tile.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <objbase.h>
@@ -42,6 +43,7 @@ int32_t mb_text_generation_now(void);
 // iv_host.c's.
 int32_t mb_host_atlas_pages_now(int32_t color);
 int mb_atlas_fits(int x, int y, int w, int h);
+int mb_atlas_upload(int x, int y, int w, int h, const void *rgba);
 uint64_t iv_host_atlas_reset_count_for_test(void);
 
 // What the embedding program gives the text host: a string, a frame asked for, a call made on its own thread.
@@ -218,6 +220,23 @@ int main(void) {
   uint32_t gen = f.atlas_generation;
   w = encode(f);
   CHECK(w.update_count == 0 && w.atlas_generation == gen);
+
+  // 6. a 2x2 RGBA put at (127, 127) straddles four 128-pixel tiles: each pixel lands in its own tile, its four
+  // channels apart, as BGRA byte for byte (no system font needed)
+  f = begin(1);
+  const uint8_t quad[16] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+                            0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xF0, 0xFF};
+  CHECK(mb_atlas_upload(127, 127, 2, 2, quad) == 1);
+  w = encode(f);
+  const uint32_t at[4][4] = {{0, 0, 127, 127}, {128, 0, 0, 127}, {0, 128, 127, 0}, {128, 128, 0, 0}};
+  for (int i = 0; i < 4; i++) {
+    const iv_update *u = tile_of(w, at[i][0], at[i][1]);
+    CHECK(u && u->format == IV_BGRA8_PREMUL && u->rect.width == 128 && u->rect.height > at[i][3]);
+    if (!u) continue;
+    const uint8_t *t = u->pixels + 4 * ((size_t)at[i][3] * u->rect.width + at[i][2]), *q = quad + 4 * i;
+    CHECK(t[0] == q[2] && t[1] == q[1] && t[2] == q[0] && t[3] == q[3]);
+  }
+  CHECK(w.atlas_generation == gen);
 
   // 4. a new epoch counts an atlas loss: a new generation, the tiles dropped
   uint64_t resets = iv_host_atlas_reset_count_for_test();
