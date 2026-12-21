@@ -37,6 +37,12 @@ public final class SitePolicyTest {
         }
         int at = a.lastIndexOf('@');
         if (at >= 0) a = a.substring(at + 1);
+        // (an IPv6 literal keeps its brackets, as Uri.getHost() gives "[::1]" for http://[::1]:8080/: its port is
+        // after the ']', its own colons inside)
+        if (a.startsWith("[")) {
+            int rb = a.indexOf(']');
+            return rb >= 0 ? a.substring(0, rb + 1) : a;
+        }
         int colon = a.indexOf(':');
         return colon < 0 ? a : a.substring(0, colon);
     }
@@ -59,6 +65,13 @@ public final class SitePolicyTest {
         final SitePolicy.Nav ALLOW = SitePolicy.Nav.ALLOW, STOP = SitePolicy.Nav.STOP_QUIETLY, LEAVE = SitePolicy.Nav.LEAVE_APP;
         final SitePolicy.Intercept ANSWER = SitePolicy.Intercept.ANSWER, PASS = SitePolicy.Intercept.PASSTHROUGH,
                 DENY = SitePolicy.Intercept.DENY_403;
+
+        // ---- the host this test reads an address for (as android.net.Uri.getHost() has it) ----
+        expect("host ipv6 port", host("http://[::1]:8080/x"), "[::1]");
+        expect("host ipv6", host("https://[2001:db8::1]/p"), "[2001:db8::1]");
+        expect("host ipv6 userinfo port", host("http://user@[::1]:1234/q"), "[::1]");
+        expect("host ipv4 port", host("https://127.0.0.1:8080/a"), "127.0.0.1");
+        expect("host opaque blob ipv6", host("blob:https://[::1]/id"), null);
 
         // ---- the decision tables themselves, every combination of their inputs ----
         for (int bits = 0; bits < 64; bits++) {

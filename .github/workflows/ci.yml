@@ -3115,7 +3115,9 @@ jobs:
       - name: Scope (which native host checks a pull request's changed files reach)
         # On a pull request only (push:main always runs everything): linux_native=false (no input of
         # scripts/check-linux-host.sh touched) lets linux-host be skipped when main's native host cache holds this exact
-        # NATIVE_HASH, gles_render=false passes --skip-gles (scripts/ci-linux-relevant.py). Any error runs everything.
+        # NATIVE_HASH, gles_render=false passes --skip-gles (scripts/ci-linux-relevant.py). webkit_probe=true (an input
+        # of the live WebKitGTK probe touched: the pull request's files, or on push:main the files the push changed)
+        # installs WebKitGTK and Xvfb and runs the probe below; false adds nothing. Any error runs everything.
         id: scope
         env:
           GH_TOKEN: ${{ github.token }}
@@ -3123,18 +3125,36 @@ jobs:
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
         run: |
           python3 scripts/ci-linux-relevant.py --self-test
+          webkit=true
           scopes() {
-            printf 'linux_native=%s\ngles_render=%s\n' "$1" "$2" >> "$GITHUB_OUTPUT"
-            echo "linux-host inputs touched: $1, gles_render_test inputs touched: $2 ($3)"
+            printf 'linux_native=%s\ngles_render=%s\nwebkit_probe=%s\n' "$1" "$2" "$webkit" >> "$GITHUB_OUTPUT"
+            echo "linux-host inputs touched: $1, gles_render_test inputs touched: $2, webkit probe inputs touched: $webkit ($3)"
           }
-          if [ "$EVENT" != pull_request ]; then scopes true true "$EVENT: everything runs"; exit 0; fi
+          field() { printf '%s\n' "$res" | awk -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }'; }
+          if [ "$EVENT" != pull_request ]; then
+            # push:main: the probe runs when the push changed one of its inputs; a before it cannot read (a new branch's
+            # all-zero one, a force push's gone one) or any other error runs it.
+            why="$EVENT: everything runs"
+            if [ "$EVENT" = push ] && [ -n "${BEFORE//0/}" ] \
+              && git fetch -q --no-tags --depth=1 origin "$BEFORE" \
+              && names=$(git diff --name-only "$BEFORE" "$HEAD_SHA") \
+              && res=$(printf '%s\n' "$names" | python3 scripts/ci-linux-relevant.py --paths) \
+              && [ -z "$(field failopen)" ]; then
+              case "$(field webkit_probe)" in true|false) webkit=$(field webkit_probe) ;; esac
+              why="$why; $(field count) files changed since $BEFORE"
+            else
+              why="$why; files changed since before unreadable"
+            fi
+            scopes true true "$why"; exit 0
+          fi
           if ! raw=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100") \
             || ! res=$(printf '%s' "$raw" | python3 scripts/ci-linux-relevant.py --pr-files); then
             scopes true true "changed files unreadable"; exit 0
           fi
-          field() { printf '%s\n' "$res" | awk -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }'; }
           failopen=$(field failopen)
           if [ -n "$failopen" ]; then scopes true true "$failopen"; exit 0; fi
           # The list must be the one of the head this run tests (a push since moves it on; that push runs its own) and
@@ -3150,6 +3170,11 @@ jobs:
           case "$native:$gles" in
             true:true|true:false|false:false) ;;
             *) scopes true true "invalid native scopes"; exit 0 ;;
+          esac
+          # (every probe input is a linux-host input: the probe runs the test program linux-host built)
+          case "$native:$(field webkit_probe)" in
+            true:true|true:false|false:false) webkit=$(field webkit_probe) ;;
+            *) scopes true true "invalid webkit probe scope"; exit 0 ;;
           esac
           hits=$(field hits)
           scopes "$native" "$gles" "$(field count) changed files${hits:+; native inputs: $hits}"
@@ -3281,6 +3306,41 @@ jobs:
           fi
           INVAR_GLES_LP_NUM_THREADS=0 INVAR_REQUIRE_GST_HEVC=1 INVAR_REQUIRE_GST_H264=1 bash scripts/check-linux-host.sh "${args[@]}"
           if [ -n "${CCACHE_DIR:-}" ]; then bash scripts/ci-ccache-stats.sh linux-host-build; fi
+
+      - name: Restore Linux WebKit probe apt .deb cache
+        # Its own directory and key: the default set's cache (/tmp/apt-debs) stays exactly what one install of it
+        # downloaded, and runs that do not touch the probe never download this one.
+        if: steps.host.outputs.run == 'true' && steps.scope.outputs.webkit_probe == 'true'
+        id: webkit-apt-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: /tmp/apt-debs-webkit
+          key: linux-apt-debs-webkit-v1-${{ steps.job-meta.outputs.os_fp }}-webkit6-xvfb
+          # No restore-keys, as for the default set.
+
+      - name: Run live WebKitGTK unbridged egress probe
+        # A real WebKitGTK 6.0 under Xvfb: a bridged site must reach a loopback listener (preconnects alone, then a full
+        # page making real HTTP requests) and an unbridged one must not reach it once (linux_unbridged_live_probe.h).
+        # INVAR_LIVE_WEBKIT_PROBE=1 makes a skip (no WebKitGTK, no display) a failure. Before the full coverage step, so
+        # a failure here never lets a pull request run stand in for main's.
+        if: steps.host.outputs.run == 'true' && steps.scope.outputs.webkit_probe == 'true'
+        id: webkit-probe
+        run: |
+          set -euo pipefail
+          SECONDS=0
+          trap 'echo "webkit-probe ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
+          INVAR_CI_APT_PKGS="libwebkitgtk-6.0-4 xvfb" bash scripts/ci-install-linux-deps.sh \
+            --cache-hit "${{ steps.webkit-apt-cache.outputs.cache-hit || 'false' }}" --debs-dir /tmp/apt-debs-webkit --nice -5
+          echo "webkit-probe-apt ${SECONDS}s rc=0" >> "$RUNNER_TEMP/timings.txt"
+          xvfb-run -a env INVAR_LIVE_WEBKIT_PROBE=1 ASAN_OPTIONS=detect_leaks=0 target/linux-host/linux_grab_page_test
+
+      - name: Save Linux WebKit probe apt .deb cache
+        # main only (pull requests restore main's), once the probe passed with what was installed.
+        if: ${{ !failure() && github.ref == 'refs/heads/main' && steps.webkit-probe.outcome == 'success' && steps.webkit-apt-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: /tmp/apt-debs-webkit
+          key: linux-apt-debs-webkit-v1-${{ steps.job-meta.outputs.os_fp }}-webkit6-xvfb
 
       - name: Full Linux coverage (linux-host and gles_render_test ran)
         # scripts/ci-main-reuse.py lets a push to main reuse this job from a pull request run only when this step

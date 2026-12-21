@@ -3,8 +3,8 @@
 // site's page asks for it every way a page can (static and script-made preconnect, fetch, XHR, sendBeacon,
 // EventSource, img, script, stylesheet, iframe, WebSocket; by 127.0.0.1 and by localhost), and a page of its
 // preconnects alone. A bridged site with the same pages first, each on a listener of its own: it must reach it (the
-// probe proven able to see a connection, a preconnect's included, never green for being blind); the unbridged one must
-// not, not one connection, while its own script, a blob: script, a blob: frame
+// probe proven able to see a connection, a preconnect's included, and the full page a request too: never green for
+// being blind); the unbridged one must not, not one connection, while its own script, a blob: script, a blob: frame
 // and an about:srcdoc frame all run (its page reports them to its own scheme).
 //
 // Included by linux_grab_page_test.c after its host stubs (it drives linux_views.c itself). Run in a child process so
@@ -29,6 +29,7 @@ typedef struct {
   int fd4, fd6, stop[2];
   int port;
   gint conns;      // connections accepted (atomic)
+  gint http_reqs;  // of those, the ones that sent a request line (atomic)
   GMutex lock;
   GString *lines;  // each connection's first line (or "(nothing sent)"), one a line
   GThread *thread;
@@ -40,7 +41,9 @@ static gpointer live_listen_loop(gpointer data) {
     struct pollfd p[3] = {{l->stop[0], POLLIN, 0}, {l->fd4, POLLIN, 0}, {l->fd6, POLLIN, 0}};
     int n = poll(p, l->fd6 >= 0 ? 3 : 2, -1);
     if (n < 0 && errno == EINTR) continue;
-    if (n < 0 || (p[0].revents & POLLIN)) break;
+    if (n < 0) break;
+    // (a connection ready together with the stop is still taken and counted before the loop ends)
+    int stopping = (p[0].revents & POLLIN) != 0;
     for (int i = 1; i < 3; i++) {
       if (!(p[i].revents & POLLIN)) continue;
       int c = accept(p[i].fd, NULL, NULL);
@@ -52,6 +55,7 @@ static gpointer live_listen_loop(gpointer data) {
       ssize_t got = recv(c, buf, sizeof buf - 1, 0);
       buf[got > 0 ? got : 0] = 0;
       buf[strcspn(buf, "\r\n")] = 0;
+      if (got > 0) g_atomic_int_inc(&l->http_reqs);
       g_mutex_lock(&l->lock);
       g_string_append_printf(l->lines, "    %s %s\n", i == 1 ? "v4" : "v6", got > 0 ? buf : "(nothing sent)");
       g_mutex_unlock(&l->lock);
@@ -60,6 +64,7 @@ static gpointer live_listen_loop(gpointer data) {
       if (got > 0) (void)!send(c, ok, sizeof ok - 1, MSG_NOSIGNAL);
       close(c);
     }
+    if (stopping) break;
   }
   return NULL;
 }
@@ -96,12 +101,20 @@ static int live_listen(LiveListener *l) {
   return 1;
 }
 
-static void live_unlisten(LiveListener *l) {
+// The listener stopped: its thread joined (a connection it was reading counted and its line written down), its sockets
+// closed. Its counts and lines are read after this, never while it may still take one.
+static void live_stop_listener(LiveListener *l) {
   (void)!write(l->stop[1], "x", 1);
   g_thread_join(l->thread);
+  l->thread = NULL;
   close(l->stop[0]), close(l->stop[1]), close(l->fd4);
   if (l->fd6 >= 0) close(l->fd6);
+  l->stop[0] = l->stop[1] = l->fd4 = l->fd6 = -1;
+}
+
+static void live_free_listener(LiveListener *l) {
   g_string_free(l->lines, TRUE);
+  l->lines = NULL;
   g_mutex_clear(&l->lock);
 }
 
@@ -275,20 +288,25 @@ static int live_probe_child(void) {
     }
     char *report = NULL;
     int opened = live_run_site(phases[i].arg, l.port, phases[i].full, phases[i].bridged ? 3000 : 4000, &report);
-    int conns = g_atomic_int_get(&l.conns);
-    printf("live unbridged webkit probe: %s port %d opened=%d report=%s egress_conns=%d\n", phases[i].label, l.port,
-           opened, report ? report : "(none)", conns);
-    g_mutex_lock(&l.lock);
+    // (stopped first: a connection just accepted, or one whose first line is still being read, counted before it is read)
+    live_stop_listener(&l);
+    int conns = g_atomic_int_get(&l.conns), reqs = g_atomic_int_get(&l.http_reqs);
+    printf("live unbridged webkit probe: %s port %d opened=%d report=%s egress_conns=%d http_reqs=%d\n", phases[i].label,
+           l.port, opened, report ? report : "(none)", conns, reqs);
     printf("%s", l.lines->str);
-    g_mutex_unlock(&l.lock);
     if (!opened) printf("live unbridged webkit probe: FAIL (the site was refused)\n"), ok = 0;
     if (phases[i].bridged && conns < 1)
       printf("live unbridged webkit probe: FAIL (the control reached no listener: the probe cannot see egress)\n"), ok = 0;
-    if (!phases[i].bridged && conns != 0)
-      printf("live unbridged webkit probe: FAIL (egress_conns %d, want 0)\n", conns), ok = 0;
+    // (the full page reaches it more than its preconnects do: with real requests, each of which is a request line)
+    if (phases[i].bridged && phases[i].full && (conns < 2 || reqs < 1))
+      printf("live unbridged webkit probe: FAIL (the full control made egress_conns %d http_reqs %d, want >= 2 and >= 1)\n",
+             conns, reqs),
+          ok = 0;
+    if (!phases[i].bridged && (conns != 0 || reqs != 0))
+      printf("live unbridged webkit probe: FAIL (egress_conns %d http_reqs %d, want 0 and 0)\n", conns, reqs), ok = 0;
     if (!report || strcmp(report, "js=1&blob=1&blobframe=1&srcdoc=1"))
       printf("live unbridged webkit probe: FAIL (its own script, blob: and about:srcdoc must all run)\n"), ok = 0;
-    live_unlisten(&l);
+    live_free_listener(&l);
     g_free(report);
   }
   live_under = NULL;
@@ -313,7 +331,12 @@ static int live_unbridged_webkit_probe(void) {
   }
   if (pid == 0) _exit(live_probe_child());
   int status = 0;
-  while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+  pid_t w;
+  while ((w = waitpid(pid, &status, 0)) < 0 && errno == EINTR) {
+  }
+  if (w != pid) {
+    printf("live unbridged webkit probe: FAIL (waitpid: %s)\n", strerror(errno));
+    return 1;
   }
   if (WIFEXITED(status) && (WEXITSTATUS(status) == LIVE_PASS || WEXITSTATUS(status) == LIVE_SKIP)) return 0;
   printf("live unbridged webkit probe: FAIL (child status %d)\n", status);

@@ -29,17 +29,25 @@
                                               linux_static_js_java=true|false
                                                                   whether any of static_wire, static_web_js, or
                                                                   static_android_java is true
+                                              webkit_probe=true|false
+                                                                  whether an input of linux-native's live WebKitGTK
+                                                                  unbridged egress probe (WEBKIT_PROBE) is touched
                                               hits=P1 P2 P3[ ...] the first linux_native inputs touched
                                             A renamed file counts under its old name too. An empty list, one of 3000
                                             files or more (GitHub's cap: it may be cut) or a malformed record fails
                                             open: failopen is set and every value is true.
+  ci-linux-relevant.py --paths < list       the same output for a newline-separated list of changed paths (push:main
+                                            feeds `git diff --name-only BEFORE HEAD`); an empty list fails open.
   ci-linux-relevant.py --self-test          checks the rules on fixed examples, include closures for gles_render_test,
                                             check-linux-host.sh, check-android-host.sh, iv_wire, every scripts/*.mjs
-                                            invoked by linux-static-js-java, and cross-checks ci-main-reuse.py
+                                            invoked by linux-static-js-java and linux_grab_page_test, and
+                                            cross-checks ci-main-reuse.py
 
 linux-gate gates linux-x86_64, linux-web-android, and linux-static-js-java on pull requests. linux-native skips
 the Linux native host check on a pull request only when linux_native is false AND main's native host cache holds
 this exact NATIVE_HASH (main built all the test binaries); it passes --skip-gles when gles_render is false.
+When webkit_probe is true (a pull request's files, or on push:main the files the push changed) linux-native installs
+WebKitGTK 6.0 and Xvfb and runs the live unbridged egress probe for real; otherwise it adds nothing.
 push:main never skips via linux-gate. The lists err wide, as ci-macos-relevant.py's do.
 """
 import json
@@ -184,6 +192,40 @@ STATIC_ANDROID_JAVA = (
     "scripts/test-ci-install-linux-deps.sh",
     "scripts/ci-install-linux-deps.sh",
     *STATIC_CONTROL,
+)
+
+# The live WebKitGTK unbridged egress probe (linux_grab_page_test with INVAR_LIVE_WEBKIT_PROBE=1 under Xvfb): the web
+# views it drives, the test and the probe, how they are built and installed, and the CI that decides it. Every entry is
+# a Linux native input too (the probe runs the binary linux-host built). The test's other local headers are pinned in
+# WEBKIT_PROBE_CLOSURE_OTHERS: the self-test fails when that closure changes, so a new input is placed on purpose.
+WEBKIT_PROBE = (
+    "packages/host/native/linux_views.c",
+    "packages/host/tests/linux_grab_page_test.c",
+    "packages/host/tests/linux_unbridged_live_probe.h",
+    # (where an unbridged site's addresses are classed and its own network is set up)
+    "packages/host/native/url_parts.h",
+    "packages/host/native/linux_soup.h",
+    "scripts/check-linux-host.sh",
+    "scripts/ci-install-linux-deps.sh",
+    "scripts/ci-linux-relevant.py",
+    ".github/workflows/ci.yml",
+)
+WEBKIT_PROBE_ROOTS = ("packages/host/tests/linux_grab_page_test.c",)
+WEBKIT_PROBE_CLOSURE_OTHERS = (
+    "packages/host/compat/moonbit.h",
+    "packages/host/native/browser_bridge.h",
+    "packages/host/native/browser_dialog.h",
+    "packages/host/native/browser_settings.h",
+    "packages/host/native/download_guard.h",
+    "packages/host/native/download_target.h",
+    "packages/host/native/invar_env.h",
+    "packages/host/native/linux.h",
+    "packages/host/native/linux_browser_download.h",
+    "packages/host/native/linux_gst.h",
+    "packages/host/native/linux_player.h",
+    "packages/host/native/mini_json.h",
+    "packages/host/native/sha256.h",
+    "packages/host/native/web_audio_hook.h",
 )
 
 WIRE_ROOTS = (
@@ -344,6 +386,10 @@ def needs_static_android_java(path):
     return hashed(path, STATIC_ANDROID_JAVA) and not match(path, ("**/*.md",))
 
 
+def needs_webkit_probe(path):
+    return match(path, WEBKIT_PROBE) and not match(path, ("**/*.md",))
+
+
 def needs_linux_x86_64(path):
     return not hashed(path, LINUX_X86_64_IRRELEVANT)
 
@@ -402,6 +448,7 @@ def decide(paths):
         "linux_x86_64": any(needs_linux_x86_64(p) for p in paths),
         "linux_web_android": any(needs_linux_web_android(p) for p in paths),
         "linux_static_js_java": static_wire or static_web_js or static_android_java,
+        "webkit_probe": any(needs_webkit_probe(p) for p in paths),
         "hits": hits,
     }
 
@@ -418,6 +465,16 @@ def pr_files_decision(text):
             failopen = f"{count} changed files (GitHub lists at most {PR_FILES_CAP})"
         else:
             failopen = ""
+    return _decision(count, paths, failopen)
+
+
+def paths_decision(text):
+    """A newline-separated path list (`git diff --name-only`): an empty one fails open."""
+    paths = [p.strip() for p in text.splitlines() if p.strip()]
+    return _decision(len(paths), paths, "" if paths else "changed path list empty")
+
+
+def _decision(count, paths, failopen):
     if failopen:
         return {
             "count": count,
@@ -430,6 +487,7 @@ def pr_files_decision(text):
             "linux_x86_64": True,
             "linux_web_android": True,
             "linux_static_js_java": True,
+            "webkit_probe": True,
             "hits": [],
         }
     return {"count": count, "failopen": "", **decide(paths)}
@@ -449,6 +507,7 @@ def format_decision(d):
         f"linux_x86_64={b(d['linux_x86_64'])}",
         f"linux_web_android={b(d['linux_web_android'])}",
         f"linux_static_js_java={b(d['linux_static_js_java'])}",
+        f"webkit_probe={b(d['webkit_probe'])}",
         f"hits={hits}",
     ]) + "\n"
 
@@ -859,6 +918,50 @@ PR_FILES_SELF_TEST = {
 }
 
 
+# path: webkit_probe
+WEBKIT_PROBE_SELF_TEST = {
+    "packages/host/native/linux_views.c": True,
+    "packages/host/tests/linux_grab_page_test.c": True,
+    "packages/host/tests/linux_unbridged_live_probe.h": True,
+    "packages/host/native/url_parts.h": True,
+    "packages/host/native/linux_soup.h": True,
+    "scripts/check-linux-host.sh": True,
+    "scripts/ci-install-linux-deps.sh": True,
+    "scripts/ci-linux-relevant.py": True,
+    ".github/workflows/ci.yml": True,
+    "packages/host/native/linux_app.c": False,
+    "packages/host/native/linux_render.c": False,
+    "packages/host/native/gles_render.h": False,
+    "packages/host/tests/gles_render_test.c": False,
+    "packages/host/tests/linux_idle_test.c": False,
+    "packages/ui/src/app.pion": False,
+    "android/url/SitePolicyTest.java": False,
+    "scripts/ci-main-reuse.py": False,
+    "packages/host/native/README.md": False,
+    "README.md": False,
+}
+
+# name: (input, mode, webkit_probe, failopen set)
+WEBKIT_DECISION_SELF_TEST = {
+    "pr linux_views.c": (json.dumps([_rec("packages/host/native/linux_views.c")]), "pr", True, False),
+    "pr probe header renamed away": (
+        json.dumps([_rec("packages/host/tests/old_probe.h", "packages/host/tests/linux_unbridged_live_probe.h")]),
+        "pr", True, False,
+    ),
+    "pr linux_app.c": (json.dumps([_rec("packages/host/native/linux_app.c")]), "pr", False, False),
+    "pr pion only": (json.dumps([_rec("packages/ui/src/app.pion")]), "pr", False, False),
+    "pr empty list": ("[]", "pr", True, True),
+    "pr not json": ("<html>rate limited</html>", "pr", True, True),
+    "paths linux_views.c": ("packages/ui/src/app.pion\npackages/host/native/linux_views.c\n", "paths", True, False),
+    "paths ci.yml": (".github/workflows/ci.yml\n", "paths", True, False),
+    "paths crlf": ("scripts/check-linux-host.sh\r\n", "paths", True, False),
+    "paths unrelated": ("packages/host/native/linux_app.c\nREADME.md\n", "paths", False, False),
+    "paths docs only": ("packages/host/native/README.md\n", "paths", False, False),
+    "paths empty": ("", "paths", True, True),
+    "paths blank lines": ("\n  \n", "paths", True, True),
+}
+
+
 def self_test(root):
     bad = check_cas_inputs(root, "linux")
     for p, want in SELF_TEST.items():
@@ -1000,11 +1103,46 @@ def self_test(root):
         bad.append("linux-gate must run the static audit when linux-x86_64 is skipped")
     if "python3 scripts/invar audit --json --require-reactive" not in workflow_job(root, "linux-x86_64"):
         bad.append("linux-x86_64 must run the full typed audit")
+    # The live WebKit probe's scope: its rules, pr-files and --paths decisions, every input a Linux native one (the probe
+    # runs what linux-host built), each named input still there, and linux_grab_page_test's local include closure
+    # exactly WEBKIT_PROBE's sources plus the pinned others (a new header is placed on purpose, never missed).
+    for p, want in WEBKIT_PROBE_SELF_TEST.items():
+        if needs_webkit_probe(p) != want:
+            bad.append(f"webkit_probe {p}: {not want} (want {want})")
+    for name, (text, mode, want, failopen) in WEBKIT_DECISION_SELF_TEST.items():
+        d = pr_files_decision(text) if mode == "pr" else paths_decision(text)
+        if (d["webkit_probe"], bool(d["failopen"])) != (want, failopen):
+            bad.append(f"webkit decision {name}: {(d['webkit_probe'], bool(d['failopen']))} (want {(want, failopen)})")
+        if "webkit_probe=" + ("true" if want else "false") not in format_decision(d).splitlines():
+            bad.append(f"webkit decision {name}: webkit_probe missing from the output")
+    for name, (text, *_rest, failopen) in PR_FILES_SELF_TEST.items():
+        if failopen and not pr_files_decision(text)["webkit_probe"]:
+            bad.append(f"pr-files {name}: fails open without webkit_probe")
+    for p in WEBKIT_PROBE:
+        if not needs_linux_native(p):
+            bad.append(f"WEBKIT_PROBE input is not a Linux native input: {p}")
+        if not os.path.isfile(os.path.join(root, p)):
+            bad.append(f"WEBKIT_PROBE names a missing file: {p}")
+    wk_closure, unresolved = include_closure(root, WEBKIT_PROBE_ROOTS, GLES_INCLUDE_DIRS)
+    for rel, name in unresolved:
+        bad.append(f"webkit probe include closure: {rel} includes \"{name}\", which resolves to no file")
+    for p in ("packages/host/native/linux_views.c", "packages/host/tests/linux_unbridged_live_probe.h"):
+        if p not in wk_closure:
+            bad.append(f"webkit probe include closure lost {p}: the probe no longer drives it")
+    expected = {p for p in WEBKIT_PROBE if p.startswith("packages/")} | set(WEBKIT_PROBE_CLOSURE_OTHERS)
+    for p in sorted(set(wk_closure) - expected):
+        bad.append(f"webkit probe include closure: {p} is new (add it to WEBKIT_PROBE or WEBKIT_PROBE_CLOSURE_OTHERS)")
+    for p in sorted(expected - set(wk_closure)):
+        bad.append(f"webkit probe include closure: {p} is no longer included (drop it from its list)")
+    for p in wk_closure:
+        if not needs_linux_native(p):
+            bad.append(f"webkit probe include closure: {p} is not a Linux native input")
     # Each named file on GLES_RENDER still exists (a rename must move the rule with it).
     for p in GLES_RENDER:
         if not any(c in p for c in "*?[") and not os.path.isfile(os.path.join(root, p)):
             bad.append(f"GLES_RENDER names a missing file: {p}")
-    return bad, (len(closure), len(host_files), len(cstub_files), len(mjs_closure), len(android_files), len(wire_files))
+    return bad, (len(closure), len(host_files), len(cstub_files), len(mjs_closure), len(android_files), len(wire_files),
+                 len(wk_closure))
 
 
 def main(argv):
@@ -1017,11 +1155,19 @@ def main(argv):
             print(
                 f"OK: ci-linux-relevant.py rules ({len(SELF_TEST)} paths, {len(PR_FILES_SELF_TEST)} pr-files cases;"
                 f" closures: gles_render_test {n[0]}, check-linux-host.sh {n[1]}, Linux cstubs {n[2]},"
-                f" web-js {n[3]}, check-android-host.sh {n[4]}, wire {n[5]} files)"
+                f" web-js {n[3]}, check-android-host.sh {n[4]}, wire {n[5]}, linux_grab_page_test {n[6]} files;"
+                f" {len(WEBKIT_PROBE_SELF_TEST)} webkit_probe paths, {len(WEBKIT_DECISION_SELF_TEST)} webkit decisions)"
             )
         return 1 if bad else 0
     if argv[1:] == ["--pr-files"]:
         sys.stdout.write(format_decision(pr_files_decision(sys.stdin.read())))
+        return 0
+    if argv[1:] == ["--paths"]:
+        try:
+            d = paths_decision(sys.stdin.read())
+        except (OSError, UnicodeDecodeError) as exc:
+            d = _decision(0, [], f"changed paths unreadable: {exc}")
+        sys.stdout.write(format_decision(d))
         return 0
     print(__doc__, file=sys.stderr)
     return 2
