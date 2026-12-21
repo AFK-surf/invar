@@ -28,7 +28,9 @@ Path A — identical-tree same-repo PR reuse (all workflows/jobs):
      inspecting at most the 4 most recent main runs within that window.
 
 For partial macos-smoke PRs, a fresh full main run can supply the missing
-host_remote coverage if its complete input closure is unchanged.
+host_remote coverage if its complete input closure is unchanged. A skipped
+parent push can also be covered by its own verified full exact-tree PR.
+That proof is limited to the first parent and never follows another skip.
 
 Path B — unchanged-input main baseline reuse (ci.yml only):
   macos-arm64, macos-smoke, linux-x86_64 and linux-web-android require a nonempty forward diff consisting
@@ -132,6 +134,13 @@ ALL_NATIVE_JOBS = frozenset({
     "win-host-tests",
     "win-embed-smoke",
 })
+
+WINDOWS_TESTS = (
+    "packages/host/tests/iv_d3d11_test.cpp",
+    "packages/host/tests/iv_d3d11_e2e_test.cpp",
+    "packages/host/tests/iv_win_text_remote_test.cpp",
+)
+WINDOWS_DEVICE = "packages/host/remote/iv_d3d11.cpp"
 
 # Cross-platform headers under packages/host/native/ whose names share a prefix
 # with a single-platform bucket (e.g. web_audio_hook.h is included by Apple,
@@ -398,6 +407,8 @@ def path_invalidates_job(job: str, workflow: str, path: str) -> bool:
         return True
     # Native test binaries are cached by macos-native and linux-native. Include the Windows
     # headers compiled by cross-platform native tests too.
+    if job in ("macos-native", "linux-native") and path in WINDOWS_TESTS:
+        return False
     if job == "macos-native":
         if norm.startswith("packages/host/tests/"):
             rel_test = norm.split("/", 3)[3]
@@ -435,6 +446,8 @@ def other_platform_file(name: str) -> bool:
 
 
 def path_invalidates_host_remote(workflow: str, path: str) -> bool:
+    if path in (WINDOWS_DEVICE, "packages/host_remote/README.md"):
+        return False
     path = normalize_path(path).lower()
     workflow = normalize_path(workflow).lower()
     if path in (workflow, f".github/workflows/{workflow}", "scripts/ci-macos-relevant.py"):
@@ -479,6 +492,8 @@ def unrelated_linux_source(job: str, path: str) -> bool:
 
 
 def is_strictly_non_macos_path(path: str) -> bool:
+    if path in WINDOWS_TESTS or path == WINDOWS_DEVICE:
+        return True
     if path.rsplit("/", 1)[-1].startswith(("apple_", "mac_", "ios_", "egl_")):
         return False
     if path.lower() in MACOS_SHARED_INPUTS or path.endswith(".md"):
@@ -679,6 +694,75 @@ def complete_forward_paths(payload: object) -> list[str] | None:
     return extract_compare_paths(payload) or None
 
 
+def verified_smoke_run(run: dict, pulls: list, payload: dict, repo: str, base: str,
+                       now: float, coverage: str) -> bool:
+    """Bind one exact-tree run to its main-base PR and the smoke job of that attempt."""
+    created = parse_iso8601(run["created_at"])
+    attempt = run["run_attempt"]
+    if (created is None or not 0 <= now - created <= PR_RUN_MAX_AGE_S
+            or type(attempt) is not int or attempt < 1 or type(run["id"]) is not int):
+        return False
+    if not isinstance(pulls, list) or len(pulls) != 1:
+        return False
+    pr = pulls[0]
+    if (pr["head"]["sha"] != run["head_sha"] or pr["base"]["sha"] != base
+            or pr["base"]["ref"] != "main"
+            or any(pr[side]["repo"]["full_name"].lower() != repo.lower() for side in ("base", "head"))):
+        return False
+    jobs = payload["jobs"]
+    if not isinstance(jobs, list) or len(jobs) != payload["total_count"]:
+        return False
+    smoke, = [j for j in jobs if j["name"] == "macos-smoke"]
+    if (smoke["run_id"] != run["id"] or type(smoke["run_attempt"]) is not int
+            or smoke["run_attempt"] != attempt
+            or smoke["head_sha"] != run["head_sha"] or smoke["status"] != "completed"
+            or smoke["conclusion"] != "success"):
+        return False
+    marker, = [s for s in smoke["steps"] if s["name"] == FULL_COVERAGE_STEPS["macos-smoke"]]
+    ended = parse_iso8601(smoke["completed_at"])
+    marked = parse_iso8601(marker["completed_at"])
+    return (marker["status"] == "completed" and marker["conclusion"] == coverage
+            and marked is not None and ended is not None and created <= marked <= ended <= now
+            and (coverage == "skipped" or now - marked < MAIN_CACHE_MAX_AGE_S))
+
+
+def parent_smoke_run(repo: str, head: str, head_tree: str, before: str, compare: dict,
+                     pr_runs: dict, current_id: int, current_pulls: list, current_jobs: dict,
+                     now: float, fetcher: Callable[[str], object]) -> int | None:
+    """Use the compare's Git objects, never a skipped push, as evidence of HEAD^1."""
+    paths = complete_forward_paths(compare)
+    if (not paths or len(compare["commits"]) != 1
+            or any(f.get("status") not in ("added", "removed", "modified", "renamed") for f in compare["files"])
+            or any(path_invalidates_host_remote("ci.yml", p) for p in paths)):
+        return None
+    tip = compare["commits"][0]
+    parent = compare["base_commit"]
+    if (tip["sha"] != head or tip["commit"]["tree"]["sha"] != head_tree
+            or tip["parents"][0]["sha"] != before or parent["sha"] != before):
+        return None
+    parent_tree = parent["commit"]["tree"]["sha"]
+    grandparent = parent["parents"][0]["sha"]
+    if not all(is_valid_sha(s) and not is_all_zero_sha(s) for s in (parent_tree, grandparent)):
+        return None
+    runs = pr_runs["workflow_runs"]
+    current, = [run for run in runs if run["id"] == current_id]
+    if not verified_smoke_run(current, current_pulls, current_jobs, repo, before, now, "skipped"):
+        return None
+    match = find_matching_pr_run(pr_runs, repo, parent_tree, now)
+    if not match or match[0] == current_id:
+        return None
+    run_id, sha = match
+    run, = [r for r in runs if r["id"] == run_id]
+    pulls = fetcher(f"repos/{repo}/commits/{sha}/pulls")
+    ancestry = fetcher(f"repos/{repo}/compare/{grandparent}...{sha}")
+    if ancestry["status"] not in ("ahead", "identical"):
+        return None
+    jobs = fetcher(f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=30")
+    if verified_smoke_run(run, pulls, jobs, repo, grandparent, now, "success"):
+        return run_id
+    return None
+
+
 def evaluate_reuse(
     *,
     repo: str,
@@ -802,9 +886,10 @@ def evaluate_reuse(
         return res
 
     partial_smoke_pr: int | None = None
+    parent_proof = None
 
     def run_pr_exact_tree_reuse() -> None:
-        nonlocal partial_smoke_pr
+        nonlocal partial_smoke_pr, parent_proof
         # Step 1: find the newest completed same-repo PR run with exact tree_id match (within 24h, strictly green).
         try:
             pr_runs = fetcher(
@@ -905,6 +990,7 @@ def evaluate_reuse(
                         and all(isinstance(st, dict) and (st.get("name") != FULL_COVERAGE_STEPS[job]
                                 or st.get("conclusion") == "skipped") for st in steps)):
                     partial_smoke_pr = pr_run_id
+                    parent_proof = (compare_payload, pr_runs, pr_run_id, pr_pulls_payload, pr_jobs_payload)
             elif job in NO_ROLLING_CACHE_JOBS:
                 decisions[job] = Decision(
                     False,
@@ -969,6 +1055,7 @@ def evaluate_reuse(
             workflow_runs, err = get_main_runs()
             if workflow_runs is not None:
                 recent_native_runs = collect_recent_main_runs(workflow_runs, MAX_NATIVE_MAIN_RUNS_TO_INSPECT)
+                parent_skipped = False
                 baselines: dict[str, tuple[int, str]] = {}
                 for main_run_id, raw_head_sha in recent_native_runs:
                     if not native_unresolved:
@@ -985,6 +1072,12 @@ def evaluate_reuse(
                         if job_obj is None and job in (MACOS_BASELINE_JOBS | LINUX_BASELINE_JOBS):
                             decisions[job] = Decision(True, f"missing {job} in main run {main_run_id}")
                             continue
+                        if (job == "macos-smoke" and main_run_id == recent_native_runs[0][0]
+                                and raw_head_sha == before and job_obj.get("conclusion") == "skipped"):
+                            parent_skipped = any(
+                                run.get("id") == main_run_id and run.get("conclusion") == "success"
+                                for run in workflow_runs if isinstance(run, dict)
+                            )
                         if job_obj is None or job_obj.get("conclusion") == "skipped":
                             still_unresolved.append(job)
                             continue
@@ -1018,6 +1111,7 @@ def evaluate_reuse(
                         baselines[job] = (main_run_id, raw_head_sha.lower())
                     native_unresolved = still_unresolved
 
+                need_parent = "macos-smoke" in native_unresolved
                 for job, (rid, baseline_sha) in baselines.items():
                     cmp_payload, cmp_err = get_compare_payload(baseline_sha)
                     if cmp_err is not None:
@@ -1042,6 +1136,8 @@ def evaluate_reuse(
                             decisions[job] = Decision(False, f"only non-macOS changes since {baseline}")
                         else:
                             decisions[job] = Decision(True, f"possible {job} input changes since {baseline}")
+                            if job == "macos-smoke":
+                                need_parent = True
                         continue
                     cmp_paths = extract_compare_paths(cmp_payload, allow_identical=True)
                     if cmp_paths is None:
@@ -1058,6 +1154,21 @@ def evaluate_reuse(
                         )
                     else:
                         decisions[job] = Decision(True, f"diff since green main run {rid} touches {hit}")
+
+                # Try a single hop only after normal reuse. A failed or malformed baseline
+                # must never be bypassed. An exhausted list of skips has no baseline.
+                smoke = "macos-smoke"
+                if parent_skipped and parent_proof and need_parent:
+                    try:
+                        rid = parent_smoke_run(repo, head, head_tree, before, *parent_proof, now, fetcher)
+                    except Exception as exc:
+                        decisions[smoke] = Decision(True, f"parent smoke evidence unavailable: {exc}")
+                    else:
+                        if rid is not None:
+                            decisions[smoke] = Decision(
+                                False, f"exact-tree PR run {partial_smoke_pr}, host_remote unchanged "
+                                f"since parent {before[:12]} covered by PR run {rid}",
+                            )
 
     return decisions
 
@@ -2568,6 +2679,128 @@ def self_test() -> int:
             got = mac_baseline(ui_test if partial else android, partial=partial, **kwargs)
             expect(f"mac baseline partial={partial} {str(kwargs)[:60]}", got, {j: True for j in got})
 
+    readme = "packages/host_remote/README.md"
+    shared = "packages/host/remote/iv_gpu.h"
+    for path in (*WINDOWS_TESTS, WINDOWS_DEVICE, readme):
+        other = path.replace("/iv_", "/nested/iv_")
+        if is_strictly_non_macos_path(path) != (path != readme) or is_strictly_non_macos_path(other):
+            errors.append(f"wrong macOS platform scope for {path}")
+        if path in WINDOWS_TESTS:
+            for job in ("macos-native", "linux-native"):
+                if path_invalidates_job(job, "ci.yml", path) or not path_invalidates_job(job, "ci.yml", other):
+                    errors.append(f"wrong {job} scope for {path}")
+        expect(path, mac_baseline(path, partial=True), {"macos-smoke": False})
+    for path in (shared, WINDOWS_DEVICE.replace("/iv_", "/nested/iv_"), "packages/host_remote/other.md"):
+        for pair in ((path, readme), (readme, path)):
+            expect(str(pair), mac_baseline(pair[0], previous=pair[1], partial=True), {"macos-smoke": True})
+
+    # HEAD's PR ran everything except host_remote. The parent push skipped smoke;
+    # an older full push predates a shared header change.
+    smoke = "macos-smoke"
+    parent_tree, parent_pr = "b" * 40, "6" * 40
+    future = datetime.fromtimestamp(now + 1, tz=timezone.utc).isoformat()
+
+    def check_parent(case, want_run=True):
+        def evidence(rid, sha, tree_id, base, marker):
+            run = dict(id=rid, event="pull_request", status="completed", conclusion="success",
+                       created_at=iso_recent, run_attempt=2, head_sha=sha,
+                       head_commit=dict(tree_id=tree_id), head_repository=dict(full_name=repo))
+            pull = dict(head=dict(sha=sha, repo=dict(full_name=repo)),
+                        base=dict(sha=base, ref="main", repo=dict(full_name=repo)))
+            job = native_main_job(smoke, step_conclusion=marker)
+            job.update(run_id=rid, head_sha=sha, run_attempt=2)
+            job["steps"][-1]["completed_at"] = iso_recent
+            return run, pull, job
+
+        current, pull, job = evidence(101, pr_head, tree, before, "skipped")
+        parent, prior_pull, prior_job = evidence(102, parent_pr, parent_tree, base_sha, "success")
+        runs = [current, parent]
+        tip = dict(sha=head, parents=[dict(sha=before)], commit=dict(tree=dict(sha=tree)))
+        base = dict(sha=before, parents=[dict(sha=base_sha)], commit=dict(tree=dict(sha=parent_tree)))
+        diff = dict(status="ahead", total_commits=1, commits=[tip], base_commit=base,
+                    files=[dict(filename=ui_test, status="modified")])
+        parent_push = native_main_run(901, before)
+        older = dict(status="ahead", total_commits=2, commits=[base, tip], files=[dict(filename=shared)])
+        earlier = native_main_job(smoke)
+        marker = prior_job["steps"][-1]
+        mutations = {
+            "valid": lambda: None,
+            "timeout": lambda: None,
+            "old PR": lambda: parent.update(created_at=iso_pr_expired),
+            "future PR": lambda: parent.update(created_at=future),
+            "old coverage": lambda: (parent.update(created_at=iso_stale), marker.update(completed_at=iso_stale)),
+            "future job": lambda: prior_job.update(completed_at=future),
+            "future marker": lambda: marker.update(completed_at=future),
+            "wrong tree": lambda: base["commit"]["tree"].update(sha="c" * 40),
+            "wrong tip": lambda: tip.update(sha=before),
+            "not parent": lambda: tip["parents"][0].update(sha=base_sha),
+            "wrong base": lambda: base.update(sha=head),
+            "missing grandparent": lambda: base.update(parents=[]),
+            "wrong grandparent": lambda: base["parents"][0].update(sha=head),
+            "fork": lambda: parent["head_repository"].update(full_name="other/invar"),
+            "fork pull": lambda: prior_pull["head"]["repo"].update(full_name="other/invar"),
+            "wrong target": lambda: prior_pull["base"].update(ref="other"),
+            "wrong repo": lambda: prior_pull["base"]["repo"].update(full_name="other/invar"),
+            "wrong PR head": lambda: prior_pull["head"].update(sha=pr_head),
+            "wrong current target": lambda: pull["base"].update(sha=head),
+            "newest failed": lambda: runs.insert(1, dict(parent, id=103, conclusion="failure")),
+            "diverged PR": lambda: None,
+            "truncated jobs": lambda: None,
+            "wrong attempt": lambda: prior_job.update(run_attempt=1),
+            "wrong job": lambda: prior_job.update(run_id=103),
+            "failed job": lambda: prior_job.update(conclusion="failure"),
+            "skipped job": lambda: prior_job.update(conclusion="skipped"),
+            "missing marker": lambda: prior_job.update(steps=[]),
+            "skipped marker": lambda: marker.update(conclusion="skipped"),
+            "failed marker": lambda: marker.update(conclusion="failure"),
+            "unfinished marker": lambda: marker.update(status="in_progress"),
+            "missing current marker": lambda: job.update(steps=[]),
+            "failed current marker": lambda: job["steps"][-1].update(conclusion="failure"),
+            "wrong current attempt": lambda: job.update(run_attempt=1),
+            "failed main": lambda: earlier.update(conclusion="failure"),
+            "failed parent push": lambda: parent_push.update(conclusion="failure"),
+            "missing status": lambda: diff["files"][0].pop("status"),
+            "wrong parent push": lambda: parent_push.update(head_sha=head),
+            "truncated main": lambda: older.update(commits=[base]),
+            "truncated diff": lambda: diff.update(total_commits=2),
+            "too many files": lambda: diff.update(files=diff["files"] * 300),
+            "cache input": lambda: diff.update(files=[dict(filename="pion.lock")]),
+            "rename in": lambda: diff.update(files=[dict(filename=shared, status="renamed", previous_filename=WINDOWS_DEVICE)]),
+            "rename out": lambda: diff.update(files=[dict(filename=WINDOWS_DEVICE, status="renamed", previous_filename=shared)]),
+            "missing previous": lambda: diff["files"][0].update(status="renamed"),
+            "mixed": lambda: diff["files"].append(dict(filename=shared, status="modified")),
+        }
+        mutations[case]()
+        mock = make_mock(
+            pr_runs={"workflow_runs": runs}, pr_pulls=[pull], pr_jobs=dict(jobs=[job], total_count=1),
+            compare=diff, compare_by_base={base_sha: older},
+            main_runs={"workflow_runs": [parent_push, native_main_run(902)]},
+            main_jobs_by_id={901: {"jobs": [native_main_job(smoke, conclusion="skipped")]},
+                             902: {"jobs": [earlier]}},
+        )
+
+        def fetch(path):
+            if path.endswith(f"commits/{parent_pr}/pulls"):
+                return [prior_pull]
+            if path.endswith(f"compare/{base_sha}...{parent_pr}"):
+                return {"status": "diverged" if case == "diverged PR" else "ahead"}
+            if "runs/102/jobs" in path:
+                if case == "timeout":
+                    raise ApiError("timeout")
+                return dict(jobs=[prior_job], total_count=2 if case == "truncated jobs" else 1)
+            return mock(path)
+
+        got = evaluate_reuse(repo=repo, workflow="ci.yml", before=before, head=head,
+                             head_tree=tree, jobs=[smoke], now_epoch=now, fetcher=fetch)
+        expect(f"parent smoke {case}", got, {smoke: want_run})
+        if not want_run and "102" not in got[smoke].reason:
+            errors.append(f"missing parent PR provenance: {got}")
+        return mutations.keys()
+
+    for case in check_parent("valid", False):
+        if case != "valid":
+            check_parent(case)
+
     # 10g. Structural closure guard (when full repo checkout is present; skipped in sparse checkout):
     # every source & local #include/#import compiled by check-ios-host.sh / check-linux-host.sh /
     # check-android-host.sh / packages/host/wire must invalidate its respective job.
@@ -2618,7 +2851,15 @@ def self_test() -> int:
                 protected.update(JOB_INVALIDATE[job])
             # Runtime fixtures need not appear in a manifest or a native include.
             import runpy
-            needs_macos = runpy.run_path(str(root / "scripts/ci-macos-relevant.py"))["needs_macos"]
+            mac = runpy.run_path(str(root / "scripts/ci-macos-relevant.py"))
+            needs_macos = mac["needs_macos"]
+            if mac["WINDOWS_TESTS"] != WINDOWS_TESTS or mac["WINDOWS_DEVICE"] != WINDOWS_DEVICE:
+                errors.append("macOS and main Windows exclusions differ")
+            linux = runpy.run_path(str(root / "scripts/ci-linux-relevant.py"))
+            for platform in ("linux", "android", "ios", "macos"):
+                _, sources, _ = linux["cstub_closure"](root, platform)
+                for source in set(sources).intersection((*WINDOWS_TESTS, WINDOWS_DEVICE)):
+                    errors.append(f"Windows-only input in {platform} manifest closure: {source}")
             literal = re.compile(r'"(?:\.\.?/)*(packages/[^"\n]+)"')
             runtime_inputs = set()
             for spec in selected:
@@ -2702,6 +2943,8 @@ def self_test() -> int:
         if job_name == "host_remote":
             print(f"Checked {len(seen)} local host_remote sources and headers")
         for p in sorted(seen):
+            if p in WINDOWS_TESTS or p == WINDOWS_DEVICE:
+                errors.append(f"Windows-only input in {job_name} closure: {p}")
             if job_name in ("host_remote", "macos-native") and is_strictly_non_macos_path(p):
                 errors.append(f"allowlisted {job_name} input: {p}")
             if job_name == "host_remote":

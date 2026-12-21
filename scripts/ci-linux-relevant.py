@@ -77,6 +77,9 @@ LINUX_NATIVE_HASH = (
     "!packages/host/tests/ios_*",
     "!packages/host/tests/mac_*",
     "!packages/host/tests/win_*",
+    "!packages/host/tests/iv_d3d11_test.cpp",
+    "!packages/host/tests/iv_d3d11_e2e_test.cpp",
+    "!packages/host/tests/iv_win_text_remote_test.cpp",
     # Windows headers the Linux native tests compile (hotkey_and_single_instance_test.c, browser_settings_test.c):
     # the self-test walks every source check-linux-host.sh compiles and requires each file it reads to be hashed.
     "packages/host/native/win_backdrop.h",
@@ -964,6 +967,18 @@ WEBKIT_DECISION_SELF_TEST = {
 
 def self_test(root):
     bad = check_cas_inputs(root, "linux")
+    for path in (
+        "packages/host/tests/iv_d3d11_test.cpp",
+        "packages/host/tests/iv_d3d11_e2e_test.cpp",
+        "packages/host/tests/iv_win_text_remote_test.cpp",
+    ):
+        if needs_linux_native(path) or hashed(path, LINUX_NATIVE_HASH):
+            bad.append(f"Windows test invalidates Linux: {path}")
+        other = path.replace("/iv_", "/nested/iv_")
+        for records in ([_rec(path, other)], [_rec(other, path)], [_rec(path), _rec(other)]):
+            result = pr_files_decision(json.dumps(records))
+            if result["failopen"] or not result["linux_native"]:
+                bad.append(f"missing Linux native input: {records}")
     for p, want in SELF_TEST.items():
         got = (
             needs_linux_native(p),
