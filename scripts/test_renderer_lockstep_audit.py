@@ -90,6 +90,11 @@ class RendererLockstep(unittest.TestCase):
         got = self.tree(edit={core: lambda s: s.replace("frect", "frest")})
         self.assertEqual(got["packages/host/native/win_render.cpp"], ["frect/FS_RECT/WGPU_RECT_WGSL"])
 
+    def test_d3d11_passes_read_with_it(self):
+        passes = "packages/host/native/win_d3d_passes.h"
+        got = self.tree(edit={passes: lambda s: s.replace("MB_BLUR_LAYERS", "MB_BLUR_TIERS")})
+        self.assertEqual(got["packages/host/native/win_render.cpp"], ["MB_BLUR_LAYERS/blPy"])
+
     def test_webgl2_stride_still_checked(self):
         got = self.tree(edit={"web/host.js": lambda s: s.replace("const INST = 64;", "const INST = 48;")})
         self.assertEqual(got["web/host.js"], ["stride=64"])

@@ -4752,7 +4752,10 @@ RENDERER_LOCKSTEP = (
 )
 # The headers a renderer's shaders and pipeline live in beside it, read with it as one renderer.
 RENDERER_PARTS = {
-    "packages/host/native/win_render.cpp": ("packages/host/native/win_d3d_core.h",),
+    "packages/host/native/win_render.cpp": (
+        "packages/host/native/win_d3d_core.h",
+        "packages/host/native/win_d3d_passes.h",
+    ),
 }
 
 

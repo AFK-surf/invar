@@ -71,6 +71,7 @@ COMMON_ALL = (
 SHADERS_ONLY_NATIVE = (
     "packages/host/native/gpu3d_exec.h",
     "packages/host/native/win_d3d_core.h",
+    "packages/host/native/win_d3d_passes.h",
     "packages/host/native/win_render.cpp",
     "packages/host/native/win_shaders_baked.h",
 )
@@ -140,12 +141,14 @@ SHADERS_ROOTS = (
     "packages/host/tests/win_vbuf_test.cpp",
     "packages/host/tests/win_gpu3d_test.cpp",
     "packages/host/tests/win_d3d_core_test.cpp",
+    "packages/host/tests/win_d3d_passes_test.cpp",
 )
 SHADER_TESTS = (
     "packages/host/tests/win_render_test.cpp",
     "packages/host/tests/win_vbuf_test.cpp",
     "packages/host/tests/win_gpu3d_test.cpp",
     "packages/host/tests/win_d3d_core_test.cpp",
+    "packages/host/tests/win_d3d_passes_test.cpp",
     "packages/host/tests/win_v19_portable_hlsl.h",
     "packages/host/tests/win_display_capture_stream_test.h",
     "packages/host/tests/win_layer_import_test.h",

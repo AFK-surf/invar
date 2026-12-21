@@ -489,9 +489,9 @@ static void test_partial_redraw_cull(void) {
   off_ok = 0;
   dirty_told = dirty_whole = dirty_n = 0;
   CHECK(submit(sc, TOTAL, 0.10, 0.15, 0.20) == 1);
-  int full_submitted = encode_inst_submitted;
+  int full_submitted = d3d_passes.encode_inst_submitted;
   CHECK(full_submitted >= N_GRID);
-  CHECK(encode_lens_drawn == 1);
+  CHECK(d3d_passes.encode_lens_drawn == 1);
 
   // The path's color changed; two parts drawn again: the glass panel's whole capture (a part meeting glass holds
   // it whole, @damage) and the path. The lens and the right-hand rects are outside both.
@@ -503,15 +503,15 @@ static void test_partial_redraw_cull(void) {
   int np = 0;
   CHECK(submit(sc, TOTAL, 0.10, 0.15, 0.20, &np) == 1);
   CHECK(np == 2);
-  int partial_submitted = encode_inst_submitted;
-  int lens_after_cull = encode_lens_drawn;
+  int partial_submitted = d3d_passes.encode_inst_submitted;
+  int lens_after_cull = d3d_passes.encode_lens_drawn;
   uint8_t *px_partial = read_offscreen_bgra(W, H);
 
   // The same scene drawn whole, the reference.
   off_ok = 0;
   dirty_told = dirty_whole = dirty_n = 0;
   CHECK(submit(sc, TOTAL, 0.10, 0.15, 0.20) == 1);
-  CHECK(encode_inst_submitted == full_submitted);
+  CHECK(d3d_passes.encode_inst_submitted == full_submitted);
   uint8_t *px_ref = read_offscreen_bgra(W, H);
   CHECK(px_partial != NULL && px_ref != NULL);
   int diff_bytes = bgra_diff_bytes(px_partial, px_ref, W, H);
@@ -529,8 +529,8 @@ static void test_partial_redraw_cull(void) {
   mb_host_render_dirty(40.0, 50.0, 16.0, 16.0);
   CHECK(submit(sc, TOTAL, 0.10, 0.15, 0.20, &np) == 1);
   CHECK(np == 3);
-  int three_lens = encode_lens_drawn;
-  int three_submitted = encode_inst_submitted;
+  int three_lens = d3d_passes.encode_lens_drawn;
+  int three_submitted = d3d_passes.encode_inst_submitted;
   uint8_t *px_three = read_offscreen_bgra(W, H);
   int diff_three = bgra_diff_bytes(px_three, px_ref, W, H);
   printf("win_vbuf: partial redraw 3 parts part_sub=%d lens_drawn=%d diff_bytes=%d\n",
@@ -588,14 +588,14 @@ static void test_partial_redraw_cull(void) {
       off_ok = 0;
       dirty_told = dirty_whole = dirty_n = 0;
       CHECK(submit(lc, LT, 0.60, 0.62, 0.66) == 1);
-      CHECK(encode_lens_drawn == 2);
+      CHECK(d3d_passes.encode_lens_drawn == 2);
       lc[6 * MB_INST + 9] = 0.75;
       mb_host_render_dirty(30.0, 30.0, 50.0, 50.0);
       mb_host_render_dirty(14.0, 100.0, 48.0, 16.0);
       int lnp = 0;
       CHECK(submit(lc, LT, 0.60, 0.62, 0.66, &lnp) == 1);
       CHECK(lnp == 2);
-      int lens_partial = encode_lens_drawn;
+      int lens_partial = d3d_passes.encode_lens_drawn;
       uint8_t *lp = read_offscreen_bgra(W, H);
       off_ok = 0;
       dirty_told = dirty_whole = dirty_n = 0;
@@ -685,20 +685,20 @@ static void test_bare_veil_donor(void) {
   fill_p0_rect(sc + 5 * MB_INST, 60, 90, 10, 10, 0, 0.9, 0.1, 0.1, 1.0, 0.0);
   off_ok = 0;
   dirty_told = dirty_whole = dirty_n = 0;
-  ad_mode = 1;
-  ad_cur_dt = 1.0 / 60.0;
+  d3d_passes.ad_mode = 1;
+  d3d_passes.ad_cur_dt = 1.0 / 60.0;
   rw->ad_frame_serial++;
   CHECK(submit(sc, N, 1.0, 1.0, 1.0) == 1);
   CHECK(d3d_core.veil_ps != NULL && d3d_core.veil_cb != NULL);
   CHECK(rw->veil_slots[0].who == 7.0f && rw->veil_tex[0].t != NULL);
   CHECK(last_inst[4 * MB_INST + 6] == -1.0f);
-  compute_donor_plan(last_inst, last_count, 128.0f, 128.0f, 1.0f);
-  const int *dof = active_donor_of();
-  CHECK(dof != NULL && dof[4] == -601 && donor_delegated_count == 1 && is_donor_elig_tid(-601));
+  compute_donor_plan(win_passes(), last_inst, last_count, 128.0f, 128.0f, 1.0f);
+  const int *dof = active_donor_of(&d3d_passes);
+  CHECK(dof != NULL && dof[4] == -601 && d3d_passes.donor_delegated_count == 1 && is_donor_elig_tid(win_passes(), -601));
   {
-    Grab own, widened;
-    CHECK(grab_of_with_donors(&own, last_inst, 3, 4, last_count, W, H, dof));
-    CHECK(grab_of_with_donors(&widened, last_inst, 3, 4, last_count, W, H, NULL));
+    WinD3DGrab own, widened;
+    CHECK(grab_of_with_donors(win_passes(), &own, last_inst, 3, 4, last_count, W, H, dof));
+    CHECK(grab_of_with_donors(win_passes(), &widened, last_inst, 3, 4, last_count, W, H, NULL));
     CHECK(own.w < widened.w && widened.px0 <= 10);
   }
   uint8_t *px = read_offscreen_bgra(W, H);
@@ -710,7 +710,7 @@ static void test_bare_veil_donor(void) {
   sc[1 * MB_INST + 8] = sc[1 * MB_INST + 9] = sc[1 * MB_INST + 10] = 0.97f;
   int dark = 255;
   for (int k = 0; k < 400 && dark >= 90; k++) {
-    ad_cur_dt = 1.0 / 60.0;
+    d3d_passes.ad_cur_dt = 1.0 / 60.0;
     rw->ad_frame_serial++;
     off_ok = 0;
     dirty_told = dirty_whole = dirty_n = 0;
@@ -743,21 +743,21 @@ static void test_ensure_ad_tex_partial(void) {
   ad_tex_second_fails_n = 0;
   test_level_fail = fail_second_level;
   test_level_fail_hits = 0;
-  CHECK(ensure_ad_tex(w) == 0);
+  CHECK(ensure_ad_tex(win_passes(), w) == 0);
   CHECK(test_level_fail_hits == 1);
   CHECK(w->ad_tex[0].t == NULL && w->ad_tex[0].rt == NULL && w->ad_tex[0].srv == NULL);
   CHECK(w->ad_tex[1].t == NULL && w->ad_tex[1].rt == NULL && w->ad_tex[1].srv == NULL);
   // (still none: never 1 with a texture missing)
   test_level_fail = fail_every_level;
-  CHECK(ensure_ad_tex(w) == 0);
+  CHECK(ensure_ad_tex(win_passes(), w) == 0);
   CHECK(w->ad_tex[0].t == NULL && w->ad_tex[1].t == NULL);
   // (one made by an earlier call and the other lost: made up, not taken for whole)
   test_level_fail = NULL;
-  CHECK(ensure_ad_tex(w) == 1);
+  CHECK(ensure_ad_tex(win_passes(), w) == 1);
   CHECK(w->ad_tex[0].t != NULL && w->ad_tex[1].t != NULL && w->ad_tex[0].srv != NULL && w->ad_tex[1].rt != NULL);
   level_release(&w->ad_tex[1]);
   ID3D11Texture2D *kept = w->ad_tex[0].t;
-  CHECK(ensure_ad_tex(w) == 1);
+  CHECK(ensure_ad_tex(win_passes(), w) == 1);
   CHECK(w->ad_tex[0].t == kept && w->ad_tex[1].t != NULL);
   printf("win_vbuf: ensure_ad_tex partial failure ok\n");
 }
@@ -779,21 +779,21 @@ static void test_blur_py_keeps_layers(void) {
   fb_h = H;
   test_level_fail = NULL;
   blur_layers_release();
-  CHECK(ensure_blur_layer(0, W, H) == 1 && ensure_blur_layer(1, W, H) == 1);
-  ID3D11Texture2D *t0 = bl_lv[0].t, *t1 = bl_lv[1].t;
-  ID3D11RenderTargetView *rt0 = bl_lv[0].rt;
+  CHECK(ensure_blur_layer(win_passes(), 0, W, H) == 1 && ensure_blur_layer(win_passes(), 1, W, H) == 1);
+  ID3D11Texture2D *t0 = d3d_passes.bl_lv[0].t, *t1 = d3d_passes.bl_lv[1].t;
+  ID3D11RenderTargetView *rt0 = d3d_passes.bl_lv[0].rt;
   CHECK(t0 != NULL && t1 != NULL && rt0 != NULL);
   test_level_fail = fail_every_level;
   test_level_fail_hits = 0;
-  CHECK(ensure_blur_py(40, 40) == 0);
+  CHECK(ensure_blur_py(win_passes(), 40, 40) == 0);
   CHECK(test_level_fail_hits == 1);
-  CHECK(bl_lv[0].t == t0 && bl_lv[0].rt == rt0 && bl_lv[1].t == t1);
-  for (int j = 0; j < 5; j++) CHECK(bl_py[j].t == NULL && bl_py[j].rt == NULL && bl_py[j].srv == NULL);
-  CHECK(bl_py_w == 0 && bl_py_h == 0);
+  CHECK(d3d_passes.bl_lv[0].t == t0 && d3d_passes.bl_lv[0].rt == rt0 && d3d_passes.bl_lv[1].t == t1);
+  for (int j = 0; j < 5; j++) CHECK(d3d_passes.bl_py[j].t == NULL && d3d_passes.bl_py[j].rt == NULL && d3d_passes.bl_py[j].srv == NULL);
+  CHECK(d3d_passes.bl_py_w == 0 && d3d_passes.bl_py_h == 0);
   test_level_fail = NULL;
-  CHECK(ensure_blur_py(40, 40) == 1);
-  CHECK(bl_py[0].t != NULL && bl_py[4].t != NULL && bl_py_w >= 40 && bl_py_h >= 40);
-  CHECK(bl_lv[0].t == t0 && bl_lv[1].t == t1);
+  CHECK(ensure_blur_py(win_passes(), 40, 40) == 1);
+  CHECK(d3d_passes.bl_py[0].t != NULL && d3d_passes.bl_py[4].t != NULL && d3d_passes.bl_py_w >= 40 && d3d_passes.bl_py_h >= 40);
+  CHECK(d3d_passes.bl_lv[0].t == t0 && d3d_passes.bl_lv[1].t == t1);
 
   // a frame: a blur layer in a blur layer, each pyramid failing as they pop (the layers themselves, 128 × 128, made):
   // the outer layer's target still drawn back into, what follows drawn, as with no blur
@@ -816,7 +816,7 @@ static void test_blur_py_keeps_layers(void) {
   dirty_told = dirty_whole = dirty_n = 0;
   CHECK(submit(sc, N, 1.0, 1.0, 1.0) == 1);
   CHECK(test_level_fail_hits >= 2);
-  CHECK(bl_lv[0].t != NULL && bl_lv[1].t != NULL);
+  CHECK(d3d_passes.bl_lv[0].t != NULL && d3d_passes.bl_lv[1].t != NULL);
   test_level_fail = NULL;
   uint8_t *px = read_offscreen_bgra(W, H);
   CHECK(px != NULL);
@@ -829,7 +829,7 @@ static void test_blur_py_keeps_layers(void) {
   off_ok = 0;
   dirty_told = dirty_whole = dirty_n = 0;
   CHECK(submit(sc, N, 1.0, 1.0, 1.0) == 1);
-  CHECK(bl_py[0].t != NULL);
+  CHECK(d3d_passes.bl_py[0].t != NULL);
   blur_layers_release();
   vw = saved_vw;
   vh = saved_vh;
@@ -891,15 +891,15 @@ static void test_donor_survives_glass_free(void) {
   test_donor_bound_refs = 0;
   off_ok = 0;
   dirty_told = dirty_whole = dirty_n = 0;
-  ad_mode = 1;
-  ad_cur_dt = 1.0 / 60.0;
+  d3d_passes.ad_mode = 1;
+  d3d_passes.ad_cur_dt = 1.0 / 60.0;
   rw->ad_frame_serial++;
   CHECK(submit(sc, N, 1.0, 1.0, 1.0) == 1);
   test_level_fail = NULL;
   printf("win_vbuf: donor across glass_free: lens levels failed %d, donor bound %d (refs %lu, dead %d)\n",
          test_level_fail_hits, test_donor_bound_calls, (unsigned long)test_donor_bound_refs, test_donor_bound_dead);
   CHECK(test_level_fail_hits >= 1);  // (the lens's levels refused: glass_free mid-frame)
-  CHECK(lens_lv[0].t == NULL);
+  CHECK(d3d_passes.lens_lv[0].t == NULL);
   CHECK(test_donor_bound_calls >= 1);
   CHECK(test_donor_bound_dead == 0 && test_donor_bound_refs >= 1);
   {
@@ -918,7 +918,7 @@ static void test_donor_survives_glass_free(void) {
   dirty_told = dirty_whole = dirty_n = 0;
   rw->ad_frame_serial++;
   CHECK(submit(sc, N, 1.0, 1.0, 1.0) == 1);
-  CHECK(lens_lv[0].t != NULL);
+  CHECK(d3d_passes.lens_lv[0].t != NULL);
   glass_free();
   vw = saved_vw;
   vh = saved_vh;
@@ -2590,7 +2590,7 @@ static void test_stream_hole_glass_blur(void) {
 
 static int valid_slots(void) {
   int n = 0;
-  for (int i = 0; i < MB_GLASS_SLOTS; i++) n += gslots[i].valid ? 1 : 0;
+  for (int i = 0; i < MB_GLASS_SLOTS; i++) n += d3d_passes.gslots[i].valid ? 1 : 0;
   return n;
 }
 
@@ -2655,12 +2655,12 @@ static int render_clear(const float *inst, int32_t count, double scale, int pw, 
   vscale = scale;
   vw = pw / scale;
   vh = ph / scale;
-  int prev_clear = rw->clear, prev_ad = ad_mode;
+  int prev_clear = rw->clear, prev_ad = d3d_passes.ad_mode;
   rw->clear = 1;
-  ad_mode = -1;
+  d3d_passes.ad_mode = -1;
   ID3D11Texture2D *st = fill_vbuf(f, count) ? redrawn_of(pw, ph, count, bg, f, 1) : NULL;
   rw->clear = prev_clear;
-  ad_mode = prev_ad;
+  d3d_passes.ad_mode = prev_ad;
   vw = kw;
   vh = kh;
   vscale = ks;
@@ -2681,21 +2681,21 @@ static void test_glass_slots(void) {
   // 1. A capture kept, shown again from its slot with the very same pixels, and made again as soon as what it is of
   //    changes: an instance under it, the atlas, the ground, a transparent canvas; one of an earlier frame still kept.
   int n = glass_scene(inst, 0.9, 8.0, 60, 40, 80, 60, -1, 0.0);
-  int b0 = glass_blurs;
+  int b0 = d3d_passes.glass_blurs;
   uint8_t *px1 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
   CHECK(px1 != NULL);
-  CHECK(glass_blurs == b0 + 1);
+  CHECK(d3d_passes.glass_blurs == b0 + 1);
   CHECK(valid_slots() == 1);
   check_seam_blurred(px1, PW, "kept");
   // (under the glass away from the seam: the red rect, whitened by the glass's tint, not blurred into blue)
   if (px1) CHECK(px_at(px1, PW, 199, 140)[2] > px_at(px1, PW, 150, 140)[2] + 30);
   uint8_t *px2 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
-  CHECK(glass_blurs == b0 + 1);
+  CHECK(d3d_passes.glass_blurs == b0 + 1);
   CHECK(bgra_diff_bytes(px1, px2, PW, PH) == 0);
   free(px2);
   n = glass_scene(inst, 0.5, 8.0, 60, 40, 80, 60, -1, 0.0);
   uint8_t *px3 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
-  CHECK(glass_blurs == b0 + 2);
+  CHECK(d3d_passes.glass_blurs == b0 + 2);
   CHECK(valid_slots() == 2);
   {
     // (the glass over the left rect: what it shows changed with it)
@@ -2705,30 +2705,30 @@ static void test_glass_slots(void) {
   free(px3);
   n = glass_scene(inst, 0.9, 8.0, 60, 40, 80, 60, -1, 0.0);
   px2 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
-  CHECK(glass_blurs == b0 + 2);
+  CHECK(d3d_passes.glass_blurs == b0 + 2);
   CHECK(bgra_diff_bytes(px1, px2, PW, PH) == 0);
   free(px2);
   g_atlas_overwrite_seq++;
   px2 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
-  CHECK(glass_blurs == b0 + 3);
+  CHECK(d3d_passes.glass_blurs == b0 + 3);
   CHECK(bgra_diff_bytes(px1, px2, PW, PH) == 0);
   free(px2);
   test_atlas_gen++;
   px2 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
-  CHECK(glass_blurs == b0 + 4);
+  CHECK(d3d_passes.glass_blurs == b0 + 4);
   free(px2);
   // (no image under it: an image let go of elsewhere changes nothing it shows)
   test_image_free_gen++;
   px2 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
-  CHECK(glass_blurs == b0 + 4);
+  CHECK(d3d_passes.glass_blurs == b0 + 4);
   free(px2);
   px2 = render_rgba_pixels_of(inst, n, 0.0, 0.0, 0.0, S, PW, PH);
-  CHECK(glass_blurs == b0 + 5);
+  CHECK(d3d_passes.glass_blurs == b0 + 5);
   free(px2);
   CHECK(render_clear(inst, n, S, PW, PH) == 1);
-  CHECK(glass_blurs == b0 + 6);
+  CHECK(d3d_passes.glass_blurs == b0 + 6);
   CHECK(render_clear(inst, n, S, PW, PH) == 1);
-  CHECK(glass_blurs == b0 + 6);
+  CHECK(d3d_passes.glass_blurs == b0 + 6);
   free(px1);
 
   // 2. An image under it: not kept while it has no texture (each frame blurred anew), kept once it has, made again
@@ -2745,25 +2745,25 @@ static void test_glass_slots(void) {
   CHECK(img_srv != NULL);
   glass_free();
   n = glass_scene(inst, 0.9, 8.0, 60, 40, 80, 60, 4, 1.0);
-  b0 = glass_blurs;
+  b0 = d3d_passes.glass_blurs;
   test_image_srv_1 = NULL;
   px1 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
   free(px1);
   px1 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
   free(px1);
-  CHECK(glass_blurs == b0 + 2);
+  CHECK(d3d_passes.glass_blurs == b0 + 2);
   CHECK(valid_slots() == 0);
   test_image_srv_1 = img_srv;
   px1 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
-  CHECK(glass_blurs == b0 + 3);
+  CHECK(d3d_passes.glass_blurs == b0 + 3);
   CHECK(valid_slots() == 1);
   px2 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
-  CHECK(glass_blurs == b0 + 3);
+  CHECK(d3d_passes.glass_blurs == b0 + 3);
   CHECK(bgra_diff_bytes(px1, px2, PW, PH) == 0);
   free(px2);
   test_image_free_gen++;
   px2 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
-  CHECK(glass_blurs == b0 + 4);
+  CHECK(d3d_passes.glass_blurs == b0 + 4);
   CHECK(bgra_diff_bytes(px1, px2, PW, PH) == 0);
   free(px2);
   free(px1);
@@ -2771,7 +2771,7 @@ static void test_glass_slots(void) {
 
   // 3. Never kept: a native view's hole (with a stream composited into the capture, or without), an offscreen layer.
   glass_free();
-  b0 = glass_blurs;
+  b0 = d3d_passes.glass_blurs;
   test_stream_hooks[0] = {7, 1, img_srv, 1ULL};
   test_stream_hook_n = 1;
   n = glass_scene(inst, 0.9, 8.0, 60, 40, 80, 60, 9, (double)MB_VIEW_TEX + 7.0);
@@ -2789,9 +2789,9 @@ static void test_glass_slots(void) {
     px1 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
     free(px1);
   }
-  CHECK(glass_blurs == b0 + 6);
+  CHECK(d3d_passes.glass_blurs == b0 + 6);
   CHECK(valid_slots() == 0);
-  CHECK(slots_total_bytes() == 0);
+  CHECK(slots_total_bytes(&d3d_passes) == 0);
   test_stream_hooks_reset();
 
   // 4. A blur much smaller than the level it was made in (levels grown by a capture of the whole page first) kept in
@@ -2800,35 +2800,35 @@ static void test_glass_slots(void) {
   n = glass_scene(inst, 0.9, 1.0, 2, 2, 196, 146, -1, 0.0);
   px1 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
   free(px1);
-  int big_w = lv[0].w, big_h = lv[0].h;
+  int big_w = d3d_passes.lv[0].w, big_h = d3d_passes.lv[0].h;
   n = glass_scene(inst, 0.9, 1.0, 90, 60, 20, 20, -1, 0.0);
-  b0 = glass_blurs;
+  b0 = d3d_passes.glass_blurs;
   px1 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
-  CHECK(glass_blurs == b0 + 1);
+  CHECK(d3d_passes.glass_blurs == b0 + 1);
   int compact = -1;
   for (int i = 0; i < MB_GLASS_SLOTS; i++) {
-    const GlassSlot *gs = &gslots[i];
+    const WinD3DGlassSlot *gs = &d3d_passes.gslots[i];
     if (gs->valid && gs->grab.w < 200) compact = i;
   }
   CHECK(compact >= 0);
   if (compact >= 0) {
-    const GlassSlot *gs = &gslots[compact];
+    const WinD3DGlassSlot *gs = &d3d_passes.gslots[compact];
     int gw = gs->grab.lw_sk, gh = gs->grab.lh_sk;
-    printf("win_vbuf: glass slot compact %dx%d for blur %dx%d (level %dx%d)\n", gs->bt.w, gs->bt.h, gw, gh, big_w,
+    printf("win_vbuf: glass slot compact %dx%d for blur %dx%d (WinD3DLevel %dx%d)\n", gs->bt.w, gs->bt.h, gw, gh, big_w,
            big_h);
     CHECK(gs->bt.w == ((gw + 63) & ~63) && gs->bt.h == ((gh + 63) & ~63));
     CHECK(gs->bt.w < big_w && gs->bt.h < big_h);
   }
   check_seam_blurred(px1, PW, "compact");
   px2 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
-  CHECK(glass_blurs == b0 + 1);
+  CHECK(d3d_passes.glass_blurs == b0 + 1);
   CHECK(bgra_diff_bytes(px1, px2, PW, PH) == 0);
   free(px2);
   // (the same picture with an offscreen layer under the glass that draws nothing, it having no texture: a capture not
   // kept, shown from its level-sized texture; the compact slot's texels read through its own size are the same)
   n = glass_scene(inst, 0.9, 1.0, 90, 60, 20, 20, 4, (double)MB_LAYER_TEX + 1.0);
   px2 = render_rgba_pixels_of(inst, n, 1.0, 1.0, 1.0, S, PW, PH);
-  CHECK(glass_blurs == b0 + 2);
+  CHECK(d3d_passes.glass_blurs == b0 + 2);
   if (px1 && px2) {
     int differ = 0;
     int most = max_abs_diff(px1, px2, PW, PH, &differ);
@@ -2841,33 +2841,33 @@ static void test_glass_slots(void) {
   // 5. The byte budget: slots past 64 MB let go of, invalid ones first, then the least lately shown; never one shown
   //    in the frame being drawn, nor the one being filled.
   glass_free();
-  gslots_clock = 100;
-  gslots_frame_clock = 50;
+  d3d_passes.gslots_clock = 100;
+  d3d_passes.gslots_frame_clock = 50;
   const int BW = 4096, BH = 1024;  // 16 MB each
   for (int i = 0; i < 5; i++) {
-    gslots[i].bt = level_tex(DXGI_FORMAT_B8G8R8A8_UNORM, BW, BH);
-    gslots[i].valid = 1;
-    gslots[i].used = (unsigned)(10 + i);
+    d3d_passes.gslots[i].bt = level_tex(win_passes(), DXGI_FORMAT_B8G8R8A8_UNORM, BW, BH);
+    d3d_passes.gslots[i].valid = 1;
+    d3d_passes.gslots[i].used = (unsigned)(10 + i);
   }
-  CHECK(gslots[4].bt.t != NULL);
-  gslots[3].valid = 0;
-  CHECK(slots_total_bytes() == (size_t)5 * BW * BH * 4);
-  slots_evict_budget(-1);
-  CHECK(slots_total_bytes() == (size_t)4 * BW * BH * 4);
-  CHECK(gslots[3].bt.t == NULL);
-  CHECK(gslots[0].bt.t != NULL && gslots[1].bt.t != NULL && gslots[2].bt.t != NULL && gslots[4].bt.t != NULL);
-  gslots[0].used = 60;  // shown in the frame being drawn
-  gslots[5].bt = level_tex(DXGI_FORMAT_B8G8R8A8_UNORM, BW, BH);
-  gslots[5].valid = 1;
-  gslots[5].used = 1;
-  slots_evict_budget(5);
-  CHECK(gslots[0].bt.t != NULL && gslots[5].bt.t != NULL);
-  CHECK(gslots[1].bt.t == NULL && !gslots[1].valid);
-  CHECK(gslots[2].bt.t != NULL && gslots[4].bt.t != NULL);
-  CHECK(slots_total_bytes() <= MB_GLASS_CACHE_MAX_BYTES);
+  CHECK(d3d_passes.gslots[4].bt.t != NULL);
+  d3d_passes.gslots[3].valid = 0;
+  CHECK(slots_total_bytes(&d3d_passes) == (size_t)5 * BW * BH * 4);
+  slots_evict_budget(win_passes(), -1);
+  CHECK(slots_total_bytes(&d3d_passes) == (size_t)4 * BW * BH * 4);
+  CHECK(d3d_passes.gslots[3].bt.t == NULL);
+  CHECK(d3d_passes.gslots[0].bt.t != NULL && d3d_passes.gslots[1].bt.t != NULL && d3d_passes.gslots[2].bt.t != NULL && d3d_passes.gslots[4].bt.t != NULL);
+  d3d_passes.gslots[0].used = 60;  // shown in the frame being drawn
+  d3d_passes.gslots[5].bt = level_tex(win_passes(), DXGI_FORMAT_B8G8R8A8_UNORM, BW, BH);
+  d3d_passes.gslots[5].valid = 1;
+  d3d_passes.gslots[5].used = 1;
+  slots_evict_budget(win_passes(), 5);
+  CHECK(d3d_passes.gslots[0].bt.t != NULL && d3d_passes.gslots[5].bt.t != NULL);
+  CHECK(d3d_passes.gslots[1].bt.t == NULL && !d3d_passes.gslots[1].valid);
+  CHECK(d3d_passes.gslots[2].bt.t != NULL && d3d_passes.gslots[4].bt.t != NULL);
+  CHECK(slots_total_bytes(&d3d_passes) <= MB_GLASS_CACHE_MAX_BYTES);
   glass_free();
-  CHECK(slots_total_bytes() == 0 && valid_slots() == 0);
-  gslots_clock = gslots_frame_clock = 0;
+  CHECK(slots_total_bytes(&d3d_passes) == 0 && valid_slots() == 0);
+  d3d_passes.gslots_clock = d3d_passes.gslots_frame_clock = 0;
 
   if (img_srv) img_srv->Release();
   if (img_tex) img_tex->Release();
@@ -4655,20 +4655,20 @@ int main(int argc, char **argv) {
 
   // 9. Multi-window glass_idle_tick: another window drawing without glass must not free shared glass levels
   //    while window 0 still has glass on screen; once no open window has glass, idle eviction still frees them.
-  CHECK(ensure_levels(16, 16, 16, 16) == 1 && lv_w >= 16);
+  CHECK(ensure_levels(win_passes(), 16, 16, 16, 16) == 1 && d3d_passes.lv_w >= 16);
   render_wins[0].has_glass = 1;
-  glass_idle_frames = 0;
+  d3d_passes.glass_idle_frames = 0;
   for (int i = 0; i < MB_GLASS_IDLE + 10; i++) {
-    glass_drawn = 0;
+    d3d_passes.glass_drawn = 0;
     glass_idle_tick();
   }
-  CHECK(lv_w >= 16);
+  CHECK(d3d_passes.lv_w >= 16);
   render_wins[0].has_glass = 0;
   for (int i = 0; i < MB_GLASS_IDLE; i++) {
-    glass_drawn = 0;
+    d3d_passes.glass_drawn = 0;
     glass_idle_tick();
   }
-  CHECK(lv_w == 0);
+  CHECK(d3d_passes.lv_w == 0);
 
   if (failed) return 1;
 
@@ -7054,33 +7054,33 @@ int main(int argc, char **argv) {
 
         RenderWin *side = &render_wins[0];
         side->has_glass = 1;
-        CHECK(ensure_ad_tex(side));
+        CHECK(ensure_ad_tex(win_passes(), side));
         ID3D11Texture2D *adaptive = side->ad_tex[0].t;
         side->ad_cur_mask = 1;
         side->ad_settling = 1;
         mb_render_set_size(1024, 768, 1024.0, 768.0, 1.0);
-        CHECK(ensure_levels(1024, 768, 1024, 768) && ensure_lens_levels(1024, 768));
-        CHECK(ensure_blur_layer(0, 1024, 768) && ensure_blur_py(1024, 768));
+        CHECK(ensure_levels(win_passes(), 1024, 768, 1024, 768) && ensure_lens_levels(win_passes(), 1024, 768));
+        CHECK(ensure_blur_layer(win_passes(), 0, 1024, 768) && ensure_blur_py(win_passes(), 1024, 768));
         CHECK(SUCCEEDED(dev->CreateBuffer(&bd, NULL, &layer_vbuf)));
         layer_vbuf_cap = 256;
         rw->has_glass = 1;
         uint32_t trims2 = dxgi3_trim_count;
         CHECK(mb_render_clear_visual(1) == 1);
-        CHECK(!lv[0].t && !lens_lv[0].t && !lv_w && !lens_w);
-        CHECK(!bl_lv[0].t && !bl_py[0].t && !bl_w && !bl_py_w);
+        CHECK(!d3d_passes.lv[0].t && !d3d_passes.lens_lv[0].t && !d3d_passes.lv_w && !d3d_passes.lens_w);
+        CHECK(!d3d_passes.bl_lv[0].t && !d3d_passes.bl_py[0].t && !d3d_passes.bl_w && !d3d_passes.bl_py_w);
         CHECK(!layer_vbuf && !layer_vbuf_cap);
         CHECK(!rw->has_glass && dxgi3_trim_count == trims2 + 1);
         CHECK(side->ad_tex[0].t == adaptive && side->ad_cur_mask == 1 && side->ad_settling);
         CHECK(side->has_glass && side->visual_cleared == 0);
         CHECK(mb_render_clear_visual(1) == 1 && dxgi3_trim_count == trims2 + 1);
         mb_render_set_size(128, 128, 128.0, 128.0, 1.0);
-        CHECK(ensure_levels(128, 128, 128, 128));
-        CHECK(ensure_blur_layer(0, 128, 128) && ensure_blur_py(128, 128));
+        CHECK(ensure_levels(win_passes(), 128, 128, 128, 128));
+        CHECK(ensure_blur_layer(win_passes(), 0, 128, 128) && ensure_blur_py(win_passes(), 128, 128));
         CHECK(mb_render_clear_visual(1) == 1 && dxgi3_trim_count == trims2 + 1);
-        CHECK(lv[0].t && bl_lv[0].t && bl_py[0].t);
+        CHECK(d3d_passes.lv[0].t && d3d_passes.bl_lv[0].t && d3d_passes.bl_py[0].t);
         side->has_glass = 0;
         CHECK(mb_render_clear_visual(1) == 1 && dxgi3_trim_count == trims2 + 1);
-        CHECK(!lv[0].t && !bl_lv[0].t && !bl_py[0].t);
+        CHECK(!d3d_passes.lv[0].t && !d3d_passes.bl_lv[0].t && !d3d_passes.bl_py[0].t);
         mb_render_set_size(1024, 768, 1024.0, 768.0, 1.0);
         c1.resize_hr = E_FAIL;
         CHECK(mb_render_clear_visual(1) == 1 && chain_w == 1024 && dxgi3_trim_count == trims2 + 1);

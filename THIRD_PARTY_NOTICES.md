@@ -55,7 +55,8 @@ retain their respective copyright notices and licenses:
 
 - **Files**: `packages/host/native/apple_render.m`,
   `packages/host/native/gles_render.h`, `packages/host/native/win_render.cpp`,
-  `packages/host/native/win_d3d_core.h`, `packages/host/native/win_shaders_baked.h`, `web/host.js`.
+  `packages/host/native/win_d3d_core.h`, `packages/host/native/win_d3d_passes.h`,
+  `packages/host/native/win_shaders_baked.h`, `web/host.js`.
 - **Source**: <https://github.com/whynotmake-it/flutter_liquid_glass/tree/8e1e7d649bcc220312ba3d3493cfaf76a91382f2/packages/liquid_glass_renderer>
 - **License**: Apache-2.0 (full text in [`LICENSES/Apache-2.0.txt`](LICENSES/Apache-2.0.txt))
 - **Copyright**: `Copyright 2025, Tim Lehmann for whynotmake.it`
