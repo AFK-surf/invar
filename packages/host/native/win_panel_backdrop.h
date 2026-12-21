@@ -13,6 +13,8 @@ void mb_win_panel_backdrop_invalidate_support(void);
 int mb_win_panel_backdrop_set_unchecked(HWND hwnd, int w, int h, float radius_px);
 int mb_win_panel_backdrop_set_rect_unchecked(HWND hwnd, int sw, int sh, float x, float y, float w, float h,
                                              float radius_px);
+// Called after each thread's panel state is torn down (shutting_down: during process exit).
+void mb_win_panel_backdrop_test_set_dtor_cb(void (*cb)(int shutting_down, int had_live));
 #endif
 int mb_win_panel_backdrop_set(HWND hwnd, int w, int h, float radius_px, int active);
 int mb_win_panel_backdrop_set_rect(HWND hwnd, int sw, int sh, float x, float y, float w, float h, float radius_px,
