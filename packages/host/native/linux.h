@@ -12,10 +12,10 @@ typedef void (*mb_text_fn)(int32_t, int32_t, moonbit_string_t, int32_t, int32_t)
 typedef void (*mb_back_fn)(int32_t, int32_t, double, double, int32_t);
 typedef int32_t (*mb_window_key_fn)(int32_t, int32_t, int32_t);
 typedef void (*mb_outside_fn)(int32_t, int32_t, int32_t);
-// the kinds of what the host does for the app, named as packages/ui/src/hostcall.pion's outside_* (this host has no gallery,
-// marks or update of its own yet)
-enum { MB_OUTSIDE_IMAGE = 1, MB_OUTSIDE_VIEW = 2, MB_OUTSIDE_PICK = 3, MB_OUTSIDE_GRAB = 6, MB_OUTSIDE_UPDATE = 7,
-       MB_OUTSIDE_STREAM = 8, MB_OUTSIDE_CLIP = 9, MB_OUTSIDE_POSTED = 11,
+// the kinds of what the host does for the app, named as packages/ui/src/hostcall.pion's outside_* (this host has no gallery
+// or update of its own yet)
+enum { MB_OUTSIDE_IMAGE = 1, MB_OUTSIDE_VIEW = 2, MB_OUTSIDE_PICK = 3, MB_OUTSIDE_MARKS = 5, MB_OUTSIDE_GRAB = 6,
+       MB_OUTSIDE_UPDATE = 7, MB_OUTSIDE_STREAM = 8, MB_OUTSIDE_CLIP = 9, MB_OUTSIDE_POSTED = 11,
        MB_OUTSIDE_STOOD = 13, MB_OUTSIDE_WINDOW = 17, MB_OUTSIDE_SPACE = 18, MB_OUTSIDE_KEY_UP = 19,
        MB_OUTSIDE_MIC = 20, MB_OUTSIDE_TILT = 21, MB_OUTSIDE_GPU_RESET = 22, MB_OUTSIDE_NOTICE = 24,
        MB_OUTSIDE_MIDI = 25 };
@@ -71,6 +71,7 @@ int mb_image_mips(int id);
 void mb_images_upload(void);
 void mb_images_wait_decoded(double ms);
 void mb_images_tell(mb_outside_fn f);
+void mb_marks_tell(mb_outside_fn f);
 // a new context: the textures of the old one gone, made again from the pictures kept
 void mb_images_lost(void);
 // streams (packages/hostapi/src/stream.pion): an instance's image MB_STREAM_TEX + its id is its picture now

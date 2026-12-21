@@ -839,8 +839,8 @@ linux_image_test() {
     # shellcheck disable=SC2046
     cc_link "$CC" packages/host/tests/linux_image_test.c "$OUT_DIR/linux_image_test" \
       -O1 -g -Wall -Wno-unused-function -fsanitize=address,undefined -fno-sanitize-recover=all \
-      -Ipackages/host/compat -Ipackages/host/native $(pkg-config --cflags gdk-pixbuf-2.0 cairo epoxy gio-2.0) \
-      -- -fsanitize=address,undefined -fno-sanitize-recover=all $(pkg-config --libs gdk-pixbuf-2.0 cairo epoxy gio-2.0) \
+      -Ipackages/host/compat -Ipackages/host/native $(pkg-config --cflags gdk-pixbuf-2.0 cairo pangocairo epoxy gio-2.0) \
+      -- -fsanitize=address,undefined -fno-sanitize-recover=all $(pkg-config --libs gdk-pixbuf-2.0 cairo pangocairo epoxy gio-2.0) \
       -ldl -lm -pthread
   fi
   run_t env ASAN_OPTIONS=detect_leaks=0 LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS=1 \

@@ -25,6 +25,16 @@ static int wakes_now(void) { return __atomic_load_n(&wakes, __ATOMIC_SEQ_CST); }
 
 #include "linux_image.c"
 
+moonbit_bytes_t moonbit_make_bytes(int32_t len, int fill) {
+  size_t n = len > 0 ? (size_t)len : 0u;
+  uint32_t *hdr = calloc(1, 8 + n);
+  hdr[0] = (uint32_t)n;
+  hdr[1] = 1;
+  uint8_t *p = (uint8_t *)(hdr + 2);
+  if (n > 0 && fill != 0) memset(p, fill, n);
+  return p;
+}
+
 // every decode on the pool finished, its wake made (work wakes the app after it lets go of the lock: a decode settled is
 // not yet one whose wake was counted), a new pool for what follows
 static void pool_drain(void) {
@@ -49,6 +59,23 @@ static void tell_cb(int32_t kind, int32_t id, int32_t state) {
   told++;
   told_id = id;
   told_state = state;
+}
+
+static int marks_told, marks_told_id, marks_told_state;
+static void marks_tell_cb(int32_t kind, int32_t id, int32_t state) {
+  if (kind != MB_OUTSIDE_MARKS) return;
+  marks_told++;
+  marks_told_id = id;
+  marks_told_state = state;
+}
+
+static int wait_marks_done(int32_t id) {
+  for (int i = 0; i < 500; i++) {
+    int st = mb_host_marks_state(id);
+    if (st != 0) return st;
+    usleep(5000);
+  }
+  return 0;
 }
 
 static void put_le32(uint8_t *p, uint32_t v) {
@@ -279,6 +306,107 @@ int main(void) {
     mb_host_image_free(c);
     mb_host_image_free(d);
     free(raw);
+  }
+
+  // 5. draw_marks: all mark kinds (box, arrow, pen, words) + numbered pins, scaled coordinates,
+  //    determinism, MB_OUTSIDE_MARKS notification, and invalid-input error paths.
+  {
+    const int MW = 120, MH = 80;
+    cairo_surface_t *base = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, MW, MH);
+    cairo_t *bcr = cairo_create(base);
+    cairo_set_source_rgb(bcr, 0.25, 0.25, 0.25);
+    cairo_paint(bcr);
+    cairo_destroy(bcr);
+    cairo_surface_flush(base);
+    GByteArray *src_png = g_byte_array_new();
+    CHECK(cairo_surface_write_to_png_stream(base, mk_png_write, src_png) == CAIRO_STATUS_SUCCESS);
+    cairo_surface_destroy(base);
+    CHECK(src_png->len > 8);
+
+    const char *spec =
+        "{\"w\":60,\"h\":40,\"marks\":["
+        "{\"kind\":\"box\",\"color\":4278190335,\"halo\":4294967295,\"w\":2,\"pts\":[4,4,26,20],\"n\":1},"
+        "{\"kind\":\"arrow\",\"color\":16711935,\"halo\":4294967295,\"w\":2,\"pts\":[30,8,54,28],\"n\":2},"
+        "{\"kind\":\"pen\",\"color\":65535,\"halo\":4294967295,\"w\":2,\"pts\":[6,30,16,24,26,34,36,28],\"n\":0},"
+        "{\"kind\":\"words\",\"color\":4294902015,\"halo\":255,\"w\":8,\"pts\":[8,18],\"text\":\"Hi 中文\",\"n\":0}"
+        "]}";
+
+    marks_told = 0;
+    int32_t mid1 = mb_marks_start_raw(src_png->data, src_png->len, spec, strlen(spec));
+    CHECK(mid1 > 0);
+    CHECK(wait_marks_done(mid1) == 1);
+    mb_marks_tell(marks_tell_cb);
+    CHECK(marks_told == 1 && marks_told_id == mid1 && marks_told_state == 1);
+
+    uint8_t *out1 = NULL;
+    size_t out1_len = 0;
+    CHECK(mb_marks_take_png_raw(mid1, &out1, &out1_len) == 1);
+    CHECK(out1 != NULL && out1_len > 8);
+    CHECK(memcmp(out1, "\x89PNG\r\n\x1a\n", 8) == 0);
+    CHECK(mb_host_marks_state(mid1) == -1);
+    uint8_t *again = NULL;
+    size_t again_len = 0;
+    CHECK(mb_marks_take_png_raw(mid1, &again, &again_len) == 0);
+
+    // Decode output PNG and verify dimensions + modified pixels
+    GdkPixbufLoader *dl = gdk_pixbuf_loader_new();
+    CHECK(gdk_pixbuf_loader_write(dl, out1, out1_len, NULL));
+    CHECK(gdk_pixbuf_loader_close(dl, NULL));
+    GdkPixbuf *dpb = gdk_pixbuf_loader_get_pixbuf(dl);
+    CHECK(dpb != NULL);
+    if (dpb) {
+      CHECK(gdk_pixbuf_get_width(dpb) == MW && gdk_pixbuf_get_height(dpb) == MH);
+      const guchar *px = gdk_pixbuf_read_pixels(dpb);
+      int st = gdk_pixbuf_get_rowstride(dpb);
+      int ch = gdk_pixbuf_get_n_channels(dpb);
+      int changed = 0;
+      for (int y = 0; y < MH; y++) {
+        const guchar *r = px + (size_t)y * (size_t)st;
+        for (int x = 0; x < MW; x++) {
+          if (abs((int)r[x * ch] - 64) > 10 || abs((int)r[x * ch + 1] - 64) > 10 ||
+              abs((int)r[x * ch + 2] - 64) > 10) {
+            changed++;
+          }
+        }
+      }
+      CHECK(changed > 100);
+    }
+    g_object_unref(dl);
+
+    // Determinism across two runs
+    int32_t mid2 = mb_marks_start_raw(src_png->data, src_png->len, spec, strlen(spec));
+    CHECK(mid2 > 0 && wait_marks_done(mid2) == 1);
+    uint8_t *out2 = NULL;
+    size_t out2_len = 0;
+    CHECK(mb_marks_take_png_raw(mid2, &out2, &out2_len) == 1);
+    CHECK(out2_len == out1_len && memcmp(out1, out2, out1_len) == 0);
+    free(out1);
+    free(out2);
+
+    // Invalid JSON -> fails (-1) and tells MB_OUTSIDE_MARKS
+    marks_told = 0;
+    int32_t bad_json = mb_marks_start_raw(src_png->data, src_png->len, "{not json", 9);
+    CHECK(bad_json > 0 && wait_marks_done(bad_json) == -1);
+    mb_marks_tell(marks_tell_cb);
+    CHECK(marks_told == 1 && marks_told_id == bad_json && marks_told_state == -1);
+
+    // Invalid image bytes -> fails (-1)
+    const uint8_t junk[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    int32_t bad_img = mb_marks_start_raw(junk, sizeof junk, spec, strlen(spec));
+    CHECK(bad_img > 0 && wait_marks_done(bad_img) == -1);
+
+    // Empty / invalid id guards
+    CHECK(mb_marks_start_raw(NULL, 0, spec, strlen(spec)) == 0);
+    CHECK(mb_host_marks_state(0) == -1);
+    CHECK(mb_host_marks_state(-1) == -1);
+    CHECK(mb_host_marks_state(99999) == -1);
+
+    g_byte_array_free(src_png, TRUE);
+    if (marks_pool) {
+      g_thread_pool_free(marks_pool, FALSE, TRUE);
+      marks_pool = NULL;
+    }
+    printf("linux_image_test: draw_marks ok\n");
   }
 
   eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
