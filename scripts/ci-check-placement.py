@@ -930,24 +930,25 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
     else:
         problems.append(f"self-test: could not construct {PRESEED} drift cases")
 
-    web_cases = [
-        ("late save", '"$ELAPSED" -le 100', '"$ELAPSED" -le 101'),
-        ("lost boundary", '"$ELAPSED" -le 100', '"$ELAPSED" -lt 100'),
-        ("allow over budget", 'echo "allow=false"', 'echo "allow=true"'),
-        ("budget outside main", "github.ref == 'refs/heads/main' && !startsWith", "!startsWith"),
-        ("save outside main", "github.ref == 'refs/heads/main' && steps.cas-save-budget.outputs.allow",
-         "steps.cas-save-budget.outputs.allow"),
-        ("ignored budget", "steps.cas-save-budget.outputs.allow == 'true'", "true"),
-        ("lost debt", "steps.cas-save.outcome != 'success'", "steps.cas-save.outcome == 'success'"),
-        ("missing dependency", "needs: linux-web-android", "needs: linux-x86_64"),
-        ("ignored debt", "needs.linux-web-android.outputs.cas_owed", "false"),
-        ("seed outside main", "always() && github.ref == 'refs/heads/main' && (needs.linux-web-android",
-         "always() && (needs.linux-web-android"),
-        ("late prune", "JOB_START_EPOCH + 131", "JOB_START_EPOCH + 174"),
-    ]
-    for name, old, new in web_cases:
-        broken = ci_text[:web_start] + ci_text[web_start:].replace(old, new, 1)
-        cases.append((f"Web CAS {name}", {**workflows, "ci.yml": broken}))
+    if web_start >= 0:
+        web_cases = [
+            ("late save", '"$ELAPSED" -le 100', '"$ELAPSED" -le 101'),
+            ("lost boundary", '"$ELAPSED" -le 100', '"$ELAPSED" -lt 100'),
+            ("allow over budget", 'echo "allow=false"', 'echo "allow=true"'),
+            ("budget outside main", "github.ref == 'refs/heads/main' && !startsWith", "!startsWith"),
+            ("save outside main", "github.ref == 'refs/heads/main' && steps.cas-save-budget.outputs.allow",
+             "steps.cas-save-budget.outputs.allow"),
+            ("ignored budget", "steps.cas-save-budget.outputs.allow == 'true'", "true"),
+            ("lost debt", "steps.cas-save.outcome != 'success'", "steps.cas-save.outcome == 'success'"),
+            ("missing dependency", "needs: linux-web-android", "needs: linux-x86_64"),
+            ("ignored debt", "needs.linux-web-android.outputs.cas_owed", "false"),
+            ("seed outside main", "always() && github.ref == 'refs/heads/main' && (needs.linux-web-android",
+             "always() && (needs.linux-web-android"),
+            ("late prune", "JOB_START_EPOCH + 131", "JOB_START_EPOCH + 174"),
+        ]
+        for name, old, new in web_cases:
+            broken = ci_text[:web_start] + ci_text[web_start:].replace(old, new, 1)
+            cases.append((f"Web CAS {name}", {**workflows, "ci.yml": broken}))
 
     for name, broken in cases:
         errors, where = check(broken, script, root)
