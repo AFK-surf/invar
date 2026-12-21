@@ -416,16 +416,55 @@ fn od_drawn(items : Array[OdItem], rows : Map[Int, FixedArray[Float]]) -> Array[
   out
 }
 
-/// What is drawn over point (x, y), in order, as one number.
-fn od_over(drawn : Array[(Rect, Int64)], x : Double, y : Double) -> Int64 {
-  let mut h = fnv_offset_val
-  for e in drawn {
-    let (r, id) = e
-    if x >= r.x0 && x < r.x1 && y >= r.y0 && y < r.y1 {
-      h = (h ^ id) * fnv_prime_val
+/// First sample at or above the edge, clamped to the grid. The samples are 1, 3, 5, ...
+fn od_first(edge : Double, count : Int) -> Int {
+  let mut lo = 0
+  let mut hi = count
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    if (2 * mid + 1).to_double() < edge {
+      lo = mid + 1
+    } else {
+      hi = mid
     }
   }
-  h
+  lo
+}
+
+/// Accumulate each half-open rectangle over just its samples, in draw order.
+fn od_grid(drawn : Array[(Rect, Int64)]) -> FixedArray[Int64] {
+  let grid = FixedArray::make(200 * 300, fnv_offset_val)
+  for e in drawn {
+    let (r, id) = e
+    if !(r.x0 < r.x1 && r.y0 < r.y1) {
+      continue
+    }
+    let left = od_first(r.x0, 200)
+    let right = od_first(r.x1, 200)
+    for row in od_first(r.y0, 300)..<od_first(r.y1, 300) {
+      let base = row * 200
+      for i in (base + left)..<(base + right) {
+        grid[i] = (grid[i] ^ id) * fnv_prime_val
+      }
+    }
+  }
+  grid
+}
+
+fn od_compare(was : FixedArray[Int64], now : FixedArray[Int64], parts : Array[(Double, Double, Double, Double)], seed : Int, step : Int) -> Unit {
+  for i in 0..<now.length() {
+    if was[i] != now[i] {
+      let x = (2 * (i % 200) + 1).to_double()
+      let y = (2 * (i / 200) + 1).to_double()
+      if !od_in_parts(parts, x, y) {
+        od_check(
+          false,
+          "seed " + seed.to_string() + " step " + step.to_string() + ": (" + x.to_string() + ", " + y.to_string() +
+          ") drawn otherwise, not drawn again",
+        )
+      }
+    }
+  }
 }
 
 fn od_in_parts(parts : Array[(Double, Double, Double, Double)], x : Double, y : Double) -> Bool {
@@ -479,7 +518,7 @@ test "list own diff: frame after frame, every point drawn otherwise is drawn aga
     items.push(od_own(od_box(10.0, 570.0, 380.0, 20.0, 0.3)))
     let n = od_list(d, 100, items)
     let _ = od_next(d, od_frame(100, n))
-    let mut was = od_drawn(items, rows)
+    let mut was = od_grid(od_drawn(items, rows))
     for step in 0..<40 {
       let ops = 1 + rng.below(2)
       for _op in 0..<ops {
@@ -539,26 +578,12 @@ test "list own diff: frame after frame, every point drawn otherwise is drawn aga
       }
       let n = od_list(d, 100, items)
       let parts = od_next(d, od_frame(100, n))
-      let now = od_drawn(items, rows)
+      let now = od_grid(od_drawn(items, rows))
       if lr_whole(parts) {
         whole += 1
       } else {
         said += 1
-        let mut y = 1.0
-        while y < 600.0 {
-          let mut x = 1.0
-          while x < 400.0 {
-            if od_over(was, x, y) != od_over(now, x, y) {
-              od_check(
-                od_in_parts(parts, x, y),
-                "seed " + seed.to_string() + " step " + step.to_string() + ": (" + x.to_string() + ", " + y.to_string() +
-                ") drawn otherwise, not drawn again",
-              )
-            }
-            x += 2.0
-          }
-          y += 2.0
-        }
+        od_compare(was, now, parts, seed, step)
       }
       was = now
     }
@@ -856,7 +881,7 @@ test "list own diff: frame after frame of rows drawn by other groups, every poin
     }
     let n = od_list(d, 100, items)
     let _ = od_next(d, od_frame(100, n))
-    let mut was = od_drawn(items, rows)
+    let mut was = od_grid(od_drawn(items, rows))
     for step in 0..<40 {
       let gone : Array[Int] = []
       for _op in 0..<(1 + rng.below(2)) {
@@ -942,26 +967,12 @@ test "list own diff: frame after frame of rows drawn by other groups, every poin
         }
       }
       let parts = od_next(d, od_frame(100, n))
-      let now = od_drawn(items, rows)
+      let now = od_grid(od_drawn(items, rows))
       if lr_whole(parts) {
         whole += 1
       } else {
         said += 1
-        let mut y = 1.0
-        while y < 600.0 {
-          let mut x = 1.0
-          while x < 400.0 {
-            if od_over(was, x, y) != od_over(now, x, y) {
-              od_check(
-                od_in_parts(parts, x, y),
-                "seed " + seed.to_string() + " step " + step.to_string() + ": (" + x.to_string() + ", " + y.to_string() +
-                ") drawn otherwise, not drawn again",
-              )
-            }
-            x += 2.0
-          }
-          y += 2.0
-        }
+        od_compare(was, now, parts, seed, step)
       }
       was = now
     }
