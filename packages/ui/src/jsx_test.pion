@@ -1026,6 +1026,58 @@ test "jsx: Text invalid face falls back to mono with zero extra bindings, valid 
   debug_assert(plain_n == 0 && bad0_n == 0 && bad31_n == 0, "invalid face adds zero bindings")
 }
 
+test "jsx: Text face={hostapi::face_code} sets words_face 3 and wins over mono; 2 falls back to mono, 31 refused" {
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root : view::View) {
+    <Text in={root} text="code-face" face={hostapi::face_code} ref_view={fn(v : view::View) { ids.push(v.id()) }} />
+    <Text in={root} text="code-wins" face={3} mono ref_view={fn(v : view::View) { ids.push(v.id()) }} />
+    <Text in={root} text="text-fallback" face={2} mono ref_view={fn(v : view::View) { ids.push(v.id()) }} />
+    <Text in={root} text="sentinel" face={31} ref_view={fn(v : view::View) { ids.push(v.id()) }} />
+  }, w=320.0, h=400.0, scale=1.0)
+  guard view_tree() is Some(tr) else {
+    debug_assert(false, "missing view_tree")
+    return
+  }
+  let drawn : Array[view::Drawn] = []
+  for id in ids {
+    guard tr.drawn_of(id) is Some(d) else {
+      debug_assert(false, "missing drawn")
+      return
+    }
+    drawn.push(d)
+  }
+  debug_assert(drawn[0].runs.is_empty() && drawn[0].words == "code-face" && drawn[0].words_face == 3, "face=face_code sets 3")
+  debug_assert(drawn[1].runs.is_empty() && drawn[1].words == "code-wins" && drawn[1].words_face == 3, "face=3 wins over mono")
+  debug_assert(drawn[2].runs.length() == 1 && drawn[2].runs[0].mono && drawn[2].words_face == 0, "face=2 falls back to mono")
+  debug_assert(drawn[3].runs.is_empty() && drawn[3].words_face == 0, "face=31 refused")
+  t.dispose()
+
+  let count_bindings = fn(mode : Int) -> Int {
+    let tb = Tester::tree(fn(root : view::View) {
+      if mode == 1 {
+        <Text in={root} text="a" face={2} mono />
+      } else if mode == 2 {
+        <Text in={root} text="a" face={31} mono />
+      } else if mode == 3 {
+        <Text in={root} text="a" face={hostapi::face_code} />
+      } else {
+        <Text in={root} text="a" />
+      }
+      for _ in 0..<10 {
+        <Text in={root} text="b" />
+      }
+    }, w=320.0, h=400.0, scale=1.0)
+    let n = match view_tree() {
+      Some(tree) => tree.bindings_held()
+      None => -1
+    }
+    tb.dispose()
+    n
+  }
+  debug_assert(count_bindings(0) == 0 && count_bindings(1) == 0 && count_bindings(2) == 0, "face 2 and 31 add zero bindings")
+  debug_assert(count_bindings(3) == 11, "face 3: one binding a words node, \{count_bindings(3)}")
+}
+
 test "jsx: Text mono combined with center, truncate, lines, wrap, color_by, weight_by" {
   let ids : Array[view::NodeId] = []
   let weight = signals::signal(500)

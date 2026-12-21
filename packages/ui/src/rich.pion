@@ -333,10 +333,21 @@ fn Rich::run_style(self : Rich, run : text::Run) -> Int {
 }
 
 ///|
-/// Local CJK companion override for `run` with resolved `style`: code/mono runs take `code_cjk_override`,
-/// prose runs take `cjk_override`, preventing prose preview hovers from leaking into inline code.
+/// Whether `run` (in `style`, its Rich::run_style) is set as code, so takes the paragraph's `code_cjk_override`: code or
+/// `mono`, or in the code face (`hostapi::face_code`, as a run's own `face` or a subtree's `View::words_face` sets it)
+/// where that face is given (one not given is drawn in the words' own face on every host: prose).
+fn run_uses_code_cjk(run : text::Run, style : Int) -> Bool {
+  run.code ||
+  run.mono ||
+  (style & hostapi::style_mono) != 0 ||
+  (hostapi::face_of_style(style) == hostapi::face_code && face_given(hostapi::face_code))
+}
+
+///|
+/// Local CJK companion override for `run` with resolved `style`: what is set as code (run_uses_code_cjk) takes
+/// `code_cjk_override`, prose runs take `cjk_override`, preventing prose preview hovers from leaking into inline code.
 fn Rich::run_cjk_override(self : Rich, run : text::Run, style : Int) -> Option[view::CjkOverride] {
-  if run.code || (style & hostapi::style_mono) != 0 {
+  if run_uses_code_cjk(run, style) {
     self.code_cjk_override
   } else {
     self.cjk_override
@@ -1582,7 +1593,8 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
     if !cjk && words_cjk(run.text) {
       cjk = true
     }
-    if all_code_or_mono && !(run.code || run.mono) {
+    // (as each run takes its CJK companion, Rich::run_cjk_override; its style worked out only past code and mono)
+    if all_code_or_mono && !(run.code || run.mono) && !run_uses_code_cjk(run, r.run_style(run)) {
       all_code_or_mono = false
     }
   }
@@ -2913,7 +2925,7 @@ fn RichLayout::pieces(self : RichLayout, k : Int) -> Array[(Int, Int, Int)] {
 /// (`w` Cut in a row with less room, a share, a width said), its line breaks spaces unless `breaks` keeps them (code
 /// shown as written); in what scrolls sideways it is as wide as it is, never cut. `words`: what people
 /// and agents wrote (a message, a composer's words), set in the face given for them (faces.pion, @hostapi.face_text) where
-/// there is one. `face`: every run in that face (4 to 30, face_add), where it is given (a face shown in itself).
+/// there is one. `face`: every run in that face (3, @hostapi.face_code, to 30, face_add), where it is given (a face shown in itself).
 /// `tabular`: digits all one width (as Ctx::text's; where unsaid, the theme's for the app's own words, none for what
 /// people wrote or a face shown in itself).
 pub fn Ctx::rich(self : Ctx, runs : Array[text::Run], key? : String, style? : TextStyle, size? : Double, weight? : Int, color? : Int64, line? : Double, line_em? : Double, trim? : Bool, wrap? : Bool, w? : Size, link_color? : Int64, pressed_bg? : Int64, code_color? : Int64, code_bg? : Int64, code_scale? : Double, tracking? : Double, max_lines? : Int, on_link? : (String) -> Unit, on_link_hold? : Option[(String, (Double, Double, Double, Double)) -> Unit], on_link_shown? : Option[(String, String, Int) -> Unit], words? : Bool, face? : Int, tabular? : Bool, breaks? : Bool, allow_ellipsis? : Bool) -> Int {

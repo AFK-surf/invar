@@ -638,7 +638,7 @@ pub fn Spacer(
 /// and layout constraints (`width`, `min_width`, `shrink`, `rigid`, `fill`, `ref_view`).
 /// Deprecated compatibility shims `text_by`, `weight_by`, and `color_by` remain temporarily and take
 /// precedence when supplied.
-/// Passing a valid `face` (`4..=30`) delegates to `View::words_face`, which registers font lookup bindings for
+/// Passing a valid `face` (`3..=30`, `hostapi::face_code` included) delegates to `View::words_face`, which registers font lookup bindings for
 /// subsequent text nodes in the subtree; omitting `face` or passing an out-of-range value adds no font binding.
 pub fn Text(
   parent : view::View,
