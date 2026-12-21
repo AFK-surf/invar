@@ -21,10 +21,47 @@ REUSE_ARCHIVE=0
 INCREMENTAL=1
 COMPILER_ID="cc 1|sdk 1"
 NATIVE_FINGERPRINT="$ROOT/scripts/native-fingerprint.py"
-cc_slot_acquire() { :; }
-cc_slot_release() { :; }
 # shellcheck source=native-build-one.sh
 source "$ROOT/scripts/native-build-one.sh"
+
+# Both pools must return tokens even when every command fails. Run the
+# contenders as separate shells, just like the background test groups.
+native_slots "$WORK" 2 3
+[ ! -e "$WORK/cc" ] && [ ! -e "$WORK/run" ] || exit 1
+cat > "$WORK/slot-probe" <<'PROBE'
+set -eu
+if [ -p /dev/fd/7 ] || [ -p /dev/fd/8 ]; then exit 90; fi
+echo start >> "$1"
+sleep 0.05
+echo end >> "$1"
+exit 23
+PROBE
+for fd in 7 8; do
+  pids=()
+  for ((i=0; i<25; i++)); do
+    (
+      # A lost token should fail the probe instead of hanging the suite.
+      read() { builtin read -t 10 "$@"; }
+      rc=0
+      native_with_slot "$fd" "$BASH" "$WORK/slot-probe" "$WORK/events-$fd" || rc=$?
+      [ "$rc" = 23 ] || { echo "FAIL: slot $fd returned $rc" >&2; exit 1; }
+    ) &
+    pids+=($!)
+  done
+  for pid in "${pids[@]}"; do wait "$pid"; done
+  limit=3
+  if [ "$fd" = 7 ]; then limit=2; fi
+  awk -v limit="$limit" '
+    /^start$/ { active++; count++; if (active > limit) bad=1 }
+    /^end$/   { active--; if (active < 0) bad=1 }
+    END { exit (bad || active || count != 25) }
+  ' "$WORK/events-$fd" || { echo "FAIL: slot $fd concurrency" >&2; exit 1; }
+  for ((i=0; i<limit; i++)); do
+    IFS= read -r -n 1 -t 5 -u "$fd" token || { echo "FAIL: lost slot $fd" >&2; exit 1; }
+  done
+  for ((i=0; i<limit; i++)); do printf '\n' >&"$fd"; done
+done
+echo "OK: compile and test slots bound concurrency and survive failed commands"
 
 w() { mkdir -p "$(dirname "$1")"; printf '%b' "$2" > "$1"; }
 
