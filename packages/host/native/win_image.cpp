@@ -9,6 +9,8 @@
 #include <windows.h>
 #include <objbase.h>
 #include <d3d11.h>
+#include <d2d1.h>
+#include <dwrite.h>
 #include <wincodec.h>
 #include <urlmon.h>
 #include <shlwapi.h>
@@ -28,6 +30,7 @@
 #include "cr_mips.h"
 #include "win.h"
 #include "win_orient.h"
+#include "mini_json.h"
 
 // (the tests fail them on purpose: memory out)
 #ifndef MB_IMAGE_REALLOC
@@ -40,6 +43,8 @@
 #define MB_IMAGE_MALLOC(n) malloc((n))
 #endif
 
+#pragma comment(lib, "d2d1.lib")
+#pragma comment(lib, "dwrite.lib")
 #pragma comment(lib, "windowscodecs.lib")
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "urlmon.lib")
@@ -1393,6 +1398,648 @@ void mb_image_device_restored(void) {
     }
   }
   free(jobs);
+}
+
+}  // extern "C"
+
+// ---------------------------------------------------------------------------
+// Marks drawn onto an image (marks.pion): WIC decode (with EXIF orientation) ->
+// Direct2D + DirectWrite software WIC bitmap render target -> WIC PNG encode,
+// running on the image thread pool so the UI/render thread never blocks.
+
+namespace {
+
+static inline D2D1_COLOR_F mk_color_u32(uint32_t c) {
+  return D2D1::ColorF(((c >> 24) & 0xFFu) / 255.0f, ((c >> 16) & 0xFFu) / 255.0f,
+                      ((c >> 8) & 0xFFu) / 255.0f, (c & 0xFFu) / 255.0f);
+}
+
+static inline D2D1_COLOR_F mk_color(const jv *m, const char *key) {
+  double d = jnum(m, key, 0.0);
+  uint32_t c = (d >= 0.0 && d <= 4294967295.0) ? (uint32_t)d : 0u;
+  return mk_color_u32(c);
+}
+
+static inline double mk_pt(const jv *pts, int i) {
+  if (!pts || pts->kind != 'a' || i < 0 || i >= pts->n || pts->at[i].kind != 'n') return 0.0;
+  return strtod(pts->at[i].s, NULL);
+}
+
+// Custom DirectWrite renderer that strokes or fills glyph outlines via Direct2D path geometries,
+// giving crisp round-joined halo outlines and pixel-aligned fills with full font fallback.
+class MarksTextRenderer final : public IDWriteTextRenderer {
+ public:
+  ID2D1Factory *d2d;
+  ID2D1RenderTarget *rt;
+  ID2D1SolidColorBrush *brush;
+  ID2D1StrokeStyle *stroke_style;
+  FLOAT stroke_w;
+
+  MarksTextRenderer(ID2D1Factory *d2d_, ID2D1RenderTarget *rt_, ID2D1SolidColorBrush *brush_,
+                    ID2D1StrokeStyle *style_, FLOAT stroke_w_)
+      : d2d(d2d_), rt(rt_), brush(brush_), stroke_style(style_), stroke_w(stroke_w_) {}
+
+  STDMETHOD(QueryInterface)(REFIID riid, void **ppv) override {
+    if (!ppv) return E_POINTER;
+    if (riid == __uuidof(IUnknown) || riid == __uuidof(IDWritePixelSnapping) ||
+        riid == __uuidof(IDWriteTextRenderer)) {
+      *ppv = static_cast<IDWriteTextRenderer *>(this);
+      return S_OK;
+    }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+  }
+  STDMETHOD_(ULONG, AddRef)() override { return 1; }
+  STDMETHOD_(ULONG, Release)() override { return 1; }
+
+  STDMETHOD(IsPixelSnappingDisabled)(void *, BOOL *isDisabled) override {
+    *isDisabled = TRUE;
+    return S_OK;
+  }
+  STDMETHOD(GetCurrentTransform)(void *, DWRITE_MATRIX *transform) override {
+    D2D1_MATRIX_3X2_F m;
+    rt->GetTransform(&m);
+    transform->m11 = m._11;
+    transform->m12 = m._12;
+    transform->m21 = m._21;
+    transform->m22 = m._22;
+    transform->dx = m._31;
+    transform->dy = m._32;
+    return S_OK;
+  }
+  STDMETHOD(GetPixelsPerDip)(void *, FLOAT *pixelsPerDip) override {
+    *pixelsPerDip = 1.0f;
+    return S_OK;
+  }
+
+  STDMETHOD(DrawGlyphRun)(void *, FLOAT baselineOriginX, FLOAT baselineOriginY,
+                          DWRITE_MEASURING_MODE measuringMode, DWRITE_GLYPH_RUN const *glyphRun,
+                          DWRITE_GLYPH_RUN_DESCRIPTION const *, IUnknown *) override {
+    if (!glyphRun || glyphRun->glyphCount == 0 || !glyphRun->fontFace) return S_OK;
+    ID2D1PathGeometry *geo = NULL;
+    ID2D1GeometrySink *sink = NULL;
+    HRESULT hr = d2d->CreatePathGeometry(&geo);
+    if (SUCCEEDED(hr)) hr = geo->Open(&sink);
+    if (SUCCEEDED(hr)) {
+      hr = glyphRun->fontFace->GetGlyphRunOutline(
+          glyphRun->fontEmSize, glyphRun->glyphIndices, glyphRun->glyphAdvances, glyphRun->glyphOffsets,
+          glyphRun->glyphCount, glyphRun->isSideways, (glyphRun->bidiLevel % 2) != 0, sink);
+      HRESULT close_hr = sink->Close();
+      if (SUCCEEDED(hr)) hr = close_hr;
+    }
+    if (sink) sink->Release();
+    if (SUCCEEDED(hr)) {
+      D2D1_MATRIX_3X2_F prev;
+      rt->GetTransform(&prev);
+      rt->SetTransform(D2D1::Matrix3x2F::Translation(baselineOriginX, baselineOriginY) * prev);
+      if (stroke_w > 0.0f) {
+        rt->DrawGeometry(geo, brush, stroke_w, stroke_style);
+      } else {
+        rt->FillGeometry(geo, brush);
+      }
+      rt->SetTransform(prev);
+    } else if (stroke_w <= 0.0f) {
+      rt->DrawGlyphRun(D2D1::Point2F(baselineOriginX, baselineOriginY), glyphRun, brush, measuringMode);
+    }
+    if (geo) geo->Release();
+    return S_OK;
+  }
+
+  STDMETHOD(DrawUnderline)(void *, FLOAT, FLOAT, DWRITE_UNDERLINE const *, IUnknown *) override { return S_OK; }
+  STDMETHOD(DrawStrikethrough)(void *, FLOAT, FLOAT, DWRITE_STRIKETHROUGH const *, IUnknown *) override { return S_OK; }
+  STDMETHOD(DrawInlineObject)(void *, FLOAT, FLOAT, IDWriteInlineObject *, BOOL, BOOL, IUnknown *) override {
+    return S_OK;
+  }
+};
+
+static void mk_draw_text(ID2D1Factory *d2d, IDWriteFactory *dw, ID2D1RenderTarget *rt, ID2D1SolidColorBrush *brush,
+                         ID2D1StrokeStyle *round_style, const char *text_utf8, double size, int weight,
+                         D2D1_COLOR_F color, double x, double base, double stroke, int centred) {
+  if (!text_utf8 || !text_utf8[0] || !(size > 0.0)) return;
+  int wlen = MultiByteToWideChar(CP_UTF8, 0, text_utf8, -1, NULL, 0);
+  if (wlen <= 1) return;
+  wchar_t *wtext = (wchar_t *)malloc((size_t)wlen * sizeof(wchar_t));
+  if (!wtext) return;
+  MultiByteToWideChar(CP_UTF8, 0, text_utf8, -1, wtext, wlen);
+  UINT32 nchars = (UINT32)(wlen - 1);
+
+  IDWriteTextFormat *fmt = NULL;
+  IDWriteTextLayout *layout = NULL;
+  if (SUCCEEDED(dw->CreateTextFormat(L"Segoe UI", NULL, (DWRITE_FONT_WEIGHT)weight, DWRITE_FONT_STYLE_NORMAL,
+                                     DWRITE_FONT_STRETCH_NORMAL, (FLOAT)size, L"", &fmt))) {
+    fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    if (SUCCEEDED(dw->CreateTextLayout(wtext, nchars, fmt, 1e6f, 1e6f, &layout))) {
+      DWRITE_LINE_METRICS lm = {};
+      UINT32 line_count = 0;
+      FLOAT baseline = (FLOAT)(size * 0.8);
+      if (SUCCEEDED(layout->GetLineMetrics(&lm, 1, &line_count)) && line_count > 0) baseline = lm.baseline;
+      double ox = x;
+      if (centred) {
+        DWRITE_TEXT_METRICS tm = {};
+        if (SUCCEEDED(layout->GetMetrics(&tm))) ox = x - (double)tm.width * 0.5;
+      }
+      brush->SetColor(color);
+      MarksTextRenderer renderer(d2d, rt, brush, round_style, (FLOAT)(stroke > 0.0 ? stroke : 0.0));
+      layout->Draw(NULL, &renderer, (FLOAT)ox, (FLOAT)(base - (double)baseline));
+      layout->Release();
+    }
+    fmt->Release();
+  }
+  free(wtext);
+}
+
+static ID2D1PathGeometry *mk_pin_geometry(ID2D1Factory *d2d, double x, double y, double size, double inset, double r,
+                                          double point) {
+  double l = x + inset, t = y + inset, rr = x + size - inset, b = y + size - inset;
+  double half = (rr - l) * 0.5;
+  if (half <= 0.0) return NULL;
+  if (r > half) r = half;
+  if (r < 0.0) r = 0.0;
+  if (point > half) point = half;
+  if (point < 0.0) point = 0.0;
+
+  ID2D1PathGeometry *geo = NULL;
+  ID2D1GeometrySink *sink = NULL;
+  if (FAILED(d2d->CreatePathGeometry(&geo))) return NULL;
+  if (FAILED(geo->Open(&sink))) {
+    geo->Release();
+    return NULL;
+  }
+  sink->BeginFigure(D2D1::Point2F((FLOAT)(l + r), (FLOAT)t), D2D1_FIGURE_BEGIN_FILLED);
+  sink->AddLine(D2D1::Point2F((FLOAT)(rr - r), (FLOAT)t));
+  if (r > 0.0)
+    sink->AddArc(D2D1::ArcSegment(D2D1::Point2F((FLOAT)rr, (FLOAT)(t + r)), D2D1::SizeF((FLOAT)r, (FLOAT)r), 0.0f,
+                                  D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+  sink->AddLine(D2D1::Point2F((FLOAT)rr, (FLOAT)(b - r)));
+  if (r > 0.0)
+    sink->AddArc(D2D1::ArcSegment(D2D1::Point2F((FLOAT)(rr - r), (FLOAT)b), D2D1::SizeF((FLOAT)r, (FLOAT)r), 0.0f,
+                                  D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+  sink->AddLine(D2D1::Point2F((FLOAT)(l + point), (FLOAT)b));
+  if (point > 0.0)
+    sink->AddArc(D2D1::ArcSegment(D2D1::Point2F((FLOAT)l, (FLOAT)(b - point)),
+                                  D2D1::SizeF((FLOAT)point, (FLOAT)point), 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                                  D2D1_ARC_SIZE_SMALL));
+  sink->AddLine(D2D1::Point2F((FLOAT)l, (FLOAT)(t + r)));
+  if (r > 0.0)
+    sink->AddArc(D2D1::ArcSegment(D2D1::Point2F((FLOAT)(l + r), (FLOAT)t), D2D1::SizeF((FLOAT)r, (FLOAT)r), 0.0f,
+                                  D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+  sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+  HRESULT hr = sink->Close();
+  sink->Release();
+  if (FAILED(hr)) {
+    geo->Release();
+    return NULL;
+  }
+  return geo;
+}
+
+static int mk_draw_windows(const uint8_t *img_bytes, size_t img_len, const char *json_utf8, uint8_t **out_png,
+                           size_t *out_len) {
+  *out_png = NULL;
+  *out_len = 0;
+  if (!img_bytes || img_len == 0 || img_len > MAXDWORD || !json_utf8) return 0;
+
+  jv root = {};
+  const char *jp = json_utf8;
+  int j_ok = jparse(&jp, &root, 0);
+  if (!j_ok || root.kind != 'o') {
+    jv_free(&root);
+    return 0;
+  }
+
+  IWICImagingFactory *wic = NULL;
+  IWICStream *in = NULL;
+  IWICBitmapDecoder *dec = NULL;
+  IWICBitmapFrameDecode *frame = NULL;
+  IWICBitmapFlipRotator *turn = NULL;
+  IWICFormatConverter *pbgra = NULL;
+  IWICBitmap *wic_bmp = NULL;
+  ID2D1Factory *d2d = NULL;
+  IDWriteFactory *dw = NULL;
+  ID2D1RenderTarget *rt = NULL;
+  ID2D1SolidColorBrush *brush = NULL;
+  ID2D1StrokeStyle *round_style = NULL;
+  IWICFormatConverter *bgra_out = NULL;
+  IStream *out_stream = NULL;
+  IWICBitmapEncoder *enc = NULL;
+  IWICBitmapFrameEncode *put = NULL;
+  int ok = 0;
+
+  if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) &&
+      SUCCEEDED(wic->CreateStream(&in)) &&
+      SUCCEEDED(in->InitializeFromMemory((BYTE *)img_bytes, (DWORD)img_len)) &&
+      SUCCEEDED(wic->CreateDecoderFromStream(in, NULL, WICDecodeMetadataCacheOnDemand, &dec)) &&
+      SUCCEEDED(dec->GetFrame(0, &frame))) {
+    IWICBitmapSource *src = frame;
+    UINT16 o = orientation(frame);
+    if (o != 1) {
+      if (SUCCEEDED(wic->CreateBitmapFlipRotator(&turn)) && SUCCEEDED(turn->Initialize(frame, upright(o)))) {
+        src = turn;
+      } else {
+        src = NULL;
+      }
+    }
+    UINT W = 0, H = 0;
+    if (src && SUCCEEDED(src->GetSize(&W, &H)) && W > 0 && H > 0 && W <= 32768 && H <= 32768 &&
+        (uint64_t)W * (uint64_t)H <= 128ull * 1024ull * 1024ull &&
+        SUCCEEDED(wic->CreateFormatConverter(&pbgra)) &&
+        SUCCEEDED(pbgra->Initialize(src, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, NULL, 0.0,
+                                    WICBitmapPaletteTypeCustom)) &&
+        SUCCEEDED(wic->CreateBitmapFromSource(pbgra, WICBitmapCacheOnLoad, &wic_bmp)) &&
+        SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &d2d)) &&
+        SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                      reinterpret_cast<IUnknown **>(&dw)))) {
+      D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+          D2D1_RENDER_TARGET_TYPE_DEFAULT,
+          D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
+      D2D1_STROKE_STYLE_PROPERTIES sp = D2D1::StrokeStyleProperties(
+          D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND);
+      if (SUCCEEDED(d2d->CreateWicBitmapRenderTarget(wic_bmp, props, &rt)) &&
+          SUCCEEDED(rt->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 1), &brush)) &&
+          SUCCEEDED(d2d->CreateStrokeStyle(&sp, NULL, 0, &round_style))) {
+        double nw = jnum(&root, "w", 0.0);
+        double nh = jnum(&root, "h", 0.0);
+        if (!(nw > 0.0)) nw = (double)W;
+        if (!(nh > 0.0)) nh = (double)H;
+
+        rt->BeginDraw();
+        rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        rt->SetTransform(D2D1::Matrix3x2F::Scale((FLOAT)((double)W / nw), (FLOAT)((double)H / nh)));
+
+        const jv *marks = jget(&root, "marks");
+        if (marks && marks->kind == 'a') {
+          // Pass 1: shapes and words
+          for (int i = 0; i < marks->n; i++) {
+            const jv *m = &marks->at[i];
+            if (m->kind != 'o') continue;
+            const char *kind = jtext(m, "kind");
+            double w = jnum(m, "w", 0.0);
+            const jv *pts = jget(m, "pts");
+            int pcount = (pts && pts->kind == 'a') ? pts->n : 0;
+            D2D1_COLOR_F color = mk_color(m, "color");
+            D2D1_COLOR_F halo = mk_color(m, "halo");
+
+            if (!strcmp(kind, "words") && pcount >= 2) {
+              const char *text = jtext(m, "text");
+              double px = mk_pt(pts, 0);
+              double base = mk_pt(pts, 1) + w * 0.98;
+              mk_draw_text(d2d, dw, rt, brush, round_style, text, w, 600, halo, px, base, w * 0.22, 0);
+              mk_draw_text(d2d, dw, rt, brush, round_style, text, w, 600, color, px, base, 0.0, 0);
+            } else if (pcount >= 2 && w > 0.0) {
+              brush->SetColor(color);
+              if (!strcmp(kind, "box") && pcount >= 4) {
+                double ax = mk_pt(pts, 0), ay = mk_pt(pts, 1);
+                double bx = mk_pt(pts, 2), by = mk_pt(pts, 3);
+                double rx = ax < bx ? ax : bx, ry = ay < by ? ay : by;
+                double rw = fabs(bx - ax), rh = fabs(by - ay);
+                double rad = fmin(w * 1.5, fmin(rw * 0.5, rh * 0.5));
+                D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(
+                    D2D1::RectF((FLOAT)rx, (FLOAT)ry, (FLOAT)(rx + rw), (FLOAT)(ry + rh)), (FLOAT)rad, (FLOAT)rad);
+                rt->DrawRoundedRectangle(&rr, brush, (FLOAT)w, round_style);
+              } else if (!strcmp(kind, "arrow") && pcount >= 4) {
+                double ax = mk_pt(pts, 0), ay = mk_pt(pts, 1);
+                double bx = mk_pt(pts, 2), by = mk_pt(pts, 3);
+                double dx = bx - ax, dy = by - ay, len = hypot(dx, dy);
+                if (len <= 0.0) len = 1.0;
+                double ux = dx / len, uy = dy / len;
+                double size = fmin(w * 5.0, len * 0.6), spread = 0.5;
+                double backX = bx - ux * size, backY = by - uy * size;
+                ID2D1PathGeometry *geo = NULL;
+                ID2D1GeometrySink *sink = NULL;
+                if (SUCCEEDED(d2d->CreatePathGeometry(&geo)) && SUCCEEDED(geo->Open(&sink))) {
+                  sink->BeginFigure(D2D1::Point2F((FLOAT)ax, (FLOAT)ay), D2D1_FIGURE_BEGIN_HOLLOW);
+                  sink->AddLine(D2D1::Point2F((FLOAT)bx, (FLOAT)by));
+                  sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                  sink->BeginFigure(
+                      D2D1::Point2F((FLOAT)(backX - uy * size * spread), (FLOAT)(backY + ux * size * spread)),
+                      D2D1_FIGURE_BEGIN_HOLLOW);
+                  sink->AddLine(D2D1::Point2F((FLOAT)bx, (FLOAT)by));
+                  sink->AddLine(
+                      D2D1::Point2F((FLOAT)(backX + uy * size * spread), (FLOAT)(backY - ux * size * spread)));
+                  sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                  if (SUCCEEDED(sink->Close())) rt->DrawGeometry(geo, brush, (FLOAT)w, round_style);
+                }
+                if (sink) sink->Release();
+                if (geo) geo->Release();
+              } else {
+                int n = pcount / 2;
+                ID2D1PathGeometry *geo = NULL;
+                ID2D1GeometrySink *sink = NULL;
+                if (n >= 1 && SUCCEEDED(d2d->CreatePathGeometry(&geo)) && SUCCEEDED(geo->Open(&sink))) {
+                  sink->BeginFigure(D2D1::Point2F((FLOAT)mk_pt(pts, 0), (FLOAT)mk_pt(pts, 1)),
+                                    D2D1_FIGURE_BEGIN_HOLLOW);
+                  if (n < 3) {
+                    for (int k = 1; k < n; k++)
+                      sink->AddLine(D2D1::Point2F((FLOAT)mk_pt(pts, 2 * k), (FLOAT)mk_pt(pts, 2 * k + 1)));
+                  } else {
+                    for (int k = 1; k < n - 1; k++) {
+                      double x = mk_pt(pts, 2 * k), y = mk_pt(pts, 2 * k + 1);
+                      double nx = mk_pt(pts, 2 * k + 2), ny = mk_pt(pts, 2 * k + 3);
+                      sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(
+                          D2D1::Point2F((FLOAT)x, (FLOAT)y), D2D1::Point2F((FLOAT)((x + nx) * 0.5), (FLOAT)((y + ny) * 0.5))));
+                    }
+                    sink->AddLine(D2D1::Point2F((FLOAT)mk_pt(pts, 2 * n - 2), (FLOAT)mk_pt(pts, 2 * n - 1)));
+                  }
+                  sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                  if (SUCCEEDED(sink->Close())) rt->DrawGeometry(geo, brush, (FLOAT)w, round_style);
+                }
+                if (sink) sink->Release();
+                if (geo) geo->Release();
+              }
+            }
+          }
+
+          // Pass 2: numbered pins over all marks
+          for (int i = 0; i < marks->n; i++) {
+            const jv *m = &marks->at[i];
+            if (m->kind != 'o') continue;
+            int n = (int)jnum(m, "n", 0.0);
+            const jv *pts = jget(m, "pts");
+            int pcount = (pts && pts->kind == 'a') ? pts->n : 0;
+            if (n <= 0 || pcount < 2) continue;
+            double k = jnum(m, "w", 0.0) / 3.0;
+            if (!(k > 0.0)) continue;
+            const char *kind = jtext(m, "kind");
+            double px = mk_pt(pts, 0), py = mk_pt(pts, 1);
+            if (!strcmp(kind, "box") && pcount >= 4) {
+              double bx = mk_pt(pts, 2), by = mk_pt(pts, 3);
+              if (bx < px) px = bx;
+              if (by < py) py = by;
+            }
+            double max_px = nw - 22.0 * k;
+            if (max_px < 2.0 * k) max_px = 2.0 * k;
+            if (px > max_px) px = max_px;
+            if (px < 2.0 * k) px = 2.0 * k;
+            double max_py = nh - 2.0 * k;
+            if (max_py < 22.0 * k) max_py = 22.0 * k;
+            if (py > max_py) py = max_py;
+            if (py < 22.0 * k) py = 22.0 * k;
+
+            double x = px - 2.0 * k, y = py - 22.0 * k, size = 24.0 * k;
+            D2D1_COLOR_F color = mk_color(m, "color");
+            D2D1_COLOR_F halo = mk_color(m, "halo");
+
+            // Soft drop shadow at (0, +2*k) with ~3*k spread (color 0x00000038)
+            static const double sh_spread[4] = {1.5, 1.0, 0.5, 0.0};
+            static const float sh_alpha[4] = {0.03f, 0.05f, 0.07f, 0.09f};
+            for (int si = 0; si < 4; si++) {
+              double ex = sh_spread[si] * k;
+              ID2D1PathGeometry *sh =
+                  mk_pin_geometry(d2d, x - ex, y + 2.0 * k - ex, size + 2.0 * ex, 0.0, 12.0 * k + ex, 3.0 * k + ex * 0.5);
+              if (sh) {
+                brush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, sh_alpha[si]));
+                rt->FillGeometry(sh, brush);
+                sh->Release();
+              }
+            }
+
+            ID2D1PathGeometry *outer = mk_pin_geometry(d2d, x, y, size, 0.0, 12.0 * k, 3.0 * k);
+            if (outer) {
+              brush->SetColor(halo);
+              rt->FillGeometry(outer, brush);
+              outer->Release();
+            }
+            ID2D1PathGeometry *inner = mk_pin_geometry(d2d, x, y, size, 2.0 * k, 10.0 * k, 1.5 * k);
+            if (inner) {
+              brush->SetColor(color);
+              rt->FillGeometry(inner, brush);
+              inner->Release();
+            }
+            char num[32];
+            snprintf(num, sizeof num, "%d", n);
+            mk_draw_text(d2d, dw, rt, brush, round_style, num, 11.0 * k, 650, halo, x + size * 0.5,
+                         y + size * 0.5 + 11.0 * k * 0.36, 0.0, 1);
+          }
+        }
+
+        if (SUCCEEDED(rt->EndDraw())) {
+          // Convert premultiplied BGRA back to straight BGRA for standard PNG encoding
+          if (SUCCEEDED(wic->CreateFormatConverter(&bgra_out)) &&
+              SUCCEEDED(bgra_out->Initialize(wic_bmp, GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, NULL, 0.0,
+                                             WICBitmapPaletteTypeCustom)) &&
+              SUCCEEDED(CreateStreamOnHGlobal(NULL, TRUE, &out_stream)) &&
+              SUCCEEDED(wic->CreateEncoder(GUID_ContainerFormatPng, NULL, &enc)) &&
+              SUCCEEDED(enc->Initialize(out_stream, WICBitmapEncoderNoCache)) &&
+              SUCCEEDED(enc->CreateNewFrame(&put, NULL)) && SUCCEEDED(put->Initialize(NULL)) &&
+              SUCCEEDED(put->WriteSource(bgra_out, NULL)) && SUCCEEDED(put->Commit()) &&
+              SUCCEEDED(enc->Commit())) {
+            HGLOBAL g = NULL;
+            STATSTG st = {};
+            if (SUCCEEDED(GetHGlobalFromStream(out_stream, &g)) &&
+                SUCCEEDED(out_stream->Stat(&st, STATFLAG_NONAME))) {
+              uint64_t m = st.cbSize.QuadPart;
+              if (m > 0 && m <= (uint64_t)0x7fffffff) {
+                const void *p = GlobalLock(g);
+                if (p) {
+                  uint8_t *buf = (uint8_t *)malloc((size_t)m);
+                  if (buf) {
+                    memcpy(buf, p, (size_t)m);
+                    *out_png = buf;
+                    *out_len = (size_t)m;
+                    ok = 1;
+                  }
+                  GlobalUnlock(g);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (put) put->Release();
+  if (enc) enc->Release();
+  if (out_stream) out_stream->Release();
+  if (bgra_out) bgra_out->Release();
+  if (round_style) round_style->Release();
+  if (brush) brush->Release();
+  if (rt) rt->Release();
+  if (dw) dw->Release();
+  if (d2d) d2d->Release();
+  if (wic_bmp) wic_bmp->Release();
+  if (pbgra) pbgra->Release();
+  if (turn) turn->Release();
+  if (frame) frame->Release();
+  if (dec) dec->Release();
+  if (in) in->Release();
+  if (wic) wic->Release();
+  jv_free(&root);
+  return ok;
+}
+
+struct MarksSlot {
+  int state;   // 0 drawing, 1 done, -1 failed or taken
+  int untold;  // finished, not yet reported by mb_marks_tell
+  uint8_t *png;
+  size_t len;
+};
+
+struct MarksWork {
+  int id;
+  uint8_t *img;
+  size_t img_len;
+  char *json;
+};
+
+static MarksSlot *marks_slots = NULL;
+static int nmarks_slots = 0, marks_cap = 0;
+
+static void CALLBACK marks_work_cb(PTP_CALLBACK_INSTANCE, void *ctx) {
+  MarksWork *w = (MarksWork *)ctx;
+  HRESULT co = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+  uint8_t *png = NULL;
+  size_t png_len = 0;
+  int ok = mk_draw_windows(w->img, w->img_len, w->json, &png, &png_len);
+  if (SUCCEEDED(co)) CoUninitialize();
+  EnterCriticalSection(&lock);
+  if (w->id > 0 && w->id < nmarks_slots) {
+    marks_slots[w->id].png = ok ? png : NULL;
+    marks_slots[w->id].len = ok ? png_len : 0;
+    marks_slots[w->id].state = ok ? 1 : -1;
+    marks_slots[w->id].untold = 1;
+    png = NULL;
+  }
+  LeaveCriticalSection(&lock);
+  free(png);
+  free(w->img);
+  free(w->json);
+  free(w);
+  mb_app_wake();
+}
+
+}  // namespace
+
+static int32_t mb_marks_start_raw(const uint8_t *img, size_t img_len, const char *json_utf8, size_t json_len) {
+  setup();
+  MarksWork *w = (MarksWork *)MB_IMAGE_CALLOC(1, sizeof(MarksWork));
+  if (!w) return 0;
+  w->img = (uint8_t *)MB_IMAGE_MALLOC(img_len ? img_len : 1);
+  w->json = (char *)MB_IMAGE_MALLOC(json_len + 1);
+  if (!w->img || !w->json) {
+    free(w->img);
+    free(w->json);
+    free(w);
+    return 0;
+  }
+  if (img && img_len) memcpy(w->img, img, img_len);
+  w->img_len = img_len;
+  if (json_utf8 && json_len) memcpy(w->json, json_utf8, json_len);
+  w->json[json_len] = 0;
+
+  EnterCriticalSection(&lock);
+  if (nmarks_slots == 0) nmarks_slots = 1;  // 0 is none
+  if (nmarks_slots >= marks_cap) {
+    int cap = marks_cap ? marks_cap * 2 : 16;
+    MarksSlot *grown = (MarksSlot *)MB_IMAGE_REALLOC(marks_slots, (size_t)cap * sizeof *marks_slots);
+    if (!grown) {
+      LeaveCriticalSection(&lock);
+      free(w->img);
+      free(w->json);
+      free(w);
+      return 0;
+    }
+    marks_slots = grown;
+    marks_cap = cap;
+  }
+  int id = nmarks_slots++;
+  marks_slots[id] = {};
+  w->id = id;
+  LeaveCriticalSection(&lock);
+
+  if (!TrySubmitThreadpoolCallback(marks_work_cb, w, &pool_env)) {
+    EnterCriticalSection(&lock);
+    marks_slots[id].state = -1;
+    marks_slots[id].untold = 1;
+    LeaveCriticalSection(&lock);
+    free(w->img);
+    free(w->json);
+    free(w);
+    mb_app_wake();
+  }
+  return id;
+}
+
+static int mb_marks_take_png_raw(int32_t id, uint8_t **out_data, size_t *out_len) {
+  *out_data = NULL;
+  *out_len = 0;
+  if (!pool) return 0;
+  EnterCriticalSection(&lock);
+  int ok = 0;
+  if (id > 0 && id < nmarks_slots) {
+    MarksSlot *s = &marks_slots[id];
+    if (s->state == 1) {
+      if (s->png && s->len > 0) {
+        *out_data = s->png;
+        *out_len = s->len;
+        ok = 1;
+      } else {
+        free(s->png);
+      }
+      s->png = NULL;
+      s->len = 0;
+      s->state = -1;
+      s->untold = 0;
+    }
+  }
+  LeaveCriticalSection(&lock);
+  return ok;
+}
+
+extern "C" {
+
+void mb_marks_tell(mb_outside_fn f) {
+  if (!pool) return;
+  EnterCriticalSection(&lock);
+  int n = nmarks_slots;
+  LeaveCriticalSection(&lock);
+  for (int id = 1; id < n; id++) {
+    EnterCriticalSection(&lock);
+    int tell = id < nmarks_slots && marks_slots[id].untold && marks_slots[id].state != 0;
+    int state = tell ? marks_slots[id].state : 0;
+    if (tell) marks_slots[id].untold = 0;
+    LeaveCriticalSection(&lock);
+    if (tell && f) f(MB_OUTSIDE_MARKS, id, state);
+  }
+}
+
+int32_t mb_host_marks_start(moonbit_bytes_t image, moonbit_string_t marks) {
+  int32_t img_len = Moonbit_array_length(image);
+  int32_t u16_len = Moonbit_array_length(marks);
+  char *utf8 = NULL;
+  size_t utf8_len = 0;
+  if (u16_len > 0) {
+    int n = WideCharToMultiByte(CP_UTF8, 0, (const wchar_t *)marks, u16_len, NULL, 0, NULL, NULL);
+    if (n > 0) {
+      utf8 = (char *)MB_IMAGE_MALLOC((size_t)n + 1);
+      if (!utf8) return 0;
+      WideCharToMultiByte(CP_UTF8, 0, (const wchar_t *)marks, u16_len, utf8, n, NULL, NULL);
+      utf8[n] = 0;
+      utf8_len = (size_t)n;
+    }
+  }
+  int32_t id = mb_marks_start_raw((const uint8_t *)image, img_len > 0 ? (size_t)img_len : 0, utf8 ? utf8 : "", utf8_len);
+  free(utf8);
+  return id;
+}
+
+int32_t mb_host_marks_state(int32_t id) {
+  if (!pool) return -1;
+  EnterCriticalSection(&lock);
+  int st = (id > 0 && id < nmarks_slots) ? marks_slots[id].state : -1;
+  LeaveCriticalSection(&lock);
+  return st;
+}
+
+moonbit_bytes_t mb_host_marks_png(int32_t id) {
+  uint8_t *data = NULL;
+  size_t len = 0;
+  int ok = mb_marks_take_png_raw(id, &data, &len);
+  moonbit_bytes_t out = moonbit_make_bytes(ok ? (int32_t)len : 0, 0);
+  if (ok && data && len > 0) memcpy(out, data, len);
+  free(data);
+  return out;
 }
 
 }  // extern "C"

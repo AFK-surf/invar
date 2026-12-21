@@ -24,12 +24,13 @@ typedef void (*mb_text_fn)(int32_t, int32_t, moonbit_string_t, int32_t, int32_t)
 typedef void (*mb_outside_fn)(int32_t, int32_t, int32_t);
 typedef void (*mb_back_fn)(int32_t, int32_t, double, double, int32_t);
 typedef int32_t (*mb_window_key_fn)(int32_t, int32_t, int32_t);
-// the kinds of what the host does for the app, named as packages/ui/src/hostcall.pion's outside_* (this host has no gallery,
-// marks or update of its own yet)
+// the kinds of what the host does for the app, named as packages/ui/src/hostcall.pion's outside_* (this host has no gallery
+// or update of its own yet)
 enum {
   MB_OUTSIDE_IMAGE = 1,
   MB_OUTSIDE_VIEW = 2,
   MB_OUTSIDE_PICK = 3,
+  MB_OUTSIDE_MARKS = 5,
   MB_OUTSIDE_GRAB = 6,
   MB_OUTSIDE_CLIP = 9,
   MB_OUTSIDE_POSTED = 11,
@@ -422,6 +423,7 @@ int mb_stream_grab(int id, mb_stream_grabbed_fn done, void *arg);
 // the images decoded (or failed) since the last call, each told once to f(1, id, state) on the calling thread (the
 // UI thread, between frames: host_native.pion's set_outside); freed ones are not told
 void mb_images_tell(mb_outside_fn f);
+void mb_marks_tell(mb_outside_fn f);
 
 // app (win_app.c): asks for a frame from any thread
 void mb_app_wake(void);
