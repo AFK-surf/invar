@@ -59,14 +59,15 @@ fn lo_ids(from : Int, n : Int) -> Array[Int] {
   out
 }
 
-/// List group `list`: for each of `ids`, `gap` apart, its row's header, then its own instances `own(i, id, y)` (each
-/// with its bits `m`); as many as its header stands for.
-fn lo_list(d : Damage, list : Int, ids : Array[Int], own : (Int, Int, Double) -> Array[FixedArray[Float]], gap~ : Double = 64.0, m~ : Int = 0) -> Int {
+/// List group `list`: for each of `ids`, `gap` apart (from (`x`, `y0`)), its row's header, then its own instances
+/// `own(i, id, y)` (each with its bits `m`); as many as its header stands for.
+fn lo_list(d : Damage, list : Int, ids : Array[Int], own : (Int, Int, Double) -> Array[FixedArray[Float]], gap~ : Double = 64.0, m~ : Int = 0, x~ : Double = 0.0, y0~ : Double = 0.0) -> Int {
   let items : Array[FixedArray[Float]] = []
   let heads : Array[Bool] = []
   for i, id in ids {
-    let y = i.to_double() * gap
+    let y = y0 + i.to_double() * gap
     let h = FixedArray::make(64, 0.0f)
+    h[0] = x.to_float()
     h[1] = y.to_float()
     h[5] = 13.0
     h[12] = Float::from_int(id)
@@ -98,8 +99,9 @@ fn lo_two(_i : Int, _id : Int, y : Double) -> Array[FixedArray[Float]] {
   [lo_icon(24.0, y + 16.0), lo_icon(352.0, y + 16.0)]
 }
 
-/// A frame: a white ground, then list `list`'s header (as many `n`) at (0, `y`), cut to the window; its fade `fade`.
-fn lo_frame(list : Int, n : Int, y~ : Double = 0.0, fade~ : Double = 0.0) -> FixedArray[Float] {
+/// A frame: a white ground, then list `list`'s header (as many `n`) at (0, `y`), cut to the window (to `cut_y1` at the
+/// foot); its fade `fade`.
+fn lo_frame(list : Int, n : Int, y~ : Double = 0.0, fade~ : Double = 0.0, cut_y1~ : Double = 600.0) -> FixedArray[Float] {
   let a = FixedArray::make((1 + n) * 64, 0.0f)
   a[2] = 400.0
   a[3] = 600.0
@@ -116,7 +118,7 @@ fn lo_frame(list : Int, n : Int, y~ : Double = 0.0, fade~ : Double = 0.0) -> Fix
   a[o + 12] = Float::from_int(list)
   a[o + 14] = Float::from_int(n)
   a[o + 18] = 400.0
-  a[o + 19] = 600.0
+  a[o + 19] = cut_y1.to_float()
   a
 }
 
@@ -360,4 +362,257 @@ test "list own shift: glyphs come at the top and the foot are told row by row, n
   lo_check(lo_meets(parts, 24.0, 464.0, 168.0, 488.0), "the foot row's glyphs drawn:" + lo_show(parts))
   lo_check(!lo_meets(parts, 0.0, 120.0, 400.0, 400.0), "the rows between left:" + lo_show(parts))
   lo_check(lo_area(parts) < 400.0 * 64.0 * 2.0 + 2.0 * 2.0 * 160.0 * 40.0, "small (\{lo_area(parts)})")
+}
+
+test "list own shift: scrolled along both ways at 3x, an icon nearing a pixel's edge along both is asked across the corner" {
+  // (rows scrolled 4px left and 64pt up at 3x; row 14's box placed a hair short of a pixel's middle along
+  // both ways in the kept frame and just past it in this one: its pixel one further along each way, the diagonal one)
+  let dx = (-4.0 / 3.0).to_float().to_double()
+  let (ax, ay) = (24.16666603088379, 272.1666564941406)
+  let (bx, by) = (22.83333396911621, 208.1666717529297)
+  lo_check((ax * 3.0 + 0.5).floor() - 4.0 != (bx * 3.0 + 0.5).floor(), "x rounds across the shift")
+  lo_check((ay * 3.0 + 0.5).floor() - 192.0 != (by * 3.0 + 0.5).floor(), "y rounds across the shift")
+  let old = fn(_i : Int, id : Int, y : Double) -> Array[FixedArray[Float]] {
+    if id == 14 { [lo_icon(ax, ay, kind=0)] } else { [lo_icon(24.0, y + 16.0, kind=0)] }
+  }
+  let now = fn(_i : Int, id : Int, y : Double) -> Array[FixedArray[Float]] {
+    if id == 14 { [lo_icon(bx, by, kind=0)] } else { [lo_icon(24.0 + dx, y + 16.0, kind=0)] }
+  }
+  let d = Damage::new()
+  lo_rows(d, lo_ids(10, 12))
+  let n0 = lo_list(d, 100, lo_ids(10, 10), old)
+  lo_next(d, lo_frame(100, n0), 3.0) |> ignore
+  let n1 = lo_list(d, 101, lo_ids(11, 10), now, x=dx)
+  let parts = lo_next(d, lo_frame(101, n1), 3.0)
+  lo_check(d.why() != 5, "not drawn whole (why=\{d.why()})")
+  match d.shift() {
+    Some(s) => lo_check(s.dx_px == -4 && s.dy_px == -192, "4px left, 64pt up (\{s.dx_px}, \{s.dy_px})")
+    None => lo_check(false, "shifted")
+  }
+  // (row 14's box carried: nothing drawn where it is, nor where the shift took the old one)
+  lo_check(!lo_meets(parts, 16.0, 200.0, 56.0, 240.0), "the box on the corner carried left:" + lo_show(parts))
+  lo_check(!lo_meets(parts, 0.0, 64.0, 390.0, 520.0), "the rows left:" + lo_show(parts))
+}
+
+/// No own instances.
+fn lo_none(_i : Int, _id : Int, _y : Double) -> Array[FixedArray[Float]] {
+  []
+}
+
+test "list own shift: own gone from every row, or come to every row, are drawn each where it was or is, not the whole reach" {
+  // (all gone: each icon drawn where the shift took it, the rows' middles between the icons left)
+  let (d, gone) = lo_scroll(lo_two, lo_none)
+  lo_check(d.why() != 5, "gone: not drawn whole (why=\{d.why()})")
+  lo_check(d.shift() is Some(_), "gone: shifted")
+  // (row 14's icons, at 256 + 16 before, taken to 208 by the shift)
+  lo_check(lo_meets(gone, 24.0, 208.0, 48.0, 232.0), "gone: the left icon drawn:" + lo_show(gone))
+  lo_check(lo_meets(gone, 352.0, 208.0, 376.0, 232.0), "gone: the right icon drawn:" + lo_show(gone))
+  lo_check(!lo_meets(gone, 100.0, 64.0, 300.0, 520.0), "gone: the rows' middles left:" + lo_show(gone))
+  // (all come: each icon drawn where it is)
+  let (d2, come) = lo_scroll(lo_none, lo_two)
+  lo_check(d2.why() != 5, "come: not drawn whole (why=\{d2.why()})")
+  lo_check(d2.shift() is Some(_), "come: shifted")
+  lo_check(lo_meets(come, 24.0, 208.0, 48.0, 232.0), "come: the left icon drawn:" + lo_show(come))
+  lo_check(lo_meets(come, 352.0, 208.0, 376.0, 232.0), "come: the right icon drawn:" + lo_show(come))
+  lo_check(!lo_meets(come, 100.0, 64.0, 300.0, 520.0), "come: the rows' middles left:" + lo_show(come))
+  // (gone, then come again a frame later, each frame scrolled a row)
+  let d3 = Damage::new()
+  lo_rows(d3, lo_ids(10, 14))
+  let n0 = lo_list(d3, 100, lo_ids(10, 10), lo_two)
+  lo_next(d3, lo_frame(100, n0), 2.0) |> ignore
+  let n1 = lo_list(d3, 101, lo_ids(11, 10), lo_none)
+  let p1 = lo_next(d3, lo_frame(101, n1), 2.0)
+  lo_check(d3.shift() is Some(_), "then gone: shifted")
+  lo_check(lo_meets(p1, 24.0, 208.0, 48.0, 232.0), "then gone: the icon drawn:" + lo_show(p1))
+  lo_check(!lo_meets(p1, 100.0, 64.0, 300.0, 520.0), "then gone: the rows' middles left:" + lo_show(p1))
+  let n2 = lo_list(d3, 102, lo_ids(12, 10), lo_two)
+  let p2 = lo_next(d3, lo_frame(102, n2), 2.0)
+  lo_check(d3.why() != 5, "then come: not drawn whole (why=\{d3.why()})")
+  lo_check(d3.shift() is Some(_), "then come: shifted")
+  lo_check(lo_meets(p2, 24.0, 144.0, 48.0, 168.0), "then come: the icon drawn:" + lo_show(p2))
+  lo_check(!lo_meets(p2, 100.0, 64.0, 300.0, 520.0), "then come: the rows' middles left:" + lo_show(p2))
+}
+
+test "list own shift: many alike in one place, past the pairs asked, draw all of either frame's own again" {
+  // (two hundred boxes alike in one place in row 14: each of this frame's alike to each of the kept frame's, 40,000
+  // pairs; past the budget the list's own are not told one by one)
+  let heap = fn(_i : Int, id : Int, y : Double) -> Array[FixedArray[Float]] {
+    if id == 14 {
+      let out : Array[FixedArray[Float]] = []
+      for _ in 0..<200 {
+        out.push(lo_icon(100.0, y + 16.0, kind=0))
+      }
+      out
+    } else {
+      []
+    }
+  }
+  let (d, parts) = lo_scroll(heap, heap)
+  lo_check(d.why() != 5, "not drawn whole (why=\{d.why()})")
+  lo_check(d.shift() is Some(_), "shifted")
+  // (the boxes drawn again where they are, as own_reach has them)
+  lo_check(lo_meets(parts, 100.0, 208.0, 124.0, 232.0), "the boxes drawn:" + lo_show(parts))
+  lo_check(!lo_meets(parts, 0.0, 300.0, 400.0, 520.0), "the rows below left:" + lo_show(parts))
+  // (as many fewer, within the budget: each paired in order and carried)
+  let few = fn(_i : Int, id : Int, y : Double) -> Array[FixedArray[Float]] {
+    if id == 14 {
+      let out : Array[FixedArray[Float]] = []
+      for _ in 0..<20 {
+        out.push(lo_icon(100.0, y + 16.0, kind=0))
+      }
+      out
+    } else {
+      []
+    }
+  }
+  let (d2, parts2) = lo_scroll(few, few)
+  lo_check(d2.shift() is Some(_), "few: shifted")
+  lo_check(!lo_meets(parts2, 0.0, 64.0, 400.0, 520.0), "few: the boxes carried left:" + lo_show(parts2))
+}
+
+/// The parts drawn of rows from 10 in list 100, then rows from 11 in list 101 (own `lo_two` with clips cut to
+/// `icon_y1` at the foot, left where they are), each header cut to `cut_y1` at the foot and at `y`, its rows and own `y`
+/// up within it, so each is drawn where it is with the header at 0.
+fn lo_cut_scroll(cut_y1 : Double, icon_y1 : Double, y : Double) -> Array[(Double, Double, Double, Double)] {
+  let own = fn(_i : Int, _id : Int, at : Double) -> Array[FixedArray[Float]] {
+    let a = lo_icon(24.0, at + 16.0)
+    a[19] = icon_y1.to_float()
+    let b = lo_icon(352.0, at + 16.0)
+    b[19] = icon_y1.to_float()
+    [a, b]
+  }
+  let d = Damage::new()
+  lo_rows(d, lo_ids(10, 12))
+  let n0 = lo_list(d, 100, lo_ids(10, 10), own, y0=-y)
+  lo_next(d, lo_frame(100, n0, y~, cut_y1~), 2.0) |> ignore
+  let n1 = lo_list(d, 101, lo_ids(11, 10), own, y0=-y)
+  lo_next(d, lo_frame(101, n1, y~, cut_y1~), 2.0)
+}
+
+test "list own shift: own put by a header moved or cutting them draw as those kept as the header draws them" {
+  // (the header's cut tighter than its own's clips: each clip cut as the header draws it, the same as one cut so)
+  let cut = lo_cut_scroll(500.0, 600.0, 0.0)
+  let kept = lo_cut_scroll(500.0, 500.0, 0.0)
+  lo_check(lo_show(cut) == lo_show(kept), "cut by the header as cut before:" + lo_show(cut) + " vs" + lo_show(kept))
+  lo_check(!lo_meets(cut, 0.0, 64.0, 400.0, 420.0), "cut: the icons carried left:" + lo_show(cut))
+  // (the header moved 8pt down, its own 8pt up within it: as the header at 0)
+  let moved = lo_cut_scroll(500.0, 500.0, 8.0)
+  lo_check(lo_show(moved) == lo_show(kept), "moved by the header as put there:" + lo_show(moved) + " vs" + lo_show(kept))
+}
+
+test "list own shift: the list scroll benchmark's frames shift with every own carried" {
+  // (zz_list_own_bench: what it measures is the list's own paired, each way: a row's 56pt at 3x, nothing between the
+  // strips bared drawn again)
+  let (d, a, b) = zl_setup()
+  for round in 0..<2 {
+    for case in [(b, -168), (a, 168)] {
+      let (f, want) = case
+      let parts = zl_next(d, f)
+      lo_check(d.why() != 5, "\{round}: not drawn whole (why=\{d.why()})")
+      match d.shift() {
+        Some(s) => lo_check(s.dx_px == 0 && s.dy_px == want, "\{round}: shifted \{want}px (\{s.dx_px}, \{s.dy_px})")
+        None => lo_check(false, "\{round}: shifted")
+      }
+      lo_check(!lo_meets(parts, 0.0, 60.0, 400.0, 540.0), "\{round}: the rows between left:" + lo_show(parts))
+      lo_check(lo_area(parts) <= 400.0 * 56.0 * 2.0, "\{round}: the bared strips alone (\{lo_area(parts)}):" + lo_show(parts))
+    }
+  }
+}
+
+test "list own shift: own_raw_ready reads own in place only where the header neither moves nor cuts them" {
+  let raw = FixedArray::make(2 * 64, 0.0f)
+  for k in 0..<2 {
+    raw[k * 64 + 18] = 400.0
+    raw[k * 64 + 19] = 600.0
+  }
+  let hv = lo_frame(100, 2)
+  lo_check(own_raw_ready(raw, 2, hv, 64, true), "the header at 0, cut to the own's clips")
+  lo_check(own_raw_ready(raw, 2, hv, 64, false), "the header at 0, not cutting")
+  let tight = lo_frame(100, 2, cut_y1=500.0)
+  lo_check(!own_raw_ready(raw, 2, tight, 64, true), "the header's cut tighter than an own's clip")
+  raw[64 + 19] = 500.0
+  lo_check(!own_raw_ready(raw, 2, tight, 64, true), "one own still past the cut")
+  raw[19] = 500.0
+  lo_check(own_raw_ready(raw, 2, tight, 64, true), "each own within the cut")
+  let moved = lo_frame(100, 2, y=8.0)
+  lo_check(!own_raw_ready(raw, 2, moved, 64, false), "the header moved")
+}
+
+test "list own shift: an own placed off the numbers along a way the shift does not move is never paired" {
+  // (list_own_try: a vertical shift; x not finite in both frames, the same to the bit: not carried, as span_delta has it)
+  let clean = Rect::{ x0: 0.0, y0: 0.0, x1: 400.0, y1: 600.0 }
+  let keep = ShiftKeep::new()
+  let no_seg : FixedArray[Int] = FixedArray::make(0, 0)
+  let before : FixedArray[Int] = FixedArray::make(1, 0)
+  for x in [0.0 / 0.0, 1.0 / 0.0, 24.0] {
+    let a = lo_icon(x, 272.0, kind=0)
+    let b = lo_icon(x, 208.0, kind=0)
+    list_scratch.run_old.clear()
+    list_scratch.run_new.clear()
+    list_own_try(a, 0, b, 0, 0, no_seg, before, true, [], false, clean, 0.0, -64.0, 0.0, -128.0, 0, -128, 2.0, keep)
+    let want = if x == 24.0 { 1 } else { 0 }
+    lo_check(list_scratch.run_old.length() == want, "x \{x}: paired \{list_scratch.run_old.length()}, want \{want}")
+  }
+  list_scratch.reset()
+}
+
+/// `n` boxes alike at (`x`, `y`).
+fn lo_heap(n : Int, x : Double, y : Double) -> Array[FixedArray[Float]] {
+  let out : Array[FixedArray[Float]] = []
+  for _ in 0..<n {
+    out.push(lo_icon(x, y, kind=0))
+  }
+  out
+}
+
+test "list own shift: the pairs asked of one place each count toward the budget, the last one past it too" {
+  // (row 14: 44 boxes alike in one place in the kept frame and 107 in this one, 4,708 pairs asked, as many as the
+  // budget of 4,096 + 4 * (45 + 108); then row 15's one box, asked alone, the one past it: all drawn again)
+  let old = fn(_i : Int, id : Int, y : Double) -> Array[FixedArray[Float]] {
+    if id == 14 { lo_heap(44, 100.0, y + 16.0) } else if id == 15 { [lo_icon(300.0, y + 16.0, kind=0)] } else { [] }
+  }
+  let now = fn(_i : Int, id : Int, y : Double) -> Array[FixedArray[Float]] {
+    if id == 14 { lo_heap(107, 100.0, y + 16.0) } else if id == 15 { [lo_icon(300.0, y + 16.0, kind=0)] } else { [] }
+  }
+  let (d, parts) = lo_scroll(old, now)
+  lo_check(d.why() != 5, "not drawn whole (why=\{d.why()})")
+  lo_check(d.shift() is Some(_), "shifted")
+  // (row 15 at 4 * 64 = 256 now: its box drawn again with all the list's own)
+  lo_check(lo_meets(parts, 300.0, 272.0, 324.0, 296.0), "row 15's box drawn:" + lo_show(parts))
+  // (one fewer in this frame, 106 x 44 + 1 within the budget: row 15's box carried)
+  let fewer = fn(_i : Int, id : Int, y : Double) -> Array[FixedArray[Float]] {
+    if id == 14 { lo_heap(106, 100.0, y + 16.0) } else if id == 15 { [lo_icon(300.0, y + 16.0, kind=0)] } else { [] }
+  }
+  let (_, parts2) = lo_scroll(old, fewer)
+  lo_check(!lo_meets(parts2, 300.0, 272.0, 324.0, 296.0), "within the budget, row 15's box carried:" + lo_show(parts2))
+}
+
+test "list own shift: own near a pixel's edge asking two places of many alike merge them, past the budget drawn again" {
+  // (3x, scrolled 64pt up: row 14's ten boxes in this frame just past a pixel's middle, asking its pixel and the one
+  // beyond; the kept frame's 1,200 alike, in turn on the one and on the other, 12,000 pairs asked past the budget of
+  // 4,096 + 4 * (1,201 + 11); row 12's one box, before them, so these alone go past it)
+  let old = fn(_i : Int, id : Int, y : Double) -> Array[FixedArray[Float]] {
+    if id == 14 {
+      let out : Array[FixedArray[Float]] = []
+      for k in 0..<1200 {
+        out.push(lo_icon(100.0, if k % 2 == 0 { 272.3 } else { 272.0 }, kind=0))
+      }
+      out
+    } else if id == 12 {
+      [lo_icon(300.0, y + 16.0, kind=0)]
+    } else {
+      []
+    }
+  }
+  let now = fn(_i : Int, id : Int, y : Double) -> Array[FixedArray[Float]] {
+    if id == 14 { lo_heap(10, 100.0, 208.1666717529297) } else if id == 12 { [lo_icon(300.0, y + 16.0, kind=0)] } else { [] }
+  }
+  lo_check(((272.3).to_float().to_double() * 3.0 + 0.5).floor() == 817.0, "the one asked first")
+  lo_check(((272.0).to_float().to_double() * 3.0 + 0.5).floor() == 816.0, "the one beyond")
+  lo_check(((208.1666717529297).to_float().to_double() * 3.0 + 0.5).floor() == 625.0, "this frame's just past it")
+  let (d, parts) = lo_scroll(old, now, scale=3.0)
+  lo_check(d.why() != 5, "not drawn whole (why=\{d.why()})")
+  lo_check(d.shift() is Some(_), "shifted")
+  // (row 12 at 64 now: drawn again with all the list's own)
+  lo_check(lo_meets(parts, 300.0, 80.0, 324.0, 104.0), "row 12's box drawn:" + lo_show(parts))
 }

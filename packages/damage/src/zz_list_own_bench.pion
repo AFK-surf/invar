@@ -1,0 +1,104 @@
+// List scroll benchmark (`pionc bench packages/damage`): one `bench_loop` iteration is one frame of a list of 40 rows
+// at 3x scrolled a row and back (Damage::list_diff_rows), each row's header followed by six instances the list holds
+// of its own (an icon at each end, four glyphs between: 240 of them), each paired across the shift and carried by it
+// (Damage::list_own_pair).
+
+let zl_w : Double = 400.0
+let zl_h : Double = 600.0
+let zl_rows_n : Int = 40
+let zl_gap : Double = 56.0
+
+fn zl_inst(x : Double, y : Double, w : Double, h : Double, kind : Int, tone : Double) -> FixedArray[Float] {
+  let g = make_floats(inst_size, f0)
+  g[0] = x.to_float()
+  g[1] = y.to_float()
+  g[2] = w.to_float()
+  g[3] = h.to_float()
+  g[5] = Float::from_int(kind)
+  g[8] = tone.to_float()
+  g[9] = 0.4
+  g[10] = 0.8
+  g[11] = f1
+  g[18] = zl_w.to_float()
+  g[19] = zl_h.to_float()
+  g
+}
+
+/// List group `list`: rows `from` on, `zl_gap` apart, each its row's header and then its own six.
+fn zl_list(d : Damage, list : Int, from : Int) -> Int {
+  let n = zl_rows_n * 7
+  let g = make_floats(n * inst_size, f0)
+  let moves = FixedArray::make(n, 0)
+  let mut k = 0
+  for i in 0..<zl_rows_n {
+    let y = i.to_double() * zl_gap
+    let id = from + i
+    let o = k * inst_size
+    g[o + 1] = y.to_float()
+    g[o + 5] = 13.0
+    g[o + 12] = Float::from_int(id)
+    g[o + 14] = f1
+    moves[k] = 15
+    k += 1
+    let own = [
+      zl_inst(24.0, y + 14.0, 24.0, 24.0, 0, 0.2),
+      zl_inst(60.0, y + 18.0, 10.0, 16.0, 1, 0.1 + (id % 5).to_double() * 0.1),
+      zl_inst(72.0, y + 18.0, 10.0, 16.0, 1, 0.1 + (id % 3).to_double() * 0.1),
+      zl_inst(84.0, y + 18.0, 10.0, 16.0, 1, 0.1 + (id % 7).to_double() * 0.1),
+      zl_inst(96.0, y + 18.0, 10.0, 16.0, 1, 0.1 + (id % 2).to_double() * 0.1),
+      zl_inst(352.0, y + 14.0, 24.0, 24.0, 0, 0.6),
+    ]
+    for a in own {
+      blit_floats(a, 0, g, k * inst_size, inst_size)
+      k += 1
+    }
+  }
+  d.group_set(list, g, n, moves~)
+  n
+}
+
+/// A frame: a white ground, then list `list`'s header (as many `n`), cut to the window.
+fn zl_frame(list : Int, n : Int) -> FixedArray[Float] {
+  let a = make_floats((1 + n) * inst_size, f0)
+  a[2] = zl_w.to_float()
+  a[3] = zl_h.to_float()
+  a[8] = f1
+  a[9] = f1
+  a[10] = f1
+  a[11] = f1
+  a[18] = zl_w.to_float()
+  a[19] = zl_h.to_float()
+  let o = inst_size
+  a[o + 5] = 13.0
+  a[o + 12] = Float::from_int(list)
+  a[o + 14] = Float::from_int(n)
+  a[o + 18] = zl_w.to_float()
+  a[o + 19] = zl_h.to_float()
+  a
+}
+
+/// A damage holding the rows' groups and two lists, the second scrolled a row on, and a frame of each: the first drawn.
+fn zl_setup() -> (Damage, FixedArray[Float], FixedArray[Float]) {
+  let d = Damage::new()
+  for id in 10..<(11 + zl_rows_n) {
+    let g = zl_inst(16.0, 0.0, 368.0, 52.0, 0, id.to_double() / 100.0)
+    d.group_set(id, g, 1, moves=FixedArray::make(1, 15))
+  }
+  let a = zl_frame(100, zl_list(d, 100, 10))
+  let b = zl_frame(101, zl_list(d, 101, 11))
+  zl_next(d, a) |> ignore
+  (d, a, b)
+}
+
+fn zl_next(d : Damage, a : FixedArray[Float]) -> Array[(Double, Double, Double, Double)] {
+  d.next(a, a.length() / inst_size, zl_w, zl_h, 3.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+}
+
+bench "damage list own scroll 3x" {
+  let (d, a, b) = zl_setup()
+  let mut on = false
+  bench_loop {
+    on = !on
+    black_box(zl_next(d, black_box(if on { b } else { a }))) |> ignore
+  }
+}
