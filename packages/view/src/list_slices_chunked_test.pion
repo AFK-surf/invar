@@ -1,7 +1,34 @@
 import "collections"
 import "signals"
 
-fn check_slice_pages(step : Int, pages : Int) -> Unit {
+///|
+/// The most chunks a list's slices of `n` keys may be kept in: eight over the fewest.
+fn slice_chunk_bound(n : Int) -> Int {
+  (n + 63) / 64 + 8
+}
+
+///|
+/// How many of `now`'s chunks were not among `was`'s (each a reader made anew).
+fn slice_chunks_made(was : Array[SliceChunk], now : Array[SliceChunk]) -> Int {
+  let mut made = 0
+  for c in now {
+    let mut kept = false
+    for o in was {
+      if physical_equal(c.memo, o.memo) {
+        kept = true
+        break
+      }
+    }
+    if !kept {
+      made += 1
+    }
+  }
+  made
+}
+
+///|
+/// `pages` pages of `step` keys put over 3000 one at a time: (counts read, readers made) over all of them.
+fn check_slice_pages(step : Int, pages : Int) -> (Int, Int) {
   let ids = SliceIds::new()
   let full = SliceIds::new()
   ids.on = true
@@ -24,17 +51,26 @@ fn check_slice_pages(step : Int, pages : Int) -> Unit {
   let check = fn(p : Int) {
     let kids = keys(p)
     let expected = signals::untracked(fn() { full.all(kids, fn(k) { values[k].get() }) })
-    if ids.last != expected || ids.chunks.length() > (kids.length() + 63) / 64 + 2 {
+    if ids.last != expected || ids.chunks.length() > slice_chunk_bound(kids.length()) {
       panic("page expansion or chunk bound")
     }
   }
   check(0)
+  let mut read = 0
+  let mut made = 0
   for p in 1..<(pages + 1) {
     calls.clear()
+    let was = ids.chunks
     page.set(p)
     check(p)
-    if calls.length() != step + ((p - 1) * step) % 64 {
-      panic("only the new page and partial head should be read")
+    made += slice_chunks_made(was, ids.chunks)
+    read += calls.length()
+    // (the new page read, each of it, and none of the first 3000)
+    let lo = offset - p * step
+    for k in lo..<(lo + step) {
+      if !calls.contains(k) {
+        panic("new key not read")
+      }
     }
     for k in calls {
       if k >= offset {
@@ -66,12 +102,77 @@ fn check_slice_pages(step : Int, pages : Int) -> Unit {
   }
   stop()
   ids.dispose_chunks()
+  (read, made)
+}
+
+///|
+/// 3000 keys, then `times` keys put at their end one at a time: (counts read, readers made) over all of them.
+fn check_slice_tail(times : Int) -> (Int, Int) {
+  let ids = SliceIds::new()
+  let full = SliceIds::new()
+  ids.on = true
+  full.on = true
+  let calls : Array[Int] = []
+  let count = fn(k : Int) {
+    calls.push(k)
+    1 + k % 3
+  }
+  let keys = collections::arr_makei(3000, fn(i) { i })
+  ids.all_chunked(keys, count) |> ignore
+  let mut read = 0
+  let mut made = 0
+  for i in 0..<times {
+    calls.clear()
+    let was = ids.chunks
+    keys.push(3000 + i)
+    let got = ids.all_chunked(keys, count)
+    if got != full.all(keys, fn(k) { 1 + k % 3 }) || ids.chunks.length() > slice_chunk_bound(keys.length()) {
+      panic("tail expansion or chunk bound")
+    }
+    if !calls.contains(3000 + i) {
+      panic("new tail key not read")
+    }
+    made += slice_chunks_made(was, ids.chunks)
+    read += calls.length()
+  }
+  ids.dispose_chunks()
+  (read, made)
 }
 
 test "slice pages keep full suffix chunks and isolate count changes" {
-  check_slice_pages(20, 5)
-  check_slice_pages(20, 110)
-  check_slice_pages(33, 20)
+  // (merged with the part chunk at the head each time, as it was: step + ((p - 1) * step) % 64 a page)
+  for run in [(20, 5), (20, 110), (33, 20), (40, 8), (40, 20)] {
+    let (step, pages) = run
+    let mut eager = 0
+    for p in 1..<(pages + 1) {
+      eager += step + ((p - 1) * step) % 64
+    }
+    let (read, made) = check_slice_pages(step, pages)
+    if read > eager || read < step * pages {
+      panic("pages of \{step} read \{read} counts, \{eager} merging each time")
+    }
+    if step == 40 && (read != step * pages || made > 2 * pages) {
+      panic("pages of 40 read \{read} counts and made \{made} readers")
+    }
+  }
+}
+
+test "slice chunks merge part chunks at a growing tail only past their bound" {
+  // (8 one after another: each read alone, none merged; 484 merging each time)
+  let (read, made) = check_slice_tail(8)
+  if read != 8 || made != 8 {
+    panic("8 at the tail read \{read} counts and made \{made} readers")
+  }
+  // (merged once past the bound: 520 merging each time)
+  let (read, made) = check_slice_tail(16)
+  if read > 32 || made > 24 {
+    panic("16 at the tail read \{read} counts and made \{made} readers")
+  }
+  // (6724 merging each time with the part chunk before it, 57 to 64 each)
+  let (read, _) = check_slice_tail(200)
+  if read > 200 * 5 {
+    panic("200 at the tail read \{read} counts")
+  }
 }
 
 test "slice chunks agree with full expansion across edits and duplicate keys" {
@@ -82,7 +183,7 @@ test "slice chunks agree with full expansion across edits and duplicate keys" {
   let count = fn(k : Int) { k % 4 }
   let check = fn(kids : Array[Int]) {
     let got = ids.all_chunked(kids, count)
-    if got != full.all(kids, count) || ids.chunks.length() > (kids.length() + 63) / 64 + 2 {
+    if got != full.all(kids, count) || ids.chunks.length() > slice_chunk_bound(kids.length()) {
       panic("edited slice expansion")
     }
     for sid in got {
@@ -110,6 +211,21 @@ test "slice chunks agree with full expansion across edits and duplicate keys" {
     }
     check(edited)
     check(keys)
+  }
+  // (one put in, one taken out and one put for another, each within the run of keys)
+  let edited = list_ids_prefix(keys, 100, 201)
+  edited.push(1000)
+  for j in 100..<200 {
+    edited.push(j)
+  }
+  check(edited)
+  edited.remove(150) |> ignore
+  check(edited)
+  edited[30] = 2000
+  check(edited)
+  for i in 0..<20 {
+    edited.insert(0, 3000 + i)
+    check(edited)
   }
   check([2, 2, 3])
   check([])
@@ -143,5 +259,98 @@ test "disposing a sliced window releases every chunk" {
   }
   if remaining != 0 || calls.v != 0 || !place.slices.chunks.is_empty() {
     panic("disposed window retained slice readers: immediately=\{remaining} calls=\{calls.v} chunks=\{place.slices.chunks.length()}")
+  }
+}
+
+///|
+/// Keys `kids` worked out again on `ids` against the full expansion: (counts read, readers made, readers let go).
+fn slice_chunk_step(ids : SliceIds, full : SliceIds, kids : Array[Int], calls : Array[Int]) -> (Int, Int, Int) {
+  let count = fn(k : Int) {
+    calls.push(k)
+    1 + k % 3
+  }
+  calls.clear()
+  let was = ids.chunks
+  let got = ids.all_chunked(kids, count)
+  if got != full.all(kids, fn(k) { 1 + k % 3 }) || ids.chunks.length() > slice_chunk_bound(kids.length()) {
+    panic("expansion or chunk bound")
+  }
+  let made = slice_chunks_made(was, ids.chunks)
+  // (each reader let go is one of those that were and are not now; one let go reads nothing more)
+  (calls.length(), made, was.length() + made - ids.chunks.length())
+}
+
+test "a page over the first after tail appends reads no full chunk again" {
+  for page in [40, 1] {
+    let ids = SliceIds::new()
+    let full = SliceIds::new()
+    ids.on = true
+    full.on = true
+    let calls : Array[Int] = []
+    let keys = collections::arr_makei(3008, fn(i) { 10000 + i })
+    slice_chunk_step(ids, full, keys, calls) |> ignore
+    for i in 0..<9 {
+      keys.push(20000 + i)
+      slice_chunk_step(ids, full, keys, calls) |> ignore
+    }
+    let paged = collections::arr_makei(page, fn(i) { i })
+    paged.extend(keys)
+    let (read, made, _) = slice_chunk_step(ids, full, paged, calls)
+    for k in calls {
+      if k >= 10000 && k < 13008 {
+        panic("a full chunk read again after a page of \{page}: \{read} counts")
+      }
+    }
+    if read > page + 9 || made > 3 {
+      panic("a page of \{page} read \{read} counts and made \{made} readers")
+    }
+    ids.dispose_chunks()
+  }
+}
+
+test "compacting after deletions and scattered inserts lets go of every reader it drops" {
+  let ids = SliceIds::new()
+  let full = SliceIds::new()
+  ids.on = true
+  full.on = true
+  let values = collections::arr_makei(3200, fn(_) { signals::signal(1) })
+  let calls : Array[Int] = []
+  let count = fn(k : Int) {
+    calls.push(k)
+    values[k].get()
+  }
+  let keys = collections::arr_makei(3000, fn(i) { i })
+  let nodes = signals::live_node_count()
+  let check = fn() -> Int {
+    calls.clear()
+    let got = signals::untracked(fn() { ids.all_chunked(keys, count) })
+    let expected = signals::untracked(fn() { full.all(keys, fn(k) { values[k].get() }) })
+    if got != expected || ids.chunks.length() > slice_chunk_bound(keys.length()) {
+      panic("expansion or chunk bound")
+    }
+    calls.length()
+  }
+  check() |> ignore
+  // (a key put after the first of every other chunk: each of them cut, many part chunks)
+  let mut next = 3000
+  let mut i = 0
+  while i < keys.length() {
+    keys.insert(i + 1, next)
+    next += 1
+    i += 128
+    check() |> ignore
+  }
+  // (keys taken out of the middle one at a time: deletions alone)
+  for _ in 0..<200 {
+    keys.remove(keys.length() / 2) |> ignore
+    let read = check()
+    if read > 4 * 64 {
+      panic("a deletion read \{read} counts")
+    }
+  }
+  // (every reader let go disposed: none left over once the kept ones are)
+  ids.dispose_chunks()
+  if signals::live_node_count() != nodes {
+    panic("readers let go were not disposed: \{signals::live_node_count() - nodes} nodes left")
   }
 }
