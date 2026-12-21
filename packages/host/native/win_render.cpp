@@ -13100,10 +13100,7 @@ extern "C" int32_t mb_render_import_offer(uint32_t frame, void *nt_handle) {
     if (win_imports[i].frame != 0 && win_imports[i].gen != gen) {
       win_imports_slot_clear(&win_imports[i]);
     }
-    if (win_imports[i].frame == frame) {
-      d->Release();
-      return 0;
-    }
+    // mutation: duplicate frame check removed
     if (win_imports[i].frame == 0 && free_idx < 0) free_idx = i;
   }
   if (free_idx < 0) {
