@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Verify the Android 6th-platform host layer:
-#   1. Compile & run pure-JDK unit tests (FramePacerTest, PresentTrackerTest, ThermalStateTest, FrameSchedulerPropertyTest, ImeRequestTest, ImeSessionTest, ImeKindsTest (step 4, against android.jar), FrameMailTest, TouchMovesTest, RawPremulTest, HvccTest, GlyphsAheadTest, GlyphTrimTest, TextPiecesTest, ClusterKeysTest, TextFacesTest, UrlOpenerTest, UrlPartsTest, BrowserSettingsTest, DownloadNamesTest, BrowserProfilesTest, UrlLaunchQueueTest, UpdatesQueueTest, InstallConfirmGateTest, UpdateFetchTest, DexMetadataTest, NoticesQueueTest, ThemePrefsTest, WindowCornersTest, ExternalNativesRuntimeTest, ExternalLoopbackRuntimeTest)
+#   1. Compile & run pure-JDK unit tests (FramePacerTest, PresentTrackerTest, ThermalStateTest, FrameSchedulerPropertyTest, ImeRequestTest, ImeSessionTest, ImeKindsTest (step 4, against android.jar), FrameMailTest, TouchMovesTest, RawPremulTest, HvccTest, GlyphsAheadTest, GlyphTrimTest, TextPiecesTest, ClusterKeysTest, TextFacesTest, UrlOpenerTest, UrlPartsTest, BrowserSettingsTest, DownloadNamesTest, BrowserProfilesTest, UrlLaunchQueueTest, UpdatesQueueTest, InstallConfirmGateTest, UpdateFetchTest, DexMetadataTest, NoticesQueueTest, ThemePrefsTest, WindowCornersTest, HostInputCacheTest, ExternalNativesRuntimeTest, ExternalLoopbackRuntimeTest)
 #   2. Compile android_host.c (+ film_none.c + pion_mb_compat.c + wake_bridge.c) via Android NDK
 #      aarch64-linux-android26-clang and syntax-check android_host.c for API 24 when available
 #   3. Verify 100% 1-to-1 bidirectional JNI parity across ALL dev/invar/*.java classes <-> android_host.c
@@ -69,10 +69,13 @@ if [ "$STATIC_ONLY" -eq 0 ] && [ -n "$JAVAC_BIN" ]; then
     android/app/src/main/java/dev/invar/WindowCorners.java \
     android/density/DisplayDensityTest.java \
     android/corners/WindowCornersTest.java \
+    android/app/src/main/java/dev/invar/HostInputCache.java \
+    android/host/HostInputCacheTest.java \
     android/app/src/main/java/dev/invar/KeepStage.java \
     android/keeps/KeepStageTest.java
   "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.DisplayDensityTest
   "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.WindowCornersTest
+  "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.HostInputCacheTest
   "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.KeepStageTest
 fi
 

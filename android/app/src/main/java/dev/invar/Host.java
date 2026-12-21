@@ -197,46 +197,78 @@ public final class Host {
         return fontScale;
     }
 
-    /** What the app was started to be used with (@hostapi.native_pointing): keyboard and mouse (2) where a mouse or a
-     * touchpad is among the input devices as it starts (DeX, ChromeOS, a mouse plugged in), else touch (1). */
+    /** What a frame reads of the system's animator duration scale and input devices, kept as they change. */
+    static final HostInputCache inputCache = new HostInputCache();
+
+    /** What the app is used with (@hostapi.native_pointing): keyboard and mouse (2) where a mouse or a touchpad is
+     * among the input devices (DeX, ChromeOS, a mouse plugged in), else touch (1). Read from memory (inputCache), kept
+     * as devices come, go or change: no device scan per frame. */
     static int nativePointing() {
-        for (int id : InputDevice.getDeviceIds()) {
-            InputDevice d = InputDevice.getDevice(id);
-            if (d == null || d.isVirtual()) continue;
-            if (d.supportsSource(InputDevice.SOURCE_MOUSE) || d.supportsSource(InputDevice.SOURCE_TOUCHPAD)) return 2;
-        }
-        return 1;
+        return inputCache.nativePointing();
     }
 
     /** Whether a keyboard is at hand now (@hostapi.keyboard): a physical keyboard of letters among the input devices (1;
-     * not the on-screen one), else 0. Asked as what says keys is drawn; a frame asked for as a device comes or goes, so
+     * not the on-screen one), else 0. Read from memory (inputCache); a frame asked for as a device comes or goes, so
      * they are said, or not, at once. */
     static int keyboard() {
-        watchDevices();
-        for (int id : InputDevice.getDeviceIds()) {
-            InputDevice d = InputDevice.getDevice(id);
-            if (d == null || d.isVirtual()) continue;
-            if (d.supportsSource(InputDevice.SOURCE_KEYBOARD) && d.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC) return 1;
-        }
-        return 0;
+        return inputCache.keyboard();
     }
 
-    private static boolean watching;
-
-    /** A frame asked for as an input device comes, goes or changes (InputManager's listener, on the main thread). */
-    private static void watchDevices() {
-        if (watching || view == null) return;
-        watching = true;
-        android.hardware.input.InputManager im = view.getContext().getSystemService(android.hardware.input.InputManager.class);
-        if (im == null) return;
-        main.post(() -> im.registerInputDeviceListener(new android.hardware.input.InputManager.InputDeviceListener() {
-            @Override public void onInputDeviceAdded(int id) {
-                if (keyboard() != 0) hardwareKeyActive();
-                requestFrame();
+    /**
+     * The input devices looked at in one pass (a mouse or touchpad; a keyboard of letters), on the main thread only,
+     * kept in inputCache; a frame asked for where what a frame reads changed. A scan that throws keeps what was kept.
+     */
+    static void refreshInputDevices() {
+        boolean pointer = false, letters = false;
+        try {
+            for (int id : InputDevice.getDeviceIds()) {
+                InputDevice d = InputDevice.getDevice(id);
+                if (d == null || d.isVirtual()) continue;
+                if (d.supportsSource(InputDevice.SOURCE_MOUSE) || d.supportsSource(InputDevice.SOURCE_TOUCHPAD)) pointer = true;
+                if (d.supportsSource(InputDevice.SOURCE_KEYBOARD) && d.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC) letters = true;
+                if (pointer && letters) break;
             }
-            @Override public void onInputDeviceRemoved(int id) { requestFrame(); }
-            @Override public void onInputDeviceChanged(int id) { requestFrame(); }
-        }, main));
+        } catch (RuntimeException e) {
+            log("input devices: " + e);
+            return;
+        }
+        if (inputCache.updateInputDevices(pointer, letters)) requestFrame();
+    }
+
+    /** InputManager's device listener, once registered (main thread; null: not followed, tried again next attach). */
+    private static android.hardware.input.InputManager.InputDeviceListener inputListener;
+
+    /**
+     * InputManager's device listener registered once for the app (main thread only: MainActivity.onCreate / onResume;
+     * a registration that failed is tried again at the next): each device that comes, goes or changes looks at the
+     * devices again (a keyboard come: a physical key active). The devices looked at now.
+     */
+    static void attachInputDevices(Context ctx) {
+        if (ctx == null) return;
+        Context app = ctx.getApplicationContext();
+        if (app == null) app = ctx;
+        if (inputListener == null) {
+            android.hardware.input.InputManager.InputDeviceListener l = new android.hardware.input.InputManager.InputDeviceListener() {
+                @Override public void onInputDeviceAdded(int id) {
+                    refreshInputDevices();
+                    if (inputCache.keyboard() != 0) hardwareKeyActive();
+                }
+                @Override public void onInputDeviceRemoved(int id) { refreshInputDevices(); }
+                @Override public void onInputDeviceChanged(int id) { refreshInputDevices(); }
+            };
+            try {
+                android.hardware.input.InputManager im = app.getSystemService(android.hardware.input.InputManager.class);
+                if (im == null) {
+                    log("input device listener: no InputManager");
+                } else {
+                    im.registerInputDeviceListener(l, main);
+                    inputListener = l;
+                }
+            } catch (RuntimeException e) {
+                log("input device listener: " + e);
+            }
+        }
+        refreshInputDevices();
     }
 
     /**
@@ -1337,12 +1369,50 @@ public final class Host {
         return bench;
     }
 
-    /** Whether the system's animations are off (its animator duration scale 0): motion reduced (src/ui/motion_anim.mbt). */
+    /** Whether the system's animations are off (its animator duration scale 0): motion reduced (src/ui/motion_anim.mbt).
+     * Read from memory (inputCache), kept by a ContentObserver on the setting: no binder call per frame. */
     static int reduceMotion() {
-        MainActivity a = activity;
-        if (a == null) return 0;
-        float scale = android.provider.Settings.Global.getFloat(a.getContentResolver(), android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f);
-        return scale == 0f ? 1 : 0;
+        return inputCache.reduceMotion();
+    }
+
+    /** The animator duration scale setting followed (MainActivity.onCreate / onResume), once for the app. */
+    private static volatile android.database.ContentObserver reduceMotionObserver;
+
+    /** The animator duration scale read again and kept (a read that throws: 1, motion); a frame asked for as it changes. */
+    static void syncReduceMotion(Context ctx) {
+        if (ctx == null) return;
+        Context app = ctx.getApplicationContext();
+        if (app == null) app = ctx;
+        float scale;
+        try {
+            scale = android.provider.Settings.Global.getFloat(app.getContentResolver(), android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f);
+        } catch (RuntimeException e) {
+            scale = 1f;
+        }
+        if (inputCache.updateReduceMotion(scale)) requestFrame();
+    }
+
+    /** The animator duration scale followed (a ContentObserver, on the main thread, registered once) and read now
+     * (main thread only: MainActivity.onCreate / onResume; a registration that failed is tried again at the next). */
+    static void attachReduceMotion(Context ctx) {
+        if (ctx == null) return;
+        Context c = ctx.getApplicationContext();
+        final Context app = c != null ? c : ctx;
+        if (reduceMotionObserver == null) {
+            android.database.ContentObserver o = new android.database.ContentObserver(main) {
+                @Override public void onChange(boolean self) {
+                    syncReduceMotion(app);
+                }
+            };
+            try {
+                app.getContentResolver().registerContentObserver(
+                        android.provider.Settings.Global.getUriFor(android.provider.Settings.Global.ANIMATOR_DURATION_SCALE), false, o);
+                reduceMotionObserver = o;
+            } catch (RuntimeException e) {
+                log("animator duration scale: " + e);
+            }
+        }
+        syncReduceMotion(app);
     }
 
     /**
