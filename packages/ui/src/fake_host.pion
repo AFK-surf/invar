@@ -1090,7 +1090,7 @@ fn fake_cluster_key(text : String, start : Int, end : Int, cp : Int) -> Int {
 ///|
 /// Fake shaping: one cluster per extended grapheme cluster, as real hosts
 /// make them; Latin half an em wide (0.6 in the code face; ASCII as a real face where the test says:
-/// Tester::latin_advances), everything else a full em.
+/// Tester::latin_advances, or as Inter: Tester::use_inter_advances), everything else a full em.
 ///|
 /// Optional counter of `FakeHost::shape` invocations for white-box tests.
 // kept across runs: set and cleared within a single test
@@ -1128,6 +1128,10 @@ fn FakeHost::shape(self : FakeHost, text : String, size : Double, weight : Int, 
     let real = match self.latin {
       Some((regular, bold)) if !mono && c >= 32 && c <= 126 =>
       Some(size * (if weight >= 600 { bold[c - 32] } else { regular[c - 32] }))
+      _ if self.inter && !mono => {
+        let em = inter_em(c, weight, (style & hostapi::style_tabular) != 0)
+        if em >= 0.0 { Some(size * em) } else { None }
+      }
       _ => None
     }
     let zero_w = c == 10 || c == 0x200B

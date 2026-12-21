@@ -1,0 +1,206 @@
+import "hostapi"
+import "view"
+
+///|
+/// Core Text's widths of small capsules' words in Inter 4.001 (web/inter.woff2, cv11 + ss01 as every host sets them,
+/// kerning on: (text, weight, size, tabular, points), measured on macOS with CTLineGetTypographicBounds.
+fn inter_core_text() -> Array[(String, Int, Double, Bool, Double)] {
+  [
+    ("Upgrade", 400, 12.0, false, 49.6465),
+    ("Upgrade", 500, 13.0, false, 54.1984),
+    ("Upgrade", 600, 11.0, false, 46.2111),
+    ("Upgrade", 700, 12.0, false, 50.7950),
+    ("Exceeded limit 329%", 400, 12.0, false, 119.4609),
+    ("Exceeded limit 329%", 500, 13.0, false, 130.8042),
+    ("Exceeded limit 329%", 600, 11.0, false, 111.8551),
+    ("Exceeded limit 329%", 700, 12.0, false, 123.3051),
+    ("10 connected", 400, 12.0, false, 76.0605),
+    ("10 connected", 500, 13.0, false, 83.3392),
+    ("10 connected", 600, 11.0, false, 71.3135),
+    ("10 connected", 700, 12.0, false, 78.6645),
+    ("M/W", 400, 12.0, false, 26.9883),
+    ("M/W", 500, 13.0, false, 29.7412),
+    ("M/W", 600, 11.0, false, 25.5919),
+    ("M/W", 700, 12.0, false, 28.3836),
+    ("329%", 400, 12.0, false, 33.5215),
+    ("329%", 500, 13.0, false, 36.8028),
+    ("329%", 600, 11.0, false, 31.5536),
+    ("329%", 700, 12.0, false, 34.8725),
+    ("PLAYLISTS", 400, 12.0, false, 63.0820),
+    ("PLAYLISTS", 500, 13.0, false, 69.0587),
+    ("PLAYLISTS", 600, 11.0, false, 59.0433),
+    ("PLAYLISTS", 700, 12.0, false, 65.0753),
+    ("DATE ADDED", 400, 12.0, false, 75.3164),
+    ("DATE ADDED", 500, 13.0, false, 82.0007),
+    ("DATE ADDED", 600, 11.0, false, 69.7303),
+    ("DATE ADDED", 700, 12.0, false, 76.4459),
+    ("10.5pt", 400, 12.0, false, 33.8262),
+    ("10.5pt", 500, 13.0, false, 37.5259),
+    ("10.5pt", 600, 11.0, false, 32.4981),
+    ("10.5pt", 700, 12.0, false, 36.2656),
+    ("Pro", 400, 12.0, false, 19.1777),
+    ("Pro", 500, 13.0, false, 20.9758),
+    ("Pro", 600, 11.0, false, 17.9180),
+    ("Pro", 700, 12.0, false, 19.7314),
+    ("NEW", 400, 12.0, false, 28.0781),
+    ("NEW", 500, 13.0, false, 30.7093),
+    ("NEW", 600, 11.0, false, 26.2313),
+    ("NEW", 700, 12.0, false, 28.8849),
+    ("Beta", 400, 12.0, false, 26.0039),
+    ("Beta", 500, 13.0, false, 28.5045),
+    ("Beta", 600, 11.0, false, 24.4015),
+    ("Beta", 700, 12.0, false, 26.9278),
+    ("WWW", 400, 12.0, false, 36.0586),
+    ("WWW", 500, 13.0, false, 39.7193),
+    ("WWW", 600, 11.0, false, 34.1635),
+    ("WWW", 700, 12.0, false, 37.8747),
+    ("Settings", 400, 12.0, false, 46.2363),
+    ("Settings", 500, 13.0, false, 50.9771),
+    ("Settings", 600, 11.0, false, 43.8856),
+    ("Settings", 700, 12.0, false, 48.6947),
+    ("+12.4%", 400, 12.0, false, 43.1309),
+    ("+12.4%", 500, 13.0, false, 47.4666),
+    ("+12.4%", 600, 11.0, false, 40.7915),
+    ("+12.4%", 700, 12.0, false, 45.1843),
+    ("$1,999", 400, 12.0, false, 36.3633),
+    ("$1,999", 500, 13.0, false, 40.1842),
+    ("$1,999", 600, 11.0, false, 34.6710),
+    ("$1,999", 700, 12.0, false, 38.5527),
+    ("Ask AI", 400, 12.0, false, 36.0762),
+    ("Ask AI", 500, 13.0, false, 39.6606),
+    ("Ask AI", 600, 11.0, false, 34.0482),
+    ("Ask AI", 700, 12.0, false, 37.6771),
+    ("Free plan", 400, 12.0, false, 53.1094),
+    ("Free plan", 500, 13.0, false, 57.9979),
+    ("Free plan", 600, 11.0, false, 49.4667),
+    ("Free plan", 700, 12.0, false, 54.3908),
+    ("3 of 10", 400, 12.0, false, 38.2793),
+    ("3 of 10", 500, 13.0, false, 41.6738),
+    ("3 of 10", 600, 11.0, false, 35.4355),
+    ("3 of 10", 700, 12.0, false, 38.8456),
+    ("Q4 2026", 400, 12.0, false, 49.4883),
+    ("Q4 2026", 500, 13.0, false, 54.1059),
+    ("Q4 2026", 600, 11.0, false, 46.1995),
+    ("Q4 2026", 700, 12.0, false, 50.8551),
+    ("Billing", 400, 12.0, false, 33.9258),
+    ("Billing", 500, 13.0, false, 37.5047),
+    ("Billing", 600, 11.0, false, 32.3709),
+    ("Billing", 700, 12.0, false, 36.0076),
+    ("329%", 400, 12.0, true, 35.1270),
+    ("329%", 600, 11.0, true, 32.3989),
+    ("10.5pt", 400, 12.0, true, 37.8398),
+    ("10.5pt", 600, 11.0, true, 35.0578),
+    ("Q4 2026", 400, 12.0, true, 51.3047),
+    ("Q4 2026", 600, 11.0, true, 47.0409),
+    ("$1,999", 400, 12.0, true, 42.0469),
+    ("$1,999", 600, 11.0, true, 38.5778),
+  ]
+}
+
+///|
+fn inter_shaped_width(t : Tester, text : String, size : Double, weight : Int, style : Int) -> Double {
+  let out = FixedArray::make(4 * 64, 0.0)
+  let k = t.fake.shape(text, size, weight, style, out)
+  let mut w = 0.0
+  for i in 0..<k {
+    w = w + out[i * 4 + 2]
+  }
+  w
+}
+
+test "use_inter_advances measures small capsules' words within 2.5% of Core Text, half-em widths 15-52% short" {
+  let t = Tester::new(fn(_c) { () }, w=320.0, h=100.0)
+  let rows = inter_core_text()
+  // (the fake host's own half an em: what a test measured before, short of every capital-and-digit capsule)
+  let mut short_most = 0.0
+  for r in rows {
+    let (text, weight, size, tabular, real) = r
+    let style = if tabular { hostapi::style_tabular } else { 0 }
+    let half = inter_shaped_width(t, text, size, weight, style)
+    let off = (real - half) / real
+    if off > short_most {
+      short_most = off
+    }
+  }
+  if short_most < 0.15 {
+    panic("half-em widths expected >= 15% short of Core Text somewhere, most \{short_most}")
+  }
+  t.use_inter_advances()
+  let mut over_most = 0.0
+  let mut under_most = 0.0
+  for r in rows {
+    let (text, weight, size, tabular, real) = r
+    let style = if tabular { hostapi::style_tabular } else { 0 }
+    let w = inter_shaped_width(t, text, size, weight, style)
+    let off = (w - real) / real
+    if off > over_most {
+      over_most = off
+    }
+    if -off > under_most {
+      under_most = -off
+    }
+    // (only kerning pairs, AT TE WW AY, are left: never more than 2.5% either way, under by at most 2%)
+    if off > 0.025 || off < -0.02 {
+      panic("\{text} at \{weight} \{size}pt tabular=\{tabular}: \{w} vs Core Text \{real}")
+    }
+  }
+  if over_most < 0.0 || under_most > 0.02 {
+    panic("over \{over_most} under \{under_most}")
+  }
+  t.dispose()
+}
+
+test "use_inter_advances reads weights between 400 and 700 off their line, clamps under 400, leaves the code face" {
+  let t = Tester::new(fn(_c) { () }, w=320.0, h=100.0)
+  t.use_inter_advances()
+  let m400 = inter_shaped_width(t, "M", 100.0, 400, 0)
+  let m550 = inter_shaped_width(t, "M", 100.0, 550, 0)
+  let m700 = inter_shaped_width(t, "M", 100.0, 700, 0)
+  let m0 = inter_shaped_width(t, "M", 100.0, 0, 0)
+  let m300 = inter_shaped_width(t, "M", 100.0, 300, 0)
+  // (Core Text: M is 0.9033 em at 400, 0.9318 at 700)
+  if (m400 - 90.3320).abs() > 0.01 || (m700 - 93.1803).abs() > 0.01 {
+    panic("M \{m400} \{m700}")
+  }
+  if (m550 - (m400 + m700) / 2.0).abs() > 0.0001 || m0 != m400 || m300 != m400 {
+    panic("weights \{m0} \{m300} \{m550}")
+  }
+  // (digits all one width set so: tnum 0.6484 em; proportional 1 narrower than 0)
+  let one = inter_shaped_width(t, "1", 100.0, 400, hostapi::style_tabular)
+  let zero = inter_shaped_width(t, "0", 100.0, 400, hostapi::style_tabular)
+  if one != zero || (one - 64.8438).abs() > 0.001 || inter_shaped_width(t, "1", 100.0, 400, 0) >= inter_shaped_width(t, "0", 100.0, 400, 0) {
+    panic("tnum \{one} \{zero}")
+  }
+  // (the ellipsis a cut line ends with: 0.8643 em, not half)
+  if (inter_shaped_width(t, "\u{2026}", 100.0, 400, 0) - 86.4258).abs() > 0.001 {
+    panic("ellipsis")
+  }
+  // (the code face keeps its 0.6 em; letters Inter has no width for kept at the fake's own)
+  if inter_shaped_width(t, "M", 100.0, 400, hostapi::style_mono) != 60.0 || inter_shaped_width(t, "\u{4E2D}", 100.0, 400, 0) != 100.0 {
+    panic("mono or Han")
+  }
+  // (latin_advances, once said, still wins)
+  t.latin_advances(FixedArray::make(95, 0.25), FixedArray::make(95, 0.25))
+  if inter_shaped_width(t, "M", 100.0, 400, 0) != 25.0 {
+    panic("latin_advances wins")
+  }
+  t.dispose()
+}
+
+test "use_inter_advances lays a capsule's words out as wide as Core Text sets them" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.as_row()
+    root.box(fn(capsule : view::View) {
+      capsule.words("Exceeded limit 329%", look=view::WordsLook::of(11.0, weight=600, line=14.0, wrap=false))
+    })
+  }, w=320.0, h=100.0)
+  let before = t.rect_of("329%").unwrap_or((0.0, 0.0, 0.0, 0.0)).2
+  t.use_inter_advances()
+  t.frame()
+  let after = t.rect_of("329%").unwrap_or((0.0, 0.0, 0.0, 0.0)).2
+  // (Core Text: 111.86 points; half an em: 104.5)
+  if (before - 104.5).abs() > 0.01 || after < 111.86 * 0.98 || after > 111.86 * 1.025 {
+    panic("before \{before} after \{after}")
+  }
+  t.dispose()
+}

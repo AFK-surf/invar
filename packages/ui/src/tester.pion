@@ -681,6 +681,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     atlas_pages_said: [],
     faces_wider: collections::ordered_map_new(),
     latin: Option::None,
+    inter: false,
     views: [],
     view_ids: 0,
     view_ready: collections::ordered_map_new(),
@@ -4189,6 +4190,18 @@ pub fn Tester::latin_advances(self : Tester, regular : FixedArray[Double], bold 
   } else {
     halt::saying("latin_advances: 95 advances each, U+0020 to U+007E", loc="tester.pion:3638:5")
   }
+}
+
+///|
+/// Letters measured as Inter 4 (web/inter.woff2, the face apps give as their own) measures them from now on, outside
+/// the code face: each printable ASCII letter at its weight (read between 400 and 700), digits all one width where set
+/// so (@hostapi.style_tabular), and the marks words carry most (… — · • − × → ‘ ’ “ ”), where the fake host's half an em
+/// is 15–52% narrower than Inter's capitals, digits and `%`: what fits in a small capsule in a test (`Upgrade`, `329%`,
+/// `M/W`) overflows it on a device. Within 2.5% of Core Text's line widths, the rest its pairs' kerning (DATE +2.1%,
+/// WWW -1.6%); latin_advances, once said, still wins. Bold measured so adds no bold_wider.
+pub fn Tester::use_inter_advances(self : Tester) -> Unit {
+  self.fake.inter = true
+  words_forgotten()
 }
 
 ///|

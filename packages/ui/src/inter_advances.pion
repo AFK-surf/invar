@@ -1,0 +1,72 @@
+///|
+/// What Inter (4.001, the face the hosts are given as the app's: web/inter.woff2, with its cv11 and ss01 as every host
+/// sets them, no tnum) measures each printable ASCII letter (U+0020 to U+007E, `c - 32`) at weight 400 and at 700, in
+/// ems: Core Text's advances at 12pt (optical size 14, the axis's least, as at every size to 14pt; Core Text sets larger
+/// words at their own optical size, narrower: 4.5% at 24pt, 8% from 32pt, so these read them wider than drawn). Its
+/// widths between 400 and 700 are a straight line between the two (500 and 600 measured on it to 1e-4 em), so a
+/// weight between is read off it (Tester::use_inter_advances).
+// invar-process-global: immutable Inter 4.001 advance table, read by FakeHost::shape alone
+let inter_400 : FixedArray[Double] = [
+  0.281250, 0.287598, 0.465820, 0.633301, 0.641602, 0.981934, 0.644043, 0.299805,
+  0.364746, 0.364746, 0.500977, 0.661621, 0.288086, 0.459961, 0.288086, 0.360352,
+  0.630859, 0.406738, 0.609863, 0.620117, 0.645996, 0.593262, 0.581543, 0.565918,
+  0.618652, 0.581543, 0.288086, 0.301758, 0.661621, 0.661621, 0.661621, 0.511230,
+  0.965820, 0.689941, 0.654297, 0.730469, 0.721680, 0.601074, 0.590332, 0.746094,
+  0.743164, 0.268555, 0.570801, 0.671875, 0.565430, 0.903320, 0.753418, 0.764648,
+  0.638672, 0.764648, 0.643555, 0.641602, 0.645508, 0.744141, 0.689941, 0.985352,
+  0.682129, 0.678711, 0.628906, 0.364746, 0.360352, 0.364746, 0.471191, 0.456055,
+  0.322754, 0.612305, 0.612305, 0.571289, 0.612305, 0.583008, 0.370117, 0.613281,
+  0.591309, 0.242188, 0.242188, 0.548828, 0.242188, 0.875977, 0.590820, 0.599609,
+  0.612305, 0.612305, 0.376465, 0.527832, 0.327148, 0.591309, 0.562012, 0.818359,
+  0.545898, 0.562012, 0.552246, 0.426270, 0.332520, 0.426270, 0.661621,
+]
+
+///|
+// invar-process-global: immutable Inter 4.001 advance table, read by FakeHost::shape alone
+let inter_700 : FixedArray[Double] = [
+  0.236955, 0.337957, 0.551510, 0.648857, 0.654785, 1.015419, 0.671727, 0.338827,
+  0.377138, 0.377138, 0.558982, 0.678759, 0.333963, 0.467871, 0.333963, 0.388300,
+  0.674100, 0.431259, 0.629638, 0.646483, 0.676317, 0.622001, 0.614501, 0.581474,
+  0.651083, 0.614501, 0.333963, 0.342889, 0.678759, 0.678759, 0.678759, 0.559480,
+  1.015916, 0.746629, 0.661679, 0.739697, 0.722207, 0.607402, 0.586904, 0.750576,
+  0.746855, 0.280683, 0.584247, 0.719070, 0.565430, 0.931796, 0.762119, 0.770449,
+  0.648164, 0.776777, 0.656738, 0.654785, 0.667655, 0.732012, 0.746629, 1.037556,
+  0.738289, 0.730916, 0.664237, 0.377138, 0.388300, 0.377138, 0.486747, 0.476093,
+  0.365203, 0.630234, 0.630234, 0.588427, 0.630234, 0.595664, 0.398065, 0.631738,
+  0.622684, 0.271190, 0.271190, 0.579940, 0.271190, 0.912362, 0.622460, 0.613320,
+  0.630234, 0.630234, 0.407313, 0.560262, 0.366170, 0.622684, 0.599715, 0.849999,
+  0.580174, 0.601825, 0.572548, 0.468983, 0.371805, 0.468983, 0.678759,
+]
+
+///|
+/// What Inter measures `c` at `weight` in ems (as inter_400 and inter_700 say, read off their line; a weight under 400
+/// as 400, never narrower than it is), its digits all one width where `tabular` (its tnum: 0.6484 em at 400), and the
+/// marks a UI's words carry most (… — – · • − × → ‘ ’ “ ”); -1.0 for every other letter: the fake host's own width.
+fn inter_em(c : Int, weight : Int, tabular : Bool) -> Double {
+  let t = if weight <= 400 { 0.0 } else { (weight - 400).to_double() / 300.0 }
+  if tabular && c >= 48 && c <= 57 {
+    inter_on(0.648438, 0.646328, t)
+  } else if c >= 32 && c <= 126 {
+    inter_on(inter_400[c - 32], inter_700[c - 32], t)
+  } else {
+    match c {
+      0x2026 => inter_on(0.864258, 1.001889, t)
+      0x2014 => 1.0
+      0x2013 => 0.5
+      0x00B7 => inter_on(0.288086, 0.333963, t)
+      0x2022 => inter_on(0.5625, 0.47391, t)
+      0x2212 => 0.583984
+      0x00D7 => inter_on(0.661621, 0.678759, t)
+      0x2192 => 0.954102
+      0x2018 | 0x2019 => inter_on(0.260742, 0.310574, t)
+      0x201C => inter_on(0.44043, 0.53983, t)
+      0x201D => inter_on(0.44043, 0.53192, t)
+      _ => -1.0
+    }
+  }
+}
+
+///|
+fn inter_on(at400 : Double, at700 : Double, t : Double) -> Double {
+  at400 + (at700 - at400) * t
+}
