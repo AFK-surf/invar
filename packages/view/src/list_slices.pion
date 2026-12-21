@@ -245,6 +245,139 @@ pub fn View::list_item_span(self : View) -> Option[(Double, Double)] {
 let slice_chunk_size : Int = 64
 
 ///|
+/// How many chunks past the fewest a list's slices may be kept in before its part chunks are merged.
+let slice_chunk_slack : Int = 8
+
+///|
+/// Cuts keys `[pos, end)` into a plan's pieces of `size` keys at most, each read anew (old -1): the part piece first
+/// where `part_first` (a page put over the first), else last.
+fn slice_plan_cut(starts : Array[Int], lens : Array[Int], olds : Array[Int], pos : Int, end : Int, part_first : Bool, size : Int) -> Unit {
+  let rem = (end - pos) % size
+  let mut width = if part_first && rem > 0 { rem } else { size }
+  let mut at = pos
+  while at < end {
+    let stop = if at + width < end { at + width } else { end }
+    starts.push(at)
+    lens.push(stop - at)
+    olds.push(-1)
+    at = stop
+    width = size
+  }
+}
+
+///|
+/// The chunks of `kids` once there are too many: the old ones kept before `pref` and from `right`, `[pos, end)` cut
+/// anew, then the run of pieces that reads the fewest old keys again (the fewest keys at a tie) and has a whole chunk's
+/// room to spare among them merged, again and again, till two over the fewest are left. A full chunk has no room to
+/// spare, so one is only read again where nothing cheaper frees a chunk. Every old chunk not kept is disposed.
+fn slice_chunks_compacted(old : Array[SliceChunk], pref : Int, right : Int, pos : Int, end : Int, kids : Array[Int], count : (Int) -> Int) -> Array[SliceChunk] {
+  let size = slice_chunk_size
+  let starts : Array[Int] = []
+  let lens : Array[Int] = []
+  let olds : Array[Int] = []
+  let mut at = 0
+  for i in 0..<pref {
+    starts.push(at)
+    lens.push(old[i].keys.length())
+    olds.push(i)
+    at += old[i].keys.length()
+  }
+  slice_plan_cut(starts, lens, olds, pos, end, pref == 0 && right < old.length(), size)
+  at = end
+  for i in right..<old.length() {
+    starts.push(at)
+    lens.push(old[i].keys.length())
+    olds.push(i)
+    at += old[i].keys.length()
+  }
+  // (more pieces than the fewest leave a whole chunk's room spare among all of them: some run always frees one)
+  let target = (kids.length() + size - 1) / size + 2
+  let cut_starts : Array[Int] = []
+  let cut_lens : Array[Int] = []
+  let cut_olds : Array[Int] = []
+  while lens.length() > target {
+    let m = lens.length()
+    let mut best_a = -1
+    let mut best_b = 0
+    let mut best_cost = 0
+    let mut best_keys = 0
+    let mut l = 0
+    let mut room = 0
+    let mut cost = 0
+    let mut keys = 0
+    for r in 0..<m {
+      room += size - lens[r]
+      cost += if olds[r] >= 0 { lens[r] } else { 0 }
+      keys += lens[r]
+      // (the shortest run ending at r with room for a chunk: costs are never below zero, so its cost is the least)
+      while l < r && room - (size - lens[l]) >= size {
+        room -= size - lens[l]
+        cost -= if olds[l] >= 0 { lens[l] } else { 0 }
+        keys -= lens[l]
+        l += 1
+      }
+      if room >= size && (best_a < 0 || cost < best_cost || (cost == best_cost && keys < best_keys)) {
+        best_a = l
+        best_b = r + 1
+        best_cost = cost
+        best_keys = keys
+      }
+    }
+    if best_a < 0 {
+      break
+    }
+    cut_starts.clear()
+    cut_lens.clear()
+    cut_olds.clear()
+    let from = starts[best_a]
+    slice_plan_cut(cut_starts, cut_lens, cut_olds, from, from + best_keys, best_a == 0 && best_b < m, size)
+    let k = cut_lens.length()
+    for i in 0..<k {
+      starts[best_a + i] = cut_starts[i]
+      lens[best_a + i] = cut_lens[i]
+      olds[best_a + i] = -1
+    }
+    for j in best_b..<m {
+      starts[best_a + k + j - best_b] = starts[j]
+      lens[best_a + k + j - best_b] = lens[j]
+      olds[best_a + k + j - best_b] = olds[j]
+    }
+    for _ in 0..<(best_b - best_a - k) {
+      starts.pop() |> ignore
+      lens.pop() |> ignore
+      olds.pop() |> ignore
+    }
+  }
+  let kept = collections::arr_makei(old.length(), fn(_) { false })
+  let next : Array[SliceChunk] = Array::with_capacity(lens.length())
+  for j, n in lens {
+    let o = olds[j]
+    if o >= 0 {
+      kept[o] = true
+      next.push(old[o])
+    } else {
+      let keys : Array[Int] = Array::with_capacity(n)
+      for i in starts[j]..<(starts[j] + n) {
+        keys.push(kids[i])
+      }
+      next.push(SliceChunk::new(keys, count))
+    }
+  }
+  for i, c in old {
+    if !kept[i] {
+      c.memo.dispose()
+    }
+  }
+  next
+}
+
+///|
+/// The chunks kept with `span` keys between the `left` and `right` kept, cut `size` at most each.
+fn slice_chunk_count(left : Int, right : Int, span : Int, size : Int) -> Int {
+  left + right + (span + size - 1) / size
+}
+
+///|
 struct SliceChunk {
   keys : Array[Int]
   memo : signals::Computed[Array[Int]]
@@ -343,30 +476,13 @@ fn SliceIds::all_chunked(self : SliceIds, kids : Array[Int], count : (Int) -> In
     right -= 1
     end = start
   }
-  if pos < end {
-    if pref > 0 && old[pref - 1].keys.length() < size {
-      pref -= 1
-      pos -= old[pref].keys.length()
-    }
-    if right < old.length() && old[right].keys.length() < size {
-      end += old[right].keys.length()
-      right += 1
-    }
-  }
-  // Edits at unrelated interior boundaries can leave several partial chunks.
-  let limit = (kids.length() + size - 1) / size + 2
-  while pref + old.length() - right + (end - pos + size - 1) / size > limit {
-    if pref > 0 {
-      pref -= 1
-      pos -= old[pref].keys.length()
-    }
-    if right < old.length() {
-      end += old[right].keys.length()
-      right += 1
-    }
-  }
+  // Only what changed is read again: the part chunks edits leave stay as they are till there are more than `limit`.
+  let limit = (kids.length() + size - 1) / size + slice_chunk_slack
   let mut changed = pref != right || pos != end
-  if changed {
+  if slice_chunk_count(pref, old.length() - right, end - pos, size) > limit {
+    self.chunks = slice_chunks_compacted(old, pref, right, pos, end, kids, count)
+    changed = true
+  } else if changed {
     for i in pref..<right {
       old[i].memo.dispose()
     }
