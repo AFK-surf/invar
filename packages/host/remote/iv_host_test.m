@@ -686,7 +686,6 @@ int main(int argc, char **argv) {
   @autoreleasepool {
     setbuf(stdout, NULL);
     assert(argc == 2 && !graphics());
-    test_input();
     iv_host *h;
     assert(iv_host_create(1, 1, 1, &h) == IV_OK);
     uint64_t ticket = iv_host_request(h);
@@ -699,6 +698,8 @@ int main(int argc, char **argv) {
     test_replay_limits();
     printf("producer graphics footprint %lld bytes\n", graphics());
     assert(!graphics());
+    // (last: it makes an AppKit NSWindow, which newer macOS counts in the graphics footprint even with nothing drawn)
+    test_input();
   }
   return 0;
 }

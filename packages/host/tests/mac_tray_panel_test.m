@@ -1864,6 +1864,26 @@ static void test_panel_a11y_isolation(MBView *v0, MBWinSlot *s0) {
   embed_mode = saved_embed;
 }
 
+// Whether AppKit lets a window whose sharing is none be read only again (macOS 27.3 keeps it none): tried once on a
+// window of its own, closed after.
+static BOOL mac_sharing_type_can_restore(void) {
+  static BOOL can = YES;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 40, 30)
+                                              styleMask:NSWindowStyleMaskBorderless
+                                                backing:NSBackingStoreBuffered
+                                                  defer:NO];
+    w.releasedWhenClosed = NO;
+    w.sharingType = NSWindowSharingNone;
+    w.sharingType = NSWindowSharingReadOnly;
+    can = w.sharingType == NSWindowSharingReadOnly;
+    [w close];
+    printf("mac_tray_panel: window sharing none restorable: %s\n", can ? "yes" : "no");
+  });
+  return can;
+}
+
 static void test_desktop_overlay_primitives(MBView *v0, MBWinSlot *s0) {
   (void)v0;
   (void)s0;
@@ -1950,28 +1970,61 @@ static void test_desktop_overlay_primitives(MBView *v0, MBWinSlot *s0) {
   mb_host_window_set_ignores_mouse(owid, 0);
   CHECK(os.win.ignoresMouseEvents == NO);
   // Runtime toggle of excludeFromCapture (window_set_exclude_from_capture): NSWindowSharingNone <-> ReadOnly, with
-  // display_capture's excludeFromCapture following; embedded views and unknown or negative wids refused (0).
-  CHECK(mb_host_window_set_exclude_from_capture(owid, 0) == 1);
-  CHECK(os.win.sharingType == NSWindowSharingReadOnly && os.excludeFromCapture == NO);
-  CHECK(mb_host_window_set_exclude_from_capture(owid, 1) == 1);
-  CHECK(os.win.sharingType == NSWindowSharingNone && os.excludeFromCapture == YES);
-  CHECK(mb_host_window_set_exclude_from_capture(-1, 1) == 0);
-  CHECK(mb_host_window_set_exclude_from_capture(99, 1) == 0);
-  os.embedded = YES;
-  CHECK(mb_host_window_set_exclude_from_capture(owid, 0) == 0);
-  CHECK(os.win.sharingType == NSWindowSharingNone && os.excludeFromCapture == YES);
-  os.embedded = NO;
-  CHECK(mb_host_window_set_exclude_from_capture(owid, 0) == 1);
-  CHECK(os.win.sharingType == NSWindowSharingReadOnly && os.excludeFromCapture == NO);
-  if (s0 && s0.win) {
-    NSWindowSharingType was0 = s0.win.sharingType;
-    BOOL wasEx0 = s0.excludeFromCapture;
-    CHECK(mb_host_window_set_exclude_from_capture(0, 1) == 1);
-    CHECK(s0.win.sharingType == NSWindowSharingNone && s0.excludeFromCapture == YES);
-    CHECK(mb_host_window_set_exclude_from_capture(0, 0) == 1);
-    CHECK(s0.win.sharingType == NSWindowSharingReadOnly && s0.excludeFromCapture == NO);
-    s0.win.sharingType = was0;
-    s0.excludeFromCapture = wasEx0;
+  // display_capture's excludeFromCapture following; embedded views and unknown or negative wids refused (0). Where
+  // AppKit keeps a window whose sharing was none at none (macOS 27.3), the release is refused (0) and
+  // excludeFromCapture stays as AppKit kept it.
+  if (mac_sharing_type_can_restore()) {
+    CHECK(mb_host_window_set_exclude_from_capture(owid, 0) == 1);
+    CHECK(os.win.sharingType == NSWindowSharingReadOnly && os.excludeFromCapture == NO);
+    CHECK(mb_host_window_set_exclude_from_capture(owid, 1) == 1);
+    CHECK(os.win.sharingType == NSWindowSharingNone && os.excludeFromCapture == YES);
+    CHECK(mb_host_window_set_exclude_from_capture(-1, 1) == 0);
+    CHECK(mb_host_window_set_exclude_from_capture(99, 1) == 0);
+    os.embedded = YES;
+    CHECK(mb_host_window_set_exclude_from_capture(owid, 0) == 0);
+    CHECK(os.win.sharingType == NSWindowSharingNone && os.excludeFromCapture == YES);
+    os.embedded = NO;
+    CHECK(mb_host_window_set_exclude_from_capture(owid, 0) == 1);
+    CHECK(os.win.sharingType == NSWindowSharingReadOnly && os.excludeFromCapture == NO);
+    if (s0 && s0.win) {
+      NSWindowSharingType was0 = s0.win.sharingType;
+      BOOL wasEx0 = s0.excludeFromCapture;
+      CHECK(mb_host_window_set_exclude_from_capture(0, 1) == 1);
+      CHECK(s0.win.sharingType == NSWindowSharingNone && s0.excludeFromCapture == YES);
+      CHECK(mb_host_window_set_exclude_from_capture(0, 0) == 1);
+      CHECK(s0.win.sharingType == NSWindowSharingReadOnly && s0.excludeFromCapture == NO);
+      s0.win.sharingType = was0;
+      s0.excludeFromCapture = wasEx0;
+    }
+  } else {
+    CHECK(mb_host_window_set_exclude_from_capture(owid, 0) == 0);
+    CHECK(os.win.sharingType == NSWindowSharingNone && os.excludeFromCapture == YES);
+    CHECK(mb_host_window_set_exclude_from_capture(owid, 1) == 1);
+    CHECK(os.win.sharingType == NSWindowSharingNone && os.excludeFromCapture == YES);
+    CHECK(mb_host_window_set_exclude_from_capture(-1, 1) == 0);
+    CHECK(mb_host_window_set_exclude_from_capture(99, 1) == 0);
+    os.embedded = YES;
+    CHECK(mb_host_window_set_exclude_from_capture(owid, 0) == 0);
+    CHECK(os.win.sharingType == NSWindowSharingNone && os.excludeFromCapture == YES);
+    os.embedded = NO;
+    // (a window of its own, the first window left read only for what follows)
+    int tw = mb_host_windows(1, 0, mb_string_from_ns(@"{\"visible\":false,\"w\":120,\"h\":80}"));
+    MBWinSlot *ts = win_slots[@(tw)];
+    CHECK(tw > 0 && ts != nil && ts.win != nil);
+    if (ts && ts.win) {
+      CHECK(ts.win.sharingType == NSWindowSharingReadOnly && ts.excludeFromCapture == NO);
+      CHECK(mb_host_window_set_exclude_from_capture(tw, 0) == 1);
+      CHECK(ts.win.sharingType == NSWindowSharingReadOnly && ts.excludeFromCapture == NO);
+      CHECK(mb_host_window_set_exclude_from_capture(tw, 1) == 1);
+      CHECK(ts.win.sharingType == NSWindowSharingNone && ts.excludeFromCapture == YES);
+      CHECK(mb_host_window_set_exclude_from_capture(tw, 0) == 0);
+      CHECK(ts.win.sharingType == NSWindowSharingNone && ts.excludeFromCapture == YES);
+    }
+    if (tw > 0) {
+      mb_host_windows(3, tw, mb_string_from_ns(@""));
+      CHECK(wait_until(^BOOL { return win_slots[@(tw)] == nil; }, MB_TEST_WAIT_MOST, "the sharing test window closed",
+                       ^NSString * { return slots_left(@[ @(tw) ]); }));
+    }
   }
   // constrainFrameRect:toScreen: must preserve exact coordinates for borderless overlay windows.
   NSRect exactReq = NSMakeRect(wa0[0], 0.0, wa0[2] + 40.0, wa0[3] + 60.0);
@@ -8953,18 +9006,33 @@ static void test_mac_stream_kept_windows(void) {
     CHECK([seen containsObject:nn] && ![seen containsObject:own_number]);
     NSSet *other_kept = mac_stream_kept_windows(n);
     CHECK([other_kept containsObject:on] && ![other_kept containsObject:own_number]);
+    // (where AppKit keeps a window whose sharing was none at none, macOS 27.3: the release refused, it stays out)
+    BOOL restores = mac_sharing_type_can_restore();
     CHECK(mb_host_window_set_exclude_from_capture(own, 1) == 1);
     now();
     CHECK(own_slot.win.sharingType == NSWindowSharingNone && ![seen containsObject:own_number]);
-    CHECK(mb_host_window_set_exclude_from_capture(own, 0) == 1);
-    now();
-    CHECK(own_slot.win.sharingType == NSWindowSharingReadOnly && ![seen containsObject:own_number]);
+    if (restores) {
+      CHECK(mb_host_window_set_exclude_from_capture(own, 0) == 1);
+      now();
+      CHECK(own_slot.win.sharingType == NSWindowSharingReadOnly && ![seen containsObject:own_number]);
+    } else {
+      CHECK(mb_host_window_set_exclude_from_capture(own, 0) == 0);
+      now();
+      CHECK(own_slot.win.sharingType == NSWindowSharingNone && own_slot.excludeFromCapture == YES &&
+            ![seen containsObject:own_number]);
+    }
     CHECK(mb_host_window_set_exclude_from_capture(n, 1) == 1);
     now();
     CHECK(![seen containsObject:nn] && ![seen containsObject:xn] && ![seen containsObject:on]);
-    CHECK(mb_host_window_set_exclude_from_capture(n, 0) == 1 && mb_host_window_set_exclude_from_capture(x, 0) == 1);
-    now();
-    CHECK([seen containsObject:nn] && [seen containsObject:xn] && ![seen containsObject:on]);
+    if (restores) {
+      CHECK(mb_host_window_set_exclude_from_capture(n, 0) == 1 && mb_host_window_set_exclude_from_capture(x, 0) == 1);
+      now();
+      CHECK([seen containsObject:nn] && [seen containsObject:xn] && ![seen containsObject:on]);
+    } else {
+      CHECK(mb_host_window_set_exclude_from_capture(n, 0) == 0 && mb_host_window_set_exclude_from_capture(x, 0) == 0);
+      now();
+      CHECK(![seen containsObject:nn] && ![seen containsObject:xn] && ![seen containsObject:on]);
+    }
     CHECK(mb_host_window_set_exclude_from_capture(x, 1) == 1);
     int m = mb_host_windows(1, 0, mb_string_from_ns(@"{\"title\":\"Later\",\"visible\":false,\"w\":200,\"h\":100}"));
     MBWinSlot *ms = win_slots[@(m)];
@@ -8976,7 +9044,7 @@ static void test_mac_stream_kept_windows(void) {
     CHECK(wait_until(^BOOL { return win_slots[@(own)] == nil; }, MB_TEST_WAIT_MOST, "own-excluded window closed",
                      ^NSString * { return slots_left(@[ @(own) ]); }));
     now();
-    CHECK([seen containsObject:nn] && ![seen containsObject:own_number]);
+    CHECK([seen containsObject:mn] && [seen containsObject:nn] == restores && ![seen containsObject:own_number]);
     mb_host_windows(3, n, mb_string_from_ns(@""));
     CHECK(wait_until(^BOOL { return win_slots[@(n)] == nil; }, MB_TEST_WAIT_MOST, "kept window closed",
                      ^NSString * { return slots_left(@[ @(n) ]); }));
@@ -9260,6 +9328,10 @@ static void test_main_reveal(MBView *v) {
 @end
 @implementation MockOverlayScreen
 - (NSRect)frame { return self.mockFrame; }
+- (NSRect)visibleFrame { return self.mockFrame; }
+- (CGFloat)backingScaleFactor { return 1.0; }
+- (NSColorSpace *)colorSpace { return [NSColorSpace sRGBColorSpace]; }
+- (NSDictionary<NSDeviceDescriptionKey, id> *)deviceDescription { return @{}; }
 @end
 
 @interface MockOverlayCoverWindow : NSWindow
@@ -9533,8 +9605,10 @@ static void test_mac_framework_overlay_window(void) {
     MockOverlayScreen *alt_scr = [MockOverlayScreen new];
     NSRect alt_frame = NSMakeRect(2400, 100, 1440, 900);
     alt_scr.mockFrame = alt_frame;
+    // (borderless, its mock screen given back after: a titled window's title bar effect view asks AppKit 27.3 for
+    // more of its screen than a mock screen has)
     MockOverlayCoverWindow *alt_cover = [[MockOverlayCoverWindow alloc] initWithContentRect:NSMakeRect(2450, 150, 300, 200)
-                                                                                  styleMask:NSWindowStyleMaskTitled
+                                                                                  styleMask:NSWindowStyleMaskBorderless
                                                                                     backing:NSBackingStoreBuffered
                                                                                       defer:NO];
     alt_cover.mockScreen = alt_scr;
@@ -9549,6 +9623,7 @@ static void test_mac_framework_overlay_window(void) {
                      "overlay test ov_alt window close",
                      ^{ return slots_left(@[ @(ov_alt) ]); }));
     norm_refs.win = saved_norm_win;
+    alt_cover.mockScreen = nil;
   }
 
   // 4. Invalid `coverOf` / `below`, hidden `below`, `hiddenByApp`, miniaturized `below` (m06), and `closing` (m07) return 0 without leaking slots.
