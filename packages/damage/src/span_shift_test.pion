@@ -186,7 +186,25 @@ struct SpRaster {
 fn SpRaster::new(scale : Double) -> SpRaster {
   let w = (sp_w * scale).to_int()
   let h = (sp_h * scale).to_int()
-  SpRaster::{ w, h, s: scale, px: FixedArray::make(w * h, -1.0) }
+  SpRaster::{ w, h, s: scale, px: FixedArray::make(w * h, 0.95) }
+}
+
+/// Trim a conservative interval by the original centre tests. Keep the comparisons
+/// separate: a NaN clip does not reject a sample on that side.
+fn sp_centres(lo : Int, hi : Int, scale : Double, start : Double, end : Double, clip0 : Double, clip1 : Double) -> (Int, Int) {
+  let mut left = lo
+  let mut right = hi
+  while left < right {
+    let x = (left.to_double() + 0.5) / scale
+    if !(x < start || x < clip0) { break }
+    left += 1
+  }
+  while right > left {
+    let x = ((right - 1).to_double() + 0.5) / scale
+    if !(x >= end || x >= clip1) { break }
+    right -= 1
+  }
+  (left, right)
 }
 
 /// One instance (`a` at `o`) moved by `mx`, `my`, cut also to `cut`, drawn where `mask` holds.
@@ -217,12 +235,33 @@ fn SpRaster::inst(self : SpRaster, a : FixedArray[Float], o : Int, mx : Double, 
     return
   }
   let glass = kind == 5 || kind == 6 || kind == 7
+  let all = mask.length() == 0
+  let over = tone * alpha
+  let remain = 1.0 - alpha
+  if rot == 0.0 && !glass {
+    let (left, right) = sp_centres(bx0, bx1, self.s, x0, x1, c0, c2)
+    let (top, bottom) = sp_centres(by0, by1, self.s, y0, y1, c1, c3)
+    let px = self.px
+    for y in top..<bottom {
+      let base = y * self.w
+      for i in (base + left)..<(base + right) {
+        if all || mask[i] {
+          px[i] = over + px[i] * remain
+        }
+      }
+    }
+    return
+  }
+  let cos = (-rot).cos()
+  let sin = (-rot).sin()
+  let d = (2.0 * self.s).to_int()
+  let taps = [(0, 0), (d, 0), (-d, 0), (0, d), (0, -d)]
   // (glass: what is under it as its capture takes it, before any of it is drawn)
   let taken = if glass { self.px.copy() } else { self.px }
   for py in by0..<by1 {
     for qx in bx0..<bx1 {
       let i = py * self.w + qx
-      if !mask[i] {
+      if !all && !mask[i] {
         continue
       }
       let fx = (qx.to_double() + 0.5) / self.s
@@ -233,7 +272,7 @@ fn SpRaster::inst(self : SpRaster, a : FixedArray[Float], o : Int, mx : Double, 
       let (ux, uy) = if rot != 0.0 {
         let dxp = fx - cx
         let dyp = fy - cy
-        (cx + dxp * (-rot).cos() - dyp * (-rot).sin(), cy + dxp * (-rot).sin() + dyp * (-rot).cos())
+        (cx + dxp * cos - dyp * sin, cy + dxp * sin + dyp * cos)
       } else {
         (fx, fy)
       }
@@ -242,10 +281,9 @@ fn SpRaster::inst(self : SpRaster, a : FixedArray[Float], o : Int, mx : Double, 
       }
       let under = if glass {
         // (two points round it each way, as far as the window goes)
-        let d = (2.0 * self.s).to_int()
         let mut sum = 0.0
         let mut n = 0.0
-        for e in [(0, 0), (d, 0), (-d, 0), (0, d), (0, -d)] {
+        for e in taps {
           let gx = qx + e.0
           let gy = py + e.1
           if gx >= 0 && gx < self.w && gy >= 0 && gy < self.h {
@@ -257,14 +295,15 @@ fn SpRaster::inst(self : SpRaster, a : FixedArray[Float], o : Int, mx : Double, 
       } else {
         self.px[i]
       }
-      self.px[i] = tone * alpha + under * (1.0 - alpha)
+      self.px[i] = over + under * remain
     }
   }
 }
 
 /// Frame `a` (its headers' groups those of `groups`) drawn where `mask` holds, over its ground colour.
 fn SpRaster::frame(self : SpRaster, a : FixedArray[Float], groups : Map[Int, FixedArray[Float]], ground : Double, mask : FixedArray[Bool]) -> Unit {
-  for i in 0..<(self.w * self.h) {
+  // An empty mask draws the entire fresh raster, already filled with ground.
+  for i in 0..<mask.length() {
     if mask[i] {
       self.px[i] = ground
     }
@@ -341,9 +380,10 @@ fn sp_group_map(rows : Int) -> Map[Int, FixedArray[Float]] {
 /// `b` drawn whole.
 fn sp_kept_differs(a : FixedArray[Float], b : FixedArray[Float], parts : Array[(Double, Double, Double, Double)], sh : Option[ScrollShift], scale : Double, groups : Map[Int, FixedArray[Float]]) -> Int {
   let whole = SpRaster::new(scale)
-  whole.frame(b, groups, 0.95, sp_mask(whole, true))
+  let full = FixedArray::make(0, false)
+  whole.frame(b, groups, 0.95, full)
   let kept = SpRaster::new(scale)
-  kept.frame(a, groups, 0.95, sp_mask(kept, true))
+  kept.frame(a, groups, 0.95, full)
   match sh {
     Some(s) => {
       let x0 = (s.clip_x * scale - 1.0e-6).ceil().to_int()
