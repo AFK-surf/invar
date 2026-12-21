@@ -13387,10 +13387,10 @@ extern "C" double mb_render_imports_ask_in_ms(void) { return win_import_done_n >
 
 extern "C" void mb_render_imports_tell(mb_outside_get_fn get_fn) {
   if (!get_fn || win_import_done_n <= 0) return;
+  mb_outside_fn f = get_fn();
+  if (!f) return;
   int32_t limit = win_import_next_req - 1;
   while (win_import_done_n > 0 && win_import_done[0].req <= limit) {
-    mb_outside_fn f = get_fn();
-    if (!f) return;
     int32_t status = win_import_done[0].status;
     if (win_import_done[0].gen != mb_render_device_gen()) {
       status = 0;
