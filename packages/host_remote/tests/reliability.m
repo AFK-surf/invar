@@ -215,7 +215,7 @@ static void pressure(void) {
   assert(iv_remote_tick(start + 200) == IV_OK && starved == 1);
   assert(iv_remote_tick(start + 1102) == IV_OK && starved == 2);
   for (int i = 0; i < IV_SLOTS; i++) iv_remote_retire(&busy[i], IV_HIDDEN);
-  assert(!surfaces[@1]->starved_since_ms && !surfaces[@1]->last_starved_diag_ms);
+  assert(!surfaces[@1]->frames.starved_since_ms && !surfaces[@1]->frames.last_starved_diag_ms);
   reject = 1;
   assert(iv_remote_tick(ivr_now()) == IV_NO_SPACE && failed == 1);
   reject = 0;

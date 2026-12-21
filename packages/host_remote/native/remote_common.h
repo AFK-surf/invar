@@ -1,0 +1,96 @@
+// Platform-neutral core of the remote host: sink validation, target bounds, the surface's slot, ticket and receipt
+// state, damage clipping and the windowless input helpers. Plain C (C99 with designated initializers, no OS headers)
+// so the AppKit host (remote.m) and windowless hosts compile one copy and native tests run it on every platform.
+// Nothing here is exported: these are internal to the host library.
+#ifndef IV_REMOTE_COMMON_H
+#define IV_REMOTE_COMMON_H
+
+#include "iv_remote.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// ---- Sink ----
+
+// A sink accepted by iv_remote_validate_sink, normalized: `sink` is the caller's copy zero-filled past its
+// struct_size, `gpu3d_caps` already zero without IV_CAP_GPU3D, `live_bytes` IV_GPU_LIVE_BYTES when not given.
+typedef struct {
+  iv_remote_sink sink;
+  uint32_t caps, gpu3d_caps;
+  uint64_t live_bytes;
+} iv_remote_sink_config;
+
+// Checks `config` for iv_remote_configure at `start` against the current `epoch` (`epoch_ops_sent`: an op has been
+// sent in it): IV_INVALID for a short struct, missing packet/wake, zero start or live_bytes out of range;
+// IV_UNSUPPORTED for an unknown ABI, capabilities beyond the ABI's or missing what they require; IV_STALE for an
+// older start, or reusing the epoch with IV_CAP_IMPORT once ops were sent. Fills `out` only on IV_OK.
+iv_result iv_remote_validate_sink(const iv_remote_sink *config, uint64_t start, uint64_t epoch, int epoch_ops_sent,
+                                  iv_remote_sink_config *out);
+
+// ---- Bounds ----
+
+// The bounds and layout size iv_remote_resize_with_target binds: layout `w` x `h` points at `scale` (finite, > 0,
+// <= 16, within IV_MAX_SIDE pixels), with an optional `target` (its scale 0 or `scale`) replacing the whole view.
+// IV_INVALID or iv_layout_extent's error leaves the outputs untouched.
+iv_result iv_remote_compute_bounds(double w, double h, double scale, const iv_bounds *target, iv_bounds *bounds,
+                                   double *layout_w, double *layout_h);
+
+// ---- Slots, tickets and receipts ----
+
+enum { IV_REMOTE_SCANOUT_FRAMES = 64 };  // released leases remembered per surface (presented after retire)
+
+typedef struct {
+  iv_gpu_lease leases[IV_SLOTS];             // the encoding lease held in each slot (serial 0: free)
+  uint64_t wanted, due, ticket[IV_SLOTS];    // ticket requested, ticket earned and untaken, ticket each slot carries
+  iv_gpu_lease released[IV_REMOTE_SCANOUT_FRAMES];
+  unsigned release_index;
+  unsigned char discarded[IV_SLOTS];         // built on a canceled packet: earns no receipt
+  double starved_since_ms, last_starved_diag_ms;
+} iv_remote_slot_state;
+
+enum {
+  IV_REMOTE_STARVE_BEGAN = 1,  // no slot is free, and demand has just stalled (arm a recheck)
+  IV_REMOTE_STARVE_DIAG = 2,   // report IV_DIAG_SLOT_STARVATION with the elapsed time
+};
+
+// A free slot at `now` in `*slot` (IV_SLOTS when none). Returns IV_REMOTE_STARVE_* bits; `*elapsed_ms` is set with
+// IV_REMOTE_STARVE_DIAG (at least 100 ms stalled, at most once a second).
+int iv_remote_slots_available(iv_remote_slot_state *s, double now, unsigned *slot, double *elapsed_ms);
+// Every lease and released entry forgotten (a new binding). Tickets stay.
+void iv_remote_slots_reset(iv_remote_slot_state *s);
+// A new request: `ticket` wanted, nothing due, no released lease may earn it.
+void iv_remote_slots_request(iv_remote_slot_state *s, uint64_t ticket);
+void iv_remote_slots_cancel(iv_remote_slot_state *s, uint64_t ticket);
+uint64_t iv_remote_slots_take(iv_remote_slot_state *s);
+// `lease` encoded for `ticket` now holds its slot.
+void iv_remote_slots_assign(iv_remote_slot_state *s, const iv_gpu_lease *lease, uint64_t ticket);
+// `lease` shown: the wanted ticket it earns (now due; cancel it on the host), or 0 when it earns none.
+uint64_t iv_remote_slots_presented(iv_remote_slot_state *s, const iv_gpu_lease *lease);
+// `lease` retired with `*outcome` (IV_RELEASED..IV_CANCELED). 0: not the lease in its slot (ignore it). Else the slot
+// is free, `*outcome` is what to retire it with on the host (IV_HIDDEN for a discarded one), and `*was_full` whether
+// every slot was held before. IV_CANCELED discards every later lease and released entry.
+int iv_remote_slots_retire(iv_remote_slot_state *s, const iv_gpu_lease *lease, int *outcome, int *was_full);
+
+// ---- Damage ----
+
+// Adds damage (x, y, w, h) in layout points to `frame`, clipped to its pixels. A negative width or a full damage list
+// turns the frame into a full redraw (`*full`, the list emptied); nothing is added once `*full`.
+void iv_remote_dirty_rect(iv_frame *frame, int *full, double x, double y, double w, double h);
+
+// ---- Windowless input ----
+
+// Checks callbacks for iv_remote_set_input_callbacks: NULL clears them (`out` zeroed); else IV_UNSUPPORTED for
+// another ABI and IV_INVALID for a struct shorter than v1. All callbacks are optional.
+iv_result iv_remote_validate_input_v1(const iv_remote_input_v1 *in, iv_remote_input_v1 *out);
+// Whether (x, y) takes the pointer: no rects (count <= 0 or NULL) is the whole surface; else half-open
+// [x, x + w) x [y, y + h) of the finite, non-empty rects among `count` packed (x, y, w, h).
+int iv_remote_hit_rects_contains(const double *rects, int count, double x, double y);
+// UTF-16 to UTF-8, a lone surrogate as U+FFFD. Writes the whole characters that fit in `capacity` bytes (no
+// terminator; `out` may be NULL to measure) and returns the length the whole conversion takes.
+size_t iv_remote_utf16_to_utf8(const uint16_t *utf16, size_t length, char *out, size_t capacity);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

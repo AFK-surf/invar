@@ -1,7 +1,20 @@
 #ifndef IV_REMOTE_H
 #define IV_REMOTE_H
 
+#include "../../host/remote/iv_host.h"
+#include "../../host/native/embed_flags.h"
+#ifdef __APPLE__
 #include "../../host/remote/iv_mac.h"
+#endif
+
+// Exported entry points. A Windows DLL build defines IV_REMOTE_BUILD_DLL; everything else links them as is.
+#ifndef IV_REMOTE_API
+#if defined(_WIN32) && defined(IV_REMOTE_BUILD_DLL)
+#define IV_REMOTE_API __declspec(dllexport)
+#else
+#define IV_REMOTE_API
+#endif
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -33,23 +46,59 @@ enum {
 };
 typedef void (*iv_remote_diag_fn)(void *context, int id, int kind, int detail, double elapsed_ms);
 
+// Unhandled shortcuts: the hardware key and modifier bits (Shift 1, Control 2, Option/Alt 4, Command 8). The
+// handler returns nonzero to consume the key. Same signatures as iv_mac_unhandled_key_fn / _handler_fn.
+typedef void (*iv_remote_unhandled_key_fn)(int id, int keycode, int mods);
+typedef int (*iv_remote_unhandled_key_handler_fn)(int id, int keycode, int mods, void *context);
+
+// Windowless input (hosts without an OS view to take events from, such as Windows). Optional host outputs, all
+// on the main thread, borrowed for the call; `id` is the surface. Text is UTF-8, its offsets UTF-16 units.
+enum { IV_REMOTE_INPUT_ABI_V1 = 1 };
+typedef struct {
+  uint32_t struct_size, abi_version;  // sizeof(iv_remote_input_v1), IV_REMOTE_INPUT_ABI_V1
+  void *context;
+  void (*set_cursor)(void *context, int id, int cursor);
+  // Caret rect in surface points; `active` 0 ends composition (the text is then empty).
+  void (*set_ime)(void *context, int id, int active, double x, double y, double w, double h, const char *utf8,
+                  size_t utf8_len, int sel_start, int sel_count);
+  int (*set_clipboard)(void *context, const char *utf8, size_t utf8_len);  // nonzero when written
+  // Packed (x, y, w, h) in surface points; count 0 takes the whole surface.
+  void (*set_hit_rects)(void *context, int id, const double *rects, int count);
+  void (*set_ax_tree)(void *context, int id, const uint8_t *bytes, size_t length);
+  void (*request_drag)(void *context, int id);  // during a primary down: move the window as its title bar would
+} iv_remote_input_v1;
+
+// iv_remote_input_pointer kinds: the host pointer kinds where one exists. CANCEL ends the press without an up
+// (as iv_remote_input_capture_lost does for every press).
+enum {
+  IV_REMOTE_POINTER_DOWN = 0,
+  IV_REMOTE_POINTER_MOVE = 1,
+  IV_REMOTE_POINTER_UP = 2,
+  IV_REMOTE_POINTER_LEAVE = 7,
+  IV_REMOTE_POINTER_CANCEL = 16,
+};
+
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(_WIN32)
 #pragma GCC visibility push(default)
+#endif
 // Optional process-wide observer. Pass NULL to unregister. Do not reenter.
-void iv_remote_set_diagnostic(iv_remote_diag_fn callback, void *context);
+IV_REMOTE_API void iv_remote_set_diagnostic(iv_remote_diag_fn callback, void *context);
 // Reconfiguring with IV_CAP_IMPORT after any op has been sent in the current
 // epoch requires a strictly newer epoch (otherwise IV_STALE) so delayed reports
 // from the prior configuration cannot acknowledge newly numbered ops.
-iv_result iv_remote_configure(const iv_remote_sink *sink, uint64_t epoch);
-int iv_remote_attach(void *parent, const char *label, int clear);
-void iv_remote_detach(int id);
-iv_result iv_remote_restart(uint64_t epoch);
-iv_result iv_remote_resize(int id, double width, double height, double scale);
+IV_REMOTE_API iv_result iv_remote_configure(const iv_remote_sink *sink, uint64_t epoch);
+// A NULL parent on a windowless host attaches a logical surface: valid, with iv_remote_view returning NULL (do not
+// read that as a failed attach; a negative id is one).
+IV_REMOTE_API int iv_remote_attach(void *parent, const char *label, int clear);
+IV_REMOTE_API void iv_remote_detach(int id);
+IV_REMOTE_API iv_result iv_remote_restart(uint64_t epoch);
+IV_REMOTE_API iv_result iv_remote_resize(int id, double width, double height, double scale);
 // Layout and input stay in window points. A null target selects the whole
 // view. Target outsets expand before pixel alignment. Its scale may be zero
 // (inherit) or must match scale. Position the result at the packet origin.
-iv_result iv_remote_resize_with_target(int id, double layout_w, double layout_h, double scale,
+IV_REMOTE_API iv_result iv_remote_resize_with_target(int id, double layout_w, double layout_h, double scale,
                                        const iv_bounds *target);
-void *iv_remote_view(int id);
+IV_REMOTE_API void *iv_remote_view(int id);  // the host's OS view, NULL for a logical surface
 // Opt in per surface. The first responder handles editing shortcuts during
 // text input. Other Command equivalents report the hardware key and modifier
 // bits (Shift 1, Control 2, Option 4, Command 8):
@@ -59,27 +108,27 @@ void *iv_remote_view(int id);
 //   (performKeyEquivalent: returns YES, preventing AppKit menu fallback), or 0
 //   to let AppKit continue dispatch.
 // Setting either replaces the other; NULL or detach clears both. Do not reenter the host.
-void iv_remote_set_unhandled_key(int id, iv_mac_unhandled_key_fn callback);
-void iv_remote_set_unhandled_key_handler(int id, iv_mac_unhandled_key_handler_fn callback, void *context);
-void iv_remote_flags(int id, int flags);
-void iv_remote_set_hit_rects(int id, const double *rects, int count);
+IV_REMOTE_API void iv_remote_set_unhandled_key(int id, iv_remote_unhandled_key_fn callback);
+IV_REMOTE_API void iv_remote_set_unhandled_key_handler(int id, iv_remote_unhandled_key_handler_fn callback, void *context);
+IV_REMOTE_API void iv_remote_flags(int id, int flags);
+IV_REMOTE_API void iv_remote_set_hit_rects(int id, const double *rects, int count);
 // Nonzero keeps the binding, slots and dirty state but suppresses wakes, tick
 // encoding, slot starvation diagnostics and retry polling for this surface.
 // Keep retiring leases. Zero reschedules pending redraws, tickets and owed work.
-void iv_remote_set_paused(int id, int paused);
-iv_result iv_remote_tick(double monotonic_ms);
-void iv_remote_invalidate(int id);
-void iv_remote_abort(int id);
-uint64_t iv_remote_request(int id);
-void iv_remote_cancel(int id, uint64_t ticket);
+IV_REMOTE_API void iv_remote_set_paused(int id, int paused);
+IV_REMOTE_API iv_result iv_remote_tick(double monotonic_ms);
+IV_REMOTE_API void iv_remote_invalidate(int id);
+IV_REMOTE_API void iv_remote_abort(int id);
+IV_REMOTE_API uint64_t iv_remote_request(int id);
+IV_REMOTE_API void iv_remote_cancel(int id, uint64_t ticket);
 // Report only actual visible presentation. A copied lease may be presented
 // after IV_RELEASED (up to 64 outstanding scanout frames per surface).
-void iv_remote_presented(const iv_gpu_lease *lease);
-uint64_t iv_remote_take(int id);
+IV_REMOTE_API void iv_remote_presented(const iv_gpu_lease *lease);
+IV_REMOTE_API uint64_t iv_remote_take(int id);
 // Return the encoding slot as soon as GPU encoding/submission is complete.
 // The compositor owns its scanout/overlay texture independently. IV_RELEASED
 // alone earns no receipt. Use IV_HIDDEN for unseen and IV_CANCELED for failed work.
-void iv_remote_retire(const iv_gpu_lease *lease, int outcome);
+IV_REMOTE_API void iv_remote_retire(const iv_gpu_lease *lease, int outcome);
 // Main thread only; not re-entrant (do not deliver the next report until the
 // previous call returns — embedders that pump messages from a listener callback
 // must queue incoming reports). Deliver an opaque GPU ops report (report v3, up to
@@ -131,13 +180,38 @@ void iv_remote_retire(const iv_gpu_lease *lease, int outcome);
 // UI settles locally; state 0 also covers unknown outcomes).
 // Reading a never-written layer is an
 // application error and may trigger throttled resets.
-void iv_remote_ops_report(const uint8_t *bytes, size_t length);
+IV_REMOTE_API void iv_remote_ops_report(const uint8_t *bytes, size_t length);
 // Main-thread test probes for fallback wakes independent of other UI activity.
-uint64_t iv_remote_owed_timer_fires_for_test(void);
-uint64_t iv_remote_owed_timer_stale_fires_for_test(void);
-uint32_t iv_remote_owed_timer_delay_ms_for_test(void);
-uint32_t iv_remote_owed_timer_inflight_for_test(void);
+IV_REMOTE_API uint64_t iv_remote_owed_timer_fires_for_test(void);
+IV_REMOTE_API uint64_t iv_remote_owed_timer_stale_fires_for_test(void);
+IV_REMOTE_API uint32_t iv_remote_owed_timer_delay_ms_for_test(void);
+IV_REMOTE_API uint32_t iv_remote_owed_timer_inflight_for_test(void);
+
+#ifndef __APPLE__
+// Windowless input, on the main thread. The AppKit host takes its input from its NSView instead. NULL clears the
+// callbacks; see iv_remote_input_v1 for the outputs. Coordinates are surface points, `event_ms` the event's
+// monotonic time, `mods` the bits above. Buttons: 0 primary, 2 secondary, 3 middle, 4+ others.
+IV_REMOTE_API iv_result iv_remote_set_input_callbacks(const iv_remote_input_v1 *callbacks);
+IV_REMOTE_API void iv_remote_input_pointer(int id, int kind, double x, double y, int button, int mods, double event_ms);
+// Deltas in points (a notched wheel already scaled); phase as the host wheel phases (0 none, 1 changed, 2 ended,
+// 3 momentum, 4 notched, 5 began).
+IV_REMOTE_API void iv_remote_input_wheel(int id, double x, double y, double dx, double dy, int phase, int mods, double event_ms);
+IV_REMOTE_API void iv_remote_input_capture_lost(int id);  // every press held on the surface canceled
+IV_REMOTE_API void iv_remote_input_focus(int id, int focused);
+// Host key codes. A key down nothing handles goes to the surface's unhandled key handler; returns whether it was
+// consumed (0: let the platform go on with it).
+IV_REMOTE_API int iv_remote_input_key(int id, int down, int keycode, int mods, double event_ms);
+// Text kinds as the host's text input (composition, commit, caret, selection); offsets in UTF-16 units.
+IV_REMOTE_API void iv_remote_input_text_utf16(int id, int kind, const uint16_t *utf16, size_t length, int sel_start,
+                                int sel_count);
+IV_REMOTE_API void iv_remote_input_ax_action(int id, const char *utf8, size_t length);
+// Whether (x, y) takes the pointer: the hit rects and the sink's hit callback.
+IV_REMOTE_API int iv_remote_hit_test(int id, double x, double y);
+#endif
+
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(_WIN32)
 #pragma GCC visibility pop
+#endif
 
 #ifdef __cplusplus
 }

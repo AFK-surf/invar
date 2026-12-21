@@ -91,6 +91,10 @@ gpu_dir="$(iv_resolve_gpu_native_dir ../../..)"
 
 # Compile shared wire object once for producer, consumer, target and reliability.
 "$CC" "${flags[@]}" -c "$host/wire/iv_wire.c" -o "$out/iv_wire.o"
+# The platform-neutral core, plain C as the Windows host builds it: reliability links it, and its unit test runs here.
+"$CC" -std=c11 -Wall -Wextra -Werror -O2 -c ../native/remote_common.c -o "$out/remote_common.o"
+"$CC" -std=c11 -Wall -Wextra -Werror -O2 remote_common_test.c "$out/remote_common.o" -o "$out/remote_common_test"
+"$out/remote_common_test"
 
 # Lane A: compile GPU/Metal objects + consumer in parallel with guest.dylib.
 (
@@ -109,8 +113,9 @@ pid_consumer=$!
   "$CC" "${flags[@]}" -Wno-unused-function -c "$host/remote/iv_mac.m" -o "$out/iv_mac.o"
   "$CC" "${flags[@]}" -Wno-unused-function -c "$host/native/apple_text.m" -o "$out/apple_text.o"
   "$CC" "${flags[@]}" -Wl,-dead_strip -Wno-unused-function reliability.m "$out/iv_host.o" "$out/iv_mac.o" \
-      "$out/iv_wire.o" "$out/apple_text.o" -framework AppKit -framework Foundation -framework QuartzCore \
-      -framework CoreGraphics -framework ImageIO -framework CoreText -framework CoreFoundation -o "$out/reliability"
+      "$out/iv_wire.o" "$out/apple_text.o" "$out/remote_common.o" -framework AppKit -framework Foundation \
+      -framework QuartzCore -framework CoreGraphics -framework ImageIO -framework CoreText -framework CoreFoundation \
+      -o "$out/reliability"
 ) >"$out/reliability-build.log" 2>&1 &
 pid_reliability_build=$!
 

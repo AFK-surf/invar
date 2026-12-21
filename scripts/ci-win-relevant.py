@@ -151,6 +151,16 @@ IMPORT_FIXTURE = (
     "packages/host/tests/win_import_fixture.cpp",
 )
 TEST_SCRIPTS = ("scripts/ci-win-build.ps1", "scripts/ci-win-run.ps1")
+# The remote host's platform-neutral core and the headers it compiles with (remote_common_test).
+REMOTE_COMMON = (
+    "packages/host/remote/iv_host.h",
+    "packages/host/remote/iv_gpu.h",
+    "packages/host/remote/iv_layout.h",
+    "packages/host/wire/iv_wire.h",
+    "packages/host_remote/native/iv_remote.h",
+    "packages/host_remote/native/remote_common.*",
+    "packages/host_remote/tests/remote_common_test.c",
+)
 HOST_AND_EMBED = (
     "packages/host/tools/fetch-webview2.sh",
     "packages/updater_sys/native/**",
@@ -169,7 +179,7 @@ INPUTS = {
         "packages/host/tests/**",
         "packages/film/native/film_bridge.*",
         "packages/film/tests/win_*",
-    ),
+    ) + REMOTE_COMMON,
     # The guest links hostapi's wake bridge as well as the Windows host, and the
     # smoke job builds examples/embed_host/guest, examples/backdrop_probe, and packages/updater_cli.
     # Keep all package manifests in scope so any dependency graph edit triggers
@@ -375,6 +385,9 @@ CASES = {
         "packages/host/tests/embed_flags_test.c", "packages/host/tests/wake_slots_test.c",
         "packages/film/native/film_bridge.c", "packages/film/native/film_bridge.h",
         "packages/film/tests/win_film_bridge_test.c",
+        "packages/host/remote/iv_host.h", "packages/host/remote/iv_layout.h", "packages/host/wire/iv_wire.h",
+        "packages/host_remote/native/iv_remote.h", "packages/host_remote/native/remote_common.c",
+        "packages/host_remote/native/remote_common.h", "packages/host_remote/tests/remote_common_test.c",
     ),
     ("embed",): (
         "pion.toml", "packages/ui/pion.toml", "packages/nav/pion.toml",
@@ -415,6 +428,8 @@ CASES = {
         "examples/embed_host/host.m", "examples/embed_host/host_linux.c",
         "examples/embed_host/run_smoke.sh", "examples/jsx_app/src/main.pion",
         "scripts/check-ios-host.sh", ".github/workflows/ci.yml",
+        "packages/host_remote/native/remote.m", "packages/host_remote/tests/check.sh",
+        "packages/host/remote/iv_mac.m", "packages/host/remote/iv_host.c", "packages/host/wire/iv_wire.c",
     ),
 }
 
@@ -478,6 +493,7 @@ def self_test():
             "packages/host/tests/locale_parse_test.c",
             "packages/host/tests/embed_flags_test.c",
             "packages/host/tests/wake_slots_test.c",
+            "packages/host_remote/tests/remote_common_test.c",
         ):
             if (repo_root / extra).is_file():
                 win_roots.append(extra)
