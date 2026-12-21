@@ -1438,49 +1438,51 @@ static void test_live_webview2_e2e(void) {
       mb_host_view_tell(sv->vid, 1, bad_js.ptr());
       CHECK(sv->scripts.empty());
 
+      // A probe's result, shared with its completion rather than kept on this stack: the completion may come after
+      // the 5 s wait below gave up and this scope ended.
+      struct ProbeRun {
+        bool done = false;
+        std::string out;
+      };
+      auto probe_done = [](std::shared_ptr<ProbeRun> st) {
+        return Callback<ICoreWebView2ExecuteScriptCompletedHandler>([st](HRESULT, LPCWSTR res) -> HRESULT {
+          if (res) st->out = utf8(res);
+          st->done = true;
+          return S_OK;
+        });
+      };
+
       // Verify top frame has no invarHost.
-      std::string top_probe;
-      bool top_done = false;
+      auto top = std::make_shared<ProbeRun>();
       site_web->ExecuteScript(
           L"JSON.stringify({bridge: typeof window.invarHost !== 'undefined', injected: !!window.__injected})",
-          Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
-              [&top_probe, &top_done](HRESULT, LPCWSTR res) -> HRESULT {
-                if (res) top_probe = utf8(res);
-                top_done = true;
-                return S_OK;
-              }).Get());
+          probe_done(top).Get());
       dl = GetTickCount64() + 5000;
-      while (!top_done && GetTickCount64() < dl) {
+      while (!top->done && GetTickCount64() < dl) {
         drain_calls_and_messages();
-        if (!top_done) wait_for_ui_event(10);
+        if (!top->done) wait_for_ui_event(10);
       }
-      printf("  live unbridged top probe: %s\n", top_probe.c_str());
-      CHECK(top_done && top_probe.find("\\\"bridge\\\":false") != std::string::npos &&
-            top_probe.find("\\\"injected\\\":false") != std::string::npos);
+      printf("  live unbridged top probe: %s\n", top->out.c_str());
+      CHECK(top->done && top->out.find("\\\"bridge\\\":false") != std::string::npos &&
+            top->out.find("\\\"injected\\\":false") != std::string::npos);
 
       // Click Start and inspect the sandboxed opaque-origin subframe directly.
       if (sub_frame) {
-        std::string sub_probe;
-        bool sub_done = false;
+        auto sub = std::make_shared<ProbeRun>();
         sub_frame->ExecuteScript(
             L"(function(){ document.getElementById('start').click(); return JSON.stringify(window.__r); })()",
-            Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
-                [&sub_probe, &sub_done](HRESULT, LPCWSTR res) -> HRESULT {
-                  if (res) sub_probe = utf8(res);
-                  sub_done = true;
-                  return S_OK;
-                }).Get());
+            probe_done(sub).Get());
         dl = GetTickCount64() + 5000;
-        while (!sub_done && GetTickCount64() < dl) {
+        while (!sub->done && GetTickCount64() < dl) {
           drain_calls_and_messages();
-          if (!sub_done) wait_for_ui_event(10);
+          if (!sub->done) wait_for_ui_event(10);
         }
-        printf("  live unbridged subframe probe: %s\n", sub_probe.c_str());
-        CHECK(sub_done && sub_probe.find("\\\"origin\\\":\\\"null\\\"") != std::string::npos &&
-              sub_probe.find("\\\"parentBlocked\\\":true") != std::string::npos &&
-              sub_probe.find("\\\"bridge\\\":false") != std::string::npos &&
-              sub_probe.find("\\\"started\\\":true") != std::string::npos &&
-              sub_probe.find("\\\"green\\\":255") != std::string::npos);
+        printf("  live unbridged subframe probe: %s\n", sub->out.c_str());
+        CHECK(sub->done && sub->out.find("\\\"origin\\\":\\\"null\\\"") != std::string::npos &&
+              sub->out.find("\\\"parentBlocked\\\":true") != std::string::npos &&
+              sub->out.find("\\\"bridge\\\":false") != std::string::npos &&
+              sub->out.find("\\\"started\\\":true") != std::string::npos &&
+              sub->out.find("\\\"green\\\":255") != std::string::npos);
       }
 
       // The sandboxed document going elsewhere by itself (no CSP stops a frame navigating itself: navigate-to is in no

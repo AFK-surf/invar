@@ -4394,7 +4394,7 @@ function browserFault(message) {
 }
 
 function killBrowser(child) {
-  if (!Number.isInteger(child.pid) || child.pid <= 0) return;
+  if (!Number.isInteger(child.pid) || child.pid <= 1) return;
   if (process.platform !== 'win32') {
     // Each detached browser leads a private process group, including its renderers.
     try {

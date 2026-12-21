@@ -1510,7 +1510,7 @@ test "46e View::image GIF with most <= 0 picks the same uncapped bucket as draw_
   let t = Tester::new(fn(_c) { () }, w=400.0, h=400.0, scale=2.0)
   set_view_app(fn(root : view::View) {
     root.box(fn(img : view::View) {
-      // (drawn at 240x135 at 2x: 480px, bucket 512)
+      // (drawn at 240x135 at 2x: 480px, uncapped bucket 512)
       img.width(240.0).height(135.0).image(Some(("mem:cap-gif", "", 0))).image_fades(false) |> ignore
     }) |> ignore
   })
@@ -1531,7 +1531,8 @@ test "46e View::image GIF with most <= 0 picks the same uncapped bucket as draw_
         wrong = wrong + 1
       }
     }
-    debug_assert(entries.length() <= 1, "GIF frame \{k} decoded at \{entries.length()} buckets")
+    // Exactly one: an empty cache would leave `wrong == 0` and pass without a decode.
+    debug_assert(entries.length() == 1, "GIF frame \{k} decoded at \{entries.length()} buckets, want 1")
   }
   forget_image("mem:cap-gif")
   t.dispose()

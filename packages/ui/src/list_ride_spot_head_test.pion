@@ -17,6 +17,25 @@ fn lsh_icon() -> Unit {
     Some(fn(px : Int) { Some((px, px, FixedArray::make(px * px * 4, 0xFF.to_byte()))) })
   })
   add_image("mem:lsh-icon", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" id=\"lsh\"/>".to_bytes())
+  add_image("mem:lsh-icon-b", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" id=\"lsh-b\"/>".to_bytes())
+}
+
+// (row `i`'s icon: even rows one picture and tint, odd rows another, so a row drawn out with its neighbour's shows)
+fn lsh_src(i : Int) -> String {
+  if i % 2 == 0 { "mem:lsh-icon" } else { "mem:lsh-icon-b" }
+}
+
+fn lsh_tint(i : Int) -> Int64 {
+  if i % 2 == 0 { 0x3366CCFFL } else { 0xCC5522FFL }
+}
+
+// (the textures `src` is decoded to)
+fn lsh_texes(src : String) -> Array[Int] {
+  let out : Array[Int] = []
+  for e in image_cache.get(src).unwrap_or([]) {
+    out.push(e.id)
+  }
+  out
 }
 
 // (a million rows of 52pt, each a ground, a tinted icon and its words)
@@ -29,7 +48,9 @@ fn lsh_tester(s : view::Scroll, groups : Bool) -> Tester {
         body.list_uniform(fn() { 1_000_000 }, 52.0, fn(row : view::View, i : () -> Int) {
           row.width(400.0).height(52.0).ground(fn() { if i() % 2 == 0 { 0xFFFFFFFFL } else { 0xF7F9FCFFL } })
           row.as_row()
-          row.box(fn(ic : view::View) { ic.width(24.0).height(24.0).image(Some(("mem:lsh-icon", "", 256))).tint(0x3366CCFFL) |> ignore }) |> ignore
+          row.box(fn(ic : view::View) {
+            ic.width(24.0).height(24.0).image(fn() { Some((lsh_src(i()), "", 256)) }).tint(fn() { lsh_tint(i()) }) |> ignore
+          }) |> ignore
           row.box(fn(w : view::View) { w.words(view::Live::By(fn() { "row\{i()}" }), look=view::words_plain) |> ignore }) |> ignore
         }, scroll=s)
         |> ignore
@@ -192,8 +213,24 @@ test "list ride spot heads: a row holding a tinted icon is kept by headers aroun
   t.dispose()
 }
 
-// (whether the frame drawn out holds `k`'s instances from `first`, `n` of them, one after another from `q`: all but
-// their clips, which the list's header cuts to its own (ListRiding's hc))
+// (the clip edge `f` (16..19) of a kept instance `v` cut to the list's clip `h`, as inst_cut_to and ride_put's fast
+// paths cut it: no cut when there is none, else the inner edge, an edge not a number taking the list's)
+fn lsh_cut_edge(f : Int, v : Float, h : FixedArray[Double]) -> Float {
+  if h[0] == 0.0 && h[1] == 0.0 && h[2] == 0.0 && h[3] == 0.0 {
+    return v
+  }
+  let e = h[f - 16]
+  let keep = if f < 18 { v.to_double() > e } else { v.to_double() < e }
+  if keep { v } else { e.to_float() }
+}
+
+// (the list's clip, ListRiding's hc: its column fills the 400 x 1040 window lsh_tester lays out)
+fn lsh_list_clip() -> FixedArray[Double] {
+  [0.0, 0.0, 400.0, 1040.0]
+}
+
+// (whether the frame drawn out holds `k`'s instances from `first`, `n` of them, one after another from `q`: each as
+// kept, its clip cut to the list's own (lsh_list_clip))
 fn lsh_holds_at(flat : Array[Float], q : Int, k : RideKept, first : Int, n : Int) -> Bool {
   let m = n * inst_size
   let b = q * inst_size
@@ -201,13 +238,31 @@ fn lsh_holds_at(flat : Array[Float], q : Int, k : RideKept, first : Int, n : Int
   if b + m > flat.length() || s + m > k.inst.length() {
     return false
   }
+  let h = lsh_list_clip()
   for j in 0..<m {
     let f = j % inst_size
-    if (f < 16 || f > 19) && flat[b + j] != k.inst[s + j] {
+    let want = if f >= 16 && f <= 19 { lsh_cut_edge(f, k.inst[s + j], h) } else { k.inst[s + j] }
+    if flat[b + j] != want {
       return false
     }
   }
   true
+}
+
+// (the frame's own icon at `q`: row `row`'s picture and tint, as Ctx::draw_image wrote it)
+fn lsh_icon_holds(flat : Array[Float], q : Int, row : Int, what : String) -> Unit {
+  let b = q * inst_size
+  lsh_check(flat[b + 5] == 4.0f, "\{what}: its icon after its first part")
+  let tex = flat[b + 20].to_int()
+  let texes = lsh_texes(lsh_src(row))
+  let others = lsh_texes(lsh_src(row + 1))
+  lsh_check(texes.contains(tex) && !others.contains(tex), "\{what}: row \{row}'s icon from \{lsh_src(row)} (\{texes.length()} textures), got \{tex}")
+  let t = lsh_tint(row)
+  for j in 0..<4 {
+    let want = (((t >> (24 - 8 * j)) & 0xFFL).to_int().to_double() / 255.0).to_float()
+    lsh_check(flat[b + 8 + j] == want, "\{what}: row \{row}'s tint channel \{j} \{want}, got \{flat[b + 8 + j]}")
+  }
+  lsh_check(flat[b + 22] == -1.0f, "\{what}: its icon tinted as a template (pad.z \{flat[b + 22]})")
 }
 
 test "list ride spot heads: the frame drawn out holds each row as it was drawn anew, its icon where it was" {
@@ -250,8 +305,18 @@ test "list ride spot heads: the frame drawn out holds each row as it was drawn a
       q = q + 1
     }
     lsh_check(q < n, "row group \{id}: its first \{n0} drawn out as drawn anew, after the row before")
+    // (its row told by its ground, the first of its kept part matched above, never by the icon under test: the list
+    // unscrolled, rows 52pt apart)
+    let gb = q * inst_size
+    lsh_check(flat[gb + 5] == 0.0f && flat[gb + 3] == 52.0f, "row group \{id}: its first part starts with its 52pt ground")
+    let top = flat[gb + 1].to_double()
+    let row = (top / 52.0).round().to_int()
+    lsh_check(row.to_double() * 52.0 == top, "row group \{id}: its ground on a row's top (\{top})")
     q = q + n0
-    lsh_check(q < n && flat[q * inst_size + 5] == 4.0f, "row group \{id}: its icon after its first part")
+    lsh_check(q < n, "row group \{id}: its icon after its first part")
+    let iy = flat[q * inst_size + 1].to_double()
+    lsh_check(iy >= top && iy + flat[q * inst_size + 3].to_double() <= top + 52.0, "row group \{id}: its icon (y \{iy}) inside row \{row}")
+    lsh_icon_holds(flat, q, row, "row group \{id}")
     q = q + 1
     lsh_check(lsh_holds_at(flat, q, k, f1, n1), "row group \{id}: its last \{n1} drawn out right after its icon")
     q = q + n1
