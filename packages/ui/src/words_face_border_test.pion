@@ -87,7 +87,7 @@ test "words_face: the faces words may be set in, given, set in their style; piec
   let plain = view::words_plain
   wfb_check(hostapi::face_of_style(view_words_style_for(Option::None, plain, face=4)) == 4, "plain words in 4")
   wfb_check(hostapi::face_of_style(view_words_style_for(Option::None, plain, face=9)) == 0, "9 not given: none")
-  wfb_check(hostapi::face_of_style(view_words_style_for(Option::None, plain, face=3)) == 0, "3 no words may take")
+  wfb_check(hostapi::face_of_style(view_words_style_for(Option::None, plain, face=3)) == 0, "3 not given: none")
   wfb_check(hostapi::face_of_style(view_words_style_for(Option::None, plain)) == 0, "none said")
   let runs = [
     text::span("prose"),
@@ -412,6 +412,96 @@ test "words_face: a face past the first sixteen (16 to 30, as a style names them
   face.set(Some(hostapi::face_sys_default))
   t.frame(ms=16.0)
   wfb_check(wfb_drawn(words[0]).words_face == 0, "31 no face words may take: \{wfb_drawn(words[0]).words_face}")
+  t.dispose()
+  faces_reset()
+}
+
+test "words_face: the code face, 3, given, sets plain words, prose pieces and the paragraph's CJK companion as code" {
+  let t = Tester::tree(fn(_ : view::View) { () }, w=100.0, h=100.0)
+  let plain = view::words_plain
+  let runs = [
+    text::span("prose"),
+    text::span("code", code=true),
+    text::span("mono", mono=true),
+    text::Run::{ ..text::span("own"), face: Some(6) },
+  ]
+  // (not given: none, nothing copied)
+  wfb_check(hostapi::face_of_style(view_words_style_for(Option::None, plain, face=hostapi::face_code)) == 0, "3 not given: none")
+  wfb_check(physical_equal(words_face_runs(runs, hostapi::face_code), runs), "3 not given: as given, nothing copied")
+  wfb_check(face_add(hostapi::face_code, "/fonts/code.ttf"), "code face given")
+  wfb_check(hostapi::face_of_style(view_words_style_for(Option::None, plain, face=hostapi::face_code)) == 3, "plain words in 3")
+  let set = words_face_runs(runs, hostapi::face_code)
+  wfb_check(
+    set[0].face == Some(3) && set[1].face is Option::None && set[2].face is Option::None && set[3].face == Some(6),
+    "prose alone in 3, code, mono and its own face kept",
+  )
+  // (a piece in the code face takes the code's CJK companion said for a preview, not the prose's)
+  let prose_ov = view::CjkOverride::{ face: hostapi::face_ui_cjk, scale: 1.0, weight_off: 0 }
+  let code_ov = view::CjkOverride::{ face: hostapi::face_code_cjk, scale: 0.9, weight_off: 0 }
+  let r0 = view_rich(runs, plain, view::runs_plain, 1.0, false, face=hostapi::face_code)
+  let r = Rich::{ ..r0, cjk_override: Some(prose_ov), code_cjk_override: Some(code_ov) }
+  let s0 = r.run_style(r.runs[0])
+  wfb_check(hostapi::face_of_style(s0) == 3 && (s0 & hostapi::style_mono) == 0, "the paragraph's prose in 3, not mono")
+  wfb_check(r.run_cjk_override(r.runs[0], s0) == Some(code_ov), "prose in the code face takes the code's companion")
+  wfb_check(r.run_cjk_override(r.runs[1], r.run_style(r.runs[1])) == Some(code_ov), "code takes the code's companion")
+  wfb_check(r.run_cjk_override(r.runs[3], r.run_style(r.runs[3])) == Some(prose_ov), "its own face 6 takes the prose's")
+  let r5 = Rich::{ ..view_rich(runs, plain, view::runs_plain, 1.0, false), cjk_override: Some(prose_ov), code_cjk_override: Some(code_ov) }
+  wfb_check(r5.run_cjk_override(r5.runs[0], r5.run_style(r5.runs[0])) == Some(prose_ov), "prose in no face takes the prose's")
+  // (the UI's 1, the text's 2 and the sentinel 31, given or not, no words may take)
+  wfb_check(face_add(hostapi::face_ui, "/fonts/ui.ttf") && face_add(hostapi::face_text, "/fonts/text.ttf"), "ui and text given")
+  for bad in [hostapi::face_ui, hostapi::face_text, hostapi::face_sys_default] {
+    wfb_check(!words_face_on(bad), "\{bad} no words may take")
+    wfb_check(view_words_style_for(Option::None, plain, face=bad) == view_words_style_for(Option::None, plain), "\{bad}: none")
+    wfb_check(physical_equal(words_face_runs(runs, bad), runs), "\{bad}: as given, nothing copied")
+  }
+  t.dispose()
+  faces_reset()
+}
+
+test "words_face: the window's tree draws its words, a field and its placeholder in the code face, a mono field in its own" {
+  let face = signals::signal(Some(4))
+  let words : Array[view::View] = []
+  let text_field = Field::new(text="typed")
+  let code_field = Field::new(text="code")
+  let empty_field = Field::new()
+  let empty_node : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().words_face(view::Live::By(fn() { face.get() })) |> ignore
+    root.box(fn(b) { words.push(b.words("plain")) }) |> ignore
+    root.box(fn(b) { words.push(b.words_runs([text::span("pieces"), text::span("x", mono=true)])) }) |> ignore
+    field(root, text_field, placeholder="hint", max_lines=1) |> ignore
+    empty_node.push(field(root, empty_field, placeholder="hint", max_lines=1))
+    field(root, code_field, mono=true, max_lines=1) |> ignore
+  }, w=300.0, h=300.0)
+  wfb_check(face_add(hostapi::face_code, "/fonts/code.ttf") && face_add(4, "/fonts/face4.ttf"), "faces given")
+  t.frame(ms=16.0)
+  wfb_check(wfb_drawn(words[0]).words_face == 4, "drawn in 4")
+  face.set(Some(hostapi::face_code))
+  t.frame(ms=16.0)
+  wfb_check(wfb_drawn(words[0]).words_face == 3 && wfb_drawn(words[1]).words_face == 3, "drawn in 3")
+  wfb_check(hostapi::face_of_style(text_field.st.face_style()) == 3 && hostapi::face_of_style(empty_field.st.face_style()) == 3, "fields in 3")
+  wfb_check(hostapi::face_of_style(wfb_hint_style(empty_node[0], false)) == 3, "the placeholder in 3")
+  wfb_check(code_field.st.face_style() == hostapi::style_mono, "a mono field its own")
+  face.set(Some(hostapi::face_text))
+  t.frame(ms=16.0)
+  wfb_check(wfb_drawn(words[0]).words_face == 0 && hostapi::face_of_style(text_field.st.face_style()) == 0, "2 none: back in their own")
+  t.dispose()
+  faces_reset()
+}
+
+test "words_face: a run naming the code face, 3, not given takes the prose's CJK companion, as it is drawn in the words' own" {
+  let t = Tester::tree(fn(_ : view::View) { () }, w=100.0, h=100.0)
+  wfb_check(face_add(4, "/fonts/face4.ttf") && face_add(6, "/fonts/face6.ttf") && !face_given(hostapi::face_code), "4 and 6 given, 3 not")
+  let prose_ov = view::CjkOverride::{ face: 4, scale: 1.0, weight_off: 0 }
+  let code_ov = view::CjkOverride::{ face: 6, scale: 1.0, weight_off: 0 }
+  let runs = [text::Run::{ ..text::span("\u{4E2D}\u{6587}"), face: Some(hostapi::face_code) }, text::code("x")]
+  let r = Rich::{ ..view_rich(runs, view::words_plain, view::runs_plain, 1.0, false), cjk_override: Some(prose_ov), code_cjk_override: Some(code_ov) }
+  let s0 = r.run_style(r.runs[0])
+  wfb_check(hostapi::face_of_style(s0) == 3, "the run names 3")
+  wfb_check(r.run_cjk_override(r.runs[0], s0) == Some(prose_ov), "3 not given: the prose's companion")
+  wfb_check(r.run_cjk_override(r.runs[1], r.run_style(r.runs[1])) == Some(code_ov), "code: the code's")
+  wfb_check(face_add(hostapi::face_code, "/fonts/code.ttf"), "3 given")
+  wfb_check(r.run_cjk_override(r.runs[0], s0) == Some(code_ov), "3 given: the code's companion")
   t.dispose()
   faces_reset()
 }

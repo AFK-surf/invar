@@ -62,7 +62,7 @@ fn rft_ref_prep(r : Rich) -> Array[Double] {
   let sc = g().scale
   let (_, _, own0) = font_metrics(r.size, r.weight)
   let cjk = arr_any(r.runs, fn(run) { words_cjk(run.text) })
-  let all_code_or_mono = r.runs.length() > 0 && collections::arr_iter(r.runs).all(fn(run) { run.code || run.mono })
+  let all_code_or_mono = r.runs.length() > 0 && collections::arr_iter(r.runs).all(fn(run) { run_uses_code_cjk(run, r.run_style(run)) })
   let base_cjk_ov = if all_code_or_mono { r.code_cjk_override } else { r.cjk_override }
   let base_eff_cjk = effective_cjk(r.faces, base_cjk_ov)
   let base_style = if base_eff_cjk is Some(_) { r.faces } else { 0 }
@@ -266,6 +266,43 @@ test "rich_fast: rich_prep's metrics asked once are line_metrics + set_line bit 
   run(1.0)
   run(3.0)
   run(2.625)
+}
+
+test "rich_fast: a paragraph all in the code face, given, sets its base line by the code's CJK companion, a mixed one by the prose's" {
+  let t = Tester::new(fn(_) { () }, w=300.0, h=300.0, scale=2.0)
+  let host = hostapi::host()
+  let metrics_was = host.font_metrics
+  host.font_metrics = rft_metrics(signals::ref_new(false), signals::ref_new(1.0))
+  words_forgotten()
+  rft_check(face_add(hostapi::face_code, "/fonts/code.ttf") && face_add(4, "/fonts/face4.ttf") && face_add(6, "/fonts/face6.ttf"), "faces given")
+  let prose_big = Some(view::CjkOverride::{ face: 4, scale: 1.5, weight_off: 0 })
+  let prose_plain = Some(view::CjkOverride::{ face: 4, scale: 1.0, weight_off: 0 })
+  let code_ov = Some(view::CjkOverride::{ face: 6, scale: 1.0, weight_off: 0 })
+  let han = "\u{4E2D}"
+  // (a subtree in the code face: View::words_face(Some(3)) sets its prose runs in it)
+  let in_code = view_rich([text::plain(han), text::plain(han + han)], view::words_plain, view::runs_plain, 1.0, false, face=hostapi::face_code)
+  let mixed = view_rich([text::plain(han), text::span(han, face=Some(6))], view::words_plain, view::runs_plain, 1.0, false, face=hostapi::face_code)
+  let base = fn(r : Rich, prose : Option[view::CjkOverride]) -> Array[Double] {
+    let r = Rich::{ ..r, cjk_override: prose, code_cjk_override: code_ov }
+    let got = rft_prep_numbers(rich_prep(r), false)
+    let want = rft_ref_prep(r)
+    let want = [want[0], want[1], want[2]]
+    rft_check(rft_same_bits(got, want), "as the reference: " + rft_show(got) + "vs " + rft_show(want))
+    got
+  }
+  for one in [[text::plain(han)], [text::plain(han), text::plain(han + han)]] {
+    let r = view_rich(one, view::words_plain, view::runs_plain, 1.0, false, face=hostapi::face_code)
+    let code_only = Rich::{ ..r, cjk_override: Option::None, code_cjk_override: code_ov }
+    let got = base(r, prose_big)
+    rft_check(rft_same_bits(got, base(r, prose_plain)), "in the code face: the prose's companion 1.5x moves nothing " + rft_show(got))
+    rft_check(rft_same_bits(got, rft_prep_numbers(rich_prep(code_only), false)), "in the code face: as the code's companion alone")
+  }
+  rft_check(base(in_code, prose_big).length() == 3, "base numbers")
+  rft_check(!rft_same_bits(base(mixed, prose_big), base(mixed, prose_plain)), "mixed with a run in face 6: the prose's companion sets its base line")
+  host.font_metrics = metrics_was
+  faces_reset()
+  words_forgotten()
+  t.dispose()
 }
 
 // (Rich::run_colors as it was: through arr_map)

@@ -31,21 +31,91 @@ test "words_face: words follow the nearest face said, None and faces no words ma
   inner.set(Some(5))
   t.frame(300.0, 200.0, now=26.0)
   wf_check(words[0].words_face_said() == 4 && words[1].words_face_said() == 5, "the nearest says 5")
-  inner.set(Some(3))
-  outer.set(Some(31))
-  t.frame(300.0, 200.0, now=42.0)
-  wf_check(words[0].words_face_said() == 0 && words[1].words_face_said() == 0, "3 and 31 no words may take: none")
+  // (0, the UI's 1 and the text's 2, the sentinel 31, and past either end: no face words may take, none said)
+  let mut at = 42.0
+  for bad in [0, 1, 2, 31, -1, 32] {
+    inner.set(Some(bad))
+    outer.set(Some(31))
+    t.frame(300.0, 200.0, now=at)
+    at = at + 16.0
+    wf_check(
+      words[0].words_face_said() == 0 && words[1].words_face_said() == 0 && words_face_valid(Some(bad)) is Option::None,
+      "\{bad} and 31 no words may take: none",
+    )
+  }
   outer.set(Option::None)
   inner.set(Some(30))
-  t.frame(300.0, 200.0, now=58.0)
+  t.frame(300.0, 200.0, now=at)
   wf_check(words[0].words_face_said() == 0 && words[1].words_face_said() == 30, "30 the most")
   // (every face past the first sixteen too: 16 to 30, as a style names them)
   for f in 16..=30 {
     inner.set(Some(f))
-    t.frame(300.0, 200.0, now=58.0 + f.to_double() * 16.0)
+    t.frame(300.0, 200.0, now=at + f.to_double() * 16.0)
     wf_check(words[1].words_face_said() == f, "\{f} taken")
   }
   wf_check(words_face_valid(Some(4)) == Some(4) && words_face_valid(Some(0)) is Option::None, "valid range")
+  wf_check(words_face_valid(Some(3)) == Some(3) && words_face_least == 3 && words_face_most == 30, "3, the code face, the least")
+  t.dispose()
+}
+
+test "words_face: the code face, 3, followed by what it holds, said over and under another and across a portal" {
+  let outer = signals::signal(Some(3))
+  let inner = signals::signal(Option::None)
+  let words : Array[View] = []
+  let anchor : Array[View] = []
+  let in_portal : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(b : View) {
+      anchor.push(b)
+      b.words_face(By(fn() { outer.get() })) |> ignore
+      words.push(b.words(Is("outer")))
+      b.box(fn(i : View) {
+        i.words_face(By(fn() { inner.get() })) |> ignore
+        words.push(i.words(Is("inner")))
+      })
+      |> ignore
+    })
+    |> ignore
+    root.box(fn(p : View) {
+      p.inherit_context_from(anchor[0]) |> ignore
+      p.box(fn(pp : View) { in_portal.push(pp.words(Is("in portal"))) }) |> ignore
+    })
+    |> ignore
+  })
+  t.frame(300.0, 200.0, now=10.0)
+  wf_check(words[0].words_face_said() == 3 && words[1].words_face_said() == 3, "3 from the holder, None inherits it")
+  wf_check(in_portal[0].words_face_said() == 3, "3 through the portal: \{in_portal[0].words_face_said()}")
+  // (3 said under 4: the nearest's)
+  outer.set(Some(4))
+  inner.set(Some(3))
+  t.frame(300.0, 200.0, now=26.0)
+  wf_check(words[0].words_face_said() == 4 && words[1].words_face_said() == 3, "4 -> 3: the nearest says 3")
+  wf_check(in_portal[0].words_face_said() == 4, "the portal follows 4")
+  // (5 said under 3, then none: back to 3)
+  outer.set(Some(3))
+  inner.set(Some(5))
+  t.frame(300.0, 200.0, now=42.0)
+  wf_check(words[0].words_face_said() == 3 && words[1].words_face_said() == 5, "3 -> 5: the nearest says 5")
+  inner.set(Option::None)
+  t.frame(300.0, 200.0, now=58.0)
+  wf_check(words[1].words_face_said() == 3 && in_portal[0].words_face_said() == 3, "3 -> 5 -> None: back to 3")
+  t.dispose()
+}
+
+test "words_face: words taken from under 4 into the code face's follow it" {
+  let w : Array[View] = []
+  let t = Tree::new(fn(_) { () }, time=fn() { 0.0 })
+  let root = t.root()
+  let four = root.box(fn(b : View) { b.words_face(Is(Some(4))) |> ignore })
+  let code = root.box(fn(b : View) { b.words_face(Is(Some(3))) |> ignore })
+  let moving = four.box(fn(m : View) { m.box(fn(x : View) { w.push(x.words(Is("moving"))) }) |> ignore })
+  t.frame(300.0, 200.0, now=10.0)
+  wf_check(w[0].words_face_said() == 4, "under 4: \{w[0].words_face_said()}")
+  let wake = four.park(moving)
+  code.take_in(moving)
+  wake()
+  t.frame(300.0, 200.0, now=26.0)
+  wf_check(w[0].words_face_said() == 3, "taken in under 3: \{w[0].words_face_said()}")
   t.dispose()
 }
 
@@ -179,7 +249,7 @@ test "words_face: words taken from under one face into another's follow the new 
 }
 
 test "words_face: one face no words may take said as another is no change to what reads it" {
-  let face = signals::signal(Some(3))
+  let face = signals::signal(Some(2))
   let reads = signals::ref_new(0)
   let t = Tree::new(fn(root : View) {
     root.words_face(By(fn() { face.get() })) |> ignore
@@ -197,7 +267,7 @@ test "words_face: one face no words may take said as another is no change to wha
   t.frame(300.0, 200.0, now=26.0)
   face.set(Option::None)
   t.frame(300.0, 200.0, now=42.0)
-  wf_check(reads.v == r0, "read again \{reads.v - r0} times for 3, 31 and None")
+  wf_check(reads.v == r0, "read again \{reads.v - r0} times for 2, 31 and None")
   face.set(Some(4))
   t.frame(300.0, 200.0, now=58.0)
   wf_check(reads.v == r0 + 1, "read once for 4")
