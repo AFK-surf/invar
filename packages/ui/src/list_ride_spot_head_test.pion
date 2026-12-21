@@ -1,0 +1,262 @@
+// Ctx::ride_end: a row of a list drawn whole as one holding a picture (a tinted icon), drawn anew and kept as a group of
+// the host's, stands in its place by headers (kind 13) around its picture at once, as Ctx::ride_again writes them where
+// it is drawn again, the picture's own instances left among the frame's: the list's group holds each row so whether
+// drawn anew or again, its pictures found among its own (list_pictures_gathered), and a list scrolled is shifted
+// (ScrollShift), never drawn again whole.
+
+import "view"
+
+fn lsh_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    halt::saying(msg, loc="list_ride_spot_head_test.pion")
+  }
+}
+
+fn lsh_icon() -> Unit {
+  set_vector_pictures_parsed(fn(_data : Bytes) {
+    Some(fn(px : Int) { Some((px, px, FixedArray::make(px * px * 4, 0xFF.to_byte()))) })
+  })
+  add_image("mem:lsh-icon", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" id=\"lsh\"/>".to_bytes())
+}
+
+// (a million rows of 52pt, each a ground, a tinted icon and its words)
+fn lsh_tester(s : view::Scroll, groups : Bool) -> Tester {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.as_col().width(400.0).height(1040.0).ground(0xFFFFFFFFL)
+      root.box(fn(body : view::View) {
+        body.fill()
+        body.list_uniform(fn() { 1_000_000 }, 52.0, fn(row : view::View, i : () -> Int) {
+          row.width(400.0).height(52.0).ground(fn() { if i() % 2 == 0 { 0xFFFFFFFFL } else { 0xF7F9FCFFL } })
+          row.as_row()
+          row.box(fn(ic : view::View) { ic.width(24.0).height(24.0).image(Some(("mem:lsh-icon", "", 256))).tint(0x3366CCFFL) |> ignore }) |> ignore
+          row.box(fn(w : view::View) { w.words(view::Live::By(fn() { "row\{i()}" }), look=view::words_plain) |> ignore }) |> ignore
+        }, scroll=s)
+        |> ignore
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=1040.0,
+    scale=2.0,
+  )
+  t.set_groups(groups)
+  t.set_rows_on_pixels(true)
+  t.check_looks(false)
+  t
+}
+
+// (the list kept whole as one: the node a column scrolls by its offset alone, kept with a group of the host's)
+fn lsh_list() -> Option[RideKept] {
+  guard view_app.v is Some(tree) else { return None }
+  let mut out : Option[RideKept] = None
+  for id in ride_kept.keys() {
+    match ride_kept.get(id) {
+      Some(k) if k.group() >= 0 && tree.scroll_off_by(id) >= 0 => out = Some(k)
+      _ => ()
+    }
+  }
+  out
+}
+
+// (each header the list's group holds, by the row's group it draws: from, how many; and its bare instances, pictures
+// among them)
+fn lsh_heads(k : RideKept) -> (Map[Int, Array[(Int, Int)]], Int, Int) {
+  let m = k.inst.length() / inst_size
+  let heads : Map[Int, Array[(Int, Int)]] = Map::new()
+  let mut bare = 0
+  let mut pics = 0
+  for i in 0..<m {
+    let b = i * inst_size
+    if k.inst[b + 5] == 13.0f {
+      let id = k.inst[b + 12].to_int()
+      let seg = (k.inst[b + 13].to_int(), k.inst[b + 14].to_int())
+      match heads.get(id) {
+        Some(a) => a.push(seg)
+        None => heads.set(id, [seg])
+      }
+    } else {
+      bare = bare + 1
+      if k.inst[b + 5] == 4.0f {
+        pics = pics + 1
+      }
+    }
+  }
+  (heads, bare, pics)
+}
+
+// (the frame's instances, its headers drawn out in their places, as the host draws them: Ctx::flat_from)
+fn lsh_flat() -> Array[Float] {
+  let c = g()
+  let n = c.ninst
+  let copy = FixedArray::make(n * inst_size + 1, 0.0f)
+  c.inst.blit_to(copy, len=n * inst_size)
+  let mut q = 0
+  while q < n {
+    if copy[q * inst_size + 5] == 13.0f {
+      let m = copy[q * inst_size + 14].to_int()
+      ride_draw_out(copy, q)
+      q += if m < 1 { 1 } else { m }
+    } else {
+      q += 1
+    }
+  }
+  let out : Array[Float] = []
+  for k in 0..<(n * inst_size) {
+    out.push(copy[k])
+  }
+  out
+}
+
+// (drawn to the frame the icons are first shown in, every row drawn anew then: Ctx::ride_end)
+fn lsh_shown(t : Tester) -> Unit {
+  t.draw()
+  t.finish_all()
+  t.frame_at(16.0)
+  t.finish_all()
+  t.frame_at(32.0)
+}
+
+test "list ride spot heads: a row holding a tinted icon is kept by headers around it, drawn anew as drawn again" {
+  lsh_icon()
+  let s = view::Scroll::list()
+  let t = lsh_tester(s, true)
+  // (the first frames: each row by its headers either side of where its icon is, shown yet or not)
+  t.draw()
+  match lsh_list() {
+    Some(k) => {
+      let (heads, bare, pics) = lsh_heads(k)
+      lsh_check(k.heads() && heads.length() >= 20 && bare == pics, "drawn anew: rows by headers \{heads.length()}, bare \{bare}, icons \{pics}")
+      for id in heads.keys() {
+        let segs = heads.get(id).unwrap_or([])
+        lsh_check(segs.length() == 2, "drawn anew: row \{id} by two headers (\{segs.length()})")
+      }
+    }
+    None => lsh_check(false, "drawn anew: the list kept whole as one")
+  }
+  t.finish_all()
+  t.frame_at(16.0)
+  t.finish_all()
+  t.frame_at(32.0)
+  let first = match lsh_list() {
+    Some(k) => {
+      let (heads, bare, pics) = lsh_heads(k)
+      lsh_check(k.heads() && heads.length() >= 20, "first frame: rows by headers \{heads.length()}")
+      lsh_check(pics == heads.length() && bare == pics, "first frame: each row's icon alone bare (\{pics} icons, \{bare} bare, \{heads.length()} rows)")
+      for id in heads.keys() {
+        let segs = heads.get(id).unwrap_or([])
+        lsh_check(segs.length() == 2, "first frame: row \{id} by two headers, around its icon (\{segs.length()})")
+      }
+      lsh_check(!k.anew() && k.pictures().length() == pics, "first frame: its pictures found among its own (\{k.pictures().length()} of \{pics}, anew \{k.anew()})")
+      heads
+    }
+    None => {
+      lsh_check(false, "first frame: the list kept whole as one")
+      Map::new()
+    }
+  }
+  // (scrolled a row: the rows kept drawn again (Ctx::ride_again), each by the same headers)
+  s.put(52.0)
+  t.frame_at(48.0)
+  match lsh_list() {
+    Some(k) => {
+      let (heads, bare, pics) = lsh_heads(k)
+      lsh_check(pics == heads.length() && bare == pics, "scrolled: each row's icon alone bare (\{pics}, \{bare}, \{heads.length()})")
+      let mut same = 0
+      for id in heads.keys() {
+        let segs = heads.get(id).unwrap_or([])
+        match first.get(id) {
+          Some(was) => {
+            lsh_check(was == segs, "scrolled: row \{id} by the same headers as drawn anew")
+            same = same + 1
+          }
+          None => ()
+        }
+      }
+      lsh_check(same >= 19, "scrolled: rows kept \{same}")
+    }
+    None => lsh_check(false, "scrolled: the list kept whole as one")
+  }
+  let mut at = 64.0
+  for step in 2..=8 {
+    let drawn0 = ride_drawn.v
+    t.fake.clear_scroll_shifts()
+    s.put(step.to_double() * 52.0)
+    t.frame_at(at)
+    at = at + 16.0
+    lsh_check(ride_drawn.v - drawn0 >= 18, "step \{step}: rows drawn as kept \{ride_drawn.v - drawn0}")
+    lsh_check(presented.why() != 5, "step \{step}: not drawn again whole (why=\{presented.why()})")
+    lsh_check(presented.shift() is Some(_), "step \{step}: the list's clip shifted (ScrollShift)")
+    lsh_check(presented_share.v < 0.5, "step \{step}: what is drawn again under half the window (\{presented_share.v})")
+  }
+  t.dispose()
+}
+
+// (whether the frame drawn out holds `k`'s instances from `first`, `n` of them, one after another from `q`: all but
+// their clips, which the list's header cuts to its own (ListRiding's hc))
+fn lsh_holds_at(flat : Array[Float], q : Int, k : RideKept, first : Int, n : Int) -> Bool {
+  let m = n * inst_size
+  let b = q * inst_size
+  let s = first * inst_size
+  if b + m > flat.length() || s + m > k.inst.length() {
+    return false
+  }
+  for j in 0..<m {
+    let f = j % inst_size
+    if (f < 16 || f > 19) && flat[b + j] != k.inst[s + j] {
+      return false
+    }
+  }
+  true
+}
+
+test "list ride spot heads: the frame drawn out holds each row as it was drawn anew, its icon where it was" {
+  lsh_icon()
+  let s = view::Scroll::list()
+  let t = lsh_tester(s, true)
+  lsh_shown(t)
+  let flat = lsh_flat()
+  let n = flat.length() / inst_size
+  for q in 0..<n {
+    lsh_check(flat[q * inst_size + 5] != 13.0f, "drawn out: no header left at \{q}")
+  }
+  guard lsh_list() is Some(list) else {
+    lsh_check(false, "the list kept whole as one")
+    return
+  }
+  // (its rows in the order it draws them, each by its headers: from, how many)
+  let (heads, _, _) = lsh_heads(list)
+  let order : Array[Int] = []
+  for j in 0..<(list.inst.length() / inst_size) {
+    let b = j * inst_size
+    let id = list.inst[b + 12].to_int()
+    if list.inst[b + 5] == 13.0f && !order.contains(id) {
+      order.push(id)
+    }
+  }
+  let mut rows = 0
+  let mut q = 0
+  for id in order {
+    guard ride_groups.get(id) is Some(k) else {
+      lsh_check(false, "row group \{id} kept")
+      return
+    }
+    let segs = heads.get(id).unwrap_or([])
+    lsh_check(segs.length() == 2, "row group \{id}: two headers")
+    let (f0, n0) = segs[0]
+    let (f1, n1) = segs[1]
+    // (its first part as drawn anew, after the row before; then its icon; then the rest of it)
+    while q < n && !lsh_holds_at(flat, q, k, f0, n0) {
+      q = q + 1
+    }
+    lsh_check(q < n, "row group \{id}: its first \{n0} drawn out as drawn anew, after the row before")
+    q = q + n0
+    lsh_check(q < n && flat[q * inst_size + 5] == 4.0f, "row group \{id}: its icon after its first part")
+    q = q + 1
+    lsh_check(lsh_holds_at(flat, q, k, f1, n1), "row group \{id}: its last \{n1} drawn out right after its icon")
+    q = q + n1
+    rows = rows + 1
+  }
+  lsh_check(rows >= 20, "rows drawn out \{rows}")
+  t.dispose()
+}

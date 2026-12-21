@@ -1,0 +1,187 @@
+// A picture tinted as a template (pad.z -1) or drawn with the edge it took in (pad.z 0, pad.y its alpha) draws from its
+// own box alone wherever it is: a pixel shift carries it (ShiftNote::note), as a list scrolled by its offset alone holds
+// it among its rows' headers. A framed one (pad.z 1), cut where its clip falls on the pixels, one drawn from a stream,
+// and a box or glyph with those numbers set are still drawn again.
+
+fn tp_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    halt::saying("tinted_picture_shift_test: " + msg, loc="tinted_picture_shift_test.pion")
+  }
+}
+
+/// A picture (kind 4, or `kind`) 24 x 24 at (`x`, `y`), from texture `tex`, its pad.y `py` and pad.z `pz`.
+fn tp_pic(x : Double, y : Double, py : Double, pz : Double, tex~ : Double = 3.0, kind~ : Int = 4) -> FixedArray[Float] {
+  let g = FixedArray::make(64, 0.0f)
+  g[0] = x.to_float()
+  g[1] = y.to_float()
+  g[2] = 24.0
+  g[3] = 24.0
+  g[5] = Float::from_int(kind)
+  g[8] = 0.2
+  g[9] = 0.4
+  g[10] = 0.8
+  g[11] = 1.0
+  g[18] = 400.0
+  g[19] = 600.0
+  g[20] = tex.to_float()
+  g[21] = py.to_float()
+  g[22] = pz.to_float()
+  g[38] = 1.0
+  g[39] = 1.0
+  g
+}
+
+/// A box 368 x 60 at (16, `y`), its colour by `tone`.
+fn tp_box(y : Double, tone : Double) -> FixedArray[Float] {
+  let g = FixedArray::make(64, 0.0f)
+  g[0] = 16.0
+  g[1] = y.to_float()
+  g[2] = 368.0
+  g[3] = 60.0
+  g[8] = tone.to_float()
+  g[9] = 0.5
+  g[10] = 0.25
+  g[11] = 1.0
+  g[18] = 400.0
+  g[19] = 600.0
+  g
+}
+
+fn tp_info(a : FixedArray[Float]) -> GroupInfo {
+  group_info(a, 1, moves=FixedArray::make(1, 15))
+}
+
+test "tinted picture shift: a template-tinted or ringed picture is no live part, a framed or streamed one is" {
+  // (template tint: pad.z -1)
+  tp_check(!tp_info(tp_pic(16.0, 8.0, 0.0, -1.0)).fixed.live, "a template-tinted picture is not live")
+  // (the edge it took in: pad.z 0, its alpha pad.y)
+  tp_check(!tp_info(tp_pic(16.0, 8.0, 0.8, 0.0)).fixed.live, "a ringed picture is not live")
+  // (framed: cut by its clip where it falls on the pixels)
+  tp_check(tp_info(tp_pic(16.0, 8.0, 0.0, 1.0)).fixed.live, "a framed picture stays live")
+  tp_check(tp_info(tp_pic(16.0, 8.0, 0.5, 1.0)).fixed.live, "a framed picture with a ground stays live")
+  // (from a stream)
+  tp_check(tp_info(tp_pic(16.0, 8.0, 0.0, -1.0, tex=stream_tex_base)).fixed.live, "a streamed template stays live")
+  tp_check(tp_info(tp_pic(16.0, 8.0, 0.0, 0.0, tex=stream_tex_base + 2.0)).fixed.live, "a streamed picture stays live")
+  // (a box or a glyph with those numbers set)
+  for kind in [0, 1] {
+    tp_check(tp_info(tp_pic(16.0, 8.0, 0.8, 0.0, kind~)).fixed.live, "kind \{kind} with pad.y set stays live")
+    tp_check(tp_info(tp_pic(16.0, 8.0, 0.0, -1.0, kind~)).fixed.live, "kind \{kind} with pad.z set stays live")
+  }
+}
+
+/// A row's group `id`: a box, a template-tinted picture, a box; as a list holds it drawn anew, the picture among the
+/// frame's and the boxes by its headers either side of it.
+fn tp_row(d : Damage, id : Int, pz : Double, py : Double) -> Unit {
+  let g = FixedArray::make(3 * 64, 0.0f)
+  let b0 = tp_box(0.0, id.to_double() / 100.0)
+  let p = tp_pic(24.0, 18.0, py, pz)
+  let b1 = tp_box(0.0, id.to_double() / 50.0)
+  b1[0] = 56.0
+  b1[2] = 328.0
+  b1[3] = 20.0
+  b1[1] = 20.0
+  for s in 0..<64 {
+    g[s] = b0[s]
+    g[64 + s] = p[s]
+    g[128 + s] = b1[s]
+  }
+  d.group_set(id, g, 3, moves=FixedArray::make(3, 15))
+}
+
+/// List group `list`: for each row of `ids`, 70 apart, a header of its first instance, its picture of its own (at its
+/// place in the list), a header of its last: as many as it stands for.
+fn tp_list(d : Damage, list : Int, ids : Array[Int], pz : Double, py : Double) -> Int {
+  let n = ids.length() * 3
+  let g = FixedArray::make(n * 64, 0.0f)
+  let moves = FixedArray::make(n, 15)
+  for i, id in ids {
+    let y = i.to_double() * 70.0
+    let o = i * 3 * 64
+    g[o + 1] = y.to_float()
+    g[o + 5] = 13.0
+    g[o + 12] = Float::from_int(id)
+    g[o + 13] = 0.0
+    g[o + 14] = 1.0
+    let p = tp_pic(24.0, y + 18.0, py, pz)
+    for s in 0..<64 {
+      g[o + 64 + s] = p[s]
+    }
+    g[o + 128 + 1] = y.to_float()
+    g[o + 128 + 5] = 13.0
+    g[o + 128 + 12] = Float::from_int(id)
+    g[o + 128 + 13] = 2.0
+    g[o + 128 + 14] = 1.0
+  }
+  d.group_set(list, g, n, moves~)
+  n
+}
+
+/// A frame: a white ground, then list `list`'s header (as many `n`) at (0, `y`), cut to the window.
+fn tp_frame(list : Int, n : Int, y : Double) -> FixedArray[Float] {
+  let a = FixedArray::make((1 + n) * 64, 0.0f)
+  a[2] = 400.0
+  a[3] = 600.0
+  a[8] = 1.0
+  a[9] = 1.0
+  a[10] = 1.0
+  a[11] = 1.0
+  a[18] = 400.0
+  a[19] = 600.0
+  let o = 64
+  a[o + 1] = y.to_float()
+  a[o + 5] = 13.0
+  a[o + 12] = Float::from_int(list)
+  a[o + 14] = Float::from_int(n)
+  a[o + 18] = 400.0
+  a[o + 19] = 600.0
+  a
+}
+
+fn tp_next(d : Damage, a : FixedArray[Float]) -> Array[(Double, Double, Double, Double)] {
+  d.next(a, a.length() / 64, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+}
+
+/// Twelve rows (ids 10 on) in list 100, scrolled 70pt up as list 101 the row after: whether it shifted (dy in pixels),
+/// and why it was drawn.
+fn tp_scrolled(pz : Double, py : Double) -> (Option[ScrollShift], Int) {
+  let d = Damage::new()
+  let ids : Array[Int] = []
+  for i in 0..<12 {
+    ids.push(10 + i)
+    tp_row(d, 10 + i, pz, py)
+  }
+  let n0 = tp_list(d, 100, ids, pz, py)
+  tp_next(d, tp_frame(100, n0, 0.0)) |> ignore
+  // (the top row gone, one more at the foot)
+  tp_row(d, 22, pz, py)
+  let more : Array[Int] = []
+  for i in 1..<13 {
+    more.push(10 + i)
+  }
+  let n1 = tp_list(d, 101, more, pz, py)
+  tp_next(d, tp_frame(101, n1, 0.0)) |> ignore
+  (d.shift(), d.why())
+}
+
+test "tinted picture shift: a list of rows split by their pictures scrolled shifts, a template or ringed picture carried" {
+  for case in [(-1.0, 0.0), (0.0, 0.8)] {
+    let (pz, py) = case
+    // (its own: the pictures alone, compared one by one)
+    let d = Damage::new()
+    tp_row(d, 10, pz, py)
+    tp_list(d, 100, [10], pz, py) |> ignore
+    match d.groups.get(100) {
+      Some(g) => tp_check(!g.fixed.live && g.own_inst is Some(_), "pz \{pz}: the list's own comparable")
+      None => tp_check(false, "pz \{pz}: the list set")
+    }
+    let (shift, why) = tp_scrolled(pz, py)
+    tp_check(why != 5, "pz \{pz}: not drawn whole (why=\{why})")
+    match shift {
+      Some(s) => tp_check(s.dx_px == 0 && s.dy_px == -140, "pz \{pz}: up 70pt at 2x (\{s.dx_px}, \{s.dy_px})")
+      None => tp_check(false, "pz \{pz}: shifted")
+    }
+  }
+  // (framed: no shift said over it)
+  let (shift, _) = tp_scrolled(1.0, 0.0)
+  tp_check(shift is None, "a framed picture's list not shifted")
+}

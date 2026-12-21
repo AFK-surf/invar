@@ -208,7 +208,10 @@ fn ShiftNote::note(self : ShiftNote, a : FixedArray[Float], o : Int, kind : Int,
   if a[o + 20] >= f_stream_tex_base {
     self.live = true
   }
-  if kind != 5 && kind != 6 && kind != 7 && (a[o + 21] != f0 || a[o + 22] != f0) {
+  // (a picture not framed (pad.z <= 0: tinted as a template, or the edge it took in, picture_take_ring) draws from its
+  // own box alone, as it does wherever it is; a framed one (pad.z > 0) is cut by where its clip falls on the pixels:
+  // mb_pic_holds_clip, span_pic_inside)
+  if kind != 5 && kind != 6 && kind != 7 && !(kind == 4 && a[o + 22] <= f0) && (a[o + 21] != f0 || a[o + 22] != f0) {
     self.live = true
   }
   if kind != 17 && a[o + 32] != f0 {
