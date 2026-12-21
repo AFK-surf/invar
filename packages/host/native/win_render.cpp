@@ -12719,7 +12719,7 @@ extern "C" void mb_render_set_layer_destroy_hook(void (*fn)(int32_t)) {
 
 extern "C" void mb_host_layer_destroy(int32_t id) {
   if (id <= 0) return;
-  win_imports_mute_layer(id);
+  (void)id; // mutation: do not mute pending imports on layer destroy
   win_layer_tex_dropped(id);
   if (win_layer_destroy_hook) win_layer_destroy_hook(id);
   for (int i = 0; i < win_layers_n; i++) {
