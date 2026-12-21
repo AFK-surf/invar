@@ -159,9 +159,15 @@ On macOS the application owns the main loop. The UI runs on the main thread.
    sink). After `iv_gpu_encode` returns `IV_OK` (once the command buffer is
    committed) and after each `iv_gpu_retire`, call `iv_gpu_take_report` and
    forward non-empty reports in take order to `iv_remote_ops_report` on the
-   guest main thread (`iv_remote_ops_report` is not re-entrant: wait for each
-   call to return before delivering the next report, queuing incoming reports if
-   a listener callback pumps messages; reports may be delayed or dropped, but not
+   guest main thread (a report delivered from inside a listener callback, for
+   example by a pumped message loop, is queued and read synchronously in FIFO
+   order once the outer report is done, before the outermost call returns; at
+   most 64 wait, and a well-formed current-epoch report past that bound is
+   dropped: imports not settled by then settle with `false`, keeping their
+   `IV_MAX_IMPORTS` place until acknowledged or the stream restarts, and a
+   throttled reset is requested; only a successful `iv_remote_configure` or
+   `iv_remote_restart` discards reports queued before it; reports may be
+   delayed or dropped, but not
    reordered; embedders granting `IV_CAP_IMPORT` must not drop reports — see
    item 8).
    No extra packet delivery ordering is required: the device deduplicates and
@@ -255,7 +261,7 @@ On macOS the application owns the main loop. The UI runs on the main thread.
      - The guest does not run a fallback resend timer for unacknowledged in-flight imports; if all surfaces are paused or a packet/report is dropped, the request stays pending until a subsequent frame or report arrives (or the app destroys the target).
      - Targets currently marked as 3D float16 or mipmapped targets (`g3d_layer_special_target`) cannot be used as import targets until dropped or overwritten by a standard 8-bit 2D write.
      - Rebuilding a target layer to a different shape invalidates its 3D render-target attachments (matching other 8-bit layer writes), and uncommitted pass rollback does not restore invalidated 3D attachments; guest-side 3D attachment accounting for that target may continue counting against the budget until a subsequent accepted 3D pass, layer destruction, or op-stream restart/reconfigure (matching other 8-bit writes).
-     - Re-entrant delivery of `iv_remote_ops_report` from inside a listener callback is not supported (prohibited by the contract); doing so may misclassify the inner report as having dropped records, settling in-flight imports with `false` (unknown outcome) and requesting a reset.
+     - Re-entrant delivery of `iv_remote_ops_report` from inside a listener callback is queued (FIFO, at most 64 reports) and read once the outer report is done, before the outermost call returns, so order is kept; overflowing the queue with a current-epoch report settles imports not settled by then with `false` (unknown outcome; each keeps its `IV_MAX_IMPORTS` place until acknowledged or the stream restarts) and requests a throttled reset.
      - Calling `ui::texture_import_to_target` on a target that still has an import in flight from inside a GPU reset listener returns `false`; to retry after a reset, submit the retry from that request's `on_done` callback.
      - `on_done(false)` has three distinct causes: (a) nothing written on a soft failure (missing frame, size mismatch, or unusable/aliasing texture — target unchanged), (b) target removed on a hard device failure (limit/budget/allocation/internal — handled as layer loss), or (c) unknown outcome (dropped report records, `content_lost`, device restart, reconfiguration, or target destroyed before settlement). Callers must not assume `false` leaves the target pixels untouched.
 

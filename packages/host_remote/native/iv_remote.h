@@ -185,6 +185,15 @@ IV_REMOTE_API void iv_remote_retire(const iv_gpu_lease *lease, int outcome);
 // UI settles locally; state 0 also covers unknown outcomes).
 // Reading a never-written layer is an
 // application error and may trigger throttled resets.
+// A call made from inside a listener callback of an outer report (for example
+// a pumped message loop) is queued, not read at once: up to 64 such reports are
+// read synchronously in FIFO order once the outer report is done, before the
+// outermost iv_remote_ops_report call returns. A well-formed current-epoch
+// report arriving past that bound is dropped: after the queue drains, each
+// import not settled by then settles with 0 (it keeps its IV_MAX_IMPORTS place
+// until acknowledged or the stream restarts) and, with IV_CAP_SHADER (implied
+// by IV_CAP_IMPORT), a throttled reset is requested. Only a successful
+// iv_remote_configure or iv_remote_restart discards reports queued before it.
 IV_REMOTE_API void iv_remote_ops_report(const uint8_t *bytes, size_t length);
 // Main-thread test probes for fallback wakes independent of other UI activity.
 IV_REMOTE_API uint64_t iv_remote_owed_timer_fires_for_test(void);

@@ -163,6 +163,12 @@ static NSMutableArray<IVImport *> *imports_pending;
 // Results decided but not told yet, oldest first. The only place such an entry lives: whatever a listener does
 // (restart, reconfigure, destroy a layer, import again) finds it here.
 static NSMutableArray<IVImport *> *imports_settling;
+// A listener may deliver the next device report while one is being read: it waits here, oldest first, and runs
+// once the outer call is done. Past the bound, a dropped report of the current stream leaves imports unknown.
+static const NSUInteger MaxQueuedOpsReports = 64;
+static BOOL in_ops_report = NO;
+static BOOL ops_report_overflow = NO;
+static NSMutableArray<NSData *> *queued_ops_reports;
 static int import_next_request;  // never reset, so a late result cannot meet a newer request
 static BOOL epoch_ops_sent;      // YES once any op has been sent in the current epoch
 static uint64_t stream_gen;      // bumped whenever the op stream starts over (restart or configure)
@@ -695,6 +701,25 @@ static void imports_fail_all(void) {
   [imports_pending removeAllObjects];
 }
 
+// A device report was dropped: every import not told yet fails, but the stream goes on. Each unacknowledged
+// entry keeps its place in imports_pending (muted, so its late acknowledgement tells nothing), as its op is still
+// queued and still counts against IV_MAX_IMPORTS; a separate note carries the failure.
+static void imports_fail_on_overflow(void) {
+  if (!imports_settling) imports_settling = [NSMutableArray new];
+  for (IVImport *e in imports_settling) e->state = 0;
+  for (IVImport *e in imports_pending) {
+    if (e->muted) continue;
+    e->muted = YES;
+    IVImport *note = [IVImport new];
+    note->request = e->request;
+    note->state = 0;
+    note->seq = e->seq;
+    note->layer = e->layer;
+    note->muted = NO;
+    [imports_settling addObject:note];
+  }
+}
+
 // One at a time, taken out before it is told.
 static void imports_tell(void) {
   while (imports_settling.count) {
@@ -801,6 +826,11 @@ iv_result iv_remote_configure(const iv_remote_sink *config, uint64_t start) {
   g3d_reset_seq = 0;
   unacked_ops = [NSMutableArray new];
   ++stream_gen;
+  // Reports queued for the old stream are void. Cleared here and in iv_remote_restart, not in
+  // handle_device_restart: a report that restarts the device runs inside the drain, and a listener may
+  // already have queued a valid report of the new instance.
+  [queued_ops_reports removeAllObjects];
+  ops_report_overflow = NO;
   imports_fail_all();
   imports_pending = [NSMutableArray new];
   owed_surfaces = [NSMutableSet new];
@@ -905,26 +935,44 @@ static uint32_t rd32_le(const uint8_t *p) {
 }
 static uint64_t rd64_le(const uint8_t *p) { return (uint64_t)rd32_le(p) | ((uint64_t)rd32_le(p + 4) << 32); }
 
-void iv_remote_ops_report(const uint8_t *bytes, size_t length) {
-  if (!bytes || length < IV_REPORT_HEADER_BYTES || length > IV_REPORT_MAX) {
-    flush_reset_tail();
-    return;
-  }
+typedef struct {
+  uint32_t count, flags, g3d_caps;
+  uint64_t epoch, inst, ops, lost, fail_total;
+} iv_report_header;
+
+// The one reading of a report's header: NO when the report is malformed.
+static BOOL parse_ops_report_header(const uint8_t *bytes, size_t length, iv_report_header *h) {
+  if (!bytes || length < IV_REPORT_HEADER_BYTES || length > IV_REPORT_MAX) return NO;
   uint32_t ver = rd32_le(bytes + 0);
-  uint32_t count = rd32_le(bytes + 4);
-  uint32_t rep_flags = rd32_le(bytes + 8);
-  uint32_t rep_g3d_caps = rd32_le(bytes + 12);
-  if (ver != IV_REPORT_V3 || (rep_flags & ~(uint32_t)IV_REPORT_FLAG_OVERFLOW) != 0 ||
-      count > IV_REPORT_MAX_RECORDS ||
-      length != IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES * (size_t)count) {
+  h->count = rd32_le(bytes + 4);
+  h->flags = rd32_le(bytes + 8);
+  h->g3d_caps = rd32_le(bytes + 12);
+  if (ver != IV_REPORT_V3 || (h->flags & ~(uint32_t)IV_REPORT_FLAG_OVERFLOW) != 0 ||
+      h->count > IV_REPORT_MAX_RECORDS ||
+      length != IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES * (size_t)h->count)
+    return NO;
+  h->epoch = rd64_le(bytes + 16);
+  h->inst = rd64_le(bytes + 24);
+  h->ops = rd64_le(bytes + 32);
+  h->lost = rd64_le(bytes + 40);
+  h->fail_total = rd64_le(bytes + 48);
+  return YES;
+}
+
+static void iv_remote_ops_report_one(const uint8_t *bytes, size_t length) {
+  iv_report_header h;
+  if (!parse_ops_report_header(bytes, length, &h)) {
     flush_reset_tail();
     return;
   }
-  uint64_t rep_epoch = rd64_le(bytes + 16);
-  uint64_t rep_inst = rd64_le(bytes + 24);
-  uint64_t rep_ops = rd64_le(bytes + 32);
-  uint64_t rep_lost = rd64_le(bytes + 40);
-  uint64_t rep_fail_total = rd64_le(bytes + 48);
+  uint32_t count = h.count;
+  uint32_t rep_flags = h.flags;
+  uint32_t rep_g3d_caps = h.g3d_caps;
+  uint64_t rep_epoch = h.epoch;
+  uint64_t rep_inst = h.inst;
+  uint64_t rep_ops = h.ops;
+  uint64_t rep_lost = h.lost;
+  uint64_t rep_fail_total = h.fail_total;
   if (!rep_inst || rep_epoch != epoch) {
     flush_reset_tail();
     return;
@@ -1272,6 +1320,39 @@ void iv_remote_ops_report(const uint8_t *bytes, size_t length) {
   imports_tell();
 }
 
+void iv_remote_ops_report(const uint8_t *bytes, size_t length) {
+  if (in_ops_report) {
+    // Called back from inside a report: keep it for later, and never touch any state now.
+    if (!queued_ops_reports) queued_ops_reports = [NSMutableArray new];
+    if (queued_ops_reports.count < MaxQueuedOpsReports) {
+      NSData *copy = (bytes && length > 0 && length <= IV_REPORT_MAX) ? [NSData dataWithBytes:bytes length:length]
+                                                                       : [NSData data];
+      [queued_ops_reports addObject:copy];
+    } else {
+      // Only a well-formed report of the current stream carries acknowledgements worth missing.
+      iv_report_header h;
+      if (parse_ops_report_header(bytes, length, &h) && h.inst != 0 && h.epoch == epoch) ops_report_overflow = YES;
+    }
+    return;
+  }
+  in_ops_report = YES;
+  iv_remote_ops_report_one(bytes, length);
+  while (queued_ops_reports.count > 0 || ops_report_overflow) {
+    if (queued_ops_reports.count > 0) {
+      NSData *next = queued_ops_reports[0];
+      [queued_ops_reports removeObjectAtIndex:0];
+      iv_remote_ops_report_one(next.length ? next.bytes : NULL, next.length);
+    } else {
+      // A report was dropped: what it acknowledged is unknown.
+      ops_report_overflow = NO;
+      imports_fail_on_overflow();
+      if (shader_enabled()) request_reset(0);
+      imports_tell();
+    }
+  }
+  in_ops_report = NO;
+}
+
 int ivr_shader_run(int wid, int prog_id, int layer_id, int w, int h, const double *uniforms, int n_uniforms,
                    const int *tex_ids, int n_tex, int flags) {
   if (!shader_enabled() || prog_id <= 0 || layer_id <= 0 ||
@@ -1421,6 +1502,8 @@ iv_result iv_remote_restart(uint64_t next) {
   }
   epoch = next;
   epoch_ops_sent = NO;
+  [queued_ops_reports removeAllObjects];  // see iv_remote_configure
+  ops_report_overflow = NO;
   handle_device_restart(0, 0, 0, 0, YES);
   return IV_OK;
 }
