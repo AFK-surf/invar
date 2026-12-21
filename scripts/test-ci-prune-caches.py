@@ -18,6 +18,7 @@ PIN = "a" * 40
 HEAD = "b" * 40
 DIGEST = "c" * 64
 NOW = datetime.now(timezone.utc).replace(microsecond=0)
+RECENT = NOW.isoformat().replace("+00:00", "Z")
 OLD = (NOW - timedelta(days=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
 EDGE = (NOW - timedelta(hours=72)).strftime("%Y-%m-%dT%H:%M:%SZ")
 RETIRED = "invar-pion-windows-x64-rt-v1-" + HEAD
@@ -151,6 +152,10 @@ class Retention(unittest.TestCase):
             self.assertFalse(eligible(item(4, key, last_accessed_at=EDGE)))
 
 
+def queued(ident, created_at=OLD, updated_at=OLD):
+    return dict(id=ident, status="queued", created_at=created_at, updated_at=updated_at)
+
+
 class Maintenance(unittest.TestCase):
     def setUp(self):
         env = dict(GITHUB_REPOSITORY=p.REPO, GITHUB_REF=p.MAIN, GITHUB_RUN_ID="99",
@@ -162,7 +167,8 @@ class Maintenance(unittest.TestCase):
         self.rows = PINS + [item(4), item(5)]
         self.deleted = []
         self.head = HEAD
-        self.busy = ""
+        self.queued = []
+        self.running = [dict(id=99, status="in_progress")]
         self.change = None
 
     def fake(self, path, deadline, method="GET"):
@@ -172,9 +178,9 @@ class Maintenance(unittest.TestCase):
             if self.change:
                 self.change()
         elif path.startswith("actions/runs?"):
-            runs = [{"id": 99}] if "in_progress" in path else []
-            if self.busy and self.busy in path:
-                runs.append({"id": 98})
+            params = parse_qs(urlsplit(path).query)
+            self.assertEqual(params["per_page"], ["100"])
+            runs = {"queued": self.queued, "in_progress": self.running}[params["status"][0]]
             return dict(total_count=len(runs), workflow_runs=runs)
         elif path == "git/ref/heads/main":
             return {"object": {"sha": self.head}}
@@ -207,10 +213,65 @@ class Maintenance(unittest.TestCase):
             p.run()
         self.assertFalse(self.deleted)
 
-    def test_busy(self):
-        for self.busy in ("queued", "in_progress"):
+    def test_stale_queue(self):
+        self.queued = [queued(97), queued(98)]
+        with patch("builtins.print") as log:
             p.run()
+        for ident in (97, 98):
+            log.assert_any_call(f"Ignoring stale queued run {ident}")
+        self.assertEqual(self.deleted, ["actions/caches/4", "actions/caches/5"])
+
+    def test_busy(self):
+        self.queued = [queued(97), queued(98), queued(96, updated_at=RECENT)]
+        p.run()
         self.assertFalse(self.deleted)
+        self.queued.clear()
+        self.running.append(dict(queued(98), status="in_progress"))
+        p.run()
+        self.assertFalse(self.deleted)
+
+    def test_queue_boundary(self):
+        for seconds in (-1, 0, 1):
+            stamp = (NOW - timedelta(hours=24) + timedelta(seconds=seconds)).isoformat().replace("+00:00", "Z")
+            for field in ("created_at", "updated_at"):
+                with self.subTest(seconds=seconds, field=field):
+                    self.queued = [queued(98, **{field: stamp})]
+                    self.assertEqual(p.idle(time.monotonic() + 30, 99, HEAD, now=NOW), seconds < 0)
+
+    def test_invalid_queue_timestamp(self):
+        for field in ("created_at", "updated_at"):
+            for value in (None, "not UTC", "2026-02-30T00:00:00Z"):
+                with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                    self.queued = [queued(98, **{field: value})]
+                    p.run()
+        self.assertFalse(self.deleted)
+
+    def test_transient_run_count(self):
+        p.api.side_effect = [dict(total_count=1, workflow_runs=[]), dict(total_count=0, workflow_runs=[]),
+                             dict(total_count=1, workflow_runs=self.running), {"object": {"sha": HEAD}}]
+        with patch.object(p.time, "sleep") as sleep:
+            self.assertTrue(p.idle(time.monotonic() + 30, 99, HEAD))
+        sleep.assert_called_once_with(2)
+        self.assertEqual(p.api.call_args_list[0].args[0], p.api.call_args_list[1].args[0])
+        self.assertEqual(p.api.call_count, 4)
+
+    def test_inconsistent_runs(self):
+        for count, runs in ((1, []), (101, [queued(i) for i in range(101)]), (1, self.running)):
+            with self.subTest(count=count), patch.object(p.time, "sleep") as sleep, patch("builtins.print") as log:
+                p.api.reset_mock()
+                p.api.side_effect = [dict(total_count=count, workflow_runs=runs)] * 2
+                self.assertIsNone(p.run())
+                sleep.assert_called_once_with(2)
+                log.assert_called_once_with("Inconsistent workflow runs, deferring maintenance")
+                self.assertEqual(p.api.call_count, 2)
+                self.assertFalse(self.deleted)
+
+    def test_no_time_for_retry(self):
+        p.api.side_effect = [dict(total_count=1, workflow_runs=[])]
+        with patch.object(p.time, "sleep") as sleep:
+            self.assertFalse(p.idle(time.monotonic() + 2, 99, HEAD))
+        sleep.assert_not_called()
+        self.assertEqual(p.api.call_count, 1)
 
     def test_changed_entry(self):
         self.change = lambda: self.rows[-1].update(last_accessed_at=EDGE)
@@ -237,9 +298,28 @@ class Maintenance(unittest.TestCase):
         self.assertEqual(len(self.deleted), 40)
         self.assertEqual(p.api.call_count, 114)  # 7 pages, 9 idle checks, 40 GET/DELETE pairs
 
+    def test_batch_with_retries(self):
+        self.rows = PINS + [item(i) for i in range(4, 44)] + [item(i, "unknown") for i in range(44, 653)]
+        retry = False
+
+        def transient(path, deadline, method="GET"):
+            nonlocal retry
+            if path.startswith("actions/runs?"):
+                retry = not retry
+                if retry:
+                    return dict(total_count=1, workflow_runs=[])
+            return self.fake(path, deadline, method)
+
+        p.api.side_effect = transient
+        with patch("builtins.print"), patch.object(p.time, "sleep") as sleep:
+            p.run()
+        self.assertEqual(len(self.deleted), 40)
+        self.assertEqual(sleep.call_count, 18)
+        self.assertEqual(p.api.call_count, 132)  # 114 plus one retry per status at each of nine checks
+
     def test_busy_after_five(self):
         self.rows = PINS + [item(i) for i in range(4, 11)]
-        self.change = lambda: setattr(self, "busy", "queued")
+        self.change = lambda: self.queued.append(queued(98, updated_at=RECENT))
         p.run()
         self.assertEqual(len(self.deleted), 5)
 
@@ -284,8 +364,8 @@ class Maintenance(unittest.TestCase):
     def test_invalid_main_response(self):
         for ref in (None, {}, {"object": None}, {"object": {}}):
             with self.subTest(ref=ref), self.assertRaisesRegex(ValueError, "Invalid main SHA"):
-                p.api.side_effect = [self.fake("actions/runs?queued", 0),
-                                     self.fake("actions/runs?in_progress", 0), ref]
+                p.api.side_effect = [dict(total_count=0, workflow_runs=[]),
+                                     dict(total_count=1, workflow_runs=self.running), ref]
                 p.run()
         self.assertFalse(self.deleted)
 

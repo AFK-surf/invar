@@ -66,7 +66,8 @@ def read_pin():
 
 
 def timestamp(value):
-    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z", value):
+    if not isinstance(value, str) or not re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z", value):
         raise ValueError("Invalid UTC timestamp")
     return datetime.fromisoformat(value[:-1] + "+00:00")
 
@@ -196,13 +197,31 @@ def snapshot(deadline):
     return rows
 
 
-def idle(deadline, run_id, head):
+def idle(deadline, run_id, head, now=None):
+    cutoff = (now or datetime.now(timezone.utc)) - timedelta(hours=24)
     for status in ("queued", "in_progress"):
-        data = api(f"actions/runs?status={status}&per_page=2", deadline)
-        runs = data["workflow_runs"]
-        if data["total_count"] != len(runs) or any(run["id"] != run_id for run in runs):
-            print("Other runs detected, deferring maintenance")
-            return False
+        # The index can briefly disagree with the page when a run changes status.
+        for attempt in range(2):
+            data = api(f"actions/runs?status={status}&per_page=100", deadline)
+            runs = data["workflow_runs"]
+            count = data["total_count"]
+            if (type(count) is int and count == len(runs) <= 100
+                    and all(run.get("status") == status for run in runs)):
+                break
+            if attempt or deadline - time.monotonic() < 3:  # sleep plus the API's one-second minimum
+                print("Inconsistent workflow runs, deferring maintenance")
+                return False
+            time.sleep(2)
+        for run in runs:
+            if status == "queued":
+                created = timestamp(run.get("created_at"))
+                updated = timestamp(run.get("updated_at"))
+                if max(created, updated) < cutoff:
+                    print(f"Ignoring stale queued run {run['id']}")
+                    continue
+            if run["id"] != run_id:
+                print("Other runs detected, deferring maintenance")
+                return False
     ref = api("git/ref/heads/main", deadline)
     try:
         current = ref["object"]["sha"]
