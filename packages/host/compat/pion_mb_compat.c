@@ -384,6 +384,14 @@ extern void mb_host_update_fetch(moonbit_string_t url, moonbit_string_t sha256, 
                                  moonbit_string_t name, int32_t now, moonbit_string_t delta);
 extern void mb_host_update_apply(moonbit_string_t said);
 extern moonbit_string_t mb_host_update_state(void);
+extern int32_t mb_host_install_package_begin(moonbit_string_t name);
+extern int32_t mb_host_install_package_append(int32_t id, moonbit_bytes_t data);
+extern void mb_host_install_package_finish(int32_t id);
+extern void mb_host_install_package_end(int32_t id);
+extern int32_t mb_host_share_begin(moonbit_string_t name, moonbit_string_t mime);
+extern int32_t mb_host_share_append(int32_t id, moonbit_bytes_t data);
+extern int32_t mb_host_share_finish(int32_t id);
+extern void mb_host_share_end(int32_t id);
 extern void mb_host_install_package(moonbit_string_t name, moonbit_bytes_t data);
 extern int32_t mb_host_window_open(moonbit_string_t what);
 extern int32_t mb_host_window_front(moonbit_string_t what);
@@ -1345,6 +1353,36 @@ void pion_host_update_apply(const char *said, int64_t len) {
 
 void *pion_host_update_state(void) {
   return mb_str_to_pion(mb_host_update_state());
+}
+
+int32_t pion_host_install_package_begin(const char *name, int64_t name_len) {
+  moonbit_string_t mn = pion_mb_str_from_utf8(name, name_len);
+  int32_t r = mb_host_install_package_begin(mn);
+  moonbit_decref(mn);
+  return r;
+}
+
+int32_t pion_host_install_package_append(int32_t id, const uint8_t *data, int64_t len) {
+  moonbit_bytes_t mb = pion_mb_bytes_from_raw(data, len);
+  int32_t r = mb_host_install_package_append(id, mb);
+  moonbit_decref(mb);
+  return r;
+}
+
+int32_t pion_host_share_begin(const char *name, int64_t name_len, const char *mime, int64_t mime_len) {
+  moonbit_string_t mn = pion_mb_str_from_utf8(name, name_len);
+  moonbit_string_t mm = pion_mb_str_from_utf8(mime, mime_len);
+  int32_t r = mb_host_share_begin(mn, mm);
+  moonbit_decref(mn);
+  moonbit_decref(mm);
+  return r;
+}
+
+int32_t pion_host_share_append(int32_t id, const uint8_t *data, int64_t len) {
+  moonbit_bytes_t mb = pion_mb_bytes_from_raw(data, len);
+  int32_t r = mb_host_share_append(id, mb);
+  moonbit_decref(mb);
+  return r;
 }
 
 void pion_host_install_package(const char *name, int64_t name_len, const uint8_t *data, int64_t data_len) {

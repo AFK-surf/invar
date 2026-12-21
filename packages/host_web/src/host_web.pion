@@ -407,6 +407,10 @@ extern "C" fn mb_web_kp_state(id : Int) -> Int = "mb_web_kp_state"
 extern "C" fn mb_web_kp_where(id : Int) -> Ptr = "mb_web_kp_where"
 extern "C" fn mb_web_kp_end(id : Int) -> Unit = "mb_web_kp_end"
 extern "C" fn mb_web_save_file(name : Ptr, name_len : Int64, data : Ptr, data_len : Int64) -> Int = "mb_web_save_file"
+extern "C" fn mb_web_sh_begin(name : Ptr, name_len : Int64, mime : Ptr, mime_len : Int64) -> Int = "mb_web_sh_begin"
+extern "C" fn mb_web_sh_append(id : Int, data : Ptr, len : Int64) -> Int = "mb_web_sh_append"
+extern "C" fn mb_web_sh_finish(id : Int) -> Int = "mb_web_sh_finish"
+extern "C" fn mb_web_sh_end(id : Int) -> Unit = "mb_web_sh_end"
 extern "C" fn mb_web_share(
   text : Ptr, text_len : Int64,
   name : Ptr, name_len : Int64,
@@ -672,6 +676,12 @@ pub fn web_host() -> hostapi::Host {
   h.update_apply = fn(said : String) -> Unit {
     mb_web_update_apply(str_data_ptr(said), said.length().to_int64())
   }
+  h.ip_begin = fn(name : String) -> Int {
+    let ch = hostapi::system_channel
+    let json = "{\"install\":{\"name\":" + hostapi::json_escape_string(name) + ",\"error\":\"unsupported\"}}"
+    mb_web_post(str_data_ptr(ch), ch.length().to_int64(), str_data_ptr(json), json.length().to_int64())
+    0
+  }
   h.install_package = fn(name : String, _data : Bytes) -> Unit {
     let ch = hostapi::system_channel
     let json = "{\"install\":{\"name\":" + hostapi::json_escape_string(name) + ",\"error\":\"unsupported\"}}"
@@ -912,6 +922,10 @@ pub fn web_host() -> hostapi::Host {
   h.save_file = fn(name : String, data : Bytes) -> Bool {
     mb_web_save_file(str_data_ptr(name), name.length().to_int64(), bytes_data_ptr(data), data.length().to_int64()) != 0
   }
+  h.sh_begin = fn(name : String, mime : String) { mb_web_sh_begin(str_data_ptr(name), name.length().to_int64(), str_data_ptr(mime), mime.length().to_int64()) }
+  h.sh_append = fn(id : Int, data : Bytes) { mb_web_sh_append(id, bytes_data_ptr(data), data.length().to_int64()) != 0 }
+  h.sh_finish = fn(id : Int) { mb_web_sh_finish(id) != 0 }
+  h.sh_end = fn(id : Int) { mb_web_sh_end(id) }
   h.share = fn(text : String, name : String, mime : String, data : Bytes) -> Bool {
     mb_web_share(
       str_data_ptr(text), text.length().to_int64(),

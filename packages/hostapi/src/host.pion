@@ -194,6 +194,14 @@ pub struct Host {
   pub mut update_fetch : (String, String, Double, String, Bool, String) -> Unit
   pub mut update_apply : (String) -> Unit
   pub mut update_state : () -> String
+  pub mut ip_begin : (String) -> Int
+  pub mut ip_append : (Int, Bytes) -> Bool
+  pub mut ip_finish : (Int) -> Unit
+  pub mut ip_end : (Int) -> Unit
+  pub mut sh_begin : (String, String) -> Int
+  pub mut sh_append : (Int, Bytes) -> Bool
+  pub mut sh_finish : (Int) -> Bool
+  pub mut sh_end : (Int) -> Unit
   pub mut install_package : (String, Bytes) -> Unit
   pub mut drive : (Int, String) -> Bool
   pub mut image_load : (String, Int) -> Int
@@ -619,6 +627,14 @@ pub fn Host::noop() -> Host {
     update_fetch: fn(_, _, _, _, _, _) { () },
     update_apply: local_unit_string,
     update_state: local_empty,
+    ip_begin: unsupported_install,
+    ip_append: fn(_, _) { false },
+    ip_finish: fn(_) { () },
+    ip_end: fn(_) { () },
+    sh_begin: fn(_, _) { 0 },
+    sh_append: fn(_, _) { false },
+    sh_finish: fn(_) { false },
+    sh_end: fn(_) { () },
     install_package: fn(_, _) { () },
     drive: local_false_int_string,
     image_load: fn(_, _) { 0 },
@@ -1159,11 +1175,16 @@ pub fn Host::st_pointer_named(self : Host, id : Int, key : String, png : () -> B
 
 ///|
 // set as the program starts (packages/host's init), or by a Tester for its test
+let host_gen : collections::Cell[Int] = collections::cell(0)
+
 // moved to 00_init_order.pion: current
 
 ///|
 /// Who answers from now on: the platform's (packages/host's init, as the program starts), a Tester's fake.
 pub fn set_host(h : Host) -> Unit {
+  host_gen.v += 1
+  clear_install_posts()
+  install_posts.host_supports_peek = false
   current.v = h
   test_keep_enabled.store(h.test_keep_session)
   // (a new host tells its frames' classes apart only where it says so after: present.pion)
@@ -3427,20 +3448,66 @@ pub fn hold_words(channel~ : String, title~ : String, body~ : String) -> Unit {
 /// What was posted from outside the frames since the last take (`mb_post`, any thread: post.h), taken now as a frame
 /// begins: how many. They are handed on one at a time (`post_next`), in the order posted.
 pub fn post_take() -> Int {
-  (current.v.post_take)()
+  let n = (current.v.post_take)()
+  let q = install_posts
+  if n > 0 && (current.v.post_peek_bytes)() >= 0 { q.host_supports_peek = true }
+  if q.head == q.items.length() && q.seg_head == q.segs.length() { return n }
+  // The host counts its entire unread snapshot. Queue only the newly taken suffix.
+  if n == 0 && q.host_tracked > 0 { q.drop_segments(false) }
+  if n > q.host_tracked {
+    q.enqueue(false, n - q.host_tracked)
+    q.host_tracked = n
+  }
+  q.enqueue(true, q.items.length() - q.taken)
+  q.taken = q.items.length()
+  q.advance()
+  n + (q.taken - q.head)
 }
 
 ///|
 /// Byte length of the next message waiting in the host's taken queue (`-1` when empty), checked in O(1) before
 /// copying its payload via `post_next`.
 pub fn post_peek_bytes() -> Int {
-  (current.v.post_peek_bytes)()
+  let q = install_posts
+  if q.seg_head == q.segs.length() { return (current.v.post_peek_bytes)() }
+  // Count-only hosts must use the legacy count for the entire mixed snapshot.
+  if q.host_tracked > 0 && !q.host_supports_peek { return -1 }
+  while q.seg_head < q.segs.length() {
+    if q.segs[q.seg_head].is_install { return q.items[q.head].1 }
+    let size = (current.v.post_peek_bytes)()
+    if size >= 0 {
+      q.host_supports_peek = true
+      return size
+    }
+    q.drop_segments(false)
+  }
+  -1
 }
 
 ///|
 /// The next message taken (`post_take`): its channel, its JSON and the bytes beside it (empty: none). None when all
 /// taken are handed on, or dropped since (`post_drop`: a producer stopped).
 pub fn post_next() -> Option[(String, String, Bytes)] {
+  let q = install_posts
+  while q.seg_head < q.segs.length() {
+    let seg = q.segs[q.seg_head]
+    if seg.is_install {
+      let json = q.items[q.head].0
+      seg.count -= 1
+      q.head += 1
+      q.advance()
+      return Some((system_channel, json, Bytes::new(0)))
+    }
+    match (current.v.post_next)() {
+      Some(item) => {
+        seg.count -= 1
+        q.host_tracked -= 1
+        q.advance()
+        return Some(item)
+      }
+      None => q.drop_segments(false)
+    }
+  }
   (current.v.post_next)()
 }
 
@@ -3448,7 +3515,11 @@ pub fn post_next() -> Option[(String, String, Bytes)] {
 /// Drops queued messages on `channel` from the host's pending and taken queues (producer stopped / replaced).
 /// Returns `true` if the host synchronously dropped `channel` from its queues, or `false` on legacy/noop hosts.
 pub fn post_drop(channel : String) -> Bool {
-  (current.v.post_drop)(channel)
+  let dropped = (current.v.post_drop)(channel)
+  let q = install_posts
+  if dropped && q.host_supports_peek && (current.v.post_peek_bytes)() < 0 { q.drop_segments(false) }
+  if channel == system_channel { q.drop_segments(true) }
+  dropped
 }
 
 ///|

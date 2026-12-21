@@ -12,6 +12,17 @@ final class KeepStage {
         OutputStream open(File file) throws IOException;
     }
 
+    private static final java.util.concurrent.Executor CLEANUP =
+            java.util.concurrent.Executors.newSingleThreadExecutor(task -> {
+                Thread thread = new Thread(task, "invar-keep-cleanup");
+                thread.setDaemon(true);
+                return thread;
+            });
+
+    static void runCleanup(Runnable task) {
+        CLEANUP.execute(task);
+    }
+
     private static final byte[] FINISH = new byte[0], CANCEL = new byte[0];
     final File part;
     private final Open open;
@@ -20,7 +31,7 @@ final class KeepStage {
     private boolean started;
     private volatile boolean cancelled, failed;
     private volatile long size;
-    private Runnable ready, failure;
+    private Runnable ready, failure, cancellation;
 
     KeepStage(File part) {
         this(part, FileOutputStream::new);
@@ -60,13 +71,30 @@ final class KeepStage {
             }
         }
         // An earlier write failed and the worker already cleaned up.
-        if (onFail != null) onFail.run();
+        if (onFail != null) runCleanup(onFail);
     }
 
-    synchronized void cancel() {
-        if (cancelled) return;
-        cancelled = true;
-        if (started && !workerDone) chunks.add(CANCEL);
+    void cancel() {
+        cancel(null);
+    }
+
+    void cancel(Runnable onCancelled) {
+        final boolean wasStarted;
+        synchronized (this) {
+            // A successful hand-off transfers ownership to the reader (Keeps.end).
+            if (cancelled || (workerDone && !failed && ready != null)) return;
+            cancelled = true;
+            if (started && !workerDone) {
+                cancellation = onCancelled;
+                chunks.add(CANCEL);
+                return;
+            }
+            wasStarted = started;
+        }
+        runCleanup(() -> {
+            if (wasStarted) discard();
+            if (onCancelled != null) onCancelled.run();
+        });
     }
 
     long size() { return size; }
@@ -91,11 +119,11 @@ final class KeepStage {
                 }
                 if (!cancelled) out.flush();
             }
-        } catch (IOException | SecurityException e) {
+        } catch (IOException | RuntimeException e) {
             failed = true;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            cancel();
+            failed = true;
         }
         Runnable callback;
         synchronized (this) {
@@ -110,7 +138,8 @@ final class KeepStage {
         chunks.clear();
         synchronized (this) {
             workerDone = true;
-            callback = cancelled ? null : failure;
+            callback = cancelled ? cancellation : failure;
+            cancellation = null;
             failure = null;
         }
         if (callback != null) callback.run();

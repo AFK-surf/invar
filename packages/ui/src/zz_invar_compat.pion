@@ -1582,6 +1582,8 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     app_version: 0,
     notices: [],
     notice_opened: "",
+    outgoing_id: 0,
+    outgoing: collections::ordered_map_new(),
     installs: [],
     hold_words: Option::None,
     overs_done: [],

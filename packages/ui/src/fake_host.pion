@@ -40,6 +40,60 @@ fn FakeHost::wakes(self : FakeHost) -> Int {
   self.wake_count
 }
 
+struct FakeOutgoing {
+  install : Bool
+  name : String
+  mime : String
+  chunks : Array[Bytes]
+}
+
+fn FakeHost::outgoing_begin(self : FakeHost, name : String, mime : String, install : Bool) -> Int {
+  self.outgoing_id = self.outgoing_id + 1
+  self.outgoing.set(self.outgoing_id, FakeOutgoing::{ install: install, name: name, mime: mime, chunks: [] })
+  self.outgoing_id
+}
+
+fn FakeHost::outgoing_append(self : FakeHost, id : Int, data : Bytes, install : Bool) -> Bool {
+  match self.outgoing.get(id) {
+    None => false
+    Some(file) => {
+      if file.install != install { return false }
+      let copy = Bytes::new(data.length())
+      for i in 0..<data.length() { copy[i] = data[i] }
+      file.chunks.push(copy)
+      true
+    }
+  }
+}
+
+fn FakeHost::outgoing_end(self : FakeHost, id : Int, install : Bool) -> Unit {
+  if self.outgoing.get(id) is Some(file) && file.install == install { self.outgoing.remove(id) }
+}
+
+fn FakeHost::outgoing_finish(self : FakeHost, id : Int, install : Bool) -> Bool {
+  match self.outgoing.get(id) {
+    None => false
+    Some(file) => {
+      if file.install != install { return false }
+      self.outgoing.remove(id)
+      let mut size = 0
+      for chunk in file.chunks { size = size + chunk.length() }
+      let data = Bytes::new(size)
+      let mut off = 0
+      for chunk in file.chunks {
+        for i in 0..<chunk.length() { data[off + i] = chunk[i] }
+        off = off + chunk.length()
+      }
+      if install {
+        self.install_package(file.name, data)
+        true
+      } else {
+        self.share("", file.name, file.mime, data)
+      }
+    }
+  }
+}
+
 ///|
 /// A package handed to the system's installer: kept by its name (Tester::installs).
 fn FakeHost::install_package(self : FakeHost, name : String, _ : Bytes) -> Unit {
@@ -5162,6 +5216,14 @@ fn fake_dues_to(f : FakeHost, t : Double) -> Unit {
 /// Closure table view of this fake host, built once per Tester run.
 fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   let h = hostapi::Host::noop()
+  h.ip_begin = fn(name) { self.outgoing_begin(name, "", true) }
+  h.sh_begin = fn(name, mime) { if name == "" { 0 } else { self.outgoing_begin(name, mime, false) } }
+  h.ip_append = fn(id, data) { self.outgoing_append(id, data, true) }
+  h.sh_append = fn(id, data) { self.outgoing_append(id, data, false) }
+  h.ip_finish = fn(id) { self.outgoing_finish(id, true) |> ignore }
+  h.sh_finish = fn(id) { self.outgoing_finish(id, false) }
+  h.ip_end = fn(id) { self.outgoing_end(id, true) }
+  h.sh_end = fn(id) { self.outgoing_end(id, false) }
   h.install_package = fn(a0, a1) { self.install_package(a0, a1) }
   h.window_show = fn() { self.window_show() }
   h.auto_launch = fn() { self.auto_launch() }

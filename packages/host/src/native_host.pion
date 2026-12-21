@@ -235,6 +235,14 @@ pub fn native_host() -> hostapi::Host {
   h.update_fetch = update_fetch
   h.update_apply = update_apply
   h.update_state = update_state
+  h.ip_begin = fn(name : String) { c_ip_begin(str_data_ptr(name), name.length().to_int64()) }
+  h.ip_append = fn(id : Int, data : Bytes) { c_ip_append(id, bytes_data_ptr(data), data.length().to_int64()) != 0 }
+  h.ip_finish = fn(id : Int) { c_ip_finish(id) }
+  h.ip_end = fn(id : Int) { c_ip_end(id) }
+  h.sh_begin = fn(name : String, mime : String) { c_sh_begin(str_data_ptr(name), name.length().to_int64(), str_data_ptr(mime), mime.length().to_int64()) }
+  h.sh_append = fn(id : Int, data : Bytes) { c_sh_append(id, bytes_data_ptr(data), data.length().to_int64()) != 0 }
+  h.sh_finish = fn(id : Int) { c_sh_finish(id) != 0 }
+  h.sh_end = fn(id : Int) { c_sh_end(id) }
   h.install_package = install_package
   h.drive = drive
   h.image_load = image_load

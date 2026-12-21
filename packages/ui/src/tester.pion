@@ -752,6 +752,8 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     app_version: app_version,
     notices: [],
     notice_opened: "",
+    outgoing_id: 0,
+    outgoing: collections::ordered_map_new(),
     installs: [],
     hold_words: Option::None,
     overs_done: [],

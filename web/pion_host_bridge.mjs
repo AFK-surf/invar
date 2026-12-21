@@ -1233,6 +1233,31 @@ export function attachHostBridge(rt, perfHooks = {}) {
     // `invar.drop` with a pick of their reading, as the desktop hosts say them (packages/ui/src/drop.pion).
   }
 
+  const shareStreams = new Map();
+  let nextShareId = 0;
+  const canShareFile = () =>
+    typeof navigator !== "undefined" && typeof navigator.share === "function" &&
+    typeof File !== "undefined" && navigator.userActivation?.isActive !== false;
+  const sendShare = (payload, name) => {
+    try {
+      Promise.resolve(navigator.share(payload)).catch((err) => {
+        if (err && err.name === "AbortError") return;
+        const H = host();
+        if (H && H.post) {
+          H.post(
+            "system",
+            JSON.stringify({
+              share_failed: { name: name || "", reason: (err && err.name) || "error" },
+            })
+          );
+        }
+      });
+      return 1;
+    } catch {
+      return 0;
+    }
+  };
+
   const bridge = {
     mb_web_last_bytes_len() {
       return lastBytesLen | 0;
@@ -2634,6 +2659,48 @@ export function attachHostBridge(rt, perfHooks = {}) {
       if (H && H.saveFile) return H.saveFile(name, data) ? 1 : 0;
       return triggerDownload(name, data) ? 1 : 0;
     },
+    mb_web_sh_begin(namePtr, nameLen, mimePtr, mimeLen) {
+      if (!canShareFile()) return 0;
+      const name = rt.readUtf8(namePtr, nameLen);
+      if (!name) return 0;
+      const safeName = name.split(/[\\/]/).pop().replace(/[\0\r\n]/g, "_") || "file";
+      const type = rt.readUtf8(mimePtr, mimeLen) || "application/octet-stream";
+      try {
+        const probe = new File([], safeName, { type });
+        if (navigator.canShare && !navigator.canShare({ files: [probe] })) return 0;
+        const id = ++nextShareId;
+        shareStreams.set(id, { name, safeName, type, parts: [] });
+        return id;
+      } catch {
+        return 0;
+      }
+    },
+    mb_web_sh_append(id, dataPtr, dataLen) {
+      const stream = shareStreams.get(id);
+      if (!stream) return 0;
+      try {
+        stream.parts.push(new Blob([u8Slice(dataPtr, dataLen)]));
+        return 1;
+      } catch {
+        shareStreams.delete(id);
+        return 0;
+      }
+    },
+    mb_web_sh_finish(id) {
+      const stream = shareStreams.get(id);
+      if (!stream) return 0;
+      shareStreams.delete(id);
+      if (!canShareFile()) return 0;
+      const { name, safeName, type, parts } = stream;
+      try {
+        const payload = { files: [new File(parts, safeName, { type })] };
+        if (navigator.canShare && !navigator.canShare(payload)) return 0;
+        return sendShare(payload, name);
+      } catch {
+        return 0;
+      }
+    },
+    mb_web_sh_end(id) { shareStreams.delete(id); },
     mb_web_share(textPtr, textLen, namePtr, nameLen, mimePtr, mimeLen, dataPtr, dataLen) {
       if (typeof navigator === "undefined" || typeof navigator.share !== "function") return 0;
       const text = rt.readUtf8(textPtr, textLen);
@@ -2655,23 +2722,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
       }
       if (!payload.text && !payload.files) return 0;
       if (navigator.userActivation && navigator.userActivation.isActive === false) return 0;
-      try {
-        Promise.resolve(navigator.share(payload)).catch((err) => {
-          if (err && err.name === "AbortError") return;
-          const H = host();
-          if (H && H.post) {
-            H.post(
-              "system",
-              JSON.stringify({
-                share_failed: { name: name || "", reason: (err && err.name) || "error" },
-              })
-            );
-          }
-        });
-        return 1;
-      } catch {
-        return 0;
-      }
+      return sendShare(payload, name);
     },
     mb_web_shared_in() {
       const s = globalThis.__mbshare;

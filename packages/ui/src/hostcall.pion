@@ -183,6 +183,8 @@ pub struct FakeHost {
   priv app_version : Int
   priv notices : Array[Notice]
   priv mut notice_opened : String
+  priv mut outgoing_id : Int
+  priv outgoing : collections::OrderedMap[Int, FakeOutgoing]
   priv installs : Array[String]
   priv mut hold_words : Option[(String, String, String)]
   priv overs_done : Array[Bool]

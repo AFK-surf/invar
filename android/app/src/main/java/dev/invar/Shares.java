@@ -271,16 +271,36 @@ final class Shares {
     static boolean share(String text, String name, String mime, byte[] data) {
         Context c = Host.activity;
         if (c == null) return false;
-        Intent send = new Intent(Intent.ACTION_SEND);
-        final String shareName = name == null ? "" : name;
-        if (data != null && !shareName.isEmpty()) {
-            ShareStore.StagedOut staged;
-            try {
+        String shareName = name == null ? "" : name;
+        ShareStore.StagedOut staged = null;
+        try {
+            if (data != null && !shareName.isEmpty()) {
                 staged = ShareStore.stageOut(c.getCacheDir(), shareName, data, System.currentTimeMillis());
-            } catch (IOException e) {
-                Host.log("share: " + e.getClass().getSimpleName());
-                return false;
             }
+            if (launch(c, text, shareName, mime, staged)) return true;
+        } catch (IOException | RuntimeException e) {
+            Host.log("share: " + e.getClass().getSimpleName());
+        }
+        abortLater(staged);
+        return false;
+    }
+
+    private static void abortLater(ShareStore.StagedOut staged) {
+        if (staged != null) KeepStage.runCleanup(() -> ShareStore.abortStageOut(staged));
+    }
+
+    private static void failed(ShareStore.StagedOut staged, String name, String reason) {
+        abortLater(staged);
+        try {
+            Native.post("system", new JSONObject()
+                    .put("share_failed", new JSONObject().put("name", name).put("reason", reason)).toString());
+        } catch (JSONException ignored) {
+        }
+    }
+
+    private static boolean launch(Context c, String text, String name, String mime, ShareStore.StagedOut staged) {
+        Intent send = new Intent(Intent.ACTION_SEND);
+        if (staged != null) {
             Uri uri = new Uri.Builder()
                     .scheme("content")
                     .authority(c.getPackageName() + ".shared")
@@ -293,34 +313,93 @@ final class Shares {
                     .putExtra(Intent.EXTRA_STREAM, uri)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             send.setClipData(ClipData.newRawUri(staged.displayName, uri));
-            Host.log("share: a file (name of " + String.valueOf(staged.displayName).length() + ", " + data.length
-                    + " bytes, " + resolvedMime + ") to the system's share sheet");
         } else {
-            String body = text == null ? "" : text;
-            send.setType("text/plain").putExtra(Intent.EXTRA_TEXT, body);
-            Host.log("share: " + body.length() + " characters to the system's share sheet");
+            send.setType("text/plain").putExtra(Intent.EXTRA_TEXT, text == null ? "" : text);
         }
         Intent chooser = Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        // a scripted run (INVAR_DRIVE_B64) ends its script before the chooser covers the app (its frames stop then)
+        // Let a scripted run finish before the chooser covers the app.
         boolean scripted = Env.get("INVAR_DRIVE_B64") != null || Env.get("INVAR_DRIVE") != null;
-        try {
-            Host.main.postDelayed(() -> {
-                try {
-                    c.startActivity(chooser);
-                } catch (ActivityNotFoundException e) {
-                    Host.log("share: no app takes it");
-                    try {
-                        Native.post("system", new JSONObject()
-                                .put("share_failed", new JSONObject().put("name", shareName).put("reason", "no_app"))
-                                .toString());
-                    } catch (JSONException ignored) {
-                    }
-                }
-            }, scripted ? 1500 : 0);
-            return true;
-        } catch (ActivityNotFoundException e) {
-            return false;
+        return Host.mainHandler().postDelayed(() -> {
+            Context front = Host.activity;
+            if (front == null) {
+                failed(staged, name, "not_in_front");
+                return;
+            }
+            try {
+                front.startActivity(chooser);
+            } catch (RuntimeException e) {
+                failed(staged, name, e instanceof ActivityNotFoundException ? "no_app" : "launch_failed");
+            }
+        }, scripted ? 1500 : 0);
+    }
+
+    private static final class PendingShare {
+        final String name, mime;
+        final ShareStore.StagedOut staged;
+        final KeepStage stage;
+
+        PendingShare(String name, String mime, ShareStore.StagedOut staged) {
+            this.name = name;
+            this.mime = mime;
+            this.staged = staged;
+            stage = new KeepStage(staged.payload, file -> {
+                ShareStore.prepareStageOut(staged, System.currentTimeMillis());
+                return new java.io.FileOutputStream(file);
+            });
         }
+
+        void ready() {
+            try {
+                ShareStore.finishStageOut(staged);
+                Context c = Host.activity;
+                if (c == null) failed(staged, name, "not_in_front");
+                else if (!launch(c, "", name, mime, staged)) failed(staged, name, "launch_failed");
+            } catch (IOException | RuntimeException e) {
+                failed(staged, name, "stage_failed");
+            }
+        }
+    }
+
+    private static final java.util.Map<Integer, PendingShare> outgoing = new java.util.HashMap<>();
+    private static int nextShare;
+
+    static int shareBegin(String name, String mime) {
+        MainActivity c = Host.activity;
+        if (c == null || c.keepCache == null || name == null || name.isEmpty()) return 0;
+        ShareStore.StagedOut staged = null;
+        try {
+            staged = ShareStore.reserveStageOut(c.keepCache, name, System.currentTimeMillis());
+            synchronized (outgoing) {
+                int id = ++nextShare;
+                outgoing.put(id, new PendingShare(name, mime, staged));
+                return id;
+            }
+        } catch (IOException | RuntimeException e) {
+            abortLater(staged);
+            return 0;
+        }
+    }
+
+    static boolean shareAppend(int id, byte[] chunk) {
+        synchronized (outgoing) {
+            PendingShare item = outgoing.get(id);
+            return item != null && item.stage.append(chunk);
+        }
+    }
+
+    static boolean shareFinish(int id) {
+        PendingShare item;
+        synchronized (outgoing) { item = outgoing.remove(id); }
+        if (item == null) return false;
+        item.stage.finish(item::ready, () -> failed(item.staged, item.name, "stage_failed"));
+        return true;
+    }
+
+    static void shareEnd(int id) {
+        PendingShare item;
+        synchronized (outgoing) { item = outgoing.remove(id); }
+        if (item == null) return;
+        item.stage.cancel(() -> ShareStore.abortStageOut(item.staged));
     }
 
     /**

@@ -29,36 +29,145 @@ static inline NSString *mb_apple_sanitize_share_name(NSString *raw) {
   return trimmed;
 }
 
-// Writes an outgoing shared file (including 0-byte files and dotfiles) into a unique per-share subdirectory under
-// `baseDir` so consecutive same-name or different-name shares never clobber earlier recipients.
-static inline NSString *mb_apple_stage_share_file(NSString *baseDir, NSString *rawName, const void *bytes, size_t len) {
-  NSString *file = mb_apple_sanitize_share_name(rawName);
-  if (!file.length) return nil;
-  NSString *dir = [baseDir stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
-  NSError *err = nil;
-  if (![NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:&err]) {
-    return nil;
-  }
-  NSString *p = [dir stringByAppendingPathComponent:file];
-  NSData *payload = (len > 0 && bytes) ? [NSData dataWithBytes:bytes length:len] : [NSData data];
-  if (![payload writeToFile:p atomically:YES]) {
-    [NSFileManager.defaultManager removeItemAtPath:dir error:nil];
-    return nil;
-  }
-  // Prune stale outgoing share entries older than 24 hours without touching active consecutive shares.
-  NSDate *cutoff = [NSDate dateWithTimeIntervalSinceNow:-86400.0];
-  NSString *keepName = dir.lastPathComponent;
-  NSArray<NSString *> *kids = [NSFileManager.defaultManager contentsOfDirectoryAtPath:baseDir error:nil];
-  for (NSString *kid in kids) {
-    if ([kid isEqualToString:keepName]) continue;
-    NSString *full = [baseDir stringByAppendingPathComponent:kid];
-    NSDictionary *attrs = [NSFileManager.defaultManager attributesOfItemAtPath:full error:nil];
-    NSDate *mtime = attrs[NSFileModificationDate];
-    if (mtime && [mtime compare:cutoff] == NSOrderedAscending) {
-      [NSFileManager.defaultManager removeItemAtPath:full error:nil];
+static inline BOOL mb_apple_write_all_fd(int fd, const uint8_t *buf, size_t len) {
+  size_t off = 0;
+  while (off < len) {
+    ssize_t w = write(fd, buf + off, len - off);
+    if (w < 0) {
+      if (errno == EINTR) continue;
+      return NO;
     }
+    if (w == 0) return NO;
+    off += (size_t)w;
   }
-  return p;
+  return YES;
+}
+
+// Handles live on the UI thread. Only the staging queue touches descriptors and active directories.
+// A queued block retains its stage after the handle has been consumed.
+@interface MBAppleShareStage : NSObject
+@property(nonatomic, copy) NSString *name;
+@property(nonatomic, copy) NSString *path;
+@property(nonatomic) int fd;
+@property(atomic) BOOL failed;
+@property(atomic) BOOL cancelled;
+@end
+@implementation MBAppleShareStage
+@end
+
+static inline dispatch_queue_t mb_apple_share_queue(void) {
+  static dispatch_queue_t queue;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{ queue = dispatch_queue_create("dev.invar.share-stage", DISPATCH_QUEUE_SERIAL); });
+  return queue;
+}
+
+static inline NSMutableDictionary<NSNumber *, MBAppleShareStage *> *mb_apple_share_streams(void) {
+  static NSMutableDictionary *streams;
+  if (!streams) streams = [NSMutableDictionary new];
+  return streams;
+}
+
+static inline NSMutableSet<NSString *> *mb_apple_share_dirs(void) {
+  static NSMutableSet *dirs;
+  if (!dirs) dirs = [NSMutableSet new];
+  return dirs;
+}
+
+static inline NSString *mb_apple_share_path(NSString *base, NSString *rawName) {
+  NSString *file = mb_apple_sanitize_share_name(rawName);
+  if (!base.length || !file.length) return nil;
+  return [[base stringByAppendingPathComponent:NSUUID.UUID.UUIDString] stringByAppendingPathComponent:file];
+}
+
+static inline void mb_apple_share_prune(NSString *base) {
+  NSFileManager *fm = NSFileManager.defaultManager;
+  NSDate *cutoff = [NSDate dateWithTimeIntervalSinceNow:-86400];
+  for (NSString *kid in [fm contentsOfDirectoryAtPath:base error:NULL]) {
+    NSString *dir = [base stringByAppendingPathComponent:kid];
+    if ([mb_apple_share_dirs() containsObject:dir]) continue;
+    NSDate *mtime = [fm attributesOfItemAtPath:dir error:NULL][NSFileModificationDate];
+    if (mtime && [mtime compare:cutoff] == NSOrderedAscending) [fm removeItemAtPath:dir error:NULL];
+  }
+}
+
+static inline int mb_apple_share_open(NSString *path) {
+  if (![NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent
+                            withIntermediateDirectories:YES attributes:nil error:NULL]) return -1;
+  return open(path.fileSystemRepresentation, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0600);
+}
+
+static inline void mb_apple_share_remove(NSString *path) {
+  [NSFileManager.defaultManager removeItemAtPath:path.stringByDeletingLastPathComponent error:NULL];
+}
+
+static inline int32_t mb_apple_share_stage_begin(NSString *base, NSString *rawName) {
+  NSString *path = mb_apple_share_path(base, rawName);
+  if (!path) return 0;
+  MBAppleShareStage *stage = [MBAppleShareStage new];
+  stage.path = path;
+  stage.name = rawName;
+  stage.fd = -1;
+  NSMutableDictionary *streams = mb_apple_share_streams();
+  static int32_t next;
+  do { next = next == INT32_MAX ? 1 : next + 1; } while (streams[@(next)]);
+  streams[@(next)] = stage;
+  dispatch_async(mb_apple_share_queue(), ^{
+    if (stage.cancelled) return;
+    [mb_apple_share_dirs() addObject:path.stringByDeletingLastPathComponent];
+    stage.fd = mb_apple_share_open(path);
+    if (stage.fd < 0) stage.failed = YES;
+    mb_apple_share_prune(base);
+  });
+  return next;
+}
+
+static inline int32_t mb_apple_share_stage_append(int32_t handle, const void *bytes, size_t len) {
+  MBAppleShareStage *stage = mb_apple_share_streams()[@(handle)];
+  if (!stage || stage.failed || stage.cancelled || (len && !bytes)) return 0;
+  if (len) {
+    NSData *chunk = [NSData dataWithBytes:bytes length:len];
+    dispatch_async(mb_apple_share_queue(), ^{
+      if (!stage.cancelled && !stage.failed && !mb_apple_write_all_fd(stage.fd, chunk.bytes, chunk.length))
+        stage.failed = YES;
+    });
+  }
+  return 1;
+}
+
+typedef void (^MBAppleShareCompletion)(NSString *path, NSString *name);
+
+static inline int32_t mb_apple_share_stage_finish_async(int32_t handle, MBAppleShareCompletion completion) {
+  MBAppleShareStage *stage = mb_apple_share_streams()[@(handle)];
+  if (!stage) return 0;
+  [mb_apple_share_streams() removeObjectForKey:@(handle)];
+  stage.cancelled = completion == nil;
+  dispatch_async(mb_apple_share_queue(), ^{
+    if (stage.fd >= 0 && close(stage.fd) != 0) stage.failed = YES;
+    NSString *dir = stage.path.stringByDeletingLastPathComponent;
+    [mb_apple_share_dirs() removeObject:dir];
+    NSString *path = stage.failed || stage.cancelled ? nil : stage.path;
+    if (!path) mb_apple_share_remove(stage.path);
+    else [NSFileManager.defaultManager setAttributes:@{NSFileModificationDate : [NSDate date]} ofItemAtPath:dir error:NULL];
+    if (completion) dispatch_async(dispatch_get_main_queue(), ^{ completion(path, stage.name); });
+  });
+  return 1;
+}
+
+static inline void mb_apple_share_stage_end(int32_t handle) {
+  mb_apple_share_stage_finish_async(handle, nil);
+}
+
+// The original whole-file API needs its URL synchronously.
+static inline NSString *mb_apple_stage_share_file(NSString *base, NSString *rawName, const void *bytes, size_t len) {
+  NSString *path = mb_apple_share_path(base, rawName);
+  if (!path) return nil;
+  int fd = mb_apple_share_open(path);
+  BOOL ok = fd >= 0 && mb_apple_write_all_fd(fd, bytes, bytes ? len : 0);
+  if (fd >= 0 && close(fd) != 0) ok = NO;
+  if (!ok) { mb_apple_share_remove(path); return nil; }
+  dispatch_async(mb_apple_share_queue(), ^{ mb_apple_share_prune(base); });
+  return path;
 }
 
 // Parses an iOS share-extension inbox directory (`dir` + parsed `share.json` dictionary `said`), loading every file
@@ -117,20 +226,6 @@ typedef struct {
   BOOL owned;   // YES -> *outPath is a temporary staged file owned by caller (unlink on release)
   uint64_t size;
 } MBIosPickOutcome;
-
-static inline BOOL mb_apple_write_all_fd(int fd, const uint8_t *buf, size_t len) {
-  size_t off = 0;
-  while (off < len) {
-    ssize_t w = write(fd, buf + off, len - off);
-    if (w < 0) {
-      if (errno == EINTR) continue;
-      return NO;
-    }
-    if (w == 0) return NO;
-    off += (size_t)w;
-  }
-  return YES;
-}
 
 // Reads or stages a picked file URL on iOS with strict RAM & size bounds:
 // - `holdAll` (`hold=true, by_path=true`): NEVER buffers the whole file in RAM regardless of size or whether
