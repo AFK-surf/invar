@@ -36,7 +36,7 @@ extern "C" size_t invar_test_array_length(const void *p);
 #endif
 #endif
 #include "corner_sl.h"
-#include "contained.h"
+#include "win_d3d_core.h"
 #include "bands.h"
 // the groups of instances the host keeps, drawn out as a frame is taken (submit)
 #include "groups.h"
@@ -277,42 +277,22 @@ static int win_chain_try(void);
 static double win_now_qpc_ms(void);
 static void win_chain_wait_from(double now);
 static int win_chain_back_try(void);
-static ID3D11VertexShader *vs;
-static ID3D11PixelShader *ps;
-// a ground's flat middle (bands.h mb_pieces)
-static ID3D11PixelShader *ps_flat;
-// lossless fast path for axis-aligned solid/translucent rects (kind == 0)
-static ID3D11PixelShader *rect_ps;
-static ID3D11InputLayout *layout;
-static ID3D11Buffer *ubuf;
+// The shaders and fixed states every target is drawn with (win_d3d_core.h), made on the device by make_pipeline.
+static WinD3DCore d3d_core;
 static ID3D11ShaderResourceView *atlas_srv;
-// what stands in a Texture2D slot nothing is bound to (an instance with no picture): 1 texel, clear
-static ID3D11Texture2D *stand_tex;
-static ID3D11ShaderResourceView *stand_srv;
-static ID3D11SamplerState *sampler;
-static ID3D11BlendState *blend, *blend_under, *blend_hole;
 // the composition's device, the windows' (NULL: each swap chain is its window's own)
 static IDCompositionDevice *dcomp;
 // what makes a window's swap chain, kept for the windows of the run opened after the first (mb_render_open)
 static IDXGIFactory2 *dxgi_factory;
-static ID3D11RasterizerState *raster, *raster_cut;
 // the swap chain is a flip model's (its Present1 takes the part that changed)
 static int flip_chain;
 // glass (packages/ui/src/glass.pion): its passes, their constants, the copies they work in (level j 1/2^j of the largest
 // capture yet, the glass and the blur's margin round it, not of the target: a composer's strip, not the window; [4] a
 // Gaussian's first half), the glass's own constants, the blurred copy in view
-static ID3D11VertexShader *pvs;
-static ID3D11PixelShader *pps, *edge_ps, *prog_ps, *ad_ps, *ad_peak_ps, *veil_ps, *under_ps;
-static ID3D11Buffer *pbuf, *gbuf, *ad_cb, *veil_cb;
 struct level { ID3D11Texture2D *t; ID3D11RenderTargetView *rt; ID3D11ShaderResourceView *srv; int w, h; };
 static level lv[5];
 static MBContained post_edge;
 static int lv_w, lv_h;
-#define MB_ADAPTIVE_MAX 16
-#define MB_AD_PEAK_W 32
-#define MB_AD_TAU 0.070
-#define MB_AD_SETTLE_SEC 0.42
-#define MB_AD_MATCH_DIST 64.0
 struct MBAdSlot {
   int active;
   float cx, cy, hx, hy;
@@ -328,9 +308,6 @@ struct MBAdSlot {
 };
 // A bare adaptive word's state over time (packages/ui glass.pion bare_text_who; fveil): its slot's texel in veil_tex,
 // which side of grey its one ink is on eased (tau 90 ms) as what is behind it changes, not flipped.
-#define MB_VEIL_MAX 32
-#define MB_VEIL_TAU 0.09
-#define MB_VEIL_SETTLE_SEC 0.5
 struct MBVeilSlot {
   float who;
   int is_new;
@@ -338,7 +315,6 @@ struct MBVeilSlot {
   double settle_left;
   float cx, cy, hx, hy;
 };
-struct GU { float map[4]; float uvc[4]; float gb[4]; float shape[8][4]; float rad[8][4]; float misc[4]; float ad_box[MB_ADAPTIVE_MAX][4]; float ad_meta[4]; };
 static GU gu;
 static ID3D11ShaderResourceView *gsrv;
 // What is a window's own (win_app.c: the windows of one run): its swap chain and its buffer's view, its composition's
@@ -626,2715 +602,6 @@ static void win_pack_insts(float *dst, const float *src, size_t n) {
   }
 }
 
-static const char *shader_src =
-    "// the kind of what this pixel shader draws, fixed (kind_ps); -1 any, as the instance says\n"
-    "// (ALL_KINDS avoids `#if ONE_KIND < 0`, which d3dcompiler_47 evaluates as false for -1)\n"
-    "#ifndef ONE_KIND\n"
-    "#define ONE_KIND -1\n"
-    "#define ALL_KINDS 1\n"
-    "#else\n"
-    "#define ALL_KINDS 0\n"
-    "#endif\n"
-    "#define MB_SINGLE_LIQUID (ONE_KIND == 13 || ONE_KIND == 14 || ONE_KIND == 15)\n"
-    "#define MB_HAS_DROPLET (ALL_KINDS || ONE_KIND == 13 || ONE_KIND == 15)\n"
-    "#define MB_HAS_TAIL (ALL_KINDS || ONE_KIND == 13)\n"
-    "#define MB_HAS_CLEAR_LIQUID (ALL_KINDS || ONE_KIND == 6 || ONE_KIND == 13 || ONE_KIND == 15)\n"
-    "#define MB_HAS_REG_LIQUID (ALL_KINDS || ONE_KIND == 6 || ONE_KIND == 13 || ONE_KIND == 14)\n"
-    "// (inv_atlas: 1 over a page's side, atlas_side; a glyph on page p is p * atlas_side down past its place in it)\n"
-    "// (text_tuning: 1 with Windows text tuning on, mb_render_set_win_text_tuning; 0 off)\n"
-    "cbuffer U : register(b0) { float2 vp; float scale; float inv_atlas; float2 origin; float atlas_side; float text_tuning; float blur_layer; };\n"
-    "// glass (packages/ui/src/glass.pion): where a point is in the blurred copy under it (uv = p * gmap.xy + gmap.zw, kept in guvc),\n"
-    "// a liquid group's bounds, shapes, corners (x of each), how many\n"
-    "cbuffer G : register(b1) { float4 gmap; float4 guvc; float4 ggb; float4 gshape[8]; float4 grad[8]; float4 gmisc; float4 gad_box[16]; float4 gad_meta; };\n"
-    "Texture2DArray atlas : register(t0);\n"
-    "Texture2D img : register(t1);\n"
-    "Texture2D bd : register(t2);\n"
-    "Texture2D ad_tex : register(t5);\n"
-    "// the state of bare adaptive words over time (fveil), a texel a slot: -(slot + 1) in their p.z; the pass easing it\n"
-    "// reads the one before (prev_veil) and its words' box, ink and step (VeilU)\n"
-    "Texture2D veil_tex : register(t6);\n"
-    "Texture2D prev_veil : register(t7);\n"
-    "cbuffer VeilU : register(b2) { float4 vbox; float4 vink; float4 vparam; };\n"
-    "SamplerState samp : register(s0);\n"
-    "struct VIn { float4 rect : INST0; float4 p : INST1; float4 color : INST2; float4 c2 : INST3;\n"
-    "  float4 clip : INST4; float4 pd : INST5; float4 rc : INST6; uint4 rs_ors : INST7; float4 rot : INST8;\n"
-    "  float4 rr : INST9; float4 oclip : INST10; float4 orc : INST11; float4 fade : INST12; float4 fadex : INST13;\n"
-    "  float4 rclip : INST14;\n"
-    "  uint vid : SV_VertexID; };\n"
-    "struct VOut { float4 pos : SV_Position; nointerpolation float4 rot : ROT;\n"
-    "  nointerpolation float4 rect : INST0; nointerpolation float4 prm : INST1;\n"
-    "  nointerpolation float4 color : INST2; nointerpolation float4 c2 : INST3;\n"
-    "  nointerpolation float4 clip : INST4; nointerpolation float4 pd : INST5; nointerpolation float4 rc : INST6;\n"
-    "  nointerpolation uint4 rs_ors : INST7; nointerpolation float4 rr : INST8;\n"
-    "  nointerpolation float4 oclip : INST9; nointerpolation float4 orc : INST10;\n"
-    "  float4 ramp : INST11; nointerpolation float4 fade_lengths : INST12; nointerpolation float4 rclip : INST13; };\n"
-    "// how smooth the corners of its first (rs) and second (ors) rounded rects are, two snorm16 a uint (win_pack_insts)\n"
-    "float4 unpack_rs(uint4 p) { return clamp((float4)(((int4)(p << 16)) >> 16) / 32767.0, -1.0, 1.0); }\n"
-    "float4 unpack_ors(uint4 p) { return clamp((float4)(((int4)p) >> 16) / 32767.0, -1.0, 1.0); }\n"
-    "float4 backdrop4(float2 p) {\n"
-    "  return bd.SampleLevel(samp, clamp(p * gmap.xy + gmap.zw, guvc.xy, guvc.zw), 0);\n"
-    "}\n"
-    "float3 backdrop(float2 p) {\n"
-    "  return backdrop4(p).rgb;\n"
-    "}\n"
-    "float luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }\n"
-    "static float mb_ink_luma(float3 c) { return dot(c * c, float3(0.2126, 0.7152, 0.0722)); }\n"
-    "// A gray glyph's linear cover blended in sRGB gives a dark ink more light taken away than its outline covers and a\n"
-    "// light ink less light added, the more so the more of its pixels are partly covered: the fewer pixels a point.\n"
-    "// Polarity-aware gamma: a dark ink's partial cover through 1 - (1 - c)^(1/g), a light ink's through c^(1/g), by\n"
-    "// the ink's luma between them; 0 and 1 kept. With text tuning on, g gives the light back as macOS draws it at 2x (the\n"
-    "// light a line of text adds or takes away, measured against Apple's own drawing): 1.45 at 1x (and below), less by a\n"
-    "// scale, 1 (as is) from 2x. Off, as before: 1.8 at 1x, 1 by 1.25x.\n"
-    "float3 mb_text_gamma(float3 c, float3 ink) {\n"
-    "  c = saturate(c);\n"
-    "  float inv_g = text_tuning >= 0.5 ? 1.0 / (1.0 + 0.45 * saturate(2.0 - scale))\n"
-    "                                   : lerp(1.0 / 1.8, 1.0, smoothstep(1.0, 1.25, scale));\n"
-    "  float3 ed = lerp(1.0 - pow(max(1.0 - c, 1e-6), inv_g), 1.0, step(1.0 - 1e-6, c));\n"
-    "  float3 el = pow(max(c, 1e-6), inv_g) * step(1e-6, c);\n"
-    "  return lerp(ed, el, luma(ink));\n"
-    "}\n"
-    "float mb_backdrop_luma_rect(float2 c, float2 h, float hole_y) {\n"
-    "  float sum = 0.0;\n"
-    "  float mx1 = -1.0, mx2 = -1.0;\n"
-    "  float mn1 = 2.0, mn2 = 2.0;\n"
-    "  [unroll] for (int iy = -1; iy <= 1; iy++) {\n"
-    "    float py = c.y + float(iy) * (h.y * 0.60);\n"
-    "    [unroll] for (int ix = -2; ix <= 2; ix++) {\n"
-    "      float px = c.x + float(ix) * (h.x * 0.38);\n"
-    "      float4 smp = backdrop4(float2(px, py));\n"
-    "      float a = (gmisc.y > 0.5) ? saturate(smp.a) : 1.0;\n"
-    "      float y = mb_ink_luma(saturate(smp.rgb + (1.0 - a) * hole_y));\n"
-    "      sum += y;\n"
-    "      if (y > mx1) { mx2 = mx1; mx1 = y; } else if (y > mx2) { mx2 = y; }\n"
-    "      if (y < mn1) { mn2 = mn1; mn1 = y; } else if (y < mn2) { mn2 = y; }\n"
-    "    }\n"
-    "  }\n"
-    "  return (sum - mx1 - mx2 - mn1 - mn2) / 11.0;\n"
-    "}\n"
-    "float mb_unpack16(float2 rg) {\n"
-    "  float hi = floor(saturate(rg.x) * 255.0 + 0.5);\n"
-    "  float lo = floor(saturate(rg.y) * 255.0 + 0.5);\n"
-    "  return (hi * 256.0 + lo) / 65535.0;\n"
-    "}\n"
-    "float2 ad_sample(float2 ac, float fallback_r, bool is_dark_glass, float tint_a) {\n"
-    "  int ad_n = int(gad_meta.x + 0.5);\n"
-    "  [branch] if (ad_n > 0) {\n"
-    "    int best = -1;\n"
-    "    float best_d = 1e9;\n"
-    "    float4 best_px = float4(0.0, 0.0, 0.0, 0.0);\n"
-    "    [loop] for (int i = 0; i < 16; i++) {\n"
-    "      if (i >= ad_n) break;\n"
-    "      float d = length(ac - gad_box[i].xy);\n"
-    "      if (d <= 2.0 && d < best_d) {\n"
-    "        float4 px = ad_tex.Load(int3(i, 0, 0));\n"
-    "        int code = int(floor(saturate(px.b) * 255.0 + 0.5));\n"
-    "        bool slot_dark = (code >= 48 && code <= 95);\n"
-    "        if (slot_dark != is_dark_glass) continue;\n"
-    "        best = i; best_d = d; best_px = px;\n"
-    "      }\n"
-    "    }\n"
-    "    if (best < 0) {\n"
-    "      best_d = 1e9;\n"
-    "      [loop] for (int i = 0; i < 16; i++) {\n"
-    "        if (i >= ad_n) break;\n"
-    "        float2 diff = abs(ac - gad_box[i].xy);\n"
-    "        if (diff.x <= gad_box[i].z + 2.0 && diff.y <= gad_box[i].w + 2.0) {\n"
-    "          float d = length(diff);\n"
-    "          if (d < best_d) {\n"
-    "            float4 px = ad_tex.Load(int3(i, 0, 0));\n"
-    "            int code = int(floor(saturate(px.b) * 255.0 + 0.5));\n"
-    "            bool slot_dark = (code >= 48 && code <= 95);\n"
-    "            if (slot_dark != is_dark_glass) continue;\n"
-    "            best = i; best_d = d; best_px = px;\n"
-    "          }\n"
-    "        }\n"
-    "      }\n"
-    "    }\n"
-    "    if (best >= 0) {\n"
-    "      return float2(mb_unpack16(best_px.rg), 1.0);\n"
-    "    }\n"
-    "  }\n"
-    "  float bgL = mb_backdrop_luma_rect(ac, float2(max(fallback_r, 1.0), max(fallback_r, 1.0)), is_dark_glass ? 0.0 : 1.0);\n"
-    "  float baseDens = lerp(0.404, tint_a, smoothstep(0.405, 0.46, tint_a));\n"
-    "  float extra = saturate((baseDens - 0.404) / (1.0 - 0.404));\n"
-    "  if (is_dark_glass) return float2(smoothstep(0.08, 0.42, bgL) * (1.0 - extra), 0.0);\n"
-    "  float c_eq = lerp(sqrt(max(bgL, 0.0)), 0.992, pow(extra, 1.35));\n"
-    "  float effBgL = c_eq * c_eq;\n"
-    "  return float2((1.0 - smoothstep(0.06, 0.34, effBgL)) * (1.0 - extra), 0.0);\n"
-    "}\n"
-    "float4 ad_sample_ink(float2 ac, float2 self_c, float fallback_r, bool prefer_dark) {\n"
-    "  int ad_n = int(gad_meta.x + 0.5);\n"
-    "  int ad_cur = int(gad_meta.y + 0.5);\n"
-    "  [branch] if (ad_n > 0) {\n"
-    "    int best = -1, best_score = -1;\n"
-    "    float best_d = 1e9;\n"
-    "    float4 best_px = float4(0.0, 0.0, 0.0, 0.0);\n"
-    "    [loop] for (int i = 0; i < 16; i++) {\n"
-    "      if (i >= ad_n) break;\n"
-    "      float4 box = gad_box[i];\n"
-    "      float d = length(ac - box.xy);\n"
-    "      if (d <= 2.0) {\n"
-    "        float4 px = ad_tex.Load(int3(i, 0, 0));\n"
-    "        int code = int(floor(saturate(px.b) * 255.0 + 0.5));\n"
-    "        bool slot_dark = (code >= 48 && code <= 95);\n"
-    "        bool in_strict = (abs(self_c.x - box.x) <= box.z && abs(self_c.y - box.y) <= box.w);\n"
-    "        bool in_box = (abs(self_c.x - box.x) <= box.z + 2.0 && abs(self_c.y - box.y) <= box.w + 2.0);\n"
-    "        bool in_cur = ((ad_cur & (1 << i)) != 0);\n"
-    "        int score = (in_strict ? 8 : (in_box ? 4 : 0)) + (in_cur ? 2 : 0) + (slot_dark == prefer_dark ? 1 : 0);\n"
-    "        if (score > best_score || (score == best_score && d < best_d)) {\n"
-    "          best = i; best_score = score; best_d = d; best_px = px;\n"
-    "        }\n"
-    "      }\n"
-    "    }\n"
-    "    if (best < 0) {\n"
-    "      best_score = -1;\n"
-    "      best_d = 1e9;\n"
-    "      [loop] for (int i = 0; i < 16; i++) {\n"
-    "        if (i >= ad_n) break;\n"
-    "        float4 box = gad_box[i];\n"
-    "        float2 diff = abs(ac - box.xy);\n"
-    "        if (diff.x <= box.z + 2.0 && diff.y <= box.w + 2.0) {\n"
-    "          float d = length(diff);\n"
-    "          float4 px = ad_tex.Load(int3(i, 0, 0));\n"
-    "          int code = int(floor(saturate(px.b) * 255.0 + 0.5));\n"
-    "          bool slot_dark = (code >= 48 && code <= 95);\n"
-    "          bool in_strict = (abs(self_c.x - box.x) <= box.z && abs(self_c.y - box.y) <= box.w);\n"
-    "          bool in_box = (abs(self_c.x - box.x) <= box.z + 2.0 && abs(self_c.y - box.y) <= box.w + 2.0);\n"
-    "          bool in_cur = ((ad_cur & (1 << i)) != 0);\n"
-    "          int score = (in_strict ? 8 : (in_box ? 4 : 0)) + (in_cur ? 2 : 0) + (slot_dark == prefer_dark ? 1 : 0);\n"
-    "          if (score > best_score || (score == best_score && d < best_d)) {\n"
-    "            best = i; best_score = score; best_d = d; best_px = px;\n"
-    "          }\n"
-    "        }\n"
-    "      }\n"
-    "    }\n"
-    "    if (best >= 0) {\n"
-    "      return float4(mb_unpack16(best_px.rg), best_px.a, best_px.b, 1.0);\n"
-    "    }\n"
-    "  }\n"
-    "  float bgL = mb_backdrop_luma_rect(ac, float2(max(fallback_r, 1.0), max(fallback_r, 1.0)), prefer_dark ? 0.0 : 1.0);\n"
-    "  float fbLatch = prefer_dark ? (64.0 / 255.0) : 0.0;\n"
-    "  return float4(1.0 - smoothstep(0.06, 0.34, bgL), bgL, fbLatch, 0.0);\n"
-    "}\n"
-    "float3 mb_adaptive_ink_at(float3 rgb, float2 ac, float fallback_r, float4 rect) {\n"
-    "  float ch = max(max(rgb.r, rgb.g), rgb.b) - min(min(rgb.r, rgb.g), rgb.b);\n"
-    "  float origL = luma(rgb);\n"
-    "  if (ch > 0.08) return rgb;\n"
-    "  float4 cap = ad_sample_ink(ac, rect.xy + rect.zw * 0.5, fallback_r, origL >= 0.5);\n"
-    "  float capsuleDarkT = cap.x;\n"
-    "  float capsuleBgL = cap.y;\n"
-    "  float capsuleLatch = cap.z;\n"
-    "  if (origL >= 0.5) {\n"
-    "    if (cap.w < 0.5) return rgb;\n"
-    "    int code = int(floor(saturate(capsuleLatch) * 255.0 + 0.5));\n"
-    "    if (code < 48 || code > 95) return rgb;\n"
-    "    float liftW = smoothstep(0.03, 0.08, capsuleBgL);\n"
-    "    return lerp(rgb, max(rgb, float3(0.95, 0.95, 0.95)), liftW);\n"
-    "  }\n"
-    "  int code = int(floor(saturate(capsuleLatch) * 255.0 + 0.5));\n"
-    "  if (code >= 160) {\n"
-    "    float inkT = smoothstep(0.0, 1.0, capsuleDarkT);\n"
-    "    float lightL = clamp(1.06 - origL, 0.68, 0.98);\n"
-    "    return lerp(rgb, float3(lightL, lightL, lightL), inkT);\n"
-    "  }\n"
-    "  if (origL > 0.16) {\n"
-    "    float darkT = smoothstep(0.0, 1.0, capsuleDarkT);\n"
-    "    return lerp(rgb, min(rgb, float3(0.20, 0.20, 0.20)), darkT);\n"
-    "  }\n"
-    "  return rgb;\n"
-    "}\n"
-    "float mb_srgb_to_lin(float c) {\n"
-    "  return c <= 0.04045 ? (c / 12.92) : pow(max((c + 0.055) / 1.055, 0.0), 2.4);\n"
-    "}\n"
-    "float mb_wcag_luma(float3 c) {\n"
-    "  return 0.2126 * mb_srgb_to_lin(c.r) + 0.7152 * mb_srgb_to_lin(c.g) + 0.0722 * mb_srgb_to_lin(c.b);\n"
-    "}\n"
-    "// (the trimmed mean of what is behind box c ± h, and the least and most of it, each but the one most apart)\n"
-    "float3 mb_backdrop_wcag_range(float2 c, float2 h) {\n"
-    "  float sum = 0.0;\n"
-    "  float mx1 = -1.0, mx2 = -1.0;\n"
-    "  float mn1 = 2.0, mn2 = 2.0;\n"
-    "  [unroll] for (int iy = -1; iy <= 1; iy++) {\n"
-    "    float py = c.y + float(iy) * (h.y * 0.60);\n"
-    "    [unroll] for (int ix = -2; ix <= 2; ix++) {\n"
-    "      float px = c.x + float(ix) * (h.x * 0.38);\n"
-    "      float y = mb_wcag_luma(backdrop(float2(px, py)));\n"
-    "      sum += y;\n"
-    "      if (y > mx1) { mx2 = mx1; mx1 = y; } else if (y > mx2) { mx2 = y; }\n"
-    "      if (y < mn1) { mn2 = mn1; mn1 = y; } else if (y < mn2) { mn2 = y; }\n"
-    "    }\n"
-    "  }\n"
-    "  return float3((sum - mx1 - mx2 - mn1 - mn2) / 11.0, mn2, mx2);\n"
-    "}\n"
-    "float mb_backdrop_wcag_luma_rect(float2 c, float2 h) {\n"
-    "  return mb_backdrop_wcag_range(c, h).x;\n"
-    "}\n"
-    "float mb_lin_to_srgb(float y) {\n"
-    "  y = clamp(y, 0.0, 1.0);\n"
-    "  return y <= 0.0031308 ? (12.92 * y) : (1.055 * pow(max(y, 0.0), 1.0 / 2.4) - 0.055);\n"
-    "}\n"
-    "float2 mb_bare_half(float v) {\n"
-    "  float w = floor(v / 4096.0);\n"
-    "  return float2(w, v - w * 4096.0);\n"
-    "}\n"
-    "float3 mb_bare_ink_for(float3 rgb, float Lbg) {\n"
-    "  float ch = max(max(rgb.r, rgb.g), rgb.b) - min(min(rgb.r, rgb.g), rgb.b);\n"
-    "  if (ch > 0.08) return rgb;\n"
-    "  float origL = luma(rgb);\n"
-    "  float origY = mb_wcag_luma(rgb);\n"
-    "  float target = 4.65;\n"
-    "  float out_c;\n"
-    "  if (Lbg >= 0.1792) {\n"
-    "    float pref = origL < 0.5 ? origL : clamp(1.0 - origL, 0.02, 0.45);\n"
-    "    float y_pref = origL < 0.5 ? origY : mb_srgb_to_lin(pref);\n"
-    "    float y_max = max(0.0, (Lbg + 0.05) / target - 0.05);\n"
-    "    if (origL < 0.5 && origY <= y_max) return rgb;\n"
-    "    out_c = mb_lin_to_srgb(min(y_pref, y_max));\n"
-    "  } else {\n"
-    "    float pref = origL >= 0.5 ? origL : clamp(1.06 - origL, 0.55, 0.98);\n"
-    "    float y_pref = origL >= 0.5 ? origY : mb_srgb_to_lin(pref);\n"
-    "    float y_min = min(1.0, target * (Lbg + 0.05) - 0.05);\n"
-    "    if (origL >= 0.5 && origY >= y_min) return rgb;\n"
-    "    out_c = mb_lin_to_srgb(max(y_pref, y_min));\n"
-    "  }\n"
-    "  return float3(out_c, out_c, out_c);\n"
-    "}\n"
-    "// (the ink bare words of ink rgb take over r, what is behind them: one ink by the trimmed mean r.x)\n"
-    "float3 mb_bare_ink_pick(float3 rgb, float3 r) {\n"
-    "  return mb_bare_ink_for(rgb, r.x);\n"
-    "}\n"
-    "float3 mb_bare_adaptive_ink_at(float3 rgb, float2 ac, float2 h) {\n"
-    "  return mb_bare_ink_pick(rgb, mb_backdrop_wcag_range(ac, max(h, float2(1.0, 1.0))));\n"
-    "}\n"
-    "// (what bare words of ink rgb in box ac ± hh want of their state: how far short of 4.5:1 the worst of what is\n"
-    "// behind them leaves them, from none there to all of it at 2:1; which side of grey they are, 1 dark)\n"
-    "float2 mb_bare_want(float3 rgb, float2 ac, float2 hh) {\n"
-    "  float3 r = mb_backdrop_wcag_range(ac, hh);\n"
-    "  float3 ink = mb_bare_ink_pick(rgb, r);\n"
-    "  float yi = mb_wcag_luma(ink);\n"
-    "  float cr = yi < r.x ? (r.y + 0.05) / (yi + 0.05) : (yi + 0.05) / (r.z + 0.05);\n"
-    "  return float2(1.0 - smoothstep(2.0, 4.5, cr), luma(ink) < 0.5 ? 1.0 : 0.0);\n"
-    "}\n"
-    "// (bare words' ink, their box ac ± h: between their ink on the light side of grey and on the dark side as their state\n"
-    "// says (st.g, eased over time: fveil), or picked now where they have none)\n"
-    "float3 mb_bare_ink_held(float3 rgb, float2 ac, float2 h, float4 st) {\n"
-    "  if (st.a < 0.5) return mb_bare_adaptive_ink_at(rgb, ac, h);\n"
-    "  float bg = mb_backdrop_wcag_luma_rect(ac, max(h, float2(1.0, 1.0)));\n"
-    "  return lerp(mb_bare_ink_for(rgb, min(bg, 0.1791)), mb_bare_ink_for(rgb, max(bg, 0.1792)), st.g);\n"
-    "}\n"
-    "// (the state of bare words whose slot the host put in p.z, as -(slot + 1); none: a = 0)\n"
-    "float4 mb_bare_state(float pz) {\n"
-    "  return pz < 0.0 ? veil_tex.Load(int3((int)(-pz + 0.5) - 1, 0, 0)) : float4(0.0, 0.0, 0.0, 0.0);\n"
-    "}\n"
-    "// A point c in pixels at scale s, quantized to a 64th of one (damage scroll_shift.pion shift_q64): moved whole pixels,\n"
-    "// it moves by exactly those, however c rounded in Float32, so a pixel is cut, covered and sampled the same. Left c * s\n"
-    "// where 64ths of it would leave Float32's whole numbers (past 200000 px) or s is out of reason (no clip's 1e9 bounds).\n"
-    "float mb_qpx(float c, float s) {\n"
-    "  float p = c * s;\n"
-    "  if (!(s >= 1.0e-3 && s <= 1.0e4 && abs(p) <= 200000.0)) return p;\n"
-    "  return floor(p * 64.0 + 0.5) / 64.0;\n"
-    "}\n"
-    "float4 mb_qpx4(float4 c, float s) { return float4(mb_qpx(c.x, s), mb_qpx(c.y, s), mb_qpx(c.z, s), mb_qpx(c.w, s)); }\n"
-    "VOut vmain(VIn I) {\n"
-    "  uint vid = I.vid;\n"
-    "  float2 corner = float2((vid == 1 || vid == 4 || vid == 5) ? 1.0 : 0.0,\n"
-    "                         (vid == 2 || vid == 3 || vid == 5) ? 1.0 : 0.0);\n"
-    "  int kind = int(I.p.y + 0.5);\n"
-    "  bool merged_liquid = kind == 6 && I.pd.w > 0.0;\n"
-    "  bool tail_05 = (kind == 0 || kind == 5) && I.pd.w < -0.5 && I.pd.y == 0.0 && I.pd.z == 0.0;\n"
-    "  float grow = kind == 2 ? (I.p.w * 3.0 + (I.pd.x <= -2.5 ? 14.0 : 2.0)) : (kind == 6 && I.pd.w <= 0.0) ? ((I.pd.w <= -2.5) ? 14.0 : ((I.pd.w < -0.5) ? 9.0 : 2.0)) : (tail_05 ? ((I.pd.w <= -2.5) ? 14.0 : 9.0) : ((kind == 0 || kind == 4 || kind == 5 || kind == 8 || kind == 9 || kind == 16) ? 1.0 : 0.0));\n"
-    "  float2 pos = I.rect.xy - grow + corner * (I.rect.zw + 2.0 * grow);\n"
-    "  if (merged_liquid) pos = lerp(ggb.xy, ggb.zw, corner);\n"
-    "  // turned (scene.pion 32-35): drawn turned about its point, everything of how in its own place (o.p), its clip\n"
-    "  // there too or (35: one from outside what turned) where it is drawn (o.cp)\n"
-    "  float2 at = pos;\n"
-    "  // Without rotation, carry the rounded pixel origin in the unused pivot (a 64th of a pixel, mb_qpx). The stage\n"
-    "  // boundary prevents FMA.\n"
-    "  float4 vrot = float4(0.0, 0.0, kind != 17 && !merged_liquid ? float2(mb_qpx(I.rect.x, scale), mb_qpx(I.rect.y, scale)) : I.rect.xy * scale);\n"
-    "  float pw = 1.0;\n"
-    "  float2 pq = float2(0.0, 0.0);\n"
-    "  if (kind == 17) {\n"
-    "    at = (vid == 0u) ? I.rot.xy : ((vid == 1u || vid == 4u) ? I.rot.zw : ((vid == 2u || vid == 3u) ? I.rr.xy : I.rr.zw));\n"
-    "    pw = max((vid == 0u) ? I.fade.x : ((vid == 1u || vid == 4u) ? I.fade.y : ((vid == 2u || vid == 3u) ? I.fade.z : I.fade.w)), 1e-4);\n"
-    "    float lpad = max(I.pd.y, 0.0);\n"
-    "    pq = float2(-lpad, -lpad) + corner * (I.p.zw + 2.0 * lpad);\n"
-    "  } else if (I.rot.x != 0.0) {\n"
-    "    float c = cos(I.rot.x), s = sin(I.rot.x);\n"
-    "    float2 d = pos - I.rot.yz;\n"
-    "    at = I.rot.yz + float2(c * d.x - s * d.y, s * d.x + c * d.y);\n"
-    "    float k = I.rot.w > 0.5 ? 2.0 : 1.0;\n"
-    "    vrot = float4(c * k, s * k, I.rot.yz);\n"
-    "  }\n"
-    "  float4 col = I.color;\n"
-    "  float4 prm_out = I.p;\n"
-    "  float4 pd_out = I.pd;\n"
-    "  [branch] if (vid == 0u || vid == 3u) {\n"
-    "    [branch] if (kind == 7) {\n"
-    "      // inked by how light what is under its glass is, looked at round the glass's middle and locally\n"
-    "      // (bare, slot 23 below 0: one ink for the whole text, from its own box, held over time as its state says)\n"
-    "      col.rgb = I.pd.w < 0.0 ? mb_bare_ink_held(col.rgb, I.pd.yz, mb_bare_half(-I.pd.w), mb_bare_state(I.p.z))\n"
-    "                             : mb_adaptive_ink_at(col.rgb, I.pd.yz, I.pd.w * 0.5, I.rect);\n"
-    "    } else if (kind == 10 || kind == 11 || kind == 18) {\n"
-    "      // (bare: inked by what is behind the line's or the shape's own middle (a shape's offset in p.zw), one ink for all of it)\n"
-    "      [branch] if (I.pd.w > 0.0) col.rgb = mb_adaptive_ink_at(col.rgb, I.pd.yz, I.pd.w * 0.5, I.rect);\n"
-    "      else if (I.pd.w < 0.0) col.rgb = mb_bare_adaptive_ink_at(col.rgb, I.rect.xy + I.rect.zw * 0.5 + ((kind == 11 || kind == 18) ? I.p.zw : float2(0.0, 0.0)), float2(max(-I.pd.w * 0.5, 1.0), max(-I.pd.w * 0.5, 1.0)));\n"
-    "    } else if (kind == 0 && I.pd.w < 0.0 && !tail_05) {\n"
-    "      float ch = max(max(col.r, col.g), col.b) - min(min(col.r, col.g), col.b);\n"
-    "      float4 cap = ad_sample_ink(I.pd.yz, I.rect.xy + I.rect.zw * 0.5, -I.pd.w * 0.5, false);\n"
-    "      int code = int(floor(saturate(cap.z) * 255.0 + 0.5));\n"
-    "      float darkT = (code >= 160) ? cap.x : 0.0;\n"
-    "      if (ch <= 0.08 && luma(col.rgb) < 0.5) {\n"
-    "        col.rgb = lerp(col.rgb, float3(1.0, 1.0, 1.0), darkT);\n"
-    "        col.a = lerp(col.a, (col.a >= 0.75) ? col.a : min(col.a * 1.45, 0.28), darkT);\n"
-    "      } else if (ch > 0.08 && luma(col.rgb) < 0.35) {\n"
-    "        col.rgb = lerp(col.rgb, min(col.rgb * 1.65 + float3(0.28, 0.20, 0.18), float3(1.0, 1.0, 1.0)), darkT);\n"
-    "        col.a = lerp(col.a, (col.a >= 0.75) ? col.a : min(col.a * 1.45, 0.36), darkT);\n"
-    "      }\n"
-    "    } else if (kind == 6 && I.c2.z < -0.5) {\n"
-    "      if (smoothstep(0.105, 0.305, col.a) > 0.0) {\n"
-    "        bool is_dark_v = (luma(col.rgb) < 0.35);\n"
-    "        float2 ac = merged_liquid ? ((ggb.xy + ggb.zw) * 0.5) : (I.rect.xy + I.rect.zw * 0.5);\n"
-    "        float ar = (merged_liquid ? max(min(ggb.z - ggb.x, ggb.w - ggb.y) * 0.5, 1.0) : max(min(I.rect.z, I.rect.w) * 0.5, 1.0)) * 0.5;\n"
-    "        float2 ad = ad_sample(ac, ar, is_dark_v, col.a);\n"
-    "        pd_out.x = ad.x;\n"
-    "        prm_out.y = 6.0 + ad.y * 0.25;\n"
-    "      }\n"
-    "    }\n"
-    "  }\n"
-    "  VOut o;\n"
-    "  float2 rel = at - origin;\n"
-    "  float2 ndc = float2(rel.x / vp.x * 2.0 - 1.0, 1.0 - rel.y / vp.y * 2.0);\n"
-    "  float4 rc = I.rc;\n"
-    "  float4 orc = I.orc;\n"
-    "  bool off_clip = false;\n"
-    "  if (I.rot.x == 0.0 && kind != 17 && !merged_liquid) {\n"
-    "    float2 p0 = I.rect.xy - grow;\n"
-    "    float2 p1 = I.rect.xy + I.rect.zw + grow;\n"
-    "    float2 qlo = min(p0, p1);\n"
-    "    float2 qhi = max(p0, p1);\n"
-    "    // (in pixels at least 1.5, past the 1/128 px mb_qpx moves a clip's edge at any scale; 1 / scale + 0.5 points at 1x and up)\n"
-    "    float ep = max(1.5, 0.5 * scale + 1.0) / max(scale, 1.0e-6);\n"
-    "    bool rc_pos = max(max(rc.x, rc.y), max(rc.z, rc.w)) > 0.0;\n"
-    "    float2 r_hi = max(I.rclip.zw, I.rclip.xy);\n"
-    "    if (I.clip.z < I.clip.x || I.clip.w < I.clip.y ||\n"
-    "        qhi.x < I.clip.x - ep || qlo.x > I.clip.z + ep ||\n"
-    "        qhi.y < I.clip.y - ep || qlo.y > I.clip.w + ep ||\n"
-    "        (rc_pos && (qhi.x < I.rclip.x - ep || qlo.x > r_hi.x + ep || qhi.y < I.rclip.y - ep || qlo.y > r_hi.y + ep))) {\n"
-    "      off_clip = true;\n"
-    "    } else {\n"
-    "      if (rc_pos && !(kind == 4 && I.pd.z > 0.5) &&\n"
-    "          qlo.x >= I.rclip.x + ep && qlo.y >= I.rclip.y + ep &&\n"
-    "          qhi.x <= I.rclip.z - ep && qhi.y <= I.rclip.w - ep) {\n"
-    "        float4 lim = rc * lerp(float4(1.75, 1.75, 1.75, 1.75), float4(1.25, 1.25, 1.25, 1.25), step(float4(1.0, 1.0, 1.0, 1.0), unpack_rs(I.rs_ors))) + 1.0;\n"
-    "        if (!(qlo.x < I.rclip.x + lim.x && qlo.y < I.rclip.y + lim.x)) rc.x = 0.0;\n"
-    "        if (!(qhi.x > I.rclip.z - lim.y && qlo.y < I.rclip.y + lim.y)) rc.y = 0.0;\n"
-    "        if (!(qhi.x > I.rclip.z - lim.z && qhi.y > I.rclip.w - lim.z)) rc.z = 0.0;\n"
-    "        if (!(qlo.x < I.rclip.x + lim.w && qhi.y > I.rclip.w - lim.w)) rc.w = 0.0;\n"
-    "      }\n"
-    "      if (min(min(orc.x, orc.y), min(orc.z, orc.w)) >= 0.0 &&\n"
-    "          max(max(orc.x, orc.y), max(orc.z, orc.w)) > 0.0 &&\n"
-    "          qlo.x >= I.oclip.x + ep && qlo.y >= I.oclip.y + ep &&\n"
-    "          qhi.x <= I.oclip.z - ep && qhi.y <= I.oclip.w - ep) {\n"
-    "        float4 olim = orc * lerp(float4(1.75, 1.75, 1.75, 1.75), float4(1.25, 1.25, 1.25, 1.25), step(float4(1.0, 1.0, 1.0, 1.0), unpack_ors(I.rs_ors))) + 1.0;\n"
-    "        if (!(qlo.x < I.oclip.x + olim.x && qlo.y < I.oclip.y + olim.x)) orc.x = 0.0;\n"
-    "        if (!(qhi.x > I.oclip.z - olim.y && qlo.y < I.oclip.y + olim.y)) orc.y = 0.0;\n"
-    "        if (!(qhi.x > I.oclip.z - olim.z && qhi.y > I.oclip.w - olim.z)) orc.z = 0.0;\n"
-    "        if (!(qlo.x < I.oclip.x + olim.w && qhi.y > I.oclip.w - olim.w)) orc.w = 0.0;\n"
-    "      }\n"
-    "    }\n"
-    "  }\n"
-    "  o.pos = off_clip ? float4(2.0, 2.0, 2.0, 1.0) : float4(ndc * pw, 0.0, pw);\n"
-    "  o.rot = vrot; o.rect = I.rect; o.prm = prm_out; o.color = col; o.c2 = I.c2; o.clip = I.clip; o.pd = pd_out; o.rc = rc; o.rs_ors = I.rs_ors; o.rr = I.rr;\n"
-    "  if (kind == 1) o.prm.w = I.p.x;\n"
-    "  if (kind == 1 || kind == 11) o.prm.x = I.rot.x;\n"
-    "  if (kind == 4 && I.pd.z > 0.5) o.pd.x = I.rot.w;\n"
-    "  o.oclip = I.oclip; o.orc = orc;\n"
-    "  o.fade_lengths = float4(I.fadex.y, I.fade.y, I.fadex.w, I.fade.w);\n"
-    "  o.rclip = I.rclip;\n"
-    "  if (kind == 17) {\n"
-    "    o.rr = I.fadex;\n"
-    "    o.ramp = float4(pq, 0.0, 0.0);\n"
-    "  } else {\n"
-    "    float2 cq = I.rot.w > 0.5 ? at : pos;\n"
-    "    o.ramp = float4(\n"
-    "      I.fadex.y != 0.0 ? (cq.x - I.fadex.x) / abs(I.fadex.y) : 2.0,\n"
-    "      I.fade.y != 0.0 ? (cq.y - I.fade.x) / abs(I.fade.y) : 2.0,\n"
-    "      I.fadex.w != 0.0 ? (I.fadex.z - cq.x) / abs(I.fadex.w) : 2.0,\n"
-    "      I.fade.w != 0.0 ? (I.fade.z - cq.y) / abs(I.fade.w) : 2.0);\n"
-    "  }\n"
-    "  return o;\n"
-    "}\n"
-    MB_CORNER_SL
-    "#if ONE_KIND == 4\n"
-    "float mb_cr(float x) {\n"
-    "  x = abs(x);\n"
-    "  if (x >= 2.0) return 0.0;\n"
-    "  if (x < 1.0) return (1.5 * x - 2.5) * x * x + 1.0;\n"
-    "  return ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0;\n"
-    "}\n"
-    "void mb_cr5(float tc, float inv_sz, float s, out float u[5], out float w[5]) {\n"
-    "  float c = floor(tc), f = tc - c, is = 1.0 / s;\n"
-    "  float k0 = mb_cr((-3.0 - f) * is), k1 = mb_cr((-2.0 - f) * is);\n"
-    "  float k2 = mb_cr((-1.0 - f) * is), k3 = mb_cr(( 0.0 - f) * is);\n"
-    "  float k4 = mb_cr(( 1.0 - f) * is), k5 = mb_cr(( 2.0 - f) * is);\n"
-    "  float k6 = mb_cr(( 3.0 - f) * is), k7 = mb_cr(( 4.0 - f) * is);\n"
-    "  float wA = k0 + k1, wC = k3 + k4, wE = k6 + k7;\n"
-    "  float sum = wA + k2 + wC + k5 + wE;\n"
-    "  float norm = sum > 1e-6 ? 1.0 / sum : 1.0;\n"
-    "  u[0] = (c - 2.5 + (wA < -1e-6 ? k1 / wA : 0.0)) * inv_sz;\n"
-    "  u[1] = (c - 0.5) * inv_sz;\n"
-    "  u[2] = (c + 0.5 + (wC >  1e-6 ? k4 / wC : 0.0)) * inv_sz;\n"
-    "  u[3] = (c + 2.5) * inv_sz;\n"
-    "  u[4] = (c + 3.5 + (wE < -1e-6 ? k7 / wE : 0.0)) * inv_sz;\n"
-    "  w[0] = wA * norm; w[1] = k2 * norm; w[2] = wC * norm; w[3] = k5 * norm; w[4] = wE * norm;\n"
-    "}\n"
-    "float4 mb_sample_pic(float2 uv, float2 dudx, float2 dudy) {\n"
-    "  uint tw, th, mips;\n"
-    "  img.GetDimensions(0, tw, th, mips);\n"
-    "  float2 sz = float2(tw, th);\n"
-    "  float2 rate = float2(length(dudx * sz), length(dudy * sz));\n"
-    "  if (max(abs(rate.x - 1.0), abs(rate.y - 1.0)) < 0.005)\n"
-    "    return img.SampleLevel(samp, uv, 0.0);\n"
-    "  if (max(rate.x, rate.y) <= 1.005) {\n"
-    "    float2 pos = uv * sz - 0.5;\n"
-    "    float2 tc = floor(pos), f = pos - tc;\n"
-    "    float2 f2 = f * f, f3 = f2 * f;\n"
-    "    float2 w0 = -0.5 * f3 + f2 - 0.5 * f;\n"
-    "    float2 w1 =  1.5 * f3 - 2.5 * f2 + 1.0;\n"
-    "    float2 w2 = -1.5 * f3 + 2.0 * f2 + 0.5 * f;\n"
-    "    float2 w3 =  0.5 * f3 - 0.5 * f2;\n"
-    "    float2 w12 = w1 + w2;\n"
-    "    float2 t0 = (tc - 0.5) / sz;\n"
-    "    float2 t12 = (tc + 0.5 + w2 / w12) / sz;\n"
-    "    float2 t3 = (tc + 2.5) / sz;\n"
-    "    float4 c =\n"
-    "      (img.SampleLevel(samp, float2(t0.x,  t0.y),  0.0) * w0.x  +\n"
-    "       img.SampleLevel(samp, float2(t12.x, t0.y),  0.0) * w12.x +\n"
-    "       img.SampleLevel(samp, float2(t3.x,  t0.y),  0.0) * w3.x)  * w0.y +\n"
-    "      (img.SampleLevel(samp, float2(t0.x,  t12.y), 0.0) * w0.x  +\n"
-    "       img.SampleLevel(samp, float2(t12.x, t12.y), 0.0) * w12.x +\n"
-    "       img.SampleLevel(samp, float2(t3.x,  t12.y), 0.0) * w3.x)  * w12.y +\n"
-    "      (img.SampleLevel(samp, float2(t0.x,  t3.y),  0.0) * w0.x  +\n"
-    "       img.SampleLevel(samp, float2(t12.x, t3.y),  0.0) * w12.x +\n"
-    "       img.SampleLevel(samp, float2(t3.x,  t3.y),  0.0) * w3.x)  * w3.y;\n"
-    "    c.a = saturate(c.a);\n"
-    "    c.rgb = clamp(c.rgb, 0.0, c.a);\n"
-    "    return c;\n"
-    "  }\n"
-    "  float rmin = min(rate.x, rate.y);\n"
-    "  uint L = (mips > 1 && rmin > 2.0) ? min((uint)max(0.0, ceil(log2(rmin)) - 1.0), mips - 1) : 0;\n"
-    "  uint mw, mh, nl;\n"
-    "  img.GetDimensions(L, mw, mh, nl);\n"
-    "  float2 msz = float2(mw, mh);\n"
-    "  float2 s = float2(length(dudx * msz), length(dudy * msz));\n"
-    "  if (max(s.x, s.y) > 2.05) return img.SampleGrad(samp, uv, dudx, dudy);\n"
-    "  float ux[5], wx[5], uy[5], wy[5];\n"
-    "  mb_cr5(uv.x * msz.x - 0.5, 1.0 / msz.x, max(s.x, 1.0), ux, wx);\n"
-    "  mb_cr5(uv.y * msz.y - 0.5, 1.0 / msz.y, max(s.y, 1.0), uy, wy);\n"
-    "  float4 c = float4(0.0, 0.0, 0.0, 0.0);\n"
-    "  float lv = (float)L;\n"
-    "  [unroll] for (int j = 0; j < 5; j++) {\n"
-    "    float4 row = float4(0.0, 0.0, 0.0, 0.0);\n"
-    "    [unroll] for (int i = 0; i < 5; i++)\n"
-    "      row += img.SampleLevel(samp, float2(ux[i], uy[j]), lv) * wx[i];\n"
-    "    c += row * wy[j];\n"
-    "  }\n"
-    "  c.a = saturate(c.a);\n"
-    "  c.rgb = clamp(c.rgb, 0.0, c.a);\n"
-    "  return c;\n"
-    "}\n"
-    "#else\n"
-    "float4 mb_sample_pic(float2 uv, float2 dudx, float2 dudy) {\n"
-    "  return img.SampleGrad(samp, uv, dudx, dudy);\n"
-    "}\n"
-    "#endif\n"
-    "float sd_rr(float2 p, float4 r, float4 rad) {\n"
-    "  float2 hs = r.zw * 0.5;\n"
-    "  return mb_sd_box(p - r.xy - hs, hs, mb_corner_of(p - r.xy - hs, rad), 1e9);\n"
-    "}\n"
-    "// a notch cut into the top edge (scene.pion 21-23): a circle about the top's middle (pad.y below it, pad.z its radius),\n"
-    "// met by the edge through fillets (pad.w): the rounded intersection with what is outside the circle\n"
-    "float notch_cut(float d, float2 p, float4 r, float4 pad) {\n"
-    "  if (pad.z <= 0.0) return d;\n"
-    "  float b = pad.z - length(p - float2(r.x + r.z * 0.5, r.y + pad.y));\n"
-    "  float f = max(pad.w, 0.0);\n"
-    "  float2 u = max(float2(f + d, f + b), 0.0);\n"
-    "  return min(-f, max(d, b)) + length(u);\n"
-    "}\n"
-    "float smin_k(float a, float b, float k) {\n"
-    "  if (k <= 0.0) return min(a, b);\n"
-    "  float h = max(k - abs(a - b), 0.0) / k;\n"
-    "  return min(a, b) - h * h * k * 0.25;\n"
-    "}\n"
-    "static const float2 mb_tail_pts[39] = {\n"
-    "  float2(0.000000, -11.500000), float2(0.035041, -10.077286), float2(0.138657, -8.759954),\n"
-    "  float2(0.308594, -7.549219), float2(0.542593, -6.446296), float2(0.838397, -5.452402),\n"
-    "  float2(1.193750, -4.568750), float2(1.606395, -3.796557), float2(2.074074, -3.137037),\n"
-    "  float2(2.594531, -2.591406), float2(3.165509, -2.160880), float2(3.784751, -1.846672),\n"
-    "  float2(4.450000, -1.650000), float2(4.875231, -1.479167), float2(5.115185, -1.180000),\n"
-    "  float2(5.161250, -0.817500), float2(5.004815, -0.456667), float2(4.637269, -0.162500),\n"
-    "  float2(4.050000, 0.000000), float2(3.025950, -0.025100), float2(1.917600, -0.104800),\n"
-    "  float2(0.745650, -0.245700), float2(-0.469200, -0.454400), float2(-1.706250, -0.737500),\n"
-    "  float2(-2.944800, -1.101600), float2(-4.164150, -1.553300), float2(-5.343600, -2.099200),\n"
-    "  float2(-6.462450, -2.745900), float2(-7.500000, -3.500000), float2(-8.409600, -2.843100),\n"
-    "  float2(-9.340800, -2.252800), float2(-10.297200, -1.729700), float2(-11.282400, -1.274400),\n"
-    "  float2(-12.300000, -0.887500), float2(-13.353600, -0.569600), float2(-14.446800, -0.321300),\n"
-    "  float2(-15.583200, -0.143200), float2(-16.766400, -0.035900), float2(-18.000000, 0.000000)\n"
-    "};\n"
-    "float sd_popover_arrow(float2 p, float4 r, float4 rad, float pad_w) {\n"
-    "  float d_box = sd_rr(p, r, rad);\n"
-    "  float code = -pad_w - 3.0;\n"
-    "  int side = int(floor(code / 4096.0));\n"
-    "  float off = (code - float(side) * 4096.0) * 0.5;\n"
-    "  float edge_len = (side < 2) ? r.z : r.w;\n"
-    "  float cross_len = (side < 2) ? r.w : r.z;\n"
-    "  float r_a = (side == 0) ? rad.x : ((side == 1) ? rad.w : ((side == 2) ? rad.x : rad.y));\n"
-    "  float r_b = (side == 0) ? rad.y : ((side == 1) ? rad.z : ((side == 2) ? rad.w : rad.z));\n"
-    "  float min_off = min(edge_len * 0.5, max(abs(r_a), 4.0) + 14.0);\n"
-    "  float max_off = max(edge_len * 0.5, edge_len - max(abs(r_b), 4.0) - 14.0);\n"
-    "  off = clamp(off, min_off, max_off);\n"
-    "  float2 q;\n"
-    "  if (side == 0) q = float2(p.x - (r.x + off), p.y - r.y);\n"
-    "  else if (side == 1) q = float2(p.x - (r.x + off), (r.y + r.w) - p.y);\n"
-    "  else if (side == 2) q = float2(p.y - (r.y + off), p.x - r.x);\n"
-    "  else q = float2(p.y - (r.y + off), (r.x + r.z) - p.x);\n"
-    "  float edge_margin = min(off, edge_len - off);\n"
-    "  float base_y = min(min(22.0, cross_len * 0.5), max(2.0, edge_margin - 15.0));\n"
-    "  float apex_y = -7.5;\n"
-    "  float tip_r = 2.5;\n"
-    "  float half_b = base_y - apex_y;\n"
-    "  float2 u = float2(abs(q.x), q.y);\n"
-    "  float2 v = u - float2(0.0, apex_y);\n"
-    "  float2 e = float2(half_b, half_b);\n"
-    "  float t = clamp(dot(v, e) / max(dot(e, e), 1e-6), 0.0, 1.0);\n"
-    "  float2 w1 = v - e * t;\n"
-    "  float2 w2 = float2(max(u.x - half_b, 0.0), u.y - base_y);\n"
-    "  float d2 = min(dot(w1, w1), dot(w2, w2));\n"
-    "  float s_in = max((v.x - v.y) * 0.70710678, u.y - base_y);\n"
-    "  float d_tri = (s_in < 0.0 ? -sqrt(d2) : sqrt(d2)) - tip_r;\n"
-    "  float h_sm = max(4.0 - abs(d_box - d_tri), 0.0) * 0.25;\n"
-    "  return min(d_box, d_tri) - h_sm * h_sm;\n"
-    "}\n"
-    "float sd_bubble_shape(float2 p, float4 r, float4 rad, float pad_w) {\n"
-    "  if (r.z <= 0.0 || r.w <= 0.0) return 1e6;\n"
-    "  if (pad_w > -0.5) return sd_rr(p, r, rad);\n"
-    "  if (pad_w <= -2.5) return sd_popover_arrow(p, r, rad, pad_w);\n"
-    "  float tail_side = (pad_w > -1.5) ? 1.0 : -1.0;\n"
-    "  float w = r.z, h = r.w;\n"
-    "  float2 lp = float2(tail_side > 0.0 ? (p.x - r.x) : (r.x + w - p.x), p.y - r.y);\n"
-    "  float tl = tail_side > 0.0 ? rad.x : rad.y;\n"
-    "  float tr = tail_side > 0.0 ? rad.y : rad.x;\n"
-    "  float bl = tail_side > 0.0 ? rad.w : rad.z;\n"
-    "  float2 hs = float2(w * 0.5, h * 0.5);\n"
-    "  float2 c = lp - hs;\n"
-    "  float r_quad = (c.x < 0.0 && c.y < 0.0) ? tl : ((c.x >= 0.0 && c.y < 0.0) ? tr : ((c.x < 0.0 && c.y >= 0.0) ? bl : 0.0));\n"
-    "  float d_smooth = mb_sd_box(c, hs, r_quad, 1e9);\n"
-    "  float ts = clamp(min(w, h) / 36.0, 0.55, 1.0);\n"
-    "  float2 q = (lp - float2(w, h)) / ts;\n"
-    "  if (q.x <= -18.0 && d_smooth > 0.0) return d_smooth;\n"
-    "  if (q.x <= -36.0 || q.y <= -30.0) return d_smooth;\n"
-    "  if (d_smooth <= 0.0 && max(-18.0 - q.x, -11.5 - q.y) * ts >= -d_smooth) return d_smooth;\n"
-    "  float d2 = 1e20;\n"
-    "  float wind = 0.0;\n"
-    "  [loop] for (int i = 0; i < 38; i++) {\n"
-    "    float2 a = mb_tail_pts[i], b = mb_tail_pts[i + 1];\n"
-    "    float2 pa = q - a, ba = b - a;\n"
-    "    float seg_h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-8), 0.0, 1.0);\n"
-    "    float2 diff = pa - ba * seg_h;\n"
-    "    d2 = min(d2, dot(diff, diff));\n"
-    "    if ((a.y > q.y) != (b.y > q.y)) {\n"
-    "      if (q.x < a.x + (q.y - a.y) * (b.x - a.x) / (b.y - a.y)) wind = 1.0 - wind;\n"
-    "    }\n"
-    "  }\n"
-    "  float ud_t = sqrt(d2);\n"
-    "  if (q.x > -18.0 && q.y > -11.5) {\n"
-    "    bool in_core = (wind > 0.5);\n"
-    "    float d_tail = (in_core ? -ud_t : ud_t) * ts;\n"
-    "    return max(d_tail, max(-lp.y, -lp.x));\n"
-    "  }\n"
-    "  if (d_smooth <= 0.0) {\n"
-    "    return max(d_smooth, -ud_t * ts);\n"
-    "  }\n"
-    "  if (q.x > 0.0) {\n"
-    "    return min(d_smooth, ud_t * ts);\n"
-    "  }\n"
-    "  return d_smooth;\n"
-    "}\n"
-    "float sd_liquid_single(float2 p, float4 r, float4 rad, float pad_w) {\n"
-    "  return sd_bubble_shape(p, r, rad, pad_w);\n"
-    "}\n"
-    "float sd_group(float2 p, float k) {\n"
-    "  float d = 1e9;\n"
-    "  int n = int(gmisc.x + 0.5);\n"
-    "  [loop] for (int i = 0; i < 8; i++) {\n"
-    "    if (i >= n) break;\n"
-    "    d = smin_k(d, sd_rr(p, gshape[i], grad[i]), k);\n"
-    "  }\n"
-    "  return d;\n"
-    "}\n"
-    "// Integral of linear ramp from 0 to w (contourOffset = 0, width w in device px)\n"
-    "float mb_contour_int(float t, float w) {\n"
-    "  float u = clamp(t, 0.0, w);\n"
-    "  return u - u * u / (2.0 * w);\n"
-    "}\n"
-    "static float mb_para_int(float t, float w) {\n"
-    "  float u = saturate(t / max(w, 0.0001));\n"
-    "  return w * (2.0 * u * u - (4.0 / 3.0) * u * u * u);\n"
-    "}\n"
-    "static float mb_bevel_F(float t, float w0, float L) {\n"
-    "  if (t <= w0) return t;\n"
-    "  return w0 + L * (1.0 - exp(-(t - w0) / max(L, 0.0001)));\n"
-    "}\n"
-    "static float mb_bevel_cov(float sd_px, float sc, float w0_pt, float L_pt) {\n"
-    "  float invS = 1.0 / max(sc, 1.0);\n"
-    "  float s0 = max(sd_px - 0.5, 0.0) * invS;\n"
-    "  float s1 = max(sd_px + 0.5, 0.0) * invS;\n"
-    "  if (s1 <= s0) return 0.0;\n"
-    "  return max(sc * (mb_bevel_F(s1, w0_pt, L_pt) - mb_bevel_F(s0, w0_pt, L_pt)), 0.0);\n"
-    "}\n"
-    "static float mb_snell_intersect(float s, float ior, float H_opt) {\n"
-    "  float invLen = rsqrt(1.0 + s * s);\n"
-    "  float cosI = invLen;\n"
-    "  float sinI = abs(s) * invLen;\n"
-    "  float eta = 1.0 / ior;\n"
-    "  float sinT = sinI * eta;\n"
-    "  float cosT = sqrt(max(1.0 - sinT * sinT, 0.0001));\n"
-    "  float k = eta * cosI - cosT;\n"
-    "  float Tr = k * (s * invLen);\n"
-    "  float Tz = -eta + k * invLen;\n"
-    "  return H_opt * (Tr / max(-Tz, 0.0001));\n"
-    "}\n"
-    "static float2 mb_droplet_snell(float d, float rawAmount, float halfMinor, int role, float ior) {\n"
-    "  float hs = clamp(halfMinor / 19.2, 0.72, 1.25);\n"
-    "  float refScale = clamp(rawAmount / 9.0, 0.0, 2.0);\n"
-    "  float medialTaper = 1.0 - smoothstep(0.68 * halfMinor, 0.96 * halfMinor, d);\n"
-    "  float s_lip = 0.0;\n"
-    "  float s_cap = 0.0;\n"
-    "  float H_opt = 0.0;\n"
-    "  if (role == 1) {\n"
-    "    float r_lip = 5.0 * hs;\n"
-    "    float L_lip = 1.15 * hs;\n"
-    "    s_lip = 10.5 * exp(-d / L_lip) * (1.0 - smoothstep(0.55 * r_lip, r_lip, d)) * medialTaper;\n"
-    "    H_opt = 9.4 * hs * refScale;\n"
-    "  } else if (role == 2) {\n"
-    "    float r_lip = 3.8 * hs;\n"
-    "    float L_lip = 0.52 * hs;\n"
-    "    s_lip = 6.3 * exp(-d / L_lip) * (1.0 - smoothstep(0.55 * r_lip, r_lip, d)) * medialTaper;\n"
-    "    float u = max(d - 1.20 * hs, 0.0) / (2.80 * hs);\n"
-    "    s_cap = 1.28 * 1.847264 * u * u * exp(-u) * medialTaper;\n"
-    "    H_opt = 10.6 * hs * refScale;\n"
-    "  } else if (role == 3) {\n"
-    "    float r_lip = 2.15 * hs;\n"
-    "    float L_lip = 0.42 * hs;\n"
-    "    s_lip = 14.5 * exp(-d / L_lip) * (1.0 - smoothstep(0.45 * r_lip, r_lip, d)) * medialTaper;\n"
-    "    float u = max(d - 1.95 * hs, 0.0) / (1.80 * hs);\n"
-    "    float capCut = 1.0 - smoothstep(7.5 * hs, 10.5 * hs, d);\n"
-    "    s_cap = 1.16 * 1.847264 * u * u * exp(-u) * capCut * medialTaper;\n"
-    "    H_opt = 10.6 * hs * refScale;\n"
-    "  } else if (role == 5) {\n"
-    "    float r_lip = 12.0 * hs;\n"
-    "    float L_lip = 4.6 * hs;\n"
-    "    s_lip = 2.6 * exp(-d / L_lip) * (1.0 - smoothstep(0.45 * r_lip, r_lip, d)) * medialTaper;\n"
-    "    H_opt = 5.4 * hs * min(refScale, 1.5);\n"
-    "  } else {\n"
-    "    float r_lip = 4.4 * hs;\n"
-    "    float L_lip = 1.75 * hs;\n"
-    "    s_lip = 1.45 * exp(-d / L_lip) * (1.0 - smoothstep(0.45 * r_lip, r_lip, d)) * medialTaper;\n"
-    "    float u = max(d - 2.6 * hs, 0.0) / (2.4 * hs);\n"
-    "    float capCut = 1.0 - smoothstep(8.5 * hs, 12.0 * hs, d);\n"
-    "    s_cap = 0.55 * 1.847264 * u * u * exp(-u) * capCut * medialTaper;\n"
-    "    H_opt = 3.2 * hs * min(refScale, 1.5);\n"
-    "  }\n"
-    "  return float2(mb_snell_intersect(s_lip - s_cap, ior, H_opt), s_lip);\n"
-    "}\n"
-    "// The state of bare adaptive words over time (veil_run_updates): each its slot's texel, easing which side of grey\n"
-    "// its words are (g: 1 dark) towards what is behind them now (mb_bare_want) over vparam.w seconds; a slot new takes\n"
-    "// it at once (a = 1: kept).\n"
-    "float4 fveil(float4 pos : SV_Position) : SV_Target {\n"
-    "  float2 want = mb_bare_want(vink.rgb, vbox.xy, max(vbox.zw, float2(1.0, 1.0)));\n"
-    "  float4 prev = prev_veil.Load(int3((int)(vparam.z + 0.5), 0, 0));\n"
-    "  float k = (vparam.x > 0.5 || prev.a < 0.5) ? 1.0 : (vparam.y <= 0.0 ? 0.0 : 1.0 - exp(-vparam.y / vparam.w));\n"
-    "  float2 now = lerp(prev.rg, want, k);\n"
-    "  // (kept in 8 bits: a step under half of one is lost, so within three of where it goes it is there)\n"
-    "  if (abs(now.x - want.x) < 0.013) now.x = want.x;\n"
-    "  if (abs(now.y - want.y) < 0.013) now.y = want.y;\n"
-    "  return float4(now, 0.0, 1.0);\n"
-    "}\n"
-    "// how much of the pixel at p its rounded clip keeps (r: the corners' radii, top left, then clockwise; s: how smooth\n"
-    "// each is), its edge covered as a box's own (0.5 - d * scale), so what it cuts meets the ground of the box that cuts\n"
-    "// it\n"
-    "float clip_cover(float2 p, float4 c, float4 r, float4 s, float sc) {\n"
-    "  float d = mb_sd_clip(p, c, r, s, 1.0 + 2.0 / sc);\n"
-    "  return saturate(0.5 - d * sc);\n"
-    "}\n"
-    "// clip_cover of the pixel whose middle is fp (pixels), the clip cq in pixels (mb_qpx4): worked out from fp - cq.xy, the\n"
-    "// same to the bit for a pixel and its clip moved whole pixels together\n"
-    "float clip_cover_px(float2 fp, float4 cq, float4 r, float4 s, float sc) {\n"
-    "  return clip_cover((fp - cq.xy) / sc, float4(0.0, 0.0, (cq.zw - cq.xy) / sc), r, s, sc);\n"
-    "}\n"
-    "#if ALL_KINDS || ONE_KIND == 10\n"
-    "float mb_sd_quad_bezier(float2 pos, float2 A, float2 B, float2 C) {\n"
-    "  float2 a = B - A;\n"
-    "  float2 b = A - 2.0 * B + C;\n"
-    "  float2 c = a * 2.0;\n"
-    "  float2 d = A - pos;\n"
-    "  float2 ac = C - A;\n"
-    "  float bb = dot(b, b);\n"
-    "  float t_lin = saturate(dot(pos - A, ac) / max(dot(ac, ac), 1e-12));\n"
-    "  // Collinear fallback for normalized [0,1] coords (residual <= ~1.25e-6 * chord length)\n"
-    "  if (bb <= 1e-10 * max(dot(a, a), 1e-8)) {\n"
-    "    return length(pos - A - ac * t_lin);\n"
-    "  }\n"
-    "  float2 vl = d + (c + b * t_lin) * t_lin;\n"
-    "  float bestT = t_lin;\n"
-    "  float res = dot(vl, vl);\n"
-    "  float kk = 1.0 / bb;\n"
-    "  float kx = kk * dot(a, b);\n"
-    "  float ky = kk * (2.0 * dot(a, a) + dot(d, b)) / 3.0;\n"
-    "  float kz = kk * dot(d, a);\n"
-    "  float p = ky - kx * kx;\n"
-    "  float p3 = p * p * p;\n"
-    "  float q = kx * (2.0 * kx * kx - 3.0 * ky) + kz;\n"
-    "  float h = q * q + 4.0 * p3;\n"
-    "  if (h >= 0.0) {\n"
-    "    float sh = sqrt(h);\n"
-    "    float2 x = (float2(sh, -sh) - q) * 0.5;\n"
-    "    float2 uv = sign(x) * pow(max(abs(x), float2(1e-20, 1e-20)), float2(1.0 / 3.0, 1.0 / 3.0));\n"
-    "    float t = saturate(uv.x + uv.y - kx);\n"
-    "    float2 v = d + (c + b * t) * t;\n"
-    "    float dd = dot(v, v);\n"
-    "    if (dd < res) { res = dd; bestT = t; }\n"
-    "  } else {\n"
-    "    float z = sqrt(-p);\n"
-    "    float denom = min(p * z * 2.0, -1e-12);\n"
-    "    float ang = acos(clamp(q / denom, -1.0, 1.0)) / 3.0;\n"
-    "    float m = cos(ang);\n"
-    "    float n = sin(ang) * 1.732050808;\n"
-    "    float t0 = saturate((m + m) * z - kx);\n"
-    "    float t1 = saturate((-n - m) * z - kx);\n"
-    "    float t2 = saturate((n - m) * z - kx);\n"
-    "    float2 v0 = d + (c + b * t0) * t0;\n"
-    "    float2 v1 = d + (c + b * t1) * t1;\n"
-    "    float2 v2 = d + (c + b * t2) * t2;\n"
-    "    float d0 = dot(v0, v0), d1 = dot(v1, v1), d2 = dot(v2, v2);\n"
-    "    if (d0 < res) { res = d0; bestT = t0; }\n"
-    "    if (d1 < res) { res = d1; bestT = t1; }\n"
-    "    if (d2 < res) { res = d2; bestT = t2; }\n"
-    "  }\n"
-    "  // 2 safeguarded Newton-Raphson steps eliminate float32 Cardano cancellation on shallow curves\n"
-    "  [unroll] for (int ni = 0; ni < 2; ni++) {\n"
-    "    float2 vn = d + (c + b * bestT) * bestT;\n"
-    "    float2 dp = c + 2.0 * b * bestT;\n"
-    "    float fp = dot(dp, dp) + 2.0 * dot(vn, b);\n"
-    "    if (fp > 1e-12) {\n"
-    "      float nt = saturate(bestT - dot(vn, dp) / fp);\n"
-    "      float2 nv = d + (c + b * nt) * nt;\n"
-    "      float nd = dot(nv, nv);\n"
-    "      if (nd < res) { res = nd; bestT = nt; } else { break; }\n"
-    "    } else { break; }\n"
-    "  }\n"
-    "  return sqrt(res);\n"
-    "}\n"
-    "#endif\n"
-    "// A glyph's coverage, a pixel's three stripes each its own (ClearType: win_text.cpp draw_layout), blended stripe by\n"
-    "// stripe as the second source (the blend's INV_SRC1_COLOR); what else is drawn, by its alpha as before. Every\n"
-    "// target is cleared opaque (encode), so the stripes always fall on a ground of the pixel's own.\n"
-    "static float3 stripes;\n"
-    "static bool striped;\n"
-    "float4 fmain0(VOut I);\n"
-    "struct FOut { float4 c : SV_Target0; float4 w : SV_Target1; };\n"
-    "FOut fmain(VOut I) {\n"
-    "  striped = false;\n"
-    "  FOut o;\n"
-    "  o.c = fmain0(I);\n"
-    "  o.w = striped ? float4(stripes, o.c.a) : o.c.aaaa;\n"
-    "  return o;\n"
-    "}\n"
-    "float4 fmain0(VOut I) {\n"
-    "  float2 at_p = I.pos.xy / scale + origin;\n"
-    "  bool axis_aligned = dot(I.rot.xy, I.rot.xy) == 0.0;\n"
-    "  float2 screen_px = I.pos.xy + origin * scale;\n"
-    "  float2 local_px = screen_px - I.rot.zw, size_px = I.rect.zw * scale;\n"
-    "  float2 p = at_p, cp = at_p;\n"
-    "  float rl = dot(I.rot.xy, I.rot.xy);\n"
-    "  if (rl > 0.5) {\n"
-    "    float2 cs = rl > 2.0 ? I.rot.xy * 0.5 : I.rot.xy;\n"
-    "    float2 d = at_p - I.rot.zw;\n"
-    "    p = I.rot.zw + float2(cs.x * d.x + cs.y * d.y, -cs.y * d.x + cs.x * d.y);\n"
-    "    cp = rl > 2.0 ? at_p : p;\n"
-    "  }\n"
-    "  // cut to its square, hard; then to its rounded rects, covered as edges are: where cp is the pixel itself, in pixels\n"
-    "  // against the clips' edges quantized (mb_qpx), so a pixel moved whole pixels with them is cut and covered the same\n"
-    "  float cover = 1.0;\n"
-    "  bool px_clip = rl <= 0.5 || rl > 2.0;\n"
-    "  if (px_clip) {\n"
-    "    float4 cq = mb_qpx4(I.clip, scale);\n"
-    "    if (screen_px.x < cq.x || screen_px.y < cq.y || screen_px.x > cq.z || screen_px.y > cq.w) discard;\n"
-    "  } else if (cp.x < I.clip.x || cp.y < I.clip.y || cp.x > I.clip.z || cp.y > I.clip.w) discard;\n"
-    "  if (max(max(I.rc.x, I.rc.y), max(I.rc.z, I.rc.w)) > 0.0) {\n"
-    "    cover = px_clip ? clip_cover_px(screen_px, mb_qpx4(I.rclip, scale), I.rc, unpack_rs(I.rs_ors), scale) : clip_cover(cp, I.rclip, I.rc, unpack_rs(I.rs_ors), scale);\n"
-    "    if (cover <= 0.0) discard;\n"
-    "  }\n"
-    "  // and by the clip outside it, where it has one (positive orc: intersection; negative orc: rounded exclusion)\n"
-    "  if (max(max(I.orc.x, I.orc.y), max(I.orc.z, I.orc.w)) > 0.0) {\n"
-    "    cover *= px_clip ? clip_cover_px(screen_px, mb_qpx4(I.oclip, scale), I.orc, unpack_ors(I.rs_ors), scale) : clip_cover(cp, I.oclip, I.orc, unpack_ors(I.rs_ors), scale);\n"
-    "    if (cover <= 0.0) discard;\n"
-    "  } else if (min(min(I.orc.x, I.orc.y), min(I.orc.z, I.orc.w)) < 0.0) {\n"
-    "#if ALL_KINDS || ONE_KIND == 4\n"
-    "    if (unpack_ors(I.rs_ors).x < 0.0 && unpack_ors(I.rs_ors).x > -0.5) {\n"
-    "      float4 oq = mb_qpx4(I.oclip, scale);\n"
-    "      float2 from_c = px_clip ? (screen_px - 0.5 * (oq.xy + oq.zw)) / scale : cp - 0.5 * (I.oclip.xy + I.oclip.zw);\n"
-    "      float core_r = -I.orc.x;\n"
-    "      float band_w = max(core_r * (-unpack_ors(I.rs_ors).x), 1.0 / scale);\n"
-    "      float t = clamp((length(from_c) - core_r) / band_w, 0.0, 1.0);\n"
-    "      float cov = t * t * (3.0 - 2.0 * t);\n"
-    "      if (t > 0.0 && t < 1.0) {\n"
-    "        float2 px = at_p * scale;\n"
-    "        float guard = min(2.0 * min(cov, 1.0 - cov), 2.0 / 255.0);\n"
-    "        cov += mb_dither(px + floor(px.yx * 0.5)) * guard;\n"
-    "      }\n"
-    "      cover *= cov;\n"
-    "    } else\n"
-    "#endif\n"
-    "    cover *= 1.0 - (px_clip ? clip_cover_px(screen_px, mb_qpx4(I.oclip, scale), -I.orc, unpack_ors(I.rs_ors), scale) : clip_cover(cp, I.oclip, -I.orc, unpack_ors(I.rs_ors), scale));\n"
-    "    if (cover <= 0.0) discard;\n"
-    "  }\n"
-    "  int kind = MB_SINGLE_LIQUID ? 6 : (ONE_KIND >= 0 ? ONE_KIND : int(I.prm.y + 0.5));\n"
-    "  bool prog_glass = (kind == 5 && I.pd.z < -0.5);\n"
-    "  // and faded out towards a cut, each pixel by where it is (scene.pion 52-59)\n"
-    "  float fade_r = 1.0;\n"
-    "  if (kind != 17) {\n"
-    "    float4 rmp = saturate(I.ramp);\n"
-    "    bool in_smooth = false;\n"
-    "    if (!prog_glass && any(I.fade_lengths < 0.0)) {\n"
-    "      // A zero ramp discards below. Ignore completed smooth edges beside a linear ramp.\n"
-    "      in_smooth = any(((I.fade_lengths < 0.0) ? rmp : 1.0) < 1.0);\n"
-    "      // 1 - u^3 (4 - 3u), u = 1 - t: flat to C2 where it leaves whole, steepest at t = 1/3, flat (C1) at the cut\n"
-    "      float4 rq = 1.0 - rmp;\n"
-    "      float4 eased = 1.0 - rq * rq * rq * (4.0 - 3.0 * rq);\n"
-    "      rmp = (I.fade_lengths < 0.0) ? eased : rmp;\n"
-    "    }\n"
-    "    fade_r = rmp.x * rmp.y * rmp.z * rmp.w;\n"
-    "    if (fade_r <= 0.0) discard;\n"
-    "    // Cross the Bayer phases so each 16px row and column has zero mean in window pixels.\n"
-    "    [branch] if ((kind == 0 || kind == 4) && in_smooth) {\n"
-    "      float2 px = at_p * scale;\n"
-    "      float guard = min(2.0 * min(fade_r, 1.0 - fade_r), 2.0 / 255.0);\n"
-    "      fade_r += mb_dither(px + floor(px.yx * 0.5)) * guard;\n"
-    "    }\n"
-    "    if (!prog_glass) {\n"
-    "      cover *= fade_r;\n"
-    "      if (cover <= 0.0) discard;\n"
-    "    }\n"
-    "  }\n"
-    "  // a native view's hole: covered as a box's own edge (mb_sd_box: its smooth or circular corners), erased by that\n"
-    "  // cover (blend_hole: destination-out), so its edge meets the view under it without steps\n"
-    "  if (kind == 9) { float2 hh = I.rect.zw * 0.5; float2 hq = p - I.rect.xy - hh; float a = clamp(0.5 - mb_sd_box(hq, hh, mb_corner_of(hq, I.rr), 1.0 + 2.0 / scale) * scale, 0.0, 1.0); if (a <= 0.0) discard; return float4(0.0, 0.0, 0.0, a) * cover; }\n"
-    "  float4 col = I.color;\n"
-    "  if (kind == 18) {\n"
-    "    float2 lp = p - I.rect.xy;\n"
-    "    float a = mb_quad_cover(lp, I.c2.xy * I.rect.zw, I.c2.zw * I.rect.zw, I.rr.xy * I.rect.zw, I.rr.zw * I.rect.zw, int(I.prm.x + 0.5), scale);\n"
-    "    return (float4(col.rgb, 1.0) * (col.a * a)) * cover;\n"
-    "  }\n"
-    "  if (kind == 10) {\n"
-    "    // stroke type in prm.z: segment (0), quadratic Bezier (1), circular arc (2)\n"
-    "    float2 lp = p - I.rect.xy;\n"
-    "    float d;\n"
-    // (mb_sd_quad_bezier is made only where kind 10 can be drawn: a shader of another fixed kind has none to call)
-    "#if ALL_KINDS || ONE_KIND == 10\n"
-    "    if (I.prm.z > 1.5) {\n"
-    "      float2 q0 = lp - I.rr.xy;\n"
-    "      float2 q = float2(abs(-q0.x * I.c2.y + q0.y * I.c2.x), q0.x * I.c2.x + q0.y * I.c2.y);\n"
-    "      float2 sc = I.c2.zw;\n"
-    "      float ra = I.rr.z;\n"
-    "      bool cap = (sc.x <= 0.0 && sc.y > 0.0) || (sc.y * q.x > sc.x * q.y);\n"
-    "      d = (cap ? length(q - sc * ra) : abs(length(q) - ra)) - I.prm.x;\n"
-    "    } else if (I.prm.z > 0.5) {\n"
-    "      float s = max(max(I.rect.z, I.rect.w), 1.0);\n"
-    "      float2 sz = I.rect.zw / s;\n"
-    "      d = mb_sd_quad_bezier(lp / s, I.c2.xy * sz, I.rr.xy * sz, I.c2.zw * sz) * s - I.prm.x;\n"
-    "    } else\n"
-    "#endif\n"
-    "    {\n"
-    "      float2 a = I.c2.xy * I.rect.zw, c = I.c2.zw * I.rect.zw;\n"
-    "      float2 ab = c - a;\n"
-    "      float h = saturate(dot(lp - a, ab) / max(dot(ab, ab), 1e-8));\n"
-    "      d = length(lp - a - ab * h) - I.prm.x;\n"
-    "    }\n"
-    "    return (float4(col.rgb, 1.0) * col.a * saturate(0.5 - d * scale)) * cover;\n"
-    "  }\n"
-    "  if (kind == 1 || kind == 3 || kind == 7 || kind == 11) {\n"
-    "    // within its own cell (c2: where in the atlas, in texels), however its rect is stretched or turned: a sample\n"
-    "    // past the cell's edge texels would blend in what lies beside it (another glyph, one left from before the atlas\n"
-    "    // started over); an unscaled, unrotated glyph snaps to exact texel centres so float32 rounding at 1.25x/1.5x\n"
-    "    // never bleeds adjacent ClearType stripes.\n"
-    "    float2 off = abs(I.rect.zw * scale - I.c2.zw);\n"
-    "    // (exact only where its corner is on a pixel too: one half way between two had a row of its texels taken twice\n"
-    "    // and the next not at all, where floor's step fell)\n"
-    "    float2 r0 = I.rect.xy * scale, r0i = floor(r0 + 0.5);\n"
-    "    bool exact = (kind == 1 || kind == 11) && max(off.x, off.y) <= 0.05 && max(abs(r0.x - r0i.x), abs(r0.y - r0i.y)) <= 0.05 && I.prm.x == 0.0;\n"
-    "    bool local_glyph = blur_layer > 0.0 && axis_aligned && (kind == 1 || kind == 3);\n"
-    "    float2 tex = exact ? floor((local_glyph ? screen_px : p * scale) - r0i) + 0.5\n"
-    "        : (local_glyph ? local_px / size_px : (p - I.rect.xy) / I.rect.zw) * I.c2.zw;\n"
-    "    // (its page, and where it is on it)\n"
-    "    float layer = max(floor(I.c2.y * inv_atlas), 0.0);\n"
-    "    float2 at = float2(I.c2.x, I.c2.y - layer * atlas_side);\n"
-    "    float2 uv = clamp(at + tex, at + 0.5, at + I.c2.zw - 0.5) * inv_atlas;\n"
-    "    float4 t = atlas.SampleLevel(samp, float3(uv, layer), 0);\n"
-    "    if (kind == 11) {\n"
-    "      if (I.pd.w == 0.0 && (I.pd.y != 0.0 || I.pd.z != 0.0)) {\n"
-    "        float2 guv = (p - I.rect.xy) / max(I.rect.zw, float2(1e-6, 1e-6));\n"
-    "        float gt = saturate(I.pd.x + guv.x * I.pd.y + guv.y * I.pd.z);\n"
-    "        float4 c0 = float4(col.rgb * col.a, col.a);\n"
-    "        float4 c1 = float4(I.rr.rgb * I.rr.a, I.rr.a);\n"
-    "        float4 gf = lerp(c0, c1, gt);\n"
-    "        float gn = mb_dither(p * scale) * gf.a / 255.0;\n"
-    "        gf.rgb = clamp(gf.rgb + float3(gn, gn, gn), float3(0.0, 0.0, 0.0), float3(gf.a, gf.a, gf.a));\n"
-    "        return (gf * t.a) * cover;\n"
-    "      }\n"
-    "      return (float4(col.rgb, 1.0) * (t.a * col.a)) * cover;\n"
-    "    }\n"
-    "    if (kind == 1) {\n"
-    "      float4 gc = col;\n"
-    "      if (I.prm.w > 0.5) {\n"
-    "        float gt = saturate(local_glyph ? local_px.x / max(size_px.x, 1e-6) : (p.x - I.rect.x) / max(I.rect.z, 1e-6));\n"
-    "        float4 c0 = float4(col.rgb * col.a, col.a);\n"
-    "        float4 c1 = float4(I.rr.rgb * I.rr.a, I.rr.a);\n"
-    "        float4 cm = lerp(c0, c1, gt);\n"
-    "        gc = float4(cm.a > 1e-6 ? cm.rgb / cm.a : float3(0.0, 0.0, 0.0), cm.a);\n"
-    "      }\n"
-    "      // (a mask drawn in gray has its three the same as its alpha: as before; a glyph drawn larger or smaller than\n"
-    "      // its picture, its stripes no longer on the screen's: smoothly blend into gray so micro-scales do not snap;\n"
-    "      // then polarity-aware gamma, mb_text_gamma: under 125% DPI, or at every scale with text tuning on)\n"
-    "      float3 cov = lerp(t.rgb, t.aaa, smoothstep(0.05, 0.20, max(off.x, off.y)));\n"
-    "      if (text_tuning >= 0.5 || scale < 1.25) cov = mb_text_gamma(cov, gc.rgb);\n"
-    "      stripes = cov * (gc.a * cover);\n"
-    "      striped = true;\n"
-    "      return float4(gc.rgb * stripes, dot(stripes, float3(1.0, 1.0, 1.0) / 3.0));\n"
-    "    }\n"
-    "    if (kind == 7) {\n"
-    "      // (inked by what is under it: with text tuning on, the same gamma by the ink it took)\n"
-    "      float a7 = text_tuning >= 0.5 ? mb_text_gamma(t.aaa, col.rgb).x : t.a;\n"
-    "      return (float4(col.rgb, 1.0) * (a7 * col.a)) * cover;\n"
-    "    }\n"
-    "    if (I.prm.w > 0.0) { float g3 = dot(t.rgb, float3(0.2126, 0.7152, 0.0722)); t.rgb = lerp(t.rgb, float3(g3, g3, g3), I.prm.w); }\n"
-    "    return (t * col.a) * cover;\n"
-    "  }\n"
-    "  if (kind == 6) {\n"
-    "    // Copyright 2025, Tim Lehmann for whynotmake.it. Adapted from flutter_liquid_glass\n"
-    "    // liquid_glass_final_render_core.glsl, Apache-2.0.\n"
-    "    float k = I.pd.w;\n"
-    "    float4 s_rr = max(max(abs(I.rr.x), abs(I.rr.y)), max(abs(I.rr.z), abs(I.rr.w))) > 0.0 ? I.rr : float4(I.prm.x, I.prm.x, I.prm.x, I.prm.x);\n"
-    "    float d;\n"
-    "    float halfMinor = 1e9;\n"
-    "    float2 extSpineVec = float2(0.0, 0.0);\n"
-    "    bool analytic_grad = false;\n"
-    "    float2 a_normal = float2(0.0, 0.0);\n"
-    "#if MB_SINGLE_LIQUID\n"
-    "    float2 hs = I.rect.zw * 0.5;\n"
-    "    halfMinor = min(hs.x, hs.y);\n"
-    "    float2 ct = I.rect.xy + hs;\n"
-    "    float2 ch = max(hs - float2(halfMinor, halfMinor), float2(0.0, 0.0));\n"
-    "    extSpineVec = p - clamp(p, ct - ch, ct + ch);\n"
-    "#if MB_HAS_TAIL\n"
-    "    if (k >= -0.5 && I.rect.z > 0.0 && I.rect.w > 0.0) {\n"
-    "#else\n"
-    "    if (I.rect.z > 0.0 && I.rect.w > 0.0) {\n"
-    "#endif\n"
-    "      float rmax = min(max(max(s_rr.x, s_rr.y), max(s_rr.z, s_rr.w)), halfMinor);\n"
-    "      float reach = ((rmax <= 0.8 * halfMinor) ? (rmax * 1.25) : min(rmax * 1.75, halfMinor * 1.4)) + 0.51;\n"
-    "      float2 rel = p - ct;\n"
-    "      float2 ap = abs(rel);\n"
-    "      float dx = ap.x - hs.x;\n"
-    "      float dy = ap.y - hs.y;\n"
-    "      if (ap.x <= hs.x - reach && dy >= dx + 0.51 && ap.y >= 0.51) {\n"
-    "        d = dy;\n"
-    "        a_normal = float2(0.0, rel.y >= 0.0 ? 1.0 : -1.0);\n"
-    "        analytic_grad = true;\n"
-    "      } else if (ap.y <= hs.y - reach && dx >= dy + 0.51 && ap.x >= 0.51) {\n"
-    "        d = dx;\n"
-    "        a_normal = float2(rel.x >= 0.0 ? 1.0 : -1.0, 0.0);\n"
-    "        analytic_grad = true;\n"
-    "      } else if (ap.x <= hs.x - reach && ap.y <= hs.y - reach) {\n"
-    "        d = max(dx, dy);\n"
-    "      } else {\n"
-    "#if MB_HAS_TAIL\n"
-    "        d = sd_liquid_single(p, I.rect, s_rr, k);\n"
-    "#else\n"
-    "        d = sd_rr(p, I.rect, s_rr);\n"
-    "#endif\n"
-    "      }\n"
-    "    } else {\n"
-    "#if MB_HAS_TAIL\n"
-    "      d = sd_liquid_single(p, I.rect, s_rr, k);\n"
-    "#else\n"
-    "      d = sd_rr(p, I.rect, s_rr);\n"
-    "#endif\n"
-    "    }\n"
-    "#else\n"
-    "    [branch] if (k <= 0.0) {\n"
-    "      float2 hs = I.rect.zw * 0.5;\n"
-    "      halfMinor = min(hs.x, hs.y);\n"
-    "      float2 ct = I.rect.xy + hs;\n"
-    "      float2 ch = max(hs - float2(halfMinor, halfMinor), float2(0.0, 0.0));\n"
-    "      extSpineVec = p - clamp(p, ct - ch, ct + ch);\n"
-    "      if (k >= -0.5 && I.rect.z > 0.0 && I.rect.w > 0.0) {\n"
-    "        float rmax = min(max(max(s_rr.x, s_rr.y), max(s_rr.z, s_rr.w)), halfMinor);\n"
-    "        float reach = ((rmax <= 0.8 * halfMinor) ? (rmax * 1.25) : min(rmax * 1.75, halfMinor * 1.4)) + 0.51;\n"
-    "        float2 rel = p - ct;\n"
-    "        float2 ap = abs(rel);\n"
-    "        float dx = ap.x - hs.x;\n"
-    "        float dy = ap.y - hs.y;\n"
-    "        if (ap.x <= hs.x - reach && dy >= dx + 0.51 && ap.y >= 0.51) {\n"
-    "          d = dy;\n"
-    "          a_normal = float2(0.0, rel.y >= 0.0 ? 1.0 : -1.0);\n"
-    "          analytic_grad = true;\n"
-    "        } else if (ap.y <= hs.y - reach && dx >= dy + 0.51 && ap.x >= 0.51) {\n"
-    "          d = dx;\n"
-    "          a_normal = float2(rel.x >= 0.0 ? 1.0 : -1.0, 0.0);\n"
-    "          analytic_grad = true;\n"
-    "        } else if (ap.x <= hs.x - reach && ap.y <= hs.y - reach) {\n"
-    "          d = max(dx, dy);\n"
-    "        } else {\n"
-    "          d = sd_liquid_single(p, I.rect, s_rr, k);\n"
-    "        }\n"
-    "      } else {\n"
-    "        d = sd_liquid_single(p, I.rect, s_rr, k);\n"
-    "      }\n"
-    "    } else {\n"
-    "      d = 1e9;\n"
-    "      int n_sh = int(gmisc.x + 0.5);\n"
-    "      [loop] for (int i = 0; i < 8; i++) {\n"
-    "        if (i >= n_sh) break;\n"
-    "        float di = sd_rr(p, gshape[i], grad[i]);\n"
-    "        float2 hsi = gshape[i].zw * 0.5;\n"
-    "        float hi = min(hsi.x, hsi.y);\n"
-    "        float2 cti = gshape[i].xy + hsi;\n"
-    "        float2 chi = max(hsi - float2(hi, hi), float2(0.0, 0.0));\n"
-    "        float2 vi = p - clamp(p, cti - chi, cti + chi);\n"
-    "        if (i == 0) {\n"
-    "          d = di;\n"
-    "          halfMinor = hi;\n"
-    "          extSpineVec = vi;\n"
-    "        } else {\n"
-    "          float h = max(k - abs(d - di), 0.0) / k;\n"
-    "          float w = d < di ? 0.5 * h : 1.0 - 0.5 * h;\n"
-    "          d = min(d, di) - h * h * k * 0.25;\n"
-    "          halfMinor = lerp(halfMinor, hi, w);\n"
-    "          extSpineVec = lerp(extSpineVec, vi, w);\n"
-    "        }\n"
-    "      }\n"
-    "    }\n"
-    "#endif\n"
-    "    halfMinor = max(halfMinor, 1.0);\n"
-    "    float sd_px = -d * scale;\n"
-    "    float materialAlpha = saturate(sd_px + 0.5);\n"
-    "    float edgeW = max(0.90 * scale, 2.6);\n"
-    "    float outward = -sd_px;\n"
-    "    float ext_cov = (outward > -0.5) ? (mb_contour_int(max(outward + 0.5, 0.0), edgeW)\n"
-    "                  - mb_contour_int(max(outward - 0.5, 0.0), edgeW)) : 0.0;\n"
-    "    if (materialAlpha < 0.01 && ext_cov < 0.01) discard;\n"
-    "#if MB_HAS_REG_LIQUID\n"
-    "    float regMix = smoothstep(0.105, 0.305, col.a);\n"
-    "#else\n"
-    "    float regMix = 0.0;\n"
-    "#endif\n"
-    "#if !MB_HAS_CLEAR_LIQUID\n"
-    "    bool is_clear = false;\n"
-    "#elif !MB_HAS_REG_LIQUID\n"
-    "    bool is_clear = true;\n"
-    "#else\n"
-    "    bool is_clear = (regMix <= 0.0);\n"
-    "#endif\n"
-    "    float spot_raw = (I.c2.z < -0.5) ? (-I.c2.z - 1.0) : I.c2.z;\n"
-    "#if MB_HAS_REG_LIQUID\n"
-    "    bool is_adaptive = I.c2.z < -0.5;\n"
-    "    bool is_dark = (!is_clear && luma(col.rgb) < 0.35);\n"
-    "#else\n"
-    "    bool is_adaptive = false;\n"
-    "    bool is_dark = false;\n"
-    "#endif\n"
-    "#if MB_HAS_CLEAR_LIQUID\n"
-    "    float clearVeil = is_clear ? smoothstep(0.005, 0.102, col.a) : 0.0;\n"
-    "    float droplet = is_clear ? (1.0 - clearVeil) : 0.0;\n"
-    "#else\n"
-    "    float clearVeil = 0.0;\n"
-    "#endif\n"
-    "#if MB_HAS_DROPLET\n"
-    "#if MB_SINGLE_LIQUID\n"
-    "    bool is_drop = (droplet > 0.001);\n"
-    "#else\n"
-    "    bool is_drop = (droplet > 0.001) && (k <= 0.0);\n"
-    "#endif\n"
-    "#endif\n"
-    "    float inward = max(-d, 0.0);\n"
-    "    // Negative bezel opts into whole-aperture medial-spine convex-dome minification;\n"
-    "    // abs(I.c2.y) intentionally keeps |bezel| as the interior fog/bevel-shadow width.\n"
-    "    bool convexDome = (I.c2.y < 0.0);\n"
-    "    float rawBevel = abs(I.c2.y);\n"
-    "    float rawAmount = max(I.pd.y, 0.0);\n"
-    "    float colChroma = max(max(col.r, col.g), col.b) - min(min(col.r, col.g), col.b);\n"
-    "    float solidFade = 1.0 - smoothstep(0.88, 0.99, col.a);\n"
-    "    float lensScale = min(1.0, halfMinor / max(rawBevel, 0.001));\n"
-    "    float clearBevel = min(rawBevel * lensScale, halfMinor * 0.72);\n"
-    "    float clearAmount = min(rawAmount * lensScale, halfMinor * 0.58);\n"
-    "    float regBevel = min(rawBevel * 0.90, 0.58 * halfMinor);\n"
-    "    float regAmount = min(rawAmount * 0.96, 0.88 * halfMinor);\n"
-    "    float bevel = lerp(clearBevel, regBevel, regMix);\n"
-    "    float amount = lerp(clearAmount, regAmount, regMix);\n"
-    "    float2 surfaceNormal = float2(0.0, 0.0);\n"
-    "    float shortening = 0.0;\n"
-    "    float2 disp = float2(0.0, 0.0);\n"
-    "#if MB_HAS_DROPLET\n"
-    "    bool need_grad = (inward < max(bevel, 23.0)) || (ext_cov > 0.0) || is_drop;\n"
-    "#else\n"
-    "    bool need_grad = (inward < max(bevel, 23.0)) || (ext_cov > 0.0);\n"
-    "#endif\n"
-    "    [branch] if (need_grad) {\n"
-    "      [branch] if (analytic_grad) {\n"
-    "        surfaceNormal = a_normal;\n"
-    "        shortening = 1.0;\n"
-    "      } else {\n"
-    "        float e = 0.5;\n"
-    "#if MB_SINGLE_LIQUID\n"
-    "        float2 sdfGrad = float2(0.0, 0.0);\n"
-    "        [loop] for (int gi = 0; gi < 4; gi++) {\n"
-    "          float2 dp = (gi == 0) ? float2(e, 0.0) : ((gi == 1) ? float2(-e, 0.0) : ((gi == 2) ? float2(0.0, e) : float2(0.0, -e)));\n"
-    "#if MB_HAS_TAIL\n"
-    "          float sv = sd_liquid_single(p + dp, I.rect, s_rr, k);\n"
-    "#else\n"
-    "          float sv = sd_rr(p + dp, I.rect, s_rr);\n"
-    "#endif\n"
-    "          sdfGrad += (gi == 0) ? float2(sv, 0.0) : ((gi == 1) ? float2(-sv, 0.0) : ((gi == 2) ? float2(0.0, sv) : float2(0.0, -sv)));\n"
-    "        }\n"
-    "        sdfGrad /= (2.0 * e);\n"
-    "#else\n"
-    "        float2 sdfGrad;\n"
-    "        [branch] if (k <= 0.0) {\n"
-    "          sdfGrad = float2(0.0, 0.0);\n"
-    "          [loop] for (int gi = 0; gi < 4; gi++) {\n"
-    "            float2 dp = (gi == 0) ? float2(e, 0.0) : ((gi == 1) ? float2(-e, 0.0) : ((gi == 2) ? float2(0.0, e) : float2(0.0, -e)));\n"
-    "            float sv = sd_liquid_single(p + dp, I.rect, s_rr, k);\n"
-    "            sdfGrad += (gi == 0) ? float2(sv, 0.0) : ((gi == 1) ? float2(-sv, 0.0) : ((gi == 2) ? float2(0.0, sv) : float2(0.0, -sv)));\n"
-    "          }\n"
-    "          sdfGrad /= (2.0 * e);\n"
-    "        } else {\n"
-    "          sdfGrad = float2(\n"
-    "            sd_group(p + float2(e, 0.0), k) - sd_group(p - float2(e, 0.0), k),\n"
-    "            sd_group(p + float2(0.0, e), k) - sd_group(p - float2(0.0, e), k)\n"
-    "          ) / (2.0 * e);\n"
-    "        }\n"
-    "#endif\n"
-    "        float gradLen = length(sdfGrad);\n"
-    "        surfaceNormal = gradLen > 0.0001 ? sdfGrad / gradLen : float2(0.0, 0.0);\n"
-    "        shortening = sqrt(saturate(gradLen));\n"
-    "      }\n"
-    "      if (!convexDome && inward < bevel && bevel > 0.001 && amount > 0.0) {\n"
-    "        float bevelX = 1.0 - saturate(inward / bevel);\n"
-    "        // iOS 27.0 Glass::clear() inverted-refraction caustic spans ~73% of 14pt bevel (2.20x rawAmount).\n"
-    "        float clearVeilR = smoothstep(0.005, 0.102, col.a) * (1.0 - smoothstep(0.001, 0.008, abs(I.prm.w))) * (1.0 - regMix);\n"
-    "        float clearBevelX = pow(bevelX, lerp(1.0, 0.78, clearVeilR));\n"
-    "        float clearAmt = amount * lerp(1.0, 2.20, clearVeilR);\n"
-    "        float clearMag = clearAmt * (1.0 - sqrt(max(1.0 - clearBevelX * clearBevelX, 0.0))) * shortening;\n"
-    "        float regMag = amount * (1.0 - sqrt(max(1.0 - bevelX * bevelX, 0.0))) * shortening;\n"
-    "        float mag = lerp(clearMag, regMag, regMix);\n"
-    "        disp = surfaceNormal * (-mag);\n"
-    "      }\n"
-    "    }\n"
-    "    if (convexDome && rawAmount > 0.0) {\n"
-    "      float domeR = max(halfMinor, 1.0);\n"
-    "      float sl = length(extSpineVec);\n"
-    "      float rFrac = saturate(sl / domeR);\n"
-    "      float2 domeDir = sl > 0.0001 ? (extSpineVec / sl) : float2(0.0, 0.0);\n"
-    "      disp = domeDir * min(rawAmount, domeR * 0.70) * (0.35 * rFrac + 0.65 * rFrac * rFrac);\n"
-    "    }\n"
-    "    int dropRole = (I.prm.w <= -8.0) ? (int)floor((-I.prm.w + 4.0) / 16.0) : 0;\n"
-    "    float rawZoomDelta = (I.prm.w <= -8.0) ? ((-I.prm.w) - (float)dropRole * 16.0) : ((I.prm.w < 0.0) ? (-I.prm.w) : 0.0);\n"
-    "    float lensZoom = clamp(1.0 + rawZoomDelta, 1.0, 3.0);\n"
-    "    float2 sampleBase = p;\n"
-    "    if (lensZoom > 1.0001) {\n"
-    "#if MB_SINGLE_LIQUID\n"
-    "      float2 zoomC = I.rect.xy + I.rect.zw * 0.5;\n"
-    "#else\n"
-    "      float2 zoomC = (k <= 0.0) ? (I.rect.xy + I.rect.zw * 0.5) : ((ggb.xy + ggb.zw) * 0.5);\n"
-    "#endif\n"
-    "      float zoomMask = (dropRole == 4) ? smoothstep(0.22, 0.52, inward / halfMinor) : 1.0;\n"
-    "      float invZoom = lerp(1.0, 1.0 / lensZoom, zoomMask);\n"
-    "      sampleBase = zoomC + (p - zoomC) * invZoom;\n"
-    "    }\n"
-    "#if MB_HAS_CLEAR_LIQUID\n"
-    "    bool isRoleTab = (dropRole == 4);\n"
-    "#endif\n"
-    "#if MB_HAS_DROPLET\n"
-    "    bool isRoleSlid = (dropRole == 1);\n"
-    "    bool isRoleSw = (dropRole == 2);\n"
-    "    bool isRoleSeg = (dropRole == 3);\n"
-    "    bool isRoleLoupe = (dropRole == 5);\n"
-    "    bool isModernDrop = is_drop && (dropRole >= 1) && (dropRole <= 5);\n"
-    "    float snellSLip = 0.0;\n"
-    "    float snellDmag = 0.0;\n"
-    "    float dropHairline = 0.0;\n"
-    "    float pressAmt = 0.0;\n"
-    "    float menAA = 0.0;\n"
-    "    float tabRimS = 0.0;\n"
-    "    if (is_drop) {\n"
-    "      pressAmt = saturate(I.c2.x);\n"
-    "      dropHairline = (1.0 - smoothstep(0.18, 0.62, inward)) * pressAmt;\n"
-    "      if (isModernDrop) {\n"
-    "        float2 sn = mb_droplet_snell(inward, rawAmount, halfMinor, dropRole, 1.52);\n"
-    "        snellSLip = sn.y;\n"
-    "        snellDmag = clamp(sn.x * shortening, -halfMinor, halfMinor);\n"
-    "        float2 dropDisp = surfaceNormal * snellDmag;\n"
-    "        if (isRoleSlid && snellSLip > 0.6 && pressAmt > 0.001) {\n"
-    "          menAA = 0.35 * smoothstep(0.6, 2.0, snellSLip) * pressAmt * droplet;\n"
-    "        }\n"
-    "        disp = lerp(disp, dropDisp, droplet);\n"
-    "      } else {\n"
-    "        float bevelX = (bevel > 0.001) ? (1.0 - saturate(inward / bevel)) : 0.0;\n"
-    "        float2 paraxialDisp = -surfaceNormal * (bevelX * bevelX * 3.6 * pressAmt);\n"
-    "        float2 dropDisp = lerp(paraxialDisp, surfaceNormal * 0.85, dropHairline);\n"
-    "        float dLen = length(dropDisp);\n"
-    "        if (dLen > halfMinor) dropDisp *= (halfMinor / dLen);\n"
-    "        disp = lerp(disp, dropDisp, droplet);\n"
-    "      }\n"
-    "    }\n"
-    "    float3 refractColor;\n"
-    "    if (isModernDrop) {\n"
-    "      // Lifted tab-bar lens (role 4, chroma > 0.04), fitted directly to real iOS 27.0 _UILiquidLensView 3x captures:\n"
-    "      // - Backdrop pass uses pure isotropic zero-at-boundary strictly-monotonic bell magBell (0 at rimD=0 -> +5.3pt\n"
-    "      //   peak at rimD=7.8pt -> 0 at rimD=17.5pt; max slope < 1.0): guarantees C0 zero-gap upward/downward tab-bar\n"
-    "      //   border junction and exact 0.000pt flat crystal interior (rimD >= 17.5pt). Active icons sit above in their\n"
-    "      //   own content_lens (kind == 8) pass for pure outward contour magnification.\n"
-    "      // - Refined subtle chromatic dispersion: silky pastel prism on top/bottom lips, whisper-light on curved sides.\n"
-    "      float rimS = isRoleTab ? clamp((abs(I.pd.z) - 0.04) / 0.12, 0.0, 1.0) * droplet : 0.0;\n"
-    "      tabRimS = rimS;\n"
-    "      float rimW = (rimS > 0.0 && pressAmt > 0.001 && d < 0.25) ? 1.0 - smoothstep(-0.25, 0.25, d) : 0.0;\n"
-    "      if (rimW > 0.0) {\n"
-    "        float rimHs = halfMinor / 36.6;\n"
-    "        float rimD = inward / max(rimHs, 0.001);\n"
-    "#if MB_SINGLE_LIQUID\n"
-    "        float2 rimLo = I.rect.xy;\n"
-    "        float2 rimHi = I.rect.xy + I.rect.zw;\n"
-    "#else\n"
-    "        float2 rimLo = (k <= 0.0) ? I.rect.xy : ggb.xy;\n"
-    "        float2 rimHi = (k <= 0.0) ? (I.rect.xy + I.rect.zw) : ggb.zw;\n"
-    "#endif\n"
-    "        float2 rimOut = p - (rimLo + rimHi) * 0.5;\n"
-    "        float rimOutL = length(rimOut);\n"
-    "        float2 rimNv = rimOutL > 0.001 ? normalize(lerp(surfaceNormal, rimOut / rimOutL, 0.3)) : surfaceNormal;\n"
-    "        float2 rimT = float2(rimNv.y, -rimNv.x);\n"
-    "        float uRim = clamp(rimD / 17.5, 0.0, 1.0);\n"
-    "        float magBell = (uRim > 0.0 && uRim < 1.0) ? (39.0 * pow(uRim, 1.30) * pow(1.0 - uRim, 1.60)) : 0.0;\n"
-    "        float2 rimDisp = rimNv * (magBell * rimHs * pressAmt);\n"
-    "        float rimM = clamp(0.115 * rimD - 0.08, 0.0, 1.0);\n"
-    "        float2 rimQ0 = p + rimDisp;\n"
-    "        float3 rimMid = backdrop(lerp(sampleBase + disp, rimQ0, rimS));\n"
-    "        refractColor = rimMid;\n"
-    "        if (rimM < 1.0) {\n"
-    "          float sideScale = 0.20 + 0.80 * rimNv.y * rimNv.y;\n"
-    "          float wR0 = 0.085; float wG0 = 0.380; float wB0 = 0.085;\n"
-    "          float3 rimAcc = rimMid * float3(wR0, wG0, wB0);\n"
-    "          float sumR = wR0; float sumG = wG0; float sumB = wB0;\n"
-    "          for (int rk = 1; rk <= 6; rk++) {\n"
-    "            float u = float(rk) / 6.0;\n"
-    "            float wO = 0.05 + 0.36 * u;\n"
-    "            float wG = max(0.0, 0.24 * (1.0 - u / 0.72));\n"
-    "            float tOff = u * 4.9 * sideScale * rimHs * pressAmt;\n"
-    "            float nOff = u * 0.42 * sideScale * rimHs * pressAmt;\n"
-    "            float2 qA = p + rimDisp + rimNv * nOff + rimT * tOff;\n"
-    "            float2 qB = p + rimDisp - rimNv * nOff - rimT * tOff;\n"
-    "            float3 cA = backdrop(lerp(sampleBase + disp, qA, rimS));\n"
-    "            float3 cB = backdrop(lerp(sampleBase + disp, qB, rimS));\n"
-    "            rimAcc += float3(cA.r * wO, (cA.g + cB.g) * wG, cB.b * wO);\n"
-    "            sumR += wO; sumG += 2.0 * wG; sumB += wO;\n"
-    "          }\n"
-    "          rimAcc /= float3(sumR, sumG, sumB);\n"
-    "          refractColor = lerp(rimAcc, rimMid, rimM);\n"
-    "        }\n"
-    "        if (rimW < 1.0) refractColor = lerp(backdrop(sampleBase + disp), refractColor, rimW);\n"
-    "      } else if (abs(I.pd.z) > 0.001 && snellSLip > (isRoleLoupe ? 0.05 : 0.15) && pressAmt > 0.001) {\n"
-    "        float iorR = isRoleLoupe ? 1.38 : 1.47;\n"
-    "        float iorB = isRoleLoupe ? 1.70 : 1.58;\n"
-    "        float dispR = mb_droplet_snell(inward, rawAmount, halfMinor, dropRole, iorR).x * shortening;\n"
-    "        float dispB = mb_droplet_snell(inward, rawAmount, halfMinor, dropRole, iorB).x * shortening;\n"
-    "        float caW = (isRoleLoupe ? smoothstep(0.05, 0.40, snellSLip) : smoothstep(0.15, 1.20, snellSLip)) * clamp(abs(I.pd.z) / 0.04, 0.0, 1.0) * droplet;\n"
-    "        float dR = clamp(lerp(snellDmag, dispR, caW), -halfMinor, halfMinor);\n"
-    "        float dB = clamp(lerp(snellDmag, dispB, caW), -halfMinor, halfMinor);\n"
-    "        float2 dispR2 = lerp(disp, surfaceNormal * dR, droplet);\n"
-    "        float2 dispB2 = lerp(disp, surfaceNormal * dB, droplet);\n"
-    "        refractColor = float3(\n"
-    "          backdrop(sampleBase + dispR2).r,\n"
-    "          backdrop(sampleBase + disp).g,\n"
-    "          backdrop(sampleBase + dispB2).b\n"
-    "        );\n"
-    "      } else {\n"
-    "        refractColor = backdrop(sampleBase + disp);\n"
-    "      }\n"
-    "    } else if (inward >= bevel || abs(I.pd.z) * (1.0 - regMix) * amount * scale <= 0.25) {\n"
-    "      refractColor = backdrop(sampleBase + disp);\n"
-    "    } else {\n"
-    "      float ds = I.pd.z * 0.5 * (1.0 - regMix);\n"
-    "      refractColor = float3(\n"
-    "        backdrop(sampleBase + disp * (1.0 + ds)).r,\n"
-    "        backdrop(sampleBase + disp).g,\n"
-    "        backdrop(sampleBase + disp * (1.0 - ds)).b\n"
-    "      );\n"
-    "    }\n"
-    "    if (menAA > 0.01) {\n"
-    "      float aaOff = isModernDrop ? 0.25 : 0.35;\n"
-    "      float2 nOff = surfaceNormal * aaOff;\n"
-    "      float2 tOff = float2(-surfaceNormal.y, surfaceNormal.x) * aaOff;\n"
-    "      float2 mc = sampleBase + disp;\n"
-    "      float3 menAvg = (backdrop(mc + nOff + tOff) + backdrop(mc + nOff - tOff)\n"
-    "                     + backdrop(mc - nOff + tOff) + backdrop(mc - nOff - tOff)) * 0.25;\n"
-    "      refractColor = lerp(refractColor, menAvg, menAA);\n"
-    "    }\n"
-    "#else\n"
-    "    float3 refractColor;\n"
-    "    if (inward >= bevel || abs(I.pd.z) * (1.0 - regMix) * amount * scale <= 0.25) {\n"
-    "      refractColor = backdrop(sampleBase + disp);\n"
-    "    } else {\n"
-    "      float ds = I.pd.z * 0.5 * (1.0 - regMix);\n"
-    "      refractColor = float3(\n"
-    "        backdrop(sampleBase + disp * (1.0 + ds)).r,\n"
-    "        backdrop(sampleBase + disp).g,\n"
-    "        backdrop(sampleBase + disp * (1.0 - ds)).b\n"
-    "      );\n"
-    "    }\n"
-    "#endif\n"
-    "    float bgA = (gmisc.y > 0.5) ? saturate(backdrop4(sampleBase + disp).a) : 1.0;\n"
-    "    float3 emission;\n"
-    "    float transmittance;\n"
-    "    float lift;\n"
-    "    float chromaGain;\n"
-    "    float contourStr;\n"
-    "    float contourDirAmt;\n"
-    "    float bevelShadowStr;\n"
-    "    float glintLum;\n"
-    "    float glintFaceGain;\n"
-    "    float glintVib;\n"
-    "    float fogT = 0.0;\n"
-    "    float darkAdGlareW = 0.0;\n"
-    "    float darkMixSaved = 0.0;\n"
-    "    float brightTSaved = 0.0;\n"
-    "    float regExtra = 0.0;\n"
-    "#if MB_HAS_CLEAR_LIQUID\n"
-    "#if MB_HAS_REG_LIQUID\n"
-    "    if (is_clear) {\n"
-    "#else\n"
-    "    {\n"
-    "#endif\n"
-    "      // iOS 27 clear liquid glass: col.a == 0.0 keeps crystal-clear zero-veil optical lens\n"
-    "      // (lifted tab-bar / toggle / slider thumb & loupe), while Glass::clear() (col.a ~ 0.102)\n"
-    "      // matches iOS 27.0 (+32/255 emission, 0.95 transmittance, 1.10 chroma, channel clamp).\n"
-    "      emission = float3(1.0, 1.0, 1.0) * (0.1255 * clearVeil);\n"
-    "      transmittance = lerp(1.0, 0.95, clearVeil);\n"
-    "      lift = 0.0;\n"
-    "      chromaGain = lerp(1.08, 1.06, clearVeil);\n"
-    "      contourStr = 0.0;\n"
-    "      contourDirAmt = lerp(0.32, 0.77, clearVeil);\n"
-    "      bevelShadowStr = 0.0;\n"
-    "      glintLum = lerp(1.85, 1.35, clearVeil);\n"
-    "      glintFaceGain = lerp(0.14, 0.25, clearVeil);\n"
-    "      glintVib = lerp(2.4, 1.5, clearVeil);\n"
-    "    }\n"
-    "#endif\n"
-    "#if MB_HAS_REG_LIQUID\n"
-    "#if MB_HAS_CLEAR_LIQUID\n"
-    "    else {\n"
-    "#else\n"
-    "    {\n"
-    "#endif\n"
-    "      [branch] if (is_adaptive) {\n"
-    "        bool is_inverting = (I.prm.z < 0.0);\n"
-    "        float val = I.pd.x;\n"
-    "        bool ad_slotted = (I.prm.y > 6.1);\n"
-    "        if (gmisc.y > 0.5) val *= bgA;\n"
-    "        float baseDens = lerp(0.404, col.a, smoothstep(0.405, 0.46, col.a));\n"
-    "        if (is_dark) {\n"
-    "          float extra = saturate((baseDens - 0.404) / (1.0 - 0.404));\n"
-    "          float denseT = val * solidFade;\n"
-    "          fogT = denseT * 0.65;\n"
-    "          brightTSaved = 0.0;\n"
-    "          regExtra = extra;\n"
-    "          float darkPow = pow(extra, 1.00);\n"
-    "          float darkCPow = pow(extra, 1.05);\n"
-    "          float darkBump = 3.5 * smoothstep(0.0, 0.16, extra) * (1.0 - smoothstep(0.22, 0.38, extra));\n"
-    "          float emBase = (34.0 + darkBump) / 255.0;\n"
-    "          float3 darkEm = lerp(float3(emBase, emBase, emBase), col.rgb, pow(extra, 1.5));\n"
-    "          float darkTrans = lerp(0.59, 0.0, darkPow);\n"
-    "          float darkLift = lerp(0.55, 0.0, extra);\n"
-    "          float darkChroma = lerp(1.05, 0.0, darkCPow);\n"
-    "          emission = darkEm;\n"
-    "          transmittance = lerp(darkTrans, min(darkTrans, 0.24), denseT);\n"
-    "          lift = lerp(darkLift, 0.10, denseT);\n"
-    "          chromaGain = lerp(darkChroma, 0.55, denseT);\n"
-    "          darkAdGlareW = (1.0 - extra);\n"
-    "          contourStr = 0.88; contourDirAmt = 1.0; bevelShadowStr = 0.036;\n"
-    "          glintLum = 1.6; glintFaceGain = 0.0; glintVib = 2.85;\n"
-    "        } else if (is_inverting && ad_slotted) {\n"
-    "          float darkMix = val * solidFade;\n"
-    "          fogT = 0.0;\n"
-    "          darkMixSaved = darkMix;\n"
-    "          float extra = saturate((baseDens - 0.404) / (1.0 - 0.404));\n"
-    "          float lightPow = pow(extra, 1.35);\n"
-    "          float lightBaseDens = lerp(0.525, 1.0, lightPow);\n"
-    "          float darkDens = baseDens;\n"
-    "          float darkExtra = saturate((darkDens - 0.404) / (1.0 - 0.404));\n"
-    "          regExtra = lerp(extra, darkExtra, darkMix);\n"
-    "          float darkPow = pow(darkExtra, 1.00);\n"
-    "          float darkCPow = pow(darkExtra, 1.05);\n"
-    "          float darkBump = 3.5 * smoothstep(0.0, 0.16, darkExtra) * (1.0 - smoothstep(0.22, 0.38, darkExtra));\n"
-    "          float darkEmBase = (34.0 + darkBump) / 255.0;\n"
-    "          float3 lightEm = lerp(float3(253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0), col.rgb, extra) * lightBaseDens;\n"
-    "          float3 darkEm = lerp(float3(darkEmBase, darkEmBase, darkEmBase), float3(32.0 / 255.0, 32.0 / 255.0, 32.0 / 255.0), pow(darkExtra, 1.5));\n"
-    "          float lightLift = lerp(0.04, 0.14, smoothstep(0.0, 0.16, extra)) * (1.0 - smoothstep(0.40, 0.95, extra));\n"
-    "          emission = lerp(lightEm, darkEm, darkMix);\n"
-    "          transmittance = lerp(1.0 - lightBaseDens, lerp(0.59, 0.0, darkPow), darkMix);\n"
-    "          lift = lerp(lightLift, lerp(0.55, 0.0, darkExtra), darkMix);\n"
-    "          chromaGain = lerp(lerp(1.00, 0.0, lightPow), lerp(1.05, 0.0, darkCPow), darkMix);\n"
-    "          contourStr = lerp(0.43, 0.88, darkMix);\n"
-    "          contourDirAmt = lerp(0.77, 1.0, darkMix);\n"
-    "          bevelShadowStr = 0.036;\n"
-    "          glintLum = 1.6; glintFaceGain = 0.0; glintVib = 2.85;\n"
-    "        } else {\n"
-    "          float denseT = val * solidFade;\n"
-    "          fogT = denseT * 0.60;\n"
-    "          darkMixSaved = 0.0;\n"
-    "          float extra = saturate((baseDens - 0.404) / (1.0 - 0.404));\n"
-    "          regExtra = extra;\n"
-    "          float lightPow = pow(extra, 1.35);\n"
-    "          float lightBaseDens = lerp(0.525, 1.0, lightPow);\n"
-    "          float lightDens = lerp(lightBaseDens, max(lightBaseDens, 0.74), denseT);\n"
-    "          float lightLift = lerp(0.04, 0.14, smoothstep(0.0, 0.16, extra)) * (1.0 - smoothstep(0.40, 0.95, extra));\n"
-    "          emission = lerp(float3(253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0), col.rgb, extra) * lightDens;\n"
-    "          transmittance = 1.0 - lightDens;\n"
-    "          lift = lightLift * (1.0 - 0.5 * denseT);\n"
-    "          chromaGain = lerp(lerp(1.00, 0.0, lightPow), 0.55, denseT);\n"
-    "          contourStr = 0.43;\n"
-    "          contourDirAmt = 0.77;\n"
-    "          bevelShadowStr = 0.036;\n"
-    "          glintLum = 1.6; glintFaceGain = 0.0; glintVib = 2.85;\n"
-    "        }\n"
-    "      } else if (is_dark) {\n"
-    "        float darkDens = lerp(0.404, col.a, smoothstep(0.405, 0.46, col.a));\n"
-    "        float extra = saturate((darkDens - 0.404) / (1.0 - 0.404));\n"
-    "        regExtra = extra;\n"
-    "        float darkPow = pow(extra, 1.00);\n"
-    "        float darkCPow = pow(extra, 1.05);\n"
-    "        float darkBump = 3.5 * smoothstep(0.0, 0.16, extra) * (1.0 - smoothstep(0.22, 0.38, extra));\n"
-    "        float emBase = (34.0 + darkBump) / 255.0;\n"
-    "        emission = lerp(float3(emBase, emBase, emBase), col.rgb, pow(extra, 1.5));\n"
-    "        transmittance = lerp(0.59, 0.0, darkPow);\n"
-    "        lift = lerp(0.55, 0.0, extra);\n"
-    "        chromaGain = lerp(1.05, 0.0, darkCPow);\n"
-    "        contourStr = 0.88; contourDirAmt = 1.0; bevelShadowStr = 0.036;\n"
-    "        glintLum = 1.6; glintFaceGain = 0.0; glintVib = 2.85;\n"
-    "      } else {\n"
-    "        float baseDens = lerp(0.404, col.a, smoothstep(0.405, 0.46, col.a));\n"
-    "        float extra = saturate((baseDens - 0.404) / (1.0 - 0.404));\n"
-    "        regExtra = extra;\n"
-    "        float lightPow = pow(extra, 1.35);\n"
-    "        float lightDens = lerp(0.525, 1.0, lightPow);\n"
-    "        emission = lerp(float3(253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0), col.rgb, extra) * lightDens;\n"
-    "        transmittance = 1.0 - lightDens;\n"
-    "        lift = lerp(0.04, 0.14, smoothstep(0.0, 0.16, extra)) * (1.0 - smoothstep(0.40, 0.95, extra));\n"
-    "        chromaGain = lerp(1.00, 0.0, lightPow);\n"
-    "        contourStr = 0.43; contourDirAmt = 0.77; bevelShadowStr = 0.036;\n"
-    "        glintLum = 1.6; glintFaceGain = 0.0; glintVib = 2.85;\n"
-    "      }\n"
-    "    }\n"
-    "    [branch] if (regMix > 0.001 && fogT > 0.001) {\n"
-    "      float2 fc = sampleBase + disp;\n"
-    "      float rD = lerp(3.2, 4.2, fogT);\n"
-    "      float3 s1 = backdrop(fc + float2( rD,  rD));\n"
-    "      float3 s2 = backdrop(fc + float2(-rD,  rD));\n"
-    "      float3 s3 = backdrop(fc + float2( rD, -rD));\n"
-    "      float3 s4 = backdrop(fc + float2(-rD, -rD));\n"
-    "      float3 lowC = (refractColor * 2.0 + s1 + s2 + s3 + s4) * (1.0 / 6.0);\n"
-    "      float interior = (bevel > 0.001) ? smoothstep(0.30 * bevel, 0.85 * bevel, inward) : 1.0;\n"
-    "      float dampW = interior * (fogT * 0.72) * regMix;\n"
-    "      refractColor = lerp(refractColor, lowC, dampW);\n"
-    "    }\n"
-    "    if (regMix > 0.0 && regMix < 1.0) {\n"
-    "      emission = lerp(float3(0.1255, 0.1255, 0.1255), emission, regMix);\n"
-    "      transmittance = lerp(0.95, transmittance, regMix);\n"
-    "      lift = lerp(0.0, lift, regMix);\n"
-    "      chromaGain = lerp(1.06, chromaGain, regMix);\n"
-    "      contourStr = lerp(0.0, contourStr, regMix);\n"
-    "      contourDirAmt = lerp(0.77, contourDirAmt, regMix);\n"
-    "      bevelShadowStr = lerp(0.0, bevelShadowStr, regMix);\n"
-    "      glintLum = lerp(1.35, glintLum, regMix);\n"
-    "      glintFaceGain = lerp(0.25, glintFaceGain, regMix);\n"
-    "      glintVib = lerp(1.5, glintVib, regMix);\n"
-    "    }\n"
-    "    float3 rawRefractColor = refractColor;\n"
-    "    float3 extRimEnv = refractColor;\n"
-    "    float extRimValid = 0.0;\n"
-    "    float extBlurT = 0.0;\n"
-    "    float extDensFade = 1.0 - smoothstep(0.35, 0.85, regExtra);\n"
-    "    float extRadLen = length(extSpineVec);\n"
-    "    float2 extRadDir = extRadLen > 0.001 ? extSpineVec / extRadLen : float2(0.0, 1.0);\n"
-    "    [branch] if (regMix > 0.001 && solidFade > 0.001 && extDensFade > 0.001 && colChroma < 0.16 && inward < 76.0) {\n"
-    "      float extBlur = max(I.prm.w, 0.0);\n"
-    "      float extRefrSigned = min(I.pd.y, I.pd.y * (1.0 + abs(I.pd.z)));\n"
-    "      float extRefrGate = smoothstep(-1.0, 0.0, I.pd.y);\n"
-    "      float extMaxReach = max(3.0 * extBlur + extRefrSigned - 2.0, 0.0) * extRefrGate;\n"
-    "      [branch] if (extMaxReach > 1.0) {\n"
-    "        extBlurT = smoothstep(2.0, 10.0, extBlur);\n"
-    "        float extBaseValid = smoothstep(1.0, 4.0, extMaxReach) * extDensFade * extRefrGate;\n"
-    "        float extTintGate = 1.0 - smoothstep(0.08, 0.16, colChroma);\n"
-    "        float diffTail = exp(-max(inward - 2.0, 0.0) / 30.0) * (1.0 - smoothstep(52.0, 76.0, inward));\n"
-    "        float radCenterGate = smoothstep(0.18, 0.55, extRadLen / max(halfMinor, 1.0));\n"
-    "        float wideGate = smoothstep(4.0, 10.0, extBlur) * smoothstep(24.0, 48.0, halfMinor) * diffTail * radCenterGate;\n"
-    "        [branch] if (wideGate > 0.001) {\n"
-    "          float2 rDir = extRadDir;\n"
-    "          float2 tDir = float2(-rDir.y, rDir.x);\n"
-    "          float dOutNear = inward + min(lerp(10.0, 22.0, extBlurT), extMaxReach * 0.60);\n"
-    "          float dOutFar  = inward + min(lerp(18.0, 40.0, extBlurT), extMaxReach * 0.88);\n"
-    "          float spread   = min(14.0 + 0.36 * inward, extMaxReach * 0.45);\n"
-    "          float dBack    = min(lerp(10.0, 22.0, extBlurT), extMaxReach * 0.45);\n"
-    "          float3 wNear = backdrop(p + rDir * dOutNear);\n"
-    "          float3 wFarL = backdrop(p + rDir * dOutFar - tDir * spread);\n"
-    "          float3 wFarR = backdrop(p + rDir * dOutFar + tDir * spread);\n"
-    "          float3 wBack = backdrop(p - rDir * dBack);\n"
-    "          float3 wideAmb = wNear * 0.24 + (wFarL + wFarR) * 0.32 + wBack * 0.12;\n"
-    "          float ambDelta = smoothstep(0.008, 0.052, length(wideAmb - refractColor));\n"
-    "          float ambY = luma(wideAmb);\n"
-    "          float3 ambCh = wideAmb - ambY.xxx;\n"
-    "          float ambChLen = length(ambCh);\n"
-    "          float refY = luma(refractColor);\n"
-    "          float refChLen = length(refractColor - refY.xxx);\n"
-    "          float neutralRefGate = 1.0 - smoothstep(0.06, 0.16, refChLen);\n"
-    "          float regDarkAmb = is_dark ? (1.0 - brightTSaved) : darkMixSaved;\n"
-    "          float lightHeadroom = min(refY + 0.036 * diffTail * smoothstep(0.01, 0.08, ambChLen) * neutralRefGate, lerp(0.995, 0.945, smoothstep(0.015, 0.08, ambChLen)));\n"
-    "          float lightAmbY = clamp(lightHeadroom, 0.0, 0.995);\n"
-    "          float3 lightAmbD = ambCh * lerp(1.00, 1.48, diffTail * neutralRefGate);\n"
-    "          float sLA = 1.0;\n"
-    "          if (lightAmbD.r > 0.0001) sLA = min(sLA, (1.0 - lightAmbY) / lightAmbD.r); else if (lightAmbD.r < -0.0001) sLA = min(sLA, lightAmbY / (-lightAmbD.r));\n"
-    "          if (lightAmbD.g > 0.0001) sLA = min(sLA, (1.0 - lightAmbY) / lightAmbD.g); else if (lightAmbD.g < -0.0001) sLA = min(sLA, lightAmbY / (-lightAmbD.g));\n"
-    "          if (lightAmbD.b > 0.0001) sLA = min(sLA, (1.0 - lightAmbY) / lightAmbD.b); else if (lightAmbD.b < -0.0001) sLA = min(sLA, lightAmbY / (-lightAmbD.b));\n"
-    "          float3 lightAmbTarget = saturate(lightAmbY.xxx + lightAmbD * saturate(sLA));\n"
-    "          float darkAmbY = clamp(lerp(refY, ambY, 0.65) + 0.024 * diffTail * smoothstep(0.01, 0.08, ambChLen), 0.0, 0.995);\n"
-    "          float3 darkAmbD = ambCh * lerp(0.90, 1.12, diffTail);\n"
-    "          float sDA = 1.0;\n"
-    "          if (darkAmbD.r > 0.0001) sDA = min(sDA, (1.0 - darkAmbY) / darkAmbD.r); else if (darkAmbD.r < -0.0001) sDA = min(sDA, darkAmbY / (-darkAmbD.r));\n"
-    "          if (darkAmbD.g > 0.0001) sDA = min(sDA, (1.0 - darkAmbY) / darkAmbD.g); else if (darkAmbD.g < -0.0001) sDA = min(sDA, darkAmbY / (-darkAmbD.g));\n"
-    "          if (darkAmbD.b > 0.0001) sDA = min(sDA, (1.0 - darkAmbY) / darkAmbD.b); else if (darkAmbD.b < -0.0001) sDA = min(sDA, darkAmbY / (-darkAmbD.b));\n"
-    "          float3 darkAmbTarget = saturate(darkAmbY.xxx + darkAmbD * saturate(sDA));\n"
-    "          float3 ambTarget = lerp(lightAmbTarget, darkAmbTarget, regDarkAmb);\n"
-    "          float ambStr = lerp(0.48, 0.30, regDarkAmb) * neutralRefGate;\n"
-    "          float ambW = ambStr * wideGate * extBaseValid * extTintGate * solidFade * regMix * ambDelta * bgA;\n"
-    "          refractColor = lerp(refractColor, ambTarget, ambW);\n"
-    "        }\n"
-    "        [branch] if (need_grad && inward < 1.3) {\n"
-    "          float2 rimDirRaw = lerp(surfaceNormal, extRadDir, 0.36 * extBlurT);\n"
-    "          float rimDirLen = length(rimDirRaw);\n"
-    "          float2 rimDir = rimDirLen > 0.001 ? rimDirRaw / rimDirLen : surfaceNormal;\n"
-    "          float2 pEdge = p + surfaceNormal * inward;\n"
-    "          float dRimNear = min(lerp(6.5, 18.0, extBlurT), extMaxReach);\n"
-    "          float dRimFar  = min(lerp(10.0, 38.0, extBlurT), extMaxReach);\n"
-    "          float3 rNear = backdrop(pEdge + rimDir * dRimNear);\n"
-    "          float3 rFar  = backdrop(pEdge + rimDir * dRimFar);\n"
-    "          extRimEnv = lerp(rNear, rFar, lerp(0.42, 0.72, extBlurT));\n"
-    "          extRimValid = extBaseValid * shortening * bgA;\n"
-    "        }\n"
-    "      }\n"
-    "    }\n"
-    "    float tintDarkEnv = (1.0 - smoothstep(0.18, 0.55, luma(refractColor))) * bgA;\n"
-    "    float regDarkContour = tintDarkEnv * max(is_dark ? 1.0 : darkMixSaved, smoothstep(0.08, 0.16, colChroma));\n"
-    "    float regExtContour = lerp(0.34, 0.85, regDarkContour) * solidFade;\n"
-    "    contourStr = lerp(contourStr, regExtContour, regMix);\n"
-    "#endif\n"
-    "    float Y = luma(refractColor);\n"
-    "    float transLum = saturate(Y * (1.0 + lift * (1.0 - Y)));\n"
-    "    float Lt = saturate(transLum * transmittance);\n"
-    "    float darkKneeW = 0.0;\n"
-    "    float baseLum = Lt;\n"
-    "    float kneeScale = 1.0;\n"
-    "#if MB_HAS_REG_LIQUID\n"
-    "    float regDarkOpt = is_dark ? 1.0 : darkMixSaved;\n"
-    "    // Symmetric monotonic p=4 gentle-knee for non-adaptive Regular overlays (extra > 0.09, e.g. 0x80 Menu/Alert, 0xCC Sheet/Drawer):\n"
-    "    // - Dark overlays (regDarkOpt=1): caps Lt at Lcap=0.295*(1-regExtra) (0x80 Lcap=0.247 -> pure white ~99/255, gray97 ~89/255 vs native 86) while softer chroma knee preserves vivid iOS 27.0 color bleed.\n"
-    "    // - Light overlays (regDarkOpt=0): floors darkness D=max(transmittance-Lt,0) at Dcap=0.205 -> pure black ~202/255 with continuous grayscale translucency.\n"
-    "    // Branchless C1 blend: strictly monotonic in Y and col.a, zero change to 0x67 controls (at frost=0, normal contrast) or adaptive glass.\n"
-    "    float overlayKnee = smoothstep(0.09, 0.16, regExtra) * regMix * (is_adaptive ? 0.0 : 1.0);\n"
-    "    darkKneeW = overlayKnee * regDarkOpt;\n"
-    "    [branch] if (overlayKnee > 0.0) {\n"
-    "      float lightKneeW = overlayKnee * (1.0 - regDarkOpt) * bgA;\n"
-    "      float kt = transLum * 2.0;\n"
-    "      float kt2 = kt * kt;\n"
-    "      float kDenom = 1.0 + kt2 * kt2;\n"
-    "      float kInv = pow(kDenom, -0.25);\n"
-    "      float Lc = Lt * kInv;\n"
-    "      float D = max(transmittance - Lt, 0.0);\n"
-    "      float dt = D / 0.205;\n"
-    "      float dt2 = dt * dt;\n"
-    "      float dInv = pow(1.0 + dt2 * dt2, -0.25);\n"
-    "      float Dc = D * dInv;\n"
-    "      baseLum = Lt + (Lc - Lt) * darkKneeW + (max(transmittance - Dc, 0.0) - Lt) * lightKneeW;\n"
-    "      float darkKS = pow(kDenom, -0.075);\n"
-    "      kneeScale = 1.0 + (darkKS - 1.0) * darkKneeW + (dInv - 1.0) * lightKneeW;\n"
-    "    }\n"
-    "#endif\n"
-    "    float3 chromaVec = (refractColor - Y.xxx) * (chromaGain * abs(I.prm.z) * kneeScale);\n"
-    "#if MB_HAS_REG_LIQUID\n"
-    "    if (darkAdGlareW > 0.001) {\n"
-    "      if (baseLum > 0.18) {\n"
-    "        float over = baseLum - 0.18;\n"
-    "        float capped = 0.18 + 0.115 * (over / (over + 0.115));\n"
-    "        float newLum = lerp(baseLum, capped, darkAdGlareW);\n"
-    "        chromaVec *= (newLum / max(baseLum, 0.0001));\n"
-    "        baseLum = newLum;\n"
-    "      }\n"
-    "      float3 testRaw = emission + baseLum.xxx + chromaVec;\n"
-    "      float peak = max(testRaw.r, max(testRaw.g, testRaw.b));\n"
-    "      if (peak > 0.44) {\n"
-    "        float lum0 = luma(emission) + baseLum;\n"
-    "        float s = saturate((0.44 - lum0) / max(peak - lum0, 0.0001));\n"
-    "        chromaVec *= lerp(1.0, s, darkAdGlareW);\n"
-    "      }\n"
-    "    }\n"
-    "#endif\n"
-    "    float3 transmittedColor = baseLum.xxx + chromaVec;\n"
-    "    float3 rawBase = emission + transmittedColor;\n"
-    "    // Exact Wave 3 legacy mapping for zero-veil lenses (col.a == 0); channel-clamped saturation for Clear glass\n"
-    "    float maxC = max(rawBase.r, max(rawBase.g, rawBase.b));\n"
-    "    float3 legacyBase = rawBase;\n"
-    "    if (maxC > 1.0) {\n"
-    "      float lumL = clamp(luma(emission) + baseLum, 0.0, 0.999);\n"
-    "      float sL = saturate((1.0 - lumL) / max(maxC - lumL, 0.0001));\n"
-    "      legacyBase = lumL.xxx + (rawBase - lumL.xxx) * sL;\n"
-    "    }\n"
-    "    legacyBase = saturate(legacyBase);\n"
-    "    float clearClampW = smoothstep(0.005, 0.102, col.a);\n"
-    "    float3 baseColor = lerp(legacyBase, saturate(rawBase), clearClampW);\n"
-    "#if MB_HAS_REG_LIQUID\n"
-    "    if (regMix > 0.001 && (maxC > 1.0 || min(rawBase.r, min(rawBase.g, rawBase.b)) < 0.0)) {\n"
-    "      float lumR = clamp(luma(emission) + baseLum, 0.001, 0.999);\n"
-    "      float3 dC = rawBase - lumR.xxx;\n"
-    "      float s = 1.0;\n"
-    "      if (dC.r > 0.0001) s = min(s, (1.0 - lumR) / dC.r);\n"
-    "      else if (dC.r < -0.0001) s = min(s, lumR / (-dC.r));\n"
-    "      if (dC.g > 0.0001) s = min(s, (1.0 - lumR) / dC.g);\n"
-    "      else if (dC.g < -0.0001) s = min(s, lumR / (-dC.g));\n"
-    "      if (dC.b > 0.0001) s = min(s, (1.0 - lumR) / dC.b);\n"
-    "      else if (dC.b < -0.0001) s = min(s, lumR / (-dC.b));\n"
-    "      float3 regProjected = saturate(lumR.xxx + dC * saturate(s));\n"
-    "      float projMix = lerp(0.25, lerp(0.08, 0.35, regDarkOpt), smoothstep(0.08, 0.16, regExtra));\n"
-    "      float3 regMapped = lerp(saturate(rawBase), regProjected, projMix);\n"
-    "      baseColor = lerp(baseColor, regMapped, regMix);\n"
-    "    }\n"
-    "#endif\n"
-    "    float holeTrans = is_dark ? min(transmittance, lerp(0.295, 0.247, darkKneeW)) : transmittance;\n"
-    "    float ga = (gmisc.y > 0.5) ? (1.0 - (1.0 - bgA) * saturate(holeTrans)) : 1.0;\n"
-    "    // Honor explicit chromatic tints (non-neutral) if a caller requests colored liquid glass\n"
-    "#if MB_HAS_TAIL\n"
-    "    bool isTailBubble = (k < -0.5);\n"
-    "#else\n"
-    "    bool isTailBubble = false;\n"
-    "#endif\n"
-    "    float prominentT = smoothstep(0.81, 0.85, col.a);\n"
-    "    if (colChroma > 0.08 && col.a > 0.001) {\n"
-    "      float tintW = col.a <= 0.40\n"
-    "        ? col.a * 1.15\n"
-    "        : lerp(0.46, 0.98, smoothstep(0.40, 0.58, col.a));\n"
-    "      float3 prominentBase = lerp(baseColor, col.rgb, tintW);\n"
-    "      float prominentGa = lerp(ga, 1.0, tintW);\n"
-    "#if MB_HAS_TAIL\n"
-    "      if (isTailBubble && prominentT < 0.999) {\n"
-    "        float tClear = 1.0 - smoothstep(0.54, 0.60, col.a);\n"
-    "        float3 refChroma = refractColor - Y.xxx;\n"
-    "        float3 clearGlass = saturate(col.rgb * (0.635 + 0.375 * saturate(Y)) + refChroma * 0.24);\n"
-    "        float regTintW = (col.a <= 0.65)\n"
-    "          ? clamp(col.a * (0.67 / 0.65), 0.0, 0.67)\n"
-    "          : lerp(0.67, 0.99, saturate((col.a - 0.65) / 0.15));\n"
-    "        float3 darkFrost = float3(34.0 / 255.0, 34.0 / 255.0, 34.0 / 255.0) + refractColor * 0.59;\n"
-    "        float3 lightFrost = float3(253.0 / 255.0, 253.0 / 255.0, 253.0 / 255.0) * 0.525 + refractColor * 0.475;\n"
-    "        float3 frostedBase = lerp(darkFrost, lightFrost, smoothstep(0.20, 0.65, Y));\n"
-    "        float3 regGlass = saturate(lerp(frostedBase, col.rgb, regTintW) + refChroma * lerp(0.14, 0.06, saturate((col.a - 0.65) / 0.15)));\n"
-    "        float3 glassColor = lerp(regGlass, clearGlass, tClear);\n"
-    "        float glassGa = lerp(ga, 1.0, saturate(lerp(regTintW, col.a * 1.40, tClear)));\n"
-    "        baseColor = lerp(glassColor, prominentBase, prominentT);\n"
-    "        ga = lerp(glassGa, prominentGa, prominentT);\n"
-    "      } else {\n"
-    "        baseColor = prominentBase;\n"
-    "        ga = prominentGa;\n"
-    "      }\n"
-    "#else\n"
-    "      baseColor = prominentBase;\n"
-    "      ga = prominentGa;\n"
-    "#endif\n"
-    "    }\n"
-    "    float spot = 0.0;\n"
-    "    if (spot_raw > 0.5) {\n"
-    "      float q = spot_raw - 1.0;\n"
-    "      float qx = floor(q * 0.000244140625);\n"
-    "      float qy = q - qx * 4096.0;\n"
-    "      float2 gp = I.rect.xy + float2(qx * 0.5 - 256.0, qy * 0.5 - 256.0);\n"
-    "      float gr = max(min(I.rect.z, I.rect.w) * 1.5, 64.0);\n"
-    "      spot = 1.0 - smoothstep(gr * 0.1, gr, length(p - gp));\n"
-    "      float spotAmt = ((isTailBubble && colChroma > 0.08 && prominentT < 0.999) ? 0.16 : 0.08) * spot;\n"
-    "      baseColor = saturate(baseColor + spotAmt.xxx);\n"
-    "    }\n"
-    "    float2 rn = float2(0.0, 0.0);\n"
-    "    float tangency = 0.0;\n"
-    "    [branch] if (need_grad) {\n"
-    "      float2 la = gmisc.zw;\n"
-    "      rn = float2(\n"
-    "        surfaceNormal.x * la.x + surfaceNormal.y * la.y,\n"
-    "        -surfaceNormal.x * la.y + surfaceNormal.y * la.x\n"
-    "      );\n"
-    "      tangency = abs(rn.x);\n"
-    "    }\n"
-    "    float3 result = baseColor;\n"
-    "    // (a) Inner bevel shadow (subtracts only transmittedColor; lightFacing = -rn.y)\n"
-    "    if (bevelShadowStr >= 0.001 && inward < 23.0) {\n"
-    "      float lightFacing = -rn.y;\n"
-    "      float shadowShift = 6.0 * lightFacing;\n"
-    "      float penumbra = 2.0 * shadowShift;\n"
-    "      float bevelLeading = penumbra > 0.001 ? smoothstep(0.0, penumbra, inward) : 1.0;\n"
-    "      float bevelFalloff = 1.0 - smoothstep(0.0, 16.0, inward - shadowShift);\n"
-    "      float wrappedFacing = smoothstep(0.0, 1.0, lightFacing * 0.5 + 0.5);\n"
-    "      float bevelDir = lerp(1.0, wrappedFacing, 0.5);\n"
-    "      float bevelShadow = saturate(bevelLeading * bevelFalloff * bevelDir * bevelShadowStr);\n"
-    "      result = max(result - transmittedColor * bevelShadow, float3(0.0, 0.0, 0.0));\n"
-    "    }\n"
-    "    // (b) Glint (clear glass top/bottom specular rim + unified bevel wall for Glass::clear)\n"
-    "    float clearVeilC = smoothstep(0.005, 0.102, col.a);\n"
-    "    if (I.c2.x > 0.01 && inward < 6.0 && regMix < 0.999) {\n"
-    "      float glintProfile = lerp(\n"
-    "                         saturate(1.0 - inward / 1.2) + 0.21 * saturate(1.0 - inward / 4.8),\n"
-    "                         saturate(1.0 - inward / 1.35) + 0.24 * saturate(1.0 - inward / 5.5),\n"
-    "                         clearVeilC);\n"
-    "      float dirLobe = pow(max(1.0 - tangency, 0.0), lerp(0.85, 1.35, clearVeilC));\n"
-    "      float lobe = lerp(lerp(0.30, 0.08, clearVeilC), 1.0, dirLobe);\n"
-    "#if MB_HAS_CLEAR_LIQUID\n"
-    "      float tabRimAmt = droplet * (isRoleTab ? clamp((abs(I.pd.z) - 0.04) / 0.12, 0.0, 1.0) : 0.0);\n"
-    "      float glintGain = max(0.58 * clearVeilC, 0.44 * tabRimAmt);\n"
-    "#else\n"
-    "      float glintGain = 0.58 * clearVeilC;\n"
-    "#endif\n"
-    "      float glint = saturate(I.c2.x * glintGain * lobe * glintProfile + spot * 0.08 * glintProfile) * (1.0 - regMix);\n"
-    "      float resLum = luma(result);\n"
-    "      float3 glintTarget = glintLum.xxx + result * glintFaceGain + (result - resLum.xxx) * glintVib;\n"
-    "      result = saturate(lerp(result, glintTarget, glint));\n"
-    "      ga = lerp(ga, 1.0, glint);\n"
-    "    }\n"
-    "    float clrWallW = clearVeilC * (1.0 - regMix);\n"
-    "    if (clrWallW > 0.001 && inward < 4.0) {\n"
-    "      float clrAcross = pow(max(1.0 - rn.y * rn.y, 0.0), 1.8);\n"
-    "      float clrInvS = 1.0 / max(scale, 1.0);\n"
-    "      float clrW0 = lerp(max(0.20, 0.50 * clrInvS), max(0.28, 0.75 * clrInvS), clrAcross);\n"
-    "      float clrL  = lerp(0.06, 0.12, clrAcross);\n"
-    "      float clrCov = mb_bevel_cov(sd_px, scale, clrW0, clrL);\n"
-    "      float clrHair = saturate(clrCov / max(materialAlpha, 0.001)) * clrAcross * clrWallW;\n"
-    "      if (clrHair > 0.001) {\n"
-    "        float3 clrEnv = backdrop(p + surfaceNormal * 1.2);\n"
-    "        float clrBrightGate = smoothstep(0.55, 0.90, luma(clrEnv)) * 0.55;\n"
-    "        float3 clrWall = pow(max(clrEnv, float3(1e-6, 1e-6, 1e-6)), float3(1.75, 1.75, 1.75)) * 0.695;\n"
-    "        result = lerp(result, clrWall, clrHair * clrBrightGate);\n"
-    "      }\n"
-    "    }\n"
-    "#if MB_HAS_REG_LIQUID\n"
-    "    if (regMix > 0.001) {\n"
-    "      float regDark = is_dark ? 1.0 : darkMixSaved;\n"
-    "      float regDarkRim = regDark * tintDarkEnv;\n"
-    "      float tintChroma = smoothstep(0.08, 0.16, colChroma);\n"
-    "      if (I.c2.x > 0.01 && inward < 12.0 && solidFade > 0.001) {\n"
-    "        float along = -rn.y;\n"
-    "        float lit = max(along, 0.0);\n"
-    "        float opp = max(-along, 0.0);\n"
-    "        float lit2 = lit * lit;\n"
-    "        float opp2 = opp * opp;\n"
-    "        float diagPos = max(rn.x * rn.y, 0.0) * 2.0;\n"
-    "        float diagNeg = max(-rn.x * rn.y, 0.0) * 2.0;\n"
-    "        float regLobe = 1.0 * (lit2 * lit2) + lerp(0.96, 0.94, regDark) * (opp2 * opp2) + lerp(0.22, 0.30, regDark) * (diagPos * diagPos) + lerp(0.18, 0.24, regDark) * (diagNeg * diagNeg) + 0.06 * regDark;\n"
-    "        float regCore = exp(-max(0.0, inward - 0.15) / 0.55);\n"
-    "        float regTailLight = exp(-inward / 2.2);\n"
-    "        float regTailDark  = exp(-inward / 3.8);\n"
-    "        float regTail = lerp(regTailLight, regTailDark, regDark);\n"
-    "        float resY = luma(result);\n"
-    "        float regEaseLight = 1.0 / max(1.0 - 0.75 * resY, 0.25);\n"
-    "        float regEase = lerp(regEaseLight, pow(max(1.0 - resY, 0.0), 0.25), regDarkRim);\n"
-    "        float regRimGain = 1.0 * clamp(I.c2.x / 0.6, 0.0, 1.5);\n"
-    "        float regCoreW = lerp(0.21, 0.24, regDark) * (1.0 - tintChroma);\n"
-    "        float regTailW = lerp(0.030, 0.055, regDark) * (1.0 - tintChroma);\n"
-    "        float lipY = resY;\n"
-    "        if (inward < 3.0 && regDarkRim < 0.999 && tintChroma < 0.999) {\n"
-    "          float2 tang = float2(-surfaceNormal.y, surfaceNormal.x) * 3.0;\n"
-    "          float3 lt1 = backdrop(sampleBase + disp + tang);\n"
-    "          float3 lt2 = backdrop(sampleBase + disp - tang);\n"
-    "          float avgBgY = (Y + luma(lt1) + luma(lt2)) * (1.0 / 3.0);\n"
-    "          lipY = saturate(luma(emission) + saturate(avgBgY * (1.0 + lift * (1.0 - avgBgY)) * transmittance));\n"
-    "        }\n"
-    "        float brightLip = smoothstep(0.77, 0.92, lipY) * (1.0 - regDarkRim) * (1.0 - tintChroma);\n"
-    "        float lipProfile = exp(-max(0.0, inward - 0.70) / 0.55);\n"
-    "#if MB_HAS_TAIL\n"
-    "        float tailShort = (k < -0.5) ? shortening : 1.0;\n"
-    "#else\n"
-    "        float tailShort = 1.0;\n"
-    "#endif\n"
-    "        float regRim = (regRimGain * regLobe * (regEase * (regCoreW * regCore + regTailW * regTail) + 0.72 * brightLip * lipProfile) + spot * 0.10 * regCore) * solidFade * regMix * tailShort;\n"
-    "        float regDarkEff = is_dark ? (1.0 - brightTSaved) : darkMixSaved;\n"
-    "        float extRimCoreMask = 1.0 - smoothstep(0.55, 0.95, inward);\n"
-    "        float3 rimSrc = lerp(refractColor, extRimEnv, extRimValid * extRimCoreMask * (1.0 - tintChroma));\n"
-    "        float rimSrcY = luma(rimSrc);\n"
-    "        float3 rimSrcChroma = rimSrc - rimSrcY.xxx;\n"
-    "        float rimPeak = max(0.0, max(rimSrcChroma.r, max(rimSrcChroma.g, rimSrcChroma.b)));\n"
-    "        float extRimW = extRimValid * extRimCoreMask * (1.0 - tintChroma);\n"
-    "        float3 rimTarget = saturate((1.0 - rimPeak * 0.25 * extRimW).xxx + rimSrcChroma * lerp(1.0, lerp(1.12, 1.40, regDarkEff), extRimW));\n"
-    "        float3 neutralRimRes = lerp(result, rimTarget, saturate(regRim));\n"
-    "        float gaRim = lerp(ga, 1.0, saturate(regRim));\n"
-    "        if (extRimValid > 0.001 && inward < 1.2 && tintChroma < 0.999) {\n"
-    "          float extRimGate = smoothstep(0.0, 0.6, I.c2.x);\n"
-    "          float extDiff = smoothstep(0.02, 0.18, length(extRimEnv - rawRefractColor));\n"
-    "          float extLip = exp(-inward / 0.28) * (1.0 - smoothstep(0.65, 1.05, inward));\n"
-    "          float extDir = lerp(0.62, 1.0, min(abs(rn.y) * 1.15, 1.0));\n"
-    "          float extY = luma(extRimEnv);\n"
-    "          float3 extCh = extRimEnv - extY.xxx;\n"
-    "          float lightLum = clamp(lerp(0.985, extY, lerp(0.24, 0.14, extBlurT)), 0.84, 0.985);\n"
-    "          float3 lightD = extCh * lerp(0.95, 0.55, extBlurT);\n"
-    "          float sL = 1.0;\n"
-    "          if (lightD.r > 0.0001) sL = min(sL, (1.0 - lightLum) / lightD.r); else if (lightD.r < -0.0001) sL = min(sL, lightLum / (-lightD.r));\n"
-    "          if (lightD.g > 0.0001) sL = min(sL, (1.0 - lightLum) / lightD.g); else if (lightD.g < -0.0001) sL = min(sL, lightLum / (-lightD.g));\n"
-    "          if (lightD.b > 0.0001) sL = min(sL, (1.0 - lightLum) / lightD.b); else if (lightD.b < -0.0001) sL = min(sL, lightLum / (-lightD.b));\n"
-    "          float3 extReflLight = saturate(lightLum.xxx + lightD * saturate(sL));\n"
-    "          float darkLum = clamp(extY * 1.28 + 0.16, 0.0, 0.90);\n"
-    "          float3 darkD = extCh * lerp(2.15, 2.75, extBlurT);\n"
-    "          float sD = 1.0;\n"
-    "          if (darkD.r > 0.0001) sD = min(sD, (1.0 - darkLum) / darkD.r); else if (darkD.r < -0.0001) sD = min(sD, darkLum / (-darkD.r));\n"
-    "          if (darkD.g > 0.0001) sD = min(sD, (1.0 - darkLum) / darkD.g); else if (darkD.g < -0.0001) sD = min(sD, darkLum / (-darkD.g));\n"
-    "          if (darkD.b > 0.0001) sD = min(sD, (1.0 - darkLum) / darkD.b); else if (darkD.b < -0.0001) sD = min(sD, darkLum / (-darkD.b));\n"
-    "          float3 extReflDark = saturate(darkLum.xxx + darkD * saturate(sD));\n"
-    "          float3 extRefl = lerp(extReflLight, extReflDark, regDarkEff);\n"
-    "          float extMixW = clamp(lerp(lerp(0.65, 0.52, extBlurT), lerp(0.88, 0.86, extBlurT), regDarkEff) * extRimGate * extDir * extLip * extDiff * extRimValid * solidFade * regMix * (1.0 - tintChroma), 0.0, 0.90);\n"
-    "          neutralRimRes = lerp(neutralRimRes, extRefl, extMixW);\n"
-    "          gaRim = lerp(gaRim, 1.0, extMixW);\n"
-    "        }\n"
-    "        if (tintChroma > 0.001) {\n"
-    "          float stainedT = isTailBubble ? (1.0 - smoothstep(0.81, 0.85, col.a)) : 0.0;\n"
-    "          float lightEnv = smoothstep(0.45, 0.85, Y) * stainedT;\n"
-    "          float tintCore = exp(-inward / 0.80);\n"
-    "          float tintTail = exp(-inward / 3.2);\n"
-    "          float lightRimMask = lerp(1.0, smoothstep(0.38, 0.65, inward) * 0.40, lightEnv);\n"
-    "          float tintRimAmt = saturate(regRimGain * regLobe * (0.95 * tintCore + 0.12 * tintTail) * solidFade * regMix * tailShort * lightRimMask);\n"
-    "          float3 rLin = pow(max(result, float3(0.0, 0.0, 0.0)), float3(2.2, 2.2, 2.2));\n"
-    "          float brightTint = smoothstep(0.40, 0.70, resY);\n"
-    "          float tintAdd = lerp(0.007, 0.002, brightTint) * tintRimAmt;\n"
-    "          float3 tintLit = pow(saturate(rLin * (1.0 + lerp(1.05, 0.65, brightTint) * tintRimAmt) + tintAdd.xxx), float3(1.0 / 2.2, 1.0 / 2.2, 1.0 / 2.2));\n"
-    "          if (stainedT > 0.001) {\n"
-    "            float tReg = smoothstep(0.54, 0.62, col.a);\n"
-    "            float outerDarkW = (1.0 - smoothstep(0.28, 0.58, inward)) * lightEnv * solidFade * regMix;\n"
-    "            tintLit *= lerp(1.0, 0.86, outerDarkW);\n"
-    "            float tintPeak = smoothstep(0.38, 0.62, inward) * exp(-max(0.0, inward - 0.65) / 0.55);\n"
-    "            float tintEdge = exp(-inward / 0.55);\n"
-    "            float rimProfile = lerp(tintEdge, tintPeak, lightEnv);\n"
-    "            float rimStrength = lerp(1.0, 0.82, lightEnv);\n"
-    "            float rimAmt = clamp(regRimGain * (regLobe * 0.68 + 0.10) * rimProfile * rimStrength * solidFade * regMix * stainedT * tailShort, 0.0, 0.68);\n"
-    "            float specAdd = lerp(0.24, 0.12, tReg);\n"
-    "            float3 specCol = saturate(col.rgb * lerp(1.65, 1.45, tReg) + specAdd.xxx);\n"
-    "            tintLit = lerp(tintLit, specCol, rimAmt);\n"
-    "          }\n"
-    "          result = lerp(neutralRimRes, tintLit, tintChroma);\n"
-    "          ga = lerp(gaRim, lerp(ga, 1.0, tintRimAmt), tintChroma);\n"
-    "        } else {\n"
-    "          result = neutralRimRes;\n"
-    "          ga = gaRim;\n"
-    "        }\n"
-    "      }\n"
-    "    }\n"
-    "#endif\n"
-    "#if MB_HAS_DROPLET\n"
-    "    if (isModernDrop) {\n"
-    "      float backdropLuma = saturate(Y);\n"
-    "      float brightBg = smoothstep(0.35, 0.75, backdropLuma);\n"
-    "      float liftGain = isRoleLoupe ? 0.020 : (isRoleTab ? 0.025 : (isRoleSeg ? 0.014 : 0.098));\n"
-    "      float liftAdd = liftGain * pressAmt * (1.0 - backdropLuma);\n"
-    "      float3 dropRes = saturate(refractColor + liftAdd.xxx);\n"
-    "      float domeScale = clamp(I.rect.w / 38.4, 0.80, 1.35);\n"
-    "      float sizeGate = smoothstep(28.0, 36.0, I.rect.w);\n"
-    "      float roleVol = isRoleLoupe ? 0.0 : (isRoleSeg ? 0.65 : (isRoleTab ? lerp(0.32, 0.30, brightBg) : 1.0));\n"
-    "      float upperFace = smoothstep(-0.15, 0.85, -surfaceNormal.y);\n"
-    "      float qTop = (inward - 8.5 * domeScale) / (6.2 * domeScale);\n"
-    "      float topEnv = exp(-qTop * qTop) * upperFace * smoothstep(0.55, 1.80, inward);\n"
-    "      dropRes *= (1.0 - lerp(0.20, 0.082, brightBg) * roleVol * sizeGate * pressAmt * topEnv);\n"
-    "      float sideArc = pow(max(abs(surfaceNormal.x), 0.0), 1.6);\n"
-    "      float sideEnv = exp(-max(inward - 1.5, 0.0) / 4.2) * smoothstep(0.25, 1.20, inward);\n"
-    "      dropRes *= (1.0 - lerp(0.16, 0.065, brightBg) * (isRoleLoupe ? 0.0 : (isRoleSeg ? 0.55 : (isRoleTab ? lerp(0.25, 0.28, brightBg) : 1.0))) * sizeGate * pressAmt * sideArc * sideEnv);\n"
-    "      float lowerFace = smoothstep(0.10, 0.85, surfaceNormal.y);\n"
-    "      float lowEnv = exp(-max(inward - 2.0, 0.0) / 5.5) * smoothstep(0.50, 1.60, inward);\n"
-    "      float lowAdd = lerp(0.032, 0.025, brightBg) * lowerFace * lowEnv * (isRoleLoupe ? lerp(0.65, 0.45, brightBg) : (isRoleSeg ? 0.45 : (isRoleTab ? lerp(0.30, 0.60, brightBg) : 1.0))) * sizeGate * pressAmt;\n"
-    "      dropRes = saturate(dropRes + lowAdd.xxx);\n"
-    "      // iOS 27 3D crystal dome volume for lifted tab lens (1.4..13.5pt bevel wall + lower caustic; flat center >= 18pt)\n"
-    "      if (isRoleTab && tabRimS > 0.001 && pressAmt > 0.001 && inward < 14.0) {\n"
-    "        float wallBand = smoothstep(1.4, 4.2, inward) * (1.0 - smoothstep(8.2, 13.5, inward));\n"
-    "        float dirShade = lerp(0.38, 1.0, smoothstep(-0.55, 0.75, -surfaceNormal.y) * 0.62 + 0.38 * abs(surfaceNormal.x));\n"
-    "        dropRes *= (1.0 - lerp(0.14, 0.036, brightBg) * wallBand * dirShade * pressAmt * tabRimS);\n"
-    "        float botGlow = smoothstep(0.15, 0.90, surfaceNormal.y) * smoothstep(0.8, 2.6, inward) * (1.0 - smoothstep(5.0, 11.0, inward));\n"
-    "        float botAdd = lerp(0.044, 0.026, brightBg) * botGlow * pressAmt * tabRimS;\n"
-    "        dropRes = saturate(dropRes + botAdd.xxx);\n"
-    "      }\n"
-    "      // Stage A: Razor-thin inner 3D crystal specular rim (0.9pt crisp white crescent)\n"
-    "      bool isThinLens = isRoleTab || isRoleLoupe;\n"
-    "      if (pressAmt > 0.001 && inward < 12.0) {\n"
-    "        float litTop = max(-surfaceNormal.y, 0.0);\n"
-    "        float litBot = max(surfaceNormal.y, 0.0);\n"
-    "        float lobeFloor = isRoleTab ? lerp(0.10, 0.28, tabRimS) : (isRoleLoupe ? 0.14 : 0.05);\n"
-    "        float dirLobe = 0.96 * (litTop * litTop * litTop) + 1.00 * (litBot * litBot * litBot) + lobeFloor;\n"
-    "        float rimStart = isRoleSw ? 0.60 : 0.45;\n"
-    "        float rimPeak  = isRoleSw ? 0.95 : 0.75;\n"
-    "        float rimRise = smoothstep(rimStart, rimPeak, inward);\n"
-    "        float rimInset = max(inward - rimPeak, 0.0);\n"
-    "        float rimEnv = rimRise * (0.90 * exp(-rimInset / 0.36) + 0.12 * exp(-rimInset / 1.15));\n"
-    "        float tabRimBoost = isRoleTab ? lerp(0.28, 0.52, tabRimS) : (isRoleLoupe ? 0.34 : 0.24);\n"
-    "        float tabRimBright = isRoleTab ? lerp(0.34, 0.58, tabRimS) : (isRoleLoupe ? 0.34 : 0.14);\n"
-    "        float rimStr = lerp(tabRimBoost, tabRimBright, brightBg) * dirLobe * rimEnv * pressAmt;\n"
-    "        dropRes = lerp(dropRes, float3(1.0, 1.0, 1.0), saturate(rimStr));\n"
-    "      }\n"
-    "      // Stage B: Slim Apple-exact closed-form analytic 3D bevel wall (precision pearl-silver lip Y~214 on light)\n"
-    "      float across = pow(max(1.0 - surfaceNormal.y * surfaceNormal.y, 0.0), 1.35);\n"
-    "      float invS = 1.0 / max(scale, 1.0);\n"
-    "      float hsWall = clamp(halfMinor / 19.2, 0.72, 1.25);\n"
-    "      float w0_top = (isRoleSw ? 0.30 : (isThinLens ? lerp(0.18, 0.20, brightBg) : 0.24)) * hsWall;\n"
-    "      float w0_side = isThinLens ? max(0.24 * hsWall, 0.95 * invS) : max(0.52 * hsWall, 1.55 * invS);\n"
-    "      float w0_eff = lerp(w0_top, w0_side, across);\n"
-    "      float L_eff  = (isThinLens ? lerp(lerp(0.08, 0.13, across), lerp(0.10, 0.13, across), brightBg) : lerp(0.12, 0.42, across)) * hsWall;\n"
-    "      float wallCov = mb_bevel_cov(sd_px, scale, w0_eff, L_eff);\n"
-    "      float wallRaw = saturate(wallCov / max(materialAlpha, 0.001));\n"
-    "      float wallBlend = wallRaw * (isThinLens ? 0.82 : 0.94) * pressAmt;\n"
-    "      if (wallBlend > 0.001) {\n"
-    "        float3 envBg = backdrop(p + surfaceNormal * 1.2);\n"
-    "        float envY = luma(envBg);\n"
-    "        float envChroma = max(envBg.r, max(envBg.g, envBg.b)) - min(envBg.r, min(envBg.g, envBg.b));\n"
-    "        float brightEnv = smoothstep(0.35, 0.75, envY);\n"
-    "        float satEnv = smoothstep(0.10, 0.35, envChroma);\n"
-    "        float wallMix = isThinLens ? (wallRaw * lerp(lerp(0.62, 0.56, tabRimS), lerp(0.92, 0.76, tabRimS), brightEnv) * pressAmt) : wallBlend;\n"
-    "        float tabMulDark = lerp(0.50, 0.62, tabRimS);\n"
-    "        float tabMulBright = lerp(lerp(0.79, 0.72, across), lerp(0.84, 0.79, across), tabRimS);\n"
-    "        float neutralMul = isThinLens ? lerp(tabMulDark, tabMulBright, brightEnv) : lerp(0.26, lerp(0.80, 0.72, across), brightEnv);\n"
-    "        float3 neutralTint = envBg * neutralMul;\n"
-    "        float3 satTint = pow(max(envBg, float3(0.0001, 0.0001, 0.0001)), float3(1.25, 1.25, 1.25)) * lerp(0.72, 0.84, isRoleTab ? tabRimS : 0.0);\n"
-    "        dropRes = lerp(dropRes, lerp(neutralTint, satTint, satEnv), wallMix);\n"
-    "      }\n"
-    "      // Stage C: Segmented prismatic edge dispersion AFTER Stage B\n"
-    "      if (!isRoleLoupe && pressAmt > 0.001 && inward < 12.0 && abs(I.pd.z) > 0.005) {\n"
-    "        float chromaGate = smoothstep(0.005, 0.04, abs(I.pd.z));\n"
-    "        float pBand = smoothstep(0.45, 0.75, inward) * (1.0 - smoothstep(1.35, 2.20, inward)) * pressAmt * chromaGate * (1.0 - tabRimS);\n"
-    "        float hw = smoothstep(0.35, 0.85, abs(surfaceNormal.x));\n"
-    "        float3 pDark = lerp(float3(-0.025, 0.015, 0.045), float3(0.048, 0.012, -0.032), hw);\n"
-    "        float3 pLight = lerp(float3(-0.085, 0.0, 0.0), float3(-0.015, -0.075, -0.135), hw);\n"
-    "        float3 pAdd = lerp(pDark, pLight, brightBg);\n"
-    "        dropRes = saturate(dropRes + pAdd * pBand);\n"
-    "      }\n"
-    "      result = lerp(result, dropRes, droplet);\n"
-    "    } else if (is_drop) {\n"
-    "      float backdropLuma = saturate(Y);\n"
-    "      float brightBg = smoothstep(0.35, 0.75, backdropLuma);\n"
-    "      float liftGain = isRoleTab ? 0.025 : (isRoleSeg ? 0.008 : 0.101);\n"
-    "      float lensLift = liftGain * pressAmt * (1.0 - backdropLuma) * (1.0 - dropHairline);\n"
-    "      result = saturate(result + lensLift.xxx);\n"
-    "      float domeScale = clamp(I.rect.w / 38.0, 0.85, 1.35);\n"
-    "      float sizeGate = smoothstep(28.0, 36.0, I.rect.w);\n"
-    "      float upperFace = smoothstep(0.0, 0.75, -surfaceNormal.y);\n"
-    "      float qDome = (inward - 9.2 * domeScale) / (5.6 * domeScale);\n"
-    "      float domeEnv = exp(-qDome * qDome) * upperFace * smoothstep(0.65, 1.85, inward);\n"
-    "      float domeStr = lerp(0.196, 0.086, brightBg) * sizeGate;\n"
-    "      result *= (1.0 - domeStr * domeEnv * pressAmt);\n"
-    "      float lightSh = smoothstep(0.75, 1.80, inward) * (1.0 - smoothstep(4.5, 8.5, inward))\n"
-    "                    * upperFace * brightBg * sizeGate;\n"
-    "      result *= (1.0 - 0.032 * lightSh * pressAmt);\n"
-    "      if (pressAmt > 0.001 && inward < 12.0) {\n"
-    "        float along = surfaceNormal.y;\n"
-    "        float lit = max(along, 0.0);\n"
-    "        float opp = max(-along, 0.0);\n"
-    "        float lobe = 1.0 * (lit * lit * lit) + 1.0 * (opp * opp * opp) + 0.14;\n"
-    "        float insetPt = max(0.0, inward - 0.60);\n"
-    "        float core = exp(-insetPt / 0.48);\n"
-    "        float shoulder = exp(-insetPt / 1.8);\n"
-    "        float ease = pow(max(1.0 - saturate(luma(result)), 0.0), 0.30);\n"
-    "        float rimGain = isRoleSeg ? 0.85 : (isRoleTab ? 0.75 : 1.0);\n"
-    "        float rimLight = pressAmt * rimGain * lobe * ease * (0.205 * core + 0.025 * shoulder) * (1.0 - dropHairline);\n"
-    "        result = lerp(result, float3(1.0, 1.0, 1.0), saturate(rimLight));\n"
-    "      }\n"
-    "      if (isRoleSeg && pressAmt > 0.01) {\n"
-    "        float prismBand = smoothstep(0.40, 0.80, inward) * (1.0 - smoothstep(1.15, 1.85, inward))\n"
-    "                        * (1.0 - dropHairline) * pressAmt;\n"
-    "        if (prismBand > 0.001) {\n"
-    "          float hW = smoothstep(0.35, 0.85, abs(surfaceNormal.x));\n"
-    "          float3 rawD = lerp(float3(-0.045, 0.015, 0.030), float3(0.075, -0.015, -0.060), hW);\n"
-    "          float rawDL = luma(rawD);\n"
-    "          float3 darkPrism = (rawD - rawDL.xxx) * 0.60 * prismBand;\n"
-    "          float3 lightPrism = lerp(float3(-0.068, 0.0, 0.0), float3(-0.055, -0.148, -0.188), hW) * prismBand;\n"
-    "          float3 pD = lerp(darkPrism, lightPrism, brightBg);\n"
-    "          float sP = 1.0;\n"
-    "          if (pD.r > 0.0001) sP = min(sP, (1.0 - result.r) / pD.r); else if (pD.r < -0.0001) sP = min(sP, result.r / (-pD.r));\n"
-    "          if (pD.g > 0.0001) sP = min(sP, (1.0 - result.g) / pD.g); else if (pD.g < -0.0001) sP = min(sP, result.g / (-pD.g));\n"
-    "          if (pD.b > 0.0001) sP = min(sP, (1.0 - result.b) / pD.b); else if (pD.b < -0.0001) sP = min(sP, result.b / (-pD.b));\n"
-    "          result = saturate(result + pD * saturate(sP));\n"
-    "        }\n"
-    "      }\n"
-    "      if (dropHairline > 0.001) {\n"
-    "        float across = pow(max(1.0 - surfaceNormal.y * surfaceNormal.y, 0.0), 1.75);\n"
-    "        float shadeTB = lerp(0.047, 0.161, brightBg);\n"
-    "        float shadeEnds = lerp(0.063, 0.239, brightBg);\n"
-    "        float shade = lerp(shadeTB, shadeEnds, across) * pressAmt;\n"
-    "        result = max(result - (shade * dropHairline).xxx, float3(0.0, 0.0, 0.0));\n"
-    "      }\n"
-    "    }\n"
-    "#endif\n"
-    "    result = saturate(result + mb_dither(p * scale) / 255.0);\n"
-    "    // (c) External dark contour (iOS 27.0: Regular controls place their bevel contour strictly outside the silhouette so circles keep full geometric width)\n"
-    "    float extUseCov = ext_cov;\n"
-    "    float contourDir = lerp(1.0, tangency, contourDirAmt);\n"
-    "#if MB_HAS_REG_LIQUID\n"
-    "    if (outward > -0.5 && regMix > 0.001 && solidFade > 0.001) {\n"
-    "      float extAcross = pow(max(1.0 - rn.y * rn.y, 0.0), lerp(1.6, 2.2, regDarkContour));\n"
-    "      float extRegDir = lerp(lerp(0.30, 1.0, extAcross), extAcross, regDarkContour);\n"
-    "      float extW0 = lerp(0.28, 0.36, extAcross);\n"
-    "      float extL  = lerp(0.08, 0.14, extAcross);\n"
-    "      float regExtCov = mb_bevel_cov(outward, scale, extW0, extL);\n"
-    "      extUseCov = lerp(ext_cov, regExtCov, regMix);\n"
-    "      contourDir = lerp(contourDir, extRegDir, regMix);\n"
-    "    }\n"
-    "#endif\n"
-    "    float extTintSuppress = isTailBubble ? lerp(1.0 - smoothstep(0.08, 0.16, colChroma), 1.0, prominentT) : 1.0;\n"
-    "    float extA = extUseCov * contourStr * contourDir * extTintSuppress * I.c2.w;\n"
-    "    float visA = materialAlpha * I.c2.w;\n"
-    "    if (gmisc.y > 0.5) ga = max(ga, max(result.r, max(result.g, result.b)));\n"
-    "    return float4(result * visA, saturate(visA * ga + extA)) * cover;\n"
-    "  }\n"
-    "  if (kind == 8) {\n"
-    "    float4 s_rr = max(max(abs(I.rr.x), abs(I.rr.y)), max(abs(I.rr.z), abs(I.rr.w))) > 0.0 ? I.rr : I.prm.xxxx;\n"
-    "    float d = sd_rr(p, I.rect, s_rr);\n"
-    "    float materialAlpha = saturate(0.5 - d * scale);\n"
-    "    if (materialAlpha < 0.005) discard;\n"
-    "    float halfMinor = max(min(I.rect.z, I.rect.w) * 0.5, 1.0);\n"
-    "    float inward = max(-d, 0.0);\n"
-    "    float rawBevel = max(I.c2.y, 0.0);\n"
-    "    float rawAmount = max(I.c2.z, 0.0);\n"
-    "    float lensScale = min(1.0, halfMinor / max(rawBevel, 0.001));\n"
-    "    float bevel = rawBevel * lensScale;\n"
-    "    float amount = rawAmount * lensScale;\n"
-    "    float2 disp = float2(0.0, 0.0);\n"
-    "    if (inward < bevel && bevel > 0.001 && amount > 0.001) {\n"
-    "      float e = 0.5;\n"
-    "      float2 grad = float2(\n"
-    "        sd_rr(p + float2(e, 0.0), I.rect, s_rr) - sd_rr(p - float2(e, 0.0), I.rect, s_rr),\n"
-    "        sd_rr(p + float2(0.0, e), I.rect, s_rr) - sd_rr(p - float2(0.0, e), I.rect, s_rr)\n"
-    "      ) / (2.0 * e);\n"
-    "      float gradLen = length(grad);\n"
-    "      float2 surfaceNormal = gradLen > 0.0001 ? grad / gradLen : float2(0.0, 0.0);\n"
-    "      float shortening = sqrt(saturate(gradLen));\n"
-    "      float bevelX = 1.0 - saturate(inward / bevel);\n"
-    "      float curve = (I.prm.w <= 0.05) ? (bevelX * bevelX) : (1.0 - sqrt(max(1.0 - bevelX * bevelX, 0.0)));\n"
-    "      float mag = amount * curve * shortening;\n"
-    "      disp = surfaceNormal * (-mag);\n"
-    "    }\n"
-    "    float2 uv = (p + disp) * gmap.xy + gmap.zw;\n"
-    "    float4 fg = float4(0.0, 0.0, 0.0, 0.0);\n"
-    "    if (uv.x >= guvc.x && uv.x <= guvc.z && uv.y >= guvc.y && uv.y <= guvc.w) {\n"
-    "      fg = bd.SampleLevel(samp, uv, 0);\n"
-    "    }\n"
-    "    return fg * (materialAlpha * col.a) * cover;\n"
-    "  }\n"
-    "  float2 hs = I.rect.zw * 0.5;\n"
-    "  float2 c = I.rect.xy + hs;\n"
-    "  // worked out as near the curve as its cover, its edge or its blur reaches\n"
-    "  float band = 1.0 + 2.0 / scale + (kind == 2 ? max(I.prm.w, 0.5) : max(I.prm.z, 0.0));\n"
-    "  // (its corner by p: rr, each its own)\n"
-    "  float2 local_q = axis_aligned && (kind == 4 || (blur_layer > 0.0 && (kind == 0 || kind == 2)))\n"
-    "      ? local_px / scale - hs : p - c;\n"
-    "  float rad = mb_corner_of(local_q, I.rr);\n"
-    "  float d = mb_sd_box(local_q, hs, rad, band);\n"
-    "  bool tail_05 = (kind == 0 || kind == 5) && I.pd.w < -0.5 && I.pd.y == 0.0 && I.pd.z == 0.0;\n"
-    "  float4 s_rr0 = max(max(abs(I.rr.x), abs(I.rr.y)), max(abs(I.rr.z), abs(I.rr.w))) > 0.0 ? I.rr : float4(I.prm.x, I.prm.x, I.prm.x, I.prm.x);\n"
-    "  if (tail_05) {\n"
-    "    d = sd_bubble_shape(p, I.rect, s_rr0, I.pd.w);\n"
-    "  } else if ((kind == 0 && I.pd.w >= 0.0) || kind == 5) {\n"
-    "    d = notch_cut(d, p, I.rect, I.pd);\n"
-    "  }\n"
-    "  if (kind == 4) {\n"
-    "    float2 uv = I.c2.xy + saturate(axis_aligned ? local_px / size_px : (p - I.rect.xy) / I.rect.zw) * I.c2.zw;\n"
-    "    float2 dudx = (axis_aligned ? ddx(I.pos.xy) / max(size_px, 1e-6) : ddx(p) / max(I.rect.zw, 1e-6)) * I.c2.zw;\n"
-    "    float2 dudy = (axis_aligned ? ddy(I.pos.xy) / max(size_px, 1e-6) : ddy(p) / max(I.rect.zw, 1e-6)) * I.c2.zw;\n"
-    "    float4 pic = mb_sample_pic(saturate(uv), dudx, dudy);\n"
-    "    float edge = saturate(0.5 - d * scale);\n"
-    "    if (I.pd.z > 0.5) {\n"
-    "      // Only picture edges inside the frame cut it; the frame's clip covers shared edges once.\n"
-    "      float2 size = I.rect.zw / I.c2.zw, lo = I.rect.xy - I.c2.xy * size, hi = lo + size;\n"
-    "      float2 a = lo - p, b = p - hi;\n"
-    "      if (axis_aligned) { a = -I.c2.xy * size - local_px / scale; b = local_px / scale - (1.0 - I.c2.xy) * size; }\n"
-    "      if (I.c2.x >= 0.0) a.x = -1e9; if (I.c2.y >= 0.0) a.y = -1e9;\n"
-    "      if (I.c2.x + I.c2.z <= 1.0) b.x = -1e9; if (I.c2.y + I.c2.w <= 1.0) b.y = -1e9;\n"
-    "      float2 q = max(a, b);\n"
-    "      float pd = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);\n"
-    "      pic *= I.pd.w * saturate(0.5 - pd * scale);\n"
-    "      pic += float4(col.rgb * I.pd.y, I.pd.y) * (1.0 - pic.a);\n"
-    "      if (I.pd.x < 0.5 && max(max(abs(I.rr.x), abs(I.rr.y)), max(abs(I.rr.z), abs(I.rr.w))) <= 0.0 &&\n"
-    "          max(max(I.rc.x, I.rc.y), max(I.rc.z, I.rc.w)) > 0.0 &&\n"
-    "          (axis_aligned\n"
-    "              // (in pixels as its rect_px, the clip quantized: damage span_shift.pion span_pic_inside)\n"
-    "              ? all(mb_qpx4(I.rclip, scale).xy >= I.rot.zw) && all(mb_qpx4(I.rclip, scale).zw - I.rot.zw <= size_px)\n"
-    "              : all(I.rclip.xy >= I.rect.xy) && all(I.rclip.zw <= I.rect.xy + I.rect.zw))) edge = 1.0;\n"
-    "    } else if (I.pd.z < -0.5) {\n"
-    "      // Template alpha-mask tint (matches pixels::tinted / SwiftUI .renderingMode(.template)).\n"
-    "      pic = float4(col.rgb * pic.a, pic.a);\n"
-    "    } else if (I.prm.z > 0.0) {\n"
-    "      // the edge it took in (view_host.pion picture_take_ring: p.z its width, col.rgb its colour, pad.y its alpha):\n"
-    "      // over it inside its box, both cut once by its one outer edge below, no a (1 - a) of it left at that edge\n"
-    "      float inner = saturate(0.5 - (d + I.prm.z) * scale);\n"
-    "      float4 bc = float4(col.rgb, 1.0) * I.pd.y;\n"
-    "      pic = lerp(bc + pic * (1.0 - bc.a), pic, inner);\n"
-    "    } else {\n"
-    "      pic.rgb *= col.rgb;\n"
-    "    }\n"
-    "    if (I.prm.w > 0.0) { float g4 = dot(pic.rgb, float3(0.2126, 0.7152, 0.0722)); pic.rgb = lerp(pic.rgb, float3(g4, g4, g4), I.prm.w); }\n"
-    "    return (pic * (col.a * edge)) * cover;\n"
-    "  }\n"
-    "#if ALL_KINDS\n"
-    "  if (kind == 17) {\n"
-    "    float2 lp = I.ramp.xy;\n"
-    "    float2 sz = max(I.prm.zw, float2(1e-6, 1e-6));\n"
-    "    float2 lhs = sz * 0.5;\n"
-    "    float2 lq = lp - lhs;\n"
-    "    float4 r4 = max(max(abs(I.rr.x), abs(I.rr.y)), max(abs(I.rr.z), abs(I.rr.w))) > 0.0 ? I.rr : float4(I.prm.x, I.prm.x, I.prm.x, I.prm.x);\n"
-    "    float kband = I.pd.z > 0.0 ? I.pd.z : 1e9;\n"
-    "    float ld = mb_sd_box(lq, lhs, mb_corner_of(lq, r4), kband);\n"
-    "    float fw = max(length(float2(ddx(ld), ddy(ld))), 1e-4);\n"
-    "    float edge = saturate(0.5 - ld / fw);\n"
-    "    float2 uv_raw = I.c2.xy + (lp / sz) * I.c2.zw;\n"
-    "    float2 uv = I.c2.xy + saturate(lp / sz) * I.c2.zw;\n"
-    "    float2 dudx = ddx(uv_raw);\n"
-    "    float2 dudy = ddy(uv_raw);\n"
-    "    float4 pic = img.SampleGrad(samp, saturate(uv), dudx, dudy);\n"
-    "    pic.rgb *= col.rgb;\n"
-    "    return (pic * (col.a * edge)) * cover;\n"
-    "  }\n"
-    "#endif\n"
-    "  if (kind == 2) {\n"
-    "    // inside its box alone (c2.x below 0, CSS's inset box-shadow): what lies outside the hole its edge makes (moved\n"
-    "    // by c2.yz, pulled in by c2.w, its corners less c2.w) inside the box, blurred by p.w (0: a sharp edge, the\n"
-    "    // box's cover less the hole's, so an edge the hole shares with the box leaves nothing)\n"
-    "    if (I.c2.x < -0.5) {\n"
-    "      float2 q = local_q - I.c2.yz;\n"
-    "      float2 hh = max(hs - float2(I.c2.w, I.c2.w), float2(0.0, 0.0));\n"
-    "      float r0 = mb_corner_of(q, I.rr); float hr_abs = max(abs(r0) - I.c2.w, 0.0); float hr = r0 < 0.0 ? -hr_abs : hr_abs;\n"
-    "      float inb = saturate(0.5 - d * scale);\n"
-    "      float sa = I.prm.w > 0.0 ? inb * (1.0 - mb_shadow(q, hh, hr, I.prm.w))\n"
-    "                               : max(inb - saturate(0.5 - mb_sd_box(q, hh, hr, band) * scale), 0.0);\n"
-    "      return (float4(col.rgb, 1.0) * col.a * sa) * cover;\n"
-    "    }\n"
-    "    [branch] if (I.pd.x <= -2.5) {\n"
-    "      float d_sh = sd_popover_arrow(p, I.rect, s_rr0, I.pd.x);\n"
-    "      float sig = max(I.prm.w, 0.25);\n"
-    "      float a = 0.5 * (1.0 - mb_erf(d_sh / (sig * 1.41421356)));\n"
-    "      if (I.c2.x > 0.5) {\n"
-    "        float db = sd_popover_arrow(p + float2(0.0, I.c2.y), I.rect, s_rr0, I.pd.x);\n"
-    "        a *= saturate(0.5 + db * scale);\n"
-    "      }\n"
-    "      return (float4(col.rgb, 1.0) * col.a * a) * cover;\n"
-    "    }\n"
-    "    // as Core Animation's: the shape blurred, sigma its radius (corner.sl mb_shadow)\n"
-    "    float a = mb_shadow(local_q, hs, rad, max(I.prm.w, 0.25));\n"
-    "    // glass's: only outside its box (c2.y above it)\n"
-    "    if (I.c2.x > 0.5) {\n"
-    "      float2 q = local_q + float2(0.0, I.c2.y);\n"
-    "      float db = mb_sd_box(q, hs, mb_corner_of(q, I.rr), band);\n"
-    "      a *= saturate(0.5 + db * scale);\n"
-    "    }\n"
-    "    return (float4(col.rgb, 1.0) * col.a * a) * cover;\n"
-    "  }\n"
-    "  float a = clamp(0.5 - d * scale, 0.0, 1.0);\n"
-    "  if (kind == 16) {\n"
-    "    // a linear gradient (CSS's): col at its start, c2 at its end, along pad.yz through its middle, as long as its\n"
-    "    // corners need; mixed premultiplied, dithered as it is written to 8 bits (corner.sl mb_dither)\n"
-    "    float2 gd = I.pd.yz / max(length(I.pd.yz), 1e-6);\n"
-    "    float gt = saturate(dot(p - c, gd) / max(abs(I.rect.z * gd.x) + abs(I.rect.w * gd.y), 1e-6) + 0.5);\n"
-    "    float4 gf = lerp(float4(col.rgb, 1.0) * col.a, float4(I.c2.rgb, 1.0) * I.c2.a, gt);\n"
-    "    float gn = mb_dither(p * scale) * gf.a / 255.0;\n"
-    "    gf.rgb = clamp(gf.rgb + float3(gn, gn, gn), float3(0.0, 0.0, 0.0), float3(gf.a, gf.a, gf.a));\n"
-    "    return (gf * a) * cover;\n"
-    "  }\n"
-    "  if (kind == 5) {\n"
-    "    // frosted: the blurred copy, saturated, the tint over it; the rim (a hairline inside the edge, the top left lit,\n"
-    "    // the foot and right less), 0.5 wide\n"
-    "    float3 g3 = backdrop(p);\n"
-    "    float lg = luma(g3);\n"
-    "    // UIScrollEdgeEffect.soft's veil and saturation follow its mask, Core Animation's easeInEaseOut\n"
-    "    // (cubic-bezier(0.42, 0, 0.58, 1)) closed form within 1/255: 0.52 smoothstep + 0.48 smootherstep, to the 0.92\n"
-    "    float f_clamped = saturate(fade_r);\n"
-    "    float s3 = f_clamped * f_clamped * (3.0 - 2.0 * f_clamped);\n"
-    "    float s5 = f_clamped * f_clamped * f_clamped * (f_clamped * (f_clamped * 6.0 - 15.0) + 10.0);\n"
-    "    float m_soft = 0.52 * s3 + 0.48 * s5;\n"
-    "    float soft_w = pow(max(m_soft, 0.0), 0.92);\n"
-    "    float ps = prog_glass ? soft_w : 1.0;\n"
-    "    float sat = prog_glass ? lerp(1.0, I.prm.z, ps) : I.prm.z;\n"
-    "    g3 = max(lerp(float3(lg, lg, lg), g3, sat), 0.0);\n"
-    "    float ta = prog_glass ? (col.a * soft_w) : col.a;\n"
-    "    g3 = g3 * (1.0 - ta) + col.rgb * ta;\n"
-    "    if (I.c2.x + I.c2.y + I.c2.z > 0.0) {\n"
-    "      float edge = saturate(0.5 + (d + 0.5) * scale);\n"
-    "      float lit = 0.0, back = 0.0;\n"
-    "      [loop] for (int ri = 0; ri < 2; ri++) {\n"
-    "        float2 rp = (ri == 0) ? (p - 0.5) : (p + 0.5);\n"
-    "        float rv = saturate(0.5 + (tail_05 ? sd_bubble_shape(rp, I.rect, s_rr0, I.pd.w) : notch_cut(sd_rr(rp, I.rect, I.rr), rp, I.rect, I.pd)) * scale);\n"
-    "        if (ri == 0) lit = rv; else back = rv;\n"
-    "      }\n"
-    "      g3 = lerp(g3, float3(1.0, 1.0, 1.0), I.c2.x * edge);\n"
-    "      g3 = lerp(g3, float3(1.0, 1.0, 1.0), I.c2.y * lit);\n"
-    "      g3 = lerp(g3, float3(1.0, 1.0, 1.0), I.c2.z * back);\n"
-    "    }\n"
-    "    // dithered as it is written to 8 bits, so its slopes do not band (corner.sl mb_dither)\n"
-    "    g3 += mb_dither(p * scale) * ps / 255.0;\n"
-    "    float edge_a = prog_glass ? smoothstep(0.0, 0.04, fade_r) : 1.0;\n"
-    "    return (float4(g3, 1.0) * (a * I.c2.w * edge_a)) * cover;\n"
-    "  }\n"
-    "  float4 fill = float4(col.rgb, 1.0) * col.a;\n"
-    "  float bw = I.prm.z;\n"
-    "  if (bw > 0.0) {\n"
-    "    float inner = clamp(0.5 - (d + bw) * scale, 0.0, 1.0);\n"
-    "    if (I.c2.a < 0.0) {\n"
-    "      float ra = min(-I.c2.a, 1.0);\n"
-    "      float denom = 1.0 - a * (1.0 - inner) * cover * ra;\n"
-    "      return (col.a > 0.0 && denom > 1e-4) ? fill * clamp((a * inner * cover) / denom, 0.0, 1.0) : float4(0.0, 0.0, 0.0, 0.0);\n"
-    "    }\n"
-    "    float4 bc = float4(I.c2.rgb, 1.0) * I.c2.a;\n"
-    "    fill = lerp(bc, fill, inner);\n"
-    "  }\n"
-    "  return (fill * a) * cover;\n"
-    "}\n"
-    "// the flat pipeline: a ground's colour where it is covered whole, cut by straight clips alone (bands.h mb_pieces):\n"
-    "// what fmain writes there, nothing worked out\n"
-    "FOut fflat(VOut I) {\n"
-    "  FOut o;\n"
-    "  o.c = float4(I.color.rgb, 1.0) * I.color.a;\n"
-    "  o.w = o.c.aaaa;\n"
-    "  return o;\n"
-    "}\n";
-
-// glass's passes over its copy of what is under it
-static const char *post_src =
-    "// The backdrop's passes: pa.xy the source's texel, pa.z 1 halving (dual Kawase's down), 2 a Gaussian along pb.zw of\n"
-    "// deviation pa.w (texels); pb.xy the last texel's centre of what the source holds\n"
-    "cbuffer PU : register(b0) { float4 pa; float4 pb; float4 pc[9]; };\n"
-    "Texture2D src : register(t0);\n"
-    "SamplerState samp : register(s0);\n"
-    "float4 vpost(uint vid : SV_VertexID) : SV_Position {\n"
-    "  return float4(vid == 1 ? 3.0 : -1.0, vid == 2 ? -3.0 : 1.0, 0.0, 1.0);\n"
-    "}\n"
-    "float4 fpost(float4 pos : SV_Position) : SV_Target {\n"
-    "  float2 ts = pa.xy;\n"
-    "  float2 lo = ts * 0.5, hi = pb.xy;\n"
-    "  if (pa.z > 5.5) {\n"
-    "    float2 uv = pos.xy * ts;\n"
-    "    float2 dir = pb.zw * ts;\n"
-    "    float sg = pa.w;\n"
-    "    float k = -0.5 / (sg * sg);\n"
-    "    float4 c0 = src.SampleLevel(samp, clamp(uv, lo, hi), 0);\n"
-    "    float4 oS = c0;\n"
-    "    float3 oL = pow(max(c0.rgb, float3(0.0, 0.0, 0.0)), float3(2.2, 2.2, 2.2));\n"
-    "    float wsum = 1.0;\n"
-    "    int n = int(ceil(sg * 3.0));\n"
-    "    [loop] for (int i = 1; i <= 64; i += 2) {\n"
-    "      if (i > n) break;\n"
-    "      float w1 = exp(float(i * i) * k), w2 = exp(float((i + 1) * (i + 1)) * k);\n"
-    "      float w = w1 + w2;\n"
-    "      float off = (float(i) * w1 + float(i + 1) * w2) / w;\n"
-    "      float4 cp = src.SampleLevel(samp, clamp(uv + dir * off, lo, hi), 0);\n"
-    "      float4 cm = src.SampleLevel(samp, clamp(uv - dir * off, lo, hi), 0);\n"
-    "      oS += (cp + cm) * w;\n"
-    "      oL += (pow(max(cp.rgb, float3(0.0, 0.0, 0.0)), float3(2.2, 2.2, 2.2)) + pow(max(cm.rgb, float3(0.0, 0.0, 0.0)), float3(2.2, 2.2, 2.2))) * w;\n"
-    "      wsum += 2.0 * w;\n"
-    "    }\n"
-    "    float4 outS = oS / wsum;\n"
-    "    // Separable H+V bright-gated linear-light wide blur: exact for axis-aligned features, mildly directional on diagonals.\n"
-    "    float3 outL = pow(max(oL / wsum, float3(0.0, 0.0, 0.0)), float3(1.0 / 2.2, 1.0 / 2.2, 1.0 / 2.2));\n"
-    "    float bw = smoothstep(0.55, 0.82, 0.2126 * outS.r + 0.7152 * outS.g + 0.0722 * outS.b);\n"
-    "    return float4(lerp(outS.rgb, outL, bw), outS.a);\n"
-    "  }\n"
-    "  if (pa.z < 1.5) {\n"
-    "    float2 uv = pos.xy * 2.0 * ts;\n"
-    "    float4 s = src.SampleLevel(samp, clamp(uv, lo, hi), 0) * 4.0;\n"
-    "    s += src.SampleLevel(samp, clamp(uv - ts, lo, hi), 0);\n"
-    "    s += src.SampleLevel(samp, clamp(uv + ts, lo, hi), 0);\n"
-    "    s += src.SampleLevel(samp, clamp(uv + float2(ts.x, -ts.y), lo, hi), 0);\n"
-    "    s += src.SampleLevel(samp, clamp(uv + float2(-ts.x, ts.y), lo, hi), 0);\n"
-    "    return s / 8.0;\n"
-    "  }\n"
-    "  float2 uv = pos.xy * ts;\n"
-    "  float2 dir = pb.zw * ts;\n"
-    "  float sg = pa.w;\n"
-    "  float k = -0.5 / (sg * sg);\n"
-    "  float4 s = src.SampleLevel(samp, clamp(uv, lo, hi), 0);\n"
-    "  float wsum = 1.0;\n"
-    "  int n = int(ceil(sg * 3.0));\n"
-    "  [loop] for (int i = 1; i <= 64; i += 2) {\n"
-    "    if (i > n) break;\n"
-    "    float w1 = exp(float(i * i) * k), w2 = exp(float((i + 1) * (i + 1)) * k);\n"
-    "    float w = w1 + w2;\n"
-    "    float off = (float(i) * w1 + float(i + 1) * w2) / w;\n"
-    "    s += (src.SampleLevel(samp, clamp(uv + dir * off, lo, hi), 0) + src.SampleLevel(samp, clamp(uv - dir * off, lo, hi), 0)) * w;\n"
-    "    wsum += 2.0 * w;\n"
-    "  }\n"
-    "  return s / wsum;\n"
-    "}\n";
-
-static const char *ad_peak_src =
-    "cbuffer AdU : register(b0) { float4 u_map; float4 u_uvc; float4 u_box; float4 u_param; };\n"
-    "Texture2D bd : register(t0);\n"
-    "SamplerState samp : register(s0);\n"
-    "static float mb_ink_luma(float3 c) { return dot(c * c, float3(0.2126, 0.7152, 0.0722)); }\n"
-    "float4 fad_peak(float4 pos : SV_Position) : SV_Target {\n"
-    "  int lx = (int)pos.x;\n"
-    "  float2 c = u_box.xy, h = u_box.zw;\n"
-    "  float peak = 0.0;\n"
-    "  [branch] if (u_uvc.z > u_uvc.x && u_uvc.w > u_uvc.y) {\n"
-    "    float rx = max(h.x - 4.0, 0.0);\n"
-    "    float ry = max(h.y - 4.0, 0.0);\n"
-    "    int nx = rx > 0.0 ? (int)clamp(ceil(rx / 8.0), 1.0, 64.0) : 0;\n"
-    "    int ny = ry > 0.0 ? (int)clamp(ceil(ry / 8.0), 1.0, 8.0) : 0;\n"
-    "    float sx = nx > 0 ? rx / (float)nx : 0.0;\n"
-    "    float sy = ny > 0 ? ry / (float)ny : 0.0;\n"
-    "    [loop] for (int iy = 0; iy <= 16; iy++) {\n"
-    "      if (iy > ny * 2) break;\n"
-    "      float py = c.y + (float)(iy - ny) * sy;\n"
-    "      [loop] for (int ix = lx; ix <= 128; ix += 32) {\n"
-    "        if (ix > nx * 2) break;\n"
-    "        float px = c.x + (float)(ix - nx) * sx;\n"
-    "        float2 guv = float2(px, py) * u_map.xy + u_map.zw;\n"
-    "        if (guv.x >= u_uvc.x && guv.x <= u_uvc.z && guv.y >= u_uvc.y && guv.y <= u_uvc.w) {\n"
-    "          float y = mb_ink_luma(saturate(bd.SampleLevel(samp, guv, 0).rgb));\n"
-    "          if (y > peak) {\n"
-    "            peak = y;\n"
-    "            if (peak >= 0.08) break;\n"
-    "          }\n"
-    "        }\n"
-    "      }\n"
-    "      if (peak >= 0.08) break;\n"
-    "    }\n"
-    "  }\n"
-    "  return float4(saturate(peak), 0.0, 0.0, 1.0);\n"
-    "}\n";
-
-// The corner extension is a pass of its own, before the ordinary blur.
-static const char *ad_src =
-    "cbuffer AdU : register(b0) { float4 u_map; float4 u_uvc; float4 u_box; float4 u_param; };\n"
-    "Texture2D bd : register(t0);\n"
-    "Texture2D prev_ad : register(t1);\n"
-    "Texture2D peak_ad : register(t2);\n"
-    "SamplerState samp : register(s0);\n"
-    "float luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }\n"
-    "static float mb_ink_luma(float3 c) { return dot(c * c, float3(0.2126, 0.7152, 0.0722)); }\n"
-    "float mb_unpack16(float2 rg) {\n"
-    "  float hi = floor(saturate(rg.x) * 255.0 + 0.5);\n"
-    "  float lo = floor(saturate(rg.y) * 255.0 + 0.5);\n"
-    "  return (hi * 256.0 + lo) / 65535.0;\n"
-    "}\n"
-    "float2 mb_pack16(float v) {\n"
-    "  float q = floor(saturate(v) * 65535.0 + 0.5);\n"
-    "  float hi = floor(q / 256.0);\n"
-    "  float lo = q - hi * 256.0;\n"
-    "  return float2(hi / 255.0, lo / 255.0);\n"
-    "}\n"
-    "float4 fad(float4 pos : SV_Position) : SV_Target {\n"
-    "  float is_dark = u_param.x;\n"
-    "  bool is_inverting = u_param.y > 3.5;\n"
-    "  float p1 = u_param.y - (is_inverting ? 4.0 : 0.0);\n"
-    "  bool is_through = p1 > 1.5;\n"
-    "  float is_new = p1 - (is_through ? 2.0 : 0.0);\n"
-    "  float dt = u_param.z;\n"
-    "  float hole_y = (is_dark > 0.5) ? 0.0 : 1.0;\n"
-    "  float2 c = u_box.xy, h = u_box.zw;\n"
-    "  float sum = 0.0, mx1 = -1.0, mx2 = -1.0, mn1 = 2.0, mn2 = 2.0;\n"
-    "  [unroll] for (int iy = -1; iy <= 1; iy++) {\n"
-    "    float py = c.y + float(iy) * (h.y * 0.60);\n"
-    "    [unroll] for (int ix = -2; ix <= 2; ix++) {\n"
-    "      float px = c.x + float(ix) * (h.x * 0.38);\n"
-    "      float2 uv = clamp(float2(px, py) * u_map.xy + u_map.zw, u_uvc.xy, u_uvc.zw);\n"
-    "      float4 smp = bd.SampleLevel(samp, uv, 0);\n"
-    "      float a = is_through ? saturate(smp.a) : 1.0;\n"
-    "      float y = mb_ink_luma(saturate(smp.rgb + (1.0 - a) * hole_y));\n"
-    "      sum += y;\n"
-    "      if (y > mx1) { mx2 = mx1; mx1 = y; } else if (y > mx2) { mx2 = y; }\n"
-    "      if (y < mn1) { mn2 = mn1; mn1 = y; } else if (y < mn2) { mn2 = y; }\n"
-    "    }\n"
-    "  }\n"
-    "  float bgL = (sum - mx1 - mx2 - mn1 - mn2) / 11.0;\n"
-    "  int sid = int(u_param.w + 0.5);\n"
-    "  float4 prev = prev_ad.Load(int3(sid, 0, 0));\n"
-    "  float prevT = mb_unpack16(prev.rg);\n"
-    "  float latch, target;\n"
-    "  float slot_tint_a = (is_dark > 0.5) ? max(is_dark - (is_dark > 1.5 ? 2.0 : 1.0), 0.0) : max(-is_dark, 0.0);\n"
-    "  if (is_dark > 0.5) {\n"
-    "    float baseDens = lerp(0.404, slot_tint_a, smoothstep(0.405, 0.46, slot_tint_a));\n"
-    "    float extra = saturate((baseDens - 0.404) / (1.0 - 0.404));\n"
-    "    target = smoothstep(0.08, 0.42, bgL) * (1.0 - extra);\n"
-    "    latch = 64.0 / 255.0;\n"
-    "  } else {\n"
-    "    float baseDens = lerp(0.404, slot_tint_a, smoothstep(0.405, 0.46, slot_tint_a));\n"
-    "    float extra = saturate((baseDens - 0.404) / (1.0 - 0.404));\n"
-    "    float c_eq = lerp(sqrt(max(bgL, 0.0)), 0.992, pow(extra, 1.35));\n"
-    "    float effBgL = c_eq * c_eq;\n"
-    "    float q = floor(extra * 46.0 + 0.5);\n"
-    "    if (is_inverting) {\n"
-    "      int pcode = int(floor(saturate(prev.b) * 255.0 + 0.5));\n"
-    "      bool prev_dark = (is_new <= 0.5) && (pcode > 208);\n"
-    "      bool on = prev_dark ? (effBgL <= 0.21) : (effBgL < 0.14);\n"
-    "      target = on ? 1.0 : 0.0;\n"
-    "      latch = on ? ((255.0 - q) / 255.0) : ((160.0 + q) / 255.0);\n"
-    "    } else {\n"
-    "      target = (1.0 - smoothstep(0.06, 0.34, effBgL)) * (1.0 - extra);\n"
-    "      latch = q / 255.0;\n"
-    "    }\n"
-    "  }\n"
-    "  float nextT;\n"
-    "  if (is_new > 0.5 || dt >= 1.0 || slot_tint_a >= 0.88) nextT = target;\n"
-    "  else if (dt <= 0.0) nextT = prevT;\n"
-    "  else {\n"
-    "    nextT = lerp(prevT, target, 1.0 - exp(-dt / 0.070));\n"
-    "    if (abs(nextT - target) < 0.003) nextT = target;\n"
-    "  }\n"
-    "  float outBgL = bgL;\n"
-    "  [branch] if (is_dark > 0.5) {\n"
-    "    outBgL = max(bgL, mx1);\n"
-    "    [branch] if (outBgL < 0.08 && u_uvc.z > u_uvc.x && u_uvc.w > u_uvc.y) {\n"
-    "      uint pw, ph;\n"
-    "      peak_ad.GetDimensions(pw, ph);\n"
-    "      [branch] if (pw >= 32u && (uint)sid < ph) {\n"
-    "        [loop] for (int lx = 0; lx < 32; lx++) {\n"
-    "          float y = peak_ad.Load(int3(lx, sid, 0)).r;\n"
-    "          if (y > outBgL) {\n"
-    "            outBgL = y;\n"
-    "            if (outBgL >= 0.08) break;\n"
-    "          }\n"
-    "        }\n"
-    "      }\n"
-    "    }\n"
-    "  }\n"
-    "  return float4(mb_pack16(nextT), latch, saturate(outBgL));\n"
-    "}\n";
-
-static const char *edge_src =
-    "#define MB_CONTAINED_LOOP [loop]\n"
-    MB_CORNER_SL
-    "cbuffer PU : register(b0) { float4 pa; float4 pb; float4 pc[9]; };\n"
-    "Texture2D src : register(t0);\n"
-    "SamplerState samp : register(s0);\n"
-    "float4 fedge(float4 pos : SV_Position) : SV_Target {\n"
-    "  float2 ts = pa.xy;\n"
-    "  float2 lo = ts * 0.5, hi = pb.xy;\n"
-    "  float2 p = pc[0].xy + pos.xy * pc[0].zw;\n"
-    "  p = mb_contained_point(p, pc[1], pc[2], pc[3], pc[4], pc[5], pc[6], pc[7], pc[8], pc[0].z);\n"
-    "  return src.SampleLevel(samp, clamp((p - pc[0].xy) / pc[0].zw * ts, lo, hi), 0);\n"
-    "}\n";
-
-static const char *under_src =
-    MB_CORNER_SL
-    "cbuffer PU : register(b0) { float4 pa; float4 pb; float4 map; float4 box; float4 rr; float4 pad[6]; };\n"
-    "Texture2D src : register(t0);\n"
-    "SamplerState samp : register(s0);\n"
-    "float4 funder(float4 pos : SV_Position) : SV_Target {\n"
-    "  float2 p = (pos.xy + pa.xy) / pa.z;\n"
-    "  float2 hh = box.zw * 0.5;\n"
-    "  float r = min(abs(mb_corner_of(p - box.xy - hh, rr)), min(hh.x, hh.y));\n"
-    "  float2 q = abs(p - box.xy - hh) - hh + r;\n"
-    "  if (length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r > 0.0) discard;\n"
-    "  float2 uv = map.xy + saturate((p - box.xy) / max(box.zw, float2(1e-4, 1e-4))) * map.zw;\n"
-    "  return float4(src.SampleLevel(samp, uv, 0).rgb, 1.0);\n"
-    "}\n";
-
-static const char *prog_src =
-    "cbuffer PU : register(b0) { float4 pa; float4 pb; float4 pc[9]; };\n"
-    "Texture2D lv0 : register(t0); Texture2D lv1 : register(t1); Texture2D lv2 : register(t2); Texture2D lv3 : register(t3);\n"
-    "SamplerState samp : register(s0);\n"
-    "// A progressive blur's look at deviation target_px (whole-size pixels) from its levels: lv0 whole size, lv1..lv3\n"
-    "// each Gaussian to sp^(j/k); under lv1's an exact 3x3 / 7x7 Gaussian of lv0 going over to lv1, above it between\n"
-    "// the levels by the log of the deviation, at sp or more the top level itself\n"
-    "float4 prog_pyr(float4 pos, float4 m0, float4 m1, float4 m2, float4 m3, float sp, float kf, float target_px) {\n"
-    "  int ki = int(kf + 0.5);\n"
-    "  if (target_px >= sp) {\n"
-    "    if (ki <= 1) return lv1.SampleLevel(samp, clamp(pos.xy * m1.xy, m1.xy * 1.0, m1.zw), 0);\n"
-    "    if (ki == 2) return lv2.SampleLevel(samp, clamp(pos.xy * m2.xy, m2.xy * 2.0, m2.zw), 0);\n"
-    "    return lv3.SampleLevel(samp, clamp(pos.xy * m3.xy, m3.xy * 4.0, m3.zw), 0);\n"
-    "  }\n"
-    "  float sig1 = pow(sp, 1.0 / kf);\n"
-    "  if (target_px <= sig1 || kf <= 1.05) {\n"
-    "    float2 uv0_min = m0.xy * 0.5, uv0_max = m0.zw;\n"
-    "    float2 c_uv = pos.xy * m0.xy;\n"
-    "    float4 g_small;\n"
-    "    if (target_px <= 0.01) {\n"
-    "      g_small = lv0.SampleLevel(samp, clamp(c_uv, uv0_min, uv0_max), 0);\n"
-    "    } else if (target_px <= 0.55) {\n"
-    "      // Exact separable 3x3 Gaussian via 2x2 bilinear taps (center weight 0.5 split across +-o1)\n"
-    "      float inv2 = -0.5 / (target_px * target_px);\n"
-    "      float w1 = exp(inv2);\n"
-    "      float o1 = w1 / (0.5 + w1);\n"
-    "      float2 ox = float2(o1, 0.0) * m0.xy;\n"
-    "      float2 oy = float2(0.0, o1) * m0.xy;\n"
-    "      g_small = (lv0.SampleLevel(samp, clamp(c_uv - ox - oy, uv0_min, uv0_max), 0) +\n"
-    "                 lv0.SampleLevel(samp, clamp(c_uv + ox - oy, uv0_min, uv0_max), 0) +\n"
-    "                 lv0.SampleLevel(samp, clamp(c_uv - ox + oy, uv0_min, uv0_max), 0) +\n"
-    "                 lv0.SampleLevel(samp, clamp(c_uv + ox + oy, uv0_min, uv0_max), 0)) * 0.25;\n"
-    "    } else {\n"
-    "      // Exact separable 7x7 Gaussian via 4x4 bilinear taps (zero gaps, zero comb ghosting)\n"
-    "      float inv2 = -0.5 / (target_px * target_px);\n"
-    "      float w1 = exp(inv2);\n"
-    "      float w2 = exp(4.0 * inv2);\n"
-    "      float w3 = exp(9.0 * inv2);\n"
-    "      float W1 = 0.5 + w1;\n"
-    "      float W2 = w2 + w3;\n"
-    "      float o1 = w1 / W1;\n"
-    "      float o2 = (2.0 * w2 + 3.0 * w3) / max(W2, 1e-6);\n"
-    "      float inv_sum = 0.5 / (W1 + W2);\n"
-    "      float p1 = W1 * inv_sum;\n"
-    "      float p2 = W2 * inv_sum;\n"
-    "      float ox[4] = {-o2, -o1, o1, o2};\n"
-    "      float pw[4] = {p2, p1, p1, p2};\n"
-    "      g_small = float4(0.0, 0.0, 0.0, 0.0);\n"
-    "      [unroll] for (int iy = 0; iy < 4; iy++) {\n"
-    "        float4 row = float4(0.0, 0.0, 0.0, 0.0);\n"
-    "        float uy = clamp(c_uv.y + ox[iy] * m0.y, uv0_min.y, uv0_max.y);\n"
-    "        [unroll] for (int ix = 0; ix < 4; ix++) {\n"
-    "          float ux = clamp(c_uv.x + ox[ix] * m0.x, uv0_min.x, uv0_max.x);\n"
-    "          row += lv0.SampleLevel(samp, float2(ux, uy), 0) * pw[ix];\n"
-    "        }\n"
-    "        g_small += row * pw[iy];\n"
-    "      }\n"
-    "    }\n"
-    "    float blend_lo = min(1.1, sig1 * 0.45);\n"
-    "    float bt = saturate((target_px - blend_lo) / max(sig1 - blend_lo, 1e-4));\n"
-    "    float blend1 = bt > 0.0 ? pow(bt, 1.8) : 0.0;\n"
-    "    if (blend1 > 0.0) {\n"
-    "      float4 c_lv1 = lv1.SampleLevel(samp, clamp(pos.xy * m1.xy, m1.xy * 1.0, m1.zw), 0);\n"
-    "      return lerp(g_small, c_lv1, blend1);\n"
-    "    }\n"
-    "    return g_small;\n"
-    "  }\n"
-    "  // three levels (k 3): lv2 at the soft core, 3.25 of 32 (mb_prog_level_px), between lv1 and lv3 by the log of the\n"
-    "  // deviation, so a core of lv2 is a level itself, never lv1 mixed in\n"
-    "  if (kf > 2.5) {\n"
-    "    float sig2 = min(pow(sp, 2.0 / 3.0), max(sig1 * 1.35, sp * 0.1015625));\n"
-    "    if (target_px <= sig2) {\n"
-    "      return lerp(lv1.SampleLevel(samp, clamp(pos.xy * m1.xy, m1.xy * 1.0, m1.zw), 0), lv2.SampleLevel(samp, clamp(pos.xy * m2.xy, m2.xy * 2.0, m2.zw), 0), clamp(log(target_px / sig1) / max(log(sig2 / sig1), 1e-4), 0.0, 1.0));\n"
-    "    }\n"
-    "    return lerp(lv2.SampleLevel(samp, clamp(pos.xy * m2.xy, m2.xy * 2.0, m2.zw), 0), lv3.SampleLevel(samp, clamp(pos.xy * m3.xy, m3.xy * 4.0, m3.zw), 0), clamp(log(target_px / sig2) / max(log(sp / sig2), 1e-4), 0.0, 1.0));\n"
-    "  }\n"
-    "  float lv_u = clamp(1.0 + (kf - 1.0) * log(target_px / sig1) / max(log(sp / sig1), 1e-4), 1.0, kf);\n"
-    "  int idx = min(int(floor(lv_u)), ki - 1);\n"
-    "  if (idx < 0) idx = 0;\n"
-    "  float f = lv_u - float(idx);\n"
-    "  float4 c0, c1;\n"
-    "  if (idx == 0) {\n"
-    "    c0 = lv0.SampleLevel(samp, clamp(pos.xy * m0.xy, m0.xy * 0.5, m0.zw), 0);\n"
-    "    c1 = lv1.SampleLevel(samp, clamp(pos.xy * m1.xy, m1.xy * 1.0, m1.zw), 0);\n"
-    "  } else if (idx == 1) {\n"
-    "    c0 = lv1.SampleLevel(samp, clamp(pos.xy * m1.xy, m1.xy * 1.0, m1.zw), 0);\n"
-    "    c1 = lv2.SampleLevel(samp, clamp(pos.xy * m2.xy, m2.xy * 2.0, m2.zw), 0);\n"
-    "  } else {\n"
-    "    c0 = lv2.SampleLevel(samp, clamp(pos.xy * m2.xy, m2.xy * 2.0, m2.zw), 0);\n"
-    "    c1 = lv3.SampleLevel(samp, clamp(pos.xy * m3.xy, m3.xy * 4.0, m3.zw), 0);\n"
-    "  }\n"
-    "  return lerp(c0, c1, f);\n"
-    "}\n"
-    "float4 fprog(float4 pos : SV_Position) : SV_Target {\n"
-    "  if (pa.z > 4.5) {\n"
-    "    float2 ts = pa.xy;\n"
-    "    float2 lo = ts * 0.5, hi = pb.xy;\n"
-    "    float4 cSharp;\n"
-    "    float sg = pa.w;\n"
-    "    if (sg > 0.3) {\n"
-    "      float2 uv = pos.xy * ts;\n"
-    "      float2 dir = pb.zw * ts;\n"
-    "      float k = -0.5 / (sg * sg);\n"
-    "      float4 o = lv0.SampleLevel(samp, clamp(uv, lo, hi), 0);\n"
-    "      float wsum = 1.0;\n"
-    "      int n = int(ceil(sg * 3.0));\n"
-    "      [loop] for (int i = 1; i <= 64; i += 2) {\n"
-    "        if (i > n) break;\n"
-    "        float w1 = exp(float(i * i) * k), w2 = exp(float((i + 1) * (i + 1)) * k);\n"
-    "        float w = w1 + w2;\n"
-    "        float off = (float(i) * w1 + float(i + 1) * w2) / w;\n"
-    "        o += (lv0.SampleLevel(samp, clamp(uv + dir * off, lo, hi), 0) + lv0.SampleLevel(samp, clamp(uv - dir * off, lo, hi), 0)) * w;\n"
-    "        wsum += 2.0 * w;\n"
-    "      }\n"
-    "      cSharp = o / wsum;\n"
-    "    } else if (pc[4].w > 0.001) {\n"
-    "      float2 uv = pos.xy * ts;\n"
-    "      float2 ox = float2(pc[4].w, 0.0) * ts;\n"
-    "      float2 oy = float2(0.0, pc[4].w) * ts;\n"
-    "      cSharp = (lv0.SampleLevel(samp, clamp(uv - ox - oy, lo, hi), 0) +\n"
-    "                lv0.SampleLevel(samp, clamp(uv + ox - oy, lo, hi), 0) +\n"
-    "                lv0.SampleLevel(samp, clamp(uv - ox + oy, lo, hi), 0) +\n"
-    "                lv0.SampleLevel(samp, clamp(uv + ox + oy, lo, hi), 0)) * 0.25;\n"
-    "    } else {\n"
-    "      cSharp = lv0.SampleLevel(samp, clamp(pos.xy * ts, lo, hi), 0);\n"
-    "    }\n"
-    "    float4 cWide = lv3.SampleLevel(samp, clamp(pos.xy * pc[5].xy, pc[5].zw * 0.5, pc[4].xy), 0);\n"
-    "    return lerp(cWide, cSharp, pc[4].z);\n"
-    "  }\n"
-    "  float2 p = pc[0].xy + pos.xy * pc[0].zw;\n"
-    "  float ramp = 1.0;\n"
-    "  if (pc[1].y != 0.0) ramp *= saturate((p.y - pc[1].x) / abs(pc[1].y));\n"
-    "  if (pc[1].w != 0.0) ramp *= saturate((pc[1].z - p.y) / abs(pc[1].w));\n"
-    "  if (pc[2].y != 0.0) ramp *= saturate((p.x - pc[2].x) / abs(pc[2].y));\n"
-    "  if (pc[2].w != 0.0) ramp *= saturate((pc[2].z - p.x) / abs(pc[2].w));\n"
-    "  float sp = max(pc[3].x, 1.0);\n"
-    "  float kf = pc[3].y;\n"
-    "  float4 m0 = pc[4], m1 = pc[5], m2 = pc[6], m3 = pc[7];\n"
-    "  if (kf < 0.5) return lv0.SampleLevel(samp, clamp(pos.xy * m0.xy, m0.xy * 0.5, m0.zw), 0);\n"
-    "  float r = saturate(ramp);\n"
-    "  if (r <= 0.0) return lv0.SampleLevel(samp, clamp(pos.xy * m0.xy, m0.xy * 0.5, m0.zw), 0);\n"
-    "  // UIScrollEdgeEffect.soft: the mask m, easeInEaseOut (0.52 smoothstep + 0.48 smootherstep, within 1/255), drives\n"
-    "  // two Gaussians from the same levels, a core of 3.25/32 of the deviation (lv2 whole) under the whole deviation (lv3;\n"
-    "  // with fewer levels sp sqrt(m)), the halo 0.60 m of it; whole (r 1) the core still shows: no seam where the ramp tops out\n"
-    "  float s3 = r * r * (3.0 - 2.0 * r);\n"
-    "  float s5 = r * r * r * (r * (r * 6.0 - 15.0) + 10.0);\n"
-    "  float m = 0.52 * s3 + 0.48 * s5;\n"
-    "  float core_px = sp * 0.1015625 * m;\n"
-    "  float w_halo = 0.60 * m;\n"
-    "  float4 c_core = prog_pyr(pos, m0, m1, m2, m3, sp, kf, core_px);\n"
-    "  // (a branch, not ?:, which HLSL evaluates both sides of)\n"
-    "  float4 c_halo;\n"
-    "  [branch] if (kf > 2.5) c_halo = lv3.SampleLevel(samp, clamp(pos.xy * m3.xy, m3.xy * 4.0, m3.zw), 0);\n"
-    "  else c_halo = prog_pyr(pos, m0, m1, m2, m3, sp, kf, sp * sqrt(m));\n"
-    "  return lerp(c_core, c_halo, w_halo);\n"
-    "}\n";
-
-// Separate HLSL source for the lossless axis-aligned rect fast path (kept outside shader_src so baked shader keys stay intact).
-static const char *rect_src =
-    "cbuffer U : register(b0) { float2 vp; float scale; float inv_atlas; float2 origin; float2 _pad2; float blur_layer; };\n"
-    "struct VOut { float4 pos : SV_Position; nointerpolation float4 rot : ROT;\n"
-    "  nointerpolation float4 rect : INST0; nointerpolation float4 prm : INST1;\n"
-    "  nointerpolation float4 color : INST2; nointerpolation float4 c2 : INST3;\n"
-    "  nointerpolation float4 clip : INST4; nointerpolation float4 pd : INST5; nointerpolation float4 rc : INST6;\n"
-    "  nointerpolation uint4 rs_ors : INST7; nointerpolation float4 rr : INST8;\n"
-    "  nointerpolation float4 oclip : INST9; nointerpolation float4 orc : INST10;\n"
-    "  float4 ramp : INST11; nointerpolation float4 fade_lengths : INST12; nointerpolation float4 rclip : INST13; };\n"
-    "struct FOut { float4 c : SV_Target0; float4 w : SV_Target1; };\n"
-    "// A point c in pixels at scale s, quantized to a 64th of one (damage scroll_shift.pion shift_q64): moved whole pixels,\n"
-    "// it moves by exactly those, however c rounded in Float32, so a pixel is cut, covered and sampled the same. Left c * s\n"
-    "// where 64ths of it would leave Float32's whole numbers (past 200000 px) or s is out of reason (no clip's 1e9 bounds).\n"
-    "float mb_qpx(float c, float s) {\n"
-    "  float p = c * s;\n"
-    "  if (!(s >= 1.0e-3 && s <= 1.0e4 && abs(p) <= 200000.0)) return p;\n"
-    "  return floor(p * 64.0 + 0.5) / 64.0;\n"
-    "}\n"
-    "FOut frect(VOut I) {\n"
-    "  float2 p = I.pos.xy / scale + origin;\n"
-    "  float2 fp = I.pos.xy + origin * scale;\n"
-    "  float4 cq = float4(mb_qpx(I.clip.x, scale), mb_qpx(I.clip.y, scale), mb_qpx(I.clip.z, scale), mb_qpx(I.clip.w, scale));\n"
-    "  if (fp.x < cq.x || fp.y < cq.y || fp.x > cq.z || fp.y > cq.w) discard;\n"
-    "  float2 hs = I.rect.zw * 0.5;\n"
-    "  float2 q = abs(blur_layer > 0.0 ? (I.pos.xy - I.rot.zw) / scale - hs : p - (I.rect.xy + hs)) - hs;\n"
-    "  float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);\n"
-    "  float a = clamp(0.5 - d * scale, 0.0, 1.0);\n"
-    "  FOut o;\n"
-    "  o.c = (float4(I.color.rgb, 1.0) * I.color.a) * a;\n"
-    "  o.w = o.c.aaaa;\n"
-    "  return o;\n"
-    "}\n";
-
 static int fast_rect_enabled(void) {
   static int enabled = -1;
   if (enabled < 0) {
@@ -3391,33 +658,6 @@ static int is_redundant_clear_rect(const float *f, int32_t i, float w, float h, 
          fabsf(b[8] - cr) <= 1e-6f && fabsf(b[9] - cg) <= 1e-6f && fabsf(b[10] - cb) <= 1e-6f;
 }
 
-// A shader's bytecode kept on disk once compiled (shader_dir: an app's own folder, or the one its program says; a
-// program that is neither, a demo, keeps none), so a run after the first takes it from there: compiling these at level
-// 3 took 2.4 to 3.6 s of a window's start on a fast machine (measured on an RTX 5080's, 2026-11-13), all of it before
-// the first frame. A file's name is of all it is compiled of (its source, entry, target, defines, the compiler's
-// version and the level), so a changed shader, or another compiler, is compiled anew and kept beside the old, and
-// programs that share a folder share what is the same. A file says how long its bytecode is and its hash before it:
-// one cut short or damaged is deleted and compiled again, never handed to the device. One that cannot be read or
-// written is compiled as before.
-#include "win_shaders_baked.h"
-
-struct ShaderKept {
-  char magic[4];  // "MBSH"
-  UINT32 size;
-  UINT64 hash;
-};
-
-static UINT64 shader_fnv(const void *p, size_t n, UINT64 h) {
-  const unsigned char *b = (const unsigned char *)p;
-  for (size_t i = 0; i < n; i++) {
-    h ^= b[i];
-    h *= 1099511628211ULL;
-  }
-  return h;
-}
-
-static const UINT64 shader_fnv_start = 1469598103934665603ULL;
-
 // The folder the bytecode is kept in, found once ("": none is kept). INVAR_SHADERS names it where the program says so
 // (its environment or its own: win_life.h's app_env; %NAMES% in it read of the environment), for a program that keeps
 // its shaders and is no app (an app's id brings its one instance, its tray icon and its logs with it); else it is the
@@ -3459,254 +699,31 @@ static BOOL CALLBACK shader_dir_find(PINIT_ONCE, PVOID, PVOID *) {
   return TRUE;
 }
 
-// Where the bytecode of `key` is kept (false: nowhere).
-static bool shader_path(wchar_t *out, size_t cap, UINT64 key) {
-  InitOnceExecuteOnce(&shader_dir_once, shader_dir_find, NULL, NULL);
-  if (!*shader_dir) return false;
-  int n = _snwprintf(out, cap, L"%ls\\%016llx.cso", shader_dir, (unsigned long long)key);
-  return n > 0 && (size_t)n < cap;
-}
-
-// Local ID3DBlob for cached or baked bytecode so reading shaders never loads d3dcompiler_47.dll.
-struct KeptBlob final : public ID3DBlob {
-  LONG refs = 1;
-  SIZE_T size = 0;
-  void *bytes = NULL;
-  static KeptBlob *made(SIZE_T n) {
-    KeptBlob *b = new (std::nothrow) KeptBlob();
-    if (!b) return NULL;
-    b->bytes = malloc(n ? n : 1);
-    if (!b->bytes) {
-      delete b;
-      return NULL;
-    }
-    b->size = n;
-    return b;
-  }
-  ~KeptBlob() { free(bytes); }
-  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void **out) override {
-    if (!out) return E_POINTER;
-    if (id == __uuidof(IUnknown) || id == __uuidof(ID3D10Blob)) {
-      *out = static_cast<ID3DBlob *>(this);
-      AddRef();
-      return S_OK;
-    }
-    *out = NULL;
-    return E_NOINTERFACE;
-  }
-  ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)InterlockedIncrement(&refs); }
-  ULONG STDMETHODCALLTYPE Release() override {
-    LONG n = InterlockedDecrement(&refs);
-    if (!n) delete this;
-    return (ULONG)n;
-  }
-  LPVOID STDMETHODCALLTYPE GetBufferPointer() override { return bytes; }
-  SIZE_T STDMETHODCALLTYPE GetBufferSize() override { return size; }
-};
-
-// The bytecode kept at `path`, whole and as it was written; NULL (the file deleted where it is there and is not that).
-static ID3DBlob *shader_kept(const wchar_t *path) {
-  HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-  if (f == INVALID_HANDLE_VALUE) return NULL;
-  ShaderKept head;
-  LARGE_INTEGER size;
-  ID3DBlob *blob = NULL;
-  DWORD got = 0;
-  bool ok = GetFileSizeEx(f, &size) && ReadFile(f, &head, sizeof head, &got, NULL) && got == sizeof head &&
-            memcmp(head.magic, "MBSH", 4) == 0 && head.size > 0 && head.size < (64u << 20) &&
-            size.QuadPart == (LONGLONG)sizeof head + (LONGLONG)head.size &&
-            (blob = KeptBlob::made(head.size)) != NULL &&
-            ReadFile(f, blob->GetBufferPointer(), head.size, &got, NULL) && got == head.size &&
-            shader_fnv(blob->GetBufferPointer(), head.size, shader_fnv_start) == head.hash;
-  CloseHandle(f);
-  if (ok) return blob;
-  if (blob) blob->Release();
-  DeleteFileW(path);
-  return NULL;
-}
-
-static void shader_keep(const wchar_t *path, ID3DBlob *code) {
-  if (code->GetBufferSize() == 0 || code->GetBufferSize() >= (64u << 20)) return;
-  // (written whole under another name and moved into place: a run reading it meanwhile reads none or all of it; the
-  // name its thread's, the kinds' shaders being compiled on another: make_kinds)
-  wchar_t part[MAX_PATH * 2 + 32];
-  int n = _snwprintf(part, MAX_PATH * 2 + 32, L"%ls.%lu.%lu.part", path, GetCurrentProcessId(), GetCurrentThreadId());
-  if (n < 0 || n >= MAX_PATH * 2 + 32) return;
-  HANDLE f = CreateFileW(part, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
-  if (f == INVALID_HANDLE_VALUE) return;
-  ShaderKept head;
-  memcpy(head.magic, "MBSH", 4);
-  head.size = (UINT32)code->GetBufferSize();
-  head.hash = shader_fnv(code->GetBufferPointer(), head.size, shader_fnv_start);
-  DWORD put = 0;
-  bool ok = WriteFile(f, &head, sizeof head, &put, NULL) && put == sizeof head &&
-            WriteFile(f, code->GetBufferPointer(), head.size, &put, NULL) && put == head.size;
-  CloseHandle(f);
-  if (!ok || !MoveFileExW(part, path, MOVEFILE_REPLACE_EXISTING)) DeleteFileW(part);
-}
-
-static volatile LONG shader_baked_hits = 0;
-static volatile LONG shader_disk_hits = 0;
-static volatile LONG shader_runtime_compiles = 0;
+// The shaders the pipelines of this process took from the baked table, the disk and the compiler (summed over the
+// devices made), and those a baked-only test run missed.
+static WinD3DShaderStats shader_stats;
 
 extern "C" void invar_win_shader_stats(int *baked_hits, int *disk_hits, int *runtime_compiles) {
-  if (baked_hits) *baked_hits = (int)InterlockedCompareExchange(&shader_baked_hits, 0, 0);
-  if (disk_hits) *disk_hits = (int)InterlockedCompareExchange(&shader_disk_hits, 0, 0);
-  if (runtime_compiles) *runtime_compiles = (int)InterlockedCompareExchange(&shader_runtime_compiles, 0, 0);
+  if (baked_hits) *baked_hits = (int)InterlockedCompareExchange(&shader_stats.baked_hits, 0, 0);
+  if (disk_hits) *disk_hits = (int)InterlockedCompareExchange(&shader_stats.disk_hits, 0, 0);
+  if (runtime_compiles) *runtime_compiles = (int)InterlockedCompareExchange(&shader_stats.runtime_compiles, 0, 0);
 }
 
 extern "C" void invar_win_shader_stats_reset(void) {
-  InterlockedExchange(&shader_baked_hits, 0);
-  InterlockedExchange(&shader_disk_hits, 0);
-  InterlockedExchange(&shader_runtime_compiles, 0);
+  InterlockedExchange(&shader_stats.baked_hits, 0);
+  InterlockedExchange(&shader_stats.disk_hits, 0);
+  InterlockedExchange(&shader_stats.runtime_compiles, 0);
 }
 
-static UINT64 shader_key(const char *entry, const char *target, const char *src, const D3D_SHADER_MACRO *defines) {
-  UINT64 key = shader_fnv(src, strlen(src), shader_fnv_start);
-  key = shader_fnv(entry, strlen(entry) + 1, key);
-  key = shader_fnv(target, strlen(target) + 1, key);
-  for (const D3D_SHADER_MACRO *d = defines; d && d->Name; d++) {
-    key = shader_fnv(d->Name, strlen(d->Name) + 1, key);
-    key = shader_fnv(d->Definition, strlen(d->Definition) + 1, key);
-  }
-  UINT32 made_by[2] = {D3D_COMPILER_VERSION, D3DCOMPILE_OPTIMIZATION_LEVEL3};
-  return shader_fnv(made_by, sizeof made_by, key);
+// The folder the core keeps bytecode in, asked of it at its first shader not baked (win_d3d_core.h).
+static const wchar_t *shader_dir_get(void) {
+  InitOnceExecuteOnce(&shader_dir_once, shader_dir_find, NULL, NULL);
+  return shader_dir;
 }
 
 static bool shader_ignore_baked_env(void) {
   const wchar_t *ign = mb_win_env(L"INVAR_IGNORE_BAKED");
   return ign && *ign && *ign != L'0';
-}
-
-static ID3DBlob *shader_from_baked(UINT64 key) {
-  for (int i = 0; baked_shaders[i].code; i++) {
-    if (baked_shaders[i].key != key) continue;
-    ID3DBlob *blob = KeptBlob::made(baked_shaders[i].size);
-    if (blob) {
-      size_t made = 0, took = 0;
-      const char *why = ud_inflate(
-          baked_shaders[i].code, baked_shaders[i].zsize,
-          (unsigned char *)blob->GetBufferPointer(), baked_shaders[i].size,
-          &made, &took);
-      if (!why && made == baked_shaders[i].size && took == baked_shaders[i].zsize) {
-        InterlockedIncrement(&shader_baked_hits);
-        return blob;
-      }
-      fprintf(stderr, "baked shader %016llx: %s\n", (unsigned long long)key, why ? why : "size mismatch");
-      blob->Release();
-    }
-  }
-  return NULL;
-}
-
-#ifdef MB_NO_MOONBIT_H
-// Some specialized shaders are optional in the host. A baked-only test must fail on those misses too.
-static volatile LONG test_baked_miss = 0;
-#endif
-
-static ID3DBlob *compile_uncached(const char *entry, const char *target, const char *src,
-                                  const D3D_SHADER_MACRO *defines, UINT64 key) {
-#ifdef MB_NO_MOONBIT_H
-  // Workers cannot use the test hosts' shared mb_win_env buffer.
-  wchar_t require_baked[2];
-  if (GetEnvironmentVariableW(L"INVAR_REQUIRE_BAKED", require_baked, 2) == 1 && require_baked[0] == L'1') {
-    fprintf(stderr, "missing baked shader: %s %s key=%016llx\n", entry, target, (unsigned long long)key);
-    InterlockedExchange(&test_baked_miss, 1);
-    return NULL;
-  }
-#endif
-  wchar_t path[MAX_PATH * 2 + 32];
-  bool kept = shader_path(path, MAX_PATH * 2, key);
-  if (kept) {
-    ID3DBlob *was = shader_kept(path);
-    if (was) {
-      InterlockedIncrement(&shader_disk_hits);
-      return was;
-    }
-  }
-  ID3DBlob *code = NULL, *err = NULL;
-  HRESULT hr = D3DCompile(src, strlen(src), "invar", defines, NULL, entry, target,
-                          D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &err);
-  if (FAILED(hr)) fprintf(stderr, "shader %s: %s\n", entry, err ? (char *)err->GetBufferPointer() : "?");
-  if (err) err->Release();
-  if (code) {
-    InterlockedIncrement(&shader_runtime_compiles);
-    if (kept) shader_keep(path, code);
-  }
-  return code;
-}
-
-struct ShaderSpec {
-  const char *entry;
-  const char *target;
-  const char *src;
-  const D3D_SHADER_MACRO *defines;
-};
-
-struct ShaderBatch {
-  const ShaderSpec *specs;
-  const UINT64 *keys;
-  ID3DBlob **out;
-  int n;
-  volatile LONG next;
-};
-
-static DWORD WINAPI compile_batch_worker(void *arg) {
-  ShaderBatch *b = (ShaderBatch *)arg;
-  for (;;) {
-    LONG i = InterlockedIncrement(&b->next) - 1;
-    if (i >= b->n) break;
-    if (b->out[i]) continue;
-    b->out[i] = compile_uncached(b->specs[i].entry, b->specs[i].target, b->specs[i].src,
-                                 b->specs[i].defines, b->keys[i]);
-  }
-  return 0;
-}
-
-static int shader_compile_workers(int needed) {
-  if (needed <= 1) return 1;
-  SYSTEM_INFO si;
-  GetSystemInfo(&si);
-  int w = (int)si.dwNumberOfProcessors;
-  if (w > 16) w = 16;
-  if (w > needed) w = needed;
-  return w < 1 ? 1 : w;
-}
-
-// Compile a batch of independent shaders: fast sequential lookup when all hit the baked table
-// (zero thread overhead), or parallel D3DCompile across up to 16 CPU cores on cold misses, taken in the order given
-// (heaviest first: the longest compile starts at once, the light ones fill the cores' tails).
-static void compile_batch(const ShaderSpec *specs, ID3DBlob **out, int n) {
-  enum { MAX_BATCH = 32 };
-  bool ignore_baked = shader_ignore_baked_env();
-  for (int off = 0; off < n; off += MAX_BATCH) {
-    int count = n - off;
-    if (count > MAX_BATCH) count = MAX_BATCH;
-    UINT64 keys[MAX_BATCH];
-    int missing = 0;
-    for (int i = 0; i < count; i++) {
-      const ShaderSpec &sp = specs[off + i];
-      keys[i] = shader_key(sp.entry, sp.target, sp.src, sp.defines);
-      out[off + i] = ignore_baked ? NULL : shader_from_baked(keys[i]);
-      if (!out[off + i]) missing++;
-    }
-    if (!missing) continue;
-    // Resolve shader_dir once on the calling thread before spawning workers so app_env() is never raced.
-    InitOnceExecuteOnce(&shader_dir_once, shader_dir_find, NULL, NULL);
-    int workers = shader_compile_workers(missing);
-    ShaderBatch batch = {specs + off, keys, out + off, count, 0};
-    HANDLE helpers[15];
-    int spawned = 0;
-    for (int w = 1; w < workers; w++) {
-      HANDLE h = CreateThread(NULL, 0, compile_batch_worker, &batch, 0, NULL);
-      if (h) helpers[spawned++] = h;
-    }
-    compile_batch_worker(&batch);
-    if (spawned > 0) {
-      WaitForMultipleObjects((DWORD)spawned, helpers, TRUE, INFINITE);
-      for (int w = 0; w < spawned; w++) CloseHandle(helpers[w]);
-    }
-  }
 }
 
 // The adapter a device was made on said on the log as it is made: its name, vendor and device ids, and whether it
@@ -4158,7 +1175,9 @@ static int make_own_chain(HWND hwnd) {
   return 0;
 }
 
-static bool make_pipeline(void);
+// (`external_stop`: the warm start's word to stop, warm_exiting, which the kinds' thread of the pipeline it makes
+// heeds: the host never writes the core from another thread to stop it)
+static bool make_pipeline(const volatile LONG *external_stop = NULL);
 static void release_pipeline(void);
 
 static bool make_default_hardware_device(void) {
@@ -4250,8 +1269,6 @@ static bool make_default_or_warp_device(void) {
 static HANDLE warm_thread;
 static bool warm_made;
 static volatile LONG warm_exiting;
-static HANDLE kinds_thread;
-static volatile LONG kinds_stop;
 #ifdef MB_NO_MOONBIT_H
 static HANDLE test_warm_entered_event;
 static HANDLE test_warm_pause_event;
@@ -4302,13 +1319,9 @@ static int warm_run_body(bool join_kinds) {
 #ifdef MB_NO_MOONBIT_H
     if (!test_fail_warm_pipeline)
 #endif
-      pipe_ok = !InterlockedCompareExchange(&warm_exiting, 0, 0) && make_pipeline();
+      pipe_ok = !InterlockedCompareExchange(&warm_exiting, 0, 0) && make_pipeline(&warm_exiting);
     if (pipe_ok) {
-      if (join_kinds && kinds_thread) {
-        WaitForSingleObject(kinds_thread, INFINITE);
-        CloseHandle(kinds_thread);
-        kinds_thread = NULL;
-      }
+      if (join_kinds) win_d3d_core_wait_kinds(&d3d_core, /*close=*/true);
       if (!InterlockedCompareExchange(&warm_exiting, 0, 0)) {
         ok = true;
       } else {
@@ -4397,7 +1410,6 @@ void mb_render_warm_embed_discard(void) {
     return;
   }
   InterlockedExchange(&warm_exiting, 1);
-  InterlockedExchange(&kinds_stop, 1);
   while (warm_state == WARM_RUNNING || warm_state == WARM_DISCARDING) {
     SleepConditionVariableSRW(&warm_cv, &warm_lock, INFINITE, 0);
   }
@@ -4426,7 +1438,6 @@ void mb_render_warm_embed_discard(void) {
 static void warm_shutdown(void) {
   AcquireSRWLockExclusive(&warm_lock);
   InterlockedExchange(&warm_exiting, 1);
-  InterlockedExchange(&kinds_stop, 1);
   while (warm_state == WARM_RUNNING || warm_state == WARM_DISCARDING) {
     SleepConditionVariableSRW(&warm_cv, &warm_lock, INFINITE, 0);
   }
@@ -4440,12 +1451,7 @@ static void warm_shutdown(void) {
     WaitForSingleObject(th, INFINITE);
     CloseHandle(th);
   }
-  if (kinds_thread) {
-    InterlockedExchange(&kinds_stop, 1);
-    WaitForSingleObject(kinds_thread, INFINITE);
-    CloseHandle(kinds_thread);
-    kinds_thread = NULL;
-  }
+  win_d3d_core_join_kinds(&d3d_core);
   if (made) {
     warm_discard_unpublished();
   }
@@ -4461,7 +1467,6 @@ static void warm_test_reset(void) {
   warm_state = WARM_IDLE;
   warm_made = false;
   warm_thread = NULL;
-  InterlockedExchange(&kinds_stop, 0);
   InterlockedExchange(&warm_exiting, 0);
   ReleaseSRWLockExclusive(&warm_lock);
 }
@@ -4473,7 +1478,7 @@ static struct WarmExitGuard {
     AcquireSRWLockShared(&warm_lock);
     bool active = (warm_thread != NULL || warm_state == WARM_RUNNING || warm_made);
     ReleaseSRWLockShared(&warm_lock);
-    if (!active && !kinds_thread) return;
+    if (!active && !d3d_core.kinds_thread) return;
     warm_shutdown();
   }
 } warm_exit_guard;
@@ -5363,138 +2368,9 @@ int mb_render_views_retrying(int wid) {
   return wid >= 0 && wid < MB_WINS && render_wins[wid].chain_wait_at > 0.0;
 }
 
-// The kinds drawn by a pixel shader of their own: the shader with its kind fixed (ONE_KIND), so each is compiled to its
-// kind's branch alone and a pixel of it is shaded with the registers that branch needs, not the most any kind's does
-// (as Metal's: apple_render.m kind_pipe says what it saved there), what it draws the same to the byte. Compiled after
-// the rest, on a thread of their own (kinds_thread), the device's own to make them on: until they are, the one for
-// any kind draws every kind, the same pixels. Compiled cold (INVAR_IGNORE_BAKED: baking them), they join the rest in
-// one pool instead (make_pipeline), so no batch waits on another's slowest shader.
-#define MB_KIND_LIQUID_SINGLE 13
-#define MB_KIND_LIQUID_REG 14
-#define MB_KIND_LIQUID_CLEAR 15
-#define MB_KINDS 16
-static int has_own_ps(int kind) {
-  return (kind >= 0 && kind <= 8) || kind == 10 || kind == 11 || kind == MB_KIND_LIQUID_SINGLE ||
-         kind == MB_KIND_LIQUID_REG || kind == MB_KIND_LIQUID_CLEAR;
-}
-// Picks the narrowest single-liquid pixel shader for a homogeneous unmerged run [start, end):
-// regular (all col.a >= 0.106, no bubble tail) -> MB_KIND_LIQUID_REG;
-// clear   (all col.a <= 0.104, no bubble tail) -> MB_KIND_LIQUID_CLEAR;
-// mixed, tail-bubble (pad_w < -0.5), or [0.104, 0.106] boundary -> MB_KIND_LIQUID_SINGLE.
-static int liquid_single_kind(const float *f, int32_t start, int32_t end) {
-  int all_reg = 1, all_clear = 1;
-  for (int32_t j = start; j < end; j++) {
-    const float *b = f + (size_t)j * MB_INST;
-    if (b[23] < -0.5f) return MB_KIND_LIQUID_SINGLE;
-    if (b[11] < 0.106f) all_reg = 0;
-    if (b[11] > 0.104f) all_clear = 0;
-    if (!all_reg && !all_clear) return MB_KIND_LIQUID_SINGLE;
-  }
-  return all_reg ? MB_KIND_LIQUID_REG : (all_clear ? MB_KIND_LIQUID_CLEAR : MB_KIND_LIQUID_SINGLE);
-}
-static ID3D11PixelShader *kps[MB_KINDS];
-static volatile LONG kinds_ready;
-// The kinds with a pixel shader of their own, heaviest to compile first (the liquid ones and kind 6, then images'
-// Catmull-Rom resampler, the light ones last): the order a pool of workers takes them in finishes soonest.
-enum { KIND_PS_N = 14 };
-static const int kind_ps_order[KIND_PS_N] = {6, MB_KIND_LIQUID_SINGLE, MB_KIND_LIQUID_REG, MB_KIND_LIQUID_CLEAR, 5, 8, 4,
-                                             11, 10, 7, 3, 2, 1, 0};
-static void kind_ps_defines(char (*ones)[8], D3D_SHADER_MACRO (*defines)[2]) {
-  for (int i = 0; i < KIND_PS_N; i++) {
-    snprintf(ones[i], sizeof ones[i], "%d", kind_ps_order[i]);
-    defines[i][0] = {"ONE_KIND", ones[i]};
-    defines[i][1] = {NULL, NULL};
-  }
-}
-
-struct KindsBatch {
-  ID3D11Device *dev;
-  const int *order;
-  const UINT64 *keys;
-  const D3D_SHADER_MACRO (*defines)[2];
-  int n;
-  volatile LONG next;
-};
-
-static void publish_kind_blob(ID3D11Device *d, int k, ID3DBlob *code) {
-  if (!code) return;
-  ID3D11PixelShader *s = NULL;
-  if (SUCCEEDED(d->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), NULL, &s)))
-    InterlockedExchangePointer((PVOID *)&kps[k], s);
-  code->Release();
-}
-
-static DWORD WINAPI make_kinds_worker(void *arg) {
-  KindsBatch *b = (KindsBatch *)arg;
-  for (;;) {
-    if (InterlockedCompareExchange(&kinds_stop, 0, 0)) break;
-    LONG i = InterlockedIncrement(&b->next) - 1;
-    if (i >= b->n) break;
-    int k = b->order[i];
-    if (!has_own_ps(k)) continue;
-    if (InterlockedCompareExchangePointer((PVOID *)&kps[k], NULL, NULL)) continue;
-    ID3DBlob *code = compile_uncached("fmain", "ps_4_0", shader_src, b->defines[i], b->keys[i]);
-    if (InterlockedCompareExchange(&kinds_stop, 0, 0)) {
-      if (code) code->Release();
-      break;
-    }
-    publish_kind_blob(b->dev, k, code);
-  }
-  return 0;
-}
-
-static DWORD WINAPI make_kinds(void *arg) {
-  ID3D11Device *d = (ID3D11Device *)arg;
-  // Heaviest first, each shader published as soon as it is ready.
-  enum { N = KIND_PS_N };
-  char ones[N][8];
-  D3D_SHADER_MACRO defines[N][2];
-  UINT64 keys[N];
-  kind_ps_defines(ones, defines);
-  bool ignore_baked = shader_ignore_baked_env();
-  int missing = 0;
-  for (int i = 0; i < N; i++) {
-    if (InterlockedCompareExchange(&kinds_stop, 0, 0)) return 0;
-    int k = kind_ps_order[i];
-    keys[i] = shader_key("fmain", "ps_4_0", shader_src, defines[i]);
-    if (!has_own_ps(k)) continue;
-    ID3DBlob *blob = ignore_baked ? NULL : shader_from_baked(keys[i]);
-    if (blob) {
-      if (InterlockedCompareExchange(&kinds_stop, 0, 0)) {
-        blob->Release();
-        return 0;
-      }
-      publish_kind_blob(d, k, blob);
-    } else {
-      missing++;
-    }
-  }
-  if (InterlockedCompareExchange(&kinds_stop, 0, 0)) return 0;
-  if (missing > 0) {
-    InitOnceExecuteOnce(&shader_dir_once, shader_dir_find, NULL, NULL);
-    int workers = shader_compile_workers(missing);
-    KindsBatch batch = {d, kind_ps_order, keys, defines, N, 0};
-    HANDLE helpers[15];
-    int spawned = 0;
-    for (int w = 1; w < workers; w++) {
-      HANDLE h = CreateThread(NULL, 0, make_kinds_worker, &batch, 0, NULL);
-      if (h) helpers[spawned++] = h;
-    }
-    make_kinds_worker(&batch);
-    if (spawned > 0) {
-      WaitForMultipleObjects((DWORD)spawned, helpers, TRUE, INFINITE);
-      for (int w = 0; w < spawned; w++) CloseHandle(helpers[w]);
-    }
-  }
-  if (!InterlockedCompareExchange(&kinds_stop, 0, 0)) InterlockedExchange(&kinds_ready, 1);
-  return 0;
-}
-
 // The pixel shader that draws a run of instances of `kind`.
 static ID3D11PixelShader *kind_ps(int kind) {
-  if (!has_own_ps(kind)) return ps;
-  ID3D11PixelShader *s = (ID3D11PixelShader *)InterlockedCompareExchangePointer((PVOID *)&kps[kind], NULL, NULL);
-  return s ? s : ps;
+  return win_d3d_core_kind_ps(&d3d_core, kind);
 }
 
 // The shaders, buffers, atlas and states every target is drawn with (the window's, the offscreen one).
@@ -5521,51 +2397,13 @@ static void release_pipeline(void) {
   // (glyphs queued for the atlas let go of with it: a device made anew has an atlas of its own, drawn again)
   atlas_puts_n = 0;
   atlas_px_len = 0;
-  if (kinds_thread) {
-    InterlockedExchange(&kinds_stop, 1);
-    WaitForSingleObject(kinds_thread, INFINITE);
-    CloseHandle(kinds_thread);
-    kinds_thread = NULL;
-  }
-  InterlockedExchange(&kinds_stop, 0);
-  InterlockedExchange(&kinds_ready, 0);
-  for (int k = 0; k < MB_KINDS; k++) {
-    if (kps[k]) {
-      kps[k]->Release();
-      kps[k] = NULL;
-    }
-  }
+  // (the kinds' thread stopped and done before what it publishes into is let go of)
+  win_d3d_core_release(&d3d_core);
   if (bl_comp_vbuf) { bl_comp_vbuf->Release(); bl_comp_vbuf = NULL; }
   if (layer_vbuf) { layer_vbuf->Release(); layer_vbuf = NULL; layer_vbuf_cap = 0; }
   if (custom_cb) { custom_cb->Release(); custom_cb = NULL; }
-  if (rect_ps) { rect_ps->Release(); rect_ps = NULL; }
-  if (under_ps) { under_ps->Release(); under_ps = NULL; }
-  if (prog_ps) { prog_ps->Release(); prog_ps = NULL; }
-  if (ad_ps) { ad_ps->Release(); ad_ps = NULL; }
-  if (ad_peak_ps) { ad_peak_ps->Release(); ad_peak_ps = NULL; }
-  if (veil_ps) { veil_ps->Release(); veil_ps = NULL; }
-  if (edge_ps) { edge_ps->Release(); edge_ps = NULL; }
-  if (pps) { pps->Release(); pps = NULL; }
-  if (pvs) { pvs->Release(); pvs = NULL; }
-  if (raster_cut) { raster_cut->Release(); raster_cut = NULL; }
-  if (raster) { raster->Release(); raster = NULL; }
-  if (blend_under) { blend_under->Release(); blend_under = NULL; }
-  if (blend_hole) { blend_hole->Release(); blend_hole = NULL; }
-  if (blend) { blend->Release(); blend = NULL; }
-  if (sampler) { sampler->Release(); sampler = NULL; }
   if (atlas_srv) { atlas_srv->Release(); atlas_srv = NULL; }
   if (atlas) { atlas->Release(); atlas = NULL; }
-  if (stand_srv) { stand_srv->Release(); stand_srv = NULL; }
-  if (stand_tex) { stand_tex->Release(); stand_tex = NULL; }
-  if (ad_cb) { ad_cb->Release(); ad_cb = NULL; }
-  if (veil_cb) { veil_cb->Release(); veil_cb = NULL; }
-  if (gbuf) { gbuf->Release(); gbuf = NULL; }
-  if (pbuf) { pbuf->Release(); pbuf = NULL; }
-  if (ubuf) { ubuf->Release(); ubuf = NULL; }
-  if (layout) { layout->Release(); layout = NULL; }
-  if (ps_flat) { ps_flat->Release(); ps_flat = NULL; }
-  if (ps) { ps->Release(); ps = NULL; }
-  if (vs) { vs->Release(); vs = NULL; }
 }
 
 // The glyphs' atlas made `pages` pages (each side square, RGBA), and its view: a Texture2DArray's however
@@ -5603,25 +2441,6 @@ extern "C" void mb_atlas_lost(void);
 extern "C" void mb_image_device_lost(void);
 extern "C" void mb_stream_device_lost(void);
 
-static const int CORE_SHADER_N = 12;
-static const ShaderSpec *core_shader_specs(void) {
-  static const ShaderSpec specs[CORE_SHADER_N] = {
-      {"vmain", "vs_4_0", shader_src, NULL},
-      {"fmain", "ps_4_0", shader_src, NULL},
-      {"fflat", "ps_4_0", shader_src, NULL},
-      {"vpost", "vs_4_0", post_src, NULL},
-      {"fpost", "ps_4_0", post_src, NULL},
-      {"fedge", "ps_4_0", edge_src, NULL},
-      {"fprog", "ps_4_0", prog_src, NULL},
-      {"fad", "ps_4_0", ad_src, NULL},
-      {"fad_peak", "ps_4_0", ad_peak_src, NULL},
-      {"fveil", "ps_4_0", shader_src, NULL},
-      {"funder", "ps_4_0", under_src, NULL},
-      {"frect", "ps_4_0", rect_src, NULL},
-  };
-  return specs;
-}
-
 #ifdef MB_NO_MOONBIT_H
 extern "C" void invar_win_dump_shader_inputs(FILE *f) {
   if (!f) return;
@@ -5656,7 +2475,7 @@ extern "C" void invar_win_dump_shader_inputs(FILE *f) {
 }
 #endif
 
-static bool make_pipeline(void) {
+static bool make_pipeline(const volatile LONG *external_stop) {
 #ifdef MB_NO_MOONBIT_H
   if (test_fail_pipeline_count > 0) {
     test_fail_pipeline_count--;
@@ -5665,173 +2484,20 @@ static bool make_pipeline(void) {
 #endif
   // (those of a device before, if there was one, let go once made)
   release_pipeline();
-  const ShaderSpec *specs = core_shader_specs();
-  ID3DBlob *blobs[12] = {};
-  // The kinds' own pixel shaders (kind_ps_order's), when compiled here; their defines live through compile_batch.
-  ID3DBlob *kind_blobs[KIND_PS_N] = {};
-  char kind_ones[KIND_PS_N][8];
-  D3D_SHADER_MACRO kind_defines[KIND_PS_N][2];
-  // Cold (INVAR_IGNORE_BAKED, as baking them is): all 26 in one pool, heaviest first, so no batch waits on another's
-  // slowest shader and every core stays busy to the end. Otherwise the 12 here (all baked: no thread at all) and the
-  // kinds after, on kinds_thread.
-  bool cold = shader_ignore_baked_env();
-  if (cold) {
-    // < 12: specs[i]; else kind_ps_order[i - 12]'s
-    static const signed char cold_order[12 + KIND_PS_N] = {
-        1, 12 + 0, 12 + 1, 12 + 2, 12 + 3,   // fmain, kinds 6 and the three liquid ones
-        2, 9, 12 + 4, 12 + 5, 12 + 6, 0,     // fflat, fveil, kinds 5, 8, 4, vmain
-        12 + 7, 12 + 8, 12 + 9, 12 + 10,     // kinds 11, 10, 7, 3
-        12 + 11, 12 + 12, 12 + 13,           // kinds 2, 1, 0
-        4, 5, 6, 7, 8, 3, 10, 11,            // fpost, fedge, fprog, fad, fad_peak, vpost, funder, frect
-    };
-    enum { ALL = 12 + KIND_PS_N };
-    kind_ps_defines(kind_ones, kind_defines);
-    ShaderSpec all_specs[ALL];
-    ID3DBlob *all_blobs[ALL] = {};
-    for (int j = 0; j < ALL; j++) {
-      int s = cold_order[j];
-      if (s < 12) {
-        all_specs[j] = specs[s];
-      } else {
-        ShaderSpec ks = {"fmain", "ps_4_0", shader_src, kind_defines[s - 12]};
-        all_specs[j] = ks;
-      }
-    }
-    compile_batch(all_specs, all_blobs, ALL);
-    for (int j = 0; j < ALL; j++) {
-      int s = cold_order[j];
-      if (s < 12)
-        blobs[s] = all_blobs[j];
-      else
-        kind_blobs[s - 12] = all_blobs[j];
-    }
-  } else {
-    compile_batch(specs, blobs, 12);
-  }
-  ID3DBlob *vcode = blobs[0], *pcode = blobs[1], *fcode = blobs[2];
-  if (!vcode || !pcode || !fcode) {
-    fprintf(stderr, "win_render: core shader compile failed (vmain=%p fmain=%p fflat=%p)\n",
-            (void *)vcode, (void *)pcode, (void *)fcode);
-    for (int i = 0; i < 12; i++) {
-      if (blobs[i]) blobs[i]->Release();
-    }
-    for (int i = 0; i < KIND_PS_N; i++) {
-      if (kind_blobs[i]) kind_blobs[i]->Release();
-    }
-    return false;
-  }
-  HRESULT hr_vs = dev->CreateVertexShader(vcode->GetBufferPointer(), vcode->GetBufferSize(), NULL, &vs);
-  HRESULT hr_ps = dev->CreatePixelShader(pcode->GetBufferPointer(), pcode->GetBufferSize(), NULL, &ps);
-  HRESULT hr_pf = dev->CreatePixelShader(fcode->GetBufferPointer(), fcode->GetBufferSize(), NULL, &ps_flat);
-  fcode->Release();
-  // the instance's sixteen float4s (scene.pion): rect, p, color, c2, its square cut, pad, its rounded rect's corners'
-  // radii, how smooth, how it is turned, a box's corners' radii, the second rounded rect's rect, corners' radii and how
-  // smooth, how it fades down and across, its rounded rect's rect
-  // (vs_4_0 takes 16 inputs, SV_VertexID one of them: the corners' smoothness of both rounded rects, 28-31 and 48-51,
-  // ride packed in 28-31 as snorm16 pairs (win_pack_insts), 48-51 not read)
-  D3D11_INPUT_ELEMENT_DESC el[15];
-  for (UINT i = 0; i < 15; i++)
-    el[i] = {"INST", i, i == 7 ? DXGI_FORMAT_R32G32B32A32_UINT : DXGI_FORMAT_R32G32B32A32_FLOAT, 0,
-             (i < 12 ? i : i + 1) * 16, D3D11_INPUT_PER_INSTANCE_DATA, 1};
-  HRESULT hr_il = dev->CreateInputLayout(el, 15, vcode->GetBufferPointer(), vcode->GetBufferSize(), &layout);
-  vcode->Release();
-  pcode->Release();
-  if (FAILED(hr_vs) || !vs || FAILED(hr_ps) || !ps || FAILED(hr_pf) || !ps_flat || FAILED(hr_il) || !layout) {
-    fprintf(stderr, "win_render: core shader/input-layout creation failed (vs=0x%lx ps=0x%lx flat=0x%lx layout=0x%lx)\n",
-            (unsigned long)hr_vs, (unsigned long)hr_ps, (unsigned long)hr_pf, (unsigned long)hr_il);
-    for (int i = 3; i < 12; i++) {
-      if (blobs[i]) blobs[i]->Release();
-    }
-    for (int i = 0; i < KIND_PS_N; i++) {
-      if (kind_blobs[i]) kind_blobs[i]->Release();
-    }
-    release_pipeline();
-    return false;
-  }
-  // (each blob let go of as it is published: none left for a later failure to leak)
-  for (int i = 0; i < KIND_PS_N; i++) {
-    publish_kind_blob(dev, kind_ps_order[i], kind_blobs[i]);
-    kind_blobs[i] = NULL;
-  }
-  ID3DBlob *pv = blobs[3], *pp = blobs[4];
-  ID3DBlob *ep = blobs[5];
-  ID3DBlob *gp = blobs[6];
-  ID3DBlob *ap = blobs[7];
-  ID3DBlob *app = blobs[8];
-  ID3DBlob *vlp = blobs[9];
-  ID3DBlob *up = blobs[10];
-  ID3DBlob *rcode = blobs[11];
-  if (pv) {
-    if (FAILED(dev->CreateVertexShader(pv->GetBufferPointer(), pv->GetBufferSize(), NULL, &pvs)))
-      pvs = NULL;
-    pv->Release();
-  } else {
-    fprintf(stderr, "win_render: vpost shader compile failed\n");
-    pvs = NULL;
-  }
-  if (pp) {
-    if (FAILED(dev->CreatePixelShader(pp->GetBufferPointer(), pp->GetBufferSize(), NULL, &pps)))
-      pps = NULL;
-    pp->Release();
-  } else {
-    fprintf(stderr, "win_render: fpost shader compile failed\n");
-    pps = NULL;
-  }
-  if (ep) {
-    if (FAILED(dev->CreatePixelShader(ep->GetBufferPointer(), ep->GetBufferSize(), NULL, &edge_ps)))
-      edge_ps = NULL;
-    ep->Release();
-  } else {
-    fprintf(stderr, "win_render: fedge shader compile failed\n");
-    edge_ps = NULL;
-  }
-  if (gp) {
-    if (FAILED(dev->CreatePixelShader(gp->GetBufferPointer(), gp->GetBufferSize(), NULL, &prog_ps)))
-      prog_ps = NULL;
-    gp->Release();
-  }
-  if (ap) {
-    if (FAILED(dev->CreatePixelShader(ap->GetBufferPointer(), ap->GetBufferSize(), NULL, &ad_ps)))
-      ad_ps = NULL;
-    ap->Release();
-  }
-  if (app) {
-    if (FAILED(dev->CreatePixelShader(app->GetBufferPointer(), app->GetBufferSize(), NULL, &ad_peak_ps)))
-      ad_peak_ps = NULL;
-    app->Release();
-  }
-  // (none: bare adaptive words picked anew each frame, not eased, veil_run_updates)
-  if (vlp) {
-    if (FAILED(dev->CreatePixelShader(vlp->GetBufferPointer(), vlp->GetBufferSize(), NULL, &veil_ps)))
-      veil_ps = NULL;
-    vlp->Release();
-  }
-  if (up) {
-    if (FAILED(dev->CreatePixelShader(up->GetBufferPointer(), up->GetBufferSize(), NULL, &under_ps)))
-      under_ps = NULL;
-    up->Release();
-  }
-  if (rcode) {
-    if (FAILED(dev->CreatePixelShader(rcode->GetBufferPointer(), rcode->GetBufferSize(), NULL, &rect_ps)))
-      rect_ps = NULL;
-    rcode->Release();
-  }
-
-  D3D11_BUFFER_DESC ud = {48, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
-  HRESULT hr_ub = dev->CreateBuffer(&ud, NULL, &ubuf);
-  D3D11_BUFFER_DESC pd = {32 + sizeof(MBContained), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
-  HRESULT hr_pb = dev->CreateBuffer(&pd, NULL, &pbuf);
-  D3D11_BUFFER_DESC gd = {(UINT)sizeof(GU), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
-  HRESULT hr_gb = dev->CreateBuffer(&gd, NULL, &gbuf);
-  D3D11_BUFFER_DESC adbd = {64, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
-  HRESULT hr_ab = dev->CreateBuffer(&adbd, NULL, &ad_cb);
-  D3D11_BUFFER_DESC vlbd = {48, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
-  if (FAILED(dev->CreateBuffer(&vlbd, NULL, &veil_cb))) veil_cb = NULL;
-  if (FAILED(hr_ub) || !ubuf || FAILED(hr_pb) || !pbuf || FAILED(hr_gb) || !gbuf || FAILED(hr_ab) || !ad_cb) {
-    fprintf(stderr, "win_render: constant buffer creation failed\n");
-    release_pipeline();
-    return false;
-  }
+  WinD3DCoreOpts opts = {};
+  opts.cache_dir_fn = shader_dir_get;
+  opts.ignore_baked = shader_ignore_baked_env();
+#ifdef MB_NO_MOONBIT_H
+  // (a test host's: its workers never read the shared mb_win_env buffer)
+  wchar_t require_baked[2];
+  opts.require_baked =
+      GetEnvironmentVariableW(L"INVAR_REQUIRE_BAKED", require_baked, 2) == 1 && require_baked[0] == L'1';
+#endif
+  // (the kinds' own pixel shaders on the core's thread: until they are made, the one for any kind draws them)
+  opts.async_kinds = true;
+  opts.stats = &shader_stats;
+  opts.external_stop = external_stop;
+  if (!win_d3d_core_init(&d3d_core, dev, &opts)) return false;
 
   // (a device made anew has its atlas anew, one page: what it held is drawn again, its generation moved on)
   if (atlas_pages_n > 1) {
@@ -5845,83 +2511,6 @@ static bool make_pipeline(void) {
     release_pipeline();
     return false;
   }
-  {
-    D3D11_TEXTURE2D_DESC sd = {};
-    sd.Width = sd.Height = 1;
-    sd.MipLevels = sd.ArraySize = 1;
-    sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    sd.SampleDesc.Count = 1;
-    sd.Usage = D3D11_USAGE_DEFAULT;
-    sd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    static const uint32_t clear_texel = 0;
-    D3D11_SUBRESOURCE_DATA init = {&clear_texel, 4, 4};
-    HRESULT hr_st = dev->CreateTexture2D(&sd, &init, &stand_tex);
-    HRESULT hr_ss = SUCCEEDED(hr_st) && stand_tex ? dev->CreateShaderResourceView(stand_tex, NULL, &stand_srv) : E_FAIL;
-    if (FAILED(hr_st) || !stand_tex || FAILED(hr_ss) || !stand_srv) {
-      fprintf(stderr, "win_render: stand-in texture/SRV creation failed\n");
-      release_pipeline();
-      return false;
-    }
-  }
-
-  D3D11_SAMPLER_DESC smp = {};
-  smp.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-  smp.AddressU = smp.AddressV = smp.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-  smp.MaxLOD = D3D11_FLOAT32_MAX;
-  HRESULT hr_smp = dev->CreateSamplerState(&smp, &sampler);
-
-  // premultiplied alpha, as on Metal and GLES
-  D3D11_BLEND_DESC bd = {};
-  D3D11_RENDER_TARGET_BLEND_DESC &b = bd.RenderTarget[0];
-  b.BlendEnable = TRUE;
-  b.SrcBlend = b.SrcBlendAlpha = D3D11_BLEND_ONE;
-  b.DestBlend = D3D11_BLEND_INV_SRC1_COLOR;
-  b.DestBlendAlpha = D3D11_BLEND_INV_SRC1_ALPHA;
-  b.BlendOp = b.BlendOpAlpha = D3D11_BLEND_OP_ADD;
-  b.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-  HRESULT hr_bl = dev->CreateBlendState(&bd, &blend);
-
-  // Porter-Duff DST_OVER: fill transparent stream holes in glass captures without overwriting opaque UI.
-  D3D11_BLEND_DESC bdu = {};
-  D3D11_RENDER_TARGET_BLEND_DESC &bu = bdu.RenderTarget[0];
-  bu.BlendEnable = TRUE;
-  bu.SrcBlend = D3D11_BLEND_INV_DEST_ALPHA;
-  bu.DestBlend = D3D11_BLEND_ONE;
-  bu.BlendOp = D3D11_BLEND_OP_ADD;
-  bu.SrcBlendAlpha = D3D11_BLEND_INV_DEST_ALPHA;
-  bu.DestBlendAlpha = D3D11_BLEND_ONE;
-  bu.BlendOpAlpha = D3D11_BLEND_OP_ADD;
-  bu.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-  if (FAILED(dev->CreateBlendState(&bdu, &blend_under))) blend_under = NULL;
-
-  // Porter-Duff DST_OUT: a native view's hole (kind 9) takes its cover out of what is under it, its edge antialiased
-  D3D11_BLEND_DESC bdh = {};
-  D3D11_RENDER_TARGET_BLEND_DESC &bh = bdh.RenderTarget[0];
-  bh.BlendEnable = TRUE;
-  bh.SrcBlend = bh.SrcBlendAlpha = D3D11_BLEND_ZERO;
-  bh.DestBlend = bh.DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
-  bh.BlendOp = bh.BlendOpAlpha = D3D11_BLEND_OP_ADD;
-  bh.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-  HRESULT hr_bh = dev->CreateBlendState(&bdh, &blend_hole);
-
-  D3D11_RASTERIZER_DESC rd = {};
-  rd.FillMode = D3D11_FILL_SOLID;
-  rd.CullMode = D3D11_CULL_NONE;
-  rd.DepthClipEnable = TRUE;
-  HRESULT hr_rs = dev->CreateRasterizerState(&rd, &raster);
-  // (a part drawn again: cut to it)
-  rd.ScissorEnable = TRUE;
-  HRESULT hr_rc = dev->CreateRasterizerState(&rd, &raster_cut);
-  if (FAILED(hr_smp) || !sampler || FAILED(hr_bl) || !blend || FAILED(hr_bh) || !blend_hole || FAILED(hr_rs) || !raster || FAILED(hr_rc) || !raster_cut) {
-    fprintf(stderr, "win_render: sampler/blend/rasterizer state creation failed\n");
-    release_pipeline();
-    return false;
-  }
-  InterlockedExchange(&kinds_stop, 0);
-  if (cold)
-    InterlockedExchange(&kinds_ready, 1);
-  else
-    kinds_thread = CreateThread(NULL, 0, make_kinds, dev, 0, NULL);
   return true;
 }
 
@@ -6888,7 +3477,7 @@ static int ad_advance_cur_mask(RenderWin *w, const float *f, int32_t start, int3
 }
 
 static void ad_run_updates(RenderWin *w, const WinAdPend *pend, int n_upd, double dt) {
-  if (!w || n_upd <= 0 || !gsrv || !ad_ps || !ad_cb) return;
+  if (!w || n_upd <= 0 || !gsrv || !d3d_core.ad_ps || !d3d_core.ad_cb) return;
   if (!ensure_ad_tex(w)) return;
   int cur = w->ad_cur, nxt = 1 - cur;
   int has_dark = 0;
@@ -6897,18 +3486,18 @@ static void ad_run_updates(RenderWin *w, const WinAdPend *pend, int n_upd, doubl
   ID3D11ShaderResourceView *none7[7] = {NULL, NULL, NULL, NULL, NULL, NULL, NULL};
   ctx->PSSetShaderResources(0, 7, none7);
   ctx->VSSetShaderResources(0, 7, none7);
-  ctx->RSSetState(raster_cut);
-  ctx->VSSetShader(pvs, NULL, 0);
+  ctx->RSSetState(d3d_core.raster_cut);
+  ctx->VSSetShader(d3d_core.pvs, NULL, 0);
   ctx->IASetInputLayout(NULL);
   ctx->OMSetBlendState(NULL, NULL, 0xffffffff);
-  ctx->PSSetConstantBuffers(0, 1, &ad_cb);
-  ctx->PSSetSamplers(0, 1, &sampler);
+  ctx->PSSetConstantBuffers(0, 1, &d3d_core.ad_cb);
+  ctx->PSSetSamplers(0, 1, &d3d_core.sampler);
   int peak_ok = 0;
-  if (has_dark && ad_peak_ps && ensure_ad_peak_tex(w)) {
+  if (has_dark && d3d_core.ad_peak_ps && ensure_ad_peak_tex(w)) {
     ctx->OMSetRenderTargets(1, &w->ad_peak_tex.rt, NULL);
     D3D11_VIEWPORT pvp = {0, 0, (float)MB_AD_PEAK_W, (float)MB_ADAPTIVE_MAX, 0, 1};
     ctx->RSSetViewports(1, &pvp);
-    ctx->PSSetShader(ad_peak_ps, NULL, 0);
+    ctx->PSSetShader(d3d_core.ad_peak_ps, NULL, 0);
     ctx->PSSetShaderResources(0, 1, &gsrv);
     for (int i = 0; i < n_upd; i++) {
       if (pend[i].is_dark <= 0) continue;
@@ -6919,7 +3508,7 @@ static void ad_run_updates(RenderWin *w, const WinAdPend *pend, int n_upd, doubl
       memcpy(u.uvc, gu.uvc, sizeof u.uvc);
       u.box[0] = pend[i].cx; u.box[1] = pend[i].cy; u.box[2] = pend[i].hx; u.box[3] = pend[i].hy;
       u.param[0] = u.param[1] = u.param[2] = u.param[3] = 0.0f;
-      ctx->UpdateSubresource(ad_cb, 0, NULL, &u, 0, 0);
+      ctx->UpdateSubresource(d3d_core.ad_cb, 0, NULL, &u, 0, 0);
       ctx->Draw(3, 0);
     }
     peak_ok = 1;
@@ -6928,8 +3517,8 @@ static void ad_run_updates(RenderWin *w, const WinAdPend *pend, int n_upd, doubl
   ctx->OMSetRenderTargets(1, &w->ad_tex[nxt].rt, NULL);
   D3D11_VIEWPORT vp = {0, 0, (float)MB_ADAPTIVE_MAX, 1.0f, 0, 1};
   ctx->RSSetViewports(1, &vp);
-  ctx->PSSetShader(ad_ps, NULL, 0);
-  ID3D11ShaderResourceView *srvs[3] = {gsrv, w->ad_tex[cur].srv, peak_ok ? w->ad_peak_tex.srv : stand_srv};
+  ctx->PSSetShader(d3d_core.ad_ps, NULL, 0);
+  ID3D11ShaderResourceView *srvs[3] = {gsrv, w->ad_tex[cur].srv, peak_ok ? w->ad_peak_tex.srv : d3d_core.stand_srv};
   ctx->PSSetShaderResources(0, 3, srvs);
   for (int i = 0; i < n_upd; i++) {
     D3D11_RECT sc = {pend[i].sid, 0, pend[i].sid + 1, 1};
@@ -6942,7 +3531,7 @@ static void ad_run_updates(RenderWin *w, const WinAdPend *pend, int n_upd, doubl
     u.param[1] = (float)pend[i].is_new + (pend[i].through ? 2.0f : 0.0f) + (pend[i].is_inverting ? 4.0f : 0.0f);
     u.param[2] = (float)dt;
     u.param[3] = (float)pend[i].sid;
-    ctx->UpdateSubresource(ad_cb, 0, NULL, &u, 0, 0);
+    ctx->UpdateSubresource(d3d_core.ad_cb, 0, NULL, &u, 0, 0);
     ctx->Draw(3, 0);
   }
   ctx->PSSetShaderResources(0, 3, none7);
@@ -6987,7 +3576,7 @@ static int ensure_veil_tex(RenderWin *w) {
 // (each bare word's whose (slot 6, above 0) given its slot in its place, -(slot + 1), a slot new taking
 // its state at once in its first pass; one given before marked seen)
 static void veil_assign(RenderWin *w, float *f, int32_t count, uint64_t serial) {
-  if (!w || ad_mode < 0 || !veil_ps || !veil_cb) return;
+  if (!w || ad_mode < 0 || !d3d_core.veil_ps || !d3d_core.veil_cb) return;
   // (read only: each its slot where it has one, as the frame on screen drew it, none made, none marked seen)
   if (ad_mode == 0) {
     for (int32_t i = 0; i < count; i++) {
@@ -7042,7 +3631,7 @@ static void veil_assign(RenderWin *w, float *f, int32_t count, uint64_t serial) 
 // moved lately (backdrop_changed) or they are new. 1 where it drew (the main state then set again).
 static int veil_run_updates(RenderWin *w, const float *f, int32_t start, int32_t end, int32_t count,
                             int backdrop_changed, double dt, uint64_t serial, const int *donor_of) {
-  if (!w || ad_mode <= 0 || !gsrv || !veil_ps || !veil_cb || !w->veil_tex[0].t || !w->veil_tex[1].t) return 0;
+  if (!w || ad_mode <= 0 || !gsrv || !d3d_core.veil_ps || !d3d_core.veil_cb || !w->veil_tex[0].t || !w->veil_tex[1].t) return 0;
   float tid = f[(size_t)start * MB_INST + 20];
   int ran = 0, past = 0;
   int cur = w->veil_cur, nxt = 1 - cur;
@@ -7072,17 +3661,17 @@ static int veil_run_updates(RenderWin *w, const float *f, int32_t start, int32_t
       ctx->OMSetRenderTargets(1, &w->veil_tex[nxt].rt, NULL);
       D3D11_VIEWPORT vp = {0, 0, (float)MB_VEIL_MAX, 1.0f, 0, 1};
       ctx->RSSetViewports(1, &vp);
-      ctx->RSSetState(raster_cut);
-      ctx->VSSetShader(pvs, NULL, 0);
-      ctx->PSSetShader(veil_ps, NULL, 0);
+      ctx->RSSetState(d3d_core.raster_cut);
+      ctx->VSSetShader(d3d_core.pvs, NULL, 0);
+      ctx->PSSetShader(d3d_core.veil_ps, NULL, 0);
       ctx->IASetInputLayout(NULL);
       ctx->OMSetBlendState(NULL, NULL, 0xffffffff);
-      ctx->UpdateSubresource(gbuf, 0, NULL, &gu, 0, 0);
-      ID3D11Buffer *cbs[3] = {ubuf, gbuf, veil_cb};
+      ctx->UpdateSubresource(d3d_core.gbuf, 0, NULL, &gu, 0, 0);
+      ID3D11Buffer *cbs[3] = {d3d_core.ubuf, d3d_core.gbuf, d3d_core.veil_cb};
       ctx->PSSetConstantBuffers(0, 3, cbs);
       ctx->PSSetShaderResources(2, 1, &gsrv);
       ctx->PSSetShaderResources(7, 1, &w->veil_tex[cur].srv);
-      ctx->PSSetSamplers(0, 1, &sampler);
+      ctx->PSSetSamplers(0, 1, &d3d_core.sampler);
       ran = 1;
     }
     float cx, cy, hx, hy;
@@ -7091,7 +3680,7 @@ static int veil_run_updates(RenderWin *w, const float *f, int32_t start, int32_t
       {cx, cy, hx, hy}, {b[8], b[9], b[10], 1.0f}, {v->is_new ? 1.0f : 0.0f, (float)dt, (float)sl, (float)MB_VEIL_TAU}};
     D3D11_RECT sc = {sl, 0, sl + 1, 1};
     ctx->RSSetScissorRects(1, &sc);
-    ctx->UpdateSubresource(veil_cb, 0, NULL, &u, 0, 0);
+    ctx->UpdateSubresource(d3d_core.veil_cb, 0, NULL, &u, 0, 0);
     ctx->Draw(3, 0);
     if (v->is_new) v->settle_left = 0.0;
     else if (backdrop_changed) v->settle_left = MB_VEIL_SETTLE_SEC;
@@ -7555,8 +4144,8 @@ static void post_pass(level *src, int sw, int sh, level *dst, int w, int h, int 
   ctx->RSSetViewports(1, &vp);
   struct { float a[4], b[4]; MBContained edge; } u = {
     {1.0f / src->w, 1.0f / src->h, (float)mode, sg}, {(sw - 0.5f) / src->w, (sh - 0.5f) / src->h, dx, dy}, post_edge};
-  ctx->UpdateSubresource(pbuf, 0, NULL, &u, 0, 0);
-  ctx->PSSetConstantBuffers(0, 1, &pbuf);
+  ctx->UpdateSubresource(d3d_core.pbuf, 0, NULL, &u, 0, 0);
+  ctx->PSSetConstantBuffers(0, 1, &d3d_core.pbuf);
   ctx->PSSetShaderResources(0, 1, &src->srv);
   ctx->Draw(3, 0);
 }
@@ -7851,7 +4440,7 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
       int32_t vid = (hb[20] > (float)MB_VIEW_TEX && hb[20] < (float)MB_LAYER_TEX) ? ((int32_t)hb[20] - MB_VIEW_TEX) : 0;
       int sid = (vid > 0) ? mb_views_stream_of(vid) : 0;
       int has_srv = (sid > 0 && mb_stream_srv(sid) != NULL) ? 1 : 0;
-      if (under_ps && blend_under && has_srv && m->stream_hole_n < MB_GRAB_STREAMS) {
+      if (d3d_core.under_ps && d3d_core.blend_under && has_srv && m->stream_hole_n < MB_GRAB_STREAMS) {
         GrabStreamHole *sh = &m->stream_holes[m->stream_hole_n++];
         sh->sid = sid;
         sh->rect[0] = hb[0]; sh->rect[1] = hb[1]; sh->rect[2] = hb[2]; sh->rect[3] = hb[3];
@@ -7914,7 +4503,7 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
   float sk_f = sp / (float)(1 << k);
   float pre_f = k > 0 ? 0.75f * (1.0f - powf(0.25f, (float)k)) / 3.0f + 1.0f / 6.0f : 0.0f;
   float sg_f = sqrtf(sk_f * sk_f - pre_f > 0 ? sk_f * sk_f - pre_f : 0);
-  int prog = prog_ps != NULL;
+  int prog = d3d_core.prog_ps != NULL;
   int dual_fused_v = 0;
   if (is_dual && prog) dual_fused_v = (sg_f > (k > 0 ? 0.55f : 0.3f));
   int sk = (is_progressive && prog) ? 0 : k;
@@ -7982,10 +4571,10 @@ static void draw_capture_streams(const float *f, int first, int end, const Grab 
   struct { float vp[2], scale, inv_atlas, origin[2], padding[2], blur_layer, pad[3]; } u = {
     {(float)m->w / sc, (float)m->h / sc}, sc, 1.0f / (float)atlas_side,
     {(float)m->px0 / sc, (float)m->py0 / sc}, {(float)atlas_side, text_tuning}, 0.0f, {0}};
-  ctx->UpdateSubresource(ubuf, 0, NULL, &u, 0, 0);
+  ctx->UpdateSubresource(d3d_core.ubuf, 0, NULL, &u, 0, 0);
   D3D11_RECT slice = {0, 0, m->w, m->h};
   ctx->RSSetViewports(1, &vp);
-  ctx->RSSetState(raster_cut);
+  ctx->RSSetState(d3d_core.raster_cut);
   ctx->RSSetScissorRects(1, &slice);
   for (int i = first; i < end; ++i) {
     const float *b = f + (size_t)i * MB_INST;
@@ -8002,7 +4591,7 @@ static void draw_capture_streams(const float *f, int first, int end, const Grab 
   ctx->OMSetRenderTargets(0, NULL, NULL);
   u.vp[0] = (float)vw; u.vp[1] = (float)vh;
   u.origin[0] = u.origin[1] = 0;
-  ctx->UpdateSubresource(ubuf, 0, NULL, &u, 0, 0);
+  ctx->UpdateSubresource(d3d_core.ubuf, 0, NULL, &u, 0, 0);
 }
 
 // Copy the target, composite stream inputs and blur the result in private GPU textures.
@@ -8018,7 +4607,7 @@ static level *blur_grab(ID3D11RenderTargetView *target, const Grab *m, int pw, i
   D3D11_BOX box = {(UINT)px0, (UINT)py0, 0, (UINT)(px0 + w), (UINT)(py0 + h), 1};
   ctx->CopySubresourceRegion(lv[0].t, 0, 0, 0, 0, res, 0, &box);
   res->Release();
-  if (m->stream_hole_n > 0 && under_ps && blend_under) {
+  if (m->stream_hole_n > 0 && d3d_core.under_ps && d3d_core.blend_under) {
     ID3D11ShaderResourceView *ssrvs[MB_GRAB_STREAMS] = {};
     for (int si = 0; si < m->stream_hole_n; si++) {
       ssrvs[si] = (ID3D11ShaderResourceView *)mb_stream_srv(m->stream_holes[si].sid);
@@ -8029,13 +4618,13 @@ static level *blur_grab(ID3D11RenderTargetView *target, const Grab *m, int pw, i
     ctx->OMSetRenderTargets(1, &lv[0].rt, NULL);
     D3D11_VIEWPORT vp = {0, 0, (float)w, (float)h, 0, 1};
     ctx->RSSetViewports(1, &vp);
-    ctx->VSSetShader(pvs, NULL, 0);
-    ctx->PSSetShader(under_ps, NULL, 0);
+    ctx->VSSetShader(d3d_core.pvs, NULL, 0);
+    ctx->PSSetShader(d3d_core.under_ps, NULL, 0);
     ctx->IASetInputLayout(NULL);
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    ctx->OMSetBlendState(blend_under, NULL, 0xffffffff);
-    ctx->RSSetState(raster_cut);
-    ctx->PSSetSamplers(0, 1, &sampler);
+    ctx->OMSetBlendState(d3d_core.blend_under, NULL, 0xffffffff);
+    ctx->RSSetState(d3d_core.raster_cut);
+    ctx->PSSetSamplers(0, 1, &d3d_core.sampler);
     for (int si = m->stream_hole_n - 1; si >= 0; si--) {
       if (!ssrvs[si]) continue;
       const GrabStreamHole *sh = &m->stream_holes[si];
@@ -8057,8 +4646,8 @@ static level *blur_grab(ID3D11RenderTargetView *target, const Grab *m, int pw, i
         u.edge.box[rk] = sh->rect[rk];
         u.edge.rr[rk] = sh->rr[rk];
       }
-      ctx->UpdateSubresource(pbuf, 0, NULL, &u, 0, 0);
-      ctx->PSSetConstantBuffers(0, 1, &pbuf);
+      ctx->UpdateSubresource(d3d_core.pbuf, 0, NULL, &u, 0, 0);
+      ctx->PSSetConstantBuffers(0, 1, &d3d_core.pbuf);
       ctx->PSSetShaderResources(0, 1, &ssrvs[si]);
       D3D11_RECT sc_r = {(LONG)sx0, (LONG)sy0, (LONG)sx1, (LONG)sy1};
       ctx->RSSetScissorRects(1, &sc_r);
@@ -8067,15 +4656,15 @@ static level *blur_grab(ID3D11RenderTargetView *target, const Grab *m, int pw, i
     ctx->PSSetShaderResources(0, 1, &none3[0]);
     ctx->OMSetRenderTargets(0, NULL, NULL);
     ctx->OMSetBlendState(NULL, NULL, 0xffffffff);
-    ctx->RSSetState(raster);
+    ctx->RSSetState(d3d_core.raster);
   }
   if (first_stream >= 0) draw_capture_streams(f, first_stream, end_stream, m, pw, ph);
-  ctx->VSSetShader(pvs, NULL, 0);
-  ctx->PSSetShader(pps, NULL, 0);
+  ctx->VSSetShader(d3d_core.pvs, NULL, 0);
+  ctx->PSSetShader(d3d_core.pps, NULL, 0);
   ctx->IASetInputLayout(NULL);
   ctx->OMSetBlendState(NULL, NULL, 0xffffffff);
   // (the passes over the levels whole, not cut to the part)
-  ctx->RSSetState(raster);
+  ctx->RSSetState(d3d_core.raster);
   int contained = m->contained;
   if (contained) post_edge = m->edge;
   int is_dual = m->dual, is_progressive = m->progressive;
@@ -8115,7 +4704,7 @@ static level *blur_grab(ID3D11RenderTargetView *target, const Grab *m, int pw, i
     ID3D11ShaderResourceView *none4[4] = {NULL, NULL, NULL, NULL};
     ctx->PSSetShaderResources(0, 4, none4);
     ctx->VSSetShaderResources(0, 4, none4);
-    ctx->PSSetShader(prog_ps, NULL, 0);
+    ctx->PSSetShader(d3d_core.prog_ps, NULL, 0);
     ctx->OMSetRenderTargets(1, &dst->rt, NULL);
     D3D11_VIEWPORT vp = {0, 0, (float)lw[k], (float)lh[k], 0, 1};
     ctx->RSSetViewports(1, &vp);
@@ -8123,21 +4712,21 @@ static level *blur_grab(ID3D11RenderTargetView *target, const Grab *m, int pw, i
       {1.0f / src->w, 1.0f / src->h, 5.0f, dual_fused_v ? sg_f : 0.0f},
       {((float)lw[k] - 0.5f) / src->w, ((float)lh[k] - 0.5f) / src->h, 0.0f, dual_fused_v ? 1.0f : 0.0f},
       post_edge};
-    ctx->UpdateSubresource(pbuf, 0, NULL, &u, 0, 0);
-    ctx->PSSetConstantBuffers(0, 1, &pbuf);
+    ctx->UpdateSubresource(d3d_core.pbuf, 0, NULL, &u, 0, 0);
+    ctx->PSSetConstantBuffers(0, 1, &d3d_core.pbuf);
     ID3D11ShaderResourceView *srvs[4] = {src->srv, NULL, NULL, lv[3].srv};
     ctx->PSSetShaderResources(0, 4, srvs);
     ctx->Draw(3, 0);
     ctx->PSSetShaderResources(0, 4, none4);
   } else if (is_progressive && m->prog) {
-    if (contained && edge_ps) {
+    if (contained && d3d_core.edge_ps) {
       // (cut round, contained.h: the capture's pixels outside the cut taken from inside it first, mode 3, then back in
       // lv[0], which the levels and mode 4 read; lv[4] is mode 4's own. Back by a pass, not a copy: lv[4]'s format,
       // R10G10B10A2, is of another group than lv[0]'s B8G8R8A8, which CopySubresourceRegion cannot cross; a Gaussian
       // along no direction looks at the one point, the same texel, each 8-bit value back as it was)
-      ctx->PSSetShader(edge_ps, NULL, 0);
+      ctx->PSSetShader(d3d_core.edge_ps, NULL, 0);
       post_pass(&lv[0], w, h, &lv[4], w, h, 3, 0, 0, 0);
-      ctx->PSSetShader(pps, NULL, 0);
+      ctx->PSSetShader(d3d_core.pps, NULL, 0);
       post_pass(&lv[4], w, h, &lv[0], w, h, 2, 0.25f, 0, 0);
     }
     float prev_var = 0.0f;
@@ -8167,27 +4756,27 @@ static level *blur_grab(ID3D11RenderTargetView *target, const Grab *m, int pw, i
     ID3D11ShaderResourceView *none4[4] = {NULL, NULL, NULL, NULL};
     ctx->PSSetShaderResources(0, 4, none4);
     ctx->VSSetShaderResources(0, 4, none4);
-    ctx->PSSetShader(prog_ps, NULL, 0);
+    ctx->PSSetShader(d3d_core.prog_ps, NULL, 0);
     ctx->OMSetRenderTargets(1, &lv[4].rt, NULL);
     D3D11_VIEWPORT vp = {0, 0, (float)w, (float)h, 0, 1};
     ctx->RSSetViewports(1, &vp);
     struct { float a[4], b[4]; MBContained edge; } u = {
       {1.0f / lv[0].w, 1.0f / lv[0].h, 4.0f, 0.0f}, {(w - 0.5f) / lv[0].w, (h - 0.5f) / lv[0].h, 0.0f, 0.0f}, post_edge};
-    ctx->UpdateSubresource(pbuf, 0, NULL, &u, 0, 0);
-    ctx->PSSetConstantBuffers(0, 1, &pbuf);
+    ctx->UpdateSubresource(d3d_core.pbuf, 0, NULL, &u, 0, 0);
+    ctx->PSSetConstantBuffers(0, 1, &d3d_core.pbuf);
     ID3D11ShaderResourceView *srvs[4] = {lv[0].srv, lv[1].srv, lv[2].srv, lv[3].srv};
     ctx->PSSetShaderResources(0, 4, srvs);
-    ctx->RSSetState(raster_cut);
+    ctx->RSSetState(d3d_core.raster_cut);
     D3D11_RECT vsc = {m->vis_x, m->vis_y, m->vis_x + m->vis_w, m->vis_y + m->vis_h};
     ctx->RSSetScissorRects(1, &vsc);
     ctx->Draw(3, 0);
-    ctx->RSSetState(raster);
+    ctx->RSSetState(d3d_core.raster);
     ctx->PSSetShaderResources(0, 4, none4);
   } else {
     if (contained) {
-      ctx->PSSetShader(edge_ps, NULL, 0);
+      ctx->PSSetShader(d3d_core.edge_ps, NULL, 0);
       post_pass(&lv[0], w, h, &lv[4], w, h, 3, 0, 0, 0);
-      ctx->PSSetShader(pps, NULL, 0);
+      ctx->PSSetShader(d3d_core.pps, NULL, 0);
     }
     for (int j = 1; j <= k; j++)
       post_pass(j == 1 && contained ? &lv[4] : &lv[j - 1], lw[j - 1], lh[j - 1], &lv[j], lw[j], lh[j], 1, 0, 0, 0);
@@ -9020,31 +5609,31 @@ static void main_state(ID3D11RenderTargetView *target, int pw, int ph) {
   UINT stride = MB_INST * sizeof(float), off = 0;
   ctx->OMSetRenderTargets(1, &target, NULL);
   ctx->RSSetViewports(1, &vp);
-  ctx->RSSetState(cut_on ? raster_cut : raster);
+  ctx->RSSetState(cut_on ? d3d_core.raster_cut : d3d_core.raster);
   if (cut_on) ctx->RSSetScissorRects(1, &cut);
-  ctx->IASetInputLayout(layout);
+  ctx->IASetInputLayout(d3d_core.layout);
   ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   ctx->IASetVertexBuffers(0, 1, &vbuf, &stride, &off);
-  ctx->UpdateSubresource(gbuf, 0, NULL, &gu, 0, 0);
-  ID3D11Buffer *cbs[2] = {ubuf, gbuf};
-  ctx->VSSetShader(vs, NULL, 0);
+  ctx->UpdateSubresource(d3d_core.gbuf, 0, NULL, &gu, 0, 0);
+  ID3D11Buffer *cbs[2] = {d3d_core.ubuf, d3d_core.gbuf};
+  ctx->VSSetShader(d3d_core.vs, NULL, 0);
   ctx->VSSetConstantBuffers(0, 2, cbs);
-  ctx->PSSetShader(ps, NULL, 0);
+  ctx->PSSetShader(d3d_core.ps, NULL, 0);
   ctx->PSSetConstantBuffers(0, 2, cbs);
   ctx->PSSetShaderResources(0, 1, &atlas_srv);
-  ID3D11ShaderResourceView *bd_srv = gsrv ? gsrv : stand_srv;
+  ID3D11ShaderResourceView *bd_srv = gsrv ? gsrv : d3d_core.stand_srv;
   ctx->VSSetShaderResources(2, 1, &bd_srv);
   ctx->PSSetShaderResources(2, 1, &bd_srv);
-  ID3D11ShaderResourceView *ad_srv = (rw && rw->ad_tex[rw->ad_cur].srv) ? rw->ad_tex[rw->ad_cur].srv : stand_srv;
+  ID3D11ShaderResourceView *ad_srv = (rw && rw->ad_tex[rw->ad_cur].srv) ? rw->ad_tex[rw->ad_cur].srv : d3d_core.stand_srv;
   ctx->VSSetShaderResources(5, 1, &ad_srv);
   ctx->PSSetShaderResources(5, 1, &ad_srv);
   ID3D11ShaderResourceView *veil_srv =
-      (rw && rw->veil_tex[rw->veil_cur].srv) ? rw->veil_tex[rw->veil_cur].srv : stand_srv;
+      (rw && rw->veil_tex[rw->veil_cur].srv) ? rw->veil_tex[rw->veil_cur].srv : d3d_core.stand_srv;
   ctx->VSSetShaderResources(6, 1, &veil_srv);
   ctx->PSSetShaderResources(6, 1, &veil_srv);
-  ctx->VSSetSamplers(0, 1, &sampler);
-  ctx->PSSetSamplers(0, 1, &sampler);
-  ctx->OMSetBlendState(blend, NULL, 0xffffffff);
+  ctx->VSSetSamplers(0, 1, &d3d_core.sampler);
+  ctx->PSSetSamplers(0, 1, &d3d_core.sampler);
+  ctx->OMSetBlendState(d3d_core.blend, NULL, 0xffffffff);
 }
 
 // Instances start to end drawn by `run`, each that pays for it in strips (bands.h), the rest as they come.
@@ -9058,16 +5647,16 @@ static void draw_banded(const float *f, int32_t start, int32_t end, int32_t coun
     int n = mb_bands(f, i, count, (float)vscale, to, st);
     if (n < 0) continue;
     if (i > s) ctx->DrawInstanced(6, (UINT)(i - s), 0, (UINT)s);
-    ctx->RSSetState(raster_cut);
+    ctx->RSSetState(d3d_core.raster_cut);
     for (int k = 0; k < n; k++) {
-      if (k == 0 || st[k].flat != st[k - 1].flat) ctx->PSSetShader(st[k].flat ? ps_flat : run, NULL, 0);
+      if (k == 0 || st[k].flat != st[k - 1].flat) ctx->PSSetShader(st[k].flat ? d3d_core.ps_flat : run, NULL, 0);
       D3D11_RECT r = {st[k].x0, st[k].y0, st[k].x1, st[k].y1};
       ctx->RSSetScissorRects(1, &r);
       ctx->DrawInstanced(6, 1, 0, (UINT)i);
     }
     if (n > 0 && st[n - 1].flat) ctx->PSSetShader(run, NULL, 0);
     if (cut_on) ctx->RSSetScissorRects(1, &cut);
-    else ctx->RSSetState(raster);
+    else ctx->RSSetState(d3d_core.raster);
     s = i + 1;
   }
   if (end > s) ctx->DrawInstanced(6, (UINT)(end - s), 0, (UINT)s);
@@ -9154,7 +5743,7 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
   }
   struct { float vp[2]; float scale; float inv_atlas; float origin[2]; float pad2[2]; float blur_layer, pad[3]; } u = {
     {(float)vw, (float)vh}, (float)vscale, 1.0f / (float)atlas_side, {0, 0}, {(float)atlas_side, text_tuning}, 0.0f, {0}};
-  ctx->UpdateSubresource(ubuf, 0, NULL, &u, 0, 0);
+  ctx->UpdateSubresource(d3d_core.ubuf, 0, NULL, &u, 0, 0);
   if (count <= 0) {
     // over-allocated opaque swap chain with empty instance list: fill [0..pw, 0..ph] with ground, leave margin transparent
     memset(&gu, 0, sizeof gu);
@@ -9162,7 +5751,7 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
     main_state(target, pw, ph);
     ctx->OMSetBlendState(NULL, NULL, 0xffffffff);
     ctx->DrawInstanced(6, 1, 0, 0);
-    ctx->OMSetBlendState(blend, NULL, 0xffffffff);
+    ctx->OMSetBlendState(d3d_core.blend, NULL, 0xffffffff);
     return;
   }
   // (atlas-sampled shapes: no trailing kind 12 segment upload)
@@ -9191,7 +5780,7 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
     if (is_partial || (overalloc_rtv && !clear_win)) {
       ctx->OMSetBlendState(NULL, NULL, 0xffffffff);
       ctx->DrawInstanced(6, 1, 0, (UINT)count);
-      ctx->OMSetBlendState(blend, NULL, 0xffffffff);
+      ctx->OMSetBlendState(d3d_core.blend, NULL, 0xffffffff);
     }
     // one draw per run of instances showing the same image (slot 20; 0: none, the atlas stands in) of one kind (its
     // pixel shader: kind_ps), or sharing one capture of glass (negative)
@@ -9240,14 +5829,14 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
           ctx->ClearRenderTargetView(bl_lv[bdepth].rt, zero);
           cur_rtv = bl_lv[bdepth].rt;
           u.blur_layer = 1.0f;
-          ctx->UpdateSubresource(ubuf, 0, NULL, &u, 0, 0);
+          ctx->UpdateSubresource(d3d_core.ubuf, 0, NULL, &u, 0, 0);
           cut_on = 1;
           cut = {px0, py0, px1, py1};
           main_state(cur_rtv, pw, ph);
         } else {
           cut_on = 1;
           cut = {0, 0, 0, 0};
-          ctx->RSSetState(raster_cut);
+          ctx->RSSetState(d3d_core.raster_cut);
           ctx->RSSetScissorRects(1, &cut);
         }
         bstack[bdepth++] = L;
@@ -9266,7 +5855,7 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
         }
         BlurLayer L = bstack[--bdepth];
         u.blur_layer = L.prev_rtv != target ? 1.0f : 0.0f;
-        ctx->UpdateSubresource(ubuf, 0, NULL, &u, 0, 0);
+        ctx->UpdateSubresource(d3d_core.ubuf, 0, NULL, &u, 0, 0);
         if (!L.active) {
           cur_rtv = L.prev_rtv;
           cut_on = L.prev_cut_on;
@@ -9315,7 +5904,7 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
             ctx->PSSetShader(kind_ps(4), NULL, 0);
             ctx->DrawInstanced(6, 1, 0, 0);
             ctx->IASetVertexBuffers(0, 1, &vbuf, &stride, &off);
-            ctx->PSSetShaderResources(1, 1, &stand_srv);
+            ctx->PSSetShaderResources(1, 1, &d3d_core.stand_srv);
           }
         } else if (L.sigma > 0.0f && ensure_blur_py(L.w, L.h) && ensure_bl_comp_vbuf()) {
           static const float zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
@@ -9325,11 +5914,11 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
           ctx->ClearRenderTargetView(bl_py[0].rt, zero);
           D3D11_BOX box = {(UINT)L.px0, (UINT)L.py0, 0, (UINT)(L.px0 + L.w), (UINT)(L.py0 + L.h), 1};
           ctx->CopySubresourceRegion(bl_py[0].t, 0, 0, 0, 0, bl_lv[bdepth].t, 0, &box);
-          ctx->VSSetShader(pvs, NULL, 0);
-          ctx->PSSetShader(pps, NULL, 0);
+          ctx->VSSetShader(d3d_core.pvs, NULL, 0);
+          ctx->PSSetShader(d3d_core.pps, NULL, 0);
           ctx->IASetInputLayout(NULL);
           ctx->OMSetBlendState(NULL, NULL, 0xffffffff);
-          ctx->RSSetState(raster);
+          ctx->RSSetState(d3d_core.raster);
           float sc = (float)vscale;
           float sp = L.sigma * sc;
           int k = 0;
@@ -9387,7 +5976,7 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
             ctx->PSSetShader(kind_ps(4), NULL, 0);
             ctx->DrawInstanced(6, 1, 0, 0);
             ctx->IASetVertexBuffers(0, 1, &vbuf, &stride, &off);
-            ctx->PSSetShaderResources(1, 1, &stand_srv);
+            ctx->PSSetShaderResources(1, 1, &d3d_core.stand_srv);
           }
         } else {
           cur_rtv = L.prev_rtv;
@@ -9435,7 +6024,7 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
         if (shows) {
           if (cur_rtv == target && rw && ad_advance_cur_mask(rw, f, start, end, gu.gb, rw->ad_frame_serial, new_capture)) {
             ad_fill_gu(rw);
-            ctx->UpdateSubresource(gbuf, 0, NULL, &gu, 0, 0);
+            ctx->UpdateSubresource(d3d_core.gbuf, 0, NULL, &gu, 0, 0);
           }
           ctx->DrawInstanced(6, merged_liquid ? 1 : (UINT)(end - start), 0, (UINT)start);
           encode_inst_submitted += merged_liquid ? 1 : (end - start);
@@ -9559,13 +6148,13 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
         ctx->ClearRenderTargetView(lens_lv[0].rt, zclear);
         D3D11_VIEWPORT lvp = {0, 0, (float)lpw, (float)lph, 0, 1};
         ctx->RSSetViewports(1, &lvp);
-        ctx->RSSetState(raster);
+        ctx->RSSetState(d3d_core.raster);
         struct { float vp[2]; float scale; float inv_atlas; float origin[2]; float pad2[2]; float blur_layer, pad[3]; } lu = {
           {(float)lpw / sc_f, (float)lph / sc_f}, sc_f, 1.0f / (float)atlas_side, {ox, oy}, {(float)atlas_side, text_tuning}, 0.0f, {0}};
-        ctx->UpdateSubresource(ubuf, 0, NULL, &lu, 0, 0);
+        ctx->UpdateSubresource(d3d_core.ubuf, 0, NULL, &lu, 0, 0);
         ctx->PSSetShaderResources(0, 1, &atlas_srv);
-        ctx->VSSetShaderResources(2, 1, &stand_srv);
-        ctx->PSSetShaderResources(2, 1, &stand_srv);
+        ctx->VSSetShaderResources(2, 1, &d3d_core.stand_srv);
+        ctx->PSSetShaderResources(2, 1, &d3d_core.stand_srv);
         int32_t cs = start + 1, cend_all = start + 1 + child_n;
         while (cs < cend_all) {
           int ctid = (int)f[cs * MB_INST + 20];
@@ -9583,11 +6172,11 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
             ce++;
           }
           ID3D11ShaderResourceView *ct = ctid > MB_STREAM_TEX ? (ID3D11ShaderResourceView *)mb_stream_srv(ctid - MB_STREAM_TEX)
-                                        : ctid ? (ID3D11ShaderResourceView *)mb_image_srv(ctid) : stand_srv;
+                                        : ctid ? (ID3D11ShaderResourceView *)mb_image_srv(ctid) : d3d_core.stand_srv;
           if (ctid > MB_STREAM_TEX && !ct) { cs = ce; continue; }
           if (ctid > 0 && ctid <= MB_STREAM_TEX && !ct) encode_missing = 1;
-          ctx->PSSetShaderResources(1, 1, ct ? &ct : &stand_srv);
-          ctx->PSSetShader(cown ? kind_ps(ck) : ps, NULL, 0);
+          ctx->PSSetShaderResources(1, 1, ct ? &ct : &d3d_core.stand_srv);
+          ctx->PSSetShader(cown ? kind_ps(ck) : d3d_core.ps, NULL, 0);
           ctx->DrawInstanced(6, (UINT)(ce - cs), 0, (UINT)cs);
           cs = ce;
         }
@@ -9605,8 +6194,8 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
         if (sp > 0.25f) {
           ctx->OMSetBlendState(NULL, NULL, 0xffffffff);
           ctx->IASetInputLayout(NULL);
-          ctx->VSSetShader(pvs, NULL, 0);
-          ctx->PSSetShader(pps, NULL, 0);
+          ctx->VSSetShader(d3d_core.pvs, NULL, 0);
+          ctx->PSSetShader(d3d_core.pps, NULL, 0);
           for (int j = 1; j <= lk; j++) {
             post_pass(&lens_lv[j - 1], llw[j - 1], llh[j - 1], &lens_lv[j], llw[j], llh[j], 1, 0.0f, 0.0f, 0.0f);
           }
@@ -9618,7 +6207,7 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
           lk = 0;
         }
         // Pass 3: composite refracted & SDF-clipped foreground lens onto cur_rtv
-        ctx->UpdateSubresource(ubuf, 0, NULL, &u, 0, 0);
+        ctx->UpdateSubresource(d3d_core.ubuf, 0, NULL, &u, 0, 0);
         memset(&gu, 0, sizeof gu);
         float W = (float)lens_lv[lk].w, H = (float)lens_lv[lk].h, d_lv = (float)(1 << lk);
         gu.map[0] = sc_f / d_lv / W; gu.map[1] = sc_f / d_lv / H;
@@ -9634,7 +6223,7 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
         start += 1 + child_n;
         continue;
       }
-      int fast_rect = !hole && tid == 0 && kind == 0 && rect_ps && fast_rect_enabled() && is_simple_rect(f, start);
+      int fast_rect = !hole && tid == 0 && kind == 0 && d3d_core.rect_ps && fast_rect_enabled() && is_simple_rect(f, start);
       // (kinds without their own pixel shader one run, as before; bare adaptive words a donor serves (donor_of below
       // 0) a run of their own, drawn over its capture)
       int run_donor = donor_of ? donor_of[start] : 0;
@@ -9643,15 +6232,15 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
         int k = (int)(f[end * MB_INST + 5] + 0.5f);
         if (k == 8 || k == 14 || k == 15) break;
         if ((k == 9) != hole || (own ? k != kind : (k != 6 && has_own_ps(k)))) break;
-        if (!hole && tid == 0 && kind == 0 && rect_ps && fast_rect_enabled() && is_simple_rect(f, end) != fast_rect) break;
+        if (!hole && tid == 0 && kind == 0 && d3d_core.rect_ps && fast_rect_enabled() && is_simple_rect(f, end) != fast_rect) break;
         if ((donor_of ? donor_of[end] : 0) != run_donor) break;
         end++;
       }
       // (a hole's image is its view's, packages/hostapi/src/host.pion view_tex_base + its id: the view is under the canvas here)
-      ID3D11ShaderResourceView *t = hole ? stand_srv
+      ID3D11ShaderResourceView *t = hole ? d3d_core.stand_srv
                                     : tid > MB_LAYER_TEX ? mb_layer_srv(tid - MB_LAYER_TEX)
                                     : tid > MB_STREAM_TEX ? (ID3D11ShaderResourceView *)mb_stream_srv(tid - MB_STREAM_TEX)
-                                    : tid ? (ID3D11ShaderResourceView *)mb_image_srv(tid) : stand_srv;
+                                    : tid ? (ID3D11ShaderResourceView *)mb_image_srv(tid) : d3d_core.stand_srv;
       // (a stream or offscreen layer with no texture yet: nothing, not the atlas)
       if (!hole && tid > MB_STREAM_TEX && !t) {
         start = end;
@@ -9664,9 +6253,9 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
         continue;
       }
       if (!hole && tid > 0 && tid <= MB_STREAM_TEX && !t) encode_missing = 1;
-      ID3D11PixelShader *run = fast_rect ? rect_ps : own ? kind_ps(kind) : ps;
+      ID3D11PixelShader *run = fast_rect ? d3d_core.rect_ps : own ? kind_ps(kind) : d3d_core.ps;
 #ifdef MB_NO_MOONBIT_H
-      if (kind == 6 && test_liquid_ps_mode == 2) run = ps;
+      if (kind == 6 && test_liquid_ps_mode == 2) run = d3d_core.ps;
       else if (kind == 6 && test_liquid_ps_mode == 3) run = kind_ps(6);
 #endif
       int swapped_donor = 0;
@@ -9678,7 +6267,7 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
           memcpy(prev_uvc_d, gu.uvc, sizeof gu.uvc);
           memcpy(gu.map, donors[di].map, sizeof gu.map);
           memcpy(gu.uvc, donors[di].uvc, sizeof gu.uvc);
-          ctx->UpdateSubresource(gbuf, 0, NULL, &gu, 0, 0);
+          ctx->UpdateSubresource(d3d_core.gbuf, 0, NULL, &gu, 0, 0);
           ID3D11ShaderResourceView *dsrv = donors[di].srv;
           MB_WIN_DONOR_BOUND(dsrv);
           ctx->VSSetShaderResources(2, 1, &dsrv);
@@ -9688,13 +6277,13 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
         }
       }
       if (!cut_on) {
-        ctx->PSSetShaderResources(1, 1, t ? &t : &stand_srv);
+        ctx->PSSetShaderResources(1, 1, t ? &t : &d3d_core.stand_srv);
         ctx->PSSetShader(run, NULL, 0);
-        if (hole) ctx->OMSetBlendState(blend_hole, NULL, 0xffffffff);
+        if (hole) ctx->OMSetBlendState(d3d_core.blend_hole, NULL, 0xffffffff);
         if (hole) ctx->DrawInstanced(6, (UINT)(end - start), 0, (UINT)start);
         else draw_banded(f, start, end, count, pw, ph, run);
         encode_inst_submitted += end - start;
-        if (hole) ctx->OMSetBlendState(blend, NULL, 0xffffffff);
+        if (hole) ctx->OMSetBlendState(d3d_core.blend, NULL, 0xffffffff);
       } else {
         // only the stretches of the run that can reach the cut, a gap of fewer than MB_CULL_SPLIT_GAP left out
         // instances kept in (one draw, not many small ones)
@@ -9715,9 +6304,9 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
             j++;
           }
           if (!bound_run) {
-            ctx->PSSetShaderResources(1, 1, t ? &t : &stand_srv);
+            ctx->PSSetShaderResources(1, 1, t ? &t : &d3d_core.stand_srv);
             ctx->PSSetShader(run, NULL, 0);
-            if (hole) ctx->OMSetBlendState(blend_hole, NULL, 0xffffffff);
+            if (hole) ctx->OMSetBlendState(d3d_core.blend_hole, NULL, 0xffffffff);
             bound_run = 1;
           }
           if (hole) ctx->DrawInstanced(6, (UINT)(hi - lo), 0, (UINT)lo);
@@ -9725,13 +6314,13 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
           encode_inst_submitted += hi - lo;
           cur = j + 1;
         }
-        if (bound_run && hole) ctx->OMSetBlendState(blend, NULL, 0xffffffff);
+        if (bound_run && hole) ctx->OMSetBlendState(d3d_core.blend, NULL, 0xffffffff);
       }
       if (swapped_donor) {
         memcpy(gu.map, prev_map_d, sizeof gu.map);
         memcpy(gu.uvc, prev_uvc_d, sizeof gu.uvc);
-        ctx->UpdateSubresource(gbuf, 0, NULL, &gu, 0, 0);
-        ID3D11ShaderResourceView *bsrv = gsrv ? gsrv : stand_srv;
+        ctx->UpdateSubresource(d3d_core.gbuf, 0, NULL, &gu, 0, 0);
+        ID3D11ShaderResourceView *bsrv = gsrv ? gsrv : d3d_core.stand_srv;
         ctx->VSSetShaderResources(2, 1, &bsrv);
         ctx->PSSetShaderResources(2, 1, &bsrv);
       }
@@ -9745,7 +6334,7 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
     donor_slot_mask = 0;
   }
   encode_missing |= missing_before;
-  if (cut_on) ctx->RSSetState(raster);
+  if (cut_on) ctx->RSSetState(d3d_core.raster);
   cut_on = 0;
 }
 
@@ -11655,10 +8244,10 @@ extern "C" int mb_render_init_offscreen(double w, double h, double scale) {
     return 0;
   }
   // (with every kind's pixel shader: what is drawn here is what a window draws once they are made)
-  if (kinds_thread) WaitForSingleObject(kinds_thread, INFINITE);
+  win_d3d_core_wait_kinds(&d3d_core, /*close=*/false);
 #ifdef MB_NO_MOONBIT_H
   // A missing specialized shader can otherwise fall back to the general pixel shader.
-  if (InterlockedCompareExchange(&test_baked_miss, 0, 0)) return 0;
+  if (InterlockedCompareExchange(&shader_stats.baked_miss, 0, 0)) return 0;
 #endif
   vw = w;
   vh = h;
@@ -11953,11 +8542,7 @@ static int win_device_rebuild_ex(bool force_warp) {
   int fell_back_to_warp = 0;
   if (is_offscreen_mode) {
     if (SUCCEEDED(make_device(D3D_DRIVER_TYPE_WARP, 0)) && dev && ctx && make_pipeline()) {
-      if (kinds_thread) {
-        WaitForSingleObject(kinds_thread, INFINITE);
-        CloseHandle(kinds_thread);
-        kinds_thread = NULL;
-      }
+      win_d3d_core_wait_kinds(&d3d_core, /*close=*/true);
       RenderWin *saved_rw = rw;
       rw = &render_wins[0];
       int ow = fb_w > 0 ? fb_w : 128;
@@ -13738,7 +10323,7 @@ static int win_custom_draw(MBWinCustomShader *sh, int32_t target_layer_id, int32
   for (int32_t i = 0; i < nu; i++) udata[4 + i] = (float)uniforms[i];
   ctx->UpdateSubresource(custom_cb, 0, NULL, udata, 0, 0);
 
-  ID3D11ShaderResourceView *in_srv[4] = {stand_srv, stand_srv, stand_srv, stand_srv};
+  ID3D11ShaderResourceView *in_srv[4] = {d3d_core.stand_srv, d3d_core.stand_srv, d3d_core.stand_srv, d3d_core.stand_srv};
   for (int32_t i = 0; i < nt; i++) {
     int32_t tid = tex_ids[i];
     if (tid <= 0) continue;
@@ -13752,14 +10337,14 @@ static int win_custom_draw(MBWinCustomShader *sh, int32_t target_layer_id, int32
   D3D11_VIEWPORT vp = {0.0f, 0.0f, (float)pw, (float)ph, 0.0f, 1.0f};
   ctx->OMSetRenderTargets(1, &L->rt, NULL);
   ctx->RSSetViewports(1, &vp);
-  ctx->RSSetState(raster);
+  ctx->RSSetState(d3d_core.raster);
   ctx->OMSetBlendState(NULL, NULL, 0xffffffff);
   ctx->IASetInputLayout(NULL);
   ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-  ctx->VSSetShader(pvs, NULL, 0);
+  ctx->VSSetShader(d3d_core.pvs, NULL, 0);
   ctx->PSSetShader(sh->ps, NULL, 0);
   ctx->PSSetConstantBuffers(0, 1, &custom_cb);
-  ctx->PSSetSamplers(0, 1, &sampler);
+  ctx->PSSetSamplers(0, 1, &d3d_core.sampler);
   ctx->PSSetShaderResources(0, 4, in_srv);
   ctx->Draw(3, 0);
   ctx->PSSetShaderResources(0, 4, nulls);
@@ -13775,7 +10360,7 @@ static int win_custom_draw(MBWinCustomShader *sh, int32_t target_layer_id, int32
 extern "C" int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t pw, int32_t ph,
                                       const double *uniforms, int32_t n_uniforms, const int32_t *tex_ids, int32_t n_tex,
                                       int32_t flags) {
-  if (!dev || !ctx || !pvs || shader_id <= 0 || target_layer_id <= 0 || pw <= 0 || ph <= 0) return 0;
+  if (!dev || !ctx || !d3d_core.pvs || shader_id <= 0 || target_layer_id <= 0 || pw <= 0 || ph <= 0) return 0;
   if (n_uniforms < 0 || (n_uniforms > 0 && !uniforms)) return 0;
   if (n_tex < 0 || (n_tex > 0 && !tex_ids)) return 0;
   int32_t nt = n_tex > 4 ? 4 : n_tex;
@@ -13795,9 +10380,9 @@ extern "C" int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id
 }
 
 extern "C" int mb_render_capture_frame(int layer, int w, int h, int mipmaps, double gain, void *view) {
-  if (!dev || !ctx || !pvs || !view || layer <= 0 || w <= 0 || h <= 0) {
+  if (!dev || !ctx || !d3d_core.pvs || !view || layer <= 0 || w <= 0 || h <= 0) {
     fprintf(stderr, "win_render: capture frame invalid state dev=%d ctx=%d pvs=%d view=%d layer=%d w=%d h=%d\n",
-            dev != NULL, ctx != NULL, pvs != NULL, view != NULL, layer, w, h);
+            dev != NULL, ctx != NULL, d3d_core.pvs != NULL, view != NULL, layer, w, h);
     return 0;
   }
   return win_custom_draw(&capture_shader, layer, w, h, &gain, 1, NULL, 0, mipmaps ? 2 : 0,
@@ -14092,7 +10677,7 @@ extern "C" int32_t mb_host_mesh_draw_batch(int32_t target_layer_id, int32_t pw, 
     ctx->PSSetShader(win_mesh_ps, NULL, 0);
     ctx->VSSetConstantBuffers(0, 1, &win_mesh_cb);
     ctx->PSSetConstantBuffers(0, 1, &win_mesh_cb);
-    ctx->PSSetSamplers(0, 1, &sampler);
+    ctx->PSSetSamplers(0, 1, &d3d_core.sampler);
     int cur_blend = -1;
     for (int32_t i = 0; i < n_cmds; i++) {
       const float *c = cmds + (size_t)i * 24;
@@ -14111,7 +10696,7 @@ extern "C" int32_t mb_host_mesh_draw_batch(int32_t target_layer_id, int32_t pw, 
       u[12] = c[20]; u[13] = c[21]; u[14] = c[22]; u[15] = c[7];
       u[16] = c[6]; u[17] = t0 > 0 ? 1.0f : 0.0f; u[18] = 0.0f; u[19] = 0.0f;
       ctx->UpdateSubresource(win_mesh_cb, 0, NULL, u, 0, 0);
-      ID3D11ShaderResourceView *srvs[2] = {stand_srv, stand_srv};
+      ID3D11ShaderResourceView *srvs[2] = {d3d_core.stand_srv, d3d_core.stand_srv};
       if (t0 > 0) {
         ID3D11ShaderResourceView *s = t0 > MB_LAYER_TEX ? mb_layer_srv(t0 - MB_LAYER_TEX)
                                     : t0 > MB_STREAM_TEX ? (ID3D11ShaderResourceView *)mb_stream_srv(t0 - MB_STREAM_TEX)
@@ -14137,7 +10722,7 @@ extern "C" int32_t mb_host_mesh_draw_batch(int32_t target_layer_id, int32_t pw, 
     ctx->IASetIndexBuffer(NULL, DXGI_FORMAT_R32_UINT, 0);
   }
   ctx->PSSetShaderResources(0, 4, nulls);
-  ctx->RSSetState(raster);
+  ctx->RSSetState(d3d_core.raster);
   if (rtv) ctx->OMSetRenderTargets(1, &rtv, NULL);
   else ctx->OMSetRenderTargets(0, NULL, NULL);
   slots_invalidate_layer(target_layer_id);
