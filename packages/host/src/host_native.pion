@@ -451,6 +451,8 @@ extern "C" fn c_window_set_hit_rects(wid : Int, rects : Ptr, count : Int) -> Uni
 extern "C" fn c_capture_stream_supported() -> Int = "mb_host_display_capture_stream_supported"
 extern "C" fn c_capture_stream_start(wid : Int, layer : Int, fps : Int, dim : Int, mips : Int) -> Int = "mb_host_display_capture_stream_start"
 extern "C" fn c_capture_stream_stop(handle : Int) -> Unit = "mb_host_display_capture_stream_stop"
+extern "C" fn c_layer_import_supported() -> Int = "mb_host_layer_import_supported"
+extern "C" fn c_layer_import(frame : Int, layer_id : Int, pw : Int, ph : Int, mipmaps : Int) -> Int = "mb_host_layer_import"
 extern "C" fn c_backdrop_warp_supported() -> Int = "mb_backdrop_warp_supported"
 extern "C" fn c_backdrop_warp_open_fullscreen(at_win : Int, cols : Int, rows : Int, below : Int, sample_scale : Double) -> Int = "mb_backdrop_warp_open_fullscreen"
 extern "C" fn c_backdrop_warp_set_rect(handle : Int, x : Double, y : Double, w : Double, h : Double) -> Unit = "mb_backdrop_warp_set_rect"

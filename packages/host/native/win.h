@@ -45,6 +45,7 @@ enum {
   MB_OUTSIDE_GPU_RESET = 22,
   MB_OUTSIDE_NOTICE = 24,
   MB_OUTSIDE_MIDI = 25,
+  MB_OUTSIDE_LAYER_IMPORT = 28,
 };
 
 // The windows of one run (win_app.c: mb_host_windows), the first 0: at most this many open at once
@@ -197,6 +198,32 @@ void mb_embed_resize_texture(int32_t wid, int32_t pw, int32_t ph, double scale);
 void mb_embed_set_texture_visible(int32_t wid, int32_t visible);
 void mb_embed_set_texture_ready_callback(mb_embed_tex_ready_fn fn);
 int32_t mb_embed_release_texture_slot(int32_t wid, int32_t slot_idx, uint64_t gen, uint64_t frame_serial);
+// Embedder shared-texture import (win_app.c; UI thread that called mb_embed_start; DLL exports).
+// Lends a frame from the embedder to Invar for GPU copy via ui::texture_import_to_target.
+// `frame`: 1..2^31-1, process-unique (embedder must not reuse frame IDs).
+// `nt_handle`: shared NT handle to a single-sample, single-mip, non-array 2D texture in
+// DXGI_FORMAT_B8G8R8A8_UNORM with D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX, premultiplied alpha,
+// sRGB, top-left origin, on the same adapter as Invar's D3D11 device, openable in Invar's process
+// (cross-process embedders must duplicate the handle into Invar's process first).
+// The embedder writes the frame while holding the keyed mutex, releases with key 0 and calls
+// Flush() before offering, keeps the texture immutable while registered, and does not hold the
+// mutex for long periods. Opened and validated on Invar's device before returning; the handle
+// remains owned by the embedder and may be closed once this call returns.
+// Returns 1 if accepted; 0 if not in embed mode, not on the UI thread, renderer suspended,
+// outside listener unset, device unpublished, frame out of range or already registered, table
+// full (8 frames), handle cannot be opened, or descriptor does not match.
+// Registrations remain valid until revoked, Invar's D3D11 device generation changes (device
+// reset clears all registrations; re-offer with new frame IDs after reset), or a keyed-mutex
+// error invalidates the entry. If a texture's keyed mutex is observed abandoned (WAIT_ABANDONED)
+// or fails ReleaseSync(0) on a healthy device, Invar invalidates the registration and the
+// embedder must replace the underlying physical texture before re-offering with a new frame ID.
+// Because ui::texture_import_to_target reports rejection as a single boolean, an embedder that
+// cannot distinguish the failure cause should revoke the frame, replace the physical texture if
+// mutex errors are possible, and re-offer under a fresh frame ID.
+int32_t mb_embed_import_offer(uint32_t frame, void *nt_handle);
+// Idempotent; removes `frame` from the registration table without affecting already-accepted
+// import requests. Allowed on the embed UI thread even when suspended or device unpublished.
+void mb_embed_import_revoke(uint32_t frame);
 // Host input injection for headless texture-backed embedded surfaces (logical points / DIPs).
 // `sel_start` and `sel_len` follow editor UTF-16 offset + length semantics.
 void mb_embed_inject_pointer(int32_t wid, int32_t kind, double x, double y, int32_t button);
@@ -338,6 +365,8 @@ int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, double scale, c
 void mb_host_layer_destroy(int32_t id);
 int32_t mb_host_layer_read_rgba(int32_t id, uint8_t *out, int32_t max_len);
 int32_t mb_host_layer_upload_rgba(int32_t id, int32_t pw, int32_t ph, const uint8_t *rgba, int32_t len);
+int32_t mb_host_layer_import_supported(void);
+int32_t mb_host_layer_import(int32_t frame, int32_t layer_id, int32_t pw, int32_t ph, int32_t mipmaps);
 int32_t mb_host_shader_create(int32_t id, const char *msl, const char *glsl, const char *hlsl);
 void mb_host_shader_destroy(int32_t id);
 int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t pw, int32_t ph,

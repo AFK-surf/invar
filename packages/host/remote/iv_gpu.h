@@ -118,7 +118,10 @@ iv_result iv_gpu_unbind(iv_gpu *gpu, uint32_t surface, uint64_t generation);
 //    buffer) and keep read access valid until the carrying pass's lease retires.
 //    Missing, wrong-sized, or unusable textures are soft op failures
 //    (IV_OP_FAIL_LAYER_IMPORT, aux = frame) and leave the target untouched.
-// 5. Release a frame once the app reports completion (or after an embedder timeout).
+// 5. Release a frame only after all app requests referencing that frame ID have
+//    received on_done and notified the embedder via its own channel (a single
+//    frame ID may be referenced by multiple requests), or after an embedder-chosen
+//    timeout if the app does not respond.
 // 6. After a device restart (new epoch), invalidate all previous frames.
 // 7. Deliver device reports in order without loss after committing the command
 //    buffer; if reports cannot be delivered, restart with a newer epoch.

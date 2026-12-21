@@ -76,6 +76,14 @@ void mb_render_reap(void);
 int mb_render_graves_kept(void);
 // how soon they are asked again (ms; -1 none kept): each beat for the first second, then longer, a second at most
 double mb_render_graves_ask_in_ms(double beat_ms);
+// Embedder shared-texture import (win_render.cpp; UI thread only; adds no win_app.c symbol dependency).
+typedef mb_outside_fn (*mb_outside_get_fn)(void);
+int32_t mb_render_import_offer(uint32_t frame, void *nt_handle);
+void mb_render_import_revoke(uint32_t frame);
+int32_t mb_render_layer_import(uint32_t frame, int32_t layer_id, int32_t pw, int32_t ph, int32_t mipmaps);
+void mb_render_imports_tell(mb_outside_get_fn get_fn);
+int mb_render_imports_untold(void);
+double mb_render_imports_ask_in_ms(void);
 // A present or the compositor's beat that held the window's thread this long (ms) or longer is said on the log, with
 // its parts (win_render.cpp mb_render_present_opts, win_app.c frames_paced_with): one that took seconds shows where.
 #define MB_WIN_SLOW_SAY_MS 500.0

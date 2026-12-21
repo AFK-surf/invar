@@ -4031,6 +4031,13 @@ static void embed_sync_timer(int force_rearm) {
     double g = now + graves_in;
     if (wake < 0.0 || g < wake) wake = g;
   }
+  if (outside_cb) {
+    double imports_in = mb_render_imports_ask_in_ms();
+    if (imports_in >= 0.0) {
+      double imp_at = now + imports_in;
+      if (wake < 0.0 || imp_at < wake) wake = imp_at;
+    }
+  }
   // (and by the time a fence in flight reaches its limit)
   wake = mb_win_flight_wake_at(wake, mb_render_flight_limit_in_ms(), now);
   int action = mb_win_embed_plan_timer_paced(&embed_sched, any_want, now, wake, paced, slot_live,
@@ -4040,6 +4047,8 @@ static void embed_sync_timer(int force_rearm) {
 }
 
 static int embed_drain_deferred_releases(void);
+
+static mb_outside_fn win_app_get_outside_cb(void) { return outside_cb; }
 
 static void embed_tick_internal(int from_host) {
   if (!embed_mode) return;
@@ -4059,6 +4068,9 @@ static void embed_tick_internal(int from_host) {
   mb_capture_check_owners();
   if (mb_post_pending()) {
     told_between(MB_OUTSIDE_POSTED, 0);
+  }
+  if (outside_cb && mb_render_imports_untold()) {
+    mb_render_imports_tell(win_app_get_outside_cb);
   }
   double now = mb_now_ms();
   // (window 0's own drawn by this tick itself)
@@ -4134,7 +4146,8 @@ static void embed_tick_internal(int from_host) {
   // IS armed (including after WM_TIMER fired) or a future deadline exists, always run
   // embed_sync_timer to arm/rearm/KillTimer cleanly.
   int any_want = any_want_frame();
-  if (drew || embed_sched.timer_armed || any_want || any_pending_deadline) {
+  int any_imports = (outside_cb != NULL && mb_render_imports_untold()) ? 1 : 0;
+  if (drew || embed_sched.timer_armed || any_want || any_pending_deadline || any_imports) {
     embed_sync_timer((drew && !from_host && any_want) ? 1 : 0);
   }
 }
@@ -4155,6 +4168,38 @@ static uint64_t presented_seq;
 MB_EMBED_RECEIPT_API void mb_embed_set_unhandled_key_handler(mb_unhandled_key_handler_fn fn, void *context) {
   embed_unhandled_key_handler_cb = fn;
   embed_unhandled_key_handler_ctx = fn ? context : NULL;
+}
+
+static int embed_import_ready(void) {
+  if (!embed_mode || !embed_msg_hwnd || !outside_cb) return 0;
+  if (g_embed_ui_tid != 0 && GetCurrentThreadId() != g_embed_ui_tid) return 0;
+  if (win_render_suspended()) return 0;
+  return mb_render_device() != NULL ? 1 : 0;
+}
+
+MB_EMBED_RECEIPT_API int32_t mb_embed_import_offer(uint32_t frame, void *nt_handle) {
+  if (!embed_import_ready()) return 0;
+  return mb_render_import_offer(frame, nt_handle);
+}
+
+MB_EMBED_RECEIPT_API void mb_embed_import_revoke(uint32_t frame) {
+  if (!embed_mode) return;
+  if (g_embed_ui_tid != 0 && GetCurrentThreadId() != g_embed_ui_tid) return;
+  mb_render_import_revoke(frame);
+}
+
+int32_t mb_host_layer_import_supported(void) {
+  return embed_import_ready();
+}
+
+int32_t mb_host_layer_import(int32_t frame, int32_t layer_id, int32_t pw, int32_t ph, int32_t mipmaps) {
+  if (!embed_import_ready() || frame <= 0) return 0;
+  int32_t req = mb_render_layer_import((uint32_t)frame, layer_id, pw, ph, mipmaps);
+  if (req > 0) {
+    mb_app_wake();
+    embed_sync_timer(0);
+  }
+  return req;
 }
 
 MB_EMBED_RECEIPT_API void mb_embed_set_presented_callback(mb_embed_presented_fn fn) { presented_fn = fn; }
@@ -7161,6 +7206,7 @@ int32_t mb_host_reduce_motion(void) {
 // frames (a PDF's page drawn among the images).
 int32_t mb_host_set_outside(mb_outside_fn f) {
   outside_cb = f;
+  if (f && mb_render_imports_untold()) embed_sync_timer(0);
   return 1;
 }
 // How many of the app's asks are not answered yet, and what they are, as the frame just built left it
