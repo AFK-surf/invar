@@ -24,6 +24,8 @@ A pull request that touches no NEED input runs macos-arm64 and macos-smoke when 
 learns of a macOS failure only at Ready.
 """
 import fnmatch
+from pathlib import Path
+import runpy
 import json
 import sys
 
@@ -380,6 +382,11 @@ SCOPE_SELF_TEST = {
 def main(argv):
     if argv[1:] == ["--self-test"]:
         bad = [f"{p}: {not want} (want {want})" for p, want in SELF_TEST.items() if needs_macos(p) != want]
+        # macos-gate has a sparse checkout. Both Linux gates run this on the full tree.
+        root = Path(__file__).resolve().parents[1]
+        if (root / ".github/workflows/ci.yml").is_file():
+            checks = runpy.run_path(str(root / "scripts/ci-linux-relevant.py"))
+            bad += checks["check_cas_inputs"](root, "macos")
         bad += [
             f"scopes {p}: {got} (want {want})"
             for p, want in SCOPE_SELF_TEST.items()

@@ -549,6 +549,31 @@ def preseed_errors(workflows: dict[str, str]) -> list[str]:
     ci_text = workflows.get("ci.yml", "")
     ci_jobs = jobs_of(ci_text)
     pre_jobs = jobs_of(text)
+    # A successful seed can accelerate the next test but must never suppress
+    # that job's upload. Prefer a tested entry even if a newer seed exists.
+    for job in ("linux-x86_64", "linux-web-android", "macos-arm64"):
+        lines = ci_jobs.get(job, [])
+        budget = "\n".join(step_with_id(lines, "cas-save-budget"))
+        save = "\n".join(step_with_id(lines, "cas-save"))
+        if "!startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-run-', steps.pion-env.outputs.cas_base))" not in budget:
+            errors.append(f"{job}: only tested CAS entries may suppress a full save")
+        if "key: ${{ steps.pion-env.outputs.cas_base }}-full-run-${{ github.run_id }}-${{ github.run_attempt }}" not in save:
+            errors.append(f"{job}: tested CAS key must use -full-run-")
+    for jobs in (ci_jobs, pre_jobs):
+        for job, lines in jobs.items():
+            for step in steps_of(lines):
+                if not any("cas_base }}" in line for line in step):
+                    continue
+                keys = [line.strip() for line in step if "cas_base }}" in line]
+                if not any("restore-keys:" in line for line in step):
+                    continue
+                if (len(keys) < 3 or not keys[0].endswith("}-full-run")
+                        or not keys[1].endswith("}-full-run-") or not keys[2].endswith("}-full-")):
+                    errors.append(f"{job}: restore tested CAS before seed fallback")
+    for job, jobs in (("linux-cas-seed", ci_jobs), ("preseed-cas-linux", pre_jobs)):
+        seed = "\n".join(step_with_id(jobs.get(job, []), "seed"))
+        if "exec bash scripts/ci-linux-seed.sh" not in seed or "JOB_START_EPOCH + 120" not in seed:
+            errors.append(f"{job}: use the bounded Linux seed builder")
     locks = [l for l in ci_text.splitlines() if l.startswith("  CAS_LOCKS:")]
     if not locks or locks != [l for l in text.splitlines() if l.startswith("  CAS_LOCKS:")]:
         errors.append(f"{PRESEED}: CAS_LOCKS differs from ci.yml's")
@@ -801,6 +826,13 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
     lock_line = next((l for l in ci_text.splitlines() if l.startswith("  CAS_LOCKS:")), "")
     if pre_text and min(linux_start, web_start, mac_start) >= 0 and lock_line:
         pre_cases = [
+            ("seed blocks upgrade", "ci.yml", linux_start,
+             "!startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-run-'",
+             "!startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-'"),
+            ("seed before tested CAS", "ci.yml", linux_start,
+             "cas_base }}-full-run-\n", "cas_base }}-full-seed-\n"),
+            ("incomplete seed builder", "ci.yml", linux_start,
+             "exec bash scripts/ci-linux-seed.sh", "exec python3 scripts/invar test --no-run --jobs 4"),
             ("ci.yml linux-x86_64 CAS_HASH input added", "ci.yml", linux_start,
              "'examples/**/*.pion') }}", "'examples/**/*.pion', 'web/**/*.js') }}"),
             ("ci.yml linux-web-android CAS prefix bumped", "ci.yml", web_start,
