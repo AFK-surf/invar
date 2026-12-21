@@ -13186,7 +13186,7 @@ extern "C" int32_t mb_render_layer_import(uint32_t frame, int32_t layer_id, int3
     }
   }
   if (!slot || !slot->tex || !slot->mutex) goto cleanup;
-  if (slot->w != pw || slot->h != ph) goto cleanup;
+  (void)slot->w; (void)slot->h;
 
   for (int i = 0; i < win_layers_n; i++) {
     if (win_layers[i].id == layer_id) {
