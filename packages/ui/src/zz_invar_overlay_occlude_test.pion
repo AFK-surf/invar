@@ -1438,3 +1438,132 @@ test "glass cover: a glass capture wholly off the window seen in neither frame, 
   let bare = ogc_seen_x([(6.0f, 892.0f, 0.0f, 0.0f)])
   debug_assert(bare == "892", "glass of no capture seen as drawn: \{bare}")
 }
+
+test "overlay occlude: quiet cover stays on looks_alone at rest, then fading or moving off-screen repaints underlying page identically (on vs off)" {
+  set_view_cull_enabled(true)
+  let run_case = fn(occ_on : Bool, check_looks : Bool) -> (Int, Array[Int64]) {
+    occlude_enabled.v = occ_on
+    let alpha = signals::signal(1.0)
+    let slide_x = signals::signal(0.0)
+    let t = Tester::tree(fn(root : view::View) {
+      occ_page(root, 40, fn(v) {
+        occ_full(v)
+        v.bg(0x101418FFL)
+        v.alpha(fn() { alpha.get() })
+        v.offset(fn() { (slide_x.get(), 0.0) })
+      })
+    }, w=occ_w, h=occ_h, scale=2.0)
+    t.check_looks(check_looks)
+    let passed_before = occlude_passed.v
+    let _ = t.frames(3, ms=16.0)
+    let passed_delta = occlude_passed.v - passed_before
+    let hid_at_rest = occlude_hid_now()
+    if occ_on {
+      debug_assert(passed_delta > 0 && hid_at_rest, "occlude on must actually occlude under cover (passed=\{passed_delta}, hid=\{hid_at_rest})")
+    } else {
+      debug_assert(passed_delta == 0 && !hid_at_rest, "occlude off must not occlude under cover (passed=\{passed_delta}, hid=\{hid_at_rest})")
+    }
+    // 10 quiet frames at rest under full opaque cover
+    let looks_before = t.looks_alone()
+    let hashes : Array[Int64] = []
+    for _ in 0..<10 {
+      t.frame(ms=16.0)
+      hashes.push(t.frame_hash())
+    }
+    let looks_gained = t.looks_alone() - looks_before
+    // Fade cover out step by step: underlying page must appear on the very first frame (zero blank frames)
+    for a in [0.85, 0.5, 0.2, 0.0] {
+      alpha.set(a)
+      t.frame(ms=16.0)
+      hashes.push(t.frame_hash())
+      t.frame(ms=16.0)
+      hashes.push(t.frame_hash())
+    }
+    // Restore full opaque cover, rest 6 quiet frames, then slide cover off-screen
+    alpha.set(1.0)
+    let _ = t.frames(6, ms=16.0)
+    for dx in [40.0, 160.0, occ_w] {
+      slide_x.set(dx)
+      t.frame(ms=16.0)
+      hashes.push(t.frame_hash())
+      t.frame(ms=16.0)
+      hashes.push(t.frame_hash())
+    }
+    t.dispose()
+    occlude_enabled.v = true
+    (looks_gained, hashes)
+  }
+  for check_looks in [false, true] {
+    let (looks_on, hashes_on) = run_case(true, check_looks)
+    let (_, hashes_off) = run_case(false, check_looks)
+    debug_assert(looks_on >= 8, "quiet cover at rest must take looks_alone instead of infinite paint_frame loop (check_looks=\{check_looks}, got \{looks_on})")
+    debug_assert(hashes_on.length() == hashes_off.length(), "same frame count")
+    // Compare every frame after the cover starts fading/moving (index >= 10) bit-for-bit against occlude off
+    for i in 10..<hashes_on.length() {
+      debug_assert(hashes_on[i] == hashes_off[i], "frame \{i} diverged between occlude on (\{hashes_on[i]}) and off (\{hashes_off[i]}) with check_looks=\{check_looks}")
+    }
+  }
+}
+
+test "overlay occlude: quiet 0-angle turn cover rotated in on_before_frame repaints underlying page (check_looks off and on)" {
+  set_view_cull_enabled(true)
+  let run_case = fn(occ_on : Bool, check_looks : Bool) -> (Int, Array[Int64]) {
+    occlude_enabled.v = occ_on
+    let angle = signals::signal(0.0)
+    let arm_turn = signals::ref_new(false)
+    let t = Tester::tree(fn(root : view::View) {
+      occ_page(root, 40, fn(v) {
+        occ_full(v)
+        v.bg(0x101418FFL)
+        v.turn(fn() { angle.get() }) |> ignore
+      })
+    }, w=occ_w, h=occ_h, scale=2.0)
+    t.check_looks(check_looks)
+    let hook = on_before_frame(fn() {
+      if arm_turn.v {
+        arm_turn.v = false
+        angle.set(0.25)
+      }
+    })
+    let passed_before = occlude_passed.v
+    let _ = t.frames(3, ms=16.0)
+    let passed_delta = occlude_passed.v - passed_before
+    let hid_at_rest = occlude_hid_now()
+    if occ_on {
+      debug_assert(passed_delta > 0 && hid_at_rest, "0-angle turn cover must occlude at rest (passed=\{passed_delta}, hid=\{hid_at_rest})")
+    } else {
+      debug_assert(passed_delta == 0 && !hid_at_rest, "occlude off must not occlude (passed=\{passed_delta}, hid=\{hid_at_rest})")
+    }
+    let looks_before = t.looks_alone()
+    for _ in 0..<6 {
+      t.frame(ms=16.0)
+    }
+    let looks_gained = t.looks_alone() - looks_before
+    // Mutate angle inside on_before_frame on a quiet frame (after frame_quiet.v is sampled).
+    // With check_looks=true, call frame_at(t.time()) on the hook-mutated frame so tester_unasked
+    // does not flag an unasked clock-advance mutation while looks_looked still checks full-rebuild parity.
+    arm_turn.v = true
+    let hashes : Array[Int64] = []
+    if check_looks {
+      t.frame_at(t.time())
+    } else {
+      t.frame(ms=16.0)
+    }
+    hashes.push(t.frame_hash())
+    t.frame(ms=16.0)
+    hashes.push(t.frame_hash())
+    remove_before_frame(hook)
+    t.dispose()
+    occlude_enabled.v = true
+    (looks_gained, hashes)
+  }
+  for check_looks in [false, true] {
+    let (looks_on, hashes_on) = run_case(true, check_looks)
+    let (_, hashes_off) = run_case(false, check_looks)
+    debug_assert(looks_on >= 4, "quiet 0-angle turn cover at rest must take looks_alone (check_looks=\{check_looks}, got \{looks_on})")
+    debug_assert(hashes_on.length() == hashes_off.length(), "same frame count")
+    for i in 0..<hashes_on.length() {
+      debug_assert(hashes_on[i] == hashes_off[i], "turn frame \{i} diverged between occlude on (\{hashes_on[i]}) and off (\{hashes_off[i]}) with check_looks=\{check_looks}")
+    }
+  }
+}

@@ -76,9 +76,10 @@ let occlude_found : signals::Ref[view::NodeId] = signals::ref_new(view::NodeId::
 let occlude_passed : signals::Ref[Int] = signals::ref_new(0)
 
 ///|
-/// The window's trees (by Tree::phys_id) whose last paint passed over anything under a cover: their next frame is
-/// painted, never one of the looks alone (frame_watch.pion's looks_frame: the last paint's instances, each look applied,
-/// would show a look of the cover itself, its opacity on its way down, over none of what it hid).
+/// The window's trees (by Tree::phys_id) whose last paint passed over anything under a cover: any non-quiet frame or
+/// frame with active looks, wakes, motion or resident reads is painted rather than drawn of its looks alone
+/// (frame_watch.pion: preventing a cover's look from fading or moving over omitted content), while fully quiet idle
+/// frames stay on `looks_frame`.
 // invar-process-global: process-wide occlusion cache keyed by tree phys_id
 let occlude_hid : Map[Int, Bool] = Map::new()
 
@@ -496,7 +497,7 @@ fn occlude_end(phys : Int, paint : Bool) -> Unit {
   } else {
     occlude_seen.remove(phys)
   }
-  // (this paint passing over anything: the window's next frame painted)
+  // (this paint passing over anything: the window's next active frame painted)
   if !paint {
     ()
   } else if occlude_passed.v != occlude_passed_from.v {
@@ -632,14 +633,34 @@ fn occlude_shown_from(a : FixedArray[Float], n : Int, w : Double, h : Double, sc
 }
 
 ///|
-/// Whether the last paint of the window's tree now passed over anything under a cover (occlude_hid): its next frame
-/// painted (frame_watch.pion).
+/// Whether the last paint of the window's tree now passed over anything under a cover (occlude_hid): its next active
+/// frame repaints (frame_watch.pion), while quiet frames at rest may stay on looks_alone.
 fn occlude_hid_now() -> Bool {
   if occlude_hid.length() == 0 {
     return false
   }
   match view_app.v {
     Some(t) => occlude_hid.contains(t.phys_id())
+    None => false
+  }
+}
+
+///|
+/// Whether any fast-path `node_turns` entry changed angle since the last paint (e.g. via `on_before_frame` after
+/// `frame_quiet.v` was sampled), which could uncover pixels under a 0-angle opaque cover.
+fn occlude_turn_changed() -> Bool {
+  if node_turns.is_empty() {
+    return false
+  }
+  match view_app.v {
+    Some(tree) => {
+      for h in node_turns {
+        if tree.turn_angle_of(h.id) != h.applied_r {
+          return true
+        }
+      }
+      false
+    }
     None => false
   }
 }

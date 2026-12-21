@@ -828,8 +828,8 @@ fn looks_looked(c : Ctx, _w : Double, _h : Double, _scale : Double, t : Double, 
   let cycle_paced = looks_own.cycle_paced
   let then = looks_nodes_snap.v
   let painted = kind == 1
-  // (whether the frame painted alone passed over anything under a full-window cover: compared from the cover on)
-  let trim_occluded = painted && occlude_hid_now()
+  // (whether the frame painted alone or of its looks alone passed over anything under a full-window cover: compared from the cover on)
+  let trim_occluded = occlude_hid_now()
   // (a list moved with nothing built: what it is found and read out by, and its words, compared too)
   let was = if scrolled { Some(scroll_said(c)) } else { None }
   // (built whole as a frame begins: what the paint alone read, read anew by its paint; no row kept; no frame of the
