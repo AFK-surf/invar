@@ -2,9 +2,9 @@
 // Zero Pion/MoonBit runtime dependency (uses MB_NO_MOONBIT_H).
 //
 // Build (MSVC Developer Command Prompt):
-//   cl /nologo /O2 /EHsc /DMB_NO_MOONBIT_H /Ipackages/host/native \
-//     packages/host/tests/win_render_test.cpp packages/host/native/win_render.cpp \
-//     /Fe:win_render_test.exe
+//   cl /nologo /O2 /EHsc /DMB_NO_MOONBIT_H /Ipackages/host/native ^
+//     packages/host/tests/win_render_test.cpp packages/host/tests/win_import_fixture.cpp ^
+//     packages/host/native/win_render.cpp /Fe:win_render_test.exe
 //
 // Modes:
 //   --pass1 : expects INVAR_IGNORE_BAKED=1 + empty INVAR_SHADERS=<gen_dir>; compiles all 24
