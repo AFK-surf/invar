@@ -4183,8 +4183,7 @@ MB_EMBED_RECEIPT_API int32_t mb_embed_import_offer(uint32_t frame, void *nt_hand
 }
 
 MB_EMBED_RECEIPT_API void mb_embed_import_revoke(uint32_t frame) {
-  if (!embed_mode) return;
-  if (g_embed_ui_tid != 0 && GetCurrentThreadId() != g_embed_ui_tid) return;
+  if (!embed_import_ready()) return;
   mb_render_import_revoke(frame);
 }
 
