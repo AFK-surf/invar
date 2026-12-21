@@ -3383,25 +3383,21 @@ public final class NativeViews {
             web.setWebViewClient(new WebViewClient() {
                 @Override
                 public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                    // (what is done: SitePolicy.navAction, an unbridged site's and a bridged one's; an unbridged
+                    // site's frames only its own host's https addresses, about:blank, about:srcdoc and blob:. A
+                    // bridged site's frames show what they like, its page itself stays the site; a target=_blank's
+                    // and a window.open's too: with no window of another, the WebView has them go in this one)
                     Uri url = request.getUrl();
-                    if (url == null) return true;
-                    if (unbridged) {
-                        // an unbridged site (an untrusted offline preview): any frame of it only its own host's
-                        // https addresses, about:blank, about:srcdoc and blob:; a frame's elsewhere (a script's, a
-                        // refresh's) stopped quietly, its page's said to the app (leave)
-                        if (isOwnSiteUrl(url) || UrlParts.siteUnbridgedLocalUrl(url.toString())) return false;
-                        Host.log("view " + id + ": unbridged site navigation to " + UrlParts.said(url.toString()) + " stopped");
-                        if (!request.isForMainFrame()) return true;
-                        leftBy(request, "https://" + HOST);
-                        return true;
-                    }
-                    if (HOST.equalsIgnoreCase(url.getHost()) && ("https".equalsIgnoreCase(url.getScheme()) || "http".equalsIgnoreCase(url.getScheme()))) return false;
-                    // a frame in the page shows what it likes; the page itself stays the site
-                    if (!request.isForMainFrame()) return false;
-                    if ("about".equalsIgnoreCase(url.getScheme())) return false;
-                    // (a target=_blank's and a window.open's too: with no window of another, the WebView has them go
-                    // in this one; never its own host's, nor about:, data:, blob:, javascript:, file:)
-                    leftBy(request, "https://" + HOST);
+                    String u = url == null ? null : url.toString();
+                    SitePolicy.Nav act = SitePolicy.navAction(unbridged, url != null, request.isForMainFrame(),
+                            isOwnSiteUrl(url), UrlParts.siteUnbridgedLocalUrl(u),
+                            url != null && HOST.equalsIgnoreCase(url.getHost())
+                                    && ("https".equalsIgnoreCase(url.getScheme()) || "http".equalsIgnoreCase(url.getScheme())),
+                            url != null && "about".equalsIgnoreCase(url.getScheme()));
+                    if (act == SitePolicy.Nav.ALLOW) return false;
+                    if (unbridged && url != null)
+                        Host.log("view " + id + ": unbridged site navigation to " + UrlParts.said(u) + " stopped");
+                    if (act == SitePolicy.Nav.LEAVE_APP) leftBy(request, "https://" + HOST);
                     return true;
                 }
 
@@ -3449,17 +3445,21 @@ public final class NativeViews {
 
                 @Override
                 public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                    if (unbridged) {
-                        // (an unbridged site: no request of its leaves the device, a frame's first load included,
-                        // which shouldOverrideUrlLoading is not asked of: its own host's answered, about: and blob:
-                        // its page's own, any other refused)
-                        Uri url = request == null ? null : request.getUrl();
-                        if (url == null) return text(403, "");
-                        if (isOwnSiteUrl(url)) return answer(request);
-                        if (UrlParts.siteUnbridgedLocalUrl(url.toString())) return null;
-                        return text(403, "");
+                    // (what is done: SitePolicy.interceptAction. An unbridged site: no request of its leaves the
+                    // device, a frame's first load included, which shouldOverrideUrlLoading is not asked of: its own
+                    // host's answered, about: and blob: its page's own, any other refused. A bridged one: its own
+                    // host's answered, any other the WebView's)
+                    Uri url = request == null ? null : request.getUrl();
+                    switch (SitePolicy.interceptAction(unbridged, url != null, isOwnSiteUrl(url),
+                            url != null && UrlParts.siteUnbridgedLocalUrl(url.toString()),
+                            url != null && HOST.equals(url.getHost()))) {
+                        case ANSWER:
+                            return answer(request);
+                        case DENY_403:
+                            return text(403, "");
+                        default:
+                            return null;
                     }
-                    return HOST.equals(request.getUrl().getHost()) ? answer(request) : null;
                 }
             });
             clip.addView(web, new FrameLayout.LayoutParams(0, 0));

@@ -1,6 +1,7 @@
 // Unit tests for Linux `linux_views.c` (`grab_page` generation guards, op 23 cancel, zero-size
 // fail-open, close suppression) and `linux_player.h` (`case 23` cancel) without requiring an X11/Wayland
-// display or libwebkitgtk.
+// display or libwebkitgtk; where both are there, a live probe of an unbridged site's network in a real WebKitGTK 6.0
+// first (linux_unbridged_live_probe.h).
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,10 +26,12 @@ void mb_post(const char *channel, const char *json, size_t len, const uint8_t *b
 }
 double mb_app_scale(void) { return 1.0; }
 double mb_now_ms(void) { return 0.0; }
-void *mb_app_under(void) { return NULL; }
+// (the live probe's window's GtkFixed while it runs, linux_unbridged_live_probe.h; none in the deterministic tests)
+static GtkWidget *live_under;
+void *mb_app_under(void) { return live_under; }
 void *mb_app_under_of(int wid) {
   (void)wid;
-  return NULL;
+  return live_under;
 }
 int mb_app_wid(void) { return 0; }
 static int fake_first_frame_done = 1;
@@ -1131,7 +1134,11 @@ static void test_unbridged_site_session(void) {
   wk_session_set_proxy_settings = NULL;
 }
 
+#include "linux_unbridged_live_probe.h"
+
 int main(void) {
+  // (first, in a child of its own: a real WebKitGTK 6.0 where there is one and a display, else one line saying why not)
+  if (live_unbridged_webkit_probe()) return 1;
   test_download_close();
   test_browser();
   test_unbridged_site_policy();

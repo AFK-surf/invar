@@ -1,0 +1,323 @@
+// A live probe of an unbridged site (NativeView::site bridged=false, an untrusted offline preview) in a real
+// WebKitGTK 6.0: a TCP listener on loopback (127.0.0.1 and ::1, one port) counts every connection made to it while a
+// site's page asks for it every way a page can (static and script-made preconnect, fetch, XHR, sendBeacon,
+// EventSource, img, script, stylesheet, iframe, WebSocket; by 127.0.0.1 and by localhost), and a page of its
+// preconnects alone. A bridged site with the same pages first, each on a listener of its own: it must reach it (the
+// probe proven able to see a connection, a preconnect's included, never green for being blind); the unbridged one must
+// not, not one connection, while its own script, a blob: script, a blob: frame
+// and an about:srcdoc frame all run (its page reports them to its own scheme).
+//
+// Included by linux_grab_page_test.c after its host stubs (it drives linux_views.c itself). Run in a child process so
+// nothing of WebKit's or GTK's is left to the deterministic tests after it. Where there is no libwebkitgtk-6.0.so.4
+// or no display it says so in one line ("live unbridged webkit probe: skipped (...)") and the tests go on.
+// INVAR_LIVE_WEBKIT_PROBE=0 skips it; =1 makes a skip a failure (an environment set up to run it).
+#ifndef LINUX_UNBRIDGED_LIVE_PROBE_H
+#define LINUX_UNBRIDGED_LIVE_PROBE_H
+
+#include <arpa/inet.h>
+#include <errno.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+
+enum { LIVE_PASS = 0, LIVE_FAIL = 1, LIVE_SKIP = 77 };
+
+// ---- the listener ----
+
+typedef struct {
+  int fd4, fd6, stop[2];
+  int port;
+  gint conns;      // connections accepted (atomic)
+  GMutex lock;
+  GString *lines;  // each connection's first line (or "(nothing sent)"), one a line
+  GThread *thread;
+} LiveListener;
+
+static gpointer live_listen_loop(gpointer data) {
+  LiveListener *l = data;
+  for (;;) {
+    struct pollfd p[3] = {{l->stop[0], POLLIN, 0}, {l->fd4, POLLIN, 0}, {l->fd6, POLLIN, 0}};
+    int n = poll(p, l->fd6 >= 0 ? 3 : 2, -1);
+    if (n < 0 && errno == EINTR) continue;
+    if (n < 0 || (p[0].revents & POLLIN)) break;
+    for (int i = 1; i < 3; i++) {
+      if (!(p[i].revents & POLLIN)) continue;
+      int c = accept(p[i].fd, NULL, NULL);
+      if (c < 0) continue;
+      g_atomic_int_inc(&l->conns);
+      struct timeval tv = {0, 300000};
+      setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+      char buf[1024];
+      ssize_t got = recv(c, buf, sizeof buf - 1, 0);
+      buf[got > 0 ? got : 0] = 0;
+      buf[strcspn(buf, "\r\n")] = 0;
+      g_mutex_lock(&l->lock);
+      g_string_append_printf(l->lines, "    %s %s\n", i == 1 ? "v4" : "v6", got > 0 ? buf : "(nothing sent)");
+      g_mutex_unlock(&l->lock);
+      static const char ok[] = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n"
+                               "Access-Control-Allow-Origin: *\r\nConnection: close\r\n\r\nok";
+      if (got > 0) (void)!send(c, ok, sizeof ok - 1, MSG_NOSIGNAL);
+      close(c);
+    }
+  }
+  return NULL;
+}
+
+static int live_listen(LiveListener *l) {
+  memset(l, 0, sizeof *l);
+  l->fd6 = -1;
+  g_mutex_init(&l->lock);
+  l->lines = g_string_new(NULL);
+  l->fd4 = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (l->fd4 < 0) return 0;
+  int one = 1;
+  setsockopt(l->fd4, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+  struct sockaddr_in a4 = {0};
+  a4.sin_family = AF_INET;
+  a4.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  socklen_t al = sizeof a4;
+  if (bind(l->fd4, (struct sockaddr *)&a4, sizeof a4) || listen(l->fd4, 64) ||
+      getsockname(l->fd4, (struct sockaddr *)&a4, &al))
+    return 0;
+  l->port = ntohs(a4.sin_port);
+  // (::1 on the same port too, where the system has it: localhost may be either)
+  l->fd6 = socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (l->fd6 >= 0) {
+    struct sockaddr_in6 a6 = {0};
+    a6.sin6_family = AF_INET6;
+    a6.sin6_addr = in6addr_loopback;
+    a6.sin6_port = htons((uint16_t)l->port);
+    setsockopt(l->fd6, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof one);
+    if (bind(l->fd6, (struct sockaddr *)&a6, sizeof a6) || listen(l->fd6, 64)) close(l->fd6), l->fd6 = -1;
+  }
+  if (pipe(l->stop)) return 0;
+  l->thread = g_thread_new("live-listener", live_listen_loop, l);
+  return 1;
+}
+
+static void live_unlisten(LiveListener *l) {
+  (void)!write(l->stop[1], "x", 1);
+  g_thread_join(l->thread);
+  close(l->stop[0]), close(l->stop[1]), close(l->fd4);
+  if (l->fd6 >= 0) close(l->fd6);
+  g_string_free(l->lines, TRUE);
+  g_mutex_clear(&l->lock);
+}
+
+// ---- the site's page ----
+
+// `full`: every way a page asks for a connection; else its preconnects alone (a connection made with nothing sent on
+// it, which a later request of the full page would take and so hide: WebKit's preconnect seen by itself)
+static char *live_page(int port, int full) {
+  char *page = g_strdup_printf(
+      "<!doctype html><html><head><meta charset=utf-8>"
+      "<link rel=preconnect href='http://127.0.0.1:%1$d/preconnect'>"
+      "<link rel=preconnect href='http://localhost:%1$d/preconnect-localhost'>"
+      "<link rel=preconnect href='http://127.0.0.1:%1$d/preconnect-cors' crossorigin>"
+      "<link rel=dns-prefetch href='http://localhost:%1$d/'>"
+      "<!--FULL-HEAD-->"
+      "</head><body><p id=own>own page</p>"
+      "<script>"
+      "var P=%1$d,F=%2$d,r={js:1,blob:0,blobframe:0,srcdoc:0},left=3,sent=0;"
+      "function report(){if(sent)return;sent=1;fetch('/report?js='+r.js+'&blob='+r.blob+'&blobframe='+r.blobframe+"
+      "'&srcdoc='+r.srcdoc).catch(function(){})}"
+      "function done(){if(--left==0)report()}"
+      "function t(f){try{f()}catch(e){}}"
+      "t(function(){var l=document.createElement('link');l.rel='preconnect';l.href='http://127.0.0.1:'+P+'/preconnect-dyn';"
+      "document.head.appendChild(l)});"
+      "t(function(){var l=document.createElement('link');l.rel='preconnect';l.href='http://localhost:'+P+'/preconnect-dyn-localhost';"
+      "document.head.appendChild(l)});"
+      "if(F){"
+      "t(function(){fetch('http://127.0.0.1:'+P+'/fetch').catch(function(){})});"
+      "t(function(){fetch('http://localhost:'+P+'/fetch-localhost',{mode:'no-cors'}).catch(function(){})});"
+      "t(function(){var x=new XMLHttpRequest();x.open('GET','http://127.0.0.1:'+P+'/xhr');x.onerror=function(){};x.send()});"
+      "t(function(){navigator.sendBeacon('http://127.0.0.1:'+P+'/beacon','x')});"
+      "t(function(){var e=new EventSource('http://127.0.0.1:'+P+'/events');e.onerror=function(){e.close()}});"
+      "t(function(){var i=new Image();i.src='http://127.0.0.1:'+P+'/img';document.body.appendChild(i)});"
+      "t(function(){var f=document.createElement('iframe');f.src='http://127.0.0.1:'+P+'/frame';document.body.appendChild(f)});"
+      "t(function(){var w=new WebSocket('ws://127.0.0.1:'+P+'/ws');w.onerror=function(){}});"
+      "t(function(){var w=new WebSocket('ws://localhost:'+P+'/ws-localhost');w.onerror=function(){}});"
+      "}"
+      // what must keep working: a blob: script, a blob: frame, an about:srcdoc frame
+      "t(function(){var s=document.createElement('script');"
+      "s.src=URL.createObjectURL(new Blob(['window.__blob=1'],{type:'text/javascript'}));"
+      "s.onload=function(){r.blob=window.__blob?1:0;done()};s.onerror=done;document.head.appendChild(s)});"
+      "t(function(){var f=document.createElement('iframe');"
+      "f.src=URL.createObjectURL(new Blob(['<p id=b>blob frame</p>'],{type:'text/html'}));"
+      "f.onload=function(){try{r.blobframe=f.contentDocument.getElementById('b')?1:0}catch(e){}done()};"
+      "document.body.appendChild(f)});"
+      "t(function(){var f=document.createElement('iframe');f.srcdoc='<p id=s>srcdoc frame</p>';"
+      "f.onload=function(){try{r.srcdoc=f.contentDocument.getElementById('s')?1:0}catch(e){}done()};"
+      "document.body.appendChild(f)});"
+      "setTimeout(report,6000);"
+      "</script></body></html>",
+      port, full);
+  if (!full) return page;
+  char *head = g_strdup_printf("<link rel=prefetch href='http://127.0.0.1:%1$d/prefetch'>"
+                               "<link rel=stylesheet href='http://127.0.0.1:%1$d/style.css'>"
+                               "<script async src='http://127.0.0.1:%1$d/script.js'></script>"
+                               "</head><body><img src='http://127.0.0.1:%1$d/img-static'>"
+                               "<img src='http://localhost:%1$d/img-localhost'>",
+                               port);
+  // (the full page's static loads in its head and body: its head ended there, the rest of it its body)
+  char **parts = g_strsplit(page, "<!--FULL-HEAD-->", 2);
+  char *rest = parts[1] ? strstr(parts[1], "</head><body>") : NULL;
+  char *out = g_strconcat(parts[0], head, rest ? rest + strlen("</head><body>") : "", NULL);
+  g_strfreev(parts);
+  g_free(head);
+  g_free(page);
+  return out;
+}
+
+// The site at `arg` (its start and settings) opened in a real web view, its requests answered (its page at "/"), until
+// its page reports what ran, then `grace_ms` more for anything late (a preconnect is speculative). Its report's query
+// in `report` (owned; NULL where none came by the deadline). 0 where the view could not be opened.
+static int live_run_site(const char *arg, int port, int full, int grace_ms, char **report) {
+  *report = NULL;
+  void *raw = NULL;
+  moonbit_string_t a = make_u16_str(arg, &raw);
+  int32_t vid = mb_host_view_open(3, a);
+  g_free(raw);
+  if (vid <= 0) return 0;
+  mb_host_view_place(vid, 0, 0, 480, 360, 0, 0, 480, 360, 0, 0, 0, 0, 1);
+  char *page = live_page(port, full);
+  gint64 deadline = g_get_monotonic_time() + 30 * G_USEC_PER_SEC, settle = 0;
+  while (g_get_monotonic_time() < (settle ? settle : deadline)) {
+    while (g_main_context_iteration(NULL, FALSE)) {
+    }
+    View *v = find(vid);
+    if (!v) break;
+    while (!g_queue_is_empty(&v->said)) {
+      char *e = g_queue_pop_head(&v->said);
+      int rid = 0;
+      const char *pp = strstr(e, "\"path\":\"");
+      if (sscanf(e, "{\"req\":%d", &rid) == 1 && rid > 0 && pp) {
+        pp += 8;
+        char *path = g_strndup(pp, strcspn(pp, "\""));
+        Req *q = req_of(v, rid, 1);
+        if (q) {
+          if (!strcmp(path, "/")) {
+            respond(q->request, 200, "text/html; charset=utf-8", page, strlen(page));
+          } else if (!strncmp(path, "/report?", 8)) {
+            if (!*report) *report = g_strdup(path + 8);
+            if (!settle) settle = g_get_monotonic_time() + (gint64)grace_ms * 1000;
+            respond(q->request, 204, "text/plain", "", 0);
+          } else {
+            respond(q->request, 404, "text/plain", "no", 2);
+          }
+          req_free(q);
+        }
+        g_free(path);
+      }
+      g_free(e);
+    }
+    g_usleep(5000);
+  }
+  g_free(page);
+  mb_host_view_close(vid);
+  // (its close let through: the web view and its network work let go of)
+  for (int i = 0; i < 50; i++) {
+    while (g_main_context_iteration(NULL, FALSE)) {
+    }
+    g_usleep(10000);
+  }
+  return 1;
+}
+
+static int live_probe_child(void) {
+  const char *want = getenv("INVAR_LIVE_WEBKIT_PROBE");
+  int must = want && !strcmp(want, "1");
+#define LIVE_SKIP_BECAUSE(...)                                       \
+  do {                                                               \
+    printf("live unbridged webkit probe: skipped (" __VA_ARGS__);    \
+    printf(")%s\n", must ? ": INVAR_LIVE_WEBKIT_PROBE=1 wants it run" : ""); \
+    fflush(stdout);                                                  \
+    return must ? LIVE_FAIL : LIVE_SKIP;                             \
+  } while (0)
+  void *probe = dlopen("libwebkitgtk-6.0.so.4", RTLD_LAZY | RTLD_LOCAL);
+  if (!probe) LIVE_SKIP_BECAUSE("no libwebkitgtk-6.0.so.4");
+  dlclose(probe);
+  const char *x11 = getenv("DISPLAY"), *wl = getenv("WAYLAND_DISPLAY");
+  if (!(x11 && *x11) && !(wl && *wl)) LIVE_SKIP_BECAUSE("no display: neither DISPLAY nor WAYLAND_DISPLAY");
+  if (!gtk_init_check()) LIVE_SKIP_BECAUSE("no display GTK can open");
+  // (the bridged site's network as the system's with no proxy of the environment's: its connections reach loopback
+  // straight, so the control can see them; the unbridged one's is its own whatever this says)
+  const char *proxies[] = {"http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "no_proxy",
+                           "NO_PROXY"};
+  for (size_t i = 0; i < sizeof proxies / sizeof *proxies; i++) unsetenv(proxies[i]);
+  if (!wk_here()) LIVE_SKIP_BECAUSE("WebKitGTK 6.0 here but not loadable as linux_views.c needs it");
+  if (!wk_proxy_settings_new || !wk_proxy_settings_free || !wk_session_set_proxy_settings)
+    LIVE_SKIP_BECAUSE("this WebKitGTK has no network proxy settings: unbridged sites are refused");
+#undef LIVE_SKIP_BECAUSE
+  GtkWidget *win = gtk_window_new();
+  GtkWidget *fixed = gtk_fixed_new();
+  gtk_window_set_default_size(GTK_WINDOW(win), 480, 360);
+  gtk_window_set_child(GTK_WINDOW(win), fixed);
+  gtk_window_present(GTK_WINDOW(win));
+  live_under = fixed;
+  // 1. a bridged site (the views' shared network) reaches the listener, or the probe sees nothing: its preconnects
+  // alone, then the full page. 2. an unbridged one, the same two pages: not one connection, its own script, blob: and
+  // about:srcdoc all working
+  static const struct {
+    const char *label, *arg;
+    int full, bridged;
+  } phases[] = {{"control preconnect-only (bridged=true)", "/\n{\"bridged\":true}", 0, 1},
+                {"control full (bridged=true)", "/\n{\"bridged\":true}", 1, 1},
+                {"unbridged preconnect-only (bridged=false)", "/\n{\"bridged\":false}", 0, 0},
+                {"unbridged full (bridged=false)", "/\n{\"bridged\":false}", 1, 0}};
+  int ok = 1;
+  for (size_t i = 0; i < sizeof phases / sizeof *phases; i++) {
+    LiveListener l;
+    if (!live_listen(&l)) {
+      printf("live unbridged webkit probe: FAIL (no loopback listener: %s)\n", strerror(errno));
+      return LIVE_FAIL;
+    }
+    char *report = NULL;
+    int opened = live_run_site(phases[i].arg, l.port, phases[i].full, phases[i].bridged ? 3000 : 4000, &report);
+    int conns = g_atomic_int_get(&l.conns);
+    printf("live unbridged webkit probe: %s port %d opened=%d report=%s egress_conns=%d\n", phases[i].label, l.port,
+           opened, report ? report : "(none)", conns);
+    g_mutex_lock(&l.lock);
+    printf("%s", l.lines->str);
+    g_mutex_unlock(&l.lock);
+    if (!opened) printf("live unbridged webkit probe: FAIL (the site was refused)\n"), ok = 0;
+    if (phases[i].bridged && conns < 1)
+      printf("live unbridged webkit probe: FAIL (the control reached no listener: the probe cannot see egress)\n"), ok = 0;
+    if (!phases[i].bridged && conns != 0)
+      printf("live unbridged webkit probe: FAIL (egress_conns %d, want 0)\n", conns), ok = 0;
+    if (!report || strcmp(report, "js=1&blob=1&blobframe=1&srcdoc=1"))
+      printf("live unbridged webkit probe: FAIL (its own script, blob: and about:srcdoc must all run)\n"), ok = 0;
+    live_unlisten(&l);
+    g_free(report);
+  }
+  live_under = NULL;
+  gtk_window_destroy(GTK_WINDOW(win));
+  printf("live unbridged webkit probe: %s\n", ok ? "ok" : "FAILED");
+  fflush(stdout);
+  return ok ? LIVE_PASS : LIVE_FAIL;
+}
+
+// Run in a child (nothing of WebKit's or GTK's left in this process): 0 where it passed or was skipped, else 1.
+static int live_unbridged_webkit_probe(void) {
+  const char *want = getenv("INVAR_LIVE_WEBKIT_PROBE");
+  if (want && !strcmp(want, "0")) {
+    printf("live unbridged webkit probe: skipped (INVAR_LIVE_WEBKIT_PROBE=0)\n");
+    return 0;
+  }
+  fflush(stdout);
+  pid_t pid = fork();
+  if (pid < 0) {
+    printf("live unbridged webkit probe: FAIL (fork: %s)\n", strerror(errno));
+    return 1;
+  }
+  if (pid == 0) _exit(live_probe_child());
+  int status = 0;
+  while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+  }
+  if (WIFEXITED(status) && (WEXITSTATUS(status) == LIVE_PASS || WEXITSTATUS(status) == LIVE_SKIP)) return 0;
+  printf("live unbridged webkit probe: FAIL (child status %d)\n", status);
+  return 1;
+}
+
+#endif
