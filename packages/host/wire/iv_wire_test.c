@@ -1612,6 +1612,245 @@ static void v2_import_ops(void) {
   assert(iv_wire_import_frames(copy, n, fbuf, 8) == 0);
 }
 
+static void put64(uint8_t *p, uint64_t v) {
+  put(p, (uint32_t)v);
+  put(p + 4, (uint32_t)(v >> 32));
+}
+
+static int same_rect(iv_rect a, iv_rect b) {
+  return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
+}
+
+static int same_frame(const iv_frame *a, const iv_frame *b) {
+  if (a->struct_size != b->struct_size || a->abi_version != b->abi_version ||
+      a->capabilities != b->capabilities || a->flags != b->flags || a->epoch != b->epoch ||
+      a->generation != b->generation || a->serial != b->serial || a->base_serial != b->base_serial ||
+      a->ticket != b->ticket || a->surface != b->surface || a->slot != b->slot ||
+      a->atlas_generation != b->atlas_generation || a->width != b->width || a->height != b->height ||
+      a->scale != b->scale || a->origin_x != b->origin_x || a->origin_y != b->origin_y ||
+      a->logical_width != b->logical_width || a->logical_height != b->logical_height ||
+      a->backdrop != b->backdrop || a->instance_count != b->instance_count ||
+      a->damage_count != b->damage_count || a->update_count != b->update_count ||
+      a->op_count != b->op_count || a->ops_bytes != b->ops_bytes || a->ops_first_seq != b->ops_first_seq ||
+      a->ops != b->ops || a->ops_wire != b->ops_wire)
+    return 0;
+  for (int i = 0; i < 4; ++i)
+    if (a->clear[i] != b->clear[i]) return 0;
+  for (uint32_t i = 0; i < a->damage_count; ++i)
+    if (!same_rect(a->damage[i], b->damage[i])) return 0;
+  for (uint32_t i = 0; i < a->update_count; ++i) {
+    const iv_update *x = &a->updates[i], *y = &b->updates[i];
+    if (x->id != y->id || x->format != y->format || !same_rect(x->rect, y->rect) ||
+        x->length != y->length || x->pixels != y->pixels)
+      return 0;
+  }
+  return 1;
+}
+
+// A rejected inspection must leave every byte of `out` as it was.
+static void inspect_reject(const uint8_t *p, size_t n, iv_result error) {
+  iv_frame out, keep;
+  memset(&out, 0xa5, sizeof(out));
+  out.struct_size = sizeof(out);
+  out.ticket = 456;
+  out.serial = 789;
+  memcpy(&keep, &out, sizeof(out));
+  assert(iv_wire_inspect(p, n, &out) == error);
+  assert(!memcmp(&out, &keep, sizeof(out)));
+}
+
+// Every strict prefix, with and without its length field patched, and one trailing byte are rejected.
+static void inspect_cuts(const uint8_t *p, size_t n) {
+  for (size_t cut = 0; cut < n; ++cut) {
+    uint8_t *q = malloc(cut ? cut : 1);
+    assert(q);
+    memcpy(q, p, cut);
+    inspect_reject(q, cut, IV_INVALID);
+    if (cut >= 20) {
+      put(q + 16, (uint32_t)cut);
+      inspect_reject(q, cut, IV_INVALID);
+    }
+    free(q);
+  }
+  uint8_t *q = malloc(n + 1);
+  assert(q);
+  memcpy(q, p, n);
+  q[n] = 0;
+  inspect_reject(q, n + 1, IV_INVALID);
+  put(q + 16, (uint32_t)n + 1);
+  inspect_reject(q, n + 1, IV_INVALID);
+  free(q);
+}
+
+static void test_inspect(void) {
+  uint8_t raw[1026], copy[1024];
+  uint8_t *p = raw + 1;  // unaligned buffer check
+  iv_frame f = frame();
+  size_t n = encode(&f, p);
+  assert(n == 527);
+
+  // Argument guards never touch `out`.
+  iv_frame out, keep;
+  memset(&out, 0x5a, sizeof(out));
+  out.struct_size = sizeof(out);
+  memcpy(&keep, &out, sizeof(out));
+  assert(iv_wire_inspect(NULL, n, &out) == IV_INVALID && !memcmp(&out, &keep, sizeof(out)));
+  assert(iv_wire_inspect(p, n, NULL) == IV_INVALID);
+  out.struct_size = 0;
+  memcpy(&keep, &out, sizeof(out));
+  assert(iv_wire_inspect(p, n, &out) == IV_INVALID && !memcmp(&out, &keep, sizeof(out)));
+  out.struct_size = sizeof(out) - 1;
+  memcpy(&keep, &out, sizeof(out));
+  assert(iv_wire_inspect(p, n, &out) == IV_INVALID && !memcmp(&out, &keep, sizeof(out)));
+  inspect_reject(p, (size_t)IV_MAX_BYTES + 1, IV_LIMIT);
+  inspect_reject(p, SIZE_MAX, IV_LIMIT);
+
+  // v1 incremental packet with damage, updates and an instance.
+  out = (iv_frame){.struct_size = sizeof(out)};
+  assert(iv_wire_inspect(p, n, &out) == IV_OK);
+  assert(out.struct_size == sizeof(iv_frame) && out.abi_version == IV_WIRE_V1 &&
+         out.capabilities == IV_CAP_BACKDROP && out.flags == 0 && out.epoch == f.epoch &&
+         out.surface == 2 && out.slot == IV_SLOTS - 1 && out.generation == 45 && out.serial == 72 &&
+         out.base_serial == 71 && out.ticket == UINT64_MAX && out.atlas_generation == 7 &&
+         out.width == 680 && out.height == 420 && out.scale == 2 && out.origin_x == -2 &&
+         out.origin_y == 0.5f && out.logical_width == 340 && out.logical_height == 210);
+  assert(out.clear[0] == 0 && out.clear[1] == 0.25f && out.clear[2] == 0.5f && out.clear[3] == 1);
+  assert(out.backdrop == 4 && out.instance_count == 1 && out.damage_count == 1 &&
+         same_rect(out.damage[0], (iv_rect){679, 419, 1, 1}));
+  assert(out.update_count == 3 && out.updates[0].id == 12 && out.updates[0].format == IV_R8 &&
+         same_rect(out.updates[0].rect, (iv_rect){4, 8, 3, 1}) && out.updates[0].length == sizeof(mask) &&
+         out.updates[0].pixels == p + 520 && !memcmp(out.updates[0].pixels, mask, sizeof(mask)));
+  assert(out.updates[1].pixels == p + 523 && !memcmp(out.updates[1].pixels, image, sizeof(image)));
+  assert(out.updates[2].id == 11 && out.updates[2].format == IV_DROP && !out.updates[2].pixels);
+  assert(out.op_count == 0 && out.ops_bytes == 0 && out.ops_first_seq == 0 && !out.ops && !out.ops_wire);
+  {
+    iv_frame dec = {.struct_size = sizeof(dec)};
+    float data[IV_INSTANCE_FLOATS];
+    assert(iv_wire_decode(p, n, &live, &dec, data, IV_INSTANCE_FLOATS) == IV_OK);
+    assert(same_frame(&out, &dec));
+  }
+  inspect_cuts(p, n);
+
+  // v1 full packet: no damage, no base, both FULL flags.
+  {
+    iv_frame full = frame(), got = {.struct_size = sizeof(got)}, dec = {.struct_size = sizeof(dec)};
+    full.flags = IV_FULL_FRAME | IV_FULL_RESOURCES;
+    full.base_serial = 0;
+    full.damage_count = 0;
+    uint8_t q[1024];
+    size_t m = encode(&full, q);
+    assert(iv_wire_inspect(q, m, &got) == IV_OK);
+    assert(got.flags == (IV_FULL_FRAME | IV_FULL_RESOURCES) && got.base_serial == 0 &&
+           got.damage_count == 0 && got.serial == 72 && got.update_count == 3 && !got.ops_wire);
+    float data[IV_INSTANCE_FLOATS];
+    iv_base cold = live;
+    cold.serial = 0;
+    assert(iv_wire_decode(q, m, &cold, &dec, data, IV_INSTANCE_FLOATS) == IV_OK);
+    assert(same_frame(&got, &dec));
+    inspect_cuts(q, m);
+  }
+
+  // Unknown abi versions and capability bits.
+  const struct { size_t offset; uint32_t value; iv_result error; } bad[] = {
+      {8, 0, IV_UNSUPPORTED}, {8, 3, IV_UNSUPPORTED}, {12, 2, IV_UNSUPPORTED}, {12, 64, IV_UNSUPPORTED},
+      {12, 0x80000000U, IV_UNSUPPORTED},
+      // Damage rect out of bounds.
+      {152, 680, IV_INVALID}, {160, 2, IV_INVALID},
+      // Instance: NaN, unknown kind 13, unclosed blur push (kind 14).
+      {264, 0x7fc00000, IV_INVALID}, {284, 0x41500000, IV_INVALID}, {284, 0x41600000, IV_INVALID},
+      // Updates: discontinuous pixel offset, length that disagrees with the rect.
+      {192, 519, IV_INVALID}, {192, 521, IV_INVALID}, {196, 4, IV_INVALID}, {196, 2, IV_INVALID}};
+  for (size_t i = 0; i < sizeof(bad) / sizeof(*bad); ++i) {
+    memcpy(copy, p, n);
+    put(copy + bad[i].offset, bad[i].value);
+    inspect_reject(copy, n, bad[i].error);
+  }
+
+  // A newer serial, generation or epoch reads back exactly; its truncation is refused and keeps the
+  // previous inspection in `out`.
+  const struct { size_t offset; uint64_t value; } newer[] = {
+      {48, 1000}, {40, 46}, {24, UINT64_C(0x0fedcba987654321)}};
+  for (size_t i = 0; i < sizeof(newer) / sizeof(*newer); ++i) {
+    memcpy(copy, p, n);
+    put64(copy + newer[i].offset, newer[i].value);
+    iv_frame got = {.struct_size = sizeof(got)};
+    assert(iv_wire_inspect(copy, n, &got) == IV_OK);
+    assert(got.serial == (i == 0 ? 1000 : 72) && got.generation == (i == 1 ? 46 : 45) &&
+           got.epoch == (i == 2 ? UINT64_C(0x0fedcba987654321) : f.epoch));
+    iv_frame old = {.struct_size = sizeof(old)};
+    assert(iv_wire_inspect(p, n, &old) == IV_OK);
+    iv_frame before;
+    memcpy(&before, &old, sizeof(old));
+    assert(iv_wire_inspect(copy, n - 1, &old) == IV_INVALID);
+    assert(!memcmp(&old, &before, sizeof(old)) && old.serial == 72 && old.generation == 45);
+  }
+
+  // v2 packet carrying a program and a layer import between instances and pixels.
+  static const char msl[] = "float4 invar_frag(float2 uv){return float4(uv,0.0,1.0);}";
+  iv_op ops[2] = {
+      {.kind = IV_OP_PROGRAM,
+       .u.program = {.id = 7, .lang = IV_SHADER_LANG_MSL, .length = (uint32_t)(sizeof(msl) - 1), .source = msl}},
+      {.kind = IV_OP_LAYER_IMPORT,
+       .u.layer_import = {.layer = 9, .frame = 42, .width = 64, .height = 48, .flags = IV_IMPORT_FLAG_MIPMAPS}},
+  };
+  static uint8_t raw2[2049], copy2[2048];
+  uint8_t *p2 = raw2 + 1;
+  iv_frame f2 = frame();
+  f2.abi_version = IV_WIRE_V2;
+  f2.capabilities = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_IMPORT;
+  f2.op_count = 2;
+  f2.ops_first_seq = 10;
+  f2.ops = ops;
+  size_t n2 = 0;
+  assert(iv_wire_encode(&f2, quad, IV_INSTANCE_FLOATS, p2, 2048, &n2) == IV_OK);
+  iv_frame got2 = {.struct_size = sizeof(got2)};
+  assert(iv_wire_inspect(p2, n2, &got2) == IV_OK);
+  uint32_t ops_off = 168 + 16 + 3 * 32 + 256;
+  assert(got2.abi_version == IV_WIRE_V2 && got2.capabilities == f2.capabilities && got2.op_count == 2 &&
+         got2.ops_first_seq == 10 && got2.ops_bytes == 8 + 12 + (sizeof(msl) - 1) + 8 + 20 &&
+         !got2.ops && got2.ops_wire == p2 + ops_off && got2.serial == 72 && got2.damage_count == 1 &&
+         got2.update_count == 3 && got2.updates[0].pixels == p2 + ops_off + got2.ops_bytes);
+  size_t off = 0, import_off = 0;
+  iv_op op;
+  assert(iv_wire_op_read(got2.ops_wire, got2.ops_bytes, &off, &op) == 1);
+  assert(op.kind == IV_OP_PROGRAM && op.u.program.id == 7 && op.u.program.length == sizeof(msl) - 1 &&
+         !memcmp(op.u.program.source, msl, sizeof(msl) - 1));
+  import_off = off;
+  assert(iv_wire_op_read(got2.ops_wire, got2.ops_bytes, &off, &op) == 1);
+  assert(op.kind == IV_OP_LAYER_IMPORT && op.u.layer_import.layer == 9 && op.u.layer_import.frame == 42 &&
+         op.u.layer_import.width == 64 && op.u.layer_import.height == 48 &&
+         op.u.layer_import.flags == IV_IMPORT_FLAG_MIPMAPS);
+  assert(iv_wire_op_read(got2.ops_wire, got2.ops_bytes, &off, &op) == 0 && off == got2.ops_bytes);
+  {
+    iv_base live2 = live;
+    live2.capabilities = f2.capabilities;
+    live2.abi_version = IV_WIRE_V2;
+    iv_frame dec = {.struct_size = sizeof(dec)};
+    float data[IV_INSTANCE_FLOATS];
+    assert(iv_wire_decode(p2, n2, &live2, &dec, data, IV_INSTANCE_FLOATS) == IV_OK);
+    assert(same_frame(&got2, &dec));
+  }
+  inspect_cuts(p2, n2);
+
+  // Broken v2 ops: zero frame, oversized import, unknown op kind, missing capability bits.
+  const struct { size_t offset; uint32_t value; iv_result error; } bad2[] = {
+      {ops_off + import_off + 8 + 4, 0, IV_INVALID},
+      {ops_off + import_off + 8 + 0, 0, IV_INVALID},
+      {ops_off + import_off + 8 + 8, IV_MAX_SIDE + 1, IV_LIMIT},
+      {ops_off + import_off + 8 + 16, 2, IV_UNSUPPORTED},
+      {ops_off + import_off, 99, IV_UNSUPPORTED},
+      {ops_off + import_off + 4, 16, IV_INVALID},
+      {12, IV_CAP_BACKDROP | IV_CAP_SHADER, IV_UNSUPPORTED},
+      {12, IV_CAP_BACKDROP | IV_CAP_IMPORT, IV_UNSUPPORTED},
+      {152, 3, IV_INVALID},
+      {8, 3, IV_UNSUPPORTED}};
+  for (size_t i = 0; i < sizeof(bad2) / sizeof(*bad2); ++i) {
+    memcpy(copy2, p2, n2);
+    put(copy2 + bad2[i].offset, bad2[i].value);
+    inspect_reject(copy2, n2, bad2[i].error);
+  }
+}
+
 int main(void) {
   round_trip();
   malformed();
@@ -1623,6 +1862,7 @@ int main(void) {
   v2_ops();
   v2_gpu3d_ops();
   v2_import_ops();
+  test_inspect();
   puts("iv_wire_test: ok");
   return 0;
 }
