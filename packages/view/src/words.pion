@@ -937,12 +937,21 @@ pub fn View::ink(self : View, into ink : Live[Int64], loc~ : String = "") -> Vie
 }
 
 ///|
-/// The shadow it casts under its ground, in its corners (`blur`: its sigma, `dy` how far down, `ink` its colour; 0
-/// blur: none), as it changes: paint's.
+/// The shadow it casts under its ground, in its corners (`blur`: its sigma, `dy` how far down, `ink` its colour), as
+/// it changes: paint's. With no blur it is sharp (shadow_sharp): its outline filled in `ink`, `dy` down, as a key's
+/// foot; with no blur and no `dy`, none.
 
 pub fn View::shadow(self : View, into cast : Live[(Double, Double, Int64)], loc~ : String = "") -> View {
   self.bind(loc=loc, .Shadow, cast, .Paint, fn(tree, at, c) { tree.nodes[at].set_look_shadow(tree, at, c) })
   self
+}
+
+///|
+/// Whether a shadow View::shadow says (`blur`, `dy`, `ink`) is a sharp one: no blur, moved up or down, of some
+/// opacity. Drawn as its box's outline filled in `ink`, `dy` down, under its ground (on glass, and where it says
+/// View::shadow_outside, cut out of its outline, at the renderers' sharpest); it reaches `|dy|` past its box.
+pub fn shadow_sharp(cast : (Double, Double, Int64)) -> Bool {
+  cast.0 <= 0.0 && cast.1 != 0.0 && (cast.2 & 0xFFL) != 0L
 }
 
 ///|

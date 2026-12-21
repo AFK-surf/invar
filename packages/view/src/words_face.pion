@@ -1,17 +1,18 @@
 import "signals"
 
 // The face a subtree's words are set in (View::words_face): one of the faces the app gives for words that name it
-// (@ui.face_add's 4 to 15), said on what holds them and followed by every words node made in it after (its plain words,
+// (@ui.face_add's 4 to 30), said on what holds them and followed by every words node made in it after (its plain words,
 // its words in pieces, a field's), each looking for it up through what holds it (across what is shown in another's
 // place: View::inherit_context_from). A tree where nothing says one looks for nothing: no binding, nothing read.
 
 ///|
 /// The least and the most face a subtree's words may be set in (View::words_face): the app's faces for words that name
-/// them. Any other said is no face: the words in their own.
+/// them, every one a style can name (hostapi's style_face, 5 bits) but the system's sentinel, 31 (hostapi's
+/// face_sys_default, never given). Any other said is no face: the words in their own.
 pub let words_face_least : Int = 4
 
 ///|
-pub let words_face_most : Int = 15
+pub let words_face_most : Int = 30
 
 ///|
 /// A face said by one node for the words of what it holds: as said (a value, or followed), and as it is now (worked out

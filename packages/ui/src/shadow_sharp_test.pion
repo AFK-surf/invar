@@ -1,0 +1,171 @@
+// A shadow of no blur (View::shadow with `blur` 0 and some `dy`): its box's rounded outline filled in its colour, `dy`
+// down, under its ground, sharp (a plain rect, no Gaussian), as a pressed key's foot; none with no `dy` or no opacity.
+
+import "paint"
+import "signals"
+import "view"
+
+///|
+fn ssh_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("shadow_sharp: " + msg)
+  }
+}
+
+///|
+fn ssh_tester(cast : (Double, Double, Int64), glass~ : Bool = false, more? : (view::View) -> Unit) -> Tester {
+  Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.over_at((Some(20.0), Some(20.0), None, None)).width(120.0).height(40.0).radius(12.0).ground(rgba(88, 204, 2, 255)).shadow(cast) |> ignore
+      if glass {
+        b.glass(Some(paint::Glass::frosted(blur=12.0, tint=0xFFFFFF33L, solid=0xFFFFFFFFL))) |> ignore
+      }
+      match more {
+        Some(f) => f(b)
+        None => ()
+      }
+    })
+    |> ignore
+  }, w=300.0, h=200.0)
+}
+
+///|
+/// The shadows (kind 2) drawn in the last frame, as (y, blur, cut out of the outline: c2.x, the outline's offset: c2.y).
+fn ssh_shadow_insts() -> Array[(Double, Double, Double, Double)] {
+  let c = g()
+  let out = []
+  for k in 0..<c.ninst {
+    let b = k * inst_size
+    if c.inst[b + 5] == 2.0f && c.inst[b + 11] > 0.0f {
+      out.push((c.inst[b + 1].to_double(), c.inst[b + 7].to_double(), c.inst[b + 12].to_double(), c.inst[b + 13].to_double()))
+    }
+  }
+  out
+}
+
+///|
+/// The rects drawn of `color` (RRGGBBAA), as (x, y, w, h).
+fn ssh_rects_of(t : Tester, color : Int64) -> Array[(Double, Double, Double, Double)] {
+  let out = []
+  for r in t.drawn_rects() {
+    if r.4 == color {
+      out.push((r.0, r.1, r.2, r.3))
+    }
+  }
+  out
+}
+
+test "shadow_sharp: no blur and some dy draws its outline sharp, dy down, under its ground" {
+  let foot = rgba(70, 163, 2, 255)
+  let t = ssh_tester((0.0, 4.0, foot))
+  t.frame(ms=16.0)
+  let feet = ssh_rects_of(t, foot)
+  ssh_check(feet.length() == 1, "one sharp foot drawn, got \{feet.length()}")
+  let (x, y, w, h) = feet[0]
+  ssh_check(x == 20.0 && y == 24.0 && w == 120.0 && h == 40.0, "the box moved 4 down, got (\{x}, \{y}, \{w}, \{h})")
+  ssh_check(t.drawn_shadows().is_empty(), "no Gaussian shadow")
+  // (under its ground: the foot first, then the ground over it)
+  let rs = t.drawn_rects()
+  let mut foot_at = -1
+  let mut ground_at = -1
+  for i, r in rs {
+    if r.4 == foot && foot_at < 0 { foot_at = i }
+    if r.4 == rgba(88, 204, 2, 255) && ground_at < 0 { ground_at = i }
+  }
+  ssh_check(foot_at >= 0 && ground_at > foot_at, "the foot under its ground: \{foot_at} then \{ground_at}")
+  // (with its corners: the box's)
+  for r in t.drawn_rect_corners() {
+    if r.4 == foot {
+      ssh_check(r.5 == (12.0, 12.0, 12.0, 12.0), "the foot as round as the box, got \{r.5.0}")
+    }
+  }
+  t.dispose()
+}
+
+test "shadow_sharp: one moved up draws as one moved down, mirrored" {
+  let foot = rgba(0, 0, 0, 80)
+  let t = ssh_tester((0.0, -3.0, foot))
+  t.frame(ms=16.0)
+  let feet = ssh_rects_of(t, foot)
+  ssh_check(feet.length() == 1 && feet[0].1 == 17.0, "one 3 up")
+  t.dispose()
+}
+
+test "shadow_sharp: none with no dy, no opacity, and a blurred one stays a Gaussian" {
+  let foot = rgba(70, 163, 2, 255)
+  let t = ssh_tester((0.0, 0.0, foot))
+  t.frame(ms=16.0)
+  ssh_check(ssh_rects_of(t, foot).is_empty() && t.drawn_shadows().is_empty(), "no dy: nothing")
+  t.dispose()
+  let t = ssh_tester((0.0, 4.0, rgba(70, 163, 2, 0)))
+  t.frame(ms=16.0)
+  ssh_check(ssh_rects_of(t, rgba(70, 163, 2, 0)).is_empty() && t.drawn_shadows().is_empty(), "no opacity: nothing")
+  t.dispose()
+  let t = ssh_tester((6.0, 4.0, foot))
+  t.frame(ms=16.0)
+  ssh_check(ssh_rects_of(t, foot).is_empty() && t.drawn_shadows().length() == 1, "blurred: a Gaussian, as before")
+  t.dispose()
+}
+
+test "shadow_sharp: told to cast one after, then none again, it draws and goes" {
+  let foot = rgba(70, 163, 2, 255)
+  let cast = signals::signal((0.0, 0.0, foot))
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.over_at((Some(20.0), Some(20.0), None, None)).width(120.0).height(40.0).radius(12.0).ground(rgba(88, 204, 2, 255)).shadow(cast) |> ignore
+    })
+    |> ignore
+  }, w=300.0, h=200.0)
+  t.frame(ms=16.0)
+  ssh_check(ssh_rects_of(t, foot).is_empty(), "none at first")
+  cast.set((0.0, 4.0, foot))
+  t.frame(ms=16.0)
+  ssh_check(ssh_rects_of(t, foot).length() == 1, "drawn once told")
+  cast.set((0.0, 0.0, foot))
+  t.frame(ms=16.0)
+  ssh_check(ssh_rects_of(t, foot).is_empty(), "gone again")
+  t.dispose()
+}
+
+test "shadow_sharp: on glass, cut out of its outline, at the renderers' sharpest" {
+  let foot = rgba(0, 0, 0, 90)
+  let t = ssh_tester((0.0, 4.0, foot), glass=true)
+  t.frame(ms=16.0)
+  ssh_check(ssh_rects_of(t, foot).is_empty(), "no filled rect under glass (it would show through)")
+  let shs = t.drawn_shadows()
+  ssh_check(shs.length() == 1 && shs[0].1 == 24.0 && shs[0].5 == 0.0, "one shadow 4 down with no blur")
+  let ins = ssh_shadow_insts()
+  ssh_check(ins.length() == 1 && ins[0].2 == 1.0 && ins[0].3 == 4.0, "cut out of the outline moved 4 down")
+  t.dispose()
+}
+
+test "shadow_sharp: on a solid ground of some transparency said outside only, cut out of its outline" {
+  let foot = rgba(0, 0, 0, 90)
+  let half_ground = fn(b : view::View) {
+    b.glass(Some(paint::Glass::ground(solid=rgba(255, 255, 255, 255), strength=0.5))) |> ignore
+  }
+  // (said outside only: no fill under its see-through ground, a shadow cut out of its outline)
+  let t = ssh_tester((0.0, 4.0, foot), more=fn(b) {
+    half_ground(b)
+    b.shadow_outside(true) |> ignore
+  })
+  t.frame(ms=16.0)
+  ssh_check(ssh_rects_of(t, foot).is_empty(), "no filled rect under a see-through ground said outside only")
+  let ins = ssh_shadow_insts()
+  ssh_check(ins.length() == 1 && ins[0].0 == 24.0 && ins[0].1 == 0.0 && ins[0].2 == 1.0 && ins[0].3 == 4.0, "one shadow 4 down, no blur, cut out of the outline moved 4 down")
+  t.dispose()
+  // (not said: its foot a filled rect, as on any solid ground)
+  let t = ssh_tester((0.0, 4.0, foot), more=half_ground)
+  t.frame(ms=16.0)
+  ssh_check(ssh_rects_of(t, foot).length() == 1 && ssh_shadow_insts().is_empty(), "a filled foot where not said outside only")
+  t.dispose()
+  // (a soft one on it: drawn whole under it, as before)
+  let t = ssh_tester((6.0, 4.0, foot), more=fn(b) {
+    half_ground(b)
+    b.shadow_outside(true) |> ignore
+  })
+  t.frame(ms=16.0)
+  let ins = ssh_shadow_insts()
+  ssh_check(ins.length() == 1 && ins[0].1 == 6.0 && ins[0].2 == 0.0 && ins[0].3 == 0.0, "a soft one as before")
+  t.dispose()
+}

@@ -756,7 +756,7 @@ pub fn Tester::shadow_clip_faults(
     let da = eff[i]
     let sa = ((scol & 0xFFL).to_int().to_double() / 255.0) * da
     let shown = da > 0.01 && d.w > 0.5 && d.h > 0.5
-    let single = shown && sblur > 0.0 && sa > 0.01
+    let single = shown && (sblur > 0.0 || view::shadow_sharp(d.shadow)) && sa > 0.01
     // (the shadows it casts, View::shadows: how far past each side of its box the most of them reach, each its blur's
     // `sigma` deviations (half CSS's blur radius) and its spread, moved by its offset)
     let mut drop_l = 0.0
@@ -844,7 +844,7 @@ pub fn Tester::shadow_clip_faults(
         let full_w = d.w >= span_w - 2.0
         let full_h = d.h >= span_h - 2.0
         if single {
-          let spread = sblur * sc * sigma
+          let spread = dmax(sblur, 0.0) * sc * sigma
           let sy_s = sy * sc
           if has_l && d.x >= cx0 - 0.5 && !(d.x <= cx0 + 0.5 && (full_h || full_w)) {
             let room = dmax(0.0, d.x - cx0)

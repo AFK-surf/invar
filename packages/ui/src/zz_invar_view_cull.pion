@@ -56,7 +56,7 @@ fn view_box_off_window(p : view::PaintNode, x : Double, y : Double, s : Double, 
     return false
   }
   if p.has_shadow {
-    let pad = p.shadow_blur.abs() * 3.0 * s + 2.0
+    let pad = dmax(p.shadow_blur, 0.0) * 3.0 * s + 2.0
     let sdy = p.shadow_dy * s
     x0 = x0 - pad
     x1 = x1 + pad
@@ -105,7 +105,7 @@ fn view_off_window_held(tree : view::Tree, id : view::NodeId, words : Bool) -> B
 }
 
 /// Returns whether node `p` at `(x, y)` scaled by `s` — expanded by its drop shadow halo
-/// (`3 * |blur| * s + 2` around `(x, y + dy * s, w * s, h * s)`, matching Metal and GLES
+/// (`3 * max(blur, 0) * s + 2` around `(x, y + dy * s, w * s, h * s)`, matching Metal and GLES
 /// shadow quad expansion) when it casts a shadow — lies wholly outside `clip_stack[k..k+4]`.
 fn view_box_outside_clip_at(p : view::PaintNode, x : Double, y : Double, s : Double, k : Int) -> Bool {
   let mut x0 = x
@@ -113,7 +113,7 @@ fn view_box_outside_clip_at(p : view::PaintNode, x : Double, y : Double, s : Dou
   let mut x1 = x + p.w * s
   let mut y1 = y + p.h * s
   if p.has_shadow {
-    let pad = p.shadow_blur.abs() * 3.0 * s + 2.0
+    let pad = dmax(p.shadow_blur, 0.0) * 3.0 * s + 2.0
     let sdy = p.shadow_dy * s
     x0 = x0 - pad
     x1 = x1 + pad
@@ -140,7 +140,7 @@ fn view_box_outside_clip_across(p : view::PaintNode, x : Double, y : Double, s :
   let mut x1 = dmax(x + p.w * s, ax1)
   let mut y1 = y + p.h * s
   if p.has_shadow {
-    let pad = p.shadow_blur.abs() * 3.0 * s + 2.0
+    let pad = dmax(p.shadow_blur, 0.0) * 3.0 * s + 2.0
     let sdy = p.shadow_dy * s
     x0 = x0 - pad
     x1 = x1 + pad
@@ -967,7 +967,7 @@ fn view_box_past_clip_window(p : view::PaintNode, x0 : Double, y0 : Double, x1 :
   let mut hx = x1
   let mut hy = y1
   if p.has_shadow {
-    let pad = p.shadow_blur.abs() * 3.0 * s + 2.0
+    let pad = dmax(p.shadow_blur, 0.0) * 3.0 * s + 2.0
     let sdy = p.shadow_dy * s
     lx = lx - pad
     hx = hx + pad

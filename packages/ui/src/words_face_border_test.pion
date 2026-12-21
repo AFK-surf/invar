@@ -395,3 +395,23 @@ test "words_face: fixed-width Field advances drawn_rev and repaints with check_l
   t.dispose()
   faces_reset()
 }
+
+test "words_face: a face past the first sixteen (16 to 30, as a style names them) is drawn, the sentinel 31 is not" {
+  let face = signals::signal(Some(16))
+  let words : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().words_face(view::Live::By(fn() { face.get() })) |> ignore
+    root.box(fn(b) { words.push(b.words(view::Live::Is("plain"))) }) |> ignore
+  }, w=300.0, h=200.0)
+  wfb_check(face_add(16, "/fonts/face16.ttf") && face_add(30, "/fonts/face30.ttf"), "faces given")
+  t.frame(ms=16.0)
+  wfb_check(wfb_drawn(words[0]).words_face == 16, "drawn in 16: \{wfb_drawn(words[0]).words_face}")
+  face.set(Some(30))
+  t.frame(ms=16.0)
+  wfb_check(wfb_drawn(words[0]).words_face == 30, "drawn in 30: \{wfb_drawn(words[0]).words_face}")
+  face.set(Some(hostapi::face_sys_default))
+  t.frame(ms=16.0)
+  wfb_check(wfb_drawn(words[0]).words_face == 0, "31 no face words may take: \{wfb_drawn(words[0]).words_face}")
+  t.dispose()
+  faces_reset()
+}

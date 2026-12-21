@@ -1,0 +1,127 @@
+// Offscreen GPU pixel test for a shadow of no blur (View::shadow with `blur` 0 and some `dy`) on real Metal (macOS) /
+// GLES3 (Linux): the key's rounded outline filled in the shadow's colour `dy` down under it, solid and sharp, no wider
+// than the key and as round at its foot; the page beside and below it untouched.
+
+import "host"
+import "hostapi"
+import "paint"
+import "ui"
+import "view"
+
+fn ssf_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("shadow_sharp_film_test: " + msg)
+  }
+}
+
+fn ssf_rgba(px : FixedArray[Byte], w : Int, x : Int, y : Int) -> (Int, Int, Int, Int) {
+  let off = (y * w + x) * 4
+  (px[off].to_int(), px[off + 1].to_int(), px[off + 2].to_int(), px[off + 3].to_int())
+}
+
+fn ssf_str(c : (Int, Int, Int, Int)) -> String {
+  "(" + c.0.to_string() + "," + c.1.to_string() + "," + c.2.to_string() + ")"
+}
+
+fn ssf_near(c : (Int, Int, Int, Int), r : Int, g : Int, b : Int) -> Bool {
+  (c.0 - r).abs() <= 3 && (c.1 - g).abs() <= 3 && (c.2 - b).abs() <= 3
+}
+
+fn ssf_render(w : Int, h : Int, tag : String, cast : (Double, Double, Int64), more? : (view::View) -> Unit) -> FixedArray[Byte] {
+  let png_path = film_test_tmp("invar_shadow_sharp_film_\{tag}_\{process_id()}.png")
+  // (a key 200 by 60 at (20, 20), radius 12, on white, casting `cast`)
+  let build = fn(root : view::View) {
+    root.box(fn(back) {
+      back.width(w.to_double()).height(h.to_double()).ground(ui::rgba(255, 255, 255, 255)).pad_all(20.0) |> ignore
+      back.box(fn(b) {
+        b.width(200.0).height(60.0).radius(12.0).ground(ui::rgba(88, 204, 2, 255)).shadow(cast) |> ignore
+        match more {
+          Some(f) => f(b)
+          None => ()
+        }
+      }) |> ignore
+    }) |> ignore
+  }
+  let ok = picture(build, path=png_path, w=w.to_double(), h=h.to_double(), scale=2.0, dark=false)
+  ssf_check(ok, "film::picture must succeed for " + tag)
+  host::install()
+  let img_id = hostapi::image_load(png_path, 1024)
+  ssf_check(img_id > 0, "image_load must return a positive id for " + tag)
+  let info = FixedArray::make(4, 0.0)
+  let mut st = hostapi::image_info(img_id, info)
+  let mut tries = 0
+  while st == 0 && tries < 100 {
+    host::pump_main_loop(10.0)
+    st = hostapi::image_info(img_id, info)
+    tries += 1
+  }
+  let _ = remove_file(png_path)
+  ssf_check(st == 1, "decoded PNG must be ready for " + tag)
+  let px = FixedArray::make(w * 2 * h * 2 * 4, 0 as Byte)
+  ssf_check(hostapi::image_pixels(img_id, px), "image_pixels must read back RGBA for " + tag)
+  px
+}
+
+test "film: a shadow of no blur draws the key's outline sharp, dy down, on GPU" {
+  if !is_supported() {
+    return
+  }
+  let (w, h) = (240, 110)
+  let ws = w * 2
+  let base = ssf_render(w, h, "none", (0.0, 0.0, 0x46A302FFL))
+  let px = ssf_render(w, h, "hard", (0.0, 4.0, 0x46A302FFL))
+  // (the key 20..80pt down, 40..160 device rows at 2x; its foot 80..84pt, rows 160..167: solid #46A302 under it, below
+  // its rounded corners, across all of its straight foot)
+  for y in [161, 163, 165, 166] {
+    for x in [100, 240, 380] {
+      let c = ssf_rgba(px, ws, x, y)
+      ssf_check(ssf_near(c, 0x46, 0xA3, 0x02), "foot (" + x.to_string() + "," + y.to_string() + ") solid #46A302, got " + ssf_str(c))
+      let b = ssf_rgba(base, ws, x, y)
+      ssf_check(b.0 > 250 && b.1 > 250 && b.2 > 250, "without it the page is white there, got " + ssf_str(b))
+    }
+  }
+  // (sharp: a device row past its foot white, no blur)
+  for x in [100, 240, 380] {
+    let c = ssf_rgba(px, ws, x, 169)
+    ssf_check(c.0 > 250 && c.1 > 250 && c.2 > 250, "past the foot (" + x.to_string() + ",169) white, got " + ssf_str(c))
+  }
+  // (no wider than the key: just outside its sides white the whole way down)
+  for y in [100, 150, 164] {
+    for x in [37, 442] {
+      let c = ssf_rgba(px, ws, x, y)
+      ssf_check(c.0 > 250 && c.1 > 250 && c.2 > 250, "beside it (" + x.to_string() + "," + y.to_string() + ") white, got " + ssf_str(c))
+    }
+  }
+  // (as round at its foot: outside the foot's rounded corner, white)
+  let corner = ssf_rgba(px, ws, 41, 166)
+  ssf_check(corner.0 > 250 && corner.1 > 250 && corner.2 > 250, "outside the foot's curve white, got " + ssf_str(corner))
+  // (the key's own ground over it as before)
+  let key = ssf_rgba(px, ws, 240, 100)
+  ssf_check(ssf_near(key, 88, 204, 2), "the key's ground over it, got " + ssf_str(key))
+  ssf_check(ssf_rgba(px, ws, 240, 100) == ssf_rgba(base, ws, 240, 100), "the key unchanged")
+}
+
+test "film: a shadow of no blur said outside only leaves a see-through ground's middle as it was, on GPU" {
+  if !is_supported() {
+    return
+  }
+  let (w, h) = (240, 110)
+  let ws = w * 2
+  // (a solid ground half seen through, Glass::ground's strength 0.5, its shadow outside it only)
+  let see_through = fn(b : view::View) {
+    b.ground(ui::rgba(0, 0, 0, 0)).glass(Some(paint::Glass::ground(solid=ui::rgba(255, 255, 255, 255), strength=0.5))).shadow_outside(true) |> ignore
+  }
+  let base = ssf_render(w, h, "out_none", (0.0, 0.0, 0x000000FFL), more=see_through)
+  let px = ssf_render(w, h, "out_hard", (0.0, 4.0, 0x000000FFL), more=see_through)
+  // (its middle and its lower part, over where a shadow 4 down would lie under it: no darker than without one)
+  for y in [100, 150, 158] {
+    for x in [100, 240, 380] {
+      let a = ssf_rgba(px, ws, x, y)
+      let b = ssf_rgba(base, ws, x, y)
+      ssf_check((a.0 - b.0).abs() <= 2 && (a.1 - b.1).abs() <= 2 && (a.2 - b.2).abs() <= 2, "under it (" + x.to_string() + "," + y.to_string() + ") as without a shadow, got " + ssf_str(a) + " vs " + ssf_str(b))
+    }
+  }
+  // (and its foot below it drawn: dark)
+  let foot = ssf_rgba(px, ws, 240, 165)
+  ssf_check(foot.0 < 40 && foot.1 < 40 && foot.2 < 40, "its foot below it dark, got " + ssf_str(foot))
+}

@@ -2043,7 +2043,7 @@ pub fn atlas_put_cover(x : Int, y : Int, w : Int, h : Int, px : FixedArray[Byte]
 
 ///|
 /// A font file (TrueType or OpenType, at `path`) made part of face `face` (style.pion: face_ui, face_text, face_code,
-/// or 4 to 15 for what names it), for `weight` (0: a variable file, every weight from it). False when the host could
+/// or 4 to 30 for what names it), for `weight` (0: a variable file, every weight from it). False when the host could
 /// not read it as a font (the face as it was). What was shaped or drawn before is the host's to forget
 /// (atlas_generation moves on).
 /// Face `face` set in a family installed on this machine (`family`, as local_font_families names it): its every style

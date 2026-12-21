@@ -152,7 +152,7 @@ pub fn faces_batch(f : () -> Unit) -> Unit {
 }
 
 ///|
-/// A font file (at `path`) made part of face `face` (@hostapi.face_ui, face_text, face_code, or 4 to 15 for words that
+/// A font file (at `path`) made part of face `face` (@hostapi.face_ui, face_text, face_code, or 4 to 30 for words that
 /// name it: Ctx::rich's `face`), for `weight` (0: a variable file, every weight from it). False when the host could not
 /// take it (the face as it was). Every word shaped before is shaped again.
 pub fn face_add(face : Int, path : String, weight? : Int) -> Bool {

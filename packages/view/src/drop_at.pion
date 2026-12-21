@@ -44,6 +44,7 @@ fn Tree::node_draws_at(self : Tree, at : Int) -> Bool {
       ext.glass is Some(_) ||
       ext.rare.blur > 0.0 ||
       ext.shadow.0 > 0.0 ||
+      shadow_sharp(ext.shadow) ||
       n.hosted()
     }
   }

@@ -370,7 +370,7 @@ fn view_skip_box_of_at(p : view::PaintNode, x : Double, y : Double, s : Double) 
   let mut x1 = x + p.w * s
   let mut y1 = y + p.h * s
   if p.has_shadow {
-    let pad = p.shadow_blur.abs() * 3.0 * s + 2.0
+    let pad = dmax(p.shadow_blur, 0.0) * 3.0 * s + 2.0
     let sdy = p.shadow_dy * s
     x0 = x0 - pad
     x1 = x1 + pad

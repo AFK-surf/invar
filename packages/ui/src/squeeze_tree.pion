@@ -119,6 +119,7 @@ fn Ctx::tree_facts(self : Ctx, i : Int, n : Node, d : view::Drawn, has_holder : 
   !d.lines.is_empty() ||
   d.glass is Some(_) ||
   d.shadow.0 > 0.0 ||
+  view::shadow_sharp(d.shadow) ||
   d.hosted {
     tree_draws_at.insert(i)
   }

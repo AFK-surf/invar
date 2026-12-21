@@ -2389,7 +2389,7 @@ pub fn Tree::plain_paint_leaf_at(self : Tree, at : Int, gen : Int) -> Bool {
   }
   let extra = look.extra_part
   physical_equal(extra, default_look_extra) ||
-  (extra.shadow.0 == 0.0 && extra.ring.0 == 0.0 && extra.rare.focus_ring is None &&
+  (extra.shadow.0 == 0.0 && !shadow_sharp(extra.shadow) && extra.ring.0 == 0.0 && extra.rare.focus_ring is None &&
     extra.rare.halo.0 == 0.0 && extra.glass is None && !extra.rare.adaptive_ink &&
     extra.rare.blur == 0.0 && extra.rare.saturation >= 1.0 && extra.group_alpha >= 1.0 && extra.picture is None &&
     extra.runs.is_empty() &&
@@ -2561,7 +2561,7 @@ pub fn PaintNode::of_content(c : Content) -> PaintNode {
     has_picture: c.picture is Some(_),
     has_words_or_runs: c.words != "" || !c.runs.is_empty(),
     has_runs: !c.runs.is_empty(),
-    has_shadow: (c.shadow.2 & 0xFFL) != 0L && c.shadow.0 != 0.0,
+    has_shadow: (c.shadow.2 & 0xFFL) != 0L && (c.shadow.0 != 0.0 || shadow_sharp(c.shadow)),
     shadow_blur: c.shadow.0,
     shadow_dy: c.shadow.1,
     drop_reach: 0.0,
@@ -2607,7 +2607,7 @@ fn Tree::fill_paint_node(self : Tree, at : Int, p : PaintNode, p_plain : Bool) -
         p.has_runs = has_runs
         p.has_words_or_runs = c.words != "" || has_runs
         let sh = c.shadow
-        p.has_shadow = (sh.2 & 0xFFL) != 0L && sh.0 != 0.0
+        p.has_shadow = (sh.2 & 0xFFL) != 0L && (sh.0 != 0.0 || shadow_sharp(sh))
         p.shadow_blur = sh.0
         p.shadow_dy = sh.1
         let edge = c.edge
@@ -2695,7 +2695,7 @@ fn Tree::fill_paint_node(self : Tree, at : Int, p : PaintNode, p_plain : Bool) -
     p.has_runs = has_runs
     p.has_words_or_runs = n.words != "" || has_runs
     let sh = ext.shadow
-    p.has_shadow = (sh.2 & 0xFFL) != 0L && sh.0 != 0.0
+    p.has_shadow = (sh.2 & 0xFFL) != 0L && (sh.0 != 0.0 || shadow_sharp(sh))
     p.shadow_blur = sh.0
     p.shadow_dy = sh.1
     p.has_extra_draw = !ext.rects.is_empty() || !ext.shapes.is_empty() || !ext.lines.is_empty()
