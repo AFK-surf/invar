@@ -1,0 +1,71 @@
+///|
+// View::same and `Eq for View`: a view is equal to another where both name the same node of the same tree, made the
+// same time; whether that node still lives does not count.
+
+fn vs_check(ok : Bool, what : String) -> Unit {
+  if !ok {
+    abort("view_same: " + what)
+  }
+}
+
+///|
+test "view same: one node, through one handle or fetched again, is itself" {
+  let tree = Tree::new(fn(_) { () })
+  let root = tree.root()
+  let child = root.box(fn(_) { () })
+  vs_check(child.same(child) && child == child && !(child != child), "a handle is itself")
+  vs_check(root.same(tree.root()) && root == tree.root(), "the root fetched again")
+  guard child.parent() is Some(up) else { abort("view_same: the child has a parent") }
+  vs_check(up.same(root) && up == root && !(up != root), "the parent fetched from the child")
+  tree.dispose()
+}
+
+///|
+test "view same: two nodes of one tree differ" {
+  let tree = Tree::new(fn(_) { () })
+  let a = tree.root().box(fn(_) { () })
+  let b = tree.root().box(fn(_) { () })
+  vs_check(!a.same(b) && !b.same(a), "not the same node")
+  vs_check(a != b && !(a == b), "not equal")
+  vs_check(a != tree.root(), "nor the root")
+  tree.dispose()
+}
+
+///|
+test "view same: the same slot of two trees differs" {
+  let first = Tree::new(fn(_) { () })
+  let second = Tree::new(fn(_) { () })
+  let a = first.root()
+  let b = second.root()
+  vs_check(a.id() == b.id(), "both roots have one id")
+  vs_check(!a.same(b) && !b.same(a), "not the same node")
+  vs_check(a != b && !(a == b), "not equal")
+  first.dispose()
+  second.dispose()
+}
+
+///|
+test "view same: a slot made again is a new node" {
+  let tree = Tree::new(fn(_) { () })
+  let old = tree.root().box(fn(_) { () })
+  old.let_go()
+  let fresh = tree.root().box(fn(_) { () })
+  vs_check(old.at == fresh.at && old.gen != fresh.gen, "the slot made again, its generation counted up")
+  vs_check(!old.alive() && fresh.alive(), "the old one let go")
+  vs_check(old.same(old) && old == old, "a node let go is still itself")
+  vs_check(!old.same(fresh) && !fresh.same(old), "not the same node")
+  vs_check(old != fresh && !(old == fresh), "not equal")
+  tree.dispose()
+}
+
+///|
+test "view same: optional views compare by the views they hold" {
+  let tree = Tree::new(fn(_) { () })
+  let a = tree.root().box(fn(_) { () })
+  let b = tree.root().box(fn(_) { () })
+  let none : Option[View] = Option::None
+  vs_check(Some(a) == Some(a) && a.parent() == Some(tree.root()), "the same view held")
+  vs_check(Some(a) != Some(b), "different views held")
+  vs_check(Some(a) != none && none == Option::None, "one held, none held")
+  tree.dispose()
+}

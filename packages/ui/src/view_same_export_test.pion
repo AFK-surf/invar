@@ -1,0 +1,30 @@
+///|
+// View::same and `==` on views, used from outside the view package.
+
+import "view"
+
+fn vse_check(ok : Bool, what : String) -> Unit {
+  if !ok {
+    abort("view_same_export: " + what)
+  }
+}
+
+///|
+test "view same export: same node, other node, other tree" {
+  let first = view::Tree::new(fn(_) { () })
+  let second = view::Tree::new(fn(_) { () })
+  let v1 = first.root().box(fn(_) { () })
+  let v2 = first.root().box(fn(_) { () })
+  guard v1.parent() is Some(up) else { abort("view_same_export: v1 has a parent") }
+  vse_check(v1.same(v1) && v1 == v1 && !(v1 != v1), "same node")
+  vse_check(up.same(first.root()) && up == first.root(), "same node fetched again")
+  vse_check(Some(v1) == Some(v1) && v1.parent() == Some(first.root()), "same node held")
+  vse_check(!v1.same(v2) && v1 != v2 && !(v1 == v2), "other node")
+  vse_check(Some(v1) != Some(v2), "other node held")
+  let r1 = first.root()
+  let r2 = second.root()
+  vse_check(r1.id() == r2.id(), "the roots share an id")
+  vse_check(!r1.same(r2) && r1 != r2 && Some(r1) != Some(r2), "other tree")
+  first.dispose()
+  second.dispose()
+}

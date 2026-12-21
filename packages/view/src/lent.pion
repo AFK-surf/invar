@@ -198,9 +198,17 @@ fn View::lent_find(self : View, views : Array[View], index : Option[LentIndex]) 
 }
 
 ///|
-/// Whether it is the same node as `other` (of the same tree, the same making).
-fn View::same(self : View, other : View) -> Bool {
+/// Whether it is the same node as `other` (of the same tree, the same making): who it is, not whether it lives.
+pub fn View::same(self : View, other : View) -> Bool {
   physical_equal(self.tree, other.tree) && self.at == other.at && self.gen == other.gen
+}
+
+///|
+/// Two views are equal where they are the same node (View::same).
+pub impl Eq for View {
+  fn equal(self : View, other : View) -> Bool {
+    self.same(other)
+  }
 }
 
 ///|
