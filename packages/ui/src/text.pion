@@ -801,6 +801,7 @@ struct GlyphMap {
   mut vals : FixedArray[Glyph]
   mut count : Int
   mut used : Int
+  mut rev : Int
 }
 
 ///|
@@ -812,6 +813,7 @@ fn GlyphMap::new() -> GlyphMap {
     vals: FixedArray::make(0, Glyph::{ u: 0.0, v: 0.0, gw: 0.0, gh: 0.0, ox: 0.0, oy: 0.0, color: false, plot: -1, in_colour: false, sc: 0.0 }),
     count: 0,
     used: 0,
+    rev: 0,
   }
 }
 
@@ -919,6 +921,7 @@ fn GlyphMap::set(self : GlyphMap, key : Int, value : Glyph) -> Unit {
     }
   }
   self.insert(key, value)
+  self.rev += 1
 }
 
 ///|
@@ -928,11 +931,13 @@ fn GlyphMap::remove(self : GlyphMap, key : Int) -> Unit {
     self.states[i] = b'\x02'
     self.vals[i] = no_glyph
     self.count -= 1
+    self.rev += 1
   }
 }
 
 ///|
 fn GlyphMap::clear(self : GlyphMap) -> Unit {
+  self.rev += 1
   if self.states.length() > 1024 {
     self.reset(0)
     return
@@ -4796,6 +4801,41 @@ fn ahead_keys_take(n : Int) -> FixedArray[Int] {
 /// A glyph with nothing to draw (nothing in it, too large for the atlas, or no room in it for now).
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: no_glyph
+
+///|
+/// Pack a glyph atlas `(u, v)` float pair into a collision-free `Int64` key (normalizing `-0.0f` to `0.0f`).
+fn glyph_uv_pack(u : Float, v : Float) -> Int64 {
+  let uf = if u == 0.0f { 0.0f } else { u }
+  let vf = if v == 0.0f { 0.0f } else { v }
+  let ub = uf.reinterpret_as_int().to_int64() & 0xFFFFFFFFL
+  let vb = vf.reinterpret_as_int().to_int64() & 0xFFFFFFFFL
+  (ub << 32) | vb
+}
+
+///|
+// invar-process-global: derived lookup table invalidated by text_cache.glyphs.rev
+let glyph_uv_built_rev : signals::Ref[Int] = signals::ref_new(-1)
+// invar-process-global: derived lookup table invalidated by text_cache.glyphs.rev
+let glyph_uv_cache : collections::OrderedMap[Int64, Int] = collections::ordered_map_new()
+
+///|
+/// The glyphs in the atlas by their packed `(u, v)` places: their base keys, cached across unchanged `GlyphMap::rev`.
+fn glyph_keys_by_uv() -> collections::OrderedMap[Int64, Int] {
+  if glyph_uv_built_rev.v != text_cache.glyphs.rev {
+    glyph_uv_cache.clear()
+    text_cache.glyphs.each(fn(key, g) {
+      if g.plot >= 0 {
+        let uf = g.u.to_float()
+        let vf = g.v.to_float()
+        if uf.to_double() == g.u && vf.to_double() == g.v {
+          glyph_uv_cache.set(glyph_uv_pack(uf, vf), key & 0x03FFFFFF)
+        }
+      }
+    })
+    glyph_uv_built_rev.v = text_cache.glyphs.rev
+  }
+  glyph_uv_cache
+}
 
 ///|
 /// The glyphs in the atlas by their places ("u v", as an instance has them): their keys.

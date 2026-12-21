@@ -1608,7 +1608,7 @@ fn frame_draw_pass(
     } else {
       "what its paint read changed"
     }
-  } else if occlude_hid_now() {
+  } else if occlude_hid_now() && (!frame_quiet.v || looks_base.looks || looks_own.cycling || (looks_own.wake >= 0.0 && t >= looks_own.wake) || c.motion_left || view_resident_read() || occlude_turn_changed()) {
     "the paint before it passed over what a cover hid (zz_invar_overlay_occlude.pion)"
   } else if !looks_base.settled {
     "the paint before it drew otherwise"
