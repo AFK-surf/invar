@@ -722,6 +722,7 @@ static gboolean on_render(GtkGLArea *a, GdkGLContext *c, gpointer data) {
   mb_streams_upload();
   mb_players_upload();
   mb_images_tell(outside_cb);
+  mb_marks_tell(outside_cb);
   device_tell(outside_cb);
   update_tell(outside_cb);
   mb_views_tell(outside_cb);
@@ -831,6 +832,7 @@ static gboolean away_frame(gpointer data) {
     mb_streams_upload();
     mb_players_upload();
     mb_images_tell(outside_cb);
+    mb_marks_tell(outside_cb);
     device_tell(outside_cb);
     update_tell(outside_cb);
     mb_views_tell(outside_cb);
@@ -6329,20 +6331,6 @@ void mb_host_gallery_read_end(int32_t id) { (void)id; }
 int32_t mb_host_pick_photo(moonbit_string_t src) {
   (void)src;
   return 0;
-}
-
-// Marks drawn onto an image (marks.pion): none on this host yet.
-int32_t mb_host_marks_start(moonbit_bytes_t image, moonbit_string_t marks) {
-  (void)image, (void)marks;
-  return 0;
-}
-int32_t mb_host_marks_state(int32_t id) {
-  (void)id;
-  return -1;
-}
-moonbit_bytes_t mb_host_marks_png(int32_t id) {
-  (void)id;
-  return moonbit_make_bytes(0, 0);
 }
 
 // Text in a legacy encoding (charset.pion): iconv's, by IANA's names (a byte with no mapping: U+FFFD).

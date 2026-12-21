@@ -9,12 +9,14 @@
 #include <gdk-pixbuf/gdk-pixbuf.h>
 #include <glib.h>
 #include <math.h>
+#include <pango/pangocairo.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "linux.h"
 #include "invar_env.h"
 #include "linux_soup.h"
+#include "mini_json.h"
 #include "raw_premul.h"
 #include "cr_mips.h"
 
@@ -727,5 +729,534 @@ static uint8_t *draw_page(struct page *p, int max_px, int *w, int *h, int *ow, i
   }
   if (pg) g_object_unref(pg);
   g_mutex_unlock(&d->lock);
+  return out;
+}
+
+// ---- marks drawn onto an image (packages/hostapi/src/marks.pion) ----
+// Matches apple_views.m's mk_draw: decode full-resolution image (applying EXIF orientation),
+// composite box/arrow/pen/words + pass-2 numbered pins onto a Cairo ARGB32 surface using
+// PangoCairo for text and glyph-outline halos, then encode to PNG on a dedicated GThreadPool.
+
+static const double MK_PI = 3.14159265358979323846;
+
+static void mk_set_rgba(cairo_t *cr, uint32_t c) {
+  cairo_set_source_rgba(cr,
+                        ((c >> 24) & 0xffu) / 255.0,
+                        ((c >> 16) & 0xffu) / 255.0,
+                        ((c >> 8) & 0xffu) / 255.0,
+                        (c & 0xffu) / 255.0);
+}
+
+static uint32_t mk_u32(const jv *obj, const char *key, uint32_t def) {
+  double d = jnum(obj, key, -1.0);
+  if (d >= 0.0 && d <= 4294967295.0) return (uint32_t)d;
+  return def;
+}
+
+static double mk_arr_num(const jv *arr, int idx, double def) {
+  if (!arr || arr->kind != 'a' || idx < 0 || idx >= arr->n) return def;
+  const jv *v = &arr->at[idx];
+  return (v->kind == 'n' && v->s) ? strtod(v->s, NULL) : def;
+}
+
+static void mk_pin_path(cairo_t *cr, double x, double y, double size, double inset, double r, double pt) {
+  double px = x + inset, py = y + inset;
+  double pw = size - inset * 2.0, ph = size - inset * 2.0;
+  if (pw <= 0.0 || ph <= 0.0) return;
+  if (r < 0.0) r = 0.0;
+  if (pt < 0.0) pt = 0.0;
+  double max_r = fmin(pw, ph) * 0.5;
+  if (r > max_r) r = max_r;
+  if (pt > max_r) pt = max_r;
+  cairo_new_path(cr);
+  if (r > 0.0) {
+    cairo_arc(cr, px + pw - r, py + r, r, -MK_PI * 0.5, 0.0);
+    cairo_arc(cr, px + pw - r, py + ph - r, r, 0.0, MK_PI * 0.5);
+  } else {
+    cairo_move_to(cr, px + pw, py);
+    cairo_line_to(cr, px + pw, py + ph);
+  }
+  if (pt > 0.0) {
+    cairo_arc(cr, px + pt, py + ph - pt, pt, MK_PI * 0.5, MK_PI);
+  } else {
+    cairo_line_to(cr, px, py + ph);
+  }
+  if (r > 0.0) {
+    cairo_arc(cr, px + r, py + r, r, MK_PI, MK_PI * 1.5);
+  } else {
+    cairo_line_to(cr, px, py);
+  }
+  cairo_close_path(cr);
+}
+
+static cairo_status_t mk_png_write(void *closure, const unsigned char *data, unsigned int length) {
+  GByteArray *buf = (GByteArray *)closure;
+  if (length > 0) g_byte_array_append(buf, data, length);
+  return CAIRO_STATUS_SUCCESS;
+}
+
+static PangoLayout *mk_make_layout(PangoContext *pctx, cairo_t *cr, const char *text, double size, int weight) {
+  pango_cairo_update_context(cr, pctx);
+  PangoLayout *layout = pango_layout_new(pctx);
+  PangoFontDescription *fd = pango_font_description_new();
+  pango_font_description_set_family(fd, "sans-serif");
+  pango_font_description_set_weight(fd, (PangoWeight)weight);
+  pango_font_description_set_absolute_size(fd, size * (double)PANGO_SCALE);
+  pango_layout_set_font_description(layout, fd);
+  pango_font_description_free(fd);
+  pango_layout_set_text(layout, text, -1);
+  return layout;
+}
+
+static uint8_t *mk_draw_linux(const uint8_t *img_data, size_t img_len, const char *marks_utf8, size_t *out_len) {
+  *out_len = 0;
+  if (!img_data || img_len == 0 || !marks_utf8 || !marks_utf8[0]) return NULL;
+
+  jv root;
+  memset(&root, 0, sizeof root);
+  const char *jp = marks_utf8;
+  if (!jparse(&jp, &root, 0) || root.kind != 'o') {
+    jv_free(&root);
+    return NULL;
+  }
+
+  GdkPixbufLoader *loader = gdk_pixbuf_loader_new();
+  int ok = gdk_pixbuf_loader_write(loader, img_data, img_len, NULL);
+  ok = gdk_pixbuf_loader_close(loader, NULL) && ok;
+  GdkPixbuf *pb = ok ? gdk_pixbuf_loader_get_pixbuf(loader) : NULL;
+  GdkPixbuf *up = pb ? gdk_pixbuf_apply_embedded_orientation(pb) : NULL;
+  g_object_unref(loader);
+  if (!up) {
+    jv_free(&root);
+    return NULL;
+  }
+
+  int W = gdk_pixbuf_get_width(up);
+  int H = gdk_pixbuf_get_height(up);
+  if (W <= 0 || H <= 0 || W > 16384 || H > 16384) {
+    g_object_unref(up);
+    jv_free(&root);
+    return NULL;
+  }
+
+  cairo_surface_t *sf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, W, H);
+  if (cairo_surface_status(sf) != CAIRO_STATUS_SUCCESS) {
+    cairo_surface_destroy(sf);
+    g_object_unref(up);
+    jv_free(&root);
+    return NULL;
+  }
+
+  cairo_surface_flush(sf);
+  uint8_t *dst = cairo_image_surface_get_data(sf);
+  int dst_stride = cairo_image_surface_get_stride(sf);
+  const guchar *src = gdk_pixbuf_read_pixels(up);
+  int src_stride = gdk_pixbuf_get_rowstride(up);
+  int ch = gdk_pixbuf_get_n_channels(up);
+  int has_alpha = gdk_pixbuf_get_has_alpha(up);
+  for (int y = 0; y < H; y++) {
+    const guchar *sr = src + (size_t)y * (size_t)src_stride;
+    uint32_t *dr = (uint32_t *)(dst + (size_t)y * (size_t)dst_stride);
+    for (int x = 0; x < W; x++) {
+      uint32_t r = sr[x * ch + 0];
+      uint32_t g = sr[x * ch + 1];
+      uint32_t b = sr[x * ch + 2];
+      uint32_t a = has_alpha ? sr[x * ch + 3] : 255u;
+      if (a < 255u) {
+        r = (r * a + 127u) / 255u;
+        g = (g * a + 127u) / 255u;
+        b = (b * a + 127u) / 255u;
+      }
+      dr[x] = (a << 24) | (r << 16) | (g << 8) | b;
+    }
+  }
+  cairo_surface_mark_dirty(sf);
+  g_object_unref(up);
+
+  double nw = jnum(&root, "w", (double)W);
+  double nh = jnum(&root, "h", (double)H);
+  if (nw <= 0.0) nw = (double)W;
+  if (nh <= 0.0) nh = (double)H;
+
+  cairo_t *cr = cairo_create(sf);
+  cairo_scale(cr, (double)W / nw, (double)H / nh);
+
+  PangoFontMap *fm = pango_cairo_font_map_new();
+  PangoContext *pctx = fm ? pango_font_map_create_context(fm) : NULL;
+  if (pctx) {
+    pango_context_set_round_glyph_positions(pctx, FALSE);
+  }
+
+  const jv *marks = jget(&root, "marks");
+  if (marks && marks->kind == 'a') {
+    // Pass 1: marks (box, arrow, pen, words)
+    for (int i = 0; i < marks->n; i++) {
+      const jv *m = &marks->at[i];
+      if (m->kind != 'o') continue;
+      const char *kind = jtext(m, "kind");
+      uint32_t col = mk_u32(m, "color", 0xffffffffu);
+      uint32_t halo = mk_u32(m, "halo", 0xffffffffu);
+      double w = jnum(m, "w", 3.0);
+      if (w <= 0.0) w = 1.0;
+      const jv *pts = jget(m, "pts");
+      int npts = (pts && pts->kind == 'a') ? pts->n : 0;
+
+      if (strcmp(kind, "words") == 0) {
+        const char *text = jtext(m, "text");
+        if (!text[0] || npts < 2 || !pctx) continue;
+        double x = mk_arr_num(pts, 0, 0.0);
+        double base_y = mk_arr_num(pts, 1, 0.0) + w * 0.98;
+        PangoLayout *layout = mk_make_layout(pctx, cr, text, w, 600);
+        double baseline = (double)pango_layout_get_baseline(layout) / (double)PANGO_SCALE;
+        double top_y = base_y - baseline;
+
+        cairo_save(cr);
+        cairo_new_path(cr);
+        cairo_move_to(cr, x, top_y);
+        pango_cairo_layout_path(cr, layout);
+        mk_set_rgba(cr, halo);
+        cairo_set_line_width(cr, w * 0.22);
+        cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+        cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+        cairo_stroke(cr);
+        cairo_restore(cr);
+
+        cairo_save(cr);
+        mk_set_rgba(cr, col);
+        cairo_move_to(cr, x, top_y);
+        pango_cairo_show_layout(cr, layout);
+        cairo_restore(cr);
+
+        g_object_unref(layout);
+        continue;
+      }
+
+      cairo_save(cr);
+      mk_set_rgba(cr, col);
+      cairo_set_line_width(cr, w);
+      cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+      cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+
+      if (strcmp(kind, "box") == 0 && npts >= 4) {
+        double ax = mk_arr_num(pts, 0, 0.0), ay = mk_arr_num(pts, 1, 0.0);
+        double bx = mk_arr_num(pts, 2, 0.0), by = mk_arr_num(pts, 3, 0.0);
+        double rx = fmin(ax, bx), ry = fmin(ay, by);
+        double rw = fabs(bx - ax), rh = fabs(by - ay);
+        double r = fmin(w * 1.5, fmin(rw * 0.5, rh * 0.5));
+        cairo_new_path(cr);
+        if (r > 0.0) {
+          cairo_arc(cr, rx + rw - r, ry + r, r, -MK_PI * 0.5, 0.0);
+          cairo_arc(cr, rx + rw - r, ry + rh - r, r, 0.0, MK_PI * 0.5);
+          cairo_arc(cr, rx + r, ry + rh - r, r, MK_PI * 0.5, MK_PI);
+          cairo_arc(cr, rx + r, ry + r, r, MK_PI, MK_PI * 1.5);
+        } else {
+          cairo_rectangle(cr, rx, ry, rw, rh);
+        }
+        cairo_close_path(cr);
+        cairo_stroke(cr);
+      } else if (strcmp(kind, "arrow") == 0 && npts >= 4) {
+        double ax = mk_arr_num(pts, 0, 0.0), ay = mk_arr_num(pts, 1, 0.0);
+        double bx = mk_arr_num(pts, 2, 0.0), by = mk_arr_num(pts, 3, 0.0);
+        double dx = bx - ax, dy = by - ay;
+        double len = hypot(dx, dy);
+        if (len <= 0.0) len = 1.0;
+        double ux = dx / len, uy = dy / len;
+        double sz = fmin(w * 5.0, len * 0.6);
+        double spread = 0.5;
+        double hx = bx - ux * sz, hy = by - uy * sz;
+        double px = -uy * sz * spread, py = ux * sz * spread;
+        cairo_new_path(cr);
+        cairo_move_to(cr, ax, ay);
+        cairo_line_to(cr, bx, by);
+        cairo_move_to(cr, hx + px, hy + py);
+        cairo_line_to(cr, bx, by);
+        cairo_line_to(cr, hx - px, hy - py);
+        cairo_stroke(cr);
+      } else if (npts >= 2) {
+        int n = npts / 2;
+        double cx = mk_arr_num(pts, 0, 0.0), cy = mk_arr_num(pts, 1, 0.0);
+        cairo_new_path(cr);
+        cairo_move_to(cr, cx, cy);
+        if (n < 3) {
+          for (int k = 1; k < n; k++) {
+            cairo_line_to(cr, mk_arr_num(pts, k * 2, 0.0), mk_arr_num(pts, k * 2 + 1, 0.0));
+          }
+        } else {
+          for (int k = 1; k < n - 1; k++) {
+            double qx = mk_arr_num(pts, k * 2, 0.0), qy = mk_arr_num(pts, k * 2 + 1, 0.0);
+            double ex = (qx + mk_arr_num(pts, (k + 1) * 2, 0.0)) * 0.5;
+            double ey = (qy + mk_arr_num(pts, (k + 1) * 2 + 1, 0.0)) * 0.5;
+            double c1x = cx + (2.0 / 3.0) * (qx - cx);
+            double c1y = cy + (2.0 / 3.0) * (qy - cy);
+            double c2x = ex + (2.0 / 3.0) * (qx - ex);
+            double c2y = ey + (2.0 / 3.0) * (qy - ey);
+            cairo_curve_to(cr, c1x, c1y, c2x, c2y, ex, ey);
+            cx = ex;
+            cy = ey;
+          }
+          cairo_line_to(cr, mk_arr_num(pts, (n - 1) * 2, 0.0), mk_arr_num(pts, (n - 1) * 2 + 1, 0.0));
+        }
+        cairo_stroke(cr);
+      }
+      cairo_restore(cr);
+    }
+
+    // Pass 2: numbered pins on top
+    for (int i = 0; i < marks->n; i++) {
+      const jv *m = &marks->at[i];
+      if (m->kind != 'o') continue;
+      int num = (int)jnum(m, "n", 0.0);
+      const jv *pts = jget(m, "pts");
+      int npts = (pts && pts->kind == 'a') ? pts->n : 0;
+      if (num <= 0 || npts < 2) continue;
+
+      const char *kind = jtext(m, "kind");
+      uint32_t col = mk_u32(m, "color", 0xffffffffu);
+      uint32_t halo = mk_u32(m, "halo", 0xffffffffu);
+      double w = jnum(m, "w", 3.0);
+      if (w <= 0.0) w = 1.0;
+      double k = w / 3.0;
+      double ax = mk_arr_num(pts, 0, 0.0), ay = mk_arr_num(pts, 1, 0.0);
+      if (strcmp(kind, "box") == 0 && npts >= 4) {
+        ax = fmin(ax, mk_arr_num(pts, 2, 0.0));
+        ay = fmin(ay, mk_arr_num(pts, 3, 0.0));
+      }
+      double px = fmax(2.0 * k, fmin(ax, fmax(2.0 * k, nw - 22.0 * k)));
+      double py = fmax(22.0 * k, fmin(ay, fmax(22.0 * k, nh - 2.0 * k)));
+      double size = 24.0 * k;
+      double x = px - 2.0 * k, y = py - 22.0 * k;
+
+      // Soft drop shadow (offset 0, +2k, blur ~3k, alpha 0x38)
+      for (int s = 2; s >= 0; s--) {
+        double expand = (double)s * 1.1 * k;
+        cairo_save(cr);
+        cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, (0x38 / 255.0) / 3.0);
+        mk_pin_path(cr, x - expand, y + 2.0 * k - expand, size + expand * 2.0, 0.0,
+                    12.0 * k + expand, 3.0 * k + expand * 0.5);
+        cairo_fill(cr);
+        cairo_restore(cr);
+      }
+
+      // Outer pin (halo)
+      cairo_save(cr);
+      mk_set_rgba(cr, halo);
+      mk_pin_path(cr, x, y, size, 0.0, 12.0 * k, 3.0 * k);
+      cairo_fill(cr);
+      cairo_restore(cr);
+
+      // Inner pin (color)
+      cairo_save(cr);
+      mk_set_rgba(cr, col);
+      mk_pin_path(cr, x, y, size, 2.0 * k, 10.0 * k, 1.5 * k);
+      cairo_fill(cr);
+      cairo_restore(cr);
+
+      // Centered number
+      if (pctx) {
+        char buf[32];
+        snprintf(buf, sizeof buf, "%d", num);
+        PangoLayout *layout = mk_make_layout(pctx, cr, buf, 11.0 * k, 650);
+        PangoRectangle logical;
+        pango_layout_get_extents(layout, NULL, &logical);
+        double tw = (double)logical.width / (double)PANGO_SCALE;
+        double baseline = (double)pango_layout_get_baseline(layout) / (double)PANGO_SCALE;
+        cairo_save(cr);
+        mk_set_rgba(cr, halo);
+        cairo_move_to(cr, x + (size - tw) * 0.5, y + size * 0.5 + 11.0 * k * 0.36 - baseline);
+        pango_cairo_show_layout(cr, layout);
+        cairo_restore(cr);
+        g_object_unref(layout);
+      }
+    }
+  }
+
+  if (pctx) g_object_unref(pctx);
+  if (fm) g_object_unref(fm);
+  cairo_destroy(cr);
+  cairo_surface_flush(sf);
+  jv_free(&root);
+
+  GByteArray *png_buf = g_byte_array_new();
+  cairo_status_t st = cairo_surface_write_to_png_stream(sf, mk_png_write, png_buf);
+  cairo_surface_destroy(sf);
+
+  uint8_t *result = NULL;
+  if (st == CAIRO_STATUS_SUCCESS && png_buf->len > 0) {
+    result = malloc(png_buf->len);
+    if (result) {
+      memcpy(result, png_buf->data, png_buf->len);
+      *out_len = png_buf->len;
+    }
+  }
+  g_byte_array_free(png_buf, TRUE);
+  return result;
+}
+
+typedef struct {
+  int state;  // 0 drawing, 1 done, -1 failed or taken
+  int untold;
+  GBytes *src;
+  char *marks_utf8;
+  uint8_t *png;
+  size_t png_len;
+} MarksSlot;
+
+static MarksSlot *marks_slots;
+static int nmarks, marks_cap;
+static GMutex marks_lock;
+static GThreadPool *marks_pool;
+
+static void marks_work(gpointer item, gpointer user) {
+  (void)user;
+  int id = GPOINTER_TO_INT(item);
+  GBytes *src = NULL;
+  char *marks_utf8 = NULL;
+  g_mutex_lock(&marks_lock);
+  if (id > 0 && id < nmarks) {
+    src = marks_slots[id].src;
+    marks_utf8 = marks_slots[id].marks_utf8;
+    marks_slots[id].src = NULL;
+    marks_slots[id].marks_utf8 = NULL;
+  }
+  g_mutex_unlock(&marks_lock);
+
+  uint8_t *png = NULL;
+  size_t png_len = 0;
+  if (src && marks_utf8) {
+    gsize src_len = 0;
+    const uint8_t *src_data = (const uint8_t *)g_bytes_get_data(src, &src_len);
+    png = mk_draw_linux(src_data, (size_t)src_len, marks_utf8, &png_len);
+  }
+  if (src) g_bytes_unref(src);
+  g_free(marks_utf8);
+
+  g_mutex_lock(&marks_lock);
+  if (id > 0 && id < nmarks) {
+    marks_slots[id].png = png;
+    marks_slots[id].png_len = png_len;
+    marks_slots[id].state = (png && png_len > 0) ? 1 : -1;
+    marks_slots[id].untold = 1;
+  } else {
+    free(png);
+  }
+  g_mutex_unlock(&marks_lock);
+  mb_app_wake();
+}
+
+static void marks_setup(void) {
+  if (!marks_pool) {
+    marks_pool = g_thread_pool_new(marks_work, NULL, 2, FALSE, NULL);
+  }
+}
+
+static int32_t mb_marks_start_raw(const uint8_t *img, size_t img_len, const char *marks_utf8, size_t marks_len) {
+  if (!img || img_len == 0 || !marks_utf8 || marks_len == 0) return 0;
+  GBytes *src = g_bytes_new(img, (gsize)img_len);
+  char *copy = g_strndup(marks_utf8, (gsize)marks_len);
+  if (!src || !copy) {
+    if (src) g_bytes_unref(src);
+    g_free(copy);
+    return 0;
+  }
+  g_mutex_lock(&marks_lock);
+  marks_setup();
+  if (nmarks == 0) nmarks = 1;  // id 0 is invalid
+  if (nmarks >= marks_cap) {
+    int ncap = marks_cap ? marks_cap * 2 : 16;
+    MarksSlot *ns = realloc(marks_slots, (size_t)ncap * sizeof(MarksSlot));
+    if (!ns) {
+      g_mutex_unlock(&marks_lock);
+      g_bytes_unref(src);
+      g_free(copy);
+      return 0;
+    }
+    memset(ns + marks_cap, 0, (size_t)(ncap - marks_cap) * sizeof(MarksSlot));
+    marks_slots = ns;
+    marks_cap = ncap;
+  }
+  int id = nmarks++;
+  memset(&marks_slots[id], 0, sizeof(MarksSlot));
+  marks_slots[id].state = 0;
+  marks_slots[id].src = src;
+  marks_slots[id].marks_utf8 = copy;
+  if (!marks_pool || !g_thread_pool_push(marks_pool, GINT_TO_POINTER(id), NULL)) {
+    marks_slots[id].state = -1;
+    marks_slots[id].src = NULL;
+    marks_slots[id].marks_utf8 = NULL;
+    g_mutex_unlock(&marks_lock);
+    g_bytes_unref(src);
+    g_free(copy);
+    return 0;
+  }
+  g_mutex_unlock(&marks_lock);
+  return id;
+}
+
+static int mb_marks_take_png_raw(int32_t id, uint8_t **out_data, size_t *out_len) {
+  *out_data = NULL;
+  *out_len = 0;
+  g_mutex_lock(&marks_lock);
+  if (id <= 0 || id >= nmarks || marks_slots[id].state != 1) {
+    g_mutex_unlock(&marks_lock);
+    return 0;
+  }
+  *out_data = marks_slots[id].png;
+  *out_len = marks_slots[id].png_len;
+  marks_slots[id].png = NULL;
+  marks_slots[id].png_len = 0;
+  marks_slots[id].state = -1;
+  marks_slots[id].untold = 0;
+  g_mutex_unlock(&marks_lock);
+  return 1;
+}
+
+void mb_marks_tell(mb_outside_fn f) {
+  if (!f) return;
+  int ids[64], states[64];
+  for (;;) {
+    int n = 0;
+    g_mutex_lock(&marks_lock);
+    for (int i = 1; i < nmarks && n < 64; i++) {
+      if (marks_slots[i].untold && marks_slots[i].state != 0) {
+        marks_slots[i].untold = 0;
+        ids[n] = i;
+        states[n] = marks_slots[i].state;
+        n++;
+      }
+    }
+    g_mutex_unlock(&marks_lock);
+    for (int i = 0; i < n; i++) f(MB_OUTSIDE_MARKS, ids[i], states[i]);
+    if (n < 64) break;
+  }
+}
+
+int32_t mb_host_marks_start(moonbit_bytes_t image, moonbit_string_t marks) {
+  int32_t ilen = image ? Moonbit_array_length(image) : 0;
+  if (ilen <= 0 || !marks || Moonbit_array_length(marks) <= 0) return 0;
+  char *u8 = utf8_of(marks);
+  if (!u8) return 0;
+  size_t u8_len = strlen(u8);
+  int32_t id = mb_marks_start_raw(image, (size_t)ilen, u8, u8_len);
+  g_free(u8);
+  return id;
+}
+
+int32_t mb_host_marks_state(int32_t id) {
+  g_mutex_lock(&marks_lock);
+  int st = (id > 0 && id < nmarks) ? marks_slots[id].state : -1;
+  g_mutex_unlock(&marks_lock);
+  return st;
+}
+
+moonbit_bytes_t mb_host_marks_png(int32_t id) {
+  uint8_t *png = NULL;
+  size_t len = 0;
+  if (!mb_marks_take_png_raw(id, &png, &len) || !png || len == 0 || len > 0x7fffffffu) {
+    free(png);
+    return moonbit_make_bytes(0, 0);
+  }
+  moonbit_bytes_t out = moonbit_make_bytes((int32_t)len, 0);
+  if (out) memcpy(out, png, len);
+  free(png);
   return out;
 }
