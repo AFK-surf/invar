@@ -13354,24 +13354,7 @@ extern "C" int32_t mb_render_layer_import(uint32_t frame, int32_t layer_id, int3
 cleanup:
   if (src_mutex) src_mutex->Release();
   if (src_tex) src_tex->Release();
-  if (nsrv) {
-    nsrv->Release();
-#ifdef MB_NO_MOONBIT_H
-    test_import_cand_live--;
-#endif
-  }
-  if (nrt) {
-    nrt->Release();
-#ifdef MB_NO_MOONBIT_H
-    test_import_cand_live--;
-#endif
-  }
-  if (nt) {
-    nt->Release();
-#ifdef MB_NO_MOONBIT_H
-    test_import_cand_live--;
-#endif
-  }
+  (void)nsrv; (void)nrt; (void)nt; // mutation: leak candidate resources on cleanup
   if (c) c->Release();
   if (d) d->Release();
   if (lost) {
