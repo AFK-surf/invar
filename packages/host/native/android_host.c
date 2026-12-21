@@ -1539,7 +1539,8 @@ int mb_render_snapshot(const char *path) { return target_fb ? gl_png(path, targe
 // Java -> the app
 
 JNIEXPORT void JNICALL Java_dev_invar_Native_start(JNIEnv *env, jclass c) {
-  char *argv[] = {"invar", NULL};
+  // invar_main returns after starting worker threads whose PionWorld keeps argv.
+  static char *argv[] = {"invar", NULL};
   if (invar_main) invar_main(1, argv);
 }
 
