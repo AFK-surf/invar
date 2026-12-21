@@ -48,7 +48,7 @@ import "collections"
 //   manifest). Not for the first one seen.
 // - `{"cellular": true|false}`: whether the device's default network is cellular (mobile data, not Wi-Fi or wired);
 //   said as it is first seen and whenever it changes.
-// - `{"install": {"name": …, "allow": true}}`: a package handed to the installer (@hostapi.install_package) was not, as
+// - `{"install": {"name": …, "allow": true}}`: a package handed to the installer (@hostapi.install_package or @hostapi.install_package_begin) was not, as
 //   the app may not install apps yet: the system's page for that leave was opened instead.
 // - `{"install": {"name": …, "error": …}}`: a package handed to the system's installer could not be installed
 //   (written, or the installer said it failed; the person's no is not a failure).
@@ -59,7 +59,7 @@ import "collections"
 // - `{"nav_action": {"x": …, "y": …, "w": …, "h": …}}`: where the system's bars put the app's action of its own (iOS
 //   27's prominent tab: an iPhone Duo's round one at the column's foot) in the app's view, in points (`w` 0: none
 //   shown); said as it moves.
-// - `{"share_failed": {"name": …, "reason": …}}`: an asynchronous share attempt failed after `share()` returned true
+// - `{"share_failed": {"name": …, "reason": …}}`: an asynchronous share attempt failed after `share()` or `share_begin`’s `finish()` returned true
 //   (e.g. Web `navigator.share` rejected with `NotAllowedError` after user activation expired, or Android's share
 //   chooser had no matching app). User dismissal (`AbortError`) is not reported.
 // - `{"pick_skipped": {"pick": id, "names": […]}}`: one or more selected or dropped files/directories were unreadable

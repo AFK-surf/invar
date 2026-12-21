@@ -4431,6 +4431,25 @@ void mb_host_install_package(moonbit_string_t name, moonbit_bytes_t data) {
   g_string_free(out, TRUE);
   g_free(u);
 }
+int32_t mb_host_install_package_begin(moonbit_string_t name) {
+  mb_host_install_package(name, NULL);
+  return 0;
+}
+int32_t mb_host_install_package_append(int32_t handle, moonbit_bytes_t data) {
+  (void)handle; (void)data; return 0;
+}
+void mb_host_install_package_finish(int32_t handle) { (void)handle; }
+void mb_host_install_package_end(int32_t handle) { (void)handle; }
+
+int32_t mb_host_share_begin(moonbit_string_t name, moonbit_string_t mime) {
+  (void)name; (void)mime; return 0;
+}
+int32_t mb_host_share_append(int32_t handle, moonbit_bytes_t data) {
+  (void)handle; (void)data; return 0;
+}
+int32_t mb_host_share_finish(int32_t handle) { (void)handle; return 0; }
+void mb_host_share_end(int32_t handle) { (void)handle; }
+
 
 
 // Turned sideways for a film (@hostapi.set_sideways): a window does not turn.

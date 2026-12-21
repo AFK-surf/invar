@@ -131,61 +131,115 @@ final class ShareStore {
     /** Writes an outgoing shared file (including 0-byte files and dotfiles) into its own unique directory. */
     static StagedOut stageOut(File cacheDir, String rawName, byte[] data, long nowMs) throws IOException {
         if (cacheDir == null || data == null) throw new IOException("invalid share target");
-        String displayName = sanitizeDisplayName(rawName);
-        String uriSegment = uriSegmentFor(displayName);
-        String token = nextToken(nowMs);
-        File sharedRoot = new File(cacheDir, SHARED_DIR);
-        File itemDir = new File(sharedRoot, token);
-        if (!itemDir.isDirectory() && !itemDir.mkdirs()) {
-            throw new IOException("cannot create share directory");
-        }
-        File payload = new File(itemDir, "payload");
-        File nameFile = new File(itemDir, "name");
+        StagedOut staged = beginStageOut(cacheDir, rawName, nowMs);
         try {
-            try (FileOutputStream out = new FileOutputStream(payload)) {
-                if (data.length > 0) out.write(data);
+            try (FileOutputStream out = new FileOutputStream(staged.payload)) {
+                out.write(data);
             }
-            try (FileOutputStream out = new FileOutputStream(nameFile)) {
-                out.write(displayName.getBytes(StandardCharsets.UTF_8));
-            }
-            itemDir.setLastModified(nowMs);
-            payload.setLastModified(nowMs);
-        } catch (IOException e) {
-            deleteRecursively(itemDir);
+            return finishStageOut(staged, nowMs);
+        } catch (IOException | RuntimeException e) {
+            abortStageOut(staged);
             throw e;
         }
-        pruneOut(sharedRoot, nowMs, OUT_TTL_MS, OUT_MAX_KEEP, token);
-        return new StagedOut(token, displayName, uriSegment, payload);
+    }
+
+    // Only set operations hold the lock. File I/O must never block reservations.
+    private static final Set<File> activeOut = Collections.synchronizedSet(new java.util.HashSet<>());
+
+    static StagedOut reserveStageOut(File cacheDir, String rawName, long nowMs) throws IOException {
+        if (cacheDir == null) throw new IOException("invalid share target");
+        String displayName = sanitizeDisplayName(rawName);
+        String token = nextToken(nowMs);
+        File dir = new File(new File(cacheDir, SHARED_DIR), token);
+        StagedOut staged = new StagedOut(token, displayName, uriSegmentFor(displayName), new File(dir, "payload"));
+        activeOut.add(dir);
+        return staged;
+    }
+
+    static void prepareStageOut(StagedOut staged, long nowMs) throws IOException {
+        File dir = staged.payload.getParentFile();
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("cannot create share directory");
+        try (FileOutputStream out = new FileOutputStream(new File(dir, "name"))) {
+            out.write(staged.displayName.getBytes(StandardCharsets.UTF_8));
+        }
+        dir.setLastModified(nowMs);
+        pruneOut(dir.getParentFile(), nowMs, OUT_TTL_MS, OUT_MAX_KEEP, staged.token);
+    }
+
+    static StagedOut beginStageOut(File cacheDir, String rawName, long nowMs) throws IOException {
+        StagedOut staged = reserveStageOut(cacheDir, rawName, nowMs);
+        try {
+            prepareStageOut(staged, nowMs);
+            return staged;
+        } catch (IOException | RuntimeException e) {
+            abortStageOut(staged);
+            throw e;
+        }
+    }
+
+    static StagedOut finishStageOut(StagedOut staged) throws IOException {
+        return finishStageOut(staged, System.currentTimeMillis());
+    }
+
+    static StagedOut finishStageOut(StagedOut staged, long nowMs) throws IOException {
+        if (!staged.payload.isFile()) throw new IOException("missing share payload");
+        File dir = staged.payload.getParentFile();
+        // Refresh the retention window when supported, then make the directory eligible for pruning.
+        staged.payload.setLastModified(nowMs);
+        dir.setLastModified(nowMs);
+        activeOut.remove(dir);
+        return staged;
+    }
+
+    static void abortStageOut(StagedOut staged) {
+        File dir = staged.payload.getParentFile();
+        try {
+            deleteRecursively(dir);
+        } finally {
+            activeOut.remove(dir);
+        }
+    }
+
+    private static final class DirAge {
+        final File dir;
+        final long mtime;
+
+        DirAge(File dir, long mtime) {
+            this.dir = dir;
+            this.mtime = mtime;
+        }
     }
 
     /** Prunes only stale outgoing share entries (older than {@code ttlMs} or beyond {@code maxKeep} newest). */
     static void pruneOut(File sharedRoot, long nowMs, long ttlMs, int maxKeep, String keepToken) {
         File[] entries = sharedRoot.listFiles();
         if (entries == null) return;
-        List<File> keptDirs = new ArrayList<>();
+        List<DirAge> keptDirs = new ArrayList<>();
         long cutoff = nowMs - ttlMs;
         for (File e : entries) {
+            if (activeOut.contains(e)) continue;
             if (keepToken != null && keepToken.equals(e.getName())) continue;
+            long mtime = e.lastModified();
             if (e.isDirectory()) {
-                if (e.lastModified() < cutoff) {
+                if (mtime < cutoff) {
                     deleteRecursively(e);
                 } else {
-                    keptDirs.add(e);
+                    keptDirs.add(new DirAge(e, mtime));
                 }
-            } else if (e.lastModified() < cutoff) {
+            } else if (mtime < cutoff) {
                 e.delete();
             }
         }
         int limit = Math.max(0, maxKeep - (keepToken != null ? 1 : 0));
         if (keptDirs.size() > limit) {
-            Collections.sort(keptDirs, new Comparator<File>() {
+            Collections.sort(keptDirs, new Comparator<DirAge>() {
                 @Override
-                public int compare(File a, File b) {
-                    return Long.compare(b.lastModified(), a.lastModified());
+                public int compare(DirAge a, DirAge b) {
+                    return Long.compare(b.mtime, a.mtime);
                 }
             });
             for (int i = limit; i < keptDirs.size(); i++) {
-                deleteRecursively(keptDirs.get(i));
+                deleteRecursively(keptDirs.get(i).dir);
             }
         }
     }

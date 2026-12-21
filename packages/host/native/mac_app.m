@@ -10404,6 +10404,42 @@ int32_t mb_host_system_dark(void) {
 // Sharing out (@hostapi.share): the system's sharing picker over the window, the words or the file (kept in a unique
 // folder in the temporary directory, including 0-byte files and dotfiles). Nothing comes in on macOS but, for scripted
 // runs, the files INVAR_SHARE_FILES names (paths split by |) once.
+static int32_t present_share_item(id item, BOOL isFile) {
+  MBView *v = the_view;
+  NSSharingServicePicker *picker = [[NSSharingServicePicker alloc] initWithItems:@[ item ]];
+  NSRect r = v.bounds;
+  [picker showRelativeToRect:NSMakeRect(NSMidX(r) - 1, NSMidY(r) - 1, 2, 2) ofView:v preferredEdge:NSRectEdgeMinY];
+  fprintf(stdout, "share: %s to the system's sharing picker\n", isFile ? "a file" : "words");
+  fflush(stdout);
+  return 1;
+}
+
+int32_t mb_host_share_begin(moonbit_string_t name, moonbit_string_t mime) {
+  (void)mime;
+  NSString *rawName = mb_ns_from_string(name);
+  if (!the_view || !rawName.length) return 0;
+  return mb_apple_share_stage_begin([NSTemporaryDirectory() stringByAppendingPathComponent:@"invar-shared"], rawName);
+}
+
+int32_t mb_host_share_append(int32_t handle, moonbit_bytes_t data) {
+  return mb_apple_share_stage_append(handle, data, (size_t)Moonbit_array_length(data));
+}
+
+int32_t mb_host_share_finish(int32_t handle) {
+  return mb_apple_share_stage_finish_async(handle, ^(NSString *path, NSString *name) {
+    if (path && the_view) {
+      present_share_item([NSURL fileURLWithPath:path], YES);
+      return;
+    }
+    if (path) dispatch_async(mb_apple_share_queue(), ^{ mb_apple_share_remove(path); });
+    NSDictionary *failure = @{@"name": name, @"reason": path ? @"not_in_front" : @"stage_failed"};
+    NSData *json = [NSJSONSerialization dataWithJSONObject:@{@"share_failed": failure} options:0 error:NULL];
+    if (json) mb_post("system", (const char *)json.bytes, json.length, NULL, 0);
+  });
+}
+
+void mb_host_share_end(int32_t handle) { mb_apple_share_stage_end(handle); }
+
 int32_t mb_host_share(moonbit_string_t text, moonbit_string_t name, moonbit_string_t mime, moonbit_bytes_t data) {
   (void)mime;
   MBView *v = the_view;
@@ -10418,12 +10454,7 @@ int32_t mb_host_share(moonbit_string_t text, moonbit_string_t name, moonbit_stri
     if (!p) return 0;
     item = [NSURL fileURLWithPath:p];
   }
-  NSSharingServicePicker *picker = [[NSSharingServicePicker alloc] initWithItems:@[ item ]];
-  NSRect r = v.bounds;
-  [picker showRelativeToRect:NSMakeRect(NSMidX(r) - 1, NSMidY(r) - 1, 2, 2) ofView:v preferredEdge:NSRectEdgeMinY];
-  fprintf(stdout, "share: %s to the system's sharing picker\n", isFile ? "a file" : "words");
-  fflush(stdout);
-  return 1;
+  return present_share_item(item, isFile);
 }
 static NSMutableArray<NSData *> *shared_files;
 moonbit_string_t mb_host_shared_in(void) {
@@ -10462,6 +10493,16 @@ void mb_host_install_package(moonbit_string_t name, moonbit_bytes_t data) {
   NSData *json = [NSJSONSerialization dataWithJSONObject:said options:0 error:NULL];
   if (json) mb_post("system", (const char *)json.bytes, json.length, NULL, 0);
 }
+int32_t mb_host_install_package_begin(moonbit_string_t name) {
+  mb_host_install_package(name, NULL);
+  return 0;
+}
+int32_t mb_host_install_package_append(int32_t handle, moonbit_bytes_t data) {
+  (void)handle; (void)data; return 0;
+}
+void mb_host_install_package_finish(int32_t handle) { (void)handle; }
+void mb_host_install_package_end(int32_t handle) { (void)handle; }
+
 
 // ---- Updates (@hostapi.app_version, update_fetch, update_apply, update_state) ----
 // Crash-safe macOS updates backed by the bundled native updater helper (Info.plist `InvarUpdaterHelper`):

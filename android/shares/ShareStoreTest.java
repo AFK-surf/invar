@@ -21,10 +21,78 @@ public final class ShareStoreTest {
         return Files.readAllBytes(f.toPath());
     }
 
+    private static void pruneBySnapshot(File tmp) {
+        class Entry extends File {
+            final long age;
+            int reads;
+
+            Entry(String name, long age) {
+                super(tmp, name);
+                this.age = age;
+                check(mkdir(), "create snapshot entry");
+            }
+
+            @Override public long lastModified() {
+                check(++reads == 1, "mtime read again while sorting");
+                return age;
+            }
+        }
+        Entry middle = new Entry("middle", 20), oldest = new Entry("oldest", 10), newest = new Entry("newest", 30);
+        File root = new File(tmp.getPath()) {
+            @Override public File[] listFiles() { return new File[] {middle, oldest, newest}; }
+        };
+        ShareStore.pruneOut(root, 40, 100, 2, null);
+        check(!oldest.exists() && middle.exists() && newest.exists(), "evict oldest from snapshot");
+        check(middle.reads == 1 && oldest.reads == 1 && newest.reads == 1, "one mtime per directory");
+    }
+
     public static void main(String[] args) throws Exception {
         File tmp = Files.createTempDirectory("invar-share-store-test").toFile();
         try {
+            pruneBySnapshot(tmp);
             long t0 = 1_700_000_000_000L;
+
+            ShareStore.StagedOut firstStream = ShareStore.reserveStageOut(tmp, ".profile", t0);
+            File firstDir = firstStream.payload.getParentFile();
+            check(!firstDir.getParentFile().exists(), "reservation touched storage");
+            ShareStore.prepareStageOut(firstStream, t0);
+            check(".profile".equals(new String(readAll(new File(firstDir, "name")), StandardCharsets.UTF_8)),
+                    "worker prepares the name");
+            ShareStore.StagedOut otherStream = ShareStore.beginStageOut(tmp, ".profile", t0);
+            check(!firstStream.token.equals(otherStream.token), "unique live streams");
+            check(!firstStream.payload.exists() && ".profile".equals(firstStream.displayName), "dotfile metadata");
+            Files.write(firstStream.payload.toPath(), new byte[0]);
+            ShareStore.finishStageOut(firstStream);
+            Files.write(otherStream.payload.toPath(), new byte[] {1});
+            ShareStore.abortStageOut(otherStream);
+            check(!otherStream.payload.getParentFile().exists(), "abort cleans directory");
+            check(firstStream.payload.isFile() && firstStream.payload.length() == 0, "empty file survives");
+            ShareStore.abortStageOut(firstStream);
+
+            File isolated = new File(tmp, "prune-streams");
+            File sharedRoot = new File(isolated, ShareStore.SHARED_DIR);
+            ShareStore.StagedOut live = ShareStore.beginStageOut(isolated, "active", t0);
+            ShareStore.StagedOut stop = ShareStore.beginStageOut(isolated, "stop", t0);
+            Files.write(live.payload.toPath(), new byte[] {9});
+            // Creating the payload updates the parent directory to the real clock.
+            check(live.payload.getParentFile().setLastModified(t0), "age live directory");
+            long later = t0 + ShareStore.OUT_TTL_MS + 1;
+            for (int i = 0; i <= ShareStore.OUT_MAX_KEEP; i++) {
+                ShareStore.stageOut(isolated, "other", new byte[0], later + i);
+            }
+            check(live.payload.isFile() && stop.payload.getParentFile().isDirectory(), "live over capacity");
+            long expired = later + ShareStore.OUT_TTL_MS + ShareStore.OUT_MAX_KEEP + 2;
+            ShareStore.pruneOut(sharedRoot, expired, ShareStore.OUT_TTL_MS, ShareStore.OUT_MAX_KEEP, null);
+            check(live.payload.isFile() && stop.payload.getParentFile().isDirectory(), "live beyond TTL");
+            ShareStore.abortStageOut(stop);
+            ShareStore.finishStageOut(live, expired);
+            check(live.payload.lastModified() == expired && live.payload.getParentFile().lastModified() == expired,
+                    "refresh file and directory on publication");
+            ShareStore.pruneOut(sharedRoot, expired, ShareStore.OUT_TTL_MS, ShareStore.OUT_MAX_KEEP, null);
+            check(live.payload.isFile(), "long share expired before delivery");
+            ShareStore.pruneOut(sharedRoot, expired + ShareStore.OUT_TTL_MS + 1,
+                    ShareStore.OUT_TTL_MS, ShareStore.OUT_MAX_KEEP, null);
+            check(!live.payload.getParentFile().exists() && !stop.payload.getParentFile().exists(), "released streams");
 
             // 1. Consecutive same-name shares: earlier recipient must still read A, not B.
             ShareStore.StagedOut a1 = ShareStore.stageOut(tmp, "report.txt", "AAA-first".getBytes(StandardCharsets.UTF_8), t0);

@@ -516,3 +516,71 @@ pub fn Tester::pdf_answer(self : Tester, doc : Int, ok : Bool) -> Unit {
   }
   on_outside(outside_pdf, doc, if ok { 1 } else { -1 })
 }
+
+///|
+/// Use this handle only on the UI/render thread. Native hosts write chunks asynchronously
+/// on a background thread. Finish once to hand the file off or end to discard it.
+pub struct PackageInstall {
+  priv host : hostapi::PackageInstall
+}
+
+///|
+/// UI/render thread only. None means the host posted an install error or permission request on the system channel.
+pub fn install_package_begin(name : String) -> Option[PackageInstall] {
+  match hostapi::install_package_begin(name) {
+    Some(v) => Some(PackageInstall::{ host: v })
+    None => Option::None
+  }
+}
+
+///|
+/// Append a chunk. On failure, end the stream.
+pub fn PackageInstall::append(self : PackageInstall, data : Bytes) -> Bool {
+  self.host.append(data)
+}
+
+///|
+/// Hand the staged file to the system.
+pub fn PackageInstall::finish(self : PackageInstall) -> Unit {
+  self.host.finish()
+}
+
+///|
+/// Discard an unfinished stream without posting a result.
+pub fn PackageInstall::end(self : PackageInstall) -> Unit {
+  self.host.end()
+}
+
+///|
+/// Use this handle only on the UI/render thread. Native hosts write chunks asynchronously
+/// on a background thread. Finish once to hand the file off or end to discard it.
+pub struct ShareFile {
+  priv host : hostapi::ShareFile
+}
+
+///|
+/// UI/render thread only. None means the host cannot share this file.
+pub fn share_begin(name : String, mime : String) -> Option[ShareFile] {
+  match hostapi::share_begin(name, mime) {
+    Some(v) => Some(ShareFile::{ host: v })
+    None => Option::None
+  }
+}
+
+///|
+/// Append a chunk. On failure, end the stream.
+pub fn ShareFile::append(self : ShareFile, data : Bytes) -> Bool {
+  self.host.append(data)
+}
+
+///|
+/// Hand the staged file to the system.
+pub fn ShareFile::finish(self : ShareFile) -> Bool {
+  self.host.finish()
+}
+
+///|
+/// Discard an unfinished stream without posting a result.
+pub fn ShareFile::end(self : ShareFile) -> Unit {
+  self.host.end()
+}

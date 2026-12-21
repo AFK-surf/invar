@@ -66,7 +66,14 @@ public final class KeepStageTest {
         }, failed::incrementAndGet);
         stage.finish(failed::incrementAndGet, failed::incrementAndGet);
         check(!stage.append(new byte[] {42}), "append after finish");
-        if (cancel) stage.cancel();
+        AtomicInteger cleanup = new AtomicInteger();
+        if (cancel) {
+            stage.cancel(() -> {
+                check(closed[0] && !part.exists(), "cleanup before close and discard");
+                cleanup.incrementAndGet();
+            });
+            check(cleanup.get() == 0 && part.exists(), "deleted while writing");
+        }
         resume.countDown();
         if (!cancel) {
             await(copying);
@@ -79,6 +86,7 @@ public final class KeepStageTest {
         join(writer[0]);
         check(closed[0] && ready.get() == (cancel ? 0 : 1) && failed.get() == 0, "completion");
         if (cancel) {
+            check(cleanup.get() == 1, "missing cancellation callback");
             check(stage.size() == chunk, "queued writes continued after cancel");
             check(!part.getParentFile().exists(), "cancel left files behind");
         } else {
@@ -94,6 +102,7 @@ public final class KeepStageTest {
         KeepStage stage = new KeepStage(part, file -> {
             writer[0] = Thread.currentThread();
             opened.countDown();
+            if (operation.equals("runtime")) throw new IllegalStateException("open");
             if (operation.equals("open")) throw new IOException("open");
             return new FileOutputStream(file) {
                 public void write(byte[] bytes) throws IOException {
@@ -121,8 +130,8 @@ public final class KeepStageTest {
         await(called);
         if (lateFinish) {
             stage.finish(ready::incrementAndGet, failed::incrementAndGet);
-            check(callbackThread[0] == caller, "late failure started another worker");
         }
+        check(callbackThread[0] != caller, "failure callback ran on caller");
         check(failed.get() == 1 && ready.get() == 0 && !stage.append(null), operation);
         check(!part.getParentFile().exists(), "failed stage remained");
     }
@@ -149,6 +158,36 @@ public final class KeepStageTest {
         check(closed[0] && !part.exists() && !part.getParentFile().exists(), "cancel cleanup");
     }
 
+    static void cancelIdle(File part, boolean afterFailure) throws Exception {
+        CountDownLatch opened = new CountDownLatch(1);
+        Thread[] writer = new Thread[1];
+        KeepStage stage = new KeepStage(part, file -> {
+            writer[0] = Thread.currentThread();
+            opened.countDown();
+            throw new IOException("open");
+        });
+        if (afterFailure) {
+            check(stage.append(new byte[] {1}), "start failure");
+            await(opened);
+            join(writer[0]);
+            check(stage.failed(), "expected failed worker");
+        }
+        AtomicInteger callbacks = new AtomicInteger();
+        Thread caller = Thread.currentThread();
+        Thread[] callback = new Thread[1];
+        CountDownLatch done = new CountDownLatch(1);
+        stage.cancel(() -> {
+            callback[0] = Thread.currentThread();
+            callbacks.incrementAndGet();
+        });
+        stage.cancel(callbacks::incrementAndGet);
+        KeepStage.runCleanup(done::countDown);
+        await(done);
+        check(callback[0] != null && callback[0] != caller, "cancel callback ran on caller");
+        check(callbacks.get() == 1 && !stage.append(new byte[] {2}), "idle cancellation");
+        check(!part.getParentFile().exists(), "idle cleanup");
+    }
+
     static void empty(File part, boolean emptyChunks) throws Exception {
         KeepStage stage = new KeepStage(part);
         if (emptyChunks) check(stage.append(null) && stage.append(new byte[0]), "empty chunk rejected");
@@ -166,8 +205,10 @@ public final class KeepStageTest {
         File part = root.resolve("stage/part").toFile();
         chunks(part, false);
         chunks(part, true);
-        for (String op : new String[] {"open", "write", "close"}) failure(part, op, false);
-        for (String op : new String[] {"open", "write"}) failure(part, op, true);
+        for (String op : new String[] {"open", "write", "close", "runtime"}) failure(part, op, false);
+        for (String op : new String[] {"open", "write", "runtime"}) failure(part, op, true);
+        cancelIdle(part, false);
+        cancelIdle(part, true);
         cancelWithoutFinish(part);
         empty(part, false);
         empty(part, true);

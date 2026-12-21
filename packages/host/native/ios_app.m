@@ -3807,6 +3807,41 @@ int32_t mb_host_system_dark(void) {
 
 // Sharing out (@hostapi.share): the system's share sheet over the app, the words or the file (kept in a unique folder
 // in the temporary directory, including 0-byte files and dotfiles). What comes in is the share extension's (shared_in).
+static int32_t present_share_item(id item, BOOL isFile) {
+  UIActivityViewController *sheet = [[UIActivityViewController alloc] initWithActivityItems:@[ item ] applicationActivities:nil];
+  sheet.popoverPresentationController.sourceView = the_view;
+  sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(the_view.bounds), CGRectGetMidY(the_view.bounds), 1, 1);
+  [the_controller presentViewController:sheet animated:YES completion:nil];
+  say([NSString stringWithFormat:@"share: %s to the system's share sheet", isFile ? "a file" : "words"]);
+  return 1;
+}
+
+int32_t mb_host_share_begin(moonbit_string_t name, moonbit_string_t mime) {
+  (void)mime;
+  NSString *rawName = mb_ns_from_string(name);
+  if (!the_controller || !rawName.length) return 0;
+  return mb_apple_share_stage_begin([NSTemporaryDirectory() stringByAppendingPathComponent:@"invar-shared"], rawName);
+}
+
+int32_t mb_host_share_append(int32_t handle, moonbit_bytes_t data) {
+  return mb_apple_share_stage_append(handle, data, (size_t)Moonbit_array_length(data));
+}
+
+int32_t mb_host_share_finish(int32_t handle) {
+  return mb_apple_share_stage_finish_async(handle, ^(NSString *path, NSString *name) {
+    if (path && the_controller) {
+      present_share_item([NSURL fileURLWithPath:path], YES);
+      return;
+    }
+    if (path) dispatch_async(mb_apple_share_queue(), ^{ mb_apple_share_remove(path); });
+    NSDictionary *failure = @{@"name": name, @"reason": path ? @"not_in_front" : @"stage_failed"};
+    NSData *json = [NSJSONSerialization dataWithJSONObject:@{@"share_failed": failure} options:0 error:NULL];
+    if (json) mb_post("system", (const char *)json.bytes, json.length, NULL, 0);
+  });
+}
+
+void mb_host_share_end(int32_t handle) { mb_apple_share_stage_end(handle); }
+
 int32_t mb_host_share(moonbit_string_t text, moonbit_string_t name, moonbit_string_t mime, moonbit_bytes_t data) {
   (void)mime;
   if (!the_controller) return 0;
@@ -3820,12 +3855,7 @@ int32_t mb_host_share(moonbit_string_t text, moonbit_string_t name, moonbit_stri
     if (!p) return 0;
     item = [NSURL fileURLWithPath:p];
   }
-  UIActivityViewController *sheet = [[UIActivityViewController alloc] initWithActivityItems:@[ item ] applicationActivities:nil];
-  sheet.popoverPresentationController.sourceView = the_view;
-  sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(the_view.bounds), CGRectGetMidY(the_view.bounds), 1, 1);
-  [the_controller presentViewController:sheet animated:YES completion:nil];
-  say([NSString stringWithFormat:@"share: %s to the system's share sheet", isFile ? "a file" : "words"]);
-  return 1;
+  return present_share_item(item, isFile);
 }
 
 // What another app shared (@hostapi.shared_in): what the app's share extension kept for it (ios_share.m: the inbox in
@@ -3911,6 +3941,16 @@ void mb_host_install_package(moonbit_string_t name, moonbit_bytes_t data) {
   NSData *json = [NSJSONSerialization dataWithJSONObject:said options:0 error:NULL];
   if (json) mb_post("system", (const char *)json.bytes, json.length, NULL, 0);
 }
+int32_t mb_host_install_package_begin(moonbit_string_t name) {
+  mb_host_install_package(name, NULL);
+  return 0;
+}
+int32_t mb_host_install_package_append(int32_t handle, moonbit_bytes_t data) {
+  (void)handle; (void)data; return 0;
+}
+void mb_host_install_package_finish(int32_t handle) { (void)handle; }
+void mb_host_install_package_end(int32_t handle) { (void)handle; }
+
 
 void mb_host_update_fetch(moonbit_string_t url, moonbit_string_t sha256, double size, moonbit_string_t name, int32_t now,
                           moonbit_string_t delta) {

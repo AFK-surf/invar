@@ -8,12 +8,58 @@
 #import <sys/stat.h>
 #import "apple_share_pick.h"
 
+static NSString *finish_stream(int32_t handle, NSString *expectedName) {
+  __block BOOL done = NO;
+  __block NSString *result = nil;
+  assert(mb_apple_share_stage_finish_async(handle, ^(NSString *path, NSString *name) {
+    assert(NSThread.isMainThread && [name isEqualToString:expectedName]);
+    result = path;
+    done = YES;
+  }));
+  assert(!done && !mb_apple_share_stage_append(handle, NULL, 0));
+  NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:5];
+  while (!done && limit.timeIntervalSinceNow > 0)
+    [NSRunLoop.mainRunLoop runMode:NSDefaultRunLoopMode beforeDate:limit];
+  assert(done);
+  return result;
+}
+
 int main(void) {
   @autoreleasepool {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:
         [NSString stringWithFormat:@"invar-apple-share-pick-%@", NSUUID.UUID.UUIDString]];
     assert([fm createDirectoryAtPath:tmp withIntermediateDirectories:YES attributes:nil error:nil]);
+
+    NSString *streams = [tmp stringByAppendingPathComponent:@"streams"];
+    int32_t first = mb_apple_share_stage_begin(streams, @".profile");
+    dispatch_sync(mb_apple_share_queue(), ^{});
+    NSString *activeDir = mb_apple_share_streams()[@(first)].path.stringByDeletingLastPathComponent;
+    NSString *stale = [streams stringByAppendingPathComponent:@"stale"];
+    assert([fm createDirectoryAtPath:stale withIntermediateDirectories:NO attributes:nil error:NULL]);
+    NSDictionary *aged = @{NSFileModificationDate: [NSDate dateWithTimeIntervalSinceNow:-90000]};
+    assert([fm setAttributes:aged ofItemAtPath:activeDir error:NULL]);
+    assert([fm setAttributes:aged ofItemAtPath:stale error:NULL]);
+    int32_t second = mb_apple_share_stage_begin(streams, @".profile");
+    dispatch_sync(mb_apple_share_queue(), ^{});
+    assert([fm fileExistsAtPath:activeDir] && ![fm fileExistsAtPath:stale]);
+    assert(first && second && first != second);
+    assert(mb_apple_share_stage_append(first, "a", 1));
+    assert(mb_apple_share_stage_append(first, "bc", 2));
+    assert(mb_apple_share_stage_append(second, NULL, 0));
+    NSString *joined = finish_stream(first, @".profile");
+    assert([joined.lastPathComponent isEqualToString:@".profile"]);
+    assert([[NSData dataWithContentsOfFile:joined] isEqualToData:[@"abc" dataUsingEncoding:NSUTF8StringEncoding]]);
+    NSString *zeroPath = finish_stream(second, @".profile");
+    assert([fm fileExistsAtPath:zeroPath] && [NSData dataWithContentsOfFile:zeroPath].length == 0);
+    int32_t cancelled = mb_apple_share_stage_begin(streams, @"cancel");
+    assert(mb_apple_share_stage_append(cancelled, "x", 1));
+    mb_apple_share_stage_end(cancelled);
+    assert(!mb_apple_share_stage_finish_async(cancelled, nil));
+    dispatch_sync(mb_apple_share_queue(), ^{});
+    int32_t invalid = mb_apple_share_stage_begin(joined, @"invalid");
+    assert(invalid && !finish_stream(invalid, @"invalid"));
+    assert([fm contentsOfDirectoryAtPath:streams error:NULL].count == 2);
 
     // 1. Outgoing share: consecutive same-name, 0-byte, and dotfile.
     NSString *shareBase = [tmp stringByAppendingPathComponent:@"shared"];

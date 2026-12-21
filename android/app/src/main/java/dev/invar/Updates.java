@@ -684,36 +684,141 @@ final class Updates {
      * or {"install": {"name", "error"}}: src/hostapi/system.mbt), so a run's tape has it.
      */
     static void installPackage(String name, byte[] bytes) {
-        Context c = Host.activity;
-        if (c == null) {
-            installSaid(name, "error", "not_in_front");
+        int id = installPackageBegin(name);
+        if (id == 0) return;
+        if (bytes == null || !installPackageAppend(id, bytes)) {
+            installPackageEnd(id);
+            installSaid(name, "error", "stage_failed");
             return;
         }
-        // (an app that never asks for the leave cannot be given it: said so, no page opened for it)
-        if (!asksToInstall(c)) {
-            installSaid(name, "error", "not_declared");
-            return;
+        installPackageFinish(id);
+    }
+
+    private static final class PendingInstall {
+        final Context app;
+        final String name;
+        final File dir;
+        final KeepStage stage;
+
+        PendingInstall(Context app, String name, File dir) {
+            this.app = app;
+            this.name = name;
+            this.dir = dir;
+            String safe = new File(name.replace('\\', '/')).getName();
+            if (safe.isEmpty() || safe.equals(".") || safe.equals("..")) safe = "package.apk";
+            stage = new KeepStage(new File(dir, safe), file -> {
+                pruneInstalls(dir.getParentFile());
+                return new FileOutputStream(file);
+            });
         }
-        if (!c.getPackageManager().canRequestPackageInstalls()) {
-            openUnknownSourcesPage(c);
-            installSaid(name, "allow", Boolean.TRUE);
-            return;
-        }
-        Context app = c.getApplicationContext();
-        new Thread(() -> {
+
+        void discard() {
             try {
-                File dir = new File(app.getCacheDir(), "installs");
-                dir.mkdirs();
-                File apk = new File(dir, new File(name).getName());
-                try (OutputStream out = new FileOutputStream(apk)) {
-                    out.write(bytes);
-                }
-                commit(app, apk, false, name);
+                ShareStore.deleteRecursively(dir);
+            } finally {
+                activeInstallDirs.remove(dir);
+            }
+        }
+
+        void failed() {
+            discard();
+            installSaid(name, "error", "stage_failed");
+        }
+
+        void ready() {
+            try {
+                commit(app, stage.part, false, name);
                 Host.log("install: " + name + " handed to the system's installer");
             } catch (Exception e) {
                 installFailed(name, e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+            } finally {
+                // commitSession copies all bytes and commits before it returns.
+                discard();
             }
-        }, "invar-install").start();
+        }
+    }
+
+    private static final java.util.Map<Integer, PendingInstall> installs = new java.util.HashMap<>();
+    // Keep directories reserved through commit and cancellation, even after handle removal.
+    private static final java.util.Set<File> activeInstallDirs =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+
+    // Called only by the staging worker. Reserve a stale path before deleting it so a new
+    // handle cannot reuse that directory between the age check and removal.
+    private static void pruneInstalls(File root) {
+        File[] entries = root.listFiles();
+        if (entries == null) return;
+        long cutoff = System.currentTimeMillis() - 24L * 60 * 60 * 1000;
+        for (File entry : entries) {
+            if (entry.lastModified() >= cutoff || !activeInstallDirs.add(entry)) continue;
+            try {
+                ShareStore.deleteRecursively(entry);
+            } finally {
+                activeInstallDirs.remove(entry);
+            }
+        }
+    }
+
+    private static int nextInstall;
+
+    static int installPackageBegin(String name) {
+        File dir = null;
+        try {
+            MainActivity c = Host.activity;
+            if (c == null) {
+                installSaid(name, "error", "not_in_front");
+                return 0;
+            }
+            if (c.keepCache == null) {
+                installSaid(name, "error", "stage_failed");
+                return 0;
+            }
+            // (an app that never asks for the leave cannot be given it: said so, no page opened for it)
+            if (!asksToInstall(c)) {
+                installSaid(name, "error", "not_declared");
+                return 0;
+            }
+            if (!c.getPackageManager().canRequestPackageInstalls()) {
+                openUnknownSourcesPage(c);
+                installSaid(name, "allow", Boolean.TRUE);
+                return 0;
+            }
+            Context app = c.getApplicationContext();
+            synchronized (installs) {
+                File root = new File(c.keepCache, "installs");
+                int id;
+                do {
+                    id = ++nextInstall;
+                    dir = new File(root, "s-" + id);
+                } while (!activeInstallDirs.add(dir));
+                installs.put(id, new PendingInstall(app, name, dir));
+                return id;
+            }
+        } catch (RuntimeException e) {
+            if (dir != null) activeInstallDirs.remove(dir);
+            installSaid(name, "error", "stage_failed");
+            return 0;
+        }
+    }
+
+    static boolean installPackageAppend(int id, byte[] chunk) {
+        synchronized (installs) {
+            PendingInstall item = installs.get(id);
+            return item != null && item.stage.append(chunk);
+        }
+    }
+
+    static void installPackageFinish(int id) {
+        PendingInstall item;
+        synchronized (installs) { item = installs.remove(id); }
+        if (item != null) item.stage.finish(item::ready, item::failed);
+    }
+
+    static void installPackageEnd(int id) {
+        PendingInstall item;
+        synchronized (installs) { item = installs.remove(id); }
+        if (item == null) return;
+        item.stage.cancel(item::discard);
     }
 
     /** A package's install failed: said to the app (src/hostapi/system.mbt `install`). */
@@ -787,6 +892,9 @@ final class Updates {
             // the installer puts its status in the intent: it has to be mutable
             int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
             session.commit(PendingIntent.getBroadcast(c, id, intent, flags).getIntentSender());
+        } catch (IOException | RuntimeException e) {
+            try { installer.abandonSession(id); } catch (Exception ignored) {}
+            throw e;
         }
     }
 

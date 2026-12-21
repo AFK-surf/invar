@@ -111,6 +111,8 @@ static jmethodID m_cs_known, m_cs_decode;
 static jmethodID m_v_text, m_v_still, m_v_lost;
 static jmethodID m_ga_access, m_ga_ask, m_ga_answers, m_ga_read, m_ga_state, m_ga_rows, m_ga_end, m_pk_photo;
 static jmethodID m_kp_begin, m_kp_append, m_kp_finish, m_kp_state, m_kp_where, m_kp_end;
+static jmethodID m_ip_begin, m_ip_append, m_ip_finish, m_ip_end;
+static jmethodID m_sh_begin, m_sh_append, m_sh_finish, m_sh_end;
 static jmethodID m_up_version, m_up_fetch, m_up_apply, m_up_state, m_up_package, m_sh_share, m_sh_in, m_sh_file;
 static mb_back_fn back_cb;
 static jdoubleArray shape_buf, small_buf;
@@ -192,6 +194,14 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *v, void *reserved) {
   m_up_state = (*env)->GetStaticMethodID(env, updates_cls, "state", "()Ljava/lang/String;");
   shares_cls = (*env)->NewGlobalRef(env, (*env)->FindClass(env, "dev/invar/Shares"));
   m_sh_share = (*env)->GetStaticMethodID(env, shares_cls, "share", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[B)Z");
+  m_ip_begin = (*env)->GetStaticMethodID(env, updates_cls, "installPackageBegin", "(Ljava/lang/String;)I");
+  m_ip_append = (*env)->GetStaticMethodID(env, updates_cls, "installPackageAppend", "(I[B)Z");
+  m_ip_finish = (*env)->GetStaticMethodID(env, updates_cls, "installPackageFinish", "(I)V");
+  m_ip_end = (*env)->GetStaticMethodID(env, updates_cls, "installPackageEnd", "(I)V");
+  m_sh_begin = (*env)->GetStaticMethodID(env, shares_cls, "shareBegin", "(Ljava/lang/String;Ljava/lang/String;)I");
+  m_sh_append = (*env)->GetStaticMethodID(env, shares_cls, "shareAppend", "(I[B)Z");
+  m_sh_finish = (*env)->GetStaticMethodID(env, shares_cls, "shareFinish", "(I)Z");
+  m_sh_end = (*env)->GetStaticMethodID(env, shares_cls, "shareEnd", "(I)V");
   m_sh_in = (*env)->GetStaticMethodID(env, shares_cls, "sharedIn", "()Ljava/lang/String;");
   m_sh_file = (*env)->GetStaticMethodID(env, shares_cls, "sharedFile", "(I)[B");
   m_metrics = (*env)->GetStaticMethodID(env, text_cls, "fontMetrics", "(DII[D)V");
@@ -1824,6 +1834,83 @@ void mb_host_hold_words(moonbit_string_t channel, moonbit_string_t title, moonbi
 }
 
 // Sharing (Shares.java): words or a file to the system's share sheet; what another app shared in.
+static int stream_exception(JNIEnv *env) {
+  if (!(*env)->ExceptionCheck(env)) return 0;
+  (*env)->ExceptionClear(env);
+  return 1;
+}
+
+static int32_t stream_append(jclass cls, jmethodID method, int32_t handle, moonbit_bytes_t data) {
+  JNIEnv *env = env_();
+  jsize n = Moonbit_array_length(data);
+  jbyteArray chunk = (*env)->NewByteArray(env, n);
+  jboolean ok = JNI_FALSE;
+  if (!stream_exception(env) && chunk) {
+    if (n) (*env)->SetByteArrayRegion(env, chunk, 0, n, (const jbyte *)data);
+    if (!stream_exception(env)) ok = (*env)->CallStaticBooleanMethod(env, cls, method, handle, chunk);
+  }
+  if (chunk) (*env)->DeleteLocalRef(env, chunk);
+  return !stream_exception(env) && ok;
+}
+
+static void stream_close(jclass cls, jmethodID method, int32_t handle) {
+  JNIEnv *env = env_();
+  (*env)->CallStaticVoidMethod(env, cls, method, handle);
+  stream_exception(env);
+}
+
+int32_t mb_host_share_begin(moonbit_string_t name, moonbit_string_t mime) {
+  JNIEnv *env = env_();
+  jstring n = jstr(env, name), m = NULL;
+  jint handle = 0;
+  if (!stream_exception(env) && n) {
+    m = jstr(env, mime);
+    if (!stream_exception(env) && m) handle = (*env)->CallStaticIntMethod(env, shares_cls, m_sh_begin, n, m);
+  }
+  if (n) (*env)->DeleteLocalRef(env, n);
+  if (m) (*env)->DeleteLocalRef(env, m);
+  return stream_exception(env) ? 0 : handle;
+}
+
+int32_t mb_host_share_append(int32_t handle, moonbit_bytes_t data) {
+  return stream_append(shares_cls, m_sh_append, handle, data);
+}
+
+int32_t mb_host_share_finish(int32_t handle) {
+  JNIEnv *env = env_();
+  jboolean ok = (*env)->CallStaticBooleanMethod(env, shares_cls, m_sh_finish, handle);
+  return !stream_exception(env) && ok;
+}
+
+void mb_host_share_end(int32_t handle) { stream_close(shares_cls, m_sh_end, handle); }
+
+int32_t mb_host_install_package_begin(moonbit_string_t name) {
+  JNIEnv *env = env_();
+  jstring n = jstr(env, name);
+  int failed = stream_exception(env) || !n;
+  jint handle = failed ? 0 : (*env)->CallStaticIntMethod(env, updates_cls, m_ip_begin, n);
+  if (n) (*env)->DeleteLocalRef(env, n);
+  if (!stream_exception(env) && !failed) return handle;
+  // Java could not answer. Escape UTF-16 units directly, including quotes and surrogate pairs.
+  size_t len = Moonbit_array_length(name);
+  char *json = malloc(64 + 6 * len);
+  if (json) {
+    size_t off = (size_t)sprintf(json, "{\"install\":{\"name\":\"");
+    for (size_t i = 0; i < len; ++i) off += (size_t)sprintf(json + off, "\\u%04x", (unsigned)name[i]);
+    off += (size_t)sprintf(json + off, "\",\"error\":\"stage_failed\"}}");
+    mb_post("system", json, off, NULL, 0);
+    free(json);
+  }
+  return 0;
+}
+
+int32_t mb_host_install_package_append(int32_t handle, moonbit_bytes_t data) {
+  return stream_append(updates_cls, m_ip_append, handle, data);
+}
+
+void mb_host_install_package_finish(int32_t handle) { stream_close(updates_cls, m_ip_finish, handle); }
+void mb_host_install_package_end(int32_t handle) { stream_close(updates_cls, m_ip_end, handle); }
+
 int32_t mb_host_share(moonbit_string_t text, moonbit_string_t name, moonbit_string_t mime, moonbit_bytes_t data) {
   JNIEnv *env = env_();
   jstring t = jstr(env, text), n = jstr(env, name), m = jstr(env, mime);

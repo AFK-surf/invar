@@ -1,0 +1,230 @@
+test "outgoing: unsupported installs post one result and unsupported shares decline" {
+  let saved = host()
+  set_host(Host::noop())
+  if install_package_begin("a\"b") is Some(_) { panic("unexpected installer") }
+  if share_begin("x", "") is Some(_) { panic("unexpected share") }
+  if post_take() != 1 { panic("missing result") }
+  let size = post_peek_bytes()
+  match post_next() {
+    Some((ch, json, _)) => {
+      if size != ch.length() + json.length() { panic("post size") }
+      if ch != system_channel || json != "{\"install\":{\"name\":\"a\\\"b\",\"error\":\"unsupported\"}}" { panic(json) }
+    }
+    None => panic("missing post")
+  }
+  set_host(saved)
+}
+
+test "outgoing: handles forward chunks, finish and cancellation to their own callbacks" {
+  let saved = host()
+  let h = Host::noop()
+  let mut installed = 0
+  let mut shared = 0
+  let mut cancelled = 0
+  let mut total = 0
+  h.ip_begin = fn(name) { if name == "app" { 7 } else { 0 } }
+  h.sh_begin = fn(name, mime) { if name == "doc" && mime == "text/plain" { 8 } else { 0 } }
+  h.ip_append = fn(id, data) {
+    total = total + data.length()
+    id == 7
+  }
+  h.sh_append = fn(id, data) {
+    total = total + data.length()
+    id == 8
+  }
+  h.ip_finish = fn(id) { installed = id }
+  h.sh_finish = fn(id) {
+    shared = id
+    true
+  }
+  h.ip_end = fn(id) { cancelled = cancelled + id }
+  h.sh_end = h.ip_end
+  set_host(h)
+  for i in 0..<3 {
+    let pkg = match install_package_begin("app") { Some(v) => v, None => panic("install") }
+    let file = match share_begin("doc", "text/plain") { Some(v) => v, None => panic("share") }
+    if i != 0 {
+      for part in ["a", "bc"] {
+        if !pkg.append(part.to_bytes()) || !file.append(part.to_bytes()) { panic("chunk") }
+      }
+    }
+    if i == 2 {
+      pkg.end()
+      file.end()
+    } else {
+      pkg.finish()
+      if !file.finish() || installed != 7 || shared != 8 { panic("finish") }
+      installed = 0
+      shared = 0
+    }
+  }
+  if total != 12 || cancelled != 15 || installed != 0 || shared != 0 || post_take() != 0 { panic("cancel") }
+  set_host(saved)
+}
+
+test "outgoing: inherited installer merges snapshots with custom posts in FIFO order" {
+  let saved = host()
+  let h = Host::noop()
+  let mut pending = true
+  let mut drops = 0
+  h.post_take = fn() { if pending { 1 } else { 0 } }
+  h.post_peek_bytes = fn() { if pending { 6 } else { -1 } }
+  h.post_next = fn() {
+    if !pending { return Option::None }
+    pending = false
+    Some(("host", "{}", Bytes::new(0)))
+  }
+  h.post_drop = fn(_) {
+    drops += 1
+    false
+  }
+  set_host(h)
+  if install_package_begin("图📦") is Some(_) { panic("unsupported") }
+  if post_take() != 2 || post_peek_bytes() != 6 { panic("host queue") }
+  match post_next() {
+    Some((ch, _, _)) => if ch != "host" { panic("host") }
+    None => panic("missing host post")
+  }
+  if install_package_begin("next") is Some(_) { panic("unsupported") }
+  if post_take() != 2 { panic("second snapshot") }
+  for name in ["图📦", "next"] {
+    let expected = "{\"install\":{\"name\":\"" + name + "\",\"error\":\"unsupported\"}}"
+    if post_peek_bytes() != ("system" + expected).to_bytes().length() { panic("UTF-8 length") }
+    match post_next() {
+      Some((ch, json, _)) => if ch != system_channel || json != expected { panic("order") }
+      None => panic("missing reply")
+    }
+  }
+  install_package_begin("taken") |> ignore
+  post_take() |> ignore
+  install_package_begin("pending") |> ignore
+  if post_drop("other") || post_drop(system_channel) || drops != 2 || post_take() != 0 || post_peek_bytes() != -1 { panic("drop") }
+  set_host(saved)
+}
+
+fn expect_outgoing_post(channel : String, expected : String) -> Unit {
+  match post_next() {
+    Some((ch, json, _)) => if ch != channel || json != expected { panic("unexpected post: " + ch + " " + json) }
+    None => panic("missing post")
+  }
+}
+
+fn rejected_install_json(name : String) -> String {
+  "{\"install\":{\"name\":\"" + name + "\",\"error\":\"unsupported\"}}"
+}
+
+fn outgoing_peek_host(messages : Array[String]) -> Host {
+  let h = Host::noop()
+  h.post_take = fn() { messages.length() }
+  h.post_peek_bytes = fn() {
+    if messages.is_empty() { -1 } else { 4 + messages[messages.length() - 1].to_bytes().length() }
+  }
+  h.post_next = fn() {
+    match messages.pop() {
+      Some(json) => Some(("host", json, Bytes::new(0)))
+      None => Option::None
+    }
+  }
+  h.post_drop = fn(channel) {
+    if channel == "host" { messages.clear() }
+    true
+  }
+  h
+}
+
+test "outgoing: dropping another channel preserves host priority" {
+  let saved = host()
+  set_host(outgoing_peek_host(["A"]))
+  install_package_begin("I1") |> ignore
+  if post_take() != 2 || !post_drop("other") || post_peek_bytes() != 5 { panic("unrelated drop") }
+  expect_outgoing_post("host", "A")
+  expect_outgoing_post(system_channel, rejected_install_json("I1"))
+  set_host(saved)
+}
+
+test "outgoing: dropping the host channel immediately exposes the install reply" {
+  let saved = host()
+  set_host(outgoing_peek_host(["A"]))
+  install_package_begin("图📦") |> ignore
+  let json = rejected_install_json("图📦")
+  if post_take() != 2 || !post_drop("host") { panic("host drop") }
+  if post_peek_bytes() != (system_channel + json).to_bytes().length() { panic("UTF-8 length") }
+  expect_outgoing_post(system_channel, json)
+  set_host(saved)
+}
+
+test "outgoing: new host and install posts stay behind the unread snapshot" {
+  let saved = host()
+  let messages = ["A"]
+  set_host(outgoing_peek_host(messages))
+  install_package_begin("I1") |> ignore
+  if post_take() != 2 { panic("first snapshot") }
+  expect_outgoing_post("host", "A")
+  messages.push("B")
+  install_package_begin("I2") |> ignore
+  if post_take() != 3 { panic("mixed snapshot") }
+  expect_outgoing_post(system_channel, rejected_install_json("I1"))
+  expect_outgoing_post("host", "B")
+  expect_outgoing_post(system_channel, rejected_install_json("I2"))
+  if post_take() != 0 { panic("duplicate") }
+  set_host(saved)
+}
+
+test "outgoing: count-only hosts drain a mixed snapshot in FIFO order" {
+  let saved = host()
+  let messages : Array[String] = []
+  let h = outgoing_peek_host(messages)
+  h.post_peek_bytes = fn() { -1 }
+  set_host(h)
+  let prior = wake_count()
+  install_package_begin("I1") |> ignore
+  if wake_count() == prior || post_take() != 1 { panic("wake") }
+  messages.push("B")
+  install_package_begin("I2") |> ignore
+  if post_take() != 3 || post_peek_bytes() != -1 { panic("legacy count") }
+  expect_outgoing_post(system_channel, rejected_install_json("I1"))
+  expect_outgoing_post("host", "B")
+  expect_outgoing_post(system_channel, rejected_install_json("I2"))
+  if post_take() != 0 { panic("duplicate") }
+  set_host(saved)
+}
+
+test "outgoing: old handles cannot mutate reused IDs on a replacement host" {
+  let saved = host()
+  let first = Host::noop()
+  first.ip_begin = fn(_) { 1 }
+  first.sh_begin = fn(_, _) { 1 }
+  set_host(first)
+  let old_pkg = match install_package_begin("old") { Some(v) => v, None => panic("install") }
+  let old_file = match share_begin("old", "") { Some(v) => v, None => panic("share") }
+  let second = Host::noop()
+  let mut appended = 0
+  let mut finished = 0
+  second.ip_begin = first.ip_begin
+  second.sh_begin = first.sh_begin
+  second.ip_append = fn(id, _) {
+    appended += 1
+    id == 1
+  }
+  second.sh_append = second.ip_append
+  second.ip_finish = fn(_) { finished += 1 }
+  second.sh_finish = fn(_) {
+    finished += 1
+    true
+  }
+  second.ip_end = fn(_) { panic("stale end") }
+  second.sh_end = second.ip_end
+  set_host(second)
+  let pkg = match install_package_begin("new") { Some(v) => v, None => panic("install") }
+  let file = match share_begin("new", "") { Some(v) => v, None => panic("share") }
+  let data = "data".to_bytes()
+  if old_pkg.append(data) || old_file.append(data) || old_file.finish() { panic("stale handle") }
+  old_pkg.finish()
+  old_file.end()
+  old_pkg.end()
+  if appended != 0 || finished != 0 { panic("new stream changed") }
+  if !pkg.append(data) || !file.append(data) || !file.finish() { panic("new stream rejected") }
+  pkg.finish()
+  if appended != 2 || finished != 2 { panic("missing callback") }
+  set_host(saved)
+}

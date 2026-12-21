@@ -1,0 +1,148 @@
+///|
+/// Use this handle only on the UI/render thread. Native hosts write chunks asynchronously
+/// on a background thread. Finish once to hand the file off or end to discard it.
+pub struct PackageInstall {
+  priv id : Int
+  priv gen : Int
+}
+
+///|
+/// UI/render thread only. None means the host posted an install error or permission request on the system channel.
+pub fn install_package_begin(name : String) -> Option[PackageInstall] {
+  let id = (current.v.ip_begin)(name)
+  if id == 0 { Option::None } else { Some(PackageInstall::{ id: id, gen: host_gen.v }) }
+}
+
+///|
+/// Append a chunk. On failure, end the stream.
+pub fn PackageInstall::append(self : PackageInstall, data : Bytes) -> Bool {
+  if self.gen != host_gen.v { return false }
+  (current.v.ip_append)(self.id, data)
+}
+
+///|
+/// Hand the staged file to the system.
+pub fn PackageInstall::finish(self : PackageInstall) -> Unit {
+  if self.gen != host_gen.v { return () }
+  (current.v.ip_finish)(self.id)
+}
+
+///|
+/// Discard an unfinished stream without posting a result.
+pub fn PackageInstall::end(self : PackageInstall) -> Unit {
+  if self.gen != host_gen.v { return () }
+  (current.v.ip_end)(self.id)
+}
+
+///|
+/// Use this handle only on the UI/render thread. Native hosts write chunks asynchronously
+/// on a background thread. Finish once to hand the file off or end to discard it.
+pub struct ShareFile {
+  priv id : Int
+  priv gen : Int
+}
+
+///|
+/// UI/render thread only. None means the host cannot share this file.
+pub fn share_begin(name : String, mime : String) -> Option[ShareFile] {
+  let id = (current.v.sh_begin)(name, mime)
+  if id == 0 { Option::None } else { Some(ShareFile::{ id: id, gen: host_gen.v }) }
+}
+
+///|
+/// Append a chunk. On failure, end the stream.
+pub fn ShareFile::append(self : ShareFile, data : Bytes) -> Bool {
+  if self.gen != host_gen.v { return false }
+  (current.v.sh_append)(self.id, data)
+}
+
+///|
+/// Hand the staged file to the system.
+pub fn ShareFile::finish(self : ShareFile) -> Bool {
+  if self.gen != host_gen.v { return false }
+  (current.v.sh_finish)(self.id)
+}
+
+///|
+/// Discard an unfinished stream without posting a result.
+pub fn ShareFile::end(self : ShareFile) -> Unit {
+  if self.gen != host_gen.v { return () }
+  (current.v.sh_end)(self.id)
+}
+
+// Hosts may replace every post callback and still inherit the default installer.
+// Snapshot these replies alongside the host queue without copying its payloads.
+struct PostSeg {
+  is_install : Bool
+  mut count : Int
+}
+
+struct InstallPosts {
+  items : Array[(String, Int)]
+  mut head : Int
+  mut taken : Int
+  segs : Array[PostSeg]
+  mut seg_head : Int
+  mut host_tracked : Int
+  mut host_supports_peek : Bool
+}
+
+let install_posts : InstallPosts = InstallPosts::{
+  items: [], head: 0, taken: 0, segs: [], seg_head: 0, host_tracked: 0, host_supports_peek: false,
+}
+
+fn clear_install_posts() -> Unit {
+  install_posts.items.clear()
+  install_posts.head = 0
+  install_posts.taken = 0
+  install_posts.segs.clear()
+  install_posts.seg_head = 0
+  install_posts.host_tracked = 0
+}
+
+fn InstallPosts::enqueue(self : InstallPosts, is_install : Bool, count : Int) -> Unit {
+  if count <= 0 { return () }
+  let n = self.segs.length()
+  if n > self.seg_head && self.segs[n - 1].is_install == is_install {
+    let tail = self.segs[n - 1]
+    tail.count += count
+  } else {
+    self.segs.push(PostSeg::{ is_install: is_install, count: count })
+  }
+}
+
+fn InstallPosts::advance(self : InstallPosts) -> Unit {
+  while self.seg_head < self.segs.length() && self.segs[self.seg_head].count == 0 {
+    self.seg_head += 1
+  }
+  if self.seg_head == self.segs.length() {
+    self.segs.clear()
+    self.seg_head = 0
+  }
+  // An install may have arrived after the snapshot. Keep it pending until the next take.
+  if self.head == self.items.length() {
+    self.items.clear()
+    self.head = 0
+    self.taken = 0
+  }
+}
+
+fn InstallPosts::drop_segments(self : InstallPosts, is_install : Bool) -> Unit {
+  for i in self.seg_head..<self.segs.length() {
+    let seg = self.segs[i]
+    if seg.is_install == is_install { seg.count = 0 }
+  }
+  if is_install {
+    self.head = self.items.length()
+  } else {
+    self.host_tracked = 0
+  }
+  self.advance()
+}
+
+fn unsupported_install(name : String) -> Int {
+  let json = "{\"install\":{\"name\":" + json_escape_string(name) + ",\"error\":\"unsupported\"}}"
+  install_posts.items.push((json, system_channel.to_bytes().length() + json.to_bytes().length()))
+  wake_now()
+  0
+}

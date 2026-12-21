@@ -1,0 +1,50 @@
+import "hostapi"
+
+test "outgoing streams: finish once, empty files and silent cancellation" {
+  let t = Tester::new(fn(_) { () })
+  for i in 0..<3 {
+    let name = if i == 0 { "empty" } else { "file" }
+    let pkg = match install_package_begin(name) { Some(v) => v, None => panic("install") }
+    let file = match share_begin(name, "text/plain") { Some(v) => v, None => panic("share") }
+    if i != 0 {
+      for part in ["ab", "c"] {
+        if !pkg.append(part.to_bytes()) || !file.append(part.to_bytes()) { panic("append") }
+      }
+    }
+    if i == 2 {
+      pkg.end()
+      file.end()
+    } else {
+      pkg.finish()
+      if !file.finish() { panic("finish") }
+    }
+    pkg.finish()
+    if file.finish() || file.append("x".to_bytes()) || pkg.append("x".to_bytes()) { panic("closed") }
+    pkg.end()
+    file.end()
+  }
+  let installs = t.installs()
+  let shares = t.shared_out()
+  if installs.length() != 2 || installs[0] != "empty" || installs[1] != "file" { panic("installs") }
+  if shares.length() != 2 || shares[0].3.length() != 0 { panic("empty") }
+  let (text, name, mime, data) = shares[1]
+  if text != "" || name != "file" || mime != "text/plain" || data.length() != 3 || data[0].to_int() != 97 || data[1].to_int() != 98 || data[2].to_int() != 99 { panic("parts") }
+  if hostapi::post_take() != 0 { panic("unexpected post") }
+  t.dispose()
+}
+
+test "outgoing streams: an install handle cannot be used for sharing or vice versa" {
+  let t = Tester::new(fn(_) { () })
+  let h = hostapi::host()
+  let ip = (h.ip_begin)("app")
+  let sh = (h.sh_begin)("file", "")
+  if (h.ip_append)(sh, "x".to_bytes()) || (h.sh_append)(ip, "x".to_bytes()) { panic("wrong kind") }
+  (h.ip_finish)(sh)
+  if (h.sh_finish)(ip) { panic("wrong finish") }
+  (h.ip_end)(sh)
+  (h.sh_end)(ip)
+  if !(h.sh_finish)(sh) { panic("share was cancelled") }
+  (h.ip_finish)(ip)
+  if t.installs().length() != 1 || t.shared_out().length() != 1 { panic("records") }
+  t.dispose()
+}
