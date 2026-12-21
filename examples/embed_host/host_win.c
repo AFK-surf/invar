@@ -3099,8 +3099,8 @@ int main(int argc, const char **argv) {
     // detach the last surface, and pump messages inside WM_PARENTNOTIFY(WM_DESTROY) until the outside
     // wake is eaten. The 200 ms pump below gives its first frame's fence time to reap; whether a
     // closed window's kept resources also ask for a tick here is recorded (b_graves), not excluded:
-    // this part shows that B comes on a later tick of the embed timer, Part 3a shows what arms that
-    // timer. Verify:
+    // this part shows that B comes on a later tick of the embed timer; Part 3a shows that an accepted
+    // request arms that timer when no other deadline is pending. Verify:
     // - nested loop actually consumed an outside wake (WM_APP, wParam 1);
     // - immediately when the outer tick message returns (before pumping any next message), B == 0;
     // - B is delivered once on a subsequent WM_TIMER tick of that same embed message window with 0
@@ -3183,10 +3183,12 @@ int main(int argc, const char **argv) {
 
     // Part 3a: an accept outside any tick, with no live surface, whose wake the host takes away.
     // Control first, with nothing requested: the embed message window (the one the nested wake and B's
-    // timer belong to) must get neither that timer nor a WM_APP for GATE22_QUIET_MS, and no closed
-    // window's resources may still be kept (those ask for a tick on their own); each one seen restarts
-    // the wait. Then the request: its wake is removed undispatched, so the result can only come on a tick
-    // of that same timer, armed by the accepted request.
+    // timer belong to) must get neither that timer nor a WM_APP for GATE22_QUIET_MS, and each time the
+    // queue is empty mb_render_graves_ask_in_ms must report nothing kept for a closed window (what is
+    // kept asks for a tick on its own); each one seen restarts the wait. Then the request: its wake is
+    // removed undispatched, so with no other deadline pending the result can only come on a tick of
+    // that same timer, armed by the accepted request. A deadline armed before the control and due after
+    // it, or one arising after the request, would not be told apart.
     // Parts 3a and 3b leave the host in a state no later gate may rely on (one outside wake taken away
     // undispatched, a no-op listener installed): Gate 22 stays the last gate.
     HWND e_hwnd = b_tick_hwnd;
@@ -3225,9 +3227,18 @@ int main(int argc, const char **argv) {
     {
       MSG m;
       while (PeekMessageW(&m, e_hwnd, WM_APP, WM_APP, PM_REMOVE)) {
+        // a WM_QUIT returned by this filtered PeekMessageW goes to the shared exit handling, uncounted
+        if (m.message == WM_QUIT) {
+          pump_dispatch_one(&m);
+          break;
+        }
         if (m.wParam == 1) eaten_wakes++;
         else eaten_other++;
       }
+    }
+    if (g_quit_seen) {
+      fprintf(stderr, "FAIL: Gate 22 Part 3a saw WM_QUIT while removing the request's wake\n");
+      return 1;
     }
     UINT c_tick_msg = 0;
     HWND c_tick_hwnd = NULL;
@@ -3263,6 +3274,8 @@ int main(int argc, const char **argv) {
     }
 
     // Part 3b: mb_embed_import_revoke bypasses the admission gate (works while outside listener is NULL).
+    // Offering 7001 again right after revoking it is a white-box probe: it checks that frame 7001 is no
+    // longer registered after the revoke. An embedder never reuses a frame id.
     host_set_outside(NULL);
     int sup_off = guest_import_supported();
     import_revoke(7001);
