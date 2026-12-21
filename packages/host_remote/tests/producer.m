@@ -15,6 +15,7 @@ static NSView *testTree;
 static NSData *packet;
 static iv_gpu_lease lease;
 static NSTask *task;
+static dispatch_semaphore_t task_done;
 static NSPipe *requests, *answers;
 static const char *consumer;
 static int wakes, reject;
@@ -82,11 +83,24 @@ static void drain_owed_timers(const char *label) {
   }
 }
 
+static void launch_consumer(void) {
+  dispatch_semaphore_t done = dispatch_semaphore_create(0);
+  task_done = done;
+  task.terminationHandler = ^(NSTask *finished) {
+    (void)finished;
+    dispatch_semaphore_signal(done);
+  };
+  assert([task launchAndReturnError:NULL]);
+}
+
 static void stop(void) {
   [requests.fileHandleForWriting closeFile];
+  // Wait for the exit notification before joining to avoid run-loop polling on each restart.
+  dispatch_semaphore_wait(task_done, DISPATCH_TIME_FOREVER);
   [task waitUntilExit];
   assert(task.terminationStatus == 0);
   task = nil;
+  task_done = nil;
 }
 
 static iv_base bases[8];
@@ -191,7 +205,7 @@ static NSData *render_v2_ex(BOOL deliver_report) {
                        (v2_use_import ? @"v2import" : (v2_use_layer ? @"v2layer" : @"v2"))))];
     task.standardInput = requests = [NSPipe pipe];
     task.standardOutput = answers = [NSPipe pipe];
-    assert([task launchAndReturnError:NULL]);
+    launch_consumer();
     printf("consumer(v2) pid=%d\n", task.processIdentifier);
   }
   uint32_t n = (uint32_t)packet.length;
@@ -244,7 +258,7 @@ static NSData *render(int red) {
     task.arguments = @[@(lease.epoch).stringValue, @(lease.generation).stringValue];
     task.standardInput = requests = [NSPipe pipe];
     task.standardOutput = answers = [NSPipe pipe];
-    assert([task launchAndReturnError:NULL]);
+    launch_consumer();
     printf("consumer pid=%d\n", task.processIdentifier);
   }
   uint32_t n = (uint32_t)packet.length;

@@ -52,10 +52,19 @@ audit_binary() {
     if grep -q '__mod_init_func' "$dir/sections"; then exit 1; fi
     if grep -q '__init_offsets' "$dir/sections"; then
       # Pion seeds its hash tables before main. Reject every other initializer.
-      local addr
+      local addr sym
       addr=$(otool -s __TEXT __init_offsets "$binary" | awk 'NR > 2 {for(i=2;i<=NF;i++) print $i}')
       [[ $addr =~ ^[0-9a-f]{8}$ ]]
-      otool -tvV "$binary" | awk -v a="00000000$addr" '$1 == a {n=10} n>0 {print; --n}' >"$dir/init"
+      # The initializer can be unnamed. Start disassembly at the nearest preceding text
+      # symbol, but accept only the ten lines at the exact __init_offsets address.
+      sym=$(LC_ALL=C awk -v a="00000000$addr" '
+        $1 ~ /^[0-9a-f]{16}$/ && $2 ~ /^[Tt]$/ && ("x" $1) <= ("x" a) && ("x" $1) > ("x" best) { best=$1; sym=$3 }
+        END { print sym }' "$dir/names")
+      [[ -n $sym ]]
+      otool -tvV -p "$sym" "$binary" | awk -v a="00000000$addr" '
+        ("x" $1) == ("x" a) { n=10 }
+        n>0 { print; --n; ++lines }
+        END { if (lines != 10) exit 1 }' >"$dir/init"
       grep -q 'PION_HASH_SEED' "$dir/init"
       grep -q '_getenv' "$dir/init"
       echo "$name: sole initializer 0x$addr reads PION_HASH_SEED"
