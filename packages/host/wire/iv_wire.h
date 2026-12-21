@@ -160,8 +160,9 @@ typedef enum {
   IV_OP_FAIL_LAYER_IMPORT = 12,         // soft; the frame was not lent in the carrying pass, its size differs from the op, or the texture cannot be used; target NOT removed; layer_id = target, aux = frame
 } iv_op_fail_reason;
 
+// Values are fixed: new results are appended. IV_DEVICE_LOST is returned only by a device service (iv_gpu.h).
 typedef enum {
-  IV_OK, IV_INVALID, IV_UNSUPPORTED, IV_LIMIT, IV_NO_SPACE, IV_STALE, IV_NEED_FULL
+  IV_OK, IV_INVALID, IV_UNSUPPORTED, IV_LIMIT, IV_NO_SPACE, IV_STALE, IV_NEED_FULL, IV_DEVICE_LOST
 } iv_result;
 
 typedef struct {

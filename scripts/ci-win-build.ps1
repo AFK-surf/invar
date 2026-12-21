@@ -20,6 +20,15 @@ if ($Suite -eq 'shaders') {
   $ivD3d11Cpp = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/DIV_D3D11_TEST','/Ipackages\host\native','/Ipackages\host\remote','packages\host\tests\iv_d3d11_test.cpp','packages\host\remote\iv_d3d11.cpp',"$ivD3d11Obj\iv_wire.obj","/Fo:$ivD3d11Obj\","/Fe:$BuildDir\bin\iv_d3d11_test.exe",'/link','d3d11.lib','d3dcompiler.lib')
   $ivD3d11Cmd = "`$ErrorActionPreference = 'Stop'; New-Item -ItemType Directory -Force -Path '$ivD3d11Obj' | Out-Null; & cl.exe $(& $quote $ivD3d11C); if (`$LASTEXITCODE) { exit `$LASTEXITCODE }; & cl.exe $(& $quote $ivD3d11Cpp); exit `$LASTEXITCODE"
   $ivD3d11Encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($ivD3d11Cmd))
+  # The Windows producer (remote_win.cpp, DirectWrite text, WIC, iv_host.c and the wire) replayed by the device end to
+  # end: the C core as C11 at /W4 /WX (its own objects: not remote_win_test's), then the test, the producer, its text
+  # and the device with MSVC, on WARP and a hardware adapter where there is one (iv_d3d11_e2e_test.cpp).
+  $ivE2eObj = "$BuildDir\obj\iv_d3d11_e2e_test"
+  # (C4310: utf8_sanitize.h's (char)0xef bytes, as remote_win_test)
+  $ivE2eC = @('/nologo','/c','/O2','/std:c11','/W4','/WX','/wd4310','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/DINVAR_HOST_TEXT_ONLY','/Ipackages\host\native','/Ipackages\host\compat','packages\host\remote\iv_host.c','packages\host\wire\iv_wire.c','packages\host_remote\native\remote_common.c','packages\host\compat\pion_mb_compat.c',"/Fo:$ivE2eObj\")
+  $ivE2eCpp = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/DIV_D3D11_TEST','/Ipackages\host\native','/Ipackages\host\compat','/Ipackages\host\remote','/Ipackages\host_remote\native','packages\host\tests\iv_d3d11_e2e_test.cpp','packages\host_remote\native\remote_win.cpp','packages\host\native\win_text.cpp','packages\host\remote\iv_d3d11.cpp',"$ivE2eObj\iv_host.obj","$ivE2eObj\iv_wire.obj","$ivE2eObj\remote_common.obj","$ivE2eObj\pion_mb_compat.obj","/Fo:$ivE2eObj\","/Fe:$BuildDir\bin\iv_d3d11_e2e_test.exe",'/link','d3d11.lib','d3dcompiler.lib','dwrite.lib','d2d1.lib','windowscodecs.lib','ole32.lib','user32.lib')
+  $ivE2eCmd = "`$ErrorActionPreference = 'Stop'; New-Item -ItemType Directory -Force -Path '$ivE2eObj' | Out-Null; & cl.exe $(& $quote $ivE2eC); if (`$LASTEXITCODE) { exit `$LASTEXITCODE }; & cl.exe $(& $quote $ivE2eCpp); exit `$LASTEXITCODE"
+  $ivE2eEncoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($ivE2eCmd))
   $targets = @(
     @{ Name = 'win_render_test'; Out = "$BuildDir\bin\win_render_test.exe"; Args = @('/nologo','/O2','/MP','/EHsc','/DMB_NO_MOONBIT_H','/Ipackages\host\native','packages\host\tests\win_render_test.cpp','packages\host\tests\win_import_fixture.cpp','packages\host\native\win_render.cpp',"/Fo:$BuildDir\obj\win_render_test\","/Fe:$BuildDir\bin\win_render_test.exe") },
     @{ Name = 'win_gpu3d_test'; Out = "$BuildDir\bin\win_gpu3d_test.exe"; Args = @('/nologo','/O2','/MP','/EHsc','/DMB_NO_MOONBIT_H','/DPION_GPU_HOST_ONLY','/Ipackages\host\native',"/I$BuildDir\gpu_native",'packages\host\tests\win_gpu3d_test.cpp','packages\host\native\win_render.cpp',"$BuildDir\gpu_native\pion_gpu.c","$BuildDir\gpu_native\pion_gpu_d3d11.c","/Fo:$BuildDir\obj\win_gpu3d_test\","/Fe:$BuildDir\bin\win_gpu3d_test.exe") },
@@ -34,6 +43,13 @@ if ($Suite -eq 'shaders') {
       Out = "$BuildDir\bin\iv_d3d11_test.exe"
       CustomFingerprint = { Get-TargetFingerprint @{ Args = @('iv-d3d11-v1') + $ivD3d11C + $ivD3d11Cpp } }
       Args = @('-NoProfile', '-NonInteractive', '-EncodedCommand', $ivD3d11Encoded)
+    },
+    @{
+      Name = 'iv_d3d11_e2e_test'
+      Exe = $pwshExe
+      Out = "$BuildDir\bin\iv_d3d11_e2e_test.exe"
+      CustomFingerprint = { Get-TargetFingerprint @{ Args = @('iv-d3d11-e2e-v1') + $ivE2eC + $ivE2eCpp } }
+      Args = @('-NoProfile', '-NonInteractive', '-EncodedCommand', $ivE2eEncoded)
     },
     @{ Name = 'bake_win_shaders'; Out = "$BuildDir\bin\bake_win_shaders.exe"; Args = @('/nologo','/O2','packages\host\tools\bake_win_shaders.c',"/Fo:$BuildDir\obj\bake_win_shaders\","/Fe:$BuildDir\bin\bake_win_shaders.exe") }
   )

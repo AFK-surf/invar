@@ -98,7 +98,6 @@ SHADERS_EXCLUDED = (
     "packages/host/native/win_idle.h",
     "packages/host/native/win_image.cpp",
     "packages/host/native/win_ime.h",
-    "packages/host/native/win_orient.h",
     "packages/host/native/win_key_trace.h",
     "packages/host/native/win_keys.h",
     "packages/host/native/win_launch_queue.h",
@@ -127,7 +126,6 @@ SHADERS_EXCLUDED = (
     "packages/host/native/win_stepdown.h",
     "packages/host/native/win_stream.cpp",
     "packages/host/native/win_system_tip.h",
-    "packages/host/native/win_text.cpp",
     "packages/host/native/win_tray_menu.h",
     "packages/host/native/win_update.h",
     "packages/host/native/win_views.cpp",
@@ -144,6 +142,11 @@ SHADERS_ROOTS = (
     "packages/host/tests/win_d3d_passes_test.cpp",
     "packages/host/tests/iv_d3d11_test.cpp",
     "packages/host/remote/iv_d3d11.cpp",
+    "packages/host/tests/iv_d3d11_e2e_test.cpp",
+    "packages/host_remote/native/remote_win.cpp",
+    "packages/host/native/win_text.cpp",
+    "packages/host/remote/iv_host.c",
+    "packages/host_remote/native/remote_common.c",
 )
 SHADER_TESTS = (
     "packages/host/tests/win_render_test.cpp",
@@ -152,6 +155,7 @@ SHADER_TESTS = (
     "packages/host/tests/win_d3d_core_test.cpp",
     "packages/host/tests/win_d3d_passes_test.cpp",
     "packages/host/tests/iv_d3d11_test.cpp",
+    "packages/host/tests/iv_d3d11_e2e_test.cpp",
     "packages/host/tests/win_v19_portable_hlsl.h",
     "packages/host/tests/win_display_capture_stream_test.h",
     "packages/host/tests/win_layer_import_test.h",
@@ -167,6 +171,16 @@ REMOTE_D3D11 = (
     "packages/host/remote/iv_gpu.h",
     "packages/host/wire/iv_wire.c",
     "packages/host/wire/iv_wire.h",
+)
+# The Windows producer replayed by the device end to end (iv_d3d11_e2e_test): its sources and the headers they
+# include outside packages/host/native (win_text.cpp's DirectWrite text is under it).
+REMOTE_E2E = (
+    "packages/host/remote/iv_host.c",
+    "packages/host/remote/iv_host.h",
+    "packages/host/remote/iv_layout.h",
+    "packages/host_remote/native/iv_remote.h",
+    "packages/host_remote/native/remote_common.*",
+    "packages/host_remote/native/remote_win.cpp",
 )
 # The remote host's platform-neutral core and the headers it compiles with (remote_common_test), the remote
 # producer's core and wire linked with DirectWrite text (iv_win_text_remote_test), and the Windows remote host
@@ -190,7 +204,7 @@ HOST_AND_EMBED = (
     "examples/embed_host/host_win.c",
 )
 INPUTS = {
-    "shaders": COMMON_ALL + TEST_SCRIPTS + SHADER_TESTS + IMPORT_FIXTURE + REMOTE_D3D11 + (
+    "shaders": COMMON_ALL + TEST_SCRIPTS + SHADER_TESTS + IMPORT_FIXTURE + REMOTE_D3D11 + REMOTE_E2E + (
         "packages/host/tools/bake_win_shaders.c",
         "packages/host_gpu3d/pion.toml",
         "pion.lock",
@@ -369,6 +383,7 @@ CASES = {
         WORKFLOW, "scripts/ci-win-relevant.py", "scripts/ci-main-reuse.py", "packages/host/pion.toml",
         "packages/host/native/win.h", "packages/host/native/win_display_capture_stream.cpp",
         "packages/host/native/win_capture_support.h",
+        "packages/host/native/win_text.cpp", "packages/host/native/win_orient.h",
         "packages/host/native/first_window.h",
         "packages/host/native/embed_flags.h",
         "packages/host/compat/moonbit.h", "packages/host/compat/pion_mb_compat.c",
@@ -382,6 +397,10 @@ CASES = {
     ("shaders", "host"): (
         "scripts/ci-win-build.ps1", "scripts/ci-win-run.ps1",
         "packages/host/remote/iv_gpu.h", "packages/host/wire/iv_wire.h", "packages/host/wire/iv_wire.c",
+        "packages/host/remote/iv_host.h", "packages/host/remote/iv_layout.h",
+        "packages/host_remote/native/iv_remote.h", "packages/host_remote/native/remote_common.c",
+        "packages/host_remote/native/remote_common.h", "packages/host/remote/iv_host.c",
+        "packages/host_remote/native/remote_win.cpp",
     ),
     ("host", "embed"): (
         "packages/host/tools/fetch-webview2.sh", "examples/embed_host/host_win.c",
@@ -402,6 +421,7 @@ CASES = {
         "packages/host/tests/win_v19_portable_hlsl.h", "packages/host/tests/win_display_capture_stream_test.h",
         "packages/host/tests/win_layer_import_test.h",
         "packages/host/remote/iv_d3d11.cpp", "packages/host/tests/iv_d3d11_test.cpp",
+        "packages/host/tests/iv_d3d11_e2e_test.cpp",
     ),
     ("host",): (
         "scripts/ci-win-live-launch.cs", "scripts/ci-win-pe-entry-check.ps1",
@@ -412,12 +432,9 @@ CASES = {
         "packages/host/tests/embed_flags_test.c", "packages/host/tests/wake_slots_test.c",
         "packages/film/native/film_bridge.c", "packages/film/native/film_bridge.h",
         "packages/film/tests/win_film_bridge_test.c",
-        "packages/host/remote/iv_host.h", "packages/host/remote/iv_layout.h",
-        "packages/host_remote/native/iv_remote.h", "packages/host_remote/native/remote_common.c",
-        "packages/host_remote/native/remote_common.h", "packages/host_remote/tests/remote_common_test.c",
-        "packages/host/remote/iv_host.c",
+        "packages/host_remote/tests/remote_common_test.c",
         "packages/host/tests/iv_win_text_remote_test.cpp",
-        "packages/host_remote/native/remote_win.cpp", "packages/host_remote/tests/remote_win_test.cpp",
+        "packages/host_remote/tests/remote_win_test.cpp",
     ),
     ("embed",): (
         "pion.toml", "packages/ui/pion.toml", "packages/nav/pion.toml",
@@ -536,6 +553,9 @@ def self_test():
             if any(fnmatch.fnmatchcase(dep.lower(), pat) for pat in OTHER_PLATFORM):
                 errors.append(f"Windows target transitively includes OTHER_PLATFORM file: {dep}")
         for dep in sorted(_transitive_includes(repo_root, list(SHADERS_ROOTS))):
+            # (iv_remote.h includes iv_mac.h under __APPLE__ alone: never compiled on Windows)
+            if dep == "packages/host/remote/iv_mac.h":
+                continue
             if not relevant("shaders", dep):
                 errors.append(f"shaders target transitively includes excluded file: {dep}")
 
