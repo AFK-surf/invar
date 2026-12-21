@@ -1511,6 +1511,7 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     atlas_pages_said: [],
     faces_wider: collections::ordered_map_new(),
     latin: Option::None,
+    inter: false,
     views: [],
     view_ids: 0,
     view_ready: collections::ordered_map_new(),

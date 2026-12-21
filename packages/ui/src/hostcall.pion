@@ -92,6 +92,8 @@ pub struct FakeHost {
   priv atlas_pages_said : Array[Int]
   priv faces_wider : collections::OrderedMap[Int, Double]
   priv mut latin : Option[(FixedArray[Double], FixedArray[Double])]
+  // letters measured as Inter measures them, where latin says nothing (Tester::use_inter_advances)
+  priv mut inter : Bool
   priv views : Array[String]
   priv mut view_ids : Int
   priv view_ready : collections::OrderedMap[Int, Int]
