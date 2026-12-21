@@ -75,39 +75,6 @@ CC_JOBS="${INVAR_IOS_CC_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 3)}"
 if [ "$CC_JOBS" -lt 1 ]; then CC_JOBS=1; fi
 RUN_JOBS="${INVAR_IOS_RUN_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 3)}"
 if [ "$RUN_JOBS" -lt 2 ]; then RUN_JOBS=2; fi
-SLOT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ios-host-slots.XXXXXX")"
-RUN_SLOT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ios-host-run-slots.XXXXXX")"
-trap 'rm -rf "$SLOT_DIR" "$RUN_SLOT_DIR"' EXIT
-cc_slot_acquire() {
-  local i
-  while :; do
-    i=1
-    while [ "$i" -le "$CC_JOBS" ]; do
-      if mkdir "$SLOT_DIR/s$i" 2>/dev/null; then
-        CC_SLOT="$i"
-        return 0
-      fi
-      i=$((i + 1))
-    done
-    sleep 0.05
-  done
-}
-cc_slot_release() { rmdir "$SLOT_DIR/s$CC_SLOT" 2>/dev/null || true; }
-run_slot_acquire() {
-  local i
-  while :; do
-    i=1
-    while [ "$i" -le "$RUN_JOBS" ]; do
-      if mkdir "$RUN_SLOT_DIR/r$i" 2>/dev/null; then
-        RUN_SLOT="$i"
-        return 0
-      fi
-      i=$((i + 1))
-    done
-    sleep 0.05
-  done
-}
-run_slot_release() { rmdir "$RUN_SLOT_DIR/r$RUN_SLOT" 2>/dev/null || true; }
 
 # What the fingerprints take as the compiler: both clangs and both SDKs (system headers are not hashed).
 COMPILER_ID=""
@@ -117,6 +84,9 @@ fi
 
 # build_one: scripts/native-build-one.sh (scripts/test-native-incremental.sh holds it to its rebuild rules).
 source scripts/native-build-one.sh
+SLOT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ios-host-slots.XXXXXX")"
+trap 'rm -rf "$SLOT_DIR" 7<&- 8<&-' EXIT
+native_slots "$SLOT_DIR" "$CC_JOBS" "$RUN_JOBS"
 
 C_SOURCES=(
   "packages/hostapi/native/wake_bridge.c"
@@ -143,20 +113,23 @@ OBJC_SOURCES=(
 ios_archive() {
 if [ "$REUSE_ARCHIVE" = "1" ] && [ -s "$LIB" ]; then
   echo "==> Reusing cached iOS host archive $LIB (skipping C/ObjC compile)"
+  exec 7<&- 8<&-
   OBJS_LABEL="cached archive"
 else
   if [ "$INCREMENTAL" != "1" ]; then
-    rm -f "${OBJ_DIR:?}"/*.o "$LIB"
+    rm -f "${OBJ_DIR:?}"/*.o "$LIB" 7<&- 8<&-
   fi
   OBJS=()
   CC_PIDS=()
   CC_LOG_DIR="$OUT_DIR/cc-logs"
-  mkdir -p "$CC_LOG_DIR"
+  mkdir -p "$CC_LOG_DIR" 7<&- 8<&-
   echo "==> iOS SDK: $SDK ($IOS_SDK_VER) (parallel -j$CC_JOBS)"
   for src in "${C_SOURCES[@]}" "${OBJC_SOURCES[@]}"; do
+    base="${src##*/}"
+    base="${base%.*}"
     case "$src" in
-      *.c) base="$(basename "$src" .c)"; lang_flags=(-Wall -Wextra -Wno-unused-parameter) ;;
-      *) base="$(basename "$src" .m)"; lang_flags=(-fobjc-arc) ;;
+      *.c) lang_flags=(-Wall -Wextra -Wno-unused-parameter) ;;
+      *) lang_flags=(-fobjc-arc) ;;
     esac
     obj="$OBJ_DIR/${base}.o"
     build_one "ios-$base" "$obj" "$IOS_CLANG" "${COMMON_FLAGS[@]}" "${lang_flags[@]}" -c "$src" -o "$obj" \
@@ -170,6 +143,7 @@ else
       CC_FAIL=1
     fi
   done
+  exec 7<&- 8<&-
   cat "$CC_LOG_DIR"/ios-*.log
   if [ "$CC_FAIL" -ne 0 ]; then
     echo "ERROR: One or more iOS host compilations failed!" >&2
@@ -393,18 +367,14 @@ echo "==> iOS Metal host check PASSED ($OBJS_LABEL)"
 # Runs one test program (bounded by RUN_JOBS), or nothing under --build-only.
 run_t() {
   if [ "$BUILD_ONLY" = "1" ]; then
-    echo "  BUILT  $(basename "$1") (not run: --build-only)"
+    echo "  BUILT  ${1##*/} (not run: --build-only)"
     return 0
   fi
-  run_slot_acquire
-  local rc=0
-  "$@" || rc=$?
-  run_slot_release
-  return "$rc"
+  native_with_slot 8 "$@"
 }
 
 IOS_ARCHIVE_LOG="$OUT_DIR/ios-archive.log"
-rm -f "$IOS_ARCHIVE_LOG"
+rm -f "$IOS_ARCHIVE_LOG" 7<&- 8<&-
 if [ "$WITH_NATIVE_TESTS" != "1" ]; then
   ios_archive
 fi
@@ -412,8 +382,8 @@ fi
 if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   TEST_LOG_DIR="$OUT_DIR/test-logs"
   # (this run's logs only: one a renamed or removed test left would be counted in the summary)
-  rm -rf "$TEST_LOG_DIR"
-  mkdir -p "$TEST_LOG_DIR"
+  rm -rf "$TEST_LOG_DIR" 7<&- 8<&-
+  mkdir -p "$TEST_LOG_DIR" 7<&- 8<&-
   # --reuse-archive trusts the caller's content-hash invalidation (CI's NATIVE_HASH) for libinvar_host_ios.a
   # and these test binaries; --incremental checks each one's fingerprint; neither rebuilds everything.
   echo "==> Building (-j$CC_JOBS) & running (-j$RUN_JOBS) Apple native tests in parallel"
@@ -455,6 +425,29 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     run_t "$OUT_DIR/apple_views_test"
   ) > "$TEST_LOG_DIR/apple-views.log" 2>&1 &
   PID_VIEWS=$!
+
+  (
+    set -euo pipefail
+    build_one mac_tray_panel_test "$OUT_DIR/mac_tray_panel_test" \
+      cc -Wall -Werror -Wno-deprecated-declarations -mmacosx-version-min=13.0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
+      packages/host/tests/mac_tray_panel_test.m \
+      -framework Cocoa -framework QuartzCore -framework Metal -framework UserNotifications -framework Security \
+      -o "$OUT_DIR/mac_tray_panel_test"
+    run_t "$OUT_DIR/mac_tray_panel_test"
+  ) > "$TEST_LOG_DIR/mac-tray-panel.log" 2>&1 &
+  PID_MAC_TRAY_PANEL=$!
+
+  # The executor fuzz loop needs ten CPU seconds. Start it independently
+  # of the short C tests so it can overlap the window and Metal checks.
+  (
+    set -euo pipefail
+    build_one gpu3d_exec_test "$OUT_DIR/gpu3d_exec_test" \
+      cc -std=c11 -Wall -Wextra -Werror -O2 -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+      -Ipackages/host/native packages/host/tests/gpu3d_exec_test.c \
+      -lm -o "$OUT_DIR/gpu3d_exec_test"
+    run_t "$OUT_DIR/gpu3d_exec_test"
+  ) > "$SLOT_DIR/gpu3d-exec.log" 2>&1 &
+  PID_GPU3D_EXEC=$!
 
   (
     set -euo pipefail
@@ -540,17 +533,6 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
 
   (
     set -euo pipefail
-    build_one mac_tray_panel_test "$OUT_DIR/mac_tray_panel_test" \
-      cc -Wall -Werror -Wno-deprecated-declarations -mmacosx-version-min=13.0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
-      packages/host/tests/mac_tray_panel_test.m \
-      -framework Cocoa -framework QuartzCore -framework Metal -framework UserNotifications -framework Security \
-      -o "$OUT_DIR/mac_tray_panel_test"
-    run_t "$OUT_DIR/mac_tray_panel_test"
-  ) > "$TEST_LOG_DIR/mac-tray-panel.log" 2>&1 &
-  PID_MAC_TRAY_PANEL=$!
-
-  (
-    set -euo pipefail
     build_one mac_before_quit_test "$OUT_DIR/mac_before_quit_test" \
       cc -Wall -Werror -Wno-deprecated-declarations -mmacosx-version-min=13.0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
       packages/host/tests/mac_before_quit_test.m \
@@ -561,7 +543,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     else
       bq_out="$(run_t "$OUT_DIR/mac_before_quit_test")"
       printf '%s\n' "$bq_out"
-      if ! printf '%s\n' "$bq_out" | grep -Fxq "mac_before_quit_test: OK"; then
+      if ! printf '%s\n' "$bq_out" | grep -Fxq "mac_before_quit_test: OK" 7<&- 8<&-; then
         echo "ERROR: mac_before_quit_test exited 0 without printing 'mac_before_quit_test: OK'" >&2
         exit 1
       fi
@@ -652,10 +634,6 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     build_one ios_open_tab_test "$OUT_DIR/ios_open_tab_test" \
       cc -std=c11 -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/ios_open_tab_test.c \
       -o "$OUT_DIR/ios_open_tab_test"
-    build_one gpu3d_exec_test "$OUT_DIR/gpu3d_exec_test" \
-      cc -std=c11 -Wall -Wextra -Werror -O2 -fsanitize=address,undefined -fno-sanitize-recover=undefined \
-      -Ipackages/host/native packages/host/tests/gpu3d_exec_test.c \
-      -lm -o "$OUT_DIR/gpu3d_exec_test"
     build_one compat_int32_stride_compat "$OUT_DIR/compat_int32_stride_compat.o" \
       cc -O1 -ffunction-sections -Ipackages/host/compat -Ipackages/host/native \
       -c packages/host/compat/pion_mb_compat.c -o "$OUT_DIR/compat_int32_stride_compat.o"
@@ -676,8 +654,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     run_t "$OUT_DIR/frame_late_test"
     run_t "$OUT_DIR/ios_wake_test"
     run_t "$OUT_DIR/ios_open_tab_test"
-    run_t "$OUT_DIR/gpu3d_exec_test"
-    GPU_NATIVE_DIR="$(python3 - "$OUT_DIR" <<'PY'
+    GPU_NATIVE_DIR="$(python3 7<&- 8<&- - "$OUT_DIR" <<'PY'
 import os, pathlib, re, subprocess, sys
 out_dir = pathlib.Path(sys.argv[1])
 s = pathlib.Path("packages/host_gpu3d/pion.toml").read_text()
@@ -873,7 +850,8 @@ PY
         packages/host/native/apple_stream.m \
         packages/host/native/apple_film.m \
         packages/host/native/mac_app.m; do
-        build_one "mac-syntax-$(basename "$mac_m" .m)" - \
+        base="${mac_m##*/}"
+        build_one "mac-syntax-${base%.m}" - \
           cc -fsyntax-only -mmacosx-version-min=13.0 -Wunguarded-availability-new -Werror=unguarded-availability-new \
           -fobjc-arc -Ipackages/host/compat -Ipackages/host/native "$mac_m" &
         SYN_PIDS+=($!)
@@ -894,6 +872,7 @@ PY
   wait "$PID_TEXT" || AN_FAIL=1
   wait "$PID_IDLE" || AN_FAIL=1
   wait "$PID_PREMUL" || AN_FAIL=1
+  wait "$PID_GPU3D_EXEC" || AN_FAIL=1
   wait "$PID_IME" || AN_FAIL=1
   wait "$PID_SLEEP" || AN_FAIL=1
   wait "$PID_ATLAS" || AN_FAIL=1
@@ -918,6 +897,9 @@ PY
   if [ -n "$PID_MAC_SYNTAX" ]; then
     wait "$PID_MAC_SYNTAX" || AN_FAIL=1
   fi
+  exec 7<&- 8<&-
+  # Keep the same aggregate log and cache contents after both groups finish.
+  cat "$SLOT_DIR/gpu3d-exec.log" >> "$TEST_LOG_DIR/raw-premul.log"
   cat "$IOS_ARCHIVE_LOG"
   cat "$TEST_LOG_DIR/grab-nav.log" "$TEST_LOG_DIR/text.log" "$TEST_LOG_DIR/apple-idle.log" "$TEST_LOG_DIR/raw-premul.log" "$TEST_LOG_DIR/ios-ime.log" \
     "$TEST_LOG_DIR/apple-render-sleep.log" "$TEST_LOG_DIR/apple-render-atlas.log" "$TEST_LOG_DIR/apple-image.log" "$TEST_LOG_DIR/apple-spin.log" "$TEST_LOG_DIR/apple-offscreen-layer-pipelines.log" "$TEST_LOG_DIR/apple-render-veil.log" "$TEST_LOG_DIR/apple-render-batch.log" \
