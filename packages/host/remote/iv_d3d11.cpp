@@ -126,8 +126,9 @@ struct iv_gpu {
   IvSurface surfaces[IV_D3D11_SURFACES];
 };
 
-// Faults a test arms (IV_D3D11_TEST, iv_d3d11_test_fault): the call at `at` answers the armed HRESULT instead of
-// being made. Never armed otherwise.
+// Faults a test arms (IV_D3D11_TEST, iv_d3d11_test_fault and iv_d3d11_test_fault_after): the call at `at` answers
+// the armed HRESULT instead of being made, from its first reach or once it has been reached `skip` times. Built
+// without IV_D3D11_TEST there is nothing to arm: fault() is S_OK, a constant, and no hook is exported.
 enum {
   IV_D3D11_FAULT_REMOVED = 1,  // GetDeviceRemovedReason
   IV_D3D11_FAULT_RES_TEXTURE,  // a replayed texture's CreateTexture2D (res_make)
@@ -141,15 +142,25 @@ enum {
   IV_D3D11_FAULT_CORE,         // win_d3d_core_init
 };
 #ifdef IV_D3D11_TEST
-static int fault_at;
+static int fault_at, fault_skip;
 static HRESULT fault_hr;
-static HRESULT fault(int at) { return fault_at == at ? fault_hr : S_OK; }
-extern "C" void iv_d3d11_test_fault(int at, long hr) {
+static HRESULT fault(int at) {
+  if (fault_at != at) return S_OK;
+  if (fault_skip > 0) {
+    --fault_skip;
+    return S_OK;
+  }
+  return fault_hr;
+}
+// (the first `skip` reaches of `at` made as usual, every later one answered `hr`)
+extern "C" void iv_d3d11_test_fault_after(int at, long hr, int skip) {
   fault_at = at;
   fault_hr = (HRESULT)hr;
+  fault_skip = skip > 0 ? skip : 0;
 }
+extern "C" void iv_d3d11_test_fault(int at, long hr) { iv_d3d11_test_fault_after(at, hr, 0); }
 #else
-static inline HRESULT fault(int) { return S_OK; }
+#define fault(at) S_OK
 #endif
 
 static int is_device_lost_hr(HRESULT hr) { return hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET; }

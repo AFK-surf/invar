@@ -6,11 +6,13 @@
 // and the service with MSVC). On WARP always, and on a hardware adapter where there is one:
 // 1. a DirectWrite glyph, a PNG decoded by WIC, rects and frosted glass over their seam, drawn whole and read back:
 //    the glyph lit inside its box and nowhere else near it, the image's colour, the glass blurring both halves;
-// 2. a second frame with damage (based on the first): only the damaged part drawn, the rest kept as it was;
+// 2. a second frame with damage (based on the first): only the damaged part drawn, every pixel outside the damage
+//    as it was (byte for byte) and every one inside it green;
 // 3. the device lost while slot 0's lease is in flight: IV_DEVICE_LOST, kept; the service destroyed with the lease
 //    outstanding, the device's, context's and target's references back where they were; then a new device and
 //    service under a newer epoch, the producer restarted (iv_remote_restart) and its replay drawn the same, the new
 //    device's references back where they were once that service is destroyed.
+// A run cut short lets go of all it opened (service, target, context, device, image, surface) before the next one.
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -69,6 +71,9 @@ enum { W = 128, H = 128, INST = IV_INSTANCE_FLOATS, MOST = 8 };
 static const uint8_t IMAGE_BGRA[4] = {0x30, 0xc0, 0x60, 0xff};
 // (the damage far from the glass: its blur reach would grow the damage over the glass and all under it)
 static const double PEN_X = 8, BASELINE = 40, IMAGE_BOX[4] = {80, 8, 24, 24}, DAMAGE[4] = {108, 4, 12, 12};
+// The glass (24, 72, 80 x 48) over the red and blue halves' seam, and a pixel of the blue half beside it.
+static const double GLASS[4] = {24, 72, 80, 48};
+static const int BLUE_AT[2] = {116, 100};
 
 // ---- The app's side: what remote.pion's callbacks would hand the producer ----
 
@@ -117,7 +122,7 @@ extern "C" void ivr_frame(int, double, double, double, double) {
     row(rows, &n, DAMAGE[0], DAMAGE[1], DAMAGE[2], DAMAGE[3], 0, 0.1, 0.9, 0.1, 1, 0);
     ivr_dirty(DAMAGE[0], DAMAGE[1], DAMAGE[2], DAMAGE[3]);
   }
-  float *glass = row(rows, &n, 24, 72, 80, 48, 5, 1, 1, 1, 0.3, -1);
+  float *glass = row(rows, &n, GLASS[0], GLASS[1], GLASS[2], GLASS[3], 5, 1, 1, 1, 0.3, -1);
   glass[4] = 12.0f;
   glass[6] = 1.0f;
   glass[7] = 6.0f;
@@ -279,6 +284,28 @@ static int consumer_open(Consumer &c, D3D_DRIVER_TYPE type, uint64_t epoch) {
   return c.gpu != NULL;
 }
 
+// What the consumer still holds let go of, whatever step it was left at (a run cut short): its service destroyed
+// (made lost first when a lease would keep it, so the lease goes with it), its target, context and device released.
+static void consumer_close(Consumer &c) {
+  if (c.gpu) {
+    iv_result rc = iv_gpu_destroy(c.gpu);
+    if (rc == IV_NO_SPACE) {
+      iv_d3d11_test_fault(FAULT_REMOVED, (long)DXGI_ERROR_DEVICE_REMOVED);
+      rc = iv_gpu_destroy(c.gpu);
+      iv_d3d11_test_fault(0, 0);
+    }
+    CHECK(rc == IV_OK);
+  }
+  if (c.ctx) {
+    c.ctx->ClearState();
+    c.ctx->Flush();
+  }
+  if (c.target) c.target->Release();
+  if (c.ctx) c.ctx->Release();
+  if (c.dev) c.dev->Release();
+  memset(&c, 0, sizeof c);
+}
+
 // The packet replayed into the target (the surface bound at its generation first).
 static iv_result play(Consumer &c, const Packet &p, iv_gpu_lease *out) {
   if (c.surface != p.lease.surface || c.generation != p.lease.generation) {
@@ -356,34 +383,28 @@ static void check_scene(const uint8_t *px, const char *label, int green) {
     }
   const uint8_t *image = at(px, (int)(IMAGE_BOX[0] + IMAGE_BOX[2] / 2), (int)(IMAGE_BOX[1] + IMAGE_BOX[3] / 2));
   const uint8_t *red = at(px, 8, 100), *plain = at(px, 62, 68), *frost = at(px, 62, 96);
+  // (the blue half away from the glass, x in [104, 128) beside it: drawn as is)
+  const uint8_t *blue = at(px, BLUE_AT[0], BLUE_AT[1]);
   const uint8_t *g = at(px, (int)(DAMAGE[0] + DAMAGE[2] / 2), (int)(DAMAGE[1] + DAMAGE[3] / 2));
   printf("iv_d3d11_e2e_test: [%s] glyph %gx%g at (%d,%d): %d lit inside, %d outside; image %d,%d,%d; red %d,%d,%d; "
-         "seam plain %d,%d,%d frosted %d,%d,%d; damage rect %d,%d,%d\n",
+         "blue %d,%d,%d,%d; seam plain %d,%d,%d frosted %d,%d,%d; damage rect %d,%d,%d\n",
          label, glyph_m[2], glyph_m[3], x0, y0, inside, outside, image[2], image[1], image[0], red[2], red[1], red[0],
-         plain[2], plain[1], plain[0], frost[2], frost[1], frost[0], g[2], g[1], g[0]);
+         blue[2], blue[1], blue[0], blue[3], plain[2], plain[1], plain[0], frost[2], frost[1], frost[0], g[2], g[1], g[0]);
   CHECK(inside >= 20 && outside == 0);
   CHECK(close_to(image[0], IMAGE_BGRA[0], 3) && close_to(image[1], IMAGE_BGRA[1], 3) &&
         close_to(image[2], IMAGE_BGRA[2], 3) &&
         image[3] == 255);
   CHECK(red[2] > 200 && red[1] < 60 && red[0] < 60 && red[3] == 255);
+  CHECK(blue[0] > 200 && blue[1] < 80 && blue[2] < 60 && blue[3] == 255);
   CHECK(plain[2] > 200 && plain[0] < 60);
   CHECK(frost[0] > plain[0] + 60 && frost[3] == 255);
   if (green) CHECK(g[1] > 200 && g[2] < 60 && g[0] < 60);
   else CHECK(!lit(g));
 }
 
-static void run(D3D_DRIVER_TYPE type, const char *label, uint64_t epoch) {
-  iv_remote_sink sink = {};
-  sink.struct_size = sizeof sink;
-  sink.abi_version = IV_WIRE_V1;
-  sink.wake = on_wake;
-  sink.packet = on_packet;
-  sink.hit = on_hit;
-  CHECK(iv_remote_configure(&sink, epoch) == IV_OK);
-  Consumer a;
-  if (!consumer_open(a, type, epoch)) return;
-  int id = ivr_attach(NULL, 0, 0);
-  CHECK(id > 0);
+// The run's steps on consumer `a` (open) and `b` (opened at the restart), surface `id` attached; any step may
+// return early, run() letting go of what is left.
+static void steps(Consumer &a, Consumer &b, D3D_DRIVER_TYPE type, const char *label, uint64_t epoch, int id) {
   // the image decoded (WIC, off the main thread) before the surface is sized: no frame till then
   std::vector<uint8_t> image(4 * 4 * 4);
   for (size_t i = 0; i < image.size(); i += 4) memcpy(&image[i], IMAGE_BGRA, 4);
@@ -392,6 +413,7 @@ static void run(D3D_DRIVER_TYPE type, const char *label, uint64_t epoch) {
   image_state = 0;
   image_id = ivr_image_load(png.data(), (int)png.size(), 0);
   CHECK(image_id > 0);
+  if (image_id <= 0) return;
   CHECK(wait_for([] { return image_state != 0; }) && image_state == 1);
   packets.clear();
   with_damage = 0;
@@ -429,18 +451,30 @@ static void run(D3D_DRIVER_TYPE type, const char *label, uint64_t epoch) {
   if (px2) {
     snprintf(name, sizeof name, "%s damaged", label);
     check_scene(px2, name, 1);
-    int kept = 0, changed = 0;
+    // The damage is whole pixels at scale 1 and far from the glass (mb_glass_damage_plan leaves it as it is), so
+    // iv_d3d11.cpp draw() scissors it to [x - 1, x + w + 1) x [y - 1, y + h + 1): a pixel's ring around it drawn
+    // again over the same black ground. The green rect (kind 0, square corners, integer edges) covers its box and
+    // nothing past it, so every pixel outside DAMAGE, that ring included, must be what the first frame left (none
+    // skipped: W x H - 12 x 12 = 16240 compared), and every one inside it green.
+    int dx0 = (int)DAMAGE[0], dy0 = (int)DAMAGE[1], dx1 = dx0 + (int)DAMAGE[2], dy1 = dy0 + (int)DAMAGE[3];
+    int kept = 0, changed = 0, ring_kept = 0, green_in = 0, inside_n = 0;
     for (int y = 0; y < H; y++)
       for (int x = 0; x < W; x++) {
-        int damaged = x >= DAMAGE[0] - 2 && x < DAMAGE[0] + DAMAGE[2] + 2 && y >= DAMAGE[1] - 2 &&
-                      y < DAMAGE[1] + DAMAGE[3] + 2;
-        if (damaged) continue;
-        if (px1 && memcmp(at(px1, x, y), at(px2, x, y), 4) == 0) kept++;
-        else changed++;
+        if (x >= dx0 && x < dx1 && y >= dy0 && y < dy1) {
+          const uint8_t *q = at(px2, x, y);
+          inside_n++;
+          green_in += q[1] > 200 && q[2] < 60 && q[0] < 60 && q[3] == 255;
+          continue;
+        }
+        int same = px1 && memcmp(at(px1, x, y), at(px2, x, y), 4) == 0;
+        (same ? kept : changed)++;
+        if (same && x >= dx0 - 1 && x < dx1 + 1 && y >= dy0 - 1 && y < dy1 + 1) ring_kept++;
       }
-    printf("iv_d3d11_e2e_test: [%s] damaged frame drew %d instances (whole %d): %d pixels outside kept, %d changed\n",
-           label, st.submitted, whole, kept, changed);
-    CHECK(px1 && changed == 0 && kept > 0);
+    printf("iv_d3d11_e2e_test: [%s] damaged frame drew %d instances (whole %d): %d of %d pixels outside the damage "
+           "kept (%d of 52 in the scissor's ring), %d changed; %d of %d inside green\n",
+           label, st.submitted, whole, kept, W * H - inside_n, ring_kept, changed, green_in, inside_n);
+    CHECK(px1 && changed == 0 && kept == W * H - 144);
+    CHECK(green_in == 144);
     CHECK(st.submitted < whole);
   }
   free(px1);
@@ -477,12 +511,9 @@ static void run(D3D_DRIVER_TYPE type, const char *label, uint64_t epoch) {
          label, (unsigned long)dev_now, (unsigned long)a.dev_base, (unsigned long)ctx_now, (unsigned long)a.ctx_base,
          (unsigned long)target_now, (unsigned long)a.target_base);
   CHECK(dev_now == a.dev_base && ctx_now == a.ctx_base && target_now == a.target_base);
-  a.target->Release();
-  a.ctx->Release();
-  a.dev->Release();
+  consumer_close(a);
 
   // a new device and service under a newer epoch; the producer restarted, its replay drawn the same
-  Consumer b;
   if (consumer_open(b, type, epoch + 1)) {
     CHECK(iv_remote_restart(epoch + 1) == IV_OK);
     packets.clear();
@@ -499,6 +530,7 @@ static void run(D3D_DRIVER_TYPE type, const char *label, uint64_t epoch) {
       free(px3);
     }
     CHECK(iv_gpu_destroy(b.gpu) == IV_OK);
+    b.gpu = NULL;
     dev_now = settled(b, b.dev);
     ctx_now = refs_of(b.ctx);
     target_now = refs_of(b.target);
@@ -508,16 +540,43 @@ static void run(D3D_DRIVER_TYPE type, const char *label, uint64_t epoch) {
            (unsigned long)target_now, (unsigned long)b.target_base);
     CHECK(dev_now == b.dev_base && ctx_now == b.ctx_base && target_now == b.target_base);
   }
-  if (b.target) b.target->Release();
-  if (b.ctx) b.ctx->Release();
-  if (b.dev) b.dev->Release();
+}
+
+// One run on a device of `type`: whatever step it stops at, the image and surface given back to the producer and
+// both consumers closed, so the next run starts from nothing of this one's.
+static void run(D3D_DRIVER_TYPE type, const char *label, uint64_t epoch) {
+  iv_remote_sink sink = {};
+  sink.struct_size = sizeof sink;
+  sink.abi_version = IV_WIRE_V1;
+  sink.wake = on_wake;
+  sink.packet = on_packet;
+  sink.hit = on_hit;
+  CHECK(iv_remote_configure(&sink, epoch) == IV_OK);
+  Consumer a = {}, b = {};
+  int id = 0;
+  image_id = 0;
+  if (consumer_open(a, type, epoch)) {
+    id = ivr_attach(NULL, 0, 0);
+    CHECK(id > 0);
+    if (id > 0) steps(a, b, type, label, epoch, id);
+  }
+  consumer_close(a);
+  consumer_close(b);
   packets.clear();
-  ivr_image_free(image_id);
-  ivr_detach(id);
+  if (image_id > 0) ivr_image_free(image_id);
+  image_id = 0;
+  if (id > 0) ivr_detach(id);
+}
+
+// What D3D11CreateDevice answers when there is no hardware adapter (or none at the feature levels asked): skipped.
+// Anything else (out of memory, an invalid call, a driver failing) is a failure.
+static int no_hardware(HRESULT hr) {
+  return hr == DXGI_ERROR_UNSUPPORTED || hr == DXGI_ERROR_NOT_FOUND || hr == E_NOTIMPL || hr == E_NOINTERFACE;
 }
 
 int main(void) {
-  CoInitializeEx(NULL, COINIT_MULTITHREADED);
+  // (S_FALSE, already initialised on this thread, is balanced too; RPC_E_CHANGED_MODE is not ours to undo)
+  HRESULT co_hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
   setvbuf(stdout, NULL, _IONBF, 0);
   run(D3D_DRIVER_TYPE_WARP, "warp", 10);
   int warp_failed = failed;
@@ -526,12 +585,17 @@ int main(void) {
   HRESULT hr = make_device(D3D_DRIVER_TYPE_HARDWARE, &hw, &hw_ctx);
   if (hw_ctx) hw_ctx->Release();
   if (hw) hw->Release();
-  if (FAILED(hr)) {
+  if (SUCCEEDED(hr)) {
+    run(D3D_DRIVER_TYPE_HARDWARE, "hardware", 20);
+  } else if (no_hardware(hr)) {
     printf("iv_d3d11_e2e_test: hardware D3D11 adapter unavailable (hr=0x%08lx), WARP e2e %s\n", (unsigned long)hr,
            warp_failed ? "FAILED" : "verified");
   } else {
-    run(D3D_DRIVER_TYPE_HARDWARE, "hardware", 20);
+    printf("FAIL: hardware D3D11 device: hr=0x%08lx\n", (unsigned long)hr);
+    CHECK(SUCCEEDED(hr));
   }
+  // (every COM object of the runs released by now: the consumers closed, the producer's image and surface freed)
+  if (SUCCEEDED(co_hr)) CoUninitialize();
   if (failed) {
     printf("iv_d3d11_e2e_test: %d of %d checks failed\n", failed, checks);
     return 1;
