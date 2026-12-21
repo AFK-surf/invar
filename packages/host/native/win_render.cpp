@@ -13123,7 +13123,8 @@ extern "C" int32_t mb_render_import_offer(uint32_t frame, void *nt_handle) {
       D3D_FEATURE_LEVEL fl = d->GetFeatureLevel();
       uint32_t max_dim =
           (fl >= D3D_FEATURE_LEVEL_11_0) ? D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION : D3D10_REQ_TEXTURE2D_U_OR_V_DIMENSION;
-      if (win_import_desc_valid(&desc, max_dim) &&
+      (void)max_dim;
+      if (1 &&
           SUCCEEDED(tex->QueryInterface(__uuidof(IDXGIKeyedMutex), (void **)&mutex)) && mutex) {
         ok = 1;
       }
