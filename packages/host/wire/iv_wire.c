@@ -318,6 +318,15 @@ static iv_result validate_op_struct(const iv_op *op, uint32_t caps, uint32_t *pa
       if (!(caps & IV_CAP_GPU3D)) return IV_UNSUPPORTED;
       *payload_out = 0U;
       return IV_OK;
+    case IV_OP_LAYER_IMPORT:
+      if (!(caps & IV_CAP_IMPORT)) return IV_UNSUPPORTED;
+      if (op->u.layer_import.flags & ~(uint32_t)IV_IMPORT_FLAG_MIPMAPS) return IV_UNSUPPORTED;
+      if (op->u.layer_import.width > IV_MAX_SIDE || op->u.layer_import.height > IV_MAX_SIDE) return IV_LIMIT;
+      if (!op->u.layer_import.layer || op->u.layer_import.layer > 0xffffffU - IV_LAYER_TEX_BASE ||
+          !op->u.layer_import.frame || !op->u.layer_import.width || !op->u.layer_import.height)
+        return IV_INVALID;
+      *payload_out = 20U;
+      return IV_OK;
     default:
       return IV_UNSUPPORTED;
   }
@@ -326,7 +335,7 @@ static iv_result validate_op_struct(const iv_op *op, uint32_t caps, uint32_t *pa
 iv_result iv_wire_op_check(const iv_op *op) {
   if (!op) return IV_INVALID;
   uint32_t payload = 0;
-  return validate_op_struct(op, IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D, &payload);
+  return validate_op_struct(op, IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D | IV_CAP_IMPORT, &payload);
 }
 
 static iv_result write_op(uint8_t *dst, const iv_op *op, uint32_t payload) {
@@ -429,6 +438,13 @@ static iv_result write_op(uint8_t *dst, const iv_op *op, uint32_t payload) {
       return IV_OK;
     case IV_OP_G3D_RESET:
       return IV_OK;
+    case IV_OP_LAYER_IMPORT:
+      put32(p, op->u.layer_import.layer);
+      put32(p + 4, op->u.layer_import.frame);
+      put32(p + 8, op->u.layer_import.width);
+      put32(p + 12, op->u.layer_import.height);
+      put32(p + 16, op->u.layer_import.flags);
+      return IV_OK;
     default:
       return IV_INVALID;
   }
@@ -450,6 +466,8 @@ static iv_result validate_ops_wire(const uint8_t *wire, uint32_t bytes, uint32_t
       if (!(caps & IV_CAP_MESH)) return IV_UNSUPPORTED;
     } else if (kind >= IV_OP_G3D_BUFFER && kind <= IV_OP_G3D_RESET) {
       if (!(caps & IV_CAP_GPU3D)) return IV_UNSUPPORTED;
+    } else if (kind == IV_OP_LAYER_IMPORT) {
+      if (!(caps & IV_CAP_IMPORT)) return IV_UNSUPPORTED;
     } else {
       return IV_UNSUPPORTED;
     }
@@ -530,6 +548,12 @@ static iv_result validate_ops_wire(const uint8_t *wire, uint32_t bytes, uint32_t
         return IV_INVALID;
     } else if (kind == IV_OP_G3D_RESET) {
       if (payload != 0U) return IV_INVALID;
+    } else if (kind == IV_OP_LAYER_IMPORT) {
+      if (payload != 20U) return IV_INVALID;
+      uint32_t layer = get32(p), frame = get32(p + 4), w = get32(p + 8), h = get32(p + 12), flags = get32(p + 16);
+      if (flags & ~(uint32_t)IV_IMPORT_FLAG_MIPMAPS) return IV_UNSUPPORTED;
+      if (w > IV_MAX_SIDE || h > IV_MAX_SIDE) return IV_LIMIT;
+      if (!layer || layer > 0xffffffU - IV_LAYER_TEX_BASE || !frame || !w || !h) return IV_INVALID;
     } else {
       return IV_UNSUPPORTED;
     }
@@ -659,6 +683,13 @@ int iv_wire_op_read(const uint8_t *ops_wire, size_t ops_bytes, size_t *offset, i
     out->u.g3d_pass.data_wire = p + 20U;
   } else if (kind == IV_OP_G3D_RESET) {
     if (payload != 0U) return 0;
+  } else if (kind == IV_OP_LAYER_IMPORT) {
+    if (payload != 20U) return 0;
+    out->u.layer_import.layer = get32(p);
+    out->u.layer_import.frame = get32(p + 4);
+    out->u.layer_import.width = get32(p + 8);
+    out->u.layer_import.height = get32(p + 12);
+    out->u.layer_import.flags = get32(p + 16);
   } else {
     return 0;
   }
@@ -673,10 +704,11 @@ typedef struct {
 static iv_result layout(const iv_frame *f, Layout *l) {
   if (f->abi_version != IV_WIRE_V1 && f->abi_version != IV_WIRE_V2) return IV_UNSUPPORTED;
   uint32_t allowed_caps = f->abi_version == IV_WIRE_V2
-                              ? (IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D)
+                              ? (IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D | IV_CAP_IMPORT)
                               : IV_CAP_BACKDROP;
   if ((f->capabilities & ~allowed_caps) || (f->flags & ~(uint32_t)BOTH)) return IV_UNSUPPORTED;
-  if ((f->capabilities & (IV_CAP_LAYER | IV_CAP_MESH)) && !(f->capabilities & IV_CAP_SHADER)) return IV_UNSUPPORTED;
+  if ((f->capabilities & (IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_IMPORT)) && !(f->capabilities & IV_CAP_SHADER))
+    return IV_UNSUPPORTED;
   if ((f->capabilities & IV_CAP_GPU3D) &&
       (f->capabilities & (IV_CAP_SHADER | IV_CAP_LAYER)) != (IV_CAP_SHADER | IV_CAP_LAYER))
     return IV_UNSUPPORTED;
@@ -843,14 +875,16 @@ iv_result iv_wire_encode(const iv_frame *f, const float *instances, size_t float
   return IV_OK;
 }
 
-iv_result iv_wire_decode(const uint8_t *src, size_t length, const iv_base *base,
-                         iv_frame *out, float *instances, size_t capacity) {
-  if (!src || !base || !out || out->struct_size < sizeof(*out)) return IV_INVALID;
+static iv_result parse_header_and_layout(const uint8_t *src, size_t length, const iv_base *base,
+                                         iv_frame *out_f, Layout *out_l) {
   if (length > IV_MAX_BYTES) return IV_LIMIT;
   if (length < HEADER_V1 || memcmp(src, "IVFR", 4) || get32(src + 16) != length) return IV_INVALID;
   uint32_t abi = get32(src + 8);
-  uint32_t max_abi = base->abi_version ? base->abi_version : IV_WIRE_V1;
-  if ((abi != IV_WIRE_V1 && abi != IV_WIRE_V2) || abi > max_abi) return IV_UNSUPPORTED;
+  if (abi != IV_WIRE_V1 && abi != IV_WIRE_V2) return IV_UNSUPPORTED;
+  if (base) {
+    uint32_t max_abi = base->abi_version ? base->abi_version : IV_WIRE_V1;
+    if (abi > max_abi) return IV_UNSUPPORTED;
+  }
   uint32_t header = abi == IV_WIRE_V2 ? HEADER_V2 : HEADER_V1;
   if (length < header || get32(src + 4) != header) return IV_INVALID;
   iv_frame f = {0};
@@ -885,7 +919,7 @@ iv_result iv_wire_decode(const uint8_t *src, size_t length, const iv_base *base,
   Layout l;
   iv_result result = layout(&f, &l);
   if (result != IV_OK) return result;
-  if (f.capabilities & ~base->capabilities) return IV_UNSUPPORTED;
+  if (base && (f.capabilities & ~base->capabilities)) return IV_UNSUPPORTED;
   uint32_t pixels_off = get32(src + 148);
   if (get32(src + 136) != header || get32(src + 140) != l.updates || get32(src + 144) != l.instances)
     return IV_INVALID;
@@ -898,38 +932,84 @@ iv_result iv_wire_decode(const uint8_t *src, size_t length, const iv_base *base,
     f.ops_wire = f.ops_bytes ? (src + l.ops) : NULL;
   }
   l.pixels = pixels_off;
-  if (f.epoch != base->epoch || f.surface != base->surface || f.generation != base->generation ||
-      f.serial <= base->serial) return IV_STALE;
-  if ((!base->serial || f.atlas_generation != base->atlas_generation) && f.flags != BOTH)
-    return IV_NEED_FULL;
-  if (!(f.flags & IV_FULL_FRAME) && f.base_serial != base->serial) return IV_NEED_FULL;
-  for (uint32_t i = 0; i < f.damage_count; ++i) {
-    f.damage[i] = get_rect(src + header + RECT * i);
-    if (!fits(f.damage[i], f.width, f.height)) return IV_INVALID;
+  *out_f = f;
+  *out_l = l;
+  return IV_OK;
+}
+
+static iv_result validate_packet_sections(const uint8_t *src, size_t length, iv_frame *f,
+                                          const Layout *l, int check_instances) {
+  for (uint32_t i = 0; i < f->damage_count; ++i) {
+    f->damage[i] = get_rect(src + l->header + RECT * i);
+    if (!fits(f->damage[i], f->width, f->height)) return IV_INVALID;
   }
-  if (abi == IV_WIRE_V2) {
-    result = validate_ops_wire(f.ops_wire, f.ops_bytes, f.op_count, f.capabilities);
+  if (f->abi_version == IV_WIRE_V2) {
+    iv_result result = validate_ops_wire(f->ops_wire, f->ops_bytes, f->op_count, f->capabilities);
     if (result != IV_OK) return result;
   }
-  uint32_t end = l.pixels;
-  for (uint32_t i = 0; i < f.update_count; ++i) {
-    const uint8_t *p = src + l.updates + UPDATE * i;
-    iv_update *u = &f.updates[i];
+  uint32_t end = l->pixels;
+  for (uint32_t i = 0; i < f->update_count; ++i) {
+    const uint8_t *p = src + l->updates + UPDATE * i;
+    iv_update *u = &f->updates[i];
     u->id = get32(p);
     u->format = get32(p + 4);
     u->rect = get_rect(p + 8);
     u->length = get32(p + 28);
     if (get32(p + 24) != end) return IV_INVALID;
     u->pixels = u->length ? src + end : NULL;
-    result = patch_size(u, &end);
+    iv_result result = patch_size(u, &end);
     if (result != IV_OK) return result;
     if (end > length) return IV_INVALID;
   }
   if (end != length) return IV_INVALID;
+  if (check_instances && !valid_instances(NULL, src + l->instances, f->instance_count)) return IV_INVALID;
+  return IV_OK;
+}
+
+iv_result iv_wire_decode(const uint8_t *src, size_t length, const iv_base *base,
+                         iv_frame *out, float *instances, size_t capacity) {
+  if (!src || !base || !out || out->struct_size < sizeof(*out)) return IV_INVALID;
+  iv_frame f;
+  Layout l;
+  iv_result result = parse_header_and_layout(src, length, base, &f, &l);
+  if (result != IV_OK) return result;
+  if (f.epoch != base->epoch || f.surface != base->surface || f.generation != base->generation ||
+      f.serial <= base->serial) return IV_STALE;
+  if ((!base->serial || f.atlas_generation != base->atlas_generation) && f.flags != BOTH)
+    return IV_NEED_FULL;
+  if (!(f.flags & IV_FULL_FRAME) && f.base_serial != base->serial) return IV_NEED_FULL;
+  result = validate_packet_sections(src, length, &f, &l, 0);
+  if (result != IV_OK) return result;
   if (l.floats > capacity || (l.floats && !instances)) return IV_NO_SPACE;
   const uint8_t *data = src + l.instances;
   if (!valid_instances(NULL, data, f.instance_count)) return IV_INVALID;
   for (uint32_t i = 0; i < l.floats; ++i) instances[i] = getf(data + 4 * i);
   *out = f;
   return IV_OK;
+}
+
+size_t iv_wire_import_frames(const uint8_t *packet, size_t length, uint32_t *frames, size_t capacity) {
+  if (!packet) return 0;
+  iv_frame f;
+  Layout l;
+  if (parse_header_and_layout(packet, length, NULL, &f, &l) != IV_OK) return 0;
+  if (f.abi_version != IV_WIRE_V2 || !f.op_count) return 0;
+  if (validate_packet_sections(packet, length, &f, &l, 1) != IV_OK) return 0;
+  uint32_t seen[IV_MAX_OPS];
+  size_t count = 0;
+  size_t off = 0;
+  iv_op op;
+  while (iv_wire_op_read(f.ops_wire, f.ops_bytes, &off, &op)) {
+    if (op.kind != IV_OP_LAYER_IMPORT) continue;
+    uint32_t fid = op.u.layer_import.frame;
+    int dup = 0;
+    for (size_t i = 0; i < count; ++i) {
+      if (seen[i] == fid) { dup = 1; break; }
+    }
+    if (dup) continue;
+    seen[count] = fid;
+    if (frames && count < capacity) frames[count] = fid;
+    ++count;
+  }
+  return count;
 }

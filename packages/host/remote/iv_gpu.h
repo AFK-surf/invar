@@ -30,11 +30,18 @@ typedef struct {
 } iv_gpu_device;
 
 typedef struct {
+  uint32_t frame;
+  void *texture;  // Metal: id<MTLTexture>
+} iv_gpu_import;
+
+typedef struct {
   uint32_t struct_size, backend, surface, slot, backdrop_id;
   union {
     struct { void *buffer, *target, *backdrop; } metal;
     struct { void *context, *target, *backdrop; } d3d11;
   } native;
+  uint32_t import_count;          // optional (checked via struct_size): textures lent to this pass, at most IV_MAX_IMPORTS
+  const iv_gpu_import *imports;
 } iv_gpu_pass;
 
 typedef struct {
@@ -91,9 +98,30 @@ iv_result iv_gpu_unbind(iv_gpu *gpu, uint32_t surface, uint64_t generation);
 // not fail the op, but emit a soft IV_OP_FAIL_LAYER_INPUT_MISSING record (reading
 // a never-written layer is an application error and may trigger throttled resets).
 // Target allocation, budget, pending, and internal failures across SHADER_RUN,
-// LAYER_RENDER, and MESH_DRAW remove the existing target, report unified
+// LAYER_RENDER, MESH_DRAW, and LAYER_IMPORT remove the existing target, report unified
 // IV_OP_FAIL_LAYER_* records with the op's sequence number, and do not fail the
 // packet.
+// Enabling IV_CAP_IMPORT (requires IV_WIRE_V2 and IV_CAP_SHADER) allows
+// IV_OP_LAYER_IMPORT, which copies a lent embedder texture into a service-scoped
+// 8-bit BGRA target layer. Embedder contract for IV_CAP_IMPORT:
+// 1. Grant IV_CAP_IMPORT on both ends (requires IV_WIRE_V2 and IV_CAP_SHADER).
+// 2. When a frame is ready, pass its process-unique immutable frame ID (in
+//    1..2^31-1, as the app-side entry takes signed 32-bit Int and rejects <= 0)
+//    and pixel dimensions to the app; do not mutate the texture until released.
+// 3. Call iv_wire_import_frames on each packet and pass any still-held frames in
+//    iv_gpu_pass.imports (distinct non-zero frame IDs, non-null textures, at most
+//    IV_MAX_IMPORTS = 8; malformed import lists fail the whole pass with IV_INVALID).
+// 4. Each lent texture must be on the same MTLDevice, 2D, BGRA8Unorm, sampleable,
+//    tracked (not MTLHazardTrackingModeUntracked), premultiplied sRGB with top-left
+//    origin, and must not alias the pass target, backdrop, or target layer. Ensure
+//    prior writes are visible (already completed or synchronized on the pass command
+//    buffer) and keep read access valid until the carrying pass's lease retires.
+//    Missing, wrong-sized, or unusable textures are soft op failures
+//    (IV_OP_FAIL_LAYER_IMPORT, aux = frame) and leave the target untouched.
+// 5. Release a frame once the app reports completion (or after an embedder timeout).
+// 6. After a device restart (new epoch), invalidate all previous frames.
+// 7. Deliver device reports in order without loss after committing the command
+//    buffer; if reports cannot be delivered, restart with a newer epoch.
 // Shader programs (IV_MAX_PROGRAMS = 256) and target layers
 // (IV_MAX_LAYERS = 256) are service-scoped (epoch-scoped), shared across bound
 // surfaces, preserved across IV_FULL_RESOURCES and any surface bind/unbind

@@ -54,6 +54,9 @@ extern "C" fn mesh_sync(enabled : Int) -> Unit = "ivr_mesh_sync" {
 extern "C" fn gpu3d_sync(enabled : Int) -> Unit = "ivr_gpu3d_sync" {
   if cb.installed { sync_gpu3d_hooks(enabled != 0) }
 }
+extern "C" fn import_sync(enabled : Int) -> Unit = "ivr_import_sync" {
+  if cb.installed { sync_import_hooks(enabled != 0) }
+}
 
 pub fn available() -> Bool { true }
 
@@ -103,6 +106,8 @@ extern "C" fn shader_supported() -> Int = "ivr_shader_supported"
 extern "C" fn layer_supported() -> Int = "ivr_layer_supported"
 extern "C" fn layer_render_supported() -> Int = "ivr_layer_render_supported"
 extern "C" fn mesh_supported() -> Int = "ivr_mesh_supported"
+extern "C" fn import_supported() -> Int = "ivr_import_supported"
+extern "C" fn layer_import(wid : Int, frame : Int, layer : Int, w : Int, h : Int, flags : Int) -> Int = "ivr_layer_import"
 extern "C" fn gpu3d_enabled() -> Int = "ivr_gpu3d_enabled"
 extern "C" fn gpu3d_caps() -> Int = "ivr_gpu3d_caps"
 extern "C" fn gpu3d_buffer_create(wid : Int, id : Int, usage : Int, data : Ptr, len : Int) -> Int = "ivr_gpu3d_buffer_create"
@@ -252,6 +257,19 @@ fn sync_gpu3d_hooks(enabled : Bool) -> Unit {
   }
 }
 
+fn sync_import_hooks(enabled : Bool) -> Unit {
+  if enabled {
+    hostapi::set_layer_import_hooks(
+      fn() { import_supported() != 0 },
+      fn(frame, layer_id, width, height, mipmaps) {
+        layer_import(ui::current_window_id(), frame, layer_id, width, height, bit(mipmaps))
+      },
+    )
+  } else {
+    hostapi::reset_layer_import_hooks()
+  }
+}
+
 pub fn install() -> Unit {
   let h = hostapi::Host::noop()
   let ext = hostapi::HostExt::noop()
@@ -371,6 +389,7 @@ pub fn install() -> Unit {
   sync_shader_hooks(shader_supported() != 0)
   sync_mesh_hook(mesh_supported() != 0)
   sync_gpu3d_hooks(gpu3d_enabled() != 0)
+  sync_import_hooks(import_supported() != 0)
 }
 
 pub extern "C" fn iv_remote_attach(parent : Ptr, label : Ptr, clear : Int) -> Int {

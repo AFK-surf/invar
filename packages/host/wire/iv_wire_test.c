@@ -680,7 +680,7 @@ static void v2_ops(void) {
     static uint8_t rg3d[64];
     uint32_t rng = 0x12345678U;
     iv_frame rf = f;
-    rf.capabilities = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D;
+    rf.capabilities = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D | IV_CAP_IMPORT;
     rf.update_count = 0;
     rf.instance_count = 0;
     rf.op_count = 1;
@@ -688,7 +688,7 @@ static void v2_ops(void) {
     for (int iter = 0; iter < 1000; ++iter) {
       rng = rng * 1664525U + 1013904223U;
       iv_op rop = {0};
-      uint32_t kind = rng % 16;
+      uint32_t kind = rng % 17;
       rop.kind = kind;
       if (kind == IV_OP_PROGRAM) {
         rop.u.program.id = (rng >> 4) % 5;
@@ -782,6 +782,13 @@ static void v2_ops(void) {
         rop.u.g3d_pass.flags = (rng >> 12) % 3;
         rop.u.g3d_pass.length = ((rng >> 14) % 7) == 0 ? IV_G3D_PASS_MAX + 1 : ((rng >> 17) % 32);
         rop.u.g3d_pass.data = ((rng >> 23) & 7) == 0 ? NULL : rg3d;
+      } else if (kind == IV_OP_LAYER_IMPORT) {
+        uint32_t lsel = (rng >> 4) % 4;
+        rop.u.layer_import.layer = lsel == 0 ? 0 : (lsel == 3 ? 0xffffffU - IV_LAYER_TEX_BASE + 1 : lsel);
+        rop.u.layer_import.frame = (rng >> 6) % 5;
+        rop.u.layer_import.width = ((rng >> 9) % 5) == 0 ? 0 : (((rng >> 11) % 7) == 0 ? IV_MAX_SIDE + 1 : 32);
+        rop.u.layer_import.height = ((rng >> 14) % 5) == 0 ? 0 : (((rng >> 16) % 7) == 0 ? IV_MAX_SIDE + 1 : 16);
+        rop.u.layer_import.flags = (rng >> 19) % 3;
       }
       iv_result chk = iv_wire_op_check(&rop);
       rf.ops = &rop;
@@ -1453,6 +1460,158 @@ static void v2_gpu3d_ops(void) {
   }
 }
 
+static void v2_import_ops(void) {
+  static uint8_t pkt[4096], copy[4096];
+  float inst[IV_INSTANCE_FLOATS] = {0};
+  float out_inst[IV_INSTANCE_FLOATS] = {0};
+  inst[2] = 10; inst[3] = 10; inst[5] = 0; inst[11] = 1;
+
+  iv_op imp = {
+      .kind = IV_OP_LAYER_IMPORT,
+      .u.layer_import = {.layer = 7, .frame = 42, .width = 64, .height = 48, .flags = IV_IMPORT_FLAG_MIPMAPS},
+  };
+  assert(iv_wire_op_check(&imp) == IV_OK);
+
+  // Struct validation failures.
+  iv_op bad = imp; bad.u.layer_import.layer = 0;
+  assert(iv_wire_op_check(&bad) == IV_INVALID);
+  bad = imp; bad.u.layer_import.layer = 0xffffffU - IV_LAYER_TEX_BASE + 1;
+  assert(iv_wire_op_check(&bad) == IV_INVALID);
+  bad = imp; bad.u.layer_import.frame = 0;
+  assert(iv_wire_op_check(&bad) == IV_INVALID);
+  bad = imp; bad.u.layer_import.width = 0;
+  assert(iv_wire_op_check(&bad) == IV_INVALID);
+  bad = imp; bad.u.layer_import.height = 0;
+  assert(iv_wire_op_check(&bad) == IV_INVALID);
+  bad = imp; bad.u.layer_import.width = IV_MAX_SIDE + 1;
+  assert(iv_wire_op_check(&bad) == IV_LIMIT);
+  bad = imp; bad.u.layer_import.height = IV_MAX_SIDE + 1;
+  assert(iv_wire_op_check(&bad) == IV_LIMIT);
+  bad = imp; bad.u.layer_import.flags = 2;
+  assert(iv_wire_op_check(&bad) == IV_UNSUPPORTED);
+
+  iv_frame f = {
+      .struct_size = sizeof(f),
+      .abi_version = IV_WIRE_V2,
+      .capabilities = IV_CAP_SHADER | IV_CAP_IMPORT,
+      .flags = IV_FULL_FRAME | IV_FULL_RESOURCES,
+      .epoch = 1, .generation = 1, .serial = 1,
+      .surface = 1, .slot = 0, .atlas_generation = 1,
+      .width = 64, .height = 64, .scale = 1.0f,
+      .logical_width = 64.0f, .logical_height = 64.0f,
+      .clear = {0, 0, 0, 1},
+      .instance_count = 1,
+      .op_count = 1,
+      .ops_first_seq = 1,
+      .ops = &imp,
+  };
+  size_t n = 0;
+
+  // IV_CAP_IMPORT without IV_CAP_SHADER must be rejected.
+  iv_frame no_shader = f;
+  no_shader.capabilities = IV_CAP_IMPORT;
+  no_shader.op_count = 0; no_shader.ops_first_seq = 0; no_shader.ops = NULL;
+  assert(iv_wire_encode(&no_shader, inst, IV_INSTANCE_FLOATS, pkt, sizeof(pkt), &n) == IV_UNSUPPORTED);
+
+  // IV_OP_LAYER_IMPORT without IV_CAP_IMPORT must be rejected on encode.
+  iv_frame no_imp_cap = f;
+  no_imp_cap.capabilities = IV_CAP_SHADER;
+  assert(iv_wire_encode(&no_imp_cap, inst, IV_INSTANCE_FLOATS, pkt, sizeof(pkt), &n) == IV_UNSUPPORTED);
+
+  // Round-trip encode + decode + op_read.
+  assert(iv_wire_encode(&f, inst, IV_INSTANCE_FLOATS, pkt, sizeof(pkt), &n) == IV_OK);
+
+  iv_base base_no_imp = {.epoch = 1, .generation = 1, .serial = 0, .surface = 1, .atlas_generation = 1,
+                         .capabilities = IV_CAP_SHADER, .abi_version = IV_WIRE_V2};
+  iv_frame out = {.struct_size = sizeof(out)};
+  assert(iv_wire_decode(pkt, n, &base_no_imp, &out, out_inst, IV_INSTANCE_FLOATS) == IV_UNSUPPORTED);
+  // Forged packet with header IV_CAP_IMPORT cleared carrying IV_OP_LAYER_IMPORT.
+  memcpy(copy, pkt, n);
+  put(copy + 12, IV_CAP_SHADER);
+  assert(iv_wire_decode(copy, n, &base_no_imp, &out, out_inst, IV_INSTANCE_FLOATS) == IV_UNSUPPORTED);
+  assert(iv_wire_import_frames(copy, n, NULL, 0) == 0);
+
+  iv_base base_ok = base_no_imp;
+  base_ok.capabilities = IV_CAP_SHADER | IV_CAP_IMPORT;
+  out.struct_size = sizeof(out);
+  assert(iv_wire_decode(pkt, n, &base_ok, &out, out_inst, IV_INSTANCE_FLOATS) == IV_OK);
+  assert(out.op_count == 1 && out.ops_first_seq == 1 && out.ops_bytes == 28);
+  size_t off = 0;
+  iv_op dec = {0};
+  assert(iv_wire_op_read(out.ops_wire, out.ops_bytes, &off, &dec) == 1);
+  assert(dec.kind == IV_OP_LAYER_IMPORT && dec.u.layer_import.layer == 7 &&
+         dec.u.layer_import.frame == 42 && dec.u.layer_import.width == 64 &&
+         dec.u.layer_import.height == 48 && dec.u.layer_import.flags == IV_IMPORT_FLAG_MIPMAPS);
+  assert(iv_wire_op_read(out.ops_wire, out.ops_bytes, &off, &dec) == 0);
+
+  // Wire-level invalid field checks.
+  uint32_t ops_off = (uint32_t)pkt[156] | ((uint32_t)pkt[157] << 8) |
+                     ((uint32_t)pkt[158] << 16) | ((uint32_t)pkt[159] << 24);
+  memcpy(copy, pkt, n); put(copy + ops_off + 8 + 0, 0U);  // layer == 0
+  assert(iv_wire_decode(copy, n, &base_ok, &out, out_inst, IV_INSTANCE_FLOATS) == IV_INVALID);
+  assert(iv_wire_import_frames(copy, n, NULL, 0) == 0);
+  memcpy(copy, pkt, n); put(copy + ops_off + 8 + 4, 0U);  // frame == 0
+  assert(iv_wire_decode(copy, n, &base_ok, &out, out_inst, IV_INSTANCE_FLOATS) == IV_INVALID);
+  assert(iv_wire_import_frames(copy, n, NULL, 0) == 0);
+  memcpy(copy, pkt, n); put(copy + ops_off + 8 + 8, IV_MAX_SIDE + 1);  // width > max
+  assert(iv_wire_decode(copy, n, &base_ok, &out, out_inst, IV_INSTANCE_FLOATS) == IV_LIMIT);
+  memcpy(copy, pkt, n); put(copy + ops_off + 8 + 16, 2U);  // unknown flag
+  assert(iv_wire_decode(copy, n, &base_ok, &out, out_inst, IV_INSTANCE_FLOATS) == IV_UNSUPPORTED);
+
+  // iv_wire_import_frames: 0 imports, 1 import, multiple imports with duplicate, capacity < count,
+  // truncated packet, V1 packet, NULL packet.
+  assert(iv_wire_import_frames(NULL, 0, NULL, 0) == 0);
+  uint32_t fbuf[8] = {0};
+  assert(iv_wire_import_frames(pkt, n, fbuf, 8) == 1 && fbuf[0] == 42);
+  for (size_t cut = 0; cut < n; ++cut) assert(iv_wire_import_frames(pkt, cut, fbuf, 8) == 0);
+
+  // 0 imports (V2 with only LAYER_DROP).
+  iv_op drop = {.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = 7}};
+  iv_frame f0 = f; f0.ops = &drop;
+  assert(iv_wire_encode(&f0, inst, IV_INSTANCE_FLOATS, pkt, sizeof(pkt), &n) == IV_OK);
+  assert(iv_wire_import_frames(pkt, n, fbuf, 8) == 0);
+
+  // V1 packet -> 0.
+  iv_frame fv1 = f;
+  fv1.abi_version = IV_WIRE_V1; fv1.capabilities = 0; fv1.op_count = 0; fv1.ops_first_seq = 0; fv1.ops = NULL;
+  assert(iv_wire_encode(&fv1, inst, IV_INSTANCE_FLOATS, pkt, sizeof(pkt), &n) == IV_OK);
+  assert(iv_wire_import_frames(pkt, n, fbuf, 8) == 0);
+
+  // Multiple imports with duplicate frame 100 appearing twice: distinct order [100, 200, 300].
+  iv_op multi[5] = {
+      {.kind = IV_OP_LAYER_IMPORT, .u.layer_import = {.layer = 1, .frame = 100, .width = 16, .height = 16, .flags = 0}},
+      {.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = 9}},
+      {.kind = IV_OP_LAYER_IMPORT, .u.layer_import = {.layer = 2, .frame = 200, .width = 32, .height = 32, .flags = 0}},
+      {.kind = IV_OP_LAYER_IMPORT, .u.layer_import = {.layer = 3, .frame = 100, .width = 16, .height = 16, .flags = 0}},
+      {.kind = IV_OP_LAYER_IMPORT, .u.layer_import = {.layer = 4, .frame = 300, .width = 8, .height = 8, .flags = 1}},
+  };
+  iv_frame fm = f; fm.op_count = 5; fm.ops = multi;
+  assert(iv_wire_encode(&fm, inst, IV_INSTANCE_FLOATS, pkt, sizeof(pkt), &n) == IV_OK);
+  memset(fbuf, 0, sizeof(fbuf));
+  assert(iv_wire_import_frames(pkt, n, fbuf, 8) == 3);
+  assert(fbuf[0] == 100 && fbuf[1] == 200 && fbuf[2] == 300 && fbuf[3] == 0);
+  // Capacity smaller than distinct count: writes only `capacity`, returns total distinct count (3).
+  uint32_t small[2] = {0, 0};
+  assert(iv_wire_import_frames(pkt, n, small, 2) == 3);
+  assert(small[0] == 100 && small[1] == 200);
+  assert(iv_wire_import_frames(pkt, n, NULL, 0) == 3);
+
+  // Invalid instance data (NaN float) in an otherwise valid import packet with an update
+  // (so header offset 140 != 144) -> iv_wire_import_frames returns 0.
+  uint8_t px4[4] = {10, 20, 30, 255};
+  iv_frame fu = fm;
+  fu.update_count = 1;
+  fu.updates[0] = (iv_update){1, IV_BGRA8_PREMUL, {0, 0, 1, 1}, sizeof(px4), px4};
+  assert(iv_wire_encode(&fu, inst, IV_INSTANCE_FLOATS, copy, sizeof(copy), &n) == IV_OK);
+  uint32_t upd_off = (uint32_t)copy[140] | ((uint32_t)copy[141] << 8) |
+                     ((uint32_t)copy[142] << 16) | ((uint32_t)copy[143] << 24);
+  uint32_t inst_off = (uint32_t)copy[144] | ((uint32_t)copy[145] << 8) |
+                      ((uint32_t)copy[146] << 16) | ((uint32_t)copy[147] << 24);
+  assert(inst_off > upd_off);
+  put(copy + inst_off, 0x7fc00000U);  // quiet NaN
+  assert(iv_wire_import_frames(copy, n, fbuf, 8) == 0);
+}
+
 int main(void) {
   round_trip();
   malformed();
@@ -1463,6 +1622,7 @@ int main(void) {
   limits();
   v2_ops();
   v2_gpu3d_ops();
+  v2_import_ops();
   puts("iv_wire_test: ok");
   return 0;
 }

@@ -295,6 +295,11 @@ struct LayerReadAsyncHooks {
   mut cancel : (Int) -> Unit
 }
 
+struct LayerImportHooks {
+  mut supported : () -> Bool
+  mut start : (Int, Int, Int, Int, Bool) -> Int
+}
+
 struct TiltHooks {
   mut start : () -> Bool
   mut stop : () -> Unit
@@ -417,6 +422,17 @@ fn layer_read_async_hooks_noop() -> LayerReadAsyncHooks {
   }
 }
 
+fn noop_layer_import(_frame : Int, _layer_id : Int, _width : Int, _height : Int, _mipmaps : Bool) -> Int {
+  0
+}
+
+fn layer_import_hooks_noop() -> LayerImportHooks {
+  LayerImportHooks::{
+    supported: noop_false,
+    start: noop_layer_import,
+  }
+}
+
 fn mic_hooks_noop() -> MicHooks {
   MicHooks::{
     start: noop_false_int,
@@ -468,6 +484,7 @@ struct SavedExtHooks {
   mut mesh_hook : Option[MeshHooks]
   mut gpu3d_hooks : Option[Gpu3dHooks]
   mut layer_read_hook : Option[(LayerReadHooks, LayerReadAsyncHooks)]
+  mut layer_import_hooks : Option[LayerImportHooks]
   mut window_overlay_hooks : Option[WindowOverlayHooks]
   mut desktop_system_hooks : Option[DesktopSystemHooks]
   mut browser_cookie_hooks : Option[BrowserCookieHooks]
@@ -484,6 +501,7 @@ let saved_ext : SavedExtHooks = SavedExtHooks::{
   mesh_hook: None,
   gpu3d_hooks: None,
   layer_read_hook: None,
+  layer_import_hooks: None,
   window_overlay_hooks: None,
   desktop_system_hooks: None,
   browser_cookie_hooks: None,
@@ -532,6 +550,7 @@ let mic_hooks : MicHooks = mic_hooks_noop()
 let mic_pcm_hook : MicPcmHook = mic_pcm_hook_noop()
 let layer_read_hooks : LayerReadHooks = layer_read_hooks_noop()
 let layer_read_async_hooks : LayerReadAsyncHooks = layer_read_async_hooks_noop()
+let layer_import_hooks : LayerImportHooks = layer_import_hooks_noop()
 let tilt_hooks : TiltHooks = tilt_hooks_noop()
 let midi_hooks : MidiHooks = midi_hooks_noop()
 
@@ -630,6 +649,10 @@ pub let outside_layer_read : Int = 26
 /// `id` is the layer id (`0`: any layer), `state` is `0`. `ui` asks again for what it cached on that layer,
 /// so its flat fallbacks run on the next paint. Apps are not told: they get the later `outside_gpu_reset`.
 pub let outside_layer_lost : Int = 27
+
+/// Outside-event kind (`28`) posted by hosts when an asynchronous embedder texture import settles
+/// (`id` = request id, `state` = `1` applied / `0` did not apply).
+pub let outside_layer_import : Int = 28
 
 /// Installs the active microphone amplitude & frequency-band hooks alongside `HostExt`.
 pub fn set_mic_hooks(
@@ -884,6 +907,39 @@ pub fn restore_layer_read_hook() -> Unit {
   layer_read_async_hooks.request = saved_layer_read_async_hooks.request
   layer_read_async_hooks.take = saved_layer_read_async_hooks.take
   layer_read_async_hooks.cancel = saved_layer_read_async_hooks.cancel
+}
+
+/// Installs the active embedder GPU texture import hooks (`supported`, `start`) alongside `HostExt`.
+/// Hook contract: `start` must return before delivering `outside_layer_import` for that request id
+/// (never invoke `outside_layer_import` synchronously inside `start`).
+pub fn set_layer_import_hooks(
+  supported : () -> Bool,
+  start : (Int, Int, Int, Int, Bool) -> Int,
+) -> Unit {
+  layer_import_hooks.supported = supported
+  layer_import_hooks.start = start
+}
+
+/// Resets embedder GPU texture import hooks to no-ops (also called automatically by `set_host_ext`).
+pub fn reset_layer_import_hooks() -> Unit {
+  layer_import_hooks.supported = noop_false
+  layer_import_hooks.start = noop_layer_import
+}
+
+/// Saves the currently installed embedder GPU texture import hooks so a test harness can restore them after `set_host_ext`.
+pub fn save_layer_import_hooks() -> Unit {
+  saved_ext.layer_import_hooks = Some(LayerImportHooks::{
+    supported: layer_import_hooks.supported,
+    start: layer_import_hooks.start,
+  })
+}
+
+/// Restores embedder GPU texture import hooks previously captured by `save_layer_import_hooks` (if any).
+pub fn restore_layer_import_hooks() -> Unit {
+  guard saved_ext.layer_import_hooks is Some(saved_layer_import_hooks) else { return }
+  saved_ext.layer_import_hooks = None
+  layer_import_hooks.supported = saved_layer_import_hooks.supported
+  layer_import_hooks.start = saved_layer_import_hooks.start
 }
 
 fn window_overlay_hooks_noop() -> WindowOverlayHooks {
@@ -2183,6 +2239,7 @@ pub fn set_host_ext(ext : HostExt) -> Unit {
   reset_gpu3d_hooks()
   reset_mic_hooks()
   reset_layer_read_hook()
+  reset_layer_import_hooks()
   reset_tilt_hooks()
   reset_midi_hooks()
   reset_window_overlay_hooks()
@@ -2320,6 +2377,29 @@ pub fn layer_read_rgba_cancel(req_id : Int) -> Unit {
     return
   }
   (layer_read_async_hooks.cancel)(req_id)
+}
+
+/// Whether the active host supports importing an embedder-provided GPU texture into an offscreen layer.
+pub fn layer_import_supported() -> Bool {
+  (layer_import_hooks.supported)()
+}
+
+/// Starts an asynchronous GPU texture import of embedder `frame` (in `1..2^31-1`, `width x height`) into offscreen
+/// layer `layer_id`. Returns a positive request id (`> 0`, unique within the process) if accepted, or `0` on invalid
+/// arguments or rejection. Completion arrives asynchronously via `outside_layer_import` (after `start` returns;
+/// state `0` also covers unknown outcomes) unless `layer_destroy` is called first, in which case the host mutes the
+/// event and `ui` settles locally.
+pub fn layer_import(
+  frame : Int,
+  layer_id : Int,
+  width : Int,
+  height : Int,
+  mipmaps~ : Bool = false,
+) -> Int {
+  if frame <= 0 || layer_id <= 0 || width <= 0 || height <= 0 {
+    return 0
+  }
+  (layer_import_hooks.start)(frame, layer_id, width, height, mipmaps)
 }
 
 /// Compiles and caches a custom fragment shader under `id` (`> 0`).

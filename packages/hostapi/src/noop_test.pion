@@ -35,6 +35,8 @@ fn check_saved_callbacks(installed : Bool) -> Unit {
   debug_assert((mesh_hooks.draw_batch)(1, 0, 0, false, floats, 0, ints, 0, floats, 0) == installed, "mesh")
   debug_assert((layer_read_hooks.read_rgba)(1, bytes, 0) == code, "layer")
   debug_assert((layer_read_async_hooks.request)(1) == code, "async layer")
+  debug_assert((layer_import_hooks.supported)() == installed, "layer import supported")
+  debug_assert((layer_import_hooks.start)(1, 1, 1, 1, false) == code, "layer import start")
   debug_assert((window_overlay_hooks.window_level_supported)() == installed, "overlay")
   debug_assert((window_overlay_hooks.window_overlay_supported)() == installed, "overlay_window")
   debug_assert((window_overlay_hooks.window_overlay_below_supported)() == installed, "overlay_below")
@@ -57,6 +59,8 @@ test "all hook snapshots survive reset and can only be restored once" {
   mesh_hooks.draw_batch = fn(_, _, _, _, _, _, _, _, _, _) { true }
   layer_read_hooks.read_rgba = fn(_, _, _) { 7 }
   layer_read_async_hooks.request = fn(_) { 7 }
+  layer_import_hooks.supported = fn() { true }
+  layer_import_hooks.start = fn(_, _, _, _, _) { 7 }
   window_overlay_hooks.window_level_supported = fn() { true }
   window_overlay_hooks.window_overlay_supported = fn() { true }
   window_overlay_hooks.window_overlay_below_supported = fn() { true }
@@ -71,6 +75,7 @@ test "all hook snapshots survive reset and can only be restored once" {
   save_shader_hooks()
   save_mesh_hook()
   save_layer_read_hook()
+  save_layer_import_hooks()
   save_window_overlay_hooks()
   save_desktop_system_hooks()
   save_browser_cookie_hooks()
@@ -83,6 +88,7 @@ test "all hook snapshots survive reset and can only be restored once" {
     reset_shader_hooks()
     reset_mesh_hook()
     reset_layer_read_hook()
+    reset_layer_import_hooks()
     reset_window_overlay_hooks()
     reset_desktop_system_hooks()
     reset_browser_cookie_hooks()
@@ -96,6 +102,7 @@ test "all hook snapshots survive reset and can only be restored once" {
     restore_shader_hooks()
     restore_mesh_hook()
     restore_layer_read_hook()
+    restore_layer_import_hooks()
     restore_window_overlay_hooks()
     restore_desktop_system_hooks()
     restore_browser_cookie_hooks()

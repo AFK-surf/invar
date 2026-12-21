@@ -30,6 +30,7 @@ extern void ivr_state(int);
 extern void ivr_shader_sync(int);
 extern void ivr_mesh_sync(int);
 extern void ivr_gpu3d_sync(int);
+extern void ivr_import_sync(int);
 
 #include "../../host/native/gpu3d_exec.h"
 
@@ -71,6 +72,21 @@ enum {
 }
 @end
 @implementation IVQueuedOp
+@end
+
+// One entry per unacknowledged IV_OP_LAYER_IMPORT, oldest first. It leaves when its op is acknowledged or the
+// device restarts. Destroying the layer only mutes it: the op is still queued, and counting muted entries keeps
+// the import ops of one packet within what one pass can lend.
+@interface IVImport : NSObject {
+ @public
+  int request;
+  int state;
+  uint64_t seq;
+  uint32_t layer;
+  BOOL muted;
+}
+@end
+@implementation IVImport
 @end
 
 @class IVElement;
@@ -148,6 +164,13 @@ static size_t unacked_g3d_upload_bytes;
 static uint64_t g3d_reset_seq;
 static uint32_t g3d_runtime_caps;
 static NSMutableArray<IVQueuedOp *> *unacked_ops;
+static NSMutableArray<IVImport *> *imports_pending;
+// Results decided but not told yet, oldest first. The only place such an entry lives: whatever a listener does
+// (restart, reconfigure, destroy a layer, import again) finds it here.
+static NSMutableArray<IVImport *> *imports_settling;
+static int import_next_request;  // never reset, so a late result cannot meet a newer request
+static BOOL epoch_ops_sent;      // YES once any op has been sent in the current epoch
+static uint64_t stream_gen;      // bumped whenever the op stream starts over (restart or configure)
 static NSMutableSet<NSNumber *> *owed_surfaces;
 static BOOL owed_timer_armed;
 static uint64_t owed_timer_gen, owed_last_acked_seq, owed_timer_fires, owed_timer_stale_fires;
@@ -288,6 +311,10 @@ static BOOL gpu3d_enabled(void) {
              (IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_GPU3D);
 }
 
+static BOOL import_enabled(void) {
+  return sink.abi_version >= IV_WIRE_V2 && (sink_caps & IV_CAP_SHADER) != 0 && (sink_caps & IV_CAP_IMPORT) != 0;
+}
+
 static uint32_t rd32_le(const uint8_t *p);
 
 static BOOL is_layer_write_op(const iv_op *op, uint32_t *target_layer_out, BOOL *overwrites_out) {
@@ -295,6 +322,7 @@ static BOOL is_layer_write_op(const iv_op *op, uint32_t *target_layer_out, BOOL 
   uint32_t layer = 0;
   BOOL overwrites = YES;
   if (op->kind == IV_OP_SHADER_RUN) layer = op->u.shader_run.layer;
+  else if (op->kind == IV_OP_LAYER_IMPORT) layer = op->u.layer_import.layer;
   else if (op->kind == IV_OP_LAYER_RENDER) layer = op->u.layer_render.layer;
   else if (op->kind == IV_OP_MESH_DRAW) {
     layer = op->u.mesh_draw.layer;
@@ -520,6 +548,7 @@ static size_t op_wire_size(const iv_op *op) {
   if (op->kind == IV_OP_G3D_PIPELINE_DROP) return 8U + 4U;
   if (op->kind == IV_OP_G3D_PASS) return 8U + 20U + op->u.g3d_pass.length;
   if (op->kind == IV_OP_G3D_RESET) return 8U;
+  if (op->kind == IV_OP_LAYER_IMPORT) return 8U + 20U;
   return 0;
 }
 
@@ -668,9 +697,31 @@ static void arm_owed_timer(void) {
   });
 }
 
+// The op stream starts over: every import not told its result yet fails.
+static void imports_fail_all(void) {
+  if (!imports_settling) imports_settling = [NSMutableArray new];
+  for (IVImport *e in imports_settling) e->state = 0;
+  for (IVImport *e in imports_pending) {
+    e->state = 0;
+    [imports_settling addObject:e];
+  }
+  [imports_pending removeAllObjects];
+}
+
+// One at a time, taken out before it is told.
+static void imports_tell(void) {
+  while (imports_settling.count) {
+    IVImport *e = imports_settling[0];
+    [imports_settling removeObjectAtIndex:0];
+    if (!e->muted) ivr_outside(28, e->request, e->state);
+  }
+}
+
 static void handle_device_restart(uint64_t new_instance, uint64_t new_ops_applied,
                                   uint64_t new_content_lost, uint64_t new_fail_total,
                                   BOOL only_if_had_gpu) {
+  ++stream_gen;
+  imports_fail_all();
   BOOL had_gpu = enqueued_programs.count > 0 || layers_sent.count > 0 ||
                  blocked_layers.count > 0 || failed_programs.count > 0 ||
                  g3d_buffers.count > 0 || g3d_samplers.count > 0 || g3d_pipelines.count > 0 ||
@@ -725,6 +776,7 @@ static void handle_device_restart(uint64_t new_instance, uint64_t new_ops_applie
     ivr_outside(22, 0, 0);
   }
   if (unacked_ops.count > 0) schedule_any(0);
+  imports_tell();
 }
 
 #include "accessibility.h"
@@ -747,14 +799,16 @@ iv_result iv_remote_configure(const iv_remote_sink *config, uint64_t start) {
     live_bytes = config->live_bytes;
   }
   uint32_t allowed = config->abi_version == IV_WIRE_V2
-                         ? (IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D)
+                         ? (IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D | IV_CAP_IMPORT)
                          : IV_CAP_BACKDROP;
   if (caps & ~allowed) return IV_UNSUPPORTED;
-  if ((caps & (IV_CAP_LAYER | IV_CAP_MESH)) && !(caps & IV_CAP_SHADER)) return IV_UNSUPPORTED;
+  if ((caps & (IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_IMPORT)) && !(caps & IV_CAP_SHADER)) return IV_UNSUPPORTED;
   if ((caps & IV_CAP_GPU3D) &&
       (caps & (IV_CAP_SHADER | IV_CAP_LAYER)) != (IV_CAP_SHADER | IV_CAP_LAYER))
     return IV_UNSUPPORTED;
   if (start < epoch) return IV_STALE;
+  if ((caps & IV_CAP_IMPORT) && start == epoch && epoch_ops_sent) return IV_STALE;
+  if (start != epoch) epoch_ops_sent = NO;
   memset(&sink, 0, sizeof(sink));
   memcpy(&sink, config, config->struct_size < sizeof(sink) ? config->struct_size : sizeof(sink));
   sink_caps = caps;
@@ -780,6 +834,9 @@ iv_result iv_remote_configure(const iv_remote_sink *config, uint64_t start) {
   unacked_g3d_upload_bytes = 0;
   g3d_reset_seq = 0;
   unacked_ops = [NSMutableArray new];
+  ++stream_gen;
+  imports_fail_all();
+  imports_pending = [NSMutableArray new];
   owed_surfaces = [NSMutableSet new];
   owed_timer_armed = NO;
   ++owed_timer_gen;
@@ -804,7 +861,13 @@ iv_result iv_remote_configure(const iv_remote_sink *config, uint64_t start) {
   ivr_shader_sync(shader_enabled() ? 1 : 0);
   ivr_mesh_sync(mesh_enabled() ? 1 : 0);
   ivr_gpu3d_sync(gpu3d_enabled() ? 1 : 0);
+  ivr_import_sync(import_enabled() ? 1 : 0);
+  imports_tell();
   return IV_OK;
+}
+
+int ivr_import_supported(void) {
+  return import_enabled() ? 1 : 0;
 }
 
 int ivr_shader_supported(void) {
@@ -867,7 +930,8 @@ static BOOL is_layer_write_reason(iv_op_fail_reason reason) {
          reason == IV_OP_FAIL_LAYER_PENDING ||
          reason == IV_OP_FAIL_LAYER_INTERNAL ||
          reason == IV_OP_FAIL_LAYER_CONTENT ||
-         reason == IV_OP_FAIL_LAYER_INPUT_MISSING;
+         reason == IV_OP_FAIL_LAYER_INPUT_MISSING ||
+         reason == IV_OP_FAIL_LAYER_IMPORT;
 }
 
 static uint32_t rd32_le(const uint8_t *p) {
@@ -907,7 +971,10 @@ void iv_remote_ops_report(const uint8_t *bytes, size_t length) {
     if (next_op_seq > g3d_reset_seq) g3d_reset_seq = next_op_seq;
     need_reset_event = YES;
   }
+  uint64_t gen = stream_gen;
   BOOL tail_sent = flush_reset_tail();
+  if (gen != stream_gen) return;
+  uint64_t import_lost_base = (dev_instance && rep_inst == dev_instance) ? dev_content_lost : 0;
   if (!dev_instance || (rep_inst != dev_instance && acked_op_seq == 0)) {
     dev_instance = rep_inst;
     dev_content_lost = rep_lost;
@@ -947,6 +1014,7 @@ void iv_remote_ops_report(const uint8_t *bytes, size_t length) {
   if (rep_fail_total > dev_fail_total) dev_fail_total = rep_fail_total;
   BOOL records_dropped = (rep_flags & IV_REPORT_FLAG_OVERFLOW) != 0 || fail_delta > (uint64_t)count;
   if (records_dropped) need_reset_event = YES;
+  BOOL import_proven = !records_dropped && rep_lost <= import_lost_base;
   // Collect all failed/soft layer-write and 3D-object seq_lo values in this report for coverage checks.
   NSMutableSet<NSNumber *> *failed_write_seqs = nil;
   NSMutableSet<NSNumber *> *failed_g3d_seqs = nil;
@@ -968,6 +1036,7 @@ void iv_remote_ops_report(const uint8_t *bytes, size_t length) {
     for (IVQueuedOp *it in acked_batch) {
       uint32_t tgt = 0;
       if (!is_layer_write_op(&it->op, &tgt, NULL)) continue;
+      if (it->op.kind == IV_OP_LAYER_IMPORT && !import_proven) continue;
       if ([failed_write_seqs containsObject:@((uint32_t)it->seq)]) continue;
       IVBlockedLayer *d = blocked_layers[@(tgt)];
       if (d) d->deferred = NO;
@@ -1024,6 +1093,7 @@ void iv_remote_ops_report(const uint8_t *bytes, size_t length) {
         [failed_programs addObject:@(obj_id)];
       }
     } else if (is_layer_write_reason(reason)) {
+      if (reason == IV_OP_FAIL_LAYER_IMPORT) continue;
       uint64_t fail_seq = 0;
       uint32_t target_layer = rec_layer;
       for (IVQueuedOp *it in acked_batch) {
@@ -1045,6 +1115,7 @@ void iv_remote_ops_report(const uint8_t *bytes, size_t length) {
           }
           uint32_t tgt = 0;
           BOOL overwrites = NO;
+          if (it->op.kind == IV_OP_LAYER_IMPORT && !import_proven) continue;
           if (is_layer_write_op(&it->op, &tgt, &overwrites) && overwrites && tgt == target_layer &&
               ![failed_write_seqs containsObject:@((uint32_t)it->seq)]) {
             covered = YES;
@@ -1063,7 +1134,8 @@ void iv_remote_ops_report(const uint8_t *bytes, size_t length) {
         }
         uint32_t tgt = 0;
         BOOL overwrites = NO;
-        if (is_layer_write_op(&it->op, &tgt, &overwrites) && overwrites && tgt == target_layer) {
+        if (it->op.kind != IV_OP_LAYER_IMPORT &&
+            is_layer_write_op(&it->op, &tgt, &overwrites) && overwrites && tgt == target_layer) {
           by_inflight_write = YES;  // keep looking: a drop of the target queued after it settles the matter
         }
       }
@@ -1086,6 +1158,7 @@ void iv_remote_ops_report(const uint8_t *bytes, size_t length) {
           b->owed_reset = YES;
           b->settle_at_ms = b->until_ms + layer_refusal_grace_ms();
           request_reset(b->settle_at_ms);
+          if (gen != stream_gen) return;
           if (!lost_layers) lost_layers = [NSMutableOrderedSet new];
           [lost_layers addObject:@(target_layer)];
         }
@@ -1173,17 +1246,47 @@ void iv_remote_ops_report(const uint8_t *bytes, size_t length) {
       }
     }
   }
+  // Queue acknowledged imports into imports_settling with computed states; they are dispatched as
+  // the final step of this function after outside_layer_lost / reset and owed-surface scheduling.
+  if (imports_pending.count && acked_op_seq > 0) {
+    NSUInteger settled_n = 0;
+    while (settled_n < imports_pending.count && imports_pending[settled_n]->seq <= acked_op_seq) {
+      ++settled_n;
+    }
+    if (settled_n > 0) {
+      NSArray<IVImport *> *settled = [imports_pending subarrayWithRange:NSMakeRange(0, settled_n)];
+      [imports_pending removeObjectsInRange:NSMakeRange(0, settled_n)];
+      if (!imports_settling) imports_settling = [NSMutableArray new];
+      for (IVImport *imp in settled) {
+        if (imp->muted) continue;
+        BOOL still_import = NO;
+        for (IVQueuedOp *it in acked_batch) {
+          if (it->seq == imp->seq) {
+            still_import = (it->op.kind == IV_OP_LAYER_IMPORT);
+            break;
+          }
+        }
+        BOOL ok = import_proven &&
+                  ![failed_write_seqs containsObject:@((uint32_t)imp->seq)] && still_import;
+        imp->state = ok ? 1 : 0;
+        [imports_settling addObject:imp];
+      }
+    }
+  }
   // After every record: a listener may write at once. By now each layer this report blocks is blocked, and
   // what the listener queues is not read as a newer write that covers one of this report's failures.
   if (lost_layers && shader_enabled()) {
     for (NSNumber *lnum in lost_layers) {
       ivr_outside(27, (int)lnum.unsignedIntValue, 0);
+      if (gen != stream_gen) return;
     }
   }
   if (need_reset_event && !tail_sent) {
     request_reset(0);
+    if (gen != stream_gen) return;
   } else if (any_promoted) {
     flush_reset_tail();
+    if (gen != stream_gen) return;
   }
   if (rep_ops > prev_acked && owed_surfaces.count > 0) {
     NSMutableArray<NSNumber *> *stale = nil;
@@ -1200,6 +1303,7 @@ void iv_remote_ops_report(const uint8_t *bytes, size_t length) {
   } else if (owed_surfaces.count == 0 && unacked_ops.count > 0) {
     schedule_any(0);
   }
+  imports_tell();
 }
 
 int ivr_shader_run(int wid, int prog_id, int layer_id, int w, int h, const double *uniforms, int n_uniforms,
@@ -1270,6 +1374,39 @@ int ivr_shader_run(int wid, int prog_id, int layer_id, int w, int h, const doubl
   return 1;
 }
 
+int ivr_layer_import(int wid, int frame, int layer_id, int w, int h, int flags) {
+  if (!import_enabled() || frame <= 0 || layer_id <= 0 ||
+      layer_id > (int)(0xffffffU - IV_LAYER_TEX_BASE) || w <= 0 || w > IV_MAX_SIDE || h <= 0 || h > IV_MAX_SIDE)
+    return 0;
+  if (flags & ~IV_IMPORT_FLAG_MIPMAPS) return 0;
+  if (import_next_request == INT_MAX) return 0;
+  if (!imports_pending) imports_pending = [NSMutableArray new];
+  if (imports_pending.count >= IV_MAX_IMPORTS) return 0;
+  for (IVImport *it in imports_pending) {
+    if (!it->muted && it->layer == (uint32_t)layer_id) return 0;
+  }
+  NSNumber *lkey = @(layer_id);
+  if ([g3d_layer_special_target containsObject:lkey]) return 0;
+  if (layer_refuses_write(layer_id)) return 0;
+  if (![layers_sent containsObject:lkey] && layers_sent.count >= IV_MAX_LAYERS) return 0;
+  if ((size_t)w * (size_t)h * 4U > (size_t)sink_live_bytes) return 0;
+  iv_op imp = {.kind = IV_OP_LAYER_IMPORT,
+               .u.layer_import = {.layer = (uint32_t)layer_id, .frame = (uint32_t)frame,
+                                  .width = (uint32_t)w, .height = (uint32_t)h, .flags = (uint32_t)flags}};
+  if (iv_wire_op_check(&imp) != IV_OK) return 0;
+  if (!queue_op(&imp, nil)) return 0;
+  int req = ++import_next_request;
+  IVImport *entry = [IVImport new];
+  entry->request = req;
+  entry->seq = next_op_seq;
+  entry->layer = (uint32_t)layer_id;
+  entry->muted = NO;
+  [imports_pending addObject:entry];
+  [layers_sent addObject:lkey];
+  schedule_any(wid);
+  return req;
+}
+
 static void g3d_clear_layer_rt_mirror(NSNumber *lkey) {
   NSNumber *old = g3d_layer_rt_bytes[lkey];
   if (old) {
@@ -1282,6 +1419,12 @@ static void g3d_clear_layer_rt_mirror(NSNumber *lkey) {
 
 void ivr_layer_destroy(int wid, int layer_id) {
   if (layer_id <= 0) return;
+  for (IVImport *imp in imports_pending) {
+    if (imp->layer == (uint32_t)layer_id) imp->muted = YES;
+  }
+  for (IVImport *imp in imports_settling) {
+    if (imp->layer == (uint32_t)layer_id) imp->muted = YES;
+  }
   NSNumber *lkey = @(layer_id);
   g3d_clear_layer_rt_mirror(lkey);
   [blocked_layers removeObjectForKey:lkey];
@@ -1312,6 +1455,7 @@ iv_result iv_remote_restart(uint64_t next) {
     s->due = 0;
   }
   epoch = next;
+  epoch_ops_sent = NO;
   handle_device_restart(0, 0, 0, 0, YES);
   return IV_OK;
 }
@@ -1356,7 +1500,7 @@ int ivr_attach(void *parent, int clear, int flags) {
   if (iv_host_create(epoch, wid, ++generation, &s->host) != IV_OK) return -1;
   if (sink.abi_version >= IV_WIRE_V2) {
     if (iv_host_set_abi(s->host, IV_WIRE_V2,
-                        sink_caps & (IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D)) != IV_OK) {
+                        sink_caps & (IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D | IV_CAP_IMPORT)) != IV_OK) {
       iv_host_destroy(s->host);
       return -1;
     }
@@ -2056,6 +2200,7 @@ void ivr_present(const float *data, int count, double r, double g, double b) {
     if (sent_ops > 0 && unacked_ops.count >= sent_ops) {
       uint64_t last_sent = unacked_ops[sent_ops - 1]->seq;
       if (last_sent > sent_op_seq) sent_op_seq = last_sent;
+      epoch_ops_sent = YES;
     }
     if (sent_ops < unacked_ops.count) {
       NSNumber *wkey = @(s->wid);

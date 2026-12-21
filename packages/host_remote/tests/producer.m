@@ -177,6 +177,7 @@ static void draw(void) { draw_abi(IV_WIRE_V1, 0); }
 
 static BOOL v2_use_layer = NO;
 static BOOL v2_use_mesh = NO;
+static BOOL v2_use_import = NO;
 static int v2_use_gpu3d = 0;  // 0=off, 1=v2gpu3d, 2=v2gpu3d_noapi
 
 static NSData *render_v2_ex(BOOL deliver_report) {
@@ -186,7 +187,8 @@ static NSData *render_v2_ex(BOOL deliver_report) {
     task.arguments = @[@(lease.epoch).stringValue, @(lease.generation).stringValue,
                        v2_use_gpu3d == 2 ? @"v2gpu3d_noapi" :
                        (v2_use_gpu3d == 1 ? @"v2gpu3d" :
-                       (v2_use_mesh ? @"v2mesh" : (v2_use_layer ? @"v2layer" : @"v2")))];
+                       (v2_use_mesh ? @"v2mesh" :
+                       (v2_use_import ? @"v2import" : (v2_use_layer ? @"v2layer" : @"v2"))))];
     task.standardInput = requests = [NSPipe pipe];
     task.standardOutput = answers = [NSPipe pipe];
     assert([task launchAndReturnError:NULL]);
@@ -1870,6 +1872,47 @@ int main(int argc, char **argv) {
       iv_remote_detach(1);
       graphics();
       puts("v2 effect_layer outside_layer_lost immediate flat fallback ok");
+    }
+
+    // 16) Embedder texture import (IV_CAP_IMPORT) two-process end-to-end:
+    {
+      uint32_t icaps = IV_CAP_SHADER | IV_CAP_IMPORT;
+      iv_remote_sink icfg = {sizeof(icfg), IV_WIRE_V2, NULL, wake, enqueue, hit, icaps};
+      assert(iv_remote_configure(&icfg, 17) == IV_OK);
+      assert(iv_remote_attach((__bridge void *)parent, "v2import", 0) == 1);
+      assert(iv_remote_resize(1, 192, 128, 2) == IV_OK);
+      v2_use_import = YES;
+      assert(guest_status(40) == 1);
+
+      guest_change(86);
+      iv_remote_invalidate(1);
+      draw_abi(IV_WIRE_V2, icaps);
+      render_v2();
+      iv_remote_retire(&lease, IV_RELEASED);
+      assert(guest_status(41) == 1 && guest_status(42) == 1);
+      assert(guest_status(43) == 32 && guest_status(44) == 32);
+
+      // Next frame displays the imported layer in box3 (356, 192) -> BGRA (0x33, 0xcc, 0x99, 0xff).
+      iv_remote_invalidate(1);
+      draw_abi(IV_WIRE_V2, icaps);
+      NSData *ans = render_v2();
+      iv_remote_retire(&lease, IV_RELEASED);
+      const uint8_t *p_imp = (const uint8_t *)ans.bytes + 41;
+      printf("v2import box3(356,192) bgra=(%u,%u,%u,%u)\n", p_imp[0], p_imp[1], p_imp[2], p_imp[3]);
+      assert(abs((int)p_imp[0] - 0x33) <= 1 && abs((int)p_imp[1] - 0xcc) <= 1 &&
+             abs((int)p_imp[2] - 0x99) <= 1 && p_imp[3] == 0xff);
+
+      guest_change(87);
+      iv_remote_invalidate(1);
+      draw_abi(IV_WIRE_V2, icaps);
+      render_v2();
+      iv_remote_retire(&lease, IV_RELEASED);
+      assert(last_dev_layers == 0);
+      v2_use_import = NO;
+      stop();
+      iv_remote_detach(1);
+      graphics();
+      puts("v2import two-process end-to-end ok");
     }
 
     // Attach a live surface inside a real NSWindow so at_window=1 resolves to a valid NSWindow.

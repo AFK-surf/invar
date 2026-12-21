@@ -3179,3 +3179,51 @@ test "prewarm thread: a piece bounded by its clusters' doubles too (a long word 
   prewarm_close(h)
   pwt_end()
 }
+
+test "layer_import_hooks_validation_save_restore_and_reset" {
+  let prev = host_ext()
+  if outside_layer_import != 28 {
+    panic("outside_layer_import must be 28")
+  }
+  set_host_ext(HostExt::noop())
+  ha_assert(!layer_import_supported(), "noop layer_import_supported is false")
+  ha_assert(layer_import(1, 1, 16, 16) == 0, "noop layer_import returns 0")
+
+  let calls : Array[(Int, Int, Int, Int, Bool)] = []
+  let next_req = [100]
+  set_layer_import_hooks(
+    fn() -> Bool { true },
+    fn(frame : Int, lid : Int, w : Int, h : Int, mips : Bool) -> Int {
+      calls.push((frame, lid, w, h, mips))
+      next_req[0] = next_req[0] + 1
+      next_req[0]
+    },
+  )
+  ha_assert(layer_import_supported(), "installed layer_import_supported is true")
+  // Invalid arguments rejected before reaching hook
+  ha_assert(layer_import(0, 1, 16, 16) == 0, "frame <= 0 rejected")
+  ha_assert(layer_import(-1, 1, 16, 16) == 0, "negative frame rejected")
+  ha_assert(layer_import(1, 0, 16, 16) == 0, "layer_id <= 0 rejected")
+  ha_assert(layer_import(1, 1, 0, 16) == 0, "width <= 0 rejected")
+  ha_assert(layer_import(1, 1, 16, -2) == 0, "height <= 0 rejected")
+  ha_assert(calls.length() == 0, "invalid args never invoke hook")
+
+  // Valid forwarding
+  ha_assert(layer_import(7, 42, 32, 24) == 101, "valid default mipmaps returns req id")
+  ha_assert(layer_import(8, 43, 64, 48, mipmaps=true) == 102, "valid mipmaps=true returns req id")
+  ha_assert(calls.length() == 2, "two valid calls forwarded")
+  ha_assert(calls[0] == (7, 42, 32, 24, false), "first call args match")
+  ha_assert(calls[1] == (8, 43, 64, 48, true), "second call args match")
+
+  // save / set_host_ext reset / restore round-trip
+  save_layer_import_hooks()
+  set_host_ext(HostExt::noop())
+  ha_assert(!layer_import_supported(), "set_host_ext resets layer_import_supported")
+  ha_assert(layer_import(9, 44, 16, 16) == 0, "set_host_ext resets layer_import")
+  restore_layer_import_hooks()
+  ha_assert(layer_import_supported(), "restore_layer_import_hooks restores supported")
+  ha_assert(layer_import(9, 44, 16, 16) == 103, "restore_layer_import_hooks restores start")
+  reset_layer_import_hooks()
+  ha_assert(!layer_import_supported() && layer_import(9, 44, 16, 16) == 0, "reset_layer_import_hooks resets")
+  set_host_ext(prev)
+}

@@ -510,10 +510,11 @@ iv_result iv_gpu_create(const iv_gpu_device *d, iv_gpu **out) {
   if (d->backend != IV_GPU_METAL || (d->abi_version != IV_WIRE_V1 && d->abi_version != IV_WIRE_V2))
     return IV_UNSUPPORTED;
   uint32_t allowed_caps = d->abi_version == IV_WIRE_V2
-                              ? (IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D)
+                              ? (IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D | IV_CAP_IMPORT)
                               : IV_CAP_BACKDROP;
   if (d->capabilities & ~allowed_caps) return IV_UNSUPPORTED;
-  if ((d->capabilities & (IV_CAP_LAYER | IV_CAP_MESH)) && !(d->capabilities & IV_CAP_SHADER)) return IV_UNSUPPORTED;
+  if ((d->capabilities & (IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_IMPORT)) && !(d->capabilities & IV_CAP_SHADER))
+    return IV_UNSUPPORTED;
   if ((d->capabilities & IV_CAP_GPU3D) &&
       (d->capabilities & (IV_CAP_SHADER | IV_CAP_LAYER)) != (IV_CAP_SHADER | IV_CAP_LAYER))
     return IV_UNSUPPORTED;
@@ -885,6 +886,8 @@ static int g3d_remote_lookup_tex(void *ctx_ptr, int32_t tid, mb_gpu3d_host_textu
 static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *layers, IVPrograms *programs,
                           size_t *total, size_t *layer_bytes, uint64_t *ops_applied,
                           IVPending *pending, id<MTLCommandBuffer> cb,
+                          id<MTLTexture> pass_target, id<MTLTexture> pass_backdrop,
+                          const iv_gpu_import *imports, uint32_t import_count,
                           NSMutableArray<IVOpFailure *> *op_failures,
                           NSMutableArray<NSNumber *> *touched_layers,
                           BOOL *quota_stopped, BOOL *gap_seen, BOOL *layer_rendered_any,
@@ -1055,6 +1058,101 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
       }
       if (missing_input) {
         record_op_failure(op_failures, IV_OP_FAIL_LAYER_INPUT_MISSING, seq_lo, layer_id, 0);
+      }
+      [touched_layers addObject:@(layer_id)];
+      *ops_applied = seq;
+    } else if (op.kind == IV_OP_LAYER_IMPORT) {
+      uint32_t layer_id = op.u.layer_import.layer;
+      uint32_t w = op.u.layer_import.width;
+      uint32_t h = op.u.layer_import.height;
+      NSNumber *tkey = @(MB_LAYER_TEX + layer_id);
+      id<MTLTexture> dst = layers[tkey];
+      id<MTLTexture> src = nil;
+      for (uint32_t k = 0; k < import_count; ++k)
+        if (imports[k].frame == op.u.layer_import.frame) {
+          src = (__bridge id<MTLTexture>)imports[k].texture;
+          break;
+        }
+      // Soft: nothing is written and the target keeps what it had.
+      if (!src || !sampled(src) || src.width != w || src.height != h ||
+          aliases(src, pass_target) || aliases(src, pass_backdrop) || aliases(src, dst)) {
+        record_op_failure(op_failures, IV_OP_FAIL_LAYER_IMPORT, seq_lo, layer_id, op.u.layer_import.frame);
+        *ops_applied = seq;
+        continue;
+      }
+      BOOL mips = (op.u.layer_import.flags & IV_IMPORT_FLAG_MIPMAPS) && (w > 1 || h > 1);
+      MTLPixelFormat fmt = MTLPixelFormatBGRA8Unorm;
+      id<MTLTexture> next_dst = nil;
+      size_t old_cost = cost(dst);
+      size_t next_actual = 0;
+      if (!dst || dst.width != w || dst.height != h ||
+          dst.pixelFormat != fmt || (dst.mipmapLevelCount > 1) != mips) {
+        if (!dst && layers.count >= IV_MAX_LAYERS) {
+          record_op_failure(op_failures, IV_OP_FAIL_LAYER_LIMIT, seq_lo, layer_id, 0);
+          *ops_applied = seq;
+          continue;
+        }
+        size_t est = (size_t)w * h * 4U;
+        size_t live = *total - old_cost;
+        size_t used = MAX(pending->bytes, live);
+        size_t room = service->live_bytes > used ? service->live_bytes - used : 0;
+        if (est > room) {
+          drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
+          record_op_failure(op_failures, IV_OP_FAIL_LAYER_BUDGET, seq_lo, layer_id, 0);
+          *ops_applied = seq;
+          continue;
+        }
+        MTLTextureDescriptor *td = [MTLTextureDescriptor
+            texture2DDescriptorWithPixelFormat:fmt width:w height:h mipmapped:mips];
+        td.storageMode = MTLStorageModePrivate;
+        td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        id<MTLTexture> next = [dev newTextureWithDescriptor:td];
+        if (!next) {
+          drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
+          record_op_failure(op_failures, IV_OP_FAIL_LAYER_INTERNAL, seq_lo, layer_id, 0);
+          *ops_applied = seq;
+          continue;
+        }
+        next_actual = cost(next);
+        if (!next_actual || next_actual > room) {
+          drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
+          record_op_failure(op_failures, IV_OP_FAIL_LAYER_BUDGET, seq_lo, layer_id, 0);
+          *ops_applied = seq;
+          continue;
+        }
+        if (!track(pending, next)) {
+          drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
+          record_op_failure(op_failures, IV_OP_FAIL_LAYER_PENDING, seq_lo, layer_id, 0);
+          *ops_applied = seq;
+          continue;
+        }
+        next_dst = next;
+      } else if (!track(pending, dst)) {
+        drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
+        record_op_failure(op_failures, IV_OP_FAIL_LAYER_PENDING, seq_lo, layer_id, 0);
+        *ops_applied = seq;
+        continue;
+      }
+      if (next_dst) {
+        *total = *total - old_cost + next_actual;
+        *layer_bytes = *layer_bytes - old_cost + next_actual;
+        layers[tkey] = dst = next_dst;
+        if (service->g3d_ready) mb_gpu3d_exec_invalidate_layer(&service->g3d_exec, (int32_t)layer_id);
+      }
+      pass_error = IV_OK;
+      int copied = copy_rect_render(cb, src, 0, 0, (int)w, (int)h, dst, 0, 0, NO, YES);
+      if (pass_error != IV_OK) return pass_error;
+      if (!copied) {
+        drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
+        record_op_failure(op_failures, IV_OP_FAIL_LAYER_INTERNAL, seq_lo, layer_id, 0);
+        *ops_applied = seq;
+        continue;
+      }
+      if (mips) {
+        id<MTLBlitCommandEncoder> blit = MB_CORE_ENCODER([cb blitCommandEncoder]);
+        if (pass_error != IV_OK) return pass_error;
+        [blit generateMipmapsForTexture:dst];
+        [blit endEncoding];
       }
       [touched_layers addObject:@(layer_id)];
       *ops_applied = seq;
@@ -1754,7 +1852,8 @@ static iv_result validate_draw(const float *v, int n, IVTextures *textures, IVTe
 }
 
 static iv_result render(IVSurface *s, IVSlot *slot, const iv_frame *f, id<MTLCommandBuffer> cb,
-                        id<MTLTexture> target, id<MTLTexture> backdrop) {
+                        id<MTLTexture> target, id<MTLTexture> backdrop,
+                        const iv_gpu_import *imports, uint32_t import_count) {
   BOOL full = (f->flags & IV_FULL_RESOURCES) != 0;
   IVPending pending = {[IVUses hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality], service->pending};
   if (!pending.uses) return IV_NO_SPACE;
@@ -1802,7 +1901,8 @@ static iv_result render(IVSurface *s, IVSlot *slot, const iv_frame *f, id<MTLCom
     touched_layers = [NSMutableArray new];
     g3d_tx = [IVG3dTx new];
     iv_result op_rc = exec_ops(f, textures, layers, programs, &bytes, &layer_bytes, &next_ops_applied,
-                               &pending, cb, op_failures, touched_layers, &quota_stopped, &gap_seen,
+                               &pending, cb, target, backdrop, imports, import_count,
+                               op_failures, touched_layers, &quota_stopped, &gap_seen,
                                &layer_rendered_any, g3d_tx);
     service->g3d_active_tx = nil;
     if (op_rc != IV_OK) {
@@ -1916,11 +2016,26 @@ static iv_result render(IVSurface *s, IVSlot *slot, const iv_frame *f, id<MTLCom
 
 iv_result iv_gpu_encode(iv_gpu *gpu, const iv_gpu_pass *pass, const uint8_t *packet,
                         size_t length, iv_gpu_lease *out) {
-  if (!pass || pass->struct_size < sizeof(*pass) || !packet || !out || pass->slot >= IV_SLOTS)
+  if (!pass || pass->struct_size < offsetof(iv_gpu_pass, import_count) || !packet || !out || pass->slot >= IV_SLOTS)
     return IV_INVALID;
   if (pass->backend != IV_GPU_METAL) return IV_UNSUPPORTED;
+  uint32_t import_count = 0;
+  const iv_gpu_import *imports = NULL;
+  if (pass->struct_size >= sizeof(*pass)) {
+    import_count = pass->import_count;
+    imports = pass->imports;
+  }
   IVSurface *s = find_surface(gpu, pass->surface);
   if (!s) return IV_STALE;
+  if (import_count > 0) {
+    if (!(gpu->capabilities & IV_CAP_IMPORT) || import_count > IV_MAX_IMPORTS || !imports)
+      return IV_INVALID;
+    for (uint32_t k = 0; k < import_count; ++k) {
+      if (!imports[k].frame || !imports[k].texture) return IV_INVALID;
+      for (uint32_t j = 0; j < k; ++j)
+        if (imports[j].frame == imports[k].frame) return IV_INVALID;
+    }
+  }
   if (length > IV_MAX_BYTES) return IV_LIMIT;
   IVSlot *slot = &s->slot[pass->slot];
   if (slot->buffer) return IV_NO_SPACE;
@@ -1965,7 +2080,7 @@ iv_result iv_gpu_encode(iv_gpu *gpu, const iv_gpu_pass *pass, const uint8_t *pac
   if (f.slot != pass->slot || f.width != target.width || f.height != target.height ||
       f.backdrop != pass->backdrop_id || (!!bg != !!f.backdrop)) return IV_INVALID;
   @autoreleasepool {
-    result = render(s, slot, &f, cb, target, bg);
+    result = render(s, slot, &f, cb, target, bg, imports, import_count);
   }
   if (result == IV_OK) *out = (iv_gpu_lease){f.epoch, f.generation, f.serial, f.surface, f.slot};
   return result;
@@ -2182,5 +2297,15 @@ void iv_gpu_test_g3d_stats(iv_gpu *gpu, uint32_t *bufs, uint32_t *samps, uint32_
 }
 uint64_t iv_gpu_test_g3d_rt_mem_bytes(iv_gpu *gpu) {
   return (gpu && gpu->g3d_ready) ? mb_gpu3d_exec_rt_mem_bytes(&gpu->g3d_exec) : 0;
+}
+void *iv_gpu_test_layer_texture(iv_gpu *gpu, uint32_t layer_id) {
+  id<MTLTexture> t = gpu ? gpu->layers[@(MB_LAYER_TEX + layer_id)] : nil;
+  return (__bridge void *)t;
+}
+size_t iv_gpu_test_set_live_bytes(iv_gpu *gpu, size_t bytes) {
+  if (!gpu) return 0;
+  size_t prev = gpu->live_bytes;
+  gpu->live_bytes = bytes;
+  return prev;
 }
 #endif

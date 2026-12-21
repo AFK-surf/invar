@@ -36,6 +36,9 @@ typedef void (*iv_remote_diag_fn)(void *context, int id, int kind, int detail, d
 #pragma GCC visibility push(default)
 // Optional process-wide observer. Pass NULL to unregister. Do not reenter.
 void iv_remote_set_diagnostic(iv_remote_diag_fn callback, void *context);
+// Reconfiguring with IV_CAP_IMPORT after any op has been sent in the current
+// epoch requires a strictly newer epoch (otherwise IV_STALE) so delayed reports
+// from the prior configuration cannot acknowledge newly numbered ops.
 iv_result iv_remote_configure(const iv_remote_sink *sink, uint64_t epoch);
 int iv_remote_attach(void *parent, const char *label, int clear);
 void iv_remote_detach(int id);
@@ -77,9 +80,12 @@ uint64_t iv_remote_take(int id);
 // The compositor owns its scanout/overlay texture independently. IV_RELEASED
 // alone earns no receipt. Use IV_HIDDEN for unseen and IV_CANCELED for failed work.
 void iv_remote_retire(const iv_gpu_lease *lease, int outcome);
-// Main thread only. Deliver an opaque GPU ops report (report v3, up to
+// Main thread only; not re-entrant (do not deliver the next report until the
+// previous call returns — embedders that pump messages from a listener callback
+// must queue incoming reports). Deliver an opaque GPU ops report (report v3, up to
 // IV_REPORT_MAX = 8192 bytes) taken from the device's iv_gpu_take_report in
-// take order. Reports may be delayed or dropped, but not reordered. Failure
+// take order. Reports may be delayed or dropped, but not reordered (embedders
+// granting IV_CAP_IMPORT must not drop reports; see below). Failure
 // records carry the failed op's low-32 sequence number; covered failures
 // (superseded by a newer non-failed whole-target overwrite — SHADER_RUN,
 // LAYER_RENDER, MESH_DRAW with IV_MESH_FLAG_CLEAR — or LAYER_DROP to the same
@@ -108,7 +114,22 @@ void iv_remote_retire(const iv_gpu_lease *lease, int outcome);
 // sequence number by LAYER_DROP(target) and handled locally as a transient
 // failure (image-upload pressure evicts images instead of replacing the head). IV_CAP_MESH (requires IV_WIRE_V2 and
 // IV_CAP_SHADER) enables mesh_supported() and IV_OP_MESH_DRAW (<= 2 MiB, 1..64
-// commands, layer-only sources). Reading a never-written layer is an
+// commands, layer-only sources). IV_CAP_IMPORT (requires IV_WIRE_V2 and
+// IV_CAP_SHADER) enables ordered one-shot embedder texture imports
+// (IV_OP_LAYER_IMPORT, at most IV_MAX_IMPORTS = 8 unacknowledged): the embedder
+// assigns a process-unique immutable frame ID in 1..2^31-1 (app-side entry
+// takes signed 32-bit Int and rejects <= 0), calls
+// iv_wire_import_frames on each packet and lends still-held textures in
+// iv_gpu_pass.imports (same MTLDevice, 2D BGRA8Unorm, sampleable, tracked,
+// premultiplied sRGB, top-left origin, non-aliasing, kept readable until lease
+// retire), invalidates old frames on device restart (new epoch), and MUST
+// deliver device reports in order without loss after committing the command
+// buffer (or call iv_remote_restart with a newer epoch if reports cannot be
+// delivered). Soft IV_OP_FAIL_LAYER_IMPORT records do not block the target or
+// request a reset; each accepted import settles once with outside event 28
+// unless its layer is destroyed first (in which case event 28 is muted and the
+// UI settles locally; state 0 also covers unknown outcomes).
+// Reading a never-written layer is an
 // application error and may trigger throttled resets.
 void iv_remote_ops_report(const uint8_t *bytes, size_t length);
 // Main-thread test probes for fallback wakes independent of other UI activity.

@@ -10,5 +10,7 @@
 ///   <= 1 MiB shadow for `update`), samplers, pipelines (<= 512 KiB, 2 compile units each), and 8-bit BGRA color-target
 ///   passes (`flags == 0`, <= 1 MiB, layer-only texture inputs), with report v3 runtime capability propagation and
 ///   deferred-destroy transaction rollback.
+/// - `IV_CAP_IMPORT` (requires `IV_CAP_SHADER`): enables `ui::texture_import_supported()` and `ui::texture_import_to_target`
+///   (one-shot GPU copy of a lent embedder texture into an 8-bit BGRA target layer, at most `IV_MAX_IMPORTS = 8` unacknowledged in flight).
 pub fn available() -> Bool { false }
 pub fn install() -> Unit { () }

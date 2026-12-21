@@ -1081,6 +1081,7 @@ fn restore_outer_host_ext() -> Unit {
       hostapi::restore_gpu3d_hooks()
       hostapi::restore_mic_hooks()
       hostapi::restore_layer_read_hook()
+      hostapi::restore_layer_import_hooks()
       hostapi::restore_tilt_hooks()
       hostapi::restore_midi_hooks()
       hostapi::restore_window_overlay_hooks()

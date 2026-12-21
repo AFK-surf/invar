@@ -13,6 +13,7 @@ static int outside_resets;
 static int shader_sync_val = -1;
 static int mesh_sync_val = -1;
 static int gpu3d_sync_val = -1;
+static int import_sync_val = -1;
 static int lr_frame_mode;  // 0=off, 1=happy in-frame, 2=in-frame upload refused
 static int lr_frame_rc;
 static uint64_t lr_frame_resets_delta, lr_frame_gen_calls_delta;
@@ -34,6 +35,7 @@ void ivr_state(int a) {}
 void ivr_shader_sync(int enabled) { shader_sync_val = enabled; }
 void ivr_mesh_sync(int enabled) { mesh_sync_val = enabled; }
 void ivr_gpu3d_sync(int enabled) { gpu3d_sync_val = enabled; }
+void ivr_import_sync(int enabled) { import_sync_val = enabled; }
 static int oneshot_layer = 0, oneshot_retry_ok = -1, oneshot_calls = 0;
 static int last_reset_seen_g3d_caps = -1;
 static float oneshot_rect[IV_INSTANCE_FLOATS];
@@ -42,7 +44,30 @@ static int layer_lost_count = 0;
 static int layer_lost_reenter_prog = 0;
 static int layer_lost_reenter_target = 0;
 static int layer_lost_reenter_calls = 0;
+typedef struct { int kind; int b; int c; } outside_ev;
+static outside_ev outside_log[128];
+static int outside_log_count = 0;
+static int import_reenter_on_fail_req = 0;
+static int import_reenter_frame = 0;
+static int import_reenter_layer = 0;
+static int import_reenter_new_req = 0;
+static int import_reenter_restart_req = 0;
+static uint64_t import_reenter_restart_epoch = 0;
+static int import_reenter_cfg_req = 0;
+static const iv_remote_sink *import_reenter_cfg_sink = NULL;
+static uint64_t import_reenter_cfg_epoch = 0;
+static int import_entry_reset_restart = 0;
+static uint64_t import_entry_reset_epoch = 0;
+static int import_entry_reset_new_req = 0;
+static int import_reenter_destroy_req = 0;
+static int import_reenter_destroy_layer = 0;
+static int import_nested_restart_req = 0;
+static uint64_t import_nested_restart_epoch = 0;
+static int import_nested_restart_new_req = 0;
+static int import_nested_empty_restart_req = 0;
+static uint64_t import_nested_empty_restart_epoch = 0;
 void ivr_outside(int kind, int b, int c) {
+  if (outside_log_count < 128) outside_log[outside_log_count++] = (outside_ev){kind, b, c};
   if (kind == 22) {
     outside_resets++;
     last_reset_seen_g3d_caps = ivr_gpu3d_caps();
@@ -50,6 +75,11 @@ void ivr_outside(int kind, int b, int c) {
   if (kind == 22 && oneshot_layer) {
     ++oneshot_calls;
     oneshot_retry_ok = ivr_layer_render(1, oneshot_layer, 16, 16, 1.0, oneshot_rect, 1);
+  }
+  if (kind == 22 && import_entry_reset_restart) {
+    import_entry_reset_restart = 0;
+    assert(iv_remote_restart(import_entry_reset_epoch) == IV_OK);
+    import_entry_reset_new_req = ivr_layer_import(1, 95, 845, 16, 16, 0);
   }
   if (kind == 27) {
     assert(c == 0);
@@ -60,6 +90,31 @@ void ivr_outside(int kind, int b, int c) {
       assert(ivr_shader_run(1, layer_lost_reenter_prog, 136, 16, 16, NULL, 0, NULL, 0, 0) == 0);
       assert(ivr_shader_run(1, layer_lost_reenter_prog, layer_lost_reenter_target, 16, 16, NULL, 0, NULL, 0, 0) == 1);
     }
+  }
+  if (kind == 28 && b == import_reenter_on_fail_req && c == 0) {
+    import_reenter_on_fail_req = 0;
+    import_reenter_new_req = ivr_layer_import(1, import_reenter_frame, import_reenter_layer, 16, 16, 0);
+  }
+  if (kind == 28 && b == import_reenter_restart_req && c == 1) {
+    import_reenter_restart_req = 0;
+    assert(iv_remote_restart(import_reenter_restart_epoch) == IV_OK);
+  }
+  if (kind == 28 && b == import_reenter_cfg_req && c == 1) {
+    import_reenter_cfg_req = 0;
+    assert(iv_remote_configure(import_reenter_cfg_sink, import_reenter_cfg_epoch) == IV_OK);
+  }
+  if (kind == 28 && b == import_reenter_destroy_req && c == 1) {
+    import_reenter_destroy_req = 0;
+    ivr_layer_destroy(1, import_reenter_destroy_layer);
+  }
+  if (kind == 28 && b == import_nested_restart_req && c == 0) {
+    import_nested_restart_req = 0;
+    import_nested_restart_new_req = ivr_layer_import(1, 98, 848, 16, 16, 0);
+    assert(iv_remote_restart(import_nested_restart_epoch) == IV_OK);
+  }
+  if (kind == 28 && b == import_nested_empty_restart_req && c == 0) {
+    import_nested_empty_restart_req = 0;
+    assert(iv_remote_restart(import_nested_empty_restart_epoch) == IV_OK);
   }
 }
 void ivr_frame(int wid, double w, double h, double scale, double ms) {
@@ -2426,6 +2481,626 @@ static void configurable_live_bytes_tests(NSView *parent) {
   assert(sink_live_bytes == (uint64_t)IV_GPU_LIVE_BYTES);
 }
 
+static void layer_import_guest_tests(NSView *parent) {
+  uint64_t ep = 300;
+  // 1) Capability gating & full capability chain: IV_CAP_SHADER | IV_CAP_IMPORT ONLY
+  iv_remote_sink no_imp = {sizeof(no_imp), IV_WIRE_V2, NULL, notify, receive_packet, NULL, IV_CAP_SHADER};
+  assert(iv_remote_configure(&no_imp, ep) == IV_OK);
+  assert(import_sync_val == 0 && ivr_import_supported() == 0);
+  assert(ivr_layer_import(1, 1, 801, 16, 16, 0) == 0);
+
+  // Invalid grant: IV_CAP_IMPORT without IV_CAP_SHADER must be rejected
+  iv_remote_sink bad_imp = {sizeof(bad_imp), IV_WIRE_V2, NULL, notify, receive_packet, NULL, IV_CAP_IMPORT};
+  assert(iv_remote_configure(&bad_imp, ep + 1) == IV_UNSUPPORTED);
+
+  ep += 2;
+  iv_remote_sink cfg = {sizeof(cfg), IV_WIRE_V2, NULL, notify, receive_packet, NULL, IV_CAP_SHADER | IV_CAP_IMPORT};
+  assert(iv_remote_configure(&cfg, ep) == IV_OK);
+  test_fail_total = 0;
+  assert(import_sync_val == 1 && ivr_import_supported() == 1);
+  assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
+  assert(iv_remote_resize(1, 100, 100, 1) == IV_OK);
+  assert(iv_remote_tick(ivr_now()) == IV_OK);
+  // Full capability chain: emitted packet must carry IV_CAP_SHADER | IV_CAP_IMPORT
+  assert((received[1].capabilities & (IV_CAP_SHADER | IV_CAP_IMPORT)) == (IV_CAP_SHADER | IV_CAP_IMPORT));
+  iv_remote_retire(&last[1], IV_RELEASED);
+
+  // 2) Admission rejections
+  assert(ivr_layer_import(1, 0, 801, 16, 16, 0) == 0);                     // frame <= 0
+  assert(ivr_layer_import(1, 1, 0, 16, 16, 0) == 0);                       // layer <= 0
+  assert(ivr_layer_import(1, 1, 801, 0, 16, 0) == 0);                      // w <= 0
+  assert(ivr_layer_import(1, 1, 801, 16, 0, 0) == 0);                      // h <= 0
+  assert(ivr_layer_import(1, 1, 801, IV_MAX_SIDE + 1, 16, 0) == 0);        // w > IV_MAX_SIDE
+  assert(ivr_layer_import(1, 1, 801, 16, 16, 2) == 0);                     // unknown flag
+  assert(ivr_layer_import(1, 1, 801, 8192, 8192, 0) == 0);                 // 256 MiB > 128 MiB budget
+
+  // 3D special target rejected
+  [g3d_layer_special_target addObject:@(802)];
+  assert(ivr_layer_import(1, 1, 802, 16, 16, 0) == 0);
+  [g3d_layer_special_target removeObject:@(802)];
+
+  // 3) Enqueue -> packet contains op & iv_wire_import_frames finds it; ack -> (28, req, 1)
+  outside_log_count = 0;
+  int req1 = ivr_layer_import(1, 42, 801, 32, 24, IV_IMPORT_FLAG_MIPMAPS);
+  assert(req1 > 0);
+  // Duplicate in-flight on same layer rejected
+  assert(ivr_layer_import(1, 43, 801, 32, 24, 0) == 0);
+  assert(iv_remote_tick(ivr_now()) == IV_OK);
+  uint32_t frames_out[8] = {0};
+  size_t nf = iv_wire_import_frames(last_raw_pkt[1].bytes, last_raw_pkt[1].length, frames_out, 8);
+  assert(nf == 1 && frames_out[0] == 42);
+  iv_remote_retire(&last[1], IV_RELEASED);
+
+  // Claim branch (first report before any device instance is claimed, ops_applied == 0):
+  // must NOT emit event 28; import stays in flight.
+  feed_report_ex(ep, 49, 0, 0, 0, test_fail_total, 0, NULL, NULL, NULL, NULL);
+  assert(outside_log_count == 0 && imports_pending.count == 1);
+  // Second half of claim branch (instance changes while acked_op_seq == 0):
+  // still claims the new instance without emitting event 28; import stays in flight.
+  feed_report_ex(ep, 50, 0, 0, 0, test_fail_total, 0, NULL, NULL, NULL, NULL);
+  assert(outside_log_count == 0 && imports_pending.count == 1);
+
+  // Ack req1 cleanly -> exactly one (28, req1, 1)
+  feed_report(ep, 50, next_op_seq, 0, 0, NULL, NULL, NULL);
+  assert(outside_log_count == 1);
+  assert(outside_log[0].kind == 28 && outside_log[0].b == req1 && outside_log[0].c == 1);
+  assert(imports_pending.count == 0);
+
+  // 4) Soft fail (IV_OP_FAIL_LAYER_IMPORT) -> (28, req, 0), NO block, NO reset
+  outside_log_count = 0;
+  int r_before = outside_resets;
+  int req_soft = ivr_layer_import(1, 44, 801, 16, 16, 0);
+  assert(req_soft > req1);
+  uint64_t seq_soft = next_op_seq;
+  uint32_t sfr[1] = {IV_OP_FAIL_LAYER_IMPORT}, sfs[1] = {(uint32_t)seq_soft}, sfl[1] = {801};
+  feed_report(ep, 50, seq_soft, 0, 1, sfr, sfs, sfl);
+  assert(outside_log_count == 1 && outside_log[0].kind == 28 && outside_log[0].b == req_soft && outside_log[0].c == 0);
+  assert(!is_layer_blocked(801) && outside_resets == r_before);
+
+  // 5) Hard fail (IV_OP_FAIL_LAYER_BUDGET) -> (28, req, 0) + layer blocked + outside_layer_lost
+  iv_remote_set_layer_cooldown_for_test(250.0, 2000.0, 20000.0);
+  outside_log_count = 0;
+  layer_lost_count = 0;
+  int req_hard = ivr_layer_import(1, 45, 803, 16, 16, 0);
+  assert(req_hard > req_soft);
+  uint64_t seq_hard = next_op_seq;
+  uint32_t hfr[1] = {IV_OP_FAIL_LAYER_BUDGET}, hfs[1] = {(uint32_t)seq_hard}, hfl[1] = {803};
+  feed_report(ep, 50, seq_hard, 0, 1, hfr, hfs, hfl);
+  assert(is_layer_blocked(803));
+  assert(ivr_layer_import(1, 46, 803, 16, 16, 0) == 0);  // blocked layer rejected
+  // Event 27 (803, 0) emitted BEFORE event 28 (req_hard, 0)
+  int idx28 = -1, idx27 = -1;
+  for (int i = 0; i < outside_log_count; ++i) {
+    if (outside_log[i].kind == 28 && outside_log[i].b == req_hard && outside_log[i].c == 0) idx28 = i;
+    if (outside_log[i].kind == 27 && outside_log[i].b == 803) idx27 = i;
+  }
+  assert(idx27 >= 0 && idx28 > idx27);
+
+  // 6) Overflow report -> (28, req, 0)
+  outside_log_count = 0;
+  int req_ovf = ivr_layer_import(1, 47, 804, 16, 16, 0);
+  assert(req_ovf > req_hard);
+  layer_test_now_ms = 20010.0;
+  feed_report_ex(ep, 50, next_op_seq, dev_content_lost, IV_REPORT_FLAG_OVERFLOW, test_fail_total, 0, NULL, NULL, NULL, NULL);
+  int saw_ovf_0 = 0, saw_ovf_rst = 0;
+  for (int i = 0; i < outside_log_count; ++i) {
+    if (outside_log[i].kind == 28 && outside_log[i].b == req_ovf && outside_log[i].c == 0) saw_ovf_0++;
+    if (outside_log[i].kind == 22) saw_ovf_rst++;
+  }
+  assert(saw_ovf_0 == 1 && (saw_ovf_rst >= 1 || reset_pending_tail));
+
+  // 7) Earlier hard fail A + in-flight import B on same layer (2 reports), B soft-fails -> A's layer_lost still fires!
+  iv_remote_set_layer_cooldown_for_test(250.0, 2000.0, 22000.0);
+  assert(ivr_shader_create(1, 801, "void main(){}", 13) == 1);
+  feed_report(ep, 50, next_op_seq, 0, 0, NULL, NULL, NULL);
+  assert(ivr_shader_run(1, 801, 805, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+  uint64_t seqA = next_op_seq;
+  int reqB = ivr_layer_import(1, 48, 805, 16, 16, 0);
+  assert(reqB > req_ovf);
+  uint64_t seqB = next_op_seq;
+  outside_log_count = 0;
+  layer_lost_count = 0;
+  // Report 1: A hard-fails while B is still in flight -> B must NOT cover A (by_inflight_write excludes IMPORT)
+  uint32_t ar[1] = {IV_OP_FAIL_LAYER_BUDGET}, as[1] = {(uint32_t)seqA}, al[1] = {805};
+  feed_report(ep, 50, seqA, 0, 1, ar, as, al);
+  assert(is_layer_blocked(805));
+  assert(layer_lost_count == 1 && layer_lost_ids[0] == 805);
+  // Report 2: B soft-fails -> (28, reqB, 0)
+  outside_log_count = 0;
+  uint32_t br[1] = {IV_OP_FAIL_LAYER_IMPORT}, bs[1] = {(uint32_t)seqB}, bl[1] = {805};
+  feed_report(ep, 50, seqB, 0, 1, br, bs, bl);
+  assert(outside_log_count == 1 && outside_log[0].kind == 28 && outside_log[0].b == reqB && outside_log[0].c == 0);
+
+  // 8) Entry tail reset + same report acks import -> result is still 1; enqueue does NOT clear owed reset
+  iv_remote_set_layer_cooldown_for_test(250.0, 2000.0, 25000.0);
+  assert(ivr_shader_run(1, 801, 806, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+  uint64_t s806 = next_op_seq;
+  uint32_t r806[1] = {IV_OP_FAIL_LAYER_BUDGET}, sq806[1] = {(uint32_t)s806}, l806[1] = {806};
+  feed_report(ep, 50, s806, 0, 1, r806, sq806, l806);
+  assert(is_layer_blocked(806) && blocked_layers[@(806)]->owed_reset);
+  // Arm a global tail reset
+  layer_test_now_ms = 25010.0;
+  feed_report_ex(ep, 50, next_op_seq, dev_content_lost, IV_REPORT_FLAG_OVERFLOW, test_fail_total, 0, NULL, NULL, NULL, NULL);
+  layer_test_now_ms = 25015.0;
+  feed_report_ex(ep, 50, next_op_seq, dev_content_lost, IV_REPORT_FLAG_OVERFLOW, test_fail_total, 0, NULL, NULL, NULL, NULL);
+  assert(reset_pending_tail);
+  // Enqueue import on 806 itself after its cooldown expires (until_ms < now < settle_at_ms):
+  // layer_refuses_write(806) now allows writes, but importing into 806 must NOT clear its owed_reset.
+  layer_test_now_ms = blocked_layers[@(806)]->until_ms + 1.0;
+  assert(layer_test_now_ms < blocked_layers[@(806)]->settle_at_ms);
+  int req_owed_806 = ivr_layer_import(1, 56, 806, 16, 16, 0);
+  assert(req_owed_806 > reqB && blocked_layers[@(806)]->owed_reset);
+  int req_tail = ivr_layer_import(1, 49, 807, 16, 16, 0);
+  assert(req_tail > req_owed_806 && blocked_layers[@(806)]->owed_reset);
+  // Advance past tail deadline: same report flushes entry tail reset (22) AND acks req_tail -> (28, req_tail, 1)
+  outside_log_count = 0;
+  layer_test_now_ms = 25400.0;
+  feed_report(ep, 50, next_op_seq, 0, 0, NULL, NULL, NULL);
+  int idx_reset = -1, idx_imp_ok = -1, saw_reset = 0, saw_imp_ok = 0;
+  for (int i = 0; i < outside_log_count; ++i) {
+    if (outside_log[i].kind == 22) { if (idx_reset < 0) idx_reset = i; saw_reset++; }
+    if (outside_log[i].kind == 28 && outside_log[i].b == req_tail && outside_log[i].c == 1) {
+      if (idx_imp_ok < 0) idx_imp_ok = i;
+      saw_imp_ok++;
+    }
+  }
+  assert(saw_reset == 1 && saw_imp_ok == 1 && idx_reset >= 0 && idx_imp_ok > idx_reset);
+
+  // 9) LAYER_DROP after IMPORT must NOT be swallowed by an earlier LAYER_DROP for the same layer
+  ivr_layer_destroy(1, 807);
+  uint64_t s_drop1 = next_op_seq;
+  int req_mid = ivr_layer_import(1, 50, 807, 16, 16, 0);
+  assert(req_mid > req_tail);
+  ivr_layer_destroy(1, 807);
+  uint64_t s_drop2 = next_op_seq;
+  assert(s_drop2 > s_drop1 + 1);  // second DROP was queued after IMPORT, not deduped against first DROP
+  // Verify the second DROP is actually in unacked_ops after the IMPORT
+  int found_drop2 = 0;
+  for (IVQueuedOp *q in unacked_ops) {
+    if (q->seq == s_drop2 && q->op.kind == IV_OP_LAYER_DROP && q->op.u.layer_drop.layer == 807) found_drop2 = 1;
+  }
+  assert(found_drop2 == 1);
+  // Ack all three: req_mid was muted by destroy -> NO event 28
+  outside_log_count = 0;
+  feed_report(ep, 50, next_op_seq, 0, 0, NULL, NULL, NULL);
+  assert(outside_log_count == 0 && imports_pending.count == 0);
+
+  // 10) Destroy while in flight -> no event, AND 9th import still rejected until ack
+  int reqs8[8] = {0};
+  for (int i = 0; i < 8; ++i) {
+    reqs8[i] = ivr_layer_import(1, 60 + i, 810 + i, 16, 16, 0);
+    assert(reqs8[i] > 0);
+  }
+  assert(ivr_layer_import(1, 68, 820, 16, 16, 0) == 0);  // 9th rejected (max 8)
+  outside_log_count = 0;
+  ivr_layer_destroy(1, 810);  // mute slot 0
+  assert(outside_log_count == 0);
+  assert(ivr_layer_import(1, 68, 820, 16, 16, 0) == 0);  // STILL rejected until ack!
+  feed_report(ep, 50, next_op_seq, 0, 0, NULL, NULL, NULL);
+  // Slot 0 muted -> 7 events (reqs8[1..7] with state 1), none for reqs8[0]
+  assert(outside_log_count == 7);
+  for (int i = 0; i < 7; ++i) {
+    assert(outside_log[i].kind == 28 && outside_log[i].b == reqs8[i + 1] && outside_log[i].c == 1);
+  }
+  // Now 9th slot is free again
+  int req_after8 = ivr_layer_import(1, 68, 820, 16, 16, 0);
+  assert(req_after8 > reqs8[7]);
+  feed_report(ep, 50, next_op_seq, 0, 0, NULL, NULL, NULL);
+
+  // 11) iv_remote_restart -> (22, 0, 0) BEFORE (28, req, 0); re-entrant import in callback stays in flight
+  outside_log_count = 0;
+  int req_rst = ivr_layer_import(1, 70, 821, 16, 16, 0);
+  assert(req_rst > req_after8);
+  import_reenter_on_fail_req = req_rst;
+  import_reenter_frame = 71;
+  import_reenter_layer = 822;
+  import_reenter_new_req = 0;
+  ep += 1;
+  assert(iv_remote_restart(ep) == IV_OK);
+  test_fail_total = 0;
+  assert(import_reenter_new_req > req_rst);
+  assert(imports_pending.count == 1 && imports_pending[0]->request == import_reenter_new_req);
+  int idx_imp0 = -1, idx_rst22 = -1;
+  for (int i = 0; i < outside_log_count; ++i) {
+    if (outside_log[i].kind == 28 && outside_log[i].b == req_rst && outside_log[i].c == 0) idx_imp0 = i;
+    if (outside_log[i].kind == 22) idx_rst22 = i;
+  }
+  assert(idx_rst22 >= 0 && idx_imp0 > idx_rst22);
+  // Ack the re-entrant import on the new epoch -> settles to 1
+  outside_log_count = 0;
+  feed_report(ep, 51, next_op_seq, 0, 0, NULL, NULL, NULL);
+  assert(outside_log_count == 1 && outside_log[0].kind == 28 &&
+         outside_log[0].b == import_reenter_new_req && outside_log[0].c == 1);
+
+  // 12) Instance change in report -> (22, 0, 0) BEFORE (28, req, 0); re-entrant import stays in flight
+  outside_log_count = 0;
+  int req_inst = ivr_layer_import(1, 72, 823, 16, 16, 0);
+  assert(req_inst > import_reenter_new_req);
+  import_reenter_on_fail_req = req_inst;
+  import_reenter_frame = 73;
+  import_reenter_layer = 824;
+  import_reenter_new_req = 0;
+  feed_report(ep, 52, 0, 0, 0, NULL, NULL, NULL);  // instance_id 51 -> 52 triggers handle_device_restart
+  assert(import_reenter_new_req > req_inst);
+  assert(imports_pending.count == 1 && imports_pending[0]->request == import_reenter_new_req);
+  idx_imp0 = -1;
+  idx_rst22 = -1;
+  for (int i = 0; i < outside_log_count; ++i) {
+    if (outside_log[i].kind == 28 && outside_log[i].b == req_inst && outside_log[i].c == 0) idx_imp0 = i;
+    if (outside_log[i].kind == 22) idx_rst22 = i;
+  }
+  assert(idx_rst22 >= 0 && idx_imp0 > idx_rst22);
+  ivr_detach(1);
+
+  // 13) First report (before any device instance is claimed) with content_lost == 1 -> (28, req, 0);
+  // subsequent import when content_lost stays steady at 1 -> (28, req, 1).
+  ep += 1;
+  assert(iv_remote_configure(&cfg, ep) == IV_OK);
+  test_fail_total = 0;
+  assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
+  assert(iv_remote_resize(1, 100, 100, 1) == IV_OK);
+  outside_log_count = 0;
+  int req_cl = ivr_layer_import(1, 74, 825, 16, 16, 0);
+  assert(req_cl > import_reenter_new_req);  // monotonic even across iv_remote_configure!
+  feed_report_ex(ep, 60, next_op_seq, 1, 0, test_fail_total, 0, NULL, NULL, NULL, NULL);
+  int saw_cl_0 = 0;
+  for (int i = 0; i < outside_log_count; ++i) {
+    if (outside_log[i].kind == 28 && outside_log[i].b == req_cl && outside_log[i].c == 0) saw_cl_0++;
+  }
+  assert(saw_cl_0 == 1);
+  // Now dev_content_lost == 1; a later import acknowledged with steady rep_lost == 1 must succeed.
+  outside_log_count = 0;
+  int req_cl_steady = ivr_layer_import(1, 740, 825, 16, 16, 0);
+  assert(req_cl_steady > req_cl);
+  feed_report_ex(ep, 60, next_op_seq, 1, 0, test_fail_total, 0, NULL, NULL, NULL, NULL);
+  int saw_cl_1 = 0;
+  for (int i = 0; i < outside_log_count; ++i) {
+    if (outside_log[i].kind == 28 && outside_log[i].b == req_cl_steady && outside_log[i].c == 1) saw_cl_1++;
+  }
+  assert(saw_cl_1 == 1);
+  ivr_detach(1);
+
+  // 14) Reconfigure while one import is active and one is muted:
+  // active emits (28, req, 0) once after sync; muted emits nothing; re-entrant import obeys new caps and survives.
+  ep += 1;
+  assert(iv_remote_configure(&cfg, ep) == IV_OK);
+  test_fail_total = 0;
+  assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
+  assert(iv_remote_resize(1, 100, 100, 1) == IV_OK);
+  int req_cfg_active = ivr_layer_import(1, 75, 826, 16, 16, 0);
+  int req_cfg_muted = ivr_layer_import(1, 76, 827, 16, 16, 0);
+  assert(req_cfg_active > req_cl && req_cfg_muted > req_cfg_active);
+  ivr_layer_destroy(1, 827);
+  ivr_detach(1);
+  // Failed configure (stale epoch) must leave imports_pending untouched and emit nothing.
+  outside_log_count = 0;
+  assert(iv_remote_configure(&cfg, ep - 1) == IV_STALE);
+  assert(outside_log_count == 0 && imports_pending.count == 2);
+  outside_log_count = 0;
+  import_reenter_on_fail_req = req_cfg_active;
+  import_reenter_frame = 77;
+  import_reenter_layer = 828;
+  import_reenter_new_req = 0;
+  ep += 1;
+  assert(iv_remote_configure(&cfg, ep) == IV_OK);
+  test_fail_total = 0;
+  int saw_cfg_active = 0, saw_cfg_muted = 0;
+  for (int i = 0; i < outside_log_count; ++i) {
+    if (outside_log[i].kind == 28 && outside_log[i].b == req_cfg_active && outside_log[i].c == 0) saw_cfg_active++;
+    if (outside_log[i].kind == 28 && outside_log[i].b == req_cfg_muted) saw_cfg_muted++;
+  }
+  assert(saw_cfg_active == 1 && saw_cfg_muted == 0);
+  assert(import_reenter_new_req > req_cfg_muted);
+  assert(imports_pending.count == 1 && imports_pending[0]->request == import_reenter_new_req);
+
+  // Reconfigure again WITHOUT IV_CAP_IMPORT: previous re-entrant request settles with 0, and a re-entrant
+  // import inside that callback is rejected under the new capabilities.
+  int req_cfg_prev = import_reenter_new_req;
+  outside_log_count = 0;
+  import_reenter_on_fail_req = req_cfg_prev;
+  import_reenter_frame = 78;
+  import_reenter_layer = 829;
+  import_reenter_new_req = -1;
+  iv_remote_sink cfg_no_import = cfg;
+  cfg_no_import.capabilities = IV_CAP_SHADER;
+  ep += 1;
+  assert(iv_remote_configure(&cfg_no_import, ep) == IV_OK);
+  test_fail_total = 0;
+  int saw_cfg_prev = 0;
+  for (int i = 0; i < outside_log_count; ++i) {
+    if (outside_log[i].kind == 28 && outside_log[i].b == req_cfg_prev && outside_log[i].c == 0) saw_cfg_prev++;
+  }
+  assert(saw_cfg_prev == 1);
+  assert(import_reenter_new_req == 0);
+  assert(imports_pending.count == 0);
+
+  // 15) Re-entrant restart & reconfigure inside settlement callback of batch [A, B]
+  //     (also carrying a hard failure on another layer 839):
+  //     exact order is (27, 839, 0), (28, A, 1), (22, 0, 0), (28, B, 0) for restart.
+  ep += 1;
+  assert(iv_remote_configure(&cfg, ep) == IV_OK);
+  test_fail_total = 0;
+  assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
+  assert(iv_remote_resize(1, 100, 100, 1) == IV_OK);
+  assert(ivr_shader_create(1, 801, "void main(){}", 13) == 1);
+  feed_report(ep, 70, next_op_seq, 0, 0, NULL, NULL, NULL);
+  int req_ra = ivr_layer_import(1, 80, 830, 16, 16, 0);
+  int req_rb = ivr_layer_import(1, 81, 831, 16, 16, 0);
+  assert(ivr_shader_run(1, 801, 839, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+  uint64_t seq_ra_fail = next_op_seq;
+  assert(req_ra > 0 && req_rb > req_ra);
+  outside_log_count = 0;
+  import_reenter_restart_req = req_ra;
+  import_reenter_restart_epoch = ep + 1;
+  uint32_t rar[1] = {IV_OP_FAIL_LAYER_BUDGET}, ras[1] = {(uint32_t)seq_ra_fail}, ral[1] = {839};
+  feed_report(ep, 70, next_op_seq, 0, 1, rar, ras, ral);
+  ep += 1;
+  test_fail_total = 0;
+  assert(outside_log_count == 4);
+  assert(outside_log[0].kind == 27 && outside_log[0].b == 839 && outside_log[0].c == 0);
+  assert(outside_log[1].kind == 28 && outside_log[1].b == req_ra && outside_log[1].c == 1);
+  assert(outside_log[2].kind == 22);
+  assert(outside_log[3].kind == 28 && outside_log[3].b == req_rb && outside_log[3].c == 0);
+  assert(imports_settling.count == 0 && imports_pending.count == 0);
+  // Same with iv_remote_configure inside req_ca's callback (no surfaces attached):
+  int req_ca = ivr_layer_import(1, 82, 832, 16, 16, 0);
+  int req_cb = ivr_layer_import(1, 83, 833, 16, 16, 0);
+  assert(req_ca > req_rb && req_cb > req_ca);
+  ivr_detach(1);
+  outside_log_count = 0;
+  import_reenter_cfg_req = req_ca;
+  import_reenter_cfg_sink = &cfg;
+  import_reenter_cfg_epoch = ep + 1;
+  feed_report(ep, 71, next_op_seq, 0, 0, NULL, NULL, NULL);
+  ep += 1;
+  test_fail_total = 0;
+  assert(outside_log_count == 2);
+  assert(outside_log[0].kind == 28 && outside_log[0].b == req_ca && outside_log[0].c == 1);
+  assert(outside_log[1].kind == 28 && outside_log[1].b == req_cb && outside_log[1].c == 0);
+  assert(imports_settling.count == 0 && imports_pending.count == 0);
+
+  // 16) Same-epoch reconfigure with IV_CAP_IMPORT:
+  // allowed before any op is sent; rejected with IV_STALE once an op was sent in that epoch;
+  // ep + 1 succeeds; without IV_CAP_IMPORT same-epoch reconfigure still succeeds after ops sent.
+  assert(iv_remote_configure(&cfg, ep) == IV_OK);  // no op sent in ep yet -> OK
+  assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
+  assert(iv_remote_resize(1, 100, 100, 1) == IV_OK);
+  int req_ep = ivr_layer_import(1, 84, 834, 16, 16, 0);
+  assert(req_ep > req_cb);
+  assert(iv_remote_tick(ivr_now()) == IV_OK);
+  assert(sent_op_seq > 0);
+  iv_remote_retire(&last[1], IV_RELEASED);
+  ivr_detach(1);
+  outside_log_count = 0;
+  assert(iv_remote_configure(&cfg, ep) == IV_STALE);  // op was sent in ep -> IV_STALE, untouched
+  assert(outside_log_count == 0 && imports_pending.count == 1);
+  // Same epoch WITHOUT IV_CAP_IMPORT still succeeds (legacy behavior):
+  assert(iv_remote_configure(&cfg_no_import, ep) == IV_OK);
+  assert(outside_log_count == 1 && outside_log[0].kind == 28 && outside_log[0].b == req_ep && outside_log[0].c == 0);
+  // Chain: ops were sent in ep (even after non-IMPORT reconfigure cleared sent_op_seq) ->
+  // same epoch WITH IV_CAP_IMPORT must still return IV_STALE!
+  assert(iv_remote_configure(&cfg, ep) == IV_STALE);
+  // Newer epoch WITH IV_CAP_IMPORT succeeds:
+  ep += 1;
+  assert(iv_remote_configure(&cfg, ep) == IV_OK);
+  test_fail_total = 0;
+  // Also test chain starting WITHOUT IV_CAP_IMPORT: send an op -> same epoch without IMPORT OK ->
+  // same epoch with IMPORT returns IV_STALE.
+  ep += 1;
+  assert(iv_remote_configure(&cfg_no_import, ep) == IV_OK);
+  assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
+  assert(iv_remote_resize(1, 100, 100, 1) == IV_OK);
+  assert(ivr_shader_create(1, 801, "void main(){}", 13) == 1);
+  assert(iv_remote_tick(ivr_now()) == IV_OK);
+  assert(sent_op_seq > 0);
+  iv_remote_retire(&last[1], IV_RELEASED);
+  ivr_detach(1);
+  assert(iv_remote_configure(&cfg_no_import, ep) == IV_OK);
+  assert(iv_remote_configure(&cfg, ep) == IV_STALE);
+  ep += 1;
+  assert(iv_remote_configure(&cfg, ep) == IV_OK);
+  test_fail_total = 0;
+
+  // 17) Truncated report: SHADER_RUN A hard-fails + IMPORT B soft-fails (omitted by overflow) on same layer ->
+  // B is NOT proven, so A is NOT covered (layer blocked + outside_layer_lost), and B settles 0.
+  // Control (non-truncated, B succeeds): B covers A (layer not blocked, no outside_layer_lost, B settles 1).
+  iv_remote_set_layer_cooldown_for_test(250.0, 2000.0, 30000.0);
+  assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
+  assert(iv_remote_resize(1, 100, 100, 1) == IV_OK);
+  assert(ivr_shader_create(1, 801, "void main(){}", 13) == 1);
+  feed_report(ep, 80, next_op_seq, 0, 0, NULL, NULL, NULL);
+  assert(ivr_shader_run(1, 801, 835, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+  uint64_t seq_cA = next_op_seq;
+  int req_cB = ivr_layer_import(1, 85, 835, 16, 16, 0);
+  assert(req_cB > req_ep);
+  outside_log_count = 0;
+  layer_lost_count = 0;
+  uint32_t cr[1] = {IV_OP_FAIL_LAYER_BUDGET}, cs[1] = {(uint32_t)seq_cA}, cl[1] = {835};
+  test_fail_total += 2;  // 2 failures happened, only 1 record fits (overflow)
+  feed_report_ex(ep, 80, next_op_seq, 0, IV_REPORT_FLAG_OVERFLOW, test_fail_total, 1, cr, cs, cl, NULL);
+  assert(is_layer_blocked(835) && layer_lost_count == 1 && layer_lost_ids[0] == 835);
+  int saw_cB_0 = 0;
+  for (int i = 0; i < outside_log_count; ++i) {
+    if (outside_log[i].kind == 28 && outside_log[i].b == req_cB && outside_log[i].c == 0) saw_cB_0++;
+  }
+  assert(saw_cB_0 == 1);
+  // Control (non-truncated, B succeeds on layer 836): B covers A's BUDGET failure
+  assert(ivr_shader_run(1, 801, 836, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+  uint64_t seq_dA = next_op_seq;
+  int req_dB = ivr_layer_import(1, 86, 836, 16, 16, 0);
+  assert(req_dB > req_cB);
+  outside_log_count = 0;
+  layer_lost_count = 0;
+  uint32_t dr[1] = {IV_OP_FAIL_LAYER_BUDGET}, ds[1] = {(uint32_t)seq_dA}, dl[1] = {836};
+  feed_report(ep, 80, next_op_seq, 0, 1, dr, ds, dl);
+  assert(!is_layer_blocked(836) && layer_lost_count == 0);
+  int saw_dB_1 = 0;
+  for (int i = 0; i < outside_log_count; ++i) {
+    if (outside_log[i].kind == 28 && outside_log[i].b == req_dB && outside_log[i].c == 1) saw_dB_1++;
+  }
+  assert(saw_dB_1 == 1);
+
+  // 18) Request ID exhaustion (INT_MAX): one more accepted, next rejected (no wrap to 1)
+  int saved_next_req = import_next_request;
+  import_next_request = INT_MAX - 1;
+  int req_max = ivr_layer_import(1, 87, 837, 16, 16, 0);
+  assert(req_max == INT_MAX);
+  assert(ivr_layer_import(1, 88, 838, 16, 16, 0) == 0);
+  import_next_request = saved_next_req;
+  feed_report(ep, 80, next_op_seq, 0, 0, NULL, NULL, NULL);
+
+  // 19) Non-first-report content_lost increase -> (28, req, 0) AND reset requested/emitted;
+  //     rep_ops > next_op_seq -> (22, 0, 0) before (28, req, 0).
+  int req_loss = ivr_layer_import(1, 89, 839, 16, 16, 0);
+  assert(req_loss > 0);
+  outside_log_count = 0;
+  layer_test_now_ms = 35000.0;
+  feed_report(ep, 80, next_op_seq, 1, 0, NULL, NULL, NULL);
+  int saw_loss_0 = 0, saw_loss_rst = 0;
+  for (int i = 0; i < outside_log_count; ++i) {
+    if (outside_log[i].kind == 28 && outside_log[i].b == req_loss && outside_log[i].c == 0) saw_loss_0++;
+    if (outside_log[i].kind == 22) saw_loss_rst++;
+  }
+  assert(saw_loss_0 == 1 && (saw_loss_rst >= 1 || reset_pending_tail));
+  int req_oob = ivr_layer_import(1, 90, 840, 16, 16, 0);
+  assert(req_oob > req_loss);
+  outside_log_count = 0;
+  feed_report(ep, 80, next_op_seq + 10, 1, 0, NULL, NULL, NULL);
+  int idx_oob0 = -1, idx_oob22 = -1;
+  for (int i = 0; i < outside_log_count; ++i) {
+    if (outside_log[i].kind == 28 && outside_log[i].b == req_oob && outside_log[i].c == 0) idx_oob0 = i;
+    if (outside_log[i].kind == 22) idx_oob22 = i;
+  }
+  assert(idx_oob22 >= 0 && idx_oob0 > idx_oob22);
+
+  // 20) Entry flush_reset_tail() callback restarts into ep+1 and enqueues new import B:
+  //     old-epoch report must abort immediately after flush_reset_tail(); acked_op_seq == 0, dev_instance == 0,
+  //     B stays pending with no event; new-epoch report then acknowledges B -> (28, B, 1).
+  ep += 1;
+  ivr_detach(1);
+  assert(iv_remote_configure(&cfg, ep) == IV_OK);
+  test_fail_total = 0;
+  iv_remote_set_layer_cooldown_for_test(250.0, 2000.0, 40000.0);
+  assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
+  assert(iv_remote_resize(1, 100, 100, 1) == IV_OK);
+  int req_gA = ivr_layer_import(1, 91, 841, 16, 16, 0);
+  assert(req_gA > 0);
+  // Arm a tail reset via two overflows
+  layer_test_now_ms = 40010.0;
+  feed_report_ex(ep, 90, 0, 0, IV_REPORT_FLAG_OVERFLOW, test_fail_total, 0, NULL, NULL, NULL, NULL);
+  layer_test_now_ms = 40015.0;
+  feed_report_ex(ep, 90, 0, 0, IV_REPORT_FLAG_OVERFLOW, test_fail_total, 0, NULL, NULL, NULL, NULL);
+  assert(reset_pending_tail);
+  // Advance past tail deadline; inside entry flush_reset_tail()'s (22) callback, restart to ep+1 and enqueue B
+  outside_log_count = 0;
+  import_entry_reset_restart = 1;
+  import_entry_reset_epoch = ep + 1;
+  import_entry_reset_new_req = 0;
+  layer_test_now_ms = 40400.0;
+  feed_report(ep, 90, 1, 0, 0, NULL, NULL, NULL);
+  ep += 1;
+  int req_gB = import_entry_reset_new_req;
+  assert(req_gB > req_gA);
+  assert(acked_op_seq == 0 && dev_instance == 0);
+  assert(imports_pending.count == 1 && imports_pending[0]->request == req_gB);
+  for (int i = 0; i < outside_log_count; ++i) {
+    assert(!(outside_log[i].kind == 28 && outside_log[i].b == req_gB));
+  }
+  // Now a report on the new epoch acknowledges B -> (28, req_gB, 1)
+  outside_log_count = 0;
+  feed_report(ep, 91, next_op_seq, 0, 0, NULL, NULL, NULL);
+  assert(outside_log_count == 1 && outside_log[0].kind == 28 && outside_log[0].b == req_gB && outside_log[0].c == 1);
+
+  // 21) Destroy sibling layer B inside A's settlement callback:
+  //     B is already in imports_settling and must be muted so only (28, A, 1) is emitted.
+  int req_ma = ivr_layer_import(1, 96, 846, 16, 16, 0);
+  int req_mb = ivr_layer_import(1, 97, 847, 16, 16, 0);
+  assert(req_ma > req_gB && req_mb > req_ma);
+  outside_log_count = 0;
+  import_reenter_destroy_req = req_ma;
+  import_reenter_destroy_layer = 847;
+  feed_report(ep, 91, next_op_seq, 0, 0, NULL, NULL, NULL);
+  assert(outside_log_count == 1);
+  assert(outside_log[0].kind == 28 && outside_log[0].b == req_ma && outside_log[0].c == 1);
+  assert(imports_settling.count == 0 && imports_pending.count == 0);
+
+  // 22) Nested restart inside a failure callback during restart:
+  //     Enqueue A & B, restart(ep+1); inside (28, A, 0) enqueue C and restart(ep+2).
+  //     Exact order must be (22), (28, A, 0), (22), (28, B, 0), (28, C, 0).
+  int req_na = ivr_layer_import(1, 99, 849, 16, 16, 0);
+  int req_nb = ivr_layer_import(1, 100, 850, 16, 16, 0);
+  assert(req_na > req_mb && req_nb > req_na);
+  outside_log_count = 0;
+  import_nested_restart_req = req_na;
+  import_nested_restart_epoch = ep + 2;
+  import_nested_restart_new_req = 0;
+  assert(iv_remote_restart(ep + 1) == IV_OK);
+  ep += 2;
+  int req_nc = import_nested_restart_new_req;
+  assert(req_nc > req_nb);
+  assert(outside_log_count == 5);
+  assert(outside_log[0].kind == 22);
+  assert(outside_log[1].kind == 28 && outside_log[1].b == req_na && outside_log[1].c == 0);
+  assert(outside_log[2].kind == 22);
+  assert(outside_log[3].kind == 28 && outside_log[3].b == req_nb && outside_log[3].c == 0);
+  assert(outside_log[4].kind == 28 && outside_log[4].b == req_nc && outside_log[4].c == 0);
+  assert(imports_settling.count == 0 && imports_pending.count == 0);
+
+  // 24) Nested empty restart: live GPU state + A & B in flight; restart(ep+1); inside (28, A, 0)
+  //     call restart(ep+2) without enqueuing anything. Must still emit exactly one (22) before (28, A, 0),
+  //     and (28, B, 0) exactly once.
+  int req_ea = ivr_layer_import(1, 101, 852, 16, 16, 0);
+  int req_eb = ivr_layer_import(1, 102, 853, 16, 16, 0);
+  assert(req_ea > req_nc && req_eb > req_ea);
+  outside_log_count = 0;
+  import_nested_empty_restart_req = req_ea;
+  import_nested_empty_restart_epoch = ep + 2;
+  assert(iv_remote_restart(ep + 1) == IV_OK);
+  ep += 2;
+  assert(outside_log_count == 3);
+  assert(outside_log[0].kind == 22);
+  assert(outside_log[1].kind == 28 && outside_log[1].b == req_ea && outside_log[1].c == 0);
+  assert(outside_log[2].kind == 28 && outside_log[2].b == req_eb && outside_log[2].c == 0);
+  assert(imports_settling.count == 0 && imports_pending.count == 0);
+
+  // 23) Synchronous reset inside record loop's request_reset(b->settle_at_ms):
+  //     With 0 cooldown/grace, request_reset fires (22) immediately; restarting inside that (22)
+  //     callback must abort the old report (no stale (27) or settlement from the old report).
+  ivr_detach(1);
+  ep += 1;
+  assert(iv_remote_configure(&cfg, ep) == IV_OK);
+  test_fail_total = 0;
+  iv_remote_set_layer_cooldown_for_test(0.0, 0.0, 50000.0);
+  assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
+  assert(iv_remote_resize(1, 100, 100, 1) == IV_OK);
+  assert(ivr_shader_create(1, 801, "void main(){}", 13) == 1);
+  feed_report(ep, 92, next_op_seq, 0, 0, NULL, NULL, NULL);
+  assert(ivr_shader_run(1, 801, 851, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+  uint64_t seq_i_fail = next_op_seq;
+  outside_log_count = 0;
+  import_entry_reset_restart = 1;
+  import_entry_reset_epoch = ep + 1;
+  import_entry_reset_new_req = 0;
+  uint32_t ir[1] = {IV_OP_FAIL_LAYER_BUDGET}, iseq[1] = {(uint32_t)seq_i_fail}, il[1] = {851};
+  feed_report(ep, 92, next_op_seq, 0, 1, ir, iseq, il);
+  ep += 1;
+  test_fail_total = 0;
+  int req_iB = import_entry_reset_new_req;
+  assert(req_iB > req_nc);
+  assert(acked_op_seq == 0 && dev_instance == 0);
+  assert(imports_pending.count == 1 && imports_pending[0]->request == req_iB);
+  for (int i = 0; i < outside_log_count; ++i) {
+    assert(outside_log[i].kind != 27);
+    assert(!(outside_log[i].kind == 28 && outside_log[i].b == req_iB));
+  }
+  outside_log_count = 0;
+  feed_report(ep, 93, next_op_seq, 0, 0, NULL, NULL, NULL);
+  assert(outside_log_count == 1 && outside_log[0].kind == 28 && outside_log[0].b == req_iB && outside_log[0].c == 1);
+
+  ivr_detach(1);
+  iv_remote_set_layer_cooldown_for_test(2000.0, 64000.0, 0.0);
+}
+
 int main(void) {
   @autoreleasepool {
     iv_remote_sink cfg = {sizeof(cfg), IV_WIRE_V1, NULL, notify, receive_packet};
@@ -2444,6 +3119,7 @@ int main(void) {
     mesh_draw_guest_tests(parent);
     gpu3d_guest_tests(parent);
     configurable_live_bytes_tests(parent);
-    puts("delayed receipts, diagnostics, retained images, atlas and byte pressure, AX deltas, layer_render atlas/reasons, mesh_draw guest/parity, gpu3d guest/recovery, configurable live_bytes and idle wake ok");
+    layer_import_guest_tests(parent);
+    puts("delayed receipts, diagnostics, retained images, atlas and byte pressure, AX deltas, layer_render atlas/reasons, mesh_draw guest/parity, gpu3d guest/recovery, configurable live_bytes, layer_import guest and idle wake ok");
   }
 }

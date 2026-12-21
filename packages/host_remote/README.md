@@ -23,7 +23,10 @@ On macOS the application owns the main loop. The UI runs on the main thread.
    in `[IV_GPU_LIVE_BYTES (128 MiB), IV_GPU_LIVE_BYTES_MAX (1 GiB)]` (`0` or an
    older `struct_size` defaults to `128 MiB`; out-of-range values fail closed with
    `IV_INVALID`; re-calling `iv_remote_configure` takes the new value and
-   `iv_remote_restart` preserves it). This limit bounds three concurrent device
+   `iv_remote_restart` preserves it). When granting `IV_CAP_IMPORT`, re-calling
+   `iv_remote_configure` after any op has been sent in the current epoch requires
+   a strictly newer epoch (otherwise `IV_STALE`), so delayed reports from the
+   prior configuration cannot acknowledge newly numbered requests. This limit bounds three concurrent device
    ledgers (live surface textures + target layers, pending-retire resources, and
    shared intermediates), so peak unified memory can reach ~2–3× the configured
    value. The device does not advertise its `live_bytes` to the guest, so
@@ -155,7 +158,11 @@ On macOS the application owns the main loop. The UI runs on the main thread.
    sink). After `iv_gpu_encode` returns `IV_OK` (once the command buffer is
    committed) and after each `iv_gpu_retire`, call `iv_gpu_take_report` and
    forward non-empty reports in take order to `iv_remote_ops_report` on the
-   guest main thread (reports may be delayed or dropped, but not reordered).
+   guest main thread (`iv_remote_ops_report` is not re-entrant: wait for each
+   call to return before delivering the next report, queuing incoming reports if
+   a listener callback pumps messages; reports may be delayed or dropped, but not
+   reordered; embedders granting `IV_CAP_IMPORT` must not drop reports — see
+   item 8).
    No extra packet delivery ordering is required: the device deduplicates and
    applies ops exactly once in sequence order. One `iv_gpu` service serves a
    single guest (op sequence numbers are not shared across guests). Every command
@@ -233,6 +240,23 @@ On macOS the application owns the main loop. The UI runs on the main thread.
    - Manual 125k-strand instanced hair benchmark (not run in CI):
      `bash packages/host_remote/tests/bench_hair/run.sh [width height]` (defaults to
      `1280 720`; also tested at `2560 1440` and `3456 2234`).
+8. **Embedder texture import (`IV_CAP_IMPORT`, requires `IV_WIRE_V2 | IV_CAP_SHADER`)**:
+   - **Contract for embedders**:
+     1. Grant `IV_CAP_IMPORT` on both `iv_remote_sink.capabilities` and `iv_gpu_device.capabilities` (requires `IV_WIRE_V2` and `IV_CAP_SHADER`). Reconfiguring with `IV_CAP_IMPORT` after any op has been sent in the current epoch requires a strictly newer epoch (otherwise `IV_STALE`) so delayed reports from the previous configuration cannot match reset sequence numbers.
+     2. Once a frame is ready, pass its process-unique `frame` id (in `1..2^31-1`, since the app-side entry takes signed 32-bit `Int` and rejects `<= 0`) and pixel dimensions to the app over the embedder's own channel. Keep that texture immutable until released.
+     3. For every packet received in the `packet` callback, call `iv_wire_import_frames(packet, len, frames, cap)` to see which frame ids the packet references. Pass all still-held referenced textures in `iv_gpu_pass.imports` (with `struct_size == sizeof(iv_gpu_pass)`) for the corresponding `iv_gpu_encode` call, omitting any already-released frame. Entries must have unique non-zero `frame` ids and at most `IV_MAX_IMPORTS` (8) entries.
+     4. Each lent texture must be on the same `MTLDevice` as the `iv_gpu`, 2D, `MTLPixelFormatBGRA8Unorm`, shader-readable (`MTLTextureUsageShaderRead`), not `MTLHazardTrackingModeUntracked`, premultiplied alpha, sRGB, top-left origin, and must not alias the pass target, backdrop, or target layer. The embedder ensures prior writes have completed (by handing only completed textures or encoding synchronization on the pass command buffer) and preserves read access until `iv_gpu_retire` for every pass that carried it.
+     5. Release a frame only after all app requests referencing that `frame` id have received `on_done` and notified the embedder via its own channel (a single `frame` id may be referenced by multiple requests), or after an embedder-chosen timeout if the app does not respond.
+     6. After a device restart (new epoch), invalidate all prior frames and stop attaching them to passes.
+     7. Deliver device reports (`iv_gpu_take_report` -> `iv_remote_ops_report`) in order and without drops, and commit the pass command buffer before taking a report that acknowledges its ops. If a report cannot be delivered, restart with a new epoch (`iv_remote_restart`).
+   - **Known limits**:
+     - One frame at a time per `texture_import_to_target` call (up to `IV_MAX_IMPORTS` = 8 unacknowledged import ops in flight across all layers, at most one active per target).
+     - The guest does not run a fallback resend timer for unacknowledged in-flight imports; if all surfaces are paused or a packet/report is dropped, the request stays pending until a subsequent frame or report arrives (or the app destroys the target).
+     - Targets currently marked as 3D float16 or mipmapped targets (`g3d_layer_special_target`) cannot be used as import targets until dropped or overwritten by a standard 8-bit 2D write.
+     - Rebuilding a target layer to a different shape invalidates its 3D render-target attachments (matching other 8-bit layer writes), and uncommitted pass rollback does not restore invalidated 3D attachments; guest-side 3D attachment accounting for that target may continue counting against the budget until a subsequent accepted 3D pass, layer destruction, or op-stream restart/reconfigure (matching other 8-bit writes).
+     - Re-entrant delivery of `iv_remote_ops_report` from inside a listener callback is not supported (prohibited by the contract); doing so may misclassify the inner report as having dropped records, settling in-flight imports with `false` (unknown outcome) and requesting a reset.
+     - Calling `ui::texture_import_to_target` on a target that still has an import in flight from inside a GPU reset listener returns `false`; to retry after a reset, submit the retry from that request's `on_done` callback.
+     - `on_done(false)` has three distinct causes: (a) nothing written on a soft failure (missing frame, size mismatch, or unusable/aliasing texture — target unchanged), (b) target removed on a hard device failure (limit/budget/allocation/internal — handled as layer loss), or (c) unknown outcome (dropped report records, `content_lost`, device restart, reconfiguration, or target destroyed before settlement). Callers must not assume `false` leaves the target pixels untouched.
 
 See [the C interface](native/iv_remote.h), [Pion guest](tests/guest/src/guest.pion)
 and [offscreen host](tests/producer.m). The workspace test exercises slot
