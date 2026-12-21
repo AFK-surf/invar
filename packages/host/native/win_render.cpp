@@ -13405,8 +13405,13 @@ extern "C" void mb_render_imports_tell(mb_outside_get_fn get_fn) {
         if (cur_gen != win_import_done[0].gen) {
           status = 0;
         } else if (removed) {
-          win_import_done[0].status = 0;
+          MBWinImportDone lost_item = win_import_done[0];
+          for (int i = 1; i < win_import_done_n; i++) {
+            win_import_done[i - 1] = win_import_done[i];
+          }
+          win_import_done_n--;
           win_handle_device_lost();
+          f(MB_OUTSIDE_LAYER_IMPORT, lost_item.req, 0);
           continue;
         }
       }
