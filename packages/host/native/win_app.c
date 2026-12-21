@@ -4197,7 +4197,6 @@ int32_t mb_host_layer_import(int32_t frame, int32_t layer_id, int32_t pw, int32_
   int32_t req = mb_render_layer_import((uint32_t)frame, layer_id, pw, ph, mipmaps);
   if (req > 0) {
     mb_app_wake();
-    embed_sync_timer(0);
   }
   return req;
 }
