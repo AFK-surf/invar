@@ -14,17 +14,70 @@ final class ImeRequest {
     }
 
     private boolean owed;
+    private boolean pendingConfirm;
+    private int pendingViewGen;
+    private int pendingSession;
+    private boolean retryConsumed;
+    private boolean windowRebindConsumed;
 
     boolean owed() {
         return owed;
+    }
+
+    private boolean matchesTarget(int viewGen, int session) {
+        return (pendingViewGen == 0 && pendingSession == 0)
+                || (viewGen == pendingViewGen && session == pendingSession);
+    }
+
+    boolean owedFor(int viewGen, int session) {
+        return owed && matchesTarget(viewGen, session);
+    }
+
+    boolean hasPendingShow() {
+        return owed || pendingConfirm;
+    }
+
+    boolean hasPendingShowFor(int viewGen, int session) {
+        return (owed || pendingConfirm) && matchesTarget(viewGen, session);
+    }
+
+    boolean dropIfTargetChanged(int viewGen, int session) {
+        if ((owed || pendingConfirm) && !matchesTarget(viewGen, session)) {
+            drop();
+            return true;
+        }
+        return false;
     }
 
     void want() {
         owed = true;
     }
 
+    void beginShow(int viewGen, int session) {
+        owed = true;
+        pendingConfirm = true;
+        pendingViewGen = viewGen;
+        pendingSession = session;
+        retryConsumed = false;
+        windowRebindConsumed = false;
+    }
+
+    boolean confirmShown(int viewGen) {
+        if (!pendingConfirm || viewGen != pendingViewGen) return false;
+        owed = false;
+        pendingConfirm = false;
+        retryConsumed = false;
+        windowRebindConsumed = false;
+        return true;
+    }
+
     void drop() {
         owed = false;
+        pendingConfirm = false;
+        pendingViewGen = 0;
+        pendingSession = 0;
+        retryConsumed = false;
+        windowRebindConsumed = false;
     }
 
     /**
@@ -94,6 +147,20 @@ final class ImeRequest {
     }
 
     /**
+     * Same as {@link #nextSoftKbShown(boolean, float, boolean, boolean)}, additionally honoring a
+     * per-show hardware-key suppression flag so cached visible insets cannot re-arm hide-to-blur
+     * after a physical keypress.
+     */
+    static boolean nextSoftKbShown(
+            boolean nowShown,
+            float overDp,
+            boolean imeActive,
+            boolean hasHardwareKeyboard,
+            boolean hwKeySuppressed) {
+        return !hwKeySuppressed && nextSoftKbShown(nowShown, overDp, imeActive, hasHardwareKeyboard);
+    }
+
+    /**
      * Whether an IME hide transition should blur the focused field ({@code Native.text(7)}): only when a docked
      * on-screen software keyboard was previously shown, the IME is now hidden, the field is still active (not
      * awaiting a newly requested keyboard), the window is focused, the edit epoch is valid, and no physical
@@ -114,5 +181,103 @@ final class ImeRequest {
                 && windowFocused
                 && epoch != 0
                 && !hasHardwareKeyboard;
+    }
+
+    /**
+     * Whether a host view that already holds Android View focus should cycle focus
+     * ({@code clearFocus(); requestFocus();}) to make {@code ImeFocusController} re-register it as the
+     * served view: needed when a multi-display switch or IME rejection cleared {@code mServedView} while
+     * {@code View.isFocused()} stayed {@code true} (making {@code requestFocus()} a no-op).
+     */
+    static boolean shouldReacquireFocusForIme(boolean viewHasFocus, boolean windowFocused, boolean immActive) {
+        return viewHasFocus && windowFocused && !immActive;
+    }
+
+    /**
+     * Whether a one-shot post-show recovery should re-run {@code restartInput} and {@code showSoftInput}
+     * after a brief delay (e.g. when the IME service is migrating between displays and dropped the first
+     * show request). Strictly false once the keyboard is visible or animating, the field blurred, the
+     * window lost focus, or a physical keyboard is attached.
+     */
+    static boolean shouldRetryUnshownIme(
+            boolean imeAwaited,
+            boolean imeVisible,
+            boolean imeMoving,
+            boolean imeActive,
+            boolean windowFocused,
+            boolean hasHardwareKeyboard) {
+        return imeAwaited
+                && !imeVisible
+                && !imeMoving
+                && imeActive
+                && windowFocused
+                && !hasHardwareKeyboard;
+    }
+
+    boolean canRetry(
+            int viewGen,
+            int session,
+            boolean imeVisible,
+            boolean imeMoving,
+            boolean imeActive,
+            boolean windowFocused,
+            boolean hasHardwareKeyboard) {
+        return pendingConfirm
+                && !retryConsumed
+                && viewGen == pendingViewGen
+                && session == pendingSession
+                && shouldRetryUnshownIme(true, imeVisible, imeMoving, imeActive, windowFocused, hasHardwareKeyboard);
+    }
+
+    boolean shouldResumeOnWindowFocus(
+            int viewGen,
+            int session,
+            boolean imeVisible,
+            boolean imeMoving,
+            boolean imeActive,
+            boolean hasHardwareKeyboard) {
+        return pendingConfirm
+                && !retryConsumed
+                && viewGen == pendingViewGen
+                && session == pendingSession
+                && !imeVisible
+                && !imeMoving
+                && imeActive
+                && !hasHardwareKeyboard;
+    }
+
+    void consumeRetry() {
+        retryConsumed = true;
+        owed = true;
+    }
+
+    /**
+     * Whether a host view that already holds View focus inside a focused window, yet remains
+     * inactive in {@code InputMethodManager} even after cycling View focus, needs a one-frame
+     * window-level IME focus rebind (because {@code mCurRootView} was detached). Stale local
+     * {@code InputConnection} references must not veto this recovery.
+     */
+    static boolean shouldRebindWindowImeFocus(
+            boolean viewHasFocus,
+            boolean windowFocused,
+            boolean immActiveAfterFocusCycle,
+            boolean alreadyRebinding) {
+        return viewHasFocus && windowFocused && !immActiveAfterFocusCycle && !alreadyRebinding;
+    }
+
+    boolean canRebindWindowImeFocus(
+            int viewGen,
+            int session,
+            boolean viewHasFocus,
+            boolean windowFocused,
+            boolean immActiveAfterFocusCycle,
+            boolean alreadyRebinding) {
+        return hasPendingShowFor(viewGen, session)
+                && !windowRebindConsumed
+                && shouldRebindWindowImeFocus(viewHasFocus, windowFocused, immActiveAfterFocusCycle, alreadyRebinding);
+    }
+
+    void consumeWindowRebind() {
+        windowRebindConsumed = true;
     }
 }

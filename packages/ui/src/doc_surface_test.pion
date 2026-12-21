@@ -159,6 +159,59 @@ test "doc_surface_single_focus_single_ime_and_blur_rules" {
   t.dispose()
 }
 
+test "doc_surface_looks_frame_flushes_pending_tap_resync_retell_and_let_go_once" {
+  let h = TestDocHarness::new([("b0", "Hello world")])
+  let ds = DocSurface::new(h.make_model())
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.padding((16.0, 16.0, 16.0, 16.0))
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds, label=fn() { "Editor" }) |> ignore
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b0", fn() { h.text_of("b0") }) |> ignore })
+      })
+    },
+    w=420.0,
+    h=200.0,
+  )
+  t.check_looks(false)
+  t.draw()
+  let (b0x, b0y, _, b0h) = collections::opt_unwrap(ds.block_rect("b0"))
+  t.tap(b0x + 20.0, b0y + b0h / 2.0)
+  debug_assert(ds.focused() && t.fake.ime_active, "DocSurface focused and IME active")
+
+  let c0 = t.fake.ime_trace.length()
+  g().ime_sig = "tap"
+  let _ = looks_frame(g(), t.time() + 16.0)
+  debug_assert(t.fake.ime_trace.length() == c0 + 1 && g().ime_sig != "tap", "looks_frame flushes DocSurface ime_sig=tap once")
+  let c1 = t.fake.ime_trace.length()
+  let _ = looks_frame(g(), t.time() + 32.0)
+  debug_assert(t.fake.ime_trace.length() == c1, "idle looks_frame after DocSurface tap emits nothing")
+
+  g().ime_sig = "-"
+  let _ = looks_frame(g(), t.time() + 48.0)
+  debug_assert(t.fake.ime_trace.length() == c1 + 1 && g().ime_sig != "-", "looks_frame flushes DocSurface ime_sig=- once")
+  let c2 = t.fake.ime_trace.length()
+  let _ = looks_frame(g(), t.time() + 64.0)
+  debug_assert(t.fake.ime_trace.length() == c2, "idle looks_frame after DocSurface resync emits nothing")
+
+  ds.retell = true
+  let _ = looks_frame(g(), t.time() + 80.0)
+  debug_assert(t.fake.ime_trace.length() == c2 + 1 && !ds.retell, "looks_frame flushes DocSurface retell once")
+  let c3 = t.fake.ime_trace.length()
+  let _ = looks_frame(g(), t.time() + 96.0)
+  debug_assert(t.fake.ime_trace.length() == c3, "idle looks_frame after DocSurface retell emits nothing")
+
+  let lg0 = t.ime_let_go()
+  ds.let_go = true
+  let _ = looks_frame(g(), t.time() + 112.0)
+  debug_assert(t.fake.ime_trace.length() == c3 + 1 && !ds.let_go && t.ime_let_go() == lg0 + 1, "looks_frame flushes DocSurface let_go once")
+  let c4 = t.fake.ime_trace.length()
+  let _ = looks_frame(g(), t.time() + 128.0)
+  debug_assert(t.fake.ime_trace.length() == c4, "idle looks_frame after DocSurface let_go emits nothing")
+
+  t.dispose()
+}
+
 test "doc_surface_cross_block_drag_shift_click_double_triple_click_and_atom" {
   let h = TestDocHarness::new([("b0", "alpha beta gamma"), ("b1", "delta epsilon"), ("a0", ""), ("b2", "zeta eta theta")])
   let ds = DocSurface::new(h.make_model())

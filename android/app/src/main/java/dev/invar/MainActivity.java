@@ -175,11 +175,13 @@ public class MainActivity extends Activity {
             int imeInset = insets.getInsets(WindowInsets.Type.ime()).bottom;
             int overPx = ImeRequest.imeOverPx(false, imeInset, barsBottom);
             float overDp = overPx / mbView.density;
+            boolean activeView = Host.view == mbView;
             boolean shown = insets.isVisible(WindowInsets.Type.ime());
+            if (!shown || !imeShown) hwKeySuppressedSoftKb = false;
             final int epoch = Host.imeSession.mainSession;
             final int vgen = mbView.viewGen;
             boolean hasHwKb = (shown || softKbShown) && Host.keyboard() != 0;
-            if (ImeRequest.shouldBlurOnImeHide(
+            if (activeView && ImeRequest.shouldBlurOnImeHide(
                     softKbShown, shown, Host.imeSession.mainActive, Host.imeAwaited,
                     mbView.hasWindowFocus(), epoch, hasHwKb)) {
                 mbView.toApp(() -> {
@@ -191,17 +193,18 @@ public class MainActivity extends Activity {
             // view's field (a page's) has the focus. (The app sent behind with the keyboard up, its field let go of as
             // the keyboard went; brought back, some systems put the keyboard up again over no field, and nothing the
             // app did let go of it: pengxiao 2026-10-25, scrolling a chat did not put it away)
-            if (!imeShown && shown && !Host.imeActive && !Host.imeAwaited && root.findFocus() == mbView) {
-                ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
-                        .hideSoftInputFromWindow(mbView.getWindowToken(), 0);
+            if (activeView && !imeShown && shown && !Host.imeActive && !Host.imeAwaited && root.findFocus() == mbView) {
+                android.view.inputmethod.InputMethodManager imm = Host.imm(mbView);
+                if (imm != null) imm.hideSoftInputFromWindow(mbView.getWindowToken(), 0);
             }
             boolean turned = shown != imeShown;
             imeShown = shown;
-            softKbShown = ImeRequest.nextSoftKbShown(shown, overDp, Host.imeSession.mainActive, hasHwKb);
-            Host.imeVisible = shown;
+            softKbShown = ImeRequest.nextSoftKbShown(
+                    shown, overDp, activeView && Host.imeSession.mainActive, hasHwKb, hwKeySuppressedSoftKb);
+            if (activeView) Host.imeVisible = shown;
             // (the keyboard up: what is typed drawn at the display's highest; gone, let go of as a motion's end is)
             if (turned) mbView.typingChanged();
-            if (shown) Host.imeAwaited = false;
+            if (activeView && shown) Host.onImeShown(mbView);
             return WindowInsets.CONSUMED;
         });
         root.setWindowInsetsAnimationCallback(new WindowInsetsAnimation.Callback(
@@ -235,7 +238,7 @@ public class MainActivity extends Activity {
                 if (now != null) keyboardAt(now);
                 imeMoving = false;
                 if (mbView != null) mbView.setImeMoving(false);
-                if (now != null && now.isVisible(WindowInsets.Type.ime())) Host.imeAwaited = false;
+                if (Host.view == mbView && now != null && now.isVisible(WindowInsets.Type.ime())) Host.onImeShown(mbView);
             }
         });
         // Android 12+ system splash handoff: keep the system splash visible until MBView has swapped its first app
@@ -514,6 +517,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        cancelWindowImeRebind();
         NetworkWatch.release();
         super.onDestroy();
     }
@@ -523,10 +527,61 @@ public class MainActivity extends Activity {
     private boolean imeShown;
     /** Whether a docked on-screen soft keyboard (>= SOFT_KB_MIN_DP) was shown for the active field. */
     private boolean softKbShown;
+    /** Suppresses hide-to-blur for the remainder of the current IME show after a physical keypress. */
+    private boolean hwKeySuppressedSoftKb;
+    private boolean rebindingWindowImeFocus;
+    private Runnable windowImeRebindAnim;
+    private Runnable windowImeRebindRestore;
 
     /** Clears soft-keyboard hide-to-blur tracking when a physical key is pressed or a hardware keyboard connects. */
     void onHardwareKeyActive() {
         softKbShown = false;
+        hwKeySuppressedSoftKb = true;
+    }
+
+    boolean isRebindingWindowImeFocus() {
+        return rebindingWindowImeFocus;
+    }
+
+    /**
+     * Toggles {@code FLAG_ALT_FOCUSABLE_IM} across one traversal frame so {@code ImeFocusController}
+     * re-registers this window root with {@code InputMethodManager} when a display move left
+     * {@code mCurRootView} detached without cycling window focus.
+     */
+    void rebindWindowImeFocus(MBView target) {
+        if (rebindingWindowImeFocus || target == null || target != mbView || Host.view != mbView) return;
+        android.view.Window win = getWindow();
+        if (win == null || rootLayout == null) return;
+        int flags = win.getAttributes().flags;
+        if ((flags & android.view.WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM) != 0) return;
+        rebindingWindowImeFocus = true;
+        win.addFlags(android.view.WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
+        windowImeRebindRestore = () -> {
+            windowImeRebindRestore = null;
+            rebindingWindowImeFocus = false;
+            android.view.Window w = getWindow();
+            if (w != null) w.clearFlags(android.view.WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
+        };
+        windowImeRebindAnim = () -> {
+            windowImeRebindAnim = null;
+            if (!rebindingWindowImeFocus || rootLayout == null || windowImeRebindRestore == null) return;
+            rootLayout.post(windowImeRebindRestore);
+        };
+        rootLayout.postOnAnimation(windowImeRebindAnim);
+    }
+
+    private void cancelWindowImeRebind() {
+        if (rootLayout != null) {
+            if (windowImeRebindAnim != null) rootLayout.removeCallbacks(windowImeRebindAnim);
+            if (windowImeRebindRestore != null) rootLayout.removeCallbacks(windowImeRebindRestore);
+        }
+        windowImeRebindAnim = null;
+        windowImeRebindRestore = null;
+        if (rebindingWindowImeFocus) {
+            rebindingWindowImeFocus = false;
+            android.view.Window win = getWindow();
+            if (win != null) win.clearFlags(android.view.WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
+        }
     }
     /** The app lays itself out round the system bars (its manifest's dev.invar.edge): its view under them. */
     private static boolean edge;
@@ -632,6 +687,32 @@ public class MainActivity extends Activity {
                 if (imeMoving) Host.view.frameNow();
                 else Host.view.wantFrame();
             }
+        }
+    }
+
+    boolean isImeMoving() {
+        return imeMoving;
+    }
+
+    /**
+     * Clears stale visible IME state from cached root insets without confirming a pending show
+     * request or advancing the {@code imeShown} rising edge (which only fresh inset dispatches own).
+     */
+    void syncImeInsetsFromRoot() {
+        if (rootLayout == null || mbView == null || Host.view != mbView) return;
+        WindowInsets now = rootLayout.getRootWindowInsets();
+        if (now == null) return;
+        if (!imeMoving) keyboardAt(now);
+        boolean shown = now.isVisible(WindowInsets.Type.ime());
+        if (!shown) {
+            boolean turned = imeShown;
+            imeShown = false;
+            softKbShown = false;
+            hwKeySuppressedSoftKb = false;
+            Host.imeVisible = false;
+            if (turned) mbView.typingChanged();
+        } else {
+            Host.imeVisible = imeShown;
         }
     }
 
@@ -860,6 +941,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        cancelWindowImeRebind();
         // the core hears the app left the front (its drawing goes on until the window is off the screen: onStop)
         Host.resumed = false;
         BrowserLogin.onActivityPause();
@@ -880,6 +962,7 @@ public class MainActivity extends Activity {
         Host.attachInputDevices(this);
         if ((edge || over()) && windowBars != null) sayBars(windowBars);
         ownCorners();
+        syncImeInsetsFromRoot();
         folds.laidOut();
         // Re-apply effective dark state in case OverActivity called setDark or system dark changed while paused.
         Host.applyDark(this, Host.effectiveDark(this, night(getResources().getConfiguration())));
@@ -908,8 +991,13 @@ public class MainActivity extends Activity {
     @Override
     public void onWindowFocusChanged(boolean has) {
         super.onWindowFocusChanged(has);
+        if (Host.view != mbView) return;
         Host.focused = has;
-        if (has) NativeViews.focused();
+        if (has) {
+            NativeViews.focused();
+            syncImeInsetsFromRoot();
+            if (rootLayout != null) rootLayout.requestApplyInsets();
+        }
         Host.windowFocused(has);
         Host.tellAppState();
     }
