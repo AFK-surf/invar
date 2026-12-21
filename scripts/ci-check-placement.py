@@ -23,6 +23,7 @@ key steps copied byte for byte), so changing a key in one fails until the other 
 
 from __future__ import annotations
 
+import functools
 import re
 import shlex
 import subprocess
@@ -107,7 +108,8 @@ JOB_RE = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$")
 CLI_CALL_RE = re.compile(re.escape(CLI) + r"([^\n]*)")
 
 
-def jobs_of(text: str) -> dict[str, list[str]]:
+@functools.lru_cache(maxsize=16)
+def _jobs_of(text: str) -> tuple[tuple[str, tuple[str, ...]], ...]:
     """Job id -> its lines, comment lines left out (top-level `jobs:` map, two-space job keys)."""
     jobs: dict[str, list[str]] = {}
     in_jobs = False
@@ -128,7 +130,12 @@ def jobs_of(text: str) -> dict[str, list[str]]:
             continue
         if cur is not None and not line.lstrip().startswith("#"):
             jobs[cur].append(line)
-    return jobs
+    return tuple((name, tuple(lines)) for name, lines in jobs.items())
+
+
+def jobs_of(text: str) -> dict[str, list[str]]:
+    # Keep mutable job maps and line lists private to each check.
+    return {name: list(lines) for name, lines in _jobs_of(text)}
 
 
 def cli_args(rest: str) -> list[str]:
@@ -534,6 +541,40 @@ def validate_errors(text: str, pre_jobs: dict[str, list[str]]) -> list[str]:
     return errors
 
 
+def web_cache_errors(jobs: dict[str, list[str]]) -> list[str]:
+    web = jobs.get("linux-web-android", [])
+    seed = jobs.get("linux-web-cas-seed", [])
+    budget = step_with_id(web, "cas-save-budget")
+    save = step_with_id(web, "cas-save")
+    errors = []
+    if ("        if: ${{ github.ref == 'refs/heads/main' && !startsWith(steps.cas-cache.outputs.cache-matched-key, "
+            "format('{0}-full-run-', steps.pion-env.outputs.cas_base)) }}" not in budget):
+        errors.append("linux-web-android: only main without a tested hit may budget a CAS save")
+    body = [line.strip() for line in sub_block(budget, "run")[1:]]
+    if [line for line in body if not line.startswith('echo "::notice ')] != [
+        'ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))',
+        'if [ "$ELAPSED" -le 100 ]; then',
+        'echo "allow=true" >> "$GITHUB_OUTPUT"',
+        'else',
+        'echo "allow=false" >> "$GITHUB_OUTPUT"',
+        'fi',
+    ]:
+        errors.append("linux-web-android: allow CAS saves through 100s only")
+    if ("        if: ${{ github.ref == 'refs/heads/main' && steps.cas-save-budget.outputs.allow == 'true' "
+            "&& steps.trim-cas.outputs.ok == 'true' }}" not in save):
+        errors.append("linux-web-android: CAS save must honor main, budget and trim")
+    if ("      cas_owed: ${{ github.ref == 'refs/heads/main' && steps.cas-save-budget.conclusion == 'success' "
+            "&& steps.cas-save.outcome != 'success' }}" not in web):
+        errors.append("linux-web-android: report skipped or failed main CAS saves")
+    if ("    needs: linux-web-android" not in seed or
+            "    if: ${{ always() && github.ref == 'refs/heads/main' && (needs.linux-web-android.outputs.cas_owed "
+            "== 'true' || needs.linux-web-android.result == 'cancelled') }}" not in seed):
+        errors.append("linux-web-cas-seed: seed owed or cancelled main runs")
+    if '        run: bash scripts/ci-prune-caches.sh "$(( JOB_START_EPOCH + 131 ))" 2 pion-cas-v6-linux-web-' not in web:
+        errors.append("linux-web-android: stop pruning by 131s")
+    return errors
+
+
 def preseed_errors(workflows: dict[str, str]) -> list[str]:
     """preseed-pion.yml must seed exactly the keys ci.yml looks up, so a key change in one fails until the other follows.
 
@@ -653,7 +694,7 @@ def check(workflows: dict[str, str], script: str, root: Path) -> tuple[list[str]
             elif want is not None and at != [want]:
                 errors.append(f"{check_name}: runs in {at}, must run in [{want!r}]")
     return (errors + script_gate_errors(script) + macos_pkgs_errors(workflows) + linux_pkgs_errors(workflows)
-            + preseed_errors(workflows)), where
+            + preseed_errors(workflows) + web_cache_errors(ci_jobs)), where
 
 
 def load(root: Path) -> tuple[dict[str, str], str]:
@@ -888,6 +929,25 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
         cases.append((f"{PRESEED} removed", {k: v for k, v in workflows.items() if k != PRESEED}))
     else:
         problems.append(f"self-test: could not construct {PRESEED} drift cases")
+
+    web_cases = [
+        ("late save", '"$ELAPSED" -le 100', '"$ELAPSED" -le 101'),
+        ("lost boundary", '"$ELAPSED" -le 100', '"$ELAPSED" -lt 100'),
+        ("allow over budget", 'echo "allow=false"', 'echo "allow=true"'),
+        ("budget outside main", "github.ref == 'refs/heads/main' && !startsWith", "!startsWith"),
+        ("save outside main", "github.ref == 'refs/heads/main' && steps.cas-save-budget.outputs.allow",
+         "steps.cas-save-budget.outputs.allow"),
+        ("ignored budget", "steps.cas-save-budget.outputs.allow == 'true'", "true"),
+        ("lost debt", "steps.cas-save.outcome != 'success'", "steps.cas-save.outcome == 'success'"),
+        ("missing dependency", "needs: linux-web-android", "needs: linux-x86_64"),
+        ("ignored debt", "needs.linux-web-android.outputs.cas_owed", "false"),
+        ("seed outside main", "always() && github.ref == 'refs/heads/main' && (needs.linux-web-android",
+         "always() && (needs.linux-web-android"),
+        ("late prune", "JOB_START_EPOCH + 131", "JOB_START_EPOCH + 174"),
+    ]
+    for name, old, new in web_cases:
+        broken = ci_text[:web_start] + ci_text[web_start:].replace(old, new, 1)
+        cases.append((f"Web CAS {name}", {**workflows, "ci.yml": broken}))
 
     for name, broken in cases:
         errors, where = check(broken, script, root)

@@ -3756,15 +3756,15 @@ jobs:
 
       - name: Check pion CAS cache save budget
         id: cas-save-budget
-        # As in linux-x86_64: only main saves, never past 135 s, and not when this run restored its own key.
+        # Only main saves. Leave room for a slow upload and runner cleanup after the Web checks.
         if: ${{ github.ref == 'refs/heads/main' && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-run-', steps.pion-env.outputs.cas_base)) }}
         run: |
           ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
-          if [ "$ELAPSED" -le 135 ]; then
+          if [ "$ELAPSED" -le 100 ]; then
             echo "allow=true" >> "$GITHUB_OUTPUT"
           else
             echo "allow=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=Skip full CAS cache save::Skipping Save pion CAS cache on ${{ github.job }} (elapsed ${ELAPSED}s > 135s best-effort budget inside 180s cap; linux-web-cas-seed will warm the cache separately)"
+            echo "::notice title=Skip full CAS cache save::Skipping Save pion CAS cache on ${{ github.job }} (elapsed ${ELAPSED}s > 100s best-effort budget inside 180s cap; linux-web-cas-seed will warm the cache separately)"
           fi
 
       - name: Save pion CAS cache
@@ -3784,7 +3784,7 @@ jobs:
         timeout-minutes: 1
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/ci-prune-caches.sh "$(( JOB_START_EPOCH + 174 ))" 2 pion-cas-v6-linux-web-
+        run: bash scripts/ci-prune-caches.sh "$(( JOB_START_EPOCH + 131 ))" 2 pion-cas-v6-linux-web-
 
       - name: Dump remaining CI logs on failure or cancel
         if: failure() || cancelled()
@@ -3832,8 +3832,8 @@ jobs:
 
   linux-web-cas-seed:
     # A cold main run (e.g. after a PION_SHA bump or core package change) can exhaust
-    # linux-web-android's 135s CAS upload budget on every push. Warm the wasm32 + website
-    # CAS separately without browser E2E so linux-web-android can keep its 45s upload reserve.
+    # linux-web-android's 100s CAS upload budget on every push. Warm the wasm32 + website
+    # CAS separately without browser E2E to keep slow uploads off the Web test path.
     needs: linux-web-android
     if: ${{ always() && github.ref == 'refs/heads/main' && (needs.linux-web-android.outputs.cas_owed == 'true' || needs.linux-web-android.result == 'cancelled') }}
     runs-on: ubuntu-latest

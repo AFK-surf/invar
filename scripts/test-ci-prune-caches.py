@@ -4,9 +4,10 @@ import importlib.util
 import os
 import time
 import unittest
+from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from io import BytesIO
+from io import BytesIO, StringIO
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
@@ -242,12 +243,51 @@ class Maintenance(unittest.TestCase):
         p.run()
         self.assertEqual(len(self.deleted), 5)
 
+    def assert_deferred(self, ids):
+        output = StringIO()
+        with redirect_stdout(output):
+            self.assertIsNone(p.run())
+        self.assertIn("Main moved, deferring maintenance", output.getvalue().splitlines())
+        self.assertEqual(self.deleted, [f"actions/caches/{i}" for i in ids])
+        # The ref check must be the last request, before any further verification or deletion.
+        self.assertEqual(p.api.call_args.args[0], "git/ref/heads/main")
+
     def test_head_moved(self):
         self.rows = PINS + [item(i) for i in range(4, 11)]
         self.change = lambda: setattr(self, "head", PIN)
-        with self.assertRaises(ValueError):
-            p.run()
-        self.assertEqual(len(self.deleted), 5)
+        self.assert_deferred(range(4, 9))
+
+    def test_head_moved_before_snapshot(self):
+        self.head = PIN
+        with patch.object(p, "snapshot") as snapshot:
+            self.assert_deferred([])
+            snapshot.assert_not_called()
+
+    def test_head_moved_after_snapshot(self):
+        snapshot = p.snapshot
+
+        def move(deadline):
+            rows = snapshot(deadline)
+            self.head = PIN
+            return rows
+
+        with patch.object(p, "snapshot", side_effect=move):
+            self.assert_deferred([])
+
+    def test_invalid_main_sha(self):
+        for value in (None, 123, "g" * 40, PIN[:-1], PIN + "0"):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "Invalid main SHA"):
+                self.head = value
+                p.run()
+        self.assertFalse(self.deleted)
+
+    def test_invalid_main_response(self):
+        for ref in (None, {}, {"object": None}, {"object": {}}):
+            with self.subTest(ref=ref), self.assertRaisesRegex(ValueError, "Invalid main SHA"):
+                p.api.side_effect = [self.fake("actions/runs?queued", 0),
+                                     self.fake("actions/runs?in_progress", 0), ref]
+                p.run()
+        self.assertFalse(self.deleted)
 
     def test_pagination(self):
         first = dict(total_count=101, actions_caches=[item(i) for i in range(1, 101)])
