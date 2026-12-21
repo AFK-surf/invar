@@ -1,7 +1,7 @@
 // D3D11 WARP unit tests for packages/host/native/win_image.cpp:
 //   cl /nologo /O2 /EHsc /W3 /WX /utf-8 /D_CRT_SECURE_NO_WARNINGS /Ipackages\host\native ^
 //     packages\host\tests\win_image_test.cpp /Fe:win_image_test.exe ^
-//     /link d3d11.lib windowscodecs.lib ole32.lib urlmon.lib shlwapi.lib shcore.lib runtimeobject.lib
+//     /link d3d11.lib d2d1.lib dwrite.lib windowscodecs.lib ole32.lib urlmon.lib shlwapi.lib shcore.lib runtimeobject.lib
 //   win_image_test.exe
 // Verifies:
 // 1. MBRAWPRE uploads to DXGI_FORMAT_R8G8B8A8_UNORM and mb_host_image_pixels reads back exact premultiplied RGBA
@@ -32,6 +32,12 @@
 
 static size_t test_mb_len = 0;
 static int32_t Moonbit_array_length(const void *) { return (int32_t)test_mb_len; }
+static uint8_t *moonbit_make_bytes(int32_t len, int32_t init) {
+  size_t n = len > 0 ? (size_t)len : 1u;
+  uint8_t *b = (uint8_t *)malloc(n);
+  if (b && len > 0) memset(b, init & 0xFF, (size_t)len);
+  return b;
+}
 
 static ID3D11Device *g_test_dev = NULL;
 static ID3D11Device *g_publish_on_acquire_dev = NULL;
@@ -1070,6 +1076,170 @@ int main(void) {
     pdf_cap = was_pdf_cap;
     CHECK(npdfs == (was_pdfs ? was_pdfs : 1));  // (0 is no document: the first id taken as none)
     printf("win_image_test: out-of-memory paths ok\n");
+  }
+
+  // 10. draw_marks on Windows (WIC + Direct2D + DirectWrite): box, arrow, pen, words (with halo), numbered pins,
+  //     scaled coordinate space, determinism, EXIF orientation 6 JPEG, and error handling.
+  {
+    auto wait_marks = [](int32_t id) -> int32_t {
+      for (int i = 0; i < 2000; i++) {
+        int32_t st = mb_host_marks_state(id);
+        if (st != 0) return st;
+        Sleep(1);
+      }
+      return 0;
+    };
+    static int mk_told_n = 0, mk_told_id = 0, mk_told_st = 0;
+    auto mk_cb = [](int32_t kind, int32_t id, int32_t state) {
+      if (kind != MB_OUTSIDE_MARKS) return;
+      mk_told_n++;
+      mk_told_id = id;
+      mk_told_st = state;
+    };
+
+    const UINT MW = 120, MH = 80;
+    uint8_t *base_bgra = (uint8_t *)malloc((size_t)MW * MH * 4u);
+    for (UINT i = 0; i < MW * MH; i++) {
+      base_bgra[i * 4 + 0] = 32;  // B
+      base_bgra[i * 4 + 1] = 32;  // G
+      base_bgra[i * 4 + 2] = 32;  // R
+      base_bgra[i * 4 + 3] = 255; // A
+    }
+    uint8_t *src_png = NULL;
+    size_t src_len = 0;
+    CHECK(make_wic_image(GUID_ContainerFormatPng, base_bgra, MW, MH, 0, &src_png, &src_len) == 1);
+    free(base_bgra);
+
+    const char *json =
+        "{\"w\":60,\"h\":40,\"marks\":["
+        "{\"kind\":\"box\",\"color\":4278190335,\"halo\":4294967295,\"w\":2,\"pts\":[5,5,25,20],\"n\":1},"
+        "{\"kind\":\"arrow\",\"color\":16711935,\"halo\":4294967295,\"w\":2,\"pts\":[30,10,55,30],\"n\":2},"
+        "{\"kind\":\"pen\",\"color\":65535,\"halo\":4294967295,\"w\":2,\"pts\":[4,32,12,26,20,34,28,28],\"n\":0},"
+        "{\"kind\":\"words\",\"color\":4294902015,\"halo\":255,\"w\":8,\"pts\":[30,4],\"text\":\"Hi测试\",\"n\":0}"
+        "]}";
+
+    if (src_png) {
+      mk_told_n = 0;
+      int32_t j1 = mb_marks_start_raw(src_png, src_len, json, strlen(json));
+      CHECK(j1 > 0);
+      CHECK(wait_marks(j1) == 1);
+      mb_marks_tell(mk_cb);
+      CHECK(mk_told_n == 1 && mk_told_id == j1 && mk_told_st == 1);
+      // Telling again should not double-notify
+      mb_marks_tell(mk_cb);
+      CHECK(mk_told_n == 1);
+
+      uint8_t *out1 = NULL;
+      size_t out1_len = 0;
+      CHECK(mb_marks_take_png_raw(j1, &out1, &out1_len) == 1);
+      CHECK(out1 != NULL && out1_len > 32);
+      CHECK(out1_len >= 8 && out1[0] == 0x89 && out1[1] == 'P' && out1[2] == 'N' && out1[3] == 'G');
+      // After taking, slot is cleared
+      CHECK(mb_host_marks_state(j1) == -1);
+      uint8_t *again = NULL;
+      size_t again_len = 0;
+      CHECK(mb_marks_take_png_raw(j1, &again, &again_len) == 0);
+
+      // Decode output PNG via WIC and verify exact dimensions + modified pixels
+      if (out1) {
+        IWICImagingFactory *wic = NULL;
+        IWICStream *st = NULL;
+        IWICBitmapDecoder *dec = NULL;
+        IWICBitmapFrameDecode *fr = NULL;
+        IWICFormatConverter *cv = NULL;
+        UINT ow = 0, oh = 0;
+        if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) &&
+            SUCCEEDED(wic->CreateStream(&st)) && SUCCEEDED(st->InitializeFromMemory(out1, (DWORD)out1_len)) &&
+            SUCCEEDED(wic->CreateDecoderFromStream(st, NULL, WICDecodeMetadataCacheOnDemand, &dec)) &&
+            SUCCEEDED(dec->GetFrame(0, &fr)) && SUCCEEDED(fr->GetSize(&ow, &oh)) &&
+            SUCCEEDED(wic->CreateFormatConverter(&cv)) &&
+            SUCCEEDED(cv->Initialize(fr, GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, NULL, 0.0,
+                                     WICBitmapPaletteTypeCustom))) {
+          CHECK(ow == MW && oh == MH);
+          uint8_t *px = (uint8_t *)malloc((size_t)ow * oh * 4u);
+          if (px && SUCCEEDED(cv->CopyPixels(NULL, ow * 4, ow * oh * 4, px))) {
+            int changed = 0;
+            for (UINT i = 0; i < ow * oh; i++) {
+              if (px[i * 4 + 0] != 32 || px[i * 4 + 1] != 32 || px[i * 4 + 2] != 32) changed++;
+            }
+            CHECK(changed > 200);
+            // Bottom-right corner (119, 79) untouched
+            uint8_t *br = px + ((size_t)(oh - 1) * ow + (ow - 1)) * 4u;
+            CHECK(br[0] == 32 && br[1] == 32 && br[2] == 32 && br[3] == 255);
+          }
+          free(px);
+        } else {
+          CHECK(0);
+        }
+        if (cv) cv->Release();
+        if (fr) fr->Release();
+        if (dec) dec->Release();
+        if (st) st->Release();
+        if (wic) wic->Release();
+      }
+
+      // Determinism: second run produces byte-identical PNG
+      int32_t j2 = mb_marks_start_raw(src_png, src_len, json, strlen(json));
+      CHECK(j2 > 0 && wait_marks(j2) == 1);
+      uint8_t *out2 = NULL;
+      size_t out2_len = 0;
+      CHECK(mb_marks_take_png_raw(j2, &out2, &out2_len) == 1);
+      CHECK(out1 && out2 && out1_len == out2_len && memcmp(out1, out2, out1_len) == 0);
+      free(out1);
+      free(out2);
+
+      // EXIF orientation 6 JPEG (16x8 stored -> 8x16 upright)
+      const UINT JW = 16, JH = 8;
+      uint8_t jbgra[16 * 8 * 4];
+      for (UINT i = 0; i < JW * JH; i++) {
+        jbgra[i * 4 + 0] = 40; jbgra[i * 4 + 1] = 80; jbgra[i * 4 + 2] = 120; jbgra[i * 4 + 3] = 255;
+      }
+      uint8_t *jpg = NULL;
+      size_t jlen = 0;
+      CHECK(make_wic_image(GUID_ContainerFormatJpeg, jbgra, JW, JH, 6, &jpg, &jlen) == 1);
+      if (jpg) {
+        const char *empty_marks = "{\"w\":8,\"h\":16,\"marks\":[]}";
+        int32_t je = mb_marks_start_raw(jpg, jlen, empty_marks, strlen(empty_marks));
+        CHECK(je > 0 && wait_marks(je) == 1);
+        uint8_t *epng = NULL;
+        size_t elen = 0;
+        CHECK(mb_marks_take_png_raw(je, &epng, &elen) == 1 && epng != NULL);
+        if (epng) {
+          HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, elen);
+          void *dst = hg ? GlobalLock(hg) : NULL;
+          if (dst) {
+            memcpy(dst, epng, elen);
+            GlobalUnlock(hg);
+          }
+          UINT ew = 0, eh = 0;
+          uint8_t t0[4] = {}, b0[4] = {};
+          CHECK(hg && clip_png_info(hg, &ew, &eh, t0, b0) == 1);
+          CHECK(ew == JH && eh == JW);
+          if (hg) GlobalFree(hg);
+          free(epng);
+        }
+        free(jpg);
+      }
+
+      // Error handling: invalid JSON and invalid image bytes
+      mk_told_n = 0;
+      int32_t jbad_json = mb_marks_start_raw(src_png, src_len, "{not json", 9);
+      CHECK(jbad_json > 0 && wait_marks(jbad_json) == -1);
+      mb_marks_tell(mk_cb);
+      CHECK(mk_told_n == 1 && mk_told_id == jbad_json && mk_told_st == -1);
+      uint8_t *bpng = NULL;
+      size_t blen = 0;
+      CHECK(mb_marks_take_png_raw(jbad_json, &bpng, &blen) == 0);
+
+      static const uint8_t junk[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+      int32_t jbad_img = mb_marks_start_raw(junk, sizeof junk, "{\"marks\":[]}", 12);
+      CHECK(jbad_img > 0 && wait_marks(jbad_img) == -1);
+      CHECK(mb_marks_take_png_raw(jbad_img, &bpng, &blen) == 0);
+      CHECK(mb_host_marks_state(0) == -1 && mb_host_marks_state(99999) == -1);
+
+      free(src_png);
+    }
+    printf("win_image_test: draw_marks ok\n");
   }
 
   g_test_ctx->Release();
