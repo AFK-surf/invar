@@ -775,6 +775,12 @@ struct ListScratch {
   mut chg_old : Array[Int]
   mut chg_new : Array[Int]
   mut chg_diff : Array[Int]
+  /// The list's own instances of the kept frame and of this one as their header draws them (raw_inst_out), and which of
+  /// each a list's shift carries (Damage::list_own_pair).
+  mut own_a : FixedArray[Float]
+  mut own_b : FixedArray[Float]
+  mut own_kept_a : Array[Bool]
+  mut own_kept_b : Array[Bool]
 }
 
 let list_scratch : ListScratch = ListScratch::{
@@ -799,6 +805,10 @@ let list_scratch : ListScratch = ListScratch::{
   chg_old: [],
   chg_new: [],
   chg_diff: [],
+  own_a: FixedArray::make(0, f0),
+  own_b: FixedArray::make(0, f0),
+  own_kept_a: [],
+  own_kept_b: [],
 }
 
 fn ListScratch::reset(self : ListScratch) -> Unit {
@@ -823,6 +833,10 @@ fn ListScratch::reset(self : ListScratch) -> Unit {
   if self.chg_old.length() > 1024 { self.chg_old = [] } else { self.chg_old.clear() }
   if self.chg_new.length() > 1024 { self.chg_new = [] } else { self.chg_new.clear() }
   if self.chg_diff.length() > 1024 { self.chg_diff = [] } else { self.chg_diff.clear() }
+  if self.own_a.length() > 4096 * inst_size { self.own_a = FixedArray::make(0, f0) }
+  if self.own_b.length() > 4096 * inst_size { self.own_b = FixedArray::make(0, f0) }
+  if self.own_kept_a.length() > 4096 { self.own_kept_a = [] } else { self.own_kept_a.clear() }
+  if self.own_kept_b.length() > 4096 { self.own_kept_b = [] } else { self.own_kept_b.clear() }
 }
 
 /// The kept frame's header unit `k` (of `prev`, shapes up to `seg_old`) and this frame's unit `k` (of `inst`, shapes up
@@ -1177,6 +1191,12 @@ fn Damage::list_diff_rows(
       return false
     }
   }
+  // (the list's own, each carried by the shift as a span's loose unit is, its corners and fades taken in before the
+  // pixels moved are told; else all of either frame's drawn again)
+  let own_mode = self.list_own_pair(
+    prev, inst, k, g_old, h_old, rows_old, kept_old, g_new, h_new, rows_new, kept_new, clean, dx, dy, dx_px, dy_px,
+    win_x, win_y, scale, exact_scale, keep,
+  )
   if !self.shift_parts(prev, seg_old, inst, seg, k, clean, px_box, dx, dy, dx_px, dy_px, scale, keep, more, more_at) {
     return false
   }
@@ -1201,18 +1221,23 @@ fn Damage::list_diff_rows(
       }
     }
   }
-  if has_own(g_old) {
-    r.clear()
-    own_reach(g_old, h_old, r)
-    if !r.empty() {
-      list_moved_from(r, clean, dx, dy, window, more, more_at, order)
+  if own_mode == 2 {
+    list_own_left(g_old, h_old, list_scratch.own_kept_a, true, clean, dx, dy, window, more, more_at, order)
+    list_own_left(g_new, h_new, list_scratch.own_kept_b, false, clean, dx, dy, window, more, more_at, order)
+  } else if own_mode == 1 {
+    if has_own(g_old) {
+      r.clear()
+      own_reach(g_old, h_old, r)
+      if !r.empty() {
+        list_moved_from(r, clean, dx, dy, window, more, more_at, order)
+      }
     }
-  }
-  if has_own(g_new) {
-    r.clear()
-    own_reach(g_new, h_new, r)
-    if !r.empty() {
-      list_now_at(r, window, more, more_at, order)
+    if has_own(g_new) {
+      r.clear()
+      own_reach(g_new, h_new, r)
+      if !r.empty() {
+        list_now_at(r, window, more, more_at, order)
+      }
     }
   }
   for g in glass {
@@ -1229,6 +1254,282 @@ fn Damage::list_diff_rows(
     dy_px: win_y,
   })
   true
+}
+
+// One own pair's corners and fades (span_loose_fits sets it back for each pair asked).
+let list_own_keep : ShiftKeep = ShiftKeep::new()
+let list_own_none : FixedArray[Float] = FixedArray::make(0, f0)
+let list_own_no_seg : FixedArray[Int] = FixedArray::make(0, 0)
+
+/// The kept frame's list `g_old` (header unit `k` of `prev`, as `h_old` draws it, its rows `rows_old`, those kept
+/// `kept_old`) and this frame's `g_new` (of `inst`, `h_new`, `rows_new`, `kept_new`), its clip shifted `dx_px`, `dy_px`
+/// pixels (`win_x`, `win_y`; `dx`, `dy` points) over `clean`: what of the list's own the shift carries. 0: neither holds
+/// any; 1: not told one by one (each frame's own not known, the list not drawn whole, its header fading, or something
+/// of it drawn from a picture that changes as its numbers stay), all of either drawn again (own_reach); 2: each frame's
+/// own put as its header draws it (raw_inst_out, as the hosts do), paired as a span's loose units are (span_alike, moved
+/// by the shift's pixels, span_loose_fits, among the same rows kept: own_bucket), the longest run in the order of both
+/// frames kept (list_scratch's `own_kept_a`, `own_kept_b`), their corners and fades taken into `keep`. Header moves
+/// alone across frames (the kept frame's list moved by its header, this one's set again) are paired as any.
+fn Damage::list_own_pair(
+  self : Damage,
+  prev : FixedArray[Float],
+  inst : FixedArray[Float],
+  k : Int,
+  g_old : GroupInfo,
+  h_old : GroupAt,
+  rows_old : Array[GroupAt],
+  kept_old : FixedArray[Bool],
+  g_new : GroupInfo,
+  h_new : GroupAt,
+  rows_new : Array[GroupAt],
+  kept_new : FixedArray[Bool],
+  clean : Rect,
+  dx : Double,
+  dy : Double,
+  dx_px : Double,
+  dy_px : Double,
+  win_x : Int,
+  win_y : Int,
+  scale : Double,
+  exact : Bool,
+  keep : ShiftKeep,
+) -> Int {
+  if !has_own(g_old) && !has_own(g_new) {
+    return 0
+  }
+  let n_a = own_count(g_old)
+  let n_b = own_count(g_new)
+  let ko = k * inst_size
+  let (da0, da1) = g_old.drawn(h_old)
+  let (db0, db1) = g_new.drawn(h_new)
+  if (n_a > 0 && g_old.own_inst is None) ||
+  (n_b > 0 && g_new.own_inst is None) ||
+  da0 != 0 ||
+  da1 != g_old.n ||
+  db0 != 0 ||
+  db1 != g_new.n ||
+  prev[ko + 11] != f0 ||
+  inst[ko + 11] != f0 ||
+  g_old.fixed.live ||
+  g_new.fixed.live ||
+  rows_old.length() != g_old.heads.length() ||
+  rows_new.length() != g_new.heads.length() {
+    return 1
+  }
+  let raw_a = match g_old.own_inst {
+    Some(x) => x
+    None => list_own_none
+  }
+  let raw_b = match g_new.own_inst {
+    Some(x) => x
+    None => list_own_none
+  }
+  let seg_a = match g_old.own_seg {
+    Some(x) => x
+    None => list_own_no_seg
+  }
+  let seg_b = match g_new.own_seg {
+    Some(x) => x
+    None => list_own_no_seg
+  }
+  // (each as its header draws it, as the hosts put it: groups.h mb_group_inst_moved)
+  if list_scratch.own_a.length() < n_a * inst_size {
+    list_scratch.own_a = FixedArray::make(n_a * inst_size, f0)
+  }
+  if list_scratch.own_b.length() < n_b * inst_size {
+    list_scratch.own_b = FixedArray::make(n_b * inst_size, f0)
+  }
+  let own_a = list_scratch.own_a
+  let own_b = list_scratch.own_b
+  let cut_old = !(prev[ko + 16] == f0 && prev[ko + 17] == f0 && prev[ko + 18] == f0 && prev[ko + 19] == f0)
+  let cut_new = !(inst[ko + 16] == f0 && inst[ko + 17] == f0 && inst[ko + 18] == f0 && inst[ko + 19] == f0)
+  for i in 0..<n_a {
+    raw_inst_out(own_a, i, raw_a, g_old.own_moves, i, prev, ko, cut_old)
+  }
+  for j in 0..<n_b {
+    raw_inst_out(own_b, j, raw_b, g_new.own_moves, j, inst, ko, cut_new)
+  }
+  let kept_a = list_scratch.own_kept_a
+  let kept_b = list_scratch.own_kept_b
+  for _ in 0..<n_a {
+    kept_a.push(false)
+  }
+  for _ in 0..<n_b {
+    kept_b.push(false)
+  }
+  if n_a == 0 || n_b == 0 {
+    return 2
+  }
+  let before_a = kept_before(kept_old)
+  let before_b = kept_before(kept_new)
+  let dirty_tids = self.dirty_tids
+  let has_dirty_tids = !dirty_tids.is_empty()
+  // (the kept frame's own by what they are, among which rows kept, and where they were, to the pixel: those alike in one
+  // place each in `by_key`, else each of them in a list of `dup_rows`, in order)
+  let by_key = list_scratch.by_id
+  let dups = list_scratch.dup_rows
+  by_key.clear()
+  dups.clear()
+  for i in 0..<n_a {
+    if !span_can_pair(own_a, i, exact, dirty_tids, has_dirty_tids) {
+      continue
+    }
+    let o = i * inst_size
+    let bh = (span_base_hash(own_a, i) ^ own_bucket(seg_a, before_a, i).to_int64()) * fnv_prime_val
+    let px = (own_a[o].to_double() * scale + 0.5).floor().to_int()
+    let py = (own_a[o + 1].to_double() * scale + 0.5).floor().to_int()
+    let key = span_placed_key(bh, px, py)
+    match by_key.get(key) {
+      Some(v) =>
+      if v >= 0 {
+        dups.push([v, i])
+        by_key.set(key, -dups.length())
+      } else {
+        dups[-v - 1].push(i)
+      }
+      None => by_key.set(key, i)
+    }
+  }
+  // (this frame's each where it was once moved back by the shift: at a scale not a power of two a place on a pixel's
+  // middle rounds either way, the pixels either side asked too; those alike and carried by the shift paired, each one's
+  // kept frame's own from the last back, so that one of them at most is kept in order)
+  let run_a = list_scratch.run_old
+  let run_b = list_scratch.run_new
+  run_a.clear()
+  run_b.clear()
+  let cand = list_scratch.dup_none
+  let probes = if exact { 1 } else { 5 }
+  let own_keep = list_own_keep
+  for j in 0..<n_b {
+    if !span_can_pair(own_b, j, exact, dirty_tids, has_dirty_tids) {
+      continue
+    }
+    let o = j * inst_size
+    let bucket = own_bucket(seg_b, before_b, j)
+    let bh = (span_base_hash(own_b, j) ^ bucket.to_int64()) * fnv_prime_val
+    let px0 = (own_b[o].to_double() * scale + 0.5).floor().to_int()
+    let py0 = (own_b[o + 1].to_double() * scale + 0.5).floor().to_int()
+    cand.clear()
+    for q in 0..<probes {
+      let ex = if q == 3 { -1 } else if q == 4 { 1 } else { 0 }
+      let ey = if q == 1 { -1 } else if q == 2 { 1 } else { 0 }
+      if (ex != 0 && win_x == 0) || (ey != 0 && win_y == 0) {
+        continue
+      }
+      match by_key.get(span_placed_key(bh, px0 - (win_x + ex), py0 - (win_y + ey))) {
+        Some(v) =>
+        if v >= 0 {
+          list_own_cand(cand, v)
+        } else {
+          for i in dups[-v - 1] {
+            list_own_cand(cand, i)
+          }
+        }
+        None => ()
+      }
+    }
+    // (from the last back)
+    let mut c = cand.length() - 1
+    while c >= 0 {
+      let i = cand[c]
+      c -= 1
+      if own_bucket(seg_a, before_a, i) == bucket &&
+      span_alike(own_a, i, own_b, j, exact, dirty_tids, has_dirty_tids) &&
+      self.span_delta(own_a, i, own_b, j, scale, exact) == (win_x, win_y) &&
+      span_loose_fits(own_a, i, own_b, j, clean, dx, dy, dx_px, dy_px, scale, exact, own_keep) {
+        run_a.push(i)
+        run_b.push(j)
+      }
+    }
+  }
+  if run_a.is_empty() {
+    return 2
+  }
+  let tails = list_scratch.tails
+  let back = list_scratch.back
+  tails.clear()
+  back.clear()
+  longest_run(run_a, tails, back)
+  // (those kept alone: their corners and fades, none of those left out)
+  let mut p = tails[tails.length() - 1]
+  while p >= 0 {
+    let i = run_a[p]
+    let j = run_b[p]
+    kept_a[i] = true
+    kept_b[j] = true
+    span_loose_fits(own_a, i, own_b, j, clean, dx, dy, dx_px, dy_px, scale, exact, own_keep) |> ignore
+    keep.take(own_keep)
+    p = back[p]
+  }
+  2
+}
+
+/// `i` put in `cand`, kept rising and each once.
+fn list_own_cand(cand : Array[Int], i : Int) -> Unit {
+  let mut at = cand.length()
+  while at > 0 && cand[at - 1] >= i {
+    if cand[at - 1] == i {
+      return
+    }
+    at -= 1
+  }
+  cand.insert(at, i)
+}
+
+/// The own instances of list `g` (as `h` draws it; `old`: of the kept frame) the shift does not carry (`kept` false):
+/// each drawn again where the shift moved it to and where it was outside the pixels moved (`old`, list_moved_from), or
+/// where it is (list_now_at); those of them near each other in order told as one, so a row's glyphs make one part and
+/// rows far apart (the clip's top and foot) stay apart.
+fn list_own_left(
+  g : GroupInfo,
+  h : GroupAt,
+  kept : Array[Bool],
+  old : Bool,
+  clean : Rect,
+  dx : Double,
+  dy : Double,
+  window : Rect,
+  more : Array[Rect],
+  more_at : Array[Int],
+  order : Int,
+) -> Unit {
+  let a = match g.own_inst {
+    Some(x) => x
+    None => return
+  }
+  let pending = own_was
+  let r = own_now
+  pending.clear()
+  for i in 0..<kept.length() {
+    if kept[i] {
+      continue
+    }
+    r.clear()
+    own_inst_reach(a, i, own_bits(g.own_moves, i), h, r)
+    if r.empty() {
+      continue
+    }
+    if pending.empty() {
+      pending.add(r.x0, r.y0, r.x1, r.y1)
+    } else if pending.near(r) {
+      pending.add(r.x0, r.y0, r.x1, r.y1)
+    } else {
+      list_own_put(pending, old, clean, dx, dy, window, more, more_at, order)
+      pending.clear()
+      pending.add(r.x0, r.y0, r.x1, r.y1)
+    }
+  }
+  if !pending.empty() {
+    list_own_put(pending, old, clean, dx, dy, window, more, more_at, order)
+  }
+}
+
+fn list_own_put(r : Rect, old : Bool, clean : Rect, dx : Double, dy : Double, window : Rect, more : Array[Rect], more_at : Array[Int], order : Int) -> Unit {
+  if old {
+    list_moved_from(r, clean, dx, dy, window, more, more_at, order)
+  } else {
+    list_now_at(r, window, more, more_at, order)
+  }
 }
 
 /// The longest run of `run` rising (patience sort): its last at the end of `tails`, each before it by `back` (-1: none).
