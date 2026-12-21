@@ -1959,17 +1959,41 @@ fn Ctx::ride_end(self : Ctx, win_w~ : Double = 0.0, win_h~ : Double = 0.0) -> Un
     // (a row of a list drawn whole as one, drawn anew: its header in its place now, as Ctx::ride_copy writes it where it
     // is drawn again, its room after it passed over; so the list's group holds each of its rows by a header whether
     // drawn anew or again, frame by frame the same, what compares frames finding them moved, Damage::list_diff_try)
+    // (one holding pictures, each drawn anew where it is drawn again: headers around them, as Ctx::ride_again writes
+    // them, the pictures' own instances left among the frame's where they are)
     if dr.mode == 0 &&
     !shooting.v &&
     ridings.is_empty() &&
-    r.spots.is_empty() &&
+    ride_spots_ordered(spots, n) &&
     (match list_riding.v {
       Some(l) => !l.spoiled && list_row_header_fits(l, e)
       Option::None => false
     }) {
-      self.ride_head(group, 0, n, r.k0, 0.0, 0.0, 0.0)
+      let mut from = 0
+      for sp in spots {
+        if sp.at > from {
+          self.ride_head(group, from, sp.at - from, r.k0 + from, 0.0, 0.0, 0.0)
+        }
+        from = sp.end
+      }
+      if n > from {
+        self.ride_head(group, from, n - from, r.k0 + from, 0.0, 0.0, 0.0)
+      }
     }
   }
+}
+
+///|
+/// Whether pictures `spots` (where among a row's `n` instances) lie one after another within them, none over another.
+fn ride_spots_ordered(spots : Array[RideSpot], n : Int) -> Bool {
+  let mut prev = 0
+  for sp in spots {
+    if sp.at < prev || sp.end < sp.at || sp.end > n {
+      return false
+    }
+    prev = sp.end
+  }
+  true
 }
 
 ///|
