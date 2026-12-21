@@ -30,6 +30,36 @@ namespace fx = ABI::Windows::Graphics::Effects;
 namespace foundation = ABI::Windows::Foundation;
 namespace system_api = ABI::Windows::System;
 
+// ExitProcess runs this file's thread_local destructor from a TLS callback under the loader lock,
+// after WinRT and CoreMessaging may have begun to unload: no Release, ShutdownQueueAsync or
+// RoUninitialize may run there. ntdll says whether that is under way; the lookup is made before
+// any teardown (PanelThread::start) so the destructor itself never loads or locks anything.
+using RtlShutdownFn = BOOLEAN(NTAPI *)(void);
+static void *volatile g_rtl_shutdown_fn = nullptr;
+
+static RtlShutdownFn panel_rtl_shutdown_fn() noexcept {
+  void *p = InterlockedCompareExchangePointer(&g_rtl_shutdown_fn, nullptr, nullptr);
+  if (!p) {
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    if (ntdll) {
+      p = reinterpret_cast<void *>(GetProcAddress(ntdll, "RtlDllShutdownInProgress"));
+      if (p) InterlockedExchangePointer(&g_rtl_shutdown_fn, p);
+    }
+  }
+  return reinterpret_cast<RtlShutdownFn>(p);
+}
+
+// (only reads what start() cached: nothing here loads a module or takes a lock)
+static bool process_shutting_down() noexcept {
+  auto fn = reinterpret_cast<RtlShutdownFn>(InterlockedCompareExchangePointer(&g_rtl_shutdown_fn, nullptr, nullptr));
+  return fn ? (fn() != FALSE) : false;
+}
+
+#ifdef MB_WIN_PANEL_TEST
+using PanelDtorCb = void (*)(int shutting_down, int had_live);
+static void *volatile g_dtor_cb = nullptr;
+#endif
+
 #define PANEL_TRY(call) do { HRESULT result_ = (call); if (FAILED(result_)) { \
   fprintf(stderr, "panel backdrop: %s failed (0x%08lx)\n", #call, (unsigned long)result_); return result_; \
 } } while (0)
@@ -68,6 +98,15 @@ struct Panel {
   ComPtr<comp::IVisual> visual;
   ComPtr<comp::ICompositionRoundedRectangleGeometry> geometry;
   ComPtr<comp::ICompositionEffectFactory> factory;
+
+  // Process exit: drop the references without releasing them (the process is going away).
+  void detach_for_shutdown() noexcept {
+    hwnd = nullptr;
+    (void)target.Detach();
+    (void)visual.Detach();
+    (void)geometry.Detach();
+    (void)factory.Detach();
+  }
 
   int status() const {
     comp::CompositionEffectFactoryLoadStatus state;
@@ -158,6 +197,7 @@ struct PanelThread {
   Panel panels[MB_WINS];
 
   HRESULT start() {
+    if (!panel_rtl_shutdown_fn()) return E_UNEXPECTED;
     if (compositor) return S_OK;
     if (!initialized) {
       PANEL_TRY(RoInitialize(RO_INIT_SINGLETHREADED));
@@ -183,15 +223,50 @@ struct PanelThread {
     return instance.As(&compositor);
   }
 
-  ~PanelThread() {
-    for (auto &p : panels) p = Panel{};
+  bool has_live_resources() const noexcept {
+    if (controller || compositor || initialized) return true;
+    for (const auto &p : panels)
+      if (p.hwnd || p.target || p.visual || p.geometry || p.factory) return true;
+    return false;
+  }
+
+  void teardown(bool shutting_down) noexcept {
+    if (!has_live_resources()) return;
+    if (shutting_down) {
+      for (auto &p : panels) p.detach_for_shutdown();
+      (void)compositor.Detach();
+      (void)controller.Detach();
+      initialized = false;
+      return;
+    }
+    for (auto &p : panels) {
+      if (p.target) {
+        p.target->put_Root(nullptr);
+        ComPtr<foundation::IClosable> close;
+        if (SUCCEEDED(p.target.As(&close))) close->Close();
+      }
+      p = Panel{};
+    }
     compositor.Reset();
     if (controller) {
       ComPtr<foundation::IAsyncAction> action;
       controller->ShutdownQueueAsync(&action);
       controller.Reset();
     }
-    if (initialized) RoUninitialize();
+    if (initialized) {
+      RoUninitialize();
+      initialized = false;
+    }
+  }
+
+  ~PanelThread() {
+    if (!has_live_resources()) return;
+    bool shutting_down = process_shutting_down();
+    teardown(shutting_down);
+#ifdef MB_WIN_PANEL_TEST
+    auto cb = reinterpret_cast<PanelDtorCb>(InterlockedCompareExchangePointer(&g_dtor_cb, nullptr, nullptr));
+    if (cb) cb(shutting_down ? 1 : 0, 1);
+#endif
   }
 
   Panel *find(HWND hwnd) {
@@ -294,6 +369,12 @@ extern "C" int mb_win_panel_backdrop_set(HWND hwnd, int w, int h, float radius_p
 }
 
 #ifdef MB_WIN_PANEL_TEST
+// Told, after each teardown of a thread that held anything, whether it ran during process exit.
+// The callback may run under the loader lock: raw Win32 only.
+extern "C" void mb_win_panel_backdrop_test_set_dtor_cb(void (*cb)(int shutting_down, int had_live)) {
+  InterlockedExchangePointer(&g_dtor_cb, reinterpret_cast<void *>(cb));
+}
+
 // Exercise the real composition tree on software CI after proving the public entry refuses it.
 extern "C" int mb_win_panel_backdrop_set_rect_unchecked(HWND hwnd, int sw, int sh, float x, float y, float w, float h,
                                                         float radius_px) {

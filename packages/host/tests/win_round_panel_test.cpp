@@ -598,6 +598,155 @@ static void test_inset_border(uint32_t build) {
   UnregisterClassW(wc.lpszClassName, wc.hInstance);
 }
 
+// ---- the lower target's per-thread state at thread and process exit ----
+//
+// ExitProcess runs a thread_local destructor from a TLS callback under the loader lock, while WinRT and
+// CoreMessaging may be unloading: releasing the compositor or shutting its dispatcher queue down there faults
+// and leaves the process to the error reporter for seconds. At process exit the state is dropped, not
+// released; a thread ending while the process lives still releases it.
+
+static volatile LONG dtor_calls, dtor_shutdown, dtor_live;
+
+// (may run under the loader lock: raw Win32 only)
+static void on_panel_dtor(int shutting_down, int had_live) {
+  InterlockedExchange(&dtor_shutdown, shutting_down);
+  InterlockedExchange(&dtor_live, had_live);
+  InterlockedIncrement(&dtor_calls);
+  char line[48] = "panel_dtor: shutdown=0 had_live=0\n";
+  line[21] = (char)('0' + (shutting_down ? 1 : 0));
+  line[32] = (char)('0' + (had_live ? 1 : 0));
+  DWORD wrote = 0;
+  WriteFile(GetStdHandle(STD_ERROR_HANDLE), line, (DWORD)strlen(line), &wrote, NULL);
+}
+
+// A popup holding a live lower target on this thread (the panel, its compositor, the thread's dispatcher
+// queue and its WinRT apartment).
+static HWND hold_lower_target(const wchar_t *cls, int *attached) {
+  WNDCLASSW wc;
+  memset(&wc, 0, sizeof wc);
+  wc.lpfnWndProc = DefWindowProcW;
+  wc.hInstance = GetModuleHandleW(NULL);
+  wc.lpszClassName = cls;
+  RegisterClassW(&wc);
+  HWND h = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, cls, L"", WS_POPUP,
+                           -400, -400, 64, 64, NULL, NULL, wc.hInstance, NULL);
+  *attached = h ? mb_win_panel_backdrop_set_unchecked(h, 64, 64, 8.0f) : 0;
+  return h;
+}
+
+// (this program run with `--exit-shutdown`)
+static int run_exit_shutdown(void) {
+  mb_win_panel_backdrop_test_set_dtor_cb(on_panel_dtor);
+  int attached = 0;
+  HWND h = hold_lower_target(L"InvarRoundPanelExit", &attached);
+  fprintf(stderr, "exit_shutdown: window %d, attached %d, status %d\n", h != NULL, attached,
+          h ? mb_win_panel_backdrop_status(h) : -1);
+  fflush(stderr);
+  ExitProcess(h && attached ? 0 : 2);
+}
+
+static void test_exit_shutdown(void) {
+  SECURITY_ATTRIBUTES sa = {sizeof sa, NULL, TRUE};
+  HANDLE rd = NULL, wr = NULL;
+  CHECK(CreatePipe(&rd, &wr, &sa, 0), "stderr pipe made");
+  if (!rd) return;
+  SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+  char exe[MAX_PATH];
+  GetModuleFileNameA(NULL, exe, MAX_PATH);
+  char cmd[MAX_PATH + 32];
+  snprintf(cmd, sizeof cmd, "\"%s\" --exit-shutdown", exe);
+  STARTUPINFOA si;
+  PROCESS_INFORMATION pi;
+  memset(&si, 0, sizeof si);
+  memset(&pi, 0, sizeof pi);
+  si.cb = sizeof si;
+  si.dwFlags = STARTF_USESTDHANDLES;
+  si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+  si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+  si.hStdError = wr;
+  double start = now_ms();
+  BOOL spawned = CreateProcessA(NULL, cmd, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
+  CloseHandle(wr);
+  CHECK(spawned, "the exit-shutdown process started");
+  if (!spawned) {
+    CloseHandle(rd);
+    return;
+  }
+  // (drain whatever is there without waiting on it, so neither a full pipe nor a child stuck holding its end of
+  // the pipe can stop the clock)
+  char out[4096];
+  DWORD len = 0;
+  auto drain = [&]() {
+    DWORD avail = 0, got = 0;
+    while (len < sizeof out - 1 && PeekNamedPipe(rd, NULL, 0, NULL, &avail, NULL) && avail) {
+      DWORD want = avail < (DWORD)(sizeof out - 1 - len) ? avail : (DWORD)(sizeof out - 1 - len);
+      if (!ReadFile(rd, out + len, want, &got, NULL) || !got) break;
+      len += got;
+    }
+  };
+  double deadline = start + 10000.0;
+  DWORD waited = WAIT_TIMEOUT;
+  while (waited != WAIT_OBJECT_0 && now_ms() < deadline) {
+    drain();
+    waited = WaitForSingleObject(pi.hProcess, 10);
+  }
+  double took = now_ms() - start;
+  if (waited != WAIT_OBJECT_0) {
+    TerminateProcess(pi.hProcess, 1);
+    WaitForSingleObject(pi.hProcess, 2000);
+  }
+  drain();
+  out[len] = 0;
+  DWORD code = 1;
+  GetExitCodeProcess(pi.hProcess, &code);
+  printf("win_round_panel: exit-shutdown process exit %lu in %.0f ms, stderr:\n%s", (unsigned long)code, took, out);
+  CHECK(waited == WAIT_OBJECT_0, "the exit-shutdown process ended");
+  CHECK(code == 0, "the exit-shutdown process exits 0");
+  CHECK(took < 3000.0, "the exit-shutdown process exits within 3 s");
+  CHECK(strstr(out, "exit_shutdown: window 1, attached 1,") != NULL, "the exit-shutdown process attached a lower target");
+  CHECK(strstr(out, "panel_dtor: shutdown=1 had_live=1\n") != NULL,
+        "live lower target dropped without teardown at process exit");
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  CloseHandle(rd);
+}
+
+static DWORD WINAPI worker_holding_target(void *) {
+  int attached = 0;
+  HWND h = hold_lower_target(L"InvarRoundPanelWorker", &attached);
+  pump_for(50);
+  // (the window outlives the thread's teardown: a thread that ends with its panel still up)
+  return h && attached ? 1 : 0;
+}
+
+static void test_thread_exit(void) {
+  mb_win_panel_backdrop_test_set_dtor_cb(on_panel_dtor);
+  InterlockedExchange(&dtor_calls, 0);
+  double start = now_ms();
+  HANDLE t = CreateThread(NULL, 0, worker_holding_target, NULL, 0, NULL);
+  CHECK(t != NULL, "worker thread started");
+  if (!t) return;
+  DWORD waited = WaitForSingleObject(t, 10000);
+  double took = now_ms() - start;
+  if (waited != WAIT_OBJECT_0) {
+    // (a thread stuck in its teardown: nothing it shares can be read, and the process cannot wait for it)
+    printf("win_round_panel: worker still running after %.0f ms\n", took);
+    CHECK(0, "worker thread ended");
+    fflush(stdout);
+    fflush(stderr);
+    ExitProcess(1);
+  }
+  DWORD worker_code = 0;
+  GetExitCodeThread(t, &worker_code);
+  CloseHandle(t);
+  printf("win_round_panel: worker attached %lu, ended in %.0f ms, teardowns %ld, shutdown=%ld had_live=%ld\n",
+         (unsigned long)worker_code, took, dtor_calls, dtor_shutdown, dtor_live);
+  CHECK(worker_code == 1, "worker thread attached a lower target");
+  CHECK(dtor_calls == 1, "worker thread's lower target torn down once");
+  CHECK(dtor_shutdown == 0 && dtor_live == 1, "a thread ending while the process lives releases its lower target");
+  mb_win_panel_backdrop_test_set_dtor_cb(NULL);
+}
+
 int main(int argc, char **argv) {
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   if (argc == 7 && strcmp(argv[1], "--under") == 0) {
@@ -608,7 +757,11 @@ int main(int argc, char **argv) {
     click[95] = 0;
     return run_under(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]), atoi(argv[5]), ready, click);
   }
+  if (argc == 2 && strcmp(argv[1], "--exit-shutdown") == 0) return run_exit_shutdown();
   log_transparency_policy();
+  // (before any skip: on every Windows the test runs on)
+  test_exit_shutdown();
+  test_thread_exit();
   double t0 = now_ms();
   uint32_t build = os_build();
   const char *req = getenv("INVAR_REQUIRE_ROUND_PANEL");
