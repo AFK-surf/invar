@@ -1,0 +1,467 @@
+// Deterministic benchmarks for View::scrolls_window (prepend 250->300 cold/hot/sliced,
+// append 300->320) and View::each (each_change_k incremental updates and reorders).
+// Uses view::Tree::new with deterministic timestamps and anti-DCE checksums.
+
+fn array_eq_str(a : Array[String], b : Array[String]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  let mut i = 0
+  while i < a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+    i += 1
+  }
+  true
+}
+
+fn lw_bench_bar() -> view::ScrollBar {
+  let b = ui::tree_scroll_bar()
+  view::ScrollBar::{ ..b, drawn: fn() { true }, ink: fn() { 0x13579BFFL }, ink_held: fn() { 0x13579BFFL } }
+}
+
+fn lw_bench_chat_keys(first : Int, end : Int, capped : Bool) -> Array[String] {
+  let out : Array[String] = if capped { ["top"] } else { [] }
+  for i in first..<end {
+    if i == first || i % 20 == 0 {
+      out.push("h/" + (i / 20).to_string())
+    }
+    out.push("m/" + i.to_string())
+  }
+  out
+}
+
+fn lw_bench_is_msg(k : String) -> Bool {
+  k.length() > 0 && k.code_unit_at(0) == 109
+}
+
+fn lw_bench_row_height(k : String) -> Double {
+  if k == "top" {
+    return 32.0
+  }
+  if k.length() > 0 && k.code_unit_at(0) == 104 {
+    return 24.0
+  }
+  // Parse trailing digits of "m/<id>" for deterministic variable heights.
+  let mut h = 0
+  let mut i = 2
+  while i < k.length() {
+    let cu = k.code_unit_at(i)
+    if cu >= 48 && cu <= 57 {
+      h = h * 10 + (cu - 48)
+    }
+    i += 1
+  }
+  36.0 + (h % 5).to_double() * 14.0
+}
+
+pub struct ListWindowBenchMetrics {
+  pub result : BenchResult
+  pub start_keys : Int
+  pub end_keys : Int
+  pub drawn_before : Double
+  pub drawn_after : Double
+  pub drawn_nodes : Int
+}
+
+fn lw_bench_prepend_impl(
+  name : String,
+  warm_prepend : Bool,
+  sliced : Bool,
+  warmup : Int,
+  iters : Int,
+) -> ListWindowBenchMetrics {
+  let base_first = if warm_prepend { 110 } else { 100 }
+  let k_initial = lw_bench_chat_keys(base_first, 350, true)
+  let k_250 = lw_bench_chat_keys(100, 350, true)
+  let k_300 = lw_bench_chat_keys(50, 350, true)
+  let start_len = k_250.length()
+  let end_len = k_300.length()
+
+  let samples : Array[Double] = []
+  let mut checksum : Int64 = 1469598103934665603L
+  let mut last_before = 0.0
+  let mut last_after = 0.0
+  let mut last_drawn = 0
+  let hw = hw_sampler()
+
+  for iter in 0..<(warmup + iters) {
+    let keys = signals::signal_by(k_initial, same=array_eq_str)
+    let sc = view::Scroll::list()
+    let place : view::ListPlace[String] = view::ListPlace::new()
+    let bar = lw_bench_bar()
+    let clock = ui::ref_new(0.0)
+    let tree = view::Tree::new(fn(root : view::View) {
+      root.box(fn(p : view::View) {
+        p.width(400.0).height(800.0)
+        if sliced {
+          p.scrolls_window(
+            sc,
+            fn() { keys.get() },
+            fn(_, _) { () },
+            slices=fn(k : String) { if lw_bench_is_msg(k) { 2 } else { 1 } },
+            make_slice=fn(slot : view::View, k : String, sl : Int) {
+              slot.box(fn(b : view::View) {
+                let h = if sl == 0 { lw_bench_row_height(k) } else { 28.0 }
+                b.height(h)
+                b.words(k)
+              })
+            },
+            est=56.0,
+            gap=8.0,
+            bar=bar,
+            bar_items=view::BarItems::{
+              counts: lw_bench_is_msg,
+              total: fn() { (500.0, 56.0) },
+            },
+            from_end=true,
+            follows=fn() { true },
+            comes=fn(_) { true },
+            goes=fn(_) { true },
+            place=place,
+            at_once=false,
+          )
+        } else {
+          p.scrolls_window(
+            sc,
+            fn() { keys.get() },
+            fn(slot : view::View, k : String) {
+              slot.box(fn(b : view::View) {
+                b.height(lw_bench_row_height(k))
+                b.words(k)
+              })
+            },
+            est=56.0,
+            gap=8.0,
+            bar=bar,
+            bar_items=view::BarItems::{
+              counts: lw_bench_is_msg,
+              total: fn() { (500.0, 56.0) },
+            },
+            from_end=true,
+            follows=fn() { true },
+            comes=fn(_) { true },
+            goes=fn(_) { true },
+            place=place,
+            at_once=false,
+          )
+        }
+      })
+    }, time=fn() { clock.v })
+    let mut now = 0.0
+    clock.v = now
+    tree.frame(400.0, 800.0, now=now) |> ignore
+    now = now + 16.0
+    clock.v = now
+    sc.put(120.0)
+    tree.frame(400.0, 800.0, now=now) |> ignore
+    if warm_prepend {
+      now = now + 16.0
+      clock.v = now
+      keys.set(k_250)
+      tree.frame(400.0, 800.0, now=now) |> ignore
+    }
+    let before = sc.drawn(tree)
+
+    let timed = iter >= warmup
+    if timed {
+      hw.begin()
+    }
+    let t0 = now_ms()
+    now = now + 16.0
+    clock.v = now
+    keys.set(k_300)
+    tree.frame(400.0, 800.0, now=now) |> ignore
+    let t1 = now_ms()
+    if timed {
+      hw.end()
+      let after = sc.drawn(tree)
+      let drawn_n = tree.drawn().length()
+      samples.push(t1 - t0)
+      last_before = before
+      last_after = after
+      last_drawn = drawn_n
+      checksum = mix_hash(checksum, (after * 100.0).round().to_int64())
+      checksum = mix_hash(checksum, drawn_n.to_int64())
+    }
+    tree.dispose()
+  }
+
+  let counters = [
+    counter_int("start_keys", start_len),
+    counter_int("end_keys", end_len),
+    counter_f("drawn_before", last_before, digits=2),
+    counter_f("drawn_after", last_after, digits=2),
+    counter_int("drawn_nodes", last_drawn),
+  ]
+  ListWindowBenchMetrics::{
+    result: summarize_samples(name, samples, checksum, hw.with_counters(counters)),
+    start_keys: start_len,
+    end_keys: end_len,
+    drawn_before: last_before,
+    drawn_after: last_after,
+    drawn_nodes: last_drawn,
+  }
+}
+
+pub fn bench_list_window_prepend_250_to_300(warmup~ : Int = 2, iters~ : Int = 12) -> ListWindowBenchMetrics {
+  lw_bench_prepend_impl("list_window_prepend_250_to_300", false, false, warmup, iters)
+}
+
+pub fn bench_list_window_prepend_hot_250_to_300(warmup~ : Int = 2, iters~ : Int = 12) -> ListWindowBenchMetrics {
+  lw_bench_prepend_impl("list_window_prepend_hot_250_to_300", true, false, warmup, iters)
+}
+
+pub fn bench_list_window_prepend_sliced_250_to_300(warmup~ : Int = 2, iters~ : Int = 10) -> ListWindowBenchMetrics {
+  lw_bench_prepend_impl("list_window_prepend_sliced_250_to_300", true, true, warmup, iters)
+}
+
+pub fn bench_list_window_append_300_to_320(warmup~ : Int = 2, iters~ : Int = 8) -> ListWindowBenchMetrics {
+  let k_300 = lw_bench_chat_keys(0, 300, true)
+  let steps : Array[Array[String]] = []
+  for end in 301..=320 {
+    steps.push(lw_bench_chat_keys(0, end, true))
+  }
+  let start_len = k_300.length()
+  let end_len = steps[steps.length() - 1].length()
+
+  let samples : Array[Double] = []
+  let mut checksum : Int64 = 1469598103934665603L
+  let mut last_before = 0.0
+  let mut last_after = 0.0
+  let mut last_drawn = 0
+  let hw = hw_sampler()
+
+  for iter in 0..<(warmup + iters) {
+    let keys = signals::signal_by(k_300, same=array_eq_str)
+    let sc = view::Scroll::list()
+    let place : view::ListPlace[String] = view::ListPlace::new()
+    let bar = lw_bench_bar()
+    let clock = ui::ref_new(0.0)
+    let tree = view::Tree::new(fn(root : view::View) {
+      root.box(fn(p : view::View) {
+        p.width(400.0).height(800.0)
+        p.scrolls_window(
+          sc,
+          fn() { keys.get() },
+          fn(slot : view::View, k : String) {
+            slot.box(fn(b : view::View) {
+              b.height(lw_bench_row_height(k))
+              b.words(k)
+            })
+          },
+          est=56.0,
+          gap=8.0,
+          bar=bar,
+          bar_items=view::BarItems::{
+            counts: lw_bench_is_msg,
+            total: fn() { (500.0, 56.0) },
+          },
+          from_end=true,
+          follows=fn() { true },
+          comes=fn(_) { true },
+          goes=fn(_) { true },
+          place=place,
+          at_once=false,
+        )
+      })
+    }, time=fn() { clock.v })
+    let mut now = 0.0
+    clock.v = now
+    tree.frame(400.0, 800.0, now=now) |> ignore
+    now = now + 16.0
+    clock.v = now
+    place.to_end(glide=false)
+    tree.frame(400.0, 800.0, now=now) |> ignore
+    now = now + 16.0
+    clock.v = now
+    place.to_end(glide=false)
+    tree.frame(400.0, 800.0, now=now) |> ignore
+    let before = sc.drawn(tree)
+
+    let timed = iter >= warmup
+    if timed {
+      hw.begin()
+    }
+    let t0 = now_ms()
+    for next_keys in steps {
+      now = now + 16.0
+      clock.v = now
+      keys.set(next_keys)
+      tree.frame(400.0, 800.0, now=now) |> ignore
+    }
+    let t1 = now_ms()
+    if timed {
+      hw.end()
+      let after = sc.drawn(tree)
+      let drawn_n = tree.drawn().length()
+      samples.push(t1 - t0)
+      last_before = before
+      last_after = after
+      last_drawn = drawn_n
+      checksum = mix_hash(checksum, (after * 100.0).round().to_int64())
+      checksum = mix_hash(checksum, drawn_n.to_int64())
+    }
+    tree.dispose()
+  }
+
+  let counters = [
+    counter_int("start_keys", start_len),
+    counter_int("end_keys", end_len),
+    counter_f("drawn_before", last_before, digits=2),
+    counter_f("drawn_after", last_after, digits=2),
+    counter_int("drawn_nodes", last_drawn),
+  ]
+  ListWindowBenchMetrics::{
+    result: summarize_samples("list_window_append_300_to_320", samples, checksum, hw.with_counters(counters)),
+    start_keys: start_len,
+    end_keys: end_len,
+    drawn_before: last_before,
+    drawn_after: last_after,
+    drawn_nodes: last_drawn,
+  }
+}
+
+pub struct EachChangeMetrics {
+  pub result : BenchResult
+  pub steps : Int
+  pub initial_created : Int
+  pub final_created : Int
+}
+
+fn each_eq_pair(a : Array[(Int, Int)], b : Array[(Int, Int)]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  let mut i = 0
+  while i < a.length() {
+    if a[i].0 != b[i].0 || a[i].1 != b[i].1 {
+      return false
+    }
+    i += 1
+  }
+  true
+}
+
+pub fn bench_each_change_k_update_reorder_300(warmup~ : Int = 2, iters~ : Int = 12) -> EachChangeMetrics {
+  let base : Array[(Int, Int)] = []
+  for i in 0..<300 {
+    base.push((1000 + i, i))
+  }
+  let steps = 40
+  let items = signals::signal_by(base.copy(), same=each_eq_pair)
+  let created = ui::ref_new(0)
+  let tree = view::Tree::new(fn(root : view::View) {
+    root.width(1280.0).height(800.0)
+    root.each(fn() { items.get() }, fn(it : (Int, Int)) { it.0 }, fn(v : view::View, item : signals::Signal[(Int, Int)]) {
+      created.v = created.v + 1
+      v.height(24.0)
+      v.words(fn() {
+        let p = item.get()
+        p.0.to_string() + ":" + p.1.to_string()
+      })
+    }, at_once=true)
+  })
+  tree.frame(1280.0, 800.0, now=0.0) |> ignore
+  let initial_created = created.v
+
+  let cur = base.copy()
+  let next_key = ui::ref_new(2000)
+  let frame_t = ui::ref_new(16.0)
+  let do_step = fn(step_no : Int) -> Int64 {
+    let next = cur.copy()
+    // 10% payload updates in place.
+    let mut i = step_no % 10
+    while i < next.length() {
+      next[i] = (next[i].0, next[i].1 + 1)
+      i += 10
+    }
+    // Rotate: prepend 1, append 1, delete 1 near middle, swap 2 items.
+    let mode = step_no % 4
+    if mode == 0 {
+      let nk = next_key.v
+      next_key.v = nk + 1
+      let prep : Array[(Int, Int)] = [(nk, step_no)]
+      for e in next {
+        prep.push(e)
+      }
+      cur.clear()
+      for e in prep {
+        cur.push(e)
+      }
+    } else if mode == 1 {
+      let nk = next_key.v
+      next_key.v = nk + 1
+      next.push((nk, step_no))
+      cur.clear()
+      for e in next {
+        cur.push(e)
+      }
+    } else if mode == 2 {
+      let drop_idx = next.length() / 2
+      cur.clear()
+      for j, e in next {
+        if j != drop_idx {
+          cur.push(e)
+        }
+      }
+    } else {
+      let a = 5 + (step_no % 20)
+      let b = next.length() - 6 - (step_no % 20)
+      let tmp = next[a]
+      next[a] = next[b]
+      next[b] = tmp
+      cur.clear()
+      for e in next {
+        cur.push(e)
+      }
+    }
+    items.set(cur.copy())
+    tree.frame(1280.0, 800.0, now=frame_t.v) |> ignore
+    frame_t.v = frame_t.v + 16.0
+    let drawn = tree.drawn()
+    let mut h : Int64 = drawn.length().to_int64()
+    if drawn.length() > 1 {
+      h = mix_hash(h, (drawn[drawn.length() - 1].y * 100.0).round().to_int64())
+    }
+    h
+  }
+
+  for w in 0..<warmup {
+    for s in 0..<5 {
+      do_step(w * 5 + s) |> ignore
+    }
+  }
+
+  let samples : Array[Double] = []
+  let mut checksum : Int64 = 1469598103934665603L
+  let hw = hw_sampler()
+  for iter in 0..<iters {
+    hw.begin()
+    let t0 = now_ms()
+    let mut h : Int64 = 0L
+    for s in 0..<steps {
+      h = mix_hash(h, do_step(iter * steps + s + 100))
+    }
+    let t1 = now_ms()
+    hw.end()
+    samples.push(t1 - t0)
+    checksum = mix_hash(checksum, h)
+  }
+
+  let final_created = created.v
+  tree.dispose()
+
+  let counters = [
+    counter_int("steps", steps),
+    counter_int("initial_created", initial_created),
+    counter_int("final_created", final_created),
+  ]
+  EachChangeMetrics::{
+    result: summarize_samples("each_change_k_update_reorder_300", samples, checksum, hw.with_counters(counters)),
+    steps,
+    initial_created,
+    final_created,
+  }
+}

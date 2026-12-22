@@ -656,9 +656,20 @@ fn Places::h[K](self : Places[K], i : Int) -> Double {
   if !self.tail_spans.is_empty() && self.in_tail_span(i) {
     return 0.0
   }
-  for j, at in self.own_at {
-    if at == i {
-      return self.own_h[j]
+  let no = self.own_at.length()
+  if no > 0 && i >= self.own_at[0] && i <= self.own_at[no - 1] {
+    let mut lo = 0
+    let mut hi = no - 1
+    while lo <= hi {
+      let mid = (lo + hi) / 2
+      let at = self.own_at[mid]
+      if at == i {
+        return self.own_h[mid]
+      } else if at < i {
+        lo = mid + 1
+      } else {
+        hi = mid - 1
+      }
     }
   }
   self.col.h(i)
@@ -668,9 +679,22 @@ fn Places::h[K](self : Places[K], i : Int) -> Double {
 /// How much less than counted the ways and hidden entering-curtain tail spans over block `i` have its top.
 fn Places::left_over[K](self : Places[K], i : Int) -> Double {
   let mut l = 0.0
-  for j, f in self.froms {
-    if f <= i {
-      l = l + self.lefts[j]
+  let nf = self.froms.length()
+  if nf > 0 && i >= self.froms[0] {
+    if i >= self.froms[nf - 1] {
+      l = self.lefts[nf - 1]
+    } else {
+      let mut lo = 0
+      let mut hi = nf - 1
+      while lo < hi {
+        let mid = (lo + hi + 1) / 2
+        if self.froms[mid] <= i {
+          lo = mid
+        } else {
+          hi = mid - 1
+        }
+      }
+      l = self.lefts[lo]
     }
   }
   for sp in self.tail_spans {
@@ -1048,7 +1072,7 @@ pub fn View::scrolls_window[K : collections::Hash + Eq + collections::MapKey](se
     Option::None => list_zero_int
   }, slop?=slop, bar?=bar, bar_by_hand?=bar_by_hand, bar_extra?=bar_extra, bar_metric?=bar_metric, bar_items_count?=match bar_items {
     Some(b) => // (a key drawn in several blocks counted once, at its last)
-    Some(fn(i : Int) { (b.counts)(k(i)) && (!sliced || sl.slice_of(i) == sl.count_of(sl.kid_of(i)) - 1) })
+    Some(fn(i : Int) { (!sliced || sl.is_last(i)) && (b.counts)(k(i)) })
     None => None
   }, bar_items_total?=match bar_items {
     Some(b) => Some(b.total)
@@ -1115,7 +1139,7 @@ pub fn View::scrolls_window[K : collections::Hash + Eq + collections::MapKey](se
   }, keep_first?=match (sliced, keep_first_slice) {
     (true, Some(f)) => Some(fn(i : Int) { f(k(i)) })
     _ => Option::None
-  }, slice_ends?=if sliced { Some(fn(i : Int) { sl.ends_of(i) }) } else { Option::None }, keep_alive?=match keep_alive {
+  }, slice_ends?=if sliced { Some(fn(i : Int) { sl.ends_of(i) }) } else { Option::None }, slice_is_first?=if sliced { Some(fn(i : Int) { sl.is_first(i) }) } else { Option::None }, keep_alive?=match keep_alive {
     Some(f) => Some(fn() -> Array[Int] {
       let raw = f()
       let out : Array[Int] = []
@@ -1376,9 +1400,30 @@ fn column_bar_metric(column : Column[Int], s : Scroll, counts : (Int) -> Bool, t
     while count_pre.length() < head + n {
       count_pre.push(0)
     }
-    if reuse && delta != 0 && head + delta == last_head.v && last_n.v + delta == n {
+    let src_p = column.shift_prefix + (if delta < 0 { -delta } else { 0 })
+    if reuse && delta != 0 && last_n.v + delta == n && src_p < last_n.v && (delta > 0 || head + delta == last_head.v) {
+      let dst_p = column.shift_prefix + (if delta > 0 { delta } else { 0 })
+      if head + delta != last_head.v {
+        // Relocate retained suffix entries safely even when cold prepend moved `head`.
+        let src_start = last_head.v + src_p
+        let dst_start = head + dst_p
+        let count = last_n.v - src_p
+        if dst_start > src_start {
+          let mut off = count - 1
+          while off >= 0 {
+            count_pre[dst_start + off] = count_pre[src_start + off]
+            off = off - 1
+          }
+        } else if dst_start < src_start {
+          let mut off = 0
+          while off < count {
+            count_pre[dst_start + off] = count_pre[src_start + off]
+            off = off + 1
+          }
+        }
+      }
       // Rewriting all the way to zero subsumes moving the bounded prefix.
-      let mut i = column.shift_prefix + collections::int_max(0, delta)
+      let mut i = dst_p
       while i > 0 {
         count_pre[head + i - 1] = count_pre[head + i] - (if counts(column.key(i)) { 1 } else { 0 })
         i = i - 1
@@ -1467,7 +1512,7 @@ fn View::set_spare_hidden(self : View, hidden : Bool) -> Bool {
 ///|
 /// View::scrolls_window's work, of its keys by their numbers (ListKeys): compiled once, not once for every type of key
 /// a page's list holds (11 of it were 26 MB of a program's C).
-fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], make : (View, Int) -> Unit, est~ : Double, est_by? : () -> Double, est_of? : (Int) -> Option[Double], gap~ : Double, gap_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, bar_by_hand? : Bool, bar_extra? : () -> Double, bar_metric? : BarMetric, bar_items_count? : (Int) -> Bool, bar_items_total? : () -> (Double, Double), top_covered~ : () -> Double, bar_clear? : () -> (Double, Double), holds~ : (Int) -> Bool, follows~ : () -> Bool, follows_top? : () -> Bool, from_end~ : Bool, comes~ : (Int) -> Bool, goes~ : (Int) -> Bool, leaves_room~ : (Int) -> Bool, comes_whole~ : (Int) -> Bool, comes_way~ : (Int) -> Option[(Double, (Double) -> Double)], goes_way~ : (Int) -> Option[(Double, (Double) -> Double)], uncut~ : (Int) -> Bool, reorders~ : (Int) -> Bool, has_reorders~ : Bool = true, at_once~ : Bool, flips~ : Bool, place~ : PlaceAt, near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), reused? : (Int) -> Option[Int], make_reused? : (View, () -> Int) -> Unit, head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear~ : () -> Double, end_room~ : () -> Double, bands? : (() -> Array[ListBand[Int]], (View, () -> ListBand[Int]) -> Unit), keep_first? : (Int) -> Bool, slice_ends? : (Int) -> (Int, Int), keep_alive? : () -> Array[Int]) -> View {
+fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], make : (View, Int) -> Unit, est~ : Double, est_by? : () -> Double, est_of? : (Int) -> Option[Double], gap~ : Double, gap_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, bar_by_hand? : Bool, bar_extra? : () -> Double, bar_metric? : BarMetric, bar_items_count? : (Int) -> Bool, bar_items_total? : () -> (Double, Double), top_covered~ : () -> Double, bar_clear? : () -> (Double, Double), holds~ : (Int) -> Bool, follows~ : () -> Bool, follows_top? : () -> Bool, from_end~ : Bool, comes~ : (Int) -> Bool, goes~ : (Int) -> Bool, leaves_room~ : (Int) -> Bool, comes_whole~ : (Int) -> Bool, comes_way~ : (Int) -> Option[(Double, (Double) -> Double)], goes_way~ : (Int) -> Option[(Double, (Double) -> Double)], uncut~ : (Int) -> Bool, reorders~ : (Int) -> Bool, has_reorders~ : Bool = true, at_once~ : Bool, flips~ : Bool, place~ : PlaceAt, near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), reused? : (Int) -> Option[Int], make_reused? : (View, () -> Int) -> Unit, head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear~ : () -> Double, end_room~ : () -> Double, bands? : (() -> Array[ListBand[Int]], (View, () -> ListBand[Int]) -> Unit), keep_first? : (Int) -> Bool, slice_ends? : (Int) -> (Int, Int), slice_is_first? : (Int) -> Bool, keep_alive? : () -> Array[Int]) -> View {
   let heights_version = match heights_version { Some(v) => v, None => fn() { 0 } }
   // (at its top, kept there as blocks come over it: follows_top; a list that asks for the blocks before its first as
   // its top is reached (near_top) would ask again at once as each comes, kept at its top: the two never together)
@@ -2294,13 +2339,18 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       if prepend || shift_trim {
         laid_at.shift_suffix(was, p, column.shift)
       }
-      if slice_ends is Some(ends) {
-        column.update_gap_pre(p, fn(k) { ends(k).0 == k })
+      match slice_is_first {
+        Some(is_first) => column.update_gap_pre(p, is_first)
+        Option::None =>
+        if slice_ends is Some(ends) {
+          column.update_gap_pre(p, fn(k) { ends(k).0 == k })
+        }
       }
       column.set_gap(cur_gap)
       // (its keys changed by data, one of them another or as many no more: what its bar's thumb shows changes with them,
       // in the frame that takes them; the same keys given again as another array are no change)
-      if keys_other(was, ks, p) {
+      let keys_diff = keys_other(was, ks, p)
+      if keys_diff {
         s.keys_changed()
         keys_rev.v = keys_rev.v + 1
       } else if keys_rev.v == 0 && ks.length() > 0 {
@@ -2308,7 +2358,6 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
       let laid_once = signals::untracked(fn() { s.seen.get() is Some(_) })
       let gate = self.tree.transition_gate(self.at)
-      let keys_diff = keys_other(was, ks, p)
       if came_by_data.v.length() > 0 {
         came_by_data.v = collections::ordered_map_new()
       }
@@ -3027,10 +3076,123 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // (the column as counted, made once: what is read where none is on its way, nothing made for each reading)
   let plain = Places::counted(column)
   let counted = fn(all : Column[Int]) { if physical_equal(all, column) { plain } else { Places::counted(all) } }
+  let pc_valid = signals::ref_new(false)
+  let pc_col : signals::Ref[Column[Int]] = signals::ref_new(column)
+  let pc_told = signals::ref_new(-1)
+  let pc_refills = signals::ref_new(-1)
+  let pc_col_refills = signals::ref_new(-1)
+  let pc_grid = signals::ref_new(0.0)
+  let pc_gap = signals::ref_new(0.0)
+  let pc_start = signals::ref_new(0.0)
+  let pc_laying = signals::ref_new(false)
+  let pc_t = signals::ref_new(0.0)
+  let pc_out : signals::Ref[Places[Int]] = signals::ref_new(plain)
+  let pc_at : Array[Int] = []
+  let pc_gen : Array[Int] = []
+  let pc_k : Array[Int] = []
+  let pc_over : Array[Int] = []
+  let pc_eval_t : Array[Double] = []
+  let pc_to : Array[Double] = []
+  let pc_from : Array[Double] = []
+  let pc_cat : Array[Double] = []
+  let pc_ends : Array[Double] = []
+  let pc_v : Array[Double] = []
+  let pc_goal : Array[Double] = []
+  let pc_whole : Array[Double] = []
+  let pc_plan : Array[Double] = []
+  let pc_grid_s : Array[Double] = []
+  let pc_fill : Array[Bool] = []
+  let pc_turn : Array[Option[flex::ComeTurn]] = []
+  let pc_group : Array[Option[flex::ComeGroup]] = []
+  let pc_g_set : Array[Bool] = []
+  let pc_g_dur : Array[Double] = []
+  let pc_g_d : Array[Double] = []
+  let pc_g_s : Array[Double] = []
+  let pc_g_t1 : Array[Double] = []
+  let pc_g_a : Array[Double] = []
+  let pc_g_w : Array[Double] = []
+  let pc_g_v : Array[Double] = []
   let places = fn(all : Column[Int]) -> Places[Int] {
     if ways.is_empty() && curtain_tail_spans.is_empty() {
+      pc_valid.v = false
       return counted(all)
     }
+    let laying = self.tree.rooming == self.at
+    let t = self.tree.logic_said()
+    if pc_valid.v &&
+    curtain_tail_spans.is_empty() &&
+    physical_equal(all, pc_col.v) &&
+    all.told == pc_told.v &&
+    all.refills == pc_refills.v &&
+    column.refills == pc_col_refills.v &&
+    all.grid == pc_grid.v &&
+    all.gap == pc_gap.v &&
+    all.start == pc_start.v &&
+    laying == pc_laying.v &&
+    t == pc_t.v &&
+    ways.length() == pc_at.length() {
+      let mut hit = true
+      let nodes_len = self.tree.nodes.length()
+      for i, w in ways {
+        let wa = w.0.at
+        guard wa >= 0 && wa < nodes_len else { hit = false; break }
+        let m = self.tree.nodes[wa]
+        guard m.draw_flags < 0L && (m.gen_parent >> 32).to_int() == w.0.gen else { hit = false; break }
+        let cs = m.flex.style.come_style()
+        if cs.come_spec is Some(_) { hit = false; break }
+        let over_id = match w.2 { Some(b) => b, Option::None => -1 }
+        let at = if laying && cs.come_now == cs.come_now { cs.come_now } else { t }
+        if wa != pc_at[i] ||
+        w.0.gen != pc_gen[i] ||
+        w.1 != pc_k[i] ||
+        over_id != pc_over[i] ||
+        !(at == pc_eval_t[i] || (at != at && pc_eval_t[i] != pc_eval_t[i])) ||
+        !(cs.come_to == pc_to[i] || (cs.come_to != cs.come_to && pc_to[i] != pc_to[i])) ||
+        !(cs.come_from == pc_from[i] || (cs.come_from != cs.come_from && pc_from[i] != pc_from[i])) ||
+        !(cs.come_at == pc_cat[i] || (cs.come_at != cs.come_at && pc_cat[i] != pc_cat[i])) ||
+        !(cs.come_ends == pc_ends[i] || (cs.come_ends != cs.come_ends && pc_ends[i] != pc_ends[i])) ||
+        !(cs.come_v == pc_v[i] || (cs.come_v != cs.come_v && pc_v[i] != pc_v[i])) ||
+        !(cs.come_goal == pc_goal[i] || (cs.come_goal != cs.come_goal && pc_goal[i] != pc_goal[i])) ||
+        !(cs.come_whole == pc_whole[i] || (cs.come_whole != cs.come_whole && pc_whole[i] != pc_whole[i])) ||
+        !(cs.come_plan == pc_plan[i] || (cs.come_plan != cs.come_plan && pc_plan[i] != pc_plan[i])) ||
+        !(cs.come_grid == pc_grid_s[i] || (cs.come_grid != cs.come_grid && pc_grid_s[i] != pc_grid_s[i])) ||
+        cs.come_fill != pc_fill[i] {
+          hit = false
+          break
+        }
+        match cs.come_turn {
+          Option::None => if pc_turn[i] is Some(_) { hit = false; break }
+          Some(a) => {
+            if a.curtain is Some(_) { hit = false; break }
+            match pc_turn[i] {
+              Some(b) if physical_equal(a, b) => ()
+              _ => { hit = false; break }
+            }
+          }
+        }
+        match cs.come_group {
+          Option::None => if pc_group[i] is Some(_) { hit = false; break }
+          Some(a) =>
+          match pc_group[i] {
+            Some(b) if physical_equal(a, b) &&
+            a.spec is Option::None &&
+            a.set == pc_g_set[i] &&
+            (a.dur == pc_g_dur[i] || (a.dur != a.dur && pc_g_dur[i] != pc_g_dur[i])) &&
+            (a.d == pc_g_d[i] || (a.d != a.d && pc_g_d[i] != pc_g_d[i])) &&
+            (a.s == pc_g_s[i] || (a.s != a.s && pc_g_s[i] != pc_g_s[i])) &&
+            (a.t1 == pc_g_t1[i] || (a.t1 != a.t1 && pc_g_t1[i] != pc_g_t1[i])) &&
+            (a.a == pc_g_a[i] || (a.a != a.a && pc_g_a[i] != pc_g_a[i])) &&
+            (a.w == pc_g_w[i] || (a.w != a.w && pc_g_w[i] != pc_g_w[i])) &&
+            (a.v == pc_g_v[i] || (a.v != a.v && pc_g_v[i] != pc_g_v[i])) => ()
+            _ => { hit = false; break }
+          }
+        }
+      }
+      if hit {
+        return pc_out.v
+      }
+    }
+    pc_valid.v = false
     // (those let go: no more; one past its end is where it ends, its way's own at any moment after it)
     let mut kept = 0
     for read, w in ways {
@@ -3047,18 +3209,86 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     let n = all.length()
     let g = all.grid
-    let laying = self.tree.rooming == self.at
-    let t = self.tree.logic_said()
     let froms = []
     let lefts = []
     let own_at = []
     let own_h = []
     let tail_spans : Array[(Int, Int, Double)] = []
     let coming_entries : Array[(Int, Double)] = []
+    let mut can_cache = curtain_tail_spans.is_empty()
+    pc_at.clear()
+    pc_gen.clear()
+    pc_k.clear()
+    pc_over.clear()
+    pc_eval_t.clear()
+    pc_to.clear()
+    pc_from.clear()
+    pc_cat.clear()
+    pc_ends.clear()
+    pc_v.clear()
+    pc_goal.clear()
+    pc_whole.clear()
+    pc_plan.clear()
+    pc_grid_s.clear()
+    pc_fill.clear()
+    pc_turn.clear()
+    pc_group.clear()
+    pc_g_set.clear()
+    pc_g_dur.clear()
+    pc_g_d.clear()
+    pc_g_s.clear()
+    pc_g_t1.clear()
+    pc_g_a.clear()
+    pc_g_w.clear()
+    pc_g_v.clear()
     for w in ways {
       guard w.0.live() is Some(m) else { continue }
       let st = m.flex.style
       let at = if laying && st.come_now() == st.come_now() { st.come_now() } else { t }
+      if can_cache {
+        let cs = st.come_style()
+        let has_curtain = match cs.come_turn {
+          Some(tr) => tr.curtain is Some(_)
+          Option::None => false
+        }
+        if has_curtain || cs.come_spec is Some(_) {
+          can_cache = false
+        } else {
+          let (g_ok, g_set, g_dur, g_d, g_s, g_t1, g_a, g_w, g_v) = match cs.come_group {
+            Option::None => (true, false, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+            Some(grp) => (grp.spec is Option::None, grp.set, grp.dur, grp.d, grp.s, grp.t1, grp.a, grp.w, grp.v)
+          }
+          if !g_ok {
+            can_cache = false
+          } else {
+            pc_at.push(w.0.at)
+            pc_gen.push(w.0.gen)
+            pc_k.push(w.1)
+            pc_over.push(match w.2 { Some(b) => b, Option::None => -1 })
+            pc_eval_t.push(at)
+            pc_to.push(cs.come_to)
+            pc_from.push(cs.come_from)
+            pc_cat.push(cs.come_at)
+            pc_ends.push(cs.come_ends)
+            pc_v.push(cs.come_v)
+            pc_goal.push(cs.come_goal)
+            pc_whole.push(cs.come_whole)
+            pc_plan.push(cs.come_plan)
+            pc_grid_s.push(cs.come_grid)
+            pc_fill.push(cs.come_fill)
+            pc_turn.push(cs.come_turn)
+            pc_group.push(cs.come_group)
+            pc_g_set.push(g_set)
+            pc_g_dur.push(g_dur)
+            pc_g_d.push(g_d)
+            pc_g_s.push(g_s)
+            pc_g_t1.push(g_t1)
+            pc_g_a.push(g_a)
+            pc_g_w.push(g_w)
+            pc_g_v.push(g_v)
+          }
+        }
+      }
       if st.come_to() >= 1.0 {
         // (coming: as tall as its way has it, those under it as much higher than counted as it has still to open)
         match laid_at.get(w.1) {
@@ -3091,9 +3321,13 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         }
         let raw_go = flex::come_tall_at(st, 0.0, at)
         let go_h = rows_way_on(st, raw_go, 0.0, at, g)
-        let going_owns_gap = match slice_ends {
-          Some(ends) => ends(w.1).0 == w.1
-          Option::None => true
+        let going_owns_gap = match slice_is_first {
+          Some(is_first) => is_first(w.1)
+          Option::None =>
+          match slice_ends {
+            Some(ends) => ends(w.1).0 == w.1
+            Option::None => true
+          }
         }
         let go_gap = if all.gap > 0.0 && n > 0 && going_owns_gap {
           let k_go = if st.come_fill() {
@@ -3112,24 +3346,46 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     if !coming_entries.is_empty() {
       // Exact match to `flex/layout.pion`'s `seen = max(seen, here)` / `gap * min(here, seen)` sweep:
-      // walk the leading prefix only until `seen >= 1.0`, then apply `k_here` directly to any later entering keys.
-      let coming_k : collections::OrderedMap[Int, Double] = collections::ordered_map_new()
+      // sort and deduplicate `coming_entries` in place (zero map allocation), walk the leading prefix
+      // only until `seen >= 1.0`, then apply `k_here` directly to any later entering keys.
+      for i in 1..<coming_entries.length() {
+        let cur = coming_entries[i]
+        let mut j = i
+        while j > 0 && coming_entries[j - 1].0 > cur.0 {
+          coming_entries[j] = coming_entries[j - 1]
+          j = j - 1
+        }
+        coming_entries[j] = cur
+      }
+      let mut ulen = 0
       for entry in coming_entries {
-        let (ci, kv) = entry
-        match collections::ordered_map_get_mapkey(coming_k, ci) {
-          Some(prev) if prev <= kv => ()
-          _ => coming_k.set(ci, kv)
+        if ulen > 0 && coming_entries[ulen - 1].0 == entry.0 {
+          if entry.1 < coming_entries[ulen - 1].1 {
+            coming_entries[ulen - 1] = entry
+          }
+        } else {
+          if ulen != 0 || coming_entries[0].0 != entry.0 {
+            coming_entries[ulen] = entry
+          }
+          ulen = ulen + 1
         }
       }
       let mut seen = 0.0
       let mut prefix = 0
+      let mut ce = 0
       while prefix < n {
-        let k_opt = collections::ordered_map_get_mapkey(coming_k, prefix)
-        if prefix > 0 && !all.has_gap_before(prefix) && k_opt is Option::None {
+        let has_entry = ce < ulen && coming_entries[ce].0 == prefix
+        if prefix > 0 && !all.has_gap_before(prefix) && !has_entry {
           prefix = prefix + 1
           continue
         }
-        let here = k_opt.unwrap_or(1.0)
+        let here = if has_entry {
+          let kv = coming_entries[ce].1
+          ce = ce + 1
+          kv
+        } else {
+          1.0
+        }
         if prefix > 0 && all.has_gap_before(prefix) {
           let eff = if here < seen { here } else { seen }
           if eff < 1.0 {
@@ -3149,21 +3405,15 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           break
         }
       }
-      for entry in coming_entries {
-        let (ci, k_here) = entry
+      while ce < ulen {
+        let (ci, k_here) = coming_entries[ce]
+        ce = ce + 1
         if ci >= prefix && ci > 0 && all.has_gap_before(ci) {
-          // Only emit once if duplicate index ever appeared in `coming_entries`
-          match collections::ordered_map_get_mapkey(coming_k, ci) {
-            Some(best) if best == k_here => {
-              coming_k.remove(ci)
-              let gap_now = if k_here <= 0.0 { 0.0 } else { rows_slot_on(all.gap * k_here, g) }
-              let gap_left = all.gap - gap_now
-              if gap_left != 0.0 {
-                froms.push(ci)
-                lefts.push(gap_left)
-              }
-            }
-            _ => ()
+          let gap_now = if k_here <= 0.0 { 0.0 } else { rows_slot_on(all.gap * k_here, g) }
+          let gap_left = all.gap - gap_now
+          if gap_left != 0.0 {
+            froms.push(ci)
+            lefts.push(gap_left)
           }
         }
       }
@@ -3178,10 +3428,92 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         }
       }
     }
-    if froms.is_empty() && own_at.is_empty() && tail_spans.is_empty() {
-      return counted(all)
+    let out = if froms.is_empty() && own_at.is_empty() && tail_spans.is_empty() {
+      counted(all)
+    } else {
+      // Sort and prefix-sum `froms`/`lefts` and sort/dedup `own_at`/`own_h` for O(log k) queries.
+      let nf = froms.length()
+      if nf > 1 {
+        for i in 1..<nf {
+          let fk = froms[i]
+          let lv = lefts[i]
+          let mut j = i
+          while j > 0 && froms[j - 1] > fk {
+            froms[j] = froms[j - 1]
+            lefts[j] = lefts[j - 1]
+            j = j - 1
+          }
+          froms[j] = fk
+          lefts[j] = lv
+        }
+        let mut w = 0
+        for i in 0..<nf {
+          if w > 0 && froms[w - 1] == froms[i] {
+            lefts[w - 1] = lefts[w - 1] + lefts[i]
+          } else {
+            if w != i {
+              froms[w] = froms[i]
+              lefts[w] = lefts[i]
+            }
+            w = w + 1
+          }
+        }
+        if w < nf {
+          froms.truncate(w)
+          lefts.truncate(w)
+        }
+      }
+      let mut acc = 0.0
+      for i in 0..<lefts.length() {
+        acc = acc + lefts[i]
+        lefts[i] = acc
+      }
+      let no = own_at.length()
+      if no > 1 {
+        for i in 1..<no {
+          let ok = own_at[i]
+          let oh = own_h[i]
+          let mut j = i
+          while j > 0 && own_at[j - 1] > ok {
+            own_at[j] = own_at[j - 1]
+            own_h[j] = own_h[j - 1]
+            j = j - 1
+          }
+          own_at[j] = ok
+          own_h[j] = oh
+        }
+        let mut w = 0
+        for i in 0..<no {
+          if w > 0 && own_at[w - 1] == own_at[i] {
+            continue
+          }
+          if w != i {
+            own_at[w] = own_at[i]
+            own_h[w] = own_h[i]
+          }
+          w = w + 1
+        }
+        if w < no {
+          own_at.truncate(w)
+          own_h.truncate(w)
+        }
+      }
+      Places::{ col: all, froms: froms, lefts: lefts, own_at: own_at, own_h: own_h, tail_spans: tail_spans }
     }
-    Places::{ col: all, froms: froms, lefts: lefts, own_at: own_at, own_h: own_h, tail_spans: tail_spans }
+    if can_cache && pc_at.length() == ways.length() {
+      pc_col.v = all
+      pc_told.v = all.told
+      pc_refills.v = all.refills
+      pc_col_refills.v = column.refills
+      pc_grid.v = all.grid
+      pc_gap.v = all.gap
+      pc_start.v = all.start
+      pc_laying.v = laying
+      pc_t.v = t
+      pc_out.v = out
+      pc_valid.v = true
+    }
+    out
   }
   places_of.v = places
   let held_node = signals::ref_new(-1)
@@ -6495,8 +6827,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let lands_at_foot = glide_landed && !put_by_caller && !row_holds && !s.in_hand()
     let mut follows_foot = signals::untracked(follows) && (s.at_foot() || lands_at_foot) && !held
     // (the anchor as the scroll moved it since; none yet, where the scroll is)
+    let start_all = places(laid.untracked())
     let start = {
-      let all = places(laid.untracked())
+      let all = start_all
       let fresh = fn() {
         let i = all.first_at(x)
         if i < all.length() {
@@ -6523,7 +6856,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let mut top_rev_at = top_rev.v
     // (held by where what is read in it starts (View::read_from): that start as it was put, read anew as each pass of
     // this fill lays it out, the anchor moved with it; none where it is held by its top, or taken again below)
-    let mut s0 = if anchor_x.v is Some(_) { held_start(places(laid.untracked())) } else { None }
+    let mut s0 = if anchor_x.v is Some(_) { held_start(start_all) } else { None }
     let mut read_moved = false
     let glided = glided_foot.v
     glided_foot.v = false
@@ -6559,7 +6892,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         if floor.v is Some(_) && !s.at_foot() {
           (floor_end.v)()
         }
-        let all = places(laid.untracked())
+        let all = start_all
         s0 = Option::None
         read_moved = true
         if all.length() > 0 {
@@ -7857,8 +8190,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let pinned_was = pinned_key.untracked()
     let pinned_secs_was = pinned_sections.untracked()
     let pinned_kept_was = pinned_kept.untracked()
-    slots_cover(places(laid.untracked()), found, top, vh, true)
-    prune_prefetch(places(laid.untracked()), found, prefetch_dir.v)
+    let post_all = places(laid.untracked())
+    slots_cover(post_all, found, top, vh, true)
+    prune_prefetch(post_all, found, prefetch_dir.v)
     if pinned_key.untracked() != pinned_was || pinned_sections.untracked() != pinned_secs_was || pinned_kept.untracked() != pinned_kept_was {
       self.tree.room_bindings_run()
     }
@@ -10710,8 +11044,13 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       .lays_out_alone()
       let slot_at = slot.at
       // Continuation slices of a multi-slice key sit flush under their preceding slice (gap applies between keys only).
-      match slice_ends {
-        Some(ends) if ends(k).0 != k => self.tree.nodes[slot_at].flex.set_style_no_gap_before(true)
+      match slice_is_first {
+        Some(is_first) if !is_first(k) => self.tree.nodes[slot_at].flex.set_style_no_gap_before(true)
+        Option::None =>
+        match slice_ends {
+          Some(ends) if ends(k).0 != k => self.tree.nodes[slot_at].flex.set_style_no_gap_before(true)
+          _ => ()
+        }
         _ => ()
       }
       // (its key's row: where a word in it is placed, View::row_place stops at it)

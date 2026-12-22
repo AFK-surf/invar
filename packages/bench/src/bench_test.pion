@@ -233,3 +233,28 @@ test "bench: damage list scroll without shift_ok never shifts" {
     debug_assert(m.whole_dirty > 0 || m.dirty_area_pct >= 25.0, "without a shift the scroll redraws most of the window")
   }
 }
+
+test "bench: list_window prepend/append and each_change_k benchmarks" {
+  let p_cold = bench_list_window_prepend_250_to_300(warmup=0, iters=1)
+  debug_assert(p_cold.result.checksum != 0L, "prepend cold checksum non-zero")
+  debug_assert(p_cold.end_keys > p_cold.start_keys, "prepend grows key count")
+  debug_assert(p_cold.drawn_after > p_cold.drawn_before, "prepend preserves anchor by shifting scroll offset")
+
+  let p_hot = bench_list_window_prepend_hot_250_to_300(warmup=0, iters=1)
+  debug_assert(p_hot.result.checksum != 0L, "prepend hot checksum non-zero")
+  debug_assert(p_hot.drawn_after > p_hot.drawn_before, "prepend hot shifts scroll offset")
+
+  let p_sliced = bench_list_window_prepend_sliced_250_to_300(warmup=0, iters=1)
+  debug_assert(p_sliced.result.checksum != 0L, "prepend sliced checksum non-zero")
+  debug_assert(p_sliced.drawn_after > p_sliced.drawn_before, "prepend sliced shifts scroll offset")
+
+  let app = bench_list_window_append_300_to_320(warmup=0, iters=1)
+  debug_assert(app.result.checksum != 0L, "append checksum non-zero")
+  debug_assert(app.end_keys > app.start_keys, "append grows key count")
+  debug_assert(app.drawn_after > app.drawn_before, "append following foot advances scroll offset")
+
+  let ek = bench_each_change_k_update_reorder_300(warmup=0, iters=1)
+  debug_assert(ek.result.checksum != 0L, "each_change_k checksum non-zero")
+  debug_assert(ek.initial_created == 300, "each_change_k creates 300 initial rows")
+  debug_assert(ek.final_created > 300 && ek.final_created < 340, "each_change_k reuses staying rows")
+}
