@@ -30,6 +30,7 @@ members = [
   "packages/font",
   "packages/shape",
   "packages/pixels",
+  "packages/pixel_compare",
   "packages/paint",
   "packages/damage",
   "packages/damage/parity",

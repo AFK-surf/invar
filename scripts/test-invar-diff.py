@@ -52,6 +52,20 @@ def mutate_pixels(buf, w, coords, rgba):
 def main():
     invar_mod = load_invar_module()
     encode_png_rgba = invar_mod.encode_png_rgba
+    if os.environ.get("INVAR_PIXEL_COMPARE_BIN"):
+        # Require an actual native result, then check every integer statistic and
+        # the entire RGBA heatmap against the Python implementation.
+        w_native, h_native = 129, 66
+        a = solid_rgba(w_native, h_native, 20, 50, 80, 100)
+        b = mutate_pixels(a, w_native, [(0, 0), (63, 63), (64, 64), (128, 65)], (255, 70, 25, 80))
+        for before, after in ((a, b), (b, a), (a, a)):
+            for threshold in (0, 20, 235, 255):
+                for heatmap in (False, True):
+                    expected = invar_mod._python_diff_rgba(w_native, h_native, before, after, threshold, heatmap, 64)
+                    actual = invar_mod._pion_diff_rgba(w_native, h_native, before, after, threshold, heatmap, 6)
+                    assert actual == expected, (threshold, heatmap)
+        print("OK: native RGBA metrics and heatmaps match Python")
+
     parser = invar_mod.build_parser()
 
     def run_diff(*args):
