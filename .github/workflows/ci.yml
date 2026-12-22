@@ -1942,7 +1942,7 @@ jobs:
           fi
 
   linux-gate:
-    # Pull-request scope gate for linux-x86_64, linux-web-android, and linux-static-js-java.
+    # Pull-request scope gate for linux-x86_64, linux-native, linux-web-android, and linux-static-js-java.
     # Runs fast repo-wide structural guards on every PR (even when downstream Linux jobs are skipped)
     # and fails open to running everything on any API or parsing error.
     if: github.event_name == 'pull_request'
@@ -1955,6 +1955,8 @@ jobs:
       run_x86_64: ${{ steps.decide.outputs.run_x86_64 }}
       run_web_android: ${{ steps.decide.outputs.run_web_android }}
       run_static: ${{ steps.decide.outputs.run_static }}
+      run_native: ${{ steps.native-decide.outputs.run_native }}
+      run_native_incremental: ${{ steps.decide.outputs.run_native_incremental }}
       static_wire: ${{ steps.decide.outputs.static_wire }}
       static_web_js: ${{ steps.decide.outputs.static_web_js }}
       static_android_java: ${{ steps.decide.outputs.static_android_java }}
@@ -1995,9 +1997,9 @@ jobs:
           PID_FWIN=$!
 
           emit() {
-            printf 'run_x86_64=%s\nrun_web_android=%s\nrun_static=%s\nstatic_wire=%s\nstatic_web_js=%s\nstatic_android_java=%s\n' \
-              "$1" "$2" "$3" "$4" "$5" "$6" >> "$GITHUB_OUTPUT"
-            echo "linux-x86_64=$1, linux-web-android=$2, linux-static-js-java=$3 (wire=$4 web_js=$5 android_java=$6; $7)"
+            printf 'run_x86_64=%s\nrun_web_android=%s\nrun_static=%s\nstatic_wire=%s\nstatic_web_js=%s\nstatic_android_java=%s\nlinux_native=%s\nrun_native_incremental=%s\n' \
+              "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8" >> "$GITHUB_OUTPUT"
+            echo "linux-x86_64=$1, linux-web-android=$2, linux-static-js-java=$3, linux_native=$7, native-incremental=$8 (wire=$4 web_js=$5 android_java=$6; $9)"
           }
           field() { printf '%s\n' "$res" | awk -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }'; }
 
@@ -2005,25 +2007,25 @@ jobs:
           DECIDED=0
           if ! raw=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100") \
             || ! res=$(printf '%s' "$raw" | python3 scripts/ci-linux-relevant.py --pr-files); then
-            emit true true true true true true "changed files unreadable"
+            emit true true true true true true true true "changed files unreadable"
             DECIDED=1
           fi
           if [ "$DECIDED" -eq 0 ]; then
             failopen=$(field failopen)
             if [ -n "$failopen" ]; then
-              emit true true true true true true "$failopen"
+              emit true true true true true true true true "$failopen"
               DECIDED=1
             fi
           fi
           if [ "$DECIDED" -eq 0 ]; then
             if ! now=$(gh api "repos/$REPO/pulls/$PR" --jq '"\(.head.sha) \(.changed_files)"'); then
-              emit true true true true true true "pull request unreadable"
+              emit true true true true true true true true "pull request unreadable"
               DECIDED=1
             elif [ "${now% *}" != "$PR_HEAD" ]; then
-              emit true true true true true true "pull request head moved"
+              emit true true true true true true true true "pull request head moved"
               DECIDED=1
             elif [ "${now#* }" != "$(field count)" ]; then
-              emit true true true true true true "changed_files=${now#* } but $(field count) records listed"
+              emit true true true true true true true true "changed_files=${now#* } but $(field count) records listed"
               DECIDED=1
             fi
           fi
@@ -2034,17 +2036,19 @@ jobs:
             wire=$(field static_wire)
             web_js=$(field static_web_js)
             android_java=$(field static_android_java)
+            native=$(field linux_native)
+            native_incr=$(field native_incremental)
             valid=1
-            for v in "$x86" "$wa" "$st" "$wire" "$web_js" "$android_java"; do
+            for v in "$x86" "$wa" "$st" "$wire" "$web_js" "$android_java" "$native" "$native_incr"; do
               case "$v" in
                 true|false) ;;
                 *) valid=0 ;;
               esac
             done
             if [ "$valid" -eq 1 ]; then
-              emit "$x86" "$wa" "$st" "$wire" "$web_js" "$android_java" "$(field count) changed files"
+              emit "$x86" "$wa" "$st" "$wire" "$web_js" "$android_java" "$native" "$native_incr" "$(field count) changed files"
             else
-              emit true true true true true true "invalid scope output"
+              emit true true true true true true true true "invalid scope output"
             fi
           fi
 
@@ -2066,6 +2070,45 @@ jobs:
             tail -n 3 "$RUNNER_TEMP/gate-logs/placement.log"
           fi
           exit "$GUARD_FAIL"
+
+      - name: Compute Linux native cache key
+        id: native-key
+        if: steps.decide.outputs.linux_native == 'false'
+        continue-on-error: true
+        env:
+          # Exactly scripts/ci-linux-relevant.py's LINUX_NATIVE_HASH (its self-test checks both linux-gate and linux-native).
+          NATIVE_HASH: ${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/tests/**', 'packages/hostapi/native/**', 'scripts/check-linux-host.sh', 'scripts/ci-install-linux-deps.sh', '!packages/host/native/apple.h', '!packages/host/native/apple_*', '!packages/host/native/ios_*', '!packages/host/native/mac_*', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**', '!packages/host/tests/apple_*', '!packages/host/tests/ios_*', '!packages/host/tests/mac_*', '!packages/host/tests/win_*', '!packages/host/tests/iv_d3d11_test.cpp', '!packages/host/tests/iv_d3d11_e2e_test.cpp', '!packages/host/tests/iv_win_text_remote_test.cpp', 'packages/host/native/win_backdrop.h', 'packages/host/native/win_chain_wait.h', 'packages/host/native/win_closing.h', 'packages/host/native/win_cookie_buf.h', 'packages/host/native/win_fg_take.h', 'packages/host/native/win_flight.h', 'packages/host/native/win_key_trace.h', 'packages/host/native/win_reveal.h') }}
+        run: |
+          CC_FP=$(cc --version 2>&1 | head -n 1 | tr -cs 'A-Za-z0-9._' '-' | cut -c1-36)
+          [ -n "$NATIVE_HASH" ] && [ -n "$CC_FP" ]
+          echo "native_host_key=native-host-v5-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${NATIVE_HASH}" >> "$GITHUB_OUTPUT"
+
+      - name: Check Linux native host cache (lookup only)
+        id: native-host-cache
+        if: steps.decide.outputs.linux_native == 'false' && steps.native-key.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: target/linux-host
+          key: ${{ steps.native-key.outputs.native_host_key }}
+          lookup-only: true
+
+      - name: Decide whether linux-native must run
+        id: native-decide
+        if: steps.decide.outcome == 'success'
+        run: |
+          if [ "${{ steps.decide.outputs.linux_native }}" = "false" ] \
+            && [ "${{ steps.native-key.outcome }}" = "success" ] \
+            && [ "${{ steps.native-host-cache.outcome }}" = "success" ] \
+            && [ "${{ steps.native-host-cache.outputs.cache-hit }}" = "true" ]; then
+            echo "run_native=false" >> "$GITHUB_OUTPUT"
+            echo "linux-native: skipped (no native input changed and main has this exact cache)"
+          else
+            echo "run_native=true" >> "$GITHUB_OUTPUT"
+            if [ "${{ steps.decide.outputs.linux_native }}" = "false" ]; then
+              echo "::notice title=linux-native runs::no linux-native input changed, but main's native host cache lookup missed or failed"
+            fi
+          fi
 
       # The full CLI audit needs pionc for typed reactive checks. Keep the static
       # checks (including renderer lockstep and baked shader keys) on skipped PRs.
@@ -3073,8 +3116,8 @@ jobs:
           fi
 
   linux-native:
-    needs: [main-gate]
-    if: ${{ !cancelled() && (needs.main-gate.result == 'skipped' || needs.main-gate.outputs.linux_native == 'true') }}
+    needs: [main-gate, linux-gate]
+    if: ${{ !cancelled() && ((needs.main-gate.result == 'skipped' && (needs.linux-gate.result == 'skipped' || (needs.linux-gate.result == 'success' && needs.linux-gate.outputs.run_native == 'true'))) || (needs.main-gate.result == 'success' && needs.main-gate.outputs.linux_native == 'true')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
@@ -3496,9 +3539,9 @@ jobs:
           persist-credentials: false
 
       # The wasm32 checks (lg_web web check, website E2E, CLI steps 7-8c), reactive audit, and zero-Pion guard
-      # checks (native-incremental, plus placement/first-window on non-PR runs) all run together in the parallel step
-      # below so the runner does not sit on 1 core before cache restore; the zero-Pion Node/WebGL2/JDK/Android static
-      # checks run in parallel in linux-static-js-java.
+      # checks (native-incremental when its inputs change, plus placement/first-window on non-PR runs) all run together
+      # in the parallel step below so the runner does not sit on 1 core before cache restore; the zero-Pion
+      # Node/WebGL2/JDK/Android static checks run in parallel in linux-static-js-java.
       # The toolchain comes from the cache linux-x86_64 saves under the same key; on a miss (a PION_SHA bump)
       # this job bootstraps it too (about 16 s on a runner), without saving.
       - name: Download prebuilt pion toolchain (optional)
@@ -3687,6 +3730,9 @@ jobs:
       - name: Run wasm32 web check, website E2E, CLI web steps & reactive audit (parallel)
         env:
           EVENT_NAME: ${{ github.event_name }}
+          RUN_NATIVE_INCREMENTAL: ${{ needs.linux-gate.outputs.run_native_incremental }}
+          BEFORE: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           exec 3>&1
@@ -3744,7 +3790,40 @@ jobs:
 
           (
             set -euo pipefail
-            SECONDS=0; trap 'rc=$?; echo "native-incremental ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done native-incremental (${SECONDS}s, rc=$rc)"' EXIT
+            SECONDS=0
+            run_ni=true
+            ni_reason="default fail-open"
+            if [ "$EVENT_NAME" = "pull_request" ]; then
+              if [ "$RUN_NATIVE_INCREMENTAL" = "false" ]; then
+                run_ni=false
+                ni_reason="pull_request touches no native-incremental input"
+              else
+                ni_reason="pull_request touches native-incremental input or gate output unavailable"
+              fi
+            elif [ "$EVENT_NAME" = "push" ] && [ -n "${BEFORE//0/}" ]; then
+              ni_field() { printf '%s\n' "$1" | awk -v k="$2" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }'; }
+              if git fetch -q --no-tags --depth=1 origin "$BEFORE" \
+                && names=$(git diff --no-renames --name-only "$BEFORE" "$HEAD_SHA") \
+                && res=$(printf '%s\n' "$names" | python3 scripts/ci-linux-relevant.py --paths) \
+                && [ -z "$(ni_field "$res" failopen)" ]; then
+                if [ "$(ni_field "$res" native_incremental)" = "false" ]; then
+                  run_ni=false
+                  ni_reason="push diff touches no native-incremental input"
+                else
+                  ni_reason="push diff touches native-incremental input"
+                fi
+              else
+                ni_reason="push diff unreadable (fail-open)"
+              fi
+            fi
+            if [ "$run_ni" = "false" ]; then
+              echo "native-incremental 0s skipped" >> "$RUNNER_TEMP/timings.txt" || true
+              echo "native-incremental: skipped ($ni_reason)"
+              progress "skip native-incremental ($ni_reason)"
+              exit 0
+            fi
+            trap 'rc=$?; echo "native-incremental ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done native-incremental (${SECONDS}s, rc=$rc)"' EXIT
+            echo "native-incremental: running ($ni_reason)"
             nice -n 5 bash scripts/test-native-incremental.sh
           ) > "${{ runner.temp }}/ci-logs/native-incremental.log" 2>&1 &
           PID_NATIVE_INCR=$!
