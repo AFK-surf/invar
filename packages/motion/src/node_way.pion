@@ -8,16 +8,25 @@ import "view"
 // (View::owns), so no node ever leaves a due moment behind when torn down mid-way.
 
 ///|
+/// (the number the next driven measure is let go by: NodeWay::drives)
+let node_way_drives_next : signals::Ref[Int] = signals::ref_new(0)
+
+///|
 pub struct NodeWay {
   priv way : Way
   priv ended : signals::Signal[Int]
   priv mut due : Option[() -> Unit]
+  // (the path it was on before the one it is on, while it went on that till it was said anew: what its next turn
+  // carries as the one before (view::WayTurn's prev0))
+  priv mut prev_path : Option[view::HeadPath]
+  // (the measures of nodes it drives (NodeWay::drives), each with its own number to let go by: none till one is said)
+  priv mut targets : Option[Array[(Int, view::View, view::WayAxis)]]
 }
 
 ///|
 /// At `v`, still.
 pub fn NodeWay::new(v : Double) -> NodeWay {
-  NodeWay::{ way: Way::new(v), ended: signals::signal(0), due: Option::None }
+  NodeWay::{ way: Way::new(v), ended: signals::signal(0), due: Option::None, prev_path: Option::None, targets: Option::None }
 }
 
 ///|
@@ -55,6 +64,65 @@ fn NodeWay::arm(self : NodeWay, n : view::View) -> Unit {
 }
 
 ///|
+/// It drives `axis` of node `n` (once, however often said): each of its opt-in C1 reversals (`marks_turn`) told that
+/// measure (View::note_way_turn) with the paths it was on before and after, for sizes_steady to tell its speed crest
+/// across the turn from a spike; forgotten as it goes otherwise (put, set off anew, a way that cannot turn) and as
+/// `n` is let go.
+pub fn NodeWay::drives(self : NodeWay, n : view::View, axis : view::WayAxis) -> Unit {
+  guard n.alive() else { return }
+  let ts = match self.targets {
+    Some(ts) => ts
+    Option::None => {
+      let ts : Array[(Int, view::View, view::WayAxis)] = []
+      self.targets = Some(ts)
+      ts
+    }
+  }
+  for e in ts {
+    if e.1.same(n) && e.2 == axis {
+      return
+    }
+  }
+  node_way_drives_next.v = node_way_drives_next.v + 1
+  let reg = node_way_drives_next.v
+  ts.push((reg, n, axis))
+  n.owns(fn() {
+    match self.targets {
+      Some(ts) => {
+        for i in 0..<ts.length() {
+          if ts[i].0 == reg {
+            ts.remove(i) |> ignore
+            break
+          }
+        }
+      }
+      Option::None => ()
+    }
+  })
+  |> ignore
+}
+
+///|
+/// (what it drives told it no longer goes as it turned: its turns there forgotten)
+fn NodeWay::turns_cleared(self : NodeWay) -> Unit {
+  self.prev_path = Option::None
+  self.clear_target_turns()
+}
+
+///|
+/// (its turns told what it drives no longer where it goes: forgotten there, the path it was on kept)
+fn NodeWay::clear_target_turns(self : NodeWay) -> Unit {
+  match self.targets {
+    Some(ts) => {
+      for e in ts {
+        e.1.clear_way_turn(self.way.id, e.2)
+      }
+    }
+    Option::None => ()
+  }
+}
+
+///|
 /// Cancel any pending end moment without changing the way's value.
 pub fn NodeWay::stop(self : NodeWay) -> Unit {
   match self.due {
@@ -76,34 +144,64 @@ pub fn NodeWay::end_count(self : NodeWay) -> Int {
 /// Off to `to` as `spec` says from `n`'s cause's moment, from where it is then (as fast as it goes then, or at
 /// `velocity` per second); its end a moment of `n`'s, what reads it told then.
 /// Set `marks_turn=true` only on geometry-driving springs (e.g. `DampedDrag.value`) whose mid-flight C1 reversals
-/// should be accounted for by `sizes_steady`'s turnaround check; defaults to `false`.
+/// should be accounted for by `sizes_steady`'s turnaround check; defaults to `false`. `axis`: the measure of `n` it drives
+/// (NodeWay::drives), its turns told there so sizes_steady lets their speed crests pass.
 /// `reduced_fade_ms`: an opacity's or a colour's way, a fade that long with motion reduced (Way::go's), never one that
 /// moves or sizes anything.
 
-pub fn NodeWay::go(self : NodeWay, n : view::View, to : Double, spec : Spec, velocity? : Double, marks_turn? : Bool, reduced_fade_ms? : Double, loc~ : String = "") -> Unit {
+pub fn NodeWay::go(self : NodeWay, n : view::View, to : Double, spec : Spec, velocity? : Double, marks_turn? : Bool, axis? : view::WayAxis, reduced_fade_ms? : Double, loc~ : String = "") -> Unit {
   let marks_turn = marks_turn.unwrap_or(false)
+  match axis {
+    Some(ax) => self.drives(n, ax)
+    Option::None => ()
+  }
   if self.way.target() == to && velocity is Option::None {
     return
   }
   let at = n.cause_at()
-  let reversed = if marks_turn {
-    match (velocity, spec) {
-      (Option::None, Spec::Spring(_, _, _, delay)) if delay <= 0.0 &&
-      !n.is_motion_reduced() &&
-      !signals::untracked(ui::reduced_motion) &&
-      self.way.goes_at(at) => {
-        let (cur, vel) = self.way.at(at)
-        (to - cur) * vel < 0.0
-      }
-      _ => false
-    }
-  } else {
-    false
+  // (a C1 spring's own turn: opted in, no speed given, no delay, motion not reduced)
+  let turns = marks_turn &&
+  (match (velocity, spec) {
+    (Option::None, Spec::Spring(_, _, _, delay)) => delay <= 0.0 && !n.is_motion_reduced() && !signals::untracked(ui::reduced_motion)
+    _ => false
+  })
+  let going = turns && self.way.goes_at(at)
+  let reversed = going &&
+  {
+    let (cur, vel) = self.way.at(at)
+    (to - cur) * vel < 0.0
   }
+  // (the path it was on, and the one before, kept only where it turns: what it drives told nothing else)
+  let before = if going { self.way.head_path() } else { Option::None }
   self.stop()
   self.way.go(to, spec, at=at, velocity?=velocity, reduced_fade_ms?=reduced_fade_ms, loc=loc)
   if reversed {
     n.note_way_reversed(at)
+  }
+  if !turns {
+    if self.prev_path is Some(_) || self.targets is Some(_) {
+      self.turns_cleared()
+    }
+  } else {
+    match (before, self.way.head_path()) {
+      (Some(prev), Some(next)) if reversed => {
+        let turn = view::WayTurn::{ way_id: self.way.id, at_ms: at, prev0: self.prev_path, prev, next }
+        match self.targets {
+          Some(ts) => {
+            for e in ts {
+              e.1.note_way_turn(turn, e.2)
+            }
+          }
+          Option::None => ()
+        }
+      }
+      // (said anew the same way, or with no path to tell: the turn told before no longer where it goes)
+      _ =>
+      if self.targets is Some(_) {
+        self.clear_target_turns()
+      }
+    }
+    self.prev_path = before
   }
   self.arm(n)
 }
@@ -124,6 +222,9 @@ pub fn NodeWay::go_ms(self : NodeWay, n : view::View, to : Double, ms : Double, 
 
 pub fn NodeWay::put_at(self : NodeWay, n : view::View, from : Double, to : Double, spec : Spec, at : Double, loc~ : String = "") -> Unit {
   self.stop()
+  if self.prev_path is Some(_) || self.targets is Some(_) {
+    self.turns_cleared()
+  }
   let (_, v) = self.way.at(at)
   self.way.put(from, loc=loc)
   self.way.go(to, spec, at=at, velocity=v, loc=loc)
@@ -136,6 +237,9 @@ pub fn NodeWay::put_at(self : NodeWay, n : view::View, from : Double, to : Doubl
 
 pub fn NodeWay::go_from(self : NodeWay, n : view::View, from : Double, to : Double, spec : Spec, at? : Double, loc~ : String = "") -> Unit {
   self.stop()
+  if self.prev_path is Some(_) || self.targets is Some(_) {
+    self.turns_cleared()
+  }
   let start = at.unwrap_or(n.cause_at())
   self.way.put(from, loc=loc)
   self.way.go(to, spec, at=start, loc=loc)
@@ -147,6 +251,9 @@ pub fn NodeWay::go_from(self : NodeWay, n : view::View, from : Double, to : Doub
 
 pub fn NodeWay::put(self : NodeWay, v : Double, loc~ : String = "") -> Unit {
   self.stop()
+  if self.prev_path is Some(_) || self.targets is Some(_) {
+    self.turns_cleared()
+  }
   self.way.put(v, loc=loc)
 }
 

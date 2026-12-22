@@ -713,6 +713,9 @@ pub struct Tree {
   laid_said : collections::OrderedMap[Int, Double]
   shakes_said : collections::OrderedMap[Int, (Double) -> Bool]
   way_reversed_said : collections::OrderedMap[Int, Double]
+  way_turns_own : collections::OrderedMap[Int, WayTurn]
+  way_turns_translate : collections::OrderedMap[Int, WayTurn]
+  way_turns_owned : collections::OrderedMap[Int, Int]
   downs : Array[Int]
   mut drag_press_run : Option[(Int, Double, Double, Double)]
   mut drag_clicks : Int
@@ -1463,6 +1466,9 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     laid_said: collections::ordered_map_new(),
     shakes_said: collections::ordered_map_new(),
     way_reversed_said: collections::ordered_map_new(),
+    way_turns_own: collections::ordered_map_new(),
+    way_turns_translate: collections::ordered_map_new(),
+    way_turns_owned: collections::ordered_map_new(),
     downs: [],
     drag_press_run: Some((0, -1.0e9, 0.0, 0.0)),
     drag_clicks: 0,

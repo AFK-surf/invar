@@ -55,3 +55,141 @@ test "sizes_steady: C1 spring reversal suppresses only turnaround stopped-dead f
   let (f_post_bad, _) = sizes_steady_fault(hard_post, period, turned=-1.0e9, reversed=1010.0)
   debug_assert(f_post_bad is Some(_), "post-reversal dead stop (d2 > stop_jerk * d1) must still be caught")
 }
+
+///|
+fn crest_said(fault : Option[String]) -> String {
+  fault.unwrap_or("none")
+}
+
+///|
+/// Whether `fault` is a `went` spike.
+fn crest_went(fault : Option[String]) -> Bool {
+  match fault {
+    Some(f) => f.starts_with("went ")
+    Option::None => false
+  }
+}
+
+///|
+/// How fast a path goes at `t` (per second), as near as a µs either side tells.
+fn crest_speed(p : view::HeadPath, t : Double) -> Double {
+  (head_path_at(p, t + 0.001) - head_path_at(p, t - 0.001)) / 0.002 * 1000.0
+}
+
+///|
+/// A tab bar's indicator tapped back and forth on a stiff spring (ratio 0.6, stiffness 420): off to 300 from rest at
+/// 1000, back to 0 at 1100, to 300 again at `turn_at`, each way set off from where the last was then at its speed (C1).
+fn crest_turn(turn_at : Double) -> view::WayTurn {
+  let k = view::HeadPathKind::Spring(0.6, 420.0)
+  let p1 = view::HeadPath::new(k, delay=0.0, from=0.0, to=300.0, v0=0.0, start=1000.0, dur=2000.0)
+  let p2 = view::HeadPath::new(k, delay=0.0, from=head_path_at(p1, 1100.0), to=0.0, v0=crest_speed(p1, 1100.0), start=1100.0, dur=2000.0)
+  let p3 = view::HeadPath::new(k, delay=0.0, from=head_path_at(p2, turn_at), to=300.0, v0=crest_speed(p2, turn_at), start=turn_at, dur=2000.0)
+  view::WayTurn::{ way_id: 1, at_ms: turn_at, prev0: Some(p1), prev: p2, next: p3 }
+}
+
+///|
+/// The frames (60 a second, 1100 to 1166.67) of what that way moves, `a` times it and `b` more.
+fn crest_frames(turn : view::WayTurn, a : Double, b : Double) -> Array[(Double, Double, Double)] {
+  let period = 1000.0 / 60.0
+  let out : Array[(Double, Double, Double)] = []
+  for j in 0..<5 {
+    let t = 1100.0 + period * j.to_double()
+    out.push((t, t, a * eval_way_turn(turn, t) + b))
+  }
+  out
+}
+
+///|
+/// Frames of the same moments (1100 to 1166.67) at the values said.
+fn crest_frames_of(v : Array[Double]) -> Array[(Double, Double, Double)] {
+  let period = 1000.0 / 60.0
+  let out : Array[(Double, Double, Double)] = []
+  for j in 0..<v.length() {
+    let t = 1100.0 + period * j.to_double()
+    out.push((t, t, v[j]))
+  }
+  out
+}
+
+///|
+test "sizes_steady: a same-sign speed crest passes only as the spring's own across a C1 turn of the way driving that measure (rev_crest)" {
+  let period = 1000.0 / 60.0
+  // (the second turn of the taps, on a frame: 258.28 -> 245.67 -> 229.21 -> 224.99 over 1116.67 to 1166.67)
+  let turn = crest_turn(1133.3333333333333)
+  let crest = crest_frames(turn, 1.0, 0.0)
+  let s0 = crest[1].1
+  let s3 = crest[4].1
+
+  // 5. No turn, a stale one, or one on either end of the window: a went spike
+  let (f_none, _) = sizes_steady_fault(crest, period, turned=-1.0e9)
+  debug_assert(crest_went(f_none), "crest without any turn must be said as went: " + crest_said(f_none))
+  for at in [1100.0, s0, s3] {
+    let moved = view::WayTurn::{ ..turn, at_ms: at }
+    let (f, _) = sizes_steady_fault(crest, period, turned=-1.0e9, crest_own_turn=Some(moved))
+    debug_assert(crest_went(f), "crest with a turn at \{at}, not strictly inside (s0, s3), must be said as went: " + crest_said(f))
+  }
+
+  // (told at s3 itself, its paths the very ones that make the crest (the turn inside them): still not inside the window)
+  let at_end = view::WayTurn::{ way_id: 1, at_ms: s3, prev0: Some(turn.prev), prev: turn.next, next: turn.next }
+  let (f_end, _) = sizes_steady_fault(crest, period, turned=-1.0e9, crest_own_turn=Some(at_end))
+  debug_assert(crest_went(f_end), "the crest's own paths told at s3 must be said as went: " + crest_said(f_end))
+
+  // 6. The spring's own crest across its turn: on a frame, between two, mirrored by a holder's move carrying it, and
+  // drawn on a half-pixel grid
+  let (f_own, _) = sizes_steady_fault(crest, period, turned=-1.0e9, crest_own_turn=Some(turn))
+  debug_assert(f_own is Option::None, "the spring's own crest across its turn must pass: " + crest_said(f_own))
+  let mid = crest_turn(1141.6666666666667)
+  let (f_mid_none, _) = sizes_steady_fault(crest_frames(mid, 1.0, 0.0), period, turned=-1.0e9)
+  debug_assert(crest_went(f_mid_none), "the crest of a turn between frames is a went without it: " + crest_said(f_mid_none))
+  let (f_mid, _) = sizes_steady_fault(crest_frames(mid, 1.0, 0.0), period, turned=-1.0e9, crest_own_turn=Some(mid))
+  debug_assert(f_mid is Option::None, "the spring's own crest across a turn between frames must pass: " + crest_said(f_mid))
+  // (a holder's move the other way round, and 400 on: the same crest mirrored)
+  let mirrored = crest_frames(turn, -1.0, 400.0)
+  let (f_carry_none, _) = sizes_steady_fault(mirrored, period, turned=-1.0e9)
+  debug_assert(crest_went(f_carry_none), "the mirrored crest is a went without its turn: " + crest_said(f_carry_none))
+  let (f_carry, _) = sizes_steady_fault(mirrored, period, turned=-1.0e9, crest_carry_turn=Some(turn))
+  debug_assert(f_carry is Option::None, "the crest of a holder's move across its turn must pass: " + crest_said(f_carry))
+
+  // (on a half-pixel grid (px 0.5): its rounding taken in, one crest speed for both sides)
+  let grid : Array[(Double, Double, Double)] = []
+  for f in crest {
+    grid.push((f.0, f.1, (f.2 * 2.0).round() / 2.0))
+  }
+  let (f_grid_none, _) = sizes_steady_fault(grid, period, turned=-1.0e9, px=0.5)
+  debug_assert(crest_went(f_grid_none), "the crest on a half-pixel grid is a went without its turn: " + crest_said(f_grid_none))
+  let (f_grid, _) = sizes_steady_fault(grid, period, turned=-1.0e9, crest_own_turn=Some(turn), px=0.5)
+  debug_assert(f_grid is Option::None, "the spring's crest on a half-pixel grid must pass: " + crest_said(f_grid))
+  // (on that grid, each side within the spring's ratios only for a crest speed of its own: no one speed for both)
+  let (f_split, _) = sizes_steady_fault(crest_frames_of([50.0, 46.0, 41.5, 33.5, 30.0]), period, turned=-1.0e9, crest_own_turn=Some(turn), px=0.5)
+  debug_assert(crest_went(f_split), "a crest whose sides need two crest speeds must be said as went: " + crest_said(f_split))
+  // (on that grid, each frame's step a crest speed would allow alone, but the frame shared by two steps rounded both
+  // ways at once: over the three frames, no one crest speed)
+  let (f_shared, _) = sizes_steady_fault(crest_frames_of([50.0, 46.0, 41.5, 33.5, 30.5]), period, turned=-1.0e9, crest_own_turn=Some(turn), px=0.5)
+  debug_assert(crest_went(f_shared), "a crest no rounding of its frames makes the spring's must be said as went: " + crest_said(f_shared))
+  // (on a whole-pixel grid: braking past 4x of the one crest speed the spring's ratio on its other side allows)
+  let (f_brake4, _) = sizes_steady_fault(crest_frames_of([200.0, 160.0, 124.0, 83.0, 74.0]), period, turned=-1.0e9, crest_own_turn=Some(turn), px=1.0)
+  debug_assert(crest_went(f_brake4), "braking past 4x of a crest speed its other side allows must be said as went: " + crest_said(f_brake4))
+
+  // 7. With that turn inside the window: steeper than a turn on either side, no crest, or a crest the spring never makes
+  // in those frames, still went (each going before it, none setting out from rest)
+  let check = fn(what : String, v : Array[Double], t : view::WayTurn) {
+    let (f, _) = sizes_steady_fault(crest_frames_of(v), period, turned=-1.0e9, crest_own_turn=Some(t))
+    debug_assert(crest_went(f), what + " must be said as went: " + crest_said(f))
+  }
+  check("braking past 4x", [0.0, 0.0, 30.0, 130.0, 152.0], turn)
+  check("a trough", [0.0, 0.0, 20.0, 22.0, 42.0], turn)
+  check("speeding past 4x", [-30.0, 0.0, 10.0, 110.0, 140.0], turn)
+  // (30, 100, 30 a frame: a crest, but three times sharper than the spring's 12.6, 16.5, 4.2 across that turn)
+  check("a crest sharper than the spring's", [-20.0, 10.0, 40.0, 140.0, 170.0], turn)
+  // (70, 100, 55 a frame down: braking out of it twice as gently as the spring's 16.5 to 4.2 across that turn)
+  check("a crest flatter than the spring's", [320.0, 280.0, 210.0, 110.0, 55.0], turn)
+  // (a way that only slows over those frames, its own frames no crest)
+  let k = view::HeadPathKind::Spring(1.0, 420.0)
+  let slows = view::HeadPath::new(k, delay=0.0, from=0.0, to=300.0, v0=0.0, start=900.0, dur=2000.0)
+  let flat = view::WayTurn::{ way_id: 2, at_ms: 1133.3333333333333, prev0: Option::None, prev: slows, next: slows }
+  check("the spring's crest told of a way that only slows", [0.0, 258.279, 245.671, 229.207, 224.989], flat)
+
+  // 8. A reversal told for the stopped-dead check alone (`reversed`) never lets a went spike pass
+  let (f_rev_only, _) = sizes_steady_fault(crest, period, turned=-1.0e9, reversed=crest[3].1)
+  debug_assert(crest_went(f_rev_only), "reversed alone must still be said as went: " + crest_said(f_rev_only))
+}

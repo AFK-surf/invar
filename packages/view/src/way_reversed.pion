@@ -48,3 +48,123 @@ pub fn Tree::way_reversed_at(self : Tree, at : Int) -> Double {
   guard at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() else { return -1.0 }
   collections::ordered_map_get_mapkey(self.way_reversed_said, at).unwrap_or(-1.0)
 }
+
+// Which measure a C1 reversal moves is said where it is known: by the way that drives it (motion's NodeWay::drives, or
+// NodeWay::go's `axis`), never guessed from what a binding read. A turn is kept with the paths the way was on before
+// and after it, so sizes_steady can check that a speed crest seen across it is the spring's own (its frames worked out
+// from those paths), not a step of something else's that happens to fall in the same frames.
+
+///|
+/// The measure a way drives: a move of its node and all it holds across or down (an offset, a move), or one of its
+/// node's own measures alone (its ground's left, top, width or height, a width or height said).
+#derive(Eq)
+pub enum WayAxis {
+  TranslateX
+  TranslateY
+  OwnLeft
+  OwnTop
+  OwnWidth
+  OwnHeight
+}
+
+///|
+/// A C1 reversal of the way `way_id` at `at_ms` (ms, the one clock): the path it was on before (`prev`, set out at its
+/// own start; `prev0` the one before that, where it turned on that too) and the one it is on after (`next`).
+pub struct WayTurn {
+  pub way_id : Int
+  pub at_ms : Double
+  pub prev0 : Option[HeadPath]
+  pub prev : HeadPath
+  pub next : HeadPath
+}
+
+///|
+/// (its key in Tree::way_turns_own (`own`) or Tree::way_turns_translate: the measure as sizes_steady counts them (0
+/// height, 1 top, 2 width, 3 left), the move across 0 or down 1)
+fn WayAxis::key(self : WayAxis, at : Int) -> (Bool, Int) {
+  match self {
+    TranslateX => (false, at << 1)
+    TranslateY => (false, (at << 1) | 1)
+    OwnHeight => (true, at << 2)
+    OwnTop => (true, (at << 2) | 1)
+    OwnWidth => (true, (at << 2) | 2)
+    OwnLeft => (true, (at << 2) | 3)
+  }
+}
+
+///|
+/// Diagnostic hook (for `sizes_steady`): the way of `turn` turned back, moving this node's `axis` by it. Kept (the latest
+/// turn, or this way's again) till the node is let go or the way says it went otherwise (View::clear_way_turn).
+pub fn View::note_way_turn(self : View, turn : WayTurn, axis : WayAxis) -> Unit {
+  guard self.live() is Some(_) else { return }
+  let tree = self.tree
+  let at = self.at
+  let gen = self.gen
+  // (its letting go said once for this making of it, however often its turns come and are forgotten)
+  if !(collections::ordered_map_get_mapkey(tree.way_turns_owned, at) is Some(g) && g == gen) {
+    tree.way_turns_owned.set(at, gen)
+    self.owns(fn() {
+      for m in 0..<4 {
+        tree.way_turns_own.remove((at << 2) | m)
+      }
+      for a in 0..<2 {
+        tree.way_turns_translate.remove((at << 1) | a)
+      }
+      match collections::ordered_map_get_mapkey(tree.way_turns_owned, at) {
+        Some(g) if g == gen => tree.way_turns_owned.remove(at)
+        _ => ()
+      }
+    })
+  }
+  let (own, key) = axis.key(at)
+  let m = if own { tree.way_turns_own } else { tree.way_turns_translate }
+  match collections::ordered_map_get_mapkey(m, key) {
+    Some(was) if was.way_id != turn.way_id && was.at_ms > turn.at_ms => ()
+    _ => m.set(key, turn)
+  }
+}
+
+///|
+/// Diagnostic hook (for `sizes_steady`): the way `way_id` no longer goes as it turned (put, set off anew, a way that
+/// cannot turn said): its turn on this node's `axis` forgotten, another way's kept.
+pub fn View::clear_way_turn(self : View, way_id : Int, axis : WayAxis) -> Unit {
+  guard self.live() is Some(_) else { return }
+  let (own, key) = axis.key(self.at)
+  let m = if own { self.tree.way_turns_own } else { self.tree.way_turns_translate }
+  match collections::ordered_map_get_mapkey(m, key) {
+    Some(was) if was.way_id == way_id => m.remove(key)
+    _ => ()
+  }
+}
+
+///|
+/// Diagnostic hook (for `sizes_steady`): whether any live node has a way's turn kept.
+pub fn Tree::has_way_turns(self : Tree) -> Bool {
+  !self.way_turns_own.is_empty() || !self.way_turns_translate.is_empty()
+}
+
+///|
+/// Diagnostic hook (for `sizes_steady`): the turn kept of node `at`'s own measure `m_kind` (0 height, 1 top, 2 width, 3
+/// left).
+pub fn Tree::way_turn_own_at(self : Tree, at : Int, m_kind : Int) -> Option[WayTurn] {
+  if self.way_turns_own.is_empty() {
+    return Option::None
+  }
+  guard at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() && m_kind >= 0 && m_kind < 4 else {
+    return Option::None
+  }
+  collections::ordered_map_get_mapkey(self.way_turns_own, (at << 2) | m_kind)
+}
+
+///|
+/// Diagnostic hook (for `sizes_steady`): the turn kept of node `at`'s move, with all it holds, across (`axis` 0) or
+/// down (1).
+pub fn Tree::way_turn_translate_at(self : Tree, at : Int, axis : Int) -> Option[WayTurn] {
+  if self.way_turns_translate.is_empty() {
+    return Option::None
+  }
+  guard at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() && axis >= 0 && axis < 2 else {
+    return Option::None
+  }
+  collections::ordered_map_get_mapkey(self.way_turns_translate, (at << 1) | axis)
+}

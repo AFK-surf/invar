@@ -116,3 +116,539 @@ test "node_way: opt-in marks_turn records C1 spring reversal and excludes defaul
   debug_assert(!tree.has_way_reversed(), "tree.has_way_reversed() must return false once only reversed node is disposed")
   ui::set_reduced_motion(None)
 }
+
+///|
+/// A tab bar's indicator tapped back and forth: off to 300 on a stiff spring (ratio 0.6, stiffness 420), back to 0 six
+/// frames later, and to 300 again two frames after that while it still goes back, as fast as a finger taps. Its frames
+/// brake hard into the second turn: a speed crest all one way across it (258.28 -> 245.67 -> 229.21 -> 224.99), what
+/// `went` says of a spike unless that turn is told the measure it drives. Each of `ways` tapped so (`n` the node whose
+/// moments they go by, `axis` said with each `go`); `before(k)` said before its frame `k` (1 to 22), `after(k)` after.
+fn tap_turns(
+  t : ui::Tester,
+  ways : Array[NodeWay],
+  n : view::View,
+  marks_turn : Bool,
+  axis? : view::WayAxis,
+  before? : (Int) -> Unit,
+  after? : (Int) -> Unit,
+) -> Unit {
+  let spec = Spec::Spring(0.6, 420.0, 0.001, 0.0)
+  let go = fn(to : Double) {
+    t.by_hand(fn() {
+      for w in ways {
+        w.go(n, to, spec, marks_turn~, axis?=axis)
+      }
+    })
+  }
+  go(300.0)
+  for k in 1..<23 {
+    match before {
+      Some(f) => f(k)
+      Option::None => ()
+    }
+    t.frame()
+    if k == 6 {
+      go(0.0)
+    } else if k == 8 {
+      go(300.0)
+    }
+    match after {
+      Some(f) => f(k)
+      Option::None => ()
+    }
+  }
+}
+
+///|
+/// A value said for frame `k` of tap_turns: still at `rest` but for a jump 30, 30, 100, 30 a frame from `rest` over
+/// frames 5 to 9 (`rest`, `rest`+30, +60, +160, +190): going (no setting out from rest), then 100 in a frame inside
+/// the window the second turn falls in, a crest sharper than the spring's across it.
+fn tap_jump(k : Int, rest : Double) -> Double {
+  if k <= 5 {
+    rest
+  } else if k == 6 {
+    rest + 30.0
+  } else if k == 7 {
+    rest + 60.0
+  } else if k == 8 {
+    rest + 160.0
+  } else {
+    rest + 190.0
+  }
+}
+
+///|
+/// (a twin of the driving spring, tapped with it but told to drive nothing: what follows it makes the very same speed
+/// crest at the very same moments, as only the turn's rule, not its ratios, can tell apart)
+fn crest_twin() -> NodeWay {
+  NodeWay::new(0.0)
+}
+
+///|
+/// The motion faults its Tester said (counted, not judged), of sizes only.
+fn crest_found(t : ui::Tester) -> Array[String] {
+  let found : Array[String] = []
+  for l in t.diag_lines() {
+    if l.starts_with("MOTION sizes") {
+      found.push(l)
+    }
+  }
+  found
+}
+
+///|
+/// Whether any of `found` says a `went` spike of `what` ("its height ", "its left edge ").
+fn crest_found_went(found : Array[String], what : String) -> Bool {
+  for f in found {
+    if f.contains(what + "went ") {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn crest_tester(build : (view::View) -> Unit) -> ui::Tester {
+  ui::set_reduced_motion(Some(false))
+  let t = ui::Tester::tree(build, w=400.0, h=300.0, corners_held=false, transitions_only=false)
+  t.motion = ui::MotionJudged::Count
+  t.run_for(200.0)
+  t
+}
+
+///|
+fn crest_done(t : ui::Tester) -> Array[String] {
+  let found = crest_found(t)
+  t.dispose()
+  ui::set_reduced_motion(None)
+  found
+}
+
+///|
+fn crest_view(v : Option[view::View]) -> view::View {
+  match v {
+    Some(v) => v
+    Option::None => panic("missing node")
+  }
+}
+
+///|
+fn crest_tree() -> view::Tree {
+  match ui::view_tree() {
+    Some(tr) => tr
+    Option::None => panic("missing tree")
+  }
+}
+
+///|
+/// A move across a binding gives by a way (View::moved_by, as a bar's indicator layer is): its end followed.
+fn crest_move(w : NodeWay, scale : Double) -> ((Double, Double, Double) -> (Double, Double), (Double, Double) -> Double) {
+  (fn(_w, _h, t) { (w.value_at(t) * scale, 0.0) }, fn(_w, _h) {
+    w.target() |> ignore
+    w.end()
+  })
+}
+
+///|
+/// A row whose layer is moved across by a spring that drives it (NodeWay::drives), its pill held in it, tapped.
+fn crest_moved_by_found(marks_turn : Bool) -> Array[String] {
+  let slide = NodeWay::new(0.0)
+  let (mv, ends) = crest_move(slide, 1.0)
+  let mut row_v : Option[view::View] = Option::None
+  let mut layer_v : Option[view::View] = Option::None
+  let t = crest_tester(fn(root) {
+    root.width(400.0).height(100.0).box(fn(row) {
+      row_v = Some(row)
+      row.width(400.0).height(44.0).box(fn(layer) {
+        layer_v = Some(layer)
+        layer
+        .width(400.0)
+        .height(44.0)
+        .moved_by(mv, ends)
+        .box(fn(pill) { pill.width(30.0).height(30.0).ground(0x336699FFL) |> ignore }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  slide.drives(crest_view(layer_v), view::WayAxis::TranslateX)
+  tap_turns(t, [slide], crest_view(row_v), marks_turn)
+  crest_done(t)
+}
+
+///|
+test "way_reversed: E2E-1 a pill moved across by its holder's real spring passes the speed crest of that move's own C1 turn" {
+  let unmarked = crest_moved_by_found(false)
+  debug_assert(crest_found_went(unmarked, "its left edge "), "the spring's crest without marks_turn must be said as went: \{unmarked.join("; ")}")
+  let found = crest_moved_by_found(true)
+  debug_assert(found.is_empty(), "the same crest across a marked turn of the move carrying the pill must pass: \{found.join("; ")}")
+}
+
+///|
+/// A pill whose own ground is drawn across by a spring (View::ground_drawn), said with each `go` to drive its own left.
+fn crest_ground_found(marks_turn : Bool) -> (Array[String], Bool, Bool) {
+  let slide = NodeWay::new(0.0)
+  let mut pill_v : Option[view::View] = Option::None
+  let t = crest_tester(fn(root) {
+    root.width(400.0).height(100.0).box(fn(row) {
+      row.width(400.0).height(44.0).box(fn(pill) {
+        pill_v = Some(pill)
+        pill
+        .width(30.0)
+        .height(30.0)
+        .ground(0x336699FFL)
+        .ground_drawn(fn() { view::GroundShape::{ dx: slide.shown(pill), dy: 0.0, dw: 0.0, dh: 0.0, corners: Option::None } }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  let pill = crest_view(pill_v)
+  tap_turns(t, [slide], pill, marks_turn, axis=view::WayAxis::OwnLeft)
+  let tree = crest_tree()
+  let at = pill.id().at
+  let own_left = tree.way_turn_own_at(at, 3) is Some(_)
+  let elsewhere = tree.way_turn_own_at(at, 0) is Some(_) ||
+  tree.way_turn_own_at(at, 2) is Some(_) ||
+  tree.way_turn_translate_at(at, 0) is Some(_)
+  (crest_done(t), own_left, elsewhere)
+}
+
+///|
+test "way_reversed: E2E-2 a pill's own ground drawn across by a real spring passes the speed crest of its C1 turn" {
+  let (unmarked, _, _) = crest_ground_found(false)
+  debug_assert(crest_found_went(unmarked, "its left edge "), "the spring's crest without marks_turn must be said as went: \{unmarked.join("; ")}")
+  let (found, own_left, elsewhere) = crest_ground_found(true)
+  debug_assert(own_left && !elsewhere, "its turn kept on its own left alone")
+  debug_assert(found.is_empty(), "the crest of a ground drawn across a marked turn must pass: \{found.join("; ")}")
+}
+
+///|
+/// A row moved across by a spring driving it, tapped (`told`: its turn told outright of it as well, as a popover tells
+/// its container), holding a box whose own height follows the spring's twin: its crest the spring's, at its moments.
+fn crest_holder_turn_found(told : Bool) -> (Array[String], Bool) {
+  let slide = NodeWay::new(0.0)
+  let twin = crest_twin()
+  let (mv, ends) = crest_move(slide, 0.1)
+  let mut row_v : Option[view::View] = Option::None
+  let t = crest_tester(fn(root) {
+    root.width(400.0).height(300.0).box(fn(row) {
+      row_v = Some(row)
+      row
+      .width(400.0)
+      .height(240.0)
+      .moved_by(mv, ends)
+      .box(fn(kid) { kid.width(100.0).height(fn() { Some(20.0 + twin.shown(kid)) }).ground(0x4488CCFFL) |> ignore }) |> ignore
+    }) |> ignore
+  })
+  let row = crest_view(row_v)
+  slide.drives(row, view::WayAxis::TranslateX)
+  tap_turns(t, [slide, twin], row, true, before=fn(k) {
+    if told && k == 9 {
+      row.note_way_reversed(row.cause_at())
+    }
+  })
+  let row_turn = crest_tree().way_turn_translate_at(row.id().at, 0) is Some(_)
+  (crest_done(t), row_turn)
+}
+
+///|
+test "way_reversed: E2E-3 a holder's C1 turn across never lets its kid's own height crest pass" {
+  let (found, row_turn) = crest_holder_turn_found(false)
+  debug_assert(row_turn, "the row's move across must have its turn kept")
+  debug_assert(crest_found_went(found, "its height "), "kid's own height crest under a turning holder must be said as went: \{found.join("; ")}")
+  let (found_told, _) = crest_holder_turn_found(true)
+  debug_assert(crest_found_went(found_told, "its height "), "kid's own height crest under a told reversal must be said as went: \{found_told.join("; ")}")
+}
+
+///|
+test "way_reversed: E2E-4 a node offset across by a turning spring passes its crest, never its own height's" {
+  let w = NodeWay::new(0.0)
+  let twin = crest_twin()
+  let mut box_v : Option[view::View] = Option::None
+  let t = crest_tester(fn(root) {
+    root.width(400.0).height(300.0).box(fn(c) {
+      box_v = Some(c)
+      c.width(30.0).height(fn() { Some(20.0 + twin.shown(c)) }).offset(fn() { (w.shown(c), 0.0) }).ground(0x4488CCFFL) |> ignore
+    }) |> ignore
+  })
+  let c = crest_view(box_v)
+  let tree = crest_tree()
+  w.drives(c, view::WayAxis::TranslateX)
+  tap_turns(t, [w, twin], c, true)
+  let at = c.id().at
+  debug_assert(tree.way_turn_translate_at(at, 0) is Some(_), "its move across has its turn kept")
+  debug_assert(tree.way_turn_own_at(at, 0) is Option::None && tree.way_turn_own_at(at, 3) is Option::None, "its own measures none")
+  let found = crest_found(t)
+  t.run_for(600.0)
+  t.dispose()
+  ui::set_reduced_motion(None)
+  debug_assert(crest_found_went(found, "its height "), "its own height crest while its offset turns must be said as went: \{found.join("; ")}")
+  for f in found {
+    debug_assert(!f.contains("its left edge "), "its offset's crest across its own turn must pass: \{f}")
+  }
+  debug_assert(!tree.has_way_turns(), "a tree let go takes its turns with its nodes")
+}
+
+///|
+/// A node offset by a binding that reads a spring driving it across (`xy` from that spring and `v`, the frame's own
+/// value), tapped, `v` said for each frame by tap_jump.
+fn crest_offset_found(xy : (NodeWay, NodeWay, view::View, Double) -> (Double, Double), jump? : (Int) -> Double) -> Array[String] {
+  let w = NodeWay::new(0.0)
+  let twin = crest_twin()
+  let v = signals::signal(10.0)
+  let mut box_v : Option[view::View] = Option::None
+  let t = crest_tester(fn(root) {
+    root.width(400.0).height(400.0).box(fn(c) {
+      box_v = Some(c)
+      c.width(30.0).height(20.0).offset(fn() { xy(w, twin, c, v.get()) }).ground(0x4488CCFFL) |> ignore
+    }) |> ignore
+  })
+  let c = crest_view(box_v)
+  w.drives(c, view::WayAxis::TranslateX)
+  tap_turns(t, [w, twin], c, true, before=fn(k) {
+    v.set(
+      match jump {
+        Some(j) => j(k)
+        Option::None => tap_jump(k, 10.0)
+      },
+    )
+  })
+  crest_done(t)
+}
+
+///|
+test "way_reversed: E2E-5 a turn told one axis never lets another axis, or what does not follow the spring, pass" {
+  // (a: the spring's move across kept to 1 at most, down by the twin: the turn told across is not down's)
+  let a = crest_offset_found(fn(w, twin, c, _) { (dmin(w.shown(c), 1.0), twin.shown(c)) })
+  debug_assert(crest_found_went(a, "its place "), "its own crest down beside a turn across must be said as went: \{a.join("; ")}")
+  // (b: the spring said to drive it across, read but not followed: a crest of its own over the very frames of the
+  // spring's (going 30 a frame, then 30, 100, 30 the way the spring goes), three times sharper than the spring's)
+  let b = crest_offset_found(fn(w, _, c, v) {
+    w.shown(c) |> ignore
+    (v, 0.0)
+  }, jump=fn(k) {
+    if k <= 6 {
+      300.0
+    } else if k == 7 {
+      270.0
+    } else if k == 8 {
+      240.0
+    } else if k == 9 {
+      140.0
+    } else {
+      110.0
+    }
+  })
+  debug_assert(crest_found_went(b, "its left edge "), "a jump across that does not follow the driving spring must be said as went: \{b.join("; ")}")
+  // (b2: the same, braking out of its crest twice as gently as the spring (70, 100, 55 a frame))
+  let b2 = crest_offset_found(fn(w, _, c, v) {
+    w.shown(c) |> ignore
+    (v, 0.0)
+  }, jump=fn(k) {
+    if k <= 6 {
+      320.0
+    } else if k == 7 {
+      280.0
+    } else if k == 8 {
+      210.0
+    } else if k == 9 {
+      110.0
+    } else {
+      55.0
+    }
+  })
+  debug_assert(crest_found_went(b2, "its left edge "), "a crest flatter than the driving spring's must be said as went: \{b2.join("; ")}")
+  // (c: the turn forgotten as the way is said anew without one (the same path on, at the speed it had): its crest said)
+  let w = NodeWay::new(0.0)
+  let spec = Spec::Spring(0.6, 420.0, 0.001, 0.0)
+  let mut box_v : Option[view::View] = Option::None
+  let t = crest_tester(fn(root) {
+    root.width(400.0).height(300.0).box(fn(c) {
+      box_v = Some(c)
+      c.width(30.0).height(20.0).offset(fn() { (w.shown(c), 0.0) }).ground(0x4488CCFFL) |> ignore
+    }) |> ignore
+  })
+  let c = crest_view(box_v)
+  tap_turns(t, [w], c, true, axis=view::WayAxis::TranslateX, after=fn(k) {
+    if k == 8 {
+      t.by_hand(fn() { w.go(c, 300.0, spec, velocity=w.speed_at(c.cause_at())) })
+      debug_assert(crest_tree().way_turn_translate_at(c.id().at, 0) is Option::None, "a way said anew with no turn forgets the one it told")
+    }
+  })
+  let found = crest_done(t)
+  debug_assert(crest_found_went(found, "its left edge "), "the crest across a turn forgotten must be said as went: \{found.join("; ")}")
+  // (d: said again the same way a frame after its turn (to 50, still going back): the turn told no longer where it goes,
+  // forgotten at once; what still follows the old way (its twin) said)
+  let wd = NodeWay::new(0.0)
+  let twin = crest_twin()
+  let mut d_v : Option[view::View] = Option::None
+  let td = crest_tester(fn(root) {
+    root.width(400.0).height(400.0).box(fn(c) {
+      d_v = Some(c)
+      c.width(30.0).height(20.0).offset(fn() { (twin.shown(c), 0.0) }).ground(0x4488CCFFL) |> ignore
+    }) |> ignore
+  })
+  let d = crest_view(d_v)
+  wd.drives(d, view::WayAxis::TranslateX)
+  tap_turns(td, [wd, twin], d, true, after=fn(k) {
+    if k == 9 {
+      debug_assert(crest_tree().way_turn_translate_at(d.id().at, 0) is Some(_), "its turn kept")
+      td.by_hand(fn() { wd.go(d, 50.0, spec, marks_turn=true) })
+      debug_assert(crest_tree().way_turn_translate_at(d.id().at, 0) is Option::None, "said again the same way forgets the turn")
+    }
+  })
+  let found_d = crest_done(td)
+  debug_assert(crest_found_went(found_d, "its left edge "), "a crest of the old way, its turn forgotten, must be said as went: \{found_d.join("; ")}")
+  // (put: forgotten too)
+  let p = NodeWay::new(0.0)
+  let mut q_v : Option[view::View] = Option::None
+  let t2 = crest_tester(fn(root) { root.box(fn(q) { q_v = Some(q.width(10.0).height(10.0)) }) |> ignore })
+  let q = crest_view(q_v)
+  tap_turns(t2, [p], q, true, axis=view::WayAxis::OwnTop, after=fn(k) {
+    if k == 9 {
+      debug_assert(crest_tree().way_turn_own_at(q.id().at, 1) is Some(_), "its turn kept")
+      p.put(0.0)
+      debug_assert(crest_tree().way_turn_own_at(q.id().at, 1) is Option::None, "put forgets it")
+    }
+  })
+  crest_done(t2) |> ignore
+}
+
+///|
+test "way_reversed: E2E-6 a turn never reaches what is measured from a scroller's place, nor that place's own move" {
+  // (a: a row turning across holds a scroller; a cell in what it holds moves across by the twin, on its own)
+  let slide = NodeWay::new(0.0)
+  let twin = crest_twin()
+  let (mv, ends) = crest_move(slide, 0.1)
+  let sc = view::Scroll::new()
+  let mut row_v : Option[view::View] = Option::None
+  let t = crest_tester(fn(root) {
+    root.width(400.0).height(300.0).box(fn(row) {
+      row_v = Some(row)
+      row
+      .width(400.0)
+      .height(240.0)
+      .moved_by(mv, ends)
+      .box(fn(port) {
+        port
+        .width(390.0)
+        .height(200.0)
+        .scrolls(sc, fn(inner) {
+          inner
+          .width(300.0)
+          .height(400.0)
+          .box(fn(cell) { cell.width(30.0).height(20.0).offset(fn() { (twin.shown(cell), 0.0) }).ground(0x4488CCFFL) |> ignore }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  let row = crest_view(row_v)
+  slide.drives(row, view::WayAxis::TranslateX)
+  tap_turns(t, [slide, twin], row, true)
+  let found = crest_done(t)
+  debug_assert(crest_found_went(found, "its left edge in its row "), "a held cell's own crest across must be said as went: \{found.join("; ")}")
+  // (b: what a scroller holds moved across by a turning spring, its own ground across by the twin meanwhile)
+  let w = NodeWay::new(0.0)
+  let twin2 = crest_twin()
+  let sc2 = view::Scroll::new()
+  let mut inner_v : Option[view::View] = Option::None
+  let t2 = crest_tester(fn(root) {
+    root.width(400.0).height(300.0).box(fn(port) {
+      port
+      .width(390.0)
+      .height(200.0)
+      .scrolls(sc2, fn(inner) {
+        inner_v = Some(inner)
+        inner
+        .width(100.0)
+        .height(400.0)
+        .ground(0x4488CCFFL)
+        .offset(fn() { (w.shown(inner) * 0.1, 0.0) })
+        .ground_drawn(fn() { view::GroundShape::{ dx: twin2.shown(inner), dy: 0.0, dw: 0.0, dh: 0.0, corners: Option::None } }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  let inner = crest_view(inner_v)
+  w.drives(inner, view::WayAxis::TranslateX)
+  tap_turns(t2, [w, twin2], inner, true)
+  let found2 = crest_done(t2)
+  debug_assert(crest_found_went(found2, "its left edge in its row "), "a held node's own ground crest beside its own turning move must be said as went: \{found2.join("; ")}")
+}
+
+///|
+test "way_reversed: E2E-7 a spring read where it drives no measure said is never taken for one" {
+  // (a cap on its height by a turning spring, never reached; its own height by the twin)
+  let w = NodeWay::new(0.0)
+  let twin = crest_twin()
+  let mut box_v : Option[view::View] = Option::None
+  let t = crest_tester(fn(root) {
+    root.width(400.0).height(400.0).box(fn(c) {
+      box_v = Some(c)
+      c.width(30.0).height(fn() { Some(20.0 + twin.shown(c)) }).max_height(fn() { Some(500.0 + w.shown(c)) }).ground(0x4488CCFFL) |> ignore
+    }) |> ignore
+  })
+  tap_turns(t, [w, twin], crest_view(box_v), true)
+  let found = crest_done(t)
+  debug_assert(crest_found_went(found, "its height "), "its own height crest under a turning cap must be said as went: \{found.join("; ")}")
+  // (grown from its top left corner by a turning spring, its left never moving by it; its offset across by the twin)
+  let s = NodeWay::new(0.0)
+  let twin2 = crest_twin()
+  let mut sbox_v : Option[view::View] = Option::None
+  let t2 = crest_tester(fn(root) {
+    root.width(400.0).height(300.0).box(fn(c) {
+      sbox_v = Some(c)
+      c
+      .width(30.0)
+      .height(20.0)
+      .scale(fn() { 1.0 + s.shown(c) * 0.001 }, about=view::Pivot::At(0.0, 0.0))
+      .offset(fn() { (twin2.shown(c), 0.0) })
+      .ground(0x4488CCFFL) |> ignore
+    }) |> ignore
+  })
+  tap_turns(t2, [s, twin2], crest_view(sbox_v), true)
+  let found2 = crest_done(t2)
+  debug_assert(crest_found_went(found2, "its left edge "), "its own crest across while it grows by a turning spring must be said as went: \{found2.join("; ")}")
+}
+
+///|
+test "way_reversed: E2E-8 two springs driving its two axes turn at once and both pass" {
+  let rx = NodeWay::new(0.0)
+  let ry = NodeWay::new(0.0)
+  let mut box_v : Option[view::View] = Option::None
+  let t = crest_tester(fn(root) {
+    root.width(400.0).height(400.0).box(fn(c) {
+      box_v = Some(c)
+      c.width(30.0).height(20.0).offset(fn() { (rx.shown(c), ry.shown(c)) }).ground(0x4488CCFFL) |> ignore
+    }) |> ignore
+  })
+  let c = crest_view(box_v)
+  rx.drives(c, view::WayAxis::TranslateX)
+  ry.drives(c, view::WayAxis::TranslateY)
+  tap_turns(t, [rx, ry], c, true)
+  let found = crest_done(t)
+  debug_assert(found.is_empty(), "both axes' crests across their own turns must pass: \{found.join("; ")}")
+}
+
+///|
+test "way_reversed: what a way drives is let go with its node" {
+  ui::set_reduced_motion(Some(false))
+  let w = NodeWay::new(0.0)
+  let shown = signals::signal(true)
+  let mut kid_v : Option[view::View] = Option::None
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.show(fn() { shown.get() }, at_once=true, fn(k) { kid_v = Some(k.width(10.0).height(10.0)) })
+    |> ignore
+  }, w=200.0, h=100.0)
+  let kid = crest_view(kid_v)
+  w.drives(kid, view::WayAxis::OwnLeft)
+  w.drives(kid, view::WayAxis::OwnLeft)
+  let count = fn() {
+    match w.targets {
+      Some(ts) => ts.length()
+      Option::None => 0
+    }
+  }
+  debug_assert(count() == 1, "driving the same measure twice keeps it once")
+  shown.set(false)
+  t.frame()
+  debug_assert(count() == 0, "a node let go is driven no more")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
