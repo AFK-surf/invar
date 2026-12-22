@@ -2428,9 +2428,11 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     } else {
       (dy, dx)
     }
-    // (a page's list's pulled past its end, where its platform's is)
+    // (a page's list's pulled past its end, where its platform's is; but at its end in a list that can still go that
+    // way, that one's to scroll, as nested scrolls are on both: a list as tall as what it holds never keeps a finger
+    // from the page it stands in)
     let can = (if along < 0.0 { x < s.most() } else { x > 0.0 }) ||
-    (s.as_list && (self.tree.by_host.list_feel)().0 != Desktop)
+    (s.as_list && (self.tree.by_host.list_feel)().0 != Desktop && (across || !self.tree.list_round_goes(self.at, along < 0.0)))
     // allow zoomed list to claim 2D pan past slop (scroll_zoom)
     let takes = (along.abs() > slop() && along.abs() >= other.abs() && can) || s.zoom_claims(dx, dy, slop())
     s.claimed = takes
@@ -2675,6 +2677,30 @@ pub fn Tree::scroll_corrected(self : Tree, id : NodeId) -> Double {
   } else {
     0.0
   }
+}
+
+///|
+/// Whether a page's list holding node `at` can still go toward its foot (`down`) or its top: the lists round it up to
+/// the layer it is drawn in (a sheet's or a dialog's list never hands a finger to the page under it).
+fn Tree::list_round_goes(self : Tree, at : Int, down : Bool) -> Bool {
+  if self.lists_scrolled.length() < 2 {
+    return false
+  }
+  let mut i = at
+  while i >= 0 {
+    let n = self.nodes[i]
+    if n.interact.motion.lift is Some(_) || n.interact.input.bit(input_modal) {
+      return false
+    }
+    i = n.parent()
+    if i >= 0 && lists_scrolled_get(self.lists_scrolled, i) is Some(s) {
+      let x = s.at(self)
+      if if down { x < s.most() } else { x > 0.0 } {
+        return true
+      }
+    }
+  }
+  false
 }
 
 ///|
