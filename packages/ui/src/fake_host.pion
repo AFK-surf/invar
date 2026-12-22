@@ -2315,6 +2315,9 @@ fn FakeHost::view_open(self : FakeHost, kind : Int, arg : String) -> Int {
   self.view_ids += 1
   self.views.push("open \{self.view_ids} \{kind} \{utf16::len(arg)}")
   self.view_kinds.set(self.view_ids, kind)
+  if kind == hostapi::view_kind_camera {
+    self.camera_fronts.set(self.view_ids, arg == "front")
+  }
   if kind == 3 {
     self.site_medias.set(self.view_ids, FakeSiteMedia::{ media_ask: site_media_ask, bridged: site_bridged, seq: 0, asks: collections::ordered_map_new(), answers: [] })
     if settings != "" {
@@ -2826,6 +2829,7 @@ fn FakeHost::view_close(self : FakeHost, id : Int) -> Unit {
     }
     _ => ()
   }
+  fake_luma_drop(self, id)
   self.view_at.remove(id)
   self.view_wids.remove(id)
   self.scripts_waiting.remove(id)
@@ -2837,9 +2841,21 @@ fn FakeHost::view_close(self : FakeHost, id : Int) -> Unit {
 ///|
 fn FakeHost::view_control(self : FakeHost, id : Int, op : Int, value : Double) -> Unit {
   self.views.push("control \{id} \{op} \{value.to_string()}")
-  // (a camera turned to the other one: asking for it again, as a host does, until the test says how it stands)
-  if op == hostapi::view_op_camera_front && self.view_kinds.get(id) == Some(hostapi::view_kind_camera) {
+  // (a camera turned to the other one: asking for it again, as a host does, until the test says how it stands; told
+  // the one it shows already: nothing)
+  if op == hostapi::view_op_camera_front && self.camera_fronts.get(id) == Some(!(value > 0.0)) {
+    self.camera_fronts.set(id, value > 0.0)
     self.view_infos.remove(id)
+    fake_luma_drop(self, id)
+  }
+  // (a frame of its brightness asked for: one ready and not taken let go of, as a host does; none of a camera that
+  // failed)
+  if op == hostapi::view_op_camera_luma && self.view_kinds.get(id) == Some(hostapi::view_kind_camera) {
+    fake_luma_drop(self, id)
+    if !(self.view_infos.get(id) is Some((state, _)) && state < 0) {
+      // (more pixels than an Int counts: the most it does)
+      self.luma_asks.set(id, if value >= 2147483647.0 { 2147483647 } else if value > 0.0 { imax(1, value.to_int()) } else { 0 })
+    }
   }
   // (a browser's history walked as a host walks it: back, forward, loaded again)
   match self.browsers.get(id) {
@@ -2864,6 +2880,27 @@ fn FakeHost::view_control(self : FakeHost, id : Int, op : Int, value : Double) -
       b.loading = false
     }
     Option::None => ()
+  }
+}
+
+///|
+/// A camera's frame of brightness dropped, asked for or ready: its view closed, turned to the other camera or failed.
+fn fake_luma_drop(f : FakeHost, id : Int) -> Unit {
+  f.luma_asks.remove(id)
+  f.lumas.remove(id)
+}
+
+///|
+/// The frame of brightness ready (Tester::set_camera_luma), taken once.
+fn FakeHost::view_luma(self : FakeHost, id : Int, out_dims : Array[Int]) -> Bytes {
+  match self.lumas.get(id) {
+    Some((w, h, data)) => {
+      self.lumas.remove(id)
+      out_dims[0] = w
+      out_dims[1] = h
+      data
+    }
+    Option::None => "".to_bytes()
   }
 }
 
@@ -5372,6 +5409,7 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.view_site_state = fn(a0) { self.view_site_state(a0) }
   h.view_text = fn(a0, a1) { self.view_text(a0, a1) }
   h.view_still = fn(a0) { self.view_still(a0) }
+  h.view_luma = fn(a0, a1) { self.view_luma(a0, a1) }
   h.view_site_load = fn(a0, a1) { self.view_site_load(a0, a1) }
   h.view_read_next = fn(a0, a1) { self.view_read_next(a0, a1) }
   h.view_read_answer = fn(a0, a1, a2, a3, a4) { self.view_read_answer(a0, a1, a2, a3, a4) }

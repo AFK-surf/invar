@@ -186,11 +186,49 @@ pub fn Tester::set_camera(self : Tester, view : Int, state : CameraState, natura
     }
   }
   self.fake.view_infos.set(view, (code, at))
+  if code < 0 {
+    fake_luma_drop(self.fake, view)
+  }
   if code != 0 && !self.fake.view_ready.contains(view) {
     self.finish(2, view, ok=code == 1)
-  } else {
-    on_outside(outside_stood, view, 0)
   }
+  // (a camera lost said as such, as its host does: view_stood)
+  on_outside(outside_stood, view, if code < 0 { -1 } else { 0 })
+}
+
+///|
+/// The frame of brightness asked of camera view `view` and not answered yet (NativeView::request_luma): the most
+/// pixels on its longer side, 0 its own size; None where none is asked for.
+pub fn Tester::camera_luma_asked(self : Tester, view : Int) -> Option[Int] {
+  self.fake.luma_asks.get(view)
+}
+
+///|
+/// Camera view `view`'s frame of brightness as its host answers one asked for (NativeView::take_luma from now on): `data`
+/// its `width * height` bytes, one a pixel, rows from the top, none padded. False, and nothing given, where a host
+/// would give none: none asked for, or one larger than asked; or where `data` is not of that size.
+pub fn Tester::set_camera_luma(self : Tester, view : Int, width : Int, height : Int, data : Bytes) -> Bool {
+  fake_luma_answer(self.fake, view, width, height, data)
+}
+
+///|
+/// The frame of brightness asked of camera view `id` answered, by a test (Tester::set_camera_luma) or a run's record
+/// (Tester::view_said): the same frames refused of both.
+fn fake_luma_answer(f : FakeHost, id : Int, w : Int, h : Int, data : Bytes) -> Bool {
+  guard f.luma_asks.get(id) is Some(most) else { return false }
+  if (most > 0 && imax(w, h) > most) || !luma_fills(w, h, data) {
+    return false
+  }
+  f.luma_asks.remove(id)
+  f.lumas.set(id, (w, h, data))
+  // (the host wakes the app as it is ready)
+  f.wants = true
+  true
+}
+
+///|
+fn luma_fills(w : Int, h : Int, data : Bytes) -> Bool {
+  w > 0 && h > 0 && data.length().to_int64() == w.to_int64() * h.to_int64()
 }
 
 ///|
@@ -355,7 +393,8 @@ pub fn Tester::shared_out(self : Tester) -> Array[(String, String, String, Bytes
 /// fake host from now on: how it stands (`{"info":{"view":N,"state":S,"at":[…]}}`: what view_info answers until it is
 /// said again, over the fake host's own player), a video's frames' times or a grab's state (`{"view":{"view":N,"what":W,"text":T}}`: what
 /// view_text answers until it is said again), or a frame grabbed (`{"still":{"view":N},"b":HEX}`: its grab ready, the
-/// bytes what the next view_still gives); of a site view, what its page asked of its host (`{"site":{"view":N,"event":E}}`:
+/// bytes what the next view_still gives), or a camera's frame of brightness (`{"luma":{"view":N,"w":W,"h":H},"b":HEX}`:
+/// what the next view_luma gives); of a site view, what its page asked of its host (`{"site":{"view":N,"event":E}}`:
 /// taken on the next frame, as Tester::site_says), the body of a request it made (`{"sitebody":{"view":N,"req":R},"b":HEX}`)
 /// and where its page is (`{"sitestate":{"view":N,"state":S}}`: what view_site_state answers until it is said again);
 /// of a stream, an event its host told (`{"stream":{"id":N,"e":E}}`: taken at the next frame, as Tester::stream_shows).
@@ -392,6 +431,14 @@ fn fake_view_said(f : FakeHost, line : String) -> Bool {
       (Some(id), Some(req), Some(String(hex))) => {
         f.site_bodies.set((id, req), codec::from_hex(hex))
         true
+      }
+      _ => false
+    }
+    .Object(m) if m.get("luma") is Option::Some(.Object(v)) =>
+    match (num(v, "view"), num(v, "w"), num(v, "h"), m.get("b")) {
+      (Some(id), Some(w), Some(h), Some(String(hex))) => {
+        let data = codec::from_hex(hex)
+        utf16::len(hex) == data.length() * 2 && fake_luma_answer(f, id, w, h, data)
       }
       _ => false
     }
@@ -445,8 +492,12 @@ fn fake_view_said(f : FakeHost, line : String) -> Bool {
           }
         }
         f.view_infos.set(id, (state, at))
+        let lost = state < 0 && f.view_kinds.get(id) == Some(hostapi::view_kind_camera)
+        if lost {
+          fake_luma_drop(f, id)
+        }
         // (as the host told it: how it stands changed, a frame asked for by the app as it hears it)
-        on_outside(outside_stood, id, if state == 2 { 2 } else { 0 })
+        on_outside(outside_stood, id, if state == 2 { 2 } else if lost { -1 } else { 0 })
         true
       }
       _ => false

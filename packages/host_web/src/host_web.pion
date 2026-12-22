@@ -509,6 +509,7 @@ extern "C" fn mb_web_view_site_load(id : Int, path : Ptr, path_len : Int64) -> U
 extern "C" fn mb_web_view_tell(id : Int, what : Int, text : Ptr, text_len : Int64) -> Unit = "mb_web_view_tell"
 extern "C" fn mb_web_view_text(id : Int, what : Int) -> Ptr = "mb_web_view_text"
 extern "C" fn mb_web_view_still(id : Int) -> Ptr = "mb_web_view_still"
+extern "C" fn mb_web_view_luma(id : Int, out_dims : Ptr) -> Ptr = "mb_web_view_luma"
 
 // Streaming media (WebCodecs / MediaSource / WebAudio)
 extern "C" fn mb_web_st_open() -> Int = "mb_web_st_open"
@@ -1045,6 +1046,13 @@ pub fn web_host() -> hostapi::Host {
     if s.length() == 0 { None } else { Some(s) }
   }
   h.view_still = fn(id : Int) -> Bytes { take_raw_bytes(mb_web_view_still(id)) }
+  h.view_luma = fn(id : Int, out_dims : Array[Int]) -> Bytes {
+    let dims = FixedArray::make(2, 0)
+    let data = take_raw_bytes(mb_web_view_luma(id, array_data_ptr(dims)))
+    out_dims[0] = dims[0]
+    out_dims[1] = dims[1]
+    data
+  }
 
   // Streaming media (WebCodecs / MediaSource / WebAudio)
   h.st_open = fn() -> Int { mb_web_st_open() }

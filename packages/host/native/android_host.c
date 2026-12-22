@@ -3681,6 +3681,13 @@ moonbit_bytes_t mb_host_view_still(int32_t id) {
   return out;
 }
 
+// A camera's frame of brightness (@hostapi.view_luma): this host opens no camera view, so there is never one.
+moonbit_bytes_t mb_host_view_luma(int32_t id, int32_t *out_dims) {
+  (void)id;
+  if (out_dims) out_dims[0] = out_dims[1] = 0;
+  return moonbit_make_bytes(0, 0);
+}
+
 int32_t mb_host_save_file(moonbit_string_t name, moonbit_bytes_t data) {
   JNIEnv *env = env_();
   jstring n = jstr(env, name);

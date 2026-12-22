@@ -115,6 +115,33 @@ test('video view info writes ten doubles in Wasm memory and clears buffered and 
   }
 });
 
+test('a camera frame of brightness crosses into Wasm memory once, its size beside it; none writes 0 by 0', () => {
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const rt = createPionRuntime({ memory });
+  const { bridge } = attachHostBridge(rt);
+  const at = Number(rt.imports.pion_rt.pion_ptr_alloc(16n));
+  const previous = globalThis.__mbhost;
+  // (more bytes than the memory has: it grows as they are allocated)
+  const data = Uint8Array.from({ length: 300 * 400 }, (_, i) => i % 251);
+  const ready = [{ data, w: 300, h: 400 }];
+  globalThis.__mbhost = { viewLuma: () => ready.shift() || null };
+  const dims = () => [...new Int32Array(memory.buffer, at, 4)];
+  try {
+    new Int32Array(memory.buffer, at, 4).fill(-77);
+    const ptr = bridge.mb_web_view_luma(1, BigInt(at + 4));
+    assert.ok(memory.buffer.byteLength > 65536, 'grown');
+    assert.equal(bridge.mb_web_last_bytes_len(), data.length);
+    assert.ok(Buffer.from(memory.buffer, Number(ptr), data.length).equals(data), 'its bytes');
+    assert.deepEqual(dims(), [-77, 300, 400, -77]);
+    assert.equal(bridge.mb_web_view_luma(1, BigInt(at + 4)), 0n);
+    assert.equal(bridge.mb_web_last_bytes_len(), 0);
+    assert.deepEqual(dims(), [-77, 0, 0, -77]);
+  } finally {
+    if (previous === undefined) delete globalThis.__mbhost;
+    else globalThis.__mbhost = previous;
+  }
+});
+
 test('async configure() error does not loop and stops retrying after 3 consecutive 0-output failures until new config', async () => {
   let failConfigure = true;
   const b = errorBrowser({

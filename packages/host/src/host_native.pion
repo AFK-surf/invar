@@ -660,6 +660,7 @@ extern "C" fn c_pdf_close(doc : Int) -> Unit = "mb_host_pdf_close"
 extern "C" fn c_view_text(id : Int, what : Int) -> Ptr = "pion_host_view_text"
 extern "C" fn c_view_text_known(id : Int, what : Int) -> Int = "mb_host_view_text_known"
 extern "C" fn c_view_still(id : Int) -> Ptr = "pion_host_view_still"
+extern "C" fn c_view_luma(id : Int, out_dims : Ptr) -> Ptr = "pion_host_view_luma"
 extern "C" fn c_save_file(name : Ptr, name_len : Int64, data : Ptr, data_len : Int64) -> Int = "pion_host_save_file"
 
 extern "C" fn c_post_take() -> Int = "mb_host_post_take"
@@ -1866,6 +1867,13 @@ fn view_text(id : Int, what : Int) -> Option[String] {
 }
 
 fn view_still(id : Int) -> Bytes { take_mb_bytes(c_view_still(id)) }
+fn view_luma(id : Int, out_dims : Array[Int]) -> Bytes {
+  let dims = FixedArray::make(2, 0)
+  let data = take_mb_bytes(c_view_luma(id, array_data_ptr(dims)))
+  out_dims[0] = dims[0]
+  out_dims[1] = dims[1]
+  data
+}
 
 fn save_file(name : String, data : Bytes) -> Bool {
   c_save_file(str_data_ptr(name), name.length().to_int64(), bytes_data_ptr(data), data.length().to_int64()) != 0

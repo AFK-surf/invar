@@ -1,3 +1,5 @@
+import "codec"
+import "collections"
 import "halt"
 import "hostapi"
 import "signals"
@@ -319,6 +321,253 @@ test "camera: mirrored as the camera it got faces, where its host says, not as a
   t.frame()
   let b = cam_hole(t, v).unwrap_or([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
   cam_check(cam_near(b[4], (1.0 - su) * 0.5) && cam_near(b[6], su), "not mirrored: \{cam_said_d(b)}")
+  v.close()
+  t.dispose()
+}
+
+///|
+/// `w * h` bytes of brightness, 0, 1, 2 and on.
+fn cam_luma(w : Int, h : Int) -> Bytes {
+  collections::bytes_makei(w * h, fn(i) { (i % 256).to_byte() })
+}
+
+///|
+fn cam_ready(front : Bool) -> (Tester, NativeView) {
+  let (t, v) = cam_open(true, front, 200.0, 200.0)
+  t.set_camera(v.id(), CameraState::Ready)
+  t.frame()
+  (t, v)
+}
+
+test "camera: a frame of brightness asked for once (op 31), the app woken, taken once" {
+  let (t, v) = cam_ready(false)
+  cam_settle(t)
+  cam_check(!t.set_camera_luma(v.id(), 4, 3, cam_luma(4, 3)), "none asked: a host gives none")
+  cam_check(v.take_luma() is Option::None && !v.luma_pending(), "none asked: none taken")
+  v.request_luma(640)
+  v.request_luma(320)
+  let asks = cam_lines(t, "control 1 31 ")
+  cam_check(asks.length() == 1 && asks[0].starts_with("control 1 31 640"), "one at a time: \{cam_said(asks)}")
+  cam_check(t.camera_luma_asked(v.id()) == Some(640) && v.luma_pending(), "asked")
+  cam_check(v.take_luma() is Option::None && v.luma_pending(), "not ready yet: still asked")
+  cam_check(!t.set_camera_luma(v.id(), 641, 1, cam_luma(641, 1)), "larger than asked: refused")
+  cam_check(!t.set_camera_luma(v.id(), 4, 3, cam_luma(4, 2)), "bytes short of its size: refused")
+  // (taken as an app does it, in the frame its host wakes it for)
+  let got : Array[LumaFrame] = []
+  let hook = on_before_frame(fn() {
+    if v.take_luma() is Some(f) {
+      got.push(f)
+    }
+  })
+  cam_check(!t.frame_as_host(), "idle while it waits")
+  cam_check(t.set_camera_luma(v.id(), 4, 3, cam_luma(4, 3)), "answered")
+  ignore(t.frame_as_host())
+  remove_before_frame(hook)
+  cam_check(got.length() == 1, "the app woken, its frame taken")
+  cam_check(got[0].width == 4 && got[0].height == 3 && got[0].data == cam_luma(4, 3), "its size and bytes")
+  cam_check(!v.luma_pending() && v.take_luma() is Option::None, "taken once")
+  v.request_luma(-5)
+  cam_check(t.camera_luma_asked(v.id()) == Some(0), "asked again: its own size")
+  cam_check(cam_lines(t, "control 1 21 ").length() == 0, "no grab asked of it")
+  v.close()
+  t.dispose()
+}
+
+test "camera: a frame of brightness, asked for or ready, dropped as it turns, fails and closes" {
+  let (t, v) = cam_ready(true)
+  // turned with one ready: never the camera before's
+  v.request_luma(0)
+  cam_check(t.set_camera_luma(v.id(), 2, 2, cam_luma(2, 2)), "ready")
+  v.set_camera_front(false)
+  cam_check(!v.luma_pending() && v.take_luma() is Option::None, "turned: the front camera's let go of")
+  cam_check(hostapi::view_luma(v.id(), []).length() == 0, "its host has none either")
+  // asked while the other camera is asked for: its first frame
+  v.request_luma(0)
+  t.set_camera(v.id(), CameraState::Ready)
+  t.frame()
+  cam_check(t.set_camera_luma(v.id(), 2, 1, cam_luma(2, 1)), "the back camera's")
+  cam_check(v.take_luma() is Some(f) && f.width == 2 && f.height == 1, "taken")
+  // turned with one asked
+  v.request_luma(0)
+  v.set_camera_front(true)
+  cam_check(t.camera_luma_asked(v.id()) is Option::None && !v.luma_pending(), "turned: the ask let go of")
+  // failed with one asked: none pending, none asked of it
+  v.request_luma(0)
+  t.set_camera(v.id(), CameraState::Unavailable)
+  t.frame()
+  cam_check(t.camera_luma_asked(v.id()) is Option::None && !v.luma_pending(), "failed: the ask let go of")
+  let before = t.views().length()
+  v.request_luma(0)
+  cam_check(t.views().length() == before && !v.luma_pending(), "nothing asked of a camera that failed")
+  // closed with one ready
+  v.set_camera_front(false)
+  t.set_camera(v.id(), CameraState::Ready)
+  t.frame()
+  v.request_luma(0)
+  cam_check(t.set_camera_luma(v.id(), 2, 2, cam_luma(2, 2)), "ready")
+  let id = v.id()
+  v.close()
+  cam_check(!v.luma_pending() && v.take_luma() is Option::None, "closed: none")
+  cam_check(hostapi::view_luma(id, []).length() == 0 && !t.set_camera_luma(id, 2, 2, cam_luma(2, 2)), "its host has none")
+  let before = t.views().length()
+  v.request_luma(0)
+  cam_check(t.views().length() == before, "nothing asked of a closed camera")
+  t.dispose()
+}
+
+test "camera: a frame of brightness asked for again once a camera that failed is back" {
+  let (t, v) = cam_ready(false)
+  // failed as a test sets it, then as a run's record says it
+  let fails = [
+    fn() { t.set_camera(v.id(), CameraState::Unavailable) },
+    fn() {
+      cam_check(t.view_said("{\"info\":{\"view\":1,\"state\":-6,\"at\":[0,0,0,0,0,0,0,0,0,0]}}"), "said")
+    },
+  ]
+  for i, fail in fails {
+    v.request_luma(0)
+    cam_check(v.luma_pending(), "\{i}: asked")
+    fail()
+    cam_check(t.camera_luma_asked(v.id()) is Option::None, "\{i}: its host let go of the ask")
+    t.frame()
+    t.set_camera(v.id(), CameraState::Ready)
+    t.frame()
+    cam_check(!v.luma_pending(), "\{i}: back: none pending")
+    v.request_luma(0)
+    cam_check(t.camera_luma_asked(v.id()) == Some(0), "\{i}: asked again")
+    cam_check(t.set_camera_luma(v.id(), 2, 1, cam_luma(2, 1)) && v.take_luma() is Some(_), "\{i}: answered and taken")
+  }
+  v.close()
+  t.dispose()
+}
+
+test "camera: lost and back between two frames, its frame of brightness asked for again" {
+  let (t, v) = cam_ready(false)
+  let id = v.id()
+  // lost as a test sets it, then as a run's record says it
+  let fails = [
+    fn() { t.set_camera(id, CameraState::Unavailable) },
+    fn() {
+      cam_check(t.view_said("{\"info\":{\"view\":1,\"state\":-6,\"at\":[0,0,0,0,0,0,0,0,0,0]}}"), "said")
+    },
+  ]
+  for i, fail in fails {
+    // one asked for, then one answered and not taken: both dropped with the camera
+    for answered in [false, true] {
+      v.request_luma(0)
+      if answered {
+        cam_check(t.set_camera_luma(id, 2, 1, cam_luma(2, 1)), "\{i}: answered")
+      }
+      fail()
+      t.set_camera(id, CameraState::Ready)
+      // (no frame between: the state the app reads never left Ready)
+      cam_check(v.camera_state() is Ready, "\{i}: as it stood")
+      cam_check(!v.luma_pending() && v.take_luma() is Option::None, "\{i}: none pending at once")
+      t.frame()
+      cam_check(!v.luma_pending(), "\{i}: nor in the next frame")
+      v.request_luma(0)
+      cam_check(t.camera_luma_asked(id) == Some(0), "\{i}: asked again")
+      cam_check(t.set_camera_luma(id, 2, 1, cam_luma(2, 1)) && v.take_luma() is Some(_), "\{i}: answered and taken")
+    }
+  }
+  v.close()
+  t.dispose()
+}
+
+test "camera: a frame of brightness asked for before the frame that reads how it stands" {
+  let (t, v) = cam_ready(false)
+  let id = v.id()
+  // lost, not read by a frame yet: its host would answer none, so none is pending
+  t.set_camera(id, CameraState::Unavailable)
+  v.request_luma(0)
+  cam_check(!v.luma_pending() && t.camera_luma_asked(id) is Option::None, "lost: none asked")
+  // back, not read by a frame yet: asked of it now, and kept by the frame that reads it
+  t.set_camera(id, CameraState::Ready)
+  v.request_luma(0)
+  cam_check(v.luma_pending() && t.camera_luma_asked(id) == Some(0), "back: asked")
+  t.frame()
+  cam_check(v.luma_pending() && t.camera_luma_asked(id) == Some(0), "still asked after the frame")
+  cam_check(t.set_camera_luma(id, 2, 1, cam_luma(2, 1)) && v.take_luma() is Some(_), "answered and taken")
+  v.close()
+  t.dispose()
+}
+
+test "camera: no frame of brightness asked of a view that is no camera's" {
+  let held : Array[NativeView] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let v = NativeView::page("<p>x</p>")
+    held.push(v)
+    native(root, v).width(100.0).height(100.0)
+  }, finish=false)
+  t.frame()
+  held[0].request_luma(100)
+  cam_check(!held[0].luma_pending() && cam_lines(t, "control 1 31 ").length() == 0, "a page is asked none")
+  held[0].close()
+  t.dispose()
+}
+
+test "camera: a run's frame of brightness said again by its record" {
+  let (t, v) = cam_ready(false)
+  v.request_luma(0)
+  cam_check(!t.view_said("{\"luma\":{\"view\":1,\"w\":2,\"h\":2},\"b\":\"0aff\"}"), "bytes short of its size: refused")
+  cam_check(!t.view_said("{\"luma\":{\"view\":1,\"w\":2,\"h\":1},\"b\":\"0aff0\"}"), "half a byte over: refused")
+  cam_check(t.view_said("{\"luma\":{\"view\":1,\"w\":2,\"h\":1},\"b\":\"0aff\"}"), "said")
+  cam_check(v.take_luma() is Some(f) && f.width == 2 && f.data.length() == 2 && f.data[1] == 255.to_byte(), "taken")
+  v.close()
+  t.dispose()
+}
+
+test "camera: a frame of brightness recorded as it is taken (trace_views), said again to another run" {
+  let traced : Array[(String, String)] = []
+  let (t, v) = cam_ready(false)
+  trace_views(fn(m) {
+    let line = codec::Json::object(m).stringify()
+    traced.push((if m.contains("luma") { "luma" } else { "" }, line))
+  })
+  v.request_luma(3)
+  cam_check(t.set_camera_luma(v.id(), 3, 2, cam_luma(3, 2)), "answered")
+  let was = v.take_luma()
+  views_tracer.v = None
+  v.close()
+  t.dispose()
+  let lines : Array[String] = []
+  for l in traced {
+    if l.0 == "luma" {
+      lines.push(l.1)
+    }
+  }
+  cam_check(lines.length() == 1, "one line: \{cam_said(lines)}")
+  guard was is Some(a) else { halt::saying("native_camera_test: taken", loc="native_camera_test.pion") }
+  let (t2, v2) = cam_ready(false)
+  cam_check(!t2.view_said(lines[0]), "none asked for: refused, as a test's is")
+  v2.request_luma(2)
+  cam_check(!t2.view_said(lines[0]) && t2.camera_luma_asked(v2.id()) == Some(2), "larger than asked: refused, still asked")
+  v2.close()
+  t2.dispose()
+  let (t3, v3) = cam_ready(false)
+  v3.request_luma(3)
+  cam_check(t3.view_said(lines[0]), "said again")
+  guard v3.take_luma() is Some(b) else { halt::saying("native_camera_test: taken again", loc="native_camera_test.pion") }
+  cam_check(b.width == a.width && b.height == a.height && b.data == a.data, "the same frame")
+  v3.close()
+  t3.dispose()
+}
+
+test "camera: its host told as it is (view_control): the camera it shows already, any most pixels" {
+  let (t, v) = cam_ready(false)
+  let id = v.id()
+  // the same camera again: it goes on showing, its frame of brightness still asked for
+  v.request_luma(0)
+  hostapi::view_control(id, hostapi::view_op_camera_front, 0.0)
+  let out = FixedArray::make(10, 0.0)
+  cam_check(hostapi::view_info(id, out) == 1 && t.camera_luma_asked(id) == Some(0), "the same camera: nothing")
+  hostapi::view_control(id, hostapi::view_op_camera_front, 1.0)
+  cam_check(hostapi::view_info(id, out) == 0 && t.camera_luma_asked(id) is Option::None, "the other: asked for again")
+  let inf = 1.0e308 * 10.0
+  for ask in [(inf, 2147483647), (1.0e18, 2147483647), (2147483647.0, 2147483647), (640.9, 640), (0.5, 1), (0.0, 0), (-3.0, 0), (inf - inf, 0)] {
+    hostapi::view_control(id, hostapi::view_op_camera_luma, ask.0)
+    cam_check(t.camera_luma_asked(id) == Some(ask.1), "\{ask.0.to_string()}: at most \{ask.1}")
+  }
   v.close()
   t.dispose()
 }

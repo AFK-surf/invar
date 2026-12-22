@@ -4784,6 +4784,13 @@ extern "C" moonbit_bytes_t mb_host_view_still(int32_t vid) {
   return out;
 }
 
+// A camera's frame of brightness (@hostapi.view_luma): this host opens no camera view, so there is never one.
+extern "C" moonbit_bytes_t mb_host_view_luma(int32_t vid, int32_t *out_dims) {
+  (void)vid;
+  if (out_dims) out_dims[0] = out_dims[1] = 0;
+  return moonbit_make_bytes(0, 0);
+}
+
 // What the app tells a view beyond its controls (host_native.pion view_tell): a script for its page, who takes the
 // mouse on it ("through": the canvas, "vertical": the canvas its wheel's upright scroll), a site's settings (WebView2
 // waits on a request's deferral as long as the app takes: no head wait here).

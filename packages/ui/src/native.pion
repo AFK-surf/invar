@@ -115,6 +115,8 @@ pub struct NativeView {
   // a camera's (kind 6): whether it shows the front camera (mirrored, as a selfie is) rather than the back one (a
   // signal: its paint reads it, so a turn draws the hole's picture mirrored or not again where nothing else reads it)
   priv front : signals::Signal[Bool]
+  // (whether a frame of its brightness is asked for and not taken yet: request_luma)
+  priv mut luma_asked : Bool
 }
 
 ///|
@@ -301,6 +303,7 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     find_told: "",
     zones: [],
     front: signals::signal(kind == hostapi::view_kind_camera && arg == hostapi::view_camera_arg(true)),
+    luma_asked: false,
     id: if refused != "" { 0 } else { h_view_open(kind, arg) },
     kind: kind,
     said: said,
@@ -465,9 +468,69 @@ pub fn NativeView::set_camera_front(self : NativeView, front : Bool) -> Unit {
     return
   }
   self.front.set(front)
+  // (its host drops the frame of brightness asked of the camera it showed: asked again, of this one)
+  self.luma_asked = false
   h_view_control(self.id, hostapi::view_op_camera_front, if front { 1.0 } else { 0.0 })
   // (how it stands now, as its host says it: asking again)
   self.stood()
+}
+
+///|
+/// One frame of a camera's brightness (`NativeView::take_luma`): `width * height` bytes, one a pixel (0 black to 255
+/// white), its rows from the top, each from the left, none padded.
+pub struct LumaFrame {
+  pub width : Int
+  pub height : Int
+  pub data : Bytes
+}
+
+///|
+/// One frame of a camera's brightness asked for, at most `max_dim` pixels on its longer side (its own size where <= 0;
+/// never made larger): for reading a code or measuring light, without the picture's colours or a PNG (`grab_frame`).
+/// One at a time: nothing while one asked for is not taken yet (`luma_pending`), so what reads them sets their pace and
+/// none is copied that nobody takes. The host wakes the app once it is ready: `take_luma` in each frame
+/// (@ui.on_before_frame), then ask for the next. Asked for before the camera shows, it is its first frame. Nothing on a
+/// view that is no camera's, is closed, or whose camera was refused or is not to be had.
+pub fn NativeView::request_luma(self : NativeView, max_dim : Int) -> Unit {
+  if self.kind != hostapi::view_kind_camera || self.id == 0 || self.closed {
+    return
+  }
+  // (how it stands changed since the last frame read it: asked of the camera as it stands now)
+  if views_stirred.contains(self.id) {
+    self.stood()
+  }
+  if self.luma_pending() {
+    return
+  }
+  // (a camera that failed: its host answers none, and dropped one asked before)
+  self.luma_asked = self.state.untracked() >= 0
+  if !self.luma_asked {
+    return
+  }
+  h_view_control(self.id, hostapi::view_op_camera_luma, imax(0, max_dim).to_double())
+}
+
+///|
+/// Whether a frame of brightness is asked for and not taken yet. No longer once the view is closed, turned to its other
+/// camera (`set_camera_front`) or its camera fails: its host drops it then, to be asked for again.
+pub fn NativeView::luma_pending(self : NativeView) -> Bool {
+  self.luma_asked && self.state.untracked() >= 0
+}
+
+///|
+/// The frame of brightness asked for (`request_luma`), taken once: None while it is not ready, or none was asked for.
+/// Upright as the preview is, but never mirrored, the front camera's neither: a code in it reads as it is.
+pub fn NativeView::take_luma(self : NativeView) -> Option[LumaFrame] {
+  if !self.luma_pending() {
+    return Option::None
+  }
+  let dims = [0, 0]
+  let data = h_view_luma(self.id, dims)
+  if data.length() == 0 {
+    return Option::None
+  }
+  self.luma_asked = false
+  Some(LumaFrame::{ width: dims[0], height: dims[1], data: data })
 }
 
 ///|
@@ -1949,6 +2012,7 @@ pub fn NativeView::close(self : NativeView) -> Unit {
     return
   }
   self.closed = true
+  self.luma_asked = false
   self.dialog_asks.clear()
   self.media_asks.clear()
   self.downloads.clear()
@@ -2464,11 +2528,24 @@ fn NativeView::stood(self : NativeView) -> Unit {
   }
   self.state.set(state)
   signals::end_batch()
+  // (a camera that failed let go of the frame of brightness asked of it: none pending once it is back)
+  if self.kind == hostapi::view_kind_camera && state < 0 {
+    self.luma_asked = false
+  }
 }
 
 ///|
 /// Its host said how view `id` stands changed (hostcall.pion's outside_stood): a frame, which reads it as it begins.
+/// `state` 2 waiting for its first frame with all its bytes there, -1 a camera lost: heard at once, since one that is
+/// back before that frame reads as if it had never been lost, its host having let go of the frame of brightness asked.
 fn view_stood(id : Int, state : Int) -> Unit {
+  if state < 0 {
+    for v in open_views {
+      if v.id == id && v.kind == hostapi::view_kind_camera {
+        v.luma_asked = false
+      }
+    }
+  }
   if state == 2 {
     let at = view_now()
     for v in open_views {
