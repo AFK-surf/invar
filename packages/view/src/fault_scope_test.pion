@@ -1,0 +1,85 @@
+import "collections"
+import "signals"
+
+test "faults_enter isolates faults_said, forwards to prev_told, nests, and restores on exit" {
+  let orig_stop = faults_stop.v
+  let orig_told = fault_told.v
+  let orig_said : Array[String] = []
+  faults_said.each(fn(k, _) { orig_said.push(k) })
+  for k in orig_said {
+    faults_said.remove(k)
+  }
+
+  let outer_told : Array[String] = []
+  faults_stop.v = true
+  fault_told.v = Some(fn(msg : String) { outer_told.push(msg) })
+  faults_said.set("pre-existing", true)
+
+  // Outer scope: clears pre-existing dedup, sets faults_stop = false, forwards to outer_told.
+  let s1 = faults_enter()
+  debug_assert(!faults_stop.v, "faults_enter must disable faults_stop")
+  fault("pre-existing")
+  fault("pre-existing")
+  fault("scope-one-only")
+  debug_assert(s1.faults().length() == 2, "scope 1 dedups same message within scope: \{s1.faults().length()}")
+  debug_assert(s1.faults()[0] == "pre-existing" && s1.faults()[1] == "scope-one-only", "scope 1 order")
+  debug_assert(outer_told.length() == 2, "outer fault_told must receive forwarded faults: \{outer_told.length()}")
+
+  // Nested inner scope: clears scope 1's dedup and forwards back through scope 1 to outer_told.
+  let s2 = faults_enter()
+  fault("pre-existing")
+  fault("scope-two-only")
+  let got2 = s2.exit()
+  debug_assert(got2.length() == 2, "scope 2 must catch pre-existing again: \{got2.length()}")
+  debug_assert(got2[0] == "pre-existing" && got2[1] == "scope-two-only", "scope 2 order")
+  debug_assert(!faults_stop.v, "exiting inner scope must keep outer scope faults_stop = false")
+  debug_assert(
+    collections::ordered_map_contains_mapkey(faults_said, "scope-one-only"),
+    "exiting inner scope must restore outer scope faults_said",
+  )
+  debug_assert(
+    !collections::ordered_map_contains_mapkey(faults_said, "scope-two-only"),
+    "inner scope faults_said entries must not leak to outer scope",
+  )
+  debug_assert(outer_told.length() == 4, "inner scope must forward to outer chain: \{outer_told.length()}")
+
+  let got1 = s1.exit()
+  debug_assert(got1.length() == 4, "scope 1 must also capture faults forwarded from nested scope 2: \{got1.length()}")
+  debug_assert(faults_stop.v, "exiting outer scope must restore faults_stop = true")
+  debug_assert(
+    collections::ordered_map_contains_mapkey(faults_said, "pre-existing"),
+    "exiting outer scope must restore pre-existing faults_said",
+  )
+  debug_assert(
+    !collections::ordered_map_contains_mapkey(faults_said, "scope-one-only"),
+    "scope 1 faults_said entries must not leak outside",
+  )
+
+  // Verify outer fault_told is intact and outer faults_said still deduplicates "pre-existing".
+  faults_stop.v = false
+  fault("pre-existing")
+  debug_assert(outer_told.length() == 4, "pre-existing fault must still be deduped after exit")
+  fault("after-exit")
+  debug_assert(outer_told.length() == 5 && outer_told[4] == "after-exit", "restored fault_told must still fire")
+
+  // Double exit is a no-op and must not overwrite caller state changed after the first exit.
+  let probe_stop = signals::ref_new(false)
+  faults_stop.v = probe_stop.v
+  let again = s1.exit()
+  debug_assert(again.length() == 4 && !faults_stop.v, "second exit must be a no-op")
+  debug_assert(
+    collections::ordered_map_contains_mapkey(faults_said, "after-exit"),
+    "second exit must not reset faults_said",
+  )
+
+  let now : Array[String] = []
+  faults_said.each(fn(k, _) { now.push(k) })
+  for k in now {
+    faults_said.remove(k)
+  }
+  for k in orig_said {
+    faults_said.set(k, true)
+  }
+  faults_stop.v = orig_stop
+  fault_told.v = orig_told
+}

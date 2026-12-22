@@ -864,8 +864,7 @@ fn preview_run_viewport(
     None => ()
   }
 
-  let stop = view::faults_stop.v
-  view::faults_stop.v = false
+  let fault_scope = view::faults_enter()
   let preview_fanout_faults : Array[String] = []
   let t = native_tester(
     tree,
@@ -1139,7 +1138,10 @@ fn preview_run_viewport(
     signals::fanout_limit.v = 0
     signals::on_fanout.v = None
   }
-  view::faults_stop.v = stop
+  let view_faults = fault_scope.exit()
+  for f in view_faults {
+    say("preview: view fault: \{f}")
+  }
 
   let audit_ok = !cfg.audit || faults.length() == 0
   if cfg.video && video_opened {

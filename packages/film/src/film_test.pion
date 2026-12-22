@@ -3997,6 +3997,125 @@ test "offscreen scroll faults block publication unless explicitly allowed" {
   let _ = remove_file(mp4)
 }
 
+test "offscreen view faults block publication unless explicitly allowed and never deduplicate across captures" {
+  let prev_stop = view::faults_stop.v
+  let prev_told = view::fault_told.v
+  let told : Array[String] = []
+  view::faults_stop.v = true
+  view::fault_told.v = Some(fn(msg : String) { told.push(msg) })
+
+  let faulty = fn(root : view::View) {
+    // Include a drawn box so Linux film readback (which requires kept_count > 0) exercises the fault gate itself.
+    let _ = root.box(fn(b : view::View) {
+      let _ = b.width(20.0).height(20.0).ground(ui::rgba(120, 80, 40, 255))
+    })
+    let _ = root.contents(fn(v : view::View) {
+      let _ = v.grow(1.0)
+    })
+  }
+  let mid_fault_film = fn(root : view::View) {
+    let open = signals::signal(false)
+    let _ = root.box(fn(btn : view::View) {
+      let _ = btn.width(40.0).height(20.0).words("Go").on_press(fn() { open.set(true) })
+    })
+    root.show(fn() { open.get() }, fn(v : view::View) {
+      let _ = v.contents(fn(c : view::View) {
+        let _ = c.grow(1.0)
+      })
+    })
+  }
+
+  let png = film_test_tmp("fault_gate_\{process_id()}.png")
+  let png_last = film_test_tmp("fault_gate_last_\{process_id()}.png")
+  let mp4 = film_test_tmp("fault_gate_\{process_id()}.mp4")
+  let _ = remove_file(png)
+  let _ = remove_file(png_last)
+  let _ = remove_file(mp4)
+
+  // 1. Default picture blocks on layout fault, writes no PNG, forwards to outer fault_told, restores faults_stop.
+  let ok1 = picture(faulty, path=png, w=120.0, h=80.0, scale=1.0)
+  debug_assert(!ok1, "picture with layout fault must return false by default")
+  debug_assert(read_file_bytes(png) is None, "rejected picture must not write PNG")
+  debug_assert(told.length() == 1, "outer fault_told must receive first fault: \{told.length()}")
+  debug_assert(view::faults_stop.v, "picture must restore faults_stop = true")
+  let fault_msg = told[0]
+
+  // 2. Second consecutive picture with the exact same fault must not pass silently via faults_said dedup.
+  let ok2 = picture(faulty, path=png, w=120.0, h=80.0, scale=1.0)
+  debug_assert(!ok2, "second picture with same layout fault must also return false")
+  debug_assert(read_file_bytes(png) is None, "second rejected picture must not write PNG")
+  debug_assert(told.length() == 2 && told[1] == fault_msg, "second picture must report same fault again")
+  debug_assert(view::faults_stop.v, "second picture must restore faults_stop = true")
+
+  // picture_tree and picture_bytes share the same default gate.
+  debug_assert(!picture_tree(faulty, path=png, w=120.0, h=80.0, scale=1.0), "picture_tree must reject fault by default")
+  debug_assert(read_file_bytes(png) is None, "rejected picture_tree must not write PNG")
+  debug_assert(picture_bytes(faulty, w=120.0, h=80.0, scale=1.0) is None, "picture_bytes must reject fault by default")
+  debug_assert(told.length() == 4, "picture_tree and picture_bytes must each forward the fault: \{told.length()}")
+
+  // 3. Outer faults_said pre-seeded with the same message must neither silence picture nor be clobbered on exit.
+  // Use a fresh scope so our temporary outer faults_said probe cannot pollute sibling tests.
+  let probe_scope = view::faults_enter()
+  let inner_told : Array[String] = []
+  view::fault_told.v = Some(fn(msg : String) { inner_told.push(msg) })
+  view::fault(fault_msg)
+  debug_assert(inner_told.length() == 1, "outer probe seeded fault_msg")
+  view::fault(fault_msg)
+  debug_assert(inner_told.length() == 1, "outer probe dedups fault_msg before picture")
+  let ok3 = picture(faulty, path=png, w=120.0, h=80.0, scale=1.0)
+  debug_assert(!ok3, "outer faults_said must not silence picture")
+  debug_assert(read_file_bytes(png) is None, "picture must not write PNG even when outer faults_said has message")
+  debug_assert(inner_told.length() == 2, "picture must still forward fault to outer fault_told")
+  debug_assert(!view::faults_stop.v, "picture must restore outer faults_stop = false")
+  view::fault(fault_msg)
+  debug_assert(inner_told.length() == 2, "outer faults_said must remain intact after picture")
+  view::fault("outer-after-picture-probe")
+  debug_assert(inner_told.length() == 3 && inner_told[2] == "outer-after-picture-probe", "outer fault_told must remain intact after picture")
+  let _ = probe_scope.exit()
+  debug_assert(view::faults_stop.v, "probe_scope exit restored faults_stop = true")
+  view::fault_told.v = Some(fn(msg : String) { told.push(msg) })
+
+  // 4. Explicit faults_held=false allows picture / picture_bytes while still forwarding (not silent).
+  let before_opt_out = told.length()
+  debug_assert(picture(faulty, path=png, w=120.0, h=80.0, scale=1.0, faults_held=false), "picture faults_held=false must succeed")
+  debug_assert(read_file_bytes(png) is Some(b) && is_png_header(b), "picture faults_held=false must write PNG")
+  debug_assert(told.length() == before_opt_out + 1, "picture faults_held=false must still forward fault")
+  debug_assert(picture_bytes(faulty, w=120.0, h=80.0, scale=1.0, faults_held=false) is Some(b) && is_png_header(b), "picture_bytes faults_held=false must return PNG")
+  debug_assert(told.length() == before_opt_out + 2, "picture_bytes faults_held=false must still forward fault")
+
+  // 5. film and film_tree block publication (and last PNG) on build or mid-script faults by default; opt-out still forwards.
+  let before_film = told.length()
+  debug_assert(
+    !film(faulty, script="wait 60\nexit", out=mp4, last=png_last, w=120.0, h=80.0, scale=1.0, fps=30),
+    "film with layout fault must return false by default",
+  )
+  debug_assert(read_file_bytes(mp4) is None && read_file_bytes(png_last) is None, "rejected film must publish neither MP4 nor last PNG")
+  debug_assert(told.length() == before_film + 1, "film must forward build fault")
+  debug_assert(
+    !film_tree(mid_fault_film, script="wait 20\ntap Go\nwait 60\nexit", out=mp4, last=png_last, w=120.0, h=80.0, scale=1.0, fps=30),
+    "film_tree with mid-script layout fault must return false by default",
+  )
+  debug_assert(read_file_bytes(mp4) is None && read_file_bytes(png_last) is None, "rejected mid-script film must publish neither MP4 nor last PNG")
+  debug_assert(told.length() == before_film + 2, "film_tree must forward mid-script fault")
+  debug_assert(
+    film(faulty, script="wait 60\nexit", out=mp4, last=png_last, w=120.0, h=80.0, scale=1.0, fps=30, faults_held=false),
+    "film faults_held=false must succeed",
+  )
+  let valid_mp4 = match read_file_bytes(mp4) {
+    Some(b) => b.length() > 512 && read_be32(b, 4) == 0x66747970
+    None => false
+  }
+  debug_assert(valid_mp4, "film faults_held=false must write valid MP4")
+  debug_assert(read_file_bytes(png_last) is Some(b) && is_png_header(b), "film faults_held=false must write last PNG")
+  debug_assert(told.length() == before_film + 3, "film faults_held=false must still forward fault")
+
+  view::faults_stop.v = prev_stop
+  view::fault_told.v = prev_told
+  let _ = remove_file(png)
+  let _ = remove_file(png_last)
+  let _ = remove_file(mp4)
+}
+
 test "has_live_stream_instance_covers_gpu_layer_textures" {
   // A `ui::ShaderTarget` (`layer_tex_base + lid`, ids from 4_000_001) or any other GPU layer can change its pixels
   // while every instance stays the same, so `film` / `preview` must not reuse the last frame over one.

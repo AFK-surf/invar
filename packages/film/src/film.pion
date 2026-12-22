@@ -439,11 +439,20 @@ fn scrolls_ok(t : ui::Tester, capture : String) -> Bool {
   faults.length() == 0
 }
 
+fn view_faults_ok(faults : Array[String], capture : String, held : Bool) -> Bool {
+  for f in faults {
+    say("\{capture}: view fault: \{f}")
+  }
+  !held || faults.length() == 0
+}
+
 /// Render a pure-tree `view::View` scene offscreen via native GPU (Metal / EGL-GLES3) to a PNG file at `path`.
 /// `async_write=true` writes the PNG behind on Apple while the next picture is drawn: `true` then says the picture
 /// was taken, and `flush_pictures()` waits for every such PNG and tells whether all were written (the process waits
 /// for them at exit too; elsewhere the PNG is written at once). Left `false`, the PNG is written before this returns.
 /// With the default `scrolls_held=true`, a scroll fault in the captured frame prevents writing the PNG.
+/// With the default `faults_held=true`, any view fault raised during capture is logged and prevents writing the PNG;
+/// setting `faults_held=false` still logs every fault via `say(...)` without failing the capture.
 pub fn picture(
   tree : (view::View) -> Unit,
   path~ : String,
@@ -462,6 +471,7 @@ pub fn picture(
   max~ : Int = 3000,
   transparent~ : Bool = false,
   scrolls_held~ : Bool = true,
+  faults_held~ : Bool = true,
   corners_held~ : Bool = false,
   corner_faults_ok~ : (Array[String]) -> Bool = fn(faults : Array[String]) -> Bool { faults.length() == 0 },
   words_over_held~ : Bool = false,
@@ -501,9 +511,8 @@ pub fn picture(
     say("picture: offscreen renderer initialization failed")
     return false
   }
-  // (drawn as the app runs: a fault is told, not stopped at, as in ui::run; put back once the Tester is gone)
-  let stop = view::faults_stop.v
-  view::faults_stop.v = false
+  // (drawn as the app runs: a fault is told, not stopped at, as in ui::run; isolated and restored once the Tester is gone)
+  let fault_scope = view::faults_enter()
   let t = native_tester(tree, w, h, scale, theme, transitions_only, platform, dark, inset, window_corner)
   t.set_frame_period(1000.0 / fps.to_double())
   let mut ok_drive = true
@@ -553,13 +562,32 @@ pub fn picture(
       gates_ok = false
     }
   }
-  let saved = if gates_ok { snapshot_tester(t, w, h, scale, dark, path, transparent, async_write) } else { false }
+  if gates_ok && faults_held && fault_scope.faults().length() > 0 {
+    gates_ok = false
+  }
+  let (saved, scene_fault) = if gates_ok {
+    let (r, g, b) = clear_rgb_from_theme(dark)
+    let (inst, count) = prepare_metal_instances(snapshot_scene(t, w, h, scale))
+    if faults_held && fault_scope.faults().length() > 0 {
+      (false, true)
+    } else {
+      (save_snapshot_inst(inst, count, r, g, b, path, transparent=transparent, async_write=async_write), false)
+    }
+  } else {
+    (false, false)
+  }
+  if scene_fault {
+    gates_ok = false
+  }
   dispose_keeping_atlas(t, scale)
-  view::faults_stop.v = stop
+  let ok_faults = view_faults_ok(fault_scope.exit(), "picture", faults_held)
+  if saved && !ok_faults && !async_write {
+    let _ = remove_file(path)
+  }
   if solid_glass {
     ui::set_glass_solid(None)
   }
-  if !gates_ok {
+  if !gates_ok || !ok_faults {
     return false
   }
   if !saved {
@@ -571,6 +599,7 @@ pub fn picture(
 
 /// Compatibility alias for `picture`.
 /// The default `scrolls_held=true` rejects scroll faults before writing the PNG.
+/// The default `faults_held=true` logs and rejects view faults before writing the PNG.
 pub fn picture_tree(
   tree : (view::View) -> Unit,
   path~ : String,
@@ -589,6 +618,7 @@ pub fn picture_tree(
   max~ : Int = 3000,
   transparent~ : Bool = false,
   scrolls_held~ : Bool = true,
+  faults_held~ : Bool = true,
   corners_held~ : Bool = false,
   corner_faults_ok~ : (Array[String]) -> Bool = fn(faults : Array[String]) -> Bool { faults.length() == 0 },
   words_over_held~ : Bool = false,
@@ -615,6 +645,7 @@ pub fn picture_tree(
     max=max,
     transparent=transparent,
     scrolls_held=scrolls_held,
+    faults_held=faults_held,
     corners_held=corners_held,
     corner_faults_ok=corner_faults_ok,
     words_over_held=words_over_held,
@@ -633,6 +664,7 @@ pub fn flush_pictures() -> Bool {
 
 /// Render a pure-tree `view::View` scene offscreen via Apple Metal and return the encoded PNG `Bytes`.
 /// The default `scrolls_held=true` returns `None` on a scroll fault. Set it to false to capture the fault.
+/// The default `faults_held=true` logs any view fault and returns `None`. Set it to false to still log and capture.
 pub fn picture_bytes(
   tree : (view::View) -> Unit,
   w~ : Double,
@@ -646,6 +678,7 @@ pub fn picture_bytes(
   fps~ : Int = film_fps,
   transparent~ : Bool = false,
   scrolls_held~ : Bool = true,
+  faults_held~ : Bool = true,
   theme? : () -> ui::Theme,
   transitions_only~ : Bool = true,
   solid_glass~ : Bool = false,
@@ -670,6 +703,7 @@ pub fn picture_bytes(
     fps=fps,
     transparent=transparent,
     scrolls_held=scrolls_held,
+    faults_held=faults_held,
     theme?=theme,
     transitions_only=transitions_only,
     solid_glass=solid_glass,
@@ -681,6 +715,8 @@ pub fn picture_bytes(
 
 /// Record a scripted pure-tree `view::View` run offscreen via native GPU into an H.264 MP4 at `out`.
 /// With the default `scrolls_held=true`, a scroll fault in the final frame prevents publishing the recording.
+/// With the default `faults_held=true`, any view fault raised during recording is logged and prevents publishing;
+/// setting `faults_held=false` still logs every fault via `say(...)` without failing the recording.
 pub fn film(
   tree : (view::View) -> Unit,
   script~ : String,
@@ -699,6 +735,7 @@ pub fn film(
   copied~ : String = "",
   allow_incomplete~ : Bool = false,
   scrolls_held~ : Bool = true,
+  faults_held~ : Bool = true,
   corners_held~ : Bool = false,
   list_motion_overlap_allowed~ : Bool = false,
   theme? : () -> ui::Theme,
@@ -730,8 +767,7 @@ pub fn film(
     return false
   }
   // (drawn as the app runs, as picture's)
-  let stop = view::faults_stop.v
-  view::faults_stop.v = false
+  let fault_scope = view::faults_enter()
   let t = native_tester(tree, w, h, scale, theme, transitions_only, platform, dark, inset, window_corner, list_motion_overlap_allowed=list_motion_overlap_allowed)
   t.set_frame_period(1000.0 / fps.to_double())
   if prepare != "" {
@@ -740,13 +776,13 @@ pub fn film(
       log_drive_failures(setup)
       say("film: preparation did not pass")
       dispose_keeping_atlas(t, scale)
-      view::faults_stop.v = stop
+      let _ = view_faults_ok(fault_scope.exit(), "film", faults_held)
       return false
     }
   }
   if !film_open(out, pw, ph, fps) {
     dispose_keeping_atlas(t, scale)
-    view::faults_stop.v = stop
+    let _ = view_faults_ok(fault_scope.exit(), "film", faults_held)
     return false
   }
   let written = ui::ref_new(0)
@@ -828,21 +864,28 @@ pub fn film(
   } else {
     ok_scrolls
   }
-  let ok_last = if ok_corners && last != "" {
+  let ok_faults_live = !faults_held || fault_scope.faults().length() == 0
+  let (ok_last, saved_last) = if ok_corners && ok_faults_live && last != "" {
     // (the last frame saved only when it was drawn: never a stale or empty framebuffer)
-    snapshot_tester(t, w, h, scale, dark, last, false, false)
+    let saved = snapshot_tester(t, w, h, scale, dark, last, false, false)
+    (saved, saved)
   } else {
-    ok_corners
+    (ok_corners, false)
   }
   let closed = film_close(written.v)
-  let published = film_finish(ok_corners && ok_last && closed)
   dispose_keeping_atlas(t, scale)
-  view::faults_stop.v = stop
-  ok_corners && ok_last && closed && published
+  let ok_faults = view_faults_ok(fault_scope.exit(), "film", faults_held)
+  if saved_last && !ok_faults {
+    let _ = remove_file(last)
+  }
+  let ok_media = ok_corners && ok_faults && ok_last && closed
+  let published = film_finish(ok_media)
+  ok_media && published
 }
 
 /// Compatibility alias for `film`.
 /// The default `scrolls_held=true` rejects final-frame scroll faults before publishing the recording.
+/// The default `faults_held=true` logs and rejects view faults before publishing the recording.
 pub fn film_tree(
   tree : (view::View) -> Unit,
   script~ : String,
@@ -861,6 +904,7 @@ pub fn film_tree(
   copied~ : String = "",
   allow_incomplete~ : Bool = false,
   scrolls_held~ : Bool = true,
+  faults_held~ : Bool = true,
   corners_held~ : Bool = false,
   list_motion_overlap_allowed~ : Bool = false,
   theme? : () -> ui::Theme,
@@ -884,6 +928,7 @@ pub fn film_tree(
     copied=copied,
     allow_incomplete=allow_incomplete,
     scrolls_held=scrolls_held,
+    faults_held=faults_held,
     corners_held=corners_held,
     list_motion_overlap_allowed=list_motion_overlap_allowed,
     theme?=theme,

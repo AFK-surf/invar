@@ -671,3 +671,36 @@ test "preview: R3 P1-1 unnamed explicit Button+Activate does not panic under str
   debug_assert(read_file_bytes(out_mix + "/mix_200x120_dark.mp4") is None, "failing dark theme MP4 must be discarded")
   debug_assert(read_file_bytes(out_mix + "/mix_200x120_dark.png") is Some(_), "failing dark theme diagnostic PNG must still exist")
 }
+
+test "preview_with_env isolates and reports view faults without breaking return status" {
+  let prev_stop = view::faults_stop.v
+  let prev_told = view::fault_told.v
+  let told : Array[String] = []
+  view::faults_stop.v = true
+  view::fault_told.v = Some(fn(msg : String) { told.push(msg) })
+
+  let faulty_app = fn(root : view::View) -> Unit {
+    let _ = root.contents(fn(v : view::View) {
+      let _ = v.grow(1.0)
+    })
+  }
+  let out_dir = film_test_tmp("preview_fault_scope_\{process_id()}")
+  let rc = preview_with_env(
+    faulty_app,
+    preview_map_env([
+      ("INVAR_SHOT_OUT", out_dir),
+      ("INVAR_SHOT_NAME", "fault"),
+      ("INVAR_SHOT_SIZES", "120x80"),
+      ("INVAR_SHOT_THEMES", "light,dark"),
+      ("INVAR_SHOT_SCALE", "1"),
+      ("INVAR_SHOT_AUDIT", "0"),
+    ]),
+  )
+  let restored_stop = view::faults_stop.v
+  view::faults_stop.v = prev_stop
+  view::fault_told.v = prev_told
+
+  debug_assert(rc == 0, "preview return status must stay 0 when audit is off")
+  debug_assert(restored_stop, "preview must restore faults_stop = true")
+  debug_assert(told.length() == 2, "preview must forward view fault on both light and dark viewports: \{told.length()}")
+}
