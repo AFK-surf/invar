@@ -11470,7 +11470,7 @@ fn view_wheel(
   if old_root_hit(c, x, y, pressed=false) {
     // (a sweep of the tree's holding the burst first: its samples, its lift and the momentum after it its own, wherever
     // they come, View::on_wheel_sweep)
-    if tree.wheel_sweep_held() {
+    if tree.wheel_sweep_held() || tree.pinch_live() || tree.pinch_spent() {
       return tree.wheel_at(x, y, dx, dy, mods, at, sweep_only=true)
     }
     return false
@@ -13348,8 +13348,15 @@ fn view_sweeps_lost(s : Int) -> Unit {
     guard !front else { return }
     window_contacts_lost()
     match view_app.v {
-      Some(tree) if tree.wheel_sweep_live() => tree.event(view_moment(), fn() { tree.wheel_sweep_lost() })
-      _ => ()
+      Some(tree) => {
+        if tree.wheel_sweep_live() {
+          tree.event(view_moment(), fn() { tree.wheel_sweep_lost() })
+        }
+        if tree.pinch_busy() {
+          tree.event(view_moment(), fn() { tree.pinch_lost() })
+        }
+      }
+      Option::None => ()
     }
   }
   if windows_beside.is_empty() {

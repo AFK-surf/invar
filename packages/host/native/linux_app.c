@@ -4339,6 +4339,7 @@ int32_t mb_host_system_dark(void) {
 
 void mb_host_set_window_zoom(double zoom) { (void)zoom; }
 void mb_host_set_window_key(mb_window_key_fn f) { (void)f; }
+void mb_host_set_pinch(mb_pinch_fn f) { (void)f; }
 
 // Words as the app sizes them (@hostapi.font_scale): the system's text scale (GNOME's "Large Text", its scaling
 // factor), as Xft's DPI over 96.

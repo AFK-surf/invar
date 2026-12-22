@@ -159,7 +159,10 @@ fn Tree::hot_marks_dead(self : Tree, at : Int, n : Node) -> Unit {
     drawn_clear_count(self.perf_aux(), n.interact.input.extra.drawn_clear, -1)
   }
   if n.interact.input.extra.on_wheel is Some(_) {
-    self.wheel_node_dead(n.draw_id_at(at))
+    let id = n.draw_id_at(at)
+    if !self.wheel_sweep_has(id) && !self.pinch_has(id) {
+      self.wheel_node_dead(id)
+    }
   }
 }
 
@@ -259,6 +262,20 @@ fn Tree::wheel_node_dead(self : Tree, id : NodeId) -> Unit {
 }
 
 ///|
+/// Remove `id` from `perf.wheel_nodes` only when none of `on_wheel`, `on_wheel_sweep`, or `on_pinch` remain on it.
+fn Tree::wheel_node_maybe_dead(self : Tree, id : NodeId) -> Unit {
+  if id.at >= 0 && id.at < self.nodes.length() {
+    let n = self.nodes[id.at]
+    if n.is_live() && n.gen() == id.gen {
+      if n.interact.input.extra.on_wheel is Some(_) || self.wheel_sweep_has(id) || self.pinch_has(id) {
+        return
+      }
+    }
+  }
+  self.wheel_node_dead(id)
+}
+
+///|
 /// As a wheel's walk begins: each node taking a wheel now marked in `perf.wheel_marks`, it and all that holds it,
 /// with a mark of this walk's own (returned epoch); the rest of what was said to take one, let go of or no longer
 /// taking one, forgotten. With what takes input some other way (Node's `inputs_in`), what the walk must reach: a
@@ -272,7 +289,7 @@ fn Tree::wheel_marks_now(self : Tree) -> Int {
   let mut w = 0
   for k in 0..<ws.length() {
     let id = ws[k]
-    guard self.alive_id(id) && (self.nodes[id.at].interact.input.extra.on_wheel is Some(_) || self.wheel_sweep_has(id)) else { continue }
+    guard self.alive_id(id) && (self.nodes[id.at].interact.input.extra.on_wheel is Some(_) || self.wheel_sweep_has(id) || self.pinch_has(id)) else { continue }
     { ws[w] = id }
     w = w + 1
     let mut i = id.at

@@ -1597,28 +1597,46 @@ pub fn View::gone_empty(self : View, into on : Live[Bool], loc~ : String = "") -
 /// reader) or read out, a press held on it called off, from the layout that lays it out so; back, the same nodes, as
 /// it is laid out again. Layout's.
 
-pub fn View::laid_nowhere(self : View, into on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Nowhere, on, .Layout, fn(tree, at, on) {
-    let f = tree.nodes[at].flex
-    let d = if on { flex::DisplayNone } else { flex::Flex }
-    // (laid out nowhere or somewhere again, once its holder is laid out: what holds it lays out another set of boxes,
-    // a change of its: boxes_changed.pion)
-    if tree.boxes_kept && f.style.display() != d {
-      let h = tree.box_holder(at)
-      if h >= 0 && tree.box_change_kept(h) {
-        if d == flex::Flex {
-          tree.box_changed(h, kid=at)
-        } else {
-          tree.box_changed(h)
-        }
+fn apply_laid_nowhere_core(tree : Tree, at : Int, on : Bool) -> Unit {
+  let f = tree.nodes[at].flex
+  let d = if on { flex::DisplayNone } else { flex::Flex }
+  // (laid out nowhere or somewhere again, once its holder is laid out: what holds it lays out another set of boxes,
+  // a change of its: boxes_changed.pion)
+  if tree.boxes_kept && f.style.display() != d {
+    let h = tree.box_holder(at)
+    if h >= 0 && tree.box_change_kept(h) {
+      if d == flex::Flex {
+        tree.box_changed(h, kid=at)
+      } else {
+        tree.box_changed(h)
       }
     }
-    f.set_style_display(d)
-    if !tree.flow_held_whole {
-      tree.flow_held_moved(at)
+  }
+  f.set_style_display(d)
+  if !tree.flow_held_whole {
+    tree.flow_held_moved(at)
+  }
+}
+
+pub fn View::laid_nowhere(self : View, into on : Live[Bool], loc~ : String = "") -> View {
+  match on {
+    Live::Is(v) => {
+      self.bind(loc=loc, .Nowhere, on, .Layout, apply_laid_nowhere_core)
+      if v && self.tree.pinch is Some(_) && self.live() is Some(n) && n.flex.style.display() == flex::DisplayNone {
+        self.tree.pinch_lost_in(self.at)
+      }
+      self
     }
-  })
-  self
+    Live::By(_) => {
+      self.bind(loc=loc, .Nowhere, on, .Layout, fn(tree, at, on) {
+        apply_laid_nowhere_core(tree, at, on)
+        if on && tree.pinch is Some(_) {
+          tree.pinch_lost_in(at)
+        }
+      })
+      self
+    }
+  }
 }
 
 fn apply_lines_up(tree : Tree, at : Int, a : Option[Along]) -> Unit {

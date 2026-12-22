@@ -18,6 +18,7 @@ typedef void (*mb_text_fn)(int32_t, int32_t, moonbit_string_t, int32_t, int32_t)
 typedef void (*mb_outside_fn)(int32_t, int32_t, int32_t);
 typedef void (*mb_back_fn)(int32_t, int32_t, double, double, int32_t);
 typedef int32_t (*mb_window_key_fn)(int32_t, int32_t, int32_t);
+typedef int32_t (*mb_pinch_fn)(int32_t, int32_t, double, double, double, int32_t);
 
 typedef struct {
   mb_frame_fn frame;
