@@ -9,6 +9,7 @@
 #include <math.h>
 #include <stdio.h>
 #include "apple.h"
+#include "head_way.h"
 #include "moonbit.h"
 
 void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointer, mb_wheel_fn wheel, mb_key_fn key,
@@ -73,7 +74,7 @@ static void frame_put(void) {
 
 // A linear tween across, 0 to 200 over `dur` ms from `start` (ui::head_way_numbers' slot 0).
 static void way_put(double *w, double start, double dur) {
-  double n[16] = {0, 0.0, 1.0, 1, dur, 4, 0.0, 0.0, 200.0, 0.0, start, dur, -INFINITY, INFINITY, 1.0, 0.0};
+  double n[MB_WAY_NUMBERS] = {0, 0.0, 1.0, 1, dur, 4, 0.0, 0.0, 200.0, 0.0, start, dur, -INFINITY, INFINITY, 1.0, 0.0};
   memcpy(w, n, sizeof n);
 }
 
@@ -90,9 +91,9 @@ static void finish(void) {
 static void hand_over(double at, double dur) {
   frame_put();
   mb_host_present(frame_inst, 1, 1, 1, 1);
-  double w[16];
+  double w[MB_WAY_NUMBERS];
   way_put(w, at, dur);
-  mb_host_group_way(1, w, 16);
+  mb_host_group_way(1, w, MB_WAY_NUMBERS);
   until = at + dur;
   handed_at = at;
   drawn_before = mb_ios_drive_frames();

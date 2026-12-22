@@ -29,18 +29,19 @@ fn bezier_at(x1 : Double, y1 : Double, x2 : Double, y2 : Double, t : Double) -> 
 
 ///|
 /// The s (0-1) for which a bezier's x(s) = ((ax·s + bx)·s + cx)·s is `t` (within 0-1, not at its ends): by Newton's
-/// steps, bisection where they would not do.
+/// steps, bisection where they would not do. Found by how near s is, not x alone: where the curve all but stands still
+/// in time (x1 near 1 and x2 near 0) an x as near as 1e-7 is an s hundredths off.
 fn bezier_s(ax : Double, bx : Double, cx : Double, t : Double) -> Double {
   let x_at = fn(s : Double) { ((ax * s + bx) * s + cx) * s }
   let mut s = t
   let mut found = false
   for _ in 0..<8 {
     let e = x_at(s) - t
-    if e.abs() < 1.0e-7 {
+    let d = (3.0 * ax * s + 2.0 * bx) * s + cx
+    if e == 0.0 || (e.abs() < 1.0e-7 && e.abs() <= 2.5e-7 * d.abs()) {
       found = true
       break
     }
-    let d = (3.0 * ax * s + 2.0 * bx) * s + cx
     if d.abs() < 1.0e-6 {
       break
     }
@@ -52,7 +53,7 @@ fn bezier_s(ax : Double, bx : Double, cx : Double, t : Double) -> Double {
     s = t
     for _ in 0..<60 {
       let x = x_at(s)
-      if (x - t).abs() < 1.0e-9 {
+      if x == t || hi - lo <= 1.0e-12 {
         break
       }
       if x < t {
@@ -97,10 +98,10 @@ fn bezier_slope_at(x1 : Double, y1 : Double, x2 : Double, y2 : Double, t : Doubl
   }
   let dx = (3.0 * ax * s + 2.0 * bx) * s + cx
   let dy = (3.0 * ay * s + 2.0 * by) * s + cy
-  if dx.abs() > slope_least || dy.abs() > slope_least {
+  if s > 0.0 && s < 1.0 && (dx.abs() > slope_least || dy.abs() > slope_least) {
     return slope_of(dy, dx, dy)
   }
-  // (so near 0 what the powers of s leave is their rounding: from its points, exact at its ends)
+  // (at its ends, or so near 0, what the powers of s leave is their rounding: from its points, exact at its ends)
   let r = 1.0 - s
   let dx = 3.0 * (r * r * x1 + 2.0 * r * s * (x2 - x1) + s * s * (1.0 - x2))
   let dy = 3.0 * (r * r * y1 + 2.0 * r * s * (y2 - y1) + s * s * (1.0 - y2))
@@ -110,8 +111,8 @@ fn bezier_slope_at(x1 : Double, y1 : Double, x2 : Double, y2 : Double, t : Doubl
   let ddx = 6.0 * (r * (x2 - 2.0 * x1) + s * (1.0 - 2.0 * x2 + x1))
   let ddy = 6.0 * (r * (y2 - 2.0 * y1) + s * (1.0 - 2.0 * y2 + y1))
   if ddx != 0.0 || ddy != 0.0 {
-    // (coming to its end, dy is ddy times less than nothing)
-    return slope_of(ddy, ddx, if s < 0.5 { ddy } else { -ddy })
+    // (coming to its end, dy is ddy times less than nothing; anywhere else, as it goes on)
+    return slope_of(ddy, ddx, if s < 1.0 { ddy } else { -ddy })
   }
   slope_of(ay, ax, ay)
 }
@@ -131,9 +132,20 @@ fn slope_of(dy : Double, dx : Double, way : Double) -> Double {
 }
 
 ///|
+/// Whether a custom curve's points, as they were said, make a curve other than a straight line: all finite, their sizes
+/// together no more than 1e9 (none past any curve's), and, x1 and x2 kept in 0 to 1, not both on the diagonal. The line
+/// is played for any other.
+fn bezier_bends(x1 : Double, y1 : Double, x2 : Double, y2 : Double) -> Bool {
+  // (NaN and the infinities fail the first: looked at before 0 to 1 would make numbers of them)
+  x1.abs() + y1.abs() + x2.abs() + y2.abs() <= 1.0e9 && !(dclamp(x1, 0.0, 1.0) == y1 && dclamp(x2, 0.0, 1.0) == y2)
+}
+
+///|
 /// What a timed motion's curve says it is (sf/motion.pion, Curves): one curve for each, so what moves the
-/// same way moves alike everywhere. No other: what is sprung is @motion's (its springs: rows making way, a sheet, a
-/// thing let go with the hand's speed, a thing lifted).
+/// same way moves alike everywhere; what is sprung is @motion's (its springs: rows making way, a sheet, a
+/// thing let go with the hand's speed, a thing lifted). A design that names a curve of its own says it by its points
+/// (Bezier, best made by Ease::cubic_bezier): data as the others are, no closure, so a host plays it alone too
+/// (head_path.pion).
 
 #derive(Eq)
 pub enum Ease {
@@ -143,6 +155,22 @@ pub enum Ease {
   InOut
   Linear
   Flight
+  /// CSS's cubic-bezier(x1, y1, x2, y2). Any numbers may be said: x1 and x2 are kept in 0 to 1 as it is played (time
+  /// goes one way), y1 and y2 may be past it (a curve that overshoots); points that are no numbers, or
+  /// whose sizes come to more than 1e9 together, play as Linear.
+  Bezier(Double, Double, Double, Double)
+}
+
+///|
+/// CSS's cubic-bezier(x1, y1, x2, y2) as a curve: x1 and x2 kept in 0 to 1, Linear where its points lie on the
+/// diagonal, are no numbers (an infinite x among them) or come to more than 1e9 together, each its size. Its points said
+/// alike make equal curves.
+pub fn Ease::cubic_bezier(x1 : Double, y1 : Double, x2 : Double, y2 : Double) -> Ease {
+  if bezier_bends(x1, y1, x2, y2) {
+    Ease::Bezier(dclamp(x1, 0.0, 1.0), y1, dclamp(x2, 0.0, 1.0), y2)
+  } else {
+    Ease::Linear
+  }
 }
 
 ///|
@@ -251,6 +279,18 @@ pub fn Ease::at(self : Ease, t : Double) -> Double {
     Ease::InOut => bezier_at(0.42, 0.0, 0.58, 1.0, t)
     Ease::Linear => dclamp(t, 0.0, 1.0)
     Ease::Flight => bezier_at(0.6, 0.0, 0.2, 1.0, t)
+    Ease::Bezier(x1, y1, x2, y2) => custom_bezier_at(x1, y1, x2, y2, t)
+  }
+}
+
+///|
+/// Ease::Bezier's curve at `t`, whatever its points (a header's path plays it by this too, and head_way.h's
+/// mb_way_custom_bezier is this).
+fn custom_bezier_at(x1 : Double, y1 : Double, x2 : Double, y2 : Double, t : Double) -> Double {
+  if bezier_bends(x1, y1, x2, y2) {
+    bezier_at(dclamp(x1, 0.0, 1.0), y1, dclamp(x2, 0.0, 1.0), y2, t)
+  } else {
+    dclamp(t, 0.0, 1.0)
   }
 }
 
@@ -274,5 +314,11 @@ pub fn Ease::slope_at(self : Ease, t : Double) -> Double {
     Ease::InOut => bezier_slope_at(0.42, 0.0, 0.58, 1.0, t)
     Ease::Linear => 1.0
     Ease::Flight => bezier_slope_at(0.6, 0.0, 0.2, 1.0, t)
+    Ease::Bezier(x1, y1, x2, y2) =>
+    if bezier_bends(x1, y1, x2, y2) {
+      bezier_slope_at(dclamp(x1, 0.0, 1.0), y1, dclamp(x2, 0.0, 1.0), y2, t)
+    } else {
+      1.0
+    }
   }
 }

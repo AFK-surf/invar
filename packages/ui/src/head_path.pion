@@ -43,6 +43,11 @@ fn head_path_pos_at(self : view::HeadPath, ms : Double) -> Double {
       let f = if len <= 0.0 { 1.0 } else { q / len }
       self.from + (self.to - self.from) * ease.at(f)
     }
+    view::HeadPathKind::Bezier(len, x1, y1, x2, y2) => {
+      let q = dclamp(t - self.delay, 0.0, len)
+      let f = if len <= 0.0 { 1.0 } else { q / len }
+      self.from + (self.to - self.from) * custom_bezier_at(x1, y1, x2, y2, f)
+    }
   }
 }
 
@@ -107,7 +112,9 @@ pub fn spring_gap(ea : Double, eb : Double, gap : Double, t : Double) -> Double 
 }
 
 ///|
-/// Curve `e` as a number a header's path keeps it by (view::HeadPathKind's Tween), the same on every host.
+/// Curve `e` as a number a header's path keeps it by (view::HeadPathKind's Tween), the same on every host. A curve of
+/// its own points (Bezier) has a number too, but its points are what it is: a path says them (view::HeadPathKind's
+/// Bezier, tween_path_kind).
 pub fn ease_number(e : Ease) -> Int {
   match e {
     Ease::Move => 0
@@ -116,11 +123,21 @@ pub fn ease_number(e : Ease) -> Int {
     Ease::InOut => 3
     Ease::Linear => 4
     Ease::Flight => 5
+    Ease::Bezier(_, _, _, _) => 6
   }
 }
 
 ///|
-/// The curve a number says (ease_number), Linear for none.
+/// How a tween of `len` ms on `ease` is said in a header's path: by the curve's number, or by its own points.
+pub fn tween_path_kind(len : Double, ease : Ease) -> view::HeadPathKind {
+  match ease {
+    Ease::Bezier(x1, y1, x2, y2) => view::HeadPathKind::Bezier(len, x1, y1, x2, y2)
+    e => view::HeadPathKind::Tween(len, ease_number(e))
+  }
+}
+
+///|
+/// The curve a number says (ease_number), Linear for none (and for a curve of its own points, which no number says).
 pub fn ease_of_number(n : Int) -> Ease {
   match n {
     0 => Ease::Move
@@ -135,13 +152,19 @@ pub fn ease_of_number(n : Int) -> Ease {
 ///|
 /// The numbers a host is told a header's path by (@hostapi.group_way), the same on every host: which of the header's
 /// numbers it moves (0 its place across, 1 down, 2 how far what it holds fades out as one: its 11th), where it is besides (`base`) and the window's scale of the path (`s`), then the
-/// path's: its kind (0 a spring: its damping ratio and stiffness; 1 a tween: its length and curve, ease_number), its
-/// delay, from, to, speed, start, length, kept in lo to hi, times a, b more. The header is at `base + s * path(t)`, as
+/// path's: its kind (0 a spring: its damping ratio and stiffness; 1 a tween: its length and curve, ease_number; 2 a
+/// tween on a curve of its own: its length, 0), its delay, from, to, speed, start, length, kept in lo to hi, times a, b
+/// more, then that curve's points (x1, y1, x2, y2; 0 for any other kind). The header is at `base + s * path(t)`, as
 /// a Float32, as the app writes it (list_looks).
 pub fn head_way_numbers(slot : Int, base : Double, s : Double, p : view::HeadPath) -> FixedArray[Double] {
   let (kind, p0, p1) = match p.kind {
     view::HeadPathKind::Spring(ratio, k) => (0.0, ratio, k)
     view::HeadPathKind::Tween(len, ease) => (1.0, len, ease.to_double())
+    view::HeadPathKind::Bezier(len, _, _, _, _) => (2.0, len, 0.0)
+  }
+  let (x1, y1, x2, y2) = match p.kind {
+    view::HeadPathKind::Bezier(_, x1, y1, x2, y2) => (x1, y1, x2, y2)
+    _ => (0.0, 0.0, 0.0, 0.0)
   }
   [
     slot.to_double(),
@@ -160,6 +183,10 @@ pub fn head_way_numbers(slot : Int, base : Double, s : Double, p : view::HeadPat
     p.hi,
     p.a,
     p.b,
+    x1,
+    y1,
+    x2,
+    y2,
   ]
 }
 
@@ -168,6 +195,8 @@ pub fn head_way_numbers(slot : Int, base : Double, s : Double, p : view::HeadPat
 pub fn head_way_of_numbers(n : FixedArray[Double]) -> (Int, Double, Double, view::HeadPath) {
   let kind = if n[3] == 0.0 {
     view::HeadPathKind::Spring(n[4], n[5])
+  } else if n[3] == 2.0 {
+    view::HeadPathKind::Bezier(n[4], n[16], n[17], n[18], n[19])
   } else {
     view::HeadPathKind::Tween(n[4], n[5].to_int())
   }

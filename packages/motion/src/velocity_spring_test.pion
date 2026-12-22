@@ -118,7 +118,7 @@ test "a spring's speed is its place's derivative, under, critically, over and he
 
 test "a tween told off mid-way hands its spring the speed it goes at, from its first moment on" {
   ui::set_reduced_motion(Some(false))
-  for ease in [ui::Ease::Out, .InOut, .Leave, .Move, .Linear, .Flight] {
+  for ease in [ui::Ease::Out, .InOut, .Leave, .Move, .Linear, .Flight, ui::Ease::cubic_bezier(0.32, 0.72, 0.0, 1.0)] {
     for at in [0.25, 0.9, 8.0, 60.0, 151.0, 299.5] {
       let w = Way::new(0.0)
       w.go(300.0, tween(300.0, ease~), at=1000.0)
@@ -512,4 +512,18 @@ test "a spring's physics scaled all together are the same spring, their product 
     vs_near(ratio, 0.25, 1.0e-15, "its ratio, scaled by \{s}")
     vs_near(k, 4.0, 1.0e-15, "its stiffness, scaled by \{s}")
   }
+}
+
+test "a tween told off where its curve all but stands still in time hands on the speed it truly goes at" {
+  ui::set_reduced_motion(Some(false))
+  let w = Way::new(0.0)
+  w.go(300.0, tween(1000.0, ease=.Bezier(1.0, 0.0, 0.0, -1.0)), at=0.0)
+  // (0.50000005 of its time: on the moments' grid)
+  let t = 500.00005
+  let (x, v) = w.at(t)
+  vs_near(x, 300.0 * -0.24998379173981844, 1.0e-6, "its place")
+  vs_near(v, 300.0 * 216.44346896125825, 0.05, "its speed")
+  w.go(0.0, spring(ratio=0.8, stiffness=300.0), at=t)
+  vs_check(w.value_at(t) == x && w.velocity_at(t) == v, "taken over as fast")
+  ui::set_reduced_motion(None)
 }
