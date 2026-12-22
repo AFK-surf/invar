@@ -24,7 +24,11 @@ static int inside(MbPlaceRect r, MbPlaceRect work) {
 static int same_rect(MbPlaceRect a, MbPlaceRect b) { return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h; }
 
 static MbPlaceIn on(MbPlaceRect bounds, MbPlaceRect work, double w, double h) {
+#ifdef __cplusplus
+  MbPlaceIn in = {};
+#else
   MbPlaceIn in = {0};
+#endif
   in.bounds = bounds;
   in.work = work;
   in.want_w = w, in.want_h = h;
@@ -447,6 +451,243 @@ static void kept_frame_side(void) {
   CHECK(mb_place_window(&in, &at) == MB_PLACE_CENTER);
 }
 
+static void primary_multi_screen_cocoa(void) {
+  // 3-screen Cocoa y-up layout: main (0), left negative x (1), far-left tall vertical (2).
+  MbPlaceRect bounds[3] = {
+      {0, 0, 1920, 1080},
+      {-1312, 232, 1312, 848},
+      {-2392, -247, 1080, 1920},
+  };
+  MbPlaceRect works[3] = {
+      {0, 0, 1920, 1055},
+      {-1312, 232, 1312, 823},
+      {-2392, -247, 1080, 1895},
+  };
+  MbPlaceRect out;
+  int scr = -99;
+
+  // Saved on screen 1, fallback is screen 0 -> exact frame on screen 1.
+  MbPlaceRect s1 = {-1200, 300, 1000, 700};
+  CHECK(mb_place_pick_saved_screen(s1, bounds, works, 3) == 1);
+  CHECK(mb_place_restore_primary(1, s1, 0, rect(0, 0, 0, 0), bounds, works, 3, bounds[0], works[0], 900, 720, 400,
+                                 300, &out, &scr) == 1);
+  CHECK(scr == 1 && same_rect(out, s1));
+
+  // Saved tall window on screen 2 (h=1600 > main screen's 1055), fallback is screen 0 -> exact frame, never clipped.
+  MbPlaceRect s2 = {-2300, -100, 900, 1600};
+  CHECK(mb_place_pick_saved_screen(s2, bounds, works, 3) == 2);
+  CHECK(mb_place_restore_primary(1, s2, 0, rect(0, 0, 0, 0), bounds, works, 3, bounds[0], works[0], 900, 720, 400,
+                                 300, &out, &scr) == 1);
+  CHECK(scr == 2 && same_rect(out, s2));
+
+  // Centre outside all screens, reachable overlap on screen 1 -> Pass 2 picks screen 1 and clamps to work[1].
+  MbPlaceRect above_s1 = {-1000, 900, 400, 400};  // centre (-800, 1100) outside all screens; overlap w=400, h=155 with work[1]
+  CHECK(mb_place_pick_saved_screen(above_s1, bounds, works, 3) == 1);
+  CHECK(mb_place_restore_primary(1, above_s1, 0, rect(0, 0, 0, 0), bounds, works, 3, bounds[0], works[0], 900, 720,
+                                 400, 300, &out, &scr) == 1);
+  CHECK(scr == 1 && inside(out, works[1]) && out.w == 400 && out.h == 400);
+
+  // Two screens both overlapping saved rect (centre outside both): pick strictly larger overlap area.
+  MbPlaceRect two_b[2] = {{0, 0, 1000, 800}, {1000, 0, 1000, 800}};
+  MbPlaceRect two_w[2] = {{0, 0, 1000, 775}, {1000, 0, 1000, 775}};
+  // Saved straddling y > 800 above both: x in [850, 1250] -> w=150 on screen 0, w=250 on screen 1; h=100 on both.
+  MbPlaceRect straddle = {850, 675, 400, 400};  // centre (1050, 875) above both screens
+  CHECK(mb_place_pick_saved_screen(straddle, two_b, two_w, 2) == 1);
+
+  // 1px sliver overlap (below 120x80 threshold) -> disconnected (-1).
+  MbPlaceRect sliver = {1919, 100, 800, 600};  // centre (2319, 400) outside, overlap 1x600
+  CHECK(mb_place_pick_saved_screen(sliver, bounds, works, 3) == -1);
+  MbPlaceRect thin_h = {100, 1054, 800, 600};  // centre (500, 1354) outside, overlap 800x1
+  CHECK(mb_place_pick_saved_screen(thin_h, bounds, works, 3) == -1);
+
+  // Exact large-window threshold (120 x 80 hits; 119 x 80 and 120 x 79 miss).
+  MbPlaceRect hit_120_80 = {1800, 975, 800, 600};  // centre (2200, 1275) outside; overlap with work[0] = 120 x 80
+  CHECK(mb_place_pick_saved_screen(hit_120_80, bounds, works, 3) == 0);
+  MbPlaceRect miss_119_80 = {1801, 975, 800, 600};
+  CHECK(mb_place_pick_saved_screen(miss_119_80, bounds, works, 3) == -1);
+  MbPlaceRect miss_120_79 = {1800, 976, 800, 600};
+  CHECK(mb_place_pick_saved_screen(miss_120_79, bounds, works, 3) == -1);
+
+  // Small window (100x60): threshold scales to min(120, 50) x min(80, 30) = 50 x 30.
+  MbPlaceRect small_hit = {1870, 1025, 100, 60};  // centre (1920, 1055) outside bounds[0]; overlap 50x30
+  CHECK(mb_place_pick_saved_screen(small_hit, bounds, works, 3) == 0);
+  MbPlaceRect small_miss = {1871, 1025, 100, 60};  // overlap 49x30
+  CHECK(mb_place_pick_saved_screen(small_miss, bounds, works, 3) == -1);
+
+  // Disconnected screen -> fallback to main screen (0), centred keeping saved size (clamped to work[0] and least).
+  MbPlaceRect gone = {4000, 100, 1000, 600};
+  CHECK(mb_place_restore_primary(1, gone, 0, rect(0, 0, 0, 0), bounds, works, 3, bounds[0], works[0], 900, 720, 400,
+                                 300, &out, &scr) == 3);
+  CHECK(scr == -1 && same_rect(out, rect(460, 227.5, 1000, 600)));
+
+  // Disconnected screen with saved size larger than fallback work -> clamped to fb_work.
+  MbPlaceRect huge_gone = {4000, 100, 2500, 1600};
+  CHECK(mb_place_restore_primary(1, huge_gone, 0, rect(0, 0, 0, 0), bounds, works, 3, bounds[0], works[0], 900, 720,
+                                 400, 300, &out, &scr) == 3);
+  CHECK(scr == -1 && same_rect(out, works[0]));
+
+  // Zoomed on online screen 2 (normal on screen 1) -> fills screen 2's work area.
+  MbPlaceRect z2 = {-2392, -247, 1080, 1895};
+  CHECK(mb_place_restore_primary(1, s1, 1, z2, bounds, works, 3, bounds[0], works[0], 900, 720, 400, 300, &out,
+                                 &scr) == 2);
+  CHECK(scr == 2 && same_rect(out, works[2]));
+
+  // Zoomed screen disconnected, normal screen 1 online -> falls back to normal screen 1.
+  MbPlaceRect z_gone = {4000, 0, 2560, 1415};
+  CHECK(mb_place_restore_primary(1, s1, 1, z_gone, bounds, works, 3, bounds[0], works[0], 900, 720, 400, 300, &out,
+                                 &scr) == 1);
+  CHECK(scr == 1 && same_rect(out, s1));
+
+  // Both zoomed and normal screens disconnected -> falls back to fb centered with normal size.
+  CHECK(mb_place_restore_primary(1, gone, 1, z_gone, bounds, works, 3, bounds[0], works[0], 900, 720, 400, 300, &out,
+                                 &scr) == 3);
+  CHECK(scr == -1 && same_rect(out, rect(460, 227.5, 1000, 600)));
+
+  // Only zoomed saved and disconnected -> falls back to fb centered with default size.
+  CHECK(mb_place_restore_primary(0, rect(0, 0, 0, 0), 1, z_gone, bounds, works, 3, bounds[0], works[0], 900, 720,
+                                 400, 300, &out, &scr) == 0);
+  CHECK(scr == -1 && same_rect(out, rect(510, 167.5, 900, 720)));
+
+  // No saved records -> default size centred on fallback.
+  CHECK(mb_place_restore_primary(0, rect(0, 0, 0, 0), 0, rect(0, 0, 0, 0), bounds, works, 3, bounds[0], works[0],
+                                 900, 720, 400, 300, &out, &scr) == 0);
+  CHECK(scr == -1 && same_rect(out, rect(510, 167.5, 900, 720)));
+
+  // NULL works or invalid works[i] falls back to bounds[i].
+  CHECK(mb_place_pick_saved_screen(above_s1, bounds, NULL, 3) == 1);
+  CHECK(mb_place_restore_primary(1, s2, 1, z2, bounds, NULL, 3, bounds[0], works[0], 900, 720, 400, 300, &out,
+                                 &scr) == 2);
+  CHECK(scr == 2 && same_rect(out, bounds[2]));
+  MbPlaceRect bad_works[3] = {rect(0, 0, 0, 0), rect(0, 0, -10, 100), rect(0, 0, 0, 0)};
+  CHECK(mb_place_restore_primary(1, s1, 0, rect(0, 0, 0, 0), bounds, bad_works, 3, bounds[0], works[0], 900, 720,
+                                 400, 300, &out, &scr) == 1);
+  CHECK(scr == 1 && same_rect(out, s1));
+}
+
+static void primary_multi_screen_top_left(void) {
+  MbPlaceRect bounds[3] = {main_b, left_b, top_b};
+  MbPlaceRect works[3] = {main_w, left_w, top_w};
+  MbPlaceRect out;
+  int scr = -99;
+
+  // Saved on left screen (negative x) and top screen (negative y).
+  MbPlaceRect on_left = {-1100, 200, 900, 650};
+  CHECK(mb_place_pick_saved_screen(on_left, bounds, works, 3) == 1);
+  CHECK(mb_place_restore_primary(1, on_left, 0, rect(0, 0, 0, 0), bounds, works, 3, main_b, main_w, 800, 600, 300,
+                                 200, &out, &scr) == 1);
+  CHECK(scr == 1 && same_rect(out, on_left));
+
+  MbPlaceRect on_top = {300, -800, 1000, 700};
+  CHECK(mb_place_pick_saved_screen(on_top, bounds, works, 3) == 2);
+  CHECK(mb_place_restore_primary(1, on_top, 0, rect(0, 0, 0, 0), bounds, works, 3, main_b, main_w, 800, 600, 300,
+                                 200, &out, &scr) == 1);
+  CHECK(scr == 2 && same_rect(out, on_top));
+
+  // Partial overlap sticking out left of left_w.
+  MbPlaceRect partial_left = {-1500, 200, 500, 400};  // centre (-1250, 400) inside left_b -> Pass 1
+  CHECK(mb_place_pick_saved_screen(partial_left, bounds, works, 3) == 1);
+  MbPlaceRect partial_left_p2 = {-1700, 200, 600, 400};  // centre (-1400, 400) outside; overlap 180x400 with left_w
+  CHECK(mb_place_pick_saved_screen(partial_left_p2, bounds, works, 3) == 1);
+  CHECK(mb_place_restore_primary(1, partial_left_p2, 0, rect(0, 0, 0, 0), bounds, works, 3, main_b, main_w, 800, 600,
+                                 300, 200, &out, &scr) == 1);
+  CHECK(scr == 1 && inside(out, left_w));
+
+  // Zoomed on top screen, normal on left.
+  CHECK(mb_place_restore_primary(1, on_left, 1, top_w, bounds, works, 3, main_b, main_w, 800, 600, 300, 200, &out,
+                                 &scr) == 2);
+  CHECK(scr == 2 && same_rect(out, top_w));
+
+  // Disconnected -> fallback centered on main_w.
+  MbPlaceRect gone = {5000, 5000, 1000, 700};
+  CHECK(mb_place_restore_primary(1, gone, 0, rect(0, 0, 0, 0), bounds, works, 3, main_b, main_w, 800, 600, 300, 200,
+                                 &out, &scr) == 3);
+  CHECK(scr == -1 && same_rect(out, rect(460, 170, 1000, 700)));
+}
+
+static void primary_invalid_inputs(void) {
+  volatile double zero = 0.0;
+  volatile double one = 1.0;
+  double nan_v = zero / zero;
+  double pos_inf = one / zero;
+  double neg_inf = -one / zero;
+
+  // mb_place_rect_ok must reject NaN, +Inf, -Inf, and non-positive w/h.
+  CHECK(!mb_place_rect_ok(rect(nan_v, 0, 100, 100)));
+  CHECK(!mb_place_rect_ok(rect(pos_inf, 0, 100, 100)));
+  CHECK(!mb_place_rect_ok(rect(neg_inf, 0, 100, 100)));
+  CHECK(!mb_place_rect_ok(rect(0, 0, pos_inf, 100)));
+  CHECK(!mb_place_rect_ok(rect(0, 0, 100, neg_inf)));
+  CHECK(!mb_place_rect_ok(rect(0, 0, 0, 100)));
+  CHECK(!mb_place_rect_ok(rect(0, 0, 100, -1)));
+
+  MbPlaceRect bounds[1] = {main_b};
+  MbPlaceRect works[1] = {main_w};
+  CHECK(mb_place_pick_saved_screen(rect(100, 100, 800, 600), NULL, works, 1) == -1);
+  CHECK(mb_place_pick_saved_screen(rect(100, 100, 800, 600), bounds, works, 0) == -1);
+  CHECK(mb_place_pick_saved_screen(rect(100, 100, 800, 600), bounds, works, -3) == -1);
+  CHECK(mb_place_pick_saved_screen(rect(nan_v, 100, 800, 600), bounds, works, 1) == -1);
+  CHECK(mb_place_pick_saved_screen(rect(pos_inf, 100, 800, 600), bounds, works, 1) == -1);
+  CHECK(mb_place_pick_saved_screen(rect(neg_inf, 100, 800, 600), bounds, works, 1) == -1);
+  CHECK(mb_place_pick_saved_screen(rect(100, 100, 0, 600), bounds, works, 1) == -1);
+  CHECK(mb_place_pick_saved_screen(rect(100, 100, 800, -5), bounds, works, 1) == -1);
+
+  MbPlaceRect bad_bounds[2] = {rect(pos_inf, 0, 1920, 1080), main_b};
+  CHECK(mb_place_pick_saved_screen(rect(100, 100, 800, 600), bad_bounds, NULL, 2) == 1);
+
+  MbPlaceRect out = rect(0, 0, 0, 0);
+  int scr = -99;
+  CHECK(mb_place_restore_primary(1, rect(nan_v, 0, 800, 600), 1, rect(pos_inf, 0, 800, 600), bounds, works, 1, main_b,
+                                 main_w, 800, 600, 300, 200, &out, &scr) == 0);
+  CHECK(scr == -1 && same_rect(out, rect(560, 220, 800, 600)));
+  CHECK(mb_place_restore_primary(1, rect(0, 0, 0, 600), 0, rect(0, 0, 0, 0), bounds, works, 1, main_b, main_w,
+                                 pos_inf, nan_v, neg_inf, nan_v, &out, &scr) == 0);
+  CHECK(scr == -1 && inside(out, main_w));
+  CHECK(mb_place_restore_primary(0, rect(0, 0, 0, 0), 0, rect(0, 0, 0, 0), NULL, NULL, 0, main_b, main_w, 800, 600,
+                                 300, 200, NULL, &scr) == 0);
+  CHECK(scr == -1);
+  CHECK(mb_place_restore_primary(1, rect(100, 100, 800, 600), 0, rect(0, 0, 0, 0), bounds, works, 1, main_b, main_w,
+                                 800, 600, 300, 200, &out, NULL) == 1);
+  CHECK(same_rect(out, rect(100, 100, 800, 600)));
+
+  // Huge finite coordinates whose right/top edge (x+w / y+h) overflows double to +Inf must be rejected.
+  MbPlaceRect overflow_a = {1.5e308, 0.0, 1e308, 100.0};
+  MbPlaceRect overflow_b = {1e308, 0.0, 1.7e308, 1080.0};
+  CHECK(!mb_place_rect_ok(overflow_a));
+  CHECK(!mb_place_rect_ok(overflow_b));
+  CHECK(mb_place_pick_saved_screen(overflow_a, bounds, works, 1) == -1);
+  CHECK(mb_place_pick_saved_screen(overflow_b, bounds, works, 1) == -1);
+  MbPlaceRect overflow_bounds[2] = {overflow_a, main_b};
+  MbPlaceRect overflow_works[2] = {overflow_b, main_w};
+  CHECK(mb_place_pick_saved_screen(rect(100, 100, 800, 600), overflow_bounds, overflow_works, 2) == 1);
+  CHECK(mb_place_restore_primary(1, overflow_a, 1, overflow_b, overflow_bounds, overflow_works, 2, overflow_a,
+                                 overflow_b, 800, 600, 300, 200, &out, &scr) == 0);
+  CHECK(scr == -1 && same_rect(out, rect(0, 0, 0, 0)));
+
+  // Both fb_bounds and fb_work invalid -> returns 0, zeroes *out, *out_screen == -1.
+  out = rect(9, 9, 9, 9);
+  scr = 42;
+  CHECK(mb_place_restore_primary(1, rect(5000, 5000, 800, 600), 0, rect(0, 0, 0, 0), bounds, works, 1,
+                                 rect(0, 0, 0, 0), rect(0, 0, 0, 0), 800, 600, 300, 200, &out, &scr) == 0);
+  CHECK(scr == -1 && same_rect(out, rect(0, 0, 0, 0)));
+  out = rect(9, 9, 9, 9);
+  scr = 42;
+  CHECK(mb_place_restore_primary(0, rect(0, 0, 0, 0), 0, rect(0, 0, 0, 0), bounds, works, 1,
+                                 rect(nan_v, 0, 100, 100), rect(pos_inf, 0, 100, 100), 800, 600, 300, 200, &out,
+                                 &scr) == 0);
+  CHECK(scr == -1 && same_rect(out, rect(0, 0, 0, 0)));
+
+  // Subnormal zero-area edge touch (1e-320) must not match Pass 2.
+  MbPlaceRect sub_saved = {1920.0, 100.0, 1e-320, 1e-320};
+  CHECK(mb_place_pick_saved_screen(sub_saved, bounds, works, 1) == -1);
+  MbPlaceRect sub_touch = {1920.0 - 1e-320, 100.0, 1e-320, 200.0};
+  CHECK(mb_place_pick_saved_screen(sub_touch, bounds, works, 1) == -1);
+
+  // Extreme finite overlap dimensions (1e180 * 1e180 > DBL_MAX) must compare without +Inf ties.
+  MbPlaceRect huge_screens[2] = {{0.0, 0.0, 1e180, 1e180}, {3e180, 0.0, 2e180, 2e180}};
+  MbPlaceRect huge_saved = {0.0, 0.0, 5e180, 2e180};  // center (2.5e180, 1e180) is in the gap between both screens
+  CHECK(mb_place_pick_saved_screen(huge_saved, huge_screens, huge_screens, 2) == 1);
+}
+
 int main(void) {
   single_screen();
   side_screens();
@@ -469,6 +710,9 @@ int main(void) {
   first_kept();
   first_kept_once();
   kept_frame_side();
+  primary_multi_screen_cocoa();
+  primary_multi_screen_top_left();
+  primary_invalid_inputs();
   if (fails) {
     fprintf(stderr, "window_place_test: %d failed\n", fails);
     return 1;

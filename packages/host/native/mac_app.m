@@ -775,6 +775,29 @@ static BOOL window_is_full_screen(NSWindow *w);
 static void cancel_pending_hide(MBWinSlot *slot);
 static void slot_revealed(MBWinSlot *slot);
 static void hide_window_safely(NSWindow *w, MBWinSlot *slot, BOOL record_put_away);
+static void mac_center_on_size(NSWindow *w, NSScreen *screen, NSSize want);
+static void mac_center_on(NSWindow *w, NSScreen *screen);
+static void mac_primary_flush(MBWinSlot *slot);
+static void mac_primary_capture_initial_normal(MBWinSlot *slot);
+static BOOL primary_restoring = NO;
+static BOOL primary_preserve_unmoved = NO;
+static BOOL primary_zoom_restore_normal = NO;
+static uint32_t primary_normal_display_id = 0;
+static BOOL primary_awaiting_relocation = NO;
+static MbPlaceRect primary_reloc_bounds[16];
+static MbPlaceRect primary_reloc_works[16];
+static int primary_reloc_count = 0;
+static double primary_reloc_deadline = 0.0;
+static BOOL primary_last_screen_valid = NO;
+static BOOL primary_last_screen_from_live = NO;
+static uint32_t primary_last_screen_display_id = 0;
+static MbPlaceRect primary_last_screen_bounds;
+static MbPlaceRect primary_last_screen_work;
+static void mac_primary_clear_relocation(void);
+static void mac_primary_sync_baseline_on_reveal(MBWinSlot *slot);
+static NSRect primary_fallback_frame;
+static NSRect primary_zoomed_rect;
+static NSTimer *primary_save_timer = nil;
 // Hide to tray (@hostapi.set_hide_to_tray): the first window minimized or put away goes to the tray icon, and the app
 // leaves the Dock (Accessory) while that window is out of sight, coming back to it (Regular) as the window is brought
 // back. tray_demoted: the Dock left by this alone, what bring_back undoes (never the app's own Accessory:
@@ -3286,7 +3309,9 @@ static BOOL mb_window_send_event_pre(NSWindow *self, NSEvent *e) {
 // The first window minimized (its button, Cmd+M, a double click on its title bar, the app's own) goes to the tray icon
 // instead while the app hides to it (mac_minimize_to_tray): no Genie into the Dock first, the window gone after.
 - (void)miniaturize:(id)sender {
-  mac_pointer_lock_release_window(win_of(self), self);
+  int wid = win_of(self);
+  if (wid == 0 && primary_save_timer) mac_primary_flush(win_slot_of(0));
+  mac_pointer_lock_release_window(wid, self);
   if (mac_minimize_to_tray(self)) return;
   [super miniaturize:sender];
 }
@@ -3499,8 +3524,24 @@ void mb_host_window_hold(void) { window_held = YES; }
 
 void mb_host_window_center(void) {
   NSWindow *w = win_slot_of(0).win ?: the_view.window;
-  if (w) [w center];
-  else window_center_pending = 1;
+  if (w) {
+    if (primary_preserve_unmoved) {
+      BOOL was_restoring = primary_restoring;
+      primary_restoring = YES;
+      [w center];
+      primary_fallback_frame = w.frame;
+      if (!NSEqualRects(w.frame, primary_zoomed_rect)) {
+        primary_zoom_restore_normal = NO;
+        primary_normal_display_id = 0;
+      }
+      mac_primary_clear_relocation();
+      primary_restoring = was_restoring;
+    } else {
+      [w center];
+    }
+  } else {
+    window_center_pending = 1;
+  }
 }
 
 static void mac_apply_slot_mouse_passthrough(MBWinSlot *slot, NSPoint screenPt);
@@ -3509,12 +3550,13 @@ static void mac_hit_rects_clear_drag_and_refresh(void);
 
 void mb_host_window_hide(void) {
   NSWindow *w = win_slot_of(0).win ?: the_view.window;
+  MBWinSlot *slot0 = win_slot_of(0);
+  if (w && !window_hidden) mac_primary_flush(slot0);
   window_hidden = 1;
   if (main_starting) {
     window_to_show = NO;
     main_presented = NO;
   }
-  MBWinSlot *slot0 = win_slot_of(0);
   if (slot0) {
     mb_non_mod_keys_clear(&slot0->physNonModKeys);
     slot0.hitDragActive = NO;
@@ -3554,7 +3596,8 @@ void mb_host_window_show(void) {
   cancel_pending_hide(win_slot_of(0));
   NSWindow *w = win_slot_of(0).win ?: the_view.window;
   if (w && (was_hidden || !w.isVisible || w.isMiniaturized)) {
-    if (window_held && !window_shown) {
+    BOOL revealed_held = (window_held && !window_shown);
+    if (revealed_held) {
       window_shown = YES;
       window_to_show = NO;
       MBWinSlot *slot0 = win_slot_of(0);
@@ -3564,6 +3607,8 @@ void mb_host_window_show(void) {
     }
     bring_back();
     MBWinSlot *slot0 = win_slot_of(0);
+    mac_primary_sync_baseline_on_reveal(slot0);
+    if (revealed_held) mac_primary_capture_initial_normal(slot0);
     if (slot0 && slot0->hitRects.active) mac_apply_slot_mouse_passthrough(slot0, [NSEvent mouseLocation]);
     mac_hit_rects_sync_monitors();
   }
@@ -3630,7 +3675,20 @@ void mb_host_window_set_frame(int32_t wid, double x, double y, double w, double 
   if (!isfinite(x) || !isfinite(y) || !isfinite(w) || !isfinite(h) || w <= 0 || h <= 0) return;
   MBWinSlot *slot = win_slot_of(wid);
   if (!slot || !slot.win || slot.overlay) return;
-  [slot.win setFrame:top_left_to_cocoa(x, y, w, h) display:YES];
+  if (wid == 0 && primary_preserve_unmoved) {
+    BOOL was_restoring = primary_restoring;
+    primary_restoring = YES;
+    [slot.win setFrame:top_left_to_cocoa(x, y, w, h) display:YES];
+    primary_fallback_frame = slot.win.frame;
+    if (!NSEqualRects(slot.win.frame, primary_zoomed_rect)) {
+      primary_zoom_restore_normal = NO;
+      primary_normal_display_id = 0;
+    }
+    mac_primary_clear_relocation();
+    primary_restoring = was_restoring;
+  } else {
+    [slot.win setFrame:top_left_to_cocoa(x, y, w, h) display:YES];
+  }
   if (!slot.embedded && slot->hitRects.active) mac_apply_slot_mouse_passthrough(slot, [NSEvent mouseLocation]);
   [slot.view requestFrame];
 }
@@ -4452,6 +4510,7 @@ static void window_shown_now(void) {
     mb_views_set_window_visible(0, 1);
     if (slot0.activateOnReveal) [NSApp activateIgnoringOtherApps:YES];
   }
+  mac_primary_capture_initial_normal(slot0);
   mac_hit_rects_sync_monitors();
   mac_streams_refilter();
 }
@@ -4899,26 +4958,33 @@ static void role_keep(MBWinSlot *slot, BOOL quitting) {
   }
 }
 
-// The window's minimum held to `screen`'s work area: the screen it is to open on, never the one AppKit last put it on.
-static void role_least(NSWindow *w, NSSize minimum, NSScreen *screen) {
-  NSRect work = screen ? screen.visibleFrame : NSZeroRect;
+// The window's minimum held to `work`: the screen it is to open on, never the one AppKit last put it on.
+static void role_least_in_work(NSWindow *w, NSSize minimum, NSRect work, BOOL has_work) {
   if (minimum.width > 0 || minimum.height > 0) {
-    NSSize limit = screen ? [w contentRectForFrameRect:work].size : minimum;
-    w.contentMinSize = NSMakeSize(fmin(minimum.width, limit.width), fmin(minimum.height, limit.height));
+    NSSize limit = has_work ? [w contentRectForFrameRect:work].size : minimum;
+    w.contentMinSize = NSMakeSize(fmin(minimum.width, fmax(0.0, limit.width)),
+                                  fmin(minimum.height, fmax(0.0, limit.height)));
   }
 }
 
-static void role_fit(NSWindow *w, NSSize minimum, NSScreen *screen) {
-  if (!screen) screen = w.screen ?: NSScreen.mainScreen;
-  NSRect work = screen ? screen.visibleFrame : NSZeroRect;
-  role_least(w, minimum, screen);
-  if (!screen) return;
+static void role_least(NSWindow *w, NSSize minimum, NSScreen *screen) {
+  role_least_in_work(w, minimum, screen ? screen.visibleFrame : NSZeroRect, screen != nil);
+}
+
+static void role_fit_in_work(NSWindow *w, NSSize minimum, NSRect work, BOOL has_work) {
+  role_least_in_work(w, minimum, work, has_work);
+  if (!has_work) return;
   NSRect r = w.frame;
   r.size.width = fmin(work.size.width, fmin(w.maxSize.width, fmax(w.minSize.width, r.size.width)));
   r.size.height = fmin(work.size.height, fmin(w.maxSize.height, fmax(w.minSize.height, r.size.height)));
   r.origin.x = fmax(NSMinX(work), fmin(r.origin.x, NSMaxX(work) - r.size.width));
   r.origin.y = fmax(NSMinY(work), fmin(r.origin.y, NSMaxY(work) - r.size.height));
   if (!NSEqualRects(w.frame, r)) [w setFrame:r display:NO];
+}
+
+static void role_fit(NSWindow *w, NSSize minimum, NSScreen *screen) {
+  if (!screen) screen = w.screen ?: NSScreen.mainScreen;
+  role_fit_in_work(w, minimum, screen ? screen.visibleFrame : NSZeroRect, screen != nil);
 }
 
 // The newest live window of `role` on `screen`: the one a new window of the role cascades from (one on another
@@ -4969,19 +5035,30 @@ static NSScreen *mac_place_fallback_screen(void) {
   return mac_screen_at_cursor();
 }
 
+// Parses the first four finite coordinates (x y w h, with w > 0 and h > 0) of an AppKit saved frame string.
+static BOOL mac_parse_saved_frame(NSString *saved, NSRect *out) {
+  if (!saved.length) return NO;
+  NSScanner *scan = [NSScanner scannerWithString:saved];
+  double v[8];
+  int n = 0;
+  while (n < 8 && [scan scanDouble:&v[n]]) n++;
+  if (n < 4) return NO;
+  for (int i = 0; i < 4; i++)
+    if (!isfinite(v[i])) return NO;
+  if (!(v[2] > 0) || !(v[3] > 0)) return NO;
+  if (!isfinite(v[0] + v[2]) || !isfinite(v[1] + v[3])) return NO;
+  if (out) *out = NSMakeRect(v[0], v[1], v[2], v[3]);
+  return YES;
+}
+
 // The frame AppKit keeps for a role (saveFrameUsingName:'s string: the frame first, then its screen's), in Cocoa
 // coordinates. NO where there is none, or where it is a zoomed window's (a screen's whole visible frame) that old
 // autosave recorded.
 static BOOL mac_role_saved_frame(NSString *role, NSRect *out) {
   NSString *name = [@"MBWindow_" stringByAppendingString:role];
   NSString *saved = [NSUserDefaults.standardUserDefaults stringForKey:[@"NSWindow Frame " stringByAppendingString:name]];
-  if (!saved.length) return NO;
-  NSScanner *scan = [NSScanner scannerWithString:saved];
-  double v[8];
-  int n = 0;
-  while (n < 8 && [scan scanDouble:&v[n]]) n++;
-  if (n < 4 || !(v[2] > 0) || !(v[3] > 0)) return NO;
-  NSRect r = NSMakeRect(v[0], v[1], v[2], v[3]);
+  NSRect r = NSZeroRect;
+  if (!mac_parse_saved_frame(saved, &r)) return NO;
   for (NSScreen *screen in NSScreen.screens)
     if (NSEqualRects(r, screen.visibleFrame)) return NO;
   *out = r;
@@ -4990,8 +5067,966 @@ static BOOL mac_role_saved_frame(NSString *role, NSRect *out) {
 
 static MbPlaceRect mac_place_rect(NSRect r) { return (MbPlaceRect){r.origin.x, r.origin.y, r.size.width, r.size.height}; }
 
-// Centred in `screen`'s work area (never [NSWindow center], which is the main screen's).
-static void mac_center_on(NSWindow *w, NSScreen *screen) {
+// Primary window (`wid == 0`) multi-screen placement persistence. Unlike AppKit's setFrameAutosaveName:, this picks
+// the matching online screen across all screens instead of remapping onto NSScreen.mainScreen, and stores both the
+// normal frame ("n") and optional zoomed frame ("z") atomically in one NSDictionary defaults key while keeping
+// "NSWindow Frame MainWindow" as a legacy migration fallback and secondary mirror.
+#define MB_MAC_PRIMARY_FRAME_KEY @"NSWindow Frame MainWindow"
+#define MB_MAC_PRIMARY_STATE_KEY @"MBWindowPlacement_MainWindow"
+
+static BOOL primary_is_zoomed = NO;
+static NSString *primary_zoomed_frame = nil;
+static NSString *primary_initial_normal_frame = nil;
+static id primary_written_state = nil;
+static BOOL primary_written_has_state = NO;
+static NSString *primary_written_legacy_normal = nil;
+static NSString *primary_written_normal = nil;
+static BOOL primary_written_init = NO;
+static NSRect primary_launch_frame;
+static BOOL primary_launch_zoomed = NO;
+static BOOL primary_local_moved = NO;
+static NSString *primary_frame_key_override = nil;
+static NSString *primary_state_key_override = nil;
+
+static NSDictionary<NSString *, NSString *> *mac_primary_build_state(NSString *normal, NSString *zoomed) {
+  NSMutableDictionary<NSString *, NSString *> *d = [NSMutableDictionary dictionaryWithCapacity:2];
+  if (normal.length) d[@"n"] = [normal copy];
+  if (zoomed.length) d[@"z"] = [zoomed copy];
+  return d.count ? [d copy] : nil;
+}
+
+// Reads authoritative placement from state_key when present; otherwise falls back to legacy normal_key.
+// Once state_key exists (even if malformed), legacy normal_key is never mixed with it.
+static BOOL mac_primary_read_state(NSUserDefaults *ud, NSString *normal_key, NSString *state_key,
+                                   NSString **out_normal, NSString **out_zoomed, id *out_raw_state) {
+  id raw = [ud objectForKey:state_key];
+  if (out_raw_state) *out_raw_state = raw;
+  if (raw != nil) {
+    NSString *n_str = nil;
+    NSString *z_str = nil;
+    if ([raw isKindOfClass:NSDictionary.class]) {
+      NSDictionary *dict = (NSDictionary *)raw;
+      id nv = dict[@"n"];
+      id zv = dict[@"z"];
+      if ([nv isKindOfClass:NSString.class] && [(NSString *)nv length] > 0) n_str = (NSString *)nv;
+      if ([zv isKindOfClass:NSString.class] && [(NSString *)zv length] > 0) z_str = (NSString *)zv;
+    }
+    if (out_normal) *out_normal = n_str;
+    if (out_zoomed) *out_zoomed = z_str;
+    return YES;
+  }
+  NSString *legacy = [ud stringForKey:normal_key];
+  if (out_normal) *out_normal = legacy.length ? legacy : nil;
+  if (out_zoomed) *out_zoomed = nil;
+  return NO;
+}
+
+static void mac_primary_cache_disk_state(BOOL has_state, id raw_state, NSString *normal_str, BOOL normal_valid) {
+  primary_written_has_state = has_state;
+  primary_written_state =
+      (has_state && raw_state) ? ([raw_state conformsToProtocol:@protocol(NSCopying)] ? [raw_state copy] : raw_state)
+                               : nil;
+  primary_written_legacy_normal = (!has_state && normal_str.length) ? [normal_str copy] : nil;
+  primary_written_normal = (normal_valid && normal_str.length) ? [normal_str copy] : nil;
+  primary_written_init = YES;
+}
+
+static BOOL mac_primary_disk_matches_cached(NSUserDefaults *ud, NSString *normal_key, NSString *state_key) {
+  if (!primary_written_init) return NO;
+  NSString *disk_normal = nil;
+  id disk_raw = nil;
+  BOOL disk_has_state = mac_primary_read_state(ud, normal_key, state_key, &disk_normal, NULL, &disk_raw);
+  if (primary_written_has_state) {
+    return disk_has_state && disk_raw && primary_written_state && [disk_raw isEqual:primary_written_state];
+  }
+  if (disk_has_state) return NO;
+  return (!disk_normal && !primary_written_legacy_normal) ||
+         (disk_normal && primary_written_legacy_normal && [disk_normal isEqualToString:primary_written_legacy_normal]);
+}
+
+static BOOL mac_primary_persistent(void) {
+  const char *fk = invar_getenv("INVAR_FRAME");
+  if (fk && strcmp(fk, "none") == 0) return NO;
+  return role_persistent();
+}
+
+static NSString *mac_primary_frame_key(void) { return primary_frame_key_override ?: MB_MAC_PRIMARY_FRAME_KEY; }
+static NSString *mac_primary_state_key(void) { return primary_state_key_override ?: MB_MAC_PRIMARY_STATE_KEY; }
+
+static void mac_primary_cancel_timer(void) {
+  if (primary_save_timer) {
+    [primary_save_timer invalidate];
+    primary_save_timer = nil;
+  }
+}
+
+static void mac_primary_clear_relocation(void) {
+  primary_awaiting_relocation = NO;
+  primary_reloc_count = 0;
+  primary_reloc_deadline = 0.0;
+}
+
+static void mac_primary_sync_baseline_on_reveal(MBWinSlot *slot) {
+  if (!slot || slot.wid != 0 || !slot.win) return;
+  if (!primary_preserve_unmoved && !primary_awaiting_relocation) return;
+  mac_primary_cancel_timer();
+  primary_fallback_frame = slot.win.frame;
+  if (primary_is_zoomed && slot.win.isZoomed) primary_zoomed_rect = slot.win.frame;
+  mac_primary_clear_relocation();
+}
+
+static uint32_t mac_screen_display_id(NSScreen *screen) {
+  if (!screen) return 0;
+  id num = screen.deviceDescription[@"NSScreenNumber"];
+  return [num isKindOfClass:NSNumber.class] ? (uint32_t)[(NSNumber *)num unsignedIntValue] : 0;
+}
+
+static int mac_primary_copy_live_screens(MbPlaceRect stack_b[16], MbPlaceRect stack_w[16],
+                                         uint32_t stack_ids[16], MbPlaceRect **out_b,
+                                         MbPlaceRect **out_w, uint32_t **out_ids) {
+  NSArray<NSScreen *> *screens = NSScreen.screens;
+  NSUInteger n = screens.count;
+  if (n == 0) {
+    *out_b = NULL;
+    *out_w = NULL;
+    if (out_ids) *out_ids = NULL;
+    return 0;
+  }
+  MbPlaceRect *bounds = n <= 16 ? stack_b : (MbPlaceRect *)malloc(n * sizeof(MbPlaceRect));
+  MbPlaceRect *works = n <= 16 ? stack_w : (MbPlaceRect *)malloc(n * sizeof(MbPlaceRect));
+  uint32_t *ids = NULL;
+  if (out_ids) ids = (n <= 16 && stack_ids) ? stack_ids : (uint32_t *)malloc(n * sizeof(uint32_t));
+  if (!bounds || !works || (out_ids && !ids)) {
+    if (bounds && bounds != stack_b) free(bounds);
+    if (works && works != stack_w) free(works);
+    if (ids && ids != stack_ids) free(ids);
+    *out_b = NULL;
+    *out_w = NULL;
+    if (out_ids) *out_ids = NULL;
+    return 0;
+  }
+  for (NSUInteger i = 0; i < n; i++) {
+    bounds[i] = mac_place_rect(screens[i].frame);
+    works[i] = mac_place_rect(screens[i].visibleFrame);
+    if (ids) ids[i] = mac_screen_display_id(screens[i]);
+  }
+  *out_b = bounds;
+  *out_w = works;
+  if (out_ids) *out_ids = ids;
+  return (int)n;
+}
+
+static BOOL mac_place_rect_eq(MbPlaceRect a, MbPlaceRect b) {
+  return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h;
+}
+
+static void mac_primary_record_screen(MbPlaceRect b, MbPlaceRect w, uint32_t display_id, BOOL from_live) {
+  if (!mb_place_rect_ok_finite(b)) return;
+  primary_last_screen_valid = YES;
+  primary_last_screen_from_live = from_live;
+  primary_last_screen_display_id = display_id;
+  primary_last_screen_bounds = b;
+  primary_last_screen_work = mb_place_rect_ok_finite(w) ? w : b;
+}
+
+static BOOL mac_primary_screen_unchanged(const MbPlaceRect *bounds, const MbPlaceRect *works,
+                                         const uint32_t *display_ids, int n) {
+  if (!primary_last_screen_valid || !bounds || n <= 0) return NO;
+  for (int i = 0; i < n; i++) {
+    MbPlaceRect b = bounds[i];
+    MbPlaceRect w = (works && mb_place_rect_ok_finite(works[i])) ? works[i] : b;
+    if (primary_last_screen_display_id != 0 && display_ids && display_ids[i] != primary_last_screen_display_id) {
+      continue;
+    }
+    if (mac_place_rect_eq(b, primary_last_screen_bounds) && mac_place_rect_eq(w, primary_last_screen_work)) {
+      return YES;
+    }
+  }
+  return NO;
+}
+
+__attribute__((unused)) static void mac_primary_reset_state(NSString *frame_key, NSString *state_key) {
+  mac_primary_cancel_timer();
+  primary_restoring = NO;
+  primary_is_zoomed = NO;
+  primary_zoomed_frame = nil;
+  primary_zoomed_rect = NSZeroRect;
+  primary_zoom_restore_normal = NO;
+  primary_normal_display_id = 0;
+  mac_primary_clear_relocation();
+  memset(primary_reloc_bounds, 0, sizeof(primary_reloc_bounds));
+  memset(primary_reloc_works, 0, sizeof(primary_reloc_works));
+  primary_last_screen_valid = NO;
+  primary_last_screen_from_live = NO;
+  primary_last_screen_display_id = 0;
+  primary_last_screen_bounds = (MbPlaceRect){0, 0, 0, 0};
+  primary_last_screen_work = (MbPlaceRect){0, 0, 0, 0};
+  primary_initial_normal_frame = nil;
+  primary_preserve_unmoved = NO;
+  primary_fallback_frame = NSZeroRect;
+  primary_written_state = nil;
+  primary_written_has_state = NO;
+  primary_written_legacy_normal = nil;
+  primary_written_normal = nil;
+  primary_written_init = NO;
+  primary_launch_frame = NSZeroRect;
+  primary_launch_zoomed = NO;
+  primary_local_moved = NO;
+  primary_frame_key_override = [frame_key copy];
+  primary_state_key_override = [state_key copy];
+}
+
+static BOOL mac_primary_rect_fits_in_screens(NSWindow *w, const MbPlaceRect *bounds, const MbPlaceRect *works,
+                                             int n) {
+  if (!w) return NO;
+  if (!bounds || n <= 0) {
+    MbPlaceRect stack_b[16];
+    MbPlaceRect stack_w[16];
+    MbPlaceRect *lb = NULL;
+    MbPlaceRect *lw = NULL;
+    int ln = mac_primary_copy_live_screens(stack_b, stack_w, NULL, &lb, &lw, NULL);
+    if (ln <= 0 || !lb) return NO;
+    BOOL fits = mac_primary_rect_fits_in_screens(w, lb, lw, ln);
+    if (lb != stack_b) free(lb);
+    if (lw != stack_w) free(lw);
+    return fits;
+  }
+  MbPlaceRect w_rect = mac_place_rect(w.frame);
+  int idx = mb_place_pick_saved_screen(w_rect, bounds, works, n);
+  if (idx < 0 || idx >= n) return NO;
+  MbPlaceRect tw = (works && mb_place_rect_ok_finite(works[idx])) ? works[idx] : bounds[idx];
+  if (!mb_place_rect_ok_finite(tw)) return NO;
+  double min_w = isfinite(w.minSize.width) && w.minSize.width > 0 ? w.minSize.width : 0.0;
+  double min_h = isfinite(w.minSize.height) && w.minSize.height > 0 ? w.minSize.height : 0.0;
+  double allow_w = fmax(tw.w, min_w);
+  double allow_h = fmax(tw.h, min_h);
+  return w_rect.x >= tw.x && w_rect.y >= tw.y &&
+         w_rect.x + w_rect.w <= tw.x + allow_w &&
+         w_rect.y + w_rect.h <= tw.y + allow_h;
+}
+
+static BOOL mac_primary_absorb_pending_relocation(MBWinSlot *slot) {
+  if (!primary_awaiting_relocation) return NO;
+  if (!slot || !slot.win) return NO;
+  if ((primary_reloc_deadline > 0.0 && CACurrentMediaTime() >= primary_reloc_deadline) ||
+      [NSEvent pressedMouseButtons] != 0) {
+    mac_primary_clear_relocation();
+    return NO;
+  }
+  NSWindow *w = slot.win;
+  primary_preserve_unmoved = YES;
+  primary_fallback_frame = w.frame;
+  // Keep primary_zoom_restore_normal intact across multi-step relocations where intermediate frames
+  // temporarily report isZoomed == NO; windowShouldZoom: checks w.isZoomed before intercepting.
+  if (primary_is_zoomed && w.isZoomed) {
+    primary_zoomed_rect = w.frame;
+  }
+  const MbPlaceRect *rb = primary_reloc_count > 0 ? primary_reloc_bounds : NULL;
+  const MbPlaceRect *rw = primary_reloc_count > 0 ? primary_reloc_works : NULL;
+  if (mac_primary_rect_fits_in_screens(w, rb, rw, primary_reloc_count)) {
+    mac_primary_clear_relocation();
+  }
+  return YES;
+}
+
+static void mac_primary_handle_screen_parameters_changed_with_screens_ids(MBWinSlot *slot, const MbPlaceRect *bounds,
+                                                                          const MbPlaceRect *works,
+                                                                          const uint32_t *display_ids, int n) {
+  if (!slot || slot.wid != 0 || !slot.win || !mac_primary_persistent()) {
+    mac_primary_cancel_timer();
+    return;
+  }
+  NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+  NSString *disk_normal = nil;
+  NSString *disk_zoomed = nil;
+  id disk_raw = nil;
+  BOOL disk_has_state = mac_primary_read_state(ud, mac_primary_frame_key(), mac_primary_state_key(),
+                                               &disk_normal, &disk_zoomed, &disk_raw);
+  BOOL has_disk_normal = mac_parse_saved_frame(disk_normal, NULL);
+  BOOL has_disk_zoomed = mac_parse_saved_frame(disk_zoomed, NULL);
+  BOOL has_saved = slot.savedFrame.length > 0 || primary_zoomed_frame.length > 0 ||
+                   has_disk_normal || has_disk_zoomed;
+  if (!has_saved) {
+    mac_primary_cancel_timer();
+    return;
+  }
+  if (!primary_preserve_unmoved && !primary_awaiting_relocation &&
+      mac_primary_screen_unchanged(bounds, works, display_ids, n)) {
+    return;
+  }
+  mac_primary_cancel_timer();
+  primary_last_screen_valid = NO;
+  primary_last_screen_from_live = NO;
+  primary_last_screen_display_id = 0;
+  if (!primary_written_init) {
+    mac_primary_cache_disk_state(disk_has_state, disk_raw, disk_normal, has_disk_normal);
+  }
+  NSWindow *w = slot.win;
+  NSRect prev_frame = primary_preserve_unmoved ? primary_fallback_frame
+                                               : (primary_is_zoomed ? primary_zoomed_rect : slot.normalFrame);
+  BOOL already_moved = (!NSIsEmptyRect(prev_frame) && !NSEqualRects(w.frame, prev_frame));
+  primary_preserve_unmoved = YES;
+  primary_fallback_frame = w.frame;
+  if (primary_is_zoomed && w.isZoomed) {
+    primary_zoomed_rect = w.frame;
+  }
+  BOOL in_fs = slot.fullScreenOn || slot.fullScreenEntering || slot.fullScreenExiting || window_is_full_screen(w);
+  BOOL should_await = NO;
+  if (n > 0 && bounds) {
+    if (in_fs) {
+      int w_idx = mb_place_pick_saved_screen(mac_place_rect(w.frame), bounds, works, n);
+      should_await = (w_idx < 0);
+    } else {
+      BOOL fits_now = mac_primary_rect_fits_in_screens(w, bounds, works, n);
+      should_await = (!fits_now || !already_moved);
+    }
+  }
+  if (should_await) {
+    primary_awaiting_relocation = YES;
+    primary_reloc_deadline = CACurrentMediaTime() + 1.0;
+    if (n <= 16) {
+      memcpy(primary_reloc_bounds, bounds, (size_t)n * sizeof(MbPlaceRect));
+      memcpy(primary_reloc_works, works ? works : bounds, (size_t)n * sizeof(MbPlaceRect));
+      primary_reloc_count = n;
+    } else {
+      primary_reloc_count = 0;
+    }
+  } else {
+    mac_primary_clear_relocation();
+  }
+}
+
+__attribute__((unused)) static void mac_primary_handle_screen_parameters_changed_with_screens(
+    MBWinSlot *slot, const MbPlaceRect *bounds, const MbPlaceRect *works, int n) {
+  mac_primary_handle_screen_parameters_changed_with_screens_ids(slot, bounds, works, NULL, n);
+}
+
+static void mac_primary_handle_screen_parameters_changed(MBWinSlot *slot) {
+  MbPlaceRect stack_b[16];
+  MbPlaceRect stack_w[16];
+  uint32_t stack_ids[16];
+  MbPlaceRect *bounds = NULL;
+  MbPlaceRect *works = NULL;
+  uint32_t *ids = NULL;
+  int n = mac_primary_copy_live_screens(stack_b, stack_w, stack_ids, &bounds, &works, &ids);
+  mac_primary_handle_screen_parameters_changed_with_screens_ids(slot, bounds, works, ids, n);
+  if (bounds && bounds != stack_b) free(bounds);
+  if (works && works != stack_w) free(works);
+  if (ids && ids != stack_ids) free(ids);
+}
+
+static BOOL mac_primary_should_zoom_with_screens_ids(MBWinSlot *slot, NSWindow *window, NSRect newFrame,
+                                                     const MbPlaceRect *bounds, const MbPlaceRect *works,
+                                                     const uint32_t *display_ids, int n,
+                                                     MbPlaceRect fb_bounds, MbPlaceRect fb_work) {
+  if (!(slot && slot.wid == 0 && !primary_restoring)) return YES;
+  mac_primary_clear_relocation();
+  if (!window.isZoomed && primary_save_timer) {
+    mac_primary_flush(slot);
+  }
+  if (!primary_zoom_restore_normal) return YES;
+  uint32_t saved_norm_id = primary_normal_display_id;
+  primary_zoom_restore_normal = NO;
+  primary_normal_display_id = 0;
+  if (!window.isZoomed || (!NSIsEmptyRect(primary_zoomed_rect) && !NSEqualRects(window.frame, primary_zoomed_rect)))
+    return YES;
+  NSRect saved_normal_ns = NSZeroRect;
+  BOOL has_saved = mac_parse_saved_frame(slot.savedFrame, &saved_normal_ns);
+  if (!has_saved && NSIsEmptyRect(slot.normalFrame)) return YES;
+
+  double lw = isfinite(window.minSize.width) && window.minSize.width > 0 ? window.minSize.width : 0.0;
+  double lh = isfinite(window.minSize.height) && window.minSize.height > 0 ? window.minSize.height : 0.0;
+  double max_w = (isfinite(window.maxSize.width) && window.maxSize.width > 0) ? window.maxSize.width : 0.0;
+  double max_h = (isfinite(window.maxSize.height) && window.maxSize.height > 0) ? window.maxSize.height : 0.0;
+  MbPlaceRect fb_w = mb_place_rect_ok_finite(fb_work) ? fb_work : fb_bounds;
+  NSRect target = NSZeroRect;
+  BOOL normal_offline = NO;
+
+  if (has_saved) {
+    MbPlaceRect saved_normal_p = mac_place_rect(saved_normal_ns);
+    int idx = -1;
+    if (saved_norm_id != 0 && display_ids && n > 0) {
+      for (int i = 0; i < n; i++) {
+        if (display_ids[i] == saved_norm_id) {
+          idx = i;
+          break;
+        }
+      }
+    } else if (bounds && n > 0) {
+      idx = mb_place_pick_saved_screen(saved_normal_p, bounds, works, n);
+    }
+    if (idx >= 0 && idx < n) {
+      MbPlaceRect work = (works && mb_place_rect_ok_finite(works[idx])) ? works[idx] : bounds[idx];
+      if (!mb_place_rect_ok_finite(work)) return YES;
+      if (setup_min_w > 0 || setup_min_h > 0) {
+        role_least_in_work(window, NSMakeSize(setup_min_w, setup_min_h),
+                           NSMakeRect(work.x, work.y, work.w, work.h), YES);
+        lw = isfinite(window.minSize.width) && window.minSize.width > 0 ? window.minSize.width : 0.0;
+        lh = isfinite(window.minSize.height) && window.minSize.height > 0 ? window.minSize.height : 0.0;
+      }
+      MbPlaceRect r = mb_place_hold(saved_normal_p, work, lw, lh);
+      if (max_w > 0.0 && r.w > max_w) r.w = max_w;
+      if (max_h > 0.0 && r.h > max_h) r.h = max_h;
+      r = mb_place_hold(r, work, lw, lh);
+      target = NSMakeRect(round(r.x), round(r.y), r.w, r.h);
+      normal_offline = NO;
+    } else {
+      if (!mb_place_rect_ok_finite(fb_w)) return YES;
+      MbPlaceRect cand = {0.0, 0.0, saved_normal_p.w, saved_normal_p.h};
+      MbPlaceRect r = mb_place_hold(cand, fb_w, lw, lh);
+      if (max_w > 0.0 && r.w > max_w) r.w = max_w;
+      if (max_h > 0.0 && r.h > max_h) r.h = max_h;
+      r = mb_place_hold(r, fb_w, lw, lh);
+      r.x = fb_w.x + (fb_w.w - r.w) / 2.0;
+      r.y = fb_w.y + (fb_w.h - r.h) / 2.0;
+      target = NSMakeRect(round(r.x), round(r.y), r.w, r.h);
+      normal_offline = YES;
+    }
+  } else {
+    if (!mb_place_rect_ok_finite(fb_w)) return YES;
+    MbPlaceRect r = mb_place_hold(mac_place_rect(slot.normalFrame), fb_w, lw, lh);
+    if (max_w > 0.0 && r.w > max_w) r.w = max_w;
+    if (max_h > 0.0 && r.h > max_h) r.h = max_h;
+    r = mb_place_hold(r, fb_w, lw, lh);
+    target = NSMakeRect(round(r.x), round(r.y), r.w, r.h);
+    normal_offline = NO;
+  }
+
+  if (normal_offline && (NSIsEmptyRect(target) || NSEqualRects(target, window.frame)) &&
+      !NSIsEmptyRect(newFrame) && !NSEqualRects(newFrame, window.frame)) {
+    target = newFrame;
+  }
+  if (NSIsEmptyRect(target) || NSEqualRects(target, window.frame)) return YES;
+  if (!normal_offline) {
+    if (NSEqualRects(newFrame, target)) return YES;
+    [window setFrame:target display:YES animate:window.isVisible];
+    return NO;
+  }
+
+  BOOL was_restoring = primary_restoring;
+  primary_restoring = YES;
+  [window setFrame:target display:YES animate:window.isVisible];
+  primary_restoring = was_restoring;
+  primary_is_zoomed = NO;
+  primary_zoomed_frame = nil;
+  primary_zoomed_rect = NSZeroRect;
+  if (mac_primary_persistent()) {
+    NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+    NSString *normal_key = mac_primary_frame_key();
+    NSString *state_key = mac_primary_state_key();
+    if (mac_primary_disk_matches_cached(ud, normal_key, state_key)) {
+      NSString *keep_normal = slot.savedFrame.length ? slot.savedFrame : primary_written_normal;
+      NSDictionary<NSString *, NSString *> *next_state = mac_primary_build_state(keep_normal, nil);
+      if (next_state) {
+        [ud setObject:next_state forKey:state_key];
+        mac_primary_cache_disk_state(YES, next_state, keep_normal, keep_normal.length > 0);
+      }
+    }
+  }
+  slot.savedFrame = nil;
+  slot.normalFrame = NSZeroRect;
+  slot.normalContentSize = NSZeroSize;
+  primary_preserve_unmoved = YES;
+  primary_fallback_frame = window.frame;
+  mac_primary_clear_relocation();
+  return NO;
+}
+
+__attribute__((unused)) static BOOL mac_primary_should_zoom_with_screens(
+    MBWinSlot *slot, NSWindow *window, NSRect newFrame, const MbPlaceRect *bounds, const MbPlaceRect *works, int n,
+    MbPlaceRect fb_bounds, MbPlaceRect fb_work) {
+  return mac_primary_should_zoom_with_screens_ids(slot, window, newFrame, bounds, works, NULL, n, fb_bounds, fb_work);
+}
+
+static void mac_primary_capture_initial_normal(MBWinSlot *slot) {
+  if (!slot || slot.wid != 0 || !slot.win || !mac_primary_persistent() || primary_restoring) return;
+  if (primary_is_zoomed || primary_preserve_unmoved) return;
+  NSWindow *w = slot.win;
+  if (slot.savedFrame.length) return;
+  if (w.isZoomed || window_is_full_screen(w) || w.isMiniaturized || NSIsEmptyRect(w.frame)) return;
+  if (NSIsEmptyRect(primary_launch_frame)) {
+    primary_launch_frame = w.frame;
+    primary_launch_zoomed = w.isZoomed;
+    primary_local_moved = NO;
+  }
+  NSString *saved = w.stringWithSavedFrame;
+  if (saved.length) primary_initial_normal_frame = [saved copy];
+}
+
+static BOOL mac_primary_can_observe(MBWinSlot *slot) {
+  if (!slot || slot.wid != 0 || !slot.win || !mac_primary_persistent() || primary_restoring) return NO;
+  NSWindow *w = slot.win;
+  if (slot.closing || slot.fullScreenOn || slot.fullScreenEntering || slot.fullScreenExiting ||
+      slot.hideAfterFullScreenExit || window_is_full_screen(w) || w.inLiveResize || w.isMiniaturized ||
+      NSIsEmptyRect(w.frame))
+    return NO;
+  if (!w.isVisible || first_put_away || first_putting_away || window_hidden || (window_held && !window_shown))
+    return NO;
+  return YES;
+}
+
+static BOOL mac_primary_snapshot(MBWinSlot *slot) {
+  if (!mac_primary_can_observe(slot)) return NO;
+  if (mac_primary_absorb_pending_relocation(slot)) return NO;
+  if (primary_last_screen_valid && primary_last_screen_from_live) {
+    MbPlaceRect stack_b[16];
+    MbPlaceRect stack_w[16];
+    uint32_t stack_ids[16];
+    MbPlaceRect *live_b = NULL;
+    MbPlaceRect *live_w = NULL;
+    uint32_t *live_ids = NULL;
+    int live_n = mac_primary_copy_live_screens(stack_b, stack_w, stack_ids, &live_b, &live_w, &live_ids);
+    BOOL unchanged = (live_n > 0) ? mac_primary_screen_unchanged(live_b, live_w, live_ids, live_n) : YES;
+    if (!unchanged) {
+      mac_primary_handle_screen_parameters_changed_with_screens_ids(slot, live_b, live_w, live_ids, live_n);
+      if (live_b && live_b != stack_b) free(live_b);
+      if (live_w && live_w != stack_w) free(live_w);
+      if (live_ids && live_ids != stack_ids) free(live_ids);
+      return NO;
+    }
+    if (live_b && live_b != stack_b) free(live_b);
+    if (live_w && live_w != stack_w) free(live_w);
+    if (live_ids && live_ids != stack_ids) free(live_ids);
+  }
+  NSWindow *w = slot.win;
+  if (primary_preserve_unmoved) {
+    if (NSEqualRects(w.frame, primary_fallback_frame)) return NO;
+    primary_preserve_unmoved = NO;
+    primary_local_moved = YES;
+  }
+  if (!primary_local_moved) {
+    BOOL moved_from_launch = NSIsEmptyRect(primary_launch_frame) ||
+                             !NSEqualRects(w.frame, primary_launch_frame) ||
+                             (w.isZoomed != primary_launch_zoomed);
+    if (!moved_from_launch) return NO;
+    primary_local_moved = YES;
+  }
+  NSString *saved = w.stringWithSavedFrame;
+  if (!saved.length) return NO;
+  // Deliberately trust AppKit's w.isZoomed (plus the unchanged zoomed rect guard below) rather than guessing
+  // macOS 15+ 8pt-inset tiling by pixel margins, so manually enlarged windows are never forced to 0pt on relaunch.
+  BOOL zoomed = w.isZoomed || (primary_is_zoomed && !NSIsEmptyRect(primary_zoomed_rect) &&
+                               NSEqualRects(w.frame, primary_zoomed_rect));
+  if (zoomed) {
+    if (!slot.savedFrame.length && primary_initial_normal_frame.length)
+      slot.savedFrame = [primary_initial_normal_frame copy];
+    primary_is_zoomed = YES;
+    primary_zoomed_frame = [saved copy];
+    primary_zoomed_rect = w.frame;
+    if ((!primary_last_screen_valid || primary_last_screen_from_live) && w.screen) {
+      mac_primary_record_screen(mac_place_rect(w.screen.frame), mac_place_rect(w.screen.visibleFrame),
+                                mac_screen_display_id(w.screen), YES);
+    }
+    return YES;
+  }
+  slot.normalFrame = w.frame;
+  slot.normalContentSize = [w contentRectForFrameRect:w.frame].size;
+  slot.savedFrame = [saved copy];
+  primary_is_zoomed = NO;
+  primary_zoomed_frame = nil;
+  primary_zoomed_rect = NSZeroRect;
+  primary_zoom_restore_normal = NO;
+  primary_normal_display_id = 0;
+  if ((!primary_last_screen_valid || primary_last_screen_from_live) && w.screen) {
+    mac_primary_record_screen(mac_place_rect(w.screen.frame), mac_place_rect(w.screen.visibleFrame),
+                              mac_screen_display_id(w.screen), YES);
+  }
+  return YES;
+}
+
+static void mac_primary_write_defaults(MBWinSlot *slot) {
+  if (!slot || slot.wid != 0 || !mac_primary_persistent()) return;
+  if (primary_preserve_unmoved) return;
+  if (!primary_local_moved && !NSIsEmptyRect(primary_launch_frame)) return;
+  NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+  NSString *normal_key = mac_primary_frame_key();
+  NSString *state_key = mac_primary_state_key();
+  if (!primary_written_init) {
+    NSString *disk_normal = nil;
+    id disk_raw = nil;
+    BOOL disk_has_state = mac_primary_read_state(ud, normal_key, state_key, &disk_normal, NULL, &disk_raw);
+    mac_primary_cache_disk_state(disk_has_state, disk_raw, disk_normal, mac_parse_saved_frame(disk_normal, NULL));
+  }
+  BOOL want_zoomed = (primary_is_zoomed && primary_zoomed_frame.length > 0);
+  NSString *want_normal = slot.savedFrame.length ? slot.savedFrame : nil;
+  if (!want_zoomed && !want_normal) return;
+  if (want_zoomed && !want_normal && !mac_primary_disk_matches_cached(ud, normal_key, state_key)) return;
+  NSString *pair_normal = want_zoomed ? (want_normal ?: primary_written_normal) : want_normal;
+  NSDictionary<NSString *, NSString *> *want_state =
+      mac_primary_build_state(pair_normal, want_zoomed ? primary_zoomed_frame : nil);
+  if (!want_state) return;
+  if (primary_written_has_state && primary_written_state && [want_state isEqual:primary_written_state]) {
+    return;
+  }
+  if (want_normal && ![[ud stringForKey:normal_key] isEqualToString:want_normal]) {
+    [ud setObject:want_normal forKey:normal_key];
+  }
+  [ud setObject:want_state forKey:state_key];
+  mac_primary_cache_disk_state(YES, want_state, pair_normal, pair_normal.length > 0);
+}
+
+static void mac_primary_schedule_save(MBWinSlot *slot) {
+  if (!slot || slot.wid != 0 || !slot.win || !mac_primary_persistent() || primary_restoring) return;
+  if (primary_awaiting_relocation && !slot.closing && !slot.fullScreenOn && !slot.fullScreenEntering &&
+      !slot.fullScreenExiting && !slot.hideAfterFullScreenExit && !window_is_full_screen(slot.win) &&
+      !slot.win.inLiveResize && !NSIsEmptyRect(slot.win.frame)) {
+    if (mac_primary_absorb_pending_relocation(slot)) return;
+  }
+  if (!mac_primary_can_observe(slot)) return;
+  if (mac_primary_absorb_pending_relocation(slot)) return;
+  mac_primary_cancel_timer();
+  __weak MBWinSlot *weak_slot = slot;
+  NSTimer *timer = [NSTimer timerWithTimeInterval:0.2
+                                          repeats:NO
+                                            block:^(NSTimer *t) {
+                                              if (primary_save_timer == t) primary_save_timer = nil;
+                                              MBWinSlot *s = weak_slot;
+                                              if (s && mac_primary_snapshot(s)) mac_primary_write_defaults(s);
+                                            }];
+  primary_save_timer = timer;
+  [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
+}
+
+static void mac_primary_flush(MBWinSlot *slot) {
+  mac_primary_cancel_timer();
+  if (!slot || slot.wid != 0 || !mac_primary_persistent()) return;
+  (void)mac_primary_snapshot(slot);
+  mac_primary_write_defaults(slot);
+}
+
+static int mac_primary_restore_window_with_screens_ids(MBWinSlot *slot, const MbPlaceRect *bounds,
+                                                       const MbPlaceRect *works, const uint32_t *display_ids, int n,
+                                                       MbPlaceRect fb_bounds, MbPlaceRect fb_work,
+                                                       double min_w, double min_h,
+                                                       NSString *frame_key, NSString *state_key) {
+  if (!slot || slot.wid != 0 || !slot.win || !mac_primary_persistent()) return 0;
+  NSWindow *w = slot.win;
+  NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+  NSString *normal_key = frame_key.length ? frame_key : MB_MAC_PRIMARY_FRAME_KEY;
+  NSString *skey = state_key.length ? state_key : MB_MAC_PRIMARY_STATE_KEY;
+  NSString *saved_normal_str = nil;
+  NSString *saved_zoomed_str = nil;
+  id raw_state = nil;
+  BOOL has_state = mac_primary_read_state(ud, normal_key, skey, &saved_normal_str, &saved_zoomed_str, &raw_state);
+  NSRect saved_normal_ns = NSZeroRect;
+  NSRect saved_zoomed_ns = NSZeroRect;
+  BOOL has_normal = mac_parse_saved_frame(saved_normal_str, &saved_normal_ns);
+  BOOL has_zoomed = mac_parse_saved_frame(saved_zoomed_str, &saved_zoomed_ns);
+  MbPlaceRect saved_normal_p = mac_place_rect(saved_normal_ns);
+  MbPlaceRect saved_zoomed_p = mac_place_rect(saved_zoomed_ns);
+
+  double default_w = w.frame.size.width;
+  double default_h = w.frame.size.height;
+  double least_w = isfinite(w.minSize.width) && w.minSize.width > 0 ? w.minSize.width : 0.0;
+  double least_h = isfinite(w.minSize.height) && w.minSize.height > 0 ? w.minSize.height : 0.0;
+  MbPlaceRect at;
+  int out_screen = -1;
+  int how = mb_place_restore_primary(has_normal ? 1 : 0, saved_normal_p,
+                                     has_zoomed ? 1 : 0, saved_zoomed_p,
+                                     bounds, works, n, fb_bounds, fb_work, default_w, default_h, least_w, least_h,
+                                     &at, &out_screen);
+  mac_primary_cache_disk_state(has_state, raw_state, saved_normal_str, has_normal);
+  mac_primary_clear_relocation();
+  primary_normal_display_id = 0;
+  if (how == 0) {
+    primary_last_screen_valid = NO;
+    primary_last_screen_from_live = NO;
+    primary_last_screen_display_id = 0;
+    slot.normalFrame = NSZeroRect;
+    slot.normalContentSize = NSZeroSize;
+    slot.savedFrame = nil;
+    primary_is_zoomed = NO;
+    primary_zoomed_frame = nil;
+    primary_zoomed_rect = NSZeroRect;
+    primary_zoom_restore_normal = NO;
+    if (!has_normal && has_zoomed && mb_place_rect_ok_finite(at)) {
+      MbPlaceRect target_work_p = mb_place_rect_ok_finite(fb_work) ? fb_work : fb_bounds;
+      if (mb_place_rect_ok_finite(target_work_p)) {
+        NSRect target_work = NSMakeRect(target_work_p.x, target_work_p.y, target_work_p.w, target_work_p.h);
+        primary_restoring = YES;
+        role_least_in_work(w, NSMakeSize(min_w, min_h), target_work, YES);
+        double lw = isfinite(w.minSize.width) && w.minSize.width > 0 ? w.minSize.width : 0.0;
+        double lh = isfinite(w.minSize.height) && w.minSize.height > 0 ? w.minSize.height : 0.0;
+        at = mb_place_hold(at, target_work_p, lw, lh);
+        if (mb_place_rect_ok_finite(at)) {
+          at.x = target_work_p.x + (target_work_p.w - at.w) / 2.0;
+          at.y = target_work_p.y + (target_work_p.h - at.h) / 2.0;
+          [w setFrame:NSMakeRect(round(at.x), round(at.y), at.w, at.h) display:NO];
+          role_fit_in_work(w, NSMakeSize(min_w, min_h), target_work, YES);
+        }
+        primary_restoring = NO;
+      }
+    }
+    primary_preserve_unmoved = (has_normal || has_zoomed);
+    primary_fallback_frame = primary_preserve_unmoved ? w.frame : NSZeroRect;
+    primary_launch_frame = w.frame;
+    primary_launch_zoomed = w.isZoomed;
+    primary_local_moved = NO;
+    return 0;
+  }
+
+  MbPlaceRect target_work_p;
+  if (out_screen >= 0 && out_screen < n) {
+    target_work_p = (works && mb_place_rect_ok_finite(works[out_screen])) ? works[out_screen] : bounds[out_screen];
+  } else {
+    target_work_p = mb_place_rect_ok_finite(fb_work) ? fb_work : fb_bounds;
+  }
+  BOOL has_target_work = mb_place_rect_ok_finite(target_work_p);
+  NSRect target_work = has_target_work ? NSMakeRect(target_work_p.x, target_work_p.y, target_work_p.w, target_work_p.h)
+                                       : NSZeroRect;
+  if (!has_target_work || !mb_place_rect_ok_finite(at)) {
+    primary_last_screen_valid = NO;
+    primary_last_screen_from_live = NO;
+    primary_last_screen_display_id = 0;
+    primary_is_zoomed = NO;
+    primary_zoomed_frame = nil;
+    primary_zoomed_rect = NSZeroRect;
+    primary_zoom_restore_normal = NO;
+    primary_preserve_unmoved = (has_normal || has_zoomed);
+    primary_fallback_frame = primary_preserve_unmoved ? w.frame : NSZeroRect;
+    primary_launch_frame = w.frame;
+    primary_launch_zoomed = w.isZoomed;
+    primary_local_moved = NO;
+    primary_restoring = NO;
+    return 0;
+  }
+
+  primary_restoring = YES;
+  role_least_in_work(w, NSMakeSize(min_w, min_h), target_work, has_target_work);
+  double lw = isfinite(w.minSize.width) && w.minSize.width > 0 ? w.minSize.width : 0.0;
+  double lh = isfinite(w.minSize.height) && w.minSize.height > 0 ? w.minSize.height : 0.0;
+  at = mb_place_hold(at, target_work_p, lw, lh);
+  if (how == 3) {
+    at.x = target_work_p.x + (target_work_p.w - at.w) / 2.0;
+    at.y = target_work_p.y + (target_work_p.h - at.h) / 2.0;
+  }
+  if (!mb_place_rect_ok_finite(at)) {
+    primary_last_screen_valid = NO;
+    primary_last_screen_from_live = NO;
+    primary_last_screen_display_id = 0;
+    primary_is_zoomed = NO;
+    primary_zoomed_frame = nil;
+    primary_zoomed_rect = NSZeroRect;
+    primary_zoom_restore_normal = NO;
+    primary_preserve_unmoved = (has_normal || has_zoomed);
+    primary_fallback_frame = primary_preserve_unmoved ? w.frame : NSZeroRect;
+    primary_launch_frame = w.frame;
+    primary_launch_zoomed = w.isZoomed;
+    primary_local_moved = NO;
+    primary_restoring = NO;
+    return 0;
+  }
+
+  if (how == 1) {
+    [w setFrame:NSMakeRect(round(at.x), round(at.y), at.w, at.h) display:NO];
+    role_fit_in_work(w, NSMakeSize(min_w, min_h), target_work, has_target_work);
+    slot.normalFrame = w.frame;
+    slot.normalContentSize = [w contentRectForFrameRect:w.frame].size;
+    slot.savedFrame = [saved_normal_str copy];
+    primary_is_zoomed = NO;
+    primary_zoomed_frame = nil;
+    primary_zoomed_rect = NSZeroRect;
+    primary_zoom_restore_normal = NO;
+    primary_preserve_unmoved = has_zoomed;
+    primary_fallback_frame = has_zoomed ? w.frame : NSZeroRect;
+    if (out_screen >= 0 && out_screen < n) {
+      mac_primary_record_screen(bounds[out_screen], target_work_p, display_ids ? display_ids[out_screen] : 0, NO);
+    }
+  } else if (how == 2) {
+    int norm_idx = has_normal ? mb_place_pick_saved_screen(saved_normal_p, bounds, works, n) : -1;
+    primary_normal_display_id =
+        (has_normal && norm_idx >= 0 && norm_idx < n && display_ids) ? display_ids[norm_idx] : 0;
+    MbPlaceRect restore_p;
+    if (has_normal && norm_idx >= 0 && norm_idx < n) {
+      MbPlaceRect norm_work_p = (works && mb_place_rect_ok_finite(works[norm_idx])) ? works[norm_idx] : bounds[norm_idx];
+      restore_p = mb_place_hold(saved_normal_p, norm_work_p, lw, lh);
+    } else {
+      double want_w = has_normal ? saved_normal_p.w : default_w;
+      double want_h = has_normal ? saved_normal_p.h : default_h;
+      MbPlaceRect cand = {0.0, 0.0, want_w, want_h};
+      restore_p = mb_place_hold(cand, target_work_p, lw, lh);
+      restore_p.x = target_work_p.x + (target_work_p.w - restore_p.w) / 2.0;
+      restore_p.y = target_work_p.y + (target_work_p.h - restore_p.h) / 2.0;
+    }
+    MbPlaceRect prime_p;
+    if (has_normal && norm_idx == out_screen) {
+      prime_p = restore_p;
+    } else {
+      double want_w = has_normal ? saved_normal_p.w : default_w;
+      double want_h = has_normal ? saved_normal_p.h : default_h;
+      MbPlaceRect cand = {0.0, 0.0, want_w, want_h};
+      prime_p = mb_place_hold(cand, target_work_p, lw, lh);
+      prime_p.x = target_work_p.x + (target_work_p.w - prime_p.w) / 2.0;
+      prime_p.y = target_work_p.y + (target_work_p.h - prime_p.h) / 2.0;
+    }
+    NSRect restore_normal = NSMakeRect(round(restore_p.x), round(restore_p.y), restore_p.w, restore_p.h);
+    NSRect prime_normal = NSMakeRect(round(prime_p.x), round(prime_p.y), prime_p.w, prime_p.h);
+    NSRect zoomed_target = NSMakeRect(round(at.x), round(at.y), at.w, at.h);
+    // Seed AppKit's internal _userFrame on the real screen via zoom:, and guard unzoom via windowShouldZoom:toFrame:.
+    [w setFrame:prime_normal display:NO];
+    if (!NSEqualRects(prime_normal, zoomed_target) && w.screen && NSEqualRects(w.screen.visibleFrame, target_work)) {
+      [w zoom:nil];
+    }
+    if (!NSEqualRects(w.frame, zoomed_target)) {
+      [w setFrame:zoomed_target display:NO];
+    }
+    role_fit_in_work(w, NSMakeSize(min_w, min_h), target_work, has_target_work);
+    slot.normalFrame = restore_normal;
+    slot.normalContentSize = [w contentRectForFrameRect:restore_normal].size;
+    slot.savedFrame = has_normal ? [saved_normal_str copy] : nil;
+    primary_is_zoomed = YES;
+    primary_zoomed_frame = [saved_zoomed_str copy];
+    primary_zoomed_rect = w.frame;
+    primary_zoom_restore_normal = YES;
+    primary_preserve_unmoved = YES;
+    primary_fallback_frame = w.frame;
+    if (out_screen >= 0 && out_screen < n) {
+      mac_primary_record_screen(bounds[out_screen], target_work_p, display_ids ? display_ids[out_screen] : 0, NO);
+    }
+  } else {
+    [w setFrame:NSMakeRect(round(at.x), round(at.y), at.w, at.h) display:NO];
+    role_fit_in_work(w, NSMakeSize(min_w, min_h), target_work, has_target_work);
+    slot.normalFrame = NSZeroRect;
+    slot.normalContentSize = NSZeroSize;
+    slot.savedFrame = nil;
+    primary_is_zoomed = NO;
+    primary_zoomed_frame = nil;
+    primary_zoomed_rect = NSZeroRect;
+    primary_zoom_restore_normal = NO;
+    primary_preserve_unmoved = YES;
+    primary_fallback_frame = w.frame;
+    primary_last_screen_valid = NO;
+    primary_last_screen_from_live = NO;
+    primary_last_screen_display_id = 0;
+  }
+  primary_launch_frame = w.frame;
+  primary_launch_zoomed = w.isZoomed;
+  primary_local_moved = NO;
+  primary_restoring = NO;
+  return how;
+}
+
+__attribute__((unused)) static int mac_primary_restore_window_with_screens(
+    MBWinSlot *slot, const MbPlaceRect *bounds, const MbPlaceRect *works, int n, MbPlaceRect fb_bounds,
+    MbPlaceRect fb_work, double min_w, double min_h, NSString *frame_key, NSString *state_key) {
+  return mac_primary_restore_window_with_screens_ids(slot, bounds, works, NULL, n, fb_bounds, fb_work, min_w, min_h,
+                                                     frame_key, state_key);
+}
+
+static int mac_primary_restore_window(MBWinSlot *slot, double min_w, double min_h) {
+  if (!slot || slot.wid != 0 || !slot.win || !mac_primary_persistent()) return 0;
+  MbPlaceRect stack_b[16];
+  MbPlaceRect stack_w[16];
+  uint32_t stack_ids[16];
+  MbPlaceRect *bounds = NULL;
+  MbPlaceRect *works = NULL;
+  uint32_t *ids = NULL;
+  int n = mac_primary_copy_live_screens(stack_b, stack_w, stack_ids, &bounds, &works, &ids);
+  if (n <= 0 || !bounds) return 0;
+  NSScreen *fb = mac_place_fallback_screen() ?: NSScreen.screens.firstObject;
+  MbPlaceRect fb_bounds = fb ? mac_place_rect(fb.frame) : (MbPlaceRect){0, 0, 0, 0};
+  MbPlaceRect fb_work = fb ? mac_place_rect(fb.visibleFrame) : (MbPlaceRect){0, 0, 0, 0};
+  int how = mac_primary_restore_window_with_screens_ids(slot, bounds, works, ids, n, fb_bounds, fb_work, min_w, min_h,
+                                                        mac_primary_frame_key(), mac_primary_state_key());
+  if (primary_last_screen_valid) primary_last_screen_from_live = YES;
+  if (bounds != stack_b) free(bounds);
+  if (works != stack_w) free(works);
+  if (ids && ids != stack_ids) free(ids);
+  return how;
+}
+
+static int mac_primary_prepare_startup(MBWinSlot *slot, double min_w, double min_h) {
+  if (!slot || slot.wid != 0 || !slot.win) return 0;
+  NSWindow *w = slot.win;
+  if (window_center_pending) {
+    window_center_pending = 0;
+    NSScreen *fb = mac_place_fallback_screen();
+    role_least(w, NSMakeSize(min_w, min_h), fb);
+    if (mac_primary_persistent()) {
+      NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+      NSString *saved_normal_str = nil;
+      NSString *saved_zoomed_str = nil;
+      id raw_state = nil;
+      BOOL has_state = mac_primary_read_state(ud, mac_primary_frame_key(), mac_primary_state_key(),
+                                              &saved_normal_str, &saved_zoomed_str, &raw_state);
+      NSRect saved_normal_ns = NSZeroRect;
+      BOOL has_normal = mac_parse_saved_frame(saved_normal_str, &saved_normal_ns);
+      BOOL has_zoomed = mac_parse_saved_frame(saved_zoomed_str, NULL);
+      // Keep the user's saved normal size when centering at startup (never the zoomed size),
+      // clamped before setFrame: so extreme finite values (e.g. 1e100) never reach AppKit.
+      BOOL was_restoring = primary_restoring;
+      primary_restoring = YES;
+      mac_center_on_size(w, fb, has_normal ? saved_normal_ns.size : w.frame.size);
+      role_fit(w, NSMakeSize(min_w, min_h), fb);
+      primary_restoring = was_restoring;
+      mac_primary_cache_disk_state(has_state, raw_state, saved_normal_str, has_normal);
+      slot.normalFrame = NSZeroRect;
+      slot.normalContentSize = NSZeroSize;
+      slot.savedFrame = nil;
+      primary_is_zoomed = NO;
+      primary_zoomed_frame = nil;
+      primary_zoomed_rect = NSZeroRect;
+      primary_zoom_restore_normal = NO;
+      primary_normal_display_id = 0;
+      primary_last_screen_valid = NO;
+      primary_last_screen_from_live = NO;
+      primary_last_screen_display_id = 0;
+      mac_primary_clear_relocation();
+      if (has_normal || has_zoomed) {
+        primary_preserve_unmoved = YES;
+        primary_fallback_frame = w.frame;
+      } else {
+        primary_preserve_unmoved = NO;
+        primary_fallback_frame = NSZeroRect;
+        mac_primary_capture_initial_normal(slot);
+      }
+      primary_launch_frame = w.frame;
+      primary_launch_zoomed = w.isZoomed;
+      primary_local_moved = NO;
+    } else {
+      mac_center_on(w, fb);
+    }
+    return 0;
+  }
+  if (mac_primary_persistent()) {
+    int how = mac_primary_restore_window(slot, min_w, min_h);
+    if (how == 0) mac_primary_capture_initial_normal(slot);
+    return how;
+  }
+  return 0;
+}
+
+static void mac_primary_install_observers(MBWinSlot *slot) {
+  if (!slot || slot.wid != 0 || !slot.win) return;
+  NSWindow *w = slot.win;
+  if (!slot.observers) slot.observers = [NSMutableArray new];
+  __weak MBWinSlot *weak_slot = slot;
+  for (NSNotificationName name in @[ NSWindowWillMoveNotification, NSWindowWillStartLiveResizeNotification ]) {
+    [slot.observers addObject:[[NSNotificationCenter defaultCenter]
+        addObserverForName:name
+                    object:w
+                     queue:nil
+                usingBlock:^(NSNotification *n) {
+                  (void)n;
+                  mac_primary_clear_relocation();
+                }]];
+  }
+  for (NSNotificationName name in @[ NSWindowDidMoveNotification, NSWindowDidResizeNotification,
+                                     NSWindowDidEndLiveResizeNotification ]) {
+    [slot.observers addObject:[[NSNotificationCenter defaultCenter]
+        addObserverForName:name
+                    object:w
+                     queue:nil
+                usingBlock:^(NSNotification *n) {
+                  (void)n;
+                  mac_primary_schedule_save(weak_slot);
+                }]];
+  }
+}
+
+// Centred in `screen`'s work area (never [NSWindow center], which is the main screen's), with `want` clamped
+// before calling setFrame: so extreme finite saved dimensions never reach AppKit.
+static void mac_center_on_size(NSWindow *w, NSScreen *screen, NSSize want) {
   if (!w || !screen) {
     [w center];
     return;
@@ -4999,12 +6034,23 @@ static void mac_center_on(NSWindow *w, NSScreen *screen) {
   MbPlaceIn in = {0};
   in.bounds = mac_place_rect(screen.frame);
   in.work = mac_place_rect(screen.visibleFrame);
-  in.want_w = w.frame.size.width, in.want_h = w.frame.size.height;
-  in.least_w = w.minSize.width, in.least_h = w.minSize.height;
+  in.want_w = isfinite(want.width) && want.width > 0 ? want.width : w.frame.size.width;
+  in.want_h = isfinite(want.height) && want.height > 0 ? want.height : w.frame.size.height;
+  in.least_w = isfinite(w.minSize.width) && w.minSize.width > 0 ? w.minSize.width : 0.0;
+  in.least_h = isfinite(w.minSize.height) && w.minSize.height > 0 ? w.minSize.height : 0.0;
   in.y_up = 1;
   MbPlaceRect r;
   mb_place_window(&in, &r);
+  if (!mb_place_rect_ok_finite(r)) {
+    [w center];
+    return;
+  }
   [w setFrame:NSMakeRect(round(r.x), round(r.y), r.w, r.h) display:NO];
+}
+
+static void mac_center_on(NSWindow *w, NSScreen *screen) {
+  if (!w) return;
+  mac_center_on_size(w, screen, w.frame.size);
 }
 
 static int mac_non_overlay_win_count(void) {
@@ -5943,6 +6989,7 @@ static id mac_screen_params_observer = nil;
 static id mac_power_state_observer = nil;
 
 static void mac_handle_screen_parameters_changed(void) {
+  mac_primary_handle_screen_parameters_changed(win_slot_of(0));
   screen_changed(nil);
   say_system(@{@"display_changed" : @YES});
 }
@@ -6053,6 +7100,8 @@ static void finish_window_hide(NSWindow *w, MBWinSlot *slot, BOOL record_put_awa
 // Space that no longer receives Cmd+W. Exit full screen first and order out only once the exit transition completes.
 static void hide_window_safely(NSWindow *w, MBWinSlot *slot, BOOL record_put_away) {
   if (!w) return;
+  int wid = slot ? slot.wid : win_of(w);
+  if (wid == 0) mac_primary_flush(slot ?: win_slot_of(0));
   BOOL entering = slot && slot.fullScreenEntering;
   BOOL exiting = slot && slot.fullScreenExiting;
   BOOL in_fs = window_is_full_screen(w);
@@ -6074,6 +7123,7 @@ static void hide_window_safely(NSWindow *w, MBWinSlot *slot, BOOL record_put_awa
 
 static void full_screen_will_enter(NSWindow *w) {
   MBWinSlot *slot = slot_of_window(w);
+  if (slot && slot.wid == 0 && primary_save_timer) mac_primary_flush(slot);
   slot.fullScreenEntering = YES;
   slot.fullScreenExiting = NO;
   full_screen_going(w, true);
@@ -6120,6 +7170,7 @@ static void full_screen_did_exit(NSWindow *w) {
     finish_window_hide(w, slot, slot.putAwayAfterFullScreenExit);
   } else {
     mac_apply_slot_level(slot);
+    if (slot.wid == 0) mac_primary_sync_baseline_on_reveal(slot);
   }
 }
 
@@ -6179,6 +7230,11 @@ static void bring_back(void) {
   MBWinSlot *slot = win_slot_of(0);
   NSWindow *w = slot.win ?: the_view.window;
   if (!w) return;
+  // Flush any pending user drag made while already visible before reveal syncs the baseline.
+  if (slot && primary_save_timer && !primary_awaiting_relocation && !window_hidden && !first_put_away &&
+      w.isVisible && !w.isMiniaturized) {
+    mac_primary_flush(slot);
+  }
   // (back in the Dock first, as it left it to the tray: a window ordered front in an Accessory app gets no Dock icon)
   BOOL promoted = mac_tray_promote();
   uint64_t gen = ++front_gen;
@@ -6198,6 +7254,7 @@ static void bring_back(void) {
   window_hidden = 0;
   if (w.isMiniaturized) [w deminiaturize:nil];
   [w makeKeyAndOrderFront:nil];
+  mac_primary_sync_baseline_on_reveal(slot);
   mb_views_set_window_visible(0, 1);
   if (win_slot_of(0) && !win_slot_of(0).embedded && win_slot_of(0)->hitRects.active) {
     mac_apply_slot_mouse_passthrough(win_slot_of(0), [NSEvent mouseLocation]);
@@ -6282,6 +7339,35 @@ static void mac_finish_deferred_quit(void) {
     return NO;
   }
   return YES;
+}
+- (BOOL)windowShouldZoom:(NSWindow *)window toFrame:(NSRect)newFrame {
+  MBWinSlot *slot = slot_of_window(window);
+  if (!(slot && slot.wid == 0 && !primary_restoring)) return YES;
+  mac_primary_clear_relocation();
+  if (!window.isZoomed && primary_save_timer) {
+    mac_primary_flush(slot);
+  }
+  if (!primary_zoom_restore_normal) return YES;
+  MbPlaceRect stack_b[16];
+  MbPlaceRect stack_w[16];
+  uint32_t stack_ids[16];
+  MbPlaceRect *bounds = NULL;
+  MbPlaceRect *works = NULL;
+  uint32_t *ids = NULL;
+  int n = mac_primary_copy_live_screens(stack_b, stack_w, stack_ids, &bounds, &works, &ids);
+  NSScreen *fb = window.screen ?: mac_place_fallback_screen() ?: NSScreen.screens.firstObject;
+  MbPlaceRect fb_bounds = fb ? mac_place_rect(fb.frame) : (MbPlaceRect){0, 0, 0, 0};
+  MbPlaceRect fb_work = fb ? mac_place_rect(fb.visibleFrame) : (MbPlaceRect){0, 0, 0, 0};
+  BOOL allow = mac_primary_should_zoom_with_screens_ids(slot, window, newFrame, bounds, works, ids, n, fb_bounds,
+                                                        fb_work);
+  if (bounds && bounds != stack_b) free(bounds);
+  if (works && works != stack_w) free(works);
+  if (ids && ids != stack_ids) free(ids);
+  return allow;
+}
+- (void)applicationWillHide:(NSNotification *)n {
+  (void)n;
+  if (primary_save_timer) mac_primary_flush(win_slot_of(0));
 }
 - (void)windowWillEnterFullScreen:(NSNotification *)n {
   if ([n.object isKindOfClass:NSWindow.class]) full_screen_will_enter(n.object);
@@ -6436,6 +7522,7 @@ static void tray_panel_shown(MBWinSlot *slot) {
   mac_cancel_quit_fallback_timer();
   mac_pointer_lock_release();
   mac_quitting = YES;
+  mac_primary_flush(win_slot_of(0));
   for (MBWinSlot *slot in win_slots.allValues) role_keep(slot, YES);
   update_apply_at_quit();
 }
@@ -8088,13 +9175,6 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     the_view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     [box addSubview:the_view];
     w.contentView = box;
-    // An app's bundle opens its window where it was last left, its size and place AppKit's to keep in the bundle's
-    // defaults as it moves or is resized (its frame autosave). A run that stands for no one looking at it (scripted,
-    // driven, recorded, settled, latency-measured, a bench's, one taking pictures or told its size: looked_at_run) or
-    // a window of its own (INVAR_WINDOW) keeps the size it is given. Set after the content is in, so the views follow
-    // the restored size.
-    if (in_bundle() && !looked_at_run() && !window_run())
-      [w setFrameAutosaveName:@"MainWindow"];
     // (the first window of the run's: win_use)
     if (!win_slots) {
       win_slots = [NSMutableDictionary new];
@@ -8108,6 +9188,12 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     first.inset = setup_inset != 0;
     first.backOn = back_on_pending;
     win_slot_set(0, first);
+    // An app's bundle restores its primary window across all online screens (without AppKit's setFrameAutosaveName:
+    // remapping onto NSScreen.mainScreen) and protects the normal frame from zoom/full-screen/hidden overwrites.
+    // Runs that stand for no one looking at them (looked_at_run), secondary app windows (INVAR_WINDOW), or
+    // INVAR_FRAME=none skip persistence.
+    mac_primary_prepare_startup(first, setup_min_w, setup_min_h);
+    mac_sync_window_gamut_for_window(w);
     if (first_exclude_capture_said >= 0) (void)mac_apply_exclude_capture(first, first_exclude_capture_said != 0);
     first_exclude_capture_said = -1;
     if (setup_backdrop != 0) mac_apply_backdrop(0, setup_backdrop);
@@ -8157,11 +9243,8 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     // (held: out of sight till the app shows it, mb_host_window_show)
     if (dark_pending >= 0)
       w.appearance = [NSAppearance appearanceNamed:dark_pending ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
-    if (window_center_pending) {
-      window_center_pending = 0;
-      mac_center_on(w, mac_place_fallback_screen());
-    }
     open_main_window(w, accessory);
+    mac_primary_install_observers(first);
     // closed, the program ends (an app's bundle's window is put away instead: MBAppDelegate windowShouldClose)
     w.delegate = app_delegate;
     // (started out of sight with a tray icon given before the run: in the tray, out of the Dock)
@@ -8173,6 +9256,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
                                                     mac_pinch_cancel_view(win_slot_of(0).view ?: the_view, 0);
                                                     mac_pointer_lock_release_window(0, (NSWindow *)n.object);
                                                     mac_stream_window_closed(0);
+                                                    mac_primary_flush(win_slot_of(0));
                                                     exit(0);
                                                   }];
     [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowWillMiniaturizeNotification
@@ -8209,6 +9293,8 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
                                                           slot0.cachedOccVisible = -1;
                                                         }
                                                       }
+                                                      if ([name isEqualToString:NSWindowDidDeminiaturizeNotification])
+                                                        mac_primary_sync_baseline_on_reveal(slot0);
                                                       if ([name isEqualToString:NSWindowDidBecomeKeyNotification] || occVisible)
                                                         clear_stale_sleep_if_active(w);
                                                       if ([name isEqualToString:NSWindowDidDeminiaturizeNotification] || occVisible)
@@ -9439,6 +10525,7 @@ int32_t mb_host_bench_mode(void) {
 void mb_host_exit(int32_t code) {
   mac_quitting = YES;
   if (code != 0) {
+    if ([NSThread isMainThread]) mac_primary_flush(win_slot_of(0));
     exit(code);
   }
   if ([NSThread isMainThread] && mac_in_before_quit) {
@@ -9467,12 +10554,14 @@ void mb_host_exit(int32_t code) {
       if (NSApp && [NSApp isRunning]) {
         MB_MAC_TERMINATE();
       } else {
+        if ([NSThread isMainThread]) mac_primary_flush(win_slot_of(0));
         update_apply_at_quit();
         exit(0);
       }
     });
     return;
   }
+  if ([NSThread isMainThread]) mac_primary_flush(win_slot_of(0));
   update_apply_at_quit();
   exit(0);
 }
