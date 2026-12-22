@@ -483,27 +483,24 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
         Some(by) => by()
         Option::None => ""
       }
-      let lbl = if said_label != "" { said_label } else if label != "" { label } else { hint() }
+      let name = if said_label != "" { said_label } else { label }
+      let prompt = if name == "" || value == "" { hint() } else { "" }
+      let lbl = if name == "" { prompt } else { name }
+      let description = if prompt == lbl { "" } else { prompt }
       let said_val = if secret { "" } else { value }
-      match f.combobox_scope() {
-        Some(cb) => {
-          if (cb.active)() {
-            Some(view::said(
-              .Combobox,
-              label=lbl,
-              value=said_val,
-              expanded=(cb.expanded)(),
-              actions=[.SetText("")],
-              controls?=(cb.controls)(),
-              active_descendant?=(cb.active_descendant)(),
-            ))
-          } else {
-            Some(view::said(.TextField, label=lbl, value=said_val, actions=[.SetText("")]))
-          }
-        }
-        Option::None =>
-        Some(view::said(.TextField, label=lbl, value=said_val, actions=[.SetText("")]))
+      if f.combobox_scope() is Some(cb) && (cb.active)() {
+        return Some(view::said(
+          .Combobox,
+          label=lbl,
+          description=description,
+          value=said_val,
+          expanded=(cb.expanded)(),
+          actions=[.SetText("")],
+          controls?=(cb.controls)(),
+          active_descendant?=(cb.active_descendant)(),
+        ))
       }
+      Some(view::said(.TextField, label=lbl, description=description, value=said_val, actions=[.SetText("")]))
     }))
     // (a press on it: taken as it goes down where the field takes it so, else a tap's as it is let go: tree_field_down)
     .on_press(fn() { tree_field_tapped(id) })
