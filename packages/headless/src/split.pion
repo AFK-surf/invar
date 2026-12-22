@@ -113,6 +113,8 @@ fn split_snap(x : Double, lo : Double, hi : Double, step : Double) -> Double {
 /// by `step` on arrow keys and screen-reader actions, `change` told the new value as it is dragged or stepped. `axis`
 /// chooses whether dragging and arrow keys move horizontally (`d.wx`, ←/→) or vertically (`d.wy`, ↑/↓). `span` gives
 /// the pixel span corresponding to `max - min` when `value` is normalized (default: `max - min`, 1 point per unit).
+/// A horizontal handle increases toward the end of the row (left in RTL). Home, End and screen-reader actions
+/// operate on the value in either direction.
 /// `reset` runs on a double click or double tap without dragging. `look` is given the handle's node and its `Split`
 /// state. The handle's node.
 
@@ -171,7 +173,8 @@ pub fn split(parent : view::View, label : () -> String, value : () -> Double, mi
             Option::None => hi - lo
           }
           if px_span > 0.0 {
-            let delta_val = delta_px / px_span * (hi - lo)
+            let delta = if axis == SplitAxis::Horizontal && rtl_at(None, v) { -delta_px } else { delta_px }
+            let delta_val = delta / px_span * (hi - lo)
             tell(start_val.v + delta_val, step > 0.0)
           }
         }
@@ -195,12 +198,13 @@ pub fn split(parent : view::View, label : () -> String, value : () -> Double, mi
         return false
       }
       let cur = split_clamp(value(), lo, hi)
+      let rtl = axis == SplitAxis::Horizontal && rtl_at(None, v)
       let dec = match axis {
-        SplitAxis::Horizontal => k.code == split_key_left
+        SplitAxis::Horizontal => k.code == (if rtl { split_key_right } else { split_key_left })
         SplitAxis::Vertical => k.code == split_key_up
       }
       let inc = match axis {
-        SplitAxis::Horizontal => k.code == split_key_right
+        SplitAxis::Horizontal => k.code == (if rtl { split_key_left } else { split_key_right })
         SplitAxis::Vertical => k.code == split_key_down
       }
       if dec {
