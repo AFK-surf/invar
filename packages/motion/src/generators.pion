@@ -23,6 +23,8 @@ pub struct GenState {
 /// spring, aimed anew from where it is (`retarget`).
 pub struct Generator {
   priv next_ : (Double) -> GenState
+  // (next_'s value alone: what a way reads each frame, no state made for it)
+  priv place_ : (Double) -> Double
   priv velocity_ : Option[(Double) -> Double]
   priv retarget_ : Option[(Double, Double, Double) -> Unit]
   priv duration_ : Option[Double]
@@ -36,14 +38,21 @@ pub fn Generator::next(self : Generator, t : Double) -> GenState {
 }
 
 ///|
+/// Where it is `t` ms after its start: `next(t).value`, no state made for it.
+pub fn Generator::value_at(self : Generator, t : Double) -> Double {
+  (self.place_)(t)
+}
+
+///|
 /// The duration it knows beforehand (ms; None when it is found by running it: Motion's calculatedDuration).
 pub fn Generator::calculated_duration(self : Generator) -> Option[Double] {
   self.calculated
 }
 
 ///|
-/// Its velocity (per second) at `t` ms: its own where it has one (a spring's, analytic), else over the 5 ms before
-/// (Motion's calcGeneratorVelocity); before it starts, `initial`.
+/// Its velocity (per second) at `t` ms: its own where it has one (a spring's and an inertia's, analytic), else over the
+/// 5 ms about it (as long as Motion's calcGeneratorVelocity takes, before it: centred, what it says is of this moment,
+/// not of 2.5 ms ago), none of them past its ends; before it starts, `initial`.
 pub fn Generator::velocity(self : Generator, t : Double, initial? : Double) -> Double {
   let initial = initial.unwrap_or(0.0)
 
@@ -53,8 +62,13 @@ pub fn Generator::velocity(self : Generator, t : Double, initial? : Double) -> D
   match self.velocity_ {
     Some(v) => v(t)
     Option::None => {
-      let prev = if t - 5.0 > 0.0 { t - 5.0 } else { 0.0 }
-      velocity_per_second(self.next(t).value - self.next(prev).value, t - prev)
+      let prev = dmax(t - 2.5, 0.0)
+      let after = match self.duration_ {
+        // (past its end it is still: as it came there)
+        Some(d) => dmax(dmin(t + 2.5, d), t)
+        Option::None => t + 2.5
+      }
+      velocity_per_second(self.value_at(after) - self.value_at(prev), after - prev)
     }
   }
 }
@@ -354,17 +368,26 @@ pub fn spring_generator(from : Double, to : Double, stiffness? : Double, damping
   } else {
     None
   }
-  let next = fn(t : Double) -> GenState {
-    let current = at(t)
-    let done = if !o.from_duration {
+  let ends = o.duration.unwrap_or(0.0)
+  let done_at = fn(t : Double, current : Double) -> Bool {
+    if !o.from_duration {
       seconds_to_ms(vel(t)).abs() <= s.rest_speed && (s.target - current).abs() <= s.rest_delta
     } else {
-      t >= collections::opt_unwrap(o.duration)
+      t >= ends
     }
+  }
+  let place = fn(t : Double) -> Double {
+    let current = at(t)
+    if done_at(t, current) { s.target } else { current }
+  }
+  let next = fn(t : Double) -> GenState {
+    let current = at(t)
+    let done = done_at(t, current)
     GenState::{ done, value: if done { s.target } else { current } }
   }
   Generator::{
     next_: next,
+    place_: place,
     velocity_: Some(fn(t) { seconds_to_ms(vel(t)) }),
     retarget_: Some(fn(from, to, v) {
       s.target = to
@@ -393,17 +416,11 @@ pub fn spring_visual(visual_duration? : Double, bounce? : Double) -> Generator {
 // ── inertia ─────────────────────────────────────────────────────────────
 
 ///|
-struct InertiaNow {
-  mut done : Bool
-  mut value : Double
-  mut reached : Option[Double]
-  mut spring : Option[Generator]
-}
-
-///|
 /// A decay from `from` (Motion's inertia): it goes `power` × `velocity` (per second) further, closing in on that by
 /// e^(−t/time_constant), the target `modify_target`'s of where it would end; done within `rest_delta`. Past `min` or
-/// `max` a spring (`bounce_stiffness`, `bounce_damping`) takes it to the nearer of them, from its speed there.
+/// `max` a spring (`bounce_stiffness`, `bounce_damping`) takes it to the nearer of them, from its speed there: from the
+/// very moment it gets there, worked out from the decay (Motion's takes it at the first frame it is asked past it, so
+/// where its frames fall), so it is in one place at one time whatever moments it is asked at, in any order.
 pub fn inertia_generator(from : Double, velocity? : Double, power? : Double, time_constant? : Double, bounce_damping? : Double, bounce_stiffness? : Double, modify_target? : (Double) -> Double, min? : Double, max? : Double, rest_delta? : Double, rest_speed? : Double) -> Generator {
   let velocity = velocity.unwrap_or(0.0)
   let power = power.unwrap_or(0.8)
@@ -412,7 +429,6 @@ pub fn inertia_generator(from : Double, velocity? : Double, power? : Double, tim
   let bounce_stiffness = bounce_stiffness.unwrap_or(500.0)
   let rest_delta = rest_delta.unwrap_or(0.5)
 
-  let state : InertiaNow = InertiaNow::{ done: false, value: from, reached: Option::None, spring: Option::None }
   let out_of_bounds = fn(v : Double) {
     (match min {
       Some(m) => v < m
@@ -443,39 +459,56 @@ pub fn inertia_generator(from : Double, velocity? : Double, power? : Double, tim
   }
   let amp = amplitude
   let calc_delta = fn(t : Double) { -amp * dmath::exp(-t / time_constant) }
-  let apply_friction = fn(t : Double) {
+  let delta_speed = fn(t : Double) { -calc_delta(t) / time_constant * 1000.0 }
+  // (what it is caught by: when, and the spring from there to the bound it goes past; as far as its rest at the
+  // latest, where it would come to rest a hair past one)
+  let caught : Option[(Double, Generator)] = {
+    let at = fn(r : Double, value : Double, bound : Double) {
+      Some((r, spring_generator(value, bound, velocity=delta_speed(r), damping=bounce_damping, stiffness=bounce_stiffness, rest_delta=rest_delta, rest_speed?=rest_speed)))
+    }
+    if out_of_bounds(from) {
+      at(0.0, from, nearest(from))
+    } else if out_of_bounds(target) {
+      let bound = match max {
+        Some(m) if target > m => m
+        _ => min.unwrap_or(target)
+      }
+      // (target - amp·e^(-t/τ) is at the bound; is within rest_delta of the target)
+      let there = time_constant * dmath::ln(amp / (target - bound))
+      let rests = if rest_delta > 0.0 { time_constant * dmath::ln(amp.abs() / rest_delta) } else { there }
+      if rests < there {
+        let r = dmax(rests, 0.0)
+        at(r, target + calc_delta(r), bound)
+      } else {
+        at(dmax(there, 0.0), bound, bound)
+      }
+    } else {
+      Option::None
+    }
+  }
+  let decay = fn(t : Double) -> Double {
     let delta = calc_delta(t)
-    state.done = delta.abs() <= rest_delta
-    state.value = if state.done { target } else { target + delta }
+    if delta.abs() <= rest_delta { target } else { target + delta }
   }
-  let check_catch = fn(t : Double) {
-    if !out_of_bounds(state.value) {
-      return
-    }
-    state.reached = Some(t)
-    // the friction curve is target + calc_delta(t): its derivative −calc_delta(t) / time_constant per ms
-    state.spring = Some(spring_generator(state.value, nearest(state.value), velocity=-calc_delta(t) / time_constant * 1000.0, damping=bounce_damping, stiffness=bounce_stiffness, rest_delta=rest_delta, rest_speed?=rest_speed),)
-  }
-  check_catch(0.0)
-  let next = fn(t : Double) -> GenState {
-    // the friction resolved once a frame, to see whether a spring takes over
-    let mut updated = false
-    if state.spring is Option::None && state.reached is Option::None {
-      updated = true
-      apply_friction(t)
-      check_catch(t)
-    }
-    match (state.reached, state.spring) {
-      (Some(r), Some(sp)) if t >= r => sp.next(t - r)
-      _ => {
-        if !updated {
-          apply_friction(t)
-        }
-        GenState::{ done: state.done, value: state.value }
+  // (its own derivative)
+  let decay_speed = fn(t : Double) -> Double { if calc_delta(t).abs() <= rest_delta { 0.0 } else { delta_speed(t) } }
+  let decays = fn(t : Double) -> GenState { GenState::{ done: calc_delta(t).abs() <= rest_delta, value: decay(t) } }
+  match caught {
+    Option::None =>
+    Generator::{ next_: decays, place_: decay, velocity_: Some(decay_speed), retarget_: Option::None, duration_: Option::None, calculated: Option::None }
+    Some((r, sp)) => {
+      // (the spring's from there, set off as fast as it was caught)
+      let v0 = delta_speed(r)
+      Generator::{
+        next_: fn(t) { if t < r { decays(t) } else { sp.next(t - r) } },
+        place_: fn(t) { if t < r { decay(t) } else { sp.value_at(t - r) } },
+        velocity_: Some(fn(t) { if t < r { decay_speed(t) } else { sp.velocity(t - r, initial=v0) } }),
+        retarget_: Option::None,
+        duration_: Option::None,
+        calculated: Option::None,
       }
     }
   }
-  Generator::{ next_: next, velocity_: Option::None, retarget_: Option::None, duration_: Option::None, calculated: Option::None }
 }
 
 // ── keyframes ───────────────────────────────────────────────────────────
@@ -537,15 +570,14 @@ pub fn keyframes_generator(values : Array[Double], duration? : Double, times? : 
     // two keyframes, one easing
     let origin = values[0]
     let target = values[1]
-    let next = fn(t : Double) -> GenState {
-      let value = if origin == target {
+    let place = fn(t : Double) -> Double {
+      if origin == target {
         target
       } else {
         mix(origin, target, easing(if duration > 0.0 { clamp(0.0, 1.0, t / duration) } else { 1.0 }))
       }
-      GenState::{ done: t >= duration, value }
     }
-    return Generator::{ next_: next, velocity_: Option::None, retarget_: Option::None, duration_: Some(duration), calculated: Some(duration) }
+    return Generator::{ next_: fn(t) { GenState::{ done: t >= duration, value: place(t) } }, place_: place, velocity_: Option::None, retarget_: Option::None, duration_: Some(duration), calculated: Some(duration) }
   }
   let offsets = match times {
     Some(ts) if ts.length() == values.length() => ts
@@ -557,6 +589,7 @@ pub fn keyframes_generator(values : Array[Double], duration? : Double, times? : 
   })
   Generator::{
     next_: fn(t) { GenState::{ done: t >= duration, value: map(t) } },
+    place_: map,
     velocity_: Option::None,
     retarget_: Option::None,
     duration_: Some(duration),

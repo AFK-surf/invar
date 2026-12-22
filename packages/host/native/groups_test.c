@@ -1167,6 +1167,18 @@ static void test_drive(void) {
     CHECK(at0 == 300.0f && atend == 0.0f);
     for (int i = 1; i < 72; i++) CHECK(isfinite(mb_way_at(spring, i * 8.333)));
   }
+  // (a spring that is none at its rest; one a rounding past critical where the critical one is)
+  const double none[][2] = {{1.0, 0.0}, {1.0, -4.0}, {-1.0, 400.0}, {NAN, 400.0}, {2.0, NAN}, {INFINITY, 400.0}, {1.0, INFINITY}};
+  for (size_t i = 0; i < sizeof none / sizeof none[0]; i++) CHECK(mb_way_spring(none[i][0], none[i][1], 300.0, 5.0, 0.1) == 0.0);
+  for (int i = 0; i < 72; i++) {
+    double t = i * 0.008333, crit = mb_way_spring(1.0, 400.0, 300.0, -50.0, t);
+    CHECK(fabs(mb_way_spring(1.0 + 2.220446049250313e-16, 400.0, 300.0, -50.0, t) - crit) < 1.0e-11);
+  }
+  // (flung past what a number holds: where it is let go, and at its rest long after, never NaN)
+  for (int k = 1; k < 4; k++) {
+    CHECK(mb_way_spring(k * 0.5, 1.0e20, 1.0e300, 1.0e308, 0.0) == 1.0e300);
+    CHECK(mb_way_spring(k * 0.5, 1.0e20, 1.0e300, 1.0e308, 1.0) == 0.0);
+  }
 }
 
 // A header's 11th (how far what it holds fades out as one: a slide's alpha where the host moves headers by paths) drawn

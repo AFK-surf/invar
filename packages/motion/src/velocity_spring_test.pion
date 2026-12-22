@@ -1,0 +1,515 @@
+// How fast a way goes and how a spring settles: a tween's speed its curve's own derivative, handed on whole to what
+// takes over mid-way; no speed that is not finite ever taken; a spring's length the millisecond sweep's it replaced,
+// over every damping; its place and speed smooth through critical damping; and springs said by their physics.
+
+import "dmath"
+import "signals"
+import "ui"
+
+fn vs_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn vs_near(got : Double, want : Double, eps : Double, what : String) -> Unit {
+  vs_check((got - want).abs() <= eps, "\{what}: \{got}, want \{want}")
+}
+
+test "spring_duration is the millisecond sweep's over every damping, stiffness, displacement, speed and threshold" {
+  let r = HpfRng::{ s: 90210L }
+  let ratios = [
+    1.0, 1.0, 1.0000001, 1.001, 1.05, 1.2, 1.6, 2.5, 4.0, 12.0, 60.0, 1.0 + 2.220446049250313e-16, 0.9999999, 0.7, 0.05,
+  ]
+  let ps = [0.0, 0.5, 0.999999, 1.0, 1.000001, 3.0, 100.0, 40000.0]
+  let mut most = 0.0
+  for _ in 0..<2500 {
+    let ratio = r.pick(ratios)
+    let k = r.pick([4.0, 40.0, 180.0, 420.0, 1500.0, 9000.0, 250000.0]) * r.range(0.8, 1.2)
+    let thr = r.pick([0.0001, 0.01, 0.5, 2.0])
+    // (displacements on the threshold and about it; speeds that only just carry it out, or back past its rest)
+    let d = r.pick(ps) * thr * r.pick([1.0, -1.0])
+    let v = k.sqrt() * ratio * thr * r.pick([0.0, 0.0, 1.0, 2.71828, 5.4, 60.0, 5000.0]) * r.range(-1.1, 1.1)
+    let want = hpf_ref_spring_duration(ratio, k, d, v, thr)
+    let got = spring_duration(ratio, k, d, v, thr)
+    vs_check(got == want, "spring_duration(\{ratio}, \{k}, \{d}, \{v}, \{thr}): \{got}, the sweep's \{want}")
+    most = dmax(most, got)
+  }
+  vs_check(most > 5000.0, "long ones among them: \{most}")
+}
+
+test "spring_duration: a minute at most, as the sweep was" {
+  for ratio in [1.0, 1.5, 40.0] {
+    for k in [1.0e-6, 0.01, 0.05] {
+      for v in [0.0, 3.0, -3.0] {
+        let want = hpf_ref_spring_duration(ratio, k, 100.0, v, 0.01)
+        let got = spring_duration(ratio, k, 100.0, v, 0.01)
+        vs_check(got == want && got <= 60000.0, "\{ratio} \{k} \{v}: \{got}, the sweep's \{want}")
+      }
+    }
+  }
+}
+
+test "a spring that is none is at its rest, there at once: never NaN, never without end" {
+  let nan = 0.0 / 0.0
+  let inf = 1.0 / 0.0
+  let none = [(1.0, 0.0), (1.0, -5.0), (0.5, 0.0), (2.0, -1.0), (-0.5, 100.0), (nan, 100.0), (1.0, nan), (inf, 100.0), (1.0, inf), (0.0, inf), (0.3, nan)]
+  ui::set_reduced_motion(Some(false))
+  for s in none {
+    let (ratio, k) = s
+    vs_check(spring_at(ratio, k, 100.0, 30.0, 0.1) == (0.0, 0.0), "spring_at \{ratio} \{k}")
+    vs_check(spring_duration(ratio, k, 100.0, 30.0, 0.01) == 0.0, "spring_duration \{ratio} \{k}")
+    let w = Way::new(0.0)
+    w.go(100.0, spring(ratio~, stiffness=k), at=0.0)
+    vs_check(!w.goes_at(1.0) && w.value_at(1.0) == 100.0 && w.velocity_at(1.0) == 0.0, "a way by \{ratio} \{k}")
+  }
+  // (no damping: where it is said, a swing for ever; as long as a way takes, none)
+  vs_near(spring_at(0.0, 100.0, 1.0, 0.0, pi / 10.0).0, -1.0, 1.0e-12, "undamped, half a swing on")
+  vs_check(spring_duration(0.0, 100.0, 1.0, 0.0, 0.01) == 0.0, "undamped, no length")
+  for d in [nan, inf, -inf] {
+    vs_check(spring_duration(1.0, 100.0, d, 0.0, 0.01) == 0.0 && spring_duration(0.5, 100.0, 1.0, d, 0.01) == 0.0, "let go \{d}")
+  }
+  for thr in [0.0, -1.0, nan] {
+    vs_check(spring_duration(0.6, 100.0, 1.0, 0.0, thr) == spring_duration(0.6, 100.0, 1.0, 0.0, 0.01), "threshold \{thr}")
+  }
+  ui::set_reduced_motion(None)
+}
+
+test "a spring's place and speed go smoothly through critical damping" {
+  // (off it by δ they are off the critically damped one's by about δ·(ωt)²: nothing of what the two exponentials,
+  // each many times the difference, lose in taking one from the other)
+  for k in [50.0, 420.0, 3000.0] {
+    let w = k.sqrt()
+    for v in [0.0, 900.0, -4000.0] {
+      let scale = 300.0 + v.abs() / w
+      for i in 0..<120 {
+        let t = i.to_double() / 120.0
+        let (x1, v1) = spring_at(1.0, k, 300.0, v, t)
+        for d in [2.220446049250313e-16, 1.0e-14, 1.0e-12, 1.0e-10, 1.0e-7, 1.0e-5] {
+          for ratio in [1.0 + d, 1.0 - d] {
+            let (x, xv) = spring_at(ratio, k, 300.0, v, t)
+            let room = (3.0 * d + 1.0e-14) * scale
+            vs_near(x, x1, room, "place, ratio \{ratio} k \{k} v \{v} at \{t}")
+            vs_near(xv, v1, room * w * 3.0, "speed, ratio \{ratio} k \{k} v \{v} at \{t}")
+          }
+        }
+      }
+    }
+  }
+}
+
+test "a spring's speed is its place's derivative, under, critically, over and heavily damped" {
+  for ratio in [0.3, 0.999, 1.0, 1.0000001, 1.002, 1.3, 4.0, 200.0] {
+    for v in [0.0, 1500.0, -1500.0] {
+      let mut t = 0.004
+      while t < 1.2 {
+        let h = 1.0e-5
+        let d = (spring_at(ratio, 420.0, 200.0, v, t + h).0 - spring_at(ratio, 420.0, 200.0, v, t - h).0) / (2.0 * h)
+        vs_near(spring_at(ratio, 420.0, 200.0, v, t).1, d, 0.05 + 1.0e-4 * d.abs(), "ratio \{ratio} v \{v} at \{t}")
+        t = t + 0.0371
+      }
+    }
+  }
+  // (heavily damped, its slow way alone is left: x·e^(-ω·t / 2ζ), its rate no more lost in the fast one's)
+  let (x, xv) = spring_at(1.0e8, 100.0, 1.0, 0.0, 1.0)
+  vs_near(x, 1.0, 1.0e-6, "hardly moved")
+  vs_near(xv / x, -10.0 / 2.0e8, 1.0e-15, "its slow rate")
+}
+
+test "a tween told off mid-way hands its spring the speed it goes at, from its first moment on" {
+  ui::set_reduced_motion(Some(false))
+  for ease in [ui::Ease::Out, .InOut, .Leave, .Move, .Linear, .Flight] {
+    for at in [0.25, 0.9, 8.0, 60.0, 151.0, 299.5] {
+      let w = Way::new(0.0)
+      w.go(300.0, tween(300.0, ease~), at=1000.0)
+      let t = 1000.0 + at
+      let (x, v) = w.at(t)
+      vs_check(w.velocity_at(t).to_bits() == v.to_bits(), "velocity_at is at's")
+      // (its curve's slope, a second's worth)
+      vs_near(v, ease.slope_at(ui::gone_ms(t - 1000.0) / 300.0) * 1000.0, 1.0e-9, "its speed at \{at}")
+      w.go(0.0, spring(ratio=0.8, stiffness=300.0), at=t)
+      vs_check(w.value_at(t) == x && w.velocity_at(t) == v, "taken over where it is, as fast, at \{at}")
+      vs_near((w.value_at(t + 0.001) - x) * 1.0e6, v, 0.5 + 0.02 * v.abs(), "and goes on so at \{at}")
+    }
+  }
+  // (Linear a quarter of a millisecond on: its one speed, not a quarter of it)
+  let w = Way::new(0.0)
+  w.go(300.0, tween(300.0, ease=.Linear), at=0.0)
+  vs_near(w.velocity_at(0.25), 1000.0, 1.0e-9, "Linear's speed")
+  ui::set_reduced_motion(None)
+}
+
+test "a spring turned back again and again keeps its place and speed" {
+  ui::set_reduced_motion(Some(false))
+  for ratio in [0.45, 1.0, 1.8] {
+    let w = Way::new(0.0)
+    let spec = spring(ratio~, stiffness=500.0)
+    w.go(200.0, spec, at=0.0)
+    let mut t = 0.0
+    for i in 0..<12 {
+      t = t + 23.7
+      let (x, v) = w.at(t)
+      w.go(if i % 2 == 0 { 0.0 } else { 200.0 }, spec, at=t)
+      vs_check(w.value_at(t) == x && w.velocity_at(t) == v, "turn \{i}")
+      vs_near((w.value_at(t + 0.001) - x) * 1.0e6, v, 1.0 + 0.02 * v.abs(), "turn \{i} goes on")
+    }
+  }
+  ui::set_reduced_motion(None)
+}
+
+test "a hand's speed taken over: a fling's whole, one that is no speed as none told" {
+  ui::set_reduced_motion(Some(false))
+  let w = Way::new(40.0)
+  w.go(400.0, spring(ratio=0.9, stiffness=300.0), at=10.0, velocity=12000.0)
+  vs_check(w.velocity_at(10.0) == 12000.0, "as fast as it was flung")
+  vs_near((w.value_at(10.001) - 40.0) * 1.0e6, 12000.0, 20.0, "and off so")
+  let mut t = 10.0
+  while t < w.ends_at() + 20.0 {
+    let (x, v) = w.at(t)
+    vs_check(is_speed(x) && is_speed(v), "a number at \{t}")
+    t = t + 8.333
+  }
+  for bad in [0.0 / 0.0, 1.0 / 0.0, -1.0 / 0.0] {
+    let (a, b) = (Way::new(0.0), Way::new(0.0))
+    let spec = spring(ratio=0.7, stiffness=300.0)
+    a.go(100.0, spec, at=0.0)
+    b.go(100.0, spec, at=0.0)
+    a.go(0.0, spec, at=50.0, velocity=bad)
+    b.go(0.0, spec, at=50.0)
+    vs_check(a.velocity_at(50.0) == b.velocity_at(50.0) && a.ends_at() == b.ends_at(), "going on as it went, \{bad} told")
+    // (at rest where it is told to go: nothing set out)
+    let still = Way::new(5.0)
+    still.go(5.0, spec, at=0.0, velocity=bad)
+    vs_check(still.starts_at() == -1.0, "at rest, \{bad} told")
+    vs_check(project_landing(80.0, bad) == 80.0, "lands where it is, \{bad} told")
+    vs_check(snap_detent(80.0, bad, [0.0, 100.0]) == Some(1), "at the place nearest, \{bad} told")
+  }
+  ui::set_reduced_motion(None)
+}
+
+test "springs said by their physics and by their response are the springs of that stiffness and damping ratio" {
+  vs_check(spring_physics(stiffness=400.0, damping=40.0) == spring(ratio=1.0, stiffness=400.0), "critically damped")
+  vs_check(
+    spring_physics(stiffness=800.0, damping=20.0, mass=2.0, threshold=0.5, delay=12.0) ==
+    spring(ratio=20.0 / (2.0 * 1600.0.sqrt()), stiffness=400.0, threshold=0.5, delay=12.0),
+    "a mass of 2",
+  )
+  // (worked out to be critically damped: that, not a rounding under it, told by its envelope half as long again)
+  for i in 1..<400 {
+    let (k, m) = (i.to_double() * 7.3, 0.1 + i.to_double() * 0.037)
+    match spring_physics(stiffness=k, damping=2.0 * (k * m).sqrt(), mass=m) {
+      Spec::Spring(ratio, _, _, _) => vs_check(ratio == 1.0, "ratio \{ratio} at \{k} \{m}")
+      _ => panic("a spring")
+    }
+  }
+  // (as Motion's own generator, given the same physics, has it)
+  let g = spring_generator(0.0, 100.0, stiffness=300.0, damping=18.0, mass=1.7, velocity=250.0)
+  let w = Way::new(0.0)
+  ui::set_reduced_motion(Some(false))
+  w.go(100.0, spring_physics(stiffness=300.0, damping=18.0, mass=1.7), at=0.0, velocity=250.0)
+  for i in 1..<40 {
+    let t = i.to_double() * 9.7
+    vs_near(w.value_at(t), g.next(t).value, 1.0e-6, "place at \{t}")
+    vs_near(w.velocity_at(t), g.velocity(t), 1.0e-5, "speed at \{t}")
+  }
+  vs_check(w.head_path() is Some(_), "a host's alone too")
+  match spring_response(response=0.5, damping_ratio=0.825) {
+    Spec::Spring(ratio, k, _, _) => {
+      vs_near(k, 157.91367041742973, 1.0e-9, "its stiffness")
+      vs_check(ratio == 0.825, "its damping ratio")
+    }
+    _ => panic("a spring")
+  }
+  for bad in [
+    spring_physics(stiffness=0.0, damping=10.0), spring_physics(stiffness=100.0, damping=10.0, mass=0.0), spring_physics(stiffness=-1.0, damping=10.0),
+    spring_physics(stiffness=100.0, damping=0.0), spring_physics(stiffness=100.0, damping=10.0, mass=-2.0), spring_physics(stiffness=-9.0, damping=6.0, mass=-1.0), spring_response(response=0.0, damping_ratio=1.0),
+    spring_response(response=-0.4, damping_ratio=1.0),
+  ] {
+    vs_check(bad.duration(0.0, 100.0, 0.0) == 0.0, "none: there at once")
+  }
+  ui::set_reduced_motion(None)
+}
+
+test "motion_spring: a bounce under 0 past critical, arriving with the rest; 0 and over as it was" {
+  for b in [0.0, 0.12, 0.3, 0.99, 1.4] {
+    let w = 2.0 * pi / (1.2 * 0.3)
+    vs_check(motion_spring(0.3, bounce=b) == Spec::Spring(dclamp(1.0 - b, 0.05, 1.0), w * w, 0.01, 0.0), "bounce \{b}")
+  }
+  let at_visual = fn(s : Spec) { s.pos_at(300.0, s.duration(0.0, 1.0, 0.0), 0.0, 1.0, 0.0) }
+  let calm = at_visual(motion_spring(0.3))
+  for b in [-0.05, -0.3, -0.6, -1.0, -5.0] {
+    let s = motion_spring(0.3, bounce=b)
+    match s {
+      Spec::Spring(ratio, _, _, _) => vs_check(ratio == bounce_to_damping_ratio(b) && ratio > 1.0, "bounce \{b}: ratio \{ratio}")
+      _ => panic("a spring")
+    }
+    vs_near(at_visual(s), calm, 1.0e-6, "as far by its visual duration, bounce \{b}")
+    let g = spring_generator(0.0, 1.0, visual_duration=0.3, bounce=b)
+    vs_near(s.pos_at(120.0, 1.0e4, 0.0, 1.0, 0.0), g.next(120.0).value, 1.0e-3, "as the generator, bounce \{b}")
+  }
+}
+
+test "a generator's speed: an inertia's its own, keyframes' about the moment, not before it" {
+  let g = inertia_generator(0.0, velocity=800.0, power=0.8, time_constant=325.0, rest_delta=0.01)
+  for i in 1..<60 {
+    let t = i.to_double() * 11.0
+    let d = (g.next(t + 0.01).value - g.next(t - 0.01).value) / 0.02 * 1000.0
+    vs_near(g.velocity(t), d, 0.01, "inertia at \{t}")
+  }
+  vs_check(g.velocity(1.0e6) == 0.0, "at rest")
+  // (caught at 200 by its spring: as fast into it as out of the friction)
+  let make = fn() { inertia_generator(0.0, velocity=1000.0, power=0.8, time_constant=325.0, max=200.0) }
+  let h = make()
+  let mut t = 0.0
+  let mut last = 1000.0 * 0.8 / 325.0 * 1000.0
+  while t < 400.0 {
+    t = t + 1.0
+    let v = h.velocity(t)
+    vs_check((v - last).abs() < 60.0, "no jump at \{t}: \{last} to \{v}")
+    last = v
+  }
+  let k = keyframes_generator([0.0, 100.0], duration=200.0, ease=ease_in_out)
+  vs_near(k.velocity(100.0), 100.0 * (k.next(100.1).value - k.next(99.9).value) / 0.2 * 10.0, 1.0, "keyframes half-way")
+  vs_check(k.velocity(400.0) == 0.0, "keyframes, past their end")
+}
+
+test "a way by a Motion transition makes its generator once as it sets out, and none again to be read" {
+  ui::set_reduced_motion(Some(false))
+  let made = signals::ref_new(0)
+  let spec = Spec::Motion(Transition::{
+    kind: "counted",
+    delay: 12.0,
+    said: Option::None,
+    make: fn(from, to, v) {
+      made.v = made.v + 1
+      spring_generator(from, to, stiffness=300.0, damping=20.0, velocity=v)
+    },
+  })
+  let w = Way::new(0.0)
+  w.go(100.0, spec, at=0.0)
+  vs_check(made.v == 1, "made as it set out: \{made.v}")
+  for i in 0..<240 {
+    let t = i.to_double() * 1000.0 / 240.0
+    let (x, v) = w.at(t)
+    vs_check(w.value_at(t) == x && w.velocity_at(t) == v, "at \{t}")
+  }
+  vs_check(made.v == 1, "made to be read: \{made.v}")
+  w.go(0.0, spec, at=100.0)
+  vs_check(made.v == 2, "made as it set out again: \{made.v}")
+  // (nothing of it left once another way is said, or it is put)
+  w.go(50.0, snappy_damped, at=150.0)
+  vs_check(w.gen is Option::None && w.value_at(1.0e5) == 50.0, "a spring after it")
+  w.go(0.0, spec, at=1.0e5)
+  w.put(7.0)
+  vs_check(w.gen is Option::None && w.value_at(2.0e5) == 7.0, "put after it")
+  ui::set_reduced_motion(Some(true))
+  w.go(9.0, spec, at=3.0e5)
+  ui::set_reduced_motion(Some(false))
+  vs_check(w.gen is Option::None && w.value_at(3.0e5) == 9.0, "motion reduced")
+  ui::set_reduced_motion(None)
+}
+
+test "an inertia caught at a bound is in one place at one time, whatever moments it is asked at" {
+  ui::set_reduced_motion(Some(false))
+  let spec = inertia_to(max=200.0, min=-50.0)
+  for v in [1200.0, -900.0] {
+    let w = Way::new(0.0)
+    w.go(0.0, spec, at=0.0, velocity=v)
+    let bound = if v > 0.0 { 200.0 } else { -50.0 }
+    let ats : Array[Double] = []
+    let mut t = 0.0
+    while t < w.ends_at() {
+      ats.push(t)
+      t = t + 1000.0 / 240.0
+    }
+    let there : Array[(Double, Double)] = []
+    for t in ats {
+      there.push(w.at(t))
+    }
+    // (back to front, and by a way asked nothing before)
+    for let mut i = ats.length() - 1; i >= 0; i = i - 1 {
+      let u = Way::new(0.0)
+      u.go(0.0, spec, at=0.0, velocity=v)
+      vs_check(w.at(ats[i]) == there[i] && u.at(ats[i]) == there[i], "at \{ats[i]}")
+    }
+    let mut past = 0.0
+    for i in 1..<ats.length() {
+      past = dmax(past, (there[i].0 - bound) * (if v > 0.0 { 1.0 } else { -1.0 }))
+      // (no jump of place or speed as it is caught; its first moment's is what it was told, the decay sets off by its
+      // power)
+      if i == 1 {
+        continue
+      }
+      let step = (there[i].0 - there[i - 1].0) * 240.0
+      vs_near(step, (there[i].1 + there[i - 1].1) / 2.0, 30.0, "goes as fast as it says at \{ats[i]}")
+    }
+    vs_check(past > 5.0 && past < 120.0, "past its bound, and back: \{past}")
+    vs_near(w.value_at(w.ends_at()), bound, 0.5, "at rest at it")
+  }
+  // (it would rest a hair past the bound, less than what counts as rest)
+  let g = inertia_generator(0.0, velocity=250.2, power=0.8, max=200.0)
+  vs_near(g.next(calc_generator_duration(g) + 50.0).value, 200.0, 0.5, "at its bound")
+  ui::set_reduced_motion(None)
+}
+
+test "a choreography set going or back where something is worked out follows nothing of motion reduced" {
+  ui::set_reduced_motion(Some(false))
+  let ch = Choreography::new([TrackSpec::{ name: "a", forward: tween(100.0, ease=.Out), backward: tween(80.0, ease=.Leave) }])
+  let ran = signals::ref_new(0)
+  let back = signals::signal(false)
+  let stop = signals::effect(fn() {
+    ran.v = ran.v + 1
+    if back.get() {
+      ch.reverse(60.0)
+    } else {
+      ch.start(0.0)
+    }
+  })
+  ui::set_reduced_motion(Some(true))
+  vs_check(ran.v == 1, "start: run \{ran.v} times")
+  ui::set_reduced_motion(Some(false))
+  back.set(true)
+  vs_check(ran.v == 2, "reversed: run \{ran.v} times")
+  ui::set_reduced_motion(Some(true))
+  vs_check(ran.v == 2, "reverse: run \{ran.v} times")
+  ui::set_reduced_motion(Some(false))
+  stop()
+  ui::set_reduced_motion(None)
+}
+
+test "a hand's speed from its samples: steady, slowing, jittered, at 60, 120 and 240 Hz; none once it stood still" {
+  for hz in [60.0, 120.0, 240.0] {
+    let r = HpfRng::{ s: 77L }
+    let tr = VelocityTracker::new()
+    vs_check(tr.velocity_at(0.0) == 0.0, "no sample")
+    let step = 1000.0 / hz
+    let mut t = 500.0
+    // (1200 a second, each place read a tenth of a unit off)
+    for i in 0..<60 {
+      t = 500.0 + i.to_double() * step
+      tr.add(t, 1.2 * (t - 500.0) + r.range(-0.1, 0.1))
+    }
+    vs_near(tr.velocity_at(t), 1200.0, 60.0, "steady at \{hz} Hz")
+    // (no number, and a moment gone by: not taken)
+    tr.add(t + 1.0, 0.0 / 0.0)
+    tr.add(1.0 / 0.0, 9.0)
+    tr.add(t - 30.0, -4000.0)
+    vs_near(tr.velocity_at(t), 1200.0, 60.0, "with samples that are none at \{hz} Hz")
+    // (its lift says the same place again, a moment later)
+    tr.up(t + 6.0, 1.2 * (t - 500.0))
+    let let_go = tr.velocity_at(t + 6.0)
+    vs_check(let_go > 900.0 && let_go < 1300.0, "lifted at \{hz} Hz: \{let_go}")
+    vs_check(tr.velocity_at(t + 60.0) == 0.0, "stood still first")
+    tr.reset()
+    // (slowing 3000 a second squared from 1500: 900 at 200 ms)
+    let mut u = 0.0
+    while u <= 200.0 {
+      let s = u / 1000.0
+      tr.add(u, 1500.0 * s - 1500.0 * s * s)
+      t = u
+      u = u + step
+    }
+    vs_near(tr.velocity_at(t), 1500.0 - 3.0 * t, 1.0, "slowing at \{hz} Hz")
+    // (what a way and a detent take)
+    let w = Way::new(195.0)
+    ui::set_reduced_motion(Some(false))
+    w.go(400.0, snappy_damped, at=t, velocity=tr.velocity_at(t))
+    vs_check(w.velocity_at(t) == tr.velocity_at(t) && snap_detent(195.0, tr.velocity_at(t), [0.0, 300.0, 650.0]) == Some(2), "handed on")
+  }
+  ui::set_reduced_motion(None)
+}
+
+test "a generator's place alone is its state's, a spring's, an inertia's and keyframes'" {
+  let gs = [
+    spring_generator(0.0, 100.0, stiffness=300.0, damping=8.0, velocity=400.0),
+    spring_generator(0.0, 100.0, duration=600.0, bounce=0.4),
+    spring_generator(0.0, 100.0, visual_duration=0.3, bounce=-0.4),
+    inertia_generator(0.0, velocity=1000.0, max=200.0),
+    inertia_generator(0.0, velocity=1000.0),
+    keyframes_generator([0.0, 40.0], duration=300.0),
+    keyframes_generator([0.0, 40.0, 10.0], duration=300.0),
+  ]
+  for k, g in gs {
+    for i in 0..<500 {
+      let t = i.to_double() * 4.9
+      vs_check(g.value_at(t).to_bits() == g.next(t).value.to_bits(), "generator \{k} at \{t}")
+    }
+  }
+}
+
+test "a spring that only grazes its threshold is out by which side of it it truly is, not by rounding" {
+  // (let go at its threshold, still: under it from then on, by less than a place is told to)
+  for k in [1.0e-10, 1.0e-12, 1.0e-16, 1.0e-30, 1.0e-300] {
+    for ratio in [1.0, 1.0 + 2.220446049250313e-16, 1.0000001, 1.2, 2.0, 50.0] {
+      for d in [1.0, -1.0] {
+        let got = spring_duration(ratio, k, d, 0.0, 1.0)
+        vs_check(got == 0.0, "\{ratio} \{k} from \{d}: \{got}")
+      }
+    }
+  }
+  // (two roundings past it: k·t²/2 = 4.44e-16 at 29.8 ms)
+  let p0 = 1.0 + 4.440892098500626e-16
+  vs_check(spring_duration(1.0, 1.0e-12, p0, 0.0, 1.0) == 29.0, "\{spring_duration(1.0, 1.0e-12, p0, 0.0, 1.0)}")
+  for ratio in [1.0, 1.0000001, 2.0] {
+    let mut was = true
+    for ms in 0..<2000 {
+      let now = spring_out(ratio, 1.0e-12, p0, 0.0, ms)
+      vs_check(was || !now, "\{ratio}: in, and out again at \{ms}")
+      was = now
+    }
+    vs_check(!was, "\{ratio}: in at last")
+  }
+  // (heavily damped, carried a hair past it at once, its fast way over 1e14 and more times sooner than its slow one:
+  // back at it where 1 + v / gap has gone down as far, v seconds on)
+  for ratio in [1.0e14, 1.0e15, 1.0e16, 1.0e18] {
+    for side in [1.0, -1.0] {
+      let got = spring_duration(ratio, 1.0, side, side * 50.5005, 1.0)
+      vs_check(got == 50500.0, "\{ratio}, side \{side}: \{got}")
+    }
+  }
+  // (sent out to it from its rest, either way: as long)
+  for k in [1.0e-12, 1.0e-6, 4.0] {
+    let v = k.sqrt() * 2.718281828459045
+    vs_check(spring_duration(1.0, k, 0.0, v, 1.0) == spring_duration(1.0, k, 0.0, -v, 1.0), "mirrored, \{k}")
+  }
+}
+
+test "a spring's turn and its envelope where what they are worked out by is past what a number holds" {
+  // (all but its fast way alone: its slow one comes in 1e300 times and more smaller)
+  let (ratio, k) = (9.0e149, 100.0)
+  let w = k.sqrt()
+  let gm = -ratio * w - w * ((ratio - 1.0) * (ratio + 1.0)).sqrt()
+  let turn = spring_turn_at(ratio, k, 2.0, gm * 2.0 * (1.0 + 1.0e-13))
+  vs_check(turn > 0.0 && turn < 1.0e-140, "turns at once: \{turn}")
+  // (ln(c) / 5 with c = 1e160·2/√3)
+  let want = ((160.0 * 2.302585092994046 + 0.14384103622589045) / 5.0 * 1000.0).floor()
+  vs_check(spring_duration(0.5, 100.0, 1.0, 0.0, 1.0e-160) == want, "\{spring_duration(0.5, 100.0, 1.0, 0.0, 1.0e-160)}, want \{want}")
+  let far = spring_duration(0.5, 1.0e-310, 0.0, 1.0, 1.0)
+  let root = 1.0e-310.sqrt()
+  let want = -dmath::ln(root * 0.75.sqrt()) / (0.5 * root) * 1000.0
+  vs_check((far / want - 1.0).abs() < 1.0e-9, "\{far}, want \{want}")
+}
+
+test "a spring as it is let go and long after is a number, however hard it was flung" {
+  for ratio in [0.5, 1.0, 1.0000001, 3.0, 1.0e100] {
+    for f in [(1.0, 1.0e308), (1.0e300, -1.0e308), (1.0e300, 1.0)] {
+      let (d, v) = f
+      vs_check(spring_at(ratio, 1.0e20, d, v, 0.0) == (d, v), "as let go, \{ratio}")
+      vs_check(spring_vel_at(ratio, 1.0e20, d, v, 0.0) == v && spring_pos_at(ratio, 1.0e20, d, v, 0.0) == d, "each alone, \{ratio}")
+    }
+  }
+  for ratio in [0.5, 1.0, 1.0000001, 3.0] {
+    let (d, v) = (1.0e300, 1.0e308)
+    vs_check(spring_at(ratio, 1.0e20, d, v, 1.0) == (0.0, 0.0), "at rest, \{ratio}")
+    vs_check(spring_vel_at(ratio, 1.0e20, d, v, 1.0) == 0.0 && spring_pos_at(ratio, 1.0e20, d, v, 1.0) == 0.0, "each alone, \{ratio}")
+  }
+}
+
+test "a spring's physics scaled all together are the same spring, their product past what a number holds or not" {
+  for s in [1.0, 1.0e200, 1.0e-200, 1.0e-160] {
+    vs_check(spring_physics(stiffness=s, damping=2.0 * s, mass=s) == spring(ratio=1.0, stiffness=1.0), "scaled by \{s}")
+    let (ratio, k) = motion_to_compose(4.0 * s, 1.0 * s, s)
+    vs_near(ratio, 0.25, 1.0e-15, "its ratio, scaled by \{s}")
+    vs_near(k, 4.0, 1.0e-15, "its stiffness, scaled by \{s}")
+  }
+}

@@ -16,14 +16,21 @@ fn bezier_at(x1 : Double, y1 : Double, x2 : Double, y2 : Double, t : Double) -> 
   if t >= 1.0 {
     return 1.0
   }
-  // x(s) and y(s) for s in 0-1; s found for x(s) = t by Newton's steps,
-  // bisection where they would not do
+  // x(s) and y(s) for s in 0-1
   let cx = 3.0 * x1
   let bx = 3.0 * (x2 - x1) - cx
   let ax = 1.0 - cx - bx
   let cy = 3.0 * y1
   let by = 3.0 * (y2 - y1) - cy
   let ay = 1.0 - cy - by
+  let s = bezier_s(ax, bx, cx, t)
+  ((ay * s + by) * s + cy) * s
+}
+
+///|
+/// The s (0-1) for which a bezier's x(s) = ((ax·s + bx)·s + cx)·s is `t` (within 0-1, not at its ends): by Newton's
+/// steps, bisection where they would not do.
+fn bezier_s(ax : Double, bx : Double, cx : Double, t : Double) -> Double {
   let x_at = fn(s : Double) { ((ax * s + bx) * s + cx) * s }
   let mut s = t
   let mut found = false
@@ -56,7 +63,71 @@ fn bezier_at(x1 : Double, y1 : Double, x2 : Double, y2 : Double, t : Double) -> 
       s = (lo + hi) / 2.0
     }
   }
-  ((ay * s + by) * s + cy) * s
+  s
+}
+
+///|
+/// The steepest a curve is said to go (Ease::slope_at): its whole way in a thousandth of its time. Only where a bezier
+/// stands upright (a point straight above its end, for less than a thousandth of the way about it) would it be more.
+let slope_most : Double = 1000.0
+
+///|
+/// How steep that bezier is at `t` (dy/dx: its way a time, 1 for a straight line), worked out from its own derivatives,
+/// (dy/ds) / (dx/ds), nothing differenced. Where both are 0 (a point laid on its end) what they come to there: their
+/// own derivatives' ratio, and theirs. Always finite, at most slope_most either way.
+fn bezier_slope_at(x1 : Double, y1 : Double, x2 : Double, y2 : Double, t : Double) -> Double {
+  let cx = 3.0 * x1
+  let bx = 3.0 * (x2 - x1) - cx
+  let ax = 1.0 - cx - bx
+  let cy = 3.0 * y1
+  let by = 3.0 * (y2 - y1) - cy
+  let ay = 1.0 - cy - by
+  let mut s = if t <= 0.0 { 0.0 } else if t >= 1.0 { 1.0 } else { bezier_s(ax, bx, cx, t) }
+  if t > 0.0 && t < 1.0 {
+    // (found within 1e-7 of `t`, enough for where it is: nearer yet for how steep it is where it bends hard)
+    for _ in 0..<2 {
+      let d = (3.0 * ax * s + 2.0 * bx) * s + cx
+      if d > 1.0e-6 {
+        let n = s - (((ax * s + bx) * s + cx) * s - t) / d
+        if n >= 0.0 && n <= 1.0 {
+          s = n
+        }
+      }
+    }
+  }
+  let dx = (3.0 * ax * s + 2.0 * bx) * s + cx
+  let dy = (3.0 * ay * s + 2.0 * by) * s + cy
+  if dx.abs() > slope_least || dy.abs() > slope_least {
+    return slope_of(dy, dx, dy)
+  }
+  // (so near 0 what the powers of s leave is their rounding: from its points, exact at its ends)
+  let r = 1.0 - s
+  let dx = 3.0 * (r * r * x1 + 2.0 * r * s * (x2 - x1) + s * s * (1.0 - x2))
+  let dy = 3.0 * (r * r * y1 + 2.0 * r * s * (y2 - y1) + s * s * (1.0 - y2))
+  if dx != 0.0 || dy != 0.0 {
+    return slope_of(dy, dx, dy)
+  }
+  let ddx = 6.0 * (r * (x2 - 2.0 * x1) + s * (1.0 - 2.0 * x2 + x1))
+  let ddy = 6.0 * (r * (y2 - 2.0 * y1) + s * (1.0 - 2.0 * y2 + y1))
+  if ddx != 0.0 || ddy != 0.0 {
+    // (coming to its end, dy is ddy times less than nothing)
+    return slope_of(ddy, ddx, if s < 0.5 { ddy } else { -ddy })
+  }
+  slope_of(ay, ax, ay)
+}
+
+///|
+/// Under this a bezier's derivatives (each of a few units) are worked out again from its points.
+let slope_least : Double = 1.0e-9
+
+///|
+/// `dy / dx` within slope_most; that, toward `way`, where dx is 0 or too little beside dy.
+fn slope_of(dy : Double, dx : Double, way : Double) -> Double {
+  if dx == 0.0 || dy.abs() >= slope_most * dx.abs() {
+    if way > 0.0 { slope_most } else if way < 0.0 { -slope_most } else { 0.0 }
+  } else {
+    dy / dx
+  }
 }
 
 ///|
@@ -180,5 +251,28 @@ pub fn Ease::at(self : Ease, t : Double) -> Double {
     Ease::InOut => bezier_at(0.42, 0.0, 0.58, 1.0, t)
     Ease::Linear => dclamp(t, 0.0, 1.0)
     Ease::Flight => bezier_at(0.6, 0.0, 0.2, 1.0, t)
+  }
+}
+
+///|
+/// How fast the curve goes at `t` (0-1 of the time): its way a time, 1 for Linear all along (its derivative, exact: no
+/// two places differenced). 0 before its start and past its end; at either, what it is just within. Always finite (a
+/// bezier upright at an end goes no faster than its whole way in a thousandth of its time).
+pub fn Ease::slope_at(self : Ease, t : Double) -> Double {
+  // (NaN among them)
+  if !(t >= 0.0 && t <= 1.0) {
+    return 0.0
+  }
+  match self {
+    Ease::Move => {
+      // ((1 - (1 + x)·e^-x)' = x·e^-x)
+      let x = move_k * t
+      move_k * x * dmath::exp(-x) / move_end
+    }
+    Ease::Out => bezier_slope_at(0.2, 0.7, 0.2, 1.0, t)
+    Ease::Leave => bezier_slope_at(0.4, 0.0, 1.0, 1.0, t)
+    Ease::InOut => bezier_slope_at(0.42, 0.0, 0.58, 1.0, t)
+    Ease::Linear => 1.0
+    Ease::Flight => bezier_slope_at(0.6, 0.0, 0.2, 1.0, t)
   }
 }

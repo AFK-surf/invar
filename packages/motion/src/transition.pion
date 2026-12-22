@@ -220,7 +220,14 @@ pub fn compose_to_motion(ratio : Double, stiffness : Double) -> (Double, Double,
 ///|
 /// Motion's physics (stiffness, damping, mass) as Compose's spring: (damping ratio, stiffness at mass 1).
 pub fn motion_to_compose(stiffness : Double, damping : Double, mass : Double) -> (Double, Double) {
-  (damping / (2.0 * (stiffness * mass).sqrt()), stiffness / mass)
+  let prod = stiffness * mass
+  let ratio = if stiffness > 0.0 && mass > 0.0 && !(prod >= 2.2250738585072014e-308 && prod.is_finite()) {
+    // (their product past what a number holds whole, though the spring they make is not)
+    damping / (2.0 * stiffness.sqrt()) / mass.sqrt()
+  } else {
+    damping / (2.0 * prod.sqrt())
+  }
+  (ratio, stiffness / mass)
 }
 
 ///|

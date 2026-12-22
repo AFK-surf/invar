@@ -524,24 +524,44 @@ static inline double mb_way_ease(int32_t n, double t) {
   }
 }
 
+// An over-damped spring's slow way less its fast one, over the gap between their rates (ui::spring_gap).
+static inline double mb_way_spring_gap(double ea, double eb, double gap, double t) {
+  double z = gap * t;
+  if (z < 0.125) {
+    double k = 1.0 - z / 11.0;
+    for (int i = 0; i < 9; i++) k = 1.0 - z / (double)(10 - i) * k;
+    return eb * t * k;
+  }
+  return (eb - ea) / gap;
+}
+
 // A spring's displacement `t` s after it was let go `d` from its rest with velocity `v` (ui::head_spring_pos_at).
 static inline double mb_way_spring(double ratio, double stiffness, double d, double v, double t) {
   double w = sqrt(stiffness);
   double r = -ratio * w;
+  // (no spring: at its rest, ui::spring_sound)
+  if (!(stiffness > 0.0 && stiffness < 1.0e150 && ratio >= 0.0 && ratio < 1.0e150)) return 0.0;
+  if (t == 0.0) return d;
   if (ratio > 1.0) {
-    double s = w * sqrt(ratio * ratio - 1.0);
-    double gp = r + s;
+    double s = w * sqrt((ratio - 1.0) * (ratio + 1.0));
     double gm = r - s;
-    double b = (gm * d - v) / (gm - gp);
-    double a = d - b;
-    return a * mb_dm_exp(gm * t) + b * mb_dm_exp(gp * t);
+    double gp = stiffness / gm;
+    double ea = mb_dm_exp(gm * t);
+    double eb = mb_dm_exp(gp * t);
+    // (at its rest, whatever it is times: never infinity times 0)
+    if (eb == 0.0) return 0.0;
+    return d * ea + (v - gm * d) * mb_way_spring_gap(ea, eb, s + s, t);
   } else if (ratio == 1.0) {
-    return (d + (v + w * d) * t) * mb_dm_exp(-w * t);
+    double e = mb_dm_exp(-w * t);
+    if (e == 0.0) return 0.0;
+    return (d + (v + w * d) * t) * e;
   }
   double wd = w * sqrt(1.0 - ratio * ratio);
   double sn = 1.0 / wd * (-r * d + v);
   double wdt = wd * t;
-  return mb_dm_exp(r * t) * (d * mb_dm_cos(wdt) + sn * mb_dm_sin(wdt));
+  double e = mb_dm_exp(r * t);
+  if (e == 0.0) return 0.0;
+  return e * (d * mb_dm_cos(wdt) + sn * mb_dm_sin(wdt));
 }
 
 // The numbers' path (ui::head_way_numbers: [0] slot, [1] base, [2] scale, [3] kind 0 spring / 1 tween, [4] [5] its

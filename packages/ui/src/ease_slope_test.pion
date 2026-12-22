@@ -1,0 +1,46 @@
+// How fast each curve goes (Ease::slope_at): its own derivative at every moment, finite at its ends.
+
+fn es_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+test "ease slope: every curve's derivative, its places differenced finely about each moment" {
+  let eases = [
+    Ease::Move, Ease::Out, Ease::Leave, Ease::InOut, Ease::Linear, Ease::Flight,
+  ]
+  for k, e in eases {
+    // (the solver finds a place within 1e-7 of its time: differenced over 0.002, that is 1e-4 of a slope)
+    let h = 1.0e-3
+    for i in 1..<100 {
+      let t = i.to_double() / 100.0
+      let d = (-e.at(t + 2.0 * h) + 8.0 * e.at(t + h) - 8.0 * e.at(t - h) + e.at(t - 2.0 * h)) / (12.0 * h)
+      let got = e.slope_at(t)
+      if t > 0.02 && t < 0.98 {
+        es_check((got - d).abs() < 2.0e-3 * (1.0 + d.abs()), "curve \{k} at \{t}: \{got}, differenced \{d}")
+      }
+    }
+    es_check(e.slope_at(-0.1) == 0.0 && e.slope_at(1.1) == 0.0 && e.slope_at(0.0 / 0.0) == 0.0, "curve \{k} outside")
+  }
+}
+
+test "ease slope: a curve's ends, where a point stands on or straight above them too" {
+  let near = fn(got : Double, want : Double, what : String) { es_check((got - want).abs() < 1.0e-9, "\{what}: \{got}, want \{want}") }
+  near(Ease::Out.slope_at(0.0), 3.5, "Out sets off at y1 / x1")
+  near(Ease::Leave.slope_at(0.0), 0.0, "Leave sets off still")
+  near(Ease::Leave.slope_at(1.0), 1.0 / 0.6, "Leave ends (its second point on its end) toward its first")
+  near(Ease::InOut.slope_at(1.0), 0.0, "InOut ends still")
+  near(Ease::Move.slope_at(0.0), 0.0, "Move sets off still")
+  near(Ease::Linear.slope_at(0.0), 1.0, "Linear")
+  near(Ease::Linear.slope_at(1.0), 1.0, "Linear")
+  near(bezier_slope_at(0.0, 0.0, 0.5, 1.0, 0.0), 2.0, "the first on its start: toward the second")
+  near(bezier_slope_at(0.5, 0.0, 1.0, 1.0, 1.0), 2.0, "the second on its end: from the first")
+  near(bezier_slope_at(0.0, 1.0, 0.5, 1.0, 0.0), 1000.0, "upright")
+  near(bezier_slope_at(0.0, -1.0, 0.5, 1.0, 0.0), -1000.0, "upright, down")
+  near(bezier_slope_at(0.5, 0.0, 1.0, 0.0, 1.0), 1000.0, "upright at its end")
+  near(bezier_slope_at(1.0e-12, -1.0e-12, 0.5, 1.0, 0.0), -1.0, "the first a hair off its start: toward it still")
+  near(bezier_slope_at(0.5, 0.0, 1.0 - 9.094947017729282e-13, 1.0 + 9.094947017729282e-13, 1.0), -1.0, "the second a hair off its end")
+  near(bezier_slope_at(1.0e-12, 1.0e-8, 0.5, 1.0, 0.0), 1000.0, "a hair off it, all but upright")
+  near(bezier_slope_at(0.0, 0.0, 0.0, 0.0, 0.0), 1.0, "both on its start: toward its end")
+}

@@ -36,7 +36,7 @@ fn hpt_same(w : Way, what : String) -> Unit {
 
 ///|
 test "head path: a way's path is where the way is, to the bit, for springs and tweens" {
-  for k in 0..<10 {
+  for k in 0..<12 {
     let spec = [
       spring(ratio=1.0, stiffness=1500.0),
       spring(ratio=0.5, stiffness=380.0),
@@ -48,6 +48,8 @@ test "head path: a way's path is where the way is, to the bit, for springs and t
       tween(350.0, ease=.Move),
       tween(500.0, ease=.Flight),
       tween(180.0, ease=.Leave),
+      spring_physics(stiffness=600.0, damping=70.0, mass=1.5),
+      spring(ratio=1.0000001, stiffness=700.0),
     ][k]
     for start in [1000.0, 1316.4, 3.25] {
       for v in [0.0, 2.7, -4.1] {
