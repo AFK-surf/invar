@@ -544,9 +544,14 @@ final class Streams {
      * (NativeViews.Picture).
      */
     static void blitFrame(SurfaceTexture st, int ext, int tex, int w, int h) {
+        blitFrame(st, ext, tex, w, h, -1);
+    }
+
+    static void blitFrame(SurfaceTexture st, int ext, int tex, int w, int h, int rotation) {
         blitProgram();
         float[] m = new float[16];
         st.getTransformMatrix(m);
+        if (rotation >= 0) CameraLuma.orientPreview(m, rotation);
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, blitFb);
         GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, tex, 0);
         GLES30.glViewport(0, 0, w, h);

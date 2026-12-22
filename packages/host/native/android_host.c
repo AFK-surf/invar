@@ -110,7 +110,8 @@ void mb_host_wake_now(void);
 static jmethodID m_face_add, m_face_add_bytes, m_face_clear, m_face_set_ligatures, m_face_set_fallback, m_ahead, m_flush,
     m_atlas_pages;
 static jmethodID m_cs_known, m_cs_decode;
-static jmethodID m_v_text, m_v_still, m_v_lost;
+static jmethodID m_v_text, m_v_still, m_v_luma, m_v_lost;
+static jfieldID f_luma_width, f_luma_height, f_luma_data;
 static jmethodID m_ga_access, m_ga_ask, m_ga_answers, m_ga_read, m_ga_state, m_ga_rows, m_ga_end, m_pk_photo;
 static jmethodID m_kp_begin, m_kp_append, m_kp_finish, m_kp_state, m_kp_where, m_kp_end;
 static jmethodID m_ip_begin, m_ip_append, m_ip_finish, m_ip_end;
@@ -320,6 +321,12 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *v, void *reserved) {
   m_cs_known = (*env)->GetStaticMethodID(env, host_cls, "charsetKnown", "(Ljava/lang/String;)Z");
   m_cs_decode = (*env)->GetStaticMethodID(env, host_cls, "charsetDecode", "([BLjava/lang/String;)Ljava/lang/String;");
   m_v_still = (*env)->GetStaticMethodID(env, views_cls, "still", "(I)[B");
+  m_v_luma = (*env)->GetStaticMethodID(env, views_cls, "luma", "(I)Ldev/invar/CameraLuma$Frame;");
+  jclass luma_cls = (*env)->FindClass(env, "dev/invar/CameraLuma$Frame");
+  f_luma_width = (*env)->GetFieldID(env, luma_cls, "width", "I");
+  f_luma_height = (*env)->GetFieldID(env, luma_cls, "height", "I");
+  f_luma_data = (*env)->GetFieldID(env, luma_cls, "data", "[B");
+  (*env)->DeleteLocalRef(env, luma_cls);
   pdfs_cls = (*env)->NewGlobalRef(env, (*env)->FindClass(env, "dev/invar/Pdfs"));
   m_pdf_open = (*env)->GetStaticMethodID(env, pdfs_cls, "open", "([B)I");
   m_pdf_pages = (*env)->GetStaticMethodID(env, pdfs_cls, "pages", "(I)I");
@@ -3681,11 +3688,25 @@ moonbit_bytes_t mb_host_view_still(int32_t id) {
   return out;
 }
 
-// A camera's frame of brightness (@hostapi.view_luma): this host opens no camera view, so there is never one.
+// A camera's frame of brightness (@hostapi.view_luma), removed from the Java slot as a unit.
 moonbit_bytes_t mb_host_view_luma(int32_t id, int32_t *out_dims) {
-  (void)id;
   if (out_dims) out_dims[0] = out_dims[1] = 0;
-  return moonbit_make_bytes(0, 0);
+  JNIEnv *env = env_();
+  jobject frame = (*env)->CallStaticObjectMethod(env, views_cls, m_v_luma, id);
+  if (!frame) return moonbit_make_bytes(0, 0);
+  jbyteArray data = (jbyteArray)(*env)->GetObjectField(env, frame, f_luma_data);
+  jsize n = (*env)->GetArrayLength(env, data);
+  moonbit_bytes_t out = moonbit_make_bytes(n, 0);
+  if (n) {
+    (*env)->GetByteArrayRegion(env, data, 0, n, (jbyte *)out);
+    if (out_dims) {
+      out_dims[0] = (*env)->GetIntField(env, frame, f_luma_width);
+      out_dims[1] = (*env)->GetIntField(env, frame, f_luma_height);
+    }
+  }
+  (*env)->DeleteLocalRef(env, data);
+  (*env)->DeleteLocalRef(env, frame);
+  return out;
 }
 
 int32_t mb_host_save_file(moonbit_string_t name, moonbit_bytes_t data) {

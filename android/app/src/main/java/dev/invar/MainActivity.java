@@ -517,6 +517,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        NativeViews.cameraActivityDestroyed(this);
         cancelWindowImeRebind();
         NetworkWatch.release();
         super.onDestroy();
@@ -875,6 +876,7 @@ public class MainActivity extends Activity {
             Mic.answered(results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
             return;
         }
+        if (NativeViews.cameraPermissionAnswered(this, request, results)) return;
         super.onRequestPermissionsResult(request, permissions, results);
     }
 
@@ -944,6 +946,7 @@ public class MainActivity extends Activity {
         cancelWindowImeRebind();
         // the core hears the app left the front (its drawing goes on until the window is off the screen: onStop)
         Host.resumed = false;
+        NativeViews.pauseCameras();
         BrowserLogin.onActivityPause();
         Host.tellAppState();
         WebAuth.paused();
@@ -974,6 +977,7 @@ public class MainActivity extends Activity {
         // back as the app has it now, whatever this activity was told before (Host.backWanted)
         setBackEnabled(Host.backWanted);
         Host.resumed = true;
+        NativeViews.resumeCameras();
         BrowserLogin.onActivityResume();
         Notices.resumed(this);
         Host.tellAppState();

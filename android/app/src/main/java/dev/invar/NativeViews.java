@@ -271,13 +271,17 @@ public final class NativeViews {
             this.kind = kind;
         }
 
+        void tell(int st) {
+            if (tellOnce(st)) stood();
+        }
+
         /**
          * Its readiness told to the app, once (android_host.c's mb_host_set_outside: kind 2, state 1 ready, -1
          * failed): on the app's thread, between frames, from any thread here.
          */
-        void tell(int st) {
+        final boolean tellOnce(int st) {
             synchronized (this) {
-                if (told || closed) return;
+                if (told || closed) return false;
                 told = true;
             }
             Host.view.toApp(() -> Native.outside(Native.OUTSIDE_VIEW, id, st));
@@ -285,7 +289,7 @@ public final class NativeViews {
                 doneOnce = true;
                 drawnWhenBoth();
             });
-            stood();
+            return true;
         }
 
         /** (the app's thread) How it stands (info's numbers and its state) as the app was last told, and as it is now. */
@@ -335,7 +339,7 @@ public final class NativeViews {
             if (!placedOnce || !doneOnce || drawnSaid || clip == null || closed || picture == null) return;
             drawnSaid = true;
             picture.sayPart = partsShown;
-            if (kind == 1) {
+            if (kind == 1 || kind == CameraView.KIND) {
                 picture.sayAfter = Long.MIN_VALUE;
             } else {
                 clip.sayNext = true;
@@ -743,7 +747,8 @@ public final class NativeViews {
         public void draw(Canvas canvas) {
             NView v = owner;
             Picture p = v.picture;
-            if (v.kind == 1 || v.closed || p == null) return;
+            // Camera2 and the video player own their surfaces.
+            if (v.kind == 1 || v.kind == CameraView.KIND || v.closed || p == null) return;
             SurfaceTexture st = p.st;
             Surface s = p.surface;
             int w = getWidth(), h = getHeight();
@@ -931,7 +936,8 @@ public final class NativeViews {
     }
 
     static int open(int kind, String arg) {
-        if (kind < 1 || kind > 5) return 0;
+        if (kind < 1 || kind > CameraView.KIND) return 0;
+        if (kind == CameraView.KIND && !"front".equals(arg) && !"back".equals(arg)) return 0;
         // a browser's settings past its address and a line break (ui's browser_settings: `partition`, `leave_zones`,
         // `persistent`, `open_tab`, `hover`, `download`, `bg`)
         BrowserSettings bs = kind == 5 ? BrowserSettings.parse("{}") : null;
@@ -966,19 +972,26 @@ public final class NativeViews {
         int id = next.incrementAndGet();
         // a stream's picture on a layer of its own under the canvas (kind 4, `arg` the stream's id): StreamLayer's
         if (kind == 4) return StreamLayer.open(id, arg) ? id : 0;
-        NView v = kind == 1 ? new Video(id, arg) : kind == 2 ? new Page(id, arg) : kind == 5 ? new Browser(id, arg, bs) : new Site(id, arg);
+        NView v;
+        switch (kind) {
+            case 1: v = new Video(id, arg); break;
+            case 2: v = new Page(id, arg); break;
+            case 5: v = new Browser(id, arg, bs); break;
+            case CameraView.KIND: v = new CameraView(id, "front".equals(arg)); break;
+            default: v = new Site(id, arg); break;
+        }
         if (kind == 3) {
             v.mediaAsk = (siteFlags & 1) != 0;
             v.unbridged = (siteFlags & 2) != 0;
         }
         // (its picture's SurfaceTexture made here, before the view is: attached to the GL context as it is first latched)
-        v.picture = new Picture(id);
-        v.picture.make();
+        v.picture = new Picture(id, v instanceof CameraView ? (CameraView) v : null);
+        if (kind != CameraView.KIND) v.picture.make();
         views.put(id, v);
         // (of a video its address's scheme and host, of a site how long its path is: they may be the person's)
         Host.log("view " + id + ": open " + (kind == 1 ? "video " + Host.said(arg)
                 : kind == 2 ? "page of " + arg.length() + " characters"
-                : kind == 5 ? "browser" : "site at a path of " + arg.length()));
+                : kind == 5 ? "browser" : kind == CameraView.KIND ? "camera" : "site at a path of " + arg.length()));
         Host.main.post(() -> {
             if ((kind == 3 || kind == 5) && cookiesClearing) {
                 afterCookies.add(() -> make(v, kind));
@@ -987,7 +1000,7 @@ public final class NativeViews {
             // a WebView's first, made before the window first had the focus: the browser's engine starting on the main
             // thread (seconds on an emulator) held the window's FocusEvent past the input timeout, an ANR, the app
             // ended (the Android host CI's site contract, 39781713658): made once that event is handled
-            if (kind != 1 && !focusedOnce) {
+            if (kind != 1 && kind != CameraView.KIND && !focusedOnce) {
                 afterFocus.add(() -> make(v, kind));
                 return;
             }
@@ -1195,6 +1208,29 @@ public final class NativeViews {
         }
     }
 
+    static void cameraActivityDestroyed(MainActivity owner) {
+        CameraView.activityDestroyed(owner);
+    }
+
+    static boolean cameraPermissionAnswered(MainActivity owner, int request, int[] results) {
+        if (request != CameraView.ASK_PERMISSION) return false;
+        CameraView.permissionAnswered(owner,
+                results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
+        return true;
+    }
+
+    static void pauseCameras() {
+        for (NView v : views.values()) {
+            if (v instanceof CameraView) ((CameraView) v).suspend();
+        }
+    }
+
+    static void resumeCameras() {
+        for (NView v : views.values()) {
+            if (v instanceof CameraView) ((CameraView) v).resume();
+        }
+    }
+
     static void close(int id) {
         NView v = views.remove(id);
         if (v == null) {
@@ -1202,6 +1238,7 @@ public final class NativeViews {
             return;
         }
         v.closed = true;
+        if (v instanceof CameraView) ((CameraView) v).closeLuma();
         v.grab.close();
         Host.log("view " + id + ": closed (" + (long) v.bytes + " bytes given)");
         // (those its own reader reads stopped: the app stops its own as the view closes)
@@ -1254,7 +1291,19 @@ public final class NativeViews {
      * Pictures done with (a SurfaceTexture and its picture), let go of on the GL thread as it next latches: with the
      * external texture it was attached to, where it was in this context.
      */
-    private static final ConcurrentLinkedQueue<Object[]> doneWith = new ConcurrentLinkedQueue<>();
+    private static final class RetiredSurface {
+        final SurfaceTexture texture;
+        final Picture picture;
+        final Surface surface;
+
+        RetiredSurface(SurfaceTexture texture, Picture picture, Surface surface) {
+            this.texture = texture;
+            this.picture = picture;
+            this.surface = surface;
+        }
+    }
+
+    private static final ConcurrentLinkedQueue<RetiredSurface> doneWith = new ConcurrentLinkedQueue<>();
 
     /**
      * As a frame begins (MBView's drawing, GL thread): each view's new picture, if any, latched and drawn into its
@@ -1262,12 +1311,11 @@ public final class NativeViews {
      */
     static boolean latch() {
         boolean changed = false;
-        for (Object[] d; (d = doneWith.poll()) != null; ) {
+        for (RetiredSurface old; (old = doneWith.poll()) != null; ) {
             changed = true;
-            SurfaceTexture t = (SurfaceTexture) d[0];
-            Picture p = (Picture) d[1];
-            if (p != null && p.attached == t) p.detached();
-            t.release();
+            if (old.picture != null && old.picture.attached == old.texture) old.picture.detached();
+            if (old.surface != null) old.surface.release();
+            old.texture.release();
         }
         for (NView v : views.values()) {
             Picture p = v.picture;
@@ -1286,6 +1334,14 @@ public final class NativeViews {
         for (NView v : views.values()) {
             Picture p = v.picture;
             if (p == null || v.closed) continue;
+            if (v instanceof CameraView) {
+                CameraView camera = (CameraView) v;
+                Picture.CameraSurface old = camera.previewSurface();
+                p.contextLost();
+                p.invalidCameraSurface = old;
+                Host.main.post(() -> camera.previewContextLost(old));
+                continue;
+            }
             SurfaceTexture oldSt = p.st;
             Surface oldSurface = p.surface;
             // (what it had of the old context gone with it: its textures, its SurfaceTexture's attachment)
@@ -1294,7 +1350,7 @@ public final class NativeViews {
             Host.main.post(() -> {
                 if (!v.closed) v.pictureAnew();
                 oldSurface.release();
-                doneWith.add(new Object[] {oldSt, null});
+                doneWith.add(new RetiredSurface(oldSt, null, null));
                 Host.requestFrame();
             });
         }
@@ -1310,6 +1366,15 @@ public final class NativeViews {
      */
     static final class Picture {
         final int id;
+        private final CameraView camera;
+        private CameraPreview drawnPreview; // GL thread, the preview actually blitted into tex
+        private CameraSurface invalidCameraSurface; // GL thread, output from the lost context
+
+        static final class CameraSurface {
+            final SurfaceTexture texture = new SurfaceTexture(false);
+            final Surface surface = new Surface(texture);
+            final CameraPreview.Frames frames = new CameraPreview.Frames();
+        }
         /**
          * Its SurfaceTexture and the surface on it its producer draws on (made on the app's thread, detached from any
          * GL context: attached to the GL thread's as it is first latched; read on any).
@@ -1353,8 +1418,9 @@ public final class NativeViews {
             }
         }
 
-        Picture(int id) {
+        Picture(int id, CameraView camera) {
             this.id = id;
+            this.camera = camera;
         }
 
         /** A frame sent now (`at`), the part `part` of its content (main thread, as it is drawn). */
@@ -1395,30 +1461,62 @@ public final class NativeViews {
             surface = new Surface(t);
         }
 
+        /** One producer per Camera2 opening, with its own buffer queue and first-frame notification. */
+        CameraSurface makeCameraSurface() {
+            CameraSurface output = new CameraSurface();
+            output.texture.setOnFrameAvailableListener(texture -> {
+                if (!camera.previewArrived(output)) return;
+                MBView m = Host.view;
+                if (m != null) m.pictureFrame();
+            }, Host.main);
+            return output;
+        }
+
+        /** Camera2 closed this output. Release both ends on GL, after any latch already in progress. */
+        void retireCameraSurface(CameraSurface output) {
+            output.texture.setOnFrameAvailableListener(null);
+            doneWith.add(new RetiredSurface(output.texture, this, output.surface));
+            Host.requestFrame();
+        }
+
         /** A new GL context (GL thread): its textures, and its SurfaceTexture's attachment, gone with the old. */
         void contextLost() {
             if (tex != 0) texture(id, 0);
             tex = 0;
             texW = texH = 0;
+            drawnPreview = null;
             attached = null;
             ext = 0;
         }
 
         /** The SurfaceTexture attached let go (GL thread): its external texture with it. */
         void detached() {
+            if (drawnPreview != null) texture(id, 0);
             if (ext != 0) GLES30.glDeleteTextures(1, new int[] {ext}, 0);
             ext = 0;
             attached = null;
+            drawnPreview = null;
         }
 
         /** Its frames come since the last latched, the last of them drawn into its texture (GL thread). */
         boolean latch() {
             boolean changed = false;
-            SurfaceTexture t = st;
-            int a = arrived.get();
-            int pw = w, ph = h;
+            CameraSurface output = camera == null ? null : camera.previewSurface();
+            if (output != null && output != invalidCameraSurface) invalidCameraSurface = null;
+            CameraPreview preview = output != null && output != invalidCameraSurface ? camera.preview : null;
+            SurfaceTexture t = camera == null ? st : preview == null ? null : output.texture;
+            int pending = camera == null ? arrived.get() - latched
+                    : preview == null ? 0 : preview.pendingFrames(output.frames);
+            if (drawnPreview != null && drawnPreview != preview) {
+                texture(id, 0);
+                drawnPreview = null;
+                changed = true;
+            }
+            int pw = preview == null ? w : preview.width;
+            int ph = preview == null ? h : preview.height;
             if (t != null && t != attached && !dropped) {
                 // (attached to this context as it is first latched: made detached, on the app's thread)
+                if (attached != null) detached();
                 if (ext == 0) ext = Streams.external();
                 try {
                     t.attachToGLContext(ext);
@@ -1428,19 +1526,20 @@ public final class NativeViews {
                     return false;
                 }
             }
-            if (t != null && t == attached && a > latched && pw > 0 && ph > 0) {
+            if (!dropped && t != null && t == attached && pending > 0 && pw > 0 && ph > 0) {
                 boolean got = true;
-                for (; latched < a; latched++) {
+                for (int i = 0; i < pending; i++) {
                     try {
                         t.updateTexImage();
                     } catch (RuntimeException e) {
                         // (the picture stays as it was)
                         Host.log("view " + id + ": updateTexImage: " + e);
                         got = false;
-                        latched = a;
                         break;
                     }
                 }
+                if (camera == null) latched += pending;
+                else output.frames.consume(pending);
                 if (got) {
                     stamp = t.getTimestamp();
                     if (tex == 0 || texW != pw || texH != ph) {
@@ -1448,15 +1547,21 @@ public final class NativeViews {
                         texW = pw;
                         texH = ph;
                     }
-                    Streams.blitFrame(t, ext, tex, pw, ph);
-                    texture(id, tex);
+                    Streams.blitFrame(t, ext, tex, pw, ph, preview == null ? -1 : preview.rotation);
+                    if (camera == null || (camera.previewSurface() == output && camera.preview == preview && !dropped)) {
+                        drawnPreview = preview;
+                        texture(id, tex);
+                    } else {
+                        drawnPreview = null;
+                        texture(id, 0);
+                    }
                     float[] part = partAt(stamp);
                     part(id, part[0], part[1]);
                     changed = true;
                 }
             }
             long say = sayAfter;
-            if (say != Long.MAX_VALUE && tex != 0 && stamp >= say) {
+            if (say != Long.MAX_VALUE && tex != 0 && (camera == null || drawnPreview != null) && stamp >= say) {
                 sayAfter = Long.MAX_VALUE;
                 int n = sayPart;
                 String said = "VIEWDRAWN " + id + (n > 0 ? " part " + n : "");
@@ -1483,6 +1588,7 @@ public final class NativeViews {
                 part(id, 0, 1);
                 if (tex != 0) GLES30.glDeleteTextures(1, new int[] {tex}, 0);
                 tex = 0;
+                drawnPreview = null;
             });
         }
 
@@ -1493,8 +1599,13 @@ public final class NativeViews {
             st = null;
             surface = null;
             if (s != null) s.release();
-            if (t != null) doneWith.add(new Object[] {t, this});
+            if (t != null) doneWith.add(new RetiredSurface(t, this, null));
             Host.requestFrame();
+        }
+
+        Bitmap readPreview(CameraPreview requested) {
+            if (dropped || !requested.canRead(camera.preview, drawnPreview)) return null;
+            return read();
         }
 
         /**
@@ -1519,6 +1630,17 @@ public final class NativeViews {
 
     static void control(int id, int op, double value) {
         NView v = views.get(id);
+        if (v instanceof CameraView) {
+            CameraView camera = (CameraView) v;
+            if (op == CameraView.SWITCH) {
+                camera.switchFacing(value > 0);
+                return;
+            }
+            if (op == CameraView.REQUEST_LUMA) {
+                camera.requestLuma(value);
+                return;
+            }
+        }
         if (v != null) Host.main.post(() -> {
             if (!v.closed) v.control(op, value);
         });
@@ -1550,7 +1672,7 @@ public final class NativeViews {
         out[7] = v.buffering;
         out[8] = v.buffered;
         out[9] = v.ended;
-        return v.state;
+        return v instanceof CameraView ? ((CameraView) v).cameraInfo(out) : v.state;
     }
 
     /**
@@ -1572,6 +1694,12 @@ public final class NativeViews {
         NView v = views.get(id);
         if (v == null) return new byte[0];
         return v.grab.takeStill();
+    }
+
+    /** A tightly packed Y8 frame, taken once by JNI. */
+    static CameraLuma.Frame luma(int id) {
+        NView v = views.get(id);
+        return v instanceof CameraView ? ((CameraView) v).luma.take() : null;
     }
 
     /**
