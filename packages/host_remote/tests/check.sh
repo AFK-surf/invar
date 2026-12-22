@@ -111,6 +111,12 @@ build_common() {
   "$CC" -std=c11 -Wall -Wextra -Werror -O2 -c ../native/remote_common.c -o "$out/remote_common.o"
   "$CC" -std=c11 -Wall -Wextra -Werror -O2 remote_common_test.c "$out/remote_common.o" -o "$out/remote_common_test"
   "$out/remote_common_test"
+  "$CC" -std=c11 -Wall -Wextra -Werror -O2 -I"$host/native" -I"$host/compat" -I"$host/remote" -I"$host/wire" \
+      -c ../native/remote_ops.c -o "$out/remote_ops.o"
+  "$CC" -std=c11 -Wall -Wextra -Werror -O2 -DIVO_TEST_FAULT_INJECT \
+      -I"$host/native" -I"$host/compat" -I"$host/remote" -I"$host/wire" -I../native \
+      remote_ops_test.c ../native/remote_ops.c "$out/iv_wire.o" -o "$out/remote_ops_test"
+  "$out/remote_ops_test"
 }
 timed common build_common
 
@@ -132,7 +138,7 @@ build_reliability() {
   "$CC" "${flags[@]}" -Wno-unused-function -c "$host/remote/iv_mac.m" -o "$out/iv_mac.o"
   "$CC" "${flags[@]}" -Wno-unused-function -c "$host/native/apple_text.m" -o "$out/apple_text.o"
   "$CC" "${flags[@]}" -Wl,-dead_strip -Wno-unused-function reliability.m "$out/iv_host.o" "$out/iv_mac.o" \
-      "$out/iv_wire.o" "$out/apple_text.o" "$out/remote_common.o" -framework AppKit -framework Foundation \
+      "$out/iv_wire.o" "$out/apple_text.o" "$out/remote_common.o" "$out/remote_ops.o" -framework AppKit -framework Foundation \
       -framework QuartzCore -framework CoreGraphics -framework ImageIO -framework CoreText -framework CoreFoundation \
       -o "$out/reliability"
 }

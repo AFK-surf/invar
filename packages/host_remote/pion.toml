@@ -21,6 +21,7 @@ c_sources = [
   "../host/native/apple_text.m",
   "../host/compat/pion_mb_compat.c",
   "native/remote_common.c",
+  "native/remote_ops.c",
   "native/remote.m",
 ]
 cc_flags = ["-fobjc-arc", "-fno-autolink", "-fvisibility=hidden", "-O2", "-I../host/compat", "-I../host/native"]

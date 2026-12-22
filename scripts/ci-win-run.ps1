@@ -221,6 +221,7 @@ if ($Suite -eq 'shaders-bake') {
     @{ Name = 'win_capture_owner_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_capture_owner_test'); Env = @{}; Desktop = $true }
     @{ Name = 'win_round_panel_test'; Exe = "$binDir\win_round_panel_test.exe"; Args = @(); Env = @{ INVAR_REQUIRE_ROUND_PANEL = '1' }; Desktop = $true }
     @{ Name = 'remote_common_test'; Exe = "$binDir\remote_common_test.exe"; Args = @(); Env = @{} }
+    @{ Name = 'remote_ops_test'; Exe = "$binDir\remote_ops_test.exe"; Args = @(); Env = @{} }
     @{ Name = 'win_film_bridge_test'; Exe = "$binDir\win_film_bridge_test.exe"; Args = @(); Env = @{} }
     @{ Name = 'win_embed_sched_test'; Exe = "$binDir\win_embed_sched_test.exe"; Args = @(); Env = @{} }
     @{ Name = 'win_capture_support_test'; Exe = "$binDir\win_capture_support_test.exe"; Args = @(); Env = @{} }
