@@ -789,6 +789,30 @@ static const char *shader_src =
     "float clip_cover_px(float2 fp, float4 cq, float4 r, float4 s, float sc) {\n"
     "  return clip_cover((fp - cq.xy) / sc, float4(0.0, 0.0, (cq.zw - cq.xy) / sc), r, s, sc);\n"
     "}\n"
+    "// Same signed distance and coverage as mb_sd_clip (corner_sl.h), using a rolled 4-corner loop so FXC inlines one\n"
+    "// mb_clip_corner instead of 4 per call site (24 copies across inner/outer/exclusion clips).\n"
+    "float clip_cover_loop(float2 p, float4 c, float4 r, float4 s, float sc) {\n"
+    "  float band = 1.0 + 2.0 / sc;\n"
+    "  float2 hs = max((c.zw - c.xy) * 0.5, float2(0.0, 0.0));\n"
+    "  float2 q = abs(p - (c.xy + hs)) - hs;\n"
+    "  float d = length(max(q, float2(0.0, 0.0))) + min(max(q.x, q.y), 0.0);\n"
+    "  float2 tl = p - c.xy;\n"
+    "  float2 br = c.zw - p;\n"
+    "  [loop] for (int i = 0; i < 4; i++) {\n"
+    "    float ri = (i == 0) ? r.x : ((i == 1) ? r.y : ((i == 2) ? r.z : r.w));\n"
+    "    if (ri > 0.0) {\n"
+    "      float si = (i == 0) ? s.x : ((i == 1) ? s.y : ((i == 2) ? s.z : s.w));\n"
+    "      float2 delta = (i == 0) ? tl : ((i == 1) ? float2(br.x, tl.y) : ((i == 2) ? br : float2(tl.x, br.y)));\n"
+    "      float li = ri * (si < 0.0 ? 1.0 : (si >= 1.0 ? 1.25 : 1.75));\n"
+    "      if (delta.x < li && delta.y < li) {\n"
+    "        float2 k = (i == 0) ? c.xy : ((i == 1) ? c.zy : ((i == 2) ? c.zw : c.xw));\n"
+    "        float2 inward = (i == 0) ? float2(1.0, 1.0) : ((i == 1) ? float2(-1.0, 1.0) : ((i == 2) ? float2(-1.0, -1.0) : float2(1.0, -1.0)));\n"
+    "        d = max(d, mb_clip_corner(p, k, inward, hs, ri, si, band));\n"
+    "      }\n"
+    "    }\n"
+    "  }\n"
+    "  return saturate(0.5 - d * sc);\n"
+    "}\n"
     "#if ALL_KINDS || ONE_KIND == 10\n"
     "float mb_sd_quad_bezier(float2 pos, float2 A, float2 B, float2 C) {\n"
     "  float2 a = B - A;\n"
@@ -888,21 +912,41 @@ static const char *shader_src =
     "    float4 cq = mb_qpx4(I.clip, scale);\n"
     "    if (screen_px.x < cq.x || screen_px.y < cq.y || screen_px.x > cq.z || screen_px.y > cq.w) discard;\n"
     "  } else if (cp.x < I.clip.x || cp.y < I.clip.y || cp.x > I.clip.z || cp.y > I.clip.w) discard;\n"
-    "  if (max(max(I.rc.x, I.rc.y), max(I.rc.z, I.rc.w)) > 0.0) {\n"
-    "    cover = px_clip ? clip_cover_px(screen_px, mb_qpx4(I.rclip, scale), I.rc, unpack_rs(I.rs_ors), scale) : clip_cover(cp, I.rclip, I.rc, unpack_rs(I.rs_ors), scale);\n"
-    "    if (cover <= 0.0) discard;\n"
-    "  }\n"
-    "  // and by the clip outside it, where it has one (positive orc: intersection; negative orc: rounded exclusion)\n"
-    "  if (max(max(I.orc.x, I.orc.y), max(I.orc.z, I.orc.w)) > 0.0) {\n"
-    "    cover *= px_clip ? clip_cover_px(screen_px, mb_qpx4(I.oclip, scale), I.orc, unpack_ors(I.rs_ors), scale) : clip_cover(cp, I.oclip, I.orc, unpack_ors(I.rs_ors), scale);\n"
-    "    if (cover <= 0.0) discard;\n"
-    "  } else if (min(min(I.orc.x, I.orc.y), min(I.orc.z, I.orc.w)) < 0.0) {\n"
+    "  bool has_rc = max(max(I.rc.x, I.rc.y), max(I.rc.z, I.rc.w)) > 0.0;\n"
+    "  bool has_op = max(max(I.orc.x, I.orc.y), max(I.orc.z, I.orc.w)) > 0.0;\n"
+    "  bool has_on = !has_op && min(min(I.orc.x, I.orc.y), min(I.orc.z, I.orc.w)) < 0.0;\n"
+    "  float4 rs_u = unpack_rs(I.rs_ors);\n"
+    "  float4 ors_u = unpack_ors(I.rs_ors);\n"
+    "  bool soft_halo = false;\n"
     "#if ALL_KINDS || ONE_KIND == 4\n"
-    "    if (unpack_ors(I.rs_ors).x < 0.0 && unpack_ors(I.rs_ors).x > -0.5) {\n"
+    "  if (has_on && ors_u.x < 0.0 && ors_u.x > -0.5) soft_halo = true;\n"
+    "#endif\n"
+    "  // Single rolled clip pass: ci=0 applies inner rclip, ci=1 applies outer intersection or rounded exclusion.\n"
+    "  [loop] for (int ci = 0; ci < 2; ci++) {\n"
+    "    bool do_rc = (ci == 0) && has_rc;\n"
+    "    bool do_oc = (ci == 1) && (has_op || (has_on && !soft_halo));\n"
+    "    if (do_rc || do_oc) {\n"
+    "      float4 crect = (ci == 0) ? I.rclip : I.oclip;\n"
+    "      float4 cr = (ci == 0) ? I.rc : (has_op ? I.orc : -I.orc);\n"
+    "      float4 cs = (ci == 0) ? rs_u : ors_u;\n"
+    "      float2 c_p = cp;\n"
+    "      float4 c_r = crect;\n"
+    "      if (px_clip) {\n"
+    "        float4 cq = mb_qpx4(crect, scale);\n"
+    "        c_p = (screen_px - cq.xy) / scale;\n"
+    "        c_r = float4(0.0, 0.0, (cq.zw - cq.xy) / scale);\n"
+    "      }\n"
+    "      float cv = clip_cover_loop(c_p, c_r, cr, cs, scale);\n"
+    "      if (ci == 0) cover = cv;\n"
+    "      else cover *= has_op ? cv : (1.0 - cv);\n"
+    "      if (cover <= 0.0) discard;\n"
+    "    }\n"
+    "#if ALL_KINDS || ONE_KIND == 4\n"
+    "    if (ci == 0 && soft_halo) {\n"
     "      float4 oq = mb_qpx4(I.oclip, scale);\n"
     "      float2 from_c = px_clip ? (screen_px - 0.5 * (oq.xy + oq.zw)) / scale : cp - 0.5 * (I.oclip.xy + I.oclip.zw);\n"
     "      float core_r = -I.orc.x;\n"
-    "      float band_w = max(core_r * (-unpack_ors(I.rs_ors).x), 1.0 / scale);\n"
+    "      float band_w = max(core_r * (-ors_u.x), 1.0 / scale);\n"
     "      float t = clamp((length(from_c) - core_r) / band_w, 0.0, 1.0);\n"
     "      float cov = t * t * (3.0 - 2.0 * t);\n"
     "      if (t > 0.0 && t < 1.0) {\n"
@@ -911,10 +955,9 @@ static const char *shader_src =
     "        cov += mb_dither(px + floor(px.yx * 0.5)) * guard;\n"
     "      }\n"
     "      cover *= cov;\n"
-    "    } else\n"
+    "      if (cover <= 0.0) discard;\n"
+    "    }\n"
     "#endif\n"
-    "    cover *= 1.0 - (px_clip ? clip_cover_px(screen_px, mb_qpx4(I.oclip, scale), -I.orc, unpack_ors(I.rs_ors), scale) : clip_cover(cp, I.oclip, -I.orc, unpack_ors(I.rs_ors), scale));\n"
-    "    if (cover <= 0.0) discard;\n"
     "  }\n"
     "  int kind = MB_SINGLE_LIQUID ? 6 : (ONE_KIND >= 0 ? ONE_KIND : int(I.prm.y + 0.5));\n"
     "  bool prog_glass = (kind == 5 && I.pd.z < -0.5);\n"
@@ -946,13 +989,18 @@ static const char *shader_src =
     "  }\n"
     "  // a native view's hole: covered as a box's own edge (mb_sd_box: its smooth or circular corners), erased by that\n"
     "  // cover (blend_hole: destination-out), so its edge meets the view under it without steps\n"
+    "#if ALL_KINDS || ONE_KIND == 9\n"
     "  if (kind == 9) { float2 hh = I.rect.zw * 0.5; float2 hq = p - I.rect.xy - hh; float a = clamp(0.5 - mb_sd_box(hq, hh, mb_corner_of(hq, I.rr), 1.0 + 2.0 / scale) * scale, 0.0, 1.0); if (a <= 0.0) discard; return float4(0.0, 0.0, 0.0, a) * cover; }\n"
+    "#endif\n"
     "  float4 col = I.color;\n"
+    "#if ALL_KINDS || ONE_KIND == 18\n"
     "  if (kind == 18) {\n"
     "    float2 lp = p - I.rect.xy;\n"
     "    float a = mb_quad_cover(lp, I.c2.xy * I.rect.zw, I.c2.zw * I.rect.zw, I.rr.xy * I.rect.zw, I.rr.zw * I.rect.zw, int(I.prm.x + 0.5), scale);\n"
     "    return (float4(col.rgb, 1.0) * (col.a * a)) * cover;\n"
     "  }\n"
+    "#endif\n"
+    "#if ALL_KINDS || ONE_KIND == 10\n"
     "  if (kind == 10) {\n"
     "    // stroke type in prm.z: segment (0), quadratic Bezier (1), circular arc (2)\n"
     "    float2 lp = p - I.rect.xy;\n"
@@ -980,6 +1028,8 @@ static const char *shader_src =
     "    }\n"
     "    return (float4(col.rgb, 1.0) * col.a * saturate(0.5 - d * scale)) * cover;\n"
     "  }\n"
+    "#endif\n"
+    "#if ALL_KINDS || ONE_KIND == 1 || ONE_KIND == 3 || ONE_KIND == 7 || ONE_KIND == 11\n"
     "  if (kind == 1 || kind == 3 || kind == 7 || kind == 11) {\n"
     "    // within its own cell (c2: where in the atlas, in texels), however its rect is stretched or turned: a sample\n"
     "    // past the cell's edge texels would blend in what lies beside it (another glyph, one left from before the atlas\n"
@@ -1037,6 +1087,8 @@ static const char *shader_src =
     "    if (I.prm.w > 0.0) { float g3 = dot(t.rgb, float3(0.2126, 0.7152, 0.0722)); t.rgb = lerp(t.rgb, float3(g3, g3, g3), I.prm.w); }\n"
     "    return (t * col.a) * cover;\n"
     "  }\n"
+    "#endif\n"
+    "#if ALL_KINDS || ONE_KIND == 6 || MB_SINGLE_LIQUID\n"
     "  if (kind == 6) {\n"
     "    // Copyright 2025, Tim Lehmann for whynotmake.it. Adapted from flutter_liquid_glass\n"
     "    // liquid_glass_final_render_core.glsl, Apache-2.0.\n"
@@ -2121,6 +2173,8 @@ static const char *shader_src =
     "    if (gmisc.y > 0.5) ga = max(ga, max(result.r, max(result.g, result.b)));\n"
     "    return float4(result * visA, saturate(visA * ga + extA)) * cover;\n"
     "  }\n"
+    "#endif\n"
+    "#if ALL_KINDS || ONE_KIND == 8\n"
     "  if (kind == 8) {\n"
     "    float4 s_rr = max(max(abs(I.rr.x), abs(I.rr.y)), max(abs(I.rr.z), abs(I.rr.w))) > 0.0 ? I.rr : I.prm.xxxx;\n"
     "    float d = sd_rr(p, I.rect, s_rr);\n"
@@ -2155,6 +2209,8 @@ static const char *shader_src =
     "    }\n"
     "    return fg * (materialAlpha * col.a) * cover;\n"
     "  }\n"
+    "#endif\n"
+    "#if ALL_KINDS || ONE_KIND == 0 || ONE_KIND == 2 || ONE_KIND == 4 || ONE_KIND == 5 || ONE_KIND == 16\n"
     "  float2 hs = I.rect.zw * 0.5;\n"
     "  float2 c = I.rect.xy + hs;\n"
     "  // worked out as near the curve as its cover, its edge or its blur reaches\n"
@@ -2171,6 +2227,7 @@ static const char *shader_src =
     "  } else if ((kind == 0 && I.pd.w >= 0.0) || kind == 5) {\n"
     "    d = notch_cut(d, p, I.rect, I.pd);\n"
     "  }\n"
+    "#if ALL_KINDS || ONE_KIND == 4\n"
     "  if (kind == 4) {\n"
     "    float2 uv = I.c2.xy + saturate(axis_aligned ? local_px / size_px : (p - I.rect.xy) / I.rect.zw) * I.c2.zw;\n"
     "    float2 dudx = (axis_aligned ? ddx(I.pos.xy) / max(size_px, 1e-6) : ddx(p) / max(I.rect.zw, 1e-6)) * I.c2.zw;\n"
@@ -2209,6 +2266,7 @@ static const char *shader_src =
     "    if (I.prm.w > 0.0) { float g4 = dot(pic.rgb, float3(0.2126, 0.7152, 0.0722)); pic.rgb = lerp(pic.rgb, float3(g4, g4, g4), I.prm.w); }\n"
     "    return (pic * (col.a * edge)) * cover;\n"
     "  }\n"
+    "#endif\n"
     "#if ALL_KINDS\n"
     "  if (kind == 17) {\n"
     "    float2 lp = I.ramp.xy;\n"
@@ -2229,6 +2287,7 @@ static const char *shader_src =
     "    return (pic * (col.a * edge)) * cover;\n"
     "  }\n"
     "#endif\n"
+    "#if ALL_KINDS || ONE_KIND == 2\n"
     "  if (kind == 2) {\n"
     "    // inside its box alone (c2.x below 0, CSS's inset box-shadow): what lies outside the hole its edge makes (moved\n"
     "    // by c2.yz, pulled in by c2.w, its corners less c2.w) inside the box, blurred by p.w (0: a sharp edge, the\n"
@@ -2262,7 +2321,10 @@ static const char *shader_src =
     "    }\n"
     "    return (float4(col.rgb, 1.0) * col.a * a) * cover;\n"
     "  }\n"
+    "#endif\n"
+    "#if ALL_KINDS || ONE_KIND == 0 || ONE_KIND == 5 || ONE_KIND == 16\n"
     "  float a = clamp(0.5 - d * scale, 0.0, 1.0);\n"
+    "#if ALL_KINDS || ONE_KIND == 16\n"
     "  if (kind == 16) {\n"
     "    // a linear gradient (CSS's): col at its start, c2 at its end, along pad.yz through its middle, as long as its\n"
     "    // corners need; mixed premultiplied, dithered as it is written to 8 bits (corner.sl mb_dither)\n"
@@ -2273,6 +2335,8 @@ static const char *shader_src =
     "    gf.rgb = clamp(gf.rgb + float3(gn, gn, gn), float3(0.0, 0.0, 0.0), float3(gf.a, gf.a, gf.a));\n"
     "    return (gf * a) * cover;\n"
     "  }\n"
+    "#endif\n"
+    "#if ALL_KINDS || ONE_KIND == 5\n"
     "  if (kind == 5) {\n"
     "    // frosted: the blurred copy, saturated, the tint over it; the rim (a hairline inside the edge, the top left lit,\n"
     "    // the foot and right less), 0.5 wide\n"
@@ -2307,6 +2371,8 @@ static const char *shader_src =
     "    float edge_a = prog_glass ? smoothstep(0.0, 0.04, fade_r) : 1.0;\n"
     "    return (float4(g3, 1.0) * (a * I.c2.w * edge_a)) * cover;\n"
     "  }\n"
+    "#endif\n"
+    "#if ALL_KINDS || ONE_KIND == 0\n"
     "  float4 fill = float4(col.rgb, 1.0) * col.a;\n"
     "  float bw = I.prm.z;\n"
     "  if (bw > 0.0) {\n"
@@ -2320,6 +2386,15 @@ static const char *shader_src =
     "    fill = lerp(bc, fill, inner);\n"
     "  }\n"
     "  return (fill * a) * cover;\n"
+    "#else\n"
+    "  return float4(0.0, 0.0, 0.0, 0.0);\n"
+    "#endif\n"
+    "#else\n"
+    "  return float4(0.0, 0.0, 0.0, 0.0);\n"
+    "#endif\n"
+    "#else\n"
+    "  return float4(0.0, 0.0, 0.0, 0.0);\n"
+    "#endif\n"
     "}\n"
     "// the flat pipeline: a ground's colour where it is covered whole, cut by straight clips alone (bands.h mb_pieces):\n"
     "// what fmain writes there, nothing worked out\n"
@@ -3083,6 +3158,12 @@ static inline ID3DBlob *shader_from_baked(WinD3DCore *c, UINT64 key) {
   return NULL;
 }
 
+static inline bool win_d3d_bake_log_timing(void) {
+  wchar_t buf[8];
+  DWORD n = GetEnvironmentVariableW(L"WIN_BAKE_LOG_TIMING", buf, 8);
+  return n > 0 && n < 8 && buf[0] != L'0';
+}
+
 static inline ID3DBlob *compile_uncached(WinD3DCore *c, const char *entry, const char *target, const char *src,
                                          const D3D_SHADER_MACRO *defines, UINT64 key) {
   // (some specialized shaders are optional in the host: a baked-only run fails on those misses too)
@@ -3100,9 +3181,33 @@ static inline ID3DBlob *compile_uncached(WinD3DCore *c, const char *entry, const
       return was;
     }
   }
+  bool log_timing = win_d3d_bake_log_timing();
+  LARGE_INTEGER qpc_freq = {}, qpc_t0 = {}, qpc_t1 = {};
+  if (log_timing) {
+    QueryPerformanceFrequency(&qpc_freq);
+    QueryPerformanceCounter(&qpc_t0);
+  }
   ID3DBlob *code = NULL, *err = NULL;
   HRESULT hr = D3DCompile(src, strlen(src), "invar", defines, NULL, entry, target,
                           D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &err);
+  if (log_timing) {
+    QueryPerformanceCounter(&qpc_t1);
+    double ms = qpc_freq.QuadPart > 0
+                    ? (double)(qpc_t1.QuadPart - qpc_t0.QuadPart) * 1000.0 / (double)qpc_freq.QuadPart
+                    : 0.0;
+    const char *one_kind = "all";
+    if (defines) {
+      for (const D3D_SHADER_MACRO *m = defines; m->Name; m++) {
+        if (strcmp(m->Name, "ONE_KIND") == 0 && m->Definition) {
+          one_kind = m->Definition;
+          break;
+        }
+      }
+    }
+    fprintf(stdout, "shader_timing entry=%s target=%s one_kind=%s key=%016llx ms=%.1f bytes=%zu\n",
+            entry, target, one_kind, (unsigned long long)key, ms, code ? code->GetBufferSize() : (size_t)0);
+    fflush(stdout);
+  }
   if (FAILED(hr)) fprintf(stderr, "shader %s: %s\n", entry, err ? (char *)err->GetBufferPointer() : "?");
   if (err) err->Release();
   if (code) {
@@ -3301,6 +3406,37 @@ static inline const ShaderSpec *core_shader_specs(void) {
   return specs;
 }
 
+static inline void win_d3d_core_dump_shader_inputs(FILE *f) {
+  if (!f) return;
+  fprintf(f, "invar-win-shader-inputs-v1\n");
+  fprintf(f, "compiler=%u opt=%u kind_n=%d order=",
+          (unsigned)D3D_COMPILER_VERSION,
+          (unsigned)D3DCOMPILE_OPTIMIZATION_LEVEL3,
+          (int)KIND_PS_N);
+  for (int i = 0; i < KIND_PS_N; i++) {
+    fprintf(f, "%s%d", i ? "," : "", kind_ps_order[i]);
+  }
+  fprintf(f, "\n");
+  const ShaderSpec *specs = core_shader_specs();
+  for (int i = 0; i < CORE_SHADER_N; i++) {
+    size_t len = strlen(specs[i].src);
+    UINT64 key = shader_key(specs[i].entry, specs[i].target, specs[i].src, specs[i].defines);
+    fprintf(f, "core[%d] entry=%s target=%s key=%016llx len=%zu\n",
+            i, specs[i].entry, specs[i].target, (unsigned long long)key, len);
+    fwrite(specs[i].src, 1, len, f);
+    fputc('\n', f);
+  }
+  char kind_ones[KIND_PS_N][8];
+  D3D_SHADER_MACRO kind_defines[KIND_PS_N][2];
+  kind_ps_defines(kind_ones, kind_defines);
+  for (int i = 0; i < KIND_PS_N; i++) {
+    UINT64 key = shader_key("fmain", "ps_4_0", shader_src, kind_defines[i]);
+    fprintf(f, "kind[%d] kind=%d %s=%s key=%016llx\n",
+            i, kind_ps_order[i],
+            kind_defines[i][0].Name, kind_defines[i][0].Definition,
+            (unsigned long long)key);
+  }
+}
 
 // The kinds' thread stopped (the shader it is compiling let go of, none published after) and waited for.
 static inline void win_d3d_core_join_kinds(WinD3DCore *c) {

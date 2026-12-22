@@ -38,6 +38,7 @@ MESA = re.compile(rf"mesa-shader-v4-(linux-native|linux-x86_64)-({PLATFORM})-{HA
 WEB = LINUX.replace("x86_64", "web")
 # Capture the restore namespace, excluding source hashes and run numbers.
 ROLLING = (
+    rf"(win-shaders-bake-bin-v1-{WIN})-{HASH}",
     rf"(win-shaders-bin-v5-{WIN})-(?:{SHA}-)?{HASH}",
     rf"(win-host-tests-bin-v1-{WIN})-{HASH}",
     rf"(invar-win-embed-cas-v2-{SHA})-{HASH}",

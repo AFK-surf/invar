@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read changed paths on stdin and print true or false for --job shaders, host or embed.
+"""Read changed paths on stdin and print true or false for --job shaders-bake, shaders, host or embed.
 
 Run --self-test from the same sparse checkout as win-gate (this file and the workflow).
 """
@@ -8,6 +8,7 @@ import fnmatch
 from pathlib import Path
 import re
 import sys
+import tempfile
 
 try:
     import tomllib
@@ -75,7 +76,7 @@ SHADERS_ONLY_NATIVE = (
     "packages/host/native/win_shaders_baked.h",
 )
 # Windows non-rendering sources/headers not transitively included by any `shaders` target
-# (`bake_win_shaders.c`, `win_render.cpp`, `win_render_test.cpp`, `win_vbuf_test.cpp`).
+# (`win_render.cpp`, `win_render_test.cpp`, `win_vbuf_test.cpp`).
 # Verified against the real `#include` closure in `self_test()` when `packages/host/native` is checked out.
 SHADERS_EXCLUDED = (
     "packages/host/native/webview2/**",
@@ -130,8 +131,11 @@ SHADERS_EXCLUDED = (
     "packages/host/native/win_views.cpp",
     "packages/host/native/win_window_act.h",
 )
-SHADERS_ROOTS = (
+SHADERS_BAKE_ROOTS = (
+    "packages/host/tools/win_bake_pass1.cpp",
     "packages/host/tools/bake_win_shaders.c",
+)
+SHADERS_ROOTS = (
     "packages/host/native/win_render.cpp",
     "packages/host/tests/win_render_test.cpp",
     "packages/host/tests/win_import_fixture.cpp",
@@ -203,8 +207,20 @@ HOST_AND_EMBED = (
     "examples/embed_host/host_win.c",
 )
 INPUTS = {
-    "shaders": COMMON_ALL + TEST_SCRIPTS + SHADER_TESTS + IMPORT_FIXTURE + REMOTE_D3D11 + REMOTE_E2E + (
+    "shaders-bake": (
+        WORKFLOW,
+        "scripts/ci-win-relevant.py",
+        "scripts/ci-main-reuse.py",
+    ) + TEST_SCRIPTS + (
+        "packages/host/native/win_d3d_core.h",
+        "packages/host/native/win_shaders_baked.h",
+        "packages/host/native/corner_sl.h",
+        "packages/host/native/contained.h",
+        "packages/host/native/update_delta.h",
+        "packages/host/tools/win_bake_pass1.cpp",
         "packages/host/tools/bake_win_shaders.c",
+    ),
+    "shaders": COMMON_ALL + TEST_SCRIPTS + SHADER_TESTS + IMPORT_FIXTURE + REMOTE_D3D11 + REMOTE_E2E + (
         "packages/host_gpu3d/pion.toml",
         "pion.lock",
     ),
@@ -339,8 +355,62 @@ def compute_embed_closure(repo_root: Path) -> tuple[str, ...]:
 _INCLUDE_RE = re.compile(r'^\s*#\s*include\s*"([^"]+)"', re.M)
 
 
-def _transitive_includes(repo_root: Path, start_rel_paths: list[str]) -> set[str]:
-    """Return repo-relative POSIX paths transitively included via quoted `#include`."""
+def _match_gitignore_glob(path: str, pattern: str) -> bool:
+    """Match repo-relative POSIX path against a gitignore/sparse-checkout globstar pattern."""
+    norm_path = path.lstrip("/")
+    norm_pat = pattern.lstrip("/")
+    i = 0
+    n = len(norm_pat)
+    parts = ["^"]
+    while i < n:
+        if norm_pat.startswith("**/", i):
+            parts.append("(?:.*/)?")
+            i += 3
+        elif norm_pat.startswith("/**", i) and i + 3 == n:
+            parts.append("(?:/.*)?")
+            i += 3
+        elif norm_pat.startswith("**", i):
+            parts.append(".*")
+            i += 2
+        elif norm_pat[i] == "*":
+            parts.append("[^/]*")
+            i += 1
+        elif norm_pat[i] == "?":
+            parts.append("[^/]")
+            i += 1
+        else:
+            parts.append(re.escape(norm_pat[i]))
+            i += 1
+    parts.append("$")
+    return re.match("".join(parts), norm_path) is not None
+
+
+def _sparse_covers(sparse_entries: list[str], rel_path: str) -> bool:
+    covered = False
+    for raw in sparse_entries:
+        pat = raw.strip()
+        if not pat:
+            continue
+        if pat.startswith("!"):
+            if _match_gitignore_glob(rel_path, pat[1:]):
+                covered = False
+        elif _match_gitignore_glob(rel_path, pat):
+            covered = True
+    return covered
+
+
+def _transitive_includes(
+    repo_root: Path,
+    start_rel_paths: list[str],
+    *,
+    include_missing_in_repo: bool = False,
+) -> set[str]:
+    """Return repo-relative POSIX paths transitively included via quoted `#include`.
+
+    When include_missing_in_repo is True, unresolved quoted `#include` targets that
+    normalize inside repo_root (for example, files outside a sparse checkout) are
+    still returned so callers fail closed instead of silently skipping them.
+    """
     root = repo_root.resolve()
     inc_dirs = [
         root / "packages/host/native",
@@ -349,6 +419,7 @@ def _transitive_includes(repo_root: Path, start_rel_paths: list[str]) -> set[str
         root / "packages/updater_sys/native",
     ]
     seen: set[Path] = set()
+    missing_in_repo: set[str] = set()
     queue: list[Path] = []
     for rel in start_rel_paths:
         p = (root / rel).resolve()
@@ -360,14 +431,22 @@ def _transitive_includes(repo_root: Path, start_rel_paths: list[str]) -> set[str
         text = cur.read_text(encoding="utf-8", errors="replace")
         for match in _INCLUDE_RE.finditer(text):
             inc = match.group(1)
+            found = False
             for base in [cur.parent] + inc_dirs:
                 cand = (base / inc).resolve()
                 if cand.is_file():
                     if cand not in seen:
                         seen.add(cand)
                         queue.append(cand)
+                    found = True
                     break
-    out: set[str] = set()
+            if not found and include_missing_in_repo:
+                cand = (cur.parent / inc).resolve()
+                try:
+                    missing_in_repo.add(cand.relative_to(root).as_posix())
+                except ValueError:
+                    pass
+    out: set[str] = set(missing_in_repo)
     for p in seen:
         try:
             out.add(p.relative_to(root).as_posix())
@@ -376,10 +455,91 @@ def _transitive_includes(repo_root: Path, start_rel_paths: list[str]) -> set[str
     return out
 
 
+def _workflow_sparse_entries(workflow: str) -> list[str] | None:
+    gate_block = workflow.partition("\n  win-gate:\n")[2].split("\n  win-", 1)[0]
+    m_sparse = re.search(r"sparse-checkout:\s*\|\n((?:[ \t]+\S.*\n)+)", gate_block)
+    if not m_sparse:
+        return None
+    return [line.strip() for line in m_sparse.group(1).splitlines() if line.strip()]
+
+
+def _check_shaders_bake_closure(repo_root: Path, workflow: str) -> list[str]:
+    """Fail-closed validation for SHADERS_BAKE_ROOTS existence, sparse checkout, relevance and hashFiles."""
+    errors: list[str] = []
+    root = repo_root.resolve()
+    for rel in SHADERS_BAKE_ROOTS:
+        if not (root / rel).is_file():
+            errors.append(f"SHADERS_BAKE_ROOTS missing file: {rel}")
+    bake_deps = sorted(_transitive_includes(root, list(SHADERS_BAKE_ROOTS), include_missing_in_repo=True))
+    for dep in bake_deps:
+        if not relevant("shaders-bake", dep):
+            errors.append(f"shaders-bake target transitively includes excluded file: {dep}")
+    sparse_entries = _workflow_sparse_entries(workflow)
+    if sparse_entries is not None:
+        for req in sorted(set(SHADERS_BAKE_ROOTS) | set(bake_deps)):
+            if not _sparse_covers(sparse_entries, req):
+                errors.append(f"win-gate sparse-checkout missing shaders-bake input: {req}")
+    block = workflow.partition("\n  win-shaders-bake:\n")[2].split("\n  win-", 1)[0]
+    keys = re.findall(r"hashFiles\(([^)]*)\)", block)
+    if not keys:
+        errors.append("win-shaders-bake: missing cache inputs")
+    for key in keys:
+        patterns = re.findall(r"'([^']+)'", key)
+        for dep in bake_deps:
+            if not any(fnmatch.fnmatchcase(dep.lower(), p.lower()) for p in patterns if not p.startswith("!")):
+                errors.append(f"win-shaders-bake: hashFiles missing transitive include {dep}")
+    return errors
+
+
+def _self_test_bake_closure_negatives(workflow: str) -> list[str]:
+    """Verify _check_shaders_bake_closure fails closed on missing roots and unregistered includes."""
+    errors: list[str] = []
+    with tempfile.TemporaryDirectory() as tmp:
+        missing_root = Path(tmp) / "missing_root"
+        (missing_root / "packages/host/tools").mkdir(parents=True)
+        (missing_root / "packages/host/native").mkdir(parents=True)
+        (missing_root / "packages/host/native/update_delta.h").write_text("", encoding="utf-8")
+        (missing_root / "packages/host/tools/bake_win_shaders.c").write_text(
+            '#include "../native/update_delta.h"\n', encoding="utf-8"
+        )
+        errs = _check_shaders_bake_closure(missing_root, workflow)
+        if not any("SHADERS_BAKE_ROOTS missing file: packages/host/tools/win_bake_pass1.cpp" in e for e in errs):
+            errors.append(f"negative test (missing root) did not fail as expected: {errs}")
+
+        extra_root = Path(tmp) / "extra_inc"
+        (extra_root / "packages/host/tools").mkdir(parents=True)
+        (extra_root / "packages/host/native").mkdir(parents=True)
+        (extra_root / "packages/host/native/update_delta.h").write_text("", encoding="utf-8")
+        (extra_root / "packages/host/tools/unregistered_extra.h").write_text("", encoding="utf-8")
+        (extra_root / "packages/host/tools/bake_win_shaders.c").write_text(
+            '#include "../native/update_delta.h"\n', encoding="utf-8"
+        )
+        (extra_root / "packages/host/tools/win_bake_pass1.cpp").write_text(
+            '#include "unregistered_extra.h"\n#include "../remote/unregistered.h"\n', encoding="utf-8"
+        )
+        errs = _check_shaders_bake_closure(extra_root, workflow)
+        for bad in ("packages/host/tools/unregistered_extra.h", "packages/host/remote/unregistered.h"):
+            if not any(f"excluded file: {bad}" in e for e in errs):
+                errors.append(f"negative test (relevant) missed {bad}: {errs}")
+            if not any(f"hashFiles missing transitive include {bad}" in e for e in errs):
+                errors.append(f"negative test (hashFiles) missed {bad}: {errs}")
+
+        no_sparse_wf = workflow.replace("            packages/host/tools/win_bake_pass1.cpp\n", "")
+        errs = _check_shaders_bake_closure(extra_root, no_sparse_wf)
+        if not any("win-gate sparse-checkout missing shaders-bake input: packages/host/tools/win_bake_pass1.cpp" in e for e in errs):
+            errors.append(f"negative test (sparse-checkout) did not fail as expected: {errs}")
+    return errors
+
+
 # Expected jobs for each path, including changes outside the cache keys.
 CASES = {
+    ("shaders-bake", "shaders", "host", "embed"): (
+        WORKFLOW, "scripts/ci-win-relevant.py", "scripts/ci-main-reuse.py",
+        "packages/host/native/corner_sl.h", "packages/host/native/contained.h",
+        "packages/host/native/update_delta.h",
+    ),
     ("shaders", "host", "embed"): (
-        WORKFLOW, "scripts/ci-win-relevant.py", "scripts/ci-main-reuse.py", "packages/host/pion.toml",
+        "packages/host/pion.toml",
         "packages/host/native/win.h", "packages/host/native/win_display_capture_stream.cpp",
         "packages/host/native/win_capture_support.h",
         "packages/host/native/win_text.cpp", "packages/host/native/win_orient.h",
@@ -388,13 +548,19 @@ CASES = {
         "packages/host/compat/moonbit.h", "packages/host/compat/pion_mb_compat.c",
         "packages/host/tests/win_import_fixture.h", "packages/host/tests/win_import_fixture.cpp",
     ),
+    ("shaders-bake", "shaders", "embed"): (
+        "packages/host/native/win_d3d_core.h",
+        "Packages/Host/Native/WIN_SHADERS_BAKED.H",
+    ),
     ("shaders", "embed"): (
         "packages/host/native/gpu3d_exec.h",
-        "packages/host/native/win_render.cpp", "Packages/Host/Native/WIN_SHADERS_BAKED.H",
+        "packages/host/native/win_render.cpp",
         "pion.lock",
     ),
-    ("shaders", "host"): (
+    ("shaders-bake", "shaders", "host"): (
         "scripts/ci-win-build.ps1", "scripts/ci-win-run.ps1",
+    ),
+    ("shaders", "host"): (
         "packages/host/remote/iv_gpu.h", "packages/host/wire/iv_wire.h", "packages/host/wire/iv_wire.c",
         "packages/host/remote/iv_host.h", "packages/host/remote/iv_layout.h",
         "packages/host_remote/native/iv_remote.h", "packages/host_remote/native/remote_common.c",
@@ -414,8 +580,11 @@ CASES = {
         "packages/updater_sys/native/updater_sys_win.c",
         "packages/updater_sys/native/updater_sys_test.c",
     ),
-    ("shaders",): (
+    ("shaders-bake",): (
+        "packages/host/tools/win_bake_pass1.cpp",
         "packages/host/tools/bake_win_shaders.c",
+    ),
+    ("shaders",): (
         "packages/host/tests/win_render_test.cpp", "packages/host/tests/WIN_VBUF_TEST.CPP",
         "packages/host/tests/win_v19_portable_hlsl.h", "packages/host/tests/win_display_capture_stream_test.h",
         "packages/host/tests/win_layer_import_test.h",
@@ -559,17 +728,25 @@ def self_test():
                 errors.append(f"shaders target transitively includes excluded file: {dep}")
 
     workflow = (repo_root / WORKFLOW).read_text(encoding="utf-8")
-    gate_block = workflow.partition("\n  win-gate:\n")[2].split("\n  win-", 1)[0]
-    m_sparse = re.search(r"sparse-checkout:\s*\|\n((?:[ \t]+\S.*\n)+)", gate_block)
-    if not m_sparse:
+    errors.extend(_check_shaders_bake_closure(repo_root, workflow))
+    errors.extend(_self_test_bake_closure_negatives(workflow))
+    sparse_entries = _workflow_sparse_entries(workflow)
+    if sparse_entries is None:
         errors.append("win-gate: missing sparse-checkout list")
     else:
-        sparse_entries = [line.strip() for line in m_sparse.group(1).splitlines() if line.strip()]
         for root in EMBED_ROOTS:
             manifest = f"{root}/pion.toml"
-            if not any(pat == manifest or fnmatch.fnmatch(manifest, pat) for pat in sparse_entries):
+            if not _sparse_covers(sparse_entries, manifest):
                 errors.append(f"win-gate sparse-checkout missing EMBED_ROOTS manifest: {manifest}")
-    for job, name in (("shaders", "win-shaders"), ("host", "win-host-tests"), ("embed", "win-embed-smoke")):
+        for bake_root in SHADERS_BAKE_ROOTS:
+            if not _sparse_covers(sparse_entries, bake_root):
+                errors.append(f"win-gate sparse-checkout missing SHADERS_BAKE_ROOTS file: {bake_root}")
+    for job, name, rel_job in (
+        ("shaders-bake", "win-shaders-bake", "shaders-bake"),
+        ("shaders", "win-shaders", "shaders"),
+        ("host", "win-host-tests", "host"),
+        ("embed", "win-embed-smoke", "embed"),
+    ):
         guard = f"  {name}:\n    needs: win-gate\n    if: needs.win-gate.outputs.{job} == 'true'\n"
         if guard not in workflow or f"      {job}: ${{{{ steps.decide.outputs.{job} }}}}" not in workflow:
             errors.append(f"{name} must use win-gate's {job} output")
@@ -585,7 +762,7 @@ def self_test():
         for key in keys:
             patterns = re.findall(r"'([^']+)'", key)
             for pattern in patterns:
-                if not pattern.startswith("!") and not relevant(job, pattern.replace("*", "x")):
+                if not pattern.startswith("!") and not relevant(rel_job, pattern.replace("*", "x")):
                     errors.append(f"{name}: uncovered cache input {pattern}")
             if job == "embed":
                 pkg_patterns = sorted(
@@ -624,6 +801,7 @@ def self_test():
             parts.append("native #include reverse check")
         else:
             parts.append("sparse checkout: skipped #include reverse check")
+        parts.append("bake closure fail-closed + 3 synthetic negative cases")
         suffix = " (" + "; ".join(parts) + ")"
         print(f"OK: {sum(map(len, CASES.values()))} Windows paths, workflow guards, cache inputs{suffix}")
     return int(bool(errors))

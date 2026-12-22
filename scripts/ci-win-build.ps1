@@ -1,10 +1,10 @@
 param(
-  [Parameter(Mandatory)][ValidateSet('shaders', 'host')][string]$Suite,
+  [Parameter(Mandatory)][ValidateSet('shaders', 'shaders-bake', 'host')][string]$Suite,
   [Parameter(Mandatory)][string]$EnvFp,
-  [string]$BuildDir = $(if ($Suite -eq 'shaders') { 'build_win_shaders' } else { 'build_win_host' })
+  [string]$BuildDir = $(switch ($Suite) { 'shaders-bake' { 'build_win_shaders_bake' } 'shaders' { 'build_win_shaders' } default { 'build_win_host' } })
 )
 
-$jobName = if ($Suite -eq 'shaders') { 'win-shaders' } else { 'win-host-tests' }
+$jobName = switch ($Suite) { 'shaders-bake' { 'win-shaders-bake' } 'shaders' { 'win-shaders' } default { 'win-host-tests' } }
 $ErrorActionPreference = 'Stop'
 $stepSw = [System.Diagnostics.Stopwatch]::StartNew()
 $root = (Get-Location).Path
@@ -12,7 +12,12 @@ $pwshExe = (Get-Process -Id $PID).Path
 New-Item -ItemType Directory -Force -Path "$BuildDir/bin", "$BuildDir/obj", "$BuildDir/logs", "$BuildDir/stamps" | Out-Null
 
 $quote = { param($a) "@(" + (($a | ForEach-Object { "'" + $_.Replace("'", "''") + "'" }) -join ',') + ")" }
-if ($Suite -eq 'shaders') {
+if ($Suite -eq 'shaders-bake') {
+  $targets = @(
+    @{ Name = 'win_bake_pass1'; Out = "$BuildDir\bin\win_bake_pass1.exe"; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tools\win_bake_pass1.cpp',"/Fo:$BuildDir\obj\win_bake_pass1\","/Fe:$BuildDir\bin\win_bake_pass1.exe",'/link','d3d11.lib','d3dcompiler.lib') },
+    @{ Name = 'bake_win_shaders'; Out = "$BuildDir\bin\bake_win_shaders.exe"; Args = @('/nologo','/O2','packages\host\tools\bake_win_shaders.c',"/Fo:$BuildDir\obj\bake_win_shaders\","/Fe:$BuildDir\bin\bake_win_shaders.exe") }
+  )
+} elseif ($Suite -eq 'shaders') {
   # The remote device on Direct3D 11 (remote/iv_d3d11.cpp, on the passes and core alone) with the wire compiled as
   # C11 at /W4 /WX, linked with d3d11.lib and d3dcompiler.lib alone, and driven by its test on WARP.
   $ivD3d11Obj = "$BuildDir\obj\iv_d3d11_test"
@@ -50,8 +55,7 @@ if ($Suite -eq 'shaders') {
       Out = "$BuildDir\bin\iv_d3d11_e2e_test.exe"
       CustomFingerprint = { Get-TargetFingerprint @{ Args = @('iv-d3d11-e2e-v1') + $ivE2eC + $ivE2eCpp } }
       Args = @('-NoProfile', '-NonInteractive', '-EncodedCommand', $ivE2eEncoded)
-    },
-    @{ Name = 'bake_win_shaders'; Out = "$BuildDir\bin\bake_win_shaders.exe"; Args = @('/nologo','/O2','packages\host\tools\bake_win_shaders.c',"/Fo:$BuildDir\obj\bake_win_shaders\","/Fe:$BuildDir\bin\bake_win_shaders.exe") }
+    }
   )
 } else {
   # Small C tests built as two programs, not one each: each test still its own translation unit with its own main
@@ -291,7 +295,8 @@ function Start-BuildItem($entry) {
 $running = [System.Collections.Generic.List[object]]::new()
 $completed = [System.Collections.Generic.List[object]]::new()
 $nextIdx = 0
-$maxProcs = [Math]::Max(2, [Environment]::ProcessorCount)
+# Build shaders-bake sequentially so two single-TU cl.exe processes do not thrash cold header reads on C:.
+$maxProcs = if ($Suite -eq 'shaders-bake') { 1 } else { [Math]::Max(2, [Environment]::ProcessorCount) }
 # --- Runner load while the builds run (only when there is something to build) ---------------------------------
 # Every 3 s: the processor queue length, and the processes whose CPU time grew most since the previous sample.
 # Started before the builds, stopped after them; printed at the end of this step.
