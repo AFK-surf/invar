@@ -1,0 +1,57 @@
+import "headless"
+import "ui"
+import "view"
+
+fn scrolling_menu(trigger~ : Bool = false) -> ui::Tester {
+  let t = ui::Tester::tree(fn(root) {
+    ui::scroll_box(root, fn(body) {
+      headless::menu(body, fn(menu, m) {
+        menu.rigid()
+        for i in 0..<20 {
+          let label = fn() { "Row \{i}" }
+          let look = fn(v : view::View, _ : headless::MenuItem) { v.size(160.0, 20.0).rigid() |> ignore }
+          if trigger && i == 17 {
+            let sub = headless::Submenu::new(fn() { false }, fn(_) { () })
+            m.sub_trigger(menu, sub, label, look)
+          } else {
+            m.item(menu, label, fn(_) { () }, look)
+          }
+        }
+      }, pointer_focus=true, takes_focus=true)
+    })
+  }, w=160.0, h=100.0)
+  t.frame()
+  t.move_to(50.0, 50.0)
+  t.frame()
+  debug_assert(rf_focus(t) == "Row 2", "initial hover: " + rf_focus(t))
+  t
+}
+
+test "menu pointer: End keeps the last row under keyboard control" {
+  let t = scrolling_menu()
+  t.press("End")
+  t.frame()
+  debug_assert(rf_focus(t) == "Row 19", "after End: " + rf_focus(t))
+  t.dispose()
+}
+
+test "menu pointer: moving one point takes focus back even within a row" {
+  for trigger in [false, true] {
+    let t = scrolling_menu(trigger=trigger)
+    t.press("End")
+    t.frame()
+    debug_assert(rf_focus(t) == "Row 19", "before moving: " + rf_focus(t))
+    t.move_to(51.0, 50.0)
+    t.frame()
+    debug_assert(rf_focus(t) == "Row 17", "after moving: " + rf_focus(t))
+    t.dispose()
+  }
+}
+
+test "menu pointer: wheel scrolling follows the row under the pointer" {
+  let t = scrolling_menu()
+  t.wheel(50.0, 50.0, 40.0)
+  t.frame()
+  debug_assert(rf_focus(t) == "Row 4", "after wheel: " + rf_focus(t))
+  t.dispose()
+}

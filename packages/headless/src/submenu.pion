@@ -430,7 +430,10 @@ pub fn Menu::sub_trigger(self : Menu, parent : view::View, sub : Submenu, label 
   })
   |> ignore
   // (record last pointer position on trigger so leaving toward the submenu forms an accurate aiming corridor)
-  node.on_pointer_moved(fn() { sub.last_on_opener.v = Some(node.tree.pointer_said()) }) |> ignore
+  node.on_pointer_moved(fn() {
+    sub.last_on_opener.v = Some(node.tree.pointer_said())
+    if self.pointer_focus && !(self.off)() { self.point_item(node, off) }
+  })
   node.reacts(fn() { node.pointed_in() }, at_start=false, fn(on_trigger) {
     if on_trigger {
       sub.last_on_opener.v = Some(node.tree.pointer_said())

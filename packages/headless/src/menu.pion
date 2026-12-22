@@ -476,7 +476,9 @@ fn focus_in(v : view::View, or_none : Bool) -> Bool {
 /// dialog (Popover::content, dialog, overlay: the focus given to the first stop of Tab's in it as it opens) passes true,
 /// or the focus lands on that layer's own ground, outside the menu, and its keys reach no item; `roving`: Tab stops on
 /// one of its items (the last that had the focus, else the first); `typeahead`: letters typed go to the next item whose
-/// label begins with them, `typeahead_ms` how long after a letter the next is typed with it. Its node.
+/// label begins with them, `typeahead_ms` how long after a letter the next is typed with it. With `pointer_focus`,
+/// moving the pointer over an item focuses it. Scrolling under a still pointer follows the item there only
+/// while keyboard focus is hidden. Its node.
 
 pub fn menu(parent : view::View, look : (view::View, Menu) -> Unit, label? : () -> String, on_close? : () -> Unit, close_key? : Int, close_key_by? : () -> Int, wraps? : Bool, disabled? : () -> Bool, takes_focus? : Bool, roving? : Bool, typeahead? : Bool, typeahead_ms? : Double, keep_field? : Bool, captures_unfocused? : Bool, pointer_focus? : Bool, activates_opener? : Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
   let wraps = wraps.unwrap_or(true)
@@ -528,6 +530,19 @@ pub fn menu(parent : view::View, look : (view::View, Menu) -> Unit, label? : () 
     parent
   } else {
     parent.box(loc=loc, made_for=made_for.unwrap_or(loc), setup)
+  }
+}
+
+///|
+fn Menu::point_item(self : Menu, v : view::View, off : () -> Bool) -> Unit {
+  let (current, shown) = v.tree.focused_now()
+  if !shown && current == Some(v.id()) { return }
+  if !off() {
+    if !self.any_other_submenu_in_corridor(v) {
+      v.ask_focus(visible=false)
+    }
+  } else if self.takes_focus && !self.in_submenu_corridor() {
+    self.node.ask_focus(visible=false)
   }
 }
 
@@ -584,18 +599,16 @@ fn Menu::part(self : Menu, parent : view::View, role : view::Role, label : () ->
           Option::None => false
         }
       }
+      // Submenu triggers share their move handler with the aiming corridor.
+      if expanded is None {
+        v.on_pointer_moved(fn() { if !(self.off)() { self.point_item(v, off) } })
+      }
       v.reacts(fn() { v.pointed() }, at_start=false, fn(over) {
         if (self.off)() {
           return
         }
         if over {
-          if !off() {
-            if !self.any_other_submenu_in_corridor(v) {
-              v.ask_focus(visible=false) |> ignore
-            }
-          } else if self.takes_focus && !self.in_submenu_corridor() {
-            self.node.ask_focus(visible=false) |> ignore
-          }
+          if !v.tree.focused_now().1 { self.point_item(v, off) }
         } else if self.takes_focus && !self.in_submenu_corridor() && !is_expanded() {
           let (cur_focus, shown) = v.tree.focused_now()
           if cur_focus == Some(v.id()) && !shown && !self.any_enabled_entry_pointed() {
