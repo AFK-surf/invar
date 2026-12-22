@@ -1,0 +1,204 @@
+import "signals"
+import "view"
+
+test "group removal: one membership change for a whole radio group" {
+  let groups : Array[RadioGroup[Int]] = []
+  let t = make_tree(fn(root) {
+    radio_group(root, fn() { "Size" }, fn() { 15 }, fn(_) {}, fn(body, group) {
+      groups.push(group)
+      for i in 0..<64 {
+        group.item(body, fn() { i }, fn() { "Size" }, fn(_, _) {})
+      }
+    })
+  })
+  let group = groups[0]
+  let before = group.rove.made.untracked()
+  assert(t.focus_order().length() == 1, "one Tab stop")
+  t.dispose()
+  assert(group.rove.made.untracked() == before + 1, "one change on disposal")
+  assert(group.items.is_empty() && group.stops.is_empty() && group.rove.items.is_empty(), "released the group")
+}
+
+test "group removal: a batch drops only its own members and can return" {
+  let present = signals::signal(true)
+  let rf = RovingFocus::new()
+  let ends : Array[view::View] = []
+  let t = make_tree(fn(root) {
+    root.box(fn(v) {
+      ends.push(v)
+      v.focusable(true)
+      rf.add(v, disabled=fn() { true })
+    })
+    root.show(fn() { present.get() }, fn(slot) {
+      for _ in 0..<32 {
+        slot.box(fn(v) {
+          v.focusable(true)
+          rf.add(v, preferred=fn() { true })
+        })
+      }
+    }, at_once=true)
+    root.box(fn(v) {
+      ends.push(v)
+      v.focusable(true)
+      rf.add(v)
+    })
+  })
+  t.frame(320.0, 200.0, now=0.0)
+  let count = t.root().memo(fn() { rf.live().length() })
+  for i in 0..<2 {
+    let before = rf.made.untracked()
+    assert(count() == 33 && rf.stop_at() != Some(ends[1].id()), "preferred item")
+    present.set(false)
+    t.frame(320.0, 200.0, now=10.0 + i.to_double() * 100.0)
+    assert(rf.made.untracked() == before + 1, "one change for the batch")
+    assert(rf.items.length() == 2 && count() == 1, "only survivors")
+    assert(t.focus_order().length() == 1 && rf.stop_at() == Some(ends[1].id()), "enabled survivor takes Tab")
+    present.set(true)
+    t.frame(320.0, 200.0, now=20.0 + i.to_double() * 100.0)
+    assert(t.focus_order().length() == 1, "one Tab stop after remount")
+  }
+  t.dispose()
+}
+
+test "group removal: the chosen radio can leave and return" {
+  let keys = signals::signal([1, 2, 3, 4])
+  let groups : Array[RadioGroup[Int]] = []
+  let t = make_tree(fn(root) {
+    radio_group(root, fn() { "Size" }, fn() { 2 }, fn(_) {}, fn(body, group) {
+      groups.push(group)
+      body.each(fn() { keys.get() }, fn(k) { k }, fn(row, k) {
+        group.item(row, fn() { k.get() }, fn() { "Size" }, fn(_, _) {})
+      })
+    })
+  })
+  let group = groups[0]
+  t.frame(320.0, 200.0, now=0.0)
+  let first = group.items[0].node.id()
+  let second = group.items[1].node.id()
+  assert(t.focus_order().length() == 1 && t.focus_order()[0].id == second, "chosen stop")
+  keys.set([4, 1])
+  t.frame(320.0, 200.0, now=16.0)
+  assert(group.items.length() == 2 && group.rove.items.length() == 2, "both lists compacted")
+  assert(t.focus_order().length() == 1 && t.focus_order()[0].id != first, "first in visual order")
+  keys.set([1, 2, 4])
+  t.frame(320.0, 200.0, now=32.0)
+  let stop = t.focus_order()
+  assert(stop.length() == 1 && stop[0].id == group.rove.live()[1].id() && stop[0].id != second, "new chosen stop")
+  assert(group.stops.is_empty(), "binding closures released")
+  t.dispose()
+}
+
+test "group removal: a membership observer can remove another radio" {
+  let groups : Array[RadioGroup[Int]] = []
+  let first = make_tree(fn(root) {
+    radio_group(root, fn() { "Size" }, fn() { 1 }, fn(_) {}, fn(body, group) {
+      groups.push(group)
+      group.item(body, fn() { 1 }, fn() { "Small" }, fn(_, _) {})
+    })
+  })
+  let group = groups[0]
+  let second = make_tree(fn(root) {
+    group.item(root, fn() { 2 }, fn() { "Large" }, fn(_, _) {})
+  })
+  let observer = make_tree(fn(root) {
+    root.reacts(fn() { group.rove.made.get() }, fn(_) {
+      if second.alive() > 0 { second.dispose() }
+    }, at_start=false)
+  })
+  first.dispose()
+  assert(second.alive() == 0, "observer ran")
+  assert(group.items.is_empty() && group.rove.items.is_empty(), "both tables cleared")
+  observer.dispose()
+}
+
+test "group removal: reading live radios before a second tree closes" {
+  let groups : Array[RadioGroup[Int]] = []
+  let show = signals::signal(true)
+  let first = make_tree(fn(root) {
+    radio_group(root, fn() { "Size" }, fn() { 2 }, fn(_) {}, fn(body, group) {
+      groups.push(group)
+      body.show(fn() { show.get() }, fn(slot) {
+        group.item(slot, fn() { 1 }, fn() { "Small" }, fn(_, _) {})
+      }, at_once=true)
+      group.item(body, fn() { 3 }, fn() { "Large" }, fn(_, _) {})
+    })
+  })
+  let group = groups[0]
+  let second = make_tree(fn(root) {
+    group.item(root, fn() { 2 }, fn() { "Medium" }, fn(_, _) {})
+  })
+  let count = first.root().memo(fn() { group.rove.live().length() })
+  first.root().reacts(count, fn(n) {
+    if n == 2 { second.dispose() }
+  })
+  assert(count() == 3 && second.focus_order().length() == 1, "chosen item in second tree")
+  show.set(false)
+  first.frame(200.0, 100.0, now=0.0)
+  assert(second.alive() == 0, "observer closed the second tree")
+  assert(first.focus_order().length() == 1, "remaining radio takes Tab")
+  assert(count() == 1, "observer sees the last departure")
+  first.dispose()
+}
+
+test "group removal: a cached stop read between two disposals in a batch" {
+  let group = RovingFocus::new()
+  let first = make_tree(fn(root) {
+    root.box(fn(_) {})
+    root.box(fn(v) {
+      v.focusable(true)
+      group.add(v)
+    })
+  })
+  let second = make_tree(fn(root) {
+    root.box(fn(v) {
+      v.focusable(true)
+      group.add(v, preferred=fn() { true })
+    })
+  })
+  let third = make_tree(fn(root) {
+    root.box(fn(_) {})
+    root.box(fn(_) {})
+    root.box(fn(v) {
+      v.focusable(true)
+      group.add(v)
+    })
+  })
+  let stop = first.root().memo(fn() { group.stop_at() })
+  let chosen = second.focus_order()[0].id
+  signals::batch(fn() {
+    third.dispose()
+    assert(stop() == Some(chosen), "second tree still open")
+    second.dispose()
+  })
+  let order = first.focus_order()
+  assert(order.length() == 1 && stop() == Some(order[0].id), "cached stop follows the survivor")
+  first.dispose()
+}
+
+test "group removal: a radio stop read alone can cache the intermediate choice" {
+  let groups : Array[RadioGroup[Int]] = []
+  let first = make_tree(fn(root) {
+    radio_group(root, fn() { "Size" }, fn() { 2 }, fn(_) {}, fn(body, group) {
+      groups.push(group)
+      group.item(body, fn() { 3 }, fn() { "Large" }, fn(_, _) {})
+    })
+  })
+  let group = groups[0]
+  let second = make_tree(fn(root) {
+    group.item(root, fn() { 2 }, fn() { "Medium" }, fn(_, _) {})
+  })
+  let third = make_tree(fn(root) {
+    root.box(fn(_) {})
+    root.box(fn(_) {})
+    group.item(root, fn() { 1 }, fn() { "Small" }, fn(_, _) {})
+  })
+  let stop = first.root().memo(fn() { group.stop_at_id(None) })
+  let chosen = second.focus_order()[0].id
+  signals::batch(fn() {
+    third.dispose()
+    assert(stop() == Some(chosen), "cached choice")
+    second.dispose()
+  })
+  assert(stop() == Some(group.items[0].node.id()), "last radio wins")
+  first.dispose()
+}

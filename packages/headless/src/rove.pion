@@ -15,9 +15,19 @@ struct RoveEntry {
 }
 
 ///|
+// While compaction is pending, only a read can make another notification
+// necessary. A different tree may disappear without changing slot order.
+enum RovePrune {
+  Idle
+  Unread
+  Read
+}
+
+///|
 /// Composable roving focus behavior for multi-item composite controls.
 pub struct RovingFocus {
   priv mut items : Array[RoveEntry]
+  priv mut pruning : RovePrune
   priv axis : GroupAxis
   priv roving : Bool
   priv wraps : Bool
@@ -37,6 +47,7 @@ pub fn RovingFocus::new(axis? : GroupAxis, roving? : Bool, wraps? : Bool, rtl? :
   let wraps = wraps.unwrap_or(false)
   RovingFocus::{
     items: [],
+    pruning: .Idle,
     axis: axis,
     roving: roving,
     wraps: wraps,
@@ -55,9 +66,14 @@ pub fn RovingFocus::add(self : RovingFocus, v : view::View, disabled? : () -> Bo
   let disabled = match disabled { Some(v) => v, None => default_false }
   let preferred = match preferred { Some(v) => v, None => default_false }
 
+  self.add_member(v, disabled, preferred, true)
+}
+
+///|
+fn RovingFocus::add_member(self : RovingFocus, v : view::View, disabled : () -> Bool, preferred : () -> Bool, order_now : Bool) -> Unit {
   self.items.push(RoveEntry::{ node: v, off: disabled, first: preferred })
   // keep roving members in visual tree order as dynamic items mount.
-  insert_last_by_tree_order(self.items, fn(e) { e.node })
+  if order_now { insert_last_by_tree_order(self.items, fn(e) { e.node }) }
   self.made.set(self.made.untracked() + 1)
   let prepare = fn() {
     // Only the focused member needs its former neighbours. The membership
@@ -76,22 +92,10 @@ pub fn RovingFocus::add(self : RovingFocus, v : view::View, disabled? : () -> Bo
     sort_views_by_tree_order(self.items, fn(e) { e.node })
   })
   v.owns(fn() {
-    let mut write = 0
-    for let mut read = 0; read < self.items.length(); read = read + 1 {
-      let e = self.items[read]
-      if e.node.id() != v.id() {
-        if read != write {
-          self.items[write] = e
-        }
-        write = write + 1
-      }
-    }
-    self.items.truncate(write)
-    if self.items.is_empty() {
-      self.items = []
-      // dispose shared stop_at watch once the last member unmounts.
-      rove_stop_cache_drop(self)
-    }
+    if self.items.is_empty() || self.pruning is RovePrune::Unread { return }
+    let schedule = self.pruning is RovePrune::Idle
+    self.pruning = .Unread
+    if schedule { signals::after_flush(fn() { self.prune() }) }
     self.made.set(self.made.untracked() + 1)
   })
   |> ignore
@@ -133,10 +137,31 @@ fn RovingFocus::neighbour(self : RovingFocus, v : view::View, before : Array[vie
 }
 
 ///|
+fn RovingFocus::prune(self : RovingFocus) -> Unit {
+  self.pruning = .Idle
+  let mut write = 0
+  for read, e in self.items {
+    // Tree disposal can run outside a batch. Drop the whole tree at once.
+    if e.node.alive() && e.node.tree.alive() > 0 {
+      if read != write { self.items[write] = e }
+      write += 1
+    }
+  }
+  self.items.truncate(write)
+  if self.items.is_empty() { rove_stop_cache_drop(self) }
+}
+
+///|
+fn RovingFocus::track_members(self : RovingFocus) -> Unit {
+  if self.pruning is RovePrune::Unread { self.pruning = .Read }
+  self.made.get() |> ignore
+}
+
+///|
 /// The live enabled members that currently take input, in visual tree order. Tracked when read inside a binding.
 pub fn RovingFocus::live(self : RovingFocus) -> Array[view::View] {
   // track membership & ancestor slot order/park changes, sort in visual tree order, and exclude parked nodes.
-  self.made.get() |> ignore
+  self.track_members()
   track_views_slot_order(self.items, fn(e) { e.node })
   let out : Array[view::View] = Array::with_capacity(self.items.length())
   for e in self.items {
@@ -153,7 +178,7 @@ pub fn RovingFocus::live(self : RovingFocus) -> Array[view::View] {
 /// in visual tree order, else the first live member in visual tree order; `None` when none can take focus. Tracked when
 /// read inside a binding.
 pub fn RovingFocus::stop_at(self : RovingFocus) -> Option[view::NodeId] {
-  self.made.get() |> ignore
+  self.track_members()
   // track ancestor slot order/park changes so parking `last` or reordering items updates the Tab stop,
   // while static subtrees and unrelated lists elsewhere in the tree subscribe to zero signals.
   track_views_slot_order(self.items, fn(e) { e.node })

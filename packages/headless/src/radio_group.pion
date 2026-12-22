@@ -55,6 +55,7 @@ pub struct RadioGroup[K] {
   priv choose : (K) -> Unit
   priv off : () -> Bool
   priv items : Array[GroupEntry[K]]
+  priv mut prune_due : Bool
   priv rove : RovingFocus
   priv building : signals::Ref[Bool]
   priv stops : Array[(view::View, () -> Unit)]
@@ -175,8 +176,10 @@ pub fn radio_group[K : Eq](parent : view::View, label : () -> String, chosen : (
     let building = signals::ref_new(true)
     let stops : Array[(view::View, () -> Unit)] = []
     let refocus : signals::Ref[Option[(view::View, K)]] = signals::ref_new(Option::None)
-    let rg : RadioGroup[K] = RadioGroup::{ kind: kind, selected: selected, now: chosen, choose: choose, off: disabled, items: items, rove: rove, building: building, stops: stops, refocus: refocus }
+    let rg : RadioGroup[K] = RadioGroup::{ kind: kind, selected: selected, now: chosen, choose: choose, off: disabled, items: items, prune_due: false, rove: rove, building: building, stops: stops, refocus: refocus }
     look(v, rg)
+    // Establish the initial fallback order once, before binding the Tab stops.
+    sort_views_by_tree_order(rove.items, fn(e) { e.node })
     // (the keyboard handed on as the tab chosen after a close comes: its node made by then)
     if kind is GroupKind::Tab {
       v.reacts(chosen, fn(_) { rg.hand_on() }, at_start=false) |> ignore
@@ -187,6 +190,7 @@ pub fn radio_group[K : Eq](parent : view::View, label : () -> String, chosen : (
         (s.1)()
       }
     }
+    stops.clear()
     v
     .says(.By(fn() {
       if !shown() {
@@ -239,7 +243,7 @@ fn RadioGroup::stop_at_id[K : Eq](self : RadioGroup[K], prev : Option[view::Node
   if (self.off)() {
     return Option::None
   }
-  self.rove.made.get() |> ignore
+  self.rove.track_members()
   track_views_slot_order(self.items, fn(e) { e.node })
   let cur = (self.now)()
   match prev {
@@ -339,22 +343,12 @@ pub fn RadioGroup::item[K : Eq](self : RadioGroup[K], parent : view::View, key :
     let able = radio_item_able(off)
     let on = fn() { (self.now)() == key() }
     self.items.push(GroupEntry::{ node: v, key: key, off: item_off })
-    // keep radio/tab items in visual tree order as dynamic items mount.
-    insert_last_by_tree_order(self.items, fn(e) { e.node })
-    self.rove.add(v, disabled=off)
+    self.rove.add_member(v, off, default_false, !self.building.v)
     v.owns(fn() {
-      let mut write = 0
-      for let mut read = 0; read < self.items.length(); read = read + 1 {
-        let e = self.items[read]
-        if e.node.id() != v.id() {
-          if read != write {
-            self.items[write] = e
-          }
-          write = write + 1
-        }
+      if !self.prune_due && !self.items.is_empty() {
+        self.prune_due = true
+        signals::after_flush(fn() { self.prune() })
       }
-      self.items.truncate(write)
-      radio_item_prune_stops(self.stops, v.id())
     })
     |> ignore
     let close = match on_close {
@@ -433,9 +427,10 @@ pub fn RadioGroup::item[K : Eq](self : RadioGroup[K], parent : view::View, key :
       let stop_sel = rove_stop_keyed_with(self.rove, v, fn(prev) { self.stop_at_id(prev) })
       radio_bind_stop(v, stop_sel)
     }
-    self.stops.push((v, bind_stop))
-    if !self.building.v {
-      // existing items react automatically via the shared watch (`self.rove.made`); only bind `v`.
+    if self.building.v {
+      self.stops.push((v, bind_stop))
+    } else {
+      // existing items react automatically via shared Computed (`self.rove.made`); only bind `v`.
       bind_stop()
     }
     // (the tab chosen after a close made only now: the keyboard handed on to it)
@@ -459,18 +454,16 @@ fn radio_item_off(group : () -> Bool, item : () -> Bool) -> () -> Bool {
   fn() { group() || item() }
 }
 
-fn radio_item_prune_stops(stops : Array[(view::View, () -> Unit)], vid : view::NodeId) -> Unit {
-  let mut stop_write = 0
-  for let mut read = 0; read < stops.length(); read = read + 1 {
-    let s = stops[read]
-    if s.0.id() != vid {
-      if read != stop_write {
-        stops[stop_write] = s
-      }
-      stop_write = stop_write + 1
+fn RadioGroup::prune[K : Eq](self : RadioGroup[K]) -> Unit {
+  self.prune_due = false
+  let mut write = 0
+  for read, e in self.items {
+    if e.node.alive() && e.node.tree.alive() > 0 {
+      if read != write { self.items[write] = e }
+      write += 1
     }
   }
-  stops.truncate(stop_write)
+  self.items.truncate(write)
 }
 
 fn radio_item_bind_close_key(v : view::View, off : () -> Bool, closes : () -> Bool, close : () -> Unit) -> Unit {
