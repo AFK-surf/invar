@@ -363,6 +363,11 @@ static void run(const char *path, iv_host *h, unsigned epoch, uint64_t ticket) {
   NSPipe *requests = [NSPipe pipe], *answers = [NSPipe pipe];
   task.standardInput = requests;
   task.standardOutput = answers;
+  dispatch_semaphore_t done = dispatch_semaphore_create(0);
+  task.terminationHandler = ^(NSTask *finished) {
+    (void)finished;
+    dispatch_semaphore_signal(done);
+  };
   assert([task launchAndReturnError:NULL]);
   static NSData *reference, *initial;
   static uint32_t previous;
@@ -447,6 +452,8 @@ static void run(const char *path, iv_host *h, unsigned epoch, uint64_t ticket) {
     assert(!iv_host_take(h) && !graphics());
   }
   [requests.fileHandleForWriting closeFile];
+  // Join after the exit notification so waitUntilExit need not poll the run loop.
+  dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
   [task waitUntilExit];
   assert(task.terminationStatus == 0);
 }

@@ -2,7 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 out="$(mktemp -d)"
-trap 'wait 2>/dev/null || true; rm -rf "$out"' EXIT
+source ../../host/remote/check_timing.sh
+trap 'wait 2>/dev/null || true; report_timings; rm -rf "$out"' EXIT
 host=../../host
 pion="${PIONC:-pionc}"
 pion_jobs="${INVAR_PION_BUILD_JOBS:-2}"
@@ -17,6 +18,26 @@ EOF
 else
   export CC=clang
 fi
+
+audit_initializer() {
+  local binary="$1" dir="$2" name="$3"
+  local addr sym
+  addr=$(otool -s __TEXT __init_offsets "$binary" | awk 'NR > 2 {for(i=2;i<=NF;i++) print $i}')
+  [[ $addr =~ ^[0-9a-f]{8}$ ]]
+  # The initializer can be unnamed. Start disassembly at the nearest preceding text
+  # symbol, but accept only the ten lines at the exact __init_offsets address.
+  sym=$(LC_ALL=C awk -v a="00000000$addr" '
+    $1 ~ /^[0-9a-f]{16}$/ && $2 ~ /^[Tt]$/ && ("x" $1) <= ("x" a) && ("x" $1) > ("x" best) { best=$1; sym=$3 }
+    END { print sym }' "$dir/names")
+  [[ -n $sym ]]
+  otool -tvV -p "$sym" "$binary" | awk -v a="00000000$addr" '
+    ("x" $1) == ("x" a) { n=10 }
+    n>0 { print; --n; ++lines }
+    END { if (lines != 10) exit 1 }' >"$dir/init"
+  grep -q 'PION_HASH_SEED' "$dir/init"
+  grep -q '_getenv' "$dir/init"
+  echo "$name: sole initializer 0x$addr reads PION_HASH_SEED"
+}
 
 audit_binary() {
   local binary="$1"
@@ -52,22 +73,7 @@ audit_binary() {
     if grep -q '__mod_init_func' "$dir/sections"; then exit 1; fi
     if grep -q '__init_offsets' "$dir/sections"; then
       # Pion seeds its hash tables before main. Reject every other initializer.
-      local addr sym
-      addr=$(otool -s __TEXT __init_offsets "$binary" | awk 'NR > 2 {for(i=2;i<=NF;i++) print $i}')
-      [[ $addr =~ ^[0-9a-f]{8}$ ]]
-      # The initializer can be unnamed. Start disassembly at the nearest preceding text
-      # symbol, but accept only the ten lines at the exact __init_offsets address.
-      sym=$(LC_ALL=C awk -v a="00000000$addr" '
-        $1 ~ /^[0-9a-f]{16}$/ && $2 ~ /^[Tt]$/ && ("x" $1) <= ("x" a) && ("x" $1) > ("x" best) { best=$1; sym=$3 }
-        END { print sym }' "$dir/names")
-      [[ -n $sym ]]
-      otool -tvV -p "$sym" "$binary" | awk -v a="00000000$addr" '
-        ("x" $1) == ("x" a) { n=10 }
-        n>0 { print; --n; ++lines }
-        END { if (lines != 10) exit 1 }' >"$dir/init"
-      grep -q 'PION_HASH_SEED' "$dir/init"
-      grep -q '_getenv' "$dir/init"
-      echo "$name: sole initializer 0x$addr reads PION_HASH_SEED"
+      timed "init-$name" audit_initializer "$binary" "$dir" "$name"
     fi
     echo "$name: no GPU initializers"
   fi
@@ -96,28 +102,32 @@ wait_job() {
 
 echo iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGP4z8DwH4QZYAwAR8oH+WdZbrcAAAAASUVORK5CYII= | base64 -D >"$out/red.png"
 source "$host/remote/gpu_native.sh"
-gpu_dir="$(iv_resolve_gpu_native_dir ../../..)"
+gpu_dir="$(timed gpu_sources iv_resolve_gpu_native_dir ../../..)"
 
-# Compile shared wire object once for producer, consumer, target and reliability.
-"$CC" "${flags[@]}" -c "$host/wire/iv_wire.c" -o "$out/iv_wire.o"
-# The platform-neutral core, plain C as the Windows host builds it: reliability links it, and its unit test runs here.
-"$CC" -std=c11 -Wall -Wextra -Werror -O2 -c ../native/remote_common.c -o "$out/remote_common.o"
-"$CC" -std=c11 -Wall -Wextra -Werror -O2 remote_common_test.c "$out/remote_common.o" -o "$out/remote_common_test"
-"$out/remote_common_test"
+build_common() {
+  # Compile shared wire object once for producer, consumer, target and reliability.
+  "$CC" "${flags[@]}" -c "$host/wire/iv_wire.c" -o "$out/iv_wire.o"
+  # The platform-neutral core, plain C as the Windows host builds it: reliability links it, and its unit test runs here.
+  "$CC" -std=c11 -Wall -Wextra -Werror -O2 -c ../native/remote_common.c -o "$out/remote_common.o"
+  "$CC" -std=c11 -Wall -Wextra -Werror -O2 remote_common_test.c "$out/remote_common.o" -o "$out/remote_common_test"
+  "$out/remote_common_test"
+}
+timed common build_common
 
 # Lane A: compile GPU/Metal objects + consumer in parallel with guest.dylib.
-(
+build_consumer() {
   "$CC" -std=c11 -O2 -I"$gpu_dir" -c "$gpu_dir/pion_gpu.c" -o "$out/pion_gpu.o"
   "$CC" -fobjc-arc -O2 -I"$gpu_dir" -c "$gpu_dir/pion_gpu_metal.m" -o "$out/pion_gpu_metal.o"
   "$CC" "${flags[@]}" -DIV_METAL_TEST_STATS -c "$host/remote/iv_metal.m" -o "$out/iv_metal.o"
   "$CC" "${flags[@]}" -DIV_METAL_TEST_STATS -I"$gpu_dir" consumer.m "$out/iv_metal.o" "$out/iv_wire.o" \
       "$out/pion_gpu.o" "$out/pion_gpu_metal.o" \
       -framework Foundation -framework Metal -framework QuartzCore -framework CoreGraphics -framework ImageIO -lz -o "$out/consumer"
-) >"$out/consumer.log" 2>&1 &
+}
+timed build_consumer build_consumer >"$out/consumer.log" 2>&1 &
 pid_consumer=$!
 
 # Lane B: compile shared host/mac/text objects + build reliability in parallel with guest.dylib.
-(
+build_reliability() {
   "$CC" "${flags[@]}" -Wno-unused-function -c "$host/remote/iv_host.c" -o "$out/iv_host.o"
   "$CC" "${flags[@]}" -Wno-unused-function -c "$host/remote/iv_mac.m" -o "$out/iv_mac.o"
   "$CC" "${flags[@]}" -Wno-unused-function -c "$host/native/apple_text.m" -o "$out/apple_text.o"
@@ -125,12 +135,18 @@ pid_consumer=$!
       "$out/iv_wire.o" "$out/apple_text.o" "$out/remote_common.o" -framework AppKit -framework Foundation \
       -framework QuartzCore -framework CoreGraphics -framework ImageIO -framework CoreText -framework CoreFoundation \
       -o "$out/reliability"
-) >"$out/reliability-build.log" 2>&1 &
-pid_reliability_build=$!
+}
+# This process uses an offscreen NSView and no Metal device. Start it as
+# soon as its build finishes, even if lane C is still waiting for the CAS.
+(
+  timed build_reliability build_reliability >"$out/reliability-build.log" 2>&1
+  timed reliability "$out/reliability" >"$out/reliability-run.log" 2>&1 || echo "$?" >"$out/reliability.rc"
+) &
+pid_reliability=$!
 
 # Lane C (critical path): wait on optional warm-CAS sentinel only before invoking pionc (Lanes A & B already
 # compile independent C/Obj-C objects), then build guest.dylib first so producer+consumer can start immediately,
-# and overlap remote.dylib build + symbol audits + target build with the serial AppKit test runs.
+# and overlap remote.dylib build + symbol audits + target build with the producer run.
 if [[ -n ${INVAR_WAIT_CAS_FILE:-} ]]; then
   wait_t0=$SECONDS
   while [[ ! -f $INVAR_WAIT_CAS_FILE && $((SECONDS - wait_t0)) -lt 170 ]]; do
@@ -147,24 +163,24 @@ pid_audit_producer=""
 pid_target_build=""
 
 guest_rc=0
-"$pion" build --jobs "$pion_jobs" --no-main --emit-cdylib "$out/guest.dylib" guest >"$out/guest-build.log" 2>&1 || guest_rc=$?
+timed guest "$pion" build --jobs "$pion_jobs" --no-main --emit-cdylib "$out/guest.dylib" guest >"$out/guest-build.log" 2>&1 || guest_rc=$?
 
 if [[ $guest_rc == 0 ]]; then
-  ( audit_binary "$out/guest.dylib" ) >"$out/audit-guest.log" 2>&1 &
+  ( timed audit_guest audit_binary "$out/guest.dylib" ) >"$out/audit-guest.log" 2>&1 &
   pid_audit_guest=$!
 
   (
-    "$pion" build --jobs "$pion_jobs" --no-main --emit-cdylib "$out/remote.dylib" ..
-    audit_binary "$out/remote.dylib"
+    timed remote "$pion" build --jobs "$pion_jobs" --no-main --emit-cdylib "$out/remote.dylib" ..
+    timed audit_remote audit_binary "$out/remote.dylib"
   ) >"$out/remote.log" 2>&1 &
   pid_remote=$!
 
   producer_build_rc=0
-  "$CC" "${flags[@]}" producer.m "$out/iv_wire.o" "$out/guest.dylib" \
+  timed build_producer "$CC" "${flags[@]}" producer.m "$out/iv_wire.o" "$out/guest.dylib" \
       -framework AppKit -framework Foundation -o "$out/producer" >"$out/producer-build.log" 2>&1 || producer_build_rc=$?
 
   if [[ $producer_build_rc == 0 ]]; then
-    ( audit_binary "$out/producer" ) >"$out/audit-producer.log" 2>&1 &
+    ( timed audit_producer audit_binary "$out/producer" ) >"$out/audit-producer.log" 2>&1 &
     pid_audit_producer=$!
   fi
 fi
@@ -172,12 +188,22 @@ fi
 consumer_rc=0
 wait "$pid_consumer" || consumer_rc=$?
 
+pid_producer=""
+if [[ $consumer_rc == 0 && $guest_rc == 0 && ${producer_build_rc:-1} == 0 ]]; then
+  timed producer "$out/producer" "$out/consumer" "$out/red.png" >"$out/producer-run.log" 2>&1 &
+  pid_producer=$!
+fi
+
 reliability_build_rc=0
-wait "$pid_reliability_build" || reliability_build_rc=$?
+wait "$pid_reliability" || reliability_build_rc=$?
+reliability_run_rc=0
+if [[ -f $out/reliability.rc ]]; then
+  read -r reliability_run_rc <"$out/reliability.rc"
+fi
 
 if [[ -f $out/iv_host.o && -f $out/iv_mac.o && -f $out/apple_text.o && -f $out/iv_metal.o ]]; then
   (
-    "$CC" "${flags[@]}" -Wl,-dead_strip -Wno-unused-function target.m "$out/iv_host.o" "$out/iv_mac.o" "$out/iv_metal.o" \
+    timed build_target "$CC" "${flags[@]}" -Wl,-dead_strip -Wno-unused-function target.m "$out/iv_host.o" "$out/iv_mac.o" "$out/iv_metal.o" \
         "$out/iv_wire.o" "$out/apple_text.o" -framework AppKit \
         -framework Foundation -framework Metal -framework QuartzCore -framework CoreGraphics \
         -framework ImageIO -framework CoreText -framework CoreFoundation -lz -o "$out/target"
@@ -185,10 +211,10 @@ if [[ -f $out/iv_host.o && -f $out/iv_mac.o && -f $out/apple_text.o && -f $out/i
   pid_target_build=$!
 fi
 
-# Run the three AppKit/Metal executables strictly serially so their NSWindows never contend on WindowServer.
+# Keep the two GPU users serial.
 producer_run_rc=0
-if [[ $consumer_rc == 0 && $guest_rc == 0 && ${producer_build_rc:-1} == 0 ]]; then
-  "$out/producer" "$out/consumer" "$out/red.png" >"$out/producer-run.log" 2>&1 || producer_run_rc=$?
+if [[ -n $pid_producer ]]; then
+  wait "$pid_producer" || producer_run_rc=$?
 fi
 
 target_build_rc=0
@@ -198,12 +224,7 @@ fi
 
 target_run_rc=0
 if [[ -n $pid_target_build && $target_build_rc == 0 ]]; then
-  "$out/target" >"$out/target-run.log" 2>&1 || target_run_rc=$?
-fi
-
-reliability_run_rc=0
-if [[ $reliability_build_rc == 0 ]]; then
-  "$out/reliability" >"$out/reliability-run.log" 2>&1 || reliability_run_rc=$?
+  timed target "$out/target" >"$out/target-run.log" 2>&1 || target_run_rc=$?
 fi
 
 report_job "guest.dylib build" "$guest_rc" "$out/guest-build.log"
