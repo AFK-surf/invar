@@ -70,6 +70,7 @@ struct PerfAux {
   mut layout_mark_list : Array[Int]
   mut alone_epoch : Int
   alone_queued_epoch : Array[Int]
+  mut drawn_mark_checks : Int
   mut drawn_pivots : Int
   // the nodes marked seen by Tree::marked_up's seek of the said ancestor (node_kids_seek_seen), as layout_mark_list
   mut kids_seek_list : Array[Int]
@@ -194,6 +195,7 @@ fn perf_aux_new() -> PerfAux {
     list_flat_in: [],
     list_flat_sweep: 0,
     alone_queued_epoch: [],
+    drawn_mark_checks: 0,
     drawn_pivots: 0,
     kids_seek_list: [],
     capped_words: false,
@@ -284,6 +286,7 @@ fn PerfAux::reset(self : PerfAux) -> Unit {
   self.list_flat_in.clear()
   self.list_flat_sweep = 0
   self.alone_queued_epoch.clear()
+  self.drawn_mark_checks = 0
   self.drawn_pivots = 0
   self.kids_seek_list = []
   self.words_pending.clear()
