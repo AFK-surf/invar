@@ -421,11 +421,13 @@ test('drawn ahead, a face\'s colour state is told as the frames take glyphs, not
 
 test('a glyph whose face\'s tabular or narrow copy is not loaded yet is left to its frame: no load, no frame', async () => {
   const b = await makeHost();
-  await b.H.faceAddAsync(1, 'https://example.com/a.woff2', 400);
+  await b.H.faceAddAsync(9, 'https://example.com/a.woff2', 400);
   for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
   while (b.runRaf()) {}
   b.clock.now += 1000;
-  const keys = [b.H.textKey('1', 16, 400, 32), b.H.textKey('A', 16, 400, 64), b.H.textKey('2', 16, 400, 96)];
+  // (a face tried out, 9: an app's own, under 7, comes with its tabular copy)
+  const face = 9 << 8;
+  const keys = [['1', 32], ['A', 64], ['2', 96]].map(([c, style]) => b.H.textKey(c, 16, 400, face | style));
   b.resetCounts();
   b.H.glyphsAhead(Int32Array.from(keys), keys.length);
   while (b.runIdle()) {}

@@ -352,24 +352,37 @@ const advs = (H, text, style, weight = 600) => {
 };
 const family = (fonts, fam) => fonts.filter((f) => f.family === fam);
 
-test('tabular figures: a face\'s tnum copy registered as asked, its own widths measured once it loads', async () => {
+test('tabular figures: an app\'s face comes with its tnum copy, so its first figures shape and draw no word over', async () => {
   const fontLog = [];
   const { H, fonts } = makeHost(tabularMeasure, fontLog);
+  const none = H.atlasGeneration();
   await H.faceAddAsync(1, new ArrayBuffer(8), 600);
-  assert.equal(family(fonts, 'mbface1t').length, 0, 'not loaded before a tabular style asks for it');
-  assert.deepEqual(advs(H, '12', 32), [9, 9], 'before it loads: one width by hand, the widest');
+  const gen = H.atlasGeneration();
+  assert.equal(gen, none + 1, 'the text changed once for the face and its copy');
+  assert.deepEqual(advs(H, '12', 32), [8.4, 8.4], 'the copy\'s own advances from the first figure drawn');
   await settle();
+  assert.equal(H.atlasGeneration(), gen, 'nothing shaped again for a tabular style asked for');
   const t = family(fonts, 'mbface1t');
   assert.equal(t.length, 1, 'one tnum copy for the one file');
   assert.equal(t[0].desc.unicodeRange, undefined, 'the whole file: its punctuation\'s tabular forms too');
   assert.equal(t[0].desc.weight, '600');
   assert.equal(t[0].desc.featureSettings, '"cv11" 1, "ss01" 1, "tnum" 1', 'the face\'s own features kept, tnum added');
   assert.equal(family(fonts, 'mbface1tn').length, 0, 'the narrow tabular copy only as style & 96 asks');
-  fontLog.length = 0;
-  assert.deepEqual(advs(H, '12', 32), [8.4, 8.4], 'loaded: the copy\'s own advances');
   assert.deepEqual(advs(H, '1,2', 32), [8.4, 3.5, 8.4], "its tabular ',' too");
   assert.ok(fontLog.some((f) => f.startsWith('600 13px "mbface1t", "mbface1", ')), fontLog.join(' | '));
   assert.deepEqual(advs(H, '12', 0), [5.5, 9], 'not tabular: proportional as before');
+});
+
+test('tabular figures of a face tried out (7 and over): its tnum copy loaded only as asked, by hand till then', async () => {
+  const { H, fonts } = makeHost(tabularMeasure);
+  const style = (9 << 8) | 32;
+  await H.faceAddAsync(9, new ArrayBuffer(8), 600);
+  await settle();
+  assert.equal(family(fonts, 'mbface9t').length, 0, 'not loaded before a tabular style asks for it');
+  assert.deepEqual(advs(H, '12', style), [9, 9], 'before it loads: one width by hand, the widest');
+  await settle();
+  assert.equal(family(fonts, 'mbface9t').length, 1);
+  assert.deepEqual(advs(H, '12', style), [8.4, 8.4], 'loaded: the copy\'s own advances');
 });
 
 test('tabular with proportional (style & 96): one copy with tnum and pwid, ahead of the narrow one, neither lost', async () => {
@@ -385,10 +398,7 @@ test('tabular with proportional (style & 96): one copy with tnum and pwid, ahead
   const [tn] = family(fonts, 'mbface1tn');
   assert.equal(n.desc.featureSettings, '"cv11" 1, "ss01" 1, "pwid" 1', 'the narrow copy as it was');
   assert.equal(tn.desc.featureSettings, '"cv11" 1, "ss01" 1, "tnum" 1, "pwid" 1', 'tabular and narrow both');
-  assert.equal(family(fonts, 'mbface1t').length, 0, 'no tnum-only copy where style & 32 alone was not asked');
-  assert.deepEqual(advs(H, '12', 32), [9, 9], 'style & 32 alone: its own copy, by hand till it loads');
-  await settle();
-  assert.deepEqual(advs(H, '12', 32), [8.4, 8.4]);
+  assert.deepEqual(advs(H, '12', 32), [8.4, 8.4], 'style & 32 alone: its own copy, there since the face');
 });
 
 test('tabular copies follow their face: ligatures, a weight added later, faceClear; a copy that fails keeps tabW', async () => {
@@ -446,23 +456,191 @@ const heldLoads = () => {
   return { load, go, held };
 };
 
-test('a tabular copy of a weight that loads after another weight\'s made it drawn with: the words shaped again', async () => {
+test('a face is drawn with once its tabular copy settled too; a copy that fails keeps neither back', async () => {
+  const { load, go, held } = heldLoads();
+  const { H, fonts } = makeHost(tabularMeasure, null, load);
+  let told = 0;
+  const a = H.faceAddAsync(1, new ArrayBuffer(8), 400).then((ok) => { told++; return ok; });
+  await go('mbface1:400');
+  assert.equal(told, 0, 'its copy still loading: not told, nothing drawn in it yet');
+  assert.equal(fonts.length, 0, 'neither in the page alone');
+  const gen = H.atlasGeneration();
+  await go('mbface1t:400');
+  assert.equal(await a, true);
+  assert.equal(H.atlasGeneration(), gen + 1, 'the text changed once');
+  assert.deepEqual(advs(H, '12', 32, 400), [8.4, 8.4]);
+  // (a copy that will not load: the face there all the same)
+  const b = H.faceAddAsync(2, new ArrayBuffer(8), 400);
+  await go('mbface2:400');
+  for (const h of held.get('mbface2t:400')) h.fail();
+  assert.equal(await b, true);
+  assert.deepEqual(advs(H, '12', (2 << 8) | 32, 400), [9, 9], 'its figures by hand');
+  // (a face that will not load leaves its copy to be asked for by the next file of it)
+  const c = H.faceAddAsync(3, new ArrayBuffer(8), 400);
+  await go('mbface3t:400');
+  for (const h of held.get('mbface3:400')) h.fail();
+  assert.equal(await c, false);
+  held.delete('mbface3:400');
+  assert.equal(family(fonts, 'mbface3t').length, 0);
+  const d = H.faceAddAsync(3, new ArrayBuffer(8), 400);
+  await go('mbface3:400');
+  await go('mbface3t:400');
+  assert.equal(await d, true);
+  assert.deepEqual(advs(H, '12', (3 << 8) | 32, 400), [8.4, 8.4]);
+});
+
+test('ligatures turned off while a face loads: it and its tabular copy put in place together, once', async () => {
+  const { load, go } = heldLoads();
+  const { H, fonts } = makeHost(tabularMeasure, null, load);
+  const a = H.faceAddAsync(1, new ArrayBuffer(8), 400);
+  H.faceSetLigatures(1, false);
+  const gen = H.atlasGeneration();
+  await go('mbface1:400');
+  await go('mbface1t:400');
+  assert.equal(await a, true);
+  assert.equal(H.atlasGeneration(), gen + 1, 'the text changed once');
+  assert.equal(fonts.length, 2, fonts.map((f) => f.family).join(' '));
+  assert.ok(fonts.every((f) => /"calt" 0/.test(f.desc.featureSettings)), 'both without ligatures');
+  assert.deepEqual(advs(H, '12', 32, 400), [8.4, 8.4]);
+});
+
+test('a face given its CJK companions before its file: its tabular copy has them too as it is first drawn with', async () => {
+  const { H, fonts } = makeHost(tabularMeasure);
+  H.setCjkFace(1, 100);
+  await H.faceAddAsync(1, new ArrayBuffer(8), 600);
+  await settle();
+  const gen = H.atlasGeneration();
+  assert.deepEqual(advs(H, '12', 32), [8.4, 8.4]);
+  await settle();
+  assert.equal(H.atlasGeneration(), gen, 'nothing shaped again for the first figures');
+  assert.equal(family(fonts, 'mbface1t').filter((f) => f.desc.unicodeRange).length, 9);
+});
+
+// the CJK companions put in face 1's tabular copy (and how many of them are held, all nine weights of them)
+const cjkOfTab = (fonts) => family(fonts, 'mbface1t').filter((f) => f.desc.unicodeRange).length;
+// `load` holding what `holds` says of a FontFace, the rest settled at once; `go(k)` / `fail(k)` settle those held under
+// the key `holds` gave
+const pickedLoads = (holds) => {
+  const held = [];
+  const load = (ff) => {
+    const k = holds(ff);
+    return k ? new Promise((resolve, reject) => held.push({ k, resolve: () => resolve(ff), reject })) : Promise.resolve(ff);
+  };
+  const out = async (k, how) => {
+    const now = held.filter((h) => h.k === k);
+    assert.ok(now.length > 0, `none held: ${k}`);
+    for (const h of now) { held.splice(held.indexOf(h), 1); if (how) h.resolve(); else h.reject(new Error('no')); }
+    await settle();
+  };
+  return { load, go: (k) => out(k, true), fail: (k) => out(k, false) };
+};
+const isCjkTab = (ff) => ff.family === 'mbface1t' && !!ff.desc.unicodeRange;
+
+test('a face that failed and is given again: its CJK companions in the tabular copy once, not twice', async () => {
+  const { load, go, fail } = pickedLoads((ff) => (ff.family === 'mbface1' && !ff.desc.unicodeRange ? 'own' : null));
+  const { H, fonts } = makeHost(tabularMeasure, null, load);
+  H.setCjkFace(1, 100);
+  const a = H.faceAddAsync(1, new ArrayBuffer(8), 400);
+  await settle();
+  await fail('own');
+  assert.equal(await a, false);
+  assert.equal(cjkOfTab(fonts), 9);
+  const b = H.faceAddAsync(1, new ArrayBuffer(8), 400);
+  await go('own');
+  assert.equal(await b, true);
+  assert.equal(cjkOfTab(fonts), 9, 'the nine there already, no other');
+  assert.deepEqual(advs(H, '12', 32, 400), [8.4, 8.4]);
+  H.faceClear(1);
+  assert.equal(fonts.length, 0, 'all let go of with the face');
+});
+
+test('two weights at once: neither is drawn with before the CJK companions they share, though the first asked fails', async () => {
+  const { load, go, fail } = pickedLoads((ff) => (isCjkTab(ff) ? 'cjk'
+    : ff.family === 'mbface1' && !ff.desc.unicodeRange ? `own${ff.desc.weight}` : null));
+  const { H, fonts } = makeHost(tabularMeasure, null, load);
+  H.setCjkFace(1, 100);
+  await settle();
+  let told = 0;
+  const a = H.faceAddAsync(1, new ArrayBuffer(8), 400);
+  const b = H.faceAddAsync(1, new ArrayBuffer(8), 700).then((ok) => { told++; return ok; });
+  await go('own700');
+  assert.equal(told, 0, 'the 700 waits for the companions the 400 asked for');
+  await fail('own400');
+  assert.equal(await a, false);
+  assert.equal(told, 0);
+  const gen = H.atlasGeneration();
+  await go('cjk');
+  assert.equal(await b, true);
+  assert.equal(H.atlasGeneration(), gen + 1, 'the text changed once');
+  assert.equal(cjkOfTab(fonts), 9);
+  const all = family(fonts, 'mbface1t');
+  assert.equal(all.findIndex((f) => !f.desc.unicodeRange), 0, 'its own file before the companions (last wins)');
+  assert.deepEqual(advs(H, '12', 32, 700), [8.4, 8.4]);
+});
+
+test('a weight added after the CJK companions were set again: those of the tabular copy still once', async () => {
+  const { H, fonts } = makeHost(tabularMeasure);
+  await H.faceAddAsync(1, new ArrayBuffer(8), 400);
+  H.setCjkFace(1, 100);
+  await settle();
+  H.setCjkFace(1, 0, ['Noto Sans CJK SC']);
+  await settle();
+  await H.faceAddAsync(1, new ArrayBuffer(8), 700);
+  await settle();
+  assert.equal(cjkOfTab(fonts), 9);
+  assert.ok(fonts.every((f) => !/PingFang/.test(String(f.src))), 'the old companions gone');
+});
+
+test('a file that fails late, after ligatures were turned off: the face and its copy loaded since are kept', async () => {
+  const { load, go, fail } = pickedLoads((ff) => (ff.family === 'mbface1'
+    ? (/calt/.test(ff.desc.featureSettings) ? 'new' : 'old') : null));
+  const { H, fonts } = makeHost(tabularMeasure, null, load);
+  const a = H.faceAddAsync(1, new ArrayBuffer(8), 400);
+  H.faceSetLigatures(1, false);
+  await go('new');
+  assert.equal(await a, true);
+  const gen = H.atlasGeneration();
+  await fail('old');
+  assert.deepEqual(advs(H, '12', 32, 400), [8.4, 8.4]);
+  await settle();
+  assert.equal(H.atlasGeneration(), gen, 'nothing shaped again');
+  assert.equal(fonts.length, 2, fonts.map((f) => f.family).join(' '));
+});
+
+test('an app\'s face let go of while it and its tabular copy load: none put in place; given again, both', async () => {
   const { load, go } = heldLoads();
   const { H, fonts } = makeHost(tabularMeasure, null, load);
   const a = H.faceAddAsync(1, new ArrayBuffer(8), 400);
   await go('mbface1:400');
-  assert.equal(await a, true);
-  advs(H, '1', 32, 400); // the 400's copy asked for, held
-  const b = H.faceAddAsync(1, new ArrayBuffer(8), 700);
-  await go('mbface1:700');
-  assert.equal(await b, true);
-  await go('mbface1t:700'); // the 700's copy first: drawn with
-  assert.deepEqual(advs(H, '12', 32, 700), [8.4, 8.4]);
-  const genBefore = H.atlasGeneration();
+  H.faceClear(1);
+  assert.equal(await a, false);
   await go('mbface1t:400');
+  assert.equal(fonts.length, 0);
+  const b = H.faceAddAsync(1, new ArrayBuffer(8), 400);
+  await go('mbface1t:400');
+  await go('mbface1:400');
+  assert.equal(await b, true);
+  assert.deepEqual(advs(H, '12', 32, 400), [8.4, 8.4]);
+});
+
+test('a tabular copy of a weight that loads after another weight\'s made it drawn with: the words shaped again', async () => {
+  const { load, go } = heldLoads();
+  const { H, fonts } = makeHost(tabularMeasure, null, load);
+  const style = (9 << 8) | 32;
+  const a = H.faceAddAsync(9, new ArrayBuffer(8), 400);
+  await go('mbface9:400');
+  assert.equal(await a, true);
+  advs(H, '1', style, 400); // the 400's copy asked for, held
+  const b = H.faceAddAsync(9, new ArrayBuffer(8), 700);
+  await go('mbface9:700');
+  await go('mbface9t:700'); // the 700's copy first, with its face: drawn with
+  assert.equal(await b, true);
+  assert.deepEqual(advs(H, '12', style, 700), [8.4, 8.4]);
+  const genBefore = H.atlasGeneration();
+  await go('mbface9t:400');
   assert.ok(H.atlasGeneration() > genBefore, 'the 400\'s copy put in place: the words shaped again');
   const order = fonts.map((f) => `${f.family}:${f.desc.weight}`);
-  assert.ok(order.indexOf('mbface1t:400') < order.indexOf('mbface1t:700'), `in the files' order: ${order.join(' ')}`);
+  assert.ok(order.indexOf('mbface9t:400') < order.indexOf('mbface9t:700'), `in the files' order: ${order.join(' ')}`);
 });
 
 test('a face\'s CJK companions in its tabular copies\' families too, after its own files; let go of with it', async () => {
@@ -495,42 +673,43 @@ test('a face\'s CJK companions in its tabular copies\' families too, after its o
 
 test('a face let go of while its tabular copy loads: none put in place, none drawn with', async () => {
   const { load, go } = heldLoads();
+  const style = (9 << 8) | 32;
   // let go of as its 700 is told (an invar:face listener)
   let clearOn700 = false;
-  const onEvent = (ev) => { if (clearOn700 && ev.type === 'invar:face' && ev.detail.weight === 700) H.faceClear(1); };
+  const onEvent = (ev) => { if (clearOn700 && ev.type === 'invar:face' && ev.detail.weight === 700) H.faceClear(9); };
   const { H, fonts } = makeHost(tabularMeasure, null, load, onEvent);
-  const a = H.faceAddAsync(1, new ArrayBuffer(8), 400);
-  await go('mbface1:400');
+  const a = H.faceAddAsync(9, new ArrayBuffer(8), 400);
+  await go('mbface9:400');
   await a;
-  advs(H, '1', 32, 400);
-  H.faceClear(1);
-  await go('mbface1t:400');
+  advs(H, '1', style, 400);
+  H.faceClear(9);
+  await go('mbface9t:400');
   assert.equal(fonts.length, 0);
-  const a2 = H.faceAddAsync(1, new ArrayBuffer(8), 400);
-  await go('mbface1:400');
+  const a2 = H.faceAddAsync(9, new ArrayBuffer(8), 400);
+  await go('mbface9:400');
   await a2;
-  assert.deepEqual(advs(H, '12', 32, 400), [9, 9], 'added again: by hand till its new copy loads');
-  await go('mbface1t:400');
-  assert.deepEqual(advs(H, '12', 32, 400), [8.4, 8.4]);
+  assert.deepEqual(advs(H, '12', style, 400), [9, 9], 'added again: by hand till its new copy loads');
+  await go('mbface9t:400');
+  assert.deepEqual(advs(H, '12', style, 400), [8.4, 8.4]);
   clearOn700 = true;
-  H.faceAdd(1, 'https://example.com/b.woff2', 700);
-  await go('mbface1:700');
-  await go('mbface1t:700');
+  H.faceAdd(9, 'https://example.com/b.woff2', 700);
+  await go('mbface9:700');
+  await go('mbface9t:700');
   assert.equal(fonts.length, 0, 'let go of as it was told: its copy not loaded after');
-  assert.deepEqual(advs(H, '12', 32, 700), [9, 9], 'the page\'s own font, by hand');
+  assert.deepEqual(advs(H, '12', style, 700), [9, 9], 'the page\'s own font, by hand');
 });
 
 test('a digit\'s picture centred in the widest digit\'s room by hand (tabShift) only till the tabular copy is drawn', async () => {
   const { H, fills } = makeHost(tabularMeasure);
-  await H.faceAddAsync(1, new ArrayBuffer(8), 600);
+  await H.faceAddAsync(9, new ArrayBuffer(8), 600);
   const out = new Float64Array(8);
-  H.glyph(H.textKey('1', 13, 600, 32), out);
+  H.glyph(H.textKey('1', 13, 600, (9 << 8) | 32), out);
   // ('1' 5.5 in the widest's 9: moved 1.75 right, the picture's left edge on the whole pixel before its ink)
   assert.equal(fills.at(-1).x, 2.75, 'by hand: tabShift 1.75 past the 2 px of room');
   await settle();
-  H.glyph(H.textKey('1', 13, 600, 32), out);
+  H.glyph(H.textKey('1', 13, 600, (9 << 8) | 32), out);
   assert.equal(fills.at(-1).x, 2, 'the copy drawn with: no tabShift');
-  assert.ok(fills.at(-1).font.includes('"mbface1t", "mbface1", '), fills.at(-1).font);
+  assert.ok(fills.at(-1).font.includes('"mbface9t", "mbface9", '), fills.at(-1).font);
 });
 
 test('faceSetFallback: the face fallen back to listed right after the face, only while loaded; lines its own', async () => {
