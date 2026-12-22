@@ -137,6 +137,10 @@ extern "C" void ivr_outside(int kind, int id, int state) {
   if (kind == 1 && id == image_id) image_state = state;
 }
 extern "C" void ivr_state(int) {}
+extern "C" void ivr_shader_sync(int) {}
+extern "C" void ivr_mesh_sync(int) {}
+extern "C" void ivr_gpu3d_sync(int) {}
+extern "C" void ivr_import_sync(int) {}
 
 // ---- The embedder's side: the sink, and a device service replaying what it is handed ----
 

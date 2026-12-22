@@ -1,6 +1,7 @@
-/// Remote host stub on non-macOS targets.
+/// Remote host stub on targets other than macOS and Windows.
 ///
-/// On macOS with wire v2 capabilities:
+/// On macOS and Windows with wire v2 capabilities (Windows produces HLSL shaders and other v2 ops, while the
+/// in-tree D3D11 playback device does not accept v2 ops yet):
 /// - `IV_CAP_SHADER`: enables `layer_supported()`, `CustomShader`, `ShaderTarget` (inputs are layer-only; no readback or `layer_upload_rgba`).
 /// - `IV_CAP_LAYER` (requires `IV_CAP_SHADER`): enables `layer_render` (<= 2 MiB / 8191 instances; stateless offscreen encoding).
 /// - `IV_CAP_MESH` (requires `IV_CAP_SHADER`): enables `mesh_supported()` and `mesh_draw_batch`

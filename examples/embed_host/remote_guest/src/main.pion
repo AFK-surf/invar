@@ -1,0 +1,70 @@
+import "host_remote"
+import "hostapi"
+import "ui"
+
+struct SmokeState {
+  mut imp_tgt : Option[ui::ShaderTarget]
+  mut imp_done_count : Int
+  mut imp_last_ok : Int
+}
+
+let st : SmokeState = SmokeState::{
+  imp_tgt: None,
+  imp_done_count: 0,
+  imp_last_ok: 0,
+}
+
+pub extern "C" fn remote_smoke_install() -> Unit {
+  host_remote::install()
+}
+
+pub extern "C" fn remote_smoke_start() -> Unit {
+  ui::embed_start(fn(_wid, _what) {
+    fn(_root) { () }
+  })
+}
+
+pub extern "C" fn remote_smoke_caps_mask() -> Int {
+  let mut mask = 0
+  if hostapi::shader_supported() { mask = mask | 1 }
+  if hostapi::layer_render_supported() { mask = mask | 2 }
+  if hostapi::mesh_supported() { mask = mask | 4 }
+  if hostapi::layer_import_supported() { mask = mask | 8 }
+  mask
+}
+
+pub extern "C" fn remote_smoke_gpu3d_caps() -> Int {
+  hostapi::gpu3d_caps()
+}
+
+pub extern "C" fn remote_smoke_shader_create(id : Int, empty_hlsl : Int) -> Int {
+  let hlsl = if empty_hlsl != 0 { "" } else { "/* HLSL_SENTINEL */" }
+  if hostapi::shader_create(id, "/* MSL_SENTINEL */", "/* GLSL_SENTINEL */", hlsl) { 1 } else { 0 }
+}
+
+pub extern "C" fn remote_smoke_import_start(frame_id : Int) -> Int {
+  match st.imp_tgt {
+    Some(old) => old.destroy()
+    None => ()
+  }
+  let t = ui::ShaderTarget::new(16, 16)
+  st.imp_tgt = Some(t)
+  st.imp_done_count = 0
+  st.imp_last_ok = 0
+  let ok = ui::texture_import_to_target(frame_id, 32, 32, t, fn(res : Bool) {
+    st.imp_done_count += 1
+    st.imp_last_ok = if res { 1 } else { -1 }
+  })
+  if ok { 1 } else { 0 }
+}
+
+pub extern "C" fn remote_smoke_import_done_count() -> Int { st.imp_done_count }
+pub extern "C" fn remote_smoke_import_last_ok() -> Int { st.imp_last_ok }
+
+pub extern "C" fn remote_smoke_g3d_buffer_create(id : Int, usage : Int) -> Int {
+  let data = Bytes::new(16)
+  data[0] = (0x5A).to_byte()
+  data[1] = (0xA5).to_byte()
+  data[15] = (0x3C).to_byte()
+  if hostapi::gpu3d_buffer_create(id, usage, data) { 1 } else { 0 }
+}

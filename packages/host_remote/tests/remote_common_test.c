@@ -346,12 +346,121 @@ static void test_input(void) {
   CHECK(iv_remote_utf16_to_utf8(NULL, 3, buf, sizeof(buf)) == 0);
 }
 
+// Reads iv_remote_op_timers_arm() return value and slot armed/at_ms/gen fields.
+static void test_op_timers_arm_and_replace(void) {
+  iv_remote_op_timers t;
+  memset(&t, 0, sizeof(t));
+  CHECK(iv_remote_op_timers_arm(NULL, IV_REMOTE_TIMER_OWED, 100.0, 1) == 0);
+  CHECK(iv_remote_op_timers_arm(&t, IV_REMOTE_TIMER_NONE, 100.0, 1) == 0);
+  // First arm of OWED returns 0; replacing an armed OWED returns 1.
+  CHECK(iv_remote_op_timers_arm(&t, IV_REMOTE_TIMER_OWED, 200.0, 10) == 0);
+  CHECK(t.owed.armed == 1 && t.owed.at_ms == 200.0 && t.owed.gen == 10);
+  CHECK(iv_remote_op_timers_arm(&t, IV_REMOTE_TIMER_OWED, 300.0, 11) == 1);
+  CHECK(t.owed.armed == 1 && t.owed.at_ms == 300.0 && t.owed.gen == 11);
+  // Replacing an already-popped OWED slot returns 0.
+  uint64_t gen = 0;
+  CHECK(iv_remote_op_timers_pop_due(&t, 300.0, 0, &gen) == IV_REMOTE_TIMER_OWED && gen == 11);
+  CHECK(t.owed.armed == 0);
+  CHECK(iv_remote_op_timers_arm(&t, IV_REMOTE_TIMER_OWED, 400.0, 12) == 0);
+  // Arming and replacing RESET always returns 0 (no inflight counter for reset).
+  CHECK(iv_remote_op_timers_arm(&t, IV_REMOTE_TIMER_RESET, 150.0, 20) == 0);
+  CHECK(t.reset.armed == 1 && t.reset.at_ms == 150.0 && t.reset.gen == 20);
+  CHECK(iv_remote_op_timers_arm(&t, IV_REMOTE_TIMER_RESET, 250.0, 21) == 0);
+  CHECK(t.reset.armed == 1 && t.reset.at_ms == 250.0 && t.reset.gen == 21);
+}
+
+// Reads iv_remote_op_timers_earliest() return value, out_at_ms, and dedicated slot armed flags.
+static void test_op_timers_earliest_and_can_wake(void) {
+  iv_remote_op_timers t;
+  memset(&t, 0, sizeof(t));
+  double at = -1.0;
+  CHECK(iv_remote_op_timers_earliest(&t, 1, 0, 0.0, &at) == 0);
+  CHECK(iv_remote_op_timers_earliest(&t, 1, 1, 500.0, &at) == 1 && at == 500.0);
+
+  iv_remote_op_timers_arm(&t, IV_REMOTE_TIMER_RESET, 400.0, 1);
+  CHECK(iv_remote_op_timers_earliest(&t, 1, 1, 500.0, &at) == 1 && at == 400.0);
+  CHECK(iv_remote_op_timers_earliest(&t, 1, 1, 350.0, &at) == 1 && at == 350.0);
+
+  iv_remote_op_timers_arm(&t, IV_REMOTE_TIMER_OWED, 300.0, 2);
+  CHECK(iv_remote_op_timers_earliest(&t, 1, 0, 0.0, &at) == 1 && at == 300.0);
+
+  // When can_wake == 0 (no attached surfaces), dedicated slots stay armed but do not arm the OS timer.
+  CHECK(iv_remote_op_timers_earliest(&t, 0, 0, 0.0, &at) == 0);
+  CHECK(t.reset.armed == 1 && t.owed.armed == 1);
+  CHECK(iv_remote_op_timers_earliest(&t, 0, 1, 600.0, &at) == 1 && at == 600.0);
+  // Once can_wake returns to 1, the still-armed dedicated slots participate again.
+  CHECK(iv_remote_op_timers_earliest(&t, 1, 1, 600.0, &at) == 1 && at == 300.0);
+}
+
+// Reads iv_remote_op_timers_pop_due() return value, out_gen, and slot armed flags for ordering and tie-breaks.
+static void test_op_timers_pop_due_order_and_ties(void) {
+  iv_remote_op_timers t;
+  memset(&t, 0, sizeof(t));
+  uint64_t gen = 0;
+
+  // Exact tie: RESET fires before OWED.
+  iv_remote_op_timers_arm(&t, IV_REMOTE_TIMER_OWED, 1000.0, 200);
+  iv_remote_op_timers_arm(&t, IV_REMOTE_TIMER_RESET, 1000.0, 100);
+  CHECK(iv_remote_op_timers_pop_due(&t, 999.0, 0, &gen) == IV_REMOTE_TIMER_NONE);
+  CHECK(iv_remote_op_timers_pop_due(&t, 1000.0, 0, &gen) == IV_REMOTE_TIMER_RESET && gen == 100);
+  CHECK(t.reset.armed == 0 && t.owed.armed == 1);
+  CHECK(iv_remote_op_timers_pop_due(&t, 1000.0, 1 << IV_REMOTE_TIMER_RESET, &gen) == IV_REMOTE_TIMER_OWED &&
+        gen == 200);
+  CHECK(t.owed.armed == 0);
+
+  // 1-ULP difference: OWED strictly earlier by 1 ULP fires before RESET.
+  double earlier = nextafter(1000.0, -INFINITY);
+  CHECK(earlier < 1000.0);
+  iv_remote_op_timers_arm(&t, IV_REMOTE_TIMER_RESET, 1000.0, 300);
+  iv_remote_op_timers_arm(&t, IV_REMOTE_TIMER_OWED, earlier, 400);
+  CHECK(iv_remote_op_timers_pop_due(&t, 1000.0, 0, &gen) == IV_REMOTE_TIMER_OWED && gen == 400);
+  CHECK(t.owed.armed == 0 && t.reset.armed == 1);
+  CHECK(iv_remote_op_timers_pop_due(&t, 1000.0, 1 << IV_REMOTE_TIMER_OWED, &gen) == IV_REMOTE_TIMER_RESET &&
+        gen == 300);
+  CHECK(t.reset.armed == 0);
+}
+
+// Reads iv_remote_op_timers_pop_due() and arm() across callback re-arming, replacement, and stale expiry.
+static void test_op_timers_pop_due_rearm_and_stale(void) {
+  iv_remote_op_timers t;
+  memset(&t, 0, sizeof(t));
+  uint64_t gen = 0;
+
+  // Both due at 500.0: RESET fires first; callback re-arms RESET at 500.0 (must not re-fire in same pass)
+  // and replaces OWED with a newer gen at 500.0 (must fire the newer gen, not the old one).
+  iv_remote_op_timers_arm(&t, IV_REMOTE_TIMER_RESET, 500.0, 1);
+  iv_remote_op_timers_arm(&t, IV_REMOTE_TIMER_OWED, 500.0, 10);
+  int done = 0;
+  int first = iv_remote_op_timers_pop_due(&t, 500.0, done, &gen);
+  CHECK(first == IV_REMOTE_TIMER_RESET && gen == 1 && t.reset.armed == 0);
+  done |= (1 << first);
+  // Simulated callback: re-arms RESET (already cleared, returns 0) and replaces OWED (still armed, returns 1).
+  CHECK(iv_remote_op_timers_arm(&t, IV_REMOTE_TIMER_RESET, 500.0, 2) == 0);
+  CHECK(iv_remote_op_timers_arm(&t, IV_REMOTE_TIMER_OWED, 500.0, 11) == 1);
+  int second = iv_remote_op_timers_pop_due(&t, 500.0, done, &gen);
+  CHECK(second == IV_REMOTE_TIMER_OWED && gen == 11 && t.owed.armed == 0);
+  done |= (1 << second);
+  // Neither slot fires again in the same pass even though RESET is armed at 500.0.
+  CHECK(iv_remote_op_timers_pop_due(&t, 500.0, done, &gen) == IV_REMOTE_TIMER_NONE);
+  CHECK(t.reset.armed == 1 && t.reset.gen == 2);
+  // Next pass (done == 0) picks up the re-armed RESET.
+  CHECK(iv_remote_op_timers_pop_due(&t, 500.0, 0, &gen) == IV_REMOTE_TIMER_RESET && gen == 2);
+
+  // Stale gen kept to expiry (not replaced): pops with old gen so core counts a stale fire.
+  iv_remote_op_timers_arm(&t, IV_REMOTE_TIMER_OWED, 600.0, 99);
+  CHECK(iv_remote_op_timers_pop_due(&t, 600.0, 0, &gen) == IV_REMOTE_TIMER_OWED && gen == 99);
+}
+
 int main(void) {
   test_validate_sink();
   test_compute_bounds();
   test_slots();
   test_dirty();
   test_input();
+  test_op_timers_arm_and_replace();
+  test_op_timers_earliest_and_can_wake();
+  test_op_timers_pop_due_order_and_ties();
+  test_op_timers_pop_due_rearm_and_stale();
   if (failed) return 1;
   printf("remote_common_test: ok\n");
   return 0;

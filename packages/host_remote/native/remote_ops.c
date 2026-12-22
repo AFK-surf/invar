@@ -988,6 +988,60 @@ void ivo_timer(int which, uint64_t gen) {
   }
 }
 
+void ivo_timer_cancelled(int which) {
+  if (which == IVO_TIMER_OWED && ivo_g.owed_timer_inflight > 0U) {
+    --ivo_g.owed_timer_inflight;
+  }
+}
+
+bool ivo_utf8_valid(const char *bytes, size_t len) {
+  if (len > 0U && !bytes) return false;
+  const uint8_t *p = (const uint8_t *)bytes;
+  size_t i = 0U;
+  while (i < len) {
+    uint8_t b0 = p[i];
+    if (b0 <= 0x7FU) {
+      i += 1U;
+    } else if (b0 >= 0xC2U && b0 <= 0xDFU) {
+      if (i + 1U >= len) return false;
+      if ((p[i + 1U] & 0xC0U) != 0x80U) return false;
+      i += 2U;
+    } else if (b0 == 0xE0U) {
+      if (i + 2U >= len) return false;
+      uint8_t b1 = p[i + 1U], b2 = p[i + 2U];
+      if (b1 < 0xA0U || b1 > 0xBFU || (b2 & 0xC0U) != 0x80U) return false;
+      i += 3U;
+    } else if ((b0 >= 0xE1U && b0 <= 0xECU) || (b0 >= 0xEEU && b0 <= 0xEFU)) {
+      if (i + 2U >= len) return false;
+      if ((p[i + 1U] & 0xC0U) != 0x80U || (p[i + 2U] & 0xC0U) != 0x80U) return false;
+      i += 3U;
+    } else if (b0 == 0xEDU) {
+      if (i + 2U >= len) return false;
+      uint8_t b1 = p[i + 1U], b2 = p[i + 2U];
+      if (b1 < 0x80U || b1 > 0x9FU || (b2 & 0xC0U) != 0x80U) return false;
+      i += 3U;
+    } else if (b0 == 0xF0U) {
+      if (i + 3U >= len) return false;
+      uint8_t b1 = p[i + 1U], b2 = p[i + 2U], b3 = p[i + 3U];
+      if (b1 < 0x90U || b1 > 0xBFU || (b2 & 0xC0U) != 0x80U || (b3 & 0xC0U) != 0x80U) return false;
+      i += 4U;
+    } else if (b0 >= 0xF1U && b0 <= 0xF3U) {
+      if (i + 3U >= len) return false;
+      if ((p[i + 1U] & 0xC0U) != 0x80U || (p[i + 2U] & 0xC0U) != 0x80U || (p[i + 3U] & 0xC0U) != 0x80U)
+        return false;
+      i += 4U;
+    } else if (b0 == 0xF4U) {
+      if (i + 3U >= len) return false;
+      uint8_t b1 = p[i + 1U], b2 = p[i + 2U], b3 = p[i + 3U];
+      if (b1 < 0x80U || b1 > 0x8FU || (b2 & 0xC0U) != 0x80U || (b3 & 0xC0U) != 0x80U) return false;
+      i += 4U;
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
 // ---- Import settlement ----
 
 static void imports_fail_all(void) {
@@ -1089,7 +1143,7 @@ static void handle_device_restart(uint64_t new_instance, uint64_t new_ops_applie
       ivo_blob *src = ivo_g.shader_programs.items[i].source;
       iv_op op = {.kind = IV_OP_PROGRAM,
                   .u.program = {.id = pid,
-                                .lang = IV_SHADER_LANG_MSL,
+                                .lang = ivo_g.shader_lang,
                                 .length = (uint32_t)src->len,
                                 .source = (const char *)src->data}};
       if (ivo_queue_op(&op, src)) ivo_u32_set_add(&ivo_g.enqueued_programs, pid);
@@ -1102,9 +1156,11 @@ static void handle_device_restart(uint64_t new_instance, uint64_t new_ops_applie
   imports_tell();
 }
 
-void ivo_configure(uint32_t abi_version, uint32_t caps, uint32_t gpu3d_caps, uint64_t live_bytes, bool epoch_changed) {
+void ivo_configure(uint32_t abi_version, uint32_t shader_lang, uint32_t caps, uint32_t gpu3d_caps,
+                   uint64_t live_bytes, bool epoch_changed) {
   if (epoch_changed) ivo_g.epoch_ops_sent = false;
   ivo_g.abi_version = abi_version;
+  ivo_g.shader_lang = shader_lang;
   ivo_g.caps = caps;
   ivo_g.live_bytes = live_bytes;
   ivo_g.g3d_runtime_caps = gpu3d_caps;
@@ -1191,7 +1247,7 @@ int ivo_shader_create(int wid, int id, const char *src_bytes, int src_len) {
   }
   iv_op op = {.kind = IV_OP_PROGRAM,
               .u.program = {.id = pid,
-                            .lang = IV_SHADER_LANG_MSL,
+                            .lang = ivo_g.shader_lang,
                             .length = (uint32_t)src_len,
                             .source = (const char *)src->data}};
   if (!ivo_queue_op(&op, src)) {
@@ -1725,7 +1781,7 @@ int ivo_shader_run(int wid, int prog_id, int layer_id, int w, int h, const doubl
   if (need_prog && ivo_g.enqueued_programs.count >= (size_t)IV_MAX_PROGRAMS) return 0;
   iv_op prog_op = {.kind = IV_OP_PROGRAM,
                    .u.program = {.id = pid,
-                                 .lang = IV_SHADER_LANG_MSL,
+                                 .lang = ivo_g.shader_lang,
                                  .length = (uint32_t)src->len,
                                  .source = (const char *)src->data}};
   if (need_prog && iv_wire_op_check(&prog_op) != IV_OK) return 0;

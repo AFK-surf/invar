@@ -9,6 +9,13 @@
 // 3. the nine windowless input calls and the six outputs (cursor, IME, clipboard, hit rects, AX tree, drag);
 // 4. WIC (PNG) and MBRAWPRE images decoded off the main thread, bound into an IV_WIRE_V1 packet, and freed;
 // 5. mb_app_call from another thread, ivr_wake_after and ivr_wake_ptr waking the sink.
+// Then, with a wire v2 sink (run_v2_tests): configuration, capabilities, sync hooks, HLSL shader validation, and
+// off-thread report guard; op truncation, real threadpool timer wakes and backoff, sink rejection retry, restart
+// replay, and report re-entrancy; dedicated op timer edges (full general deadline table, replacement vs stale expiry,
+// pause/resume, last-detach and reattach wake); scene vs op-only vs layer-reference image binding and non-empty mesh
+// draw with negative-index rejection; head-of-queue drop replacement notifying outside(22) with re-entrant present
+// (invalid/valid with cached-image preservation), op queueing, and noop; queue-saturation destroy/reset
+// exemptions and same-epoch reconfigure rejection after ops.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <objbase.h>
@@ -19,11 +26,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <map>
 #include <string>
 #include <vector>
 
 #include "moonbit.h"
 #include "iv_remote.h"
+#include "remote_ops.h"
 
 extern "C" {
 // remote_win.cpp's side of remote.pion.
@@ -52,8 +61,31 @@ int ivr_image_info(int id, double *out);
 int ivr_image_pixels(int id, uint8_t *out, int n);
 void ivr_image_free(int id);
 int ivr_shader_supported(void);
+int ivr_layer_supported(void);
 int ivr_layer_render_supported(void);
+int ivr_mesh_supported(void);
+int ivr_import_supported(void);
 int ivr_gpu3d_enabled(void);
+int ivr_gpu3d_caps(void);
+int ivr_shader_create(int wid, int id, const char *src, int len);
+void ivr_shader_destroy(int id);
+int ivr_shader_run(int wid, int prog_id, int layer_id, int w, int h, const double *uniforms, int n_uniforms,
+                   const int *tex_ids, int n_tex, int flags);
+int ivr_layer_render(int wid, int layer_id, int pw, int ph, double scale, const float *inst, int count);
+void ivr_layer_destroy(int wid, int layer_id);
+int ivr_layer_import(int wid, int frame, int layer_id, int w, int h, int flags);
+int ivr_mesh_draw_batch(int wid, int target_layer_id, int phys_w, int phys_h, int clear, const float *verts,
+                        int n_verts, const int32_t *indices, int n_indices, const float *cmds, int n_cmds);
+int ivr_gpu3d_buffer_create(int wid, int id, int usage, const uint8_t *data, int len);
+void ivr_gpu3d_buffer_destroy(int wid, int id);
+int ivr_gpu3d_sampler_create(int wid, int id, int wrap_s, int wrap_t, int mag_f, int min_f, int cmp_f);
+void ivr_gpu3d_sampler_destroy(int wid, int id);
+int ivr_gpu3d_pipeline_create(int wid, int id, const uint8_t *desc, int desc_len);
+void ivr_gpu3d_pipeline_destroy(int wid, int id);
+void ivr_gpu3d_reset(int wid);
+void iv_remote_win_set_fail_timer_create_for_test(int fail);
+void iv_remote_win_drop_timer_for_test(void);
+void iv_remote_win_set_layer_cooldown_for_test(double base_ms, double max_ms, double now_ms);
 int mb_app_call(void (*fn)(void *), void *arg);
 // win_text.cpp's.
 int32_t mb_host_text_key(moonbit_string_t text, double size, int32_t weight, int32_t style);
@@ -93,9 +125,16 @@ static int frames, put_gen = -1, draw_image, outputs, ax_seen, flood_id, animate
 static int frames_of[8];
 static double frame_w, frame_h, frame_scale;
 static std::string ax_message;
-static int image_state[8];
+static int image_state[32];
+static int sync_shader_val = -1, sync_mesh_val = -1, sync_gpu3d_val = -1, sync_import_val = -1;
+static void (*v2_frame_hook)(int id, double w, double h, double s, double t);
+static void (*v2_outside_hook)(int kind, int id, int state);
 
 extern "C" void ivr_frame(int id, double w, double h, double s, double t) {
+  if (v2_frame_hook) {
+    v2_frame_hook(id, w, h, s, t);
+    return;
+  }
   (void)t;
   frames++;
   if (id > 0 && id < 8) frames_of[id]++;
@@ -165,17 +204,24 @@ extern "C" void ivr_text(int id, int kind, const char *p, int n, int a, int b) {
 }
 extern "C" void ivr_outside(int kind, int id, int state) {
   hear("outside %d %d %d", kind, id, state);
-  if (kind == 1 && id > 0 && id < 8) image_state[id] = state;
+  if (kind == 1 && id > 0 && id < 32) image_state[id] = state;
+  if (v2_outside_hook) v2_outside_hook(kind, id, state);
 }
 extern "C" void ivr_state(int state) { hear("state %d", state); }
+extern "C" void ivr_shader_sync(int enabled) { sync_shader_val = enabled; }
+extern "C" void ivr_mesh_sync(int enabled) { sync_mesh_val = enabled; }
+extern "C" void ivr_gpu3d_sync(int enabled) { sync_gpu3d_val = enabled; }
+extern "C" void ivr_import_sync(int enabled) { sync_import_val = enabled; }
 
 // ---- The embedder's side ----
 
 static volatile LONG wakes;
+static volatile LONG async_wakes;
 static int accept = 1, hit_answer = 1, hits;
 struct Packet {
   iv_gpu_lease lease;
   std::vector<uint8_t> bytes;
+  bool decoded;
 };
 static std::vector<Packet> packets;
 static DWORD main_tid;
@@ -185,6 +231,7 @@ static volatile double released_at;
 // Every wake counted, and in the sink's own count (its context); a wake from another thread can be held.
 static void on_wake(void *context) {
   InterlockedIncrement(&wakes);
+  if (GetCurrentThreadId() != main_tid) InterlockedIncrement(&async_wakes);
   if (context) InterlockedIncrement((volatile LONG *)context);
   if (GetCurrentThreadId() != main_tid && wake_blocks) {
     SetEvent(wake_entered);
@@ -193,7 +240,7 @@ static void on_wake(void *context) {
 }
 static int on_packet(void *, const iv_gpu_lease *lease, const uint8_t *p, size_t n) {
   if (!accept) return 0;
-  packets.push_back({*lease, std::vector<uint8_t>(p, p + n)});
+  packets.push_back({*lease, std::vector<uint8_t>(p, p + n), false});
   return 1;
 }
 static int on_hit(void *, int, double, double) {
@@ -317,6 +364,855 @@ static DWORD WINAPI post_from_thread(LPVOID arg) {
   CHECK(mb_app_call(note_thread, arg) == 1);
   ((void (*)(void))ivr_wake_ptr())();
   return 0;
+}
+
+// ---- V2 helpers: per-surface/binding decode, report builder, wake-only wait ----
+
+struct V2BaseKey {
+  uint32_t surface;
+  uint64_t epoch;
+  uint64_t generation;
+  bool operator<(const V2BaseKey &o) const {
+    if (surface != o.surface) return surface < o.surface;
+    if (epoch != o.epoch) return epoch < o.epoch;
+    return generation < o.generation;
+  }
+};
+static std::map<V2BaseKey, iv_base> v2_bases;
+
+static void v2_dump_state(void) {
+  printf("  [v2 state] next=%llu acked=%llu sent=%llu unacked=%zu fires=%llu stale=%llu delay=%u inflight=%llu\n",
+         (unsigned long long)ivo_g.next_op_seq, (unsigned long long)ivo_g.acked_op_seq,
+         (unsigned long long)ivo_g.sent_op_seq, ivo_g.unacked_ops.count,
+         (unsigned long long)iv_remote_owed_timer_fires_for_test(),
+         (unsigned long long)iv_remote_owed_timer_stale_fires_for_test(),
+         iv_remote_owed_timer_delay_ms_for_test(),
+         (unsigned long long)iv_remote_owed_timer_inflight_for_test());
+}
+#define CHECK_V2(c)                                          \
+  do {                                                       \
+    if (!(c)) {                                              \
+      printf("%s:%d: failed: %s\n", __FILE__, __LINE__, #c); \
+      v2_dump_state();                                       \
+      failed = 1;                                            \
+    }                                                        \
+  } while (0)
+
+static iv_frame decode_v2(Packet &p, uint32_t caps, std::vector<float> &instances, std::vector<iv_op> &ops,
+                          size_t min_inst_cap = 4) {
+  iv_frame f = {};
+  f.struct_size = sizeof(f);
+  instances.assign(min_inst_cap * IV_INSTANCE_FLOATS, 0.0f);
+  V2BaseKey key = {p.lease.surface, p.lease.epoch, p.lease.generation};
+  auto it = v2_bases.find(key);
+  if (it == v2_bases.end()) {
+    iv_base b = {p.lease.epoch, p.lease.generation, 0, p.lease.surface, 0, caps, IV_WIRE_V2};
+    it = v2_bases.emplace(key, b).first;
+  } else {
+    it->second.capabilities = caps;
+    it->second.abi_version = IV_WIRE_V2;
+  }
+  iv_result rc = iv_wire_decode(p.bytes.data(), p.bytes.size(), &it->second, &f, instances.data(), instances.size());
+  if (rc != IV_OK) {
+    printf("%s:%d: failed: iv_wire_decode rc=%d surf=%u ep=%llu gen=%llu ser=%llu base_ser=%llu base_atlas=%u len=%zu\n",
+           __FILE__, __LINE__, (int)rc, p.lease.surface, (unsigned long long)p.lease.epoch,
+           (unsigned long long)p.lease.generation, (unsigned long long)p.lease.serial,
+           (unsigned long long)it->second.serial, it->second.atlas_generation, p.bytes.size());
+    v2_dump_state();
+    failed = 1;
+  } else {
+    it->second.serial = f.serial;
+    it->second.atlas_generation = f.atlas_generation;
+  }
+  p.decoded = true;
+  ops.clear();
+  if (f.ops_wire && f.ops_bytes) {
+    size_t off = 0;
+    iv_op op = {};
+    while (iv_wire_op_read(f.ops_wire, f.ops_bytes, &off, &op)) ops.push_back(op);
+  }
+  CHECK_V2(ops.size() == f.op_count);
+  return f;
+}
+
+static void wr32_le(uint8_t *p, uint32_t v) {
+  p[0] = (uint8_t)(v & 0xffU);
+  p[1] = (uint8_t)((v >> 8) & 0xffU);
+  p[2] = (uint8_t)((v >> 16) & 0xffU);
+  p[3] = (uint8_t)((v >> 24) & 0xffU);
+}
+static void wr64_le(uint8_t *p, uint64_t v) {
+  wr32_le(p, (uint32_t)(v & 0xffffffffULL));
+  wr32_le(p + 4, (uint32_t)(v >> 32));
+}
+
+static std::vector<uint8_t> make_v3_report(uint64_t ep, uint64_t dev_inst, uint64_t applied, uint64_t lost,
+                                           uint32_t flags, uint64_t fail_total, uint32_t g3d_caps,
+                                           const std::vector<uint32_t> &reasons, const std::vector<uint32_t> &seqs,
+                                           const std::vector<uint32_t> &layers) {
+  size_t count = reasons.size();
+  std::vector<uint8_t> buf(IV_REPORT_HEADER_BYTES + count * IV_REPORT_RECORD_BYTES, 0);
+  wr32_le(&buf[0], IV_REPORT_V3);
+  wr32_le(&buf[4], (uint32_t)count);
+  wr32_le(&buf[8], flags);
+  wr32_le(&buf[12], g3d_caps);
+  wr64_le(&buf[16], ep);
+  wr64_le(&buf[24], dev_inst);
+  wr64_le(&buf[32], applied);
+  wr64_le(&buf[40], lost);
+  wr64_le(&buf[48], fail_total);
+  for (size_t i = 0; i < count; i++) {
+    uint8_t *r = &buf[IV_REPORT_HEADER_BYTES + i * IV_REPORT_RECORD_BYTES];
+    wr32_le(r + 0, reasons[i]);
+    wr32_le(r + 4, seqs[i]);
+    wr32_le(r + 8, layers[i]);
+    wr32_le(r + 12, 0);
+  }
+  return buf;
+}
+
+static int v2_diag_count;
+static void v2_diag_cb(void *, int, int, int, double) { v2_diag_count++; }
+
+struct OffThreadReportArg {
+  const uint8_t *bytes;
+  size_t len;
+};
+static DWORD WINAPI off_thread_report(LPVOID arg) {
+  OffThreadReportArg *a = (OffThreadReportArg *)arg;
+  iv_remote_ops_report(a->bytes, a->len);
+  return 0;
+}
+
+// State for V2 custom frame & outside hooks
+static std::vector<float> v2_custom_inst;
+static int v2_custom_count = 1;
+static void v2_simple_frame(int, double, double, double, double) {
+  if (v2_custom_inst.size() >= (size_t)v2_custom_count * IV_INSTANCE_FLOATS && v2_custom_count > 0) {
+    ivr_present(v2_custom_inst.data(), v2_custom_count, 0.1, 0.2, 0.3);
+  } else {
+    float q[IV_INSTANCE_FLOATS] = {};
+    q[2] = q[3] = 8.0f;
+    ivr_present(q, 1, 0.1, 0.2, 0.3);
+  }
+}
+
+static int reent_27_seen;
+static std::vector<uint8_t> reent_inner_report;
+static int reent_inner_op_ok;
+static void v2_reent_outside(int kind, int a, int b) {
+  (void)b;
+  if (kind == 27 && !reent_27_seen) {
+    reent_27_seen = a;
+    if (!reent_inner_report.empty()) {
+      iv_remote_ops_report(reent_inner_report.data(), reent_inner_report.size());
+    }
+    const char *s = "float4 inner_ps() : SV_Target { return float4(1,0,0,1); }";
+    reent_inner_op_ok = ivr_shader_create(1, 50, s, (int)strlen(s));
+  }
+}
+
+static int detach_in_22_wid;
+static int detach_in_22_fired;
+static uint64_t detach_in_22_ep;
+static const iv_remote_sink *detach_in_22_sink;
+static iv_result detach_in_22_restart_rc = IV_OK;
+static iv_result detach_in_22_resize_rc = IV_OK;
+static iv_result detach_in_22_config_rc = IV_OK;
+static void v2_detach_in_22(int kind, int, int) {
+  if (kind == 22 && !detach_in_22_fired && detach_in_22_wid > 0) {
+    detach_in_22_fired = 1;
+    detach_in_22_restart_rc = iv_remote_restart(detach_in_22_ep + 1);
+    detach_in_22_resize_rc = iv_remote_resize(detach_in_22_wid, 80, 40, 1);
+    ivr_detach(detach_in_22_wid);
+    detach_in_22_config_rc = iv_remote_configure(detach_in_22_sink, detach_in_22_ep + 2);
+  }
+}
+
+static int hol_subcase;
+static int hol_fired;
+static int hol_nested_ok_count;
+static void v2_hol_outside(int kind, int, int) {
+  if (kind != 22 || hol_fired) return;
+  hol_fired = 1;
+  float q[IV_INSTANCE_FLOATS] = {};
+  q[2] = q[3] = 8.0f;
+  if (hol_subcase == 0) {
+    // Re-entrant ivr_present with NaN position -> encode fails with IV_INVALID and clears global frame op fields
+    float bad[IV_INSTANCE_FLOATS] = {};
+    bad[0] = (float)nan("");
+    bad[2] = bad[3] = 8.0f;
+    size_t before = packets.size();
+    ivr_present(bad, 1, 0.1, 0.2, 0.3);
+    hol_nested_ok_count = (int)(packets.size() - before);
+  } else if (hol_subcase == 1) {
+    // Re-entrant ivr_present with valid 1-instance frame -> inner succeeds and sends DROP
+    size_t before = packets.size();
+    ivr_present(q, 1, 0.1, 0.2, 0.3);
+    hol_nested_ok_count = (int)(packets.size() - before);
+  } else if (hol_subcase == 2) {
+    // Re-entrant callback queues two ops without re-entering present
+    int ok1 = ivr_shader_run(1, 1, 210, 16, 16, NULL, 0, NULL, 0, 0);
+    int ok2 = ivr_layer_render(1, 211, 16, 16, 1.0, q, 1);
+    hol_nested_ok_count = (ok1 ? 1 : 0) + (ok2 ? 2 : 0);
+  } else {
+    // Re-entrant callback does nothing
+    hol_nested_ok_count = 0;
+  }
+}
+
+static void retire_all_packets(void) {
+  for (const Packet &p : packets) iv_remote_retire(&p.lease, IV_RELEASED);
+  packets.clear();
+}
+
+static iv_frame decode_v2_all_latest(uint32_t caps, std::vector<float> &instances, std::vector<iv_op> &ops) {
+  iv_frame f = {};
+  CHECK_V2(!packets.empty());
+  if (packets.empty()) return f;
+  for (size_t i = 0; i < packets.size(); ++i) {
+    if (!packets[i].decoded) {
+      f = decode_v2(packets[i], caps, instances, ops, (size_t)IV_MAX_INSTANCES);
+    }
+  }
+  return f;
+}
+
+static void v2_retire(uint32_t caps) {
+  std::vector<float> tmp_inst;
+  std::vector<iv_op> tmp_ops;
+  bool any_undecoded = false;
+  for (const Packet &p : packets) {
+    if (!p.decoded) {
+      any_undecoded = true;
+      break;
+    }
+  }
+  if (any_undecoded) decode_v2_all_latest(caps, tmp_inst, tmp_ops);
+  for (const Packet &p : packets) iv_remote_retire(&p.lease, IV_RELEASED);
+  packets.clear();
+}
+
+static LONG snap_async_wakes(void) { return InterlockedCompareExchange(&async_wakes, 0, 0); }
+
+static bool wait_for_async_wake(LONG since, int timeout_ms) {
+  double deadline = ivr_now() + (double)timeout_ms;
+  while (ivr_now() < deadline) {
+    if (snap_async_wakes() > since) return true;
+    Sleep(2);
+  }
+  return snap_async_wakes() > since;
+}
+
+template <typename Fn>
+static bool wait_for_async_wake_then_tick(LONG &async_base, int timeout_ms, Fn cond) {
+  double deadline = ivr_now() + (double)timeout_ms;
+  while (ivr_now() < deadline) {
+    LONG cur = snap_async_wakes();
+    if (cur <= async_base) {
+      int rem = (int)(deadline - ivr_now());
+      if (rem <= 0) break;
+      if (!wait_for_async_wake(async_base, rem)) return cond();
+      cur = snap_async_wakes();
+    }
+    async_base = cur;
+    iv_remote_tick(ivr_now());
+    if (cond()) return true;
+  }
+  return cond();
+}
+
+static void v2_reset_section(const iv_remote_sink &v2, uint64_t &ep, int &s1, int &s2, uint32_t caps) {
+  if (s2 > 0) {
+    ivr_detach(s2);
+    s2 = 0;
+  }
+  if (s1 > 0) {
+    ivr_detach(s1);
+    s1 = 0;
+  }
+  v2_retire(caps);
+  v2_bases.clear();
+  v2_outside_hook = NULL;
+  v2_custom_inst.clear();
+  v2_custom_count = 1;
+  accept = 1;
+  ep += 1;
+  CHECK_V2(iv_remote_configure(&v2, ep) == IV_OK);
+  iv_remote_win_set_layer_cooldown_for_test(2000.0, 30000.0, 0.0);
+  s1 = ivr_attach(NULL, 0, 0);
+  CHECK_V2(s1 == 1 && iv_remote_resize(s1, 64, 32, 1) == IV_OK);
+}
+
+static void run_v2_tests(const std::vector<uint8_t> &png) {
+  int failed_before_v2 = failed;
+  v2_frame_hook = v2_simple_frame;
+  v2_outside_hook = NULL;
+  v2_custom_inst.clear();
+  v2_custom_count = 1;
+  retire_all_packets();
+  v2_bases.clear();
+
+  const uint32_t full_caps = IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D | IV_CAP_IMPORT;
+  const uint32_t g3d_caps = IV_G3D_CAP_SUPPORTED | IV_G3D_CAP_BGRA8_TARGETS;
+
+  iv_remote_sink v2 = {};
+  v2.struct_size = sizeof(v2);
+  v2.abi_version = IV_WIRE_V2;
+  v2.wake = on_wake;
+  v2.packet = on_packet;
+  v2.hit = on_hit;
+  v2.capabilities = full_caps;
+  v2.gpu3d_caps = g3d_caps;
+
+  uint64_t ep = 9;
+  int s1 = 0, s2 = 0;
+  std::vector<float> inst;
+  std::vector<iv_op> ops;
+  iv_frame f = {};
+
+  // 9. V2 configure, capabilities, sync hooks, HLSL program + UTF-8 validation, off-thread report guard
+  v2_reset_section(v2, ep, s1, s2, full_caps);
+  CHECK_V2(ivr_shader_supported() == 1 && ivr_layer_supported() == 1 && ivr_layer_render_supported() == 1);
+  CHECK_V2(ivr_mesh_supported() == 1 && ivr_import_supported() == 1 && ivr_gpu3d_enabled() == 1);
+  CHECK_V2((uint32_t)ivr_gpu3d_caps() == g3d_caps);
+  CHECK_V2(sync_shader_val == 1 && sync_mesh_val == 1 && sync_gpu3d_val == 1 && sync_import_val == 1);
+
+  const char *hlsl1 = "float4 ps1() : SV_Target { return float4(1,0,0,1); }";
+  const char with_nul[6] = {'a', 'b', '\0', 'c', 'd', 'e'};
+  const unsigned char bad_a9[2] = {'a', 0xA9U};
+  const unsigned char bad_surr[3] = {0xEDU, 0xA0U, 0x80U};
+  CHECK_V2(ivr_shader_create(s1, 1, "", 0) == 0);
+  CHECK_V2(ivr_shader_create(s1, 1, with_nul, 6) == 0);
+  CHECK_V2(ivr_shader_create(s1, 1, reinterpret_cast<const char *>(bad_a9), 2) == 0);
+  CHECK_V2(ivr_shader_create(s1, 1, reinterpret_cast<const char *>(bad_surr), 3) == 0);
+  CHECK_V2(ivr_shader_create(s1, 1, hlsl1, (int)strlen(hlsl1)) == 1);
+
+  v2_diag_count = 0;
+  iv_remote_set_diagnostic(v2_diag_cb, NULL);
+  std::vector<uint8_t> off_rep = make_v3_report(ep, 1, 1, 0, 0, 0, g3d_caps, {}, {}, {});
+  OffThreadReportArg off_arg = {off_rep.data(), off_rep.size()};
+  HANDLE rth = CreateThread(NULL, 0, off_thread_report, &off_arg, 0, NULL);
+  CHECK_V2(rth != NULL);
+  if (rth) {
+    WaitForSingleObject(rth, INFINITE);
+    CloseHandle(rth);
+  }
+  CHECK_V2(v2_diag_count == 0 && ivo_g.acked_op_seq == 0);
+  iv_remote_set_diagnostic(NULL, NULL);
+
+  CHECK_V2(tick() == 1);
+  f = decode_v2_all_latest(full_caps, inst, ops);
+  CHECK_V2(f.op_count == 1 && f.ops_first_seq == 1 && ops[0].kind == IV_OP_PROGRAM);
+  CHECK_V2(ops[0].u.program.id == 1 && ops[0].u.program.lang == IV_SHADER_LANG_HLSL);
+  CHECK_V2(ops[0].u.program.length == (uint32_t)strlen(hlsl1) &&
+           memcmp(ops[0].u.program.source, hlsl1, strlen(hlsl1)) == 0);
+  v2_retire(full_caps);
+  iv_remote_ops_report(off_rep.data(), off_rep.size());
+  CHECK_V2(ivo_g.acked_op_seq == 1 && ivo_g.unacked_ops.count == 0);
+
+  // 10. Op truncation (>4 compiles/packet), real timer wake (no tick polling), backoff, ack/prune
+  v2_reset_section(v2, ep, s1, s2, full_caps);
+  for (int i = 1; i <= 5; i++) {
+    char src[96];
+    snprintf(src, sizeof(src), "float4 ps%d() : SV_Target { return float4(0,%d,0,1); }", i, i);
+    CHECK_V2(ivr_shader_create(s1, i, src, (int)strlen(src)) == 1);
+  }
+  uint64_t fires_before = iv_remote_owed_timer_fires_for_test();
+  LONG async_base = snap_async_wakes();
+  CHECK_V2(tick() == 1);
+  f = decode_v2_all_latest(full_caps, inst, ops);
+  CHECK_V2(f.op_count == 4 && f.ops_first_seq == 1);  // truncated at IV_MAX_COMPILE_PER_PACKET
+  CHECK_V2(ivo_owed(s1) && iv_remote_owed_timer_inflight_for_test() == 1);
+  v2_retire(full_caps);
+  CHECK_V2(wait_for_async_wake_then_tick(async_base, 1500, [&] {
+    return iv_remote_owed_timer_fires_for_test() > fires_before;
+  }));
+  CHECK_V2(!packets.empty());
+  f = decode_v2_all_latest(full_caps, inst, ops);
+  CHECK_V2(f.op_count == 4 && f.ops_first_seq == 1);
+  CHECK_V2(iv_remote_owed_timer_delay_ms_for_test() >= 200);  // backed off with no report
+  v2_retire(full_caps);
+  std::vector<uint8_t> ack4 = make_v3_report(ep, 1, 4, 0, 0, 0, g3d_caps, {}, {}, {});
+  iv_remote_ops_report(ack4.data(), ack4.size());
+  CHECK_V2(tick() == 1);
+  f = decode_v2_all_latest(full_caps, inst, ops);
+  CHECK_V2(f.op_count == 1 && f.ops_first_seq == 5 && ops[0].u.program.id == 5);
+  v2_retire(full_caps);
+  std::vector<uint8_t> ack5 = make_v3_report(ep, 1, 5, 0, 0, 0, g3d_caps, {}, {}, {});
+  iv_remote_ops_report(ack5.data(), ack5.size());
+  CHECK_V2(ivo_g.unacked_ops.count == 0);
+
+  // 11. Sink rejection retry & iv_remote_restart replay
+  v2_reset_section(v2, ep, s1, s2, full_caps);
+  for (int i = 1; i <= 4; i++) {
+    char src[96];
+    snprintf(src, sizeof(src), "float4 pr%d() : SV_Target { return float4(%d,0,1,1); }", i, i);
+    CHECK_V2(ivr_shader_create(s1, i, src, (int)strlen(src)) == 1);
+  }
+  accept = 0;
+  CHECK_V2(iv_remote_tick(ivr_now()) == IV_NO_SPACE && packets.empty());
+  accept = 1;
+  CHECK_V2(tick() == 1);
+  f = decode_v2_all_latest(full_caps, inst, ops);
+  CHECK_V2(f.op_count == 4 && f.ops_first_seq == 1 && ops[0].u.program.id == 1);
+  v2_retire(full_caps);
+  std::vector<uint8_t> ack_pre = make_v3_report(ep, 1, 4, 0, 0, 0, g3d_caps, {}, {}, {});
+  iv_remote_ops_report(ack_pre.data(), ack_pre.size());
+  CHECK_V2(ivo_g.unacked_ops.count == 0);
+
+  ep += 1;
+  CHECK_V2(iv_remote_restart(ep) == IV_OK);
+  CHECK_V2(tick() == 1);
+  f = decode_v2_all_latest(full_caps, inst, ops);
+  CHECK_V2(packets.back().lease.epoch == ep && f.op_count == 4 && f.ops_first_seq == 1);
+  CHECK_V2(ops[0].kind == IV_OP_PROGRAM && ops[0].u.program.lang == IV_SHADER_LANG_HLSL);
+  v2_retire(full_caps);
+  std::vector<uint8_t> ack_r = make_v3_report(ep, 2, ivo_g.next_op_seq, 0, 0, 0, g3d_caps, {}, {}, {});
+  iv_remote_ops_report(ack_r.data(), ack_r.size());
+  CHECK_V2(ivo_g.unacked_ops.count == 0);
+
+  // 12. Cross-surface & report re-entrancy (IV_OP_FAIL_LAYER_PENDING -> outside(27) -> nested report acking later op + op)
+  v2_reset_section(v2, ep, s1, s2, full_caps);
+  CHECK_V2(ivr_shader_create(s1, 1, hlsl1, (int)strlen(hlsl1)) == 1);
+  CHECK_V2(tick() == 1);
+  v2_retire(full_caps);
+  std::vector<uint8_t> ack12 = make_v3_report(ep, 1, 1, 0, 0, 0, g3d_caps, {}, {}, {});
+  iv_remote_ops_report(ack12.data(), ack12.size());
+  s2 = ivr_attach(NULL, 0, 0);
+  CHECK_V2(s2 == 2 && iv_remote_resize(s2, 32, 32, 1) == IV_OK);
+  CHECK_V2(tick() == 1);
+  v2_retire(full_caps);
+  CHECK_V2(ivr_shader_run(s1, 1, 10, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+  uint64_t run_seq = ivo_g.next_op_seq;
+  const char *hlsl_later = "float4 p_later() : SV_Target { return float4(0,0,1,1); }";
+  CHECK_V2(ivr_shader_create(s1, 51, hlsl_later, (int)strlen(hlsl_later)) == 1);
+  uint64_t later_seq = ivo_g.next_op_seq;
+  CHECK_V2(later_seq == run_seq + 1);
+  iv_remote_set_paused(s1, 1);
+  iv_remote_invalidate(s2);
+  CHECK_V2(tick() == 1);
+  CHECK_V2(packets.back().lease.surface == (uint32_t)s2);
+  f = decode_v2_all_latest(full_caps, inst, ops);
+  CHECK_V2(f.op_count == 2 && ops[0].kind == IV_OP_SHADER_RUN && ops[0].u.shader_run.layer == 10 &&
+           ops[1].kind == IV_OP_PROGRAM);
+  v2_retire(full_caps);
+  iv_remote_set_paused(s1, 0);
+
+  reent_27_seen = 0;
+  reent_inner_op_ok = 0;
+  reent_inner_report = make_v3_report(ep, 1, later_seq, 0, 0, 1, g3d_caps, {}, {}, {});
+  v2_outside_hook = v2_reent_outside;
+  std::vector<uint8_t> fail_rep =
+      make_v3_report(ep, 1, run_seq, 0, 0, 1, g3d_caps, {IV_OP_FAIL_LAYER_PENDING}, {(uint32_t)run_seq}, {10});
+  iv_remote_ops_report(fail_rep.data(), fail_rep.size());
+  v2_outside_hook = NULL;
+  CHECK_V2(reent_27_seen == 10 && reent_inner_op_ok == 1);
+  CHECK_V2(ivo_g.acked_op_seq == later_seq && ivo_g.unacked_ops.count == 1);
+  CHECK_V2(tick() >= 1);
+  v2_retire(full_caps);
+  std::vector<uint8_t> ack_reent = make_v3_report(ep, 1, ivo_g.next_op_seq, 0, 0, 1, g3d_caps, {}, {}, {});
+  iv_remote_ops_report(ack_reent.data(), ack_reent.size());
+  CHECK_V2(ivo_g.unacked_ops.count == 0);
+
+  // 13a. General deadline table full (256 far-future deadlines) still fires dedicated owed slot
+  v2_reset_section(v2, ep, s1, s2, full_caps);
+  for (int i = 0; i < 256; i++) ivr_wake_after(60000.0 + (double)i * 2.0);
+  for (int i = 100; i < 105; i++) {
+    char src[96];
+    snprintf(src, sizeof(src), "float4 pg%d() : SV_Target { return float4(1,%d,0,1); }", i, i);
+    CHECK_V2(ivr_shader_create(s1, i, src, (int)strlen(src)) == 1);
+  }
+  fires_before = iv_remote_owed_timer_fires_for_test();
+  async_base = snap_async_wakes();
+  CHECK_V2(tick() >= 1);
+  v2_retire(full_caps);
+  CHECK_V2(wait_for_async_wake_then_tick(async_base, 1500, [&] {
+    return iv_remote_owed_timer_fires_for_test() > fires_before;
+  }));
+  CHECK_V2(!packets.empty());
+  v2_retire(full_caps);
+
+  // 13b. Old gen replaced before expiry (inflight stays 1, stale unchanged) & old gen retained to expiry (stale++)
+  v2_reset_section(v2, ep, s1, s2, full_caps);
+  s2 = ivr_attach(NULL, 0, 0);
+  CHECK_V2(s2 == 2 && iv_remote_resize(s2, 32, 32, 1) == IV_OK);
+  CHECK_V2(tick() >= 1);
+  v2_retire(full_caps);
+  for (int i = 100; i < 105; i++) {
+    char src[96];
+    snprintf(src, sizeof(src), "float4 pb%d() : SV_Target { return float4(1,%d,1,1); }", i, i);
+    CHECK_V2(ivr_shader_create(s1, i, src, (int)strlen(src)) == 1);
+  }
+  CHECK_V2(tick() >= 1);
+  v2_retire(full_caps);
+  uint64_t stale_before = iv_remote_owed_timer_stale_fires_for_test();
+  CHECK_V2(iv_remote_owed_timer_inflight_for_test() == 1);
+  uint64_t gen_before = ivo_g.owed_timer_gen;
+  iv_remote_invalidate(s2);
+  async_base = snap_async_wakes();
+  CHECK_V2(tick() >= 1);  // s2 also truncated -> new owed surface bumps gen and replaces armed slot via ivo_timer_cancelled
+  v2_retire(full_caps);
+  CHECK_V2(ivo_g.owed_timer_gen == gen_before + 1);
+  CHECK_V2(iv_remote_owed_timer_inflight_for_test() == 1);
+  CHECK_V2(iv_remote_owed_timer_stale_fires_for_test() == stale_before);
+  // iv_remote_restart bumps owed_timer_gen without cancelling the armed slot -> fires stale
+  ep += 1;
+  CHECK_V2(iv_remote_restart(ep) == IV_OK);
+  CHECK_V2(wait_for_async_wake_then_tick(async_base, 2000, [&] {
+    return iv_remote_owed_timer_stale_fires_for_test() == stale_before + 1;
+  }));
+  v2_retire(full_caps);
+
+  // 13c. All paused while owed timer armed -> expires without scheduling or re-arming; resume wakes & restores
+  v2_reset_section(v2, ep, s1, s2, full_caps);
+  s2 = ivr_attach(NULL, 0, 0);
+  CHECK_V2(s2 == 2 && iv_remote_resize(s2, 32, 32, 1) == IV_OK);
+  CHECK_V2(tick() >= 1);
+  v2_retire(full_caps);
+  for (int i = 110; i < 115; i++) {
+    char src[96];
+    snprintf(src, sizeof(src), "float4 pp%d() : SV_Target { return float4(0,0,%d,1); }", i, i);
+    CHECK_V2(ivr_shader_create(s1, i, src, (int)strlen(src)) == 1);
+  }
+  async_base = snap_async_wakes();
+  CHECK_V2(tick() >= 1);
+  v2_retire(full_caps);
+  CHECK_V2(ivo_owed(s1) && ivo_g.owed_timer_armed);
+  iv_remote_set_paused(s1, 1);
+  iv_remote_set_paused(s2, 1);
+  CHECK_V2(wait_for_async_wake_then_tick(async_base, 1500, [&] { return !ivo_g.owed_timer_armed; }));
+  CHECK_V2(packets.empty());
+  LONG wakes_before_resume = InterlockedCompareExchange(&wakes, 0, 0);
+  iv_remote_set_paused(s1, 0);
+  CHECK_V2(InterlockedCompareExchange(&wakes, 0, 0) > wakes_before_resume && ivo_g.owed_timer_armed);
+  iv_remote_set_paused(s2, 0);
+
+  // 13d. Last detach suppresses background wake; reattach re-arms wake; detach & re-entrant guards inside outside(22)
+  v2_reset_section(v2, ep, s1, s2, full_caps);
+  iv_remote_win_set_layer_cooldown_for_test(30.0, 60.0, 0.0);
+  CHECK_V2(ivr_shader_create(s1, 1, hlsl1, (int)strlen(hlsl1)) == 1);
+  CHECK_V2(ivr_shader_run(s1, 1, 20, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+  uint64_t l20_seq = ivo_g.next_op_seq;
+  CHECK_V2(tick() == 1);
+  v2_retire(full_caps);
+  std::vector<uint8_t> fail20 =
+      make_v3_report(ep, 1, l20_seq, 0, 0, 1, g3d_caps, {IV_OP_FAIL_LAYER_PENDING}, {(uint32_t)l20_seq}, {20});
+  iv_remote_ops_report(fail20.data(), fail20.size());
+  ivr_detach(s1);
+  s1 = 0;
+  LONG detached_async = snap_async_wakes();
+  Sleep(140);
+  CHECK_V2(snap_async_wakes() == detached_async);
+  LONG reattach_async = snap_async_wakes();
+  detach_in_22_wid = ivr_attach(NULL, 0, 0);
+  CHECK_V2(detach_in_22_wid > 0 && iv_remote_resize(detach_in_22_wid, 64, 32, 1) == IV_OK);
+  detach_in_22_fired = 0;
+  detach_in_22_ep = ep;
+  detach_in_22_sink = &v2;
+  detach_in_22_restart_rc = IV_OK;
+  detach_in_22_resize_rc = IV_OK;
+  detach_in_22_config_rc = IV_OK;
+  v2_outside_hook = v2_detach_in_22;
+  CHECK_V2(wait_for_async_wake_then_tick(reattach_async, 1500, [&] { return detach_in_22_fired == 1; }));
+  v2_outside_hook = NULL;
+  CHECK_V2(detach_in_22_fired == 1);
+  CHECK_V2(detach_in_22_restart_rc == IV_NO_SPACE);
+  CHECK_V2(detach_in_22_resize_rc == IV_NO_SPACE);
+  CHECK_V2(detach_in_22_config_rc == IV_NO_SPACE);
+  v2_retire(full_caps);
+  LONG post_detach_async = snap_async_wakes();
+  Sleep(120);
+  CHECK_V2(snap_async_wakes() == post_detach_async);
+  ep += 1;
+  CHECK_V2(iv_remote_restart(ep) == IV_OK);
+  int s_post = ivr_attach(NULL, 0, 0);
+  CHECK_V2(s_post > 0 && iv_remote_resize(s_post, 80, 40, 1) == IV_OK);
+  ivr_detach(s_post);
+  ep += 1;
+  CHECK_V2(iv_remote_configure(&v2, ep) == IV_OK);
+
+  // 13e. Timer creation failure in iv_remote_configure leaves old config intact; re-enabling works
+  v2_reset_section(v2, ep, s1, s2, full_caps);
+  ivr_detach(s1);
+  s1 = 0;
+  iv_remote_win_drop_timer_for_test();
+  iv_remote_win_set_fail_timer_create_for_test(1);
+  CHECK_V2(iv_remote_configure(&v2, ep + 1) == IV_NO_SPACE);
+  s1 = ivr_attach(NULL, 0, 0);
+  CHECK_V2(s1 > 0 && iv_remote_resize(s1, 64, 32, 1) == IV_OK);
+  CHECK_V2(tick() == 1 && packets.back().lease.epoch == ep);
+  v2_retire(full_caps);
+  ivr_detach(s1);
+  s1 = 0;
+  iv_remote_win_set_fail_timer_create_for_test(0);
+  v2_reset_section(v2, ep, s1, s2, full_caps);
+  for (int i = 1; i <= 5; i++) {
+    char src[96];
+    snprintf(src, sizeof(src), "float4 pt%d() : SV_Target { return float4(%d,0,0,1); }", i, i);
+    CHECK_V2(ivr_shader_create(s1, i, src, (int)strlen(src)) == 1);
+  }
+  fires_before = iv_remote_owed_timer_fires_for_test();
+  async_base = snap_async_wakes();
+  CHECK_V2(tick() == 1);
+  v2_retire(full_caps);
+  CHECK_V2(wait_for_async_wake_then_tick(async_base, 1500, [&] {
+    return iv_remote_owed_timer_fires_for_test() > fires_before;
+  }));
+  CHECK_V2(!packets.empty());
+  v2_retire(full_caps);
+
+  // 14. Images (5 cases: scene, op-only, layer ref, missing scene, missing op-only)
+  v2_reset_section(v2, ep, s1, s2, full_caps);
+  int img_ready = ivr_image_load(png.data(), (int)png.size(), 0);
+  CHECK_V2(img_ready > 0 && img_ready < 32);
+  CHECK_V2(wait_for([&] { return image_state[img_ready] == 1; }));
+  // 14a. Scene image ready -> bound & sent
+  v2_custom_inst.assign(IV_INSTANCE_FLOATS, 0.0f);
+  v2_custom_inst[2] = v2_custom_inst[3] = 8.0f;
+  v2_custom_inst[20] = (float)img_ready;
+  v2_custom_count = 1;
+  iv_remote_invalidate(s1);
+  CHECK_V2(tick() == 1);
+  f = decode_v2_all_latest(full_caps, inst, ops);
+  CHECK_V2(update_of(f, (uint32_t)img_ready, 0, 0) != NULL);
+  v2_retire(full_caps);
+  // 14b. Scene image missing/unready -> whole frame fails (IV_INVALID)
+  v2_custom_inst[20] = 999.0f;
+  iv_remote_invalidate(s1);
+  CHECK_V2(iv_remote_tick(ivr_now()) == IV_INVALID && packets.empty());
+  // 14c. Op-only image ready -> best-effort bound & sent with LAYER_RENDER
+  int img_op = ivr_image_load(png.data(), (int)png.size(), 0);
+  CHECK_V2(img_op > 0 && img_op < 32);
+  CHECK_V2(wait_for([&] { return image_state[img_op] == 1; }));
+  float lr_inst[IV_INSTANCE_FLOATS] = {};
+  lr_inst[2] = lr_inst[3] = 8.0f;
+  lr_inst[20] = (float)img_op;
+  CHECK_V2(ivr_layer_render(s1, 30, 16, 16, 1.0, lr_inst, 1) == 1);
+  v2_custom_inst[20] = 0.0f;
+  iv_remote_invalidate(s1);
+  CHECK_V2(tick() == 1);
+  f = decode_v2_all_latest(full_caps, inst, ops);
+  CHECK_V2(update_of(f, (uint32_t)img_op, 0, 0) != NULL);
+  CHECK_V2(f.op_count == 1 && ops[0].kind == IV_OP_LAYER_RENDER);
+  v2_retire(full_caps);
+  // 14d. Op-only image missing/freed -> frame STILL succeeds and carries LAYER_RENDER
+  lr_inst[20] = 998.0f;
+  CHECK_V2(ivr_layer_render(s1, 31, 16, 16, 1.0, lr_inst, 1) == 1);
+  iv_remote_invalidate(s1);
+  CHECK_V2(tick() == 1);
+  f = decode_v2_all_latest(full_caps, inst, ops);
+  CHECK_V2(f.op_count == 2 && ops[1].kind == IV_OP_LAYER_RENDER && ops[1].u.layer_render.layer == 31);
+  v2_retire(full_caps);
+  // 14e. tid > IV_LAYER_TEX_BASE under IV_CAP_SHADER is a layer (not an image) -> succeeds
+  v2_custom_inst[20] = (float)(IV_LAYER_TEX_BASE + 1U);
+  iv_remote_invalidate(s1);
+  CHECK_V2(tick() == 1);
+  v2_retire(full_caps);
+  v2_custom_inst[20] = 0.0f;
+  ivr_image_free(img_ready);
+  ivr_image_free(img_op);
+
+  // 15. Real non-empty mesh + negative index rejection
+  v2_reset_section(v2, ep, s1, s2, full_caps);
+  float verts[3 * IV_MESH_VERT_FLOATS] = {0, 0, 0, 0, 10, 0, 1, 0, 0, 10, 0, 1};
+  int32_t good_idx[3] = {0, 1, 2};
+  int32_t bad_idx[3] = {0, -1, 2};
+  float cmd[IV_MESH_CMD_FLOATS] = {};
+  cmd[1] = 3.0f;
+  cmd[7] = cmd[8] = 1.0f;
+  CHECK_V2(ivr_mesh_draw_batch(s1, 40, 32, 32, 1, verts, 3, bad_idx, 3, cmd, 1) == 0);
+  CHECK_V2(ivr_mesh_draw_batch(s1, 40, 32, 32, 1, verts, 3, good_idx, 3, cmd, 1) == 1);
+  CHECK_V2(tick() == 1);
+  f = decode_v2_all_latest(full_caps, inst, ops);
+  CHECK_V2(f.op_count == 1 && ops[0].kind == IV_OP_MESH_DRAW && ops[0].u.mesh_draw.vertex_count == 3 &&
+           ops[0].u.mesh_draw.index_count == 3 && ops[0].u.mesh_draw.command_count == 1);
+  v2_retire(full_caps);
+
+  // 16. Head-of-queue drop replacement notifying outside(22) with re-entrant present/ops/noop
+  {
+    const int n_verts = 131060;
+    std::vector<float> mverts((size_t)n_verts * IV_MESH_VERT_FLOATS, 0.0f);
+    std::vector<float> big_quads((size_t)IV_MAX_INSTANCES * IV_INSTANCE_FLOATS, 0.0f);
+    for (int i = 0; i < IV_MAX_INSTANCES; i++) {
+      big_quads[(size_t)i * IV_INSTANCE_FLOATS + 2] = 10.0f;
+      big_quads[(size_t)i * IV_INSTANCE_FLOATS + 3] = 10.0f;
+    }
+    for (int sub = 0; sub < 4; sub++) {
+      v2_reset_section(v2, ep, s1, s2, full_caps);
+      CHECK_V2(iv_remote_resize(s1, 320, 240, 1) == IV_OK);
+      // Negative base_ms with fixed clock_override_ms makes settle_at_ms <= now so request_reset fires outside(22) synchronously
+      iv_remote_win_set_layer_cooldown_for_test(-100.0, -100.0, 10000.0);
+      int img_cached = 0;
+      if (sub == 1) {
+        // Bind a cached image before the nested-present case so outer IV_STALE must not evict it.
+        img_cached = ivr_image_load(png.data(), (int)png.size(), 0);
+        CHECK_V2(img_cached > 0 && img_cached < 32);
+        CHECK_V2(wait_for([&] { return image_state[img_cached] == 1; }));
+        v2_custom_inst.assign(IV_INSTANCE_FLOATS, 0.0f);
+        v2_custom_inst[2] = v2_custom_inst[3] = 8.0f;
+        v2_custom_inst[20] = (float)img_cached;
+        v2_custom_count = 1;
+        iv_remote_invalidate(s1);
+        CHECK_V2(tick() == 1);
+        f = decode_v2_all_latest(full_caps, inst, ops);
+        CHECK_V2(update_of(f, (uint32_t)img_cached, 0, 0) != NULL);
+        v2_retire(full_caps);
+        v2_custom_inst.clear();
+        v2_custom_count = 1;
+      } else {
+        CHECK_V2(tick() == 1);
+        v2_retire(full_caps);
+      }
+      const char *ps = "float4 fhol() : SV_Target { return float4(1,1,1,1); }";
+      CHECK_V2(ivr_shader_create(s1, 1, ps, (int)strlen(ps)) == 1);
+      std::vector<uint8_t> ack1 = make_v3_report(ep, 600 + (uint64_t)sub, 1, 0, 0, 0, g3d_caps, {}, {}, {});
+      iv_remote_ops_report(ack1.data(), ack1.size());
+      CHECK_V2(ivr_mesh_draw_batch(s1, 200 + sub, 64, 64, 1, mverts.data(), n_verts, good_idx, 3, cmd, 1) == 1);
+
+      hol_subcase = sub;
+      hol_fired = 0;
+      hol_nested_ok_count = -1;
+      v2_outside_hook = v2_hol_outside;
+      v2_custom_inst = big_quads;
+      v2_custom_count = IV_MAX_INSTANCES;
+      iv_result outer_rc = iv_remote_tick(ivr_now());
+      v2_outside_hook = NULL;
+      v2_custom_inst.clear();
+      v2_custom_count = 1;
+      CHECK_V2(hol_fired == 1);
+
+      if (sub == 0) {
+        // Re-entrant invalid present cleared frame.op_count -> outer sends 0 ops, sent_op_seq=0, owed=1
+        CHECK_V2(outer_rc == IV_OK && hol_nested_ok_count == 0 && packets.size() == 1);
+        f = decode_v2_all_latest(full_caps, inst, ops);
+        CHECK_V2(f.op_count == 0 && ivo_g.sent_op_seq == 0 && ivo_owed(s1));
+      } else if (sub == 1) {
+        // Re-entrant valid present sent DROP -> outer fails IV_LIMIT, sent_op_seq=2, owed=0
+        CHECK_V2(outer_rc == IV_LIMIT && hol_nested_ok_count == 1 && packets.size() == 1);
+        f = decode_v2_all_latest(full_caps, inst, ops);
+        CHECK_V2(f.op_count == 1 && f.ops_first_seq == 2 && ops[0].kind == IV_OP_LAYER_DROP);
+        CHECK_V2(ivo_g.sent_op_seq == 2 && !ivo_owed(s1));
+      } else if (sub == 2) {
+        // Re-entrant callback queued 2 ops -> outer sends DROP (seq 2), owed=1
+        CHECK_V2(outer_rc == IV_OK && hol_nested_ok_count == 3 && packets.size() == 1);
+        f = decode_v2_all_latest(full_caps, inst, ops);
+        CHECK_V2(f.op_count == 1 && f.ops_first_seq == 2 && ops[0].kind == IV_OP_LAYER_DROP);
+        CHECK_V2(ivo_g.sent_op_seq == 2 && ivo_owed(s1));
+      } else {
+        // Re-entrant callback did nothing -> outer sends DROP (seq 2), sent_op_seq=2, owed=0
+        CHECK_V2(outer_rc == IV_OK && packets.size() == 1);
+        f = decode_v2_all_latest(full_caps, inst, ops);
+        CHECK_V2(f.op_count == 1 && f.ops_first_seq == 2 && ops[0].kind == IV_OP_LAYER_DROP);
+        CHECK_V2(ivo_g.sent_op_seq == 2 && !ivo_owed(s1));
+      }
+      v2_retire(full_caps);
+      // Follow-up 1-instance frame
+      iv_remote_invalidate(s1);
+      CHECK_V2(tick() == 1);
+      f = decode_v2_all_latest(full_caps, inst, ops);
+      if (sub == 0) {
+        CHECK_V2(f.op_count == 1 && f.ops_first_seq == 2 && ops[0].kind == IV_OP_LAYER_DROP && ivo_g.sent_op_seq == 2 &&
+                 !ivo_owed(s1));
+      } else if (sub == 1) {
+        CHECK_V2(f.op_count == 1 && f.ops_first_seq == 2 && ivo_g.sent_op_seq == 2 && !ivo_owed(s1));
+        // Cached image was neither dropped nor re-uploaded by the outer IV_STALE retry.
+        CHECK_V2(update_of(f, (uint32_t)img_cached, 0, 0) == NULL);
+      } else if (sub == 2) {
+        CHECK_V2(f.op_count == 3 && f.ops_first_seq == 2 && ivo_g.sent_op_seq == 4 && !ivo_owed(s1));
+      } else {
+        CHECK_V2(f.op_count == 1 && f.ops_first_seq == 2 && ivo_g.sent_op_seq == 2 && !ivo_owed(s1));
+      }
+      v2_retire(full_caps);
+      if (sub == 1 && img_cached > 0) {
+        // Referencing the cached image again must not trigger a re-upload.
+        v2_custom_inst.assign(IV_INSTANCE_FLOATS, 0.0f);
+        v2_custom_inst[2] = v2_custom_inst[3] = 8.0f;
+        v2_custom_inst[20] = (float)img_cached;
+        v2_custom_count = 1;
+        iv_remote_invalidate(s1);
+        CHECK_V2(tick() == 1);
+        f = decode_v2_all_latest(full_caps, inst, ops);
+        CHECK_V2(update_of(f, (uint32_t)img_cached, 0, 0) == NULL);
+        v2_retire(full_caps);
+        v2_custom_inst.clear();
+        v2_custom_count = 1;
+        ivr_image_free(img_cached);
+      }
+    }
+  }
+
+  // 17. Queue-saturation destroy/reset exemptions and same-epoch reconfigure after ops
+  {
+    // 17a. Saturate the unacked op queue, then issue all 6 destroy/reset kinds; every one must reach the wire.
+    v2_reset_section(v2, ep, s1, s2, full_caps);
+    const char *hlsl_sat = "float4 ps_sat() : SV_Target { return float4(1,0,0,1); }";
+    CHECK_V2(ivr_shader_create(s1, 10, hlsl_sat, (int)strlen(hlsl_sat)) == 1);
+    const uint8_t buf_data[16] = {1, 2, 3, 4};
+    CHECK_V2(ivr_gpu3d_buffer_create(s1, 10, 0, buf_data, (int)sizeof(buf_data)) == 1);
+    CHECK_V2(ivr_gpu3d_sampler_create(s1, 10, 0, 0, 1, 1, 0) == 1);
+    const uint8_t pipe_desc[4] = {1, 0, 0, 0};
+    CHECK_V2(ivr_gpu3d_pipeline_create(s1, 10, pipe_desc, (int)sizeof(pipe_desc)) == 1);
+    CHECK_V2(ivr_shader_run(s1, 10, 100, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+    CHECK_V2(ivr_shader_run(s1, 10, 101, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+
+    int sat_runs = 0;
+    while (sat_runs < (int)IVO_MAX_UNACKED_OPS + 16 &&
+           ivr_shader_run(s1, 10, 100, 16, 16, NULL, 0, NULL, 0, 0) == 1) {
+      sat_runs++;
+    }
+    CHECK_V2(sat_runs > 0 && ivo_g.unacked_ops.count == (size_t)IVO_MAX_UNACKED_OPS &&
+             ivr_shader_run(s1, 10, 100, 16, 16, NULL, 0, NULL, 0, 0) == 0);
+
+    ivr_gpu3d_buffer_destroy(s1, 10);
+    ivr_gpu3d_sampler_destroy(s1, 10);
+    ivr_gpu3d_pipeline_destroy(s1, 10);
+    ivr_gpu3d_reset(s1);
+    ivr_layer_destroy(s1, 100);
+    ivr_layer_destroy(s1, 101);
+    ivr_shader_destroy(10);
+
+    bool seen_buf_drop = false, seen_samp_drop = false, seen_pipe_drop = false;
+    bool seen_g3d_reset = false, seen_prog_drop = false;
+    int seen_layer_100_drops = 0, seen_layer_101_drops = 0;
+    for (int step = 0; step < 16 && ivo_g.unacked_ops.count > 0; step++) {
+      iv_remote_invalidate(s1);
+      CHECK_V2(tick() == 1);
+      f = decode_v2_all_latest(full_caps, inst, ops);
+      for (const iv_op &op : ops) {
+        if (op.kind == IV_OP_G3D_BUFFER_DROP && op.u.g3d_buffer_drop.id == 10) seen_buf_drop = true;
+        else if (op.kind == IV_OP_G3D_SAMPLER_DROP && op.u.g3d_sampler_drop.id == 10) seen_samp_drop = true;
+        else if (op.kind == IV_OP_G3D_PIPELINE_DROP && op.u.g3d_pipeline_drop.id == 10) seen_pipe_drop = true;
+        else if (op.kind == IV_OP_G3D_RESET) seen_g3d_reset = true;
+        else if (op.kind == IV_OP_LAYER_DROP && op.u.layer_drop.layer == 100) seen_layer_100_drops++;
+        else if (op.kind == IV_OP_LAYER_DROP && op.u.layer_drop.layer == 101) seen_layer_101_drops++;
+        else if (op.kind == IV_OP_PROGRAM_DROP && op.u.program_drop.id == 10) seen_prog_drop = true;
+      }
+      v2_retire(full_caps);
+      if (f.op_count > 0) {
+        uint64_t last_seq = f.ops_first_seq + f.op_count - 1;
+        std::vector<uint8_t> rep = make_v3_report(ep, 1, last_seq, 0, 0, 0, g3d_caps, {}, {}, {});
+        iv_remote_ops_report(rep.data(), rep.size());
+      }
+    }
+    CHECK_V2(ivo_g.unacked_ops.count == 0);
+    CHECK_V2(seen_buf_drop && seen_samp_drop && seen_pipe_drop && seen_g3d_reset);
+    CHECK_V2(seen_layer_100_drops == 1 && seen_layer_101_drops == 1 && seen_prog_drop);
+
+    // 17b. Reconfiguring with the same epoch after ops were sent is rejected with IV_STALE; ep + 1 succeeds.
+    ivr_detach(s1);
+    s1 = 0;
+    CHECK_V2(iv_remote_configure(&v2, ep) == IV_STALE);
+    ep += 1;
+    CHECK_V2(iv_remote_configure(&v2, ep) == IV_OK);
+    s1 = ivr_attach(NULL, 0, 0);
+    CHECK_V2(s1 == 1 && iv_remote_resize(s1, 64, 32, 1) == IV_OK);
+  }
+
+  if (s2 > 0) ivr_detach(s2);
+  if (s1 > 0) ivr_detach(s1);
+  v2_frame_hook = NULL;
+  if (failed == failed_before_v2) printf("remote_win_test: v2 ok\n");
 }
 
 int main(void) {
@@ -697,6 +1593,8 @@ int main(void) {
   run_thread(wake_from_thread, 0);
   CHECK(first_sink == old_count && second_sink > second_before);
   ivr_detach(id);
+
+  run_v2_tests(png);
 
   if (failed) {
     printf("remote_win_test: FAILED\n");

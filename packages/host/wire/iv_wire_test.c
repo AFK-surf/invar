@@ -406,8 +406,54 @@ static void v2_ops(void) {
   // Source too long (> IV_MAX_SHADER_SOURCE).
   bad_op = (iv_op){.kind = IV_OP_PROGRAM, .u.program = {.id = 1, .lang = IV_SHADER_LANG_MSL, .length = IV_MAX_SHADER_SOURCE + 1, .source = msl}};
   assert(iv_wire_encode(&bf, quad, IV_INSTANCE_FLOATS, copy, sizeof(copy), &used) == IV_LIMIT);
-  // Unknown shader lang.
-  bad_op = (iv_op){.kind = IV_OP_PROGRAM, .u.program = {.id = 1, .lang = 2, .length = 4, .source = "abcd"}};
+  // HLSL program encodes, decodes, inspects, and exposes imports cleanly; reserved/unknown langs (0, 3) are rejected.
+  {
+    static const char hlsl[] = "float4 main(float2 uv : TEXCOORD0) : SV_Target { return float4(uv, 0, 1); }";
+    iv_op hlsl_ops[2] = {
+        {.kind = IV_OP_PROGRAM,
+         .u.program = {.id = 8, .lang = IV_SHADER_LANG_HLSL, .length = (uint32_t)(sizeof(hlsl) - 1), .source = hlsl}},
+        {.kind = IV_OP_LAYER_IMPORT,
+         .u.layer_import = {.layer = 1, .frame = 4242, .width = 16, .height = 16, .flags = 0}},
+    };
+    iv_base live_imp = live2;
+    live_imp.capabilities |= IV_CAP_IMPORT;
+    iv_frame hf = f;
+    hf.capabilities |= IV_CAP_IMPORT;
+    hf.op_count = 2;
+    hf.ops = hlsl_ops;
+    size_t hn = 0;
+    assert(iv_wire_encode(&hf, quad, IV_INSTANCE_FLOATS, copy, sizeof(copy), &hn) == IV_OK);
+    iv_frame hdec = {.struct_size = sizeof(hdec)};
+    assert(iv_wire_decode(copy, hn, &live_imp, &hdec, data, IV_INSTANCE_FLOATS) == IV_OK);
+    size_t hoff = 0;
+    iv_op hgot;
+    assert(iv_wire_op_read(hdec.ops_wire, hdec.ops_bytes, &hoff, &hgot) == 1);
+    assert(hgot.kind == IV_OP_PROGRAM && hgot.u.program.id == 8 && hgot.u.program.lang == IV_SHADER_LANG_HLSL &&
+           hgot.u.program.length == sizeof(hlsl) - 1 && !memcmp(hgot.u.program.source, hlsl, sizeof(hlsl) - 1));
+    assert(iv_wire_op_read(hdec.ops_wire, hdec.ops_bytes, &hoff, &hgot) == 1);
+    assert(hgot.kind == IV_OP_LAYER_IMPORT && hgot.u.layer_import.frame == 4242);
+    assert(iv_wire_op_read(hdec.ops_wire, hdec.ops_bytes, &hoff, &hgot) == 0 && hoff == hdec.ops_bytes);
+    iv_frame hinsp = {.struct_size = sizeof(hinsp)};
+    assert(iv_wire_inspect(copy, hn, &hinsp) == IV_OK);
+    assert(hinsp.op_count == 2 && hinsp.ops_bytes == hdec.ops_bytes);
+    uint32_t imp_frames[4] = {0xDEADBEEFU, 0, 0, 0};
+    assert(iv_wire_import_frames(copy, hn, imp_frames, 4) == 1 && imp_frames[0] == 4242U);
+    // Corrupting lang from 2 (HLSL) to 0 or 3 on the wire is rejected by decode, inspect, and import_frames.
+    uint32_t hops_off = (uint32_t)(hdec.ops_wire - copy);
+    static const uint32_t bad_langs[2] = {0, 3};
+    for (int bi = 0; bi < 2; ++bi) {
+      put(copy + hops_off + 8 + 4, bad_langs[bi]);
+      reject(copy, hn, &live_imp, IV_UNSUPPORTED);
+      iv_frame hbad = {.struct_size = sizeof(hbad)};
+      assert(iv_wire_inspect(copy, hn, &hbad) == IV_UNSUPPORTED);
+      imp_frames[0] = 0xCAFEBABEU;
+      assert(iv_wire_import_frames(copy, hn, imp_frames, 4) == 0 && imp_frames[0] == 0xCAFEBABEU);
+    }
+  }
+  // Reserved (0) and unknown (3) shader langs rejected at encode.
+  bad_op = (iv_op){.kind = IV_OP_PROGRAM, .u.program = {.id = 1, .lang = 0, .length = 4, .source = "abcd"}};
+  assert(iv_wire_encode(&bf, quad, IV_INSTANCE_FLOATS, copy, sizeof(copy), &used) == IV_UNSUPPORTED);
+  bad_op = (iv_op){.kind = IV_OP_PROGRAM, .u.program = {.id = 1, .lang = 3, .length = 4, .source = "abcd"}};
   assert(iv_wire_encode(&bf, quad, IV_INSTANCE_FLOATS, copy, sizeof(copy), &used) == IV_UNSUPPORTED);
   // Self-aliasing: input equals target layer texture id.
   bad_op = ops[1];
@@ -654,7 +700,7 @@ static void v2_ops(void) {
 
     // W19: invalid PROGRAM lang on the wire -> IV_UNSUPPORTED.
     memcpy(copy, p, n);
-    put(copy + ops_off + 8 + 4, 2);
+    put(copy + ops_off + 8 + 4, 3);
     reject(copy, n, &live2, IV_UNSUPPORTED);
 
     // W20: PROGRAM payload > 12 + slen on the wire -> IV_INVALID.
@@ -692,7 +738,7 @@ static void v2_ops(void) {
       rop.kind = kind;
       if (kind == IV_OP_PROGRAM) {
         rop.u.program.id = (rng >> 4) % 5;
-        rop.u.program.lang = (rng >> 8) % 3;
+        rop.u.program.lang = (rng >> 8) % 4;
         uint32_t slen = (rng >> 12) % 32;
         for (uint32_t k = 0; k < slen; ++k) rsrc[k] = (char)('a' + ((rng + k) % 26));
         if (((rng >> 20) & 7) == 0 && slen > 0) rsrc[slen / 2] = 0;

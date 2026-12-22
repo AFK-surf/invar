@@ -158,6 +158,7 @@ typedef struct {
 
 typedef struct {
   uint32_t abi_version;
+  uint32_t shader_lang;
   uint32_t caps;
   uint64_t live_bytes;
 
@@ -263,15 +264,24 @@ typedef struct {
 
 // ---- Core lifecycle & timer / surface hooks ----
 
-void ivo_configure(uint32_t abi_version, uint32_t caps, uint32_t gpu3d_caps, uint64_t live_bytes, bool epoch_changed);
+// Configures the op stream. When IV_CAP_SHADER is granted in `caps`, `shader_lang` must be
+// IV_SHADER_LANG_MSL or IV_SHADER_LANG_HLSL.
+void ivo_configure(uint32_t abi_version, uint32_t shader_lang, uint32_t caps, uint32_t gpu3d_caps,
+                   uint64_t live_bytes, bool epoch_changed);
 void ivo_settle_imports(void);
 void ivo_restart(void);
 void ivo_tick(void);
 void ivo_report(const uint8_t *bytes, size_t length);
 void ivo_timer(int which, uint64_t gen);
+// Called by a host that cancels a still-armed timer slot before it fires (e.g. a single-slot timer replaced on
+// Windows). For IVO_TIMER_OWED, decrements owed_timer_inflight without counting a stale fire or altering armed/gen.
+void ivo_timer_cancelled(int which);
 void ivo_surface_detached(int wid);
 bool ivo_owed(int wid);
 void ivo_resume_owed(void);
+
+// Strict RFC 3629 UTF-8 validator for shader source bytes on hosts without Foundation's NSString.
+bool ivo_utf8_valid(const char *bytes, size_t len);
 
 // ---- Capability queries ----
 

@@ -5375,6 +5375,108 @@ static void test_layer_import_v2(void) {
   puts("remote layer_import_v2 (pixels, soft fails, multi, shader/mesh/mips, budget, rollback, replay, struct_size): ok");
 }
 
+static void test_non_msl_program_rejected_v2(void) {
+  iv_gpu_device d = {.struct_size = sizeof(d), .abi_version = IV_WIRE_V2,
+                     .capabilities = IV_CAP_BACKDROP | IV_CAP_SHADER,
+                     .backend = IV_GPU_METAL, .epoch = 109,
+                     .native.metal = {(__bridge void *)dev, (__bridge void *)injected}};
+  assert(iv_gpu_create(&d, &gpu) == IV_OK);
+  assert(iv_gpu_bind(gpu, 1, 1) == IV_OK);
+  check_invariants(gpu);
+
+  static const char msl_red[] = "float4 invar_frag(float2 uv) { return float4(1.0, 0.0, 0.0, 1.0); }";
+  static const char msl_green[] = "float4 invar_frag(float2 uv) { return float4(0.0, 1.0, 0.0, 1.0); }";
+  id<MTLTexture> target = texture(W, H, NULL);
+  uint64_t next_seq = 1;
+  uint64_t serial = 1;
+  ParsedReport rep = {0};
+
+  // 1) Install MSL program 500 and run it: succeeds cleanly.
+  iv_op ops1[2] = {
+      {.kind = IV_OP_PROGRAM,
+       .u.program = {.id = 500, .lang = IV_SHADER_LANG_MSL, .length = (uint32_t)(sizeof(msl_red) - 1), .source = msl_red}},
+      {.kind = IV_OP_SHADER_RUN,
+       .u.shader_run = {.program = 500, .layer = 10, .width = 16, .height = 16}},
+  };
+  f = (iv_frame){.struct_size = sizeof(f), .abi_version = IV_WIRE_V2,
+                 .capabilities = IV_CAP_SHADER, .flags = FULL,
+                 .epoch = 109, .surface = 1, .generation = 1, .serial = serial++, .atlas_generation = 1,
+                 .width = W, .height = H, .logical_width = W / 2, .logical_height = H / 2, .scale = 2,
+                 .clear = {0, 0, 0, 1}, .op_count = 2, .ops_first_seq = next_seq, .ops = ops1};
+  next_seq += 2;
+  draw("non-msl-step1-msl", target);
+  assert(take_report(gpu, &rep) && rep.ops_applied == 2 && rep.count == 0);
+  assert(iv_gpu_test_has_program(gpu, 500));
+  assert(iv_gpu_test_has_layer(gpu, 10));
+
+  // 2) Same id 500, identical source bytes, but lang = HLSL, followed in the same packet by
+  //    IV_MAX_COMPILE_PER_PACKET new-id valid MSL programs (501..504) and their SHADER_RUN ops (layers 11..14).
+  //    Old program 500 must be removed (not deduplicated), IV_OP_FAIL_COMPILE recorded for 500,
+  //    no compile quota consumed by the rejected HLSL op, and all 4 new MSL programs + layers must execute.
+  uint64_t hlsl_seq = next_seq;
+  iv_op ops2[1 + 2 * IV_MAX_COMPILE_PER_PACKET];
+  uint32_t n2 = 0;
+  ops2[n2++] = (iv_op){.kind = IV_OP_PROGRAM,
+                       .u.program = {.id = 500, .lang = IV_SHADER_LANG_HLSL,
+                                     .length = (uint32_t)(sizeof(msl_red) - 1), .source = msl_red}};
+  for (uint32_t k = 0; k < IV_MAX_COMPILE_PER_PACKET; ++k) {
+    ops2[n2++] = (iv_op){.kind = IV_OP_PROGRAM,
+                         .u.program = {.id = 501U + k, .lang = IV_SHADER_LANG_MSL,
+                                       .length = (uint32_t)(sizeof(msl_green) - 1), .source = msl_green}};
+    ops2[n2++] = (iv_op){.kind = IV_OP_SHADER_RUN,
+                         .u.shader_run = {.program = 501U + k, .layer = 11U + k, .width = 16, .height = 16}};
+  }
+  f.serial = serial++;
+  f.flags = IV_FULL_FRAME;
+  f.op_count = n2;
+  f.ops_first_seq = next_seq;
+  f.ops = ops2;
+  next_seq += n2;
+  draw("non-msl-step2-hlsl-and-next-op", target);
+  assert(take_report(gpu, &rep) && rep.ops_applied == next_seq - 1 && rep.count == 1);
+  assert(rep.reason[0] == IV_OP_FAIL_COMPILE && rep.seq[0] == (uint32_t)hlsl_seq &&
+         rep.layer[0] == 0 && rep.aux[0] == 500);
+  assert(!iv_gpu_test_has_program(gpu, 500));
+  for (uint32_t k = 0; k < IV_MAX_COMPILE_PER_PACKET; ++k) {
+    assert(iv_gpu_test_has_program(gpu, 501U + k));
+    assert(iv_gpu_test_has_layer(gpu, 11U + k));
+  }
+
+  // 3) Running program 500 now fails with IV_OP_FAIL_PROGRAM_MISSING, same as an absent program.
+  uint64_t run_missing_seq = next_seq;
+  iv_op ops3[1] = {
+      {.kind = IV_OP_SHADER_RUN,
+       .u.shader_run = {.program = 500, .layer = 20, .width = 16, .height = 16}},
+  };
+  f.serial = serial++;
+  f.op_count = 1;
+  f.ops_first_seq = next_seq++;
+  f.ops = ops3;
+  draw("non-msl-step3-missing", target);
+  assert(take_report(gpu, &rep) && rep.ops_applied == next_seq - 1 && rep.count == 1);
+  assert(rep.reason[0] == IV_OP_FAIL_PROGRAM_MISSING && rep.seq[0] == (uint32_t)run_missing_seq &&
+         rep.layer[0] == 20 && rep.aux[0] == 500);
+
+  // 4) Subsequent MSL-only frame continues to run normally with zero failures.
+  iv_op ops4[1] = {
+      {.kind = IV_OP_SHADER_RUN,
+       .u.shader_run = {.program = 501, .layer = 21, .width = 16, .height = 16}},
+  };
+  f.serial = serial++;
+  f.op_count = 1;
+  f.ops_first_seq = next_seq++;
+  f.ops = ops4;
+  draw("non-msl-step4-msl-ok", target);
+  assert(take_report(gpu, &rep) && rep.ops_applied == next_seq - 1 && rep.count == 0);
+  assert(iv_gpu_test_has_layer(gpu, 21));
+  check_invariants(gpu);
+
+  assert(iv_gpu_unbind(gpu, 1, 1) == IV_OK);
+  assert(iv_gpu_destroy(gpu) == IV_OK);
+  gpu = NULL;
+  puts("remote non-msl program rejection: ok");
+}
+
 int main(int argc, char **argv) {
   @autoreleasepool {
     setbuf(stdout, NULL);
@@ -5403,6 +5505,7 @@ int main(int argc, char **argv) {
     @autoreleasepool { test_gpu3d_v2(); }
     @autoreleasepool { test_configurable_live_bytes(); }
     @autoreleasepool { test_layer_import_v2(); }
+    @autoreleasepool { test_non_msl_program_rejected_v2(); }
     puts("iv_metal_test: ok");
   }
   return 0;

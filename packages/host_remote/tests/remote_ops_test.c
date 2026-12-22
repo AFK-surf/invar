@@ -107,7 +107,8 @@ static void reset_harness(uint32_t caps, uint64_t epoch_val) {
   ivo_g.layer_cooldown_base_ms = 2000.0;
   ivo_g.layer_cooldown_max_ms = 64000.0;
   ivo_g.clock_override_ms = 0.0;
-  ivo_configure(IV_WIRE_V2, caps, IV_G3D_CAP_SUPPORTED | IV_G3D_CAP_BGRA8_TARGETS, IV_GPU_LIVE_BYTES, true);
+  ivo_configure(IV_WIRE_V2, IV_SHADER_LANG_MSL, caps, IV_G3D_CAP_SUPPORTED | IV_G3D_CAP_BGRA8_TARGETS,
+                IV_GPU_LIVE_BYTES, true);
   ivo_settle_imports();
   outside_count = 0;
   sched_any_count = 0;
@@ -825,7 +826,7 @@ static void test_configure_frees_table_storage(void) {
          ivo_g.g3d_layer_rt_bytes.cap > 0 && ivo_g.g3d_layer_special_target.cap > 0 &&
          ivo_g.unacked_ops.cap > 0 && ivo_g.imports_pending.cap > 0 && ivo_g.owed_surfaces.cap > 0);
 
-  ivo_configure(IV_WIRE_V1, 0U, 0U, IV_GPU_LIVE_BYTES, true);
+  ivo_configure(IV_WIRE_V1, IV_SHADER_LANG_MSL, 0U, 0U, IV_GPU_LIVE_BYTES, true);
   assert(ivo_g.shader_programs.cap == 0 && ivo_g.shader_programs.items == NULL);
   assert(ivo_g.enqueued_programs.cap == 0 && ivo_g.enqueued_programs.items == NULL);
   assert(ivo_g.failed_programs.cap == 0 && ivo_g.failed_programs.items == NULL);
@@ -844,9 +845,170 @@ static void test_configure_frees_table_storage(void) {
   assert(ivo_g.owed_surfaces.cap == 0 && ivo_g.owed_surfaces.items == NULL);
 }
 
+// Reads ivo_g.unacked_ops.items[*].op.u.program.lang across create, restart replay, and shader_run re-enqueue
+// for both IV_SHADER_LANG_HLSL and IV_SHADER_LANG_MSL.
+static void test_shader_lang_all_three_program_paths(void) {
+  const uint32_t langs[2] = {IV_SHADER_LANG_HLSL, IV_SHADER_LANG_MSL};
+  const char *src = "float4 invar_frag(float2 uv) { return float4(uv, 0, 1); }";
+  for (int li = 0; li < 2; ++li) {
+    uint32_t lang = langs[li];
+    reset_harness(ALL_CAPS, (uint64_t)(li + 1));
+    ivo_configure(IV_WIRE_V2, lang, ALL_CAPS, IV_G3D_CAP_SUPPORTED | IV_G3D_CAP_BGRA8_TARGETS, IV_GPU_LIVE_BYTES,
+                  true);
+    ivo_settle_imports();
+
+    // Path 1: ivo_shader_create
+    assert(ivo_shader_create(1, 7, src, (int)strlen(src)) == 1);
+    assert(ivo_g.unacked_ops.count == 1U);
+    assert(ivo_g.unacked_ops.items[0].op.kind == IV_OP_PROGRAM);
+    assert(ivo_g.unacked_ops.items[0].op.u.program.lang == lang);
+
+    // Path 2: device restart replay
+    send_report(fake_epoch, 100 + (uint64_t)li, ivo_g.next_op_seq, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+    assert(ivo_g.unacked_ops.count == 0U);
+    ivo_restart();
+    assert(ivo_g.unacked_ops.count == 1U);
+    assert(ivo_g.unacked_ops.items[0].op.kind == IV_OP_PROGRAM);
+    assert(ivo_g.unacked_ops.items[0].op.u.program.lang == lang);
+
+    // Path 3: ivo_shader_run re-enqueues a program that is in shader_programs but not yet in enqueued_programs
+    send_report(fake_epoch, 100 + (uint64_t)li, ivo_g.next_op_seq, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+    assert(ivo_g.unacked_ops.count == 0U);
+    ivo_u32_set_remove(&ivo_g.enqueued_programs, 7U);
+    assert(ivo_shader_run(1, 7, 10, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+    assert(ivo_g.unacked_ops.count == 2U);
+    assert(ivo_g.unacked_ops.items[0].op.kind == IV_OP_PROGRAM);
+    assert(ivo_g.unacked_ops.items[0].op.u.program.lang == lang);
+    assert(ivo_g.unacked_ops.items[1].op.kind == IV_OP_SHADER_RUN);
+  }
+}
+
+// Reads ivo_owed_timer_inflight(), ivo_owed_timer_stale_fires(), ivo_owed_timer_fires(), ivo_g.owed_timer_armed,
+// ivo_g.owed_timer_gen, sched_any_count, and sched_surf_count across ivo_timer_cancelled().
+static void test_timer_cancelled_owed_inflight(void) {
+  reset_harness(ALL_CAPS, 1);
+  uint32_t base_inflight = ivo_owed_timer_inflight();
+  // Enqueue 5 shader programs so a single present hits IV_MAX_COMPILE_PER_PACKET (4) and owes surface 1.
+  for (int i = 1; i <= 5; ++i) {
+    char src[64];
+    snprintf(src, sizeof(src), "float4 f%d(float2 uv) { return float4(uv, 0, 1); }", i);
+    assert(ivo_shader_create(1, i, src, (int)strlen(src)) == 1);
+  }
+  ivo_present_batch b = {0};
+  ivo_fill(&b);
+  assert(b.op_count == 4U);
+  ivo_sent(&b, 4U, 1);
+  assert(ivo_g.owed_timer_armed);
+  assert(ivo_owed_timer_inflight() == base_inflight + 1U);
+  uint64_t gen_before = ivo_g.owed_timer_gen;
+  uint64_t fires_before = ivo_owed_timer_fires();
+  uint64_t stale_before = ivo_owed_timer_stale_fires();
+
+  // Cancelling a reset timer is a no-op on owed inflight.
+  ivo_timer_cancelled(IVO_TIMER_RESET);
+  assert(ivo_owed_timer_inflight() == base_inflight + 1U);
+
+  // Simulate host replacing an armed OWED slot when a second arm occurs after restart.
+  ivo_restart();
+  // Restart clears owed_timer_armed and bumps owed_timer_gen without decrementing inflight.
+  assert(!ivo_g.owed_timer_armed);
+  assert(ivo_owed_timer_inflight() == base_inflight + 1U);
+  // Present again on surface 1 to arm the new generation while the old slot is still in flight.
+  ivo_present_batch b2 = {0};
+  ivo_fill(&b2);
+  assert(b2.op_count == 4U);
+  ivo_sent(&b2, 4U, 1);
+  assert(ivo_g.owed_timer_armed);
+  assert(ivo_owed_timer_inflight() == base_inflight + 2U);
+  uint64_t new_gen = ivo_g.owed_timer_gen;
+  assert(new_gen == gen_before + 2U);
+
+  int sa_before = sched_any_count, ss_before = sched_surf_count;
+  // Host cancels the replaced old slot: inflight drops by 1, new gen and owed_timer_armed stay intact.
+  ivo_timer_cancelled(IVO_TIMER_OWED);
+  assert(ivo_owed_timer_inflight() == base_inflight + 1U);
+  assert(ivo_g.owed_timer_armed);
+  assert(ivo_g.owed_timer_gen == new_gen);
+  assert(ivo_owed_timer_stale_fires() == stale_before);
+  assert(ivo_owed_timer_fires() == fires_before);
+  assert(sched_any_count == sa_before && sched_surf_count == ss_before);
+
+  // Clear owed need (ack all replayed ops) and deliver the new generation: inflight drops by 1, armed clears.
+  send_report(fake_epoch, 2, ivo_g.next_op_seq, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+  assert(ivo_g.unacked_ops.count == 0U);
+  ivo_timer(IVO_TIMER_OWED, new_gen);
+  assert(ivo_owed_timer_inflight() == base_inflight);
+  assert(!ivo_g.owed_timer_armed);
+
+  // Drain any prior inflight with a bounded loop, then verify calling at 0 does not underflow.
+  for (uint32_t i = 0; i < base_inflight; ++i) ivo_timer_cancelled(IVO_TIMER_OWED);
+  assert(ivo_owed_timer_inflight() == 0U);
+  ivo_timer_cancelled(IVO_TIMER_OWED);
+  assert(ivo_owed_timer_inflight() == 0U);
+}
+
+// Reads ivo_utf8_valid() return value across RFC 3629 valid and invalid byte sequences.
+static void test_utf8_valid(void) {
+  assert(ivo_utf8_valid("", 0));
+  assert(ivo_utf8_valid(NULL, 0));
+  assert(!ivo_utf8_valid(NULL, 1));
+
+  // Valid: ASCII, C0 controls, C1 (U+0080..U+009F), 2/3/4-byte boundaries, BOM, noncharacters.
+  const char c0[2] = {0x01, 0x1F};
+  assert(ivo_utf8_valid(c0, sizeof(c0)));
+  assert(ivo_utf8_valid("\x7F", 1));
+  assert(ivo_utf8_valid("\xC2\x80", 2));              // U+0080 (C1 start)
+  assert(ivo_utf8_valid("\xC2\x9F", 2));              // U+009F (C1 end)
+  assert(ivo_utf8_valid("\xDF\xBF", 2));              // U+07FF
+  assert(ivo_utf8_valid("\xE0\xA0\x80", 3));          // U+0800
+  assert(ivo_utf8_valid("\xED\x9F\xBF", 3));          // U+D7FF (before surrogates)
+  assert(ivo_utf8_valid("\xEE\x80\x80", 3));          // U+E000 (after surrogates)
+  assert(ivo_utf8_valid("\xEF\xBB\xBF", 3));          // U+FEFF (BOM)
+  assert(ivo_utf8_valid("\xEF\xB7\x90", 3));          // U+FDD0 (noncharacter)
+  assert(ivo_utf8_valid("\xEF\xBF\xBE", 3));          // U+FFFE (noncharacter)
+  assert(ivo_utf8_valid("\xEF\xBF\xBF", 3));          // U+FFFF (noncharacter)
+  assert(ivo_utf8_valid("\xF0\x90\x80\x80", 4));      // U+10000
+  assert(ivo_utf8_valid("\xF4\x8F\xBF\xBF", 4));      // U+10FFFF (max Unicode scalar)
+
+  // Invalid: lone/misplaced continuations, overlongs, surrogates, > U+10FFFF, truncated, 5/6-byte leads.
+  assert(!ivo_utf8_valid("\x80", 1));
+  assert(!ivo_utf8_valid("\xA9", 1));
+  assert(!ivo_utf8_valid("a\xA9", 2));
+  assert(!ivo_utf8_valid("\xBF", 1));
+  assert(!ivo_utf8_valid("\xC0\x80", 2));             // overlong NUL
+  assert(!ivo_utf8_valid("\xC1\xBF", 2));             // overlong ASCII
+  assert(!ivo_utf8_valid("\xE0\x9F\xBF", 3));         // overlong 3-byte
+  assert(!ivo_utf8_valid("\xED\xA0\x80", 3));         // U+D800 surrogate
+  assert(!ivo_utf8_valid("\xED\xBF\xBF", 3));         // U+DFFF surrogate
+  assert(!ivo_utf8_valid("\xED\xA0\x80\xED\xB0\x80", 6));  // CESU-8 surrogate pair
+  assert(!ivo_utf8_valid("\xF0\x8F\xBF\xBF", 4));     // overlong 4-byte
+  assert(!ivo_utf8_valid("\xF4\x90\x80\x80", 4));     // U+110000 (> max)
+  assert(!ivo_utf8_valid("\xF5\x80\x80\x80", 4));     // invalid 4-byte lead
+  assert(!ivo_utf8_valid("\xF8\x88\x80\x80\x80", 5)); // 5-byte lead
+  assert(!ivo_utf8_valid("\xFC\x84\x80\x80\x80\x80", 6));  // 6-byte lead
+  assert(!ivo_utf8_valid("\xC2", 1));                 // truncated 2-byte
+  assert(!ivo_utf8_valid("\xE2\x82", 2));             // truncated 3-byte
+  assert(!ivo_utf8_valid("\xF0\x9F\x98", 3));         // truncated 4-byte
+  assert(!ivo_utf8_valid("\xE1\x80" "A", 3));         // misplaced continuation
+
+  // Max shader source length (IV_MAX_SHADER_SOURCE, 256 KiB): clean and truncated tail.
+  unsigned char *big = (unsigned char *)malloc(IV_MAX_SHADER_SOURCE);
+  assert(big != NULL);
+  memset(big, 'a', IV_MAX_SHADER_SOURCE);
+  assert(ivo_utf8_valid((const char *)big, IV_MAX_SHADER_SOURCE));
+  big[IV_MAX_SHADER_SOURCE - 4] = 0xF0U;
+  big[IV_MAX_SHADER_SOURCE - 3] = 0x9FU;
+  big[IV_MAX_SHADER_SOURCE - 2] = 0x98U;
+  big[IV_MAX_SHADER_SOURCE - 1] = 0x80U;
+  assert(ivo_utf8_valid((const char *)big, IV_MAX_SHADER_SOURCE));
+  big[IV_MAX_SHADER_SOURCE - 1] = 0xC2U;
+  assert(!ivo_utf8_valid((const char *)big, IV_MAX_SHADER_SOURCE));
+  free(big);
+}
+
 // Reads ivo_test_live_blobs() after tearing down state via ivo_configure.
 static void assert_no_leaked_blobs(void) {
-  ivo_configure(IV_WIRE_V2, 0U, 0U, IV_GPU_LIVE_BYTES, true);
+  ivo_configure(IV_WIRE_V2, IV_SHADER_LANG_MSL, 0U, 0U, IV_GPU_LIVE_BYTES, true);
   assert(ivo_test_live_blobs() == 0U);
 }
 
@@ -918,6 +1080,12 @@ int main(void) {
   test_g3d_multichunk_second_chunk_alloc_failure();
   assert_no_leaked_blobs();
   test_configure_frees_table_storage();
+  assert_no_leaked_blobs();
+  test_shader_lang_all_three_program_paths();
+  assert_no_leaked_blobs();
+  test_timer_cancelled_owed_inflight();
+  assert_no_leaked_blobs();
+  test_utf8_valid();
   assert_no_leaked_blobs();
   puts("remote_ops_test ok");
   return 0;

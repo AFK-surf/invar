@@ -135,7 +135,7 @@ extern "C" fn mesh_draw_batch(
   n_cmds : Int,
 ) -> Int = "ivr_mesh_draw_batch"
 extern "C" fn layer_destroy(wid : Int, id : Int) -> Unit = "ivr_layer_destroy"
-extern "C" fn shader_create(wid : Int, id : Int, msl : Ptr, msl_len : Int) -> Int = "ivr_shader_create"
+extern "C" fn shader_create(wid : Int, id : Int, source : Ptr, source_len : Int) -> Int = "ivr_shader_create"
 extern "C" fn shader_destroy(id : Int) -> Unit = "ivr_shader_destroy"
 extern "C" fn shader_run(
   wid : Int,
@@ -182,7 +182,10 @@ fn attach(parent : Ptr, clear : Int, bits : Int) -> Int {
 fn sync_shader_hooks(enabled : Bool) -> Unit {
   if enabled {
     hostapi::set_shader_hooks(
-      fn(id, msl, _glsl, _hlsl) { shader_create(ui::current_window_id(), id, str_data_ptr(msl), msl.length()) != 0 },
+      fn(id, msl, _glsl, hlsl) {
+        let src = select_shader_source(msl, hlsl)
+        shader_create(ui::current_window_id(), id, str_data_ptr(src), src.length()) != 0
+      },
       shader_destroy,
       fn(prog, layer, w, h, u, nu, t, nt, flags) {
         let safe_nu = if nu < 0 { 0 } else if nu > u.length() { u.length() } else { nu }

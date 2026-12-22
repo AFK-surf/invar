@@ -200,7 +200,8 @@ static iv_result validate_op_struct(const iv_op *op, uint32_t caps, uint32_t *pa
   switch (op->kind) {
     case IV_OP_PROGRAM:
       if (!(caps & IV_CAP_SHADER)) return IV_UNSUPPORTED;
-      if (op->u.program.lang != IV_SHADER_LANG_MSL) return IV_UNSUPPORTED;
+      if (op->u.program.lang != IV_SHADER_LANG_MSL && op->u.program.lang != IV_SHADER_LANG_HLSL)
+        return IV_UNSUPPORTED;
       if (!op->u.program.id || !op->u.program.length || !op->u.program.source) return IV_INVALID;
       if (op->u.program.length > IV_MAX_SHADER_SOURCE) return IV_LIMIT;
       if (memchr(op->u.program.source, 0, op->u.program.length) != NULL) return IV_INVALID;
@@ -476,7 +477,7 @@ static iv_result validate_ops_wire(const uint8_t *wire, uint32_t bytes, uint32_t
     if (kind == IV_OP_PROGRAM) {
       if (payload < 12U) return IV_INVALID;
       uint32_t id = get32(p), lang = get32(p + 4), slen = get32(p + 8);
-      if (lang != IV_SHADER_LANG_MSL) return IV_UNSUPPORTED;
+      if (lang != IV_SHADER_LANG_MSL && lang != IV_SHADER_LANG_HLSL) return IV_UNSUPPORTED;
       if (!id || !slen) return IV_INVALID;
       if (slen > IV_MAX_SHADER_SOURCE) return IV_LIMIT;
       if (payload - 12U != slen) return IV_INVALID;
