@@ -1,0 +1,309 @@
+import "collections"
+import "paint"
+import "view"
+
+fn uv_idx_fallback_key(tiw : Int, tih : Int) -> Double {
+  let mut h = 0x811C9DC5
+  h = (h ^ tiw) * 0x01000193
+  h = (h ^ tih) * 0x01000193
+  (h & 0x3FFFFFFF).to_double()
+}
+
+fn uv_idx_ref_snap_key(tile : ShapeGlyphTile) -> Double {
+  let mut h = 0x811C9DC5
+  h = (h ^ tile.content.geom_hash) * 0x01000193
+  h = (h ^ (tile.rkey.tile_sx + tile.sx)) * 0x01000193
+  h = (h ^ (tile.rkey.tile_sy + tile.sy)) * 0x01000193
+  h = (h ^ tile.sw) * 0x01000193
+  h = (h ^ tile.sh) * 0x01000193
+  h = (h ^ tile.rkey.px_q) * 0x01000193
+  h = (h ^ tile.rkey.py_q) * 0x01000193
+  (h & 0x3FFFFFFF).to_double()
+}
+
+fn uv_idx_first_tile_inst() -> (Int, Double, Double, Double, Double) {
+  let c = g()
+  for k in 0..<c.ninst {
+    let b = k * inst_size
+    if c.inst[b + 5] == 11.0f {
+      return (
+        b,
+        c.inst[b + 12].to_double(),
+        c.inst[b + 13].to_double(),
+        c.inst[b + 14].to_double(),
+        c.inst[b + 15].to_double(),
+      )
+    }
+  }
+  panic("expected a kind 11 shape tile instance")
+}
+
+fn uv_idx_make_tile(points : Array[Double]) -> FixedArray[Float] {
+  let c = g()
+  c.ninst = 0
+  c.emit_shape(0.0, 0.0, [(points, true)], true, 0.0, false, 0x2266CCFFL, 1.0)
+  debug_assert(c.ninst == 1 && c.inst[5] == 11.0f, "one atlas tile")
+  let tile : FixedArray[Float] = FixedArray::make(inst_size, 0.0)
+  for i in 0..<inst_size {
+    tile[i] = c.inst[i]
+  }
+  tile
+}
+
+fn uv_idx_copy_inst(src : FixedArray[Float]) -> FixedArray[Float] {
+  let out : FixedArray[Float] = FixedArray::make(inst_size, 0.0)
+  for i in 0..<inst_size {
+    out[i] = src[i]
+  }
+  out
+}
+
+fn uv_idx_make_distinct_shapes(n : Int) -> Array[paint::Shape] {
+  let out : Array[paint::Shape] = []
+  for i in 0..<n {
+    let a = 1.0 + (i % 16).to_double() * 0.5
+    let b = 1.0 + (i / 16).to_double() * 0.5
+    let pts = [a, 1.0, 18.0 - b * 0.5, 2.0 + a * 0.4, 17.0 - a * 0.3, 18.0 - b * 0.3, 2.0 + b * 0.4, 16.0 - a * 0.4]
+    out.push(paint::shape_of([(pts, true)], fill=0x2266CCFFL))
+  }
+  out
+}
+
+test "shape_uv_index: hit, tolerance boundary, dimension mismatch, and invalid coords" {
+  let tri = paint::shape_of([([2.0, 2.0, 22.0, 2.0, 2.0, 22.0], true)], fill=0x2266CCFFL)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.size(28.0, 28.0).shapes([tri])
+      })
+    },
+    w=80.0,
+    h=80.0,
+    scale=2.0,
+  )
+  t.frame()
+  let (b, u, v, tw, th) = uv_idx_first_tile_inst()
+  let tiw = tw.round().to_int()
+  let tih = th.round().to_int()
+  let uv_key = shape_uv_key(u.round().to_int(), v.round().to_int())
+  guard shapes_cache.uv_to_glyph.get(uv_key) is Some(gk) else { panic("expected uv_to_glyph entry") }
+  guard shapes_cache.glyph_to_tile.get(gk) is Some(tile) else { panic("expected glyph_to_tile entry") }
+  debug_assert(shapes_cache.uv_to_glyph.length() == shapes_cache.glyph_to_tile.length(), "uv index size matches")
+  debug_assert(tile.uv_key == uv_key, "stored uv_key matches")
+  let want = uv_idx_ref_snap_key(tile)
+  let fallback = uv_idx_fallback_key(tiw, tih)
+  debug_assert(tile.snap_key == want, "precomputed snap_key matches reference hash")
+  debug_assert(shape_tile_snapshot_key(u, v, tw, th) == want, "exact UV snapshot hit")
+  debug_assert(shape_tile_snapshot_key(u + 0.49, v - 0.49, tw, th) == want, "sub-0.5 offset hits")
+  debug_assert(t.shape_cover(5.0, 5.0) > 0.9, "Tester::shape_cover hits inside triangle")
+  debug_assert(t.shape_cover(20.0, 20.0) < 0.1, "Tester::shape_cover misses outside triangle")
+
+  // Boundary >= 0.5 must miss.
+  debug_assert(shape_tile_snapshot_key(u + 0.5, v, tw, th) == fallback, "u + 0.5 must miss")
+  debug_assert(shape_tile_snapshot_key(u - 0.5, v, tw, th) == fallback, "u - 0.5 must miss")
+  debug_assert(shape_tile_snapshot_key(u, v + 0.5, tw, th) == fallback, "v + 0.5 must miss")
+  debug_assert(shape_tile_snapshot_key(u, v - 0.5, tw, th) == fallback, "v - 0.5 must miss")
+
+  // Dimension mismatch must miss.
+  debug_assert(shape_tile_snapshot_key(u, v, tw + 1.0, th) == uv_idx_fallback_key(tiw + 1, tih), "tw mismatch must miss")
+  debug_assert(shape_tile_snapshot_key(u, v, tw, th - 1.0) == uv_idx_fallback_key(tiw, tih - 1), "th mismatch must miss")
+
+  // Negative, overflow, NaN, and Inf coordinates must miss safely.
+  let nan = 0.0 / 0.0
+  let pos_inf = 1.0 / 0.0
+  let neg_inf = -1.0 / 0.0
+  debug_assert(shape_tile_snapshot_key(-1.0, v, tw, th) == fallback, "negative u must miss")
+  debug_assert(shape_tile_snapshot_key(-0.5, v, tw, th) == fallback, "u == -0.5 must miss")
+  debug_assert(shape_tile_snapshot_key(u, -0.5, tw, th) == fallback, "v == -0.5 must miss")
+  debug_assert(shape_tile_snapshot_key(1073741824.0, v, tw, th) == fallback, "large u must miss")
+  debug_assert(shape_tile_snapshot_key(u, 1073741824.0, tw, th) == fallback, "large v must miss")
+  debug_assert(shape_tile_snapshot_key(nan, v, tw, th) == fallback, "NaN u must miss")
+  debug_assert(shape_tile_snapshot_key(u, nan, tw, th) == fallback, "NaN v must miss")
+  debug_assert(shape_tile_snapshot_key(pos_inf, v, tw, th) == fallback, "+Inf u must miss")
+  debug_assert(shape_tile_snapshot_key(u, neg_inf, tw, th) == fallback, "-Inf v must miss")
+
+  // Same miss behavior for `shape_tile_cover_at`.
+  let inst = uv_idx_copy_inst(g().inst)
+  let base : FixedArray[Float] = FixedArray::make(inst_size, 0.0)
+  for i in 0..<inst_size {
+    base[i] = inst[b + i]
+  }
+  debug_assert(shape_tile_cover_at(base, 0, 5.0, 5.0, g().scale) > 0.9, "cover_at exact hit")
+  base[12] = (u + 0.5).to_float()
+  debug_assert(shape_tile_cover_at(base, 0, 5.0, 5.0, g().scale) == 0.0, "cover_at u + 0.5 miss")
+  base[12] = u.to_float()
+  base[14] = (tw + 1.0).to_float()
+  debug_assert(shape_tile_cover_at(base, 0, 5.0, 5.0, g().scale) == 0.0, "cover_at tw mismatch miss")
+  base[14] = tw.to_float()
+  base[12] = (-1.0).to_float()
+  debug_assert(shape_tile_cover_at(base, 0, 5.0, 5.0, g().scale) == 0.0, "cover_at negative u miss")
+  base[12] = nan.to_float()
+  debug_assert(shape_tile_cover_at(base, 0, 5.0, 5.0, g().scale) == 0.0, "cover_at NaN u miss")
+  t.dispose()
+}
+
+test "shape_uv_index: eviction and guarded same-slot overwrite" {
+  let empty = fn(_root : view::View) { () }
+  let t = Tester::tree(empty, w=80.0, h=80.0, scale=2.0)
+  t.draw()
+  glyphs_forget()
+  let old_k = shapes_cache.next_glyph_key
+  let a = uv_idx_make_tile([2.0, 2.0, 22.0, 2.0, 2.0, 22.0])
+  let u = a[12].to_double()
+  let v = a[13].to_double()
+  let tw = a[14].to_double()
+  let th = a[15].to_double()
+  let uv_key = shape_uv_key(u.round().to_int(), v.round().to_int())
+  debug_assert(shapes_cache.uv_to_glyph.get(uv_key) == Some(old_k), "first tile indexed at uv")
+  guard shapes_cache.glyph_to_tile.get(old_k) is Some(old_tile) else { panic("expected old tile") }
+  let snap_a = shape_tile_snapshot_key(u, v, tw, th)
+  debug_assert(snap_a == old_tile.snap_key, "snapshot hits tile A")
+
+  // Direct eviction clears uv_to_glyph and glyph_to_tile.
+  glyph_gone(old_k)
+  debug_assert(!shapes_cache.glyph_to_tile.contains(old_k), "old_k removed from glyph_to_tile")
+  debug_assert(shapes_cache.uv_to_glyph.get(uv_key) is None, "old_k removed from uv_to_glyph")
+  debug_assert(shapes_cache.uv_to_glyph.is_empty(), "uv_to_glyph empty after sole tile evicted")
+
+  // Reset and place tile B at the exact same (x, y) under a new key.
+  glyphs_forget()
+  let new_k = shapes_cache.next_glyph_key
+  let b = uv_idx_make_tile([22.0, 2.0, 22.0, 22.0, 2.0, 22.0])
+  debug_assert(b[12] == a[12] && b[13] == a[13] && b[14] == a[14] && b[15] == a[15], "same atlas slot reused")
+  debug_assert(shapes_cache.uv_to_glyph.get(uv_key) == Some(new_k), "new_k indexed at uv")
+  let snap_b = shape_tile_snapshot_key(u, v, tw, th)
+  debug_assert(snap_b != snap_a, "distinct outlines yield distinct snapshot keys")
+
+  // Simulate a delayed eviction for a stale key sharing the same uv_key: must NOT remove new_k.
+  let stale_k = new_k - 100
+  shapes_cache.glyph_to_tile.set(stale_k, old_tile)
+  shape_glyph_gone(stale_k)
+  debug_assert(!shapes_cache.glyph_to_tile.contains(stale_k), "stale_k removed from glyph_to_tile")
+  debug_assert(shapes_cache.uv_to_glyph.get(uv_key) == Some(new_k), "guarded removal preserves new_k")
+  debug_assert(shape_tile_snapshot_key(u, v, tw, th) == snap_b, "tile B snapshot stays intact")
+  t.dispose()
+}
+
+test "shape_uv_index: atlas_forget and forget_all clear uv_to_glyph" {
+  let tri = paint::shape_of([([2.0, 2.0, 22.0, 2.0, 2.0, 22.0], true)], fill=0x2266CCFFL)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.size(28.0, 28.0).shapes([tri])
+      })
+    },
+    w=80.0,
+    h=80.0,
+    scale=2.0,
+  )
+  t.frame()
+  debug_assert(!shapes_cache.uv_to_glyph.is_empty(), "uv_to_glyph populated after draw")
+  shapes_atlas_forget()
+  debug_assert(shapes_cache.uv_to_glyph.is_empty(), "shapes_atlas_forget clears uv_to_glyph")
+  debug_assert(shapes_cache.glyph_to_tile.is_empty(), "shapes_atlas_forget clears glyph_to_tile")
+
+  // Next frame re-uploads from L1 and repopulates uv_to_glyph.
+  t.frame()
+  debug_assert(!shapes_cache.uv_to_glyph.is_empty(), "uv_to_glyph repopulated after re-upload")
+  shapes_forget_all()
+  debug_assert(shapes_cache.uv_to_glyph.is_empty(), "shapes_forget_all clears uv_to_glyph")
+  debug_assert(shapes_cache.glyph_to_tile.is_empty(), "shapes_forget_all clears glyph_to_tile")
+  t.dispose()
+}
+
+test "shape_uv_index: shape_tile_hit removes stale uv_to_glyph entry with guard" {
+  let empty = fn(_root : view::View) { () }
+  let t = Tester::tree(empty, w=80.0, h=80.0, scale=2.0)
+  t.draw()
+  glyphs_forget()
+  let gk = shapes_cache.next_glyph_key
+  let a = uv_idx_make_tile([2.0, 2.0, 22.0, 2.0, 2.0, 22.0])
+  let uv_key = shape_uv_key(a[12].round().to_int(), a[13].round().to_int())
+  guard shapes_cache.glyph_to_tile.get(gk) is Some(tile) else { panic("expected tile entry") }
+  let tkey = ShapeTileKey::{
+    content_id: tile.rkey.content_id,
+    sc_bits: tile.rkey.sc_bits,
+    px_q: tile.rkey.px_q,
+    py_q: tile.rkey.py_q,
+    sx: tile.rkey.tile_sx + tile.sx,
+    sy: tile.rkey.tile_sy + tile.sy,
+    sw: tile.sw,
+    sh: tile.sh,
+  }
+  debug_assert(shapes_cache.uv_to_glyph.get(uv_key) == Some(gk), "uv_to_glyph points to gk")
+
+  // Case 1: glyph vanished from text_cache.glyphs -> shape_tile_hit cleans tile/glyph/uv maps.
+  text_cache.glyphs.remove(gk)
+  debug_assert(shape_tile_hit(tkey, tile.tile_sc) is None, "stale hit returns None")
+  debug_assert(!shapes_cache.tile_to_glyph.contains(tkey), "stale tile_to_glyph removed")
+  debug_assert(!shapes_cache.glyph_to_tile.contains(gk), "stale glyph_to_tile removed")
+  debug_assert(shapes_cache.uv_to_glyph.get(uv_key) is None, "stale uv_to_glyph removed")
+
+  // Case 2: uv_key already reassigned to a newer glyph key -> stale hit preserves new_gk.
+  let new_gk = gk - 50
+  shapes_cache.tile_to_glyph.set(tkey, gk)
+  shapes_cache.glyph_to_tile.set(gk, tile)
+  shapes_cache.uv_to_glyph.set(uv_key, new_gk)
+  debug_assert(shape_tile_hit(tkey, tile.tile_sc) is None, "stale hit with overwritten uv returns None")
+  debug_assert(!shapes_cache.tile_to_glyph.contains(tkey), "stale tile_to_glyph removed on overwrite")
+  debug_assert(!shapes_cache.glyph_to_tile.contains(gk), "stale glyph_to_tile removed on overwrite")
+  debug_assert(shapes_cache.uv_to_glyph.get(uv_key) == Some(new_gk), "guarded stale hit preserves new_gk")
+  t.dispose()
+}
+
+test "shape_uv_index: 256+ distinct shape tiles parity and repeated drawn_hash" {
+  let shapes = uv_idx_make_distinct_shapes(256)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(col : view::View) {
+        let mut idx = 0
+        for _r in 0..<16 {
+          let _ = col.box(fn(row : view::View) {
+            let _ = row.as_row()
+            for _c in 0..<16 {
+              let sh = shapes[idx]
+              idx = idx + 1
+              let _ = row.box(fn(b : view::View) {
+                let _ = b.size(20.0, 20.0).shapes([sh])
+              })
+            }
+          })
+        }
+      })
+    },
+    w=400.0,
+    h=400.0,
+    scale=2.0,
+  )
+  t.frame()
+  let n_tiles = shapes_cache.glyph_to_tile.length()
+  debug_assert(n_tiles >= 256, "expected >= 256 live shape tiles")
+  debug_assert(shapes_cache.uv_to_glyph.length() == n_tiles, "uv_to_glyph matches glyph_to_tile length")
+  let c = g()
+  let seen_keys : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  let mut inst_count = 0
+  for k in 0..<c.ninst {
+    let b = k * inst_size
+    if c.inst[b + 5] == 11.0f {
+      inst_count = inst_count + 1
+      let u = c.inst[b + 12].to_double()
+      let v = c.inst[b + 13].to_double()
+      let tw = c.inst[b + 14].to_double()
+      let th = c.inst[b + 15].to_double()
+      let uv_key = shape_uv_key(u.round().to_int(), v.round().to_int())
+      guard shapes_cache.uv_to_glyph.get(uv_key) is Some(gk) else { panic("missing uv_to_glyph entry for tile") }
+      guard shapes_cache.glyph_to_tile.get(gk) is Some(tile) else { panic("missing glyph_to_tile entry for tile") }
+      let got = shape_tile_snapshot_key(u, v, tw, th)
+      let want = uv_idx_ref_snap_key(tile)
+      debug_assert(got == want, "snapshot key matches reference formula")
+      seen_keys.set(got.to_int(), true)
+    }
+  }
+  debug_assert(inst_count == 256, "expected 256 kind 11 shape instances")
+  debug_assert(seen_keys.length() == 256, "distinct outlines produce distinct snapshot keys")
+  let h0 = drawn_hash()
+  for _i in 0..<10 {
+    debug_assert(drawn_hash() == h0, "repeated drawn_hash stays stable")
+  }
+  t.dispose()
+}
