@@ -1508,6 +1508,8 @@ pub fn View::inherit_context_from(self : View, anchor : View) -> View {
     if !tree.gone && self_at >= 0 && self_at < tree.nodes.length() && tree.nodes[self_at].is_live() && tree.nodes[self_at].gen() == self_gen {
       if sig.untracked() == Some(target_id) {
         sig.set(Option::None)
+        tree.besides_dir_moved()
+        tree.dir_moved(self_at, self_gen)
       }
     }
   })

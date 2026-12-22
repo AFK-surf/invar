@@ -237,7 +237,7 @@ fn rtl_down_tree(dir : signals::Signal[Direction], corner : Double) -> (Tree, Sc
   let tree = Tree::new(fn(root : View) {
     root.dir(Live::By(fn() { Some(dir.get()) })) |> ignore
     root.box(fn(clip : View) {
-      clip.width(Some(200.0)).height(Some(100.0)).rigid() |> ignore
+      clip.over_xy(0.0, 0.0).width(Some(200.0)).height(Some(100.0)).rigid() |> ignore
       clip.clips(Is(true)).corners(Is(Some((corner, corner, 0.0, 0.0)))) |> ignore
       vp.v = Some(clip.box(fn(v : View) {
         v.width(Some(200.0)).height(Some(100.0)).rigid() |> ignore
@@ -319,7 +319,7 @@ test "scroll down rtl: its bar kept clear of the round corner at its end, the di
     let tree = Tree::new(fn(root : View) {
       root.dir(Live::By(fn() { Some(dir.get()) })) |> ignore
       root.box(fn(clip : View) {
-        clip.width(Some(200.0)).height(Some(100.0)).rigid() |> ignore
+        clip.over_xy(0.0, 0.0).width(Some(200.0)).height(Some(100.0)).rigid() |> ignore
         clip.clips(Is(true)).corners(Is(Some((30.0, 0.0, 0.0, 0.0)))) |> ignore
         clip.box(fn(v : View) {
           v.width(Some(200.0)).height(Some(100.0)).rigid() |> ignore
@@ -411,7 +411,7 @@ test "scroll down rtl: the direction said otherwise under a still pointer brings
   let tree = Tree::new(fn(root : View) {
     root.dir(Live::By(fn() { Some(dir.get()) })) |> ignore
     root.box(fn(v : View) {
-      v.width(Some(200.0)).height(Some(100.0)).rigid() |> ignore
+      v.over_xy(0.0, 0.0).width(Some(200.0)).height(Some(100.0)).rigid() |> ignore
       v.scrolls(s, fn(body : View) {
         for _ in 0..<10 {
           body.box(fn(c : View) { c.width(Some(200.0)).height(Some(50.0)).rigid() |> ignore }) |> ignore

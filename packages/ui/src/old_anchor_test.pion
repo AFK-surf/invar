@@ -1,0 +1,12 @@
+import "view"
+
+test "direction column: an old anchor keeps its physical window offset" {
+  let got : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    ignore(root.dir(Some(view::Direction::Rtl)))
+    got.push(old_anchor(root, 12345, (12.0, 8.0, 50.0, 10.0)))
+  }, w=200.0, h=100.0)
+  t.frame_at(16.0)
+  debug_assert(got[0].rect().0 == 12.0, "anchor at \{got[0].rect().0}")
+  t.dispose()
+}

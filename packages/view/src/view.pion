@@ -14309,6 +14309,7 @@ fn View::box_appended(self : View, child : Int) -> Unit {
       if holder >= 0 {
         self.tree.soft_min_applied(holder)
         self.tree.structure_row_sync(holder)
+        if self.tree.dir_rtl_n > 0 { self.tree.dir_column_follow(holder) }
       }
       // (whether it takes input told it alone: the others' is what holds each and the modal layers, none of them changed)
       self.tree.modals_told(within=child)
@@ -14326,6 +14327,7 @@ fn View::box_appended(self : View, child : Int) -> Unit {
   }
   self.tree.soft_min_applied(at)
   self.tree.structure_row_sync(at)
+  if self.tree.dir_rtl_n > 0 { self.tree.dir_column_follow(at) }
   // (what it holds changed, not what it asks of what holds it: where it lays out alone, laid out again from it, as
   // boxes_put does)
   self.tree.layout_marked_at(at, within=true)
@@ -14380,6 +14382,7 @@ fn Tree::boxes_put(self : Tree, at : Int) -> Unit {
   n.flex.kids_put(all)
   self.soft_min_applied(at)
   self.structure_row_sync(at)
+  if self.dir_rtl_n > 0 { self.dir_column_follow(at) }
   self.layout_marked_at(at, within=true)
   self.order_marked_in(at)
   // (what is drawn over what, among what holds it, changed. The root's: its children are the window's layers, and one

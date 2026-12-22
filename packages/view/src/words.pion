@@ -1646,34 +1646,16 @@ fn apply_lines_up(tree : Tree, at : Int, a : Option[Along]) -> Unit {
     Some(Along::Middle) => .Center
     Some(Along::End) => .FlexEnd
   })
-  // (across a column right to left, its start its right: View::dir_box)
-  if tree.dir_rtl_n > 0 || tree.nodes[at].prop_has(Prop::BoxDir.ord()) {
-    tree.handle(at).dir_intent_lines(a)
-  } else if !tree.dir_intents.is_empty() {
-    tree.handle(at).dir_intent_drop(.LinesUp)
-  }
 }
 
 ///|
 /// How what it holds lines up across it (None: stretched across it; their starts, middles or ends), as it changes:
-/// layout's. Across a column right to left (View::dir) its start is its right and its end its left.
+/// layout's. Across a column right to left (View::dir) its start is its right and its end its left. A stretched
+/// item with a width of its own or limited by a maximum width sits at that start.
 
 pub fn View::lines_up(self : View, into along : Live[Option[Along]], loc~ : String = "") -> View {
   self.bind(loc=loc, .LinesUp, along, .Layout, apply_lines_up)
-  if self.tree.dir_rtl_n > 0 {
-    self.dir_box_follow()
-  }
   self
-}
-
-///|
-/// Its start for its end and its end for its start (across a column right to left).
-fn along_mirrored(a : Option[Along]) -> Option[Along] {
-  match a {
-    Some(Along::Start) => Some(Along::End)
-    Some(Along::End) => Some(Along::Start)
-    other => other
-  }
 }
 
 ///|
@@ -1704,16 +1686,7 @@ pub fn View::lined_up(self : View, into along : Live[Option[Along]], loc~ : Stri
       Some(Along::Middle) => .Center
       Some(Along::End) => .FlexEnd
     })
-    // (across a column right to left, its start its right: View::dir_box)
-    if tree.dir_rtl_n > 0 || tree.nodes[at].prop_has(Prop::BoxDir.ord()) {
-      tree.handle(at).dir_intent_lined(a)
-    } else if !tree.dir_intents.is_empty() {
-      tree.handle(at).dir_intent_drop(.FillsAcross)
-    }
   })
-  if self.tree.dir_rtl_n > 0 {
-    self.dir_box_follow()
-  }
   self
 }
 

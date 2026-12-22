@@ -15,7 +15,7 @@ test "direction r2: RTL punctuation visual link and selection" {
       b.width(Some(200.0)).height(Some(22.0)).words_runs(runs, look=view::WordsLook::of(15.0, line=22.0)) |> ignore
       runs_links(b, fn() { runs }, fn(_) { opened.v = opened.v+1 }) |> ignore
     }))
-  }, w=300.0, h=150.0, platform=0, pointing=Pointing::Mouse)
+  }, w=200.0, h=150.0, platform=0, pointing=Pointing::Mouse)
   for rtl in [true,false,true] {
     d.set(Some(if rtl { view::Direction::Rtl } else { view::Direction::Ltr }))
     t.frame(ms=20.0)

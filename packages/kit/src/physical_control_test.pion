@@ -1,0 +1,19 @@
+import "ui"
+import "view"
+
+test "direction column: physical control origins stay at the left of their tracks" {
+  let got : Array[view::View] = []
+  let t = ui::Tester::tree(fn(root) {
+    got.push(switch(root, "Power", fn() { false }, fn(_) { }))
+    got.push(slider(root, "Level", fn() { 0.25 }, fn(_) { }))
+    got.push(progress(root, fn() { Some(0.25) }))
+    ignore(root.dir(Some(view::Direction::Rtl)))
+  }, w=240.0, h=120.0)
+  t.frame_at(16.0)
+  let knob = got[0].kids()[0].rect().0 - got[0].rect().0
+  let track = got[1].kids()[0]
+  let fill = track.kids()[0].rect().0 - track.rect().0
+  let bar = got[2].kids()[0].rect().0 - got[2].rect().0
+  debug_assert(knob == 2.0 && fill == 0.0 && bar == 0.0, "knob \{knob}, fill \{fill}, bar \{bar}")
+  t.dispose()
+}

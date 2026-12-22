@@ -145,7 +145,7 @@ fn View::said_now(self : View, what : SaidNow, x : Double, loc : String) -> Unit
     }
     self.bind_is_finish(prop, phase, mode)
   }
-  if (what is SaidNow::Row || what is SaidNow::LinesUpMiddle) && self.tree.dir_rtl_n > 0 {
+  if what is SaidNow::Row && self.tree.dir_rtl_n > 0 {
     self.dir_box_follow()
   }
 }

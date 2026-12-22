@@ -123,7 +123,7 @@ fn is_row(d : FlexDirection) -> Bool {
 /// line's physical top: their margins where they are (the top or left one at the top or left), an auto one taking the
 /// room on its own side, else lined up from the line's start (its foot or right), on the line's shared first line
 /// (baseline) from the line's top. Apart from the loop that places them, so that loop is as it is without it.
-fn wrap_reverse_cross(f : FixedArray[Double], flags : FixedArray[Int], lines : Array[Line], cross_size : Double, row : Bool, ca_start_bit : Int, ca_end_bit : Int) -> Unit {
+fn wrap_reverse_cross(f : FixedArray[Double], flags : FixedArray[Int], lines : Array[Line], cross_size : Double, row : Bool, column_rtl : Bool, ca_start_bit : Int, ca_end_bit : Int) -> Unit {
   for ln in lines {
     let line_top = cross_size - ln.pos - ln.cross
     for k in ln.start..<ln.end {
@@ -138,6 +138,9 @@ fn wrap_reverse_cross(f : FixedArray[Double], flags : FixedArray[Int], lines : A
       let alc = (fl >> ALIGN_SHIFT) & 7
       let off = if (alc == ALIGN_BASELINE || alc == ALIGN_FIRST_LINE_CENTER) && row && !(ca_start || ca_end) {
         ln.ascent - f[i + ASCENT]
+      } else if column_rtl && free_c < 0.0 && (ca_start || ca_end) {
+        // No room for auto margins. Overflow from the column's right edge.
+        free_c
       } else if ca_start && ca_end {
         fmax(free_c, 0.0) / 2.0
       } else if ca_start {
@@ -3358,7 +3361,9 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
     }
     // place items in each line
     let reverse = (s.layout_flags & LF_DIR_REVERSE) != 0L
-    let wrap_reverse = (s.layout_flags & LFM_WRAP) == WRAP_REVERSE
+    // A column starts on the right in RTL. Wrapping in reverse flips that axis once more.
+    let wrap_reverse = (s.layout_flags & (LFM_WRAP | LF_COLUMN_RTL)) != 0L &&
+    (((s.layout_flags & LFM_WRAP) == WRAP_REVERSE) != (!row && (s.layout_flags & LF_COLUMN_RTL) != 0L))
     // the flags of an item's auto margins at the start and end of each axis
     let a_start_bit = if row { AUTO_L } else { AUTO_T }
     let a_end_bit = if row { AUTO_R } else { AUTO_B }
@@ -3445,7 +3450,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       }
     }
     if wrap_reverse {
-      wrap_reverse_cross(f, flags, lines, cross_size, row, ca_start_bit, ca_end_bit)
+      wrap_reverse_cross(f, flags, lines, cross_size, row, !row && (s.layout_flags & LF_COLUMN_RTL) != 0L, ca_start_bit, ca_end_bit)
     }
     let fw = if row { main_size + pbw } else { cross_size + pbw }
     fh = if row { cross_size + pbh } else { main_size + pbh }
@@ -5288,7 +5293,7 @@ fn place_absolute(cb : Node, parent : Node, c : Node, ox : Double, oy : Double) 
   (if row {
     static_offset(ps.justify(), free_w, (ps.layout_flags & LF_DIR_REVERSE) != 0L)
   } else {
-    static_offset(item_align(ps, cs), free_w, (ps.layout_flags & LFM_WRAP) == WRAP_REVERSE)
+    static_offset(item_align(ps, cs), free_w, ((ps.layout_flags & LFM_WRAP) == WRAP_REVERSE) != ((ps.layout_flags & LF_COLUMN_RTL) != 0L))
   })
   let static_y = pb.bor_t +
   pb.pad_t +
