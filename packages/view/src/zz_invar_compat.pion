@@ -1422,10 +1422,28 @@ fn View::prepare_context_origin(self : View) -> Unit {
     Some(_) => self.tree.drop_context_origin_at(self.at)
     Option::None => ()
   }
+  self.tree.holders_rev = self.tree.holders_rev + 1L
   self.tree.context_origins.set(
     self.at,
     (self.gen, signals::signal_by(Option::None, same=opt_node_id_same), signals::ref_new(fn() { () })),
   )
+}
+
+/// More each time what `View::context_parent_step` leads to from a node of this tree may have changed: what a walk up
+/// from one found (`ui::Context`) holds for as long as this is the same. (A node let go counts: its index is another's.)
+pub fn View::holders_rev(self : View) -> Int64 {
+  self.tree.holders_rev
+}
+
+/// Whether a portal origin was linked, or is to be, on this node itself: `View::context_parent_step` from it is
+/// followed as it changes.
+pub fn View::has_context_origin(self : View) -> Bool {
+  self.tree.context_origins.get(self.at) is Some((gen, _, _)) && gen == self.gen
+}
+
+/// The node `id` of this node's tree, while it lives.
+pub fn View::beside_id(self : View, id : NodeId) -> Option[View] {
+  if self.tree.alive_id(id) { Some(View::{ tree: self.tree, at: id.at, gen: id.gen }) } else { Option::None }
 }
 
 /// Whether this node's tree currently has any registered portal context origins.
@@ -1471,12 +1489,14 @@ pub fn View::inherit_context_from(self : View, anchor : View) -> View {
       self.tree.drop_context_origin_at(self.at)
       let s = signals::signal_by(Option::None, same=opt_node_id_same)
       let d = signals::ref_new(fn() { () })
+      self.tree.holders_rev = self.tree.holders_rev + 1L
       self.tree.context_origins.set(self.at, (self.gen, s, d))
       (s, d)
     }
     Option::None => {
       let s = signals::signal_by(Option::None, same=opt_node_id_same)
       let d = signals::ref_new(fn() { () })
+      self.tree.holders_rev = self.tree.holders_rev + 1L
       self.tree.context_origins.set(self.at, (self.gen, s, d))
       (s, d)
     }

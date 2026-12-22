@@ -707,6 +707,11 @@ pub struct Tree {
   mut bones_set : Int
   mut behind_set : Int
   mut transitions_only_set : Int
+  // (one more as what holds a node may be another than was found walking up from it: a node held elsewhere or let go,
+  // its index another's after, one linked to where its context comes from, one said to move only for a cause. What was
+  // found is kept by it: View::holders_rev)
+  priv mut holders_rev : Int64
+  priv only_kept : Array[Int64]
   mut clock_read_now : Bool
   clock_readers : Array[Int]
   mut clock_readers_at : Double
@@ -1460,6 +1465,8 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     bones_set: 0,
     behind_set: 0,
     transitions_only_set: 0,
+    holders_rev: 1L,
+    only_kept: [],
     clock_read_now: false,
     clock_readers: [],
     clock_readers_at: -1.0,

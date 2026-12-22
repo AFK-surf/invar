@@ -117,6 +117,7 @@ pub fn View::transitions_only(self : View) -> View {
   if !n.interact.input.bit(input_transitions_only) {
     n.set_input_bit(input_transitions_only, true)
     self.tree.transitions_only_set += 1
+    self.tree.holders_rev = self.tree.holders_rev + 1L
   }
   self
 }
@@ -128,8 +129,7 @@ pub fn View::transitions_only(self : View) -> View {
 pub fn View::transitions_root(self : View) -> View {
   guard self.live() is Some(_) else { return self }
   let mut i = self.at
-  let mut steps = 0
-  while i >= 0 && i < self.tree.nodes.length() && steps < 256 {
+  while i >= 0 && i < self.tree.nodes.length() {
     if self.tree.nodes[i].interact.input.bit(input_transitions_only) {
       return self.tree.handle(i)
     }
@@ -137,7 +137,6 @@ pub fn View::transitions_root(self : View) -> View {
       return self.tree.handle(i)
     }
     i = self.tree.nodes[i].parent()
-    steps = steps + 1
   }
   self
 }
@@ -151,18 +150,42 @@ pub fn View::allows_transition(self : View) -> Bool {
 
 ///|
 /// Whether node `at` or one holding it is said to move only for a cause (View::transitions_only).
+/// Asked of every binding marked, and an app's root says it: what was found kept for each node on the way up
+/// (`only_kept`: twice the `holders_rev` it was found at, one more where it is so), as long as that rev holds.
 fn Tree::transitions_only_at(self : Tree, at : Int) -> Bool {
-  guard self.transitions_only_set > 0 else { return false }
+  guard self.transitions_only_set > 0 && at >= 0 && at < self.nodes.length() else { return false }
+  let kept = self.only_kept
+  let no = self.holders_rev * 2L
   let mut i = at
-  let mut steps = 0
-  while i >= 0 && i < self.nodes.length() && steps < 256 {
-    if self.nodes[i].interact.input.bit(input_transitions_only) {
-      return true
+  let mut found = false
+  while i >= 0 && i < self.nodes.length() {
+    let was = if i < kept.length() { kept[i] } else { 0L }
+    if was >= no {
+      found = was != no
+      break
     }
-    i = self.nodes[i].parent()
-    steps = steps + 1
+    let n = self.nodes[i]
+    if n.interact.input.bit(input_transitions_only) {
+      found = true
+      break
+    }
+    i = n.parent()
   }
-  false
+  let end = i
+  let now = if found { no + 1L } else { no }
+  while kept.length() < self.nodes.length() {
+    kept.push(0L)
+  }
+  i = at
+  while i != end && i >= 0 && i < self.nodes.length() {
+    let up = self.nodes[i].parent()
+    // (one held by nothing keeps none: let go, its index may be made again with no change of the rev)
+    if up >= 0 || i == 0 {
+      { kept[i] = now }
+    }
+    i = up
+  }
+  found
 }
 
 ///|
@@ -184,8 +207,7 @@ fn Tree::transition_within(self : Tree, at : Int, sc : TransitionScope) -> Bool 
     return false
   }
   let mut i = at
-  let mut steps = 0
-  while i >= 0 && i < len && steps < 256 {
+  while i >= 0 && i < len {
     if i == s {
       return true
     }
@@ -194,7 +216,6 @@ fn Tree::transition_within(self : Tree, at : Int, sc : TransitionScope) -> Bool 
       return false
     }
     i = n.parent()
-    steps = steps + 1
   }
   false
 }
