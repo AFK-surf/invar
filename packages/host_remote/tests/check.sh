@@ -183,7 +183,7 @@ if [[ $guest_rc == 0 ]]; then
 
   producer_build_rc=0
   timed build_producer "$CC" "${flags[@]}" producer.m "$out/iv_wire.o" "$out/guest.dylib" \
-      -framework AppKit -framework Foundation -o "$out/producer" >"$out/producer-build.log" 2>&1 || producer_build_rc=$?
+      -Wl,-rpath,@loader_path -framework AppKit -framework Foundation -o "$out/producer" >"$out/producer-build.log" 2>&1 || producer_build_rc=$?
 
   if [[ $producer_build_rc == 0 ]]; then
     ( timed audit_producer audit_binary "$out/producer" ) >"$out/audit-producer.log" 2>&1 &
