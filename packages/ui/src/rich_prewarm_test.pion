@@ -626,6 +626,7 @@ fn ow_case(name : String, runs : Array[text::Run], look? : view::WordsLook, set?
 }
 
 fn ow_cases() -> Array[OfWordsCase] {
+  let two = view::WordsLook::{ ..view::words_plain, max_lines: 2 }
   let mixed = [
     text::plain("Run "),
     text::code("make test"),
@@ -636,6 +637,9 @@ fn ow_cases() -> Array[OfWordsCase] {
   let ov = Some(view::CjkOverride::{ face: hostapi::face_ui_cjk, scale: 1.1, weight_off: 100 })
   let code_ov = Some(view::CjkOverride::{ face: hostapi::face_code_cjk, scale: 0.9, weight_off: 0 })
   [
+    ow_case("joining after break", [text::plain("hi\nالمستقبلية")], kept=true, look=two, w=20.0),
+    ow_case("joining after wrap", [text::plain("hi المستقبلية")], look=two, w=20.0),
+    ow_case("joining prefix", [text::plain("المستقبلية")], look=nowrap, w=40.0),
     ow_case("default", mixed),
     ow_case("scale 1.15", mixed, font_scale=1.15),
     ow_case(
@@ -698,6 +702,7 @@ test "RichPrewarmSpec::of_words is the paragraph View::words_runs lays out: laid
       k = k + 1
     }
     rpw_check(p.stats().laid == 1 && p.stats().submitted == 1 && p.pending() == 0, "\{c.name}: laid out ahead, counted once")
+    rpw_check(prewarm_shapes_kept() == 0, "\{c.name}: \{prewarm_shapes_kept()} unused shapes")
     rpw_check(fake_shape_calls.v == Some(0), "\{c.name}: laid out ahead with no shaping: \{fake_shape_calls.v.unwrap_or(-1)}")
     let entries = rich_kept.length()
     on.set(true)
@@ -729,6 +734,39 @@ test "RichPrewarmSpec::of_words is the paragraph View::words_runs lays out: laid
       faces_reset()
     }
   }
+}
+
+test "RichPrewarmSpec::of_words: an overwide word reuses its layout only at the same width" {
+  let t = rpw_tester()
+  rpw_cold()
+  let r = RichPrewarmSpec::of_words([text::plain("المستقبلية")], max_w=20.0).rich()
+  rpw_check(layout_rich(r, 20.0).w > 20.0, "word overflows")
+  layout_rich(r, 20.0) |> ignore
+  rpw_check(rich_kept_of(r).lays.length() == 1, "same width laid out twice")
+  rpw_check(rich_kept_has(r, 20.0) && !rich_kept_has(r, 19.0), "only the original width")
+  t.dispose()
+}
+
+test "RichPrewarmSpec::of_words: prewarming a 40-letter joining word asks only for the search path" {
+  let t = rpw_tester()
+  rpw_cold()
+  let word = "المستقبلية"
+  let look = view::WordsLook::of(10.0, wrap=false)
+  let spec = RichPrewarmSpec::of_words([text::plain(word + word + word + word)], max_w=150.0, look~)
+  let p = RichPrewarmer::new()
+  rpw_check(p.submit([spec]) > 0, "submitted")
+  for _ in 0..<12 {
+    if p.pending() == 0 { break }
+    rpw_check(hostapi::prewarm_wait_idle(p.host, 10000), "shaped")
+    p.drain() |> ignore
+  }
+  rpw_check(p.pending() == 0 && p.stats().laid == 1, "finished")
+  // Original, marker, at most ceil(log2(40)) decisions and two extra probes.
+  let asked = p.stats().shapes_asked
+  rpw_check(asked > 2 && asked <= 10, "\{asked} requests")
+  rpw_check(prewarm_shapes_kept() == 0, "\{prewarm_shapes_kept()} unused shapes")
+  p.close()
+  t.dispose()
 }
 
 test "RichPrewarmSpec::of_words read as a box is made is no untracked-read fault (view_rich there is one)" {
