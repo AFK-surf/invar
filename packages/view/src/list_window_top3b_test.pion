@@ -1,0 +1,418 @@
+import "signals"
+
+///|
+fn top3b_naive_left_over(raw_froms : Array[Int], raw_lefts : Array[Double], i : Int) -> Double {
+  let mut l = 0.0
+  for j, f in raw_froms {
+    if f <= i {
+      l = l + raw_lefts[j]
+    }
+  }
+  l
+}
+
+///|
+fn top3b_naive_h(col : Column[Int], raw_own_at : Array[Int], raw_own_h : Array[Double], i : Int) -> Double {
+  for j, at in raw_own_at {
+    if at == i {
+      return raw_own_h[j]
+    }
+  }
+  col.h(i)
+}
+
+///|
+test "top3b: cold prepend column_bar_metric relocates suffix without rescanning" {
+  let col : Column[Int] = Column::new()
+  let sc = Scroll::list()
+  let calls = signals::ref_new(0)
+  let counts = fn(k : Int) { k % 3 != 0 }
+  let metric = column_bar_metric(col, sc, fn(k) {
+    calls.v = calls.v + 1
+    counts(k)
+  }, fn() { (500.0, 20.0) }, fn() {})
+  let reference = full_bar_metric(col, sc, counts, fn() { (500.0, 20.0) }, fn() {})
+
+  let check_all = fn(keys : Array[Int]) {
+    col.refill(keys, 0.0)
+    for i in 0..<keys.length() {
+      col.put(i, 12.0 + (keys[i] % 5).to_double() * 4.0, true)
+    }
+    col.set_gap(4.0)
+    col.summed()
+    calls.v = 0
+    let max_y = (keys.length() * 40 + 20)
+    let mut y = -4.0
+    while y <= max_y.to_double() {
+      debug_assert((metric.at)(y) == (reference.at)(y), "bar metric mismatch at y=\{y}")
+      y = y + 3.5
+    }
+  }
+
+  // Empty -> single -> cold prepend (old_head == 0 -> head = 256)
+  check_all([])
+  check_all([1000])
+  calls.v = 0
+  check_all([998, 999, 1000])
+  debug_assert(calls.v <= 3, "single cold prepend must not rescan suffix: calls=\{calls.v}")
+
+  // Build 250 items at head == 0 via fresh column, then cold prepend 50 items.
+  let col2 : Column[Int] = Column::new()
+  let sc2 = Scroll::list()
+  let calls2 = signals::ref_new(0)
+  let metric2 = column_bar_metric(col2, sc2, fn(k) {
+    calls2.v = calls2.v + 1
+    counts(k)
+  }, fn() { (500.0, 20.0) }, fn() {})
+  let ref2 = full_bar_metric(col2, sc2, counts, fn() { (500.0, 20.0) }, fn() {})
+  let base : Array[Int] = []
+  for i in 0..<250 { base.push(1000 + i) }
+  col2.refill(base, 0.0)
+  for i in 0..<base.length() { col2.put(i, 20.0, true) }
+  col2.set_gap(4.0)
+  col2.summed()
+  debug_assert((metric2.at)(0.0) == (ref2.at)(0.0), "prime baseline")
+
+  // Cold prepend 50 items: old_head == 0 -> head == 256.
+  let prep : Array[Int] = []
+  for i in 0..<50 { prep.push(950 + i) }
+  for k in base { prep.push(k) }
+  col2.refill(prep, 0.0)
+  for i in 0..<50 { col2.put(i, 24.0, true) }
+  col2.summed()
+  calls2.v = 0
+  let mid_a = (metric2.at)(3600.0)
+  let mid_b = (ref2.at)(3600.0)
+  debug_assert(mid_a == mid_b, "cold prepend midpoint mismatch")
+  debug_assert(calls2.v == 51, "cold prepend must only count prepended prefix + boundary (51), got \{calls2.v}")
+  for step in 0..<161 {
+    let y = step.to_double() * 50.0
+    debug_assert((metric2.at)(y) == (ref2.at)(y), "cold prepend mismatch at y=\{y}")
+  }
+
+  // Cold prepend with non-zero shift_prefix (3 pinned header rows stay at front).
+  let col3 : Column[Int] = Column::new()
+  let sc3 = Scroll::list()
+  let calls3 = signals::ref_new(0)
+  let metric3 = column_bar_metric(col3, sc3, fn(k) {
+    calls3.v = calls3.v + 1
+    counts(k)
+  }, fn() { (500.0, 20.0) }, fn() {})
+  let ref3 = full_bar_metric(col3, sc3, counts, fn() { (500.0, 20.0) }, fn() {})
+  let init3 : Array[Int] = [1, 2, 3]
+  for i in 0..<40 { init3.push(100 + i) }
+  col3.refill(init3, 0.0)
+  for i in 0..<init3.length() { col3.put(i, 16.0, true) }
+  col3.summed()
+  debug_assert((metric3.at)(100.0) == (ref3.at)(100.0), "prime col3")
+  let next3 : Array[Int] = [1, 2, 3]
+  for i in 0..<50 { next3.push(50 + i) }
+  for i in 0..<40 { next3.push(100 + i) }
+  col3.refill(next3, 0.0)
+  for i in 0..<next3.length() { col3.put(i, 16.0, true) }
+  col3.summed()
+  calls3.v = 0
+  debug_assert((metric3.at)(500.0) == (ref3.at)(500.0), "shifted prefix cold prepend")
+  debug_assert(calls3.v == 54, "expected 54 counts (prefix 3 + delta 50 + boundary 1), got \{calls3.v}")
+
+  // Sliced cold prepend (2 slices per key): must match full_bar_metric and avoid rescanning suffix.
+  let sl = SliceIds::new()
+  sl.on = true
+  let sl_counts = fn(sid : Int) { sl.is_last(sid) && counts(sl.kid_of(sid)) }
+  let col4 : Column[Int] = Column::new()
+  let sc4 = Scroll::list()
+  let calls4 = signals::ref_new(0)
+  let metric4 = column_bar_metric(col4, sc4, fn(sid) {
+    calls4.v = calls4.v + 1
+    sl_counts(sid)
+  }, fn() { (500.0, 20.0) }, fn() {}, sliced=true)
+  let ref4 = full_bar_metric(col4, sc4, sl_counts, fn() { (500.0, 20.0) }, fn() {})
+  let k4_base : Array[Int] = []
+  for i in 0..<120 { k4_base.push(500 + i) }
+  let s4_base = sl.all(k4_base, fn(_) { 2 })
+  col4.refill(s4_base, 0.0)
+  for i in 0..<s4_base.length() { col4.put(i, 12.0, true) }
+  col4.summed()
+  debug_assert((metric4.at)(200.0) == (ref4.at)(200.0), "prime col4")
+  let k4_prep : Array[Int] = []
+  for i in 0..<30 { k4_prep.push(470 + i) }
+  for k in k4_base { k4_prep.push(k) }
+  let s4_prep = sl.all(k4_prep, fn(_) { 2 })
+  col4.refill(s4_prep, 0.0)
+  for i in 0..<s4_prep.length() { col4.put(i, 12.0, true) }
+  col4.summed()
+  calls4.v = 0
+  for step in 0..<81 {
+    let y = step.to_double() * 40.0
+    debug_assert((metric4.at)(y) == (ref4.at)(y), "sliced cold prepend mismatch at y=\{y}")
+  }
+  debug_assert(calls4.v == 61, "sliced cold prepend expected 61 counts (60 + 1), got \{calls4.v}")
+
+  // Edge case: src_p == last_n.v (entire tail deleted after shift_prefix) falls back cleanly.
+  let col5 : Column[Int] = Column::new()
+  let sc5 = Scroll::list()
+  let metric5 = column_bar_metric(col5, sc5, counts, fn() { (10.0, 10.0) }, fn() {})
+  let ref5 = full_bar_metric(col5, sc5, counts, fn() { (10.0, 10.0) }, fn() {})
+  col5.refill([1, 2, 3, 4], 0.0)
+  for i in 0..<4 { col5.put(i, 10.0, true) }
+  col5.summed()
+  let _ = (metric5.at)(15.0)
+  col5.refill([1, 2, 3], 0.0)
+  for i in 0..<3 { col5.put(i, 10.0, true) }
+  col5.summed()
+  for step in 0..<11 {
+    let y = step.to_double() * 5.0
+    debug_assert((metric5.at)(y) == (ref5.at)(y), "tail delete mismatch at y=\{y}")
+  }
+}
+
+///|
+test "top3b: SliceIds first_sid fast-path matches sids map" {
+  let sl_off = SliceIds::new()
+  debug_assert(sl_off.is_first(5) && sl_off.is_last(5), "unsliced always first and last")
+  debug_assert(sl_off.ends_of(5) == (5, 5), "unsliced ends_of")
+
+  let sl = SliceIds::new()
+  sl.on = true
+  for n in [1, 2, 3, 1, 4, 2] {
+    let sids = sl.all([0, 1, 2], fn(k) { if k == 1 { n } else { 2 } })
+    let mut pos = 0
+    for k in [0, 1, 2] {
+      let cnt = if k == 1 { n } else { 2 }
+      debug_assert(sl.count_of(k) == cnt, "count_of mismatch")
+      let first = sl.sid(k, 0)
+      debug_assert(sl.sids.get((k, 0)) == Some(first), "keep_alive map entry kept for slice 0")
+      for b in 0..<cnt {
+        let sid = sids[pos]
+        pos = pos + 1
+        debug_assert(sl.is_first(sid) == (b == 0), "is_first mismatch")
+        debug_assert(sl.is_last(sid) == (b == cnt - 1), "is_last mismatch")
+        let last = sl.sid(k, cnt - 1)
+        debug_assert(sl.ends_of(sid) == (first, last), "ends_of mismatch")
+      }
+    }
+  }
+}
+
+///|
+test "top3b: Places prefix-summed left_over and sorted own_at match linear reference" {
+  let col : Column[Int] = Column::new()
+  let keys : Array[Int] = []
+  for i in 0..<12 { keys.push(i) }
+  col.refill(keys, 0.0)
+  for i in 0..<12 { col.put(i, 20.0 + i.to_double(), true) }
+  col.set_gap(4.0)
+  col.summed()
+
+  let raw_froms = [8, 2, 5, 2, 11, 5]
+  let raw_lefts = [10.0, 7.0, -3.0, 4.0, 2.5, 6.0]
+  let raw_own_at = [9, 1, 4, 1, 7]
+  let raw_own_h = [3.0, 5.0, 6.0, 99.0, 11.0]
+
+  let froms = raw_froms.copy()
+  let lefts = raw_lefts.copy()
+  let nf = froms.length()
+  for i in 1..<nf {
+    let fk = froms[i]
+    let lv = lefts[i]
+    let mut j = i
+    while j > 0 && froms[j - 1] > fk {
+      froms[j] = froms[j - 1]
+      lefts[j] = lefts[j - 1]
+      j = j - 1
+    }
+    froms[j] = fk
+    lefts[j] = lv
+  }
+  let mut w = 0
+  for i in 0..<nf {
+    if w > 0 && froms[w - 1] == froms[i] {
+      lefts[w - 1] = lefts[w - 1] + lefts[i]
+    } else {
+      if w != i {
+        froms[w] = froms[i]
+        lefts[w] = lefts[i]
+      }
+      w = w + 1
+    }
+  }
+  froms.truncate(w)
+  lefts.truncate(w)
+  let mut acc = 0.0
+  for i in 0..<lefts.length() {
+    acc = acc + lefts[i]
+    lefts[i] = acc
+  }
+
+  let own_at = raw_own_at.copy()
+  let own_h = raw_own_h.copy()
+  let no = own_at.length()
+  for i in 1..<no {
+    let ok = own_at[i]
+    let oh = own_h[i]
+    let mut j = i
+    while j > 0 && own_at[j - 1] > ok {
+      own_at[j] = own_at[j - 1]
+      own_h[j] = own_h[j - 1]
+      j = j - 1
+    }
+    own_at[j] = ok
+    own_h[j] = oh
+  }
+  let mut wo = 0
+  for i in 0..<no {
+    if wo > 0 && own_at[wo - 1] == own_at[i] { continue }
+    if wo != i {
+      own_at[wo] = own_at[i]
+      own_h[wo] = own_h[i]
+    }
+    wo = wo + 1
+  }
+  own_at.truncate(wo)
+  own_h.truncate(wo)
+
+  let pl = Places::{ col: col, froms: froms, lefts: lefts, own_at: own_at, own_h: own_h, tail_spans: [] }
+  for i in 0..<13 {
+    debug_assert(pl.left_over(i) == top3b_naive_left_over(raw_froms, raw_lefts, i), "left_over mismatch at \{i}")
+  }
+  for i in 0..<12 {
+    debug_assert(pl.h(i) == top3b_naive_h(col, raw_own_at, raw_own_h, i), "h mismatch at \{i}")
+  }
+}
+
+///|
+test "top3b: each_change_k stamp dedup, splits, reorder, delete, and re-entrant fallback" {
+  let items : signals::Signal[Array[Int]] = signals::signal([1, 2, 2, 3, 1, 4])
+  let split_ver = signals::signal(0)
+  let rendered : Array[Int] = []
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(box : View) {
+      box.each_by(fn() { items.get() }, fn(k : Int) { k }, fn(slot : View, item : signals::Signal[Int]) {
+        let k = item.untracked()
+        rendered.push(k)
+        slot.box(fn(r : View) { r.height(Some(10.0)).words("\{item.get()}") })
+      }, splits=fn(k : Int) { k == 2 && split_ver.get() > 0 }, at_once=true)
+    })
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  // Unique first occurrences: [1, 2, 3, 4]
+  debug_assert(rendered == [1, 2, 3, 4], "duplicate keys must only create once")
+
+  // Reorder + drop + add + duplicate
+  items.set([4, 5, 4, 2, 2, 6])
+  t.frame(200.0, 200.0, now=16.0)
+  debug_assert(rendered == [1, 2, 3, 4, 5, 6], "only new keys created")
+
+  // Split duplicated key 2 in the same batch
+  split_ver.set(1)
+  items.set([2, 2, 4, 6])
+  t.frame(200.0, 200.0, now=32.0)
+  debug_assert(rendered == [1, 2, 3, 4, 5, 6, 2], "split duplicated key creates once")
+
+  // Empty -> single -> re-insert
+  items.set([])
+  t.frame(200.0, 200.0, now=48.0)
+  items.set([9, 9])
+  t.frame(200.0, 200.0, now=64.0)
+  debug_assert(rendered == [1, 2, 3, 4, 5, 6, 2, 9], "empty to single duplicate")
+
+  // Direct re-entrant fallback path (`stamp_busy.v == true`)
+  let seen_rows : collections::OrderedMap[Int, (View, Int)] = collections::ordered_map_new()
+  let gone_rows : collections::OrderedMap[Int, (View, Int)] = collections::ordered_map_new()
+  let stamps : Array[Int] = []
+  let stamp_ref = signals::ref_new(0)
+  let stamp_busy = signals::ref_new(true)
+  let holder = t.root()
+  let st = EachWayState::new(holder, false, 0.0, true, false, false, Option::None, Option::None)
+  let input = [7, 7, 8, 7, 9]
+  let created : Array[Int] = []
+  let next_id = signals::ref_new(0)
+  each_change_k(
+    input.length(),
+    seen_rows,
+    gone_rows,
+    stamps,
+    stamp_ref,
+    stamp_busy,
+    fn(i : Int) { input[i] },
+    fn(parent : View, i : Int, _loc : String) {
+      let id = next_id.v
+      next_id.v = id + 1
+      created.push(input[i])
+      let v = parent.box(fn(c : View) { c.height(Some(10.0)) })
+      (v, id, true)
+    },
+    fn(_id : Int, _idx : Int) {},
+    fn(_id : Int) {},
+    st,
+    Option::None,
+    Option::None,
+    "test",
+    Option::None,
+    Option::None,
+    false,
+  )
+  debug_assert(created == [7, 8, 9], "re-entrant fallback deduplicates")
+  debug_assert(stamp_busy.v == true, "re-entrant call preserves caller stamp_busy")
+  t.dispose()
+}
+
+///|
+test "top3b: scrolls_window animated places cache stays exact across prepend, append, and row heights" {
+  let init : Array[Int] = []
+  for i in 0..<20 { init.push(100 + i) }
+  let keys = signals::signal(init)
+  let tall = signals::signal(0)
+  let clock = signals::ref_new(0.0)
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(p : View) {
+      p.width(Some(320.0)).height(Some(240.0))
+      p.scrolls_window(sc, fn() { keys.get() }, fn(slot : View, k : Int) {
+        slot.box(fn(b : View) {
+          b.height(Some(if k == 119 && tall.get() > 0 { 64.0 } else { 32.0 }))
+          b.words("msg \{k}")
+        })
+      }, est=32.0, gap=8.0, from_end=true, comes=fn(_) { true }, goes=fn(_) { true }, place=place, bar_items=BarItems::{
+        counts: fn(k : Int) { k % 2 == 0 },
+        total: fn() { (keys.get().length().to_double(), 32.0) },
+      })
+    })
+  }, time=fn() { clock.v })
+  t.frame(320.0, 240.0, now=0.0)
+  let step = fn() {
+    clock.v = clock.v + 16.0
+    t.frame(320.0, 240.0, now=clock.v)
+  }
+  step()
+  // Simultaneous append of multiple rows -> exercises come_group and places() cache across frames
+  let next1 = init.copy()
+  next1.push(120)
+  next1.push(121)
+  keys.set(next1)
+  place.to_end(glide=false)
+  let mut saw_progress = false
+  let y0 = sc.drawn(t)
+  for _ in 0..<8 {
+    step()
+    if sc.drawn(t) > y0 + 0.5 { saw_progress = true }
+  }
+  debug_assert(saw_progress, "animated appends advance scroll offset with cached places")
+  // Cold prepend while rows still animating, plus height growth
+  let next2 : Array[Int] = [97, 98, 99]
+  for k in next1 { next2.push(k) }
+  keys.set(next2)
+  tall.set(1)
+  for _ in 0..<12 { step() }
+  debug_assert(sc.drawn(t) >= 0.0, "valid scroll after mixed prepend+height change")
+  // Remove a middle row and prepend row 0
+  let next3 : Array[Int] = [96]
+  for k in next2 {
+    if k != 120 { next3.push(k) }
+  }
+  keys.set(next3)
+  for _ in 0..<8 { step() }
+  debug_assert(sc.drawn(t) >= 0.0, "valid scroll after delete+row0 prepend")
+  t.dispose()
+}

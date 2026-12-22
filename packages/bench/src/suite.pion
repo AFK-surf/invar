@@ -1064,5 +1064,20 @@ pub fn run_all_cpu(filter : String) -> Array[BenchResult] {
   if want("effect_layer_2560x1440") {
     out.push(bench_effect_layer_2560x1440())
   }
+  if want("list_window_prepend_250_to_300") {
+    out.push(bench_list_window_prepend_250_to_300().result)
+  }
+  if want("list_window_prepend_hot_250_to_300") {
+    out.push(bench_list_window_prepend_hot_250_to_300().result)
+  }
+  if want("list_window_prepend_sliced_250_to_300") {
+    out.push(bench_list_window_prepend_sliced_250_to_300().result)
+  }
+  if want("list_window_append_300_to_320") {
+    out.push(bench_list_window_append_300_to_320().result)
+  }
+  if want("each_change_k_update_reorder_300") {
+    out.push(bench_each_change_k_update_reorder_300().result)
+  }
   out
 }

@@ -15724,6 +15724,9 @@ fn each_by_setup[K : collections::Hash + Eq + collections::MapKey](
   let rows : collections::OrderedMap[K, (View, Int)] = collections::ordered_map_new()
   // (the rows leaving, by key: one whose key comes back as it leaves is the same row, come back)
   let gone_rows : collections::OrderedMap[K, (View, Int)] = collections::ordered_map_new()
+  let row_stamp : Array[Int] = []
+  let stamp_ref : signals::Ref[Int] = signals::ref_new(0)
+  let stamp_busy : signals::Ref[Bool] = signals::ref_new(false)
   let kept : Option[EachKept[K]] = match keeps {
     Some(keys_of) => {
       let holds = match keeps_holds {
@@ -15741,7 +15744,7 @@ fn each_by_setup[K : collections::Hash + Eq + collections::MapKey](
   let on_len = fn(len : Int) {
     let tree = slot.tree
     tree.holding_boxes_enter()
-    each_change_k(len, rows, gone_rows, key_at, make_row, set_row, drop_row, st, way_of, from_of, loc, kept, splits, st.pop_leave)
+    each_change_k(len, rows, gone_rows, row_stamp, stamp_ref, stamp_busy, key_at, make_row, set_row, drop_row, st, way_of, from_of, loc, kept, splits, st.pop_leave)
     tree.holding_boxes_leave()
   }
   let finish = fn(stop : () -> Unit) {
@@ -15830,10 +15833,32 @@ fn each_change_node(slot : View) -> Option[Node] {
 ///|
 /// What View::each does as its items are `0..len`: rows made for keys come, kept for keys staying, let go for keys gone,
 /// put in their order. Parameterized only on `K` (item `T` signals stay in `View::each_by`'s dense `row_sigs` table).
-fn each_change_k[K : collections::Hash + Eq + collections::MapKey](len : Int, rows : collections::OrderedMap[K, (View, Int)], gone_rows : collections::OrderedMap[K, (View, Int)], key_at : (Int) -> K, make_row : (View, Int, String) -> (View, Int, Bool), set_row : (Int, Int) -> Unit, drop_row : (Int) -> Unit, st : EachWayState, way_of : Option[(K, View, Bool) -> Bool], from_of : Option[(K, View) -> Double], loc : String, kept : Option[EachKept[K]], splits : Option[(K) -> Bool], pop_leave : Bool) -> Unit {
+fn each_change_k[K : collections::Hash + Eq + collections::MapKey](len : Int, rows : collections::OrderedMap[K, (View, Int)], gone_rows : collections::OrderedMap[K, (View, Int)], row_stamp : Array[Int], stamp_ref : signals::Ref[Int], stamp_busy : signals::Ref[Bool], key_at : (Int) -> K, make_row : (View, Int, String) -> (View, Int, Bool), set_row : (Int, Int) -> Unit, drop_row : (Int) -> Unit, st : EachWayState, way_of : Option[(K, View, Bool) -> Bool], from_of : Option[(K, View) -> Double], loc : String, kept : Option[EachKept[K]], splits : Option[(K) -> Bool], pop_leave : Bool) -> Unit {
   let slot = st.slot
   guard each_change_node(slot) is Some(sn) else { return }
-  let seen : collections::OrderedMap[K, Bool] = collections::ordered_map_new()
+  let use_stamp = !stamp_busy.v
+  let mut stamp = 0
+  let mut seen_count = 0
+  let mut seen_fallback : Option[collections::OrderedMap[K, Bool]] = Option::None
+  if use_stamp {
+    stamp_busy.v = true
+    stamp = stamp_ref.v + 1
+    if stamp <= 0 || stamp > 2000000000 {
+      for i in 0..<row_stamp.length() {
+        row_stamp[i] = 0
+      }
+      stamp = 1
+    }
+    stamp_ref.v = stamp
+  } else {
+    seen_fallback = Some(collections::ordered_map_new_cap(len))
+  }
+  let mark_id = fn(id : Int) {
+    while row_stamp.length() <= id {
+      row_stamp.push(0)
+    }
+    row_stamp[id] = stamp
+  }
   let order : Array[Int] = []
   // (the rows made by this change, each its own box put in where it goes: each_place)
   let made_now : Array[Int] = []
@@ -15843,15 +15868,26 @@ fn each_change_k[K : collections::Hash + Eq + collections::MapKey](len : Int, ro
     let k = key_at(idx)
     // (a key said again in the same items is the row it already is, where it first is: one node is never held twice by
     // the slot, nor its box laid out twice (a made-up value's list of the same words as it is read: a page's bones))
-    if seen.contains(k) {
-      idx = idx + 1
-      continue
+    if !use_stamp {
+      match seen_fallback {
+        Some(seen) => {
+          if seen.contains(k) {
+            idx = idx + 1
+            continue
+          }
+          seen.set(k, true)
+        }
+        Option::None => ()
+      }
     }
-    seen.set(k, true)
     // (a row to be made for key `k`, item `idx`, making its way in where its way says so)
     let mut fresh = false
     match rows.get(k) {
       Some((v, id)) => {
+        if use_stamp && id < row_stamp.length() && row_stamp[id] == stamp {
+          idx = idx + 1
+          continue
+        }
         let split = match splits {
           Some(f) => f(k)
           Option::None => false
@@ -15865,6 +15901,10 @@ fn each_change_k[K : collections::Hash + Eq + collections::MapKey](len : Int, ro
           each_split_leave(slot, v, st.leave, no_way, spec?=st.go_way, uncut=st.uncut)
           fresh = true
         } else {
+          if use_stamp {
+            mark_id(id)
+            seen_count = seen_count + 1
+          }
           set_row(id, idx)
           order.push(v.at)
         }
@@ -15874,12 +15914,20 @@ fn each_change_k[K : collections::Hash + Eq + collections::MapKey](len : Int, ro
         Some((v, id)) if each_can_come_back(slot, v) => {
           gone_rows.remove(k)
           st.row_back(v)
+          if use_stamp {
+            mark_id(id)
+            seen_count = seen_count + 1
+          }
           set_row(id, idx)
           rows.set(k, (v, id))
           order.push(v.at)
         }
         // (put by as its key left, kept: taken in again, no way in: each_kept.pion)
         _ if each_kept_takes(slot, kept, k, idx, set_row, drop_row) is Some(r) => {
+          if use_stamp {
+            mark_id(r.1)
+            seen_count = seen_count + 1
+          }
           rows.set(k, r)
           order.push(r.0.at)
         }
@@ -15904,6 +15952,10 @@ fn each_change_k[K : collections::Hash + Eq + collections::MapKey](len : Int, ro
         }
         st.row_came(v, from)
       }
+      if use_stamp {
+        mark_id(id)
+        seen_count = seen_count + 1
+      }
       rows.set(k, (v, id))
       made_now.push(v.at)
       order.push(v.at)
@@ -15911,36 +15963,49 @@ fn each_change_k[K : collections::Hash + Eq + collections::MapKey](len : Int, ro
     idx = idx + 1
   }
   signals::end_batch()
-  if rows.size() > seen.size() {
-    each_begin_batch_removal(slot, sn, rows.size() - seen.size())
+  let kept_total = if use_stamp {
+    seen_count
+  } else {
+    match seen_fallback {
+      Some(seen) => seen.size()
+      Option::None => 0
+    }
+  }
+  if rows.size() > kept_total {
+    each_begin_batch_removal(slot, sn, rows.size() - kept_total)
     let no_kept = kept is Option::None
     let gone : Array[K] = []
-    let ks = rows.keys()
-    for k in ks {
-      if !seen.contains(k) {
-        match rows.get(k) {
-          Some(r) => {
-            gone.push(k)
-            // (said to leave out of the flow: from where it stands, never come back to: pop_leave.pion)
-            // (skip only when the holding slot itself is already leaving, so it is not put back where it stood twice)
-            if each_try_pop_leave(slot, r.0, pop_leave, st.leave, no_kept) {
-              drop_row(r.1)
-              continue
-            }
-            // (gone at once with no way closed, or put by (each_kept_parks, before any `leave`): marked as View::comes
-            // marks one, asked before it goes)
-            if !each_kept_parks(slot, kept, k, r) {
-              // (its way asked once, as ever (a page's list's `goes` is asked once of a key): none, said `at_once` or not
-              // (a page's list's key said simply gone), it is gone at once, marked so before it goes)
-              let no_way = !st.way_ok(false) || (way_of is Some(f) && !f(k, r.0, false))
-              if st.row_goes(r.0, no_way) {
-                gone_rows.set(k, r)
-              } else {
-                drop_row(r.1)
-              }
-            }
+    for i in 0..<rows.slot_len() {
+      guard rows.slot_live(i) else { continue }
+      let k = rows.slot_key(i)
+      let r = rows.slot_val(i)
+      let is_seen = if use_stamp {
+        r.1 < row_stamp.length() && row_stamp[r.1] == stamp
+      } else {
+        match seen_fallback {
+          Some(seen) => seen.contains(k)
+          Option::None => false
+        }
+      }
+      if !is_seen {
+        gone.push(k)
+        // (said to leave out of the flow: from where it stands, never come back to: pop_leave.pion)
+        // (skip only when the holding slot itself is already leaving, so it is not put back where it stood twice)
+        if each_try_pop_leave(slot, r.0, pop_leave, st.leave, no_kept) {
+          drop_row(r.1)
+          continue
+        }
+        // (gone at once with no way closed, or put by (each_kept_parks, before any `leave`): marked as View::comes
+        // marks one, asked before it goes)
+        if !each_kept_parks(slot, kept, k, r) {
+          // (its way asked once, as ever (a page's list's `goes` is asked once of a key): none, said `at_once` or not
+          // (a page's list's key said simply gone), it is gone at once, marked so before it goes)
+          let no_way = !st.way_ok(false) || (way_of is Some(f) && !f(k, r.0, false))
+          if st.row_goes(r.0, no_way) {
+            gone_rows.set(k, r)
+          } else {
+            drop_row(r.1)
           }
-          Option::None => ()
         }
       }
     }
@@ -15961,6 +16026,9 @@ fn each_change_k[K : collections::Hash + Eq + collections::MapKey](len : Int, ro
       gone_rows.remove(e.0)
       drop_row(e.1)
     }
+  }
+  if use_stamp {
+    stamp_busy.v = false
   }
   each_place(slot, sn, order, made=made_now)
   each_kept_settle(slot, kept, drop_row)

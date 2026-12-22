@@ -17,6 +17,7 @@ import "signals"
 struct SliceIds {
   mut on : Bool
   sids : collections::OrderedMap[(Int, Int), Int]
+  first_sid : Array[Int]
   kid : Array[Int]
   slice : Array[Int]
   // A count lives at the sid of slice zero. Only allocated sids take space.
@@ -28,7 +29,7 @@ struct SliceIds {
 
 ///|
 fn SliceIds::new() -> SliceIds {
-  SliceIds::{ on: false, sids: collections::ordered_map_new_pair(), kid: [], slice: [], counts: [], last: [], chunks: [], shown: collections::ordered_map_new() }
+  SliceIds::{ on: false, sids: collections::ordered_map_new_pair(), first_sid: [], kid: [], slice: [], counts: [], last: [], chunks: [], shown: collections::ordered_map_new() }
 }
 
 ///|
@@ -37,6 +38,24 @@ fn SliceIds::new() -> SliceIds {
 fn SliceIds::sid(self : SliceIds, kid : Int, b : Int) -> Int {
   guard self.on else { return kid }
   let b = if b < 0 { 0 } else { b }
+  if b == 0 && kid >= 0 {
+    if kid < self.first_sid.length() {
+      let existing = self.first_sid[kid]
+      if existing >= 0 {
+        return existing
+      }
+    }
+    let i = self.kid.length()
+    self.sids.set((kid, 0), i)
+    while self.first_sid.length() <= kid {
+      self.first_sid.push(-1)
+    }
+    self.first_sid[kid] = i
+    self.kid.push(kid)
+    self.slice.push(0)
+    self.counts.push(1)
+    return i
+  }
   match self.sids.get((kid, b)) {
     Some(i) => i
     Option::None => {
@@ -73,6 +92,12 @@ fn SliceIds::slice_of(self : SliceIds, sid : Int) -> Int {
 ///|
 /// How many slices the key numbered `kid` was in as its keys were last worked out (1 at least).
 fn SliceIds::count_of(self : SliceIds, kid : Int) -> Int {
+  if kid >= 0 && kid < self.first_sid.length() {
+    let first = self.first_sid[kid]
+    if first >= 0 {
+      return self.counts[first]
+    }
+  }
   match self.sids.get((kid, 0)) {
     Some(first) => self.counts[first]
     None => 1
@@ -80,10 +105,24 @@ fn SliceIds::count_of(self : SliceIds, kid : Int) -> Int {
 }
 
 ///|
+/// Whether block `sid` is the first slice (slice 0) of its key.
+fn SliceIds::is_first(self : SliceIds, sid : Int) -> Bool {
+  !self.on || self.slice_of(sid) == 0
+}
+
+///|
+/// Whether block `sid` is the last slice of its key.
+fn SliceIds::is_last(self : SliceIds, sid : Int) -> Bool {
+  !self.on || self.slice_of(sid) == self.count_of(self.kid_of(sid)) - 1
+}
+
+///|
 /// The first and the last slice of the key block `sid` is a slice of, by their numbers.
 fn SliceIds::ends_of(self : SliceIds, sid : Int) -> (Int, Int) {
   let kid = self.kid_of(sid)
-  (self.sid(kid, 0), self.sid(kid, self.count_of(kid) - 1))
+  let first = self.sid(kid, 0)
+  let cnt = self.count_of(kid)
+  (first, if cnt <= 1 { first } else { self.sid(kid, cnt - 1) })
 }
 
 ///|
