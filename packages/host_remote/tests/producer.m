@@ -93,6 +93,11 @@ static void launch_consumer(void) {
   assert([task launchAndReturnError:NULL]);
 }
 
+static int spawn_count, reset_count, first_frame_count, warm_frame_count;
+static double launch_ms, reset_ms, first_frame_ms, warm_frame_ms, producer_t0;
+static BOOL consumer_needs_reset, consumer_needs_first_frame;
+static const uint32_t kResetMagic = 0x7fffffffU;
+
 static void stop(void) {
   [requests.fileHandleForWriting closeFile];
   // Wait for the exit notification before joining to avoid run-loop polling on each restart.
@@ -101,6 +106,13 @@ static void stop(void) {
   assert(task.terminationStatus == 0);
   task = nil;
   task_done = nil;
+  consumer_needs_reset = NO;
+  consumer_needs_first_frame = NO;
+}
+
+static void reset_consumer_next(void) {
+  assert(task != nil);
+  consumer_needs_reset = YES;
 }
 
 static iv_base bases[8];
@@ -195,19 +207,46 @@ static BOOL v2_use_import = NO;
 static int v2_use_gpu3d = 0;  // 0=off, 1=v2gpu3d, 2=v2gpu3d_noapi
 
 static NSData *render_v2_ex(BOOL deliver_report) {
+  double frame_t0 = 0.0;
+  BOOL is_first_frame = NO;
+  NSString *mode = v2_use_gpu3d == 2 ? @"v2gpu3d_noapi" :
+                   (v2_use_gpu3d == 1 ? @"v2gpu3d" :
+                   (v2_use_mesh ? @"v2mesh" :
+                   (v2_use_import ? @"v2import" : (v2_use_layer ? @"v2layer" : @"v2"))));
   if (!task) {
     task = [NSTask new];
     task.executableURL = [NSURL fileURLWithPath:@(consumer)];
-    task.arguments = @[@(lease.epoch).stringValue, @(lease.generation).stringValue,
-                       v2_use_gpu3d == 2 ? @"v2gpu3d_noapi" :
-                       (v2_use_gpu3d == 1 ? @"v2gpu3d" :
-                       (v2_use_mesh ? @"v2mesh" :
-                       (v2_use_import ? @"v2import" : (v2_use_layer ? @"v2layer" : @"v2"))))];
+    task.arguments = @[@(lease.epoch).stringValue, @(lease.generation).stringValue, mode];
     task.standardInput = requests = [NSPipe pipe];
     task.standardOutput = answers = [NSPipe pipe];
+    double tl0 = now();
     launch_consumer();
+    launch_ms += now() - tl0;
+    ++spawn_count;
+    consumer_needs_reset = NO;
+    consumer_needs_first_frame = YES;
     printf("consumer(v2) pid=%d\n", task.processIdentifier);
+  } else if (consumer_needs_reset) {
+    double tr0 = now();
+    uint64_t ep = lease.epoch, gen = lease.generation;
+    const char *mstr = mode.UTF8String;
+    uint32_t mlen = (uint32_t)strlen(mstr);
+    assert(mlen > 0 && mlen < 32);
+    [requests.fileHandleForWriting writeData:[NSData dataWithBytes:&kResetMagic length:sizeof(kResetMagic)]];
+    [requests.fileHandleForWriting writeData:[NSData dataWithBytes:&ep length:sizeof(ep)]];
+    [requests.fileHandleForWriting writeData:[NSData dataWithBytes:&gen length:sizeof(gen)]];
+    [requests.fileHandleForWriting writeData:[NSData dataWithBytes:&mlen length:sizeof(mlen)]];
+    [requests.fileHandleForWriting writeData:[NSData dataWithBytes:mstr length:mlen]];
+    NSData *ack = [answers.fileHandleForReading readDataOfLength:1];
+    assert(ack.length == 1 && ((const uint8_t *)ack.bytes)[0] == 0xAA);
+    reset_ms += now() - tr0;
+    ++reset_count;
+    consumer_needs_reset = NO;
+    printf("consumer(v2) reset pid=%d epoch=%llu mode=%s\n", task.processIdentifier, ep, mstr);
   }
+  is_first_frame = consumer_needs_first_frame;
+  consumer_needs_first_frame = NO;
+  frame_t0 = now();
   uint32_t n = (uint32_t)packet.length;
   uint32_t wire_n = next_render_force_err ? (n | 0x80000000U) : n;
   next_render_force_err = NO;
@@ -216,7 +255,12 @@ static NSData *render_v2_ex(BOOL deliver_report) {
   packet = nil;
   NSData *st_data = [answers.fileHandleForReading readDataOfLength:1];
   assert(st_data.length == 1);
-  if (((const uint8_t *)st_data.bytes)[0] == 0) return nil;  // IV_NEED_FULL
+  if (((const uint8_t *)st_data.bytes)[0] == 0) {
+    double dt = now() - frame_t0;
+    if (is_first_frame) { first_frame_ms += dt; ++first_frame_count; }
+    else { warm_frame_ms += dt; ++warm_frame_count; }
+    return nil;  // IV_NEED_FULL
+  }
   NSData *reply = [answers.fileHandleForReading readDataOfLength:45];
   assert(reply.length == 45);
   NSData *rl_data = [answers.fileHandleForReading readDataOfLength:sizeof(uint32_t)];
@@ -246,6 +290,9 @@ static NSData *render_v2_ex(BOOL deliver_report) {
   NSData *a0_data = [answers.fileHandleForReading readDataOfLength:24];
   assert(a0_data.length == 24);
   memcpy(last_a0_px, a0_data.bytes, 24);
+  double dt = now() - frame_t0;
+  if (is_first_frame) { first_frame_ms += dt; ++first_frame_count; }
+  else { warm_frame_ms += dt; ++warm_frame_count; }
   return reply;
 }
 
@@ -258,9 +305,17 @@ static NSData *render(int red) {
     task.arguments = @[@(lease.epoch).stringValue, @(lease.generation).stringValue];
     task.standardInput = requests = [NSPipe pipe];
     task.standardOutput = answers = [NSPipe pipe];
+    double tl0 = now();
     launch_consumer();
+    launch_ms += now() - tl0;
+    ++spawn_count;
+    consumer_needs_reset = NO;
+    consumer_needs_first_frame = YES;
     printf("consumer pid=%d\n", task.processIdentifier);
   }
+  BOOL is_first_frame = consumer_needs_first_frame;
+  consumer_needs_first_frame = NO;
+  double frame_t0 = now();
   uint32_t n = (uint32_t)packet.length;
   uint32_t wire_n = next_render_force_err ? (n | 0x80000000U) : n;
   next_render_force_err = NO;
@@ -269,6 +324,9 @@ static NSData *render(int red) {
   packet = nil;
   NSData *reply = [answers.fileHandleForReading readDataOfLength:33];
   assert(reply.length == 33);
+  double dt = now() - frame_t0;
+  if (is_first_frame) { first_frame_ms += dt; ++first_frame_count; }
+  else { warm_frame_ms += dt; ++warm_frame_count; }
   const uint8_t *bytes = reply.bytes;
   printf("sha256=");
   for (int i = 0; i < 32; ++i) printf("%02x", bytes[i]);
@@ -434,6 +492,7 @@ int main(int argc, char **argv) {
     assert(argc == 3);
     setbuf(stdout, NULL);
     consumer = argv[1];
+    producer_t0 = now();
     printf("producer pid=%d\n", NSProcessInfo.processInfo.processIdentifier);
     graphics();
     NSData *png = [NSData dataWithContentsOfFile:@(argv[2])];
@@ -792,7 +851,7 @@ int main(int argc, char **argv) {
     //     interleaved surface delivery, same-epoch device restart, plus exact-once accumulator shader proof!
     {
       guest_change(107);  // turn off shader_on
-      stop();
+      reset_consumer_next();
       assert(iv_remote_restart(5) == IV_OK);
       // Reattach surface 2 so both surfaces are live.
       assert(iv_remote_attach((__bridge void *)parent2, "v2-chaos2", 0) == 2);
@@ -923,7 +982,7 @@ int main(int argc, char **argv) {
     // 8) Queue full with 1024 RUNs (backpressure) -> DROPs still enqueue and drain so device programs/layers/bytes reach 0.
     {
       guest_change(107);
-      stop();
+      reset_consumer_next();
       assert(iv_remote_restart(6) == IV_OK);
       draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
       render_v2();
@@ -976,7 +1035,7 @@ int main(int argc, char **argv) {
     //     (E) Report with ops_applied > next_op_seq -> desync triggers OUTSIDE_GPU_RESET!
     {
       guest_change(107);
-      stop();
+      reset_consumer_next();
       assert(iv_remote_restart(7) == IV_OK);
       // Warm up surface 1 with 0 ops (acked_op_seq == 0) so we can test (D) first!
       draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
@@ -1285,14 +1344,14 @@ int main(int argc, char **argv) {
     }
 
     // 11) iv_remote_restart (new epoch) emits OUTSIDE_GPU_RESET and GpuCanvas redraws identically.
-    stop();
+    reset_consumer_next();
     assert(iv_remote_restart(8) == IV_OK);
     guest_change(106);
     iv_remote_invalidate(1);
     draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
     render_v2();
     iv_remote_retire(&lease, IV_RELEASED);
-    stop();
+    reset_consumer_next();
     int ep_before_restart = guest_status(113);
     assert(iv_remote_restart(9) == IV_OK);
     assert(guest_status(113) > ep_before_restart);
@@ -1307,7 +1366,7 @@ int main(int argc, char **argv) {
     }
 
     guest_change(107);
-    stop();
+    reset_consumer_next();
     iv_remote_detach(1);
     graphics();
     puts("v2 two-process custom shader, seq-ack, chaos exact-once, same-epoch restart, A1, backpressure ok");
@@ -1415,7 +1474,7 @@ int main(int argc, char **argv) {
       //       layer_destroy on GPU reset and re-requests the persistently failing layer
       //       every frame. Under global reset throttle, at most 2 resets may occur across 12 frames.
       {
-        stop();
+        reset_consumer_next();
         assert(iv_remote_restart(11) == IV_OK);
         draw_abi(IV_WIRE_V2, lcaps);
         render_v2();
@@ -1433,7 +1492,7 @@ int main(int argc, char **argv) {
         printf("v2layer storm test: resets=%d over 12 frames\n", resets);
         assert(resets <= 2);
         // Reset epoch cleanly before (12f) measurement:
-        stop();
+        reset_consumer_next();
         assert(iv_remote_restart(12) == IV_OK);
         draw_abi(IV_WIRE_V2, lcaps);
         render_v2();
@@ -1467,7 +1526,7 @@ int main(int argc, char **argv) {
       iv_remote_retire(&lease, IV_RELEASED);
       assert(last_dev_layers == 0);
       v2_use_layer = NO;
-      stop();
+      reset_consumer_next();
       iv_remote_detach(1);
       graphics();
       puts("v2layer two-process layer_render (p3d, snapshot, N3, covered, backoff, 1000-inst) ok");
@@ -1631,7 +1690,7 @@ int main(int argc, char **argv) {
         // (ii) Real dropped failure report (fail_total reconciliation):
         //      Restart epoch cleanly so global reset throttle is out of cooldown,
         //      and rebuild source shader target + warp on the fresh device.
-        stop();
+        reset_consumer_next();
         assert(iv_remote_restart(14) == IV_OK);
         draw_abi(IV_WIRE_V2, mcaps);
         render_v2();
@@ -1724,7 +1783,7 @@ int main(int argc, char **argv) {
       iv_remote_retire(&lease, IV_RELEASED);
       assert(last_dev_layers == 0);
       v2_use_mesh = NO;
-      stop();
+      reset_consumer_next();
       iv_remote_detach(1);
       graphics();
       puts("v2mesh two-process TextureWarp (identity/warp/blur, raw/256 reject, chaos, bw, target-reject) ok");
@@ -1786,7 +1845,7 @@ int main(int argc, char **argv) {
 
       // Restart consumer with gpu3d_api == NULL (runtime caps drop to 0) -> guest updates gpu3d_caps() to 0 & emits OUTSIDE_GPU_RESET!
       int ep_before_drop = guest_status(113);
-      stop();
+      reset_consumer_next();
       v2_use_gpu3d = 2;
       iv_remote_invalidate(1);
       draw_abi(IV_WIRE_V2, gcaps);
@@ -1808,7 +1867,7 @@ int main(int argc, char **argv) {
       iv_remote_retire(&lease, IV_RELEASED);
       assert(last_dev_layers == 0);
       v2_use_gpu3d = 0;
-      stop();
+      reset_consumer_next();
       iv_remote_detach(1);
       graphics();
       puts("v2gpu3d two-process (ui::Gpu3d red/blue-update/instanced/caps-drop-restart) ok");
@@ -1882,7 +1941,7 @@ int main(int argc, char **argv) {
       render_v2();
       iv_remote_retire(&lease, IV_RELEASED);
       v2_use_layer = NO;
-      stop();
+      reset_consumer_next();
       iv_remote_detach(1);
       graphics();
       puts("v2 effect_layer outside_layer_lost immediate flat fallback ok");
@@ -1963,5 +2022,8 @@ int main(int argc, char **argv) {
     warpWin.contentView = nil;
     [warpWin close];
     puts("remote backdrop warp panel ok");
+    printf("producer summary: spawns=%d launch=%.1fms first_frames=%d first=%.1fms resets=%d reset=%.1fms warm_frames=%d warm=%.1fms total=%.1fms\n",
+           spawn_count, launch_ms, first_frame_count, first_frame_ms,
+           reset_count, reset_ms, warm_frame_count, warm_frame_ms, now() - producer_t0);
   }
 }
