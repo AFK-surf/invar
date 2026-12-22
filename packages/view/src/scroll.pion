@@ -32,9 +32,12 @@ struct Fling {
   t0 : Double
   end_t : Double
   end_x : Double
+  // For plain scrolling only a forward free fling records the far edge here.
+  // A chosen stop follows the content independently of that edge.
   till : Double
   way : Option[ListWay]
-  aim : Double
+  // None for a free path. A chosen stop can need zero pull when it meets the start.
+  aim : Option[Double]
   spring : Double
   // (when its own way is at rest, where its end was moved later than that (the pull toward the moved end given time
   // of its own): its way held where it rests from then; 0 none so)
@@ -47,12 +50,10 @@ struct Fling {
 /// still as it sets out, all of it and still at its end; on the way an ease whose speed is none at both ends
 /// (3u² − 2u³), or, let go of at rest, a spring damped critically, its end made exact.
 fn fling_aim_at(f : Fling, t : Double) -> (Double, Double) {
-  if f.aim == 0.0 {
-    return (0.0, 0.0)
-  }
+  guard f.aim is Some(aim) else { return (0.0, 0.0) }
   let len = f.end_t - f.t0
   if len <= 0.0 || t >= f.end_t {
-    return (f.aim, 0.0)
+    return (aim, 0.0)
   }
   let u = dclamp((t - f.t0) / len, 0.0, 1.0)
   if f.spring > 0.0 {
@@ -60,9 +61,9 @@ fn fling_aim_at(f : Fling, t : Double) -> (Double, Double) {
     let whole = 1.0 - (1.0 + k) * dmath::exp(-k)
     let g = (1.0 - (1.0 + k * u) * dmath::exp(-k * u)) / whole
     let dg = k * k * u * dmath::exp(-k * u) / whole
-    (f.aim * g, f.aim * dg / len)
+    (aim * g, aim * dg / len)
   } else {
-    (f.aim * u * u * (3.0 - 2.0 * u), f.aim * 6.0 * u * (1.0 - u) / len)
+    (aim * u * u * (3.0 - 2.0 * u), aim * 6.0 * u * (1.0 - u) / len)
   }
 }
 
@@ -94,7 +95,7 @@ let fling_spring_px : Double = 3.0
 /// Where fling `f` has it at `t` (before its end; its end moved where it was, Scroll::settle_to), not held within how
 /// far it can go.
 fn fling_at(f : Fling, t : Double) -> Double {
-  let off = if f.aim == 0.0 { 0.0 } else { fling_aim_at(f, t).0 }
+  let off = if f.aim is None { 0.0 } else { fling_aim_at(f, t).0 }
   let tw = if f.way_end > 0.0 && t > f.way_end { f.way_end } else { t }
   match f.way {
     Some(w) => w.at(f, tw) + off
@@ -112,13 +113,13 @@ fn fling_aim_kept(f : Fling, g : Fling, top : Double, most : Double) -> Fling {
     Option::None => false
   }) ||
   g.end_x == g.till
-  if f.aim == 0.0 || going_past {
+  guard f.aim is Some(aim) && aim != 0.0 && !going_past else {
     return g
   }
-  let want = dclamp(g.end_x + f.aim, top, most)
+  let want = dclamp(g.end_x + aim, top, most)
   let way_end = if f.way_end > 0.0 { g.end_t } else { 0.0 }
   let end_t = if f.way_end > 0.0 { g.end_t + (f.end_t - f.way_end) } else { g.end_t }
-  Fling::{ ..g, end_x: want, aim: want - g.end_x, spring: f.spring, end_t, way_end, by_user: f.by_user }
+  Fling::{ ..g, end_x: want, aim: if want == g.end_x { None } else { Some(want - g.end_x) }, spring: f.spring, end_t, way_end, by_user: f.by_user }
 }
 
 ///|
@@ -192,6 +193,7 @@ pub struct Scroll {
   priv mut pull_open : Bool
   priv mut wheel_last : Double
   priv mut corrected : Double
+  priv mut room_owed : Option[View]
   priv mut to_foot : (Double) -> Bool
   priv mut held : Bool
   priv mut held_said : () -> Unit
@@ -392,6 +394,7 @@ fn Scroll::made(as_list : Bool, across? : Bool, rows_list? : Bool) -> Scroll {
     pull_open: false,
     wheel_last: -1.0e9,
     corrected: 0.0,
+    room_owed: None,
     held: false,
     held_said: fn() { },
     pressed_said: fn(_, _) { fn() { } },
@@ -654,73 +657,126 @@ pub fn Scroll::past_moved_by(self : Scroll, t : Double) -> Double {
 }
 
 ///|
-/// What it holds above where it is grew by `d` (less, where less than 0: rows above those in sight measured anew, come
-/// or gone), as of the logic's moment, a page's list's alone (Scroll::list): where it is and what it is on by itself
-/// moved by as much, so what is in sight stays where it is drawn; a wheel's notches easing in go on as they were; a
-/// fling goes on as it was from where it set out moved as much, its foot moved as much, its top where it is: where it
-/// meets the end it goes to worked out again (later, sooner, or not at all, its top moved away from it or toward it),
-/// what it brings past that end from then, at rest then. No scroll of the hand's: nothing told as scrolled (its bar).
-/// What shows past an end stays as it is.
+/// Content before the visible part grew by `d` points (negative for a shrink). Measure from the reading start
+/// for a row, from the top for a column. Move the scroll and its motion with the content, without waking the bar.
+/// The far end moves too. A fling toward the fixed start may reach it earlier, later or no longer at all.
+/// For scrolls sharing a position (`beside`), report each change once.
 pub fn Scroll::grew_above(self : Scroll, d : Double) -> Unit {
-  if self.as_list {
-
-    if d == 0.0 {
-      return
+  if d == 0.0 || !d.is_finite() { return }
+  signals::untracked(fn() {
+    // The shared handle need not be mounted. Use the host that owns the landing on its timeline.
+    if self.shared {
+      if self.settle_owner.v is Some((v, _, _)) && v.alive() && collections::ordered_map_get_mapkey(v.tree.scrolls_at, v.at) is Some(peer) {
+        return peer.shift_content(d)
+      }
+      if self.host is None && self.live_peer() is Some((_, peer)) {
+        return peer.shift_content(d)
+      }
     }
-    signals::untracked(fn() {
-      let t = match self.host {
-        Some(v) => v.tree.logic_said()
-        Option::None => 0.0
-      }
-      self.x.set(self.x.get() + d)
-      self.corrected = self.corrected + d
-      // (the hand past its edge: where it has it now as much further, its foot too where it goes down; on from there by
-      // its own way, its end then: what is laid out after worked out again as that is)
-      match (self.edge.get(), self.host) {
-        (Some(e), Some(v)) => {
-          let x0 = e.at(t) + d
-          let bound = if e.v > 0.0 { e.bound + d } else { 0.0 }
-          // (at its foot it is at its foot still; at its top, on to it again)
-          self.edge_planned(v, e, x0, t, bound)
-        }
-        _ => ()
-      }
-      match self.fling.get() {
-        Option::Some(f) if (match f.way { Some(w) => true, _ => false }) => match f.way { Some(w) => self.fling_grew(f, w, t, d), _ => panic("unreachable") }
-        // (drawn to where it was told to rest, let go of still (Scroll::settle_to): from where it set out and to there
-        // moved as much)
-        Some(f) => self.fling.set(Some(Fling::{ ..f, x0: f.x0 + d, end_x: f.end_x + d, till: f.till + d }))
-        _ => ()
-      }
-      match self.notch.get() {
-        Some(n) => self.notch.set(Some({ let base_1 : Notch = n; Notch::{ x0: n.x0 + d, total: base_1.total, v0: base_1.v0, t0: base_1.t0, tau: base_1.tau, end: base_1.end, by_user: base_1.by_user, dock: base_1.dock } }))
-        Option::None => ()
-      }
-      self.offset_said()
-      // (at rest when it now is: said again on its timeline)
-      match self.host {
-        // (the hand past its edge: said on by its own way, above)
-        // (the hand past its edge: said on by its own way, above)
-        Some(_) if self.edge.get() is Some(_) => ()
-        Some(v) => {
-          self.list_settles(v, t)
-          // (a fling down toward its foot: its foot where all of it is laid out as this change leaves it, worked out
-          // then, however far it can go came out, the same or not)
-          match self.fling.get() { Option::Some(payload_4) => if ((match payload_4.way { Some(_) => true, _ => false })) { { let v0 = payload_4.v0; if (v0 > 0.0) { {
-            v.tree.once_laid_out(fn() {
-              // (still scrolling in it, as it was: not let go meanwhile, nor said to scroll in another)
-              match self.host {
-                Some(h) if physical_equal(h.tree, v.tree) && h.live() is Some(_) && h.at == v.at && h.gen == v.gen =>
-                self.foot_moved(v, v.tree.logic_said(), self.most(), laid=true)
-                _ => ()
-              }
-            })
-          } } else { () } } } else { () }, _ => () }
-        }
-        Option::None => ()
+    self.shift_content(d)
+  })
+}
+
+///|
+fn Scroll::shift_content(self : Scroll, d : Double) -> Unit {
+  let t = match self.host {
+    Some(v) => v.tree.logic_said()
+    None => 0.0
+  }
+  let x = self.x.get() + d
+  self.x.set(if self.as_list { x } else { dmax(0.0, x) })
+  self.corrected = self.corrected + d
+  if !self.as_list && self.host is Some(v) && !(self.room_owed is Some(o) && o.same(v)) {
+    self.room_owed = Some(v)
+    v.tree.once_laid_out(fn() {
+      if self.check_room(v) { return }
+      // Even unchanged dimensions notify on the first layout back.
+      let off = signals::ref_new(fn() { })
+      off.v = v.on_layout(fn(_, _, _, _) {
+        (off.v)()
+        self.check_room(v) |> ignore
+      })
+    })
+  }
+  if self.edge.get() is Some(e) && self.host is Some(v) {
+    let bound = if e.v > 0.0 { e.bound + d } else { 0.0 }
+    self.edge_planned(v, e, e.at(t) + d, t, bound, notify=false)
+    self.offset_said()
+    return
+  }
+  if self.fling.get() is Some(f) {
+    match f.way {
+      Some(w) => self.fling_grew(f, w, t, d)
+      None => self.plain_fling_grew(f, t, d)
+    }
+  }
+  if self.notch.get() is Some(n) {
+    self.notch.set(Some(Notch::{ ..n, x0: n.x0 + d }))
+  }
+  guard self.host is Some(v) else { return }
+  self.list_settles(v, t)
+  // A list's foot is known only once all its rows have been laid out again.
+  if self.fling.get() is Some(f) && f.way is Some(_) && f.v0 > 0.0 {
+    v.tree.once_laid_out(fn() {
+      if self.host is Some(h) && h.same(v) && h.live() is Some(_) {
+        self.foot_moved(v, v.tree.logic_said(), self.most(), laid=true)
       }
     })
-  } else { halt::saying("Scroll::grew_above: a page's list's (Scroll::list) alone", loc="scroll.pion:538:12") }
+  }
+}
+
+///|
+/// A correction can run before the settle callback at the same instant. Once landed, move only the
+/// landing. In flight the far end moves with the content, but the start stays where it was.
+fn Scroll::plain_fling_grew(self : Scroll, f : Fling, t : Double, d : Double) -> Unit {
+  let top = self.top_now()
+  let end = dmax(top, f.end_x + d)
+  let raw = if t >= f.end_t { f.end_x } else { fling_at(f, t) }
+  let to = dmax(top, dmax(top, raw) + d)
+  if t >= f.end_t || (to == top && end == top) {
+    self.fling.set(None)
+    self.x.set(end)
+    return
+  }
+  // A free fling toward the fixed start, or one cut short there, needs a new landing.
+  let chosen = f.aim is Some(_)
+  let clipped = raw < top || raw + d <= top || f.end_x + d <= top
+  let toward_start = f.v0 < 0.0 && (!chosen || f.end_x == top)
+  if !clipped && !toward_start {
+    let till = if chosen { end } else { f.till + d }
+    self.fling.set(Some(Fling::{ ..f, x0: f.x0 + d, end_x: end, till }))
+    return
+  }
+
+  // Release from the visible position at the visible speed, including the pull.
+  let speed = if raw < top { 0.0 } else { self.fling_speed_at(t) }
+  let u = if to == top && speed < 0.0 { 0.0 } else { speed }
+  if chosen {
+    self.fling.set(Some(plain_toward(to, u, t, end, top, f.by_user)))
+  } else {
+    let free = plain_release(to, u, t, if u < 0.0 { top } else { dmax(top, f.till + d) }, f.by_user)
+    self.fling.set(free)
+    if free is None { self.x.set(to) }
+  }
+}
+
+///|
+/// Return false only when this host is still waiting for a real layout. Room can
+/// stay zero through a correction, in which case the ordinary observer won't run.
+fn Scroll::check_room(self : Scroll, v : View) -> Bool {
+  guard self.room_owed is Some(o) && o.same(v) else { return true }
+  guard !v.shown_nowhere() && (self.room)() is Some(r) else { return false }
+  self.room_owed = None
+  self.keep_in_room(dmax(r, 0.0))
+  true
+}
+
+///|
+/// Keep the stored position in range unless it follows the foot as the content grows.
+fn Scroll::keep_in_room(self : Scroll, most : Double) -> Unit {
+  if self.x.untracked() > most && !self.at_foot() {
+    self.x.set(most)
+  }
 }
 
 ///|
@@ -1243,20 +1299,18 @@ fn Scroll::arm_settle(self : Scroll, v : View, end_t : Double, on_end : (Scroll)
 }
 
 ///|
-/// Pick a live peer host other than `skip` (preferring visible peers) for transferring a shared `Scroll::beside`
-/// settle timer when its owning peer is replaced or disposed. Ignores stale nodes whose `Scroll` has already been
-/// handed over to a newer host.
-fn Scroll::other_live_peer(self : Scroll, skip : View) -> Option[(View, Scroll)] {
-  for p in self.shown_peers() {
-    if !p.0.same(skip) && p.0.alive() && (p.1.host is Some(h) && h.same(p.0)) {
-      return Some(p)
-    }
+/// Prefer a visible host for a shared correction or timer transfer. A hidden host may still own a
+/// parked edge. Ignore stale nodes whose scroll has been handed over to a newer host.
+fn Scroll::live_peer(self : Scroll, skip? : View) -> Option[(View, Scroll)] {
+  let eligible = fn(pair : (View, Scroll)) {
+    !(skip is Some(old) && pair.0.same(old)) && pair.0.alive() && (pair.1.host is Some(h) && h.same(pair.0))
   }
-  let mut found : Option[(View, Scroll)] = Option::None
+  for p in self.shown_peers() {
+    if eligible(p) { return Some(p) }
+  }
+  let mut found : Option[(View, Scroll)] = None
   self.peers_hosts.each(fn(_, pair) {
-    if found is Option::None && !pair.0.same(skip) && pair.0.alive() && (pair.1.host is Some(h) && h.same(pair.0)) {
-      found = Some(pair)
-    }
+    if found is None && eligible(pair) { found = Some(pair) }
   })
   found
 }
@@ -1267,7 +1321,7 @@ fn Scroll::other_live_peer(self : Scroll, skip : View) -> Option[(View, Scroll)]
 /// transfers to that peer; otherwise all shared motion (`edge` including parked bounds, `fling`, `past`, `notch`)
 /// and its settle wake are settled to rest at `t` and cancelled so a new host never inherits an old host's gesture.
 fn Scroll::release_host(self : Scroll, old : View, t : Double) -> Unit {
-  let peer = self.other_live_peer(old)
+  let peer = self.live_peer(skip=old)
   if self.hold.v is Some(h) && h.owner == self.host_peer_key && self.host is Some(current) && current.same(old) {
     (h.stop)()
     h.stop = fn() { }
@@ -1317,33 +1371,40 @@ fn Scroll::release_host(self : Scroll, old : View, t : Double) -> Unit {
 }
 
 ///|
-/// Let go of at `t` at the hand's speed: flung on (held by `v`, at rest at its end: then where it is, at rest), or at
-/// rest where it is.
-fn Scroll::flung(self : Scroll, v : View, t : Double) -> Unit {
-  let x0 = self.stopped(t)
-  let v0 = self.hand_v
-  let speed = v0.abs()
-  if speed <= scroll_stop_v {
-    return
-  }
-  let most = self.most()
-  let top = signals::untracked(fn() { self.top_now() })
+/// Stop time and position for a plain fling toward `bound`, from the original release even after a correction.
+fn scroll_fling_end(x0 : Double, v0 : Double, t0 : Double, bound : Double) -> (Double, Double) {
   let lf = dmath::ln(scroll_friction)
-  let t_stop = dmath::ln(scroll_stop_v / speed) / lf
+  let t_stop = dmath::ln(scroll_stop_v / v0.abs()) / lf
   // (the end it goes to, if it gets there first: f^t = 1 + d ln f / v0)
-  let bound = if v0 > 0.0 { most } else { top }
   let arg = 1.0 + (bound - x0) * lf / v0
   let t_hit = if arg > 0.0 { dmath::ln(arg) / lf } else { 1.0e300 }
   let (t_end, end_x) = if t_hit < t_stop {
     (t_hit, bound)
   } else {
-    (t_stop, dclamp(scroll_fling_at(x0, v0, t_stop), top, most))
+    (t_stop, scroll_fling_at(x0, v0, t_stop))
   }
-  if t_end <= 0.0 {
-    return
-  }
-  let end_t = t + t_end.ceil()
-  self.fling.set(Some(Fling::{ x0: x0, v0: v0, t0: t, end_t: end_t, end_x: end_x, till: bound, way: Option::None, aim: 0.0, spring: 0.0, way_end: 0.0, by_user: true }))
+  (t0 + t_end.ceil(), end_x)
+}
+
+///|
+fn plain_release(x0 : Double, v0 : Double, t : Double, bound : Double, by_user : Bool) -> Option[Fling] {
+  if v0.abs() <= scroll_stop_v { return None }
+  let (end_t, end_x) = scroll_fling_end(x0, v0, t, bound)
+  if end_t <= t { return None }
+  Some(Fling::{ x0, v0, t0: t, end_t, end_x, till: bound, way: None, aim: None, spring: 0.0, way_end: 0.0, by_user })
+}
+
+///|
+/// Let go of at `t` at the hand's speed: flung on (held by `v`, at rest at its end: then where it is, at rest), or at
+/// rest where it is.
+fn Scroll::flung(self : Scroll, v : View, t : Double) -> Unit {
+  let x0 = self.stopped(t)
+  let v0 = self.hand_v
+  let bound = if v0 > 0.0 { self.most() } else { signals::untracked(fn() { self.top_now() }) }
+  guard plain_release(x0, v0, t, bound, true) is Some(fling) else { return }
+  let end_t = fling.end_t
+  let end_x = fling.end_x
+  self.fling.set(Some(fling))
   self.scrolled_at(t)
   // (what hosts the tree told it glides, which column it is and how to ask it when it ends now: Tree::on_glides)
   (v.tree.by_host.glides)(self.serial, fn() { self.glides_till() })
@@ -1379,6 +1440,31 @@ pub fn Scroll::settle_to(self : Scroll, to : (Double, Double) -> Double) -> Scro
 }
 
 ///|
+/// Both a hand release and a correction use the natural path to approach an interior
+/// stop. Cutting it short would leave impact speed when the pull ends. Only a release
+/// toward the start with the start itself as its target can stop on contact.
+fn plain_toward(x : Double, u : Double, t : Double, end : Double, top : Double, by_user : Bool) -> Fling {
+  let bound = if u >= 0.0 { dmath::inf() } else if end == top { top } else { -dmath::inf() }
+  fling_toward(plain_release(x, u, t, bound, by_user), x, t, end, by_user)
+}
+
+///|
+/// A chosen stop adds a pull with zero initial velocity. At rest it starts a spring instead.
+fn fling_toward(free : Option[Fling], x0 : Double, t : Double, want : Double, by_user : Bool) -> Fling {
+  guard free is Some(f) else {
+    let len = fling_spring_ms(want - x0).ceil()
+    return Fling::{ x0, v0: 0.0, t0: t, end_t: t + len, end_x: want, till: want, way: None, aim: Some(want - x0), spring: fling_spring_k_for(want - x0, len), way_end: 0.0, by_user }
+  }
+  // Hold the free path at rest if the pull needs more time.
+  let aim = f.aim.unwrap_or(0.0) + (want - f.end_x)
+  if aim == 0.0 { return Fling::{ ..f, end_x: want, aim: Some(0.0) } }
+  let least = (fling_spring_ms(aim) * 0.6).ceil()
+  let way_end = if f.way_end > 0.0 { f.way_end } else { f.end_t }
+  let end_t = dmax(f.end_t, f.t0 + least)
+  Fling::{ ..f, end_x: want, aim: Some(aim), end_t, way_end: if end_t > way_end { way_end } else { 0.0 } }
+}
+
+///|
 /// As it is let go of by the hand at `t` (held by `v`), on its way or still: where it comes to rest moved where
 /// Scroll::settle_to says.
 fn Scroll::aimed(self : Scroll, v : View, t : Double) -> Unit {
@@ -1395,7 +1481,7 @@ fn Scroll::aimed(self : Scroll, v : View, t : Double) -> Unit {
         Some(w) => w.hit is Some(_)
         Option::None => false
       }) ||
-      (f.spring == 0.0 && f.end_x == f.till)
+      (f.aim is None && f.end_x == f.till)
       if going_past || f.end_t <= t {
         return
       }
@@ -1408,13 +1494,11 @@ fn Scroll::aimed(self : Scroll, v : View, t : Double) -> Unit {
       if want == f.end_x {
         return
       }
-      // (the pull toward the moved end given time of its own where its way rests sooner than a spring would take it
-      // there: its way held where it rests meanwhile, its end and when it is at rest later)
-      let aim = f.aim + (want - f.end_x)
-      let least = (fling_spring_ms(aim) * 0.6).ceil()
-      let way_end = if f.way_end > 0.0 { f.way_end } else { f.end_t }
-      let end_t = if f.end_t - f.t0 < least { f.t0 + least } else { f.end_t }
-      self.fling.set(Some(Fling::{ ..f, end_x: want, aim, end_t, way_end: if end_t > way_end { way_end } else { 0.0 } }))
+      let aimed = match f.way {
+        Some(_) => fling_toward(Some(f), f.x0, t, want, f.by_user)
+        None => plain_toward(f.x0, f.v0, f.t0, want, top, f.by_user)
+      }
+      self.fling.set(Some(aimed))
       // (at rest where and when it is now: its settling said anew)
       self.list_settles(v, t)
     }
@@ -1428,10 +1512,7 @@ fn Scroll::aimed(self : Scroll, v : View, t : Double) -> Unit {
       if (want - x0).abs() < 0.5 {
         return
       }
-      let len = fling_spring_ms(want - x0).ceil()
-      self.fling.set(
-        Some(Fling::{ x0, v0: 0.0, t0: t, end_t: t + len, end_x: want, till: want, way: Option::None, aim: want - x0, spring: fling_spring_k_for(want - x0, len), way_end: 0.0, by_user: true }),
-      )
+      self.fling.set(Some(plain_toward(x0, 0.0, t, want, top, true)))
       self.scrolled_at(t)
       self.list_settles(v, t)
     }
@@ -1511,25 +1592,10 @@ pub fn Scroll::spring_to(self : Scroll, to : Double) -> Unit {
     if was_moving {
       s.put_at = t
     }
-    let len = fling_spring_ms(want - x0).ceil()
     // Wake any non-`bar_by_hand` bar before installing the fling so `BarState::woke` sees the prior `hides_at`
     // and records `in_at = t` if hidden; then re-notify after `s.fling.set` so `rested_at` holds through `end_t`.
     s.scrolled_at(t, by_user=false)
-    s.fling.set(
-      Some(Fling::{
-        x0,
-        v0: 0.0,
-        t0: t,
-        end_t: t + len,
-        end_x: want,
-        till: want,
-        way: Option::None,
-        aim: want - x0,
-        spring: fling_spring_k_for(want - x0, len),
-        way_end: 0.0,
-        by_user: false,
-      }),
-    )
+    s.fling.set(Some(fling_toward(None, x0, t, want, false)))
     s.scrolled_at(t, by_user=false)
     s.list_settles(v, t)
   })
@@ -1608,20 +1674,20 @@ fn Scroll::edge_due(self : Scroll, v : View, t : Double) -> Unit {
 ///|
 /// The hand past its edge (`e`, as it was) said on from `x0` at `t` as far as `bound`: its end then said on the
 /// timeline, told what hosts the tree (Tree::on_glides), parked there; there already, parked now.
-fn Scroll::edge_planned(self : Scroll, v : View, e : ScrollEdge, x0 : Double, t : Double, bound : Double) -> Unit {
+fn Scroll::edge_planned(self : Scroll, v : View, e : ScrollEdge, x0 : Double, t : Double, bound : Double, notify~ : Bool = true) -> Unit {
   (self.settle_off.v)()
   self.settle_off.v = fn() { }
   let end_t = t + dmax(0.0, (bound - x0) / e.v).ceil()
   if end_t <= t {
     // (at its end: nothing moving, nothing reading the time; told so as it is there no more since now)
     self.edge.set(Some(ScrollEdge::{ ..e, x0: bound, t0: t, bound, end_t: t, parked: true }))
-    if !e.parked {
+    if notify && !e.parked {
       self.scrolled_at(t)
     }
     return
   }
   self.edge.set(Some(ScrollEdge::{ x0: x0, v: e.v, t0: t, bound: bound, end_t: end_t, parked: false }))
-  self.scrolled_at(t)
+  if notify { self.scrolled_at(t) }
   // (what hosts the tree told it goes on by itself, till when as it is asked: Tree::on_glides)
   (v.tree.by_host.glides)(self.serial, fn() { self.glides_till() })
   // (its end waited for and called off with its settling: one stopped on its way has no frame drawn at that end)
@@ -1747,6 +1813,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
       collections::ordered_map_let_go(s.peers_hosts, s.host_peer_key)
     }
     let t = if prev.alive() { prev.tree.logic_said() } else { self.tree.logic_said() }
+    s.room_owed = None
     s.release_host(prev, t)
   }
   scrolls_made.v += 1
@@ -2297,9 +2364,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
       s.stopped(t) |> ignore
     }
     // (no further than it can go, but at its foot however far that comes to be: Scroll::to_foot)
-    if s.x.untracked() > most && !s.at_foot() {
-      s.x.set(most)
-    }
+    s.keep_in_room(most)
   })
   // (let go with it: no fling of it settles after)
   self.owns(fn() {
@@ -2343,6 +2408,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     s.top_cover = fn() { 0.0 }
     s.foot_at = -1
     s.host = Option::None
+    s.room_owed = None
     s.room = fn() { Option::None }
     s.mount_gen.set(s.mount_gen.untracked() + 1)
     s.to_foot = fn(_) { false }
