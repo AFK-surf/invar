@@ -43,9 +43,14 @@ static inline double mb_place_clampd(double v, double lo, double hi) {
   return v < lo ? lo : (v > hi ? hi : v);
 }
 
-static inline int mb_place_rect_ok(MbPlaceRect r) {
-  return r.w > 0 && r.h > 0 && r.x == r.x && r.y == r.y && r.w == r.w && r.h == r.h;
+static inline int mb_place_finite(double v) { return (v - v) == 0.0; }
+
+static inline int mb_place_rect_ok_finite(MbPlaceRect r) {
+  return mb_place_finite(r.x) && mb_place_finite(r.y) && mb_place_finite(r.w) && mb_place_finite(r.h) &&
+         r.w > 0.0 && r.h > 0.0 && mb_place_finite(r.x + r.w) && mb_place_finite(r.y + r.h);
 }
+
+static inline int mb_place_rect_ok(MbPlaceRect r) { return mb_place_rect_ok_finite(r); }
 
 // Whether `p` lies in `r`: left and top edges in, right and bottom out.
 static inline int mb_place_contains(MbPlaceRect r, double px, double py) {
@@ -219,6 +224,156 @@ static inline int mb_place_window(const MbPlaceIn *in, MbPlaceRect *out) {
   }
   *out = r;
   return how;
+}
+
+// Which online screen a saved primary-window frame belongs to: first any valid screen containing the frame's centre
+// (Pass 1), else the screen whose work area (falling back to bounds if invalid) has the largest overlap meeting the
+// reachability threshold min(120, saved.w/2) x min(80, saved.h/2) (Pass 2), else -1 (disconnected).
+static inline int mb_place_pick_saved_screen(MbPlaceRect saved, const MbPlaceRect *bounds, const MbPlaceRect *works,
+                                             int n) {
+  if (n <= 0 || !bounds || !mb_place_rect_ok_finite(saved)) return -1;
+  for (int i = 0; i < n; i++) {
+    if (mb_place_rect_ok_finite(bounds[i]) && mb_place_on_target(bounds[i], saved)) return i;
+  }
+  double min_ow = 120.0 < saved.w * 0.5 ? 120.0 : saved.w * 0.5;
+  double min_oh = 80.0 < saved.h * 0.5 ? 80.0 : saved.h * 0.5;
+  int best = -1;
+  double best_ow = 0.0;
+  double best_oh = 0.0;
+  for (int i = 0; i < n; i++) {
+    if (!mb_place_rect_ok_finite(bounds[i])) continue;
+    MbPlaceRect work = (works && mb_place_rect_ok_finite(works[i])) ? works[i] : bounds[i];
+    double x0 = saved.x > work.x ? saved.x : work.x;
+    double y0 = saved.y > work.y ? saved.y : work.y;
+    double sx1 = saved.x + saved.w;
+    double sy1 = saved.y + saved.h;
+    double wx1 = work.x + work.w;
+    double wy1 = work.y + work.h;
+    double x1 = sx1 < wx1 ? sx1 : wx1;
+    double y1 = sy1 < wy1 ? sy1 : wy1;
+    double ow = x1 - x0;
+    double oh = y1 - y0;
+    if (ow > 0.0 && oh > 0.0 && ow >= min_ow && oh >= min_oh) {
+      int better = (best < 0);
+      if (!better) {
+        // Scale width and height separately by each axis maximum so both products stay in (0, 1] without +Inf overflow.
+        double sw = ow > best_ow ? ow : best_ow;
+        double sh = oh > best_oh ? oh : best_oh;
+        better = ((ow / sw) * (oh / sh) > (best_ow / sw) * (best_oh / sh));
+      }
+      if (better) {
+        best = i;
+        best_ow = ow;
+        best_oh = oh;
+      }
+    }
+  }
+  return best;
+}
+
+// Restores the primary window across multiple screens without mapping an off-focus display's frame onto the fallback
+// screen. Returns:
+//   2: zoomed frame matched online screen (*out_screen = idx), filling its work area;
+//   1: normal frame matched online screen (*out_screen = idx), held inside its work area;
+//   3: normal frame's screen is disconnected (*out_screen = -1), centred on fallback with saved size;
+//   0: no valid saved record (*out_screen = -1), centred on fallback with default size.
+static inline int mb_place_restore_primary(int has_normal, MbPlaceRect saved_normal, int has_zoomed,
+                                           MbPlaceRect saved_zoomed, const MbPlaceRect *bounds,
+                                           const MbPlaceRect *works, int n, MbPlaceRect fb_bounds, MbPlaceRect fb_work,
+                                           double default_w, double default_h, double least_w, double least_h,
+                                           MbPlaceRect *out, int *out_screen) {
+  if (!out) {
+    if (out_screen) *out_screen = -1;
+    return 0;
+  }
+  double lw = (mb_place_finite(least_w) && least_w > 0.0) ? least_w : 0.0;
+  double lh = (mb_place_finite(least_h) && least_h > 0.0) ? least_h : 0.0;
+  double dw = (mb_place_finite(default_w) && default_w > 0.0) ? default_w : 0.0;
+  double dh = (mb_place_finite(default_h) && default_h > 0.0) ? default_h : 0.0;
+
+  MbPlaceRect zero;
+  zero.x = 0.0;
+  zero.y = 0.0;
+  zero.w = 0.0;
+  zero.h = 0.0;
+
+  if (has_zoomed) {
+    int idx = mb_place_pick_saved_screen(saved_zoomed, bounds, works, n);
+    if (idx >= 0) {
+      MbPlaceRect work = (works && mb_place_rect_ok_finite(works[idx])) ? works[idx] : bounds[idx];
+      *out = mb_place_hold(work, work, lw, lh);
+      if (!mb_place_rect_ok_finite(*out)) {
+        *out = zero;
+        if (out_screen) *out_screen = -1;
+        return 0;
+      }
+      if (out_screen) *out_screen = idx;
+      return 2;
+    }
+  }
+
+  int valid_normal = has_normal && mb_place_rect_ok_finite(saved_normal);
+  if (valid_normal) {
+    int idx = mb_place_pick_saved_screen(saved_normal, bounds, works, n);
+    if (idx >= 0) {
+      MbPlaceRect work = (works && mb_place_rect_ok_finite(works[idx])) ? works[idx] : bounds[idx];
+      *out = mb_place_hold(saved_normal, work, lw, lh);
+      if (!mb_place_rect_ok_finite(*out)) {
+        *out = zero;
+        if (out_screen) *out_screen = -1;
+        return 0;
+      }
+      if (out_screen) *out_screen = idx;
+      return 1;
+    }
+  }
+
+  int fb_work_ok = mb_place_rect_ok_finite(fb_work);
+  int fb_bounds_ok = mb_place_rect_ok_finite(fb_bounds);
+  if (!fb_work_ok && !fb_bounds_ok) {
+    *out = zero;
+    if (out_screen) *out_screen = -1;
+    return 0;
+  }
+
+  MbPlaceIn in;
+  in.bounds = fb_bounds_ok ? fb_bounds : fb_work;
+  in.work = fb_work_ok ? fb_work : fb_bounds;
+  in.want_w = 0.0;
+  in.want_h = 0.0;
+  in.least_w = lw;
+  in.least_h = lh;
+  in.has_same = 0;
+  in.same = zero;
+  in.has_saved = 0;
+  in.saved = zero;
+  in.saved_was = zero;
+  in.has_anchor = 0;
+  in.anchor = zero;
+  in.same_step = 0.0;
+  in.anchor_step = 0.0;
+  in.y_up = 1;
+  if (valid_normal) {
+    mb_place_first_size(1, saved_normal.w, saved_normal.h, dw, dh, &in.want_w, &in.want_h);
+    mb_place_window(&in, out);
+    if (!mb_place_rect_ok_finite(*out)) {
+      *out = zero;
+      if (out_screen) *out_screen = -1;
+      return 0;
+    }
+    if (out_screen) *out_screen = -1;
+    return 3;
+  }
+  in.want_w = dw;
+  in.want_h = dh;
+  mb_place_window(&in, out);
+  if (!mb_place_rect_ok_finite(*out)) {
+    *out = zero;
+    if (out_screen) *out_screen = -1;
+    return 0;
+  }
+  if (out_screen) *out_screen = -1;
+  return 0;
 }
 
 #endif

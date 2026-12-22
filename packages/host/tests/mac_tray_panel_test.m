@@ -6810,6 +6810,1791 @@ static void test_role_sizes(void) {
   [NSWindow removeFrameUsingName:[@"MBWindow_" stringByAppendingString:role]];
 }
 
+@interface MockPrimaryWindow : MBWindow
+@property(nonatomic) BOOL mockVisible;
+@property(nonatomic) BOOL mockZoomed;
+@property(nonatomic) BOOL mockMini;
+@property(nonatomic) BOOL mockInLiveResize;
+@property(nonatomic) BOOL mockFullScreen;
+@property(nonatomic) NSRect mockScreenFrame;
+@property(nonatomic) BOOL useMockScreenFrame;
+@property(nonatomic) int orderOutCalls;
+@property(nonatomic) double maxSetFrameWidth;
+@property(nonatomic, copy) void (^onOrderFront)(void);
+@end
+
+@implementation MockPrimaryWindow
+- (BOOL)isVisible { return self.mockVisible; }
+- (BOOL)isZoomed { return self.mockZoomed; }
+- (BOOL)isMiniaturized { return self.mockMini; }
+- (BOOL)inLiveResize { return self.mockInLiveResize; }
+- (NSWindowStyleMask)styleMask {
+  NSWindowStyleMask base = [super styleMask];
+  return self.mockFullScreen ? (base | NSWindowStyleMaskFullScreen) : (base & ~NSWindowStyleMaskFullScreen);
+}
+- (NSRect)constrainFrameRect:(NSRect)frameRect toScreen:(NSScreen *)screen {
+  (void)screen;
+  return frameRect;
+}
+- (void)setFrame:(NSRect)frameRect display:(BOOL)flag {
+  if (frameRect.size.width > self.maxSetFrameWidth) self.maxSetFrameWidth = frameRect.size.width;
+  [super setFrame:frameRect display:flag];
+}
+- (void)orderOut:(id)sender {
+  (void)sender;
+  self.orderOutCalls++;
+  self.mockVisible = NO;
+}
+- (void)makeKeyAndOrderFront:(id)sender {
+  (void)sender;
+  self.mockVisible = YES;
+  if (self.onOrderFront) self.onOrderFront();
+}
+- (void)orderFront:(id)sender {
+  (void)sender;
+  self.mockVisible = YES;
+}
+- (void)orderBack:(id)sender { (void)sender; }
+- (NSString *)stringWithSavedFrame {
+  NSRect f = self.frame;
+  NSRect s = self.useMockScreenFrame ? self.mockScreenFrame : (self.screen ? self.screen.frame : NSMakeRect(0, 0, 1920, 1080));
+  return [NSString stringWithFormat:@"%.0f %.0f %.0f %.0f %.0f %.0f %.0f %.0f ",
+                                    f.origin.x, f.origin.y, f.size.width, f.size.height,
+                                    s.origin.x, s.origin.y, s.size.width, s.size.height];
+}
+@end
+
+static NSString *test_primary_state_n(NSUserDefaults *ud, NSString *stateKey) {
+  NSDictionary *d = [ud dictionaryForKey:stateKey];
+  id v = d[@"n"];
+  return [v isKindOfClass:NSString.class] ? (NSString *)v : nil;
+}
+
+static NSString *test_primary_state_z(NSUserDefaults *ud, NSString *stateKey) {
+  NSDictionary *d = [ud dictionaryForKey:stateKey];
+  id v = d[@"z"];
+  return [v isKindOfClass:NSString.class] ? (NSString *)v : nil;
+}
+
+static BOOL test_primary_state_no_z(NSUserDefaults *ud, NSString *stateKey) {
+  NSDictionary *d = [ud dictionaryForKey:stateKey];
+  return d != nil && d[@"z"] == nil;
+}
+
+static NSSet<NSString *> *g_primary_spy_keys = nil;
+static NSMutableArray<NSDictionary *> *g_primary_spy_writes = nil;
+
+@interface NSUserDefaults (MBPrimaryTestWriteSpy)
+- (void)mb_test_spy_setObject:(id)value forKey:(NSString *)defaultName;
+@end
+
+@implementation NSUserDefaults (MBPrimaryTestWriteSpy)
+- (void)mb_test_spy_setObject:(id)value forKey:(NSString *)defaultName {
+  @synchronized([NSUserDefaults class]) {
+    if (g_primary_spy_keys && defaultName && [g_primary_spy_keys containsObject:defaultName]) {
+      id valCopy = (value && [value conformsToProtocol:@protocol(NSCopying)]) ? [value copy] : (value ?: NSNull.null);
+      [g_primary_spy_writes addObject:@{ @"key" : [defaultName copy], @"value" : valCopy }];
+    }
+  }
+  [self mb_test_spy_setObject:value forKey:defaultName];
+}
+@end
+
+static int primary_child(NSString *phase, NSString *tag) {
+  [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+  fake_in_bundle = YES;
+  embed_mode = 0;
+  window_held = NO;
+  window_shown = YES;
+  window_hidden = 0;
+  first_put_away = 0;
+  first_putting_away = 0;
+  mac_quitting = NO;
+  unsetenv("INVAR_WINDOW");
+  unsetenv("INVAR_SCRIPT");
+  looked_at_env_ready = NO;
+  app_delegate = [MBAppDelegate new];
+  NSApp.delegate = app_delegate;
+
+  NSString *normalKey = [@"NSWindow Frame TestPrimary_" stringByAppendingString:tag];
+  NSString *stateKey = [@"MBWindowPlacement_TestPrimary_" stringByAppendingString:tag];
+  mac_primary_reset_state(normalKey, stateKey);
+
+  MbPlaceRect bounds[3] = {
+      {0, 0, 1920, 1080},
+      {-1312, 232, 1312, 848},
+      {-2392, -247, 1080, 1920},
+  };
+  MbPlaceRect works[3] = {
+      {0, 0, 1920, 1055},
+      {-1312, 232, 1312, 823},
+      {-2392, -247, 1080, 1895},
+  };
+
+  MockPrimaryWindow *w = [[MockPrimaryWindow alloc] initWithContentRect:NSMakeRect(100, 100, 900, 720)
+                                                              styleMask:NSWindowStyleMaskTitled |
+                                                                        NSWindowStyleMaskClosable |
+                                                                        NSWindowStyleMaskResizable
+                                                                backing:NSBackingStoreBuffered
+                                                                  defer:NO];
+  w.releasedWhenClosed = NO;
+  w.alphaValue = 0.0;
+  w.ignoresMouseEvents = YES;
+  w.mockVisible = YES;
+  w.useMockScreenFrame = YES;
+  w.mockScreenFrame = NSMakeRect(-2392, -247, 1080, 1920);
+  MBWinSlot *s0 = win_slot_of(0);
+  s0.win = w;
+  s0.wid = 0;
+  s0.closing = NO;
+  s0.fullScreenOn = NO;
+  s0.fullScreenEntering = NO;
+  s0.fullScreenExiting = NO;
+  s0.hideAfterFullScreenExit = NO;
+
+  NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+  if ([phase isEqualToString:@"--primary-save"]) {
+    [w setFrame:NSMakeRect(-2200, -100, 820, 1500) display:NO];
+    mac_primary_schedule_save(s0);
+    // Not written yet before 200ms debounce, then synchronously flushed by Cmd+W hide_window_safely.
+    CHECK([ud objectForKey:stateKey] == nil && [ud stringForKey:normalKey] == nil);
+    hide_window_safely(w, s0, YES);
+    NSString *savedNormal = test_primary_state_n(ud, stateKey);
+    CHECK(savedNormal.length > 0 && [savedNormal hasPrefix:@"-2200 -100 820 1500 "]);
+    CHECK(test_primary_state_no_z(ud, stateKey));
+    CHECK([[ud stringForKey:normalKey] isEqualToString:savedNormal]);
+    // Zoomed state saves atomically in stateKey without clobbering normal frame.
+    w.mockVisible = YES;
+    first_put_away = 0;
+    window_hidden = 0;
+    w.mockZoomed = YES;
+    [w setFrame:NSMakeRect(-2392, -247, 1080, 1895) display:NO];
+    mac_primary_flush(s0);
+    CHECK([test_primary_state_n(ud, stateKey) isEqualToString:savedNormal]);
+    CHECK([test_primary_state_z(ud, stateKey) hasPrefix:@"-2392 -247 1080 1895 "]);
+    CHECK([[ud stringForKey:normalKey] isEqualToString:savedNormal]);
+    // Simulate quitting after hide: must preserve both normal and zoomed state.
+    hide_window_safely(w, s0, YES);
+    [app_delegate applicationWillTerminate:[NSNotification notificationWithName:NSApplicationWillTerminateNotification
+                                                                         object:NSApp]];
+    CHECK([test_primary_state_n(ud, stateKey) isEqualToString:savedNormal]);
+    CHECK([test_primary_state_z(ud, stateKey) hasPrefix:@"-2392 -247 1080 1895 "]);
+    [w orderOut:nil];
+    [w close];
+    return failed;
+  }
+
+  // --primary-read: fresh process restores zoomed frame on screen 2, then unzoomed normal frame on screen 2.
+  int howZoom = mac_primary_restore_window_with_screens(s0, bounds, works, 3, bounds[0], works[0], 0, 0, normalKey,
+                                                        stateKey);
+  CHECK(howZoom == 2);
+  CHECK(NSEqualRects(w.frame, NSMakeRect(-2392, -247, 1080, 1895)));
+  CHECK([s0.savedFrame hasPrefix:@"-2200 -100 820 1500 "]);
+  CHECK(primary_is_zoomed == YES);
+  [ud removeObjectForKey:stateKey];
+  mac_primary_reset_state(normalKey, stateKey);
+  int howNormal = mac_primary_restore_window_with_screens(s0, bounds, works, 3, bounds[0], works[0], 0, 0, normalKey,
+                                                          stateKey);
+  CHECK(howNormal == 1);
+  CHECK(NSEqualRects(w.frame, NSMakeRect(-2200, -100, 820, 1500)));
+  [w orderOut:nil];
+  [w close];
+  return failed;
+}
+
+static void test_primary_window_placement(void) {
+  BOOL saved_in_bundle = fake_in_bundle;
+  int saved_embed = embed_mode;
+  BOOL saved_held = window_held;
+  BOOL saved_shown = window_shown;
+  int saved_hidden = window_hidden;
+  int saved_put_away = first_put_away;
+  int saved_putting_away = first_putting_away;
+  BOOL saved_quitting = mac_quitting;
+  BOOL saved_terminated = mac_terminated;
+  uint64_t saved_put_away_at = put_away_at;
+  int saved_center_pending = window_center_pending;
+  BOOL saved_env_ready = looked_at_env_ready;
+  int saved_env_cached = looked_at_env_cached;
+  MBAppDelegate *saved_delegate = app_delegate;
+  MBWinSlot *s0 = win_slot_of(0);
+  NSWindow *saved_w0 = s0.win;
+  NSString *saved_slot_frame = s0.savedFrame;
+  NSRect saved_normal_rect = s0.normalFrame;
+  NSSize saved_normal_content = s0.normalContentSize;
+  BOOL saved_closing = s0.closing;
+  BOOL saved_fs_on = s0.fullScreenOn;
+  BOOL saved_fs_enter = s0.fullScreenEntering;
+  BOOL saved_fs_exit = s0.fullScreenExiting;
+  BOOL saved_hide_after_fs = s0.hideAfterFullScreenExit;
+  BOOL saved_revealing = s0.revealing;
+  double saved_reveal_until = s0.revealUntil;
+  int saved_cached_occ = s0.cachedOccVisible;
+  NSMutableArray *saved_obs = s0.observers;
+  NSString *saved_env_script = invar_getenv("INVAR_SCRIPT") ? @(invar_getenv("INVAR_SCRIPT")) : nil;
+  NSString *saved_env_window = invar_getenv("INVAR_WINDOW") ? @(invar_getenv("INVAR_WINDOW")) : nil;
+  NSString *saved_env_frame = invar_getenv("INVAR_FRAME") ? @(invar_getenv("INVAR_FRAME")) : nil;
+  NSString *saved_env_win = invar_getenv("INVAR_WIN") ? @(invar_getenv("INVAR_WIN")) : nil;
+  NSString *saved_primary_frame_key = [primary_frame_key_override copy];
+  NSString *saved_primary_state_key = [primary_state_key_override copy];
+
+  NSString *tag = NSUUID.UUID.UUIDString;
+  NSString *normalKey = [@"NSWindow Frame TestPrimary_" stringByAppendingString:tag];
+  NSString *stateKey = [@"MBWindowPlacement_TestPrimary_" stringByAppendingString:tag];
+  NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+  [ud removeObjectForKey:normalKey];
+  [ud removeObjectForKey:stateKey];
+
+  MbPlaceRect bounds[3] = {
+      {0, 0, 1920, 1080},
+      {-1312, 232, 1312, 848},
+      {-2392, -247, 1080, 1920},
+  };
+  MbPlaceRect works[3] = {
+      {0, 0, 1920, 1055},
+      {-1312, 232, 1312, 823},
+      {-2392, -247, 1080, 1895},
+  };
+
+  fake_in_bundle = YES;
+  embed_mode = 0;
+  window_held = NO;
+  window_shown = YES;
+  window_hidden = 0;
+  first_put_away = 0;
+  first_putting_away = 0;
+  mac_quitting = NO;
+  mac_terminated = NO;
+  put_away_at = 0;
+  window_center_pending = 0;
+  unsetenv("INVAR_SCRIPT");
+  unsetenv("INVAR_WINDOW");
+  unsetenv("INVAR_FRAME");
+  unsetenv("INVAR_WIN");
+  looked_at_env_ready = NO;
+  if (!app_delegate) app_delegate = [MBAppDelegate new];
+
+  MockPrimaryWindow *w = [[MockPrimaryWindow alloc] initWithContentRect:NSMakeRect(100, 100, 900, 720)
+                                                              styleMask:NSWindowStyleMaskTitled |
+                                                                        NSWindowStyleMaskClosable |
+                                                                        NSWindowStyleMaskResizable
+                                                                backing:NSBackingStoreBuffered
+                                                                  defer:NO];
+  w.releasedWhenClosed = NO;
+  w.alphaValue = 0.0;
+  w.ignoresMouseEvents = YES;
+  w.mockVisible = YES;
+  w.useMockScreenFrame = YES;
+  w.mockScreenFrame = NSMakeRect(-2392, -247, 1080, 1920);
+  s0.win = w;
+  s0.wid = 0;
+  s0.closing = NO;
+  s0.fullScreenOn = NO;
+  s0.fullScreenEntering = NO;
+  s0.fullScreenExiting = NO;
+  s0.hideAfterFullScreenExit = NO;
+  s0.savedFrame = nil;
+  s0.normalFrame = NSZeroRect;
+  s0.normalContentSize = NSZeroSize;
+  s0.observers = [NSMutableArray new];
+
+  // (a) Contrast with AppKit's setFrameFromString: on a tall negative-coordinate vertical monitor (diagnostic log only).
+  NSString *tallSaved = @"-2200 -100 800 1500 -2392 -247 1080 1920 ";
+  NSWindow *appkitWin = [[NSWindow alloc] initWithContentRect:NSMakeRect(100, 100, 900, 720)
+                                                    styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                                                              NSWindowStyleMaskResizable
+                                                      backing:NSBackingStoreBuffered
+                                                        defer:NO];
+  appkitWin.releasedWhenClosed = NO;
+  [appkitWin setFrameFromString:tallSaved];
+  BOOL appkitMatchesTall = NSEqualRects(appkitWin.frame, NSMakeRect(-2200, -100, 800, 1500));
+  NSLog(@"primary restore vs AppKit: saved=(-2200 -100 800 1500), AppKit got %@ (exact=%d)",
+        NSStringFromRect(appkitWin.frame), appkitMatchesTall);
+  [appkitWin orderOut:nil];
+  [appkitWin close];
+
+  mac_primary_reset_state(normalKey, stateKey);
+  [ud setObject:tallSaved forKey:normalKey];
+  int how = mac_primary_restore_window_with_screens(s0, bounds, works, 3, bounds[0], works[0], 0, 0, normalKey,
+                                                    stateKey);
+  CHECK(how == 1);
+  CHECK(NSEqualRects(w.frame, NSMakeRect(-2200, -100, 800, 1500)));
+  CHECK([s0.savedFrame isEqualToString:tallSaved]);
+  CHECK(primary_is_zoomed == NO && primary_written_init == YES);
+
+  // (b) 200ms debounce timer + synchronous flush on hide_window_safely (Cmd+W) + quit while hidden.
+  mac_primary_reset_state(normalKey, stateKey);
+  [ud removeObjectForKey:normalKey];
+  [ud removeObjectForKey:stateKey];
+  s0.savedFrame = nil;
+  [w setFrame:NSMakeRect(-1200, 300, 900, 650) display:NO];
+  w.mockScreenFrame = NSMakeRect(-1312, 232, 1312, 848);
+  mac_primary_schedule_save(s0);
+  CHECK([ud objectForKey:stateKey] == nil && [ud stringForKey:normalKey] == nil);
+  pump_until(^BOOL { return test_primary_state_n(ud, stateKey) != nil; }, 1.0);
+  CHECK([test_primary_state_n(ud, stateKey) hasPrefix:@"-1200 300 900 650 "]);
+  CHECK(test_primary_state_no_z(ud, stateKey));
+  CHECK([[ud stringForKey:normalKey] hasPrefix:@"-1200 300 900 650 "]);
+
+  [w setFrame:NSMakeRect(-1150, 310, 920, 660) display:NO];
+  mac_primary_schedule_save(s0);
+  CHECK([test_primary_state_n(ud, stateKey) hasPrefix:@"-1200 300 900 650 "]);  // still debounced
+  hide_window_safely(w, s0, YES);
+  NSString *flushed = test_primary_state_n(ud, stateKey);
+  CHECK([flushed hasPrefix:@"-1150 310 920 660 "]);
+  CHECK([[ud stringForKey:normalKey] isEqualToString:flushed]);
+  // Waiting past 200ms and quitting while hidden must not lose or overwrite the flushed frame.
+  [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.25]];
+  [app_delegate applicationWillTerminate:[NSNotification notificationWithName:NSApplicationWillTerminateNotification
+                                                                       object:NSApp]];
+  CHECK([test_primary_state_n(ud, stateKey) isEqualToString:flushed]);
+  CHECK([[ud stringForKey:normalKey] isEqualToString:flushed]);
+  mac_quitting = NO;
+  w.mockVisible = YES;
+  first_put_away = 0;
+  window_hidden = 0;
+
+  // (c) Zoom saves atomically inside stateKey without overwriting normal frame; unzoom removes "z" and updates "n".
+  w.mockZoomed = YES;
+  [w setFrame:NSMakeRect(-1312, 232, 1312, 823) display:NO];
+  mac_primary_flush(s0);
+  CHECK([test_primary_state_n(ud, stateKey) isEqualToString:flushed]);
+  CHECK([test_primary_state_z(ud, stateKey) hasPrefix:@"-1312 232 1312 823 "]);
+  CHECK([[ud stringForKey:normalKey] isEqualToString:flushed]);
+  // Restoring how==2 and quitting without moving/resizing (even if mockZoomed reports NO) preserves both fields.
+  NSString *savedZoom = test_primary_state_z(ud, stateKey);
+  w.mockZoomed = NO;
+  mac_primary_reset_state(normalKey, stateKey);
+  int howZoom = mac_primary_restore_window_with_screens(s0, bounds, works, 3, bounds[0], works[0], 0, 0, normalKey,
+                                                        stateKey);
+  CHECK(howZoom == 2 && NSEqualRects(w.frame, NSMakeRect(-1312, 232, 1312, 823)));
+  CHECK([s0.savedFrame isEqualToString:flushed]);
+  mac_primary_flush(s0);
+  CHECK([test_primary_state_n(ud, stateKey) isEqualToString:flushed]);
+  CHECK([test_primary_state_z(ud, stateKey) isEqualToString:savedZoom]);
+  // Unzooming to a new normal frame clears "z" and updates "n" atomically.
+  [w setFrame:NSMakeRect(-1100, 320, 880, 640) display:NO];
+  mac_primary_flush(s0);
+  CHECK([test_primary_state_n(ud, stateKey) hasPrefix:@"-1100 320 880 640 "]);
+  CHECK(test_primary_state_no_z(ud, stateKey));
+  CHECK([[ud stringForKey:normalKey] hasPrefix:@"-1100 320 880 640 "]);
+  NSString *normalBeforeGuards = test_primary_state_n(ud, stateKey);
+
+  // (d) State guards: full screen, transitions, hideAfterFullScreenExit, minimized, live resize, hidden, held.
+  [w setFrame:NSMakeRect(10, 10, 500, 400) display:NO];
+  s0.fullScreenOn = YES; mac_primary_flush(s0); s0.fullScreenOn = NO;
+  CHECK([test_primary_state_n(ud, stateKey) isEqualToString:normalBeforeGuards]);
+  s0.fullScreenEntering = YES; mac_primary_flush(s0); s0.fullScreenEntering = NO;
+  CHECK([test_primary_state_n(ud, stateKey) isEqualToString:normalBeforeGuards]);
+  s0.fullScreenExiting = YES; mac_primary_flush(s0); s0.fullScreenExiting = NO;
+  CHECK([test_primary_state_n(ud, stateKey) isEqualToString:normalBeforeGuards]);
+  s0.hideAfterFullScreenExit = YES; mac_primary_flush(s0); s0.hideAfterFullScreenExit = NO;
+  CHECK([test_primary_state_n(ud, stateKey) isEqualToString:normalBeforeGuards]);
+  w.mockFullScreen = YES; mac_primary_flush(s0); w.mockFullScreen = NO;
+  CHECK([test_primary_state_n(ud, stateKey) isEqualToString:normalBeforeGuards]);
+  w.mockMini = YES; mac_primary_flush(s0); w.mockMini = NO;
+  CHECK([test_primary_state_n(ud, stateKey) isEqualToString:normalBeforeGuards]);
+  w.mockInLiveResize = YES; mac_primary_flush(s0); w.mockInLiveResize = NO;
+  CHECK([test_primary_state_n(ud, stateKey) isEqualToString:normalBeforeGuards]);
+  w.mockVisible = NO; mac_primary_flush(s0); w.mockVisible = YES;
+  CHECK([test_primary_state_n(ud, stateKey) isEqualToString:normalBeforeGuards]);
+  first_put_away = 1; mac_primary_flush(s0); first_put_away = 0;
+  CHECK([test_primary_state_n(ud, stateKey) isEqualToString:normalBeforeGuards]);
+  window_hidden = 1; mac_primary_flush(s0); window_hidden = 0;
+  CHECK([test_primary_state_n(ud, stateKey) isEqualToString:normalBeforeGuards]);
+  window_held = YES; window_shown = NO; mac_primary_flush(s0); window_held = NO; window_shown = YES;
+  CHECK([test_primary_state_n(ud, stateKey) isEqualToString:normalBeforeGuards]);
+
+  // (e) Disconnected monitor fallback keeps original disk value until user manually moves/resizes.
+  [ud setObject:tallSaved forKey:normalKey];
+  [ud setObject:@{ @"n" : tallSaved } forKey:stateKey];
+  mac_primary_reset_state(normalKey, stateKey);
+  int howGone = mac_primary_restore_window_with_screens(s0, bounds, works, 1, bounds[0], works[0], 0, 0, normalKey,
+                                                        stateKey);
+  CHECK(howGone == 3);
+  CHECK(s0.savedFrame == nil);
+  CHECK(NSEqualRects(w.frame, NSMakeRect(560, 0, 800, 1055)));
+  mac_primary_flush(s0);
+  CHECK([test_primary_state_n(ud, stateKey) isEqualToString:tallSaved]);
+  // User manually moves window on fallback screen -> now persists the new frame.
+  [w setFrame:NSMakeRect(400, 120, 820, 700) display:NO];
+  w.mockScreenFrame = NSMakeRect(0, 0, 1920, 1080);
+  mac_primary_flush(s0);
+  CHECK([test_primary_state_n(ud, stateKey) hasPrefix:@"400 120 820 700 "]);
+  CHECK([[ud stringForKey:normalKey] hasPrefix:@"400 120 820 700 "]);
+
+  // (e2) Observer integration: stray move at fallback rect does not clobber; real move/resize/end-live-resize saves.
+  [ud setObject:tallSaved forKey:normalKey];
+  [ud setObject:@{ @"n" : tallSaved } forKey:stateKey];
+  mac_primary_reset_state(normalKey, stateKey);
+  mac_primary_install_observers(s0);
+  CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 1, bounds[0], works[0], 0, 0, normalKey,
+                                                stateKey) == 3);
+  [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidMoveNotification object:w];
+  [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.25]];
+  CHECK([test_primary_state_n(ud, stateKey) isEqualToString:tallSaved]);
+  [w setFrame:NSMakeRect(300, 150, 850, 680) display:NO];
+  [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidMoveNotification object:w];
+  pump_until(^BOOL { return [test_primary_state_n(ud, stateKey) hasPrefix:@"300 150 850 680 "]; }, 1.0);
+  CHECK([test_primary_state_n(ud, stateKey) hasPrefix:@"300 150 850 680 "]);
+  [w setFrame:NSMakeRect(300, 150, 910, 710) display:NO];
+  [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidResizeNotification object:w];
+  pump_until(^BOOL { return [test_primary_state_n(ud, stateKey) hasPrefix:@"300 150 910 710 "]; }, 1.0);
+  CHECK([test_primary_state_n(ud, stateKey) hasPrefix:@"300 150 910 710 "]);
+  [w setFrame:NSMakeRect(320, 160, 930, 720) display:NO];
+  [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidEndLiveResizeNotification object:w];
+  pump_until(^BOOL { return [test_primary_state_n(ud, stateKey) hasPrefix:@"320 160 930 720 "]; }, 1.0);
+  CHECK([test_primary_state_n(ud, stateKey) hasPrefix:@"320 160 930 720 "]);
+  for (id obs in s0.observers) [[NSNotificationCenter defaultCenter] removeObserver:obs];
+  [s0.observers removeAllObjects];
+
+  // (e3) Minimum size clamped to target screen work area on restore.
+  [ud setObject:tallSaved forKey:normalKey];
+  [ud setObject:@{ @"n" : tallSaved } forKey:stateKey];
+  mac_primary_reset_state(normalKey, stateKey);
+  MbPlaceRect small_b[1] = {{0, 0, 640, 480}};
+  MbPlaceRect small_w[1] = {{0, 0, 640, 455}};
+  CHECK(mac_primary_restore_window_with_screens(s0, small_b, small_w, 1, small_b[0], small_w[0], 900, 700, normalKey,
+                                                stateKey) == 3);
+  CHECK(NSEqualRects(w.frame, NSMakeRect(0, 0, 640, 455)));
+  w.contentMinSize = NSZeroSize;
+  w.minSize = NSZeroSize;
+
+  // (f) Corrupt / invalid / overflow frame strings and invalid double fallback safely return 0 without touching w.frame.
+  NSRect keepFrame = w.frame;
+  for (NSString *bad in @[ @"garbage", @"100 200 0 500", @"100 200 -50 500", @"nan 0 800 600",
+                           @"inf 0 800 600", @"-inf 0 800 600", @"100 200",
+                           @"1.5e308 0 1e308 100", @"1e308 0 1.7e308 1080" ]) {
+    [ud setObject:bad forKey:normalKey];
+    [ud removeObjectForKey:stateKey];
+    mac_primary_reset_state(normalKey, stateKey);
+    CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 3, bounds[0], works[0], 0, 0, normalKey,
+                                                  stateKey) == 0);
+    CHECK(NSEqualRects(w.frame, keepFrame));
+    CHECK([[ud stringForKey:normalKey] isEqualToString:bad]);
+    [ud setObject:@{ @"n" : bad } forKey:stateKey];
+    mac_primary_reset_state(normalKey, stateKey);
+    CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 3, bounds[0], works[0], 0, 0, normalKey,
+                                                  stateKey) == 0);
+    CHECK(NSEqualRects(w.frame, keepFrame));
+    CHECK([test_primary_state_n(ud, stateKey) isEqualToString:bad]);
+  }
+  // Non-dict or typed-wrong stateKey is ignored without crashing and never mixes in legacy normalKey.
+  [ud setObject:tallSaved forKey:normalKey];
+  for (id badState in @[ @"garbage", @{}, @{ @"n" : @123, @"z" : @[ @1 ] } ]) {
+    [ud setObject:badState forKey:stateKey];
+    mac_primary_reset_state(normalKey, stateKey);
+    CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 3, bounds[0], works[0], 0, 0, normalKey,
+                                                  stateKey) == 0);
+    CHECK(NSEqualRects(w.frame, keepFrame));
+  }
+  // Partial corrupt dicts: invalid "n" with valid "z" restores how == 2 without leaking bad normal;
+  // valid "n" with non-string "z" restores how == 1; moving after corrupt stateKey heals defaults cleanly.
+  NSString *validZOn0 = @"0 0 1920 1055 0 0 1920 1080 ";
+  [ud setObject:@{ @"n" : @"garbage", @"z" : validZOn0 } forKey:stateKey];
+  mac_primary_reset_state(normalKey, stateKey);
+  CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 3, bounds[0], works[0], 0, 0, normalKey,
+                                                stateKey) == 2);
+  CHECK(s0.savedFrame == nil && primary_written_normal == nil);
+  [ud setObject:@{ @"n" : tallSaved, @"z" : @123 } forKey:stateKey];
+  mac_primary_reset_state(normalKey, stateKey);
+  CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 3, bounds[0], works[0], 0, 0, normalKey,
+                                                stateKey) == 1);
+  CHECK(NSEqualRects(w.frame, NSMakeRect(-2200, -100, 800, 1500)));
+  [ud setObject:@"garbage" forKey:stateKey];
+  [w setFrame:keepFrame display:NO];
+  mac_primary_reset_state(normalKey, stateKey);
+  CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 3, bounds[0], works[0], 0, 0, normalKey,
+                                                stateKey) == 0);
+  [w setFrame:NSMakeRect(260, 180, 840, 620) display:NO];
+  mac_primary_flush(s0);
+  CHECK([test_primary_state_n(ud, stateKey) hasPrefix:@"260 180 840 620 "]);
+  CHECK(test_primary_state_no_z(ud, stateKey));
+  [w setFrame:keepFrame display:NO];
+  [ud setObject:tallSaved forKey:normalKey];
+  [ud setObject:@{ @"n" : tallSaved } forKey:stateKey];
+  mac_primary_reset_state(normalKey, stateKey);
+  CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 1, (MbPlaceRect){0, 0, 0, 0},
+                                                (MbPlaceRect){0, 0, 0, 0}, 0, 0, normalKey, stateKey) == 0);
+  CHECK(NSEqualRects(w.frame, keepFrame));
+  mac_primary_flush(s0);
+  CHECK([test_primary_state_n(ud, stateKey) isEqualToString:tallSaved]);
+
+  // (g) Non-persistent runs (!in_bundle, INVAR_SCRIPT, INVAR_WINDOW, embed_mode, INVAR_FRAME=none, INVAR_WIN) never read/write.
+  [ud setObject:tallSaved forKey:normalKey];
+  [ud setObject:@{ @"n" : tallSaved } forKey:stateKey];
+  for (int mode = 0; mode < 6; mode++) {
+    fake_in_bundle = (mode != 0);
+    embed_mode = (mode == 3) ? 1 : 0;
+    if (mode == 1) setenv("INVAR_SCRIPT", "/tmp/none", 1);
+    else unsetenv("INVAR_SCRIPT");
+    if (mode == 2) setenv("INVAR_WINDOW", "1", 1);
+    else unsetenv("INVAR_WINDOW");
+    if (mode == 4) setenv("INVAR_FRAME", "none", 1);
+    else unsetenv("INVAR_FRAME");
+    if (mode == 5) setenv("INVAR_WIN", "800x600", 1);
+    else unsetenv("INVAR_WIN");
+    looked_at_env_ready = NO;
+    mac_primary_reset_state(normalKey, stateKey);
+    CHECK(!mac_primary_persistent());
+    CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 3, bounds[0], works[0], 0, 0, normalKey,
+                                                  stateKey) == 0);
+    CHECK(NSEqualRects(w.frame, keepFrame));
+    [w setFrame:NSMakeRect(50, 50, 600, 400) display:NO];
+    mac_primary_schedule_save(s0);
+    mac_primary_flush(s0);
+    CHECK([test_primary_state_n(ud, stateKey) isEqualToString:tallSaved]);
+    CHECK(test_primary_state_no_z(ud, stateKey));
+    CHECK([[ud stringForKey:normalKey] isEqualToString:tallSaved]);
+    [w setFrame:keepFrame display:NO];
+  }
+  unsetenv("INVAR_SCRIPT");
+  unsetenv("INVAR_WINDOW");
+  unsetenv("INVAR_FRAME");
+  unsetenv("INVAR_WIN");
+  fake_in_bundle = YES;
+  embed_mode = 0;
+  looked_at_env_ready = NO;
+
+  // (i) R1 regression 1: Real MBWindow how==2 -> real [w zoom:nil] restores exact normal frame (same-screen & cross-screen).
+  NSScreen *realScr = NSScreen.screens.firstObject ?: NSScreen.mainScreen;
+  if (realScr) {
+    NSRect rb = realScr.frame;
+    NSRect rw = realScr.visibleFrame;
+    MBWindow *realWin = [[MBWindow alloc] initWithContentRect:NSMakeRect(NSMinX(rw) + 80, NSMinY(rw) + 60, 500, 360)
+                                                    styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                                                              NSWindowStyleMaskResizable
+                                                      backing:NSBackingStoreBuffered
+                                                        defer:NO];
+    realWin.releasedWhenClosed = NO;
+    realWin.alphaValue = 0.0;
+    realWin.ignoresMouseEvents = YES;
+    realWin.delegate = app_delegate;
+    s0.win = realWin;
+    s0.wid = 0;
+    s0.savedFrame = nil;
+    s0.closing = NO;
+    s0.fullScreenOn = NO;
+    s0.fullScreenEntering = NO;
+    s0.fullScreenExiting = NO;
+    s0.hideAfterFullScreenExit = NO;
+    NSRect origNormal = NSMakeRect(round(NSMinX(rw) + 90), round(NSMinY(rw) + 70), 520, 380);
+    NSString *rnStr = [NSString stringWithFormat:@"%.0f %.0f %.0f %.0f %.0f %.0f %.0f %.0f ",
+                                                 origNormal.origin.x, origNormal.origin.y, origNormal.size.width,
+                                                 origNormal.size.height, rb.origin.x, rb.origin.y, rb.size.width,
+                                                 rb.size.height];
+    NSString *rzStr = [NSString stringWithFormat:@"%.0f %.0f %.0f %.0f %.0f %.0f %.0f %.0f ",
+                                                 rw.origin.x, rw.origin.y, rw.size.width, rw.size.height,
+                                                 rb.origin.x, rb.origin.y, rb.size.width, rb.size.height];
+    MbPlaceRect rbounds[2] = {mac_place_rect(rb), {-2392, -247, 1080, 1920}};
+    MbPlaceRect rworks[2] = {mac_place_rect(rw), {-2392, -247, 1080, 1895}};
+    // Same-screen N and Z:
+    [ud setObject:rnStr forKey:normalKey];
+    [ud setObject:@{ @"n" : rnStr, @"z" : rzStr } forKey:stateKey];
+    mac_primary_reset_state(normalKey, stateKey);
+    CHECK(mac_primary_restore_window_with_screens(s0, rbounds, rworks, 1, rbounds[0], rworks[0], 0, 0, normalKey,
+                                                  stateKey) == 2);
+    CHECK(NSEqualRects(realWin.frame, rw) && primary_zoom_restore_normal == YES);
+    [realWin orderBack:nil];
+    [realWin zoom:nil];
+    pump_until(^BOOL { return !realWin.isZoomed && NSEqualRects(realWin.frame, origNormal); }, 1.5);
+    CHECK(!realWin.isZoomed && NSEqualRects(realWin.frame, origNormal));
+    mac_primary_flush(s0);
+    NSString *wantPrefix = [NSString stringWithFormat:@"%.0f %.0f %.0f %.0f ", origNormal.origin.x, origNormal.origin.y,
+                                                      origNormal.size.width, origNormal.size.height];
+    CHECK([test_primary_state_n(ud, stateKey) hasPrefix:wantPrefix]);
+    CHECK(test_primary_state_no_z(ud, stateKey));
+    // Re-zoom round-trip works natively after primary_zoom_restore_normal cleared:
+    [realWin zoom:nil];
+    pump_until(^BOOL { return realWin.isZoomed; }, 1.5);
+    CHECK(realWin.isZoomed);
+    [realWin zoom:nil];
+    pump_until(^BOOL { return !realWin.isZoomed && NSEqualRects(realWin.frame, origNormal); }, 1.5);
+    CHECK(!realWin.isZoomed && NSEqualRects(realWin.frame, origNormal));
+    [realWin orderOut:nil];
+
+    // Cross-screen N (screen 1) and Z (real screen 0): real MBWindow + same-frame mb_host_window_set_frame(0, ...)
+    // must keep primary_zoom_restore_normal intact so native [realWin zoom:nil] restores exact N on screen 1.
+    NSRect crossTarget = (NSScreen.screens.count > 1)
+                             ? NSMakeRect(round(NSMinX(NSScreen.screens[1].visibleFrame) + 60),
+                                          round(NSMinY(NSScreen.screens[1].visibleFrame) + 60),
+                                          fmin(640.0, NSScreen.screens[1].visibleFrame.size.width - 120.0),
+                                          fmin(480.0, NSScreen.screens[1].visibleFrame.size.height - 120.0))
+                             : NSMakeRect(-2200, -100, 800, 1500);
+    NSRect crossBounds = (NSScreen.screens.count > 1) ? NSScreen.screens[1].frame : NSMakeRect(-2392, -247, 1080, 1920);
+    NSRect crossWork = (NSScreen.screens.count > 1) ? NSScreen.screens[1].visibleFrame : NSMakeRect(-2392, -247, 1080, 1895);
+    MbPlaceRect xbounds[2] = {mac_place_rect(rb), mac_place_rect(crossBounds)};
+    MbPlaceRect xworks[2] = {mac_place_rect(rw), mac_place_rect(crossWork)};
+    NSString *crossN = [NSString stringWithFormat:@"%.0f %.0f %.0f %.0f %.0f %.0f %.0f %.0f ",
+                                                  crossTarget.origin.x, crossTarget.origin.y, crossTarget.size.width,
+                                                  crossTarget.size.height, crossBounds.origin.x, crossBounds.origin.y,
+                                                  crossBounds.size.width, crossBounds.size.height];
+    [ud setObject:crossN forKey:normalKey];
+    [ud setObject:@{ @"n" : crossN, @"z" : rzStr } forKey:stateKey];
+    mac_primary_reset_state(normalKey, stateKey);
+    CHECK(mac_primary_restore_window_with_screens(s0, xbounds, xworks, 2, xbounds[0], xworks[0], 0, 0, normalKey,
+                                                  stateKey) == 2);
+    CHECK(NSEqualRects(s0.normalFrame, crossTarget) && primary_zoom_restore_normal == YES);
+    [realWin orderBack:nil];
+    // Re-applying the exact same zoomed frame via mb_host_window_set_frame(0, ...) must NOT clear restore flag.
+    NSRect tlZoom = cocoa_to_top_left(realWin.frame);
+    mb_host_window_set_frame(0, tlZoom.origin.x, tlZoom.origin.y, tlZoom.size.width, tlZoom.size.height);
+    CHECK(primary_preserve_unmoved == YES && primary_zoom_restore_normal == YES);
+    if (NSScreen.screens.count > 1) {
+      [realWin zoom:nil];
+      pump_until(^BOOL { return !realWin.isZoomed && NSEqualRects(realWin.frame, crossTarget); }, 1.5);
+      CHECK(!realWin.isZoomed && NSEqualRects(realWin.frame, crossTarget));
+      mac_primary_flush(s0);
+      NSString *crossPrefix = [NSString stringWithFormat:@"%.0f %.0f %.0f %.0f ", crossTarget.origin.x,
+                                                         crossTarget.origin.y, crossTarget.size.width,
+                                                         crossTarget.size.height];
+      CHECK([test_primary_state_n(ud, stateKey) hasPrefix:crossPrefix]);
+      CHECK(test_primary_state_no_z(ud, stateKey));
+    } else {
+      [w setFrame:rw display:NO];
+      w.mockVisible = NO;
+      w.mockZoomed = YES;
+      s0.win = w;
+      BOOL allowDefault = mac_primary_should_zoom_with_screens(s0, w, NSInsetRect(rw, 20, 20), xbounds, xworks, 2,
+                                                               xbounds[0], xworks[0]);
+      CHECK(allowDefault == NO && NSEqualRects(w.frame, crossTarget));
+      CHECK(primary_zoom_restore_normal == NO);
+      s0.win = realWin;
+    }
+    [realWin orderOut:nil];
+
+    // Oversized offline N whose clamped normalFrame equals rw: single [realWin zoom:nil] must unzoom immediately.
+    NSString *hugeOfflineN = @"4000 300 4000 3000 4000 0 4000 3000 ";
+    [ud setObject:hugeOfflineN forKey:normalKey];
+    [ud setObject:@{ @"n" : hugeOfflineN, @"z" : rzStr } forKey:stateKey];
+    mac_primary_reset_state(normalKey, stateKey);
+    CHECK(mac_primary_restore_window_with_screens(s0, rbounds, rworks, 1, rbounds[0], rworks[0], 0, 0, normalKey,
+                                                  stateKey) == 2);
+    CHECK(NSEqualRects(s0.normalFrame, rw) && NSEqualRects(realWin.frame, rw));
+    [realWin orderBack:nil];
+    [realWin zoom:nil];
+    pump_until(^BOOL { return !realWin.isZoomed; }, 1.5);
+    CHECK(!realWin.isZoomed && !NSEqualRects(realWin.frame, rw));
+    mac_primary_flush(s0);
+    CHECK(test_primary_state_no_z(ud, stateKey));
+    [realWin orderOut:nil];
+    [realWin close];
+  }
+
+  // (j) R1 regression 2: First launch (how==0) direct Zoom persists both initial normal N and zoomed Z.
+  s0.win = w;
+  s0.savedFrame = nil;
+  w.mockVisible = YES;
+  w.mockZoomed = NO;
+  w.mockScreenFrame = NSMakeRect(0, 0, 1920, 1080);
+  [ud removeObjectForKey:normalKey];
+  [ud removeObjectForKey:stateKey];
+  [w setFrame:NSMakeRect(200, 180, 900, 700) display:NO];
+  mac_primary_reset_state(normalKey, stateKey);
+  CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 3, bounds[0], works[0], 0, 0, normalKey,
+                                                stateKey) == 0);
+  mac_primary_capture_initial_normal(s0);
+  CHECK([primary_initial_normal_frame hasPrefix:@"200 180 900 700 "]);
+  CHECK([ud objectForKey:stateKey] == nil && [ud stringForKey:normalKey] == nil);
+  w.mockZoomed = YES;
+  [w setFrame:NSMakeRect(0, 0, 1920, 1055) display:NO];
+  mac_primary_flush(s0);
+  CHECK([test_primary_state_n(ud, stateKey) hasPrefix:@"200 180 900 700 "]);
+  CHECK([test_primary_state_z(ud, stateKey) hasPrefix:@"0 0 1920 1055 "]);
+  CHECK([[ud stringForKey:normalKey] hasPrefix:@"200 180 900 700 "]);
+
+  // (k) R1 regression 3: True debounced sampling (multi-step tiling intermediate frame does not pollute N).
+  w.mockZoomed = NO;
+  s0.savedFrame = nil;
+  [ud setObject:tallSaved forKey:normalKey];
+  [ud setObject:@{ @"n" : tallSaved } forKey:stateKey];
+  mac_primary_reset_state(normalKey, stateKey);
+  CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 3, bounds[0], works[0], 0, 0, normalKey,
+                                                stateKey) == 1);
+  // Step 1: intermediate resize to full screen size (not yet zoomed).
+  [w setFrame:NSMakeRect(-2200, -100, 1080, 1895) display:NO];
+  mac_primary_schedule_save(s0);
+  // Step 2: final move to origin with isZoomed == YES within same debounce window.
+  w.mockZoomed = YES;
+  [w setFrame:NSMakeRect(-2392, -247, 1080, 1895) display:NO];
+  mac_primary_schedule_save(s0);
+  pump_until(^BOOL { return test_primary_state_z(ud, stateKey) != nil; }, 1.0);
+  CHECK([test_primary_state_n(ud, stateKey) isEqualToString:tallSaved]);
+  CHECK([test_primary_state_z(ud, stateKey) hasPrefix:@"-2392 -247 1080 1895 "]);
+
+  // (l) R1 regression 4: Offline Z with online N (how==1) and offline Z only (how==0) preserve Z until moved.
+  NSString *offlineZ = @"4000 0 2560 1415 4000 0 2560 1440 ";
+  [ud setObject:tallSaved forKey:normalKey];
+  [ud setObject:@{ @"n" : tallSaved, @"z" : offlineZ } forKey:stateKey];
+  w.mockZoomed = NO;
+  mac_primary_reset_state(normalKey, stateKey);
+  CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 3, bounds[0], works[0], 0, 0, normalKey,
+                                                stateKey) == 1);
+  CHECK(primary_preserve_unmoved == YES);
+  mac_primary_flush(s0);
+  CHECK([test_primary_state_n(ud, stateKey) isEqualToString:tallSaved]);
+  CHECK([test_primary_state_z(ud, stateKey) isEqualToString:offlineZ]);
+  w.mockVisible = NO;
+  mac_primary_flush(s0);
+  CHECK([test_primary_state_z(ud, stateKey) isEqualToString:offlineZ]);
+  w.mockVisible = YES;
+  [w setFrame:NSMakeRect(-2100, -50, 820, 1400) display:NO];
+  mac_primary_flush(s0);
+  CHECK([test_primary_state_n(ud, stateKey) hasPrefix:@"-2100 -50 820 1400 "]);
+  CHECK(test_primary_state_no_z(ud, stateKey));
+
+  [ud removeObjectForKey:normalKey];
+  [ud setObject:@{ @"z" : offlineZ } forKey:stateKey];
+  s0.savedFrame = nil;
+  mac_primary_reset_state(normalKey, stateKey);
+  CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 3, bounds[0], works[0], 0, 0, normalKey,
+                                                stateKey) == 0);
+  CHECK(primary_preserve_unmoved == YES);
+  mac_primary_flush(s0);
+  CHECK([test_primary_state_z(ud, stateKey) isEqualToString:offlineZ]);
+  [w setFrame:NSMakeRect(-2050, -40, 830, 1300) display:NO];
+  mac_primary_flush(s0);
+  CHECK([test_primary_state_n(ud, stateKey) hasPrefix:@"-2050 -40 830 1300 "]);
+  CHECK(test_primary_state_no_z(ud, stateKey));
+
+  // (m) R1 regression 5: Work-area change flips isZoomed 1->0 while frame unchanged -> preserves N and Z.
+  [ud setObject:tallSaved forKey:normalKey];
+  [ud setObject:@{ @"n" : tallSaved } forKey:stateKey];
+  mac_primary_reset_state(normalKey, stateKey);
+  CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 3, bounds[0], works[0], 0, 0, normalKey,
+                                                stateKey) == 1);
+  w.mockZoomed = YES;
+  [w setFrame:NSMakeRect(-2392, -247, 1080, 1895) display:NO];
+  mac_primary_flush(s0);
+  NSString *zSavedM = test_primary_state_z(ud, stateKey);
+  CHECK(zSavedM.length > 0 && [test_primary_state_n(ud, stateKey) isEqualToString:tallSaved]);
+  w.mockZoomed = NO;  // frame unchanged!
+  mac_primary_flush(s0);
+  CHECK([test_primary_state_n(ud, stateKey) isEqualToString:tallSaved]);
+  CHECK([test_primary_state_z(ud, stateKey) isEqualToString:zSavedM]);
+
+  // (n) R1 regression 6: window_center_pending startup keeps saved normal size (never zoomed size) & protects N/Z.
+  if (realScr) {
+    NSRect rb = realScr.frame;
+    NSRect rw = realScr.visibleFrame;
+    NSString *savedSizeN = @"100 100 1100 700 0 0 1920 1080 ";
+    NSString *zOnReal = [NSString stringWithFormat:@"%.0f %.0f %.0f %.0f %.0f %.0f %.0f %.0f ",
+                                                   rw.origin.x, rw.origin.y, rw.size.width, rw.size.height,
+                                                   rb.origin.x, rb.origin.y, rb.size.width, rb.size.height];
+    [ud setObject:savedSizeN forKey:normalKey];
+    [ud setObject:@{ @"n" : savedSizeN, @"z" : zOnReal } forKey:stateKey];
+    [w setFrame:NSMakeRect(0, 0, 700, 500) display:NO];
+    mac_primary_reset_state(normalKey, stateKey);
+    window_center_pending = 1;
+    CHECK(mac_primary_prepare_startup(s0, 0, 0) == 0);
+    CHECK(window_center_pending == 0);
+    NSScreen *fbScr = mac_place_fallback_screen() ?: realScr;
+    NSRect fbW = fbScr.visibleFrame;
+    CHECK(NSEqualSizes(w.frame.size, NSMakeSize(fmin(1100.0, fbW.size.width), fmin(700.0, fbW.size.height))));
+    CHECK(primary_preserve_unmoved == YES);
+    mac_primary_flush(s0);
+    CHECK([test_primary_state_n(ud, stateKey) isEqualToString:savedSizeN]);
+    CHECK([test_primary_state_z(ud, stateKey) isEqualToString:zOnReal]);
+    // Manual move after window_center_pending clears preserve protection and updates prefs.
+    [w setFrame:NSMakeRect(NSMinX(w.frame) + 50, NSMinY(w.frame) + 40, 720, 520) display:NO];
+    mac_primary_flush(s0);
+    CHECK(primary_preserve_unmoved == NO);
+    CHECK(![test_primary_state_n(ud, stateKey) isEqualToString:savedSizeN]);
+    CHECK(test_primary_state_no_z(ud, stateKey));
+  }
+  // Pending 200ms debounce timer flushes cleanly on applicationWillHide: (Cmd+H).
+  [ud removeObjectForKey:normalKey];
+  [ud removeObjectForKey:stateKey];
+  s0.savedFrame = nil;
+  w.mockVisible = YES;
+  w.mockZoomed = NO;
+  mac_primary_reset_state(normalKey, stateKey);
+  [w setFrame:NSMakeRect(333, 244, 860, 630) display:NO];
+  mac_primary_schedule_save(s0);
+  CHECK([ud objectForKey:stateKey] == nil && [ud stringForKey:normalKey] == nil);
+  [app_delegate applicationWillHide:[NSNotification notificationWithName:NSApplicationWillHideNotification
+                                                                  object:NSApp]];
+  CHECK([test_primary_state_n(ud, stateKey) hasPrefix:@"333 244 860 630 "]);
+  CHECK([[ud stringForKey:normalKey] hasPrefix:@"333 244 860 630 "]);
+  // Under how==3, programmatic mb_host_window_set_frame(0, ...) and mb_host_window_center() keep protection.
+  [ud setObject:tallSaved forKey:normalKey];
+  [ud setObject:@{ @"n" : tallSaved } forKey:stateKey];
+  mac_primary_reset_state(normalKey, stateKey);
+  CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 1, bounds[0], works[0], 0, 0, normalKey,
+                                                stateKey) == 3);
+  CHECK(primary_preserve_unmoved == YES);
+  mb_host_window_set_frame(0, 120, 140, 810, 620);
+  CHECK(primary_preserve_unmoved == YES);
+  mac_primary_flush(s0);
+  CHECK([test_primary_state_n(ud, stateKey) isEqualToString:tallSaved]);
+  mb_host_window_center();
+  CHECK(primary_preserve_unmoved == YES);
+  mac_primary_flush(s0);
+  CHECK([test_primary_state_n(ud, stateKey) isEqualToString:tallSaved]);
+  // Manual move away from new fallback baseline persists.
+  [w setFrame:NSMakeRect(NSMinX(w.frame) + 40, NSMinY(w.frame) + 30, 810, 620) display:NO];
+  mac_primary_flush(s0);
+  CHECK(![test_primary_state_n(ud, stateKey) isEqualToString:tallSaved]);
+
+  // (o) R1 regression 7: Real mb_host_window_hide() flushes newly moved visible frame before setting window_hidden=1.
+  [ud removeObjectForKey:normalKey];
+  [ud removeObjectForKey:stateKey];
+  s0.savedFrame = nil;
+  window_hidden = 0;
+  w.mockVisible = YES;
+  w.mockZoomed = NO;
+  mac_primary_reset_state(normalKey, stateKey);
+  [w setFrame:NSMakeRect(222, 233, 840, 610) display:NO];
+  mb_host_window_hide();
+  CHECK(window_hidden == 1);
+  CHECK([test_primary_state_n(ud, stateKey) hasPrefix:@"222 233 840 610 "]);
+  CHECK([[ud stringForKey:normalKey] hasPrefix:@"222 233 840 610 "]);
+  window_hidden = 0;
+  w.mockVisible = YES;
+
+  // (p) Blocking #1 regression: runtime external monitor disconnect preserves saved external frame.
+  // Order 1: AppKit moves window onto screen 0 and schedules save, then DidChangeScreenParameters arrives.
+  s0.win = w;
+  s0.savedFrame = nil;
+  w.mockVisible = YES;
+  w.mockZoomed = NO;
+  w.minSize = NSZeroSize;
+  w.maxSize = NSMakeSize(FLT_MAX, FLT_MAX);
+  w.mockScreenFrame = NSMakeRect(-2392, -247, 1080, 1920);
+  [ud setObject:tallSaved forKey:normalKey];
+  [ud setObject:@{ @"n" : tallSaved } forKey:stateKey];
+  mac_primary_reset_state(normalKey, stateKey);
+  CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 3, bounds[0], works[0], 0, 0, normalKey,
+                                                stateKey) == 1);
+  CHECK(primary_preserve_unmoved == NO);
+  [w setFrame:NSMakeRect(560, 0, 800, 1055) display:NO];
+  w.mockScreenFrame = NSMakeRect(0, 0, 1920, 1080);
+  mac_primary_schedule_save(s0);
+  mac_primary_handle_screen_parameters_changed_with_screens(s0, bounds, works, 1);
+  CHECK(primary_save_timer == nil);
+  CHECK(primary_preserve_unmoved == YES);
+  [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.28]];
+  mac_primary_flush(s0);
+  CHECK([test_primary_state_n(ud, stateKey) isEqualToString:tallSaved]);
+  // Reconnecting screen 2 on relaunch restores the exact original external monitor frame.
+  mac_primary_reset_state(normalKey, stateKey);
+  CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 3, bounds[0], works[0], 0, 0, normalKey,
+                                                stateKey) == 1);
+  CHECK(NSEqualRects(w.frame, NSMakeRect(-2200, -100, 800, 1500)));
+
+  // Order 2: DidChangeScreenParameters arrives while w.frame is still on offline screen 2, followed by 2-step move.
+  CHECK(primary_preserve_unmoved == NO);
+  mac_primary_handle_screen_parameters_changed_with_screens(s0, bounds, works, 1);
+  CHECK(primary_preserve_unmoved == YES && primary_awaiting_relocation == YES);
+  // Step 1: intermediate resize at offline coordinates.
+  [w setFrame:NSMakeRect(-2200, -100, 800, 1055) display:NO];
+  mac_primary_schedule_save(s0);
+  CHECK(primary_awaiting_relocation == YES && primary_save_timer == nil);
+  // Step 2: relocate onto built-in screen 0.
+  [w setFrame:NSMakeRect(560, 0, 800, 1055) display:NO];
+  w.mockScreenFrame = NSMakeRect(0, 0, 1920, 1080);
+  mac_primary_schedule_save(s0);
+  CHECK(primary_awaiting_relocation == NO && primary_preserve_unmoved == YES && primary_save_timer == nil);
+  [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.28]];
+  mac_primary_flush(s0);
+  CHECK([test_primary_state_n(ud, stateKey) isEqualToString:tallSaved]);
+  // Explicit user drag after relocation clears protection and persists new frame.
+  [w setFrame:NSMakeRect(420, 110, 820, 700) display:NO];
+  mac_primary_flush(s0);
+  CHECK(primary_preserve_unmoved == NO);
+  CHECK([test_primary_state_n(ud, stateKey) hasPrefix:@"420 110 820 700 "]);
+
+  // (q) Blocking #2 regression: cross-screen Zoom restore re-checks live screens before unzooming.
+  // Screen B (index 0) holds Z; screen A (index 1) holds N.
+  MbPlaceRect baBounds[2] = {{0, 0, 1920, 1080}, {-2392, -247, 1080, 1920}};
+  MbPlaceRect baWorks[2] = {{0, 0, 1920, 1055}, {-2392, -247, 1080, 1895}};
+  NSString *zOnB = @"0 0 1920 1055 0 0 1920 1080 ";
+  [ud setObject:tallSaved forKey:normalKey];
+  [ud setObject:@{ @"n" : tallSaved, @"z" : zOnB } forKey:stateKey];
+  w.mockVisible = NO;
+  w.mockZoomed = YES;
+  w.mockScreenFrame = NSMakeRect(0, 0, 1920, 1080);
+  mac_primary_reset_state(normalKey, stateKey);
+  CHECK(mac_primary_restore_window_with_screens(s0, baBounds, baWorks, 2, baBounds[0], baWorks[0], 0, 0, normalKey,
+                                                stateKey) == 2);
+  CHECK(NSEqualRects(w.frame, NSMakeRect(0, 0, 1920, 1055)));
+  CHECK(primary_zoom_restore_normal == YES);
+  // Case 1: screen A unplugged while window stays zoomed on screen B.
+  mac_primary_handle_screen_parameters_changed_with_screens(s0, baBounds, baWorks, 1);
+  CHECK(primary_zoom_restore_normal == YES && primary_awaiting_relocation == YES);
+  BOOL allowUnzoomOffline = mac_primary_should_zoom_with_screens(
+      s0, w, NSInsetRect(NSMakeRect(0, 0, 1920, 1055), 20, 20), baBounds, baWorks, 1, baBounds[0], baWorks[0]);
+  CHECK(allowUnzoomOffline == NO && primary_awaiting_relocation == NO);
+  CHECK(NSEqualRects(w.frame, NSMakeRect(560, 0, 800, 1055)));
+  CHECK(test_primary_state_no_z(ud, stateKey));
+  CHECK([test_primary_state_n(ud, stateKey) isEqualToString:tallSaved]);
+  CHECK(primary_is_zoomed == NO && primary_zoom_restore_normal == NO && primary_preserve_unmoved == YES);
+  w.mockVisible = YES;
+  mac_primary_flush(s0);
+  CHECK([test_primary_state_n(ud, stateKey) isEqualToString:tallSaved]);
+  // Explicit user drag after fallback unzoom updates stateKey.
+  w.mockZoomed = NO;
+  [w setFrame:NSMakeRect(300, 120, 820, 700) display:NO];
+  mac_primary_flush(s0);
+  CHECK(primary_preserve_unmoved == NO);
+  CHECK([test_primary_state_n(ud, stateKey) hasPrefix:@"300 120 820 700 "]);
+  CHECK(test_primary_state_no_z(ud, stateKey));
+
+  // Case 2: screen A remains online, but its work area shrinks -> unzoom re-clamps inside live visibleFrame.
+  MbPlaceRect shrunkBounds[2] = {{0, 0, 1920, 1080}, {-2392, -247, 1080, 1000}};
+  MbPlaceRect shrunkWorks[2] = {{0, 0, 1920, 1055}, {-2392, -247, 1080, 975}};
+  [ud setObject:tallSaved forKey:normalKey];
+  [ud setObject:@{ @"n" : tallSaved, @"z" : zOnB } forKey:stateKey];
+  w.mockVisible = NO;
+  w.mockZoomed = YES;
+  w.mockScreenFrame = NSMakeRect(0, 0, 1920, 1080);
+  mac_primary_reset_state(normalKey, stateKey);
+  CHECK(mac_primary_restore_window_with_screens(s0, baBounds, baWorks, 2, baBounds[0], baWorks[0], 0, 0, normalKey,
+                                                stateKey) == 2);
+  BOOL allowUnzoomShrunk = mac_primary_should_zoom_with_screens(
+      s0, w, NSInsetRect(NSMakeRect(0, 0, 1920, 1055), 20, 20), shrunkBounds, shrunkWorks, 2, shrunkBounds[0],
+      shrunkWorks[0]);
+  CHECK(allowUnzoomShrunk == NO);
+  CHECK(NSEqualRects(w.frame, NSMakeRect(-2200, -247, 800, 975)));
+  CHECK(primary_zoom_restore_normal == NO);
+  w.mockVisible = YES;
+
+  // (r) Polish #1 regression: huge finite saved size (1e100) is clamped before setFrame: on window_center_pending.
+  if (realScr) {
+    NSString *hugeFiniteN = @"0 0 1e100 600 0 0 1920 1080 ";
+    [ud setObject:hugeFiniteN forKey:normalKey];
+    [ud setObject:@{ @"n" : hugeFiniteN } forKey:stateKey];
+    [w setFrame:NSMakeRect(100, 100, 700, 500) display:NO];
+    w.maxSetFrameWidth = 0;
+    w.mockZoomed = NO;
+    mac_primary_reset_state(normalKey, stateKey);
+    window_center_pending = 1;
+    CHECK(mac_primary_prepare_startup(s0, 0, 0) == 0);
+    CHECK(window_center_pending == 0);
+    NSScreen *fbScr = mac_place_fallback_screen() ?: realScr;
+    NSRect fbW = fbScr.visibleFrame;
+    CHECK(w.maxSetFrameWidth <= fbW.size.width + 0.5);
+    CHECK(NSEqualSizes(w.frame.size, NSMakeSize(fbW.size.width, fmin(600.0, fbW.size.height))));
+    CHECK(fabs(NSMidX(w.frame) - NSMidX(fbW)) <= 1.0);
+    CHECK(fabs(NSMidY(w.frame) - NSMidY(fbW)) <= 1.0);
+  }
+
+  // (s) Polish #2 regression: offline zoomed key alone (no normal key) centers on fallback screen and preserves key.
+  [ud removeObjectForKey:normalKey];
+  [ud setObject:@{ @"z" : offlineZ } forKey:stateKey];
+  s0.savedFrame = nil;
+  w.mockZoomed = NO;
+  [w setFrame:NSMakeRect(120, 120, 900, 720) display:NO];
+  mac_primary_reset_state(normalKey, stateKey);
+  CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 3, bounds[0], works[0], 0, 0, normalKey,
+                                                stateKey) == 0);
+  CHECK(NSEqualRects(w.frame, NSMakeRect(510, 168, 900, 720)));
+  CHECK(primary_preserve_unmoved == YES);
+  mac_primary_flush(s0);
+  CHECK([test_primary_state_z(ud, stateKey) isEqualToString:offlineZ]);
+
+  // (t) R1 #1: origin swap on main unplug, right/top-edge-only shrink, 2-step top overflow, and unplug/replug.
+  w.mockVisible = YES;
+  w.mockZoomed = NO;
+  w.mockMini = NO;
+  w.minSize = NSZeroSize;
+  w.maxSize = NSMakeSize(FLT_MAX, FLT_MAX);
+  // External main display (0,0,1920,1080) unplugged -> built-in (1920,0,1440,900) becomes origin (0,0,1440,900).
+  MbPlaceRect twoMainB[2] = {{0, 0, 1920, 1080}, {1920, 0, 1440, 900}};
+  MbPlaceRect twoMainW[2] = {{0, 0, 1920, 1055}, {1920, 0, 1440, 875}};
+  MbPlaceRect builtInOnlyB[1] = {{0, 0, 1440, 900}};
+  MbPlaceRect builtInOnlyW[1] = {{0, 0, 1440, 875}};
+  NSString *onBuiltInOrig = @"2020 120 800 600 1920 0 1440 900 ";
+  [ud setObject:onBuiltInOrig forKey:normalKey];
+  [ud setObject:@{ @"n" : onBuiltInOrig } forKey:stateKey];
+  mac_primary_reset_state(normalKey, stateKey);
+  CHECK(mac_primary_restore_window_with_screens(s0, twoMainB, twoMainW, 2, twoMainB[0], twoMainW[0], 0, 0, normalKey,
+                                                stateKey) == 1);
+  mac_primary_handle_screen_parameters_changed_with_screens(s0, builtInOnlyB, builtInOnlyW, 1);
+  CHECK(primary_preserve_unmoved == YES && primary_awaiting_relocation == YES);
+  [w setFrame:NSMakeRect(100, 120, 800, 600) display:NO];
+  w.mockScreenFrame = NSMakeRect(0, 0, 1440, 900);
+  mac_primary_schedule_save(s0);
+  CHECK(primary_awaiting_relocation == NO && primary_preserve_unmoved == YES);
+  mac_primary_flush(s0);
+  CHECK([test_primary_state_n(ud, stateKey) isEqualToString:onBuiltInOrig]);
+
+  // Resolution shrink: width/height fit, ONLY right & top edges overflow -> awaiting until all 4 edges fit.
+  NSString *edgeOverflowN = @"1200 400 700 600 0 0 1920 1080 ";
+  MbPlaceRect orig1B[1] = {{0, 0, 1920, 1080}};
+  MbPlaceRect orig1W[1] = {{0, 0, 1920, 1055}};
+  MbPlaceRect shrink1B[1] = {{0, 0, 1600, 900}};
+  MbPlaceRect shrink1W[1] = {{0, 0, 1600, 875}};
+  [ud setObject:edgeOverflowN forKey:normalKey];
+  [ud setObject:@{ @"n" : edgeOverflowN } forKey:stateKey];
+  mac_primary_reset_state(normalKey, stateKey);
+  CHECK(mac_primary_restore_window_with_screens(s0, orig1B, orig1W, 1, orig1B[0], orig1W[0], 0, 0, normalKey,
+                                                stateKey) == 1);
+  mac_primary_handle_screen_parameters_changed_with_screens(s0, shrink1B, shrink1W, 1);
+  CHECK(primary_preserve_unmoved == YES && primary_awaiting_relocation == YES);
+  // Step 1: center now inside shrink1W, but top edge (350+600=950 > 875) still overflows.
+  [w setFrame:NSMakeRect(850, 350, 700, 600) display:NO];
+  mac_primary_schedule_save(s0);
+  CHECK(primary_awaiting_relocation == YES);
+  // Step 2: all 4 edges fit inside shrink1W -> awaiting clears, preserve stays YES.
+  [w setFrame:NSMakeRect(850, 275, 700, 600) display:NO];
+  mac_primary_schedule_save(s0);
+  CHECK(primary_awaiting_relocation == NO && primary_preserve_unmoved == YES);
+  mac_primary_flush(s0);
+  CHECK([test_primary_state_n(ud, stateKey) isEqualToString:edgeOverflowN]);
+
+  // 2-step move where step 1 center is inside screen 0 but top overflows (100+1055=1155 > 1055).
+  [ud setObject:tallSaved forKey:normalKey];
+  [ud setObject:@{ @"n" : tallSaved } forKey:stateKey];
+  mac_primary_reset_state(normalKey, stateKey);
+  CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 3, bounds[0], works[0], 0, 0, normalKey,
+                                                stateKey) == 1);
+  mac_primary_handle_screen_parameters_changed_with_screens(s0, bounds, works, 1);
+  [w setFrame:NSMakeRect(560, 100, 800, 1055) display:NO];
+  mac_primary_schedule_save(s0);
+  CHECK(primary_awaiting_relocation == YES);
+  [w setFrame:NSMakeRect(560, 0, 800, 1055) display:NO];
+  mac_primary_schedule_save(s0);
+  CHECK(primary_awaiting_relocation == NO && primary_preserve_unmoved == YES);
+  mac_primary_flush(s0);
+  CHECK([test_primary_state_n(ud, stateKey) isEqualToString:tallSaved]);
+  // Replug screen 2 while preserved -> still awaits and absorbs move back without clobbering tallSaved.
+  mac_primary_handle_screen_parameters_changed_with_screens(s0, bounds, works, 3);
+  CHECK(primary_preserve_unmoved == YES && primary_awaiting_relocation == YES);
+  [w setFrame:NSMakeRect(-2200, -100, 800, 1500) display:NO];
+  mac_primary_schedule_save(s0);
+  CHECK(primary_awaiting_relocation == NO && primary_preserve_unmoved == YES);
+  mac_primary_flush(s0);
+  CHECK([test_primary_state_n(ud, stateKey) isEqualToString:tallSaved]);
+
+  // (u) R1 #2: hidden / minimized / fullscreen during topology change + WillMove/WillStartLiveResize + deadline.
+  // Hidden during screen change -> schedule_save absorbs -> mb_host_window_show syncs baseline -> first drag saves.
+  [ud setObject:tallSaved forKey:normalKey];
+  [ud setObject:@{ @"n" : tallSaved } forKey:stateKey];
+  mac_primary_reset_state(normalKey, stateKey);
+  CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 3, bounds[0], works[0], 0, 0, normalKey,
+                                                stateKey) == 1);
+  window_hidden = 1;
+  w.mockVisible = NO;
+  mac_primary_handle_screen_parameters_changed_with_screens(s0, bounds, works, 1);
+  CHECK(primary_awaiting_relocation == YES);
+  [w setFrame:NSMakeRect(560, 0, 800, 1055) display:NO];
+  mac_primary_schedule_save(s0);
+  CHECK(primary_awaiting_relocation == NO && NSEqualRects(primary_fallback_frame, NSMakeRect(560, 0, 800, 1055)));
+  mb_host_window_show();
+  w.mockVisible = YES;
+  window_hidden = 0;
+  CHECK(primary_awaiting_relocation == NO);
+  [w setFrame:NSMakeRect(400, 100, 800, 700) display:NO];
+  mac_primary_flush(s0);
+  CHECK([test_primary_state_n(ud, stateKey) hasPrefix:@"400 100 800 700 "]);
+
+  // Minimized during screen change -> deminiaturize baseline sync clears awaiting -> first resize saves.
+  [ud setObject:tallSaved forKey:normalKey];
+  [ud setObject:@{ @"n" : tallSaved } forKey:stateKey];
+  mac_primary_reset_state(normalKey, stateKey);
+  CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 3, bounds[0], works[0], 0, 0, normalKey,
+                                                stateKey) == 1);
+  w.mockMini = YES;
+  mac_primary_handle_screen_parameters_changed_with_screens(s0, bounds, works, 1);
+  CHECK(primary_awaiting_relocation == YES);
+  [w setFrame:NSMakeRect(560, 0, 800, 1055) display:NO];
+  w.mockMini = NO;
+  mac_primary_sync_baseline_on_reveal(s0);
+  CHECK(primary_awaiting_relocation == NO && NSEqualRects(primary_fallback_frame, NSMakeRect(560, 0, 800, 1055)));
+  [w setFrame:NSMakeRect(560, 0, 840, 900) display:NO];
+  mac_primary_flush(s0);
+  CHECK([test_primary_state_n(ud, stateKey) hasPrefix:@"560 0 840 900 "]);
+
+  // Native full screen on online screen during resolution change: does NOT set awaiting_relocation; exit syncs.
+  [ud setObject:tallSaved forKey:normalKey];
+  [ud setObject:@{ @"n" : tallSaved } forKey:stateKey];
+  mac_primary_reset_state(normalKey, stateKey);
+  CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 3, bounds[0], works[0], 0, 0, normalKey,
+                                                stateKey) == 1);
+  // Set the full-screen frame before enabling NSWindowStyleMaskFullScreen so macOS 15 does not rewrite an offscreen
+  // mock window's frame to NSZeroRect when w.screen == nil.
+  [w setFrame:NSMakeRect(-2392, -247, 1080, 1920) display:NO];
+  CHECK(NSEqualRects(w.frame, NSMakeRect(-2392, -247, 1080, 1920)));
+  s0.fullScreenOn = YES;
+  w.mockFullScreen = YES;
+  MbPlaceRect fsShrunkB[3] = {bounds[0], bounds[1], {-2392, -247, 1080, 1600}};
+  MbPlaceRect fsShrunkW[3] = {works[0], works[1], {-2392, -247, 1080, 1575}};
+  mac_primary_handle_screen_parameters_changed_with_screens(s0, fsShrunkB, fsShrunkW, 3);
+  CHECK(primary_awaiting_relocation == NO && primary_preserve_unmoved == YES);
+  s0.fullScreenOn = NO;
+  w.mockFullScreen = NO;
+  [w setFrame:NSMakeRect(-2200, -100, 800, 1200) display:NO];
+  full_screen_did_exit(w);
+  CHECK(primary_awaiting_relocation == NO && NSEqualRects(primary_fallback_frame, NSMakeRect(-2200, -100, 800, 1200)));
+  [w setFrame:NSMakeRect(-2150, -80, 820, 1180) display:NO];
+  mac_primary_flush(s0);
+  CHECK([test_primary_state_n(ud, stateKey) hasPrefix:@"-2150 -80 820 1180 "]);
+
+  // WillMove / WillStartLiveResize immediately clear awaiting_relocation; expired deadline clears without sleep.
+  [ud setObject:tallSaved forKey:normalKey];
+  [ud setObject:@{ @"n" : tallSaved } forKey:stateKey];
+  mac_primary_reset_state(normalKey, stateKey);
+  mac_primary_install_observers(s0);
+  CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 3, bounds[0], works[0], 0, 0, normalKey,
+                                                stateKey) == 1);
+  mac_primary_handle_screen_parameters_changed_with_screens(s0, bounds, works, 1);
+  CHECK(primary_awaiting_relocation == YES);
+  [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowWillMoveNotification object:w];
+  CHECK(primary_awaiting_relocation == NO);
+  mac_primary_handle_screen_parameters_changed_with_screens(s0, bounds, works, 1);
+  CHECK(primary_awaiting_relocation == YES);
+  [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowWillStartLiveResizeNotification object:w];
+  CHECK(primary_awaiting_relocation == NO);
+  mac_primary_handle_screen_parameters_changed_with_screens(s0, bounds, works, 1);
+  CHECK(primary_awaiting_relocation == YES);
+  primary_reloc_deadline = CACurrentMediaTime() - 1.0;
+  CHECK(mac_primary_absorb_pending_relocation(s0) == NO && primary_awaiting_relocation == NO);
+  for (id obs in s0.observers) [[NSNotificationCenter defaultCenter] removeObserver:obs];
+  [s0.observers removeAllObjects];
+
+  // Preserve mode + visible user move (<200ms timer pending) + bring_back: flushes pre-reveal user drag.
+  [ud setObject:tallSaved forKey:normalKey];
+  [ud setObject:@{ @"n" : tallSaved } forKey:stateKey];
+  mac_primary_reset_state(normalKey, stateKey);
+  CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 3, bounds[0], works[0], 0, 0, normalKey,
+                                                stateKey) == 1);
+  mac_primary_handle_screen_parameters_changed_with_screens(s0, bounds, works, 1);
+  [w setFrame:NSMakeRect(560, 0, 800, 1055) display:NO];
+  mac_primary_schedule_save(s0);
+  CHECK(primary_awaiting_relocation == NO && primary_preserve_unmoved == YES);
+  [w setFrame:NSMakeRect(430, 140, 820, 700) display:NO];
+  mac_primary_schedule_save(s0);
+  CHECK(primary_save_timer != nil);
+  bring_back();
+  CHECK(primary_save_timer == nil && primary_preserve_unmoved == NO);
+  CHECK([test_primary_state_n(ud, stateKey) hasPrefix:@"430 140 820 700 "]);
+
+  // Hidden -> unplug -> >1s (awaiting deadline expired) -> reveal moves window on orderFront: preserves offline N.
+  [ud setObject:tallSaved forKey:normalKey];
+  [ud setObject:@{ @"n" : tallSaved } forKey:stateKey];
+  mac_primary_reset_state(normalKey, stateKey);
+  CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 3, bounds[0], works[0], 0, 0, normalKey,
+                                                stateKey) == 1);
+  window_hidden = 1;
+  w.mockVisible = NO;
+  mac_primary_handle_screen_parameters_changed_with_screens(s0, bounds, works, 1);
+  CHECK(primary_awaiting_relocation == YES && primary_preserve_unmoved == YES);
+  primary_reloc_deadline = CACurrentMediaTime() - 1.0;
+  __weak MockPrimaryWindow *weakW = w;
+  w.onOrderFront = ^{
+    MockPrimaryWindow *sw = weakW;
+    if (!sw) return;
+    [sw setFrame:NSMakeRect(560, 0, 800, 900) display:NO];
+    mac_primary_schedule_save(s0);
+  };
+  mb_host_window_show();
+  w.onOrderFront = nil;
+  CHECK(primary_save_timer == nil && primary_preserve_unmoved == YES && primary_awaiting_relocation == NO);
+  CHECK(NSEqualRects(primary_fallback_frame, NSMakeRect(560, 0, 800, 900)));
+  mac_primary_flush(s0);
+  CHECK([test_primary_state_n(ud, stateKey) isEqualToString:tallSaved]);
+
+  // Minimized -> unplug -> >1s (awaiting deadline expired) -> deminiaturize moves window: preserves offline N.
+  [ud setObject:tallSaved forKey:normalKey];
+  [ud setObject:@{ @"n" : tallSaved } forKey:stateKey];
+  mac_primary_reset_state(normalKey, stateKey);
+  CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 3, bounds[0], works[0], 0, 0, normalKey,
+                                                stateKey) == 1);
+  w.mockMini = YES;
+  mac_primary_handle_screen_parameters_changed_with_screens(s0, bounds, works, 1);
+  CHECK(primary_awaiting_relocation == YES && primary_preserve_unmoved == YES);
+  primary_reloc_deadline = CACurrentMediaTime() - 1.0;
+  w.mockMini = NO;
+  [w setFrame:NSMakeRect(560, 0, 800, 900) display:NO];
+  mac_primary_schedule_save(s0);
+  CHECK(primary_save_timer != nil);
+  mac_primary_sync_baseline_on_reveal(s0);
+  CHECK(primary_save_timer == nil && primary_preserve_unmoved == YES && primary_awaiting_relocation == NO);
+  CHECK(NSEqualRects(primary_fallback_frame, NSMakeRect(560, 0, 800, 900)));
+  mac_primary_flush(s0);
+  CHECK([test_primary_state_n(ud, stateKey) isEqualToString:tallSaved]);
+
+  // (v) R1 #3: unrelated monitor plug/unplug preserves pending 200ms timer and does not swallow subsequent drag.
+  [ud setObject:tallSaved forKey:normalKey];
+  [ud setObject:@{ @"n" : tallSaved } forKey:stateKey];
+  mac_primary_reset_state(normalKey, stateKey);
+  CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 3, bounds[0], works[0], 0, 0, normalKey,
+                                                stateKey) == 1);
+  [w setFrame:NSMakeRect(-2180, -90, 810, 1480) display:NO];
+  mac_primary_schedule_save(s0);
+  CHECK(primary_save_timer != nil);
+  MbPlaceRect withExtraB[4] = {bounds[0], bounds[1], bounds[2], {1920, 0, 1440, 900}};
+  MbPlaceRect withExtraW[4] = {works[0], works[1], works[2], {1920, 0, 1440, 875}};
+  mac_primary_handle_screen_parameters_changed_with_screens(s0, withExtraB, withExtraW, 4);
+  CHECK(primary_save_timer != nil && primary_preserve_unmoved == NO && primary_awaiting_relocation == NO);
+  pump_until(^BOOL { return [test_primary_state_n(ud, stateKey) hasPrefix:@"-2180 -90 810 1480 "]; }, 1.0);
+  CHECK([test_primary_state_n(ud, stateKey) hasPrefix:@"-2180 -90 810 1480 "]);
+
+  // (w) R1 #4: cross-screen Zoom when main screen A disconnects causing screen B origin shift (both orders).
+  // Place N on the right half of A (1360..1860) so shifted B (0..1440) has center outside and overlap 80 < 120.
+  NSString *nOnA = @"1360 200 500 600 0 0 1920 1080 ";
+  NSString *zOnShiftB = @"1920 0 1440 875 1920 0 1440 900 ";
+  for (int order = 0; order < 2; order++) {
+    [ud setObject:nOnA forKey:normalKey];
+    [ud setObject:@{ @"n" : nOnA, @"z" : zOnShiftB } forKey:stateKey];
+    w.mockVisible = NO;
+    w.mockZoomed = YES;
+    w.mockScreenFrame = NSMakeRect(1920, 0, 1440, 900);
+    mac_primary_reset_state(normalKey, stateKey);
+    CHECK(mac_primary_restore_window_with_screens(s0, twoMainB, twoMainW, 2, twoMainB[0], twoMainW[0], 0, 0,
+                                                  normalKey, stateKey) == 2);
+    CHECK(NSEqualRects(w.frame, NSMakeRect(1920, 0, 1440, 875)) && primary_zoom_restore_normal == YES);
+    if (order == 0) {
+      // Order 0: AppKit shifts zoomed window to new origin BEFORE DidChangeScreenParameters arrives.
+      [w setFrame:NSMakeRect(0, 0, 1440, 875) display:NO];
+      w.mockScreenFrame = NSMakeRect(0, 0, 1440, 900);
+      mac_primary_handle_screen_parameters_changed_with_screens(s0, builtInOnlyB, builtInOnlyW, 1);
+    } else {
+      // Order 1: DidChangeScreenParameters arrives FIRST, then AppKit shifts zoomed window to new origin.
+      mac_primary_handle_screen_parameters_changed_with_screens(s0, builtInOnlyB, builtInOnlyW, 1);
+      [w setFrame:NSMakeRect(0, 0, 1440, 875) display:NO];
+      w.mockScreenFrame = NSMakeRect(0, 0, 1440, 900);
+      mac_primary_schedule_save(s0);
+    }
+    CHECK(primary_zoom_restore_normal == YES && NSEqualRects(primary_zoomed_rect, NSMakeRect(0, 0, 1440, 875)));
+    BOOL allowShiftUnzoom = mac_primary_should_zoom_with_screens(
+        s0, w, NSMakeRect(100, 100, 900, 600), builtInOnlyB, builtInOnlyW, 1, builtInOnlyB[0], builtInOnlyW[0]);
+    CHECK(allowShiftUnzoom == NO && primary_awaiting_relocation == NO);
+    CHECK(NSEqualRects(w.frame, NSMakeRect(470, 138, 500, 600)));
+    CHECK(test_primary_state_no_z(ud, stateKey) && primary_preserve_unmoved == YES);
+    w.mockVisible = YES;
+    mac_primary_flush(s0);
+    CHECK([test_primary_state_n(ud, stateKey) isEqualToString:nOnA]);
+  }
+
+  // (w2) R2 P1-3a: primary A (display ID 101) holds N in the middle of A whose coordinates overlap shifted B
+  // (display ID 202) after A disconnects. Display ID tracking must keep A classified as offline and preserve N.
+  MbPlaceRect abDispB[2] = {{0, 0, 1920, 1080}, {1920, 0, 1512, 982}};
+  MbPlaceRect abDispW[2] = {{0, 0, 1920, 1055}, {1920, 0, 1512, 944}};
+  uint32_t abIds[2] = {101, 202};
+  MbPlaceRect bOnlyDispB[1] = {{0, 0, 1512, 982}};
+  MbPlaceRect bOnlyDispW[1] = {{0, 0, 1512, 944}};
+  uint32_t bOnlyIds[1] = {202};
+  NSString *nMidA = @"900 300 900 700 0 0 1920 1080 ";
+  NSString *zOnB2 = @"1920 0 1512 944 1920 0 1512 982 ";
+  for (int order = 0; order < 2; order++) {
+    [ud setObject:nMidA forKey:normalKey];
+    [ud setObject:@{ @"n" : nMidA, @"z" : zOnB2 } forKey:stateKey];
+    w.mockVisible = NO;
+    w.mockZoomed = YES;
+    w.mockScreenFrame = NSMakeRect(1920, 0, 1512, 982);
+    mac_primary_reset_state(normalKey, stateKey);
+    CHECK(mac_primary_restore_window_with_screens_ids(s0, abDispB, abDispW, abIds, 2, abDispB[0], abDispW[0], 0, 0,
+                                                      normalKey, stateKey) == 2);
+    CHECK(primary_normal_display_id == 101 && primary_zoom_restore_normal == YES);
+    if (order == 0) {
+      [w setFrame:NSMakeRect(0, 0, 1512, 944) display:NO];
+      w.mockScreenFrame = NSMakeRect(0, 0, 1512, 982);
+      mac_primary_handle_screen_parameters_changed_with_screens_ids(s0, bOnlyDispB, bOnlyDispW, bOnlyIds, 1);
+    } else {
+      mac_primary_handle_screen_parameters_changed_with_screens_ids(s0, bOnlyDispB, bOnlyDispW, bOnlyIds, 1);
+      [w setFrame:NSMakeRect(0, 0, 1512, 944) display:NO];
+      w.mockScreenFrame = NSMakeRect(0, 0, 1512, 982);
+      mac_primary_schedule_save(s0);
+    }
+    BOOL allowMidOff = mac_primary_should_zoom_with_screens_ids(
+        s0, w, NSMakeRect(100, 100, 900, 700), bOnlyDispB, bOnlyDispW, bOnlyIds, 1, bOnlyDispB[0], bOnlyDispW[0]);
+    CHECK(allowMidOff == NO && primary_awaiting_relocation == NO);
+    CHECK(NSEqualRects(w.frame, NSMakeRect(306, 122, 900, 700)));
+    CHECK(test_primary_state_no_z(ud, stateKey) && primary_preserve_unmoved == YES);
+    w.mockVisible = YES;
+    mac_primary_flush(s0);
+    CHECK([test_primary_state_n(ud, stateKey) isEqualToString:nMidA]);
+  }
+  // Contrast: A (display ID 101) stays online and shrinks -> display ID matches A and clamps N inside A.
+  MbPlaceRect abShrunkB[2] = {{0, 0, 1440, 900}, {1440, 0, 1512, 982}};
+  MbPlaceRect abShrunkW[2] = {{0, 0, 1440, 875}, {1440, 0, 1512, 944}};
+  [ud setObject:nMidA forKey:normalKey];
+  [ud setObject:@{ @"n" : nMidA, @"z" : zOnB2 } forKey:stateKey];
+  w.mockVisible = NO;
+  w.mockZoomed = YES;
+  w.mockScreenFrame = NSMakeRect(1920, 0, 1512, 982);
+  mac_primary_reset_state(normalKey, stateKey);
+  CHECK(mac_primary_restore_window_with_screens_ids(s0, abDispB, abDispW, abIds, 2, abDispB[0], abDispW[0], 0, 0,
+                                                    normalKey, stateKey) == 2);
+  mac_primary_handle_screen_parameters_changed_with_screens_ids(s0, abShrunkB, abShrunkW, abIds, 2);
+  [w setFrame:NSMakeRect(1440, 0, 1512, 944) display:NO];
+  w.mockScreenFrame = NSMakeRect(1440, 0, 1512, 982);
+  mac_primary_schedule_save(s0);
+  BOOL allowOnlineShrink = mac_primary_should_zoom_with_screens_ids(
+      s0, w, NSMakeRect(1500, 100, 900, 700), abShrunkB, abShrunkW, abIds, 2, abShrunkB[1], abShrunkW[1]);
+  CHECK(allowOnlineShrink == NO);
+  CHECK(NSEqualRects(w.frame, NSMakeRect(540, 175, 900, 700)));
+
+  // (w3) R2 P1-3b: 2-step zoomed relocation when A disconnects and Dock moves to B (shrinking B's work area).
+  // Step 1 translates to (0,0,1512,944) with isZoomed == NO; Step 2 shrinks to (0,70,1512,874) with isZoomed == YES.
+  MbPlaceRect bDockW[1] = {{0, 70, 1512, 874}};
+  for (int order = 0; order < 2; order++) {
+    [ud setObject:nMidA forKey:normalKey];
+    [ud setObject:@{ @"n" : nMidA, @"z" : zOnB2 } forKey:stateKey];
+    w.mockVisible = NO;
+    w.mockZoomed = YES;
+    w.mockScreenFrame = NSMakeRect(1920, 0, 1512, 982);
+    mac_primary_reset_state(normalKey, stateKey);
+    CHECK(mac_primary_restore_window_with_screens_ids(s0, abDispB, abDispW, abIds, 2, abDispB[0], abDispW[0], 0, 0,
+                                                      normalKey, stateKey) == 2);
+    if (order == 0) {
+      // Order 0: Step 1 fires before DidChangeScreenParameters, then notification, then Step 2.
+      w.mockZoomed = NO;
+      [w setFrame:NSMakeRect(0, 0, 1512, 944) display:NO];
+      w.mockScreenFrame = NSMakeRect(0, 0, 1512, 982);
+      mac_primary_handle_screen_parameters_changed_with_screens_ids(s0, bOnlyDispB, bDockW, bOnlyIds, 1);
+      CHECK(primary_awaiting_relocation == YES && primary_zoom_restore_normal == YES);
+      w.mockZoomed = YES;
+      [w setFrame:NSMakeRect(0, 70, 1512, 874) display:NO];
+      mac_primary_schedule_save(s0);
+    } else {
+      // Order 1: DidChangeScreenParameters arrives first, then Step 1 (isZoomed == NO), then Step 2 (isZoomed == YES).
+      mac_primary_handle_screen_parameters_changed_with_screens_ids(s0, bOnlyDispB, bDockW, bOnlyIds, 1);
+      CHECK(primary_awaiting_relocation == YES && primary_zoom_restore_normal == YES);
+      w.mockZoomed = NO;
+      [w setFrame:NSMakeRect(0, 0, 1512, 944) display:NO];
+      w.mockScreenFrame = NSMakeRect(0, 0, 1512, 982);
+      mac_primary_schedule_save(s0);
+      CHECK(primary_awaiting_relocation == YES && primary_zoom_restore_normal == YES);
+      w.mockZoomed = YES;
+      [w setFrame:NSMakeRect(0, 70, 1512, 874) display:NO];
+      mac_primary_schedule_save(s0);
+    }
+    CHECK(primary_awaiting_relocation == NO && primary_zoom_restore_normal == YES);
+    CHECK(NSEqualRects(primary_zoomed_rect, NSMakeRect(0, 70, 1512, 874)));
+    BOOL allowTwoStep = mac_primary_should_zoom_with_screens_ids(
+        s0, w, NSMakeRect(100, 100, 900, 700), bOnlyDispB, bDockW, bOnlyIds, 1, bOnlyDispB[0], bDockW[0]);
+    CHECK(allowTwoStep == NO && primary_awaiting_relocation == NO);
+    CHECK(NSEqualRects(w.frame, NSMakeRect(306, 157, 900, 700)));
+    CHECK(test_primary_state_no_z(ud, stateKey) && primary_preserve_unmoved == YES);
+    w.mockVisible = YES;
+    mac_primary_flush(s0);
+    CHECK([test_primary_state_n(ud, stateKey) isEqualToString:nMidA]);
+  }
+
+  // (x) R1 #5: offline large N clamping exactly to B's Zoom frame must clear "z" & preserve offline N.
+  NSString *hugeOffA = @"-2200 -100 2000 1200 -2392 -247 2400 1400 ";
+  [ud setObject:hugeOffA forKey:normalKey];
+  [ud setObject:@{ @"n" : hugeOffA, @"z" : zOnB } forKey:stateKey];
+  w.mockVisible = NO;
+  w.mockZoomed = YES;
+  w.mockScreenFrame = NSMakeRect(0, 0, 1920, 1080);
+  mac_primary_reset_state(normalKey, stateKey);
+  CHECK(mac_primary_restore_window_with_screens(s0, baBounds, baWorks, 2, baBounds[0], baWorks[0], 0, 0, normalKey,
+                                                stateKey) == 2);
+  NSRect fallbackUnzoom = NSMakeRect(200, 100, 1200, 800);
+  BOOL allowHugeOff = mac_primary_should_zoom_with_screens(
+      s0, w, fallbackUnzoom, baBounds, baWorks, 1, baBounds[0], baWorks[0]);
+  CHECK(allowHugeOff == NO);
+  CHECK(NSEqualRects(w.frame, fallbackUnzoom));
+  CHECK(test_primary_state_no_z(ud, stateKey) && primary_preserve_unmoved == YES);
+  w.mockVisible = YES;
+  mac_primary_flush(s0);
+  CHECK([test_primary_state_n(ud, stateKey) isEqualToString:hugeOffA]);
+
+  // (y) R1 #6: how==2 on online Z screen whose work area shrinks -> unzoom clears awaiting_relocation & "z".
+  NSString *nOnB = @"200 120 900 620 0 0 1920 1080 ";
+  [ud setObject:nOnB forKey:normalKey];
+  [ud setObject:@{ @"n" : nOnB, @"z" : zOnB } forKey:stateKey];
+  w.mockVisible = NO;
+  w.mockZoomed = YES;
+  w.mockScreenFrame = NSMakeRect(0, 0, 1920, 1080);
+  mac_primary_reset_state(normalKey, stateKey);
+  CHECK(mac_primary_restore_window_with_screens(s0, orig1B, orig1W, 1, orig1B[0], orig1W[0], 0, 0, normalKey,
+                                                stateKey) == 2);
+  MbPlaceRect shorterB[1] = {{0, 0, 1920, 925}};
+  MbPlaceRect shorterW[1] = {{0, 0, 1920, 900}};
+  mac_primary_handle_screen_parameters_changed_with_screens(s0, shorterB, shorterW, 1);
+  CHECK(primary_awaiting_relocation == YES);
+  BOOL allowOnlineUnzoom = mac_primary_should_zoom_with_screens(
+      s0, w, NSMakeRect(200, 120, 900, 620), shorterB, shorterW, 1, shorterB[0], shorterW[0]);
+  CHECK(allowOnlineUnzoom == YES && primary_awaiting_relocation == NO);
+  w.mockZoomed = NO;
+  [w setFrame:NSMakeRect(200, 120, 900, 620) display:NO];
+  w.mockVisible = YES;
+  mac_primary_flush(s0);
+  CHECK(test_primary_state_no_z(ud, stateKey));
+  CHECK([test_primary_state_n(ud, stateKey) hasPrefix:@"200 120 900 620 "]);
+
+  // (z1) R2 P1 #1: dragging to screen B and clicking Zoom within 200ms flushes B's normal frame before zoom.
+  [ud setObject:tallSaved forKey:normalKey];
+  [ud setObject:@{ @"n" : tallSaved } forKey:stateKey];
+  w.mockVisible = YES;
+  w.mockZoomed = NO;
+  w.mockScreenFrame = NSMakeRect(-2392, -247, 1080, 1920);
+  mac_primary_reset_state(normalKey, stateKey);
+  CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 3, bounds[0], works[0], 0, 0, normalKey,
+                                                stateKey) == 1);
+  // Drag to screen 0 within debounce window (<200ms), then immediately invoke windowShouldZoom: before timer fires.
+  [w setFrame:NSMakeRect(240, 180, 900, 680) display:NO];
+  w.mockScreenFrame = NSMakeRect(0, 0, 1920, 1080);
+  mac_primary_schedule_save(s0);
+  CHECK(primary_save_timer != nil);
+  CHECK([test_primary_state_n(ud, stateKey) isEqualToString:tallSaved]);
+  CHECK([app_delegate windowShouldZoom:w toFrame:NSMakeRect(0, 0, 1920, 1055)] == YES);
+  CHECK(primary_save_timer == nil);
+  CHECK([test_primary_state_n(ud, stateKey) hasPrefix:@"240 180 900 680 "]);
+  // AppKit now zooms on screen 0: stateKey pairs screen 0's zoomed frame with screen 0's normal frame.
+  w.mockZoomed = YES;
+  [w setFrame:NSMakeRect(0, 0, 1920, 1055) display:NO];
+  mac_primary_flush(s0);
+  CHECK([test_primary_state_n(ud, stateKey) hasPrefix:@"240 180 900 680 "]);
+  CHECK([test_primary_state_z(ud, stateKey) hasPrefix:@"0 0 1920 1055 "]);
+  // Relaunch + unzoom lands on screen 0 (240, 180), never jumping back to old screen 2.
+  w.mockVisible = NO;
+  w.mockZoomed = YES;
+  mac_primary_reset_state(normalKey, stateKey);
+  CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 3, bounds[0], works[0], 0, 0, normalKey,
+                                                stateKey) == 2);
+  CHECK(NSEqualRects(s0.normalFrame, NSMakeRect(240, 180, 900, 680)));
+  CHECK(mac_primary_should_zoom_with_screens(s0, w, NSMakeRect(100, 100, 900, 680), bounds, works, 3, bounds[0],
+                                             works[0]) == NO);
+  CHECK(NSEqualRects(w.frame, NSMakeRect(240, 180, 900, 680)));
+  w.mockVisible = YES;
+  w.mockZoomed = NO;
+
+  // (z2) R2/R3 P1: two overlapping live instances sharing defaults stay coherent via atomic single-key state.
+  // Case A: Both A and B start without "z"; A zooms -> unmoved B preserves A; moved B atomically clears A's "z".
+  NSString *sharedBaseN = @"200 120 900 620 0 0 1920 1080 ";
+  [ud setObject:sharedBaseN forKey:normalKey];
+  [ud setObject:@{ @"n" : sharedBaseN } forKey:stateKey];
+  w.mockVisible = YES;
+  w.mockZoomed = NO;
+  w.mockScreenFrame = NSMakeRect(0, 0, 1920, 1080);
+  mac_primary_reset_state(normalKey, stateKey);
+  CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 3, bounds[0], works[0], 0, 0, normalKey,
+                                                stateKey) == 1);
+  // Simulate live Instance A zooming while Instance B (this state) still caches unzoomed state.
+  NSString *instANormal = @"-2200 -100 800 1500 -2392 -247 1080 1920 ";
+  NSString *instAZoomed = @"-2392 -247 1080 1895 -2392 -247 1080 1920 ";
+  NSDictionary *instAState = @{ @"n" : instANormal, @"z" : instAZoomed };
+  [ud setObject:instANormal forKey:normalKey];
+  [ud setObject:instAState forKey:stateKey];
+  // If Instance B quits WITHOUT moving, B's unchanged flush must leave Instance A's coherent {N_A, Z_A} intact.
+  mac_primary_flush(s0);
+  CHECK([[ud dictionaryForKey:stateKey] isEqualToDictionary:instAState]);
+  // If Instance B DOES move its normal window and flushes, B atomically writes {n: N_B} without "z".
+  [w setFrame:NSMakeRect(320, 160, 880, 640) display:NO];
+  mac_primary_flush(s0);
+  CHECK([test_primary_state_n(ud, stateKey) hasPrefix:@"320 160 880 640 "]);
+  CHECK(test_primary_state_no_z(ud, stateKey));
+  // Previously moved but now idle Instance B must NOT overwrite Instance A's newer {N_A, Z_A} on visible flush,
+  // Cmd+W hide, or hidden quit.
+  [ud setObject:instANormal forKey:normalKey];
+  [ud setObject:instAState forKey:stateKey];
+  mac_primary_flush(s0);
+  CHECK([[ud dictionaryForKey:stateKey] isEqualToDictionary:instAState]);
+  CHECK([[ud stringForKey:normalKey] isEqualToString:instANormal]);
+  hide_window_safely(w, s0, YES);
+  [app_delegate applicationWillTerminate:[NSNotification notificationWithName:NSApplicationWillTerminateNotification
+                                                                       object:NSApp]];
+  CHECK([[ud dictionaryForKey:stateKey] isEqualToDictionary:instAState]);
+  CHECK([[ud stringForKey:normalKey] isEqualToString:instANormal]);
+  mac_quitting = NO;
+  w.mockVisible = YES;
+  first_put_away = 0;
+  window_hidden = 0;
+  // Reverse: previously zoomed but now idle Instance B must NOT overwrite Instance A's newer unzoomed {N_A}.
+  w.mockZoomed = YES;
+  [w setFrame:NSMakeRect(0, 0, 1920, 1055) display:NO];
+  mac_primary_flush(s0);
+  CHECK([test_primary_state_z(ud, stateKey) hasPrefix:@"0 0 1920 1055 "]);
+  NSDictionary *instAUnzoomed = @{ @"n" : instANormal };
+  [ud setObject:instANormal forKey:normalKey];
+  [ud setObject:instAUnzoomed forKey:stateKey];
+  mac_primary_flush(s0);
+  CHECK([[ud dictionaryForKey:stateKey] isEqualToDictionary:instAUnzoomed]);
+  CHECK([[ud stringForKey:normalKey] isEqualToString:instANormal]);
+  w.mockZoomed = NO;
+
+  // Case A2: Unmoved B started with empty defaults, clamped N, 4-field N, trailing-screen-rect mismatch, or N
+  // clamped to fill the whole work area (where AppKit already reports isZoomed == YES at launch) must still leave
+  // Instance A's {N_A, Z_A} completely intact when B quits without moving.
+  NSString *unmovedCases[5] = {
+      nil,                                      // empty defaults (how == 0)
+      @"1500 200 900 620 0 0 1920 1080 ",       // clamped from x=1500 to x=1020 on restore (how == 1)
+      @"200 120 900 620",                       // legacy 4-field string re-encoded to 8 fields (how == 1)
+      @"200 120 900 620 0 0 1920 1050 ",        // trailing screen rect changed 1050 -> 1080 (how == 1)
+      @"-50 -20 2020 1120 0 0 1920 1080 ",      // clamped to full work area (0,0,1920,1055) with isZoomed == YES
+  };
+  for (int ci = 0; ci < 5; ci++) {
+    if (unmovedCases[ci]) [ud setObject:unmovedCases[ci] forKey:normalKey];
+    else [ud removeObjectForKey:normalKey];
+    [ud removeObjectForKey:stateKey];
+    w.mockVisible = YES;
+    w.mockZoomed = (ci == 4);
+    w.mockScreenFrame = NSMakeRect(0, 0, 1920, 1080);
+    [w setFrame:NSMakeRect(160, 140, 880, 640) display:NO];
+    mac_primary_reset_state(normalKey, stateKey);
+    int h = mac_primary_restore_window_with_screens(s0, bounds, works, 3, bounds[0], works[0], 0, 0, normalKey,
+                                                    stateKey);
+    CHECK(h == (ci == 0 ? 0 : 1));
+    if (h == 0) mac_primary_capture_initial_normal(s0);
+    // Instance A writes a coherent {N_A, Z_A} while B stays untouched, then B quits (flush).
+    [ud setObject:instANormal forKey:normalKey];
+    [ud setObject:instAState forKey:stateKey];
+    mac_primary_flush(s0);
+    CHECK([[ud dictionaryForKey:stateKey] isEqualToDictionary:instAState]);
+    CHECK([[ud stringForKey:normalKey] isEqualToString:instANormal]);
+  }
+  w.mockZoomed = NO;
+
+  // Production write-order and single-write atomicity check via scoped NSUserDefaults spy:
+  // normalKey mirror must be written before stateKey, and stateKey must receive exactly one complete dict per flush.
+  {
+    Method origSetObj = class_getInstanceMethod([NSUserDefaults class], @selector(setObject:forKey:));
+    Method spySetObj = class_getInstanceMethod([NSUserDefaults class], @selector(mb_test_spy_setObject:forKey:));
+    [ud removeObjectForKey:normalKey];
+    [ud removeObjectForKey:stateKey];
+    s0.savedFrame = nil;
+    w.mockVisible = YES;
+    w.mockZoomed = NO;
+    w.mockScreenFrame = NSMakeRect(0, 0, 1920, 1080);
+    [w setFrame:NSMakeRect(200, 180, 900, 700) display:NO];
+    mac_primary_reset_state(normalKey, stateKey);
+    CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 3, bounds[0], works[0], 0, 0, normalKey,
+                                                  stateKey) == 0);
+    mac_primary_capture_initial_normal(s0);
+    @synchronized([NSUserDefaults class]) {
+      g_primary_spy_keys = [NSSet setWithObjects:normalKey, stateKey, nil];
+      g_primary_spy_writes = [NSMutableArray new];
+    }
+    method_exchangeImplementations(origSetObj, spySetObj);
+    // 1. Direct zoom writes normalKey mirror first, then one complete {n, z} dictionary to stateKey.
+    w.mockZoomed = YES;
+    [w setFrame:NSMakeRect(0, 0, 1920, 1055) display:NO];
+    mac_primary_flush(s0);
+    NSArray<NSDictionary *> *zoomWrites = nil;
+    @synchronized([NSUserDefaults class]) {
+      zoomWrites = [g_primary_spy_writes copy];
+      [g_primary_spy_writes removeAllObjects];
+    }
+    // 2. Unzoom to new normal writes normalKey mirror first, then one complete {n} dictionary (no "z") to stateKey.
+    w.mockZoomed = NO;
+    [w setFrame:NSMakeRect(340, 170, 860, 620) display:NO];
+    mac_primary_flush(s0);
+    NSArray<NSDictionary *> *unzoomWrites = nil;
+    @synchronized([NSUserDefaults class]) {
+      unzoomWrites = [g_primary_spy_writes copy];
+      g_primary_spy_keys = nil;
+      g_primary_spy_writes = nil;
+    }
+    method_exchangeImplementations(origSetObj, spySetObj);
+    CHECK(zoomWrites.count == 2);
+    if (zoomWrites.count == 2) {
+      CHECK([zoomWrites[0][@"key"] isEqualToString:normalKey]);
+      CHECK([zoomWrites[1][@"key"] isEqualToString:stateKey]);
+      NSDictionary *zv = [zoomWrites[1][@"value"] isKindOfClass:NSDictionary.class] ? zoomWrites[1][@"value"] : nil;
+      CHECK(zv != nil && zv.count == 2 && [zv[@"n"] hasPrefix:@"200 180 900 700 "] &&
+            [zv[@"z"] hasPrefix:@"0 0 1920 1055 "]);
+    }
+    CHECK(unzoomWrites.count == 2);
+    if (unzoomWrites.count == 2) {
+      CHECK([unzoomWrites[0][@"key"] isEqualToString:normalKey]);
+      CHECK([unzoomWrites[1][@"key"] isEqualToString:stateKey]);
+      NSDictionary *uv = [unzoomWrites[1][@"value"] isKindOfClass:NSDictionary.class] ? unzoomWrites[1][@"value"] : nil;
+      CHECK(uv != nil && uv.count == 1 && [uv[@"n"] hasPrefix:@"340 170 860 620 "] && uv[@"z"] == nil);
+    }
+  }
+
+  // Case B: Two live maximized instances A and B interleave mirror + authoritative writes in worst-case order:
+  // (1) A mirrors N_A to normalKey, (2) B mirrors N_B to normalKey, (3) B writes {N_B, Z_B} to stateKey,
+  // (4) A writes {N_A, Z_A} to stateKey. Relaunch must restore complete maximized A (never dropping zoom to N_B).
+  NSString *instBNormal = @"250 140 900 650 0 0 1920 1080 ";
+  NSString *instBZoomed = @"-1312 232 1312 823 -1312 232 1312 848 ";
+  NSDictionary *instBState = @{ @"n" : instBNormal, @"z" : instBZoomed };
+  [ud setObject:instANormal forKey:normalKey];  // (1) A mirrors N_A
+  [ud setObject:instBNormal forKey:normalKey];  // (2) B mirrors N_B
+  [ud setObject:instBState forKey:stateKey];    // (3) B commits {N_B, Z_B}
+  [ud setObject:instAState forKey:stateKey];    // (4) A commits {N_A, Z_A}
+  w.mockVisible = NO;
+  w.mockZoomed = YES;
+  mac_primary_reset_state(normalKey, stateKey);
+  CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 3, bounds[0], works[0], 0, 0, normalKey,
+                                                stateKey) == 2);
+  CHECK(NSEqualRects(w.frame, NSMakeRect(-2392, -247, 1080, 1895)));
+  CHECK([s0.savedFrame isEqualToString:instANormal]);
+  CHECK(NSEqualRects(s0.normalFrame, NSMakeRect(-2200, -100, 800, 1500)));
+  CHECK(mac_primary_should_zoom_with_screens(s0, w, NSMakeRect(100, 100, 800, 600), bounds, works, 3, bounds[0],
+                                             works[0]) == NO);
+  CHECK(NSEqualRects(w.frame, NSMakeRect(-2200, -100, 800, 1500)));
+  // Reverse final stateKey commit (B wins stateKey while normalKey holds A): relaunch restores complete maximized B.
+  [ud setObject:instANormal forKey:normalKey];
+  [ud setObject:instBState forKey:stateKey];
+  w.mockZoomed = YES;
+  mac_primary_reset_state(normalKey, stateKey);
+  CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 3, bounds[0], works[0], 0, 0, normalKey,
+                                                stateKey) == 2);
+  CHECK(NSEqualRects(w.frame, NSMakeRect(-1312, 232, 1312, 823)));
+  CHECK([s0.savedFrame isEqualToString:instBNormal]);
+  CHECK(mac_primary_should_zoom_with_screens(s0, w, NSMakeRect(100, 100, 800, 600), bounds, works, 3, bounds[0],
+                                             works[0]) == NO);
+  CHECK(NSEqualRects(w.frame, NSMakeRect(250, 140, 900, 650)));
+
+  // Case C: Instance A performs offline unzoom after live Instance B already wrote a newer {N_B, Z_B} state.
+  // Instance A must NOT overwrite Instance B's freshly written stateKey.
+  NSDictionary *instAOldState = @{ @"n" : tallSaved, @"z" : zOnB };
+  [ud setObject:tallSaved forKey:normalKey];
+  [ud setObject:instAOldState forKey:stateKey];
+  w.mockVisible = NO;
+  w.mockZoomed = YES;
+  w.mockScreenFrame = NSMakeRect(0, 0, 1920, 1080);
+  mac_primary_reset_state(normalKey, stateKey);
+  CHECK(mac_primary_restore_window_with_screens(s0, baBounds, baWorks, 2, baBounds[0], baWorks[0], 0, 0, normalKey,
+                                                stateKey) == 2);
+  // Instance B writes a newer coherent {N_B, Z_B} state before Instance A unzooms offline.
+  [ud setObject:instBNormal forKey:normalKey];
+  [ud setObject:instBState forKey:stateKey];
+  BOOL allowOffOther = mac_primary_should_zoom_with_screens(
+      s0, w, NSMakeRect(100, 100, 900, 600), baBounds, baWorks, 1, baBounds[0], baWorks[0]);
+  CHECK(allowOffOther == NO);
+  CHECK([[ud dictionaryForKey:stateKey] isEqualToDictionary:instBState]);
+
+  // Case D: how == 3 (offline N_off) direct Zoom preserves N_off in single-instance mode (both migrated legacy and
+  // stateKey) and skips clobbering B's newer {N_B, Z_B} in two-instance mode; zoomed-only state ignores legacy normal.
+  for (int fromLegacy = 0; fromLegacy < 2; fromLegacy++) {
+    [ud setObject:tallSaved forKey:normalKey];
+    if (fromLegacy) [ud removeObjectForKey:stateKey];
+    else [ud setObject:@{ @"n" : tallSaved } forKey:stateKey];
+    w.mockVisible = YES;
+    w.mockZoomed = NO;
+    w.mockScreenFrame = NSMakeRect(0, 0, 1920, 1080);
+    mac_primary_reset_state(normalKey, stateKey);
+    CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 1, bounds[0], works[0], 0, 0, normalKey,
+                                                  stateKey) == 3);
+    w.mockZoomed = YES;
+    [w setFrame:NSMakeRect(0, 0, 1920, 1055) display:NO];
+    mac_primary_flush(s0);
+    CHECK([test_primary_state_n(ud, stateKey) isEqualToString:tallSaved]);
+    CHECK([test_primary_state_z(ud, stateKey) isEqualToString:zOnB]);
+    mac_primary_reset_state(normalKey, stateKey);
+    CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 1, bounds[0], works[0], 0, 0, normalKey,
+                                                  stateKey) == 2);
+    CHECK([s0.savedFrame isEqualToString:tallSaved]);
+  }
+  // Two-instance how == 3 direct Zoom (both from stateKey and from legacy normalKey): B overwrote disk with
+  // {N_B, Z_B}, so A must NOT clobber B's stateKey.
+  for (int fromLegacy = 0; fromLegacy < 2; fromLegacy++) {
+    [ud setObject:tallSaved forKey:normalKey];
+    if (fromLegacy) [ud removeObjectForKey:stateKey];
+    else [ud setObject:@{ @"n" : tallSaved } forKey:stateKey];
+    w.mockVisible = YES;
+    w.mockZoomed = NO;
+    mac_primary_reset_state(normalKey, stateKey);
+    CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 1, bounds[0], works[0], 0, 0, normalKey,
+                                                  stateKey) == 3);
+    [ud setObject:instBNormal forKey:normalKey];
+    [ud setObject:instBState forKey:stateKey];
+    w.mockZoomed = YES;
+    [w setFrame:NSMakeRect(0, 0, 1920, 1055) display:NO];
+    mac_primary_flush(s0);
+    CHECK([[ud dictionaryForKey:stateKey] isEqualToDictionary:instBState]);
+  }
+  // Zoomed-only stateKey ({"z": zOnB}) restores how == 2 and never mixes in a stale legacy normalKey.
+  [ud setObject:instBNormal forKey:normalKey];
+  [ud setObject:@{ @"z" : zOnB } forKey:stateKey];
+  mac_primary_reset_state(normalKey, stateKey);
+  CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 1, bounds[0], works[0], 0, 0, normalKey,
+                                                stateKey) == 2);
+  CHECK(NSEqualRects(w.frame, NSMakeRect(0, 0, 1920, 1055)));
+  CHECK(s0.savedFrame == nil);
+
+  // (h) Cross-process round-trip (--primary-save -> --primary-read).
+  NSString *rtTag = NSUUID.UUID.UUIDString;
+  NSString *rtNormal = [@"NSWindow Frame TestPrimary_" stringByAppendingString:rtTag];
+  NSString *rtState = [@"MBWindowPlacement_TestPrimary_" stringByAppendingString:rtTag];
+  for (NSString *phase in @[ @"--primary-save", @"--primary-read" ]) {
+    NSTask *task = [NSTask new];
+    task.executableURL = [NSURL fileURLWithPath:@(g_self_exe_path)];
+    task.arguments = @[ phase, rtTag ];
+    NSError *launchErr = nil;
+    BOOL launched = [task launchAndReturnError:&launchErr];
+    CHECK(launched);
+    if (!launched) {
+      fprintf(stderr, "primary child %s failed to launch: %s\n", phase.UTF8String,
+              launchErr.localizedDescription.UTF8String ?: "unknown error");
+      break;
+    }
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:15.0];
+    while (task.isRunning && [deadline timeIntervalSinceNow] > 0) {
+      [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                               beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+    }
+    if (task.isRunning) {
+      fprintf(stderr, "primary child %s timed out after 15s\n", phase.UTF8String);
+      pid_t childPid = task.processIdentifier;
+      [task terminate];
+      NSDate *termDeadline = [NSDate dateWithTimeIntervalSinceNow:1.5];
+      while (task.isRunning && [termDeadline timeIntervalSinceNow] > 0) {
+        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                                 beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+      }
+      if (task.isRunning && childPid > 0) {
+        kill(childPid, SIGKILL);
+        NSDate *killDeadline = [NSDate dateWithTimeIntervalSinceNow:2.0];
+        while (task.isRunning && [killDeadline timeIntervalSinceNow] > 0) {
+          [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                                   beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+        }
+      }
+      if (!task.isRunning) [task waitUntilExit];
+      CHECK(0);
+      break;
+    }
+    [task waitUntilExit];
+    CHECK(task.terminationStatus == 0);
+    if (task.terminationStatus) break;
+  }
+  [ud removeObjectForKey:rtNormal];
+  [ud removeObjectForKey:rtState];
+
+  // Clean up test keys and restore all globals/slot0 state.
+  for (id obs in s0.observers) [[NSNotificationCenter defaultCenter] removeObserver:obs];
+  [w orderOut:nil];
+  [w close];
+  [ud removeObjectForKey:normalKey];
+  [ud removeObjectForKey:stateKey];
+  mac_primary_reset_state(saved_primary_frame_key, saved_primary_state_key);
+  s0.win = saved_w0;
+  s0.savedFrame = saved_slot_frame;
+  s0.normalFrame = saved_normal_rect;
+  s0.normalContentSize = saved_normal_content;
+  s0.closing = saved_closing;
+  s0.fullScreenOn = saved_fs_on;
+  s0.fullScreenEntering = saved_fs_enter;
+  s0.fullScreenExiting = saved_fs_exit;
+  s0.hideAfterFullScreenExit = saved_hide_after_fs;
+  s0.revealing = saved_revealing;
+  s0.revealUntil = saved_reveal_until;
+  s0.cachedOccVisible = saved_cached_occ;
+  s0.observers = saved_obs;
+  fake_in_bundle = saved_in_bundle;
+  embed_mode = saved_embed;
+  window_held = saved_held;
+  window_shown = saved_shown;
+  window_hidden = saved_hidden;
+  first_put_away = saved_put_away;
+  first_putting_away = saved_putting_away;
+  mac_quitting = saved_quitting;
+  mac_terminated = saved_terminated;
+  put_away_at = saved_put_away_at;
+  window_center_pending = saved_center_pending;
+  looked_at_env_ready = saved_env_ready;
+  looked_at_env_cached = saved_env_cached;
+  app_delegate = saved_delegate;
+  if (saved_env_script) setenv("INVAR_SCRIPT", saved_env_script.UTF8String, 1);
+  else unsetenv("INVAR_SCRIPT");
+  if (saved_env_window) setenv("INVAR_WINDOW", saved_env_window.UTF8String, 1);
+  else unsetenv("INVAR_WINDOW");
+  if (saved_env_frame) setenv("INVAR_FRAME", saved_env_frame.UTF8String, 1);
+  else unsetenv("INVAR_FRAME");
+  if (saved_env_win) setenv("INVAR_WIN", saved_env_win.UTF8String, 1);
+  else unsetenv("INVAR_WIN");
+  printf("mac_tray_panel: primary window placement, debounce/flush, zoom/FS guards, and round-trip ok\n");
+}
+
 // This test uses a private pasteboard even when run in a logged-in desktop session.
 static void test_clip_files(void) {
   NSPasteboard *pb = [NSPasteboard pasteboardWithUniqueName];
@@ -9687,6 +11472,12 @@ int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "--clipboard-files-only")) return failed;
     crash_stage = 1;
     [NSApplication sharedApplication];
+    // Isolate primary-window NSUserDefaults keys for the entire test process so earlier Cmd+W / hide tests never
+    // flush into the real "NSWindow Frame MainWindow" / "MBWindowPlacement_MainWindow" defaults keys.
+    NSString *procPrimaryTag = NSUUID.UUID.UUIDString;
+    NSString *procPrimaryNormalKey = [@"NSWindow Frame TestPrimaryProc_" stringByAppendingString:procPrimaryTag];
+    NSString *procPrimaryStateKey = [@"MBWindowPlacement_TestPrimaryProc_" stringByAppendingString:procPrimaryTag];
+    mac_primary_reset_state(procPrimaryNormalKey, procPrimaryStateKey);
     // The first window's exclusion from capture said before mb_host_run makes it: kept, put as it is made; another
     // window's before it is there refused.
     CHECK(win_slots == nil);
@@ -9733,6 +11524,8 @@ int main(int argc, char **argv) {
 
     if (argc == 3 && !strncmp(argv[1], "--role-", 7))
       return role_child(@(argv[1]), @(argv[2]));
+    if (argc == 3 && !strncmp(argv[1], "--primary-", 10))
+      return primary_child(@(argv[1]), @(argv[2]));
 
     // 1. G1a: menu_setup with role="tray", macos=true, left="event" works even BEFORE app_delegate was created.
     crash_stage = 2;
@@ -10685,6 +12478,7 @@ int main(int argc, char **argv) {
       test_warm_reopen();
       test_rounded_keep_warm_panel();
       test_role_sizes();
+      test_primary_window_placement();
       test_mac_edit_can_and_fullscreen_level_restore(v0, s0);
       test_mac_host_settings_and_corner_caches(v0, s0);
       test_mac_wave5_caches_and_fast_paths(v0, s0);
@@ -10699,6 +12493,9 @@ int main(int argc, char **argv) {
       // 0.25 s watchdog, which those after it do not expect)
       test_mac_embed_paced_real_link();
     }
+    mac_primary_reset_state(nil, nil);
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:procPrimaryNormalKey];
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:procPrimaryStateKey];
   }
   crash_stage = 7;
   test_mac_nofile();
