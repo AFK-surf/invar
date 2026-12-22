@@ -1281,7 +1281,7 @@ fn Tree::beside_rtl(self : Tree, at : Int, b : Beside) -> Bool {
     Some(v) => return v
     Option::None => ()
   }
-  if self.dir_said_n == 0 {
+  if self.dir_rtl_n == 0 {
     return false
   }
   signals::untracked(fn() {

@@ -1629,8 +1629,10 @@ fn apply_lines_up(tree : Tree, at : Int, a : Option[Along]) -> Unit {
     Some(Along::End) => .FlexEnd
   })
   // (across a column right to left, its start its right: View::dir_box)
-  if tree.dirs_touched {
+  if tree.dir_rtl_n > 0 || tree.nodes[at].prop_has(Prop::BoxDir.ord()) {
     tree.handle(at).dir_intent_lines(a)
+  } else if !tree.dir_intents.is_empty() {
+    tree.handle(at).dir_intent_drop(.LinesUp)
   }
 }
 
@@ -1640,7 +1642,7 @@ fn apply_lines_up(tree : Tree, at : Int, a : Option[Along]) -> Unit {
 
 pub fn View::lines_up(self : View, into along : Live[Option[Along]], loc~ : String = "") -> View {
   self.bind(loc=loc, .LinesUp, along, .Layout, apply_lines_up)
-  if self.tree.dir_said_n > 0 {
+  if self.tree.dir_rtl_n > 0 {
     self.dir_box_follow()
   }
   self
@@ -1685,11 +1687,13 @@ pub fn View::lined_up(self : View, into along : Live[Option[Along]], loc~ : Stri
       Some(Along::End) => .FlexEnd
     })
     // (across a column right to left, its start its right: View::dir_box)
-    if tree.dirs_touched {
+    if tree.dir_rtl_n > 0 || tree.nodes[at].prop_has(Prop::BoxDir.ord()) {
       tree.handle(at).dir_intent_lined(a)
+    } else if !tree.dir_intents.is_empty() {
+      tree.handle(at).dir_intent_drop(.FillsAcross)
     }
   })
-  if self.tree.dir_said_n > 0 {
+  if self.tree.dir_rtl_n > 0 {
     self.dir_box_follow()
   }
   self
