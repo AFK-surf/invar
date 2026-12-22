@@ -531,6 +531,8 @@ pub struct Tree {
   pressed_anywhere : signals::Signal[(Int, Double, Double)]
   held_anywhere : signals::Signal[Bool]
   mut down_is_finger : Bool
+  priv mut down_closed : Bool
+  priv mut layers_up : Int
   mut up_moved : Bool
   tapped_anywhere : signals::Signal[Int]
   words_redone : signals::Signal[Int]
@@ -1194,6 +1196,8 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     pressed_anywhere: signals::signal_by((0, -1.0, -1.0), same=view_eq_same),
     held_anywhere: signals::signal_by(false, same=view_eq_same),
     down_is_finger: false,
+    down_closed: false,
+    layers_up: 0,
     up_moved: false,
     tapped_anywhere: signals::signal_by(0, same=view_eq_same),
     words_redone: signals::signal_by(0, same=view_eq_same),
@@ -3013,6 +3017,7 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.acts = Option::None
   self.active_openers.clear()
   self.active_openers_in.clear()
+  self.layers_up = 0
   self.acted_activators.clear()
   self.acted_layers.clear()
   self.layer_acted.clear()

@@ -16385,9 +16385,26 @@ void main() {
       modsNow = mods;
       if (known && cb && (force || mods !== modifiersSaid)) cb.key(0, mods);
     };
+    // The browser's own menu: shown where the app took nothing of the press or key that asks for it. The app answers as it
+    // is handed that press or key (H.menuKept, @hostapi.menu_kept), and the answer is kept here for the `contextmenu`
+    // that follows: at once after the press on macOS and Linux, after the button is let go on Windows, as the ContextMenu
+    // key goes down or up. A primary press or a finger's asks for none: a menu coming of it (a finger held) is kept away.
+    // `null`: nothing was asked of the app (a press elsewhere in the page).
+    let menuAsk = null;
+    // The pointer let go of for the browser's menu, whose own going up may still come: not told twice.
+    let menuLetGo = null;
+    on(win, 'pointerdown', () => { menuAsk = null; menuLetGo = null; }, true);
+    // (hands the app what asks for a menu; true where the menu is the app's, as it is with an app that does not say)
+    const askMenu = (tell, pid = null) => {
+      H.menuKept = true;
+      tell();
+      menuAsk = { kept: H.menuKept, pid };
+      return menuAsk.kept;
+    };
     // (the canvas's, and what takes them in its place while a site is seen)
     const presses = (el, signal) => {
-      const btnOf = (e) => (e.button === 2 ? 2 : e.button === 1 ? 3 : 0);
+      // (Control with the primary button is macOS's secondary click, as mac_app.m takes it)
+      const btnOf = (e) => (e.button === 2 || (e.button === 0 && e.ctrlKey && keysCmd() === 8 && !touch(e)) ? 2 : e.button === 1 ? 3 : 0);
       onInput(el, 'pointerdown', (e) => {
         e.preventDefault();
         // A key may have been held before the browser gained focus.
@@ -16396,12 +16413,15 @@ void main() {
         // press, it stays too and can capture it itself)
         const cap = el === canvas ? canvas : under || el;
         const pid = e.pointerId | 0;
-        activePointers.set(pid, { isTouch: touch(e), el: cap });
+        const btn = btnOf(e);
+        activePointers.set(pid, { isTouch: touch(e), el: cap, btn });
+        menuAsk = { kept: true, pid };
         if (cap && typeof cap.setPointerCapture === 'function') {
           try { cap.setPointerCapture(e.pointerId); } catch {}
         }
         if (touch(e)) { ptr(10, e, e.pointerId); if (isIOS()) frameInGesture(); }
-        else if (e.button === 0 || e.button === 1 || e.button === 2) ptr(0, e, btnOf(e));
+        else if (btn === 2) askMenu(() => ptr(0, e, 2), pid);
+        else if (e.button === 0 || e.button === 1) ptr(0, e, btn);
         // keep the keyboard on the input method's field while an editor has focus
         if (imeActive) imeEl().focus({ preventScroll: true });
       }, withSignal(undefined, signal));
@@ -16421,9 +16441,13 @@ void main() {
         }
       }, withSignal(undefined, signal));
       onInput(el, 'pointerup', (e) => {
-        activePointers.delete(e.pointerId | 0);
+        const pid = e.pointerId | 0, was = activePointers.get(pid);
+        activePointers.delete(pid);
+        if (menuLetGo === pid) { menuLetGo = null; return; }
         if (touch(e)) { ptr(12, e, e.pointerId); if (isIOS()) frameInGesture(); }
-        else if (e.button === 0 || e.button === 1 || e.button === 2) ptr(2, e, btnOf(e));
+        // (the button it went down as, Control let go before it or not)
+        else if (e.button === 0) ptr(2, e, was && was.btn === 2 ? 2 : 0);
+        else if (e.button === 1 || e.button === 2) ptr(2, e, btnOf(e));
       }, withSignal(undefined, signal));
       // On iOS WebKit, preventing pointerdown suppresses mouse compatibility events from down,
       // but an un-prevented touchend on the canvas still triggers synthetic tap activation/click
@@ -16443,7 +16467,6 @@ void main() {
         const appInput = to === canvas || (to != null && (to === under || coverBoxes.includes(to)));
         if (e.pointerType === 'mouse' && !appInput) cb.pointer(7, -1, -1, 0);
       }, withSignal(undefined, signal));
-      on(el, 'contextmenu', (e) => e.preventDefault(), withSignal(undefined, signal));
       on(el, 'auxclick', (e) => { if (e.button === 1) e.preventDefault(); }, withSignal(undefined, signal));
       onInput(el, 'wheel', (e) => {
         const k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? cssH : 1;
@@ -16505,6 +16528,18 @@ void main() {
       if (code && e) heldKeys.set(e.code || e.key, { code, meta: !!e.metaKey });
       cb.key(code, mods);
     };
+    // The ContextMenu key and Shift+F10: the browser's to go on with where the app took nothing of it. (Its keyup, by
+    // which Windows' Chromium asks for the menu, as the keydown was.)
+    let menuKeyKept = true, menuKeyAsk = null;
+    const emitMenuKey = (e, code, mods) => {
+      menuKeyKept = askMenu(() => emitKey(e, code, mods));
+      menuKeyAsk = menuAsk;
+      if (menuKeyKept) e.preventDefault();
+    };
+    // (a field of the page's own, none of the app's: the browser's menu always its)
+    const inMirror = (t) => !!t?.closest?.('#a11y');
+    const pageField = (t) => !isImeEl(t) && !inMirror(t) &&
+      (!!t?.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t?.tagName));
     // Synthetic non-hardware key tap (soft keyboard Enter via input '\n', clipboard/context-menu Paste):
     // emit keydown immediately paired with OUTSIDE_KEY_UP so key_catcher_node never leaves a key stuck held.
     const tapKey = (code, mods) => {
@@ -16549,8 +16584,13 @@ void main() {
         return;
       }
       const k = e.code || e.key;
-      if (e.key === 'ContextMenu' && (isImeEl(e.target) || (!e.target?.isContentEditable && !['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target?.tagName)))) {
-        e.preventDefault();
+      if (e.key === 'ContextMenu' && menuKeyKept && !pageField(e.target)) e.preventDefault();
+      // (the key's `contextmenu` comes with its keydown or this, or never, as macOS' Shift+F10: the answer to it is no
+      // later one's)
+      if (menuKeyAsk && (e.key === 'ContextMenu' || e.key === 'F10')) {
+        const ask = menuKeyAsk;
+        menuKeyAsk = null;
+        win.setTimeout(() => inWin(wid, () => { if (menuAsk === ask) menuAsk = null; }), 100);
       }
       const entry = heldKeys.get(k);
       if (entry) {
@@ -16558,14 +16598,33 @@ void main() {
         outside?.(OUTSIDE_KEY_UP, entry.code, modsOf(e));
       }
     }, true);
-    // Windows Chromium triggers native contextmenu on ContextMenu keyup targeting document.activeElement (often body
-    // when no IME field is focused); suppress it on non-input targets while leaving embedded DOM inputs intact.
+    // Every `contextmenu` of the page comes here (its target the canvas, the input method's field, or, by the keyboard,
+    // what has the browser's focus: often the body): kept away or left to the browser as menuAsk says.
     on(win, 'contextmenu', (e) => {
-      if (!e.target?.isContentEditable && !['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target?.tagName)) {
-        e.preventDefault();
+      if (e.defaultPrevented || pageField(e.target)) return;
+      const ask = menuAsk;
+      menuAsk = null;
+      // While any pointer of the app's is held but the one that asks (a drag as the menu key goes down, a finger beside
+      // the mouse, another button beside the one dragging, again and again): kept away whatever the app said, or the
+      // menu would take that pointer's going up.
+      const others = activePointers.size > (ask && activePointers.has(ask.pid) ? 1 : 0);
+      // (one a screen reader asks of the widgets read out to it is asked of no app: kept away)
+      if (others || (ask ? ask.kept : inMirror(e.target))) { e.preventDefault(); return; }
+      if (!ask) return;
+      // The browser's menu takes the pointer and the keyboard while it is up, and what is let go meanwhile is told no
+      // page: let go of now.
+      const held = ask.pid === null ? undefined : activePointers.get(ask.pid);
+      if (held) {
+        activePointers.delete(ask.pid);
+        menuLetGo = ask.pid;
+        try { held.el.releasePointerCapture(ask.pid); } catch {}
+        ptr(3, e, 0);
       }
+      resetKeys();
     });
-    on(win, 'blur', resetKeys);
+    // (an answer no menu came of goes with the focus. A pointer called off keeps its own: a held finger's menu may
+    // come after its pointercancel.)
+    on(win, 'blur', () => { menuAsk = null; resetKeys(); });
     // Files dragged in from outside (the system's file manager) over this window and let go on it, said on `invar.drop`
     // as the desktop hosts say them (packages/ui/src/drop.pion): {"type":"over","x","y","wid"} as they move (where, as
     // a pointer's is: pos), {"type":"left","wid"} as they leave it (dragenter / dragleave come for each element they
@@ -16652,14 +16711,15 @@ void main() {
     // (the window's input method fields: its textarea, and its password input for a secret's field)
     const imeEls = [ta, pw].filter(Boolean);
     for (const field of imeEls) {
-      on(field, 'contextmenu', (e) => e.preventDefault());
       onIme(field, 'keydown', (e) => {
       if (e.isComposing || e.keyCode === 229) return;
       const mods = modsOf(e);
       // a key catcher's focus (device, below): Insert and F1-F12 its own, and Alt too makes a shortcut; select all,
       // copy, cut are its keys
       if (catching && catchKeymap[e.key]) {
-        emitKey(e, catchKeymap[e.key], mods);
+        const code = catchKeymap[e.key];
+        if (code === 54 || (code === 51 && mods === 1)) { emitMenuKey(e, code, mods); return; }
+        emitKey(e, code, mods);
         e.preventDefault();
         return;
       }
@@ -16685,11 +16745,11 @@ void main() {
         return; // paste arrives as a paste event
       }
       if (!catching && e.key === 'F10' && mods === 1) {
-        emitKey(e, 51, mods);
-        e.preventDefault();
+        emitMenuKey(e, 51, mods);
         return;
       }
       const code = keymap[e.key];
+      if (code === 54) { emitMenuKey(e, code, mods); return; }
       if (code) { emitKey(e, code, mods); e.preventDefault(); }
     });
     }
@@ -16704,11 +16764,11 @@ void main() {
       }
       const mods = modsOf(e);
       if (!catching && e.key === 'F10' && mods === 1) {
-        emitKey(e, 51, mods);
-        e.preventDefault();
+        emitMenuKey(e, 51, mods);
         return;
       }
       const code = keymap[e.key];
+      if (code === 54) { emitMenuKey(e, code, mods); return; }
       if (code) { emitKey(e, code, mods); e.preventDefault(); return; }
       const c = e.key.length === 1 ? e.key.toLowerCase() : '';
       if (!c) return;

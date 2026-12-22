@@ -1,0 +1,46 @@
+// The layers of the app a right click closes keep the browser's menu away with it (ui's menu_host.pion): a dialog, a
+// drawer, an overlay closed by a press outside; one that such a press does not close leaves it to the browser.
+
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+fn mh_dialog(root : view::View, open : signals::Signal[Bool], outside : Bool) -> Unit {
+  root.show(fn() { open.get() }, fn(slot) {
+    headless::dialog(slot, fn() { "Dialog" }, fn() { open.get() }, fn() { open.set(false) }, fn(d, _) {
+      d.over_at((Some(200.0), Some(200.0), None, None)).width(150.0).height(100.0)
+      headless::button(d, fn() { "Close" }, fn(_) { open.set(false) }, fn(b, _) { b.width(120.0).height(32.0) |> ignore }) |> ignore
+    }, close_on_outside=outside) |> ignore
+  })
+}
+
+fn mh_overlay(root : view::View, open : signals::Signal[Bool]) -> Unit {
+  root.show(fn() { open.get() }, fn(slot) {
+    headless::overlay(slot, fn(_) { open.set(false) }, fn(d, _) {
+      d.over_at((Some(200.0), Some(200.0), None, None)).width(150.0).height(100.0) |> ignore
+    }, label=fn() { "Layer" }) |> ignore
+  })
+}
+
+fn mh_right_click_outside(name : String, closes : Bool, make : (view::View, signals::Signal[Bool]) -> Unit) -> Unit {
+  let open = signals::signal(true)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(400.0)
+    make(root, open)
+  }, w=400.0, h=400.0)
+  t.draw()
+  t.right_click(20.0, 20.0)
+  debug_assert(open.get() != closes && t.menu_kept() == closes, "\{name}: closed \{!open.get()}, kept \{t.menu_kept()}")
+  if closes {
+    t.right_click(20.0, 20.0)
+    debug_assert(!t.menu_kept(), "\{name}: once it is closed, the browser's")
+  }
+  t.dispose()
+}
+
+test "kit menu host: a right click that closes a dialog or an overlay brings no browser menu with it" {
+  mh_right_click_outside("dialog", true, fn(root, open) { mh_dialog(root, open, true) })
+  mh_right_click_outside("overlay", true, mh_overlay)
+  mh_right_click_outside("dialog that stays", false, fn(root, open) { mh_dialog(root, open, false) })
+}

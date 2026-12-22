@@ -276,6 +276,7 @@ pub fn HoverIntent::watch[K](self : HoverIntent[K], host : view::View) -> Unit {
           return
         }
       }
+      host.window_down_closes()
       self.call_off()
       self.close(host.cause_at())
     })

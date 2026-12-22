@@ -17,6 +17,7 @@ pub struct Host {
   pub mut set_window_zoom : (Double) -> Unit
   pub mut set_window_key : ((Int, Int, Int) -> Int) -> Unit
   pub mut wheel_kept : (Bool) -> Unit
+  pub mut menu_kept : (Bool) -> Unit
   pub mut window_setup : (Double, Double, Double, Double, Bool) -> Unit
   pub mut window_inset : () -> Bool
   pub mut window_buttons_down : (Double, Double) -> Unit
@@ -453,6 +454,7 @@ pub fn Host::noop() -> Host {
     set_window_zoom: local_unit_double,
     set_window_key: fn(_) { () },
     wheel_kept: local_unit_bool,
+    menu_kept: local_unit_bool,
     window_setup: fn(_, _, _, _, _) { () },
     window_inset: local_false,
     window_buttons_down: fn(_, _) { () },
@@ -1354,6 +1356,14 @@ pub fn set_window_key(f : (Int, Int, Int) -> Int) -> Unit {
 /// zooms the page by it.
 pub fn wheel_kept(kept : Bool) -> Unit {
   (current.v.wheel_kept)(kept)
+}
+
+///|
+/// Whether the menu just asked for (the secondary button gone down, the ContextMenu key or Shift+F10) is the app's:
+/// said as that press or key is handled. A browser's page leaves one the app took nothing of to the browser, which
+/// shows its own menu.
+pub fn menu_kept(kept : Bool) -> Unit {
+  (current.v.menu_kept)(kept)
 }
 
 ///|

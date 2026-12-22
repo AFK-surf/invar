@@ -1,0 +1,68 @@
+// Whose a menu asked for is, the app's or the host's own. A browser shows a menu of its own on a right click and on the
+// ContextMenu key; where the app shows one, or takes that press or key for something else, the browser's is kept away,
+// and everywhere else it is left to it. The host asks by handing the press or key in, and is answered before that call
+// returns (@hostapi.menu_kept), as a wheel is (keep_zoom_wheel).
+
+import "hostapi"
+
+///|
+/// What became of the menu being asked for: nothing took it yet, something of the app's did, or what was handed it had
+/// none to show there and left it to the host (leave_menu_to_host).
+#derive(Eq)
+enum MenuAnswer {
+  Unasked
+  Taken
+  Left
+}
+
+///|
+/// The app took the press or key asking for a menu, unless what took it left the menu to the host.
+fn menu_taken() -> Unit {
+  if menu_answer.v == MenuAnswer::Unasked {
+    menu_answer.v = MenuAnswer::Taken
+  }
+}
+
+///|
+/// Called in a View::on_menu that has no menu to show for what was pressed (a picture's ground, words between links):
+/// the menu is the host's to show, a browser's own. Where the host has none, nothing is shown.
+pub fn leave_menu_to_host() -> Unit {
+  menu_answer.v = MenuAnswer::Left
+}
+
+///|
+/// Whether key `code` with `mods` held asks for a menu: the ContextMenu key, whatever is held with it (the app's own menu
+/// opens by it alone; a browser's by it with Shift too), or Shift+F10.
+fn key_asks_menu(code : Int, mods : Int) -> Bool {
+  code == key_code_context_menu || (code == key_code_f10 && mods == mod_shift_key)
+}
+
+///|
+/// `f`, the press or key asking for a menu, handed to the app, and the host told whose the menu is. The app's too while
+/// a menu or popover of its own is up, and where the press closed a layer of its own (a dialog, by a press outside it):
+/// no second menu comes with it.
+fn menu_asked_of_app(f : () -> Unit, press~ : Bool = false) -> Unit {
+  let up = app_menu_up()
+  // (asked again within `f`: this one's own answer stands after it)
+  let outer = menu_answer.v
+  menu_answer.v = MenuAnswer::Unasked
+  f()
+  let taken = menu_answer.v == MenuAnswer::Taken
+  menu_answer.v = outer
+  let closed = press && (match view_app.v {
+    Some(tree) => tree.down_closed_layer()
+    Option::None => false
+  })
+  h_menu_kept(up || closed || taken)
+}
+
+///|
+/// Whether a menu or popover of the app's is up: one of the window's tree's (View::activates_opener), or any layer of
+/// an old view's.
+fn app_menu_up() -> Bool {
+  (match view_app.v {
+    Some(tree) => tree.opened_layer_up()
+    Option::None => false
+  }) ||
+  !g().last_layers.is_empty()
+}

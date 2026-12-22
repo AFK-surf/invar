@@ -766,6 +766,7 @@ pub fn Tree::went_down(self : Tree, at : Double, x? : Double, y? : Double, finge
 
   self.event(at, fn() {
     self.down_is_finger = finger
+    self.down_closed = false
     self.up_moved = false
     let (count, _, _) = self.pressed_anywhere.untracked()
     self.pressed_anywhere.set((count + 1, x, y))
@@ -794,6 +795,19 @@ pub fn Tree::went_up(self : Tree, at : Double, called_off? : Bool, moved? : Bool
 /// Whether the most recent window press (`Tree::went_down`) came from a touch finger. Not followed.
 pub fn View::window_down_is_finger(self : View) -> Bool {
   self.tree.down_is_finger
+}
+
+///|
+/// The window press going down now closed something by landing outside it (a dialog, a menu, a card): said by what
+/// closes it, so that nothing else comes of that press where one answer is enough (Tree::down_closed_layer).
+pub fn View::window_down_closes(self : View) -> Unit {
+  self.tree.down_closed = true
+}
+
+///|
+/// Whether the most recent window press (`Tree::went_down`) closed something as it went down (View::window_down_closes).
+pub fn Tree::down_closed_layer(self : Tree) -> Bool {
+  self.down_closed
 }
 
 ///|

@@ -47,6 +47,7 @@ pub struct FakeHost {
   priv clipboard_id : Int
   priv mut back_on : Bool
   priv mut wheel_kept : Bool
+  priv mut menu_kept : Bool
   priv mut window_shows : Int
   priv platform : Int
   priv keys : Int
@@ -1173,6 +1174,11 @@ fn h_back_enabled(on : Bool) -> Unit {
 ///|
 fn h_wheel_kept(kept : Bool) -> Unit {
   hostapi::wheel_kept(kept)
+}
+
+///|
+fn h_menu_kept(kept : Bool) -> Unit {
+  hostapi::menu_kept(kept)
 }
 
 // What the app waits on from the host (effect.mb's outside, src/effect/outside.pion): an image or a PDF's page

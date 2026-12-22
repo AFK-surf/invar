@@ -1,0 +1,38 @@
+// The app website/e2e/menu_host.mjs right clicks in a browser: "Row", whose menu opens beside it, at (0, 0) 200x100;
+// "Plain", a button with none, under it; nothing else. It says on the console what it took.
+
+import "headless"
+import "host_web"
+import "hostapi"
+import "signals"
+import "ui"
+import "view"
+
+fn part(root : view::View, label : String, color : Int64) -> view::View {
+  headless::button(root, fn() { label }, fn(_) { hostapi::log("press \{label}") }, fn(b, _) {
+    b.width(200.0).height(100.0).bg(color) |> ignore
+  })
+}
+
+fn main() -> Unit {
+  host_web::install()
+  let open = signals::signal(false)
+  ui::run("Menu probe", fn(root) {
+    part(root, "Row", 0xff3366e6L).on_menu(fn(_) {
+      hostapi::log("menu Row")
+      open.set(true)
+    })
+    part(root, "Plain", 0xff4d4d4dL) |> ignore
+    root.show(fn() { open.get() }, fn(slot) {
+      slot.over_at((Some(300.0), Some(0.0), None, None))
+      headless::overlay(slot, fn(_) { open.set(false) }, fn(v, _) {
+        hostapi::log("menu shown")
+        v.owns(fn() { hostapi::log("menu gone") })
+        headless::menu(v, fn(m, menu) {
+          m.width(160.0).height(80.0)
+          menu.item(m, fn() { "Rename" }, fn(_) { open.set(false) }, fn(i, _) { i.width(160.0).height(40.0) |> ignore }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    })
+  })
+}

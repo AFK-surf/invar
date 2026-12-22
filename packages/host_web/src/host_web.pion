@@ -195,6 +195,7 @@ extern "C" fn mb_web_frames_paced(hz : Double) -> Unit = "mb_web_frames_paced"
 extern "C" fn mb_web_wake_after(ms : Double) -> Unit = "mb_web_wake_after"
 extern "C" fn mb_web_own_clock() -> Int = "mb_web_own_clock"
 extern "C" fn mb_web_wheel_kept(kept : Int) -> Unit = "mb_web_wheel_kept"
+extern "C" fn mb_web_menu_kept(kept : Int) -> Unit = "mb_web_menu_kept"
 extern "C" fn mb_web_mods_held() -> Int = "mb_web_mods_held"
 extern "C" fn mb_web_non_mod_keys_held() -> Int = "mb_web_non_mod_keys_held"
 extern "C" fn mb_web_non_mod_key_down_seq() -> Int = "mb_web_non_mod_key_down_seq"
@@ -636,6 +637,7 @@ pub fn web_host() -> hostapi::Host {
   h.keyboard = fn() -> Int { -1 }
   h.rows_on_pixels = fn() -> Bool { false }
   h.wheel_kept = fn(kept : Bool) -> Unit { mb_web_wheel_kept(if kept { 1 } else { 0 }) }
+  h.menu_kept = fn(kept : Bool) -> Unit { mb_web_menu_kept(if kept { 1 } else { 0 }) }
   h.mods_held = fn() -> Int { mb_web_mods_held() }
   h.non_mod_keys_held = fn() -> Int { mb_web_non_mod_keys_held() }
   h.non_mod_key_down_seq = fn() -> Int { mb_web_non_mod_key_down_seq() }

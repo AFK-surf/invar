@@ -633,6 +633,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     clipboard_id: hostapi::next_clipboard_id(),
     back_on: false,
     wheel_kept: false,
+    menu_kept: false,
     window_shows: 0,
     platform: platform,
     keys: keys.unwrap_or(platform),
@@ -3206,6 +3207,13 @@ pub fn Tester::takes_back(self : Tester) -> Bool {
 /// zooms by one that did not.
 pub fn Tester::wheel_kept(self : Tester) -> Bool {
   self.fake.wheel_kept
+}
+
+///|
+/// Whether the host was told the last menu asked for (a right click, the ContextMenu key, Shift+F10) is the app's
+/// (@hostapi.menu_kept): a browser shows its own for one that is not.
+pub fn Tester::menu_kept(self : Tester) -> Bool {
+  self.fake.menu_kept
 }
 
 ///|

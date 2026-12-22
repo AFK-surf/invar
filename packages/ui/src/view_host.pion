@@ -12231,6 +12231,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
     // (the secondary button on a node that asks for a menu: its menu, at the press's moment; the rest of the press
     // nobody's)
     (0, _) if button == 2 && person_menu_at(tree, x, y, at) => {
+      menu_taken()
       view_held.v = Some(Nowhere)
       h_frame_owed()
       true

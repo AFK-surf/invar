@@ -3919,6 +3919,9 @@ let window_key_handler : signals::Ref[Option[(Int, Int) -> Bool]] = signals::ref
 
 let zoom_wheel_kept : signals::Ref[Bool] = signals::ref_new(false)
 
+// invar-process-global: written and read within one press or key, begun anew by the next (menu_host.pion)
+let menu_answer : signals::Ref[MenuAnswer] = signals::ref_new(MenuAnswer::Unasked)
+
 let words_kept : collections::OrderedMap[String, Words] = collections::ordered_map_new()
 
 let words_sel : collections::OrderedMap[Int, (Int, Int, Int64, Double, Bool, Bool)] = collections::ordered_map_new()

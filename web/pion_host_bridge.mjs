@@ -303,10 +303,6 @@ export function attachHostBridge(rt, perfHooks = {}) {
     a11yEl.setAttribute("aria-label", "Invar Application");
     a11yEl.style.cssText = "position:fixed;inset:0;pointer-events:none;overflow:hidden;opacity:0;z-index:1;";
     if (!a11yEl.isConnected) document.body.appendChild(a11yEl);
-    if (!a11yEl._invarCtxBound) {
-      a11yEl._invarCtxBound = true;
-      a11yEl.addEventListener("contextmenu", (e) => e.preventDefault());
-    }
     return a11yEl;
   }
 
@@ -1582,6 +1578,10 @@ export function attachHostBridge(rt, perfHooks = {}) {
     mb_web_wheel_kept(kept) {
       const H = host();
       if (H) H.wheelKept = !!kept;
+    },
+    mb_web_menu_kept(kept) {
+      const H = host();
+      if (H) H.menuKept = !!kept;
     },
     mb_web_mods_held() {
       const H = host();
