@@ -1,0 +1,322 @@
+import "signals"
+import "view"
+
+fn audit_rows(body : view::View, n : Int) -> Unit {
+  let items : Array[Int] = []
+  for i in 0..<n { items.push(i) }
+  body.each(fn() { items }, fn(i) { i }, fn(row, _) { row.height(24.0).rigid() }, at_once=true)
+}
+
+test "scroll each audit: a tall window can show more than fifty rows" {
+  let t = Tester::tree(fn(root) {
+    scroll_box(root, fn(body) { audit_rows(body, 66) })
+  }, w=400.0, h=1600.0)
+  t.frame()
+  debug_assert(t.scroll_each_faults(limit=1).is_empty(), "all rows fit")
+  t.dispose()
+}
+
+fn audit_excess(t : Tester, count : Int) -> Unit {
+  debug_assert(t.scroll_each_faults(limit=count).is_empty(), "at the limit")
+  let faults = t.scroll_each_faults(limit=count - 1)
+  debug_assert(faults.length() == 1 && faults[0].contains("keeps \{count} more live items"), "one over the limit")
+  let all = t.scroll_each_faults(limit=1)
+  debug_assert(all.length() == 1 && all[0].contains("keeps \{count} more live items"), "one fault per list")
+}
+
+test "scroll each audit: capacity is independent of the scroll position" {
+  let scroll = view::Scroll::new()
+  let roots : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    roots.push(root)
+    scroll_box(root, fn(body) { audit_rows(body, 200) }, scroll=scroll)
+  }, w=400.0, h=720.0, scroll_each_limit=0)
+  t.frame()
+  for y in [0.0, 12.0, 24.0, 2067.0, 4080.0] {
+    scroll.put(y)
+    t.frame()
+    debug_assert(scroll.at(roots[0].tree) == y, "reached the requested position")
+    // Thirty full rows fit, or 29 full rows and two partial ones.
+    audit_excess(t, 169)
+  }
+  t.dispose()
+}
+
+test "scroll each audit: collapsed and translated rows count at their layout positions" {
+  let items : Array[Int] = []
+  for i in 0..<66 { items.push(i) }
+  let t = Tester::tree(fn(root) {
+    scroll_box(root, fn(body) {
+      body.each(fn() { items }, fn(i) { i }, fn(row, _) {
+        row.height(0.0).rigid().offset((0.0, 2000.0))
+      }, at_once=true)
+      body.each(fn() { items }, fn(i) { i }, fn(row, _) {
+        row.height(24.0).rigid().offset((0.0, -2000.0))
+      }, at_once=true)
+    })
+  }, w=400.0, h=1600.0)
+  t.frame()
+  debug_assert(t.scroll_each_faults(limit=1).is_empty(), "ignore paint offsets")
+  t.dispose()
+}
+
+test "scroll each audit: horizontal contents rows use their boxes inside a shifted group" {
+  let items : Array[Int] = []
+  for i in 0..<66 { items.push(i) }
+  let t = Tester::tree(fn(root) {
+    scroll_row(root, fn(body) {
+      body.row(true)
+      body.box(fn(v) { v.width(48.0).rigid() })
+      body.box(fn(group) {
+        group.row(true).rigid()
+        group.each(fn() { items }, fn(i) { i }, fn(row, _) {
+          row.box(fn(v) { v.width(12.0).rigid() })
+          row.box(fn(v) { v.width(12.0).rigid() })
+        }, at_once=true, contents=true)
+      })
+    })
+  }, w=240.0, h=400.0, scroll_each_limit=0)
+  t.frame()
+  audit_excess(t, 55)
+  t.dispose()
+}
+
+test "scroll each audit: a wide table is counted once along the outer vertical axis" {
+  let items : Array[Int] = []
+  for i in 0..<200 { items.push(i) }
+  let vertical = view::Scroll::new()
+  let horizontal = view::Scroll::across()
+  let t = Tester::tree(fn(root) {
+    scroll_box(root, fn(column) {
+      scroll_row(column, fn(body) {
+        body.box(fn(table) {
+          table.width(800.0).rigid()
+          table.each(fn() { items }, fn(i) { i }, fn(row, _) {
+            row.size(800.0, 24.0).rigid()
+          }, at_once=true)
+        })
+      }, scroll=horizontal, fill=false).height(4800.0).rigid()
+    }, scroll=vertical)
+  }, w=400.0, h=240.0, scroll_each_limit=0)
+  t.frame()
+  audit_excess(t, 189)
+  vertical.put(12.0)
+  horizontal.put(300.0)
+  t.frame()
+  audit_excess(t, 189)
+  t.dispose()
+}
+
+test "scroll each audit: rows left out of layout have no position at the origin" {
+  let items : Array[Int] = []
+  for i in 0..<100 { items.push(i) }
+  let scroll = view::Scroll::new()
+  let t = Tester::tree(fn(root) {
+    scroll_box(root, fn(body) {
+      body.each(fn() { items }, fn(i) { i }, fn(row, _) {
+        row.height(24.0).rigid().laid_nowhere(true)
+      }, at_once=true)
+      body.box(fn(space) { space.height(480.0).rigid() })
+    }, scroll=scroll)
+  }, w=400.0, h=240.0, scroll_each_limit=0)
+  for y in [0.0, 10.0] {
+    scroll.put(y)
+    t.frame()
+    let faults = t.scroll_each_faults()
+    debug_assert(faults.length() == 1 && faults[0].contains("100 more live items"), "unlaid rows stay outside")
+  }
+  t.dispose()
+}
+
+fn audit_dates(line : view::View) -> Unit {
+  let days : Array[Int] = []
+  for i in 0..<90 { days.push(i) }
+  line.row(true).height(24.0).rigid()
+  line.each(fn() { days }, fn(i) { i }, fn(label, i) {
+    label.size(24.0, 24.0).rigid().words(fn() { i.get().to_string() })
+  }, at_once=true)
+}
+
+test "scroll each audit: a chart's dates fit together anywhere on a vertical page" {
+  let scroll = view::Scroll::new()
+  let charts : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    scroll_box(root, fn(body) {
+      body.box(fn(space) { space.height(480.0).rigid() })
+      charts.push(body.box(audit_dates))
+      body.box(fn(space) { space.height(480.0).rigid() })
+    }, scroll=scroll)
+  }, w=2160.0, h=240.0)
+  t.frame()
+  for y in [0.0, 400.0, 720.0] {
+    scroll.put(y)
+    t.frame()
+    debug_assert(scroll.at(charts[0].tree) == y, "reached the requested position")
+    debug_assert(t.scroll_each_faults(limit=1).is_empty(), "all dates share one line")
+  }
+  t.dispose()
+}
+
+test "scroll each audit: a strip of dates has the same capacity in either direction" {
+  for rtl in [false, true] {
+    let t = Tester::tree(fn(root) {
+      root.dir(Some(if rtl { view::Direction::Rtl } else { view::Direction::Ltr }))
+      scroll_row(root, audit_dates)
+    }, w=240.0, h=100.0, scroll_each_limit=0)
+    t.frame()
+    audit_excess(t, 79)
+    t.dispose()
+  }
+}
+
+test "scroll each audit: wrapped cells share the height of their line" {
+  let items : Array[Int] = []
+  for i in 0..<100 { items.push(i) }
+  let t = Tester::tree(fn(root) {
+    scroll_box(root, fn(body) {
+      body.row(true).wraps(0.0).width(200.0)
+      body.each(fn() { items }, fn(i) { i }, fn(cell, _) {
+        cell.size(40.0, 24.0).rigid()
+      }, at_once=true)
+    })
+  }, w=200.0, h=48.0, scroll_each_limit=0)
+  t.frame()
+  // Five cells per line, up to three lines visible.
+  audit_excess(t, 85)
+  t.dispose()
+}
+
+fn audit_excluded_section(t : Tester, scroll : view::Scroll, section : view::View) -> Unit {
+  let counts : Array[Bool] = []
+  for y in [0.0, 10.0] {
+    scroll.put(y)
+    t.frame()
+    debug_assert(scroll.at(section.tree) == y, "reached the requested scroll position")
+    debug_assert(section.left_out() && section.shown_nowhere(), "section actually left the layout")
+    let faults = t.scroll_each_faults()
+    counts.push(faults.length() == 1 && faults[0].contains("100 more live items"))
+  }
+  debug_assert(counts[0] && counts[1], "all 100 rows outside at both scroll positions")
+}
+
+fn audit_hidden_section(nested : Bool) -> Unit {
+  let hidden = signals::signal(true)
+  let scroll = view::Scroll::new()
+  let sections : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    scroll_box(root, fn(body) {
+      body.box(fn(space) { space.height(480.0).rigid() })
+      body.box(fn(section) {
+        sections.push(section)
+        section.laid_nowhere(hidden).rigid()
+        if nested {
+          section.box(fn(inner) { audit_rows(inner, 100) })
+        } else {
+          audit_rows(section, 100)
+        }
+      })
+    }, scroll=scroll)
+  }, w=400.0, h=240.0, scroll_each_limit=0)
+  t.frame()
+  audit_excluded_section(t, scroll, sections[0])
+  hidden.set(false)
+  t.frame()
+  scroll.put(480.0)
+  t.frame()
+  debug_assert(!sections[0].shown_nowhere(), "section restored to layout")
+  let shown = t.scroll_each_faults()
+  debug_assert(shown.length() == 1 && shown[0].contains("89 more live items"), "eleven rows can be visible again")
+  t.dispose()
+}
+
+test "scroll each audit: hidden section after a spacer and its return" {
+  audit_hidden_section(false)
+}
+
+test "scroll each audit: hidden section with a nested list and its return" {
+  audit_hidden_section(true)
+}
+
+test "scroll each audit: a section dropped from a narrow row has no visible rows" {
+  let scroll = view::Scroll::new()
+  let sections : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    scroll_box(root, fn(body) {
+      body.box(fn(line) {
+        line.row(true).width(140.0).height(480.0).rigid().fits(true)
+        line.box(fn(fixed) { fixed.width(100.0).rigid() })
+        line.box(fn(section) {
+          sections.push(section)
+          section.width(100.0).rigid().drops(1)
+          audit_rows(section, 100)
+        })
+      })
+    }, scroll=scroll)
+  }, w=400.0, h=240.0, scroll_each_limit=0)
+  t.frame()
+  audit_excluded_section(t, scroll, sections[0])
+  t.dispose()
+}
+
+test "scroll each audit: a hidden wide table is reported once" {
+  let hidden = signals::signal(false)
+  let t = Tester::tree(fn(root) {
+    scroll_box(root, fn(column) {
+      column.box(fn(section) {
+        section.laid_nowhere(hidden).height(2400.0).rigid()
+        scroll_row(section, fn(body) {
+          body.box(fn(table) {
+            table.width(800.0).rigid()
+            audit_rows(table, 100)
+          })
+        })
+      })
+    })
+  }, w=400.0, h=240.0, scroll_each_limit=0)
+  t.frame()
+  audit_excess(t, 89)
+  hidden.set(true)
+  t.frame()
+  audit_excess(t, 100)
+  hidden.set(false)
+  t.frame()
+  audit_excess(t, 89)
+  t.dispose()
+}
+
+test "scroll each audit: a zero width table reports only the larger excess" {
+  let t = Tester::tree(fn(root) {
+    scroll_box(root, fn(column) {
+      scroll_row(column, fn(body) {
+        body.box(fn(table) {
+          table.width(800.0).rigid()
+          audit_rows(table, 100)
+        })
+      }, fill=false).size(0.0, 2400.0).rigid()
+    })
+  }, w=400.0, h=240.0, scroll_each_limit=0)
+  t.frame()
+  audit_excess(t, 100)
+  t.dispose()
+}
+
+test "scroll each audit: a grid exceeding both axes reports the tighter one once" {
+  let items : Array[Int] = []
+  for i in 0..<100 { items.push(i) }
+  let t = Tester::tree(fn(root) {
+    scroll_box(root, fn(column) {
+      scroll_row(column, fn(body) {
+        body.box(fn(grid) {
+          grid.row(true).wraps(0.0).width(240.0).rigid()
+          grid.each(fn() { items }, fn(i) { i }, fn(cell, _) {
+            cell.size(24.0, 24.0).rigid()
+          }, at_once=true)
+        })
+      }, fill=false).height(240.0).rigid()
+    })
+  }, w=72.0, h=48.0, scroll_each_limit=0)
+  t.frame()
+  // Up to four columns or three rows can intersect their respective viewports.
+  audit_excess(t, 70)
+  t.dispose()
+}

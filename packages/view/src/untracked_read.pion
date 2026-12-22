@@ -269,26 +269,93 @@ pub fn Tree::effect_in_view_faults(self : Tree) -> Array[String] {
   }
 }
 
+/// A contents row shares its parent's coordinates. Merge all its boxes into one span.
+fn each_row_span(tree : Tree, at : Int, across : Bool, index : Int, starts : Array[Double], ends : Array[Double]) -> Unit {
+  let n = tree.nodes[at]
+  if !n.is_live() { return }
+  if n.slot() {
+    for i in 0..<tree.kid_count(at) {
+      each_row_span(tree, tree.kid_at(at, i), across, index, starts, ends)
+    }
+    return
+  }
+  let f = n.flex
+  // A collapsed box still has a position. A box left out of layout has none.
+  if f.left_out() { return }
+  let lo = if across { f.left } else { f.top }
+  let hi = lo + (if across { f.width } else { f.height })
+  if starts.length() == index {
+    starts.push(lo)
+    ends.push(hi)
+  } else {
+    starts[index] = dmin(starts[index], lo)
+    ends[index] = dmax(ends[index], hi)
+  }
+}
+
+/// Count live items beyond the most that could be visible together on the scroll axis.
+fn each_excess(tree : Tree, at : Int, scroll_at : Int) -> Int {
+  let port = tree.nodes[scroll_at]
+  let across = port.interact.motion.scroll_across()
+  let extent = if across { port.flex.width } else { port.flex.height }
+  let placed = !tree.handle(at).shown_nowhere() && extent > 0.0
+  let starts : Array[Double] = []
+  let ends : Array[Double] = []
+  let mut live = 0
+  for i in 0..<tree.kid_count(at) {
+    let k = tree.kid_at(at, i)
+    let row = tree.nodes[k]
+    if row.is_live() && row.is_each_row() {
+      live += 1
+      if placed { each_row_span(tree, k, across, starts.length(), starts, ends) }
+    }
+  }
+  if starts.is_empty() { return live }
+  // Slide the far edge just past each start. Rows ending at the near edge have left.
+  let compare = fn(a : Double, b : Double) { if a < b { -1 } else if a > b { 1 } else { 0 } }
+  collections::arr_sort_by(starts, compare)
+  collections::arr_sort_by(ends, compare)
+  let mut ended = 0
+  let mut best = 0
+  for j in 0..<starts.length() {
+    while ended < ends.length() && ends[ended] <= starts[j] - extent { ended += 1 }
+    let visible = j + 1 - ended
+    if visible > best { best = visible }
+  }
+  live - best
+}
+
+/// The nearest scroller owns the list. A wide table in a horizontal scroller
+/// can also have offscreen rows in the enclosing vertical page.
+fn each_scroll_excess(tree : Tree, at : Int, scroll_at : Int) -> Int {
+  let rows = each_excess(tree, at, scroll_at)
+  let across = tree.nodes[scroll_at].interact.motion.scroll_across()
+  let mut child = scroll_at
+  let mut parent = tree.nodes[child].parent()
+  while parent >= 0 {
+    let n = tree.nodes[parent]
+    if n.scroll_held() == child && collections::ordered_map_get_mapkey(tree.scrolls_at, parent) is Some(s) {
+      if s.whole is Some(_) { break }
+      if s.across != across {
+        let other = each_excess(tree, at, parent)
+        return if other > rows { other } else { rows }
+      }
+    }
+    child = parent
+    parent = n.parent()
+  }
+  rows
+}
+
 ///|
 fn count_scroll_each_in(tree : Tree, at : Int, scroll_at : Int, limit : Int, out : Array[String]) -> Unit {
   guard at >= 0 && at < tree.nodes.length() else { return }
   let n = tree.nodes[at]
   guard n.is_live() else { return }
-  if at != scroll_at && collections::ordered_map_contains_mapkey(tree.scrolls_at, at) {
-    return
-  }
-  if n.slot() {
-    let mut rows = 0
-    // (what it holds read in place: its one in the tree's column, else its array; none made for this read)
-    let kid0_25 = tree.kid0(at)
-    let kids_25 = tree.nodes[at].kids_arr()
-    let kn_25 = if kid0_25 >= 0 { 1 } else { kids_25.length() }
-    for ki_25 in 0..<kn_25 {
-      let k = if kid0_25 >= 0 { kid0_25 } else { kids_25[ki_25] }
-      if k >= 0 && k < tree.nodes.length() && tree.nodes[k].is_live() && tree.nodes[k].is_each_row() {
-        rows += 1
-      }
-    }
+  if at != scroll_at && n.scroll_held() >= 0 && collections::ordered_map_contains_mapkey(tree.scrolls_at, at) { return }
+  // The limit is positive, so a single inline child can never exceed it.
+  if n.slot() && tree.kid_count(at) > limit {
+    let rows = each_scroll_excess(tree, at, scroll_at)
     if rows > limit {
       let place = match n.life.extra.source {
         Some(s) =>
@@ -304,7 +371,7 @@ fn count_scroll_each_in(tree : Tree, at : Int, scroll_at : Int, limit : Int, out
           }
         }
       }
-      out.push("[UNVIRTUALIZED_SCROLL_EACH] View::each inside non-virtualized View::scrolls\{place} renders \{rows} live items (> \{limit}). " +
+      out.push("[UNVIRTUALIZED_SCROLL_EACH] View::each inside non-virtualized View::scrolls\{place} keeps \{rows} more live items than can be visible at once (> \{limit}). " +
         "Fix: use View::list_uniform (rows of one height), View::list_reused or View::scrolls_reused for large scrollable lists.")
     }
   }
@@ -319,7 +386,7 @@ fn count_scroll_each_in(tree : Tree, at : Int, scroll_at : Int, limit : Int, out
 }
 
 ///|
-/// Non-virtualized `View::scrolls` containers whose descendant `View::each` renders more than `limit` live items.
+/// Non-virtualized `View::scrolls` containers whose descendant `View::each` keeps more than `limit` extra items beyond what can be visible at once along the scroll axis.
 /// Virtualized lists (`View::scrolls_window`, `View::scrolls_reused`, `View::list_reused`, `View::list_uniform`) are excluded.
 pub fn Tree::scroll_each_faults(self : Tree, limit? : Int) -> Array[String] {
   let limit = limit.unwrap_or(50)
