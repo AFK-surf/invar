@@ -1,0 +1,585 @@
+// Single-line ui::field CJK baseline alignment & no-vertical-overflow regression tests.
+// Simulates Noto Sans CJK (asc+desc > 22pt at 17pt) and Android whole_px metrics without
+// modifying global set_line semantics.
+
+import "hostapi"
+import "view"
+
+fn fslc_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("field_single_line_cjk_test: " + msg)
+  }
+}
+
+fn fslc_near(a : Double, b : Double, eps~ : Double = 1.0e-4) -> Bool {
+  (a - b).abs() <= eps
+}
+
+/// Install custom font metrics mimicking Inter + Noto Sans CJK (17pt: latin asc+desc=20.57 <= 22,
+/// cjk asc=19.72, desc=4.90, asc+desc=24.62 > 22). Scales proportionally for other font sizes.
+fn fslc_install_metrics(whole_px : Bool) -> () -> Unit {
+  let host = hostapi::host()
+  let metrics_was = host.font_metrics
+  let base_was = host.font_metrics_base
+  let fill = fn(size : Double, out : FixedArray[Double], include_cjk : Bool) -> Unit {
+    let k = size / 17.0
+    let mut asc = 16.47 * k
+    let mut desc = 4.10 * k
+    let mut line = (size * 1.42).round()
+    let mut cjk_asc = 19.72 * k
+    let mut cjk_desc = 4.90 * k
+    if whole_px {
+      asc = asc.ceil()
+      desc = desc.ceil()
+      line = (asc + desc + 2.0).ceil()
+      cjk_asc = cjk_asc.ceil()
+      cjk_desc = cjk_desc.ceil()
+    }
+    out[0] = asc
+    out[1] = desc
+    out[2] = line
+    out[3] = if include_cjk { cjk_asc } else { -1.0 }
+    out[4] = if include_cjk { cjk_desc } else { -1.0 }
+    out[5] = if whole_px { 1.0 } else { 0.0 }
+  }
+  host.font_metrics = fn(size, _weight, _style, out) { fill(size, out, true) }
+  host.font_metrics_base = Some(fn(size, _weight, _style, out) { fill(size, out, false) })
+  words_forgotten()
+  fn() {
+    host.font_metrics = metrics_was
+    host.font_metrics_base = base_was
+    words_forgotten()
+  }
+}
+
+fn fslc_find_run(t : Tester, needle : String) -> Option[TextRun] {
+  for r in t.text_runs() {
+    if r.text == needle {
+      return Some(r)
+    }
+  }
+  Option::None
+}
+
+fn fslc_build_field_row(root : view::View, fld : Field, placeholder : String, font_size : Double, line : Double, max_lines : Int, h : Double, trim~ : Bool = false) -> view::NodeId {
+  let id_ref : Array[view::NodeId] = []
+  let _ = root.as_col().size(320.0, h).bg(0xFFFFFFFFL)
+  let _ = root.box(fn(b : view::View) {
+    let _ = b.as_row().size(320.0, h).center().pad_xy(16.0, 0.0)
+    let id = field(
+      b,
+      fld,
+      placeholder=placeholder,
+      font_size=font_size,
+      line=line,
+      min_lines=1,
+      max_lines=max_lines,
+      trim=trim,
+      color=0x111111FFL,
+      placeholder_color=0x777777FFL,
+      label="Input",
+    ).width(288.0).id()
+    id_ref.push(id)
+  })
+  id_ref[0]
+}
+
+fn fslc_measure_state(
+  label : String,
+  text : String,
+  placeholder : String,
+  marked : String,
+  expect_text : String,
+  platform : Int,
+  scale : Double,
+  font_scale : Double,
+  whole_px : Bool,
+  trim : Bool,
+  max_lines : Int,
+  use_web_lines~ : Bool = false,
+) -> (Double, Double, Double, Double, Double, Double, Bool) {
+  let fld = Field::new(text=text)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = fslc_build_field_row(root, fld, placeholder, 17.0, 22.0, max_lines, 44.0, trim=trim)
+    },
+    w=320.0,
+    h=64.0,
+    scale=scale,
+    platform=platform,
+  )
+  let was_web = web_lines_on()
+  set_web_lines(use_web_lines)
+  let restore = fslc_install_metrics(whole_px)
+  if font_scale != 1.0 {
+    t.set_font_scale(font_scale)
+  }
+  if marked != "" {
+    fld.st.marked = marked
+  }
+  t.draw()
+  let st = fld.st
+  let tl = match st.tl {
+    Some(x) => x
+    Option::None => panic("missing st.tl for " + label)
+  }
+  let run = match fslc_find_run(t, expect_text) {
+    Some(r) => r
+    Option::None => panic("missing text run '" + expect_text + "' for " + label)
+  }
+  let mut any_v_fade = false
+  for inst in t.drawn_instances() {
+    if inst[5] == 1.0 && (inst[55] > 0.0 || inst[53] > 0.0) {
+      any_v_fade = true
+    }
+  }
+  let out = (run.base, st.oy, tl.ascent, tl.line_h, tl.h, st.scroll, any_v_fade)
+  set_web_lines(was_web)
+  restore()
+  t.dispose()
+  out
+}
+
+test "field_single_line_cjk: 6 states share identical baseline and zero vertical fade on Linux-like metrics" {
+  let was_web = web_lines_on()
+  set_web_lines(false)
+  let states : Array[(String, String, String, String, String)] = [
+    ("cjk_placeholder", "", "\u{8BF7}\u{8F93}\u{5165}\u{6807}\u{9898}", "", "\u{8BF7}\u{8F93}\u{5165}\u{6807}\u{9898}"),
+    ("latin_placeholder", "", "Search...", "", "Search..."),
+    ("latin_text", "Hello", "", "", "Hello"),
+    ("cjk_text", "\u{4F60}\u{597D}\u{4E16}\u{754C}", "", "", "\u{4F60}\u{597D}\u{4E16}\u{754C}"),
+    ("mixed_text", "Hello\u{4F60}\u{597D}", "", "", "Hello\u{4F60}\u{597D}"),
+    ("ime_marked", "", "", "\u{4F60}\u{597D}", "\u{4F60}\u{597D}"),
+  ]
+  let mut latin_base = -1.0
+  let mut latin_oy = -1.0
+  let bases : Array[(String, Double, Double, Double, Double, Bool)] = []
+  for s in states {
+    let (label, text, ph, marked, expect) = s
+    let (base, oy, asc, lh, th, scroll, v_fade) = fslc_measure_state(
+      label, text, ph, marked, expect, 0, 3.0, 1.0, false, false, 1,
+    )
+    bases.push((label, base, oy, asc, th, v_fade))
+    if label == "latin_text" {
+      latin_base = base
+      latin_oy = oy
+      fslc_check(fslc_near(base, oy + asc), "latin text must have dy == 0.0: base=\{base} oy=\{oy} asc=\{asc}")
+    }
+    fslc_check(scroll == 0.0, "\{label}: single-line scroll must be 0.0, got \{scroll}")
+    let _ = lh
+  }
+  set_web_lines(was_web)
+  for b in bases {
+    let (label, base, oy, asc, th, v_fade) = b
+    fslc_check(!v_fade, "\{label}: single-line must not emit vertical edge fade (tl.h=\{th})")
+    fslc_check(fslc_near(base, latin_base), "\{label}: baseline jump vs latin: base=\{base} latin_base=\{latin_base} (oy=\{oy}, latin_oy=\{latin_oy}, asc=\{asc}, th=\{th})")
+  }
+}
+
+test "field_single_line_cjk: Android whole_px, trim, iOS h_feel=1, Desktop h_feel=0, and 1.3x font scale" {
+  let was_web = web_lines_on()
+  set_web_lines(false)
+  let combos : Array[(String, Int, Double, Double, Bool, Bool)] = [
+    ("desktop_1x", 0, 2.0, 1.0, false, false),
+    ("ios_1x", 1, 3.0, 1.0, false, false),
+    ("android_whole_px_2625", 2, 2.625, 1.0, true, false),
+    ("android_whole_px_3x_trim", 2, 3.0, 1.0, true, true),
+    ("desktop_13x", 0, 3.0, 1.3, false, false),
+    ("ios_13x", 1, 3.0, 1.3, false, false),
+  ]
+  for c in combos {
+    let (tag, platform, scale, fscale, whole_px, trim) = c
+    let (lat_base, _, _, _, _, _, _) = fslc_measure_state(
+      tag + "_lat", "Hello", "", "", "Hello", platform, scale, fscale, whole_px, trim, 1,
+    )
+    let (cjk_base, _, _, _, _, cjk_scroll, cjk_fade) = fslc_measure_state(
+      tag + "_cjk", "\u{4F60}\u{597D}", "", "", "\u{4F60}\u{597D}", platform, scale, fscale, whole_px, trim, 1,
+    )
+    let (ph_base, _, _, _, _, ph_scroll, ph_fade) = fslc_measure_state(
+      tag + "_ph", "", "\u{641C}\u{7D22}\u{5185}\u{5BB9}", "", "\u{641C}\u{7D22}\u{5185}\u{5BB9}", platform, scale, fscale, whole_px, trim, 1,
+    )
+    fslc_check(fslc_near(cjk_base, lat_base), "\{tag}: cjk_base=\{cjk_base} != lat_base=\{lat_base}")
+    fslc_check(fslc_near(ph_base, lat_base), "\{tag}: ph_base=\{ph_base} != lat_base=\{lat_base}")
+    fslc_check(cjk_scroll == 0.0 && ph_scroll == 0.0, "\{tag}: single-line scroll must be 0")
+    fslc_check(!cjk_fade && !ph_fade, "\{tag}: single-line fade must be false")
+  }
+  set_web_lines(was_web)
+}
+
+test "field_single_line_cjk: web_lines and companion CJK override" {
+  let (lat_w, _, _, _, _, _, _) = fslc_measure_state(
+    "web_lat", "Hello", "", "", "Hello", 0, 2.0, 1.0, false, false, 1, use_web_lines=true,
+  )
+  let (cjk_w, _, _, _, _, _, fade_w) = fslc_measure_state(
+    "web_cjk", "\u{4F60}\u{597D}", "", "", "\u{4F60}\u{597D}", 0, 2.0, 1.0, false, false, 1, use_web_lines=true,
+  )
+  fslc_check(fslc_near(cjk_w, lat_w), "web_lines: cjk_base=\{cjk_w} != lat_base=\{lat_w}")
+  fslc_check(!fade_w, "web_lines: single-line must not fade")
+
+  // Companion CJK face with scale > 1.0 (both web_lines=false and web_lines=true)
+  for web in [false, true] {
+    let fld_lat = Field::new(text="Hello")
+    let fld_cjk = Field::new(text="\u{4F60}\u{597D}")
+    let t = Tester::tree(
+      fn(root : view::View) {
+        let _ = fslc_build_field_row(root, fld_lat, "", 17.0, 22.0, 1, 44.0)
+        let _ = fslc_build_field_row(root, fld_cjk, "", 17.0, 22.0, 1, 44.0)
+      },
+      w=320.0,
+      h=88.0,
+      scale=3.0,
+    )
+    let was_web = web_lines_on()
+    set_web_lines(web)
+    let restore = fslc_install_metrics(false)
+    let was_given = faces_given[hostapi::face_ui_cjk]
+    faces_given[hostapi::face_ui_cjk] = true
+    face_set_cjk(hostapi::face_ui, hostapi::face_ui_cjk, scale=1.25, weight_off=0)
+    t.draw()
+    let r_lat = match fslc_find_run(t, "Hello") {
+      Some(r) => r
+      Option::None => panic("missing companion latin run")
+    }
+    let r_cjk = match fslc_find_run(t, "\u{4F60}\u{597D}") {
+      Some(r) => r
+      Option::None => panic("missing companion cjk run")
+    }
+    let lat_rel = r_lat.base - fld_lat.st.oy
+    let cjk_rel = r_cjk.base - fld_cjk.st.oy
+    face_set_cjk(hostapi::face_ui, 0, scale=1.0, weight_off=0)
+    faces_given[hostapi::face_ui_cjk] = was_given
+    set_web_lines(was_web)
+    restore()
+    t.dispose()
+    fslc_check(fslc_near(cjk_rel, lat_rel), "companion web=\{web}: cjk_rel=\{cjk_rel} != lat_rel=\{lat_rel}")
+  }
+}
+
+test "field_single_line_cjk: strike, underline, halo v_over, paint_cache hit==miss, and scroll_for" {
+  let was_web = web_lines_on()
+  set_web_lines(false)
+  let fld = Field::new(text="\u{4F60}\u{597D}\u{4E16}\u{754C}")
+  let part = WordsSet::{ from: 0, to: 4, weight: 0, style: words_set_underline, color: 0xFF0000FFL, ground: 0L, strike: true, leads: false }
+  fld.sets(fn(_s) { [part] })
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let id = fslc_build_field_row(root, fld, "", 17.0, 22.0, 1, 44.0)
+      ids.push(id)
+    },
+    w=320.0,
+    h=44.0,
+    scale=3.0,
+  )
+  let restore = fslc_install_metrics(false)
+  // First draw: cache miss populates FieldPaintCache
+  t.draw()
+  let run_miss = match fslc_find_run(t, "\u{4F60}\u{597D}\u{4E16}\u{754C}") {
+    Some(r) => r
+    Option::None => panic("missing miss run")
+  }
+  let mut miss_glyph_y = -1.0
+  let mut strike_y = -1.0
+  let mut under_y = -1.0
+  for inst in t.drawn_instances() {
+    if inst[5] == 1.0 && miss_glyph_y < 0.0 {
+      miss_glyph_y = inst[1]
+    }
+    if inst[5] == 0.0 && inst[8] == 1.0 && inst[9] == 0.0 && inst[10] == 0.0 {
+      let ry = inst[1]
+      if ry < run_miss.base {
+        strike_y = ry
+      } else {
+        under_y = ry
+      }
+    }
+  }
+  let sc = 3.0
+  let thick = dmax(1.0, (17.0 / 15.0 * sc).round() / sc)
+  let want_strike = glyph_y(run_miss.base - 17.0 * 0.27 - thick / 2.0, sc)
+  let want_under = glyph_y(run_miss.base + 17.0 * 0.18, sc)
+  fslc_check(fslc_near(strike_y, want_strike), "strike_y=\{strike_y} != want=\{want_strike} (base=\{run_miss.base})")
+  fslc_check(fslc_near(under_y, want_under), "under_y=\{under_y} != want=\{want_under} (base=\{run_miss.base})")
+
+  // Confirm cache populated, hit matches miss bit-for-bit, sentinel proves true hit, and edit invalidates cache
+  let c1_opt = match tree_fields.get(ids[0]) {
+    Some(tf) => tf.paint_cache
+    Option::None => Option::None
+  }
+  let c1 = match c1_opt {
+    Some(c) => c
+    Option::None => panic("unfocused single-line CJK field must populate paint_cache")
+  }
+  t.draw()
+  let run_hit = match fslc_find_run(t, "\u{4F60}\u{597D}\u{4E16}\u{754C}") {
+    Some(r) => r
+    Option::None => panic("missing hit run")
+  }
+  let mut hit_glyph_y = -1.0
+  for inst in t.drawn_instances() {
+    if inst[5] == 1.0 && hit_glyph_y < 0.0 {
+      hit_glyph_y = inst[1]
+    }
+  }
+  fslc_check(run_hit.base == run_miss.base, "cache hit base=\{run_hit.base} != miss=\{run_miss.base}")
+  fslc_check(hit_glyph_y == miss_glyph_y, "cache hit glyph_y=\{hit_glyph_y} != miss=\{miss_glyph_y}")
+
+  // Mutate cached run and first glyph y in place to prove draw #3 genuinely reads FieldPaintCache
+  fslc_check(!c1.runs.is_empty(), "paint_cache must retain TextRuns under Tester")
+  let mut c1_glyph_slot = -1
+  let c1_n = c1.inst.length() / inst_size
+  for gi in 0..<c1_n {
+    if c1.inst[gi * inst_size + 5] == 1.0 {
+      c1_glyph_slot = gi * inst_size + 1
+      break
+    }
+  }
+  fslc_check(c1_glyph_slot >= 0, "paint_cache must retain glyph instance")
+  let r0 = c1.runs[0]
+  let orig_cached_gy = c1.inst[c1_glyph_slot].to_double()
+  c1.runs[0] = TextRun::{
+    text: r0.text,
+    x0: r0.x0,
+    x1: r0.x1,
+    base: r0.base + 77.0,
+    top: r0.top,
+    bottom: r0.bottom,
+  }
+  c1.inst[c1_glyph_slot] = (orig_cached_gy + 77.0).to_float()
+  t.draw()
+  let run_probe = match fslc_find_run(t, "\u{4F60}\u{597D}\u{4E16}\u{754C}") {
+    Some(r) => r
+    Option::None => panic("missing sentinel probe run")
+  }
+  let mut probe_glyph_y = -1.0
+  for inst in t.drawn_instances() {
+    if inst[5] == 1.0 && probe_glyph_y < 0.0 {
+      probe_glyph_y = inst[1]
+    }
+  }
+  fslc_check(fslc_near(run_probe.base, run_miss.base + 77.0), "sentinel draw must hit cached run: got \{run_probe.base} vs \{run_miss.base + 77.0}")
+  fslc_check(fslc_near(probe_glyph_y, miss_glyph_y + 77.0, eps=1.0e-3), "sentinel draw must hit cached inst: got \{probe_glyph_y} vs \{miss_glyph_y + 77.0}")
+
+  // Editing text invalidates paint_cache and rebuilds clean baseline without sentinel offset
+  fld.set("\u{4E16}\u{754C}\u{4F60}\u{597D}")
+  t.draw()
+  let c2_text = match tree_fields.get(ids[0]) {
+    Some(tf) =>
+    match tf.paint_cache {
+      Some(c) => c.text
+      Option::None => ""
+    }
+    Option::None => ""
+  }
+  fslc_check(c2_text == "\u{4E16}\u{754C}\u{4F60}\u{597D}", "paint_cache must rebuild on text edit, got '\{c2_text}'")
+  let run_fresh = match fslc_find_run(t, "\u{4E16}\u{754C}\u{4F60}\u{597D}") {
+    Some(r) => r
+    Option::None => panic("missing rebuilt run")
+  }
+  let mut fresh_glyph_y = -1.0
+  for inst in t.drawn_instances() {
+    if inst[5] == 1.0 && fresh_glyph_y < 0.0 {
+      fresh_glyph_y = inst[1]
+    }
+  }
+  fslc_check(fslc_near(run_fresh.base, run_miss.base), "rebuilt cache base=\{run_fresh.base} != expected=\{run_miss.base}")
+  fslc_check(fslc_near(fresh_glyph_y, miss_glyph_y, eps=1.0e-3), "rebuilt cache glyph_y=\{fresh_glyph_y} != expected=\{miss_glyph_y}")
+
+  // Verify field_scroll_for reports most == 0.0, sy == 0.0 for single-line CJK
+  let tl = match fld.st.tl {
+    Some(x) => x
+    Option::None => panic("missing st.tl")
+  }
+  let fb = FieldBox::{
+    id: tree_said_id(ids[0]),
+    x: 16.0,
+    y: 11.0,
+    w: 288.0,
+    h: 22.0,
+    pad_l: 0.0,
+    pad_t: 0.0,
+    pad_r: 0.0,
+    pad_b: 0.0,
+    font_size: 17.0,
+    weight: 400,
+    line_h: 22.0,
+    wrap: false,
+    trim: false,
+    mono: false,
+    centered: false,
+    rtl: false,
+    halo: (0.0, 0L),
+    hint: "",
+    shorter: [],
+  }
+  let (_, sy, most, _, _, _) = field_scroll_for(fld.st, tl, fb, Option::None)
+  fslc_check(most == 0.0 && sy == 0.0, "single-line field_scroll_for must yield most=0, sy=0; got most=\{most} sy=\{sy}")
+  restore()
+  t.dispose()
+
+  // Verify single-line halo clip is NOT vertically clamped for CJK placeholder
+  let f_halo = Field::new(text="")
+  let t_halo = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.as_col().size(320.0, 64.0).bg(0xFFFFFFFFL).center()
+      let _ = field(root, f_halo, placeholder="\u{8BF7}\u{8F93}\u{5165}", font_size=17.0, line=22.0, max_lines=1, color=0xFFFFFFFFL, placeholder_color=0xFFFFFFFFL, label="Halo")
+      .width(200.0)
+      .words_halo((3.0, 0x000000FFL))
+    },
+    w=320.0,
+    h=64.0,
+    scale=3.0,
+  )
+  let restore_halo = fslc_install_metrics(false)
+  t_halo.draw()
+  let mut halo_checked = false
+  for inst in t_halo.drawn_instances() {
+    if inst[5] == 1.0 && inst[8] == 0.0 && inst[9] == 0.0 && inst[10] == 0.0 && inst[11] > 0.0 {
+      fslc_check(inst[17] < f_halo.st.oy - 1.0, "single-line CJK placeholder halo must not clamp vertically: clip_y0=\{inst[17]} oy=\{f_halo.st.oy}")
+      fslc_check(inst[19] > f_halo.st.oy + 22.0 + 1.0, "single-line CJK placeholder halo must not clamp bottom: clip_y1=\{inst[19]} oy=\{f_halo.st.oy}")
+      halo_checked = true
+    }
+  }
+  fslc_check(halo_checked, "expected black halo instance (kind 1) for single-line CJK placeholder")
+  restore_halo()
+  t_halo.dispose()
+  set_web_lines(was_web)
+}
+
+test "field_single_line_cjk: multi-line field (max_lines > 1) and global set_line stay unchanged" {
+  let was_web = web_lines_on()
+  set_web_lines(false)
+  let fld = Field::new(text="\u{4F60}\u{597D}\u{4E16}\u{754C}")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = fslc_build_field_row(root, fld, "", 17.0, 22.0, 3, 44.0)
+    },
+    w=320.0,
+    h=44.0,
+    scale=3.0,
+  )
+  let restore = fslc_install_metrics(false)
+  let base_line = text_line_set(17.0, 400, 0, Option::None, 22.0, false, false)
+  let cjk_line = text_line_set(17.0, 400, 0, Option::None, 22.0, false, true)
+  fslc_check(cjk_line.ascent > base_line.ascent + 2.0, "global text_line_set CJK ascent must remain untouched")
+  fslc_check(cjk_line.extra > 2.0, "global text_line_set CJK extra must remain untouched")
+
+  t.draw()
+  let st = fld.st
+  let tl = match st.tl {
+    Some(x) => x
+    Option::None => panic("missing multi-line tl")
+  }
+  let run = match fslc_find_run(t, "\u{4F60}\u{597D}\u{4E16}\u{754C}") {
+    Some(r) => r
+    Option::None => panic("missing multi-line run")
+  }
+  fslc_check(fslc_near(run.base, st.oy + tl.ascent), "multi-line field must keep dy == 0: base=\{run.base} vs oy+ascent=\{st.oy + tl.ascent}")
+  restore()
+  t.dispose()
+  set_web_lines(was_web)
+}
+
+test "field_single_line_cjk: max_lines=1 with explicit newline keeps vertical scroll, fades, and halo clamp" {
+  let was_web = web_lines_on()
+  set_web_lines(false)
+  let fld = Field::new(text="A\nB")
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let id = fslc_build_field_row(root, fld, "", 17.0, 22.0, 1, 22.0)
+      ids.push(id)
+    },
+    w=320.0,
+    h=22.0,
+    scale=3.0,
+    platform=0,
+  )
+  let restore = fslc_install_metrics(false)
+  fld.focus()
+  fld.pick(3, 3)
+  t.draw()
+  let tl = match fld.st.tl {
+    Some(x) => x
+    Option::None => panic("missing newline st.tl")
+  }
+  fslc_check(tl.line_count() == 2, "explicit newline must lay out 2 lines, got \{tl.line_count()}")
+  let fb = FieldBox::{
+    id: tree_said_id(ids[0]),
+    x: 16.0,
+    y: 0.0,
+    w: 288.0,
+    h: 22.0,
+    pad_l: 0.0,
+    pad_t: 0.0,
+    pad_r: 0.0,
+    pad_b: 0.0,
+    font_size: 17.0,
+    weight: 400,
+    line_h: 22.0,
+    wrap: false,
+    trim: false,
+    mono: false,
+    centered: false,
+    rtl: false,
+    halo: (0.0, 0L),
+    hint: "",
+    shorter: [],
+  }
+  let (_, sy_end, most, _, _, _) = field_scroll_for(fld.st, tl, fb, Option::None)
+  fslc_check(most > 0.0, "max_lines=1 with explicit newline must allow vertical scroll (most=\{most})")
+  fslc_check(fld.st.scroll > 0.0, "caret on line 2 must scroll vertically (scroll=\{fld.st.scroll}, sy_end=\{sy_end})")
+  let (_, cy, _, ch) = fld.st.caret_box(tl, fb, fld.st.display_caret())
+  fslc_check(cy >= fb.y - 0.01 && cy + ch <= fb.y + fb.h + 0.01, "line 2 caret must remain inside visible box: cy=\{cy} ch=\{ch} fb.y=\{fb.y} fb.h=\{fb.h}")
+  let mut top_fade_end = false
+  for inst in t.drawn_instances() {
+    if inst[5] == 1.0 && inst[53] > 0.0 {
+      top_fade_end = true
+    }
+  }
+  fslc_check(top_fade_end, "scrolled line 2 must emit top edge fade (inst[53] > 0)")
+
+  // Move caret back to line 1: scroll returns to 0 and bottom fade activates
+  fld.pick(0, 0)
+  t.draw()
+  fslc_check(fld.st.scroll == 0.0, "caret on line 1 must reset scroll to 0.0, got \{fld.st.scroll}")
+  let mut bottom_fade_start = false
+  for inst in t.drawn_instances() {
+    if inst[5] == 1.0 && inst[55] > 0.0 {
+      bottom_fade_start = true
+    }
+  }
+  fslc_check(bottom_fade_start, "line 1 of max_lines=1 explicit-newline field must emit bottom edge fade (inst[55] > 0)")
+  restore()
+  t.dispose()
+
+  // Explicit newline halo must stay vertically clamped (v_over == true) even with scroll == 0
+  let f_halo = Field::new(text="A\nB")
+  f_halo.pick(0, 0)
+  let t_halo = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.as_col().size(320.0, 64.0).bg(0xFFFFFFFFL).center()
+      let _ = field(root, f_halo, placeholder="", font_size=17.0, line=22.0, max_lines=1, color=0xFFFFFFFFL, placeholder_color=0xFFFFFFFFL, label="HaloNL")
+      .width(200.0)
+      .words_halo((3.0, 0x000000FFL))
+    },
+    w=320.0,
+    h=64.0,
+    scale=3.0,
+  )
+  let restore_halo = fslc_install_metrics(false)
+  t_halo.draw()
+  fslc_check(f_halo.st.scroll == 0.0, "expected scroll == 0 for halo v_over layout_h check, got \{f_halo.st.scroll}")
+  let mut halo_checked = false
+  for inst in t_halo.drawn_instances() {
+    if inst[5] == 1.0 && inst[8] == 0.0 && inst[9] == 0.0 && inst[10] == 0.0 && inst[11] > 0.0 {
+      fslc_check(inst[17] >= f_halo.st.oy - 0.01, "newline max_lines=1 halo top must clamp vertically: clip_y0=\{inst[17]} oy=\{f_halo.st.oy}")
+      fslc_check(inst[19] <= f_halo.st.oy + 22.0 + 0.01, "newline max_lines=1 halo bottom must clamp vertically: clip_y1=\{inst[19]} oy=\{f_halo.st.oy}")
+      halo_checked = true
+    }
+  }
+  fslc_check(halo_checked, "expected black halo instance (kind 1) for newline max_lines=1 field")
+  restore_halo()
+  t_halo.dispose()
+  set_web_lines(was_web)
+}
