@@ -10805,7 +10805,8 @@ void main() {
 
   H.isShaderWaiting = () => !stopped && (shaderWaitRaf !== 0
     || (activeBackendKind === 'pending' && wantsWebGPU())
-    || (activeBackendKind === 'webgpu' && (!mainPresentedOnce || wgpuFramePipelinesPending > 0)));
+    || (activeBackendKind === 'webgpu' && (!mainPresentedOnce || wgpuFramePipelinesPending > 0
+      || wgpuState?.glassAwaited?.())));
   H.setOnFirstPresented = (fn) => {
     if (mainPresentedOnce) { if (typeof fn === 'function') invokeFirstPresented(fn); }
     else onFirstPresented = typeof fn === 'function' ? fn : null;

@@ -109,7 +109,8 @@ function makeMockGpu({
         createView: () => ({}),
         destroy() {},
       }),
-      createBuffer: () => ({
+      createBuffer: (a) => ({
+        size: a?.size,
         destroy() {},
         async mapAsync() {},
         getMappedRange: () => new ArrayBuffer(256),
@@ -518,6 +519,42 @@ function createEnv({
     underIndex: () => body.children.indexOf(underMarker),
     coverIndex: () => body.children.indexOf(coverMarker),
   };
+}
+
+// A window for `env`'s `window.open` to give, its display frames run by `requestAnimationFrame`.
+function makePopupWin(env, requestAnimationFrame = (fn) => env.win.requestAnimationFrame(fn)) {
+  const pBody = {
+    tagName: 'BODY', children: [], style: { cssText: '' },
+    appendChild(ch) { this.children.push(ch); ch.parentNode = this; return ch; },
+    insertBefore(ch, ref) {
+      const i = this.children.indexOf(ref);
+      if (i < 0) this.children.push(ch); else this.children.splice(i, 0, ch);
+      ch.parentNode = this; return ch;
+    },
+    removeChild(ch) { const i = this.children.indexOf(ch); if (i >= 0) this.children.splice(i, 1); ch.parentNode = null; },
+    replaceChild(next, old) {
+      const i = this.children.indexOf(old);
+      if (i >= 0) { old.parentNode = null; next.parentNode = this; this.children[i] = next; }
+      return old;
+    },
+  };
+  const pDoc = {
+    title: '', body: pBody, head: { appendChild() {}, style: {} },
+    documentElement: { style: {} },
+    createElement: (tag) => env.document.createElement(tag),
+    getElementById: (id) => pBody.children.find((el) => el.id === id) || null,
+    addEventListener() {},
+  };
+  const pw = {
+    document: pDoc, closed: false, devicePixelRatio: 2,
+    innerWidth: 320, innerHeight: 200,
+    addEventListener() {}, removeEventListener() {},
+    requestAnimationFrame,
+    cancelAnimationFrame() {},
+    focus() {},
+    close() { this.closed = true; },
+  };
+  return pw;
 }
 
 function drawOneRect(H) {
@@ -1180,6 +1217,378 @@ test('R3 P0: per-job pipeline timeout (retry hang falls back, unused kind 18 han
   }
 });
 
+// A page with a clear or a frosted glass shape over a ground, on a mock GPU whose glass pipelines (kinds 5, 6, 13, 20, 21)
+// come when `glass(desc)` says. `frame()` presents it again, damaged nowhere, as an app at rest does.
+async function lateGlassPage({ glass, alpha = 0.6, kind = 6, timeout = 30, plain = null, core = null, popup = false } = {}) {
+  const gpu = makeMockGpu();
+  const env = createEnv({ search: `?INVAR_WEB_BACKEND=webgpu&INVAR_WEBGPU_TIMEOUT_MS=${timeout}`, mockGpu: gpu });
+  await flushMicrotasks(8);
+  const d = gpu.createdDevices[0];
+  const drawn = []; // the ONE_KIND of each draw of the frame, oldest first
+  const seen = { compiles: [], submits: 0, statuses: [], fills: [], past: 0, glass: 0 };
+  const kindOf = (desc) => desc?.fragment?.constants?.ONE_KIND ?? desc?.fragment?.entryPoint;
+  d.createRenderPipelineAsync = async (desc) => {
+    const k = kindOf(desc);
+    const pipe = { k, short: !!desc?.fragment?.constants?.SHORT_CLIP };
+    if ([5, 6, 13, 20, 21].includes(k)) {
+      seen.compiles.push(k);
+      return glass ? glass(pipe) : pipe;
+    }
+    return plain ? plain(pipe) : pipe;
+  };
+  if (core) {
+    const make = d.createShaderModule.bind(d);
+    d.createShaderModule = (a) => (a.label === 'invar-core-full' ? core(a) : make(a));
+  }
+  const encoder = d.createCommandEncoder.bind(d);
+  d.createCommandEncoder = () => {
+    const e = encoder();
+    const begin = e.beginRenderPass;
+    e.beginRenderPass = (rd) => {
+      let k;
+      return Object.assign(begin(rd), {
+        setPipeline(p) { k = p.k; },
+        draw(_v, _n, _f, first) {
+          drawn.push({ k, first });
+          if ([5, 6, 13, 20, 21].includes(k)) seen.glass++;
+        },
+      });
+    };
+    return e;
+  };
+  const submit = d.queue.submit;
+  d.queue.submit = (...a) => { seen.submits++; return submit(...a); };
+  const write = d.queue.writeBuffer;
+  d.queue.writeBuffer = (buf, off, data, ...rest) => {
+    if (off + (rest[1] ?? data.length - (rest[0] ?? 0)) * data.BYTES_PER_ELEMENT > buf.size) seen.past++;
+    if (data?.length === 64 && data.BYTES_PER_ELEMENT === 4 && off > 0) seen.fills.push(Array.from(data));
+    return write(buf, off, data, ...rest);
+  };
+  const ground = inst(0, 0, 640, 400, 0);
+  ground[8] = ground[9] = ground[10] = 0.5;
+  const g = inst(20, 30, 80, 60, kind, -1);
+  g[4] = 12; g[8] = g[9] = g[10] = 0.99; g[11] = alpha; g[13] = 8; g[15] = 1;
+  if (kind === 6) { g[6] = 1; g[21] = 6; g[14] = -1; } // (adaptive)
+  const buf = new Float32Array(128);
+  buf.set(ground, 0); buf.set(g, 64);
+  const frame = () => {
+    drawn.length = 0;
+    env.H.renderDirty(0, 0, 0, 0);
+    // (with a second window, the glass is in that one, and the page's own is the ground alone)
+    const st = env.H.present(buf, popup && env.H.windows(4, 0, '') === 0 ? 1 : 2, 1, 1, 1);
+    seen.statuses.push(st);
+    return st;
+  };
+  let presented = 0;
+  env.H.addOnFirstPresented(() => presented++);
+  env.H.run('late-glass', frame, () => {}, () => {}, () => {}, () => {});
+  await env.H.ready;
+  // Runs the display's frames, as long as any is asked for; how many it ran.
+  const settle = async (max = 40) => {
+    let ran = 0;
+    for (; ran < max; ran++) {
+      await flushMicrotasks(16);
+      if (env.rafs.length === 0) break;
+      env.rafs.splice(0).forEach((f) => f(16 * (ran + 1)));
+    }
+    await flushMicrotasks(16);
+    return ran;
+  };
+  const glassDraws = () => drawn.filter((x) => [5, 6, 13, 20, 21].includes(x.k)).length;
+  return { env, gpu, seen, frame, settle, drawn, glassDraws, buf, presented: () => presented };
+}
+
+test('late glass: a frame is drawn without a glass pipeline still compiling, whole once with it, then at rest', async () => {
+  for (const [name, kind, alpha, fills] of [['frosted liquid', 6, 0.6, true], ['droplet', 6, 0, false], ['blurred', 5, 0.4, true]]) {
+    let come;
+    const slow = new Promise((r) => { come = r; });
+    const p = await lateGlassPage({ kind, alpha, timeout: 5000, glass: (pipe) => slow.then(() => pipe) });
+    await p.settle();
+    assert.equal(p.env.H.backendKind(), 'webgpu', name);
+    assert.equal(p.presented(), 1, `${name}: the first frame must not wait for the glass`);
+    assert.equal(p.env.H.isShaderWaiting(), true, `${name}: the picture is not the final one yet`);
+    assert.equal(p.seen.fills.length > 0, fills, `${name}: a plain fill where the glass has a tone of its own`);
+    if (fills) {
+      const f = p.seen.fills.at(-1);
+      assert.deepEqual([...f.slice(0, 6)], [20, 30, 80, 60, 12, 0], `${name}: the shape's own box and corners`);
+      assert.deepEqual([...f.slice(36, 40)], [12, 12, 12, 12]);
+      assert.ok(f[11] > 0.35 && f[11] <= 1);
+    }
+    // Nothing changes while it compiles: nothing is drawn.
+    const before = p.seen.submits;
+    p.frame();
+    p.frame();
+    assert.equal(p.seen.submits, before, `${name}: at rest while it compiles`);
+    assert.equal(p.glassDraws(), 0);
+    come();
+    await flushMicrotasks(16);
+    assert.equal(p.seen.submits, before, `${name}: the frame it asks for is the display's next`);
+    assert.equal(p.env.H.isShaderWaiting(), true, `${name}: the picture is still the one short of it`);
+    p.drawn.length = 0;
+    const seenGlass = p.seen.glass;
+    const ran = await p.settle();
+    assert.equal(p.seen.glass, seenGlass + 1, `${name}: that frame draws the glass`);
+    assert.ok(ran >= 1 && ran <= 3, `${name}: the pipeline's coming asks for a frame`);
+    assert.equal(p.env.H.isShaderWaiting(), false);
+    const whole = p.seen.submits;
+    assert.equal(whole, before + 1, `${name}: that frame is drawn though the app changed nothing, and no other: adaptive glass does not ease again`);
+    p.frame();
+    p.frame();
+    await p.settle();
+    assert.equal(p.seen.submits, whole, `${name}: then nothing more`);
+    assert.equal(p.env.rafs.length, 0);
+    // (a frame damaged at the glass draws it with its pipeline)
+    p.drawn.length = 0;
+    p.env.H.renderDirty(0, 0, -1, -1);
+    p.env.H.present(p.buf, 2, 1, 1, 1);
+    assert.equal(p.glassDraws(), 1, `${name}: drawn as glass`);
+    p.env.H.stop();
+  }
+});
+
+test('late glass: a pipeline past its time keeps the page on WebGPU and is still taken when it comes', async () => {
+  let come;
+  const slow = new Promise((r) => { come = r; });
+  const p = await lateGlassPage({ glass: (pipe) => slow.then(() => pipe) });
+  await p.settle();
+  await new Promise((r) => setTimeout(r, 80));
+  await p.settle();
+  assert.equal(p.env.H.backendKind(), 'webgpu', 'one glass pipeline past its time must not take the page to WebGL2');
+  assert.equal(p.presented(), 1);
+  assert.equal(p.env.H.isShaderWaiting(), false, 'nothing is waited for any more');
+  const compiles = p.seen.compiles.length;
+  for (let i = 0; i < 5; i++) { p.env.H.renderDirty(0, 0, -1, -1); p.env.H.present(p.buf, 2, 1, 1, 1); }
+  assert.equal(p.seen.compiles.filter((k) => k === p.seen.compiles[0]).length <= 2, true, 'never asked for again (one more for its short form)');
+  assert.ok(p.seen.compiles.length <= compiles + 1);
+  const before = p.seen.submits;
+  come();
+  assert.ok(await p.settle() >= 1);
+  assert.ok(p.seen.submits > before, 'drawn again with it');
+  p.env.H.renderDirty(0, 0, -1, -1);
+  p.drawn.length = 0;
+  p.env.H.present(p.buf, 2, 1, 1, 1);
+  assert.equal(p.glassDraws(), 1);
+  p.env.H.stop();
+});
+
+test('late glass: a pipeline that fails leaves the page on WebGPU, drawn without it and not tried again', async () => {
+  for (const how of ['reject', 'null']) {
+    const p = await lateGlassPage({ glass: async () => { if (how === 'reject') throw new Error('glass-reject'); return null; } });
+    await p.settle();
+    for (let i = 0; i < 5; i++) {
+      p.env.H.renderDirty(0, 0, -1, -1);
+      assert.equal(p.env.H.present(p.buf, 2, 1, 1, 1), 'presented', how);
+      await flushMicrotasks(16);
+    }
+    assert.equal(p.env.H.backendKind(), 'webgpu', how);
+    assert.equal(p.presented(), 1, how);
+    assert.equal(p.env.H.isShaderWaiting(), false, how);
+    assert.ok(p.seen.compiles.length <= 2, `${how}: compiled once each (whole and short clip), got ${p.seen.compiles.length}`);
+    assert.ok(p.drawn.length > 0 && p.glassDraws() === 0);
+    const before = p.seen.submits;
+    p.frame();
+    await p.settle();
+    assert.equal(p.seen.submits, before, `${how}: at rest`);
+    p.env.H.stop();
+  }
+});
+
+test('late glass: a basic pipeline that fails or hangs beside slow glass still falls back to WebGL2, and glass waits behind it', async () => {
+  for (const how of ['reject', 'hang']) {
+    const p = await lateGlassPage({
+      glass: () => new Promise(() => {}),
+      plain: (pipe) => {
+        if (pipe.k === 'fs_rect') throw new Error('rect-reject');
+        if (pipe.k !== 0) return pipe;
+        if (how === 'reject') throw new Error('k0-reject');
+        return new Promise(() => {});
+      },
+    });
+    await p.settle();
+    assert.equal(p.seen.compiles.length, 0, `${how}: glass is not compiled beside a pipeline the frame waits for`);
+    await new Promise((r) => setTimeout(r, 80));
+    await p.settle();
+    assert.equal(p.env.H.backendKind(), 'webgl2', how);
+    assert.match(p.env.H.backendInfo().fallbackReason, how === 'hang' ? /^wgpu-pipeline-timeout:0:/ : /^wgpu-pipeline-error:0:/);
+    assert.equal(p.presented(), 1, `${how}: drawn on WebGL2`);
+    p.env.H.stop();
+  }
+});
+
+test('late glass: the full shader module slow for glass alone is waited for; needed by the frame itself, it falls back', async () => {
+  let come;
+  const info = new Promise((r) => { come = () => r({ messages: [] }); });
+  const p = await lateGlassPage({ core: () => ({ getCompilationInfo: () => info }) });
+  await p.settle();
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(p.env.H.backendKind(), 'webgpu');
+  assert.equal(p.presented(), 1);
+  come();
+  assert.ok(await p.settle() >= 1);
+  p.env.H.renderDirty(0, 0, -1, -1);
+  p.drawn.length = 0;
+  p.env.H.present(p.buf, 2, 1, 1, 1);
+  assert.equal(p.glassDraws(), 1, 'glass drawn once the module is there');
+  p.env.H.stop();
+
+  const q = await lateGlassPage({ core: () => ({ getCompilationInfo: () => new Promise(() => {}) }) });
+  await q.settle();
+  const line = inst(10, 10, 40, 40, 10); // (kind 10, no glass, is drawn from the full module too)
+  line[4] = 2;
+  const buf = new Float32Array(192);
+  buf.set(q.buf, 0); buf.set(line, 128);
+  q.env.H.renderDirty(0, 0, -1, -1);
+  assert.equal(q.env.H.present(buf, 3, 1, 1, 1), 'deferred');
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(q.env.H.backendKind(), 'webgl2', 'what the frame waits for still has its time limit');
+  q.env.H.stop();
+});
+
+test('late glass: a run of two clips is filled within the buffer while only the short clip form of its pipeline is there', async () => {
+  const p = await lateGlassPage({ kind: 5, timeout: 5000, glass: (pipe) => (pipe.short ? pipe : new Promise(() => {})) });
+  await p.settle();
+  for (const n of [4093, 4094, 4095]) {
+    const buf = new Float32Array(n * 64);
+    for (let i = 0; i < n - 2; i++) {
+      buf.set(inst(0, 0, 640, 400, 0), i * 64);
+      buf[i * 64 + 8] = buf[i * 64 + 9] = buf[i * 64 + 10] = 0.5;
+    }
+    const plain = p.buf.slice(64, 128), cut = plain.slice();
+    cut[0] = 120;
+    cut[24] = cut[25] = cut[26] = cut[27] = 8; // (clipped by a round box it reaches past: not of the short form)
+    cut[16] = 130; cut[17] = 40; cut[18] = 180; cut[19] = 80;
+    buf.set(plain, (n - 2) * 64);
+    buf.set(cut, (n - 1) * 64);
+    const fills = p.seen.fills.length;
+    for (let i = 0; i < 2; i++) {
+      p.env.H.renderDirty(0, 0, -1, -1);
+      assert.equal(p.env.H.present(buf, n, 1, 1, 1), 'presented', `${n}`);
+      await flushMicrotasks(16);
+    }
+    assert.ok(p.seen.fills.length >= fills + 2, `${n}: both shapes filled`);
+    assert.equal(p.seen.past, 0, `${n}: nothing written past a buffer's end`);
+  }
+  assert.equal(p.env.H.backendKind(), 'webgpu');
+  p.env.H.stop();
+});
+
+test('late glass: a pipeline the picture is not short of draws nothing again', async () => {
+  let come;
+  const slow = new Promise((r) => { come = r; });
+  const p = await lateGlassPage({ glass: async (pipe) => {
+    if (pipe.k === 5) return slow.then(() => pipe);
+    throw new Error('glass-reject');
+  } });
+  await p.settle();
+  // A frame asks for kind 5 too, and the next is without it: only the failed kind is missing from the picture.
+  const two = new Float32Array(192);
+  two.set(p.buf, 0); two.set(p.buf.subarray(64, 128), 128);
+  two[128 + 5] = 5; two[128 + 20] = -2; two[128] = 200; two[128 + 6] = 0; two[128 + 14] = 0; two[128 + 21] = 0;
+  p.env.H.renderDirty(0, 0, -1, -1);
+  assert.equal(p.env.H.present(two, 3, 1, 1, 1), 'presented');
+  await flushMicrotasks(16);
+  p.env.H.renderDirty(0, 0, -1, -1);
+  assert.equal(p.env.H.present(p.buf, 2, 1, 1, 1), 'presented');
+  assert.ok(p.seen.compiles.includes(5));
+  await p.settle();
+  const before = p.seen.submits;
+  come();
+  await p.settle();
+  assert.equal(p.seen.submits, before);
+  assert.equal(p.env.H.isShaderWaiting(), false);
+  p.env.H.stop();
+});
+
+test('late glass: one past its time that a reference picture then needs falls back when it still does not come', async () => {
+  const p = await lateGlassPage({ glass: () => new Promise(() => {}) });
+  await p.settle();
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(p.env.H.backendKind(), 'webgpu');
+  assert.equal(p.env.H.isShaderWaiting(), false);
+  p.env.H.refFrame('ref');
+  p.env.H.renderDirty(0, 0, -1, -1);
+  assert.equal(p.env.H.present(p.buf, 2, 1, 1, 1), 'deferred');
+  await new Promise((r) => setTimeout(r, 60));
+  await flushMicrotasks(16);
+  assert.equal(p.env.H.backendKind(), 'webgl2');
+  assert.match(p.env.H.backendInfo().fallbackReason, /^wgpu-pipeline-timeout:/);
+  p.env.H.stop();
+});
+
+test('late glass: a second window short of its glass is waited for till its own frame has it, or it is closed', async () => {
+  for (const how of ['comes', 'closed compiling', 'closed before its frame']) {
+    let come;
+    const slow = new Promise((r) => { come = r; });
+    const p = await lateGlassPage({ popup: true, timeout: 5000, glass: (pipe) => slow.then(() => pipe) });
+    await p.settle();
+    assert.equal(p.env.H.isShaderWaiting(), false, 'no glass in the page');
+    const frames = [];
+    let child = null;
+    p.env.win.open = () => { child = makePopupWin(p.env, (fn) => frames.push(fn)); return child; };
+    const wid = p.env.H.windows(1, 0, JSON.stringify({ w: 320, h: 200 }));
+    assert.ok(wid > 0 && child);
+    const childFrames = async () => {
+      frames.splice(0).forEach((f) => f(16));
+      await flushMicrotasks(16);
+    };
+    for (let i = 0; i < 4 && p.seen.compiles.length === 0; i++) { await childFrames(); await p.settle(); }
+    assert.ok(p.seen.compiles.length > 0, 'the second window asks for its glass');
+    assert.equal(p.env.H.isShaderWaiting(), true);
+    const close = async () => {
+      p.env.H.windows(3, wid, '');
+      assert.equal(p.env.H.isShaderWaiting(), false, `${how}: at once`);
+      await p.settle();
+      assert.equal(p.env.H.isShaderWaiting(), false, how);
+    };
+    if (how === 'closed compiling') {
+      await close();
+    } else {
+      frames.length = 0;
+      come();
+      await p.settle(); // (the page's own frames, not the second window's)
+      assert.equal(p.seen.glass, 0);
+      assert.equal(p.env.H.windows(4, 0, ''), 0, 'asked in the page');
+      assert.equal(p.env.H.isShaderWaiting(), true, 'the second window still shows the fill');
+      if (how === 'comes') {
+        assert.ok(frames.length > 0, 'its frame is asked for');
+        await childFrames();
+        assert.equal(p.seen.glass, 1, 'drawn with its glass');
+        assert.equal(p.env.H.isShaderWaiting(), false);
+      } else {
+        await close();
+      }
+    }
+    p.env.H.stop();
+  }
+});
+
+test('late glass: a picture the short clip form alone completed waits for nothing more', async () => {
+  const p = await lateGlassPage({ kind: 5, timeout: 5000, glass: (pipe) => (pipe.short ? pipe : new Promise(() => {})) });
+  await p.settle();
+  p.env.H.renderDirty(0, 0, -1, -1);
+  p.env.H.present(p.buf, 2, 1, 1, 1); // (asks for the short clip form, once there is a first frame)
+  await p.settle();
+  assert.ok(p.seen.glass > 0);
+  assert.equal(p.env.H.isShaderWaiting(), false);
+  p.env.H.stop();
+});
+
+test('late glass: a frame kept as a reference picture waits for the glass', async () => {
+  let come;
+  const slow = new Promise((r) => { come = r; });
+  const p = await lateGlassPage({ timeout: 5000, glass: (pipe) => slow.then(() => pipe) });
+  await p.settle();
+  p.env.H.refFrame('ref');
+  p.env.H.renderDirty(0, 0, -1, -1);
+  assert.equal(p.env.H.present(p.buf, 2, 1, 1, 1), 'deferred');
+  come();
+  await flushMicrotasks(24);
+  p.drawn.length = 0;
+  p.env.H.present(p.buf, 2, 1, 1, 1);
+  assert.equal(p.glassDraws(), 1);
+  p.env.H.stop();
+});
+
 test('shot_at advances when frame omits H.present(), and pauses only when H.present() returns deferred', async () => {
   // 1. Frame callback does not call H.present(): shot_at must keep scheduling and finish at deadline
   {
@@ -1328,42 +1737,8 @@ test('shot_at advances when frame omits H.present(), and pauses only when H.pres
   {
     const gpu = makeMockGpu();
     const env = createEnv({ search: '?INVAR_WEB_BACKEND=webgpu', mockGpu: gpu });
-    const makePopupWin = () => {
-      const pBody = {
-        tagName: 'BODY', children: [], style: { cssText: '' },
-        appendChild(ch) { this.children.push(ch); ch.parentNode = this; return ch; },
-        insertBefore(ch, ref) {
-          const i = this.children.indexOf(ref);
-          if (i < 0) this.children.push(ch); else this.children.splice(i, 0, ch);
-          ch.parentNode = this; return ch;
-        },
-        removeChild(ch) { const i = this.children.indexOf(ch); if (i >= 0) this.children.splice(i, 1); ch.parentNode = null; },
-        replaceChild(next, old) {
-          const i = this.children.indexOf(old);
-          if (i >= 0) { old.parentNode = null; next.parentNode = this; this.children[i] = next; }
-          return old;
-        },
-      };
-      const pDoc = {
-        title: '', body: pBody, head: { appendChild() {}, style: {} },
-        documentElement: { style: {} },
-        createElement: (tag) => env.document.createElement(tag),
-        getElementById: (id) => pBody.children.find((el) => el.id === id) || null,
-        addEventListener() {},
-      };
-      const pw = {
-        document: pDoc, closed: false, devicePixelRatio: 2,
-        innerWidth: 320, innerHeight: 200,
-        addEventListener() {}, removeEventListener() {},
-        requestAnimationFrame: (fn) => env.win.requestAnimationFrame(fn),
-        cancelAnimationFrame() {},
-        focus() {},
-        close() { this.closed = true; },
-      };
-      return pw;
-    };
     let lastPopupWin = null;
-    env.win.open = () => { lastPopupWin = makePopupWin(); return lastPopupWin; };
+    env.win.open = () => { lastPopupWin = makePopupWin(env); return lastPopupWin; };
     const popupCancels = [];
     let popupWid = 0;
     env.H.run(
@@ -7362,6 +7737,9 @@ test('WebGPU sync 680bf8c9: capture content-keyed settling, nested s.refs invali
     env.H.renderDirty(0, 0, -1, -1);
     presentScene([bg0, mkLiquid(20, 50, 75, 60, -1)]);
     await flushMicrotasks(24);
+    // (the glass pipeline is there now; a frame of the ground alone lets go of the shape's adaptive slot)
+    env.H.renderDirty(0, 0, -1, -1);
+    presentScene([bg0]);
     env.H._test.invalidate();
 
     const frame = (color, ids) => {
@@ -7458,13 +7836,17 @@ test('WebGPU sync 680bf8c9: capture content-keyed settling, nested s.refs invali
       }
       shapes.push(mkLiquid(55, 50, 75, 60, child), mkLiquid(104, 50, 75, 60, parent));
       const buf = packF64(shapes);
-      for (let w = 0; w < 6; w++) {
+      let done = false;
+      for (let w = 0; w < 6 && !done; w++) {
         captures.length = 0;
         preProbeKeys.length = 0;
+        if (w > 0) env.H.renderDirty(0, 0, 0, 0); // (the same frame again)
         const st = env.H.present(buf, shapes.length, 1, 1, 1);
+        const waiting = env.H.isShaderWaiting(); // (drawn without glass whose pipeline is on its way)
         await flushMicrotasks(12);
-        if (st === 'presented' || st === 'pending-scope') break;
+        done = !waiting && (st === 'presented' || st === 'pending-scope');
       }
+      assert.ok(done, 'drawn with its glass');
       return captures.find((c) => c.tid === parent);
     };
 
@@ -7881,8 +8263,9 @@ test('WebGPU unstableUnder: glass over ready image and offscreen layer caches wi
       captures.length = 0;
       env.H.renderDirty(0, 0, -1, -1);
       const st = env.H.present(buf, rows.length, 0.1, 0.1, 0.1);
+      const waiting = env.H.isShaderWaiting(); // (drawn without glass whose pipeline is on its way)
       await flushMicrotasks(12);
-      if (st === 'presented' || st === 'pending-scope') return captures.map((c) => ({ ...c }));
+      if (!waiting && (st === 'presented' || st === 'pending-scope')) return captures.map((c) => ({ ...c }));
     }
     throw new Error('did not present');
   };
@@ -7950,12 +8333,15 @@ test('WebGPU state.grew retry: degrades partial redraw to whole frame, clears da
     f.set(bg, 0); f.set(g, 64);
     return f;
   };
-  for (let w = 0; w < 6; w++) {
+  let done = false;
+  for (let w = 0; w < 6 && !done; w++) {
     env.H.renderDirty(0, 0, -1, -1);
     const st = env.H.present(pack(), 2, 0.2, 0.2, 0.2);
+    const waiting = env.H.isShaderWaiting(); // (drawn without glass whose pipeline is on its way)
     await flushMicrotasks(12);
-    if (st === 'presented' || st === 'pending-scope') break;
+    done = !waiting && (st === 'presented' || st === 'pending-scope');
   }
+  assert.ok(done, 'drawn with its glass');
 
   // Trigger a partial redraw with changed backdrop + forced state.grew on attempt 0
   bg[8] = 0.85;
