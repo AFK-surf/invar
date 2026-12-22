@@ -308,3 +308,159 @@ test "probe: on_cleanup and computed made under it hang on no owner, as under Wa
   stop()
   debug_assert(ran.v == 0, "hung on nothing")
 }
+
+test "probe: a retired computed stays linked across probe_commit_watch and fires" {
+  let base = pt_counts()
+  let s = signal(1)
+  let made : Array[Computed[Int]] = []
+  let stop = effect_scope(fn() {
+    made.push(computed(fn(_) { s.get() * 10 }))
+  })
+  stop()
+  let c = made[0]
+  let fires = ref_new(0)
+  let pf = probe_enter()
+  let v = c.get()
+  let w = probe_commit_watch(pf, fn(m) { if !m { fires.v += 1 } })
+  debug_assert(v == 10 && c.watched(), "retired computed must stay alive and watched after probe commit")
+  s.set(2)
+  debug_assert(fires.v == 1 && c.get() == 20, "watcher must fire on update (\{fires.v})")
+  w.stop()
+  debug_assert(!c.watched() && pt_counts() == base, "released when last watcher stops")
+}
+
+test "probe: retired computed_following_by and held_while_read stay alive across probe commit" {
+  let base = pt_counts()
+  let s = signal("a")
+  let eff_runs = ref_new(0)
+  let made : Array[Computed[String]] = []
+  let stop = effect_scope(fn() {
+    let hold = held_while_read(fn() {
+      effect(fn() {
+        let _ = s.get()
+        eff_runs.v += 1
+      }) |> ignore
+    })
+    made.push(computed_following_by(fn(_) { s.get() }, hold, same=fn(a, b) { a == b }))
+  })
+  stop()
+  let c = made[0]
+  let fires = ref_new(0)
+  let pf = probe_enter()
+  let v = c.get()
+  let w = probe_commit_watch(pf, fn(m) { if !m { fires.v += 1 } })
+  debug_assert(v == "a" && c.watched() && eff_runs.v == 1, "following and effect must stay live")
+  s.set("b")
+  debug_assert(fires.v == 1 && eff_runs.v == 2, "must fire watcher and keep held effect running")
+  w.stop()
+  debug_assert(!c.watched() && pt_counts() == base, "released when last watcher stops")
+}
+
+test "probe: direct retire before probe commit, nested probe, write promotion, and probe_cancel" {
+  let base = pt_counts()
+  let s = signal(1)
+  let c = computed(fn(_) { s.get() + 5 })
+  let c_live = computed(fn(_) { s.get() + 1 })
+  let extra = computed(fn(_) { s.get() + 100 })
+  let w0 = watch_events(fn(_) { () })
+  w0.read(fn() { c.get() }) |> ignore
+  c.retire()
+  w0.stop()
+  // Read retired c in outer probe, do unrelated inner probe + cancel, then commit outer.
+  let fires = ref_new(0)
+  let po = probe_enter()
+  let v1 = c.get()
+  let pi = probe_enter()
+  let v2 = c_live.get()
+  probe_cancel(pi)
+  let wo = probe_commit_watch(po, fn(m) { if !m { fires.v += 1 } })
+  debug_assert(v1 == 6 && v2 == 2 && c.watched(), "outer retired computed survives inner probe_cancel")
+  s.set(2)
+  debug_assert(fires.v == 1, "outer watcher fires after update")
+  wo.stop()
+  debug_assert(!c.watched() && pt_counts() == base, "released after outer watcher stops")
+
+  // Write during probe triggers promotion while retired computed waits in probe_deps.
+  let pf2 = probe_enter()
+  let v3 = c.get()
+  s.set(3)
+  let w2 = probe_commit_watch(pf2, fn(_) { () })
+  debug_assert(v3 == 7 && c.watched() && w2.is_stale(), "promotion links retired computed before write")
+  w2.stop()
+  debug_assert(!c.watched() && pt_counts() == base, "released after promoted watcher stops")
+
+  // probe_cancel frees both read retired computed and unrelated retired computed read untracked during probe.
+  let pf3 = probe_enter()
+  let _ = c.get()
+  untracked(fn() {
+    let w_ex = watch_events(fn(_) { () })
+    w_ex.read(fn() { extra.get() }) |> ignore
+    extra.retire()
+    w_ex.stop()
+  })
+  probe_cancel(pf3)
+  debug_assert(!c.watched() && !extra.watched() && pt_counts() == base, "probe_cancel frees deferred retired computeds")
+}
+
+test "probe: deferred retire cleanup disposing the current owner stops the committed watch cleanly" {
+  // Non-promoted path: owner is attached before probe_drain_retired_in runs user cleanup.
+  let s = signal(1)
+  let base = pt_counts()
+  let cleaned = ref_new(0)
+  let fires = ref_new(0)
+  let owner = scope_new()
+  let hold = held_while_read(fn() {
+    effect(fn() {
+      on_cleanup(fn() {
+        cleaned.v += 1
+        scope_stop(owner)
+      })
+    }) |> ignore
+  })
+  let extra = computed(fn(_) { s.get() })
+  let depth = push_owner(Some(owner))
+  let pf = probe_enter()
+  let _ = s.get()
+  untracked(fn() {
+    extra.reading(fn() { hold.get() })
+    extra.retire()
+  })
+  debug_assert(cleaned.v == 0, "retire cleanup must wait until probe commit")
+  let w = probe_commit_watch(pf, fn(m) { if !m { fires.v += 1 } })
+  pop_owner(depth)
+  debug_assert(cleaned.v == 1 && w.gone(), "cleanup disposed outer owner and stopped watch")
+  s.set(2)
+  debug_assert(fires.v == 0, "stopped watch must not fire after owner disposal (\{fires.v})")
+  debug_assert(pt_counts() == base, "no leaked nodes or links after owner disposal")
+}
+
+test "probe: deferred retire cleanup during promoted probe commit stops the committed watch cleanly" {
+  // Promoted path: write during probe marks e dirty, then cleanup disposes owner before watch_told_in.
+  let s2 = signal(1)
+  let base2 = pt_counts()
+  let cleaned2 = ref_new(0)
+  let fires2 = ref_new(0)
+  let owner2 = scope_new()
+  let hold2 = held_while_read(fn() {
+    effect(fn() {
+      on_cleanup(fn() {
+        cleaned2.v += 1
+        scope_stop(owner2)
+      })
+    }) |> ignore
+  })
+  let extra2 = computed(fn(_) { s2.get() })
+  let depth2 = push_owner(Some(owner2))
+  let pf2 = probe_enter()
+  let _ = s2.get()
+  s2.set(2)
+  untracked(fn() {
+    extra2.reading(fn() { hold2.get() })
+    extra2.retire()
+  })
+  debug_assert(cleaned2.v == 0, "promoted retire cleanup must wait until probe commit")
+  let w2 = probe_commit_watch(pf2, fn(m) { if !m { fires2.v += 1 } })
+  pop_owner(depth2)
+  debug_assert(cleaned2.v == 1 && w2.gone() && fires2.v == 0, "promoted watch stopped before watch_told_in (\{fires2.v})")
+  debug_assert(pt_counts() == base2, "no leaked nodes or links on promoted owner disposal")
+}
