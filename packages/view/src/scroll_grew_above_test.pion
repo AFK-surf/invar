@@ -1,0 +1,915 @@
+import "signals"
+
+///|
+fn growth_tree(s : Scroll, extra : signals::Signal[Double], rtl~ : Bool = false) -> (Tree, View, View) {
+  let views : Array[View] = []
+  let tree = Tree::new(fn(root) {
+    if rtl { root.dir(fn() { Some(Direction::Rtl) }) }
+    views.push(root.box(fn(v) {
+      v.width(200.0).height(200.0).rigid().scrolls(s, fn(body) {
+        body.row(s.is_across())
+        body.box(fn(before) {
+          before.rigid()
+          let length = fn() { Some(400.0 + extra.get()) }
+          if s.is_across() { before.width(length) } else { before.height(length) }
+        })
+        views.push(body.box(fn(rest) { rest.rigid().width(1000.0).height(1000.0) }))
+      }, fades=false)
+    }))
+  })
+  tree.frame(200.0, 200.0, now=0.0)
+  (tree, views[1], views[0])
+}
+
+///|
+fn growth_pos(marker : View, across : Bool) -> Double {
+  let (x, y, _, _) = marker.rect()
+  if across { x } else { y }
+}
+
+///|
+fn growth_anchor(across : Bool, rtl : Bool, drag : Bool) -> Unit {
+  let s = if across { Scroll::across() } else { Scroll::plain() }
+  let extra = signals::signal(0.0)
+  let (tree, host, marker) = growth_tree(s, extra, rtl=rtl)
+  s.put(340.0)
+  let drag_by = fn(by : Double, t : Double) {
+    tree.drag_at(host.id(), Moved, if across { 150.0 - by } else { 80.0 }, if across { 80.0 } else { 150.0 - by }, t)
+  }
+  if drag {
+    tree.drag_at(host.id(), Down, if across { 150.0 } else { 80.0 }, if across { 80.0 } else { 150.0 }, 10.0)
+    drag_by(20.0, 20.0)
+    drag_by(40.0, 30.0)
+    debug_assert(s.in_hand(), "drag started")
+  }
+  tree.frame(200.0, 200.0, now=30.0)
+  let before = growth_pos(marker, across)
+  let x = s.at(tree)
+  extra.set(64.0)
+  s.grew_above(64.0)
+  tree.frame(200.0, 200.0, now=30.0)
+  debug_assert(s.at(tree) == x + 64.0 && (growth_pos(marker, across) - before).abs() <= 0.01, "anchor")
+  if drag {
+    drag_by(52.0, 40.0)
+    debug_assert(s.at(tree) == x + 76.0, "next drag step")
+  }
+  tree.dispose()
+}
+
+test "grew above: stationary" {
+  for across in [false, true] { growth_anchor(across, false, false) }
+}
+
+test "grew above: RTL row" {
+  growth_anchor(true, true, false)
+}
+
+test "grew above: held" {
+  for across in [false, true] { growth_anchor(across, false, true) }
+}
+
+test "grew above: shrinking through zero leaves no debt" {
+  for s in [Scroll::plain(), Scroll::across()] {
+    let (tree, _, _) = growth_tree(s, signals::signal(0.0))
+    s.put(72.0)
+    s.grew_above(0.0)
+    debug_assert(s.at(tree) == 72.0, "zero")
+    s.grew_above(-32.0)
+    debug_assert(s.at(tree) == 40.0, "less")
+    s.grew_above(-50.0)
+    debug_assert(s.at(tree) == 0.0, "start")
+    s.grew_above(8.0)
+    debug_assert(s.at(tree) == 8.0, "grow again")
+    tree.dispose()
+  }
+}
+
+///|
+/// Compare against a second scroll whose content had its final size from the start.
+fn growth_motion(across : Bool, start : Double, speed : Double, d : Double, kind : String) -> Unit {
+  let make = fn() { if across { Scroll::across() } else { Scroll::plain() } }
+  let group = make()
+  let s = if kind == "shared" { group.beside() } else { group }
+  let reference = make()
+  let extra = signals::signal(0.0)
+  let (tree, host, _) = growth_tree(s, extra)
+  let (other, other_host, _) = growth_tree(reference, signals::signal(d))
+  let release = fn(sc : Scroll, v : View, delta : Double) {
+    sc.put(start + delta)
+    if kind == "edge" {
+      sc.edge_toward(speed)
+    } else if kind == "spring" {
+      sc.spring_to(650.0 + delta)
+    } else {
+      sc.hand_v = speed
+      sc.flung(v, 0.0)
+      if kind == "settle" {
+        sc.settle_to(fn(_, _) { 250.0 + delta })
+        sc.aimed(v, 0.0)
+      }
+    }
+  }
+  release(s, host, 0.0)
+  release(reference, other_host, d)
+  let notices = signals::ref_new(0)
+  peers_scrolled_set(s.peers_scrolled, -1, fn(_, _) { notices.v = notices.v + 1 })
+  guard reference.glides_till() is Some(end) else { panic("reference at rest") }
+  let original = s.glides_till()
+  for i in 1..<(end * 0.24).ceil().to_int() + 2 {
+    let t = i.to_double() * 1000.0 / 240.0
+    tree.frame(200.0, 200.0, now=t)
+    other.frame(200.0, 200.0, now=t)
+    if i == 12 {
+      let x = s.drawn_now()
+      let v = s.fling_speed_at(t)
+      extra.set(d)
+      group.grew_above(d)
+      tree.frame(200.0, 200.0, now=t)
+      debug_assert((s.drawn_now() - d - x).abs() <= 0.01, "position at correction")
+      debug_assert(growth_speed_matches(s, t, v), "speed at correction")
+      debug_assert(notices.v == 0, "correction woke the bar")
+      debug_assert(s.glides_till() == Some(end), "new rest time")
+      if speed >= 0.0 || kind == "settle" { debug_assert(original == Some(end), "same duration") }
+    }
+    let shift = if i < 12 { d } else { 0.0 }
+    debug_assert((s.drawn_now() + shift - reference.drawn_now()).abs() <= 0.01, "frame \{i}")
+    debug_assert((s.fling_speed_at(t) - reference.fling_speed_at(t)).abs() < 0.000001, "velocity \{i}")
+    if i >= 12 { debug_assert(s.glides_till() == reference.glides_till(), "timer \{i}") }
+  }
+  debug_assert(s.glides_till() is None && (s.at(tree) - reference.at(other)).abs() < 0.000001, "landing")
+  tree.dispose()
+  other.dispose()
+}
+
+test "grew above: forward fling" {
+  for a in [false, true] { growth_motion(a, 900.0, 2.0, 80.0, "fling") }
+}
+
+test "grew above: hit the start later, miss it, or hit it sooner" {
+  for a in [false, true] {
+    growth_motion(a, 180.0, -1.5, 80.0, "fling")
+    growth_motion(a, 180.0, -1.0, 100.0, "fling")
+    growth_motion(a, 280.0, -1.0, -100.0, "fling")
+  }
+}
+
+test "grew above: spring" {
+  for a in [false, true] { growth_motion(a, 360.0, 0.0, 80.0, "spring") }
+}
+
+test "grew above: settle to a chosen stop" {
+  for a in [false, true] { growth_motion(a, 360.0, -1.0, 80.0, "settle") }
+}
+
+test "grew above: edge glide" {
+  for a in [false, true] {
+    growth_motion(a, 180.0, -1.0, 80.0, "edge")
+    growth_motion(a, 900.0, 1.0, 80.0, "edge")
+  }
+}
+
+test "grew above: one correction via an unmounted owner" {
+  for a in [false, true] { growth_motion(a, 180.0, -1.5, 80.0, "shared") }
+}
+
+test "grew above: peers share one shift and keep taking wheel steps" {
+  for group in [Scroll::plain(), Scroll::across()] {
+    let a = group.beside()
+    let b = group.beside()
+    let extra = signals::signal(0.0)
+    let (tree, _, _) = growth_tree(a, extra)
+    let (other, _, _) = growth_tree(b, extra)
+    a.put(300.0)
+    let wheel = fn(t : Double) {
+      let dx = if a.is_across() { 20.0 } else { 0.0 }
+      tree.wheel_at(60.0, 60.0, dx, 20.0 - dx, 0, t)
+    }
+    wheel(10.0)
+    let notices = signals::ref_new(0)
+    peers_scrolled_set(a.peers_scrolled, -1, fn(_, _) { notices.v = notices.v + 1 })
+    extra.set(64.0)
+    b.grew_above(64.0)
+    debug_assert(notices.v == 0, "no scroll notification")
+    debug_assert(a.at(tree) == 384.0 && b.at(other) == 384.0, "one shift")
+    wheel(20.0)
+    debug_assert(a.at(tree) == 404.0 && b.at(other) == 404.0 && notices.v > 0, "next wheel step")
+    tree.dispose()
+    other.dispose()
+  }
+}
+
+test "grew above: shrinking past a moving viewport cancels its old landing" {
+  for s in [Scroll::plain(), Scroll::across()] {
+    let (tree, v, _) = growth_tree(s, signals::signal(0.0))
+    s.put(120.0)
+    s.hand_v = -1.0
+    s.flung(v, 0.0)
+    tree.frame(200.0, 200.0, now=50.0)
+    s.grew_above(-100.0)
+    debug_assert(s.at(tree) == 0.0 && s.glides_till() is None, "reached the start")
+    s.grew_above(20.0)
+    tree.frame(200.0, 200.0, now=1000.0)
+    debug_assert(s.at(tree) == 20.0, "stale timer")
+    tree.dispose()
+  }
+}
+
+///|
+/// Register the correction before the settle callback at exactly the same moment.
+fn growth_at_end(start : Double, d : Double) -> Unit {
+  for across in [false, true] {
+    let make = fn() { if across { Scroll::across() } else { Scroll::plain() } }
+    let s = make()
+    let reference = make()
+    let extra = signals::signal(0.0)
+    let (tree, v, _) = growth_tree(s, extra)
+    let (other, w, _) = growth_tree(reference, signals::signal(0.0))
+    reference.put(start)
+    reference.hand_v = -1.0
+    reference.flung(w, 0.0)
+    guard reference.glides_till() is Some(end) else { panic("expected a fling") }
+    let called = signals::ref_new(false)
+    v.at_moment(end, fn() {
+      debug_assert(s.fling.untracked() is Some(_), "correction runs first")
+      extra.set(d)
+      s.grew_above(d)
+      called.v = true
+    }) |> ignore
+    s.put(start)
+    s.hand_v = -1.0
+    s.flung(v, 0.0)
+    for i in 1..<(end * 0.24).ceil().to_int() + 3 {
+      let t = i.to_double() * 1000.0 / 240.0
+      tree.frame(200.0, 200.0, now=t)
+      other.frame(200.0, 200.0, now=t)
+      let shift = if t >= end { d } else { 0.0 }
+      debug_assert(s.glides_till() == reference.glides_till(), "ended fling stays at rest")
+      debug_assert((s.drawn_now() - reference.drawn_now() - shift).abs() <= 0.01, "shift the landing")
+    }
+    debug_assert(called.v, "correction ran")
+    tree.dispose()
+    other.dispose()
+  }
+}
+
+test "grew above: correct a free landing before the settle callback" {
+  growth_at_end(360.0, 40.0)
+}
+
+test "grew above: do not restart a fling that just reached the start" {
+  growth_at_end(100.0, 40.0)
+}
+
+///|
+/// Start the reference at the correction, after the pull has already moved the viewport.
+fn growth_release(start : Double, speed : Double, target : Double, t : Double, d : Double) -> Unit {
+  for across in [false, true] {
+    let make = fn() { if across { Scroll::across() } else { Scroll::plain() } }
+    let s = make()
+    let reference = make()
+    let extra = signals::signal(0.0)
+    let (tree, v, _) = growth_tree(s, extra)
+    let (other, w, _) = growth_tree(reference, signals::signal(d))
+    s.put(start)
+    s.hand_v = speed
+    s.flung(v, 0.0)
+    s.settle_to(fn(_, _) { target })
+    s.aimed(v, 0.0)
+    guard s.fling.untracked() is Some(f) else { panic("expected a fling") }
+    debug_assert(f.end_x == target && f.end_x + d <= 0.0, "clipped stop")
+    tree.frame(200.0, 200.0, now=t)
+    other.frame(200.0, 200.0, now=t)
+    let want = s.drawn_now() + d
+    debug_assert(want > 0.0, "still above the start")
+    reference.put(want)
+    let speed_now = s.fling_speed_at(t)
+    reference.hand_v = speed_now
+    reference.flung(w, t)
+    guard reference.glides_till() is Some(end) else { panic("reference stopped early") }
+    extra.set(d)
+    s.grew_above(d)
+    let got = s.drawn_now()
+    debug_assert((got - want).abs() < 0.000001, "wanted \{want}, drew \{got}")
+    debug_assert(growth_speed_matches(s, t, speed_now), "keep the full velocity")
+    for i in 0..<((end - t) * 0.24).ceil().to_int() + 2 {
+      let at = t + i.to_double() * 1000.0 / 240.0
+      tree.frame(200.0, 200.0, now=at)
+      other.frame(200.0, 200.0, now=at)
+      debug_assert(s.glides_till() == reference.glides_till(), "landing time at frame \{i}")
+      debug_assert((s.drawn_now() - reference.drawn_now()).abs() <= 0.01, "position at frame \{i}")
+      debug_assert((s.fling_speed_at(at) - reference.fling_speed_at(at)).abs() < 0.000001, "velocity at frame \{i}")
+    }
+    debug_assert(s.drawn_now() == 0.0 && s.glides_till() is None, "land at the start")
+    tree.dispose()
+    other.dispose()
+  }
+}
+
+test "grew above: a chosen stop now hits the start" {
+  growth_release(360.0, -1.0, 250.0, 50.0, -260.0)
+}
+
+test "grew above: a chosen stop exactly at the start ends on contact" {
+  growth_release(360.0, -1.0, 250.0, 50.0, -250.0)
+}
+
+test "grew above: keep the distance pulled toward the start" {
+  growth_release(600.0, -1.5, 50.0, 400.0, -240.0)
+}
+
+test "grew above: a pull away from the start prevents an early landing" {
+  growth_release(360.0, -1.0, 250.0, 130.0, -260.0)
+}
+
+test "grew above: keep the chosen stop when only the free path would hit the start" {
+  for across in [false, true] {
+    let s = if across { Scroll::across() } else { Scroll::plain() }
+    let extra = signals::signal(0.0)
+    let (tree, v, _) = growth_tree(s, extra)
+    s.put(360.0)
+    s.hand_v = -1.0
+    s.flung(v, 0.0)
+    s.settle_to(fn(_, _) { 250.0 })
+    s.aimed(v, 0.0)
+    guard s.glides_till() is Some(end) else { panic("expected a fling") }
+    tree.frame(200.0, 200.0, now=50.0)
+    let x = s.at(tree)
+    extra.set(-130.0)
+    s.grew_above(-130.0)
+    debug_assert((s.at(tree) - x + 130.0).abs() < 0.000001 && s.glides_till() == Some(end), "keep the curve")
+    tree.frame(200.0, 200.0, now=end)
+    debug_assert(s.at(tree) == 120.0, "keep the chosen stop")
+    tree.dispose()
+  }
+}
+
+test "grew above: a short body keeps no offset for later growth below" {
+  for across in [false, true] {
+    let make = fn() { if across { Scroll::across() } else { Scroll::plain() } }
+    let s = make()
+    let reference = make()
+    let before = signals::signal(40.0)
+    let after = signals::signal(50.0)
+    let build = fn(sc : Scroll, prefix : signals::Signal[Double]) {
+      Tree::new(fn(root) {
+        root.fill().scrolls(sc, fn(body) {
+          body.row(across)
+          for length in [prefix, after] {
+            body.box(fn(b) {
+              b.rigid()
+              if across { b.width(fn() { Some(length.get()) }) } else { b.height(fn() { Some(length.get()) }) }
+            })
+          }
+        }, fades=false)
+      })
+    }
+    let tree = build(s, before)
+    let other = build(reference, signals::signal(80.0))
+    for i in 0..<24 {
+      let t = i.to_double() * 1000.0 / 240.0
+      if i == 4 {
+        before.set(80.0)
+        s.grew_above(40.0)
+      }
+      if i == 12 { after.set(400.0) }
+      tree.frame(200.0, 200.0, now=t)
+      other.frame(200.0, 200.0, now=t)
+      debug_assert(s.most() == (if i < 12 { 0.0 } else { 280.0 }), "body grew")
+      debug_assert(s.drawn_now() == reference.drawn_now(), "growth below must not move the viewport")
+    }
+    tree.dispose()
+    other.dispose()
+  }
+}
+
+test "grew above: a hidden peer resumes from its shifted parked edge" {
+  for group in [Scroll::plain(), Scroll::across()] {
+    let s = group.beside()
+    let extra = signals::signal(0.0)
+    let (tree, v, _) = growth_tree(s, extra)
+    let reference = if group.is_across() { Scroll::across() } else { Scroll::plain() }
+    let (other, _, _) = growth_tree(reference, signals::signal(40.0))
+    s.edge_toward(-1.0)
+    let wake = tree.root().park(v)
+    debug_assert(group.shown_peers().is_empty() && v.alive(), "only a hidden peer")
+    extra.set(40.0)
+    group.grew_above(40.0)
+    reference.put(40.0)
+    reference.edge_toward(-1.0)
+    tree.root().take_in(v)
+    wake()
+    for i in 0..<16 {
+      let t = i.to_double() * 1000.0 / 240.0
+      tree.frame(200.0, 200.0, now=t)
+      other.frame(200.0, 200.0, now=t)
+      debug_assert(s.glides_till() == reference.glides_till(), "parked edge follows correction")
+      debug_assert(s.drawn_now() == reference.drawn_now(), "edge frame \{i}")
+    }
+    tree.dispose()
+    other.dispose()
+  }
+}
+
+test "grew above: ignore nonfinite changes" {
+  let inf = Double::from_bits(0x7ff0000000000000L)
+  for s in [Scroll::plain(), Scroll::across(), Scroll::list()] {
+    s.put(70.0)
+    for d in [inf, -inf, inf - inf] {
+      s.grew_above(d)
+      debug_assert(s.x.untracked() == 70.0 && s.corrected == 0.0, "ignore invalid correction")
+    }
+  }
+}
+
+test "grew above: a reused settle slot cannot redirect a shared correction" {
+  let group = Scroll::plain()
+  let peer = group.beside()
+  let unrelated = Scroll::plain()
+  let (tree, _, _) = growth_tree(peer, signals::signal(0.0))
+  let (other, v, _) = growth_tree(unrelated, signals::signal(0.0))
+  let stale = View::{ ..v, gen: v.gen - 1 }
+  debug_assert(!stale.alive(), "old host")
+  group.settle_owner.v = Some((stale, 10.0, fn(_) { }))
+  group.grew_above(40.0)
+  debug_assert(peer.at(tree) == 40.0 && unrelated.at(other) == 0.0, "only the group moves")
+  tree.dispose()
+  other.dispose()
+}
+
+test "grew above: use the new room and keep following the foot" {
+  for s in [Scroll::plain(), Scroll::across()] {
+    let extra = signals::signal(0.0)
+    let (tree, _, _) = growth_tree(s, extra)
+    let old = s.most()
+    s.put(old)
+    extra.set(40.0)
+    s.grew_above(40.0)
+    tree.frame(200.0, 200.0, now=10.0)
+    debug_assert(s.at(tree) == old + 40.0, "use the new room")
+    s.to_foot()
+    extra.set(80.0)
+    s.grew_above(40.0)
+    tree.frame(200.0, 200.0, now=20.0)
+    debug_assert(s.at_foot() && s.at(tree) == old + 80.0, "keep following")
+    tree.dispose()
+  }
+}
+
+///|
+fn growth_hidden(park : Bool, change_room : Bool) -> Unit {
+  let s = Scroll::plain()
+  let extra = signals::signal(0.0)
+  let (tree, v, _) = growth_tree(s, extra)
+  let old = s.most()
+  s.put(old)
+  let hide = signals::signal(!park)
+  v.laid_nowhere(hide)
+  let wake = if park { tree.root().park(v) } else { fn() { } }
+  if change_room { extra.set(40.0) }
+  s.grew_above(40.0)
+  tree.frame(200.0, 200.0, now=10.0)
+  debug_assert(v.shown_nowhere(), "hidden")
+  if change_room { debug_assert(s.x.untracked() == old + 40.0, "keep correction while hidden") }
+  if park { tree.root().take_in(v) } else { hide.set(false) }
+  wake()
+  tree.frame(200.0, 200.0, now=20.0)
+  let expected = if change_room { old + 40.0 } else { old }
+  debug_assert(s.at(tree) == expected, "first visible frame")
+  extra.set(120.0)
+  tree.frame(200.0, 200.0, now=30.0)
+  debug_assert(s.at(tree) == expected, "later growth moved a scroll parked=\{park} x=\{s.at(tree)}")
+  tree.dispose()
+}
+
+test "grew above: hidden hosts keep a correction until layout" {
+  for park in [true, false] { growth_hidden(park, true) }
+}
+
+test "grew above: equal room after parking leaves no debt" {
+  growth_hidden(true, false)
+}
+
+test "grew above: equal room after display none leaves no debt" {
+  growth_hidden(false, false)
+}
+
+test "grew above: a spring clipped at the start leaves no debt" {
+  for s in [Scroll::plain(), Scroll::across()] {
+    let (tree, _, _) = growth_tree(s, signals::signal(0.0))
+    s.put(160.0)
+    s.spring_to(40.0)
+    tree.frame(200.0, 200.0, now=50.0)
+    s.grew_above(-200.0)
+    debug_assert(s.at(tree) == 0.0 && s.glides_till() is None, "spring stopped")
+    s.grew_above(40.0)
+    debug_assert(s.at(tree) == 40.0, "no debt")
+    tree.dispose()
+  }
+}
+
+///|
+/// Check a second correction immediately, separately from tracing the first one to rest at 240 Hz.
+fn growth_trace(kind : String, up : Bool, ms : Double, d : Double, again : Bool) -> String {
+  let s = Scroll::plain()
+  let (tree, v, _) = growth_tree(s, signals::signal(0.0))
+  let result = growth_follow(s, tree, v, kind, up, ms, d, again)
+  tree.dispose()
+  result
+}
+
+///|
+fn growth_follow(s : Scroll, tree : Tree, v : View, kind : String, up : Bool, ms : Double, d : Double, again : Bool) -> String {
+  let target = if up { 30.0 } else { 300.0 }
+  s.put(if up { 270.0 } else { 100.0 })
+  match kind {
+    "spring" => s.spring_to(target)
+    "settle" => {
+      s.settle_to(fn(_, _) { target })
+      s.aimed(v, 0.0)
+    }
+    _ => {
+      s.hand_v = if up { -0.95 } else { 0.95 }
+      s.flung(v, 0.0)
+    }
+  }
+  guard s.fling.untracked() is Some(f) else { panic("expected motion") }
+  let t = if ms < 0.0 { f.end_t - 1.0 } else { ms }
+  tree.frame(200.0, 200.0, now=t)
+  let want = dmax(0.0, s.drawn_now() + d)
+  let velocity = s.fling_speed_at(t)
+  let u = if want == 0.0 && velocity < 0.0 { 0.0 } else { velocity }
+  let end = if kind != "free" {
+    dmax(0.0, f.end_x + d)
+  } else if u.abs() <= scroll_stop_v {
+    want
+  } else {
+    scroll_fling_end(want, u, t, if u < 0.0 { 0.0 } else { f.till + d }).1
+  }
+  s.grew_above(d)
+  if !growth_speed_matches(s, t, u) { return "velocity" }
+  if (s.drawn_now() - want).abs() > 0.000001 { return "position" }
+  if again {
+    s.grew_above(40.0)
+    return if (s.drawn_now() - want - 40.0).abs() > 0.000001 { "second shift" } else { "" }
+  }
+  if want == 0.0 && end == 0.0 && s.glides_till() is Some(_) { return "idle at top" }
+  let mut last = want
+  let mut at = t
+  while s.glides_till() is Some(until) {
+    if until <= at || until > 2000.0 { return "timer" }
+    at = dmin(until, at + 1000.0 / 240.0)
+    tree.frame(200.0, 200.0, now=at)
+    let x = s.drawn_now()
+    if kind == "free" && (if up { x - last } else { last - x }) > 0.000001 { return "reversal" }
+    // Landing times round up to whole milliseconds. No further frame should be spent at the start.
+    if end == 0.0 && x == 0.0 && s.glides_till() is Some(rest) && rest - at >= 1000.0 / 240.0 { return "idle at top" }
+    last = x
+  }
+  if (last - end).abs() > 0.000001 { return "landing" }
+  ""
+}
+
+test "grew above: correction matrix" {
+  // A negative time selects the last millisecond of each motion.
+  let mut failures = ""
+  for kind in ["spring", "settle", "free"] {
+    for up in [true, false] {
+      let direction = if up { "up" } else { "down" }
+      for ms in [0.0, 50.0, 200.0, -1.0] {
+        for d in [-200.0, -40.0, 40.0, 200.0] {
+          let trace = growth_trace(kind, up, ms, d, false)
+          let again = growth_trace(kind, up, ms, d, true)
+          if trace != "" || again != "" {
+            failures = failures + "\n\{kind} \{direction} t=\{ms} d=\{d} \{trace} \{again}"
+          }
+        }
+      }
+    }
+  }
+  debug_assert(failures == "", failures)
+}
+
+test "grew above: keep the pull velocity after the free path has ended" {
+  let s = Scroll::plain()
+  let (tree, v, _) = growth_tree(s, signals::signal(0.0))
+  s.put(270.0)
+  s.hand_v = -0.03
+  s.flung(v, 0.0)
+  s.settle_to(fn(_, _) { 30.0 })
+  s.aimed(v, 0.0)
+  guard s.fling.untracked() is Some(f) else { panic("expected a fling") }
+  debug_assert(f.way_end > 0.0 && f.way_end < 150.0 && f.end_t > 150.0, "only the pull remains")
+  tree.frame(200.0, 200.0, now=150.0)
+  let x = s.at(tree)
+  let speed = s.fling_speed_at(150.0)
+  s.grew_above(-40.0)
+  debug_assert((s.at(tree) - x + 40.0).abs() < 0.000001 && growth_speed_matches(s, 150.0, speed), "only the pull remains")
+  let end = scroll_fling_end(x - 40.0, speed, 150.0, 0.0).0
+  debug_assert(s.glides_till() == Some(end), "release from the visible position")
+  tree.frame(200.0, 200.0, now=end)
+  debug_assert(s.at(tree) == 0.0 && s.glides_till() is None, "land at the start")
+  tree.dispose()
+}
+
+test "grew above: multiple hidden frames wait for one layout" {
+  let s = Scroll::plain()
+  let (tree, v, _) = growth_tree(s, signals::signal(0.0))
+  let hide = signals::signal(true)
+  v.laid_nowhere(hide)
+  for i in 1..<6 {
+    s.grew_above(8.0)
+    tree.frame(200.0, 200.0, now=i.to_double())
+  }
+  debug_assert(tree.observe is Some(b) && b.layouts.length() == 1, "one pending layout")
+  hide.set(false)
+  tree.frame(200.0, 200.0, now=10.0)
+  debug_assert(s.at(tree) == 40.0 && tree.observe is Some(b) && b.layouts.length() == 0, "apply all and unregister")
+  tree.dispose()
+}
+
+///|
+fn growth_speed_matches(s : Scroll, t : Double, speed : Double) -> Bool {
+  let tolerance = if speed.abs() <= scroll_stop_v { scroll_stop_v } else { speed.abs() * 0.01 }
+  (s.fling_speed_at(t) - speed).abs() <= tolerance
+}
+
+test "grew above: a moving release keeps a clipped target in both directions" {
+  for speed in [-0.4, 0.4] {
+    for target in [120.0, 520.0] {
+      let s = Scroll::plain()
+      let (tree, v, _) = growth_tree(s, signals::signal(0.0))
+      s.put(300.0)
+      s.hand_v = speed
+      s.flung(v, 0.0)
+      s.settle_to(fn(_, _) { target })
+      s.aimed(v, 0.0)
+      tree.frame(200.0, 200.0, now=50.0)
+      let d = if target < 300.0 { -140.0 } else { -340.0 }
+      let x = dmax(0.0, s.drawn_now() + d)
+      let u = s.fling_speed_at(50.0)
+      s.grew_above(d)
+      debug_assert((s.drawn_now() - x).abs() < 0.000001, "moving position")
+      debug_assert(growth_speed_matches(s, 50.0, if x == 0.0 && u < 0.0 { 0.0 } else { u }), "moving velocity")
+      tree.frame(200.0, 200.0, now=2000.0)
+      debug_assert(s.glides_till() is None && s.drawn_now() == dmax(0.0, target + d), "chosen landing")
+      tree.dispose()
+    }
+  }
+}
+
+test "grew above: five corrections during one spring" {
+  let s = Scroll::plain()
+  let (tree, _, _) = growth_tree(s, signals::signal(0.0))
+  s.put(400.0)
+  s.spring_to(100.0)
+  let mut end = 100.0
+  let mut t = 0.0
+  for d in [-120.0, 40.0, -20.0, 60.0, -30.0] {
+    t = t + 10.0
+    tree.frame(200.0, 200.0, now=t)
+    let x = s.drawn_now()
+    let u = s.fling_speed_at(t)
+    end = dmax(0.0, end + d)
+    s.grew_above(d)
+    debug_assert((s.drawn_now() - x - d).abs() < 0.000001 && growth_speed_matches(s, t, u), "correction at \{t}")
+    debug_assert(s.fling.untracked() is Some(g) && !g.by_user, "still programmatic")
+  }
+  tree.frame(200.0, 200.0, now=2000.0)
+  debug_assert(s.glides_till() is None && s.drawn_now() == end, "final landing")
+  tree.dispose()
+}
+
+test "grew above: stop when both the spring and its target reach the start" {
+  let s = Scroll::plain()
+  let (tree, _, _) = growth_tree(s, signals::signal(0.0))
+  s.put(100.0)
+  s.spring_to(300.0)
+  tree.frame(200.0, 200.0, now=50.0)
+  debug_assert(s.fling_speed_at(50.0) > 0.0, "moving away from the start")
+  s.grew_above(-340.0)
+  debug_assert(s.drawn_now() == 0.0 && s.glides_till() is None, "already at the clipped stop")
+  tree.dispose()
+}
+
+test "grew above: after a reversal the release can move away from the start" {
+  let s = Scroll::plain()
+  let (tree, v, _) = growth_tree(s, signals::signal(0.0))
+  s.put(360.0)
+  s.hand_v = -1.0
+  s.flung(v, 0.0)
+  s.settle_to(fn(_, _) { 250.0 })
+  s.aimed(v, 0.0)
+  tree.frame(200.0, 200.0, now=500.0)
+  let u = s.fling_speed_at(500.0)
+  debug_assert(u > scroll_stop_v && s.drawn_now() < 220.0, "returning to the target")
+  s.grew_above(-220.0)
+  debug_assert(s.drawn_now() == 0.0 && growth_speed_matches(s, 500.0, u), "keep the return speed")
+  tree.frame(200.0, 200.0, now=2000.0)
+  debug_assert(s.drawn_now() == 30.0 && s.glides_till() is None, "return to the shifted target")
+  tree.dispose()
+}
+
+///|
+fn growth_handover(watched : Bool) -> Unit {
+  let s = Scroll::plain()
+  let (old, v, _) = growth_tree(s, signals::signal(0.0))
+  v.laid_nowhere(true)
+  s.grew_above(40.0)
+  if watched {
+    old.frame(200.0, 200.0, now=1.0)
+    debug_assert(old.observe is Some(b) && b.layouts.length() == 1, "waiting for the old host")
+  }
+  let height = signals::signal(80.0)
+  let next = Tree::new(fn(root) {
+    root.fill().scrolls(s, fn(body) {
+      body.box(fn(b) { b.rigid().height(fn() { Some(height.get()) }) })
+    }, fades=false)
+  })
+  next.frame(200.0, 200.0, now=2.0)
+  if watched { old.dispose() }
+  height.set(160.0)
+  s.grew_above(80.0)
+  if !watched {
+    old.frame(200.0, 200.0, now=3.0)
+    old.dispose()
+  }
+  next.frame(200.0, 200.0, now=4.0)
+  debug_assert(s.most() == 0.0, "still short")
+  height.set(600.0)
+  next.frame(200.0, 200.0, now=5.0)
+  debug_assert(s.at(next) == 0.0, "new host jumped to \{s.at(next)}")
+  next.dispose()
+}
+
+test "grew above: a hidden host cannot block the next host's check" {
+  growth_handover(true)
+}
+
+test "grew above: handover before the old layout leaves the new check intact" {
+  growth_handover(false)
+}
+
+///|
+/// Drive a real drag ending at x, or start a spring at the same instant. Returning
+/// the predicted stop unchanged leaves a free fling. Its destination can change.
+fn growth_start(tree : Tree, v : View, s : Scroll, x : Double, speed : Double, target : Double) -> Double {
+  if speed == 0.0 {
+    tree.frame(200.0, 200.0, now=40.0)
+    s.put(x)
+    s.spring_to(target)
+    return target
+  }
+  let stop = signals::ref_new(-1.0)
+  s.settle_to(fn(predicted, _) {
+    stop.v = if target < 0.0 { predicted } else { target }
+    stop.v
+  })
+  s.put(x - speed * 40.0)
+  tree.drag_at(v.id(), Down, 100.0, 100.0, 0.0)
+  for i in 1..<5 {
+    let ms = i.to_double() * 10.0
+    tree.drag_at(v.id(), Moved, 100.0, 100.0 - speed * ms, ms)
+  }
+  tree.drag_at(v.id(), Up, 100.0, 100.0 - speed * 40.0, 40.0)
+  tree.frame(200.0, 200.0, now=40.0)
+  debug_assert(stop.v >= 0.0 && (s.drawn_now() - x).abs() < 0.000001 && (tree.scroll_vel(v.at, 40.0) - speed).abs() < 0.000001, "drag release at \{s.drawn_now()} speed \{tree.scroll_vel(v.at, 40.0)}")
+  stop.v
+}
+
+///|
+fn growth_grid_case(x : Double, speed : Double, target : Double, phase : String, cut : String, count : Int) -> String {
+  let s = Scroll::plain()
+  let extra = signals::signal(500.0)
+  let (tree, v, _) = growth_tree(s, extra)
+  let stop = growth_start(tree, v, s, x, speed, target)
+  guard s.glides_till() is Some(until) else { panic("no motion") }
+  let at = match phase {
+    "release" => 40.0
+    "early" => 40.0 + 50.0
+    "middle" => (40.0 + until) * 0.5
+    "late" => until - 10.0
+    "landing" => until
+    "return" => 40.0 + 460.0
+    _ => panic("unknown phase")
+  }
+  let frame = 1000.0 / 240.0
+  let mut time = 40.0
+  let mut result = ""
+  let mut end = stop
+  let advance = fn(t : Double) {
+    while time < t {
+      let last_speed = tree.scroll_vel(v.at, time)
+      let moving = s.glides_till() is Some(_)
+      time = dmin(t, time + frame)
+      tree.frame(200.0, 200.0, now=time)
+      if moving && s.glides_till() is None && s.drawn_now() > 0.0 && s.drawn_now() < s.most() &&
+      last_speed.abs() > 2.0 * scroll_stop_v {
+        result = "terminal speed \{last_speed}"
+      }
+    }
+  }
+  advance(at)
+  for i in 0..<count {
+    if count == 3 && i > 0 { advance(time + 4.0 * frame) }
+    let before = s.drawn_now()
+    let u = tree.scroll_vel(v.at, time)
+    let d = if i == 0 {
+      match cut {
+        "grow" => 20.0
+        "shrink" => -20.0
+        "position" => -before - 5.0
+        "target" => -end - 5.0
+        "spring" => -250.0
+        "reverse" => -335.0
+        _ => panic("unknown correction")
+      }
+    } else if i == 1 { 40.0 } else { -15.0 }
+    let want = dmax(0.0, before + d)
+    end = dmax(0.0, end + d)
+    extra.set(extra.get() + d)
+    s.grew_above(d)
+    if (s.drawn_now() - want).abs() > 0.000001 { result = "position" }
+    let tolerance = if u.abs() <= scroll_stop_v { scroll_stop_v } else { u.abs() * 0.01 }
+    if before > 0.0 && want > 0.0 && (tree.scroll_vel(v.at, time) - u).abs() > tolerance { result = "velocity" }
+    // Two changes share one frame. In a sequence of three, leave four frames between changes.
+    if count != 2 || i == 1 { tree.frame(200.0, 200.0, now=time) }
+  }
+  if s.glides_till() is Some(rest) {
+    debug_assert(rest < 4000.0 && rest > time, "finite glide")
+    advance(rest)
+  }
+  if target >= 0.0 && (s.drawn_now() - end).abs() > 0.000001 { result = "landing \{s.drawn_now()} expected \{end}" }
+  if s.glides_till() is Some(_) || tree.frame(200.0, 200.0, now=time + frame) { result = "still drawing" }
+  tree.dispose()
+  result
+}
+
+test "grew above: public motion grid" {
+  let mut failures = ""
+  for route in [
+    ("free up", 360.0, -1.0, -1.0), ("free down", 100.0, 1.0, -1.0),
+    ("short", 100.0, 1.0, 200.0), ("long", 100.0, 1.0, 500.0),
+    ("spring up", 400.0, 0.0, 100.0), ("spring down", 100.0, 0.0, 400.0),
+    ("reverse", 360.0, -1.0, 350.0),
+  ] {
+    let (name, x, u, target) = route
+    for phase in ["release", "early", "middle", "late", "landing"] {
+      for cut in ["grow", "shrink", "position", "target"] {
+        for count in 1..<4 {
+          let result = growth_grid_case(x, u, target, phase, cut, count)
+          if result != "" { failures = failures + "\n\{name} phase=\{phase} cut=\{cut} changes=\{count} \{result}" }
+        }
+      }
+    }
+  }
+  debug_assert(failures == "", failures)
+}
+
+test "grew above: a clipped forward spring slows before its stop" {
+  let result = growth_grid_case(100.0, 0.0, 400.0, "early", "spring", 1)
+  debug_assert(result == "", result)
+}
+
+test "grew above: a reversed pull slows before its stop" {
+  let result = growth_grid_case(360.0, -1.0, 350.0, "return", "reverse", 1)
+  debug_assert(result == "", result)
+}
+
+test "grew above: disposing the old host keeps the new host's hidden watch" {
+  let s = Scroll::plain()
+  let (old, _, _) = growth_tree(s, signals::signal(0.0))
+  let extra = signals::signal(0.0)
+  let (next, v, _) = growth_tree(s, extra)
+  let hidden = signals::signal(true)
+  v.laid_nowhere(hidden)
+  s.put(1200.0)
+  s.grew_above(40.0)
+  next.frame(200.0, 200.0, now=1.0)
+  old.dispose()
+  debug_assert(next.observe is Some(b) && b.layouts.length() == 1, "only the new host can cancel")
+  hidden.set(false)
+  next.frame(200.0, 200.0, now=2.0)
+  extra.set(80.0)
+  next.frame(200.0, 200.0, now=3.0)
+  debug_assert(s.at(next) == 1200.0, "no stale offset")
+  next.dispose()
+}
+
+test "grew above: shifting a return clipped behind the start releases from rest" {
+  let s = Scroll::plain()
+  let extra = signals::signal(0.0)
+  let (tree, v, _) = growth_tree(s, extra)
+  growth_start(tree, v, s, 360.0, -1.0, 350.0)
+  extra.set(-300.0)
+  s.grew_above(-300.0)
+  tree.frame(200.0, 200.0, now=280.0)
+  debug_assert(s.drawn_now() == 0.0, "at the start")
+  tree.frame(200.0, 200.0, now=290.0)
+  debug_assert(s.drawn_now() == 0.0, "still clipped")
+  extra.set(-260.0)
+  s.grew_above(40.0)
+  debug_assert(s.drawn_now() == 40.0 && tree.scroll_vel(v.at, 290.0) == 0.0, "visible speed is zero")
+  tree.frame(200.0, 200.0, now=2000.0)
+  debug_assert(s.drawn_now() == 90.0, "shifted target")
+  tree.dispose()
+}
