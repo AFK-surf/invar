@@ -4,6 +4,7 @@
 // every scroll wakes it, as before.
 
 import "view"
+import "signals"
 
 ///|
 /// The bar's ink of these tests alone: what is drawn of it found by it.
@@ -434,5 +435,57 @@ test "scroll_bar_by_hand: Scroll::spring_to leaves the bar hidden across start, 
       bbh_check(most > 0.9, "spring_to col bar_by_hand=false still wakes bar (\{most})")
     }
     tc.dispose()
+  }
+}
+
+///|
+test "scroll_bar_by_hand: a held thumb paints like a new one as the track changes" {
+  for across in [false, true] {
+    let extra = signals::signal(0.0)
+    let radius = signals::signal(0.0)
+    let rtl = signals::signal(false)
+    let make = fn() {
+      let s = if across { view::Scroll::across() } else { view::Scroll::new() }
+      let t = Tester::tree(fn(root) {
+        root.box(fn(v) {
+          v.size(200.0, 200.0).clips(true)
+          v.dir(fn() { Some(if rtl.get() { view::Direction::Rtl } else { view::Direction::Ltr }) })
+          v.corners(fn() { let r = radius.get(); Some((r, r, r, r)) })
+          v.scrolls(s, fn(body) {
+            body.box(fn(c) { c.rigid().size(if across { 800.0 } else { 200.0 }, if across { 200.0 } else { 800.0 }) })
+          }, bar=view::ScrollBar::{ ..bbh_bar(), drawn: fn() { true }, fade_ms: 0.0 }, bar_extra=fn() { extra.get() }, fades=false)
+        })
+      }, w=200.0, h=200.0)
+      t.frame()
+      s.put(32.0)
+      t.frame()
+      guard bbh_thumb() is Some((x, y)) else { abort("no thumb") }
+      t.move_to(x, y)
+      t.press_at(x, y)
+      t
+    }
+    let states = [(400.0, 0.0, false), (0.0, 0.0, false), (0.0, 26.0, false), (0.0, 26.0, true), (0.0, 0.0, true)]
+    let results : Array[String] = []
+    let count = fn() { match view_tree() { Some(tree) => tree.work().laid, None => abort("no tree") } }
+    for fresh in [false, true] {
+      let held = if fresh { Option::None } else { Some(make()) }
+      for i, state in states {
+        let laid = if !fresh { count() } else { 0 }
+        extra.set(state.0)
+        radius.set(state.1)
+        rtl.set(state.2)
+        let t = match held { Some(t) => t, None => make() }
+        t.frame()
+        bbh_check(bbh_level() > 0.9, "visible \{bbh_level()} at \{i}")
+        if fresh {
+          bbh_check(t.drawn_instances_text() == results[i], "across=\{across}, frame \{i}")
+          t.dispose()
+        } else {
+          if i != 3 { bbh_check(count() == laid, "laid out at \{i}") }
+          results.push(t.drawn_instances_text())
+        }
+      }
+      if held is Some(t) { t.dispose() }
+    }
   }
 }

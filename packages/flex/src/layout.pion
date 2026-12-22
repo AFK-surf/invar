@@ -5219,6 +5219,19 @@ fn layout_static_absolute(cb : Node, node : Node, ox : Double, oy : Double) -> U
 }
 
 ///|
+/// Update the box and its saved constraints together for a fixed overlay.
+/// The caller owns the entire subtree: point offsets from the top left, both
+/// sizes fixed, no sizing constraints, in-flow children or measurements.
+pub fn Node::resize_overlay(self : Node, w : Double, h : Double, parent : Node) -> Unit {
+  if self.p_ok() && !self.hidden_as_laid() {
+    self.width = w
+    self.height = h
+    self.cache_meta = self.cache_meta & CACHE_KEEP_UNUSED
+    cache_store_p(self, w, h, parent.width, parent.height, w, h)
+  }
+}
+
+///|
 /// Absolute node `c` laid out alone again, nothing above it, as the layout of all of it lays it out over the rest in
 /// `holder` (what holds it, positioned: its containing block, place_absolute's), in `holder`'s box as that was last
 /// laid out, by its style now (a width said of it since); what it holds over the rest after it, as there. Which compute

@@ -2269,6 +2269,7 @@ let motion_max_w_within : Int = 8
 let motion_scroll_across : Int = 16
 // When held, the end that delays leaving is moved_ends itself.
 let motion_holds_leaving : Int = 32
+let motion_bar_overlay : Int = 64
 let motion_one_bits : Int64 = (1.0).to_bits()
 let motion_left_at_none_bits : Int64 = (-1.0).to_bits()
 // (no compute it was moved off at, its on_drag never said: NodeMotion's unwalked_drag as made)

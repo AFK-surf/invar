@@ -321,3 +321,74 @@ test "scroll bar corner: scaling an anchor moves its overlay's track" {
   }
   t.dispose()
 }
+
+///|
+test "scroll bar corner: the thumb changes length without layout, even while held" {
+  for across in [false, true] {
+    let extra = signals::signal(0.0)
+    let length = signals::signal(800.0)
+    let round = signals::signal(0.0)
+    let rtl = signals::signal(false)
+    let make = fn(s : Scroll, show : Bool) {
+      let t = Tree::new(fn(root) {
+        root.box(fn(v) {
+          v.size(200.0, 200.0).clips(true).dir(fn() { Some(if rtl.get() { Direction::Rtl } else { Direction::Ltr }) })
+          v.corners(fn() { let r = round.get(); Some((r, r, r, r)) })
+          v.scrolls(s, fn(body) {
+            body.box(fn(c) {
+              c.rigid()
+              if across { c.width(fn() { Some(length.get()) }).height(200.0) } else { c.width(200.0).height(fn() { Some(length.get()) }) }
+            })
+          }, bar?=if show { Some(rtl_test_bar()) } else { Option::None }, bar_extra=fn() { extra.get() })
+        })
+      })
+      t.frame(200.0, 200.0, now=0.0)
+      t
+    }
+    let scroll = fn() { if across { Scroll::across() } else { Scroll::new() } }
+    let s = scroll()
+    let t = make(s, true)
+    let control = make(scroll(), false)
+    let initial = control.work().laid
+    let id = t.thumbs_now()[0]
+    let (x, y, _, _) = rtl_thumb_box(t)
+    let laid = t.work().laid
+    t.point_at(x + 7.0, y + 7.0)
+    t.frame(200.0, 200.0, now=5.0)
+    debug_assert(t.drag_at(id, Down, x + 7.0, y + 7.0, 10.0), "grab")
+    for i in 0..<7 {
+      if i == 0 { extra.set(400.0) }
+      if i == 1 { extra.set(0.0) }
+      if i == 2 { round.set(28.0) }
+      if i == 3 { rtl.set(true) }
+      if i == 4 { round.set(0.0) }
+      if i == 5 { length.set(1200.0) }
+      if i == 6 { length.set(800.0) }
+      t.frame(200.0, 200.0, now=20.0 + i.to_double() * 8.0)
+      control.frame(200.0, 200.0, now=20.0 + i.to_double() * 8.0)
+      let delta = control.work().laid - initial
+      if i < 3 { debug_assert(delta == 0, "control at rest") }
+      debug_assert(t.work().laid == laid + delta, "across=\{across} step=\{i} laid=\{t.work().laid - laid}")
+      let fresh = make(scroll(), true)
+      debug_assert(rtl_thumb_box(t) == rtl_thumb_box(fresh), "fresh hit box at \{i}")
+      for at in [id.at, t.kid0s[id.at]] {
+        let n = t.nodes[at]
+        debug_assert(n.flex.p_w() == n.flex.width && n.flex.p_h() == n.flex.height, "cached size at \{i}")
+        let parent = t.nodes[n.parent()].flex
+        debug_assert(n.flex.p_cbw() == parent.width && n.flex.p_cbh() == parent.height, "parent size at \{i}")
+        debug_assert(n.lw == n.flex.width && n.lh == n.flex.height, "placed size at \{i}")
+      }
+      fresh.dispose()
+    }
+    let held_laid = t.work().laid
+    t.drag_at(id, Moved, x + (if across { -13.0 } else { 7.0 }), y + 27.0, 80.0) |> ignore
+    t.frame(200.0, 200.0, now=80.0)
+    debug_assert(s.at(t) > 20.0 && t.work().laid == held_laid, "drag across=\{across} at=\{s.at(t)} most=\{s.most()} laid=\{t.work().laid - held_laid}")
+    t.drag_at(id, Up, x + (if across { -13.0 } else { 7.0 }), y + 27.0, 90.0) |> ignore
+    let before = rtl_thumb_box(t)
+    t.frame(220.0, 220.0, now=100.0)
+    debug_assert(t.work().laid > held_laid && rtl_thumb_box(t) == before, "same after layout")
+    control.dispose()
+    t.dispose()
+  }
+}
