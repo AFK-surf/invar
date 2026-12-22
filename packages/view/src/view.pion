@@ -883,7 +883,8 @@ pub struct Tree {
   reveals : collections::OrderedMap[Int, (Int, SpatialReveal)]
   mut rows_grid : Double
   rows_lists : Array[Int]
-  thumbs : collections::OrderedMap[Int, NodeId]
+  thumbs : collections::OrderedMap[Int, BarThumb]
+  mut bar_corners_due : Bool
   rows_grid_said : signals::Signal[Double]
   work : Work
   meter : WorkMeter
@@ -1608,6 +1609,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     rows_grid: 0.0,
     rows_lists: [],
     thumbs: collections::ordered_map_new(),
+    bar_corners_due: false,
     rows_grid_said: signals::signal(0.0),
     tips_said: false,
     hands: signals::signal(true),
@@ -3093,6 +3095,7 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.afters.clear()
   self.held_tracks.clear()
   self.thumbs.clear()
+  self.bar_corners_due = false
   // (what its host said to it (TreeSaid), each holding the tree it hosts as a rule (view_host.pion's view_wire_tree
   // and the measures it makes it with), and what its nodes said, each let go of with its node and left here: let go
   // of, or the tree is held by them for good, nothing given back. The clock that times its work, which holds no tree,
@@ -9051,7 +9054,7 @@ pub fn Tree::thumbs_now(self : Tree) -> Array[NodeId] {
   if !self.thumbs.is_empty() {
     for i in 0..<self.thumbs.slot_len() {
       guard self.thumbs.slot_live(i) else { continue }
-      let id = self.thumbs.slot_val(i)
+      let id = self.thumbs.slot_val(i).id
       if self.is_thumb(id) { ids.push(id) }
     }
   }
@@ -9061,7 +9064,7 @@ pub fn Tree::thumbs_now(self : Tree) -> Array[NodeId] {
 ///|
 /// Whether node `id` is the thumb of one of its columns' bars (View::scroll_bar's), living.
 pub fn Tree::is_thumb(self : Tree, id : NodeId) -> Bool {
-  collections::ordered_map_get_mapkey(self.thumbs, id.at) == Some(id) && self.nodes[id.at].is_live()
+  collections::ordered_map_get_mapkey(self.thumbs, id.at) is Some(thumb) && thumb.id == id && self.nodes[id.at].is_live()
 }
 
 ///|
@@ -19630,6 +19633,8 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
         }
       }
     }
+    // Any placement can move a track, including a change to its anchor alone.
+    if !self.thumbs.is_empty() { self.bar_corners_due = true }
     self.besides_placed()
     // place floating margin items after layout and scrolling (View::in_margin)
     if self.has_margin_items() {
@@ -19693,12 +19698,14 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
   }
   // (what waited on all of it laid out, told once now, whether any size it follows came out otherwise or not; what that
   // tells laid out in this same pass)
-  if self.laid_passes < laid_passes_most && self.laid_waits.length() > 0 {
-    let waits = self.laid_waits.copy()
-    self.laid_waits.clear()
-    ()
-    for f in waits {
-      signals::untracked(f)
+  if (self.bar_corners_due || !self.laid_waits.is_empty()) && self.laid_passes < laid_passes_most {
+    if self.bar_corners_due { self.bar_corners_told() }
+    if !self.laid_waits.is_empty() {
+      let waits = self.laid_waits.copy()
+      self.laid_waits.clear()
+      for f in waits {
+        signals::untracked(f)
+      }
     }
     if self.due && self.laid_passes < laid_passes_most {
       self.laid_passes = self.laid_passes + 1
@@ -20976,18 +20983,6 @@ fn Tree::shorter_in(self : Tree, at : Int) -> Unit {
 }
 
 ///|
-/// Node `at` moved within `parent`, what it scrolls holding it (Tree::place, out of its common path): `parent` told as
-/// scrolled (Tree::take_scrolled).
-fn Tree::place_scrolled(self : Tree, at : Int, parent : Int) -> Unit {
-  guard parent >= 0 && self.nodes[parent].scroll_held() == at else { return }
-  self.scrolled_now = true
-  let id = NodeId::{ at: parent, gen: self.nodes[parent].gen() }
-  if !self.scrolled_ats.contains(id) {
-    self.scrolled_ats.push(id)
-  }
-}
-
-///|
 /// Node `at` placed where it is in what holds it (its layout's place, its offset), as opaque as itself, as big as it is
 /// laid out: composed again where it is placed or faded otherwise, its content made again where its size (or its look)
 /// changed.
@@ -21116,7 +21111,18 @@ fn Tree::place(self : Tree, at : Int) -> Unit {
   // (what a node that scrolls holds, moved from where it was placed: scrolled, Tree::take_scrolled; not one it moves
   // by its offset alone, which is drawn as it was wherever it is scrolled to: Node's scroll_off)
   if was_placed && (x != n.lx || y != n.ly) && n.interact.motion.scroll_off is Option::None {
-    self.place_scrolled(at, n.parent())
+    let parent = n.parent()
+    if parent >= 0 {
+      let holder = self.nodes[parent]
+      if holder.scroll_held() == at {
+        // Moving the contents leaves the column and its bar in the same place.
+        self.scrolled_now = true
+        let id = NodeId::{ at: parent, gen: holder.gen() }
+        if !self.scrolled_ats.contains(id) {
+          self.scrolled_ats.push(id)
+        }
+      }
+    }
   }
   let sized = !was_placed || w != n.lw || h != n.lh
   // (moved alone within what holds it: placed before, as big, opaque, scaled about the same pivot, neither come nor
@@ -25364,6 +25370,7 @@ pub fn View::slides(
   }
   self.owns(fn() {
     if self.live() is Some(m) {
+      if !self.tree.thumbs.is_empty() { self.tree.bar_corners_due = true }
       m.set_scroll_off(Option::None)
       m.set_scroll_by(-1)
     }

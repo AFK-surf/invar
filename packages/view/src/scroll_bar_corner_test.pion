@@ -1,0 +1,323 @@
+// How far a column's bar is kept clear of a round corner (View::corner_clear) goes by where the column stands and how
+// round what cuts it is now: the same as in a tree made so from the start, from its first frame on.
+
+import "signals"
+
+///|
+/// Where the bar's thumb box starts, from the top of its column, on frame after frame of a window 600 by 400. In it a card
+/// that clips (its corners `round`, `card_w` wide) with a head `head` tall over a row: a column `col_w` wide and 200
+/// tall that scrolls, and what fills the rest where it is narrower. `turn` is done after the first frame.
+/// With it, what View::corner_clear says once all is at rest.
+fn bar_corner_starts(
+  round : signals::Signal[Double],
+  card_w : signals::Signal[Double],
+  head : signals::Signal[Double],
+  col_w : Double,
+  turn : () -> Unit,
+) -> (Array[Double], (Double, Double)) {
+  let s = Scroll::new()
+  let vp : signals::Ref[Option[View]] = signals::ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(card : View) {
+      card.width(Live::By(fn() { Some(card_w.get()) })).rigid() |> ignore
+      card.clips(Is(true)).corners(Live::By(fn() { let r = round.get(); Some((r, r, r, r)) })) |> ignore
+      card.box(fn(h : View) { h.height(Live::By(fn() { Some(head.get()) })).rigid() |> ignore }) |> ignore
+      card.box(fn(line : View) {
+        line.row(Is(true)).height(Some(200.0)).rigid() |> ignore
+        vp.v = Some(line.box(fn(v : View) {
+          v.width(Some(col_w)).height(Some(200.0)).rigid() |> ignore
+          v.scrolls(s, fn(body : View) {
+            for _ in 0..<20 {
+              body.box(fn(c : View) { c.height(Some(50.0)).rigid() |> ignore }) |> ignore
+            }
+          }, bar=rtl_test_bar())
+          |> ignore
+        }))
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  let out : Array[Double] = []
+  for i in 0..<6 {
+    if i == 1 { turn() }
+    tree.frame(600.0, 400.0, now=16.0 * i.to_double())
+    let (_, y, _, _) = rtl_thumb_box(tree)
+    if vp.v is Some(v) { out.push(y - tree.placed(v.at).1) }
+  }
+  let clear = match vp.v { Some(v) => v.corner_clear(false), None => (-1.0, -1.0) }
+  tree.dispose()
+  (out, clear)
+}
+
+///|
+/// `was` turned to `now` after the first frame (each: how round, how wide the card, how tall its head): the bar's
+/// thumb box starts at `want`.
+fn bar_corner_same(name : String, col_w : Double, was : (Double, Double, Double), now : (Double, Double, Double), want : Double) -> Unit {
+  let (r, w, h) = (signals::signal(was.0), signals::signal(was.1), signals::signal(was.2))
+  let (got, clear) = bar_corner_starts(r, w, h, col_w, fn() { r.set(now.0); w.set(now.1); h.set(now.2) })
+  let mut said = ""
+  for y in got { said = "\{said} \{y}" }
+  let initial = if was.1 == col_w { was.0 - 2.0 } else { -2.0 }
+  debug_assert((got[0] - initial).abs() < 0.01, "\{name}: first frame\{said}")
+  debug_assert((got[1] - want).abs() < 0.01, "\{name}: first changed frame\{said}")
+  debug_assert((got[5] - want).abs() < 0.01, "\{name}: the bar starts at \{want}: frame by frame\{said}; at rest corner_clear says \{clear.0}")
+}
+
+// (its thumb's box starts at the track's start, `inset` 2, less what a press takes round it, `grab` 4: -2 where nothing
+// is kept clear)
+
+test "scroll bar corner: a column at the start of a wide card, its bar far from the card's round corner" {
+  bar_corner_same("narrow in a wide card", 200.0, (30.0, 500.0, 0.0), (30.0, 500.0, 0.0), -2.0)
+}
+
+test "scroll bar corner: the corner said round after the first frame" {
+  bar_corner_same("square, then round", 500.0, (0.0, 500.0, 0.0), (30.0, 500.0, 0.0), 28.0)
+}
+
+test "scroll bar corner: the corner said square after the first frame" {
+  bar_corner_same("round, then square", 500.0, (30.0, 500.0, 0.0), (0.0, 500.0, 0.0), -2.0)
+}
+
+test "scroll bar corner: a head over the column grown after the first frame" {
+  bar_corner_same("a head come", 500.0, (30.0, 500.0, 0.0), (30.0, 500.0, 40.0), -2.0)
+}
+
+test "scroll bar corner: the card made wider after the first frame" {
+  bar_corner_same("the card wider", 300.0, (30.0, 300.0, 0.0), (30.0, 500.0, 0.0), -2.0)
+}
+
+test "scroll bar corner: clipping, direction and a placement-only change" {
+  let clip = signals::signal(false)
+  let dir = signals::signal(Direction::Ltr)
+  let dy = signals::signal(0.0)
+  let tree = Tree::new(fn(root) {
+    root.clips(clip).corners(Some((32.0, 12.0, 0.0, 0.0))).dir(fn() { Some(dir.get()) })
+    root.box(fn(v) {
+      v.width(200.0).height(200.0).offset(fn() { (0.0, dy.get()) })
+      v.scrolls(Scroll::new(), fn(body) { body.box(fn(c) { c.height(1000.0).rigid() }) }, bar=rtl_test_bar())
+    })
+  })
+  let check = fn(ms : Double, y : Double) {
+    tree.frame(200.0, 250.0, now=ms)
+    let got = rtl_thumb_box(tree).1
+    debug_assert(rtl_near(got, y), "at \{ms}: thumb at \{got}, expected \{y}")
+  }
+  check(0.0, -2.0)
+  clip.set(true)
+  check(16.0, 10.0)
+  dir.set(Direction::Rtl)
+  check(32.0, 30.0)
+  dy.set(18.0)
+  check(48.0, 30.0)
+  clip.set(false)
+  check(64.0, 16.0)
+  tree.dispose()
+}
+
+test "scroll bar corner: horizontal bars keep clear of the two bottom corners" {
+  for rtl in [false, true] {
+    let r = signals::signal(0.0)
+    let tree = Tree::new(fn(root) {
+      root.clips(true).corners(fn() { Some((0.0, 0.0, r.get(), r.get() * 0.5)) })
+      root.dir(Some(if rtl { Direction::Rtl } else { Direction::Ltr }))
+      root.box(fn(v) {
+        v.width(300.0).height(100.0)
+        v.scrolls(Scroll::across(), fn(body) {
+          body.row(true)
+          body.box(fn(c) { c.width(1000.0).rigid() })
+        }, bar=rtl_test_bar())
+      })
+    })
+    tree.frame(300.0, 100.0, now=0.0)
+    r.set(30.0)
+    tree.frame(300.0, 100.0, now=16.0)
+    let (x0, x1) = clear_ink(tree)
+    debug_assert(if rtl { rtl_near(x1, 268.0) } else { rtl_near(x0, 17.0) }, "rtl=\{rtl}: \{x0}..\{x1}")
+    tree.dispose()
+  }
+}
+
+test "scroll bar corner: a windowed list follows the radius without waking an idle track" {
+  let r = signals::signal(0.0)
+  let reads = signals::ref_new(0)
+  let keys : Array[Int] = []
+  for i in 0..<100 { keys.push(i) }
+  let tree = Tree::new(fn(root) {
+    root.clips(true).radius(r)
+    root.box(fn(v) {
+      v.width(300.0).height(200.0)
+      v.scrolls_window(Scroll::list(), fn() { keys }, fn(c, _k) { c.height(40.0) }, est=40.0, bar=rtl_test_bar(), bar_clear=fn() {
+        reads.v += 1
+        (0.0, 0.0)
+      })
+    })
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  r.set(24.0)
+  tree.frame(300.0, 200.0, now=16.0)
+  let y = rtl_thumb_box(tree).1
+  debug_assert(rtl_near(y, 22.0), "windowed bar at \{y}")
+  let before = reads.v
+  let laid = tree.work.laid
+  for i in 2..<8 { tree.frame(300.0, 200.0, now=i.to_double() * 16.0) }
+  debug_assert(reads.v == before && tree.work.laid == laid, "idle track")
+  tree.dispose()
+}
+
+fn corner_column(parent : View) -> View {
+  parent.box(fn(v) {
+    v.width(200.0).height(200.0).rigid()
+    v.scrolls(Scroll::new(), fn(body) {
+      body.box(fn(c) { c.height(1000.0).rigid() })
+    }, bar=rtl_test_bar())
+  })
+}
+
+test "scroll bar corner: switching and losing the anchor switches edges" {
+  let t = Tree::new(fn(_) { })
+  let root = t.root()
+  let anchor = root.box(fn(a) { a.dir(Some(Direction::Rtl)) })
+  let card = root.box(fn(o) { o.over(true).width(200.0).height(200.0).clips(true).corners(Some((32.0, 12.0, 0.0, 0.0))) })
+  corner_column(card)
+  for i in 0..<5 {
+    if i == 1 || i == 3 { card.inherit_context_from(anchor) }
+    if i == 2 { card.clear_context_origin() }
+    if i == 4 { root.drop(anchor) }
+    t.frame(300.0, 300.0, now=i.to_double() * 16.0)
+    let (x, y, _, _) = rtl_thumb_box(t)
+    let left = i == 1 || i == 3
+    debug_assert(rtl_near(x, if left { -2.0 } else { 188.0 }) && rtl_near(y, if left { 30.0 } else { 10.0 }), "step \{i} at \{x},\{y}")
+  }
+  t.dispose()
+}
+
+test "scroll bar corner: starting and stopping a slide changes which clips move with the bar" {
+  let t = Tree::new(fn(root) { root.clips(true).radius(24.0) })
+  let on = signals::signal(false)
+  let mid = t.root().box(fn(v) { v.slides(fn(_) { 0.0 }, fn() { 0.0 }, across=false, sliding=fn() { on.get() }) })
+  let col = corner_column(mid)
+  for i in 0..<3 {
+    on.set(i == 1)
+    t.frame(200.0, 250.0, now=i.to_double() * 16.0)
+    let y = rtl_thumb_box(t).1
+    debug_assert(rtl_near(y, if i == 1 { -2.0 } else { 22.0 }), "step \{i} at \{y}")
+  }
+  let dy = signals::signal(0.0)
+  col.offset(fn() { (0.0, dy.get()) }).slides(fn(_) { 0.0 }, fn() { 0.0 }, across=false)
+  for i in 0..<2 {
+    dy.set(i.to_double() * 30.0)
+    t.frame(200.0, 250.0, now=48.0 + i.to_double() * 16.0)
+    let y = rtl_thumb_box(t).1 - t.placed(col.at).1
+    debug_assert(rtl_near(y, -2.0) && col.corner_clear(false).0 == 0.0, "sliding column at \{y}")
+  }
+  t.dispose()
+}
+
+test "scroll bar corner: the outer scroll clip stays outside the inner bar's track" {
+  for across in [false, true] {
+    let s = if across { Scroll::across() } else { Scroll::plain() }
+    let t = Tree::new(fn(root) { root.clips(true).radius(24.0) })
+    let cols : Array[View] = []
+    t.root().scrolls(s, fn(h) {
+      if across { h.row(true) }
+      h.box(fn(c) { c.width(50.0).height(50.0).rigid() })
+      cols.push(corner_column(h))
+      h.box(fn(c) { c.width(400.0).height(400.0).rigid() })
+    })
+    let col = cols[0]
+    for i in 0..<2 {
+      if i == 1 { s.put(50.0) }
+      t.frame(200.0, 200.0, now=i.to_double() * 16.0)
+      let (x, y, _) = t.placed(col.at)
+      let start = rtl_thumb_box(t).1 - y
+      debug_assert(rtl_near(if across { x } else { y }, if i == 0 { 50.0 } else { 0.0 }), "column at \{x},\{y}")
+      debug_assert(rtl_near(start, -2.0) && col.corner_clear(false).0 == 0.0, "across=\{across} at \{start}")
+    }
+    t.dispose()
+  }
+}
+
+test "scroll bar corner: compare every live track after 2000 changes" {
+  let rng = LsfRng::new(2347UL)
+  let t = Tree::new(fn(_) { })
+  let anchor = t.root().box(fn(a) { a.over(true).dir(Some(Direction::Rtl)) })
+  let scrolls = [Scroll::plain(), Scroll::across(), Scroll::new(), Scroll::list()]
+  let groups : Array[View] = []
+  let cards : Array[View] = []
+  let columns : Array[View] = []
+  let bodies : Array[View] = []
+  let slides : Array[signals::Signal[Bool]] = []
+  let siblings : Array[Option[View]] = []
+  for i in 0..<4 {
+    let parent = if i == 0 { t.root() } else { bodies[i - 1] }
+    let group = parent.box(fn(g) { g.width(220.0).height(240.0).rigid() })
+    let card = group.box(fn(c) { c.width(200.0).height(200.0).rigid().clips(true).corners(Some((32.0, 12.0, 6.0, 18.0))) })
+    let on = signals::signal(false)
+    let mid = card.box(fn(m) { m.slides(fn(_) { 0.0 }, fn() { 0.0 }, across=false, sliding=fn() { on.get() }) })
+    let col = mid.box(fn(v) { v.width(200.0).height(200.0).rigid() })
+    col.scrolls(scrolls[i], fn(h) {
+      if i == 1 { h.row(true) }
+      bodies.push(h)
+    }, bar=rtl_test_bar())
+    groups.push(group)
+    cards.push(card)
+    columns.push(col)
+    slides.push(on)
+    siblings.push(None)
+  }
+  for h in bodies { h.box(fn(c) { c.width(600.0).height(600.0).rigid() }) }
+  t.frame(300.0, 300.0, now=0.0)
+  for step in 1..<2001 {
+    let i = rng.below(4)
+    let r = rng.below(36).to_double()
+    let card = cards[i]
+    let op = rng.below(12)
+    match op {
+      0 => slides[i].toggle()
+      1 => card.clips(rng.chance(50))
+      2 => card.corners(None).radius(r)
+      3 => card.corners(Some((r, 8.0, r + 4.0, 2.0)))
+      4 => groups[i].joined(if rng.chance(50) { Some(joined_corners(r)) } else { None })
+      5 => columns[i].offset((r, r / 2.0))
+      6 => card.width(190.0 + r).height(220.0 - r)
+      7 => groups[i].dir(Some(if rng.chance(50) { Direction::Ltr } else { Direction::Rtl }))
+      8 => card.inherit_context_from(anchor)
+      9 => card.clear_context_origin()
+      10 => scrolls[i].put(r * 5.0)
+      _ => match siblings[i] {
+        Some(v) => { groups[i].drop(v); siblings[i] = None }
+        None => siblings[i] = Some(groups[i].box(fn(v) { v.height(16.0).rigid() }))
+      }
+    }
+    t.frame(300.0, 300.0, now=step.to_double() * 16.0)
+    let mut live = 0
+    for j in 0..<t.thumbs.slot_len() {
+      guard t.thumbs.slot_live(j) else { continue }
+      let bar = t.thumbs.slot_val(j)
+      guard t.alive_id(bar.id) && t.alive_id(bar.column) else { continue }
+      let got = bar.clear.untracked()
+      let want = t.handle(bar.column.at).corner_clear(bar.across)
+      debug_assert(got == want, "step \{step}, op \{op} on \{i}, bar \{j}: \{got.0},\{got.1} expected \{want.0},\{want.1}")
+      live = live + 1
+    }
+    debug_assert(live == 4, "step \{step}: \{live} live bars")
+  }
+  t.dispose()
+}
+
+test "scroll bar corner: scaling an anchor moves its overlay's track" {
+  let t = Tree::new(fn(root) { root.clips(true).radius(70.0) })
+  let scale = signals::signal(1.0)
+  t.root().box(fn(c) { c.height(40.0).rigid() })
+  let anchor = t.root().box(fn(c) { c.height(12.0).width(200.0).rigid().scale(scale) })
+  let col = corner_column(t.root())
+  col.over(true).beside(anchor.id(), side=Side::Bottom, offset=0.0)
+  for i in 0..<2 {
+    scale.set(1.0 + i.to_double() * 0.25)
+    t.frame(220.0, 400.0, now=i.to_double() * 16.0)
+    let got = t.thumbs.slot_val(0).clear.untracked()
+    debug_assert(got == col.corner_clear(false) && rtl_near(got.0, 18.0 - i.to_double() * 1.5), "step \{i}, top \{got.0}")
+  }
+  t.dispose()
+}

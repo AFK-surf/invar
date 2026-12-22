@@ -364,6 +364,7 @@ pub fn View::dir(self : View, into d : Live[Option[Direction]], loc~ : String = 
       if was_rtl || now_rtl || tree.dir_rtl_n > 0 {
         // (what goes beside another placed again: its start is the other side, View::beside)
         tree.besides_dir_told()
+        if !tree.thumbs.is_empty() { tree.bar_corners_due = true }
         // (a column's bar runs along its end: where a still pointer brings it out is worked out again, Tree::bar_near_at)
         if !tree.bar_cols.is_empty() {
           tree.bars_due = true
@@ -591,6 +592,7 @@ fn Tree::dir_moved(self : Tree, at : Int, gen : Int) -> Unit {
     return
   }
   if self.dir_rtl_n > 0 && at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() && self.nodes[at].gen() == gen {
+    if !self.thumbs.is_empty() { self.bar_corners_due = true }
     self.handle(at).dir_catch_up()
   }
 }

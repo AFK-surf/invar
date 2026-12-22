@@ -298,6 +298,38 @@ fn bar_metric_x(m : BarMetric, want : Double, vh : Double, count : Double, top :
 }
 
 ///|
+struct BarThumb {
+  id : NodeId
+  column : NodeId
+  across : Bool
+  clear : signals::Signal[(Double, Double)]
+}
+
+///|
+/// Measure and paint setters can run before placement. Read the final geometry once after
+/// placement and publish together so readers cannot change the registry during the walk.
+fn Tree::bar_corners_told(self : Tree) -> Unit {
+  let prev = signals::start_untracked()
+  self.bar_corners_due = false
+  let mut changed = false
+  for i in 0..<self.thumbs.slot_len() {
+    guard self.thumbs.slot_live(i) else { continue }
+    let t = self.thumbs.slot_val(i)
+    guard self.alive_id(t.id) && self.alive_id(t.column) else { continue }
+    let clear = self.handle(t.column.at).corner_clear(t.across)
+    if t.clear.get() != clear {
+      if !changed {
+        signals::start_batch()
+        changed = true
+      }
+      t.clear.set(clear)
+    }
+  }
+  if changed { signals::end_batch() }
+  signals::end_untracked(prev)
+}
+
+///|
 /// How far in from either end of the edge its bar runs along (across: its foot, from its left and from its right;
 /// else its end, from its top and from its foot: its right, its left right to left, View::dir_is_rtl) the round corners of what cuts it take its bar: the nearest of it
 /// and what holds it that clips (View::clips) with a corner round, where its edge runs through that corner's rounding
@@ -313,9 +345,6 @@ fn View::corner_clear(self : View, across : Bool) -> (Double, Double) {
   let mut i = self.at
   while i >= 0 {
     let m = tree.nodes[i]
-    if i != self.at && m.interact.motion.scroll_off is Some(_) {
-      return (0.0, 0.0)
-    }
     if !m.slot() && m.look.clips() {
       let (tl, tr, br, bl) = match m.look.extra_part.corners {
         Some(k) => k
@@ -338,6 +367,11 @@ fn View::corner_clear(self : View, across : Bool) -> (Double, Double) {
           (past(tr, top, right), past(br, foot, right))
         }
       }
+    }
+    // Keep corners moving with the bar. A slide or the contents of any
+    // scroller move independently of the clips above them (Tree::place).
+    if m.interact.motion.scroll_off is Some(_) || (m.parent() >= 0 && tree.nodes[m.parent()].scroll_held() == i) {
+      return (0.0, 0.0)
     }
     if !m.slot() {
       x = x + m.lx
@@ -389,13 +423,11 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
     let (vh, s_in, e_in, content, start, end) = along.v
     bar_track_of(s_in, vh - s_in - e_in, vh - s_in - e_in, content - s_in - e_in, x, start, end, b.least, b.inset)
   }
+  let clear = signals::signal_by((0.0, 0.0), same=view_eq_same)
   let track = fn(x : Double) {
     // (clear of the round corners of what cuts it where its edge runs through them, as ui's bar_track has its clip's:
     // View::corner_clear)
-    let (c0, c1) = match s.seen.get() {
-      Some(_) => self.corner_clear(across)
-      Option::None => (0.0, 0.0)
-    }
+    let (c0, c1) = clear.get()
     // (across: from its start and its end, `bar_in` or what `bar_clear` keeps clear there or its corner, the most; its
     // start the right right to left, View::corner_clear's its left and its right as on the screen)
     let (vh, s_in, e_in) = match box_size() {
@@ -509,7 +541,7 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
       thumb.over_xy(0.0, 0.0)
       // (a thumb, for what over it yields to one: Tree::is_thumb)
       let me = thumb.id()
-      self.tree.thumbs.set(me.at, me)
+      self.tree.thumbs.set(me.at, BarThumb::{ id: me, column: self.id(), across, clear })
       // (along its track as far as the column is scrolled at the moment drawn, by its offset alone (Node's scroll_off):
       // nothing of it placed again as it scrolls)
       let tn = self.tree.nodes[me.at]
@@ -540,7 +572,7 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
         alpha: Option::None,
         alpha_path: Option::None,
       }))
-      thumb.owns(fn() { if collections::ordered_map_get_mapkey(self.tree.thumbs, me.at) == Some(me) { self.tree.thumbs.remove(me.at) } })
+      thumb.owns(fn() { if collections::ordered_map_get_mapkey(self.tree.thumbs, me.at) is Some(t) && t.id == me { self.tree.thumbs.remove(me.at) } })
       let held_y = signals::ref_new(0.0)
       // (the hand along it toward its end: right to left, toward the left)
       let flip = fn() { if signals::untracked(fn() { self.dir_is_rtl() }) { -1.0 } else { 1.0 } }

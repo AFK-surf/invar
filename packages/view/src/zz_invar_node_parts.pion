@@ -4278,6 +4278,7 @@ fn Node::set_look_group_alpha(self : Node, t : Tree, at : Int, v : Double) -> Un
 
 ///|
 fn Node::set_look_clips(self : Node, t : Tree, at : Int, v : Bool) -> Unit {
+  if !t.thumbs.is_empty() && self.look.clips() != v { t.bar_corners_due = true }
   if self.look.owned() {
     self.preserve_content(t, at)
     self.look.set_clips(v)
@@ -4304,6 +4305,7 @@ fn Node::set_look_content_lens(self : Node, t : Tree, at : Int, v : paint::Conte
 ///|
 fn Node::set_look_corners(self : Node, t : Tree, at : Int, v : Option[(Double, Double, Double, Double)]) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v is Some(_) {
+    let before = self.look.extra_part.corners
     self.preserve_content(t, at)
     let ext = self.look_mut().extra_mut()
     // (where what holds it gives it corners: its own kept apart, drawn again as it gives none)
@@ -4316,12 +4318,14 @@ fn Node::set_look_corners(self : Node, t : Tree, at : Int, v : Option[(Double, D
       }
       Option::None => ext.corners = v
     }
+    if !t.thumbs.is_empty() && self.look.clips() && before != ext.corners { t.bar_corners_due = true }
   }
 }
 
 ///|
 fn Node::set_look_held_corners(self : Node, t : Tree, at : Int, v : Option[(Double, Double, Double, Double)]) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v is Some(_) {
+    let before = self.look.extra_part.corners
     self.preserve_content(t, at)
     let ext = self.look_mut().extra_mut()
     let h = ext.held_of()
@@ -4330,6 +4334,7 @@ fn Node::set_look_held_corners(self : Node, t : Tree, at : Int, v : Option[(Doub
       Some(_) => v
       Option::None => h.corners_said
     }
+    if !t.thumbs.is_empty() && self.look.clips() && before != ext.corners { t.bar_corners_due = true }
   }
 }
 
@@ -4547,6 +4552,7 @@ fn Node::set_look_pivot(self : Node, v : Pivot) -> Unit {
 
 ///|
 fn Node::set_look_radius(self : Node, t : Tree, at : Int, v : Double) -> Unit {
+  if !t.thumbs.is_empty() && self.look.clips() && self.look.radius != v { t.bar_corners_due = true }
   let l = self.look
   if l.owned() {
     self.preserve_content(t, at)
