@@ -104,21 +104,43 @@ echo iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGP4z8DwH4QZYAwAR8o
 source "$host/remote/gpu_native.sh"
 gpu_dir="$(timed gpu_sources iv_resolve_gpu_native_dir ../../..)"
 
-build_common() {
+# Start guest.dylib build (pionc) at T=0: it shares no C objects with common/consumer/reliability.
+# Wait on optional warm-CAS sentinel only before invoking pionc.
+(
+  if [[ -n ${INVAR_WAIT_CAS_FILE:-} ]]; then
+    wait_t0=$SECONDS
+    while [[ ! -f $INVAR_WAIT_CAS_FILE && $((SECONDS - wait_t0)) -lt 170 ]]; do
+      sleep 0.2
+    done
+    if [[ -n ${RUNNER_TEMP:-} ]]; then
+      echo "host-remote-wait-cas $((SECONDS - wait_t0))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
+    fi
+  fi
+  timed guest "$pion" build --jobs "$pion_jobs" --no-main --emit-cdylib "$out/guest.dylib" guest
+) >"$out/guest-build.log" 2>&1 &
+pid_guest=$!
+
+build_common_objs() {
   # Compile shared wire object once for producer, consumer, target and reliability.
   "$CC" "${flags[@]}" -c "$host/wire/iv_wire.c" -o "$out/iv_wire.o"
-  # The platform-neutral core, plain C as the Windows host builds it: reliability links it, and its unit test runs here.
+  # Platform-neutral core objects compiled in plain C as the Windows host builds them.
   "$CC" -std=c11 -Wall -Wextra -Werror -O2 -c ../native/remote_common.c -o "$out/remote_common.o"
-  "$CC" -std=c11 -Wall -Wextra -Werror -O2 remote_common_test.c "$out/remote_common.o" -o "$out/remote_common_test"
-  "$out/remote_common_test"
   "$CC" -std=c11 -Wall -Wextra -Werror -O2 -I"$host/native" -I"$host/compat" -I"$host/remote" -I"$host/wire" \
       -c ../native/remote_ops.c -o "$out/remote_ops.o"
+}
+timed common_objs build_common_objs
+
+# Run standalone C unit tests in parallel with guest/consumer/reliability builds.
+run_common_tests() {
+  "$CC" -std=c11 -Wall -Wextra -Werror -O2 remote_common_test.c "$out/remote_common.o" -o "$out/remote_common_test"
+  "$out/remote_common_test"
   "$CC" -std=c11 -Wall -Wextra -Werror -O2 -DIVO_TEST_FAULT_INJECT \
       -I"$host/native" -I"$host/compat" -I"$host/remote" -I"$host/wire" -I../native \
       remote_ops_test.c ../native/remote_ops.c "$out/iv_wire.o" -o "$out/remote_ops_test"
   "$out/remote_ops_test"
 }
-timed common build_common
+timed common_tests run_common_tests >"$out/common-tests.log" 2>&1 &
+pid_common_tests=$!
 
 # Lane A: compile GPU/Metal objects + consumer in parallel with guest.dylib.
 build_consumer() {
@@ -150,26 +172,13 @@ build_reliability() {
 ) &
 pid_reliability=$!
 
-# Lane C (critical path): wait on optional warm-CAS sentinel only before invoking pionc (Lanes A & B already
-# compile independent C/Obj-C objects), then build guest.dylib first so producer+consumer can start immediately,
-# and overlap remote.dylib build + symbol audits + target build with the producer run.
-if [[ -n ${INVAR_WAIT_CAS_FILE:-} ]]; then
-  wait_t0=$SECONDS
-  while [[ ! -f $INVAR_WAIT_CAS_FILE && $((SECONDS - wait_t0)) -lt 170 ]]; do
-    sleep 0.2
-  done
-  if [[ -n ${RUNNER_TEMP:-} ]]; then
-    echo "host-remote-wait-cas $((SECONDS - wait_t0))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
-  fi
-fi
-
 pid_audit_guest=""
 pid_remote=""
 pid_audit_producer=""
 pid_target_build=""
 
 guest_rc=0
-timed guest "$pion" build --jobs "$pion_jobs" --no-main --emit-cdylib "$out/guest.dylib" guest >"$out/guest-build.log" 2>&1 || guest_rc=$?
+wait "$pid_guest" || guest_rc=$?
 
 if [[ $guest_rc == 0 ]]; then
   ( timed audit_guest audit_binary "$out/guest.dylib" ) >"$out/audit-guest.log" 2>&1 &
@@ -233,6 +242,7 @@ if [[ -n $pid_target_build && $target_build_rc == 0 ]]; then
   timed target "$out/target" >"$out/target-run.log" 2>&1 || target_run_rc=$?
 fi
 
+wait_job "$pid_common_tests" "common/ops unit tests" "$out/common-tests.log"
 report_job "guest.dylib build" "$guest_rc" "$out/guest-build.log"
 if [[ $guest_rc == 0 ]]; then
   report_job "producer build" "$producer_build_rc" "$out/producer-build.log"
