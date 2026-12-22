@@ -20,9 +20,10 @@ env:
 
 jobs:
   macos-gate:
-    # PRs run macos-arm64 and macos-smoke together on macOS inputs or the ci:macos label.
-    # Main can reuse each passing exact-tree PR job independently. Only macos-arm64 and
-    # macos-native need fresh rolling caches. Re-read labels and files on rerun (MERGING.md).
+    # Non-draft PRs run macos-arm64 and macos-smoke together on macOS inputs; draft PRs defer both
+    # until labelled ci:macos (and any PR runs both when labelled ci:macos). Main can reuse each
+    # passing exact-tree PR job independently. Only macos-arm64 and macos-native need fresh rolling
+    # caches. Re-read labels, draft state, and files on rerun (MERGING.md).
     runs-on: ubuntu-latest
     timeout-minutes: 1
     permissions:
@@ -100,7 +101,12 @@ jobs:
             decide true "changed files unreadable"; exit 0
           fi
           # The list must be the one of the head this run tests: a push since moves it on (that push runs its own).
-          if ! now_head=$(gh api "repos/$REPO/pulls/$PR" --jq '.head.sha') || [ "$now_head" != "$PR_HEAD" ]; then
+          if ! now_meta=$(gh api "repos/$REPO/pulls/$PR" --jq '[(.head.sha // ""), (if (.draft | type) == "boolean" then .draft else error("draft not boolean") end)] | @tsv'); then
+            scopes true true "pull request head moved or unreadable"
+            decide true "pull request head moved or unreadable"; exit 0
+          fi
+          IFS=$'\t' read -r now_head is_draft _ <<< "$now_meta"
+          if [ "$now_head" != "$PR_HEAD" ]; then
             scopes true true "pull request head moved or unreadable"
             decide true "pull request head moved or unreadable"; exit 0
           fi
@@ -120,6 +126,10 @@ jobs:
             *) scopes true true "invalid native scopes" ;;
           esac
           if printf '%s\n' "$labels" | grep -qx 'ci:macos'; then decide true "labelled ci:macos"; exit 0; fi
+          if [ "$is_draft" = "true" ]; then
+            decide false "draft pull request; deferred until labelled ci:macos"
+            exit 0
+          fi
           if [ "$(field macos)" != false ]; then
             decide true "touches $(field hits)"
           else
@@ -2080,7 +2090,7 @@ jobs:
           NATIVE_HASH: ${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/tests/**', 'packages/hostapi/native/**', 'scripts/check-linux-host.sh', 'scripts/ci-install-linux-deps.sh', '!packages/host/native/apple.h', '!packages/host/native/apple_*', '!packages/host/native/ios_*', '!packages/host/native/mac_*', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**', '!packages/host/tests/apple_*', '!packages/host/tests/ios_*', '!packages/host/tests/mac_*', '!packages/host/tests/win_*', '!packages/host/tests/iv_d3d11_test.cpp', '!packages/host/tests/iv_d3d11_e2e_test.cpp', '!packages/host/tests/iv_win_text_remote_test.cpp', 'packages/host/native/win_backdrop.h', 'packages/host/native/win_chain_wait.h', 'packages/host/native/win_closing.h', 'packages/host/native/win_cookie_buf.h', 'packages/host/native/win_fg_take.h', 'packages/host/native/win_flight.h', 'packages/host/native/win_key_trace.h', 'packages/host/native/win_reveal.h') }}
         run: |
           CC_FP=$(cc --version 2>&1 | head -n 1 | tr -cs 'A-Za-z0-9._' '-' | cut -c1-36)
-          [ -n "$NATIVE_HASH" ] && [ -n "$CC_FP" ]
+          [[ -n "$NATIVE_HASH" && -n "$CC_FP" ]] || exit 1
           echo "native_host_key=native-host-v5-linux-x86_64-${ImageOS:-linux}-${CC_FP}-${NATIVE_HASH}" >> "$GITHUB_OUTPUT"
 
       - name: Check Linux native host cache (lookup only)
@@ -3238,6 +3248,7 @@ jobs:
           MESA_SHADER_HASH: ${{ hashFiles('packages/host/native/gles_render.h', 'packages/host/native/linux_render.c', 'packages/host/tests/gles_render_test.c') }}
         run: |
           CC_FP=$(cc --version 2>&1 | head -n 1 | tr -cs 'A-Za-z0-9._' '-' | cut -c1-36)
+          [[ -n "$NATIVE_HASH" && -n "$CC_FP" ]] || exit 1
           # check-linux-host.sh --reuse-archive also verifies pkg-config --modversion via cache-meta.txt; bump v5 when cache layout changes.
           NATIVE_PREFIX="native-host-v5-linux-x86_64-${ImageOS:-linux}-${CC_FP}"
           echo "native_host_prefix=${NATIVE_PREFIX}" >> "$GITHUB_OUTPUT"
@@ -3802,7 +3813,7 @@ jobs:
               fi
             elif [ "$EVENT_NAME" = "push" ] && [ -n "${BEFORE//0/}" ]; then
               ni_field() { printf '%s\n' "$1" | awk -v k="$2" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }'; }
-              if git fetch -q --no-tags --depth=1 origin "$BEFORE" \
+              if timeout -k 2s 15s git fetch -q --no-tags --depth=1 origin "$BEFORE" \
                 && names=$(git diff --no-renames --name-only "$BEFORE" "$HEAD_SHA") \
                 && res=$(printf '%s\n' "$names" | python3 scripts/ci-linux-relevant.py --paths) \
                 && [ -z "$(ni_field "$res" failopen)" ]; then
