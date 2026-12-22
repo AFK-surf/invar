@@ -32,6 +32,8 @@ uint8_t *mb_render_read_snapshot_inst(const float *inst, int32_t count, double r
 int mb_render_snapshot_px(uint8_t *px, int w, int h, const char *path);
 int mb_render_snapshot_plain(void);
 int mb_png_write_bgra_fast(const uint8_t *px, int w, int h, const char *path);
+int32_t mb_render_color_gamut_requested(void);
+void mb_render_set_offscreen_gamut(int32_t mode);
 
 static NSString *ns(moonbit_string_t s) {
   return [NSString stringWithCharacters:(const unichar *)s length:(NSUInteger)Moonbit_array_length(s)];
@@ -55,6 +57,8 @@ static NSURL *film_temporary;
 static CVPixelBufferRef shown;
 static int32_t film_w, film_h, film_fps;
 static int film_fresh;
+static int film_p3;
+static int film_frame_p3;
 static int32_t film_last_k = -1;
 
 // How long the writer may take to want the next frame, or to finish (s): what it has not done by then failed.
@@ -71,6 +75,8 @@ static void mbf_discard_open(void) {
   film_temporary = nil;
   film_destination = nil;
   film_fresh = 0;
+  film_p3 = 0;
+  film_frame_p3 = 0;
   film_last_k = -1;
 }
 
@@ -93,9 +99,11 @@ int32_t mbf_open_path(NSString *path, int32_t w, int32_t h, int32_t fps) {
     film_w = w & ~1;
     film_h = h & ~1;
     film_fps = fps;
-    // (the renderer's pixels as a screen's: BT.709, as players take a screen's recording)
+    film_p3 = mb_render_color_gamut_requested() ? 1 : 0;
+    film_frame_p3 = film_p3;
+    // (the renderer's pixels as a screen's: BT.709 by default, or Display P3 when wide-gamut film is requested)
     NSDictionary *color = @{
-      AVVideoColorPrimariesKey : AVVideoColorPrimaries_ITU_R_709_2,
+      AVVideoColorPrimariesKey : film_p3 ? AVVideoColorPrimaries_P3_D65 : AVVideoColorPrimaries_ITU_R_709_2,
       AVVideoTransferFunctionKey : AVVideoTransferFunction_ITU_R_709_2,
       AVVideoYCbCrMatrixKey : AVVideoYCbCrMatrix_ITU_R_709_2,
     };
@@ -161,7 +169,7 @@ int32_t mbf_finish(int32_t publish) {
   }
 }
 
-static int film_set_shown_px(uint8_t *px, int w, int h) {
+static int film_set_shown_px(uint8_t *px, int w, int h, int px_p3) {
   if (!px) return 0;
   CVPixelBufferRef pb = NULL;
   if (adaptor.pixelBufferPool) CVPixelBufferPoolCreatePixelBuffer(NULL, adaptor.pixelBufferPool, &pb);
@@ -174,8 +182,48 @@ static int film_set_shown_px(uint8_t *px, int w, int h) {
   uint8_t *dst = CVPixelBufferGetBaseAddress(pb);
   size_t bpr = CVPixelBufferGetBytesPerRow(pb);
   int rows = film_h < h ? film_h : h, cols = film_w < w ? film_w : w;
-  for (int y = 0; y < rows; y++) memcpy(dst + (size_t)y * bpr, px + (size_t)y * w * 4, (size_t)cols * 4);
+  int ok_copy = 1;
+  if (px_p3 == film_p3) {
+    for (int y = 0; y < rows; y++) memcpy(dst + (size_t)y * bpr, px + (size_t)y * w * 4, (size_t)cols * 4);
+  } else {
+    CGColorSpaceRef src_cs = CGColorSpaceCreateWithName(px_p3 ? kCGColorSpaceDisplayP3 : kCGColorSpaceSRGB);
+    CGColorSpaceRef dst_cs = CGColorSpaceCreateWithName(film_p3 ? kCGColorSpaceDisplayP3 : kCGColorSpaceSRGB);
+    CGBitmapInfo info = kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little;
+    CGContextRef src_ctx =
+        src_cs ? CGBitmapContextCreate(px, (size_t)w, (size_t)h, 8, (size_t)w * 4, src_cs, info) : NULL;
+    CGImageRef src_img = src_ctx ? CGBitmapContextCreateImage(src_ctx) : NULL;
+    CGImageRef draw_img = src_img;
+    if (src_img && (cols != w || rows != h)) {
+      draw_img = CGImageCreateWithImageInRect(src_img, CGRectMake(0, 0, cols, rows));
+    }
+    CGContextRef dst_ctx =
+        dst_cs ? CGBitmapContextCreate(dst, (size_t)film_w, (size_t)film_h, 8, bpr, dst_cs, info) : NULL;
+    if (dst_ctx && draw_img) {
+      if (cols != film_w || rows != film_h) memset(dst, 0, (size_t)film_h * bpr);
+      CGContextSetBlendMode(dst_ctx, kCGBlendModeCopy);
+      CGContextDrawImage(dst_ctx, CGRectMake(0, film_h - rows, cols, rows), draw_img);
+    } else {
+      ok_copy = 0;
+    }
+    if (dst_ctx) CGContextRelease(dst_ctx);
+    if (draw_img && draw_img != src_img) CGImageRelease(draw_img);
+    if (src_img) CGImageRelease(src_img);
+    if (src_ctx) CGContextRelease(src_ctx);
+    if (dst_cs) CGColorSpaceRelease(dst_cs);
+    if (src_cs) CGColorSpaceRelease(src_cs);
+  }
   CVPixelBufferUnlockBaseAddress(pb, 0);
+  if (!ok_copy) {
+    CVPixelBufferRelease(pb);
+    free(px);
+    return 0;
+  }
+  if (film_p3) {
+    CVBufferSetAttachment(pb, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_P3_D65,
+                          kCVAttachmentMode_ShouldPropagate);
+    CVBufferSetAttachment(pb, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_sRGB,
+                          kCVAttachmentMode_ShouldPropagate);
+  }
   free(px);
   if (shown) CVPixelBufferRelease(shown);
   shown = pb;
@@ -206,9 +254,11 @@ static int film_append_at(int32_t k) {
 int32_t mbf_draw(const float *inst, int32_t count, double r, double g, double b) {
   @autoreleasepool {
     if (!writer) return 0;
+    int frame_p3 = mb_render_color_gamut_requested() ? 1 : 0;
+    film_frame_p3 = frame_p3;
     int w = 0, h = 0;
     uint8_t *px = mb_render_read(inst, count, r, g, b, &w, &h);
-    if (!film_set_shown_px(px, w, h)) return 0;
+    if (!film_set_shown_px(px, w, h, frame_p3)) return 0;
     film_fresh = 1;
     return 1;
   }
@@ -220,16 +270,18 @@ int32_t mbf_put(int32_t k) {
     if (!writer || !shown) return 0;
     if (film_last_k >= 0 && k > film_last_k + 1 && mb_render_adaptive_settling()) {
       for (int32_t j = film_last_k + 1; j < k && mb_render_adaptive_settling(); j++) {
+        mb_render_set_offscreen_gamut(film_frame_p3);
         int w = 0, h = 0;
         uint8_t *px = mb_render_read_step(&w, &h);
-        if (!film_set_shown_px(px, w, h)) return 0;
+        if (!film_set_shown_px(px, w, h, film_frame_p3)) return 0;
         if (!film_append_at(j)) return 0;
       }
     }
     if (!film_fresh && mb_render_adaptive_settling()) {
+      mb_render_set_offscreen_gamut(film_frame_p3);
       int w = 0, h = 0;
       uint8_t *px = mb_render_read_step(&w, &h);
-      if (!film_set_shown_px(px, w, h)) return 0;
+      if (!film_set_shown_px(px, w, h, film_frame_p3)) return 0;
     }
     film_fresh = 0;
     if (!film_append_at(k)) return 0;
@@ -244,9 +296,10 @@ int32_t mbf_close(int32_t frames) {
     int ok_tail = 1;
     if (writer && shown && film_last_k >= 0 && film_last_k + 1 < frames && mb_render_adaptive_settling()) {
       for (int32_t j = film_last_k + 1; j < frames && mb_render_adaptive_settling(); j++) {
+        mb_render_set_offscreen_gamut(film_frame_p3);
         int w = 0, h = 0;
         uint8_t *px = mb_render_read_step(&w, &h);
-        if (!film_set_shown_px(px, w, h) || !film_append_at(j)) {
+        if (!film_set_shown_px(px, w, h, film_frame_p3) || !film_append_at(j)) {
           ok_tail = 0;
           break;
         }
@@ -272,6 +325,8 @@ int32_t mbf_close(int32_t frames) {
     input = nil;
     adaptor = nil;
     film_fresh = 0;
+    film_p3 = 0;
+    film_frame_p3 = 0;
     film_last_k = -1;
     return ok;
   }

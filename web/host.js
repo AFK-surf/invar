@@ -1277,7 +1277,7 @@ ${makeVSBody('', '')}`;
     return c;
   }
   #endif
-  #if defined(ONE_KIND) && (ONE_KIND < 0 || ONE_KIND == 0 || ONE_KIND == 1 || ONE_KIND == 4 || ONE_KIND == 5 || ONE_KIND == 6 || ONE_KIND == 11 || ONE_KIND == 13 || ONE_KIND == 16 || ONE_KIND == 20 || ONE_KIND == 21)
+  #if defined(ONE_KIND) && (ONE_KIND < 0 || ONE_KIND == 0 || ONE_KIND == 1 || ONE_KIND == 2 || ONE_KIND == 4 || ONE_KIND == 5 || ONE_KIND == 6 || ONE_KIND == 11 || ONE_KIND == 13 || ONE_KIND == 16 || ONE_KIND == 20 || ONE_KIND == 21)
   // How far to move a smooth ground (glass's frost) at the pixel px (in pixels) before it is written to 8 bits a
   // channel, in steps of 1/255: Skia's ordered dither (GrDitherEffect, an 8x8 Bayer matrix by the pixel's place), never
   // half a step either way. Without it a slope of a few steps across a wide frost is written as flat bands, an edge where
@@ -1744,6 +1744,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   uniform float u_scale;
   uniform float u_top;
   uniform bool u_blur_layer;
+  uniform float u_gamut;
   uniform vec2 u_origin;
   // the glyphs' atlas: an array of pages ${ATLAS} square (a glyph on page p is p pages down: H.atlasPages)
   uniform highp sampler2DArray u_atlas;
@@ -1765,6 +1766,35 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   uniform vec4 u_ad_box[16];
   uniform int u_ad_n;
   out vec4 o;
+  vec3 mb_luma_weights(float gf) { return (int(gf + 0.5) & 1) != 0 ? vec3(0.2289746, 0.6917385, 0.0792869) : vec3(0.2126, 0.7152, 0.0722); }
+  float mb_srgb_to_lin_1(float v) { return v <= 0.04045 ? v / 12.92 : pow(max((v + 0.055) / 1.055, 0.0), 2.4); }
+  float mb_lin_to_srgb_1(float v) { float x = clamp(v, 0.0, 1.0); return x <= 0.0031308 ? x * 12.92 : 1.055 * pow(x, 1.0 / 2.4) - 0.055; }
+  vec3 mb_srgb_to_p3(vec3 c) {
+    vec3 l = vec3(mb_srgb_to_lin_1(c.r), mb_srgb_to_lin_1(c.g), mb_srgb_to_lin_1(c.b));
+    vec3 p = vec3(0.8224619687 * l.r + 0.1775380313 * l.g, 0.0331941989 * l.r + 0.9668058011 * l.g, 0.0170826307 * l.r + 0.0723974407 * l.g + 0.9105199286 * l.b);
+    return vec3(mb_lin_to_srgb_1(p.r), mb_lin_to_srgb_1(p.g), mb_lin_to_srgb_1(p.b));
+  }
+  vec4 mb_srgb_premul_to_p3(vec4 p) {
+    if (p.a <= 1e-5) return p;
+    vec3 unp = clamp(p.rgb / p.a, 0.0, 1.0);
+    return vec4(mb_srgb_to_p3(unp) * p.a, p.a);
+  }
+  vec3 mb_p3_to_srgb(vec3 c) {
+    vec3 l = vec3(mb_srgb_to_lin_1(c.r), mb_srgb_to_lin_1(c.g), mb_srgb_to_lin_1(c.b));
+    vec3 s = vec3(1.2249401763 * l.r - 0.2249401763 * l.g, -0.0420569547 * l.r + 1.0420569547 * l.g, -0.0196375546 * l.r - 0.0786360456 * l.g + 1.0982736002 * l.b);
+    return vec3(mb_lin_to_srgb_1(s.r), mb_lin_to_srgb_1(s.g), mb_lin_to_srgb_1(s.b));
+  }
+  vec4 mb_p3_premul_to_srgb(vec4 p) {
+    if (p.a <= 1e-5) return p;
+    vec3 unp = clamp(p.rgb / p.a, 0.0, 1.0);
+    return vec4(mb_p3_to_srgb(unp) * p.a, p.a);
+  }
+  vec4 mb_convert_ext_tex(vec4 pic, float gf_f) {
+    int gf = int(gf_f + 0.5);
+    if ((gf & 2) != 0) return mb_p3_premul_to_srgb(pic);
+    if ((gf & 4) != 0) return mb_srgb_premul_to_p3(pic);
+    return pic;
+  }
   ${CORNERS}
   #if ONE_KIND == 4
   float mb_cr(float x) {
@@ -2270,7 +2300,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         return;
       }
       #endif
-      if (kind == 3 && v_p.w > 0.0) t.rgb = mix(t.rgb, vec3(dot(t.rgb, vec3(0.2126, 0.7152, 0.0722))), v_p.w);
+      if (kind == 3 && (int(u_gamut + 0.5) & 1) != 0) t = mb_srgb_premul_to_p3(t);
+      if (kind == 3 && v_p.w > 0.0) t.rgb = mix(t.rgb, vec3(dot(t.rgb, mb_luma_weights(u_gamut))), v_p.w);
       o = (kind == 1 || kind == 7 || kind == 11) ? vec4(col.rgb, 1.0) * (t.a * col.a) : t * col.a;
       return;
     }
@@ -3418,6 +3449,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       vec2 dudx = (axis_aligned ? dFdx(vec2(gl_FragCoord.x, u_top - gl_FragCoord.y)) / max(size_px, 1e-6) : dFdx(p) / max(v_rect.zw, 1e-6)) * v_c2.zw;
       vec2 dudy = (axis_aligned ? dFdy(vec2(gl_FragCoord.x, u_top - gl_FragCoord.y)) / max(size_px, 1e-6) : dFdy(p) / max(v_rect.zw, 1e-6)) * v_c2.zw;
       vec4 pic = mb_sample_pic(clamp(uv, 0.0, 1.0), dudx, dudy);
+      if (v_pad.z >= -0.5) pic = mb_convert_ext_tex(pic, u_gamut);
       float edge = clamp(0.5 - d * u_scale, 0.0, 1.0);
       if (v_pad.z > 0.5) {
         // Only picture edges inside the frame cut it; the frame's clip covers shared edges once.
@@ -3448,7 +3480,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       } else {
         pic.rgb *= col.rgb;
       }
-      if (v_p.w > 0.0) pic.rgb = mix(pic.rgb, vec3(dot(pic.rgb, vec3(0.2126, 0.7152, 0.0722))), v_p.w);
+      if (v_p.w > 0.0) pic.rgb = mix(pic.rgb, vec3(dot(pic.rgb, mb_luma_weights(u_gamut))), v_p.w);
       o = pic * (col.a * edge);
       return;
     }
@@ -3469,6 +3501,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       vec2 dudx = dFdx(uv_raw);
       vec2 dudy = dFdy(uv_raw);
       vec4 pic = textureGrad(u_img, clamp(uv, 0.0, 1.0), dudx, dudy);
+      pic = mb_convert_ext_tex(pic, u_gamut);
       pic.rgb *= col.rgb;
       o = pic * (col.a * edge);
       return;
@@ -3476,6 +3509,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     #endif
     #if ONE_KIND < 0 || ONE_KIND == 2
     if (kind == 2) {
+      bool p3_dither = (int(u_gamut + 0.5) & 1) != 0;
       // inside its box alone (c2.x below 0, CSS's inset box-shadow): what lies outside the hole its edge makes (moved
       // by c2.yz, pulled in by c2.w, its corners less c2.w) inside the box, blurred by p.w (0: a sharp edge, the
       // box's cover less the hole's, so an edge the hole shares with the box leaves nothing)
@@ -3486,7 +3520,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         float inb = clamp(0.5 - d * u_scale, 0.0, 1.0);
         float sa = v_p.w > 0.0 ? inb * (1.0 - mb_shadow(q, hh, hr, v_p.w))
                                : max(inb - clamp(0.5 - mb_sd_box(q, hh, hr, band) * u_scale, 0.0, 1.0), 0.0);
-        o = vec4(col.rgb, 1.0) * col.a * sa;
+        float eff_a = col.a * sa;
+        if (p3_dither && eff_a > 0.0 && eff_a < 1.0) eff_a = clamp(eff_a + mb_dither(p * u_scale) / 255.0, 0.0, 1.0);
+        o = vec4(col.rgb, 1.0) * eff_a;
         return;
       }
       if (v_pad.x <= -2.5) {
@@ -3498,7 +3534,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           float db = sd_popover_arrow(p + vec2(0.0, v_c2.y), v_rect, s_rr2, v_pad.x);
           a *= clamp(0.5 + db * u_scale, 0.0, 1.0);
         }
-        o = vec4(col.rgb, 1.0) * col.a * a;
+        float eff_a = col.a * a;
+        if (p3_dither && eff_a > 0.0 && eff_a < 1.0) eff_a = clamp(eff_a + mb_dither(p * u_scale) / 255.0, 0.0, 1.0);
+        o = vec4(col.rgb, 1.0) * eff_a;
         return;
       }
       // as Core Animation's: the shape blurred, sigma its radius (corner.sl mb_shadow)
@@ -3509,7 +3547,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         float db = mb_sd_box(q, hs, mb_corner_of(q, v_rr), band);
         a *= clamp(0.5 + db * u_scale, 0.0, 1.0);
       }
-      o = vec4(col.rgb, 1.0) * col.a * a;
+      float eff_a = col.a * a;
+      if (p3_dither && eff_a > 0.0 && eff_a < 1.0) eff_a = clamp(eff_a + mb_dither(p * u_scale) / 255.0, 0.0, 1.0);
+      o = vec4(col.rgb, 1.0) * eff_a;
       return;
     }
     #endif
@@ -3733,6 +3773,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   uniform float u_scale;
   uniform float u_top;
   uniform bool u_blur_layer;
+  uniform float u_gamut;
   uniform vec2 u_origin;
   out vec4 o;
   // A point c in pixels at scale s, quantized to a 64th of one (damage scroll_shift.pion shift_q64): moved whole pixels,
@@ -4559,7 +4600,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     const p = finishLink(pend);
     if (!p) return null;
     const u = {};
-    for (const n of ['u_vp', 'u_origin', 'u_scale', 'u_top', 'u_blur_layer', 'u_atlas', 'u_img', 'u_img_mips', 'u_bd', 'u_map', 'u_uvc', 'u_gb', 'u_shape', 'u_rad', 'u_n', 'u_through', 'u_glight', 'u_ad', 'u_ad_box', 'u_ad_n', 'u_ad_cur', 'u_veil']) {
+    for (const n of ['u_vp', 'u_origin', 'u_scale', 'u_top', 'u_blur_layer', 'u_gamut', 'u_atlas', 'u_img', 'u_img_mips', 'u_bd', 'u_map', 'u_uvc', 'u_gb', 'u_shape', 'u_rad', 'u_n', 'u_through', 'u_glight', 'u_ad', 'u_ad_box', 'u_ad_n', 'u_ad_cur', 'u_veil']) {
       u[n] = gl.getUniformLocation(p, n);
     }
     useGl(p);
@@ -5703,6 +5744,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (u.u_origin) gl.uniform2f(u.u_origin, lensOx, lensOy);
     if (u.u_scale) gl.uniform1f(u.u_scale, rs);
     if (u.u_blur_layer) gl.uniform1i(u.u_blur_layer, drawingBlurLayer());
+    if (u.u_gamut) gl.uniform1f(u.u_gamut, 0.0);
     if (u.u_top) gl.uniform1f(u.u_top, lensPh > 0 ? lensPh : rh - blurBottom());
     if (u.u_map) gl.uniform4fv(u.u_map, gmap);
     if (u.u_uvc) gl.uniform4fv(u.u_uvc, guvc);

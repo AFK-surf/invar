@@ -133,6 +133,8 @@ pub fn native_host() -> hostapi::Host {
   h.face_set_fallback = c_face_set_fallback
   h.set_host_autospace = set_host_autospace
   h.set_win_text_tuning = set_win_text_tuning
+  h.set_color_gamut = Some(set_color_gamut)
+  h.surface_gamut = Some(surface_gamut)
   h.local_font_families = local_font_families
   h.local_font_info = local_font_info
   h.has_local_fonts = fn() -> Bool {

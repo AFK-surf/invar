@@ -128,7 +128,7 @@ typedef struct {
 // made BGRA (in sRGB where wider) only if the app draws it (a faded or ended view's picture), with the transfer
 // sessions (into sRGB; its colours as they are) and pool that convert it (main thread)
 @property MBStreamFrame *lazy;
-@property VTPixelTransferSessionRef toSRGB, toBGRA;
+@property VTPixelTransferSessionRef toSRGB, toP3, toBGRA;
 @property CVPixelBufferPoolRef srgbPool;
 @property int srgbW, srgbH;
 // the decoder (its queue): the config's format, its NAL length size and picture size, the session and its generation
@@ -712,9 +712,10 @@ static void jpeg(MBStream *s, NSData *data, double ts) {
       return;
     }
     int w = (int)CGImageGetWidth(img), h = (int)CGImageGetHeight(img);
+    int want_p3 = mb_render_color_gamut_requested() ? 1 : 0;
     size_t bpr = (size_t)w * 4;
     void *px = calloc(bpr, (size_t)h);
-    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(want_p3 ? kCGColorSpaceDisplayP3 : kCGColorSpaceSRGB);
     CGContextRef ctx = CGBitmapContextCreate(px, (size_t)w, (size_t)h, 8, bpr, cs,
                                              kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
     CGColorSpaceRelease(cs);
@@ -727,6 +728,7 @@ static void jpeg(MBStream *s, NSData *data, double ts) {
                                                                               mipmapped:NO];
     td.usage = MTLTextureUsageShaderRead;
     id<MTLTexture> tex = [mb_render_device() newTextureWithDescriptor:td];
+    if (want_p3) tex.label = @"invar.p3";
     [tex replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)w, (NSUInteger)h) mipmapLevel:0 withBytes:px bytesPerRow:bpr];
     free(px);
     MBStreamFrame *f = [MBStreamFrame new];
@@ -879,9 +881,11 @@ static void show_frame(MBStream *s, MBStreamFrame *f) {
     s.displayed = NULL;
   }
   s.lazy = nil;
-  // The decoder's YCbCr, or wider than sRGB: its texture (BGRA, sRGB's as the app draws) made only when drawn
-  // (mb_stream_texture); the one before it let go.
-  if (f.pixels && (CVPixelBufferGetPixelFormatType(f.pixels) != kCVPixelFormatType_32BGRA || wider_than_srgb(f.pixels))) {
+  // The decoder's YCbCr, wider than sRGB, or when the app opted into Display P3 canvas:
+  // its canvas fallback texture (BGRA in the requested canvas gamut) is made lazily when drawn (mb_stream_texture).
+  if (f.pixels &&
+      (CVPixelBufferGetPixelFormatType(f.pixels) != kCVPixelFormatType_32BGRA || wider_than_srgb(f.pixels) ||
+       mb_render_color_gamut_requested())) {
     s.lazy = f;
     s.tex = nil;
     return;
@@ -920,24 +924,41 @@ static void use_texture(MBStream *s, CVPixelBufferRef px, id<MTLTexture> tex, id
 }
 
 // A frame's texture made BGRA when the app draws it, once: by VideoToolbox's pixel transfer into a buffer of its own,
-// its YCbCr made RGB by the matrix and range it is tagged with (the decoder's BGRA of it to the byte), a wide frame's
-// colours made sRGB's (the app's canvas is sRGB: P3's numbers drawn as they are would come out washed out).
+// its YCbCr made RGB by the matrix and range it is tagged with. When the app opted into Display P3, the fallback
+// texture targets Display P3 (`kCVImageBufferColorPrimaries_P3_D65` + sRGB TRC) and is labelled `"invar.p3"`;
+// otherwise wide frames convert down to sRGB so an sRGB canvas never draws raw P3 numbers.
 static void texture_made(MBStream *s) {
   MBStreamFrame *f = s.lazy;
   s.lazy = nil;
   int w = (int)CVPixelBufferGetWidth(f.pixels), h = (int)CVPixelBufferGetHeight(f.pixels);
+  int want_p3 = mb_render_color_gamut_requested() ? 1 : 0;
   BOOL wide = wider_than_srgb(f.pixels);
-  if (wide && !s.toSRGB) {
-    VTPixelTransferSessionRef made = NULL;
-    if (VTPixelTransferSessionCreate(NULL, &made) != noErr || !made) return;
-    VTSessionSetProperty(made, kVTPixelTransferPropertyKey_DestinationColorPrimaries, kCVImageBufferColorPrimaries_ITU_R_709_2);
-    VTSessionSetProperty(made, kVTPixelTransferPropertyKey_DestinationTransferFunction, kCVImageBufferTransferFunction_sRGB);
-    s.toSRGB = made;
-  }
-  if (!wide && !s.toBGRA) {
-    VTPixelTransferSessionRef made = NULL;
-    if (VTPixelTransferSessionCreate(NULL, &made) != noErr || !made) return;
-    s.toBGRA = made;
+  VTPixelTransferSessionRef xfer = NULL;
+  if (want_p3) {
+    if (!s.toP3) {
+      VTPixelTransferSessionRef made = NULL;
+      if (VTPixelTransferSessionCreate(NULL, &made) != noErr || !made) return;
+      VTSessionSetProperty(made, kVTPixelTransferPropertyKey_DestinationColorPrimaries, kCVImageBufferColorPrimaries_P3_D65);
+      VTSessionSetProperty(made, kVTPixelTransferPropertyKey_DestinationTransferFunction, kCVImageBufferTransferFunction_sRGB);
+      s.toP3 = made;
+    }
+    xfer = s.toP3;
+  } else if (wide) {
+    if (!s.toSRGB) {
+      VTPixelTransferSessionRef made = NULL;
+      if (VTPixelTransferSessionCreate(NULL, &made) != noErr || !made) return;
+      VTSessionSetProperty(made, kVTPixelTransferPropertyKey_DestinationColorPrimaries, kCVImageBufferColorPrimaries_ITU_R_709_2);
+      VTSessionSetProperty(made, kVTPixelTransferPropertyKey_DestinationTransferFunction, kCVImageBufferTransferFunction_sRGB);
+      s.toSRGB = made;
+    }
+    xfer = s.toSRGB;
+  } else {
+    if (!s.toBGRA) {
+      VTPixelTransferSessionRef made = NULL;
+      if (VTPixelTransferSessionCreate(NULL, &made) != noErr || !made) return;
+      s.toBGRA = made;
+    }
+    xfer = s.toBGRA;
   }
   if (!s.srgbPool || s.srgbW != w || s.srgbH != h) {
     if (s.srgbPool) CVPixelBufferPoolRelease(s.srgbPool);
@@ -957,7 +978,10 @@ static void texture_made(MBStream *s) {
   }
   CVPixelBufferRef out = NULL;
   if (CVPixelBufferPoolCreatePixelBuffer(NULL, s.srgbPool, &out) != kCVReturnSuccess || !out) return;
-  if (VTPixelTransferSessionTransferImage(wide ? s.toSRGB : s.toBGRA, f.pixels, out) == noErr) use_texture(s, out, nil, (__bridge id)out);
+  if (VTPixelTransferSessionTransferImage(xfer, f.pixels, out) == noErr) {
+    use_texture(s, out, nil, (__bridge id)out);
+    if (want_p3 && s.tex) s.tex.label = @"invar.p3";
+  }
   CVPixelBufferRelease(out);
 }
 
@@ -1250,6 +1274,11 @@ void mb_host_stream_close(int32_t sid) {
     VTPixelTransferSessionInvalidate(s.toSRGB);
     CFRelease(s.toSRGB);
     s.toSRGB = NULL;
+  }
+  if (s.toP3) {
+    VTPixelTransferSessionInvalidate(s.toP3);
+    CFRelease(s.toP3);
+    s.toP3 = NULL;
   }
   if (s.toBGRA) {
     VTPixelTransferSessionInvalidate(s.toBGRA);

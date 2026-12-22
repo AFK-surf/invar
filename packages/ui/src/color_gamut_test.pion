@@ -226,6 +226,7 @@ test "ui: BrowserOpts.background masks tagged P3 color to low 32-bit unsigned JS
   let low32 = em & 0xFFFFFFFFL
   debug_assert(low32 <= 0xFFFFFFFFL && (low32 & 0xFFL) == 0xFFL, "low32 has intact alpha")
   debug_assert(s.contains("\"bg\":" + low32.to_string()), "BrowserOpts JSON bg must carry exact low-32-bit sRGB fallback: " + s)
+  debug_assert(!s.contains("\"bg_p3\""), "default OFF BrowserOpts JSON must NOT emit bg_p3: " + s)
 }
 
 test "ui: view::blend_ground preserves Display P3 and stays bit-identical on sRGB" {
@@ -354,5 +355,58 @@ test "ui: move_state color animation interpolates P3 high bits even when low-32 
   debug_assert(mid_p3.r > 0.85 && mid_p3.r < 0.96, "P3 r midpoint expected ~0.906, got \{mid_p3.r}")
   debug_assert(mid_p3.g > 0.12 && mid_p3.g < 0.22, "P3 g midpoint expected ~0.177, got \{mid_p3.g}")
   debug_assert(mid_p3.b > 0.04 && mid_p3.b < 0.09, "P3 b midpoint expected ~0.071, got \{mid_p3.b}")
+  t.dispose()
+}
+
+test "ui: NativeView browser background gates bg_p3 and integer what=13 on Display P3 opt-in" {
+  let p3_red = color::pack_p3(color::P3a::new(1.0, 0.0, 0.0))
+  let opts = BrowserOpts::{
+    persistent: false,
+    open_tab: false,
+    hover: false,
+    download: false,
+    download_ask: false,
+    dialog_ask: false,
+    media_ask: false,
+    background: p3_red,
+    user_agent_app: "",
+    bridge: false,
+    preload: "",
+  }
+  let tells : Array[(Int, String)] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) { b.width(40.0).height(40.0) |> ignore }) |> ignore
+  }, w=100.0, h=100.0)
+  let h = hostapi::host()
+  let prev_tell = h.view_tell
+  h.view_tell = fn(id : Int, what : Int, arg : String) {
+    tells.push((what, arg))
+    prev_tell(id, what, arg)
+  }
+
+  // 1. Default OFF: browser_settings must NOT emit bg_p3; set_background must NOT emit what=13.
+  let off_json = browser_settings("", [], opts=opts)
+  debug_assert(off_json.contains("\"bg\":"), "default OFF browser opts keeps low-32-bit bg: " + off_json)
+  debug_assert(!off_json.contains("\"bg_p3\""), "default OFF browser opts must NOT emit bg_p3: " + off_json)
+  let nv = NativeView::browser("https://example.com", background=0xFFFFFFFFL)
+  tells.clear()
+  nv.set_background(p3_red)
+  debug_assert(tells.length() == 1 && tells[0].0 == 8, "default OFF set_background emits only what=8, got \{tells.length()}")
+
+  // 2. Opt into Display P3: browser_settings emits bg_p3; re-calling set_background emits what=8 + integer what=13.
+  t.set_color_gamut_supported(true)
+  debug_assert(set_color_gamut(hostapi::ColorGamut::DisplayP3), "enable DisplayP3")
+  let on_json = browser_settings("", [], opts=opts)
+  debug_assert(on_json.contains("\"bg_p3\":[1,0,0,1]"), "ON browser opts emits bg_p3: " + on_json)
+  tells.clear()
+  nv.set_background(p3_red)
+  debug_assert(tells.length() == 2 && tells[0].0 == 8 && tells[1].0 == 13, "ON set_background emits what=8 and what=13")
+  debug_assert(tells[1].1 == "1023,0,0,255", "what=13 must use locale-independent integer r10,g10,b10,a8, got: " + tells[1].1)
+
+  // 3. Switch back to Srgb: re-calling set_background re-sends what=8 without what=13 to clear native P3 flag.
+  debug_assert(set_color_gamut(hostapi::ColorGamut::Srgb), "revert to Srgb")
+  tells.clear()
+  nv.set_background(p3_red)
+  debug_assert(tells.length() == 1 && tells[0].0 == 8, "reverted OFF set_background emits only what=8")
   t.dispose()
 }

@@ -109,6 +109,7 @@ pub struct NativeView {
   priv mut progress : Double
   priv mut hovered : String
   priv mut told_background : Int64
+  priv mut told_bg_p3 : Bool
   priv mut find_told : String
   priv zones : Array[String]
   // a camera's (kind 6): whether it shows the front camera (mirrored, as a selfie is) rather than the back one (a
@@ -296,6 +297,7 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     progress: 0.0,
     hovered: "",
     told_background: background,
+    told_bg_p3: color::is_p3(background) && hostapi::color_gamut_requested(),
     find_told: "",
     zones: [],
     front: signals::signal(kind == hostapi::view_kind_camera && arg == hostapi::view_camera_arg(true)),
@@ -811,7 +813,7 @@ pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gestur
   let partition = match partition { Some(v) => v, None => "" }
   let leave_zones = match leave_zones { Some(v) => v, None => [] }
   let persistent = persistent.unwrap_or(false)
-  let background = match background { Some(c) if c >= 0L && c <= 0xFFFFFFFFL => c, _ => -1L }
+  let background = match background { Some(c) if c >= 0L && (c <= 0xFFFFFFFFL || color::is_p3(c)) => c, _ => -1L }
   let user_agent_app = match user_agent_app { Some(v) => v, None => "" }
   let preload = preload.unwrap_or("")
   // (a bridge asked for explicitly alone: `said` or a preload script)
@@ -1027,6 +1029,10 @@ fn browser_settings(partition : String, zones : Array[String], opts? : BrowserOp
   }
   if opts.background >= 0L {
     fields.push(("bg", codec::Json::number((opts.background & 0xFFFFFFFFL).to_double())))
+    if color::is_p3(opts.background) && hostapi::color_gamut_requested() {
+      let p3 = color::unpack_p3(opts.background)
+      fields.push(("bg_p3", codec::Json::array([codec::Json::number(p3.r), codec::Json::number(p3.g), codec::Json::number(p3.b), codec::Json::number(p3.alpha)])))
+    }
   }
   if opts.user_agent_app != "" {
     fields.push(("user_agent_app", codec::Json::string(opts.user_agent_app)))
@@ -1739,9 +1745,18 @@ pub fn NativeView::page_progress(self : NativeView) -> Double {
 /// `background`; view_tell 8): its under-page colour, the scroll view's on iOS, its default background on Windows
 /// (WebView2 takes none half transparent: one with any alpha drawn opaque, one with none clear).
 pub fn NativeView::set_background(self : NativeView, rgba : Int64) -> Unit {
-  if self.kind == 5 && self.id != 0 && !self.closed && rgba >= 0L && rgba <= 0xFFFFFFFFL && rgba != self.told_background {
+  let want_p3 = color::is_p3(rgba) && hostapi::color_gamut_requested()
+  if self.kind == 5 && self.id != 0 && !self.closed && rgba >= 0L && (rgba <= 0xFFFFFFFFL || color::is_p3(rgba)) && (rgba != self.told_background || want_p3 != self.told_bg_p3) {
     self.told_background = rgba
-    h_view_tell(self.id, 8, rgba.to_string())
+    self.told_bg_p3 = want_p3
+    h_view_tell(self.id, 8, (rgba & 0xFFFFFFFFL).to_string())
+    if want_p3 {
+      let r10 = ((rgba >> 52) & 0x3FFL).to_int()
+      let g10 = ((rgba >> 42) & 0x3FFL).to_int()
+      let b10 = ((rgba >> 32) & 0x3FFL).to_int()
+      let a8 = (rgba & 0xFFL).to_int()
+      h_view_tell(self.id, 13, "\{r10},\{g10},\{b10},\{a8}")
+    }
   }
 }
 

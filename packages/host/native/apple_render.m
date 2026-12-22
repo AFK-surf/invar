@@ -44,6 +44,7 @@ static const int gpu_backoff_max_ms = 1000;
 // transfers ownership without touching the objects. A frame never moves after publication.
 typedef struct {
   int key;
+  int8_t gamut_p3;
   CFTypeRef value;
 } MBTexEntry;
 
@@ -79,7 +80,7 @@ static id tex_get(const MBFrameTexTable *t, int key) {
   return e ? (__bridge id)e->value : nil;
 }
 
-static int tex_append(MBFrameTexTable *t, int key, id value) {
+static int tex_append_gamut(MBFrameTexTable *t, int key, id value, int8_t gamut_p3) {
   size_t cap = t->heap ? t->capacity : sizeof t->inline_entries / sizeof t->inline_entries[0];
   if (t->n == cap) {
     if (cap > SIZE_MAX / 2 / sizeof(MBTexEntry)) return 0;
@@ -91,8 +92,12 @@ static int tex_append(MBFrameTexTable *t, int key, id value) {
     t->capacity = 2 * cap;
   }
   MBTexEntry *entries = t->heap ?: t->inline_entries;
-  entries[t->n++] = (MBTexEntry){key, CFBridgingRetain(value)};
+  entries[t->n++] = (MBTexEntry){key, gamut_p3, CFBridgingRetain(value)};
   return 1;
+}
+
+static int tex_append(MBFrameTexTable *t, int key, id value) {
+  return tex_append_gamut(t, key, value, 0);
 }
 
 // Live tables only. A nil write removes the slot, unlike a missing texture in a snapshot.
@@ -142,7 +147,7 @@ static dispatch_semaphore_t inflight;
   const float *inst;
   int32_t count;
   double bg[3], w, h, scale;
-  int tw, th, glass, has_veil, lat, clear;
+  int tw, th, glass, has_veil, lat, clear, gamut_p3;
   uint32_t scan_flags;
   // (a settle step's frame, mb_render_adaptive_step's: the last frame drawn again for glass easing out, never one the
   // app built, so one that takes its place before it is drawn is no frame dropped)
@@ -224,6 +229,93 @@ static dispatch_queue_t present_q;
 static void present_drain(void) {
   if (present_q) dispatch_sync(present_q, ^{
                  });
+}
+
+// Cached Display P3 colorspace for opt-in wide-gamut layers and offscreen PNG exports.
+static CGColorSpaceRef display_p3_cs(void) {
+  static CGColorSpaceRef cs;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    cs = CGColorSpaceCreateWithName(kCGColorSpaceDisplayP3);
+  });
+  return cs;
+}
+
+static int apply_window_gamut(MBRenderWin *w, int is_init) {
+  if (!w) return 0;
+  int eff = (atomic_load(&color_gamut_requested) == 1 && w->screen_p3) ? 1 : 0;
+  int changed = (w->gamut_p3 != eff);
+  int drained = 0;
+  w->gamut_p3 = eff;
+  CAMetalLayer *l = w->layer;
+  if (l) {
+    CGColorSpaceRef p3 = display_p3_cs();
+    if (eff) {
+      if (l.colorspace != p3) {
+        if (!is_init && !drained) {
+          present_drain();
+          drained = 1;
+        }
+        l.colorspace = p3;
+        changed = 1;
+      }
+    } else if (changed || (l.colorspace != NULL && CFEqual(l.colorspace, p3))) {
+      // Only clear colorspace when reverting from Display P3; when P3 was never
+      // enabled, leave the layer's default colorspace untouched (zero change,
+      // zero present_drain on fresh windows).
+      if (!is_init && !drained) {
+        present_drain();
+        drained = 1;
+      }
+      l.colorspace = NULL;
+      changed = 1;
+    }
+  }
+  if (changed && !is_init) {
+    if (!drained) present_drain();
+    w->cv_ok = 0;
+    w->win_shown_ok = 0;
+    w->said.told = 1;
+    w->said.whole = 1;
+  }
+  return changed ? 1 : 0;
+}
+
+int mb_render_set_window_screen_p3(int wid, int screen_p3) {
+  if (wid < 0 || wid >= MB_WINS) return 0;
+  int v = screen_p3 ? 1 : 0;
+  if (render_wins[wid].screen_p3 == v &&
+      render_wins[wid].gamut_p3 == ((atomic_load(&color_gamut_requested) == 1 && v) ? 1 : 0)) {
+    return 0;
+  }
+  render_wins[wid].screen_p3 = v;
+  return apply_window_gamut(&render_wins[wid], 0);
+}
+
+void mb_render_set_offscreen_gamut(int32_t mode) {
+  int v = (mode < 0) ? -1 : (mode ? 1 : 0);
+  atomic_store(&offscreen_gamut_mode, v);
+}
+
+int32_t mb_render_color_gamut_requested(void) {
+  int ov = atomic_load(&offscreen_gamut_mode);
+  if (ov >= 0) return ov;
+  return atomic_load(&color_gamut_requested) == 1 ? 1 : 0;
+}
+
+int32_t mb_host_set_color_gamut(int32_t code) {
+  if (code != 0 && code != 1) return 0;
+  atomic_store(&color_gamut_requested, code);
+  for (int i = 0; i < MB_WINS; i++) {
+    apply_window_gamut(&render_wins[i], 0);
+  }
+  return 1;
+}
+
+int32_t mb_host_surface_gamut(void) {
+  int ov = atomic_load(&offscreen_gamut_mode);
+  if (ov >= 0) return ov;
+  return rw ? rw->gamut_p3 : 0;
 }
 // The window whose frame present_q draws now (present_job, under present_mu), -1 none: the one window a window let go
 // of (mb_render_forget) has to wait for the queue for, never another's frame waiting on a drawable.
@@ -562,6 +654,7 @@ void mb_render_init(CAMetalLayer *layer) {
   layer.framebufferOnly = YES;
   // opaque while no native view's hole shows through the canvas (glass_through); cleared only on frames with holes
   layer.opaque = YES;
+  apply_window_gamut(rw, 1);
 }
 
 id<MTLDevice> mb_render_device(void) {
@@ -1070,10 +1163,31 @@ static id<MTLTexture> live_tex(int tid) {
        : mb_image_texture(tid);
 }
 
+// Tri-state texture gamut: 1 = Display P3 ("invar.p3"), 0 = sRGB ("invar.srgb", or nil for non-layer external
+// textures), -1 = untagged passthrough (nil on offscreen layers written by custom shaders / 3D meshes, or nil tex).
+static int8_t tex_gamut_state(int tid, id<MTLTexture> tex) {
+  if (!tex) return -1;
+  NSString *lbl = [tex respondsToSelector:@selector(label)] ? tex.label : nil;
+  if ([lbl isEqualToString:@"invar.p3"]) return 1;
+  if (tid > MB_LAYER_TEX) return [lbl isEqualToString:@"invar.srgb"] ? 0 : -1;
+  return 0;
+}
+
 // Neither a missing entry nor a captured nil may consult the main thread's live textures.
 static id<MTLTexture> tex_of(int tid) {
   if (tid <= 0) return nil;
   return at_texs ? tex_get(at_texs, tid) : live_tex(tid);
+}
+
+// -1 for none / untagged passthrough layer, 0 for sRGB texture/layer, 1 for Display P3 texture/layer.
+static int tex_is_p3(int tid) {
+  if (tid <= 0) return -1;
+  if (at_texs) {
+    const MBTexEntry *e = tex_find(at_texs, tid);
+    return (e && e->value) ? (int)e->gamut_p3 : -1;
+  }
+  id<MTLTexture> tex = live_tex(tid);
+  return (int)tex_gamut_state(tid, tex);
 }
 
 #ifdef MB_RENDER_TEST_HOOKS
@@ -1092,8 +1206,10 @@ static void frame_texs(MBFrameTexTable *t, const float *f, int32_t count) {
     if (tid <= 0 || tid == last || (int)(b[5] + 0.5f) == 9) continue;
     last = tid;
     if (tex_find(t, tid)) continue;
+    id<MTLTexture> tex = live_tex(tid);
+    int8_t g = tex_gamut_state(tid, tex);
     // On allocation failure leave a nonempty snapshot. Missing entries draw as unavailable.
-    if (!tex_append(t, tid, live_tex(tid))) break;
+    if (!tex_append_gamut(t, tid, tex, g)) break;
   }
 }
 
@@ -1550,9 +1666,11 @@ void mb_render_forget(int wid) {
   // (what the screen did with its frames let go of on the presenting queue, which alone keeps them; no handler late for
   // one of its drawables finds the window again, nor writes into the table of the window given its slot)
   atomic_store_explicit(&win_layer_id[wid], 0, memory_order_release);
-  dispatch_async(present_q, ^{
-    forget_wind_down(wid);
-  });
+  if (present_q) {
+    dispatch_async(present_q, ^{
+      forget_wind_down(wid);
+    });
+  }
   // (its last frame let go of first, given back to the pool once no frame holds it; the reset after releases the rest,
   // each of its objects held by `gone` till after the lock, so nothing is freed under it)
   last_set(w, nil);
@@ -2137,6 +2255,7 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   at_texs = fr->texs.n ? &fr->texs : NULL;
   at_through_n = fr->through_n;
   at_win = w;
+  at_gamut_p3 = fr->gamut_p3;
   at_frame_no_glass = !fr->glass;
   at_frame_no_veil = !fr->has_veil && !w->veil_any_active;
   memcpy(at_through_tid, fr->through_tid, sizeof at_through_tid);
@@ -2556,6 +2675,7 @@ int mb_render_present_frame(const float *inst, int32_t count, double r, double g
   fr->receipt = receipt;
   if (receipt) fr->receipt_fep = atomic_load(&win_forget_epoch[rw - render_wins]);
   fr->clear = rw->clear;
+  fr->gamut_p3 = rw->gamut_p3;
   fr->tw = (int)dsz.width;
   fr->th = (int)dsz.height;
   // (how it was made, for what the screen does with it: the host's tick said it, mb_render_frame_motion; a new size
@@ -2805,6 +2925,8 @@ static uint8_t *read_of(const float *f, int32_t count, const double bg[3], doubl
   at_texs = NULL;
   at_through_n = 0;
   at_win = ad_mode < 0 ? NULL : rw;
+  int saved_gamut_p3 = at_gamut_p3;
+  at_gamut_p3 = mb_host_surface_gamut();
   double ad_dt = ad_mode > 0 ? ad_next_dt(at_win) : -1.0;
   uint64_t ad_serial = (ad_mode > 0 && at_win) ? ++at_win->ad_frame_serial : 0;
   int w = (int)round(sw * scale), h = (int)round(sh * scale);
@@ -2823,12 +2945,14 @@ static uint8_t *read_of(const float *f, int32_t count, const double bg[3], doubl
   }
   id<MTLTexture> tex = read_tex;
   if (!tex) {
+    at_gamut_p3 = saved_gamut_p3;
     at_win = NULL;
     return NULL;
   }
   id<MTLBuffer> buf = mb_new_buf_bytes(f, (size_t)(count > 0 ? count : 1) * MB_INST * sizeof(float), MTLResourceStorageModeShared);
   id<MTLCommandBuffer> cb = [queue commandBuffer];
   if (!buf || !cb) {
+    at_gamut_p3 = saved_gamut_p3;
     at_win = NULL;
     return NULL;
   }
@@ -2837,6 +2961,7 @@ static uint8_t *read_of(const float *f, int32_t count, const double bg[3], doubl
   atomic_store_explicit(&kinds_waited, 0, memory_order_relaxed);
   if (ad_mode > 0 && at_win) ad_finalize_frame(at_win, 1, ad_serial);
   ad_rb_finish(cb, nil, at_win, ad_serial);
+  at_gamut_p3 = saved_gamut_p3;
   at_win = NULL;
 #if TARGET_OS_OSX
   if (tex.storageMode == MTLStorageModeManaged) {
@@ -3156,10 +3281,15 @@ int mb_png_write_bgra_fast(const uint8_t *px, int w, int h, const char *path) {
   return ok;
 }
 
+static int snapshot_gamut_p3(void) {
+  return mb_host_surface_gamut();
+}
+
 // Whether a snapshot is the frame's pixels alone (no native view under them, no bands round them): what
-// mb_png_write_bgra_fast writes, off the main thread too.
+// mb_png_write_bgra_fast writes, off the main thread too. Display P3 snapshots route through ImageIO so the PNG
+// carries the Display P3 ICC profile.
 int mb_render_snapshot_plain(void) {
-  return mb_views_count() == 0 && !(band_top > 0 || band_bottom > 0);
+  return !snapshot_gamut_p3() && mb_views_count() == 0 && !(band_top > 0 || band_bottom > 0);
 }
 
 // `img` written to `path` as a PNG by ImageIO: 1, or 0.
@@ -3178,15 +3308,15 @@ static int png_write_cgimage(CGImageRef img, const char *path) {
 }
 
 // Pixels `px` (read_of's, w × h, freed here) into a PNG at `path`, the native views under them and the bands round
-// them as the window shows them.
-static int snapshot_of(uint8_t *px, int w, int h, const char *path) {
-  if (mb_render_snapshot_plain()) {
+// them as the window shows them, tagged with `gamut_p3` (0 sRGB, 1 Display P3).
+static int snapshot_of_gamut(uint8_t *px, int w, int h, const char *path, int gamut_p3) {
+  if (!gamut_p3 && mb_views_count() == 0 && !(band_top > 0 || band_bottom > 0)) {
     int ok = mb_png_write_bgra_fast(px, w, h, path);
     free(px);
     return ok;
   }
   size_t bpr = (size_t)w * 4;
-  CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+  CGColorSpaceRef cs = gamut_p3 ? CGColorSpaceRetain(display_p3_cs()) : CGColorSpaceCreateDeviceRGB();
   CGContextRef ctx = CGBitmapContextCreate(px, w, h, 8, bpr, cs,
       kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
   CGImageRef img = CGBitmapContextCreateImage(ctx);
@@ -3222,6 +3352,10 @@ static int snapshot_of(uint8_t *px, int w, int h, const char *path) {
   CGColorSpaceRelease(cs);
   free(px);
   return ok;
+}
+
+static int snapshot_of(uint8_t *px, int w, int h, const char *path) {
+  return snapshot_of_gamut(px, w, h, path, snapshot_gamut_p3());
 }
 
 // Pixels `px` (read_of's, w × h, not freed) written to `path` by ImageIO as snapshots wrote every picture before
@@ -3289,6 +3423,8 @@ int mb_render_snap_win(int wid, const char *path) {
 }
 
 static id<MTLTexture> off_target;
+static int off_ok;
+static int off_gamut_p3;
 
 // The offscreen target as its frames left it (not the last frame drawn again: what drawing only the parts that
 // differ made of it, an offscreen render's INVAR_DL_FROM), as a PNG.
@@ -3296,14 +3432,13 @@ int mb_render_snapshot_drawn(const char *path) {
   if (!off_target) return 0;
   int w, h;
   uint8_t *px = read_texture(off_target, &w, &h);
-  return snapshot_of(px, w, h, path);
+  return snapshot_of_gamut(px, w, h, path, off_gamut_p3);
 }
 
 // Without a window (the bench, src/bench): the renderer with no layer, and
 // frames drawn into a texture kept across frames, the size a window's
 // drawable would be, as nanoui's hill-climb draws its own (off_target, above);
 // whether it holds the frame drawn last (partial redraw: draw_parts).
-static int off_ok;
 
 int mb_render_init_offscreen(double w, double h, double scale) {
   mb_render_init(nil);
@@ -3319,6 +3454,7 @@ int mb_render_init_offscreen(double w, double h, double scale) {
   NSUInteger ph = (NSUInteger)round(h * scale);
   if (pw == 0 || ph == 0) return 0;
   off_ok = 0;
+  off_gamut_p3 = 0;
   mb_render_adaptive_reset();
   slots_invalidate();
   if (off_target && off_target.width == pw && off_target.height == ph) {
@@ -3379,11 +3515,14 @@ void mb_render_draw_timed(const float *inst, int32_t count, double r, double g, 
     at_texs = NULL;
     at_through_n = 0;
     at_win = rw;
+    int saved_gamut_p3 = at_gamut_p3;
+    at_gamut_p3 = mb_render_color_gamut_requested() ? 1 : 0;
     double ad_dt = ad_next_dt(rw);
     uint64_t ad_serial = ++rw->ad_frame_serial;
     id<MTLBuffer> buf = ring_put(last_inst, count, r, g, b, 1.0f);
     id<MTLCommandBuffer> cb = [queue commandBuffer];
     if (!buf || !cb || !off_target) {
+      at_gamut_p3 = saved_gamut_p3;
       at_win = NULL;
       out[0] = out[1] = 0.0;
       dispatch_semaphore_signal(inflight);
@@ -3397,9 +3536,16 @@ void mb_render_draw_timed(const float *inst, int32_t count, double r, double g, 
       said.whole = 1;
       rw->shown_atlas_overwrite_seq = ow;
     }
+    if (off_ok && off_gamut_p3 != at_gamut_p3) {
+      off_ok = 0;
+      said.told = 1;
+      said.whole = 1;
+    }
     int parts_n = draw_parts(cb, off_target, buf, count, r, g, b, 1, off_ok, &said, ad_dt, ad_serial);
     ad_finalize_frame(rw, parts_n < 0, ad_serial);
     ad_rb_finish(cb, nil, rw, ad_serial);
+    off_gamut_p3 = at_gamut_p3;
+    at_gamut_p3 = saved_gamut_p3;
     at_win = NULL;
     off_ok = 1;
     [cb commit];
@@ -3517,6 +3663,7 @@ BOOL mb_render_capture_surface(int32_t layer, IOSurfaceRef surface, int w, int h
       destinationOrigin:MTLOriginMake(0, 0, 0)];
   if (dst.mipmapLevelCount > 1) [blit generateMipmapsForTexture:dst];
   [blit endEncoding];
+  dst.label = @"invar.srgb";
   [cb addCompletedHandler:^(id<MTLCommandBuffer> buffer) { done(buffer.status == MTLCommandBufferStatusCompleted); }];
   [cb commit];
   slots_invalidate_layer(layer);
@@ -3536,7 +3683,9 @@ int32_t mb_host_layer_render(int32_t layer_id, int32_t phys_w, int32_t phys_h, d
     id<MTLTexture> tex = layer_bgra(layer_id, phys_w, phys_h, NO);
     if (!tex) return 0;
     const MBFrameTexTable *saved_texs = at_texs;
+    int saved_gamut_p3 = at_gamut_p3;
     at_texs = NULL;
+    at_gamut_p3 = mb_host_surface_gamut();
     // (a picture of the window's frame shown, at its size and scale: its adaptive glass and bare words as the window's
     // state has them now, read only (encode's ad_dt -1, serial 0); any other layer stateless, a subtree's of the same
     // size too)
@@ -3547,6 +3696,7 @@ int32_t mb_host_layer_render(int32_t layer_id, int32_t phys_w, int32_t phys_h, d
     size_t nfloats = (size_t)(count > 0 ? count : 1) * MB_INST;
     float *tmp = malloc(nfloats * sizeof(float));
     if (!tmp) {
+      at_gamut_p3 = saved_gamut_p3;
       at_texs = saved_texs;
       return 0;
     }
@@ -3558,12 +3708,15 @@ int32_t mb_host_layer_render(int32_t layer_id, int32_t phys_w, int32_t phys_h, d
     free(tmp);
     id<MTLCommandBuffer> cb = [queue commandBuffer];
     if (!buf || !cb) {
+      at_gamut_p3 = saved_gamut_p3;
       at_texs = saved_texs;
       return 0;
     }
     layer_render_encode(cb, tex, buf, count, phys_w, phys_h, scale, whole_window ? rw : NULL);
+    tex.label = at_gamut_p3 ? @"invar.p3" : @"invar.srgb";
     [cb commit];
 
+    at_gamut_p3 = saved_gamut_p3;
     at_texs = saved_texs;
     slots_invalidate_layer(layer_id);
     if (rw) shown_ok = 0;
@@ -3623,12 +3776,14 @@ int32_t mb_render_spin_pixels(const float *inst, int32_t count, int32_t pw, int3
     double saved_w = at_w, saved_h = at_h, saved_scale = at_scale;
     const MBFrameTexTable *saved_texs = at_texs;
     int saved_through_n = at_through_n;
+    int saved_gamut_p3 = at_gamut_p3;
     MBRenderWin *saved_win = at_win;
     at_w = (double)pw / scale;
     at_h = (double)ph / scale;
     at_scale = scale;
     at_texs = NULL;
     at_through_n = 0;
+    at_gamut_p3 = mb_host_surface_gamut();
     at_win = NULL;
     int n = frame_instances(tmp, inst, count, 0, at_scale);
     id<MTLBuffer> buf = mb_new_buf_bytes(tmp, (size_t)(n > 0 ? n : 1) * MB_INST * sizeof(float),
@@ -3662,6 +3817,7 @@ int32_t mb_render_spin_pixels(const float *inst, int32_t count, int32_t pw, int3
     at_scale = saved_scale;
     at_texs = saved_texs;
     at_through_n = saved_through_n;
+    at_gamut_p3 = saved_gamut_p3;
     at_win = saved_win;
     if (rw) shown_ok = 0;
   }
@@ -3690,7 +3846,7 @@ void mb_render_set_layer_destroy_hook(void (*fn)(int32_t)) {
 // channels 0 and 2 when `swap_rb` (RGBA in); alpha is copied as given. A float16 layer is refused when `keep_f16_out`.
 // An 8-bit layer of the same size with a mip chain keeps it, made again from the pixels (`keep_mips`).
 static int32_t layer_upload_px(int32_t layer_id, int32_t phys_w, int32_t phys_h, const uint8_t *px, int32_t row_bytes,
-                               int swap_rb, int keep_mips, int keep_f16_out) {
+                               int swap_rb, int keep_mips, int keep_f16_out, NSString *label) {
   dispatch_group_wait(prepared, DISPATCH_TIME_FOREVER);
   if (!dev || !queue) return 0;
   @autoreleasepool {
@@ -3766,6 +3922,7 @@ static int32_t layer_upload_px(int32_t layer_id, int32_t phys_w, int32_t phys_h,
         destinationOrigin:MTLOriginMake(0, 0, 0)];
     if (tex.mipmapLevelCount > 1) [bl generateMipmapsForTexture:tex];
     [bl endEncoding];
+    tex.label = label;
     [cb commit];
     slots_invalidate_layer(layer_id);
     if (rw) shown_ok = 0;
@@ -3777,7 +3934,7 @@ int32_t mb_render_layer_upload_bgra(int32_t layer_id, int32_t phys_w, int32_t ph
                                     int32_t row_bytes) {
   if (layer_id <= 0 || phys_w <= 0 || phys_h <= 0 || phys_w > 8192 || phys_h > 8192 || !bgra || row_bytes < phys_w * 4)
     return 0;
-  return layer_upload_px(layer_id, phys_w, phys_h, bgra, row_bytes, 0, 0, 0);
+  return layer_upload_px(layer_id, phys_w, phys_h, bgra, row_bytes, 0, 0, 0, @"invar.srgb");
 }
 
 // Uploads `phys_w` x `phys_h` top-down, tightly packed RGBA8 pixels (premultiplied alpha, as layers are sampled and
@@ -3785,7 +3942,8 @@ int32_t mb_render_layer_upload_bgra(int32_t layer_id, int32_t phys_w, int32_t ph
 int32_t mb_host_layer_upload_rgba(int32_t layer_id, int32_t phys_w, int32_t phys_h, const uint8_t *rgba, int32_t len) {
   if (layer_id <= 0 || phys_w <= 0 || phys_h <= 0 || phys_w > 16384 || phys_h > 16384 || !rgba || len <= 0) return 0;
   if ((size_t)len < (size_t)phys_w * (size_t)phys_h * 4u) return 0;
-  return layer_upload_px(layer_id, phys_w, phys_h, rgba, phys_w * 4, 1, 1, 1);
+  NSString *label = mb_host_surface_gamut() ? @"invar.p3" : @"invar.srgb";
+  return layer_upload_px(layer_id, phys_w, phys_h, rgba, phys_w * 4, 1, 1, 1, label);
 }
 
 void mb_host_layer_destroy(int32_t layer_id) {
@@ -3970,6 +4128,7 @@ int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t p
     id<MTLCommandBuffer> cb = [queue commandBuffer];
     if (!cb) return 0;
     if (!custom_shader_encode(cb, sh, dst, phys_w, phys_h, ubuf, nu, in_tex, want_f16, mips)) return 0;
+    dst.label = nil;
     [cb commit];
     slots_invalidate_layer(target_layer_id);
     if (rw) shown_ok = 0;
@@ -4078,6 +4237,7 @@ int32_t mb_host_mesh_draw_batch(int32_t target_layer_id, int32_t phys_w, int32_t
     free(raw_t0);
     free(raw_t1);
     if (!ok) return 0;
+    dst.label = nil;
     [cb commit];
     slots_invalidate_layer(target_layer_id);
     if (rw) shown_ok = 0;
@@ -4317,6 +4477,7 @@ int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t 
         return 0;
       }
     }
+    dst.label = nil;
     [cb commit];
     gpu3d_last_cpu_ms = (t1 - t0) * 1000.0;
     if (gpu3d_timing_on) {

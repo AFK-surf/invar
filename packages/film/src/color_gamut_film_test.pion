@@ -1,0 +1,725 @@
+// Offscreen Metal verification for Display P3 wide-gamut rendering (PR 2):
+// 1. Out-of-sRGB Display P3 colors render to full P3 primaries (e.g. (255,0,0) in Display P3)
+//    strictly distinct from sRGB red (~(234,51,35) in Display P3), with Display P3 ICC profile in PNG.
+// 2. With Display P3 OFF (default), rendering tagged P3 colors produces bit-identical pixels
+//    to rendering their low-32-bit sRGB fallback colors.
+// 3. Consecutive frames of P3->P3 and P3->sRGB interpolation have bounded, jump-free GPU pixel deltas.
+
+fn p3_film_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    abort("color_gamut_film_test: " + msg)
+  }
+}
+
+fn png_contains_ascii(data : Bytes, tag : String) -> Bool {
+  let n = data.length()
+  let m = tag.length()
+  if m == 0 || n < m {
+    return false
+  }
+  let mut i = 0
+  while i <= n - m {
+    let mut matched = true
+    let mut j = 0
+    while j < m {
+      if data[i + j].to_int() != tag[j].to_int() {
+        matched = false
+        break
+      }
+      j += 1
+    }
+    if matched {
+      return true
+    }
+    i += 1
+  }
+  false
+}
+
+fn read_scene_rgba(scene : ui::Scene, w : Int, h : Int, scale : Double, bg_r : Double, bg_g : Double, bg_b : Double) -> FixedArray[Byte] {
+  let (inst, count) = prepare_metal_instances(scene)
+  let out = FixedArray::make(w * h * 4, (0).to_byte())
+  let native = host::native_host()
+  host::set_offscreen_gamut(Some(scene.frame_p3))
+  let ok = (native.drawn_pixels_of)(inst, count, bg_r, bg_g, bg_b, scale, w, h, out)
+  host::set_offscreen_gamut(None)
+  p3_film_assert(ok, "native.drawn_pixels_of failed")
+  out
+}
+
+fn pixel_at(rgba : FixedArray[Byte], w : Int, x : Int, y : Int) -> (Int, Int, Int, Int) {
+  let o = (y * w + x) * 4
+  (rgba[o].to_int(), rgba[o + 1].to_int(), rgba[o + 2].to_int(), rgba[o + 3].to_int())
+}
+
+fn abs_i(v : Int) -> Int {
+  if v < 0 { -v } else { v }
+}
+
+test "film: Display P3 offscreen proves out-of-sRGB color, OFF bit-exact parity, and jump-free gradient" {
+  if !is_supported() {
+    return
+  }
+  let prev_init = hostapi::host()
+  hostapi::set_host(offscreen_native_host(prev_init))
+  let ok_init = init_offscreen(120.0, 60.0, 1.0)
+  hostapi::set_host(prev_init)
+  p3_film_assert(ok_init, "init_offscreen failed")
+
+  let p3_red = color::pack_p3(color::P3a::new(1.0, 0.0, 0.0))
+  let srgb_red = 0xFF0000FFL
+  let p3_green = color::pack_p3(color::P3a::new(0.0, 1.0, 0.0))
+  let srgb_blue = 0x007AFFFFL
+
+  // --- 1. Out-of-sRGB color rendered in P3 mode + PNG carries Display P3 ICC profile ---
+  // Also verify P3 is active on frame 0 during initial tree mount (no sRGB-then-extra-frame mismatch).
+  let mount_gamut_p3 = ui::ref_new(false)
+  let mount_calls = ui::ref_new(0)
+  let pair_tree = fn(root : view::View) {
+    mount_calls.v = mount_calls.v + 1
+    mount_gamut_p3.v = hostapi::surface_gamut() == hostapi::ColorGamut::DisplayP3
+    root.box(fn(r) {
+      r.row(true) |> ignore
+      r.box(fn(b) {
+        b.w(60.0) |> ignore
+        b.h(60.0) |> ignore
+        b.ground(p3_red) |> ignore
+      }) |> ignore
+      r.box(fn(b) {
+        b.w(60.0) |> ignore
+        b.h(60.0) |> ignore
+        b.ground(srgb_red) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }
+  let png_p3 = match picture_bytes(pair_tree, w=120.0, h=60.0, scale=1.0, p3=true, scrolls_held=false) {
+    Some(b) => b
+    None => {
+      p3_film_assert(false, "picture_bytes(p3=true) returned None")
+      Bytes::new(0)
+    }
+  }
+  let supports_p3 = host_supports_offscreen_p3()
+  p3_film_assert(png_p3.length() > 100, "P3 PNG must be non-empty")
+  if !supports_p3 {
+    p3_film_assert(
+      mount_calls.v == 1 && !mount_gamut_p3.v,
+      "non-P3 host must downgrade picture(p3=true) to sRGB before frame 0 mount (calls=\{mount_calls.v}, gamut_p3=\{mount_gamut_p3.v})",
+    )
+    p3_film_assert(!png_contains_ascii(png_p3, "iCCP"), "non-P3 host PNG must not carry Display P3 iCCP")
+    let (wd, hd, pxd) = match pixels::decode_png(png_p3) {
+      Some(v) => v
+      None => {
+        p3_film_assert(false, "decode_png failed for non-P3 downgraded picture_bytes")
+        (0, 0, FixedArray::make(0, (0).to_byte()))
+      }
+    }
+    p3_film_assert(wd == 120 && hd == 60, "unexpected non-P3 png size \{wd}x\{hd}")
+    let (r0, g0, b0, _) = pixel_at(pxd, wd, 30, 30)
+    let (r1, g1, b1, _) = pixel_at(pxd, wd, 90, 30)
+    let fb_r = ((p3_red >> 24) & 0xFFL).to_int()
+    let fb_g = ((p3_red >> 16) & 0xFFL).to_int()
+    let fb_b = ((p3_red >> 8) & 0xFFL).to_int()
+    p3_film_assert(
+      r0 == fb_r && g0 == fb_g && b0 == fb_b,
+      "non-P3 host P3 red must fall back to low-32 sRGB (\{fb_r},\{fb_g},\{fb_b}), got (\{r0},\{g0},\{b0})",
+    )
+    p3_film_assert(r1 == 255 && g1 == 0 && b1 == 0, "non-P3 host sRGB red must stay (255,0,0), got (\{r1},\{g1},\{b1})")
+    return
+  }
+  p3_film_assert(mount_calls.v == 1 && mount_gamut_p3.v, "picture(p3=true) must activate Display P3 before frame 0 mount (calls=\{mount_calls.v}, gamut_p3=\{mount_gamut_p3.v})")
+  p3_film_assert(png_contains_ascii(png_p3, "iCCP"), "P3 PNG must carry iCCP Display P3 profile chunk")
+
+  let t_p3 = native_tester(pair_tree, 120.0, 60.0, 1.0, None, true, 0, false, false, 0.0)
+  t_p3.set_color_gamut_supported(true)
+  p3_film_assert(hostapi::set_color_gamut(hostapi::ColorGamut::DisplayP3), "enable P3 on tester")
+  t_p3.frame()
+  let sc_p3 = t_p3.scene()
+  p3_film_assert(sc_p3.frame_p3, "scene.frame_p3 must be true when P3 enabled")
+  let px_p3 = read_scene_rgba(sc_p3, 120, 60, 1.0, 0.0, 0.0, 0.0)
+  t_p3.dispose()
+  let (pr, pg, pb, _) = pixel_at(px_p3, 120, 30, 30)
+  let (sr, sg, sb, _) = pixel_at(px_p3, 120, 90, 30)
+  // In Display P3 framebuffer: P3 red is full primary (255,0,0) (outside sRGB gamut!),
+  // while sRGB red converts to ~(234,51,35).
+  p3_film_assert(pr == 255 && pg == 0 && pb == 0, "P3 red must render to (255,0,0), got (\{pr},\{pg},\{pb})")
+  p3_film_assert(abs_i(sr - 234) <= 2 && abs_i(sg - 51) <= 2 && abs_i(sb - 35) <= 2, "sRGB red in P3 must render near (234,51,35), got (\{sr},\{sg},\{sb})")
+
+  // --- 2. Default OFF: tagged P3 scene is pixel-for-pixel identical to sRGB fallback scene ---
+  let mixed_p3_tree = fn(root : view::View) {
+    root.box(fn(r) {
+      r.row(true) |> ignore
+      r.box(fn(b) {
+        b.w(40.0) |> ignore
+        b.h(60.0) |> ignore
+        b.ground(p3_red) |> ignore
+      }) |> ignore
+      r.box(fn(b) {
+        b.w(40.0) |> ignore
+        b.h(60.0) |> ignore
+        b.ground(p3_green) |> ignore
+      }) |> ignore
+      r.box(fn(b) {
+        b.w(40.0) |> ignore
+        b.h(60.0) |> ignore
+        b.ground(color::lerp_rgba(p3_red, srgb_blue, 0.5)) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }
+  let mixed_srgb_tree = fn(root : view::View) {
+    root.box(fn(r) {
+      r.row(true) |> ignore
+      r.box(fn(b) {
+        b.w(40.0) |> ignore
+        b.h(60.0) |> ignore
+        b.ground(p3_red & 0xFFFFFFFFL) |> ignore
+      }) |> ignore
+      r.box(fn(b) {
+        b.w(40.0) |> ignore
+        b.h(60.0) |> ignore
+        b.ground(p3_green & 0xFFFFFFFFL) |> ignore
+      }) |> ignore
+      r.box(fn(b) {
+        b.w(40.0) |> ignore
+        b.h(60.0) |> ignore
+        b.ground(color::lerp_rgba(p3_red, srgb_blue, 0.5) & 0xFFFFFFFFL) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }
+  let t_off_a = native_tester(mixed_p3_tree, 120.0, 60.0, 1.0, None, true, 0, false, false, 0.0)
+  let px_off_a = read_scene_rgba(t_off_a.scene(), 120, 60, 1.0, 0.0, 0.0, 0.0)
+  t_off_a.dispose()
+  let t_off_b = native_tester(mixed_srgb_tree, 120.0, 60.0, 1.0, None, true, 0, false, false, 0.0)
+  let px_off_b = read_scene_rgba(t_off_b.scene(), 120, 60, 1.0, 0.0, 0.0, 0.0)
+  t_off_b.dispose()
+  p3_film_assert(px_off_a.length() == px_off_b.length(), "OFF pixel lengths match")
+  let mut diff_bytes = 0
+  for i in 0..<px_off_a.length() {
+    if px_off_a[i] != px_off_b[i] {
+      diff_bytes += 1
+    }
+  }
+  p3_film_assert(diff_bytes == 0, "OFF mode must be pixel-identical to sRGB fallback, got \{diff_bytes} differing bytes")
+
+  // --- 3. P3->P3 and P3->sRGB gradient frames have zero frame-to-frame jump ---
+  let check_grad_frames = fn(label : String, c0 : Int64, c1 : Int64) {
+    let step_sig = signals::signal(0)
+    let grad_tree = fn(root : view::View) {
+      root.box(fn(b) {
+        b.w(32.0) |> ignore
+        b.h(32.0) |> ignore
+        b.ground(fn() { color::lerp_rgba(c0, c1, step_sig.get().to_double() / 10.0) }) |> ignore
+      }) |> ignore
+    }
+    let tg = native_tester(grad_tree, 32.0, 32.0, 1.0, None, true, 0, false, false, 0.0)
+    tg.set_color_gamut_supported(true)
+    p3_film_assert(hostapi::set_color_gamut(hostapi::ColorGamut::DisplayP3), "enable P3 for gradient")
+    tg.frame()
+    let px0 = read_scene_rgba(tg.scene(), 32, 32, 1.0, 0.0, 0.0, 0.0)
+    let (r0, g0, b0, _) = pixel_at(px0, 32, 16, 16)
+    let mut prev_r = r0
+    let mut prev_g = g0
+    let mut prev_b = b0
+    p3_film_assert(prev_r == 255 && prev_g == 0 && prev_b == 0, "\{label} frame 0 must start at P3 red (255,0,0), got (\{prev_r},\{prev_g},\{prev_b})")
+    for s in 1..<11 {
+      step_sig.set(s)
+      tg.frame()
+      let pxs = read_scene_rgba(tg.scene(), 32, 32, 1.0, 0.0, 0.0, 0.0)
+      let (cr, cg, cb, _) = pixel_at(pxs, 32, 16, 16)
+      let dr = abs_i(cr - prev_r)
+      let dg = abs_i(cg - prev_g)
+      let db = abs_i(cb - prev_b)
+      // At 10 steps across [0..255], ideal linear step is <= 26; allow <= 32 for quantization.
+      // A snap from P3 (255,0,0) back to sRGB (234,51,35) at step 1 would jump > 45 in G/B.
+      p3_film_assert(dr <= 32 && dg <= 32 && db <= 32, "\{label} jump at frame \{s}: (\{prev_r},\{prev_g},\{prev_b}) -> (\{cr},\{cg},\{cb})")
+      prev_r = cr
+      prev_g = cg
+      prev_b = cb
+    }
+    tg.dispose()
+  }
+  check_grad_frames("P3->P3", p3_red, p3_green)
+  check_grad_frames("P3->sRGB", p3_red, srgb_blue)
+}
+
+fn p3_8_to_srgb_8(r : Int, g : Int, b : Int) -> (Int, Int, Int) {
+  let s = color::p3_to_srgb_gamut(color::P3a::new(r.to_double() / 255.0, g.to_double() / 255.0, b.to_double() / 255.0))
+  ((s.r * 255.0 + 0.5).to_int(), (s.g * 255.0 + 0.5).to_int(), (s.b * 255.0 + 0.5).to_int())
+}
+
+test "film: Display P3 blur effect_layer and perspective_3d match flat tiles without double conversion" {
+  if !is_supported() || !host_supports_offscreen_p3() {
+    return
+  }
+  let prev_init = hostapi::host()
+  hostapi::set_host(offscreen_native_host(prev_init))
+  let ok_init = init_offscreen(160.0, 180.0, 1.0)
+  hostapi::set_host(prev_init)
+  p3_film_assert(ok_init, "init_offscreen failed")
+
+  let p3_red = color::pack_p3(color::P3a::new(1.0, 0.0, 0.0))
+  let srgb_red = 0xFF0000FFL
+
+  let tree = fn(root : view::View) {
+    root.ground(0x000000FFL) |> ignore
+    // Row 0 (y=0..60): flat reference tiles
+    root.box(fn(b) {
+      b.over_xy(0.0, 0.0).width(Some(80.0)).height(Some(60.0)).ground(p3_red) |> ignore
+    }) |> ignore
+    root.box(fn(b) {
+      b.over_xy(80.0, 0.0).width(Some(80.0)).height(Some(60.0)).ground(srgb_red) |> ignore
+    }) |> ignore
+    // Row 1 (y=60..120): View::blur (effect_layer kind 14/15 -> bl_tex)
+    root.box(fn(b) {
+      b.over_xy(0.0, 60.0).width(Some(80.0)).height(Some(60.0)).blur(1.0).ground(p3_red) |> ignore
+    }) |> ignore
+    root.box(fn(b) {
+      b.over_xy(80.0, 60.0).width(Some(80.0)).height(Some(60.0)).blur(1.0).ground(srgb_red) |> ignore
+    }) |> ignore
+    // Row 2 (y=120..180): ui::perspective_3d (kind 17 -> layer_tex)
+    root.box(fn(card) {
+      card.over_xy(0.0, 120.0).width(Some(80.0)).height(Some(60.0)) |> ignore
+      ui::perspective_3d(card, fn() { ui::Perspective3D::of(rotate_y=0.02, perspective=800.0) })
+      card.box(fn(inner) {
+        inner.over_xy(0.0, 0.0).width(Some(80.0)).height(Some(60.0)).ground(p3_red) |> ignore
+      }) |> ignore
+    }) |> ignore
+    root.box(fn(card) {
+      card.over_xy(80.0, 120.0).width(Some(80.0)).height(Some(60.0)) |> ignore
+      ui::perspective_3d(card, fn() { ui::Perspective3D::of(rotate_y=0.02, perspective=800.0) })
+      card.box(fn(inner) {
+        inner.over_xy(0.0, 0.0).width(Some(80.0)).height(Some(60.0)).ground(srgb_red) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }
+
+  host::set_offscreen_gamut(Some(true))
+  let t = native_tester(tree, 160.0, 180.0, 1.0, None, false, 0, false, false, 0.0, p3=true)
+  t.frame(ms=16.0)
+  let sc = t.scene()
+  p3_film_assert(sc.frame_p3, "scene.frame_p3 must be true")
+  let px = read_scene_rgba(sc, 160, 180, 1.0, 0.0, 0.0, 0.0)
+  host::set_offscreen_gamut(None)
+  t.dispose()
+
+  let (fp_r, fp_g, fp_b, _) = pixel_at(px, 160, 40, 30)
+  let (fs_r, fs_g, fs_b, _) = pixel_at(px, 160, 120, 30)
+  let (bp_r, bp_g, bp_b, _) = pixel_at(px, 160, 40, 90)
+  let (bs_r, bs_g, bs_b, _) = pixel_at(px, 160, 120, 90)
+  let (pp_r, pp_g, pp_b, _) = pixel_at(px, 160, 40, 150)
+  let (ps_r, ps_g, ps_b, _) = pixel_at(px, 160, 120, 150)
+
+  p3_film_assert(fp_r == 255 && fp_g == 0 && fp_b == 0, "flat P3 red expected (255,0,0), got (\{fp_r},\{fp_g},\{fp_b})")
+  p3_film_assert(abs_i(fs_r - 234) <= 2 && abs_i(fs_g - 51) <= 2 && abs_i(fs_b - 35) <= 2, "flat sRGB red expected ~(234,51,35), got (\{fs_r},\{fs_g},\{fs_b})")
+  p3_film_assert(
+    abs_i(bp_r - fp_r) <= 1 && abs_i(bp_g - fp_g) <= 1 && abs_i(bp_b - fp_b) <= 1,
+    "blur P3 red drifted vs flat: blur=(\{bp_r},\{bp_g},\{bp_b}) flat=(\{fp_r},\{fp_g},\{fp_b})",
+  )
+  p3_film_assert(
+    abs_i(bs_r - fs_r) <= 1 && abs_i(bs_g - fs_g) <= 1 && abs_i(bs_b - fs_b) <= 1,
+    "blur sRGB red drifted vs flat (double conversion?): blur=(\{bs_r},\{bs_g},\{bs_b}) flat=(\{fs_r},\{fs_g},\{fs_b})",
+  )
+  p3_film_assert(
+    abs_i(pp_r - fp_r) <= 1 && abs_i(pp_g - fp_g) <= 1 && abs_i(pp_b - fp_b) <= 1,
+    "perspective P3 red drifted vs flat: persp=(\{pp_r},\{pp_g},\{pp_b}) flat=(\{fp_r},\{fp_g},\{fp_b})",
+  )
+  p3_film_assert(
+    abs_i(ps_r - fs_r) <= 1 && abs_i(ps_g - fs_g) <= 1 && abs_i(ps_b - fs_b) <= 1,
+    "perspective sRGB red drifted vs flat (double conversion?): persp=(\{ps_r},\{ps_g},\{ps_b}) flat=(\{fs_r},\{fs_g},\{fs_b})",
+  )
+}
+
+test "film: Display P3 ICC wide-gamut PNG decodes directly to Display P3 without sRGB clipping" {
+  // Hosts with native offscreen Display P3 support: tests kCGColorSpaceDisplayP3 decode + Display P3 ICC PNG.
+  if !is_supported() || !host_supports_offscreen_p3() {
+    return
+  }
+  let p3_red = color::pack_p3(color::P3a::new(1.0, 0.0, 0.0))
+  // 1. Produce a real Display P3 ICC-tagged PNG containing full Display P3 red (255,0,0).
+  let src_p3_png = match picture_bytes(
+    fn(root) { root.box(fn(b) { b.w(32.0) |> ignore; b.h(32.0) |> ignore; b.ground(p3_red) |> ignore }) |> ignore },
+    w=32.0,
+    h=32.0,
+    scale=1.0,
+    p3=true,
+    scrolls_held=false,
+  ) {
+    Some(b) => b
+    None => {
+      p3_film_assert(false, "failed to synthesize Display P3 ICC PNG")
+      Bytes::new(0)
+    }
+  }
+  p3_film_assert(png_contains_ascii(src_p3_png, "iCCP"), "source P3 PNG must carry iCCP chunk")
+
+  // 2. Also create an untagged sRGB red PNG (255,0,0).
+  let c_srgb = pixels::Canvas::new(32, 32)
+  c_srgb.fill(0xFF0000FFL)
+  let src_srgb_png = pixels::png(32, 32, c_srgb.pixels())
+
+  // 3. Decode & render both images in Display P3 mode via native apple_image.m -> Metal.
+  let img_tree = fn(root : view::View) {
+    ui::add_image("mem:p3-icc-wide-red", src_p3_png)
+    ui::add_image("mem:p3-untagged-srgb-red", src_srgb_png)
+    root.ground(0x000000FFL) |> ignore
+    root.box(fn(b) {
+      b.over_xy(0.0, 0.0).width(Some(60.0)).height(Some(60.0))
+      .image(Some(("mem:p3-icc-wide-red", "", 256)))
+      .image_fades(false) |> ignore
+    }) |> ignore
+    root.box(fn(b) {
+      b.over_xy(60.0, 0.0).width(Some(60.0)).height(Some(60.0))
+      .image(Some(("mem:p3-untagged-srgb-red", "", 256)))
+      .image_fades(false) |> ignore
+    }) |> ignore
+  }
+  let prev_init = hostapi::host()
+  hostapi::set_host(offscreen_native_host(prev_init))
+  let ok_init = init_offscreen(120.0, 60.0, 1.0)
+  hostapi::set_host(prev_init)
+  p3_film_assert(ok_init, "init_offscreen failed")
+
+  host::set_offscreen_gamut(Some(true))
+  let t = native_tester(img_tree, 120.0, 60.0, 1.0, None, false, 0, false, false, 0.0, p3=true)
+  let _ = t.drive("wait 60", max=200)
+  let sc = t.scene()
+  let px = read_scene_rgba(sc, 120, 60, 1.0, 0.0, 0.0, 0.0)
+  host::set_offscreen_gamut(None)
+  t.dispose()
+
+  let (wr, wg, wb, _) = pixel_at(px, 120, 30, 30)
+  let (sr, sg, sb, _) = pixel_at(px, 120, 90, 30)
+  // Wide-gamut Display P3 PNG must stay strictly outside sRGB at ~(255,0,0), NOT clipped to ~(234,51,35)!
+  p3_film_assert(wr >= 250 && wg <= 5 && wb <= 5, "Display P3 ICC PNG must decode without sRGB clipping (~(255,0,0)), got (\{wr},\{wg},\{wb})")
+  // Untagged sRGB PNG decoded into kCGColorSpaceDisplayP3 must convert accurately to ~(234,51,35).
+  p3_film_assert(abs_i(sr - 234) <= 3 && abs_i(sg - 51) <= 3 && abs_i(sb - 35) <= 3, "sRGB PNG decoded into Display P3 expected ~(234,51,35), got (\{sr},\{sg},\{sb})")
+}
+
+test "film: Display P3 film() MP4 + last PNG ICC and Color Emoji empirical linear sRGB check" {
+  // Hosts with native offscreen Display P3 support: tests P3 MP4 + Display P3 ICC PNG + Color Emoji parity.
+  if !is_supported() || !host_supports_offscreen_p3() {
+    return
+  }
+  let p3_red = color::pack_p3(color::P3a::new(1.0, 0.0, 0.0))
+  let mp4_path = film_test_tmp("invar_p3_film_\{process_id()}.mp4")
+  let last_png = film_test_tmp("invar_p3_film_last_\{process_id()}.png")
+  let ok_mov = film(
+    fn(root) {
+      root.box(fn(b) {
+        b.w(64.0) |> ignore
+        b.h(64.0) |> ignore
+        b.ground(p3_red) |> ignore
+      }) |> ignore
+    },
+    script="wait 50",
+    out=mp4_path,
+    last=last_png,
+    w=64.0,
+    h=64.0,
+    scale=1.0,
+    fps=30,
+    scrolls_held=false,
+    p3=true,
+  )
+  p3_film_assert(ok_mov, "film(..., p3=true) must succeed")
+  let mp4_bytes = read_file_bytes(mp4_path).unwrap_or(Bytes::new(0))
+  p3_film_assert(mp4_bytes.length() > 100, "P3 film MP4 must be non-empty")
+  let last_bytes = read_file_bytes(last_png).unwrap_or(Bytes::new(0))
+  p3_film_assert(last_bytes.length() > 100, "P3 film last PNG must be non-empty")
+  p3_film_assert(png_contains_ascii(last_bytes, "iCCP"), "P3 film last PNG must carry Display P3 iCCP profile")
+  let _ = remove_file(mp4_path)
+  let _ = remove_file(last_png)
+
+  // Empirical Color Emoji comparison: render 🍎 in P3 OFF vs P3 ON and log peak chromatic pixel.
+  let emoji_tree = fn(root : view::View) {
+    root.ground(0xFFFFFFFFL) |> ignore
+    root.box(fn(b) {
+      b.over_xy(8.0, 8.0).width(Some(48.0)).height(Some(48.0)).words("🍎", look=view::WordsLook::of(36.0)) |> ignore
+    }) |> ignore
+  }
+  let prev_init = hostapi::host()
+  hostapi::set_host(offscreen_native_host(prev_init))
+  let _ = init_offscreen(64.0, 64.0, 1.0)
+  hostapi::set_host(prev_init)
+
+  host::set_offscreen_gamut(Some(false))
+  let te_off = native_tester(emoji_tree, 64.0, 64.0, 1.0, None, false, 0, false, false, 0.0)
+  te_off.frame(ms=16.0)
+  let px_e_off = read_scene_rgba(te_off.scene(), 64, 64, 1.0, 1.0, 1.0, 1.0)
+  te_off.dispose()
+
+  host::set_offscreen_gamut(Some(true))
+  let te_on = native_tester(emoji_tree, 64.0, 64.0, 1.0, None, false, 0, false, false, 0.0, p3=true)
+  te_on.frame(ms=16.0)
+  let px_e_on = read_scene_rgba(te_on.scene(), 64, 64, 1.0, 1.0, 1.0, 1.0)
+  host::set_offscreen_gamut(None)
+  te_on.dispose()
+
+  let mut best_x = 0
+  let mut best_y = 0
+  let mut best_chroma = -1
+  for y in 0..<64 {
+    for x in 0..<64 {
+      let (r, g, b, _) = pixel_at(px_e_off, 64, x, y)
+      let ch = r - g
+      if ch > best_chroma {
+        best_chroma = ch
+        best_x = x
+        best_y = y
+      }
+    }
+  }
+  p3_film_assert(best_chroma > 80, "expected chromatic red Emoji pixel, got chroma=\{best_chroma}")
+  let (er0, eg0, eb0, _) = pixel_at(px_e_off, 64, best_x, best_y)
+  let (er1, eg1, eb1, _) = pixel_at(px_e_on, 64, best_x, best_y)
+  let (cr1, cg1, cb1) = p3_8_to_srgb_8(er1, eg1, eb1)
+  // Color Emoji bitmaps in Apple Color Emoji are sRGB: converting the P3-rendered Emoji back to sRGB
+  // must match the sRGB-rendered Emoji within <= 3 LSB (without sRGB->P3 conversion, G drifts by ~51 LSB).
+  p3_film_assert(
+    abs_i(cr1 - er0) <= 3 && abs_i(cg1 - eg0) <= 3 && abs_i(cb1 - eb0) <= 3,
+    "Color Emoji P3->sRGB parity failed at (\{best_x},\{best_y}): OFF=(\{er0},\{eg0},\{eb0}) ON_p3=(\{er1},\{eg1},\{eb1}) -> sRGB=(\{cr1},\{cg1},\{cb1})",
+  )
+}
+
+test "film: picture(p3=true) clears with Display P3 theme.bg and syncs scene.frame_p3 gamut" {
+  if !is_supported() {
+    return
+  }
+  let supports_p3 = host_supports_offscreen_p3()
+  let p3_red = color::pack_p3(color::P3a::new(1.0, 0.0, 0.0))
+  let srgb_red = 0xFF0000FFL
+  let empty_tree = fn(_root : view::View) { () }
+
+  // 1. P3 theme.bg in picture(..., p3=true) clears to full Display P3 red (255,0,0) on P3 hosts (or sRGB fallback on non-P3 hosts).
+  let png_p3_bg = match picture_bytes(
+    empty_tree,
+    w=16.0,
+    h=16.0,
+    scale=1.0,
+    p3=true,
+    scrolls_held=false,
+    theme=fn() -> ui::Theme { { ..ui::Theme::light(), bg: p3_red } },
+  ) {
+    Some(b) => b
+    None => {
+      p3_film_assert(false, "picture_bytes(p3=true, p3_red bg) returned None")
+      Bytes::new(0)
+    }
+  }
+  let (w1, h1, px1) = match pixels::decode_png(png_p3_bg) {
+    Some(v) => v
+    None => {
+      p3_film_assert(false, "decode_png failed for p3_red theme.bg")
+      (0, 0, FixedArray::make(0, (0).to_byte()))
+    }
+  }
+  p3_film_assert(w1 == 16 && h1 == 16, "unexpected png size \{w1}x\{h1}")
+  let (r1, g1, b1, _) = pixel_at(px1, w1, 8, 8)
+  if supports_p3 {
+    p3_film_assert(r1 == 255 && g1 == 0 && b1 == 0, "P3 theme.bg clear must be (255,0,0), got (\{r1},\{g1},\{b1})")
+  } else {
+    let fb_r = ((p3_red >> 24) & 0xFFL).to_int()
+    let fb_g = ((p3_red >> 16) & 0xFFL).to_int()
+    let fb_b = ((p3_red >> 8) & 0xFFL).to_int()
+    p3_film_assert(
+      r1 == fb_r && g1 == fb_g && b1 == fb_b,
+      "non-P3 host P3 theme.bg clear must fall back to low-32 sRGB (\{fb_r},\{fb_g},\{fb_b}), got (\{r1},\{g1},\{b1})",
+    )
+  }
+
+  // 2. sRGB theme.bg in picture(..., p3=true) converts to Display P3 (~(234,51,35)) on P3 hosts, or stays (255,0,0) on non-P3 hosts.
+  let png_srgb_bg = match picture_bytes(
+    empty_tree,
+    w=16.0,
+    h=16.0,
+    scale=1.0,
+    p3=true,
+    scrolls_held=false,
+    theme=fn() -> ui::Theme { { ..ui::Theme::light(), bg: srgb_red } },
+  ) {
+    Some(b) => b
+    None => {
+      p3_film_assert(false, "picture_bytes(p3=true, srgb_red bg) returned None")
+      Bytes::new(0)
+    }
+  }
+  let (w2, h2, px2) = match pixels::decode_png(png_srgb_bg) {
+    Some(v) => v
+    None => {
+      p3_film_assert(false, "decode_png failed for srgb_red theme.bg")
+      (0, 0, FixedArray::make(0, (0).to_byte()))
+    }
+  }
+  p3_film_assert(w2 == 16 && h2 == 16, "unexpected png size \{w2}x\{h2}")
+  let (r2, g2, b2, _) = pixel_at(px2, w2, 8, 8)
+  if supports_p3 {
+    p3_film_assert(
+      abs_i(r2 - 234) <= 2 && abs_i(g2 - 51) <= 2 && abs_i(b2 - 35) <= 2,
+      "sRGB theme.bg clear in P3 must be ~(234,51,35), got (\{r2},\{g2},\{b2})",
+    )
+  } else {
+    p3_film_assert(!png_contains_ascii(png_srgb_bg, "iCCP"), "non-P3 host sRGB theme.bg PNG must omit Display P3 iCCP")
+    p3_film_assert(r2 == 255 && g2 == 0 && b2 == 0, "non-P3 host sRGB theme.bg clear must stay (255,0,0), got (\{r2},\{g2},\{b2})")
+  }
+
+  // 3. Tree overriding gamut back to sRGB inside picture(..., p3=true) must sync offscreen gamut to scene.frame_p3=false.
+  let png_downgrade = match picture_bytes(
+    fn(_root) { let _ = hostapi::set_color_gamut(hostapi::ColorGamut::Srgb) },
+    w=16.0,
+    h=16.0,
+    scale=1.0,
+    p3=true,
+    scrolls_held=false,
+    theme=fn() -> ui::Theme { { ..ui::Theme::light(), bg: srgb_red } },
+  ) {
+    Some(b) => b
+    None => {
+      p3_film_assert(false, "picture_bytes(p3=true, tree downgrade to sRGB) returned None")
+      Bytes::new(0)
+    }
+  }
+  p3_film_assert(!png_contains_ascii(png_downgrade, "iCCP"), "downgraded sRGB PNG must not carry Display P3 iCCP")
+  let (w3, h3, px3) = match pixels::decode_png(png_downgrade) {
+    Some(v) => v
+    None => {
+      p3_film_assert(false, "decode_png failed for downgraded sRGB theme.bg")
+      (0, 0, FixedArray::make(0, (0).to_byte()))
+    }
+  }
+  let (r3, g3, b3, _) = pixel_at(px3, w3, 8, 8)
+  p3_film_assert(r3 == 255 && g3 == 0 && b3 == 0, "downgraded sRGB theme.bg clear must be (255,0,0), got (\{r3},\{g3},\{b3})")
+}
+
+fn mp4_colr_primaries(data : Bytes) -> Int {
+  let n = data.length()
+  let mut i = 0
+  while i + 6 <= n {
+    // ISO BMFF colr box payload: 'nclx' or 'nclc' followed by big-endian uint16 colour_primaries
+    if data[i].to_int() == 110 && data[i + 1].to_int() == 99 && data[i + 2].to_int() == 108 &&
+    (data[i + 3].to_int() == 120 || data[i + 3].to_int() == 99) {
+      return (data[i + 4].to_int() << 8) | data[i + 5].to_int()
+    }
+    i += 1
+  }
+  -1
+}
+
+test "film: film(p3=true) syncs film_open to effective gamut and redraws on dynamic Srgb switch" {
+  if !is_supported() || !host_supports_offscreen_p3() {
+    return
+  }
+  // 1. Tree downgrades to Srgb during mount -> film_open must receive sRGB (primaries=1, not P3_D65=12) and last PNG omits iCCP.
+  let mp4_down = film_test_tmp("invar_p3_film_down_\{process_id()}.mp4")
+  let png_down = film_test_tmp("invar_p3_film_down_\{process_id()}.png")
+  let ok_down = film(
+    fn(root) {
+      let _ = hostapi::set_color_gamut(hostapi::ColorGamut::Srgb)
+      root.box(fn(b) {
+        b.w(32.0) |> ignore
+        b.h(32.0) |> ignore
+        b.ground(0x808080FFL) |> ignore
+      }) |> ignore
+    },
+    script="wait 40",
+    out=mp4_down,
+    last=png_down,
+    w=32.0,
+    h=32.0,
+    scale=1.0,
+    fps=30,
+    scrolls_held=false,
+    p3=true,
+  )
+  p3_film_assert(ok_down, "film(p3=true) with mount Srgb downgrade must succeed")
+  let mp4_down_bytes = read_file_bytes(mp4_down).unwrap_or(Bytes::new(0))
+  let png_down_bytes = read_file_bytes(png_down).unwrap_or(Bytes::new(0))
+  p3_film_assert(mp4_down_bytes.length() > 100 && png_down_bytes.length() > 100, "downgraded film outputs non-empty")
+  let prim_down = mp4_colr_primaries(mp4_down_bytes)
+  p3_film_assert(prim_down == 1, "downgraded sRGB film MP4 must write BT.709 primaries (1), not P3_D65 (12), got \{prim_down}")
+  p3_film_assert(!png_contains_ascii(png_down_bytes, "iCCP"), "downgraded film last PNG must omit Display P3 iCCP")
+  let _ = remove_file(mp4_down)
+  let _ = remove_file(png_down)
+
+  // 2. Neutral gray scene (identical instance floats & clear RGB in both P3 and sRGB) toggled from P3 -> Srgb mid-film:
+  //    film_open starts with P3_D65 (12), and `same` dedup MUST NOT swallow the gamut-transition frame!
+  let mp4_dyn = film_test_tmp("invar_p3_film_dyn_\{process_id()}.mp4")
+  let png_dyn = film_test_tmp("invar_p3_film_dyn_\{process_id()}.png")
+  let ok_dyn = film(
+    fn(root) {
+      root.box(fn(b) {
+        b.w(32.0) |> ignore
+        b.h(32.0) |> ignore
+        b.ground(0x808080FFL) |> ignore
+        b.on_press(fn() { let _ = hostapi::set_color_gamut(hostapi::ColorGamut::Srgb) }) |> ignore
+      }) |> ignore
+    },
+    script="wait 40\ntapxy 16 16\nwait 40",
+    out=mp4_dyn,
+    last=png_dyn,
+    w=32.0,
+    h=32.0,
+    scale=1.0,
+    fps=30,
+    scrolls_held=false,
+    p3=true,
+  )
+  p3_film_assert(ok_dyn, "film(p3=true) dynamic switch to Srgb must succeed")
+  let mp4_dyn_bytes = read_file_bytes(mp4_dyn).unwrap_or(Bytes::new(0))
+  let prim_dyn = mp4_colr_primaries(mp4_dyn_bytes)
+  p3_film_assert(prim_dyn == 12, "P3-initial film MP4 must write P3_D65 primaries (12), got \{prim_dyn}")
+  p3_film_assert(film_frames_drawn.v >= 2, "dynamic P3->Srgb switch with identical neutral instances must not be swallowed by same dedup (drawn=\{film_frames_drawn.v})")
+  let png_dyn_bytes = read_file_bytes(png_dyn).unwrap_or(Bytes::new(0))
+  p3_film_assert(!png_contains_ascii(png_dyn_bytes, "iCCP"), "last PNG after dynamic Srgb switch must omit Display P3 iCCP")
+  let _ = remove_file(mp4_dyn)
+  let _ = remove_file(png_dyn)
+
+  // 3. Non-gray sRGB red (0xFF0000FFL) + P3 red switched from P3 -> Srgb mid-film:
+  //    track keeps P3_D65 (12), sRGB frames convert to track gamut inside apple_film.m, and last PNG stays sRGB (255,0,0) without iCCP.
+  let p3_red = color::pack_p3(color::P3a::new(1.0, 0.0, 0.0))
+  let mp4_red = film_test_tmp("invar_p3_film_dyn_red_\{process_id()}.mp4")
+  let png_red = film_test_tmp("invar_p3_film_dyn_red_\{process_id()}.png")
+  let ok_red = film(
+    fn(root) {
+      root.box(fn(r) {
+        r.row(true) |> ignore
+        r.box(fn(b) {
+          b.w(32.0) |> ignore
+          b.h(32.0) |> ignore
+          b.ground(0xFF0000FFL) |> ignore
+          b.on_press(fn() { let _ = hostapi::set_color_gamut(hostapi::ColorGamut::Srgb) }) |> ignore
+        }) |> ignore
+        r.box(fn(b) {
+          b.w(32.0) |> ignore
+          b.h(32.0) |> ignore
+          b.ground(p3_red) |> ignore
+        }) |> ignore
+      }) |> ignore
+    },
+    script="wait 40\ntapxy 16 16\nwait 40",
+    out=mp4_red,
+    last=png_red,
+    w=64.0,
+    h=32.0,
+    scale=1.0,
+    fps=30,
+    scrolls_held=false,
+    p3=true,
+  )
+  p3_film_assert(ok_red, "film(p3=true) dynamic sRGB red switch must succeed")
+  let mp4_red_bytes = read_file_bytes(mp4_red).unwrap_or(Bytes::new(0))
+  p3_film_assert(mp4_colr_primaries(mp4_red_bytes) == 12, "P3-initial red film MP4 must write P3_D65 primaries (12)")
+  let png_red_bytes = read_file_bytes(png_red).unwrap_or(Bytes::new(0))
+  p3_film_assert(!png_contains_ascii(png_red_bytes, "iCCP"), "last PNG after dynamic red switch must omit Display P3 iCCP")
+  let (wr, hr, pxr) = match pixels::decode_png(png_red_bytes) {
+    Some(v) => v
+    None => {
+      p3_film_assert(false, "decode_png failed for dynamic red last PNG")
+      (0, 0, FixedArray::make(0, (0).to_byte()))
+    }
+  }
+  p3_film_assert(wr == 64 && hr == 32, "unexpected dynamic red last PNG size \{wr}x\{hr}")
+  let (rr, rg, rb, _) = pixel_at(pxr, wr, 16, 16)
+  p3_film_assert(rr == 255 && rg == 0 && rb == 0, "last PNG sRGB red after switch must be (255,0,0), got (\{rr},\{rg},\{rb})")
+  let _ = remove_file(mp4_red)
+  let _ = remove_file(png_red)
+}

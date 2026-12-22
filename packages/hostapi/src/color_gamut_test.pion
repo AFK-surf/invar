@@ -18,6 +18,7 @@ test "Host::noop defaults to Srgb and rejects DisplayP3" {
 
 test "hostapi set_color_gamut is default-off and resets on set_host" {
   let active = collections::cell(0)
+  let frames = collections::cell(0)
   let h = Host::noop()
   h.set_color_gamut = Some(fn(code : Int) -> Bool {
     if code == 0 || code == 1 {
@@ -28,14 +29,21 @@ test "hostapi set_color_gamut is default-off and resets on set_host" {
     }
   })
   h.surface_gamut = Some(fn() -> Int { active.v })
+  h.request_frame = fn() { frames.v = frames.v + 1 }
   set_host(h)
   // Even with a P3-capable host installed, default is Srgb until opted in.
   debug_assert(surface_gamut() == ColorGamut::Srgb, "default surface_gamut is Srgb before opt-in")
+  debug_assert(frames.v == 0, "no frame requested before opt-in")
   debug_assert(set_color_gamut(ColorGamut::DisplayP3), "P3-capable host accepts DisplayP3")
   debug_assert(surface_gamut() == ColorGamut::DisplayP3, "surface_gamut reports DisplayP3 after opt-in")
+  debug_assert(frames.v == 1, "switching Srgb -> DisplayP3 requests a redraw frame")
+  debug_assert(set_color_gamut(ColorGamut::DisplayP3), "redundant DisplayP3 call accepted")
+  debug_assert(frames.v == 1, "unchanged gamut must not request redundant redraw frame")
   debug_assert(set_color_gamut(ColorGamut::Srgb), "host accepts switching back to Srgb")
   debug_assert(surface_gamut() == ColorGamut::Srgb, "surface_gamut reports Srgb after switch back")
+  debug_assert(frames.v == 2, "switching DisplayP3 -> Srgb requests a redraw frame")
   debug_assert(set_color_gamut(ColorGamut::DisplayP3), "re-opt into DisplayP3")
+  debug_assert(frames.v == 3, "re-opting into DisplayP3 requests a redraw frame")
   // Installing a fresh host resets requested gamut to Srgb.
   set_host(Host::noop())
   debug_assert(surface_gamut() == ColorGamut::Srgb, "set_host resets gamut to Srgb")
@@ -64,7 +72,7 @@ test "hostapi set_color_gamut registers preference before any P3 display is acti
   set_host(Host::noop())
 }
 
-test "NavBar::to_json masks tagged Display P3 colors to low 32-bit unsigned sRGB fallback" {
+test "NavBar::to_json masks tagged Display P3 colors to low 32-bit unsigned sRGB fallback and gates *_p3 on P3 opt-in" {
   // Construct a tagged P3 Int64 (bit 62 set + 10-bit P3 channels + 0x00A86BFF low32 fallback).
   let p3_tagged = 0x4000000000000000L | (123L << 52) | (765L << 42) | (421L << 32) | 0x00A86BFFL
   let p3_chosen = 0x4000000000000000L | (1023L << 52) | (0L << 42) | (0L << 32) | 0xFF0000CCL
@@ -78,11 +86,44 @@ test "NavBar::to_json masks tagged Display P3 colors to low 32-bit unsigned sRGB
     bare: false,
     title: "",
   }
-  let js = bar.to_json()
   let want_ink = (0x00A86BFFL).to_string()
   let want_chosen = (0xFF0000CCL).to_string()
-  debug_assert(js.contains("\"ink\":" + want_ink), "NavBar JSON ink must be exact low-32-bit fallback: " + js)
-  debug_assert(js.contains("\"chosen_ink\":" + want_chosen), "NavBar JSON chosen_ink must preserve alpha & low-32-bit fallback: " + js)
+
+  // Default OFF: must NOT emit ink_p3 / chosen_ink_p3, only low-32-bit sRGB fallback.
+  let sent : Array[String] = []
+  let h = Host::noop()
+  h.set_color_gamut = Some(fn(code : Int) -> Bool { code == 0 || code == 1 })
+  h.surface_gamut = Some(fn() -> Int { 1 })
+  h.nv_bar = fn(spec : String) -> Int {
+    sent.push(spec)
+    1
+  }
+  set_host(h)
+  debug_assert(!color_gamut_requested(), "default OFF: color_gamut_requested is false")
+  let js_off = bar.to_json()
+  debug_assert(js_off.contains("\"ink\":" + want_ink), "NavBar JSON ink must be exact low-32-bit fallback: " + js_off)
+  debug_assert(js_off.contains("\"chosen_ink\":" + want_chosen), "NavBar JSON chosen_ink must preserve alpha & low-32-bit fallback: " + js_off)
+  debug_assert(!js_off.contains("\"ink_p3\""), "default OFF NavBar JSON must NOT emit ink_p3: " + js_off)
+  debug_assert(!js_off.contains("\"chosen_ink_p3\""), "default OFF NavBar JSON must NOT emit chosen_ink_p3: " + js_off)
+  debug_assert(nav_bar(bar), "nav_bar sends spec when OFF")
+  debug_assert(sent.length() == 1 && !sent[0].contains("\"ink_p3\""), "nav_bar OFF spec omits ink_p3")
+
+  // Opt into Display P3: must emit ink_p3 / chosen_ink_p3 and invalidate nav_said cache so nav_bar re-sends.
+  debug_assert(set_color_gamut(ColorGamut::DisplayP3), "enable DisplayP3")
+  debug_assert(color_gamut_requested(), "ON: color_gamut_requested is true")
+  let js_on = bar.to_json()
+  debug_assert(js_on.contains("\"ink\":" + want_ink), "ON NavBar JSON keeps low-32-bit ink: " + js_on)
+  debug_assert(js_on.contains("\"chosen_ink\":" + want_chosen), "ON NavBar JSON keeps low-32-bit chosen_ink: " + js_on)
+  debug_assert(js_on.contains("\"ink_p3\":["), "ON NavBar JSON must emit optional ink_p3: " + js_on)
+  debug_assert(js_on.contains("\"chosen_ink_p3\":[1,0,0,"), "ON NavBar JSON must emit optional chosen_ink_p3: " + js_on)
+  debug_assert(nav_bar(bar), "nav_bar re-sends spec after gamut toggle")
+  debug_assert(sent.length() == 2 && sent[1].contains("\"ink_p3\":["), "nav_bar ON spec includes ink_p3")
+
+  // Switch back to Srgb: cache invalidated again, P3 fields omitted again.
+  debug_assert(set_color_gamut(ColorGamut::Srgb), "revert to Srgb")
+  debug_assert(nav_bar(bar), "nav_bar re-sends spec after reverting to Srgb")
+  debug_assert(sent.length() == 3 && !sent[2].contains("\"ink_p3\""), "nav_bar reverted spec omits ink_p3")
+  set_host(Host::noop())
 }
 
 test "hostapi set_color_gamut keeps P3 cache when host rejects revert to Srgb" {

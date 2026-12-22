@@ -39,6 +39,7 @@ int32_t mb_render_spin_ready(const float *inst, int32_t count);
 @property(nonatomic) int64_t drawn;
 @property(nonatomic) uint64_t epoch;
 @property(nonatomic) int32_t pw, ph;
+@property(nonatomic) int gamut_p3;
 @property(nonatomic) double period;
 @property(nonatomic) int clockwise;
 @end
@@ -59,6 +60,7 @@ typedef struct {
   int64_t hash;
   uint64_t epoch;
   int32_t pw, ph;
+  int gamut_p3;
   CGImageRef image;
 } MBSpinPic;
 
@@ -86,17 +88,19 @@ static uint64_t mb_spin_epoch_of(const float *inst, int32_t count) {
   return 0;
 }
 
-// The picture of what `hash` names (drawn with the atlases at `epoch`), `pw` by `ph`, in colour space `cs`: kept, else
-// drawn (and kept, the least recently
-// used let go of). +1 retained, NULL where it could not be drawn.
+// The picture of what `hash` names (drawn with the atlases at `epoch` and gamut `gamut_p3`), `pw` by `ph`,
+// in colour space `cs`: kept, else drawn (and kept, the least recently used let go of).
+// Cross-gamut (sRGB vs Display P3) never reuses or retags cached pixels; it re-renders in the target gamut.
+// +1 retained, NULL where it could not be drawn.
 static CGImageRef mb_spin_picture(int64_t hash, uint64_t epoch, int32_t pw, int32_t ph, double scale, const float *inst,
-                                  int32_t count, CGColorSpaceRef cs) {
+                                  int32_t count, CGColorSpaceRef cs, int gamut_p3) {
+  gamut_p3 = gamut_p3 ? 1 : 0;
   for (int i = 0; i < mb_spin_npics; i++) {
     MBSpinPic p = mb_spin_pics[i];
-    if (p.hash != hash || p.epoch != epoch || p.pw != pw || p.ph != ph) continue;
+    if (p.hash != hash || p.epoch != epoch || p.pw != pw || p.ph != ph || p.gamut_p3 != gamut_p3) continue;
     // (most recently used first)
     memmove(&mb_spin_pics[1], &mb_spin_pics[0], (size_t)i * sizeof(MBSpinPic));
-    // (the window's colour space since changed, a screen of another: the same pixels, tagged anew)
+    // (same gamut on a screen with another display profile: the same pixels, tagged anew)
     if (cs && !CFEqual(CGImageGetColorSpace(p.image), cs)) {
       CGImageRef re = CGImageCreateCopyWithColorSpace(p.image, cs);
       if (re) {
@@ -120,7 +124,7 @@ static CGImageRef mb_spin_picture(int64_t hash, uint64_t epoch, int32_t pw, int3
   mb_spin_drawn++;
   CGDataProviderRef dp = CGDataProviderCreateWithCFData(data);
   CFRelease(data);
-  CGColorSpaceRef own = cs ? NULL : CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+  CGColorSpaceRef own = cs ? NULL : CGColorSpaceCreateWithName(gamut_p3 ? kCGColorSpaceDisplayP3 : kCGColorSpaceSRGB);
   CGImageRef img = dp ? CGImageCreate((size_t)pw, (size_t)ph, 8, 32, bpr, cs ? cs : own,
                                       kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little, dp, NULL, false,
                                       kCGRenderingIntentDefault)
@@ -130,7 +134,7 @@ static CGImageRef mb_spin_picture(int64_t hash, uint64_t epoch, int32_t pw, int3
   if (!img) return NULL;
   if (mb_spin_npics == MB_SPIN_KEPT) CGImageRelease(mb_spin_pics[--mb_spin_npics].image);
   memmove(&mb_spin_pics[1], &mb_spin_pics[0], (size_t)mb_spin_npics * sizeof(MBSpinPic));
-  mb_spin_pics[0] = (MBSpinPic){hash, epoch, pw, ph, CGImageRetain(img)};
+  mb_spin_pics[0] = (MBSpinPic){hash, epoch, pw, ph, gamut_p3, CGImageRetain(img)};
   mb_spin_npics++;
   return img;
 }
@@ -246,7 +250,8 @@ static int mb_spin_fallback(MBSpinSet *set, NSNumber *key) {
 // Mark `key` shown this frame (geo: x y w h of its picture, px py its pivot, cx0 cy0 cx1 cy1 its clip, all in the
 // window's points; period ms; scale), its picture of `count` instances: whether it is (else the app draws it).
 static int mb_spin_put(MBSpinSet *set, int32_t key, int64_t hash, const double *geo, int clockwise, const float *inst,
-                       int32_t count, CGColorSpaceRef cs) {
+                       int32_t count, CGColorSpaceRef cs, int gamut_p3) {
+  gamut_p3 = gamut_p3 ? 1 : 0;
   NSNumber *k = @(key);
   if (!geo || !inst || count <= 0 || !set) return mb_spin_fallback(set, k);
   double x = geo[0], y = geo[1], w = geo[2], h = geo[3], px = geo[4], py = geo[5];
@@ -259,11 +264,11 @@ static int mb_spin_put(MBSpinSet *set, int32_t key, int64_t hash, const double *
   if (!mb_render_spin_ready(inst, count)) return mb_spin_fallback(set, k);
   CGImageRef img = NULL;
   uint64_t epoch = mb_spin_epoch_of(inst, count);
-  // (drawn anew where what it draws, the atlases it read, or the colour space of the screen it is on changed)
+  // (drawn anew where what it draws, the atlases it read, the gamut, or the colour space of the screen it is on changed)
   CGImageRef shown = m ? (__bridge CGImageRef)m.turn.contents : NULL;
   int recolour = cs && shown && !CFEqual(CGImageGetColorSpace(shown), cs);
-  if (!m || m.drawn != hash || m.epoch != epoch || m.pw != pw || m.ph != ph || recolour) {
-    img = mb_spin_picture(hash, epoch, pw, ph, scale, inst, count, cs);
+  if (!m || m.drawn != hash || m.epoch != epoch || m.pw != pw || m.ph != ph || m.gamut_p3 != gamut_p3 || recolour) {
+    img = mb_spin_picture(hash, epoch, pw, ph, scale, inst, count, cs, gamut_p3);
     if (!img) return mb_spin_fallback(set, k);
   }
   BOOL fresh = !m;
@@ -308,6 +313,7 @@ static int mb_spin_put(MBSpinSet *set, int32_t key, int64_t hash, const double *
     m.epoch = epoch;
     m.pw = pw;
     m.ph = ph;
+    m.gamut_p3 = gamut_p3;
     CGImageRelease(img);
   }
   if (scaleChanged) m.turn.contentsScale = scale;

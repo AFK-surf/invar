@@ -1233,6 +1233,36 @@ static NSInteger view_screen_hz(MBView *v, NSInteger *raw, int *low) {
 
 static NSInteger view_screen_max_hz(MBView *v) { return view_screen_hz(v, NULL, NULL); }
 
+static int mac_screen_supports_p3(NSScreen *s) {
+  if (!s) s = [NSScreen mainScreen];
+  return (s && [s canRepresentDisplayGamut:NSDisplayGamutP3]) ? 1 : 0;
+}
+
+void mb_host_request_frame(void);
+
+static void mac_sync_window_gamut_for_window(NSWindow *w) {
+  int changed = 0;
+  if (w) {
+    MBWinSlot *slot = slot_of_window(w);
+    int wid = (slot && slot.view) ? slot.view.wid : ((the_view && the_view.window == w) ? 0 : -1);
+    if (wid >= 0) changed = mb_render_set_window_screen_p3(wid, mac_screen_supports_p3(w.screen));
+  } else {
+    if (win_slot_mirror_complete()) {
+      for (int k = 0; k <= win_slot_max_wid; k++) {
+        MBView *v = win_slot_by_wid[k].view;
+        if (v) changed |= mb_render_set_window_screen_p3(v.wid, mac_screen_supports_p3(v.window.screen));
+      }
+    } else {
+      for (NSNumber *k in win_slots) {
+        MBView *v = win_slots[k].view;
+        if (v) changed |= mb_render_set_window_screen_p3(v.wid, mac_screen_supports_p3(v.window.screen));
+      }
+    }
+    if (the_view) changed |= mb_render_set_window_screen_p3(0, mac_screen_supports_p3(the_view.window.screen));
+  }
+  if (changed) mb_host_request_frame();
+}
+
 static void invalidate_screen_max_hz_for_window(NSWindow *w) {
   if (w) {
     MBWinSlot *slot = slot_of_window(w);
@@ -1439,6 +1469,7 @@ static void arm_standalone_link_watchdog(MBView *v, double min_delay_ms) {
 - (CALayer *)makeBackingLayer {
   CAMetalLayer *l = [CAMetalLayer layer];
   // (its window's drawing given it, whichever window is in place as it is made: win_open)
+  mb_render_set_window_screen_p3(self.wid, mac_screen_supports_p3(self.window.screen));
   mb_render_use(self.wid);
   mb_render_init(l);
   mb_render_use(win_active);
@@ -5187,11 +5218,13 @@ static int win_open_overlay(NSDictionary *spec) {
                                                                             (void)n;
                                                                             if (seen) seen.cachedScreenMaxHz = -1;
                                                                             invalidate_screen_max_hz_for_window(weak_win);
+                                                                            mac_sync_window_gamut_for_window(weak_win);
                                                                           }]];
   v.held = YES;
   p.alphaValue = 0;
   p.ignoresMouseEvents = YES;
   mb_apple_overlay_order_panel(p, frame, belowWin);
+  mac_sync_window_gamut_for_window(p);
   request_held_frame(v);
   return wid;
 }
@@ -5453,6 +5486,7 @@ static int win_open(NSString *what) {
                                                                             (void)n;
                                                                             if (seen) seen.cachedScreenMaxHz = -1;
                                                                             invalidate_screen_max_hz_for_window(weak_win);
+                                                                            mac_sync_window_gamut_for_window(weak_win);
                                                                           }]];
   // (out of sight till its first frame is drawn, on the screen so that it is drawn at its size and scale there: a
   // frame of the window on its own, as soon as the app has said what it shows, the run's frames not waited for; never
@@ -5461,6 +5495,7 @@ static int win_open(NSString *what) {
   w.alphaValue = 0;
   w.ignoresMouseEvents = YES;
   [w orderFront:nil];
+  mac_sync_window_gamut_for_window(w);
   [w makeFirstResponder:v];
   request_held_frame(v);
   return wid;
@@ -5894,6 +5929,7 @@ static void clear_stale_sleep_if_active(NSWindow *w) {
 static void screen_changed(NSWindow *w) {
   screens_known = -1;
   invalidate_screen_max_hz_for_window(w);
+  mac_sync_window_gamut_for_window(w);
   if (displays_off()) {
     clear_stale_sleep_if_active(w);
     return;
@@ -8187,7 +8223,9 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
                                                   usingBlock:^(NSNotification *n) {
                                                     (void)n;
                                                     invalidate_screen_max_hz_for_window(w);
+                                                    mac_sync_window_gamut_for_window(w);
                                                   }];
+    mac_sync_window_gamut_for_window(w);
     mac_install_screen_parameters_observer();
     mac_install_power_state_observer();
     for (NSNotificationName name in @[ NSApplicationWillResignActiveNotification, NSApplicationWillHideNotification ]) {
@@ -8727,10 +8765,17 @@ int32_t mb_host_spin_layers_put(int32_t key, int64_t hash, const double *geo, in
                                 int32_t count) {
   MBView *v = spin_view();
   if (![NSThread isMainThread] || !v || !v.layer) return 0;
+  int gamut_p3 = mb_host_surface_gamut() ? 1 : 0;
+  if (gamut_p3) {
+    static CGColorSpaceRef p3_cs;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ p3_cs = CGColorSpaceCreateWithName(kCGColorSpaceDisplayP3); });
+    return mb_spin_put(mb_spin_set(win_active, v.layer), key, hash, geo, clockwise, inst, count, p3_cs, 1);
+  }
   // (its picture in the colour space of the screen the window is on: the Metal layer's pixels are that screen's)
   NSScreen *screen = v.window.screen ?: NSScreen.mainScreen;
   return mb_spin_put(mb_spin_set(win_active, v.layer), key, hash, geo, clockwise, inst, count,
-                     screen.colorSpace.CGColorSpace);
+                     screen.colorSpace.CGColorSpace, 0);
 }
 
 void mb_host_spin_layers_end(void) {

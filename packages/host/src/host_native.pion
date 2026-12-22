@@ -212,6 +212,9 @@ extern "C" fn c_face_set_ligatures(face : Int, on : Int) -> Unit = "pion_host_fa
 extern "C" fn c_face_set_fallback(face : Int, fallback : Int) -> Unit = "pion_host_face_set_fallback"
 extern "C" fn c_set_host_autospace(on : Int) -> Unit = "mb_host_set_host_autospace"
 extern "C" fn c_set_win_text_tuning(on : Int) -> Unit = "mb_host_set_win_text_tuning"
+extern "C" fn c_set_color_gamut(code : Int) -> Int = "mb_host_set_color_gamut"
+extern "C" fn c_surface_gamut() -> Int = "mb_host_surface_gamut"
+extern "C" fn c_set_offscreen_gamut(p3 : Int) -> Unit = "mb_render_set_offscreen_gamut"
 extern "C" fn c_local_font_families() -> Ptr = "pion_host_local_font_families"
 extern "C" fn c_local_font_info() -> Ptr = "pion_host_local_font_info"
 extern "C" fn c_atlas_generation() -> Int = "mb_host_atlas_generation"
@@ -1020,6 +1023,25 @@ fn face_set_ligatures(face : Int, on : Bool) -> Unit {
 
 fn set_host_autospace(on : Bool) -> Unit {
   c_set_host_autospace(if on { 1 } else { 0 })
+}
+
+fn set_color_gamut(code : Int) -> Bool {
+  c_set_color_gamut(code) != 0
+}
+
+fn surface_gamut() -> Int {
+  c_surface_gamut()
+}
+
+/// Override offscreen rendering gamut (`Some(true)` = force Display P3, `Some(false)` = force sRGB,
+/// `None` = clear override and follow active window gamut).
+pub fn set_offscreen_gamut(mode : Option[Bool]) -> Unit {
+  let code = match mode {
+    Some(true) => 1
+    Some(false) => 0
+    None => -1
+  }
+  c_set_offscreen_gamut(code)
 }
 
 fn set_win_text_tuning(on : Bool) -> Unit {

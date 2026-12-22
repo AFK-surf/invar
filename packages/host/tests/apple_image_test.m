@@ -28,6 +28,7 @@ static int failed;
 static id<MTLDevice> g_dev;
 static int g_no_device;
 id<MTLDevice> mb_render_device(void) { return g_no_device ? nil : g_dev; }
+int32_t mb_render_color_gamut_requested(void) { return 0; }
 NSString *mb_ns_from_string(moonbit_string_t s) { (void)s; return @""; }
 
 static int told, told_id, told_state;

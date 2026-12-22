@@ -131,6 +131,8 @@ void mb_render_trim(void) {}
 void mb_render_trim_window(void) {}
 int mb_render_gpu_unhealthy(void) { return 0; }
 void mb_render_set_clear(int wid, int on) { (void)wid, (void)on; }
+int mb_render_set_window_screen_p3(int wid, int screen_p3) { (void)wid, (void)screen_p3; return 0; }
+int32_t mb_host_surface_gamut(void) { return 0; }
 void mb_render_set_bands(double top, double bottom, uint32_t ground) { (void)top, (void)bottom, (void)ground; }
 static int g_present_busy;
 int mb_render_adaptive_settling_of(int wid) { (void)wid; return 0; }

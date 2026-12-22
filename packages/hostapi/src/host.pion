@@ -1342,12 +1342,25 @@ pub fn window_backdrop_supported() -> Bool {
 /// is actively rendering in Display P3. Hosts without a gamut hook accept only `Srgb`.
 pub fn set_color_gamut(gamut : ColorGamut) -> Bool {
   let epoch = host_caches.color_gamut_epoch
+  let prev = host_caches.color_gamut_requested
   let took = current.v.set_color_gamut(gamut)
   if took && host_caches.color_gamut_epoch == epoch {
     host_caches.color_gamut_requested = gamut.to_code()
     host_caches.color_gamut_epoch += 1
+    if host_caches.color_gamut_requested != prev {
+      nav_said.v = Option::None
+      (current.v.request_frame)()
+    }
   }
   took
+}
+
+///|
+/// Whether the application has opted into Display P3 via `set_color_gamut(ColorGamut::DisplayP3)`.
+/// Default `false`; gates native platform views (e.g. WKWebView background, iOS NavBar) so default-OFF
+/// apps never emit or apply Display P3 colors.
+pub fn color_gamut_requested() -> Bool {
+  host_caches.color_gamut_requested != 0
 }
 
 ///|
@@ -1364,6 +1377,9 @@ pub fn surface_gamut() -> ColorGamut {
 ///|
 /// Reset requested color gamut state back to `ColorGamut::Srgb` (for test harness `reset_globals()`).
 pub fn reset_color_gamut() -> Unit {
+  if host_caches.color_gamut_requested != 0 {
+    nav_said.v = Option::None
+  }
   host_caches.color_gamut_requested = 0
   host_caches.color_gamut_epoch += 1
 }

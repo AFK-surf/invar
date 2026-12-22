@@ -10,6 +10,7 @@
 
 static id<MTLDevice> test_device;
 id<MTLDevice> mb_render_device(void) { return test_device; }
+int32_t mb_render_color_gamut_requested(void) { return 0; }
 void mb_render_set_stream(int32_t sid, id<MTLTexture> tex, int32_t w, int32_t h) {
   (void)sid; (void)tex; (void)w; (void)h;
 }
