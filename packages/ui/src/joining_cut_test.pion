@@ -1,0 +1,193 @@
+import "text"
+import "utf16"
+import "view"
+
+fn check_cut_prefix(path : String, words : String) -> Unit {
+  let t = Tester::new(fn(_) {}, w=300.0, h=120.0)
+  let lay = fn(s : String, w : Double, wrap : Bool, keep : Bool) {
+    layout_text(s, 10.0, 400, w, wrap, keep_tabular=keep)
+  }
+  let one = fn(s : String, keep : Bool) { lay(s, 1.0e9, false, keep) }
+  let full = one(words, false)
+  let dots = one("…", false).w
+  let first = utf16::exact_view(words, end=text::next_grapheme(words, 0))
+  let enough = one(first + "…", has_digit(words)).w
+  let rich = Rich::{ ..rc_rich([text::plain(words)], wrap=false), max_lines: 1 }
+  let whole = layout_rich(rich, 1.0e9)
+  let mut last = 0
+  for i in 0..<(full.w.to_int() + 3) {
+    let w = i.to_double()
+    let (value, width) = if path == "rich" {
+      let out = if whole.w <= w + 0.5 { whole } else { layout_rich(cut_rich(rich, whole, w), 1.0e9) }
+      (out.words(), out.w)
+    } else {
+      let out = if path == "plain" {
+        ellipsized(words, full, w, one)
+      } else if full.w <= w + 0.5 {
+        full
+      } else {
+        lines_cut(words, lay(words, w, true, false), w, 1, lay)
+      }
+      debug_assert(out.line_count() == 1, "one line " + out.text())
+      (out.text(), out.w)
+    }
+    let n = utf16::len(value) - (if value == words { 0 } else { 1 })
+    let msg = "\{path} \{words} at \{w}: \{value} width \{width} previous \{last}"
+    debug_assert(n >= last, msg)
+    debug_assert(width <= w + 0.5 || (value == "…" && w < dots), msg)
+    debug_assert(w < enough || n > 0, msg)
+    debug_assert(utf16::exact_view(words, end=n) + (if value == words { "" } else { "…" }) == value, msg)
+    if words == "abcdef" && full.w > w + 0.5 {
+      let mut fit = 0
+      while fit < full.shaped.count() && one(utf16::exact_view(words, end=fit + 1), false).w + dots <= w {
+        fit += 1
+      }
+      debug_assert(n == fit, msg)
+    }
+    last = n
+  }
+  t.dispose()
+}
+
+test "bidi cut: plain keeps a logical prefix" {
+  for s in ["abcdef", "שלום עולם", "مرحبا بالعالم", "المستقبلية", "Total שלום 12", "ﷺ"] {
+    check_cut_prefix("plain", s)
+  }
+}
+
+test "bidi cut: lines keeps a logical prefix" {
+  for s in ["abcdef", "שלום עולם", "مرحبا بالعالم", "المستقبلية", "Total שלום 12", "ﷺ"] {
+    check_cut_prefix("lines", s)
+  }
+}
+
+test "bidi cut: rich keeps a logical prefix" {
+  for s in ["abcdef", "שלום עולם", "مرحبا بالعالم", "المستقبلية", "Total שלום 12", "ﷺ"] {
+    check_cut_prefix("rich", s)
+  }
+}
+
+test "bidi cut: a single joining word on the last allowed line" {
+  let t = Tester::new(fn(_) {}, w=300.0, h=120.0)
+  for words in ["المستقبلية", "مَرْحَبًا"] {
+    let out = layout_words(words, 10.0, 400, 20.0, true, balance=false, line=0.0, spacing=0.0, style=0, max_lines=1)
+    debug_assert(out.w <= 20.5 && out.text() != "…", "wrapped: " + out.text())
+    let rich = Rich::{ ..rc_rich([text::plain(words)]), max_lines: 1 }
+    let (_, rl, _) = view_runs_cut(rich, layout_rich(rich, 20.0), 20.0)
+    debug_assert(rl.w <= 20.5 && rl.words() == out.text(), "wrapped rich: " + rl.words())
+    let n = utf16::len(out.text()) - 1
+    debug_assert(text::graphemes(words).contains(n), "cut inside a grapheme")
+  }
+  t.dispose()
+}
+
+test "bidi cut: a last single letter survives either direction" {
+  let t = Tester::new(fn(_) {}, w=100.0, h=60.0)
+  for word in ["ש", "W", "مَ"] {
+    for rtl in [true, false] {
+      let line = layout_words(word, 10.0, 400, 3.0, true, balance=false, line=0.0, spacing=0.0, style=0, max_lines=1, rtl=rtl)
+      debug_assert(line.text() == word, "single letter " + word)
+    }
+  }
+  t.dispose()
+}
+
+fn check_last_drawing(before : String, rtl : Bool) -> Unit {
+  let t = Tester::new(fn(_) {}, w=100.0, h=80.0)
+  let mark = text::InlineDrawing::{ ..rc_mark(), width: 3.0, height: 4.0 }
+  let runs : Array[text::Run] = []
+  if before != "" { runs.push(text::plain(before)) }
+  runs.push(text::Run::{ ..text::plain(""), drawing: Some(mark) })
+  let rich = Rich::{ ..rc_rich(runs, rtl=rtl), max_lines: runs.length() }
+  let whole = layout_rich(rich, 20.0)
+  let (_, shown, cut) = view_runs_cut(rich, whole, 20.0)
+  debug_assert(!cut && shown.h == whole.h, "drawing lost")
+  t.dispose()
+}
+
+test "bidi cut: RTL does not shorten a drawing" {
+  check_last_drawing("", true)
+}
+
+test "bidi cut: the previous line does not shorten a drawing" {
+  check_last_drawing("ש\n", false)
+}
+
+test "bidi cut: a longer prefix can get narrower" {
+  for word in ["شاش", "شلال"] {
+    let widths = if word == "شاش" { [0.0, 28.0, 26.84, 43.0] } else { [0.0, 28.0, 32.66, 31.4, 40.8] }
+    let room = if word == "شاش" { 27.5 } else { 32.0 }
+    let n = joining_prefix(word, 0, utf16::len(word), fn(k) { k }, fn(k) { Some(widths[k] <= room) })
+    debug_assert(n == Some(utf16::len(word) - 1), word)
+  }
+}
+
+test "bidi cut: a ligature can fit two stops past the first miss" {
+  let widths = [0.0, 31.0, 35.0, 29.0, 42.0]
+  let n = joining_prefix("شلال", 0, 4, fn(k) { k }, fn(k) { Some(widths[k] <= 30.0) })
+  debug_assert(n == Some(3), "expected شلا")
+}
+
+fn check_cut_measure(word : String, w : Double) -> Unit {
+  let t = Tester::new(fn(_) {}, w=120.0, h=60.0)
+  clear_shapes()
+  let measure = fn() {
+    words_measured(word, 10.0, 400, w, true, balance=false, line=0.0, spacing=0.0, style=0, max_lines=1)
+  }
+  let cold = measure()
+  let drawn = layout_words(word, 10.0, 400, w, true, balance=false, line=0.0, spacing=0.0, style=0, max_lines=1)
+  let hot = measure()
+  debug_assert(cold.w == drawn.w && hot.w == drawn.w, "\{word}: cold \{cold.w}, drawn \{drawn.w}, hot \{hot.w}")
+  if word == "W" {
+    debug_assert(drawn.text() == word && drawn.w > w, "single letter")
+  } else {
+    debug_assert(drawn.w <= w + 0.5 && drawn.text() != "…", "prefix: " + drawn.text())
+  }
+  t.dispose()
+}
+
+test "bidi cut: cold and warm widths of one Latin letter" { check_cut_measure("W", 3.0) }
+test "bidi cut: cold and warm widths of Arabic" { check_cut_measure("المستقبلية", 20.0) }
+test "bidi cut: cold and warm widths of Devanagari" { check_cut_measure("कमलवननगर", 20.0) }
+
+test "bidi cut: the audit counts letters inside a shaped word" {
+  let t = Tester::tree(fn(root) {
+    root.box(fn(b) { b.width(40.0).words("المستقبلية", look=view::WordsLook::of(10.0, wrap=false)).allow_ellipsis(true) })
+  }, w=180.0, h=90.0)
+  t.frame()
+  debug_assert(t.squeeze_faults().is_empty(), "readable prefix")
+  t.dispose()
+}
+
+test "bidi cut: a prefix after an inline mark keeps both" {
+  let t = Tester::new(fn(_) {}, w=100.0, h=60.0)
+  let icon = text::Run::{ ..text::plain(""), drawing: Some(rc_mark()) }
+  let r = rc_rich([icon, text::plain("المستقبلية")], wrap=false)
+  let (_, shown, _) = view_runs_cut(r, layout_rich(r, 1.0e9), 25.0)
+  debug_assert(shown.words() == "ال…" && shown.drawing_at(0) is Some(_), shown.words())
+  t.dispose()
+}
+
+test "bidi cut: use the space left for a second word" {
+  let t = Tester::new(fn(_) {}, w=100.0, h=60.0)
+  let s = "مرحبا بالعالم"
+  let lay = fn(s : String, w : Double, wrap : Bool, keep : Bool) {
+    layout_text(s, 10.0, 400, w, wrap, keep_tabular=keep)
+  }
+  let one = fn(s : String, keep : Bool) { lay(s, 1.0e9, false, keep) }
+  let r = rc_rich([text::plain(s)], wrap=false)
+  let (_, rich, _) = view_runs_cut(r, layout_rich(r, 1.0e9), 55.0)
+  for shown in [ellipsized(s, one(s, false), 55.0, one).text(), lines_cut(s, lay(s, 55.0, true, false), 55.0, 1, lay).text(), rich.words()] {
+    debug_assert(shown == "مرحبا بالع…", shown)
+  }
+  t.dispose()
+}
+
+test "bidi cut: ask for a missing joining prefix before layout" {
+  let t = Tester::new(fn(_) {}, w=100.0, h=60.0)
+  let r = rc_rich([text::plain("تجربتنا")], wrap=false)
+  let whole = layout_rich(r, 1.0e9)
+  shape("…", r.size, r.weight) |> ignore
+  debug_assert(!prewarm_cut(r, whole, 20.0, false).is_empty(), "cold prefix")
+  t.dispose()
+}

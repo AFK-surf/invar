@@ -1,5 +1,6 @@
 import "collections"
 import "utf16"
+import "text"
 
 // What the last frame laid out in less room than it needs, as it shows (Tester::squeeze_faults): two things side by
 // side drawn over each other, something cut off by the window's edge, words cut without saying they may be or cut down
@@ -390,6 +391,19 @@ fn Ctx::squeeze_cut_said(self : Ctx, i : Int) -> Bool {
 }
 
 ///|
+/// Count graphemes up to the audit threshold before the marker. One shaped cluster may hold a whole word.
+fn kept_letters(shown : String) -> Int {
+  let end = utf16::len(shown) - 1
+  let mut i = 0
+  let mut kept = 0
+  while i < end && kept < squeeze_kept_chars {
+    i = text::next_grapheme(shown, i)
+    kept += 1
+  }
+  kept
+}
+
+///|
 /// Words on one line cut short with an ellipsis (Ctx::text's, Ctx::rich's): how many characters of them show before it,
 /// and how wide all of them are (said their shortest way: Ctx::text `shorter`); None where they are not cut.
 fn Node::squeeze_kept(self : Node) -> Option[(Int, Double)] {
@@ -401,12 +415,12 @@ fn Node::squeeze_kept(self : Node) -> Option[(Int, Double)] {
     (Some(shown), Some(whole), _, _) if self.kind == kind_text => {
       let need = self.one_line_least_w()
       if shown.text() != whole.text() && shown.text().ends_with("…") && !self.shorter.contains(shown.text()) {
-        Some((shown.shaped.count() - 1, need))
+        Some((kept_letters(shown.text()), need))
       } else {
         Option::None
       }
     }
-    (_, _, Some(_), Some(shown)) if self.kind == kind_rich => Some((shown.prep.starts.length() - 1, self.rl_whole))
+    (_, _, Some(_), Some(shown)) if self.kind == kind_rich => Some((kept_letters(shown.words()), self.rl_whole))
     _ => Option::None
   }
 }
@@ -434,7 +448,7 @@ fn FieldBox::hint_kept(self : FieldBox) -> Option[(Int, Double)] {
   if need <= self.w - self.pad_l - self.pad_r + squeeze_slack {
     return Option::None
   }
-  Some((self.hint_shown().shaped.count() - 1, need))
+  Some((kept_letters(self.hint_shown().text()), need))
 }
 
 ///|

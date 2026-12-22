@@ -1930,8 +1930,11 @@ fn runs_over(r : Rich, lay : RichLayout, w : Double) -> Bool {
 /// Whether a node's words in pieces wrapped and laid out as `lay` come to more lines than they say they are drawn on
 /// (WordsLook's `max_lines`, view_rich's), cut after the last of them so (view_runs_laid), as an old view's paragraph is
 /// (Node::rich_layout's).
-fn runs_past(r : Rich, lay : RichLayout) -> Bool {
-  r.max_lines > 0 && r.wrap && lay.lines.length() > r.max_lines
+fn runs_past(r : Rich, lay : RichLayout, w : Double) -> Bool {
+  let n = lay.lines.length()
+  if !r.wrap || r.max_lines <= 0 { return false }
+  if n != r.max_lines || lay.lines[n - 1].w <= w + 0.5 { return n > r.max_lines }
+  lay.can_split_at(lay.lines[n - 1].start)
 }
 
 ///|
@@ -1955,7 +1958,7 @@ fn view_runs_cut(r : Rich, lay : RichLayout, w : Double) -> (Rich, RichLayout, B
   if runs_over(r, lay, w) {
     let cut_r = cut_rich(Rich::{ ..r, max_lines: 1 }, lay, w)
     (cut_r, layout_rich(cut_r, 1.0e9), true)
-  } else if runs_past(r, lay) {
+  } else if runs_past(r, lay, w) {
     // (wrapped on more lines than it says it is drawn on: cut after its last, as an old view's paragraph is,
     // Node::rich_layout's)
     let cut_r = cut_rich(r, lay, w)
@@ -1991,7 +1994,7 @@ fn view_runs_measure_set(runs : Array[text::Run], look : view::WordsLook, set : 
   let w = if width < 0.0 || !look.wrap { 1.0e9 } else { width }
   let lay = layout_rich(r, w)
   // (on more lines than it says it is drawn on: cut after the last, as it is drawn, view_runs_laid)
-  let lay = if runs_past(r, lay) { layout_rich(cut_rich(r, lay, w), w) } else { lay }
+  let lay = if runs_past(r, lay, w) { layout_rich(cut_rich(r, lay, w), w) } else { lay }
   // (where their first line is, for what lines them up by it: view_baseline.pion)
   view_runs_first_told(lay)
   // (as wide as their widest line, wrapped or not, but wrapped no wider than the width, as leaf_size has an old view's)
@@ -8914,7 +8917,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
           let lay = layout_rich(r, if r.wrap { tw } else { 1.0e9 })
           let lay = if runs_over(r, lay, tw) {
             layout_rich(cut_rich(Rich::{ ..r, max_lines: 1 }, lay, tw), 1.0e9)
-          } else if runs_past(r, lay) {
+          } else if runs_past(r, lay, tw) {
             layout_rich(cut_rich(r, lay, tw), tw)
           } else {
             lay

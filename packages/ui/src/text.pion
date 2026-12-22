@@ -6256,7 +6256,9 @@ fn measured_shape(s : Shaped, text : String, size : Double, weight : Int, w : Do
     // kept layout's are, layout_text_made's then lay0_ahead's on each hit: the first time, and again where measured from
     // a known origin they were not drawn in full where they fall now; but measured from a known origin at no whole
     // pixel, unzoomed, they are drawn ahead from exactly there, which a kept layout keeps: laid out)
-    let mut fast = one_w >= 0.0
+    // A cluster may overflow without wrapping. Let layout decide how to cut it.
+    // Unit clusters cannot split, so hanging spaces still need no layout.
+    let mut fast = one_w >= 0.0 && !(wrap && max_lines == 1 && one_w > w + 0.5 && !s.unit())
     // (none drawn ahead on this host now: nothing to keep of it)
     if fast && laid_ahead_enabled() {
       fast = shaped_one_line_ahead(s, words_zoom.v != 1.0, max_w=if wrap { 1.0e9 } else { w })

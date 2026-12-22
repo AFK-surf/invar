@@ -2,6 +2,7 @@ import "flex"
 import "hostapi"
 import "collections"
 import "utf16"
+import "text"
 import "signals"
 
 // Layout: the tree goes to the flexbox engine in ui/flex (checked against
@@ -42,7 +43,7 @@ fn Node::text_layout(self : Node, max_w : Double) -> TextLayout {
     layout_text(self.text, self.font_size, self.weight, w, self.wrap, line=self.line_h, trim=self.line_trim, spacing=self.spacing, style=self.words_style())
   }
   let tl = laid(max_w)
-  self.full_cut = self.wrap && self.max_lines > 0 && tl.line_count() > self.max_lines
+  self.full_cut = self.wrap && self.max_lines > 0 && words_past(tl, self.max_lines, max_w)
   let tl = if self.full_cut {
     cut_to_lines(self, tl, max_w)
   } else if self.balance && self.wrap {
@@ -102,7 +103,7 @@ fn layout_words(text : String, size : Double, weight : Int, w : Double, wrap : B
 /// layout_words' once layout_text has laid its words out (`tl`): cut after their `max_lines`th line, or balanced.
 fn layout_words_cut(tl : TextLayout, text : String, size : Double, weight : Int, w : Double, wrap : Bool, balance : Bool, line : Double, trim : Bool, spacing : Double, style : Int, max_lines : Int, keep_tabular : Bool, rtl : Bool) -> TextLayout {
   // (cut after their last line where they say how many they are drawn on, unbalanced: Node::text_layout's)
-  if max_lines > 0 && wrap && tl.line_count() > max_lines {
+  if max_lines > 0 && wrap && words_past(tl, max_lines, w) {
     lines_cut(text, tl, w, max_lines, fn(s, w, wrap, keep) {
       layout_text(s, size, weight, w, wrap, line=line, trim=trim, spacing=spacing, style=style, keep_tabular=keep_tabular || keep, rtl=rtl)
     })
@@ -204,7 +205,8 @@ fn ellipsized(s : String, tl : TextLayout, w : Double, lay : (String, Bool) -> T
   let room = w - marker.w
   let mut end = 0
   // (one line kept in no array: each cluster's x the advances before it, added up as it goes)
-  let summed = tl.xs_raw.is_empty()
+  // Bidi positions are in visual order. Keep the prefix in reading order.
+  let summed = tl.xs_raw.is_empty() || shaped.bidi() is Some(_)
   let mut x_cur = 0.0
   while end < shaped.count() && (if summed { x_cur } else { tl.xs_raw[end] }) + shaped.adv[end] <= room {
     if summed {
@@ -212,27 +214,35 @@ fn ellipsized(s : String, tl : TextLayout, w : Double, lay : (String, Bool) -> T
     }
     end = end + 1
   }
-  // no space left before the dots
-  while end > 0 && shaped.cu_at(end - 1) == 32 {
-    end = end - 1
-  }
   let keep_tabular = force_tabular || has_digit(s)
-  let cut_at = fn(end : Int) {
-    if end == 0 {
-      return if keep_tabular { lay(mark, true) } else { marker }
-    }
-    let cut = if end < shaped.count() { shaped.start_at(end) } else { shaped.len() }
-    lay(utf16::exact_view(s, end=cut) + mark, keep_tabular)
-  }
-  let mut out = cut_at(end)
-  // (what it ends in set wider before the dots than before what followed it (a full-width mark a half em closer
-  // before another, words_spaced_in, e.g. adjacent CJK punctuation cut after the opener: a cluster fewer until it fits)
-  while out.w > w + 0.5 && end > 0 {
-    end = end - 1
+  let prefix = if end < shaped.count() && can_split_word(s, shaped.start_at(end), shaped.len_at(end)) {
+    joining_prefix(s, shaped.start_at(end), shaped.len_at(end), fn(cut) {
+      lay(utf16::exact_view(s, end=cut) + mark, keep_tabular)
+    }, fn(candidate) { Some(candidate.w <= w + 0.5) })
+  } else { None }
+  let out = if prefix is Some(fit) { fit } else {
+    // no space left before the dots
     while end > 0 && shaped.cu_at(end - 1) == 32 {
       end = end - 1
     }
-    out = cut_at(end)
+    let cut_at = fn(end : Int) {
+      if end == 0 {
+        return if keep_tabular { lay(mark, true) } else { marker }
+      }
+      let cut = if end < shaped.count() { shaped.start_at(end) } else { shaped.len() }
+      lay(utf16::exact_view(s, end=cut) + mark, keep_tabular)
+    }
+    let mut out = cut_at(end)
+    // (what it ends in set wider before the dots than before what followed it (a full-width mark a half em closer
+    // before another, words_spaced_in, e.g. adjacent CJK punctuation cut after the opener: a cluster fewer until it fits)
+    while out.w > w + 0.5 && end > 0 {
+      end = end - 1
+      while end > 0 && shaped.cu_at(end - 1) == 32 {
+        end = end - 1
+      }
+      out = cut_at(end)
+    }
+    out
   }
   // A miss can thin the shape cache. Recheck ownership, and only retain strictly
   // shorter strings so even a mark cut to itself cannot form a reference cycle.
@@ -275,11 +285,17 @@ fn lines_cut(text : String, tl : TextLayout, w : Double, most : Int, lay : (Stri
     x = x + s.adv[end]
     end = end + 1
   }
+  let keep_tabular = has_digit(text)
+  if end < s.count() && can_split_word(text, s.start_at(end), s.len_at(end)) {
+    let prefix = joining_prefix(text, s.start_at(end), s.len_at(end), fn(cut) {
+      lay(utf16::exact_view(text, end=cut) + "…", w, true, keep_tabular)
+    }, fn(candidate) { Some(!lines_over(candidate, most, w)) })
+    if prefix is Some(fit) { return fit }
+  }
   // no space left before the dots
   while end > a && s.cu_at(end - 1) == 32 {
     end = end - 1
   }
-  let keep_tabular = has_digit(text)
   let cut_at = fn(end : Int) {
     let cut = if end < count { s.start_at(end) } else { s.len() }
     lay(utf16::exact_view(text, end=cut) + "…", w, true, keep_tabular)
@@ -295,6 +311,52 @@ fn lines_cut(text : String, tl : TextLayout, w : Double, most : Int, lay : (Stri
     out = cut_at(end)
   }
   out
+}
+
+///|
+/// Splitting depends on the cluster at the cut, independent of paragraph direction.
+fn can_split_word(words : String, start : Int, length : Int) -> Bool {
+  length > 1 && joining(words, start) && text::next_grapheme(words, start) < start + length
+}
+
+///|
+/// Reshape a joining word at grapheme boundaries so the final letter can change form.
+/// A missing width suspends the search until the worker returns that shape.
+fn joining_prefix[T](words : String, start : Int, length : Int, make : (Int) -> T, fits : (T) -> Option[Bool]) -> Option[T] {
+  let stops = text::graphemes(utf16::exact_view(words, start=start, end=start + length))
+  let mut lo = 0
+  let mut hi = stops.length() - 1
+  let mut best : Option[T] = None
+  while lo + 1 < hi {
+    let mid = (lo + hi) / 2
+    let candidate = make(start + stops[mid])
+    match fits(candidate) {
+      Some(true) => { lo = mid; best = Some(candidate) }
+      Some(false) => hi = mid
+      None => return None
+    }
+  }
+  // A ligature can make either of the next two prefixes after the miss fit.
+  // Try the longer one first, leaving at least one grapheme for the ellipsis.
+  for step in [2, 1] {
+    if hi + step >= stops.length() - 1 { continue }
+    let next = make(start + stops[hi + step])
+    match fits(next) {
+      Some(true) => return Some(next)
+      Some(false) => ()
+      None => return None
+    }
+  }
+  best
+}
+
+///|
+/// A joining word can overflow the last allowed line without adding a line.
+fn words_past(tl : TextLayout, most : Int, w : Double) -> Bool {
+  let n = tl.line_count()
+  if n != most || n == 0 || tl.line_w_of(n - 1) <= w + 0.5 { return n > most }
+  let a = tl.line_start_of(n - 1)
+  a < tl.shaped.count() && can_split_word(tl.text(), tl.shaped.start_at(a), tl.shaped.len_at(a))
 }
 
 ///|

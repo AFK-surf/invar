@@ -274,7 +274,7 @@ fn Ctx::tree_words_facts(_self : Ctx, w : Node, d : view::Drawn, cached_facts : 
     } else {
       let lay = layout_rich(rich, if k.wrap { tw } else { 1.0e9 })
       // (cut after the last of the lines it says it is drawn on, as drawn: view_runs_laid)
-      if runs_past(rich, lay) {
+      if runs_past(rich, lay, tw) {
         let cut = cut_rich(rich, lay, tw)
         w.rcut = Some(cut)
         w.rl = Some(layout_rich(cut, tw))

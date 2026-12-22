@@ -828,11 +828,9 @@ fn torn_outline(w : Double, h : Double, corner : Double, from : Bool, on : Bool)
 /// width shares of it as it was (its text, where it breaks, its bidi levels), laid out in this one.
 fn layout_rich(r : Rich, max_w : Double) -> RichLayout {
   let k = rich_kept_of(r)
-  // (greedy wrapping gives the same lines in any width from the widest line up to the one they were made in, a label
-  // kept whole in it too: what is not wrapped, in any)
   for i, e in k.lays {
-    let lay = e.lay
-    if !r.wrap || (lay.w <= max_w + 0.01 && max_w <= e.made) {
+    if e.reusable_at(max_w, r.wrap) {
+      let lay = e.lay
       if i > 0 {
         collections::arr_remove(k.lays, i)
         collections::arr_insert(k.lays, 0, e)
@@ -1167,6 +1165,13 @@ struct KeptRichLay {
   mut ahead_ox : Double
   mut ahead_zoomed : Bool
   mut ahead_moves : Int
+}
+
+///|
+/// Even an overflowing cluster gives the same lines at the original width.
+/// Greedy wrapping also keeps them down to the width of the widest line.
+fn KeptRichLay::reusable_at(self : KeptRichLay, w : Double, wrap : Bool) -> Bool {
+  !wrap || w == self.made || (self.lay.w <= w + 0.01 && w <= self.made)
 }
 
 ///|
@@ -3136,7 +3141,7 @@ fn Node::rich_layout(self : Node, max_w : Double) -> Option[RichLayout] {
       }
       let rl = layout_rich(r, max_w)
       self.rl_whole = if r.wrap { 0.0 / 0.0 } else { rl.w }
-      let cut = if r.wrap && r.max_lines > 0 && rl.lines.length() > r.max_lines {
+      let cut = if runs_past(r, rl, max_w) {
         Some(cut_rich(r, rl, max_w))
       } else if !r.wrap && rl.lines.length() == 1 && rl.w > max_w + 0.5 {
         // (its one line as the first of lines cut after it)
@@ -3158,11 +3163,17 @@ fn Node::rich_layout(self : Node, max_w : Double) -> Option[RichLayout] {
 }
 
 ///|
+fn RichLayout::can_split_at(self : RichLayout, c : Int) -> Bool {
+  c < self.prep.starts.length() && self.prep.lens[c] > 1 && self.drawing_at(self.run_of_at(c)) is None &&
+  can_split_word(self.prep.text, self.prep.starts[c], self.prep.lens[c])
+}
+
+///|
 /// A paragraph cut after its `max_lines`th line in `w` (cut_to_lines's, for runs): the last line has what follows of
 /// it up to what fits with an ellipsis after it, the ellipsis in the style of the run the cut is in (a link's no
-/// link). The lines before stay as they were. Its runs, to be laid out and drawn. `settle` false: the first cut tried,
-/// before it is laid out to see it fits (nothing shaped but the ellipsis).
-fn cut_rich(r : Rich, lay : RichLayout, w : Double, settle~ : Bool = true) -> Rich {
+/// link). The lines before stay as they were. Its runs, to be laid out and drawn. During prewarming, check each candidate
+/// with the worker before trying its layout.
+fn cut_rich(r : Rich, lay : RichLayout, w : Double, ready? : (Rich) -> Bool) -> Rich {
   let count = lay.prep.starts.length()
   let a = lay.lines[r.max_lines - 1].start
   // the run the line's words end in, by the last of it that fits
@@ -3209,11 +3220,12 @@ fn cut_rich(r : Rich, lay : RichLayout, w : Double, settle~ : Bool = true) -> Ri
       Option::None => (e, true)
     }
   }
+  let split = end
   let (placed, dots) = place(trim_end(end))
   end = placed
-  let cut_at = fn(end : Int, dots : Bool) -> Rich {
-    let cut = if end < count { lay.prep.starts[end] } else { lay.prep.len }
-    let last = style_of(if end > a { end - 1 } else { a })
+  let cut_at = fn(end : Int, dots : Bool, within : Int) -> Rich {
+    let cut = if end < count { lay.prep.starts[end] + within } else { lay.prep.len }
+    let last = style_of(if within > 0 { end } else if end > a { end - 1 } else { a })
     let runs : Array[text::Run] = []
     let mut off = 0
     for run in r.runs {
@@ -3236,30 +3248,38 @@ fn cut_rich(r : Rich, lay : RichLayout, w : Double, settle~ : Bool = true) -> Ri
     }
     Rich::{ ..r, runs }
   }
-  let mut out = cut_at(end, dots)
-  // (`settle` false: its first cut as it is, nothing laid out to try it: what a cut asks of the host first,
-  // RichPrewarmer's)
-  if !dots || !settle {
-    return out
+  if dots && lay.can_split_at(split) && rich_pill_span(r, lay, split + 1) is None {
+    let start = lay.prep.starts[split]
+    let mut waiting = false
+    let prefix = joining_prefix(lay.prep.text, start, lay.prep.lens[split], fn(cut) {
+      cut_at(split, true, cut - start)
+    }, fn(candidate) {
+      if ready is Some(check) && !check(candidate) { waiting = true; return None }
+      Some(rich_cut_fits(candidate, w))
+    })
+    // The worker has a request outstanding. Its caller will retry this cut.
+    if waiting { return r }
+    if prefix is Some(fit) { return fit }
   }
+  let mut out = cut_at(end, dots, 0)
+  if !dots || (ready is Some(check) && !check(out)) { return out }
   // (its last line wider with the dots than it was measured (a full-width mark set closer before what followed it
   // than before the dots, words_spaced_in): on one line past `w`, or wrapped onto a line more; a cluster fewer until
   // it fits. Laid out as its callers lay it out next, in the width they do: kept, not laid out twice, rich_kept_of)
-  while end > a {
-    let cl = layout_rich(out, if r.wrap { w } else { 1.0e9 })
-    let n = cl.lines.length()
-    let over = if r.wrap { n > r.max_lines || (n > 0 && cl.lines[n - 1].w > w + 0.5) } else { cl.w > w + 0.5 }
-    if !over {
-      break
-    }
+  while end > a && !rich_cut_fits(out, w) {
     let (placed, dots) = place(trim_end(end - 1))
     end = placed
-    out = cut_at(end, dots)
-    if !dots {
-      break
-    }
+    out = cut_at(end, dots, 0)
+    if !dots || (ready is Some(check) && !check(out)) { return out }
   }
   out
+}
+
+///|
+fn rich_cut_fits(r : Rich, w : Double) -> Bool {
+  let cl = layout_rich(r, if r.wrap { w } else { 1.0e9 })
+  let n = cl.lines.length()
+  if r.wrap { n <= r.max_lines && (n == 0 || cl.lines[n - 1].w <= w + 0.5) } else { cl.w <= w + 0.5 }
 }
 
 ///|
