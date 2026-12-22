@@ -1433,6 +1433,7 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   view_down_extra.clear()
   tree_finger_off()
   old_focus_shown.v = 0
+  tab_before.v = []
   old_focus_parked.v = None
   modal_parked_field.v = Option::None
   nav_focus_due.v = None
@@ -16319,6 +16320,7 @@ fn view_focus_lost(n : view::NodeId) -> Unit {
           _ => ()
         }
       }
+      c.remember_tab(k)
       doc_surface_hook_focus_went(k)
       c.focus = 0
       c.focus_returned = false

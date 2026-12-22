@@ -3714,6 +3714,7 @@ let tree_said_next : signals::Ref[Int] = signals::ref_new(-2_000_000_000)
 
 let nav_focus_due : signals::Ref[Option[(view::NodeId, Bool)]] = signals::ref_new(None)
 
+let tab_before : signals::Ref[Array[Int]] = signals::ref_new([])
 let old_focus_parked : signals::Ref[Option[(Int, view::NodeId, Bool)]] = signals::ref_new(None)
 
 let old_show_due : signals::Ref[Option[Int]] = signals::ref_new(None)
