@@ -129,7 +129,56 @@ fn hpf_ref_at(self : Way, t : Double) -> (Double, Double) {
 }
 
 ///|
-/// spring_duration as it was, word for word.
+/// spring_at as it was, word for word: its over-damped way by the difference of its two exponentials' own shares.
+fn hpf_ref_spring_at(ratio : Double, stiffness : Double, d : Double, v : Double, t : Double) -> (Double, Double) {
+  let w = stiffness.sqrt()
+  let r = -ratio * w
+  if ratio > 1.0 {
+    let s = w * (ratio * ratio - 1.0).sqrt()
+    let gp = r + s
+    let gm = r - s
+    let b = (gm * d - v) / (gm - gp)
+    let a = d - b
+    let ea = dmath::exp(gm * t)
+    let eb = dmath::exp(gp * t)
+    (a * ea + b * eb, a * gm * ea + b * gp * eb)
+  } else {
+    spring_at(ratio, stiffness, d, v, t)
+  }
+}
+
+///|
+/// The last millisecond-grid moment a critically damped spring let go past 1 and not back through its rest is at or
+/// past 1, as it was, word for word: the grid's own additions, so its last sample is the sweep's.
+fn hpf_ref_critical_last(stiffness : Double, p0 : Double, v0 : Double) -> Double {
+  let w = stiffness.sqrt()
+  let b = v0 + w * p0
+  let mut t = 0.0
+  while true {
+    let mut next = t
+    for _ in 0..<32 {
+      next += 0.001
+    }
+    if next >= 60.0 || (p0 + b * next) * dmath::exp(-w * next) < 1.0 {
+      break
+    }
+    t = next
+  }
+  let mut last = t
+  while t < 60.0 {
+    let x = (p0 + b * t) * dmath::exp(-w * t)
+    if x >= 1.0 {
+      last = t
+    } else if x < 0.99 {
+      break
+    }
+    t += 0.001
+  }
+  last
+}
+
+///|
+/// spring_duration as it was, word for word: a sweep of the first minute, a sample a millisecond.
 fn hpf_ref_spring_duration(ratio : Double, stiffness : Double, d : Double, v : Double, threshold : Double) -> Double {
   if d == 0.0 && v == 0.0 {
     return 0.0
@@ -148,12 +197,12 @@ fn hpf_ref_spring_duration(ratio : Double, stiffness : Double, d : Double, v : D
   let b = v0 + w * p0
   let single_exit = ratio == 1.0 && p0 >= 1.0 && b >= 0.0 && (p0 + 60.0 * b).is_finite()
   let last = if single_exit {
-    spring_critical_last(stiffness, p0, v0)
+    hpf_ref_critical_last(stiffness, p0, v0)
   } else {
     let mut last = -1.0
     let mut t = 0.0
     while t < 60.0 {
-      let (x, vel) = spring_at(ratio, stiffness, p0, v0, t)
+      let (x, vel) = hpf_ref_spring_at(ratio, stiffness, p0, v0, t)
       if x.abs() >= 1.0 {
         last = t
       } else if x.abs() < 0.01 && vel.abs() < 0.01 * w {
@@ -170,7 +219,7 @@ fn hpf_ref_spring_duration(ratio : Double, stiffness : Double, d : Double, v : D
   let mut hi = last + 0.001
   for _ in 0..<40 {
     let m = (lo + hi) / 2.0
-    let (x, _) = spring_at(ratio, stiffness, p0, v0, m)
+    let (x, _) = hpf_ref_spring_at(ratio, stiffness, p0, v0, m)
     if x.abs() >= 1.0 {
       lo = m
     } else {
@@ -267,6 +316,8 @@ fn hpf_check_way(w : Way, r : HpfRng, what : String) -> Unit {
     hpf_same(x, rx, "\{what}: at(\{t}).0")
     hpf_same(v, rv, "\{what}: at(\{t}).1")
     hpf_same(nw.speed_at(t), rv, "\{what}: NodeWay::speed_at \{t}")
+    hpf_same(w.velocity_at(t), rv, "\{what}: Way::velocity_at \{t}")
+    hpf_same(nw.velocity_at(t), rv, "\{what}: NodeWay::velocity_at \{t}")
     match path {
       Some(p) => {
         // (the way alone, to the bit; what a host draws, it times 1 and 0 more: -0 drawn as 0)

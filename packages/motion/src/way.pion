@@ -19,6 +19,8 @@ pub struct Way {
   priv mut spec : Spec
   priv mut start : Double
   priv mut dur : Double
+  // (a Motion spec's generator, made once as it sets out and read at every moment after; none for any other spec)
+  priv mut gen : Option[Generator]
   priv mover : ui::Mover
   priv told : signals::Signal[Int]
 }
@@ -35,6 +37,7 @@ pub fn Way::new(v : Double) -> Way {
     spec: Spec::Snap(0.0),
     start: 0.0,
     dur: 0.0,
+    gen: Option::None,
     mover: ui::Mover::new(),
     told: signals::signal(0),
   }
@@ -55,7 +58,12 @@ pub fn Way::at(self : Way, t : Double) -> (Double, Double) {
     // (its time from its start on the 1e-6 ms grid (ui::gone_ms), as an Anim's (Spec::value_at): told alike at the
     // same moment, a moment summed one way or another read the same; a host moving a header by it works it out the
     // same, to the bit: head_way.h)
-    self.spec.value_at(t - self.start, self.dur, self.from, self.to, self.v0)
+    let ms = t - self.start
+    if self.gen is Some(_) {
+      (self.pos_after(ms), self.vel_after(ms))
+    } else {
+      self.spec.value_at(ms, self.dur, self.from, self.to, self.v0)
+    }
   }
 }
 
@@ -75,7 +83,7 @@ pub fn Way::value_at(self : Way, t : Double) -> Double {
     // was sent, unless it is a way of its own (inertia, keyframes: Spec::Motion) that may end elsewhere; any other
     // spec's length made whole ms is never less than its length, on the moments' grid too)
     match self.spec {
-      Spec::Motion(_) => self.spec.pos_at(dur.ceil(), dur, self.from, self.to, self.v0)
+      Spec::Motion(_) => self.pos_after(dur.ceil())
       _ => self.to
     }
   } else if t <= start {
@@ -85,9 +93,42 @@ pub fn Way::value_at(self : Way, t : Double) -> Double {
     // (a spring's numbers read in place, nothing kept of its spec)
     let (ratio, k, delay) = match self.spec {
       Spec::Spring(ratio, k, _, delay) => (ratio, k, delay)
-      _ => return self.spec.pos_at(ms, dur, self.from, self.to, self.v0)
+      // (a transition's delay taken apart from here: bound here, a spring read would count its spec's holders too)
+      _ => return self.pos_after(ms)
     }
     spring_pos_after(ratio, k, delay, ms, dur, self.from, self.to, self.v0)
+  }
+}
+
+///|
+/// Where it is `ms` after it set out: by the generator it set out with, else as its spec says.
+fn Way::pos_after(self : Way, ms : Double) -> Double {
+  match self.gen {
+    Some(g) => motion_pos_at(g, self.spec.delay(), ui::gone_ms(ms), self.dur, self.from)
+    Option::None => self.spec.pos_at(ms, self.dur, self.from, self.to, self.v0)
+  }
+}
+
+///|
+/// How fast it goes then (per second).
+fn Way::vel_after(self : Way, ms : Double) -> Double {
+  match self.gen {
+    Some(g) => motion_vel_at(g, self.spec.delay(), ui::gone_ms(ms), self.dur, self.v0)
+    Option::None => self.spec.velocity_at(ms, self.dur, self.from, self.to, self.v0)
+  }
+}
+
+///|
+/// How fast it goes at `t` (per second): Way::at's, to the bit, its place not worked out for it nor a pair made. The
+/// speed it set out at until it does, 0 from its end on.
+pub fn Way::velocity_at(self : Way, t : Double) -> Double {
+  let dur = self.dur
+  if dur <= 0.0 || t >= self.end() {
+    0.0
+  } else if t <= self.start {
+    self.v0
+  } else {
+    self.vel_after(t - self.start)
   }
 }
 
@@ -146,7 +187,7 @@ pub fn Way::goes_at(self : Way, t : Double) -> Bool {
 
 ///|
 /// Off to `target` by `spec` from the moment `at` (its cause's), from where it is then and as fast (or at `velocity`,
-/// per second). With motion reduced (Ctx::still), there at once, as any motion is; unless it is an opacity's or a
+/// per second; one that is no speed, not finite, as none said). With motion reduced (Ctx::still), there at once, as any motion is; unless it is an opacity's or a
 /// colour's, nothing moved by it, that says how short a fade it keeps then (`reduced_fade_ms`, Apple's and Material's
 /// cross-fade in place of motion: `reduced_fade`, 80 to 120 ms): then a fade that long, eased out, whatever `spec`.
 /// Never said for what moves or sizes anything. What reads it asks for the frames it needs as it reads it (Way::get,
@@ -154,6 +195,8 @@ pub fn Way::goes_at(self : Way, t : Double) -> Bool {
 
 pub fn Way::go(self : Way, target : Double, spec : Spec, at~ : Double, velocity? : Double, reduced_fade_ms? : Double, loc~ : String = "") -> Unit {
   let (x, v) = self.at(at)
+  let v = if is_speed(v) { v } else { 0.0 }
+  let velocity = speed_said(velocity)
   // (at rest where it is told to go, and told no speed: no setting out, so nothing said, no start, no frame asked and
   // nothing that reads it worked out again)
   if !self.goes_at(at) && x == target && v == 0.0 && velocity.unwrap_or(0.0) == 0.0 {
@@ -163,11 +206,19 @@ pub fn Way::go(self : Way, target : Double, spec : Spec, at~ : Double, velocity?
   self.v0 = velocity.unwrap_or(v)
   self.to = target
   self.start = at
+  self.gen = Option::None
   ways_said_count.v += 1
   // sample reduced_motion untracked in imperative Way::go
   if !signals::untracked(ui::reduced_motion) {
     self.spec = spec
-    self.dur = spec.duration(x, target, self.v0)
+    self.dur = match spec {
+      Spec::Motion(tr) => {
+        let g = tr.generator(x, target, self.v0)
+        self.gen = Some(g)
+        tr.delay + generator_duration(g)
+      }
+      _ => spec.duration(x, target, self.v0)
+    }
   } else {
     match reduced_fade_ms {
       // (an opacity's or a colour's, said to fade with motion reduced: that short a fade, eased out, no speed kept)
@@ -211,6 +262,7 @@ pub fn Way::put(self : Way, v : Double, loc~ : String = "") -> Unit {
   self.spec = Spec::Snap(0.0)
   self.start = 0.0
   self.dur = 0.0
+  self.gen = Option::None
   self.told.set(self.told.untracked() + 1, loc=loc)
 }
 

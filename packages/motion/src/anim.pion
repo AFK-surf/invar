@@ -296,8 +296,8 @@ pub fn Anim::animate(self : Anim, c : ui::Ctx, target : Double, spec : Spec, vel
   let tell = self.tells_now(c)
   self.from = self.value
   self.v0 = match velocity {
-    Some(v) => v
-    Option::None => self.velocity
+    Some(v) if is_speed(v) => v
+    _ => self.velocity
   }
   self.target = target
   self.spec = spec

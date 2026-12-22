@@ -1641,7 +1641,7 @@ fn moves_with(c : ui::Ctx, by : String, far : Double, a : Anim, to : Double, spe
 /// it went, it would stop dead; a Move or a spring goes on from its speed as it is.
 fn sets_out_from_rest(spec : Spec) -> Bool {
   match spec {
-    Spec::Tween(len, ui::Ease::Move, _) | Spec::Tween(len, .InOut, _) | Spec::Tween(len, .Leave, _) | Spec::Tween(len, .Flight, _) => len > 0.0
+    Spec::Tween(len, ease, _) => len > 0.0 && ease.slope_at(0.0) <= 0.0
     _ => false
   }
 }

@@ -1,22 +1,3 @@
-test "critical spring brackets the last sample on the millisecond grid" {
-  let at = fn(t : Double) { spring_at(1.0, 324.0, 100.0, -10.0, t) }
-  let last = spring_critical_last(324.0, 100.0, -10.0)
-  debug_assert(last == grid_reference(at, 18.0), "same as the sweep")
-  debug_assert(at(last).0 >= 1.0 && at(last + 0.001).0 < 1.0, "last sample")
-}
-
-test "critical spring keeps the exact last grid sample before bisection" {
-  for w in [0.01, 1.0, 18.0, 40.0, 1000.0] {
-    for d in [1.0, 1.0000000000000002, 2.0, 100.0, 1000000.0] {
-      for v in [-w * d, -0.5 * w * d, 0.0, w * d] {
-        let at = fn(t : Double) { spring_at(1.0, w * w, d, v, t) }
-        let reference = grid_reference(at, w)
-        debug_assert(spring_critical_last(w * w, d, v) == reference, "grid changed")
-      }
-    }
-  }
-}
-
 fn grid_reference(x_at : (Double) -> (Double, Double), w : Double) -> Double {
   let mut last = -1.0
   let mut t = 0.0
@@ -50,6 +31,34 @@ test "spring duration retains the last crossing when momentum carries it past re
         let expected = (lo * 1000.0).floor()
         debug_assert(spring_duration(ratio, 324.0, d, v, 1.0) == expected, "last crossing")
         debug_assert(spring_duration(ratio, 324.0, -d, -v, 1.0) == expected, "mirrored crossing")
+      }
+    }
+  }
+}
+
+test "critical spring's length is the sweep's where it sets off at its threshold, a rounding past it or far out" {
+  for w in [0.01, 1.0, 18.0, 40.0, 1000.0] {
+    for d in [1.0, 1.0000000000000002, 2.0, 100.0, 1000000.0] {
+      for v in [-w * d, -0.5 * w * d, 0.0, w * d] {
+        let want = hpf_ref_spring_duration(1.0, w * w, d, v, 1.0)
+        let got = spring_duration(1.0, w * w, d, v, 1.0)
+        debug_assert(got == want, "w \{w} d \{d} v \{v}: \{got}, the sweep's \{want}")
+      }
+    }
+  }
+}
+
+test "spring_duration is the sweep's on a fixed grid of dampings, stiffnesses, places, speeds and thresholds" {
+  for ratio in [0.42, 0.9, 1.0, 1.2, 2.5] {
+    for k in [125.0, 420.0, 1500.0] {
+      for d in [-300.0, -1.0, 0.0, 0.3, 1.0, 100.0] {
+        for v in [-2000.0, -10.0, 0.0, 10.0, 2000.0] {
+          for thr in [0.001, 0.01, 0.5] {
+            let want = hpf_ref_spring_duration(ratio, k, d, v, thr)
+            let got = spring_duration(ratio, k, d, v, thr)
+            debug_assert(got == want, "\{ratio} \{k} \{d} \{v} \{thr}: \{got}, the sweep's \{want}")
+          }
+        }
       }
     }
   }

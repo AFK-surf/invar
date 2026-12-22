@@ -161,98 +161,8 @@ test "named curves are the closures they replace, bit for bit" {
 }
 
 ///|
-/// spring_duration as it was: its sampling through closures.
-fn spring_duration_before(ratio : Double, stiffness : Double, d : Double, v : Double, threshold : Double) -> Double {
-  if d == 0.0 && v == 0.0 {
-    return 0.0
-  }
-  let p0 = (d / threshold).abs()
-  let v0 = if d < 0.0 { -v / threshold } else { v / threshold }
-  let w = stiffness.sqrt()
-  if ratio < 1.0 {
-    let r = -ratio * w
-    let wd = w * (1.0 - ratio * ratio).sqrt()
-    let c2 = (v0 - r * p0) / wd
-    let c = (p0 * p0 + c2 * c2).sqrt()
-    let t = dmath::ln(1.0 / c) / r
-    return if t > 0.0 { (t * 1000.0).floor() } else { 0.0 }
-  }
-  let x_at = fn(t : Double) { spring_at(ratio, stiffness, p0, v0, t) }
-  let b = v0 + w * p0
-  let single_exit = ratio == 1.0 && p0 >= 1.0 && b >= 0.0 && (p0 + 60.0 * b).is_finite()
-  let last = if single_exit {
-    let position = fn(t : Double) { spring_at(1.0, stiffness, p0, v0, t).0 }
-    let mut t = 0.0
-    while true {
-      let mut next = t
-      for _ in 0..<32 {
-        next += 0.001
-      }
-      if next >= 60.0 || position(next) < 1.0 {
-        break
-      }
-      t = next
-    }
-    let mut last = t
-    while t < 60.0 {
-      let x = position(t)
-      if x >= 1.0 {
-        last = t
-      } else if x < 0.99 {
-        break
-      }
-      t += 0.001
-    }
-    last
-  } else {
-    let mut last = -1.0
-    let mut t = 0.0
-    while t < 60.0 {
-      let (x, vel) = x_at(t)
-      if x.abs() >= 1.0 {
-        last = t
-      } else if x.abs() < 0.01 && vel.abs() < 0.01 * w {
-        break
-      }
-      t = t + 0.001
-    }
-    last
-  }
-  if last < 0.0 {
-    return 0.0
-  }
-  let mut lo = last
-  let mut hi = last + 0.001
-  for _ in 0..<40 {
-    let m = (lo + hi) / 2.0
-    let (x, _) = x_at(m)
-    if x.abs() >= 1.0 {
-      lo = m
-    } else {
-      hi = m
-    }
-  }
-  (lo * 1000.0).floor()
-}
-
-///|
-test "spring_duration without closures is the same as with them" {
-  for ratio in [0.42, 0.9, 1.0, 1.2, 2.5] {
-    for k in [125.0, 420.0, 1500.0] {
-      for d in [-300.0, -1.0, 0.0, 0.3, 1.0, 100.0] {
-        for v in [-2000.0, -10.0, 0.0, 10.0, 2000.0] {
-          for thr in [0.001, 0.01, 0.5] {
-            let got = spring_duration(ratio, k, d, v, thr)
-            lit_ok(same_bits(got, spring_duration_before(ratio, k, d, v, thr)), "spring_duration \{ratio} \{k} \{d} \{v} \{thr}")
-          }
-        }
-      }
-    }
-  }
-}
-
-///|
-/// Spec::value_at's tween as it was: sampled through a closure.
+/// Where Spec::value_at's tween was, sampled through a closure, and how fast it went as Compose says it: over the
+/// millisecond before.
 fn tween_value_before(len : Double, ease : ui::Ease, delay : Double, ms : Double, dur : Double, from : Double, to : Double, v : Double) -> (Double, Double) {
   let t = ui::gone_ms(ms)
   if t >= ui::gone_ms(dur) {
@@ -271,7 +181,7 @@ fn tween_value_before(len : Double, ease : ui::Ease, delay : Double, ms : Double
 }
 
 ///|
-test "Spec::value_at's tween without a closure is the same as with one" {
+test "Spec::value_at's tween without a closure is where the one with one is, going as fast at the middle of a millisecond" {
   let eases : Array[ui::Ease] = [.Out, .Leave, .InOut, .Move]
   for ease in eases {
     for len in [0.0, 70.0, 140.0, 300.0] {
@@ -282,7 +192,16 @@ test "Spec::value_at's tween without a closure is the same as with one" {
         while ms <= dur + 20.0 {
           let (x, xv) = spec.value_at(ms, dur, -4.0, 120.0, 3.0)
           let (y, yv) = tween_value_before(len, ease, delay, ms, dur, -4.0, 120.0, 3.0)
-          lit_ok(same_bits(x, y) && same_bits(xv, yv), "tween \{len} \{delay} at \{ms}")
+          lit_ok(same_bits(x, y), "tween \{len} \{delay} at \{ms}")
+          // (the mean of a millisecond is a smooth way's speed half a millisecond before its end, to within
+          // |its third derivative| / 24)
+          let t = ms - delay
+          if t > 2.0 && t < len {
+            let (_, mid) = spec.value_at(ms - 0.5, dur, -4.0, 120.0, 3.0)
+            lit_ok((mid - yv).abs() < 4.0 + 0.01 * mid.abs(), "tween \{len} \{delay} speed at \{ms}: \{mid}, over the ms \{yv}")
+          } else if t < 0.0 || t >= len {
+            lit_ok(same_bits(xv, yv), "tween \{len} \{delay} speed at \{ms}")
+          }
           ms += 4.1666
         }
       }

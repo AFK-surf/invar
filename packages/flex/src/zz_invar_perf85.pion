@@ -21,3 +21,20 @@ pub fn move_pos_at(d : Double, v : Double, t : Double, dur : Double) -> Double {
   let m = (1.0 - (1.0 + s) * e) / move_end
   x - xt * m
 }
+
+///|
+/// Speed-only counterpart of `move_path` (per ms), its `.1` to the bit: no pair made for it.
+pub fn move_vel_at(d : Double, v : Double, t : Double, dur : Double) -> Double {
+  if dur <= 0.0 || t >= time_gone(dur, 0.0) {
+    return 0.0
+  }
+  if t <= 0.0 {
+    return v
+  }
+  let w = move_k / dur
+  let b = v + w * d
+  let s = move_k * t / dur
+  let e = dmath::exp(-s)
+  let xt = (d + b * dur) * move_k_exp
+  (b - w * (d + b * t)) * e - xt * (s * e * w / move_end)
+}

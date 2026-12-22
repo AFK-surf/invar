@@ -50,7 +50,7 @@ fn Choreography::index_of(self : Choreography, name : String) -> Int {
 
 pub fn Choreography::start(self : Choreography, at : Double, loc~ : String = "") -> Unit {
   self.stop()
-  if ui::reduced_motion() {
+  if signals::untracked(ui::reduced_motion) {
     for w in self.ways {
       w.put(1.0, loc=loc)
     }
@@ -67,7 +67,7 @@ pub fn Choreography::start(self : Choreography, at : Double, loc~ : String = "")
 
 pub fn Choreography::reverse(self : Choreography, at : Double, loc~ : String = "") -> Unit {
   self.stop()
-  if ui::reduced_motion() {
+  if signals::untracked(ui::reduced_motion) {
     for w in self.ways {
       w.put(0.0, loc=loc)
     }

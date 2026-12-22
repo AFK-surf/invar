@@ -49,24 +49,60 @@ fn head_path_pos_at(self : view::HeadPath, ms : Double) -> Double {
 ///|
 /// Where a spring is `t` seconds after it was let go `d` from its rest with velocity `v` (per second): its displacement
 /// alone (Compose's SpringSimulation.updateValues, mass 1). What motion's springs are worked out by, and a header's
-/// path: one way of working it out for both.
+/// path: one way of working it out for both, and head_way.h's mb_way_spring's. At its rest where it is no spring
+/// (spring_sound).
 pub fn head_spring_pos_at(ratio : Double, stiffness : Double, d : Double, v : Double, t : Double) -> Double {
   let w = stiffness.sqrt()
   let r = -ratio * w
-  if ratio > 1.0 {
-    let s = w * (ratio * ratio - 1.0).sqrt()
-    let gp = r + s
+  // (spring_sound, written out: read for every spring at every frame)
+  if !(stiffness > 0.0 && stiffness < 1.0e150 && ratio >= 0.0 && ratio < 1.0e150) {
+    0.0
+  } else if t == 0.0 {
+    d
+  } else if ratio > 1.0 {
+    let s = w * ((ratio - 1.0) * (ratio + 1.0)).sqrt()
     let gm = r - s
-    let b = (gm * d - v) / (gm - gp)
-    let a = d - b
-    a * dmath::exp(gm * t) + b * dmath::exp(gp * t)
+    let gp = stiffness / gm
+    let ea = dmath::exp(gm * t)
+    let eb = dmath::exp(gp * t)
+    // (at its rest, whatever it is times: never infinity times 0)
+    if eb == 0.0 { 0.0 } else { d * ea + (v - gm * d) * spring_gap(ea, eb, s + s, t) }
   } else if ratio == 1.0 {
-    (d + (v + w * d) * t) * dmath::exp(-w * t)
+    let e = dmath::exp(-w * t)
+    if e == 0.0 { 0.0 } else { (d + (v + w * d) * t) * e }
   } else {
     let wd = w * (1.0 - ratio * ratio).sqrt()
     let sn = 1.0 / wd * (-r * d + v)
     let wdt = wd * t
-    dmath::exp(r * t) * (d * dmath::cos(wdt) + sn * dmath::sin(wdt))
+    let e = dmath::exp(r * t)
+    if e == 0.0 { 0.0 } else { e * (d * dmath::cos(wdt) + sn * dmath::sin(wdt)) }
+  }
+}
+
+///|
+/// Whether a damping ratio and a stiffness make a spring: a stiffness more than 0, a ratio 0 or more, both numbers a
+/// spring may have (finite, their squares too). What is none is at its rest, never NaN, never off to infinity.
+pub fn spring_sound(ratio : Double, stiffness : Double) -> Bool {
+  // (NaN fails either)
+  stiffness > 0.0 && stiffness < 1.0e150 && ratio >= 0.0 && ratio < 1.0e150
+}
+
+///|
+/// (e^(gp·t) - e^(gm·t)) / (gp - gm), an over-damped spring's slow way less its fast one, `ea` and `eb` the two and
+/// `gap` = gp - gm, more than 0: how far one let go at speed 1 has gone. As the damping ratio nears 1 the gap closes
+/// and both differences come to nothing, so there it is worked out by its series, eb·t·(1 - e^-z)/z with z = gap·t,
+/// and is t·e^(-w·t), the critically damped spring's, as the gap is gone.
+pub fn spring_gap(ea : Double, eb : Double, gap : Double, t : Double) -> Double {
+  let z = gap * t
+  if z < 0.125 {
+    // (1 - z/2 + z²/6 - …: the 11th term under 1e-17 of the first)
+    let mut k = 1.0 - z / 11.0
+    for i in 0..<9 {
+      k = 1.0 - z / (10 - i).to_double() * k
+    }
+    eb * t * k
+  } else {
+    (eb - ea) / gap
   }
 }
 

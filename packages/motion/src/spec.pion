@@ -4,8 +4,10 @@ import "ui"
 
 // Compose's numbers: curves (CSS's cubic-beziers, as Compose's CubicBezierEasing plays them), and how something
 // animates (Compose's AnimationSpec): springs by damping ratio and stiffness in closed form (SpringSimulation), with
-// Compose's own reckoning of how long they take (SpringEstimation), tweens of whole milliseconds on a curve. Equal,
-// frame for frame, to what Compose's animation-core prints (scripts/compose_ref.sh, motion_test.pion). Motion's own
+// Compose's own reckoning of how long they take (SpringEstimation), tweens of whole milliseconds on a curve. What
+// moves is where Compose's animation-core has it; how fast it goes is its way's own derivative at that moment, a
+// tween's too (Ease::slope_at), where Compose differences a tween over the millisecond before (half its speed or less
+// as it sets out, behind it wherever it bends): it is what a spring told to take over mid-way goes on at. Motion's own
 // transitions are a Spec too (Motion: transition.pion).
 
 ///|
@@ -169,14 +171,48 @@ fn come_along(over : Double, goes : Bool) -> Option[flex::ComeWith] {
 ///|
 /// Motion.kt motionSpring: a spring by its visual duration (seconds) and
 /// bounce, as Motion (the web's motion library) makes it: stiffness
-/// (2π / 1.2·duration)², damping ratio clamp(1 − bounce, .05, 1).
+/// (2π / 1.2·duration)², damping ratio clamp(1 − bounce, .05, 1). A bounce under 0 damps it past critical, as
+/// spring_generator's does (bounce_to_damping_ratio: 1 / (1 + bounce)), stiffened to have come as far by its visual
+/// duration as one with no bounce has: another shape, arriving when it was told to.
 pub fn motion_spring(visual : Double, bounce? : Double, threshold? : Double, delay? : Double) -> Spec {
   let bounce = bounce.unwrap_or(0.0)
   let threshold = threshold.unwrap_or(0.01)
   let delay = delay.unwrap_or(0.0)
-
+  if bounce < 0.0 {
+    let (ratio, stiffness) = visual_to_compose(visual, bounce)
+    return Spec::Spring(ratio, stiffness, threshold, delay)
+  }
   let w = 2.0 * pi / (1.2 * visual)
   Spec::Spring(dclamp(1.0 - bounce, 0.05, 1.0), w * w, threshold, delay)
+}
+
+///|
+/// A spring by its physics: `stiffness` k (force a unit off its rest), `damping` c (force a unit of speed) and `mass` m
+/// (1 by default): one of stiffness k / m and damping ratio c / (2·√(k·m)) (exactly 1 within a rounding of it: a
+/// spring worked out to be critically damped is), going on every way Spec::Spring does, a host's alone too. At once
+/// where they make none (a stiffness or mass not more than 0, no damping, not finite).
+pub fn spring_physics(stiffness~ : Double, damping~ : Double, mass~ : Double = 1.0, threshold? : Double, delay? : Double) -> Spec {
+  let (ratio, k) = motion_to_compose(stiffness, damping, mass)
+  // (both under 0, their product and quotient would be a spring's)
+  spring(ratio=ratio_critical(ratio), stiffness=if mass > 0.0 { k } else { 0.0 }, threshold?=threshold, delay?=delay)
+}
+
+///|
+/// A spring by its `response` (seconds: how long it would take to swing once, undamped: how quick it is) and
+/// `damping_ratio` (1 critically damped, less bounces, more is slower), as Apple's springs are said
+/// (`.spring(response:dampingFraction:)`): stiffness (2π / response)². At once where they make none.
+pub fn spring_response(response~ : Double, damping_ratio~ : Double, threshold? : Double, delay? : Double) -> Spec {
+  let w = two_pi / response
+  // (a response under 0 squared would be a spring)
+  let stiffness = if response > 0.0 { w * w } else { 0.0 }
+  spring(ratio=ratio_critical(damping_ratio), stiffness~, threshold?=threshold, delay?=delay)
+}
+
+///|
+/// `ratio`, 1 where it is off it by no more than its reckoning's rounding: a hair under 1 it would be told by its
+/// envelope (spring_duration), hundreds of ms longer than the critically damped spring it is.
+fn ratio_critical(ratio : Double) -> Double {
+  if (ratio - 1.0).abs() < 1.0e-9 { 1.0 } else { ratio }
 }
 
 ///|
@@ -198,23 +234,35 @@ pub fn motion_spring(visual : Double, bounce? : Double, threshold? : Double, del
 ///|
 /// Where a spring is `t` seconds after it was let go `d` from its rest with
 /// velocity `v` (per second): its displacement and velocity (Compose's
-/// SpringSimulation.updateValues, mass 1).
+/// SpringSimulation.updateValues, mass 1). At its rest, still, where it is no spring (ui::spring_sound).
+// its displacement as ui::head_spring_pos_at has it, op for op; its velocity as spring_vel_at has it
 pub fn spring_at(ratio : Double, stiffness : Double, d : Double, v : Double, t : Double) -> (Double, Double) {
   let w = stiffness.sqrt()
   let r = -ratio * w
-  if ratio > 1.0 {
-    let s = w * (ratio * ratio - 1.0).sqrt()
-    let gp = r + s
+  if !ui::spring_sound(ratio, stiffness) {
+    (0.0, 0.0)
+  } else if t == 0.0 {
+    (d, v)
+  } else if ratio > 1.0 {
+    // (its slow rate by the fast one's product with it, not r + s: the two near each other as it is damped heavily)
+    let s = w * ((ratio - 1.0) * (ratio + 1.0)).sqrt()
     let gm = r - s
-    let b = (gm * d - v) / (gm - gp)
-    let a = d - b
+    let gp = stiffness / gm
     let ea = dmath::exp(gm * t)
     let eb = dmath::exp(gp * t)
-    (a * ea + b * eb, a * gm * ea + b * gp * eb)
+    // (at its rest, whatever it is times: never infinity times 0)
+    if eb == 0.0 {
+      return (0.0, 0.0)
+    }
+    let x = d * ea + (v - gm * d) * ui::spring_gap(ea, eb, s + s, t)
+    (x, gp * x + (v - gp * d) * ea)
   } else if ratio == 1.0 {
     let a = d
     let b = v + w * d
     let e = dmath::exp(-w * t)
+    if e == 0.0 {
+      return (0.0, 0.0)
+    }
     let x = (a + b * t) * e
     (x, x * -w + b * e)
   } else {
@@ -222,8 +270,53 @@ pub fn spring_at(ratio : Double, stiffness : Double, d : Double, v : Double, t :
     let cs = d
     let sn = 1.0 / wd * (-r * d + v)
     let e = dmath::exp(r * t)
+    if e == 0.0 {
+      return (0.0, 0.0)
+    }
     let x = e * (cs * dmath::cos(wd * t) + sn * dmath::sin(wd * t))
     (x, x * r + e * (-wd * cs * dmath::sin(wd * t) + wd * sn * dmath::cos(wd * t)))
+  }
+}
+
+///|
+/// spring_at's velocity alone, to the bit: no pair made for it.
+fn spring_vel_at(ratio : Double, stiffness : Double, d : Double, v : Double, t : Double) -> Double {
+  let w = stiffness.sqrt()
+  let r = -ratio * w
+  if !ui::spring_sound(ratio, stiffness) {
+    0.0
+  } else if t == 0.0 {
+    v
+  } else if ratio > 1.0 {
+    let s = w * ((ratio - 1.0) * (ratio + 1.0)).sqrt()
+    let gm = r - s
+    let gp = stiffness / gm
+    let ea = dmath::exp(gm * t)
+    let eb = dmath::exp(gp * t)
+    if eb == 0.0 {
+      return 0.0
+    }
+    let x = d * ea + (v - gm * d) * ui::spring_gap(ea, eb, s + s, t)
+    gp * x + (v - gp * d) * ea
+  } else if ratio == 1.0 {
+    let b = v + w * d
+    let e = dmath::exp(-w * t)
+    if e == 0.0 {
+      return 0.0
+    }
+    let x = (d + b * t) * e
+    x * -w + b * e
+  } else {
+    let wd = w * (1.0 - ratio * ratio).sqrt()
+    let sn = 1.0 / wd * (-r * d + v)
+    let e = dmath::exp(r * t)
+    if e == 0.0 {
+      return 0.0
+    }
+    let c = dmath::cos(wd * t)
+    let s = dmath::sin(wd * t)
+    let x = e * (d * c + sn * s)
+    x * r + e * (-wd * d * s + wd * sn * c)
   }
 }
 
@@ -231,92 +324,158 @@ pub fn spring_at(ratio : Double, stiffness : Double, d : Double, v : Double, t :
 /// How long a spring takes, in whole ms, as Compose reckons it
 /// : until it stays within `threshold` of its rest.
 /// Under-damped, by its envelope (c·e^(−ζωt) = threshold); critically and
-/// over-damped, until the motion itself last leaves the threshold.
+/// over-damped, until the motion itself last leaves the threshold (a minute at most). Always finite: 0 for what is no
+/// spring or never rests (no stiffness, no damping, numbers that are none), there at once. A threshold not more than 0
+/// is spring()'s own, 0.01. Where the motion only grazes the threshold, nearer it than its place is worked out to (a
+/// stiffness of 1e-10 and less, let go at it), it is told by which side of it the motion truly is.
 pub fn spring_duration(ratio : Double, stiffness : Double, d : Double, v : Double, threshold : Double) -> Double {
   if d == 0.0 && v == 0.0 {
     return 0.0
   }
+  let threshold = if threshold > 0.0 { threshold } else { 0.01 }
   // in the threshold's units, displaced to the positive side
   let p0 = (d / threshold).abs()
   let v0 = if d < 0.0 { -v / threshold } else { v / threshold }
-  let w = stiffness.sqrt()
+  if !ui::spring_sound(ratio, stiffness) || ratio == 0.0 || !(p0 + v0.abs()).is_finite() {
+    return 0.0
+  }
   if ratio < 1.0 {
+    let w = stiffness.sqrt()
     let r = -ratio * w
     let wd = w * (1.0 - ratio * ratio).sqrt()
     let c2 = (v0 - r * p0) / wd
     let c = (p0 * p0 + c2 * c2).sqrt()
-    let t = dmath::ln(1.0 / c) / r
-    return if t > 0.0 { (t * 1000.0).floor() } else { 0.0 }
-  }
-  // Bracket the last threshold crossing on the millisecond grid, then bisect.
-  // For critical damping x = (p0 + b*t) exp(-w*t). With b >= 0 it stays
-  // positive and its derivative changes sign at most once, from + to -.
-  // Starting at or above one, it can only leave that range once.
-  let b = v0 + w * p0
-  let single_exit = ratio == 1.0 && p0 >= 1.0 && b >= 0.0 && (p0 + 60.0 * b).is_finite()
-  let last = if single_exit {
-    spring_critical_last(stiffness, p0, v0)
-  } else {
-    let mut last = -1.0
-    let mut t = 0.0
-    while t < 60.0 {
-      let (x, vel) = spring_at(ratio, stiffness, p0, v0, t)
-      if x.abs() >= 1.0 {
-        last = t
-      } else if x.abs() < 0.01 && vel.abs() < 0.01 * w {
-        break
-      }
-      t = t + 0.001
+    let t = if c.is_finite() {
+      dmath::ln(1.0 / c) / r
+    } else {
+      // (their squares past what a number holds: by the larger of the two)
+      let m = dmax(p0, c2.abs())
+      let (a, b) = (p0 / m, c2 / m)
+      -(dmath::ln(m) + 0.5 * dmath::ln(a * a + b * b)) / r
     }
-    last
+    return if t > 0.0 && t < 1.0e300 { (t * 1000.0).floor() } else { 0.0 }
   }
-  if last < 0.0 {
-    return 0.0
+  spring_last_ms(ratio, stiffness, p0, v0).to_double()
+}
+
+///|
+/// The last whole ms (of the first minute) a critically or over-damped spring let go `p0` (0 or more) from its rest at
+/// `v0` is 1 or more off it, either side; 0 for none.
+///
+/// Such a spring turns once at most, and crosses its rest once at most, before that turn. So after its turn (or from
+/// the start, where it has none to come) it only nears its rest, and before it goes one way only: on each side of the
+/// turn the ms it is out are one run, whose last is found by halving. 17 places looked at, however long it takes.
+fn spring_last_ms(ratio : Double, stiffness : Double, p0 : Double, v0 : Double) -> Int {
+  // (the first whole ms at or past its turn)
+  let turn = spring_turn_at(ratio, stiffness, p0, v0) * 1000.0
+  let turn = if turn < spring_most_ms.to_double() { turn.ceil().to_int() } else { spring_most_ms }
+  let mut lo = 0
+  let mut hi = turn
+  if spring_out(ratio, stiffness, p0, v0, turn) {
+    lo = turn
+    hi = spring_most_ms + 1
+  } else if turn > 0 && spring_out(ratio, stiffness, p0, v0, turn - 1) {
+    // (it turned between the two, out then)
+    return turn - 1
+  } else if p0 < 1.0 {
+    return 0
   }
-  let mut lo = last
-  let mut hi = last + 0.001
-  for _ in 0..<40 {
-    let m = (lo + hi) / 2.0
-    if spring_pos_at(ratio, stiffness, p0, v0, m).abs() >= 1.0 {
+  // (else out as it set off and not as it turned, past its rest: in for good between the two)
+  while hi - lo > 1 {
+    let m = lo + (hi - lo) / 2
+    if spring_out(ratio, stiffness, p0, v0, m) {
       lo = m
     } else {
       hi = m
     }
   }
-  (lo * 1000.0).floor()
+  lo
 }
 
 ///|
-/// The last millisecond-grid moment a critically damped spring (`stiffness`, let go `p0` from rest at `v0`, in the
-/// threshold's units) is at or past 1: its displacement as spring_at's (ratio 1) works it out, op for op.
-fn spring_critical_last(stiffness : Double, p0 : Double, v0 : Double) -> Double {
+/// Whether it is 1 or more off its rest `ms` after it was let go.
+fn spring_out(ratio : Double, stiffness : Double, p0 : Double, v0 : Double, ms : Int) -> Bool {
+  let t = ms.to_double() / 1000.0
+  let x = spring_pos_at(ratio, stiffness, p0, v0, t)
+  let off = x.abs() - 1.0
+  if off.abs() <= 1.0e-12 && ms > 0 {
+    // (nearer than its place is worked out to: read off that, the ms it is out would not be one run)
+    let out = if x > 0.0 { spring_out_near(ratio, stiffness, p0, v0, t) } else { spring_out_near(ratio, stiffness, -p0, -v0, t) }
+    match out {
+      Some(b) => return b
+      None => ()
+    }
+  }
+  off >= 0.0
+}
+
+///|
+/// spring_out on the positive side for a place x(t) within a rounding of 1, by the sign of (x(t) - 1)·e^u over u,
+/// u = -gp·t (its slow rate, over so little of its way that e^u is near 1; none where it is not: it goes by fast enough
+/// there to be told apart). With h = (1 - e^-z) / gap, z = gap·t, that is
+/// (p0 - 1)·(1 - gp·h) + v0·h + (-gp)·(h - t) - (e^u - 1 - u): the 1 it is measured against is taken out before anything
+/// is rounded, and the last two, what a spring at 1 loses, are both 0 or less.
+fn spring_out_near(ratio : Double, stiffness : Double, p0 : Double, v0 : Double, t : Double) -> Option[Bool] {
   let w = stiffness.sqrt()
-  let b = v0 + w * p0
-  // Advance by the original additions, not multiplication: the exact
-  // accumulated millisecond grid feeds the final bisection and floor.
-  let mut t = 0.0
-  while true {
-    let mut next = t
-    for _ in 0..<32 {
-      next += 0.001
-    }
-    if next >= 60.0 || (p0 + b * next) * dmath::exp(-w * next) < 1.0 {
-      break
-    }
-    t = next
+  let s = w * ((ratio - 1.0) * (ratio + 1.0)).sqrt()
+  let slow = stiffness / (ratio * w + s)
+  let u = slow * t
+  if !(u > 0.0 && u < 0.125) {
+    return None
   }
-  let mut last = t
-  while t < 60.0 {
-    let x = (p0 + b * t) * dmath::exp(-w * t)
-    if x >= 1.0 {
-      last = t
-    } else if x < 0.99 {
-      // Stop clear of the rounding margin near a tangential crossing.
-      break
+  let gap = s + s
+  let z = gap * t
+  let lag = lag_share(z)
+  // (z large, lag is 1 but for a rounding: h by itself)
+  let h = if z < 0.125 { t * (1.0 - lag) } else { (1.0 - dmath::exp(-z)) / gap }
+  Some(((p0 - 1.0) * (1.0 + slow * h) + v0 * h) / u - lag + lag_share(-u) >= 0.0)
+}
+
+///|
+/// 1 - (1 - e^-z) / z: how much less than z it goes by z, a share of it (z more than -0.125; its series near 0).
+fn lag_share(z : Double) -> Double {
+  if z < 0.125 {
+    // (z/2 - z²/6 + z³/24 - …)
+    let mut k = 1.0 - z / 12.0
+    for i in 0..<9 {
+      k = 1.0 - z / (11 - i).to_double() * k
     }
-    t += 0.001
+    z / 2.0 * k
+  } else {
+    1.0 + dmath::expm1(-z) / z
   }
-  last
+}
+
+///|
+/// The longest a critically or over-damped spring is said to take (ms).
+let spring_most_ms : Int = 60000
+
+///|
+/// When (seconds) a critically or over-damped spring let go `p0` from its rest at `v0` turns, where its speed is 0: 0
+/// where it has none to come (it nears its rest from the start). In closed form: its speed gp·x + (v0 - gp·p0)·e^(gm·t)
+/// is 0 where e^((gp - gm)·t) is 1 + (gp - gm)·v0 / (-gp·(v0 - gm·p0)).
+fn spring_turn_at(ratio : Double, stiffness : Double, p0 : Double, v0 : Double) -> Double {
+  let w = stiffness.sqrt()
+  let s = w * ((ratio - 1.0) * (ratio + 1.0)).sqrt()
+  let gm = -ratio * w - s
+  let gp = stiffness / gm
+  // (what it comes to as the gap closes: when a critically damped one turns)
+  let t = v0 / (-gp * (v0 - gm * p0))
+  if !(t > 0.0) {
+    return 0.0
+  }
+  let gap = s + s
+  let u = gap * t
+  // (ln(1 + u) / gap, u small kept whole)
+  let k = 1.0 + u
+  if k == 1.0 {
+    t
+  } else if k.is_finite() {
+    t * (dmath::ln(k) / (k - 1.0))
+  } else {
+    // (u past what a number holds, the 1 nothing beside it)
+    (dmath::ln(gap) + dmath::ln(t)) / gap
+  }
 }
 
 ///|
@@ -349,15 +508,9 @@ pub fn Spec::value_at(self : Spec, ms : Double, dur : Double, from : Double, to 
   let t = ui::gone_ms(ms)
   match self {
     // where its generator is (it may end elsewhere than `to`: inertia, keyframes)
-    // where its generator is (it may end elsewhere than `to`: inertia, keyframes)
     Spec::Motion(tr) => {
-      if t < tr.delay {
-        return (from, v)
-      }
       let g = tr.generator(from, to, v)
-      let end = ui::gone_ms(dur)
-      let u = (if t >= end { dur } else { t }) - tr.delay
-      return (g.next(u).value, if t >= end { 0.0 } else { g.velocity(u, initial=v) })
+      return (motion_pos_at(g, tr.delay, t, dur, from), motion_vel_at(g, tr.delay, t, dur, v))
     }
     _ => ()
   }
@@ -376,12 +529,9 @@ pub fn Spec::value_at(self : Spec, ms : Double, dur : Double, from : Double, to 
       if t < delay {
         return (from, v)
       }
-      // its speed as Compose's tween says it: over the millisecond before
-      let span = to - from
       let q = dclamp(t - delay, 0.0, len)
-      let x = from + span * ease.at(if len <= 0.0 { 1.0 } else { q / len })
-      let q0 = dclamp(t - 1.0 - delay, 0.0, len)
-      (x, (x - (from + span * ease.at(if len <= 0.0 { 1.0 } else { q0 / len }))) * 1000.0)
+      let f = if len <= 0.0 { 1.0 } else { q / len }
+      (from + (to - from) * ease.at(f), tween_speed(ease, f, len, to - from))
     }
     Spec::Moved(per, over, delay) => {
       if t < delay {
@@ -398,6 +548,83 @@ pub fn Spec::value_at(self : Spec, ms : Double, dur : Double, from : Double, to 
       }
     }
     _ => (from, v)
+  }
+}
+
+///|
+/// Where generator `g` of a Motion spec, held `delay` ms at `from`, is `t` ms (on the moments' grid) after it set out,
+/// its length `dur`: at its end from then on. One generator serves every moment of a way, in any order.
+fn motion_pos_at(g : Generator, delay : Double, t : Double, dur : Double, from : Double) -> Double {
+  if t < delay {
+    from
+  } else {
+    g.value_at((if t >= ui::gone_ms(dur) { dur } else { t }) - delay)
+  }
+}
+
+///|
+/// How fast it goes then (per second): `v`, what it set out at, while it is held; 0 from its end on.
+fn motion_vel_at(g : Generator, delay : Double, t : Double, dur : Double, v : Double) -> Double {
+  if t < delay {
+    v
+  } else if t >= ui::gone_ms(dur) {
+    0.0
+  } else {
+    g.velocity(t - delay, initial=v)
+  }
+}
+
+///|
+/// How fast a tween of `len` ms over `span` goes (per second), `f` (0-1) of its time in: its curve's slope there.
+fn tween_speed(ease : ui::Ease, f : Double, len : Double, span : Double) -> Double {
+  if len <= 0.0 { 0.0 } else { span * ease.slope_at(f) / len * 1000.0 }
+}
+
+///|
+/// Speed-only counterpart of `Spec::value_at` (its `.1`, to the bit), as Spec::pos_at is of its place: no pair made
+/// for it, but for a Move turned back.
+pub fn Spec::velocity_at(self : Spec, ms : Double, dur : Double, from : Double, to : Double, v : Double) -> Double {
+  let t = ui::gone_ms(ms)
+  match self {
+    Spec::Motion(tr) => return motion_vel_at(tr.generator(from, to, v), tr.delay, t, dur, v)
+    _ => ()
+  }
+  if t >= ui::gone_ms(dur) {
+    return 0.0
+  }
+  match self {
+    Spec::Spring(ratio, k, _, delay) => if t < delay { v } else { spring_vel_at(ratio, k, from - to, v, (t - delay) / 1000.0) }
+    Spec::Tween(len, ease, delay) =>
+    if t < delay {
+      v
+    } else {
+      tween_speed(ease, if len <= 0.0 { 1.0 } else { dclamp(t - delay, 0.0, len) / len }, len, to - from)
+    }
+    Spec::Moved(per, over, delay) =>
+    if t < delay {
+      v
+    } else if v * (to - from) < 0.0 {
+      let (u, along) = moved_turn_scale(per, over, from, to, v)
+      flex::come_way(0.0, v / 1000.0 * u, (to - from) * u, t - delay, along?=along).1 / u * 1000.0
+    } else {
+      flex::move_vel_at(from - to, v / 1000.0, t - delay, moved_ms(per, over, from, to)) * 1000.0
+    }
+    _ => v
+  }
+}
+
+///|
+/// Whether `v` is a speed: finite. A hand's speed over no time at all is not one (0/0, or infinite).
+fn is_speed(v : Double) -> Bool {
+  v - v == 0.0
+}
+
+///|
+/// The speed told, none where it is no speed.
+fn speed_said(v : Option[Double]) -> Option[Double] {
+  match v {
+    Some(x) if is_speed(x) => v
+    _ => None
   }
 }
 

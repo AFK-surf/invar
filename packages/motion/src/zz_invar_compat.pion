@@ -214,16 +214,7 @@ fn spring_pos_at(ratio : Double, stiffness : Double, d : Double, v : Double, t :
 pub fn Spec::pos_at(self : Spec, ms : Double, dur : Double, from : Double, to : Double, v : Double) -> Double {
   let t = match self {
     Spec::Spring(ratio, k, _, delay) => return spring_pos_after(ratio, k, delay, ms, dur, from, to, v)
-    Spec::Motion(tr) => {
-      let t = ui::gone_ms(ms)
-      if t < tr.delay {
-        return from
-      }
-      let g = tr.generator(from, to, v)
-      let end = ui::gone_ms(dur)
-      let u = (if t >= end { dur } else { t }) - tr.delay
-      return g.next(u).value
-    }
+    Spec::Motion(tr) => return motion_pos_at(tr.generator(from, to, v), tr.delay, ui::gone_ms(ms), dur, from)
     _ => ui::gone_ms(ms)
   }
   if t >= ui::gone_ms(dur) {
