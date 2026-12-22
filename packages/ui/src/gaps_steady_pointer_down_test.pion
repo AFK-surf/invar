@@ -1,0 +1,108 @@
+// gaps_steady must honor physical pointer/touch contact on modern View trees (pointer_or_touch_down(g())),
+// not only the legacy Ctx.down flag, and must report reversals again immediately after release, cancel, or focus loss.
+
+import "signals"
+import "view"
+
+struct GspdScene {
+  t : Tester
+  top_y : signals::Signal[Double]
+  bot_y : signals::Signal[Double]
+  drag_hits : signals::Ref[Int]
+}
+
+fn gspd_scene() -> GspdScene {
+  let top_y = signals::signal(100.0)
+  let bot_y = signals::signal(200.0)
+  let drag_hits = signals::ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      gsc_line(root, "Top line", top_y, signals::signal(1.0))
+      gsc_line(root, "Bottom line", bot_y, signals::signal(1.0))
+      root.box(fn(handle : view::View) {
+        let _ = handle
+        .over(true, from_top=true)
+        .offset(fn() { (20.0, 300.0) })
+        .width(200.0)
+        .height(80.0)
+        .on_drag(fn(_d : view::Drag) { drag_hits.v = drag_hits.v + 1 })
+      })
+    },
+    w=400.0,
+    h=500.0,
+    corners_held=false,
+    words_over_held=false,
+  )
+  gsc_step(t) |> ignore
+  GspdScene::{ t, top_y, bot_y, drag_hits }
+}
+
+///|
+/// Move both lines on every frame while the gap opens by 6pt and closes back by 6pt (past gaps_back_least = 2.0).
+fn GspdScene::run_reversal(self : GspdScene) -> Array[String] {
+  let faults : Array[String] = []
+  gsc_step(self.t) |> ignore
+  for delta in [(1.0, 4.0), (1.0, 4.0), (4.0, 1.0), (4.0, 1.0)] {
+    self.top_y.set(self.top_y.get() + delta.0)
+    self.bot_y.set(self.bot_y.get() + delta.1)
+    for f in gsc_step(self.t) {
+      faults.push(f)
+    }
+  }
+  faults
+}
+
+///|
+fn GspdScene::begin_drag(self : GspdScene) -> Unit {
+  let before = self.drag_hits.v
+  self.t.touch(0, 80.0, 340.0)
+  self.t.touch(1, 96.0, 340.0)
+  gsc_step(self.t) |> ignore
+  gsc_check(self.drag_hits.v > before, "modern View on_drag must consume the drag")
+  gsc_check(!g().down, "modern View drag must leave legacy Ctx.down false")
+  gsc_check(pointer_or_touch_down(g()), "pointer_or_touch_down must be true during modern View drag")
+}
+
+test "gaps_steady: modern View drag skips reversal while held and reports immediately after release" {
+  if test_at_a_rate() {
+    return
+  }
+  let s = gspd_scene()
+  // Case A: held drag on modern View tree must not report a gaps_steady fault.
+  s.begin_drag()
+  let held_faults = s.run_reversal()
+  gsc_check(
+    held_faults.is_empty(),
+    "held modern View drag must not trip gaps_steady; found \{held_faults.join(" | ")}",
+  )
+  // Case B: immediately after release, the same reversal must still be reported.
+  s.t.touch(2, 96.0, 340.0)
+  gsc_check(!pointer_or_touch_down(g()), "pointer_or_touch_down must clear on pointer up")
+  let after_up = s.run_reversal()
+  gsc_check(!after_up.is_empty(), "reversal after release must still be reported by gaps_steady")
+  s.t.dispose()
+}
+
+test "gaps_steady: reversal is reported after pointer cancel and after focus loss" {
+  if test_at_a_rate() {
+    return
+  }
+  // Case C1: pointer cancel (kind=3) clears physical contact state.
+  let s1 = gspd_scene()
+  s1.begin_drag()
+  s1.t.touch(3, 96.0, 340.0)
+  gsc_check(!pointer_or_touch_down(g()), "pointer_or_touch_down must clear on pointer cancel")
+  let after_cancel = s1.run_reversal()
+  gsc_check(!after_cancel.is_empty(), "reversal after pointer cancel must be reported by gaps_steady")
+  s1.t.dispose()
+
+  // Case C2: focus loss without up clears physical contact state.
+  let s2 = gspd_scene()
+  s2.begin_drag()
+  s2.t.app_state(true, false)
+  gsc_check(!pointer_or_touch_down(g()), "pointer_or_touch_down must clear on focus loss")
+  s2.t.app_state(true, true)
+  let after_blur = s2.run_reversal()
+  gsc_check(!after_blur.is_empty(), "reversal after focus loss must be reported by gaps_steady")
+  s2.t.dispose()
+}
