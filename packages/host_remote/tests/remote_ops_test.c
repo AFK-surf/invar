@@ -1046,6 +1046,366 @@ static void test_bookkeeping_alloc_failure_aborts(void) {
 #endif
 }
 
+// Reads ivo_shader_run() return value and ivo_g.failed_programs across stale/current COMPILE,
+// PROGRAM_LIMIT, PROGRAM_MISSING, destroy, device-restart replay, and lazy re-enqueue paths.
+static void test_program_failure_settle(void) {
+  const char *bad_src = "bad !";
+  const char *good_src = "float4 invar_frag(float2 uv) { return float4(uv,0,1); }";
+  const char *good_src2 = "float4 invar_frag2(float2 uv) { return float4(1,uv.x,0,1); }";
+
+  // 1. Single report acking seq 2 with COMPILE failure only for stale seq 1 -> run succeeds.
+  reset_harness(IV_CAP_SHADER | IV_CAP_LAYER, 10);
+  assert(ivo_shader_create(1, 13, bad_src, (int)strlen(bad_src)) == 1);
+  assert(ivo_shader_create(1, 13, good_src, (int)strlen(good_src)) == 1);
+  assert(ivo_g.next_op_seq == 2U);
+  {
+    uint32_t reasons[1] = {IV_OP_FAIL_COMPILE};
+    uint32_t seqs[1] = {1U};
+    uint32_t auxs[1] = {13U};
+    send_report(10, 901, 2U, 0, 0, 1U, 1U, reasons, seqs, NULL, auxs);
+  }
+  assert(ivo_g.acked_op_seq == 2U && ivo_g.unacked_ops.count == 0U);
+  assert(!ivo_u32_set_has(&ivo_g.failed_programs, 13U));
+  assert(ivo_shader_run(1, 13, 2, 8, 8, NULL, 0, NULL, 0, 0) == 1);
+
+  // 2. Two separate reports: ack 1 with COMPILE(seq 1) while seq 2 is already queued, then ack 2 clean -> run succeeds.
+  reset_harness(IV_CAP_SHADER | IV_CAP_LAYER, 11);
+  assert(ivo_shader_create(1, 13, bad_src, (int)strlen(bad_src)) == 1);
+  assert(ivo_shader_create(1, 13, good_src, (int)strlen(good_src)) == 1);
+  {
+    uint32_t reasons[1] = {IV_OP_FAIL_COMPILE};
+    uint32_t seqs[1] = {1U};
+    uint32_t auxs[1] = {13U};
+    send_report(11, 902, 1U, 0, 0, 1U, 1U, reasons, seqs, NULL, auxs);
+  }
+  assert(!ivo_u32_set_has(&ivo_g.failed_programs, 13U));
+  send_report(11, 902, 2U, 0, 0, 1U, 0U, NULL, NULL, NULL, NULL);
+  assert(!ivo_u32_set_has(&ivo_g.failed_programs, 13U));
+  assert(ivo_shader_run(1, 13, 2, 8, 8, NULL, 0, NULL, 0, 0) == 1);
+
+  // 3. Latest definition itself fails (COMPILE on seq 2) -> run rejected.
+  reset_harness(IV_CAP_SHADER | IV_CAP_LAYER, 12);
+  assert(ivo_shader_create(1, 13, bad_src, (int)strlen(bad_src)) == 1);
+  assert(ivo_shader_create(1, 13, good_src, (int)strlen(good_src)) == 1);
+  {
+    uint32_t reasons[1] = {IV_OP_FAIL_COMPILE};
+    uint32_t seqs[1] = {2U};
+    uint32_t auxs[1] = {13U};
+    send_report(12, 903, 2U, 0, 0, 1U, 1U, reasons, seqs, NULL, auxs);
+  }
+  assert(ivo_u32_set_has(&ivo_g.failed_programs, 13U));
+  assert(ivo_shader_run(1, 13, 2, 8, 8, NULL, 0, NULL, 0, 0) == 0);
+
+  // 4. Both versions fail (COMPILE on seq 1 and seq 2) -> run rejected.
+  reset_harness(IV_CAP_SHADER | IV_CAP_LAYER, 13);
+  assert(ivo_shader_create(1, 13, bad_src, (int)strlen(bad_src)) == 1);
+  assert(ivo_shader_create(1, 13, good_src, (int)strlen(good_src)) == 1);
+  {
+    uint32_t reasons[2] = {IV_OP_FAIL_COMPILE, IV_OP_FAIL_COMPILE};
+    uint32_t seqs[2] = {1U, 2U};
+    uint32_t auxs[2] = {13U, 13U};
+    send_report(13, 904, 2U, 0, 0, 2U, 2U, reasons, seqs, NULL, auxs);
+  }
+  assert(ivo_u32_set_has(&ivo_g.failed_programs, 13U));
+  assert(ivo_shader_run(1, 13, 2, 8, 8, NULL, 0, NULL, 0, 0) == 0);
+
+  // 5. PROGRAM_MISSING before redefinition (ignored) vs after redefinition (rejected).
+  reset_harness(IV_CAP_SHADER | IV_CAP_LAYER, 14);
+  assert(ivo_shader_create(1, 13, bad_src, (int)strlen(bad_src)) == 1);   // seq 1
+  assert(ivo_shader_run(1, 13, 2, 8, 8, NULL, 0, NULL, 0, 0) == 1);      // seq 2 (before redef)
+  assert(ivo_shader_create(1, 13, good_src, (int)strlen(good_src)) == 1); // seq 3 (redef)
+  {
+    uint32_t reasons[1] = {IV_OP_FAIL_PROGRAM_MISSING};
+    uint32_t seqs[1] = {2U};
+    uint32_t auxs[1] = {13U};
+    send_report(14, 905, 3U, 0, 0, 1U, 1U, reasons, seqs, NULL, auxs);
+  }
+  assert(!ivo_u32_set_has(&ivo_g.failed_programs, 13U));
+  assert(ivo_shader_run(1, 13, 2, 8, 8, NULL, 0, NULL, 0, 0) == 1);      // seq 4 (after redef)
+  {
+    uint32_t reasons[1] = {IV_OP_FAIL_PROGRAM_MISSING};
+    uint32_t seqs[1] = {4U};
+    uint32_t auxs[1] = {13U};
+    send_report(14, 905, 4U, 0, 0, 2U, 1U, reasons, seqs, NULL, auxs);
+  }
+  assert(ivo_u32_set_has(&ivo_g.failed_programs, 13U));
+  assert(ivo_shader_run(1, 13, 2, 8, 8, NULL, 0, NULL, 0, 0) == 0);
+
+  // 6. Late failure record after ivo_shader_destroy leaves no failed_programs entry;
+  //    destroy followed by immediate reuse with the same id ignores stale seq 1 across PROGRAM_DROP.
+  reset_harness(IV_CAP_SHADER | IV_CAP_LAYER, 15);
+  assert(ivo_shader_create(1, 13, bad_src, (int)strlen(bad_src)) == 1);  // seq 1
+  ivo_shader_destroy(13);                                                // seq 2 (PROGRAM_DROP)
+  {
+    uint32_t reasons[1] = {IV_OP_FAIL_COMPILE};
+    uint32_t seqs[1] = {1U};
+    uint32_t auxs[1] = {13U};
+    send_report(15, 906, 2U, 0, 0, 1U, 1U, reasons, seqs, NULL, auxs);
+  }
+  assert(!ivo_u32_set_has(&ivo_g.failed_programs, 13U));
+  assert(ivo_g.failed_programs.count == 0U);
+
+  reset_harness(IV_CAP_SHADER | IV_CAP_LAYER, 150);
+  assert(ivo_shader_create(1, 13, bad_src, (int)strlen(bad_src)) == 1);   // seq 1
+  ivo_shader_destroy(13);                                                 // seq 2 (PROGRAM_DROP)
+  assert(ivo_shader_create(1, 13, good_src, (int)strlen(good_src)) == 1); // seq 3
+  {
+    uint32_t reasons[1] = {IV_OP_FAIL_COMPILE};
+    uint32_t seqs[1] = {1U};
+    uint32_t auxs[1] = {13U};
+    send_report(150, 9060, 3U, 0, 0, 1U, 1U, reasons, seqs, NULL, auxs);
+  }
+  assert(!ivo_u32_set_has(&ivo_g.failed_programs, 13U));
+  assert(ivo_shader_run(1, 13, 2, 8, 8, NULL, 0, NULL, 0, 0) == 1);
+
+  // 7. Device restart replay in ascending id order updates def_seq from pre-restart values;
+  //    assert mirrored def_seq matches queued PROGRAM op seq before delivering failure.
+  reset_harness(IV_CAP_SHADER | IV_CAP_LAYER, 16);
+  assert(ivo_shader_create(1, 13, good_src, (int)strlen(good_src)) == 1);   // seq 1 (id 13)
+  assert(ivo_shader_create(1, 12, good_src2, (int)strlen(good_src2)) == 1); // seq 2 (id 12)
+  send_report(16, 907, 2U, 0, 0, 0U, 0U, NULL, NULL, NULL, NULL);
+  // Restart (new instance 908) replays ascending by id: id 12 -> seq 1, id 13 -> seq 2.
+  send_report(16, 908, 0U, 0, 0, 0U, 0U, NULL, NULL, NULL, NULL);
+  assert(ivo_g.next_op_seq == 2U && ivo_g.unacked_ops.count == 2U);
+  {
+    uint64_t qseq12 = 0U, qseq13 = 0U;
+    for (size_t i = 0; i < ivo_g.unacked_ops.count; ++i) {
+      const ivo_queued_op *it = &ivo_g.unacked_ops.items[i];
+      assert(it->op.kind == IV_OP_PROGRAM);
+      if (it->op.u.program.id == 12U) qseq12 = it->seq;
+      if (it->op.u.program.id == 13U) qseq13 = it->seq;
+    }
+    assert(qseq12 == 1U && qseq13 == 2U);
+    uint64_t mseq12 = 0U, mseq13 = 0U;
+    for (size_t i = 0; i < ivo_g.shader_programs.count; ++i) {
+      if (ivo_g.shader_programs.items[i].id == 12U) mseq12 = ivo_g.shader_programs.items[i].def_seq;
+      if (ivo_g.shader_programs.items[i].id == 13U) mseq13 = ivo_g.shader_programs.items[i].def_seq;
+    }
+    assert(mseq12 == qseq12 && mseq13 == qseq13);
+  }
+  {
+    uint32_t reasons[1] = {IV_OP_FAIL_COMPILE};
+    uint32_t seqs[1] = {2U};
+    uint32_t auxs[1] = {13U};
+    send_report(16, 908, 2U, 0, 0, 1U, 1U, reasons, seqs, NULL, auxs);
+  }
+  assert(ivo_u32_set_has(&ivo_g.failed_programs, 13U));
+  assert(ivo_shader_run(1, 13, 2, 8, 8, NULL, 0, NULL, 0, 0) == 0);
+  assert(!ivo_u32_set_has(&ivo_g.failed_programs, 12U));
+  assert(ivo_shader_run(1, 12, 3, 8, 8, NULL, 0, NULL, 0, 0) == 1);
+
+  // 8. PROGRAM_LIMIT: stale seq 1 ignored when seq 2 exists; current seq 2 rejected.
+  reset_harness(IV_CAP_SHADER | IV_CAP_LAYER, 17);
+  assert(ivo_shader_create(1, 13, bad_src, (int)strlen(bad_src)) == 1);
+  assert(ivo_shader_create(1, 13, good_src, (int)strlen(good_src)) == 1);
+  {
+    uint32_t reasons[1] = {IV_OP_FAIL_PROGRAM_LIMIT};
+    uint32_t seqs[1] = {1U};
+    uint32_t auxs[1] = {13U};
+    send_report(17, 909, 2U, 0, 0, 1U, 1U, reasons, seqs, NULL, auxs);
+  }
+  assert(!ivo_u32_set_has(&ivo_g.failed_programs, 13U));
+  assert(ivo_shader_run(1, 13, 2, 8, 8, NULL, 0, NULL, 0, 0) == 1);
+  reset_harness(IV_CAP_SHADER | IV_CAP_LAYER, 18);
+  assert(ivo_shader_create(1, 13, bad_src, (int)strlen(bad_src)) == 1);
+  assert(ivo_shader_create(1, 13, good_src, (int)strlen(good_src)) == 1);
+  {
+    uint32_t reasons[1] = {IV_OP_FAIL_PROGRAM_LIMIT};
+    uint32_t seqs[1] = {2U};
+    uint32_t auxs[1] = {13U};
+    send_report(18, 910, 2U, 0, 0, 1U, 1U, reasons, seqs, NULL, auxs);
+  }
+  assert(ivo_u32_set_has(&ivo_g.failed_programs, 13U));
+  assert(ivo_shader_run(1, 13, 2, 8, 8, NULL, 0, NULL, 0, 0) == 0);
+
+  // 9. Adjacent duplicate report carrying stale seq 1 does not mark current seq 2 failed.
+  reset_harness(IV_CAP_SHADER | IV_CAP_LAYER, 19);
+  assert(ivo_shader_create(1, 13, bad_src, (int)strlen(bad_src)) == 1);
+  assert(ivo_shader_create(1, 13, good_src, (int)strlen(good_src)) == 1);
+  {
+    uint32_t reasons[1] = {IV_OP_FAIL_COMPILE};
+    uint32_t seqs[1] = {1U};
+    uint32_t auxs[1] = {13U};
+    send_report(19, 911, 2U, 0, 0, 1U, 1U, reasons, seqs, NULL, auxs);
+    assert(!ivo_u32_set_has(&ivo_g.failed_programs, 13U));
+    send_report(19, 911, 2U, 0, 0, 1U, 1U, reasons, seqs, NULL, auxs);
+    assert(!ivo_u32_set_has(&ivo_g.failed_programs, 13U));
+  }
+  assert(ivo_shader_run(1, 13, 2, 8, 8, NULL, 0, NULL, 0, 0) == 1);
+
+  // 10. Duplicate report arriving after a later redefinition and clean ack stays ignored.
+  reset_harness(IV_CAP_SHADER | IV_CAP_LAYER, 20);
+  assert(ivo_shader_create(1, 13, bad_src, (int)strlen(bad_src)) == 1);   // seq 1
+  {
+    uint32_t reasons[1] = {IV_OP_FAIL_COMPILE};
+    uint32_t seqs[1] = {1U};
+    uint32_t auxs[1] = {13U};
+    send_report(20, 912, 1U, 0, 0, 1U, 1U, reasons, seqs, NULL, auxs);
+    assert(ivo_u32_set_has(&ivo_g.failed_programs, 13U));
+    assert(ivo_shader_run(1, 13, 2, 8, 8, NULL, 0, NULL, 0, 0) == 0);
+    assert(ivo_shader_create(1, 13, good_src, (int)strlen(good_src)) == 1); // seq 2
+    send_report(20, 912, 2U, 0, 0, 1U, 0U, NULL, NULL, NULL, NULL);
+    assert(!ivo_u32_set_has(&ivo_g.failed_programs, 13U));
+    // Re-deliver the first report verbatim.
+    send_report(20, 912, 1U, 0, 0, 1U, 1U, reasons, seqs, NULL, auxs);
+    assert(!ivo_u32_set_has(&ivo_g.failed_programs, 13U));
+  }
+  assert(ivo_shader_run(1, 13, 2, 8, 8, NULL, 0, NULL, 0, 0) == 1);
+
+  // 11. Duplicate report for the current definition's failure keeps it failed.
+  reset_harness(IV_CAP_SHADER | IV_CAP_LAYER, 21);
+  assert(ivo_shader_create(1, 13, good_src, (int)strlen(good_src)) == 1); // seq 1
+  assert(ivo_shader_create(1, 13, bad_src, (int)strlen(bad_src)) == 1);   // seq 2
+  {
+    uint32_t reasons[1] = {IV_OP_FAIL_COMPILE};
+    uint32_t seqs[1] = {2U};
+    uint32_t auxs[1] = {13U};
+    send_report(21, 913, 2U, 0, 0, 1U, 1U, reasons, seqs, NULL, auxs);
+    assert(ivo_u32_set_has(&ivo_g.failed_programs, 13U));
+    assert(ivo_shader_run(1, 13, 2, 8, 8, NULL, 0, NULL, 0, 0) == 0);
+    send_report(21, 913, 2U, 0, 0, 1U, 1U, reasons, seqs, NULL, auxs);
+    assert(ivo_u32_set_has(&ivo_g.failed_programs, 13U));
+    assert(ivo_shader_run(1, 13, 2, 8, 8, NULL, 0, NULL, 0, 0) == 0);
+  }
+
+  // 12. Lazy re-enqueue after restart replay budget overflow + unqueued definition not settled.
+  reset_harness(IV_CAP_SHADER | IV_CAP_LAYER, 22);
+  {
+    char *big_src = (char *)malloc((size_t)IV_MAX_SHADER_SOURCE);
+    assert(big_src != NULL);
+    memset(big_src, 'a', (size_t)IV_MAX_SHADER_SOURCE);
+    for (int id = 1; id <= 64; ++id) {
+      assert(ivo_shader_create(1, id, big_src, IV_MAX_SHADER_SOURCE) == 1);
+      send_report(22, 914, ivo_g.next_op_seq, 0, 0, 0U, 0U, NULL, NULL, NULL, NULL);
+    }
+    free(big_src);
+    assert(ivo_g.shader_programs.count == 64U);
+    // Restart: only 63 programs fit in the 16 MiB queued op budget; id 64 stays def_seq == 0.
+    send_report(22, 915, 0U, 0, 0, 0U, 0U, NULL, NULL, NULL, NULL);
+    assert(ivo_g.unacked_ops.count == 63U);
+    assert(ivo_g.shader_programs.items[63].id == 64U && ivo_g.shader_programs.items[63].def_seq == 0U);
+    assert(!ivo_u32_set_has(&ivo_g.enqueued_programs, 64U));
+    send_report(22, 915, 63U, 0, 0, 0U, 0U, NULL, NULL, NULL, NULL);
+    // Unmatched report referencing unqueued id 64 (def_seq == 0) must not settle it as failed.
+    uint32_t reasons[1] = {IV_OP_FAIL_COMPILE};
+    uint32_t seqs[1] = {10U};
+    uint32_t auxs[1] = {64U};
+    send_report(22, 915, 63U, 0, 0, 1U, 1U, reasons, seqs, NULL, auxs);
+    assert(!ivo_u32_set_has(&ivo_g.failed_programs, 64U));
+    // Lazy re-enqueue via ivo_shader_run must emit PROGRAM(seq 64), update def_seq to 64, and emit SHADER_RUN(seq 65).
+    assert(ivo_shader_run(1, 64, 2, 8, 8, NULL, 0, NULL, 0, 0) == 1);
+    assert(ivo_g.unacked_ops.count == 2U);
+    assert(ivo_g.unacked_ops.items[0].op.kind == IV_OP_PROGRAM && ivo_g.unacked_ops.items[0].seq == 64U);
+    assert(ivo_g.shader_programs.items[63].def_seq == 64U);
+    assert(ivo_g.unacked_ops.items[1].op.kind == IV_OP_SHADER_RUN && ivo_g.unacked_ops.items[1].seq == 65U);
+    seqs[0] = 64U;
+    send_report(22, 915, 65U, 0, 0, 2U, 1U, reasons, seqs, NULL, auxs);
+    assert(ivo_u32_set_has(&ivo_g.failed_programs, 64U));
+    assert(ivo_shader_run(1, 64, 2, 8, 8, NULL, 0, NULL, 0, 0) == 0);
+  }
+
+  // 13. Matched op id takes precedence over a conflicting aux field.
+  reset_harness(IV_CAP_SHADER | IV_CAP_LAYER, 23);
+  assert(ivo_shader_create(1, 13, good_src, (int)strlen(good_src)) == 1);   // seq 1 (id 13)
+  assert(ivo_shader_create(1, 14, good_src2, (int)strlen(good_src2)) == 1); // seq 2 (id 14)
+  {
+    uint32_t reasons[1] = {IV_OP_FAIL_COMPILE};
+    uint32_t seqs[1] = {1U};
+    uint32_t auxs[1] = {14U}; // conflicts with matched op's program id 13
+    send_report(23, 916, 2U, 0, 0, 1U, 1U, reasons, seqs, NULL, auxs);
+  }
+  assert(ivo_u32_set_has(&ivo_g.failed_programs, 13U));
+  assert(!ivo_u32_set_has(&ivo_g.failed_programs, 14U));
+  assert(ivo_shader_run(1, 13, 2, 8, 8, NULL, 0, NULL, 0, 0) == 0);
+  assert(ivo_shader_run(1, 14, 3, 8, 8, NULL, 0, NULL, 0, 0) == 1);
+
+  // 14. Valid 64-bit sequence with low 32 bits == 0 (2^32): both in-batch and duplicate-report paths settle as failed.
+  {
+    const uint64_t wrap = (uint64_t)UINT32_MAX + 1U;
+    // 14a. Op still in acked_batch.
+    reset_harness(IV_CAP_SHADER | IV_CAP_LAYER, 24);
+    ivo_g.next_op_seq = (uint64_t)UINT32_MAX;
+    ivo_g.acked_op_seq = (uint64_t)UINT32_MAX;
+    ivo_g.sent_op_seq = (uint64_t)UINT32_MAX;
+    assert(ivo_shader_create(1, 14, bad_src, (int)strlen(bad_src)) == 1); // seq == 2^32, seq_lo == 0
+    assert(ivo_g.next_op_seq == wrap);
+    uint32_t reasons[1] = {IV_OP_FAIL_COMPILE};
+    uint32_t seqs[1] = {0U};
+    uint32_t auxs[1] = {14U};
+    send_report(24, 917, wrap, 0, 0, 1U, 1U, reasons, seqs, NULL, auxs);
+    assert(ivo_u32_set_has(&ivo_g.failed_programs, 14U));
+    assert(ivo_shader_run(1, 14, 2, 8, 8, NULL, 0, NULL, 0, 0) == 0);
+
+    // 14b. Duplicate report after acked_batch is already empty.
+    reset_harness(IV_CAP_SHADER | IV_CAP_LAYER, 25);
+    ivo_g.next_op_seq = (uint64_t)UINT32_MAX;
+    ivo_g.acked_op_seq = (uint64_t)UINT32_MAX;
+    ivo_g.sent_op_seq = (uint64_t)UINT32_MAX;
+    assert(ivo_shader_create(1, 15, bad_src, (int)strlen(bad_src)) == 1); // seq == 2^32, seq_lo == 0
+    assert(ivo_g.next_op_seq == wrap);
+    send_report(25, 918, wrap, 0, 0, 0U, 0U, NULL, NULL, NULL, NULL);
+    assert(ivo_g.unacked_ops.count == 0U);
+    assert(!ivo_u32_set_has(&ivo_g.failed_programs, 15U));
+    auxs[0] = 15U;
+    send_report(25, 918, wrap, 0, 0, 1U, 1U, reasons, seqs, NULL, auxs);
+    assert(ivo_u32_set_has(&ivo_g.failed_programs, 15U));
+    assert(ivo_shader_run(1, 15, 2, 8, 8, NULL, 0, NULL, 0, 0) == 0);
+
+    // 14c. Stale seq_lo == 0 report (seq == 2^32) redelivered after redefinition at 2^32 + 1 must be ignored
+    // (reconstructs to 2^32 < 2^32 + 1 instead of falling back to fail_seq == 0).
+    reset_harness(IV_CAP_SHADER | IV_CAP_LAYER, 27);
+    ivo_g.next_op_seq = (uint64_t)UINT32_MAX;
+    ivo_g.acked_op_seq = (uint64_t)UINT32_MAX;
+    ivo_g.sent_op_seq = (uint64_t)UINT32_MAX;
+    assert(ivo_shader_create(1, 17, bad_src, (int)strlen(bad_src)) == 1); // seq == 2^32, seq_lo == 0
+    assert(ivo_g.next_op_seq == wrap);
+    auxs[0] = 17U;
+    send_report(27, 920, wrap, 0, 0, 1U, 1U, reasons, seqs, NULL, auxs);
+    assert(ivo_u32_set_has(&ivo_g.failed_programs, 17U));
+    assert(ivo_shader_create(1, 17, good_src, (int)strlen(good_src)) == 1); // def_seq == 2^32 + 1
+    assert(ivo_g.next_op_seq == wrap + 1U);
+    send_report(27, 920, wrap + 1U, 0, 0, 1U, 0U, NULL, NULL, NULL, NULL);
+    assert(!ivo_u32_set_has(&ivo_g.failed_programs, 17U));
+    // Redeliver the exact old report (rep_ops == 2^32, seq_lo == 0): must reconstruct to 2^32 and be ignored.
+    send_report(27, 920, wrap, 0, 0, 1U, 1U, reasons, seqs, NULL, auxs);
+    assert(!ivo_u32_set_has(&ivo_g.failed_programs, 17U));
+    assert(ivo_shader_run(1, 17, 2, 8, 8, NULL, 0, NULL, 0, 0) == 1);
+  }
+
+  // 15. Stale report redelivered after 32-bit wraparound: reconstruct against rep_ops, not acked_op_seq.
+  {
+    const uint64_t wrap = (uint64_t)UINT32_MAX + 1U;
+    reset_harness(IV_CAP_SHADER | IV_CAP_LAYER, 26);
+    assert(ivo_shader_create(1, 101, good_src, (int)strlen(good_src)) == 1); // seq 1
+    assert(ivo_shader_create(1, 102, good_src, (int)strlen(good_src)) == 1); // seq 2
+    assert(ivo_shader_create(1, 16, bad_src, (int)strlen(bad_src)) == 1);    // seq 3
+    assert(ivo_shader_create(1, 103, good_src, (int)strlen(good_src)) == 1); // seq 4
+    assert(ivo_shader_create(1, 104, good_src, (int)strlen(good_src)) == 1); // seq 5
+    uint32_t reasons[1] = {IV_OP_FAIL_COMPILE};
+    uint32_t seqs[1] = {3U};
+    uint32_t auxs[1] = {16U};
+    send_report(26, 919, 5U, 0, 0, 1U, 1U, reasons, seqs, NULL, auxs);
+    assert(ivo_u32_set_has(&ivo_g.failed_programs, 16U));
+
+    // Advance sequence counters past 2^32, redefine program 16 at 2^32 + 2, and advance acked_op_seq to 2^32 + 10.
+    ivo_g.next_op_seq = wrap + 1U;
+    ivo_g.acked_op_seq = wrap + 1U;
+    ivo_g.sent_op_seq = wrap + 1U;
+    assert(ivo_shader_create(1, 16, good_src, (int)strlen(good_src)) == 1); // def_seq == 2^32 + 2
+    assert(ivo_g.next_op_seq == wrap + 2U);
+    send_report(26, 919, wrap + 2U, 0, 0, 1U, 0U, NULL, NULL, NULL, NULL);
+    ivo_g.next_op_seq = wrap + 10U;
+    ivo_g.acked_op_seq = wrap + 10U;
+    ivo_g.sent_op_seq = wrap + 10U;
+    assert(!ivo_u32_set_has(&ivo_g.failed_programs, 16U));
+
+    // Redeliver the exact old report (rep_ops=5, seq_lo=3): must reconstruct to 3 (< 2^32 + 2), not 2^32 + 3.
+    send_report(26, 919, 5U, 0, 0, 1U, 1U, reasons, seqs, NULL, auxs);
+    assert(!ivo_u32_set_has(&ivo_g.failed_programs, 16U));
+    assert(ivo_shader_run(1, 16, 2, 8, 8, NULL, 0, NULL, 0, 0) == 1);
+  }
+}
+
 int main(void) {
   test_pre_configure_reports();
   assert_no_leaked_blobs();
@@ -1086,6 +1446,8 @@ int main(void) {
   test_timer_cancelled_owed_inflight();
   assert_no_leaked_blobs();
   test_utf8_valid();
+  assert_no_leaked_blobs();
+  test_program_failure_settle();
   assert_no_leaked_blobs();
   puts("remote_ops_test ok");
   return 0;
