@@ -5263,7 +5263,13 @@ def _cmd_audit_body(
     # E025: the retired framework's name only where scripts/retired-name-allowlist.json says why
     # E025 and W005 inspect the framework checkout, not a downstream app.
     # As for E017, an explicit checkout root can itself have a pion.toml.
-    audit_checkout = not is_external_app or auditing_invar_root
+    invar_root_real = os.path.realpath(INVAR_ROOT)
+    audit_checkout = (
+        auditing_invar_root
+        or target_dir is None
+        or target_dir == invar_root_real
+        or (not is_external_app and target_dir.startswith(invar_root_real + os.sep))
+    )
     tracked = []
     if audit_checkout:
         rc_ls, ls_out, _, _ = run_cmd(["git", "ls-files", "-z"], cwd=INVAR_ROOT)

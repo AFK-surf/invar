@@ -67,24 +67,69 @@ wait_ready_file() {
   local sentinel="$1"
   local timing_name="$2"
   local label="$3"
+  local strict="${4:-0}"
   if [ -z "$sentinel" ]; then
     return 0
   fi
   local w_start="$SECONDS"
   local w_deadline=$((w_start + 150))
-  while [ ! -f "$sentinel" ] && [ "$SECONDS" -lt "$w_deadline" ]; do
-    sleep 0.1
-  done
-  if [ -n "${RUNNER_TEMP:-}" ]; then
-    echo "$timing_name $((SECONDS - w_start))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
+  if [ "$strict" = "1" ]; then
+    while [ ! -s "$sentinel" ] && [ "$SECONDS" -lt "$w_deadline" ]; do
+      sleep 0.1
+    done
+  else
+    while [ ! -f "$sentinel" ] && [ "$SECONDS" -lt "$w_deadline" ]; do
+      sleep 0.1
+    done
   fi
-  if [ -f "$sentinel" ]; then
-    local w_rc
-    w_rc="$(tr -d '[:space:]' < "$sentinel" || true)"
-    if [ -n "$w_rc" ] && [ "$w_rc" != "0" ]; then
-      echo "FAIL: precomputed $label failed (rc=$w_rc); skipping duplicate run" >&2
+  local w_elapsed=$((SECONDS - w_start))
+  if [ ! -f "$sentinel" ]; then
+    if [ "$strict" = "1" ]; then
+      if [ -n "${RUNNER_TEMP:-}" ]; then
+        echo "$timing_name ${w_elapsed}s rc=1" >> "$RUNNER_TEMP/timings.txt" || true
+      fi
+      echo "FAIL: timed out waiting for $label sentinel ($sentinel)" >&2
       exit 1
     fi
+    if [ -n "${RUNNER_TEMP:-}" ]; then
+      echo "$timing_name ${w_elapsed}s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
+    fi
+    return 0
+  fi
+  local w_rc=""
+  local read_ok=1
+  w_rc="$(tr -d '[:space:]' < "$sentinel")" || read_ok=0
+  if [ "$strict" = "1" ]; then
+    if [ "$read_ok" != "1" ] || [ -z "$w_rc" ]; then
+      if [ -n "${RUNNER_TEMP:-}" ]; then
+        echo "$timing_name ${w_elapsed}s rc=1" >> "$RUNNER_TEMP/timings.txt" || true
+      fi
+      echo "FAIL: unreadable or empty $label sentinel ($sentinel)" >&2
+      exit 1
+    fi
+    if [ "$w_rc" != "0" ]; then
+      local t_rc=1
+      case "$w_rc" in
+        ''|*[!0-9]*|0*) t_rc=1 ;;
+        *) t_rc="$w_rc" ;;
+      esac
+      if [ -n "${RUNNER_TEMP:-}" ]; then
+        echo "$timing_name ${w_elapsed}s rc=$t_rc" >> "$RUNNER_TEMP/timings.txt" || true
+      fi
+      echo "FAIL: precomputed $label failed (rc=$w_rc); aborting" >&2
+      exit 1
+    fi
+    if [ -n "${RUNNER_TEMP:-}" ]; then
+      echo "$timing_name ${w_elapsed}s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
+    fi
+    return 0
+  fi
+  if [ -n "${RUNNER_TEMP:-}" ]; then
+    echo "$timing_name ${w_elapsed}s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
+  fi
+  if [ "$read_ok" = "1" ] && [ -n "$w_rc" ] && [ "$w_rc" != "0" ]; then
+    echo "FAIL: precomputed $label failed (rc=$w_rc); skipping duplicate run" >&2
+    exit 1
   fi
 }
 
@@ -281,6 +326,7 @@ PYEOF
 
 run_step11_shot() {
   echo "=== 11. invar shot (--list, fresh output tracking, unknown preset rejection, scale override) ==="
+  wait_ready_file "${INVAR_CLI_WAIT_APT_FILE:-}" "cli-wait-apt" "apt" 1
   (
     set -euo pipefail
     # Only lg_shots belongs to the workspace whose CAS is warming. The
@@ -921,6 +967,8 @@ PID_S4=$!
 (
   set -euo pipefail
   wait_pure_cas quiet
+  # When overlapping Linux apt (dpkg installs lld), keep pure link keys aligned with ws-test-pure.
+  [ -z "${INVAR_CLI_WAIT_APT_FILE:-}" ] || export PION_NO_FAST_LD=1
   SECONDS=0; trap 'cli_timing cli-step5 "$?"' EXIT
   echo "=== 5. invar test --pkg halt --json ==="
   TST_JSON="$("$INVAR" test --pkg halt --json)"
@@ -1040,6 +1088,7 @@ PID_S5B_WS=$!
 (
   set -euo pipefail
   wait_pure_cas quiet
+  [ -z "${INVAR_CLI_WAIT_APT_FILE:-}" ] || export PION_NO_FAST_LD=1
   SECONDS=0; trap 'cli_timing cli-step5b-multi "$?"' EXIT
   # color depends on halt, which has tests of its own. Counting both catches
   # accidental dependency runs without repeating the workspace damage suite.
@@ -1062,6 +1111,7 @@ PID_S5B_MULTI=$!
 (
   set -euo pipefail
   wait_pure_cas quiet
+  [ -z "${INVAR_CLI_WAIT_APT_FILE:-}" ] || export PION_NO_FAST_LD=1
   SECONDS=0; trap 'cli_timing cli-step5b-filter "$?"' EXIT
   ZERO_FLT_JSON="$("$INVAR" test --pkg damage --filter __no_such_test_xyz__ --json)"
   assert_py "
@@ -1182,6 +1232,7 @@ PID_S6_CHK=$!
   if [ "${INVAR_CLI_TEST_SKIP_JSX_TEST:-0}" = "1" ]; then
     echo "SKIP: jsx-app native test (INVAR_CLI_TEST_SKIP_JSX_TEST=1; covered by macOS native CLI gate + workspace tests)"
   else
+    wait_ready_file "${INVAR_CLI_WAIT_APT_FILE:-}" "cli-wait-apt-jsx" "apt" 1
     run_step6_jsx_test "$JSX_DIR"
   fi
 ) > "$TMP/log_step6_tst.txt" 2>&1 &
@@ -1203,6 +1254,7 @@ PID_S6_AUD=$!
 # the jsx-app check/test/audit instead of relinking packages/ui after them.
 (
   set -euo pipefail
+  [ -z "${INVAR_CLI_WAIT_APT_FILE:-}" ] || export PION_NO_FAST_LD=1
   FAIL_DIR="$TMP/cli_fail_pkg"
   mkdir -p "$FAIL_DIR/src"
   printf '[package]\nname = "cli_fail_pkg"\nversion = "0.1.0"\n' > "$FAIL_DIR/pion.toml"
