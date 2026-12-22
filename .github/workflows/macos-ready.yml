@@ -6,26 +6,23 @@ name: macOS on Ready
 # taken up here: this re-runs the macos-gate job of the head's CI run, which then sees the label and runs macos-arm64 and macos-smoke
 # in that same run. The re-run includes dependent jobs: macos-native still follows changed files alone.
 # Linux results on that head stay as they are. A run can be re-run only once it has ended, so:
-#   - labelled while the CI run is going: nothing to do yet; the run's end (workflow_run below) re-runs it then;
-#   - labelled after it ended: re-run now.
+#   - labelled while an in-repo PR's CI run is going: wait in this job (up to 150s inside the 3m cap) for it to end, then re-run;
+#   - labelled after it ended: re-run now;
+#   - labelled while a fork PR's CI run is going, or still running after 150s: warn for a manual re-run on the run's page.
+# Removing workflow_run drops the Ubuntu runner fired on every completed PR CI run (~97% no-ops).
 # The label is taken on `pull_request` (GitHub disallows `pull_request_target` on public repositories by default): a
-# pull request from this repository gets a token that may re-run jobs; one from a fork gets a read-only token, so a
-# label put on after its run ended is said here and left to a maintainer (re-run macos-gate on the run's page), while
-# workflow_run, which runs from main with that token, takes up a label put on while its run was going. It checks out
-# nothing: it reads the head commit, the labels and the run's jobs through the API, and every value from the event
+# pull request from this repository gets a token that may re-run jobs; one from a fork gets a read-only token, so
+# it cannot re-run jobs and is warned right away without waiting (a maintainer re-runs macos-gate on the run's page).
+# It checks out nothing: it reads the head commit and the run's jobs through the API, and every value from the event
 # reaches the script through env, never spliced into it.
 
 on:
   pull_request:
     types: [labeled]
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
 
 concurrency:
-  # One at a time per head: a label and the run's end landing together re-run the gate once (the second finds the
-  # run going again, or neither job skipped).
-  group: macos-ready-${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
+  # One at a time per head.
+  group: macos-ready-${{ github.event.pull_request.head.sha }}
   cancel-in-progress: false
 
 permissions:
@@ -33,11 +30,9 @@ permissions:
 
 jobs:
   rerun-macos:
-    if: >-
-      (github.event_name == 'pull_request' && github.event.label.name == 'ci:macos')
-      || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request')
+    if: github.event_name == 'pull_request' && github.event.label.name == 'ci:macos'
     runs-on: ubuntu-latest
-    timeout-minutes: 1
+    timeout-minutes: 3
     permissions:
       actions: write # re-run a job of the CI run
       pull-requests: read
@@ -49,50 +44,199 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          EVENT: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
-          RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-          RUN_HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
-          RUN_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
           set -euo pipefail
-          if [ "$EVENT" = pull_request ]; then
-            sha=$PR_HEAD_SHA
-            run=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$sha&event=pull_request&per_page=5" \
-              --jq '.workflow_runs | sort_by(.run_number) | last | select(. != null) | "\(.id) \(.status)"')
-            if [ -z "$run" ]; then
-              echo "::notice::no CI run on $sha yet: its macos-gate will see the label and run macOS"; exit 0
+          sha=$PR_HEAD_SHA
+          pr_num=$PR_NUMBER
+          poll_deadline=$(( JOB_START_EPOCH + 150 ))
+          api_deadline=$(( JOB_START_EPOCH + 165 ))
+          recheck_deadline=$(( JOB_START_EPOCH + 175 ))
+
+          # Returns 125 when out of budget before calling gh (request was not sent),
+          # 124 when timeout killed an in-flight gh call (request may have been sent),
+          # or gh's exit code otherwise.
+          gh_bounded() {
+            local limit=$1 now rem
+            shift
+            now=$(date +%s)
+            rem=$(( limit - now ))
+            if [ "$rem" -lt 1 ]; then
+              echo "::warning::out of time budget before API call for CI run on $sha" >&2
+              return 125
             fi
-            id=${run% *}; status=${run#* }
-            if [ "$status" != completed ]; then
-              echo "::notice::CI run $id on $sha is $status: macOS is re-run when it ends (this workflow, on workflow_run)"; exit 0
+            timeout "$rem" gh "$@"
+          }
+
+          latest_run() {
+            gh_bounded "$1" api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$sha&event=pull_request&per_page=100" \
+              --jq '.workflow_runs | sort_by(.run_number) | last | select(. != null) | "\(.id) \(.status) \(.conclusion // "none") \(.run_attempt // 1)"'
+          }
+
+          check_pr_current() {
+            local state pr_state rest pr_head has_label rc=0
+            state=$(gh_bounded "$api_deadline" api "repos/$REPO/pulls/$pr_num" \
+              --jq '"\(.state) \(.head.sha) \([.labels[].name] | index("ci:macos") != null)"') || rc=$?
+            if [ "$rc" -ne 0 ]; then
+              return "$rc"
             fi
-          else
-            # The run's end: re-run only when its pull request carries the label and is still at this head. A
-            # pull request from a fork is not in workflow_run.pull_requests, so it is looked up by owner:branch.
-            sha=$RUN_HEAD_SHA; id=$RUN_ID
-            head=$(jq -rn --arg o "$RUN_HEAD_OWNER" --arg b "$RUN_HEAD_BRANCH" '"\($o | @uri):\($b | @uri)"')
-            pr=$(gh api "repos/$REPO/pulls?state=open&head=$head&per_page=5" \
-              --jq "[.[] | select(.head.sha == \"$sha\")][0] | select(. != null) | \"\(.number) \([.labels[].name] | index(\"ci:macos\") != null)\"")
-            if [ -z "$pr" ]; then echo "no open pull request at $sha"; exit 0; fi
-            if [ "${pr#* }" != true ]; then echo "pull request #${pr% *} is not labelled ci:macos"; exit 0; fi
+            if [ -z "$state" ]; then
+              echo "::error::empty PR state response for #$pr_num" >&2
+              return 2
+            fi
+            read -r pr_state pr_head has_label rest <<< "$state"
+            if [ -z "$pr_state" ] || [ -z "$pr_head" ] || [ -z "$has_label" ] || [ -n "$rest" ]; then
+              echo "::error::malformed PR state response for #$pr_num: $state" >&2
+              return 2
+            fi
+            if [ "$pr_state" != open ]; then
+              echo "Pull request #$pr_num is $pr_state: not re-running macos-gate"; return 10
+            fi
+            if [ "$pr_head" != "$sha" ]; then
+              echo "Pull request #$pr_num moved from $sha to $pr_head: not re-running stale macos-gate"; return 10
+            fi
+            if [ "$has_label" != true ]; then
+              echo "Pull request #$pr_num no longer carries ci:macos: not re-running macos-gate"; return 10
+            fi
+            return 0
+          }
+
+          run_rc=0
+          run=$(latest_run "$api_deadline") || run_rc=$?
+          if [ "$run_rc" -eq 124 ] || [ "$run_rc" -eq 125 ]; then
+            echo "::warning::out of time budget checking CI run on $sha: re-run macos-gate manually once it completes"; exit 0
+          elif [ "$run_rc" -ne 0 ]; then
+            exit "$run_rc"
           fi
-          jobs=$(gh api "repos/$REPO/actions/runs/$id/jobs?per_page=50" \
-            --jq '[.jobs[] | select(.name == "macos-gate" or .name == "macos-arm64" or .name == "macos-smoke") | {name, id, conclusion}]')
+          if [ -z "$run" ]; then
+            echo "::notice::no CI run on $sha yet: its macos-gate will see the label and run macOS"; exit 0
+          fi
+          read -r id status conclusion attempt <<< "$run"
+          if [ "$status" != completed ]; then
+            if [ "$HEAD_REPO" != "$REPO" ]; then
+              echo "::warning::a pull request from a fork cannot re-run jobs: a maintainer re-runs macos-gate of CI run $id (https://github.com/$REPO/actions/runs/$id) once it finishes, or pushes again"; exit 0
+            fi
+            while [ "$status" != completed ]; do
+              now=$(date +%s)
+              if [ "$now" -ge "$poll_deadline" ]; then
+                # One final status check uses api_deadline so a run finishing near 150s is still caught.
+                final_rc=0
+                final_status=$(gh_bounded "$api_deadline" api "repos/$REPO/actions/runs/$id" --jq '.status') || final_rc=$?
+                if [ "$final_rc" -eq 0 ] && [ "$final_status" = completed ]; then
+                  status=completed
+                  break
+                fi
+                if [ "$final_rc" -eq 0 ] && [ -n "$final_status" ]; then
+                  status=$final_status
+                fi
+                echo "::warning::CI run $id on $sha is still $status after 150s: re-run macos-gate manually once it completes (https://github.com/$REPO/actions/runs/$id)"; exit 0
+              fi
+              rem=$(( poll_deadline - now ))
+              sleep $(( rem < 10 ? rem : 10 ))
+              # Use api_deadline after sleeping so waking right at poll_deadline still checks status once.
+              poll_rc=0
+              status=$(gh_bounded "$api_deadline" api "repos/$REPO/actions/runs/$id" --jq '.status') || poll_rc=$?
+              if [ "$poll_rc" -eq 124 ] || [ "$poll_rc" -eq 125 ]; then
+                echo "::warning::timed out checking CI run $id on $sha after 150s: re-run macos-gate manually once it completes (https://github.com/$REPO/actions/runs/$id)"; exit 0
+              elif [ "$poll_rc" -ne 0 ]; then
+                status=unknown
+              fi
+              if [ "$status" != completed ] && [ "$(date +%s)" -ge "$poll_deadline" ]; then
+                echo "::warning::CI run $id on $sha is still $status after 150s: re-run macos-gate manually once it completes (https://github.com/$REPO/actions/runs/$id)"; exit 0
+              fi
+            done
+          fi
+
+          # Re-verify PR state, head, label, and latest non-cancelled CI run immediately before re-running.
+          pr_rc=0
+          check_pr_current || pr_rc=$?
+          if [ "$pr_rc" -eq 10 ]; then
+            exit 0
+          elif [ "$pr_rc" -eq 124 ] || [ "$pr_rc" -eq 125 ]; then
+            echo "::warning::timed out verifying PR #$pr_num before re-running CI run $id: re-run macos-gate manually once it completes (https://github.com/$REPO/actions/runs/$id)"; exit 0
+          elif [ "$pr_rc" -ne 0 ]; then
+            echo "::error::failed to verify PR #$pr_num before re-running CI run $id (rc=$pr_rc)"; exit "$pr_rc"
+          fi
+
+          run_rc=0
+          run=$(latest_run "$api_deadline") || run_rc=$?
+          if [ "$run_rc" -eq 124 ] || [ "$run_rc" -eq 125 ]; then
+            echo "::warning::timed out re-checking latest CI run on $sha: re-run macos-gate manually once it completes (https://github.com/$REPO/actions/runs/$id)"; exit 0
+          elif [ "$run_rc" -ne 0 ]; then
+            exit "$run_rc"
+          fi
+          if [ -z "$run" ]; then
+            echo "::notice::no CI run on $sha found during re-check"; exit 0
+          fi
+          read -r latest_id latest_status latest_conclusion latest_attempt <<< "$run"
+          if [ "$latest_id" != "$id" ]; then
+            echo "CI run $id on $sha was superseded by run $latest_id ($latest_status/$latest_conclusion): not re-running old run"; exit 0
+          fi
+          if [ "$latest_attempt" != "$attempt" ]; then
+            echo "CI run $id on $sha already moved from attempt $attempt to $latest_attempt: not re-running again"; exit 0
+          fi
+          if [ "$latest_status" != completed ]; then
+            echo "::warning::latest CI run $id on $sha is $latest_status (not completed): re-run macos-gate manually once it completes (https://github.com/$REPO/actions/runs/$id)"; exit 0
+          fi
+          if [ "$latest_conclusion" = cancelled ]; then
+            echo "CI run $id on $sha was cancelled: not re-running macos-gate"; exit 0
+          fi
+
+          jobs_rc=0
+          jobs=$(gh_bounded "$api_deadline" api "repos/$REPO/actions/runs/$id/jobs?per_page=100" \
+            --jq '[.jobs[] | select(.name == "macos-gate" or .name == "macos-arm64" or .name == "macos-smoke") | {name, id, status, conclusion}]') || jobs_rc=$?
+          if [ "$jobs_rc" -eq 124 ] || [ "$jobs_rc" -eq 125 ]; then
+            echo "::warning::timed out reading jobs for CI run $id on $sha: re-run macos-gate manually once it completes (https://github.com/$REPO/actions/runs/$id)"; exit 0
+          elif [ "$jobs_rc" -ne 0 ]; then
+            exit "$jobs_rc"
+          fi
+          if ! jq -e '(map(.name) | sort) == ["macos-arm64", "macos-gate", "macos-smoke"]' <<< "$jobs" >/dev/null; then
+            echo "::error::CI run $id does not have unique macos-gate, macos-arm64, and macos-smoke jobs: $jobs"; exit 1
+          fi
+          if jq -e 'any(.[]; .status != "completed")' <<< "$jobs" >/dev/null; then
+            echo "A macOS job is already queued or running in CI run $id"; exit 0
+          fi
           if ! jq -e 'any(.[]; .name != "macos-gate" and .conclusion == "skipped")' <<< "$jobs" >/dev/null; then
             echo "Neither macos-arm64 nor macos-smoke was skipped in CI run $id"; exit 0
           fi
+          if [ "$HEAD_REPO" != "$REPO" ]; then
+            echo "::warning::a pull request from a fork cannot re-run jobs: a maintainer re-runs macos-gate of CI run $id (https://github.com/$REPO/actions/runs/$id), or pushes again"; exit 0
+          fi
           gate=$(jq -r '.[] | select(.name == "macos-gate") | .id' <<< "$jobs")
-          if [ -z "$gate" ]; then echo "::error::CI run $id has no macos-gate job"; exit 1; fi
-          # A run already going again (the other event got here first) refuses the re-run: said, not failed.
-          if out=$(gh api -X POST "repos/$REPO/actions/jobs/$gate/rerun" 2>&1); then
+          pre_ids=$(jq -c 'map({key: .name, value: .id}) | from_entries' <<< "$jobs")
+          post_rc=0
+          out=$(gh_bounded "$api_deadline" api -X POST "repos/$REPO/actions/jobs/$gate/rerun" 2>&1) || post_rc=$?
+          if [ "$post_rc" -eq 0 ]; then
             echo "re-ran macos-gate (job $gate) of CI run $id on $sha: macos-arm64 and macos-smoke follow in that run"
-          elif [ "$EVENT" = pull_request ] && [ "$HEAD_REPO" != "$REPO" ]; then
-            echo "::warning::a pull request from a fork cannot re-run jobs: a maintainer re-runs macos-gate of CI run $id (https://github.com/$REPO/actions/runs/$id), or pushes again"
+          elif [ "$post_rc" -eq 125 ]; then
+            echo "::warning::out of time budget before sending rerun request for macos-gate (job $gate) of CI run $id: re-run macos-gate manually (https://github.com/$REPO/actions/runs/$id)"; exit 0
           else
-            echo "::notice::CI run $id could not be re-run now ($out): it is likely going again already"
+            # Request failed or timed out in-flight (rc=124): re-check with reserved time up to 175s.
+            # Only tolerate if the run is actively running, its attempt incremented, or all three
+            # macOS jobs are present and show a new job ID or non-completed status.
+            recheck_run=$(gh_bounded "$recheck_deadline" api "repos/$REPO/actions/runs/$id" \
+              --jq '"\(.status // "") \(.run_attempt // 0)"' 2>/dev/null || echo "")
+            recheck_jobs=$(gh_bounded "$recheck_deadline" api "repos/$REPO/actions/runs/$id/jobs?per_page=100" \
+              --jq '[.jobs[] | select(.name == "macos-gate" or .name == "macos-arm64" or .name == "macos-smoke") | {name, id, status, conclusion}]' 2>/dev/null || echo "[]")
+            if [ -n "$recheck_run" ]; then
+              read -r recheck_status recheck_attempt <<< "$recheck_run"
+              if [ -n "$recheck_status" ] && [ "$recheck_status" != completed ]; then
+                echo "::notice::CI run $id is now $recheck_status after rerun request (rc=$post_rc, $out): already running again"; exit 0
+              fi
+              if [[ "$recheck_attempt" =~ ^[0-9]+$ ]] && [ "$recheck_attempt" -gt "$attempt" ]; then
+                echo "::notice::CI run $id moved to attempt $recheck_attempt after rerun request (rc=$post_rc, $out): already re-run"; exit 0
+              fi
+            fi
+            if jq -e --argjson pre "$pre_ids" '
+                (map(.name) | sort) == ["macos-arm64", "macos-gate", "macos-smoke"]
+                and any(.[]; .status != "completed" or .id != $pre[.name])
+              ' <<< "$recheck_jobs" >/dev/null 2>&1; then
+              echo "::notice::CI run $id macOS jobs restarted after rerun request (rc=$post_rc, $out): already re-run"; exit 0
+            fi
+            echo "::error::failed to re-run macos-gate (job $gate) of CI run $id (rc=$post_rc): $out"
+            exit 1
           fi
 
       - name: Check 60s duration target
@@ -101,5 +245,5 @@ jobs:
           ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
           echo "Job rerun-macos duration: ${ELAPSED}s"
           if [ "$ELAPSED" -gt 60 ]; then
-            echo "::warning title=CI duration > 60s::rerun-macos took ${ELAPSED}s (target <= 60s, hard timeout 60s)"
+            echo "::warning title=CI duration > 60s::rerun-macos took ${ELAPSED}s (target <= 60s, hard timeout 180s)"
           fi
