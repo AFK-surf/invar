@@ -182,7 +182,8 @@ fn Tester::gaps_steady_faults(self : Tester, now : Double, period : Double) -> A
   let resized = gaps_steady.window != (self.w, self.h) || gaps_steady.words != words
   gaps_steady.window = (self.w, self.h)
   gaps_steady.words = words
-  if resized || g().down {
+  // Use physical contact state so modern View drags count as held while up, cancel, and focus loss still clear it.
+  if resized || pointer_or_touch_down(g()) {
     gaps_steady.ways.clear()
     return out
   }
