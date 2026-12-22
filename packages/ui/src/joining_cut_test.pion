@@ -4,14 +4,14 @@ import "view"
 
 fn check_cut_prefix(path : String, words : String) -> Unit {
   let t = Tester::new(fn(_) {}, w=300.0, h=120.0)
-  let lay = fn(s : String, w : Double, wrap : Bool, keep : Bool) {
-    layout_text(s, 10.0, 400, w, wrap, keep_tabular=keep)
+  let lay = fn(s : String, w : Double, wrap : Bool) {
+    layout_text(s, 10.0, 400, w, wrap)
   }
-  let one = fn(s : String, keep : Bool) { lay(s, 1.0e9, false, keep) }
-  let full = one(words, false)
-  let dots = one("…", false).w
+  let one = fn(s : String) { lay(s, 1.0e9, false) }
+  let full = one(words)
+  let dots = one("…").w
   let first = utf16::exact_view(words, end=text::next_grapheme(words, 0))
-  let enough = one(first + "…", has_digit(words)).w
+  let enough = one(first + "…").w
   let rich = Rich::{ ..rc_rich([text::plain(words)], wrap=false), max_lines: 1 }
   let whole = layout_rich(rich, 1.0e9)
   let mut last = 0
@@ -26,7 +26,7 @@ fn check_cut_prefix(path : String, words : String) -> Unit {
       } else if full.w <= w + 0.5 {
         full
       } else {
-        lines_cut(words, lay(words, w, true, false), w, 1, lay)
+        lines_cut(words, lay(words, w, true), w, 1, lay)
       }
       debug_assert(out.line_count() == 1, "one line " + out.text())
       (out.text(), out.w)
@@ -39,7 +39,7 @@ fn check_cut_prefix(path : String, words : String) -> Unit {
     debug_assert(utf16::exact_view(words, end=n) + (if value == words { "" } else { "…" }) == value, msg)
     if words == "abcdef" && full.w > w + 0.5 {
       let mut fit = 0
-      while fit < full.shaped.count() && one(utf16::exact_view(words, end=fit + 1), false).w + dots <= w {
+      while fit < full.shaped.count() && one(utf16::exact_view(words, end=fit + 1)).w + dots <= w {
         fit += 1
       }
       debug_assert(n == fit, msg)
@@ -171,13 +171,13 @@ test "bidi cut: a prefix after an inline mark keeps both" {
 test "bidi cut: use the space left for a second word" {
   let t = Tester::new(fn(_) {}, w=100.0, h=60.0)
   let s = "مرحبا بالعالم"
-  let lay = fn(s : String, w : Double, wrap : Bool, keep : Bool) {
-    layout_text(s, 10.0, 400, w, wrap, keep_tabular=keep)
+  let lay = fn(s : String, w : Double, wrap : Bool) {
+    layout_text(s, 10.0, 400, w, wrap)
   }
-  let one = fn(s : String, keep : Bool) { lay(s, 1.0e9, false, keep) }
+  let one = fn(s : String) { lay(s, 1.0e9, false) }
   let r = rc_rich([text::plain(s)], wrap=false)
   let (_, rich, _) = view_runs_cut(r, layout_rich(r, 1.0e9), 55.0)
-  for shown in [ellipsized(s, one(s, false), 55.0, one).text(), lines_cut(s, lay(s, 55.0, true, false), 55.0, 1, lay).text(), rich.words()] {
+  for shown in [ellipsized(s, one(s), 55.0, one).text(), lines_cut(s, lay(s, 55.0, true), 55.0, 1, lay).text(), rich.words()] {
     debug_assert(shown == "مرحبا بالع…", shown)
   }
   t.dispose()
