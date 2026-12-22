@@ -1,0 +1,352 @@
+// APCA 0.0.98G-4g perceptual contrast, dual-gamut readability flooring (`ensure_lc`),
+// shared-alpha translucent inversion (`see_through`), and OKLab perceptual distance (`oklab_apart`).
+// Pure Layer-0 functions supporting both legacy sRGB `0xRRGGBBAA` and tagged Display P3 `Int64` colors.
+
+import "dmath"
+
+// Static 256-entry `(i / 255.0) ** 2.4` lookup table for APCA sRGB luminance (zero startup pow() calls).
+let apca_pow24_lut : FixedArray[Double] = [
+  0.0, 1.6761140515309111e-06, 8.8465830014105753e-06, 2.3409631550210266e-05, 4.669254501468107e-05, 7.9768527898346184e-05, 0.00012355677607512472, 0.00017887055848875657,
+  0.00024644473008396454, 0.00032695319797364843, 0.0004210208143703044, 0.00052923189693504025, 0.00065213657384288856, 0.000790255655362185, 0.00094408446772111985, 0.0011140959326111316,
+  0.0013007430836563273, 0.0015044611531814544, 0.0017256693247149012, 0.0019647722211283448, 0.0022221611806466516, 0.0024982153604509081, 0.0027933026985565222, 0.0031077807579958363,
+  0.003441997472360092, 0.0037962918079813535, 0.0041709943551336837, 0.0045664278583759073, 0.004982907694383339, 0.0054207423042060537, 0.0058802335857611734, 0.0063616772514530125,
+  0.0068653631550706102, 0.0073915755915012491, 0.0079405935722937603, 0.008512691079685759, 0.0091081373013577223, 0.0097271968478817201, 0.010370129954582726, 0.011037192669318499,
+  0.011728637027502764, 0.012444711215541381, 0.013185659723717321, 0.013951723489445053, 0.014743140031714416, 0.015560143577457207, 0.01640296518049315, 0.017271832833645539,
+  0.018166971574557791, 0.019088603585690804, 0.020036948288934917, 0.021012222435230144, 0.022014640189551928, 0.023044413211588011, 0.024101750732402942, 0.02518685962736163,
+  0.026299944485559754, 0.027441207675988854, 0.028610849410644699, 0.029809067804771307, 0.031036058934417323, 0.032292016891468225, 0.033577133836304847, 0.034891600048227958,
+  0.036235603973777702, 0.037609332273068022, 0.039012969864246926, 0.040446699966186085, 0.041910704139496047, 0.043405162325956433, 0.044930252886444838, 0.046486152637442345,
+  0.048073036886188775, 0.049691079464555567, 0.051340452761700364, 0.053021327755563015, 0.05473387404325944, 0.056478259870425575, 0.058254652159561424, 0.060063216537421367,
+  0.06190411736149512, 0.063777517745620016, 0.065683579584764049, 0.067622463579016051, 0.06959432925681816, 0.071599334997472688, 0.073637638052955021, 0.075709394569061214,
+  0.07781475960591884, 0.079953887157886455, 0.082126930172867305, 0.084334040571060448, 0.086575369263172178, 0.088851066168108478, 0.091161280230169214, 0.093506159435762973,
+  0.095885850829661223, 0.098300500530808785, 0.10075025374770739, 0.10323525479338815, 0.10575564709998811, 0.10831157323294488, 0.11090317490482345, 0.11353059298878782,
+  0.11619396753173063, 0.11889343776707194, 0.1216291421272391, 0.12440121825583821, 0.12720980301952831, 0.13005503251960737, 0.13293704210332039, 0.13585596637489813,
+  0.13881193920633619, 0.14180509374792169, 0.14483556243851664, 0.1479034770156048, 0.1510089685251107, 0.15415216733099663, 0.15733320312464533, 0.16055220493403438,
+  0.16380930113270967, 0.16710461944856239, 0.17043828697241697, 0.17381043016643449, 0.17722117487233785, 0.18067064631946314, 0.18415896913264274, 0.18768626733992472,
+  0.19125266438013361, 0.19485828311027628, 0.19850324581279827, 0.20218767420269362, 0.20591168943447338, 0.20967541210899546, 0.21347896228016117, 0.21732245946148024,
+  0.22120602263250927, 0.2251297702451662, 0.22909382022992444, 0.23309829000188967, 0.23714329646676252, 0.24122895602668931, 0.24535538458600564, 0.24952269755687298,
+  0.25373100986481295, 0.257980435954141, 0.26227108979330233, 0.26660308488011208, 0.27097653424690282, 0.27539155046558017, 0.27984824565259131, 0.28434673147380574,
+  0.28888711914931203, 0.29346951945813216, 0.29809404274285534, 0.30276079891419316, 0.30746989745545822, 0.31222144742696711, 0.31701555747037125, 0.32185233581291534,
+  0.32673189027162586, 0.33165432825743157, 0.33661975677921696, 0.34162828244781041, 0.34668001147990851, 0.35177504970193746, 0.3569135025538544, 0.36209547509288781,
+  0.36732107199722014, 0.37259039756961265, 0.37790355574097501, 0.38326065007387933, 0.38866178376602101, 0.39410705965362647, 0.39959658021481065, 0.40513044757288286,
+  0.41070876349960389, 0.41633162941839469, 0.42199914640749797, 0.42771141520309308, 0.43346853620236603, 0.43927060946653351, 0.44511773472382588, 0.45101001137242486,
+  0.45694753848336067, 0.46293041480336766, 0.46895873875769994, 0.47503260845290712, 0.48115212167957166, 0.48731737591500751, 0.49352846832592295, 0.49978549577104531,
+  0.50608855480371062, 0.51243774167441802, 0.51883315233334903, 0.52527488243285425, 0.53176302732990532, 0.53829768208851458, 0.54487894148212401, 0.55150689999596081,
+  0.55818165182936319, 0.56490329089807545, 0.5716719108365137, 0.57848760500000151, 0.58535046646697786, 0.59226058804117532, 0.59921806225377272, 0.60622298136551889,
+  0.6132754373688295, 0.6203755219898589, 0.62752332669054489, 0.63471894267062878, 0.6419624608696507, 0.64925397196891843, 0.65659356639345556, 0.6639813343139227,
+  0.67141736564851684, 0.67890175006484788, 0.68643457698179178, 0.69401593557132268, 0.70164591476032223, 0.70932460323236712, 0.71705208942949761, 0.72482846155396274,
+  0.73265380756994669, 0.74052821520527456, 0.74845177195309831, 0.75642456507356337, 0.76444668159545659, 0.77251820831783347, 0.78063923181162986, 0.78880983842125274,
+  0.79703011426615422, 0.80530014524238813, 0.81362001702414788, 0.82198981506528879, 0.83040962460083256, 0.83887953064845455, 0.84739961800995711, 0.85596997127272345,
+  0.86459067481115848, 0.8732618127881121, 0.88198346915628834, 0.8907557276596384, 0.89957867183473961, 0.9084523850121583, 0.91737695031779998, 0.92635245067424432,
+  0.93537896880206506, 0.94445658722113779, 0.95358538825193317, 0.96276545401679614, 0.9719968664412133, 0.98127970725506519, 0.99061405799386781, 1.0,
+]
+
+/// Standard APCA `Lc` floors: running body copy (`75`), controls/secondary text (`60`),
+/// text on solid accent fills (`50`), large bold text/links (`45`), non-text marks/placeholders (`30`).
+pub let lc_body : Double = 75.0
+
+///|
+pub let lc_text : Double = 60.0
+
+///|
+pub let lc_solid : Double = 50.0
+
+///|
+pub let lc_large : Double = 45.0
+
+///|
+pub let lc_mark : Double = 30.0
+
+fn apca_screen_y(c : Int64, p3 : Bool) -> Double {
+  let y = if p3 {
+    let p = unpack_p3(c)
+    0.2289745640697488 * dmath::pow(clamp01(p.r), 2.4) +
+    0.6917385218365064 * dmath::pow(clamp01(p.g), 2.4) +
+    0.079286914093745 * dmath::pow(clamp01(p.b), 2.4)
+  } else {
+    0.2126729 * apca_pow24_lut[((c >> 24) & 0xFFL).to_int()] +
+    0.7151522 * apca_pow24_lut[((c >> 16) & 0xFFL).to_int()] +
+    0.0721750 * apca_pow24_lut[((c >> 8) & 0xFFL).to_int()]
+  }
+  if y < 0.022 { y + dmath::pow(0.022 - y, 1.414) } else { y }
+}
+
+/// Signed APCA 0.0.98G-4g contrast (`Lc`) of `words` on `ground` evaluated in either sRGB (`p3=false`)
+/// or Display P3 (`p3=true`). Positive for dark text on light ground (up to ~106), negative for light
+/// text on dark ground (down to ~-108), `0.0` below the readability floor. Alpha is ignored.
+pub fn apca_signed_for(words : Int64, ground : Int64, p3 : Bool) -> Double {
+  let yw = apca_screen_y(words, p3)
+  let yg = apca_screen_y(ground, p3)
+  if (yg - yw).abs() < 0.0005 {
+    0.0
+  } else if yg > yw {
+    let s = (dmath::pow(yg, 0.56) - dmath::pow(yw, 0.57)) * 1.14
+    if s < 0.1 { 0.0 } else { (s - 0.027) * 100.0 }
+  } else {
+    let s = (dmath::pow(yg, 0.65) - dmath::pow(yw, 0.62)) * 1.14
+    if s > -0.1 { 0.0 } else { (s + 0.027) * 100.0 }
+  }
+}
+
+/// Signed APCA 0.0.98G-4g contrast (`Lc`) of `words` on `ground`.
+/// Automatically evaluates in Display P3 when either input carries a P3 payload, and in sRGB otherwise.
+pub fn apca_signed(words : Int64, ground : Int64) -> Double {
+  apca_signed_for(words, ground, is_p3(words) || is_p3(ground))
+}
+
+/// Unsigned APCA 0.0.98G-4g contrast magnitude (`|Lc|`, `0..108`) of `words` on `ground`.
+pub fn apca(words : Int64, ground : Int64) -> Double {
+  apca_signed(words, ground).abs()
+}
+
+/// Adjust `words` along OKLCH lightness alone (preserving hue and alpha) by the smallest `|ΔL|` needed
+/// to achieve at least `least` APCA `Lc` on `ground`.
+/// When either input is tagged Display P3, packs the result with `pack_oklch_p3`, searches both endpoints
+/// and the dual-gamut interior balance anchor `L*`, enforces `least` simultaneously in Display P3 and sRGB
+/// fallback, and falls back to the anchor maximizing `min(|Lc_p3|, |Lc_srgb|)` when `least` is unreachable.
+pub fn ensure_lc(words : Int64, ground : Int64, least : Double) -> Int64 {
+  if dmath::is_nan(least) || least <= 0.0 {
+    return words
+  }
+  let dual_p3 = is_p3(words) || is_p3(ground)
+  let score = fn(cand : Int64) -> Double {
+    let s = apca_signed_for(cand, ground, false).abs()
+    if dual_p3 {
+      let p = apca_signed_for(cand, ground, true).abs()
+      if p < s { p } else { s }
+    } else {
+      s
+    }
+  }
+  let passes = fn(cand : Int64) -> Bool {
+    score(cand) >= least
+  }
+  if passes(words) {
+    return words
+  }
+  let lch = to_oklch(words)
+  let start_l = clamp01(lch.l)
+  let alpha_byte = words & 0xFFL
+  let alpha01 = alpha_byte.to_double() / 255.0
+  let paint = fn(x : Double) -> Int64 {
+    let next = Oklch::{ l: x, c: lch.c, h: lch.h, alpha: alpha01, hue_powerless: lch.hue_powerless }
+    if dual_p3 {
+      (pack_oklch_p3(next) & -256L) | alpha_byte
+    } else {
+      (pack_oklch_srgb(next) & 0xFFFFFF00L) | alpha_byte
+    }
+  }
+  let anchors : Array[Double] = if dual_p3 {
+    let find_cross = fn(p3 : Bool) -> Double {
+      let yg = apca_screen_y(ground, p3)
+      let mut lo = 0.0
+      let mut hi = 1.0
+      let mut it = 0
+      while it < 24 {
+        let mid = (lo + hi) * 0.5
+        if apca_screen_y(paint(mid), p3) < yg {
+          lo = mid
+        } else {
+          hi = mid
+        }
+        it = it + 1
+      }
+      (lo + hi) * 0.5
+    }
+    let x_p3 = find_cross(true)
+    let x_srgb = find_cross(false)
+    let inc_p3 = x_p3 <= x_srgb
+    let mut a = if inc_p3 { x_p3 } else { x_srgb }
+    let mut b = if inc_p3 { x_srgb } else { x_p3 }
+    let mut it = 0
+    while it < 24 {
+      let mid = (a + b) * 0.5
+      let cm = paint(mid)
+      let lc_p3 = apca_signed_for(cm, ground, true).abs()
+      let lc_srgb = apca_signed_for(cm, ground, false).abs()
+      let inc_v = if inc_p3 { lc_p3 } else { lc_srgb }
+      let dec_v = if inc_p3 { lc_srgb } else { lc_p3 }
+      if inc_v < dec_v {
+        a = mid
+      } else {
+        b = mid
+      }
+      it = it + 1
+    }
+    let l_star = if score(paint(a)) >= score(paint(b)) { a } else { b }
+    [0.0, l_star, 1.0]
+  } else {
+    [0.0, 1.0]
+  }
+  let mut best_fb_anchor = 0.0
+  let mut best_fb_score = -1.0
+  let mut has_best = false
+  let mut best_cand = words
+  let mut best_dist = 2.0
+  let mut best_score = -1.0
+  for anchor in anchors {
+    let anchor_cand = paint(anchor)
+    let anchor_sc = score(anchor_cand)
+    if anchor_sc > best_fb_score || (anchor_sc == best_fb_score && anchor < best_fb_anchor) {
+      best_fb_score = anchor_sc
+      best_fb_anchor = anchor
+    }
+    if anchor_sc >= least {
+      let mut near = start_l
+      let mut far = anchor
+      let mut it = 0
+      while it < 24 {
+        let mid = (near + far) * 0.5
+        if passes(paint(mid)) {
+          far = mid
+        } else {
+          near = mid
+        }
+        it = it + 1
+      }
+      let cand = paint(far)
+      let dist = (far - start_l).abs()
+      let sc = score(cand)
+      if !has_best || dist < best_dist - 1.0e-9 || ((dist - best_dist).abs() <= 1.0e-9 && sc > best_score) {
+        has_best = true
+        best_cand = cand
+        best_dist = dist
+        best_score = sc
+      }
+    }
+  }
+  if has_best { best_cand } else { paint(best_fb_anchor) }
+}
+
+fn see_through_min_level(
+  cr : Int64,
+  cg : Int64,
+  cb : Int64,
+  gr : Int64,
+  gg : Int64,
+  gb : Int64,
+  max_v : Int64,
+) -> Int64 {
+  let step = fn(cv : Int64, gv : Int64, cur : Int64) -> Int64 {
+    let d = cv - gv
+    let need = if d > 0L {
+      let den = max_v - gv
+      if den > 0L { (d * 255L + den - 1L) / den } else { 255L }
+    } else if d < 0L {
+      if gv > 0L { ((-d) * 255L + gv - 1L) / gv } else { 255L }
+    } else {
+      0L
+    }
+    if need > cur { need } else { cur }
+  }
+  let a = step(cr, gr, 0L)
+  let a = step(cg, gg, a)
+  let a = step(cb, gb, a)
+  if a > 255L { 255L } else { a }
+}
+
+fn p3_exact_86955(c : Int64) -> Option[(Int64, Int64, Int64)] {
+  if is_p3(c) {
+    Some((((c >> 52) & 0x3FFL) * 85L, ((c >> 42) & 0x3FFL) * 85L, ((c >> 32) & 0x3FFL) * 85L))
+  } else {
+    let r8 = (c >> 24) & 0xFFL
+    let g8 = (c >> 16) & 0xFFL
+    let b8 = (c >> 8) & 0xFFL
+    if r8 == g8 && g8 == b8 {
+      let v = r8 * 341L
+      Some((v, v, v))
+    } else {
+      None
+    }
+  }
+}
+
+fn see_through_min_level_f(pc : P3a, pg : P3a) -> Int64 {
+  let step = fn(cv : Double, gv : Double, cur : Double) -> Double {
+    let d = cv - gv
+    let need = if d > 0.0 {
+      if 1.0 > gv { d / (1.0 - gv) } else { 1.0 }
+    } else if d < 0.0 {
+      if gv > 0.0 { -d / gv } else { 1.0 }
+    } else {
+      0.0
+    }
+    if need > cur { need } else { cur }
+  }
+  let a = step(pc.r, pg.r, 0.0)
+  let a = step(pc.g, pg.g, a)
+  let a = step(pc.b, pg.b, a)
+  let level = (a * 255.0).ceil().to_int64()
+  if level < 0L { 0L } else if level > 255L { 255L } else { level }
+}
+
+/// Invert source-over compositing to find the most translucent color that renders as opaque `c`
+/// over opaque `ground`.
+/// Computes exact integer ceiling alpha levels in 8-bit sRGB (`0..255`) and—when Display P3 is involved—
+/// on the exact common rational grid `lcm(255, 1023) = 86955` for tagged P3 and neutral-gray sRGB inputs
+/// (falling back to unrounded `unpack_p3` bounds when paired with chromatic untagged sRGB), then solves
+/// both the low 32-bit sRGB channels and high 30-bit Display P3 channels against the shared 8-bit alpha.
+pub fn see_through(c : Int64, ground : Int64) -> Int64 {
+  let cr = (c >> 24) & 0xFFL
+  let cg = (c >> 16) & 0xFFL
+  let cb = (c >> 8) & 0xFFL
+  let gr = (ground >> 24) & 0xFFL
+  let gg = (ground >> 16) & 0xFFL
+  let gb = (ground >> 8) & 0xFFL
+  let level_srgb = see_through_min_level(cr, cg, cb, gr, gg, gb, 255L)
+  let dual_p3 = is_p3(c) || is_p3(ground)
+  if !dual_p3 {
+    if level_srgb <= 0L {
+      return c & 0xFFFFFF00L
+    }
+    let k = level_srgb.to_double() / 255.0
+    let solve8 = fn(cv : Double, gv : Double) -> Int64 {
+      let v = (gv + (cv - gv) / k + 0.5).to_int64()
+      if v < 0L { 0L } else if v > 255L { 255L } else { v }
+    }
+    return (solve8(cr.to_double(), gr.to_double()) << 24) |
+    (solve8(cg.to_double(), gg.to_double()) << 16) |
+    (solve8(cb.to_double(), gb.to_double()) << 8) |
+    (level_srgb & 0xFFL)
+  }
+  let pc = unpack_p3(c)
+  let pg = unpack_p3(ground)
+  let level_p3 = match p3_exact_86955(c) {
+    Some((cr_p, cg_p, cb_p)) =>
+    match p3_exact_86955(ground) {
+      Some((gr_p, gg_p, gb_p)) => see_through_min_level(cr_p, cg_p, cb_p, gr_p, gg_p, gb_p, 86955L)
+      None => see_through_min_level_f(pc, pg)
+    }
+    None => see_through_min_level_f(pc, pg)
+  }
+  let level = if level_p3 > level_srgb { level_p3 } else { level_srgb }
+  if level <= 0L {
+    return c & -256L
+  }
+  let k = level.to_double() / 255.0
+  let solve8 = fn(cv : Double, gv : Double) -> Int64 {
+    let v = (gv + (cv - gv) / k + 0.5).to_int64()
+    if v < 0L { 0L } else if v > 255L { 255L } else { v }
+  }
+  let low32 = (solve8(cr.to_double(), gr.to_double()) << 24) |
+  (solve8(cg.to_double(), gg.to_double()) << 16) |
+  (solve8(cb.to_double(), gb.to_double()) << 8) |
+  (level & 0xFFL)
+  let p3_out = P3a::{
+    r: clamp01(pg.r + (pc.r - pg.r) / k),
+    g: clamp01(pg.g + (pc.g - pg.g) / k),
+    b: clamp01(pg.b + (pc.b - pg.b) / k),
+    alpha: k,
+  }
+  pack_p3_low32(p3_out, low32)
+}
+
+/// Perceptual Euclidean distance between two packed `Int64` colors in OKLab (`0` identical, `~1` black/white).
+/// Automatically evaluates Display P3 payloads via `to_oklab`.
+pub fn oklab_apart(a : Int64, b : Int64) -> Double {
+  let la = to_oklab(a)
+  let lb = to_oklab(b)
+  let dl = lb.l - la.l
+  let da = lb.a - la.a
+  let db = lb.b - la.b
+  dmath::sqrt(dl * dl + da * da + db * db)
+}
