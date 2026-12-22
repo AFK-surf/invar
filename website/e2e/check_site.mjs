@@ -12,15 +12,16 @@
 // The steps can be split into independent processes that share nothing but the dist:
 //   - 2-way: `a` (desktop/language + phone) and `b` (shader wait + players/failures + reduced motion);
 //   - 3-way: desktop (language + reduced motion), lifecycle (shader wait + players/failures), phone;
+//   - balanced 3-way: hero (desktop/language), opening (shader wait + reduced motion), players (phone + players/failures);
 //   - 4-way: `p1` (desktop/language), `p2` (shader wait + phone), `p3` (players + load failures), and `p4` (reduced motion);
 //   - `all` (default): one browser runs every step in sequence.
-//   node website/e2e/check_site.mjs <dist dir> [a|b|desktop|lifecycle|phone|p1|p2|p3|p4|all]
+//   node website/e2e/check_site.mjs <dist dir> [a|b|desktop|lifecycle|phone|hero|opening|players|p1|p2|p3|p4|all]
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { openBrowser, sleep } from './cdp.mjs';
 
-const VALID_PARTS = ['a', 'b', 'desktop', 'lifecycle', 'phone', 'p1', 'p2', 'p3', 'p4', 'all'];
+const VALID_PARTS = ['a', 'b', 'desktop', 'lifecycle', 'phone', 'hero', 'opening', 'players', 'p1', 'p2', 'p3', 'p4', 'all'];
 const dist = process.argv[2] ? path.resolve(process.argv[2]) : '';
 if (!dist || !fs.existsSync(path.join(dist, 'index.html'))) {
   console.error(`usage: node website/e2e/check_site.mjs <site dist> [${VALID_PARTS.join('|')}]`);
@@ -34,7 +35,7 @@ if (!VALID_PARTS.includes(part)) {
 // (each step's time since the start, in the log: what a slow run spent where)
 const T0 = Date.now();
 const mark = (what) => console.log(`[site${part === 'all' ? '' : `-${part}`} +${((Date.now() - T0) / 1000).toFixed(1)}s] ${what}`);
-const defaultTimeoutMs = ['a', 'b', 'desktop', 'lifecycle', 'all'].includes(part) ? 110000 : 75000;
+const defaultTimeoutMs = ['a', 'b', 'desktop', 'lifecycle', 'hero', 'opening', 'players', 'all'].includes(part) ? 110000 : 75000;
 const { origin, send, next, on, evaluate, fail, pass, waitAppSettled, progress } = await openBrowser({
   dist, name: part === 'all' ? 'site' : `site-${part}`, timeoutMs: Number(process.env.CHECK_SITE_TIMEOUT_MS || defaultTimeoutMs),
   chromeArgs: ['--use-gl=angle', ...(process.platform === 'darwin' ? ['--use-angle=metal'] : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader']),
@@ -408,9 +409,9 @@ async function openingAfterShaderWait() {
 }
 
 const said = [];
-if (part === 'all' || part === 'lifecycle' || part === 'b' || part === 'p2') await openingAfterShaderWait();
-if (part === 'all' || part === 'desktop' || part === 'a' || part === 'p1') said.push(await desktopAndLanguage());
-if (part === 'all' || part === 'lifecycle' || part === 'b' || part === 'p3') said.push(await playersAndLoadFailures());
-if (part === 'all' || part === 'desktop' || part === 'b' || part === 'p4') said.push(await reducedMotionCheck());
-if (part === 'all' || part === 'phone' || part === 'a' || part === 'p2') said.push(await phoneScreen());
+if (part === 'all' || part === 'lifecycle' || part === 'opening' || part === 'b' || part === 'p2') await openingAfterShaderWait();
+if (part === 'all' || part === 'desktop' || part === 'hero' || part === 'a' || part === 'p1') said.push(await desktopAndLanguage());
+if (part === 'all' || part === 'phone' || part === 'players' || part === 'a' || part === 'p2') said.push(await phoneScreen());
+if (part === 'all' || part === 'lifecycle' || part === 'players' || part === 'b' || part === 'p3') said.push(await playersAndLoadFailures());
+if (part === 'all' || part === 'desktop' || part === 'opening' || part === 'b' || part === 'p4') said.push(await reducedMotionCheck());
 pass(`site in a browser${part === 'all' ? '' : ` (part ${part})`}: ${said.join('; ')}`);
