@@ -1,10 +1,10 @@
 param(
-  [Parameter(Mandatory)][ValidateSet('shaders', 'host')][string]$Suite,
-  [string]$BuildDir = $(if ($Suite -eq 'shaders') { 'build_win_shaders' } else { 'build_win_host' }),
+  [Parameter(Mandatory)][ValidateSet('shaders', 'shaders-bake', 'host')][string]$Suite,
+  [string]$BuildDir = $(switch ($Suite) { 'shaders-bake' { 'build_win_shaders_bake' } 'shaders' { 'build_win_shaders' } default { 'build_win_host' } }),
   [switch]$SkipPass1
 )
 
-$jobName = if ($Suite -eq 'shaders') { 'win-shaders' } else { 'win-host-tests' }
+$jobName = switch ($Suite) { 'shaders-bake' { 'win-shaders-bake' } 'shaders' { 'win-shaders' } default { 'win-host-tests' } }
 $ErrorActionPreference = 'Stop'
 $stepSw = [System.Diagnostics.Stopwatch]::StartNew()
 $root = (Get-Location).Path
@@ -137,18 +137,21 @@ function Write-TestResult($r, $context = '') {
 
 # Start the longest tests first in each suite. The media clock keeps running even
 # when the player UI thread is starved, so keep that test at AboveNormal priority.
-if ($Suite -eq 'shaders') {
-  New-Item -ItemType Directory -Force -Path "$root\$BuildDir\gen_cso", "$root\$BuildDir\empty_verify" | Out-Null
+if ($Suite -eq 'shaders-bake') {
+  New-Item -ItemType Directory -Force -Path "$root\$BuildDir\gen_cso" | Out-Null
   $specs = @()
   if (-not $SkipPass1) {
     # Prioritize the 26-shader runtime D3DCompile critical path on 2-core runners.
-    $specs += @{ Name = 'pass1_warp_smoke'; Exe = "$binDir\win_render_test.exe"; Args = @('--pass1'); Priority = 'AboveNormal'; Env = @{
+    $specs += @{ Name = 'win_bake_pass1'; Exe = "$binDir\win_bake_pass1.exe"; Args = @('--pass1'); Priority = 'AboveNormal'; Env = @{
       INVAR_NO_WARM = '1'
       INVAR_IGNORE_BAKED = '1'
       INVAR_SHADERS = "$root\$BuildDir\gen_cso"
+      WIN_BAKE_LOG_TIMING = '1'
     }}
   }
-  $specs += @(
+} elseif ($Suite -eq 'shaders') {
+  New-Item -ItemType Directory -Force -Path "$root\$BuildDir\empty_verify" | Out-Null
+  $specs = @(
     @{ Name = 'win_vbuf_test'; Exe = "$binDir\win_vbuf_test.exe"; Args = @(); Env = @{ INVAR_NO_WARM = '1'; INVAR_REQUIRE_BAKED = '1' }},
     @{ Name = 'win_gpu3d_test'; Exe = "$binDir\win_gpu3d_test.exe"; Args = @(); Env = @{ INVAR_NO_WARM = '1'; INVAR_REQUIRE_BAKED = '1' }},
     @{ Name = 'win_d3d_core_test'; Exe = "$binDir\win_d3d_core_test.exe"; Args = @(); Env = @{ INVAR_NO_WARM = '1'; INVAR_REQUIRE_BAKED = '1' }},

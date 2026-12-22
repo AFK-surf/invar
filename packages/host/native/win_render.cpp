@@ -2346,35 +2346,7 @@ extern "C" void mb_stream_device_lost(void);
 
 #ifdef MB_NO_MOONBIT_H
 extern "C" void invar_win_dump_shader_inputs(FILE *f) {
-  if (!f) return;
-  fprintf(f, "invar-win-shader-inputs-v1\n");
-  fprintf(f, "compiler=%u opt=%u kind_n=%d order=",
-          (unsigned)D3D_COMPILER_VERSION,
-          (unsigned)D3DCOMPILE_OPTIMIZATION_LEVEL3,
-          (int)KIND_PS_N);
-  for (int i = 0; i < KIND_PS_N; i++) {
-    fprintf(f, "%s%d", i ? "," : "", kind_ps_order[i]);
-  }
-  fprintf(f, "\n");
-  const ShaderSpec *specs = core_shader_specs();
-  for (int i = 0; i < CORE_SHADER_N; i++) {
-    size_t len = strlen(specs[i].src);
-    UINT64 key = shader_key(specs[i].entry, specs[i].target, specs[i].src, specs[i].defines);
-    fprintf(f, "core[%d] entry=%s target=%s key=%016llx len=%zu\n",
-            i, specs[i].entry, specs[i].target, (unsigned long long)key, len);
-    fwrite(specs[i].src, 1, len, f);
-    fputc('\n', f);
-  }
-  char kind_ones[KIND_PS_N][8];
-  D3D_SHADER_MACRO kind_defines[KIND_PS_N][2];
-  kind_ps_defines(kind_ones, kind_defines);
-  for (int i = 0; i < KIND_PS_N; i++) {
-    UINT64 key = shader_key("fmain", "ps_4_0", shader_src, kind_defines[i]);
-    fprintf(f, "kind[%d] kind=%d %s=%s key=%016llx\n",
-            i, kind_ps_order[i],
-            kind_defines[i][0].Name, kind_defines[i][0].Definition,
-            (unsigned long long)key);
-  }
+  win_d3d_core_dump_shader_inputs(f);
 }
 #endif
 

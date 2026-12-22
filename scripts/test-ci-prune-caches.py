@@ -84,7 +84,7 @@ class Retention(unittest.TestCase):
         self.assertEqual(eligible(a, b, dict(a, id=7), dict(a, id=8)), [a])
 
     def test_windows_groups(self):
-        for prefix in ("win-shaders-bin-v5-", "win-host-tests-bin-v1-"):
+        for prefix in ("win-shaders-bake-bin-v1-", "win-shaders-bin-v5-", "win-host-tests-bin-v1-"):
             rows = [item(i, prefix + ENV + "-" + f"{i:064x}") for i in range(4, 7)]
             other = item(7, prefix + ENV.replace("340", "335") + "-" + DIGEST)
             self.assertEqual(eligible(*rows, other), rows[:1])

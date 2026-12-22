@@ -130,6 +130,7 @@ ALL_NATIVE_JOBS = frozenset({
     "macos-arm64",
     "linux-x86_64",
     "linux-web-android",
+    "win-shaders-bake",
     "win-shaders",
     "win-host-tests",
     "win-embed-smoke",
@@ -230,8 +231,16 @@ JOB_INVALIDATE: dict[str, tuple[str, ...]] = {
         "scripts/ci-linux-relevant.py",
         "scripts/ci-linux-pkgs.py",
     ),
-    "win-shaders": (
+    "win-shaders-bake": (
+        "packages/host/tools/win_bake_pass1.cpp",
         "packages/host/tools/bake_win_shaders.c",
+        "packages/host/compat/**",
+        "packages/host/pion.toml",
+        "scripts/ci-win-relevant.py",
+        "scripts/ci-win-build.ps1",
+        "scripts/ci-win-run.ps1",
+    ),
+    "win-shaders": (
         "packages/host/compat/**",
         "packages/host/pion.toml",
         "scripts/ci-win-relevant.py",
@@ -267,7 +276,7 @@ FULL_COVERAGE_STEPS: dict[str, str] = {
 }
 
 NO_ROLLING_CACHE_JOBS = frozenset({"linux-static-js-java", "macos-smoke"})
-CASE_INSENSITIVE_JOBS = frozenset({"win-shaders", "win-host-tests", "win-embed-smoke"})
+CASE_INSENSITIVE_JOBS = frozenset({"win-shaders-bake", "win-shaders", "win-host-tests", "win-embed-smoke"})
 
 
 @dataclass(frozen=True)
@@ -365,14 +374,16 @@ def native_path_jobs(norm: str) -> frozenset[str]:
         or base.endswith((".m", ".mm", ".metal", ".swift"))
     ):
         return frozenset({"macos-arm64", "macos-native"})
-    if rel in ("win_render.cpp", "win_d3d_core.h", "win_d3d_passes.h", "win_shaders_baked.h"):
+    if rel in ("win_d3d_core.h", "win_shaders_baked.h"):
+        return frozenset({"win-shaders-bake", "win-shaders", "win-embed-smoke"})
+    if rel in ("win_render.cpp", "win_d3d_passes.h"):
         return frozenset({"win-shaders", "win-embed-smoke"})
     if (
         rel == "win.h"
         or rel.startswith(("win_", "d3d", "dxgi", "dcomp", "webview2"))
         or base.endswith(".hlsl")
     ):
-        return frozenset({"win-shaders", "win-host-tests", "win-embed-smoke"})
+        return frozenset({"win-shaders-bake", "win-shaders", "win-host-tests", "win-embed-smoke"})
     if rel == "linux_render.c":
         return frozenset({"linux-native", "linux-x86_64", "linux-static-js-java"})
     if rel.startswith("gles_"):
@@ -503,6 +514,7 @@ def is_strictly_non_macos_path(path: str) -> bool:
     if path.startswith(("packages/host/native/", "packages/host/tests/")):
         return other_platform_file(path.split("/", 3)[3])
     return path in {
+        "packages/host/tools/win_bake_pass1.cpp",
         "packages/host/tools/bake_win_shaders.c", "packages/host/tools/fetch-webview2.sh",
         ".github/workflows/win-shaders.yml", "scripts/ci-win-relevant.py",
         "scripts/check-linux-host.sh", "scripts/check-android-host.sh",
@@ -1342,11 +1354,11 @@ def self_test() -> int:
             before=before,
             head=head,
             head_tree=tree,
-            jobs=["win-shaders", "win-host-tests", "win-embed-smoke"],
+            jobs=["win-shaders-bake", "win-shaders", "win-host-tests", "win-embed-smoke"],
             fetcher=make_mock(workflow="win-shaders.yml"),
             now_epoch=now,
         ),
-        {"win-shaders": False, "win-host-tests": False, "win-embed-smoke": False},
+        {"win-shaders-bake": False, "win-shaders": False, "win-host-tests": False, "win-embed-smoke": False},
     )
 
     # A matching smoke job covers main only if the dual-process test also ran.
@@ -1630,7 +1642,7 @@ def self_test() -> int:
 
     # 5. Per-job and common invalidation paths (Tier 1 vs Tier 2 + native platform isolation)
     all_ci_jobs = ["macos-arm64", "macos-smoke", "macos-native", "linux-native", "linux-x86_64", "linux-web-android", "linux-static-js-java"]
-    all_win_jobs = ["win-shaders", "win-host-tests", "win-embed-smoke"]
+    all_win_jobs = ["win-shaders-bake", "win-shaders", "win-host-tests", "win-embed-smoke"]
     invalidation_cases = [
         # Common toolchain / workflow / cache scripts invalidate all jobs in the workflow.
         ("ci.yml", ".github/workflows/ci.yml", all_ci_jobs, True),
@@ -1676,20 +1688,23 @@ def self_test() -> int:
         ("ci.yml", "scripts/fetch-android-compile-jars.py", ["linux-static-js-java"], True),
         ("ci.yml", "scripts/fetch-android-compile-jars.py", ["macos-arm64", "linux-x86_64", "linux-web-android"], False),
         ("win-shaders.yml", ".github/workflows/win-shaders.yml", all_win_jobs, True),
-        ("win-shaders.yml", "packages/host/tools/bake_win_shaders.c", ["win-shaders"], True),
-        ("win-shaders.yml", "packages/host/tools/bake_win_shaders.c", ["win-host-tests", "win-embed-smoke"], False),
+        ("win-shaders.yml", "packages/host/tools/win_bake_pass1.cpp", ["win-shaders-bake"], True),
+        ("win-shaders.yml", "packages/host/tools/win_bake_pass1.cpp", ["win-shaders", "win-host-tests", "win-embed-smoke"], False),
+        ("ci.yml", "packages/host/tools/win_bake_pass1.cpp", all_ci_jobs, False),
+        ("win-shaders.yml", "packages/host/tools/bake_win_shaders.c", ["win-shaders-bake"], True),
+        ("win-shaders.yml", "packages/host/tools/bake_win_shaders.c", ["win-shaders", "win-host-tests", "win-embed-smoke"], False),
         ("ci.yml", "packages/host/tools/bake_win_shaders.c", all_ci_jobs, False),
         ("win-shaders.yml", "packages/host/tools/fetch-webview2.sh", ["win-host-tests", "win-embed-smoke"], True),
-        ("win-shaders.yml", "packages/host/tools/fetch-webview2.sh", ["win-shaders"], False),
-        ("win-shaders.yml", "scripts/ci-win-build.ps1", ["win-shaders", "win-host-tests"], True),
-        ("win-shaders.yml", "scripts/ci-win-run.ps1", ["win-shaders", "win-host-tests"], True),
+        ("win-shaders.yml", "packages/host/tools/fetch-webview2.sh", ["win-shaders-bake", "win-shaders"], False),
+        ("win-shaders.yml", "scripts/ci-win-build.ps1", ["win-shaders-bake", "win-shaders", "win-host-tests"], True),
+        ("win-shaders.yml", "scripts/ci-win-run.ps1", ["win-shaders-bake", "win-shaders", "win-host-tests"], True),
         ("win-shaders.yml", "scripts/ci-win-build.ps1", ["win-embed-smoke"], False),
         ("win-shaders.yml", "scripts/ci-win-run.ps1", ["win-embed-smoke"], False),
         ("win-shaders.yml", "scripts/ci-win-updater.ps1", ["win-embed-smoke"], True),
         ("win-shaders.yml", "scripts/ci-win-embed.cmd", ["win-embed-smoke"], True),
         ("ci.yml", "packages/host/tools/fetch-webview2.sh", all_ci_jobs, False),
         ("win-shaders.yml", "SCRIPTS/CI-WIN-PE-ENTRY-CHECK.PS1", ["win-host-tests"], True),
-        ("win-shaders.yml", "scripts/ci-win-pe-entry-check.ps1", ["win-shaders", "win-embed-smoke"], False),
+        ("win-shaders.yml", "scripts/ci-win-pe-entry-check.ps1", ["win-shaders-bake", "win-shaders", "win-embed-smoke"], False),
         ("win-shaders.yml", "scripts/ci-win-relevant.py", all_win_jobs, True),
         ("win-shaders.yml", "SCRIPTS/CI-WIN-RELEVANT.PY", all_win_jobs, True),
         ("ci.yml", "packages/host/compat/pion_mb_compat.c", ["macos-arm64", "macos-smoke", "linux-x86_64", "linux-web-android", "linux-static-js-java"], True),
@@ -1701,21 +1716,21 @@ def self_test() -> int:
         ("ci.yml", "packages/signals/src/signal.pion", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),
         ("ci.yml", "packages/signals/src/signal.pion", ["linux-static-js-java"], False),
         ("win-shaders.yml", "packages/signals/src/signal.pion", ["win-embed-smoke"], True),
-        ("win-shaders.yml", "packages/signals/src/signal.pion", ["win-shaders"], False),
+        ("win-shaders.yml", "packages/signals/src/signal.pion", ["win-shaders-bake", "win-shaders"], False),
         ("ci.yml", "packages/collections/src/map.pion", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),
         ("ci.yml", "packages/dmath/src/vec.pion", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),
         ("ci.yml", "packages/utf16/src/utf16.pion", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),
         ("ci.yml", "packages/paint/src/paint.pion", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),
         ("ci.yml", "packages/flex/src/layout.pion", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),
         ("win-shaders.yml", "packages/flex/src/layout.pion", ["win-embed-smoke"], True),
-        ("win-shaders.yml", "packages/flex/src/layout.pion", ["win-shaders"], False),
+        ("win-shaders.yml", "packages/flex/src/layout.pion", ["win-shaders-bake", "win-shaders"], False),
         ("ci.yml", "packages/hostapi/src/host.pion", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),
         ("ci.yml", "packages/hostapi/native/wake_bridge.c", ["macos-arm64", "macos-native", "linux-native", "linux-x86_64", "linux-web-android"], True),
         ("win-shaders.yml", "packages/hostapi/native/wake_bridge.c", ["win-embed-smoke"], True),
         ("ci.yml", "packages/view/src/view.pion", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),
         ("ci.yml", "packages/view/pion.toml", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),
         ("win-shaders.yml", "packages/view/pion.toml", ["win-embed-smoke"], True),
-        ("win-shaders.yml", "packages/view/pion.toml", ["win-shaders"], False),
+        ("win-shaders.yml", "packages/view/pion.toml", ["win-shaders-bake", "win-shaders"], False),
         # Test files inside the 8 Tier 1 packages NEVER trigger immediate re-seed.
         ("ci.yml", "packages/signals/src/signal_test.pion", all_ci_jobs, False),
         ("win-shaders.yml", "packages/signals/src/signal_test.pion", all_win_jobs, False),
@@ -1753,12 +1768,12 @@ def self_test() -> int:
         ("win-shaders.yml", "packages/host/native/win_app.c", all_win_jobs, True),
         ("win-shaders.yml", "packages/host/native/win_render.h", all_win_jobs, True),
         ("win-shaders.yml", "Packages/Host/Native/WIN_RENDER.CPP", ["win-shaders", "win-embed-smoke"], True),
-        ("win-shaders.yml", "packages/host/native/win_render.cpp", ["win-host-tests"], False),
-        ("win-shaders.yml", "packages/host/native/win_d3d_core.h", ["win-shaders", "win-embed-smoke"], True),
+        ("win-shaders.yml", "packages/host/native/win_render.cpp", ["win-shaders-bake", "win-host-tests"], False),
+        ("win-shaders.yml", "packages/host/native/win_d3d_core.h", ["win-shaders-bake", "win-shaders", "win-embed-smoke"], True),
         ("win-shaders.yml", "packages/host/native/win_d3d_core.h", ["win-host-tests"], False),
         ("win-shaders.yml", "packages/host/native/win_d3d_passes.h", ["win-shaders", "win-embed-smoke"], True),
-        ("win-shaders.yml", "packages/host/native/win_d3d_passes.h", ["win-host-tests"], False),
-        ("win-shaders.yml", "packages/host/native/win_shaders_baked.h", ["win-shaders", "win-embed-smoke"], True),
+        ("win-shaders.yml", "packages/host/native/win_d3d_passes.h", ["win-shaders-bake", "win-host-tests"], False),
+        ("win-shaders.yml", "packages/host/native/win_shaders_baked.h", ["win-shaders-bake", "win-shaders", "win-embed-smoke"], True),
         ("win-shaders.yml", "packages/host/native/win_shaders_baked.h", ["win-host-tests"], False),
         ("ci.yml", "packages/host/native/win_app.c", all_ci_jobs, False),
         ("ci.yml", "packages/host/native/win_render.h", all_ci_jobs, False),
@@ -1978,7 +1993,7 @@ def self_test() -> int:
             before=before,
             head=head,
             head_tree=tree,
-            jobs=["win-shaders", "win-host-tests", "win-embed-smoke"],
+            jobs=["win-shaders-bake", "win-shaders", "win-host-tests", "win-embed-smoke"],
             fetcher=make_mock(
                 workflow="win-shaders.yml",
                 compare={"status": "ahead", "files": [{"filename": "packages/lg/src/button.pion"}]},
@@ -1998,7 +2013,7 @@ def self_test() -> int:
             ),
             now_epoch=now,
         ),
-        {"win-shaders": True, "win-host-tests": True, "win-embed-smoke": True},
+        {"win-shaders-bake": True, "win-shaders": True, "win-host-tests": True, "win-embed-smoke": True},
     )
 
     # 7. Recent main run where job was skipped does NOT satisfy freshness; falls back to earlier <=2h run
