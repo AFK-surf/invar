@@ -148,29 +148,31 @@ fn layout_watch_of() -> signals::Watch {
     Some(w) => w
     Option::None => {
       let watch_wid = current_window_id()
-      let w = signals::watch(fn() {
-        if current_window_id() != watch_wid {
-          h_frame_owed_for(watch_wid)
-          return
-        }
-        if frame_running.v && !frame_built.v {
-          ()
-        } else if frame_running.v && layout_coming.v && !laying.v {
-          // (told as the frame is built, before it is laid out: laid out after it, it reads it anew)
-          ()
-        } else if frame_running.v {
-          let by = match layout_watch.v {
-            Some(w) => w.set_as_read()
-            Option::None => []
+      let w = signals::detached(fn() {
+        signals::watch(fn() {
+          if current_window_id() != watch_wid {
+            h_frame_owed_for(watch_wid)
+            return
           }
-          layout_said.v = (if by.is_empty() {
-            "a value its layout read changed as it was laid out, set at \{signals::last_set_at()}"
+          if frame_running.v && !frame_built.v {
+            ()
+          } else if frame_running.v && layout_coming.v && !laying.v {
+            // (told as the frame is built, before it is laid out: laid out after it, it reads it anew)
+            ()
+          } else if frame_running.v {
+            let by = match layout_watch.v {
+              Some(w) => w.set_as_read()
+              Option::None => []
+            }
+            layout_said.v = (if by.is_empty() {
+              "a value its layout read changed as it was laid out, set at \{signals::last_set_at()}"
+            } else {
+              "a value its layout read set again as it was laid out, at " + by.join(", ")
+            })
           } else {
-            "a value its layout read set again as it was laid out, at " + by.join(", ")
-          })
-        } else {
-          h_frame_owed_for(watch_wid)
-        }
+            h_frame_owed_for(watch_wid)
+          }
+        })
       })
       layout_watch.v = Some(w)
       w
@@ -265,12 +267,14 @@ fn frame_watch_of() -> signals::Watch {
     Some(w) => w
     Option::None => {
       let watch_wid = current_window_id()
-      let w = signals::watch(fn() {
-        frame_read_told(watch_wid, fn() {
-          match frame_watch.v {
-            Some(w) => w.set_as_read()
-            Option::None => []
-          }
+      let w = signals::detached(fn() {
+        signals::watch(fn() {
+          frame_read_told(watch_wid, fn() {
+            match frame_watch.v {
+              Some(w) => w.set_as_read()
+              Option::None => []
+            }
+          })
         })
       })
       frame_watch.v = Some(w)
@@ -294,18 +298,20 @@ fn paint_watch_of() -> signals::Watch {
     Some(w) => w
     Option::None => {
       let watch_wid = current_window_id()
-      let w = signals::watch(fn() {
-        if current_window_id() != watch_wid {
-          h_frame_owed_for(watch_wid)
-          return
-        }
-        if frame_running.v && paint_phase.v == 0 {
-          ()
-        } else if frame_running.v {
-          paint_said.v = "a value its paint read changed as it was painted"
-        } else {
-          h_frame_owed_for(watch_wid)
-        }
+      let w = signals::detached(fn() {
+        signals::watch(fn() {
+          if current_window_id() != watch_wid {
+            h_frame_owed_for(watch_wid)
+            return
+          }
+          if frame_running.v && paint_phase.v == 0 {
+            ()
+          } else if frame_running.v {
+            paint_said.v = "a value its paint read changed as it was painted"
+          } else {
+            h_frame_owed_for(watch_wid)
+          }
+        })
       })
       paint_watch.v = Some(w)
       w
