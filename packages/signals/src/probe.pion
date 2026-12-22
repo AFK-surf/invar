@@ -150,6 +150,24 @@ fn probe_exit_in(st : GraphState, pf : Int) -> Int {
   st.probe_promoted[pf]
 }
 
+/// Let go of retired computeds whose release waited while probes held them in `probe_deps`, once the outermost probe
+/// has linked or cancelled its reads.
+fn probe_drain_retired_in(st : GraphState) -> Unit {
+  let ndata = st.node_data
+  while st.probe_depth == 0 && st.probe_retired.length() > 0 {
+    match st.probe_retired.pop() {
+      Some(pair) => {
+        let id = unpack_lo(pair)
+        let gen = unpack_hi(pair)
+        if id >= 0 && id < ndata.length() && nd_alive(ndata, id) && nd_gen(ndata, id) == gen && nd_kind(ndata, id) == kind_computed {
+          computed_retire_node_in(st, id)
+        }
+      }
+      None => break
+    }
+  }
+}
+
 ///|
 /// End probe `pf` (the innermost, `probe_enter`'s) keeping nothing of it: what it read let go of as a watch stopped
 /// after its read lets go of it. Nothing is made where it read nothing.
@@ -166,6 +184,9 @@ pub fn probe_cancel(pf : Int) -> Unit {
   if e >= 0 && nd_alive(ndata, e) {
     nd_clear_flags(ndata, e, flag_recursed_check)
     effect_scope_oper_in(st, e)
+  }
+  if st.probe_depth == 0 && st.probe_retired.length() > 0 {
+    probe_drain_retired_in(st)
   }
 }
 
@@ -219,9 +240,12 @@ fn probe_commit_watch_inner(pf : Int, on_event : (Bool) -> Unit, attach_owner : 
   nd_clear_flags(ndata, e, flag_recursed_check)
   if promoted >= 0 {
     purge_deps_in(st, e)
-    if !nd_alive(ndata, e) || nd_gen(ndata, e) != e_gen || wt_gone(wdata[wid]) {
-      return w
-    }
+  }
+  if st.probe_depth == 0 && st.probe_retired.length() > 0 {
+    probe_drain_retired_in(st)
+  }
+  if !nd_alive(ndata, e) || nd_gen(ndata, e) != e_gen || wt_gone(wdata[wid]) {
+    return w
   }
   if (nd_flags(ndata, e) & (flag_dirty | flag_pending)) != 0 {
     let dirty = (nd_flags(ndata, e) & flag_dirty) != 0 || check_dirty_settled(e)

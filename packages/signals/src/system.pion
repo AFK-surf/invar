@@ -676,6 +676,8 @@ struct GraphState {
   probe_blocked : Array[Bool]
   // (the watch node a probe was made into (`probe_promote`), -1 while it is none)
   probe_promoted : Array[Int]
+  // (retired computed nodes whose unlink waited while probes held them in `probe_deps`: `pack_i32_pair(node, gen)`)
+  probe_retired : Array[Int64]
   mut probe_depth : Int
 }
 
@@ -750,6 +752,7 @@ let g : GraphState = GraphState::{
   probe_prev_sub: [],
   probe_blocked: [],
   probe_promoted: [],
+  probe_retired: [],
   probe_depth: 0,
 }
 

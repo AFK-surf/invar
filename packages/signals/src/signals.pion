@@ -2741,6 +2741,16 @@ fn computed_retire_node_in(st : GraphState, node_id : Int) -> Unit {
   // (while it works its value out, nothing yet: its reader may still come to follow it once the read ends, so it is let
   // go of as that read ends with nothing following it, Computed::get, Computed::reading)
   if (nd_flags(ndata, node_id) & flag_recursed_check) == 0 && !computed_extra_reading_in(st, node_id) && nd_subs(ndata, node_id) < 0 {
+    // (while a probe reads, what it read lives in `probe_deps` with no subscriber link yet: defer freeing until the
+    // outermost probe links or cancels its reads)
+    if st.probe_depth > 0 {
+      let pair = pack_i32_pair(node_id, nd_gen(ndata, node_id))
+      let n = st.probe_retired.length()
+      if n == 0 || st.probe_retired[n - 1] != pair {
+        st.probe_retired.push(pair)
+      }
+      return
+    }
     unwatched_node_in(st, node_id)
   }
 }

@@ -5572,6 +5572,9 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
       // (it read what can change: the watch its read was made into, following what it read, told if that changed as it
       // read; nothing more read for it now)
       let b = tree.bind_bound_make(at, gen, prop, phase, pf)
+      if tree.bind_first_commit_stopped(n, gen, b, prev_room) {
+        return
+      }
       let last : collections::Cell[T] = collections::cell(v)
       // Keep stack save/restore order in sync with `Tree::queued`. (Its node, phase, watch and what its property does
       // read off `b`, not held: Bound::said_of.)
@@ -5847,6 +5850,23 @@ fn Tree::bind_bound_make(self : Tree, at : Int, gen : Int, prop : Prop, phase : 
   b.said_of(prop, phase)
   self.bound_commit_probe(at, gen, b, pf) |> ignore
   b
+}
+
+///|
+/// Whether a binding was stopped or its node went away while its probe committed (View::bind: deferred retire cleanup
+/// may run inside `probe_commit_watch` / `probe_commit_watch_unowned`): stop it and restore room as
+/// `Tree::bind_first_stopped` does. Takes `n` rather than indexing `self.nodes[at]` because cleanup may have disposed
+/// the tree and shrunk `self.nodes`.
+fn Tree::bind_first_commit_stopped(self : Tree, n : Node, gen : Int, b : Bound, prev_room : Option[signals::Signal[(Double, Double)]]) -> Bool {
+  if prop_probe_stopped.v[prop_probe_stopped.v.length() - 1] || !n.is_live() || n.gen() != gen {
+    // (stopped or gone while committing: keep the probe frame until bound_stop finishes, as bind_first_stopped does)
+    self.bound_stop(b)
+    prop_probe_pop() |> ignore
+    current_tree_room_ref.v = prev_room
+    self.change_ended()
+    return true
+  }
+  false
 }
 
 ///|

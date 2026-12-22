@@ -223,3 +223,192 @@ test "static bind probe: a live binding that writes what it reads as it reads is
   debug_assert(t.bindings_held() == 1, "held")
   t.dispose()
 }
+
+test "static bind probe: deferred retire cleanup re-declaring the same property keeps the new binding" {
+  let ink = signals::signal(0x445566FFL)
+  let s = signals::signal(0)
+  // Unowned probe commit path (bound while constructing `b`).
+  let cleaned0 = signals::ref_new(0)
+  let target0 : Array[View] = []
+  let hold_redeclare0 = signals::held_while_read(fn() {
+    signals::effect(fn() {
+      signals::on_cleanup(fn() {
+        cleaned0.v += 1
+        target0[0].ground(fn() { ink.get() })
+      })
+    }) |> ignore
+  })
+  let extra0 = signals::computed(fn(_) { s.get() })
+  let held : Array[View] = []
+  let t = sbp_tree(fn(root : View) {
+    root.box(fn(b : View) {
+      held.push(b)
+      target0.push(b)
+      b.width(Is(Some(40.0))).height(Is(Some(20.0)))
+      b.ground(fn() {
+        signals::untracked(fn() {
+          extra0.reading(fn() { hold_redeclare0.get() })
+          extra0.retire()
+        })
+        debug_assert(cleaned0.v == 0, "retire cleanup must wait until probe commit")
+        ink.get() + 1L
+      })
+    })
+  })
+  let n0 = t.nodes[held[0].at]
+  debug_assert(cleaned0.v == 1, "deferred cleanup ran during commit (\{cleaned0.v})")
+  debug_assert(n0.look.ground == 0x445566FFL, "new binding said in cleanup stands (\{n0.look.ground})")
+  debug_assert(t.bindings_held() == 1, "only the new binding is held (\{t.bindings_held()})")
+  ink.set(0x778899FFL)
+  t.frame(400.0, 300.0, now=16.0)
+  debug_assert(n0.look.ground == 0x778899FFL, "new binding follows updates")
+  t.dispose()
+
+  // Owned probe commit path (bound after `root.box` returned): cleanup replaces with a static closure.
+  let cleaned1 = signals::ref_new(0)
+  let target1 : Array[View] = []
+  let hold1 = signals::held_while_read(fn() {
+    signals::effect(fn() {
+      signals::on_cleanup(fn() {
+        cleaned1.v += 1
+        target1[0].ground(fn() { 0x0A0B0CFFL })
+      })
+    }) |> ignore
+  })
+  let extra1 = signals::computed(fn(_) { s.get() })
+  let held1 : Array[View] = []
+  let t1 = sbp_tree(fn(root : View) {
+    root.box(fn(b : View) {
+      held1.push(b)
+      target1.push(b)
+      b.width(Is(Some(40.0))).height(Is(Some(20.0)))
+    })
+  })
+  held1[0].ground(fn() {
+    signals::untracked(fn() {
+      extra1.reading(fn() { hold1.get() })
+      extra1.retire()
+    })
+    debug_assert(cleaned1.v == 0, "owned retire cleanup must wait until probe commit")
+    ink.get() + 1L
+  })
+  let n1 = t1.nodes[held1[0].at]
+  debug_assert(cleaned1.v == 1, "owned deferred cleanup ran (\{cleaned1.v})")
+  debug_assert(n1.look.ground == 0x0A0B0CFFL, "static ground said in cleanup stands (\{n1.look.ground})")
+  debug_assert(t1.bindings_held() == 0, "no stale live binding left held (\{t1.bindings_held()})")
+  ink.set(0x123456FFL)
+  t1.frame(400.0, 300.0, now=16.0)
+  debug_assert(n1.look.ground == 0x0A0B0CFFL, "stale binding does not overwrite static ground")
+  t1.dispose()
+}
+
+test "static bind probe: deferred retire cleanup disposing the node leaves no watch or binding held" {
+  let ink = signals::signal(0x445566FFL)
+  let s = signals::signal(0)
+  // Unowned probe commit path (`probe_commit_watch_unowned`): disposing `b` must still stop `b.watch`.
+  let cleaned0 = signals::ref_new(0)
+  let target0 : Array[View] = []
+  let hold0 = signals::held_while_read(fn() {
+    signals::effect(fn() {
+      signals::on_cleanup(fn() {
+        cleaned0.v += 1
+        target0[0].let_go()
+      })
+    }) |> ignore
+  })
+  let roots0 : Array[View] = []
+  let t0 = sbp_tree(fn(root : View) { roots0.push(root) })
+  let base_nodes0 = signals::live_node_count()
+  let extra0 = signals::computed(fn(_) { s.get() })
+  let at0 = signals::ref_new(-1)
+  roots0[0].box(fn(b : View) {
+    target0.push(b)
+    at0.v = b.at
+    b.width(Is(Some(40.0))).height(Is(Some(20.0)))
+    b.ground(fn() {
+      signals::untracked(fn() {
+        extra0.reading(fn() { hold0.get() })
+        extra0.retire()
+      })
+      debug_assert(cleaned0.v == 0, "unowned dispose cleanup must wait until probe commit")
+      ink.get()
+    })
+  })
+  debug_assert(cleaned0.v == 1 && !t0.nodes[at0.v].is_live(), "cleanup disposed unowned node")
+  debug_assert(t0.bindings_held() == 0, "no binding held on disposed unowned node (\{t0.bindings_held()})")
+  debug_assert(signals::live_node_count() == base_nodes0, "no leaked watch on disposed unowned node (\{signals::live_node_count() - base_nodes0})")
+  ink.set(0x778899FFL)
+  t0.frame(400.0, 300.0, now=16.0)
+  t0.dispose()
+
+  // Owned probe commit path (`probe_commit_watch`): disposing `v` must still drop `t1.bindings`.
+  let cleaned1 = signals::ref_new(0)
+  let target1 : Array[View] = []
+  let hold1 = signals::held_while_read(fn() {
+    signals::effect(fn() {
+      signals::on_cleanup(fn() {
+        cleaned1.v += 1
+        target1[0].let_go()
+      })
+    }) |> ignore
+  })
+  let at1 = signals::ref_new(-1)
+  let t1 = sbp_tree(fn(root : View) {
+    root.box(fn(b : View) {
+      target1.push(b)
+      at1.v = b.at
+      b.width(Is(Some(40.0))).height(Is(Some(20.0)))
+    })
+  })
+  let base_nodes1 = signals::live_node_count()
+  let extra1 = signals::computed(fn(_) { s.get() })
+  target1[0].ground(fn() {
+    signals::untracked(fn() {
+      extra1.reading(fn() { hold1.get() })
+      extra1.retire()
+    })
+    debug_assert(cleaned1.v == 0, "owned dispose cleanup must wait until probe commit")
+    ink.get()
+  })
+  debug_assert(cleaned1.v == 1 && !t1.nodes[at1.v].is_live(), "cleanup disposed owned node")
+  debug_assert(t1.bindings_held() == 0, "no binding held on disposed owned node (\{t1.bindings_held()})")
+  debug_assert(signals::live_node_count() == base_nodes1, "no leaked watch on disposed owned node (\{signals::live_node_count() - base_nodes1})")
+  ink.set(0x123456FFL)
+  t1.frame(400.0, 300.0, now=16.0)
+  t1.dispose()
+}
+
+test "static bind probe: deferred retire cleanup disposing the whole tree does not index past nodes" {
+  let ink = signals::signal(0x445566FFL)
+  let s = signals::signal(0)
+  let cleaned = signals::ref_new(0)
+  let roots : Array[View] = []
+  let t = sbp_tree(fn(root : View) { roots.push(root) })
+  let hold = signals::held_while_read(fn() {
+    signals::effect(fn() {
+      signals::on_cleanup(fn() {
+        cleaned.v += 1
+        t.dispose()
+      })
+    }) |> ignore
+  })
+  let base_nodes = signals::live_node_count()
+  let extra = signals::computed(fn(_) { s.get() })
+  let at = signals::ref_new(-1)
+  roots[0].box(fn(b : View) {
+    at.v = b.at
+    b.width(Is(Some(40.0))).height(Is(Some(20.0)))
+    b.ground(fn() {
+      signals::untracked(fn() {
+        extra.reading(fn() { hold.get() })
+        extra.retire()
+      })
+      debug_assert(cleaned.v == 0, "tree dispose cleanup must wait until probe commit")
+      ink.get()
+    })
+  })
+  debug_assert(at.v > 0 && t.nodes.length() == 1, "non-root node and shrunk nodes (\{at.v}, \{t.nodes.length()})")
+  debug_assert(cleaned.v == 1 && t.bindings_held() == 0, "cleanup disposed tree and released binding (\{cleaned.v}, \{t.bindings_held()})")
+  debug_assert(signals::live_node_count() == base_nodes, "no leaked watch after tree dispose (\{signals::live_node_count() - base_nodes})")
+  ink.set(0x778899FFL)
+}
