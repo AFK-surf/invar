@@ -169,6 +169,8 @@ fn window_open_register(open_arg : String, shows : String, caller : String) -> I
   // ground)
   if window_open_arg_clear(open_arg) {
     window_clear_ids.set(wid, true)
+  } else {
+    window_clear_ids.remove(wid)
   }
   windows_beside.set(wid, shows)
   windows_ever_beside.v = true
@@ -211,6 +213,8 @@ fn window_open_framework(open_arg : String, fw : FrameworkWindow) -> Int {
   window_live_gen[wid] = open_gen
   if window_open_arg_clear(open_arg) {
     window_clear_ids.set(wid, true)
+  } else {
+    window_clear_ids.remove(wid)
   }
   windows_beside.set(wid, "")
   windows_ever_beside.v = true
@@ -748,10 +752,11 @@ fn window_gone(wid : Int) -> Unit {
 ///|
 /// The host told window `wid` closed (the person closed it: an outside event, hostcall.pion's outside_window).
 fn window_closed_heard(wid : Int) -> Unit {
-  snapshot_cancel_layer_reads_for_window(wid)
-  clipboard_cancel_image_writes_for_window(wid)
   if wid > 0 && windows_beside.contains(wid) {
     window_close_inner(wid, false, "window_closed_by_host")
+  } else {
+    snapshot_cancel_layer_reads_for_window(wid)
+    clipboard_cancel_image_writes_for_window(wid)
   }
 }
 

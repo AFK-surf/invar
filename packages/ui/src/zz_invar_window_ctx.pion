@@ -94,6 +94,15 @@ let window_slot_seq : signals::Ref[Int] = signals::ref_new(0)
 let window_instance_cleanups : Map[Int, Map[Int, () -> Unit]] = Map::new()
 // invar-process-global: process-wide multi-window lifecycle and reactive context state
 let ui_ctx_enter_cache : signals::Ref[Option[(Int, Int, Int, Int, Int, () -> (() -> Unit))]] = signals::ref_new(None)
+// invar-process-global: process-wide multi-window lifecycle and reactive context state
+let window_close_defer_cbs : signals::Ref[Option[Array[() -> Unit]]] = signals::ref_new(None)
+
+fn defer_or_run_close_cb(f : () -> Unit) -> Unit {
+  match window_close_defer_cbs.v {
+    Some(arr) => arr.push(f)
+    None => f()
+  }
+}
 
 fn primary_inst_key(epoch : Int) -> Int {
   -(epoch + 1)
@@ -654,6 +663,10 @@ fn build_secondary_tree_here(
 }
 
 pub fn in_window(wid : Int, body : () -> Unit) -> Unit {
+  in_window_for_gen(wid, None, body)
+}
+
+fn in_window_for_gen(wid : Int, forced_gen : Option[Int], body : () -> Unit) -> Unit {
   match window_switch_guard_error("in_window") {
     Some(msg) => {
       let _ : Unit = halt::saying(msg)
@@ -664,13 +677,16 @@ pub fn in_window(wid : Int, body : () -> Unit) -> Unit {
   let entered_epoch = ui_ctx_epoch.v
   let prev = window_now.now
   let prev_gen = window_active_gen.v
-  let target_gen = match window_live_gen.get(wid) {
+  let target_gen = match forced_gen {
     Some(g) => g
-    None => match window_closing_gen.get(wid) {
+    None => match window_live_gen.get(wid) {
       Some(g) => g
-      None => match disposing_window_instance.v {
-        Some((dw, dg)) => if dw == wid && dg > 0 { dg } else { 0 }
-        None => 0
+      None => match window_closing_gen.get(wid) {
+        Some(g) => g
+        None => match disposing_window_instance.v {
+          Some((dw, dg)) => if dw == wid && dg > 0 { dg } else { 0 }
+          None => 0
+        }
       }
     }
   }
@@ -831,7 +847,7 @@ pub fn in_window(wid : Int, body : () -> Unit) -> Unit {
         }
         run_window_restores(restore_list)
         glyphs_moved_since()
-      } else if stored_prev_slot {
+      } else if stored_prev_slot && (prev == 0 || prev_gen == 0 || window_gen_is(prev, prev_gen)) {
         match window_slots.get(prev) {
           Some(restore_list) => {
             collections::ordered_map_let_go(window_slots, prev)
@@ -840,6 +856,18 @@ pub fn in_window(wid : Int, body : () -> Unit) -> Unit {
             glyphs_moved_since()
           }
           None => ()
+        }
+      } else if stored_prev_slot {
+        match disposing_window_slots.get(prev_gen) {
+          Some(restore_list) => {
+            disposing_window_slots.remove(prev_gen)
+            run_window_restores(restore_list)
+            glyphs_moved_since()
+          }
+          None => {
+            fresh_all_window_slots()
+            glyphs_moved_since()
+          }
         }
       } else {
         run_window_restores(prev_saved)
@@ -1061,7 +1089,11 @@ fn dispose_primary_tree(t : view::Tree) -> Unit {
   let prev_host_det = window_host_detached.v
   window_switching.v = true
   let prev_saved = take_all_window_slots()
-  if prev_w > 0 && window_gen_is(prev_w, prev_g) {
+  let prev_is_disposing = prev_g > 0 && !window_gen_is(prev_w, prev_g) && disposing_window_detached.get(prev_g).is_some()
+  let stored_prev_slot = !prev_is_disposing && prev_w > 0 && window_gen_is(prev_w, prev_g)
+  if prev_is_disposing {
+    disposing_window_slots[prev_g] = prev_saved
+  } else if stored_prev_slot {
     window_slots.set(prev_w, prev_saved)
   }
   window_now.now = 0
@@ -1088,12 +1120,24 @@ fn dispose_primary_tree(t : view::Tree) -> Unit {
     logical_window_now.v = prev_log
     window_host_detached.v = prev_host_det
     host_said_detached.v = prev_det
-    let restore_prev = match window_slots.get(prev_w) {
-      Some(latest) => {
-        collections::ordered_map_let_go(window_slots, prev_w)
-        latest
+    let restore_prev = if prev_is_disposing {
+      match disposing_window_slots.get(prev_g) {
+        Some(latest) => {
+          disposing_window_slots.remove(prev_g)
+          latest
+        }
+        None => prev_saved
       }
-      None => prev_saved
+    } else if stored_prev_slot && window_gen_is(prev_w, prev_g) {
+      match window_slots.get(prev_w) {
+        Some(latest) => {
+          collections::ordered_map_let_go(window_slots, prev_w)
+          latest
+        }
+        None => prev_saved
+      }
+    } else {
+      prev_saved
     }
     run_window_restores(restore_prev)
     window_switching.v = false
@@ -1109,6 +1153,46 @@ fn dispose_primary_tree(t : view::Tree) -> Unit {
   }
 }
 
+fn clear_wid_scoped_resources_tables(wid : Int) -> Unit {
+  match driver.v {
+    Some(d) if d.wid == wid => d.wid = 0
+    _ => ()
+  }
+  tips_told_forget(wid)
+  window_key_up_by_win.remove(wid)
+  clear_window_dirty_tids(wid)
+  snapshot_clear_window(wid)
+  clipboard_cancel_image_writes_for_window(wid)
+  idle_window_closed(wid)
+  window_clear_ids.remove(wid)
+  hostapi::window_backdrop_forget(wid)
+  perspective_clear_window(wid)
+  nav_page_layer_clear_window(wid)
+  shader_clear_window(wid)
+  mic_clear_window(wid)
+  tilt_clear_window(wid)
+  midi_clear_window(wid)
+  backdrop_warp_clear_window(wid)
+  texture_warp_clear_window(wid)
+  overlay_warp_clear_window(wid)
+}
+
+fn run_wid_scoped_cleanup(wid : Int, close_window_state : Bool) -> Unit {
+  let deferred_cbs : Array[() -> Unit] = []
+  let prev_defer = window_close_defer_cbs.v
+  window_close_defer_cbs.v = Some(deferred_cbs)
+  signals::start_batch()
+  clear_wid_scoped_resources_tables(wid)
+  if close_window_state {
+    window_state_closed(wid)
+  }
+  window_close_defer_cbs.v = prev_defer
+  signals::end_batch()
+  for f in deferred_cbs {
+    f()
+  }
+}
+
 fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
   match window_lifecycle_guard_error(caller) {
     Some(msg) => {
@@ -1119,7 +1203,6 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
   if wid <= 0 {
     return
   }
-  let is_framework = windows_framework.contains(wid)
   let mut caller_gen : Option[Int] = None
   match logical_window_now.v {
     Some((cw, cg, _)) => if cw == wid && cg > 0 { caller_gen = Some(cg) }
@@ -1159,6 +1242,9 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
     None => ()
   }
   let close_epoch = ui_ctx_epoch.v
+  let fw_opt = windows_framework.get(wid)
+  windows_framework.remove(wid)
+  let is_framework = fw_opt is Some(_)
   let live_gen = match window_live_gen.get(wid) {
     Some(g) => g
     None => 0
@@ -1167,11 +1253,24 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
   window_tree_unregister_wid(wid)
   window_live_gen.remove(wid)
   if live_gen > 0 {
+    let close_host_det = if window_now.now == wid && window_active_gen.v == live_gen {
+      window_host_detached.v
+    } else {
+      false
+    }
     window_closing_gen[wid] = live_gen
+    disposing_window_detached[live_gen] = close_host_det
+    match window_slots.get(wid) {
+      Some(saved) => {
+        collections::ordered_map_let_go(window_slots, wid)
+        disposing_window_slots[live_gen] = saved
+      }
+      None => ()
+    }
   }
   windows_beside.remove(wid)
-  window_state_closed(wid)
   window_outside_said.remove(wid)
+  run_wid_scoped_cleanup(wid, true)
   match window_opening_closed.get(wid) {
     Some(arr) => {
       if live_gen > 0 {
@@ -1195,14 +1294,12 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
     }
     None => ()
   }
+  let forced_close_gen : Option[Int] = if live_gen > 0 { Some(live_gen) } else { None }
   match tree_opt {
     Some(t) => {
-      in_window(wid, fn() -> Unit {
+      in_window_for_gen(wid, forced_close_gen, fn() -> Unit {
         let prev_disp = disposing_window_instance.v
         disposing_window_instance.v = Some((wid, live_gen))
-        if live_gen > 0 {
-          disposing_window_detached[live_gen] = window_host_detached.v
-        }
         t.dispose()
         view_skip_let_go(t.phys_id())
         occlude_let_go(t.phys_id())
@@ -1212,15 +1309,11 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
           dispose_secondary_window_runtime()
         }
         disposing_window_instance.v = prev_disp
-        if live_gen > 0 {
-          disposing_window_detached.remove(live_gen)
-          disposing_window_slots.remove(live_gen)
-        }
       })
     }
     None => {
-      if window_slots.contains(wid) || window_now.now == wid {
-        in_window(wid, fn() -> Unit {
+      if (live_gen > 0 && disposing_window_slots.contains(live_gen)) || (window_live_gen.get(wid).is_none() && window_slots.contains(wid)) || (window_now.now == wid && (live_gen == 0 || window_active_gen.v == live_gen)) {
+        in_window_for_gen(wid, forced_close_gen, fn() -> Unit {
           if ui_ctx_epoch.v == close_epoch {
             dispose_secondary_window_runtime()
           }
@@ -1228,11 +1321,9 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
       }
     }
   }
-  match driver.v {
-    Some(d) if d.wid == wid => d.wid = 0
-    _ => ()
-  }
   if live_gen > 0 {
+    disposing_window_detached.remove(live_gen)
+    disposing_window_slots.remove(live_gen)
     match window_closing_gen.get(wid) {
       Some(g) => if g == live_gen { window_closing_gen.remove(wid) }
       None => ()
@@ -1250,31 +1341,20 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
     Some(t) => key_down_target_by_tree.remove(t.phys_id())
     None => ()
   }
-  tips_told_forget(wid)
-  window_key_up_by_win.remove(wid)
-  clear_window_dirty_tids(wid)
-  snapshot_clear_window(wid)
-  clipboard_cancel_image_writes_for_window(wid)
-  idle_window_closed(wid)
-  window_clear_ids.remove(wid)
-  hostapi::window_backdrop_forget(wid)
-  perspective_clear_window(wid)
-  nav_page_layer_clear_window(wid)
-  shader_clear_window(wid)
-  mic_clear_window(wid)
-  tilt_clear_window(wid)
-  midi_clear_window(wid)
-  backdrop_warp_clear_window(wid)
-  texture_warp_clear_window(wid)
-  overlay_warp_clear_window(wid)
+  if window_live_gen.get(wid).is_none() {
+    run_wid_scoped_cleanup(wid, false)
+  }
   if tree_opt is Some(_) && !frame_running.v {
     runtime_trim()
   }
-  if notify_host {
+  if notify_host && window_live_gen.get(wid).is_none() {
     hostapi::window_close_id(wid)
   }
   if ui_ctx_epoch.v == close_epoch {
-    let _ = framework_window_notify_gone(wid)
+    match fw_opt {
+      Some(fw) => (fw.on_gone)()
+      None => ()
+    }
     if !is_framework {
       let listeners = window_closed_tell.copy()
       for f in listeners {

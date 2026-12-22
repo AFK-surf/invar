@@ -156,8 +156,10 @@ fn snapshot_cancel_layer_reads_for_window(wid : Int) -> Unit {
   }
   for item in reqs {
     let (req_id, _, _, on_done) = item
-    hostapi::layer_read_rgba_cancel(req_id)
-    on_done(Option::None)
+    defer_or_run_close_cb(fn() {
+      hostapi::layer_read_rgba_cancel(req_id)
+      on_done(Option::None)
+    })
   }
 }
 
@@ -182,8 +184,10 @@ fn snapshot_cancel_layer_reads_for(layer_id : Int) -> Unit {
   }
   for item in reqs {
     let (req_id, w, wgen, on_done) = item
-    hostapi::layer_read_rgba_cancel(req_id)
-    dispatch_layer_read_in_window(w, wgen, fn() { on_done(Option::None) }, fn() { on_done(Option::None) })
+    defer_or_run_close_cb(fn() {
+      hostapi::layer_read_rgba_cancel(req_id)
+      dispatch_layer_read_in_window(w, wgen, fn() { on_done(Option::None) }, fn() { on_done(Option::None) })
+    })
   }
 }
 
@@ -202,8 +206,10 @@ fn snapshot_cancel_all_layer_reads() -> Unit {
   layer_read_waiters.clear()
   for item in reqs {
     let (req_id, w, wgen, on_done) = item
-    hostapi::layer_read_rgba_cancel(req_id)
-    dispatch_layer_read_in_window(w, wgen, fn() { on_done(Option::None) }, fn() { on_done(Option::None) })
+    defer_or_run_close_cb(fn() {
+      hostapi::layer_read_rgba_cancel(req_id)
+      dispatch_layer_read_in_window(w, wgen, fn() { on_done(Option::None) }, fn() { on_done(Option::None) })
+    })
   }
 }
 
