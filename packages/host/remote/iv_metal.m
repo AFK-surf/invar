@@ -905,6 +905,12 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
     if (seq <= *ops_applied) continue;
     if (op.kind == IV_OP_PROGRAM) {
       NSNumber *key = @(op.u.program.id);
+      if (op.u.program.lang != IV_SHADER_LANG_MSL) {
+        [programs removeObjectForKey:key];
+        record_op_failure(op_failures, IV_OP_FAIL_COMPILE, seq_lo, 0, op.u.program.id);
+        *ops_applied = seq;
+        continue;
+      }
       IVCustomShader *existing = programs[key];
       NSString *src_str = [[NSString alloc] initWithBytes:op.u.program.source
                                                    length:op.u.program.length

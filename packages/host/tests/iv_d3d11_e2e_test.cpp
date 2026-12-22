@@ -30,6 +30,8 @@
 #include "moonbit.h"
 #include "iv_remote.h"
 #include "iv_gpu.h"
+#include "gpu3d_exec.h"
+#include "pion_gpu_host.h"
 
 extern "C" {
 // remote_win.cpp's side of remote.pion.
@@ -40,6 +42,27 @@ void ivr_dirty(double x, double y, double w, double h);
 double ivr_now(void);
 int ivr_image_load(const uint8_t *data, int n, int limit);
 void ivr_image_free(int id);
+int ivr_shader_lang(void);
+int ivr_shader_create(int wid, int id, const char *hlsl, int hlsl_len);
+void ivr_shader_destroy(int id);
+int ivr_shader_run(int wid, int prog_id, int layer_id, int w, int h, const double *uniforms, int n_uniforms,
+                   const int *tex_ids, int n_tex, int flags);
+int ivr_layer_render(int wid, int layer_id, int pw, int ph, double scale, const float *inst, int count);
+int ivr_mesh_draw_batch(int wid, int target_layer_id, int phys_w, int phys_h, int clear,
+                        const float *verts, int n_verts, const int32_t *indices, int n_indices,
+                        const float *cmds, int n_cmds);
+void ivr_layer_destroy(int wid, int layer_id);
+int ivr_gpu3d_caps(void);
+int ivr_gpu3d_buffer_create(int wid, int id, int usage, const uint8_t *data, int len);
+int ivr_gpu3d_buffer_update(int wid, int id, int offset, const uint8_t *data, int len);
+void ivr_gpu3d_buffer_destroy(int wid, int id);
+int ivr_gpu3d_sampler_create(int wid, int id, int wrap_s, int wrap_t, int mag_f, int min_f, int cmp_f);
+void ivr_gpu3d_sampler_destroy(int wid, int id);
+int ivr_gpu3d_pipeline_create(int wid, int id, const uint8_t *desc, int desc_len);
+void ivr_gpu3d_pipeline_destroy(int wid, int id);
+int ivr_gpu3d_pass_run(int wid, int target_layer_id, int phys_w, int phys_h, int flags,
+                       const uint8_t *pass_bytes, int pass_len);
+void ivr_gpu3d_reset(int wid);
 // win_text.cpp's.
 int32_t mb_host_text_key(moonbit_string_t text, double size, int32_t weight, int32_t style);
 void mb_host_glyph(int32_t key, double *out);
@@ -77,8 +100,101 @@ static const int BLUE_AT[2] = {116, 100};
 
 // ---- The app's side: what remote.pion's callbacks would hand the producer ----
 
-static int put_gen = -1, image_id, image_state, with_damage;
+static int put_gen = -1, image_id, image_state, with_damage, v2_mode, v2_partial, v2_queue_ops, v2_samples = 1;
 static double glyph_m[7];  // mb_host_glyph: _, _, w, h, ox, oy, colour
+
+static void wb_put(std::vector<uint8_t> &b, const void *src, size_t n) {
+  const uint8_t *p = (const uint8_t *)src;
+  b.insert(b.end(), p, p + n);
+}
+static void wb_i32(std::vector<uint8_t> &b, int32_t v) { wb_put(b, &v, 4); }
+static void wb_f32(std::vector<uint8_t> &b, float v) { wb_put(b, &v, 4); }
+static void wb_str(std::vector<uint8_t> &b, const char *s) {
+  int32_t n = (int32_t)strlen(s);
+  wb_i32(b, n);
+  wb_put(b, s, (size_t)n);
+}
+
+static std::vector<uint8_t> make_e2e_g3d_pipe(int samples) {
+  const char *hlsl =
+      "cbuffer U : register(b0) { float4 u_col; };\n"
+      "struct VSIn { float3 pos : ATTR0; };\n"
+      "struct VSOut { float4 pos : SV_Position; };\n"
+      "VSOut vs_main(VSIn v) { VSOut o; o.pos = float4(v.pos, 1.0); return o; }\n"
+      "float4 ps_main(VSOut i) : SV_Target { return u_col; }\n";
+  std::vector<uint8_t> b;
+  for (int i = 0; i < 5; ++i) wb_str(b, "");
+  wb_i32(b, 1);
+  wb_i32(b, 0);
+  wb_str(b, "U");
+  wb_i32(b, 0);
+  wb_i32(b, 12);
+  wb_i32(b, 1);
+  wb_i32(b, 0);
+  wb_i32(b, PION_GPU_VF_FLOAT32X3);
+  wb_i32(b, 0);
+  wb_i32(b, MB_GPU3D_FMT_BGRA8_UNORM);
+  wb_i32(b, 1);
+  wb_i32(b, samples);
+  wb_i32(b, PION_GPU_TOPO_TRIANGLES);
+  wb_i32(b, PION_GPU_CULL_NONE);
+  wb_i32(b, PION_GPU_FRONT_CCW);
+  wb_i32(b, 1);
+  wb_i32(b, 1);
+  wb_i32(b, PION_GPU_CMP_LESS);
+  wb_i32(b, 0);
+  wb_i32(b, PION_GPU_BLEND_ONE);
+  wb_i32(b, PION_GPU_BLEND_ZERO);
+  wb_i32(b, PION_GPU_OP_ADD);
+  wb_i32(b, PION_GPU_BLEND_ONE);
+  wb_i32(b, PION_GPU_BLEND_ZERO);
+  wb_i32(b, PION_GPU_OP_ADD);
+  wb_i32(b, 0);
+  wb_f32(b, 0.0f);
+  wb_f32(b, 0.0f);
+  wb_i32(b, 1);
+  wb_i32(b, 12);
+  wb_i32(b, 0);
+  wb_i32(b, 0);
+  wb_str(b, hlsl);
+  wb_str(b, "vs_main");
+  wb_str(b, "ps_main");
+  return b;
+}
+
+static std::vector<uint8_t> make_e2e_g3d_pass(int w, int h) {
+  std::vector<uint8_t> b;
+  wb_i32(b, 1);
+  wb_f32(b, 0.0f);
+  wb_f32(b, 0.0f);
+  wb_f32(b, 0.0f);
+  wb_f32(b, 1.0f);
+  wb_i32(b, 1);
+  wb_f32(b, 1.0f);
+  wb_i32(b, 0);
+  wb_i32(b, 0);
+  wb_i32(b, w);
+  wb_i32(b, h);
+  wb_i32(b, 1);  // n_draws = 1
+  wb_i32(b, 1);  // pipe_id = 1
+  wb_i32(b, 1);  // n_vb = 1
+  wb_i32(b, 1);  // vb_id = 1
+  wb_i32(b, 0);  // ib_id = 0
+  wb_i32(b, 0);  // ib_u32 = 0
+  wb_i32(b, 3);  // count = 3
+  wb_i32(b, 0);  // first = 0
+  wb_i32(b, 1);  // inst_count = 1
+  wb_i32(b, 1);  // n_u = 1
+  wb_i32(b, 0);  // slot = 0
+  wb_i32(b, 2);  // buf_id = 2
+  wb_i32(b, 0);  // n_t = 0
+  wb_i32(b, 0);  // has_sc = 0
+  wb_i32(b, 0);
+  wb_i32(b, 0);
+  wb_i32(b, 0);
+  wb_i32(b, 0);
+  return b;
+}
 
 static float *row(float (*rows)[INST], int *n, double x, double y, double w, double h, int kind, double r, double g,
                   double b, double a, double tid) {
@@ -99,7 +215,67 @@ static float *row(float (*rows)[INST], int *n, double x, double y, double w, dou
   return p;
 }
 
-extern "C" void ivr_frame(int, double, double, double, double) {
+extern "C" void ivr_frame(int wid, double, double, double, double) {
+  if (v2_mode) {
+    if (v2_queue_ops) {
+      v2_queue_ops = 0;
+      const char *hlsl = "float4 invar_frag(float2 uv){float4 u=invar_u(0);return float4(u.r,u.g,u.b,u.a);}";
+      CHECK(ivr_shader_create(wid, 1, hlsl, (int)strlen(hlsl)));
+      double u[4] = {0.95, 0.45, 0.05, 1.0};
+      CHECK(ivr_shader_run(wid, 1, 1, 32, 32, u, 4, NULL, 0, 0));
+
+      float linst[INST] = {};
+      linst[2] = linst[3] = 32;
+      linst[9] = 0.90f;
+      linst[10] = 0.95f;
+      linst[11] = 1.0f;
+      linst[16] = linst[17] = -1e9f;
+      linst[18] = linst[19] = 1e9f;
+      CHECK(ivr_layer_render(wid, 2, 32, 32, 1.0, linst, 1));
+
+      const float mv[4 * 4] = {0, 0, 0, 0, 32, 0, 1, 0, 32, 32, 1, 1, 0, 32, 0, 1};
+      const int32_t mi[6] = {0, 1, 2, 0, 2, 3};
+      float mc[24] = {};
+      mc[1] = 6;
+      mc[7] = 1.0f;
+      mc[8] = 16.0f;
+      mc[9] = 16.0f;
+      mc[10] = 2.0f / 32.0f;
+      mc[11] = 2.0f / 32.0f;
+      mc[20] = 0.95f;
+      mc[21] = 0.90f;
+      mc[22] = 0.05f;
+      CHECK(ivr_mesh_draw_batch(wid, 3, 32, 32, 1, mv, 4, mi, 6, mc, 1));
+
+      const float tri[9] = {-1.0f, -1.0f, 0.5f, 3.0f, -1.0f, 0.5f, -1.0f, 3.0f, 0.5f};
+      const float col0[4] = {0.10f, 0.10f, 0.10f, 1.0f};
+      const float col1[4] = {0.85f, 0.15f, 0.90f, 1.0f};
+      CHECK(ivr_gpu3d_buffer_create(wid, 1, 0, (const uint8_t *)tri, (int)sizeof(tri)));
+      CHECK(ivr_gpu3d_buffer_create(wid, 2, 3, (const uint8_t *)col0, (int)sizeof(col0)));
+      CHECK(ivr_gpu3d_buffer_update(wid, 2, 0, (const uint8_t *)col1, (int)sizeof(col1)));
+      std::vector<uint8_t> pipe = make_e2e_g3d_pipe(v2_samples);
+      CHECK(ivr_gpu3d_pipeline_create(wid, 1, pipe.data(), (int)pipe.size()));
+      std::vector<uint8_t> pass = make_e2e_g3d_pass(32, 32);
+      int pflags = IV_G3D_TARGET_DEPTH | (v2_samples == 4 ? IV_G3D_TARGET_MSAA_4X : 0);
+      CHECK(ivr_gpu3d_pass_run(wid, 4, 32, 32, pflags, pass.data(), (int)pass.size()));
+    }
+    float rows[MOST][INST];
+    int n = 0;
+    float *q1 = row(rows, &n, 8, 8, 48, 48, 4, 1, 1, 1, 1, (double)(IV_LAYER_TEX_BASE + 1));
+    q1[14] = q1[15] = 1.0f;
+    float *q2 = row(rows, &n, 72, 8, 48, 48, 4, 1, 1, 1, 1, (double)(IV_LAYER_TEX_BASE + 2));
+    q2[14] = q2[15] = 1.0f;
+    float *q3 = row(rows, &n, 8, 72, 48, 48, 4, 1, 1, 1, 1, (double)(IV_LAYER_TEX_BASE + 3));
+    q3[14] = q3[15] = 1.0f;
+    float *q4 = row(rows, &n, 72, 72, 48, 48, 4, 1, 1, 1, 1, (double)(IV_LAYER_TEX_BASE + 4));
+    q4[14] = q4[15] = 1.0f;
+    if (v2_partial) {
+      row(rows, &n, 58, 58, 12, 12, 0, 0.1, 0.95, 0.2, 1, 0);
+      ivr_dirty(58, 58, 12, 12);
+    }
+    ivr_present(&rows[0][0], n, 0, 0, 0);
+    return;
+  }
   if (put_gen != mb_host_atlas_generation()) {  // (a new atlas: the glyph drawn and put again, at its top left)
     moonbit_string_t text = moonbit_make_string_raw(1);
     text[0] = L'W';
@@ -137,6 +313,10 @@ extern "C" void ivr_outside(int kind, int id, int state) {
   if (kind == 1 && id == image_id) image_state = state;
 }
 extern "C" void ivr_state(int) {}
+extern "C" void ivr_shader_sync(int) {}
+extern "C" void ivr_mesh_sync(int) {}
+extern "C" void ivr_gpu3d_sync(int) {}
+extern "C" void ivr_import_sync(int) {}
 
 // ---- The embedder's side: the sink, and a device service replaying what it is handed ----
 
@@ -583,6 +763,178 @@ static void run(D3D_DRIVER_TYPE type, const char *label, uint64_t epoch) {
   if (id > 0) ivr_detach(id);
 }
 
+// End-to-end Wire v2 + 3D pass + Report v3 loop on `type` (WARP and hardware), verifying HLSL custom shader,
+// offscreen layer_render, 2D mesh_draw_batch, 3D MSAA+depth pass, partial-vs-cold pixel equality, and restart.
+static void run_v2(D3D_DRIVER_TYPE type, const char *label, uint64_t epoch) {
+  Consumer a = {}, b = {};
+  HRESULT hr = make_device(type, &a.dev, &a.ctx);
+  CHECK(SUCCEEDED(hr) && a.dev && a.ctx);
+  if (FAILED(hr) || !a.dev || !a.ctx) return;
+  D3D11_TEXTURE2D_DESC td = {};
+  td.Width = W;
+  td.Height = H;
+  td.MipLevels = 1;
+  td.ArraySize = 1;
+  td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  td.SampleDesc.Count = 1;
+  td.Usage = D3D11_USAGE_DEFAULT;
+  td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+  CHECK(SUCCEEDED(a.dev->CreateTexture2D(&td, NULL, &a.target)) && a.target);
+  ID3D11Texture2D *cold_target = NULL;
+  CHECK(SUCCEEDED(a.dev->CreateTexture2D(&td, NULL, &cold_target)) && cold_target);
+  if (!a.target || !cold_target) {
+    if (cold_target) cold_target->Release();
+    consumer_close(a);
+    return;
+  }
+  a.dev_base = settled(a, a.dev);
+  a.ctx_base = refs_of(a.ctx);
+  a.target_base = refs_of(a.target);
+
+  uint32_t v2_caps = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D;
+  iv_gpu_device gd = {};
+  gd.struct_size = sizeof gd;
+  gd.abi_version = IV_WIRE_V2;
+  gd.capabilities = v2_caps;
+  gd.backend = IV_GPU_D3D11;
+  gd.epoch = epoch;
+  gd.native.d3d11.device = a.dev;
+  gd.native.d3d11.context = a.ctx;
+  gd.gpu3d_api = pion_gpu_host_api_v1();
+  CHECK(iv_gpu_create(&gd, &a.gpu) == IV_OK && a.gpu != NULL);
+  uint32_t g3d_caps = a.gpu ? iv_gpu_gpu3d_caps(a.gpu) : 0;
+  CHECK((g3d_caps & IV_G3D_CAP_SUPPORTED) != 0);
+
+  iv_remote_sink sink = {};
+  sink.struct_size = sizeof sink;
+  sink.abi_version = IV_WIRE_V2;
+  sink.capabilities = v2_caps;
+  sink.gpu3d_caps = g3d_caps;
+  sink.wake = on_wake;
+  sink.packet = on_packet;
+  sink.hit = on_hit;
+  CHECK(iv_remote_configure(&sink, epoch) == IV_OK);
+  CHECK(ivr_shader_lang() == IV_SHADER_LANG_HLSL);
+
+  v2_mode = 1;
+  v2_partial = 0;
+  packets.clear();
+  int id = ivr_attach(NULL, 0, 0);
+  CHECK(id > 0 && iv_remote_resize(id, W, H, 1) == IV_OK);
+
+  auto check_v2_px = [&](const uint8_t *px, const char *tag, int expect_green) {
+    const uint8_t *p1 = at(px, 32, 32);
+    const uint8_t *p2 = at(px, 96, 32);
+    const uint8_t *p3 = at(px, 32, 96);
+    const uint8_t *p4 = at(px, 96, 96);
+    const uint8_t *pg = at(px, 64, 64);
+    printf("iv_d3d11_e2e_test: [%s %s] shader %d,%d,%d layer %d,%d,%d mesh %d,%d,%d gpu3d %d,%d,%d center %d,%d,%d\n",
+           label, tag, p1[2], p1[1], p1[0], p2[2], p2[1], p2[0], p3[2], p3[1], p3[0], p4[2], p4[1], p4[0], pg[2],
+           pg[1], pg[0]);
+    CHECK(p1[2] > 210 && p1[1] > 90 && p1[1] < 140 && p1[0] < 40 && p1[3] == 255);
+    CHECK(p2[2] < 30 && p2[1] > 200 && p2[0] > 210 && p2[3] == 255);
+    CHECK(p3[2] > 210 && p3[1] > 200 && p3[0] < 40 && p3[3] == 255);
+    CHECK(p4[2] > 190 && p4[1] < 65 && p4[0] > 200 && p4[3] == 255);
+    if (expect_green) CHECK(pg[1] > 200 && pg[2] < 60 && pg[0] < 80);
+    else CHECK(!lit(pg));
+  };
+
+  if (a.gpu && id > 0) {
+    v2_samples = (g3d_caps & IV_G3D_CAP_MSAA_4X) ? 4 : 1;
+    v2_queue_ops = 1;
+    CHECK(tick() == 1);
+    if (!packets.empty()) {
+      CHECK(play_retired(a, packets.back()));
+      uint8_t rep[IV_REPORT_MAX];
+      size_t rlen = iv_gpu_take_report(a.gpu, rep, sizeof rep);
+      CHECK(rlen == IV_REPORT_HEADER_BYTES);
+      if (rlen) iv_remote_ops_report(rep, rlen);
+      uint8_t *px1 = pixels(a);
+      if (px1) check_v2_px(px1, "v2 full", 0);
+      free(px1);
+
+      // Partial damage frame on a.target vs cold full frame on cold_target (pixel-for-pixel match)
+      v2_partial = 1;
+      iv_remote_invalidate(id);
+      CHECK(tick() == 1);
+      CHECK(play_retired(a, packets.back()));
+      uint8_t *px_part = pixels(a);
+      if (px_part) check_v2_px(px_part, "v2 partial", 1);
+
+      // Replay a fresh invalidated frame onto cold_target (never saw prior serial -> full draw)
+      iv_gpu_lease cl;
+      iv_gpu_pass cp = {};
+      cp.struct_size = sizeof cp;
+      cp.backend = IV_GPU_D3D11;
+      cp.surface = packets.back().lease.surface;
+      cp.native.d3d11.context = a.ctx;
+      cp.native.d3d11.target = cold_target;
+      iv_remote_invalidate(id);
+      CHECK(tick() == 1);
+      cp.slot = packets.back().lease.slot;
+      CHECK(iv_gpu_encode(a.gpu, &cp, packets.back().bytes.data(), packets.back().bytes.size(), &cl) == IV_OK);
+      CHECK(iv_gpu_retire(a.gpu, &cl) == IV_OK);
+      iv_remote_presented(&packets.back().lease);
+      iv_remote_retire(&packets.back().lease, IV_RELEASED);
+      ID3D11Texture2D *saved_t = a.target;
+      a.target = cold_target;
+      uint8_t *px_cold = pixels(a);
+      a.target = saved_t;
+      if (px_part && px_cold) {
+        int diff = 0;
+        for (size_t i = 0; i < (size_t)W * H * 4; ++i) diff += px_part[i] != px_cold[i];
+        printf("iv_d3d11_e2e_test: [%s v2] partial vs cold full-frame diff = %d bytes\n", label, diff);
+        CHECK(diff == 0);
+      }
+      free(px_part);
+      free(px_cold);
+
+      // Restart under new epoch: shader program auto-re-emitted, 3D rebuilt, pixels match.
+      CHECK(iv_gpu_destroy(a.gpu) == IV_OK);
+      a.gpu = NULL;
+      CHECK(settled(a, a.dev) == a.dev_base && refs_of(a.ctx) == a.ctx_base && refs_of(a.target) == a.target_base);
+      if (SUCCEEDED(make_device(type, &b.dev, &b.ctx)) && b.dev && b.ctx &&
+          SUCCEEDED(b.dev->CreateTexture2D(&td, NULL, &b.target)) && b.target) {
+        b.dev_base = settled(b, b.dev);
+        b.ctx_base = refs_of(b.ctx);
+        b.target_base = refs_of(b.target);
+        gd.epoch = epoch + 1;
+        gd.native.d3d11.device = b.dev;
+        gd.native.d3d11.context = b.ctx;
+        CHECK(iv_gpu_create(&gd, &b.gpu) == IV_OK && b.gpu != NULL);
+        CHECK(iv_remote_restart(epoch + 1) == IV_OK);
+        v2_queue_ops = 1;
+        packets.clear();
+        CHECK(tick() == 1);
+        if (!packets.empty()) {
+          CHECK(play_retired(b, packets.back()));
+          uint8_t *px_re = pixels(b);
+          if (px_re) check_v2_px(px_re, "v2 restarted", 1);
+          free(px_re);
+        }
+        CHECK(iv_gpu_destroy(b.gpu) == IV_OK);
+        b.gpu = NULL;
+        CHECK(settled(b, b.dev) == b.dev_base && refs_of(b.ctx) == b.ctx_base && refs_of(b.target) == b.target_base);
+      }
+    }
+  }
+  if (id > 0) {
+    ivr_gpu3d_reset(id);
+    ivr_layer_destroy(id, 1);
+    ivr_layer_destroy(id, 2);
+    ivr_layer_destroy(id, 3);
+    ivr_layer_destroy(id, 4);
+    ivr_shader_destroy(1);
+    ivr_detach(id);
+  }
+  v2_mode = 0;
+  v2_partial = 0;
+  packets.clear();
+  cold_target->Release();
+  consumer_close(a);
+  consumer_close(b);
+}
+
 // What D3D11CreateDevice answers when there is no hardware adapter (or none at the feature levels asked): skipped.
 // Anything else (out of memory, an invalid call, a driver failing) is a failure.
 static int no_hardware(HRESULT hr) {
@@ -594,6 +946,7 @@ int main(void) {
   HRESULT co_hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
   setvbuf(stdout, NULL, _IONBF, 0);
   run(D3D_DRIVER_TYPE_WARP, "warp", 10);
+  run_v2(D3D_DRIVER_TYPE_WARP, "warp", 20);
   int warp_failed = failed;
   ID3D11Device *hw = NULL;
   ID3D11DeviceContext *hw_ctx = NULL;
@@ -601,7 +954,8 @@ int main(void) {
   if (hw_ctx) hw_ctx->Release();
   if (hw) hw->Release();
   if (SUCCEEDED(hr)) {
-    run(D3D_DRIVER_TYPE_HARDWARE, "hardware", 20);
+    run(D3D_DRIVER_TYPE_HARDWARE, "hardware", 30);
+    run_v2(D3D_DRIVER_TYPE_HARDWARE, "hardware", 40);
   } else if (no_hardware(hr)) {
     printf("iv_d3d11_e2e_test: hardware D3D11 adapter unavailable (hr=0x%08lx), WARP e2e %s\n", (unsigned long)hr,
            warp_failed ? "FAILED" : "verified");

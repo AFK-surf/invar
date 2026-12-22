@@ -13,7 +13,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <vector>
 #include "iv_gpu.h"
+#include "gpu3d_exec.h"
+#include "pion_gpu_host.h"
 
 // (iv_d3d11.cpp built with IV_D3D11_TEST)
 struct iv_d3d11_test_stats {
@@ -21,7 +24,12 @@ struct iv_d3d11_test_stats {
   int submitted, glass_blurs, encode_missing;
   long baked_hits, runtime_compiles, baked_miss;
 };
+struct iv_d3d11_test_v2_stats {
+  uint32_t programs, layers, g3d_bufs, g3d_samps, g3d_pipes, g3d_rts;
+  uint64_t layer_bytes, ops_applied, g3d_live_bytes, g3d_staging_bytes, g3d_pending_destroy_bytes;
+};
 extern "C" void iv_d3d11_test_stats_of(iv_gpu *g, iv_d3d11_test_stats *out);
+extern "C" void iv_d3d11_test_v2_stats_of(iv_gpu *g, iv_d3d11_test_v2_stats *out);
 extern "C" void iv_d3d11_test_set_live_bytes(iv_gpu *g, size_t bytes);
 // (iv_d3d11.cpp's IV_D3D11_FAULT_*: the call at `at` answers `hr` instead of being made, or once it has been made
 // `skip` times; 0 disarms)
@@ -246,13 +254,42 @@ static void test_create(void) {
   bad = d;
   bad.abi_version = 3;
   CHECK(iv_gpu_create(&bad, &g) == IV_UNSUPPORTED);
-  const uint32_t refused[] = {IV_CAP_SHADER, IV_CAP_SHADER | IV_CAP_LAYER, IV_CAP_SHADER | IV_CAP_MESH,
-                              IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_GPU3D, IV_CAP_SHADER | IV_CAP_IMPORT, 0x100};
+  const uint32_t refused[] = {IV_CAP_LAYER, IV_CAP_MESH, IV_CAP_GPU3D, IV_CAP_SHADER | IV_CAP_GPU3D,
+                              IV_CAP_SHADER | IV_CAP_IMPORT, 0x100};
   for (uint32_t caps : refused) {
     bad = d;
     bad.abi_version = IV_WIRE_V2;
     bad.capabilities = caps;
     CHECK(iv_gpu_create(&bad, &g) == IV_UNSUPPORTED);
+  }
+  // GPU3D without gpu3d_api is accepted with gpu3d_caps == 0 (matching Metal iv_metal.m).
+  bad = d;
+  bad.abi_version = IV_WIRE_V2;
+  bad.capabilities = IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_GPU3D;
+  CHECK(iv_gpu_create(&bad, &g) == IV_OK && g != NULL);
+  if (g) {
+    CHECK(iv_gpu_gpu3d_caps(g) == 0);
+    CHECK(iv_gpu_destroy(g) == IV_OK);
+    g = NULL;
+  }
+  // v1 refuses SHADER.
+  bad = d;
+  bad.abi_version = IV_WIRE_V1;
+  bad.capabilities = IV_CAP_SHADER;
+  CHECK(iv_gpu_create(&bad, &g) == IV_UNSUPPORTED);
+  // v2 accepts SHADER | LAYER | MESH | GPU3D with pion_gpu_host_api_v1().
+  bad = d;
+  bad.abi_version = IV_WIRE_V2;
+  bad.capabilities = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D;
+  bad.gpu3d_api = pion_gpu_host_api_v1();
+  CHECK(iv_gpu_create(&bad, &g) == IV_OK && g);
+  if (g) {
+    uint32_t g3d_caps = iv_gpu_gpu3d_caps(g);
+    CHECK((g3d_caps & IV_G3D_CAP_SUPPORTED) != 0);
+    CHECK((g3d_caps & IV_G3D_CAP_BGRA8_TARGETS) != 0);
+    CHECK((g3d_caps & IV_G3D_CAP_FLOAT_TARGETS) != 0);
+    CHECK(iv_gpu_destroy(g) == IV_OK);
+    g = NULL;
   }
   bad = d;
   bad.live_bytes = 1;
@@ -1011,7 +1048,589 @@ static void test_device_lost(ID3D11Texture2D *t, ID3D11Texture2D *t2) {
   CHECK(dev_now == dev_base && ctx_now == ctx_base && t_now == t_base && t2_now == t2_base);
 }
 
+// ---- Wire v2 + GPU3D helpers & tests ----
+
+static void wb_put(std::vector<uint8_t> &b, const void *src, size_t n) {
+  const uint8_t *p = (const uint8_t *)src;
+  b.insert(b.end(), p, p + n);
+}
+static void wb_i32(std::vector<uint8_t> &b, int32_t v) { wb_put(b, &v, 4); }
+static void wb_f32(std::vector<uint8_t> &b, float v) { wb_put(b, &v, 4); }
+static void wb_str(std::vector<uint8_t> &b, const char *s) {
+  int32_t n = (int32_t)strlen(s);
+  wb_i32(b, n);
+  wb_put(b, s, (size_t)n);
+}
+
+static std::vector<uint8_t> make_g3d_solid_pipe(const char *hlsl, int color_fmt, int has_depth, int samples) {
+  std::vector<uint8_t> b;
+  for (int i = 0; i < 5; ++i) wb_str(b, "");
+  wb_i32(b, 1);  // 1 uniform block b0 "U"
+  wb_i32(b, 0);
+  wb_str(b, "U");
+  wb_i32(b, 0);  // 0 textures
+  wb_i32(b, 12); // stride 12: float3 pos
+  wb_i32(b, 1);  // 1 attr
+  wb_i32(b, 0);
+  wb_i32(b, PION_GPU_VF_FLOAT32X3);
+  wb_i32(b, 0);
+  wb_i32(b, color_fmt);
+  wb_i32(b, has_depth);
+  wb_i32(b, samples);
+  wb_i32(b, PION_GPU_TOPO_TRIANGLES);
+  wb_i32(b, PION_GPU_CULL_NONE);
+  wb_i32(b, PION_GPU_FRONT_CCW);
+  wb_i32(b, has_depth ? 1 : 0);
+  wb_i32(b, has_depth ? 1 : 0);
+  wb_i32(b, has_depth ? PION_GPU_CMP_LESS : PION_GPU_CMP_ALWAYS);
+  wb_i32(b, 0);
+  wb_i32(b, PION_GPU_BLEND_ONE);
+  wb_i32(b, PION_GPU_BLEND_ZERO);
+  wb_i32(b, PION_GPU_OP_ADD);
+  wb_i32(b, PION_GPU_BLEND_ONE);
+  wb_i32(b, PION_GPU_BLEND_ZERO);
+  wb_i32(b, PION_GPU_OP_ADD);
+  // v0.2 tail
+  wb_i32(b, 0);
+  wb_f32(b, 0.0f);
+  wb_f32(b, 0.0f);
+  wb_i32(b, 1);
+  wb_i32(b, 12);
+  wb_i32(b, 0);
+  wb_i32(b, 0);
+  // v0.4 HLSL tail
+  wb_str(b, hlsl);
+  wb_str(b, "vs_main");
+  wb_str(b, "ps_main");
+  return b;
+}
+
+static std::vector<uint8_t> make_g3d_pass_1draw(int w, int h, const float cc[4], int has_depth, float cd,
+                                                int32_t pipe_id, int32_t vb_id, int32_t vcount, int32_t ub_id) {
+  std::vector<uint8_t> b;
+  wb_i32(b, cc ? 1 : 0);
+  for (int i = 0; i < 4; ++i) wb_f32(b, cc ? cc[i] : 0.0f);
+  wb_i32(b, has_depth);
+  wb_f32(b, cd);
+  wb_i32(b, 0);
+  wb_i32(b, 0);
+  wb_i32(b, w);
+  wb_i32(b, h);
+  wb_i32(b, 1);       // 1 draw
+  wb_i32(b, pipe_id);
+  wb_i32(b, 1);       // n_vb = 1
+  wb_i32(b, vb_id);
+  wb_i32(b, 0);       // ib_id = 0
+  wb_i32(b, 0);       // ib_u32 = 0
+  wb_i32(b, vcount);  // count
+  wb_i32(b, 0);       // first
+  wb_i32(b, 1);       // inst_count
+  wb_i32(b, ub_id > 0 ? 1 : 0);
+  if (ub_id > 0) {
+    wb_i32(b, 0);
+    wb_i32(b, ub_id);
+  }
+  wb_i32(b, 0);       // n_t = 0
+  wb_i32(b, 0);       // has_sc = 0
+  wb_i32(b, 0);
+  wb_i32(b, 0);
+  wb_i32(b, 0);
+  wb_i32(b, 0);
+  return b;
+}
+
+static uint32_t rd32(const uint8_t *p) {
+  return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+static uint64_t rd64(const uint8_t *p) { return (uint64_t)rd32(p) | ((uint64_t)rd32(p + 4) << 32); }
+
+static void test_v2_ops_and_gpu3d(ID3D11Texture2D *t, ID3D11Texture2D *t2) {
+  ULONG dev_base = settled_refs(dev), ctx_base = refs_of(ctx), t_base = refs_of(t), t2_base = refs_of(t2);
+  iv_gpu_device d = {};
+  d.struct_size = sizeof d;
+  d.abi_version = IV_WIRE_V2;
+  d.capabilities = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D;
+  d.backend = IV_GPU_D3D11;
+  d.epoch = EPOCH + 10;
+  d.native.d3d11.device = dev;
+  d.native.d3d11.context = ctx;
+  d.gpu3d_api = pion_gpu_host_api_v1();
+  iv_gpu *g2 = NULL;
+  CHECK(iv_gpu_create(&d, &g2) == IV_OK && g2 != NULL);
+  if (!g2) return;
+  CHECK(iv_gpu_bind(g2, 1, GEN) == IV_OK);
+  uint32_t caps = iv_gpu_gpu3d_caps(g2);
+  CHECK((caps & IV_G3D_CAP_SUPPORTED) != 0);
+
+  iv_gpu *saved_gpu = gpu;
+  gpu = g2;
+  uint64_t v2_serial = 0;
+  uint64_t next_seq = 1;
+  auto submit_v2 = [&](ID3D11Texture2D *dst, uint32_t slot, uint64_t base_s, uint32_t flags, const iv_op *ops,
+                       uint32_t n_ops, iv_gpu_lease *lease) -> iv_result {
+    fr.struct_size = sizeof fr;
+    fr.abi_version = IV_WIRE_V2;
+    fr.capabilities = d.capabilities;
+    fr.flags = flags;
+    fr.epoch = d.epoch;
+    fr.generation = GEN;
+    fr.serial = ++v2_serial;
+    fr.base_serial = base_s;
+    fr.surface = 1;
+    fr.slot = slot;
+    fr.atlas_generation = 1;
+    fr.width = W;
+    fr.height = H;
+    fr.scale = 1.0f;
+    fr.logical_width = (float)W;
+    fr.logical_height = (float)H;
+    fr.clear[0] = fr.clear[1] = fr.clear[2] = 0.0f;
+    fr.clear[3] = 1.0f;
+    fr.op_count = n_ops;
+    fr.ops_first_seq = n_ops ? next_seq : 0;
+    fr.ops = ops;
+    if (n_ops) next_seq += n_ops;
+    return submit(dst, NULL, lease);
+  };
+
+  // 1) HLSL custom shader (solid orange via uniform) + wrong lang (MSL rejected) + bad HLSL compile fail
+  const char *hlsl_solid =
+      "float4 invar_frag(float2 uv) { float4 u = invar_u(0); return float4(u.r, u.g, u.b, u.a); }";
+  const char *hlsl_bad = "float4 invar_frag(float2 uv) { return undefined_sym(uv); }";
+  const char *msl_src = "float4 invar_frag(float2 uv) { return float4(1,0,0,1); }";
+
+  // Layer 2: offscreen layer_render (bright cyan rect)
+  float off_inst[INST] = {};
+  off_inst[0] = 0;
+  off_inst[1] = 0;
+  off_inst[2] = 32;
+  off_inst[3] = 32;
+  off_inst[5] = 0;
+  off_inst[8] = 0.0f;
+  off_inst[9] = 0.9f;
+  off_inst[10] = 0.95f;
+  off_inst[11] = 1.0f;
+  off_inst[16] = off_inst[17] = -1e9f;
+  off_inst[18] = off_inst[19] = 1e9f;
+
+  // Layer 3: 2D mesh_draw_batch (yellow full quad, 2 triangles)
+  const float mverts[4 * 4] = {0, 0, 0, 0, 32, 0, 1, 0, 32, 32, 1, 1, 0, 32, 0, 1};
+  const uint32_t midx[6] = {0, 1, 2, 0, 2, 3};
+  float mcmd[24] = {};
+  mcmd[1] = 6;
+  mcmd[7] = 1.0f;
+  mcmd[8] = 16.0f;
+  mcmd[9] = 16.0f;
+  mcmd[10] = 2.0f / 32.0f;
+  mcmd[11] = 2.0f / 32.0f;
+  mcmd[20] = 0.95f;
+  mcmd[21] = 0.90f;
+  mcmd[22] = 0.05f;
+
+  // Layer 4: 3D pass with depth + 4x MSAA (solid magenta fullscreen triangle)
+  const char *g3d_hlsl =
+      "cbuffer U : register(b0) { float4 u_color; };\n"
+      "struct VSIn { float3 pos : ATTR0; };\n"
+      "struct VSOut { float4 pos : SV_Position; };\n"
+      "VSOut vs_main(VSIn v) { VSOut o; o.pos = float4(v.pos, 1.0); return o; }\n"
+      "float4 ps_main(VSOut i) : SV_Target { return u_color; }\n";
+  int use_msaa = (caps & IV_G3D_CAP_MSAA_4X) ? 4 : 1;
+  std::vector<uint8_t> pipe_desc = make_g3d_solid_pipe(g3d_hlsl, MB_GPU3D_FMT_BGRA8_UNORM, 1, use_msaa);
+  const float tri_verts[3 * 3] = {-1.0f, -1.0f, 0.5f, 3.0f, -1.0f, 0.5f, -1.0f, 3.0f, 0.5f};
+  const float tri_color[4] = {0.85f, 0.15f, 0.90f, 1.0f};
+  const float clear_col[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+  std::vector<uint8_t> pass_blob = make_g3d_pass_1draw(32, 32, clear_col, 1, 1.0f, 1, 1, 3, 2);
+
+  iv_op ops[12] = {};
+  ops[0].kind = IV_OP_PROGRAM;
+  ops[0].u.program = {1, IV_SHADER_LANG_HLSL, (uint32_t)strlen(hlsl_solid), hlsl_solid};
+  ops[1].kind = IV_OP_PROGRAM;
+  ops[1].u.program = {2, IV_SHADER_LANG_MSL, (uint32_t)strlen(msl_src), msl_src};
+  ops[2].kind = IV_OP_PROGRAM;
+  ops[2].u.program = {3, IV_SHADER_LANG_HLSL, (uint32_t)strlen(hlsl_bad), hlsl_bad};
+  ops[3].kind = IV_OP_SHADER_RUN;
+  ops[3].u.shader_run = {1, 1, 32, 32, 0, {0, 0, 0, 0}, 4, {0.95f, 0.45f, 0.05f, 1.0f}};
+  ops[4].kind = IV_OP_LAYER_RENDER;
+  ops[4].u.layer_render = {2, 32, 32, 1, 1, 1.0f, off_inst};
+  ops[5].kind = IV_OP_MESH_DRAW;
+  ops[5].u.mesh_draw = {3, 32, 32, IV_MESH_FLAG_CLEAR, 4, 6, 1, mverts, midx, mcmd};
+  ops[6].kind = IV_OP_G3D_BUFFER;
+  ops[6].u.g3d_buffer = {1, 0, (uint32_t)sizeof(tri_verts), 0, (uint32_t)sizeof(tri_verts), (const uint8_t *)tri_verts};
+  ops[7].kind = IV_OP_G3D_BUFFER;
+  ops[7].u.g3d_buffer = {2, 3, (uint32_t)sizeof(tri_color), 0, (uint32_t)sizeof(tri_color), (const uint8_t *)tri_color};
+  ops[8].kind = IV_OP_G3D_SAMPLER;
+  ops[8].u.g3d_sampler = {1, 0, 0, 1, 1, 0};
+  ops[9].kind = IV_OP_G3D_PIPELINE;
+  ops[9].u.g3d_pipeline = {1, (uint32_t)pipe_desc.size(), pipe_desc.data()};
+  ops[10].kind = IV_OP_G3D_PASS;
+  ops[10].u.g3d_pass = {4, 32, 32,
+                        (uint32_t)(IV_G3D_TARGET_DEPTH | (use_msaa == 4 ? IV_G3D_TARGET_MSAA_4X : 0)),
+                        (uint32_t)pass_blob.size(), pass_blob.data()};
+  // Duplicate pipeline op should dedup cleanly without recompiling.
+  ops[11].kind = IV_OP_G3D_PIPELINE;
+  ops[11].u.g3d_pipeline = {1, (uint32_t)pipe_desc.size(), pipe_desc.data()};
+
+  memset(&fr, 0, sizeof fr);
+  // Composite all 4 layers in the 4 quadrants of 128x128:
+  // (8,8)=layer1 orange, (72,8)=layer2 cyan, (8,72)=layer3 yellow, (72,72)=layer4 magenta 3D
+  float *q1 = inst(8, 8, 48, 48, 4, 1, 1, 1, 1, (double)(IV_LAYER_TEX_BASE + 1));
+  q1[14] = q1[15] = 1.0f;
+  float *q2 = inst(72, 8, 48, 48, 4, 1, 1, 1, 1, (double)(IV_LAYER_TEX_BASE + 2));
+  q2[14] = q2[15] = 1.0f;
+  float *q3 = inst(8, 72, 48, 48, 4, 1, 1, 1, 1, (double)(IV_LAYER_TEX_BASE + 3));
+  q3[14] = q3[15] = 1.0f;
+  float *q4 = inst(72, 72, 48, 48, 4, 1, 1, 1, 1, (double)(IV_LAYER_TEX_BASE + 4));
+  q4[14] = q4[15] = 1.0f;
+
+  iv_gpu_lease lease;
+  CHECK(submit_v2(t, 0, 0, IV_FULL_FRAME | IV_FULL_RESOURCES, ops, 12, &lease) == IV_OK);
+  CHECK(iv_gpu_retire(g2, &lease) == IV_OK);
+
+  iv_d3d11_test_v2_stats v2s = {};
+  iv_d3d11_test_v2_stats_of(g2, &v2s);
+  CHECK(v2s.programs == 1 && v2s.layers == 4 && v2s.g3d_bufs == 2 && v2s.g3d_samps == 1 && v2s.g3d_pipes == 1 &&
+        v2s.g3d_rts == 1 && v2s.ops_applied == 12);
+
+  // Verify Report v3: ops_applied=12, fail_total=2 (MSL lang reject + bad HLSL compile fail)
+  uint8_t rep[IV_REPORT_MAX];
+  size_t rlen = iv_gpu_take_report(g2, rep, sizeof rep);
+  CHECK(rlen == IV_REPORT_HEADER_BYTES + 2 * IV_REPORT_RECORD_BYTES);
+  if (rlen >= IV_REPORT_HEADER_BYTES + 2 * IV_REPORT_RECORD_BYTES) {
+    CHECK(rd32(rep + 0) == IV_REPORT_V3);
+    CHECK(rd32(rep + 4) == 2);
+    CHECK(rd32(rep + 8) == 0);
+    CHECK(rd32(rep + 12) == caps);
+    CHECK(rd64(rep + 16) == d.epoch);
+    CHECK(rd64(rep + 32) == 12);
+    CHECK(rd64(rep + 48) == 2);
+    CHECK(rd32(rep + 56) == (uint32_t)IV_OP_FAIL_COMPILE && rd32(rep + 68) == 2);
+    CHECK(rd32(rep + 72) == (uint32_t)IV_OP_FAIL_COMPILE && rd32(rep + 84) == 3);
+  }
+  CHECK(iv_gpu_take_report(g2, rep, sizeof rep) == 0);
+
+  // Verify pixels of all 4 rendered layers!
+  uint8_t *px = pixels(t);
+  CHECK(px != NULL);
+  if (px) {
+    const uint8_t *p1 = at(px, 32, 32);  // orange (R~242, G~115, B~13)
+    const uint8_t *p2 = at(px, 96, 32);  // cyan (R~0, G~230, B~242)
+    const uint8_t *p3 = at(px, 32, 96);  // yellow (R~242, G~230, B~13)
+    const uint8_t *p4 = at(px, 96, 96);  // 3D magenta (R~217, G~38, B~230)
+    printf("iv_d3d11_test: v2 shader %d,%d,%d layer_render %d,%d,%d mesh %d,%d,%d gpu3d %d,%d,%d\n",
+           p1[2], p1[1], p1[0], p2[2], p2[1], p2[0], p3[2], p3[1], p3[0], p4[2], p4[1], p4[0]);
+    CHECK(p1[2] > 210 && p1[1] > 90 && p1[1] < 140 && p1[0] < 40 && p1[3] == 255);
+    CHECK(p2[2] < 30 && p2[1] > 200 && p2[0] > 210 && p2[3] == 255);
+    CHECK(p3[2] > 210 && p3[1] > 200 && p3[0] < 40 && p3[3] == 255);
+    CHECK(p4[2] > 190 && p4[1] < 65 && p4[0] > 200 && p4[3] == 255);
+  }
+
+  // 2) Partial-damage frame vs cold full frame pixel-for-pixel equality over v2 layers
+  uint64_t base_s = v2_serial;
+  memset(&fr, 0, sizeof fr);
+  q1 = inst(8, 8, 48, 48, 4, 1, 1, 1, 1, (double)(IV_LAYER_TEX_BASE + 1));
+  q1[14] = q1[15] = 1.0f;
+  q2 = inst(72, 8, 48, 48, 4, 1, 1, 1, 1, (double)(IV_LAYER_TEX_BASE + 2));
+  q2[14] = q2[15] = 1.0f;
+  q3 = inst(8, 72, 48, 48, 4, 1, 1, 1, 1, (double)(IV_LAYER_TEX_BASE + 3));
+  q3[14] = q3[15] = 1.0f;
+  q4 = inst(72, 72, 48, 48, 4, 1, 1, 1, 1, (double)(IV_LAYER_TEX_BASE + 4));
+  q4[14] = q4[15] = 1.0f;
+  inst(58, 58, 12, 12, 0, 0.1, 0.95, 0.2, 1.0, 0);
+  fr.damage_count = 1;
+  fr.damage[0] = {58, 58, 12, 12};
+  CHECK(submit_v2(t, 1, base_s, 0, NULL, 0, &lease) == IV_OK);
+  CHECK(iv_gpu_retire(g2, &lease) == IV_OK);
+  uint8_t *px_part = pixels(t);
+
+  // Cold full frame on t2 with exact same 5 instances
+  fr.damage_count = 0;
+  CHECK(submit_v2(t2, 2, 0, IV_FULL_FRAME, NULL, 0, &lease) == IV_OK);
+  CHECK(iv_gpu_retire(g2, &lease) == IV_OK);
+  uint8_t *px_cold = pixels(t2);
+  if (px_part && px_cold) {
+    int diff = differing(px_part, px_cold);
+    printf("iv_d3d11_test: v2 partial vs cold full-frame diff = %d bytes\n", diff);
+    CHECK(diff == 0);
+  }
+  free(px);
+  free(px_part);
+  free(px_cold);
+
+  // 3) C1 regression: sample layer 50 into layer 51, then resize & drop layer 50 in the SAME packet.
+  const char *hlsl_copy =
+      "float4 invar_frag(float2 uv) { return invar_tex0(uv); }";
+  iv_op c1_ops[5] = {};
+  c1_ops[0].kind = IV_OP_PROGRAM;
+  c1_ops[0].u.program = {50, IV_SHADER_LANG_HLSL, (uint32_t)strlen(hlsl_copy), hlsl_copy};
+  c1_ops[1].kind = IV_OP_SHADER_RUN;
+  c1_ops[1].u.shader_run = {1, 50, 32, 32, 0, {0, 0, 0, 0}, 4, {0.05f, 0.90f, 0.10f, 1.0f}};
+  c1_ops[2].kind = IV_OP_SHADER_RUN;
+  c1_ops[2].u.shader_run = {50, 51, 32, 32, 0, {(uint32_t)(IV_LAYER_TEX_BASE + 50), 0, 0, 0}, 0, {}};
+  c1_ops[3].kind = IV_OP_SHADER_RUN;
+  c1_ops[3].u.shader_run = {1, 50, 64, 64, 0, {0, 0, 0, 0}, 4, {0.10f, 0.10f, 0.95f, 1.0f}};
+  c1_ops[4].kind = IV_OP_LAYER_DROP;
+  c1_ops[4].u.layer_drop = {50};
+  memset(&fr, 0, sizeof fr);
+  float *q51 = inst(16, 16, 48, 48, 4, 1, 1, 1, 1, (double)(IV_LAYER_TEX_BASE + 51));
+  q51[14] = q51[15] = 1.0f;
+  CHECK(submit_v2(t, 0, 0, IV_FULL_FRAME, c1_ops, 5, &lease) == IV_OK);
+  CHECK(iv_gpu_retire(g2, &lease) == IV_OK);
+  uint8_t *px_c1 = pixels(t);
+  if (px_c1) {
+    const uint8_t *p = at(px_c1, 40, 40);
+    CHECK(p[1] > 200 && p[2] < 40 && p[0] < 50 && p[3] == 255);
+    free(px_c1);
+  }
+
+  // 4) H1 regression: rollback after modifying an existing layer must preserve original layer pixels!
+  iv_op h1_init[1] = {};
+  h1_init[0].kind = IV_OP_SHADER_RUN;
+  h1_init[0].u.shader_run = {1, 52, 32, 32, 0, {0, 0, 0, 0}, 4, {0.05f, 0.10f, 0.95f, 1.0f}};
+  memset(&fr, 0, sizeof fr);
+  float *q52 = inst(16, 16, 48, 48, 4, 1, 1, 1, 1, (double)(IV_LAYER_TEX_BASE + 52));
+  q52[14] = q52[15] = 1.0f;
+  CHECK(submit_v2(t, 0, 0, IV_FULL_FRAME, h1_init, 1, &lease) == IV_OK);
+  CHECK(iv_gpu_retire(g2, &lease) == IV_OK);
+  iv_d3d11_test_v2_stats_of(g2, &v2s);
+  uint64_t ops_before_fail = v2s.ops_applied;
+  uint64_t saved_op_seq = next_seq;
+
+  iv_op h1_mut[1] = {};
+  h1_mut[0].kind = IV_OP_SHADER_RUN;
+  h1_mut[0].u.shader_run = {1, 52, 32, 32, 0, {0, 0, 0, 0}, 4, {0.95f, 0.05f, 0.05f, 1.0f}};
+  // Skip the first CreateRenderTargetView (for CoW layer 52) and fail the main target RTV!
+  iv_d3d11_test_fault_after(F_RTV, E_OUTOFMEMORY, 1);
+  iv_result h1_rc = submit_v2(t, 0, 0, IV_FULL_FRAME, h1_mut, 1, &lease);
+  iv_d3d11_test_fault(0, S_OK);
+  CHECK(h1_rc == IV_NO_SPACE);
+  iv_d3d11_test_v2_stats_of(g2, &v2s);
+  CHECK(v2s.ops_applied == ops_before_fail);
+  next_seq = saved_op_seq;
+  // Re-bind surface (reset_surface cleared base.serial) and verify layer 52 is STILL blue, not red!
+  CHECK(submit_v2(t, 0, 0, IV_FULL_FRAME | IV_FULL_RESOURCES, NULL, 0, &lease) == IV_OK);
+  CHECK(iv_gpu_retire(g2, &lease) == IV_OK);
+  uint8_t *px_h1 = pixels(t);
+  if (px_h1) {
+    const uint8_t *p = at(px_h1, 40, 40);
+    CHECK(p[0] > 210 && p[2] < 40 && p[3] == 255);
+    free(px_h1);
+  }
+
+  // 5) H4 regression: mutating a layer with an unrelated tiny damage rect must NOT leave stale pixels!
+  iv_op h4_blue[1] = {};
+  h4_blue[0].kind = IV_OP_SHADER_RUN;
+  h4_blue[0].u.shader_run = {1, 53, 32, 32, 0, {0, 0, 0, 0}, 4, {0.05f, 0.15f, 0.95f, 1.0f}};
+  memset(&fr, 0, sizeof fr);
+  float *q53 = inst(40, 40, 48, 48, 4, 1, 1, 1, 1, (double)(IV_LAYER_TEX_BASE + 53));
+  q53[14] = q53[15] = 1.0f;
+  CHECK(submit_v2(t, 0, 0, IV_FULL_FRAME, h4_blue, 1, &lease) == IV_OK);
+  CHECK(iv_gpu_retire(g2, &lease) == IV_OK);
+  uint64_t h4_base = v2_serial;
+
+  iv_op h4_red[1] = {};
+  h4_red[0].kind = IV_OP_SHADER_RUN;
+  h4_red[0].u.shader_run = {1, 53, 32, 32, 0, {0, 0, 0, 0}, 4, {0.95f, 0.10f, 0.05f, 1.0f}};
+  memset(&fr, 0, sizeof fr);
+  q53 = inst(40, 40, 48, 48, 4, 1, 1, 1, 1, (double)(IV_LAYER_TEX_BASE + 53));
+  q53[14] = q53[15] = 1.0f;
+  fr.damage_count = 1;
+  fr.damage[0] = {0, 0, 4, 4};  // far away from (40..88, 40..88)
+  CHECK(submit_v2(t, 1, h4_base, 0, h4_red, 1, &lease) == IV_OK);
+  CHECK(iv_gpu_retire(g2, &lease) == IV_OK);
+  uint8_t *px_h4_part = pixels(t);
+  fr.damage_count = 0;
+  CHECK(submit_v2(t2, 2, 0, IV_FULL_FRAME, NULL, 0, &lease) == IV_OK);
+  CHECK(iv_gpu_retire(g2, &lease) == IV_OK);
+  uint8_t *px_h4_cold = pixels(t2);
+  if (px_h4_part && px_h4_cold) {
+    const uint8_t *p = at(px_h4_part, 64, 64);
+    CHECK(p[2] > 210 && p[0] < 40 && p[3] == 255);
+    CHECK(differing(px_h4_part, px_h4_cold) == 0);
+  }
+  free(px_h4_part);
+  free(px_h4_cold);
+
+  // 6) H5 regression: same-packet glass sampling after rewriting source layer must NOT sample stale capture!
+  float glass_inst[2 * INST] = {};
+  // Instance 0: sample layer 54 across (0,0,64,64)
+  glass_inst[2] = glass_inst[3] = 64.0f;
+  glass_inst[5] = 4.0f;
+  glass_inst[8] = glass_inst[9] = glass_inst[10] = glass_inst[11] = 1.0f;
+  glass_inst[14] = glass_inst[15] = 1.0f;
+  glass_inst[16] = glass_inst[17] = -1e9f;
+  glass_inst[18] = glass_inst[19] = 1e9f;
+  glass_inst[20] = (float)(IV_LAYER_TEX_BASE + 54);
+  // Instance 1: frosted glass panel over (8,8,48,48) (kind=6, capture=-1)
+  float *gi = glass_inst + INST;
+  gi[0] = gi[1] = 8.0f;
+  gi[2] = gi[3] = 48.0f;
+  gi[5] = 6.0f;
+  gi[8] = gi[9] = gi[10] = 1.0f;
+  gi[11] = 0.25f;
+  gi[12] = 6.0f;  // blur radius
+  gi[16] = gi[17] = -1e9f;
+  gi[18] = gi[19] = 1e9f;
+  gi[20] = -1.0f;
+
+  iv_op h5_a[2] = {};
+  h5_a[0].kind = IV_OP_SHADER_RUN;
+  h5_a[0].u.shader_run = {1, 54, 64, 64, 0, {0, 0, 0, 0}, 4, {0.95f, 0.05f, 0.05f, 1.0f}};
+  h5_a[1].kind = IV_OP_LAYER_RENDER;
+  h5_a[1].u.layer_render = {55, 64, 64, 1, 2, 1.0f, glass_inst};
+  memset(&fr, 0, sizeof fr);
+  float *q55 = inst(16, 16, 64, 64, 4, 1, 1, 1, 1, (double)(IV_LAYER_TEX_BASE + 55));
+  q55[14] = q55[15] = 1.0f;
+  CHECK(submit_v2(t, 0, 0, IV_FULL_FRAME, h5_a, 2, &lease) == IV_OK);
+  CHECK(iv_gpu_retire(g2, &lease) == IV_OK);
+
+  // Same packet: capture red glass (layer 55), rewrite layer 54 to green, then capture green glass (layer 56)
+  // within ONE packet (intra-packet H5 invalidation check!).
+  iv_op h5_b[3] = {};
+  h5_b[0].kind = IV_OP_LAYER_RENDER;
+  h5_b[0].u.layer_render = {55, 64, 64, 1, 2, 1.0f, glass_inst};
+  h5_b[1].kind = IV_OP_SHADER_RUN;
+  h5_b[1].u.shader_run = {1, 54, 64, 64, 0, {0, 0, 0, 0}, 4, {0.05f, 0.95f, 0.05f, 1.0f}};
+  h5_b[2].kind = IV_OP_LAYER_RENDER;
+  h5_b[2].u.layer_render = {56, 64, 64, 1, 2, 1.0f, glass_inst};
+  memset(&fr, 0, sizeof fr);
+  float *q56 = inst(16, 16, 64, 64, 4, 1, 1, 1, 1, (double)(IV_LAYER_TEX_BASE + 56));
+  q56[14] = q56[15] = 1.0f;
+  CHECK(submit_v2(t, 0, 0, IV_FULL_FRAME, h5_b, 3, &lease) == IV_OK);
+  CHECK(iv_gpu_retire(g2, &lease) == IV_OK);
+  uint8_t *px_h5 = pixels(t);
+  if (px_h5) {
+    const uint8_t *p = at(px_h5, 48, 48);
+    printf("iv_d3d11_test: H5 intra-packet glass after rewrite rgb=%d,%d,%d\n", p[2], p[1], p[0]);
+    CHECK(p[1] > p[2] + 60 && p[3] == 255);
+    free(px_h5);
+  }
+
+  // 6b) H9 regression: main-scene layer leases are reserved BEFORE op execution so a competing op CoW
+  // (e.g. non-clear MESH_DRAW needing old Layer 1 + new Layer 1 = 256 KiB while scene references Layer 2 = 128 KiB
+  // under a 256 KiB budget) fails with IV_OP_FAIL_LAYER_PENDING instead of causing unrecoverable packet IV_LIMIT!
+  {
+    iv_gpu_device d9 = d;
+    d9.epoch = EPOCH + 20;
+    d9.live_bytes = 0;  // default valid budget for create, then lowered via test hook
+    iv_gpu *g9 = NULL;
+    CHECK(iv_gpu_create(&d9, &g9) == IV_OK && g9);
+    if (g9) {
+      iv_d3d11_test_set_live_bytes(g9, 256 * 1024);  // 256 KiB: fits Layer 1 (128 KiB) + Layer 2 (128 KiB)
+      CHECK(iv_gpu_bind(g9, 1, GEN) == IV_OK);
+      gpu = g9;
+      uint64_t ser9 = 0, seq9 = 1;
+      auto sub9 = [&](ID3D11Texture2D *dst, const iv_op *ops, uint32_t nop, iv_gpu_lease *out_l) -> iv_result {
+        fr.struct_size = sizeof fr;
+        fr.abi_version = IV_WIRE_V2;
+        fr.capabilities = d9.capabilities;
+        fr.epoch = d9.epoch;
+        fr.surface = 1;
+        fr.generation = GEN;
+        fr.serial = ++ser9;
+        fr.base_serial = 0;
+        fr.flags = IV_FULL_FRAME | (ser9 == 1 ? IV_FULL_RESOURCES : 0);
+        fr.width = W;
+        fr.height = H;
+        fr.scale = 1.0f;
+        fr.logical_width = (float)W;
+        fr.logical_height = (float)H;
+        fr.clear[0] = fr.clear[1] = fr.clear[2] = 0.0f;
+        fr.clear[3] = 1.0f;
+        fr.atlas_generation = 1;
+        fr.op_count = nop;
+        fr.ops_first_seq = nop ? seq9 : 0;
+        fr.ops = nop ? ops : NULL;
+        iv_result rc = submit(dst, NULL, out_l);
+        if (rc == IV_OK && nop) seq9 += nop;
+        return rc;
+      };
+      // Create program 1 and two 256x128 BGRA8 layers (128 KiB each = 256 KiB live).
+      iv_op init9[3] = {};
+      init9[0].kind = IV_OP_PROGRAM;
+      init9[0].u.program = {1, IV_SHADER_LANG_HLSL, (uint32_t)strlen(hlsl_solid), hlsl_solid};
+      init9[1].kind = IV_OP_SHADER_RUN;
+      init9[1].u.shader_run = {1, 1, 256, 128, 0, {0, 0, 0, 0}, 4, {1.0f, 0.0f, 0.0f, 1.0f}};
+      init9[2].kind = IV_OP_SHADER_RUN;
+      init9[2].u.shader_run = {1, 2, 256, 128, 0, {0, 0, 0, 0}, 4, {0.0f, 0.0f, 1.0f, 1.0f}};
+      memset(&fr, 0, sizeof fr);
+      inst(0, 0, 16, 16, 0, 1, 1, 1, 1, 0);
+      iv_gpu_lease l9 = {};
+      CHECK(sub9(t, init9, 3, &l9) == IV_OK);
+      CHECK(iv_gpu_retire(g9, &l9) == IV_OK);
+      uint8_t drain9[IV_REPORT_MAX] = {};
+      (void)iv_gpu_take_report(g9, drain9, sizeof drain9);
+
+      // Scene references Layer 2 (128 KiB); non-clear MESH_DRAW on Layer 1 needs old Layer 1 (128 KiB) +
+      // new Layer 1 (128 KiB) = 384 KiB > 256 KiB pending. Must succeed (IV_OK) with IV_OP_FAIL_LAYER_PENDING!
+      iv_op cow9[1] = {};
+      cow9[0].kind = IV_OP_MESH_DRAW;
+      cow9[0].u.mesh_draw = {1, 256, 128, 0, 4, 6, 1, mverts, midx, mcmd};
+      memset(&fr, 0, sizeof fr);
+      float *q9 = inst(0, 0, 64, 64, 4, 1, 1, 1, 1, (double)(IV_LAYER_TEX_BASE + 2));
+      q9[14] = q9[15] = 1.0f;
+      CHECK(sub9(t, cow9, 1, &l9) == IV_OK);
+      uint8_t rep9[IV_REPORT_MAX] = {};
+      size_t rlen9 = iv_gpu_take_report(g9, rep9, sizeof rep9);
+      CHECK(rlen9 >= IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES);
+      uint32_t rcount9 = 0, rreason9 = 0;
+      memcpy(&rcount9, rep9 + 4, 4);
+      memcpy(&rreason9, rep9 + IV_REPORT_HEADER_BYTES, 4);
+      printf("iv_d3d11_test: H9 op_fail count=%u reason=%u\n", rcount9, rreason9);
+      CHECK(rcount9 >= 1 && rreason9 == (uint32_t)IV_OP_FAIL_LAYER_PENDING);
+      CHECK(iv_gpu_retire(g9, &l9) == IV_OK);
+      CHECK(iv_gpu_destroy(g9) == IV_OK);
+      gpu = g2;
+    }
+  }
+
+  // 7) Multi-chunk 3D buffer upload + deferred destroy on retire + G3D_RESET + layer/program drops
+  std::vector<uint8_t> big_vb(IV_G3D_CHUNK_MAX + 64, 0x5a);
+  iv_op drop_ops[11] = {};
+  drop_ops[0].kind = IV_OP_G3D_BUFFER;
+  drop_ops[0].u.g3d_buffer = {10, 0, (uint32_t)big_vb.size(), 0, IV_G3D_CHUNK_MAX, big_vb.data()};
+  drop_ops[1].kind = IV_OP_G3D_BUFFER;
+  drop_ops[1].u.g3d_buffer = {10, 0, (uint32_t)big_vb.size(), IV_G3D_CHUNK_MAX, 64, big_vb.data() + IV_G3D_CHUNK_MAX};
+  drop_ops[2].kind = IV_OP_G3D_RESET;
+  drop_ops[3].kind = IV_OP_LAYER_DROP;
+  drop_ops[3].u.layer_drop = {1};
+  drop_ops[4].kind = IV_OP_LAYER_DROP;
+  drop_ops[4].u.layer_drop = {4};
+  drop_ops[5].kind = IV_OP_PROGRAM_DROP;
+  drop_ops[5].u.program_drop = {1};
+  drop_ops[6].kind = IV_OP_PROGRAM_DROP;
+  drop_ops[6].u.program_drop = {50};
+  drop_ops[7].kind = IV_OP_LAYER_DROP;
+  drop_ops[7].u.layer_drop = {51};
+  drop_ops[8].kind = IV_OP_LAYER_DROP;
+  drop_ops[8].u.layer_drop = {52};
+  drop_ops[9].kind = IV_OP_LAYER_DROP;
+  drop_ops[9].u.layer_drop = {53};
+  drop_ops[10].kind = IV_OP_LAYER_DROP;
+  drop_ops[10].u.layer_drop = {54};
+  memset(&fr, 0, sizeof fr);
+  inst(0, 0, 16, 16, 0, 1, 1, 1, 1, 0);
+  CHECK(submit_v2(t, 0, 0, IV_FULL_FRAME, drop_ops, 11, &lease) == IV_OK);
+  iv_d3d11_test_v2_stats_of(g2, &v2s);
+  CHECK(v2s.g3d_bufs == 0 && v2s.g3d_pipes == 0 && v2s.g3d_samps == 0 && v2s.g3d_rts == 0);
+  CHECK(v2s.g3d_pending_destroy_bytes > 0);
+  CHECK(iv_gpu_retire(g2, &lease) == IV_OK);
+  iv_d3d11_test_v2_stats_of(g2, &v2s);
+  CHECK(v2s.g3d_pending_destroy_bytes == 0 && v2s.programs == 0 && v2s.layers == 4);
+
+  gpu = saved_gpu;
+  CHECK(iv_gpu_destroy(g2) == IV_OK);
+  // M12 check: verify target & context COM refcounts WITHOUT calling ClearState() first!
+  ULONG ctx_noclear = refs_of(ctx), t_noclear = refs_of(t), t2_noclear = refs_of(t2);
+  CHECK(ctx_noclear == ctx_base && t_noclear == t_base && t2_noclear == t2_base);
+  ULONG dev_after = settled_refs(dev), ctx_after = refs_of(ctx), t_after = refs_of(t), t2_after = refs_of(t2);
+  printf("iv_d3d11_test: v2 destroyed refs dev %lu/%lu ctx %lu/%lu t %lu/%lu t2 %lu/%lu\n",
+         (unsigned long)dev_after, (unsigned long)dev_base, (unsigned long)ctx_after, (unsigned long)ctx_base,
+         (unsigned long)t_after, (unsigned long)t_base, (unsigned long)t2_after, (unsigned long)t2_base);
+  CHECK(dev_after == dev_base && ctx_after == ctx_base && t_after == t_base && t2_after == t2_base);
+}
+
 int main(void) {
+  setvbuf(stdout, NULL, _IONBF, 0);
   if (!make_device(&dev, &ctx)) return 1;
   fixtures();
   ULONG dev_before = refs_of(dev), ctx_before = refs_of(ctx);
@@ -1053,7 +1672,10 @@ int main(void) {
   }
   if (gpu) CHECK(iv_gpu_destroy(gpu) == IV_OK);
   gpu = NULL;
-  if (t && t2) test_device_lost(t, t2);
+  if (t && t2) {
+    test_v2_ops_and_gpu3d(t, t2);
+    test_device_lost(t, t2);
+  }
   if (t) t->Release();
   if (t2) t2->Release();
   ctx->ClearState();

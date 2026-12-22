@@ -406,8 +406,13 @@ static void v2_ops(void) {
   // Source too long (> IV_MAX_SHADER_SOURCE).
   bad_op = (iv_op){.kind = IV_OP_PROGRAM, .u.program = {.id = 1, .lang = IV_SHADER_LANG_MSL, .length = IV_MAX_SHADER_SOURCE + 1, .source = msl}};
   assert(iv_wire_encode(&bf, quad, IV_INSTANCE_FLOATS, copy, sizeof(copy), &used) == IV_LIMIT);
+  // HLSL shader lang is accepted on wire v2.
+  iv_op hlsl_op = {.kind = IV_OP_PROGRAM, .u.program = {.id = 1, .lang = IV_SHADER_LANG_HLSL, .length = 4, .source = "abcd"}};
+  bf.ops = &hlsl_op;
+  assert(iv_wire_encode(&bf, quad, IV_INSTANCE_FLOATS, copy, sizeof(copy), &used) == IV_OK);
+  bf.ops = &bad_op;
   // Unknown shader lang.
-  bad_op = (iv_op){.kind = IV_OP_PROGRAM, .u.program = {.id = 1, .lang = 2, .length = 4, .source = "abcd"}};
+  bad_op = (iv_op){.kind = IV_OP_PROGRAM, .u.program = {.id = 1, .lang = 3, .length = 4, .source = "abcd"}};
   assert(iv_wire_encode(&bf, quad, IV_INSTANCE_FLOATS, copy, sizeof(copy), &used) == IV_UNSUPPORTED);
   // Self-aliasing: input equals target layer texture id.
   bad_op = ops[1];
@@ -652,10 +657,16 @@ static void v2_ops(void) {
     put(copy + run_off + 8 + 16, 4);
     reject(copy, n, &live2, IV_UNSUPPORTED);
 
-    // W19: invalid PROGRAM lang on the wire -> IV_UNSUPPORTED.
+    // W19: invalid PROGRAM lang on the wire -> IV_UNSUPPORTED (HLSL=2 is valid).
     memcpy(copy, p, n);
-    put(copy + ops_off + 8 + 4, 2);
+    put(copy + ops_off + 8 + 4, 3);
     reject(copy, n, &live2, IV_UNSUPPORTED);
+    memcpy(copy, p, n);
+    put(copy + ops_off + 8 + 4, IV_SHADER_LANG_HLSL);
+    assert(iv_wire_decode(copy, n, &live2, &out, data, IV_INSTANCE_FLOATS) == IV_OK);
+    off = 0;
+    assert(iv_wire_op_read(out.ops_wire, out.ops_bytes, &off, &got) == 1 && got.kind == IV_OP_PROGRAM &&
+           got.u.program.lang == IV_SHADER_LANG_HLSL);
 
     // W20: PROGRAM payload > 12 + slen on the wire -> IV_INVALID.
     iv_op pr = {.kind = IV_OP_PROGRAM, .u.program = {.id = 1, .lang = IV_SHADER_LANG_MSL, .length = 4, .source = "abcd"}};
@@ -692,7 +703,7 @@ static void v2_ops(void) {
       rop.kind = kind;
       if (kind == IV_OP_PROGRAM) {
         rop.u.program.id = (rng >> 4) % 5;
-        rop.u.program.lang = (rng >> 8) % 3;
+        rop.u.program.lang = (rng >> 8) % 4;
         uint32_t slen = (rng >> 12) % 32;
         for (uint32_t k = 0; k < slen; ++k) rsrc[k] = (char)('a' + ((rng + k) % 26));
         if (((rng >> 20) & 7) == 0 && slen > 0) rsrc[slen / 2] = 0;

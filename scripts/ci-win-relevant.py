@@ -69,7 +69,6 @@ COMMON_ALL = (
     "packages/host/native/**",
 )
 SHADERS_ONLY_NATIVE = (
-    "packages/host/native/gpu3d_exec.h",
     "packages/host/native/win_d3d_core.h",
     "packages/host/native/win_d3d_passes.h",
     "packages/host/native/win_render.cpp",
@@ -382,6 +381,7 @@ CASES = {
     ("shaders", "host", "embed"): (
         WORKFLOW, "scripts/ci-win-relevant.py", "scripts/ci-main-reuse.py", "packages/host/pion.toml",
         "packages/host/native/win.h", "packages/host/native/win_display_capture_stream.cpp",
+        "packages/host/native/gpu3d_exec.h",
         "packages/host/native/win_capture_support.h",
         "packages/host/native/win_text.cpp", "packages/host/native/win_orient.h",
         "packages/host/native/first_window.h",
@@ -390,7 +390,6 @@ CASES = {
         "packages/host/tests/win_import_fixture.h", "packages/host/tests/win_import_fixture.cpp",
     ),
     ("shaders", "embed"): (
-        "packages/host/native/gpu3d_exec.h",
         "packages/host/native/win_render.cpp", "Packages/Host/Native/WIN_SHADERS_BAKED.H",
         "pion.lock",
     ),

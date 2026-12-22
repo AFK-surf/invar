@@ -3,7 +3,9 @@
 Use `host_remote` as the process's only native host. The ordinary `host` and
 `film` packages install or link a different implementation of the same ABI.
 It runs on macOS (AppKit views) and Windows (no window: logical surfaces fed
-by the `iv_remote_input_*` calls, wire v1); on other targets `available()`
+by the `iv_remote_input_*` calls; Wire v1 and Wire v2 with HLSL custom shaders,
+offscreen `layer_render`, 2D `mesh_draw_batch`, and 3D passes via
+`pion_gpu_host_api_v1()`, excluding `IV_CAP_IMPORT`); on other targets `available()`
 returns false and `install()` leaves the current host untouched.
 
 On macOS the application owns the main loop. The UI runs on the main thread.

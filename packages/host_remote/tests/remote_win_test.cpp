@@ -51,9 +51,32 @@ int ivr_image_load(const uint8_t *data, int n, int limit);
 int ivr_image_info(int id, double *out);
 int ivr_image_pixels(int id, uint8_t *out, int n);
 void ivr_image_free(int id);
+int ivr_shader_lang(void);
 int ivr_shader_supported(void);
+int ivr_layer_supported(void);
 int ivr_layer_render_supported(void);
+int ivr_mesh_supported(void);
 int ivr_gpu3d_enabled(void);
+int ivr_gpu3d_caps(void);
+int ivr_shader_create(int wid, int id, const char *hlsl, int hlsl_len);
+void ivr_shader_destroy(int id);
+int ivr_shader_run(int wid, int prog_id, int layer_id, int w, int h, const double *uniforms, int n_uniforms,
+                   const int *tex_ids, int n_tex, int flags);
+int ivr_layer_render(int wid, int layer_id, int pw, int ph, double scale, const float *inst, int count);
+int ivr_mesh_draw_batch(int wid, int target_layer_id, int phys_w, int phys_h, int clear,
+                        const float *verts, int n_verts, const int32_t *indices, int n_indices,
+                        const float *cmds, int n_cmds);
+void ivr_layer_destroy(int wid, int layer_id);
+int ivr_gpu3d_buffer_create(int wid, int id, int usage, const uint8_t *data, int len);
+int ivr_gpu3d_buffer_update(int wid, int id, int offset, const uint8_t *data, int len);
+void ivr_gpu3d_buffer_destroy(int wid, int id);
+int ivr_gpu3d_sampler_create(int wid, int id, int wrap_s, int wrap_t, int mag_f, int min_f, int cmp_f);
+void ivr_gpu3d_sampler_destroy(int wid, int id);
+int ivr_gpu3d_pipeline_create(int wid, int id, const uint8_t *desc, int desc_len);
+void ivr_gpu3d_pipeline_destroy(int wid, int id);
+int ivr_gpu3d_pass_run(int wid, int target_layer_id, int phys_w, int phys_h, int flags,
+                       const uint8_t *pass_bytes, int pass_len);
+void ivr_gpu3d_reset(int wid);
 int mb_app_call(void (*fn)(void *), void *arg);
 // win_text.cpp's.
 int32_t mb_host_text_key(moonbit_string_t text, double size, int32_t weight, int32_t style);
@@ -63,6 +86,7 @@ int32_t mb_host_atlas_generation(void);
 }
 
 static int failed;
+static int extra_main_insts = 0;
 #define CHECK(c)                                             \
   do {                                                       \
     if (!(c)) {                                              \
@@ -138,6 +162,16 @@ extern "C" void ivr_frame(int id, double w, double h, double s, double t) {
     if (ax_seen) ax_message = ivr_ax_next();
     CHECK(ivr_ax_count() == 0 && ivr_ax_next() == NULL);
   }
+  if (extra_main_insts > 0) {
+    std::vector<float> big((size_t)extra_main_insts * IV_INSTANCE_FLOATS, 0.0f);
+    for (int i = 0; i < extra_main_insts; ++i) {
+      big[(size_t)i * IV_INSTANCE_FLOATS + 2] = 8.0f;
+      big[(size_t)i * IV_INSTANCE_FLOATS + 3] = 8.0f;
+      big[(size_t)i * IV_INSTANCE_FLOATS + 11] = 1.0f;
+    }
+    ivr_present(big.data(), extra_main_insts, 1, 1, 1);
+    return;
+  }
   float inst[2][64] = {};
   inst[0][2] = inst[0][3] = 8;
   inst[1][2] = inst[1][3] = 4;
@@ -168,6 +202,11 @@ extern "C" void ivr_outside(int kind, int id, int state) {
   if (kind == 1 && id > 0 && id < 8) image_state[id] = state;
 }
 extern "C" void ivr_state(int state) { hear("state %d", state); }
+static int sync_shader, sync_mesh, sync_gpu3d, sync_import;
+extern "C" void ivr_shader_sync(int on) { sync_shader = on; }
+extern "C" void ivr_mesh_sync(int on) { sync_mesh = on; }
+extern "C" void ivr_gpu3d_sync(int on) { sync_gpu3d = on; }
+extern "C" void ivr_import_sync(int on) { sync_import = on; }
 
 // ---- The embedder's side ----
 
@@ -697,6 +736,392 @@ int main(void) {
   run_thread(wake_from_thread, 0);
   CHECK(first_sink == old_count && second_sink > second_before);
   ivr_detach(id);
+
+  // 9. Wire v2 producer: HLSL shaders, layer_render, mesh_draw_batch, gpu3d ops, and Report v3 feedback
+  {
+    iv_remote_sink sink2 = sink;
+    sink2.context = NULL;
+    sink2.abi_version = IV_WIRE_V2;
+    sink2.capabilities = IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D;
+    sink2.gpu3d_caps = IV_G3D_CAP_SUPPORTED | IV_G3D_CAP_BGRA8_TARGETS;
+    // M9: Windows rejects IV_CAP_IMPORT consistently with iv_d3d11.
+    iv_remote_sink bad_imp = sink2;
+    bad_imp.capabilities = IV_CAP_SHADER | IV_CAP_IMPORT;
+    CHECK(iv_remote_configure(&bad_imp, 5) == IV_UNSUPPORTED);
+
+    CHECK(iv_remote_configure(&sink2, 5) == IV_OK);
+    CHECK(sync_shader == 1 && sync_mesh == 1 && sync_gpu3d == 1 && sync_import == 0);
+    CHECK(ivr_shader_lang() == IV_SHADER_LANG_HLSL);
+    CHECK(ivr_shader_supported() && ivr_layer_supported() && ivr_layer_render_supported() && ivr_mesh_supported());
+    CHECK(ivr_gpu3d_enabled() && ivr_gpu3d_caps() == (IV_G3D_CAP_SUPPORTED | IV_G3D_CAP_BGRA8_TARGETS));
+
+    id = ivr_attach(NULL, 0, 0);
+    CHECK(id > 0 && iv_remote_resize(id, 64, 64, 1) == IV_OK);
+    packets.clear();
+    // Run one initial frame so the surface establishes the epoch's atlas generation for out-of-frame layer_render.
+    CHECK(tick() == 1);
+    iv_remote_retire(&packets.back().lease, IV_RELEASED);
+    packets.clear();
+
+    const char *hlsl = "float4 invar_frag(float2 uv){return float4(uv,1,1);}";
+    const char bad_utf8[3] = {(char)0xff, (char)0xfe, 'a'};
+    CHECK(!ivr_shader_create(id, 1, bad_utf8, 3));
+    CHECK(ivr_shader_create(id, 1, hlsl, (int)strlen(hlsl)));
+    double uni[2] = {0.5, 1.0};
+    CHECK(ivr_shader_run(id, 1, 10, 32, 32, uni, 2, NULL, 0, 0));
+
+    float linst[64] = {};
+    linst[2] = linst[3] = 16;
+    linst[8] = linst[11] = 1.0f;
+    linst[16] = linst[17] = -1e9f;
+    linst[18] = linst[19] = 1e9f;
+    CHECK(ivr_layer_render(id, 11, 32, 32, 1.0, linst, 1));
+
+    const float mverts[3 * 4] = {0, 0, 0, 0, 32, 0, 1, 0, 0, 32, 0, 1};
+    const int32_t midx[3] = {0, 1, 2};
+    float mcmd[24] = {};
+    mcmd[1] = 3;
+    mcmd[7] = 1.0f;
+    mcmd[8] = 16.0f;
+    mcmd[9] = 16.0f;
+    mcmd[10] = 2.0f / 32.0f;
+    mcmd[11] = 2.0f / 32.0f;
+    mcmd[20] = 0.95f;
+    mcmd[21] = 0.90f;
+    mcmd[22] = 0.05f;
+    CHECK(ivr_mesh_draw_batch(id, 12, 32, 32, 1, mverts, 3, midx, 3, mcmd, 1));
+
+    const uint8_t vbuf[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+    CHECK(ivr_gpu3d_buffer_create(id, 1, 0, vbuf, 16));
+    CHECK(ivr_gpu3d_buffer_update(id, 1, 4, vbuf, 4));
+    CHECK(ivr_gpu3d_sampler_create(id, 1, 0, 0, 1, 1, 0));
+    const uint8_t pipe_blob[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    CHECK(ivr_gpu3d_pipeline_create(id, 1, pipe_blob, 8));
+
+    CHECK(tick() == 1);
+    iv_base b2 = {5, packets.back().lease.generation, 1, (uint32_t)id, (uint32_t)mb_host_atlas_generation(),
+                  IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D, IV_WIRE_V2};
+    iv_frame f2 = {};
+    f2.struct_size = sizeof(f2);
+    CHECK(iv_wire_decode(packets.back().bytes.data(), packets.back().bytes.size(), &b2, &f2, inst.data(),
+                         inst.size()) == IV_OK);
+    CHECK(f2.abi_version == IV_WIRE_V2 && f2.op_count == 8 && f2.ops_first_seq == 1);
+    size_t off = 0;
+    iv_op op = {};
+    CHECK(iv_wire_op_read(f2.ops_wire, f2.ops_bytes, &off, &op) == 1 && op.kind == IV_OP_PROGRAM &&
+          op.u.program.lang == IV_SHADER_LANG_HLSL);
+    CHECK(iv_wire_op_read(f2.ops_wire, f2.ops_bytes, &off, &op) == 1 && op.kind == IV_OP_SHADER_RUN);
+    CHECK(iv_wire_op_read(f2.ops_wire, f2.ops_bytes, &off, &op) == 1 && op.kind == IV_OP_LAYER_RENDER);
+    CHECK(iv_wire_op_read(f2.ops_wire, f2.ops_bytes, &off, &op) == 1 && op.kind == IV_OP_MESH_DRAW);
+    CHECK(iv_wire_op_read(f2.ops_wire, f2.ops_bytes, &off, &op) == 1 && op.kind == IV_OP_G3D_BUFFER);
+    CHECK(iv_wire_op_read(f2.ops_wire, f2.ops_bytes, &off, &op) == 1 && op.kind == IV_OP_G3D_BUFFER);
+    CHECK(iv_wire_op_read(f2.ops_wire, f2.ops_bytes, &off, &op) == 1 && op.kind == IV_OP_G3D_SAMPLER);
+    CHECK(iv_wire_op_read(f2.ops_wire, f2.ops_bytes, &off, &op) == 1 && op.kind == IV_OP_G3D_PIPELINE);
+    iv_remote_retire(&packets.back().lease, IV_RELEASED);
+
+    // Report v3: updates runtime gpu3d_caps (emits outside 22 0 0) and marks program 1 compile-failed.
+    auto put32 = [](uint8_t *p, uint32_t v) {
+      p[0] = (uint8_t)v;
+      p[1] = (uint8_t)(v >> 8);
+      p[2] = (uint8_t)(v >> 16);
+      p[3] = (uint8_t)(v >> 24);
+    };
+    auto put64 = [&](uint8_t *p, uint64_t v) {
+      put32(p, (uint32_t)v);
+      put32(p + 4, (uint32_t)(v >> 32));
+    };
+    uint8_t rep[IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES] = {};
+    uint32_t new_caps = IV_G3D_CAP_SUPPORTED | IV_G3D_CAP_MSAA_4X | IV_G3D_CAP_FLOAT_TARGETS |
+                        IV_G3D_CAP_BGRA8_TARGETS;
+    put32(rep + 0, IV_REPORT_V3);
+    put32(rep + 4, 1);
+    put32(rep + 8, 0);
+    put32(rep + 12, new_caps);
+    put64(rep + 16, 5);
+    put64(rep + 24, 99);
+    put64(rep + 32, 8);
+    put64(rep + 40, 0);
+    put64(rep + 48, 1);
+    put32(rep + 56, (uint32_t)IV_OP_FAIL_COMPILE);
+    put32(rep + 60, 1);
+    put32(rep + 64, 0);
+    put32(rep + 68, 1);
+    heard.clear();
+    iv_remote_ops_report(rep, sizeof(rep));
+    CHECK(ivr_gpu3d_caps() == (int)new_caps);
+    CHECK(HEARD("outside 22 0 0"));
+    CHECK(!ivr_shader_run(id, 1, 10, 32, 32, uni, 2, NULL, 0, 0));
+
+    // M6: D3D11 uniform buffer > 64 KiB rejected at guest boundary.
+    std::vector<uint8_t> huge_ub(65540, 1);
+    CHECK(!ivr_gpu3d_buffer_create(id, 99, 3, huge_ub.data(), (int)huge_ub.size()));
+
+    // M8: Superseded compile failure for an older definition must not poison the newer definition.
+    const char *hlsl_v1 = "float4 invar_main(float2 uv) { return float4(1,0,0,1); }";
+    const char *hlsl_v2 = "float4 invar_main(float2 uv) { return float4(0,1,0,1); }";
+    CHECK(ivr_shader_create(id, 2, hlsl_v1, (int)strlen(hlsl_v1)));  // seq 9
+    CHECK(ivr_shader_create(id, 2, hlsl_v2, (int)strlen(hlsl_v2)));  // seq 10
+    CHECK(tick() == 1);
+    iv_remote_retire(&packets.back().lease, IV_RELEASED);
+    uint8_t rep2[IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES] = {};
+    put32(rep2 + 0, IV_REPORT_V3);
+    put32(rep2 + 4, 1);
+    put32(rep2 + 8, 0);
+    put32(rep2 + 12, new_caps);
+    put64(rep2 + 16, 5);
+    put64(rep2 + 24, 99);
+    put64(rep2 + 32, 10);
+    put64(rep2 + 40, 0);
+    put64(rep2 + 48, 2);
+    put32(rep2 + 56, (uint32_t)IV_OP_FAIL_COMPILE);
+    put32(rep2 + 60, 9);  // older definition seq 9, superseded by seq 10
+    put32(rep2 + 64, 0);
+    put32(rep2 + 68, 2);
+    iv_remote_ops_report(rep2, sizeof(rep2));
+    CHECK(ivr_shader_run(id, 2, 10, 32, 32, uni, 2, NULL, 0, 0));
+
+    // M17: Delayed compile failure for a destroyed program must NOT poison recreating it.
+    CHECK(ivr_shader_create(id, 3, hlsl_v1, (int)strlen(hlsl_v1)));
+    CHECK(tick() == 1);
+    uint64_t p3_seq = 0;
+    {
+      uint64_t pkt_serial = packets.back().lease.serial;
+      iv_base bx = {5, packets.back().lease.generation, pkt_serial > 0 ? pkt_serial - 1 : 0, (uint32_t)id,
+                    (uint32_t)mb_host_atlas_generation(),
+                    IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D, IV_WIRE_V2};
+      iv_frame fx = {};
+      fx.struct_size = sizeof(fx);
+      CHECK(iv_wire_decode(packets.back().bytes.data(), packets.back().bytes.size(), &bx, &fx, inst.data(),
+                           inst.size()) == IV_OK);
+      CHECK(fx.op_count >= 1);
+      p3_seq = fx.ops_first_seq + fx.op_count - 1;
+      iv_remote_retire(&packets.back().lease, IV_RELEASED);
+    }
+    ivr_shader_destroy(3);
+    {
+      uint8_t rep_dead[IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES] = {};
+      put32(rep_dead + 0, IV_REPORT_V3);
+      put32(rep_dead + 4, 1);
+      put32(rep_dead + 12, new_caps);
+      put64(rep_dead + 16, 5);
+      put64(rep_dead + 24, 99);
+      put64(rep_dead + 32, p3_seq);
+      put64(rep_dead + 48, 3);
+      put32(rep_dead + 56, (uint32_t)IV_OP_FAIL_COMPILE);
+      put32(rep_dead + 60, (uint32_t)p3_seq);
+      put32(rep_dead + 68, 3);
+      iv_remote_ops_report(rep_dead, sizeof(rep_dead));
+    }
+    CHECK(ivr_shader_create(id, 3, hlsl_v2, (int)strlen(hlsl_v2)));
+    CHECK(ivr_shader_run(id, 3, 13, 32, 32, uni, 2, NULL, 0, 0));
+
+    // M16: IV_OP_FAIL_PROGRAM_MISSING on a later SHADER_RUN must NOT cover an earlier LAYER_BUDGET failure.
+    CHECK(ivr_shader_run(id, 3, 14, 32, 32, uni, 2, NULL, 0, 0));
+    CHECK(ivr_shader_run(id, 3, 14, 32, 32, uni, 2, NULL, 0, 0));
+    CHECK(tick() == 1);
+    uint64_t m16_s1 = 0, m16_s2 = 0;
+    {
+      uint64_t pkt_serial = packets.back().lease.serial;
+      iv_base bx = {5, packets.back().lease.generation, pkt_serial > 0 ? pkt_serial - 1 : 0, (uint32_t)id,
+                    (uint32_t)mb_host_atlas_generation(),
+                    IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D, IV_WIRE_V2};
+      iv_frame fx = {};
+      fx.struct_size = sizeof(fx);
+      CHECK(iv_wire_decode(packets.back().bytes.data(), packets.back().bytes.size(), &bx, &fx, inst.data(),
+                           inst.size()) == IV_OK);
+      CHECK(fx.op_count >= 2);
+      m16_s2 = fx.ops_first_seq + fx.op_count - 1;
+      m16_s1 = m16_s2 - 1;
+      iv_remote_retire(&packets.back().lease, IV_RELEASED);
+    }
+    {
+      uint8_t rep_m16[IV_REPORT_HEADER_BYTES + 2 * IV_REPORT_RECORD_BYTES] = {};
+      put32(rep_m16 + 0, IV_REPORT_V3);
+      put32(rep_m16 + 4, 2);
+      put32(rep_m16 + 12, new_caps);
+      put64(rep_m16 + 16, 5);
+      put64(rep_m16 + 24, 99);
+      put64(rep_m16 + 32, m16_s2);
+      put64(rep_m16 + 48, 5);
+      put32(rep_m16 + 56, (uint32_t)IV_OP_FAIL_LAYER_BUDGET);
+      put32(rep_m16 + 60, (uint32_t)m16_s1);
+      put32(rep_m16 + 64, 14);
+      put32(rep_m16 + 72, (uint32_t)IV_OP_FAIL_PROGRAM_MISSING);
+      put32(rep_m16 + 76, (uint32_t)m16_s2);
+      put32(rep_m16 + 80, 14);
+      put32(rep_m16 + 84, 3);
+      iv_remote_ops_report(rep_m16, sizeof(rep_m16));
+      // Layer 14 must now be persistently blocked (NOT covered by the failed SHADER_RUN).
+      CHECK(!ivr_shader_run(id, 2, 14, 32, 32, uni, 2, NULL, 0, 0));
+    }
+    ivr_layer_destroy(id, 13);
+    ivr_layer_destroy(id, 14);
+    ivr_shader_destroy(3);
+
+    // M13: Same-size non-3D overwrite must clear guest GPU3D RT attachment budget mirror.
+    // 4096x4096 BGRA8 + depth + 4x MSAA charges > 512 MiB against IV_GPU3D_RT_LIVE_BYTES (1 GiB),
+    // so two simultaneous targets fail, but overwriting layer 20 with same-size SHADER_RUN frees its RT charge.
+    {
+      uint8_t p4k[48] = {};
+      put32(p4k + 0, 1);     // has_cc = 1
+      put32(p4k + 20, 1);    // has_cd = 1
+      put32(p4k + 36, 4096); // w
+      put32(p4k + 40, 4096); // h
+      put32(p4k + 44, 0);    // 0 draws
+      int f_m13 = IV_G3D_TARGET_DEPTH | IV_G3D_TARGET_MSAA_4X;
+      CHECK(ivr_gpu3d_pass_run(id, 20, 4096, 4096, f_m13, p4k, (int)sizeof(p4k)));
+      CHECK(!ivr_gpu3d_pass_run(id, 21, 4096, 4096, f_m13, p4k, (int)sizeof(p4k)));
+      CHECK(ivr_shader_run(id, 2, 20, 4096, 4096, uni, 2, NULL, 0, 0));
+      CHECK(ivr_gpu3d_pass_run(id, 21, 4096, 4096, f_m13, p4k, (int)sizeof(p4k)));
+      ivr_layer_destroy(id, 20);
+      ivr_layer_destroy(id, 21);
+    }
+
+    // H10: Op-only image whose combined [scene + image + layer_render] > IV_MAX_BYTES while [scene + image] fits
+    // must stage the image on packet 1 (op_count == 0) and deliver the layer_render op on packet 2 (op_count == 1).
+    {
+      // Drain existing ops first so the H10 layer_render is at the head of unacked_ops.
+      for (int r = 0; r < 4; ++r) {
+        if (tick() == 0) break;
+        uint64_t ps = packets.back().lease.serial;
+        iv_base bx = {5, packets.back().lease.generation, ps > 0 ? ps - 1 : 0, (uint32_t)id,
+                      (uint32_t)mb_host_atlas_generation(),
+                      IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D, IV_WIRE_V2};
+        iv_frame fx = {};
+        fx.struct_size = sizeof(fx);
+        CHECK(iv_wire_decode(packets.back().bytes.data(), packets.back().bytes.size(), &bx, &fx, inst.data(),
+                             inst.size()) == IV_OK);
+        iv_remote_retire(&packets.back().lease, IV_RELEASED);
+        if (fx.op_count) {
+          uint64_t aseq = fx.ops_first_seq + fx.op_count - 1;
+          uint8_t ra[IV_REPORT_HEADER_BYTES] = {};
+          put32(ra + 0, IV_REPORT_V3);
+          put32(ra + 12, new_caps);
+          put64(ra + 16, 5);
+          put64(ra + 24, 99);
+          put64(ra + 32, aseq);
+          put64(ra + 48, 5);
+          iv_remote_ops_report(ra, sizeof(ra));
+        }
+      }
+      // Build a 1536x1024 BGRA8 PNG (6.00 MiB decoded) + 4096 main-scene instances (1.00 MiB) +
+      // 7500 offscreen layer_render instances (1.83 MiB): scene+img fits (7.00 MiB < 8 MiB),
+      // scene+img+op exceeds 8 MiB.
+      std::vector<uint8_t> zeros(1536U * 1024U * 4U, 0x80);
+      std::vector<uint8_t> big_png = png_of(zeros.data(), 1536, 1024);
+      CHECK(!big_png.empty());
+      int h10_img = ivr_image_load(big_png.data(), (int)big_png.size(), 2048);
+      double info4[4] = {};
+      CHECK(wait_for([&]() { return ivr_image_info(h10_img, info4) == 1; }));
+      std::vector<float> big_op_inst(7500 * IV_INSTANCE_FLOATS, 0.0f);
+      big_op_inst[2] = big_op_inst[3] = 16.0f;
+      big_op_inst[5] = 4.0f;
+      big_op_inst[8] = big_op_inst[9] = big_op_inst[10] = big_op_inst[11] = 1.0f;
+      big_op_inst[14] = big_op_inst[15] = 1.0f;
+      big_op_inst[18] = big_op_inst[19] = 1e6f;
+      big_op_inst[20] = (float)h10_img;
+      CHECK(ivr_layer_render(id, 22, 64, 64, 1.0, big_op_inst.data(), 7500));
+      extra_main_insts = 4096;
+      std::vector<float> dec_inst(4096 * IV_INSTANCE_FLOATS, 0.0f);
+      // Packet 1: stages h10_img with op_count == 0
+      CHECK(tick() == 1);
+      {
+        uint64_t ps = packets.back().lease.serial;
+        iv_base bx = {5, packets.back().lease.generation, ps > 0 ? ps - 1 : 0, (uint32_t)id,
+                      (uint32_t)mb_host_atlas_generation(),
+                      IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D, IV_WIRE_V2};
+        iv_frame fx = {};
+        fx.struct_size = sizeof(fx);
+        CHECK(iv_wire_decode(packets.back().bytes.data(), packets.back().bytes.size(), &bx, &fx, dec_inst.data(),
+                             dec_inst.size()) == IV_OK);
+        CHECK(fx.op_count == 0);
+        iv_remote_retire(&packets.back().lease, IV_RELEASED);
+      }
+      // Packet 2: image is now resident, so the queued layer_render op fits and ships (op_count == 1)!
+      size_t before_p2 = packets.size();
+      CHECK(wait_for([&]() { return packets.size() > before_p2; }));
+      {
+        uint64_t ps = packets.back().lease.serial;
+        iv_base bx = {5, packets.back().lease.generation, ps > 0 ? ps - 1 : 0, (uint32_t)id,
+                      (uint32_t)mb_host_atlas_generation(),
+                      IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D, IV_WIRE_V2};
+        iv_frame fx = {};
+        fx.struct_size = sizeof(fx);
+        CHECK(iv_wire_decode(packets.back().bytes.data(), packets.back().bytes.size(), &bx, &fx, dec_inst.data(),
+                             dec_inst.size()) == IV_OK);
+        CHECK(fx.op_count == 1);
+        iv_remote_retire(&packets.back().lease, IV_RELEASED);
+        uint8_t ra[IV_REPORT_HEADER_BYTES] = {};
+        put32(ra + 0, IV_REPORT_V3);
+        put32(ra + 12, new_caps);
+        put64(ra + 16, 5);
+        put64(ra + 24, 99);
+        put64(ra + 32, fx.ops_first_seq);
+        put64(ra + 48, 5);
+        iv_remote_ops_report(ra, sizeof(ra));
+      }
+      extra_main_insts = 0;
+      ivr_image_free(h10_img);
+      ivr_layer_destroy(id, 22);
+    }
+
+    // H2: Queue saturation must NOT drop destroy or reset operations.
+    int queued_extra = 0;
+    while (ivr_shader_run(id, 2, 10, 32, 32, uni, 2, NULL, 0, 0)) ++queued_extra;
+    CHECK(queued_extra > 0);
+    CHECK(!ivr_shader_run(id, 2, 10, 32, 32, uni, 2, NULL, 0, 0));  // queue full
+    ivr_gpu3d_buffer_destroy(id, 1);
+    ivr_gpu3d_sampler_destroy(id, 1);
+    ivr_gpu3d_pipeline_destroy(id, 1);
+    ivr_gpu3d_reset(id);
+    ivr_layer_destroy(id, 10);
+    ivr_layer_destroy(id, 11);
+    ivr_layer_destroy(id, 12);
+    ivr_shader_destroy(1);
+    ivr_shader_destroy(2);
+    // Drain packets and verify the final ops include the exempt drops/reset.
+    bool saw_g3d_reset = false, saw_layer_drop = false, saw_prog_drop = false;
+    uint64_t ack_seq = 10;
+    for (int round = 0; round < 32; ++round) {
+      if (tick() == 0) break;
+      uint64_t pkt_serial = packets.back().lease.serial;
+      iv_base bx = {5, packets.back().lease.generation, pkt_serial > 0 ? pkt_serial - 1 : 0, (uint32_t)id,
+                    (uint32_t)mb_host_atlas_generation(),
+                    IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D, IV_WIRE_V2};
+      iv_frame fx = {};
+      fx.struct_size = sizeof(fx);
+      CHECK(iv_wire_decode(packets.back().bytes.data(), packets.back().bytes.size(), &bx, &fx, inst.data(),
+                           inst.size()) == IV_OK);
+      size_t o = 0;
+      iv_op opi = {};
+      while (iv_wire_op_read(fx.ops_wire, fx.ops_bytes, &o, &opi) == 1) {
+        if (opi.kind == IV_OP_G3D_RESET) saw_g3d_reset = true;
+        if (opi.kind == IV_OP_LAYER_DROP && opi.u.layer_drop.layer == 10) saw_layer_drop = true;
+        if (opi.kind == IV_OP_PROGRAM_DROP && opi.u.program_drop.id == 2) saw_prog_drop = true;
+      }
+      if (fx.op_count) ack_seq = fx.ops_first_seq + fx.op_count - 1;
+      iv_remote_retire(&packets.back().lease, IV_RELEASED);
+      uint8_t rep_ack[IV_REPORT_HEADER_BYTES] = {};
+      put32(rep_ack + 0, IV_REPORT_V3);
+      put32(rep_ack + 12, new_caps);
+      put64(rep_ack + 16, 5);
+      put64(rep_ack + 24, 99);
+      put64(rep_ack + 32, ack_seq);
+      put64(rep_ack + 48, 2);
+      iv_remote_ops_report(rep_ack, sizeof(rep_ack));
+    }
+    CHECK(saw_g3d_reset && saw_layer_drop && saw_prog_drop);
+
+    ivr_detach(id);
+
+    // H8: Same-epoch reconfigure after ops sent on IV_CAP_SHADER must fail with IV_STALE; epoch+1 succeeds.
+    CHECK(iv_remote_configure(&sink2, 5) == IV_STALE);
+
+    // Reconfiguring back to v1 on a new epoch disables sync hooks.
+    sink.context = NULL;
+    CHECK(iv_remote_configure(&sink, 6) == IV_OK);
+    CHECK(sync_shader == 0 && sync_mesh == 0 && sync_gpu3d == 0);
+  }
 
   if (failed) {
     printf("remote_win_test: FAILED\n");

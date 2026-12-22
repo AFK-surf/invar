@@ -866,6 +866,10 @@ int ivr_import_supported(void) {
   return import_enabled() ? 1 : 0;
 }
 
+int ivr_shader_lang(void) {
+  return IV_SHADER_LANG_MSL;
+}
+
 int ivr_shader_supported(void) {
   return shader_enabled() ? 1 : 0;
 }
