@@ -2998,42 +2998,135 @@ static id<MTLRenderPipelineState> make_post_pipe(id<MTLLibrary> lib, MTLPixelFor
   return p;
 }
 
-static void prepare_pipelines(void) {
-  NSError *err = nil;
-  id<MTLLibrary> lib = [dev newLibraryWithSource:shader_src options:nil error:&err];
-  if (!lib) {
-    NSLog(@"shader: %@", err);
-    return;
-  }
-  shader_lib = lib;
-  // Each job owns its descriptor and writes one slot. Publish aliases only after all jobs finish.
-  dispatch_block_t jobs[] = {
-    ^{ mpipe = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"fmain", -1); },
-    ^{ hpipe = make_pipe(lib, MTLPixelFormatBGRA8Unorm, NO, @"fmain", -1); },
-    ^{ hopipe = make_pipe_src(lib, MTLPixelFormatBGRA8Unorm, YES, @"fmain", -1, MTLBlendFactorZero); },
-    ^{ fpipe = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"fflat", -1); },
-    ^{ rpipe_rect = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"frect", -1); },
-    ^{ rpipe_ui = make_fast_ui_pipe(lib, MTLPixelFormatBGRA8Unorm); },
-    ^{ ppipe = make_post_pipe(lib, MTLPixelFormatBGRA8Unorm, @"fpost"); },
-    ^{ ppipe_deep = make_post_pipe(lib, MTLPixelFormatRGBA16Float, @"fpost"); },
-    ^{ cpipe = make_post_pipe(lib, MTLPixelFormatBGRA8Unorm, @"fcopy"); },
-    ^{ csub_bgra = make_post_pipe(lib, MTLPixelFormatBGRA8Unorm, @"fcopy_sub"); },
-    ^{ csub_rgba = make_post_pipe(lib, MTLPixelFormatRGBA8Unorm, @"fcopy_sub"); },
-    ^{ csub_deep = make_post_pipe(lib, MTLPixelFormatRGBA16Float, @"fcopy_sub"); },
+typedef struct {
+  id<MTLDevice> dev;
+  id<MTLLibrary> lib;
+  id<MTLRenderPipelineState> mpipe;
+  id<MTLRenderPipelineState> hpipe;
+  id<MTLRenderPipelineState> hopipe;
+  id<MTLRenderPipelineState> fpipe;
+  id<MTLRenderPipelineState> rpipe_rect;
+  id<MTLRenderPipelineState> rpipe_ui;
+  id<MTLRenderPipelineState> ppipe;
+  id<MTLRenderPipelineState> ppipe_deep;
+  id<MTLRenderPipelineState> cpipe;
+  id<MTLRenderPipelineState> csub_bgra;
+  id<MTLRenderPipelineState> csub_rgba;
+  id<MTLRenderPipelineState> csub_deep;
 #ifdef MB_REMOTE_UPLOAD
-    // The general shader samples images linearly. Remote frames need mb_sample_pic from the first draw.
-    ^{ kpipe[4] = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"fmain", 4); },
-    ^{ csub_mask = make_post_pipe(lib, MTLPixelFormatR8Unorm, @"fcopy_sub"); },
+  id<MTLRenderPipelineState> kpipe4;
+  id<MTLRenderPipelineState> csub_mask;
 #endif
-    ^{ adpipe = make_post_pipe(lib, MTLPixelFormatRGBA8Unorm, @"fad"); },
-    ^{ adpeakpipe = make_post_pipe(lib, MTLPixelFormatRGBA8Unorm, @"fad_peak"); },
-    ^{ veilpipe = make_post_pipe(lib, MTLPixelFormatRGBA8Unorm, @"fveil"); },
-  };
-  dispatch_group_t base_group = dispatch_group_create();
-  dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
-  for (size_t i = 0; i < sizeof(jobs) / sizeof(jobs[0]); ++i)
-    dispatch_group_async(base_group, q, jobs[i]);
-  dispatch_group_wait(base_group, DISPATCH_TIME_FOREVER);
+  id<MTLRenderPipelineState> adpipe;
+  id<MTLRenderPipelineState> adpeakpipe;
+  id<MTLRenderPipelineState> veilpipe;
+} MBPipeCache;
+
+static os_unfair_lock pipe_cache_mu = OS_UNFAIR_LOCK_INIT;
+static MBPipeCache pipe_cache;
+
+static void prepare_pipelines(void) {
+  // Cache immutable shader library and base pipelines per MTLDevice; mutable textures
+  // (atlas, stand_tex, stand_catlas) are recreated per call because callers take ownership.
+  // Strong dev ref prevents pointer ABA across destroy/recreate; apple_mesh_reset_pipes() stays separate.
+  // Callers are serialized (apple_render.m runs once in constructor; iv_metal.m guards service singleton),
+  // and pipe_cache_mu guards cache state reads/writes against any concurrent caller.
+  BOOL hit = NO;
+  os_unfair_lock_lock(&pipe_cache_mu);
+  if (dev && pipe_cache.dev == dev && pipe_cache.lib != nil) {
+    shader_lib = pipe_cache.lib;
+    mpipe = pipe_cache.mpipe;
+    hpipe = pipe_cache.hpipe;
+    hopipe = pipe_cache.hopipe;
+    fpipe = pipe_cache.fpipe;
+    rpipe_rect = pipe_cache.rpipe_rect;
+    rpipe_ui = pipe_cache.rpipe_ui;
+    ppipe = pipe_cache.ppipe;
+    ppipe_deep = pipe_cache.ppipe_deep;
+    cpipe = pipe_cache.cpipe;
+    csub_bgra = pipe_cache.csub_bgra;
+    csub_rgba = pipe_cache.csub_rgba;
+    csub_deep = pipe_cache.csub_deep;
+#ifdef MB_REMOTE_UPLOAD
+    kpipe[4] = pipe_cache.kpipe4;
+    csub_mask = pipe_cache.csub_mask;
+#endif
+    adpipe = pipe_cache.adpipe;
+    adpeakpipe = pipe_cache.adpeakpipe;
+    veilpipe = pipe_cache.veilpipe;
+    hit = YES;
+  }
+  os_unfair_lock_unlock(&pipe_cache_mu);
+
+  if (!hit) {
+    NSError *err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:shader_src options:nil error:&err];
+    if (!lib) {
+      NSLog(@"shader: %@", err);
+      return;
+    }
+    shader_lib = lib;
+    // Each job owns its descriptor and writes one slot. Publish aliases only after all jobs finish.
+    dispatch_block_t jobs[] = {
+      ^{ mpipe = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"fmain", -1); },
+      ^{ hpipe = make_pipe(lib, MTLPixelFormatBGRA8Unorm, NO, @"fmain", -1); },
+      ^{ hopipe = make_pipe_src(lib, MTLPixelFormatBGRA8Unorm, YES, @"fmain", -1, MTLBlendFactorZero); },
+      ^{ fpipe = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"fflat", -1); },
+      ^{ rpipe_rect = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"frect", -1); },
+      ^{ rpipe_ui = make_fast_ui_pipe(lib, MTLPixelFormatBGRA8Unorm); },
+      ^{ ppipe = make_post_pipe(lib, MTLPixelFormatBGRA8Unorm, @"fpost"); },
+      ^{ ppipe_deep = make_post_pipe(lib, MTLPixelFormatRGBA16Float, @"fpost"); },
+      ^{ cpipe = make_post_pipe(lib, MTLPixelFormatBGRA8Unorm, @"fcopy"); },
+      ^{ csub_bgra = make_post_pipe(lib, MTLPixelFormatBGRA8Unorm, @"fcopy_sub"); },
+      ^{ csub_rgba = make_post_pipe(lib, MTLPixelFormatRGBA8Unorm, @"fcopy_sub"); },
+      ^{ csub_deep = make_post_pipe(lib, MTLPixelFormatRGBA16Float, @"fcopy_sub"); },
+#ifdef MB_REMOTE_UPLOAD
+      // The general shader samples images linearly. Remote frames need mb_sample_pic from the first draw.
+      ^{ kpipe[4] = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"fmain", 4); },
+      ^{ csub_mask = make_post_pipe(lib, MTLPixelFormatR8Unorm, @"fcopy_sub"); },
+#endif
+      ^{ adpipe = make_post_pipe(lib, MTLPixelFormatRGBA8Unorm, @"fad"); },
+      ^{ adpeakpipe = make_post_pipe(lib, MTLPixelFormatRGBA8Unorm, @"fad_peak"); },
+      ^{ veilpipe = make_post_pipe(lib, MTLPixelFormatRGBA8Unorm, @"fveil"); },
+    };
+    dispatch_group_t base_group = dispatch_group_create();
+    dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
+    for (size_t i = 0; i < sizeof(jobs) / sizeof(jobs[0]); ++i)
+      dispatch_group_async(base_group, q, jobs[i]);
+    dispatch_group_wait(base_group, DISPATCH_TIME_FOREVER);
+
+    // Populate cache only when the library and every base pipeline succeeded.
+    if (dev && mpipe && hpipe && hopipe && fpipe && rpipe_rect && rpipe_ui &&
+        ppipe && ppipe_deep && cpipe && csub_bgra && csub_rgba && csub_deep &&
+#ifdef MB_REMOTE_UPLOAD
+        kpipe[4] && csub_mask &&
+#endif
+        adpipe && adpeakpipe && veilpipe) {
+      os_unfair_lock_lock(&pipe_cache_mu);
+      pipe_cache.dev = dev;
+      pipe_cache.lib = lib;
+      pipe_cache.mpipe = mpipe;
+      pipe_cache.hpipe = hpipe;
+      pipe_cache.hopipe = hopipe;
+      pipe_cache.fpipe = fpipe;
+      pipe_cache.rpipe_rect = rpipe_rect;
+      pipe_cache.rpipe_ui = rpipe_ui;
+      pipe_cache.ppipe = ppipe;
+      pipe_cache.ppipe_deep = ppipe_deep;
+      pipe_cache.cpipe = cpipe;
+      pipe_cache.csub_bgra = csub_bgra;
+      pipe_cache.csub_rgba = csub_rgba;
+      pipe_cache.csub_deep = csub_deep;
+#ifdef MB_REMOTE_UPLOAD
+      pipe_cache.kpipe4 = kpipe[4];
+      pipe_cache.csub_mask = csub_mask;
+#endif
+      pipe_cache.adpipe = adpipe;
+      pipe_cache.adpeakpipe = adpeakpipe;
+      pipe_cache.veilpipe = veilpipe;
+      os_unfair_lock_unlock(&pipe_cache_mu);
+    }
+  }
 #ifdef MB_REMOTE_UPLOAD
   atomic_store_explicit(&kpipe_state[4], 2, memory_order_release);
 #endif
