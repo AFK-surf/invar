@@ -775,6 +775,8 @@ jobs:
           # Keep the host's liquid glass settings in its own process.
           $hostOut = "$root\build_win_embed\host.out"
           $hostErr = "$root\build_win_embed\host.err"
+          $tSmoke = [System.Diagnostics.Stopwatch]::StartNew()
+          $smokeTimedOut = $false
           $smoke = Start-Process -FilePath $env:ComSpec -ArgumentList '/d /c scripts\ci-win-embed.cmd' -NoNewWindow -PassThru -RedirectStandardOutput $hostOut -RedirectStandardError $hostErr
           try {
             $t0 = [System.Diagnostics.Stopwatch]::StartNew()
@@ -784,11 +786,23 @@ jobs:
             & .\scripts\ci-win-updater.ps1
             if ($LASTEXITCODE -ne 0) { throw "Updater E2E exited $LASTEXITCODE" }
           } finally {
-            $smoke.WaitForExit()
-            Get-Content $hostOut
-            Get-Content $hostErr
-            if ($smoke.ExitCode -ne 0) { Write-Error "Host E2E exited $($smoke.ExitCode)" -ErrorAction Continue }
+            $waitMs = [Math]::Max(15000, 120000 - [int]$tSmoke.ElapsedMilliseconds)
+            $smokeFinished = $smoke.WaitForExit($waitMs)
+            if (-not $smokeFinished) {
+              $smokeTimedOut = $true
+              try { $smoke.Kill($true) } catch {}
+              try { $smoke.WaitForExit(5000) | Out-Null } catch {}
+            }
+            if (Test-Path $hostOut) { Get-Content $hostOut }
+            if (Test-Path $hostErr) { Get-Content $hostErr }
+            Write-Host "host-e2e timing: elapsed=$($tSmoke.ElapsedMilliseconds)ms wait_cap=${waitMs}ms timed_out=$smokeTimedOut exit=$(if ($smokeTimedOut) { 'timeout' } else { $smoke.ExitCode })"
+            if ($smokeTimedOut) {
+              Write-Error "Host E2E timed out after $($tSmoke.ElapsedMilliseconds)ms (wait cap ${waitMs}ms)" -ErrorAction Continue
+            } elseif ($smoke.ExitCode -ne 0) {
+              Write-Error "Host E2E exited $($smoke.ExitCode)" -ErrorAction Continue
+            }
           }
+          if ($smokeTimedOut) { throw "Host E2E timed out after $($tSmoke.ElapsedMilliseconds)ms" }
           if ($smoke.ExitCode -ne 0) { throw "Host E2E exited $($smoke.ExitCode)" }
 
           # Ensure looked_at_run() is false.
