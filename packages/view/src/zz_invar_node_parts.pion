@@ -1647,7 +1647,7 @@ struct NodeInputExtra {
   mut drawn_clear : Option[NodeId]
   mut bar_near : Double
   mut bar_near_cell : Option[signals::Signal[Bool]]
-  mut shows : Option[(Double, Double) -> Double]
+  mut shows : Option[(Double, Double, Double, Double) -> Double]
   mut shows_room : Option[() -> (Double, Double, Double)]
   mut claims : Option[(Double, Double) -> Bool]
   mut claims_from : Option[(Double, Double) -> Bool]

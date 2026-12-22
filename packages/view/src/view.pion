@@ -20227,12 +20227,39 @@ fn Tree::sizes_told(self : Tree) -> Bool {
 /// all of it is laid out as it is next, before that is drawn: the innermost first, each that holds it then told where
 /// it is as the ones inside it moved it; one that holds it pinned over what it scrolls (a page's list's foot) asked
 /// nothing, it being in sight by that. Once, at this cause (the focus come to it): nothing brings it back of itself
-/// after.
+/// after. For keyboard focus (`holds`), include the visible outer ring unless `within` gives a specific range.
 pub fn Tree::show_in_sight(self : Tree, id : NodeId, within? : () -> Option[(Double, Double)], holds? : () -> Bool) -> Unit {
   // (asked late of a tree let go of: nothing shown, nothing kept, what asks holding the tree)
   guard !self.gone else { return }
   self.shows_due.push((id, within.unwrap_or(fn() { Option::None }), holds))
   self.marked()
+}
+
+///|
+/// The unpadded vertical range and ring outset in the node's own coordinates. A caret or other
+/// explicit range is already the part to reveal. Read the current look before paint commits it.
+fn Tree::reveal_span(self : Tree, id : NodeId, within : Option[(Double, Double)], holds : Bool) -> (Double, Double, Double) {
+  if within is Some((a, b)) { return (a, b, 0.0) }
+  let n = self.nodes[id.at]
+  let h = n.flex.height
+  if !holds || !self.focus_visible || self.focused != Some(id) { return (0.0, h, 0.0) }
+  let look = n.look.extra_part
+  if look.rare.ring_inset { return (0.0, h, 0.0) }
+  let ring = look.rare.focus_ring.unwrap_or(look.ring)
+  let (width, gap, ink) = if ring.0 < 0.0 { signals::untracked(fn() { (self.env.resolve_ring)(ring) }) } else { ring }
+  if width <= 0.0 || (ink & 0xffL) == 0L { return (0.0, h, 0.0) }
+  (0.0, h, dmax(0.0, width + gap))
+}
+
+///|
+/// A clip can hide part of the ring permanently. Only pass the remaining margins to
+/// the next scroller. Keep the original reveal target even where it crosses the clip.
+fn Tree::ring_margins(self : Tree, at : Int, x0 : Double, y0 : Double, x1 : Double, y1 : Double, pad : (Double, Double, Double, Double)) -> (Double, Double, Double, Double) {
+  let (left, top, right, foot) = self.clip_at(at, (x0 - pad.0, y0 - pad.1, x1 + pad.2, y1 + pad.3), false, settled=true)
+  // An empty intersection on one axis leaves no ring to reveal on that axis.
+  let (l, r) = if left < right { (dmax(0.0, x0 - left), dmax(0.0, right - x1)) } else { (0.0, 0.0) }
+  let (t, b) = if top < foot { (dmax(0.0, y0 - top), dmax(0.0, foot - y1)) } else { (0.0, 0.0) }
+  (l, t, r, b)
 }
 
 ///|
@@ -20267,19 +20294,29 @@ fn Tree::holds_now(self : Tree) -> Bool {
     }
     kept.v = room
     let (vh, top_cover, foot_cover) = room
-    let (_, ty, ts) = self.reveal_place(part.at)
-    let (a, b) = match signals::untracked(within) {
-      Some(w) => w
-      None => (0.0, self.nodes[part.at].flex.height)
+    let (tx, ty, ts) = self.reveal_place(part.at)
+    let (a, b, out) = self.reveal_span(part, signals::untracked(within), true)
+    let y0 = ty + a * ts
+    let y1 = ty + b * ts
+    let edge = out * ts
+    let mut pad = (edge, edge, edge, edge)
+    if edge > 0.0 {
+      let mut i = self.nodes[part.at].parent()
+      while i >= 0 && i != col {
+        if self.nodes[i].look.clips() {
+          pad = self.ring_margins(i, tx, y0, tx + self.nodes[part.at].flex.width * ts, y1, pad)
+        }
+        i = self.nodes[i].parent()
+      }
     }
     let (_, vy, vs) = self.reveal_place(col)
     let s = if vs > 0.0 { vs } else { 1.0 }
-    let top = (ty + a * ts - vy) / s
-    let foot = (ty + b * ts - vy) / s
+    let top = (y0 - pad.1 - vy) / s
+    let foot = (y1 + pad.3 - vy) / s
     if top >= top_cover - 0.5 && foot <= vh - foot_cover + 0.5 {
       continue
     }
-    if signals::untracked(fn() { f(top, foot) }) != 0.0 {
+    if signals::untracked(fn() { f(top, foot, pad.1 / s, pad.3 / s) }) != 0.0 {
       moved = true
     }
   }
@@ -20303,16 +20340,15 @@ fn Tree::shown_now(self : Tree) -> Unit {
     let (id, within, holds) = e
     guard self.alive_id(id) else { continue }
     let (tx, ty, ts) = self.reveal_place(id.at)
-    let (a, b) = match within() {
-      Some(w) => w
-      Option::None => (0.0, self.nodes[id.at].flex.height)
-    }
+    let (a, b, out) = self.reveal_span(id, within(), holds is Some(_))
     // (where it is in the window, down and across: each that holds it moving it one way or the other, View::shows'
     // `across`)
     let mut y0 = ty + a * ts
     let mut y1 = ty + b * ts
     let mut x0 = tx
     let mut x1 = tx + self.nodes[id.at].flex.width * ts
+    let edge = out * ts
+    let mut pad = (edge, edge, edge, edge)
     let mut i = self.nodes[id.at].parent()
     // (the one it was reached from: what a column holds pinned over what it scrolls (a page's list's foot, its bar) is
     // in sight by being pinned, so nothing of the column is asked for it, its place kept (at its foot, following it))
@@ -20322,13 +20358,15 @@ fn Tree::shown_now(self : Tree) -> Unit {
       match n.interact.input.extra.shows {
         Some(_) if n.scroll_held() >= 0 && came != n.scroll_held() => ()
         Some(f) => {
-          let (vx, vy, vs) = self.reveal_place(i)
+          let (vx, vy, scale) = self.reveal_place(i)
+          let vs = if scale > 0.0 { scale } else { 1.0 }
           if n.interact.input.bit(input_shows_across) {
-            let moved = signals::untracked(fn() { f((x0 - vx) / vs, (x1 - vx) / vs) })
+            let moved = signals::untracked(fn() { f((x0 - pad.0 - vx) / vs, (x1 + pad.2 - vx) / vs, pad.0 / vs, pad.2 / vs) })
             x0 = x0 - moved * vs
             x1 = x1 - moved * vs
           } else {
-            let moved = signals::untracked(fn() { f((y0 - vy) / vs, (y1 - vy) / vs) })
+            let top = (y0 - pad.1 - vy) / vs
+            let moved = signals::untracked(fn() { f(top, (y1 + pad.3 - vy) / vs, pad.1 / vs, pad.3 / vs) })
             y0 = y0 - moved * vs
             y1 = y1 - moved * vs
             // (brought for the focus by a column down which it scrolls: kept in sight by it as its room changes, from
@@ -20341,6 +20379,9 @@ fn Tree::shown_now(self : Tree) -> Unit {
           }
         }
         Option::None => ()
+      }
+      if edge > 0.0 && n.look.clips() {
+        pad = self.ring_margins(i, x0, y0, x1, y1, pad)
       }
       came = i
       i = n.parent()
@@ -28612,6 +28653,28 @@ fn View::placed_window_rect(self : View, base : Bool) -> (Double, Double, Double
   (x, y, n.lw, n.lh)
 }
 
+fn Tree::clip_at(self : Tree, i : Int, bounds : (Double, Double, Double, Double), drawn : Bool, settled~ : Bool = false) -> (Double, Double, Double, Double) {
+  let n = self.nodes[i]
+  let (x, y, sc) = if settled { self.reveal_place(i) } else { self.placed(i, drawn=drawn) }
+  let ch = dmax(0.0, n.flex.height + n.look.extra_part.rare.clips_past + self.fades_past_now(i)) * sc
+  let (x1, y1) = (x + n.flex.width * sc, y + ch)
+  let b = if n.interact.motion.clips_down {
+    (bounds.0, dmax(bounds.1, y), bounds.2, dmin(bounds.3, y1))
+  } else {
+    (dmax(bounds.0, x), dmax(bounds.1, y), dmin(bounds.2, x1), dmin(bounds.3, y1))
+  }
+  let nid : NodeId = NodeId::{ at: i, gen: n.gen() }
+  match self.cut_across_of(nid) {
+    Some((from, to)) => {
+      let w = n.flex.width
+      let cf = dmax(0.0, dmin(from, w))
+      let ct = dmax(0.0, dmin(to, w))
+      (dmax(b.0, x + cf * sc), b.1, dmin(b.2, x + dmax(cf, ct) * sc), b.3)
+    }
+    Option::None => b
+  }
+}
+
 fn Tree::bounds_with_ancestors(self : Tree, id : NodeId, drawing : Bool) -> (Double, Double, Double, Double) {
   let mut b = (-1.0e9, -1.0e9, 1.0e9, 1.0e9)
   guard self.alive_id(id) else { return b }
@@ -28635,24 +28698,7 @@ fn Tree::bounds_with_ancestors(self : Tree, id : NodeId, drawing : Bool) -> (Dou
       b = self.tucked_bound(t, b)
     }
     if drawing && n.look.clips() {
-      let (x, y, sc) = self.placed(i, drawn=true)
-      let ch = dmax(0.0, n.flex.height + n.look.extra_part.rare.clips_past + self.fades_past_now(i)) * sc
-      let (x1, y1) = (x + n.flex.width * sc, y + ch)
-      b = if n.interact.motion.clips_down {
-        (b.0, dmax(b.1, y), b.2, dmin(b.3, y1))
-      } else {
-        (dmax(b.0, x), dmax(b.1, y), dmin(b.2, x1), dmin(b.3, y1))
-      }
-      let nid : NodeId = NodeId::{ at: i, gen: n.gen() }
-      match self.cut_across_of(nid) {
-        Some((from, to)) => {
-          let w = n.flex.width
-          let cf = dmax(0.0, dmin(from, w))
-          let ct = dmax(0.0, dmin(to, w))
-          b = (dmax(b.0, x + cf * sc), b.1, dmin(b.2, x + dmax(cf, ct) * sc), b.3)
-        }
-        Option::None => ()
-      }
+      b = self.clip_at(i, b, true)
     } else if !drawing && n.interact.input.bit(input_bounds_input) {
       let (x, y, sc) = self.placed(i, drawn=true)
       let (x1, y1) = (x + n.lw * sc, y + n.lh * sc)

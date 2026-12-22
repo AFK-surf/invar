@@ -1954,9 +1954,9 @@ test "cascading submenu: InPanel tall 10-item list fits viewport with and withou
   ui::set_reduced_motion(Some(true))
   set_dark(Some(false))
 
-  // Test both without header (case 0) and with header (case 1) at y=40, vh=240.
-  let mut mode = 0
-  while mode < 2 {
+  // Without a header, then with a header at each pixel scale.
+  for mode in 0..<4 {
+    let scale = if mode == 0 { 1.0 } else { mode.to_double() }
     let picked = signals::signal("")
     let state = LiquidMenuState::new()
     let hdr_text = if mode == 0 { "" } else { "Panel Title" }
@@ -2003,6 +2003,7 @@ test "cascading submenu: InPanel tall 10-item list fits viewport with and withou
       },
       w=380.0,
       h=240.0,
+      scale=scale,
       theme=fn() { ui_theme() },
     )
     t.frame(ms=16.0)
@@ -2016,6 +2017,11 @@ test "cascading submenu: InPanel tall 10-item list fits viewport with and withou
     }
     assert_no_nested_glass(t, label="submenu-inpanel-tall-no-nested-glass")
     assert_apple_ui(t, label="submenu-inpanel-tall-apple-ui")
+
+    let back = sm_rect(t, "‹ Long InPanel")
+    let first = sm_rect(t, "InPanel 1")
+    let gap = ovl_hairline_h + 2.0 * (ovl_menu_sep_py + ovl_menu_item_gap_y)
+    debug_assert((first.1 - back.1 - ovl_menu_item_h - gap).abs() < 0.01, "even spacing around the separator")
 
     // Scroll to end and click last item.
     t.scroll_all_to_end() |> ignore
@@ -2043,11 +2049,16 @@ test "cascading submenu: InPanel tall 10-item list fits viewport with and withou
       k += 1
     }
     debug_assert(sm_focused_label(t) == "InPanel 10", "keyboard Down reaches InPanel 10 (mode=\{mode}, got=\{sm_focused_label(t)})")
+    if t.focused() is Some(row) {
+      let (x, y, w, h) = row.rect
+      let (left, top, right, bottom) = t.seen_bounds_of(row)
+      let out = 3.0 // menu_item_focus_ring draws a 2 pt stroke with a 1 pt gap.
+      debug_assert(x - out >= left && y - out >= top && x + w + out <= right && y + h + out <= bottom + 0.001, "ring foot \{y + h + out} fits the clip \{bottom} at \{scale}x")
+    }
     t.press("Enter")
     t.frame(ms=16.0)
     debug_assert(picked.get() == "10", "keyboard Down+Enter activates last InPanel item (mode=\{mode})")
     t.dispose()
-    mode += 1
   }
   sm_reset()
 }

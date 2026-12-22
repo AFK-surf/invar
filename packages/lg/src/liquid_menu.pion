@@ -811,7 +811,7 @@ fn ovl_in_panel_scroll_box(
     match sv_y.get() {
       Some(sy) => {
         let raw_py = panel_y.get()
-        let overhead = dmax(0.0, sy - raw_py) + ovl_menu_pad
+        let overhead = dmax(0.0, sy - raw_py)
         let (eff_py, eff_ph) = match saved_rect.get() {
           Some((_, spy, _, sph)) => (spy, sph)
           None => (raw_py, 0.0)
@@ -849,7 +849,9 @@ fn ovl_in_panel_scroll_box(
       }
     })
     sv.owns(stop_sv) |> ignore
+    // The scroll clip must include the panel padding around the rows and their focus rings.
     sv
+    .margin((-ovl_menu_pad, -ovl_menu_pad, -ovl_menu_pad, -ovl_menu_pad))
     .max_height(cap_h)
     .scrolls(
       view::Scroll::new(),
@@ -1868,7 +1870,7 @@ fn ovl_draw_dynamic_menu_entries(
                 dp.gap(ovl_menu_item_gap_y) |> ignore
                 ovl_draw_in_panel_back_row(dp, sm, label_of, fn() { sub.close() }, loc)
                 ovl_in_panel_scroll_box(dp, panel_anchor, place_saved_rect, fn(inner : view::View) -> Unit {
-                  inner.padding((0.0, 2.0, 0.0, 2.0)).gap(ovl_menu_item_gap_y)
+                  inner.pad_all(ovl_menu_pad).gap(ovl_menu_item_gap_y)
                   ovl_draw_dynamic_menu_entries(
                     inner,
                     panel_anchor,

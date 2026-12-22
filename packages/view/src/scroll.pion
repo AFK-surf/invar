@@ -1280,12 +1280,17 @@ fn Scroll::moved(self : Scroll, t : Double, d : Double) -> Bool {
 /// Brought to `to` at `t`, as far as it can go (a part of it brought into sight; `by_user`: its keys' Home or End):
 /// whether it moved.
 fn Scroll::sent(self : Scroll, t : Double, to : Double, by_user~ : Bool = false) -> Bool {
+  let at_foot = self.at_foot()
   let was = self.stopped(t)
   // (brought over the top it is held at for what is tucked (a part of that brought into sight): its own top again)
   if to < signals::untracked(fn() { self.top_now() }) - 0.5 {
     self.pulled()
   }
   let to = dclamp(to, 0.0, self.most())
+  if at_foot && to == was {
+    self.x.set(Double::from_bits(0x7ff0000000000000L))
+    return false
+  }
   self.x.set(to)
   if to != was {
     self.scrolled_at(t, by_user=by_user)
@@ -2715,7 +2720,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     }
   }, fingers=10)
   // (a part of what it holds brought into sight: its top or its foot to its own, as little as that takes)
-  .shows(fn(top, foot) {
+  .shows_with_ring(fn(top, foot, before, after) {
     let t = self.tree.logic_said()
     // (across: its start and its end, as wide as it is)
     // (down, less what is pinned over its foot: what is brought comes to rest over that, not under it; and under what
@@ -2741,13 +2746,27 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     // (right to left: its start and its end from its right, and what it holds moved right as it scrolls on)
     let rtl = across && signals::untracked(fn() { self.dir_is_rtl() })
     let (top, foot) = if rtl { (vh - foot, vh - top) } else { (top, foot) }
-    if top < tc {
-      s.sent(t, x + top - tc) |> ignore
-    } else if foot > vh {
-      s.sent(t, x + dmin(top - tc, foot - vh)) |> ignore
-    } else {
-      return 0.0
-    }
+    if top >= tc && foot <= vh { return 0.0 }
+    let leading = top - tc
+    let delta = if leading < 0.0 { leading } else { dmin(leading, foot - vh) }
+    let ring = before > 0.0 || after > 0.0
+    // A list draws its offset on the pixel grid. Round a ring's movement towards
+    // the edge that needs room, with the leading edge winning on a tall control.
+    let grid = if ring && s.as_list && !across {
+      if s.rows_list && self.tree.rows_grid > 0.0 { self.tree.rows_grid } else { self.tree.pixel_grid }
+    } else { 0.0 }
+    let to = if grid > 0.0 {
+      let pixels = delta * grid
+      x + (if delta == leading { pixels.floor() } else { pixels.ceil() }) / grid
+    } else { x + delta }
+    // Only a target inside the tucked header can open it. A ring alone cannot.
+    let to = if before > 0.0 && !across && s.tuck_shut.untracked() {
+      let bound = s.top_now()
+      if x + leading + before >= bound - 0.5 { dmax(to, bound) } else { to }
+    } else { to }
+    // A clipped ring at a limit must not interrupt a fling or a following foot.
+    if dclamp(to, 0.0, s.most()) == x { return 0.0 }
+    s.sent(t, to) |> ignore
     (if rtl { -1.0 } else { 1.0 }) * (s.at(self.tree) - x)
   }, across=across, room?=if across {
     Option::None

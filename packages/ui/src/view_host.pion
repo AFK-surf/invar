@@ -1297,7 +1297,7 @@ fn view_wire_tree(t : view::Tree, tree_wid : Int) -> Unit {
 /// Ctx::view_unseen; View::image_ask for what is wanted before it is drawn); and the focus let go of as Ctx::blur lets it
 /// go, on either side.
 fn view_drawn_by(t : view::Tree) -> Unit {
-  t.drawn_by(words_scale=fn() { font_scale() }, pixel_scale=fn() { g().scale_sig.get() }, glass_solid=fn() { g().glass_solid() }, keyboard_inset=fn() { ime_said.get() }, image_ready=fn(src, _) { image_ready_asking_none(src) }, image_ask=fn(src, px) { g().image_ready(src, px) |> ignore }, focus_let_go=fn() { g().blur() })
+  t.drawn_by(words_scale=fn() { font_scale() }, pixel_scale=fn() { g().scale_sig.get() }, glass_solid=fn() { g().glass_solid() }, keyboard_inset=fn() { ime_said.get() }, image_ready=fn(src, _) { image_ready_asking_none(src) }, image_ask=fn(src, px) { g().image_ready(src, px) |> ignore }, focus_let_go=fn() { g().blur() }, resolve_ring=resolve_ring)
 }
 
 ///|
@@ -7746,14 +7746,14 @@ fn Ctx::tree_over_scrim_clear(self : Ctx, leaving : Bool, box_ys~ : Array[(Doubl
 }
 
 ///|
-/// Node `c`'s outer ring as drawn: width, gap and colour, a focus ring's (`ring.0 < 0`) from the theme.
-fn resolve_ring(c : view::Content) -> (Double, Double, Int64) {
-  if c.ring.0 < 0.0 {
+/// The outer ring as drawn: width, gap and colour, a focus ring's (`ring.0 < 0`) from the theme.
+fn resolve_ring(ring : (Double, Double, Int64)) -> (Double, Double, Int64) {
+  if ring.0 < 0.0 {
     let t = tree_theme()
-    let w = if c.ring.0 == -1.0 { t.focus_w } else { -c.ring.0 }
-    (w, if c.ring.1 != 0.0 { c.ring.1 } else { t.focus_gap }, t.focus)
+    let w = if ring.0 == -1.0 { t.focus_w } else { -ring.0 }
+    (w, if ring.1 != 0.0 { ring.1 } else { t.focus_gap }, t.focus)
   } else {
-    c.ring
+    ring
   }
 }
 
@@ -7836,7 +7836,7 @@ fn fade_band_reaches(at : (Double, Double, Double, Double), bands : (Double, Dou
 fn Ctx::emit_flush_outer_ring_seal(self : Ctx, tree : view::Tree, c : view::Content, x : Double, y : Double, a : Double, s : Double, ground_drawn : view::GroundShape, turn : Double) -> Unit {
   guard c.bones == 0L && a >= 0.999 && !ground_drawn.reshaped() && turn == 0.0 else { return }
   guard !tree.ring_inset_of(c.id) else { return }
-  let (rw, rgap, rc) = resolve_ring(c)
+  let (rw, rgap, rc) = resolve_ring(c.ring)
   guard rw > 0.0 && rgap == 0.0 && (rc & 0xFFL) == 0xFFL else { return }
   guard (c.shadow.0 <= 0.0 && !view::shadow_sharp(c.shadow)) || (c.shadow.2 & 0xFFL) == 0L else { return }
   guard tree.shadows_of(c.id).is_empty() else { return }
@@ -7880,7 +7880,7 @@ fn Ctx::emit_flush_outer_ring_seal(self : Ctx, tree : view::Tree, c : view::Cont
 /// as the rest of it, held till what it holds is drawn (view_paint's rings).
 fn Ctx::emit_outer_ring(self : Ctx, tree : view::Tree, c : view::Content, x : Double, y : Double, a : Double, s : Double) -> (Int, Int) {
   guard c.bones == 0L else { return (-1, 0) }
-  let (rw, rgap, rc) = resolve_ring(c)
+  let (rw, rgap, rc) = resolve_ring(c.ring)
   guard rw > 0.0 && (rc & 0xFFL) != 0L else { return (-1, 0) }
   let gap_color = tree.ring_gap_color_of(c.id)
   let inset = tree.ring_inset_of(c.id)

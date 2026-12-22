@@ -462,8 +462,12 @@ fn Tree::row_focus_holds(self : Tree, list : NodeId) -> Option[Int] {
 /// before it is drawn. `room`: down a column, how tall it is and how much of that what lies over its top and its foot
 /// covers, as it is now: what it keeps the focus in sight in as that changes (Tree::holds_now).
 pub fn View::shows(self : View, f : (Double, Double) -> Double, across? : Bool, room? : () -> (Double, Double, Double)) -> View {
-  let across = across.unwrap_or(false)
+  self.shows_with_ring(fn(a, b, _, _) { f(a, b) }, across=across.unwrap_or(false), room?=room)
+}
 
+///|
+/// The last two arguments say how much of each end is the ring alone.
+fn View::shows_with_ring(self : View, f : (Double, Double, Double, Double) -> Double, across~ : Bool, room? : () -> (Double, Double, Double)) -> View {
   guard self.live() is Some(n) else { return self }
   if n.draw_flag(node_no_box) && self.no_box_refused("View::shows") {
     return self
