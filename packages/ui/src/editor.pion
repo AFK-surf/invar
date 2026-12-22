@@ -1900,7 +1900,7 @@ pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : A
   // (how far its placeholder shows by its paint: said again after it each build that has one, Ctx::placeholder_by)
   st.ph_alpha_by = Option::None
   st.caret_color = caret_color
-  st.sel_color = (caret_color & 0xFFFFFF00L) | 0x40L
+  st.sel_color = (caret_color & -256L) | 0x40L
   let focused = self.has_focus(id)
   let i = self.alloc(kind_editor)
   // in Tab's order (focus.pion); its keys are its own
@@ -2414,7 +2414,7 @@ fn Ctx::paint_float_caret(self : Ctx, st : EditorState, f : FloatCaret, tl : Tex
     let ay = fy - ly
     if ax * ax + ay * ay >= float_caret_apart * float_caret_apart {
       let ph = st.ph_shown()
-      let grey = if (ph & 0xFFL) != 0L { ph } else { (st.color & 0xFFFFFF00L) | 0x66L }
+      let grey = if (ph & 0xFFL) != 0L { ph } else { (st.color & -256L) | 0x66L }
       self.emit_rect(gx, gy, gw, gh, gw / 2.0, grey, 0.0, 0L, alpha)
     }
   }
@@ -3788,7 +3788,7 @@ pub fn Field::set_spans(self : Field, spans : Array[AtomicSpan], record_undo? : 
 pub fn Field::colors(self : Field, placeholder~ : Int64, caret~ : Int64) -> Unit {
   self.st.ph_color = placeholder
   self.st.caret_color = caret
-  self.st.sel_color = (caret & 0xFFFFFF00L) | 0x40L
+  self.st.sel_color = (caret & -256L) | 0x40L
 }
 
 ///|
@@ -3809,7 +3809,7 @@ fn EditorState::ph_shown(self : EditorState) -> Int64 {
   match self.ph_alpha_by {
     Some(f) => {
       let a = (self.ph_color & 0xFFL).to_double() * dmax(0.0, dmin(1.0, f()))
-      (self.ph_color & 0xFFFFFF00L) | a.round().to_int64()
+      (self.ph_color & -256L) | a.round().to_int64()
     }
     Option::None => self.ph_color
   }

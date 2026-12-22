@@ -177,8 +177,8 @@ test "kit_sheet_place_tracks_horizontal_resize_while_open" {
   let t = ui::Tester::tree(fn(root : view::View) -> Unit {
     let _ = root.box(fn(host : view::View) -> Unit {
       host
-        .width(view::Live::By(fn() -> Option[Double] { Some(room_w.get()) }))
-        .height(view::Live::Is(Some(300.0)))
+      .width(view::Live::By(fn() -> Option[Double] { Some(room_w.get()) }))
+      .height(view::Live::Is(Some(300.0)))
       let _ = in_room(host, max_h=300.0, fn(r : view::View) -> Unit {
         r.fills_across(view::Live::Is(true))
         let _ = sheet(r, "resize-sheet", fn() -> Bool { open.get() }, fn() -> Unit { open.set(false) }, height=180.0, fn(s : view::View) -> Unit {
@@ -214,7 +214,7 @@ test "kit_toaster_and_scroll_area" {
         let idx = i
         s.box(fn(row : view::View) -> Unit {
           let _ = row.height(view::Live::Is(Some(40.0)))
-            .words(view::Live::Is("Row \{idx}"), look=view::words_plain)
+          .words(view::Live::Is("Row \{idx}"), look=view::words_plain)
         })
         i += 1
       }
@@ -259,7 +259,7 @@ test "kit_dialog_center_scrim_and_escape" {
       fn(p : view::View) -> Unit {
         let _ = p.box(fn(b : view::View) -> Unit {
           let _ = b.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(80.0)))
-            .words(view::Live::Is("Dialog Body"))
+          .words(view::Live::Is("Dialog Body"))
         })
       },
     )
@@ -611,5 +611,28 @@ test "kit_radial_glow_single_node_and_reactive_color" {
   }
   debug_assert(second_key != "" && second_key != first_key, "radial_glow updates image key when Live color changes")
   debug_assert(ui::image_bytes_for(second_key).is_some(), "updated glow image is registered in ui")
+  t.dispose()
+}
+
+test "kit_radial_glow_preserves_display_p3_via_tint" {
+  ui::host_image_bytes_known([("", 65536)])
+  ui::images_reset()
+  let p3_em = color::pack_oklch_p3(color::Oklch::new(0.54, 0.152, 162.0))
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let _ = radial_glow(root, 120.0, 120.0, view::Live::Is(p3_em), softness=2.0, tex_px=32)
+  })
+  let mut got_tint = 0L
+  let mut got_key = ""
+  for d in t.drawn() {
+    match d.image {
+      Some((k, _, _)) => {
+        got_key = k
+        got_tint = d.tint
+      }
+      None => ()
+    }
+  }
+  debug_assert(got_key != "" && ui::image_bytes_for(got_key).is_some(), "P3 radial_glow registers alpha mask image")
+  debug_assert(color::is_p3(got_tint) && got_tint == p3_em, "P3 radial_glow passes tagged P3 color through tint")
   t.dispose()
 }

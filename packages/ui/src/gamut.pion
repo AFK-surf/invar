@@ -1,0 +1,41 @@
+// Wide color gamut opt-in and active surface gamut query (re-exported from `hostapi`).
+// Hot-path helpers take `p3 : Bool` cached once per frame on `Ctx::frame_p3` — never per-instance FFI.
+
+import "color"
+import "hostapi"
+
+/// Opt this application into a rendering color gamut (`ColorGamut::Srgb` by default).
+/// Returns `true` if the active host accepted the gamut.
+pub fn set_color_gamut(gamut : hostapi::ColorGamut) -> Bool {
+  hostapi::set_color_gamut(gamut)
+}
+
+/// Active rendering gamut of the current surface (`DisplayP3` only when opted in and host-supported).
+pub fn surface_gamut() -> hostapi::ColorGamut {
+  hostapi::surface_gamut()
+}
+
+/// Zero-allocation scene-packing helper: unpacks `rgba` into `out[off..off+3]` using the frame's cached `p3` flag.
+fn ui_write_color(out : FixedArray[Float], off : Int, rgba : Int64, alpha_mul : Double, p3 : Bool) -> Unit {
+  if !p3 {
+    out[off] = (((rgba >> 24) & 0xFFL).to_double() / 255.0).to_float()
+    out[off + 1] = (((rgba >> 16) & 0xFFL).to_double() / 255.0).to_float()
+    out[off + 2] = (((rgba >> 8) & 0xFFL).to_double() / 255.0).to_float()
+    out[off + 3] = ((rgba & 0xFFL).to_double() / 255.0 * alpha_mul).to_float()
+  } else {
+    color::write_rgba_for_gamut(out, off, rgba, alpha_mul, true)
+  }
+}
+
+/// Unpack `rgba` into `out[off..off+2]` RGB only (leaving `out[off+3]` untouched) using the frame's cached `p3` flag.
+fn ui_write_rgb(out : FixedArray[Float], off : Int, rgba : Int64, p3 : Bool) -> Unit {
+  if !p3 {
+    out[off] = (((rgba >> 24) & 0xFFL).to_double() / 255.0).to_float()
+    out[off + 1] = (((rgba >> 16) & 0xFFL).to_double() / 255.0).to_float()
+    out[off + 2] = (((rgba >> 8) & 0xFFL).to_double() / 255.0).to_float()
+  } else {
+    let saved = out[off + 3]
+    color::write_rgba_for_gamut(out, off, rgba, 1.0, true)
+    out[off + 3] = saved
+  }
+}

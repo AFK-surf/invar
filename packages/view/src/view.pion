@@ -1,3 +1,4 @@
+import "color"
 import "flex"
 import "halt"
 import "collections"
@@ -7586,8 +7587,11 @@ pub fn View::ground_over(self : View, into ink : Live[Int64], loc~ : String = ""
 }
 
 ///|
-/// Colour `top` composited over `under` (each 0xRRGGBBAA).
+/// Colour `top` composited over `under` (each 0xRRGGBBAA or tagged Display P3).
 pub fn blend_ground(under : Int64, top : Int64) -> Int64 {
+  if color::is_p3(under) || color::is_p3(top) {
+    return color::over_rgba(under, top)
+  }
   let ta = (top & 0xFFL).to_double() / 255.0
   if ta <= 0.0 {
     return under

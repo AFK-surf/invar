@@ -637,11 +637,23 @@ pub struct Scene {
   pub mut ink_x : Double
   pub mut ink_y : Double
   pub mut ink_r : Double
+  pub mut frame_p3 : Bool
   pub perf : ScenePerf
 }
 
 pub fn Scene::new() -> Scene {
-  Scene::{ inst: FixedArray::make(inst_size, 0.0f), ninst: 0, width: 0.0, height: 0.0, scale: 1.0, ink_x: 0.0, ink_y: 0.0, ink_r: 0.0, perf: ScenePerf::zero(0) }
+  Scene::{
+    inst: FixedArray::make(inst_size, 0.0f),
+    ninst: 0,
+    width: 0.0,
+    height: 0.0,
+    scale: 1.0,
+    ink_x: 0.0,
+    ink_y: 0.0,
+    ink_r: 0.0,
+    frame_p3: hostapi::surface_gamut() == hostapi::ColorGamut::DisplayP3,
+    perf: ScenePerf::zero(0),
+  }
 }
 
 pub fn Scene::clear(self : Scene, w : Double, h : Double, scale : Double) -> Unit {
@@ -649,6 +661,7 @@ pub fn Scene::clear(self : Scene, w : Double, h : Double, scale : Double) -> Uni
   self.width = w
   self.height = h
   self.scale = scale
+  self.frame_p3 = hostapi::surface_gamut() == hostapi::ColorGamut::DisplayP3
 }
 
 pub fn Scene::ensure_inst_len(self : Scene, need : Int) -> Unit {
@@ -679,7 +692,7 @@ pub fn view_scene_last() -> Scene {
   if n > 0 {
     c.inst.blit_to(snap, len=n * inst_size)
   }
-  Scene::{ inst: snap, ninst: n, width: c.width, height: c.height, scale: c.scale, ink_x: 0.0, ink_y: 0.0, ink_r: 0.0, perf: last_scene_perf(n) }
+  Scene::{ inst: snap, ninst: n, width: c.width, height: c.height, scale: c.scale, ink_x: 0.0, ink_y: 0.0, ink_r: 0.0, frame_p3: c.frame_p3, perf: last_scene_perf(n) }
 }
 
 // invar-process-global: process-wide hook/diagnostic/compat state
@@ -759,7 +772,7 @@ pub fn Tester::scene(self : Tester) -> Scene {
   if ninst > 0 {
     inst.blit_to(snap, len=ninst * inst_size)
   }
-  Scene::{ inst: snap, ninst, width: self.w, height: self.h, scale: self.fake.scale, ink_x: 0.0, ink_y: 0.0, ink_r: 0.0, perf: last_scene_perf(ninst) }
+  Scene::{ inst: snap, ninst, width: self.w, height: self.h, scale: self.fake.scale, ink_x: 0.0, ink_y: 0.0, ink_r: 0.0, frame_p3: self.surface_gamut() == hostapi::ColorGamut::DisplayP3, perf: last_scene_perf(ninst) }
 }
 
 pub fn Tester::frame_requested(self : Tester) -> Bool {
@@ -1004,11 +1017,7 @@ pub fn Scene::emit_quad_bezier(
   let db = idx * inst_size
   self.ensure_inst_len(db + inst_size)
   let inst = self.inst
-  let r = ((color >> 24) & 0xFFL).to_double() / 255.0
-  let g_ch = ((color >> 16) & 0xFFL).to_double() / 255.0
-  let b_ch = ((color >> 8) & 0xFFL).to_double() / 255.0
   let a_clamped = if alpha < 0.0 { 0.0 } else if alpha > 1.0 { 1.0 } else { alpha }
-  let a = ((color & 0xFFL).to_double() / 255.0) * a_clamped
   // (a slot of a scene cleared and drawn again holds what was there before: none of it kept, a rounded shape of an
   // instance copied in before (24-31, 40-63) cutting this one where nothing cuts it)
   for j in 20..<inst_size {
@@ -1022,10 +1031,7 @@ pub fn Scene::emit_quad_bezier(
   inst[db + 5] = 10.0f
   inst[db + 6] = 1.0f
   inst[db + 7] = 0.0f
-  inst[db + 8] = r.to_float()
-  inst[db + 9] = g_ch.to_float()
-  inst[db + 10] = b_ch.to_float()
-  inst[db + 11] = a.to_float()
+  ui_write_color(inst, db + 8, color, a_clamped, self.frame_p3)
   inst[db + 12] = ((x0 - bx) / bw).to_float()
   inst[db + 13] = ((y0 - by) / bh).to_float()
   inst[db + 14] = ((x1 - bx) / bw).to_float()
@@ -1563,6 +1569,8 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     window_corners: Option::None,
     display_corners: Option::None,
     backdrop_supported: false,
+    color_gamut_supported: false,
+    color_gamut: 0,
     level_supported: false,
     overlay_supported: false,
     overlay_below_supported: false,
@@ -2328,10 +2336,7 @@ pub fn Scene::push_inst(
   self.inst[base + 5] = kind.to_float()
   self.inst[base + 6] = p6.to_float()
   self.inst[base + 7] = p7.to_float()
-  self.inst[base + 8] = (((color >> 24) & 0xFFL).to_double() / 255.0).to_float()
-  self.inst[base + 9] = (((color >> 16) & 0xFFL).to_double() / 255.0).to_float()
-  self.inst[base + 10] = (((color >> 8) & 0xFFL).to_double() / 255.0).to_float()
-  self.inst[base + 11] = (((color & 0xFFL).to_double() / 255.0) * alpha).to_float()
+  ui_write_color(self.inst, base + 8, color, alpha, self.frame_p3)
   self.inst[base + 12] = p12.to_float()
   self.inst[base + 13] = p13.to_float()
   self.inst[base + 14] = p14.to_float()

@@ -4,6 +4,7 @@ version = "0.1.0"
 
 license = "MIT"
 [dependencies]
+color = { path = "../color" }
 signals = { path = "../signals" }
 text = { path = "../text" }
 view = { path = "../view" }

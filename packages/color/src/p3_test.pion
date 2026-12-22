@@ -1,0 +1,178 @@
+// Unit tests for Display P3 Tagged Int64 encoding, negative sentinel safety,
+// gamut mapping, and P3-preserving blending / interpolation continuity.
+
+import "dmath"
+
+fn p3_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("p3_test: " + msg)
+  }
+}
+
+fn p3_near(a : Double, b : Double, eps~ : Double = 2.0e-3) -> Bool {
+  (a - b).abs() <= eps
+}
+
+test "p3: negative sentinels never match is_p3" {
+  p3_assert(!is_p3(-1L), "-1L follow-theme sentinel must not be P3")
+  p3_assert(!is_p3(-2L), "-2L must not be P3")
+  p3_assert(!is_p3(-256L), "-256L must not be P3")
+  p3_assert(!is_p3(-9223372036854775808L), "Int64 min must not be P3")
+  p3_assert(!is_p3(0L), "0L transparent must not be P3")
+  p3_assert(!is_p3(0xFFFFFFFFL), "legacy sRGB white must not be P3")
+  p3_assert(!is_p3(0xFF0000FFL), "legacy sRGB red must not be P3")
+  let p3_red = pack_p3(P3a::new(1.0, 0.0, 0.0))
+  p3_assert(p3_red >= 0L && is_p3(p3_red), "packed P3 red must be non-negative and is_p3")
+}
+
+test "p3: pack_p3 / unpack_p3 roundtrip, sRGB fallback, and out-of-sRGB verification" {
+  let p3_red = pack_p3(P3a::new(1.0, 0.0, 0.0))
+  p3_assert(is_p3(p3_red), "p3_red must be tagged")
+  let u = unpack_p3(p3_red)
+  p3_assert(p3_near(u.r, 1.0, eps=1.0e-3) && p3_near(u.g, 0.0, eps=1.0e-3) && p3_near(u.b, 0.0, eps=1.0e-3) && p3_near(u.alpha, 1.0, eps=1.0e-3), "p3_red roundtrip")
+  // Low 32 bits must be valid gamut-mapped sRGB fallback with alpha=0xFF.
+  p3_assert((p3_red & 0xFFL) == 0xFFL, "p3_red alpha byte")
+  let (fr, fg, fb, fa) = unpack_for_gamut(p3_red, false)
+  p3_assert(fr >= 0.0 && fr <= 1.0 && fg >= 0.0 && fg <= 1.0 && fb >= 0.0 && fb <= 1.0 && fa == 1.0, "sRGB fallback valid")
+  // Unpacking on P3 surface yields exact 10-bit P3 (1, 0, 0); legacy sRGB red converts into P3 (~0.918, ~0.201, ~0.139).
+  let (pr, pg, pb, _) = unpack_for_gamut(p3_red, true)
+  p3_assert(p3_near(pr, 1.0) && p3_near(pg, 0.0) && p3_near(pb, 0.0), "unpack_for_gamut P3 tagged")
+  let (sr, sg, sb, _) = unpack_for_gamut(0xFF0000FFL, true)
+  p3_assert(p3_near(sr, 0.9175, eps=3.0e-3) && p3_near(sg, 0.2003, eps=3.0e-3) && p3_near(sb, 0.1386, eps=3.0e-3), "sRGB red -> P3 conversion")
+  // Neutral gray must be exact zero-drift on P3 surface.
+  let (gr, gg, gb, _) = unpack_for_gamut(0x808080FFL, true)
+  p3_assert(gr == gg && gg == gb && p3_near(gr, 128.0 / 255.0, eps=1.0e-9), "neutral gray exact")
+}
+
+test "p3: pack_oklch_p3 preserves wide gamut and clamps beyond P3" {
+  // Emerald light S11: oklch(0.54, 0.152, 162) — outside sRGB, inside Display P3.
+  let em = pack_oklch_p3(Oklch::new(0.54, 0.152, 162.0))
+  p3_assert(is_p3(em), "Emerald S11 must be P3")
+  let lch_back = to_oklch(em)
+  p3_assert(p3_near(lch_back.l, 0.54, eps=5.0e-3) && p3_near(lch_back.c, 0.152, eps=5.0e-3) && p3_near(lch_back.h, 162.0, eps=1.0), "Emerald S11 OKLCH roundtrip preserved in P3")
+  // Extreme out-of-P3 chroma must gamut-map cleanly inside [0, 1] without NaN.
+  let extreme = pack_oklch_p3(Oklch::new(0.75, 0.45, 110.0))
+  p3_assert(is_p3(extreme), "extreme OKLCH still packs P3")
+  let ep = unpack_p3(extreme)
+  p3_assert(ep.r >= 0.0 && ep.r <= 1.0 && ep.g >= 0.0 && ep.g <= 1.0 && ep.b >= 0.0 && ep.b <= 1.0, "extreme OKLCH mapped into P3 [0,1]")
+}
+
+test "p3: with_alpha, fade_alpha, over_rgba, mix_rgba_oklab, turn_tint preserve P3" {
+  let em = pack_oklch_p3(Oklch::new(0.54, 0.152, 162.0))
+  let em_half = with_alpha(em, 0.5)
+  p3_assert(is_p3(em_half) && (em_half & 0xFFL) == 128L, "with_alpha keeps P3 tag")
+  p3_assert(unpack_p3(em_half).g == unpack_p3(em).g, "with_alpha keeps P3 RGB bits")
+  let em_faded = fade_alpha(em_half, 0.5)
+  p3_assert(is_p3(em_faded) && (em_faded & 0xFFL) == 64L, "fade_alpha keeps P3 tag")
+
+  let comp = over_rgba(0xFFFFFFFFL, em_half)
+  p3_assert(is_p3(comp), "over_rgba with P3 top produces P3")
+  // Pure sRGB inputs must remain untagged sRGB.
+  p3_assert(!is_p3(over_rgba(0xFFFFFFFFL, 0x00000080L)), "over_rgba sRGB+sRGB stays sRGB")
+  p3_assert(!is_p3(lerp_rgba(0xFF0000FFL, 0x0000FFFFL, 0.5)), "lerp_rgba sRGB+sRGB stays sRGB")
+  p3_assert(!is_p3(mix_rgba_oklab(0xFF0000FFL, 0.5, 0x0000FFFFL)), "mix_rgba_oklab sRGB+sRGB stays sRGB")
+  p3_assert(is_p3(mix_rgba_oklab(em, 0.5, 0xFFFFFFFFL)), "mix_rgba_oklab P3+sRGB stays P3")
+
+  let tt = turn_tint(0xFFFFFFFFL, em, with_alpha(em, 0.0))
+  p3_assert(tt > 0.5 && tt <= 1.0, "turn_tint reflects P3 excursion")
+}
+
+test "p3: lerp_rgba, blend_rgba, mix_rgba_gamma2 have zero frame-to-frame jump for P3->P3 and P3->sRGB" {
+  let p3_a = pack_p3(P3a::new(1.0, 0.0, 0.0))
+  let p3_b = pack_p3(P3a::new(0.0, 1.0, 0.0))
+  let srgb_b = 0x007AFFFFL
+
+  // Check 100 steps from k=0.0 to k=1.0: consecutive P3 channel deltas must stay bounded (no snap back to sRGB at k=0.01).
+  let check_smooth = fn(name : String, f : (Int64, Int64, Double) -> Int64, start : Int64, end : Int64, max_step : Double) {
+    let mut prev = unpack_p3(f(start, end, 0.0))
+    let mut i = 1
+    while i <= 100 {
+      let k = i.to_double() / 100.0
+      let cur_raw = f(start, end, k)
+      if i > 0 && i < 100 {
+        p3_assert(is_p3(cur_raw), "\{name} step \{i} dropped P3 tag")
+      }
+      let cur = unpack_p3(cur_raw)
+      let dr = (cur.r - prev.r).abs()
+      let dg = (cur.g - prev.g).abs()
+      let db = (cur.b - prev.b).abs()
+      p3_assert(dr <= max_step && dg <= max_step && db <= max_step, "\{name} jump at step \{i}: dr=\{dr} dg=\{dg} db=\{db}")
+      prev = cur
+      i = i + 1
+    }
+  }
+  check_smooth("lerp P3->P3", lerp_rgba, p3_a, p3_b, 0.025)
+  check_smooth("lerp P3->sRGB", lerp_rgba, p3_a, srgb_b, 0.025)
+  check_smooth("lerp sRGB->P3", lerp_rgba, srgb_b, p3_a, 0.025)
+  check_smooth("blend P3->sRGB", blend_rgba, p3_a, srgb_b, 0.025)
+  check_smooth("gamma2 P3->P3", mix_rgba_gamma2, p3_a, p3_b, 0.12)
+  check_smooth("gamma2 P3->sRGB", mix_rgba_gamma2, p3_a, srgb_b, 0.12)
+}
+
+test "p3: sRGB blend_rgba (n/240) and over_rgba stay bit-identical to original formulas" {
+  let ref_blend = fn(a : Int64, b : Int64, t : Double) -> Int64 {
+    let k = if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }
+    let ar = ((a >> 24) & 0xFFL).to_double()
+    let ag = ((a >> 16) & 0xFFL).to_double()
+    let ab = ((a >> 8) & 0xFFL).to_double()
+    let aa = (a & 0xFFL).to_double()
+    let r = (ar + (((b >> 24) & 0xFFL).to_double() - ar) * k).round().to_int64() << 24
+    let g = (ag + (((b >> 16) & 0xFFL).to_double() - ag) * k).round().to_int64() << 16
+    let bl = (ab + (((b >> 8) & 0xFFL).to_double() - ab) * k).round().to_int64() << 8
+    let al = (aa + ((b & 0xFFL).to_double() - aa) * k).round().to_int64()
+    r | g | bl | al
+  }
+  let samples : Array[Int64] = [
+    0x00000000L, 0x01020304L, 0x11223344L, 0x336699AAL,
+    0x55AA5580L, 0x7F8081FFL, 0xCC996655L, 0xFEFDFAFFL, 0xFFFFFFFFL,
+  ]
+  for i in 0..<samples.length() {
+    for j in 0..<samples.length() {
+      let a = samples[i]
+      let b = samples[j]
+      let mut n = 0
+      while n <= 240 {
+        let t = n.to_double() / 240.0
+        let got = blend_rgba(a, b, t)
+        let want = ref_blend(a, b, t)
+        p3_assert(got == want, "blend_rgba sRGB mismatch at (\{a}, \{b}, \{n}/240): got=\{got} want=\{want}")
+        n = n + 1
+      }
+      let got_over = over_rgba(a, b)
+      let want_over = pack_rgba8(over_srgb(unpack_rgba8(a), unpack_rgba8(b)))
+      p3_assert(got_over == want_over, "over_rgba sRGB mismatch at (\{a}, \{b}): got=\{got_over} want=\{want_over}")
+    }
+  }
+}
+
+test "p3: blend_rgba, lerp_rgba, and mix_rgba_gamma2 clamp NaN and +-Inf deterministically" {
+  let nan = 0.0 / 0.0
+  let pos_inf = 1.0 / 0.0
+  let neg_inf = -1.0 / 0.0
+  let srgb_a = 0x123456FFL
+  let srgb_b = 0xEDCBA980L
+  let p3_a = pack_p3(P3a::new(1.0, 0.0, 0.0))
+  let p3_b = pack_p3(P3a::new(0.0, 1.0, 0.25, alpha=0.5))
+
+  // NaN -> start color (k = 0.0); -Inf -> start color; +Inf -> end color.
+  p3_assert(blend_rgba(srgb_a, srgb_b, nan) == srgb_a, "blend_rgba sRGB NaN -> start")
+  p3_assert(blend_rgba(srgb_a, srgb_b, neg_inf) == srgb_a, "blend_rgba sRGB -Inf -> start")
+  p3_assert(blend_rgba(srgb_a, srgb_b, pos_inf) == srgb_b, "blend_rgba sRGB +Inf -> end")
+  p3_assert(blend_rgba(p3_a, p3_b, nan) == p3_a, "blend_rgba P3 NaN -> start")
+  p3_assert(blend_rgba(p3_a, p3_b, neg_inf) == p3_a, "blend_rgba P3 -Inf -> start")
+  p3_assert(blend_rgba(p3_a, p3_b, pos_inf) == p3_b, "blend_rgba P3 +Inf -> end")
+
+  p3_assert(lerp_rgba(srgb_a, srgb_b, nan) == srgb_a, "lerp_rgba sRGB NaN -> start")
+  p3_assert(lerp_rgba(srgb_a, srgb_b, neg_inf) == srgb_a, "lerp_rgba sRGB -Inf -> start")
+  p3_assert(lerp_rgba(srgb_a, srgb_b, pos_inf) == srgb_b, "lerp_rgba sRGB +Inf -> end")
+  p3_assert(lerp_rgba(p3_a, p3_b, nan) == p3_a, "lerp_rgba P3 NaN -> start")
+  p3_assert(lerp_rgba(p3_a, p3_b, neg_inf) == p3_a, "lerp_rgba P3 -Inf -> start")
+  p3_assert(lerp_rgba(p3_a, p3_b, pos_inf) == p3_b, "lerp_rgba P3 +Inf -> end")
+
+  p3_assert(mix_rgba_gamma2(srgb_a, srgb_b, nan) == srgb_a, "mix_rgba_gamma2 sRGB NaN -> start")
+  p3_assert(mix_rgba_gamma2(srgb_a, srgb_b, neg_inf) == srgb_a, "mix_rgba_gamma2 sRGB -Inf -> start")
+  p3_assert(mix_rgba_gamma2(srgb_a, srgb_b, pos_inf) == srgb_b, "mix_rgba_gamma2 sRGB +Inf -> end")
+  p3_assert(mix_rgba_gamma2(p3_a, p3_b, nan) == p3_a, "mix_rgba_gamma2 P3 NaN -> start")
+  p3_assert(mix_rgba_gamma2(p3_a, p3_b, neg_inf) == p3_a, "mix_rgba_gamma2 P3 -Inf -> start")
+  p3_assert(mix_rgba_gamma2(p3_a, p3_b, pos_inf) == p3_b, "mix_rgba_gamma2 P3 +Inf -> end")
+}

@@ -9397,6 +9397,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
                       sc_content.bx1 - sc_content.bx0,
                       sc_content.by1 - sc_content.by0,
                       1.0,
+                      p3=self.frame_p3,
                     )
                     unplaced_shapes.push(UnplacedShape::{
                       inst_idx: slot,
@@ -10988,10 +10989,7 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
                 s[b + 7] = eff.blur.to_float()
                 s[b + 12] = eff.rim_edge.to_float()
               }
-              s[b + 8] = (((eff.tint >> 24) & 0xFFL).to_int().to_double() / 255.0).to_float()
-              s[b + 9] = (((eff.tint >> 16) & 0xFFL).to_int().to_double() / 255.0).to_float()
-              s[b + 10] = (((eff.tint >> 8) & 0xFFL).to_int().to_double() / 255.0).to_float()
-              s[b + 11] = ((eff.tint & 0xFFL).to_int().to_double() / 255.0).to_float()
+              ui_write_color(s, b + 8, eff.tint, 1.0, self.frame_p3)
             }
             Option::None => ()
           }

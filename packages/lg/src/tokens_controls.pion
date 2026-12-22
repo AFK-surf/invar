@@ -396,7 +396,7 @@ fn mix_toward_black(amount : Double, c : Int64) -> Int64 {
 /// Native `.glassProminent` accent fill: preserves vivid system blue (`#0088FF` / `#0091FF`) by default,
 /// and optionally darkens to WCAG AA (`>= 4.6:1`) against pure white when `high_contrast=true`.
 pub fn prominent_accent_fill(accent : Int64, high_contrast~ : Bool = false, dark? : Bool) -> Int64 {
-  let opaque = (accent & 0xFFFFFF00L) | 0xFFL
+  let opaque = (accent & -256L) | 0xFFL
   if !high_contrast {
     return opaque
   }

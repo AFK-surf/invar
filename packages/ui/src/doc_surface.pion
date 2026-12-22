@@ -957,8 +957,8 @@ fn doc_sets_hash(sets : Array[WordsSet]) -> Int {
     h = h * 31 + s.to
     h = h * 31 + s.weight
     h = h * 31 + s.style
-    h = h * 31 + s.color.to_int()
-    h = h * 31 + s.ground.to_int()
+    h = h * 31 + (s.color.to_int() ^ (s.color >> 32).to_int())
+    h = h * 31 + (s.ground.to_int() ^ (s.ground >> 32).to_int())
     h = h * 31 + (if s.strike { 1 } else { 0 })
   }
   h
@@ -1670,7 +1670,7 @@ fn Ctx::paint_doc_block_held(
   let (base_text, base_sets) = doc_block_content(blk)
   let base_len = utf16::len(base_text)
   let (ink, ph_color, caret_color) = doc_block_default_colors(blk)
-  let sel_color = (caret_color & 0xFFFFFF00L) | 0x40L
+  let sel_color = (caret_color & -256L) | 0x40L
   let ml = utf16::len(ds.marked)
   let is_focus_block = match sel_opt {
     Some(sel) => sel.focus.block == blk.key
@@ -2087,7 +2087,7 @@ fn Ctx::paint_doc_atom(
       if doc_atom_is_selected(ds, self.frame_no, atom, sel) {
         let col = match atom.sel_color {
           Some(cf) => cf()
-          Option::None => (tree_theme().accent & 0xFFFFFF00L) | 0x40L
+          Option::None => (tree_theme().accent & -256L) | 0x40L
         }
         let i0 = self.ninst
         self.emit_rect(ux, uy, w, h, atom.radius, col, 0.0, 0L, alpha)
@@ -2097,7 +2097,7 @@ fn Ctx::paint_doc_atom(
         let handle_col = match atom.sel_color {
           Some(cf) => {
             let c0 = cf()
-            if c0 != 0L { (c0 & 0xFFFFFF00L) | 0xFFL } else { tree_theme().accent }
+            if c0 != 0L { (c0 & -256L) | 0xFFL } else { tree_theme().accent }
           }
           Option::None => tree_theme().accent
         }

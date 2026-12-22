@@ -1,5 +1,6 @@
 import "signals"
 import "halt"
+import "color"
 import "hostapi"
 import "collections"
 import "paint"
@@ -1821,14 +1822,18 @@ fn Ctx::push_inst(self : Ctx, x : Double, y : Double, w : Double, h : Double, ra
   { a[b + 5] = kind.to_float() }
   { a[b + 6] = bw.to_float() }
   { a[b + 7] = blur.to_float() }
-  { a[b + 8] = (((color >> 24) & 0xFFL).to_double() / 255.0).to_float() }
-  { a[b + 9] = (((color >> 16) & 0xFFL).to_double() / 255.0).to_float() }
-  { a[b + 10] = (((color >> 8) & 0xFFL).to_double() / 255.0).to_float() }
   // (what the looks it is in hold, fainter by them: words_alpha; a box's edge as its ground, glyph_look's way)
   let wa = words_alpha.v
   let alpha = alpha * wa
   let c2d = if kind == 0.0 || kind == 16.0 { c2d * wa } else { c2d }
-  { a[b + 11] = ((color & 0xFFL).to_double() / 255.0 * alpha).to_float() }
+  if !self.frame_p3 {
+    { a[b + 8] = (((color >> 24) & 0xFFL).to_double() / 255.0).to_float() }
+    { a[b + 9] = (((color >> 16) & 0xFFL).to_double() / 255.0).to_float() }
+    { a[b + 10] = (((color >> 8) & 0xFFL).to_double() / 255.0).to_float() }
+    { a[b + 11] = ((color & 0xFFL).to_double() / 255.0 * alpha).to_float() }
+  } else {
+    color::write_rgba_for_gamut(a, b + 8, color, alpha, true)
+  }
   { a[b + 12] = c2a.to_float() }
   { a[b + 13] = c2b.to_float() }
   { a[b + 14] = c2c.to_float() }
@@ -1966,9 +1971,10 @@ fn Ctx::notch_last_at(self : Ctx, y : Double, r : Double, f : Double) -> Unit {
 /// corners_last_each): `g`'s colours (8-11 from, 12-15 to) along its direction (21, 22), as faint as `alpha`.
 fn Ctx::emit_gradient(self : Ctx, x : Double, y : Double, w : Double, h : Double, g : paint::LinearGradient, alpha : Double) -> Unit {
   let to = g.to
-  self.push_inst(x, y, w, h, 0.0, 16.0, 0.0, 0.0, g.from, alpha, ((to >> 24) & 0xFFL).to_double() / 255.0, ((to >> 16) & 0xFFL).to_double() / 255.0, ((to >> 8) & 0xFFL).to_double() / 255.0, (to & 0xFFL).to_double() / 255.0 * alpha)
+  self.push_inst(x, y, w, h, 0.0, 16.0, 0.0, 0.0, g.from, alpha, 0.0, 0.0, 0.0, (to & 0xFFL).to_double() / 255.0 * alpha)
   let (dx, dy) = g.direction()
   let b = (self.ninst - 1) * inst_size
+  ui_write_rgb(self.inst, b + 12, to, self.frame_p3)
   self.inst[b + 21] = dx.to_float()
   self.inst[b + 22] = dy.to_float()
 }
@@ -1984,9 +1990,10 @@ fn Ctx::emit_inset_shadow(self : Ctx, x : Double, y : Double, w : Double, h : Do
 ///|
 fn Ctx::emit_rect(self : Ctx, x : Double, y : Double, w : Double, h : Double, radius : Double, color : Int64, bw : Double, bc : Int64, alpha : Double) -> Unit {
   let ba = (bc & 0xFFL).to_double() / 255.0 * alpha
-  self.push_inst(x, y, w, h, radius, 0.0, bw, 0.0, color, if alpha == 0.0 { 1.0 } else { alpha }, ((bc >> 24) & 0xFFL).to_double() / 255.0, ((bc >> 16) & 0xFFL).to_double() / 255.0, ((bc >> 8) & 0xFFL).to_double() / 255.0, ba)
+  self.push_inst(x, y, w, h, radius, 0.0, bw, 0.0, color, if alpha == 0.0 { 1.0 } else { alpha }, 0.0, 0.0, 0.0, ba)
+  let b = (self.ninst - 1) * inst_size
+  ui_write_rgb(self.inst, b + 12, bc, self.frame_p3)
   if glass_paint.ink_r > 0.0 && bw <= 0.0 {
-    let b = (self.ninst - 1) * inst_size
     let a = self.inst[b + 11].to_double()
     if a > 0.0 && a < 0.75 {
       self.inst[b + 21] = glass_paint.ink_x.to_float()
@@ -2044,15 +2051,9 @@ fn glyph_next(x : Double, y : Double, h : Double, line : Int, cx : Double, w : D
 }
 
 ///|
-fn glyph_grad_rgba(cl : Int64, cr : Int64, u : Double, eff_alpha : Double) -> (Float, Float, Float, Float) {
-  let lr = ((cl >> 24) & 0xFFL).to_double() / 255.0
-  let lg = ((cl >> 16) & 0xFFL).to_double() / 255.0
-  let lb = ((cl >> 8) & 0xFFL).to_double() / 255.0
-  let la = (cl & 0xFFL).to_double() / 255.0
-  let rr = ((cr >> 24) & 0xFFL).to_double() / 255.0
-  let rg = ((cr >> 16) & 0xFFL).to_double() / 255.0
-  let rb = ((cr >> 8) & 0xFFL).to_double() / 255.0
-  let ra = (cr & 0xFFL).to_double() / 255.0
+fn glyph_grad_rgba(cl : Int64, cr : Int64, u : Double, eff_alpha : Double, p3~ : Bool = false) -> (Float, Float, Float, Float) {
+  let (lr, lg, lb, la) = color::unpack_for_gamut(cl, p3)
+  let (rr, rg, rb, ra) = color::unpack_for_gamut(cr, p3)
   let pr = lr * la + (rr * ra - lr * la) * u
   let pg = lg * la + (rg * ra - lg * la) * u
   let pb = lb * la + (rb * ra - lb * la) * u
@@ -2085,8 +2086,8 @@ fn Ctx::apply_glyph_grad(
     (0.0, 1.0)
   }
   let eff_a = ga * words_alpha.v
-  let (r0, g0, b0, a0) = glyph_grad_rgba(cl, cr, u0, eff_a)
-  let (r1, g1, b1, a1) = glyph_grad_rgba(cl, cr, u1, eff_a)
+  let (r0, g0, b0, a0) = glyph_grad_rgba(cl, cr, u0, eff_a, p3=self.frame_p3)
+  let (r1, g1, b1, a1) = glyph_grad_rgba(cl, cr, u1, eff_a, p3=self.frame_p3)
   let bi = idx * inst_size
   let a = self.inst
   a[bi + 4] = 1.0f
@@ -2638,10 +2639,17 @@ fn Ctx::emit_text_line_core(
     Option::None => color
   }
   let a_eff = alpha * words_alpha.v
-  let ink_r = (((ink >> 24) & 0xFFL).to_double() / 255.0).to_float()
-  let ink_g = (((ink >> 16) & 0xFFL).to_double() / 255.0).to_float()
-  let ink_b = (((ink >> 8) & 0xFFL).to_double() / 255.0).to_float()
-  let ink_a = ((ink & 0xFFL).to_double() / 255.0 * a_eff).to_float()
+  let (ink_r, ink_g, ink_b, ink_a) = if !self.frame_p3 {
+    (
+      (((ink >> 24) & 0xFFL).to_double() / 255.0).to_float(),
+      (((ink >> 16) & 0xFFL).to_double() / 255.0).to_float(),
+      (((ink >> 8) & 0xFFL).to_double() / 255.0).to_float(),
+      ((ink & 0xFFL).to_double() / 255.0 * a_eff).to_float(),
+    )
+  } else {
+    let (r0, g0, b0, a0) = color::unpack_for_gamut(ink, true)
+    (r0.to_float(), g0.to_float(), b0.to_float(), (a0 * a_eff).to_float())
+  }
   let white = (255.0 / 255.0).to_float()
   let white_a = (255.0 / 255.0 * a_eff).to_float()
   self.ensure_inst((self.ninst + n) * inst_size)

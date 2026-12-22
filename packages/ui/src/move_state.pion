@@ -82,6 +82,9 @@ fn move_is_colour(k : Int) -> Bool {
 /// them; or a value moved by its own name (Ctx::moved): one number.
 pub struct MoveShown {
   priv v : FixedArray[Double]
+  priv bg : Int64
+  priv border_c : Int64
+  priv shadow_c : Int64
 }
 
 ///|
@@ -303,7 +306,7 @@ pub fn Ctx::moved(self : Ctx, name : String, target : Double) -> Double {
     k = k - 1
   }
   let shown = FixedArray::make(1, v)
-  self.shown_now.set(name, MoveShown::{ v: shown })
+  self.shown_now.set(name, MoveShown::{ v: shown, bg: 0L, border_c: 0L, shadow_c: 0L })
   // (held by what is being built: a row kept says it again from its nodes, moves_said_again)
   if self.cur >= 0 {
     let n = self.nodes[self.cur]
@@ -341,12 +344,12 @@ fn Ctx::moves_said_again(self : Ctx, from : Int, to : Int) -> Unit {
       let nth = self.move_seen.get(n.moves).unwrap_or(0)
       self.move_seen.set(n.moves, nth + 1)
       let key = if n.id != 0 { n.moves + "\u{1}#\{n.id}" } else { n.moves + "\u{1}\{nth}" }
-      self.shown_now.set(key, MoveShown::{ v: node_shown(n) })
+      self.shown_now.set(key, node_shown(n))
     }
     match n.moved_vars {
       Some(vs) =>
       { for v in vs {
-        self.shown_now.set(v.0, MoveShown::{ v: v.1 })
+        self.shown_now.set(v.0, MoveShown::{ v: v.1, bg: 0L, border_c: 0L, shadow_c: 0L })
       } }
       Option::None => ()
     }
@@ -380,29 +383,45 @@ fn Ctx::move_node(self : Ctx, i : Int) -> Unit {
   // (a box with an id is itself whatever was built before it; others are the nth so named)
   let key = if n.id != 0 { name + "\u{1}#\{n.id}" } else { name + "\u{1}\{nth}" }
   let built = node_shown(n)
-  let shown = built.copy()
-  if self.move_runs.length() > 0 {
-    for k in 0..<move_count {
-      match self.move_of(name, k) {
-        Some(run) =>
-        match run.from.get(key) {
-          Some(f) => {
-            run.count_far(run.names.get(name), f.v, built, self.frame_no)
-            let p = run.at(self.now(), self.frame_no)
-            shown[k] = move_mix(k, f.v, built, p)
-            // (shown otherwise each frame while it goes: what holds it, kept, built each frame till it is over)
-            if p < 1.0 {
-              part_live()
-            }
+  if self.move_runs.length() == 0 {
+    self.shown_now.set(key, built)
+    return
+  }
+  let shown = built.v.copy()
+  let mut shown_bg = built.bg
+  let mut shown_border_c = built.border_c
+  let mut shown_shadow_c = built.shadow_c
+  for k in 0..<move_count {
+    match self.move_of(name, k) {
+      Some(run) =>
+      match run.from.get(key) {
+        Some(f) => {
+          run.count_far(run.names.get(name), f.v, built.v, self.frame_no)
+          let p = run.at(self.now(), self.frame_no)
+          if k == 19 {
+            shown_bg = mix_colour(f.bg, built.bg, p)
+            shown[19] = (shown_bg & 0xFFFFFFFFL).to_double()
+          } else if k == 22 {
+            shown_border_c = mix_colour(f.border_c, built.border_c, p)
+            shown[22] = (shown_border_c & 0xFFFFFFFFL).to_double()
+          } else if k == 25 {
+            shown_shadow_c = mix_colour(f.shadow_c, built.shadow_c, p)
+            shown[25] = (shown_shadow_c & 0xFFFFFFFFL).to_double()
+          } else {
+            shown[k] = move_mix(k, f.v, built.v, p)
           }
-          Option::None => ()
+          // (shown otherwise each frame while it goes: what holds it, kept, built each frame till it is over)
+          if p < 1.0 {
+            part_live()
+          }
         }
         Option::None => ()
       }
+      Option::None => ()
     }
-    node_show(n, shown)
   }
-  self.shown_now.set(key, MoveShown::{ v: shown })
+  node_show(n, shown, shown_bg, shown_border_c, shown_shadow_c)
+  self.shown_now.set(key, MoveShown::{ v: shown, bg: shown_bg, border_c: shown_border_c, shadow_c: shown_shadow_c })
 }
 
 ///|
@@ -444,8 +463,9 @@ fn move_mix(k : Int, from : FixedArray[Double], to : FixedArray[Double], p : Dou
 }
 
 ///|
-/// Two colours (0xRRGGBBAA) mixed as the web's motion mixes them (Motion's mixColor): each channel by its square, the
-/// alpha straight.
+/// Two colours (0xRRGGBBAA or tagged Display P3 Int64) mixed as the web's motion mixes them (Motion's mixColor):
+/// each channel by its square, the alpha straight. Preserves Display P3 high bits when either endpoint is P3,
+/// while keeping pure sRGB pairs bit-identical to the original 8-bit formula.
 fn mix_colour(a : Int64, b : Int64, p : Double) -> Int64 {
   let ch = fn(c : Int64, s : Int) { ((c >> s) & 0xFFL).to_double() / 255.0 }
   let one = fn(s : Int) {
@@ -460,12 +480,37 @@ fn mix_colour(a : Int64, b : Int64, p : Double) -> Int64 {
     let y = ch(b, 0)
     ((x + (y - x) * p) * 255.0 + 0.5).floor().to_int64()
   }
-  (one(24) << 24) | (one(16) << 16) | (one(8) << 8) | alpha
+  let srgb32 = (one(24) << 24) | (one(16) << 16) | (one(8) << 8) | alpha
+  if !color::is_p3(a) && !color::is_p3(b) {
+    return srgb32
+  }
+  if p.is_nan() || p <= 0.0 || a == b {
+    return a
+  }
+  if p >= 1.0 {
+    return b
+  }
+  let pa = color::unpack_p3(a)
+  let pb = color::unpack_p3(b)
+  let g2 = fn(x : Double, y : Double) -> Double {
+    let e = x * x + (y * y - x * x) * p
+    if e <= 0.0 { 0.0 } else if e >= 1.0 { 1.0 } else { e.sqrt() }
+  }
+  color::pack_p3(
+    color::P3a::{
+      r: g2(pa.r, pb.r),
+      g: g2(pa.g, pb.g),
+      b: g2(pa.b, pb.b),
+      alpha: pa.alpha + (pb.alpha - pa.alpha) * p,
+    },
+    fallback=color::unpack_rgba8(srgb32),
+  )
 }
 
 ///|
-/// What box `n` is built as, as a move takes it (move_prop_slots' indices; its sizes' kinds after them).
-fn node_shown(n : Node) -> FixedArray[Double] {
+/// What box `n` is built as, as a move takes it (move_prop_slots' indices; its sizes' kinds after them;
+/// full Int64 colors kept beside `v` so Display P3 payloads survive any move run intact).
+fn node_shown(n : Node) -> MoveShown {
   let v = FixedArray::make(move_count + 2, 0.0)
   let size = fn(s : Size, at : Int, kind : Int) {
     match s {
@@ -503,25 +548,25 @@ fn node_shown(n : Node) -> FixedArray[Double] {
   v[16] = n.at_r
   v[17] = n.at_b
   v[18] = n.gap
-  v[19] = n.bg.to_double()
+  v[19] = (n.bg & 0xFFFFFFFFL).to_double()
   v[20] = n.radius_at(0)
   v[29] = n.radius_at(1)
   v[30] = n.radius_at(2)
   v[31] = n.radius_at(3)
   v[21] = n.border_w
-  v[22] = n.border_c.to_double()
+  v[22] = (n.border_c & 0xFFFFFFFFL).to_double()
   v[23] = n.shadow
   v[24] = n.shadow_y
-  v[25] = n.shadow_c.to_double()
+  v[25] = (n.shadow_c & 0xFFFFFFFFL).to_double()
   v[26] = n.opacity
   v[27] = n.tx
   v[28] = n.ty
-  v
+  MoveShown::{ v, bg: n.bg, border_c: n.border_c, shadow_c: n.shadow_c }
 }
 
 ///|
-/// Box `n` shown as `v` says (node_shown's numbers).
-fn node_show(n : Node, v : FixedArray[Double]) -> Unit {
+/// Box `n` shown as `v` and its full `Int64` colours say (node_shown's numbers).
+fn node_show(n : Node, v : FixedArray[Double], bg : Int64, border_c : Int64, shadow_c : Int64) -> Unit {
   let size = fn(at : Int, kind : Int) -> Size {
     let k = v[kind]
     if k == 1.0 {
@@ -553,13 +598,13 @@ fn node_show(n : Node, v : FixedArray[Double]) -> Unit {
   n.at_r = v[16]
   n.at_b = v[17]
   n.gap = v[18]
-  n.bg = v[19].to_int64()
+  n.bg = bg
   n.set_radii(FixedArray::from_array([v[20], v[29], v[30], v[31]]))
   n.border_w = v[21]
-  n.border_c = v[22].to_int64()
+  n.border_c = border_c
   n.shadow = v[23]
   n.shadow_y = v[24]
-  n.shadow_c = v[25].to_int64()
+  n.shadow_c = shadow_c
   n.opacity = v[26]
   n.tx = v[27]
   n.ty = v[28]

@@ -1026,7 +1026,7 @@ fn browser_settings(partition : String, zones : Array[String], opts? : BrowserOp
     fields.push(("media_ask", codec::Json::boolean(true)))
   }
   if opts.background >= 0L {
-    fields.push(("bg", codec::Json::number(opts.background.to_double())))
+    fields.push(("bg", codec::Json::number((opts.background & 0xFFFFFFFFL).to_double())))
   }
   if opts.user_agent_app != "" {
     fields.push(("user_agent_app", codec::Json::string(opts.user_agent_app)))

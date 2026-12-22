@@ -1016,6 +1016,10 @@ fn frame_body(c : Ctx, w : Double, h : Double, scale : Double, t : Double, tell?
   }
   // (what was laid out on other pixels laid out again, a node's and a row's kept as laid out: layout.pion, kept_nodes.pion)
   c.whole_px = whole_px_layout()
+  c.frame_p3 = hostapi::surface_gamut() == hostapi::ColorGamut::DisplayP3
+  if c.frame_p3 != c.last_frame_p3 {
+    c.sync_clear_for_gamut()
+  }
   c.clock = t
   if !image_settle_repaint.v {
     c.dt = if c.last_now < 0.0 { 16.67 } else { dclamp(t - c.last_now, 0.0, 100.0) }
@@ -1306,6 +1310,13 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
   let alone = alone.unwrap_or(false)
 
   paint_phase.v = 1
+  c.frame_p3 = hostapi::surface_gamut() == hostapi::ColorGamut::DisplayP3
+  if c.frame_p3 != c.last_frame_p3 {
+    view_blocks.clear()
+    ride_let_go_all()
+    c.sync_clear_for_gamut()
+    c.last_frame_p3 = c.frame_p3
+  }
   tree_theme_paint_cache.v = None
   paint_glyph_reset()
   text_atlas_painted()

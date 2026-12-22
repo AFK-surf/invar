@@ -449,7 +449,7 @@ pub fn ui_theme() -> ui::Theme {
 /// `c` at `share` of its opacity.
 pub fn alpha(c : Int64, share : Double) -> Int64 {
   let a = (c & 0xFFL).to_double() * clamp(share, 0.0, 1.0)
-  (c & 0xFFFFFF00L) | a.round().to_int64()
+  (c & -256L) | a.round().to_int64()
 }
 
 /// `x` held within `lo` … `hi` (Kotlin's coerceIn).
@@ -469,7 +469,19 @@ pub fn lerp(a : Double, b : Double, f : Double) -> Double {
 }
 
 /// Compose's lerp of two colours (Color.kt: through Oklab, alpha straight), `f` of the way from `a` to `b`.
+/// Preserves Display P3 when either endpoint carries a tagged P3 payload.
 pub fn lerp_color(a : Int64, b : Int64, f : Double) -> Int64 {
+  if color::is_p3(a) || color::is_p3(b) {
+    let la = color::to_oklab(a)
+    let lb = color::to_oklab(b)
+    let mid = color::Oklab::new(
+      lerp(la.l, lb.l, f),
+      lerp(la.a, lb.a, f),
+      lerp(la.b, lb.b, f),
+      alpha=clamp(lerp(la.alpha, lb.alpha, f), 0.0, 1.0),
+    )
+    return color::pack_p3(color::oklab_to_p3_gamut(mid), fallback=color::oklab_to_srgb_gamut(mid))
+  }
   let (al, aa, ab) = oklab_of(a)
   let (bl, ba, bb) = oklab_of(b)
   let alpha_a = (a & 0xFFL).to_double() / 255.0

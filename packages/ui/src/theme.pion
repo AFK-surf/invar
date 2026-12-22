@@ -1,4 +1,5 @@
 import "dmath"
+import "color"
 import "view"
 import "paint"
 
@@ -808,16 +809,19 @@ pub fn Ctx::with_direction(self : Ctx, d : view::Direction, body : () -> Unit) -
 }
 
 ///|
-/// `c` at `a` of its alpha (0 … 1).
+/// `c` at `a` of its alpha (0 … 1). Preserves Display P3 high bits when present.
 pub fn alpha(c : Int64, a : Double) -> Int64 {
-  let k = ((c & 0xFFL).to_double() * dclamp(a, 0.0, 1.0)).round().to_int64()
-  (c & 0xFFFFFF00L) | k
+  color::fade_alpha(c, a)
 }
 
 ///|
-/// `top` laid over `under` (both RRGGBBAA): the colour it shows as; over a tint (a ground pointed at laid over a
-/// translucent one: style.pion Patch::lit_by), the two as one tint, as much of what is under them showing through.
+/// `top` laid over `under` (both RRGGBBAA or tagged Display P3): the colour it shows as; over a tint (a ground
+/// pointed at laid over a translucent one: style.pion Patch::lit_by), the two as one tint, as much of what is under
+/// them showing through.
 pub fn over(under : Int64, top : Int64) -> Int64 {
+  if color::is_p3(under) || color::is_p3(top) {
+    return color::over_rgba(under, top)
+  }
   let a = (top & 0xFFL).to_double() / 255.0
   let ua = (under & 0xFFL).to_double() / 255.0
   if ua < 1.0 {
@@ -841,18 +845,9 @@ pub fn over(under : Int64, top : Int64) -> Int64 {
 }
 
 ///|
-/// `a` going to `b` as `t` goes from 0 to 1, channel by channel (alpha too).
+/// `a` going to `b` as `t` goes from 0 to 1, channel by channel (alpha too), preserving Display P3 when present.
 pub fn blend(a : Int64, b : Int64, t : Double) -> Int64 {
-  let k = if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }
-  let ar = ((a >> 24) & 0xFFL).to_double()
-  let ag = ((a >> 16) & 0xFFL).to_double()
-  let ab = ((a >> 8) & 0xFFL).to_double()
-  let aa = (a & 0xFFL).to_double()
-  let r = (ar + (((b >> 24) & 0xFFL).to_double() - ar) * k).round().to_int64() << 24
-  let g = (ag + (((b >> 16) & 0xFFL).to_double() - ag) * k).round().to_int64() << 16
-  let bl = (ab + (((b >> 8) & 0xFFL).to_double() - ab) * k).round().to_int64() << 8
-  let al = (aa + ((b & 0xFFL).to_double() - aa) * k).round().to_int64()
-  r | g | bl | al
+  color::blend_rgba(a, b, t)
 }
 
 ///|

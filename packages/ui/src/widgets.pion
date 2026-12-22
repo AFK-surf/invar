@@ -5,7 +5,16 @@ fn shade(c : Int64, f : Double) -> Int64 {
   let b = ((c >> 8) & 0xFFL).to_double()
   let a = c & 0xFFL
   let ch = fn(v : Double) -> Int64 { dclamp(v * f, 0.0, 255.0).to_int().to_int64() }
-  (ch(r) << 24) | (ch(g) << 16) | (ch(b) << 8) | a
+  let srgb = (ch(r) << 24) | (ch(g) << 16) | (ch(b) << 8) | a
+  if !color::is_p3(c) {
+    return srgb
+  }
+  let p = color::unpack_p3(c)
+  let fb = color::unpack_rgba8(srgb)
+  color::pack_p3(
+    color::P3a::{ r: dclamp(p.r * f, 0.0, 1.0), g: dclamp(p.g * f, 0.0, 1.0), b: dclamp(p.b * f, 0.0, 1.0), alpha: p.alpha },
+    fallback=fb,
+  )
 }
 
 ///|

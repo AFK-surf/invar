@@ -161,6 +161,7 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   windows_reset()
   // (the host's settings the run before read, read by nothing: this run asks the host only what it reads: host_said.pion)
   host_settings_reset()
+  hostapi::reset_color_gamut()
   window_tree_maker.v = None
   window_tree_around.v = None
   window_zoom_reset()
@@ -732,6 +733,8 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     window_corners: window_corners,
     display_corners: display_corners,
     backdrop_supported: false,
+    color_gamut_supported: false,
+    color_gamut: 0,
     level_supported: false,
     overlay_supported: false,
     overlay_below_supported: false,

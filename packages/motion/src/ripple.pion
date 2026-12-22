@@ -109,7 +109,7 @@ fn presses() -> PressMaps {
 ///|
 /// The ink a pointer's press lays over a box, whole (pointer_veil_part of `ink`'s alpha, in whole steps of 255).
 pub fn pointer_veil(ink : Int64) -> Int64 {
-  (ink & 0xFFFFFF00L) | ((ink & 0xFFL).to_double() * pointer_veil_part).round().to_int64()
+  (ink & -256L) | ((ink & 0xFFL).to_double() * pointer_veil_part).round().to_int64()
 }
 
 ///|

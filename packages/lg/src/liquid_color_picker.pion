@@ -67,7 +67,7 @@ pub fn parse_hex_color(raw : String, fallback_alpha~ : Int = 255) -> Option[Int6
     } else {
       fallback_alpha
     }
-    Some((parsed & 0xFFFFFF00L) | fa.to_int64())
+    Some((parsed & -256L) | fa.to_int64())
   }
 }
 

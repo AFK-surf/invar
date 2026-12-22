@@ -1,0 +1,149 @@
+// Unit tests for hostapi ColorGamut opt-in, default-off contract, and Host hooks.
+
+test "ColorGamut code roundtrip" {
+  debug_assert(ColorGamut::Srgb.to_code() == 0, "Srgb code == 0")
+  debug_assert(ColorGamut::DisplayP3.to_code() == 1, "DisplayP3 code == 1")
+  debug_assert(ColorGamut::from_code(0) == ColorGamut::Srgb, "0 -> Srgb")
+  debug_assert(ColorGamut::from_code(1) == ColorGamut::DisplayP3, "1 -> DisplayP3")
+  debug_assert(ColorGamut::from_code(-1) == ColorGamut::Srgb, "unknown -> Srgb")
+  debug_assert(ColorGamut::from_code(99) == ColorGamut::Srgb, "unknown -> Srgb")
+}
+
+test "Host::noop defaults to Srgb and rejects DisplayP3" {
+  let h = Host::noop()
+  debug_assert(h.surface_gamut() == ColorGamut::Srgb, "noop surface_gamut is Srgb")
+  debug_assert(h.set_color_gamut(ColorGamut::Srgb), "noop accepts Srgb")
+  debug_assert(!h.set_color_gamut(ColorGamut::DisplayP3), "noop rejects DisplayP3")
+}
+
+test "hostapi set_color_gamut is default-off and resets on set_host" {
+  let active = collections::cell(0)
+  let h = Host::noop()
+  h.set_color_gamut = Some(fn(code : Int) -> Bool {
+    if code == 0 || code == 1 {
+      active.v = code
+      true
+    } else {
+      false
+    }
+  })
+  h.surface_gamut = Some(fn() -> Int { active.v })
+  set_host(h)
+  // Even with a P3-capable host installed, default is Srgb until opted in.
+  debug_assert(surface_gamut() == ColorGamut::Srgb, "default surface_gamut is Srgb before opt-in")
+  debug_assert(set_color_gamut(ColorGamut::DisplayP3), "P3-capable host accepts DisplayP3")
+  debug_assert(surface_gamut() == ColorGamut::DisplayP3, "surface_gamut reports DisplayP3 after opt-in")
+  debug_assert(set_color_gamut(ColorGamut::Srgb), "host accepts switching back to Srgb")
+  debug_assert(surface_gamut() == ColorGamut::Srgb, "surface_gamut reports Srgb after switch back")
+  debug_assert(set_color_gamut(ColorGamut::DisplayP3), "re-opt into DisplayP3")
+  // Installing a fresh host resets requested gamut to Srgb.
+  set_host(Host::noop())
+  debug_assert(surface_gamut() == ColorGamut::Srgb, "set_host resets gamut to Srgb")
+}
+
+test "hostapi set_color_gamut registers preference before any P3 display is active" {
+  let req = collections::cell(0)
+  let screen_p3 = collections::cell(0)
+  let h = Host::noop()
+  h.set_color_gamut = Some(fn(code : Int) -> Bool {
+    if code == 0 || code == 1 {
+      req.v = code
+      true
+    } else {
+      false
+    }
+  })
+  h.surface_gamut = Some(fn() -> Int { if req.v == 1 && screen_p3.v == 1 { 1 } else { 0 } })
+  set_host(h)
+  // Opt in before any P3 screen is connected: preference is accepted, surface stays Srgb.
+  debug_assert(set_color_gamut(ColorGamut::DisplayP3), "preference registered even before P3 display")
+  debug_assert(surface_gamut() == ColorGamut::Srgb, "surface stays Srgb while on sRGB screen")
+  // Window moves onto a P3 display: surface_gamut automatically reports DisplayP3.
+  screen_p3.v = 1
+  debug_assert(surface_gamut() == ColorGamut::DisplayP3, "surface flips to DisplayP3 once display supports P3")
+  set_host(Host::noop())
+}
+
+test "NavBar::to_json masks tagged Display P3 colors to low 32-bit unsigned sRGB fallback" {
+  // Construct a tagged P3 Int64 (bit 62 set + 10-bit P3 channels + 0x00A86BFF low32 fallback).
+  let p3_tagged = 0x4000000000000000L | (123L << 52) | (765L << 42) | (421L << 32) | 0x00A86BFFL
+  let p3_chosen = 0x4000000000000000L | (1023L << 52) | (0L << 42) | (0L << 32) | 0xFF0000CCL
+  let bar = NavBar::{
+    groups: [],
+    floating: [],
+    selected: "",
+    ink: p3_tagged,
+    chosen_ink: p3_chosen,
+    more_icon: "",
+    bare: false,
+    title: "",
+  }
+  let js = bar.to_json()
+  let want_ink = (0x00A86BFFL).to_string()
+  let want_chosen = (0xFF0000CCL).to_string()
+  debug_assert(js.contains("\"ink\":" + want_ink), "NavBar JSON ink must be exact low-32-bit fallback: " + js)
+  debug_assert(js.contains("\"chosen_ink\":" + want_chosen), "NavBar JSON chosen_ink must preserve alpha & low-32-bit fallback: " + js)
+}
+
+test "hostapi set_color_gamut keeps P3 cache when host rejects revert to Srgb" {
+  let active = collections::cell(0)
+  let h = Host::noop()
+  h.set_color_gamut = Some(fn(code : Int) -> Bool {
+    if code == 1 {
+      active.v = 1
+      true
+    } else {
+      // Simulate host refusing revert back to Srgb while surface remains DisplayP3.
+      false
+    }
+  })
+  h.surface_gamut = Some(fn() -> Int { active.v })
+  set_host(h)
+  debug_assert(set_color_gamut(ColorGamut::DisplayP3), "enable DisplayP3")
+  debug_assert(surface_gamut() == ColorGamut::DisplayP3, "surface reports DisplayP3")
+  debug_assert(!set_color_gamut(ColorGamut::Srgb), "host rejected revert to Srgb")
+  // Cache must NOT have been zeroed on rejected revert, so surface_gamut still reflects real DisplayP3 surface.
+  debug_assert(surface_gamut() == ColorGamut::DisplayP3, "rejected Srgb revert must not corrupt surface_gamut cache")
+  set_host(Host::noop())
+}
+
+test "hostapi set_color_gamut ignores stale outer return after re-entrant set_host or nested write" {
+  let new_active = collections::cell(1)
+  let new_host = Host::noop()
+  new_host.set_color_gamut = Some(fn(code : Int) -> Bool {
+    new_active.v = code
+    true
+  })
+  new_host.surface_gamut = Some(fn() -> Int { new_active.v })
+
+  let old_host = Host::noop()
+  old_host.set_color_gamut = Some(fn(_code : Int) -> Bool {
+    // Re-entrantly replace the host mid-setter; new_host starts in default-off Srgb mode.
+    set_host(new_host)
+    true
+  })
+  old_host.surface_gamut = Some(fn() -> Int { 1 })
+  set_host(old_host)
+  debug_assert(set_color_gamut(ColorGamut::DisplayP3), "outer setter returns true after re-entrant set_host")
+  // Outer true return must NOT overwrite new_host's fresh default-off cache.
+  debug_assert(surface_gamut() == ColorGamut::Srgb, "re-entrant set_host default-off state must not be clobbered")
+
+  // Nested set_color_gamut inside setter: inner Srgb must win over outer DisplayP3 returning true.
+  let nested_active = collections::cell(0)
+  let nested_host = Host::noop()
+  nested_host.set_color_gamut = Some(fn(code : Int) -> Bool {
+    if code == 1 {
+      nested_active.v = 1
+      let _ = set_color_gamut(ColorGamut::Srgb)
+      true
+    } else {
+      nested_active.v = 0
+      true
+    }
+  })
+  nested_host.surface_gamut = Some(fn() -> Int { nested_active.v })
+  set_host(nested_host)
+  debug_assert(set_color_gamut(ColorGamut::DisplayP3), "outer returns true")
+  debug_assert(surface_gamut() == ColorGamut::Srgb, "nested inner set_color_gamut(Srgb) must not be clobbered by outer return")
+  set_host(Host::noop())
+}

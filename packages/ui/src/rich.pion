@@ -1,4 +1,5 @@
 import "dmath"
+import "color"
 import "hostapi"
 import "collections"
 import "utf16"
@@ -3797,10 +3798,18 @@ fn Ctx::emit_rich_glyphs_plain(self : Ctx, r : Rich, lay : RichLayout, ox0 : Dou
       cur_run = if multi_run { run_of[c] } else { 0 }
       let col = colors[cur_run]
       clear = (col & 0xFFL) == 0L
-      ink_r = (((col >> 24) & 0xFFL).to_double() / 255.0).to_float()
-      ink_g = (((col >> 16) & 0xFFL).to_double() / 255.0).to_float()
-      ink_b = (((col >> 8) & 0xFFL).to_double() / 255.0).to_float()
-      ink_a = ((col & 0xFFL).to_double() / 255.0 * a_eff).to_float()
+      if !self.frame_p3 {
+        ink_r = (((col >> 24) & 0xFFL).to_double() / 255.0).to_float()
+        ink_g = (((col >> 16) & 0xFFL).to_double() / 255.0).to_float()
+        ink_b = (((col >> 8) & 0xFFL).to_double() / 255.0).to_float()
+        ink_a = ((col & 0xFFL).to_double() / 255.0 * a_eff).to_float()
+      } else {
+        let (r0, g0, b0, a0) = color::unpack_for_gamut(col, true)
+        ink_r = r0.to_float()
+        ink_g = g0.to_float()
+        ink_b = b0.to_float()
+        ink_a = (a0 * a_eff).to_float()
+      }
     }
     if clear {
       continue

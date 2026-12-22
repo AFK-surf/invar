@@ -54,7 +54,7 @@ fn lg_capsule_glass(
 
 /// Progressive scroll-edge frosted glass for an explicit `dark` flag.
 pub fn lg_scroll_edge_glass_for(d : Bool) -> paint::Glass {
-  let bg = (colors_for(d).paper & 0xFFFFFF00L) | 0xFFL
+  let bg = (colors_for(d).paper & -256L) | 0xFFL
   paint::Glass::frosted(
     blur=8.0,
     tint=alpha(bg, 0.36),

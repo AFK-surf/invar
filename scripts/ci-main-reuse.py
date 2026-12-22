@@ -433,7 +433,7 @@ def path_invalidates_job(job: str, workflow: str, path: str) -> bool:
 # The gate checks out only two scripts. The full-checkout self-test verifies
 # this local dependency closure for the remote library and its guest.
 HOST_REMOTE_PACKAGES = frozenset({
-    "causal", "codec", "collections", "damage", "flex", "halt", "host_remote",
+    "causal", "codec", "collections", "color", "damage", "flex", "halt", "host_remote",
     "hostapi", "paint", "pixels", "redacted", "shader_source", "signals",
     "skia", "text", "ui", "ui_context", "ui_effect", "view",
 })

@@ -519,37 +519,54 @@ pub fn mix_oklch(
   }
 }
 
-/// Convenience `0xRRGGBBAA` OKLab mix: `t` share (`0..1`) of `a` and `1 - t` of `b` (CSS `color-mix(in oklab, a t, b)`).
+/// Convenience `0xRRGGBBAA` (or tagged Display P3) OKLab mix: `t` share (`0..1`) of `a` and `1 - t` of `b`
+/// (CSS `color-mix(in oklab, a t, b)`). Preserves Display P3 when either input is P3.
 pub fn mix_rgba_oklab(a : Int64, t : Double, b : Int64) -> Int64 {
   let k = clamp01(t)
-  let la = srgb_to_oklab(unpack_rgba8(a))
-  let lb = srgb_to_oklab(unpack_rgba8(b))
+  let la = to_oklab(a)
+  let lb = to_oklab(b)
   match try_mix_oklab(la, Some(k * 100.0), lb, Some((1.0 - k) * 100.0)) {
-    Some(mixed) => pack_rgba8(oklab_to_srgb_clip(mixed))
+    Some(mixed) =>
+    if is_p3(a) || is_p3(b) {
+      pack_p3(oklab_to_p3_gamut(mixed), fallback=oklab_to_srgb_gamut_bsearch(mixed))
+    } else {
+      pack_rgba8(oklab_to_srgb_clip(mixed))
+    }
     None => a
   }
 }
 
-/// Replace the alpha channel of `0xRRGGBBAA` with `clamp(alpha01, 0, 1) * 255`.
+/// Replace the alpha channel of `0xRRGGBBAA` (or tagged Display P3) with `clamp(alpha01, 0, 1) * 255`.
+/// Preserves the high 32-bit Display P3 payload when present.
 pub fn with_alpha(rgba : Int64, alpha01 : Double) -> Int64 {
   let a = (clamp01(alpha01) * 255.0).round().to_int64() & 0xFFL
-  (rgba & 0xFFFFFF00L) | a
+  (rgba & -256L) | a
 }
 
-/// Scale the existing alpha channel of `0xRRGGBBAA` by `clamp(factor, 0, 1)`.
+/// Scale the existing alpha channel of `0xRRGGBBAA` (or tagged Display P3) by `clamp(factor, 0, 1)`.
+/// Preserves the high 32-bit Display P3 payload when present.
 pub fn fade_alpha(rgba : Int64, factor : Double) -> Int64 {
   let cur = (rgba & 0xFFL).to_double()
   let next = (cur * clamp01(factor)).round().to_int64() & 0xFFL
-  (rgba & 0xFFFFFF00L) | next
+  (rgba & -256L) | next
 }
 
-/// Porter-Duff Source-Over compositing of `top` over `under` for packed `0xRRGGBBAA`.
+/// Porter-Duff Source-Over compositing of `top` over `under` for packed `Int64` colors.
+/// Preserves Display P3 when either input carries a P3 payload.
 pub fn over_rgba(under : Int64, top : Int64) -> Int64 {
-  pack_rgba8(over_srgb(unpack_rgba8(under), unpack_rgba8(top)))
+  let srgb = over_srgb(unpack_rgba8(under), unpack_rgba8(top))
+  if !is_p3(under) && !is_p3(top) {
+    return pack_rgba8(srgb)
+  }
+  pack_p3(over_p3(unpack_p3(under), unpack_p3(top)), fallback=srgb)
 }
 
-/// WCAG 2.1 relative luminance in `[0.0, 1.0]` for `0xRRGGBBAA` (alpha ignored).
+/// WCAG 2.1 relative luminance in `[0.0, 1.0]` for packed `Int64` color (alpha ignored; Display P3 aware).
 pub fn relative_luminance(rgba : Int64) -> Double {
+  if is_p3(rgba) {
+    let c = unpack_p3(rgba)
+    return 0.2289745641 * srgb_to_linear(c.r) + 0.6917385218 * srgb_to_linear(c.g) + 0.0792869141 * srgb_to_linear(c.b)
+  }
   let c = unpack_rgba8(rgba)
   0.2126 * srgb_to_linear(c.r) + 0.7152 * srgb_to_linear(c.g) + 0.0722 * srgb_to_linear(c.b)
 }
