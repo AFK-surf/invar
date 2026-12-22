@@ -77,9 +77,12 @@ pub fn submenu_in_aim_corridor(px : Double, py : Double, lx : Double, ly : Doubl
   }
 }
 
+let submenu_next_id : signals::Ref[Int] = signals::ref_new(1)
+
 ///|
 /// A submenu's trigger and menu, made once by its caller and handed to each (`Menu::sub_trigger`, `Submenu::menu`).
 pub struct Submenu {
+  priv id : Int
   priv now : () -> Bool
   priv set : (Bool) -> Unit
   priv open_delay_ms : Double
@@ -95,6 +98,8 @@ pub struct Submenu {
   priv last_on_opener : signals::Ref[Option[(Double, Double)]]
   priv by_hand : signals::Ref[Bool]
   priv parent_pointer_focus : signals::Ref[Bool]
+  priv next_child_id : signals::Ref[Int]
+  priv children : signals::Signal[Array[(Int, Submenu)]]
 }
 
 ///|
@@ -107,7 +112,11 @@ pub fn Submenu::new(open : () -> Bool, set_open : (Bool) -> Unit, open_delay_ms?
   let close_delay_ms = close_delay_ms.unwrap_or(150.0)
   let corridor_ms = corridor_ms.unwrap_or(300.0)
 
+  let id = submenu_next_id.v
+  submenu_next_id.v += 1
+
   Submenu::{
+    id: id,
     now: open,
     set: set_open,
     open_delay_ms: open_delay_ms,
@@ -124,6 +133,59 @@ pub fn Submenu::new(open : () -> Bool, set_open : (Bool) -> Unit, open_delay_ms?
     last_on_opener: signals::ref_new(Option::None),
     by_hand: signals::ref_new(false),
     parent_pointer_focus: signals::ref_new(false),
+    next_child_id: signals::ref_new(0),
+    children: signals::signal_by([], same=fn(_, _) { false }),
+  }
+}
+
+fn Submenu::has_descendant(self : Submenu, target_id : Int) -> Bool {
+  if self.id == target_id {
+    return true
+  }
+  for pair in self.children.untracked() {
+    if pair.1.has_descendant(target_id) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Attach a nested child `Submenu` so hovering, focusing, or pressing inside the child keeps this parent submenu open.
+/// Rejects self-loops, ancestor back-edges, and duplicate attachments.
+/// Returns a detach closure that callers should register with `View::owns`.
+pub fn Submenu::attach_child(self : Submenu, child : Submenu) -> () -> Unit {
+  if child.id == self.id || child.has_descendant(self.id) {
+    return fn() { () }
+  }
+  let cur = self.children.untracked()
+  for pair in cur {
+    if pair.1.id == child.id {
+      return fn() { () }
+    }
+  }
+  let id = self.next_child_id.v
+  self.next_child_id.v += 1
+  let next : Array[(Int, Submenu)] = []
+  for pair in cur {
+    next.push(pair)
+  }
+  next.push((id, child))
+  self.children.set(next)
+  fn() {
+    let items = self.children.untracked()
+    let kept : Array[(Int, Submenu)] = []
+    let mut changed = false
+    for pair in items {
+      if pair.0 == id {
+        changed = true
+      } else {
+        kept.push(pair)
+      }
+    }
+    if changed {
+      self.children.set(kept)
+    }
   }
 }
 
@@ -266,7 +328,8 @@ fn Submenu::open_now(self : Submenu, keys : Bool) -> Unit {
 }
 
 ///|
-/// Whether the pointer is over the trigger or the submenu now. Followed where a binding reads it.
+/// Whether the pointer is over the trigger, the submenu, or any attached nested child submenu now.
+/// Followed where a binding reads it.
 fn Submenu::hovered(self : Submenu) -> Bool {
   let on = fn(v : Option[view::View]) {
     match v {
@@ -274,21 +337,53 @@ fn Submenu::hovered(self : Submenu) -> Bool {
       Option::None => false
     }
   }
-  on(self.opener.get()) || on(self.shown.get())
+  if on(self.opener.get()) || on(self.shown.get()) {
+    return true
+  }
+  for pair in self.children.get() {
+    if pair.1.hovered() {
+      return true
+    }
+  }
+  false
 }
 
 ///|
-/// Whether the keyboard's focus is in the submenu now, as the tree is (asked as the focus leaves the trigger: not
-/// followed).
+/// Whether the keyboard's focus is in the submenu or any attached nested child submenu now, as the tree is
+/// (asked as the focus leaves the trigger: not followed).
 fn Submenu::focus_inside(self : Submenu) -> Bool {
   match self.shown.untracked() {
     Some(n) =>
     match n.tree.focused_now().0 {
-      Some(f) => n.tree.holds(n.id(), f)
-      Option::None => false
+      Some(f) => if n.tree.holds(n.id(), f) { return true }
+      Option::None => ()
     }
-    Option::None => false
+    Option::None => ()
   }
+  for pair in self.children.untracked() {
+    if pair.1.focus_inside() {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Whether pointer coordinate `(x, y)` hits any attached nested child submenu's panel or trigger.
+fn Submenu::press_in_child(self : Submenu, x : Double, y : Double) -> Bool {
+  for pair in self.children.untracked() {
+    let ch = pair.1
+    if ch.shown.untracked() is Some(cv) && press_on(cv, x, y) {
+      return true
+    }
+    if ch.opener.untracked() is Some(co) && press_on(co, x, y) {
+      return true
+    }
+    if ch.press_in_child(x, y) {
+      return true
+    }
+  }
+  false
 }
 
 ///|
@@ -452,6 +547,9 @@ pub fn Submenu::menu(self : Submenu, parent : view::View, look : (view::View, Me
       return
     }
     if self.opener.untracked() is Some(o) && press_on(o, x, y) {
+      return
+    }
+    if self.press_in_child(x, y) {
       return
     }
     self.now_to(false)

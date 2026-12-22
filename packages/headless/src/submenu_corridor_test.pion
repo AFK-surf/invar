@@ -623,3 +623,92 @@ test "submenu_corridor: sibling outside corridor closes at 0ms, diagonal deviati
 
   tree.dispose()
 }
+
+test "submenu_attach_child: rejects self-loop and ancestor cycle, and open_touch protects child panel press" {
+  let s1_open = signals::signal(false)
+  let s2_open = signals::signal(false)
+  let picked = signals::signal("")
+  let deep_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+
+  let s1 = Submenu::new(fn() { s1_open.get() }, fn(v) { s1_open.set(v) })
+  let s2 = Submenu::new(fn() { s2_open.get() }, fn(v) { s2_open.set(v) })
+
+  // Self-loop and ancestor back-edge must be rejected (no cycle, no infinite recursion).
+  let d_self = s1.attach_child(s1)
+  let d_child = s1.attach_child(s2)
+  let d_back = s2.attach_child(s1)
+  let d_dup = s1.attach_child(s2)
+  assert(!s1.hovered() && !s2.hovered(), "cycle guards prevent infinite recursion in hovered()")
+  assert(!s1.focus_inside() && !s2.focus_inside(), "cycle guards prevent infinite recursion in focus_inside()")
+  assert(!s1.press_in_child(10.0, 10.0) && !s2.press_in_child(10.0, 10.0), "cycle guards prevent infinite recursion in press_in_child()")
+  d_self()
+  d_back()
+  d_dup()
+
+  let tree = make_tree(fn(root : view::View) {
+    root.width(600.0).height(300.0)
+    menu(
+      root,
+      fn(mv : view::View, m : Menu) {
+        mv.over_at((Some(10.0), Some(10.0), None, None)).width(140.0).height(60.0)
+        m.sub_trigger(mv, s1, fn() { "Level 1" }, fn(tv : view::View, _it : MenuItem) {
+          tv.width(132.0).height(28.0)
+        })
+        |> ignore
+      },
+      takes_focus=true,
+    )
+    |> ignore
+    root.show(fn() { s1_open.get() }, fn(sl1 : view::View) {
+      s1.menu(sl1, fn(sv1 : view::View, sm1 : Menu) {
+        sv1.over_at((Some(160.0), Some(10.0), None, None)).width(140.0).height(60.0)
+        sm1.sub_trigger(sv1, s2, fn() { "Level 2" }, fn(tv : view::View, _it : MenuItem) {
+          tv.width(132.0).height(28.0)
+        })
+        |> ignore
+      })
+      |> ignore
+    }, at_once=true)
+    root.show(fn() { s2_open.get() }, fn(sl2 : view::View) {
+      s2.menu(sl2, fn(sv2 : view::View, sm2 : Menu) {
+        sv2.over_at((Some(310.0), Some(10.0), None, None)).width(140.0).height(60.0)
+        deep_ref.v = Some(
+          sm2.item(sv2, fn() { "Deep" }, fn(_n) { picked.set("deep") }, fn(iv : view::View, _it : MenuItem) {
+            iv.width(132.0).height(28.0)
+          }),
+        )
+      })
+      |> ignore
+    }, at_once=true)
+  })
+  let _ = tree.frame(600.0, 300.0, now=0.0)
+
+  // Open both levels via open_touch.
+  s1.open_touch()
+  let _ = tree.frame(600.0, 300.0, now=16.0)
+  s2.open_touch()
+  let _ = tree.frame(600.0, 300.0, now=32.0)
+  assert(s1.open() && s2.open(), "both touch-opened submenus active")
+
+  // Press inside child submenu s2 (x=350, y=24): press_in_child protects s1 from closing.
+  tree.at(48.0)
+  tree.point_at(350.0, 24.0)
+  tree.went_down(48.0, x=350.0, y=24.0)
+  let deep_item = match deep_ref.v { Some(x) => x; None => panic("missing deep item") }
+  let _ = deep_item.press()
+  tree.went_up(48.0)
+  let _ = tree.frame(600.0, 300.0, now=48.0)
+  assert(s1.open(), "pressing inside child submenu keeps touch-opened parent submenu open")
+  assert(picked.get() == "deep", "child submenu item press fires normally")
+
+  // Press completely outside (x=550, y=250): closes touch-opened s1.
+  tree.at(64.0)
+  tree.point_at(550.0, 250.0)
+  tree.went_down(64.0, x=550.0, y=250.0)
+  tree.went_up(64.0)
+  let _ = tree.frame(600.0, 300.0, now=64.0)
+  assert(!s1.open(), "outside press closes touch-opened parent submenu")
+
+  d_child()
+  tree.dispose()
+}

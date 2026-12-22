@@ -1,0 +1,2134 @@
+// Cascading submenu tests for `packages/lg` (`LiquidMenuEntry::submenu`, `LiquidMenuState`,
+// `liquid_menu_panel_node`, and `liquid_menu_node`) backed by `headless::Submenu`.
+
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+fn sm_reset() -> Unit {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+  set_dark(None)
+}
+
+fn sm_entries(
+  picked : signals::Signal[String],
+  checked : signals::Signal[Bool],
+  sub_checked : signals::Signal[Bool],
+  sub_open? : () -> Bool,
+  sub_set_open? : (Bool) -> Unit,
+  include_second_sub~ : Bool = false,
+  disable_sub~ : Bool = false,
+) -> () -> Array[LiquidMenuEntry] {
+  fn() {
+    let items : Array[LiquidMenuEntry] = [
+      LiquidMenuEntry::item(
+        label="New Window",
+        shortcut="⌘N",
+        on_select=fn() { picked.set("new-window") },
+      ),
+      LiquidMenuEntry::submenu(
+        label="More Tools",
+        disabled=disable_sub,
+        open?=sub_open,
+        set_open?=sub_set_open,
+        entries=fn() {
+          [
+            LiquidMenuEntry::item(
+              label="Developer Tools",
+              shortcut="⌥⌘I",
+              on_select=fn() { picked.set("devtools") },
+            ),
+            LiquidMenuEntry::item(
+              label="Task Manager",
+              on_select=fn() { picked.set("task-manager") },
+            ),
+            LiquidMenuEntry::separator(),
+            LiquidMenuEntry::check(
+              label="Inspect Frames",
+              checked=fn() { sub_checked.get() },
+              on_toggle=fn() { sub_checked.toggle() },
+            ),
+          ]
+        },
+      ),
+      LiquidMenuEntry::check(
+        label="Show Bookmarks",
+        checked=fn() { checked.get() },
+        on_toggle=fn() { checked.toggle() },
+      ),
+      LiquidMenuEntry::separator(),
+      LiquidMenuEntry::item(
+        label="Settings",
+        shortcut="⌘,",
+        on_select=fn() { picked.set("settings") },
+      ),
+    ]
+    if include_second_sub {
+      items.push(
+        LiquidMenuEntry::submenu(
+          label="Export",
+          entries=fn() {
+            [
+              LiquidMenuEntry::item(label="Export PDF", on_select=fn() { picked.set("pdf") }),
+              LiquidMenuEntry::item(label="Export HTML", on_select=fn() { picked.set("html") }),
+            ]
+          },
+        ),
+      )
+    }
+    items
+  }
+}
+
+fn sm_focused_label(t : ui::Tester) -> String {
+  match t.focused() {
+    Some(s) => s.label
+    None => ""
+  }
+}
+
+fn sm_rect(t : ui::Tester, text : String) -> (Double, Double, Double, Double) {
+  match t.rect_of(text) {
+    Some(r) => r
+    None => panic("missing rect_of: \{text}")
+  }
+}
+
+test "cascading submenu: light and dark collapsed, right-expanded, and left-flipped pass Apple UI and glass audits" {
+  for dark in [false, true] {
+    let mode = if dark { "dark" } else { "light" }
+    for flipped in [false, true] {
+      let side_tag = if flipped { "left-flipped" } else { "right-expanded" }
+      let tag = "submenu \{mode} \{side_tag}"
+      ui::set_glass_solid(None)
+      ui::set_reduced_motion(Some(true))
+      set_dark(Some(dark))
+
+      let picked = signals::signal("")
+      let checked = signals::signal(true)
+      let sub_checked = signals::signal(false)
+      let sub_open = signals::signal(false)
+      let state = LiquidMenuState::new()
+
+      let t = ui::Tester::tree(
+        fn(root : view::View) -> Unit {
+          root
+          .fill()
+          .ground(colors_for(dark).paper)
+          let panel = liquid_menu_panel_node(
+            root,
+            sm_entries(
+              picked,
+              checked,
+              sub_checked,
+              sub_open=fn() { sub_open.get() },
+              sub_set_open=fn(v) { sub_open.set(v) },
+            ),
+            fn() { () },
+            submenu_host=root,
+            state=state,
+          )
+          // Place near left edge for right expansion, or near right edge to trigger automatic left flip.
+          let panel_x = if flipped { 420.0 } else { 32.0 }
+          panel.over_at((Some(panel_x), Some(40.0), None, None)) |> ignore
+        },
+        w=680.0,
+        h=420.0,
+        theme=fn() { ui_theme() },
+      )
+      t.frame(ms=16.0)
+      t.frame(ms=16.0)
+
+      // 1. Collapsed state
+      debug_assert(!state.submenu_open(), "\{tag}: collapsed submenu_open must be false")
+      debug_assert(state.open_submenu_label() is None, "\{tag}: collapsed open_submenu_label must be None")
+      debug_assert(state.submenu_side() is None, "\{tag}: collapsed submenu_side must be None")
+      debug_assert(state.submenu_bounds() is None, "\{tag}: collapsed submenu_bounds must be None")
+      let pr = match state.panel_bounds() {
+        Some(b) => b
+        None => panic("\{tag}: expected panel_bounds")
+      }
+      let cb_closed = match state.combined_bounds() {
+        Some(b) => b
+        None => panic("\{tag}: expected combined_bounds when collapsed")
+      }
+      debug_assert((cb_closed.0 - pr.0).abs() < 0.5 && (cb_closed.2 - pr.2).abs() < 0.5, "\{tag}: collapsed combined_bounds matches panel_bounds")
+      assert_no_nested_glass(t, label="\{tag} collapsed")
+      assert_apple_ui(t, label="\{tag} collapsed")
+
+      // 2. Expanded state (right or auto-flipped left)
+      sub_open.set(true)
+      t.frame(ms=16.0)
+      t.frame(ms=16.0)
+      debug_assert(state.submenu_open(), "\{tag}: expanded submenu_open must be true")
+      debug_assert(state.open_submenu_label() == Some("More Tools"), "\{tag}: open_submenu_label must be More Tools")
+      debug_assert(t.find("Developer Tools") is Some(_), "\{tag}: submenu item must be visible")
+      let sr = match state.submenu_bounds() {
+        Some(b) => b
+        None => panic("\{tag}: expected submenu_bounds when open")
+      }
+      let cb_open = match state.combined_bounds() {
+        Some(b) => b
+        None => panic("\{tag}: expected combined_bounds when open")
+      }
+      if flipped {
+        debug_assert(state.submenu_side() == Some(view::Side::Left), "\{tag}: expected submenu_side Left")
+        debug_assert(sr.0 + sr.2 <= pr.0 - ovl_submenu_gap + 0.5, "\{tag}: flipped submenu must sit left of parent without overlap")
+        debug_assert((cb_open.0 - sr.0).abs() < 0.5 && (cb_open.0 + cb_open.2 - (pr.0 + pr.2)).abs() < 0.5, "\{tag}: left-flipped combined_bounds must cover both panels")
+      } else {
+        debug_assert(state.submenu_side() == Some(view::Side::Right), "\{tag}: expected submenu_side Right")
+        debug_assert(sr.0 >= pr.0 + pr.2 + ovl_submenu_gap - 0.5, "\{tag}: right submenu must sit right of parent without overlap")
+        debug_assert((cb_open.0 - pr.0).abs() < 0.5 && (cb_open.0 + cb_open.2 - (sr.0 + sr.2)).abs() < 0.5, "\{tag}: right-expanded combined_bounds must cover both panels")
+      }
+      assert_no_nested_glass(t, label="\{tag} expanded")
+      assert_apple_ui(t, label="\{tag} expanded")
+
+      t.dispose()
+      sm_reset()
+    }
+  }
+}
+
+test "cascading submenu: hover open/close delay, aim corridor keepalive, and outside-corridor close" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(true))
+  set_dark(Some(false))
+
+  let picked = signals::signal("")
+  let checked = signals::signal(false)
+  let sub_checked = signals::signal(false)
+  let state = LiquidMenuState::new()
+
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(colors_for(false).paper)
+      let panel = liquid_menu_panel_node(
+        root,
+        sm_entries(picked, checked, sub_checked),
+        fn() { () },
+        submenu_host=root,
+        state=state,
+      )
+      panel.over_at((Some(32.0), Some(40.0), None, None)) |> ignore
+    },
+    w=680.0,
+    h=420.0,
+    theme=fn() { ui_theme() },
+  )
+  t.frame(ms=16.0)
+
+  let pr = match state.panel_bounds() {
+    Some(b) => b
+    None => panic("missing panel_bounds")
+  }
+  let trig_r = sm_rect(t, "More Tools")
+  let sib_bm_r = sm_rect(t, "Show Bookmarks")
+  let sib_set_r = sm_rect(t, "Settings")
+  let trig_cy = trig_r.1 + trig_r.3 * 0.5
+
+  // 1. Hover trigger -> stays closed before open_delay_ms (180ms), opens after 180ms.
+  t.move_to(pr.0 + pr.2 - 16.0, trig_cy)
+  t.frame(ms=100.0)
+  debug_assert(!state.submenu_open(), "submenu must not open before open_delay_ms")
+  t.frame(ms=100.0)
+  debug_assert(state.submenu_open(), "submenu must open after open_delay_ms")
+
+  // 2. Move diagonally across Show Bookmarks inside the aiming corridor -> stays open.
+  let bm_cy = sib_bm_r.1 + sib_bm_r.3 * 0.5
+  t.move_to(pr.0 + pr.2 - 10.0, bm_cy)
+  t.frame(ms=80.0)
+  debug_assert(state.submenu_open(), "diagonal move inside aim corridor must keep submenu open")
+  t.move_to(pr.0 + pr.2 + 2.0, bm_cy + 4.0)
+  t.frame(ms=80.0)
+  debug_assert(state.submenu_open(), "crossing inter-panel gap inside aim corridor must keep submenu open")
+
+  // 3. Enter submenu panel -> stays open past close_delay_ms.
+  let sr = match state.submenu_bounds() {
+    Some(b) => b
+    None => panic("missing submenu_bounds")
+  }
+  t.move_to(sr.0 + 30.0, sr.1 + 24.0)
+  t.frame(ms=250.0)
+  debug_assert(state.submenu_open(), "hovering inside submenu panel keeps it open")
+
+  // 4. Move back to trigger, then drop vertically onto Settings (outside corridor) -> closes at 0ms.
+  t.move_to(pr.0 + 80.0, trig_cy)
+  t.frame(ms=16.0)
+  let set_cy = sib_set_r.1 + sib_set_r.3 * 0.5
+  t.move_to(pr.0 + 50.0, set_cy)
+  t.frame(ms=16.0)
+  debug_assert(!state.submenu_open(), "moving to sibling outside aim corridor closes submenu immediately")
+
+  // 5. Reopen by hover, then move pointer far outside both panels -> closes after close_delay_ms (150ms).
+  t.move_to(pr.0 + 80.0, trig_cy)
+  t.frame(ms=200.0)
+  debug_assert(state.submenu_open(), "submenu reopened by hover")
+  t.move_to(620.0, 380.0)
+  t.frame(ms=80.0)
+  debug_assert(state.submenu_open(), "submenu stays open before close_delay_ms expires")
+  t.frame(ms=100.0)
+  debug_assert(!state.submenu_open(), "submenu closes after close_delay_ms outside both panels")
+
+  t.dispose()
+  sm_reset()
+}
+
+test "cascading submenu: WAI-ARIA keyboard navigation, double Escape, and hidden-focus Enter (press_by_now)" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(true))
+  set_dark(Some(false))
+
+  let open = signals::signal(true)
+  let picked = signals::signal("")
+  let checked = signals::signal(false)
+  let sub_checked = signals::signal(false)
+  let state = LiquidMenuState::new()
+
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(colors_for(false).paper).padding((24.0, 24.0, 24.0, 24.0))
+      liquid_menu_button_node(
+        root,
+        root,
+        fn() { open.get() },
+        fn(v) { open.set(v) },
+        fn() { "Actions" },
+        sm_entries(picked, checked, sub_checked),
+        state=state,
+      )
+      |> ignore
+    },
+    w=680.0,
+    h=420.0,
+    theme=fn() { ui_theme() },
+  )
+  t.frame(ms=16.0)
+  t.frame(ms=200.0)
+  debug_assert(open.get(), "main menu starts open")
+
+  // Navigate to More Tools (2nd item): Down -> New Window, Down -> More Tools.
+  t.press("Down")
+  t.frame(ms=16.0)
+  debug_assert(sm_focused_label(t) == "New Window", "first Down focuses New Window")
+  t.press("Down")
+  t.frame(ms=16.0)
+  debug_assert(sm_focused_label(t) == "More Tools", "second Down focuses More Tools")
+
+  // ArrowRight opens submenu and focuses its first enabled item.
+  t.press("Right")
+  t.frame(ms=16.0)
+  debug_assert(state.submenu_open(), "ArrowRight opens submenu")
+  debug_assert(sm_focused_label(t) == "Developer Tools", "ArrowRight moves focus to first submenu item")
+  assert_apple_ui(t, label="liquid_menu_node keyboard open")
+
+  // ArrowLeft closes submenu and returns focus to More Tools.
+  t.press("Left")
+  t.frame(ms=16.0)
+  debug_assert(!state.submenu_open(), "ArrowLeft closes submenu")
+  debug_assert(open.get(), "ArrowLeft keeps main menu open")
+  debug_assert(sm_focused_label(t) == "More Tools", "ArrowLeft returns focus to parent trigger")
+
+  // Enter on trigger opens submenu and focuses first submenu item.
+  t.press("Enter")
+  t.frame(ms=16.0)
+  debug_assert(state.submenu_open(), "Enter opens submenu")
+  debug_assert(sm_focused_label(t) == "Developer Tools", "Enter focuses first submenu item")
+
+  // First Escape closes ONLY the submenu and returns focus to parent trigger; second Escape closes main menu.
+  t.press("Escape")
+  t.frame(ms=16.0)
+  debug_assert(!state.submenu_open(), "first Escape closes submenu")
+  debug_assert(open.get(), "first Escape keeps main menu open")
+  debug_assert(sm_focused_label(t) == "More Tools", "first Escape returns focus to parent trigger")
+
+  t.press("Escape")
+  t.frame(ms=16.0)
+  t.frame(ms=ovl_morph_leave_ms + 100.0)
+  debug_assert(!open.get(), "second Escape closes main menu")
+
+  // Hidden focus + Enter (`press_by_now()`): reopen main menu, hover trigger (implicit hidden focus),
+  // press Enter immediately before open_delay_ms -> opens submenu and focuses first submenu item.
+  open.set(true)
+  t.frame(ms=16.0)
+  t.frame(ms=200.0)
+  let trig_r = sm_rect(t, "More Tools")
+  t.move_to(trig_r.0 + trig_r.2 * 0.5, trig_r.1 + trig_r.3 * 0.5)
+  t.frame(ms=16.0)
+  debug_assert(!state.submenu_open(), "hover alone has not elapsed open_delay_ms yet")
+  debug_assert(sm_focused_label(t) == "More Tools", "pointer_focus gives hidden focus to hovered submenu trigger")
+  t.press("Enter")
+  t.frame(ms=16.0)
+  debug_assert(state.submenu_open(), "Enter under hidden focus opens submenu immediately via press_by_now()")
+  debug_assert(sm_focused_label(t) == "Developer Tools", "Enter under hidden focus enters first submenu item")
+
+  t.dispose()
+  sm_reset()
+}
+
+test "cascading submenu: click callback, check toggle, disabled submenu, and sibling mutual exclusion" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(true))
+  set_dark(Some(true))
+
+  let open = signals::signal(true)
+  let picked = signals::signal("")
+  let checked = signals::signal(false)
+  let sub_checked = signals::signal(false)
+  let state = LiquidMenuState::new()
+
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(colors_for(true).paper).padding((24.0, 24.0, 24.0, 24.0))
+      liquid_menu_button_node(
+        root,
+        root,
+        fn() { open.get() },
+        fn(v) { open.set(v) },
+        fn() { "Actions" },
+        sm_entries(picked, checked, sub_checked, include_second_sub=true),
+        state=state,
+      )
+      |> ignore
+    },
+    w=680.0,
+    h=420.0,
+    theme=fn() { ui_theme() },
+  )
+  t.frame(ms=16.0)
+  t.frame(ms=200.0)
+
+  // Open first submenu by tapping its trigger row, then toggle check item inside submenu.
+  t.tap_text("More Tools")
+  t.frame(ms=16.0)
+  debug_assert(state.open_submenu_label() == Some("More Tools"), "tapping More Tools opens submenu")
+  t.tap_text("Inspect Frames")
+  t.frame(ms=16.0)
+  debug_assert(sub_checked.get(), "submenu check item toggles checked state")
+  debug_assert(state.submenu_open() && open.get(), "toggling submenu check item keeps menus open")
+
+  // Opening second sibling submenu closes the first.
+  t.tap_text("Export")
+  t.frame(ms=16.0)
+  debug_assert(state.open_submenu_label() == Some("Export"), "second submenu becomes active")
+  debug_assert(t.find("Developer Tools") is None, "first submenu closed when sibling opened")
+  debug_assert(t.find("Export PDF") is Some(_), "second submenu items visible")
+
+  // Clicking an action item inside submenu fires callback and closes both submenu and main menu.
+  t.tap_text("Export PDF")
+  t.frame(ms=16.0)
+  t.frame(ms=ovl_morph_leave_ms + 100.0)
+  debug_assert(picked.get() == "pdf", "clicking submenu item fires on_select")
+  debug_assert(!open.get(), "clicking submenu item closes main menu")
+
+  // Existing item & check entry still work as before when reopened.
+  open.set(true)
+  t.frame(ms=16.0)
+  t.frame(ms=200.0)
+  t.tap_text("Show Bookmarks")
+  t.frame(ms=16.0)
+  debug_assert(checked.get() && open.get(), "parent check item toggles without closing menu")
+  t.tap_text("New Window")
+  t.frame(ms=16.0)
+  t.frame(ms=ovl_morph_leave_ms + 100.0)
+  debug_assert(picked.get() == "new-window" && !open.get(), "parent action item fires on_select and closes menu")
+
+  t.dispose()
+  sm_reset()
+
+  // Disabled submenu trigger never opens on tap or hover.
+  let open2 = signals::signal(true)
+  let state2 = LiquidMenuState::new()
+  let t2 = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(colors_for(false).paper).padding((24.0, 24.0, 24.0, 24.0))
+      liquid_menu_button_node(
+        root,
+        root,
+        fn() { open2.get() },
+        fn(v) { open2.set(v) },
+        fn() { "Actions" },
+        sm_entries(picked, checked, sub_checked, disable_sub=true),
+        state=state2,
+      )
+      |> ignore
+    },
+    w=680.0,
+    h=420.0,
+    theme=fn() { ui_theme() },
+  )
+  t2.frame(ms=16.0)
+  t2.frame(ms=200.0)
+  let dis_r = sm_rect(t2, "More Tools")
+  t2.move_to(dis_r.0 + dis_r.2 * 0.5, dis_r.1 + dis_r.3 * 0.5)
+  t2.frame(ms=250.0)
+  t2.tap_text("More Tools")
+  t2.frame(ms=16.0)
+  debug_assert(!state2.submenu_open(), "disabled submenu must not open on hover or tap")
+  t2.dispose()
+  sm_reset()
+}
+
+test "cascading submenu: dynamic row removal closes submenu, cleans sub_host and siblings" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(true))
+  set_dark(Some(false))
+
+  let show_more_tools = signals::signal(true)
+  let sub_a_open = signals::signal(false)
+  let sub_a_set_calls = signals::ref_new(0)
+  let picked = signals::signal("")
+  let state = LiquidMenuState::new()
+  let host_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(colors_for(false).paper).padding((24.0, 24.0, 24.0, 24.0))
+      let host = root.box(fn(_v : view::View) -> Unit { () })
+      host_ref.v = Some(host)
+      liquid_menu_panel_node(
+        root,
+        fn() {
+          let items : Array[LiquidMenuEntry] = [
+            LiquidMenuEntry::item(label="New Window", on_select=fn() { picked.set("new") }),
+          ]
+          if show_more_tools.get() {
+            items.push(
+              LiquidMenuEntry::submenu(
+                label="More Tools",
+                open=fn() { sub_a_open.get() },
+                set_open=fn(v) {
+                  sub_a_set_calls.v += 1
+                  sub_a_open.set(v)
+                },
+                entries=fn() {
+                  [
+                    LiquidMenuEntry::item(
+                      label="Developer Tools",
+                      on_select=fn() { picked.set("devtools") },
+                    ),
+                  ]
+                },
+              ),
+            )
+          }
+          items.push(
+            LiquidMenuEntry::submenu(
+              label="Export",
+              entries=fn() {
+                [
+                  LiquidMenuEntry::item(
+                    label="Export PDF",
+                    on_select=fn() { picked.set("pdf") },
+                  ),
+                ]
+              },
+            ),
+          )
+          items
+        },
+        fn() { () },
+        submenu_host=host,
+        state=state,
+      )
+      |> ignore
+    },
+    w=680.0,
+    h=420.0,
+    theme=fn() { ui_theme() },
+  )
+  t.frame(ms=16.0)
+  t.frame(ms=200.0)
+
+  let host = match host_ref.v {
+    Some(h) => h
+    None => {
+      debug_assert(false, "host box must be mounted")
+      return
+    }
+  }
+  debug_assert(host.kids().length() == 2, "two submenu rows mount two scoped host slots")
+
+  // Open "More Tools" submenu
+  t.tap_text("More Tools")
+  t.frame(ms=16.0)
+  debug_assert(sub_a_open.get(), "More Tools submenu opened")
+  debug_assert(state.submenu_open(), "state reports submenu open")
+  debug_assert(state.open_submenu_label() == Some("More Tools"), "state reports More Tools label")
+  debug_assert(t.find("Developer Tools") is Some(_), "submenu item visible while open")
+
+  // Dynamically remove "More Tools" row while its submenu is open
+  show_more_tools.set(false)
+  t.frame(ms=16.0)
+  debug_assert(!sub_a_open.get(), "removing open submenu row closes its submenu controller")
+  debug_assert(!state.submenu_open(), "state reports submenu closed after row removal")
+  debug_assert(state.open_submenu_label() == None, "state clears submenu label after row removal")
+  debug_assert(t.find("Developer Tools") is None, "removed row's submenu panel is gone from tree")
+  debug_assert(host.kids().length() == 1, "sub_host drops removed row's show slot with zero orphan leak")
+
+  // Verify dead sibling entry was pruned from siblings array:
+  // flip removed controller's external open signal back to true, then open sibling "Export"
+  sub_a_open.set(true)
+  let calls_before = sub_a_set_calls.v
+  t.tap_text("Export")
+  t.frame(ms=16.0)
+  debug_assert(state.open_submenu_label() == Some("Export"), "remaining sibling submenu opens cleanly")
+  debug_assert(t.find("Export PDF") is Some(_), "remaining sibling submenu content visible")
+  debug_assert(sub_a_set_calls.v == calls_before, "pruned sibling controller is never invoked again")
+
+  t.dispose()
+  sm_reset()
+}
+
+test "cascading submenu: 3-level nested submenu does not overwrite or clear outer state" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(true))
+  set_dark(Some(false))
+
+  let open = signals::signal(true)
+  let picked = signals::signal("")
+  let state = LiquidMenuState::new()
+
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(colors_for(false).paper).padding((24.0, 24.0, 24.0, 24.0))
+      liquid_menu_button_node(
+        root,
+        root,
+        fn() { open.get() },
+        fn(v) { open.set(v) },
+        fn() { "Actions" },
+        fn() {
+          [
+            LiquidMenuEntry::submenu(
+              label="More Tools",
+              entries=fn() {
+                [
+                  LiquidMenuEntry::item(label="Developer Tools", on_select=fn() { picked.set("devtools") }),
+                  LiquidMenuEntry::submenu(
+                    label="Advanced",
+                    entries=fn() {
+                      [
+                        LiquidMenuEntry::item(
+                          label="Deep Action",
+                          on_select=fn() { picked.set("deep") },
+                        ),
+                      ]
+                    },
+                  ),
+                ]
+              },
+            ),
+          ]
+        },
+        state=state,
+      )
+      |> ignore
+    },
+    w=860.0,
+    h=420.0,
+    theme=fn() { ui_theme() },
+  )
+  t.frame(ms=16.0)
+  t.frame(ms=200.0)
+
+  // Open level-2 submenu "More Tools" via keyboard so focus enters level-2
+  t.press("Down")
+  t.frame(ms=16.0)
+  debug_assert(sm_focused_label(t) == "More Tools", "focus lands on level-2 trigger")
+  t.press("Right")
+  t.frame(ms=16.0)
+  debug_assert(state.submenu_open(), "level-2 submenu open")
+  debug_assert(state.open_submenu_label() == Some("More Tools"), "level-2 label recorded")
+  debug_assert(t.find("Advanced") is Some(_), "level-3 trigger visible inside level-2")
+
+  // Navigate to "Advanced" and open level-3 submenu via Right so focus enters level-3
+  t.press("Down")
+  t.frame(ms=16.0)
+  debug_assert(sm_focused_label(t) == "Advanced", "focus lands on level-3 trigger")
+  t.press("Right")
+  t.frame(ms=16.0)
+  debug_assert(t.find("Deep Action") is Some(_), "level-3 item visible")
+  debug_assert(sm_focused_label(t) == "Deep Action", "focus enters level-3 first item")
+  debug_assert(state.submenu_open(), "outer state stays open while level-3 is open")
+  debug_assert(state.open_submenu_label() == Some("More Tools"), "level-3 does not overwrite outer submenu label")
+
+  // Close level-3 via Escape; level-2 and outer state must remain intact
+  t.press("Escape")
+  t.frame(ms=16.0)
+  debug_assert(t.find("Deep Action") is None, "Escape closes level-3 submenu")
+  debug_assert(t.find("Advanced") is Some(_), "level-2 submenu stays open after closing level-3")
+  debug_assert(sm_focused_label(t) == "Advanced", "Escape from level-3 returns focus to Advanced trigger")
+  debug_assert(state.submenu_open(), "closing level-3 does not clear level-2 submenu_node")
+  debug_assert(state.open_submenu_label() == Some("More Tools"), "closing level-3 preserves level-2 label")
+  debug_assert(state.submenu_bounds() is Some(_), "level-2 submenu_bounds remains valid")
+
+  t.dispose()
+  sm_reset()
+}
+
+test "cascading submenu: pill trigger morph (chevron=true, reduced_motion=false) has zero clipping and zero nested glass" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(false))
+  set_dark(Some(false))
+
+  let open = signals::signal(false)
+  let picked = signals::signal("")
+  let checked = signals::signal(false)
+  let sub_checked = signals::signal(false)
+  let state = LiquidMenuState::new()
+  let trig_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(colors_for(false).paper).padding((24.0, 24.0, 24.0, 24.0))
+      let btn = liquid_menu_button_node(
+        root,
+        root,
+        fn() { open.get() },
+        fn(v) { open.set(v) },
+        fn() { "Actions" },
+        sm_entries(picked, checked, sub_checked),
+        chevron=true,
+        state=state,
+      )
+      trig_ref.v = Some(btn)
+    },
+    w=680.0,
+    h=420.0,
+    theme=fn() { ui_theme() },
+  )
+  t.frame(ms=16.0)
+  t.frame(ms=200.0)
+
+  // Verify the button actually carries the pill-trigger morph scope.
+  let btn = match trig_ref.v {
+    Some(b) => b
+    None => {
+      debug_assert(false, "pill trigger mounted")
+      return
+    }
+  }
+  debug_assert(btn.lent(liquid_pill_trigger_lent) is Some(_), "chevron=true button takes pill_host morph branch")
+
+  // Open via pill trigger under normal motion and let morph settle.
+  t.tap_text("Actions")
+  let mut step = 0
+  while step < 30 {
+    t.frame(ms=16.0)
+    step += 1
+  }
+  debug_assert(open.get(), "pill menu opened under normal motion")
+  debug_assert(t.find("More Tools") is Some(_), "submenu trigger visible inside morphed menu")
+
+  // Open submenu from morphed pill menu: verify outer overlay `v` is unclipped and submenu is a sibling.
+  t.tap_text("More Tools")
+  t.frame(ms=16.0)
+  t.frame(ms=64.0)
+  debug_assert(state.submenu_open(), "submenu opened from pill-morphed menu")
+  debug_assert(t.find("Developer Tools") is Some(_), "submenu items not clipped by pill shell")
+  assert_no_nested_glass(t, label="submenu-pill-morph-no-nested-glass")
+  assert_apple_ui(t, label="submenu-pill-morph-apple-ui")
+
+  // Click submenu item: must fire callback and close root menu without premature dismiss.
+  t.tap_text("Developer Tools")
+  let mut close_step = 0
+  while close_step < 30 {
+    t.frame(ms=16.0)
+    close_step += 1
+  }
+  debug_assert(picked.get() == "devtools", "clicking submenu item inside pill-morphed menu fires on_select")
+  debug_assert(!open.get(), "clicking submenu item closes pill-morphed root menu")
+
+  // Reopen, open submenu, then click outside both panels to dismiss cleanly.
+  t.tap_text("Actions")
+  let mut s2 = 0
+  while s2 < 30 {
+    t.frame(ms=16.0)
+    s2 += 1
+  }
+  t.tap_text("More Tools")
+  t.frame(ms=16.0)
+  debug_assert(state.submenu_open(), "submenu reopened before outside dismiss")
+  t.tap(640.0, 390.0)
+  t.frame(ms=32.0)
+  debug_assert(!open.get(), "outside tap closes pill-morphed root menu")
+  debug_assert(!state.submenu_open(), "outside tap closes submenu immediately on leaving")
+
+  // Interrupt leaving mid-close (leave reversal) -> menu reopens cleanly with submenu closed.
+  open.set(true)
+  let mut s3 = 0
+  while s3 < 20 {
+    t.frame(ms=16.0)
+    s3 += 1
+  }
+  debug_assert(open.get() && !state.submenu_open(), "leave reversal restores pill menu cleanly without stale submenu")
+  t.dispose()
+
+  // Control: normal button (`chevron=false`, non-pill branch) under normal motion also works cleanly.
+  let open_ctl = signals::signal(false)
+  let state_ctl = LiquidMenuState::new()
+  let t_ctl = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(colors_for(false).paper).padding((24.0, 24.0, 24.0, 24.0))
+      liquid_menu_button_node(
+        root,
+        root,
+        fn() { open_ctl.get() },
+        fn(v) { open_ctl.set(v) },
+        fn() { "Plain" },
+        sm_entries(picked, checked, sub_checked),
+        chevron=false,
+        state=state_ctl,
+      )
+      |> ignore
+    },
+    w=680.0,
+    h=420.0,
+    theme=fn() { ui_theme() },
+  )
+  t_ctl.frame(ms=16.0)
+  t_ctl.frame(ms=200.0)
+  t_ctl.tap_text("Plain")
+  let mut sc = 0
+  while sc < 20 {
+    t_ctl.frame(ms=16.0)
+    sc += 1
+  }
+  t_ctl.tap_text("More Tools")
+  t_ctl.frame(ms=16.0)
+  debug_assert(state_ctl.submenu_open() && t_ctl.find("Developer Tools") is Some(_), "plain button submenu works")
+  assert_no_nested_glass(t_ctl, label="submenu-plain-morph-no-nested-glass")
+  t_ctl.dispose()
+  sm_reset()
+}
+
+test "cascading submenu: narrow 390pt viewport and 3-level flip-back avoid glass overlap" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(true))
+  set_dark(Some(false))
+
+  // Case 1: 390pt narrow mobile viewport falls back vertically without glass overlap.
+  let open_narrow = signals::signal(true)
+  let picked = signals::signal("")
+  let checked = signals::signal(false)
+  let sub_checked = signals::signal(false)
+  let state_narrow = LiquidMenuState::new()
+
+  let t1 = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(colors_for(false).paper).padding((16.0, 24.0, 16.0, 24.0))
+      liquid_menu_button_node(
+        root,
+        root,
+        fn() { open_narrow.get() },
+        fn(v) { open_narrow.set(v) },
+        fn() { "Actions" },
+        sm_entries(picked, checked, sub_checked),
+        state=state_narrow,
+      )
+      |> ignore
+    },
+    w=390.0,
+    h=640.0,
+    theme=fn() { ui_theme() },
+  )
+  t1.frame(ms=16.0)
+  t1.frame(ms=200.0)
+  t1.tap_text("More Tools")
+  t1.frame(ms=16.0)
+  debug_assert(state_narrow.submenu_open(), "narrow viewport submenu opens")
+  debug_assert(t1.find("Developer Tools") is Some(_), "narrow viewport submenu item visible")
+  assert_no_nested_glass(t1, label="submenu-narrow-390-no-nested-glass")
+  assert_apple_ui(t1, label="submenu-narrow-390-apple-ui")
+  t1.dispose()
+
+  // Case 2: 3-level menu anchored near right edge where level-2 flips left and level-3 must not overlap level-1.
+  let open_deep = signals::signal(true)
+  let state_deep = LiquidMenuState::new()
+  let t2 = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(colors_for(false).paper).padding((16.0, 24.0, 16.0, 24.0))
+      root.box(fn(row : view::View) -> Unit {
+        row.row(true).fill().lies_along(view::Lies::End)
+        liquid_menu_button_node(
+          row,
+          root,
+          fn() { open_deep.get() },
+          fn(v) { open_deep.set(v) },
+          fn() { "Actions" },
+          fn() {
+            [
+              LiquidMenuEntry::submenu(
+                label="More Tools",
+                entries=fn() {
+                  [
+                    LiquidMenuEntry::item(label="Developer Tools", on_select=fn() { picked.set("devtools") }),
+                    LiquidMenuEntry::submenu(
+                      label="Advanced",
+                      entries=fn() {
+                        [
+                          LiquidMenuEntry::item(label="Deep Action", on_select=fn() { picked.set("deep") }),
+                        ]
+                      },
+                    ),
+                  ]
+                },
+              ),
+            ]
+          },
+          placement=headless::Placement::BelowEnd,
+          state=state_deep,
+        )
+        |> ignore
+      })
+      |> ignore
+    },
+    w=520.0,
+    h=520.0,
+    theme=fn() { ui_theme() },
+  )
+  t2.frame(ms=16.0)
+  t2.frame(ms=200.0)
+  t2.tap_text("More Tools")
+  t2.frame(ms=16.0)
+  debug_assert(state_deep.submenu_side() == Some(view::Side::Left), "level-2 flips left near right edge")
+  t2.tap_text("Advanced")
+  t2.frame(ms=16.0)
+  debug_assert(t2.find("Deep Action") is Some(_), "level-3 submenu opens without colliding into level-1")
+  assert_no_nested_glass(t2, label="submenu-3level-flipback-no-nested-glass")
+  assert_apple_ui(t2, label="submenu-3level-flipback-apple-ui")
+  t2.dispose()
+  sm_reset()
+}
+
+test "cascading submenu: hovering inside 3rd-level submenu >350ms keeps 2nd-level open and clicks item" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(true))
+  set_dark(Some(false))
+
+  let open = signals::signal(true)
+  let picked = signals::signal("")
+  let state = LiquidMenuState::new()
+
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(colors_for(false).paper).padding((24.0, 24.0, 24.0, 24.0))
+      liquid_menu_button_node(
+        root,
+        root,
+        fn() { open.get() },
+        fn(v) { open.set(v) },
+        fn() { "Actions" },
+        fn() {
+          [
+            LiquidMenuEntry::submenu(
+              label="More Tools",
+              entries=fn() {
+                [
+                  LiquidMenuEntry::item(label="Developer Tools", on_select=fn() { picked.set("devtools") }),
+                  LiquidMenuEntry::submenu(
+                    label="Advanced",
+                    entries=fn() {
+                      [
+                        LiquidMenuEntry::item(label="Deep Action", on_select=fn() { picked.set("deep") }),
+                      ]
+                    },
+                  ),
+                ]
+              },
+            ),
+          ]
+        },
+        state=state,
+      )
+      |> ignore
+    },
+    w=900.0,
+    h=420.0,
+    theme=fn() { ui_theme() },
+  )
+  t.frame(ms=16.0)
+  t.frame(ms=200.0)
+
+  // Hover level-2 trigger to open level-2 via pointer.
+  let r2 = sm_rect(t, "More Tools")
+  t.move_to(r2.0 + r2.2 * 0.5, r2.1 + r2.3 * 0.5)
+  t.frame(ms=220.0)
+  debug_assert(state.submenu_open() && t.find("Advanced") is Some(_), "level-2 opened by hover")
+
+  // Hover level-3 trigger inside level-2 to open level-3 via pointer.
+  let r3 = sm_rect(t, "Advanced")
+  t.move_to(r3.0 + r3.2 * 0.5, r3.1 + r3.3 * 0.5)
+  t.frame(ms=220.0)
+  debug_assert(t.find("Deep Action") is Some(_), "level-3 opened by hover")
+
+  // Move pointer into level-3 item and linger >350ms (well past 150ms close_delay & 300ms corridor).
+  let rd = sm_rect(t, "Deep Action")
+  t.move_to(rd.0 + rd.2 * 0.5, rd.1 + rd.3 * 0.5)
+  t.frame(ms=100.0)
+  t.frame(ms=200.0)
+  t.frame(ms=200.0)
+  debug_assert(state.submenu_open(), "level-2 remains open while pointer hovers level-3 >350ms")
+  debug_assert(t.find("Deep Action") is Some(_), "level-3 remains visible after >350ms hover")
+
+  // Click the 3rd-level item.
+  t.tap_text("Deep Action")
+  t.frame(ms=16.0)
+  t.frame(ms=ovl_morph_leave_ms + 100.0)
+  debug_assert(picked.get() == "deep", "clicking 3rd-level item fires on_select")
+  debug_assert(!open.get(), "clicking 3rd-level item closes root menu")
+
+  t.dispose()
+  sm_reset()
+}
+
+test "cascading submenu: controlled open edge cases (disabled, dual external open, rejected setter, leave reopen)" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(true))
+  set_dark(Some(false))
+
+  // Case 1 & 2: Disabled + external open=true, and dual siblings externally set open=true simultaneously.
+  let dis_open = signals::signal(true)
+  let sub1_open = signals::signal(true)
+  let sub2_open = signals::signal(true)
+  let state = LiquidMenuState::new()
+
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(colors_for(false).paper).padding((24.0, 24.0, 24.0, 24.0))
+      liquid_menu_panel_node(
+        root,
+        fn() {
+          [
+            LiquidMenuEntry::submenu(
+              label="Disabled Sub",
+              disabled=true,
+              open=fn() { dis_open.get() },
+              set_open=fn(v) { dis_open.set(v) },
+              entries=fn() { [LiquidMenuEntry::item(label="Should Not Show", on_select=fn() { () })] },
+            ),
+            LiquidMenuEntry::submenu(
+              label="First Sub",
+              open=fn() { sub1_open.get() },
+              set_open=fn(v) { sub1_open.set(v) },
+              entries=fn() { [LiquidMenuEntry::item(label="First Item", on_select=fn() { () })] },
+            ),
+            LiquidMenuEntry::submenu(
+              label="Second Sub",
+              open=fn() { sub2_open.get() },
+              set_open=fn(v) { sub2_open.set(v) },
+              entries=fn() { [LiquidMenuEntry::item(label="Second Item", on_select=fn() { () })] },
+            ),
+          ]
+        },
+        fn() { () },
+        state=state,
+      )
+      |> ignore
+    },
+    w=680.0,
+    h=420.0,
+    theme=fn() { ui_theme() },
+  )
+  t.frame(ms=16.0)
+  debug_assert(t.find("Should Not Show") is None, "disabled submenu never renders even when external open=true")
+  debug_assert(state.open_submenu_label() == Some("First Sub"), "dual external open selects strictly one active sibling")
+  debug_assert(t.find("First Item") is Some(_) && t.find("Second Item") is None, "only one submenu panel mounted at a time")
+  assert_no_nested_glass(t, label="submenu-dual-external-open-single-panel")
+
+  // Closing First Sub seamlessly switches to Second Sub which is still externally open.
+  sub1_open.set(false)
+  t.frame(ms=16.0)
+  debug_assert(state.open_submenu_label() == Some("Second Sub"), "closing active sibling switches to remaining open sibling")
+  debug_assert(t.find("Second Item") is Some(_) && t.find("First Item") is None, "second sibling panel mounts seamlessly")
+
+  // Closing Second Sub leaves no open submenu even though Disabled Sub still has open=true.
+  sub2_open.set(false)
+  t.frame(ms=16.0)
+  debug_assert(!state.submenu_open(), "no submenu open when only disabled row has external open=true")
+  debug_assert(state.open_submenu_label() == None, "submenu label cleared when only disabled row has open=true")
+  t.dispose()
+
+  // Case 3: Controlled setter refuses write.
+  let state_rej = LiquidMenuState::new()
+  let t_rej = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(colors_for(false).paper).padding((24.0, 24.0, 24.0, 24.0))
+      liquid_menu_panel_node(
+        root,
+        fn() {
+          [
+            LiquidMenuEntry::submenu(
+              label="Locked Sub",
+              open=fn() { false },
+              set_open=fn(_v) { () },
+              entries=fn() { [LiquidMenuEntry::item(label="Locked Item", on_select=fn() { () })] },
+            ),
+          ]
+        },
+        fn() { () },
+        state=state_rej,
+      )
+      |> ignore
+    },
+    w=680.0,
+    h=420.0,
+    theme=fn() { ui_theme() },
+  )
+  t_rej.frame(ms=16.0)
+  t_rej.tap_text("Locked Sub")
+  t_rej.frame(ms=16.0)
+  debug_assert(!state_rej.submenu_open(), "rejected set_open must not optimistically mark submenu open")
+  debug_assert(state_rej.open_submenu_label() == None, "rejected set_open must not set submenu_label")
+  debug_assert(t_rej.find("Locked Item") is None, "rejected set_open mounts no submenu panel")
+  t_rej.dispose()
+
+  // Case 4: Root menu enters leaving and reopens mid-leave -> submenu is closed on leaving.
+  let root_open = signals::signal(true)
+  let state_leave = LiquidMenuState::new()
+  let picked = signals::signal("")
+  let checked = signals::signal(false)
+  let sub_checked = signals::signal(false)
+  let t_leave = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(colors_for(false).paper).padding((24.0, 24.0, 24.0, 24.0))
+      liquid_menu_button_node(
+        root,
+        root,
+        fn() { root_open.get() },
+        fn(v) { root_open.set(v) },
+        fn() { "Actions" },
+        sm_entries(picked, checked, sub_checked),
+        state=state_leave,
+      )
+      |> ignore
+    },
+    w=680.0,
+    h=420.0,
+    theme=fn() { ui_theme() },
+  )
+  t_leave.frame(ms=16.0)
+  t_leave.frame(ms=200.0)
+  t_leave.tap_text("More Tools")
+  t_leave.frame(ms=16.0)
+  debug_assert(state_leave.submenu_open(), "submenu open before root menu begins leaving")
+
+  // Start closing root menu, advance mid-leave, then reopen before leave completes.
+  root_open.set(false)
+  t_leave.frame(ms=32.0)
+  debug_assert(!state_leave.submenu_open(), "submenu closed as soon as root menu starts leaving")
+  root_open.set(true)
+  t_leave.frame(ms=32.0)
+  debug_assert(!state_leave.submenu_open(), "reopening root menu mid-leave does not resurrect stale open submenu")
+  debug_assert(t_leave.find("Developer Tools") is None, "stale submenu remains closed after mid-leave reopen")
+  t_leave.dispose()
+  sm_reset()
+}
+
+test "cascading submenu: dynamic row reuse updates entries, widths, callbacks, disabled, and repeated cycles" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(true))
+  set_dark(Some(false))
+
+  let gen = signals::signal(0)
+  let sub_open_v1 = signals::signal(false)
+  let sub_open_v2 = signals::signal(false)
+  let sub_disabled = signals::signal(false)
+  let picked = signals::signal("")
+  let state = LiquidMenuState::new()
+  let host_ref : signals::Ref[Option[view::View]] = ui::ref_new(None)
+
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(colors_for(false).paper).padding((24.0, 24.0, 24.0, 24.0))
+      let host = root.box(fn(_v : view::View) -> Unit { () })
+      host_ref.v = Some(host)
+      liquid_menu_panel_node(
+        root,
+        fn() {
+          let g = gen.get()
+          let dis = sub_disabled.get()
+          [
+            LiquidMenuEntry::submenu(
+              label="More Tools",
+              disabled=dis,
+              open=if g == 0 { fn() { sub_open_v1.get() } } else { fn() { sub_open_v2.get() } },
+              set_open=if g == 0 { fn(v) { sub_open_v1.set(v) } } else { fn(v) { sub_open_v2.set(v) } },
+              min_width=if g == 0 { 180.0 } else { 240.0 },
+              max_width=if g == 0 { 220.0 } else { 260.0 },
+              entries=fn() {
+                if g == 0 {
+                  [LiquidMenuEntry::item(label="Item V1", on_select=fn() { picked.set("v1") })]
+                } else {
+                  [LiquidMenuEntry::item(label="Item V2", on_select=fn() { picked.set("v2") })]
+                }
+              },
+            ),
+          ]
+        },
+        fn() { () },
+        submenu_host=host,
+        state=state,
+      )
+      |> ignore
+    },
+    w=720.0,
+    h=420.0,
+    theme=fn() { ui_theme() },
+  )
+  t.frame(ms=16.0)
+  t.tap_text("More Tools")
+  t.frame(ms=16.0)
+  debug_assert(sub_open_v1.get(), "v1 set_open called before row replacement")
+  debug_assert(t.find("Item V1") is Some(_), "v1 submenu item visible")
+  let w_v1 = match state.submenu_bounds() { Some((_, _, w, _)) => w; None => 0.0 }
+
+  // Replace same-labeled submenu row with new open/set_open, entries, and wider min_width.
+  sub_open_v2.set(true)
+  gen.set(1)
+  t.frame(ms=16.0)
+  debug_assert(t.find("Item V2") is Some(_) && t.find("Item V1") is None, "reused row refreshes submenu entries live")
+  let w_v2 = match state.submenu_bounds() { Some((_, _, w, _)) => w; None => 0.0 }
+  debug_assert(w_v2 >= 239.0 && w_v2 > w_v1, "reused row updates submenu min_width reactively")
+
+  // Disable reused row dynamically -> submenu closes immediately.
+  sub_disabled.set(true)
+  t.frame(ms=16.0)
+  debug_assert(!state.submenu_open() && t.find("Item V2") is None, "dynamically disabling reused row closes submenu")
+  sub_disabled.set(false)
+  sub_open_v2.set(false)
+  t.frame(ms=16.0)
+
+  // Repeated open/close cycles (20x) leave zero accumulated host slots.
+  let mut k = 0
+  while k < 20 {
+    sub_open_v2.set(true)
+    t.frame(ms=16.0)
+    sub_open_v2.set(false)
+    t.frame(ms=16.0)
+    k += 1
+  }
+  let host = match host_ref.v {
+    Some(h) => h
+    None => {
+      debug_assert(false, "host mounted")
+      return
+    }
+  }
+  debug_assert(host.kids().length() == 1, "repeated open/close cycles keep exactly one scoped slot on sub_host")
+  t.dispose()
+  sm_reset()
+}
+
+test "cascading submenu: ovl_menu_rows keys are collision-free for duplicate and '#'-suffixed labels" {
+  let rows = ovl_menu_rows([
+    LiquidMenuEntry::item(label="A", on_select=fn() { () }),
+    LiquidMenuEntry::item(label="A", on_select=fn() { () }),
+    LiquidMenuEntry::item(label="A#1", on_select=fn() { () }),
+  ])
+  debug_assert(rows.length() == 3, "three rows preserved")
+  debug_assert(rows[0].key != rows[1].key, "duplicate A labels get distinct keys")
+  debug_assert(rows[1].key != rows[2].key, "second A does not collide with literal A#1")
+  debug_assert(rows[0].key != rows[2].key, "first A does not collide with literal A#1")
+}
+
+test "cascading submenu: 390pt pre-open, wide-to-390pt resize, and 390x640 3-level tall vertical placement" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(true))
+  set_dark(Some(false))
+
+  // Case 1: 390pt viewport with submenu pre-opened (`open=true`) on initial mount.
+  let sub_open1 = signals::signal(true)
+  let state1 = LiquidMenuState::new()
+  let t1 = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(colors_for(false).paper).padding((16.0, 24.0, 16.0, 24.0))
+      liquid_menu_panel_node(
+        root,
+        fn() {
+          [
+            LiquidMenuEntry::item(label="New Window", on_select=fn() { () }),
+            LiquidMenuEntry::submenu(
+              label="More Tools",
+              open=fn() { sub_open1.get() },
+              set_open=fn(v) { sub_open1.set(v) },
+              entries=fn() {
+                [
+                  LiquidMenuEntry::item(label="Developer Tools", on_select=fn() { () }),
+                  LiquidMenuEntry::item(label="Task Manager", on_select=fn() { () }),
+                ]
+              },
+            ),
+          ]
+        },
+        fn() { () },
+        state=state1,
+      )
+      |> ignore
+    },
+    w=390.0,
+    h=640.0,
+    theme=fn() { ui_theme() },
+  )
+  t1.frame(ms=16.0)
+  t1.frame(ms=16.0)
+  debug_assert(state1.submenu_open() && t1.find("Developer Tools") is Some(_), "390pt pre-opened submenu visible")
+  assert_no_nested_glass(t1, label="submenu-390-preopen-no-nested-glass")
+  assert_apple_ui(t1, label="submenu-390-preopen-apple-ui")
+  t1.dispose()
+
+  // Case 2: Open on wide 680pt viewport (Side::Right), then shrink window to 390pt -> reflows vertically with zero overlap.
+  let sub_open2 = signals::signal(true)
+  let state2 = LiquidMenuState::new()
+  let t2 = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(colors_for(false).paper).padding((16.0, 24.0, 16.0, 24.0))
+      liquid_menu_panel_node(
+        root,
+        fn() {
+          [
+            LiquidMenuEntry::item(label="New Window", on_select=fn() { () }),
+            LiquidMenuEntry::submenu(
+              label="More Tools",
+              open=fn() { sub_open2.get() },
+              set_open=fn(v) { sub_open2.set(v) },
+              entries=fn() {
+                [
+                  LiquidMenuEntry::item(label="Developer Tools", on_select=fn() { () }),
+                  LiquidMenuEntry::item(label="Task Manager", on_select=fn() { () }),
+                ]
+              },
+            ),
+          ]
+        },
+        fn() { () },
+        state=state2,
+      )
+      |> ignore
+    },
+    w=680.0,
+    h=640.0,
+    theme=fn() { ui_theme() },
+  )
+  t2.frame(ms=16.0)
+  t2.frame(ms=16.0)
+  debug_assert(state2.submenu_side() == Some(view::Side::Right), "starts on Right in 680pt viewport")
+  t2.resize(390.0, 640.0)
+  t2.frame(ms=16.0)
+  t2.frame(ms=16.0)
+  assert_no_nested_glass(t2, label="submenu-resize-to-390-no-nested-glass")
+  assert_apple_ui(t2, label="submenu-resize-to-390-apple-ui")
+  t2.dispose()
+
+  // Case 3: 390x640 3-level tall submenu (L1 -> L2 -> tall L3) places vertically without overlapping L1 or L2.
+  let open3 = signals::signal(true)
+  let state3 = LiquidMenuState::new()
+  let t3 = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(colors_for(false).paper).padding((16.0, 16.0, 16.0, 16.0))
+      liquid_menu_button_node(
+        root,
+        root,
+        fn() { open3.get() },
+        fn(v) { open3.set(v) },
+        fn() { "Actions" },
+        fn() {
+          [
+            LiquidMenuEntry::item(label="Item One", on_select=fn() { () }),
+            LiquidMenuEntry::submenu(
+              label="More Tools",
+              min_width=150.0,
+              max_width=170.0,
+              entries=fn() {
+                [
+                  LiquidMenuEntry::item(label="Dev Tools", on_select=fn() { () }),
+                  LiquidMenuEntry::submenu(
+                    label="Advanced",
+                    min_width=150.0,
+                    max_width=170.0,
+                    entries=fn() {
+                      [
+                        LiquidMenuEntry::item(label="Deep 1", on_select=fn() { () }),
+                        LiquidMenuEntry::item(label="Deep 2", on_select=fn() { () }),
+                        LiquidMenuEntry::item(label="Deep 3", on_select=fn() { () }),
+                        LiquidMenuEntry::item(label="Deep 4", on_select=fn() { () }),
+                        LiquidMenuEntry::item(label="Deep 5", on_select=fn() { () }),
+                        LiquidMenuEntry::item(label="Deep 6", on_select=fn() { () }),
+                        LiquidMenuEntry::item(label="Deep 7", on_select=fn() { () }),
+                        LiquidMenuEntry::item(label="Deep 8", on_select=fn() { () }),
+                        LiquidMenuEntry::item(label="Deep 9", on_select=fn() { () }),
+                        LiquidMenuEntry::item(label="Deep 10", on_select=fn() { () }),
+                      ]
+                    },
+                  ),
+                ]
+              },
+            ),
+          ]
+        },
+        min_width=150.0,
+        max_width=170.0,
+        state=state3,
+      )
+      |> ignore
+    },
+    w=390.0,
+    h=640.0,
+    theme=fn() { ui_theme() },
+  )
+  t3.frame(ms=16.0)
+  t3.frame(ms=200.0)
+  t3.tap_text("More Tools")
+  t3.frame(ms=16.0)
+  t3.frame(ms=16.0)
+  t3.tap_text("Advanced")
+  t3.frame(ms=16.0)
+  t3.frame(ms=16.0)
+  debug_assert(t3.find("Deep 1") is Some(_), "3-level tall submenu mounted in 390x640 viewport")
+  assert_no_nested_glass(t3, label="submenu-390x640-3level-tall-no-nested-glass")
+  assert_apple_ui(t3, label="submenu-390x640-3level-tall-apple-ui")
+  t3.dispose()
+  sm_reset()
+}
+
+test "cascading submenu: 480pt viewport dynamic submenu with long content respects available width cap" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(true))
+  set_dark(Some(false))
+
+  let state = LiquidMenuState::new()
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(colors_for(false).paper).padding((16.0, 24.0, 16.0, 24.0))
+      liquid_menu_panel_node(
+        root,
+        fn() {
+          [
+            LiquidMenuEntry::submenu(
+              label="More Tools",
+              min_width=180.0,
+              max_width=340.0,
+              entries=fn() {
+                [
+                  LiquidMenuEntry::item(
+                    label="Extremely Long Submenu Action Label That Wants Wide Panel",
+                    on_select=fn() { () },
+                  ),
+                ]
+              },
+            ),
+          ]
+        },
+        fn() { () },
+        state=state,
+      )
+      |> ignore
+    },
+    w=480.0,
+    h=420.0,
+    theme=fn() { ui_theme() },
+  )
+  t.frame(ms=16.0)
+  t.tap_text("More Tools")
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  debug_assert(state.submenu_open(), "480pt dynamic submenu opened")
+  assert_no_nested_glass(t, label="submenu-480-long-content-no-nested-glass")
+  assert_apple_ui(t, label="submenu-480-long-content-apple-ui")
+  t.dispose()
+  sm_reset()
+}
+
+test "cascading submenu: uncontrolled disable then re-enable stays closed, and on_leaving calls rejected setter once" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(true))
+  set_dark(Some(false))
+
+  // Case 1: Uncontrolled submenu disabled while open, then re-enabled -> must NOT auto-reopen.
+  let sub_dis = signals::signal(false)
+  let state1 = LiquidMenuState::new()
+  let t1 = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(colors_for(false).paper).padding((24.0, 24.0, 24.0, 24.0))
+      liquid_menu_panel_node(
+        root,
+        fn() {
+          [
+            LiquidMenuEntry::submenu(
+              label="More Tools",
+              disabled=sub_dis.get(),
+              entries=fn() { [LiquidMenuEntry::item(label="Developer Tools", on_select=fn() { () })] },
+            ),
+          ]
+        },
+        fn() { () },
+        state=state1,
+      )
+      |> ignore
+    },
+    w=680.0,
+    h=420.0,
+    theme=fn() { ui_theme() },
+  )
+  t1.frame(ms=16.0)
+  t1.tap_text("More Tools")
+  t1.frame(ms=16.0)
+  debug_assert(state1.submenu_open(), "uncontrolled submenu opened")
+  sub_dis.set(true)
+  t1.frame(ms=16.0)
+  debug_assert(!state1.submenu_open(), "disabling closes uncontrolled submenu")
+  sub_dis.set(false)
+  t1.frame(ms=16.0)
+  debug_assert(!state1.submenu_open() && t1.find("Developer Tools") is None, "re-enabling does not auto-reopen submenu")
+  t1.dispose()
+
+  // Case 2: Controlled submenu whose setter refuses close -> root on_leaving calls set_open(false) strictly once.
+  let root_open = signals::signal(true)
+  let close_calls = signals::ref_new(0)
+  let state2 = LiquidMenuState::new()
+  let t2 = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(colors_for(false).paper).padding((24.0, 24.0, 24.0, 24.0))
+      liquid_menu_button_node(
+        root,
+        root,
+        fn() { root_open.get() },
+        fn(v) { root_open.set(v) },
+        fn() { "Actions" },
+        fn() {
+          [
+            LiquidMenuEntry::submenu(
+              label="Sticky Sub",
+              open=fn() { true },
+              set_open=fn(v) {
+                if !v {
+                  close_calls.v += 1
+                }
+              },
+              entries=fn() { [LiquidMenuEntry::item(label="Sticky Item", on_select=fn() { () })] },
+            ),
+          ]
+        },
+        state=state2,
+      )
+      |> ignore
+    },
+    w=680.0,
+    h=420.0,
+    theme=fn() { ui_theme() },
+  )
+  t2.frame(ms=16.0)
+  t2.frame(ms=200.0)
+  debug_assert(state2.submenu_open(), "sticky controlled submenu initially open")
+  let calls_before = close_calls.v
+  root_open.set(false)
+  t2.frame(ms=32.0)
+  debug_assert(close_calls.v - calls_before == 1, "on_leaving invokes rejected set_open(false) strictly once")
+  t2.dispose()
+  sm_reset()
+}
+
+test "cascading submenu: on_layout recomputes on parent widen, pure translate, and pre-open first layout" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(true))
+  set_dark(Some(false))
+
+  // Case 1: 480pt window, parent panel fixed at x=8, w=212 -> opens submenu on Right;
+  // dynamically widen parent to w=280 (submenu params unchanged) -> recomputes with 0 overlap.
+  let parent_w = signals::signal(212.0)
+  let state1 = LiquidMenuState::new()
+  let t1 = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(colors_for(false).paper)
+      root.box(fn(holder : view::View) -> Unit {
+        holder.padding((8.0, 24.0, 0.0, 0.0)).width(fn() { Some(parent_w.get() + 8.0) })
+        let p = liquid_menu_panel_node(
+          holder,
+          fn() {
+            [
+              LiquidMenuEntry::submenu(
+                label="More Tools",
+                min_width=180.0,
+                max_width=200.0,
+                entries=fn() { [LiquidMenuEntry::item(label="Developer Tools", on_select=fn() { () })] },
+              ),
+            ]
+          },
+          fn() { () },
+          min_width=212.0,
+          max_width=320.0,
+          submenu_host=root,
+          state=state1,
+        )
+        p.width(fn() { Some(parent_w.get()) }) |> ignore
+      })
+      |> ignore
+    },
+    w=480.0,
+    h=420.0,
+    theme=fn() { ui_theme() },
+  )
+  t1.frame(ms=16.0)
+  t1.tap_text("More Tools")
+  t1.frame(ms=16.0)
+  debug_assert(state1.submenu_open(), "submenu opened before parent widen")
+  debug_assert(state1.submenu_side() == Some(view::Side::Right), "submenu initially placed on Right at w=212")
+  parent_w.set(280.0)
+  t1.frame(ms=16.0)
+  match (state1.panel_bounds(), state1.submenu_bounds()) {
+    (Some((px, py, pw, ph)), Some((sx, sy, sw, sh))) => {
+      let overlap_x = px < sx + sw - 0.5 && px + pw > sx + 0.5
+      let overlap_y = py < sy + sh - 0.5 && py + ph > sy + 0.5
+      debug_assert(!(overlap_x && overlap_y), "widening parent to 280pt leaves 0 overlap with submenu")
+    }
+    _ => debug_assert(false, "both panel and submenu bounds present after parent widen")
+  }
+  assert_no_nested_glass(t1, label="submenu-parent-widen-no-nested-glass")
+  assert_apple_ui(t1, label="submenu-parent-widen-apple-ui")
+  t1.dispose()
+
+  // Case 2: Pure translation (same size, x moves from left to right) -> submenu flips side with 0 overlap.
+  let pad_left = signals::signal(16.0)
+  let state2 = LiquidMenuState::new()
+  let t2 = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(colors_for(false).paper)
+      root.box(fn(holder : view::View) -> Unit {
+        holder.padding(fn() { (pad_left.get(), 24.0, 0.0, 0.0) })
+        liquid_menu_panel_node(
+          holder,
+          fn() {
+            [
+              LiquidMenuEntry::submenu(
+                label="More Tools",
+                min_width=180.0,
+                max_width=200.0,
+                entries=fn() { [LiquidMenuEntry::item(label="Developer Tools", on_select=fn() { () })] },
+              ),
+            ]
+          },
+          fn() { () },
+          min_width=212.0,
+          max_width=212.0,
+          submenu_host=root,
+          state=state2,
+        )
+        |> ignore
+      })
+      |> ignore
+    },
+    w=520.0,
+    h=420.0,
+    theme=fn() { ui_theme() },
+  )
+  t2.frame(ms=16.0)
+  t2.tap_text("More Tools")
+  t2.frame(ms=16.0)
+  debug_assert(state2.submenu_side() == Some(view::Side::Right), "submenu starts on Right when parent is on left")
+  pad_left.set(290.0)
+  t2.frame(ms=16.0)
+  debug_assert(state2.submenu_side() == Some(view::Side::Left), "pure translate to right flips submenu to Left")
+  match (state2.panel_bounds(), state2.submenu_bounds()) {
+    (Some((px, py, pw, ph)), Some((sx, sy, sw, sh))) => {
+      let overlap_x = px < sx + sw - 0.5 && px + pw > sx + 0.5
+      let overlap_y = py < sy + sh - 0.5 && py + ph > sy + 0.5
+      debug_assert(!(overlap_x && overlap_y), "translated parent leaves 0 overlap with submenu")
+    }
+    _ => debug_assert(false, "both panel and submenu bounds present after translate")
+  }
+  assert_no_nested_glass(t2, label="submenu-pure-translate-no-nested-glass")
+  assert_apple_ui(t2, label="submenu-pure-translate-apple-ui")
+  t2.dispose()
+
+  // Case 3: Initial open=true pre-open on right edge automatically flips to Left on first layout pass.
+  let sub_open3 = signals::signal(true)
+  let state3 = LiquidMenuState::new()
+  let t3 = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(colors_for(false).paper).padding((290.0, 24.0, 16.0, 24.0))
+      liquid_menu_panel_node(
+        root,
+        fn() {
+          [
+            LiquidMenuEntry::submenu(
+              label="Pre-opened",
+              open=fn() { sub_open3.get() },
+              set_open=fn(v) { sub_open3.set(v) },
+              min_width=180.0,
+              max_width=200.0,
+              entries=fn() { [LiquidMenuEntry::item(label="Pre Item", on_select=fn() { () })] },
+            ),
+          ]
+        },
+        fn() { () },
+        min_width=212.0,
+        max_width=212.0,
+        submenu_host=root,
+        state=state3,
+      )
+      |> ignore
+    },
+    w=520.0,
+    h=420.0,
+    theme=fn() { ui_theme() },
+  )
+  t3.frame(ms=16.0)
+  debug_assert(state3.submenu_open(), "pre-opened submenu is open on first layout")
+  debug_assert(state3.submenu_side() == Some(view::Side::Left), "pre-opened submenu corrects side to Left on first layout")
+  assert_no_nested_glass(t3, label="submenu-preopen-first-layout-no-nested-glass")
+  assert_apple_ui(t3, label="submenu-preopen-first-layout-apple-ui")
+  t3.dispose()
+  sm_reset()
+}
+
+test "cascading submenu: constrained vertical submenu scrolls to last item, and zero-space uses InPanel drill-down" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(true))
+  set_dark(Some(false))
+
+  // Case 1: 390x640, default 212pt width, centered anchor (y=240, h~100), 10-item tall submenu.
+  // Keyboard navigation scrolls last item into view and activates it; wheel scroll + tap also activates it.
+  let picked_key = signals::signal("")
+  let state1 = LiquidMenuState::new()
+  let t1 = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(colors_for(false).paper).padding((16.0, 240.0, 16.0, 16.0))
+      liquid_menu_panel_node(
+        root,
+        fn() {
+          [
+            LiquidMenuEntry::item(label="Alpha", on_select=fn() { () }),
+            LiquidMenuEntry::submenu(
+              label="Tall Sub",
+              entries=fn() {
+                [
+                  LiquidMenuEntry::item(label="Row 1", on_select=fn() { picked_key.set("1") }),
+                  LiquidMenuEntry::item(label="Row 2", on_select=fn() { picked_key.set("2") }),
+                  LiquidMenuEntry::item(label="Row 3", on_select=fn() { picked_key.set("3") }),
+                  LiquidMenuEntry::item(label="Row 4", on_select=fn() { picked_key.set("4") }),
+                  LiquidMenuEntry::item(label="Row 5", on_select=fn() { picked_key.set("5") }),
+                  LiquidMenuEntry::item(label="Row 6", on_select=fn() { picked_key.set("6") }),
+                  LiquidMenuEntry::item(label="Row 7", on_select=fn() { picked_key.set("7") }),
+                  LiquidMenuEntry::item(label="Row 8", on_select=fn() { picked_key.set("8") }),
+                  LiquidMenuEntry::item(label="Row 9", on_select=fn() { picked_key.set("9") }),
+                  LiquidMenuEntry::item(label="Row 10", on_select=fn() { picked_key.set("10") }),
+                ]
+              },
+            ),
+            LiquidMenuEntry::item(label="Omega", on_select=fn() { () }),
+          ]
+        },
+        fn() { () },
+        submenu_host=root,
+        state=state1,
+      )
+      |> ignore
+    },
+    w=390.0,
+    h=640.0,
+    theme=fn() { ui_theme() },
+  )
+  t1.frame(ms=16.0)
+  t1.frame(ms=200.0)
+  let r_alpha = sm_rect(t1, "Alpha")
+  t1.move_to(r_alpha.0 + r_alpha.2 * 0.5, r_alpha.1 + r_alpha.3 * 0.5)
+  t1.frame(ms=16.0)
+  t1.press("Down")
+  t1.frame(ms=16.0)
+  debug_assert(sm_focused_label(t1) == "Tall Sub", "Down focuses Tall Sub")
+  t1.press("Right")
+  t1.frame(ms=16.0)
+  debug_assert(state1.submenu_open(), "tall submenu opened via keyboard in 390x640")
+  assert_no_nested_glass(t1, label="submenu-390x640-scroll-no-nested-glass")
+  assert_apple_ui(t1, label="submenu-390x640-scroll-apple-ui")
+  // Arrow Down 9 times from Row 1 to Row 10, then Enter.
+  let mut step = 0
+  while step < 9 {
+    t1.press("Down")
+    t1.frame(ms=16.0)
+    step += 1
+  }
+  t1.press("Enter")
+  t1.frame(ms=16.0)
+  debug_assert(picked_key.get() == "10", "keyboard navigation scrolls to and activates Row 10")
+
+  // Reopen, scroll to end, and tap Row 10 directly.
+  picked_key.set("")
+  t1.tap_text("Tall Sub")
+  t1.frame(ms=16.0)
+  debug_assert(state1.submenu_open(), "tall submenu reopened for scroll+tap")
+  t1.scroll_all_to_end() |> ignore
+  t1.frame(ms=16.0)
+  t1.tap_text("Row 10")
+  t1.frame(ms=16.0)
+  debug_assert(picked_key.get() == "10", "scrolling submenu allows tapping Row 10")
+  t1.dispose()
+
+  // Case 2: True 4-way zero space (Right=64<200, Left=64<200, Bottom<one_row_h, Top<one_row_h) ->
+  // uses InPanel drill-down inside single glass panel (0 stacked glass), item clickable, Back + Escape return to parent.
+  let picked_in = signals::signal("")
+  let state2 = LiquidMenuState::new()
+  let t2 = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(colors_for(false).paper).padding((80.0, 40.0, 80.0, 40.0))
+      liquid_menu_panel_node(
+        root,
+        fn() {
+          [
+            LiquidMenuEntry::item(label="Parent 1", on_select=fn() { () }),
+            LiquidMenuEntry::item(label="Parent 2", on_select=fn() { () }),
+            LiquidMenuEntry::submenu(
+              label="Drill Tools",
+              min_width=200.0,
+              max_width=220.0,
+              entries=fn() {
+                [
+                  LiquidMenuEntry::item(label="Inner Action", on_select=fn() { picked_in.set("inner") }),
+                  LiquidMenuEntry::item(label="Inner Second", on_select=fn() { picked_in.set("second") }),
+                ]
+              },
+            ),
+            LiquidMenuEntry::item(label="Parent 3", on_select=fn() { () }),
+            LiquidMenuEntry::item(label="Parent 4", on_select=fn() { () }),
+          ]
+        },
+        fn() { () },
+        min_width=220.0,
+        max_width=220.0,
+        submenu_host=root,
+        state=state2,
+      )
+      |> ignore
+    },
+    w=380.0,
+    h=240.0,
+    theme=fn() { ui_theme() },
+  )
+  t2.frame(ms=16.0)
+  t2.tap_text("Drill Tools")
+  t2.frame(ms=16.0)
+  debug_assert(state2.submenu_open(), "InPanel submenu opened in zero-space viewport")
+  debug_assert(state2.submenu_bounds() is None, "InPanel mode mounts no second floating glass panel")
+  debug_assert(t2.find("‹ Drill Tools") is Some(_), "InPanel mode shows back row")
+  debug_assert(t2.find("Inner Action") is Some(_), "InPanel mode shows submenu item")
+  assert_no_nested_glass(t2, label="submenu-inpanel-no-nested-glass")
+  assert_apple_ui(t2, label="submenu-inpanel-apple-ui")
+
+  // Tap back row -> returns to parent menu.
+  t2.tap_text("‹ Drill Tools")
+  t2.frame(ms=16.0)
+  debug_assert(!state2.submenu_open(), "tapping InPanel back row closes submenu")
+  debug_assert(t2.find("Parent 1") is Some(_), "parent items restored after tapping back row")
+
+  // Reopen via keyboard and press Escape -> returns to parent menu.
+  t2.tap_text("Drill Tools")
+  t2.frame(ms=16.0)
+  debug_assert(state2.submenu_open(), "InPanel submenu reopened before Escape")
+  t2.press("Escape")
+  t2.frame(ms=16.0)
+  debug_assert(!state2.submenu_open(), "Escape closes InPanel submenu and returns to parent")
+
+  // Reopen and click inner submenu item -> fires on_select.
+  t2.tap_text("Drill Tools")
+  t2.frame(ms=16.0)
+  t2.tap_text("Inner Action")
+  t2.frame(ms=16.0)
+  debug_assert(picked_in.get() == "inner", "InPanel submenu item click fires on_select")
+  t2.dispose()
+  sm_reset()
+}
+
+test "cascading submenu: InPanel bottom-aligned and centered panels stay stable without oscillation" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(true))
+  set_dark(Some(false))
+
+  // Case 1: Bottom-aligned 5-row parent (bottom=220 in 380x240) entering 1-item submenu.
+  let state_bot = LiquidMenuState::new()
+  let t_bot = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root
+      .fill()
+      .ground(colors_for(false).paper)
+      .lies_along(view::Lies::End)
+      .padding((80.0, 20.0, 80.0, 20.0))
+      liquid_menu_panel_node(
+        root,
+        fn() {
+          [
+            LiquidMenuEntry::item(label="Row 1", on_select=fn() { () }),
+            LiquidMenuEntry::item(label="Row 2", on_select=fn() { () }),
+            LiquidMenuEntry::submenu(
+              label="Solo Sub",
+              min_width=200.0,
+              max_width=220.0,
+              entries=fn() { [LiquidMenuEntry::item(label="Solo Item", on_select=fn() { () })] },
+            ),
+            LiquidMenuEntry::item(label="Row 3", on_select=fn() { () }),
+            LiquidMenuEntry::item(label="Row 4", on_select=fn() { () }),
+          ]
+        },
+        fn() { () },
+        min_width=220.0,
+        max_width=220.0,
+        submenu_host=root,
+        state=state_bot,
+      )
+      |> ignore
+    },
+    w=380.0,
+    h=240.0,
+    theme=fn() { ui_theme() },
+  )
+  t_bot.frame(ms=16.0)
+  t_bot.tap_text("Solo Sub")
+  let mut f1 = 0
+  while f1 < 5 {
+    t_bot.frame(ms=16.0)
+    debug_assert(state_bot.submenu_open(), "bottom-aligned panel stays in InPanel on frame \{f1}")
+    debug_assert(state_bot.submenu_bounds() is None, "bottom-aligned panel does not oscillate to floating on frame \{f1}")
+    debug_assert(t_bot.find("‹ Solo Sub") is Some(_) && t_bot.find("Solo Item") is Some(_), "bottom-aligned InPanel content stable on frame \{f1}")
+    f1 += 1
+  }
+  assert_no_nested_glass(t_bot, label="submenu-inpanel-bottom-no-nested-glass")
+  assert_apple_ui(t_bot, label="submenu-inpanel-bottom-apple-ui")
+  t_bot.dispose()
+
+  // Case 2: Vertically centered 5-row parent in 380x240 entering 1-item submenu.
+  let state_mid = LiquidMenuState::new()
+  let t_mid = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root
+      .fill()
+      .ground(colors_for(false).paper)
+      .lies_along(view::Lies::Middle)
+      .padding((80.0, 0.0, 80.0, 0.0))
+      liquid_menu_panel_node(
+        root,
+        fn() {
+          [
+            LiquidMenuEntry::item(label="Mid 1", on_select=fn() { () }),
+            LiquidMenuEntry::item(label="Mid 2", on_select=fn() { () }),
+            LiquidMenuEntry::submenu(
+              label="Mid Sub",
+              min_width=200.0,
+              max_width=220.0,
+              entries=fn() { [LiquidMenuEntry::item(label="Mid Solo", on_select=fn() { () })] },
+            ),
+            LiquidMenuEntry::item(label="Mid 3", on_select=fn() { () }),
+            LiquidMenuEntry::item(label="Mid 4", on_select=fn() { () }),
+          ]
+        },
+        fn() { () },
+        min_width=220.0,
+        max_width=220.0,
+        submenu_host=root,
+        state=state_mid,
+      )
+      |> ignore
+    },
+    w=380.0,
+    h=240.0,
+    theme=fn() { ui_theme() },
+  )
+  t_mid.frame(ms=16.0)
+  t_mid.tap_text("Mid Sub")
+  let mut f2 = 0
+  while f2 < 5 {
+    t_mid.frame(ms=16.0)
+    debug_assert(state_mid.submenu_open(), "centered panel stays in InPanel on frame \{f2}")
+    debug_assert(state_mid.submenu_bounds() is None, "centered panel does not oscillate to floating on frame \{f2}")
+    debug_assert(t_mid.find("‹ Mid Sub") is Some(_) && t_mid.find("Mid Solo") is Some(_), "centered InPanel content stable on frame \{f2}")
+    f2 += 1
+  }
+  assert_no_nested_glass(t_mid, label="submenu-inpanel-center-no-nested-glass")
+  assert_apple_ui(t_mid, label="submenu-inpanel-center-apple-ui")
+  t_mid.dispose()
+  sm_reset()
+}
+
+test "cascading submenu: InPanel tall 10-item list fits viewport with and without header and activates last item" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(true))
+  set_dark(Some(false))
+
+  // Test both without header (case 0) and with header (case 1) at y=40, vh=240.
+  let mut mode = 0
+  while mode < 2 {
+    let picked = signals::signal("")
+    let state = LiquidMenuState::new()
+    let hdr_text = if mode == 0 { "" } else { "Panel Title" }
+    let t = ui::Tester::tree(
+      fn(root : view::View) -> Unit {
+        root.fill().ground(colors_for(false).paper).padding((90.0, 40.0, 90.0, 12.0))
+        liquid_menu_panel_node(
+          root,
+          fn() {
+            [
+              LiquidMenuEntry::item(label="Top 1", on_select=fn() { () }),
+              LiquidMenuEntry::item(label="Top 2", on_select=fn() { () }),
+              LiquidMenuEntry::submenu(
+                label="Long InPanel",
+                min_width=200.0,
+                max_width=200.0,
+                entries=fn() {
+                  [
+                    LiquidMenuEntry::item(label="InPanel 1", on_select=fn() { picked.set("1") }),
+                    LiquidMenuEntry::item(label="InPanel 2", on_select=fn() { picked.set("2") }),
+                    LiquidMenuEntry::item(label="InPanel 3", on_select=fn() { picked.set("3") }),
+                    LiquidMenuEntry::item(label="InPanel 4", on_select=fn() { picked.set("4") }),
+                    LiquidMenuEntry::item(label="InPanel 5", on_select=fn() { picked.set("5") }),
+                    LiquidMenuEntry::item(label="InPanel 6", on_select=fn() { picked.set("6") }),
+                    LiquidMenuEntry::item(label="InPanel 7", on_select=fn() { picked.set("7") }),
+                    LiquidMenuEntry::item(label="InPanel 8", on_select=fn() { picked.set("8") }),
+                    LiquidMenuEntry::item(label="InPanel 9", on_select=fn() { picked.set("9") }),
+                    LiquidMenuEntry::item(label="InPanel 10", on_select=fn() { picked.set("10") }),
+                  ]
+                },
+              ),
+              LiquidMenuEntry::item(label="Top 3", on_select=fn() { () }),
+              LiquidMenuEntry::item(label="Top 4", on_select=fn() { () }),
+            ]
+          },
+          fn() { () },
+          header=fn() { hdr_text },
+          min_width=200.0,
+          max_width=200.0,
+          submenu_host=root,
+          state=state,
+        )
+        |> ignore
+      },
+      w=380.0,
+      h=240.0,
+      theme=fn() { ui_theme() },
+    )
+    t.frame(ms=16.0)
+    t.tap_text("Long InPanel")
+    t.frame(ms=16.0)
+    debug_assert(state.submenu_open() && state.submenu_bounds() is None, "tall list enters InPanel (mode=\{mode})")
+    match state.panel_bounds() {
+      Some((_, py, _, ph)) =>
+      debug_assert(py + ph <= 240.0 - ovl_float_pad + 0.5, "InPanel stays within viewport bottom (mode=\{mode})")
+      None => debug_assert(false, "panel_bounds present in InPanel")
+    }
+    assert_no_nested_glass(t, label="submenu-inpanel-tall-no-nested-glass")
+    assert_apple_ui(t, label="submenu-inpanel-tall-apple-ui")
+
+    // Scroll to end and click last item.
+    t.scroll_all_to_end() |> ignore
+    t.frame(ms=16.0)
+    let (_, iy, _, ih) = sm_rect(t, "InPanel 10")
+    debug_assert(iy + ih <= 240.0 - ovl_float_pad + 0.5, "last item scrolled completely inside viewport (mode=\{mode})")
+    t.tap_text("InPanel 10")
+    t.frame(ms=16.0)
+    debug_assert(picked.get() == "10", "tapping last InPanel item fires on_select (mode=\{mode})")
+
+    // Reopen via keyboard (Right), navigate Down to last item, and activate with Enter.
+    picked.set("")
+    let r_top = sm_rect(t, "Top 2")
+    t.move_to(r_top.0 + r_top.2 * 0.5, r_top.1 + r_top.3 * 0.5)
+    t.frame(ms=16.0)
+    t.press("Down")
+    t.frame(ms=16.0)
+    t.press("Right")
+    t.frame(ms=16.0)
+    // Move pointer clear of the menu so keyboard focus isn't pulled back by pointer_focus during scroll.
+    t.move_to(2.0, 2.0)
+    t.frame(ms=16.0)
+    // Navigate Down from first item to InPanel 10, verifying focus auto-scrolls it into view, then Enter.
+    let mut k = 0
+    while sm_focused_label(t) != "InPanel 10" && k < 12 {
+      t.press("Down")
+      t.frame(ms=16.0)
+      k += 1
+    }
+    debug_assert(sm_focused_label(t) == "InPanel 10", "keyboard Down reaches InPanel 10 (mode=\{mode}, got=\{sm_focused_label(t)})")
+    t.press("Enter")
+    t.frame(ms=16.0)
+    debug_assert(picked.get() == "10", "keyboard Down+Enter activates last InPanel item (mode=\{mode})")
+    t.dispose()
+    mode += 1
+  }
+  sm_reset()
+}
+
+test "cascading submenu: repeated InPanel enter/exit 10x does not accumulate leave callbacks on panel_anchor" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(true))
+  set_dark(Some(false))
+
+  let root_open = signals::signal(true)
+  let nested_close_calls = signals::ref_new(0)
+  let state = LiquidMenuState::new()
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(colors_for(false).paper).padding((80.0, 40.0, 80.0, 40.0))
+      root.show(
+        fn() { root_open.get() },
+        fn(slot : view::View) -> Unit {
+          liquid_menu_panel_node(
+            slot,
+            fn() {
+              [
+                LiquidMenuEntry::item(label="P1", on_select=fn() { () }),
+                LiquidMenuEntry::item(label="P2", on_select=fn() { () }),
+                LiquidMenuEntry::submenu(
+                  label="Loop Sub",
+                  min_width=200.0,
+                  max_width=220.0,
+                  entries=fn() {
+                    [
+                      LiquidMenuEntry::submenu(
+                        label="Inner Sub",
+                        open=fn() { false },
+                        set_open=fn(v) {
+                          if !v {
+                            nested_close_calls.v += 1
+                          }
+                        },
+                        entries=fn() { [LiquidMenuEntry::item(label="Leaf", on_select=fn() { () })] },
+                      ),
+                    ]
+                  },
+                ),
+                LiquidMenuEntry::item(label="P3", on_select=fn() { () }),
+                LiquidMenuEntry::item(label="P4", on_select=fn() { () }),
+              ]
+            },
+            fn() { () },
+            min_width=220.0,
+            max_width=220.0,
+            submenu_host=root,
+            state=state,
+          )
+          |> ignore
+        },
+        leave=200.0,
+      )
+    },
+    w=380.0,
+    h=240.0,
+    theme=fn() { ui_theme() },
+  )
+  t.frame(ms=16.0)
+  let mut cycle = 0
+  while cycle < 10 {
+    t.tap_text("Loop Sub")
+    t.frame(ms=16.0)
+    debug_assert(state.submenu_open() && state.submenu_bounds() is None, "InPanel opened on cycle \{cycle}")
+    t.tap_text("‹ Loop Sub")
+    t.frame(ms=16.0)
+    debug_assert(!state.submenu_open(), "InPanel closed on cycle \{cycle}")
+    cycle += 1
+  }
+  let calls_before_leave = nested_close_calls.v
+  // Close root panel after exiting InPanel: no stale callbacks from the 10 closed drill-downs may fire.
+  root_open.set(false)
+  t.frame(ms=32.0)
+  debug_assert(nested_close_calls.v == calls_before_leave, "exited InPanel cycles leave zero stray leave callbacks on panel_anchor")
+  t.dispose()
+  sm_reset()
+}

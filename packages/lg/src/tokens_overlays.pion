@@ -457,6 +457,7 @@ let ovl_menu_sep_px : Double = 10.0
 let ovl_menu_sep_py : Double = 4.0
 let ovl_menu_icon_size : Double = 15.0
 let ovl_menu_check_w : Double = 15.0
+let ovl_submenu_gap : Double = 6.0
 
 let ovl_select_h : Double = 32.0
 let ovl_select_px : Double = 11.0

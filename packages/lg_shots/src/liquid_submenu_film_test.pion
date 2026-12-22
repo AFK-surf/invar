@@ -1,0 +1,128 @@
+// Offscreen GPU verification and optional 3x visual-review capture for cascading Liquid Glass submenus
+// (`lg::LiquidMenuEntry::submenu` + `lg::liquid_menu_panel_node`).
+// Set `INVAR_SUBMENU_SHOT_DIR=<dir>` when running `invar test --pkg lg_shots --filter "cascading submenu"`
+// to write all 6 3x PNG renders (light/dark x collapsed/right-expanded/left-flipped).
+
+import "hostapi"
+
+fn lsm_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("liquid_submenu_film_test: " + msg)
+  }
+}
+
+fn lsm_scene(root : view::View, dark : Bool, open_sub : Bool, flipped : Bool) -> Unit {
+  lg::set_dark(Some(dark))
+  ui::set_tree_theme(lg::ui_theme)
+  let checked = signals::signal(true)
+  let sub_checked = signals::signal(true)
+  let sub_open = signals::signal(open_sub)
+
+  let bg = if dark { ui::rgba(24, 26, 32, 255) } else { ui::rgba(238, 240, 246, 255) }
+  let accent_a = if dark { ui::rgba(62, 118, 188, 255) } else { ui::rgba(116, 178, 244, 255) }
+  let accent_b = if dark { ui::rgba(176, 96, 68, 255) } else { ui::rgba(242, 166, 118, 255) }
+  let accent_c = if dark { ui::rgba(72, 148, 118, 255) } else { ui::rgba(128, 206, 172, 255) }
+
+  root.fill().ground(bg) |> ignore
+  // Soft backdrop bands to demonstrate Liquid Glass blur and bevel refraction on both panels.
+  root.box(fn(b1 : view::View) -> Unit {
+    b1.over_at((Some(24.0), Some(72.0), None, None)).width(512.0).height(34.0).radius(14.0).ground(accent_a) |> ignore
+  })
+  |> ignore
+  root.box(fn(b2 : view::View) -> Unit {
+    b2.over_at((Some(56.0), Some(144.0), None, None)).width(448.0).height(32.0).radius(14.0).ground(accent_b) |> ignore
+  })
+  |> ignore
+  root.box(fn(b3 : view::View) -> Unit {
+    b3.over_at((Some(36.0), Some(212.0), None, None)).width(488.0).height(26.0).radius(12.0).ground(accent_c) |> ignore
+  })
+  |> ignore
+
+  let panel = lg::liquid_menu_panel_node(
+    root,
+    fn() {
+      [
+        lg::LiquidMenuEntry::item(label="New Window", shortcut="⌘N", on_select=fn() { () }),
+        lg::LiquidMenuEntry::submenu(
+          label="More Tools",
+          open=fn() { sub_open.get() },
+          set_open=fn(v) { sub_open.set(v) },
+          entries=fn() {
+            [
+              lg::LiquidMenuEntry::item(label="Developer Tools", shortcut="⌥⌘I", on_select=fn() { () }),
+              lg::LiquidMenuEntry::item(label="Task Manager", on_select=fn() { () }),
+              lg::LiquidMenuEntry::separator(),
+              lg::LiquidMenuEntry::check(
+                label="Inspect Frames",
+                checked=fn() { sub_checked.get() },
+                on_toggle=fn() { sub_checked.toggle() },
+              ),
+            ]
+          },
+        ),
+        lg::LiquidMenuEntry::check(
+          label="Show Bookmarks",
+          checked=fn() { checked.get() },
+          on_toggle=fn() { checked.toggle() },
+        ),
+        lg::LiquidMenuEntry::separator(),
+        lg::LiquidMenuEntry::item(label="Settings", shortcut="⌘,", on_select=fn() { () }),
+      ]
+    },
+    fn() { () },
+    submenu_host=root,
+  )
+  let panel_x = if flipped { 316.0 } else { 32.0 }
+  panel.over_at((Some(panel_x), Some(36.0), None, None)) |> ignore
+}
+
+test "film: cascading submenu renders light and dark collapsed, right-expanded, and left-flipped" {
+  if !film::is_supported() {
+    return
+  }
+  let shot_dir = hostapi::process_env("INVAR_SUBMENU_SHOT_DIR")
+  // Always verify a fast 1x GPU render of right-expanded dark mode in CI; emit all 6 3x PNGs when shot_dir is set.
+  if shot_dir == "" {
+    let png = film::picture_bytes(
+      fn(root) { lsm_scene(root, true, true, false) },
+      w=560.0,
+      h=280.0,
+      scale=1.0,
+      dark=true,
+      at=1000.0,
+      theme=lg::ui_theme,
+    )
+    match png {
+      Some(bytes) => lsm_check(bytes.length() > 1000, "expected non-empty PNG bytes")
+      None => lsm_check(false, "film::picture_bytes failed for cascading submenu")
+    }
+    lg::set_dark(None)
+    return
+  }
+
+  for dark in [false, true] {
+    let mode = if dark { "dark" } else { "light" }
+    for variant in 0..<3 {
+      let (vname, open_sub, flipped) = if variant == 0 {
+        ("collapsed", false, false)
+      } else if variant == 1 {
+        ("right", true, false)
+      } else {
+        ("left", true, true)
+      }
+      let out = "\{shot_dir}/submenu_\{mode}_\{vname}_3x.png"
+      let ok = film::picture(
+        fn(root) { lsm_scene(root, dark, open_sub, flipped) },
+        path=out,
+        w=560.0,
+        h=280.0,
+        scale=3.0,
+        dark=dark,
+        at=1000.0,
+        theme=lg::ui_theme,
+      )
+      lsm_check(ok, "film::picture failed for \{mode} \{vname}")
+    }
+  }
+  lg::set_dark(None)
+}
