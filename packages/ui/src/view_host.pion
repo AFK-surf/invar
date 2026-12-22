@@ -8144,7 +8144,14 @@ fn Ctx::view_ring_take_into(self : Ctx, buf : RingBuf, cid : view::NodeId, k : I
   buf.cell_x1.push(if k < n_own { inst_owners.cell_x1[k] } else { 1.0 })
   buf.tree_at.push(if k < n_own { inst_owners.tree_at[k] } else { -1 })
   buf.tree_gen.push(if k < n_own && inst_owners.tree_at[k] >= 0 { inst_owners.tree_gen[k] } else { 0 })
-  buf.marks.push(if k < n_own { inst_owners.mark[k] } else { 0 })
+  if k < n_own {
+    buf.marks.push(inst_owners.mark[k])
+    // The arrays can still hold the previous frame. Shift only the live suffix after this ring.
+    inst_owners.truncate(self.ninst)
+    inst_owners.remove_at(k)
+  } else {
+    buf.marks.push(0)
+  }
   buf.folds.push(fold)
   buf.alphas.push(ring_alpha)
   buf.froms.push(k)
@@ -8221,7 +8228,6 @@ fn Ctx::view_ring_take_into(self : Ctx, buf : RingBuf, cid : view::NodeId, k : I
       }
     }
   }
-  inst_owners.remove_at(k)
   self.ninst = n - 1
   self.shift_shape_tile_spans_remove(k)
 }

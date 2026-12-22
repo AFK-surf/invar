@@ -1,0 +1,77 @@
+import "view"
+
+/// Each ring is made and deferred before the next item. The previous frame's owners still occupy the arrays.
+/// Count the entries shifted by removing the ring, excluding any live instances after it.
+fn ring_owner_shifts(n : Int) -> Int {
+  let c = Ctx::new()
+  let buf = RingBuf::new()
+  let prev = inst_owners.on
+  inst_owners.on = true
+  inst_owners_clear()
+  push_clip_raw(0.0, 0.0, 200.0, 200.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+  inst_owners.pad_to(n * 2)
+  let mut shifts = 0
+  for i in 0..<n {
+    inst_owners.painting = i
+    c.emit_rect(0.0, 0.0, 80.0, 40.0, 0.0, 0x112233FFL, 0.0, 0L, 1.0)
+    inst_owners.painting = n + i
+    c.emit_rect(0.0, 0.0, 80.0, 40.0, 0.0, 0L, 2.0, 0x445566FFL, 1.0)
+    c.view_ring_take_into(buf, view::NodeId::{ at: i, gen: 1 }, c.ninst - 1)
+    shifts += inst_owners.len() - c.ninst
+  }
+  for i in 0..<n {
+    c.view_ring_pop_put(buf, [])
+  }
+  debug_assert(c.ninst == 2 * n && inst_owners.len() == 2 * n, "restored instance count")
+  for i in 0..<n {
+    debug_assert(inst_owners.owner[i] == i && inst_owners.owner[2 * n - 1 - i] == n + i, "owner at \{i}")
+  }
+  pop_clip()
+  inst_owners.on = prev
+  inst_owners_clear()
+  shifts
+}
+
+test "focus rings: taking the last instance shifts no previous-frame owners" {
+  let small = ring_owner_shifts(100)
+  let large = ring_owner_shifts(1000)
+  debug_assert(small == 0 && large == 0, "stale owners shifted for 100 and 1000 rings: \{small}, \{large}")
+}
+
+test "focus rings: removing a middle ring shifts live instances but drops the stale tail" {
+  let c = Ctx::new()
+  let buf = RingBuf::new()
+  let prev = inst_owners.on
+  inst_owners.on = true
+  inst_owners_clear()
+  push_clip_raw(0.0, 0.0, 200.0, 200.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+  inst_owners.pad_to(80)
+  for i in 0..<4 {
+    c.emit_rect(i.to_double(), 0.0, 80.0, 40.0, 0.0, 0L, 2.0, 0x445566FFL, 1.0)
+    inst_owners.set_entry(i, i, i.to_double(), i.to_double() + 0.5, 10 + i, 20 + i, 30 + i)
+  }
+  let saved = FixedArray::make(4 * inst_size, 0.0f)
+  c.inst.blit_to(saved, len=4 * inst_size)
+  let check = fn(order : Array[Int]) {
+    let n = order.length()
+    debug_assert(c.ninst == n && inst_owners.len() == n, "live count: \{n}, owner count: \{inst_owners.len()}")
+    debug_assert(inst_owners.cell_x0.length() == n && inst_owners.cell_x1.length() == n, "cells")
+    debug_assert(inst_owners.tree_at.length() == n && inst_owners.tree_gen.length() == n && inst_owners.mark.length() == n, "nodes")
+    for j in 0..<n {
+      let i = order[j]
+      debug_assert(inst_owners.owner[j] == i && inst_owners.mark[j] == 30 + i, "owner and mark")
+      debug_assert(inst_owners.cell_x0[j] == i.to_double() && inst_owners.cell_x1[j] == i.to_double() + 0.5, "cell bounds")
+      debug_assert(inst_owners.tree_at[j] == 10 + i && inst_owners.tree_gen[j] == 20 + i, "node")
+      for k in 0..<inst_size {
+        debug_assert(c.inst[j * inst_size + k] == saved[i * inst_size + k], "instance \{i} at \{j}, field \{k}")
+      }
+    }
+  }
+  c.view_ring_take_into(buf, view::NodeId::{ at: 11, gen: 21 }, 1)
+  check([0, 2, 3])
+  c.view_ring_pop_put(buf, [])
+  check([0, 2, 3, 1])
+  pop_clip()
+  inst_owners.on = prev
+  inst_owners_clear()
+}
