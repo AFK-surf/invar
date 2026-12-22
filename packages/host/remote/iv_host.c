@@ -321,11 +321,28 @@ iv_result iv_host_begin(iv_host *h, uint32_t slot, const iv_bounds *b, iv_frame 
   mb_text_set_scale(b->scale);
   uint32_t atlas = mb_host_atlas_generation();
   int full = h->replay || atlas != h->atlas;
-  begun = (iv_frame){.struct_size = sizeof(*f), .abi_version = h->abi_version, .capabilities = h->capabilities,
-    .surface = h->surface, .epoch = h->epoch, .generation = h->generation, .serial = h->serial + 1, .slot = slot,
-    .atlas_generation = atlas, .flags = full ? FULL : 0, .base_serial = full ? 0 : h->serial,
-    .ticket = mb_receipt_frame_ticket(&h->receipt), .width = e.pixels_w, .height = e.pixels_h, .scale = b->scale,
-    .origin_x = e.x, .origin_y = e.y, .logical_width = e.width, .logical_height = e.height};
+  // Populate `begun` field-by-field rather than via a large compound literal: MSVC 19.43 /O2 /std:c11
+  // can dead-store-eliminate `begun` when immediately followed by `*f = begun;`.
+  memset(&begun, 0, sizeof(begun));
+  begun.struct_size = sizeof(*f);
+  begun.abi_version = h->abi_version;
+  begun.capabilities = h->capabilities;
+  begun.surface = h->surface;
+  begun.epoch = h->epoch;
+  begun.generation = h->generation;
+  begun.serial = h->serial + 1;
+  begun.slot = slot;
+  begun.atlas_generation = atlas;
+  begun.flags = full ? FULL : 0;
+  begun.base_serial = full ? 0 : h->serial;
+  begun.ticket = mb_receipt_frame_ticket(&h->receipt);
+  begun.width = e.pixels_w;
+  begun.height = e.pixels_h;
+  begun.scale = b->scale;
+  begun.origin_x = e.x;
+  begun.origin_y = e.y;
+  begun.logical_width = e.width;
+  begun.logical_height = e.height;
   *f = begun;
   return IV_OK;
 }
