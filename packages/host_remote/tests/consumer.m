@@ -11,7 +11,62 @@ extern uint32_t iv_gpu_test_quota_stops(void);
 #endif
 
 enum { W = 384, H = 256 };
+#define IV_TEST_RESET_MAGIC 0x7fffffffU
+_Static_assert(IV_MAX_BYTES < IV_TEST_RESET_MAGIC, "reset magic must exceed IV_MAX_BYTES");
 static uint8_t packet[IV_MAX_BYTES], pixels[H][W][4], report_buf[IV_REPORT_MAX];
+
+static void parse_mode(const char *mode, int *v2gpu3d_noapi, int *v2gpu3d, int *v2mesh,
+                       int *v2import, int *v2layer, int *v2) {
+  *v2gpu3d_noapi = mode && strcmp(mode, "v2gpu3d_noapi") == 0;
+  *v2gpu3d = *v2gpu3d_noapi || (mode && strcmp(mode, "v2gpu3d") == 0);
+  *v2mesh = mode && strcmp(mode, "v2mesh") == 0;
+  *v2import = mode && strcmp(mode, "v2import") == 0;
+  *v2layer = *v2gpu3d || *v2mesh || (mode && strcmp(mode, "v2layer") == 0);
+  *v2 = *v2layer || *v2import || (mode && strcmp(mode, "v2") == 0);
+}
+
+static id<MTLTexture> make_target(id<MTLDevice> device, MTLTextureDescriptor *desc) {
+  desc.width = W;
+  desc.height = H;
+  id<MTLTexture> t = [device newTextureWithDescriptor:desc];
+  assert(t);
+  return t;
+}
+
+static id<MTLTexture> make_import_tex(id<MTLDevice> device, int v2import) {
+  if (!v2import) return nil;
+  MTLTextureDescriptor *idesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+      width:32 height:32 mipmapped:NO];
+  idesc.usage = MTLTextureUsageShaderRead;
+  id<MTLTexture> import_tex = [device newTextureWithDescriptor:idesc];
+  assert(import_tex);
+  uint8_t imp_px[32 * 32 * 4];
+  for (int p = 0; p < 32 * 32; ++p) {
+    imp_px[p * 4 + 0] = 0x33;
+    imp_px[p * 4 + 1] = 0xcc;
+    imp_px[p * 4 + 2] = 0x99;
+    imp_px[p * 4 + 3] = 0xff;
+  }
+  [import_tex replaceRegion:MTLRegionMake2D(0, 0, 32, 32) mipmapLevel:0 withBytes:imp_px bytesPerRow:32 * 4];
+  return import_tex;
+}
+
+static iv_gpu *open_gpu(id<MTLDevice> device, id<MTLCommandQueue> queue, uint64_t epoch, uint64_t gen,
+                        int v2gpu3d_noapi, int v2gpu3d, int v2mesh, int v2import, int v2layer, int v2) {
+  uint32_t caps = v2gpu3d ? (IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_GPU3D)
+                          : (v2mesh ? (IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH)
+                                    : (v2import ? (IV_CAP_SHADER | IV_CAP_IMPORT)
+                                                : (v2layer ? (IV_CAP_SHADER | IV_CAP_LAYER)
+                                                           : (v2 ? IV_CAP_SHADER : 0))));
+  iv_gpu_device d = {.struct_size = sizeof(d), .abi_version = v2 ? IV_WIRE_V2 : IV_WIRE_V1,
+    .capabilities = caps, .backend = IV_GPU_METAL,
+    .epoch = epoch, .native.metal = {(__bridge void *)device, (__bridge void *)queue},
+    .gpu3d_api = (v2gpu3d && !v2gpu3d_noapi) ? pion_gpu_host_api_v1() : NULL};
+  iv_gpu *gpu = NULL;
+  assert(iv_gpu_create(&d, &gpu) == IV_OK);
+  assert(iv_gpu_bind(gpu, 1, gen) == IV_OK);
+  return gpu;
+}
 
 static uint32_t rd32(const uint8_t *p) {
   return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
@@ -64,28 +119,14 @@ static void read_synced_region(id<MTLTexture> t, void *dst, NSUInteger bytes_per
 int main(int argc, char **argv) {
   @autoreleasepool {
     assert(argc == 3 || argc == 4);
-    int v2gpu3d_noapi = argc == 4 && strcmp(argv[3], "v2gpu3d_noapi") == 0;
-    int v2gpu3d = v2gpu3d_noapi || (argc == 4 && strcmp(argv[3], "v2gpu3d") == 0);
-    int v2mesh = argc == 4 && strcmp(argv[3], "v2mesh") == 0;
-    int v2import = argc == 4 && strcmp(argv[3], "v2import") == 0;
-    int v2layer = v2gpu3d || v2mesh || (argc == 4 && strcmp(argv[3], "v2layer") == 0);
-    int v2 = v2layer || v2import || (argc == 4 && strcmp(argv[3], "v2") == 0);
+    int v2gpu3d_noapi = 0, v2gpu3d = 0, v2mesh = 0, v2import = 0, v2layer = 0, v2 = 0;
+    parse_mode(argc == 4 ? argv[3] : NULL, &v2gpu3d_noapi, &v2gpu3d, &v2mesh, &v2import, &v2layer, &v2);
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     id<MTLCommandQueue> queue = [device newCommandQueue];
-    uint32_t caps = v2gpu3d ? (IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_GPU3D)
-                            : (v2mesh ? (IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH)
-                                      : (v2import ? (IV_CAP_SHADER | IV_CAP_IMPORT)
-                                                  : (v2layer ? (IV_CAP_SHADER | IV_CAP_LAYER)
-                                                             : (v2 ? IV_CAP_SHADER : 0))));
-    iv_gpu_device d = {.struct_size = sizeof(d), .abi_version = v2 ? IV_WIRE_V2 : IV_WIRE_V1,
-      .capabilities = caps, .backend = IV_GPU_METAL,
-      .epoch = strtoull(argv[1], NULL, 10), .native.metal = {(__bridge void *)device, (__bridge void *)queue},
-      .gpu3d_api = (v2gpu3d && !v2gpu3d_noapi) ? pion_gpu_host_api_v1() : NULL};
-    iv_gpu *gpu;
-    assert(iv_gpu_create(&d, &gpu) == IV_OK);
     uint64_t bound_gen[8] = {0};
     bound_gen[1] = strtoull(argv[2], NULL, 10);
-    assert(iv_gpu_bind(gpu, 1, bound_gen[1]) == IV_OK);
+    iv_gpu *gpu = open_gpu(device, queue, strtoull(argv[1], NULL, 10), bound_gen[1],
+                           v2gpu3d_noapi, v2gpu3d, v2mesh, v2import, v2layer, v2);
     MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
         width:W height:H mipmapped:NO];
 #pragma clang diagnostic push
@@ -97,26 +138,38 @@ int main(int argc, char **argv) {
 #endif
 #pragma clang diagnostic pop
     desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-    id<MTLTexture> target = [device newTextureWithDescriptor:desc];
-    id<MTLTexture> import_tex = nil;
-    if (v2import) {
-      MTLTextureDescriptor *idesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-          width:32 height:32 mipmapped:NO];
-      idesc.usage = MTLTextureUsageShaderRead;
-      import_tex = [device newTextureWithDescriptor:idesc];
-      assert(import_tex);
-      uint8_t imp_px[32 * 32 * 4];
-      for (int p = 0; p < 32 * 32; ++p) {
-        imp_px[p * 4 + 0] = 0x33;
-        imp_px[p * 4 + 1] = 0xcc;
-        imp_px[p * 4 + 2] = 0x99;
-        imp_px[p * 4 + 3] = 0xff;
-      }
-      [import_tex replaceRegion:MTLRegionMake2D(0, 0, 32, 32) mipmapLevel:0 withBytes:imp_px bytesPerRow:32 * 4];
-    }
+    id<MTLTexture> target = make_target(device, desc);
+    id<MTLTexture> import_tex = make_import_tex(device, v2import);
     uint32_t n;
     int after_drop = 0;
+    int ev_idx = 0;
     while (fread(&n, sizeof(n), 1, stdin)) @autoreleasepool {
+      if (n == IV_TEST_RESET_MAGIC) {
+        uint64_t new_epoch = 0, new_gen = 0;
+        uint32_t mode_len = 0;
+        char mode[32] = {0};
+        assert(fread(&new_epoch, sizeof(new_epoch), 1, stdin) == 1);
+        assert(fread(&new_gen, sizeof(new_gen), 1, stdin) == 1);
+        assert(fread(&mode_len, sizeof(mode_len), 1, stdin) == 1);
+        assert(mode_len > 0 && mode_len < sizeof(mode));
+        assert(fread(mode, 1, mode_len, stdin) == mode_len);
+        mode[mode_len] = '\0';
+        assert(iv_gpu_destroy(gpu) == IV_OK);
+        gpu = NULL;
+        memset(bound_gen, 0, sizeof(bound_gen));
+        after_drop = 0;
+        ev_idx = 0;
+        parse_mode(mode, &v2gpu3d_noapi, &v2gpu3d, &v2mesh, &v2import, &v2layer, &v2);
+        target = make_target(device, desc);
+        import_tex = make_import_tex(device, v2import);
+        bound_gen[1] = new_gen;
+        gpu = open_gpu(device, queue, new_epoch, new_gen,
+                       v2gpu3d_noapi, v2gpu3d, v2mesh, v2import, v2layer, v2);
+        uint8_t ack = 0xAA;
+        assert(fwrite(&ack, 1, 1, stdout) == 1);
+        fflush(stdout);
+        continue;
+      }
       int force_err = v2 && ((n & 0x80000000U) != 0);
       n &= 0x7fffffffU;
       assert(n <= sizeof(packet) && fread(packet, 1, n, stdin) == n);
@@ -198,7 +251,6 @@ int main(int argc, char **argv) {
       if (v2mesh) {
         const char *ev_dir = getenv("IV_MESH_EVIDENCE_DIR");
         if (ev_dir && ev_dir[0]) {
-          static int ev_idx = 0;
           char path[512];
           snprintf(path, sizeof(path), "%s/remote_frame_%02d.bgra", ev_dir, ev_idx++);
           FILE *fp = fopen(path, "wb");
