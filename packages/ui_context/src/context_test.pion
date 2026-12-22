@@ -75,3 +75,158 @@ test "ui_context: provide makes no owner for the node it provides on" {
   let with = uc_live_after(true)
   uc_assert(with == without, "provide_is on 8 boxes made no owners: \{with} nodes, \{without} without")
 }
+
+/// What a plain walk up finds, asked of nothing kept: the nearest provider's value, by hand.
+fn uc_walked(v : view::View, held : Array[(view::NodeId, Int)]) -> Int {
+  let mut cur : Option[view::View] = Some(v)
+  while cur is Some(node) {
+    for h in held {
+      if h.0 == node.id() {
+        return h.1
+      }
+    }
+    cur = node.context_parent()
+  }
+  0
+}
+
+test "ui_context: what a walk found is not kept past a provider made, a portal moved or a node let go" {
+  let ctx : Context[Int] = Context::new(fn() { 0 })
+  let at : signals::Ref[Array[view::View]] = signals::ref_new([])
+  let shown = signals::signal(true)
+  let t = view::Tree::new(fn(root : view::View) {
+    let a = root.box(fn(_) { () })
+    let b = root.box(fn(_) { () })
+    let over = root.box(fn(_) { () })
+    let deep = over.box(fn(_) { () })
+    at.v = [root, a, b, over, deep]
+    a.show(fn() { shown.get() }, fn(mid : view::View) {
+      at.v.push(mid)
+      at.v.push(mid.box(fn(_) { () }))
+    }, at_once=true)
+    |> ignore
+  })
+  t.frame(100.0, 100.0, now=0.0)
+  let (root, a, b, over) = (at.v[0], at.v[1], at.v[2], at.v[3])
+  let (deep, mid, leaf) = (at.v[4], at.v[5], at.v[6])
+  ctx.provide_is(a, 1)
+  uc_assert(ctx.untracked(leaf) == 1 && ctx.untracked(leaf) == 1, "from the one that holds it")
+  uc_assert(ctx.untracked(deep) == 0, "none on its way")
+  // One made between, after both were read; provided again in its place.
+  ctx.provide_is(mid, 2)
+  uc_assert(ctx.untracked(leaf) == 2, "one made nearer")
+  ctx.provide_is(mid, 3)
+  uc_assert(ctx.untracked(leaf) == 3, "provided again")
+  ctx.provide_is(root, 9)
+  uc_assert(ctx.untracked(deep) == 9 && ctx.untracked(leaf) == 3, "one made where none was found")
+  // Linked, linked to another, cleared, and what it is linked to let go.
+  ctx.provide_is(b, 5)
+  over.inherit_context_from(leaf) |> ignore
+  uc_assert(ctx.untracked(deep) == 3, "through a portal")
+  over.inherit_context_from(b) |> ignore
+  uc_assert(ctx.untracked(deep) == 5, "through another")
+  over.clear_context_origin()
+  uc_assert(ctx.untracked(deep) == 9, "link cleared")
+  over.inherit_context_from(leaf) |> ignore
+  uc_assert(ctx.untracked(deep) == 3, "linked again")
+  shown.set(false)
+  t.frame(100.0, 100.0, now=16.0)
+  uc_assert(!leaf.alive() && ctx.untracked(leaf) == 0, "let go")
+  uc_assert(ctx.untracked(deep) == 9, "what it was linked to let go")
+  // Other nodes made in the places of those let go, elsewhere.
+  for _ in 0..<4 {
+    let anew = b.box(fn(_) { () })
+    let under = anew.box(fn(_) { () })
+    uc_assert(ctx.untracked(under) == 5 && ctx.untracked(anew) == 5, "a node made in another's place")
+  }
+  t.dispose()
+  let left = ctx.debug_counts()
+  uc_assert(left.0 == 0 && left.1 == 0, "none left")
+}
+
+test "ui_context: what is kept is what a walk finds, whatever is made, provided and linked between" {
+  let ctx : Context[Int] = Context::new(fn() { 0 })
+  let t = view::Tree::new(fn(_) { () })
+  let nodes : Array[view::View] = [t.root()]
+  let held : Array[(view::NodeId, Int)] = []
+  let mut seed = 12345
+  let mut told = 0
+  for step in 0..<2000 {
+    seed = (seed * 1103 + 12289) % 1000003
+    let v = nodes[(seed / 7) % nodes.length()]
+    let w = nodes[(seed / 611) % nodes.length()]
+    match seed % 6 {
+      0 | 1 => nodes.push(v.box(fn(_) { () }))
+      2 => if step % 3 == 0 {
+        told = told + 1
+        ctx.provide_is(v, told)
+        let mut had = false
+        for i in 0..<held.length() {
+          if held[i].0 == v.id() {
+            held[i] = (v.id(), told)
+            had = true
+          }
+        }
+        if !had {
+          held.push((v.id(), told))
+        }
+      }
+      3 => v.inherit_context_from(w) |> ignore
+      _ => v.clear_context_origin()
+    }
+    for k in 0..<4 {
+      let r = nodes[(seed / (k + 1)) % nodes.length()]
+      uc_assert(ctx.untracked(r) == signals::untracked(fn() { uc_walked(r, held) }), "step \{step}")
+    }
+  }
+  uc_assert(nodes.length() > 300 && held.length() > 30, "\{nodes.length()} nodes, \{held.length()} providers")
+  t.dispose()
+}
+
+test "ui_context: a branch put by and held again reads what holds it then" {
+  let ctx : Context[Int] = Context::new(fn() { 0 })
+  let which = signals::signal(0)
+  let leaves : Array[view::View] = []
+  let t = view::Tree::new(fn(_) { () })
+  ctx.provide_is(t.root(), 7)
+  t.root().pick_kept(
+    fn() { which.get() },
+    fn(branch, _key) { leaves.push(branch.box(fn(_) { () })) },
+    keeps=true,
+    at_once=true,
+  )
+  |> ignore
+  t.frame(100.0, 100.0, now=0.0)
+  uc_assert(ctx.untracked(leaves[0]) == 7, "held")
+  which.set(1)
+  t.frame(100.0, 100.0, now=16.0)
+  uc_assert(leaves[0].alive() && ctx.untracked(leaves[0]) == 0, "put by, held by nothing")
+  which.set(0)
+  t.frame(100.0, 100.0, now=32.0)
+  uc_assert(ctx.untracked(leaves[0]) == 7, "held again")
+  t.dispose()
+}
+
+test "ui_context: a node made at the index of one let go reads what holds it, not what held that" {
+  let ctx : Context[Int] = Context::new(fn() { 0 })
+  let shown = signals::signal(true)
+  let was : Array[view::View] = []
+  let t = view::Tree::new(fn(_) { () })
+  let a = t.root().box(fn(_) { () })
+  let b = t.root().box(fn(_) { () })
+  ctx.provide_is(a, 1)
+  ctx.provide_is(b, 5)
+  a.show(fn() { shown.get() }, fn(v : view::View) { was.push(v.box(fn(_) { () })) }, at_once=true) |> ignore
+  t.frame(100.0, 100.0, now=0.0)
+  uc_assert(ctx.untracked(was[0]) == 1, "before")
+  shown.set(false)
+  t.frame(100.0, 100.0, now=16.0)
+  let mut again = false
+  for _ in 0..<8 {
+    let v = b.box(fn(_) { () })
+    again = again || v.id().at == was[0].id().at
+    uc_assert(ctx.untracked(v) == 5, "its own holder's")
+  }
+  uc_assert(again, "an index made again")
+  t.dispose()
+}

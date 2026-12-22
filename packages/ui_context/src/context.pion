@@ -28,6 +28,22 @@ struct ContextSlot[T] {
   memo : signals::Computed[T]
 }
 
+/// What a walk up from a node found: the first node, itself or holding it, that provides the context or has a portal
+/// origin (`stop`, at -1: none up to the top). Kept by the node's index, as long as `rev` holds (View::holders_rev: more as
+/// any node is let go, so an index is never read as another node's).
+val struct ContextNear {
+  rev : Int64
+  stop : view::NodeId
+}
+
+/// A context's providers in one tree, and what was found from each node reading it. A node kept has every node between
+/// it and its stop kept too, so a provider made on one not kept changes what was found from none.
+struct ContextTree[T] {
+  slots : collections::OrderedMap[view::NodeId, ContextSlot[T]]
+  near : Array[ContextNear]
+  mut provided : Int64
+}
+
 /// A statically typed, tree-scoped reactive context key.
 ///
 /// Typical usage in a style library or application:
@@ -44,7 +60,7 @@ pub struct Context[T] {
   priv default_fn : () -> T
   priv same : (T, T) -> Bool
   priv broadcast : Bool
-  priv by_tree : collections::OrderedMap[Int, collections::OrderedMap[view::NodeId, ContextSlot[T]]]
+  priv by_tree : collections::OrderedMap[Int, ContextTree[T]]
 }
 
 fn eval_live_ctx[T](v : view::Live[T]) -> T {
@@ -90,9 +106,9 @@ pub fn Context::provide[T](self : Context[T], v : view::View, value : view::Live
   }
   let tid = v.tree_id()
   let nid = v.id()
-  let slots = match self.by_tree.get(tid) {
+  let held = match self.by_tree.get(tid) {
     Some(existing) => {
-      match existing.get(nid) {
+      match existing.slots.get(nid) {
         Some(slot) => {
           slot.source.set(value)
           return
@@ -101,7 +117,7 @@ pub fn Context::provide[T](self : Context[T], v : view::View, value : view::Live
       }
     }
     None => {
-      let fresh : collections::OrderedMap[view::NodeId, ContextSlot[T]] = collections::OrderedMap::new()
+      let fresh : ContextTree[T] = ContextTree::{ slots: collections::OrderedMap::new(), near: [], provided: 0L }
       self.by_tree.set(tid, fresh)
       fresh
     }
@@ -117,13 +133,16 @@ pub fn Context::provide[T](self : Context[T], v : view::View, value : view::Live
   if self.broadcast {
     memo.set_broadcast(true)
   }
-  slots.set(nid, ContextSlot::{ source, memo })
+  if held.near_of(v) is Some(_) {
+    held.provided = held.provided + 1L
+  }
+  held.slots.set(nid, ContextSlot::{ source, memo })
   let _ = v.owns(fn() {
     memo.dispose()
     match self.by_tree.get(tid) {
       Some(s) => {
-        s.remove(nid)
-        if s.is_empty() {
+        s.slots.remove(nid)
+        if s.slots.is_empty() {
           self.by_tree.remove(tid)
         }
       }
@@ -142,42 +161,94 @@ pub fn Context::provide_by[T](self : Context[T], v : view::View, get : () -> T) 
   self.provide(v, view::Live::By(get))
 }
 
+/// What was found from `v`, where it still holds.
+fn ContextTree::near_of[T](self : ContextTree[T], v : view::View) -> Option[view::NodeId] {
+  let at = v.id().at
+  if at < self.near.length() {
+    let kept = self.near[at]
+    if kept.rev == v.holders_rev() + self.provided {
+      return Some(kept.stop)
+    }
+  }
+  None
+}
+
+/// The first node from `v` up (itself too) that provides this context or has a portal origin, the walk to it kept.
+fn ContextTree::stop_from[T](self : ContextTree[T], v : view::View) -> view::NodeId {
+  if self.near_of(v) is Some(stop) {
+    return stop
+  }
+  let links = v.has_context_origins()
+  let none = view::NodeId::{ at: -1, gen: 0 }
+  let mut stop = none
+  let mut cur : Option[view::View] = Some(v)
+  while cur is Some(node) {
+    match self.near_of(node) {
+      Some(found) => {
+        stop = found
+        break
+      }
+      None => ()
+    }
+    if self.slots.get(node.id()) is Some(_) || (links && node.has_context_origin()) {
+      stop = node.id()
+      break
+    }
+    cur = node.parent()
+  }
+  let rev = v.holders_rev() + self.provided
+  cur = Some(v)
+  while cur is Some(node) {
+    if self.near_of(node) is Some(_) {
+      break
+    }
+    let id = node.id()
+    while self.near.length() <= id.at {
+      self.near.push(ContextNear::{ rev: -1L, stop: none })
+    }
+    self.near[id.at] = ContextNear::{ rev, stop }
+    if id == stop {
+      break
+    }
+    cur = node.parent()
+  }
+  stop
+}
+
 /// Walk `v -> v.context_parent() -> ... -> root` (automatically bridging across `View::show_scoped` and
 /// `View::inherit_context_from` portals) and return the nearest provided value, or `None` if `v` is disposed
 /// or no logical ancestor provides this context.
 ///
 /// Reactive: subscribes to the matched provider's memoized `Computed[T]` (and any portal origin link crossed).
+/// What the walk finds is kept for each node on its way (`ContextTree`), so a theme read by every binding of a page
+/// is walked to once, not at each read.
 pub fn Context::try_get[T](self : Context[T], v : view::View) -> Option[T] {
   if !v.alive() {
     return None
   }
-  let tid = v.tree_id()
-  let slots = self.by_tree.get(tid)
-  let has_portals = v.has_context_origins()
-  if slots is None && !has_portals {
-    return None
-  }
-  let mut cur : Option[view::View] = Some(v)
-  if !has_portals {
-    let s = match slots {
-      Some(m) => m
-      None => return None
-    }
-    while cur is Some(node) {
-      match s.get(node.id()) {
-        Some(slot) => return Some(slot.memo.get())
-        None => cur = node.parent()
-      }
-    }
+  let held = self.by_tree.get(v.tree_id())
+  if held is None && !v.has_context_origins() {
     return None
   }
   let mut crossed_portal = false
-  while cur is Some(node) {
-    match slots {
-      Some(s) =>
-      match s.get(node.id()) {
-        Some(slot) => return Some(slot.memo.get())
-        None => ()
+  let mut cur : Option[view::View] = Some(v)
+  while cur is Some(from) {
+    let mut node = from
+    match held {
+      Some(tree) => {
+        // (past a portal each node is asked, one held elsewhere told to what reads through it)
+        let stop = if crossed_portal { from.id() } else { tree.stop_from(from) }
+        if stop.at < 0 {
+          return None
+        }
+        match tree.slots.get(stop) {
+          Some(slot) => return Some(slot.memo.get())
+          None => ()
+        }
+        match from.beside_id(stop) {
+          Some(there) => node = there
+          None => ()
+        }
       }
       None => ()
     }
@@ -214,8 +285,8 @@ pub fn Context::untracked[T](self : Context[T], v : view::View) -> T {
 /// Internal test helper: returns `(active_tree_count, total_active_slot_count)`.
 fn Context::debug_counts[T](self : Context[T]) -> (Int, Int) {
   let mut total = 0
-  self.by_tree.each(fn(_tid, slots) {
-    total = total + slots.length()
+  self.by_tree.each(fn(_tid, held) {
+    total = total + held.slots.length()
   })
   (self.by_tree.length(), total)
 }

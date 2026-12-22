@@ -1,0 +1,116 @@
+// A theme turned over: 3,000 bindings under one provider, about 20 nodes deep, each reading the same context, told and
+// worked out again at one flip (pionc bench, stripped from every other build). `told`: two flips each time round, there
+// and back, no frame between; `whole`: one, and its frame.
+
+import "signals"
+import "view"
+
+let flip_theme : Context[Int64] = Context::new(fn() { 0L }, same=fn(a, b) { a == b }, broadcast=true)
+
+fn flip_nest(at : view::View, depth : Int, f : (view::View) -> Unit) -> Unit {
+  let _ = at.box(fn(v : view::View) { if depth <= 1 { f(v) } else { flip_nest(v, depth - 1, f) } })
+}
+
+/// 150 runs of 17 nodes nested, 20 leaves in each, a ground read of the theme in each leaf; `link`: one more part, its
+/// context linked to the page, held beside them (none of the 3,000 reads through it); `only`: the page moves only for a cause (View::transitions_only).
+fn flip_tree(dark : signals::Signal[Bool], link : Bool, only : Bool) -> view::Tree {
+  let t = view::Tree::new(fn(root : view::View) {
+    let _ = root.width(view::Live::Is(Some(1440.0))).height(view::Live::Is(Some(900.0)))
+    let _ = root.box(fn(page : view::View) {
+      flip_theme.provide_by(page, fn() { if dark.get() { 0x101010ffL } else { 0xfafafaffL } })
+      if only {
+        let _ = page.transitions_only()
+      }
+      for _ in 0..<150 {
+        flip_nest(page, 17, fn(row : view::View) {
+          for _ in 0..<20 {
+            let _ = row.box(fn(leaf : view::View) {
+              let _ = leaf.width(view::Live::Is(Some(4.0))).height(view::Live::Is(Some(4.0)))
+              let _ = leaf.ground(view::Live::By(fn() { flip_theme.get(leaf) }))
+            })
+          }
+        })
+      }
+      if link {
+        let _ = root.box(fn(over : view::View) { let _ = over.inherit_context_from(page) })
+      }
+    })
+  })
+  t.frame(1440.0, 900.0, now=0.0)
+  t
+}
+
+bench "theme flip 3000 bindings 20 deep flat told" {
+  let dark = signals::signal(false)
+  let t = flip_tree(dark, false, false)
+  let mut now = 16.0
+  bench_loop {
+    dark.set(!dark.untracked())
+    dark.set(!dark.untracked())
+    black_box(now)
+  }
+  t.dispose()
+}
+
+bench "theme flip 3000 bindings 20 deep flat whole" {
+  let dark = signals::signal(false)
+  let t = flip_tree(dark, false, false)
+  let mut now = 16.0
+  bench_loop {
+    dark.set(!dark.untracked())
+    t.frame(1440.0, 900.0, now=now)
+    now = now + 16.0
+    black_box(now)
+  }
+  t.dispose()
+}
+
+bench "theme flip 3000 bindings 20 deep linked told" {
+  let dark = signals::signal(false)
+  let t = flip_tree(dark, true, false)
+  let mut now = 16.0
+  bench_loop {
+    dark.set(!dark.untracked())
+    dark.set(!dark.untracked())
+    black_box(now)
+  }
+  t.dispose()
+}
+
+bench "theme flip 3000 bindings 20 deep linked whole" {
+  let dark = signals::signal(false)
+  let t = flip_tree(dark, true, false)
+  let mut now = 16.0
+  bench_loop {
+    dark.set(!dark.untracked())
+    t.frame(1440.0, 900.0, now=now)
+    now = now + 16.0
+    black_box(now)
+  }
+  t.dispose()
+}
+
+bench "theme flip 3000 bindings 20 deep only told" {
+  let dark = signals::signal(false)
+  let t = flip_tree(dark, false, true)
+  let mut now = 16.0
+  bench_loop {
+    dark.set(!dark.untracked())
+    dark.set(!dark.untracked())
+    black_box(now)
+  }
+  t.dispose()
+}
+
+bench "theme flip 3000 bindings 20 deep only whole" {
+  let dark = signals::signal(false)
+  let t = flip_tree(dark, false, true)
+  let mut now = 16.0
+  bench_loop {
+    dark.set(!dark.untracked())
+    t.frame(1440.0, 900.0, now=now)
+    now = now + 16.0
+    black_box(now)
+  }
+  t.dispose()
+}
