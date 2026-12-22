@@ -6016,7 +6016,7 @@ fn Tree::bind_run_set(self : Tree, b : Bound, gen : Int, frame : BindRunFrame) -
     if n.look.extra_part.xform.turn != frame.turn {
       self.turns_only_bump()
     }
-  } else if self.words_paint_at == at && phase is Phase::Both {
+  } else if self.words_paint_at == at && phase is Phase::Both && self.words_keep_line(at) {
     self.words_repainted_at(at)
   } else {
     self.bound_marked(at, phase, moves_hits=b.moves_hits())
@@ -10539,12 +10539,26 @@ fn Tree::words_measure_of(self : Tree) -> flex::MeasureHook {
 }
 
 ///|
+/// Only a row that uses the first line needs it now. Otherwise let a later
+/// change of alignment ask for the new words when it needs them.
+fn Tree::words_keep_line(self : Tree, at : Int) -> Bool {
+  self.words_paint_at = -1
+  let n = self.nodes[at]
+  if !self.lined_up_by_first_line(at) {
+    n.flex.clear_first_line_metrics()
+    return true
+  }
+  // A paint-only change to runs keeps the same text and metrics.
+  if !n.look.extra_part.runs.is_empty() { return true }
+  let p = n.parent()
+  let parent = if p >= 0 { self.nodes[p].flex } else { n.flex }
+  n.flex.first_line_unchanged(parent.width, parent.height)
+}
+
+///|
 /// The box stays put. A later layout can ask for the first line through a cached
 /// wrapper, and pivots and floating notes can follow the ink inside the box.
 fn Tree::words_repainted_at(self : Tree, at : Int) -> Unit {
-  self.words_paint_at = -1
-  // Keep the measured box reusable. No layout follows to clear a dirty flag.
-  self.nodes[at].flex.clear_first_line_metrics()
   self.drawn_stale_from(at)
   // A piece can move inside the box. Re-read it after all bindings have run.
   if self.has_margin_items() || self.has_beside_piece() {
@@ -10570,8 +10584,7 @@ fn Tree::fixed_words(self : Tree, at : Int, n : Node) -> Bool {
   n.interact.motion.shorter.is_empty() && !n.interact.input.bit(input_cut_middle) &&
   !n.look.drawn_cut() && n.look.extra_part.runs.is_empty() &&
   (self.placed_words_n == 0 || self.placed_at(at, n.gen()) is None) &&
-  (!n.look.words_middle() || (!n.look.words_look.wrap && !n.look.words_breaks())) &&
-  !self.lined_up_by_first_line(at)
+  (!n.look.words_middle() || (!n.look.words_look.wrap && !n.look.words_breaks()))
 }
 
 fn apply_words(tree : Tree, at : Int, s : String) -> Unit {

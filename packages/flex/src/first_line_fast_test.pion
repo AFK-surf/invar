@@ -167,3 +167,56 @@ test "first_line_at single-leaf wrapper on pixel grid matches on_grid and skips 
   )
   fl_check(fast_hits < slow_hits, "grid=2 fast_hits=\{fast_hits} must be < slow_hits=\{slow_hits}")
 }
+
+test "first line: a dirty fixed child forgets both metrics" {
+  for reuse in [false, true] {
+    let a = Node::new()
+    let b = fl_frac_words_node(80.0, 12.0, 12.0)
+    for leaf in [a, b] {
+      leaf.style.set_width_pt(80.0)
+      leaf.style.set_height_pt(16.0)
+    }
+    let mut mid = 1.0
+    a.set_measure(fn(_, _, _, _) {
+      first_line_told(2.0 * mid, mid)
+      (80.0, 16.0)
+    })
+    let root = fl_row_of(.FirstLineCenter, [a, b])
+    compute(root, width=200.0, height=100.0, round=false)
+    fl_eq_d(a.top, 5.0, "first row")
+    mid = 7.0
+    a.set_dirty(true)
+    root.set_dirty(true)
+    compute(root, width=200.0, height=100.0, round=false, reuse=reuse)
+    fl_eq_d(a.first_baseline(), 14.0, "new baseline")
+    fl_eq_d(a.first_line_mid(), 7.0, "new middle")
+    fl_eq_d(a.top, 0.0, "changed child")
+    fl_eq_d(b.top, 1.0, "sibling")
+  }
+}
+
+test "first line: changing to auto keeps this measure after baseline alignment ends" {
+  for reuse in [false, true] {
+    let n = Node::new()
+    let row = fl_row_of(.Baseline, [n])
+    let mut base = 3.0
+    n.set_measure(fn(_, _, _, _) {
+      first_line_told(base, base - 2.0)
+      (75.0, 16.0)
+    })
+    n.set_style_width_pt(260.0)
+    compute(row, width=260.0, round=false)
+    fl_eq_d(n.first_baseline(), 3.0, "initial baseline")
+    fl_eq_d(n.first_line_mid(), 1.0, "initial middle")
+    n.set_style_width_auto()
+    row.set_style_align_items(.FlexStart)
+    for next in [12.0, 9.0] {
+      base = next
+      row.set_dirty(true)
+      n.set_dirty(true)
+      compute(row, width=260.0, round=false, reuse=reuse)
+      fl_eq_d(n.first_baseline(), next, "this baseline")
+      fl_eq_d(n.first_line_mid(), next - 2.0, "this middle")
+    }
+  }
+}

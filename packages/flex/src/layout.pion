@@ -442,12 +442,17 @@ fn touch_first(node : Node) -> Unit {
     if (meta >> 32) < -1L {
       node.release_pre_slot()
     }
-    let e = node.extra
-    if !physical_equal(e, no_node_extra) {
-      e.pre_gen_line = e.pre_gen_line | LO32
-      e.first_baseline = undef
-      e.first_line_mid = undef
-    }
+    forget_lines(node.extra, no_node_extra)
+  }
+}
+
+///|
+/// Both first visits (touch_first and the item loop) invalidate the same measurements.
+fn forget_lines(e : NodeExtra, empty : NodeExtra) -> Unit {
+  if !physical_equal(e, empty) {
+    e.pre_gen_line = e.pre_gen_line | LO32
+    e.first_baseline = undef
+    e.first_line_mid = undef
   }
 }
 
@@ -2615,10 +2620,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
           if (meta >> 32) < -1L {
             c.release_pre_slot()
           }
-          let extra = c.extra
-          if !physical_equal(extra, no_extra0) {
-            extra.pre_gen_line = extra.pre_gen_line | LO32
-          }
+          forget_lines(c.extra, no_extra0)
         }
       }
       // use this depth's item scratch for each sibling.
@@ -5496,12 +5498,9 @@ fn first_kept(node : Node, b : Box) -> Unit {
   let st = ls
   // (kept only where something may line it up by its first line (first_wanted: a row lining up what it holds by first
   // lines, or one asked its own, about it) or one was asked of it now (first_asked); else none made for it, a leaf of
-  // words keeping no NodeExtra. One it keeps already, kept up to date: never one left stale. Asked later, it is
-  // measured then: first_line_at)
-  if st.first_wanted == 0 &&
-  st.first_asked == 0 &&
-  !known(node.extra.first_baseline) &&
-  !known(node.extra.first_line_mid) {
+  // words keeping no NodeExtra. Keep an existing slot up to date even when
+  // its old values were cleared on the first visit.)
+  if st.first_wanted == 0 && st.first_asked == 0 && physical_equal(node.extra, no_node_extra) {
     st.first_told_base = undef
     st.first_told_mid = undef
     return
@@ -5580,6 +5579,34 @@ fn first_kept_store(node : Node, b : Box) -> Unit {
 // moved to 00_init_order.pion: first_out
 
 ///|
+fn measure_first_line(n : Node, kw : Double, kh : Double, b : Box) -> Unit {
+  let st = ls
+  st.first_told_base = undef
+  st.first_told_mid = undef
+  measures_called.n = measures_called.n + 1
+  n.call_measure(if known(kw) { fmax(kw - b.pbw(), 0.0) } else { 0.0 }, if known(kw) { MeasureMode::Exactly } else { MeasureMode::Undefined }, if known(kh) { fmax(kh - b.pbh(), 0.0) } else { 0.0 }, if known(kh) { MeasureMode::Exactly } else { MeasureMode::Undefined })
+  |> ignore
+  first_kept_store(n, b)
+}
+
+///|
+/// Ask a fixed leaf at its laid size, without entering layout. An untold line
+/// still uses the box itself. Preserve any enclosing measure's answer.
+pub fn Node::first_line_unchanged(self : Node, cb_w : Double, cb_h : Double) -> Bool {
+  guard self.has_measure() && (self.cache_meta & CACHE_ROOM) == 0L && !self.holds_in_flow() else { return false }
+  let base = self.extra.first_baseline
+  let mid = self.extra.first_line_mid
+  let st = ls
+  let prev_base = st.first_told_base
+  let prev_mid = st.first_told_mid
+  measure_first_line(self, self.width, self.height, box_of(self.style, cb_w, cb_h))
+  st.first_told_base = prev_base
+  st.first_told_mid = prev_mid
+  (base == self.extra.first_baseline || (!known(base) && !known(self.extra.first_baseline))) &&
+  (mid == self.extra.first_line_mid || (!known(mid) && !known(self.extra.first_line_mid)))
+}
+
+///|
 /// Where `n`'s first line is from its top as it is `kw` × `kh` in a containing block `cb_w` × `cb_h` (an item's size
 /// in what lines it up): its baseline, or that line's middle (`mid`). Found by measuring it, never by laying it out,
 /// so that a container only measured lines up what it holds as its layout will: a leaf's, its measure's (what it told,
@@ -5597,12 +5624,7 @@ fn first_line_at(n : Node, kw : Double, kh : Double, cb_w : Double, cb_h : Doubl
       // having kept it from being measured)
       if !known(n.extra.first_baseline) && !known(n.extra.first_line_mid) {
         let b = box_for(n, cb_w, cb_h)
-        st.first_told_base = undef
-        st.first_told_mid = undef
-        measures_called.n = measures_called.n + 1
-        n.call_measure(if known(kw) { fmax(kw - b.pbw(), 0.0) } else { 0.0 }, if known(kw) { MeasureMode::Exactly } else { MeasureMode::Undefined }, if known(kh) { fmax(kh - b.pbh(), 0.0) } else { 0.0 }, if known(kh) { MeasureMode::Exactly } else { MeasureMode::Undefined })
-        |> ignore
-        first_kept_store(n, b)
+        measure_first_line(n, kw, kh, b)
       }
       let told = if mid { n.extra.first_line_mid } else { n.extra.first_baseline }
       if known(told) {
