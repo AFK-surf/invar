@@ -1,0 +1,274 @@
+import "signals"
+import "view"
+
+fn walk_rings(across : Bool, rtl : Bool) -> Unit {
+  let rows : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    if rtl { root.dir(Some(view::Direction::Rtl)) }
+    let build = fn(body : view::View) -> Unit {
+      body.row(across).pad_all(8.0).gap(8.0)
+      for i in 0..<6 {
+        body.box(fn(b) {
+          rows.push(b)
+          b.size(40.0, 40.0).rigid().focusable(true)
+          if i % 2 == 0 {
+            b.ring(fn() { if b.focus_shown() { (2.0, 2.0, 0x2288ffffL) } else { (0.0, 0.0, 0L) } })
+          } else {
+            b.focus_ring(Some((2.0, 2.0, 0x2288ffffL)))
+          }
+        })
+      }
+    }
+    if across { scroll_row(root, build) } else { scroll_box(root, build) }
+  }, w=100.0, h=100.0)
+  t.frame()
+  for i in 0..<11 {
+    t.tab(back=i >= 6)
+    t.frame()
+    let j = if i < 6 { i } else { 10 - i }
+    debug_assert(rows[j].focus_shown(), "stop \{j}")
+    let (x, y, w, h) = rows[j].rect()
+    debug_assert(x >= 4.0 && y >= 4.0 && x + w <= 96.0 && y + h <= 96.0, "clipped ring at stop \{j}, x=\{x}, y=\{y}")
+  }
+  t.dispose()
+}
+
+test "scroll focus ring: Tab and Shift Tab in a column" {
+  walk_rings(false, false)
+}
+
+test "scroll focus ring: Tab and Shift Tab in a row" {
+  walk_rings(true, false)
+}
+
+test "scroll focus ring: Tab and Shift Tab in a right-to-left row" {
+  walk_rings(true, true)
+}
+
+fn ring_stop(configure : (view::View) -> Unit, want : Double, height~ : Double = 40.0, touch~ : Bool = false, resize~ : Bool = false, within~ : Bool = false) -> Unit {
+  let rows : Array[view::View] = []
+  let scroll = view::Scroll::new()
+  let t = Tester::tree(fn(root) {
+    scroll_box(root, fn(body) {
+      body.box(fn(v) { v.height(80.0).rigid() })
+      body.box(fn(v) {
+        rows.push(v)
+        v.height(height).rigid().focusable(true).says(view::said(.Button, label="Open")).on_press(fn() { v.ask_focus(visible=false) |> ignore })
+        configure(v)
+      })
+      body.box(fn(v) { v.height(120.0).rigid() })
+    }, scroll=scroll)
+  }, w=160.0, h=if resize { 160.0 } else { 100.0 })
+  t.frame()
+  if touch {
+    t.touch(0, 40.0, 90.0)
+    t.touch(2, 40.0, 90.0)
+  } else {
+    t.tab()
+  }
+  t.frame()
+  let b = rows[0]
+  debug_assert(b.focused() && b.focus_shown() != touch, "expected focus modality")
+  if within {
+    scroll.put(0.0)
+    t.frame()
+    b.tree.show_in_sight(b.id(), within=fn() { Some((0.0, 30.0)) }, holds=fn() { true })
+    t.frame()
+  }
+  if resize {
+    reveal_near(scroll.at(b.tree), 0.0, "initial room")
+    t.resize(160.0, 100.0)
+    t.frame()
+  }
+  reveal_near(scroll.at(b.tree), want, "focused row")
+  t.dispose()
+}
+
+test "scroll focus ring: keep the ring in view when the room shrinks" {
+  ring_stop(fn(v) { v.focus_ring(Some((2.0, 2.0, 0x2288ffffL))) }, 24.0, resize=true)
+}
+
+test "scroll focus ring: no extra movement without a visible outer ring" {
+  ring_stop(fn(_) { () }, 20.0)
+  ring_stop(fn(v) { v.ring((2.0, 2.0, 0x2288ff00L)) }, 20.0)
+  ring_stop(fn(v) { v.ring((2.0, 2.0, 0x2288ffffL)).ring_inset(true) }, 20.0)
+  ring_stop(fn(v) { v.ring((2.0, 2.0, 0x2288ffffL)) }, 20.0, touch=true)
+}
+
+test "scroll focus ring: prefer the leading edge of a tall control" {
+  ring_stop(fn(v) { v.ring((2.0, 2.0, 0x2288ffffL)) }, 76.0, height=160.0)
+}
+
+test "scroll focus ring: a keyboard ring overrides the ordinary ring" {
+  ring_stop(fn(v) { v.ring((5.0, 2.0, 0x2288ffffL)).focus_ring(Some((2.0, -1.0, 0x2288ffffL))) }, 21.0)
+  ring_stop(fn(v) { v.focus_ring(Some((2.0, -2.0, 0x2288ffffL))) }, 20.0)
+  ring_stop(fn(v) { v.focus_ring(Some((2.0, -3.0, 0x2288ffffL))) }, 20.0)
+}
+
+test "scroll focus ring: use the host theme for the default ring" {
+  ring_stop(fn(v) { v.focus_ring_theme() }, 24.0)
+}
+
+test "scroll focus ring: an explicit range inside a document stays exact" {
+  ring_stop(fn(v) { v.ring((2.0, 2.0, 0x2288ffffL)) }, 10.0, height=160.0, within=true)
+}
+
+test "scroll focus ring: an inner clip limits what the outer scroll can reveal" {
+  for mode in 0..<4 {
+    let outer = view::Scroll::new()
+    let inner = view::Scroll::new()
+    let rows : Array[view::View] = []
+    let t = Tester::tree(fn(root) {
+      scroll_box(root, fn(body) {
+        body.box(fn(v) { v.height(50.0).rigid() })
+        body.box(fn(box) {
+          box.height(100.0).rigid()
+          let add = fn(panel : view::View) -> Unit {
+            for i in 0..<6 {
+              panel.box(fn(v) {
+                rows.push(v)
+                v.size(80.0, 30.0).rigid().focusable(true).focus_ring(Some((2.0, 2.0, 0x2288ffffL)))
+              })
+            }
+          }
+          if mode == 1 {
+            scroll_row(box, fn(line) { line.row(true); add(line) })
+          } else if mode == 2 {
+            box.clips(true)
+            add(box)
+          } else {
+            scroll_box(box, add, scroll=inner)
+          }
+        })
+        body.box(fn(v) { v.height(100.0).rigid() })
+      }, scroll=outer)
+    }, w=160.0, h=if mode == 3 { 120.0 } else { 100.0 })
+    outer.put(50.0)
+    t.frame()
+    let tree = rows[0].tree
+    tree.focus_to(Some(rows[0].id()), visible=true)
+    t.frame()
+    reveal_near(outer.at(tree), 50.0, "clipped top in mode \{mode}")
+    if mode == 0 || mode == 3 {
+      tree.focus_to(Some(rows[5].id()), visible=true)
+      t.frame()
+      if mode == 3 {
+        t.resize(160.0, 100.0)
+        t.frame()
+      }
+      reveal_near(inner.at(tree), 80.0, "inner reached its foot")
+      reveal_near(outer.at(tree), 50.0, "clipped foot in mode \{mode}")
+    }
+    t.dispose()
+  }
+}
+
+test "scroll focus ring: a flush last row keeps following appended content" {
+  let scroll = view::Scroll::new()
+  let more = signals::signal(false)
+  let rows : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    scroll_box(root, fn(body) {
+      body.box(fn(v) { v.height(200.0).rigid() })
+      body.box(fn(v) {
+        rows.push(v)
+        v.height(40.0).rigid().focusable(true).focus_ring(Some((2.0, 2.0, 0x2288ffffL)))
+      })
+      body.show(fn() { more.get() }, fn(v) { v.height(80.0).rigid() })
+    }, scroll=scroll)
+  }, w=160.0, h=100.0)
+  scroll.put(Double::from_bits(0x7ff0000000000000L))
+  t.frame()
+  t.tab()
+  t.frame()
+  debug_assert(rows[0].focus_shown(), "last row focused")
+  reveal_near(scroll.at(rows[0].tree), 140.0, "old foot")
+  more.set(true)
+  t.frame()
+  reveal_near(scroll.at(rows[0].tree), 220.0, "new foot")
+  t.dispose()
+}
+
+test "scroll focus ring: only focusing the tucked bar itself opens it" {
+  let s = view::Scroll::list()
+  let rows : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    scroll_box(root, fn(body) {
+      body.box(fn(bar) {
+        rows.push(bar)
+        bar.height(80.0).rigid().focusable(true)
+        s.tucks(bar, fn() { 0.0 })
+      })
+      body.box(fn(row) {
+        rows.push(row)
+        row.height(40.0).rigid().focusable(true).focus_ring(Some((2.0, 2.0, 0x2288ffffL)))
+      })
+      body.box(fn(v) { v.height(240.0).rigid() })
+    }, scroll=s)
+  }, w=160.0, h=120.0)
+  t.frames(2)
+  let tree = rows[0].tree
+  reveal_near(s.at(tree), 80.0, "bar tucked")
+  tree.focus_to(Some(rows[1].id()), visible=true)
+  t.frame()
+  reveal_near(s.at(tree), 80.0, "first row")
+  tree.focus_to(Some(rows[0].id()), visible=true)
+  t.frame()
+  reveal_near(s.at(tree), 0.0, "bar revealed")
+  t.dispose()
+}
+
+test "scroll focus ring: an empty clip leaves the bare target on either axis" {
+  for across in [false, true] {
+    let outer = if across { view::Scroll::across() } else { view::Scroll::new() }
+    let targets : Array[view::View] = []
+    let t = Tester::tree(fn(root) {
+      root.scrolls(outer, fn(body) {
+        body.row(across)
+        body.box(fn(box) {
+          box.size(100.0, 100.0).rigid().row(across).clips(true)
+          box.box(fn(space) { space.size(150.0, 150.0).rigid() })
+          box.box(fn(v) {
+            targets.push(v)
+            v.size(24.0, 24.0).rigid().focusable(true).focus_ring(Some((2.0, 2.0, 0x2288ffffL)))
+          })
+        })
+        body.box(fn(space) { space.size(300.0, 300.0).rigid() })
+      })
+    }, w=100.0, h=100.0)
+    outer.put(220.0)
+    t.frame()
+    let v = targets[0]
+    v.tree.focus_to(Some(v.id()), visible=true)
+    t.frame()
+    reveal_near(outer.at(v.tree), 150.0, "no leading ring beyond the clip, across=\{across}")
+    t.dispose()
+  }
+}
+
+test "scroll focus ring: a sliding clip and its contents use the same destination" {
+  let page = view::Scroll::new()
+  let targets : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    scroll_box(root, fn(body) {
+      body.box(fn(space) { space.height(70.0).rigid() })
+      body.box(fn(panel) {
+        panel.height(40.0).rigid().clips(true)
+        panel.moved_by(fn(_, _, now) { (0.0, if now < 500.0 { -70.0 } else { 0.0 }) }, fn(_, _) { 500.0 })
+        panel.box(fn(space) { space.height(10.0).rigid() })
+        panel.box(fn(v) {
+          targets.push(v)
+          v.height(20.0).rigid().focusable(true).focus_ring(Some((2.0, 2.0, 0x2288ffffL)))
+        })
+      })
+      body.box(fn(space) { space.height(200.0).rigid() })
+    }, scroll=page)
+  }, w=100.0, h=100.0, time=0.0)
+  t.frame()
+  t.tab()
+  t.frame()
+  reveal_near(page.at(targets[0].tree), 4.0, "ring at the destination")
+  t.frame_at(600.0)
+  reveal_near(page.at(targets[0].tree), 4.0, "after the slide")
+  t.dispose()
+}
