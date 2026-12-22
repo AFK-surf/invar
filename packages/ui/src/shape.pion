@@ -596,6 +596,7 @@ fn shape_fill_gradient_stamp(
   rw : Double,
   rh : Double,
   alpha : Double,
+  p3~ : Bool = false,
 ) -> Unit {
   shape_fill_gradient_update_pad(a, b, g, ox, oy, c, rx, ry, rw, rh)
   if a[b + 21] == 0.0f && a[b + 22] == 0.0f {
@@ -605,10 +606,7 @@ fn shape_fill_gradient_stamp(
     a[b + 39] = 0.0f
     return
   }
-  a[b + 36] = (((g.to >> 24) & 0xFFL).to_double() / 255.0).to_float()
-  a[b + 37] = (((g.to >> 16) & 0xFFL).to_double() / 255.0).to_float()
-  a[b + 38] = (((g.to >> 8) & 0xFFL).to_double() / 255.0).to_float()
-  a[b + 39] = (((g.to & 0xFFL).to_double() / 255.0) * alpha).to_float()
+  ui_write_color(a, b + 36, g.to, alpha, p3)
 }
 
 ///|
@@ -2414,7 +2412,7 @@ fn Ctx::emit_shape_content(
     let hw = if content.fill { 0.0 } else { content.hw }
     self.push_inst(rx, ry, rw, rh, hw, 11.0, dx, dy, base_color, alpha, g.u, g.v, (g.gw * sc).round(), (g.gh * sc).round())
     match eff_grad {
-      Some(gr) => shape_fill_gradient_stamp(self.inst, (self.ninst - 1) * inst_size, gr, ox, oy, content, rx, ry, rw, rh, alpha)
+      Some(gr) => shape_fill_gradient_stamp(self.inst, (self.ninst - 1) * inst_size, gr, ox, oy, content, rx, ry, rw, rh, alpha, p3=self.frame_p3)
       Option::None =>
       if glass_paint.ink_r > 0.0 {
         let idx = (self.ninst - 1) * inst_size

@@ -91,7 +91,7 @@ pub fn NavBar::to_json(self : NavBar) -> String {
   for f in self.floating {
     floating.push(codec::Json::Object(collections::ordered_map_from_array([("item", nav_item_json(f.item)), ("x", codec::Json::number(f.x)), ("y", codec::Json::number(f.y)), ("w", codec::Json::number(f.w)), ("h", codec::Json::number(f.h)), ("blocked", codec::Json::boolean(f.blocked))])))
   }
-  let j : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("floating", codec::Json::array(floating)), ("groups", codec::Json::array(groups)), ("selected", codec::Json::string(self.selected)), ("ink", codec::Json::number(self.ink.to_double())), ("chosen_ink", codec::Json::number(self.chosen_ink.to_double())), ("more_icon", codec::Json::string(self.more_icon)), ("bare", codec::Json::boolean(self.bare)), ("title", codec::Json::string(self.title))]))
+  let j : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("floating", codec::Json::array(floating)), ("groups", codec::Json::array(groups)), ("selected", codec::Json::string(self.selected)), ("ink", codec::Json::number((self.ink & 0xFFFFFFFFL).to_double())), ("chosen_ink", codec::Json::number((self.chosen_ink & 0xFFFFFFFFL).to_double())), ("more_icon", codec::Json::string(self.more_icon)), ("bare", codec::Json::boolean(self.bare)), ("title", codec::Json::string(self.title))]))
   j.stringify()
 }
 

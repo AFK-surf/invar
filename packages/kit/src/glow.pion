@@ -2,6 +2,7 @@
 // Replaces stacked translucent circles with one bilinearly stretched PNG texture registered in ui::add_image.
 
 import "dmath"
+import "color"
 import "pixels"
 import "signals"
 import "ui"
@@ -17,6 +18,8 @@ fn glow_clamp_double(v : Double, lo : Double, hi : Double) -> Double {
 
 /// Generate (if not already registered in `ui`) and return the deterministic image key
 /// for a radial glow texture with zero-alpha edges and power-law falloff `pow(1 - t, softness)`.
+/// Note: untagged PNG bytes are always encoded in sRGB (using the low 32-bit fallback for tagged P3
+/// colors); `radial_glow` preserves Display P3 colors via GPU template tinting (`View::tint`).
 pub fn radial_glow_image(
   color : Int64,
   softness~ : Double = 2.2,
@@ -59,6 +62,44 @@ pub fn radial_glow_image(
   key
 }
 
+fn radial_glow_mask_image(
+  key_color : Int64,
+  softness~ : Double = 2.2,
+  tex_px~ : Int = 64,
+) -> String {
+  let px = glow_clamp_int(tex_px, 16, 256)
+  let soft = glow_clamp_double(softness, 0.5, 8.0)
+  let soft_q = (soft * 100.0).round().to_int()
+  let key = "kit:radial_glow_p3:\{key_color}:\{soft_q}:\{px}"
+  if ui::image_bytes_for(key).is_none() {
+    let half = (px - 1).to_double() / 2.0
+    let rgba = FixedArray::make(px * px * 4, 0 as Byte)
+    let mut off = 0
+    for y in 0..<px {
+      let dy = y.to_double() - half
+      let dy2 = dy * dy
+      for x in 0..<px {
+        let dx = x.to_double() - half
+        let t = (dx * dx + dy2).sqrt() / half
+        let a = if t >= 1.0 {
+          0
+        } else {
+          let falloff = dmath::pow(1.0 - t, soft)
+          glow_clamp_int((255.0 * falloff).round().to_int(), 0, 255)
+        }
+        rgba[off] = 255 as Byte
+        rgba[off + 1] = 255 as Byte
+        rgba[off + 2] = 255 as Byte
+        rgba[off + 3] = a as Byte
+        off = off + 4
+      }
+    }
+    let png_bytes = pixels::png(px, px, rgba)
+    ui::add_image(key, png_bytes)
+  }
+  key
+}
+
 /// Mount a single-quad radial glow view node of `width` x `height`.
 pub fn radial_glow(
   parent : view::View,
@@ -70,28 +111,43 @@ pub fn radial_glow(
   loc~ : String = "",
 ) -> view::View {
   parent.box(fn(v : view::View) -> Unit {
-    let live_img : view::Live[Option[(String, String, Int)]] = match color {
+    let (live_img, live_tint) : (view::Live[Option[(String, String, Int)]], view::Live[Int64]) = match color {
       view::Live::Is(c) =>
-        view::Live::Is(Some((radial_glow_image(c, softness=softness, tex_px=tex_px), "", 0)))
+      if color::is_p3(c) {
+        (view::Live::Is(Some((radial_glow_mask_image(c, softness=softness, tex_px=tex_px), "", 0))), view::Live::Is(c))
+      } else {
+        (view::Live::Is(Some((radial_glow_image(c, softness=softness, tex_px=tex_px), "", 0))), view::Live::Is(0L))
+      }
       view::Live::By(f) => {
         // The texture is made and registered as the colour changes; the image binding only reads its key.
         let key_sig = signals::signal("")
+        let tint_sig = signals::signal(0L)
         v.reacts(f, fn(c : Int64) -> Unit {
-          key_sig.set(radial_glow_image(c, softness=softness, tex_px=tex_px))
+          if color::is_p3(c) {
+            key_sig.set(radial_glow_mask_image(c, softness=softness, tex_px=tex_px))
+            tint_sig.set(c)
+          } else {
+            key_sig.set(radial_glow_image(c, softness=softness, tex_px=tex_px))
+            tint_sig.set(0L)
+          }
         }, at_start=true)
-        view::Live::By(fn() -> Option[(String, String, Int)] {
-          let k = key_sig.get()
-          if k == "" { None } else { Some((k, "", 0)) }
-        })
+        (
+          view::Live::By(fn() -> Option[(String, String, Int)] {
+            let k = key_sig.get()
+            if k == "" { None } else { Some((k, "", 0)) }
+          }),
+          view::Live::By(fn() -> Int64 { tint_sig.get() }),
+        )
       }
     }
     let _ = v
-      .width(view::Live::Is(Some(width)))
-      .height(view::Live::Is(Some(height)))
-      .shrink(view::Live::Is(0.0))
-      .image_covers(view::Live::Is(false))
-      .image_contains(view::Live::Is(false))
-      .image_fades(view::Live::Is(false))
-      .image(live_img, loc=loc)
+    .width(view::Live::Is(Some(width)))
+    .height(view::Live::Is(Some(height)))
+    .shrink(view::Live::Is(0.0))
+    .image_covers(view::Live::Is(false))
+    .image_contains(view::Live::Is(false))
+    .image_fades(view::Live::Is(false))
+    .tint(live_tint)
+    .image(live_img, loc=loc)
   })
 }

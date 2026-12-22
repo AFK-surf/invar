@@ -1,0 +1,358 @@
+// Unit tests for PR 1 Display P3 scene unpacking, per-frame Ctx::frame_p3 caching,
+// default-off sRGB bit-identity, live gamut switch cache invalidation, and reset_globals().
+
+fn cg_near(a : Double, b : Double, eps~ : Double = 3.0e-3) -> Bool {
+  (a - b).abs() <= eps
+}
+
+test "ui: color gamut is default Srgb and unpacks low 32-bit fallback bit-identically" {
+  let p3_red = color::pack_p3(color::P3a::new(1.0, 0.0, 0.0))
+  let fb_red = p3_red & 0xFFFFFFFFL
+  let t1 = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.width(80.0).height(40.0).ground(p3_red) |> ignore
+    }) |> ignore
+  }, w=200.0, h=120.0)
+  debug_assert(surface_gamut() == hostapi::ColorGamut::Srgb, "default gamut is Srgb")
+  let sc1 = t1.scene()
+  let mut r1 = -1.0
+  let mut g1 = -1.0
+  let mut b1 = -1.0
+  for i in 0..<sc1.ninst {
+    let o = i * inst_size
+    if sc1.inst[o + 5] == 0.0f && sc1.inst[o + 2] == 80.0f {
+      r1 = sc1.inst[o + 8].to_double()
+      g1 = sc1.inst[o + 9].to_double()
+      b1 = sc1.inst[o + 10].to_double()
+    }
+  }
+  t1.dispose()
+
+  let t2 = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.width(80.0).height(40.0).ground(fb_red) |> ignore
+    }) |> ignore
+  }, w=200.0, h=120.0)
+  let sc2 = t2.scene()
+  let mut r2 = -2.0
+  let mut g2 = -2.0
+  let mut b2 = -2.0
+  for i in 0..<sc2.ninst {
+    let o = i * inst_size
+    if sc2.inst[o + 5] == 0.0f && sc2.inst[o + 2] == 80.0f {
+      r2 = sc2.inst[o + 8].to_double()
+      g2 = sc2.inst[o + 9].to_double()
+      b2 = sc2.inst[o + 10].to_double()
+    }
+  }
+  t2.dispose()
+  debug_assert(r1 == r2 && g1 == g2 && b1 == b2 && r1 >= 0.0, "default sRGB must match fallback bit-for-bit")
+}
+
+test "ui: opting into DisplayP3 unpacks P3 high bits, converts sRGB, preserves gray, and resets" {
+  let p3_red = color::pack_p3(color::P3a::new(1.0, 0.0, 0.0))
+  let srgb_red = 0xFF0000FFL
+  let gray = 0x808080FFL
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(r : view::View) {
+      r.row(true) |> ignore
+      r.box(fn(b : view::View) { b.width(40.0).height(40.0).ground(p3_red) |> ignore }) |> ignore
+      r.box(fn(b : view::View) { b.width(50.0).height(40.0).ground(srgb_red) |> ignore }) |> ignore
+      r.box(fn(b : view::View) { b.width(60.0).height(40.0).ground(gray) |> ignore }) |> ignore
+    }) |> ignore
+  }, w=300.0, h=120.0)
+  // Enable P3 on the fake host and opt in after frame 1 (verifies view_blocks cache invalidation too).
+  t.set_color_gamut_supported(true)
+  debug_assert(set_color_gamut(hostapi::ColorGamut::DisplayP3), "P3 host accepts DisplayP3")
+  debug_assert(surface_gamut() == hostapi::ColorGamut::DisplayP3, "surface_gamut is DisplayP3")
+  t.frame()
+  let sc = t.scene()
+  let mut found_p3 = false
+  let mut found_srgb = false
+  let mut found_gray = false
+  for i in 0..<sc.ninst {
+    let o = i * inst_size
+    if sc.inst[o + 5] != 0.0f { continue }
+    let w = sc.inst[o + 2]
+    let r = sc.inst[o + 8].to_double()
+    let g = sc.inst[o + 9].to_double()
+    let b = sc.inst[o + 10].to_double()
+    if w == 40.0f {
+      found_p3 = true
+      debug_assert(cg_near(r, 1.0) && cg_near(g, 0.0) && cg_near(b, 0.0), "P3 red must unpack to (1,0,0), got (\{r},\{g},\{b})")
+    } else if w == 50.0f {
+      found_srgb = true
+      debug_assert(cg_near(r, 0.9175) && cg_near(g, 0.2003) && cg_near(b, 0.1386), "sRGB red must convert to P3, got (\{r},\{g},\{b})")
+    } else if w == 60.0f {
+      found_gray = true
+      debug_assert(r == g && g == b && cg_near(r, 128.0 / 255.0, eps=1.0e-5), "neutral gray must have zero drift")
+    }
+  }
+  debug_assert(found_p3 && found_srgb && found_gray, "all three rects found in P3 scene")
+
+  // Switch back to Srgb and verify view_blocks cache invalidates back to sRGB floats.
+  debug_assert(set_color_gamut(hostapi::ColorGamut::Srgb), "switch back to Srgb")
+  t.frame()
+  let sc_back = t.scene()
+  let mut back_ok = false
+  for i in 0..<sc_back.ninst {
+    let o = i * inst_size
+    if sc_back.inst[o + 5] == 0.0f && sc_back.inst[o + 2] == 50.0f {
+      back_ok = sc_back.inst[o + 8] == 1.0f && sc_back.inst[o + 9] == 0.0f && sc_back.inst[o + 10] == 0.0f
+    }
+  }
+  debug_assert(back_ok, "switching back to Srgb must restore exact (1,0,0) for sRGB red")
+  // Re-enable before dispose to verify next Tester's reset_globals() resets gamut back to Srgb.
+  debug_assert(set_color_gamut(hostapi::ColorGamut::DisplayP3), "re-enable P3 before dispose")
+  t.dispose()
+
+  let t_next = Tester::tree(fn(_root : view::View) { () }, w=100.0, h=100.0)
+  debug_assert(surface_gamut() == hostapi::ColorGamut::Srgb, "reset_globals must reset color gamut to Srgb")
+  t_next.dispose()
+}
+
+test "ui: theme alpha/over/blend, shade, and contrast_ratio preserve Display P3" {
+  let em = color::pack_oklch_p3(color::Oklch::new(0.54, 0.152, 162.0))
+  debug_assert(color::is_p3(alpha(em, 0.5)), "ui::alpha preserves P3")
+  debug_assert(color::is_p3(over(0xFFFFFFFFL, alpha(em, 0.5))), "ui::over preserves P3")
+  debug_assert(color::is_p3(blend(em, 0x007AFFFFL, 0.5)), "ui::blend preserves P3")
+  debug_assert(color::is_p3(shade(em, 0.82)), "widgets::shade preserves P3")
+  debug_assert(shade(0x336699FFL, 0.82) == 0x29537DFFL, "widgets::shade sRGB stays identical")
+  let cr = contrast_ratio(em, 0xFFFFFFFFL)
+  debug_assert(cr > 2.5 && cr < 8.0, "ui::contrast_ratio works on P3")
+}
+
+test "ui: sRGB ui::blend (n/240) and ui::over (opaque & translucent under) stay bit-identical" {
+  let ref_blend = fn(a : Int64, b : Int64, t : Double) -> Int64 {
+    let k = if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }
+    let ar = ((a >> 24) & 0xFFL).to_double()
+    let ag = ((a >> 16) & 0xFFL).to_double()
+    let ab = ((a >> 8) & 0xFFL).to_double()
+    let aa = (a & 0xFFL).to_double()
+    let r = (ar + (((b >> 24) & 0xFFL).to_double() - ar) * k).round().to_int64() << 24
+    let g = (ag + (((b >> 16) & 0xFFL).to_double() - ag) * k).round().to_int64() << 16
+    let bl = (ab + (((b >> 8) & 0xFFL).to_double() - ab) * k).round().to_int64() << 8
+    let al = (aa + ((b & 0xFFL).to_double() - aa) * k).round().to_int64()
+    r | g | bl | al
+  }
+  let ref_over = fn(under : Int64, top : Int64) -> Int64 {
+    let a = (top & 0xFFL).to_double() / 255.0
+    let ua = (under & 0xFFL).to_double() / 255.0
+    if ua < 1.0 {
+      let oa = a + ua * (1.0 - a)
+      if oa <= 0.0 {
+        return 0L
+      }
+      let one_m_a = 1.0 - a
+      let r = ((((top >> 24) & 0xFFL).to_double() * a + ((under >> 24) & 0xFFL).to_double() * ua * one_m_a) / oa).round().to_int64() << 24
+      let g = ((((top >> 16) & 0xFFL).to_double() * a + ((under >> 16) & 0xFFL).to_double() * ua * one_m_a) / oa).round().to_int64() << 16
+      let b = ((((top >> 8) & 0xFFL).to_double() * a + ((under >> 8) & 0xFFL).to_double() * ua * one_m_a) / oa).round().to_int64() << 8
+      return r | g | b | (oa * 255.0).round().to_int64()
+    }
+    let ur = ((under >> 24) & 0xFFL).to_double()
+    let ug = ((under >> 16) & 0xFFL).to_double()
+    let ub = ((under >> 8) & 0xFFL).to_double()
+    let r = (ur + (((top >> 24) & 0xFFL).to_double() - ur) * a).round().to_int64() << 24
+    let g = (ug + (((top >> 16) & 0xFFL).to_double() - ug) * a).round().to_int64() << 16
+    let b = (ub + (((top >> 8) & 0xFFL).to_double() - ub) * a).round().to_int64() << 8
+    r | g | b | 0xFFL
+  }
+  // Representative sRGB colors spanning opaque, translucent, half-step ties, and extremes.
+  let palette : Array[Int64] = [
+    0x00000000L, 0x00000001L, 0x01020304L, 0x0F1E2D3CL, 0x11223344L,
+    0x2B5783AAL, 0x33669966L, 0x4C7FA380L, 0x55AA55C0L, 0x7F80817FL,
+    0x996633B3L, 0xCC996655L, 0xE5D4C3E0L, 0xFEFDFAFEL, 0xFFFFFFFFL,
+  ]
+  for i in 0..<palette.length() {
+    for j in 0..<palette.length() {
+      let a = palette[i]
+      let b = palette[j]
+      debug_assert(over(a, b) == ref_over(a, b), "ui::over sRGB mismatch at (\{a}, \{b})")
+      let mut n = 0
+      while n <= 240 {
+        let t = n.to_double() / 240.0
+        debug_assert(blend(a, b, t) == ref_blend(a, b, t), "ui::blend sRGB mismatch at (\{a}, \{b}, \{n}/240)")
+        n = n + 1
+      }
+    }
+  }
+  // Additional dense translucent-under sweep targeting half-rounding boundaries.
+  let alphas : Array[Int64] = [1L, 7L, 17L, 33L, 64L, 85L, 127L, 128L, 170L, 191L, 223L, 254L, 255L]
+  for ua in alphas {
+    for ta in alphas {
+      let u = (0x37L << 24) | (0x85L << 16) | (0xC9L << 8) | ua
+      let top = (0xD3L << 24) | (0x4AL << 16) | (0x1EL << 8) | ta
+      debug_assert(over(u, top) == ref_over(u, top), "ui::over translucent sweep mismatch ua=\{ua} ta=\{ta}")
+    }
+  }
+}
+
+test "ui: set_color_gamut before P3 screen registers preference and auto-flips surface_gamut" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) { b.width(40.0).height(40.0).ground(0xFF0000FFL) |> ignore }) |> ignore
+  }, w=100.0, h=100.0)
+  // Opt in BEFORE display supports P3 (e.g. startup before window creation or on an external sRGB screen).
+  debug_assert(set_color_gamut(hostapi::ColorGamut::DisplayP3), "opt-in preference registered on sRGB display")
+  debug_assert(surface_gamut() == hostapi::ColorGamut::Srgb, "surface_gamut stays Srgb while display is sRGB")
+  // Display becomes P3 (e.g. window moves to P3 screen): surface_gamut flips automatically without re-calling set_color_gamut.
+  t.set_color_gamut_supported(true)
+  debug_assert(surface_gamut() == hostapi::ColorGamut::DisplayP3, "surface_gamut auto-flips to DisplayP3")
+  t.frame()
+  let sc = t.scene()
+  debug_assert(sc.frame_p3, "scene.frame_p3 updates after auto-flip")
+  // Display moves back to sRGB screen: surface_gamut returns to Srgb.
+  t.set_color_gamut_supported(false)
+  debug_assert(surface_gamut() == hostapi::ColorGamut::Srgb, "surface_gamut reverts to Srgb on sRGB screen")
+  t.dispose()
+}
+
+test "ui: BrowserOpts.background masks tagged P3 color to low 32-bit unsigned JSON number" {
+  let em = color::pack_oklch_p3(color::Oklch::new(0.54, 0.152, 162.0))
+  debug_assert(color::is_p3(em), "emerald is tagged P3")
+  let opts = BrowserOpts::{
+    persistent: false,
+    open_tab: false,
+    hover: false,
+    download: false,
+    download_ask: false,
+    dialog_ask: false,
+    media_ask: false,
+    background: em,
+    user_agent_app: "",
+    bridge: false,
+    preload: "",
+  }
+  let s = browser_settings("", [], opts=opts)
+  let low32 = em & 0xFFFFFFFFL
+  debug_assert(low32 <= 0xFFFFFFFFL && (low32 & 0xFFL) == 0xFFL, "low32 has intact alpha")
+  debug_assert(s.contains("\"bg\":" + low32.to_string()), "BrowserOpts JSON bg must carry exact low-32-bit sRGB fallback: " + s)
+}
+
+test "ui: view::blend_ground preserves Display P3 and stays bit-identical on sRGB" {
+  let p3_red = color::pack_p3(color::P3a::new(1.0, 0.0, 0.0))
+  let veil = 0x00000020L
+  let mixed = view::blend_ground(p3_red, veil)
+  debug_assert(color::is_p3(mixed), "blend_ground over P3 preserves P3 tag")
+  let mixed2 = view::blend_ground(0xFFFFFFFFL, color::with_alpha(p3_red, 0.5))
+  debug_assert(color::is_p3(mixed2), "blend_ground with P3 top preserves P3 tag")
+  // Exact original sRGB formula check (including translucent under).
+  let srgb_u = 0x33669980L
+  let srgb_t = 0xCC442260L
+  let got = view::blend_ground(srgb_u, srgb_t)
+  let ta = (srgb_t & 0xFFL).to_double() / 255.0
+  let ua = (srgb_u & 0xFFL).to_double() / 255.0
+  let a = ta + ua * (1.0 - ta)
+  let mix = fn(shift : Int) -> Int64 {
+    let t = ((srgb_t >> shift) & 0xFFL).to_double()
+    let u = ((srgb_u >> shift) & 0xFFL).to_double()
+    ((t * ta + u * ua * (1.0 - ta)) / a + 0.5).to_int64() & 0xFFL
+  }
+  let want = (mix(24) << 24) | (mix(16) << 16) | (mix(8) << 8) | ((a * 255.0 + 0.5).to_int64() & 0xFFL)
+  debug_assert(got == want, "view::blend_ground sRGB must stay bit-identical")
+}
+
+test "ui: Ctx::set_clear / set_clear_rgba recompute on gamut switch and contrast uses P3 luminance" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) { b.width(40.0).height(40.0).ground(0xFF0000FFL) |> ignore }) |> ignore
+  }, w=100.0, h=100.0)
+  let c = g()
+  c.set_clear(0x00FF0000L)
+  debug_assert(cg_near(c.clear.0, 1.0) && cg_near(c.clear.1, 0.0) && cg_near(c.clear.2, 0.0), "sRGB clear red is (1,0,0)")
+  t.set_color_gamut_supported(true)
+  debug_assert(set_color_gamut(hostapi::ColorGamut::DisplayP3), "enable P3")
+  t.frame()
+  // After frame_p3 flips to true, clear color automatically re-maps sRGB red to Display P3 (~0.9175, 0.2003, 0.1386).
+  debug_assert(cg_near(c.clear.0, 0.9175) && cg_near(c.clear.1, 0.2003) && cg_near(c.clear.2, 0.1386), "clear re-maps to P3 on gamut flip")
+  // set_clear_rgba accepts tagged Display P3 directly.
+  let p3_red = color::pack_p3(color::P3a::new(1.0, 0.0, 0.0))
+  c.set_clear_rgba(p3_red)
+  debug_assert(cg_near(c.clear.0, 1.0) && cg_near(c.clear.1, 0.0) && cg_near(c.clear.2, 0.0), "set_clear_rgba unpacks P3 red as (1,0,0)")
+  // Flip back to sRGB: clear automatically reverts to low-32-bit fallback.
+  t.set_color_gamut_supported(false)
+  t.frame()
+  let fb = color::unpack_rgba8(p3_red)
+  debug_assert(cg_near(c.clear.0, fb.r) && cg_near(c.clear.1, fb.g) && cg_near(c.clear.2, fb.b), "clear reverts to sRGB fallback")
+  t.dispose()
+
+  // Verify contrast_of_for uses Display P3 luminance weights when p3=true.
+  let pure_r = Rgb::{ r: 1.0, g: 0.0, b: 0.0 }
+  let black = Rgb::{ r: 0.0, g: 0.0, b: 0.0 }
+  let cr_srgb = contrast_of_for(pure_r, black, false)
+  let cr_p3 = contrast_of_for(pure_r, black, true)
+  debug_assert(cg_near(cr_srgb, (0.2126 + 0.05) / 0.05, eps=1.0e-4), "sRGB red luminance weight 0.2126")
+  debug_assert(cg_near(cr_p3, (0.2289745640697488 + 0.05) / 0.05, eps=1.0e-4), "Display P3 red luminance weight 0.22897")
+  debug_assert(cr_p3 > cr_srgb, "Display P3 red has higher luminance than sRGB red")
+}
+
+test "ui: move_state width-only animation preserves Display P3 bg, border_c, and shadow_c" {
+  let wide = signals::signal(false)
+  let p3_bg = color::pack_p3(color::P3a::new(1.0, 0.0, 0.0))
+  let p3_border = color::pack_p3(color::P3a::new(0.0, 1.0, 0.0))
+  let p3_shadow = color::pack_p3(color::P3a::new(0.0, 0.2, 1.0, alpha=0.5))
+  let t = Tester::new(fn(c : Ctx) {
+    let w = if wide.get() { 180.0 } else { 80.0 }
+    c.box(
+      moves="p3card",
+      w=Size::Px(w),
+      h=Size::Px(60.0),
+      bg=p3_bg,
+      border=2.0,
+      border_color=p3_border,
+      shadow=8.0,
+      shadow_y=4.0,
+      shadow_color=p3_shadow,
+      fn() {},
+    ) |> ignore
+  }, w=240.0, h=120.0)
+  t.set_color_gamut_supported(true)
+  debug_assert(set_color_gamut(hostapi::ColorGamut::DisplayP3), "enable P3")
+  t.frame()
+  // Trigger a width-only move_state run; colors are NOT animated and must keep full 64-bit P3 tags.
+  g().move_state([("p3card", ["width"])], duration=200.0)
+  wide.set(true)
+  t.frame(ms=100.0)
+  let mut found = false
+  for n in g().nodes {
+    if n.moves == "p3card" {
+      found = true
+      debug_assert(n.bg == p3_bg, "width-only move_state must preserve exact Int64 P3 bg")
+      debug_assert(n.border_c == p3_border, "width-only move_state must preserve exact Int64 P3 border_c")
+      debug_assert(n.shadow_c == p3_shadow, "width-only move_state must preserve exact Int64 P3 shadow_c")
+    }
+  }
+  debug_assert(found, "p3card node must exist mid-animation")
+  t.dispose()
+}
+
+test "ui: move_state color animation interpolates P3 high bits even when low-32 fallback matches" {
+  let phase = signals::signal(false)
+  let shared_fb = color::Srgba::new(1.0, 0.0, 0.0)
+  let p3_start = color::pack_p3(color::P3a::new(1.0, 0.0, 0.0), fallback=shared_fb)
+  let p3_end = color::pack_p3(color::P3a::new(0.8, 0.25, 0.1), fallback=shared_fb)
+  debug_assert((p3_start & 0xFFFFFFFFL) == (p3_end & 0xFFFFFFFFL), "low 32-bit fallback must match")
+  debug_assert(p3_start != p3_end, "P3 high bits must differ")
+  let t = Tester::new(fn(c : Ctx) {
+    let bg = if phase.get() { p3_end } else { p3_start }
+    c.box(moves="p3tint", w=Size::Px(80.0), h=Size::Px(60.0), bg=bg, fn() {}) |> ignore
+  }, w=160.0, h=120.0)
+  t.set_color_gamut_supported(true)
+  debug_assert(set_color_gamut(hostapi::ColorGamut::DisplayP3), "enable P3")
+  t.frame()
+  g().move_state([("p3tint", ["background-color"])], duration=200.0, ease=Ease::Linear)
+  phase.set(true)
+  t.frame(ms=100.0)
+  let mut mid_bg = 0L
+  for n in g().nodes {
+    if n.moves == "p3tint" {
+      mid_bg = n.bg
+    }
+  }
+  debug_assert(color::is_p3(mid_bg), "mid-transition color must preserve Display P3 tag")
+  let mid_p3 = color::unpack_p3(mid_bg)
+  // Gamma-2 midpoint between (1.0, 0.0, 0.0) and (0.8, 0.25, 0.1):
+  // r = sqrt(0.5*(1 + 0.64)) ~= 0.9055, g = sqrt(0.5*0.0625) ~= 0.1768, b = sqrt(0.5*0.01) ~= 0.0707.
+  debug_assert(mid_p3.r > 0.85 && mid_p3.r < 0.96, "P3 r midpoint expected ~0.906, got \{mid_p3.r}")
+  debug_assert(mid_p3.g > 0.12 && mid_p3.g < 0.22, "P3 g midpoint expected ~0.177, got \{mid_p3.g}")
+  debug_assert(mid_p3.b > 0.04 && mid_p3.b < 0.09, "P3 b midpoint expected ~0.071, got \{mid_p3.b}")
+  t.dispose()
+}

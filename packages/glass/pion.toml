@@ -5,6 +5,7 @@ license = "MIT AND Apache-2.0"
 
 [dependencies]
 collections = { path = "../collections" }
+color = { path = "../color" }
 ui = { path = "../ui" }
 view = { path = "../view" }
 signals = { path = "../signals" }

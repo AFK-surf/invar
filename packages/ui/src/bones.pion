@@ -266,6 +266,26 @@ fn Ctx::bone_ground(self : Ctx, c : Int64, bones : Int64) -> Int64 {
   if (c & 0xFFL) == 0L {
     return c
   }
+  let t = if self.narrow { self.theme_narrow.unwrap_or(self.theme_wide) } else { self.theme_wide }
+  if color::is_p3(c) || color::is_p3(t.bg) {
+    let p = color::unpack_p3(c)
+    let most = dmax(p.r, dmax(p.g, p.b))
+    let least = dmin(p.r, dmin(p.g, p.b))
+    let sum = most + least
+    let saturation = if most == least {
+      0.0
+    } else if sum <= 1.0 {
+      (most - least) / sum
+    } else {
+      (most - least) / (2.0 - sum)
+    }
+    let shown = color::over_rgba(t.bg, c)
+    if saturation > bone_grey_most || color::contrast_ratio(shown, t.bg) > bone_off_page_most {
+      return bones
+    } else {
+      return c
+    }
+  }
   let r = ((c >> 24) & 0xFFL).to_double()
   let g = ((c >> 16) & 0xFFL).to_double()
   let b = ((c >> 8) & 0xFFL).to_double()
@@ -281,7 +301,6 @@ fn Ctx::bone_ground(self : Ctx, c : Int64, bones : Int64) -> Int64 {
     (most - least) / (510.0 - sum)
   }
   // (as it shows on the page)
-  let t = if self.narrow { self.theme_narrow.unwrap_or(self.theme_wide) } else { self.theme_wide }
   let page = rgb_of(t.bg)
   let shown = Rgb::laid(page, rgb_of(c), (c & 0xFFL).to_double() / 255.0)
   if saturation > bone_grey_most || contrast_of(shown, page) > bone_off_page_most {

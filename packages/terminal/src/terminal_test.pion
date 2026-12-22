@@ -80,3 +80,14 @@ test "terminal 04: VT key encoding and Tester::tree TerminalView rendering + on_
   debug_assert(term.line_text(0) == "$ invar test", "terminal content ready in tree")
   t.dispose()
 }
+
+test "terminal 05: dim_color preserves Display P3 and stays bit-identical on sRGB" {
+  let srgb = 0x64C832FFL
+  let want_srgb = ui::rgba((0x64 * 65) / 100, (0xC8 * 65) / 100, (0x32 * 65) / 100, 0xFF)
+  debug_assert(dim_color(srgb) == want_srgb, "dim_color sRGB stays bit-identical")
+  let p3_red = color::pack_p3(color::P3a::new(1.0, 0.0, 0.0))
+  let dimmed = dim_color(p3_red)
+  debug_assert(color::is_p3(dimmed), "dim_color preserves P3 tag")
+  let p = color::unpack_p3(dimmed)
+  debug_assert((p.r - 0.65).abs() < 0.01 && p.g < 0.01 && p.b < 0.01, "dim_color scales P3 channels by 0.65")
+}

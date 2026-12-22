@@ -1,4 +1,5 @@
 import "flex"
+import "color"
 import "hostapi"
 import "collections"
 import "utf16"
@@ -234,6 +235,8 @@ pub struct Ctx {
   mut scale : Double
   scale_sig : signals::Signal[Double]
   mut whole_px : Bool
+  mut frame_p3 : Bool
+  mut last_frame_p3 : Bool
   mut corners_round : Bool
   mut clock : Double
   mut dt : Double
@@ -372,6 +375,7 @@ pub struct Ctx {
   shown_spans : collections::OrderedMap[Int, (Double, Double)]
   mut nav_rest : Double
   mut clear : (Double, Double, Double)
+  mut clear_rgba : Int64
   host_rec : HostRec
   covers : collections::OrderedMap[Int, CoverState]
   mut cover_asks : Array[CoverAsk]
@@ -501,6 +505,8 @@ fn Ctx::new() -> Ctx {
     scale: 2.0,
     scale_sig: signals::signal_by(2.0, same=kept_same_double),
     whole_px: false,
+    frame_p3: false,
+    last_frame_p3: false,
     corners_round: false,
     clock: 0.0,
     dt: 16.0,
@@ -638,6 +644,7 @@ fn Ctx::new() -> Ctx {
     shown_spans: collections::ordered_map_new(),
     nav_rest: -1.0,
     clear: (0.961, 0.961, 0.969),
+    clear_rgba: -1L,
     host_rec: HostRec::new(),
     covers: collections::ordered_map_new(),
     cover_asks: [],
@@ -755,6 +762,9 @@ fn Ctx::let_go(self : Ctx) -> Unit {
   // (built into still by what kept it, nothing of that drawn: as a first frame's, from nothing, on as little room)
   self.inst = empty_view_inst
   self.ninst = 0
+  self.frame_p3 = false
+  self.last_frame_p3 = false
+  self.clear_rgba = -1L
   reveal_reset(self.reveal)
   self.shape_tile_spans.clear()
   self.spans_cut()
@@ -1835,12 +1845,41 @@ pub fn Ctx::watch_press(self : Ctx, id : Int) -> Bool {
   self.pressed(id) || self.click_seen(id)
 }
 
+fn Ctx::sync_clear_for_gamut(self : Ctx) -> Unit {
+  if self.clear_rgba == -1L {
+    return
+  }
+  let c = self.clear_rgba
+  if !self.frame_p3 {
+    self.clear = (
+      ((c >> 24) & 0xFFL).to_double() / 255.0,
+      ((c >> 16) & 0xFFL).to_double() / 255.0,
+      ((c >> 8) & 0xFFL).to_double() / 255.0,
+    )
+  } else {
+    let (r, g, b, _) = color::unpack_for_gamut(c, true)
+    self.clear = (r, g, b)
+  }
+}
+
 ///|
 /// What is under everything the frame draws, as an 0xAARRGGBB colour (its alpha not used): what the host clears to,
 /// and what shows where the app has not drawn yet (under a soft keyboard as it moves, the frame before the app's
 /// follows it). An app sets its ground, as a window's background is.
 pub fn Ctx::set_clear(self : Ctx, color : Int64) -> Unit {
-  self.clear = (((color >> 16) & 0xFFL).to_double() / 255.0, ((color >> 8) & 0xFFL).to_double() / 255.0, (color & 0xFFL).to_double() / 255.0)
+  let r8 = (color >> 16) & 0xFFL
+  let g8 = (color >> 8) & 0xFFL
+  let b8 = color & 0xFFL
+  self.clear_rgba = (r8 << 24) | (g8 << 16) | (b8 << 8) | 0xFFL
+  self.sync_clear_for_gamut()
+}
+
+///|
+/// Set the frame's clear background colour from an `0xRRGGBBAA` or tagged Display P3 `Int64` (alpha ignored),
+/// automatically re-mapping when the surface gamut switches between sRGB and Display P3.
+pub fn Ctx::set_clear_rgba(self : Ctx, color : Int64) -> Unit {
+  self.clear_rgba = color
+  self.sync_clear_for_gamut()
 }
 
 ///|

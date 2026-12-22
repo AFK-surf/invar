@@ -163,9 +163,14 @@ struct HostCaches {
   mut window_backdrop_by_id : Option[collections::OrderedMap[Int, Bool]]
   // Oriented pixel dimensions reported by the current gallery.
   mut gallery_dims : Option[collections::OrderedMap[String, (Int, Int)]]
+  // Color gamut requested by the app via hostapi::set_color_gamut (0 = Srgb, 1 = DisplayP3); default 0 (Srgb).
+  mut color_gamut_requested : Int
+  // Monotonic generation bumped on set_host, reset_color_gamut, and committed set_color_gamut writes
+  // so re-entrant set_host / nested set_color_gamut calls are never overwritten by an outer return.
+  mut color_gamut_epoch : Int
 }
 
-let host_caches : HostCaches = HostCaches::{ window_backdrop_by_id: None, gallery_dims: None }
+let host_caches : HostCaches = HostCaches::{ window_backdrop_by_id: None, gallery_dims: None, color_gamut_requested: 0, color_gamut_epoch: 0 }
 
 let b64url_chars : String = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 

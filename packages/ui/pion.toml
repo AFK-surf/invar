@@ -8,6 +8,7 @@ collections = { path = "../collections" }
 utf16 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "utf16-v0.1.1", subdir = "packages/utf16" }
 halt = { path = "../halt" }
 dmath = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "dmath-v0.1.1", subdir = "packages/dmath" }
+color = { path = "../color" }
 codec = { path = "../codec" }
 paint = { path = "../paint" }
 pixels = { path = "../pixels" }

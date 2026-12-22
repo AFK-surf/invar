@@ -1,4 +1,5 @@
 import "dmath"
+import "color"
 import "collections"
 import "utf16"
 import "paint"
@@ -463,8 +464,8 @@ fn Rgb::laid(under : Rgb, top : Rgb, a : Double) -> Rgb {
 }
 
 ///|
-/// WCAG 2's relative luminance.
-fn Rgb::luminance(self : Rgb) -> Double {
+/// WCAG 2's relative luminance in either sRGB (`p3 = false`) or Display P3 (`p3 = true`).
+fn Rgb::luminance_for(self : Rgb, p3 : Bool) -> Double {
   let lin = fn(v : Double) {
     if v <= 0.04045 {
       v / 12.92
@@ -472,15 +473,31 @@ fn Rgb::luminance(self : Rgb) -> Double {
       dmath::pow((v + 0.055) / 1.055, 2.4)
     }
   }
-  0.2126 * lin(self.r) + 0.7152 * lin(self.g) + 0.0722 * lin(self.b)
+  if p3 {
+    0.2289745640697488 * lin(self.r) + 0.6917385218365064 * lin(self.g) + 0.079286914093745 * lin(self.b)
+  } else {
+    0.2126 * lin(self.r) + 0.7152 * lin(self.g) + 0.0722 * lin(self.b)
+  }
 }
 
 ///|
-/// WCAG 2's contrast ratio of two colours (1 to 21).
-fn contrast_of(a : Rgb, b : Rgb) -> Double {
-  let la = a.luminance()
-  let lb = b.luminance()
+/// WCAG 2's relative luminance (sRGB).
+fn Rgb::luminance(self : Rgb) -> Double {
+  self.luminance_for(false)
+}
+
+///|
+/// WCAG 2's contrast ratio of two colours (1 to 21) in either sRGB or Display P3.
+fn contrast_of_for(a : Rgb, b : Rgb, p3 : Bool) -> Double {
+  let la = a.luminance_for(p3)
+  let lb = b.luminance_for(p3)
   (dmax(la, lb) + 0.05) / (dmin(la, lb) + 0.05)
+}
+
+///|
+/// WCAG 2's contrast ratio of two colours (1 to 21, sRGB).
+fn contrast_of(a : Rgb, b : Rgb) -> Double {
+  contrast_of_for(a, b, false)
 }
 
 ///|
@@ -494,8 +511,11 @@ fn rgb_of(v : Int64) -> Rgb {
 }
 
 ///|
-/// WCAG 2's contrast ratio of two opaque colours as the theme writes them (0xRRGGBBAA), 1 to 21.
+/// WCAG 2's contrast ratio of two opaque colours as the theme writes them (0xRRGGBBAA or tagged Display P3), 1 to 21.
 pub fn contrast_ratio(a : Int64, b : Int64) -> Double {
+  if color::is_p3(a) || color::is_p3(b) {
+    return color::contrast_ratio(a, b)
+  }
   contrast_of(rgb_of(a), rgb_of(b))
 }
 
@@ -905,10 +925,15 @@ fn Ctx::ground_under(self : Ctx, k : Int, px : Double, py : Double) -> Option[(R
     inst_rgb(a, from * inst_size)
   } else {
     let v = self.contrast_fallback_bg()
-    Rgb::{
-      r: ((v >> 24) & 0xFFL).to_double() / 255.0,
-      g: ((v >> 16) & 0xFFL).to_double() / 255.0,
-      b: ((v >> 8) & 0xFFL).to_double() / 255.0,
+    if !self.frame_p3 {
+      Rgb::{
+        r: ((v >> 24) & 0xFFL).to_double() / 255.0,
+        g: ((v >> 16) & 0xFFL).to_double() / 255.0,
+        b: ((v >> 8) & 0xFFL).to_double() / 255.0,
+      }
+    } else {
+      let (r, g, b, _) = color::unpack_for_gamut(v, true)
+      Rgb::{ r, g, b }
     }
   }
   let beneath = [out]
@@ -1034,10 +1059,15 @@ fn Ctx::ground_under_indexed(self : Ctx, k : Int, px : Double, py : Double, grou
     inst_rgb(a, from * inst_size)
   } else {
     let v = self.contrast_fallback_bg()
-    Rgb::{
-      r: ((v >> 24) & 0xFFL).to_double() / 255.0,
-      g: ((v >> 16) & 0xFFL).to_double() / 255.0,
-      b: ((v >> 8) & 0xFFL).to_double() / 255.0,
+    if !self.frame_p3 {
+      Rgb::{
+        r: ((v >> 24) & 0xFFL).to_double() / 255.0,
+        g: ((v >> 16) & 0xFFL).to_double() / 255.0,
+        b: ((v >> 8) & 0xFFL).to_double() / 255.0,
+      }
+    } else {
+      let (r, g, b, _) = color::unpack_for_gamut(v, true)
+      Rgb::{ r, g, b }
     }
   }
   let beneath : Array[Rgb] = if need_beneath { [out] } else { [] }
@@ -1405,7 +1435,7 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
         (same_rgb(shown, ground) || (a[b + 11].to_double() >= 0.999 && ink_beneath(beneath, ink))) {
           continue
         }
-        let r = contrast_of(shown, ground)
+        let r = contrast_of_for(shown, ground, self.frame_p3)
         let least = if is_words {
           if id.at != last_words_at || id.gen != last_words_gen {
             let lk = match view_app.v {
@@ -1512,7 +1542,7 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
       (same_rgb(shown, ground) || (a[b + 11].to_double() >= 0.999 && ink_beneath(beneath, ink))) {
         continue
       }
-      let r = contrast_of(shown, ground)
+      let r = contrast_of_for(shown, ground, self.frame_p3)
       let least = if is_words {
         contrast_words_least(n.font_size, n.weight)
       } else if (kind == 11.0 || kind == 18.0) && n.fw <= icon_most && n.fh <= icon_most {
@@ -1558,7 +1588,7 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
           let shown = Rgb::laid(ground, ink, o2)
           let cut = o2 >= 0.999 && ink_beneath(beneath, ink)
           if !cut && !same_rgb(shown, ground) {
-            let r = contrast_of(shown, ground)
+            let r = contrast_of_for(shown, ground, self.frame_p3)
             match seen {
               Some((had, _)) if had >= r => ()
               _ =>

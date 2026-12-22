@@ -1653,9 +1653,7 @@ fn Ctx::draw_image(self : Ctx, src : String, bx : Double, by : Double, bw : Doub
     // picture over the matte before the frame's own and enclosing clips cover their edges.
     self.push_inst(gx, gy, gw, gh, radius, 4.0, 0.0, 0.0, 0xFFFFFFFFL, alpha, u0 + (gx - x) * du / w, v0 + (gy - y) * dv / h, gw * du / w, gh * dv / h)
     let base = (self.ninst - 1) * inst_size
-    self.inst[base + 8] = (((ground >> 24) & 0xFFL).to_double() / 255.0).to_float()
-    self.inst[base + 9] = (((ground >> 16) & 0xFFL).to_double() / 255.0).to_float()
-    self.inst[base + 10] = (((ground >> 8) & 0xFFL).to_double() / 255.0).to_float()
+    ui_write_rgb(self.inst, base + 8, ground, self.frame_p3)
     self.inst[base + 21] = ((ground & 0xFFL).to_double() / 255.0).to_float()
     self.inst[base + 22] = 1.0f
     self.inst[base + 23] = fade.to_float()

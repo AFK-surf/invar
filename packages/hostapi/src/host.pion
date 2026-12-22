@@ -32,6 +32,8 @@ pub struct Host {
   pub mut set_window_backdrop : Option[(Int) -> Bool]
   pub mut set_window_backdrop_rect : Option[(Double, Double, Double, Double, Double) -> Bool]
   pub mut window_backdrop_supported : Option[() -> Bool]
+  pub mut set_color_gamut : Option[(Int) -> Bool]
+  pub mut surface_gamut : Option[() -> Int]
   pub mut window_drag : () -> Unit
   pub mut start_file_drag : (Array[String], Option[Bytes]) -> Bool
   pub mut window_act : (Int) -> Unit
@@ -469,6 +471,8 @@ pub fn Host::noop() -> Host {
     set_window_backdrop: Option::None,
     set_window_backdrop_rect: Option::None,
     window_backdrop_supported: Option::None,
+    set_color_gamut: Option::None,
+    surface_gamut: Option::None,
     window_state_id: Option::None,
     window_drag: local_unit,
     start_file_drag: fn(_, _) { false },
@@ -918,6 +922,46 @@ pub fn Host::window_backdrop_supported(self : Host) -> Bool {
 }
 
 ///|
+/// Rendering color gamut of a host surface (`Srgb` default; `DisplayP3` opt-in).
+#derive(Eq)
+pub enum ColorGamut {
+  Srgb
+  DisplayP3
+}
+
+///|
+pub fn ColorGamut::to_code(self : ColorGamut) -> Int {
+  match self {
+    ColorGamut::Srgb => 0
+    ColorGamut::DisplayP3 => 1
+  }
+}
+
+///|
+pub fn ColorGamut::from_code(code : Int) -> ColorGamut {
+  match code {
+    1 => ColorGamut::DisplayP3
+    _ => ColorGamut::Srgb
+  }
+}
+
+///|
+pub fn Host::set_color_gamut(self : Host, gamut : ColorGamut) -> Bool {
+  match self.set_color_gamut {
+    Some(f) => f(gamut.to_code())
+    Option::None => gamut == ColorGamut::Srgb
+  }
+}
+
+///|
+pub fn Host::surface_gamut(self : Host) -> ColorGamut {
+  match self.surface_gamut {
+    Some(f) => ColorGamut::from_code(f())
+    Option::None => ColorGamut::Srgb
+  }
+}
+
+///|
 pub fn Host::window_state_id(self : Host, wid : Int) -> Int {
   match self.window_state_id {
     Some(f) => f(wid)
@@ -1198,6 +1242,8 @@ pub fn set_host(h : Host) -> Unit {
   // (a new host has been handed nothing)
   nav_said.v = Option::None
   if host_caches.window_backdrop_by_id is Some(m) { m.clear() }
+  host_caches.color_gamut_requested = 0
+  host_caches.color_gamut_epoch += 1
   // Last, with the new host in place: an old host's callback may itself replace the host again.
   for id in installs { (prev.ip_end)(id) }
   for id in shares { (prev.sh_end)(id) }
@@ -1285,6 +1331,39 @@ pub fn set_window_backdrop_rect(x : Double, y : Double, w : Double, h : Double, 
 /// (macOS vibrancy, or Windows 11 22H2+ with DirectComposition).
 pub fn window_backdrop_supported() -> Bool {
   current.v.window_backdrop_supported()
+}
+
+///|
+/// Register the application's preferred rendering color gamut (`ColorGamut::Srgb` by default).
+/// Returning `true` means the host accepted and recorded the preference (even if no P3 display
+/// or window is active yet); call `surface_gamut()` to query whether the current drawing surface
+/// is actively rendering in Display P3. Hosts without a gamut hook accept only `Srgb`.
+pub fn set_color_gamut(gamut : ColorGamut) -> Bool {
+  let epoch = host_caches.color_gamut_epoch
+  let took = current.v.set_color_gamut(gamut)
+  if took && host_caches.color_gamut_epoch == epoch {
+    host_caches.color_gamut_requested = gamut.to_code()
+    host_caches.color_gamut_epoch += 1
+  }
+  took
+}
+
+///|
+/// The color gamut actually active on the current rendering surface.
+/// Always returns `ColorGamut::Srgb` while the application has not opted into `DisplayP3`,
+/// or when the active window's display does not support Display P3.
+pub fn surface_gamut() -> ColorGamut {
+  if host_caches.color_gamut_requested == 0 {
+    return ColorGamut::Srgb
+  }
+  current.v.surface_gamut()
+}
+
+///|
+/// Reset requested color gamut state back to `ColorGamut::Srgb` (for test harness `reset_globals()`).
+pub fn reset_color_gamut() -> Unit {
+  host_caches.color_gamut_requested = 0
+  host_caches.color_gamut_epoch += 1
 }
 
 ///|

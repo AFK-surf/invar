@@ -2,6 +2,7 @@
 // Batches adjacent same-style cells per row into `text::Run`s to avoid per-character node explosion,
 // renders an inverse cursor block, supports scrollback wheel navigation, and dispatches VT key sequences.
 
+import "color"
 import "text"
 import "ui"
 import "view"
@@ -21,7 +22,15 @@ fn dim_color(col : Int64) -> Int64 {
   let g = (((col >> 16) & 0xFFL).to_int() * 65) / 100
   let b = (((col >> 8) & 0xFFL).to_int() * 65) / 100
   let a = (col & 0xFFL).to_int()
-  ui::rgba(r, g, b, a)
+  let srgb = ui::rgba(r, g, b, a)
+  if !color::is_p3(col) {
+    return srgb
+  }
+  let p = color::unpack_p3(col)
+  color::pack_p3(
+    color::P3a::{ r: p.r * 0.65, g: p.g * 0.65, b: p.b * 0.65, alpha: p.alpha },
+    fallback=color::unpack_rgba8(srgb),
+  )
 }
 
 /// Batch a row of terminal `Cell`s into minimal same-style monospace `text::Run`s.

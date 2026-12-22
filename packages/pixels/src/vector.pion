@@ -55,7 +55,7 @@ pub fn tinted(color : Int64, tint : Option[Int64]) -> Int64 {
     Option::None => color
     Some(t) => {
       let a = (color & 0xFFL).to_double() * (t & 0xFFL).to_double() / 255.0
-      (t & 0xFFFFFF00L) | a.round().to_int64()
+      (t & -256L) | a.round().to_int64()
     }
   }
 }

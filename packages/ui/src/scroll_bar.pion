@@ -851,7 +851,7 @@ pub fn tree_scroll_bar() -> view::ScrollBar {
   let at = fn(share : Double) {
     fn() {
       let fg = tree_theme().fg
-      (fg & 0xFFFFFF00L) | ((fg & 0xFFL).to_double() * share).round().to_int64()
+      (fg & -256L) | ((fg & 0xFFL).to_double() * share).round().to_int64()
     }
   }
   {

@@ -1,0 +1,571 @@
+// Display P3 wide-gamut color encoding (Tagged Int64), CSS Color 4 matrix conversions,
+// OKLCH/OKLab gamut mapping to Display P3 and sRGB, and P3-preserving compositing & interpolation.
+//
+// Tagged Int64 bit layout (100% backward-compatible with 0x00000000_RRGGBBAA):
+//   Bit 63    : 0 (always non-negative; negative sentinels like -1L are never treated as P3)
+//   Bit 62    : tag (0 = legacy sRGB 0x00000000_RRGGBBAA; 1 = Display P3, mask 0x4000_0000_0000_0000L)
+//   Bits 52-61: P3_R10 (0..1023, gamma-encoded Display P3 Red)
+//   Bits 42-51: P3_G10 (0..1023, gamma-encoded Display P3 Green)
+//   Bits 32-41: P3_B10 (0..1023, gamma-encoded Display P3 Blue)
+//   Bits 24-31: sRGB_R8 (0..255, gamut-mapped sRGB fallback Red)
+//   Bits 16-23: sRGB_G8 (0..255, gamut-mapped sRGB fallback Green)
+//   Bits 8-15 : sRGB_B8 (0..255, gamut-mapped sRGB fallback Blue)
+//   Bits 0-7  : A8 (0..255, identical position to legacy sRGB)
+
+import "dmath"
+
+/// Bit 62 tag marking a non-negative `Int64` color as carrying Display P3 10-10-10 channels in bits 32..61.
+pub let p3_tag_mask : Int64 = 0x4000000000000000L
+
+/// Floating-point Display P3 color (gamma-encoded with the sRGB transfer function) and straight alpha in `[0.0, 1.0]`.
+#derive(Eq)
+pub struct P3a {
+  pub r : Double
+  pub g : Double
+  pub b : Double
+  pub alpha : Double
+}
+
+/// Construct a `P3a` color.
+pub fn P3a::new(r : Double, g : Double, b : Double, alpha~ : Double = 1.0) -> P3a {
+  P3a::{ r, g, b, alpha }
+}
+
+/// Fully transparent Display P3 color `(0, 0, 0, 0)`.
+pub fn P3a::transparent() -> P3a {
+  P3a::{ r: 0.0, g: 0.0, b: 0.0, alpha: 0.0 }
+}
+
+/// Whether `rgba` carries a tagged Display P3 payload.
+/// Guards `rgba >= 0L` first so negative sentinels (such as `-1L` for "follow theme ink") never match bit 62.
+pub fn is_p3(rgba : Int64) -> Bool {
+  rgba >= 0L && (rgba & p3_tag_mask) != 0L
+}
+
+// Static 256-entry sRGB 8-bit -> linear lookup table (zero startup pow() calls).
+let srgb8_to_lin_lut : FixedArray[Double] = [
+  0.0, 0.000303526984, 0.000607053967, 0.000910580951, 0.001214107934, 0.001517634918, 0.001821161901, 0.002124688885,
+  0.002428215868, 0.002731742852, 0.003035269835, 0.003346535764, 0.003676507324, 0.004024717018, 0.004391442037, 0.004776953481,
+  0.005181516702, 0.005605391624, 0.006048833023, 0.006512090793, 0.006995410187, 0.007499032043, 0.008023192985, 0.008568125618,
+  0.009134058702, 0.009721217320, 0.010329823030, 0.010960094006, 0.011612245180, 0.012286488357, 0.012983032342, 0.013702083047,
+  0.014443843596, 0.015208514423, 0.015996293366, 0.016807375753, 0.017641954488, 0.018500220128, 0.019382360957, 0.020288563057,
+  0.021219010376, 0.022173884793, 0.023153366178, 0.024157632449, 0.025186859627, 0.026241221895, 0.027320891639, 0.028426039504,
+  0.029556834438, 0.030713443733, 0.031896033073, 0.033104766571, 0.034339806809, 0.035601314875, 0.036889450401, 0.038204371595,
+  0.039546235277, 0.040915196907, 0.042311410621, 0.043735029257, 0.045186204386, 0.046665086337, 0.048171824227, 0.049706565984,
+  0.051269458374, 0.052860647023, 0.054480276442, 0.056128490050, 0.057805430191, 0.059511238163, 0.061246054232, 0.063010017653,
+  0.064803266693, 0.066625938644, 0.068478169844, 0.070360095697, 0.072271850682, 0.074213568380, 0.076185381481, 0.078187421805,
+  0.080219820314, 0.082282707130, 0.084376211544, 0.086500462037, 0.088655586286, 0.090841711183, 0.093058962847, 0.095307466631,
+  0.097587347142, 0.099898728247, 0.102241733088, 0.104616484091, 0.107023102978, 0.109461710778, 0.111932427837, 0.114435373827,
+  0.116970667759, 0.119538427988, 0.122138772230, 0.124771817561, 0.127437680436, 0.130136476690, 0.132868321554, 0.135633329655,
+  0.138431615032, 0.141263291140, 0.144128470858, 0.147027266498, 0.149959789811, 0.152926151996, 0.155926463708, 0.158960835061,
+  0.162029375639, 0.165132194502, 0.168269400190, 0.171441100733, 0.174647403656, 0.177888415984, 0.181164244250, 0.184474994500,
+  0.187820772301, 0.191201682741, 0.194617830442, 0.198069319560, 0.201556253794, 0.205078736390, 0.208636870145, 0.212230757414,
+  0.215860500114, 0.219526199729, 0.223227957317, 0.226965873510, 0.230740048524, 0.234550582161, 0.238397573812, 0.242281122466,
+  0.246201326708, 0.250158284730, 0.254152094331, 0.258182852922, 0.262250657530, 0.266355604803, 0.270497791013, 0.274677312060,
+  0.278894263477, 0.283148740430, 0.287440837727, 0.291770649818, 0.296138270798, 0.300543794416, 0.304987314070, 0.309468922818,
+  0.313988713376, 0.318546778125, 0.323143209113, 0.327778098057, 0.332451536346, 0.337163615048, 0.341914424909, 0.346704056355,
+  0.351532599500, 0.356400144146, 0.361306779784, 0.366252595599, 0.371237680474, 0.376262122991, 0.381326011433, 0.386429433787,
+  0.391572477750, 0.396755230726, 0.401977779832, 0.407240211902, 0.412542613484, 0.417885070848, 0.423267669986, 0.428690496614,
+  0.434153636175, 0.439657173841, 0.445201194516, 0.450785782838, 0.456411023180, 0.462076999654, 0.467783796112, 0.473531496148,
+  0.479320183101, 0.485149940056, 0.491020849848, 0.496932995061, 0.502886458033, 0.508881320855, 0.514917665377, 0.520995573204,
+  0.527115125706, 0.533276404011, 0.539479489012, 0.545724461370, 0.552011401512, 0.558340389634, 0.564711505705, 0.571124829465,
+  0.577580440430, 0.584078417891, 0.590618840919, 0.597201788364, 0.603827338855, 0.610495570808, 0.617206562420, 0.623960391675,
+  0.630757136346, 0.637596873994, 0.644479681971, 0.651405637420, 0.658374817279, 0.665387298282, 0.672443156958, 0.679542469633,
+  0.686685312435, 0.693871761292, 0.701101891933, 0.708375779892, 0.715693500506, 0.723055128922, 0.730460740090, 0.737910408773,
+  0.745404209540, 0.752942216776, 0.760524504675, 0.768151147248, 0.775822218317, 0.783537791526, 0.791297940333, 0.799102738014,
+  0.806952257669, 0.814846572216, 0.822785754396, 0.830769876775, 0.838799011741, 0.846873231510, 0.854992608124, 0.863157213454,
+  0.871367119199, 0.879622396888, 0.887923117882, 0.896269353374, 0.904661174391, 0.913098651793, 0.921581856277, 0.930110858375,
+  0.938685728458, 0.947306536733, 0.955973353249, 0.964686247894, 0.973445290398, 0.982250550333, 0.991102097114, 1.0,
+]
+
+fn linear_srgb_to_linear_p3(r : Double, g : Double, b : Double) -> (Double, Double, Double) {
+  (
+    0.8224619687 * r + 0.1775380313 * g,
+    0.0331941989 * r + 0.9668058011 * g,
+    0.0170826307 * r + 0.0723974407 * g + 0.9105199286 * b,
+  )
+}
+
+fn linear_p3_to_linear_srgb(r : Double, g : Double, b : Double) -> (Double, Double, Double) {
+  (
+    1.2249401763 * r - 0.2249401763 * g,
+    -0.0420569547 * r + 1.0420569547 * g,
+    -0.0196375546 * r - 0.0786360456 * g + 1.0982736002 * b,
+  )
+}
+
+fn oklab_to_linear_p3(l : Double, a : Double, b : Double) -> (Double, Double, Double) {
+  let (sr, sg, sb) = oklab_to_linear_srgb(l, a, b)
+  linear_srgb_to_linear_p3(sr, sg, sb)
+}
+
+fn linear_in_gamut(r : Double, g : Double, b : Double) -> Bool {
+  r >= -0.0001 && r <= 1.0001 && g >= -0.0001 && g <= 1.0001 && b >= -0.0001 && b <= 1.0001
+}
+
+/// Convert `Srgba` to `P3a` (neutral grays take an exact zero-matrix fast path).
+pub fn srgb_to_p3(c : Srgba) -> P3a {
+  let r = clamp01(c.r)
+  let g = clamp01(c.g)
+  let b = clamp01(c.b)
+  let a = clamp01(c.alpha)
+  if r == g && g == b {
+    return P3a::{ r, g, b, alpha: a }
+  }
+  let (pr, pg, pb) = linear_srgb_to_linear_p3(srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b))
+  P3a::{
+    r: linear_to_srgb_clip(pr),
+    g: linear_to_srgb_clip(pg),
+    b: linear_to_srgb_clip(pb),
+    alpha: a,
+  }
+}
+
+/// Convert `P3a` to `Oklab` (CSS Color 4 exact Display P3 -> linear sRGB -> LMS -> OKLab).
+pub fn p3_to_oklab(c : P3a) -> Oklab {
+  let (lr, lg, lb) = linear_p3_to_linear_srgb(
+    srgb_to_linear(clamp01(c.r)),
+    srgb_to_linear(clamp01(c.g)),
+    srgb_to_linear(clamp01(c.b)),
+  )
+  let l = 0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb
+  let m = 0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb
+  let s = 0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb
+  let l_ = cbrt(l)
+  let m_ = cbrt(m)
+  let s_ = cbrt(s)
+  Oklab::{
+    l: 0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_,
+    a: 1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_,
+    b: 0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_,
+    alpha: clamp01(c.alpha),
+  }
+}
+
+/// Convert `Oklab` to `P3a` with per-channel `[0.0, 1.0]` clipping.
+pub fn oklab_to_p3_clip(c : Oklab) -> P3a {
+  let (r, g, b) = oklab_to_linear_p3(c.l, c.a, c.b)
+  P3a::{
+    r: linear_to_srgb_clip(r),
+    g: linear_to_srgb_clip(g),
+    b: linear_to_srgb_clip(b),
+    alpha: clamp01(c.alpha),
+  }
+}
+
+/// Convert `Oklab` to `P3a`, reducing chroma via 24-step binary search (preserving lightness and hue)
+/// when the color lies outside the Display P3 gamut.
+pub fn oklab_to_p3_gamut(c : Oklab) -> P3a {
+  let chroma = dmath::sqrt(c.a * c.a + c.b * c.b)
+  if dmath::is_nan(c.l) || (c.l - c.l) != 0.0 {
+    return P3a::{ r: 0.0, g: 0.0, b: 0.0, alpha: clamp01(c.alpha) }
+  }
+  let ll = clamp01(c.l)
+  if dmath::is_nan(chroma) || (chroma - chroma) != 0.0 || chroma <= 0.0 || ll <= 0.0 || ll >= 1.0 {
+    return oklab_to_p3_clip(Oklab::{ l: ll, a: 0.0, b: 0.0, alpha: c.alpha })
+  }
+  let ux = c.a / chroma
+  let uy = c.b / chroma
+  let mut ch = if chroma > 0.6 { 0.6 } else { chroma }
+  let (r0, g0, b0) = oklab_to_linear_p3(ll, ch * ux, ch * uy)
+  if !linear_in_gamut(r0, g0, b0) {
+    let mut lo = 0.0
+    let mut hi = ch
+    let mut it = 0
+    while it < 24 {
+      let mid = (lo + hi) * 0.5
+      let (mr, mg, mb) = oklab_to_linear_p3(ll, mid * ux, mid * uy)
+      if linear_in_gamut(mr, mg, mb) {
+        lo = mid
+      } else {
+        hi = mid
+      }
+      it = it + 1
+    }
+    ch = lo
+  }
+  let (r, g, b) = oklab_to_linear_p3(ll, ch * ux, ch * uy)
+  P3a::{
+    r: linear_to_srgb_clip(r),
+    g: linear_to_srgb_clip(g),
+    b: linear_to_srgb_clip(b),
+    alpha: clamp01(c.alpha),
+  }
+}
+
+fn oklab_to_srgb_gamut_bsearch(c : Oklab) -> Srgba {
+  let chroma = dmath::sqrt(c.a * c.a + c.b * c.b)
+  if dmath::is_nan(c.l) || (c.l - c.l) != 0.0 {
+    return Srgba::{ r: 0.0, g: 0.0, b: 0.0, alpha: clamp01(c.alpha) }
+  }
+  let ll = clamp01(c.l)
+  if dmath::is_nan(chroma) || (chroma - chroma) != 0.0 || chroma <= 0.0 || ll <= 0.0 || ll >= 1.0 {
+    return oklab_to_srgb_clip(Oklab::{ l: ll, a: 0.0, b: 0.0, alpha: c.alpha })
+  }
+  let ux = c.a / chroma
+  let uy = c.b / chroma
+  let mut ch = if chroma > 0.5 { 0.5 } else { chroma }
+  let (r0, g0, b0) = oklab_to_linear_srgb(ll, ch * ux, ch * uy)
+  if !linear_in_gamut(r0, g0, b0) {
+    let mut lo = 0.0
+    let mut hi = ch
+    let mut it = 0
+    while it < 24 {
+      let mid = (lo + hi) * 0.5
+      let (mr, mg, mb) = oklab_to_linear_srgb(ll, mid * ux, mid * uy)
+      if linear_in_gamut(mr, mg, mb) {
+        lo = mid
+      } else {
+        hi = mid
+      }
+      it = it + 1
+    }
+    ch = lo
+  }
+  let (r, g, b) = oklab_to_linear_srgb(ll, ch * ux, ch * uy)
+  Srgba::{
+    r: linear_to_srgb_clip(r),
+    g: linear_to_srgb_clip(g),
+    b: linear_to_srgb_clip(b),
+    alpha: clamp01(c.alpha),
+  }
+}
+
+/// Convert `P3a` to `Srgba`, preserving in-sRGB colors directly and mapping out-of-sRGB colors
+/// via OKLab chroma reduction (keeping lightness and hue).
+pub fn p3_to_srgb_gamut(c : P3a) -> Srgba {
+  let r = clamp01(c.r)
+  let g = clamp01(c.g)
+  let b = clamp01(c.b)
+  let a = clamp01(c.alpha)
+  if r == g && g == b {
+    return Srgba::{ r, g, b, alpha: a }
+  }
+  let (sr, sg, sb) = linear_p3_to_linear_srgb(srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b))
+  if linear_in_gamut(sr, sg, sb) {
+    return Srgba::{
+      r: linear_to_srgb_clip(sr),
+      g: linear_to_srgb_clip(sg),
+      b: linear_to_srgb_clip(sb),
+      alpha: a,
+    }
+  }
+  oklab_to_srgb_gamut_bsearch(p3_to_oklab(P3a::{ r, g, b, alpha: a }))
+}
+
+fn pack_p3_low32(p3 : P3a, low32 : Int64) -> Int64 {
+  let ch10 = fn(v : Double) -> Int64 {
+    (clamp01(v) * 1023.0).round().to_int64() & 0x3FFL
+  }
+  p3_tag_mask | (ch10(p3.r) << 52) | (ch10(p3.g) << 42) | (ch10(p3.b) << 32) | (low32 & 0xFFFFFFFFL)
+}
+
+/// Pack a Display P3 color into a tagged `Int64` (10-10-10 P3 in bits 32..61, bit 62 set,
+/// and gamut-mapped sRGB8 fallback in bits 0..31).
+pub fn pack_p3(p3 : P3a, fallback? : Srgba) -> Int64 {
+  let fb = match fallback {
+    Some(s) => Srgba::{ r: s.r, g: s.g, b: s.b, alpha: p3.alpha }
+    None => p3_to_srgb_gamut(p3)
+  }
+  pack_p3_low32(p3, pack_rgba8(fb))
+}
+
+/// Pack an `Oklch` color directly into a Display P3 tagged `Int64` with OKLab-gamut-mapped
+/// Display P3 channels in the high 32 bits and OKLab-gamut-mapped sRGB8 fallback in the low 32 bits.
+pub fn pack_oklch_p3(c : Oklch) -> Int64 {
+  let lab = oklch_to_oklab(c)
+  let p3 = oklab_to_p3_gamut(lab)
+  let fb = oklab_to_srgb_gamut_bsearch(lab)
+  pack_p3(p3, fallback=fb)
+}
+
+/// Unpack any packed `Int64` color into `P3a`: reads 10-bit P3 channels if tagged (`is_p3`),
+/// otherwise converts its low 32-bit sRGB channels to Display P3.
+pub fn unpack_p3(rgba : Int64) -> P3a {
+  let a = (rgba & 0xFFL).to_double() / 255.0
+  if is_p3(rgba) {
+    return P3a::{
+      r: ((rgba >> 52) & 0x3FFL).to_double() / 1023.0,
+      g: ((rgba >> 42) & 0x3FFL).to_double() / 1023.0,
+      b: ((rgba >> 32) & 0x3FFL).to_double() / 1023.0,
+      alpha: a,
+    }
+  }
+  let ri = ((rgba >> 24) & 0xFFL).to_int()
+  let gi = ((rgba >> 16) & 0xFFL).to_int()
+  let bi = ((rgba >> 8) & 0xFFL).to_int()
+  if ri == gi && gi == bi {
+    let v = ri.to_double() / 255.0
+    return P3a::{ r: v, g: v, b: v, alpha: a }
+  }
+  let (pr, pg, pb) = linear_srgb_to_linear_p3(srgb8_to_lin_lut[ri], srgb8_to_lin_lut[gi], srgb8_to_lin_lut[bi])
+  P3a::{
+    r: linear_to_srgb_clip(pr),
+    g: linear_to_srgb_clip(pg),
+    b: linear_to_srgb_clip(pb),
+    alpha: a,
+  }
+}
+
+/// Fast-path unpack of a packed `Int64` color into `(r, g, b, a)` in `[0.0, 1.0]` for the active surface gamut.
+/// When `p3` is `false`, reads only the low 32-bit sRGB channels with zero conversion overhead.
+/// When `p3` is `true`, reads 10-bit P3 directly for tagged colors, takes a zero-matrix fast path for
+/// neutral sRGB grays, and LUT-converts chromatic sRGB colors into Display P3.
+pub fn unpack_for_gamut(rgba : Int64, p3 : Bool) -> (Double, Double, Double, Double) {
+  let a = (rgba & 0xFFL).to_double() / 255.0
+  if !p3 {
+    return (
+      ((rgba >> 24) & 0xFFL).to_double() / 255.0,
+      ((rgba >> 16) & 0xFFL).to_double() / 255.0,
+      ((rgba >> 8) & 0xFFL).to_double() / 255.0,
+      a,
+    )
+  }
+  if is_p3(rgba) {
+    return (
+      ((rgba >> 52) & 0x3FFL).to_double() / 1023.0,
+      ((rgba >> 42) & 0x3FFL).to_double() / 1023.0,
+      ((rgba >> 32) & 0x3FFL).to_double() / 1023.0,
+      a,
+    )
+  }
+  let ri = ((rgba >> 24) & 0xFFL).to_int()
+  let gi = ((rgba >> 16) & 0xFFL).to_int()
+  let bi = ((rgba >> 8) & 0xFFL).to_int()
+  if ri == gi && gi == bi {
+    let v = ri.to_double() / 255.0
+    return (v, v, v, a)
+  }
+  let (pr, pg, pb) = linear_srgb_to_linear_p3(srgb8_to_lin_lut[ri], srgb8_to_lin_lut[gi], srgb8_to_lin_lut[bi])
+  (linear_to_srgb_clip(pr), linear_to_srgb_clip(pg), linear_to_srgb_clip(pb), a)
+}
+
+/// Zero-allocation hot-path writer: unpacks `rgba` into `out[off..off+3]` as `(r, g, b, a * alpha_mul)`
+/// for the active surface gamut (`p3=false`: legacy low-32 sRGB; `p3=true`: 10-bit P3 / neutral-gray fast path / LUT sRGB->P3).
+pub fn write_rgba_for_gamut(
+  out : FixedArray[Float],
+  off : Int,
+  rgba : Int64,
+  alpha_mul : Double,
+  p3 : Bool,
+) -> Unit {
+  let a = ((rgba & 0xFFL).to_double() / 255.0 * alpha_mul).to_float()
+  if !p3 {
+    out[off] = (((rgba >> 24) & 0xFFL).to_double() / 255.0).to_float()
+    out[off + 1] = (((rgba >> 16) & 0xFFL).to_double() / 255.0).to_float()
+    out[off + 2] = (((rgba >> 8) & 0xFFL).to_double() / 255.0).to_float()
+    out[off + 3] = a
+    return
+  }
+  if is_p3(rgba) {
+    out[off] = (((rgba >> 52) & 0x3FFL).to_double() / 1023.0).to_float()
+    out[off + 1] = (((rgba >> 42) & 0x3FFL).to_double() / 1023.0).to_float()
+    out[off + 2] = (((rgba >> 32) & 0x3FFL).to_double() / 1023.0).to_float()
+    out[off + 3] = a
+    return
+  }
+  let ri = ((rgba >> 24) & 0xFFL).to_int()
+  let gi = ((rgba >> 16) & 0xFFL).to_int()
+  let bi = ((rgba >> 8) & 0xFFL).to_int()
+  if ri == gi && gi == bi {
+    let v = (ri.to_double() / 255.0).to_float()
+    out[off] = v
+    out[off + 1] = v
+    out[off + 2] = v
+    out[off + 3] = a
+    return
+  }
+  let lr = srgb8_to_lin_lut[ri]
+  let lg = srgb8_to_lin_lut[gi]
+  let lb = srgb8_to_lin_lut[bi]
+  let pr = 0.8224619687 * lr + 0.1775380313 * lg
+  let pg = 0.0331941989 * lr + 0.9668058011 * lg
+  let pb = 0.0170826307 * lr + 0.0723974407 * lg + 0.9105199286 * lb
+  out[off] = linear_to_srgb_clip(pr).to_float()
+  out[off + 1] = linear_to_srgb_clip(pg).to_float()
+  out[off + 2] = linear_to_srgb_clip(pb).to_float()
+  out[off + 3] = a
+}
+
+/// Convert a packed `Int64` color (sRGB or tagged Display P3) to `Oklab`.
+pub fn to_oklab(rgba : Int64) -> Oklab {
+  if is_p3(rgba) {
+    p3_to_oklab(unpack_p3(rgba))
+  } else {
+    srgb_to_oklab(unpack_rgba8(rgba))
+  }
+}
+
+/// Convert a packed `Int64` color (sRGB or tagged Display P3) to `Oklch`.
+pub fn to_oklch(rgba : Int64) -> Oklch {
+  oklab_to_oklch(to_oklab(rgba))
+}
+
+/// Porter-Duff Source-Over compositing of `over` on top of `under` in Display P3 space.
+pub fn over_p3(under : P3a, over : P3a) -> P3a {
+  let ao = clamp01(over.alpha)
+  let au = clamp01(under.alpha)
+  let out_a = ao + au * (1.0 - ao)
+  if out_a <= 0.0 {
+    return P3a::transparent()
+  }
+  let inv = 1.0 / out_a
+  P3a::{
+    r: clamp01((over.r * ao + under.r * au * (1.0 - ao)) * inv),
+    g: clamp01((over.g * ao + under.g * au * (1.0 - ao)) * inv),
+    b: clamp01((over.b * ao + under.b * au * (1.0 - ao)) * inv),
+    alpha: clamp01(out_a),
+  }
+}
+
+fn lerp_premul_3(
+  ar : Double,
+  ag : Double,
+  ab : Double,
+  aa : Double,
+  br : Double,
+  bg : Double,
+  bb : Double,
+  ba : Double,
+  k : Double,
+) -> (Double, Double, Double, Double) {
+  let alpha = aa + (ba - aa) * k
+  if aa == ba {
+    (ar + (br - ar) * k, ag + (bg - ag) * k, ab + (bb - ab) * k, alpha)
+  } else if alpha <= 0.0 {
+    (0.0, 0.0, 0.0, 0.0)
+  } else {
+    (
+      (ar * aa + (br * ba - ar * aa) * k) / alpha,
+      (ag * aa + (bg * ba - ag * aa) * k) / alpha,
+      (ab * aa + (bb * ba - ab * aa) * k) / alpha,
+      alpha,
+    )
+  }
+}
+
+/// Premultiplied linear interpolation between two packed `Int64` colors `a` and `b` at `t` in `[0.0, 1.0]`.
+/// Preserves Display P3 seamlessly across P3->P3, P3->sRGB, and sRGB->P3 transitions without gamut jumps,
+/// while keeping pure sRGB pairs bit-consistent with 8-bit premultiplied interpolation.
+pub fn lerp_rgba(a : Int64, b : Int64, t : Double) -> Int64 {
+  let k = clamp01(t)
+  if k <= 0.0 || a == b {
+    return a
+  }
+  if k >= 1.0 {
+    return b
+  }
+  let sa = unpack_rgba8(a)
+  let sb = unpack_rgba8(b)
+  let (sr, sg, sbl, sal) = lerp_premul_3(sa.r, sa.g, sa.b, sa.alpha, sb.r, sb.g, sb.b, sb.alpha, k)
+  let srgb = Srgba::{ r: clamp01(sr), g: clamp01(sg), b: clamp01(sbl), alpha: clamp01(sal) }
+  if !is_p3(a) && !is_p3(b) {
+    return pack_rgba8(srgb)
+  }
+  let pa = unpack_p3(a)
+  let pb = unpack_p3(b)
+  let (pr, pg, pbl, pal) = lerp_premul_3(pa.r, pa.g, pa.b, pa.alpha, pb.r, pb.g, pb.b, pb.alpha, k)
+  pack_p3(P3a::{ r: clamp01(pr), g: clamp01(pg), b: clamp01(pbl), alpha: clamp01(pal) }, fallback=srgb)
+}
+
+/// Gamma-2 premultiplied interpolation used by view flights (`view::colour_mix`), preserving Display P3
+/// when either endpoint carries a P3 payload.
+pub fn mix_rgba_gamma2(a : Int64, b : Int64, p : Double) -> Int64 {
+  let p = clamp01(p)
+  if a == b || p >= 1.0 {
+    return b
+  }
+  if p <= 0.0 {
+    return a
+  }
+  let a = if (a & 0xFFL) == 0L { b & -256L } else { a }
+  let b = if (b & 0xFFL) == 0L { a & -256L } else { b }
+  let g2 = fn(x : Double, ax : Double, y : Double, ay : Double, am : Double) -> Double {
+    let e = if am <= 0.0 { 0.0 } else { (x * x * ax + (y * y * ay - x * x * ax) * p) / am }
+    if e <= 0.0 { 0.0 } else if e >= 1.0 { 1.0 } else { dmath::sqrt(e) }
+  }
+  let sa = unpack_rgba8(a)
+  let sb = unpack_rgba8(b)
+  let am = sa.alpha + (sb.alpha - sa.alpha) * p
+  let srgb = Srgba::{
+    r: g2(sa.r, sa.alpha, sb.r, sb.alpha, am),
+    g: g2(sa.g, sa.alpha, sb.g, sb.alpha, am),
+    b: g2(sa.b, sa.alpha, sb.b, sb.alpha, am),
+    alpha: clamp01(am),
+  }
+  if !is_p3(a) && !is_p3(b) {
+    return pack_rgba8(srgb)
+  }
+  let pa = unpack_p3(a)
+  let pb = unpack_p3(b)
+  pack_p3(
+    P3a::{
+      r: g2(pa.r, pa.alpha, pb.r, pb.alpha, am),
+      g: g2(pa.g, pa.alpha, pb.g, pb.alpha, am),
+      b: g2(pa.b, pa.alpha, pb.b, pb.alpha, am),
+      alpha: clamp01(am),
+    },
+    fallback=srgb,
+  )
+}
+
+/// Channel-by-channel straight interpolation (matching `ui::blend`) with Display P3 preservation.
+/// For sRGB inputs, computes directly in the 0..255 channel domain to stay bit-identical to `ui::blend`.
+pub fn blend_rgba(a : Int64, b : Int64, t : Double) -> Int64 {
+  let k = clamp01(t)
+  let ar = ((a >> 24) & 0xFFL).to_double()
+  let ag = ((a >> 16) & 0xFFL).to_double()
+  let ab = ((a >> 8) & 0xFFL).to_double()
+  let aa = (a & 0xFFL).to_double()
+  let r = (ar + (((b >> 24) & 0xFFL).to_double() - ar) * k).round().to_int64() << 24
+  let g = (ag + (((b >> 16) & 0xFFL).to_double() - ag) * k).round().to_int64() << 16
+  let bl = (ab + (((b >> 8) & 0xFFL).to_double() - ab) * k).round().to_int64() << 8
+  let al = (aa + ((b & 0xFFL).to_double() - aa) * k).round().to_int64()
+  let srgb32 = r | g | bl | al
+  if !is_p3(a) && !is_p3(b) {
+    return srgb32
+  }
+  if k <= 0.0 || a == b {
+    return a
+  }
+  if k >= 1.0 {
+    return b
+  }
+  let pa = unpack_p3(a)
+  let pb = unpack_p3(b)
+  pack_p3_low32(
+    P3a::{
+      r: pa.r + (pb.r - pa.r) * k,
+      g: pa.g + (pb.g - pa.g) * k,
+      b: pa.b + (pb.b - pa.b) * k,
+      alpha: pa.alpha + (pb.alpha - pa.alpha) * k,
+    },
+    srgb32,
+  )
+}
+
+/// Widest per-channel excursion of `lerp_rgba(a, b, k)` composited over solid `under` (for motion settling),
+/// taking the maximum across both sRGB and Display P3 channels when any color carries a P3 payload.
+pub fn turn_tint(under : Int64, a : Int64, b : Int64) -> Double {
+  let su = unpack_rgba8(under)
+  let sa = unpack_rgba8(a)
+  let sb = unpack_rgba8(b)
+  let d_max = fn(ur : Double, ug : Double, ub : Double, ar : Double, ag : Double, ab : Double, aa : Double, br : Double, bg : Double, bb : Double, ba : Double) -> Double {
+    let dr = (ba * br - aa * ar - (ba - aa) * ur).abs()
+    let dg = (ba * bg - aa * ag - (ba - aa) * ug).abs()
+    let db = (ba * bb - aa * ab - (ba - aa) * ub).abs()
+    let m = if dr > dg { dr } else { dg }
+    if db > m { db } else { m }
+  }
+  let mut most = d_max(su.r, su.g, su.b, sa.r, sa.g, sa.b, sa.alpha, sb.r, sb.g, sb.b, sb.alpha)
+  if is_p3(under) || is_p3(a) || is_p3(b) {
+    let pu = unpack_p3(under)
+    let pa = unpack_p3(a)
+    let pb = unpack_p3(b)
+    let pm = d_max(pu.r, pu.g, pu.b, pa.r, pa.g, pa.b, pa.alpha, pb.r, pb.g, pb.b, pb.alpha)
+    if pm > most {
+      most = pm
+    }
+  }
+  most
+}

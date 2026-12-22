@@ -1,6 +1,7 @@
 import "flex"
 import "collections"
 import "signals"
+import "color"
 
 // Shared elements (MyGo's Match, set off by its cause): two nodes said to be one thing by an id (View::shared). One a
 // structure lets go of or sets leaving (show, pick, each: it or what holds it) and one made with the same id in the same
@@ -483,8 +484,8 @@ fn Tree::incoming_now(self : Tree, all : Array[Incoming], ends : Array[Option[((
     let (led, leads_it) = led_of(j, i)
     let (a, b, c, d) = self.seen_corners(i.node.at)
     let look : FromLook = FromLook::{
-      ground: if i.bare { n.look.ground & 0xFFFFFF00L } else { n.look.ground },
-      edge: if i.bare { (0.0, n.look.edge.1 & 0xFFFFFF00L) } else { n.look.edge },
+      ground: if i.bare { n.look.ground & -256L } else { n.look.ground },
+      edge: if i.bare { (0.0, n.look.edge.1 & -256L) } else { n.look.edge },
       corners: (a, b, c, d),
       ink: n.look.ink,
       held: i.look_late,
@@ -1714,29 +1715,7 @@ fn corners_mix(a : (Double, Double, Double, Double), b : (Double, Double, Double
 /// Two colours (0xRRGGBBAA) mixed `p` of the way, each channel by its square and the alpha straight (ui's mix_colour,
 /// the web's mixColor); one of them none (clear): the other's colour, its alpha from none.
 fn colour_mix(a : Int64, b : Int64, p : Double) -> Int64 {
-  if a == b || p >= 1.0 {
-    return b
-  }
-  if p <= 0.0 {
-    return a
-  }
-  let a = if (a & 0xFFL) == 0L { b & 0xFFFFFF00L } else { a }
-  let b = if (b & 0xFFL) == 0L { a & 0xFFFFFF00L } else { b }
-  let ch = fn(c : Int64, s : Int) { ((c >> s) & 0xFFL).to_double() / 255.0 }
-  let ax = ch(a, 0)
-  let ay = ch(b, 0)
-  let am = ax + (ay - ax) * p
-  // (each channel as much as its end's opacity gives it: a faint dark ground going to a whole light one is never drawn
-  // darker than either end on its way, its dark taken whole as its opacity rises)
-  let one = fn(s : Int) {
-    let x = ch(a, s)
-    let y = ch(b, s)
-    let e = if am <= 0.0 { 0.0 } else { (x * x * ax + (y * y * ay - x * x * ax) * p) / am }
-    let v = if e < 0.0 { 0.0 } else if e > 1.0 { 1.0 } else { e.sqrt() }
-    (v * 255.0 + 0.5).floor().to_int64()
-  }
-  let alpha = (am * 255.0 + 0.5).floor().to_int64()
-  (one(24) << 24) | (one(16) << 16) | (one(8) << 8) | alpha
+  color::mix_rgba_gamma2(a, b, p)
 }
 
 ///|
@@ -1758,7 +1737,7 @@ fn Tree::lifted_content(self : Tree, n : Node, l : Lift, c : Content) -> Content
   let ink = colour_mix(l.from.ink, to.ink, p)
   // (a container's old copy's own words as faint as what it holds)
   let ink = if l.box && l.old {
-    (ink & 0xFFFFFF00L) | ((ink & 0xFFL).to_double() * l.kids_a + 0.5).floor().to_int64()
+    (ink & -256L) | ((ink & 0xFFL).to_double() * l.kids_a + 0.5).floor().to_int64()
   } else {
     ink
   }
