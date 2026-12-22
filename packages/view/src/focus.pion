@@ -64,6 +64,9 @@ pub fn View::focusable(self : View, into on : Live[Bool], keys? : Int, tab? : Bo
     if !n.interact.input.bit(input_tab_by_stop) {
       n.set_focus_tab(tab)
     }
+    if was.0 != on || was.2 != n.interact.input.bit(input_focus_tab) {
+      self.tree.focus_stops_rev += 1
+    }
     if tell && was != (on, keys, tab) {
       self.tree.marked()
     }
@@ -207,16 +210,28 @@ pub fn View::focus_shown(self : View) -> Bool {
 }
 
 ///|
+/// A revision for hosts waiting for a first Tab stop. Input eligibility, Tab stops and descriptions
+/// can invalidate a pending search even without layout. A change of paint alone does not.
+pub fn Tree::focus_order_rev(self : Tree) -> Int {
+  self.focus_stops_rev
+}
+
+///|
 /// What can take the focus now, and what hosts an old view (whose own take it at its place), in the tree's order (each
 /// before what it holds, what it holds in its order): those that may have the keyboard's focus now (Tree::keys_at: a
 /// modal layer over them says not, Tree::allows; not leaving, not said to take no press; in use, View::in_use).
 /// A disabled control retaining focus stays in the order only as the starting point for the next Tab.
-pub fn Tree::focus_order(self : Tree) -> Array[FocusAt] {
+/// With `within`, visit only that node and its descendants, still respecting modal layers above them.
+pub fn Tree::focus_order(self : Tree, within? : NodeId) -> Array[FocusAt] {
   self.finish_box_changes()
   let out : Array[FocusAt] = []
   let out_cap = out; let self_cap = self; ()
 
-  if self.nodes.length() > 0 {
+  if within is Some(root) {
+    if self.alive_id(root) && self.held_from_root(root.at) {
+      tree_focus_order_walk(out_cap, self_cap, root.at)
+    }
+  } else if self.nodes.length() > 0 {
     tree_focus_order_walk(out_cap, self_cap, 0)
   }
   out
@@ -635,6 +650,7 @@ pub fn View::focus_opens(self : View, to : View, active? : () -> Bool, return_fo
 /// no keys, no Tab stop: a dialog's), given it as it opens. `takes`: to the first of what it holds that takes it and says
 /// what `takes` holds (View::says; a dialog's fields and choices, not its buttons), its own ground keeping it where none
 /// does; an old view it hosts, what that registered.
+/// The host can ask repeatedly. Keep `takes` free of side effects and use only the supplied description and the current Tab order. Changes to unrelated signals alone do not trigger another search.
 pub fn View::focus_opens_first(self : View, takes? : (Said) -> Bool, active? : () -> Bool, return_focus? : Bool) -> View {
   self.layer_focus(Some(self.id()), first=true, takes?=takes, active?=active, return_focus?=return_focus)
 }
@@ -842,6 +858,7 @@ pub fn View::tab_stop(self : View, into on : Live[Bool]) -> View {
   let set = fn(v : Bool, tell : Bool) {
     guard self.live() is Some(n) else { return }
     let was = n.interact.input.bit(input_focus_tab)
+    if was != v { self.tree.focus_stops_rev += 1 }
     n.set_focus_tab(v)
     if tell && was != v {
       self.tree.marked()

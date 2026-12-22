@@ -619,6 +619,7 @@ pub struct Tree {
   mut focus_row_n : Int
   mut focus_parked : Option[(NodeId, Bool)]
   focus_pending : collections::OrderedMap[NodeId, FocusRule]
+  priv mut focus_stops_rev : Int
   focus_rules : collections::OrderedMap[NodeId, FocusRule]
   layer_openers : collections::OrderedMap[NodeId, Opener]
   // (acts started in the current person input/event, keyed by globally unique signals cause ID: Tree::acted_on_now; and,
@@ -1409,6 +1410,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     focus_parked: Option::None,
     focus_visible: false,
     focus_pending: collections::ordered_map_new(),
+    focus_stops_rev: 0,
     focus_rules: collections::ordered_map_new(),
     layer_openers: collections::ordered_map_new(),
     acts: Option::None,
@@ -3671,6 +3673,7 @@ fn Tree::order_marked(self : Tree) -> Unit {
 /// The order to be made again where node `at` holds something otherwise (one made in it, let go of, moved among what
 /// it holds): from what holds it there (Tree::order_again), the rest as it is.
 fn Tree::order_marked_in(self : Tree, at : Int) -> Unit {
+  self.focus_stops_rev += 1
   self.order_in.push(at)
   self.order_due = true
   self.hits_bump()
@@ -3692,6 +3695,7 @@ fn Tree::order_put_in(self : Tree, at : Int, h : Int) -> Unit {
 /// Node `at` (of making `gen`) let go, held by `parent`: its run taken out of the order, the rest as it was
 /// (Tree::order_spliced); else from what held it as any change there is.
 fn Tree::order_taken_out(self : Tree, at : Int, gen : Int, parent : Int) -> Unit {
+  self.focus_stops_rev += 1
   self.order_outs.push(at)
   self.order_outs.push(gen)
   self.order_outs.push(parent)
@@ -10040,6 +10044,7 @@ fn Tree::modals_told(self : Tree, within? : Int) -> Unit {
 /// and modal layers, none of which it changed while no modal layer is said, nor the old frame's moved; else (-1) all of
 /// it (Tree::inputs_told).
 fn Tree::inputs_marked(self : Tree, within : Int) -> Unit {
+  self.focus_stops_rev += 1
   if within < 0 || !self.modals.is_empty() || self.held_under_now() != self.held_under {
     self.inputs_whole = true
   } else if !self.inputs_whole {

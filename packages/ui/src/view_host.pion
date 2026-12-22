@@ -1462,6 +1462,7 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   tree_said_ids.clear()
   tree_said_of.clear()
   layer_focus_open.clear()
+  layer_first_waiting.clear()
   tree_field_menu_areas.clear()
   field_menu_asked.clear()
   leaving_ime_nodes.clear()
@@ -15968,6 +15969,7 @@ struct LayerFocus {
   mut stops : Array[(Int, Option[view::NodeId])]
   mut fresh : Bool
   mut pending : Option[view::NodeId]
+  mut first_seen : Int
 }
 
 ///|
@@ -16308,7 +16310,10 @@ fn LayerFocus::claim(self : LayerFocus, t : view::Tree, through~ : Bool = false)
   }
   let id = tree_said_id(target.unwrap_or(self.layer))
   if !layer_stop(t, id, through~) { return 0 }
-  if !through && target is Some(_) { self.pending = None }
+  if !through && target is Some(_) {
+    self.pending = None
+    self.stop_waiting()
+  }
   id
 }
 
@@ -16344,10 +16349,18 @@ fn layer_give(t : view::Tree, id : Int, returned : Bool) -> Unit {
 }
 
 ///|
+fn LayerFocus::stop_waiting(self : LayerFocus) -> Unit {
+  if arr_search_by(layer_first_waiting, fn(w) { w.layer == self.layer }) is Some(j) {
+    collections::arr_remove(layer_first_waiting, j)
+  }
+}
+
+///|
 /// Splice out the previous opening before another layer can point back to it.
 fn layer_take(t : view::Tree, i : Int) -> LayerFocus {
   let l = layer_focus_open[i]
   collections::arr_remove(layer_focus_open, i)
+  l.stop_waiting()
   for other in layer_focus_open {
     if arr_any(other.stops, fn(s) { s.1 == Some(l.layer) }) {
       other.stops = stops_join(t, other.layer, other.stops, if l.returns { l.stops } else { [] }, replace=l.layer)
@@ -16411,10 +16424,11 @@ fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[
       if had == 0 || (focus_node_of(had) is Some(n) && t.holds(layer, n)) { back = old.stops }
     }
     let current = LayerFocus::{
-      layer, returns: t.returns_focus(layer), pending: to, fresh: true,
+      layer, returns: t.returns_focus(layer), pending: to, fresh: true, first_seen: -1,
       stops: stops_join(t, layer, [(by, owner(by))], back),
     }
     layer_focus_open.push(current)
+    if t.opens_first(layer) { layer_first_waiting.push(current) }
     if to is Some(target) {
       let stop = current.claim(t)
       had = if stop == 0 { tree_said_id(target) } else { stop }
@@ -16905,6 +16919,46 @@ pub fn old_anchor(parent : view::View, id : Int, nowhere : (Double, Double, Doub
 }
 
 ///|
+/// Use the same Tab order for the probe and the handoff. Before a build, the hosted stops
+/// are those registered in the last frame. The build registers them afresh.
+fn LayerFocus::first_stop(self : LayerFocus, c : Ctx, t : view::Tree, fields : Array[Focusable]) -> Int {
+  let takes = t.opens_first_takes(self.layer)
+  for at in t.focus_order(within=self.layer) {
+    if at.hosted {
+      for f in fields {
+        if f.island == Some(at.id) && !c.layer_inert(f.layer) { return f.id }
+      }
+    } else if at.id != self.layer && t.can_focus(at.id) {
+      if takes is Some(f) && !collections::opt_map(t.said_of(at.id), f).unwrap_or(false) { continue }
+      return tree_said_id(at.id)
+    }
+  }
+  0
+}
+
+///|
+/// A change in the tree can make a stop available without invalidating the host's build.
+/// Only probe a waiting layer once per revision. The full pass still chooses in Tab order,
+/// including any hosted fields.
+fn view_layers_first_owed(c : Ctx) -> Bool {
+  if layer_first_waiting.is_empty() { return false }
+  guard view_app.v is Some(t) else { return false }
+  for l in layer_first_waiting {
+    if l.pending is None || l.first_seen == t.focus_order_rev() { continue }
+    if !l.keeps_ground(c, t) { continue }
+    l.first_seen = t.focus_order_rev()
+    if l.first_stop(c, t, c.last_focusables) != 0 { return true }
+  }
+  false
+}
+
+///|
+fn LayerFocus::keeps_ground(self : LayerFocus, c : Ctx, t : view::Tree) -> Bool {
+  c.focus == tree_said_id(self.layer) ||
+  (c.focus == 0 && layer_focus_open[layer_focus_open.length() - 1].layer == self.layer && !t.can_focus(self.layer))
+}
+
+///|
 /// Each layer of the tree's that gives the focus to the first of what it holds that takes it (View::focus_opens_first)
 /// and has not yet, as a pass that built what it holds ends, with the old frame's layers (Ctx::layers_focus: before
 /// the frame is drawn and the keyboard told): where the focus is still on its own ground (given it as it opened, which
@@ -16913,48 +16967,28 @@ pub fn old_anchor(parent : view::View, id : Int, nowhere : (Double, Double, Doub
 /// pass built again from it. Its ground keeps focus until the first stop becomes available.
 fn view_layers_first(c : Ctx) -> Unit {
   guard view_app.v is Some(t) else { return }
-  let last_idx = layer_focus_open.length() - 1
-  let mut idx = last_idx
-  while idx >= 0 {
-    let l = layer_focus_open[idx]
-    idx = idx - 1
-    if l.pending is None || !t.opens_first(l.layer) {
+  let mut idx = layer_first_waiting.length()
+  while idx > 0 {
+    idx -= 1
+    let l = layer_first_waiting[idx]
+    if l.pending is None {
+      collections::arr_remove(layer_first_waiting, idx)
       continue
     }
-    let ground_unfocusable_top = idx + 1 == last_idx && !t.can_focus(l.layer) && c.focus == 0
-    if c.focus != tree_said_id(l.layer) && !ground_unfocusable_top {
+    if !l.keeps_ground(c, t) {
       // (under another layer opened over it, the focus there: its own still to give as that goes and gives it back
       // to this one's ground; else the person's or the app's, given it elsewhere)
       if !arr_any(layer_focus_open, fn(o) { o.layer != l.layer && tree_layer_focused(c, t, o.layer) }) {
         l.pending = None
+        collections::arr_remove(layer_first_waiting, idx)
       }
       continue
     }
-    let mut first = 0
-    // (only what says what its `takes` holds, where it says one: View::focus_opens_first's; an old view's, what it registered)
-    let takes = t.opens_first_takes(l.layer)
-    let said_so = fn(id : view::NodeId) {
-      match takes {
-        Some(f) => collections::opt_map(t.said_of(id), f).unwrap_or(false)
-        Option::None => true
-      }
-    }
-    for at in t.focus_order() {
-      if first != 0 || !t.holds(l.layer, at.id) {
-        continue
-      }
-      if at.hosted {
-        for f in c.focusables {
-          if first == 0 && f.island == Some(at.id) && !c.layer_inert(f.layer) {
-            first = f.id
-          }
-        }
-      } else if at.id != l.layer && t.can_focus(at.id) && said_so(at.id) {
-        first = tree_said_id(at.id)
-      }
-    }
+    l.first_seen = t.focus_order_rev()
+    let first = l.first_stop(c, t, c.focusables)
     if first != 0 {
       l.pending = None
+      collections::arr_remove(layer_first_waiting, idx)
       c.focus_moved(first)
       c.read_changed("the focus, into the first a layer of the tree's holds")
     }
