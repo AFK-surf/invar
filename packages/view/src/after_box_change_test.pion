@@ -1,0 +1,35 @@
+fn box_change_order(early : Bool) -> Unit {
+  let calls : Array[Int] = []
+  let t = Tree::new(fn(root) {
+    let tree = root.tree
+    tree.after_box_change(fn() {
+      calls.push(1)
+      tree.after_box_change(fn() { calls.push(3) })
+      tree.focus_order()
+      calls.push(10)
+    })
+    tree.after_box_change(fn() { calls.push(2) })
+    if early { tree.focus_order() }
+  })
+  debug_assert(calls == [1, 10, 2, 3], "nested work waits its turn")
+  t.after_box_change(fn() { calls.push(4) })
+  debug_assert(calls == [1, 10, 2, 3, 4], "immediate outside a change")
+  t.dispose()
+}
+
+test "after_box_change appends work during the final flush" {
+  box_change_order(false)
+}
+
+test "after_box_change does not reenter during an early Tab read" {
+  box_change_order(true)
+}
+
+test "after_box_change drops pending callbacks on disposal" {
+  let calls : Array[Int] = []
+  Tree::new(fn(root) {
+    root.tree.after_box_change(fn() { calls.push(1) })
+    root.tree.dispose()
+  })
+  debug_assert(calls.is_empty(), "no callbacks on a disposed tree")
+}

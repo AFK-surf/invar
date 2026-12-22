@@ -130,14 +130,14 @@ pub fn RovingFocus::add(self : RovingFocus, v : view::View, disabled? : () -> Bo
     self.items.truncate(write)
     if self.items.is_empty() {
       self.items = []
-      // dispose shared stop_at memo once the last member unmounts.
+      // dispose shared stop_at watch once the last member unmounts.
       rove_stop_cache_drop(self)
     }
     self.made.set(self.made.untracked() + 1)
   })
   |> ignore
   if self.roving {
-    // O(1)-fanout Keyed selector over shared Computed stop_at across all members.
+    // O(1)-fanout Keyed selector over shared stop_at across all members.
     let stop_sel = rove_stop_keyed(self, v)
     v.tab_stop(.By(fn() { stop_sel.has(v.id()) })) |> ignore
     v.reacts(fn() { v.focused() }, fn(f) {

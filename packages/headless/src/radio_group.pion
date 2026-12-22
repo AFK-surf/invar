@@ -235,7 +235,7 @@ pub fn radio_group[K : Eq](parent : view::View, label : () -> String, chosen : (
 /// Shared per-group Tab-stop calculation in visual tree order (tracks membership via `self.rove.made`
 /// and scoped ancestor slot/root order changes, with O(1) previous-winner fast path on reorder).
 // single shared Tab-stop candidate evaluation for RadioGroup / TabList.
-fn RadioGroup::stop_at_id[K : Eq](self : RadioGroup[K], prev : Option[Option[view::NodeId]]) -> Option[view::NodeId] {
+fn RadioGroup::stop_at_id[K : Eq](self : RadioGroup[K], prev : Option[view::NodeId]) -> Option[view::NodeId] {
   if (self.off)() {
     return Option::None
   }
@@ -243,7 +243,7 @@ fn RadioGroup::stop_at_id[K : Eq](self : RadioGroup[K], prev : Option[Option[vie
   track_views_slot_order(self.items, fn(e) { e.node })
   let cur = (self.now)()
   match prev {
-    Some(Some(prev_id)) => {
+    Some(prev_id) => {
       for let mut i = 0; i < self.items.length(); i = i + 1 {
         let e = self.items[i]
         if e.node.id() == prev_id {
@@ -435,7 +435,7 @@ pub fn RadioGroup::item[K : Eq](self : RadioGroup[K], parent : view::View, key :
     }
     self.stops.push((v, bind_stop))
     if !self.building.v {
-      // existing items react automatically via shared Computed (`self.rove.made`); only bind `v`.
+      // existing items react automatically via the shared watch (`self.rove.made`); only bind `v`.
       bind_stop()
     }
     // (the tab chosen after a close made only now: the keyboard handed on to it)

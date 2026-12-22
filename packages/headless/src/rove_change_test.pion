@@ -1,0 +1,298 @@
+import "signals"
+import "view"
+
+fn rove_member(root : view::View, rf : RovingFocus, first : () -> Bool) -> view::View {
+  let v = root.box(fn(v) { v.presses(true).focusable(true) })
+  rf.add(v, preferred=first)
+  v
+}
+
+test "rove change asks each of a thousand members once" {
+  let rf = RovingFocus::new()
+  let calls = signals::ref_new(0)
+  let t = make_tree(fn(root) {
+    for i in 0..<1000 {
+      let k = i
+      rove_member(root, rf, fn() { calls.v += 1; k == 999 })
+    }
+  })
+  assert(calls.v == 1000, "initial reads " + calls.v.to_string())
+  assert(t.focus_order().length() == 1 && t.focus_order()[0].id == rf.items[999].node.id(), "last preferred")
+  t.dispose()
+}
+
+test "rove change asks only the remaining members after a bulk deletion" {
+  let rf = RovingFocus::new()
+  let calls = signals::ref_new(0)
+  let all : Array[Int] = []
+  for i in 0..<1000 { all.push(i) }
+  let rows = signals::signal(all)
+  let t = make_tree(fn(root) {
+    root.each(fn() { rows.get() }, fn(k) { k }, fn(v, _) {
+      v.presses(true).focusable(true)
+      rf.add(v, preferred=fn() { calls.v += 1; false })
+    }, at_once=true)
+  })
+  calls.v = 0
+  rows.set([0, 1, 2, 3])
+  t.frame(320.0, 200.0, now=16.0)
+  assert(calls.v == 4, "survivor reads " + calls.v.to_string())
+  t.dispose()
+}
+
+test "rove change reads Tab order midway and then adds more members" {
+  let rf = RovingFocus::new()
+  let calls = signals::ref_new(0)
+  let t = make_tree(fn(root) {
+    let a = rove_member(root, rf, fn() { calls.v += 1; false })
+    let order = root.tree.focus_order()
+    assert(order.length() == 1 && order[0].id == a.id(), "first Tab during construction")
+    for i in 0..<10 {
+      let k = i
+      rove_member(root, rf, fn() { calls.v += 1; k == 9 })
+    }
+  })
+  assert(calls.v == 12, "one interim read and eleven final reads, got " + calls.v.to_string())
+  assert(t.focus_order().length() == 1 && t.focus_order()[0].id == rf.items[10].node.id(), "last member takes Tab")
+  t.dispose()
+}
+
+// Compare the shared selector with a synchronous, uncached stop_at after every change.
+fn rove_check(t : view::Tree, rf : RovingFocus, step : String) -> Unit {
+  let expected = rf.stop_at()
+  let order = t.focus_order()
+  match expected {
+    Some(id) => assert(order.length() == 1 && order[0].id == id, step)
+    None => assert(order.is_empty(), step)
+  }
+}
+
+test "rove change matches immediate selection across row changes and rest" {
+  let rows = signals::signal([0, 1, 2, 3])
+  let disabled = signals::signal(-1)
+  let preferred = signals::signal(3)
+  let rf = RovingFocus::new()
+  let t = make_tree(fn(root) {
+    root.each(fn() { rows.get() }, fn(k) { k }, fn(v, item) {
+      let i = item.untracked()
+      v.presses(true).focusable(true)
+      rf.add(v, disabled=fn() { disabled.get() == i }, preferred=fn() { preferred.get() == i })
+    }, at_once=true, keeps=fn() { [1, 3] })
+  })
+  rove_check(t, rf, "last wins")
+  signals::batch(fn() {
+    disabled.set(3)
+    rows.set([3, 2, 0])
+  })
+  rove_check(t, rf, "disable last, park one, reorder")
+  rows.set([])
+  rove_check(t, rf, "only parked members remain")
+  preferred.set(1)
+  rows.set([3, 1])
+  rove_check(t, rf, "wake and read current preference")
+  disabled.set(1)
+  rove_check(t, rf, "new disabled dependency")
+  rows.set([1, 3, 4])
+  preferred.set(4)
+  rove_check(t, rf, "new preferred member")
+  t.dispose()
+}
+
+test "rove change drops a pending group and reuses it during construction" {
+  let rows = signals::signal([0])
+  let rf = RovingFocus::new()
+  let calls = signals::ref_new(0)
+  let t = make_tree(fn(root) {
+    root.each(fn() { rows.get() }, fn(k) { k }, fn(v, _) {
+      v.presses(true).focusable(true)
+      rf.add(v, preferred=fn() { calls.v += 1; true })
+    }, at_once=true)
+    rows.set([])
+    rows.set([1])
+  })
+  assert(calls.v == 1, "the disposed entry was skipped")
+  rove_check(t, rf, "replacement")
+  t.dispose()
+}
+
+test "rove change pending while every member parks" {
+  let rows = signals::signal([1])
+  let calls = signals::ref_new(0)
+  let rf = RovingFocus::new()
+  let t = make_tree(fn(root) {
+    root.each(fn() { rows.get() }, fn(k) { k }, fn(v, _) {
+      v.presses(true).focusable(true)
+      rf.add(v, preferred=fn() { calls.v += 1; true })
+    }, at_once=true, keeps=fn() { [1] })
+    rows.set([])
+  })
+  assert(calls.v == 0, "no read while parked")
+  rove_check(t, rf, "parked before the change ended")
+  rows.set([1])
+  rove_check(t, rf, "read on wake")
+  t.dispose()
+}
+
+test "rove change honors an early focus request and layer search" {
+  let rf = RovingFocus::new()
+  let t = make_tree(fn(root) {
+    let a = rove_member(root, rf, fn() { false })
+    let b = rove_member(root, rf, fn() { true })
+    assert(root.tree.first_focusable_in(root.id()) == Some(b.id()), "layer stop")
+    assert(a.ask_focus(), "ask directly")
+    rove_check(root.tree, rf, "focus wins over preferred")
+  })
+  rove_check(t, rf, "after early focus")
+  t.dispose()
+}
+
+test "rove change respects the inner tree's own boundary" {
+  let outer = RovingFocus::new()
+  let inner = RovingFocus::new()
+  let calls = signals::ref_new(0)
+  let a = make_tree(fn(root) {
+    rove_member(root, outer, fn() { calls.v += 1; true })
+    let b = make_tree(fn(other) {
+      rove_member(other, inner, fn() { true })
+    })
+    rove_check(b, inner, "inner finished")
+    assert(calls.v == 0, "outer still waiting")
+    b.dispose()
+  })
+  rove_check(a, outer, "outer finished")
+  a.dispose()
+}
+
+test "rove change a member in a second tree can receive Tab before the first finishes" {
+  let rf = RovingFocus::new()
+  let a = make_tree(fn(root) {
+    rove_member(root, rf, fn() { false })
+    let b = make_tree(fn(other) {
+      // Node ids are local to a tree. Give the members distinct ids.
+      other.box(fn(_) { })
+      rove_member(other, rf, fn() { true })
+    })
+    rove_check(b, rf, "inner member takes Tab")
+    b.dispose()
+  })
+  rove_check(a, rf, "outer member remains")
+  a.dispose()
+}
+
+test "rove change disposing another tree during its build leaves the watch live" {
+  let rf = RovingFocus::new()
+  let prefer_b = signals::signal(false)
+  let a = make_tree(fn(root) {
+    rove_member(root, rf, fn() { !prefer_b.get() })
+    rove_member(root, rf, fn() { prefer_b.get() })
+  })
+  rove_check(a, rf, "before building the other tree")
+  make_tree(fn(other) {
+    other.box(fn(_) { })
+    other.box(fn(_) { })
+    rove_member(other, rf, fn() { true })
+    other.tree.dispose()
+  })
+  prefer_b.set(true)
+  rove_check(a, rf, "the remaining members still react")
+  a.dispose()
+}
+
+fn rove_self_write(initial : Bool) -> Unit {
+  let rf = RovingFocus::new()
+  let choice = signals::signal(if initial { 1 } else { 0 })
+  let t = make_tree(fn(root) {
+    rove_member(root, rf, fn() {
+      let before = choice.get()
+      if before == 1 { choice.set(2) }
+      before == 1
+    })
+    rove_member(root, rf, fn() { choice.get() == 2 })
+  })
+  if !initial { choice.set(1) }
+  assert(choice.untracked() == 2, "preference advanced")
+  rove_check(t, rf, "latest preference wins")
+  t.dispose()
+}
+
+test "rove change preferred writes its dependency on first read" {
+  rove_self_write(true)
+}
+
+test "rove change preferred writes its dependency after mount" {
+  rove_self_write(false)
+}
+
+test "rove change RadioGroup follows a choice changed during selection" {
+  let chosen = signals::signal(1)
+  let armed = signals::ref_new(false)
+  let nodes : Array[view::View] = []
+  let t = make_tree(fn(root) {
+    radio_group(root, fn() { "Options" }, fn() {
+      let key = chosen.get()
+      if armed.v && key == 1 { chosen.set(2) }
+      key
+    }, fn(k) { chosen.set(k) }, fn(parent, group) {
+      let look = fn(_ : view::View, _ : RadioItem) { }
+      nodes.push(group.item(parent, fn() { 1 }, fn() { "One" }, look))
+      nodes.push(group.item(parent, fn() { 2 }, fn() { "Two" }, look))
+    })
+    armed.v = true
+  })
+  let order = t.focus_order()
+  assert(chosen.untracked() == 2 && order.length() == 1 && order[0].id == nodes[1].id(), "second radio")
+  chosen.set(3)
+  assert(t.focus_order()[0].id == nodes[0].id(), "fallback")
+  t.dispose()
+}
+
+test "rove change reads the first tree while the second is building" {
+  let rf = RovingFocus::new()
+  let second = signals::signal(false)
+  let a = make_tree(fn(root) {
+    rove_member(root, rf, fn() { !second.get() })
+    rove_member(root, rf, fn() { second.get() })
+  })
+  let b = make_tree(fn(root) {
+    root.box(fn(_) { })
+    root.box(fn(_) { })
+    rove_member(root, rf, fn() { false })
+    second.set(true)
+    rove_check(a, rf, "first tree sees the new preference immediately")
+  })
+  b.dispose()
+  a.dispose()
+}
+
+test "rove change asking for focus leaves the pending read alone" {
+  let rf = RovingFocus::new()
+  let calls = signals::ref_new(0)
+  let t = make_tree(fn(root) {
+    let a = rove_member(root, rf, fn() { calls.v += 1; true })
+    assert(a.ask_focus(), "direct focus")
+    assert(calls.v == 0, "no early preference read")
+  })
+  rove_check(t, rf, "focused member")
+  t.dispose()
+}
+
+test "rove change a shared group finishes a self-write before publishing its stop" {
+  let rf = RovingFocus::new()
+  let second = signals::signal(false)
+  let a = make_tree(fn(root) {
+    rove_member(root, rf, fn() {
+      let first = !second.get()
+      if first { second.set(true) }
+      first
+    })
+    rove_member(root, rf, fn() { second.get() })
+    let b = make_tree(fn(other) {
+      other.box(fn(_) { })
+      other.box(fn(_) { })
+      rove_member(other, rf, fn() { false })
+    })
+    rove_check(root.tree, rf, "pending read moved to immediate selection")
+    b.dispose()
+  })
+  a.dispose()
+}

@@ -208,6 +208,7 @@ pub fn View::focus_shown(self : View) -> Bool {
 /// before what it holds, what it holds in its order): those that may have the keyboard's focus now (Tree::keys_at: a
 /// modal layer over them says not, Tree::allows; not leaving, not said to take no press; in use, View::in_use).
 pub fn Tree::focus_order(self : Tree) -> Array[FocusAt] {
+  self.finish_box_changes()
   let out : Array[FocusAt] = []
   let out_cap = out; let self_cap = self; ()
 
