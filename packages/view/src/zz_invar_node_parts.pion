@@ -2204,7 +2204,7 @@ struct NodeMotion {
   mut flip_in : (Double, Double, Double, Double)
   mut flip_across : (Double, Double)
   mut flip_round : Option[(Double, Double, Double, Double)]
-  mut moved_holds : Option[(Double, Double) -> Double]
+  mut drawn_marks : Option[Array[DrawnMark]]
   mut moved_ends : Option[(Double, Double) -> Double]
   mut span : Double
   mut back_at : Double
@@ -2267,6 +2267,8 @@ let motion_alpha_animating : Int = 2
 let motion_min_w_within : Int = 4
 let motion_max_w_within : Int = 8
 let motion_scroll_across : Int = 16
+// When held, the end that delays leaving is moved_ends itself.
+let motion_holds_leaving : Int = 32
 let motion_one_bits : Int64 = (1.0).to_bits()
 let motion_left_at_none_bits : Int64 = (-1.0).to_bits()
 // (no compute it was moved off at, its on_drag never said: NodeMotion's unwalked_drag as made)
@@ -2336,7 +2338,7 @@ fn NodeMotion::new() -> NodeMotion {
     flip_in: flip_none,
     flip_across: zero2,
     flip_round: Option::None,
-    moved_holds: Option::None,
+    drawn_marks: Option::None,
     moved_ends: Option::None,
     span: 0.0,
     back_at: -1.0,
@@ -3131,7 +3133,7 @@ fn NodeMotion::holds_defaults(self : NodeMotion) -> Bool {
   self.flip_in == flip_none &&
   self.flip_across == zero2 &&
   self.flip_round is Option::None &&
-  self.moved_holds is Option::None &&
+  self.drawn_marks is Option::None &&
   self.moved_ends is Option::None &&
   self.span == 0.0 &&
   self.back_at == -1.0 &&
@@ -3926,12 +3928,8 @@ fn Node::set_flip_round(self : Node, v : Option[(Double, Double, Double, Double)
 }
 
 ///|
-fn Node::set_moved_holds(self : Node, v : Option[(Double, Double) -> Double]) -> Unit {
-  if self.interact.motion.is_owned() {
-    self.interact.motion.moved_holds = v
-  } else if v is Some(_) {
-    self.motion_mut().moved_holds = v
-  }
+fn NodeMotion::moved_holds(self : NodeMotion) -> Option[(Double, Double) -> Double] {
+  if self.flag(motion_holds_leaving) { self.moved_ends } else { Option::None }
 }
 
 ///|
@@ -5111,7 +5109,7 @@ fn NodeMotion::mend_from(self : NodeMotion, d : NodeMotion) -> Unit {
   self.flip_in = d.flip_in
   self.flip_across = d.flip_across
   self.flip_round = d.flip_round
-  self.moved_holds = d.moved_holds
+  self.drawn_marks = d.drawn_marks
   self.moved_ends = d.moved_ends
   self.span = d.span
   self.back_at = d.back_at

@@ -607,7 +607,7 @@ pub struct Tree {
   scrolls_at : collections::OrderedMap[Int, Scroll]
   priv reused_slots : collections::OrderedMap[Int, ReusedSlot]
   bar_cols : Array[(Int, Int)]
-  drawn_marks : Array[(NodeId, Double, signals::Signal[Bool])]
+  drawn_marks : Array[DrawnMark]
   mut bars_due : Bool
   mut backing : Option[(NodeId, Int)]
   mut forwarding : Option[(NodeId, Int)]
@@ -2786,11 +2786,14 @@ fn Tree::clock_to(self : Tree, ms : Double, beat~ : Bool = false) -> Unit {
     let mut w = 0
     for i in 0..<old_len {
       let m = marks[i]
-      if self.alive_id(m.0) && m.2.watched() {
+      if !self.alive_id(m.id) { continue }
+      if m.cell.watched() {
         if w != i {
           marks[w] = m
         }
         w = w + 1
+      } else {
+        m.unlink(self.nodes[m.id.at].interact.motion)
       }
     }
     if w < old_len {
@@ -2798,7 +2801,7 @@ fn Tree::clock_to(self : Tree, ms : Double, beat~ : Bool = false) -> Unit {
     }
     for i in 0..<w {
       let m = marks[i]
-      m.2.set(ms >= m.1)
+      m.cell.set(ms >= m.time)
     }
   }
   // (what it told, told as the batch ends: told by the clock)
@@ -2807,31 +2810,55 @@ fn Tree::clock_to(self : Tree, ms : Double, beat~ : Bool = false) -> Unit {
 }
 
 ///|
+/// A deadline is read on one node and ticked in tree order. Only the node's
+/// list can change order, so its slot can be filled from the end in O(1).
+struct DrawnMark {
+  id : NodeId
+  time : Double
+  cell : signals::Signal[Bool]
+  mut slot : Int
+}
+
+///|
+fn DrawnMark::unlink(self : DrawnMark, motion : NodeMotion) -> Unit {
+  guard motion.drawn_marks is Some(local) else { return }
+  let last = local.length() - 1
+  if last == 0 {
+    motion.drawn_marks = Option::None
+  } else {
+    if self.slot != last {
+      local[self.slot] = local[last]
+      local[self.slot].slot = self.slot
+    }
+    local.truncate(last)
+  }
+}
+
+///|
 /// Whether what is drawn is drawn at or past moment `t` (Tree::drawn_at's: a frame's moment, an input's, the logic's
 /// while it lays out), followed: told only as that comes to be so or not, never as the clock goes otherwise (a look that
 /// changes at a moment, as it stands till then: a bar shown full till it starts to go, drawn as of the frame's own
 /// moment, whatever the logic's is). The node's: one for each moment, let go with it or once nothing reads it.
 pub fn View::drawn_past(self : View, t : Double) -> Bool {
-  guard self.live() is Some(_) else { return false }
-  let id = self.id()
-  let marks = self.tree.drawn_marks
-  let mut found : Option[signals::Signal[Bool]] = Option::None
-  for i in 0..<marks.length() {
-    let m = marks[i]
-    if m.0 == id && m.1 == t {
-      found = Some(m.2)
-      break
-    }
-  }
-  let cell = match found {
-    Some(c) => c
+  guard self.live() is Some(n) else { return false }
+  let motion = n.motion_mut()
+  let local = match motion.drawn_marks {
+    Some(marks) => marks
     None => {
-      let now = self.tree.clock.untracked()
-      let c = signals::signal_by(now >= t, same=view_eq_same)
-      marks.push((id, t, c))
-      c
+      let marks : Array[DrawnMark] = []
+      motion.drawn_marks = Some(marks)
+      marks
     }
   }
+  for i in 0..<local.length() {
+    let m = local[i]
+    self.tree.perf.drawn_mark_checks = self.tree.perf.drawn_mark_checks + 1
+    if m.time == t { return m.cell.get() }
+  }
+  let cell = signals::signal_by(self.tree.clock.untracked() >= t, same=view_eq_same)
+  let mark = DrawnMark::{ id: self.id(), time: t, cell, slot: local.length() }
+  local.push(mark)
+  self.tree.drawn_marks.push(mark)
   cell.get()
 }
 
@@ -8270,10 +8297,11 @@ pub fn View::moved_by(self : View, f : (Double, Double, Double) -> (Double, Doub
 
   guard self.live() is Some(n) else { return self }
   self.cancel_hand_at_end(0)
-  n.motion_mut().moved_by = Some(f)
+  let motion = n.motion_mut()
+  motion.moved_by = Some(f)
   // (what is leaving that holds it kept till its move is over, its end said: Tree::leave_ends)
-  n.set_moved_holds(if holds_leaving { Some(ends) } else { Option::None })
-  n.motion_mut().moved_ends = Some(ends)
+  motion.set_flag(motion_holds_leaving, holds_leaving)
+  motion.moved_ends = Some(ends)
   if holds_leaving && !self.tree.leave_holders.contains(self.id()) {
     self.tree.leave_holders.push(self.id())
   }
@@ -8288,7 +8316,9 @@ pub fn View::moved_by(self : View, f : (Double, Double, Double) -> (Double, Doub
       // owned by (node, 0) so replacing, resizing to a new end, settling, or unmounting cancels it)
       let end_t = ends(w, h)
       self.own_hand_at_end(0, end_t)
-      let t = if self.drawn_past(end_t) {
+      // A negative end means already placed (Way::ends_at). Only moves have
+      // that convention: drawn_past itself must compare even negative times.
+      let t = if end_t < 0.0 || self.drawn_past(end_t) {
         tree.clock.untracked()
       } else {
         tree.clock_followed()
@@ -17828,7 +17858,7 @@ fn Tree::leave_ends(self : Tree, at : Int) -> Double {
       let mut write = 0
       for read in 0..<self.leave_holders.length() {
         let id = self.leave_holders[read]
-        if self.alive_id(id) && self.nodes[id.at].interact.motion.moved_holds is Some(_) {
+        if self.alive_id(id) && self.nodes[id.at].interact.motion.moved_holds() is Some(_) {
           if write != read { self.leave_holders[write] = id }
           write = write + 1
         }
@@ -17836,7 +17866,7 @@ fn Tree::leave_ends(self : Tree, at : Int) -> Double {
       self.leave_holders.truncate(write)
       for id in self.leave_holders {
         let m = self.nodes[id.at]
-        guard m.interact.motion.moved_holds is Some(ends) && self.holds_at(at, id.at) else { continue }
+        guard m.interact.motion.moved_holds() is Some(ends) && self.holds_at(at, id.at) else { continue }
         let e = signals::untracked(fn() { ends(m.flex.width, m.flex.height) })
         if e > end {
           end = e

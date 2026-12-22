@@ -103,7 +103,7 @@ test "view node 128: Node is 13 words, NodeInteract 3, NodeLife 9 and NodeMotion
     flip_in: flip_none,
     flip_across: zero2,
     flip_round: Option::None,
-    moved_holds: Option::None,
+    drawn_marks: Option::None,
     moved_ends: Option::None,
     span: 0.0,
     back_at: -1.0,

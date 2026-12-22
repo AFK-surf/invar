@@ -1,0 +1,110 @@
+import "signals"
+
+test "drawn marks: idle boxes have no deadlines" {
+  let tree = Tree::new(fn(root) {
+    for _ in 0..<128 {
+      root.box(fn(v) {
+        ignore(v.moved_by(fn(_, _, _) { (0.0, 0.0) }, fn(_, _) { -1.0 }))
+      })
+    }
+  })
+  debug_assert(tree.drawn_marks.is_empty(), "idle marks: \{tree.drawn_marks.length()}")
+  tree.dispose()
+}
+
+test "drawn marks: simultaneous moves look only at their own deadline" {
+  for count in [8, 128] {
+    let end = signals::signal_by(-1.0, same=view_eq_same)
+    let boxes : Array[View] = []
+    let tree = Tree::new(fn(root) {
+      for _ in 0..<count {
+        boxes.push(root.box(fn(v) {
+          ignore(v.moved_by(fn(_, _, t) { (t, 0.0) }, fn(_, _) { end.get() }))
+        }))
+      }
+    })
+    tree.perf.drawn_mark_checks = 0
+    end.set(10.0)
+    tree.bound_at(0.0)
+    let checks = tree.perf.drawn_mark_checks
+    debug_assert(checks == 0, "\{count} starts compared \{checks} earlier marks")
+    debug_assert(tree.drawn_marks.length() == count, "one per box")
+    for v in boxes {
+      let before = tree.perf.drawn_mark_checks
+      debug_assert(!v.drawn_past(10.0), "in flight")
+      debug_assert(tree.perf.drawn_mark_checks == before + 1, "one comparison per repeat")
+    }
+    tree.dispose()
+  }
+}
+
+test "drawn marks: changing an end retires only the old reader and follows rewinds" {
+  let end = signals::signal_by(20.0, same=view_eq_same)
+  let tree = Tree::new(fn(_) { })
+  let v = tree.root().box(fn(_) { })
+  let seen : Array[Double] = []
+  ignore(v.moved_by(fn(_, _, t) {
+    seen.push(t)
+    (t, 0.0)
+  }, fn(_, _) { end.get() }))
+  tree.bound_at(5.0)
+  end.set(10.0)
+  tree.bound_at(5.0)
+  tree.bound_at(12.0)
+  debug_assert(tree.drawn_marks.length() == 1 && seen[seen.length() - 1] == 12.0, "past replacement")
+  let n = seen.length()
+  tree.bound_at(25.0)
+  debug_assert(seen.length() == n, "no read at old end")
+  tree.bound_at(8.0)
+  tree.bound_at(10.0)
+  debug_assert(seen.length() == n + 2 && seen[n] == 8.0 && seen[n + 1] == 10.0, "back then forward")
+  end.set(-1.0)
+  tree.bound_at(10.0)
+  tree.bound_at(11.0)
+  debug_assert(tree.drawn_marks.is_empty(), "put at rest")
+  end.set(20.0)
+  tree.bound_at(11.0)
+  tree.bound_at(20.0)
+  debug_assert(tree.drawn_marks.length() == 1 && seen[seen.length() - 1] == 20.0, "old time watched anew")
+  tree.dispose()
+}
+
+test "drawn marks: multiple readers, a recycled slot and a fresh read after pruning" {
+  let tree = Tree::new(fn(_) { })
+  let v = tree.root().box(fn(_) { })
+  let stop = signals::effect(fn() { ignore(v.drawn_past(10.0)) })
+  let seen : Array[Bool] = []
+  let keep = signals::effect(fn() { seen.push(v.drawn_past(20.0)) })
+  let other = signals::effect(fn() { ignore(v.drawn_past(20.0)) })
+  stop()
+  other()
+  tree.bound_at(21.0)
+  debug_assert(tree.drawn_marks.length() == 1 && seen == [false, true], "second survives")
+  keep()
+  tree.bound_at(0.0)
+  debug_assert(tree.drawn_marks.is_empty() && !v.drawn_past(20.0), "read again at new time")
+  let old = signals::effect(fn() { ignore(v.drawn_past(20.0)) })
+  v.let_go()
+  let fresh = tree.root().box(fn(_) { })
+  debug_assert(v.at == fresh.at && v.gen != fresh.gen, "same slot")
+  let watch = signals::effect(fn() { seen.push(fresh.drawn_past(20.0)) })
+  tree.bound_at(22.0)
+  debug_assert(!v.drawn_past(20.0) && seen == [false, true, false, true], "fresh watcher")
+  debug_assert(tree.drawn_marks.length() == 1 && fresh.drawn_past(20.0) && tree.drawn_marks.length() == 1, "fresh mark retained")
+  watch()
+  old()
+  tree.bound_at(23.0)
+  debug_assert(tree.drawn_marks.is_empty(), "no readers")
+  tree.dispose()
+}
+
+test "drawn marks: public comparisons allow negative clock times" {
+  let tree = Tree::new(fn(_) { }, time=fn() { -2.0 })
+  let seen : Array[Bool] = []
+  let stop = signals::effect(fn() { seen.push(tree.root().drawn_past(-1.0)) })
+  tree.bound_at(0.0)
+  tree.at(-2.0)
+  debug_assert(seen == [false, true, false], "negative threshold crossed twice")
+  stop()
+  tree.dispose()
+}
