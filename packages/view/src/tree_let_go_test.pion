@@ -32,6 +32,7 @@ fn tlg_followed(done : (Tree) -> Unit, said_by_host? : Bool, follows? : Bool) ->
     tree.on_target(fn(t, _, _, _) { if tree.gone { t } else { t } })
     tree.on_layers_focus(fn(_, _) { ignore(tree.gone) })
     tree.on_focus_lost(fn(_) { ignore(tree.gone) })
+    tree.on_focus_set(fn() { ignore(tree.gone) })
     tree.on_focus_asked(fn(_, _) { ignore(tree.gone) })
     tree.on_through(fn(_, _, _, _, _) { ignore(tree.gone) })
     tree.on_glides(fn(_, _) { ignore(tree.gone) }, fn(_) { ignore(tree.gone) })
