@@ -110,8 +110,25 @@ EXPECTED_JOB: dict[str, str | tuple[str, ...]] = {
     "cli-macos-native": "ci.yml:macos-smoke",
 }
 CLI_WEB_STEPS = ["7", "8", "8b", "8c"]
-JOB_RE = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$")
+JOB_RE = re.compile(r"^  ([A-Za-z0-9_-]+):[ \t\r]*$")
 CLI_CALL_RE = re.compile(re.escape(CLI) + r"([^\n]*)")
+
+
+def _cas_locks(text: str) -> tuple[str, ...]:
+    if "  CAS_LOCKS:" not in text:
+        return ()
+    out: list[str] = []
+    pos = 0
+    while True:
+        idx = text.find("  CAS_LOCKS:", pos)
+        if idx < 0:
+            break
+        if idx == 0 or text[idx - 1] == "\n":
+            end = text.find("\n", idx)
+            line = text[idx:] if end < 0 else text[idx:end]
+            out.append(line[:-1] if line.endswith("\r") else line)
+        pos = idx + 12
+    return tuple(out)
 
 
 @functools.lru_cache(maxsize=16)
@@ -121,22 +138,35 @@ def _jobs_of(text: str) -> tuple[tuple[str, tuple[str, ...]], ...]:
     in_jobs = False
     cur = None
     for line in text.splitlines():
-        if not line.strip():
+        if not line:
             continue
-        if not line.startswith(" "):
+        c0 = line[0]
+        if c0 != " ":
+            if not line.strip():
+                continue
             in_jobs = line.rstrip() == "jobs:"
             cur = None
             continue
         if not in_jobs:
             continue
-        m = JOB_RE.match(line)
-        if m:
-            cur = m.group(1)
-            jobs[cur] = []
-            continue
-        if cur is not None and not line.lstrip().startswith("#"):
-            jobs[cur].append(line)
+        if len(line) > 2 and line[1] == " " and line[2] != " ":
+            s = line.rstrip()
+            if s.endswith(":"):
+                m = JOB_RE.match(s)
+                if m:
+                    cur = m.group(1)
+                    jobs[cur] = []
+                    continue
+        if cur is not None:
+            s = line.lstrip()
+            if s and s[0] != "#":
+                jobs[cur].append(line)
     return tuple((name, tuple(lines)) for name, lines in jobs.items())
+
+
+@functools.lru_cache(maxsize=16)
+def _jobs_map(text: str) -> dict[str, tuple[str, ...]]:
+    return dict(_jobs_of(text))
 
 
 def jobs_of(text: str) -> dict[str, list[str]]:
@@ -166,29 +196,33 @@ def plan(args: list[str], root: Path) -> list[str]:
     return list(res)
 
 
-_JOB_PLACEMENTS_CACHE: dict[tuple[str, str, str], list[tuple[str, str]]] = {}
+_JOB_PLACEMENTS_CACHE: dict[tuple[str, tuple[str, ...], str], list[tuple[str, str]]] = {}
+_COMMAND_ITEMS = tuple(COMMANDS.items())
 
 
-def _job_placements(at: str, lines: list[str], root: Path) -> list[tuple[str, str]]:
-    key = (at, "\n".join(lines), str(root.resolve()))
+@functools.lru_cache(maxsize=8192)
+def _line_command_hits(line: str) -> tuple[str, ...]:
+    return tuple(check for check, pat in _COMMAND_ITEMS if pat.search(line))
+
+
+def _job_placements(at: str, lines: tuple[str, ...], root: Path) -> list[tuple[str, str]]:
+    key = (at, lines, str(root.resolve()))
     cached = _JOB_PLACEMENTS_CACHE.get(key)
     if cached is not None:
         return cached
     hits: list[tuple[str, str]] = []
     for line in lines:
-        for check, pat in COMMANDS.items():
-            if pat.search(line):
-                hits.append((check, at))
-        m = CLI_CALL_RE.search(line)
-        if not m:
-            continue
-        args = cli_args(m.group(1))
-        if args[:1] == ["--only-ws-test-json"]:
-            continue  # validates a saved JSON, runs no step
-        steps = plan(args, root)
-        for s in CLI_WEB_STEPS:
-            if s in steps:
-                hits.append((f"cli-{s}", f"{at} (" + " ".join([CLI, *args]) + ")"))
+        for check in _line_command_hits(line):
+            hits.append((check, at))
+        if CLI in line:
+            m = CLI_CALL_RE.search(line)
+            if m:
+                args = cli_args(m.group(1))
+                if args[:1] != ["--only-ws-test-json"]:
+                    steps = plan(args, root)
+                    for s in CLI_WEB_STEPS:
+                        if s in steps:
+                            hits.append((f"cli-{s}", f"{at} (" + " ".join([CLI, *args]) + ")"))
     _JOB_PLACEMENTS_CACHE[key] = hits
     return hits
 
@@ -199,24 +233,27 @@ def placements(workflows: dict[str, str], root: Path) -> dict[str, list[str]]:
     for s in CLI_WEB_STEPS:
         where[f"cli-{s}"] = []
     for wf, text in sorted(workflows.items()):
-        for job, lines in jobs_of(text).items():
+        for job, lines in _jobs_of(text):
             for check, place in _job_placements(f"{wf}:{job}", lines, root):
                 where[check].append(place)
     return where
 
 
-def script_gate_errors(script: str) -> list[str]:
+@functools.lru_cache(maxsize=8)
+def _script_gate_errors(script: str) -> tuple[str, ...]:
     """The web steps' headers must sit in the `cli_runs web` block of the CLI suite, and no other step's."""
     lines = script.splitlines()
     try:
         start = lines.index("if cli_runs web; then")
     except ValueError:
-        return [f"{CLI}: no `if cli_runs web; then` block"]
+        return (f"{CLI}: no `if cli_runs web; then` block",)
     end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("if cli_runs ") or lines[i] == "CLI_PAR_FAIL=0"),
                len(lines))
     head = re.compile(r'echo "=== ([0-9]+[a-z]?)\. ')
     errors = []
     for i, line in enumerate(lines):
+        if "=== " not in line:
+            continue
         m = head.search(line)
         if not m:
             continue
@@ -225,26 +262,30 @@ def script_gate_errors(script: str) -> list[str]:
             errors.append(f"{CLI}:{i + 1}: web step {m.group(1)} is outside the `cli_runs web` block")
         if m.group(1) not in CLI_WEB_STEPS and inside:
             errors.append(f"{CLI}:{i + 1}: step {m.group(1)} is inside the `cli_runs web` block")
-    found = {head.search(l).group(1) for l in lines[start:end] if head.search(l)}
+    found = {head.search(l).group(1) for l in lines[start:end] if "=== " in l and head.search(l)}
     for s in CLI_WEB_STEPS:
         if s not in found:
             errors.append(f"{CLI}: web step {s} has no header in the `cli_runs web` block")
-    return errors
+    return tuple(errors)
 
 
-def macos_pkgs_errors(workflows: dict[str, str]) -> list[str]:
+def script_gate_errors(script: str) -> list[str]:
+    return list(_script_gate_errors(script))
+
+
+@functools.lru_cache(maxsize=32)
+def _macos_pkgs_errors(arm64: tuple[str, ...], seed: tuple[str, ...]) -> tuple[str, ...]:
     """Require both macOS Pion jobs to use native workspace exclusions for both stages."""
     errors: list[str] = []
-    ci_jobs = jobs_of(workflows.get("ci.yml", ""))
-    for job_name in ("macos-arm64", "macos-cas-seed"):
-        job_text = "\n".join(ci_jobs.get(job_name, []))
-        seed = job_name == "macos-cas-seed"
-        lines = [line.strip() for line in ci_jobs.get(job_name, [])]
+    for job_name, raw_lines in (("macos-arm64", arm64), ("macos-cas-seed", seed)):
+        job_text = "\n".join(raw_lines)
+        is_seed = job_name == "macos-cas-seed"
+        lines = [line.strip() for line in raw_lines]
 
         def position(prefix: str, seq: list[str] = lines, start_at: int = 0) -> int:
             return next((i for i in range(start_at, len(seq)) if seq[i].startswith(prefix)), -1)
 
-        if seed:
+        if is_seed:
             warmup = 'python3 scripts/invar test --no-run --jobs 2 "${STAGE1_ARGS[@]}" --json'
             start = position(warmup + " >")
             ready = position('wait "$CHILD"')
@@ -325,7 +366,7 @@ def macos_pkgs_errors(workflows: dict[str, str]) -> list[str]:
                 if cold_launches and any(line.startswith("wait ") for line in cold_lines[min(cold_launches):max(cold_launches)]):
                     errors.append("ci.yml:macos-arm64 cold-CAS branch must launch stage1, film and rest in parallel after stage1-build")
 
-            verify = next((line for line in ci_jobs.get(job_name, []) if "ci-macos-pkgs.py --verify-json" in line), "")
+            verify = next((line for line in raw_lines if "ci-macos-pkgs.py --verify-json" in line), "")
             for part in ("stage1", "film", "rest"):
                 if f'"$CI_JSON_DIR/ws_test_{part}.json"' not in verify:
                     errors.append(f"ci.yml:{job_name} must verify ws_test_{part}.json")
@@ -335,7 +376,12 @@ def macos_pkgs_errors(workflows: dict[str, str]) -> list[str]:
                     errors.append(f"ci.yml:{job_name} does not invoke `scripts/ci-macos-pkgs.py {flag}`")
             if f'{stage.upper()}_ARGS+=(--exclude "$pkg")' not in job_text:
                 errors.append(f"ci.yml:{job_name} must pass --exclude for {stage}")
-    return errors
+    return tuple(errors)
+
+
+def macos_pkgs_errors(workflows: dict[str, str]) -> list[str]:
+    ci_jobs = _jobs_map(workflows.get("ci.yml", ""))
+    return list(_macos_pkgs_errors(ci_jobs.get("macos-arm64", ()), ci_jobs.get("macos-cas-seed", ())))
 
 
 LINUX_EXACT_CAS = (
@@ -344,11 +390,10 @@ LINUX_EXACT_CAS = (
 )
 
 
-def linux_pkgs_errors(workflows: dict[str, str]) -> list[str]:
+@functools.lru_cache(maxsize=32)
+def _linux_pkgs_errors(raw_lines: tuple[str, ...]) -> tuple[str, ...]:
     """Require linux-x86_64 to run three-stage workspace tests with apt overlap and CAS_EXACT_HIT dual path."""
     errors: list[str] = []
-    ci_jobs = jobs_of(workflows.get("ci.yml", ""))
-    raw_lines = ci_jobs.get("linux-x86_64", [])
     job_text = "\n".join(raw_lines)
     lines = [line.strip() for line in raw_lines]
 
@@ -442,7 +487,11 @@ def linux_pkgs_errors(workflows: dict[str, str]) -> list[str]:
     for part in ("pure", "stage1", "rest"):
         if f'"$CI_JSON_DIR/ws_test_{part}.json"' not in verify:
             errors.append(f"ci.yml:linux-x86_64 must verify ws_test_{part}.json")
-    return errors
+    return tuple(errors)
+
+
+def linux_pkgs_errors(workflows: dict[str, str]) -> list[str]:
+    return list(_linux_pkgs_errors(_jobs_map(workflows.get("ci.yml", "")).get("linux-x86_64", ())))
 
 
 PRESEED = "preseed-pion.yml"
@@ -462,22 +511,31 @@ STEP_RE = re.compile(r"^      - ")
 ANCHOR_RE = re.compile(r"^(\s*[\w-]+:) &[\w-]+")
 
 
-def steps_of(lines: list[str]) -> list[list[str]]:
-    """A job's lines (from jobs_of) split into its steps."""
+@functools.lru_cache(maxsize=256)
+def _steps_of(lines: tuple[str, ...]) -> tuple[tuple[str, ...], ...]:
+    """A job's lines (from _jobs_of) split into immutable steps."""
     steps: list[list[str]] = []
     for line in lines:
-        if STEP_RE.match(line):
+        if line.startswith("      - "):
             steps.append([])
         if steps:
             steps[-1].append(line)
-    return steps
+    return tuple(tuple(s) for s in steps)
 
 
-def sub_block(step: list[str], key: str) -> list[str]:
+def steps_of(lines: list[str] | tuple[str, ...]) -> list[list[str]]:
+    """A job's lines (from jobs_of) split into its steps."""
+    return [list(s) for s in _steps_of(tuple(lines))]
+
+
+def sub_block(step: list[str] | tuple[str, ...], key: str) -> list[str]:
     """`key:` of a step (its line, YAML anchor left out, and every deeper line after it)."""
+    p8 = " " * 8 + key + ":"
+    pm = "      - " + key + ":"
     for i, line in enumerate(step):
-        if line.startswith(" " * 8 + key + ":") or line.startswith("      - " + key + ":"):
-            out = [ANCHOR_RE.sub(r"\1", line).rstrip()]
+        if line.startswith(p8) or line.startswith(pm):
+            first = ANCHOR_RE.sub(r"\1", line).rstrip() if "&" in line else line.rstrip()
+            out = [first]
             for more in step[i + 1:]:
                 if len(more) - len(more.lstrip()) <= 8:
                     break
@@ -486,29 +544,44 @@ def sub_block(step: list[str], key: str) -> list[str]:
     return []
 
 
-def step_with_id(lines: list[str], step_id: str) -> list[str]:
-    return next((s for s in steps_of(lines) if any(l.strip() == f"id: {step_id}" for l in s)), [])
+@functools.lru_cache(maxsize=1024)
+def _step_with_id(lines: tuple[str, ...], step_id: str) -> tuple[str, ...]:
+    target = f"id: {step_id}"
+    for s in _steps_of(lines):
+        if any(l.strip() == target for l in s):
+            return s
+    return ()
 
 
-def norm(step: list[str]) -> list[str]:
-    return [ANCHOR_RE.sub(r"\1", l).rstrip() for l in step]
+def step_with_id(lines: list[str] | tuple[str, ...], step_id: str) -> list[str]:
+    return list(_step_with_id(tuple(lines), step_id))
 
 
-def step_span(lines: list[str], first_id: str, last_name: str) -> list[list[str]]:
+@functools.lru_cache(maxsize=1024)
+def _norm_step(step: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(ANCHOR_RE.sub(r"\1", l).rstrip() if "&" in l else l.rstrip() for l in step)
+
+
+def norm(step: list[str] | tuple[str, ...]) -> list[str]:
+    return list(_norm_step(tuple(step)))
+
+
+def step_span(lines: list[str] | tuple[str, ...], first_id: str, last_name: str) -> list[list[str]]:
     """The steps from the one with `id: first_id` through the one named `last_name`, normalized."""
-    steps = [norm(s) for s in steps_of(lines)]
+    steps = [_norm_step(s) for s in _steps_of(tuple(lines))]
     a = next((i for i, s in enumerate(steps) if f"        id: {first_id}" in s), -1)
     b = next((i for i, s in enumerate(steps) if s[0] == f"      - name: {last_name}"), -1)
-    return steps[a:b + 1] if 0 <= a <= b else []
+    return [list(s) for s in steps[a:b + 1]] if 0 <= a <= b else []
 
 
-def toolchain_restore_errors(lines: list[str], ci_lines: list[str], where: str, flag: str) -> list[str]:
+def toolchain_restore_errors(lines: list[str] | tuple[str, ...], ci_lines: list[str] | tuple[str, ...], where: str, flag: str) -> list[str]:
     """The job's `id: pion-cache` step must be ci.yml's (if, uses, paths, key) plus `flag` and nothing else."""
-    mine, ci = norm(step_with_id(lines, "pion-cache")), norm(step_with_id(ci_lines, "pion-cache"))
+    mine = _norm_step(_step_with_id(tuple(lines), "pion-cache"))
+    ci = _norm_step(_step_with_id(tuple(ci_lines), "pion-cache"))
     want_flag = " " * 10 + flag
     if not ci:
         return [f"{where}: ci.yml has no toolchain restore (id: pion-cache) to compare with"]
-    if mine.count(want_flag) != 1 or [l for l in mine[1:] if l != want_flag] != ci[1:]:
+    if mine.count(want_flag) != 1 or tuple(l for l in mine[1:] if l != want_flag) != ci[1:]:
         return [f"{where}: its pion-v7 toolchain restore (uses, paths, key, `{flag}`) differs from ci.yml's"]
     return []
 
@@ -547,11 +620,10 @@ def validate_errors(text: str, pre_jobs: dict[str, list[str]]) -> list[str]:
     return errors
 
 
-def web_cache_errors(jobs: dict[str, list[str]]) -> list[str]:
-    web = jobs.get("linux-web-android", [])
-    seed = jobs.get("linux-web-cas-seed", [])
-    budget = step_with_id(web, "cas-save-budget")
-    save = step_with_id(web, "cas-save")
+@functools.lru_cache(maxsize=32)
+def _web_cache_errors(web: tuple[str, ...], seed: tuple[str, ...]) -> tuple[str, ...]:
+    budget = _step_with_id(web, "cas-save-budget")
+    save = _step_with_id(web, "cas-save")
     errors = []
     if ("        if: ${{ github.ref == 'refs/heads/main' && !startsWith(steps.cas-cache.outputs.cache-matched-key, "
             "format('{0}-full-run-', steps.pion-env.outputs.cas_base)) }}" not in budget):
@@ -578,7 +650,82 @@ def web_cache_errors(jobs: dict[str, list[str]]) -> list[str]:
         errors.append("linux-web-cas-seed: seed owed or cancelled main runs")
     if '        run: bash scripts/ci-prune-caches.sh "$(( JOB_START_EPOCH + 131 ))" 2 pion-cas-v6-linux-web-' not in web:
         errors.append("linux-web-android: stop pruning by 131s")
-    return errors
+    return tuple(errors)
+
+
+def web_cache_errors(jobs: dict[str, list[str]] | dict[str, tuple[str, ...]]) -> list[str]:
+    return list(_web_cache_errors(tuple(jobs.get("linux-web-android", ())), tuple(jobs.get("linux-web-cas-seed", ()))))
+
+
+@functools.lru_cache(maxsize=512)
+def _cas_restore_errors(job: str, lines: tuple[str, ...]) -> tuple[str, ...]:
+    errors: list[str] = []
+    for step in _steps_of(lines):
+        if not any("cas_base }}" in line for line in step):
+            continue
+        keys = [line.strip() for line in step if "cas_base }}" in line]
+        if not any("restore-keys:" in line for line in step):
+            continue
+        if (len(keys) < 3 or not keys[0].endswith("}-full-run")
+                or not keys[1].endswith("}-full-run-") or not keys[2].endswith("}-full-")):
+            errors.append(f"{job}: restore tested CAS before seed fallback")
+    return tuple(errors)
+
+
+@functools.lru_cache(maxsize=64)
+def _preseed_errors_cached(
+    ci_locks: tuple[str, ...],
+    pre_locks: tuple[str, ...],
+    ci_relevant: tuple[tuple[str, tuple[str, ...]], ...],
+    pre_items: tuple[tuple[str, tuple[str, ...]], ...],
+) -> tuple[str, ...]:
+    errors: list[str] = []
+    ci_jobs = dict(ci_relevant)
+    pre_jobs = dict(pre_items)
+    # A successful seed can accelerate the next test but must never suppress
+    # that job's upload. Prefer a tested entry even if a newer seed exists.
+    for job in ("linux-x86_64", "linux-web-android", "macos-arm64"):
+        lines = ci_jobs.get(job, ())
+        budget = "\n".join(_step_with_id(lines, "cas-save-budget"))
+        save = "\n".join(_step_with_id(lines, "cas-save"))
+        if "!startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-run-', steps.pion-env.outputs.cas_base))" not in budget:
+            errors.append(f"{job}: only tested CAS entries may suppress a full save")
+        if "key: ${{ steps.pion-env.outputs.cas_base }}-full-run-${{ github.run_id }}-${{ github.run_attempt }}" not in save:
+            errors.append(f"{job}: tested CAS key must use -full-run-")
+    for job, jobs in (("linux-cas-seed", ci_jobs), ("preseed-cas-linux", pre_jobs)):
+        seed = "\n".join(_step_with_id(jobs.get(job, ()), "seed"))
+        if "exec bash scripts/ci-linux-seed.sh" not in seed or "JOB_START_EPOCH + 120" not in seed:
+            errors.append(f"{job}: use the bounded Linux seed builder")
+    if not ci_locks or ci_locks != pre_locks:
+        errors.append(f"{PRESEED}: CAS_LOCKS differs from ci.yml's")
+    errors += validate_errors("", pre_jobs)
+    for job, (ci_job, prune) in PRESEED_JOBS.items():
+        lines = pre_jobs.get(job)
+        if lines is None:
+            errors.append(f"{PRESEED}: no job {job}")
+            continue
+        ci_lines = ci_jobs.get(ci_job, ())
+        if prune is None:
+            # Stage 1: ci.yml's toolchain steps verbatim, from the prebuilt fetch through the pion-v7 save.
+            span = step_span(ci_lines, "pion-prebuilt", "Save pion toolchain cache")
+            if not span or step_span(lines, "pion-prebuilt", "Save pion toolchain cache") != span:
+                errors.append(f"{PRESEED}:{job} toolchain steps (prebuilt fetch, tree/QBE keys and caches, bootstrap, "
+                              f"saves) differ from ci.yml:{ci_job}'s")
+            errors += toolchain_restore_errors(lines, ci_lines, f"{PRESEED}:{job}", "lookup-only: true")
+            continue
+        errors += toolchain_restore_errors(lines, ci_lines, f"{PRESEED}:{job}", "fail-on-cache-miss: true")
+        env_step, ci_env_step = _step_with_id(lines, "pion-env"), _step_with_id(ci_lines, "pion-env")
+        for key in ("env", "run"):
+            got, want = sub_block(env_step, key), sub_block(ci_env_step, key)
+            if not want or got != want:
+                errors.append(f"{PRESEED}:{job} pion-env `{key}` differs from ci.yml:{ci_job}'s (CAS key inputs drifted)")
+        if not any(l.strip().startswith(f'CAS_PREFIX="{prune}') for l in ci_lines):
+            errors.append(f"{PRESEED}:{job} prunes {prune} but ci.yml:{ci_job} keys its CAS otherwise")
+        if not any(l.strip().endswith(f'2 {prune}') and "ci-prune-caches.sh" in l for l in lines):
+            errors.append(f"{PRESEED}:{job} must prune {prune}")
+        if [l.strip() for l in sub_block(_step_with_id(lines, "cas-save"), "with")[1:]].count(PRESEED_SAVE_KEY) != 1:
+            errors.append(f"{PRESEED}:{job} must save its CAS under <cas_base>-<kind>-seed-preseed-<run>-<attempt>")
+    return tuple(errors)
 
 
 def preseed_errors(workflows: dict[str, str]) -> list[str]:
@@ -592,66 +739,28 @@ def preseed_errors(workflows: dict[str, str]) -> list[str]:
     text = workflows.get(PRESEED)
     if text is None:
         return [f"{PRESEED}: missing (it pre-seeds ci.yml's toolchain and CAS caches for a PION_SHA bump)"]
-    errors: list[str] = []
     ci_text = workflows.get("ci.yml", "")
-    ci_jobs = jobs_of(ci_text)
-    pre_jobs = jobs_of(text)
-    # A successful seed can accelerate the next test but must never suppress
-    # that job's upload. Prefer a tested entry even if a newer seed exists.
-    for job in ("linux-x86_64", "linux-web-android", "macos-arm64"):
-        lines = ci_jobs.get(job, [])
-        budget = "\n".join(step_with_id(lines, "cas-save-budget"))
-        save = "\n".join(step_with_id(lines, "cas-save"))
-        if "!startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-run-', steps.pion-env.outputs.cas_base))" not in budget:
-            errors.append(f"{job}: only tested CAS entries may suppress a full save")
-        if "key: ${{ steps.pion-env.outputs.cas_base }}-full-run-${{ github.run_id }}-${{ github.run_attempt }}" not in save:
-            errors.append(f"{job}: tested CAS key must use -full-run-")
-    for jobs in (ci_jobs, pre_jobs):
-        for job, lines in jobs.items():
-            for step in steps_of(lines):
-                if not any("cas_base }}" in line for line in step):
-                    continue
-                keys = [line.strip() for line in step if "cas_base }}" in line]
-                if not any("restore-keys:" in line for line in step):
-                    continue
-                if (len(keys) < 3 or not keys[0].endswith("}-full-run")
-                        or not keys[1].endswith("}-full-run-") or not keys[2].endswith("}-full-")):
-                    errors.append(f"{job}: restore tested CAS before seed fallback")
-    for job, jobs in (("linux-cas-seed", ci_jobs), ("preseed-cas-linux", pre_jobs)):
-        seed = "\n".join(step_with_id(jobs.get(job, []), "seed"))
-        if "exec bash scripts/ci-linux-seed.sh" not in seed or "JOB_START_EPOCH + 120" not in seed:
-            errors.append(f"{job}: use the bounded Linux seed builder")
-    locks = [l for l in ci_text.splitlines() if l.startswith("  CAS_LOCKS:")]
-    if not locks or locks != [l for l in text.splitlines() if l.startswith("  CAS_LOCKS:")]:
-        errors.append(f"{PRESEED}: CAS_LOCKS differs from ci.yml's")
-    errors += validate_errors(text, pre_jobs)
-    for job, (ci_job, prune) in PRESEED_JOBS.items():
-        lines = pre_jobs.get(job)
-        if lines is None:
-            errors.append(f"{PRESEED}: no job {job}")
-            continue
-        ci_lines = ci_jobs.get(ci_job, [])
-        if prune is None:
-            # Stage 1: ci.yml's toolchain steps verbatim, from the prebuilt fetch through the pion-v7 save.
-            span = step_span(ci_lines, "pion-prebuilt", "Save pion toolchain cache")
-            if not span or step_span(lines, "pion-prebuilt", "Save pion toolchain cache") != span:
-                errors.append(f"{PRESEED}:{job} toolchain steps (prebuilt fetch, tree/QBE keys and caches, bootstrap, "
-                              f"saves) differ from ci.yml:{ci_job}'s")
-            errors += toolchain_restore_errors(lines, ci_lines, f"{PRESEED}:{job}", "lookup-only: true")
-            continue
-        errors += toolchain_restore_errors(lines, ci_lines, f"{PRESEED}:{job}", "fail-on-cache-miss: true")
-        env_step, ci_env_step = step_with_id(lines, "pion-env"), step_with_id(ci_lines, "pion-env")
-        for key in ("env", "run"):
-            got, want = sub_block(env_step, key), sub_block(ci_env_step, key)
-            if not want or got != want:
-                errors.append(f"{PRESEED}:{job} pion-env `{key}` differs from ci.yml:{ci_job}'s (CAS key inputs drifted)")
-        if not any(l.strip().startswith(f'CAS_PREFIX="{prune}') for l in ci_lines):
-            errors.append(f"{PRESEED}:{job} prunes {prune} but ci.yml:{ci_job} keys its CAS otherwise")
-        if not any(l.strip().endswith(f'2 {prune}') and "ci-prune-caches.sh" in l for l in lines):
-            errors.append(f"{PRESEED}:{job} must prune {prune}")
-        if [l.strip() for l in sub_block(step_with_id(lines, "cas-save"), "with")[1:]].count(PRESEED_SAVE_KEY) != 1:
-            errors.append(f"{PRESEED}:{job} must save its CAS under <cas_base>-<kind>-seed-preseed-<run>-<attempt>")
-    return errors
+    ci_items = _jobs_of(ci_text)
+    pre_items = _jobs_of(text)
+    ci_jobs = dict(ci_items)
+    errors = list(_preseed_errors_cached(
+        _cas_locks(ci_text),
+        _cas_locks(text),
+        tuple((j, ci_jobs.get(j, ())) for j in ("linux-x86_64", "linux-web-android", "macos-arm64", "linux-cas-seed")),
+        pre_items,
+    ))
+    restore_errs: list[str] = []
+    for items in (ci_items, pre_items):
+        for job, lines in items:
+            restore_errs.extend(_cas_restore_errors(job, lines))
+    if not restore_errs:
+        return errors
+    # Re-insert right after the tested-CAS checks if present (rare failure path in self_test).
+    insert_at = 0
+    for i, e in enumerate(errors):
+        if e.endswith("only tested CAS entries may suppress a full save") or e.endswith("tested CAS key must use -full-run-"):
+            insert_at = i + 1
+    return errors[:insert_at] + restore_errs + errors[insert_at:]
 
 
 def macos_pkgs_self_test_errors(root: Path) -> list[str]:
@@ -677,7 +786,7 @@ def linux_pkgs_self_test_errors(root: Path) -> list[str]:
 def check(workflows: dict[str, str], script: str, root: Path) -> tuple[list[str], dict[str, list[str]]]:
     where = placements(workflows, root)
     errors: list[str] = []
-    ci_jobs = jobs_of(workflows.get("ci.yml", ""))
+    ci_jobs = _jobs_map(workflows.get("ci.yml", ""))
     for gate in ("linux-gate", "main-gate"):
         if any(line.strip().startswith("sparse-checkout:") for line in ci_jobs.get(gate, [])):
             errors.append(f"ci.yml:{gate} needs a full checkout for repository self-tests")
