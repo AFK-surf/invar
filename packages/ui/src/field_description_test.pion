@@ -1,0 +1,72 @@
+import "signals"
+import "view"
+
+fn check_field_description(t : Tester, role : view::Role, name : String, value : String, hint : String) -> Unit {
+  t.frame(ms=16.0)
+  for s in t.semantics() {
+    if s.role == role {
+      debug_assert(s.label == name, "name")
+      debug_assert(s.value == value, "value")
+      debug_assert(s.description == hint, "description")
+      return
+    }
+  }
+  panic("missing field")
+}
+
+test "field description: a placeholder supplements a name only while empty" {
+  let f = Field::new()
+  let name = signals::signal("City")
+  let hint = signals::signal("London")
+  let t = Tester::tree(fn(root : view::View) {
+    field(root, f, label_by=fn() { name.get() }, placeholder_by=fn() { hint.get() }) |> ignore
+  }, w=320.0, h=80.0)
+  check_field_description(t, .TextField, "City", "", "London")
+  f.set("Paris")
+  check_field_description(t, .TextField, "City", "Paris", "")
+  hint.set("Berlin")
+  f.set("")
+  check_field_description(t, .TextField, "City", "", "Berlin")
+  name.set("Berlin")
+  check_field_description(t, .TextField, "Berlin", "", "")
+  name.set("")
+  check_field_description(t, .TextField, "Berlin", "", "")
+  name.set("City")
+  hint.set("")
+  check_field_description(t, .TextField, "City", "", "")
+  t.dispose()
+}
+
+test "field description: a masked value is still nonempty" {
+  let f = Field::new()
+  let t = Tester::tree(fn(root : view::View) {
+    field(root, f, secret=true, label="Passcode", placeholder="Six digits") |> ignore
+  }, w=320.0, h=80.0)
+  check_field_description(t, .TextField, "Passcode", "", "Six digits")
+  f.set("1")
+  check_field_description(t, .TextField, "Passcode", "", "")
+  f.set("")
+  check_field_description(t, .TextField, "Passcode", "", "Six digits")
+  t.dispose()
+}
+
+test "field description: a combobox keeps its hint as the scope activates" {
+  let f = Field::new()
+  let active = signals::signal(true)
+  let t = Tester::tree(fn(root : view::View) {
+    root.lends_combobox_scope(view::ComboboxScope::{
+      active: fn() { active.get() },
+      expanded: fn() { false },
+      controls: fn() { Option::None },
+      active_descendant: fn() { Option::None },
+    }) |> ignore
+    field(root, f, label="City", label_by=fn() { "" }, placeholder="Start typing") |> ignore
+  }, w=320.0, h=80.0)
+  check_field_description(t, .Combobox, "City", "", "Start typing")
+  active.set(false)
+  check_field_description(t, .TextField, "City", "", "Start typing")
+  active.set(true)
+  f.set("L")
+  check_field_description(t, .Combobox, "City", "L", "")
+  t.dispose()
+}
