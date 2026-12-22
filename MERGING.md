@@ -2,7 +2,7 @@
 
 The rules of AGENTS.md 1.7 for merging a pull request, kept here to keep AGENTS.md under 16 KB.
 
-- **Merges to `main` go one at a time, each cleared by the maintainer.** Before you merge a pull request:
+- **Parallel pull requests are allowed; each merge to `main` is cleared by the maintainer.** Before you merge a pull request:
   1. Leave a comment on it that starts `Ready for main:` and says what it changes and which evidence below it brings,
      and add the label `ci:macos`. **Both `macos-arm64` and `macos-smoke` must pass on the head being cleared.**
      A pull request runs both on every push that touches macOS inputs (`scripts/ci-macos-relevant.py`).
@@ -13,7 +13,7 @@ The rules of AGENTS.md 1.7 for merging a pull request, kept here to keep AGENTS.
      while its run goes, the run's end re-runs macOS all the same; labelled after, the maintainer re-runs `macos-gate`
      on the run's page.
   2. Wait for the maintainer's comment that starts `Maintainer: ok to merge` and names the head commit, and for the status `maintainer-ok` the maintainer sets on that head: `main` requires that status, and without it the pull request does not merge. A different head is not cleared: a head that changes is cleared anew.
-  3. Merge only when the merge before it has finished its three `main` runs. Read the pull request's comments once more before you do.
+  3. Read the pull request's comments once more before you merge. After a change to `PION_SHA`, core packages, or host inputs merges, wait for its `main` cache to warm before pushing a pull request that depends on it.
   4. Its checks must have run on a head that contains the `main` it merges into: a branch that has fallen behind is rebased and run once more first. (Where `main` moved only in files the change neither touches nor builds on, the maintainer may clear it as it is and says so.)
 - **A job cut off by the 3 minute limit is not re-run to green.** Say on the pull request what was cut and why.
 - **Evidence, by what a change touches** (all of it on the final head):
