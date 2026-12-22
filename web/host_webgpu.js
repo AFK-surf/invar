@@ -5185,14 +5185,34 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         format: 'rgba8unorm',
         usage: WGPU_TEX_BINDING | WGPU_TEX_COPY_DST | WGPU_TEX_RENDER,
       });
-      st.queue.copyExternalImageToTexture(
-        { source: bmp },
-        { texture: tex, premultipliedAlpha: true },
-        [w, h]
-      );
+      const wantP3 = !!(B.colorGamutRequested && B.colorGamutRequested());
+      let gamutP3 = 0;
+      if (wantP3) {
+        try {
+          st.queue.copyExternalImageToTexture(
+            { source: bmp },
+            { texture: tex, premultipliedAlpha: true, colorSpace: 'display-p3' },
+            [w, h]
+          );
+          gamutP3 = 1;
+        } catch {
+          st.queue.copyExternalImageToTexture(
+            { source: bmp },
+            { texture: tex, premultipliedAlpha: true },
+            [w, h]
+          );
+          gamutP3 = 0;
+        }
+      } else {
+        st.queue.copyExternalImageToTexture(
+          { source: bmp },
+          { texture: tex, premultipliedAlpha: true },
+          [w, h]
+        );
+      }
       if (mips > 1) wgpuGenerateMipmaps(tex, w, h, mips);
       invalidateWgpuSurfaces(true);
-      return { tex, view: tex.createView(), w, h, mips };
+      return { tex, view: tex.createView(), w, h, mips, gamutP3 };
     } catch {
       return null;
     }
@@ -5219,11 +5239,32 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       s.wgpuH = h;
     }
     try {
-      st.queue.copyExternalImageToTexture(
-        { source: src },
-        { texture: s.wgpuTex, premultipliedAlpha: true },
-        [w, h]
-      );
+      const wantP3 = !!(B.colorGamutRequested && B.colorGamutRequested());
+      let gamutP3 = 0;
+      if (wantP3) {
+        try {
+          st.queue.copyExternalImageToTexture(
+            { source: src },
+            { texture: s.wgpuTex, premultipliedAlpha: true, colorSpace: 'display-p3' },
+            [w, h]
+          );
+          gamutP3 = 1;
+        } catch {
+          st.queue.copyExternalImageToTexture(
+            { source: src },
+            { texture: s.wgpuTex, premultipliedAlpha: true },
+            [w, h]
+          );
+          gamutP3 = 0;
+        }
+      } else {
+        st.queue.copyExternalImageToTexture(
+          { source: src },
+          { texture: s.wgpuTex, premultipliedAlpha: true },
+          [w, h]
+        );
+      }
+      s.gamutP3 = gamutP3;
       if (!video) invalidateWgpuSurfaces(true);
       return true;
     } catch (err) {
@@ -5876,7 +5917,8 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
 
     function matchesWgpuBlur(ww, L, tw, th, sc) {
       const c = ww.blPyCache;
-      if (!c || c.tw !== tw || c.th !== th || c.sc !== sc || c.sigma !== L.sigma ||
+      const curP3 = (B.surfaceGamutP3 && B.surfaceGamutP3()) ? 1 : 0;
+      if (!c || c.gamutP3 !== curP3 || c.tw !== tw || c.th !== th || c.sc !== sc || c.sigma !== L.sigma ||
           c.w !== L.w || c.h !== L.h ||
           c.blPyW !== ww.blPyW || c.blPyH !== ww.blPyH || !ww.blPy?.[c.k]?.view ||
           c.k !== blurDownsamplePlan(L.sigma * sc, 3, false).k || c.bits.length !== L.bits.length) return false;
@@ -7762,7 +7804,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     function ensureWgpuGlassSlots(ww) {
       if (!ww.glassSlots) {
         ww.glassSlots = Array.from({ length: GLASS_SLOTS }, () => ({
-          tex: null, view: null, fmt: '', bw: 0, bh: 0,
+          tex: null, view: null, fmt: '', bw: 0, bh: 0, gamutP3: 0,
           valid: false, lastFrame: 0,
           px0: 0, pb0: 0, w: 0, h: 0, k: 0, sg: 0, sp: 0,
           contained: false, progressive: false, dualScale: false, dualW: 0, dualWsp: 0,
@@ -7824,9 +7866,10 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
 
     function wgpuSlotSame(ww, m, key, start) {
       const slots = ensureWgpuGlassSlots(ww);
+      const curP3 = (B.surfaceGamutP3 && B.surfaceGamutP3()) ? 1 : 0;
       for (let i = 0; i < GLASS_SLOTS; i++) {
         const s = slots[i];
-        if (!s.valid || !s.tex || s.underN !== B.underNowN || s.picked !== B.underPicked) continue;
+        if (!s.valid || !s.tex || s.gamutP3 !== curP3 || s.underN !== B.underNowN || s.picked !== B.underPicked) continue;
         if (!s.key || s.key.length !== key.length) continue;
         let eq = true;
         for (let j = 0; j < key.length; j++) if (s.key[j] !== key[j]) { eq = false; break; }
@@ -7835,7 +7878,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       }
       for (let i = 0; i < GLASS_SLOTS; i++) {
         const s = slots[i];
-        if (!s.valid || !s.tex || s.underN !== B.underNowN || s.picked !== B.underPicked) continue;
+        if (!s.valid || !s.tex || s.gamutP3 !== curP3 || s.underN !== B.underNowN || s.picked !== B.underPicked) continue;
         if (!s.key || s.key.length !== key.length) continue;
         let eq = true;
         for (let j = 0; j < key.length; j++) if (s.key[j] !== key[j]) { eq = false; break; }
@@ -7929,6 +7972,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       s.gh = B.f32[ga + 3];
       s.gkind = B.f32[ga + 5];
       s.refs = refs;
+      s.gamutP3 = (B.surfaceGamutP3 && B.surfaceGamutP3()) ? 1 : 0;
       s.valid = true;
     }
 
@@ -8365,7 +8409,21 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       if (!bgPipe) return 0;
       const minFlat = wgpuMinFlat();
 
-      const writeUbo = (vpW, vpH, scaleV, mips, ox, oy, cullBase = 0) => {
+      const surfaceP3 = (B.surfaceGamutP3 && B.surfaceGamutP3()) ? 1 : 0;
+      const gamutFlagsFor = (tid, src) => {
+        let gf = surfaceP3;
+        if (tid > 0 && src) {
+          let texP3;
+          if (tid <= LAYER_TEX) texP3 = src.gamutP3 ? 1 : 0;
+          else if (src.gamutP3 !== undefined) texP3 = src.gamutP3 ? 1 : 0;
+          else return gf;
+          if (texP3 && !surfaceP3) gf |= 2;
+          else if (!texP3 && surfaceP3) gf |= 4;
+        }
+        return gf;
+      };
+
+      const writeUbo = (vpW, vpH, scaleV, mips, ox, oy, cullBase = 0, gamutFlags = surfaceP3) => {
         const slot = state.uboCursor++;
         const prevBuf = st.uboBuf;
         if (!ensureUboCapacity(state.uboCursor)) return -1;
@@ -8384,7 +8442,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         cpu[off + 8] = ggb[0]; cpu[off + 9] = ggb[1]; cpu[off + 10] = ggb[2]; cpu[off + 11] = ggb[3];
         cpu[off + 12] = gmap[0]; cpu[off + 13] = gmap[1]; cpu[off + 14] = gmap[2]; cpu[off + 15] = gmap[3];
         cpu[off + 16] = guvc[0]; cpu[off + 17] = guvc[1]; cpu[off + 18] = guvc[2]; cpu[off + 19] = guvc[3];
-        cpu[off + 20] = B.gthrough; cpu[off + 21] = curTargetView !== origTargetView ? 1 : 0; cpu[off + 22] = 0; cpu[off + 23] = 0;
+        cpu[off + 20] = B.gthrough; cpu[off + 21] = curTargetView !== origTargetView ? 1 : 0; cpu[off + 22] = gamutFlags; cpu[off + 23] = 0;
         i32[off + 24] = B.gn | 0;
         i32[off + 25] = B.gadN | 0;
         i32[off + 26] = B.adCurMask | 0;
@@ -8417,6 +8475,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       let passUboSlot = -1;
       let passUboMips = -1;
       let passUboCullBase = -1;
+      let passUboGamutFlags = -1;
       let uboDirty = true;
 
       const endPass = () => {
@@ -8430,6 +8489,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
           passUboSlot = -1;
           passUboMips = -1;
           passUboCullBase = -1;
+          passUboGamutFlags = -1;
           uboDirty = true;
         }
       };
@@ -8450,16 +8510,17 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
 
       const getOptBg = () => getOptBgForWin(ww, bdView);
 
-      const prepareDraw = (pipe, imgView, mips, optBgOverride = null, cullBase = 0) => {
+      const prepareDraw = (pipe, imgView, mips, optBgOverride = null, cullBase = 0, gamutFlags = surfaceP3) => {
         ensurePass();
         let uboSlot = passUboSlot;
         let needBind0 = false;
-        if (uboDirty || uboSlot < 0 || mips !== passUboMips || cullBase !== passUboCullBase) {
-          uboSlot = writeUbo(tw / sc, th / sc, sc, mips, 0, 0, cullBase);
+        if (uboDirty || uboSlot < 0 || mips !== passUboMips || cullBase !== passUboCullBase || gamutFlags !== passUboGamutFlags) {
+          uboSlot = writeUbo(tw / sc, th / sc, sc, mips, 0, 0, cullBase, gamutFlags);
           if (uboSlot < 0) return -1;
           passUboSlot = uboSlot;
           passUboMips = mips;
           passUboCullBase = cullBase;
+          passUboGamutFlags = gamutFlags;
           uboDirty = false;
           needBind0 = true;
         }
@@ -8490,8 +8551,8 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         return 1;
       };
 
-      const drawInstRange = (pipe, imgView, mips, firstInst, countInst, optBgOverride = null) => {
-        if (prepareDraw(pipe, imgView, mips, optBgOverride) < 0) return -1;
+      const drawInstRange = (pipe, imgView, mips, firstInst, countInst, optBgOverride = null, gamutFlags = surfaceP3) => {
+        if (prepareDraw(pipe, imgView, mips, optBgOverride, 0, gamutFlags) < 0) return -1;
         activePass.draw(6, countInst, 0, firstInst);
         return 1;
       };
@@ -8766,7 +8827,9 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
                 if (allowBlurPyCache && L.bits && ww.blPy?.[k]?.view && !st.lost) {
                   ww.blPyCache = {
                     px0: L.px0, py0: L.py0, pb0: L.pb0, w: L.w, h: L.h, sigma: L.sigma,
-                    tw, th, sc, blPyW: ww.blPyW, blPyH: ww.blPyH, k, bits: L.bits.slice(),
+                    tw, th, sc, blPyW: ww.blPyW, blPyH: ww.blPyH, k,
+                    gamutP3: (B.surfaceGamutP3 && B.surfaceGamutP3()) ? 1 : 0,
+                    bits: L.bits.slice(),
                   };
                 }
               }
@@ -8921,9 +8984,10 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
               }
               const cPipe = getPipelineFor(ck, 'rgba8unorm', 'premul', syncCompile, cShort, cCore);
               if (!cPipe) { lReady = false; cs = ce; continue; }
-              let cView = st.standView, cmips = 1, cSkip = false;
+              let cView = st.standView, cmips = 1, cSkip = false, cSrc = null;
               if (ctid > 0) {
                 const src = texSourceOf(ctid);
+                cSrc = src;
                 const resolved = resolveSampledTex(src, (ctid <= STREAM_TEX && src && src.mips) ? src.mips : 1, mipEncodedSet);
                 if (resolved) {
                   cView = resolved.view;
@@ -8936,7 +9000,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
                 }
               }
               if (!cSkip) {
-                const cSlot = writeUbo(pw / scF, ph / scF, scF, cmips, ox, oy);
+                const cSlot = writeUbo(pw / scF, ph / scF, scF, cmips, ox, oy, 0, gamutFlagsFor(ctid, cSrc));
                 if (cSlot < 0) { lensPass.end(); return -1; }
                 lensPass.setPipeline(cPipe);
                 lensPass.setBindGroup(0, lFbg, [cSlot * st.uboStride]);
@@ -9229,8 +9293,10 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
           let view = st.standView;
           let mips = 1;
           let skip = false;
+          let runSrc = null;
           if (!h && tid > 0) {
             const src = texSourceOf(tid);
+            runSrc = src;
             const resolved = resolveSampledTex(src, (tid <= STREAM_TEX && src && src.mips) ? src.mips : 1, mipEncodedSet);
             if (!resolved) {
               if (tid > STREAM_TEX) {
@@ -9245,10 +9311,11 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
             }
           }
           if (!skip) {
+            const gf = h ? surfaceP3 : gamutFlagsFor(tid, runSrc);
             const useBanded = B.stripsOn && tid === 0 && !h && run.bandableCount > 0;
             const drawOk = useBanded
               ? drawBandedWgpu(pipe, view, mips, drawStart, drawEnd)
-              : drawInstRange(pipe, view, mips, drawStart, drawEnd - drawStart);
+              : drawInstRange(pipe, view, mips, drawStart, drawEnd - drawStart, null, gf);
             if (drawOk < 0) { unswapDonor(); endPass(); return -1; }
           }
           unswapDonor();
@@ -9392,13 +9459,18 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
             let view = st.standView;
             let mips = 1;
             let skip = false;
+            let opSrc = null;
             if (!h && tid > 0) {
               const src = texSourceOf(tid);
+              opSrc = src;
               const resolved = resolveSampledTex(src, (tid <= STREAM_TEX && src && src.mips) ? src.mips : 1, mipEncodedSet);
               if (!seenTids) seenTids = new Set();
               if (!seenTids.has(tid)) {
                 seenTids.add(tid);
-                usedTids.push({ tid, view: resolved ? resolved.view : null, mips: resolved ? resolved.mips : 0 });
+                const srcTexP3 = (tid <= LAYER_TEX)
+                  ? ((src && src.gamutP3) ? 1 : 0)
+                  : ((src && src.gamutP3 !== undefined) ? (src.gamutP3 ? 1 : 0) : surfaceP3);
+                usedTids.push({ tid, view: resolved ? resolved.view : null, mips: resolved ? resolved.mips : 0, gamutP3: srcTexP3 });
               }
               if (!resolved) {
                 if (tid > STREAM_TEX) {
@@ -9413,6 +9485,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
               }
             }
             if (!skip) {
+              const opGamutFlags = h ? surfaceP3 : gamutFlagsFor(tid, opSrc);
               const count = drawEnd - drawStart;
               const canCullBatch = count >= WGPU_CULL_BATCH_MIN && !h && !run.runCore &&
                 (run.fastTag === 'rect' || run.fastTag === 'glyph' || isBasicPipeKind(resolvedPipeKind));
@@ -9459,13 +9532,13 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
                     u32[off + 14] = 0;
                     u32[off + 15] = 0;
                     cullJobs.push({ uboSlot: slot, wgCount });
-                    ops.push({ pipe: cullPipe, imgView: view, mips, start: 0, count: 0, indirectOff: slot * 16, cullBase, bandable: false, uboSlot: -1 });
+                    ops.push({ pipe: cullPipe, imgView: view, mips, start: 0, count: 0, indirectOff: slot * 16, cullBase, gamutFlags: opGamutFlags, bandable: false, uboSlot: -1 });
                     s0 += scnt;
                   }
                   if (!ok && s0 < drawEnd) {
                     const isBandable = B.stripsOn && tid === 0 && !h && run.bandableCount > 0 && checkRunActualBand(s0, drawEnd);
                     if (isBandable) canBundle = false;
-                    ops.push({ pipe, imgView: view, mips, start: s0, count: drawEnd - s0, indirectOff: -1, cullBase: 0, bandable: isBandable, uboSlot: -1 });
+                    ops.push({ pipe, imgView: view, mips, start: s0, count: drawEnd - s0, indirectOff: -1, cullBase: 0, gamutFlags: opGamutFlags, bandable: isBandable, uboSlot: -1 });
                   }
                   handled = true;
                 } else {
@@ -9480,7 +9553,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
               if (!handled) {
                 const isBandable = B.stripsOn && tid === 0 && !h && run.bandableCount > 0 && checkRunActualBand(drawStart, drawEnd);
                 if (isBandable) canBundle = false;
-                ops.push({ pipe, imgView: view, mips, start: drawStart, count, indirectOff: -1, cullBase: 0, bandable: isBandable, uboSlot: -1 });
+                ops.push({ pipe, imgView: view, mips, start: drawStart, count, indirectOff: -1, cullBase: 0, gamutFlags: opGamutFlags, bandable: isBandable, uboSlot: -1 });
               }
             }
             start = next;
@@ -9527,14 +9600,16 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
           if (tryBundle) {
             let prevMips = -1;
             let prevCullBase = -1;
+            let prevGamutFlags = -1;
             let curUboSlot = -1;
             for (let oi = 0; oi < ops.length; oi++) {
               const op = ops[oi];
-              if (curUboSlot < 0 || op.mips !== prevMips || op.cullBase !== prevCullBase) {
-                curUboSlot = writeUbo(vpW, vpH, sc, op.mips, 0, 0, op.cullBase);
+              if (curUboSlot < 0 || op.mips !== prevMips || op.cullBase !== prevCullBase || op.gamutFlags !== prevGamutFlags) {
+                curUboSlot = writeUbo(vpW, vpH, sc, op.mips, 0, 0, op.cullBase, op.gamutFlags);
                 if (curUboSlot < 0) { ww.solidBundle = null; return -1; }
                 prevMips = op.mips;
                 prevCullBase = op.cullBase;
+                prevGamutFlags = op.gamutFlags;
               }
               op.uboSlot = curUboSlot;
             }
@@ -9546,7 +9621,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
             const optBg = getOptBg();
             const sb = ww.solidBundle;
             let hit = !!(sb &&
-              sb.fmt === origFormat && sb.gen === st.gen &&
+              sb.fmt === origFormat && sb.gen === st.gen && sb.gamutP3 === surfaceP3 &&
               sb.instBuf === st.instBuf && sb.uboBuf === st.uboBuf &&
               sb.atlasView === st.atlasView &&
               sb.cullIdxBuf === curCullIdxBuf &&
@@ -9560,7 +9635,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
                 if (a.pipe !== bOp.pipe || a.imgView !== bOp.imgView || a.mips !== bOp.mips ||
                     a.start !== bOp.start || a.count !== bOp.count ||
                     a.indirectOff !== bOp.indirectOff || a.uboSlot !== bOp.uboSlot ||
-                    a.cullBase !== bOp.cullBase) {
+                    a.cullBase !== bOp.cullBase || a.gamutFlags !== bOp.gamutFlags) {
                   hit = false;
                   break;
                 }
@@ -9578,6 +9653,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
                 bundle: bundleObj,
                 fmt: origFormat,
                 gen: st.gen,
+                gamutP3: surfaceP3,
                 instBuf: st.instBuf,
                 uboBuf: st.uboBuf,
                 atlasView: st.atlasView,
@@ -9657,12 +9733,12 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
           for (let oi = 0; oi < ops.length; oi++) {
             const op = ops[oi];
             if (op.indirectOff >= 0) {
-              if (prepareDraw(op.pipe, op.imgView, op.mips, optBg, op.cullBase) < 0) { endPass(); return -1; }
+              if (prepareDraw(op.pipe, op.imgView, op.mips, optBg, op.cullBase, op.gamutFlags) < 0) { endPass(); return -1; }
               activePass.drawIndirect(st.indirectBuf, op.indirectOff);
             } else if (op.bandable) {
               if (drawBandedWgpu(op.pipe, op.imgView, op.mips, op.start, op.start + op.count) < 0) { endPass(); return -1; }
             } else {
-              if (drawInstRange(op.pipe, op.imgView, op.mips, op.start, op.count, optBg) < 0) { endPass(); return -1; }
+              if (drawInstRange(op.pipe, op.imgView, op.mips, op.start, op.count, optBg, op.gamutFlags) < 0) { endPass(); return -1; }
             }
           }
           endPass();
@@ -9969,7 +10045,9 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       if (buf.length < len) return null;
       const curWin = B.wgpuWin;
       const sb = curWin && curWin.solidBundle;
+      const curGamutP3 = (B.surfaceGamutP3 && B.surfaceGamutP3()) ? 1 : 0;
       if (!sb || !sb.fullyUpgraded || sb.n !== n || sb.fmt !== surfFmt || sb.gen !== st.gen ||
+          sb.gamutP3 !== curGamutP3 ||
           sb.W !== W || sb.Hh !== Hh || sb.sc !== B.dpr) return null;
       const curCullIdxBuf = st.cullIdxBuf || st.cullDummyIdxBuf;
       if (sb.instBuf !== st.instBuf || sb.uboBuf !== st.uboBuf || sb.atlasView !== st.atlasView ||
@@ -10007,7 +10085,10 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
           const res = resolveSampledTex(src, (ut.tid <= STREAM_TEX && src && src.mips) ? src.mips : 1, null);
           const curView = res ? res.view : null;
           const curMips = res ? res.mips : 0;
-          if (curView !== ut.view || curMips !== ut.mips) return null;
+          const curTexP3 = (ut.tid <= LAYER_TEX)
+            ? ((src && src.gamutP3) ? 1 : 0)
+            : ((src && src.gamutP3 !== undefined) ? (src.gamutP3 ? 1 : 0) : curGamutP3);
+          if (curView !== ut.view || curMips !== ut.mips || curTexP3 !== (ut.gamutP3 ? 1 : 0)) return null;
         }
       }
 
@@ -10981,6 +11062,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         }
         layers.set(id, L);
       }
+      L.gamutP3 = (B.surfaceGamutP3 && B.surfaceGamutP3()) ? 1 : 0;
       slotsForget(LAYER_TEX + id);
       slotsInvalidateLayer(LAYER_TEX + id);
       invalidateWgpuSurfaces(true);
@@ -11143,6 +11225,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         return 0;
       }
       if (L.mipmaps && L.mips > 1) wgpuGenerateMipmaps(L.wgpuTex, physW, physH, L.mips, 'rgba8unorm');
+      L.gamutP3 = undefined;
       slotsForget(LAYER_TEX + targetLayerId);
       slotsInvalidateLayer(LAYER_TEX + targetLayerId);
       invalidateWgpuSurfaces(true);
@@ -11204,6 +11287,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         }
         if (L.mipmaps && L.mips > 1) wgpuGenerateMipmaps(L.wgpuTex, physW, physH, L.mips, 'rgba8unorm');
       }
+      L.gamutP3 = (B.surfaceGamutP3 && B.surfaceGamutP3()) ? 1 : 0;
       slotsForget(LAYER_TEX + id);
       slotsInvalidateLayer(LAYER_TEX + id);
       invalidateWgpuSurfaces(true);
@@ -11486,6 +11570,7 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
       if (mipEncoded.length > 0) markMipmapsReady(st, mipEncoded);
       if (mipFailed.length > 0) requeueFailedMipmaps(st, mipFailed);
       if (L.mipmaps && L.mips > 1) wgpuGenerateMipmaps(L.wgpuTex, physW, physH, L.mips, format);
+      L.gamutP3 = undefined;
       slotsForget(targetTid);
       slotsInvalidateLayer(targetTid);
       invalidateWgpuSurfaces(true);
@@ -11603,6 +11688,7 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
           onPopupScopeFail('invar webgpu popup configure scope rejected: ' + err);
         });
       }
+      if (typeof B.applyCurrentWinColorGamut === 'function') B.applyCurrentWinColorGamut();
       return true;
     } catch {
       if (pushed) {

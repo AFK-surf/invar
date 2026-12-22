@@ -235,6 +235,9 @@ function createEnv({
   navigatorExtra = null,
   windowExtra = null,
   customGpuObj = null,
+  wgpuConfigureLog = null,
+  wgpuConfigureRejectP3 = false,
+  glColorSpaceMode = 'none',
 } = {}) {
   const scanCounts = { prescan: 0, scanRun: 0 };
   let activeWgpuSource = probeScan
@@ -339,7 +342,11 @@ function createEnv({
         if (nullWebgpuContext || !mockGpu) return null;
         lockedKind = 'webgpu';
         return {
-          configure() {
+          configure(cfg) {
+            if (wgpuConfigureLog) wgpuConfigureLog.push(cfg ? { ...cfg } : cfg);
+            if (wgpuConfigureRejectP3 && cfg && cfg.colorSpace === 'display-p3') {
+              throw new TypeError('display-p3 unsupported');
+            }
             if (mockGpu.configureThrows) throw new Error('configure failed');
           },
           unconfigure() {},
@@ -360,6 +367,30 @@ function createEnv({
           return 'Mock WebGL2';
         };
         g.getExtension = () => null;
+        if (glColorSpaceMode === 'supported' || glColorSpaceMode === 'readonly-srgb') {
+          let dbcs = 'srgb';
+          let upcs = 'srgb';
+          const writes = [];
+          g._colorSpaceWrites = writes;
+          Object.defineProperty(g, 'drawingBufferColorSpace', {
+            configurable: true,
+            enumerable: true,
+            get: () => dbcs,
+            set: (v) => {
+              writes.push({ prop: 'drawingBufferColorSpace', value: v });
+              if (glColorSpaceMode === 'supported' && (v === 'srgb' || v === 'display-p3')) dbcs = v;
+            },
+          });
+          Object.defineProperty(g, 'unpackColorSpace', {
+            configurable: true,
+            enumerable: true,
+            get: () => upcs,
+            set: (v) => {
+              writes.push({ prop: 'unpackColorSpace', value: v });
+              if (glColorSpaceMode === 'supported' && (v === 'srgb' || v === 'display-p3')) upcs = v;
+            },
+          });
+        }
         return g;
       }
       if (kind === '2d') {
@@ -9335,5 +9366,1209 @@ test('layerUploadRgba: past the device texture limit refused before the layer is
   const madeAfter = made.length;
   assert.equal(env.H.layerUploadRgba(9, 2, 2, quad), 1);
   assert.equal(made.length, madeAfter, 'the same-size upload reuses the 2x2 layer');
+  env.H.stop();
+});
+
+function makeMockMatchMedia(initialP3 = false) {
+  let p3 = !!initialP3;
+  const listeners = new Map();
+  const lists = new Map();
+  const matchMedia = (q) => {
+    if (!lists.has(q)) {
+      const mql = {
+        media: q,
+        get matches() { return q === '(color-gamut: p3)' ? p3 : false; },
+        addEventListener(type, fn) {
+          if (type !== 'change') return;
+          const arr = listeners.get(q) || [];
+          arr.push(fn);
+          listeners.set(q, arr);
+        },
+        removeEventListener(type, fn) {
+          if (type !== 'change') return;
+          const arr = listeners.get(q) || [];
+          listeners.set(q, arr.filter((x) => x !== fn));
+        },
+      };
+      lists.set(q, mql);
+    }
+    return lists.get(q);
+  };
+  const setP3 = (next) => {
+    p3 = !!next;
+    const arr = listeners.get('(color-gamut: p3)') || [];
+    for (const fn of arr) fn({ matches: p3, media: '(color-gamut: p3)' });
+  };
+  return { matchMedia, setP3 };
+}
+
+test('Display P3 WebGPU: default OFF untouched, opt-in + matchMedia toggles P3/sRGB, pre-init request activates on init', async () => {
+  const cfgs = [];
+  const mm = makeMockMatchMedia(false);
+  const env = createEnv({
+    search: '?INVAR_WEB_BACKEND=webgpu',
+    mockGpu: makeMockGpu(),
+    wgpuConfigureLog: cfgs,
+    windowExtra: { matchMedia: mm.matchMedia },
+  });
+  await env.H.renderInitAsync(64, 64, 1);
+  assert.equal(env.H.backendKind(), 'webgpu');
+  // Default OFF: surfaceGamut is 0 and no configure() passed colorSpace
+  assert.equal(env.H.surfaceGamut(), 0);
+  assert.equal(cfgs.some((c) => c && c.colorSpace === 'display-p3'), false);
+
+  // Opt-in ON while on sRGB display: preference accepted, active gamut stays 0 (no false green)
+  assert.equal(env.H.setColorGamut(1), true);
+  assert.equal(env.H.surfaceGamut(), 0);
+  assert.equal(cfgs.some((c) => c && c.colorSpace === 'display-p3'), false);
+
+  // Dynamic matchMedia switch to P3 display: configures display-p3 and flips surfaceGamut -> 1
+  mm.setP3(true);
+  assert.equal(env.H.surfaceGamut(), 1);
+  assert.equal(cfgs[cfgs.length - 1].colorSpace, 'display-p3');
+
+  // Dynamic matchMedia switch back to sRGB display: reconfigures without display-p3, surfaceGamut -> 0
+  mm.setP3(false);
+  assert.equal(env.H.surfaceGamut(), 0);
+  assert.equal(cfgs[cfgs.length - 1].colorSpace, undefined);
+
+  // Switch back to P3 then opt-out via setColorGamut(0)
+  mm.setP3(true);
+  assert.equal(env.H.surfaceGamut(), 1);
+  assert.equal(env.H.setColorGamut(0), true);
+  assert.equal(env.H.surfaceGamut(), 0);
+  assert.equal(cfgs[cfgs.length - 1].colorSpace, undefined);
+  assert.equal(env.H.setColorGamut(99), false);
+  env.H.stop();
+
+  // Pre-init setColorGamut(1) before renderInitAsync activates Display P3 immediately on init
+  const cfgs2 = [];
+  const mm2 = makeMockMatchMedia(true);
+  const env2 = createEnv({
+    search: '?INVAR_WEB_BACKEND=webgpu',
+    mockGpu: makeMockGpu(),
+    wgpuConfigureLog: cfgs2,
+    windowExtra: { matchMedia: mm2.matchMedia },
+  });
+  assert.equal(env2.H.setColorGamut(1), true);
+  assert.equal(env2.H.surfaceGamut(), 0, 'before init no canvas exists yet');
+  await env2.H.renderInitAsync(64, 64, 1);
+  assert.equal(env2.H.backendKind(), 'webgpu');
+  assert.equal(env2.H.surfaceGamut(), 1, 'pre-init request must activate immediately upon renderInitAsync');
+  assert.equal(cfgs2[cfgs2.length - 1].colorSpace, 'display-p3');
+  env2.H.stop();
+});
+
+test('Display P3 WebGPU: unsupported display-p3 configure smoothly falls back to sRGB without breaking WebGPU', async () => {
+  const cfgs = [];
+  const mm = makeMockMatchMedia(true);
+  const env = createEnv({
+    search: '?INVAR_WEB_BACKEND=webgpu',
+    mockGpu: makeMockGpu(),
+    wgpuConfigureLog: cfgs,
+    wgpuConfigureRejectP3: true,
+    windowExtra: { matchMedia: mm.matchMedia },
+  });
+  await env.H.renderInitAsync(64, 64, 1);
+  assert.equal(env.H.backendKind(), 'webgpu');
+  assert.equal(env.H.setColorGamut(1), true);
+  assert.equal(env.H.surfaceGamut(), 0, 'rejected display-p3 configure must keep surfaceGamut 0');
+  assert.equal(env.H.backendKind(), 'webgpu', 'rejected display-p3 configure must not kill WebGPU');
+  assert.equal(cfgs[cfgs.length - 1].colorSpace, undefined, 'must recover with default sRGB configure');
+  env.H.stop();
+});
+
+test('Display P3 WebGL2: default OFF untouched, opt-in + matchMedia toggles drawingBufferColorSpace & unpackColorSpace', async () => {
+  const mm = makeMockMatchMedia(true);
+  let glRef = null;
+  const env = createEnv({
+    search: '?INVAR_WEB_BACKEND=webgl2',
+    glColorSpaceMode: 'supported',
+    windowExtra: { matchMedia: mm.matchMedia },
+  });
+  const origGetCtx = env.initialCanvas.getContext.bind(env.initialCanvas);
+  env.initialCanvas.getContext = (k, opts) => {
+    const ctx = origGetCtx(k, opts);
+    if (k === 'webgl2') glRef = ctx;
+    return ctx;
+  };
+  env.H.renderInit(64, 64, 1);
+  assert.equal(env.H.backendKind(), 'webgl2');
+  assert.ok(glRef, 'webgl2 context captured');
+  // Default OFF: neither drawingBufferColorSpace nor unpackColorSpace written
+  assert.equal(env.H.surfaceGamut(), 0);
+  assert.deepEqual(glRef._colorSpaceWrites, []);
+
+  // Opt-in ON on P3 display: both drawingBufferColorSpace and unpackColorSpace flip to display-p3
+  assert.equal(env.H.setColorGamut(1), true);
+  assert.equal(env.H.surfaceGamut(), 1);
+  assert.equal(glRef.drawingBufferColorSpace, 'display-p3');
+  assert.equal(glRef.unpackColorSpace, 'display-p3');
+
+  // Dynamic switch to sRGB display: both revert to srgb
+  mm.setP3(false);
+  assert.equal(env.H.surfaceGamut(), 0);
+  assert.equal(glRef.drawingBufferColorSpace, 'srgb');
+  assert.equal(glRef.unpackColorSpace, 'srgb');
+
+  // Switch back to P3 then opt-out
+  mm.setP3(true);
+  assert.equal(env.H.surfaceGamut(), 1);
+  assert.equal(env.H.setColorGamut(0), true);
+  assert.equal(env.H.surfaceGamut(), 0);
+  assert.equal(glRef.drawingBufferColorSpace, 'srgb');
+  assert.equal(glRef.unpackColorSpace, 'srgb');
+  env.H.stop();
+});
+
+test('Display P3 WebGL2: unsupported drawingBufferColorSpace silently stays sRGB without touching unpackColorSpace', async () => {
+  const mm = makeMockMatchMedia(true);
+  let glRef = null;
+  const env = createEnv({
+    search: '?INVAR_WEB_BACKEND=webgl2',
+    glColorSpaceMode: 'readonly-srgb',
+    windowExtra: { matchMedia: mm.matchMedia },
+  });
+  const origGetCtx = env.initialCanvas.getContext.bind(env.initialCanvas);
+  env.initialCanvas.getContext = (k, opts) => {
+    const ctx = origGetCtx(k, opts);
+    if (k === 'webgl2') glRef = ctx;
+    return ctx;
+  };
+  env.H.renderInit(64, 64, 1);
+  assert.equal(env.H.setColorGamut(1), true);
+  assert.equal(env.H.surfaceGamut(), 0);
+  assert.equal(glRef.drawingBufferColorSpace, 'srgb');
+  assert.equal(glRef.unpackColorSpace, 'srgb');
+  assert.equal(glRef._colorSpaceWrites.some((w) => w.prop === 'unpackColorSpace'), false);
+  env.H.stop();
+});
+
+test('Display P3 runtime fallbackToWebGL2: re-applies WebGL2 display-p3 and resets migrated cpuPixels image gamutP3 to 0', async () => {
+  const mm = makeMockMatchMedia(true);
+  const wgpuCfgs = [];
+  let glRef = null;
+  let uGamutValues = [];
+  const env = createEnv({
+    search: '?INVAR_WEB_BACKEND=webgpu',
+    mockGpu: makeMockGpu(),
+    wgpuConfigureLog: wgpuCfgs,
+    glColorSpaceMode: 'supported',
+    windowExtra: {
+      matchMedia: mm.matchMedia,
+      createImageBitmap: async () => ({ width: 4, height: 4, close() {} }),
+    },
+    hostInstrument: (src) => src.replace(
+      'globalThis.__mbhost = H;',
+      'H._debugImageGamutP3 = (id) => { const im = images.get(id); return im ? im.gamutP3 : -1; }; globalThis.__mbhost = H;'
+    ),
+  });
+  const origCreateEl = env.document.createElement.bind(env.document);
+  env.document.createElement = (tag) => {
+    const el = origCreateEl(tag);
+    if (tag === 'canvas') {
+      const origGC = el.getContext.bind(el);
+      el.getContext = (k, opts) => {
+        const ctx = origGC(k, opts);
+        if (k === 'webgl2' && ctx) {
+          glRef = ctx;
+          const origGetLoc = ctx.getUniformLocation.bind(ctx);
+          ctx.getUniformLocation = (p, name) => {
+            const loc = origGetLoc(p, name);
+            if (name === 'u_gamut' && loc) return { __name: 'u_gamut', loc };
+            return loc;
+          };
+          const origU1f = ctx.uniform1f.bind(ctx);
+          ctx.uniform1f = (loc, val) => {
+            if (loc && loc.__name === 'u_gamut') {
+              uGamutValues.push(val);
+              return origU1f(loc.loc, val);
+            }
+            return origU1f(loc, val);
+          };
+        }
+        return ctx;
+      };
+    }
+    return el;
+  };
+
+  await env.H.renderInitAsync(64, 64, 1);
+  assert.equal(env.H.backendKind(), 'webgpu');
+  assert.equal(env.H.setColorGamut(1), true);
+  assert.equal(env.H.surfaceGamut(), 1);
+  assert.equal(wgpuCfgs[wgpuCfgs.length - 1].colorSpace, 'display-p3');
+
+  // Load a bitmap image while WebGPU P3 is active -> decoded with colorSpace:'display-p3' (gamutP3 = 1) + sRGB cpuPixels
+  const imgId = env.H.imageLoadBytes(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]), 0);
+  const info = new Int32Array(4);
+  for (let i = 0; i < 40 && env.H.imageInfo(imgId, info) !== 1; i++) {
+    await flushMicrotasks(4);
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.equal(env.H.imageInfo(imgId, info), 1, 'bitmap image ready on WebGPU');
+  assert.equal(env.H._debugImageGamutP3(imgId), 1, 'WebGPU P3 decoded bitmap must be tagged gamutP3=1');
+
+  // Trigger non-device-lost runtime fallbackToWebGL2 via unsupported kind 99
+  const unk = new Float64Array(64);
+  unk[0] = 0; unk[1] = 0; unk[2] = 32; unk[3] = 32; unk[5] = 99;
+  unk[16] = -1e9; unk[17] = -1e9; unk[18] = 1e9; unk[19] = 1e9;
+  env.H.present(unk, 1, 0, 0, 0);
+
+  assert.equal(env.H.backendKind(), 'webgl2', 'must fall back to WebGL2');
+  assert.ok(glRef, 'replacement WebGL2 context must be created');
+  assert.equal(env.H.surfaceGamut(), 1, 'Display P3 must re-activate on fallback WebGL2 context');
+  assert.equal(glRef.drawingBufferColorSpace, 'display-p3', 'fallback WebGL2 must set drawingBufferColorSpace');
+  assert.equal(glRef.unpackColorSpace, 'display-p3', 'fallback WebGL2 must set unpackColorSpace');
+  assert.equal(env.H._debugImageGamutP3(imgId), 0, 'migrated sRGB cpuPixels image must reset gamutP3 to 0');
+
+  // Draw the migrated image on fallback WebGL2 P3 surface -> must send u_gamut = 5 (bit 0 | bit 2 srgb->p3)
+  uGamutValues = [];
+  const pic = new Float64Array(64);
+  pic[0] = 0; pic[1] = 0; pic[2] = 32; pic[3] = 32; pic[5] = 4;
+  pic[8] = 1; pic[9] = 1; pic[10] = 1; pic[11] = 1;
+  pic[14] = 1; pic[15] = 1; pic[20] = imgId;
+  pic[16] = -1e9; pic[17] = -1e9; pic[18] = 1e9; pic[19] = 1e9;
+  env.H.present(pic, 1, 0, 0, 0);
+  assert.ok(uGamutValues.includes(5), `migrated sRGB image on P3 WebGL2 must set u_gamut=5 (got ${JSON.stringify(uGamutValues)})`);
+  env.H.stop();
+});
+
+test('Display P3 layer slot reuse by shaderRun / meshDrawBatch clears L.gamutP3 so gamutFlags & 6 === 0', async () => {
+  const LAYER_TEX = 12582912;
+  // 1) WebGL2: layerRender in P3 tags L.gamutP3=1; reusing same-size slot in shaderRun & meshDrawBatch clears it -> gamutFlags & 6 === 0
+  {
+    const mm = makeMockMatchMedia(true);
+    const env = createEnv({
+      search: '?INVAR_WEB_BACKEND=webgl2',
+      glColorSpaceMode: 'supported',
+      windowExtra: { matchMedia: mm.matchMedia },
+      hostInstrument: (src) => src.replace(
+        'globalThis.__mbhost = H;',
+        'H._debugLayerGamut = (id) => { const L = layers.get(id); return L ? L.gamutP3 : null; }; ' +
+        'H._debugGamutFlagsForLayer = (id) => gamutFlagsFor(LAYER_TEX + id, layers.get(id)); ' +
+        'globalThis.__mbhost = H;'
+      ),
+    });
+    env.H.renderInit(64, 64, 1);
+    assert.equal(env.H.setColorGamut(1), true);
+    assert.equal(env.H.surfaceGamut(), 1);
+
+    const rect = new Float64Array(64);
+    rect[0] = 0; rect[1] = 0; rect[2] = 16; rect[3] = 16; rect[5] = 0;
+    rect[8] = 1; rect[11] = 1;
+    rect[16] = -1e9; rect[17] = -1e9; rect[18] = 1e9; rect[19] = 1e9;
+    assert.equal(env.H.layerRender(5, 16, 16, 1, rect, 1), 1);
+    assert.equal(env.H._debugLayerGamut(5), 1, 'WebGL2 layerRender in P3 must tag L.gamutP3=1');
+
+    // Switch display to sRGB -> tagged P3 layer triggers bit 1 (P3->sRGB) conversion
+    mm.setP3(false);
+    assert.equal(env.H.surfaceGamut(), 0);
+    assert.equal(env.H._debugGamutFlagsForLayer(5) & 6, 2, 'P3 layer on sRGB surface must set bit 1');
+
+    // Reuse same-size slot 5 with custom shaderRun -> clears L.gamutP3 so gamutFlags & 6 === 0
+    mm.setP3(true);
+    assert.equal(env.H.layerRender(5, 16, 16, 1, rect, 1), 1);
+    assert.equal(env.H._debugLayerGamut(5), 1);
+    assert.equal(env.H.shaderCreate(41, 'vec4 invar_frag(vec2 uv){return vec4(1.0);}'), 1);
+    assert.equal(env.H.shaderRun(41, 5, 16, 16, new Float64Array(0), 0, new Int32Array(0), 0, 0), 1);
+    assert.equal(env.H._debugLayerGamut(5), undefined, 'WebGL2 shaderRun reusing slot must clear L.gamutP3');
+    mm.setP3(false);
+    assert.equal(env.H._debugGamutFlagsForLayer(5) & 6, 0, 'shaderRun layer must passthrough (gamutFlags & 6 === 0)');
+
+    // Reuse same-size slot 5 with meshDrawBatch after P3 layerRender -> clears L.gamutP3
+    mm.setP3(true);
+    assert.equal(env.H.layerRender(5, 16, 16, 1, rect, 1), 1);
+    assert.equal(env.H._debugLayerGamut(5), 1);
+    assert.equal(env.H.meshDrawBatch(5, 16, 16, 1, new Float32Array(0), 0, new Int32Array(0), 0, new Float32Array(0), 0), 1);
+    assert.equal(env.H._debugLayerGamut(5), undefined, 'WebGL2 meshDrawBatch reusing slot must clear L.gamutP3');
+    mm.setP3(false);
+    assert.equal(env.H._debugGamutFlagsForLayer(5) & 6, 0, 'meshDrawBatch layer must passthrough (gamutFlags & 6 === 0)');
+    env.H.stop();
+  }
+
+  // 2) WebGPU: verify real queue.writeBuffer UBO slot 22 (gamut_flags) when drawing LAYER_TEX + 6
+  // after layerRender(6) in P3 vs slot reuse by meshDrawBatch(6) and WGSL shaderRun(42, 6)
+  {
+    const mm = makeMockMatchMedia(true);
+    const uboSlot22Writes = [];
+    const env = createEnv({
+      search: '?INVAR_WEB_BACKEND=webgpu',
+      mockGpu: makeMockGpu(),
+      windowExtra: { matchMedia: mm.matchMedia },
+      hostInstrument: (src) => src.replace(
+        'globalThis.__mbhost = H;',
+        'H._debugLayerGamut = (id) => { const L = layers.get(id); return L ? L.gamutP3 : null; }; ' +
+        'H._debugWgpuDev = () => wgpuState && wgpuState.device; ' +
+        'globalThis.__mbhost = H;'
+      ),
+      wgpuInstrument: (src) => src.replace(
+        'function ensureUboCapacity(slotsNeeded) {',
+        'H._debugWgpuUboMeta = () => ({ buf: st.uboBuf, floats: st.uboFloats }); ' +
+        'function ensureUboCapacity(slotsNeeded) {'
+      ),
+    });
+    await env.H.renderInitAsync(64, 64, 1);
+    assert.equal(env.H.backendKind(), 'webgpu');
+
+    const dev = env.H._debugWgpuDev();
+    const origWriteBuf = dev.queue.writeBuffer.bind(dev.queue);
+    dev.queue.writeBuffer = (buf, dstOff, data, dataOff = 0, size) => {
+      const meta = env.H._debugWgpuUboMeta();
+      if (buf === meta.buf && data && data.buffer) {
+        const eb = data.BYTES_PER_ELEMENT || 1;
+        const byteOff = data.byteOffset + dataOff * eb;
+        const byteLen = size !== undefined ? size * eb : (data.byteLength - dataOff * eb);
+        const f32 = new Float32Array(data.buffer, byteOff, Math.floor(byteLen / 4));
+        const stride = meta.floats;
+        for (let off = 0; off + 22 < f32.length; off += stride) {
+          uboSlot22Writes.push(f32[off + 22]);
+        }
+      }
+      return origWriteBuf(buf, dstOff, data, dataOff, size);
+    };
+
+    let drawSeq = 0;
+    const drawLayerAndReadSlot22 = (layerId) => {
+      uboSlot22Writes.length = 0;
+      const pic = new Float64Array(64);
+      pic[0] = (drawSeq++ & 1); pic[1] = 0; pic[2] = 16; pic[3] = 16; pic[5] = 4;
+      pic[8] = 1; pic[9] = 1; pic[10] = 1; pic[11] = 1;
+      pic[14] = 1; pic[15] = 1; pic[20] = LAYER_TEX + layerId;
+      pic[16] = -1e9; pic[17] = -1e9; pic[18] = 1e9; pic[19] = 1e9;
+      env.H.present(pic, 1, 0, 0, 0);
+      assert.ok(uboSlot22Writes.length >= 1, 'WebGPU present must write UBO buffer');
+      return uboSlot22Writes[uboSlot22Writes.length - 1];
+    };
+
+    assert.equal(env.H.setColorGamut(1), true);
+    assert.equal(env.H.surfaceGamut(), 1);
+
+    const rect = new Float64Array(64);
+    rect[0] = 0; rect[1] = 0; rect[2] = 16; rect[3] = 16; rect[5] = 0;
+    rect[8] = 1; rect[11] = 1;
+    rect[16] = -1e9; rect[17] = -1e9; rect[18] = 1e9; rect[19] = 1e9;
+    assert.equal(env.H.layerRender(6, 16, 16, 1, rect, 1), 1);
+    assert.equal(env.H._debugLayerGamut(6), 1, 'WebGPU layerRender in P3 must tag L.gamutP3=1');
+    assert.equal(drawLayerAndReadSlot22(6), 1, 'P3 layerRender on P3 surface must write UBO slot 22 === 1');
+    mm.setP3(false);
+    assert.equal(env.H.surfaceGamut(), 0);
+    assert.equal(drawLayerAndReadSlot22(6), 2, 'P3 layerRender on sRGB surface must write UBO slot 22 === 2 (bit 1)');
+
+    // Reuse same-size slot 6 with WebGPU meshDrawBatch -> clears L.gamutP3 -> passthrough on both P3 (1) and sRGB (0)
+    mm.setP3(true);
+    assert.equal(env.H.surfaceGamut(), 1);
+    assert.equal(env.H.meshDrawBatch(6, 16, 16, 1, new Float32Array(0), 0, new Int32Array(0), 0, new Float32Array(0), 0), 1);
+    assert.equal(env.H._debugLayerGamut(6), undefined, 'WebGPU meshDrawBatch reusing slot must clear L.gamutP3');
+    assert.equal(drawLayerAndReadSlot22(6), 1, 'meshDrawBatch layer on P3 surface must write UBO slot 22 === 1 (& 6 === 0)');
+    mm.setP3(false);
+    assert.equal(env.H.surfaceGamut(), 0);
+    assert.equal(drawLayerAndReadSlot22(6), 0, 'meshDrawBatch layer on sRGB surface must write UBO slot 22 === 0 (& 6 === 0)');
+
+    // Reuse same-size slot 6 with WebGPU WGSL shaderRun -> clears L.gamutP3 -> passthrough on both P3 (1) and sRGB (0)
+    mm.setP3(true);
+    assert.equal(env.H.layerRender(6, 16, 16, 1, rect, 1), 1);
+    assert.equal(env.H._debugLayerGamut(6), 1);
+    assert.equal(env.H.shaderCreate(42, 'vec4 invar_frag(vec2 uv){return vec4(1.0);}', 'fn invar_frag(a_uv: vec2<f32>) -> vec4<f32> { return vec4<f32>(1.0); }'), 1);
+    assert.equal(env.H.shaderRun(42, 6, 16, 16, new Float64Array(0), 0, new Int32Array(0), 0, 0), 1);
+    assert.equal(env.H._debugLayerGamut(6), undefined, 'WebGPU shaderRun reusing slot must clear L.gamutP3');
+    assert.equal(drawLayerAndReadSlot22(6), 1, 'WGSL shaderRun layer on P3 surface must write UBO slot 22 === 1 (& 6 === 0)');
+    mm.setP3(false);
+    assert.equal(env.H.surfaceGamut(), 0);
+    assert.equal(drawLayerAndReadSlot22(6), 0, 'WGSL shaderRun layer on sRGB surface must write UBO slot 22 === 0 (& 6 === 0)');
+    env.H.stop();
+  }
+});
+
+test('Display P3 popup window through fallbackToWebGL2 resets wgpuGamutApplied and switches popup to WebGL2 P3', async () => {
+  const mmMain = makeMockMatchMedia(true);
+  const mmPopup = makeMockMatchMedia(true);
+  const popupGlRefs = [];
+  const env = createEnv({
+    search: '?INVAR_WEB_BACKEND=webgpu',
+    mockGpu: makeMockGpu(),
+    glColorSpaceMode: 'supported',
+    windowExtra: { matchMedia: mmMain.matchMedia },
+    hostInstrument: (src) => src.replace(
+      'globalThis.__mbhost = H;',
+      'H._debugWinGamut = (wid) => inWin(wid, () => ({ surfaceGamutP3, glGamutApplied, wgpuGamutApplied })); ' +
+      'globalThis.__mbhost = H;'
+    ),
+  });
+  const makePopupWin = () => {
+    const pBody = {
+      tagName: 'BODY', children: [], style: { cssText: '' },
+      appendChild(ch) { this.children.push(ch); ch.parentNode = this; return ch; },
+      insertBefore(ch, ref) {
+        const i = this.children.indexOf(ref);
+        if (i < 0) this.children.push(ch); else this.children.splice(i, 0, ch);
+        ch.parentNode = this; return ch;
+      },
+      removeChild(ch) { const i = this.children.indexOf(ch); if (i >= 0) this.children.splice(i, 1); ch.parentNode = null; },
+      replaceChild(next, old) {
+        const i = this.children.indexOf(old);
+        if (i >= 0) { old.parentNode = null; next.parentNode = this; this.children[i] = next; }
+        return old;
+      },
+    };
+    const pDoc = {
+      title: '', body: pBody, head: { appendChild() {}, style: {} },
+      documentElement: { style: {} },
+      createElement: (tag) => {
+        const el = env.document.createElement(tag);
+        if (tag === 'canvas') {
+          const origGC = el.getContext.bind(el);
+          el.getContext = (k, opts) => {
+            const ctx = origGC(k, opts);
+            if (k === 'webgl2' && ctx) popupGlRefs.push(ctx);
+            return ctx;
+          };
+        }
+        return el;
+      },
+      getElementById: (id) => pBody.children.find((el) => el.id === id) || null,
+      addEventListener() {},
+    };
+    return {
+      document: pDoc, closed: false, devicePixelRatio: 2,
+      innerWidth: 320, innerHeight: 200,
+      matchMedia: mmPopup.matchMedia,
+      addEventListener() {}, removeEventListener() {},
+      requestAnimationFrame: (fn) => env.win.requestAnimationFrame(fn),
+      cancelAnimationFrame() {},
+      focus() {},
+      close() { this.closed = true; },
+    };
+  };
+  env.win.open = () => makePopupWin();
+
+  env.H.run('popup-p3-fallback', () => drawOneRect(env.H), () => {}, () => {}, () => {}, () => {});
+  await env.H.ready;
+  await flushMicrotasks(12);
+  assert.equal(env.H.backendKind(), 'webgpu');
+  assert.equal(env.H.setColorGamut(1), true);
+  assert.equal(env.H.surfaceGamut(), 1);
+
+  const popupWid = env.H.windows(1, 0, JSON.stringify({ w: 320, h: 200 }));
+  assert.ok(popupWid > 0, 'popup opened on WebGPU');
+  const before = env.H._debugWinGamut(popupWid);
+  assert.equal(before.wgpuGamutApplied, true, 'popup on WebGPU P3 must have wgpuGamutApplied === true');
+  assert.equal(before.surfaceGamutP3, 1, 'popup on WebGPU P3 must have surfaceGamutP3 === 1');
+
+  // Trigger runtime fallbackToWebGL2 via GLSL-only shaderCreate
+  assert.equal(env.H.shaderCreate(88, 'vec4 invar_frag(vec2 uv){return vec4(1.0);}'), 1);
+  assert.equal(env.H.backendKind(), 'webgl2', 'must fall back to WebGL2');
+  assert.ok(popupGlRefs.length >= 1, 'popup must be rebuilt on WebGL2');
+
+  const after = env.H._debugWinGamut(popupWid);
+  assert.equal(after.wgpuGamutApplied, false, 'popup after fallbackToWebGL2 must reset wgpuGamutApplied === false');
+  assert.equal(after.glGamutApplied, true, 'popup after fallbackToWebGL2 must apply WebGL2 P3');
+  assert.equal(after.surfaceGamutP3, 1, 'popup after fallbackToWebGL2 must report surfaceGamutP3 === 1');
+  const pgl = popupGlRefs[popupGlRefs.length - 1];
+  assert.equal(pgl.drawingBufferColorSpace, 'display-p3', 'popup WebGL2 context must configure display-p3');
+  assert.equal(pgl.unpackColorSpace, 'display-p3', 'popup WebGL2 context must set unpackColorSpace display-p3');
+  env.H.stop();
+});
+
+test('Display P3 gamut change invalidates glassSlots, blPyCache & solidBundle, fixes 1->0 fallback, avoids sRGB no-op redraw, and enforces gamutP3 slot/blur guards', async () => {
+  // 1) WebGPU invalidation + 1->0 failure fallback + sRGB no-op guard + wgpuSlotSame/matchesWgpuBlur gamutP3 guard
+  {
+    const mm = makeMockMatchMedia(false);
+    let rejectP3 = false;
+    const origGpu = makeMockGpu();
+    const env = createEnv({
+      search: '?INVAR_WEB_BACKEND=webgpu',
+      mockGpu: origGpu,
+      windowExtra: { matchMedia: mm.matchMedia },
+      hostInstrument: (src) => src.replace(
+        'globalThis.__mbhost = H;',
+        'H._debugWgpuCaches = () => ({ slot0Valid: !!(wgpuWin && wgpuWin.glassSlots && wgpuWin.glassSlots[0] && wgpuWin.glassSlots[0].valid), blPyCache: wgpuWin ? wgpuWin.blPyCache : null, solidBundle: wgpuWin ? wgpuWin.solidBundle : null, cvOk: !!(wgpuWin && wgpuWin.cvOk), swapOk: !!(wgpuWin && wgpuWin.swapOk), surfaceGamutP3 }); ' +
+        'H._seedWgpuCaches = (gp3) => { ' +
+          'if (!wgpuWin.glassSlots) wgpuWin.glassSlots = Array.from({ length: GLASS_SLOTS }, () => ({ valid: false, refs: null, gamutP3: 0, tex: null, underN: 0, picked: 0, key: null, under: null, grab: null })); ' +
+          'const s0 = wgpuWin.glassSlots[0]; s0.valid = true; s0.gamutP3 = gp3; s0.tex = {}; s0.underN = 0; s0.picked = 0; s0.key = [64, 64, 1, 0, 0, 0]; s0.under = new Float32Array(0); s0.refs = null; ' +
+          's0.grab = { n: 0, gb: new Float32Array(4), shape: new Float32Array(0), rad: new Float32Array(0), edge: null, px0: 0, pb0: 0, w: 16, h: 16, top: 64, k: 0, sg: 0, sp: 0, contained: false, progressive: false, dualScale: false, dualW: 0, dualWsp: 0, through: false, visX: 0, visY: 0, visW: 0, visH: 0 }; ' +
+          'wgpuWin.blPy = [{ view: {} }]; wgpuWin.blPyW = 64; wgpuWin.blPyH = 64; ' +
+          'wgpuWin.blPyCache = { px0: 0, py0: 0, pb0: 0, w: 16, h: 16, sigma: 0, tw: 64, th: 64, sc: 1, blPyW: 64, blPyH: 64, k: 0, gamutP3: gp3, bits: new Float32Array(0) }; ' +
+          'wgpuWin.solidBundle = { tag: 1 }; wgpuWin.cvOk = true; wgpuWin.swapOk = true; ' +
+        '}; ' +
+        'H._forceReapplyWgpuGamut = () => { wgpuGamutApplied = false; applyCurrentWinColorGamut(); }; ' +
+        'H._debugWgpuCtx = () => wgpuWin && wgpuWin.ctx; ' +
+        'H._resetUnderCounts = () => { underNowN = 0; underPicked = 0; underRowsN = 0; }; ' +
+        'globalThis.__mbhost = H;'
+      ),
+      wgpuInstrument: (src) => src.replace(
+        'function wgpuSlotSame(ww, m, key, start) {',
+        'H._probeWgpuGuards = () => { ' +
+          'H._resetUnderCounts(); ' +
+          'const m = { n: 0, gb: new Float32Array(4), shape: new Float32Array(0), rad: new Float32Array(0), edge: null, px0: 0, pb0: 0, w: 16, h: 16, top: 64, k: 0, sg: 0, sp: 0, contained: false, progressive: false, dualScale: false, dualW: 0, dualWsp: 0, through: false, visX: 0, visY: 0, visW: 0, visH: 0 }; ' +
+          'const slotHit = wgpuSlotSame(B.wgpuWin, m, [64, 64, 1, 0, 0, 0], 0) !== null; ' +
+          'const blurHit = matchesWgpuBlur(B.wgpuWin, { px0: 0, py0: 0, pb0: 0, w: 16, h: 16, sigma: 0, bits: new Float32Array(0) }, 64, 64, 1); ' +
+          'return [slotHit, blurHit]; ' +
+        '}; ' +
+        'function wgpuSlotSame(ww, m, key, start) {'
+      ),
+    });
+    await env.H.renderInitAsync(64, 64, 1);
+    assert.equal(env.H.backendKind(), 'webgpu');
+
+    let reqFrames = 0;
+    const origReq = env.H.requestFrame;
+    env.H.requestFrame = () => { reqFrames++; return origReq(); };
+
+    // Wrap canvas WebGPU context configure so we can toggle display-p3 rejection mid-session
+    const wgpuCtx = env.H._debugWgpuCtx();
+    const origCfg = wgpuCtx.configure.bind(wgpuCtx);
+    wgpuCtx.configure = (c) => {
+      if (rejectP3 && c && c.colorSpace === 'display-p3') throw new TypeError('display-p3 unsupported');
+      return origCfg(c);
+    };
+
+    // On sRGB display, setColorGamut(1) keeps surfaceGamutP3 === 0 -> no spurious invalidation or redraw
+    env.H._seedWgpuCaches(0);
+    reqFrames = 0;
+    assert.equal(env.H.setColorGamut(1), true);
+    assert.equal(env.H.surfaceGamut(), 0);
+    let st = env.H._debugWgpuCaches();
+    assert.equal(st.slot0Valid, true, 'sRGB no-op must not invalidate wgpu glassSlots');
+    assert.notEqual(st.blPyCache, null, 'sRGB no-op must not invalidate wgpu blPyCache');
+    assert.notEqual(st.solidBundle, null, 'sRGB no-op must not invalidate wgpu solidBundle');
+    assert.equal(st.cvOk, true);
+    assert.equal(st.swapOk, true);
+    assert.equal(reqFrames, 0, 'sRGB no-op must not trigger spurious requestFrame');
+
+    // Flip display to P3 (0 -> 1): must invalidate glassSlots, blPyCache, solidBundle, cvOk, swapOk & requestFrame
+    mm.setP3(true);
+    assert.equal(env.H.surfaceGamut(), 1);
+    st = env.H._debugWgpuCaches();
+    assert.equal(st.slot0Valid, false, '0->1 must invalidate wgpu glassSlots');
+    assert.equal(st.blPyCache, null, '0->1 must clear wgpu blPyCache');
+    assert.equal(st.solidBundle, null, '0->1 must clear wgpu solidBundle');
+    assert.equal(st.cvOk, false);
+    assert.equal(st.swapOk, false);
+    assert.equal(reqFrames, 1, '0->1 must request redraw once');
+
+    // Defense-in-depth: stale sRGB (0) caches must NOT hit wgpuSlotSame / matchesWgpuBlur on P3 surface, while P3 (1) MUST hit
+    env.H._seedWgpuCaches(0);
+    assert.deepEqual([...env.H._probeWgpuGuards()], [false, false], 'stale gamutP3=0 must NOT hit on WebGPU P3 surface');
+    env.H._seedWgpuCaches(1);
+    assert.deepEqual([...env.H._probeWgpuGuards()], [true, true], 'matching gamutP3=1 must hit on WebGPU P3 surface');
+
+    // Flip display back to sRGB (1 -> 0): must invalidate all caches again
+    env.H._seedWgpuCaches(1);
+    reqFrames = 0;
+    mm.setP3(false);
+    assert.equal(env.H.surfaceGamut(), 0);
+    st = env.H._debugWgpuCaches();
+    assert.equal(st.slot0Valid, false, '1->0 must invalidate wgpu glassSlots');
+    assert.equal(st.blPyCache, null, '1->0 must clear wgpu blPyCache');
+    assert.equal(st.solidBundle, null, '1->0 must clear wgpu solidBundle');
+    assert.equal(st.cvOk, false);
+    assert.equal(st.swapOk, false);
+    assert.equal(reqFrames, 1, '1->0 must request redraw once');
+
+    // 1 -> 0 failure fallback (want === 1, configure('display-p3') throws while prevP3 === 1):
+    // must STILL invalidate because surfaceGamutP3 !== prevP3
+    mm.setP3(true);
+    assert.equal(env.H.surfaceGamut(), 1);
+    env.H._seedWgpuCaches(1);
+    reqFrames = 0;
+    rejectP3 = true;
+    env.H._forceReapplyWgpuGamut();
+    assert.equal(env.H.surfaceGamut(), 0);
+    st = env.H._debugWgpuCaches();
+    assert.equal(st.slot0Valid, false, '1->0 failure fallback must invalidate wgpu glassSlots');
+    assert.equal(st.blPyCache, null, '1->0 failure fallback must clear wgpu blPyCache');
+    assert.equal(st.solidBundle, null, '1->0 failure fallback must clear wgpu solidBundle');
+    assert.equal(st.cvOk, false);
+    assert.equal(st.swapOk, false);
+    assert.equal(reqFrames, 1);
+
+    // 0 -> 0 failure when want === 1 & rejectP3 === true: no spurious invalidation
+    env.H._seedWgpuCaches(0);
+    reqFrames = 0;
+    env.H._forceReapplyWgpuGamut();
+    assert.equal(env.H.surfaceGamut(), 0);
+    st = env.H._debugWgpuCaches();
+    assert.equal(st.slot0Valid, true, '0->0 rejected P3 configure must not spuriously invalidate wgpu glassSlots');
+    assert.notEqual(st.blPyCache, null);
+    assert.equal(reqFrames, 0);
+    env.H.stop();
+  }
+
+  // 2) WebGL2 invalidation + gamutP3 defense-in-depth guards on slotSame & matchesBlur
+  {
+    const mm = makeMockMatchMedia(true);
+    const env = createEnv({
+      search: '?INVAR_WEB_BACKEND=webgl2',
+      glColorSpaceMode: 'supported',
+      windowExtra: { matchMedia: mm.matchMedia },
+      hostInstrument: (src) => src.replace(
+        'globalThis.__mbhost = H;',
+        'H._debugGlCaches = () => ({ slot0Valid: !!glassSlots[0].valid, slot0Gamut: glassSlots[0].gamutP3, blPyCache, cvOk, progGen, surfaceGamutP3 }); ' +
+        'H._seedGlCaches = (gp3) => { ' +
+          'glassSlots[0].valid = true; glassSlots[0].gamutP3 = gp3; glassSlots[0].underN = 0; glassSlots[0].picked = 0; ' +
+          'glassSlots[0].key = [64, 64, 1, 0, 0, 0]; glassSlots[0].under = new Float32Array(0); glassSlots[0].refs = null; ' +
+          'glassSlots[0].grab = { n: 0, gb: new Float32Array(4), shape: new Float32Array(0), rad: new Float32Array(0), edge: null, px0: 0, pb0: 0, w: 16, h: 16, top: 64, k: 0, sg: 0, sp: 0, contained: false, progressive: false, dualScale: false, dualW: 0, dualWsp: 0, through: false, visX: 0, visY: 0, visW: 0, visH: 0 }; ' +
+          'blPy = [{ t: {} }]; blPyW = 64; blPyH = 64; ' +
+          'blPyCache = { px0: 0, py0: 0, pb0: 0, w: 16, h: 16, sigma: 0, tw: 64, th: 64, sc: 1, blPyW: 64, blPyH: 64, k: 0, gamutP3: gp3, bits: new Float32Array(0) }; ' +
+          'cvOk = true; ' +
+        '}; ' +
+        'H._probeGlGuards = () => { ' +
+          'underNowN = 0; underPicked = 0; underRowsN = 0; ' +
+          'const m = { n: 0, gb: new Float32Array(4), shape: new Float32Array(0), rad: new Float32Array(0), edge: null, px0: 0, pb0: 0, w: 16, h: 16, top: 64, k: 0, sg: 0, sp: 0, contained: false, progressive: false, dualScale: false, dualW: 0, dualWsp: 0, through: false, visX: 0, visY: 0, visW: 0, visH: 0 }; ' +
+          'const slotHit = slotSame(m, [64, 64, 1, 0, 0, 0], 0) !== null; ' +
+          'const blurHit = matchesBlur({ px0: 0, py0: 0, pb0: 0, w: 16, h: 16, sigma: 0, bits: new Float32Array(0) }, 64, 64, 1); ' +
+          'return { slotHit, blurHit }; ' +
+        '}; ' +
+        'globalThis.__mbhost = H;'
+      ),
+    });
+    env.H.renderInit(64, 64, 1);
+    let reqFrames = 0;
+    const origReq = env.H.requestFrame;
+    env.H.requestFrame = () => { reqFrames++; return origReq(); };
+
+    // Seed caches tagged sRGB (0) and verify guards accept matching gamut (0)
+    env.H._seedGlCaches(0);
+    assert.deepEqual({ ...env.H._probeGlGuards() }, { slotHit: true, blurHit: true }, 'matching gamutP3=0 must hit slotSame & matchesBlur');
+
+    // Switch sRGB -> P3 (0 -> 1): must invalidate glassSlots, blPyCache, cvOk, increment progGen, requestFrame
+    const genBefore = env.H._debugGlCaches().progGen;
+    reqFrames = 0;
+    assert.equal(env.H.setColorGamut(1), true);
+    assert.equal(env.H.surfaceGamut(), 1);
+    let st = env.H._debugGlCaches();
+    assert.equal(st.slot0Valid, false, 'WebGL2 0->1 must invalidate glassSlots');
+    assert.equal(st.blPyCache, null, 'WebGL2 0->1 must clear blPyCache');
+    assert.equal(st.cvOk, false);
+    assert.equal(st.progGen, genBefore + 1);
+    assert.equal(reqFrames, 1);
+
+    // Defense-in-depth: artificially seed stale sRGB (0) caches while surfaceGamutP3 === 1 -> MUST MISS
+    env.H._seedGlCaches(0);
+    assert.deepEqual({ ...env.H._probeGlGuards() }, { slotHit: false, blurHit: false }, 'stale gamutP3=0 must NOT hit on P3 surface');
+
+    // Seed matching P3 (1) caches -> MUST HIT, then switch P3 -> sRGB (1 -> 0) -> MUST INVALIDATE
+    env.H._seedGlCaches(1);
+    assert.deepEqual({ ...env.H._probeGlGuards() }, { slotHit: true, blurHit: true }, 'matching gamutP3=1 must hit on P3 surface');
+    const genBefore2 = env.H._debugGlCaches().progGen;
+    reqFrames = 0;
+    mm.setP3(false);
+    assert.equal(env.H.surfaceGamut(), 0);
+    st = env.H._debugGlCaches();
+    assert.equal(st.slot0Valid, false, 'WebGL2 1->0 must invalidate glassSlots');
+    assert.equal(st.blPyCache, null, 'WebGL2 1->0 must clear blPyCache');
+    assert.equal(st.cvOk, false);
+    assert.equal(st.progGen, genBefore2 + 1);
+    assert.equal(reqFrames, 1, 'WebGL2 1->0 must request redraw once');
+
+    // Defense-in-depth: artificially seed stale P3 (1) caches while surfaceGamutP3 === 0 -> MUST MISS
+    env.H._seedGlCaches(1);
+    assert.deepEqual({ ...env.H._probeGlGuards() }, { slotHit: false, blurHit: false }, 'stale gamutP3=1 must NOT hit on sRGB surface');
+    env.H.stop();
+  }
+
+  // 3) WebGL2 readonly-srgb no-op: setColorGamut(1) fails silently -> prevP3 === surfaceGamutP3 === 0 -> no spurious invalidation
+  {
+    const mm = makeMockMatchMedia(true);
+    const env = createEnv({
+      search: '?INVAR_WEB_BACKEND=webgl2',
+      glColorSpaceMode: 'readonly-srgb',
+      windowExtra: { matchMedia: mm.matchMedia },
+      hostInstrument: (src) => src.replace(
+        'globalThis.__mbhost = H;',
+        'H._debugGlCaches = () => ({ slot0Valid: !!glassSlots[0].valid, blPyCache, cvOk, progGen }); ' +
+        'H._seedGlCaches = () => { glassSlots[0].valid = true; blPyCache = { gamutP3: 0 }; cvOk = true; }; ' +
+        'globalThis.__mbhost = H;'
+      ),
+    });
+    env.H.renderInit(64, 64, 1);
+    let reqFrames = 0;
+    const origReq = env.H.requestFrame;
+    env.H.requestFrame = () => { reqFrames++; return origReq(); };
+    env.H._seedGlCaches();
+    const gen0 = env.H._debugGlCaches().progGen;
+    assert.equal(env.H.setColorGamut(1), true);
+    assert.equal(env.H.surfaceGamut(), 0);
+    const st = env.H._debugGlCaches();
+    assert.equal(st.slot0Valid, true, 'readonly-srgb no-op must not invalidate glassSlots');
+    assert.notEqual(st.blPyCache, null, 'readonly-srgb no-op must not clear blPyCache');
+    assert.equal(st.cvOk, true);
+    assert.equal(st.progGen, gen0);
+    assert.equal(reqFrames, 0);
+    env.H.stop();
+  }
+});
+
+test('Display P3 default OFF: flipping (color-gamut: p3) attaches zero listeners, zero configures, and zero main/popup RAF scheduling', async () => {
+  const makeSpyMatchMedia = (initialP3) => {
+    let p3 = !!initialP3;
+    const listeners = new Set();
+    let p3Queries = 0;
+    const mq = {
+      media: '(color-gamut: p3)',
+      get matches() { return p3; },
+      addEventListener(type, fn) { if (type === 'change') listeners.add(fn); },
+      removeEventListener(type, fn) { if (type === 'change') listeners.delete(fn); },
+    };
+    const matchMedia = (q) => {
+      if (q === '(color-gamut: p3)') { p3Queries++; return mq; }
+      return { media: q, matches: false, addEventListener() {}, removeEventListener() {} };
+    };
+    const setP3 = (v) => {
+      p3 = !!v;
+      for (const fn of [...listeners]) fn({ matches: p3, media: '(color-gamut: p3)' });
+    };
+    return {
+      matchMedia,
+      setP3,
+      get p3Queries() { return p3Queries; },
+      get activeListeners() { return listeners.size; },
+    };
+  };
+
+  for (const backend of ['webgpu', 'webgl2']) {
+    const mainMm = makeSpyMatchMedia(false);
+    const popupMm = makeSpyMatchMedia(false);
+    const cfgs = [];
+    let mainRafCalls = 0;
+    let popupRafCalls = 0;
+    const env = createEnv({
+      search: `?INVAR_WEB_BACKEND=${backend}`,
+      mockGpu: backend === 'webgpu' ? makeMockGpu() : null,
+      wgpuConfigureLog: cfgs,
+      glColorSpaceMode: 'supported',
+      windowExtra: { matchMedia: mainMm.matchMedia },
+    });
+    const origMainRaf = env.win.requestAnimationFrame.bind(env.win);
+    env.win.requestAnimationFrame = (fn) => { mainRafCalls++; return origMainRaf(fn); };
+
+    env.win.open = () => {
+      const pBody = {
+        tagName: 'BODY', children: [], style: { cssText: '' },
+        appendChild(ch) { this.children.push(ch); ch.parentNode = this; return ch; },
+        insertBefore(ch, ref) {
+          const i = this.children.indexOf(ref);
+          if (i < 0) this.children.push(ch); else this.children.splice(i, 0, ch);
+          ch.parentNode = this; return ch;
+        },
+        removeChild(ch) { const i = this.children.indexOf(ch); if (i >= 0) this.children.splice(i, 1); ch.parentNode = null; },
+        replaceChild(next, old) {
+          const i = this.children.indexOf(old);
+          if (i >= 0) { old.parentNode = null; next.parentNode = this; this.children[i] = next; }
+          return old;
+        },
+      };
+      const pDoc = {
+        title: '', body: pBody, head: { appendChild() {}, style: {} },
+        documentElement: { style: {} },
+        createElement: (tag) => env.document.createElement(tag),
+        getElementById: (id) => pBody.children.find((el) => el.id === id) || null,
+        addEventListener() {},
+      };
+      return {
+        document: pDoc, closed: false, devicePixelRatio: 1,
+        innerWidth: 200, innerHeight: 160,
+        matchMedia: popupMm.matchMedia,
+        addEventListener() {}, removeEventListener() {},
+        requestAnimationFrame: (fn) => { popupRafCalls++; return origMainRaf(fn); },
+        cancelAnimationFrame() {},
+        focus() {},
+        close() { this.closed = true; },
+      };
+    };
+
+    env.H.run(`default-off-p3-${backend}`, () => drawOneRect(env.H), () => {}, () => {}, () => {}, () => {});
+    await env.H.ready;
+    await flushMicrotasks(12);
+    assert.equal(env.H.backendKind(), backend);
+    const popupWid = env.H.windows(1, 0, JSON.stringify({ w: 200, h: 160 }));
+    assert.ok(popupWid > 0, `${backend}: popup opened`);
+    while (env.rafs.length > 0) env.rafs.shift()(16);
+    await flushMicrotasks(6);
+
+    // Default OFF: zero (color-gamut: p3) listeners on main and popup
+    assert.equal(mainMm.activeListeners, 0, `${backend}: default OFF must attach 0 main P3 listeners`);
+    assert.equal(popupMm.activeListeners, 0, `${backend}: default OFF must attach 0 popup P3 listeners`);
+
+    const cfg0 = cfgs.length, mainRaf0 = mainRafCalls, popupRaf0 = popupRafCalls;
+    mainMm.setP3(true);
+    mainMm.setP3(false);
+    popupMm.setP3(true);
+    popupMm.setP3(false);
+    assert.equal(cfgs.length, cfg0, `${backend}: default OFF flip must not reconfigure WebGPU`);
+    assert.equal(mainRafCalls, mainRaf0, `${backend}: default OFF flip must schedule 0 main RAFs`);
+    assert.equal(popupRafCalls, popupRaf0, `${backend}: default OFF flip must schedule 0 popup RAFs`);
+    assert.equal(env.H.surfaceGamut(), 0);
+
+    // Opt-in ON attaches listeners and reacts once; opt-out OFF unbinds all listeners cleanly
+    assert.equal(env.H.setColorGamut(1), true);
+    assert.equal(mainMm.activeListeners, 1, `${backend}: opt-in must attach main P3 listener`);
+    assert.equal(popupMm.activeListeners, 1, `${backend}: opt-in must attach popup P3 listener`);
+    mainMm.setP3(true);
+    assert.equal(env.H.surfaceGamut(), 1);
+    while (env.rafs.length > 0) env.rafs.shift()(32);
+
+    assert.equal(env.H.setColorGamut(0), true);
+    assert.equal(env.H.surfaceGamut(), 0);
+    assert.equal(mainMm.activeListeners, 0, `${backend}: opt-out must unbind main P3 listener`);
+    assert.equal(popupMm.activeListeners, 0, `${backend}: opt-out must unbind popup P3 listener`);
+    while (env.rafs.length > 0) env.rafs.shift()(48);
+
+    const cfg1 = cfgs.length, mainRaf1 = mainRafCalls, popupRaf1 = popupRafCalls;
+    mainMm.setP3(false);
+    mainMm.setP3(true);
+    popupMm.setP3(true);
+    popupMm.setP3(false);
+    assert.equal(cfgs.length, cfg1, `${backend}: post opt-out flip must not reconfigure WebGPU`);
+    assert.equal(mainRafCalls, mainRaf1, `${backend}: post opt-out flip must schedule 0 main RAFs`);
+    assert.equal(popupRafCalls, popupRaf1, `${backend}: post opt-out flip must schedule 0 popup RAFs`);
+    env.H.stop();
+  }
+});
+
+test('Display P3 WebGL2 contextRestored: clears popup static-image copies, invalidates popup caches, and isolates popup e.gamutP3', async () => {
+  const mmMain = makeMockMatchMedia(true);
+  const mmPopup = makeMockMatchMedia(false);
+  const popupUGamuts = new Map();
+  let popupRafCalls = 0;
+  const env = createEnv({
+    search: '?INVAR_WEB_BACKEND=webgl2',
+    glColorSpaceMode: 'supported',
+    windowExtra: {
+      matchMedia: mmMain.matchMedia,
+      createImageBitmap: async () => ({ width: 4, height: 4, close() {} }),
+    },
+    hostInstrument: (src) => src.replace(
+      'globalThis.__mbhost = H;',
+      'H._debugImg = (id) => { const im = images.get(id); return im ? { state: im.state, gamutP3: im.gamutP3 } : null; }; ' +
+      'H._setImgGamutForTest = (id, v) => { const im = images.get(id); if (im) im.gamutP3 = v; }; ' +
+      'H._debugPopupCopy = (wid, tid) => { const s = wins[wid]; const e = s && s.texs ? s.texs.get(tid) : null; return e ? { hasTex: !!e.tex, gamutP3: e.gamutP3 } : null; }; ' +
+      'H._debugPopupCaches = (wid) => { const s = wins[wid]; return s ? { cvOk: !!s.cvOk, blPyCache: s.blPyCache, slot0Valid: !!(s.glassSlots && s.glassSlots[0] && s.glassSlots[0].valid) } : null; }; ' +
+      'H._seedPopupCachesForImg = (wid, tid) => { const s = wins[wid]; s.cvOk = true; s.blPyCache = { tag: 1 }; s.glassSlots[0].valid = true; s.glassSlots[0].picked = 1; s.glassSlots[0].under = new Float32Array(INST); s.glassSlots[0].under[20] = Math.fround(tid); }; ' +
+      'H._presentInPopup = (wid, buf, n, dirtyRect = null) => inWin(wid, () => { if (dirtyRect) H.renderDirty(dirtyRect[0], dirtyRect[1], dirtyRect[2], dirtyRect[3]); H.present(buf, n, 0, 0, 0); }); ' +
+      'globalThis.__mbhost = H;'
+    ),
+  });
+
+  // Track main canvas webglcontextlost / webglcontextrestored listeners
+  const canvasListeners = new Map();
+  const origAddEL = env.initialCanvas.addEventListener.bind(env.initialCanvas);
+  env.initialCanvas.addEventListener = (type, fn, opts) => {
+    if (!canvasListeners.has(type)) canvasListeners.set(type, []);
+    canvasListeners.get(type).push(fn);
+    return origAddEL(type, fn, opts);
+  };
+
+  let nextPopupIdx = 0;
+  env.win.open = () => {
+    const idx = ++nextPopupIdx;
+    popupUGamuts.set(idx, []);
+    const pBody = {
+      tagName: 'BODY', children: [], style: { cssText: '' },
+      appendChild(ch) { this.children.push(ch); ch.parentNode = this; return ch; },
+      insertBefore(ch, ref) {
+        const i = this.children.indexOf(ref);
+        if (i < 0) this.children.push(ch); else this.children.splice(i, 0, ch);
+        ch.parentNode = this; return ch;
+      },
+      removeChild(ch) { const i = this.children.indexOf(ch); if (i >= 0) this.children.splice(i, 1); ch.parentNode = null; },
+      replaceChild(next, old) {
+        const i = this.children.indexOf(old);
+        if (i >= 0) { old.parentNode = null; next.parentNode = this; this.children[i] = next; }
+        return old;
+      },
+    };
+    const pDoc = {
+      title: '', body: pBody, head: { appendChild() {}, style: {} },
+      documentElement: { style: {} },
+      createElement: (tag) => {
+        const el = env.document.createElement(tag);
+        if (tag === 'canvas') {
+          const origGC = el.getContext.bind(el);
+          el.getContext = (k, opts) => {
+            const ctx = origGC(k, opts);
+            if (k === 'webgl2' && ctx) {
+              const origGetLoc = ctx.getUniformLocation.bind(ctx);
+              ctx.getUniformLocation = (p, name) => {
+                const loc = origGetLoc(p, name);
+                if (name === 'u_gamut' && loc) return { __name: 'u_gamut', loc };
+                return loc;
+              };
+              const origU1f = ctx.uniform1f.bind(ctx);
+              ctx.uniform1f = (loc, val) => {
+                if (loc && loc.__name === 'u_gamut') {
+                  popupUGamuts.get(idx).push(val);
+                  return origU1f(loc.loc, val);
+                }
+                return origU1f(loc, val);
+              };
+            }
+            return ctx;
+          };
+        }
+        return el;
+      },
+      getElementById: (id) => pBody.children.find((el) => el.id === id) || null,
+      addEventListener() {},
+    };
+    return {
+      document: pDoc, closed: false, devicePixelRatio: 1,
+      innerWidth: 200, innerHeight: 160,
+      matchMedia: mmPopup.matchMedia,
+      addEventListener() {}, removeEventListener() {},
+      requestAnimationFrame: (fn) => { popupRafCalls++; return env.win.requestAnimationFrame(fn); },
+      cancelAnimationFrame() {},
+      focus() {},
+      close() { this.closed = true; },
+    };
+  };
+
+  env.H.run('popup-ctx-restore-p3', () => drawOneRect(env.H), () => {}, () => {}, () => {}, () => {});
+  await env.H.ready;
+  await flushMicrotasks(8);
+  assert.equal(env.H.backendKind(), 'webgl2');
+  assert.equal(env.H.setColorGamut(1), true);
+  assert.equal(env.H.surfaceGamut(), 1, 'main window on P3 display');
+
+  const popupWid = env.H.windows(1, 0, JSON.stringify({ w: 200, h: 160 }));
+  assert.ok(popupWid > 0, 'sRGB popup opened');
+  while (env.rafs.length > 0) env.rafs.shift()(16);
+
+  // Upload bitmap image while main WebGL2 is P3 -> im.gamutP3 === 1
+  const imgId = env.H.imageLoadBytes(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]), 0);
+  const info = new Int32Array(4);
+  for (let i = 0; i < 40 && env.H.imageInfo(imgId, info) !== 1; i++) {
+    await flushMicrotasks(4);
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.equal(env.H.imageInfo(imgId, info), 1);
+  assert.equal(env.H._debugImg(imgId).gamutP3, 1, 'main P3 WebGL2 image must have gamutP3 === 1');
+
+  let drawX = 0;
+  const drawImgInPopup = (wid, popupIdx) => {
+    popupUGamuts.get(popupIdx).length = 0;
+    const pic = new Float64Array(64);
+    pic[0] = (drawX++ & 1); pic[1] = 0; pic[2] = 32; pic[3] = 32; pic[5] = 4;
+    pic[8] = 1; pic[9] = 1; pic[10] = 1; pic[11] = 1;
+    pic[14] = 1; pic[15] = 1; pic[20] = imgId;
+    pic[16] = -1e9; pic[17] = -1e9; pic[18] = 1e9; pic[19] = 1e9;
+    env.H._presentInPopup(wid, pic, 1);
+    return popupUGamuts.get(popupIdx).slice();
+  };
+
+  // Draw static image in sRGB popup -> caches copy with e.gamutP3 === 1 and sends u_gamut === 2 (P3->sRGB)
+  const g1 = drawImgInPopup(popupWid, 1);
+  const copy1 = env.H._debugPopupCopy(popupWid, imgId);
+  assert.equal(copy1 && copy1.hasTex, true, 'popup must cache static image copy');
+  assert.equal(copy1.gamutP3, 1, 'popup static image copy must record gamutP3 === 1');
+  assert.ok(g1.includes(2), `sRGB popup drawing P3 copy must send u_gamut=2 (got ${JSON.stringify(g1)})`);
+
+  // Defense-in-depth isolation: popup copy e.gamutP3 takes precedence over mutated main im.gamutP3
+  env.H._setImgGamutForTest(imgId, 0);
+  const gIso = drawImgInPopup(popupWid, 1);
+  assert.ok(gIso.includes(2), `popup cached e.gamutP3=1 must take precedence over main im.gamutP3=0 (got ${JSON.stringify(gIso)})`);
+  env.H._setImgGamutForTest(imgId, 1);
+
+  // Move main window to sRGB display, flush RAF so popup is idle, seed popup caches referencing imgId, then trigger webglcontextlost + restored
+  mmMain.setP3(false);
+  assert.equal(env.H.surfaceGamut(), 0, 'main moved to sRGB');
+  while (env.rafs.length > 0) env.rafs.shift()(32);
+  env.H._seedPopupCachesForImg(popupWid, imgId);
+  const rafBeforeRestore = popupRafCalls;
+
+  for (const fn of (canvasListeners.get('webglcontextlost') || [])) fn({ preventDefault() {} });
+  for (const fn of (canvasListeners.get('webglcontextrestored') || [])) fn({});
+
+  // Immediately after contextRestored: old popup copy removed, popup glass/blur/cvOk invalidated, popup scheduled
+  assert.equal(env.H._debugPopupCopy(popupWid, imgId), null, 'contextRestored must drop stale popup static-image copy');
+  const pCaches = env.H._debugPopupCaches(popupWid);
+  assert.equal(pCaches.cvOk, false, 'contextRestored must invalidate popup cvOk');
+  assert.equal(pCaches.blPyCache, null, 'contextRestored must invalidate popup blPyCache');
+  assert.equal(pCaches.slot0Valid, false, 'contextRestored must invalidate popup glassSlots referencing restored imgId');
+  assert.ok(popupRafCalls > rafBeforeRestore, 'contextRestored must schedule popup redraw');
+
+  // Wait for async re-decode on sRGB main context -> im.gamutP3 becomes 0
+  for (let i = 0; i < 40 && env.H.imageInfo(imgId, info) !== 1; i++) {
+    await flushMicrotasks(4);
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.equal(env.H.imageInfo(imgId, info), 1);
+  assert.equal(env.H._debugImg(imgId).gamutP3, 0, 're-decoded image on sRGB main must have gamutP3 === 0');
+
+  // Popup redraws and rebuilds fresh copy with e.gamutP3 === 0 -> sends u_gamut === 0 (no stale P3->sRGB shift)
+  const g2 = drawImgInPopup(popupWid, 1);
+  const copy2 = env.H._debugPopupCopy(popupWid, imgId);
+  assert.equal(copy2 && copy2.hasTex, true, 'popup must rebuild static image copy after restore');
+  assert.equal(copy2.gamutP3, 0, 'rebuilt popup static image copy must record gamutP3 === 0');
+  assert.ok(g2.includes(0) && !g2.includes(2), `rebuilt sRGB copy on sRGB popup must send u_gamut=0 (got ${JSON.stringify(g2)})`);
+
+  // Newly opened popup also gets gamutP3 === 0 and u_gamut === 0
+  const popupWid2 = env.H.windows(1, 0, JSON.stringify({ w: 200, h: 160 }));
+  assert.ok(popupWid2 > 0);
+  const g3 = drawImgInPopup(popupWid2, 2);
+  const copy3 = env.H._debugPopupCopy(popupWid2, imgId);
+  assert.equal(copy3 && copy3.gamutP3, 0, 'new popup static image copy must record gamutP3 === 0');
+  assert.ok(g3.includes(0) && !g3.includes(2), `new sRGB popup must send u_gamut=0 (got ${JSON.stringify(g3)})`);
+  env.H.stop();
+});
+
+test('invalidatePopupImage: main-only image decode preserves unrelated popup cvOk, blPyCache & partial scissor while invalidating referencing popups', async () => {
+  const popupScissors = new Map();
+  let nextPopupIdx = 0;
+  const env = createEnv({
+    search: '?INVAR_WEB_BACKEND=webgl2',
+    glColorSpaceMode: 'supported',
+    windowExtra: {
+      createImageBitmap: async () => ({ width: 4, height: 4, close() {} }),
+    },
+    hostInstrument: (src) => src.replace(
+      'globalThis.__mbhost = H;',
+      'H._debugPopupState = (wid) => { const s = wins[wid]; return s ? { cvOk: !!s.cvOk, blPyCache: s.blPyCache, slot0Valid: !!(s.glassSlots && s.glassSlots[0] && s.glassSlots[0].valid), hasTex: (tid) => !!(s.texs && s.texs.has(tid)) } : null; }; ' +
+      'H._setPopupBlPy = (wid, obj) => { wins[wid].blPyCache = obj; }; ' +
+      'H._seedPopupGlassRef = (wid, tid) => { const s = wins[wid]; s.cvOk = true; s.glassSlots[0].valid = true; s.glassSlots[0].picked = 1; s.glassSlots[0].under = new Float32Array(INST); s.glassSlots[0].under[20] = Math.fround(tid); }; ' +
+      'H._presentInPopup = (wid, buf, n, dirtyRect = null) => inWin(wid, () => { if (dirtyRect) H.renderDirty(dirtyRect[0], dirtyRect[1], dirtyRect[2], dirtyRect[3]); H.present(buf, n, 0, 0, 0); }); ' +
+      'H._callInvalidatePopupImage = (tid) => invalidatePopupImage(tid); ' +
+      'globalThis.__mbhost = H;'
+    ),
+  });
+
+  env.win.open = () => {
+    const idx = ++nextPopupIdx;
+    popupScissors.set(idx, []);
+    const pBody = {
+      tagName: 'BODY', children: [], style: { cssText: '' },
+      appendChild(ch) { this.children.push(ch); ch.parentNode = this; return ch; },
+      insertBefore(ch, ref) {
+        const i = this.children.indexOf(ref);
+        if (i < 0) this.children.push(ch); else this.children.splice(i, 0, ch);
+        ch.parentNode = this; return ch;
+      },
+      removeChild(ch) { const i = this.children.indexOf(ch); if (i >= 0) this.children.splice(i, 1); ch.parentNode = null; },
+      replaceChild(next, old) {
+        const i = this.children.indexOf(old);
+        if (i >= 0) { old.parentNode = null; next.parentNode = this; this.children[i] = next; }
+        return old;
+      },
+    };
+    const pDoc = {
+      title: '', body: pBody, head: { appendChild() {}, style: {} },
+      documentElement: { style: {} },
+      createElement: (tag) => {
+        const el = env.document.createElement(tag);
+        if (tag === 'canvas') {
+          const origGC = el.getContext.bind(el);
+          el.getContext = (k, opts) => {
+            const ctx = origGC(k, opts);
+            if (k === 'webgl2' && ctx) {
+              const origScissor = ctx.scissor.bind(ctx);
+              ctx.scissor = (x, y, w, h) => {
+                popupScissors.get(idx).push([x, y, w, h]);
+                return origScissor(x, y, w, h);
+              };
+            }
+            return ctx;
+          };
+        }
+        return el;
+      },
+      getElementById: (id) => pBody.children.find((el) => el.id === id) || null,
+      addEventListener() {},
+    };
+    return {
+      document: pDoc, closed: false, devicePixelRatio: 1,
+      innerWidth: 200, innerHeight: 160,
+      addEventListener() {}, removeEventListener() {},
+      requestAnimationFrame: (fn) => env.win.requestAnimationFrame(fn),
+      cancelAnimationFrame() {},
+      focus() {},
+      close() { this.closed = true; },
+    };
+  };
+
+  env.H.run('popup-unrelated-img-decode', () => drawOneRect(env.H), () => {}, () => {}, () => {}, () => {});
+  await env.H.ready;
+  await flushMicrotasks(8);
+  assert.equal(env.H.backendKind(), 'webgl2');
+  assert.equal(env.H.surfaceGamut(), 0, 'default sRGB');
+
+  const unrelatedWid = env.H.windows(1, 0, JSON.stringify({ w: 200, h: 160 }));
+  const affectedWid = env.H.windows(1, 0, JSON.stringify({ w: 200, h: 160 }));
+  assert.ok(unrelatedWid > 0 && affectedWid > 0);
+  while (env.rafs.length > 0) env.rafs.shift()(16);
+
+  // Warm unrelated popup (frame 1 cold whole -> frame 2 partial-dirty creates cv backing with cvOk === true)
+  const makeTwoRects = (x1) => {
+    const buf = new Float64Array(128);
+    buf[0] = 10; buf[1] = 10; buf[2] = 16; buf[3] = 16; buf[5] = 0; buf[8] = 1; buf[11] = 1;
+    buf[16] = -1e9; buf[17] = -1e9; buf[18] = 1e9; buf[19] = 1e9;
+    buf[64] = x1; buf[65] = 80; buf[66] = 16; buf[67] = 16; buf[69] = 0; buf[72] = 0; buf[73] = 1; buf[75] = 1;
+    buf[80] = -1e9; buf[81] = -1e9; buf[82] = 1e9; buf[83] = 1e9;
+    return buf;
+  };
+  env.H._presentInPopup(unrelatedWid, makeTwoRects(20), 2);
+  env.H._presentInPopup(unrelatedWid, makeTwoRects(22), 2, [20, 80, 20, 16]);
+  const blSentinel = { sentinel: 'unrelated-blPyCache' };
+  env.H._setPopupBlPy(unrelatedWid, blSentinel);
+  assert.equal(env.H._debugPopupState(unrelatedWid).cvOk, true, 'unrelated popup warmed cvOk === true');
+
+  // Main window loads & decodes BOTH a RAW image and an ImageBitmap image that the unrelated popup never uses
+  const rawBytes = new Uint8Array(16 + 4 * 4 * 4);
+  rawBytes.set([0x4d, 0x42, 0x52, 0x41, 0x57, 0x50, 0x52, 0x45], 0);
+  const dv = new DataView(rawBytes.buffer);
+  dv.setUint32(8, 4, true);
+  dv.setUint32(12, 4, true);
+  const rawId = env.H.imageLoadBytes(rawBytes, 0);
+  const bmpId = env.H.imageLoadBytes(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]), 0);
+  const info = new Int32Array(4);
+  for (let i = 0; i < 40 && (env.H.imageInfo(rawId, info) !== 1 || env.H.imageInfo(bmpId, info) !== 1); i++) {
+    await flushMicrotasks(4);
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.equal(env.H.imageInfo(rawId, info), 1);
+  assert.equal(env.H.imageInfo(bmpId, info), 1);
+
+  // Unrelated popup MUST keep cvOk === true and exact blPyCache reference
+  const uState = env.H._debugPopupState(unrelatedWid);
+  assert.equal(uState.cvOk, true, 'main-only RAW/bitmap decode must not clear unrelated popup cvOk');
+  assert.equal(uState.blPyCache, blSentinel, 'main-only RAW/bitmap decode must not clear unrelated popup blPyCache');
+
+  // Next small dirty present on unrelated popup MUST keep partial scissor (not full 200x160 redraw)
+  popupScissors.get(1).length = 0;
+  env.H._presentInPopup(unrelatedWid, makeTwoRects(24), 2, [22, 80, 20, 16]);
+  const scCalls = popupScissors.get(1);
+  assert.ok(scCalls.length > 0, 'unrelated popup partial dirty redraw must issue gl.scissor');
+  assert.ok(scCalls.every(([, , w, h]) => w < 200 && h < 160),
+    `unrelated popup must stay partial scissor (got ${JSON.stringify(scCalls)})`);
+
+  // Affected popup holding cached tex copy of bmpId IS invalidated, while unrelated popup stays untouched
+  const pic = new Float64Array(64);
+  pic[0] = 0; pic[1] = 0; pic[2] = 16; pic[3] = 16; pic[5] = 4;
+  pic[8] = 1; pic[9] = 1; pic[10] = 1; pic[11] = 1;
+  pic[14] = 1; pic[15] = 1; pic[20] = bmpId;
+  pic[16] = -1e9; pic[17] = -1e9; pic[18] = 1e9; pic[19] = 1e9;
+  env.H._presentInPopup(affectedWid, pic, 1);
+  env.H._presentInPopup(affectedWid, pic, 1, [0, 0, 16, 16]);
+  env.H._setPopupBlPy(affectedWid, { sentinel: 'affected-blPyCache' });
+  env.H._setPopupBlPy(unrelatedWid, blSentinel);
+  assert.equal(env.H._debugPopupState(affectedWid).hasTex(bmpId), true);
+  assert.equal(env.H._debugPopupState(affectedWid).cvOk, true);
+
+  env.H._callInvalidatePopupImage(bmpId);
+  assert.equal(env.H._debugPopupState(affectedWid).hasTex(bmpId), false, 'affected popup tex copy must be removed');
+  assert.equal(env.H._debugPopupState(affectedWid).cvOk, false, 'affected popup cvOk must be invalidated');
+  assert.equal(env.H._debugPopupState(affectedWid).blPyCache, null, 'affected popup blPyCache must be cleared');
+  assert.equal(env.H._debugPopupState(unrelatedWid).cvOk, true, 'unrelated popup cvOk must remain true');
+  assert.equal(env.H._debugPopupState(unrelatedWid).blPyCache, blSentinel, 'unrelated popup blPyCache must remain intact');
+
+  // Affected popup referencing rawId only via glassSlots[0] IS also invalidated while unrelated popup stays untouched
+  env.H._seedPopupGlassRef(affectedWid, rawId);
+  env.H._setPopupBlPy(affectedWid, { sentinel: 'glass-ref-blPyCache' });
+  env.H._callInvalidatePopupImage(rawId);
+  assert.equal(env.H._debugPopupState(affectedWid).slot0Valid, false, 'affected popup glass slot must be invalidated');
+  assert.equal(env.H._debugPopupState(affectedWid).cvOk, false, 'glass-referencing popup cvOk must be invalidated');
+  assert.equal(env.H._debugPopupState(affectedWid).blPyCache, null, 'glass-referencing popup blPyCache must be cleared');
+  assert.equal(env.H._debugPopupState(unrelatedWid).cvOk, true, 'unrelated popup cvOk still true');
+  assert.equal(env.H._debugPopupState(unrelatedWid).blPyCache, blSentinel, 'unrelated popup blPyCache still intact');
   env.H.stop();
 });

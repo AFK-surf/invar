@@ -31,6 +31,8 @@ test "web_host populates desktop hostapi::Host platform and slots" {
   debug_assert(h.clipboard_begin_image_then is Some(_), "clipboard_begin_image_then must be wired")
   debug_assert(h.clipboard_finish_image is Some(_), "clipboard_finish_image must be wired")
   debug_assert(h.clipboard_cancel_image is Some(_), "clipboard_cancel_image must be wired")
+  debug_assert(h.set_color_gamut is Some(_), "set_color_gamut must be wired")
+  debug_assert(h.surface_gamut is Some(_), "surface_gamut must be wired")
 }
 
 test "view_info rejects short buffers before passing a pointer to JavaScript" {
