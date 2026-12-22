@@ -230,3 +230,130 @@ test "ui_context: a node made at the index of one let go reads what holds it, no
   uc_assert(again, "an index made again")
   t.dispose()
 }
+
+test "physical context: a linked overlay inherits the theme but not its anchor's container" {
+  let theme = Context::new(fn() { "light" })
+  let box = Context::new(fn() { "page" }, physical=true)
+  let t = view::Tree::new(fn(root) {
+    let anchor = root.box(fn(card) {
+      theme.provide_is(card, "dark")
+      box.provide_is(card, "card")
+    })
+    root.box(fn(layer) {
+      layer.inherit_context_from(anchor)
+      layer.box(fn(item) {
+        uc_assert(theme.untracked(item) == "dark", "theme follows the anchor")
+        uc_assert(box.try_untracked(item) is None && box.untracked(item) == "page", "container stays local")
+      })
+    })
+  })
+  t.dispose()
+}
+
+test "physical context: local overrides stay in their container across nested links" {
+  let theme = Context::new(fn() { "light" })
+  let box = Context::new(fn() { "page" }, physical=true)
+  let t = view::Tree::new(fn(root) {
+    let anchor = root.box(fn(card) {
+      theme.provide_is(card, "dark")
+      box.provide_is(card, "card")
+    })
+    let outer = root.box(fn(layer) {
+      layer.inherit_context_from(anchor)
+      box.provide_is(layer, "menu")
+      layer.box(fn(item) { uc_assert(box.untracked(item) == "menu", "local provider") })
+    })
+    root.box(fn(host) {
+      box.provide_is(host, "panel")
+      host.box(fn(inner) {
+        inner.inherit_context_from(outer)
+        uc_assert(theme.untracked(inner) == "dark", "theme crosses both links")
+        uc_assert(box.untracked(inner) == "panel", "nearest physical parent")
+      })
+    })
+  })
+  t.dispose()
+}
+
+test "physical context: retargeting a link only wakes logical readers" {
+  let theme = Context::new(fn() { 0 })
+  let box = Context::new(fn() { 0 }, physical=true)
+  let nodes : Array[view::View] = []
+  let reads = signals::ref_new(0)
+  let logical = signals::ref_new(0)
+  let actual = signals::ref_new(0)
+  let t = view::Tree::new(fn(root) {
+    box.provide_is(root, 3)
+    for i in [1, 2] {
+      nodes.push(root.box(fn(anchor) {
+        theme.provide_is(anchor, i)
+        box.provide_is(anchor, i)
+      }))
+    }
+    nodes.push(root.box(fn(layer) {
+      layer.inherit_context_from(nodes[0])
+      layer.reacts(fn() { theme.get(layer) }, fn(v) { logical.v = v })
+      layer.reacts(fn() { reads.v += 1; box.get(layer) }, fn(v) { actual.v = v })
+    }))
+  })
+  t.frame(100.0, 100.0)
+  uc_assert(logical.v == 1 && actual.v == 3, "initial lookup")
+  let before = reads.v
+  nodes[2].inherit_context_from(nodes[1])
+  t.frame(100.0, 100.0)
+  uc_assert(logical.v == 2 && actual.v == 3 && reads.v == before, "link retarget")
+  box.provide_is(t.root(), 4)
+  t.frame(100.0, 100.0)
+  uc_assert(actual.v == 4, "physical provider stays reactive")
+  t.dispose()
+  uc_assert(box.debug_counts() == (0, 0), "physical slots released")
+}
+
+test "physical context: a missing provider does not subscribe to an anchor" {
+  let calls = signals::ref_new(0)
+  let box = Context::new(fn() { calls.v += 1; "page" }, physical=true)
+  let theme = Context::new(fn() { 0 })
+  let nodes : Array[view::View] = []
+  let seen = signals::ref_new(0)
+  let t = view::Tree::new(fn(root) {
+    for i in [1, 2] {
+      nodes.push(root.box(fn(anchor) { theme.provide_is(anchor, i) }))
+    }
+    nodes.push(root.box(fn(layer) {
+      layer.inherit_context_from(nodes[0])
+      layer.box(fn(item) {
+        item.reacts(fn() { theme.get(item) }, fn(v) { seen.v = v })
+        item.reacts(fn() { box.get(item) }, fn(v) { uc_assert(v == "page", "default") })
+      })
+    }))
+  })
+  t.frame(100.0, 100.0)
+  let before = calls.v
+  uc_assert(before > 0 && seen.v == 1, "initial reads")
+  nodes[2].inherit_context_from(nodes[1])
+  t.frame(100.0, 100.0)
+  uc_assert(seen.v == 2 && calls.v == before, "retargeted")
+  nodes[2].clear_context_origin()
+  t.frame(100.0, 100.0)
+  uc_assert(seen.v == 0 && calls.v == before, "unlinked")
+  t.dispose()
+}
+
+test "physical context: a cached walk across a portal follows a nearer provider" {
+  let box = Context::new(fn() { 0 }, physical=true)
+  let t = view::Tree::new(fn(_) { () })
+  let root = t.root()
+  let anchor = root.box(fn(_) { () })
+  let host = root.box(fn(_) { () })
+  let layer = host.box(fn(_) { () })
+  let leaf = layer.box(fn(_) { () })
+  box.provide_is(anchor, 1)
+  layer.inherit_context_from(anchor)
+  uc_assert(box.try_untracked(leaf) is None && box.try_untracked(layer) is None, "cached miss")
+  box.provide_is(host, 2)
+  uc_assert(box.untracked(leaf) == 2 && box.untracked(leaf) == 2, "physical provider")
+  box.provide_is(layer, 3)
+  uc_assert(box.untracked(leaf) == 3, "nearer provider on the portal")
+  t.dispose()
+  uc_assert(box.debug_counts() == (0, 0), "slots released")
+}
