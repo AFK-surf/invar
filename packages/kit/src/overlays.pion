@@ -382,18 +382,21 @@ pub fn toaster(
         .corners(view::Live::Is(Some((10.0, 10.0, 10.0, 10.0))))
         .ground(view::Live::By(fn() -> Int64 { ui::tree_theme().surface }))
         .edge(view::Live::By(fn() -> (Double, Int64) { (1.0, ui::tree_theme().border) }))
-        .offset(view::Live::By(fn() -> (Double, Double) { (it.dx(), 0.0) }))
+        .on_press(fn() { it.close() })
+        .offset(fn() {
+          let dx = it.dx()
+          (if dx > 0.0 && card.dir_is_rtl() { -dx } else { dx }, 0.0)
+        })
       let _ = card.box(fn(body : view::View) -> Unit {
         let _ = body
           .padding(view::Live::Is((12.0, 8.0, 12.0, 8.0)))
           .words(view::Live::By(fn() -> String { it.toast().msg }))
           .ink(view::Live::By(fn() -> Int64 { ui::tree_theme().fg }))
-          .presses(view::Live::Is(true))
-          .on_press(fn() -> Unit { it.close() })
       })
     },
     on_dismiss,
     on_dismiss,
+    tap_slop=ui::touch_slop(),
     key=key,
   )
 }

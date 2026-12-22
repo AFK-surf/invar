@@ -1,0 +1,46 @@
+import "ui"
+import "view"
+
+test "toast swipe: dragging the message moves the card toward the end edge" {
+  for rtl in [true, false] {
+    let gone : Array[String] = []
+    let t = ui::Tester::tree(fn(root : view::View) {
+      root.dir(Some(if rtl { view::Direction::Rtl } else { view::Direction::Ltr }))
+      toaster(root, "status", fn() { [("a", "Saved")] }, fn(id) { gone.push(id) })
+    }, w=360.0, h=150.0)
+    let (x, y) = t.find("Saved").unwrap_or((-1.0, -1.0))
+    let sign = if rtl { -1.0 } else { 1.0 }
+    t.touch(0, 180.0, y)
+    t.touch(1, 180.0 + sign * 50.0, y)
+    t.frame()
+    let dx = t.find("Saved").unwrap_or((-1.0, -1.0)).0 - x
+    debug_assert(dx == sign * 50.0, "rtl=\{rtl} moved \{dx}")
+    t.touch(1, 180.0 + sign * 130.0, y)
+    t.frame()
+    t.touch(2, 180.0 + sign * 130.0, y)
+    t.frame()
+    debug_assert(gone == ["a"], "swipe dismisses once")
+    t.dispose()
+  }
+}
+
+test "toast swipe: a small move off the card cancels a tap" {
+  let gone : Array[String] = []
+  let t = ui::Tester::tree(fn(root : view::View) {
+    toaster(root, "status", fn() { [("a", "Saved")] }, fn(id) { gone.push(id) })
+  }, w=360.0, h=150.0)
+  guard t.drawn_by_name("Saved", role=view::Role::Status) is Some(card) else { panic("missing toast") }
+  let x = card.x + card.w / 2.0
+  let y = card.y + 1.0
+  t.touch(0, x, y)
+  t.touch(1, x, y - 4.0)
+  t.touch(2, x, y - 4.0)
+  t.frame()
+  debug_assert(gone.is_empty(), "released outside the card")
+  t.touch(0, x, y)
+  t.touch(1, x, y + 4.0)
+  t.touch(2, x, y + 4.0)
+  t.frame()
+  debug_assert(gone == ["a"], "released on the card")
+  t.dispose()
+}
