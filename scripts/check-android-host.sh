@@ -65,6 +65,9 @@ if [ "$STATIC_ONLY" -eq 0 ] && [ -n "$JAVAC_BIN" ]; then
   DENSITY_TEST_OUT="$(mktemp -d /tmp/invar-android-density.XXXXXX)"
   TMP_DIRS+=("$DENSITY_TEST_OUT")
   "$JAVAC_BIN" -d "$DENSITY_TEST_OUT" \
+    android/app/src/main/java/dev/invar/CameraLuma.java \
+    android/app/src/main/java/dev/invar/CameraPreview.java \
+    android/camera/CameraLumaTest.java \
     android/app/src/main/java/dev/invar/DisplayDensity.java \
     android/app/src/main/java/dev/invar/WindowCorners.java \
     android/density/DisplayDensityTest.java \
@@ -76,6 +79,7 @@ if [ "$STATIC_ONLY" -eq 0 ] && [ -n "$JAVAC_BIN" ]; then
     android/app/src/main/java/dev/invar/UrlParts.java \
     android/app/src/main/java/dev/invar/SitePolicy.java \
     android/url/SitePolicyTest.java
+  "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.CameraLumaTest
   "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.DisplayDensityTest
   "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.WindowCornersTest
   "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.HostInputCacheTest
@@ -732,13 +736,13 @@ EOF
     local sdk_classes="$3"
     local sdk_ext_classes="$4"
     mkdir -p "$sdk_gen/dev/invar" "$sdk_classes" "$sdk_ext_classes"
-    # Pure-SDK subset (excluding Folds.java and NativeViews.java which require AndroidX/Media3 AARs;
-    # provide minimal temp stubs for internal cross-references from MainActivity/MBView/Images)
+    # Pure-SDK subset. Stub Folds and NativeViews because they require AndroidX/Media3 AARs.
+    # CameraView extends the real NativeViews.NView and is compiled in the full Android host above.
     local sdk_files=()
     local f
     for f in "${JAVA_FILES[@]}"; do
       case "$f" in
-        */Folds.java|*/NativeViews.java) continue ;;
+        */Folds.java|*/NativeViews.java|*/CameraView.java) continue ;;
         *) sdk_files+=("$f") ;;
       esac
     done
@@ -766,6 +770,10 @@ final class NativeViews {
     static void behind() {}
     static void moveTo(FrameLayout l) {}
     static void focused() {}
+    static void cameraActivityDestroyed(MainActivity owner) {}
+    static boolean cameraPermissionAnswered(MainActivity owner, int request, int[] results) { return false; }
+    static void pauseCameras() {}
+    static void resumeCameras() {}
     static boolean fileChooserAnswered(int request, int result, android.content.Intent data) { return false; }
 }
 EOF
@@ -805,8 +813,7 @@ EOF
   echo "  OK   ImeKinds: every ime_action's EditorInfo input type and action"
 
   if [ -x "$JAVAP_BIN" ]; then
-    # C -> Java: every method android_host.c looks up (GetStaticMethodID / GetMethodID on a dev/invar class) exists
-    # with that name, signature and staticness, or JNI_OnLoad fails on the device with NoSuchMethodError.
+    # C -> Java: all method and field lookups on dev/invar classes must resolve by name, descriptor and staticness.
     JAVAP_BIN="$JAVAP_BIN" CLASSES_DIR="$JAVAC_TMP/classes" HAS_AARS="$HAS_AARS" python3 - <<'PY'
 import collections, os, re, subprocess, sys
 
@@ -822,29 +829,32 @@ for m in re.finditer(r'jclass\s+(\w+)\s*=\s*\(\*env\)->FindClass\(env,\s*"([\w/$
 for m in re.finditer(r'jclass\s+(\w+)\s*=\s*\(\*env\)->FindClass\(env,\s*"([\w/$]+)"\);\s*(?:[^;]*;\s*){0,3}?(\w+)\s*=\s*\(\*env\)->NewGlobalRef\(env,\s*\1\)', src):
     cls[m.group(3)] = m.group(2)
 need = collections.defaultdict(set)
-for st, cv, name, sig in re.findall(r'Get(Static)?MethodID\(env,\s*(\w+),\s*"(\w+|<init>)",\s*"([^"]+)"\)', src):
+for st, kind, cv, name, sig in re.findall(r'Get(Static)?(Method|Field)ID\(env,\s*(\w+),\s*"(\w+|<init>)",\s*"([^"]+)"\)', src):
     c = cls.get(cv)
     if c and c.startswith("dev/invar/") and c not in stubbed:
-        need[c].add((bool(st), name, sig))
+        need[c].add((bool(st), kind, name, sig))
 missing = []
 for c, items in sorted(need.items()):
     out = subprocess.run([javap, "-s", "-p", "-cp", classes, c.replace("/", ".")], capture_output=True, text=True).stdout
-    have, cur, static = set(), None, False
+    have, cur = set(), None
     for line in out.split("\n"):
         l = line.strip()
         if l.startswith("descriptor:") and cur:
-            have.add((static, cur, l.split(":", 1)[1].strip()))
+            have.add((*cur, l.split(":", 1)[1].strip()))
             cur = None
-        elif "(" in l and l.endswith(";"):
+        elif l.endswith(";") and not l.startswith("static {}"):
             static = " static " in " " + l
-            nm = l.split("(")[0].split()[-1].split(".")[-1]
-            cur = "<init>" if nm == c.split("/")[-1] else nm
+            if "(" in l:
+                name = l.split("(", 1)[0].split()[-1].split(".")[-1]
+                cur = (static, "Method", "<init>" if name == c.split("/")[-1] else name)
+            else:
+                cur = (static, "Field", l[:-1].split()[-1])
     missing += [(c, it) for it in sorted(items) if it not in have]
-for c, (st, name, sig) in missing:
-    print(f"ERROR: android_host.c looks up {'static ' if st else ''}{c}.{name}{sig}, which the Java side does not have", file=sys.stderr)
+for c, (st, kind, name, sig) in missing:
+    print(f"ERROR: android_host.c looks up {'static ' if st else ''}{kind.lower()} {c}.{name} {sig}, which the Java side does not have", file=sys.stderr)
 if missing:
     sys.exit(1)
-print(f"  OK   all {sum(len(v) for v in need.values())} C->Java method lookups resolve across {len(need)} dev.invar.* classes")
+print(f"  OK   all {sum(len(v) for v in need.values())} C->Java method/field lookups resolve across {len(need)} dev.invar.* classes")
 PY
   fi
 
