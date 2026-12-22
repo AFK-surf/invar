@@ -11999,6 +11999,27 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
   if brings {
     tree.bring_to(at)
   }
+  // (a new press arriving while a drag or node hold is still active, e.g. a secondary press interrupting a primary drag
+  // or a fresh primary press after a dropped up: cancel the old hold before routing the new press)
+  if kind == 0 {
+    match view_held.v {
+      Some(Dragging(_)) | Some(ViewHeld::Node(_)) => {
+        view_release_active_hold(tree, at, None, settle=false)
+        h_frame_owed()
+        // (an Off callback may synchronously start a new hold via view_pointer(0, ...);
+        // keep that new hold and consume the stale outer press event)
+        if view_held.v is Some(_) {
+          return true
+        }
+      }
+      _ => ()
+    }
+  } else if kind == 2 && button == 2 {
+    match view_held.v {
+      Some(Dragging(_)) | Some(ViewHeld::Node(_)) => return true
+      _ => ()
+    }
+  }
   // (what the old views take presses at, where the tree has them as of then; not for a move of a finger a node of the
   // tree's holds (View::on_drag): it is that node's, nothing of an old view's asked)
   if !((kind == 1 || kind == 5 || kind == 16) && view_held.v is Some(.Dragging(_))) {
@@ -13260,6 +13281,33 @@ fn view_event_on(tree : view::Tree, at : Double, f : () -> Unit, what? : String)
 }
 
 ///|
+/// Cancel an active `Dragging` or `ViewHeld::Node` hold at `at`, clearing field/document drag state, host finger slots,
+/// and dispatching `tree.hold_lost_in(0)`. Sets `view_held.v` to `next` before firing callbacks.
+fn view_release_active_hold(tree : view::Tree, at : Double, next : Option[ViewHeld], settle~ : Bool) -> Unit {
+  // (a field of the tree's holding it: the press called off, nothing of it kept, tree_field.pion)
+  match view_held.v {
+    Some(ViewHeld::Node(n)) => {
+      tree_field_let_go(tree_field_pressing(n), 0.0, 0.0, false)
+      doc_surface_hook_let_go(n)
+    }
+    _ => doc_surface_hook_cancel_drag()
+  }
+  view_held.v = next
+  view_fingers[0] = -1
+  view_fingers[1] = -1
+  view_fingers[2] = 0
+  view_fingers_extra.clear()
+  // (view_hold_lost may be called from on_app_state's outer view_event or from drive.pion's end-of-frame path;
+  // view_pointer may also be called directly outside an outer view_event_said)
+  tree.event(at, fn() { tree.hold_lost_in(0) })
+  if settle {
+    // (the shape of what the pointer is over now, the hold's no more)
+    view_cursor_tell()
+    view_slide_hand_settle()
+  }
+}
+
+///|
 /// The window no longer in front (app_state_taken): a finger held on a node of the tree's called off at that moment, the
 /// rest of what it does nobody's.
 fn view_hold_lost() -> Unit {
@@ -13271,22 +13319,8 @@ fn view_hold_lost() -> Unit {
       view_slide_hand_settle()
       h_frame_owed()
     }
-    (Some(tree), Some(Dragging(_))) | (Some(tree), Some(ViewHeld::Node(_))) => {
-      // (a field of the tree's holding it: the press called off, nothing of it kept, tree_field.pion)
-      match view_held.v {
-        Some(ViewHeld::Node(n)) => {
-          tree_field_let_go(tree_field_pressing(n), 0.0, 0.0, false)
-          doc_surface_hook_let_go(n)
-        }
-        _ => doc_surface_hook_cancel_drag()
-      }
-      view_held.v = Some(Nowhere)
-      // (view_hold_lost may be called from on_app_state's outer view_event or from drive.pion's end-of-frame path)
-      tree.event(view_moment(), fn() { tree.hold_lost_in(0) })
-      // (the shape of what the pointer is over now, the hold's no more)
-      view_cursor_tell()
-      view_slide_hand_settle()
-    }
+    (Some(tree), Some(Dragging(_))) | (Some(tree), Some(ViewHeld::Node(_))) =>
+    view_release_active_hold(tree, view_moment(), Some(Nowhere), settle=true)
     _ => ()
   }
 }

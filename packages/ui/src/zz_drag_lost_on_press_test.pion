@@ -1,0 +1,475 @@
+// Regression tests: a fresh pointer-down (`kind == 0`, e.g. secondary click
+// interrupting a primary drag or a primary press after a dropped up) must
+// cancel any active `Dragging` or `ViewHeld::Node` hold before routing the new
+// press, leaving no stuck drag state or ghost extra fingers.
+
+import "signals"
+import "view"
+
+fn drag_lost_kind_tag(k : view::DragIs) -> String {
+  match k {
+    view::DragIs::Down => "Down"
+    view::DragIs::Moved => "Moved"
+    view::DragIs::Up => "Up"
+    view::DragIs::Off => "Off"
+  }
+}
+
+fn drag_lost_ev(who : String, d : view::Drag) -> String {
+  "\{who}:\{drag_lost_kind_tag(d.kind)}:\{d.finger}"
+}
+
+fn drag_lost_join(items : Array[String]) -> String {
+  let mut out = ""
+  for s in items {
+    if out != "" {
+      out = out + ", "
+    }
+    out = out + s
+  }
+  out
+}
+
+test "drag_lost: right-click cancels active left drag on same node, button, top row, and nothing" {
+  let events : Array[String] = []
+  let drag_pressed = signals::ref_new(false)
+  let btn_clicks = signals::ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(400.0).height(300.0).box(fn(col : view::View) {
+        let _ = col.width(400.0).height(300.0)
+        col.box(fn(d : view::View) {
+          let _ = d
+          .width(200.0)
+          .height(60.0)
+          .on_drag(fn(ev : view::Drag) { events.push(drag_lost_ev("A", ev)) }, captures=true)
+          d.reacts(fn() { d.pressed() }, fn(p) { drag_pressed.v = p })
+        })
+        let _ = col.box(fn(btn : view::View) {
+          let _ = btn.width(200.0).height(60.0).says(view::said(view::Role::Button, label="Btn")).on_press(fn() { btn_clicks.v = btn_clicks.v + 1 })
+        })
+        let _ = col.box(fn(top : view::View) {
+          let _ = top.width(200.0).height(60.0).moves_window(true)
+        })
+        let _ = col.box(fn(empty : view::View) {
+          let _ = empty.width(200.0).height(60.0)
+        })
+      })
+    },
+    w=400.0,
+    h=300.0,
+  )
+  t.frame(ms=16.0)
+
+  let targets = [
+    ("same_drag", 100.0, 30.0),
+    ("button", 100.0, 90.0),
+    ("top_row", 100.0, 150.0),
+    ("nothing", 100.0, 210.0),
+  ]
+  for entry in targets {
+    let (label, rx, ry) = entry
+    events.clear()
+    btn_clicks.v = 0
+    // Start left drag on A and move once.
+    view_pointer(0, 100.0, 30.0, 0)
+    view_pointer(1, 120.0, 30.0, 0)
+    debug_assert(view_held.v is Some(Dragging(_)), "\{label}: expected active Dragging before right-click")
+    debug_assert(drag_pressed.v, "\{label}: expected A pressed during drag")
+    // Right-click down interrupts the left drag.
+    view_pointer(0, rx, ry, 2)
+    debug_assert(
+      events == ["A:Down:0", "A:Moved:0", "A:Off:0"],
+      "\{label}: expected immediate Off on right-click down, got [\{drag_lost_join(events)}]",
+    )
+    debug_assert(!drag_pressed.v, "\{label}: expected A released after right-click down")
+    debug_assert(view_held.v is Some(Nowhere), "\{label}: expected Nowhere after right-click down")
+    debug_assert(view_fingers_extra.is_empty(), "\{label}: expected no extra fingers left")
+    // Follow-up move, right-up, and stale left-up must not reach A or fire button click.
+    view_pointer(1, 140.0, 30.0, 2)
+    view_pointer(2, rx, ry, 2)
+    view_pointer(2, 140.0, 30.0, 0)
+    debug_assert(
+      events == ["A:Down:0", "A:Moved:0", "A:Off:0"],
+      "\{label}: expected no further events after Off, got [\{drag_lost_join(events)}]",
+    )
+    debug_assert(btn_clicks.v == 0, "\{label}: right-click must not click button")
+    debug_assert(view_held.v is Option::None, "\{label}: expected view_held cleared after release")
+  }
+  t.dispose()
+}
+
+test "drag_lost: right-click cancels multi-finger drag and clears view_fingers_extra" {
+  let events : Array[String] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(300.0).height(200.0).box(fn(d : view::View) {
+        let _ = d
+        .width(300.0)
+        .height(200.0)
+        .on_drag(fn(ev : view::Drag) { events.push(drag_lost_ev("M", ev)) }, captures=true, fingers=4)
+      })
+    },
+    w=300.0,
+    h=200.0,
+  )
+  t.frame(ms=16.0)
+
+  view_pointer(0, 50.0, 50.0, 0)
+  view_pointer(4, 80.0, 50.0, 0)
+  view_pointer(15, 110.0, 50.0, 3)
+  debug_assert(!view_fingers_extra.is_empty(), "expected extra finger recorded before interruption")
+  debug_assert(
+    events == ["M:Down:0", "M:Down:1", "M:Down:2"],
+    "expected 3 fingers down, got [\{drag_lost_join(events)}]",
+  )
+
+  view_pointer(0, 150.0, 100.0, 2)
+  debug_assert(
+    events == ["M:Down:0", "M:Down:1", "M:Down:2", "M:Off:0", "M:Off:1", "M:Off:2"],
+    "expected all 3 fingers cancelled with Off, got [\{drag_lost_join(events)}]",
+  )
+  debug_assert(view_fingers_extra.is_empty(), "expected view_fingers_extra cleared on interruption")
+  debug_assert(view_held.v is Some(Nowhere), "expected Nowhere after right-click down")
+
+  view_pointer(1, 60.0, 60.0, 0)
+  view_pointer(5, 90.0, 60.0, 0)
+  view_pointer(16, 120.0, 60.0, 3)
+  view_pointer(17, 120.0, 60.0, 3)
+  view_pointer(6, 90.0, 60.0, 0)
+  view_pointer(2, 60.0, 60.0, 0)
+  debug_assert(
+    events == ["M:Down:0", "M:Down:1", "M:Down:2", "M:Off:0", "M:Off:1", "M:Off:2"],
+    "expected no ghost events after multi-finger cancel, got [\{drag_lost_join(events)}]",
+  )
+  debug_assert(view_held.v is Option::None, "expected view_held cleared after release")
+  t.dispose()
+}
+
+test "drag_lost: fresh left press after dropped up cancels old drag before routing new press" {
+  let events : Array[String] = []
+  let btn_clicks = signals::ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(400.0).height(300.0).box(fn(col : view::View) {
+        let _ = col.width(400.0).height(300.0)
+        let _ = col.box(fn(a : view::View) {
+          let _ = a
+          .width(200.0)
+          .height(60.0)
+          .on_drag(fn(ev : view::Drag) { events.push(drag_lost_ev("A", ev)) }, captures=true)
+        })
+        let _ = col.box(fn(b : view::View) {
+          let _ = b
+          .width(200.0)
+          .height(60.0)
+          .on_drag(fn(ev : view::Drag) { events.push(drag_lost_ev("B", ev)) }, captures=true)
+        })
+        let _ = col.box(fn(btn : view::View) {
+          let _ = btn.width(200.0).height(60.0).says(view::said(view::Role::Button, label="Btn")).on_press(fn() { btn_clicks.v = btn_clicks.v + 1 })
+        })
+        let _ = col.box(fn(empty : view::View) {
+          let _ = empty.width(200.0).height(60.0)
+        })
+      })
+    },
+    w=400.0,
+    h=300.0,
+  )
+  t.frame(ms=16.0)
+
+  // Case 1: fresh left press on the same draggable node A.
+  view_pointer(0, 100.0, 30.0, 0)
+  view_pointer(1, 120.0, 30.0, 0)
+  view_pointer(0, 100.0, 30.0, 0)
+  view_pointer(1, 130.0, 30.0, 0)
+  view_pointer(2, 130.0, 30.0, 0)
+  debug_assert(
+    events == ["A:Down:0", "A:Moved:0", "A:Off:0", "A:Down:0", "A:Moved:0", "A:Up:0"],
+    "same node dropped-up: expected Off before new Down, got [\{drag_lost_join(events)}]",
+  )
+
+  // Case 2: fresh left press on a different draggable node B.
+  events.clear()
+  view_pointer(0, 100.0, 30.0, 0)
+  view_pointer(1, 120.0, 30.0, 0)
+  view_pointer(0, 100.0, 90.0, 0)
+  view_pointer(1, 130.0, 90.0, 0)
+  view_pointer(2, 130.0, 90.0, 0)
+  debug_assert(
+    events == ["A:Down:0", "A:Moved:0", "A:Off:0", "B:Down:0", "B:Moved:0", "B:Up:0"],
+    "other drag dropped-up: expected A:Off before B:Down, got [\{drag_lost_join(events)}]",
+  )
+
+  // Case 3: fresh left press on a button.
+  events.clear()
+  btn_clicks.v = 0
+  view_pointer(0, 100.0, 30.0, 0)
+  view_pointer(1, 120.0, 30.0, 0)
+  view_pointer(0, 100.0, 150.0, 0)
+  view_pointer(2, 100.0, 150.0, 0)
+  debug_assert(
+    events == ["A:Down:0", "A:Moved:0", "A:Off:0"],
+    "button dropped-up: expected A:Off, got [\{drag_lost_join(events)}]",
+  )
+  debug_assert(btn_clicks.v == 1, "button dropped-up: expected button press to succeed")
+
+  // Case 4: fresh left press on empty ground.
+  events.clear()
+  view_pointer(0, 100.0, 30.0, 0)
+  view_pointer(1, 120.0, 30.0, 0)
+  view_pointer(0, 100.0, 210.0, 0)
+  view_pointer(2, 100.0, 210.0, 0)
+  debug_assert(
+    events == ["A:Down:0", "A:Moved:0", "A:Off:0"],
+    "nothing dropped-up: expected A:Off, got [\{drag_lost_join(events)}]",
+  )
+  debug_assert(view_held.v is Option::None, "nothing dropped-up: expected view_held cleared")
+  t.dispose()
+}
+
+test "drag_lost: right-click or fresh left press cancels active ViewHeld::Node hold without spurious click" {
+  let btn1_pressed = signals::ref_new(false)
+  let btn2_pressed = signals::ref_new(false)
+  let btn1_clicks = signals::ref_new(0)
+  let btn2_clicks = signals::ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(400.0).height(240.0).box(fn(col : view::View) {
+        let _ = col.width(400.0).height(240.0)
+        col.box(fn(b1 : view::View) {
+          let _ = b1.width(200.0).height(60.0).says(view::said(view::Role::Button, label="B1")).on_press(fn() { btn1_clicks.v = btn1_clicks.v + 1 })
+          b1.reacts(fn() { b1.pressed() }, fn(p) { btn1_pressed.v = p })
+        })
+        col.box(fn(b2 : view::View) {
+          let _ = b2.width(200.0).height(60.0).says(view::said(view::Role::Button, label="B2")).on_press(fn() { btn2_clicks.v = btn2_clicks.v + 1 })
+          b2.reacts(fn() { b2.pressed() }, fn(p) { btn2_pressed.v = p })
+        })
+        let _ = col.box(fn(empty : view::View) {
+          let _ = empty.width(200.0).height(60.0)
+        })
+      })
+    },
+    w=400.0,
+    h=240.0,
+  )
+  t.frame(ms=16.0)
+
+  // Right-click on the held button and on empty ground.
+  for entry in [("same_button", 100.0, 30.0), ("nothing", 100.0, 150.0)] {
+    let (label, rx, ry) = entry
+    btn1_clicks.v = 0
+    view_pointer(0, 100.0, 30.0, 0)
+    debug_assert(view_held.v is Some(ViewHeld::Node(_)), "\{label}: expected ViewHeld::Node")
+    debug_assert(btn1_pressed.v, "\{label}: expected btn1 pressed")
+    view_pointer(0, rx, ry, 2)
+    debug_assert(!btn1_pressed.v, "\{label}: expected btn1 hold cancelled on right-click down")
+    debug_assert(view_held.v is Some(Nowhere), "\{label}: expected Nowhere after right-click down")
+    view_pointer(2, rx, ry, 2)
+    view_pointer(2, 100.0, 30.0, 0)
+    debug_assert(btn1_clicks.v == 0, "\{label}: right-click must not trigger click on btn1")
+    debug_assert(!btn1_pressed.v, "\{label}: expected btn1 unpressed after release")
+    debug_assert(view_held.v is Option::None, "\{label}: expected view_held cleared")
+  }
+
+  // Fresh left press on btn2 while btn1 is held (dropped up).
+  btn1_clicks.v = 0
+  btn2_clicks.v = 0
+  view_pointer(0, 100.0, 30.0, 0)
+  debug_assert(btn1_pressed.v, "expected btn1 pressed before dropped-up press on btn2")
+  view_pointer(0, 100.0, 90.0, 0)
+  debug_assert(!btn1_pressed.v, "expected btn1 hold cancelled before btn2 press")
+  debug_assert(btn2_pressed.v, "expected btn2 pressed")
+  view_pointer(2, 100.0, 90.0, 0)
+  debug_assert(btn1_clicks.v == 0, "btn1 must not fire click after hold lost")
+  debug_assert(btn2_clicks.v == 1, "btn2 must fire click once")
+  t.dispose()
+}
+
+test "drag_lost: existing two-finger drag (kind=0,4,5,6,2) stays unaffected" {
+  let events : Array[String] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(300.0).height(200.0).box(fn(d : view::View) {
+        let _ = d
+        .width(300.0)
+        .height(200.0)
+        .on_drag(fn(ev : view::Drag) { events.push(drag_lost_ev("T", ev)) }, captures=true, fingers=2)
+      })
+    },
+    w=300.0,
+    h=200.0,
+  )
+  t.frame(ms=16.0)
+
+  view_pointer(0, 50.0, 50.0, 0)
+  view_pointer(4, 120.0, 50.0, 0)
+  view_pointer(5, 130.0, 60.0, 0)
+  view_pointer(1, 60.0, 60.0, 0)
+  view_pointer(6, 130.0, 60.0, 0)
+  view_pointer(2, 60.0, 60.0, 0)
+  debug_assert(
+    events == ["T:Down:0", "T:Down:1", "T:Moved:1", "T:Moved:0", "T:Up:1", "T:Up:0"],
+    "expected clean two-finger drag sequence, got [\{drag_lost_join(events)}]",
+  )
+  debug_assert(view_held.v is Option::None, "expected view_held cleared after two-finger drag")
+  debug_assert(view_fingers_extra.is_empty(), "expected view_fingers_extra empty")
+  t.dispose()
+}
+
+test "drag_lost: re-entrant primary press inside Off preserves new drag across outer press and right-up" {
+  let events : Array[String] = []
+  let a_pressed = signals::ref_new(false)
+  let b_pressed = signals::ref_new(false)
+  let reenter = signals::ref_new(false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(400.0).height(200.0).box(fn(col : view::View) {
+        let _ = col.width(400.0).height(200.0)
+        col.box(fn(a : view::View) {
+          let _ = a
+          .width(200.0)
+          .height(60.0)
+          .on_drag(
+            fn(ev : view::Drag) {
+              events.push(drag_lost_ev("A", ev))
+              if ev.kind == view::DragIs::Off && reenter.v {
+                reenter.v = false
+                view_pointer(0, 100.0, 90.0, 0) |> ignore
+              }
+            },
+            captures=true,
+          )
+          a.reacts(fn() { a.pressed() }, fn(p) { a_pressed.v = p })
+        })
+        col.box(fn(b : view::View) {
+          let _ = b
+          .width(200.0)
+          .height(60.0)
+          .on_drag(fn(ev : view::Drag) { events.push(drag_lost_ev("B", ev)) }, captures=true)
+          b.reacts(fn() { b.pressed() }, fn(p) { b_pressed.v = p })
+        })
+      })
+    },
+    w=400.0,
+    h=200.0,
+  )
+  t.frame(ms=16.0)
+
+  // Subcase 1: drag A -> right-click down on A -> A:Off synchronously presses draggable B -> move B -> release B.
+  reenter.v = true
+  view_pointer(0, 100.0, 30.0, 0)
+  view_pointer(0, 100.0, 30.0, 2)
+  debug_assert(view_held.v is Some(Dragging(_)), "direct: expected B Dragging kept after outer right-down")
+  debug_assert(!a_pressed.v && b_pressed.v, "direct: expected A released and B pressed")
+  view_pointer(1, 130.0, 90.0, 0)
+  view_pointer(2, 130.0, 90.0, 0)
+  debug_assert(
+    events == ["A:Down:0", "A:Off:0", "B:Down:0", "B:Moved:0", "B:Up:0"],
+    "direct: expected B Down/Moved/Up once each, got [\{drag_lost_join(events)}]",
+  )
+  debug_assert(!a_pressed.v && !b_pressed.v, "direct: expected both unpressed after B up")
+  debug_assert(view_held.v is Option::None, "direct: expected view_held cleared after B up")
+  debug_assert(
+    match view_tree() {
+      Some(tr) => tr.holder() is Option::None
+      Option::None => false
+    },
+    "direct: expected tree hold cleared after B up",
+  )
+
+  // Subcase 2: same re-entrant handoff, except outer right-up (button=2) arrives BEFORE B's move and primary up.
+  events.clear()
+  reenter.v = true
+  view_pointer(0, 100.0, 30.0, 0)
+  view_pointer(0, 100.0, 30.0, 2)
+  debug_assert(view_held.v is Some(Dragging(_)), "after_right_up: expected B Dragging kept after outer right-down")
+  view_pointer(2, 100.0, 30.0, 2)
+  debug_assert(view_held.v is Some(Dragging(_)), "after_right_up: outer right-up must not end primary drag on B")
+  debug_assert(b_pressed.v, "after_right_up: B must remain pressed after outer right-up")
+  view_pointer(1, 140.0, 90.0, 0)
+  view_pointer(2, 140.0, 90.0, 0)
+  debug_assert(
+    events == ["A:Down:0", "A:Off:0", "B:Down:0", "B:Moved:0", "B:Up:0"],
+    "after_right_up: expected B Down/Moved/Up once each, got [\{drag_lost_join(events)}]",
+  )
+  debug_assert(!a_pressed.v && !b_pressed.v, "after_right_up: expected both unpressed after B up")
+  debug_assert(view_held.v is Option::None, "after_right_up: expected view_held cleared after B up")
+  debug_assert(
+    match view_tree() {
+      Some(tr) => tr.holder() is Option::None
+      Option::None => false
+    },
+    "after_right_up: expected tree hold cleared after B up",
+  )
+  t.dispose()
+}
+
+test "drag_lost: re-entrant primary press on button inside Off preserves ViewHeld::Node across outer right-up" {
+  let events : Array[String] = []
+  let a_pressed = signals::ref_new(false)
+  let btn_pressed = signals::ref_new(false)
+  let btn_clicks = signals::ref_new(0)
+  let reenter = signals::ref_new(false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(400.0).height(200.0).box(fn(col : view::View) {
+        let _ = col.width(400.0).height(200.0)
+        col.box(fn(a : view::View) {
+          let _ = a
+          .width(200.0)
+          .height(60.0)
+          .on_drag(
+            fn(ev : view::Drag) {
+              events.push(drag_lost_ev("A", ev))
+              if ev.kind == view::DragIs::Off && reenter.v {
+                reenter.v = false
+                view_pointer(0, 100.0, 90.0, 0) |> ignore
+              }
+            },
+            captures=true,
+          )
+          a.reacts(fn() { a.pressed() }, fn(p) { a_pressed.v = p })
+        })
+        col.box(fn(btn : view::View) {
+          let _ = btn.width(200.0).height(60.0).says(view::said(view::Role::Button, label="B")).on_press(fn() { btn_clicks.v = btn_clicks.v + 1 })
+          btn.reacts(fn() { btn.pressed() }, fn(p) { btn_pressed.v = p })
+        })
+      })
+    },
+    w=400.0,
+    h=200.0,
+  )
+  t.frame(ms=16.0)
+
+  reenter.v = true
+  view_pointer(0, 100.0, 30.0, 0)
+  view_pointer(0, 100.0, 30.0, 2)
+  debug_assert(view_held.v is Some(ViewHeld::Node(_)), "node_reenter: expected ViewHeld::Node kept after outer right-down")
+  debug_assert(!a_pressed.v && btn_pressed.v, "node_reenter: expected A released and button pressed")
+  debug_assert(btn_clicks.v == 0, "node_reenter: button must not click before release")
+
+  // Outer right-up (button=2) arriving before primary release must not cancel or click the held button.
+  view_pointer(2, 100.0, 30.0, 2)
+  debug_assert(view_held.v is Some(ViewHeld::Node(_)), "node_reenter: outer right-up must not clear ViewHeld::Node")
+  debug_assert(btn_pressed.v, "node_reenter: button must remain pressed after outer right-up")
+  debug_assert(btn_clicks.v == 0, "node_reenter: outer right-up must not trigger click")
+
+  // Primary release completes the button press cleanly once.
+  view_pointer(2, 100.0, 90.0, 0)
+  debug_assert(
+    events == ["A:Down:0", "A:Off:0"],
+    "node_reenter: expected A Down/Off only, got [\{drag_lost_join(events)}]",
+  )
+  debug_assert(btn_clicks.v == 1, "node_reenter: expected button click once after primary release")
+  debug_assert(!a_pressed.v && !btn_pressed.v, "node_reenter: expected both unpressed after primary release")
+  debug_assert(view_held.v is Option::None, "node_reenter: expected view_held cleared after primary release")
+  debug_assert(
+    match view_tree() {
+      Some(tr) => tr.holder() is Option::None
+      Option::None => false
+    },
+    "node_reenter: expected tree hold cleared after primary release",
+  )
+  t.dispose()
+}
