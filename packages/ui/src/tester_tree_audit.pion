@@ -31,7 +31,7 @@ import "view"
 // moved to 00_init_order.pion: unnamed_press_hold
 
 ///|
-/// Max live items allowed in a `View::each` inside a non-virtualized `View::scrolls` before failing at frame end (0 disables).
+/// Max live items beyond what can be visible at once in a `View::each` inside a non-virtualized `View::scrolls` before failing at frame end (0 disables).
 // kept across runs: reset by reset_globals
 // moved to 00_init_order.pion: scroll_each_hold_limit
 
@@ -171,7 +171,7 @@ pub fn Tester::unnamed_press_faults(self : Tester) -> Array[String] {
 }
 
 ///|
-/// Non-virtualized `View::scrolls` containers whose descendant `View::each` renders more than `limit` live items.
+/// Non-virtualized `View::scrolls` containers whose descendant `View::each` keeps more than `limit` extra items beyond what can be visible at once along the scroll axis.
 /// Virtualized lists (`View::scrolls_window`, `View::scrolls_reused`, `View::list_reused`, `View::list_uniform`) are excluded.
 pub fn Tester::scroll_each_faults(self : Tester, limit? : Int) -> Array[String] {
   let limit = limit.unwrap_or(50)
