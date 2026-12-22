@@ -67,7 +67,7 @@
   };
   function makeGlassSlots() {
     return Array.from({ length: GLASS_SLOTS }, () => ({
-      bt: null, bfb: null, bw: 0, bh: 0, bf: 0,
+      bt: null, bfb: null, bw: 0, bh: 0, bf: 0, gamutP3: 0,
       under: null, underN: 0, picked: 0, grab: null, key: null, valid: false, used: 0, lastFrame: 0,
     }));
   }
@@ -5744,7 +5744,11 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (u.u_origin) gl.uniform2f(u.u_origin, lensOx, lensOy);
     if (u.u_scale) gl.uniform1f(u.u_scale, rs);
     if (u.u_blur_layer) gl.uniform1i(u.u_blur_layer, drawingBlurLayer());
-    if (u.u_gamut) gl.uniform1f(u.u_gamut, 0.0);
+    if (u.u_gamut) {
+      const gf0 = surfaceGamutP3 ? 1.0 : 0.0;
+      gl.uniform1f(u.u_gamut, gf0);
+      k.gamutSent = gf0;
+    }
     if (u.u_top) gl.uniform1f(u.u_top, lensPh > 0 ? lensPh : rh - blurBottom());
     if (u.u_map) gl.uniform4fv(u.u_map, gmap);
     if (u.u_uvc) gl.uniform4fv(u.u_uvc, guvc);
@@ -5871,6 +5875,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 1, 1);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    wgpuGamutApplied = false;
+    glGamutApplied = false;
+    surfaceGamutP3 = 0;
+    applyCurrentWinColorGamut();
   }
 
   // ---- glass (packages/ui/src/glass.pion) ----
@@ -6019,7 +6027,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
   function matchesBlur(L, tw, th, sc) {
     const c = blPyCache;
-    if (!c || c.tw !== tw || c.th !== th || c.sc !== sc || c.sigma !== L.sigma ||
+    if (!c || c.gamutP3 !== (surfaceGamutP3 ? 1 : 0) || c.tw !== tw || c.th !== th || c.sc !== sc || c.sigma !== L.sigma ||
         c.w !== L.w || c.h !== L.h ||
         c.blPyW !== blPyW || c.blPyH !== blPyH || !blPy?.[c.k]?.t ||
         c.k !== blurDownsamplePlan(L.sigma * sc, 3, false).k || c.bits.length !== L.bits.length) return false;
@@ -8191,9 +8199,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // copy compared with the frame's where that is (f32), the first difference ending it (as a moved canvas has one in
   // its first moved instance under the glass).
   function slotSame(m, key, start) {
+    const curP3 = surfaceGamutP3 ? 1 : 0;
     for (let i = 0; i < GLASS_SLOTS; i++) {
       const s = glassSlots[i];
-      if (!s.valid || s.underN !== underNowN || s.picked !== underPicked) continue;
+      if (!s.valid || s.gamutP3 !== curP3 || s.underN !== underNowN || s.picked !== underPicked) continue;
       let eq = true;
       for (let j = 0; j < 6; j++) if (s.key[j] !== key[j]) { eq = false; break; }
       if (!eq || !grabSame(s.grab, m)) continue;
@@ -8201,7 +8210,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
     for (let i = 0; i < GLASS_SLOTS; i++) {
       const s = glassSlots[i];
-      if (!s.valid || s.underN !== underNowN || s.picked !== underPicked) continue;
+      if (!s.valid || s.gamutP3 !== curP3 || s.underN !== underNowN || s.picked !== underPicked) continue;
       let eq = true;
       for (let j = 0; j < 6; j++) if (s.key[j] !== key[j]) { eq = false; break; }
       if (!eq) continue;
@@ -8514,6 +8523,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     s.gkind = f32[ga + 5];
     s.key = key;
     s.refs = refs;
+    s.gamutP3 = surfaceGamutP3 ? 1 : 0;
     s.valid = true;
   }
 
@@ -9071,6 +9081,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           progGen++;
           gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         }
+        L.gamutP3 = surfaceGamutP3 ? 1 : 0;
         slotsForget(LAYER_TEX + id);
         slotsInvalidateLayer(LAYER_TEX + id);
         cvOk = false;
@@ -9247,6 +9258,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     gl.bindTexture(gl.TEXTURE_2D, rebind);
     gl.activeTexture(prevActive);
     if (!ok) return 0;
+    L.gamutP3 = surfaceGamutP3 ? 1 : 0;
     slotsForget(LAYER_TEX + (id | 0));
     slotsInvalidateLayer(LAYER_TEX + (id | 0));
     cvOk = false;
@@ -9622,6 +9634,7 @@ void main() {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     progNow = null;
     progGen++;
+    L.gamutP3 = undefined;
     slotsForget(LAYER_TEX + targetLayerId);
     slotsInvalidateLayer(LAYER_TEX + targetLayerId);
     cvOk = false;
@@ -9878,6 +9891,7 @@ void main() {
     }
     progNow = null;
     progGen++;
+    L.gamutP3 = undefined;
     slotsForget(LAYER_TEX + targetLayerId);
     slotsInvalidateLayer(LAYER_TEX + targetLayerId);
     cvOk = false;
@@ -11721,7 +11735,7 @@ void main() {
           }
           if (!postOk) k = 0;
           else if (L.bits && blPy[k]?.t && !webglIsLost()) {
-            blPyCache = { ...L, tw, th, sc, blPyW, blPyH, k, bits: L.bits.slice() };
+            blPyCache = { ...L, tw, th, sc, blPyW, blPyH, k, gamutP3: surfaceGamutP3 ? 1 : 0, bits: L.bits.slice() };
           }
         }
         let parent = bstack.length - 1;
@@ -11764,6 +11778,7 @@ void main() {
         blComp[20] = blComp[21] = blComp[22] = blComp[23] = 0;
         blComp.fill(0, 32, 40);
         useProg(4);
+        setGamutUniform(surfaceGamutP3 ? 1 : 0);
         setImgMips(1);
         gl.activeTexture(gl.TEXTURE1);
         gl.bindTexture(gl.TEXTURE_2D, passthrough ? blTex[depth] : blPy[k].t);
@@ -11882,19 +11897,21 @@ void main() {
             if (cown ? kk !== ck : hasOwnProg(kk)) break;
             ce++;
           }
-          let ct = standTex, cmips = 1;
+          let ct = standTex, cmips = 1, cIm = null;
           if (ctid > STREAM_TEX) {
             const st = texSourceOf(ctid);
             if (!st || !st.tex) { cs = ce; continue; }
             ct = st.tex;
+            cIm = st;
           } else if (ctid > 0) {
             const im = images.get(ctid);
-            if (im && im.tex) { ct = im.tex; cmips = im.mips || 1; }
+            if (im && im.tex) { ct = im.tex; cmips = im.mips || 1; cIm = im; }
             else drewMissing = true;
           }
           gl.activeTexture(gl.TEXTURE1);
           gl.bindTexture(gl.TEXTURE_2D, ct);
           useProg(cown ? ck : MB_KINDS);
+          setGamutUniform(gamutFlagsFor(ctid, cIm));
           setImgMips(cmips);
           drawRun(cs, ce - cs);
           cs = ce;
@@ -12080,7 +12097,15 @@ void main() {
       if (!h && tid > 0 && tid <= STREAM_TEX && !tex) drewMissing = true;
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, tex || standTex);
-      if (!simple) setImgMips(tex && tid > 0 && tid <= STREAM_TEX && im && im.mips ? im.mips : 1);
+      if (!simple) {
+        let texP3Override = undefined;
+        if (!h && !local && tid > 0 && tid <= VIEW_TEX) {
+          const se = wins[winActive] && wins[winActive].texs ? wins[winActive].texs.get(tid) : null;
+          if (se && se.gamutP3 !== undefined) texP3Override = se.gamutP3;
+        }
+        setGamutUniform(h ? (surfaceGamutP3 ? 1 : 0) : gamutFlagsFor(tid, im, texP3Override));
+        setImgMips(tex && tid > 0 && tid <= STREAM_TEX && im && im.mips ? im.mips : 1);
+      }
       if (h) {
         // destination-out: the hole's cover taken out of what is under it (its antialiased edge too)
         gl.enable(gl.BLEND);
@@ -12163,6 +12188,7 @@ void main() {
         }
         gl.bindTexture(gl.TEXTURE_2D, v.tex);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, el);
+        v.gamutP3 = (gl.unpackColorSpace === 'display-p3') ? 1 : 0;
       }
     } catch (err) {
       if (err?.name === 'SecurityError') v.videoDenied = true;
@@ -13372,7 +13398,7 @@ void main() {
             } else {
               Object.assign(im, {
                 state: 1, tex: null, wgpuTex: wt.tex, wgpuView: wt.view, w: tw, h: th, ow: raw.w, oh: raw.h,
-                mips: wt.mips, cpuPixels: px, cpuPixelsOwned: ownedCopy, bytes: srcData, blob: null, maxPx, lostRecoverable: false,
+                mips: wt.mips, gamutP3: 0, cpuPixels: px, cpuPixelsOwned: ownedCopy, bytes: srcData, blob: null, maxPx, lostRecoverable: false,
               });
             }
             if (!isAlive()) return;
@@ -13436,8 +13462,9 @@ void main() {
             } else {
               Object.assign(im, {
                 state: 1, tex, w: tw, h: th, ow: raw.w, oh: raw.h, mips: mipCount(tw, th),
-                bytes: srcData, blob: null, maxPx, lostRecoverable: false,
+                bytes: srcData, blob: null, maxPx, lostRecoverable: false, gamutP3: 0,
               });
+              invalidatePopupImage(id);
             }
           }
         } catch (e) {
@@ -13526,7 +13553,7 @@ void main() {
         } else {
           Object.assign(im, {
             state: 1, tex: null, wgpuTex: wt.tex, wgpuView: wt.view, w: wt.w, h: wt.h, ow, oh,
-            mips: wt.mips, cpuPixels, cpuPixelsOwned: true, blob: storedBlob, maxPx, lostRecoverable: false,
+            mips: wt.mips, gamutP3: wt.gamutP3 ? 1 : 0, cpuPixels, cpuPixelsOwned: true, blob: storedBlob, maxPx, lostRecoverable: false,
           });
         }
         tell(OUTSIDE_IMAGE, id, im.state);
@@ -13549,7 +13576,8 @@ void main() {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       gl.generateMipmap(gl.TEXTURE_2D);
-      Object.assign(im, { state: 1, tex, w: bmp.width, h: bmp.height, ow, oh, mips: mipCount(bmp.width, bmp.height), blob: storedBlob, maxPx });
+      Object.assign(im, { state: 1, tex, w: bmp.width, h: bmp.height, ow, oh, mips: mipCount(bmp.width, bmp.height), gamutP3: (gl.unpackColorSpace === 'display-p3') ? 1 : 0, blob: storedBlob, maxPx });
+      invalidatePopupImage(id);
       bmp.close();
     } catch (e) {
       if (!images.has(id)) return;
@@ -13717,7 +13745,7 @@ void main() {
             const oh = Math.round(res.oh > 0 ? res.oh : (p.sizes[job.page * 2 + 1] || res.h));
             Object.assign(im, {
               state: 1, tex: null, wgpuTex: wt.tex, wgpuView: wt.view, w: res.w, h: res.h, ow, oh,
-              mips: wt.mips, cpuPixels: px, cpuPixelsOwned: true, lostRecoverable: false,
+              mips: wt.mips, gamutP3: 0, cpuPixels: px, cpuPixelsOwned: true, lostRecoverable: false,
             });
             tell(OUTSIDE_IMAGE, job.id, 1);
             H.requestFrame();
@@ -13777,8 +13805,10 @@ void main() {
             ow,
             oh,
             mips: mipCount(res.w, res.h),
+            gamutP3: 0,
             lostRecoverable: false,
           });
+          invalidatePopupImage(job.id);
           tell(OUTSIDE_IMAGE, job.id, 1);
           H.requestFrame();
         },
@@ -14292,6 +14322,7 @@ void main() {
     }
     gl.bindTexture(gl.TEXTURE_2D, s.tex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, s.shown);
+    s.gamutP3 = (gl.unpackColorSpace === 'display-p3') ? 1 : 0;
   }
   H.streamShow = (id, ts) => {
     const s = streams.get(id);
@@ -15904,6 +15935,13 @@ void main() {
     g.bindTexture(g.TEXTURE_2D_ARRAY, tex);
     // Monochrome text glyphs are rasterized in pure black (#000) and sampled only by alpha, so premultiply is a no-op.
     // Only color glyphs (emoji) need UNPACK_PREMULTIPLY_ALPHA_WEBGL enabled during upload.
+    // Atlas color glyphs stay in sRGB (the kind==3 shader converts sRGB->P3 once under P3 surfaces), so temporarily
+    // reset unpackColorSpace to 'srgb' to avoid a double sRGB->P3 conversion when uploading ImageData.
+    const needSrgbUnpack = 'unpackColorSpace' in g && g.unpackColorSpace !== 'srgb';
+    const prevUnpackCs = needSrgbUnpack ? g.unpackColorSpace : null;
+    if (needSrgbUnpack) {
+      try { g.unpackColorSpace = 'srgb'; } catch {}
+    }
     if (premul) g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
     let ok = true;
     try {
@@ -15915,6 +15953,9 @@ void main() {
       // (back as every other upload takes it: left on, it premultiplies the shapes' pieces too, segsUpload's floats
       // each times its four's last, and every icon after the first glyph drawn came out torn)
       if (premul) g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      if (needSrgbUnpack) {
+        try { g.unpackColorSpace = prevUnpackCs; } catch {}
+      }
     }
     return ok;
   };
@@ -17304,6 +17345,190 @@ void main() {
   const mediaLists = new Map();
   const mediaVals = new Map();
   const mediaUnsubs = [];
+  // ---- Display P3 wide-gamut opt-in (default OFF = zero behavioral change) ----
+  let colorGamutRequested = 0;
+  let surfaceGamutP3 = 0;
+  let glGamutApplied = false;
+  let wgpuGamutApplied = false;
+
+  function setGamutUniform(gf) {
+    if (!progCur || !progCur.u || !progCur.u.u_gamut) return;
+    if (progCur.gamutSent !== gf) {
+      gl.uniform1f(progCur.u.u_gamut, gf);
+      progCur.gamutSent = gf;
+    }
+  }
+  function gamutFlagsFor(tid, im, texP3Override) {
+    let gf = surfaceGamutP3 ? 1 : 0;
+    if (tid > 0 && im) {
+      let texP3;
+      if (texP3Override !== undefined) texP3 = texP3Override ? 1 : 0;
+      else if (tid <= LAYER_TEX) texP3 = im.gamutP3 ? 1 : 0;
+      else if (im.gamutP3 !== undefined) texP3 = im.gamutP3 ? 1 : 0;
+      else return gf;
+      if (texP3 && !surfaceGamutP3) gf |= 2;
+      else if (!texP3 && surfaceGamutP3) gf |= 4;
+    }
+    return gf;
+  }
+  function displaySupportsP3(winObj) {
+    const w = winObj || (typeof window !== 'undefined' ? window : null);
+    try {
+      return !!(w && typeof w.matchMedia === 'function' && w.matchMedia('(color-gamut: p3)').matches);
+    } catch {
+      return false;
+    }
+  }
+  function applyCurrentWinColorGamut() {
+    const prevP3 = surfaceGamutP3;
+    const winObj = hostWin || (typeof window !== 'undefined' ? window : null);
+    const want = (colorGamutRequested === 1 && displaySupportsP3(winObj)) ? 1 : 0;
+    if (isWgpuActive() && wgpuWin && wgpuWin.ctx && wgpuState && wgpuState.device && !wgpuState.lost) {
+      if ((want ? !wgpuGamutApplied : wgpuGamutApplied) || surfaceGamutP3 !== want) {
+        const cfg = (cs) => {
+          const c = { device: wgpuState.device, format: wgpuState.surfFmt, alphaMode: 'premultiplied', usage: WGPU_TEX_RENDER };
+          if (cs) c.colorSpace = cs;
+          return c;
+        };
+        let ok = false;
+        if (want) {
+          try { wgpuWin.ctx.configure(cfg('display-p3')); ok = true; }
+          catch { try { wgpuWin.ctx.configure(cfg()); } catch {} }
+        } else {
+          try { wgpuWin.ctx.configure(cfg()); } catch {}
+        }
+        wgpuGamutApplied = ok;
+        surfaceGamutP3 = ok ? 1 : 0;
+        if (surfaceGamutP3 !== prevP3) {
+          slotsInvalidate();
+          wgpuWin.blPyCache = null;
+          wgpuWin.cvOk = false;
+          wgpuWin.swapOk = false;
+          wgpuWin.solidBundle = null;
+          dirtyWhole = true;
+          H.requestFrame();
+        }
+      }
+      return;
+    }
+    if (gl && !(gl.isContextLost && gl.isContextLost())) {
+      if ((want ? !glGamutApplied : glGamutApplied) || surfaceGamutP3 !== want) {
+        let ok = false;
+        if (want) {
+          if ('drawingBufferColorSpace' in gl) {
+            try { gl.drawingBufferColorSpace = 'display-p3'; ok = gl.drawingBufferColorSpace === 'display-p3'; } catch {}
+          }
+          if (ok && 'unpackColorSpace' in gl) {
+            try { gl.unpackColorSpace = 'display-p3'; } catch {}
+          }
+        } else {
+          if ('drawingBufferColorSpace' in gl) { try { gl.drawingBufferColorSpace = 'srgb'; } catch {} }
+          if ('unpackColorSpace' in gl) { try { gl.unpackColorSpace = 'srgb'; } catch {} }
+        }
+        glGamutApplied = !!(want && ok);
+        surfaceGamutP3 = glGamutApplied ? 1 : 0;
+        if (surfaceGamutP3 !== prevP3) {
+          if (winActive !== 0 && wins[winActive] && wins[winActive].texs) {
+            for (const [kt, ke] of wins[winActive].texs) {
+              if (kt > STREAM_TEX && kt <= VIEW_TEX && ke) ke.gen = -1;
+            }
+          }
+          slotsInvalidate();
+          blPyCache = null;
+          cvOk = false;
+          dirtyWhole = true;
+          progGen++;
+          H.requestFrame();
+        }
+      }
+      return;
+    }
+    surfaceGamutP3 = 0;
+  }
+  function applyWebColorGamutAll() {
+    if (!wins[0]) {
+      applyCurrentWinColorGamut();
+      return;
+    }
+    for (let i = 0; i < MB_WINS; i++) {
+      const s = wins[i];
+      if (!s || (i !== 0 && (s.closed || s.closing))) continue;
+      inWin(i, applyCurrentWinColorGamut);
+    }
+  }
+  let mainP3Unsub = null;
+  function bindWinP3Watch(s) {
+    if (!s || s.closed || s.closing || s.p3Unsub || colorGamutRequested !== 1) return;
+    const win = s.win;
+    if (!win || typeof win.matchMedia !== 'function') return;
+    try {
+      const pmq = win.matchMedia('(color-gamut: p3)');
+      if (!pmq) return;
+      const wid = s.wid;
+      const onP3Change = () => {
+        if (colorGamutRequested === 1 && !s.closed && !s.closing) inWin(wid, applyCurrentWinColorGamut);
+      };
+      if (typeof pmq.addEventListener === 'function') {
+        pmq.addEventListener('change', onP3Change);
+        s.p3Unsub = () => { try { pmq.removeEventListener('change', onP3Change); } catch {} };
+      } else if (typeof pmq.addListener === 'function') {
+        pmq.addListener(onP3Change);
+        s.p3Unsub = () => { try { pmq.removeListener(onP3Change); } catch {} };
+      }
+    } catch {}
+  }
+  function unbindWinP3Watch(s) {
+    if (!s || !s.p3Unsub) return;
+    try { s.p3Unsub(); } catch {}
+    s.p3Unsub = null;
+  }
+  function unbindAllP3Watches() {
+    if (mainP3Unsub) {
+      try { mainP3Unsub(); } catch {}
+      mainP3Unsub = null;
+    }
+    for (let i = 1; i < MB_WINS; i++) {
+      if (wins[i]) unbindWinP3Watch(wins[i]);
+    }
+  }
+  function syncP3MediaWatches() {
+    if (colorGamutRequested !== 1) {
+      unbindAllP3Watches();
+      return;
+    }
+    if (!mainP3Unsub && typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      try {
+        const mq = window.matchMedia('(color-gamut: p3)');
+        if (mq) {
+          const onMainP3Change = () => {
+            if (colorGamutRequested !== 1) return;
+            applyWebColorGamutAll();
+          };
+          if (typeof mq.addEventListener === 'function') {
+            mq.addEventListener('change', onMainP3Change);
+            mainP3Unsub = () => { try { mq.removeEventListener('change', onMainP3Change); } catch {} };
+          } else if (typeof mq.addListener === 'function') {
+            mq.addListener(onMainP3Change);
+            mainP3Unsub = () => { try { mq.removeListener(onMainP3Change); } catch {} };
+          }
+        }
+      } catch {}
+    }
+    for (let i = 1; i < MB_WINS; i++) {
+      const s = wins[i];
+      if (s && !s.closed && !s.closing) bindWinP3Watch(s);
+    }
+  }
+  H.setColorGamut = (code) => {
+    const c = code | 0;
+    if (c !== 0 && c !== 1) return false;
+    colorGamutRequested = c;
+    syncP3MediaWatches();
+    applyWebColorGamutAll();
+    return true;
+  };
+  H.surfaceGamut = () => surfaceGamutP3 ? 1 : 0;
+
   const mediaList = (q) => {
     if (typeof window === 'undefined' || !window.matchMedia) return null;
     let mq = mediaLists.get(q);
@@ -17333,6 +17558,11 @@ void main() {
     mediaUnsubs.length = 0;
     mediaLists.clear();
     mediaVals.clear();
+    unbindAllP3Watches();
+    colorGamutRequested = 0;
+    surfaceGamutP3 = 0;
+    glGamutApplied = false;
+    wgpuGamutApplied = false;
   };
   H.mediaMatches = (q) => {
     if (mediaVals.has(q)) return mediaVals.get(q);
@@ -17398,6 +17628,8 @@ void main() {
         if (i === winActive || !s || s.closed || !s.gl || s.gl.isContextLost()) continue;
         if (s.atlasTex) s.gl.deleteTexture(s.atlasTex);
         s.atlasTex = atlasMake(s.gl, 1);
+        s.cvOk = false;
+        s.blPyCache = null;
       }
     }
     setupGL();
@@ -17420,6 +17652,7 @@ void main() {
       im.gen = (im.gen || 0) + 1;
       Object.assign(im, { state: 0, tex: null, lostRecoverable: false });
       told.delete(OUTSIDE_IMAGE + ':' + id);
+      invalidatePopupImage(id);
       if (im.pdf) {
         enqueuePdfPage(id, im);
       } else {
@@ -18640,6 +18873,9 @@ void main() {
       isRedundantClearRect,
       isSimpleRect,
       isWgpuActive,
+      applyCurrentWinColorGamut,
+      colorGamutRequested: () => colorGamutRequested === 1,
+      surfaceGamutP3: () => surfaceGamutP3 === 1,
       layers,
       liquidKindFor,
       mbBands,
@@ -18939,6 +19175,7 @@ void main() {
     activeBackendKind = 'webgl2';
     backendFallbackReason = reason;
     markBackendReady('webgl2', reason);
+    applyCurrentWinColorGamut();
 
     if (replaceCanvas && typeof rebindCanvasEl === 'function') {
       rebindCanvasEl(canvas);
@@ -18977,7 +19214,7 @@ void main() {
             }
             Object.assign(im, {
               state: 1, tex, wgpuTex: null, wgpuView: null, cpuPixels: null, cpuPixelsOwned: false,
-              mips: mipCount(im.w, im.h), lostRecoverable: false,
+              mips: mipCount(im.w, im.h), gamutP3: 0, lostRecoverable: false,
             });
             continue;
           }
@@ -19241,6 +19478,8 @@ void main() {
       wgpuWin = { ctx, cv: null, cv2: null, cvOk: false, swapOk: false, swapW: 0, swapH: 0, validatedW: 0, validatedH: 0, firstValidated: false, blPyCache: null };
       if (wins[0]) wins[0].wgpuWin = wgpuWin;
       renderBackend = backend;
+      wgpuGamutApplied = false;
+      surfaceGamutP3 = 0;
 
       if (device.lost && typeof device.lost.then === 'function') {
         device.lost.then((info) => {
@@ -19251,6 +19490,7 @@ void main() {
       }
 
       markBackendReady('webgpu', null);
+      applyCurrentWinColorGamut();
       dispatchHostEvent('invar:backend', { backend: 'webgpu', fallbackReason: null, gen: deviceGen });
       for (const s of streams.values()) {
         if (s.shown && !s.wgpuTex) uploadStream(s);
@@ -19388,7 +19628,7 @@ void main() {
       lv, lvW, lvH, bdTex, lensLv, lensW, lensH, lensOx, lensOy, lensVpW, lensVpH, lensPh, blTex, blFb, blW, blH, blPy, blPyW, blPyH, blPyCache, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, adStreamsSeen, adSameAgain, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cv2, cvOk, ufVpW, ufVpH, target, dirty, dirtyWhole, dirtyTold, shiftHas, shiftCx, shiftCy, shiftCw, shiftCh, shiftDxPx, shiftDyPx, missing, drewMissing, cutOn, glassLightAngle,
       uploadedFor, imeActive, composing, compHasData, imeX, imeY, imeH, imePendingPos, taHad, imeKind, viewLayer,
-      under, coverBoxes, takePresses, doc, hostWin, glassIdle, wgpuWin, canvasAbort, rebindCanvasEl, activePointers,
+      under, coverBoxes, takePresses, doc, hostWin, glassIdle, wgpuWin, canvasAbort, rebindCanvasEl, activePointers, surfaceGamutP3, glGamutApplied, wgpuGamutApplied,
     });
   }
   function winLoad(s) {
@@ -19399,7 +19639,7 @@ void main() {
       lv, lvW, lvH, bdTex, lensLv, lensW, lensH, lensOx, lensOy, lensVpW, lensVpH, lensPh, blTex, blFb, blW, blH, blPy, blPyW, blPyH, blPyCache, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, adStreamsSeen, adSameAgain, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cv2, cvOk, ufVpW, ufVpH, target, dirty, dirtyWhole, dirtyTold, shiftHas, shiftCx, shiftCy, shiftCw, shiftCh, shiftDxPx, shiftDyPx, missing, drewMissing, cutOn, glassLightAngle,
       uploadedFor, imeActive, composing, compHasData, imeX, imeY, imeH, imePendingPos, taHad, imeKind, viewLayer,
-      under, coverBoxes, takePresses, doc, hostWin, glassIdle, wgpuWin, canvasAbort, rebindCanvasEl, activePointers,
+      under, coverBoxes, takePresses, doc, hostWin, glassIdle, wgpuWin, canvasAbort, rebindCanvasEl, activePointers, surfaceGamutP3, glGamutApplied, wgpuGamutApplied,
     } = s);
   }
   // window `wid` put in place; false where it is gone (nothing of it is handled)
@@ -19475,10 +19715,12 @@ void main() {
       gl.bindTexture(gl.TEXTURE_2D, e.tex);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, im.shown);
       e.gen = gen;
+      e.gamutP3 = (gl.unpackColorSpace === 'display-p3') ? 1 : 0;
       return e.tex;
     }
     if (e) return e.tex || null;
     if (gl.isContextLost && gl.isContextLost()) return null;
+    const srcGamutP3 = tid <= STREAM_TEX ? (im.gamutP3 ? 1 : 0) : im.gamutP3;
     const px = texPixels(wins[0].gl, im.tex, im.w, im.h);
     if (!px) return null;
     const sMax = glMaxTex(gl);
@@ -19489,7 +19731,7 @@ void main() {
       upH = Math.max(1, Math.min(sMax, Math.round(im.h * k)));
       const targetGl = gl;
       const srcTex = im.tex;
-      const myEntry = { tex: null, pending: true, gen: (s.texGen = (s.texGen || 0) + 1) };
+      const myEntry = { tex: null, pending: true, gen: (s.texGen = (s.texGen || 0) + 1), gamutP3: srcGamutP3 };
       s.texs.set(tid, myEntry);
       const isAlive = () => !s.closed && s.texs.get(tid) === myEntry && texSourceOf(tid) === im && im.tex === srcTex;
       downscaleRawPremulAsync(px, im.w, im.h, upW, upH, isAlive).then((scaled) => {
@@ -19555,8 +19797,50 @@ void main() {
       gl.deleteTexture(tex);
       return null;
     }
-    s.texs.set(tid, { tex, gen: 0 });
+    s.texs.set(tid, { tex, gen: 0, gamutP3: srcGamutP3 });
     return tex;
+  }
+  function invalidatePopupImage(tid) {
+    if (!winsOpen) return;
+    const target = Math.fround(tid);
+    const hit = [];
+    for (let i = 1; i < MB_WINS; i++) {
+      const ps = wins[i];
+      if (!ps || ps.closed || ps.closing) continue;
+      let affected = !!(ps.texs && ps.texs.has(tid));
+      if (!affected) {
+        const gs = (i === winActive) ? glassSlots : ps.glassSlots;
+        if (gs) {
+          for (let j = 0; j < gs.length; j++) {
+            if (slotUsesTid(gs[j], target)) { affected = true; break; }
+          }
+        }
+      }
+      if (!affected) {
+        const ww = (i === winActive) ? wgpuWin : ps.wgpuWin;
+        if (ww && ww.glassSlots) {
+          for (let j = 0; j < ww.glassSlots.length; j++) {
+            if (slotUsesTid(ww.glassSlots[j], target)) { affected = true; break; }
+          }
+        }
+      }
+      if (affected) hit.push(i);
+    }
+    slotsForget(tid);
+    slotsInvalidateLayer(tid);
+    for (let k = 0; k < hit.length; k++) {
+      const i = hit[k];
+      if (i === winActive) {
+        cvOk = false;
+        blPyCache = null;
+        if (wgpuWin) wgpuWin.blPyCache = null;
+      } else {
+        const ps = wins[i];
+        ps.cvOk = false;
+        ps.blPyCache = null;
+        if (ps.wgpuWin) ps.wgpuWin.blPyCache = null;
+      }
+    }
   }
   // a picture or stream let go: each window's texture of it too
   function slotsForget(tid) {
@@ -19603,6 +19887,7 @@ void main() {
     s.canvasAbort = null;
     try { if (s.sizeObserver) s.sizeObserver.disconnect(); } catch (e) { /* gone already */ }
     s.sizeObserver = null;
+    unbindWinP3Watch(s);
     if (s.wgpuWin) { destroyWgpuWin(s.wgpuWin); s.wgpuWin = null; }
     for (const e of s.texs.values()) { if (e.tex) { try { s.gl.deleteTexture(e.tex); } catch (err) { /* its context gone */ } } }
     s.texs.clear();
@@ -19798,6 +20083,7 @@ void main() {
       uploadedFor: -1, imeActive: false, composing: false, compHasData: false, imeX: 0, imeY: 0, imeH: 20, imePendingPos: null, taHad: '',
       imeKind: 0, viewLayer: null, under: null, coverBoxes: [], takePresses: null, doc: cdoc, hostWin: child,
       glassIdle: 0, wgpuWin: null, canvasAbort: null, rebindCanvasEl: null, activePointers: new Map(),
+      surfaceGamutP3: 0, glGamutApplied: false, wgpuGamutApplied: false,
     };
     wins[wid] = s;
     winsOpen++;
@@ -19841,6 +20127,7 @@ void main() {
     win.addEventListener('focus', told);
     win.addEventListener('blur', told);
     try { s.doc.addEventListener('visibilitychange', told); } catch (e) { /* gone already */ }
+    if (colorGamutRequested === 1) bindWinP3Watch(s);
     win.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229 && !e.defaultPrevented) {
         escKept = e;

@@ -1700,6 +1700,20 @@ export function attachHostBridge(rt, perfHooks = {}) {
       }
       return 0;
     },
+    mb_web_set_color_gamut(code) {
+      const H = host();
+      if (H && typeof H.setColorGamut === "function") {
+        return H.setColorGamut(code | 0) ? 1 : 0;
+      }
+      return (code | 0) === 0 ? 1 : 0;
+    },
+    mb_web_surface_gamut() {
+      const H = host();
+      if (H && typeof H.surfaceGamut === "function") {
+        return H.surfaceGamut() | 0;
+      }
+      return 0;
+    },
     mb_web_font_scale() {
       if (typeof window === "undefined" || typeof document === "undefined" || !document.documentElement) return 1.0;
       try {

@@ -209,6 +209,8 @@ extern "C" fn mb_web_set_badge(n : Int) -> Unit = "mb_web_set_badge"
 extern "C" fn mb_web_full_screen() -> Int = "mb_web_full_screen"
 extern "C" fn mb_web_set_full_screen(on : Int) -> Unit = "mb_web_set_full_screen"
 extern "C" fn mb_web_window_inset() -> Int = "mb_web_window_inset"
+extern "C" fn mb_web_set_color_gamut(code : Int) -> Int = "mb_web_set_color_gamut"
+extern "C" fn mb_web_surface_gamut() -> Int = "mb_web_surface_gamut"
 extern "C" fn mb_web_font_scale() -> Double = "mb_web_font_scale"
 extern "C" fn mb_web_a11y_on() -> Int = "mb_web_a11y_on"
 extern "C" fn mb_web_a11y_tree(s : Ptr, s_len : Int64) -> Unit = "mb_web_a11y_tree"
@@ -654,6 +656,8 @@ pub fn web_host() -> hostapi::Host {
     mb_web_window_set_title(wid, str_data_ptr(title), title.length().to_int64())
   }
   h.window_inset = fn() -> Bool { mb_web_window_inset() != 0 }
+  h.set_color_gamut = Some(fn(code : Int) -> Bool { mb_web_set_color_gamut(code) != 0 })
+  h.surface_gamut = Some(fn() -> Int { mb_web_surface_gamut() })
   // (no window buttons of the system's in a page: nothing to move, whichever window)
   h.window_buttons_down_for = fn(_wid : Int, _by : Double, _ms : Double) -> Unit { () }
   h.full_screen = fn() -> Bool { mb_web_full_screen() != 0 }
