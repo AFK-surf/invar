@@ -536,6 +536,10 @@ fn KeyedList::index_of[K : Eq, V](self : KeyedList[K, V], k : K) -> Int {
   -1
 }
 
+/// Insert or update `k`. On an equal update with a distinct reference, refresh
+/// `vals` silently without notifying subscribers (matching `Signal::set_at`
+/// refreshing `pending`). Always evaluate `self.same` before checking
+/// `physical_equal` so custom `same` predicates keep forced-update semantics.
 pub fn KeyedList::put[K : Eq, V](
   self : KeyedList[K, V],
   k : K,
@@ -544,11 +548,13 @@ pub fn KeyedList::put[K : Eq, V](
 ) -> Unit {
   match self.vals.get(k) {
     Some(was) => {
-      if (self.same)(was, v) {
-        return
+      let same = (self.same)(was, v)
+      if !physical_equal(was, v) {
+        self.vals.set(k, v)
       }
-      self.vals.set(k, v)
-      self.tell(k)
+      if !same {
+        self.tell(k)
+      }
     }
     None => {
       start_batch()
@@ -579,6 +585,9 @@ pub fn KeyedList::put[K : Eq, V](
 }
 
 /// Apply updates in input order and insert new keys before the anchor in one batch.
+/// Equal updates with a distinct reference silently refresh `vals` without notifying
+/// subscribers (matching `Signal::set_at` refreshing `pending`), while always
+/// evaluating `self.same` first so custom `same` predicates keep forced-update semantics.
 pub fn KeyedList::put_many[K : Eq, V](
   self : KeyedList[K, V],
   items : Array[(K, V)],
@@ -593,8 +602,11 @@ pub fn KeyedList::put_many[K : Eq, V](
     let (k, v) = item
     match self.vals.get(k) {
       Some(was) => {
-        if !(self.same)(was, v) {
+        let same = (self.same)(was, v)
+        if !physical_equal(was, v) {
           self.vals.set(k, v)
+        }
+        if !same {
           self.tell(k)
         }
       }
@@ -706,6 +718,10 @@ pub fn KeyedList::move_before[K : Eq, V](
   self.ordered(next_order)
 }
 
+/// Replace the list order and entries in one batch. Existing keys with an equal
+/// new value and distinct reference silently refresh `vals` without notifying
+/// subscribers (matching `Signal::set_at` refreshing `pending`), while always
+/// evaluating `self.same` first so custom `same` predicates keep forced-update semantics.
 pub fn KeyedList::reset[K : Eq, V](
   self : KeyedList[K, V],
   keys : Array[K],
@@ -727,8 +743,11 @@ pub fn KeyedList::reset[K : Eq, V](
         match self.vals.get(k) {
           Some(was) => {
             kept_old += 1
-            if !(self.same)(was, v) {
+            let same = (self.same)(was, v)
+            if !physical_equal(was, v) {
               self.vals.set(k, v)
+            }
+            if !same {
               self.tell(k)
             }
           }

@@ -1,0 +1,231 @@
+import "collections"
+
+struct PtrRow {
+  id : Int
+  label : String
+}
+
+pub impl Eq for PtrRow {
+  fn equal(self : PtrRow, other : PtrRow) -> Bool {
+    self.id == other.id && self.label == other.label
+  }
+}
+
+fn ptr_check(ok : Bool, label : String) -> Unit {
+  if !ok {
+    panic(label)
+  }
+}
+
+fn ptr_unwrap(opt : Option[PtrRow], label : String) -> PtrRow {
+  match opt {
+    Some(v) => v
+    None => {
+      panic(label)
+      PtrRow::{ id: -1, label: "" }
+    }
+  }
+}
+
+test "KeyedList put silently refreshes equal pointer" {
+  let v0 = PtrRow::{ id: 1, label: "alpha" }
+  let v1 = PtrRow::{ id: 1, label: "alpha" }
+  let v2 = PtrRow::{ id: 1, label: "beta" }
+  ptr_check(v0 == v1 && !physical_equal(v0, v1), "distinct equal allocations required")
+
+  let put_list : KeyedList[Int, PtrRow] = keyed_list(same=same_value)
+  put_list.put(1, v0)
+  let put_val_runs = [0]
+  let put_key_runs = [0]
+  let put_last : Array[PtrRow] = []
+  let stop_pv = effect(fn() -> Unit {
+    put_last.push(ptr_unwrap(put_list.get(1), "put get initial"))
+    put_val_runs[0] += 1
+  })
+  let stop_pk = effect(fn() -> Unit {
+    let _ = put_list.keys()
+    put_key_runs[0] += 1
+  })
+  ptr_check(physical_equal(put_last[0], v0), "put initial pointer")
+
+  put_list.put(1, v1)
+  let put_peeked = ptr_unwrap(put_list.peek(1), "put peek after equal update")
+  let put_got = ptr_unwrap(untracked(fn() -> Option[PtrRow] { put_list.get(1) }), "put get after equal update")
+  ptr_check(physical_equal(put_peeked, v1) && !physical_equal(put_peeked, v0), "put peek refreshes pointer")
+  ptr_check(physical_equal(put_got, v1) && !physical_equal(put_got, v0), "put get refreshes pointer")
+  ptr_check(put_val_runs[0] == 1 && put_key_runs[0] == 1, "put equal refresh emits 0 notifications")
+
+  put_list.put(1, v2)
+  let put_after_change = ptr_unwrap(put_list.peek(1), "put peek after change")
+  ptr_check(physical_equal(put_after_change, v2), "put change stores new pointer")
+  ptr_check(put_val_runs[0] == 2 && put_key_runs[0] == 1, "put change notifies only value subscriber")
+  stop_pv()
+  stop_pk()
+}
+
+test "KeyedList put_many silently refreshes equal pointer" {
+  let m0 = PtrRow::{ id: 1, label: "alpha" }
+  let m1 = PtrRow::{ id: 1, label: "alpha" }
+  let m2 = PtrRow::{ id: 1, label: "beta" }
+  ptr_check(m0 == m1 && !physical_equal(m0, m1), "put_many distinct equal allocations")
+
+  let many_list : KeyedList[Int, PtrRow] = keyed_list(same=same_value)
+  many_list.put(1, m0)
+  let many_val_runs = [0]
+  let many_key_runs = [0]
+  let stop_mv = effect(fn() -> Unit {
+    let _ = many_list.get(1)
+    many_val_runs[0] += 1
+  })
+  let stop_mk = effect(fn() -> Unit {
+    let _ = many_list.keys()
+    many_key_runs[0] += 1
+  })
+
+  many_list.put_many([(1, m1)])
+  let many_peeked = ptr_unwrap(many_list.peek(1), "put_many peek after equal update")
+  let many_got = ptr_unwrap(untracked(fn() -> Option[PtrRow] { many_list.get(1) }), "put_many get after equal update")
+  ptr_check(physical_equal(many_peeked, m1) && !physical_equal(many_peeked, m0), "put_many peek refreshes pointer")
+  ptr_check(physical_equal(many_got, m1) && !physical_equal(many_got, m0), "put_many get refreshes pointer")
+  ptr_check(many_val_runs[0] == 1 && many_key_runs[0] == 1, "put_many equal refresh emits 0 notifications")
+
+  many_list.put_many([(1, m2)])
+  ptr_check(physical_equal(ptr_unwrap(many_list.peek(1), "put_many peek change"), m2), "put_many change stores new pointer")
+  ptr_check(many_val_runs[0] == 2 && many_key_runs[0] == 1, "put_many change notifies only value subscriber")
+  stop_mv()
+  stop_mk()
+}
+
+test "KeyedList reset silently refreshes equal pointer" {
+  let r0 = PtrRow::{ id: 1, label: "alpha" }
+  let r1 = PtrRow::{ id: 1, label: "alpha" }
+  let s0 = PtrRow::{ id: 2, label: "one" }
+  let s1 = PtrRow::{ id: 2, label: "two" }
+  ptr_check(r0 == r1 && !physical_equal(r0, r1), "reset distinct equal allocations")
+
+  let reset_list : KeyedList[Int, PtrRow] = keyed_list(same=same_value)
+  let init_vals : collections::OrderedMap[Int, PtrRow] = collections::ordered_map_new()
+  init_vals.set(1, r0)
+  init_vals.set(2, s0)
+  reset_list.reset([1, 2], init_vals)
+
+  let reset_v1_runs = [0]
+  let reset_v2_runs = [0]
+  let reset_key_runs = [0]
+  let stop_rv1 = effect(fn() -> Unit {
+    let _ = reset_list.get(1)
+    reset_v1_runs[0] += 1
+  })
+  let stop_rv2 = effect(fn() -> Unit {
+    let _ = reset_list.get(2)
+    reset_v2_runs[0] += 1
+  })
+  let stop_rk = effect(fn() -> Unit {
+    let _ = reset_list.keys()
+    reset_key_runs[0] += 1
+  })
+
+  let next_vals : collections::OrderedMap[Int, PtrRow] = collections::ordered_map_new()
+  next_vals.set(1, r1)
+  next_vals.set(2, s0)
+  reset_list.reset([1, 2], next_vals)
+  let reset_peeked = ptr_unwrap(reset_list.peek(1), "reset peek after equal update")
+  let reset_got = ptr_unwrap(untracked(fn() -> Option[PtrRow] { reset_list.get(1) }), "reset get after equal update")
+  ptr_check(physical_equal(reset_peeked, r1) && !physical_equal(reset_peeked, r0), "reset peek refreshes pointer")
+  ptr_check(physical_equal(reset_got, r1) && !physical_equal(reset_got, r0), "reset get refreshes pointer")
+  ptr_check(reset_v1_runs[0] == 1 && reset_v2_runs[0] == 1 && reset_key_runs[0] == 1, "reset equal refresh emits 0 notifications")
+
+  let r2 = PtrRow::{ id: 1, label: "alpha" }
+  let mixed_vals : collections::OrderedMap[Int, PtrRow] = collections::ordered_map_new()
+  mixed_vals.set(1, r2)
+  mixed_vals.set(2, s1)
+  reset_list.reset([1, 2], mixed_vals)
+  ptr_check(physical_equal(ptr_unwrap(reset_list.peek(1), "reset mixed peek 1"), r2), "reset mixed refreshes equal key 1")
+  ptr_check(physical_equal(ptr_unwrap(reset_list.peek(2), "reset mixed peek 2"), s1), "reset mixed updates key 2")
+  ptr_check(reset_v1_runs[0] == 1 && reset_v2_runs[0] == 2 && reset_key_runs[0] == 1, "reset mixed notifies only changed key 2")
+  stop_rv1()
+  stop_rv2()
+  stop_rk()
+}
+
+test "KeyedList custom same=false still notifies on physically equal references" {
+  let v = PtrRow::{ id: 7, label: "same-ref" }
+  let same_calls = [0]
+  let list : KeyedList[Int, PtrRow] = keyed_list(same=fn(_a : PtrRow, _b : PtrRow) -> Bool {
+    same_calls[0] += 1
+    false
+  })
+  list.put(1, v)
+  let val_runs = [0]
+  let key_runs = [0]
+  let stop_v = effect(fn() -> Unit {
+    let _ = list.get(1)
+    val_runs[0] += 1
+  })
+  let stop_k = effect(fn() -> Unit {
+    let _ = list.keys()
+    key_runs[0] += 1
+  })
+
+  list.put(1, v)
+  ptr_check(val_runs[0] == 2 && key_runs[0] == 1 && same_calls[0] == 1, "put evaluates same and notifies on same ref")
+  ptr_check(physical_equal(ptr_unwrap(list.peek(1), "put same ref peek"), v), "put keeps same ref")
+
+  list.put_many([(1, v)])
+  ptr_check(val_runs[0] == 3 && key_runs[0] == 1 && same_calls[0] == 2, "put_many evaluates same and notifies on same ref")
+  ptr_check(physical_equal(ptr_unwrap(list.peek(1), "put_many same ref peek"), v), "put_many keeps same ref")
+
+  let vals : collections::OrderedMap[Int, PtrRow] = collections::ordered_map_new()
+  vals.set(1, v)
+  list.reset([1], vals)
+  ptr_check(val_runs[0] == 4 && key_runs[0] == 1 && same_calls[0] == 3, "reset evaluates same and notifies on same ref")
+  ptr_check(physical_equal(ptr_unwrap(list.peek(1), "reset same ref peek"), v), "reset keeps same ref")
+
+  stop_v()
+  stop_k()
+}
+
+test "KeyedList put_many with repeated equal objects keeps last pointer like batched put" {
+  let v0 = PtrRow::{ id: 3, label: "row" }
+  let v1 = PtrRow::{ id: 3, label: "row" }
+  let v2 = PtrRow::{ id: 3, label: "row" }
+  ptr_check(v0 == v1 && v1 == v2, "all rows structurally equal")
+  ptr_check(!physical_equal(v0, v1) && !physical_equal(v1, v2) && !physical_equal(v0, v2), "all rows distinct allocations")
+
+  let bulk_list : KeyedList[Int, PtrRow] = keyed_list(same=same_value)
+  let seq_list : KeyedList[Int, PtrRow] = keyed_list(same=same_value)
+  bulk_list.put(1, v0)
+  seq_list.put(1, v0)
+
+  let bulk_val_runs = [0]
+  let bulk_key_runs = [0]
+  let seq_val_runs = [0]
+  let seq_key_runs = [0]
+  let stop_bv = effect(fn() -> Unit { let _ = bulk_list.get(1); bulk_val_runs[0] += 1 })
+  let stop_bk = effect(fn() -> Unit { let _ = bulk_list.keys(); bulk_key_runs[0] += 1 })
+  let stop_sv = effect(fn() -> Unit { let _ = seq_list.get(1); seq_val_runs[0] += 1 })
+  let stop_sk = effect(fn() -> Unit { let _ = seq_list.keys(); seq_key_runs[0] += 1 })
+
+  bulk_list.put_many([(1, v1), (1, v2)])
+  batch(fn() -> Unit {
+    seq_list.put(1, v1)
+    seq_list.put(1, v2)
+  })
+
+  let bulk_peeked = ptr_unwrap(bulk_list.peek(1), "bulk peek last equal")
+  let seq_peeked = ptr_unwrap(seq_list.peek(1), "seq peek last equal")
+  let bulk_got = ptr_unwrap(untracked(fn() -> Option[PtrRow] { bulk_list.get(1) }), "bulk get last equal")
+  let seq_got = ptr_unwrap(untracked(fn() -> Option[PtrRow] { seq_list.get(1) }), "seq get last equal")
+
+  ptr_check(physical_equal(bulk_peeked, v2) && !physical_equal(bulk_peeked, v1) && !physical_equal(bulk_peeked, v0), "bulk peek points to v2")
+  ptr_check(physical_equal(seq_peeked, v2) && !physical_equal(seq_peeked, v1) && !physical_equal(seq_peeked, v0), "seq peek points to v2")
+  ptr_check(physical_equal(bulk_got, v2) && physical_equal(seq_got, v2), "bulk and seq get both point to v2")
+  ptr_check(bulk_val_runs[0] == 1 && bulk_key_runs[0] == 1, "bulk repeated equal emits 0 notifications")
+  ptr_check(seq_val_runs[0] == 1 && seq_key_runs[0] == 1, "seq repeated equal emits 0 notifications")
+  ptr_check(bulk_list.keys() == seq_list.keys() && bulk_list.keys() == [1], "keys unchanged and match")
+
+  stop_bv()
+  stop_bk()
+  stop_sv()
+  stop_sk()
+}
