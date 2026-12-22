@@ -206,9 +206,14 @@ pub fn Tree::is_section_sticky_scroll(self : Tree, id : NodeId) -> Bool {
 /// Whether node `id` itself is held at a top (View::sticky, said Some) or is a currently displaced section sticky node
 /// (View::sticky_section with `dy != 0`): where it is drawn down what holds it is the hold's (sizes_steady's).
 pub fn Tree::is_sticky(self : Tree, id : NodeId) -> Bool {
-  match collections::ordered_map_get_mapkey(self.stickies, id.at) {
-    Some((g, _)) if g == id.gen => return true
-    _ => ()
+  if !self.stickies.is_empty() {
+    match collections::ordered_map_get_mapkey(self.stickies, id.at) {
+      Some((g, _)) if g == id.gen => return true
+      _ => ()
+    }
+  }
+  if self.section_stickies.is_empty() {
+    return false
   }
   match collections::ordered_map_get_mapkey(self.section_stickies, id.at) {
     Some(g) => g == id.gen && self.section_sticky_dy(id.at) != 0.0

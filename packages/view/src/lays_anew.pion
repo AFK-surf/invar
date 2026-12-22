@@ -26,6 +26,6 @@ pub fn View::lays_anew(self : View, into w : Live[Double], loc~ : String = "") -
 ///|
 /// The width node `at` says what it holds is laid out at (View::lays_anew), if it says one and lives.
 pub fn Tree::laid_said_of(self : Tree, at : Int) -> Option[Double] {
-  guard at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() else { return Option::None }
+  guard !self.laid_said.is_empty() && at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() else { return Option::None }
   collections::ordered_map_get_mapkey(self.laid_said, at)
 }

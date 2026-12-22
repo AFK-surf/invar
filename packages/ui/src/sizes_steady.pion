@@ -81,10 +81,18 @@ struct SizesScratch {
   mut cnt_keys : FixedArray[Int]
   mut cnt_vals : FixedArray[Int]
   mut cnt_gen : FixedArray[Int]
+  mut ans_cap : Int
+  mut ans_epoch : Int
+  mut ans_keys : FixedArray[Int]
+  mut ans_vals : FixedArray[Int]
+  mut ans_ep : FixedArray[Int]
+  mut ans_root_ep : FixedArray[Int]
+  mut ans_tid : Array[Int]
   order : Array[Int]
   up : Array[Int]
   gone : Array[Int]
   rehead : Array[(Int, SizesSeen)]
+  seen_pool : Array[SizesSeen]
   puts_now : collections::OrderedMap[Int, (Double, Double)]
   laids_now : collections::OrderedMap[Int, Double]
 }
@@ -130,12 +138,131 @@ fn SizesScratch::new() -> SizesScratch {
     cnt_keys: FixedArray::make(0, 0),
     cnt_vals: FixedArray::make(0, 0),
     cnt_gen: FixedArray::make(0, 0),
+    ans_cap: 0,
+    ans_epoch: 0,
+    ans_keys: FixedArray::make(0, 0),
+    ans_vals: FixedArray::make(0, 0),
+    ans_ep: FixedArray::make(0, 0),
+    ans_root_ep: FixedArray::make(0, 0),
+    ans_tid: [],
     order: [],
     up: [],
     gone: [],
     rehead: [],
+    seen_pool: [],
     puts_now: collections::ordered_map_new(),
     laids_now: collections::ordered_map_new(),
+  }
+}
+
+///|
+fn SizesScratch::ans_reset(self : SizesScratch, k : Int) -> Unit {
+  let mut cap = 64
+  let need = k * 2 + 8
+  while cap < need {
+    cap = cap * 2
+  }
+  if self.ans_cap < cap {
+    self.ans_cap = cap
+    self.ans_keys = FixedArray::make(cap, 0)
+    self.ans_vals = FixedArray::make(cap, 0)
+    self.ans_ep = FixedArray::make(cap, 0)
+  }
+  self.ans_epoch = self.ans_epoch + 1
+  if self.ans_epoch <= 0 {
+    for i in 0..<self.ans_cap {
+      self.ans_ep[i] = 0
+    }
+    for i in 0..<self.ans_root_ep.length() {
+      self.ans_root_ep[i] = 0
+    }
+    self.ans_epoch = 1
+  }
+  if self.ans_root_ep.length() < k {
+    let n = if k > self.ans_root_ep.length() * 2 { k } else { self.ans_root_ep.length() * 2 }
+    self.ans_root_ep = FixedArray::make(n, 0)
+  }
+}
+
+///|
+fn SizesScratch::ans_set_first(self : SizesScratch, id : Int, idx : Int) -> Unit {
+  let mask = self.ans_cap - 1
+  let ep = self.ans_epoch
+  let keys = self.ans_keys
+  let vals = self.ans_vals
+  let gep = self.ans_ep
+  let mut slot = ((id ^ (id >> 16)) * 0x45d9f3b) & mask
+  while true {
+    if gep[slot] != ep {
+      gep[slot] = ep
+      keys[slot] = id
+      vals[slot] = idx
+      return
+    }
+    if keys[slot] == id {
+      return
+    }
+    slot = (slot + 1) & mask
+  }
+}
+
+///|
+fn SizesScratch::ans_get(self : SizesScratch, id : Int) -> Int {
+  let mask = self.ans_cap - 1
+  let ep = self.ans_epoch
+  let keys = self.ans_keys
+  let vals = self.ans_vals
+  let gep = self.ans_ep
+  let mut slot = ((id ^ (id >> 16)) * 0x45d9f3b) & mask
+  while true {
+    if gep[slot] != ep {
+      return -1
+    }
+    if keys[slot] == id {
+      return vals[slot]
+    }
+    slot = (slot + 1) & mask
+  }
+  -1
+}
+
+///|
+fn SizesScratch::seen_alloc(self : SizesScratch, key_kind : Int, key_bg : Int64, text : String) -> SizesSeen {
+  match self.seen_pool.pop() {
+    Some(s) => {
+      s.key_kind = key_kind
+      s.key_bg = key_bg
+      s.next = Option::None
+      s.text = text
+      s.at = -1.0e9
+      s.touched = 0
+      s.ever = 0
+      s.scale_at = -1.0e9
+      s.scale_end = -1.0e9
+      s.scale_prev_x = 1.0
+      s.scale_prev_y = 1.0
+      s.scale_now_x = 1.0
+      s.scale_now_y = 1.0
+      s.reused = -1
+      s.visit_seq = 0
+      for j in 0..<6 {
+        s.seen_len[j] = 0
+        s.turned[j] = -1.0e9
+        s.turned_seq[j] = -1
+        s.first_unasked[j] = false
+      }
+      s
+    }
+    Option::None => SizesSeen::new(key_kind, key_bg, text)
+  }
+}
+
+///|
+fn SizesScratch::seen_recycle(self : SizesScratch, ns : SizesSeen) -> Unit {
+  ns.next = Option::None
+  ns.text = ""
+  if self.seen_pool.length() < 2048 {
+    self.seen_pool.push(ns)
   }
 }
 
@@ -243,63 +370,15 @@ fn SizesScratch::prepare(self : SizesScratch, k : Int) -> Unit {
     self.reused_ep = FixedArray::make(n, 0)
     self.answered_in = FixedArray::make(n, -1)
   } else {
+    // Remaining per-node fields are unconditionally written before read in sizes_faults_from_buf
+    // (ya only on has_legacy or reach_on; answered_in only when props_answered_between is non-empty).
     let fid_at = self.fid_at
     let fid_gen = self.fid_gen
-    let ya = self.ya
-    let sx_at = self.sx_at
-    let sy_at = self.sy_at
-    let drawn_pos_x = self.drawn_pos_x
-    let drawn_pos_y = self.drawn_pos_y
-    let scale_ratio_x = self.scale_ratio_x
-    let scale_ratio_y = self.scale_ratio_y
-    let yb = self.yb
-    let al = self.al
-    let c_top = self.c_top
-    let c_bot = self.c_bot
-    let xb = self.xb
-    let c_left = self.c_left
-    let c_right = self.c_right
-    let row_at = self.row_at
-    let col_at = self.col_at
-    let set_out = self.set_out
-    let rev_at = self.rev_at
-    let in_row = self.in_row
-    let by_scroll = self.by_scroll
-    let put_now = self.put_now
-    let shaken = self.shaken
-    let stuck = self.stuck
     let ordered = self.ordered
-    let reused_ep = self.reused_ep
-    let answered_in = self.answered_in
     for i in 0..<k {
       fid_at[i] = -1
       fid_gen[i] = 0
-      ya[i] = 1.0
-      sx_at[i] = 1.0
-      sy_at[i] = 1.0
-      drawn_pos_x[i] = 0.0
-      drawn_pos_y[i] = 0.0
-      scale_ratio_x[i] = 1.0
-      scale_ratio_y[i] = 1.0
-      yb[i] = 0.0
-      al[i] = 1.0
-      c_top[i] = -1.0e9
-      c_bot[i] = 1.0e9
-      xb[i] = 0.0
-      c_left[i] = -1.0e9
-      c_right[i] = 1.0e9
-      row_at[i] = 0.0
-      col_at[i] = 0.0
-      set_out[i] = -1.0
-      rev_at[i] = -1.0
-      in_row[i] = false
-      by_scroll[i] = false
-      put_now[i] = false
-      shaken[i] = false
-      stuck[i] = false
       ordered[i] = false
-      reused_ep[i] = 0
-      answered_in[i] = -1
     }
   }
   self.count_reset(k)
@@ -316,30 +395,6 @@ fn SizesScratch::prepare_pure_tree(self : SizesScratch, k : Int) -> Unit {
   if self.cap < k {
     self.prepare(k)
     return
-  }
-  let c_top = self.c_top
-  let c_bot = self.c_bot
-  let c_left = self.c_left
-  let c_right = self.c_right
-  let row_at = self.row_at
-  let col_at = self.col_at
-  let set_out = self.set_out
-  let in_row = self.in_row
-  let put_now = self.put_now
-  let stuck = self.stuck
-  let answered_in = self.answered_in
-  for i in 0..<k {
-    c_top[i] = -1.0e9
-    c_bot[i] = 1.0e9
-    c_left[i] = -1.0e9
-    c_right[i] = 1.0e9
-    row_at[i] = 0.0
-    col_at[i] = 0.0
-    set_out[i] = -1.0
-    in_row[i] = false
-    put_now[i] = false
-    stuck[i] = false
-    answered_in[i] = -1
   }
   self.gone.clear()
   self.rehead.clear()
@@ -441,8 +496,8 @@ let sizes_visit_seq : signals::Ref[Int] = signals::ref_new(0)
 /// last seen): what holds it grown or shrunk about a point since carries what is in it by as much more as it is further
 /// from that holder's edge (Ctx::sizes_faults' carried).
 struct SizesSeen {
-  key_kind : Int
-  key_bg : Int64
+  mut key_kind : Int
+  mut key_bg : Int64
   mut next : Option[SizesSeen]
   seen_t0 : FixedArray[Double]
   seen_t1 : FixedArray[Double]
@@ -557,6 +612,16 @@ fn sizes_steady_begin(loc : String, held : Bool) -> Unit {
   sizes_steady.held = held
   frame_end_sets.v = -1
   frame_quiet.v = false
+  let sc = sizes_steady.scratch
+  for si in 0..<sizes_steady.seen.slot_len() {
+    guard sizes_steady.seen.slot_live(si) else { continue }
+    let mut cur_opt : Option[SizesSeen] = Some(sizes_steady.seen.slot_val(si))
+    while cur_opt is Some(ns) {
+      let nxt = ns.next
+      sc.seen_recycle(ns)
+      cur_opt = nxt
+    }
+  }
   sizes_steady.seen.clear()
   sizes_steady.found.clear()
   sizes_steady.found_across.clear()
@@ -1788,6 +1853,7 @@ fn Ctx::sizes_faults_from_buf(
     }
     let ga = t_group_alpha[i]
     al[i] = palpha * t_opacity[i] * lalpha * (if ga <= 0.002 { 0.0 } else { ga })
+    let mut put_i = false
     by_scroll[i] = (p >= 0 && p < k && by_scroll[p]) ||
     (if has_fid {
       let by = t_scroll_by[i]
@@ -1798,7 +1864,7 @@ fn Ctx::sizes_faults_from_buf(
             let at = (tr.scroll_put_at(by), tr.scroll_keys_at(by))
             puts_now.set(by, at)
             if sizes_steady.puts.get(by) is Some(was) && was != at {
-              put_now[i] = true
+              put_i = true
             }
           }
           Option::None => ()
@@ -1815,7 +1881,7 @@ fn Ctx::sizes_faults_from_buf(
           Some(w) => {
             laids_now.set(fat, w)
             if sizes_steady.laids.get(fat) is Some(was) && was != w {
-              put_now[i] = true
+              put_i = true
             }
           }
           Option::None => ()
@@ -1824,17 +1890,20 @@ fn Ctx::sizes_faults_from_buf(
       }
     }
     if p >= 0 && p < k && put_now[p] {
-      put_now[i] = true
+      put_i = true
     }
-    if put_now[i] {
+    put_now[i] = put_i
+    if put_i {
       steady_flags[0] = true
     }
+    let mut stuck_i = false
     if has_fid && has_sticks {
       match tree {
-        Some(tr) if tr.is_sticky(view::NodeId::{ at: fat, gen: fgen }) => stuck[i] = true
+        Some(tr) if tr.is_sticky(view::NodeId::{ at: fat, gen: fgen }) => stuck_i = true
         _ => ()
       }
     }
+    stuck[i] = stuck_i
     shaken[i] = (p >= 0 && p < k && shaken[p]) ||
     (if has_fid && has_shakes {
       match tree {
@@ -1946,6 +2015,15 @@ fn Ctx::sizes_faults_from_buf(
           _ => ()
         }
       }
+    } else {
+      c_top[i] = -1.0e9
+      c_bot[i] = 1.0e9
+      c_left[i] = -1.0e9
+      c_right[i] = 1.0e9
+      row_at[i] = 0.0
+      col_at[i] = 0.0
+      set_out[i] = -1.0
+      in_row[i] = false
     }
   }
   if !puts_now.is_empty() {
@@ -1967,6 +2045,9 @@ fn Ctx::sizes_faults_from_buf(
         let reach = tr.boxes_reach(changed, now)
         let tid = Array::make(k, -1)
         for i in 0..<k {
+          if !has_legacy {
+            ya[i] = 1.0
+          }
           let p = t_parent[i]
           let fat = t_fid_at[i]
           tid[i] = if fat >= 0 { fat } else if p >= 0 && p < k { tid[p] } else { -1 }
@@ -1997,16 +2078,20 @@ fn Ctx::sizes_faults_from_buf(
       let marked = tr.props_answered_between(sizes_steady.judged, now)
       if marked.length() > 0 {
         steady_flags[1] = true
-        let of : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+        scratch.ans_reset(k)
+        let ans_root_ep = scratch.ans_root_ep
+        let ans_ep = scratch.ans_epoch
         for i in 0..<k {
           let fat = t_fid_at[i]
-          if fat >= 0 && !of.contains(fat) {
-            of.set(fat, i)
+          if fat >= 0 {
+            scratch.ans_set_first(fat, i)
           }
         }
-        let roots : collections::OrderedSet[Int] = collections::ordered_set_new()
         for a in marked {
-          guard of.get(a) is Some(i) else { continue }
+          let i = scratch.ans_get(a)
+          if i < 0 {
+            continue
+          }
           let mut q = i
           let mut root = -1
           while q >= 0 && q < k {
@@ -2025,24 +2110,22 @@ fn Ctx::sizes_faults_from_buf(
             q = p
           }
           if root >= 0 {
-            roots.insert(root)
+            ans_root_ep[root] = ans_ep
           }
         }
+        let tid = scratch.ans_tid
+        tid.clear()
         for i in 0..<k {
           let p = t_parent[i]
-          answered_in[i] = if roots.contains(i) {
+          answered_in[i] = if ans_root_ep[i] == ans_ep {
             i
           } else if p >= 0 && p < k {
             answered_in[p]
           } else {
             -1
           }
-        }
-        let tid = Array::make(k, -1)
-        for i in 0..<k {
-          let p = t_parent[i]
           let fat = t_fid_at[i]
-          tid[i] = if fat >= 0 { fat } else if p >= 0 && p < k { tid[p] } else { -1 }
+          tid.push(if fat >= 0 { fat } else if p >= 0 && p < k { tid[p] } else { -1 })
         }
         let ways : collections::OrderedMap[Int, view::WaysAt] = collections::ordered_map_new()
         for i in 0..<k {
@@ -2211,14 +2294,14 @@ fn Ctx::sizes_faults_from_buf(
         match found {
           Some(s) => s
           Option::None => {
-            let s = SizesSeen::new(nkind, nbg, ntext)
+            let s = scratch.seen_alloc(nkind, nbg, ntext)
             cur.next = Some(s)
             s
           }
         }
       }
       Option::None => {
-        let s = SizesSeen::new(nkind, nbg, ntext)
+        let s = scratch.seen_alloc(nkind, nbg, ntext)
         sizes_steady.seen.set(ident, s)
         s
       }
@@ -2445,6 +2528,7 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
       let nxt = ns.next
       if ns.visit_seq != cur_visit_seq {
         steady_ok = false
+        sizes_steady.scratch.seen_recycle(ns)
         match prev {
           Some(p) => p.next = nxt
           Option::None => ()

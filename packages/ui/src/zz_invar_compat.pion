@@ -2054,6 +2054,7 @@ fn record_frame_damage(c : Ctx) -> Unit {
     cur_bg != prev_damage_bg.v
   )
   let mut same = !env_changed && prev_damage_ninst.v == n && n >= 0
+  let mut exact_same = false
   let need_bbox = looks_check.v && in_frame_looks_hook.v is Option::None && (match damage_report_poison.v {
     Some(DamageReport::Rects(_)) => true
     _ => false
@@ -2066,59 +2067,63 @@ fn record_frame_damage(c : Ctx) -> Unit {
   if prev_damage_ninst.v >= 0 && (same || need_bbox) {
     let prev = prev_damage_inst.v
     let pn = prev_damage_ninst.v
-    let max_n = if n > pn { n } else { pn }
-    let mut k = 0
-    while k < max_n {
-      let mut diff = k >= n || k >= pn
-      if !diff {
-        let b = k * inst_size
-        let mut s = 0
-        while s < inst_size {
-          let u = cur[b + s]
-          let v = prev[b + s]
-          if u != v {
-            let d = (u - v).to_double()
-            if d > 1.0e-6 || d < -1.0e-6 {
-              diff = true
-              break
+    if same && drawn_exact_same(cur, prev, n) {
+      exact_same = true
+    } else {
+      let max_n = if n > pn { n } else { pn }
+      let mut k = 0
+      while k < max_n {
+        let mut diff = k >= n || k >= pn
+        if !diff {
+          let b = k * inst_size
+          let mut s = 0
+          while s < inst_size {
+            let u = cur[b + s]
+            let v = prev[b + s]
+            if u != v {
+              let d = (u - v).to_double()
+              if d > 1.0e-6 || d < -1.0e-6 {
+                diff = true
+                break
+              }
+            }
+            s += 1
+          }
+        }
+        if diff {
+          same = false
+          if !need_bbox {
+            break
+          }
+          if k < n {
+            let b = k * inst_size
+            let x = cur[b].to_double()
+            let y = cur[b + 1].to_double()
+            let w = cur[b + 2].to_double()
+            let h = cur[b + 3].to_double()
+            if w > 0.0 && h > 0.0 {
+              if x - 2.0 < bx0 { bx0 = dmax(0.0, x - 2.0) }
+              if y - 2.0 < by0 { by0 = dmax(0.0, y - 2.0) }
+              if x + w + 2.0 > bx1 { bx1 = x + w + 2.0 }
+              if y + h + 2.0 > by1 { by1 = y + h + 2.0 }
             }
           }
-          s += 1
-        }
-      }
-      if diff {
-        same = false
-        if !need_bbox {
-          break
-        }
-        if k < n {
-          let b = k * inst_size
-          let x = cur[b].to_double()
-          let y = cur[b + 1].to_double()
-          let w = cur[b + 2].to_double()
-          let h = cur[b + 3].to_double()
-          if w > 0.0 && h > 0.0 {
-            if x - 2.0 < bx0 { bx0 = dmax(0.0, x - 2.0) }
-            if y - 2.0 < by0 { by0 = dmax(0.0, y - 2.0) }
-            if x + w + 2.0 > bx1 { bx1 = x + w + 2.0 }
-            if y + h + 2.0 > by1 { by1 = y + h + 2.0 }
+          if k < pn {
+            let b = k * inst_size
+            let x = prev[b].to_double()
+            let y = prev[b + 1].to_double()
+            let w = prev[b + 2].to_double()
+            let h = prev[b + 3].to_double()
+            if w > 0.0 && h > 0.0 {
+              if x - 2.0 < bx0 { bx0 = dmax(0.0, x - 2.0) }
+              if y - 2.0 < by0 { by0 = dmax(0.0, y - 2.0) }
+              if x + w + 2.0 > bx1 { bx1 = x + w + 2.0 }
+              if y + h + 2.0 > by1 { by1 = y + h + 2.0 }
+            }
           }
         }
-        if k < pn {
-          let b = k * inst_size
-          let x = prev[b].to_double()
-          let y = prev[b + 1].to_double()
-          let w = prev[b + 2].to_double()
-          let h = prev[b + 3].to_double()
-          if w > 0.0 && h > 0.0 {
-            if x - 2.0 < bx0 { bx0 = dmax(0.0, x - 2.0) }
-            if y - 2.0 < by0 { by0 = dmax(0.0, y - 2.0) }
-            if x + w + 2.0 > bx1 { bx1 = x + w + 2.0 }
-            if y + h + 2.0 > by1 { by1 = y + h + 2.0 }
-          }
-        }
+        k += 1
       }
-      k += 1
     }
   }
   last_damage_report.v = if same { DamageReport::None } else { DamageReport::Full }
@@ -2154,16 +2159,18 @@ fn record_frame_damage(c : Ctx) -> Unit {
   prev_damage_light.v = cur_light
   prev_damage_atlas.v = cur_atlas
   prev_damage_bg.v = cur_bg
-  let len = if n > 0 { n * inst_size } else { 1 }
-  let snap = if prev_damage_inst.v.length() >= len {
-    prev_damage_inst.v
-  } else {
-    let grown = FixedArray::make(len, 0.0f)
-    prev_damage_inst.v = grown
-    grown
-  }
-  if n > 0 {
-    cur.blit_to(snap, len=n * inst_size)
+  if !exact_same {
+    let len = if n > 0 { n * inst_size } else { 1 }
+    let snap = if prev_damage_inst.v.length() >= len {
+      prev_damage_inst.v
+    } else {
+      let grown = FixedArray::make(len, 0.0f)
+      prev_damage_inst.v = grown
+      grown
+    }
+    if n > 0 {
+      cur.blit_to(snap, len=n * inst_size)
+    }
   }
 }
 

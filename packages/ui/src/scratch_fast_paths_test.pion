@@ -1,0 +1,194 @@
+import "view"
+
+test "record_frame_damage fast path preserves exact-same, -0.0, diff, env_changed, and empty semantics" {
+  let t = Tester::new(fn(_) { () }, platform=1, w=200.0, h=100.0, scale=2.0, time=0.0)
+  let c = g()
+  reset_frame_damage()
+  set_damage_report_poison(None)
+
+  // Empty frame -> Full on first draw, None on repeat.
+  c.ninst = 0
+  record_frame_damage(c)
+  debug_assert(view_last_damage_report() is DamageReport::Full, "first empty frame is Full")
+  record_frame_damage(c)
+  debug_assert(view_last_damage_report() is DamageReport::None, "repeated empty frame is None")
+
+  // Finite 3-instance frame.
+  let n = 3
+  let buf = FixedArray::make(n * inst_size, 0.0f)
+  buf[0] = 10.0f
+  buf[1] = 20.0f
+  buf[2] = 30.0f
+  buf[3] = 40.0f
+  buf[inst_size + 5] = 1.0f
+  buf[inst_size + 11] = 1.0f
+  buf[2 * inst_size + 2] = 5.0f
+  let saved_inst = c.inst
+  c.inst = buf
+  c.ninst = n
+  record_frame_damage(c)
+  debug_assert(view_last_damage_report() is DamageReport::Full, "first non-empty frame is Full")
+
+  // Exact same bits -> fast path None.
+  record_frame_damage(c)
+  debug_assert(view_last_damage_report() is DamageReport::None, "identical finite frame is None")
+  debug_assert(drawn_exact_same(c.inst, prev_damage_inst.v, n), "snapshot matches after fast path")
+
+  // -0.0 vs +0.0 -> drawn_exact_same rejects, scalar fallback still returns None and updates snapshot bits.
+  buf[4] = -0.0f
+  debug_assert(!drawn_exact_same(c.inst, prev_damage_inst.v, n), "signed zero falls back off bitwise fast path")
+  record_frame_damage(c)
+  debug_assert(view_last_damage_report() is DamageReport::None, "signed zero diff stays None in scalar loop")
+  debug_assert(drawn_exact_same(c.inst, prev_damage_inst.v, n), "snapshot refreshed after fallback")
+
+  // NaN / Inf reject bitwise fast path cleanly.
+  buf[4] = 1.0f / 0.0f
+  debug_assert(!drawn_exact_same(c.inst, prev_damage_inst.v, n), "Inf rejects bitwise fast path")
+  buf[4] = 0.0f / 0.0f
+  debug_assert(!drawn_exact_same(c.inst, prev_damage_inst.v, n), "NaN rejects bitwise fast path")
+  buf[4] = 0.0f
+
+  // Sub-epsilon finite diff stays None.
+  buf[0] = 10.0f + 1.0e-7f
+  record_frame_damage(c)
+  debug_assert(view_last_damage_report() is DamageReport::None, "sub-epsilon diff stays None")
+
+  // Significant diff reports Full and updates snapshot.
+  buf[0] = 12.0f
+  record_frame_damage(c)
+  debug_assert(view_last_damage_report() is DamageReport::Full, "moved instance reports Full")
+  debug_assert(prev_damage_inst.v[0] == 12.0f, "snapshot updated after Full diff")
+
+  // Environment change reports Full even when bits match exactly.
+  prev_damage_atlas.v = prev_damage_atlas.v - 1
+  record_frame_damage(c)
+  debug_assert(view_last_damage_report() is DamageReport::Full, "atlas change reports Full despite identical bits")
+
+  c.inst = saved_inst
+  reset_frame_damage()
+  t.dispose()
+}
+
+test "words_over_details scratch handles tree owners, legacy owners, and empty frames cleanly" {
+  let t = Tester::new(fn(_) { () }, platform=1, w=200.0, h=100.0, scale=2.0, time=0.0)
+  set_view_app(fn(root : view::View) {
+    root.fill().box(fn(holder : view::View) {
+      holder.fill()
+      holder.box(fn(a : view::View) {
+        a.over(true, edges=(Some(0.0), Some(0.0), Option::None, Option::None)).words("Alpha")
+      })
+      holder.box(fn(b : view::View) {
+        b.over(true, edges=(Some(0.0), Some(0.0), Option::None, Option::None)).words("Bravo")
+      })
+    })
+  })
+  t.draw()
+  t.frame_at(16.0)
+  let c1 : Array[Int] = []
+  let o1 = g().words_over_details(owner_count=c1)
+  let c2 : Array[Int] = []
+  let o2 = g().words_over_details(owner_count=c2)
+  debug_assert(o1.length() == 1 && o2.length() == 1, "repeated tree scan finds 1 overlap (\{o1.length()}, \{o2.length()})")
+  debug_assert(c1[0] == 2 && c2[0] == 2, "tree owner count stays exact across scratch reuse (\{c1[0]}, \{c2[0]})")
+  debug_assert(o1[0].0 == o2[0].0 && o1[0].1 == o2[0].1, "overlap pair labels stay identical across scratch reuse")
+
+  // Legacy Old(i) owner path: two overlapping glyph instances owned by distinct legacy node indices.
+  inst_owners_clear()
+  let c = g()
+  let saved_inst = c.inst
+  let saved_ninst = c.ninst
+  let a = FixedArray::make(2 * inst_size, 0.0f)
+  for j in 0..<2 {
+    let b = j * inst_size
+    a[b] = 10.0f
+    a[b + 1] = 10.0f
+    a[b + 2] = 60.0f
+    a[b + 3] = 20.0f
+    a[b + 5] = 1.0f
+    a[b + 11] = 1.0f
+    a[b + 18] = 100.0f
+    a[b + 19] = 50.0f
+    inst_owners.set_entry(j, j, 0.0, 1.0, -1, 0, 0)
+  }
+  c.inst = a
+  c.ninst = 2
+  let cl : Array[Int] = []
+  let ol = c.words_over_details(owner_count=cl)
+  debug_assert(ol.length() == 1, "legacy owners overlap detected (\{ol.length()})")
+  debug_assert(cl[0] == 2, "legacy owner_count exact (\{cl[0]})")
+  debug_assert(ol[0].7 == InstBy::Old(0) && ol[0].8 == InstBy::Old(1), "legacy InstBy::Old reconstructed accurately")
+
+  // Empty/single-glyph early exit leaves zero stale owners.
+  c.ninst = 1
+  let ce : Array[Int] = []
+  let oe = c.words_over_details(owner_count=ce)
+  debug_assert(oe.is_empty() && ce[0] == 1, "single-glyph early exit reports 1 owner and 0 overlaps")
+  debug_assert(words_over_scratch.v.who_tree.is_empty(), "who_tree cleared after early exit")
+
+  c.inst = saved_inst
+  c.ninst = saved_ninst
+  inst_owners_clear()
+  t.dispose()
+}
+
+test "SizesScratch pooling, ans map, and prepare_pure_tree preserve clean state" {
+  let sc = SizesScratch::new()
+  sc.prepare(4)
+  for i in 0..<4 {
+    sc.ya[i] = 0.25
+    sc.put_now[i] = true
+    sc.stuck[i] = true
+    sc.c_top[i] = 42.0
+    sc.in_row[i] = true
+  }
+  sc.prepare_pure_tree(4)
+  debug_assert(sc.gone.is_empty() && sc.rehead.is_empty(), "prepare_pure_tree clears vecs")
+
+  sc.ans_reset(4)
+  sc.ans_set_first(99, 1)
+  sc.ans_set_first(99, 3)
+  sc.ans_set_first(100, 2)
+  debug_assert(sc.ans_get(99) == 1 && sc.ans_get(100) == 2 && sc.ans_get(101) == -1, "ans map preserves first write")
+  sc.ans_reset(4)
+  debug_assert(sc.ans_get(99) == -1 && sc.ans_get(100) == -1, "ans_reset invalidates previous epoch")
+
+  // Regression: growing ans_cap when ans_root_ep is already >= k must not reset ans_epoch to 1 and collide with stale root epochs.
+  let sc2 = SizesScratch::new()
+  sc2.ans_reset(27)
+  sc2.ans_reset(28)
+  sc2.ans_root_ep[5] = sc2.ans_epoch
+  let ep_before_grow = sc2.ans_epoch
+  sc2.ans_reset(29)
+  debug_assert(sc2.ans_cap == 128 && sc2.ans_epoch > ep_before_grow, "ans_reset advances epoch across table growth")
+  debug_assert(sc2.ans_root_ep[5] != sc2.ans_epoch, "stale root epoch does not match after growth")
+  sc2.ans_reset(29)
+  debug_assert(sc2.ans_root_ep[5] != sc2.ans_epoch, "stale root epoch does not collide on reset after growth")
+
+  let s1 = sc.seen_alloc(1, 0x11L, "hello")
+  s1.seen_len[0] = 5
+  s1.turned[0] = 12.0
+  s1.first_unasked[0] = true
+  s1.reused = 7
+  s1.visit_seq = 9
+  sc.seen_recycle(s1)
+  debug_assert(sc.seen_pool.length() == 1, "seen_recycle pushes to pool")
+  let s2 = sc.seen_alloc(2, 0x22L, "world")
+  debug_assert(physical_equal(s1, s2), "seen_alloc reuses pooled entry")
+  debug_assert(s2.key_kind == 2 && s2.key_bg == 0x22L && s2.text == "world", "pooled entry keys/text reset")
+  debug_assert(s2.seen_len[0] == 0 && s2.turned[0] < -1.0e8 && !s2.first_unasked[0] && s2.reused == -1 && s2.visit_seq == 0, "pooled entry metadata reset")
+
+  // End-to-end Tester check: sizes_steady_begin recycles live entries into pool.
+  let t = Tester::new(fn(_) { () }, platform=1, w=200.0, h=100.0, scale=2.0, time=0.0)
+  set_view_app(fn(root : view::View) {
+    root.fill().words("Pooled")
+  })
+  t.draw()
+  t.frame_at(16.0)
+  let pool_before = sizes_steady.scratch.seen_pool.length()
+  let live_before = sizes_steady.seen.length()
+  debug_assert(live_before > 0, "sizes_steady.seen populated after draw")
+  sizes_steady_begin("scratch_fast_paths_test.pion:1", true)
+  debug_assert(sizes_steady.seen.is_empty(), "sizes_steady.seen cleared")
+  debug_assert(sizes_steady.scratch.seen_pool.length() >= pool_before + live_before, "sizes_steady_begin recycles live entries")
+  t.dispose()
+}

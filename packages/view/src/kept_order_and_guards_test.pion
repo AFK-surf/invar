@@ -1,0 +1,90 @@
+import "signals"
+
+test "laid_said_of and is_sticky handle empty and populated maps" {
+  let w = signals::signal(240.0)
+  let stick = signals::signal(true)
+  let laid_id = signals::ref_new(NodeId::{ at: -1, gen: -1 })
+  let sticky_id = signals::ref_new(NodeId::{ at: -1, gen: -1 })
+  let plain_id = signals::ref_new(NodeId::{ at: -1, gen: -1 })
+
+  let plain_tree = Tree::new(fn(root) {
+    root.box(fn(b) {
+      plain_id.v = NodeId::{ at: b.at, gen: b.tree.nodes[b.at].gen() }
+      b.width(fn() { Some(80.0) }).height(fn() { Some(20.0) })
+    })
+  })
+  plain_tree.frame(200.0, 100.0, now=0.0)
+  debug_assert(plain_tree.laid_said_of(plain_id.v.at) is Option::None, "empty laid_said returns None")
+  debug_assert(!plain_tree.is_sticky(plain_id.v), "empty stickies returns false")
+  plain_tree.dispose()
+
+  let tree = Tree::new(fn(root) {
+    root.box(fn(b) {
+      laid_id.v = NodeId::{ at: b.at, gen: b.tree.nodes[b.at].gen() }
+      b.lays_anew(By(fn() { w.get() })).width(fn() { Some(120.0) }).height(fn() { Some(40.0) })
+    })
+    root.box(fn(b) {
+      sticky_id.v = NodeId::{ at: b.at, gen: b.tree.nodes[b.at].gen() }
+      b.sticky(By(fn() { if stick.get() { Some(0.0) } else { Option::None } })).width(fn() { Some(60.0) }).height(fn() { Some(20.0) })
+    })
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  debug_assert(tree.laid_said_of(laid_id.v.at) == Some(240.0), "populated laid_said returns width")
+  debug_assert(tree.laid_said_of(sticky_id.v.at) is Option::None, "unrelated node laid_said returns None")
+  debug_assert(tree.is_sticky(sticky_id.v), "matching sticky gen returns true")
+  let stale = NodeId::{ at: sticky_id.v.at, gen: sticky_id.v.gen + 1 }
+  debug_assert(!tree.is_sticky(stale), "mismatched sticky gen returns false")
+  debug_assert(!tree.is_sticky(laid_id.v), "non-sticky node returns false")
+  tree.dispose()
+  debug_assert(tree.laid_said_of(laid_id.v.at) is Option::None, "disposed node laid_said returns None")
+}
+
+test "order_kept_said reuses scratch across match and mismatch and restores state" {
+  let tree = Tree::new(fn(root) {
+    root.as_col()
+    for _ in 0..<4 {
+      root.box(fn(b) { b.width(fn() { Some(50.0) }).height(fn() { Some(16.0) }) })
+    }
+  })
+  tree.frame(200.0, 100.0, now=0.0)
+  let saved_order = tree.order.copy()
+  let saved_holder = tree.order_holder.copy()
+  let saved_end = tree.order_end.copy()
+  let saved_of = tree.order_of.copy()
+  let saved_tops = tree.tops.copy()
+  let saved_gens = tree.order_gen.copy()
+
+  debug_assert(tree.order_kept_said() is Option::None, "first match check passes")
+  debug_assert(tree.order_kept_said() is Option::None, "second match check reuses scratch")
+  debug_assert(tree.order == saved_order, "order restored on match")
+  debug_assert(tree.order_holder == saved_holder, "order_holder restored on match")
+  debug_assert(tree.order_end == saved_end, "order_end restored on match")
+  debug_assert(tree.order_of == saved_of, "order_of restored on match")
+  debug_assert(tree.tops == saved_tops, "tops restored on match")
+  debug_assert(tree.order_gen == saved_gens, "order_gen restored on match")
+
+  // Corrupt order_of only: caught on match-order branch and still restored.
+  let target = tree.order[1]
+  let orig_of = tree.order_of[target]
+  tree.order_of[target] = orig_of + 1
+  let corrupted_of = tree.order_of.copy()
+  debug_assert(tree.order_kept_said() is Some(_), "corrupted order_of detected")
+  debug_assert(tree.order_of == corrupted_of, "corrupted order_of restored verbatim")
+  debug_assert(tree.order == saved_order, "order intact after order_of mismatch")
+  tree.order_of[target] = orig_of
+
+  // Swap two entries in order: caught on mismatch branch and restored verbatim.
+  let a = tree.order[1]
+  let b = tree.order[2]
+  tree.order[1] = b
+  tree.order[2] = a
+  let swapped = tree.order.copy()
+  debug_assert(tree.order_kept_said() is Some(_), "swapped order detected")
+  debug_assert(tree.order == swapped, "swapped order restored verbatim")
+  debug_assert(tree.order_holder == saved_holder, "order_holder restored on mismatch")
+  debug_assert(tree.order_end == saved_end, "order_end restored on mismatch")
+  debug_assert(tree.order_of == saved_of, "order_of restored on mismatch")
+  debug_assert(tree.tops == saved_tops, "tops restored on mismatch")
+  debug_assert(tree.order_gen == saved_gens, "order_gen restored on mismatch")
+  tree.dispose()
+}
