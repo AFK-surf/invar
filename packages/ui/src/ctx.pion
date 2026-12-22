@@ -206,6 +206,7 @@ pub struct EditorState {
   priv mut inlines_fn : Option[(String) -> Array[WordsInline]]
   // (a point in the window its caret is to be put at as it is next laid out where it is drawn: Field::pick_at)
   priv mut pick_wait : Option[PickWait]
+  priv mut laid_focused_id : Int
 }
 
 ///|

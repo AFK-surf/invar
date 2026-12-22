@@ -51,7 +51,7 @@ fn caret_read(st : Option[EditorState], which : Int, x : Double, y : Double) -> 
   if st.tree_node is Some(nid) && view_app.v is Some(tree) && tree_fields.get(nid) is Some(tf) {
     if tree.drawn_one(nid) is Some((c, _, _, _, _, ux, uy, _)) {
       let fb = g().tree_field_box(nid, tf, ux, uy, c.w, c.h)
-      let (sx, sy, _, _, _, _) = field_scroll_for(st, tl, fb, sideways.get(fb.id))
+      let (sx, sy, _, _, _, _) = field_scroll_for(st, tl, fb, sideways.get(fb.id), focused=g().field_focus_held(fb.id))
       ox = ox + (st.scroll_x - sx)
       oy = oy + (st.scroll - sy)
     }

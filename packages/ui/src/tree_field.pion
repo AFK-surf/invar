@@ -778,10 +778,7 @@ pub fn Field::let_go(self : Field) -> Unit {
     match tree_fields.get(n) {
       Some(tf) if physical_equal(tf.st, self.st) => {
         tree_field_ask_drop(n)
-        match modal_parked_field.v {
-          Some((pn, _)) if pn == n => modal_parked_field.v = Option::None
-          _ => ()
-        }
+        if modal_forget_editor(n) { tf.redraw() }
         tree_said_of.get(n).unwrap_or(0)
       }
       Some(_) => 0
@@ -1232,6 +1229,7 @@ pub fn field_focused_here_node(v : view::View) -> Bool {
 ///|
 /// Field node `id` let go: its editor nobody's in the window.
 fn tree_field_gone(id : view::NodeId) -> Unit {
+  modal_forget_editor(id)
   tree_field_ask_drop(id)
   tree_field_focus_told.remove(id)
   match tree_fields.get(id) {
@@ -2204,8 +2202,8 @@ fn Ctx::paint_tree_field_held(self : Ctx, id : view::NodeId, tf : TreeField, x :
     sw_opt = Some(sw)
   }
   let ck = clip_top()
-  let focused = self.has_focus(said)
-  let parked = self.focus_parked(said)
+  let held = self.field_focus_held(said)
+  let wrap = max_lines > 1
   let has_scroll = match sw_opt {
     Some(sw) => sw.max > 1.0 || sw.rest >= 0.0 || sw.x != 0.0
     Option::None => false
@@ -2216,28 +2214,20 @@ fn Ctx::paint_tree_field_held(self : Ctx, id : view::NodeId, tf : TreeField, x :
   let centered = tf.view.words_centered_now()
   let halo = tf.view.words_halo_now()
   let cache_eligible = view_blocks_enabled.v &&
-  !focused &&
-  !parked &&
+  !held &&
   halo.0 <= 0.0 &&
   glass_paint.ink_r <= 0.0 &&
   !glass_paint.ink_line &&
   glyph_look.v is Option::None &&
   words_zoom.v == 1.0 &&
   !has_scroll &&
-  st.marked == "" &&
-  st.floating is Option::None &&
-  !st.menu &&
-  !st.handle &&
-  !st.sel_handles &&
-  st.scroll == 0.0 &&
-  st.scroll_x == 0.0 &&
+  st.field_at_rest(wrap) &&
   st.inlines_fn is Option::None &&
   tf.measured_rev > 0
   let font_size = self.sp((tf.font_size)())
   let weight = (tf.weight)()
   let raw_line = (tf.line)()
   let line_h = if raw_line > 0.0 { self.sp(raw_line) } else { tree_theme().text_line * font_size }
-  let wrap = max_lines > 1
   let is_empty = st.text == ""
   let ph_shown = if is_empty { st.ph_shown() } else { 0L }
   let ux_origin = ux - glyphs_carried[0]
@@ -2273,7 +2263,7 @@ fn Ctx::paint_tree_field_held(self : Ctx, id : view::NodeId, tf : TreeField, x :
       self.editors.contains(said) => {
         st.placed_x = ux
         st.placed_y = uy
-        st.ox = ux + c.pad_x
+        st.ox = ux + c.pad_x - st.scroll_x
         st.oy = uy + c.pad_y
         st.room_x = ux
         st.room_y = uy
@@ -2380,7 +2370,7 @@ fn Ctx::paint_tree_field_held(self : Ctx, id : view::NodeId, tf : TreeField, x :
   let c3 = clip_stack[ck + 3]
   st.placed_x = ux
   st.placed_y = uy
-  let sets = self.lay_out_field(st, fb)
+  let sets = self.lay_out_field(st, fb, held)
   // (drawn where it is its own, cut by nothing it is drawn in but its own box (Ctx::paint_field's), then as big as it is
   // about its top left and within what cuts it where it is drawn: as a block of the tree's is composed, view_blit)
   let i0 = self.ninst
@@ -2424,7 +2414,7 @@ fn Ctx::paint_tree_field_held(self : Ctx, id : view::NodeId, tf : TreeField, x :
     Some(sw) => sw.max <= 1.0 && sw.rest < 0.0 && sw.x == 0.0
     Option::None => true
   }
-  if cache_eligible && still_no_scroll && !dropped_glyph && dr.tops.length() == tops0 && st.scroll == 0.0 && st.scroll_x == 0.0 {
+  if cache_eligible && still_no_scroll && !dropped_glyph && dr.tops.length() == tops0 && st.field_at_rest(wrap) {
     let n_made = body_end - i0
     let len = n_made * inst_size
     let cached_inst = if len == 0 { empty_view_inst } else { inst_copy(self.inst, i0 * inst_size, len) }

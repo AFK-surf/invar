@@ -425,6 +425,7 @@ test "field rtl: a press over a long line scrolled in it, on the ground above it
       }
       let n = utf16::len(words)
       let f = Field::new(text=words)
+      let cover = signals::signal(false)
       let t = Tester::tree(fn(root : view::View) {
         root.dir(fn() { Some(if rtl.get() { view::Direction::Rtl } else { view::Direction::Ltr }) }) |> ignore
         root.box(fn(b : view::View) {
@@ -437,16 +438,23 @@ test "field rtl: a press over a long line scrolled in it, on the ground above it
           |> ignore
         })
         |> ignore
+        root.show(fn() { cover.get() }, fn(layer) {
+          layer.over_xy(300.0, 120.0).width(20.0).height(20.0)
+          let item = layer.box(fn(b) { b.fill().focusable(true) })
+          layer.focus_opens(item)
+        })
       }, w=320.0, h=160.0)
       f.focus()
       f.set(words, caret=if at_start { 0 } else { n })
       t.frame(ms=16.0)
       t.draw()
-      g().blur()
+      // RTL rests at a positive offset. Park LTR focus under a nonmodal layer.
+      if rtl_on { g().blur() } else { cover.set(true) }
       t.frame(ms=16.0)
-      let tw = match f.st.tl { Some(tl) => tl.w, None => -1.0 }
-      // (only where it was left scrolled in its room does this say anything)
+      t.draw()
       if f.st.scroll_x > 0.0 {
+        guard f.st.tree_node is Some(id) else { panic("missing field") }
+        fr_check(g().focus != tree_said_id(id), "the backdrop must press an unfocused field")
         scrolled += 1
         // (above its words, inside its room across, toward where they start: not before them)
         t.tap(if rtl_on { 240.0 - 20.0 } else { 60.0 + 20.0 }, 5.0)

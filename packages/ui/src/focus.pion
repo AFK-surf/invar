@@ -719,6 +719,15 @@ fn Ctx::focus_keeps(self : Ctx, code : Int, mods : Int) -> Bool {
 }
 
 ///|
+/// A fresh pick sees the leading edge. A parked field still shows its scrolled text.
+fn Ctx::set_focus_id(self : Ctx, id : Int, returned : Bool) -> Unit {
+  if id != self.focus && id != 0 && !returned && self.editors.get(id) is Some(st) && !self.focus_parked(id, taking=true) {
+    st.laid_focused_id = 0
+  }
+  self.focus = id
+}
+
+///|
 /// The focus to `id` (0: none; an old widget's id, or the one a node of the window's tree is read out by: tree_said_id),
 /// shown as `visible` says (none: as it was): every move of the focus, whoever moves it (Tab, a press, a field, a layer
 /// opening or closing, a screen reader), the window's tree told at once of what of its own has it (its node's, Tree::
@@ -729,8 +738,8 @@ fn Ctx::focus_moved(self : Ctx, id : Int, visible? : Bool, returned? : Bool, lay
 
   let was = self.focus
   if id != 0 && !tab_before.v.is_empty() { tab_before.v = [] }
+  self.set_focus_id(id, returned)
   pending_focus_field.v = Option::None
-  self.focus = id
   self.focus_returned = returned && id != 0
   match visible {
     Some(v) => self.focus_visible = v

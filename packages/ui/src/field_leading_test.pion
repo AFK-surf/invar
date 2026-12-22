@@ -1,0 +1,365 @@
+import "signals"
+import "view"
+
+test "field leading edge: focus reveals the caret, blur restores the first visible letters" {
+  for rtl in [false, true] {
+    let words = if rtl {
+      "שלום עולם זהו משפט ארוך מאוד שלא נכנס בשדה הצר הזה בכלל"
+    } else {
+      "Northwind project notes for the first planning meeting of the year"
+    }
+    let f = Field::new(text=words)
+    let t = fr_tree(signals::signal(rtl), f, "")
+    t.frame()
+    let tl = match f.st.tl { Some(tl) => tl, None => panic("missing layout") }
+    let start = if rtl { tl.w - f.st.center_w } else { 0.0 }
+    debug_assert(tl.w > f.st.center_w && f.st.scroll_x == start, "initial scroll \{f.st.scroll_x} expected \{start}")
+    f.focus()
+    t.frame()
+    let x = tl.caret(f.st.display_caret()).0 - f.st.scroll_x
+    debug_assert(x >= 0.0 && x <= f.st.center_w && f.st.scroll_x != start, "caret \{x}")
+    g().blur()
+    t.frame()
+    debug_assert(f.st.scroll_x == start, "blur")
+    t.assert_idle()
+    t.tap(f.st.ox + tl.caret(3).0, f.st.oy + tl.line_h * 0.5)
+    t.frame()
+    debug_assert(f.selection() == (3, 3), "clicked " + fr_sel(f.selection()))
+    t.dispose()
+  }
+}
+
+test "field leading edge: Tab reveals the end of a password and an old editor" {
+  for old in [false, true] {
+    let f = Field::new(text="abcdefghijklmnopqrstuvwxyz0123456789")
+    let t = if old {
+      Tester::new(fn(c) { c.editor("title", field=f, max_lines=1) |> ignore }, w=120.0, h=80.0)
+    } else {
+      Tester::tree(fn(root : view::View) { field(root, f, secret=true, max_lines=1) |> ignore }, w=120.0, h=80.0)
+    }
+    t.frame()
+    debug_assert(f.st.scroll_x == 0.0, "idle scroll \{f.st.scroll_x}")
+    t.tab()
+    t.frame()
+    debug_assert(f.st.scroll_x > 0.0, "Tab, old=\{old}")
+    g().blur()
+    t.frame()
+    debug_assert(f.st.scroll_x == 0.0, "blur, old=\{old}")
+    t.assert_idle()
+    t.dispose()
+  }
+}
+
+test "field leading edge: an empty field never scrolls its placeholder" {
+  let f = Field::new()
+  let t = fr_tree(signals::signal(false), f, "A long placeholder that would overflow the available width in the field")
+  t.frame()
+  debug_assert(f.st.scroll_x == 0.0, "idle placeholder")
+  f.focus()
+  t.frame()
+  debug_assert(f.st.scroll_x == 0.0, "focused placeholder")
+  t.dispose()
+}
+
+fn check_touch_blur(old : Bool, mode : String) -> Unit {
+  let f = Field::new(text="A title long enough to overflow the field at the end of the line")
+  let t = if old {
+    Tester::new(fn(c) { c.editor("title", field=f, max_lines=1) |> ignore }, w=140.0, h=100.0, platform=2, pointing=Pointing::Finger, native=Pointing::Finger)
+  } else {
+    Tester::tree(fn(root) { field(root, f, max_lines=1) |> ignore }, w=140.0, h=100.0, platform=2, pointing=Pointing::Finger, native=Pointing::Finger)
+  }
+  t.tab()
+  t.frame()
+  let st = f.st
+  let x = st.ox + st.scroll_x + 86.0
+  let y = st.oy + 10.0
+  if mode == "tap" {
+    t.tap(x, y)
+    t.draw()
+    debug_assert(st.handle, "no touch handle")
+  } else if mode == "select" {
+    t.press_at(x, y)
+    t.run_for(long_press_ms + 20.0)
+    t.release(x, y)
+    t.draw()
+    debug_assert(st.sel_handles && st.menu, "no selection menu")
+  } else {
+    st.floating = Some(FloatCaret::new(x, y, x, y))
+  }
+  debug_assert(st.scroll_x > 0.0, "not scrolled before blur")
+  g().blur()
+  t.frame()
+  debug_assert(st.scroll_x == 0.0, "after blur: \{st.scroll_x}")
+  debug_assert(!st.handle && !st.sel_handles && !st.menu && st.floating is None, "stale controls")
+  t.assert_idle()
+  t.dispose()
+}
+
+test "field leading edge: blur after a tap" { check_touch_blur(false, "tap") }
+test "field leading edge: blur after long press" { check_touch_blur(false, "select") }
+test "field leading edge: blur with a floating cursor" { check_touch_blur(false, "floating") }
+test "field leading edge: blur after a tap in an old editor" { check_touch_blur(true, "tap") }
+
+fn check_reused_pick(remount : Bool) -> Unit {
+  let words = "one two three four five six seven eight nine ten eleven twelve thirteen"
+  let f = Field::new(text=words)
+  let shown = signals::signal(true)
+  let t = pick_at_tester(f, shown, 120.0, 1, 1)
+  t.frame()
+  let x = f.st.ox + 30.0
+  let y = f.st.oy + 11.0
+  if remount {
+    f.focus()
+    t.frame()
+    debug_assert(f.st.scroll_x > 0.0, "first edit")
+    g().blur()
+    shown.set(false)
+    t.frame()
+    shown.set(true)
+  }
+  f.focus()
+  f.pick_at(x, y)
+  t.frame()
+  debug_assert(f.selection() == (4, 4) && f.st.scroll_x == 0.0, fr_sel(f.selection()))
+  t.dispose()
+}
+
+test "field leading edge: pick after focus while mounted" { check_reused_pick(false) }
+test "field leading edge: pick after remount" { check_reused_pick(true) }
+
+test "field leading edge: a drag after blur reads the drawn position" {
+  let f = Field::new(text="one two three four five six seven eight nine ten eleven")
+  let t = Tester::tree(fn(root) { field(root, f, max_lines=1, font_size=16.0) |> ignore }, w=140.0, h=100.0, platform=2, pointing=Pointing::Finger, native=Pointing::Finger)
+  t.draw()
+  t.press_at(38.0, 10.0)
+  t.run_for(long_press_ms + 20.0)
+  t.draw()
+  g().blur()
+  t.move_to(260.0, 10.0)
+  let read = finger_reads()
+  t.draw()
+  let st = f.st
+  guard st.tl is Some(tl) else { panic("missing layout") }
+  let (cx, cl) = st.place_of(tl, st.caret)
+  loupe_ui_eq_pt(read, st.ox + cx, st.oy + (cl.to_double() + 0.5) * tl.line_h, "after blur")
+  t.release(260.0, 10.0)
+  t.dispose()
+}
+
+fn check_field_fade(rtl : Bool) -> Unit {
+  let f = Field::new(text=if rtl { "שלום עולם זהו משפט ארוך מאוד" } else { "abcdefghij" })
+  let t = Tester::tree(fn(root) {
+    root.dir(Some(if rtl { view::Direction::Rtl } else { view::Direction::Ltr }))
+    field(root, f, max_lines=1, font_size=16.0)
+  }, w=81.0, h=80.0)
+  t.draw()
+  let mut glyphs = 0
+  for inst in t.drawn_instances() {
+    if inst[5] == 1.0 {
+      glyphs += 1
+      debug_assert(inst[59] == 0.0, "right fade \{inst[59]}")
+    }
+  }
+  debug_assert(glyphs > 0, "no text")
+  t.dispose()
+}
+
+test "field leading edge: no right fade at the RTL start" { check_field_fade(true) }
+test "field leading edge: no right fade for text that fits without a caret" { check_field_fade(false) }
+
+test "field leading edge: an overflowing RTL title is cacheable and idle" {
+  let f = Field::new(text="שלום עולם זהו משפט ארוך מאוד שלא נכנס בשדה הצר הזה בכלל")
+  let t = fr_tree(signals::signal(true), f, "")
+  t.draw()
+  guard f.st.tree_node is Some(id) && tree_fields.get(id) is Some(tf) else { panic("missing field") }
+  debug_assert(f.st.scroll_x > 0.0 && tf.paint_cache is Some(_), "no cached paint")
+  let ox = f.st.ox
+  t.draw()
+  debug_assert(f.st.ox == ox, "cache shifted the hit target")
+  t.dispose()
+}
+
+test "field leading edge: a page holding an idle RTL title can rest" {
+  let f = Field::new(text="שלום עולם זהו משפט ארוך מאוד שלא נכנס בשדה הצר הזה בכלל")
+  let t = fr_tree(signals::signal(true), f, "")
+  t.draw()
+  guard f.st.tree_node is Some(id) && tree_fields.get(id) is Some(tf) else { panic("missing field") }
+  debug_assert(f.st.scroll_x > 0.0 && g().nav_page_field_idle(id, tf), "page not idle")
+  t.dispose()
+}
+
+///|
+fn check_first_pick_after_handoff(to_tree : Bool) -> Unit {
+  let f = Field::new(text="one two three four five six seven eight nine ten eleven twelve thirteen")
+  let changed = signals::signal(false)
+  let t = Tester::tree(fn(root) {
+    old(root, fn(c) {
+      if !to_tree || !changed.get() {
+        c.editor(if changed.get() { "b" } else { "a" }, field=f, plain=true, max_lines=1, font_size=15.0, line=22.0)
+      }
+    }).width(120.0).height(40.0)
+    if to_tree {
+      root.show(fn() { changed.get() }, fn(slot) {
+        slot.over_xy(0.0, 0.0).width(120.0)
+        field(slot, f, max_lines=1, font_size=15.0, line=22.0)
+      })
+    }
+  }, w=120.0, h=80.0)
+  t.frame()
+  f.focus()
+  t.frame()
+  debug_assert(f.st.scroll_x > 0.0, "first editor at the end")
+  changed.set(true)
+  f.focus()
+  f.pick_at(30.0, 11.0)
+  t.frame()
+  debug_assert(f.selection() == (4, 4) && f.st.scroll_x == 0.0, fr_sel(f.selection()))
+  t.dispose()
+}
+
+test "field handoff: new key on the next frame" { check_first_pick_after_handoff(false) }
+test "field handoff: old editor to tree field" { check_first_pick_after_handoff(true) }
+
+///|
+fn check_pick_after_hidden(legacy : Bool) -> Unit {
+  let f = Field::new(text="one two three four five six seven eight nine ten eleven twelve thirteen")
+  let hidden = signals::signal(false)
+  let t = Tester::tree(fn(root) {
+    if legacy {
+      old(root, fn(c) {
+        if !hidden.get() {
+          c.editor("title", field=f, plain=true, max_lines=1, font_size=15.0, line=22.0)
+        }
+      }).width(120.0).height(40.0)
+    } else {
+      field(root, f, max_lines=1, font_size=15.0, line=22.0).laid_nowhere(hidden)
+    }
+  }, w=120.0, h=80.0)
+  t.frame()
+  f.focus()
+  t.frame()
+  debug_assert(f.focused() && f.st.scroll_x > 0.0, "editing at the end")
+  hidden.set(true)
+  t.frame()
+  debug_assert(!f.focused(), "still focused while hidden")
+  hidden.set(false)
+  f.focus()
+  f.pick_at(30.0, 11.0)
+  t.frame()
+  debug_assert(f.selection() == (4, 4) && f.st.scroll_x == 0.0, fr_sel(f.selection()))
+  t.dispose()
+}
+
+test "field departure: old editor skips a frame with the same key" { check_pick_after_hidden(true) }
+test "field departure: a tree field skips layout" { check_pick_after_hidden(false) }
+
+test "field departure: a menu keeps the previous layout while focus is parked" {
+  let f = Field::new(text="one two three four five six seven eight nine ten eleven twelve thirteen")
+  let open = signals::signal(false)
+  let t = Tester::tree(fn(root) {
+    field(root, f, max_lines=1, font_size=15.0, line=22.0)
+    root.show(fn() { open.get() }, fn(layer) {
+      layer.over_xy(0.0, 40.0).width(80.0).height(30.0)
+      layer.focus_opens(layer.box(fn(b) { b.fill().focusable(true) }))
+    })
+  }, w=120.0, h=80.0)
+  t.frame()
+  f.focus()
+  t.frame()
+  let id = f.st.laid_focused_id
+  let x = f.st.scroll_x
+  debug_assert(id != 0 && x > 0.0, "focused")
+  open.set(true)
+  debug_assert(f.parked() && f.st.laid_focused_id == id, "lost on opening")
+  t.frame()
+  debug_assert(f.st.scroll_x == x, "parked scroll")
+  open.set(false)
+  t.frame()
+  debug_assert(f.focused() && f.st.scroll_x == x, "returned")
+  t.dispose()
+}
+
+///|
+fn check_parked_pick(modal : Bool, action : String, legacy~ : Bool = false) -> Unit {
+  let f = Field::new(text="one two three four five six seven eight nine ten eleven twelve thirteen")
+  let hidden = signals::signal(false)
+  let open = signals::signal(false)
+  let buttons : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    if legacy {
+      old(root, fn(c) {
+        if !hidden.get() {
+          c.editor("title", field=f, plain=true, max_lines=1, font_size=15.0, line=22.0)
+        }
+      }).width(120.0).height(40.0)
+    } else {
+      field(root, f, max_lines=1, font_size=15.0, line=22.0).laid_nowhere(hidden)
+    }
+    root.show(fn() { open.get() }, fn(layer) {
+      layer.over_xy(0.0, 40.0).width(80.0).height(30.0)
+      if modal {
+        layer.modal(true)
+      } else {
+        layer.focus_opens(layer.box(fn(b) { b.fill().focusable(true) }))
+      }
+    })
+    buttons.push(root.box(fn(b) { b.over_xy(80.0, 40.0).over_all(true).width(40.0).height(30.0).focusable(true) }))
+  }, w=120.0, h=80.0)
+  t.frame()
+  f.focus()
+  t.frame()
+  let x = f.st.scroll_x
+  debug_assert(f.focused() && x > 0.0, "editing at the end")
+  open.set(true)
+  debug_assert(!f.focused(), "layer took focus")
+  if modal {
+    debug_assert(modal_parked_field.v is Some(_), "modal parked the field")
+  } else {
+    debug_assert(f.parked(), "menu parked the field")
+  }
+  if action == "return" || action == "direct" {
+    t.frame()
+    debug_assert(f.st.scroll_x == x, "scrolled text stayed visible")
+    if action == "return" { open.set(false) } else { f.focus() }
+    debug_assert(f.focused(), "field took focus back")
+    f.pick_at(30.0, 11.0)
+    t.frame()
+    debug_assert(f.selection() == (59, 59), fr_sel(f.selection()))
+  } else {
+    hidden.set(true)
+    t.frame()
+    match action {
+      "let go" => f.let_go()
+      "sync" => g().blur()
+      "blur" => g().blur()
+      _ => debug_assert(buttons[0].ask_focus(), "button took focus")
+    }
+    if action != "sync" { open.set(false) }
+    t.frame()
+    debug_assert(!f.focused() && !f.parked(), "return was dropped")
+    hidden.set(false)
+    // Bring the node back into layout before the press, without painting a new frame.
+    guard view_tree() is Some(tree) else { panic("missing tree") }
+    if !legacy { tree.frame(120.0, 80.0) |> ignore }
+    if action == "sync" {
+      debug_assert(tree.focus_to(f.st.tree_node), "tree took focus")
+      open.set(false)
+      debug_assert(g().focus != 0 && tree_said_ids.get(g().focus) == f.st.tree_node, "host followed the tree")
+    } else {
+      f.focus()
+    }
+    f.pick_at(30.0, 11.0)
+    t.frame()
+    debug_assert(f.focused() && f.selection() == (4, 4) && f.st.scroll_x == 0.0, "\{fr_sel(f.selection())} scroll \{f.st.scroll_x}")
+  }
+  t.dispose()
+}
+
+test "field parked: button takes focus from a modal" { check_parked_pick(true, "button") }
+test "field parked: button takes focus from a menu" { check_parked_pick(false, "button") }
+test "field parked: button takes focus from an old editor's menu" { check_parked_pick(false, "button", legacy=true) }
+test "field parked: let go under a modal" { check_parked_pick(true, "let go") }
+test "field parked: blur under a menu" { check_parked_pick(false, "blur") }
+test "field parked: pick directly from a menu" { check_parked_pick(false, "direct") }
+test "field parked: pick on modal return" { check_parked_pick(true, "return") }
+test "field parked: closing a menu picks up a new tree focus" { check_parked_pick(false, "sync") }

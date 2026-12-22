@@ -412,7 +412,7 @@ test "field_single_line_cjk: strike, underline, halo v_over, paint_cache hit==mi
     hint: "",
     shorter: [],
   }
-  let (_, sy, most, _, _, _) = field_scroll_for(fld.st, tl, fb, Option::None)
+  let (_, sy, most, _, _, _) = field_scroll_for(fld.st, tl, fb, Option::None, focused=true)
   fslc_check(most == 0.0 && sy == 0.0, "single-line field_scroll_for must yield most=0, sy=0; got most=\{most} sy=\{sy}")
   restore()
   t.dispose()
@@ -526,7 +526,7 @@ test "field_single_line_cjk: max_lines=1 with explicit newline keeps vertical sc
     hint: "",
     shorter: [],
   }
-  let (_, sy_end, most, _, _, _) = field_scroll_for(fld.st, tl, fb, Option::None)
+  let (_, sy_end, most, _, _, _) = field_scroll_for(fld.st, tl, fb, Option::None, focused=true)
   fslc_check(most > 0.0, "max_lines=1 with explicit newline must allow vertical scroll (most=\{most})")
   fslc_check(fld.st.scroll > 0.0, "caret on line 2 must scroll vertically (scroll=\{fld.st.scroll}, sy_end=\{sy_end})")
   let (_, cy, _, ch) = fld.st.caret_box(tl, fb, fld.st.display_caret())

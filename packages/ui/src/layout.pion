@@ -1461,7 +1461,7 @@ fn Ctx::commit_at(self : Ctx, i : Int, px : Double, py : Double, gen : Int) -> U
     n.rich_layout(iw) |> ignore
   } else if n.kind == kind_editor {
     match self.editors.get(n.id) {
-      Some(st) => self.lay_out_field(st, n.field_box()) |> ignore
+      Some(st) => self.lay_out_field(st, n.field_box(), self.field_focus_held(n.id)) |> ignore
       Option::None => ()
     }
   } else if n.kind == kind_list {
@@ -1476,6 +1476,32 @@ fn Ctx::commit_at(self : Ctx, i : Int, px : Double, py : Double, gen : Int) -> U
 }
 
 ///|
+fn Ctx::field_focus_held(self : Ctx, id : Int) -> Bool {
+  (self.has_focus(id) || self.focus_parked(id)) && !tree_field_disabled_said(id)
+}
+
+///|
+/// Only reserve space for a caret while editing or scrolling multiple lines.
+fn field_room(iw : Double, single : Bool, held : Bool) -> Double {
+  if single && !held { iw } else { dmax(0.0, iw - caret_w) }
+}
+
+///|
+fn field_rest_x(tl : TextLayout, iw : Double, rtl : Bool, wrap : Bool) -> Double {
+  if rtl && !wrap && tl.line_count() == 1 { dmax(0.0, tl.w - iw) } else { 0.0 }
+}
+
+///|
+fn EditorState::field_at_rest(self : EditorState, wrap : Bool) -> Bool {
+  let start = match self.tl {
+    Some(tl) => field_rest_x(tl, self.center_w, self.rtl, wrap)
+    None => 0.0
+  }
+  self.marked == "" && self.floating is None && !self.menu && !self.handle && !self.sel_handles &&
+  self.scroll == 0.0 && self.scroll_x == start
+}
+
+///|
 /// Pure scroll offsets (`scroll_x`, `scroll`, `most`, `was`, `followed`, `follow_changed`) that `lay_out_field`
 /// computes for `st` laid out as `tl` in `fb` with optional vertical scrollbar state `sw`. Shared with `caret_read`
 /// so the loupe predicts same-frame scroll identically without mutating field state.
@@ -1484,15 +1510,17 @@ fn field_scroll_for(
   tl : TextLayout,
   fb : FieldBox,
   sw : Option[Sideways],
+  focused~ : Bool,
 ) -> (Double, Double, Double, Double, (Int, Int, Int), Bool) {
   let iw = dmax(fb.w - fb.pad_l - fb.pad_r, 0.0)
   let ih = dmax(fb.h - fb.pad_t - fb.pad_b, 0.0)
   let caret = st.display_caret()
   let (cx, cl) = tl.caret_side(caret, st.caret_by())
-  let sx = if fb.wrap {
-    0.0
+  let single = field_is_single_line(fb, tl)
+  let room = field_room(iw, single, focused)
+  let sx = if fb.wrap || (single && !focused) {
+    field_rest_x(tl, room, fb.rtl, fb.wrap)
   } else {
-    let room = dmax(0.0, iw - caret_w)
     let mut x = st.scroll_x
     if cx < x {
       x = cx
@@ -1502,7 +1530,7 @@ fn field_scroll_for(
     dmax(0.0, dmin(x, dmax(0.0, tl.w - room)))
   }
   let top = cl.to_double() * tl.line_h
-  let most = if !fb.wrap && tl.line_count() == 1 { 0.0 } else { dmax(0.0, tl.h - ih) }
+  let most = if single { 0.0 } else { dmax(0.0, tl.h - ih) }
   let was = match sw {
     Some(s) => s.x
     Option::None => st.scroll
@@ -1527,19 +1555,27 @@ fn field_scroll_for(
 ///|
 /// Field `st` laid out where it is placed as `fb` (its words in the room its box leaves them, scrolled so that its caret
 /// shows where they are more than it holds), wherever it is held: its layout and its words' origin.
-fn Ctx::lay_out_field(self : Ctx, st : EditorState, fb : FieldBox) -> Array[WordsSet] {
+fn Ctx::lay_out_field(self : Ctx, st : EditorState, fb : FieldBox, focused : Bool) -> Array[WordsSet] {
   let iw = dmax(fb.w - fb.pad_l - fb.pad_r, 0.0)
   st.centered = fb.centered
   st.rtl = fb.rtl
   st.center_w = iw
   let sets = st.sets_shown()
   let tl = layout_text(st.shown(), fb.font_size, fb.weight, iw, fb.wrap, line=fb.line_h, trim=fb.trim, style=st.face_style(), set=sets, rtl=fb.rtl, inl=st.inlines_shown())
+  // A press refers to the text visible before the field takes focus, even on remount.
+  let pick = match st.pick_wait {
+    Some(w) if self.frame_no <= w.frame + 1 &&
+    st.text == w.text && st.anchor == w.anchor && st.caret == w.caret && st.marked == w.marked => Some(w)
+    _ => None
+  }
+  let follow = focused && (pick is None || st.laid_focused_id == fb.id)
+  st.laid_focused_id = if focused { fb.id } else { 0 }
   st.tl = Some(tl)
   field_room_said(st, fb, iw)
   // taller than the field: scrolled so that the caret's line shows; a field of more lines, where it was scrolled
   // to (the wheel, a finger, its bar: Ctx::editor) until the caret or the words change
   let sw = sideways.get(fb.id)
-  let (sx, sy, most, was, now, follow_changed) = field_scroll_for(st, tl, fb, sw)
+  let (sx, sy, most, was, now, follow_changed) = field_scroll_for(st, tl, fb, sw, focused=follow)
   st.scroll_x = sx
   if follow_changed {
     st.followed = now
@@ -1560,17 +1596,11 @@ fn Ctx::lay_out_field(self : Ctx, st : EditorState, fb : FieldBox) -> Array[Word
   // (its caret to be put at a point as it is laid out where it is drawn (Field::pick_at): put there as a press there
   // puts it, its blinking from this frame's moment, then laid out again to show it, as the next frame would lay it out
   // after the press; not where what it held changed since, nor later than the frame after it was said)
-  if st.pick_wait is Some(w) {
-    st.pick_wait = Option::None
-    if self.frame_no <= w.frame + 1 &&
-    st.text == w.text &&
-    st.anchor == w.anchor &&
-    st.caret == w.caret &&
-    st.marked == w.marked {
-      place_caret_at(st, w.x, w.y, self.clock)
-      st.selection_told()
-      return self.lay_out_field(st, fb)
-    }
+  st.pick_wait = None
+  if pick is Some(w) {
+    place_caret_at(st, w.x, w.y, self.clock)
+    st.selection_told()
+    return self.lay_out_field(st, fb, focused)
   }
   sets
 }

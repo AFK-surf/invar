@@ -146,12 +146,14 @@ test "loupe_cursor 03: single-line horizontal scroll predicts same-frame scrolle
     })
   })
   t.draw()
+  f.focus()
+  t.draw()
+  loupe_ui_check(f.st.scroll_x > 0.0, "focus shows the end before dragging")
   t.tap(40.0, 90.0)
   t.draw()
   let st = f.st
   loupe_ui_check(st.handle_on, "single-line caret handle raised")
-  // Tap initially focuses the field with caret near the right end (already scrolled right);
-  // drag LEFT past the left edge in steps so the field actively scrolls left on this frame,
+  // Drag LEFT past the left edge in steps so the field actively scrolls left on this frame,
   // and read finger_reads() BEFORE t.draw() to prove same-frame scroll prediction catches M2.
   let (hx, hy) = (st.handle_x, st.handle_y + handle_r + 4.0)
   t.press_at(hx, hy)
