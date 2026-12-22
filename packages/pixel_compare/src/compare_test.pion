@@ -1,0 +1,37 @@
+import "pixels"
+
+test "RGBA thresholds, alpha, tile boundaries and heatmap" {
+  let w = 65
+  let h = 65
+  let a = FixedArray::make(w * h * 4, 30.to_byte())
+  let b = FixedArray::make(w * h * 4, 30.to_byte())
+  b[0] = 40.to_byte()
+  let corner = (w * h - 1) * 4
+  b[corner + 3] = 0.to_byte()
+  match compare_rgba(a, b, w, h, 10, true) {
+    Some(d) => {
+      debug_assert(d.changed == 1 && d.max_delta == 30, "threshold excludes equal deltas")
+      debug_assert(d.sum_abs == 40L && d.sum_sq == 1000L, "channel statistics include sub-threshold deltas")
+      debug_assert(d.min_x == 64 && d.min_y == 64 && d.max_x == 64 && d.max_y == 64, "bounds")
+      debug_assert(d.tile_changed[0] == 0 && d.tile_changed[3] == 1, "partial tile")
+      debug_assert(d.heatmap[0].to_int() == 10 && d.heatmap[3].to_int() == 255, "unchanged heatmap pixel")
+      debug_assert(d.heatmap[corner].to_int() == 255 && d.heatmap[corner + 2].to_int() == 171, "changed heatmap pixel")
+    }
+    None => debug_assert(false, "expected comparison")
+  }
+  debug_assert(compare_rgba(a, b, 1, 1, 0, false) is None, "invalid RGBA length")
+}
+
+test "PNG decoding feeds the same RGBA comparison" {
+  let a = FixedArray::make(8, 255.to_byte())
+  let b = FixedArray::make(8, 255.to_byte())
+  b[1] = 0.to_byte()
+  let png_a = pixels::png(2, 1, a)
+  let png_b = pixels::png(2, 1, b)
+  match compare_png(png_a, png_b, 0, false) {
+    Some(d) => debug_assert(d.changed == 1 && d.max_delta == 255 && d.sum_sq == 65025L && d.heatmap.length() == 0, "PNG metrics")
+    None => debug_assert(false, "expected PNG comparison")
+  }
+  debug_assert(compare_png(png_a, pixels::png(1, 2, b), 0, false) is None, "PNG size mismatch")
+  debug_assert(compare_png("invalid".to_bytes(), png_b, 0, false) is None, "invalid PNG")
+}

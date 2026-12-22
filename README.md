@@ -88,6 +88,12 @@ invar diff                      # 单图或目录批量离屏 PNG 像素差分�
 invar host-check
 ```
 
+可选的原生像素对比核心可提前构建。 `invar diff` 会自动使用 `target/invar-pixel-compare`，也可用 `INVAR_PIXEL_COMPARE_BIN` 指定预编译文件。缺少可用预编译文件时，命令使用 Python 标准库路径。
+
+```sh
+pionc2 build --locked packages/pixel_compare -o target/invar-pixel-compare
+```
+
 单包开发快检也可以直接调用 `pionc2`：
 
 ```sh

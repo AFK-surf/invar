@@ -1,0 +1,122 @@
+import "collections"
+import "pixels"
+
+pub struct Diff {
+  changed : Int
+  max_delta : Int
+  sum_abs : Int64
+  sum_sq : Int64
+  min_x : Int
+  min_y : Int
+  max_x : Int
+  max_y : Int
+  tile_changed : Array[Int]
+  heatmap : FixedArray[Byte]
+}
+
+fn rgba_size(w : Int, h : Int) -> Int {
+  let size = w.to_int64() * h.to_int64()
+  if w <= 0 || h <= 0 || size > 536870911L { 0 } else { size.to_int() * 4 }
+}
+
+pub fn compare_rgba(before : FixedArray[Byte], after : FixedArray[Byte], w : Int, h : Int, threshold : Int, heatmap : Bool) -> Option[Diff] {
+  let size = rgba_size(w, h)
+  if size == 0 || before.length() != size || after.length() != size { return None }
+  let threshold = if threshold < 0 { 0 } else if threshold > 255 { 255 } else { threshold }
+  let tiles_x = (w + 63) / 64
+  let tiles = Array::make(tiles_x * ((h + 63) / 64), 0)
+  let map = FixedArray::make(if heatmap { size } else { 0 }, 0.to_byte())
+  let mut changed = 0
+  let mut max_delta = 0
+  let mut sum_abs = 0L
+  let mut sum_sq = 0L
+  let mut min_x = w
+  let mut min_y = h
+  let mut max_x = -1
+  let mut max_y = -1
+  for y in 0..<h {
+    for x in 0..<w {
+      let offset = (y * w + x) * 4
+      let mut pixel_delta = 0
+      for c in 0..<4 {
+        let diff = before[offset + c].to_int() - after[offset + c].to_int()
+        let delta = if diff < 0 { -diff } else { diff }
+        sum_abs = sum_abs + delta.to_int64()
+        sum_sq = sum_sq + (delta * delta).to_int64()
+        if delta > pixel_delta { pixel_delta = delta }
+      }
+      if pixel_delta > max_delta { max_delta = pixel_delta }
+      if pixel_delta > threshold {
+        changed = changed + 1
+        let tile = (y / 64) * tiles_x + x / 64
+        tiles[tile] = tiles[tile] + 1
+        if x < min_x { min_x = x }
+        if y < min_y { min_y = y }
+        if x > max_x { max_x = x }
+        if y > max_y { max_y = y }
+        if heatmap {
+          map[offset] = 255.to_byte()
+          map[offset + 1] = 24.to_byte()
+          map[offset + 2] = (160 + pixel_delta * 95 / 255).to_byte()
+        }
+      } else if heatmap {
+        for c in 0..<3 {
+          map[offset + c] = (before[offset + c].to_int() / 3).to_byte()
+        }
+      }
+      if heatmap { map[offset + 3] = 255.to_byte() }
+    }
+  }
+  Some(Diff::{ changed, max_delta, sum_abs, sum_sq, min_x, min_y, max_x, max_y, tile_changed: tiles, heatmap: map })
+}
+
+pub fn compare_png(before : Bytes, after : Bytes, threshold : Int, heatmap : Bool) -> Option[Diff] {
+  match (pixels::decode_png(before), pixels::decode_png(after)) {
+    (Some((w, h, a)), Some((w2, h2, b))) =>
+    if w == w2 && h == h2 { compare_rgba(a, b, w, h, threshold, heatmap) } else { None }
+    _ => None
+  }
+}
+
+fn read_int(data : Bytes, offset : Int) -> Int {
+  data[offset].to_int() | (data[offset + 1].to_int() << 8) |
+  (data[offset + 2].to_int() << 16) | (data[offset + 3].to_int() << 24)
+}
+
+pub fn main(world : World) -> Int {
+  let args = world_args(world)
+  if args.length() != 4 || args[1] != "diff-rgba-v1" { return 1 }
+  let data = match fs_read_bytes(world, args[2]) {
+    Ok(bytes) => bytes
+    Err(_) => return 1
+  }
+  if data.length() < 12 { return 1 }
+  let w = read_int(data, 0)
+  let h = read_int(data, 4)
+  let size = rgba_size(w, h)
+  if size == 0 || (data.length() - 12).to_int64() != 2L * size.to_int64() { return 1 }
+  let a = FixedArray::make(size, 0.to_byte())
+  let b = FixedArray::make(size, 0.to_byte())
+  for i in 0..<size {
+    a[i] = data[12 + i]
+    b[i] = data[12 + size + i]
+  }
+  let out = args[3]
+  let diff = match compare_rgba(a, b, w, h, read_int(data, 8), out != "") {
+    Some(result) => result
+    None => return 1
+  }
+  if out != "" {
+    match fs_write_bytes(world, out, collections::bytes_from_fixed_array(diff.heatmap)) {
+      Ok(_) => ()
+      Err(_) => return 1
+    }
+  }
+  let result = StringBuilder::new()
+  result.write_string("\{diff.changed} \{diff.max_delta} \{diff.sum_abs} \{diff.sum_sq} \{diff.min_x} \{diff.min_y} \{diff.max_x} \{diff.max_y}")
+  for count in diff.tile_changed {
+    result.write_string(" " + count.to_string())
+  }
+  io_println(world, result.to_string())
+  0
+}

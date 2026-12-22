@@ -8327,35 +8327,47 @@ def _collect_pngs(root_dir):
     return found
 
 
-def _diff_png_pair(before_path, after_path, threshold, out_path="", sbs_path=""):
-    w1, h1, b1 = decode_png_rgba(before_path)
-    w2, h2, b2 = decode_png_rgba(after_path)
+def _pion_diff_rgba(w, h, before, after, threshold, heatmap, tile_count):
+    """Use a prebuilt helper when available. CLI commands never compile it."""
+    default_name = "invar-pixel-compare.exe" if os.name == "nt" else "invar-pixel-compare"
+    helper = os.environ.get("INVAR_PIXEL_COMPARE_BIN", os.path.join(INVAR_ROOT, "target", default_name))
+    if not helper or not os.path.isfile(helper) or not (0 < w * h <= 268435450):
+        return None
+    try:
+        with tempfile.TemporaryDirectory(prefix="invar-pixel-compare-") as work:
+            source = os.path.join(work, "input.rgba")
+            output = os.path.join(work, "heatmap.rgba") if heatmap else ""
+            with open(source, "wb") as stream:
+                stream.write(struct.pack("<III", w, h, threshold))
+                stream.write(before)
+                stream.write(after)
+            proc = subprocess.run(
+                [os.path.abspath(helper), "diff-rgba-v1", source, output],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=30,
+            )
+            fields = [int(value) for value in proc.stdout.split()]
+            if len(fields) != 8 + tile_count:
+                return None
+            rgba = None
+            if heatmap:
+                with open(output, "rb") as stream:
+                    rgba = stream.read(len(before) + 1)
+                if len(rgba) != len(before):
+                    return None
+            return (*fields[:8], fields[8:], rgba)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
 
-    same_size = (w1 == w2 and h1 == h2)
-    if not same_size:
-        return (
-            {
-                "ok": True,
-                "same_size": False,
-                "before_size": [w1, h1],
-                "after_size": [w2, h2],
-                "identical": False,
-            },
-            None,
-        )
 
-    w, h = w1, h1
+def _python_diff_rgba(w, h, b1, b2, thresh, need_diff_img, tile_size):
     total_pixels = w * h
-    thresh = max(0, min(255, threshold))
     changed_pixels = 0
     max_delta = 0
     sum_abs = 0
     sum_sq = 0
     min_x, min_y, max_x, max_y = w, h, -1, -1
 
-    need_diff_img = bool(out_path or sbs_path)
     diff_rgba = bytearray(total_pixels * 4) if need_diff_img else None
-    tile_size = 64
     tiles_x = (w + tile_size - 1) // tile_size if w > 0 else 0
     tiles_y = (h + tile_size - 1) // tile_size if h > 0 else 0
     tile_changed = [0] * (tiles_x * tiles_y)
@@ -8396,6 +8408,38 @@ def _diff_png_pair(before_path, after_path, threshold, out_path="", sbs_path="")
                 diff_rgba[o + 1] = b1[o + 1] // 3
                 diff_rgba[o + 2] = b1[o + 2] // 3
                 diff_rgba[o + 3] = 255
+
+    return changed_pixels, max_delta, sum_abs, sum_sq, min_x, min_y, max_x, max_y, tile_changed, diff_rgba
+
+
+def _diff_png_pair(before_path, after_path, threshold, out_path="", sbs_path=""):
+    w1, h1, b1 = decode_png_rgba(before_path)
+    w2, h2, b2 = decode_png_rgba(after_path)
+
+    same_size = (w1 == w2 and h1 == h2)
+    if not same_size:
+        return (
+            {
+                "ok": True,
+                "same_size": False,
+                "before_size": [w1, h1],
+                "after_size": [w2, h2],
+                "identical": False,
+            },
+            None,
+        )
+
+    w, h = w1, h1
+    total_pixels = w * h
+    thresh = max(0, min(255, threshold))
+    tile_size = 64
+    tiles_x = (w + tile_size - 1) // tile_size
+    tiles_y = (h + tile_size - 1) // tile_size
+    need_diff_img = bool(out_path or sbs_path)
+    stats = _pion_diff_rgba(w, h, b1, b2, thresh, need_diff_img, tiles_x * tiles_y)
+    if stats is None:
+        stats = _python_diff_rgba(w, h, b1, b2, thresh, need_diff_img, tile_size)
+    changed_pixels, max_delta, sum_abs, sum_sq, min_x, min_y, max_x, max_y, tile_changed, diff_rgba = stats
 
     mae = sum_abs / (total_pixels * 4) if total_pixels else 0.0
     mse = sum_sq / (total_pixels * 4) if total_pixels else 0.0

@@ -1,0 +1,8 @@
+[package]
+name = "pixel_compare"
+version = "0.1.0"
+license = "MIT"
+
+[dependencies]
+collections = { path = "../collections" }
+pixels = { path = "../pixels" }
