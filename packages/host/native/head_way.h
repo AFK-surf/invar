@@ -25,7 +25,7 @@
 #endif
 
 // How many numbers a header's path is said by (ui::head_way_numbers).
-#define MB_WAY_NUMBERS 16
+#define MB_WAY_NUMBERS 20
 
 static inline uint32_t mb_dm_hi(double x) {
   uint64_t b;
@@ -480,11 +480,11 @@ static inline double mb_way_bezier(double x1, double y1, double x2, double y2, d
   int found = 0;
   for (int i = 0; i < 8; i++) {
     double e = MB_WAY_X_AT(s) - t;
-    if (fabs(e) < 1.0e-7) {
+    double d = (3.0 * ax * s + 2.0 * bx) * s + cx;
+    if (e == 0.0 || (fabs(e) < 1.0e-7 && fabs(e) <= 2.5e-7 * fabs(d))) {
       found = 1;
       break;
     }
-    double d = (3.0 * ax * s + 2.0 * bx) * s + cx;
     if (fabs(d) < 1.0e-6) break;
     s = s - e / d;
   }
@@ -493,7 +493,7 @@ static inline double mb_way_bezier(double x1, double y1, double x2, double y2, d
     s = t;
     for (int i = 0; i < 60; i++) {
       double x = MB_WAY_X_AT(s);
-      if (fabs(x - t) < 1.0e-9) break;
+      if (x == t || hi - lo <= 1.0e-12) break;
       if (x < t) lo = s;
       else hi = s;
       s = (lo + hi) / 2.0;
@@ -522,6 +522,16 @@ static inline double mb_way_ease(int32_t n, double t) {
   case 5: return mb_way_bezier(0.6, 0.0, 0.2, 1.0, t);
   default: return t < 0.0 ? 0.0 : t > 1.0 ? 1.0 : t;
   }
+}
+
+// A curve of its own points at `t` (ui/motion.pion's custom_bezier_at): x1 and x2 kept in 0 to 1, the straight line where
+// the points lie on it, are no numbers as they were said or come to more than 1e9 together.
+static inline double mb_way_custom_bezier(double x1, double y1, double x2, double y2, double t) {
+  int sound = fabs(x1) + fabs(y1) + fabs(x2) + fabs(y2) <= 1.0e9;
+  x1 = x1 < 0.0 ? 0.0 : x1 > 1.0 ? 1.0 : x1;
+  x2 = x2 < 0.0 ? 0.0 : x2 > 1.0 ? 1.0 : x2;
+  if (sound && !(x1 == y1 && x2 == y2)) return mb_way_bezier(x1, y1, x2, y2, t);
+  return t < 0.0 ? 0.0 : t > 1.0 ? 1.0 : t;
 }
 
 // An over-damped spring's slow way less its fast one, over the gap between their rates (ui::spring_gap).
@@ -564,9 +574,9 @@ static inline double mb_way_spring(double ratio, double stiffness, double d, dou
   return e * (d * mb_dm_cos(wdt) + sn * mb_dm_sin(wdt));
 }
 
-// The numbers' path (ui::head_way_numbers: [0] slot, [1] base, [2] scale, [3] kind 0 spring / 1 tween, [4] [5] its
-// two, [6] delay, [7] from, [8] to, [9] speed, [10] start, [11] length, [12] lo, [13] hi, [14] a, [15] b) `ms` after it
-// set out (ui's head_path_pos_at).
+// The numbers' path (ui::head_way_numbers: [0] slot, [1] base, [2] scale, [3] kind 0 spring / 1 tween / 2 tween
+// on a curve of its own, [4] [5] its two, [6] delay, [7] from, [8] to, [9] speed, [10] start, [11] length, [12] lo,
+// [13] hi, [14] a, [15] b, [16]-[19] that curve's points x1 y1 x2 y2) `ms` after it set out (ui's head_path_pos_at).
 static inline double mb_way_pos_at(const double *n, double ms) {
   double t = mb_way_gone(ms);
   if (t >= mb_way_gone(n[11])) return n[8];
@@ -576,7 +586,8 @@ static inline double mb_way_pos_at(const double *n, double ms) {
   double q = t - n[6];
   q = q < 0.0 ? 0.0 : q > len ? len : q;
   double f = len <= 0.0 ? 1.0 : q / len;
-  return n[7] + (n[8] - n[7]) * mb_way_ease((int32_t)n[5], f);
+  return n[7] + (n[8] - n[7]) * (n[3] == 2.0 ? mb_way_custom_bezier(n[16], n[17], n[18], n[19], f)
+                                             : mb_way_ease((int32_t)n[5], f));
 }
 
 // What the path says at `t` (ms, the app's clock): kept in lo to hi, times a, b more (ui::head_path_at).

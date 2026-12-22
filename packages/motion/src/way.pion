@@ -141,7 +141,7 @@ pub fn Way::head_path(self : Way) -> Option[view::HeadPath] {
   }
   let (kind, delay) = match self.spec {
     Spec::Spring(ratio, k, _, delay) => (view::HeadPathKind::Spring(ratio, k), delay)
-    Spec::Tween(len, ease, delay) => (view::HeadPathKind::Tween(len, ui::ease_number(ease)), delay)
+    Spec::Tween(len, ease, delay) => (ui::tween_path_kind(len, ease), delay)
     _ => return Option::None
   }
   Some(view::HeadPath::new(kind, delay~, from=self.from, to=self.to, v0=self.v0, start=self.start, dur=self.dur))

@@ -1,0 +1,165 @@
+// A curve said by its own points (Ease::Bezier, Ease::cubic_bezier): the named curves' to the bit where its points are
+// theirs, safe with any; its slope (Ease::slope_at) its derivative; and a header's path on one, said to a
+// host and read back.
+
+import "view"
+
+fn eb_named() -> Array[(Ease, Ease)] {
+  [
+    (Ease::Out, Ease::cubic_bezier(0.2, 0.7, 0.2, 1.0)),
+    (Ease::Leave, Ease::cubic_bezier(0.4, 0.0, 1.0, 1.0)),
+    (Ease::InOut, Ease::cubic_bezier(0.42, 0.0, 0.58, 1.0)),
+    (Ease::Flight, Ease::cubic_bezier(0.6, 0.0, 0.2, 1.0)),
+  ]
+}
+
+fn eb_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+test "ease bezier: the named curves' own points are the named curves, place and slope, to the bit" {
+  for e in eb_named() {
+    for i in -10..<1011 {
+      let t = i.to_double() / 1000.0
+      eb_check(e.0.at(t).to_bits() == e.1.at(t).to_bits(), "at \{t}")
+      eb_check(e.0.slope_at(t).to_bits() == e.1.slope_at(t).to_bits(), "slope at \{t}")
+    }
+  }
+}
+
+test "ease bezier: points off 0 to 1 kept there, on the diagonal or no numbers the straight line, all finite" {
+  let nan = 0.0 / 0.0
+  let inf = 1.0 / 0.0
+  eb_check(Ease::cubic_bezier(0.3, 0.3, 0.8, 0.8) == Ease::Linear, "the diagonal")
+  eb_check(Ease::cubic_bezier(-1.0, 0.2, 9.0, 0.8) == Ease::Bezier(0.0, 0.2, 1.0, 0.8), "x kept in 0 to 1")
+  eb_check(Ease::cubic_bezier(0.1, 0.2, 0.3, 0.4) == Ease::cubic_bezier(0.1, 0.2, 0.3, 0.4), "said alike, equal")
+  eb_check(Ease::cubic_bezier(0.1, 0.2, 0.3, 0.4) != Ease::cubic_bezier(0.1, 0.2, 0.3, 0.5), "said otherwise, not")
+  for bad in [nan, inf, -inf, 1.0e300] {
+    eb_check(Ease::cubic_bezier(0.2, bad, 0.4, 1.0) == Ease::Linear, "y1 \{bad}")
+    eb_check(Ease::cubic_bezier(0.2, 0.0, 0.4, bad) == Ease::Linear, "y2 \{bad}")
+    let raw = Ease::Bezier(0.2, bad, 0.4, 1.0)
+    eb_check(raw.at(0.25) == 0.25 && raw.slope_at(0.25) == 1.0, "said raw \{bad}")
+  }
+  eb_check(Ease::cubic_bezier(nan, 0.0, 0.4, 1.0) == Ease::Linear, "x1 no number")
+  let xs = [-2.0, 0.0, 1.0e-9, 0.3, 0.5, 1.0 - 1.0e-9, 1.0, 5.0]
+  let ys = [-1.5, 0.0, 0.5, 1.0, 2.5]
+  for x1 in xs {
+    for x2 in xs {
+      for y1 in ys {
+        for y2 in ys {
+          let e = Ease::Bezier(x1, y1, x2, y2)
+          for t in [-1.0, 0.0, 1.0e-12, 1.0e-6, 0.2, 0.5, 0.8, 1.0 - 1.0e-6, 1.0, 2.0] {
+            let (y, k) = (e.at(t), e.slope_at(t))
+            eb_check(y >= -2.0 && y <= 3.0, "at \{t} of \{x1} \{y1} \{x2} \{y2}: \{y}")
+            eb_check(k.abs() <= 1000.0, "slope at \{t} of \{x1} \{y1} \{x2} \{y2}: \{k}")
+          }
+          eb_check(e.at(0.0) == 0.0 && e.at(1.0) == 1.0, "its ends")
+        }
+      }
+    }
+  }
+}
+
+test "ease bezier: its slope its derivative, its places differenced finely about each moment" {
+  let eases = [
+    Ease::cubic_bezier(0.25, 0.1, 0.25, 1.0),
+    Ease::cubic_bezier(0.32, 0.72, 0.0, 1.0), Ease::cubic_bezier(0.34, 1.56, 0.64, 1.0), Ease::cubic_bezier(0.9, -0.4, 0.1, 1.4),
+  ]
+  for k, e in eases {
+    // (the solver finds a place within 1e-7 of its time: differenced over 0.002, that is 1e-4 of a slope)
+    let h = 1.0e-3
+    for i in 1..<100 {
+      let t = i.to_double() / 100.0
+      let d = (-e.at(t + 2.0 * h) + 8.0 * e.at(t + h) - 8.0 * e.at(t - h) + e.at(t - 2.0 * h)) / (12.0 * h)
+      let got = e.slope_at(t)
+      if t > 0.02 && t < 0.98 {
+        eb_check((got - d).abs() < 2.0e-3 * (1.0 + d.abs()), "curve \{k} at \{t}: \{got}, differenced \{d}")
+      }
+    }
+    eb_check(e.slope_at(-0.1) == 0.0 && e.slope_at(1.1) == 0.0 && e.slope_at(0.0 / 0.0) == 0.0, "curve \{k} outside")
+  }
+}
+
+test "ease bezier: its slope at its ends, where a point stands on or straight above them too" {
+  let near = fn(got : Double, want : Double, what : String) { eb_check((got - want).abs() < 1.0e-9, "\{what}: \{got}, want \{want}") }
+  near(Ease::Bezier(0.0, 0.0, 0.5, 1.0).slope_at(0.0), 2.0, "the first on its start: toward the second")
+  near(Ease::Bezier(0.5, 0.0, 1.0, 1.0).slope_at(1.0), 2.0, "the second on its end: from the first")
+  near(Ease::Bezier(0.0, 1.0, 0.5, 1.0).slope_at(0.0), 1000.0, "upright")
+  near(Ease::Bezier(0.0, -1.0, 0.5, 1.0).slope_at(0.0), -1000.0, "upright, down")
+  near(Ease::Bezier(0.5, 0.0, 1.0, 0.0).slope_at(1.0), 1000.0, "upright at its end")
+}
+
+test "head path: a tween on a curve of its own points said to a host and read back" {
+  for e in [Ease::Move, Ease::Out, Ease::Leave, Ease::InOut, Ease::Linear, Ease::Flight, Ease::cubic_bezier(0.32, 0.72, 0.0, 1.0)] {
+    let p = view::HeadPath::new(tween_path_kind(280.0, e), delay=12.0, from=30.0, to=390.0, v0=0.0, start=1000.0, dur=292.0)
+    let n = head_way_numbers(1, 4.0, 2.0, p)
+    let (slot, base, s, q) = head_way_of_numbers(n)
+    eb_check(n.length() == 20 && slot == 1 && base == 4.0 && s == 2.0, "its numbers")
+    let mut t = 990.0
+    while t < 1300.0 {
+      eb_check(head_path_at(p, t).to_bits() == head_path_at(q, t).to_bits(), "at \{t}")
+      let f = dclamp((gone_ms(t - 1000.0) - 12.0) / 280.0, 0.0, 1.0)
+      eb_check((head_path_at(p, t) - (30.0 + 360.0 * e.at(f))).abs() < 1.0e-9, "on its curve at \{t}")
+      t = t + 7.3
+    }
+  }
+}
+
+test "ease bezier: where a curve all but stands still in time it is where and as steep as it is, not as its time looks" {
+  // (its x comes to a stand half-way: x(s) - 1/2 = 4·(s - 1/2)³. The numbers by 60 digits)
+  let rows = [
+    ((1.0, 0.0, 0.0, -1.0), 0.50000005, -0.24998379173981844, 216.44346896125825),
+    ((1.0, 0.0, 0.0, -1.0), 0.49999995, -0.24998389173983040, -214.44346904098835),
+    ((1.0, 0.0, 0.0, 0.0), 0.50000005, 0.12674868744303432, 1000.0),
+    ((1.0, 0.0, 0.0, 0.0), 0.49999995, 0.12326747081778539, 1000.0),
+    ((1.0, 0.0, 0.0, 0.0), 0.5000000001, 0.12521942960961740, 1000.0),
+  ]
+  for row in rows {
+    let (p, t, y, k) = row
+    let (x1, y1, x2, y2) = p
+    for e in [Ease::cubic_bezier(x1, y1, x2, y2), Ease::Bezier(x1, y1, x2, y2)] {
+      eb_check((e.at(t) - y).abs() < 1.0e-10, "at \{t} of \{x1} \{y1} \{x2} \{y2}: \{e.at(t)}, want \{y}")
+      eb_check((e.slope_at(t) - k).abs() < 1.0e-4, "slope at \{t} of \{x1} \{y1} \{x2} \{y2}: \{e.slope_at(t)}, want \{k}")
+    }
+  }
+  // (at the stand itself, as steep as it goes on)
+  eb_check(Ease::Bezier(1.0, 0.0, 0.0, -1.0).slope_at(0.5) == 1000.0, "goes on up")
+  // (never back in place, however near its stand it is looked at)
+  let e = Ease::Bezier(1.0, 0.0, 0.0, 0.0)
+  let mut last = 0.0
+  for i in -2000..<2001 {
+    let y = e.at(0.5 + i.to_double() * 1.0e-10)
+    eb_check(y >= last, "back at \{i}: \{last} to \{y}")
+    last = y
+  }
+}
+
+test "ease bezier: an infinite x is no number, not 0 or 1: the straight line, however it is said" {
+  let inf = 1.0 / 0.0
+  for bad in [inf, -inf, 0.0 / 0.0] {
+    for p in [(bad, 0.0, 0.0, 0.0), (0.2, 0.0, bad, 1.0), (bad, 0.3, bad, 0.7), (bad, 0.0, bad, 1.0)] {
+      let (x1, y1, x2, y2) = p
+      eb_check(Ease::cubic_bezier(x1, y1, x2, y2) == Ease::Linear, "made of \{x1} \{x2}")
+      let e = Ease::Bezier(x1, y1, x2, y2)
+      for t in [0.0, 0.1, 0.25, 0.9, 1.0] {
+        eb_check(e.at(t) == t && e.slope_at(t) == 1.0 && custom_bezier_at(x1, y1, x2, y2, t) == t, "raw \{x1} \{x2} at \{t}")
+      }
+    }
+  }
+  // (as far as points may be, all their sizes together: 1e9)
+  eb_check(Ease::cubic_bezier(0.5, 0.9e9, 0.5, 0.0) != Ease::Linear && Ease::cubic_bezier(0.5, 1.1e9, 0.5, 0.0) == Ease::Linear, "far")
+}
+
+test "ease bezier: at its end toward its last point's way, its points however far" {
+  for y in [10000000.3, 123456789.7, 3.3, 1.0e5 + 0.1] {
+    eb_check(Ease::Bezier(0.5, y, 1.0, 1.0).slope_at(1.0) == dmax2(-1000.0, (1.0 - y) / 0.5), "down from \{y}")
+    eb_check(Ease::Bezier(0.5, -y, 1.0, 1.0).slope_at(1.0) == dmin2(1000.0, (1.0 + y) / 0.5), "up from \{-y}")
+    eb_check(Ease::Bezier(0.0, y, 0.5, 1.0).slope_at(0.0) == 1000.0 && Ease::Bezier(0.5, y, 1.0, y).slope_at(1.0) == -1000.0, "upright, \{y}")
+  }
+}
+
+fn dmax2(a : Double, b : Double) -> Double { if a > b { a } else { b } }
+
+fn dmin2(a : Double, b : Double) -> Double { if a < b { a } else { b } }

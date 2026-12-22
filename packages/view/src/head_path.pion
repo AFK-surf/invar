@@ -12,6 +12,8 @@ pub enum HeadPathKind {
   Spring(Double, Double)
   /// A tween of so many ms on a curve (ui's Ease, by its number: ui::ease_number).
   Tween(Double, Int)
+  /// A tween of so many ms on a curve of its own, its points x1, y1, x2, y2 (ui's Ease::Bezier).
+  Bezier(Double, Double, Double, Double, Double)
 }
 
 ///|

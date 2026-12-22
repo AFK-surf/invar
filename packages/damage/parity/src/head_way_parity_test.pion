@@ -29,6 +29,30 @@ fn hw_said(n : FixedArray[Double]) -> String {
 }
 
 ///|
+/// A random curve's points: CSS's own, overshooting, upright at an end, on the diagonal, past 0 to 1, no numbers.
+fn hw_points(r : Rnd) -> (Double, Double, Double, Double) {
+  let unit = fn() { r.below(1001).to_double() * 0.001 }
+  match r.below(12) {
+    0 => (0.32, 0.72, 0.0, 1.0)
+    // (standing still in time half-way, or all but; an infinite x)
+    10 => (1.0 - r.below(3).to_double() * 1.0e-5, unit() * 3.0 - 1.5, r.below(3).to_double() * 1.0e-5, unit() * 3.0 - 1.5)
+    11 => {
+      let inf = [1.0 / 0.0, -1.0 / 0.0][r.below(2)]
+      if r.below(2) == 0 { (inf, unit(), unit(), unit()) } else { (unit(), unit(), inf, unit()) }
+    }
+    1 => (0.0, unit(), 1.0, unit())
+    2 => (1.0, unit(), 0.0, unit())
+    3 => {
+      let (a, b) = (unit(), unit())
+      (a, a, b, b)
+    }
+    4 => (unit() * 4.0 - 2.0, unit(), unit() * 4.0 - 2.0, unit())
+    5 => (unit(), [0.0 / 0.0, 1.0 / 0.0, -1.0 / 0.0, 1.0e200][r.below(4)], unit(), unit())
+    _ => (unit(), unit() * 3.0 - 1.0, unit(), unit() * 3.0 - 1.0)
+  }
+}
+
+///|
 /// A random path, its numbers as a host is told them (ui::head_way_numbers).
 fn hw_path(r : Rnd) -> FixedArray[Double] {
   let kind = if r.below(2) == 0 {
@@ -44,6 +68,9 @@ fn hw_path(r : Rnd) -> FixedArray[Double] {
     }
     let stiffness = if r.below(12) == 0 { [0.0, -4.0, 0.0 / 0.0, 1.0 / 0.0][r.below(4)] } else { 50.0 + r.below(4000).to_double() * 0.37 }
     view::HeadPathKind::Spring(ratio, stiffness)
+  } else if r.below(2) == 0 {
+    let (x1, y1, x2, y2) = hw_points(r)
+    view::HeadPathKind::Bezier(r.below(800).to_double() + r.below(1000).to_double() * 0.001, x1, y1, x2, y2)
   } else {
     view::HeadPathKind::Tween(r.below(800).to_double() + r.below(1000).to_double() * 0.001, r.below(6))
   }
@@ -138,6 +165,51 @@ test "head way: every curve at every moment, the app's to the bit" {
       let t = i.to_double() / 20000.0
       let mine = ui::Ease::at(ui::ease_of_number(e), t)
       hw_check(mine.reinterpret_as_int64() == c_ease(e, t), "curve \{e} at " + t.to_string())
+    }
+  }
+}
+
+test "head way: a curve of its own points at every moment, the app's to the bit, and Ease::Bezier's" {
+  let r = Rnd::{ s: 4711 }
+  for _ in 0..<400 {
+    let (x1, y1, x2, y2) = hw_points(r)
+    let p = view::HeadPath::new(
+      view::HeadPathKind::Bezier(1000.0, x1, y1, x2, y2),
+      delay=0.0, from=0.0, to=1.0, v0=0.0, start=0.0, dur=1000.0,
+    )
+    let n = ui::head_way_numbers(0, 0.0, 1.0, p)
+    for i in 0..<500 {
+      let t = i.to_double() * 2.0 + r.below(1000).to_double() * 0.001
+      let mine = ui::head_path_at(p, t)
+      hw_check(mine.reinterpret_as_int64() == c_path_at(array_data_ptr(n), t), "curve at " + t.to_string() + " of " + hw_said(n))
+      hw_check(mine >= -1.0e9 && mine <= 1.0e9, "a number at " + t.to_string() + " of " + hw_said(n))
+      hw_check(
+        i == 0 || mine.reinterpret_as_int64() == (0.0 + 1.0 * ui::Ease::Bezier(x1, y1, x2, y2).at(ui::gone_ms(t) / 1000.0)).reinterpret_as_int64(),
+        "Ease::Bezier at " + t.to_string() + " of " + hw_said(n),
+      )
+    }
+  }
+}
+
+test "head way: a curve where it stands still in time, or said with an infinite x: the app's to the bit, and right" {
+  let inf = 1.0 / 0.0
+  let rows = [
+    ((1.0, 0.0, 0.0, -1.0), -0.24998379173981844), ((1.0, 0.0, 0.0, 0.0), 0.12674868744303432), ((inf, 0.0, 0.0, 0.0), 0.50000005),
+    ((-inf, 0.0, 0.0, 0.0), 0.50000005), ((0.0, 1.0, inf, 0.0), 0.50000005), ((0.0, 1.0, -inf, 0.0), 0.50000005),
+  ]
+  for row in rows {
+    let (points, want) = row
+    let (x1, y1, x2, y2) = points
+    let p = view::HeadPath::new(
+      view::HeadPathKind::Bezier(1000.0, x1, y1, x2, y2),
+      delay=0.0, from=0.0, to=1.0, v0=0.0, start=0.0, dur=1000.0,
+    )
+    let n = ui::head_way_numbers(0, 0.0, 1.0, p)
+    let got = ui::head_path_at(p, 500.00005)
+    hw_check((got - want).abs() < 1.0e-9, "\{got}, want \{want}, of " + hw_said(n))
+    for i in -200..<201 {
+      let t = 500.0 + i.to_double() * 1.0e-6
+      hw_check(ui::head_path_at(p, t).reinterpret_as_int64() == c_path_at(array_data_ptr(n), t), "at \{t} of " + hw_said(n))
     }
   }
 }

@@ -1167,7 +1167,8 @@ static void test_drive(void) {
     CHECK(at0 == 300.0f && atend == 0.0f);
     for (int i = 1; i < 72; i++) CHECK(isfinite(mb_way_at(spring, i * 8.333)));
   }
-  // (a spring that is none at its rest; one a rounding past critical where the critical one is)
+  // (a spring that is none at its rest; one a rounding past critical where the critical one is; a curve of its own
+  // points, and one whose points are no numbers the straight line)
   const double none[][2] = {{1.0, 0.0}, {1.0, -4.0}, {-1.0, 400.0}, {NAN, 400.0}, {2.0, NAN}, {INFINITY, 400.0}, {1.0, INFINITY}};
   for (size_t i = 0; i < sizeof none / sizeof none[0]; i++) CHECK(mb_way_spring(none[i][0], none[i][1], 300.0, 5.0, 0.1) == 0.0);
   for (int i = 0; i < 72; i++) {
@@ -1179,6 +1180,17 @@ static void test_drive(void) {
     CHECK(mb_way_spring(k * 0.5, 1.0e20, 1.0e300, 1.0e308, 0.0) == 1.0e300);
     CHECK(mb_way_spring(k * 0.5, 1.0e20, 1.0e300, 1.0e308, 1.0) == 0.0);
   }
+  double curve[MB_WAY_NUMBERS] = {0, 0.0, 1.0, 2, 100.0, 0, 0.0, 0.0, 100.0, 0.0, 0.0, 100.0, -INFINITY, INFINITY, 1.0, 0.0,
+                                  0.34, 1.56, 0.64, 1.0};
+  CHECK(mb_way_at(curve, 0.0) == 0.0f && mb_way_at(curve, 100.0) == 100.0f && mb_way_at(curve, 60.0) > 100.0f);
+  curve[17] = NAN;
+  CHECK(mb_way_at(curve, 25.0) == 25.0f);
+  // (an infinite x no number either, not 0 or 1; and a curve standing still in time half-way)
+  const double infs[][4] = {{INFINITY, 0.0, 0.0, 0.0}, {-INFINITY, 0.0, 0.0, 0.0}, {0.0, 1.0, INFINITY, 0.0}, {0.0, 1.0, -INFINITY, 0.0}};
+  for (size_t i = 0; i < sizeof infs / sizeof infs[0]; i++) {
+    CHECK(mb_way_custom_bezier(infs[i][0], infs[i][1], infs[i][2], infs[i][3], 0.25) == 0.25);
+  }
+  CHECK(fabs(mb_way_custom_bezier(1.0, 0.0, 0.0, 0.0, 0.50000005) - 0.12674868744303432) < 1.0e-10);
 }
 
 // A header's 11th (how far what it holds fades out as one: a slide's alpha where the host moves headers by paths) drawn
