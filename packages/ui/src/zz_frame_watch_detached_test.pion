@@ -1,0 +1,393 @@
+// Regression tests ensuring lazily created window-level frame watches
+// (`layout_watch_of`, `frame_watch_of`, `paint_watch_of`) are created detached
+// from any active branch owner, remain alive and wake frames after branch
+// unmount, and are still stopped cleanly on `Tester::dispose()` and secondary
+// window close.
+
+import "signals"
+import "view"
+
+fn fwd_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    abort("frame_watch_detached_test: " + msg)
+  }
+}
+
+fn fwd_count_idle_redraws(t : Tester, frames : Int) -> Int {
+  let mut drawn = 0
+  for _ in 0..<frames {
+    if t.frame_as_host() {
+      drawn = drawn + 1
+    }
+  }
+  drawn
+}
+
+test "frame watch detached: paint_watch_of survives switch_kept unmount after perspective_3d" {
+  let tab = signals::signal(1)
+  let saw_none_before = signals::ref_new(false)
+  let created_pw : signals::Ref[Option[signals::Watch]] = signals::ref_new(None)
+
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(rgba(20, 24, 32, 255))
+      root.switch_kept(
+        fn() { tab.get() },
+        fn(slot : view::View, k : Int) -> Unit {
+          if k == 1 {
+            slot.box(fn(card : view::View) -> Unit {
+              card.over_xy(24.0, 24.0).width(120.0).height(80.0).ground(rgba(200, 80, 60, 255))
+              saw_none_before.v = paint_watch.v is Option::None
+              perspective_3d(card, fn() {
+                Perspective3D::of(rotate_y=0.0, perspective=500.0)
+              })
+              created_pw.v = paint_watch.v
+            })
+          } else {
+            slot.box(fn(idle : view::View) -> Unit {
+              idle.over_xy(24.0, 24.0).width(120.0).height(80.0).ground(rgba(40, 120, 80, 255))
+            })
+          }
+        },
+        keeps=false,
+      )
+    },
+    w=240.0,
+    h=180.0,
+    scale=2.0,
+  )
+
+  fwd_assert(saw_none_before.v, "paint_watch must be lazily created inside switch_kept branch")
+  let pw = match created_pw.v {
+    Some(w) => w
+    Option::None => {
+      t.dispose()
+      abort("frame_watch_detached_test: perspective_3d did not initialize paint_watch")
+    }
+  }
+
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  tab.set(0)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+
+  let before = fwd_count_idle_redraws(t, 120)
+  fwd_assert(
+    before == 0 && !pw.gone(),
+    "paint_watch after switch_kept unmount: before=\{before} gone=\{pw.gone()}",
+  )
+
+  // Verify the watch still wakes one frame on a signal write and settles quiet again.
+  let wake_sig = signals::signal(0)
+  pw.read(fn() { wake_sig.get() |> ignore })
+  let owed_before_wake = frame_owed_count.v
+  wake_sig.set(1)
+  fwd_assert(
+    frame_owed_count.v == owed_before_wake + 1,
+    "paint_watch must still call frame_owed after unmount (delta=\{frame_owed_count.v - owed_before_wake})",
+  )
+  let woke = t.frame_as_host()
+  fwd_assert(woke, "paint_watch signal change must wake one frame after unmount")
+  let after = fwd_count_idle_redraws(t, 120)
+  fwd_assert(after == 0, "paint_watch must stay quiet after waking frame: after=\{after}")
+
+  // Verify Tester::dispose() stops the detached watch and prevents further notifications.
+  let dispose_sig = signals::signal(0)
+  pw.read(fn() { dispose_sig.get() |> ignore })
+  t.dispose()
+  fwd_assert(
+    pw.gone() && paint_watch.v is Option::None,
+    "t.dispose() must stop paint_watch and clear its slot",
+  )
+  let owed_after_dispose = frame_owed_count.v
+  dispose_sig.set(1)
+  fwd_assert(
+    frame_owed_count.v == owed_after_dispose,
+    "paint_watch must not fire after t.dispose() (delta=\{frame_owed_count.v - owed_after_dispose})",
+  )
+}
+
+test "frame watch detached: layout_watch_of survives switch_kept unmount" {
+  let tab = signals::signal(1)
+  let saw_none_before = signals::ref_new(false)
+  let created_lw : signals::Ref[Option[signals::Watch]] = signals::ref_new(None)
+
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(rgba(20, 24, 32, 255))
+      root.switch_kept(
+        fn() { tab.get() },
+        fn(slot : view::View, k : Int) -> Unit {
+          if k == 1 {
+            slot.box(fn(branch : view::View) -> Unit {
+              branch.over_xy(24.0, 24.0).width(120.0).height(80.0).ground(rgba(90, 120, 210, 255))
+              saw_none_before.v = layout_watch.v is Option::None
+              created_lw.v = Some(layout_watch_of())
+            })
+          } else {
+            slot.box(fn(idle : view::View) -> Unit {
+              idle.over_xy(24.0, 24.0).width(120.0).height(80.0).ground(rgba(40, 120, 80, 255))
+            })
+          }
+        },
+        keeps=false,
+      )
+    },
+    w=240.0,
+    h=180.0,
+    scale=2.0,
+  )
+
+  fwd_assert(saw_none_before.v, "layout_watch must be lazily created inside switch_kept branch")
+  let lw = match created_lw.v {
+    Some(w) => w
+    Option::None => {
+      t.dispose()
+      abort("frame_watch_detached_test: layout_watch_of did not initialize layout_watch")
+    }
+  }
+
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  tab.set(0)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+
+  let before = fwd_count_idle_redraws(t, 120)
+  fwd_assert(
+    before == 0 && !lw.gone(),
+    "layout_watch after switch_kept unmount: before=\{before} gone=\{lw.gone()}",
+  )
+
+  let wake_sig = signals::signal(0)
+  lw.read(fn() { wake_sig.get() |> ignore })
+  let owed_before_wake = frame_owed_count.v
+  wake_sig.set(1)
+  fwd_assert(
+    frame_owed_count.v == owed_before_wake + 1,
+    "layout_watch must still call frame_owed after unmount (delta=\{frame_owed_count.v - owed_before_wake})",
+  )
+  let woke = t.frame_as_host()
+  fwd_assert(woke, "layout_watch signal change must wake one frame after unmount")
+  let after = fwd_count_idle_redraws(t, 120)
+  fwd_assert(after == 0, "layout_watch must stay quiet after waking frame: after=\{after}")
+
+  let dispose_sig = signals::signal(0)
+  lw.read(fn() { dispose_sig.get() |> ignore })
+  t.dispose()
+  fwd_assert(
+    lw.gone() && layout_watch.v is Option::None,
+    "t.dispose() must stop layout_watch and clear its slot",
+  )
+  let owed_after_dispose = frame_owed_count.v
+  dispose_sig.set(1)
+  fwd_assert(
+    frame_owed_count.v == owed_after_dispose,
+    "layout_watch must not fire after t.dispose() (delta=\{frame_owed_count.v - owed_after_dispose})",
+  )
+}
+
+test "frame watch detached: frame_watch_of survives switch_kept unmount" {
+  let tab = signals::signal(1)
+  let saw_none_before = signals::ref_new(false)
+  let created_fw : signals::Ref[Option[signals::Watch]] = signals::ref_new(None)
+
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(rgba(20, 24, 32, 255))
+      root.switch_kept(
+        fn() { tab.get() },
+        fn(slot : view::View, k : Int) -> Unit {
+          if k == 1 {
+            slot.box(fn(branch : view::View) -> Unit {
+              branch.over_xy(24.0, 24.0).width(120.0).height(80.0).ground(rgba(160, 90, 210, 255))
+              saw_none_before.v = frame_watch.v is Option::None
+              created_fw.v = Some(frame_watch_of())
+            })
+          } else {
+            slot.box(fn(idle : view::View) -> Unit {
+              idle.over_xy(24.0, 24.0).width(120.0).height(80.0).ground(rgba(40, 120, 80, 255))
+            })
+          }
+        },
+        keeps=false,
+      )
+    },
+    w=240.0,
+    h=180.0,
+    scale=2.0,
+  )
+
+  fwd_assert(saw_none_before.v, "frame_watch must be lazily created inside switch_kept branch")
+  let fw = match created_fw.v {
+    Some(w) => w
+    Option::None => {
+      t.dispose()
+      abort("frame_watch_detached_test: frame_watch_of did not initialize frame_watch")
+    }
+  }
+
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  tab.set(0)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+
+  let before = fwd_count_idle_redraws(t, 120)
+  fwd_assert(
+    before == 0 && !fw.gone(),
+    "frame_watch after switch_kept unmount: before=\{before} gone=\{fw.gone()}",
+  )
+
+  let wake_sig = signals::signal(0)
+  fw.read(fn() { wake_sig.get() |> ignore })
+  let owed_before_wake = frame_owed_count.v
+  wake_sig.set(1)
+  fwd_assert(
+    frame_owed_count.v == owed_before_wake + 1,
+    "frame_watch must still call frame_owed after unmount (delta=\{frame_owed_count.v - owed_before_wake})",
+  )
+  let woke = t.frame_as_host()
+  fwd_assert(woke, "frame_watch signal change must wake one frame after unmount")
+  let after = fwd_count_idle_redraws(t, 120)
+  fwd_assert(after == 0, "frame_watch must stay quiet after waking frame: after=\{after}")
+
+  let dispose_sig = signals::signal(0)
+  fw.read(fn() { dispose_sig.get() |> ignore })
+  t.dispose()
+  fwd_assert(
+    fw.gone() && frame_watch.v is Option::None,
+    "t.dispose() must stop frame_watch and clear its slot",
+  )
+  let owed_after_dispose = frame_owed_count.v
+  dispose_sig.set(1)
+  fwd_assert(
+    frame_owed_count.v == owed_after_dispose,
+    "frame_watch must not fire after t.dispose() (delta=\{frame_owed_count.v - owed_after_dispose})",
+  )
+}
+
+test "frame watch detached: secondary window branch watches survive unmount and stop on close" {
+  let sec_tab = signals::signal(1)
+  let saw_all_none = signals::ref_new(false)
+  let sec_fw_ref : signals::Ref[Option[signals::Watch]] = signals::ref_new(None)
+  let sec_lw_ref : signals::Ref[Option[signals::Watch]] = signals::ref_new(None)
+  let sec_pw_ref : signals::Ref[Option[signals::Watch]] = signals::ref_new(None)
+
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(rgba(18, 20, 26, 255))
+    },
+    w=320.0,
+    h=240.0,
+    scale=2.0,
+    windows_beside=true,
+  )
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) -> Unit {
+      root.fill().ground(rgba(22, 26, 34, 255))
+      root.switch_kept(
+        fn() { sec_tab.get() },
+        fn(slot : view::View, k : Int) -> Unit {
+          if k == 1 {
+            slot.box(fn(card : view::View) -> Unit {
+              card.over_xy(20.0, 20.0).width(100.0).height(70.0).ground(rgba(200, 90, 70, 255))
+              saw_all_none.v = frame_watch.v is Option::None &&
+              layout_watch.v is Option::None &&
+              paint_watch.v is Option::None
+              sec_fw_ref.v = Some(frame_watch_of())
+              sec_lw_ref.v = Some(layout_watch_of())
+              perspective_3d(card, fn() {
+                Perspective3D::of(rotate_y=0.0, perspective=500.0)
+              })
+              sec_pw_ref.v = paint_watch.v
+            })
+          } else {
+            slot.box(fn(idle : view::View) -> Unit {
+              idle.over_xy(20.0, 20.0).width(100.0).height(70.0).ground(rgba(40, 120, 80, 255))
+            })
+          }
+        },
+        keeps=false,
+      )
+    }
+  })
+
+  let sec = window_open_here("frame-watch-detached-sec")
+  fwd_assert(sec > 0, "secondary window must open")
+  let drew1 = window_frame(sec, 320.0, 240.0, 2.0, 10.0)
+  fwd_assert(drew1, "secondary window initial frame must draw")
+  fwd_assert(saw_all_none.v, "secondary window watches must be lazily created inside branch")
+
+  let sec_fw = match sec_fw_ref.v { Some(w) => w, Option::None => { t.dispose(); abort("missing sec_fw") } }
+  let sec_lw = match sec_lw_ref.v { Some(w) => w, Option::None => { t.dispose(); abort("missing sec_lw") } }
+  let sec_pw = match sec_pw_ref.v { Some(w) => w, Option::None => { t.dispose(); abort("missing sec_pw") } }
+
+  sec_tab.set(0)
+  let _ = window_frame(sec, 320.0, 240.0, 2.0, 26.0)
+  let _ = window_frame(sec, 320.0, 240.0, 2.0, 42.0)
+
+  fwd_assert(
+    !sec_fw.gone() && !sec_lw.gone() && !sec_pw.gone(),
+    "secondary watches must stay alive after branch unmount (fw=\{sec_fw.gone()} lw=\{sec_lw.gone()} pw=\{sec_pw.gone()})",
+  )
+
+  let sec_sig = signals::signal(0)
+  in_window(sec, fn() {
+    sec_fw.read(fn() { sec_sig.get() |> ignore })
+    sec_lw.read(fn() { sec_sig.get() |> ignore })
+    sec_pw.read(fn() { sec_sig.get() |> ignore })
+  })
+  let owed_before_live = frame_owed_count.v
+  sec_sig.set(1)
+  fwd_assert(
+    frame_owed_count.v == owed_before_live + 3,
+    "all three secondary watches must still fire while window is open (delta=\{frame_owed_count.v - owed_before_live})",
+  )
+
+  // Re-arm all three watches on a fresh signal immediately before closing the secondary window.
+  let close_sig = signals::signal(0)
+  in_window(sec, fn() {
+    sec_fw.read(fn() { close_sig.get() |> ignore })
+    sec_lw.read(fn() { close_sig.get() |> ignore })
+    sec_pw.read(fn() { close_sig.get() |> ignore })
+  })
+  window_close_here(sec)
+  fwd_assert(
+    sec_fw.gone() && sec_lw.gone() && sec_pw.gone(),
+    "secondary window close must stop all three detached watches",
+  )
+  fwd_assert(
+    disposing_window_slots.length() == 0 &&
+    disposing_window_detached.length() == 0 &&
+    window_closing_gen.length() == 0 &&
+    !window_slots.contains(sec),
+    "secondary window close must leave no disposing/window_slots entries",
+  )
+  let owed_after_close = frame_owed_count.v
+  close_sig.set(1)
+  fwd_assert(
+    frame_owed_count.v == owed_after_close,
+    "closed secondary window watches must not fire (delta=\{frame_owed_count.v - owed_after_close})",
+  )
+
+  fwd_assert(
+    !frame_watch_of().gone() &&
+    !layout_watch_of().gone() &&
+    !paint_watch_of().gone() &&
+    !frame_watch_of().is_stale() &&
+    !layout_watch_of().is_stale() &&
+    !paint_watch_of().is_stale(),
+    "primary window watches must stay live and clean after closing secondary",
+  )
+  // FakeHost has no request_frame_for hook, so the live sec_sig.set(1) above fell back to FakeHost::request_frame().
+  // Clear that single fallback request before verifying 120 idle frames on the primary window.
+  t.frame(ms=16.0)
+  let primary_idle = fwd_count_idle_redraws(t, 120)
+  fwd_assert(primary_idle == 0, "primary window must stay idle after closing secondary: \{primary_idle}")
+  t.dispose()
+}
