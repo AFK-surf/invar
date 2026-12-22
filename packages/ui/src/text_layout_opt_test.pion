@@ -287,9 +287,9 @@ test "an ellipsis alone reuses its measurement and fitting words use none" {
   opt_spaced_here()
   let full = layout_text("hello", 16.0, 400, 100.0, false)
   let mut calls = 0
-  let lay = fn(s : String, keep_tabular : Bool) {
+  let lay = fn(s : String) {
     calls = calls + 1
-    layout_text(s, 16.0, 400, 100.0, false, keep_tabular=keep_tabular)
+    layout_text(s, 16.0, 400, 100.0, false)
   }
   debug_assert(physical_equal(ellipsized("hello", full, full.w, lay), full), "fitting words should return full layout directly")
   debug_assert(calls == 0, "fitting words should make 0 lay calls")
@@ -398,17 +398,17 @@ test "single line cuts reuse the actual shaped output at exactly the same width"
   ] {
     for dots in [true, false] {
       let mut calls = 0
-      let lay = fn(t : String, keep : Bool) {
+      let lay = fn(t : String) {
         calls += 1
-        layout_text(t, 16.0, 400, 1.0e9, false, style=hostapi::style_tabular, spacing=0.5, keep_tabular=keep)
+        layout_text(t, 16.0, 400, 1.0e9, false, style=hostapi::style_tabular, spacing=0.5)
       }
-      let full = lay(s, false)
+      let full = lay(s)
       let w = full.w / 3.0
       let first = ellipsized(s, full, w, lay, dots=dots)
       let before = calls
       let hit = ellipsized(s, full, w, lay, dots=dots)
       debug_assert(calls == before && physical_equal(first, hit), "no marker or prefix layout on a hit")
-      let expected = lay(first.text(), has_digit(s))
+      let expected = lay(first.text())
       debug_assert(hit.text() == expected.text() && hit.w == expected.w && hit.w <= w + 0.5, "exact cut width and text")
       debug_assert(hit.shaped.count() == expected.shaped.count(), "exact cluster count")
       for i in 0..<hit.shaped.count() {
@@ -430,11 +430,11 @@ test "cut ownership follows layout replacement, glyph prewarming and eviction" {
   let mut calls = 0
   let mut line = 20.0
   let mut trim = false
-  let lay = fn(t : String, keep : Bool) {
+  let lay = fn(t : String) {
     calls += 1
-    layout_text(t, 16.0, 400, 1.0e9, false, line=line, trim=trim, keep_tabular=keep, rtl=true)
+    layout_text(t, 16.0, 400, 1.0e9, false, line=line, trim=trim, rtl=true)
   }
-  let full = lay(s, false)
+  let full = lay(s)
   let first = ellipsized(s, full, 60.0, lay)
   let before = calls
   ellipsized(s, full, 60.0, lay)
@@ -452,12 +452,12 @@ test "cut ownership follows layout replacement, glyph prewarming and eviction" {
   ellipsized(s, full, 60.0, lay)
   debug_assert(calls > n, "evicted cut is not reused")
   line = 30.0
-  let next = lay(s, false)
+  let next = lay(s)
   debug_assert(next.shaped.extra.cut is None, "new line height invalidates cut")
   let changed = ellipsized(s, next, 60.0, lay)
   debug_assert(changed.line_h != first.line_h, "new line height")
   trim = true
-  let trimmed = lay(s, false)
+  let trimmed = lay(s)
   debug_assert(trimmed.shaped.extra.cut is None, "trim invalidates cut")
   ellipsized(s, trimmed, 60.0, lay)
   clear_shapes()
@@ -468,11 +468,11 @@ test "inline replacements and a mark cut to itself retain no cut" {
   opt_spaced_here()
   let item = WordsInline::{ from: 1, to: 2, runs: [text::plain("XY")], hold_after: true }
   let inline = layout_text("abcdef", 16.0, 400, 1.0e9, false, inl=[item])
-  let lay = fn(s : String, keep : Bool) { layout_text(s, 16.0, 400, 1.0e9, false, keep_tabular=keep) }
+  let lay = fn(s : String) { layout_text(s, 16.0, 400, 1.0e9, false) }
   debug_assert(inline.shaped.has_inl(), "inline replacement")
   ellipsized("abcdef", inline, 1.0, lay)
   debug_assert(inline.shaped.extra.cut is None, "inline replacement bypasses reuse")
-  let mark = lay("…", false)
+  let mark = lay("…")
   ellipsized("…", mark, 0.0, lay)
   debug_assert(mark.shaped.extra.cut is None, "no self reference")
 }

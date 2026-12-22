@@ -2619,16 +2619,16 @@ test "56 ellipsize_text re-measures CJK full-width punctuation pairs and truncat
 
   // Verify ellipsized CJK re-measurement & ASCII truncation widths
   let cjk_s = "测试（内容），后续文字"
-  let lay16 = fn(s : String, wrap : Bool) -> TextLayout {
-    layout_words(s, 16.0, 400, 104.0, wrap, balance=false, line=20.0, spacing=0.0, style=0)
+  let lay16 = fn(s : String) -> TextLayout {
+    layout_words(s, 16.0, 400, 104.0, false, balance=false, line=20.0, spacing=0.0, style=0)
   }
-  let cjk_tl = ellipsized(cjk_s, lay16(cjk_s, false), 104.0, lay16)
+  let cjk_tl = ellipsized(cjk_s, lay16(cjk_s), 104.0, lay16)
   debug_assert(cjk_tl.w <= 104.01, "re-measured ellipsized CJK width <= 104.0, got \{cjk_tl.w}")
   debug_assert(cjk_tl.line_count() == 1, "ellipsized CJK stays on 1 line")
-  let lay14 = fn(s : String, wrap : Bool) -> TextLayout {
-    layout_words(s, 14.0, 400, 50.0, wrap, balance=false, line=18.0, spacing=0.0, style=0)
+  let lay14 = fn(s : String) -> TextLayout {
+    layout_words(s, 14.0, 400, 50.0, false, balance=false, line=18.0, spacing=0.0, style=0)
   }
-  let asc_tl = ellipsized("abcdefghijklmnopqrstuvwxyz", lay14("abcdefghijklmnopqrstuvwxyz", false), 50.0, lay14)
+  let asc_tl = ellipsized("abcdefghijklmnopqrstuvwxyz", lay14("abcdefghijklmnopqrstuvwxyz"), 50.0, lay14)
   debug_assert(asc_tl.w > 0.0 && asc_tl.w <= 50.01, "long ASCII ellipsized width <= 50.0, got \{asc_tl.w}")
 
   // Truncated glyphs inside rounded clipping card must have square clip (slots 24..27 == 0.0)

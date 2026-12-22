@@ -1499,9 +1499,8 @@ fn rich_marks_meet(adv : Array[Double], pre : Array[Double], trail : Array[Doubl
 }
 
 ///|
-/// Whether `run` in paragraph `r` (with resolved `style`) can be concatenated with adjacent mono/code runs sharing the
-/// same `(size, weight, style)` for batched shaping: no inline drawing, no background room, no cross-run CJK/Latin
-/// spacing, and no digit-dependent `style_tabular` toggle.
+/// Batch plain runs with the same size, weight and style. Mono shaping clears tabular figures.
+/// An explicit code face can join the batch only when it has no tabular request.
 fn rich_can_batch_mono(r : Rich, run : text::Run, style : Int) -> Bool {
   run.drawing is Option::None &&
   !run.code &&

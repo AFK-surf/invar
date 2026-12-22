@@ -10,10 +10,10 @@ fn cut_repeat(s : String, n : Int) -> String {
 
 fn cut_reference(words : String, k : view::WordsLook, tw : Double) -> TextLayout {
   let style = view_words_style_for(Some(true), k)
-  let lay = fn(s : String, keep : Bool) {
-    layout_text(s, view_sp(1.0, k.size), k.weight, 1.0e9, false, line=view_line(1.0, k), style=style, spacing=view_spacing(1.0, k), keep_tabular=keep)
+  let lay = fn(s : String) {
+    layout_text(s, view_sp(1.0, k.size), k.weight, 1.0e9, false, line=view_line(1.0, k), style=style, spacing=view_spacing(1.0, k))
   }
-  ellipsized(words, lay(words, false), tw, lay, dots=k.ellipsis())
+  ellipsized(words, lay(words), tw, lay, dots=k.ellipsis())
 }
 
 fn cut_same(a : TextLayout, b : TextLayout) -> Unit {
@@ -25,7 +25,7 @@ fn cut_same(a : TextLayout, b : TextLayout) -> Unit {
   }
 }
 
-test "cold single line matches full shaping and keeps the original digit bucket" {
+test "cold single line matches full shaping and keeps the requested tabular style" {
   let t = Tester::new(fn(_c) { () }, w=360.0, h=120.0)
   let latin = cut_repeat("plain ", 40)
   let han = cut_repeat("中", 250)
@@ -43,9 +43,9 @@ test "cold single line matches full shaping and keeps the original digit bucket"
     }
   }
   for suffix in ["·","“","\n","👩‍💻","\u{0301}","אב","\u{200D}","\u{FE0F}"] {
-    mwf_check(cold_probe_end(han + suffix, 16.0, 0.0, 260.0).0 == 0, suffix)
+    mwf_check(cold_probe_end(han + suffix, 16.0, 0.0, 260.0) == 0, suffix)
   }
-  mwf_check(cold_probe_end(latin + "汉",16.0,0.0,260.0).0 == 0,"CJK only beyond cut")
+  mwf_check(cold_probe_end(latin + "汉",16.0,0.0,260.0) == 0,"CJK only beyond cut")
   t.dispose()
 }
 
@@ -279,4 +279,34 @@ test "capped width through the tree host matches warm full shaping with and with
   for wrapped in [false, true] {
     mwf_check(layout(wrapped, false) == layout(wrapped, true), "tree geometry changed")
   }
+}
+
+test "tabular marks: a mark on its own keeps the same style as a digit group" {
+  let t = Tester::new(fn(_) { () }, w=260.0, h=80.0)
+  let tab = hostapi::style_tabular
+  for s in [",", ".", " ", "-", "abc"] {
+    clear_shapes()
+    let plain = shape(s, 16.0, 400)
+    let marked = shape(s, 16.0, 400, style=tab)
+    debug_assert(!physical_equal(plain, marked), "tabular style lost for " + s)
+    debug_assert(physical_equal(shape(s, 16.0, 400, style=tab), marked), "warm tabular shape")
+    let mono = hostapi::style_mono
+    debug_assert(physical_equal(shape(s, 16.0, 400, style=mono), shape(s, 16.0, 400, style=mono | tab)), "mono")
+  }
+  t.dispose()
+}
+
+test "tabular marks: prewarming and shaping agree on punctuation" {
+  let t = Tester::new(fn(_) { () }, w=260.0, h=80.0)
+  let tab = hostapi::style_tabular
+  for s in [",", ".", "1,208"] {
+    clear_shapes()
+    let out : Array[RichPrewarmReq] = []
+    prewarm_plan_shape(s, 16.0, 400, tab, 0.0, None, false, out)
+    debug_assert(out.length() == 1 && (out[0].style & tab) != 0, "style for " + s)
+    shape(s, 16.0, 400, style=tab) |> ignore
+    prewarm_plan_shape(s, 16.0, 400, tab, 0.0, None, false, out)
+    debug_assert(out.length() == 1, "already shaped")
+  }
+  t.dispose()
 }

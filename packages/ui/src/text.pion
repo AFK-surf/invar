@@ -1606,7 +1606,7 @@ fn web_ascii_zoom_keys(text : String, s : Shaped, size : Double, weight : Int, s
     if c < 32 || c > 126 { return None }
   }
   let original_style = style
-  let style = shape_style(text, style, spacing, false)
+  let style = shape_style(style, spacing)
   let font = font_shape_entry(size, weight, style, 0.0, 0, 100, 0, false)
   let ascii = match font.zoom_ascii {
     Some(a) => a
@@ -2328,22 +2328,6 @@ fn forget_words_for_face(face : Int) -> Unit {
     return
   }
   view_words_rescaled_for_face(face)
-}
-
-///|
-/// Whether `text` has a digit in it: words with none are shaped the same with their digits all one width
-/// (@hostapi.style_tabular) as without, in the same font, their glyphs the same (shape asks it of the host only where
-/// it changes something, the glyphs of the rest kept once).
-fn has_digit(text : String) -> Bool {
-  // UTF-8 bytes: a digit is ASCII, and no byte of a non-ASCII character (all >= 0x80) is one
-  let n = text.length()
-  for i in 0..<n {
-    let c = text.code_unit_at(i)
-    if c >= 48 && c <= 57 {
-      return true
-    }
-  }
-  false
 }
 
 ///|
@@ -3437,12 +3421,11 @@ fn shaped_make(
 ///|
 /// With `spacing` (letter spacing, as Android's: each cluster's advance has it, half before its piece and half
 /// after), shaped with no ligatures (@hostapi.style_no_ligatures): a ligature's letters would not be spaced.
-fn shape_style(text : String, style : Int, spacing : Double, keep_tabular : Bool) -> Int {
+fn shape_style(style : Int, spacing : Double) -> Int {
   let style = if spacing != 0.0 { style | hostapi::style_no_ligatures } else { style }
-  // (digits all one width only where they would not be: the code face's are, and words with none have none unless
-  // keep_tabular preserves the pre-truncation choice)
-  if (style & hostapi::style_tabular) != 0 &&
-  ((style & hostapi::style_mono) != 0 || (!keep_tabular && !has_digit(text))) {
+  // Tabular figures can also change punctuation and spaces. Only the
+  // monospaced face already supplies the requested advances.
+  if (style & hostapi::style_mono) != 0 {
     style & hostapi::style_tabular.lnot()
   } else {
     style
@@ -3456,7 +3439,7 @@ fn single_cold(words : String, size : Double, weight : Int, style : Int, spacing
     return false
   }
   words_shaped_in.get()
-  let st = shape_style(words, style, spacing, false)
+  let st = shape_style(style, spacing)
   let (slot, pct, off) = match effective_cjk(st, Option::None) {
     Some((id, scale, delta)) => (id, (scale * 100.0).round().to_int(), delta)
     None => (0, 100, 0)
@@ -3469,11 +3452,10 @@ fn single_cold(words : String, size : Double, weight : Int, style : Int, spacing
 /// both sides, including the entire suffix (width_runs can look arbitrarily
 /// far ahead). The allowed non-ASCII subset matches scan_shape_info's simple
 /// CJK ranges, excluding combining kana and tone marks.
-fn cold_probe_end(words : String, size : Double, spacing : Double, tw : Double) -> (Int, Bool) {
+fn cold_probe_end(words : String, size : Double, spacing : Double, tw : Double) -> Int {
   let n = words.length()
   let mut p = 0
   let mut cut = 0
-  let mut digit = false
   let mut cjk = false
   let mut width = 0.0
   while p < n {
@@ -3486,15 +3468,13 @@ fn cold_probe_end(words : String, size : Double, spacing : Double, tw : Double) 
       p = next
       ch.to_int()
     }
-    if c >= 32 && c <= 126 {
-      digit = digit || (c >= 48 && c <= 57)
-    } else if (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3000 && c <= 0x3029) ||
+    if (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3000 && c <= 0x3029) ||
     (c >= 0x3041 && c <= 0x3096) || (c >= 0x30A1 && c <= 0x30FF) ||
     (c >= 0xAC00 && c <= 0xD7A3) || (c >= 0xFF01 && c <= 0xFF60) {
-      if !cjk && cut > 0 { return (0, false) }
+      if !cjk && cut > 0 { return 0 }
       cjk = true
-    } else {
-      return (0, false)
+    } else if c < 32 || c > 126 {
+      return 0
     }
     if cut == 0 {
       let em = if c >= 0x4E00 && c <= 0x9FFF { 0.8 } else if c >= 128 { 0.15 } else {
@@ -3504,11 +3484,11 @@ fn cold_probe_end(words : String, size : Double, spacing : Double, tw : Double) 
         }
       }
       width = width + em * size + spacing
-      if p >= n - 16 { return (0, false) }
+      if p >= n - 16 { return 0 }
       if width >= tw + 4.0 * size && c != 0x3002 { cut = p }
     }
   }
-  (cut, digit)
+  cut
 }
 
 ///|
@@ -3526,10 +3506,10 @@ fn cold_probe_overflows(tl : TextLayout, tw : Double) -> Bool {
 }
 
 ///|
-fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ : Double = 0.0, keep_tabular~ : Bool = false, cjk_override~ : Option[view::CjkOverride] = Option::None, rtl~ : Bool = false, probe_width~ : Double = -1.0, widths~ : Int = 0) -> Shaped {
+fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ : Double = 0.0, cjk_override~ : Option[view::CjkOverride] = Option::None, rtl~ : Bool = false, probe_width~ : Double = -1.0, widths~ : Int = 0) -> Shaped {
   // (measured in what the host measures in now, followed: measured again as that changes)
   words_shaped_in.get()
-  let style = shape_style(text, style, spacing, keep_tabular)
+  let style = shape_style(style, spacing)
   let eff = effective_cjk(style, cjk_override)
   let mut cjk_slot = 0
   let mut cjk_scale_pct = 100
@@ -3554,9 +3534,9 @@ fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ 
       // Only words_measured may request a probe. A warm full string
       // takes the ordinary hit above, with no second lookup or scan.
       if probe_width >= 0.0 && probe_width < 1.0e8 && text.length() > 48 && spacing >= 0.0 && size > 0.0 {
-        let (end, digit) = cold_probe_end(text, size, spacing, probe_width)
+        let end = cold_probe_end(text, size, spacing, probe_width)
         if end > 0 {
-          return shape(text.slice(0, end), size, weight, style=style, spacing=spacing, keep_tabular=digit, widths=widths)
+          return shape(text.slice(0, end), size, weight, style=style, spacing=spacing, widths=widths)
         }
       }
       shape_made(text, size, weight, style, spacing, rtl, shapes, cjk_slot, cjk_scale_pct, cjk_weight_off, cjk_scale, widths=widths)
@@ -5967,12 +5947,12 @@ fn count_text_lines(s : Shaped, text : String, max_w : Double, indent : Double, 
 ///|
 /// `rtl`: read as a paragraph right to left (View::dir), for words of one set of faces; words in sets of their own
 /// (`set`: a document's or an editor's, shape_set) are read left to right, their levels their own.
-fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap : Bool, indent~ : Double = 0.0, line~ : Double = 0.0, trim~ : Bool = false, spacing~ : Double = 0.0, style~ : Int = 0, keep_tabular~ : Bool = false, cjk_override~ : Option[view::CjkOverride] = Option::None, set~ : Array[WordsSet] = empty_words_set, rtl~ : Bool = false, inl~ : Array[WordsInline] = empty_words_inlines, widths~ : Int = 0) -> TextLayout {
+fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap : Bool, indent~ : Double = 0.0, line~ : Double = 0.0, trim~ : Bool = false, spacing~ : Double = 0.0, style~ : Int = 0, cjk_override~ : Option[view::CjkOverride] = Option::None, set~ : Array[WordsSet] = empty_words_set, rtl~ : Bool = false, inl~ : Array[WordsInline] = empty_words_inlines, widths~ : Int = 0) -> TextLayout {
 
   // (`inl`: stretches shown as something else, words_inlines_fit's, shape_set)
   let plain = set.is_empty() && inl.is_empty()
   let s = if plain {
-    shape(text, size, weight, style=style, spacing=spacing, keep_tabular=keep_tabular, cjk_override=cjk_override, rtl=rtl, widths=widths)
+    shape(text, size, weight, style=style, spacing=spacing, cjk_override=cjk_override, rtl=rtl, widths=widths)
   } else {
     shape_set(text, size, weight, style, set, inl=inl)
   }
@@ -6282,7 +6262,7 @@ fn measured_shape(s : Shaped, text : String, size : Double, weight : Int, w : Do
     layout_text_made(s, text, size, weight, w, wrap, 0.0, line, false, style, Option::None, empty_words_set)
   }
   let tl = if wrap && (max_lines > 0 || balance) {
-    layout_words_cut(tl, text, size, weight, w, wrap, balance, line, false, spacing, style, max_lines, false, false)
+    layout_words_cut(tl, text, size, weight, w, wrap, balance, line, false, spacing, style, max_lines, false)
   } else {
     tl
   }

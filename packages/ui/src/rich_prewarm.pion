@@ -608,13 +608,7 @@ fn prewarm_plan_shape(text : String, size : Double, weight : Int, style : Int, s
   if text.length() == 0 || text.length() > prewarm_text_most {
     return
   }
-  // (shape's own: no ligatures with letter spacing; tabular digits dropped where there are none or the face has them)
-  let style = if spacing != 0.0 { style | hostapi::style_no_ligatures } else { style }
-  let style = if (style & hostapi::style_tabular) != 0 && ((style & hostapi::style_mono) != 0 || !has_digit(text)) {
-    style & hostapi::style_tabular.lnot()
-  } else {
-    style
-  }
+  let style = shape_style(style, spacing)
   let (cjk_slot, cjk_scale_pct, cjk_weight_off) = match effective_cjk(style, ov) {
     Some((slot, sc, woff)) => (slot, (sc * 100.0).round().to_int(), woff)
     Option::None => (0, 100, 0)

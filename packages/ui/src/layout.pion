@@ -90,26 +90,26 @@ fn balanced(tl : TextLayout, laid : (Double) -> TextLayout) -> TextLayout {
 /// Words laid out in `w` as a node's are, the old tree's (Node::text_layout) and the window's tree's (measured,
 /// drawn, their bones): wrapped where `wrap`, cut after their `max_lines`th line where they come to more (lines_cut),
 /// else broken by balanced where `balance` says, else as layout_text breaks them.
-fn layout_words(text : String, size : Double, weight : Int, w : Double, wrap : Bool, balance~ : Bool, line~ : Double, trim~ : Bool = false, spacing~ : Double, style~ : Int, max_lines~ : Int = 0, keep_tabular~ : Bool = false, rtl~ : Bool = false) -> TextLayout {
-  let tl = layout_text(text, size, weight, w, wrap, line=line, trim=trim, spacing=spacing, style=style, keep_tabular=keep_tabular, rtl=rtl)
+fn layout_words(text : String, size : Double, weight : Int, w : Double, wrap : Bool, balance~ : Bool, line~ : Double, trim~ : Bool = false, spacing~ : Double, style~ : Int, max_lines~ : Int = 0, rtl~ : Bool = false) -> TextLayout {
+  let tl = layout_text(text, size, weight, w, wrap, line=line, trim=trim, spacing=spacing, style=style, rtl=rtl)
   // (neither cut nor balanced unless wrapped: layout_words_cut's, without its call)
   if !wrap || (max_lines <= 0 && !balance) {
     return tl
   }
-  layout_words_cut(tl, text, size, weight, w, wrap, balance, line, trim, spacing, style, max_lines, keep_tabular, rtl)
+  layout_words_cut(tl, text, size, weight, w, wrap, balance, line, trim, spacing, style, max_lines, rtl)
 }
 
 ///|
 /// layout_words' once layout_text has laid its words out (`tl`): cut after their `max_lines`th line, or balanced.
-fn layout_words_cut(tl : TextLayout, text : String, size : Double, weight : Int, w : Double, wrap : Bool, balance : Bool, line : Double, trim : Bool, spacing : Double, style : Int, max_lines : Int, keep_tabular : Bool, rtl : Bool) -> TextLayout {
+fn layout_words_cut(tl : TextLayout, text : String, size : Double, weight : Int, w : Double, wrap : Bool, balance : Bool, line : Double, trim : Bool, spacing : Double, style : Int, max_lines : Int, rtl : Bool) -> TextLayout {
   // (cut after their last line where they say how many they are drawn on, unbalanced: Node::text_layout's)
   if max_lines > 0 && wrap && words_past(tl, max_lines, w) {
-    lines_cut(text, tl, w, max_lines, fn(s, w, wrap, keep) {
-      layout_text(s, size, weight, w, wrap, line=line, trim=trim, spacing=spacing, style=style, keep_tabular=keep_tabular || keep, rtl=rtl)
+    lines_cut(text, tl, w, max_lines, fn(s, w, wrap) {
+      layout_text(s, size, weight, w, wrap, line=line, trim=trim, spacing=spacing, style=style, rtl=rtl)
     })
   } else if balance && wrap {
     balanced(tl, fn(bw : Double) {
-      layout_text(text, size, weight, bw, wrap, line=line, trim=trim, spacing=spacing, style=style, keep_tabular=keep_tabular, rtl=rtl)
+      layout_text(text, size, weight, bw, wrap, line=line, trim=trim, spacing=spacing, style=style, rtl=rtl)
     })
   } else {
     tl
@@ -132,10 +132,9 @@ fn Node::words_style(self : Node) -> Int {
 
 ///|
 /// Its words said as `s` (one of its `shorter` ways), on one line.
-fn Node::worded(self : Node, s : String, keep_tabular? : Bool) -> TextLayout {
-  let keep_tabular = keep_tabular.unwrap_or(false)
+fn Node::worded(self : Node, s : String) -> TextLayout {
 
-  layout_text(s, self.font_size, self.weight, 1.0e9, false, line=self.line_h, trim=self.line_trim, spacing=self.spacing, style=self.words_style(), keep_tabular=keep_tabular)
+  layout_text(s, self.font_size, self.weight, 1.0e9, false, line=self.line_h, trim=self.line_trim, spacing=self.spacing, style=self.words_style())
 }
 
 ///|
@@ -145,14 +144,14 @@ fn Node::one_line_in(self : Node, tl : TextLayout, w : Double) -> TextLayout {
   if tl.w <= w + 0.5 {
     return tl
   }
-  said_in(self.text, tl, self.shorter, w, fn(s, keep_tabular) { self.worded(s, keep_tabular=keep_tabular) })
+  said_in(self.text, tl, self.shorter, w, fn(s) { self.worded(s) })
 }
 
 ///|
 /// Words on one line in `w`, said `said` (laid out as `tl`) or, where that does not fit, one of their `shorter` ways
 /// (each shorter than the one before; `lay` lays words out on one line as they are drawn): the first that fits whole,
 /// else the last cut to `w` with an ellipsis.
-fn said_in(said : String, tl : TextLayout, shorter : Array[String], w : Double, lay : (String, Bool) -> TextLayout) -> TextLayout {
+fn said_in(said : String, tl : TextLayout, shorter : Array[String], w : Double, lay : (String) -> TextLayout) -> TextLayout {
   if tl.w <= w + 0.5 {
     return tl
   }
@@ -160,7 +159,7 @@ fn said_in(said : String, tl : TextLayout, shorter : Array[String], w : Double, 
   let mut last = tl
   for s in shorter {
     said = s
-    last = lay(s, false)
+    last = lay(s)
     if last.w <= w + 0.5 {
       return last
     }
@@ -170,7 +169,7 @@ fn said_in(said : String, tl : TextLayout, shorter : Array[String], w : Double, 
 
 ///|
 /// Only the latest cut of the current unwrapped layout. Its shape fixes the font, spacing,
-/// direction and text (including the digit test), and lay0 fixes line height and trim.
+/// direction and text, and lay0 fixes line height and trim.
 struct KeptCut {
   width : Double
   dots : Bool
@@ -186,7 +185,7 @@ fn current_cut_source(tl : TextLayout) -> Bool {
 ///|
 /// One-line words (`s`, laid out as `tl` by `lay`) cut to fit `w`, ending in an ellipsis; with `dots` false, cut after
 /// the last whole cluster that fits, nothing added (WordsLook's `ellipsis`).
-fn ellipsized(s : String, tl : TextLayout, w : Double, lay : (String, Bool) -> TextLayout, dots~ : Bool = true, force_tabular~ : Bool = false) -> TextLayout {
+fn ellipsized(s : String, tl : TextLayout, w : Double, lay : (String) -> TextLayout, dots~ : Bool = true) -> TextLayout {
   if tl.w <= w + 0.5 {
     return tl
   }
@@ -201,7 +200,7 @@ fn ellipsized(s : String, tl : TextLayout, w : Double, lay : (String, Bool) -> T
     return k.layout
   }
   let mark = if dots { "…" } else { "" }
-  let marker = lay(mark, false)
+  let marker = lay(mark)
   let room = w - marker.w
   let mut end = 0
   // (one line kept in no array: each cluster's x the advances before it, added up as it goes)
@@ -214,10 +213,9 @@ fn ellipsized(s : String, tl : TextLayout, w : Double, lay : (String, Bool) -> T
     }
     end = end + 1
   }
-  let keep_tabular = force_tabular || has_digit(s)
   let prefix = if end < shaped.count() && can_split_word(s, shaped.start_at(end), shaped.len_at(end)) {
     joining_prefix(s, shaped.start_at(end), shaped.len_at(end), fn(cut) {
-      lay(utf16::exact_view(s, end=cut) + mark, keep_tabular)
+      lay(utf16::exact_view(s, end=cut) + mark)
     }, fn(candidate) { Some(candidate.w <= w + 0.5) })
   } else { None }
   let out = if prefix is Some(fit) { fit } else {
@@ -227,10 +225,10 @@ fn ellipsized(s : String, tl : TextLayout, w : Double, lay : (String, Bool) -> T
     }
     let cut_at = fn(end : Int) {
       if end == 0 {
-        return if keep_tabular { lay(mark, true) } else { marker }
+        return marker
       }
       let cut = if end < shaped.count() { shaped.start_at(end) } else { shaped.len() }
-      lay(utf16::exact_view(s, end=cut) + mark, keep_tabular)
+      lay(utf16::exact_view(s, end=cut) + mark)
     }
     let mut out = cut_at(end)
     // (what it ends in set wider before the dots than before what followed it (a full-width mark a half em closer
@@ -264,8 +262,8 @@ fn ellipsized(s : String, tl : TextLayout, w : Double, lay : (String, Bool) -> T
 /// line up to the one it was made in (Node::text_layout): the lines before are the same in any of them, and what did
 /// not fit the last line in the widest does not in a narrower one, what did still does.
 fn cut_to_lines(n : Node, tl : TextLayout, w : Double) -> TextLayout {
-  let lay = fn(s : String, w : Double, wrap : Bool, keep_tabular : Bool) {
-    layout_text(s, n.font_size, n.weight, w, wrap, line=n.line_h, trim=n.line_trim, spacing=n.spacing, style=n.words_style(), keep_tabular=keep_tabular)
+  let lay = fn(s : String, w : Double, wrap : Bool) {
+    layout_text(s, n.font_size, n.weight, w, wrap, line=n.line_h, trim=n.line_trim, spacing=n.spacing, style=n.words_style())
   }
   lines_cut(n.text, tl, w, n.max_lines, lay)
 }
@@ -273,11 +271,11 @@ fn cut_to_lines(n : Node, tl : TextLayout, w : Double) -> TextLayout {
 ///|
 /// Words `text` wrapped in `w` as `tl` cut after their `most`th line (cut_to_lines's, an old view's and a node's alike:
 /// View::words' WordsLook `max_lines`), `lay` laying words out as they are set (in a width, wrapped or not).
-fn lines_cut(text : String, tl : TextLayout, w : Double, most : Int, lay : (String, Double, Bool, Bool) -> TextLayout) -> TextLayout {
+fn lines_cut(text : String, tl : TextLayout, w : Double, most : Int, lay : (String, Double, Bool) -> TextLayout) -> TextLayout {
   let s = tl.shaped
   let count = s.count()
   let a = tl.line_start_of(most - 1)
-  let dots = lay("…", 1.0e9, false, false)
+  let dots = lay("…", 1.0e9, false)
   let room = w - dots.w
   let mut x = 0.0
   let mut end = a
@@ -285,10 +283,9 @@ fn lines_cut(text : String, tl : TextLayout, w : Double, most : Int, lay : (Stri
     x = x + s.adv[end]
     end = end + 1
   }
-  let keep_tabular = has_digit(text)
   if end < s.count() && can_split_word(text, s.start_at(end), s.len_at(end)) {
     let prefix = joining_prefix(text, s.start_at(end), s.len_at(end), fn(cut) {
-      lay(utf16::exact_view(text, end=cut) + "…", w, true, keep_tabular)
+      lay(utf16::exact_view(text, end=cut) + "…", w, true)
     }, fn(candidate) { Some(!lines_over(candidate, most, w)) })
     if prefix is Some(fit) { return fit }
   }
@@ -298,7 +295,7 @@ fn lines_cut(text : String, tl : TextLayout, w : Double, most : Int, lay : (Stri
   }
   let cut_at = fn(end : Int) {
     let cut = if end < count { s.start_at(end) } else { s.len() }
-    lay(utf16::exact_view(text, end=cut) + "…", w, true, keep_tabular)
+    lay(utf16::exact_view(text, end=cut) + "…", w, true)
   }
   let mut out = cut_at(end)
   // (its last line wider with the dots than it was measured (a full-width mark set closer before what followed it
