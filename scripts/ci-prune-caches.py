@@ -16,6 +16,7 @@ MAIN = "refs/heads/main"
 TOOLS = ("pion-v7-linux-x86_64-", "pion-v7-macos-arm64-", "invar-pion-windows-x64-rt-v2-")
 WIN_BASE = "invar-pion-windows-x64-"
 SHA = r"[0-9a-f]{40}"
+TOOLCHAIN_KEY = re.compile(rf"(?:{'|'.join(re.escape(p) for p in (*TOOLS, WIN_BASE))}){SHA}")
 HASH = r"[0-9a-f]{64}"
 WIN = r"win[0-9]+-vs[0-9]+-[0-9]{8}\.[0-9]+\.[0-9]+"
 LINUX = r"linux-x86_64-ubuntu26-cc-Ubuntu-[0-9.]+-[0-9]+ubuntu[0-9.]+-[0-9.]+-"
@@ -25,6 +26,7 @@ PLATFORM = r"ubuntu[0-9]+-[0-9a-f]{12}"
 RUN = r"-[0-9]+-[0-9]+"
 RETIRED = re.compile(
     rf"mesa-shader-v2-ubuntu26-[0-9a-f]{{12}}-{HASH}{RUN}"
+    rf"|mesa-shader-v3-{PLATFORM}-{HASH}{RUN}(?:-x64)?"
     rf"|win-shaders-bin-v4-{WIN}-{HASH}"
     r"|linux-apt-debs-(?:v3-ubuntu26-gtk4-soup3-epoxy-mesa-ffmpeg-lld"
     r"|v4-ubuntu26-gtk4-soup3-epoxy-mesa-ffmpeg-lld-ccache)"
@@ -33,7 +35,6 @@ RETIRED = re.compile(
     rf"|pion-tree-v2-(?:{LINUX}|{MAC})-{HASH}"
     rf"|{WIN_BASE}rt-v1-{SHA}"
 )
-LEGACY = re.compile(rf"mesa-shader-v3-({PLATFORM})-{HASH}{RUN}(?:-x64)?")
 MESA = re.compile(rf"mesa-shader-v4-(linux-native|linux-x86_64)-({PLATFORM})-{HASH}{RUN}")
 WEB = LINUX.replace("x86_64", "web")
 # Capture the restore namespace, excluding source hashes and run numbers.
@@ -76,9 +77,7 @@ def timestamp(value):
 def candidates(rows, pin, now):
     needed = {prefix + pin for prefix in TOOLS}
     protected = needed | {WIN_BASE + pin}
-    coverage = defaultdict(set)
     groups = defaultdict(list)
-    legacy = []
     ready = []
     cutoff = now - timedelta(hours=72)
     for row in rows:
@@ -99,12 +98,8 @@ def candidates(rows, pin, now):
         if RETIRED.fullmatch(key):
             if old:
                 ready.append(row)
-        elif match := LEGACY.fullmatch(key):
-            if old:
-                legacy.append((row, (match[1], version)))
         else:
             if match := MESA.fullmatch(key):
-                coverage[match[2], version].add(match[1])
                 group = match.groups()
             else:
                 group = next((p for p in (*TOOLS, WIN_BASE) if re.fullmatch(p + SHA, key)), None)
@@ -114,7 +109,6 @@ def candidates(rows, pin, now):
                 groups[group, version].append((created, row["id"], old, row))
     if needed:
         raise ValueError("Missing current toolchain cache")
-    ready.extend(row for row, pair in legacy if len(coverage[pair]) == 2)
     for entries in groups.values():
         ready.extend(row for _, _, old, row in sorted(entries, reverse=True)[2:] if old)
     return sorted(ready, key=lambda r: (not RETIRED.fullmatch(r["key"]), -r["size_in_bytes"], r["id"]))
@@ -122,18 +116,26 @@ def candidates(rows, pin, now):
 
 def batch(rows):
     result = []
-    left = 512 * 1024**2
+    left = 1024 * 1024**2
     for row in rows:
         if row["size_in_bytes"] <= left:
             result.append(row)
             left -= row["size_in_bytes"]
-            if len(result) == 40:
+            if len(result) == 120:
                 break
     return result
 
 
 class BudgetExpired(Exception):
     pass
+
+
+class ConcurrentChange(Exception):
+    pass
+
+
+def is_toolchain(key):
+    return bool(TOOLCHAIN_KEY.fullmatch(key))
 
 
 def api(path, deadline, method="GET"):
@@ -149,8 +151,23 @@ def api(path, deadline, method="GET"):
         response = urlopen(request, timeout=min(15, remaining))
     except HTTPError as error:
         with error:
-            if int(error.headers.get("X-RateLimit-Remaining", "200")) < 200:
-                raise BudgetExpired("Low API quota") from None
+            headers = error.headers or {}
+            if error.code == 429 or headers.get("Retry-After") is not None:
+                raise BudgetExpired("Rate limited by API") from None
+            remaining_hdr = headers.get("X-RateLimit-Remaining")
+            if remaining_hdr is not None:
+                try:
+                    if int(remaining_hdr) < 200:
+                        raise BudgetExpired("Low API quota") from None
+                except ValueError:
+                    pass
+            if error.code == 403:
+                try:
+                    body = error.read(4096).decode("utf-8", "replace").lower()
+                except OSError:
+                    body = ""
+                if "rate limit" in body:
+                    raise BudgetExpired("Rate limited by API") from None
         raise
     with response:
         if int(response.headers["X-RateLimit-Remaining"]) < 200:
@@ -166,13 +183,20 @@ def verify_entry(row, deadline):
     query = urlencode(dict(ref=MAIN, key=row["key"], per_page=100))
     data = api("actions/caches?" + query, deadline)
     rows = data["actions_caches"]
+    count = data["total_count"]
+    if type(count) is not int or count < 0 or not isinstance(rows, list):
+        raise ValueError("Invalid cache verification response")
     matches = [entry for entry in rows if entry.get("id") == row["id"]]
+    if len(matches) > 1:
+        raise ValueError("Duplicate cache identity")
     fields = ("key", "ref", "version", "size_in_bytes", "created_at", "last_accessed_at")
     cutoff = datetime.now(timezone.utc) - timedelta(hours=72)
-    if (data["total_count"] != len(rows) or len(matches) != 1
+    if (count != len(rows) or len(matches) != 1
             or any(matches[0].get(field) != row[field] for field in fields)
             or timestamp(row["last_accessed_at"]) >= cutoff):
-        raise ValueError("Cache metadata or retention changed")
+        print(f"Cache {row['id']} changed or vanished, skipping")
+        return False
+    return True
 
 
 def snapshot(deadline):
@@ -185,20 +209,23 @@ def snapshot(deadline):
         data = api("actions/caches?" + query, deadline)
         count = data["total_count"]
         page = data["actions_caches"]
-        if (type(count) is not int or count < 0 or total not in (None, count)
-                or len(page) != min(100, count - len(rows))):
+        if type(count) is not int or count < 0 or not isinstance(page, list):
             raise ValueError("Inconsistent cache pagination")
+        if total not in (None, count) or len(page) != min(100, count - len(rows)):
+            raise ConcurrentChange("Cache list changed during snapshot")
         total = count
         for row in page:
             ident = row["id"]
-            if type(ident) is not int or ident <= 0 or ident in seen or row["ref"] != MAIN:
+            if type(ident) is not int or ident <= 0 or row["ref"] != MAIN:
                 raise ValueError("Unexpected cache identity")
+            if ident in seen:
+                raise ConcurrentChange("Cache list shifted during snapshot")
             seen.add(ident)
             rows.append(row)
     return rows
 
 
-def idle(deadline, run_id, head, now=None):
+def runs_idle(deadline, run_id, now=None):
     cutoff = (now or datetime.now(timezone.utc)) - timedelta(hours=24)
     for status in ("queued", "in_progress"):
         # The index can briefly disagree with the page when a run changes status.
@@ -210,7 +237,7 @@ def idle(deadline, run_id, head, now=None):
                     and all(run.get("status") == status for run in runs)):
                 break
             if attempt or deadline - time.monotonic() < 3:  # sleep plus the API's one-second minimum
-                print("Inconsistent workflow runs, deferring maintenance")
+                print("Inconsistent workflow runs, deferring toolchain maintenance")
                 return False
             time.sleep(2)
         for run in runs:
@@ -221,8 +248,12 @@ def idle(deadline, run_id, head, now=None):
                     print(f"Ignoring stale queued run {run['id']}")
                     continue
             if run["id"] != run_id:
-                print("Other runs detected, deferring maintenance")
+                print("Other runs detected, deferring toolchain maintenance")
                 return False
+    return True
+
+
+def main_unchanged(deadline, head):
     ref = api("git/ref/heads/main", deadline)
     try:
         current = ref["object"]["sha"]
@@ -234,6 +265,10 @@ def idle(deadline, run_id, head, now=None):
         print("Main moved, deferring maintenance")
         return False
     return True
+
+
+def idle(deadline, run_id, head, now=None):
+    return runs_idle(deadline, run_id, now=now) and main_unchanged(deadline, head)
 
 
 def run():
@@ -250,26 +285,49 @@ def run():
         raise ValueError("Unexpected checkout")
     pin = read_pin()
     run_id = int(env["GITHUB_RUN_ID"])
-    if not idle(deadline, run_id, head):
+    if not main_unchanged(deadline, head):
         return
+    # Drain retired and rolling caches even during busy periods, while holding
+    # older toolchain caches until no other active or recent queued runs exist.
+    allow_toolchains = runs_idle(deadline, run_id)
     now = datetime.now(timezone.utc)
-    rows = snapshot(deadline)
+    try:
+        rows = snapshot(deadline)
+    except ConcurrentChange as exc:
+        print(f"{exc}, deferring maintenance")
+        return
     ready = candidates(rows, pin, now)
+    if not allow_toolchains:
+        ready = [row for row in ready if not is_toolchain(row["key"])]
     selected = batch(ready)
-    if not idle(deadline, run_id, head):
+    if not main_unchanged(deadline, head):
         return
     dry = env.get("DRY_RUN") != "false"
-    print(f"dry_run={dry} main={len(rows)} eligible={len(ready)} batch={len(selected)} "
-          f"bytes={sum(r['size_in_bytes'] for r in selected)}")
-    for idx, row in enumerate(selected):
+    print(f"dry_run={dry} idle={allow_toolchains} main={len(rows)} eligible={len(ready)} "
+          f"batch={len(selected)} bytes={sum(r['size_in_bytes'] for r in selected)}")
+    for row in selected:
         print(f"Candidate {row['id']} {row['key']}")
         if dry:
             continue
-        # The post-snapshot check covers the first five entries.
-        if idx and idx % 5 == 0 and not idle(deadline, run_id, head):
+        if is_toolchain(row["key"]):
+            if not allow_toolchains:
+                print(f"Skipping toolchain {row['id']} while other runs are active")
+                continue
+            if not runs_idle(deadline, run_id):
+                allow_toolchains = False
+                print(f"Skipping toolchain {row['id']} while other runs are active")
+                continue
+        if not verify_entry(row, deadline):
+            continue
+        if not main_unchanged(deadline, head):
             return
-        verify_entry(row, deadline)
-        api(f"actions/caches/{row['id']}", deadline, "DELETE")
+        try:
+            api(f"actions/caches/{row['id']}", deadline, "DELETE")
+        except HTTPError as error:
+            if error.code == 404:
+                print(f"Already removed {row['id']}")
+                continue
+            raise
         print(f"Removed {row['id']}")
 
 

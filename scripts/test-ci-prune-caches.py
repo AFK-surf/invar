@@ -27,6 +27,13 @@ CPU = "ubuntu26-123456abcdef"
 TAIL = CPU + "-" + DIGEST + "-1-1"
 
 
+STALE = (NOW - timedelta(hours=25)).isoformat().replace("+00:00", "Z")
+
+
+def queued(i, created_at=STALE, updated_at=STALE):
+    return dict(id=i, status="queued", created_at=created_at, updated_at=updated_at)
+
+
 def item(i, key=RETIRED, **fields):
     return dict(dict(id=i, key=key, ref=p.MAIN, version=DIGEST, size_in_bytes=100,
                      created_at=OLD, last_accessed_at=OLD), **fields)
@@ -73,13 +80,12 @@ class Retention(unittest.TestCase):
 
     def test_mesa(self):
         legacy = item(4, "mesa-shader-v3-" + TAIL)
+        legacy_x64 = item(9, "mesa-shader-v3-" + TAIL + "-x64")
         a = item(5, "mesa-shader-v4-linux-native-" + TAIL)
         b = item(6, "mesa-shader-v4-linux-x86_64-" + TAIL)
-        for bad in (a, dict(b, version="d" * 64), dict(b, ref="refs/heads/dev"),
-                    dict(b, last_accessed_at="bad"), dict(b, key=b["key"].replace("26-", "24-")),
-                    dict(b, key=b["key"].replace("abcdef", "aaaaaa"))):
-            self.assertFalse(eligible(legacy, a, bad))
-        self.assertTrue(eligible(legacy, a, b))
+        # Retired mesa-shader-v3 entries qualify once >=72h unaccessed even without v4 pair coverage.
+        self.assertEqual(eligible(legacy), [legacy])
+        self.assertEqual(eligible(legacy_x64, a), [legacy_x64])
         self.assertFalse(eligible(dict(legacy, last_accessed_at=EDGE), a, b))
         self.assertEqual(eligible(a, b, dict(a, id=7), dict(a, id=8)), [a])
 
@@ -99,12 +105,12 @@ class Retention(unittest.TestCase):
             self.assertEqual(eligible(*rows), rows[:1], key)
 
     def test_limits_and_order(self):
-        rows = [item(i) for i in range(4, 50)]
-        self.assertEqual(len(p.batch(rows)), 40)
-        large = item(51, size_in_bytes=512 * 1024**2)
+        rows = [item(i) for i in range(4, 130)]
+        self.assertEqual(len(p.batch(rows)), 120)
+        large = item(131, size_in_bytes=1024 * 1024**2)
         self.assertEqual(p.batch(eligible(*rows, large)), [large])
-        self.assertEqual(p.batch([dict(large, size_in_bytes=513 * 1024**2)]), [])
-        tools = [item(i, p.WIN_BASE + f"{i:040x}", size_in_bytes=200) for i in range(60, 63)]
+        self.assertEqual(p.batch([dict(large, size_in_bytes=1025 * 1024**2)]), [])
+        tools = [item(i, p.WIN_BASE + f"{i:040x}", size_in_bytes=200) for i in range(140, 143)]
         self.assertEqual(eligible(*tools, rows[0]), [rows[0], tools[0]])
 
 
@@ -131,6 +137,26 @@ class Retention(unittest.TestCase):
                                              {"X-RateLimit-Remaining": "0"}, BytesIO())
             with self.assertRaises(p.BudgetExpired):
                 p.api("actions/caches", time.monotonic() + 20)
+            request.side_effect = p.HTTPError("https://api.github.com", 429, "too many",
+                                             {"X-RateLimit-Remaining": "500"}, BytesIO())
+            with self.assertRaises(p.BudgetExpired):
+                p.api("actions/caches", time.monotonic() + 20)
+            request.side_effect = p.HTTPError("https://api.github.com", 403, "forbidden",
+                                             {"X-RateLimit-Remaining": "500", "Retry-After": "60"}, BytesIO())
+            with self.assertRaises(p.BudgetExpired):
+                p.api("actions/caches", time.monotonic() + 20)
+            request.side_effect = p.HTTPError(
+                "https://api.github.com", 403, "forbidden",
+                {"X-RateLimit-Remaining": "500"},
+                BytesIO(b'{"message":"You have exceeded a secondary rate limit."}'))
+            with self.assertRaises(p.BudgetExpired):
+                p.api("actions/caches", time.monotonic() + 20)
+            request.side_effect = p.HTTPError(
+                "https://api.github.com", 403, "forbidden",
+                {"X-RateLimit-Remaining": "500"},
+                BytesIO(b'{"message":"Resource not accessible by integration"}'))
+            with self.assertRaises(p.HTTPError):
+                p.api("actions/caches", time.monotonic() + 20)
 
     def test_deadline(self):
         with patch.object(p, "urlopen") as request:
@@ -142,7 +168,8 @@ class Retention(unittest.TestCase):
         linux = "linux-x86_64-ubuntu26-cc-Ubuntu-15.2.0-16ubuntu1-15.2.0--"
         mac = "macos-arm64-macos15-Apple-clang-version-17.0.0-clang-170-"
         apt = "ubuntu26-gtk4-soup3-epoxy-mesa-ffmpeg-lld"
-        for key in ("mesa-shader-v2-" + TAIL, "win-shaders-bin-v4-" + ENV + "-" + DIGEST,
+        for key in ("mesa-shader-v2-" + TAIL, "mesa-shader-v3-" + TAIL, "mesa-shader-v3-" + TAIL + "-x64",
+                    "win-shaders-bin-v4-" + ENV + "-" + DIGEST,
                     "linux-apt-debs-v3-" + apt, "linux-apt-debs-v4-" + apt + "-ccache",
                     "native-host-v4-" + linux + DIGEST, "native-host-v3-" + mac + "ios18.5--mac15.5--" + DIGEST,
                     "pion-v6-linux-x86_64-" + HEAD, "pion-v6-macos-arm64-" + HEAD,
@@ -150,10 +177,6 @@ class Retention(unittest.TestCase):
             self.assertTrue(eligible(item(4, key)), key)
             self.assertFalse(eligible(item(4, key + "-extra")))
             self.assertFalse(eligible(item(4, key, last_accessed_at=EDGE)))
-
-
-def queued(ident, created_at=OLD, updated_at=OLD):
-    return dict(id=ident, status="queued", created_at=created_at, updated_at=updated_at)
 
 
 class Maintenance(unittest.TestCase):
@@ -173,8 +196,9 @@ class Maintenance(unittest.TestCase):
 
     def fake(self, path, deadline, method="GET"):
         if method == "DELETE":
+            ident = int(path.rsplit("/", 1)[1])
             self.deleted.append(path)
-            self.rows.pop(3)
+            self.rows = [r for r in self.rows if r["id"] != ident]
             if self.change:
                 self.change()
         elif path.startswith("actions/runs?"):
@@ -191,8 +215,8 @@ class Maintenance(unittest.TestCase):
             self.assertEqual(params["per_page"], ["100"])
             rows = self.rows
             if "key" in params:
-                self.assertEqual(params["key"], [RETIRED])
-                rows = [r for r in rows if r["key"].startswith(RETIRED)]
+                prefix = params["key"][0]
+                rows = [r for r in rows if r["key"].startswith(prefix)]
             start = (int(params.get("page", ["1"])[0]) - 1) * 100
             return dict(total_count=len(rows), actions_caches=[r.copy() for r in rows[start:start + 100]])
 
@@ -214,21 +238,29 @@ class Maintenance(unittest.TestCase):
         self.assertFalse(self.deleted)
 
     def test_stale_queue(self):
+        tools = [item(i, p.WIN_BASE + f"{i:040x}", size_in_bytes=200) for i in range(6, 9)]
+        self.rows = PINS + [item(4), item(5)] + tools
         self.queued = [queued(97), queued(98)]
         with patch("builtins.print") as log:
             p.run()
         for ident in (97, 98):
             log.assert_any_call(f"Ignoring stale queued run {ident}")
-        self.assertEqual(self.deleted, ["actions/caches/4", "actions/caches/5"])
+        self.assertEqual(self.deleted, ["actions/caches/4", "actions/caches/5", "actions/caches/6"])
 
-    def test_busy(self):
-        self.queued = [queued(97), queued(98), queued(96, updated_at=RECENT)]
+    def test_busy_skips_toolchains_only(self):
+        tools = [item(i, p.WIN_BASE + f"{i:040x}", size_in_bytes=200) for i in range(6, 9)]
+        rolling = [item(i, f"native-host-v5-linux-x86_64-ubuntu26-cc-Ubuntu-15.2.0-16ubuntu1-15.2.0--{i:064x}")
+                   for i in range(10, 13)]
+        self.rows = PINS + [item(4)] + rolling + tools
+        self.queued = [queued(97), queued(96, updated_at=RECENT)]
         p.run()
-        self.assertFalse(self.deleted)
+        self.assertEqual(self.deleted, ["actions/caches/4", "actions/caches/10"])
+        self.deleted.clear()
+        self.rows = PINS + [item(5)] + tools
         self.queued.clear()
         self.running.append(dict(queued(98), status="in_progress"))
         p.run()
-        self.assertFalse(self.deleted)
+        self.assertEqual(self.deleted, ["actions/caches/5"])
 
     def test_queue_boundary(self):
         for seconds in (-1, 0, 1):
@@ -255,16 +287,26 @@ class Maintenance(unittest.TestCase):
         self.assertEqual(p.api.call_args_list[0].args[0], p.api.call_args_list[1].args[0])
         self.assertEqual(p.api.call_count, 4)
 
-    def test_inconsistent_runs(self):
+    def test_inconsistent_runs_skip_toolchains(self):
+        tools = [item(i, p.WIN_BASE + f"{i:040x}", size_in_bytes=200) for i in range(6, 9)]
+        self.rows = PINS + [item(4)] + tools
         for count, runs in ((1, []), (101, [queued(i) for i in range(101)]), (1, self.running)):
             with self.subTest(count=count), patch.object(p.time, "sleep") as sleep, patch("builtins.print") as log:
-                p.api.reset_mock()
-                p.api.side_effect = [dict(total_count=count, workflow_runs=runs)] * 2
+                self.deleted.clear()
+                self.rows = PINS + [item(4)] + tools
+                base_fake = self.fake
+                bad_runs = [dict(total_count=count, workflow_runs=runs)] * 2
+
+                def side(path, deadline, method="GET"):
+                    if path.startswith("actions/runs?"):
+                        return bad_runs.pop(0)
+                    return base_fake(path, deadline, method)
+
+                p.api.side_effect = side
                 self.assertIsNone(p.run())
                 sleep.assert_called_once_with(2)
-                log.assert_called_once_with("Inconsistent workflow runs, deferring maintenance")
-                self.assertEqual(p.api.call_count, 2)
-                self.assertFalse(self.deleted)
+                log.assert_any_call("Inconsistent workflow runs, deferring toolchain maintenance")
+                self.assertEqual(self.deleted, ["actions/caches/4"])
 
     def test_no_time_for_retry(self):
         p.api.side_effect = [dict(total_count=1, workflow_runs=[])]
@@ -273,11 +315,43 @@ class Maintenance(unittest.TestCase):
         sleep.assert_not_called()
         self.assertEqual(p.api.call_count, 1)
 
-    def test_changed_entry(self):
-        self.change = lambda: self.rows[-1].update(last_accessed_at=EDGE)
-        with self.assertRaises(ValueError):
-            p.run()
+    def test_busy_before_toolchain_delete(self):
+        tools = [item(i, p.WIN_BASE + f"{i:040x}", size_in_bytes=200) for i in range(6, 9)]
+        self.rows = PINS + [item(4)] + tools
+        self.change = lambda: self.running.append(dict(queued(98), status="in_progress"))
+        p.run()
         self.assertEqual(self.deleted, ["actions/caches/4"])
+
+    def test_changed_entry_skips(self):
+        self.rows = PINS + [item(4), item(5), item(6)]
+        self.change = lambda: next(r for r in self.rows if r["id"] == 5).update(last_accessed_at=EDGE)
+        p.run()
+        self.assertEqual(self.deleted, ["actions/caches/4", "actions/caches/6"])
+
+    def test_delete_404_skips(self):
+        base_fake = self.fake
+
+        def side(path, deadline, method="GET"):
+            if method == "DELETE" and path == "actions/caches/4":
+                raise p.HTTPError("https://api.github.com", 404, "not found", {}, BytesIO())
+            return base_fake(path, deadline, method)
+
+        p.api.side_effect = side
+        p.run()
+        self.assertEqual(self.deleted, ["actions/caches/5"])
+
+    def test_delete_500_raises(self):
+        base_fake = self.fake
+
+        def side(path, deadline, method="GET"):
+            if method == "DELETE" and path == "actions/caches/4":
+                raise p.HTTPError("https://api.github.com", 500, "server error", {}, BytesIO())
+            return base_fake(path, deadline, method)
+
+        p.api.side_effect = side
+        with self.assertRaises(p.HTTPError):
+            p.run()
+        self.assertEqual(self.deleted, [])
 
     def test_metadata(self):
         row = item(4)
@@ -285,43 +359,32 @@ class Maintenance(unittest.TestCase):
                                  version="f" * 64, size_in_bytes=1, created_at=EDGE,
                                  last_accessed_at=EDGE).items():
             self.rows = [dict(row, **{field: value})]
-            with self.assertRaisesRegex(ValueError, "Cache metadata or retention changed"):
-                p.verify_entry(row, 0)
+            self.assertFalse(p.verify_entry(row, 0))
+        self.rows = []
+        self.assertFalse(p.verify_entry(row, 0))
         self.rows = [row, row]
+        with self.assertRaisesRegex(ValueError, "Duplicate cache identity"):
+            p.verify_entry(row, 0)
+        p.api.side_effect = [dict(total_count=2, actions_caches=[row])]
+        self.assertFalse(p.verify_entry(row, 0))
+        p.api.side_effect = [dict(total_count="bad", actions_caches=[row])]
         with self.assertRaises(ValueError):
             p.verify_entry(row, 0)
 
     def test_batch_requests(self):
-        self.rows = PINS + [item(i) for i in range(4, 44)] + [item(i, "unknown") for i in range(44, 653)]
+        self.rows = (PINS
+                     + [item(i, f"invar-pion-windows-x64-rt-v1-{i:040x}") for i in range(4, 130)]
+                     + [item(i, "unknown") for i in range(130, 653)])
         with patch("builtins.print"):
             p.run()
-        self.assertEqual(len(self.deleted), 40)
-        self.assertEqual(p.api.call_count, 114)  # 7 pages, 9 idle checks, 40 GET/DELETE pairs
+        self.assertEqual(len(self.deleted), 120)
+        # 1 pre-check, 2 run checks, 7 pages, 1 post-snapshot ref check, 120 GET/ref/DELETE triples
+        self.assertEqual(p.api.call_count, 371)
 
-    def test_batch_with_retries(self):
-        self.rows = PINS + [item(i) for i in range(4, 44)] + [item(i, "unknown") for i in range(44, 653)]
-        retry = False
-
-        def transient(path, deadline, method="GET"):
-            nonlocal retry
-            if path.startswith("actions/runs?"):
-                retry = not retry
-                if retry:
-                    return dict(total_count=1, workflow_runs=[])
-            return self.fake(path, deadline, method)
-
-        p.api.side_effect = transient
-        with patch("builtins.print"), patch.object(p.time, "sleep") as sleep:
-            p.run()
-        self.assertEqual(len(self.deleted), 40)
-        self.assertEqual(sleep.call_count, 18)
-        self.assertEqual(p.api.call_count, 132)  # 114 plus one retry per status at each of nine checks
-
-    def test_busy_after_five(self):
+    def test_head_moved_before_next_delete(self):
         self.rows = PINS + [item(i) for i in range(4, 11)]
-        self.change = lambda: self.queued.append(queued(98, updated_at=RECENT))
-        p.run()
-        self.assertEqual(len(self.deleted), 5)
+        self.change = lambda: setattr(self, "head", PIN)
+        self.assert_deferred([4])
 
     def assert_deferred(self, ids):
         output = StringIO()
@@ -332,10 +395,18 @@ class Maintenance(unittest.TestCase):
         # The ref check must be the last request, before any further verification or deletion.
         self.assertEqual(p.api.call_args.args[0], "git/ref/heads/main")
 
-    def test_head_moved(self):
-        self.rows = PINS + [item(i) for i in range(4, 11)]
-        self.change = lambda: setattr(self, "head", PIN)
-        self.assert_deferred(range(4, 9))
+    def test_head_moved_between_verify_and_delete(self):
+        self.rows = PINS + [item(4), item(5)]
+        base_fake = self.fake
+
+        def side(path, deadline, method="GET"):
+            res = base_fake(path, deadline, method)
+            if path.startswith("actions/caches?") and "key=" in path:
+                self.head = PIN
+            return res
+
+        p.api.side_effect = side
+        self.assert_deferred([])
 
     def test_head_moved_before_snapshot(self):
         self.head = PIN
@@ -364,16 +435,31 @@ class Maintenance(unittest.TestCase):
     def test_invalid_main_response(self):
         for ref in (None, {}, {"object": None}, {"object": {}}):
             with self.subTest(ref=ref), self.assertRaisesRegex(ValueError, "Invalid main SHA"):
-                p.api.side_effect = [dict(total_count=0, workflow_runs=[]),
-                                     dict(total_count=1, workflow_runs=self.running), ref]
+                p.api.side_effect = [ref]
                 p.run()
         self.assertFalse(self.deleted)
 
-    def test_pagination(self):
+    def test_snapshot_concurrent_change_defers(self):
         first = dict(total_count=101, actions_caches=[item(i) for i in range(1, 101)])
-        for count, page in ((102, [item(101)]), (101, [item(1)]), (101, []),
-                            (101, [item(101, ref="refs/heads/dev")])):
-            p.api.side_effect = [first, dict(total_count=count, actions_caches=page)]
+        for count, page in ((102, [item(101)]), (101, [item(1)]), (101, [])):
+            with self.subTest(count=count, len=len(page)):
+                p.api.side_effect = [{"object": {"sha": HEAD}},
+                                     dict(total_count=0, workflow_runs=[]),
+                                     dict(total_count=1, workflow_runs=self.running),
+                                     first, dict(total_count=count, actions_caches=page)]
+                output = StringIO()
+                with redirect_stdout(output):
+                    self.assertIsNone(p.run())
+                self.assertIn("deferring maintenance", output.getvalue())
+                self.assertFalse(self.deleted)
+
+    def test_pagination_bad_data_raises(self):
+        first = dict(total_count=101, actions_caches=[item(i) for i in range(1, 101)])
+        for bad in (dict(total_count=101, actions_caches=[item(101, ref="refs/heads/dev")]),
+                    dict(total_count="bad", actions_caches=[]),
+                    dict(total_count=-1, actions_caches=[]),
+                    dict(total_count=101, actions_caches="bad")):
+            p.api.side_effect = [first, bad]
             with self.assertRaises(ValueError):
                 p.snapshot(0)
 
