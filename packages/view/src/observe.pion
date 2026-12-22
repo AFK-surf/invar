@@ -56,6 +56,7 @@ struct ObserveBook {
   mut running_after : Bool
   mut next : Int
   mut telling : Bool
+  mut telling_layout : Bool
   mut pointer_telling : Bool
   mut pointer_again : Bool
   mut pointer_gen : Int
@@ -80,6 +81,7 @@ fn Tree::observe_book(self : Tree) -> ObserveBook {
         running_after: false,
         next: 0,
         telling: false,
+        telling_layout: false,
         pointer_telling: false,
         pointer_again: false,
         pointer_gen: 0,
@@ -211,6 +213,9 @@ pub fn View::layout_parent(self : View) -> Option[View] {
 /// a slot) is told where what it holds stands, all of it (View::rect's). Told untracked, in one batch: what it sets
 /// is laid out in the same pass, what it lets go of (this or another following, nodes) let go of at once. What stops
 /// following, called once or more; let go of with it, told nothing after.
+/// A direct `laid_size()` read in an `on_layout` callback returns the size just placed in this tree. Changes made
+/// in this batch are reported in the next one. `laid_place_now()` and `laid_window_now()` still measure pending
+/// changes, including size reads in bindings they run.
 pub fn View::on_layout(self : View, cb : (Double, Double, Double, Double) -> Unit) -> () -> Unit {
   guard self.live() is Some(_) else { return fn() { } }
   let book = self.tree.observe_book()
@@ -419,6 +424,7 @@ fn Tree::observed_told(self : Tree, upto : Double) -> Unit {
 fn Tree::observed_tell_once(self : Tree, book : ObserveBook) -> Bool {
   let mut told = false
   if book.layouts.length() > 0 {
+    book.telling_layout = true
     for w in book.layouts.copy() {
       guard w.on && self.alive_id(w.id) else { continue }
       match self.observed_rect(w.id) {
@@ -433,6 +439,7 @@ fn Tree::observed_tell_once(self : Tree, book : ObserveBook) -> Bool {
         Option::None => w.last = Option::None
       }
     }
+    book.telling_layout = false
   }
   if book.sights.length() > 0 {
     for w in book.sights.copy() {
