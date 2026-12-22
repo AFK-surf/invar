@@ -503,6 +503,17 @@ fn faces_style(words : Bool, face : Int) -> Int {
 }
 
 ///|
+/// Strips unregistered `style_face` bits while keeping `0`, `face_sys_default`, given faces, and all non-face flags.
+fn normalize_style_face(style_bits : Int) -> Int {
+  let face = hostapi::face_of_style(style_bits)
+  if face != 0 && face != hostapi::face_sys_default && !face_given(face) {
+    style_bits & hostapi::style_face_bits.lnot()
+  } else {
+    style_bits
+  }
+}
+
+///|
 /// What the host measures words in, as one number that moves on as it changes (the faces given, the host's glyphs'
 /// generation: text_arrive): read where words are measured (shape, all_metrics), so that what measured them is
 /// measured again as it changes; words laid out before (a text's or a paragraph's, its node's layout kept, a row kept

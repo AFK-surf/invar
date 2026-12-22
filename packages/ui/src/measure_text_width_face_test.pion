@@ -1,0 +1,129 @@
+import "hostapi"
+import "view"
+
+fn mtwf_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("measure_text_width_face: " + msg)
+  }
+}
+
+test "measure_text_width strips unregistered face bits and preserves other style flags" {
+  let seen : Array[Int] = []
+  let t = Tester::tree(fn(_ : view::View) { () }, w=160.0, h=80.0)
+  let h = hostapi::host()
+  let orig_shape = h.shape
+  h.shape = fn(txt : String, sz : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Int {
+    seen.push(style)
+    orig_shape(txt, sz, weight, style, out)
+  }
+  let forgotten_before = words_forgotten_count()
+  let flags = hostapi::style_tabular | hostapi::style_italic | hostapi::style_mono
+  let _ = measure_text_width("0", 12.0, weight=400, style_bits=hostapi::style_face(hostapi::face_code) | flags)
+  let _ = measure_text_width(
+    "0",
+    12.0,
+    weight=400,
+    style_bits=hostapi::style_face(10) | flags,
+    tracking=0.5,
+  )
+  h.shape = orig_shape
+  mtwf_check(words_forgotten_count() == forgotten_before, "measure_text_width must not bump words_shaped_in")
+  mtwf_check(seen.length() == 2, "expected 2 shape calls, got \{seen.length()}")
+  mtwf_check(hostapi::face_of_style(seen[0]) == 0, "unregistered face_code stripped, got face \{hostapi::face_of_style(seen[0])}")
+  mtwf_check((seen[0] & flags) == flags, "style flags preserved for unregistered face_code, got \{seen[0]}")
+  mtwf_check(hostapi::face_of_style(seen[1]) == 0, "unregistered custom face stripped, got face \{hostapi::face_of_style(seen[1])}")
+  let want_tracked = flags | hostapi::style_no_ligatures
+  mtwf_check((seen[1] & want_tracked) == want_tracked, "style flags and no_ligatures preserved, got \{seen[1]}")
+  t.dispose()
+  faces_reset()
+}
+
+test "measure_text_width keeps registered face_code bits" {
+  let seen : Array[Int] = []
+  let t = Tester::tree(fn(_ : view::View) { () }, w=160.0, h=80.0)
+  mtwf_check(face_add(hostapi::face_code, "/fonts/code.ttf"), "register face_code")
+  mtwf_check(face_given(hostapi::face_code), "face_code reported given")
+  let h = hostapi::host()
+  let orig_shape = h.shape
+  h.shape = fn(txt : String, sz : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Int {
+    seen.push(style)
+    orig_shape(txt, sz, weight, style, out)
+  }
+  let flags = hostapi::style_tabular | hostapi::style_italic
+  let _ = measure_text_width("0", 12.0, weight=400, style_bits=hostapi::style_face(hostapi::face_code) | flags)
+  h.shape = orig_shape
+  mtwf_check(seen.length() == 1, "expected 1 shape call, got \{seen.length()}")
+  mtwf_check(hostapi::face_of_style(seen[0]) == hostapi::face_code, "registered face_code preserved, got face \{hostapi::face_of_style(seen[0])}")
+  mtwf_check((seen[0] & flags) == flags, "style flags preserved with registered face_code, got \{seen[0]}")
+  t.dispose()
+  faces_reset()
+}
+
+test "measure_text_width keeps face_sys_default even when unregistered" {
+  let seen : Array[Int] = []
+  let t = Tester::tree(fn(_ : view::View) { () }, w=160.0, h=80.0)
+  mtwf_check(!face_given(hostapi::face_sys_default), "face_sys_default is unregistered")
+  let h = hostapi::host()
+  let orig_shape = h.shape
+  h.shape = fn(txt : String, sz : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Int {
+    seen.push(style)
+    orig_shape(txt, sz, weight, style, out)
+  }
+  let flags = hostapi::style_tabular | hostapi::style_italic
+  let _ = measure_text_width("0", 12.0, weight=400, style_bits=hostapi::style_face(hostapi::face_sys_default) | flags)
+  h.shape = orig_shape
+  mtwf_check(seen.length() == 1, "expected 1 shape call, got \{seen.length()}")
+  mtwf_check(
+    hostapi::face_of_style(seen[0]) == hostapi::face_sys_default,
+    "face_sys_default preserved, got face \{hostapi::face_of_style(seen[0])}",
+  )
+  mtwf_check((seen[0] & flags) == flags, "style flags preserved with face_sys_default, got \{seen[0]}")
+  t.dispose()
+  faces_reset()
+}
+
+test "measure_text_width and shape_line_cached match drawn width when face_ui is given and face_code is not" {
+  let drawn_w = ref_new(0.0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v
+        .words("0", look=view::WordsLook::of(12.0, weight=400, tabular=Some(true)))
+        .words_face(Some(hostapi::face_code))
+        .glyphs_by(0, fn(_s, at) {
+          drawn_w.v = at.w
+          view::GlyphLook::of()
+        })
+      })
+    },
+    w=120.0,
+    h=60.0,
+    scale=2.0,
+  )
+  mtwf_check(face_add(hostapi::face_ui, "/fonts/ui.ttf"), "register face_ui")
+  mtwf_check(!face_given(hostapi::face_code), "face_code stays unregistered")
+  t.fake.ui_face = 0.25
+  t.frame(ms=16.0)
+  let bits = hostapi::style_face(hostapi::face_code) | hostapi::style_tabular
+  let measured_styles : Array[Int] = []
+  let h = hostapi::host()
+  let orig_shape = h.shape
+  h.shape = fn(txt : String, sz : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Int {
+    measured_styles.push(style)
+    orig_shape(txt, sz, weight, style, out)
+  }
+  clear_text_cache()
+  let measured = measure_text_width("0", 12.0, weight=400, style_bits=bits)
+  let cached = shape_line_cached("0", 12.0, 400, bits)
+  h.shape = orig_shape
+  mtwf_check(drawn_w.v > 6.5, "drawn glyph reflects face_ui advance, got \{drawn_w.v}")
+  mtwf_check(measured == drawn_w.v, "measure_text_width (\{measured}) must equal drawn width (\{drawn_w.v})")
+  mtwf_check(cached.adv.length() == 1 && cached.adv[0] == drawn_w.v, "shape_line_cached width (\{cached.adv[0]}) must equal drawn width (\{drawn_w.v})")
+  mtwf_check(measured_styles.length() == 2, "expected 2 shape calls, got \{measured_styles.length()}")
+  mtwf_check(hostapi::face_of_style(measured_styles[0]) == 0, "measure_text_width shape face must be 0")
+  mtwf_check((measured_styles[0] & hostapi::style_tabular) != 0, "measure_text_width preserves style_tabular")
+  mtwf_check(hostapi::face_of_style(measured_styles[1]) == 0, "shape_line_cached shape face must be 0")
+  mtwf_check((measured_styles[1] & hostapi::style_tabular) != 0, "shape_line_cached preserves style_tabular")
+  t.dispose()
+  faces_reset()
+}
