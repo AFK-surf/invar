@@ -7288,6 +7288,30 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return kind === 8 || kind === 14 || kind === 15;
   }
 
+  // Parts as edges (x0, y0, x1, y1). Crossing strips are kept apart where the box around both would draw more than half
+  // as much again (glass_damage.h mb_damage_mergeable): a scrolled list's two bars and the column of pixels beside it
+  // made one part of the whole canvas.
+  function partsMergeable(a, b) {
+    if (a[0] >= b[2] || b[0] >= a[2] || a[1] >= b[3] || b[1] >= a[3]) return false;
+    const w = Math.max(a[2], b[2]) - Math.min(a[0], b[0]), h = Math.max(a[3], b[3]) - Math.min(a[1], b[1]);
+    return w * h <= 1.5 * ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]));
+  }
+
+  // The ends of a part a larger one draws already, cut off it (glass_damage.h mb_damage_trim_strips).
+  function trimStripParts(parts) {
+    for (const a of parts) {
+      for (const b of parts) {
+        if ((a[2] - a[0]) * (a[3] - a[1]) >= (b[2] - b[0]) * (b[3] - b[1]) || partsMergeable(a, b)) continue;
+        for (let axis = 0; axis < 2; axis++) {
+          const cross = 1 - axis;
+          if (b[cross] > a[cross] || b[cross + 2] < a[cross + 2]) continue;
+          if (b[axis] <= a[axis] && a[axis] < b[axis + 2] && b[axis + 2] < a[axis + 2]) a[axis] = b[axis + 2];
+          if (a[axis] < b[axis] && b[axis] < a[axis + 2] && a[axis + 2] <= b[axis + 2]) a[axis + 2] = b[axis];
+        }
+      }
+    }
+  }
+
   function closeGlassParts(parts, count, donorOf, key, bounds = null, settleBoxes = null, matchSlot = null) {
     if (!parts || !parts.length || count <= 0) return;
     const W = rtW(), Hh = rtH();
@@ -7332,45 +7356,47 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       }
       start = end;
     }
+    // (as glass_damage.h mb_glass_damage_plan_ex: in edges while they grow)
+    for (const p of parts) { p[2] += p[0]; p[3] += p[1]; }
     let changed;
     do {
       changed = false;
-      for (const p of parts) {
-        let x0 = p[0], y0 = p[1], x1 = x0 + p[2], y1 = y0 + p[3];
-        for (const grab of grabs) {
-          const g = grab.box;
-          if (x0 >= g[2] || x1 <= g[0] || y0 >= g[3] || y1 <= g[1]) continue;
-          if (grab.probe) {
-            grab.probe = false;
-            const m = grabOf(grab.start, grab.end, count, donorOf);
-            const slot = underTake(grab.start, count, pieces, m, donorOf) &&
-              (matchSlot ? matchSlot(m, key, grab.start) : slotSame(m, key, grab.start));
-            if (slot && (matchSlot ? slot.tex : slot.bt) && (damagePinnedSlots.has(slot) || damagePinnedSlots.size < GLASS_SLOTS - MAX_DONORS - 1)) {
-              damagePinnedSlots.add(slot);
-              damageHits.set(grab.start, slot);
-              rememberCapture(grab.start, slot);
-              grab.hit = true;
-            } else rememberCapture(grab.start, null);
-          }
-          if (grab.hit) continue;
-          if (x0 > g[0] || y0 > g[1] || x1 < g[2] || y1 < g[3]) {
-            x0 = Math.min(x0, g[0]); y0 = Math.min(y0, g[1]);
-            x1 = Math.max(x1, g[2]); y1 = Math.max(y1, g[3]);
+      // Grow compact parts first: a bar may need its capture to cover the end of a strip. Then trim the strips, and
+      // close what captures are still crossed.
+      for (let pass = 0; pass < 2; pass++) {
+        if (pass === 1) trimStripParts(parts);
+        for (const p of parts) {
+          for (const grab of grabs) {
+            const g = grab.box;
+            if (p[0] >= g[2] || p[2] <= g[0] || p[1] >= g[3] || p[3] <= g[1]) continue;
+            if (grab.probe) {
+              grab.probe = false;
+              const m = grabOf(grab.start, grab.end, count, donorOf);
+              const slot = underTake(grab.start, count, pieces, m, donorOf) &&
+                (matchSlot ? matchSlot(m, key, grab.start) : slotSame(m, key, grab.start));
+              if (slot && (matchSlot ? slot.tex : slot.bt) && (damagePinnedSlots.has(slot) || damagePinnedSlots.size < GLASS_SLOTS - MAX_DONORS - 1)) {
+                damagePinnedSlots.add(slot);
+                damageHits.set(grab.start, slot);
+                rememberCapture(grab.start, slot);
+                grab.hit = true;
+              } else rememberCapture(grab.start, null);
+            }
+            if (grab.hit || (p[0] <= g[0] && p[1] <= g[1] && p[2] >= g[2] && p[3] >= g[3])) continue;
+            if (pass === 0 && !partsMergeable(p, g)) continue;
+            p[0] = Math.min(p[0], g[0]); p[1] = Math.min(p[1], g[1]);
+            p[2] = Math.max(p[2], g[2]); p[3] = Math.max(p[3], g[3]);
             changed = true;
           }
         }
-        p[0] = x0; p[1] = y0; p[2] = x1 - x0; p[3] = y1 - y0;
+        if (pass === 0 && changed) break;
       }
       for (let i = 0; i < parts.length; i++) {
         const a = parts[i];
-        let ax0 = a[0], ay0 = a[1], ax1 = ax0 + a[2], ay1 = ay0 + a[3];
         for (let j = i + 1; j < parts.length;) {
           const b = parts[j];
-          const bx0 = b[0], by0 = b[1], bx1 = bx0 + b[2], by1 = by0 + b[3];
-          if (ax0 <= bx1 && bx0 <= ax1 && ay0 <= by1 && by0 <= ay1) {
-            ax0 = Math.min(ax0, bx0); ay0 = Math.min(ay0, by0);
-            ax1 = Math.max(ax1, bx1); ay1 = Math.max(ay1, by1);
-            a[0] = ax0; a[1] = ay0; a[2] = ax1 - ax0; a[3] = ay1 - ay0;
+          if (partsMergeable(a, b)) {
+            a[0] = Math.min(a[0], b[0]); a[1] = Math.min(a[1], b[1]);
+            a[2] = Math.max(a[2], b[2]); a[3] = Math.max(a[3], b[3]);
             parts.splice(j, 1);
             changed = true;
           } else {
@@ -7379,6 +7405,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         }
       }
     } while (changed);
+    for (const p of parts) { p[2] -= p[0]; p[3] -= p[1]; }
     cutOn = wasCut;
   }
 
