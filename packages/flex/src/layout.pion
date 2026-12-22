@@ -137,7 +137,7 @@ fn wrap_reverse_cross(f : FixedArray[Double], flags : FixedArray[Int], lines : A
       let free_c = ln.cross - cross - c_start - c_end
       let alc = (fl >> ALIGN_SHIFT) & 7
       let off = if (alc == ALIGN_BASELINE || alc == ALIGN_FIRST_LINE_CENTER) && row && !(ca_start || ca_end) {
-        ln.ascent - f[i + ASCENT]
+        ln.ascent - (f[i + ASCENT] + c_start)
       } else if column_rtl && free_c < 0.0 && (ca_start || ca_end) {
         // No room for auto margins. Overflow from the column's right edge.
         free_c
@@ -3291,8 +3291,10 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
           let iw = item_get(fp, ix, MAIN)
           let ih = item_get(fp, ix, CROSS)
           let n = flow[at[k]]
-          let ascent = first_line_at(n, iw, ih, cb_w, cb_h, alc == ALIGN_FIRST_LINE_CENTER) + item_get(fp, ix, MAR_CROSS_START)
-          item_set(fp, ix, ASCENT, ascent)
+          // Keep the exact offset from the child's top for first_in_pool.
+          let first = first_line_at(n, iw, ih, cb_w, cb_h, alc == ALIGN_FIRST_LINE_CENTER)
+          item_set(fp, ix, ASCENT, first)
+          let ascent = first + item_get(fp, ix, MAR_CROSS_START)
           asc = fmax(asc, ascent)
           desc = fmax(desc, item_get(fp, ix, CROSS) + item_get(fp, ix, MARGIN_CROSS) - ascent)
         } else {
@@ -3443,7 +3445,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         }
         let mut cross_pos = ln.pos + c_start + off
         if (alc == ALIGN_BASELINE || alc == ALIGN_FIRST_LINE_CENTER) && row && !(ca_start || ca_end) {
-          cross_pos = ln.pos + ln.ascent - item_get(fp, ix, ASCENT) + c_start
+          cross_pos = ln.pos + ln.ascent - (item_get(fp, ix, ASCENT) + c_start) + c_start
         }
         if wrap_reverse {
           cross_pos = cross_size - cross_pos - cross
@@ -5747,6 +5749,12 @@ fn first_in_pool(node : Node, b : Box, flow : Array[Node], pool : Pool, row : Bo
     0.0
   }
   let top = on_grid(if rows_g > 0.0 { ((oy + y + dy) * rows_g + 0.5).floor() / rows_g } else { oy + y + dy })
+  // A row already asked this item at its final size when sizing the line.
+  // Descending again here visits a nested row twice at each level.
+  let alc = (pool.flags[pick] >> ALIGN_SHIFT) & 7
+  if row && alc == (if mid { ALIGN_FIRST_LINE_CENTER } else { ALIGN_BASELINE }) {
+    return top + f[i + ASCENT]
+  }
   top + first_line_at(c, iw, ih, cb_w, cb_h, mid)
 }
 
