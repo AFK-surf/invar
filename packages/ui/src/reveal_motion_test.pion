@@ -1,0 +1,68 @@
+import "view"
+
+fn reveal_entrance(across : Bool, modal : Bool, start : Double, finish : Double, want : Double, resize~ : Bool = false, keyboard~ : Bool = false) -> Unit {
+  let page = if across { view::Scroll::across() } else { view::Scroll::new() }
+  let targets : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    root.box(fn(frame) {
+      frame.fill().moved_by(fn(_, _, now) { (0.0, if now < 500.0 { 17.0 } else { 0.0 }) }, fn(_, _) { 500.0 })
+      frame.scrolls(page, fn(body) {
+        body.row(across)
+        body.box(fn(v) { v.size(80.0, 80.0).rigid() })
+        body.box(fn(panel) {
+          panel.size(20.0, 20.0).rigid().modal(modal)
+          panel.moved_by(fn(_, _, now) {
+            let d = if now < 500.0 { start } else { finish }
+            if across { (d, 0.0) } else { (0.0, d) }
+          }, fn(_, _) { 500.0 })
+          panel.box(fn(row) {
+            row.fill().focusable(true)
+            targets.push(row)
+          })
+        })
+        body.box(fn(v) { v.size(200.0, 200.0).rigid() })
+      })
+    })
+  }, w=120.0, h=120.0, time=0.0)
+  t.frame()
+  t.tab()
+  t.frame()
+  let row = targets[0]
+  debug_assert(row.focused(), "Tab reached the target")
+  if keyboard {
+    t.set_ime_inset(20.0)
+    t.frame()
+  }
+  if resize {
+    t.resize(120.0, 80.0)
+    t.frame()
+  }
+  reveal_near(page.at(row.tree), want, "during entrance")
+  t.frame_at(600.0)
+  reveal_near(page.at(row.tree), want, "after entrance")
+  t.dispose()
+}
+
+test "reveal motion: a sheet arrives from the bottom" {
+  reveal_entrance(false, true, 90.0, 0.0, 0.0)
+}
+
+test "reveal motion: a page slides in from the side" {
+  reveal_entrance(true, false, 90.0, 0.0, 0.0)
+}
+
+test "reveal motion: a row ends at a nonzero offset" {
+  reveal_entrance(false, false, 90.0, 50.0, 30.0)
+}
+
+test "reveal motion: a modal that ends below the window needs scrolling" {
+  reveal_entrance(false, true, 90.0, 50.0, 30.0)
+}
+
+test "reveal motion: the room shrinks during entrance" {
+  reveal_entrance(false, false, 10.0, 0.0, 20.0, resize=true)
+}
+
+test "reveal motion: keyboard cover uses the scroll view's destination" {
+  reveal_entrance(false, true, 90.0, 0.0, 0.0, keyboard=true)
+}

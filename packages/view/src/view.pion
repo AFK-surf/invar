@@ -20259,12 +20259,12 @@ fn Tree::holds_now(self : Tree) -> Bool {
     }
     kept.v = room
     let (vh, top_cover, foot_cover) = room
-    let (_, ty, ts) = self.placed(part.at)
+    let (_, ty, ts) = self.reveal_place(part.at)
     let (a, b) = match signals::untracked(within) {
       Some(w) => w
       None => (0.0, self.nodes[part.at].flex.height)
     }
-    let (_, vy, vs) = self.placed(col)
+    let (_, vy, vs) = self.reveal_place(col)
     let s = if vs > 0.0 { vs } else { 1.0 }
     let top = (ty + a * ts - vy) / s
     let foot = (ty + b * ts - vy) / s
@@ -20279,6 +20279,13 @@ fn Tree::holds_now(self : Tree) -> Bool {
 }
 
 ///|
+/// Scroll to where the target will settle. Its scroll containers must use the same coordinates.
+fn Tree::reveal_place(self : Tree, at : Int) -> (Double, Double, Double) {
+  let (x, y, _, s) = self.projected(at, settled=true)
+  (x, y, s)
+}
+
+///|
 /// What is to be brought into sight (Tree::show_in_sight), all of it laid out: each in turn, as one change.
 fn Tree::shown_now(self : Tree) -> Unit {
   let due = self.shows_due.copy()
@@ -20287,7 +20294,7 @@ fn Tree::shown_now(self : Tree) -> Unit {
   for e in due {
     let (id, within, holds) = e
     guard self.alive_id(id) else { continue }
-    let (tx, ty, ts) = self.placed(id.at)
+    let (tx, ty, ts) = self.reveal_place(id.at)
     let (a, b) = match within() {
       Some(w) => w
       Option::None => (0.0, self.nodes[id.at].flex.height)
@@ -20307,7 +20314,7 @@ fn Tree::shown_now(self : Tree) -> Unit {
       match n.interact.input.extra.shows {
         Some(_) if n.scroll_held() >= 0 && came != n.scroll_held() => ()
         Some(f) => {
-          let (vx, vy, vs) = self.placed(i)
+          let (vx, vy, vs) = self.reveal_place(i)
           if n.interact.input.bit(input_shows_across) {
             let moved = signals::untracked(fn() { f((x0 - vx) / vs, (x1 - vx) / vs) })
             x0 = x0 - moved * vs
@@ -24186,7 +24193,8 @@ pub fn Tree::scroll_viewport_bounds(self : Tree, id : NodeId) -> Option[(Double,
 /// across the ancestor chain so `View::beside` overlays (popovers, tooltips, selection bars) stay anchored to resting
 /// layout bounds. Note: for an anchor inside a virtualized list window (`rows_placed`), `placed_overlay_dy` is subtracted
 /// linearly after `rows_placed`, which is exact whenever `rows_placed` is a pure scroll translation.
-fn Tree::projected(self : Tree, at : Int, drawn~ : Bool = false, for_beside~ : Bool = false) -> (Double, Double, Double, Double) {
+/// For scroll reveals, settled replaces each moved_by translation with its endpoint and ignores shared flights.
+fn Tree::projected(self : Tree, at : Int, drawn~ : Bool = false, for_beside~ : Bool = false, settled~ : Bool = false) -> (Double, Double, Double, Double) {
   // the chain kept on the tree's stack (PerfAux's `projected_buf`) from `base` to `top`, nothing made: a call
   // made inside this one (what a column's offset or a flight reads) pushes above `top` and cuts back to it, as this one
   // cuts back to `base` as it ends
@@ -24200,7 +24208,7 @@ fn Tree::projected(self : Tree, at : Int, drawn~ : Bool = false, for_beside~ : B
   // in a pass that keeps them (Tree::withins_told), where each holder is placed is kept as it is worked out
   // and taken up again from the nearest kept: where nothing sticks and nothing flies, where a node is placed is worked
   // out from its holders' alone, in order down from the root, so what is kept of one holder is the same for all it holds
-  let memo = aux.proj_memo_on && drawn && !for_beside && !sticks && self.flights.length() == 0
+  let memo = aux.proj_memo_on && drawn && !for_beside && !settled && !sticks && self.flights.length() == 0
   let mut x = 0.0
   let mut y = 0.0
   let mut a = 1.0
@@ -24269,6 +24277,16 @@ fn Tree::projected(self : Tree, at : Int, drawn~ : Bool = false, for_beside~ : B
       ox = doff.0
       oy = doff.1
     }
+    if settled && m.interact.motion.moved_by is Some(f) && m.interact.motion.moved_ends is Some(ends) && m.interact.input.extra.beside is None {
+      let w = m.flex.width
+      let h = m.flex.height
+      let (dx, dy) = signals::untracked(fn() {
+        let end = ends(w, h)
+        if end > self.clock.untracked() { f(w, h, end) } else { m.interact.motion.moved }
+      })
+      ox += dx - m.interact.motion.moved.0
+      oy += dy - m.interact.motion.moved.1
+    }
     let ms = if for_beside && !m.look.extra_part.xform.scale_for_beside {
       1.0
     } else if for_beside && m.interact.motion.has_placed_beside_ls {
@@ -24289,6 +24307,7 @@ fn Tree::projected(self : Tree, at : Int, drawn~ : Bool = false, for_beside~ : B
     s = s * ms
     // (on a flight's way: where the flight has it, shared.pion)
     match m.interact.motion.lift {
+      Some(_) if settled => ()
       Some(l) => {
         let (fx, fy, fa, fs) = self.lifted_place(m, l)
         x = fx

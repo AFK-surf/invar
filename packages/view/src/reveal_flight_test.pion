@@ -1,0 +1,34 @@
+test "reveal motion: a flying row receives focus at its destination" {
+  let page = Scroll::new()
+  let rows : Array[View] = []
+  let tree = Tree::new(fn(root) {
+    root.box(fn(frame) {
+      frame.fill().scrolls(page, fn(body) {
+        body.box(fn(v) { v.height(160.0).rigid() })
+        body.box(fn(row) {
+          row.height(20.0).rigid().focusable(true)
+          rows.push(row)
+        })
+        body.box(fn(v) { v.height(100.0).rigid() })
+      })
+    })
+  })
+  tree.at(0.0)
+  tree.frame(120.0, 120.0, now=0.0)
+  let id = rows[0].id()
+  let n = tree.nodes[id.at]
+  let rect = (0.0, 40.0, 120.0, 20.0)
+  n.motion_mut().lift = Some(Lift::{
+    follow: id.at, top: 0, top_gen: 0, top_watches: None, host: 0, box: false,
+    kids_a: 1.0, old: false, from_s: 1.0, hang: rect, d: (0.0, -120.0, 0.0, 0.0), late: 0.0,
+    k: 1.0, ky: 1.0, fixed: None, a: 1.0, from: tree.look_from(id.at, 1.0),
+    stays: None, within: None, from_cut: None, particle: false, bare_ground: false,
+    origin: rect, t_lin: 0.0, has_old: false,
+  })
+  debug_assert(tree.placed(id.at).1 == 40.0, "still in flight")
+  debug_assert(tree.focus_to(Some(id), visible=true), "focused the returning row")
+  tree.shown_now()
+  debug_assert(page.at(tree) == 60.0, "reveal the row at rest")
+  n.motion_mut().lift = None
+  tree.dispose()
+}
