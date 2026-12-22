@@ -2035,9 +2035,6 @@ test "cascading submenu: InPanel tall 10-item list fits viewport with and withou
     t.frame(ms=16.0)
     t.press("Right")
     t.frame(ms=16.0)
-    // Move pointer clear of the menu so keyboard focus isn't pulled back by pointer_focus during scroll.
-    t.move_to(2.0, 2.0)
-    t.frame(ms=16.0)
     // Navigate Down from first item to InPanel 10, verifying focus auto-scrolls it into view, then Enter.
     let mut k = 0
     while sm_focused_label(t) != "InPanel 10" && k < 12 {
