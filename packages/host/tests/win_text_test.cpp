@@ -5187,6 +5187,474 @@ static void glyph_ink_boxes(void) {
   mfree(c.text);
 }
 
+
+static uint16_t be16(const uint8_t *p) { return (uint16_t)((p[0] << 8) | p[1]); }
+static int16_t bes16(const uint8_t *p) { return (int16_t)be16(p); }
+static uint32_t be32(const uint8_t *p) { return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3]; }
+static uint32_t tag4(const char *s) {
+  return ((uint32_t)(uint8_t)s[3] << 24) | ((uint32_t)(uint8_t)s[2] << 16) |
+         ((uint32_t)(uint8_t)s[1] << 8) | (uint32_t)(uint8_t)s[0];
+}
+
+static void dump_alpha_stats(const char *label, const uint8_t *px, int w, int h, bool print_map) {
+  int ax0 = w, ay0 = h, ax1 = -1, ay1 = -1;
+  int r_x0 = w, r_y0 = h, r_x1 = -1, r_y1 = -1;
+  for (int y = 0; y < h; y++) {
+    for (int x = 0; x < w; x++) {
+      const uint8_t *p = px + ((size_t)y * w + x) * 4;
+      if (p[3] > 0) {
+        if (x < ax0) ax0 = x;
+        if (x > ax1) ax1 = x;
+        if (y < ay0) ay0 = y;
+        if (y > ay1) ay1 = y;
+      }
+      if (p[0] > 150 && p[1] < 120) {
+        if (x < r_x0) r_x0 = x;
+        if (x > r_x1) r_x1 = x;
+        if (y < r_y0) r_y0 = y;
+        if (y > r_y1) r_y1 = y;
+      }
+    }
+  }
+  if (ax1 < ax0) {
+    printf("  [%s] EMPTY (%dx%d)\n", label, w, h);
+    return;
+  }
+  int top_a = 0, top_200 = 0, bot_a = 0, bot_200 = 0, l_a = 0, l_200 = 0, r_a = 0, r_200 = 0;
+  int top_max = 0, bot_max = 0, l_max = 0, r_max = 0;
+  for (int x = ax0; x <= ax1; x++) {
+    int ta = px[((size_t)ay0 * w + x) * 4 + 3];
+    int ba = px[((size_t)ay1 * w + x) * 4 + 3];
+    if (ta > 0) top_a++;
+    if (ta >= 200) top_200++;
+    if (ta > top_max) top_max = ta;
+    if (ba > 0) bot_a++;
+    if (ba >= 200) bot_200++;
+    if (ba > bot_max) bot_max = ba;
+  }
+  for (int y = ay0; y <= ay1; y++) {
+    int la = px[((size_t)y * w + ax0) * 4 + 3];
+    int ra = px[((size_t)y * w + ax1) * 4 + 3];
+    if (la > 0) l_a++;
+    if (la >= 200) l_200++;
+    if (la > l_max) l_max = la;
+    if (ra > 0) r_a++;
+    if (ra >= 200) r_200++;
+    if (ra > r_max) r_max = ra;
+  }
+  int iw = ax1 - ax0 + 1, ih = ay1 - ay0 + 1;
+  printf("  [%s] canvas=%dx%d ink=(%d..%d, %d..%d) %dx%d red=%dx%d T=%d/%d(max%d) B=%d/%d(max%d) L=%d/%d(max%d) R=%d/%d(max%d)\n",
+         label, w, h, ax0, ax1, ay0, ay1, iw, ih,
+         r_x1 >= r_x0 ? (r_x1 - r_x0 + 1) : 0,
+         r_y1 >= r_y0 ? (r_y1 - r_y0 + 1) : 0,
+         top_a, top_200, top_max, bot_a, bot_200, bot_max, l_a, l_200, l_max, r_a, r_200, r_max);
+  if (print_map && iw <= 40 && ih <= 40) {
+    for (int y = ay0; y <= ay1; y++) {
+      printf("    %02d:", y);
+      for (int x = ax0; x <= ax1; x++) {
+        int a = px[((size_t)y * w + x) * 4 + 3];
+        char ch = a == 0 ? '.' : a < 32 ? ':' : a < 100 ? '-' : a < 200 ? '+' : '#';
+        putchar(ch);
+      }
+      putchar('\n');
+    }
+  }
+}
+
+static void render_layout_probe(const char *label, IDWriteTextLayout *l, double sc,
+                                D2D1_RENDER_TARGET_TYPE rt_type, bool use_params,
+                                D2D1_DRAW_TEXT_OPTIONS opts, bool clip, bool print_map) {
+  int cw = 128, ch = 128;
+  IWICBitmap *bmp = NULL;
+  ID2D1RenderTarget *rt = NULL;
+  ID2D1SolidColorBrush *br = NULL;
+  if (FAILED(wic->CreateBitmap(cw, ch, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnDemand, &bmp)) || !bmp) {
+    printf("  [%s] CreateBitmap failed\n", label);
+    return;
+  }
+  float dpi = (float)(96.0 * sc);
+  D2D1_RENDER_TARGET_PROPERTIES p = D2D1::RenderTargetProperties(
+      rt_type, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), dpi, dpi);
+  HRESULT hr = d2d->CreateWicBitmapRenderTarget(bmp, &p, &rt);
+  if (FAILED(hr) || !rt) {
+    printf("  [%s] CreateWicBitmapRenderTarget hr=0x%08lx\n", label, (unsigned long)hr);
+    bmp->Release();
+    return;
+  }
+  rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+  rt->SetTextRenderingParams(use_params ? params : NULL);
+  rt->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), &br);
+  rt->BeginDraw();
+  if (clip) rt->PushAxisAlignedClip(D2D1::RectF(0, 0, (FLOAT)(cw / sc), (FLOAT)(ch / sc)), D2D1_ANTIALIAS_MODE_ALIASED);
+  rt->Clear(D2D1::ColorF(0, 0, 0, 0));
+  rt->DrawTextLayout(D2D1::Point2F(32.0f, 32.0f), l, br, opts);
+  if (clip) rt->PopAxisAlignedClip();
+  hr = rt->EndDraw();
+  if (FAILED(hr)) {
+    printf("  [%s] EndDraw hr=0x%08lx\n", label, (unsigned long)hr);
+    br->Release();
+    rt->Release();
+    bmp->Release();
+    return;
+  }
+  WICRect r = {0, 0, cw, ch};
+  IWICBitmapLock *lock = NULL;
+  if (SUCCEEDED(bmp->Lock(&r, WICBitmapLockRead, &lock))) {
+    UINT stride = 0, bytes = 0;
+    BYTE *src = NULL;
+    lock->GetStride(&stride);
+    lock->GetDataPointer(&bytes, &src);
+    uint8_t *rgba = (uint8_t *)calloc((size_t)cw * ch, 4);
+    for (int y = 0; y < ch; y++) {
+      const BYTE *s = src + (size_t)y * stride;
+      uint8_t *o = rgba + (size_t)y * cw * 4;
+      for (int x = 0; x < cw; x++, s += 4, o += 4) {
+        o[0] = s[2];
+        o[1] = s[1];
+        o[2] = s[0];
+        o[3] = s[3];
+      }
+    }
+    dump_alpha_stats(label, rgba, cw, ch, print_map);
+    free(rgba);
+    lock->Release();
+  }
+  br->Release();
+  rt->Release();
+  bmp->Release();
+}
+
+static void probe_font_tables(const WCHAR *glyph) {
+  IDWriteTextLayout *l = make_layout(glyph, (int)wcslen(glyph), 14, 400, 0);
+  if (!l) return;
+  ColorProbe probe;
+  probe.want_solo = true;
+  // Also grab fontFace + gid via a tiny custom renderer
+  struct Grab : IDWriteTextRenderer {
+    IDWriteFontFace *face = NULL;
+    UINT16 gid = 0;
+    float em = 0;
+    float adv = 0;
+    DWRITE_GLYPH_OFFSET off = {};
+    DWRITE_MEASURING_MODE mode = DWRITE_MEASURING_MODE_NATURAL;
+    FLOAT gx = 0, gy = 0;
+    STDMETHOD(QueryInterface)(REFIID iid, void **o) override {
+      if (iid == __uuidof(IUnknown) || iid == __uuidof(IDWritePixelSnapping) || iid == __uuidof(IDWriteTextRenderer)) {
+        *o = this;
+        return S_OK;
+      }
+      *o = NULL;
+      return E_NOINTERFACE;
+    }
+    STDMETHOD_(ULONG, AddRef)() override { return 1; }
+    STDMETHOD_(ULONG, Release)() override { return 1; }
+    STDMETHOD(IsPixelSnappingDisabled)(void *, BOOL *d) override { *d = TRUE; return S_OK; }
+    STDMETHOD(GetCurrentTransform)(void *, DWRITE_MATRIX *m) override { *m = {1, 0, 0, 1, 0, 0}; return S_OK; }
+    STDMETHOD(GetPixelsPerDip)(void *, FLOAT *p) override { *p = 1; return S_OK; }
+    STDMETHOD(DrawGlyphRun)(void *, FLOAT x, FLOAT y, DWRITE_MEASURING_MODE m, DWRITE_GLYPH_RUN const *run,
+                            DWRITE_GLYPH_RUN_DESCRIPTION const *, IUnknown *) override {
+      if (!face && run->fontFace && run->glyphCount > 0) {
+        face = run->fontFace;
+        face->AddRef();
+        gid = run->glyphIndices[0];
+        em = run->fontEmSize;
+        adv = run->glyphAdvances ? run->glyphAdvances[0] : 0;
+        if (run->glyphOffsets) off = run->glyphOffsets[0];
+        mode = m;
+        gx = x;
+        gy = y;
+      }
+      return S_OK;
+    }
+    STDMETHOD(DrawUnderline)(void *, FLOAT, FLOAT, DWRITE_UNDERLINE const *, IUnknown *) override { return S_OK; }
+    STDMETHOD(DrawStrikethrough)(void *, FLOAT, FLOAT, DWRITE_STRIKETHROUGH const *, IUnknown *) override { return S_OK; }
+    STDMETHOD(DrawInlineObject)(void *, FLOAT, FLOAT, IDWriteInlineObject *, BOOL, BOOL, IUnknown *) override { return S_OK; }
+  } g;
+  l->Draw(NULL, &g, 0, 0);
+  if (!g.face) {
+    printf("PROBE: no face!\n");
+    l->Release();
+    return;
+  }
+  DWRITE_FONT_METRICS fm = {};
+  g.face->GetMetrics(&fm);
+  DWRITE_GLYPH_METRICS gm = {};
+  g.face->GetDesignGlyphMetrics(&g.gid, 1, &gm, FALSE);
+  printf("PROBE font: upem=%u asc=%u desc=%u gap=%d gid=%u em=%.2f adv=%.2f gx=%.2f gy=%.2f mode=%d\n",
+         fm.designUnitsPerEm, fm.ascent, fm.descent, fm.lineGap, g.gid, g.em, g.adv, g.gx, g.gy, (int)g.mode);
+  printf("  designGlyphMetrics: lsb=%d advW=%u rsb=%d tsb=%d advH=%u bsb=%d vOrgY=%d\n",
+         gm.leftSideBearing, gm.advanceWidth, gm.rightSideBearing,
+         gm.topSideBearing, gm.advanceHeight, gm.bottomSideBearing, gm.verticalOriginY);
+  // Check COLR table version and ClipList
+  const void *tbl = NULL;
+  UINT32 sz = 0;
+  void *ctx = NULL;
+  BOOL exists = FALSE;
+  if (SUCCEEDED(g.face->TryGetFontTable(tag4("COLR"), &tbl, &sz, &ctx, &exists)) && exists && tbl && sz >= 14) {
+    const uint8_t *b = (const uint8_t *)tbl;
+    uint16_t ver = be16(b);
+    uint16_t numBase = be16(b + 2);
+    uint32_t baseOff = be32(b + 4);
+    uint32_t layerOff = be32(b + 8);
+    uint16_t numLayer = be16(b + 12);
+    printf("  COLR: sz=%u version=%u numBase=%u baseOff=%u layerOff=%u numLayer=%u\n",
+           sz, ver, numBase, baseOff, layerOff, numLayer);
+    if (ver >= 1 && sz >= 34) {
+      uint32_t clipListOff = be32(b + 26);
+      printf("  COLRv1: baseV1Off=%u layerV1Off=%u clipListOff=%u\n", be32(b + 14), be32(b + 18), clipListOff);
+      if (clipListOff && clipListOff + 5 <= sz) {
+        const uint8_t *cl = b + clipListOff;
+        uint32_t nclips = be32(cl + 1);
+        for (uint32_t i = 0; i < nclips && clipListOff + 5 + (i + 1) * 7 <= sz; i++) {
+          const uint8_t *rec = cl + 5 + i * 7;
+          uint16_t startG = be16(rec);
+          uint16_t endG = be16(rec + 2);
+          uint32_t boxOff = ((uint32_t)rec[4] << 16) | ((uint32_t)rec[5] << 8) | rec[6];
+          if (g.gid >= startG && g.gid <= endG && clipListOff + boxOff + 9 <= sz) {
+            const uint8_t *cb = cl + boxOff;
+            printf("  COLRv1 ClipBox(gid %u in %u..%u): fmt=%u xMin=%d yMin=%d xMax=%d yMax=%d\n",
+                   g.gid, startG, endG, cb[0], bes16(cb + 1), bes16(cb + 3), bes16(cb + 5), bes16(cb + 7));
+            break;
+          }
+        }
+      }
+    }
+    g.face->ReleaseFontTable(ctx);
+  }
+  // Check head fontRevision & name table version
+  if (SUCCEEDED(g.face->TryGetFontTable(tag4("head"), &tbl, &sz, &ctx, &exists)) && exists && tbl && sz >= 54) {
+    const uint8_t *b = (const uint8_t *)tbl;
+    printf("  head: rev=0x%08lx upem=%u bbox=(%d,%d)-(%d,%d)\n",
+           (unsigned long)be32(b + 4), be16(b + 18), bes16(b + 36), bes16(b + 38), bes16(b + 40), bes16(b + 42));
+    g.face->ReleaseFontTable(ctx);
+  }
+  if (SUCCEEDED(g.face->TryGetFontTable(tag4("OS/2"), &tbl, &sz, &ctx, &exists)) && exists && tbl && sz >= 78) {
+    const uint8_t *b = (const uint8_t *)tbl;
+    printf("  OS/2: sTypoAsc=%d sTypoDesc=%d sTypoGap=%d usWinAsc=%u usWinDesc=%u\n",
+           bes16(b + 68), bes16(b + 70), bes16(b + 72), be16(b + 74), be16(b + 76));
+    g.face->ReleaseFontTable(ctx);
+  }
+  if (SUCCEEDED(g.face->TryGetFontTable(tag4("hhea"), &tbl, &sz, &ctx, &exists)) && exists && tbl && sz >= 10) {
+    const uint8_t *b = (const uint8_t *)tbl;
+    printf("  hhea: asc=%d desc=%d gap=%d\n", bes16(b + 4), bes16(b + 6), bes16(b + 8));
+    g.face->ReleaseFontTable(ctx);
+  }
+  IDWriteFontFace4 *f4 = NULL;
+  if (SUCCEEDED(g.face->QueryInterface(__uuidof(IDWriteFontFace4), (void **)&f4)) && f4) {
+    DWRITE_GLYPH_IMAGE_FORMATS fmts = DWRITE_GLYPH_IMAGE_FORMATS_NONE;
+    HRESULT hr = f4->GetGlyphImageFormats(g.gid, 0, UINT32_MAX, &fmts);
+    printf("  GetGlyphImageFormats hr=0x%08lx fmts=0x%x\n", (unsigned long)hr, (unsigned)fmts);
+    f4->Release();
+  }
+  // TranslateColorGlyphRun with IDWriteFactory2 and IDWriteFactory4
+  DWRITE_GLYPH_RUN run = {};
+  run.fontFace = g.face;
+  run.fontEmSize = g.em;
+  run.glyphCount = 1;
+  run.glyphIndices = &g.gid;
+  run.glyphAdvances = &g.adv;
+  run.glyphOffsets = &g.off;
+  IDWriteColorGlyphRunEnumerator *en2 = NULL;
+  HRESULT hr2 = dw->TranslateColorGlyphRun(0, 0, &run, NULL, g.mode, NULL, 0, &en2);
+  int n2 = 0;
+  if (SUCCEEDED(hr2) && en2) {
+    BOOL has = FALSE;
+    while (SUCCEEDED(en2->MoveNext(&has)) && has) n2++;
+    en2->Release();
+  }
+  printf("  Factory2::TranslateColorGlyphRun hr=0x%08lx layers=%d\n", (unsigned long)hr2, n2);
+  IDWriteFactory4 *dw4 = NULL;
+  if (SUCCEEDED(dw->QueryInterface(__uuidof(IDWriteFactory4), (void **)&dw4)) && dw4) {
+    IDWriteColorGlyphRunEnumerator1 *en4 = NULL;
+    DWRITE_GLYPH_IMAGE_FORMATS want = (DWRITE_GLYPH_IMAGE_FORMATS)(
+        DWRITE_GLYPH_IMAGE_FORMATS_TRUETYPE | DWRITE_GLYPH_IMAGE_FORMATS_CFF |
+        DWRITE_GLYPH_IMAGE_FORMATS_COLR | DWRITE_GLYPH_IMAGE_FORMATS_SVG |
+        DWRITE_GLYPH_IMAGE_FORMATS_PNG | DWRITE_GLYPH_IMAGE_FORMATS_JPEG |
+        DWRITE_GLYPH_IMAGE_FORMATS_TIFF | DWRITE_GLYPH_IMAGE_FORMATS_PREMULTIPLIED_B8G8R8A8
+#ifdef DWRITE_GLYPH_IMAGE_FORMATS_COLR_PAINT_TREE
+        | DWRITE_GLYPH_IMAGE_FORMATS_COLR_PAINT_TREE
+#endif
+    );
+    HRESULT hr4 = dw4->TranslateColorGlyphRun(D2D1::Point2F(0, 0), &run, NULL, want, g.mode, NULL, 0, &en4);
+    int n4 = 0;
+    if (SUCCEEDED(hr4) && en4) {
+      BOOL has = FALSE;
+      while (SUCCEEDED(en4->MoveNext(&has)) && has) {
+        const DWRITE_COLOR_GLYPH_RUN1 *cr = NULL;
+        if (SUCCEEDED(en4->GetCurrentRun(&cr)) && cr) {
+          if (n4 < 5) printf("    layer[%d] fmt=0x%x palette=%u\n", n4, (unsigned)cr->glyphImageFormat, cr->paletteIndex);
+        }
+        n4++;
+      }
+      en4->Release();
+    }
+    printf("  Factory4::TranslateColorGlyphRun hr=0x%08lx layers=%d\n", (unsigned long)hr4, n4);
+    dw4->Release();
+  }
+  // Check COLRv0 layer rendering via ID2D1RenderTarget::DrawGlyphRun
+  {
+    int cw = 128, ch = 128;
+    double sc = 1.5;
+    IWICBitmap *bmp = NULL;
+    ID2D1RenderTarget *rt = NULL;
+    ID2D1SolidColorBrush *br = NULL;
+    if (SUCCEEDED(wic->CreateBitmap(cw, ch, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnDemand, &bmp))) {
+      float dpi = (float)(96.0 * sc);
+      D2D1_RENDER_TARGET_PROPERTIES p = D2D1::RenderTargetProperties(
+          D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+          D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), dpi, dpi);
+      if (SUCCEEDED(d2d->CreateWicBitmapRenderTarget(bmp, &p, &rt))) {
+        rt->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), &br);
+        IDWriteColorGlyphRunEnumerator *en = NULL;
+        if (SUCCEEDED(dw->TranslateColorGlyphRun(32.0f, 48.0f, &run, NULL, g.mode, NULL, 0, &en)) && en) {
+          rt->BeginDraw();
+          rt->Clear(D2D1::ColorF(0, 0, 0, 0));
+          BOOL has = FALSE;
+          while (SUCCEEDED(en->MoveNext(&has)) && has) {
+            const DWRITE_COLOR_GLYPH_RUN *cr = NULL;
+            if (SUCCEEDED(en->GetCurrentRun(&cr)) && cr) {
+              br->SetColor(cr->paletteIndex == 0xFFFF ? D2D1::ColorF(1, 1, 1, 1) : cr->runColor);
+              rt->DrawGlyphRun(D2D1::Point2F(cr->baselineOriginX, cr->baselineOriginY), &cr->glyphRun, br, g.mode);
+            }
+          }
+          rt->EndDraw();
+          en->Release();
+          WICRect r = {0, 0, cw, ch};
+          IWICBitmapLock *lock = NULL;
+          if (SUCCEEDED(bmp->Lock(&r, WICBitmapLockRead, &lock))) {
+            UINT stride = 0, bytes = 0;
+            BYTE *src = NULL;
+            lock->GetStride(&stride);
+            lock->GetDataPointer(&bytes, &src);
+            uint8_t *rgba = (uint8_t *)calloc((size_t)cw * ch, 4);
+            for (int y = 0; y < ch; y++) {
+              const BYTE *s = src + (size_t)y * stride;
+              uint8_t *o = rgba + (size_t)y * cw * 4;
+              for (int x = 0; x < cw; x++, s += 4, o += 4) { o[0] = s[2]; o[1] = s[1]; o[2] = s[0]; o[3] = s[3]; }
+            }
+            dump_alpha_stats("F2-DrawGlyphRun-14@1.5", rgba, cw, ch, true);
+            free(rgba);
+            lock->Release();
+          }
+        }
+        br->Release();
+        rt->Release();
+      }
+      bmp->Release();
+    }
+  }
+  g.face->Release();
+  l->Release();
+}
+
+static void probe_emoji_clip(void) {
+  printf("=== EMOJI CLIP PROBE START ===\n");
+  // OS build info via RtlGetVersion from ntdll
+  typedef LONG(WINAPI *RtlGetVersionFn)(OSVERSIONINFOW *);
+  HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+  if (nt) {
+    RtlGetVersionFn fn = (RtlGetVersionFn)GetProcAddress(nt, "RtlGetVersion");
+    if (fn) {
+      OSVERSIONINFOW vi = {};
+      vi.dwOSVersionInfoSize = sizeof(vi);
+      if (fn(&vi) == 0) printf("OS: %lu.%lu.%lu\n", vi.dwMajorVersion, vi.dwMinorVersion, vi.dwBuildNumber);
+    }
+  }
+  probe_font_tables(L"🔴");
+
+  Target target = {};
+  target.d2d = d2d;
+  target.wic = wic;
+  const WCHAR *glyphs[] = {L"🔴", L"🟢", L"🔥", L"✅", L"👍"};
+  for (const WCHAR *glyph : glyphs) {
+    IDWriteTextLayout *layout = make_layout(glyph, (int)wcslen(glyph), 14, 400, 0);
+    if (!layout) continue;
+    DWRITE_OVERHANG_METRICS om0 = {};
+    DWRITE_TEXT_METRICS tm0 = {};
+    layout->GetMetrics(&tm0);
+    layout->GetOverhangMetrics(&om0);
+    ClusterBounds box = {};
+    measure_bounds(layout, 400, &box);
+    DWRITE_OVERHANG_METRICS om1 = {};
+    layout->GetOverhangMetrics(&om1);
+    Drawn d = {};
+    draw_cluster(layout, &box, 1.5, 0, 14, 400, &target, &d);
+    printf("GLYPH '%s' 14@1.5: tm=(%.3f x %.3f) om0=(%.3f,%.3f,%.3f,%.3f) om1=(%.3f,%.3f,%.3f,%.3f) cb=(%.3f,%.3f)-(%.3f,%.3f) base=%.3f color=%d d=(%dx%d ox=%.3f oy=%.3f col=%d)\n",
+           glyph == glyphs[0] ? "RED" : glyph == glyphs[1] ? "GRN" : glyph == glyphs[2] ? "FIRE" : glyph == glyphs[3] ? "CHK" : "THM",
+           tm0.widthIncludingTrailingWhitespace, tm0.height,
+           om0.left, om0.top, om0.right, om0.bottom,
+           om1.left, om1.top, om1.right, om1.bottom,
+           box.x0, box.y0, box.x1, box.y1, box.base, box.color,
+           d.pw, d.ph, d.ox, d.oy, d.color);
+    if (d.px) {
+      dump_alpha_stats("A-draw_cluster", d.px, d.pw, d.ph, glyph == glyphs[0]);
+      free(d.px);
+    }
+    layout->Release();
+  }
+
+  // Test RED circle across multiple rendering setups (MaxWidth=1e6, no clip, etc.)
+  {
+    IDWriteTextLayout *l = make_layout(L"🔴", (int)wcslen(L"🔴"), 14, 400, 0);
+    render_layout_probe("B-SW-max1e6-noclip-params", l, 1.5, D2D1_RENDER_TARGET_TYPE_SOFTWARE, true,
+                        D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_NO_SNAP, false, true);
+    render_layout_probe("C-SW-max1e6-noclip-NULLparams", l, 1.5, D2D1_RENDER_TARGET_TYPE_SOFTWARE, false,
+                        D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_NO_SNAP, false, false);
+    render_layout_probe("D-DEF-max1e6-noclip-params", l, 1.5, D2D1_RENDER_TARGET_TYPE_DEFAULT, true,
+                        D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_NO_SNAP, false, false);
+    render_layout_probe("E-SW-max1e6-noclip-snap", l, 1.5, D2D1_RENDER_TARGET_TYPE_SOFTWARE, true,
+                        D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, false, false);
+    l->SetMaxWidth(14.0f);
+    l->SetMaxHeight(14.0f);
+    render_layout_probe("F-SW-max14-noclip", l, 1.5, D2D1_RENDER_TARGET_TYPE_SOFTWARE, true,
+                        D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_NO_SNAP, false, false);
+    l->Release();
+  }
+  // Test RED circle at different sizes/scales
+  const struct { double sz, sc; const char *name; } cases[] = {
+    {14, 1.0, "S-14@1.0"}, {14, 1.5, "S-14@1.5"}, {14, 2.0, "S-14@2.0"}, {14, 3.0, "S-14@3.0"},
+    {28, 1.0, "S-28@1.0"}, {48, 1.0, "S-48@1.0"}
+  };
+  for (const auto &c : cases) {
+    IDWriteTextLayout *l = make_layout(L"🔴", (int)wcslen(L"🔴"), c.sz, 400, 0);
+    ClusterBounds cb = {};
+    measure_bounds(l, 400, &cb);
+    Drawn d = {};
+    draw_cluster(l, &cb, c.sc, 0, c.sz, 400, &target, &d);
+    if (d.px) {
+      dump_alpha_stats(c.name, d.px, d.pw, d.ph, false);
+      free(d.px);
+    }
+    l->Release();
+  }
+  // Test end-to-end mb_host_shape + mb_host_glyph on L"1. 🔴 U"
+  {
+    mb_text_set_scale(1.5);
+    moonbit_string_t s = mstr(L"1. 🔴 U");
+    int32_t keys[16] = {};
+    double advs[16] = {};
+    int32_t n = mb_host_shape(s, 14, 400, 0, keys, advs, 16);
+    printf("mb_host_shape('1. RED U') n=%d\n", n);
+    for (int i = 0; i < n; i++) {
+      double out[7] = {};
+      mb_host_glyph(keys[i], out);
+      printf("  cluster[%d] key=%d adv=%.3f w=%.3f h=%.3f ox=%.3f oy=%.3f col=%.0f held=%dx%d\n",
+             i, keys[i], advs[i], out[2], out[3], out[4], out[5], out[6], held_w, held_h);
+      if (out[6] > 0 && held_px) {
+        dump_alpha_stats("I-mb_host_glyph-RED", held_px, held_w, held_h, true);
+      }
+      free(held_px);
+      held_px = NULL;
+      held_key = -1;
+    }
+    mfree(s);
+  }
+  target_release_test(&target);
+  printf("=== EMOJI CLIP PROBE END ===\n");
+  fflush(stdout);
+  failed = 1;
+}
+
 int main(void) {
   // (first: a new process's first text shaped off the frames' thread, nothing made here before it)
   test_detached_first();
@@ -5199,6 +5667,8 @@ int main(void) {
   test_ahead_reenqueue_after_eviction();
   test_order_slot_o1_cleanup();
   test_color_probe_and_weight();
+  probe_emoji_clip();
+  return 1;
   test_color_glyph_bounds();
   test_measure_bounds_reorder_and_nogrow_parity();
   test_lazy_target_and_failure_zero();
