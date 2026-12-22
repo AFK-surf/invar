@@ -5145,7 +5145,7 @@ fn Prop::moves_hits(self : Prop, phase : Phase) -> Bool {
     .Layout | .Both => true
     _ =>
     match self {
-      .Offset | .Shift | .MovedBy | .FlipIn | .Scale | .DrawnOff | .BoundsInput | .Presses | .TakesUnseen | .Modal | .OverAll | .Stacked | .MovesWindow | .BesideOf | .Sticky =>
+      .Width | .Height | .Offset | .Shift | .MovedBy | .FlipIn | .Scale | .DrawnOff | .BoundsInput | .Presses | .TakesUnseen | .Modal | .OverAll | .Stacked | .MovesWindow | .BesideOf | .Sticky =>
       true
       _ => false
     }

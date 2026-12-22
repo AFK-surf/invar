@@ -263,6 +263,8 @@ fn Tree::dir_catch_up_at(self : Tree, at : Int, todo : Array[Int]) -> Unit {
 /// A plain column needs the direction only when it has boxes to place, and only from its first RTL layout.
 fn Tree::dir_column_follow(self : Tree, at : Int) -> Unit {
   let n = self.nodes[at]
+  // The bar puts its only child at the physical top left. Its offset reads the scroller's direction.
+  if n.interact.motion.flag(motion_bar_overlay) { return }
   if n.flex.has_kids() && !n.prop_has(Prop::BoxDir.ord()) {
     let v = self.handle(at)
     if signals::untracked(fn() { v.dir_is_rtl() }) {
