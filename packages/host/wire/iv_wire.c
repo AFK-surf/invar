@@ -1026,3 +1026,50 @@ size_t iv_wire_import_frames(const uint8_t *packet, size_t length, uint32_t *fra
   }
   return count;
 }
+
+int iv_wire_utf8_valid(const char *bytes, size_t len) {
+  if (len > 0U && !bytes) return 0;
+  const uint8_t *p = (const uint8_t *)bytes;
+  size_t i = 0U;
+  while (i < len) {
+    uint8_t b0 = p[i];
+    if (b0 <= 0x7FU) {
+      i += 1U;
+    } else if (b0 >= 0xC2U && b0 <= 0xDFU) {
+      if (i + 1U >= len) return 0;
+      if ((p[i + 1U] & 0xC0U) != 0x80U) return 0;
+      i += 2U;
+    } else if (b0 == 0xE0U) {
+      if (i + 2U >= len) return 0;
+      uint8_t b1 = p[i + 1U], b2 = p[i + 2U];
+      if (b1 < 0xA0U || b1 > 0xBFU || (b2 & 0xC0U) != 0x80U) return 0;
+      i += 3U;
+    } else if ((b0 >= 0xE1U && b0 <= 0xECU) || (b0 >= 0xEEU && b0 <= 0xEFU)) {
+      if (i + 2U >= len) return 0;
+      if ((p[i + 1U] & 0xC0U) != 0x80U || (p[i + 2U] & 0xC0U) != 0x80U) return 0;
+      i += 3U;
+    } else if (b0 == 0xEDU) {
+      if (i + 2U >= len) return 0;
+      uint8_t b1 = p[i + 1U], b2 = p[i + 2U];
+      if (b1 < 0x80U || b1 > 0x9FU || (b2 & 0xC0U) != 0x80U) return 0;
+      i += 3U;
+    } else if (b0 == 0xF0U) {
+      if (i + 3U >= len) return 0;
+      uint8_t b1 = p[i + 1U], b2 = p[i + 2U], b3 = p[i + 3U];
+      if (b1 < 0x90U || b1 > 0xBFU || (b2 & 0xC0U) != 0x80U || (b3 & 0xC0U) != 0x80U) return 0;
+      i += 4U;
+    } else if (b0 >= 0xF1U && b0 <= 0xF3U) {
+      if (i + 3U >= len) return 0;
+      if ((p[i + 1U] & 0xC0U) != 0x80U || (p[i + 2U] & 0xC0U) != 0x80U || (p[i + 3U] & 0xC0U) != 0x80U) return 0;
+      i += 4U;
+    } else if (b0 == 0xF4U) {
+      if (i + 3U >= len) return 0;
+      uint8_t b1 = p[i + 1U], b2 = p[i + 2U], b3 = p[i + 3U];
+      if (b1 < 0x80U || b1 > 0x8FU || (b2 & 0xC0U) != 0x80U || (b3 & 0xC0U) != 0x80U) return 0;
+      i += 4U;
+    } else {
+      return 0;
+    }
+  }
+  return 1;
+}
