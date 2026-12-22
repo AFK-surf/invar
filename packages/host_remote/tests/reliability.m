@@ -1,7 +1,24 @@
 #include <assert.h>
 #define IV_REMOTE_TEST_COOLDOWN 1
 #include "../../host/native/apple_mesh_valid.h"
+#include "../../host/remote/iv_host.h"
+static int observe_drain_drops_encode = 0;
+static int drain_drops_encode_calls = 0;
+static uint32_t drain_drops_max_op_count = 0;
+static int drain_drops_nonnull_ops = 0;
+static iv_result test_iv_host_encode(iv_host *host, const iv_frame *f, const float *instances, size_t floats,
+                                     uint8_t *packet, size_t capacity, size_t *written, iv_gpu_lease *lease) {
+  if (observe_drain_drops_encode && f && f->instance_count == 0U && f->damage_count == 0U && instances == NULL &&
+      floats == 0U) {
+    ++drain_drops_encode_calls;
+    if (f->op_count > drain_drops_max_op_count) drain_drops_max_op_count = f->op_count;
+    if (f->ops || f->ops_first_seq || f->ops_bytes || f->ops_wire) drain_drops_nonnull_ops = 1;
+  }
+  return iv_host_encode(host, f, instances, floats, packet, capacity, written, lease);
+}
+#define iv_host_encode test_iv_host_encode
 #include "../native/remote.m"
+#undef iv_host_encode
 
 // Compatibility aliases for the C op-stream core (packages/host_remote/native/remote_ops.h).
 #include "../../host/native/gpu3d_exec.h"
@@ -72,6 +89,8 @@ static uint32_t lr_frame_expected_gen;
 static iv_gpu_lease last[3];
 static int packets[3], reject, n;
 static float scene[IV_MAX_UPDATES + 1][IV_INSTANCE_FLOATS];
+static const float *custom_present_rows = NULL;
+static int custom_present_count = 0;
 static iv_frame received[3];
 static iv_base bases[3];
 static NSData *last_raw_pkt[3];
@@ -192,7 +211,11 @@ void ivr_frame(int wid, double w, double h, double scale, double ms) {
     if (lr_frame_mode == 2) mb_text_set_scale(scale);
     lr_frame_mode = 0;
   }
-  ivr_present(*scene, wid == 1 ? n : 0, 0, 0, 0);
+  if (custom_present_rows) {
+    ivr_present(custom_present_rows, custom_present_count, 0, 0, 0);
+  } else {
+    ivr_present(*scene, wid == 1 ? n : 0, 0, 0, 0);
+  }
   if (in_tick_reschedule == wid) {
     ivr_request_surface(wid);
     ivr_request_surface(wid);
@@ -3489,6 +3512,103 @@ static void ops_report_reentrancy_tests(NSView *parent) {
   iv_remote_set_layer_cooldown_for_test(2000.0, 64000.0, 0.0);
 }
 
+static float drain_reenter_scene[2][IV_INSTANCE_FLOATS];
+static int drain_reenter_fired = 0;
+static void drain_reenter_hook(int kind, int b, int c) {
+  (void)b;
+  (void)c;
+  if (kind != 22 || drain_reenter_fired) return;
+  drain_reenter_fired = 1;
+  observe_drain_drops_encode = 1;
+  ivr_present(*drain_reenter_scene, 2, 0, 0, 0);
+  observe_drain_drops_encode = 0;
+}
+
+// Verifies that drain_drops clears outer op fields on its private empty iv_frame copy
+// when re-entering ivr_present from outside(22) during head-of-queue drop replacement.
+// Catches omitting clears of op_count and the populated structured op fields (ops,
+// ops_first_seq); ops_bytes and ops_wire are already 0/NULL on this structured-op path,
+// so omitting their clears alone is not distinguished by this test.
+static void drain_drops_reentry_clears_ops(NSView *parent) {
+  iv_remote_sink cfg = {sizeof(cfg), IV_WIRE_V2, NULL, notify, receive_packet};
+  cfg.capabilities = IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH;
+  uint64_t ep = epoch + 1;
+  assert(iv_remote_configure(&cfg, ep) == IV_OK);
+  iv_remote_set_layer_cooldown_for_test(-100.0, -100.0, 60000.0);
+  assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
+  assert(iv_remote_resize(1, 100, 100, 1) == IV_OK);
+
+  uint8_t blob[20] = "MBRAWPRE";
+  blob[8] = blob[12] = 1;
+  int ids[IV_MAX_UPDATES + 1];
+  for (int i = 0; i <= IV_MAX_UPDATES; ++i) {
+    ids[i] = ivr_image_load(blob, sizeof(blob), 0);
+    assert(ids[i] > 0);
+  }
+  await_image(ids[IV_MAX_UPDATES]);
+
+  float row[IV_INSTANCE_FLOATS] = {0};
+  row[2] = 10; row[3] = 10; row[5] = 4; row[20] = (float)ids[0];
+  for (int i = 0; i < IV_MAX_UPDATES; ++i) {
+    memcpy(scene[i], row, sizeof(row));
+    scene[i][20] = (float)ids[i];
+  }
+  n = IV_MAX_UPDATES;
+  assert(iv_remote_tick(ivr_now()) == IV_OK);
+  iv_remote_retire(&last[1], IV_RELEASED);
+
+  // Queue one large MESH_DRAW as the sole unacked op so scene + op exceeds IV_MAX_BYTES.
+  const int n_verts = 131060;
+  float *mverts = (float *)calloc((size_t)n_verts * IV_MESH_VERT_FLOATS, sizeof(float));
+  assert(mverts != NULL);
+  int32_t m_idx[3] = {0, 1, 2};
+  float m_cmd[IV_MESH_CMD_FLOATS] = {0};
+  m_cmd[1] = 3.0f;
+  m_cmd[7] = m_cmd[8] = 1.0f;
+  assert(ivr_mesh_draw_batch(1, 991, 64, 64, 1, mverts, n_verts, m_idx, 3, m_cmd, 1) == 1);
+  free(mverts);
+
+  // Nested present inside outside(22) binds an unbound image while all IV_MAX_UPDATES
+  // slots are full, forcing evict_image + drain_drops while outer frame.op_count == 1.
+  memcpy(drain_reenter_scene[0], row, sizeof(row));
+  drain_reenter_scene[0][20] = (float)ids[0];
+  memcpy(drain_reenter_scene[1], row, sizeof(row));
+  drain_reenter_scene[1][20] = (float)ids[IV_MAX_UPDATES];
+
+  // Outer scene sized so scene + MESH_DRAW exceeds IV_MAX_BYTES while scene alone fits.
+  const int outer_inst = IV_MAX_INSTANCES;
+  float *outer_rows = (float *)calloc((size_t)outer_inst * IV_INSTANCE_FLOATS, sizeof(float));
+  assert(outer_rows != NULL);
+  for (int i = 0; i < outer_inst; ++i) {
+    outer_rows[(size_t)i * IV_INSTANCE_FLOATS + 2] = 4;
+    outer_rows[(size_t)i * IV_INSTANCE_FLOATS + 3] = 4;
+    outer_rows[(size_t)i * IV_INSTANCE_FLOATS + 11] = 1;
+  }
+
+  drain_reenter_fired = 0;
+  drain_drops_encode_calls = 0;
+  drain_drops_max_op_count = 0;
+  drain_drops_nonnull_ops = 0;
+  outside_hook = drain_reenter_hook;
+  custom_present_rows = outer_rows;
+  custom_present_count = outer_inst;
+  assert(iv_remote_tick(ivr_now()) == IV_LIMIT);
+  custom_present_rows = NULL;
+  custom_present_count = 0;
+  outside_hook = NULL;
+  free(outer_rows);
+
+  assert(drain_reenter_fired == 1);
+  assert(drain_drops_encode_calls >= 1);
+  assert(drain_drops_max_op_count == 0);
+  assert(drain_drops_nonnull_ops == 0);
+
+  if (last[1].serial) iv_remote_retire(&last[1], IV_RELEASED);
+  for (int i = 0; i <= IV_MAX_UPDATES; ++i) ivr_image_free(ids[i]);
+  ivr_detach(1);
+  iv_remote_set_layer_cooldown_for_test(2000.0, 64000.0, 0.0);
+}
+
 int main(void) {
   @autoreleasepool {
     iv_remote_sink cfg = {sizeof(cfg), IV_WIRE_V1, NULL, notify, receive_packet};
@@ -3509,6 +3629,7 @@ int main(void) {
     configurable_live_bytes_tests(parent);
     layer_import_guest_tests(parent);
     ops_report_reentrancy_tests(parent);
+    drain_drops_reentry_clears_ops(parent);
     puts("delayed receipts, diagnostics, retained images, atlas and byte pressure, AX deltas, layer_render atlas/reasons, mesh_draw guest/parity, gpu3d guest/recovery, configurable live_bytes, layer_import guest, ops report re-entrancy and idle wake ok");
   }
 }

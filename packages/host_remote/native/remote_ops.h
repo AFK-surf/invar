@@ -70,6 +70,7 @@ typedef struct {
 
 typedef struct {
   uint32_t id;
+  uint64_t def_seq;
   ivo_blob *source;
 } ivo_prog_entry;
 

@@ -261,17 +261,33 @@ static size_t prog_map_lower_bound(const ivo_prog_map *m, uint32_t id) {
   return lo;
 }
 
+static ivo_prog_entry *prog_map_find(ivo_prog_map *m, uint32_t id) {
+  size_t idx = prog_map_lower_bound(m, id);
+  return (idx < m->count && m->items[idx].id == id) ? &m->items[idx] : NULL;
+}
+
+// Full sequence of an op reported up to upto from its low 32 bits; 0 when there is none.
+static uint64_t acked_seq_from_lo(uint32_t lo, uint64_t upto) {
+  uint64_t cand = (upto & ~(uint64_t)UINT32_MAX) | (uint64_t)lo;
+  if (cand > upto) {
+    if (cand <= (uint64_t)UINT32_MAX) return 0U;
+    cand -= (uint64_t)UINT32_MAX + 1U;
+  }
+  return cand;
+}
+
 static ivo_blob *prog_map_get(const ivo_prog_map *m, uint32_t id) {
   size_t idx = prog_map_lower_bound(m, id);
   return (idx < m->count && m->items[idx].id == id) ? m->items[idx].source : NULL;
 }
 
-static void prog_map_set(ivo_prog_map *m, uint32_t id, ivo_blob *src) {
+static void prog_map_set(ivo_prog_map *m, uint32_t id, ivo_blob *src, uint64_t def_seq) {
   size_t idx = prog_map_lower_bound(m, id);
   if (idx < m->count && m->items[idx].id == id) {
     ivo_blob_retain(src);
     ivo_blob_release(m->items[idx].source);
     m->items[idx].source = src;
+    m->items[idx].def_seq = def_seq;
     return;
   }
   if (m->count == m->cap) {
@@ -283,6 +299,7 @@ static void prog_map_set(ivo_prog_map *m, uint32_t id, ivo_blob *src) {
     memmove(&m->items[idx + 1U], &m->items[idx], (m->count - idx) * sizeof(ivo_prog_entry));
   }
   m->items[idx].id = id;
+  m->items[idx].def_seq = def_seq;
   m->items[idx].source = ivo_blob_retain(src);
   ++m->count;
 }
@@ -1136,6 +1153,9 @@ static void handle_device_restart(uint64_t new_instance, uint64_t new_ops_applie
   u32_set_clear(&ivo_g.g3d_failed_buffers);
   u32_set_clear(&ivo_g.g3d_failed_samplers);
   u32_set_clear(&ivo_g.g3d_failed_pipelines);
+  for (size_t i = 0; i < ivo_g.shader_programs.count; ++i) {
+    ivo_g.shader_programs.items[i].def_seq = 0;
+  }
   if (ivo_shader_enabled() && ivo_g.shader_programs.count > 0U) {
     // shader_programs is kept sorted ascending by id.
     for (size_t i = 0; i < ivo_g.shader_programs.count; ++i) {
@@ -1146,7 +1166,10 @@ static void handle_device_restart(uint64_t new_instance, uint64_t new_ops_applie
                                 .lang = ivo_g.shader_lang,
                                 .length = (uint32_t)src->len,
                                 .source = (const char *)src->data}};
-      if (ivo_queue_op(&op, src)) ivo_u32_set_add(&ivo_g.enqueued_programs, pid);
+      if (ivo_queue_op(&op, src)) {
+        ivo_g.shader_programs.items[i].def_seq = ivo_g.next_op_seq;
+        ivo_u32_set_add(&ivo_g.enqueued_programs, pid);
+      }
     }
   }
   if (ivo_shader_enabled() && (!only_if_had_gpu || had_gpu)) {
@@ -1254,7 +1277,7 @@ int ivo_shader_create(int wid, int id, const char *src_bytes, int src_len) {
     ivo_blob_release(src);
     return 0;
   }
-  prog_map_set(&ivo_g.shader_programs, pid, src);
+  prog_map_set(&ivo_g.shader_programs, pid, src, ivo_g.next_op_seq);
   ivo_blob_release(src);
   ivo_u32_set_remove(&ivo_g.failed_programs, pid);
   ivo_u32_set_add(&ivo_g.enqueued_programs, pid);
@@ -1445,18 +1468,38 @@ static void report_one(const uint8_t *bytes, size_t length) {
     uint32_t aux = rd32_le(p + 12);
     if (reason == IV_OP_FAIL_COMPILE || reason == IV_OP_FAIL_PROGRAM_LIMIT ||
         reason == IV_OP_FAIL_PROGRAM_MISSING) {
-      uint32_t obj_id = aux;
-      if (!obj_id) {
+      uint32_t obj_id = 0;
+      uint64_t fail_seq = 0;
+      if (reason == IV_OP_FAIL_PROGRAM_MISSING) {
+        for (size_t j = 0; j < acked_batch.count; ++j) {
+          const ivo_queued_op *it = &acked_batch.items[j];
+          if ((uint32_t)it->seq == seq_lo && it->op.kind == IV_OP_SHADER_RUN) {
+            fail_seq = it->seq;
+            obj_id = it->op.u.shader_run.program;
+            break;
+          }
+        }
+      } else {
         for (size_t j = 0; j < acked_batch.count; ++j) {
           const ivo_queued_op *it = &acked_batch.items[j];
           uint32_t oid = 0;
           if ((uint32_t)it->seq == seq_lo && is_object_def_op(&it->op, &oid)) {
+            fail_seq = it->seq;
             obj_id = oid;
             break;
           }
         }
       }
-      if (obj_id) ivo_u32_set_add(&ivo_g.failed_programs, obj_id);
+      if (!obj_id) obj_id = aux;
+      if (!fail_seq) fail_seq = acked_seq_from_lo(seq_lo, rep_ops);
+      if (obj_id) {
+        const ivo_prog_entry *pe = prog_map_find(&ivo_g.shader_programs, obj_id);
+        if (!pe || pe->def_seq == 0U) {
+          // Destroyed or not yet enqueued for the current device instance: ignore.
+        } else if (fail_seq == 0U || fail_seq >= pe->def_seq) {
+          ivo_u32_set_add(&ivo_g.failed_programs, obj_id);
+        }
+      }
     } else if (is_layer_write_reason(reason)) {
       if (reason == IV_OP_FAIL_LAYER_IMPORT) continue;
       uint64_t fail_seq = 0;
@@ -1794,6 +1837,8 @@ int ivo_shader_run(int wid, int prog_id, int layer_id, int w, int h, const doubl
     return 0;
   if (need_prog) {
     ivo_queue_op(&prog_op, src);
+    ivo_prog_entry *pe = prog_map_find(&ivo_g.shader_programs, pid);
+    if (pe) pe->def_seq = ivo_g.next_op_seq;
     ivo_u32_set_add(&ivo_g.enqueued_programs, pid);
   }
   ivo_queue_op(&run, NULL);

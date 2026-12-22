@@ -107,6 +107,11 @@ static iv_result evict_image(IVSurface *s) {
 static iv_result drain_drops(IVSurface *s, uint8_t *packet) {
   iv_frame empty = frame;
   empty.instance_count = empty.damage_count = 0;
+  empty.op_count = 0;
+  empty.ops_first_seq = 0;
+  empty.ops = NULL;
+  empty.ops_bytes = 0;
+  empty.ops_wire = NULL;
   size_t length;
   iv_gpu_lease lease;
   iv_result rc;

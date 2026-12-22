@@ -15,7 +15,7 @@
 // pause/resume, last-detach and reattach wake); scene vs op-only vs layer-reference image binding and non-empty mesh
 // draw with negative-index rejection; head-of-queue drop replacement notifying outside(22) with re-entrant present
 // (invalid/valid with cached-image preservation), op queueing, and noop; queue-saturation destroy/reset
-// exemptions and same-epoch reconfigure rejection after ops.
+// exemptions, same-epoch reconfigure rejection after ops, and superseded program compile failure.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <objbase.h>
@@ -1142,7 +1142,7 @@ static void run_v2_tests(const std::vector<uint8_t> &png) {
     }
   }
 
-  // 17. Queue-saturation destroy/reset exemptions and same-epoch reconfigure after ops
+  // 17. Queue-saturation destroy/reset exemptions, same-epoch reconfigure after ops, and superseded compile failure
   {
     // 17a. Saturate the unacked op queue, then issue all 6 destroy/reset kinds; every one must reach the wire.
     v2_reset_section(v2, ep, s1, s2, full_caps);
@@ -1207,6 +1207,29 @@ static void run_v2_tests(const std::vector<uint8_t> &png) {
     CHECK_V2(iv_remote_configure(&v2, ep) == IV_OK);
     s1 = ivr_attach(NULL, 0, 0);
     CHECK_V2(s1 == 1 && iv_remote_resize(s1, 64, 32, 1) == IV_OK);
+
+    // 17c. Compile failure on a superseded program definition does not poison the newer definition.
+    const char *hlsl_old = "float4 ps_old() : SV_Target { return float4(1,0,0,1); }";
+    const char *hlsl_new = "float4 ps_new() : SV_Target { return float4(0,1,0,1); }";
+    CHECK_V2(ivr_shader_create(s1, 2, hlsl_old, (int)strlen(hlsl_old)) == 1);
+    uint64_t old_seq = ivo_g.next_op_seq;
+    CHECK_V2(ivr_shader_create(s1, 2, hlsl_new, (int)strlen(hlsl_new)) == 1);
+    uint64_t new_seq = ivo_g.next_op_seq;
+    CHECK_V2(new_seq == old_seq + 1);
+    CHECK_V2(tick() == 1);
+    f = decode_v2_all_latest(full_caps, inst, ops);
+    CHECK_V2(f.op_count == 2 && ops[0].kind == IV_OP_PROGRAM && ops[1].kind == IV_OP_PROGRAM);
+    v2_retire(full_caps);
+    std::vector<uint8_t> rep_sup = make_v3_report(ep, 1, new_seq, 0, 0, 1, g3d_caps,
+                                                  {(uint32_t)IV_OP_FAIL_COMPILE}, {(uint32_t)old_seq}, {0});
+    iv_remote_ops_report(rep_sup.data(), rep_sup.size());
+    CHECK_V2(ivr_shader_run(s1, 2, 200, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+    iv_remote_invalidate(s1);
+    CHECK_V2(tick() == 1);
+    f = decode_v2_all_latest(full_caps, inst, ops);
+    CHECK_V2(f.op_count == 1 && ops[0].kind == IV_OP_SHADER_RUN && ops[0].u.shader_run.program == 2 &&
+             ops[0].u.shader_run.layer == 200);
+    v2_retire(full_caps);
   }
 
   if (s2 > 0) ivr_detach(s2);
