@@ -6513,10 +6513,18 @@ pub fn View::basis(self : View, into b : Live[Option[Double]], loc~ : String = "
 /// How big it is laid out as of the logic's moment (Tree::logic_at): what was told before it laid out first (what an event
 /// changed before it asks, laid out as a frame would), as of the window's size its last frame gave (0 by 0 before the
 /// first). For what is said at a moment by how big a thing is then (how long a slide across it takes), never followed.
+/// A direct `laid_size()` read in an `on_layout` callback returns the size just placed in this tree. Changes made
+/// in this batch are reported in the next one. `laid_place_now()` and `laid_window_now()` still measure pending
+/// changes, including size reads in bindings they run.
 pub fn View::laid_size(self : View) -> (Double, Double) {
   guard self.live() is Some(n) else { return (0.0, 0.0) }
   if n.draw_flag(node_no_box) && self.no_box_refused("View::laid_size") {
     return (0.0, 0.0)
+  }
+  // A live position query can already have remeasured flex without placing the new boxes.
+  // Bindings pulled by that query must measure as usual. A size read alone will not run them again.
+  if self.tree.observe is Some(book) && book.telling_layout && !self.tree.measuring_bound {
+    return (n.lw, n.lh)
   }
   // (laid out as of the logic's moment, what the change under way set so far counted, nothing of the logic run; read,
   // not placed by: each node where it stood till the change is placed, Tree::measured_now)
@@ -9572,7 +9580,7 @@ pub fn View::placed_now(self : View) -> (Double, Double, Double, Double) {
 ///|
 /// Where it is laid out in what holds it as of the logic's moment, and how big (what the change under way set so far
 /// counted, as a frame would lay it out; its offset with it): where it goes for that change's cause, said once at that
-/// moment (View::laid_size's terms), never followed.
+/// moment, never followed.
 pub fn View::laid_place_now(self : View) -> (Double, Double, Double, Double) {
   guard self.live() is Some(n) else { return (0.0, 0.0, 0.0, 0.0) }
   if n.draw_flag(node_no_box) && self.no_box_refused("View::laid_place_now") {

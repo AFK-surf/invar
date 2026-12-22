@@ -627,3 +627,100 @@ test "each and over: a branch put beside an anchor is its anchor's, not laid ove
   ob_check(!n.draw_flag(node_structure_over), "not laid over its holder")
   ob_check(n.flex.style.inset_right_kind() != flex::LEN_PT && n.flex.style.inset_bottom_kind() != flex::LEN_PT, "its right and foot left as beside said")
 }
+
+// ---- laid_size during layout notifications
+
+test "on_layout size: two listeners see the same placement before and after a write" {
+  let seen : Array[(Double, Double)] = []
+  let tree = Tree::new(fn(root : View) {
+    let b = root.box(fn(b) { b.size(80.0, 40.0) })
+    b.on_layout(fn(_, _, w, _) {
+      if w == 80.0 { b.width(160.0) }
+    }) |> ignore
+    b.on_layout(fn(_, _, w, _) { seen.push((w, b.laid_size().0)) }) |> ignore
+  })
+  tree.frame(400.0, 150.0, now=0.0)
+  ob_check(seen == [(80.0, 80.0), (160.0, 160.0)], "each read matches its notification")
+  tree.dispose()
+}
+
+test "on_layout size: a nested transition reads another box, even after a live query" {
+  let sizes : Array[(Double, Double)] = []
+  let live : Array[Double] = []
+  let tree = Tree::new(fn(root : View) {
+    let b = root.box(fn(b) { b.size(80.0, 40.0) })
+    root.on_layout(fn(_, _, _, _) {
+      transition(fn() {
+        b.size(160.0, 50.0)
+        sizes.push(b.laid_size())
+        live.push(b.laid_place_now().2)
+        live.push(b.laid_window_now().2)
+        sizes.push(signals::untracked(fn() { b.laid_size() }))
+      })
+    }) |> ignore
+    b.on_visibility(fn(_, _) { live.push(b.laid_size().0) }) |> ignore
+  })
+  tree.frame(400.0, 150.0, now=0.0)
+  ob_check(sizes == [(80.0, 40.0), (80.0, 40.0)], "the placed size survives remeasurement")
+  ob_check(live == [160.0, 160.0, 160.0], "both live queries and visibility see the write")
+  tree.dispose()
+}
+
+fn ob_resize_batch(count : Int) -> Int {
+  let seen : Array[Double] = []
+  let tree = Tree::new(fn(root : View) {
+    for _ in 0..<count {
+      let b = root.box(fn(b) { b.size(80.0, 4.0) })
+      b.on_layout(fn(_, _, w, _) {
+        seen.push(b.laid_size().0)
+        if w == 80.0 { b.width(160.0) }
+      }) |> ignore
+    }
+  })
+  tree.frame(400.0, 500.0, now=0.0)
+  let computes = tree.work.computes
+  ob_check(seen.length() == 2 * count, "all boxes reported both sizes")
+  for i in 0..<count {
+    ob_check(seen[i] == 80.0 && seen[i + count] == 160.0, "one read in each batch")
+  }
+  tree.dispose()
+  computes
+}
+
+test "on_layout size: one hundred boxes take as many tree measurements as two" {
+  let small = ob_resize_batch(2)
+  let large = ob_resize_batch(100)
+  ob_check(small == 2 && large == small, "initial and follow-up layouts: \{small}, \{large}")
+}
+
+test "on_layout size: a live query pulls a binding without leaving its box at the old width" {
+  let follow = signals::signal(false)
+  let reads : Array[Double] = []
+  let mirrors : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    let b = root.box(fn(b) { b.size(80.0, 40.0) })
+    mirrors.push(root.box(fn(m) {
+      m.width(fn() {
+        if !follow.get() { return Some(1.0) }
+        let w = b.laid_size().0
+        reads.push(w)
+        Some(w)
+      }).height(10.0)
+    }))
+    b.on_layout(fn(_, _, w, _) {
+      if w == 80.0 {
+        b.width(160.0)
+        follow.set(true)
+        ob_check(b.laid_place_now().2 == 160.0, "live width")
+        ob_check(!reads.is_empty(), "the live query pulled the pending binding")
+        ob_check(b.laid_size().0 == 80.0, "the callback still sees the placed size")
+      }
+    }) |> ignore
+  })
+  tree.frame(400.0, 150.0, now=0.0)
+  let placed = mirrors[0].placed_now().2
+  tree.frame(400.0, 150.0, now=16.0)
+  let next = mirrors[0].placed_now().2
+  ob_check(placed == 160.0 && next == 160.0, "mirror widths \{placed}, \{next}, read \{reads[0]} on \{reads.length()} runs")
+  tree.dispose()
+}
