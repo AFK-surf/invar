@@ -370,7 +370,7 @@ test "ui: nested perspective_3d inner content change re-renders outer layer with
           perspective_3d(inner, fn() { Perspective3D::of(rotate_x=if active.get() { 0.4 } else { 0.0 }, perspective=500.0) })
           let _ = inner.box(fn(dot : view::View) -> Unit {
             let _ = dot.over_xy(10.0, 10.0).width(view::Live::Is(Some(20.0))).height(view::Live::Is(Some(20.0)))
-              .ground(view::Live::By(fn() { if inner_hot.get() { rgba(40, 220, 100, 255) } else { rgba(255, 255, 255, 255) } }))
+            .ground(view::Live::By(fn() { if inner_hot.get() { rgba(40, 220, 100, 255) } else { rgba(255, 255, 255, 255) } }))
           })
         })
       })
@@ -580,11 +580,11 @@ test "ui: perspective_strips on nested empty container (no ground/edge/children)
   t2.frame(ms=16.0)
   match late_view.v {
     Some(mesh) =>
-      perspective_strips(mesh, fn(x, y, w, h) {
-        late_calls[0] = late_calls[0] + 1
-        let q = PerspectiveQuad::from_transform(x, y, w, h, rotate_y=0.25, perspective=600.0, aa_pad=0.0)
-        [PerspectiveStrip::of(q, PerspectiveSource::Layer(502))]
-      })
+    perspective_strips(mesh, fn(x, y, w, h) {
+      late_calls[0] = late_calls[0] + 1
+      let q = PerspectiveQuad::from_transform(x, y, w, h, rotate_y=0.25, perspective=600.0, aa_pad=0.0)
+      [PerspectiveStrip::of(q, PerspectiveSource::Layer(502))]
+    })
     Option::None => p3d_check(false, "late_view must be captured")
   }
   // Frame 2 must redraw under real host frame-demand semantics (frame_as_host),
@@ -675,4 +675,1123 @@ test "ui: perspective_3d re-renders retained layer after outside_gpu_reset" {
   p3d_check(drew, "outside_gpu_reset must request a host frame for perspective_3d")
   p3d_check(layer_renders[0] == 2, "outside_gpu_reset must re-render perspective layer (got \{layer_renders[0]})")
   t.dispose()
+}
+
+test "ui: perspective_3d inside outer fades at 3.25x DPR hits layer cache across fractional oy positions" {
+  let oy = signals::signal(117.3)
+  let active = signals::signal(false)
+  let render_ids : Array[Int] = []
+  let saw_nonzero_fade = signals::ref_new(false)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(rgba(16, 18, 24, 255))
+      root.box(fn(scroller : view::View) -> Unit {
+        scroller.over_xy(0.0, 0.0).width(320.0).height(800.0).clips(true).fades((0.0, 0.0, 0.0, 40.0), smooth=true)
+        scroller.box(fn(content : view::View) -> Unit {
+          content.over_xy(0.0, 0.0).width(320.0).height(500.0).offset(fn() { (0.0, oy.get()) })
+          for ri in 0..<3 {
+            let row_y = ri.to_double() * 48.0
+            content.box(fn(row : view::View) -> Unit {
+              row.over_xy(16.0, row_y).width(280.0).height(40.0).radius(8.0).ground(rgba(36, 40, 52, 255))
+              perspective_3d(row, fn() {
+                if active.get() {
+                  Perspective3D::of(rotate_x=0.22 + ri.to_double() * 0.05, perspective=600.0)
+                } else {
+                  Perspective3D::of()
+                }
+              })
+              row.box(fn(dot : view::View) -> Unit {
+                dot.over_xy(8.0, 12.6153846).width(20.0).height(14.0).ground(rgba(230, 120, 60, 255))
+              })
+              row.box(fn(lbl : view::View) -> Unit {
+                lbl.over_xy(36.0, 12.6153846).width(180.0).height(18.0).words("Row \{ri}", look=view::WordsLook::of(14.0, line=18.0))
+              })
+            })
+          }
+        })
+      })
+    },
+    w=320.0,
+    h=800.0,
+    scale=3.25,
+  )
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() { true }
+  ext.layer_render = fn(id, _pw, _ph, _sc, buf, cnt) {
+    render_ids.push(id)
+    for i in 0..<cnt {
+      let b = i * inst_size
+      let ik = (buf[b + 5] + 0.5f).to_int()
+      if ik != 12 && ik != 13 && ik != 14 && ik != 15 && ik != 17 {
+        for s in 52..<60 {
+          if buf[b + s] != 0.0f {
+            saw_nonzero_fade.v = true
+          }
+        }
+      }
+    }
+    true
+  }
+  ext.layer_destroy = fn(_id) { () }
+
+  active.set(true)
+  t.frame(ms=16.0)
+  p3d_check(render_ids.length() == 3, "initial frame renders 3 perspective rows (got \{render_ids.length()})")
+  p3d_check(!saw_nonzero_fade.v, "out-of-fade-band perspective layers must prune no-op outer fade slots 52..59 to 0")
+
+  let positions = [189.7, 253.1, 327.384615, 411.9]
+  for pos in positions {
+    oy.set(pos)
+    t.frame(ms=16.0)
+    p3d_check(render_ids.length() == 3, "moving outer oy=\{pos} outside fade band must incur 0 extra layer_render calls (got \{render_ids.length()})")
+  }
+  t.dispose()
+}
+
+test "ui: perspective_3d entering outer fade band retains fade slots and re-renders" {
+  let oy = signals::signal(200.0)
+  let active = signals::signal(false)
+  let render_count = signals::ref_new(0)
+  let last_f54 = signals::ref_new(0.0f)
+  let last_f55 = signals::ref_new(0.0f)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(rgba(16, 18, 24, 255))
+      root.box(fn(scroller : view::View) -> Unit {
+        scroller.over_xy(0.0, 0.0).width(300.0).height(800.0).clips(true).fades((0.0, 0.0, 0.0, 40.0), smooth=true)
+        scroller.box(fn(card : view::View) -> Unit {
+          card.over_xy(20.0, 0.0).width(240.0).height(40.0).offset(fn() { (0.0, oy.get()) }).ground(rgba(220, 80, 60, 255))
+          perspective_3d(card, fn() {
+            if active.get() { Perspective3D::of(rotate_x=0.25, perspective=600.0) } else { Perspective3D::of() }
+          })
+        })
+      })
+    },
+    w=300.0,
+    h=800.0,
+    scale=3.25,
+  )
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() { true }
+  ext.layer_render = fn(_id, _pw, _ph, _sc, buf, cnt) {
+    render_count.v = render_count.v + 1
+    last_f54.v = 0.0f
+    last_f55.v = 0.0f
+    for i in 0..<cnt {
+      let b = i * inst_size
+      if (buf[b + 5] + 0.5f).to_int() == 0 {
+        last_f54.v = buf[b + 54]
+        last_f55.v = buf[b + 55]
+      }
+    }
+    true
+  }
+  ext.layer_destroy = fn(_id) { () }
+
+  // Outside fade band [760, 800]: card covers [200, 240] -> pruned.
+  active.set(true)
+  t.frame(ms=16.0)
+  p3d_check(render_count.v == 1 && last_f54.v == 0.0f && last_f55.v == 0.0f, "outside fade band prunes slots 54/55 (cnt=\{render_count.v}, f54=\{last_f54.v}, f55=\{last_f55.v})")
+
+  // Move card into bottom fade band [760, 800]: card covers [740, 780], local edge is 800 - 740 = 60.0.
+  oy.set(740.0)
+  t.frame(ms=16.0)
+  p3d_check(render_count.v == 2, "entering outer fade band must re-render layer (got \{render_count.v})")
+  p3d_check((last_f54.v.to_double() - 60.0).abs() < 0.01, "slot 54 must equal local bottom fade edge 60.0 (got \{last_f54.v})")
+  p3d_check((last_f55.v.to_double() + 40.0).abs() < 0.01, "slot 55 must retain smooth bottom fade length -40.0 (got \{last_f55.v})")
+  let alpha_in_fade = fade_edge_at(last_f54.v.to_double() - 35.0, last_f55.v.to_double())
+  p3d_check(alpha_in_fade < 0.99 && alpha_in_fade > 0.0, "expected partial fade inside band at local y=35 (alpha=\{alpha_in_fade})")
+  t.dispose()
+}
+
+test "ui: perspective_3d preserves inner fades while hitting cache during outer scroll" {
+  let oy = signals::signal(117.3)
+  let active = signals::signal(false)
+  let render_count = signals::ref_new(0)
+  let inner_f52 = signals::ref_new(0.0f)
+  let inner_f53 = signals::ref_new(0.0f)
+  let inner_f54 = signals::ref_new(0.0f)
+  let inner_f55 = signals::ref_new(0.0f)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(rgba(16, 18, 24, 255))
+      root.box(fn(scroller : view::View) -> Unit {
+        scroller.over_xy(0.0, 0.0).width(300.0).height(800.0).clips(true).fades((0.0, 0.0, 0.0, 40.0), smooth=false)
+        scroller.box(fn(card : view::View) -> Unit {
+          card.over_xy(20.0, 0.0).width(240.0).height(80.0).offset(fn() { (0.0, oy.get()) }).ground(rgba(40, 44, 56, 255))
+          perspective_3d(card, fn() {
+            if active.get() { Perspective3D::of(rotate_x=0.2, perspective=600.0) } else { Perspective3D::of() }
+          })
+          card.box(fn(inner_fade : view::View) -> Unit {
+            inner_fade.over_xy(10.0, 10.0).width(220.0).height(60.0).clips(true).fades((0.0, 12.0, 0.0, 12.0), smooth=false)
+            inner_fade.box(fn(child : view::View) -> Unit {
+              child.over_xy(4.0, 12.6153846).width(120.0).height(30.0).ground(rgba(80, 180, 240, 255))
+            })
+          })
+        })
+      })
+    },
+    w=300.0,
+    h=800.0,
+    scale=3.25,
+  )
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() { true }
+  ext.layer_render = fn(_id, _pw, _ph, _sc, buf, cnt) {
+    render_count.v = render_count.v + 1
+    for i in 0..<cnt {
+      let b = i * inst_size
+      if (buf[b + 5] + 0.5f).to_int() == 0 && (buf[b + 2] - 120.0f).abs() < 0.01f {
+        inner_f52.v = buf[b + 52]
+        inner_f53.v = buf[b + 53]
+        inner_f54.v = buf[b + 54]
+        inner_f55.v = buf[b + 55]
+      }
+    }
+    true
+  }
+  ext.layer_destroy = fn(_id) { () }
+
+  active.set(true)
+  t.frame(ms=16.0)
+  p3d_check(render_count.v == 1, "initial frame renders card layer once")
+  p3d_check((inner_f52.v.to_double() - 10.0).abs() < 0.01 && (inner_f53.v.to_double() - 12.0).abs() < 0.01, "inner top fade must be preserved in local coords (f52=\{inner_f52.v}, f53=\{inner_f53.v})")
+  p3d_check((inner_f54.v.to_double() - 70.0).abs() < 0.01 && (inner_f55.v.to_double() - 12.0).abs() < 0.01, "inner bottom fade must be preserved in local coords (f54=\{inner_f54.v}, f55=\{inner_f55.v})")
+
+  for pos in [189.7, 253.1, 327.384615, 411.9] {
+    oy.set(pos)
+    t.frame(ms=16.0)
+    p3d_check(render_count.v == 1, "inner fades + outer scroll oy=\{pos} must keep cache hit (got \{render_count.v})")
+  }
+  t.dispose()
+}
+
+test "ui: perspective_3d local_origin fallback restores exact screen coordinates for rects, clips, fades, and blur markers" {
+  let run_fallback = fn(with_persp : Bool, supported : Bool) -> Array[(Int, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float)] {
+    let active = signals::signal(false)
+    let render_calls = signals::ref_new(0)
+    let t = Tester::tree(
+      fn(root : view::View) -> Unit {
+        root.fill().ground(rgba(16, 18, 24, 255))
+        root.box(fn(clipper : view::View) -> Unit {
+          clipper.over_xy(10.0, 100.0).width(200.0).height(200.0).clips(true).fades((0.0, 0.0, 0.0, 40.0), smooth=false)
+          clipper.box(fn(card : view::View) -> Unit {
+            card.over_xy(13.5, 17.3).width(120.0).height(80.0).ground(rgba(220, 60, 60, 255))
+            if with_persp {
+              perspective_3d(card, fn() {
+                if active.get() { Perspective3D::of(rotate_y=0.4, perspective=500.0) } else { Perspective3D::of() }
+              })
+            }
+            card.box(fn(child : view::View) -> Unit {
+              child.over_xy(7.25, 12.6153846).width(40.0).height(30.0).ground(rgba(60, 200, 120, 255))
+            })
+            card.box(fn(blurred : view::View) -> Unit {
+              blurred.over_xy(60.0, 10.0).width(40.0).height(30.0).blur_is(3.0).ground(rgba(240, 240, 240, 255))
+            })
+          })
+        })
+      },
+      w=300.0,
+      h=360.0,
+      scale=3.25,
+    )
+    let ext = hostapi::host_ext()
+    ext.layer_supported = fn() { supported }
+    ext.layer_render = fn(_id, _pw, _ph, _sc, _inst, _cnt) {
+      render_calls.v = render_calls.v + 1
+      false
+    }
+    ext.layer_destroy = fn(_id) { () }
+    active.set(true)
+    t.frame(ms=16.0)
+    if with_persp && supported {
+      p3d_check(render_calls.v >= 1, "layer_render=false test must actually invoke layer_render")
+    }
+    let sc = t.scene()
+    let out : Array[(Int, Float, Float, Float, Float, Float, Float, Float, Float, Float, Float)] = []
+    for i in 0..<sc.ninst {
+      let b = i * inst_size
+      let k = (sc.inst[b + 5] + 0.5f).to_int()
+      // Skip root background rect
+      if k == 0 && (sc.inst[b + 2] - 300.0f).abs() < 0.01f {
+        continue
+      }
+      out.push((k, sc.inst[b + 0], sc.inst[b + 1], sc.inst[b + 2], sc.inst[b + 3], sc.inst[b + 16], sc.inst[b + 17], sc.inst[b + 18], sc.inst[b + 19], sc.inst[b + 54], sc.inst[b + 55]))
+    }
+    t.dispose()
+    out
+  }
+  let expected = run_fallback(false, true)
+  let fb_declined = run_fallback(true, true)
+  let fb_unsup = run_fallback(true, false)
+  p3d_check(expected.length() >= 4, "expected card, child, blurred, and blur markers (got \{expected.length()})")
+  for pair in [(fb_declined, "layer_render=false"), (fb_unsup, "layer_supported=false")] {
+    let got = pair.0
+    let tag = pair.1
+    p3d_check(got.length() == expected.length(), "\{tag}: instance count mismatch (\{got.length()} vs \{expected.length()})")
+    for i in 0..<expected.length() {
+      let e = expected[i]
+      let g = got[i]
+      p3d_check(g.0 == e.0, "\{tag}[i=\{i}]: kind mismatch (\{g.0} vs \{e.0})")
+      p3d_check((g.1 - e.1).abs() < 0.001f && (g.2 - e.2).abs() < 0.001f, "\{tag}[i=\{i}]: screen (x,y) mismatch (got (\{g.1}, \{g.2}), want (\{e.1}, \{e.2}))")
+      p3d_check((g.3 - e.3).abs() < 0.001f && (g.4 - e.4).abs() < 0.001f, "\{tag}[i=\{i}]: (w,h) mismatch")
+      if e.0 != 14 && e.0 != 15 {
+        p3d_check((g.5 - e.5).abs() < 0.001f && (g.6 - e.6).abs() < 0.001f && (g.7 - e.7).abs() < 0.001f && (g.8 - e.8).abs() < 0.001f, "\{tag}[i=\{i}]: clip mismatch")
+        p3d_check((g.9 - e.9).abs() < 0.001f && (g.10 - e.10).abs() < 0.001f, "\{tag}[i=\{i}]: fade 54/55 mismatch (got (\{g.9}, \{g.10}), want (\{e.9}, \{e.10}))")
+      }
+    }
+  }
+}
+
+test "ui: nested perspective_3d inside outer fades keeps caching and inner invalidation" {
+  let oy = signals::signal(117.3)
+  let active = signals::signal(false)
+  let inner_hot = signals::signal(false)
+  let renders : Array[Int] = []
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(rgba(16, 18, 24, 255))
+      root.box(fn(scroller : view::View) -> Unit {
+        scroller.over_xy(0.0, 0.0).width(320.0).height(800.0).clips(true).fades((0.0, 0.0, 0.0, 40.0), smooth=true)
+        scroller.box(fn(outer : view::View) -> Unit {
+          outer.over_xy(20.0, 0.0).width(200.0).height(120.0).offset(fn() { (0.0, oy.get()) }).ground(rgba(200, 200, 200, 255))
+          perspective_3d(outer, fn() {
+            if active.get() { Perspective3D::of(rotate_y=0.3, perspective=500.0) } else { Perspective3D::of() }
+          })
+          outer.box(fn(inner : view::View) -> Unit {
+            inner.over_xy(16.0, 12.6153846).width(100.0).height(70.0).ground(rgba(40, 40, 200, 255))
+            perspective_3d(inner, fn() {
+              if active.get() { Perspective3D::of(rotate_x=0.4, perspective=500.0) } else { Perspective3D::of() }
+            })
+            inner.box(fn(dot : view::View) -> Unit {
+              dot.over_xy(8.0, 12.6153846).width(24.0).height(20.0)
+              .ground(fn() { if inner_hot.get() { rgba(40, 220, 100, 255) } else { rgba(255, 255, 255, 255) } })
+            })
+          })
+        })
+      })
+    },
+    w=320.0,
+    h=800.0,
+    scale=3.25,
+  )
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() { true }
+  ext.layer_render = fn(id, _pw, _ph, _sc, _inst, _cnt) {
+    renders.push(id)
+    true
+  }
+  ext.layer_destroy = fn(_id) { () }
+
+  active.set(true)
+  t.frame(ms=16.0)
+  p3d_check(renders.length() == 2, "initial frame renders inner and outer layers (got \{renders.length()})")
+  let inner_id = renders[0]
+  let outer_id = renders[1]
+  p3d_check(inner_id != outer_id, "inner and outer must use distinct layer IDs")
+
+  for pos in [189.7, 253.1, 327.384615, 411.9] {
+    oy.set(pos)
+    t.frame(ms=16.0)
+    p3d_check(renders.length() == 2, "nested perspective_3d moving oy=\{pos} outside fade band must reuse both layers (got \{renders.length()})")
+  }
+
+  inner_hot.set(true)
+  t.frame(ms=16.0)
+  let mut saw_inner = false
+  let mut saw_outer = false
+  for i in 2..<renders.length() {
+    if renders[i] == inner_id { saw_inner = true }
+    if renders[i] == outer_id { saw_outer = true }
+  }
+  p3d_check(saw_inner && saw_outer, "inner content change must re-render both nested layers")
+  t.dispose()
+}
+
+test "ui: perspective_3d local_origin matches legacy shift_layer_inst bit-for-bit at integer device pixels and differs only by subpixel glyph snap at fractional oy" {
+  let capture = fn(host_h : Double, force_legacy : Bool) -> (Int, FixedArray[Float], Int) {
+    let active = signals::signal(false)
+    let got_cnt = signals::ref_new(0)
+    let got_buf = signals::ref_new(FixedArray::make(0, 0.0f))
+    let got_co = signals::ref_new(-1)
+    let t = Tester::tree(
+      fn(root : view::View) -> Unit {
+        root.fill().ground(rgba(16, 18, 24, 255))
+        root.box(fn(host : view::View) -> Unit {
+          host.over_xy(0.0, 0.0).width(320.0).height(host_h).as_col().justify(view::Lies::Middle).align_items(view::Along::Middle)
+          if force_legacy {
+            // Far-offscreen clip_out sets co_top >= 0 so local_origin stays false without touching card/text.
+            host.clip_out(Some((5000.0, 5000.0, 10.0, 10.0, 0.0)))
+          }
+          host.box(fn(card : view::View) -> Unit {
+            card.width(240.0).height(44.0).radius(8.0).ground(rgba(40, 46, 60, 255))
+            perspective_3d(card, fn() {
+              if active.get() { Perspective3D::of(rotate_x=0.22, perspective=600.0) } else { Perspective3D::of() }
+            })
+            card.box(fn(dot : view::View) -> Unit {
+              dot.over_xy(8.0, 12.0).width(20.0).height(16.0).ground(rgba(230, 120, 60, 255))
+            })
+            card.box(fn(lbl : view::View) -> Unit {
+              lbl.over_xy(36.0, 12.0).width(180.0).height(18.0).words("Row 12:30", look=view::WordsLook::of(14.0, line=18.0))
+            })
+          })
+        })
+      },
+      w=320.0,
+      h=400.0,
+      scale=3.25,
+    )
+    let ext = hostapi::host_ext()
+    ext.layer_supported = fn() { true }
+    ext.layer_render = fn(_id, _pw, _ph, _sc, buf, cnt) {
+      got_co.v = clip_out_top()
+      got_cnt.v = cnt
+      let copy = FixedArray::make(cnt * inst_size, 0.0f)
+      for i in 0..<(cnt * inst_size) {
+        copy[i] = buf[i]
+      }
+      got_buf.v = copy
+      true
+    }
+    ext.layer_destroy = fn(_id) { () }
+    active.set(true)
+    t.frame(ms=16.0)
+    t.dispose()
+    (got_cnt.v, got_buf.v, got_co.v)
+  }
+
+  // 1) Integer device pixels at 3.25x: host_h=324.0 centers card at y = (324 - 44)/2 = 140.0 (455px), x = 40.0 (130px).
+  let (c_int_local, b_int_local, co_il) = capture(324.0, false)
+  let (c_int_legacy, b_int_legacy, co_ig) = capture(324.0, true)
+  p3d_check(co_il < 0 && co_ig >= 0, "expected local co<0 and legacy co>=0 (got il=\{co_il}, ig=\{co_ig})")
+  p3d_check(c_int_local >= 4 && c_int_local == c_int_legacy, "integer px instance count mismatch (\{c_int_local} vs \{c_int_legacy})")
+  let mut saw_glyph = false
+  for i in 0..<c_int_local {
+    let base = i * inst_size
+    let kind = (b_int_local[base + 5] + 0.5f).to_int()
+    if kind == 1 {
+      saw_glyph = true
+      // At integer device pixels, legacy `(oy + local).to_float() - oy.to_float()` matches local within f32 roundtrip (<= 1 ULP at y~155 = 1.53e-5).
+      let dx = (b_int_legacy[base + 0] - b_int_local[base + 0]).to_double().abs()
+      let dy = (b_int_legacy[base + 1] - b_int_local[base + 1]).to_double().abs()
+      p3d_check(dx <= 2.0e-5, "integer px glyph x delta beyond f32 roundtrip at inst=\{i}: dx=\{dx}")
+      p3d_check(dy <= 2.0e-5, "integer px glyph y delta beyond f32 roundtrip at inst=\{i}: dy=\{dy}")
+      for s in 2..<inst_size {
+        p3d_check(
+          b_int_local[base + s].to_bits() == b_int_legacy[base + s].to_bits(),
+          "integer px glyph slot mismatch at inst=\{i} slot=\{s}: local=\{b_int_local[base + s]} legacy=\{b_int_legacy[base + s]}",
+        )
+      }
+    } else {
+      for s in 0..<inst_size {
+        p3d_check(
+          b_int_local[base + s].to_bits() == b_int_legacy[base + s].to_bits(),
+          "integer px mismatch at inst=\{i} slot=\{s}: local=\{b_int_local[base + s]} legacy=\{b_int_legacy[base + s]}",
+        )
+      }
+    }
+  }
+  p3d_check(saw_glyph, "test must render text glyphs (kind=1)")
+
+  // 2) Fractional device pixels at 3.25x: host_h=325.0 centers card at y = uy = (325 - 44)/2 = 140.5 (456.625px, frac = -0.375px).
+  let (c_frac_local, b_frac_local, co_fl) = capture(325.0, false)
+  let (c_frac_legacy, b_frac_legacy, co_fg) = capture(325.0, true)
+  p3d_check(co_fl < 0 && co_fg >= 0, "expected frac local co<0 and legacy co>=0 (got fl=\{co_fl}, fg=\{co_fg})")
+  p3d_check(c_frac_local == c_int_local && c_frac_legacy == c_int_local, "fractional px instance count mismatch")
+  // Local-origin capture is strictly translation-invariant (bit-exact with integer y=140.0).
+  for k in 0..<(c_frac_local * inst_size) {
+    p3d_check(
+      b_frac_local[k].to_bits() == b_int_local[k].to_bits(),
+      "local_origin must stay bit-exact across fractional oy at idx=\{k}",
+    )
+  }
+  // Legacy shift_layer_inst matches rects/clips/UVs/colors and differs only in glyph vertical pixel-snap (<= 1.0 device px).
+  let max_snap_pt = 1.0 / 3.25 + 0.001
+  let mut max_glyph_dy = 0.0
+  for i in 0..<c_frac_local {
+    let base = i * inst_size
+    let kind = (b_frac_local[base + 5] + 0.5f).to_int()
+    if kind == 1 {
+      let dx = (b_frac_legacy[base + 0] - b_frac_local[base + 0]).to_double().abs()
+      let dy = (b_frac_legacy[base + 1] - b_frac_local[base + 1]).to_double().abs()
+      p3d_check(dx < 1.0e-4, "glyph x must match at fractional oy (dx=\{dx})")
+      p3d_check(dy <= max_snap_pt, "glyph y delta must stay within 1 device pixel snap (dy=\{dy}, max=\{max_snap_pt})")
+      if dy > max_glyph_dy {
+        max_glyph_dy = dy
+      }
+      for s in 2..<inst_size {
+        p3d_check(
+          b_frac_legacy[base + s].to_bits() == b_frac_local[base + s].to_bits(),
+          "glyph non-position slot mismatch at inst=\{i} slot=\{s}: local=\{b_frac_local[base + s]} legacy=\{b_frac_legacy[base + s]}",
+        )
+      }
+    } else {
+      for s in 0..<inst_size {
+        let diff = (b_frac_legacy[base + s] - b_frac_local[base + s]).to_double().abs()
+        p3d_check(diff < 1.0e-3, "rect slot mismatch at inst=\{i} slot=\{s}: local=\{b_frac_local[base + s]} legacy=\{b_frac_legacy[base + s]}")
+      }
+    }
+  }
+  p3d_check(max_glyph_dy > 0.05, "expected measurable subpixel glyph snap delta at frac=-0.375px (got \{max_glyph_dy})")
+}
+
+test "ui: perspective_3d inside scrolled list_now keeps cache hits across 1024pt list_anchor crossing and matches fallback screen coords" {
+  let keys = collections::arr_makei(30, fn(i) { i })
+  let scroll = view::Scroll::list()
+  let active = signals::signal(false)
+  let hot = signals::signal(false)
+  let render_count = signals::ref_new(0)
+  let seen_ay : Array[Double] = []
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(panel : view::View) -> Unit {
+        panel.width(320.0).height(800.0).shrink(0.0).clips(true)
+        panel.scrolls_reused(
+          scroll,
+          fn() { keys },
+          fn(row : view::View, key : () -> Int) -> Unit {
+            row.width(320.0).height(80.0).shrink(0.0).ground(rgba(20, 24, 30, 255))
+            row.show(fn() { key() == 10 }, fn(slot : view::View) -> Unit {
+              slot.box(fn(card : view::View) -> Unit {
+                card.over_xy(16.0, 12.0).width(240.0).height(56.0).ground(rgba(220, 80, 60, 255))
+                perspective_3d(card, fn() {
+                  if active.get() { Perspective3D::of(rotate_x=0.2, perspective=600.0) } else { Perspective3D::of() }
+                })
+                card.box(fn(dot : view::View) -> Unit {
+                  dot.over_xy(10.0, 12.6153846).width(24.0).height(20.0).ground(view::Live::By(fn() {
+                    if hot.get() { rgba(90, 230, 130, 255) } else { rgba(80, 220, 120, 255) }
+                  }))
+                })
+              })
+            })
+          },
+          est=80.0,
+          at_once=true,
+        )
+      })
+    },
+    w=320.0,
+    h=800.0,
+    scale=3.25,
+  )
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() { true }
+  ext.layer_render = fn(_id, _pw, _ph, _sc, _buf, _cnt) {
+    render_count.v = render_count.v + 1
+    match list_riding.v {
+      Some(l) => seen_ay.push(l.ay)
+      Option::None => seen_ay.push(-99999.0)
+    }
+    true
+  }
+  ext.layer_destroy = fn(_id) { () }
+
+  // Row 10 sits at y=800; scroll 200 -> 420.5 -> 600 -> 673.3 crosses list_anchor 0 -> -1024 inside list_now.
+  scroll.put(200.0)
+  active.set(true)
+  t.frame(ms=16.0)
+  p3d_check(render_count.v == 1, "initial scrolled list frame must render row 10 once (got \{render_count.v})")
+  p3d_check(seen_ay.length() == 1 && seen_ay[0] == 0.0, "expected list_now active with l.ay=0.0 at scroll=200 (len=\{seen_ay.length()}, ay0=\{if seen_ay.length() > 0 { seen_ay[0] } else { -1.0 }})")
+  for off in [420.5, 600.0, 673.3] {
+    scroll.put(off)
+    t.frame(ms=16.0)
+    p3d_check(render_count.v == 1, "scrolling list_now to \{off} (crossing 512pt anchor) must hit layer cache (got \{render_count.v})")
+  }
+  // Force a redraw at scroll=600.0 to confirm list_now is active with quantized anchor l.ay=-1024.0.
+  scroll.put(600.0)
+  hot.set(true)
+  t.frame(ms=16.0)
+  p3d_check(render_count.v == 2, "expected content change inside list_now to re-render once (got \{render_count.v})")
+  p3d_check(seen_ay.length() == 2 && seen_ay[1] == -1024.0, "expected list_now active with l.ay=-1024.0 at scroll=600 (len=\{seen_ay.length()}, ay1=\{if seen_ay.length() > 1 { seen_ay[1] } else { -1.0 }})")
+  t.dispose()
+
+  let find_dot_and_card = fn(with_persp : Bool, supported : Bool) -> ((Float, Float), (Float, Float)) {
+    let sc_obj = view::Scroll::list()
+    let act = signals::signal(false)
+    let ts = Tester::tree(
+      fn(root : view::View) -> Unit {
+        root.box(fn(panel : view::View) -> Unit {
+          panel.width(320.0).height(800.0).shrink(0.0).clips(true)
+          panel.scrolls_reused(
+            sc_obj,
+            fn() { keys },
+            fn(row : view::View, key : () -> Int) -> Unit {
+              row.width(320.0).height(80.0).shrink(0.0).ground(rgba(20, 24, 30, 255))
+              row.show(fn() { key() == 10 }, fn(slot : view::View) -> Unit {
+                slot.box(fn(card : view::View) -> Unit {
+                  card.over_xy(16.0, 12.0).width(240.0).height(56.0).ground(rgba(220, 80, 60, 255))
+                  if with_persp {
+                    perspective_3d(card, fn() {
+                      if act.get() { Perspective3D::of(rotate_x=0.2, perspective=600.0) } else { Perspective3D::of() }
+                    })
+                  }
+                  card.box(fn(dot : view::View) -> Unit {
+                    dot.over_xy(10.0, 12.6153846).width(24.0).height(20.0).ground(rgba(80, 220, 120, 255))
+                  })
+                })
+              })
+            },
+            est=80.0,
+            at_once=true,
+          )
+        })
+      },
+      w=320.0,
+      h=800.0,
+      scale=3.25,
+    )
+    let ex = hostapi::host_ext()
+    ex.layer_supported = fn() { supported }
+    ex.layer_render = fn(_id, _pw, _ph, _sc, _buf, _cnt) { false }
+    ex.layer_destroy = fn(_id) { () }
+    sc_obj.put(600.0)
+    act.set(true)
+    ts.frame(ms=16.0)
+    let sc = ts.scene()
+    let mut card_xy = (-999.0f, -999.0f)
+    let mut dot_xy = (-999.0f, -999.0f)
+    for i in 0..<sc.ninst {
+      let b = i * inst_size
+      if (sc.inst[b + 5] + 0.5f).to_int() == 0 {
+        if (sc.inst[b + 2] - 240.0f).abs() < 0.01f && (sc.inst[b + 3] - 56.0f).abs() < 0.01f {
+          card_xy = (sc.inst[b + 0], sc.inst[b + 1])
+        } else if (sc.inst[b + 2] - 24.0f).abs() < 0.01f && (sc.inst[b + 3] - 20.0f).abs() < 0.01f {
+          dot_xy = (sc.inst[b + 0], sc.inst[b + 1])
+        }
+      }
+    }
+    ts.dispose()
+    (card_xy, dot_xy)
+  }
+
+  let (want_card, want_dot) = find_dot_and_card(false, true)
+  p3d_check(want_card.0 > 0.0f && want_dot.0 > 0.0f, "expected card and dot rects in scrolled list baseline")
+  let (fb1_card, fb1_dot) = find_dot_and_card(true, true)
+  let (fb2_card, fb2_dot) = find_dot_and_card(true, false)
+  p3d_check((fb1_card.0 - want_card.0).abs() < 0.001f && (fb1_card.1 - want_card.1).abs() < 0.001f, "list_now layer_render=false card mismatch")
+  p3d_check((fb1_dot.0 - want_dot.0).abs() < 0.001f && (fb1_dot.1 - want_dot.1).abs() < 0.001f, "list_now layer_render=false dot mismatch")
+  p3d_check((fb2_card.0 - want_card.0).abs() < 0.001f && (fb2_card.1 - want_card.1).abs() < 0.001f, "list_now layer_supported=false card mismatch")
+  p3d_check((fb2_dot.0 - want_dot.0).abs() < 0.001f && (fb2_dot.1 - want_dot.1).abs() < 0.001f, "list_now layer_supported=false dot mismatch")
+}
+
+test "ui: prune_layer_noop_fades preserves fades on rotated instances" {
+  // Rotated instances evaluate fades in pre-rotation coordinates, so slot32 != 0 must never be pruned.
+  for screen_flag in [0.0f, 1.0f] {
+    for ramp_sign in [1.0f, -1.0f] {
+      let buf = FixedArray::make(inst_size, 0.0f)
+      buf[5] = 0.0f
+      buf[32] = 0.7f
+      buf[35] = screen_flag
+      buf[52] = -20.0f
+      buf[53] = 10.0f * ramp_sign
+      buf[54] = 100.0f
+      buf[55] = 10.0f * ramp_sign
+      buf[56] = -20.0f
+      buf[57] = 10.0f * ramp_sign
+      buf[58] = 220.0f
+      buf[59] = 10.0f * ramp_sign
+      prune_layer_noop_fades(buf, 0, 200.0, 80.0)
+      p3d_check(buf[52] == -20.0f && buf[53] == 10.0f * ramp_sign, "rotated top fade pruned (screen=\{screen_flag}, ramp=\{ramp_sign})")
+      p3d_check(buf[54] == 100.0f && buf[55] == 10.0f * ramp_sign, "rotated bottom fade pruned (screen=\{screen_flag}, ramp=\{ramp_sign})")
+      p3d_check(buf[56] == -20.0f && buf[57] == 10.0f * ramp_sign, "rotated left fade pruned (screen=\{screen_flag}, ramp=\{ramp_sign})")
+      p3d_check(buf[58] == 220.0f && buf[59] == 10.0f * ramp_sign, "rotated right fade pruned (screen=\{screen_flag}, ramp=\{ramp_sign})")
+    }
+  }
+  // Unrotated control with identical out-of-bounds fade bands must still be pruned.
+  let ctrl = FixedArray::make(inst_size, 0.0f)
+  ctrl[5] = 0.0f
+  ctrl[32] = 0.0f
+  ctrl[52] = -20.0f
+  ctrl[53] = 10.0f
+  ctrl[54] = 100.0f
+  ctrl[55] = -10.0f
+  ctrl[56] = -20.0f
+  ctrl[57] = 10.0f
+  ctrl[58] = 220.0f
+  ctrl[59] = -10.0f
+  prune_layer_noop_fades(ctrl, 0, 200.0, 80.0)
+  for slot in 52..<60 {
+    p3d_check(ctrl[slot] == 0.0f, "unrotated out-of-bounds fade slot \{slot} should be pruned (got \{ctrl[slot]})")
+  }
+  // End-to-end check: inner-clipped rotated child inside perspective_3d under outer fades keeps its fade slot.
+  let active = signals::signal(false)
+  let saw_rotated_fade = signals::ref_new(false)
+  let saw_unrotated_pruned = signals::ref_new(false)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(outer : view::View) -> Unit {
+        outer.width(300.0).height(400.0).clips(true).fades((0.0, 0.0, 0.0, 40.0), smooth=true)
+        outer.box(fn(card : view::View) -> Unit {
+          card.over_xy(40.0, 120.0).width(200.0).height(60.0).ground(rgba(40, 40, 50, 255))
+          perspective_3d(card, fn() {
+            if active.get() { Perspective3D::of(rotate_x=0.2, perspective=600.0) } else { Perspective3D::of() }
+          })
+          card.box(fn(clip_child : view::View) -> Unit {
+            clip_child.over_xy(80.0, 10.0).width(40.0).height(40.0).clips(true)
+            clip_child.box(fn(bar : view::View) -> Unit {
+              bar.over_xy(0.0, 0.0).width(40.0).height(20.0).ground(rgba(220, 90, 60, 255)).turn(1.57)
+            })
+          })
+        })
+      })
+    },
+    w=300.0,
+    h=400.0,
+    scale=2.0,
+  )
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() { true }
+  ext.layer_render = fn(_id, _pw, _ph, _sc, buf, cnt) {
+    for i in 0..<cnt {
+      let b = i * inst_size
+      if (buf[b + 5] + 0.5f).to_int() == 0 {
+        if buf[b + 32] != 0.0f && buf[b + 55] != 0.0f {
+          saw_rotated_fade.v = true
+        } else if buf[b + 32] == 0.0f && buf[b + 54] == 0.0f && buf[b + 55] == 0.0f {
+          saw_unrotated_pruned.v = true
+        }
+      }
+    }
+    true
+  }
+  ext.layer_destroy = fn(_id) { () }
+  active.set(true)
+  t.frame(ms=16.0)
+  p3d_check(saw_rotated_fade.v, "end-to-end rotated child inside perspective_3d must preserve outer fade slot")
+  p3d_check(saw_unrotated_pruned.v, "end-to-end unrotated sibling inside perspective_3d must still prune outer fade slot")
+  t.dispose()
+}
+
+test "ui: perspective_3d keeps screen coords for same-node nav_clip/nav_veil and descendant nav_clips_now" {
+  // Case A: same-node nav_clip on non-zero-origin perspective_3d card.
+  let active_a = signals::signal(false)
+  let card_id_a = signals::ref_new(view::NodeId::{ at: -1, gen: 0 })
+  let cap_a_l = signals::ref_new(-999.0f)
+  let cap_a_r = signals::ref_new(-999.0f)
+  let ta = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(card : view::View) -> Unit {
+        card.over_xy(40.0, 120.0).width(200.0).height(60.0).ground(rgba(30, 34, 42, 255))
+        card_id_a.v = card.id()
+        perspective_3d(card, fn() {
+          if active_a.get() { Perspective3D::of(rotate_x=0.2, perspective=600.0) } else { Perspective3D::of() }
+        })
+        card.box(fn(dot : view::View) -> Unit {
+          dot.over_xy(0.0, 10.0).width(180.0).height(30.0).ground(rgba(80, 220, 120, 255))
+        })
+      })
+    },
+    w=300.0,
+    h=300.0,
+    scale=2.0,
+  )
+  let ext_a = hostapi::host_ext()
+  ext_a.layer_supported = fn() { true }
+  ext_a.layer_render = fn(_id, _pw, _ph, _sc, buf, cnt) {
+    for i in 0..<cnt {
+      let b = i * inst_size
+      if (buf[b + 5] + 0.5f).to_int() == 0 && (buf[b + 2] - 180.0f).abs() < 0.01f {
+        cap_a_l.v = buf[b + 16]
+        cap_a_r.v = buf[b + 18]
+      }
+    }
+    true
+  }
+  ext_a.layer_destroy = fn(_id) { () }
+  ta.frame(ms=16.0)
+  // Screen card is [40, 240]; cut_l = x + 50 = 90, cut_r = 240 -> local [50, 200].
+  nav_clips.put(card_id_a.v, fn(x, w, _now) { Some((x + 50.0, x + w, false)) })
+  active_a.set(true)
+  ta.frame(ms=16.0)
+  p3d_check((cap_a_l.v - 50.0f).abs() < 0.01f && (cap_a_r.v - 200.0f).abs() < 0.01f, "same-node nav_clip local clip mismatch: (\{cap_a_l.v}, \{cap_a_r.v})")
+  p3d_check(nav_clips_now.length() == 1 && (nav_clips_now[0].1 - 90.0).abs() < 0.01 && nav_clips_now[0].2 > 1.0e8, "same-node nav_clips_now must keep screen coords (len=\{nav_clips_now.length()})")
+  nav_clips.remove(card_id_a.v)
+  ta.dispose()
+
+  // Case B: same-node nav_veil on non-zero-origin perspective_3d card.
+  let active_b = signals::signal(false)
+  let card_id_b = signals::ref_new(view::NodeId::{ at: -1, gen: 0 })
+  let veil_xy = signals::ref_new((-999.0f, -999.0f))
+  let tb = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(card : view::View) -> Unit {
+        card.over_xy(40.0, 120.0).width(200.0).height(60.0).ground(rgba(30, 34, 42, 255))
+        card_id_b.v = card.id()
+        perspective_3d(card, fn() {
+          if active_b.get() { Perspective3D::of(rotate_x=0.2, perspective=600.0) } else { Perspective3D::of() }
+        })
+      })
+    },
+    w=300.0,
+    h=300.0,
+    scale=2.0,
+  )
+  let ext_b = hostapi::host_ext()
+  ext_b.layer_supported = fn() { true }
+  ext_b.layer_render = fn(_id, _pw, _ph, _sc, buf, cnt) {
+    for i in 0..<cnt {
+      let b = i * inst_size
+      // The veil is drawn after the card ground with matching 200x60 size and alpha 0x80/255.
+      if (buf[b + 5] + 0.5f).to_int() == 0 && (buf[b + 2] - 200.0f).abs() < 0.01f && (buf[b + 3] - 60.0f).abs() < 0.01f && (buf[b + 11] - 0.5f).abs() < 0.02f {
+        veil_xy.v = (buf[b + 0], buf[b + 1])
+      }
+    }
+    true
+  }
+  ext_b.layer_destroy = fn(_id) { () }
+  tb.frame(ms=16.0)
+  nav_veils.put(card_id_b.v, fn(vx, vy, vw, vh, _now) { Some((vx, vy, vw, vh, 0x00000080L)) })
+  active_b.set(true)
+  tb.frame(ms=16.0)
+  p3d_check((veil_xy.v.0 - 0.0f).abs() < 0.01f && (veil_xy.v.1 - 0.0f).abs() < 0.01f, "same-node nav_veil must land at local (0, 0), got (\{veil_xy.v.0}, \{veil_xy.v.1})")
+  nav_veils.remove(card_id_b.v)
+  tb.dispose()
+
+  // Case C: descendant nav_clip inside local_origin perspective_3d keeps local GPU clip and screen nav_clips_now.
+  let active_c = signals::signal(false)
+  let inner_id_c = signals::ref_new(view::NodeId::{ at: -1, gen: 0 })
+  let cap_c_l = signals::ref_new(-999.0f)
+  let cap_c_r = signals::ref_new(-999.0f)
+  let tc = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(card : view::View) -> Unit {
+        card.over_xy(40.0, 120.0).width(200.0).height(60.0).ground(rgba(30, 34, 42, 255))
+        perspective_3d(card, fn() {
+          if active_c.get() { Perspective3D::of(rotate_x=0.2, perspective=600.0) } else { Perspective3D::of() }
+        })
+        card.box(fn(inner : view::View) -> Unit {
+          inner.over_xy(20.0, 10.0).width(120.0).height(40.0)
+          inner_id_c.v = inner.id()
+          inner.box(fn(bar : view::View) -> Unit {
+            bar.over_xy(0.0, 0.0).width(120.0).height(20.0).ground(rgba(90, 200, 240, 255))
+          })
+        })
+      })
+    },
+    w=300.0,
+    h=300.0,
+    scale=2.0,
+  )
+  let ext_c = hostapi::host_ext()
+  ext_c.layer_supported = fn() { true }
+  ext_c.layer_render = fn(_id, _pw, _ph, _sc, buf, cnt) {
+    for i in 0..<cnt {
+      let b = i * inst_size
+      if (buf[b + 5] + 0.5f).to_int() == 0 && (buf[b + 2] - 120.0f).abs() < 0.01f && (buf[b + 3] - 20.0f).abs() < 0.01f {
+        cap_c_l.v = buf[b + 16]
+        cap_c_r.v = buf[b + 18]
+      }
+    }
+    true
+  }
+  ext_c.layer_destroy = fn(_id) { () }
+  tc.frame(ms=16.0)
+  // Descendant screen x = 60, w = 120 -> screen cut_l = 90, cut_r = 180 -> local [50, 140].
+  nav_clips.put(inner_id_c.v, fn(x, w, _now) { Some((x + 30.0, x + w, false)) })
+  active_c.set(true)
+  tc.frame(ms=16.0)
+  p3d_check((cap_c_l.v - 50.0f).abs() < 0.01f && (cap_c_r.v - 140.0f).abs() < 0.01f, "descendant nav_clip local GPU clip mismatch: (\{cap_c_l.v}, \{cap_c_r.v})")
+  p3d_check(nav_clips_now.length() == 1 && (nav_clips_now[0].1 - 90.0).abs() < 0.01 && nav_clips_now[0].2 > 1.0e8, "descendant nav_clips_now must keep screen cut_l=90.0 (got len=\{nav_clips_now.length()}, cut_l=\{if !nav_clips_now.is_empty() { nav_clips_now[0].1 } else { -1.0 }})")
+  nav_clips.remove(inner_id_c.v)
+  tc.dispose()
+}
+
+test "ui: perspective_3d disables local_origin with descendant particle flights" {
+  let run_particle = fn(with_persp : Bool, layer_ok : Bool) -> (Int, Double, Double, Double, Double) {
+    let active = signals::signal(false)
+    let shown = signals::signal(false)
+    let flight = view::Flight::{ way: fn(_) { (600.0, fn(ms) { dmin(1.0, ms / 600.0) }) } }
+    let cap_n = signals::ref_new(0)
+    let min_x = signals::ref_new(1.0e9)
+    let min_y = signals::ref_new(1.0e9)
+    let max_x = signals::ref_new(-1.0e9)
+    let max_y = signals::ref_new(-1.0e9)
+    let t = Tester::tree(
+      fn(root : view::View) -> Unit {
+        root.box(fn(card : view::View) -> Unit {
+          card.over_xy(40.0, 120.0).width(200.0).height(120.0).ground(rgba(20, 24, 30, 255))
+          if with_persp {
+            perspective_3d(card, fn() {
+              if active.get() { Perspective3D::of(rotate_x=0.2, perspective=600.0) } else { Perspective3D::of() }
+            })
+          }
+          card.show(fn() { shown.get() }, fn(slot : view::View) -> Unit {
+            slot.box(fn(b : view::View) -> Unit {
+              b.over_xy(10.0, 20.0).width(40.0).height(24.0).ground(rgba(240, 120, 40, 255))
+              b.flies_in(flight, fn(to) { Some((to.0, to.1 + 18.0, to.2, to.3)) }, lead=true, particle=true)
+            })
+          })
+        })
+      },
+      w=320.0,
+      h=400.0,
+      scale=2.0,
+    )
+    let ext = hostapi::host_ext()
+    ext.layer_supported = fn() { true }
+    ext.layer_render = fn(_id, _pw, _ph, _sc, buf, cnt) {
+      if layer_ok {
+        let mut n = 0
+        let mut lx0 = 1.0e9
+        let mut ly0 = 1.0e9
+        let mut lx1 = -1.0e9
+        let mut ly1 = -1.0e9
+        for i in 0..<cnt {
+          let b = i * inst_size
+          if (buf[b + 5] + 0.5f).to_int() == 0 && !(buf[b + 2] > 199.0f && buf[b + 3] > 119.0f) {
+            n += 1
+            lx0 = dmin(lx0, buf[b + 0].to_double())
+            ly0 = dmin(ly0, buf[b + 1].to_double())
+            lx1 = dmax(lx1, buf[b + 0].to_double() + buf[b + 2].to_double())
+            ly1 = dmax(ly1, buf[b + 1].to_double() + buf[b + 3].to_double())
+          }
+        }
+        if n > 0 {
+          cap_n.v = n
+          min_x.v = lx0
+          min_y.v = ly0
+          max_x.v = lx1
+          max_y.v = ly1
+        }
+      }
+      layer_ok
+    }
+    ext.layer_destroy = fn(_id) { () }
+    t.frame(ms=16.0)
+    shown.set(true)
+    active.set(true)
+    t.frame(ms=16.0)
+    t.frame(ms=64.0)
+    if !with_persp || !layer_ok {
+      let sc = t.scene()
+      let mut n = 0
+      let mut sx0 = 1.0e9
+      let mut sy0 = 1.0e9
+      let mut sx1 = -1.0e9
+      let mut sy1 = -1.0e9
+      for i in 0..<sc.ninst {
+        let b = i * inst_size
+        if (sc.inst[b + 5] + 0.5f).to_int() == 0 && !(sc.inst[b + 2] > 199.0f && sc.inst[b + 3] > 119.0f) {
+          n += 1
+          sx0 = dmin(sx0, sc.inst[b + 0].to_double())
+          sy0 = dmin(sy0, sc.inst[b + 1].to_double())
+          sx1 = dmax(sx1, sc.inst[b + 0].to_double() + sc.inst[b + 2].to_double())
+          sy1 = dmax(sy1, sc.inst[b + 1].to_double() + sc.inst[b + 3].to_double())
+        }
+      }
+      cap_n.v = n
+      min_x.v = sx0
+      min_y.v = sy0
+      max_x.v = sx1
+      max_y.v = sy1
+    }
+    t.dispose()
+    (cap_n.v, min_x.v, min_y.v, max_x.v, max_y.v)
+  }
+
+  let (bn, bx0, by0, bx1, by1) = run_particle(false, true)
+  p3d_check(bn > 0, "expected baseline particle instances (got \{bn})")
+  let (ln, lx0, ly0, lx1, ly1) = run_particle(true, true)
+  p3d_check(ln == bn, "expected captured particle count \{bn} (got \{ln})")
+  p3d_check((lx0 - (bx0 - 40.0)).abs() < 0.05 && (ly0 - (by0 - 120.0)).abs() < 0.05 && (lx1 - (bx1 - 40.0)).abs() < 0.05 && (ly1 - (by1 - 120.0)).abs() < 0.05, "particle capture double-shifted: got [\{lx0},\{ly0},\{lx1},\{ly1}], expected [\{bx0 - 40.0},\{by0 - 120.0},\{bx1 - 40.0},\{by1 - 120.0}]")
+  let (fn_, fx0, fy0, fx1, fy1) = run_particle(true, false)
+  p3d_check(fn_ == bn && (fx0 - bx0).abs() < 0.05 && (fy0 - by0).abs() < 0.05 && (fx1 - bx1).abs() < 0.05 && (fy1 - by1).abs() < 0.05, "particle fallback mismatch: got [\{fx0},\{fy0},\{fx1},\{fy1}], expected [\{bx0},\{by0},\{bx1},\{by1}]")
+}
+
+test "ui: perspective_3d zero-size early exit restores local_origin coords and outer_clip" {
+  // Part A: end-to-end zero-size unclipped perspective_3d child under outer clip.
+  let active = signals::signal(false)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(clip_box : view::View) -> Unit {
+        clip_box.over_xy(20.0, 30.0).width(220.0).height(200.0).clips(true)
+        clip_box.box(fn(card : view::View) -> Unit {
+          card.over_xy(20.0, 90.0).width(0.0).height(0.0)
+          perspective_3d(card, fn() {
+            if active.get() { Perspective3D::of(rotate_x=0.2, perspective=600.0) } else { Perspective3D::of() }
+          })
+          card.box(fn(dot : view::View) -> Unit {
+            dot.over_xy(10.0, 15.0).width(24.0).height(20.0).ground(rgba(80, 220, 120, 255))
+          })
+        })
+      })
+    },
+    w=300.0,
+    h=300.0,
+    scale=2.0,
+  )
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() { true }
+  ext.layer_render = fn(_id, _pw, _ph, _sc, _buf, _cnt) { true }
+  ext.layer_destroy = fn(_id) { () }
+  active.set(true)
+  t.frame(ms=16.0)
+  let sc = t.scene()
+  let mut found = false
+  for i in 0..<sc.ninst {
+    let b = i * inst_size
+    if (sc.inst[b + 5] + 0.5f).to_int() == 0 && (sc.inst[b + 2] - 24.0f).abs() < 0.01f && (sc.inst[b + 3] - 20.0f).abs() < 0.01f {
+      found = true
+      p3d_check((sc.inst[b + 0] - 50.0f).abs() < 0.01f && (sc.inst[b + 1] - 135.0f).abs() < 0.01f, "zero-size perspective_3d child screen pos mismatch: (\{sc.inst[b + 0]}, \{sc.inst[b + 1]})")
+      p3d_check((sc.inst[b + 16] - 20.0f).abs() < 0.01f && (sc.inst[b + 17] - 30.0f).abs() < 0.01f && (sc.inst[b + 18] - 240.0f).abs() < 0.01f && (sc.inst[b + 19] - 230.0f).abs() < 0.01f, "zero-size perspective_3d child outer_clip not restored: (\{sc.inst[b + 16]}, \{sc.inst[b + 17]}, \{sc.inst[b + 18]}, \{sc.inst[b + 19]})")
+    }
+  }
+  p3d_check(found, "expected zero-size perspective_3d child rect")
+  t.dispose()
+
+  // Part B: direct perspective_apply zero-size early exit with local_origin=true.
+  let c = Ctx::new()
+  c.emit_rect(10.0, 15.0, 24.0, 20.0, 0.0, 0x50DC78FFL, 0.0, 0L, 1.0)
+  let b0 = 0
+  c.inst[b0 + 16] = -1.0e9f
+  c.inst[b0 + 17] = -1.0e9f
+  c.inst[b0 + 18] = 1.0e9f
+  c.inst[b0 + 19] = 1.0e9f
+  let outer_clip = FixedArray::make(clip_n, 0.0)
+  outer_clip[0] = 20.0
+  outer_clip[1] = 30.0
+  outer_clip[2] = 240.0
+  outer_clip[3] = 230.0
+  let at = PerspectiveAt::{
+    id: view::NodeId::{ at: -1, gen: 0 },
+    state: PerspectiveNodeState::new(0, false),
+    is_effect: false,
+    local_origin: true,
+    k0: 0,
+    x: 40.0,
+    y: 120.0,
+    w: 0.0,
+    h: 0.0,
+    lx: 40.0,
+    ly: 120.0,
+    lw: 0.0,
+    lh: 0.0,
+    phys_w: 0,
+    phys_h: 0,
+    a: 1.0,
+    node_radius: 0.0,
+    node_corners: Option::None,
+    outer_clip,
+    outer_clip_out: Option::None,
+  }
+  push_unclipped()
+  c.perspective_apply(at, c.ninst, outer_sats=[])
+  p3d_check((c.inst[b0 + 0] - 50.0f).abs() < 0.01f && (c.inst[b0 + 1] - 135.0f).abs() < 0.01f, "perspective_apply zero-size early exit did not restore local coords: (\{c.inst[b0 + 0]}, \{c.inst[b0 + 1]})")
+  p3d_check((c.inst[b0 + 16] - 20.0f).abs() < 0.01f && (c.inst[b0 + 17] - 30.0f).abs() < 0.01f && (c.inst[b0 + 18] - 240.0f).abs() < 0.01f && (c.inst[b0 + 19] - 230.0f).abs() < 0.01f, "perspective_apply zero-size early exit did not restore outer_clip: (\{c.inst[b0 + 16]}, \{c.inst[b0 + 17]}, \{c.inst[b0 + 18]}, \{c.inst[b0 + 19]})")
+}
+
+test "ui: perspective_3d disables local_origin only when old descendant is inside subtree" {
+  // Case 1: non-zero-origin perspective_3d card containing ui::old child at offset (10, 15).
+  let run_old_child = fn(with_persp : Bool, layer_ok : Bool) -> (Float, Float) {
+    let active = signals::signal(false)
+    let found_xy = signals::ref_new((-999.0f, -999.0f))
+    let t = Tester::tree(
+      fn(root : view::View) -> Unit {
+        root.box(fn(card : view::View) -> Unit {
+          card.over_xy(40.0, 120.0).width(200.0).height(60.0).ground(rgba(20, 24, 30, 255))
+          if with_persp {
+            perspective_3d(card, fn() {
+              if active.get() { Perspective3D::of(rotate_x=0.2, perspective=600.0) } else { Perspective3D::of() }
+            })
+          }
+          card.box(fn(wrap : view::View) -> Unit {
+            let _ = old(wrap, fn(c : Ctx) {
+              let _ = c.box(w=Size::Px(24.0), h=Size::Px(20.0), bg=rgba(80, 220, 120, 255), fn() { () })
+            })
+            .over_xy(10.0, 15.0)
+            .width(24.0)
+            .height(20.0)
+          })
+        })
+      },
+      w=300.0,
+      h=300.0,
+      scale=2.0,
+    )
+    let ext = hostapi::host_ext()
+    ext.layer_supported = fn() { true }
+    ext.layer_render = fn(_id, _pw, _ph, _sc, buf, cnt) {
+      if layer_ok {
+        for i in 0..<cnt {
+          let b = i * inst_size
+          if (buf[b + 5] + 0.5f).to_int() == 0 && (buf[b + 2] - 24.0f).abs() < 0.01f && (buf[b + 3] - 20.0f).abs() < 0.01f {
+            found_xy.v = (buf[b + 0], buf[b + 1])
+          }
+        }
+      }
+      layer_ok
+    }
+    ext.layer_destroy = fn(_id) { () }
+    active.set(true)
+    t.frame(ms=16.0)
+    if !with_persp || !layer_ok {
+      let sc = t.scene()
+      for i in 0..<sc.ninst {
+        let b = i * inst_size
+        if (sc.inst[b + 5] + 0.5f).to_int() == 0 && (sc.inst[b + 2] - 24.0f).abs() < 0.01f && (sc.inst[b + 3] - 20.0f).abs() < 0.01f {
+          found_xy.v = (sc.inst[b + 0], sc.inst[b + 1])
+        }
+      }
+    }
+    t.dispose()
+    found_xy.v
+  }
+
+  let (bx, by) = run_old_child(false, true)
+  p3d_check((bx - 50.0f).abs() < 0.01f && (by - 135.0f).abs() < 0.01f, "baseline ui::old child screen pos mismatch: (\{bx}, \{by})")
+  let (lx, ly) = run_old_child(true, true)
+  p3d_check((lx - 10.0f).abs() < 0.01f && (ly - 15.0f).abs() < 0.01f, "captured ui::old child must sit at local (10, 15), got (\{lx}, \{ly})")
+  let (fx, fy) = run_old_child(true, false)
+  p3d_check((fx - 50.0f).abs() < 0.01f && (fy - 135.0f).abs() < 0.01f, "fallback ui::old child must stay at screen (50, 135), got (\{fx}, \{fy})")
+
+  // Case 2: unrelated sibling ui::old must not disable local_origin caching on another perspective_3d card.
+  let oy = signals::signal(117.3)
+  let active2 = signals::signal(false)
+  let render_count = signals::ref_new(0)
+  let t2 = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(sib : view::View) -> Unit {
+        let _ = old(sib, fn(c : Ctx) {
+          let _ = c.box(w=Size::Px(20.0), h=Size::Px(20.0), bg=rgba(200, 100, 80, 255), fn() { () })
+        })
+        .over_xy(0.0, 0.0)
+        .width(20.0)
+        .height(20.0)
+      })
+      root.box(fn(scroller : view::View) -> Unit {
+        scroller.over_xy(0.0, 30.0).width(300.0).height(700.0).clips(true).fades((0.0, 0.0, 0.0, 40.0), smooth=true)
+        scroller.box(fn(content : view::View) -> Unit {
+          content.over_xy(0.0, 0.0).width(300.0).height(500.0).offset(fn() { (0.0, oy.get()) })
+          content.box(fn(card : view::View) -> Unit {
+            card.over_xy(16.0, 12.0).width(240.0).height(40.0).ground(rgba(36, 40, 52, 255))
+            perspective_3d(card, fn() {
+              if active2.get() { Perspective3D::of(rotate_x=0.22, perspective=600.0) } else { Perspective3D::of() }
+            })
+            card.box(fn(dot : view::View) -> Unit {
+              dot.over_xy(8.0, 12.6153846).width(20.0).height(14.0).ground(rgba(230, 120, 60, 255))
+            })
+          })
+        })
+      })
+    },
+    w=300.0,
+    h=750.0,
+    scale=3.25,
+  )
+  let ext2 = hostapi::host_ext()
+  ext2.layer_supported = fn() { true }
+  ext2.layer_render = fn(_id, _pw, _ph, _sc, _buf, _cnt) {
+    render_count.v = render_count.v + 1
+    true
+  }
+  ext2.layer_destroy = fn(_id) { () }
+  active2.set(true)
+  t2.frame(ms=16.0)
+  p3d_check(render_count.v == 1, "expected initial render once with unrelated sibling ui::old (got \{render_count.v})")
+  for pos in [189.7, 253.1, 327.384615, 411.9] {
+    oy.set(pos)
+    t2.frame(ms=16.0)
+    p3d_check(render_count.v == 1, "unrelated sibling ui::old must not disable local_origin cache reuse at oy=\{pos} (got \{render_count.v})")
+  }
+  t2.dispose()
 }

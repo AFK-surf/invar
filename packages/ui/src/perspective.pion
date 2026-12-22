@@ -530,6 +530,7 @@ struct PerspectiveAt {
   id : view::NodeId
   state : PerspectiveNodeState
   is_effect : Bool
+  local_origin : Bool
   k0 : Int
   x : Double
   y : Double
@@ -1215,6 +1216,44 @@ fn shift_layer_inst(buf : FixedArray[Float], b : Int, dx : Double, dy : Double) 
   }
 }
 
+/// Clear fade edge pairs whose inner ramp edge lies at least 1pt outside `[0, max_w] x [0, max_h]`.
+fn prune_layer_noop_fades(buf : FixedArray[Float], b : Int, max_w : Double, max_h : Double) -> Unit {
+  let ik = (buf[b + 5] + 0.5f).to_int()
+  // Skip structural/perspective kinds and rotated instances (fade ramps run in pre-rotation coordinates).
+  if ik == 12 || ik == 13 || ik == 14 || ik == 15 || ik == 17 || buf[b + 32] != 0.0f {
+    return
+  }
+  if buf[b + 53] != 0.0f && buf[b + 52].to_double() + buf[b + 53].to_double().abs() <= -1.0 {
+    buf[b + 52] = 0.0f
+    buf[b + 53] = 0.0f
+  }
+  if buf[b + 55] != 0.0f && buf[b + 54].to_double() - buf[b + 55].to_double().abs() >= max_h + 1.0 {
+    buf[b + 54] = 0.0f
+    buf[b + 55] = 0.0f
+  }
+  if buf[b + 57] != 0.0f && buf[b + 56].to_double() + buf[b + 57].to_double().abs() <= -1.0 {
+    buf[b + 56] = 0.0f
+    buf[b + 57] = 0.0f
+  }
+  if buf[b + 59] != 0.0f && buf[b + 58].to_double() - buf[b + 59].to_double().abs() >= max_w + 1.0 {
+    buf[b + 58] = 0.0f
+    buf[b + 59] = 0.0f
+  }
+}
+
+/// Shift a local-origin capture back to screen coordinates on fallback, skipping kind 12 continuation rows.
+fn restore_local_origin_range(buf : FixedArray[Float], at : PerspectiveAt, end : Int) -> Unit {
+  if !at.local_origin {
+    return
+  }
+  for i in at.k0..<end {
+    let b = i * inst_size
+    if (buf[b + 5] + 0.5f).to_int() != 12 {
+      shift_layer_inst(buf, b, at.x, at.y)
+    }
+  }
+}
+
 /// Apply saved 28-float `outer_clip` (a clip_stack level) and optional 12-float `outer_clip_out` to instance at `b`.
 fn apply_saved_clips_to_inst(
   s : FixedArray[Float],
@@ -1329,6 +1368,10 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int, outer_sats~
     if at.is_effect {
       at.state.effect_active = false
     }
+    if sub_n > 0 {
+      restore_local_origin_range(self.inst, at, end)
+      restore_outer_clips_range(self.inst, at.k0, end, at.outer_clip, at.outer_clip_out)
+    }
     return
   }
   let spec = at.state.current
@@ -1359,6 +1402,7 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int, outer_sats~
     if at.is_effect {
       at.state.effect_active = false
     }
+    restore_local_origin_range(self.inst, at, end)
     restore_outer_clips_range(self.inst, at.k0, end, at.outer_clip, at.outer_clip_out)
     return
   }
@@ -1377,6 +1421,7 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int, outer_sats~
         if at.is_effect {
           at.state.effect_active = false
         }
+        restore_local_origin_range(self.inst, at, end)
         restore_outer_clips_range(self.inst, at.k0, end, at.outer_clip, at.outer_clip_out)
         return
       }
@@ -1386,6 +1431,8 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int, outer_sats~
   let buf = FixedArray::make(total * inst_size, 0.0f)
   let dx = -ox
   let dy = -oy
+  let max_w = dmax(at.lw, phys_w.to_double() / sc)
+  let max_h = dmax(at.lh, phys_h.to_double() / sc)
   let mut has_dynamic_tex = false
   let tex_revs : Array[(Int, Int)] = []
   let pic_sigs : Array[(Int, Int, Int, Double)] = []
@@ -1426,7 +1473,10 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int, outer_sats~
         buf[dst_b + 7] = cycle_tag_restored_slot(4.0f, tag)
       }
     }
-    shift_layer_inst(buf, dst_b, dx, dy)
+    if !at.local_origin {
+      shift_layer_inst(buf, dst_b, dx, dy)
+    }
+    prune_layer_noop_fades(buf, dst_b, max_w, max_h)
   }
   for entry in outer_sats {
     let (sk0, osat) = entry
@@ -1487,6 +1537,7 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int, outer_sats~
       if at.is_effect {
         at.state.effect_active = false
       }
+      restore_local_origin_range(self.inst, at, end)
       restore_outer_clips_range(self.inst, at.k0, end, at.outer_clip, at.outer_clip_out)
       return
     }

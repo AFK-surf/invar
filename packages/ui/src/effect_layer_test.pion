@@ -1883,3 +1883,99 @@ test "ui: effect_layer Effect::warp lifecycle resets, failure retry, unsupported
     el_check(effect_layer_live_count() == 0 && texture_warp_live_count() == 0 && shader_target_live_count() == 0, "nested inner warp + outer shader dispose clean")
   }
 }
+
+test "ui: effect_layer prunes no-op outer fade slots and retains fade inside band" {
+  let oy = signals::signal(117.3)
+  let active = signals::signal(false)
+  let hot = signals::signal(false)
+  let layer_renders = signals::ref_new(0)
+  let shader_runs = signals::ref_new(0)
+  let saw_nonzero_fade = signals::ref_new(false)
+  let last_f54 = signals::ref_new(0.0f)
+  let last_f55 = signals::ref_new(0.0f)
+  let el_ref : signals::Ref[Option[EffectLayer]] = signals::ref_new(Option::None)
+  let sh_ref : signals::Ref[Option[CustomShader]] = signals::ref_new(Option::None)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(rgba(12, 14, 20, 255))
+      root.box(fn(scroller : view::View) -> Unit {
+        scroller.over_xy(0.0, 0.0).width(320.0).height(800.0).clips(true).fades((0.0, 0.0, 0.0, 40.0), smooth=true)
+        scroller.box(fn(card : view::View) -> Unit {
+          card.over_xy(20.0, 0.0).width(160.0).height(48.0).offset(fn() { (0.0, oy.get()) })
+          .ground(fn() { if hot.get() { rgba(220, 120, 40, 255) } else { rgba(60, 130, 210, 255) } })
+          el_ref.v = Some(
+            effect_layer(card, fn() {
+              if !active.get() { return Effect::none() }
+              match sh_ref.v {
+                Some(s) => Effect::shader(s)
+                Option::None => Effect::none()
+              }
+            }),
+          )
+        })
+      })
+    },
+    w=320.0,
+    h=800.0,
+    scale=3.25,
+  )
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() -> Bool { true }
+  ext.layer_render = fn(_id, _pw, _ph, _sc, buf, cnt) -> Bool {
+    layer_renders.v = layer_renders.v + 1
+    last_f54.v = 0.0f
+    last_f55.v = 0.0f
+    for i in 0..<cnt {
+      let b = i * inst_size
+      let ik = (buf[b + 5] + 0.5f).to_int()
+      if ik != 12 && ik != 13 && ik != 14 && ik != 15 && ik != 17 {
+        for s in 52..<60 {
+          if buf[b + s] != 0.0f {
+            saw_nonzero_fade.v = true
+          }
+        }
+        if ik == 0 {
+          last_f54.v = buf[b + 54]
+          last_f55.v = buf[b + 55]
+        }
+      }
+    }
+    true
+  }
+  hostapi::set_shader_hooks(
+    fn(_id : Int, _m : String, _g : String, _h : String) -> Bool { true },
+    fn(_id : Int) -> Unit { () },
+    fn(_pid : Int, _out : Int, _pw : Int, _ph : Int, _u : FixedArray[Double], _nu : Int, _tbuf : FixedArray[Int], _nt : Int, _f : Int) -> Bool {
+      shader_runs.v = shader_runs.v + 1
+      true
+    },
+  )
+  let sh = el_dummy_shader()
+  sh_ref.v = Some(sh)
+
+  active.set(true)
+  t.frame(ms=16.0)
+  let el = match el_ref.v {
+    Some(h) => h
+    Option::None => abort("el_ref")
+  }
+  el_check(el.is_active(), "effect_layer must be active outside fade band")
+  el_check(layer_renders.v == 1 && shader_runs.v == 1, "initial frame runs 1 layer_render and 1 shader_run")
+  el_check(!saw_nonzero_fade.v, "effect_layer outside outer fade band must prune slots 52..59 to 0")
+
+  // Content change outside fade band triggers re-render and keeps fade slots pruned.
+  hot.set(true)
+  t.frame(ms=16.0)
+  el_check(layer_renders.v == 2 && shader_runs.v == 2, "content change triggers layer_render and shader_run")
+  el_check(!saw_nonzero_fade.v, "content change outside fade band still prunes slots 52..59 to 0")
+
+  // Move inside bottom fade band [760, 800]: card covers [740, 788], fade edge must be retained.
+  oy.set(740.0)
+  t.frame(ms=16.0)
+  el_check(layer_renders.v == 3 && shader_runs.v == 3, "entering outer fade band re-renders effect_layer")
+  el_check((last_f54.v.to_double() - 60.0).abs() < 0.5 && (last_f55.v.to_double() + 40.0).abs() < 0.01, "effect_layer inside fade band retains slots 54/55 (got (\{last_f54.v}, \{last_f55.v}))")
+
+  sh.destroy()
+  t.dispose()
+  el_check(effect_layer_live_count() == 0 && shader_target_live_count() == 0, "effect_layer fade test dispose clean")
+}

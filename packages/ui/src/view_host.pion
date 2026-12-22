@@ -2744,6 +2744,10 @@ struct ViewPaintScratch {
   mut raising : Option[(view::NodeId, Int, (Double, Double, Double, Double), (Double, Double), Array[(view::NodeId, Double, Double, Double, Double, Double, Double)], Array[(view::NodeId, FixedArray[Float])])]
   mut lifting : Option[(view::NodeId, Array[(Int, Int)], Option[(view::NodeId, Int)])]
   mut grouping : Option[view::NodeId]
+  mut persp_local : Bool
+  mut persp_ox : Double
+  mut persp_oy : Double
+  mut persp_fading_base : Int
 }
 
 ///|
@@ -2781,6 +2785,10 @@ fn ViewPaintScratch::new() -> ViewPaintScratch {
     raising: None,
     lifting: None,
     grouping: None,
+    persp_local: false,
+    persp_ox: 0.0,
+    persp_oy: 0.0,
+    persp_fading_base: 0,
   }
 }
 
@@ -2911,6 +2919,10 @@ fn ViewPaintScratch::reset(self : ViewPaintScratch) -> Unit {
   self.raising = None
   self.lifting = None
   self.grouping = None
+  self.persp_local = false
+  self.persp_ox = 0.0
+  self.persp_oy = 0.0
+  self.persp_fading_base = 0
   self.oversized = false
 }
 
@@ -3478,6 +3490,12 @@ fn paint_walk_close_nested_effects(self : Ctx, st : ViewPaintScratch, tree : vie
     } else if pick == 2 {
       let at = collections::opt_unwrap(perspectiving.pop())
       paint_walk_close_scopes_inside(self, st, tree, at.id)
+      if at.local_origin {
+        st.persp_local = false
+        st.persp_ox = 0.0
+        st.persp_oy = 0.0
+        st.persp_fading_base = 0
+      }
       let outer_sats : Array[(Int, Double)] = []
       for entry in saturating {
         outer_sats.push((entry.1, entry.2))
@@ -4467,6 +4485,12 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
       view_skip_enter_at(tree, p, x, y, s, pflags, sk, has_tree_scrims, node_unsteady, placed_any)
     }
+    if has_perspectives && st.persp_local {
+      x = x - st.persp_ox
+      y = y - st.persp_oy
+      ux = ux - st.persp_ox
+      uy = uy - st.persp_oy
+    }
     let hosted = p.hosted
     let bones = p.bones
     let has_glass = p.has_glass
@@ -4547,7 +4571,11 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
       if !in_list_group {
         let k = cs.length() - clip_n
-        damage_known.push((dmax(x, cs[k]), dmax(y, cs[k + 1]), dmin(x + cw * s, cs[k + 2]), dmin(y + ch * s, cs[k + 3])),)
+        if has_perspectives && st.persp_local {
+          damage_known.push((dmax(x, cs[k]) + st.persp_ox, dmax(y, cs[k + 1]) + st.persp_oy, dmin(x + cw * s, cs[k + 2]) + st.persp_ox, dmin(y + ch * s, cs[k + 3]) + st.persp_oy),)
+        } else {
+          damage_known.push((dmax(x, cs[k]), dmax(y, cs[k + 1]), dmin(x + cw * s, cs[k + 2]), dmin(y + ch * s, cs[k + 3])),)
+        }
       }
     }
     // (a list's row: drawn as kept, moved, where nothing of it changed since and it is only moved (Ctx::ride_kept_for),
@@ -4556,7 +4584,22 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // drawn whole as one but in its rows; one found holding a row or an old view let be, never begun again)
     let nav_clip = if has_nav_clips {
       match nav_clips.get_at(cat, cgen) {
-        Some(clip) => clip(x, cw * s, self.clock)
+        Some(clip) => {
+          let nx = if has_perspectives && st.persp_local {
+            x + st.persp_ox
+          } else {
+            x
+          }
+          match clip(nx, cw * s, self.clock) {
+            Some((cx0, cx1, from_right)) =>
+            if has_perspectives && st.persp_local {
+              Some((cx0 - st.persp_ox, cx1 - st.persp_ox, from_right))
+            } else {
+              Some((cx0, cx1, from_right))
+            }
+            Option::None => None
+          }
+        }
         Option::None => None
       }
     } else {
@@ -4571,7 +4614,19 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     }
     let nav_veil = if has_nav_veils {
       match nav_veils.get_at(cat, cgen) {
-        Some(veil) => veil(x, y, cw * s, ch * s, self.clock)
+        Some(veil) => {
+          let vx_in = if has_perspectives && st.persp_local { x + st.persp_ox } else { x }
+          let vy_in = if has_perspectives && st.persp_local { y + st.persp_oy } else { y }
+          match veil(vx_in, vy_in, cw * s, ch * s, self.clock) {
+            Some((vx, vy, vw, vh, ink)) =>
+            if has_perspectives && st.persp_local {
+              Some((vx - st.persp_ox, vy - st.persp_oy, vw, vh, ink))
+            } else {
+              Some((vx, vy, vw, vh, ink))
+            }
+            Option::None => None
+          }
+        }
         Option::None => None
       }
     } else {
@@ -4580,7 +4635,11 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     if (pflags & view::PAINT_SECTION_SLOT) != 0 {
       match tree.section_clip_of(cid) {
         Some((sx0, sy0, sx1, sy1)) => {
-          push_clip_intersect(sx0, sy0, sx1, sy1)
+          if has_perspectives && st.persp_local {
+            push_clip_intersect(sx0 - st.persp_ox, sy0 - st.persp_oy, sx1 - st.persp_ox, sy1 - st.persp_oy)
+          } else {
+            push_clip_intersect(sx0, sy0, sx1, sy1)
+          }
           if clipping.length() >= 1024 { st.oversized = true }
           clipping.push(cid)
           st.open_scope(tree, walk_ord)
@@ -5148,11 +5207,29 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
             } else {
               push_unclipped()
             }
+            let local_origin = !is_eff &&
+            !has_particles &&
+            bw > 0.0 &&
+            bh > 0.0 &&
+            lw > 0.0 &&
+            lh > 0.0 &&
+            nav_clip is Option::None &&
+            nav_veil is Option::None &&
+            perspectiving.is_empty() &&
+            co_top < 0 &&
+            (st.rare_open & (rm_unveiling | rm_stretching | rm_particling | rm_blurring | rm_lifting | rm_raising | rm_nav_clip | rm_nav_scope)) == 0 &&
+            gp.ink_r == 0.0 &&
+            !hosted &&
+            !arr_any(old_placed, fn(entry) { entry.0 == cid || tree.holds_in_order(cid, entry.0) }) &&
+            !arr_any(raised, fn(r) { r.1 == cid || tree.holds_in_order(cid, r.1) }) &&
+            lens_open.is_empty() &&
+            glass_open.is_empty()
             if perspectiving.length() >= 1024 { st.oversized = true }
             perspectiving.push(PerspectiveAt::{
               id: cid,
               state: pst,
               is_effect: is_eff,
+              local_origin,
               k0: self.ninst,
               x,
               y,
@@ -5174,6 +5251,16 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
               outer_clip_out,
             })
             st.rare_open = st.rare_open | (if is_eff { rm_effecting } else { rm_perspectiving })
+            if local_origin {
+              st.persp_local = true
+              st.persp_ox = x
+              st.persp_oy = y
+              st.persp_fading_base = fading.length()
+              x = 0.0
+              y = 0.0
+              ux = ux - st.persp_ox
+              uy = uy - st.persp_oy
+            }
           }
         }
         Option::None => ()
@@ -5235,7 +5322,12 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
             lift_shadow_uncut.v = Some((cid, cs.length() - clip_n))
           }
           let (tl, tr, br, bl) = tree.lift_cut_corners(cid).unwrap_or((0.0, 0.0, 0.0, 0.0))
-          push_box_clip(x0, y0, dmax(0.0, x1 - x0), dmax(0.0, y1 - y0), tl, tr, br, bl)
+          let (lx0, ly0, lx1, ly1) = if has_perspectives && st.persp_local {
+            (x0 - st.persp_ox, y0 - st.persp_oy, x1 - st.persp_ox, y1 - st.persp_oy)
+          } else {
+            (x0, y0, x1, y1)
+          }
+          push_box_clip(lx0, ly0, dmax(0.0, lx1 - lx0), dmax(0.0, ly1 - ly0), tl, tr, br, bl)
           if clipping.length() >= 1024 { st.oversized = true }
           clipping.push(cid)
           st.open_scope(tree, walk_ord)
@@ -5245,7 +5337,12 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     }
     match nav_clip {
       Some((cx0, cx1, from_right)) => {
-        let (cut_l, cut_r) = if from_right { (-1.0e9, cx1) } else { (cx0, 1.0e9) }
+        // Keep nav_clips_now / nav_clipping in screen coordinates; only the GPU clip uses local coordinates.
+        let (cut_l, cut_r) = if has_perspectives && st.persp_local {
+          if from_right { (-1.0e9, cx1 + st.persp_ox) } else { (cx0 + st.persp_ox, 1.0e9) }
+        } else {
+          if from_right { (-1.0e9, cx1) } else { (cx0, 1.0e9) }
+        }
         nav_clips_now.push((cid, cut_l, cut_r))
         if nav_clipping.length() >= 1024 { st.oversized = true }
         nav_clipping.push((cid, cut_l, cut_r, text_runs.runs.length()))
@@ -5518,18 +5615,43 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         let seal_fail_safe = ring_w < 0.0 || turn != 0.0 || !(s > 0.0)
         let seal_out = dmax(ring_w, 0.0) * s
         let seal_pad = 1.0 / dmax(self.scale, 1.0)
-        for f in fading {
-          if !tree.drawn_clear_of(cid, f.0) {
-            // (by what it fades it by: held at a top in it, none of its top's: sticky_top_clear)
-            let (start, top, end, foot) = f.2
-            let top = if top > 0.0 && paint_walk_sticky_top_clear(st, f.0) { 0.0 } else { top }
-            if start > 0.0 || top > 0.0 || end > 0.0 || foot > 0.0 {
-              in_fade = true
-              if ring_w == 0.0 ||
-              seal_fail_safe ||
-              fade_band_reaches(f.1, (start, top, end, foot), x - seal_out, y - seal_out, x + cw * s + seal_out, y + ch * s + seal_out, seal_pad) {
-                seal_in_fade = true
-                break
+        if !has_perspectives || !st.persp_local {
+          for f in fading {
+            if !tree.drawn_clear_of(cid, f.0) {
+              // (by what it fades it by: held at a top in it, none of its top's: sticky_top_clear)
+              let (start, top, end, foot) = f.2
+              let top = if top > 0.0 && paint_walk_sticky_top_clear(st, f.0) { 0.0 } else { top }
+              if start > 0.0 || top > 0.0 || end > 0.0 || foot > 0.0 {
+                in_fade = true
+                if ring_w == 0.0 ||
+                seal_fail_safe ||
+                fade_band_reaches(f.1, (start, top, end, foot), x - seal_out, y - seal_out, x + cw * s + seal_out, y + ch * s + seal_out, seal_pad) {
+                  seal_in_fade = true
+                  break
+                }
+              }
+            }
+          }
+        } else {
+          for fi in 0..<fading.length() {
+            let f = fading[fi]
+            if !tree.drawn_clear_of(cid, f.0) {
+              // (by what it fades it by: held at a top in it, none of its top's: sticky_top_clear)
+              let (start, top, end, foot) = f.2
+              let top = if top > 0.0 && paint_walk_sticky_top_clear(st, f.0) { 0.0 } else { top }
+              if start > 0.0 || top > 0.0 || end > 0.0 || foot > 0.0 {
+                in_fade = true
+                let f_rect = if fi < st.persp_fading_base {
+                  (f.1.0 - st.persp_ox, f.1.1 - st.persp_oy, f.1.2 - st.persp_ox, f.1.3 - st.persp_oy)
+                } else {
+                  f.1
+                }
+                if ring_w == 0.0 ||
+                seal_fail_safe ||
+                fade_band_reaches(f_rect, (start, top, end, foot), x - seal_out, y - seal_out, x + cw * s + seal_out, y + ch * s + seal_out, seal_pad) {
+                  seal_in_fade = true
+                  break
+                }
               }
             }
           }
@@ -5826,18 +5948,39 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // where it is; then what it holds towards its own, not its own drawing: View::fades)
     // nothing drawn (a culled node): nothing to fade, no ancestor walk (drawn_clear_of) asked per scope
     if (st.rare_open & rm_fading) != 0 && self.ninst > k0 {
-      for f in fading {
-        let (by, part_1, part_2, smooth) = f; let (x0, y0, x1, y1) = part_1; let (start, top, end, foot) = part_2
-        // (what is drawn clear of it, none of its fading: View::drawn_clear_of)
-        if tree.drawn_clear_of(cid, by) {
-          continue
+      if !has_perspectives || !st.persp_local {
+        for f in fading {
+          let (by, part_1, part_2, smooth) = f; let (x0, y0, x1, y1) = part_1; let (start, top, end, foot) = part_2
+          // (what is drawn clear of it, none of its fading: View::drawn_clear_of)
+          if tree.drawn_clear_of(cid, by) {
+            continue
+          }
+          // (held at a top in it, it and what it holds: none of its fade towards its top, its foot's still)
+          let top = if top > 0.0 && paint_walk_sticky_top_clear(st, by) { 0.0 } else { top }
+          let b0 = k0 * inst_size
+          let b1 = self.ninst * inst_size
+          inst_fade_edges(self.inst, b0, b1, 52, y0, top, y1, foot, smooth)
+          inst_fade_edges(self.inst, b0, b1, 56, x0, start, x1, end, smooth)
         }
-        // (held at a top in it, it and what it holds: none of its fade towards its top, its foot's still)
-        let top = if top > 0.0 && paint_walk_sticky_top_clear(st, by) { 0.0 } else { top }
-        let b0 = k0 * inst_size
-        let b1 = self.ninst * inst_size
-        inst_fade_edges(self.inst, b0, b1, 52, y0, top, y1, foot, smooth)
-        inst_fade_edges(self.inst, b0, b1, 56, x0, start, x1, end, smooth)
+      } else {
+        for fi in 0..<fading.length() {
+          let (by, part_1, part_2, smooth) = fading[fi]; let (x0, y0, x1, y1) = part_1; let (start, top, end, foot) = part_2
+          // (what is drawn clear of it, none of its fading: View::drawn_clear_of)
+          if tree.drawn_clear_of(cid, by) {
+            continue
+          }
+          // (held at a top in it, it and what it holds: none of its fade towards its top, its foot's still)
+          let top = if top > 0.0 && paint_walk_sticky_top_clear(st, by) { 0.0 } else { top }
+          let b0 = k0 * inst_size
+          let b1 = self.ninst * inst_size
+          let is_outer = fi < st.persp_fading_base
+          let fy0 = if is_outer { y0 - st.persp_oy } else { y0 }
+          let fy1 = if is_outer { y1 - st.persp_oy } else { y1 }
+          let fx0 = if is_outer { x0 - st.persp_ox } else { x0 }
+          let fx1 = if is_outer { x1 - st.persp_ox } else { x1 }
+          inst_fade_edges(self.inst, b0, b1, 52, fy0, top, fy1, foot, smooth)
+          inst_fade_edges(self.inst, b0, b1, 56, fx0, start, fx1, end, smooth)
+        }
       }
     }
     // (what it draws, and what it holds after it, revealed as each that reveals it says, the outermost first: its own
@@ -5907,7 +6050,11 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         // comparison finds, so one not told where it might have been (stretched as it was some paints before) is drawn as
         // it changed all the same.)
         if !shooting.v && stretch_painted.get(cid) != Some(ov) {
-          damage_known.push((dmax(x, cs[k]), dmax(y, cs[k + 1]), dmin(x + cw * s, cs[k + 2]), dmin(y + ch * s, cs[k + 3])),)
+          if has_perspectives && st.persp_local {
+            damage_known.push((dmax(x, cs[k]) + st.persp_ox, dmax(y, cs[k + 1]) + st.persp_oy, dmin(x + cw * s, cs[k + 2]) + st.persp_ox, dmin(y + ch * s, cs[k + 3]) + st.persp_oy),)
+          } else {
+            damage_known.push((dmax(x, cs[k]), dmax(y, cs[k + 1]), dmin(x + cw * s, cs[k + 2]), dmin(y + ch * s, cs[k + 3])),)
+          }
           if stretch_painted.length() >= stretch_painted_most {
             stretch_painted.clear()
           }
