@@ -1443,7 +1443,7 @@ fn field_scroll_for(
     dmax(0.0, dmin(x, dmax(0.0, tl.w - room)))
   }
   let top = cl.to_double() * tl.line_h
-  let most = dmax(0.0, tl.h - ih)
+  let most = if !fb.wrap && tl.line_count() == 1 { 0.0 } else { dmax(0.0, tl.h - ih) }
   let was = match sw {
     Some(s) => s.x
     Option::None => st.scroll

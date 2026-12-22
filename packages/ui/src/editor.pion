@@ -2545,6 +2545,22 @@ fn Ctx::paint_editor(self : Ctx, n : Node, alpha : Double) -> Unit {
 }
 
 ///|
+/// Whether a field layout is a single un-wrapped line (excludes explicit newlines even when `max_lines == 1`).
+fn field_is_single_line(fb : FieldBox, tl : TextLayout) -> Bool {
+  !fb.wrap && tl.line_count() == 1
+}
+
+///|
+/// Vertical shift keeping a single-line field's baseline on its script-independent line metrics.
+fn field_single_line_dy(fb : FieldBox, tl : TextLayout, style : Int) -> Double {
+  if !field_is_single_line(fb, tl) {
+    return 0.0
+  }
+  let base = text_line_set(fb.font_size, fb.weight, style, Option::None, fb.line_h, fb.trim, false)
+  base.ascent - tl.ascent
+}
+
+///|
 /// The field placed as `fb` drawn (its words, what is picked, what is composed, its caret and handles; its scroll bar
 /// where it has one, resolved in its own clip without allocating a closure), at `alpha`: wherever it is held, as it is
 /// placed.
@@ -2675,7 +2691,7 @@ fn Ctx::paint_field(
       self.emit_rect(st.ox + sx, y, dmax(ex - sx, 2.0), tl.line_h, 2.0, st.sel_color, 0.0, 0L, alpha)
     }
   }
-  let start_field_halo = fn(layout_w : Double, layout_h : Double) -> Int {
+  let start_field_halo = fn(layout_w : Double, layout_h : Double, single_line : Bool) -> Int {
     if fb.halo.0 <= 0.0 {
       return -1
     }
@@ -2686,7 +2702,7 @@ fn Ctx::paint_field(
       }
       let pad = fb.halo.0 * 3.0 + 2.0
       let h_over = st.scroll_x > 0.0 || layout_w > avail_w + 0.5
-      let v_over = st.scroll > 0.0 || layout_h > dmax(fb.h - fb.pad_t - fb.pad_b, 0.0) + 0.5
+      let v_over = !single_line && (st.scroll > 0.0 || layout_h > dmax(fb.h - fb.pad_t - fb.pad_b, 0.0) + 0.5)
       let hx0 = if h_over { fb.x } else { fb.x - pad }
       let hy0 = if v_over { fb.y } else { fb.y - pad }
       let hx1 = if h_over { fb.x + fb.w } else { fb.x + fb.w + pad }
@@ -2704,8 +2720,11 @@ fn Ctx::paint_field(
     let ph = st.ph_shown()
     if (ph & 0xFFL) != 0L {
       let ph_tl = fb.hint_shown()
-      let halo_at = start_field_halo(ph_tl.w, ph_tl.h)
-      self.emit_text(ph_tl, st.ox, st.oy, ph, alpha, center_in=center_in, mono=style_is_mono(st.face_style()))
+      let ph_style = fb.hint_style()
+      let ph_single = field_is_single_line(fb, ph_tl)
+      let ph_dy = field_single_line_dy(fb, ph_tl, ph_style)
+      let halo_at = start_field_halo(ph_tl.w, if ph_single { ph_tl.line_h } else { ph_tl.h }, ph_single)
+      self.emit_text(ph_tl, st.ox, st.oy + ph_dy, ph, alpha, center_in=center_in, mono=style_is_mono(ph_style))
       if halo_at >= 0 {
         self.halo_fill(halo_at, fb.halo.0)
       }
@@ -2747,8 +2766,11 @@ fn Ctx::paint_field(
       }
       spans
     }
-    let halo_at = start_field_halo(tl.w, tl.h)
-    self.emit_text(tl, st.ox, st.oy, st.color, alpha, center_in=center_in, spans=spans, mono=style_is_mono(st.face_style()))
+    let text_style = st.face_style()
+    let text_single = field_is_single_line(fb, tl)
+    let text_dy = field_single_line_dy(fb, tl, text_style)
+    let halo_at = start_field_halo(tl.w, if text_single { tl.line_h } else { tl.h }, text_single)
+    self.emit_text(tl, st.ox, st.oy + text_dy, st.color, alpha, center_in=center_in, spans=spans, mono=style_is_mono(text_style))
     if halo_at >= 0 {
       self.halo_fill(halo_at, fb.halo.0)
     }
@@ -2769,7 +2791,7 @@ fn Ctx::paint_field(
         let sx = if l == l0 { x0 } else { dx + (if tl.line_end_of(l) > tl.line_start_of(l) { tl.x_at(tl.line_start_of(l)) } else { 0.0 }) }
         let ex = if l == l1 { x1 } else { dx + tl.line_w_of(l) }
         if ex > sx {
-          let base = st.oy + l.to_double() * tl.line_h + tl.ascent
+          let base = st.oy + text_dy + l.to_double() * tl.line_h + tl.ascent
           if s.strike {
             self.emit_rect(st.ox + sx, glyph_y(base - fb.font_size * 0.27 - t / 2.0, sc), ex - sx, t, 0.0, if s.color != 0L { s.color } else { st.color }, 0.0, 0L, alpha)
           }
@@ -2824,7 +2846,7 @@ fn Ctx::paint_field(
   // where its words go on past an edge (scrolled up, down, along), they fade out towards it, as far as they go on (a
   // line's worth at most): not cut off there
   let up = st.scroll
-  let down = dmax(0.0, tl.h - (fb.h - fb.pad_t - fb.pad_b)) - st.scroll
+  let down = if field_is_single_line(fb, tl) { 0.0 } else { dmax(0.0, tl.h - (fb.h - fb.pad_t - fb.pad_b)) - st.scroll }
   let back = st.scroll_x
   let on = dmax(0.0, tl.w - dmax(0.0, fb.w - fb.pad_l - fb.pad_r - caret_w)) - st.scroll_x
   if up > 0.0 || down > 0.0 || back > 0.0 || on > 0.0 {
