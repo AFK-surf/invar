@@ -2851,6 +2851,12 @@ fn Ctx::bar_press_off(self : Ctx) -> Bool {
 }
 
 ///|
+fn Ctx::drag_active(self : Ctx) -> Bool {
+  self.dragging || self.handle_drag != 0 || self.word_drag != 0 || self.bar_drag != 0 || self.edge == 2 ||
+  (self.editor_drag && self.down && (self.px != self.press_x || self.py != self.press_y)) || picked_drag_active()
+}
+
+///|
 /// The press held called off at (x, y) at `t` (the host's word, or a modal layer of the window's tree come over the old
 /// view it was on: view_host.pion): no tap, no handle dragged, what it dragged let go where it is.
 fn Ctx::press_called_off(self : Ctx, x : Double, y : Double, t : Double) -> Unit {
@@ -3544,11 +3550,12 @@ fn on_key_said(code : Int, mods : Int) -> Unit {
     h_request_frame()
   }
   if code == 0 { return }
+  let escape = code == key_escape && mods == 0
   let (code, mods) = cancel_key(code, mods)
   rows_steady_hand()
   // (one event, at its own moment: view_host.pion)
   view_event(fn() {
-    if !window_key_taken(code, mods) {
+    if !window_key_taken(code, mods, escape=escape) {
       on_key_now(code, mods)
     }
     // (what a field of the window's tree gave up of its words by it, told at its moment: tree_field.pion)
@@ -3586,17 +3593,16 @@ fn cancel_key(code : Int, mods : Int) -> (Int, Int) {
 
 ///|
 /// A window-wide key takes precedence over a page or modal layer, including a native page with its own focus.
-fn window_key_taken(code : Int, mods : Int) -> Bool {
-  match window_key_handler.v {
-    Some(handle) if handle(code, mods) => {
-      menu_taken()
-      if taping() {
-        input_taped("key", h_now(), [code.to_double(), mods.to_double()])
-      }
-      true
-    }
-    _ => false
+fn window_key_taken(code : Int, mods : Int, escape~ : Bool = true) -> Bool {
+  let cancelled = escape && code == key_escape && mods == 0 && view_cancel_drag()
+  if !cancelled {
+    guard window_key_handler.v is Some(handle) && handle(code, mods) else { return false }
   }
+  menu_taken()
+  if taping() {
+    input_taped("key", h_now(), [code.to_double(), mods.to_double()])
+  }
+  true
 }
 
 ///|

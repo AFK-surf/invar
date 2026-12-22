@@ -1427,10 +1427,7 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   pointer_touch_slots.v = 0
   pointer_extra_down.clear()
   view_pointer_down.v = false
-  view_down.v = None
-  view_down_slot0.v = false
-  view_down2.v = None
-  view_down_extra.clear()
+  view_forget_claims()
   view_press_cancelled.v = false
   tree_finger_off()
   old_focus_shown.v = 0
@@ -11697,10 +11694,7 @@ fn view_claimed_second(tree : view::Tree, x : Double, y : Double, at : Double) -
       extras.push((slot, fx, fy))
     }
   }
-  view_down.v = None
-  view_down_slot0.v = false
-  view_down2.v = None
-  view_down_extra.clear()
+  view_forget_claims()
   view_scroll_lets_go(tree, id)
   match view_held.v {
     Some(.Caught(cid, cs)) if cid != id => tree.scroll_release_caught(cs, at, unless_peer=id)
@@ -11775,10 +11769,7 @@ fn view_claimed_extra(tree : view::Tree, slot : Int, x : Double, y : Double, at 
       other_extras.push((s, fx, fy))
     }
   }
-  view_down.v = None
-  view_down_slot0.v = false
-  view_down2.v = None
-  view_down_extra.clear()
+  view_forget_claims()
   view_scroll_lets_go(tree, id)
   match view_held.v {
     Some(.Caught(cid, cs)) if cid != id => tree.scroll_release_caught(cs, at, unless_peer=id)
@@ -11874,10 +11865,7 @@ fn view_caught(tree : view::Tree, x : Double, y : Double, at : Double) -> Bool {
   view_press_unfocused(g())
   view_nothing_down.v = None
   if k == 0 {
-    view_down.v = None
-    view_down_slot0.v = false
-    view_down2.v = None
-    view_down_extra.clear()
+    view_forget_claims()
     view_scroll_lets_go(tree, id)
     view_held.v = Some(Dragging(id))
     view_fingers[0] = 0
@@ -11912,10 +11900,7 @@ fn view_old_moved(x : Double, y : Double) -> Unit {
   if c.dragging || c.editor_drag || c.handle_drag != 0 || c.word_drag != 0 || c.bar_drag != 0 || c.edge > 0 ||
   picked.dragging || (c.down && c.taken_at == c.press_at) {
     // (the old view's own now: nothing of the tree's takes it over after)
-    view_down.v = None
-    view_down_slot0.v = false
-    view_down2.v = None
-    view_down_extra.clear()
+    view_forget_claims()
     return
   }
   view_event(fn() { view_claimed(tree, x, y, view_moment()) |> ignore }, what="pointer")
@@ -12037,10 +12022,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
         // fall through to on_menu, field right-click, overlay hit-testing, or select-all)
         if button == 2 {
           menu_taken()
-          view_down.v = None
-          view_down_slot0.v = false
-          view_down2.v = None
-          view_down_extra.clear()
+          view_forget_claims()
           view_press_origin.v = Option::None
           view_press_moved.v = false
           view_held.v = Some(Nowhere)
@@ -12168,10 +12150,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
       Some((x, y, tree.claimers_at(x, y, from?=from, there=fn(id) { old_wheel_there(id, x, y) }), [(at, x, y)]))
     })
   } else if kind == 2 || kind == 3 || kind == 18 {
-    view_down.v = None
-    view_down_slot0.v = false
-    view_down2.v = None
-    view_down_extra.clear()
+    view_forget_claims()
   } else if kind == 4 {
     // (a second finger down before anything took the press (a press's, a gesture's waiting on its slop, nobody's):
     // what of what may take it over scrolls kept for either finger to set scrolling as it moves (view_claimed,
@@ -12516,6 +12495,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
     (1, Some(Dragging(id))) => {
       // (the hold called off meanwhile (the node gone, leaving, taking no press): the rest of it nobody's)
       if !tree.drag_at(id, view::DragIs::Moved, x, y, at, finger=view_fingers[0]) {
+        view_forget_claims()
         view_held.v = Some(Nowhere)
       }
       h_frame_owed()
@@ -12615,6 +12595,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
         }
       }
       if !took {
+        view_forget_claims()
         view_held.v = Some(Nowhere)
         view_fingers_extra.clear()
       }
@@ -13341,6 +13322,42 @@ fn view_release_active_hold(tree : view::Tree, at : Double, next : Option[ViewHe
     view_cursor_tell()
     view_slide_hand_settle()
   }
+}
+
+///|
+fn view_forget_claims() -> Unit {
+  view_down.v = None
+  view_down_slot0.v = false
+  view_down2.v = None
+  view_down_extra.clear()
+}
+
+///|
+fn ViewHeld::drag_active(self : ViewHeld, tree : view::Tree) -> Bool {
+  match self {
+    Dragging(_) => tree.drag_active()
+    ViewHeld::Node(id) => tree_field_drag_active(id) || doc_surface_drag_started()
+    ViewHeld::Old(_, _) => g().drag_active()
+    _ => false
+  }
+}
+
+///|
+/// Escape belongs to a drag once it has begun. A parent scroll must not take the rest of that press.
+fn view_cancel_drag() -> Bool {
+  guard view_app.v is Some(tree) && view_held.v is Some(held) && held.drag_active(tree) else { return false }
+  view_forget_claims()
+  if held is ViewHeld::Old(_, _) {
+    view_held.v = Some(Nowhere)
+    let c = g()
+    c.press_called_off(c.px, c.py, view_moment())
+    view_cursor_tell()
+    view_slide_hand_settle()
+  } else {
+    view_hold_lost()
+  }
+  h_frame_owed()
+  true
 }
 
 ///|

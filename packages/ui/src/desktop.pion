@@ -2186,6 +2186,12 @@ fn Ctx::select_move_changed(self : Ctx, x : Double, y : Double) -> (Bool, Bool) 
 }
 
 ///|
+fn picked_drag_active() -> Bool {
+  picked.dragging && (picked.handle != 0 || picked.word is Some(_) ||
+    picked.from.base != picked.to.base || picked.from.off != picked.to.off)
+}
+
+///|
 fn has_picked_words() -> Bool {
   if !picked.spans.is_empty() {
     for slot in 0..<picked.spans.slot_len() {

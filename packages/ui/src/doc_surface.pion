@@ -1059,6 +1059,13 @@ fn doc_surface_of_node(id : view::NodeId) -> Option[DocSurface] {
 }
 
 ///|
+fn doc_surface_drag_started() -> Bool {
+  // A document tracks a mouse press before it has moved.
+  guard doc_surface_active_drag.v is Some(sid) && tree_doc_surfaces.get(sid) is Some(ds) && ds.dragging else { return false }
+  ds.handle_drag != 0 || ds.touch_word_drag || ds.drag_x != ds.last_click_x || ds.drag_y != ds.last_click_y
+}
+
+///|
 fn doc_surface_dragging_active() -> Bool {
   match doc_surface_active_drag.v {
     Some(id) =>
