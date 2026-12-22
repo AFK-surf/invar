@@ -19,7 +19,7 @@ struct WsRig {
 
 // (a pager 300 x 300 at the window's corner saying a sweep along `across`, holding a column that scrolls up and down,
 // or across where `inner_across`; a modal layer over all of it once `layer`)
-fn ws_rig(across~ : Bool = true, inner_across~ : Bool = false, slop~ : Double = 10.0) -> WsRig {
+fn ws_rig(across~ : Bool = true, inner_across~ : Bool = false, slop~ : Double = 10.0, still_ms~ : Double = 120.0) -> WsRig {
   let log : Array[String] = []
   let pager = signals::ref_new(NodeId::{ at: -1, gen: 0 })
   let pager_view : signals::Ref[Option[View]] = signals::ref_new(None)
@@ -42,6 +42,7 @@ fn ws_rig(across~ : Bool = true, inner_across~ : Bool = false, slop~ : Double = 
           .on_wheel_sweep(
             across~,
             slop~,
+            still_ms~,
             fn(d) {
               log.push("began \{d}")
               take.v
@@ -713,4 +714,132 @@ test "GTK's fingers with the window behind: the same fingers spent, new ones aft
   r.wheel(0.0, 0.0, wheel_lift, 178.0) |> ignore
   ws_check(r.said() == "began -12 | moved -12 | ended 0 false | began -16 | moved -16 | ended 0 true", "anew: \{r.said()}")
   r.tree.dispose()
+}
+
+test "fail-open: macOS pinch residual wheel_fingers missing wheel_lift recovers to spent and swallows late lift/momentum" {
+  let r = ws_rig()
+  r.wheel(0.0, 0.0, wheel_touch, 5.0) |> ignore
+  r.wheel(-12.0, 0.0, wheel_fingers, 10.0) |> ignore
+  // (pinch + ctrl cancels the active sweep and clears burst_src to 0)
+  r.wheel(-4.0, 0.0, wheel_pinch | 2, 18.0) |> ignore
+  ws_check(r.said() == "began -12 | moved -12 | ended 0 false", "kept_out: \{r.said()}")
+  // (residual wheel_fingers starts a burst_src=1 sweep whose wheel_lift is lost)
+  r.wheel(-12.0, 0.0, wheel_fingers, 26.0) |> ignore
+  r.tree.frame(400.0, 400.0, now=26.0 + 200.0)
+  ws_check(r.tree.wheel_sweep_said() == "active" && ws_count(r.log, "ended") == 1, "still active at +200ms: \{r.said()}")
+  // (past max(120 * 4, 420) = 480ms: fail-open ends it as spent so trailing tail events cannot leak)
+  r.tree.frame(400.0, 400.0, now=26.0 + 485.0)
+  let state_after = r.tree.wheel_sweep_said()
+  let leaked = signals::ref_new(0.0)
+  r.tree.root().on_wheel_moves(fn(w) {
+    if (w.mods & (wheel_momentum | wheel_lift)) != 0 || w.dy != 0.0 {
+      leaked.v = leaked.v + w.dy.abs() + 1.0
+      true
+    } else {
+      false
+    }
+  })
+  |> ignore
+  // (late wheel_lift and wheel_momentum are swallowed by .Spent, never reaching on_wheel_moves or the column)
+  r.wheel(0.0, 0.0, wheel_lift, 26.0 + 520.0) |> ignore
+  r.wheel(0.0, 24.0, wheel_momentum, 26.0 + 540.0) |> ignore
+  ws_check(
+    state_after == "spent" &&
+    leaked.v == 0.0 &&
+    r.inner.at(r.tree) == 0.0 &&
+    r.said() == "began -12 | moved -12 | ended 0 false | began -12 | moved -12 | ended 0 false",
+    "fail-open tail swallowed: state=\{state_after} leaked=\{leaked.v} inner=\{r.inner.at(r.tree)} log=\{r.said()}",
+  )
+  // (a subsequent macOS wheel_touch sweep breaks .Spent and completes normally)
+  r.wheel(0.0, 0.0, wheel_touch, 600.0) |> ignore
+  r.wheel(-12.0, 0.0, 0, 608.0) |> ignore
+  r.wheel(0.0, 0.0, wheel_lift, 616.0) |> ignore
+  ws_check(ws_count(r.log, "began") == 3 && r.log[r.log.length() - 1] == "ended 0 true", "next touch sweep: \{r.said()}")
+  r.tree.dispose()
+}
+
+test "fail-open: GTK wheel_fingers missing wheel_lift recovers to spent so next wheel_fingers and plain wheel sweeps work" {
+  let r = ws_rig()
+  r.wheel(-12.0, 0.0, wheel_fingers, 10.0) |> ignore
+  r.tree.frame(400.0, 400.0, now=10.0 + 200.0)
+  ws_check(r.tree.wheel_sweep_said() == "active" && ws_count(r.log, "ended") == 0, "still active at +200ms: \{r.said()}")
+  r.tree.frame(400.0, 400.0, now=10.0 + 485.0)
+  ws_check(
+    r.tree.wheel_sweep_said() == "spent" && r.said() == "began -12 | moved -12 | ended 0 false",
+    "fail-open at +485ms: \{r.tree.wheel_sweep_said()} \{r.said()}",
+  )
+  // (next GTK burst carries only wheel_fingers, no wheel_touch: fingers_anew breaks .Spent cleanly)
+  r.wheel(-12.0, 0.0, wheel_fingers, 520.0) |> ignore
+  ws_check(r.tree.wheel_sweep_said() == "active" && ws_count(r.log, "began") == 2, "next GTK began: \{r.said()}")
+  r.wheel(-8.0, 0.0, wheel_fingers, 530.0) |> ignore
+  r.wheel(0.0, 0.0, wheel_lift, 538.0) |> ignore
+  ws_check(
+    r.said() == "began -12 | moved -12 | ended 0 false | began -12 | moved -12 | moved -8 | ended -800 true",
+    "next GTK completed: \{r.said()}",
+  )
+  r.tree.dispose()
+  // (next plain wheel burst with mods=0 directly after fail-open .Spent breaks .Spent via gap)
+  let p = ws_rig()
+  p.wheel(-12.0, 0.0, wheel_fingers, 10.0) |> ignore
+  p.tree.frame(400.0, 400.0, now=10.0 + 485.0)
+  ws_check(
+    p.tree.wheel_sweep_said() == "spent" && p.said() == "began -12 | moved -12 | ended 0 false",
+    "plain fail-open at +485ms: \{p.tree.wheel_sweep_said()} \{p.said()}",
+  )
+  p.wheel(-12.0, 0.0, 0, 520.0) |> ignore
+  ws_check(p.tree.wheel_sweep_said() == "active" && ws_count(p.log, "began") == 2, "next plain began: \{p.said()}")
+  p.wheel(-8.0, 0.0, 0, 530.0) |> ignore
+  p.wheel(0.0, 0.0, wheel_lift, 538.0) |> ignore
+  ws_check(
+    p.said() == "began -12 | moved -12 | ended 0 false | began -12 | moved -12 | moved -8 | ended -800 true",
+    "next plain completed: \{p.said()}",
+  )
+  p.tree.dispose()
+}
+
+test "fail-open: continuous samples every 200ms reset the deadline until real wheel_lift" {
+  for use_touch in [false, true] {
+    let r = ws_rig()
+    let mods = if use_touch {
+      r.wheel(0.0, 0.0, wheel_touch, 5.0) |> ignore
+      0
+    } else {
+      wheel_fingers
+    }
+    r.wheel(-12.0, 0.0, mods, 10.0) |> ignore
+    for t in [210.0, 410.0, 610.0, 810.0] {
+      r.tree.frame(400.0, 400.0, now=t - 10.0)
+      ws_check(r.tree.wheel_sweep_said() == "active" && ws_count(r.log, "ended") == 0, "touch=\{use_touch} before \{t}: \{r.said()}")
+      r.wheel(-4.0, 0.0, mods, t) |> ignore
+    }
+    r.tree.frame(400.0, 400.0, now=815.0)
+    ws_check(r.tree.wheel_sweep_said() == "active" && ws_count(r.log, "ended") == 0, "touch=\{use_touch} past 800ms: \{r.said()}")
+    r.wheel(0.0, 0.0, wheel_lift, 820.0) |> ignore
+    ws_check(r.log[r.log.length() - 1] == "ended -20 true" && ws_count(r.log, "ended") == 1, "touch=\{use_touch} lifted: \{r.said()}")
+    r.tree.dispose()
+  }
+}
+
+test "fail-open: timeout scales as max(still_ms * 4, 420)" {
+  let r = ws_rig(still_ms=150.0)
+  r.wheel(-12.0, 0.0, wheel_fingers, 10.0) |> ignore
+  r.tree.frame(400.0, 400.0, now=10.0 + 595.0)
+  ws_check(r.tree.wheel_sweep_said() == "active" && ws_count(r.log, "ended") == 0, "150ms active at +595ms: \{r.said()}")
+  r.tree.frame(400.0, 400.0, now=10.0 + 605.0)
+  ws_check(
+    r.tree.wheel_sweep_said() == "spent" && r.said() == "began -12 | moved -12 | ended 0 false",
+    "150ms fail-open at +605ms: \{r.tree.wheel_sweep_said()} \{r.said()}",
+  )
+  r.tree.dispose()
+  // (small still_ms=50 floors at 420ms rather than 200ms)
+  let s = ws_rig(still_ms=50.0)
+  s.wheel(-12.0, 0.0, wheel_fingers, 10.0) |> ignore
+  s.tree.frame(400.0, 400.0, now=10.0 + 410.0)
+  ws_check(s.tree.wheel_sweep_said() == "active" && ws_count(s.log, "ended") == 0, "50ms active at +410ms: \{s.said()}")
+  s.tree.frame(400.0, 400.0, now=10.0 + 425.0)
+  ws_check(
+    s.tree.wheel_sweep_said() == "spent" && s.said() == "began -12 | moved -12 | ended 0 false",
+    "50ms fail-open at +425ms: \{s.tree.wheel_sweep_said()} \{s.said()}",
+  )
+  s.tree.dispose()
 }

@@ -5,7 +5,9 @@
 // it's or under it's; across past `slop`, `began` asked whether it is the sweep's. Once it is, every sample of the burst
 // is the sweep's alone, up or down as well (a hand never sweeps quite straight), till the fingers lift (wheel_lift), the
 // momentum after them begins (wheel_momentum) or the wheel is still `still_ms` (a host that says neither: a browser's
-// page; a burst begun by the fingers set down (wheel_touch) waits for them to lift, however long they rest): then
+// page; a burst begun by the fingers set down (wheel_touch) or said moving (wheel_fingers) waits for them to lift, with
+// a wide fail-open timeout of max(still_ms * 4, 420) ms if a lift is dropped; if it times out, the burst is called off
+// (`lifted` false) and kept spent so late tail events cannot leak, while continued motion starts a new burst): then
 // ended, as fast as the last samples went, and the momentum after it the sweep's still, spent, whatever becomes of the
 // node, till fingers move again. A node let go of, parked, kept from input (Tree::wheelless_at), its window no longer in
 // front (Tree::wheel_sweep_lost), fingers set down anew with no lift said, or a tree let go of as it goes ends it called
@@ -57,7 +59,9 @@ struct WheelSweeps {
   // (what the host says of the burst's ends, as it began: 0 neither (a browser's page, a TrackPoint, a host that does
   // not say: it ends as the wheel rests still_ms); 1 its end alone (the fingers said moving, wheel_fingers: GTK's
   // touchpad, a stop as they lift); 2 both (the fingers said set down, wheel_touch: a Mac's trackpad). Said at all, it
-  // ends as they lift or are set down anew, never by the wheel resting. Written only as a burst begins)
+  // ends as they lift or are set down anew, never at still_ms, with a wide max(still_ms * 4, 420) ms fail-open timeout
+  // if a lift is dropped (called off as spent and cleared to 0 so tail events cannot leak and later motion begins a new
+  // burst). Written as a burst begins, or cleared to 0 when the fail-open timeout fires)
   mut burst_src : Int
   // (its window went behind as it went on, its host saying its end alone (1): that end, a window behind may never be
   // told, so it ends as the wheel rests as well)
@@ -325,23 +329,34 @@ fn Tree::wheel_sweep_cancel(self : Tree, sw : WheelSweeps, reg~ : Option[WheelSw
 }
 
 ///|
-/// The sweep under way waited for: ended still_ms after its last sample at `t`, unless another comes first. A burst
-/// begun by the fingers set down is not: they say when they lift.
+/// The sweep under way waited for: where the host says nothing of its end (or lost focus under lift-only tracking),
+/// ended `still_ms` after its last sample at `t`, unless another comes first. Where the host reports fingers lifting
+/// (`burst_src != 0 && !blur_lost`), a wide fail-open timeout (`max(still_ms * 4.0, 420.0)`) clears `burst_src = 0` and
+/// `blur_lost = false` and calls off the sweep as `.Spent` (`lifted = false`, `spent=true`) so a dropped lift never
+/// strands it in `.Active` and late `wheel_lift`/`wheel_momentum` tail events cannot leak through to lower handlers,
+/// while subsequent `wheel_fingers`, `wheel_touch`, or post-gap plain wheel bursts break `.Spent` and start anew.
 fn Tree::wheel_sweep_wait(self : Tree, sw : WheelSweeps, t : Double) -> Unit {
   (sw.cancel)()
   sw.cancel = wheel_sweep_never
-  guard sw.still_ends() else { return }
+  let is_still = sw.still_ends()
+  let wait_ms = if is_still { sw.still_ms } else { dmax(sw.still_ms * 4.0, 420.0) }
   let serial = sw.serial
   let root = self.root()
-  sw.cancel = root.at_moment(t + sw.still_ms, fn() {
+  sw.cancel = root.at_moment(t + wait_ms, fn() {
     sw.cancel = wheel_sweep_never
     guard self.wheel_sweep is Some(now) && physical_equal(now, sw) && sw.serial == serial && sw.state == .Active else {
       return
     }
-    if self.wheel_sweep_eligible(sw.target) {
-      self.wheel_sweep_end(sw, 0.0, true)
+    if is_still {
+      if self.wheel_sweep_eligible(sw.target) {
+        self.wheel_sweep_end(sw, 0.0, true)
+      } else {
+        self.wheel_sweep_cancel(sw)
+      }
     } else {
-      self.wheel_sweep_cancel(sw)
+      sw.burst_src = 0
+      sw.blur_lost = false
+      self.wheel_sweep_end(sw, 0.0, false, spent=true)
     }
   })
 }
