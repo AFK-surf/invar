@@ -1,0 +1,77 @@
+import "ui"
+import "view"
+
+test "tooltip keys: the window keeps Command K while a tip is open" {
+  let commands = view::ref_new(0)
+  let escapes = view::ref_new(0)
+  let k = ui::key_of_char('k')
+  let t = ui::Tester::tree(fn(root) {
+    root.keymap(view::Keymap::new([
+      view::Binding::{ keys: [view::Stroke::{ code: k, mods: ui::mod_cmd }], action: "commands", when: .Always },
+      view::Binding::{ keys: [view::Stroke::{ code: ui::key_escape, mods: 0 }], action: "escape", when: .Always },
+      view::Binding::{ keys: [view::Stroke::{ code: ui::key_escape, mods: ui::mod_cmd }], action: "escape", when: .Always },
+    ]))
+    .on_action("commands", fn(_) { commands.v += 1; true })
+    .on_action("escape", fn(_) { escapes.v += 1; true })
+    tooltip(root, "Tip", fn(trig) { button(trig, "Tools", fn() {}) |> ignore })
+  })
+  let shown = fn() { t.drawn_by_name("Tip", role=view::Role::Tooltip).is_some() }
+  guard t.drawn_by_name("Tools") is Some(b) else { debug_assert(false, "missing trigger"); return }
+  t.move_to(b.x + b.w * 0.5, b.y + b.h * 0.5)
+  t.frame(ms=450.0)
+  debug_assert(shown(), "hover opens the tooltip")
+  t.key(k, mods=ui::mod_cmd)
+  debug_assert(commands.v == 1 && shown(), "Command K reaches the window")
+  t.key(ui::key_escape, mods=ui::mod_cmd)
+  debug_assert(escapes.v == 1 && shown(), "modified Escape belongs to the window")
+  t.key(ui::key_escape)
+  t.run_shown(250.0)
+  debug_assert(!shown() && escapes.v == 1, "the tooltip takes the first plain Escape")
+  t.key(ui::key_escape)
+  debug_assert(escapes.v == 2, "the window takes the next Escape")
+  t.dispose()
+}
+
+test "tooltip keys: Escape during exit goes to the window" {
+  let escapes = view::ref_new(0)
+  let t = ui::Tester::tree(fn(root) {
+    root.on_key(fn(k) {
+      if k.code != ui::key_escape { return false }
+      escapes.v += 1
+      true
+    })
+    tooltip(root, "Tip", fn(trig) { button(trig, "Tools", fn() {}) |> ignore })
+  })
+  guard t.drawn_by_name("Tools") is Some(b) else { panic("missing trigger") }
+  t.move_to(b.x + b.w * 0.5, b.y + b.h * 0.5)
+  t.frame(ms=450.0)
+  debug_assert(t.drawn_by_name("Tip", role=view::Role::Tooltip).is_some(), "tip opened")
+  t.key(ui::key_escape)
+  debug_assert(escapes.v == 0, "first Escape closes the tip")
+  t.frame(ms=16.0)
+  t.key(ui::key_escape)
+  debug_assert(escapes.v == 1, "the leaving tip did not consume Escape")
+  t.run_shown(250.0)
+  debug_assert(t.drawn_by_name("Tip", role=view::Role::Tooltip).is_none(), "tip closed")
+  t.dispose()
+}
+
+test "tooltip keys: Escape closes the new tip when moving between triggers" {
+  let t = ui::Tester::tree(fn(root) {
+    root.row(true).gap(16.0)
+    tooltip(root, "First", fn(trig) { button(trig, "Copy", fn() {}) |> ignore })
+    tooltip(root, "Second", fn(trig) { button(trig, "Paste", fn() {}) |> ignore })
+  })
+  guard t.drawn_by_name("Copy") is Some(a) && t.drawn_by_name("Paste") is Some(b) else { panic("missing triggers") }
+  t.move_to(a.x + a.w * 0.5, a.y + a.h * 0.5)
+  t.frame(ms=450.0)
+  debug_assert(t.drawn_by_name("First", role=view::Role::Tooltip).is_some(), "first tip opened")
+  t.move_to(b.x + b.w * 0.5, b.y + b.h * 0.5)
+  t.frame(ms=16.0)
+  debug_assert(t.drawn_by_name("Second", role=view::Role::Tooltip).is_some(), "second tip opened without waiting")
+  t.key(ui::key_escape)
+  t.run_shown(250.0)
+  debug_assert(t.drawn_by_name("Second", role=view::Role::Tooltip).is_none(), "second tip closed")
+  debug_assert(t.drawn_by_name("First", role=view::Role::Tooltip).is_none(), "first tip stayed closed")
+  t.dispose()
+}

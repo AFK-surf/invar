@@ -130,12 +130,16 @@ pub fn tooltip(
   let tip_key = view::next_phys_id()
   parent.box(fn(wrap : view::View) -> Unit {
     let group = headless::window_tooltip_group(wrap)
-    wrap.keymap(view::Live::Is(view::Keymap::new(headless::tooltip_keys)))
-    wrap.box(fn(trig : view::View) -> Unit {
+    let trigger_node = wrap.box(fn(trig : view::View) -> Unit {
       trigger(trig)
       group.trigger(trig, tip_key, within=true)
     })
     wrap.show(fn() -> Bool { group.is_open(tip_key) }, fn(slot : view::View) -> Unit {
+      // Give the open tip first refusal on Escape without replacing the window's keymap.
+      slot.on_key_first(fn(k) {
+        k.code == ui::key_escape && k.mods == 0 && group.is_open(tip_key) &&
+        slot.tree.ask_action(headless::tooltip_close, k.at, from=Some(trigger_node.id()))
+      })
       let _ = headless::tooltip_bubble(slot, fn() -> String { text }, fn(tip : view::View) -> Unit {
         let (ov_look, _) = motion::overlay_presence(tip, enter=motion::tip_in, exit=motion::tip_out)
         let _ = tip
