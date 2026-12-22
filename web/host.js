@@ -14341,10 +14341,10 @@ void main() {
   // digits alone (a unicode-range): a face's tnum also sets its punctuation round figures (Inter's , . : ; ( ) + - =
   // and more, 28 of printable ASCII, as Core Text sets them), and kerning and contextual alternates stay within a run.
   // `faces`: which faces are loaded so (true: drawn with; false: being loaded; null: none of its files would load so,
-  // its digits kept one width by hand, tabShift).
+  // its digits kept one width by hand, tabShift). `cjk`: each face's CJK companions loaded so (tabCjkOnce).
   const TAB_COPIES = [
-    { suffix: 't', feats: '"tnum" 1', kind: 2, faces: new Map() },
-    { suffix: 'tn', feats: '"tnum" 1, "pwid" 1', kind: 3, faces: new Map() },
+    { suffix: 't', feats: '"tnum" 1', kind: 2, faces: new Map(), cjk: new Map() },
+    { suffix: 'tn', feats: '"tnum" 1, "pwid" 1', kind: 3, faces: new Map(), cjk: new Map() },
   ];
   const tabCopy = (style) => TAB_COPIES[style & 64 ? 1 : 0];
   // whether a style is set in its face's tabular copy: else its digits made one width by hand (shape's tabW,
@@ -14365,6 +14365,24 @@ void main() {
       return new FontFace(`mbface${face}${tab.suffix}`, entry.src, tabDescriptors(face, entry.weight, tab));
     } catch {
       return null;
+    }
+  };
+  // The tabular copies a face's file is loaded with (faceLoad): those the face is drawn with or was asked for, and for
+  // an app's own faces (under FACE_TRY; not each face tried out in a list of them) the first, asked for or not. Figures
+  // of one width stand on most first screens: a copy asked for by the first frame came a frame or more after it, and
+  // every word on the page was shaped and drawn over for it.
+  const tabsWith = (face) => TAB_COPIES.filter((tab, i) => tab.faces.has(face) || (i === 0 && face < FACE_TRY));
+  // `entry`'s file loaded as each of `tabs`, held till they can be put in place with the face itself (tabsInstall):
+  // [tab, its FontFace or null where it would not load so]. Never fails.
+  const tabsLoad = (face, entry, tabs) => Promise.all(tabs.map((tab) => {
+    const ff = tabFontFace(face, entry, tab);
+    return ff ? ff.load().then(() => [tab, ff], () => [tab, null]) : [tab, null];
+  }));
+  // (none of the face's files put in place so yet, and this one not: kept by hand (null), till another's comes)
+  const tabsInstall = (face, entry, loaded, gen, ligGen) => {
+    for (const [tab, ff] of loaded) {
+      if (ff && installEntryFace(face, entry, tab.kind, ff, gen, ligGen)) tab.faces.set(face, true);
+      else if (tab.faces.get(face) === false) tab.faces.set(face, null);
     }
   };
   // a face's file loaded as a tabular copy onto its entry (resolves whether it was put in place)
@@ -14410,6 +14428,18 @@ void main() {
       }, () => false);
     });
   };
+  // the same, loaded once for a face's companions as they are now (its `gen` and files): shared by every file of the
+  // face that waits for them (faceLoad), by the copy asked for alone (tabFace) and by the companions set (setCjkFace),
+  // whichever is first, so none is put in the page twice. Never fails: which of them were put in place.
+  const tabCjkOnce = (face, tab, gen) => {
+    const files = cjkFiles.get(face);
+    if (!files) return Promise.resolve([]);
+    const had = tab.cjk.get(face);
+    if (had && had.gen === gen && had.files === files) return had.all;
+    const all = Promise.all(tabCjk(face, tab, gen));
+    tab.cjk.set(face, { gen, files, all });
+    return all;
+  };
   // drawn with once any of its files loaded so; a file of the face loaded later (faceLoad) is added as it comes
   const tabFace = (face, tab) => {
     const had = tab.faces.get(face);
@@ -14420,7 +14450,7 @@ void main() {
     const entries = [...(faceFiles.get(face) || [])];
     Promise.all([
       Promise.all(entries.map((entry) => tabEntry(face, entry, tab, gen, ligGen))),
-      Promise.all(tabCjk(face, tab, gen)),
+      tabCjkOnce(face, tab, gen),
     ]).then(([took, more]) => {
       publishTab(face, tab, gen, took.some(Boolean), more.some(Boolean));
     }, () => {});
@@ -14652,7 +14682,13 @@ void main() {
         resolveLoad(false);
       }
     };
-    ff.load().then(() => {
+    // (its tabular copies with it, and put in place with it, so its words are shaped once: a copy first asked for here
+    // is being loaded from now on. Every file waits for the face's CJK companions in those copies, whichever asked for
+    // them. One that will not load leaves both to the face's other files, and to its next.)
+    const tabs = tabsWith(face);
+    for (const tab of tabs) if (!tab.faces.has(face)) tab.faces.set(face, false);
+    const copies = Promise.all([tabsLoad(face, entry, tabs), ...tabs.map((tab) => tabCjkOnce(face, tab, gen))]);
+    ff.load().then(() => copies).then(([loaded]) => {
       if ((faceCancelGen.get(face) || 0) !== gen) {
         entry.settle(false);
         return;
@@ -14662,21 +14698,13 @@ void main() {
         entry.settle(false);
         return;
       }
+      tabsInstall(face, entry, loaded, gen, ligGen);
       repinOrder(face);
       faces.add(face);
       nextFaceKeyGen(face);
       textChanged();
       H.requestFrame();
       entry.settle(true);
-      // (let go of as it was told: faceClear from an invar:face listener)
-      if ((faceCancelGen.get(face) || 0) !== gen) return;
-      // (its tabular copies too where the face is drawn so: else this weight's figures would be another weight's)
-      for (const tab of TAB_COPIES) {
-        if (!tab.faces.has(face)) continue;
-        tabEntry(face, entry, tab, gen, ligGen).then((took) => {
-          if (took) publishTab(face, tab, gen, true, false);
-        });
-      }
     }, (error) => {
       if ((faceCancelGen.get(face) || 0) !== gen) {
         entry.settle(false);
@@ -14735,9 +14763,11 @@ void main() {
         continue;
       }
       if (pending) {
-        ff.load().then(() => {
+        const copies = Promise.all([tabsLoad(face, entry, tabs), ...tabs.map((tab) => tabCjkOnce(face, tab, gen))]);
+        ff.load().then(() => copies).then(([loaded]) => {
           if (!liveLig()) return;
           if (!installEntryFace(face, entry, 0, ff, gen, ligGen)) return;
+          tabsInstall(face, entry, loaded, gen, ligGen);
           faces.add(face);
           repinOrder(face);
           nextFaceKeyGen(face);
@@ -14767,6 +14797,8 @@ void main() {
     }
     for (const tab of tabs) {
       for (const entry of snap) {
+        // (one not settled yet has its copies with it, above)
+        if (!entry.settled) continue;
         const ff = tabFontFace(face, entry, tab);
         if (!ff) continue;
         loads.push(ff.load().then(() => { ready.push({ entry, kind: tab.kind, ff }); }, () => {}));
@@ -14841,6 +14873,7 @@ void main() {
   const cjkLoaded = new Map();
   const cjkForget = (face) => {
     cjkFiles.delete(face);
+    for (const tab of TAB_COPIES) tab.cjk.delete(face);
     for (const ff of cjkLoaded.get(face) || []) document.fonts.delete(ff);
     cjkLoaded.delete(face);
   };
@@ -14872,7 +14905,7 @@ void main() {
     Promise.all([
       ...files.map((f) => load(`mbface${face}`, f, {})),
       ...(narrow ? files.map((f) => load(`mbface${face}n`, f, { featureSettings: '"pwid" 1' })) : []),
-      ...tabs.flatMap((tab) => files.map((f) => load(`mbface${face}${tab.suffix}`, f, { featureSettings: tab.feats }))),
+      ...tabs.map((tab) => tabCjkOnce(face, tab, faceCancelGen.get(face) || 0).then((took) => took.some(Boolean))),
     ]).then((took) => {
       if (cjkFiles.get(face) !== files || !took.some((t) => t)) return;
       faces.add(face);
