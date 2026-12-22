@@ -2573,12 +2573,40 @@ jobs:
           ) > "${{ runner.temp }}/ci-logs/damage-parity-rel.log" 2>&1 &
           PID_DAMAGE_REL=$!; track_pid "$PID_DAMAGE_REL"
 
+          # Launch CLI E2E at nice +5 at T=0 alongside background apt:
+          # step 11 (and jsx-app native test when enabled) wait on apt.rc; pure link steps set
+          # PION_NO_FAST_LD=1 while overlapping dpkg; step 3 waits on audit.ready; step 5b waits on
+          # ws_check.ready; workspace native steps wait on native_cas.ready. The wasm32 steps
+          # (7, 8, 8b, 8c) run in linux-web-android (--skip-web here).
+          # Skip duplicate scaffolded jsx-app native test here (covered on macos-smoke --only-macos-native;
+          # Linux still runs new/no-overwrite/check --fmt/audit/fail-propagation + workspace examples/jsx_app
+          # & host tests).
+          (
+            set -euo pipefail
+            SECONDS=0; trap 'rc=$?; cpu_s; echo "cli-e2e ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done cli-e2e (${SECONDS}s, rc=$rc)"' EXIT
+            python3 -B scripts/test-ci-trim-cas.py
+            INVAR_CLI_TEST_AUDIT_JSON="$CI_JSON_DIR/audit.json" \
+            INVAR_CLI_WAIT_AUDIT_FILE="$CI_JSON_DIR/audit.ready" \
+            INVAR_CLI_TEST_WS_CHECK_JSON="$CI_JSON_DIR/ws_check.json" \
+            INVAR_CLI_WAIT_WS_CHECK_FILE="$CI_JSON_DIR/ws_check.ready" \
+            INVAR_CLI_TEST_SKIP_WS_TEST_JSON=1 \
+            INVAR_PION_BUILD_JOBS=1 \
+            INVAR_CLI_TEST_SKIP_JSX_TEST=1 \
+            INVAR_CLI_WAIT_APT_FILE="${{ runner.temp }}/apt.rc" \
+            INVAR_CLI_WAIT_PURE_CAS_FILE="$CI_JSON_DIR/pure_cas.ready" \
+            INVAR_CLI_WAIT_NATIVE_CAS_FILE="$CI_JSON_DIR/native_cas.ready" \
+            INVAR_CLI_TEST_TMP_DIR="${{ runner.temp }}/invar-cli-e2e" \
+              nice -n 5 bash scripts/test-invar-cli.sh --skip-web
+          ) > "${{ runner.temp }}/ci-logs/cli-e2e.log" 2>&1 &
+          PID_CLI=$!; track_pid "$PID_CLI"
+
           FAIL=0
           APT_STAGE_OK=1
           while [ ! -f "${{ runner.temp }}/apt.rc" ]; do
             if [ -z "$APT_PID" ] || ! kill -0 "$APT_PID" 2>/dev/null; then
               [ -f "${{ runner.temp }}/apt.rc" ] && break
               echo "::error::Background Linux apt install exited without writing apt.rc"
+              printf "1\n" > "${{ runner.temp }}/apt.rc.tmp" && mv -f "${{ runner.temp }}/apt.rc.tmp" "${{ runner.temp }}/apt.rc" || true
               FAIL=1
               APT_STAGE_OK=0
               break
@@ -2660,34 +2688,6 @@ jobs:
           else
             # Release any native_cas.ready waiters immediately if apt failed.
             touch "$CI_JSON_DIR/native_cas.ready"
-          fi
-
-          # Launch CLI E2E at nice +5 immediately after apt ready instead of blocking on audit-json:
-          # step 3 waits on audit.ready, step 5b waits on ws_check.ready, and workspace native steps wait on
-          # native_cas.ready. The wasm32 steps (7, 8, 8b, 8c) run in linux-web-android (--skip-web here).
-          # Skip duplicate scaffolded jsx-app native test here (covered on macos-smoke --only-macos-native;
-          # Linux still runs new/no-overwrite/check --fmt/audit/fail-propagation + workspace examples/jsx_app
-          # & host tests).
-          PID_CLI=""
-          if [ "$APT_STAGE_OK" -eq 1 ]; then
-            [ -n "$PID_WS_TEST" ] || touch "$CI_JSON_DIR/native_cas.ready"
-            (
-              set -euo pipefail
-              SECONDS=0; trap 'rc=$?; cpu_s; echo "cli-e2e ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done cli-e2e (${SECONDS}s, rc=$rc)"' EXIT
-              python3 -B scripts/test-ci-trim-cas.py
-              INVAR_CLI_TEST_AUDIT_JSON="$CI_JSON_DIR/audit.json" \
-              INVAR_CLI_WAIT_AUDIT_FILE="$CI_JSON_DIR/audit.ready" \
-              INVAR_CLI_TEST_WS_CHECK_JSON="$CI_JSON_DIR/ws_check.json" \
-              INVAR_CLI_WAIT_WS_CHECK_FILE="$CI_JSON_DIR/ws_check.ready" \
-              INVAR_CLI_TEST_SKIP_WS_TEST_JSON=1 \
-              INVAR_PION_BUILD_JOBS=1 \
-              INVAR_CLI_TEST_SKIP_JSX_TEST=1 \
-              INVAR_CLI_WAIT_PURE_CAS_FILE="$CI_JSON_DIR/pure_cas.ready" \
-              INVAR_CLI_WAIT_NATIVE_CAS_FILE="$CI_JSON_DIR/native_cas.ready" \
-              INVAR_CLI_TEST_TMP_DIR="${{ runner.temp }}/invar-cli-e2e" \
-                nice -n 5 bash scripts/test-invar-cli.sh --skip-web
-            ) > "${{ runner.temp }}/ci-logs/cli-e2e.log" 2>&1 &
-            PID_CLI=$!; track_pid "$PID_CLI"
           fi
 
           WS_TEST_OK=1

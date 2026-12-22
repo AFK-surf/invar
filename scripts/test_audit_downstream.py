@@ -7,8 +7,10 @@ cover the wiring: an external app, a copy of the Invar repository, and the repos
 
 Run: python3 scripts/test_audit_downstream.py
 """
+import contextlib
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -16,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 INVAR_CLI = os.path.join(HERE, "invar")
@@ -601,15 +604,61 @@ class GlassGate(unittest.TestCase):
             locked = App(os.path.join(td, "locked"))
             os.chmod(locked.path("pion.toml"), 0)
             locked_unreadable = not os.access(locked.path("pion.toml"), os.R_OK)  # root reads anything
-            base = [sys.executable, INVAR_CLI, "audit", "--no-reactive", "--json"]
-            runs = [("plain", base, plain), ("glassy", base, glassy), ("desk", base, desk), ("dup", base, dup),
-                    ("locked", base, locked), ("thirdparty", base, thirdparty), ("inline_dup", base, inline_dup),
-                    ("ws_member", base, ws_member), ("self_root_clean", base, self_root_clean),
-                    ("self_root_glass", base, self_root_glass),
-                    ("desk_pionc", [sys.executable, INVAR_CLI, "audit", "--json"], desk)]
-            procs = {k: subprocess.Popen(argv + [a.root], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-                     for k, argv, a in runs}
-            raw = {k: p.communicate() for k, p in procs.items()}
+            # Keep desk_pionc as a real CLI subprocess (exercises pionc reactive wiring end to end).
+            # Run the 10 --no-reactive cases in-process via CLI.cmd_audit to avoid spawning 10 redundant
+            # Python + node process trees. Memoize only immutable `node --check <INVAR_ROOT>/web/*`
+            # calls during the loop so each runtime JS file is still checked once for real.
+            inproc_runs = [
+                ("plain", plain), ("glassy", glassy), ("desk", desk), ("dup", dup),
+                ("locked", locked), ("thirdparty", thirdparty), ("inline_dup", inline_dup),
+                ("ws_member", ws_member), ("self_root_clean", self_root_clean),
+                ("self_root_glass", self_root_glass),
+            ]
+            parser = CLI.build_parser()
+            web_dir = os.path.realpath(os.path.join(CLI.INVAR_ROOT, "web")) + os.sep
+            orig_run_cmd = CLI.run_cmd
+            js_check_cache = {}
+
+            def _cached_web_js_run_cmd(cmd, *a, **kw):
+                if (
+                    len(cmd) == 3
+                    and cmd[1] == "--check"
+                    and os.path.basename(cmd[0]) in ("node", "node.exe")
+                    and os.path.realpath(cmd[2]).startswith(web_dir)
+                ):
+                    key = os.path.realpath(cmd[2])
+                    if key not in js_check_cache:
+                        js_check_cache[key] = orig_run_cmd(cmd, *a, **kw)
+                    return js_check_cache[key]
+                return orig_run_cmd(cmd, *a, **kw)
+
+            raw = {}
+            desk_done = False
+            desk_proc = subprocess.Popen(
+                [sys.executable, INVAR_CLI, "audit", "--json", desk.root],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            try:
+                with mock.patch.object(CLI, "run_cmd", side_effect=_cached_web_js_run_cmd):
+                    for k, a in inproc_runs:
+                        ns = parser.parse_args(["audit", "--no-reactive", "--json", a.root])
+                        buf = io.StringIO()
+                        err = io.StringIO()
+                        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
+                            CLI.cmd_audit(ns)
+                        raw[k] = (buf.getvalue(), err.getvalue())
+                raw["desk_pionc"] = desk_proc.communicate()
+                desk_done = True
+            finally:
+                if not desk_done:
+                    try:
+                        desk_proc.communicate(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        try:
+                            desk_proc.kill()
+                        except ProcessLookupError:
+                            pass
+                        desk_proc.communicate()
             os.chmod(locked.path("pion.toml"), 0o644)
         out = {}
         for k, (so, se) in raw.items():
@@ -710,6 +759,46 @@ class Cli(unittest.TestCase):
         self.assertNotEqual(rc, 0)
         self.assertEqual(redlines(d["diagnostics"]), [(E019, "native/net.c", 1, "error")])
         self.assertEqual(redlines(json.loads(out["copy"][0])["diagnostics"]), [])
+
+
+class CheckoutAuditScope(unittest.TestCase):
+    """E025/W005 checkout checks run for the framework root and packages/, not standalone apps."""
+
+    def test_checkout_scope(self):
+        with tempfile.TemporaryDirectory() as td:
+            fake_root = os.path.realpath(os.path.join(td, "invar"))
+            pkg_dir = os.path.join(fake_root, "packages", "ui")
+            example_app = os.path.join(fake_root, "examples", "app")
+            ext_plain = os.path.join(td, "ext_plain")
+            for d in (pkg_dir, example_app, ext_plain):
+                os.makedirs(d)
+            for p in (
+                os.path.join(fake_root, "pion.toml"),
+                os.path.join(pkg_dir, "pion.toml"),
+                os.path.join(example_app, "pion.toml"),
+            ):
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write('[package]\nname = "x"\n')
+            parser = CLI.build_parser()
+            cases = [
+                ([], True),
+                ([fake_root], True),
+                ([pkg_dir], True),
+                ([example_app], False),
+                ([ext_plain], False),
+            ]
+            for extra, want in cases:
+                called = []
+                ns = parser.parse_args(["audit", "--no-reactive", "--json"] + extra)
+                with (
+                    mock.patch.object(CLI, "INVAR_ROOT", fake_root),
+                    mock.patch.object(CLI, "retired_name_audit", side_effect=lambda *a, **kw: called.append(a) or []),
+                    mock.patch.object(CLI, "run_cmd", return_value=(0, "pion.toml\0", "", "")),
+                    contextlib.redirect_stdout(io.StringIO()),
+                    contextlib.redirect_stderr(io.StringIO()),
+                ):
+                    CLI.cmd_audit(ns)
+                self.assertEqual(bool(called), want, f"target={extra!r} called={bool(called)} want={want}")
 
 
 if __name__ == "__main__":
