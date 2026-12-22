@@ -492,6 +492,15 @@ test "camera: a frame of brightness asked for before the frame that reads how it
   t.dispose()
 }
 
+test "camera: closed, its host keeps nothing of which camera it showed" {
+  let (t, v) = cam_ready(false)
+  let id = v.id()
+  cam_check(t.fake.camera_fronts.get(id) == Some(false), "the back one")
+  v.close()
+  cam_check(!t.fake.camera_fronts.contains(id), "closed: forgotten")
+  t.dispose()
+}
+
 test "camera: no frame of brightness asked of a view that is no camera's" {
   let held : Array[NativeView] = []
   let t = Tester::tree(fn(root : view::View) {

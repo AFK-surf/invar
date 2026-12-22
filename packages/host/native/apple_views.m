@@ -45,6 +45,11 @@ typedef UIView PView;
 typedef UIImage PImage;
 #endif
 
+// Whether a camera's preview is a view here (kind 6, apple_camera.h): iOS's. A Mac opens none.
+#if TARGET_OS_IOS && !defined(MB_CAMERA)
+#define MB_CAMERA 1
+#endif
+
 void mb_host_request_frame(void);
 
 // "view N: …" lines, on stdout on macOS (as mb_host_log), the system log on iOS
@@ -515,6 +520,9 @@ void mb_views_forget(int wid) {
 @property(nonatomic, strong) NSArray *pictures;           // each one (CGImage), at the view's size
 @end
 
+#if MB_CAMERA
+@class MBCamera;
+#endif
 @interface MBNative : NSObject <WKNavigationDelegate, WKUIDelegate>
 @property(nonatomic) int32_t vid, kind;
 @property(nonatomic) int wid;                 // window id holding this view's box (-1 if detached)
@@ -547,6 +555,9 @@ void mb_views_forget(int wid) {
 @property(nonatomic, strong) NSMutableArray<NSArray<NSNumber *> *> *codecControls;
 // a stream's (kind 4): the stream whose frames its layer shows
 @property(nonatomic) int32_t streamSid;
+#if MB_CAMERA
+@property(nonatomic, strong) MBCamera *camera;  // a camera's (kind 6)
+#endif
 @property(nonatomic, strong) MBLoader *loader;
 @property(nonatomic, strong) MBFileCache *fileCache;
 @property(nonatomic, strong) dispatch_queue_t lq;
@@ -828,7 +839,8 @@ static void refuse_download(MBNative *v, WKDownload *d) {
   self.stoodState = st;
   memcpy(_stoodSaid, now, sizeof now);
   // State 2 says when the entire file has reached a decoder that has not shown a frame yet.
-  mb_host_outside(MB_OUTSIDE_STOOD, self.vid, st == 2 ? 2 : 0);
+  // -1 says a camera was lost, which one back before the app's next frame would not show (native.pion's view_stood).
+  mb_host_outside(MB_OUTSIDE_STOOD, self.vid, st == 2 ? 2 : self.kind == 6 && st < 0 ? -1 : 0);
 }
 
 // To `ms`, exactly (or `near`: about there, the player's own choice of where it gets to at once), one seek at a time
@@ -3684,6 +3696,10 @@ static MBNative *open_stream_view(int32_t vid, int32_t sid) {
   return v;
 }
 
+#if MB_CAMERA
+#import "apple_camera.h"
+#endif
+
 static BOOL is_page(MBNative *v) { return v.kind == 2 || v.kind == 3 || v.kind == 5; }
 
 #if TARGET_OS_IOS
@@ -3824,11 +3840,18 @@ static void detach_views_of_window(int wid) {
 }
 
 int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
+#if MB_CAMERA
+  if (kind < 1 || kind > 6) return 0;
+#else
   if (kind < 1 || kind > 5) return 0;
+#endif
   if (!views) views = [NSMutableDictionary new];
   NSString *a = mb_ns_from_string(arg);
   MBNative *v = kind == 1 ? open_video(next_vid + 1, a) : kind == 2 ? open_web(next_vid + 1, a)
               : kind == 3 ? open_site(next_vid + 1, a) : kind == 5 ? open_browser(next_vid + 1, a)
+#if MB_CAMERA
+              : kind == 6 ? open_camera(next_vid + 1, a)
+#endif
                           : open_stream_view(next_vid + 1, a.intValue);
   if (!v) return 0;
   int32_t vid = ++next_vid;
@@ -4079,6 +4102,10 @@ void mb_host_view_place(int32_t vid, double x, double y, double w, double h, dou
   if (v.scrubLayer) [v scrubLayout];
   // (a stream's pointer on its layer where it points on it now)
   if (v.kind == 4) mb_stream_layout(v.streamSid, fmax(0, w), fmax(0, h));
+#if MB_CAMERA
+  // (in a window now, whose orientation it follows)
+  if (v.kind == 6) [v.camera followScene];
+#endif
   // its corners round (as the hole the app paints for it): its own layer cut to them, what it holds with it
   if (r0 != 0 || r1 != 0 || r2 != 0 || r3 != 0 || v.r0 != 0 || v.r1 != 0 || v.r2 != 0 || v.r3 != 0) {
 #if TARGET_OS_OSX
@@ -4212,6 +4239,11 @@ void mb_host_view_close(int32_t vid) {
   } else if (v.kind == 4) {
     mb_stream_attach_layer(v.streamSid, nil);
     vlog(@"view %d: closed", vid);
+#if MB_CAMERA
+  } else if (v.kind == 6) {
+    [v.camera close];
+    vlog(@"view %d: closed", vid);
+#endif
   } else {
 #if TARGET_OS_OSX
     leave_page_hover(v, nil);
@@ -4285,6 +4317,12 @@ void mb_host_view_control(int32_t vid, int32_t op, double value) {
     }
     return;
   }
+#if MB_CAMERA
+  if (v && v.kind == 6) {
+    camera_control(v, op, value);
+    return;
+  }
+#endif
   if (!v || v.kind != 1) return;
   if (v.decidingCodec) {
     [v.codecControls addObject:@[@(op), @(value)]];
@@ -4356,14 +4394,14 @@ void mb_host_view_control(int32_t vid, int32_t op, double value) {
 // A video's frames' times and a frame grabbed (native.pion `frames`, `grabbed`).
 moonbit_string_t mb_host_view_text(int32_t vid, int32_t what) {
   MBNative *v = views[@(vid)];
-  if (v && is_page(v) && what == 2) return mb_string_from_ns([NSString stringWithFormat:@"%d", v.stillState]);
+  if (v && (is_page(v) || v.kind == 6) && what == 2) return mb_string_from_ns([NSString stringWithFormat:@"%d", v.stillState]);
   if (!v || v.kind != 1) return moonbit_make_string_raw(0);
   return mb_string_from_ns(what == 1 ? (v.frames ?: @"") : [NSString stringWithFormat:@"%d", v.stillState]);
 }
 
 int32_t mb_host_view_text_known(int32_t vid, int32_t what) {
   MBNative *v = views[@(vid)];
-  if (v && is_page(v) && what == 2) return 1;
+  if (v && (is_page(v) || v.kind == 6) && what == 2) return 1;
   if (!v || v.kind != 1) return 0;
   return what == 1 ? (v.frames != nil) : 1;
 }
@@ -4378,10 +4416,24 @@ moonbit_bytes_t mb_host_view_still(int32_t vid) {
   return out;
 }
 
-// A camera's frame of brightness (@hostapi.view_luma): this host opens no camera view, so there is never one.
+// A camera's frame of brightness (@hostapi.view_luma), taken once: none while none is ready, nor on a Mac, which
+// opens no camera view.
 moonbit_bytes_t mb_host_view_luma(int32_t vid, int32_t *out_dims) {
-  (void)vid;
   if (out_dims) out_dims[0] = out_dims[1] = 0;
+#if MB_CAMERA
+  MBCamera *c = views[@(vid)].camera;
+  NSData *d = c.luma;
+  if (d.length && out_dims) {
+    c.luma = nil;
+    out_dims[0] = c.lumaW;
+    out_dims[1] = c.lumaH;
+    moonbit_bytes_t out = moonbit_make_bytes((int32_t)d.length, 0);
+    memcpy(out, d.bytes, d.length);
+    return out;
+  }
+#else
+  (void)vid;
+#endif
   return moonbit_make_bytes(0, 0);
 }
 
@@ -4400,6 +4452,15 @@ int32_t mb_host_view_info(int32_t vid, double *out) {
     return v.loaded || v.pageError.length ? 1 : 0;
   }
   if (v.kind == 4) return 1;
+#if MB_CAMERA
+  if (v.kind == 6) {
+    out[3] = v.camera.width;
+    out[4] = v.camera.height;
+    out[6] = v.camera.state == 1 ? 1 : 0;
+    out[7] = v.camera.mirrored;
+    return v.camera.state;
+  }
+#endif
   if (v.kind == 2) {
     out[5] = v.htmlLen;
     out[6] = v.loaded ? 1 : 0;
@@ -5175,7 +5236,7 @@ void mb_views_draw_under(CGContextRef ctx, double scale) {
     if (!is_page(v)) CGContextSetRGBFillColor(ctx, 0, 0, 0, 1);
     else CGContextSetRGBFillColor(ctx, 1, 1, 1, 1);
     CGContextFillRect(ctx, r);
-    CGImageRef img = v.webVideo ? [v copySnap] : v.kind == 1 ? [v copyFrame] : v.kind == 4 ? NULL : [v copySnap];
+    CGImageRef img = v.webVideo ? [v copySnap] : v.kind == 1 ? [v copyFrame] : v.kind == 4 || v.kind == 6 ? NULL : [v copySnap];
     if (img) {
       // upright in its rect
       CGContextTranslateCTM(ctx, r.origin.x, r.origin.y + r.size.height);
