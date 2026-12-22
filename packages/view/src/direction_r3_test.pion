@@ -141,3 +141,226 @@ test "direction r3: later explicit override wins over grouped row" {
   tree.dispose()
   debug_assert(w == 200.0 && y == 10.0, "w=\{w} y=\{y}")
 }
+
+test "direction r3: explicit ltr and none keep zero rtl fast path" {
+  let base_nodes = signals::live_node_count()
+  let base_links = signals::live_link_count()
+  let tree = Tree::new(fn(_ : View) { () })
+  let root = tree.root()
+  let ltr = root.box(fn(k : View) { k.dir(Some(Direction::Ltr)).width(10.0).height(10.0) |> ignore })
+  let no_dir : Option[Direction] = Option::None
+  let none_node = root.box(fn(k : View) { k.dir(no_dir).width(10.0).height(10.0) |> ignore })
+  let row_box = root.box(fn(r : View) {
+    r.row(true).width(200.0).height(20.0).lines_up(Some(Along::Middle)).words("hello") |> ignore
+  })
+  let aligned_col = root.box(fn(c : View) {
+    c.width(200.0).height(40.0).lines_up(Some(Along::Start)) |> ignore
+  })
+  let aligned_child = aligned_col.box(fn(k : View) {
+    k.width(40.0).height(10.0).lined_up(Some(Along::End)) |> ignore
+  })
+  let pad_box = root.box(fn(p : View) {
+    p.width(200.0).height(40.0).padding_logical((0.0, 12.0, 0.0, 4.0)) |> ignore
+  })
+  let pad_child = pad_box.box(fn(k : View) { k.width(20.0).height(10.0) |> ignore })
+  tree.frame(300.0, 300.0, now=0.0)
+  debug_assert(ltr.dir_said() == Some(Direction::Ltr), "ltr dir_said")
+  debug_assert(none_node.dir_said() is Option::None, "none dir_said")
+  debug_assert(root.dirs_said(), "dirs_said stays true")
+  debug_assert(tree.dir_rtl_n == 0, "dir_rtl_n must be 0, got \{tree.dir_rtl_n}")
+  debug_assert(!tree.nodes[row_box.id().at].prop_has(Prop::BoxDir.ord()), "row_box has BoxDir")
+  debug_assert(!tree.nodes[row_box.id().at].prop_has(Prop::WordsDir.ord()), "row_box has WordsDir")
+  debug_assert(!tree.nodes[aligned_col.id().at].prop_has(Prop::BoxDir.ord()), "aligned_col has BoxDir")
+  debug_assert(!tree.nodes[aligned_child.id().at].prop_has(Prop::BoxDir.ord()), "aligned_child has BoxDir")
+  debug_assert(!tree.nodes[pad_box.id().at].prop_has(Prop::BoxDir.ord()), "pad_box has BoxDir")
+  debug_assert(tree.dir_intents.length() == 1, "only padding_logical allocates DirIntent, got \{tree.dir_intents.length()}")
+  debug_assert(row_box.dir_now() == Direction::Ltr && !row_box.dir_is_rtl(), "row_box ltr")
+  debug_assert(tree.dir_memos.get(row_box.id().at) is Option::None, "no dir_memo for untracked dir_now")
+  debug_assert(pad_child.rect().0 == 4.0, "ltr padding start=4, got \{pad_child.rect().0}")
+  tree.dispose()
+  debug_assert(
+    signals::live_node_count() == base_nodes && signals::live_link_count() == base_links,
+    "signal leak",
+  )
+}
+
+test "direction r3: dynamic ltr to rtl catch up and back to ltr" {
+  let d : signals::Signal[Option[Direction]] = signals::signal(Some(Direction::Ltr))
+  let tree = Tree::new(fn(_ : View) { () })
+  let root = tree.root()
+  root.dir(fn() { d.get() }) |> ignore
+  let r = root.box(fn(k : View) { k.row(true).width(200.0).height(20.0) |> ignore })
+  let a = r.box(fn(k : View) { k.width(40.0).height(20.0).words("abc.") |> ignore })
+  let col = root.box(fn(k : View) { k.width(200.0).height(40.0).lines_up(Some(Along::Start)) |> ignore })
+  let ck = col.box(fn(k : View) { k.width(40.0).height(10.0) |> ignore })
+  let p = root.box(fn(k : View) { k.width(200.0).height(40.0).padding_logical((0.0, 6.0, 0.0, 14.0)) |> ignore })
+  let pk = p.box(fn(k : View) { k.width(20.0).height(10.0) |> ignore })
+  tree.frame(300.0, 300.0, now=0.0)
+  debug_assert(tree.dir_rtl_n == 0, "initial ltr dir_rtl_n=\{tree.dir_rtl_n}")
+  debug_assert(!tree.nodes[r.id().at].prop_has(Prop::BoxDir.ord()), "r no BoxDir while ltr")
+  debug_assert(!tree.nodes[col.id().at].prop_has(Prop::BoxDir.ord()), "col no BoxDir while ltr")
+  debug_assert(!tree.nodes[p.id().at].prop_has(Prop::BoxDir.ord()), "p no BoxDir while ltr")
+  debug_assert(!tree.nodes[a.id().at].prop_has(Prop::WordsDir.ord()), "a no WordsDir while ltr")
+  debug_assert(a.rect().0 == 0.0 && ck.rect().0 == 0.0 && pk.rect().0 == 14.0, "initial ltr layout")
+  d.set(Some(Direction::Rtl))
+  tree.frame(300.0, 300.0, now=16.0)
+  debug_assert(tree.dir_rtl_n == 1, "rtl dir_rtl_n=\{tree.dir_rtl_n}")
+  debug_assert(a.words_rtl_now() && a.rect().0 == 160.0 && ck.rect().0 == 160.0 && pk.rect().0 == 6.0, "flipped rtl")
+  d.set(Some(Direction::Ltr))
+  tree.frame(300.0, 300.0, now=32.0)
+  debug_assert(tree.dir_rtl_n == 0, "back to ltr dir_rtl_n=\{tree.dir_rtl_n}")
+  debug_assert(!a.words_rtl_now() && a.rect().0 == 0.0 && ck.rect().0 == 0.0 && pk.rect().0 == 14.0, "flipped back ltr")
+  let r2 = root.box(fn(k : View) { k.row(true).width(200.0).height(20.0) |> ignore })
+  let a2 = r2.box(fn(k : View) { k.width(40.0).height(20.0).words("xyz") |> ignore })
+  tree.frame(300.0, 300.0, now=48.0)
+  debug_assert(!tree.nodes[r2.id().at].prop_has(Prop::BoxDir.ord()), "r2 no BoxDir while ltr")
+  debug_assert(!tree.nodes[a2.id().at].prop_has(Prop::WordsDir.ord()), "a2 no WordsDir while ltr")
+  debug_assert(a2.rect().0 == 0.0, "a2 starts ltr")
+  d.set(Some(Direction::Rtl))
+  tree.frame(300.0, 300.0, now=64.0)
+  debug_assert(tree.dir_rtl_n == 1, "rtl again dir_rtl_n=\{tree.dir_rtl_n}")
+  debug_assert(a2.words_rtl_now() && a2.rect().0 == 160.0, "a2 caught up on second rtl")
+  tree.dispose()
+}
+
+test "direction r3: nested ltr override cleared after root turns rtl" {
+  let root_d : signals::Signal[Option[Direction]] = signals::signal(Some(Direction::Ltr))
+  let mid_d : signals::Signal[Option[Direction]] = signals::signal(Some(Direction::Ltr))
+  let tree = Tree::new(fn(_ : View) { () })
+  let root = tree.root()
+  root.dir(fn() { root_d.get() }) |> ignore
+  let mid = root.box(fn(k : View) { k.dir(fn() { mid_d.get() }).width(200.0).height(40.0) |> ignore })
+  let r = mid.box(fn(k : View) { k.row(true).width(200.0).height(20.0) |> ignore })
+  let leaf = r.box(fn(k : View) { k.width(40.0).height(20.0).words("abc.") |> ignore })
+  tree.frame(300.0, 300.0, now=0.0)
+  debug_assert(tree.dir_rtl_n == 0, "initial dir_rtl_n=\{tree.dir_rtl_n}")
+  debug_assert(!tree.nodes[r.id().at].prop_has(Prop::BoxDir.ord()), "r no BoxDir")
+  debug_assert(!tree.nodes[leaf.id().at].prop_has(Prop::WordsDir.ord()), "leaf no WordsDir")
+  root_d.set(Some(Direction::Rtl))
+  tree.frame(300.0, 300.0, now=16.0)
+  debug_assert(tree.dir_rtl_n == 1, "root rtl dir_rtl_n=\{tree.dir_rtl_n}")
+  debug_assert(!leaf.dir_is_rtl() && !leaf.words_rtl_now() && leaf.rect().0 == 0.0, "mid ltr still wins")
+  mid_d.set(Option::None)
+  tree.frame(300.0, 300.0, now=32.0)
+  debug_assert(leaf.dir_is_rtl() && leaf.words_rtl_now() && leaf.rect().0 == 160.0, "leaf inherits rtl after mid cleared")
+  tree.dispose()
+}
+
+test "direction r3: dropping last rtl node re-lays out beside overlay to ltr" {
+  let base_nodes = signals::live_node_count()
+  let base_links = signals::live_link_count()
+  let tree = Tree::new(fn(_ : View) { () })
+  let root = tree.root()
+  let rtl_ctx = root.box(fn(k : View) { k.dir(Some(Direction::Rtl)).width(10.0).height(10.0) |> ignore })
+  let anchor = root.box(fn(k : View) { k.over_xy(50.0, 10.0).width(100.0).height(20.0) |> ignore })
+  let overlay = root.box(fn(k : View) {
+    k.inherit_context_from(rtl_ctx).width(60.0).height(20.0).beside(anchor.id(), side=Side::Bottom, along=Along::Start) |> ignore
+  })
+  tree.frame(400.0, 400.0, now=0.0)
+  debug_assert(tree.dir_rtl_n == 1 && overlay.dir_is_rtl() && overlay.rect().0 == 90.0, "rtl beside x=\{overlay.rect().0}")
+  root.drop(rtl_ctx)
+  debug_assert(tree.dir_rtl_n == 0, "dir_rtl_n reset on drop, got \{tree.dir_rtl_n}")
+  tree.frame(400.0, 400.0, now=16.0)
+  debug_assert(!overlay.dir_is_rtl() && overlay.rect().0 == 50.0, "ltr beside after drop x=\{overlay.rect().0}")
+  tree.dispose()
+  debug_assert(
+    signals::live_node_count() == base_nodes && signals::live_link_count() == base_links,
+    "signal leak after dropping rtl node",
+  )
+}
+
+test "direction r3: dynamic lines_up updated while ltr does not restore stale intent on rtl" {
+  let base_nodes = signals::live_node_count()
+  let base_links = signals::live_link_count()
+  let root_d : signals::Signal[Option[Direction]] = signals::signal(Some(Direction::Rtl))
+  let align_sig : signals::Signal[Option[Along]] = signals::signal(Some(Along::Middle))
+  let tree = Tree::new(fn(_ : View) { () })
+  let root = tree.root()
+  root.dir(fn() { root_d.get() }) |> ignore
+  let col = root.box(fn(k : View) {
+    k.width(200.0).height(40.0).padding_logical((0.0, 0.0, 0.0, 0.0)) |> ignore
+  })
+  let child = col.box(fn(k : View) { k.width(40.0).height(10.0) |> ignore })
+  tree.frame(400.0, 400.0, now=0.0)
+  debug_assert(tree.dir_rtl_n == 1 && tree.nodes[col.id().at].prop_has(Prop::BoxDir.ord()), "col has BoxDir in rtl")
+  root_d.set(Some(Direction::Ltr))
+  tree.frame(400.0, 400.0, now=16.0)
+  debug_assert(tree.dir_rtl_n == 0, "ltr dir_rtl_n=\{tree.dir_rtl_n}")
+  col.lines_up(fn() { align_sig.get() }) |> ignore
+  tree.frame(400.0, 400.0, now=32.0)
+  debug_assert(!tree.nodes[col.id().at].prop_has(Prop::BoxDir.ord()), "BoxDir dropped on refollow while ltr")
+  debug_assert(child.rect().0 == 80.0, "middle ltr x=\{child.rect().0}")
+  align_sig.set(Some(Along::Start))
+  tree.frame(400.0, 400.0, now=48.0)
+  debug_assert(child.rect().0 == 0.0, "start ltr x=\{child.rect().0}")
+  root_d.set(Some(Direction::Rtl))
+  tree.frame(400.0, 400.0, now=64.0)
+  debug_assert(child.rect().0 == 160.0, "start rtl x=\{child.rect().0}")
+  tree.dispose()
+  debug_assert(
+    signals::live_node_count() == base_nodes && signals::live_link_count() == base_links,
+    "signal leak after dynamic lines_up rtl roundtrip",
+  )
+}
+
+test "direction r3: dynamic lined_up updated while ltr does not restore stale intent on rtl" {
+  let base_nodes = signals::live_node_count()
+  let base_links = signals::live_link_count()
+  let root_d : signals::Signal[Option[Direction]] = signals::signal(Some(Direction::Rtl))
+  let align_sig : signals::Signal[Option[Along]] = signals::signal(Some(Along::Middle))
+  let tree = Tree::new(fn(_ : View) { () })
+  let root = tree.root()
+  root.dir(fn() { root_d.get() }) |> ignore
+  let col = root.box(fn(k : View) { k.width(200.0).height(40.0) |> ignore })
+  let child = col.box(fn(k : View) {
+    k.width(40.0).height(10.0).padding_logical((0.0, 0.0, 0.0, 0.0)) |> ignore
+  })
+  tree.frame(400.0, 400.0, now=0.0)
+  debug_assert(tree.dir_rtl_n == 1 && tree.nodes[child.id().at].prop_has(Prop::BoxDir.ord()), "child has BoxDir in rtl")
+  root_d.set(Some(Direction::Ltr))
+  tree.frame(400.0, 400.0, now=16.0)
+  debug_assert(tree.dir_rtl_n == 0, "ltr dir_rtl_n=\{tree.dir_rtl_n}")
+  child.lined_up(fn() { align_sig.get() }) |> ignore
+  tree.frame(400.0, 400.0, now=32.0)
+  debug_assert(!tree.nodes[child.id().at].prop_has(Prop::BoxDir.ord()), "BoxDir dropped on refollow while ltr")
+  debug_assert(child.rect().0 == 80.0, "middle ltr x=\{child.rect().0}")
+  align_sig.set(Some(Along::Start))
+  tree.frame(400.0, 400.0, now=48.0)
+  debug_assert(child.rect().0 == 0.0, "start ltr x=\{child.rect().0}")
+  root_d.set(Some(Direction::Rtl))
+  tree.frame(400.0, 400.0, now=64.0)
+  debug_assert(child.rect().0 == 160.0, "start rtl x=\{child.rect().0}")
+  tree.dispose()
+  debug_assert(
+    signals::live_node_count() == base_nodes && signals::live_link_count() == base_links,
+    "signal leak after dynamic lined_up rtl roundtrip",
+  )
+}
+
+test "direction r3: batch root ltr and first lines_up resets row and logical padding to ltr" {
+  let base_nodes = signals::live_node_count()
+  let base_links = signals::live_link_count()
+  let tree = Tree::new(fn(_ : View) { () })
+  let root = tree.root()
+  root.dir(Some(Direction::Rtl)) |> ignore
+  let r = root.box(fn(k : View) {
+    k.row(true).width(200.0).height(40.0).padding_logical((0.0, 6.0, 0.0, 14.0)) |> ignore
+  })
+  let child = r.box(fn(k : View) { k.width(40.0).height(10.0) |> ignore })
+  tree.frame(400.0, 400.0, now=0.0)
+  debug_assert(tree.dir_rtl_n == 1 && tree.nodes[r.id().at].prop_has(Prop::BoxDir.ord()), "row has BoxDir in rtl")
+  debug_assert(child.rect().0 == 146.0, "rtl mirrored row and padding_logical x=\{child.rect().0}")
+  signals::batch(fn() {
+    root.dir(Some(Direction::Ltr)) |> ignore
+    r.lines_up(Some(Along::Middle)) |> ignore
+  })
+  tree.frame(400.0, 400.0, now=16.0)
+  debug_assert(tree.dir_rtl_n == 0, "ltr dir_rtl_n=\{tree.dir_rtl_n}")
+  debug_assert(!tree.nodes[r.id().at].prop_has(Prop::BoxDir.ord()), "BoxDir stopped on refollow while ltr")
+  debug_assert(child.rect().0 == 14.0, "ltr row and padding_logical x=\{child.rect().0}")
+  tree.dispose()
+  debug_assert(
+    signals::live_node_count() == base_nodes && signals::live_link_count() == base_links,
+    "signal leak after batch root ltr and first lines_up",
+  )
+}
