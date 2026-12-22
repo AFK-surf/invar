@@ -1,0 +1,53 @@
+// Integration test connecting `view::Tree::timed_by(work_began, work_took)`, `hostapi::with_work_tap`,
+// and `signals::end_batch_profiled`.
+
+test "profiled_flush: end_batch_profiled captures watch_body_ms alongside sub-0.1ms tree structures via with_work_tap" {
+  let shown = signals::signal(false)
+  let tree = view::Tree::new(fn(root : view::View) {
+    root.show(fn() { shown.get() }, fn(v : view::View) {
+      let _ = v.width(10.0).height(10.0)
+    })
+  })
+  let _ = tree.frame(100.0, 100.0, now=0.0)
+  tree.timed_by(Some((hostapi::work_began, hostapi::work_took)))
+
+  let clock = [0.0]
+  let now = fn() -> Double {
+    clock[0] = clock[0] + 0.02
+    clock[0]
+  }
+  let tapped_names : Array[String] = []
+  let tapped_ms : Array[Double] = []
+  let prev_names : Array[String] = []
+
+  hostapi::work_noted_by(Some((now, fn(w, _ms) { prev_names.push(w) })))
+
+  let prof = hostapi::with_work_tap(
+    now,
+    fn(w, ms) {
+      tapped_names.push(w)
+      tapped_ms.push(ms)
+    },
+    fn() {
+      signals::start_batch()
+      shown.set(true)
+      signals::end_batch_profiled(now)
+    },
+  )
+
+  let mut saw_tree_structures = false
+  let mut i = 0
+  while i < tapped_names.length() {
+    if tapped_names[i] == "tree structures" && tapped_ms[i] > 0.0 && tapped_ms[i] < 0.1 {
+      saw_tree_structures = true
+    }
+    i += 1
+  }
+  debug_assert(saw_tree_structures, "with_work_tap must capture sub-0.1ms tree structures")
+  debug_assert(prev_names.length() == 0, "existing work_noted_by listener must ignore sub-0.1ms events")
+  debug_assert(prof.watch_n >= 1 && prof.watch_body_ms > 0.0, "end_batch_profiled must report watch_body_ms")
+
+  journal_listens()
+  tree.timed_by(None)
+  tree.dispose()
+}

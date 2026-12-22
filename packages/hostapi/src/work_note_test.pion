@@ -1,0 +1,293 @@
+// Unit tests for `with_work_tap` scoping, threshold splitting, nesting, and lazy `work_part`.
+
+fn wt_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("work_note: " + msg)
+  }
+}
+
+fn wt_approx(a : Double, b : Double) -> Bool {
+  let d = a - b
+  (if d < 0.0 { -d } else { d }) < 1.0e-9
+}
+
+test "with_work_tap: installs temporary clock when work_noting is None and restores None" {
+  work_noted_by(None)
+  let clock = [1.0]
+  let taps : Array[String] = []
+  let tap_ms : Array[Double] = []
+
+  let out = with_work_tap(
+    fn() { clock[0] },
+    fn(w, ms) {
+      taps.push(w)
+      tap_ms.push(ms)
+    },
+    fn() {
+      wt_assert(wt_approx(work_began(), 1.0), "temporary clock mounted")
+      work_took("zero", 0.0)
+      work_took("tree structures", 0.03)
+      work_took("negative", -0.01)
+      work_took("big", 0.25)
+      77
+    },
+  )
+
+  wt_assert(out == 77, "returns closure result")
+  wt_assert(taps == ["zero", "tree structures", "big"], "tap receives all ms >= 0.0")
+  wt_assert(tap_ms.length() == 3 && wt_approx(tap_ms[0], 0.0) && wt_approx(tap_ms[1], 0.03) && wt_approx(tap_ms[2], 0.25), "tap durations")
+  wt_assert(wt_approx(work_began(), -1.0), "restored to None after return")
+  work_took("after", 0.5)
+  wt_assert(taps.length() == 3, "no more calls after restore")
+}
+
+test "with_work_tap: splits thresholds against existing work_noted_by listener" {
+  let orig_clock = [50.0]
+  let tap_clock = [999.0]
+  let prev_seen : Array[String] = []
+  let tap_seen : Array[String] = []
+
+  work_noted_by(Some((
+    fn() { orig_clock[0] },
+    fn(w, _ms) { prev_seen.push(w) },
+  )))
+
+  with_work_tap(
+    fn() { tap_clock[0] },
+    fn(w, _ms) { tap_seen.push(w) },
+    fn() {
+      wt_assert(wt_approx(work_began(), 50.0), "existing listener clock preserved")
+      work_took("tiny", 0.04)
+      work_took("boundary", 0.1)
+      work_took("large", 0.3)
+    },
+  )
+
+  wt_assert(tap_seen == ["tiny", "boundary", "large"], "tap receives <0.1ms and >=0.1ms")
+  wt_assert(prev_seen == ["boundary", "large"], "existing listener strictly keeps >=0.1ms")
+
+  // After exit, threshold is restored to 0.1ms.
+  work_took("tiny_after", 0.05)
+  work_took("large_after", 0.2)
+  wt_assert(tap_seen.length() == 3, "tap detached after exit")
+  wt_assert(prev_seen == ["boundary", "large", "large_after"], "existing listener restored")
+  work_noted_by(None)
+}
+
+test "with_work_tap: supports nesting and restores outer tap cleanly" {
+  let clock = [0.0]
+  let outer_seen : Array[String] = []
+  let inner_seen : Array[String] = []
+  let prev_seen : Array[String] = []
+
+  work_noted_by(Some((
+    fn() { clock[0] },
+    fn(w, _ms) { prev_seen.push(w) },
+  )))
+
+  with_work_tap(
+    fn() { clock[0] },
+    fn(w, _ms) { outer_seen.push(w) },
+    fn() {
+      work_took("outer_tiny_1", 0.02)
+      with_work_tap(
+        fn() { clock[0] },
+        fn(w, _ms) { inner_seen.push(w) },
+        fn() {
+          work_took("inner_tiny", 0.02)
+          work_took("inner_big", 0.2)
+        },
+      )
+      work_took("outer_tiny_2", 0.02)
+    },
+  )
+
+  wt_assert(inner_seen == ["inner_tiny", "inner_big"], "inner sees inner events")
+  wt_assert(outer_seen == ["outer_tiny_1", "inner_tiny", "inner_big", "outer_tiny_2"], "outer tap receives inner <0.1ms events and resumes after exit")
+  wt_assert(prev_seen == ["inner_big"], "root listener keeps 0.1ms gate")
+
+  work_took("after_tiny", 0.02)
+  work_took("after_big", 0.2)
+  wt_assert(outer_seen.length() == 4 && inner_seen.length() == 2, "taps fully restored")
+  wt_assert(prev_seen == ["inner_big", "after_big"], "root listener continues")
+  work_noted_by(None)
+}
+
+test "with_work_tap: work_part keeps work_noted_ms threshold without calling lazy what()" {
+  let clock = [10.0]
+  let what_calls = [0]
+  let tap_seen : Array[String] = []
+  let prev_seen : Array[String] = []
+
+  work_noted_by(Some((
+    fn() { clock[0] },
+    fn(w, _ms) { prev_seen.push(w) },
+  )))
+
+  with_work_tap(
+    fn() { clock[0] },
+    fn(w, _ms) { tap_seen.push(w) },
+    fn() {
+      let r1 = work_part(
+        fn() {
+          what_calls[0] = what_calls[0] + 1
+          "fast_part"
+        },
+        fn() {
+          clock[0] = 10.05
+          1
+        },
+      )
+      wt_assert(r1 == 1 && what_calls[0] == 0, "work_part <0.1ms must not evaluate what()")
+      let r2 = work_part(
+        fn() {
+          what_calls[0] = what_calls[0] + 1
+          "slow_part"
+        },
+        fn() {
+          clock[0] = 10.25
+          2
+        },
+      )
+      wt_assert(r2 == 2 && what_calls[0] == 1, "work_part >=0.1ms evaluates what()")
+    },
+  )
+
+  wt_assert(tap_seen == ["slow_part"], "tap sees only >=0.1ms work_part")
+  wt_assert(prev_seen == ["slow_part"], "listener sees only >=0.1ms work_part")
+  work_noted_by(None)
+}
+
+test "with_work_tap: stays orthogonal when work_noted_by(Some(B)) runs inside scope" {
+  let clock_a = [10.0]
+  let clock_b = [20.0]
+  let clock_tap = [30.0]
+  let seen_a : Array[String] = []
+  let seen_b : Array[String] = []
+  let seen_tap : Array[String] = []
+
+  work_noted_by(Some((fn() { clock_a[0] }, fn(w, _ms) { seen_a.push(w) })))
+
+  with_work_tap(
+    fn() { clock_tap[0] },
+    fn(w, _ms) { seen_tap.push(w) },
+    fn() {
+      work_noted_by(Some((fn() { clock_b[0] }, fn(w, _ms) { seen_b.push(w) })))
+      wt_assert(wt_approx(work_began(), 20.0), "uses newly installed listener B clock")
+      work_took("tiny", 0.02)
+      work_took("big", 0.2)
+    },
+  )
+
+  wt_assert(seen_a.length() == 0, "old listener A receives nothing after swap to B")
+  wt_assert(seen_tap == ["tiny", "big"], "tap still receives tiny and big after swap to B")
+  wt_assert(seen_b == ["big"], "new listener B strictly keeps 0.1ms gate")
+
+  work_took("after_tiny", 0.02)
+  work_took("after_big", 0.2)
+  wt_assert(seen_tap.length() == 2, "tap detached after exit")
+  wt_assert(seen_a.length() == 0, "exit does not restore old listener A")
+  wt_assert(seen_b == ["big", "after_big"], "listener B stays active and rejects tiny")
+  work_noted_by(None)
+}
+
+test "with_work_tap: stays orthogonal when work_noted_by(None) runs inside scope" {
+  let clock_a = [10.0]
+  let clock_tap = [40.0]
+  let seen_a : Array[String] = []
+  let seen_tap : Array[String] = []
+
+  work_noted_by(Some((fn() { clock_a[0] }, fn(w, _ms) { seen_a.push(w) })))
+
+  with_work_tap(
+    fn() { clock_tap[0] },
+    fn(w, _ms) { seen_tap.push(w) },
+    fn() {
+      work_noted_by(None)
+      wt_assert(wt_approx(work_began(), 40.0), "falls back to tap clock when listener cleared")
+      work_took("tiny", 0.02)
+      work_took("big", 0.2)
+    },
+  )
+
+  wt_assert(seen_a.length() == 0, "cleared listener A receives nothing")
+  wt_assert(seen_tap == ["tiny", "big"], "tap receives events while listener is None")
+  wt_assert(wt_approx(work_began(), -1.0), "work_noting stays None after tap exit")
+  work_took("after_big", 0.2)
+  wt_assert(seen_a.length() == 0 && seen_tap.length() == 2, "no listener restored after exit")
+}
+
+test "with_work_tap: re-entrant work_took inside tap skips self without infinite recursion" {
+  let clock = [0.0]
+  let persistent_seen : Array[String] = []
+  let outer_seen : Array[String] = []
+  let inner_seen : Array[String] = []
+  let fired = [false]
+
+  work_noted_by(Some((fn() { clock[0] }, fn(w, _ms) { persistent_seen.push(w) })))
+
+  with_work_tap(
+    fn() { clock[0] },
+    fn(w, _ms) { outer_seen.push(w) },
+    fn() {
+      with_work_tap(
+        fn() { clock[0] },
+        fn(w, _ms) {
+          inner_seen.push(w)
+          if !fired[0] {
+            fired[0] = true
+            work_took("reentrant_tiny", 0.02)
+            work_took("reentrant_big", 0.2)
+          }
+        },
+        fn() {
+          work_took("trigger", 0.05)
+        },
+      )
+    },
+  )
+
+  wt_assert(inner_seen == ["trigger"], "inner tap skips itself on re-entrant work_took")
+  wt_assert(outer_seen == ["reentrant_tiny", "reentrant_big", "trigger"], "outer tap receives re-entrant and trigger events")
+  wt_assert(persistent_seen == ["reentrant_big"], "persistent listener still receives >=0.1ms re-entrant event")
+  work_noted_by(None)
+}
+
+test "with_work_tap: work_part uses tap clock when work_noting is None and stays lazy" {
+  work_noted_by(None)
+  let clock = [5.0]
+  let what_calls = [0]
+  let tap_seen : Array[String] = []
+
+  with_work_tap(
+    fn() { clock[0] },
+    fn(w, _ms) { tap_seen.push(w) },
+    fn() {
+      let r1 = work_part(
+        fn() {
+          what_calls[0] = what_calls[0] + 1
+          "fast"
+        },
+        fn() {
+          clock[0] = 5.05
+          1
+        },
+      )
+      wt_assert(r1 == 1 && what_calls[0] == 0, "work_part <0.1ms stays lazy with tap only")
+      let r2 = work_part(
+        fn() {
+          what_calls[0] = what_calls[0] + 1
+          "slow"
+        },
+        fn() {
+          clock[0] = 5.25
+          2
+        },
+      )
+      wt_assert(r2 == 2 && what_calls[0] == 1, "work_part >=0.1ms evaluates what() once with tap only")
+    },
+  )
+
+  wt_assert(tap_seen == ["slow"], "tap receives slow work_part")
+  wt_assert(wt_approx(work_began(), -1.0), "work_noting remains None")
+}

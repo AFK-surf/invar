@@ -1,0 +1,457 @@
+// Deterministic unit tests for `FlushItemKind`, `FlushProfile`, and `end_batch_profiled`.
+
+fn pf_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("profiled_flush: " + msg)
+  }
+}
+
+fn pf_approx(a : Double, b : Double) -> Bool {
+  let d = a - b
+  (if d < 0.0 { -d } else { d }) < 1.0e-9
+}
+
+test "FlushItemKind::wire returns stable names" {
+  pf_assert(FlushItemKind::None.wire() == "none", "none")
+  pf_assert(FlushItemKind::WatchDirty.wire() == "watch_dirty", "watch_dirty")
+  pf_assert(FlushItemKind::WatchBody.wire() == "watch_body", "watch_body")
+  pf_assert(FlushItemKind::EffectDirty.wire() == "effect_dirty", "effect_dirty")
+  pf_assert(FlushItemKind::EffectBody.wire() == "effect_body", "effect_body")
+  pf_assert(FlushItemKind::After.wire() == "after", "after")
+}
+
+test "end_batch_profiled: nested batch returns zero profile until outermost flush" {
+  let s = signal(0)
+  let fired = ref_new(0)
+  let clock = ref_new(0.0)
+  let w = watch(fn() {
+    clock.v = clock.v + 3.0
+    fired.v = fired.v + 1
+  })
+  w.read(fn() { s.get() }) |> ignore
+
+  start_batch()
+  start_batch()
+  s.set(1)
+  let inner = end_batch_profiled(fn() { clock.v })
+  pf_assert(fired.v == 0, "inner end_batch_profiled must not flush")
+  pf_assert(inner.watch_n == 0 && inner.watch_clean_n == 0 && inner.watch_resting_n == 0, "inner counts zero")
+  pf_assert(inner.effect_n == 0 && inner.effect_clean_n == 0 && inner.after_n == 0, "inner effect/after counts zero")
+  pf_assert(inner.max_item_kind.wire() == "none" && pf_approx(inner.max_item_ms, 0.0), "inner max zero")
+
+  let outer = end_batch_profiled(fn() { clock.v })
+  pf_assert(fired.v == 1, "outer end_batch_profiled flushes")
+  pf_assert(outer.watch_n == 1, "watch_n == 1")
+  pf_assert(pf_approx(outer.watch_dirty_ms, 0.0), "watch_dirty_ms == 0.0")
+  pf_assert(pf_approx(outer.watch_body_ms, 3.0), "watch_body_ms == 3.0")
+  pf_assert(outer.max_item_kind.wire() == "watch_body" && pf_approx(outer.max_item_ms, 3.0), "max watch_body")
+  w.stop()
+}
+
+test "end_batch_profiled: watch dirty/clean/resting and direct dirty skips clock calls" {
+  let clock = ref_new(0.0)
+  let clock_calls = ref_new(0)
+  let now = fn() -> Double {
+    clock_calls.v = clock_calls.v + 1
+    clock.v
+  }
+
+  let s_dir = signal(0)
+  let c_dir = computed(fn(_) { s_dir.get() * 10 })
+  let s_dirty = signal(1)
+  let s_clean = signal(1)
+  let s_rest = signal(0)
+
+  let c_dirty = computed(fn(_) {
+    clock.v = clock.v + 5.0
+    s_dirty.get() * 2
+  })
+  let c_clean = computed(fn(_) {
+    clock.v = clock.v + 2.0
+    let _ = s_clean.get()
+    42
+  })
+
+  let fired_dir = ref_new(0)
+  let fired_dirty = ref_new(0)
+  let fired_clean = ref_new(0)
+  let fired_rest = ref_new(0)
+
+  let w_dir = watch(fn() {
+    clock.v = clock.v + 1.0
+    fired_dir.v = fired_dir.v + 1
+  })
+  w_dir.read(fn() { c_dir.get() }) |> ignore
+
+  let w_dirty = watch(fn() {
+    clock.v = clock.v + 0.5
+    fired_dirty.v = fired_dirty.v + 1
+  })
+  w_dirty.read(fn() { c_dirty.get() }) |> ignore
+
+  let w_clean = watch(fn() {
+    clock.v = clock.v + 9.0
+    fired_clean.v = fired_clean.v + 1
+  })
+  w_clean.read(fn() { c_clean.get() }) |> ignore
+
+  let w_rest = watch(fn() {
+    clock.v = clock.v + 99.0
+    fired_rest.v = fired_rest.v + 1
+  })
+  w_rest.read(fn() { s_rest.get() }) |> ignore
+  let wake_rest = rest_owner_and_watches_opt(None, w_rest, [])
+
+  clock.v = 10.0
+  clock_calls.v = 0
+  start_batch()
+  s_dir.set(1)
+  // Reading c_dir inside the batch shallow-propagates flag_dirty directly onto w_dir.
+  let _ = c_dir.untracked()
+  s_dirty.set(2)
+  s_clean.set(2)
+  s_rest.set(1, loc="rest-cause")
+  let p = end_batch_profiled(now)
+
+  pf_assert(fired_dir.v == 1 && fired_dirty.v == 1 && fired_clean.v == 0 && fired_rest.v == 0, "watch firings")
+  pf_assert(p.watch_n == 2, "watch_n == 2")
+  pf_assert(p.watch_clean_n == 1, "watch_clean_n == 1")
+  pf_assert(p.watch_resting_n == 1, "watch_resting_n == 1")
+  pf_assert(watch_marked_by(watch_live_id(w_rest)) == "", "resting watch marked_by cleared")
+  pf_assert(pf_approx(p.watch_dirty_ms, 7.0), "watch_dirty_ms == 5.0 + 2.0 = 7.0")
+  pf_assert(pf_approx(p.watch_body_ms, 1.5), "watch_body_ms == 1.0 + 0.5 = 1.5")
+  pf_assert(p.max_item_kind.wire() == "watch_dirty" && pf_approx(p.max_item_ms, 5.0), "max watch_dirty 5.0")
+  // Direct flag_dirty (w_dir) and resting (w_rest) skip check_dirty_settled clock calls:
+  // w_dir body (2) + w_dirty check (2) + w_dirty body (2) + w_clean check (2) = 8 calls.
+  pf_assert(clock_calls.v == 8, "expected 8 clock calls, got " + clock_calls.v.to_string())
+
+  let _ = wake_rest
+  w_dir.stop()
+  w_dirty.stop()
+  w_clean.stop()
+  w_rest.stop()
+}
+
+test "end_batch_profiled: effect dirty/clean/body with cleanup and after_flush reentrancy" {
+  let clock = ref_new(0.0)
+  let now = fn() -> Double { clock.v }
+  let s_dirty = signal(1)
+  let s_clean = signal(1)
+  let s_after = signal(0)
+
+  let c_dirty = computed(fn(_) {
+    clock.v = clock.v + 4.0
+    s_dirty.get() + 10
+  })
+  let c_clean = computed(fn(_) {
+    clock.v = clock.v + 1.5
+    let _ = s_clean.get()
+    7
+  })
+
+  let runs_dirty = ref_new(0)
+  let runs_clean = ref_new(0)
+  let cleanups = ref_new(0)
+  let after_log : Array[Int] = []
+  let active = ref_new(false)
+
+  let stop = effect_scope(fn() {
+    let _ = effect(fn() {
+      let _ = c_dirty.get()
+      if active.v {
+        clock.v = clock.v + 2.5
+        after_flush(fn() {
+          clock.v = clock.v + 1.0
+          after_log.push(1)
+          after_flush(fn() {
+            clock.v = clock.v + 6.0
+            after_log.push(2)
+            s_after.set(1)
+          })
+        })
+      }
+      on_cleanup(fn() {
+        if active.v {
+          clock.v = clock.v + 0.5
+          cleanups.v = cleanups.v + 1
+        }
+      })
+      runs_dirty.v = runs_dirty.v + 1
+    })
+    let _ = effect(fn() {
+      let _ = c_clean.get()
+      runs_clean.v = runs_clean.v + 1
+    })
+    let _ = effect(fn() {
+      if s_after.get() == 1 {
+        clock.v = clock.v + 0.75
+        after_log.push(3)
+      }
+    })
+  })
+
+  active.v = true
+  runs_dirty.v = 0
+  runs_clean.v = 0
+  clock.v = 0.0
+  start_batch()
+  s_dirty.set(2)
+  s_clean.set(2)
+  let p = end_batch_profiled(now)
+
+  pf_assert(runs_dirty.v == 1 && runs_clean.v == 0 && cleanups.v == 1, "effect runs and cleanup")
+  pf_assert(p.effect_n == 1, "effect_n == 1")
+  pf_assert(p.effect_clean_n == 1, "effect_clean_n == 1")
+  pf_assert(pf_approx(p.effect_dirty_ms, 5.5), "effect_dirty_ms == 4.0 + 1.5 = 5.5")
+  pf_assert(pf_approx(p.effect_body_ms, 3.0), "effect_body_ms == cleanup 0.5 + body 2.5 = 3.0")
+  pf_assert(p.after_n == 2, "after_n == 2 including reentrant append")
+  // Callback 1: 1.0 ms; Callback 2: 6.0 ms + nested flush running s_after effect (0.75 ms) = 6.75 ms.
+  pf_assert(pf_approx(p.after_ms, 7.75), "after_ms == 7.75, got " + p.after_ms.to_string())
+  pf_assert(after_log == [1, 2, 3], "after_flush order and nested flush")
+  pf_assert(p.max_item_kind.wire() == "after" && pf_approx(p.max_item_ms, 6.75), "max after 6.75")
+  stop()
+}
+
+test "end_batch_profiled: recognizes all five max_item_kind phases" {
+  let clock = ref_new(0.0)
+  let now = fn() -> Double { clock.v }
+
+  let s_wd = signal(0)
+  let c_wd = computed(fn(_) {
+    clock.v = clock.v + 10.0
+    s_wd.get()
+  })
+  let w_wd = watch(fn() { clock.v = clock.v + 1.0 })
+  w_wd.read(fn() { c_wd.get() }) |> ignore
+  start_batch()
+  s_wd.set(1)
+  let p_wd = end_batch_profiled(now)
+  pf_assert(p_wd.max_item_kind.wire() == "watch_dirty" && pf_approx(p_wd.max_item_ms, 10.0), "phase watch_dirty")
+  w_wd.stop()
+
+  let s_wb = signal(0)
+  let w_wb = watch(fn() { clock.v = clock.v + 11.0 })
+  w_wb.read(fn() { s_wb.get() }) |> ignore
+  start_batch()
+  s_wb.set(1)
+  let p_wb = end_batch_profiled(now)
+  pf_assert(p_wb.max_item_kind.wire() == "watch_body" && pf_approx(p_wb.max_item_ms, 11.0), "phase watch_body")
+  w_wb.stop()
+
+  let s_ed = signal(0)
+  let c_ed = computed(fn(_) {
+    clock.v = clock.v + 12.0
+    s_ed.get()
+  })
+  let active = ref_new(false)
+  let stop_ed = effect_scope(fn() {
+    let _ = effect(fn() {
+      let _ = c_ed.get()
+      if active.v {
+        clock.v = clock.v + 2.0
+      }
+    })
+  })
+  active.v = true
+  start_batch()
+  s_ed.set(1)
+  let p_ed = end_batch_profiled(now)
+  pf_assert(p_ed.max_item_kind.wire() == "effect_dirty" && pf_approx(p_ed.max_item_ms, 12.0), "phase effect_dirty")
+  stop_ed()
+
+  let s_eb = signal(0)
+  let active2 = ref_new(false)
+  let stop_eb = effect_scope(fn() {
+    let _ = effect(fn() {
+      let _ = s_eb.get()
+      if active2.v {
+        clock.v = clock.v + 13.0
+      }
+    })
+  })
+  active2.v = true
+  start_batch()
+  s_eb.set(1)
+  let p_eb = end_batch_profiled(now)
+  pf_assert(p_eb.max_item_kind.wire() == "effect_body" && pf_approx(p_eb.max_item_ms, 13.0), "phase effect_body")
+  stop_eb()
+
+  let s_af = signal(0)
+  let active3 = ref_new(false)
+  let stop_af = effect_scope(fn() {
+    let _ = effect(fn() {
+      let _ = s_af.get()
+      if active3.v {
+        clock.v = clock.v + 1.0
+        after_flush(fn() { clock.v = clock.v + 14.0 })
+      }
+    })
+  })
+  active3.v = true
+  start_batch()
+  s_af.set(1)
+  let p_af = end_batch_profiled(now)
+  pf_assert(p_af.max_item_kind.wire() == "after" && pf_approx(p_af.max_item_ms, 14.0), "phase after")
+  stop_af()
+}
+
+test "end_batch_profiled: propagates queued causes and matches end_batch state" {
+  let clock = ref_new(0.0)
+  let a = signal(0)
+  let b = signal(0)
+  let c1 = next_cause()
+  let c2 = next_cause()
+  let seen_a : Array[Int] = []
+  let seen_b : Array[Int] = []
+  let watch_seen : Array[Int] = []
+
+  let stop = effect_scope(fn() {
+    let _ = effect(fn() {
+      let v = a.get()
+      clock.v = clock.v + 1.0
+      seen_a.push(current_cause())
+      if v == 1 {
+        with_cause(c2, fn() { b.set(1) })
+      }
+    })
+    let _ = effect(fn() {
+      let _ = b.get()
+      clock.v = clock.v + 2.0
+      seen_b.push(current_cause())
+    })
+  })
+  let w = watch(fn() {
+    clock.v = clock.v + 0.5
+    watch_seen.push(current_cause())
+  })
+  w.read(fn() { a.get() }) |> ignore
+
+  // Causeless queued effect must stay 0 even if flush runs inside with_cause(c1).
+  // Inside effect(a), b.set(1) runs with batch_depth == 0 so its synchronous flush_in drains both w and effect(b)
+  // while inside effect(a)'s body.
+  start_batch()
+  a.set(1)
+  let p = with_cause(c1, fn() {
+    end_batch_profiled(fn() { clock.v })
+  })
+  pf_assert(current_cause() == 0, "active_cause restored to 0")
+  pf_assert(seen_a == [0, 0], "causeless effect a stays 0")
+  pf_assert(seen_b == [0, c2], "handoff effect b receives c2")
+  pf_assert(watch_seen == [0], "causeless watch stays 0")
+  pf_assert(p.effect_n == 1 && p.watch_n == 0, "sync flush inside effect(a) drains w and effect(b) under effect_body")
+  pf_assert(pf_approx(p.effect_body_ms, 3.5) && pf_approx(p.watch_body_ms, 0.0), "effect_body includes sync handoff")
+
+  // Multiple queued effects in the same batch with distinct causes (has_queued_causes == true inside flush_profiled_in).
+  w.read(fn() { a.get() }) |> ignore
+  start_batch()
+  a.set(2)
+  with_cause(c2, fn() { b.set(2) })
+  let p_multi = with_cause(c1, fn() {
+    let inner = end_batch_profiled(fn() { clock.v })
+    pf_assert(current_cause() == c1, "outer active_cause restored after profiled flush")
+    inner
+  })
+  pf_assert(current_cause() == 0, "active_cause restored to 0 after multi-cause batch")
+  pf_assert(seen_a == [0, 0, 0], "causeless effect a stays 0 in multi-cause batch")
+  pf_assert(seen_b == [0, c2, c2], "caused effect b gets c2 in multi-cause batch")
+  pf_assert(watch_seen == [0, 0], "watch sees 0 after re-arm")
+  pf_assert(p_multi.effect_n == 2 && p_multi.watch_n == 1, "profile counts all entries in multi-cause batch")
+  pf_assert(pf_approx(p_multi.effect_body_ms, 3.0) && pf_approx(p_multi.watch_body_ms, 0.5), "multi-cause timings")
+
+  // Compare batch_read_dirty cleanup and diamond result parity with end_batch().
+  let s_base = signal(0)
+  let s_prof = signal(0)
+  let d_base = computed(fn(_) { s_base.get() * 3 + 1 })
+  let d_prof = computed(fn(_) { s_prof.get() * 3 + 1 })
+  let log_base : Array[Int] = []
+  let log_prof : Array[Int] = []
+  let stop2 = effect_scope(fn() {
+    let _ = effect(fn() { log_base.push(d_base.get()) })
+    let _ = effect(fn() { log_prof.push(d_prof.get()) })
+  })
+  start_batch()
+  with_cause(c1, fn() { s_base.set(5) })
+  end_batch()
+  start_batch()
+  with_cause(c1, fn() { s_prof.set(5) })
+  pf_assert(s_prof.untracked() == 5, "read pending value in batch to populate batch_read_dirty")
+  let p2 = end_batch_profiled(fn() {
+    clock.v = clock.v + 0.25
+    clock.v
+  })
+  pf_assert(log_base == log_prof && log_prof == [1, 16], "parity with end_batch")
+  pf_assert(p2.effect_n == 1 && p2.effect_dirty_ms > 0.0 && p2.effect_body_ms > 0.0, "second profiled flush populated")
+
+  // Next batch: stale batch_read_dirty must not leak from end_batch_profiled.
+  let seen_stale : Array[Int] = []
+  let stop3 = effect_scope(fn() {
+    let _ = effect(fn() {
+      let _ = s_prof.get()
+      let _ = a.get()
+      seen_stale.push(current_cause())
+    })
+  })
+  start_batch()
+  with_cause(c1, fn() { a.set(9) })
+  with_cause(c2, fn() { s_prof.set(5) })
+  let _ = end_batch_profiled(fn() { clock.v })
+  pf_assert(seen_stale == [0, c1], "batch_read_dirty cleared after profiled flush")
+
+  stop3()
+  stop2()
+  w.stop()
+  stop()
+}
+
+test "end_batch_profiled: ignores negative clock delta and clears watch marked_by" {
+  let step = ref_new(0)
+  let seq = [10.0, 5.0, 8.0, 2.0]
+  let now = fn() -> Double {
+    let i = step.v
+    step.v = i + 1
+    if i < seq.length() { seq[i] } else { 0.0 }
+  }
+  let s = signal(0)
+  let c = computed(fn(_) { s.get() + 1 })
+  let w = watch(fn() { () })
+  let wid = watch_live_id(w)
+  w.read(fn() { c.get() }) |> ignore
+
+  start_batch()
+  s.set(1, loc="origin")
+  pf_assert(watch_marked_by(wid) == "origin", "marked_by recorded before profiled flush")
+  let p = end_batch_profiled(now)
+  pf_assert(watch_marked_by(wid) == "", "marked_by cleared by profiled flush")
+  pf_assert(p.watch_n == 1, "watch ran")
+  pf_assert(pf_approx(p.watch_dirty_ms, 0.0) && pf_approx(p.watch_body_ms, 0.0), "negative deltas clamped")
+  pf_assert(p.max_item_kind.wire() == "none" && pf_approx(p.max_item_ms, 0.0), "max stays none")
+  w.stop()
+}
+
+test "end_batch_profiled: on_cleanup self-dispose leaves effect_n at zero" {
+  let clock = ref_new(0.0)
+  let s = signal(0)
+  let body_runs = ref_new(0)
+  let cleanup_runs = ref_new(0)
+  let stop_ref = ref_new(fn() { () })
+  let stop = effect_scope(fn() {
+    let _ = effect(fn() {
+      let _ = s.get()
+      body_runs.v += 1
+      on_cleanup(fn() {
+        cleanup_runs.v += 1
+        clock.v = clock.v + 2.5
+        (stop_ref.v)()
+      })
+    })
+  })
+  stop_ref.v = stop
+  pf_assert(body_runs.v == 1 && cleanup_runs.v == 0, "initial effect run only")
+
+  start_batch()
+  s.set(1)
+  let p = end_batch_profiled(fn() { clock.v })
+  pf_assert(cleanup_runs.v == 1 && body_runs.v == 1, "cleanup disposed self before body re-ran")
+  pf_assert(p.effect_n == 0, "effect_n stays 0 when cleanup prevents body execution")
+  pf_assert(pf_approx(p.effect_body_ms, 2.5), "cleanup duration still recorded in effect_body_ms")
+}

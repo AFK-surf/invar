@@ -20,38 +20,98 @@ pub fn work_noted_by(by : Option[(() -> Double, (String, Double) -> Unit)]) -> U
 /// The shortest part the journal is told of (ms).
 // moved to 00_init_order.pion: work_noted_ms
 
+fn work_taps_notify(what : String, ms : Double) -> Unit {
+  let mut i = work_taps.length() - 1
+  while i >= 0 {
+    if i < work_taps.length() && i < work_tap_busy.length() && !work_tap_busy[i] {
+      work_tap_busy[i] = true
+      let (_, tap) = work_taps[i]
+      tap(what, ms)
+      if i < work_tap_busy.length() {
+        work_tap_busy[i] = false
+      }
+    }
+    i -= 1
+  }
+}
+
 ///|
-/// `f` run, and where it took `work_noted_ms` or more on the journal's clock, the journal told it was `what` (worked
-/// out only then) and how long: what the hang it was in went on.
+/// `f` run, and where it took `work_noted_ms` or more on the journal's clock (or the top tap's clock when no journal
+/// listens), the journal and active taps told it was `what` (worked out only then) and how long.
 pub fn work_part[T](what : () -> String, f : () -> T) -> T {
   match work_noting.v {
-    Option::None => f()
     Some((now, note)) => {
       let t0 = now()
       let r = f()
       let ms = now() - t0
       if ms >= work_noted_ms {
-        note(what(), ms)
+        let w = what()
+        note(w, ms)
+        if work_taps.length() > 0 {
+          work_taps_notify(w, ms)
+        }
       }
       r
+    }
+    Option::None => {
+      let n = work_taps.length()
+      if n == 0 {
+        f()
+      } else {
+        let (now, _) = work_taps[n - 1]
+        let t0 = now()
+        let r = f()
+        let ms = now() - t0
+        if ms >= work_noted_ms && work_taps.length() > 0 {
+          work_taps_notify(what(), ms)
+        }
+        r
+      }
     }
   }
 }
 
 ///|
-/// A part timed by whoever runs it begins: the journal's clock now, below 0 where no journal listens (nothing timed).
+/// A part timed by whoever runs it begins: the journal's clock now, falling back to the top tap's clock when no journal
+/// listens, or below 0 where neither is installed (nothing timed).
 pub fn work_began() -> Double {
   match work_noting.v {
     Some((now, _)) => now()
-    Option::None => -1.0
+    Option::None => {
+      let n = work_taps.length()
+      if n > 0 {
+        let (now, _) = work_taps[n - 1]
+        now()
+      } else {
+        -1.0
+      }
+    }
   }
 }
 
 ///|
 /// A part took `ms` on the journal's clock (work_began's), in one piece or in all of many (the words measured in a
-/// layout): the journal told it was `what` where that is `work_noted_ms` or more.
+/// layout): the journal told it was `what` where that is `work_noted_ms` or more, and active taps told where `ms >= 0.0`.
 pub fn work_took(what : String, ms : Double) -> Unit {
   if ms >= work_noted_ms && work_noting.v is Some((_, note)) {
     note(what, ms)
   }
+  if ms >= 0.0 && work_taps.length() > 0 {
+    work_taps_notify(what, ms)
+  }
+}
+
+///|
+/// Run `f` with a scoped work tap orthogonal to `work_noted_by`: inside `f`, `work_took(what, ms)` delivers every
+/// non-negative duration (`ms >= 0.0`) to active taps from innermost to outermost (skipping a tap already executing on
+/// the current call stack to prevent self-recursion), while `work_noting` keeps its constant `work_noted_ms` gate and
+/// is never wrapped or overwritten. When `work_noting` is `None`, `work_began()` and `work_part()` fall back to the top
+/// tap's `now` clock; `work_part()` keeps its `work_noted_ms` gate.
+pub fn with_work_tap[T](now : () -> Double, tap : (String, Double) -> Unit, f : () -> T) -> T {
+  work_taps.push((now, tap))
+  work_tap_busy.push(false)
+  let out = f()
+  work_tap_busy.pop() |> ignore
+  work_taps.pop() |> ignore
+  out
 }

@@ -1,0 +1,399 @@
+// Cold-path profiled batch flush (`end_batch_profiled`) with zero overhead on `end_batch()` / `flush_in()`.
+
+/// Phase category of the longest single event observed during `end_batch_profiled`.
+pub enum FlushItemKind {
+  None
+  WatchDirty
+  WatchBody
+  EffectDirty
+  EffectBody
+  After
+}
+
+/// Wire name for `FlushItemKind`.
+pub fn FlushItemKind::wire(self : FlushItemKind) -> String {
+  match self {
+    FlushItemKind::None => "none"
+    FlushItemKind::WatchDirty => "watch_dirty"
+    FlushItemKind::WatchBody => "watch_body"
+    FlushItemKind::EffectDirty => "effect_dirty"
+    FlushItemKind::EffectBody => "effect_body"
+    FlushItemKind::After => "after"
+  }
+}
+
+/// Summary timings and counters returned by `end_batch_profiled` (all scalar fields, zero heap allocation).
+pub val struct FlushProfile {
+  pub watch_n : Int
+  pub watch_clean_n : Int
+  pub watch_resting_n : Int
+  pub watch_dirty_ms : Double
+  pub watch_body_ms : Double
+  pub effect_n : Int
+  pub effect_clean_n : Int
+  pub effect_dirty_ms : Double
+  pub effect_body_ms : Double
+  pub after_n : Int
+  pub after_ms : Double
+  pub max_item_kind : FlushItemKind
+  pub max_item_ms : Double
+}
+
+fn flush_profile_empty() -> FlushProfile {
+  FlushProfile::{
+    watch_n: 0,
+    watch_clean_n: 0,
+    watch_resting_n: 0,
+    watch_dirty_ms: 0.0,
+    watch_body_ms: 0.0,
+    effect_n: 0,
+    effect_clean_n: 0,
+    effect_dirty_ms: 0.0,
+    effect_body_ms: 0.0,
+    after_n: 0,
+    after_ms: 0.0,
+    max_item_kind: FlushItemKind::None,
+    max_item_ms: 0.0,
+  }
+}
+
+/// End a batch like `end_batch()`, collecting per-phase timings and counts when this call flushes the graph.
+/// When `batch_depth` remains non-zero, returns a zero-valued `FlushProfile`.
+/// `now` must be a pure clock function and must not mutate the reactive graph.
+pub fn end_batch_profiled(now : () -> Double) -> FlushProfile {
+  let st = g
+  st.batch_depth -= 1
+  if st.batch_depth == 0 {
+    flush_profiled_in(st, now)
+  } else {
+    flush_profile_empty()
+  }
+}
+
+fn run_effect_body_profiled_in(st : GraphState, e : Int, e_gen : Int) -> Bool {
+  let ldata = st.link_data
+  let ndata = st.node_data
+  if (nd_flags(ndata, e) & flag_has_child_effect) != 0 {
+    let mut link_id = nd_deps_tail(ndata, e)
+    let mut link_gen = if link_id >= 0 { lk_gen(ldata, link_id) } else { 0 }
+    while link_id >= 0 && nd_alive(ndata, e) && nd_gen(ndata, e) == e_gen &&
+    lk_alive(ldata, link_id) && lk_gen(ldata, link_id) == link_gen && lk_sub(ldata, link_id) == e {
+      let prev = lk_prev_dep(ldata, link_id)
+      let prev_gen = if prev >= 0 { lk_gen(ldata, prev) } else { 0 }
+      if effect_like_in(st, lk_dep(ldata, link_id)) {
+        let _ = unlink_edge_in(st, link_id, e)
+        if prev >= 0 && (!lk_alive(ldata, prev) || lk_gen(ldata, prev) != prev_gen || lk_sub(ldata, prev) != e) {
+          let tail = if nd_alive(ndata, e) { nd_deps_tail(ndata, e) } else { -1 }
+          link_id = tail
+          link_gen = if tail >= 0 { lk_gen(ldata, tail) } else { 0 }
+          continue
+        }
+      }
+      link_id = prev
+      link_gen = prev_gen
+    }
+    if !nd_alive(ndata, e) || nd_gen(ndata, e) != e_gen || nd_flags(ndata, e) == 0 {
+      return false
+    }
+  }
+  if nd_has_cleanup(ndata, e) {
+    run_cleanup_in(st, e)
+    if !nd_alive(ndata, e) || nd_gen(ndata, e) != e_gen || nd_flags(ndata, e) == 0 {
+      return false
+    }
+  }
+  let n3 = ndata[e]
+  let run_meta = meta_with_flags(n3.meta, flag_watching | flag_recursed_check)
+  ndata[e] = NodeVal::{ ..n3, deps_pair: pack_set_hi(n3.deps_pair, -1), meta: run_meta }
+  let prev_sub = st.active_sub
+  let prev_owner = st.owner
+  let prev_owner_gen = st.owner_gen
+  let prev_owner_depth = st.owner_depth
+  let prev_blocked = st.lexical_owner_blocked
+  st.lexical_owner_blocked = false
+  let has_lazy = st.owner_maker.is_some()
+  let saved_owner = if has_lazy {
+    push_owner_id_in(st, e, e_gen)
+  } else {
+    st.owner = e
+    st.owner_gen = e_gen
+    -1
+  }
+  st.active_sub = e
+  st.cycle += 1
+  st.run_depth += 1
+  let mut ran = false
+  if meta_kind(run_meta) == kind_effect {
+    st.effects_count += 1
+    let run_again = nd_update_fn_in(st, e)
+    if physical_equal(run_again, no_update_fn) {
+      halt::saying("an effect without its fn", loc="profiled_flush.pion")
+    } else {
+      ran = true
+      run_again(e) |> ignore
+    }
+  }
+  st.run_depth -= 1
+  st.active_sub = prev_sub
+  if has_lazy {
+    pop_owner(saved_owner)
+  } else {
+    if st.owner_depth != prev_owner_depth {
+      halt::saying("mismatched push_owner/pop_owner", loc="profiled_flush.pion")
+    }
+    st.owner = prev_owner
+    st.owner_gen = prev_owner_gen
+    st.owner_maker = None
+    st.owner_arg = -1
+  }
+  st.lexical_owner_blocked = prev_blocked
+  let na = ndata[e]
+  let after = na.meta
+  if !meta_is_alive(after) || unpack_lo(na.gen_watch) != e_gen {
+    return ran
+  }
+  let after_flags = meta_flags(after)
+  if (after_flags & flag_dispose_after_update) != 0 {
+    ndata[e] = NodeVal::{ ..na, meta: meta_with_flags(after, after_flags & bit_not(flag_recursed_check)) }
+    effect_oper_in(st, e)
+    return ran
+  }
+  if (after_flags & flag_watching) != 0 {
+    ndata[e] = NodeVal::{
+      ..na,
+      meta: meta_with_flags(after, after_flags & bit_not(flag_recursed_check | flag_recursed | flag_dirty | flag_pending)),
+    }
+  } else {
+    ndata[e] = NodeVal::{ ..na, meta: meta_with_flags(after, after_flags & bit_not(flag_recursed_check)) }
+  }
+  purge_deps_in(st, e)
+  ran
+}
+
+fn flush_profiled_in(st : GraphState, now : () -> Double) -> FlushProfile {
+  let mut watch_n = 0
+  let mut watch_clean_n = 0
+  let mut watch_resting_n = 0
+  let mut watch_dirty_ms = 0.0
+  let mut watch_body_ms = 0.0
+  let mut effect_n = 0
+  let mut effect_clean_n = 0
+  let mut effect_dirty_ms = 0.0
+  let mut effect_body_ms = 0.0
+  let mut after_n = 0
+  let mut after_ms = 0.0
+  let mut max_item_kind = FlushItemKind::None
+  let mut max_item_ms = 0.0
+
+  st.flushing += 1
+  while st.notify_index < st.queued_length {
+    let q = st.queued[st.notify_index]
+    let eff = unpack_lo(q)
+    let eff_gen = unpack_hi(q)
+    st.queued[st.notify_index] = queued_empty
+    st.notify_index += 1
+    let ndata = st.node_data
+    if eff >= 0 && nd_alive(ndata, eff) && nd_gen(ndata, eff) == eff_gen {
+      let use_cause = st.has_queued_causes || st.active_cause != 0
+      let prev_cause = st.active_cause
+      if use_cause {
+        let entry_cause = if st.has_queued_causes {
+          match st.queued_causes.get(eff) {
+            Some((c_gen, c)) => {
+              st.queued_causes.remove(eff)
+              if st.queued_causes.length() == 0 {
+                st.has_queued_causes = false
+              }
+              if c_gen == eff_gen { c } else { 0 }
+            }
+            None => 0
+          }
+        } else {
+          0
+        }
+        st.active_cause = entry_cause
+      }
+      let n = ndata[eff]
+      let meta = n.meta
+      if meta_is_alive(meta) {
+        let e_gen = unpack_lo(n.gen_watch)
+        let flags = meta_flags(meta)
+        if (flags & flag_dispose_after_update) != 0 {
+          ()
+        } else if (flags & flag_recursed_check) != 0 {
+          ndata[eff] = NodeVal::{ ..n, meta: meta_with_flags(meta, flags | flag_watching) }
+        } else if meta_kind(meta) == kind_watch {
+          let wid = unpack_hi(n.gen_watch)
+          if wid >= 0 {
+            let o = st.watches[wid]
+            let wflags = o.gen_flags
+            if (wflags & watch_gone) != 0L {
+              ()
+            } else if (wflags & watch_resting) != 0L {
+              watch_resting_n += 1
+              ndata[eff] = NodeVal::{ ..n, meta: meta_with_flags(meta, flag_watching) }
+              o.gen_flags = wflags | watch_stale
+              if (wflags & watch_has_causes) != 0L {
+                watch_set_marked_by_in(st, wid, "")
+              }
+            } else {
+              let checked = (flags & flag_dirty) == 0 && (flags & flag_pending) != 0
+              let dirty = if (flags & flag_dirty) != 0 {
+                true
+              } else if checked {
+                let t0 = now()
+                let d = check_dirty_settled(eff)
+                let dt = now() - t0
+                if dt > 0.0 {
+                  watch_dirty_ms += dt
+                  if dt > max_item_ms {
+                    max_item_ms = dt
+                    max_item_kind = FlushItemKind::WatchDirty
+                  }
+                }
+                d
+              } else {
+                false
+              }
+              let n2 = ndata[eff]
+              if meta_is_alive(n2.meta) && unpack_lo(n2.gen_watch) == e_gen && !wt_gone(o) && unpack_hi(n2.gen_watch) == wid {
+                ndata[eff] = NodeVal::{ ..n2, meta: meta_with_flags(n2.meta, flag_watching) }
+                if dirty {
+                  let was_has = st.has_setting
+                  let was_set = st.setting
+                  if !was_has && wt_has_causes(o) {
+                    let by = watch_marked_by_in(st, wid)
+                    if by != "" {
+                      st.has_setting = true
+                      st.setting = by
+                    }
+                  }
+                  st.effects_count += 1
+                  let t0 = now()
+                  watch_told_in(st, wid)
+                  let dt = now() - t0
+                  watch_n += 1
+                  if dt > 0.0 {
+                    watch_body_ms += dt
+                    if dt > max_item_ms {
+                      max_item_ms = dt
+                      max_item_kind = FlushItemKind::WatchBody
+                    }
+                  }
+                  st.has_setting = was_has
+                  st.setting = was_set
+                } else if checked {
+                  watch_clean_n += 1
+                }
+                if !wt_gone(o) && wt_has_causes(o) {
+                  watch_set_marked_by_in(st, wid, "")
+                }
+              }
+            }
+          }
+        } else {
+          let checked = (flags & flag_dirty) == 0 && (flags & flag_pending) != 0
+          let dirty = if (flags & flag_dirty) != 0 {
+            true
+          } else if checked {
+            let t0 = now()
+            let d = check_dirty_settled(eff)
+            let dt = now() - t0
+            if dt > 0.0 {
+              effect_dirty_ms += dt
+              if dt > max_item_ms {
+                max_item_ms = dt
+                max_item_kind = FlushItemKind::EffectDirty
+              }
+            }
+            d
+          } else {
+            false
+          }
+          let nn = ndata[eff]
+          let cur_meta = nn.meta
+          if meta_is_alive(cur_meta) && unpack_lo(nn.gen_watch) == e_gen && meta_flags(cur_meta) != 0 {
+            if dirty {
+              let t0 = now()
+              let ran = run_effect_body_profiled_in(st, eff, e_gen)
+              let dt = now() - t0
+              if ran {
+                effect_n += 1
+              }
+              if dt > 0.0 {
+                effect_body_ms += dt
+                if dt > max_item_ms {
+                  max_item_ms = dt
+                  max_item_kind = FlushItemKind::EffectBody
+                }
+              }
+            } else {
+              if checked {
+                effect_clean_n += 1
+              }
+              if nd_deps(ndata, eff) >= 0 {
+                nd_set_flags(ndata, eff, flag_watching | (nd_flags(ndata, eff) & flag_has_child_effect))
+              }
+            }
+          }
+        }
+      }
+      if use_cause {
+        st.active_cause = prev_cause
+      }
+    }
+  }
+  st.notify_index = 0
+  st.queued_length = 0
+  if st.has_queued_causes && st.isolating == 0 {
+    st.queued_causes.clear()
+    st.has_queued_causes = false
+  }
+  if st.has_batch_read_dirty && st.batch_depth == 0 {
+    st.batch_read_dirty.clear()
+    st.has_batch_read_dirty = false
+  }
+  st.flushing -= 1
+  if st.flushing == 0 && st.batch_depth == 0 && !st.draining {
+    st.draining = true
+    let mut a = 0
+    while a < st.afters.length() {
+      let cb = st.afters[a]
+      st.afters[a] = None
+      a += 1
+      match cb {
+        Some(f) => {
+          let t0 = now()
+          f()
+          let dt = now() - t0
+          after_n += 1
+          if dt > 0.0 {
+            after_ms += dt
+            if dt > max_item_ms {
+              max_item_ms = dt
+              max_item_kind = FlushItemKind::After
+            }
+          }
+        }
+        None => ()
+      }
+    }
+    st.afters.clear()
+    st.draining = false
+  }
+  FlushProfile::{
+    watch_n,
+    watch_clean_n,
+    watch_resting_n,
+    watch_dirty_ms,
+    watch_body_ms,
+    effect_n,
+    effect_clean_n,
+    effect_dirty_ms,
+    effect_body_ms,
+    after_n,
+    after_ms,
+    max_item_kind,
+    max_item_ms,
+  }
+}
