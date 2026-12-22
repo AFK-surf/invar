@@ -5187,6 +5187,7 @@ static void glyph_ink_boxes(void) {
   mfree(c.text);
 }
 
+#include <d2d1_3.h>
 static uint16_t be16(const uint8_t *p) { return (uint16_t)((p[0] << 8) | p[1]); }
 static int16_t bes16(const uint8_t *p) { return (int16_t)be16(p); }
 static uint32_t be32(const uint8_t *p) {
@@ -5197,9 +5198,20 @@ static uint32_t tag4(const char s[4]) {
          ((uint32_t)(uint8_t)s[2] << 16) | ((uint32_t)(uint8_t)s[3] << 24);
 }
 
+struct EdgeInfo { int nz, hi, mx; };
+static EdgeInfo get_edge_info(const uint8_t *rgba, int w, bool horiz, int pos, int a0, int a1) {
+  EdgeInfo ei = {0, 0, 0};
+  for (int i = a0; i <= a1; i++) {
+    int a = horiz ? rgba[((size_t)pos * w + i) * 4 + 3] : rgba[((size_t)i * w + pos) * 4 + 3];
+    if (a > 0) ei.nz++;
+    if (a >= 200) ei.hi++;
+    if (a > ei.mx) ei.mx = a;
+  }
+  return ei;
+}
+
 static void dump_stats(const char *label, const uint8_t *rgba, int w, int h, bool map, bool rgb) {
   int x0 = w, y0 = h, x1 = -1, y1 = -1;
-  int maxr = 0, maxg = 0, maxb = 0;
   for (int y = 0; y < h; y++) {
     for (int x = 0; x < w; x++) {
       const uint8_t *p = rgba + ((size_t)y * w + x) * 4;
@@ -5208,9 +5220,6 @@ static void dump_stats(const char *label, const uint8_t *rgba, int w, int h, boo
         if (x > x1) x1 = x;
         if (y < y0) y0 = y;
         if (y > y1) y1 = y;
-        if (p[0] > maxr) maxr = p[0];
-        if (p[1] > maxg) maxg = p[1];
-        if (p[2] > maxb) maxb = p[2];
       }
     }
   }
@@ -5218,23 +5227,13 @@ static void dump_stats(const char *label, const uint8_t *rgba, int w, int h, boo
     printf("  [%s] %dx%d EMPTY\n", label, w, h);
     return;
   }
-  auto edge_info = [&](bool horiz, int pos, int a0, int a1) {
-    int nz = 0, hi = 0, mx = 0;
-    for (int i = a0; i <= a1; i++) {
-      int a = horiz ? rgba[((size_t)pos * w + i) * 4 + 3] : rgba[((size_t)i * w + pos) * 4 + 3];
-      if (a > 0) nz++;
-      if (a >= 200) hi++;
-      if (a > mx) mx = a;
-    }
-    return std::tuple<int, int, int>(nz, hi, mx);
-  };
-  auto [tn, th, tm] = edge_info(true, y0, x0, x1);
-  auto [bn, bh, bm] = edge_info(true, y1, x0, x1);
-  auto [ln, lh, lm] = edge_info(false, x0, y0, y1);
-  auto [rn, rh, rm] = edge_info(false, x1, y0, y1);
+  EdgeInfo te = get_edge_info(rgba, w, true, y0, x0, x1);
+  EdgeInfo be = get_edge_info(rgba, w, true, y1, x0, x1);
+  EdgeInfo le = get_edge_info(rgba, w, false, x0, y0, y1);
+  EdgeInfo re = get_edge_info(rgba, w, false, x1, y0, y1);
   printf("  [%s] %dx%d ink=(%d..%d,%d..%d) %dx%d T=%d/%d(%d) B=%d/%d(%d) L=%d/%d(%d) R=%d/%d(%d)\n",
          label, w, h, x0, x1, y0, y1, x1 - x0 + 1, y1 - y0 + 1,
-         tn, th, tm, bn, bh, bm, ln, lh, lm, rn, rh, rm);
+         te.nz, te.hi, te.mx, be.nz, be.hi, be.mx, le.nz, le.hi, le.mx, re.nz, re.hi, re.mx);
   if (rgb) {
     int cy = (y0 + y1) / 2, cx = (x0 + x1) / 2;
     const uint8_t *pl = rgba + ((size_t)cy * w + x0) * 4;
@@ -5242,9 +5241,8 @@ static void dump_stats(const char *label, const uint8_t *rgba, int w, int h, boo
     const uint8_t *pr = rgba + ((size_t)cy * w + x1) * 4;
     const uint8_t *pt = rgba + ((size_t)y0 * w + cx) * 4;
     const uint8_t *pb = rgba + ((size_t)y1 * w + cx) * 4;
-    // Also brightest green (specular highlight)
     int hgx = -1, hgy = -1, hg = -1;
-    uint8_t hr=0, hgr=0, hb=0, ha=0;
+    uint8_t hr = 0, hgr = 0, hb = 0, ha = 0;
     for (int y = y0; y <= y1; y++)
       for (int x = x0; x <= x1; x++) {
         const uint8_t *p = rgba + ((size_t)y * w + x) * 4;
@@ -5301,7 +5299,6 @@ static void inspect_seguiemj(const WCHAR *glyph) {
   } g;
   l->Draw(NULL, &g, 0, 0);
   if (!g.face) { l->Release(); return; }
-  // File path and size
   UINT32 nfiles = 1;
   IDWriteFontFile *ff = NULL;
   if (SUCCEEDED(g.face->GetFiles(&nfiles, &ff)) && ff) {
@@ -5310,8 +5307,8 @@ static void inspect_seguiemj(const WCHAR *glyph) {
       IDWriteLocalFontFileLoader *ll = NULL;
       if (SUCCEEDED(ldr->QueryInterface(__uuidof(IDWriteLocalFontFileLoader), (void **)&ll)) && ll) {
         UINT32 plen = 0; ll->GetFilePathLengthFromKey(refKey, refSz, &plen);
-        WCHAR *path = (WCHAR *)calloc(plen + 1, sizeof(WCHAR));
-        if (SUCCEEDED(ll->GetFilePathFromKey(refKey, refSz, path, plen + 1))) {
+        WCHAR *path = (WCHAR *)calloc((size_t)plen + 1, sizeof(WCHAR));
+        if (path && SUCCEEDED(ll->GetFilePathFromKey(refKey, refSz, path, plen + 1))) {
           WIN32_FILE_ATTRIBUTE_DATA fad = {};
           GetFileAttributesExW(path, GetFileExInfoStandard, &fad);
           uint64_t fsz = ((uint64_t)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
@@ -5323,35 +5320,32 @@ static void inspect_seguiemj(const WCHAR *glyph) {
     }
     ff->Release();
   }
-  // name ID 5 (version)
   const void *tbl = NULL; UINT32 sz = 0; void *ctx = NULL; BOOL exists = FALSE;
   if (SUCCEEDED(g.face->TryGetFontTable(tag4("name"), &tbl, &sz, &ctx, &exists)) && exists && tbl && sz >= 6) {
     const uint8_t *b = (const uint8_t *)tbl;
     uint16_t cnt = be16(b + 2), strOff = be16(b + 4);
-    for (uint16_t i = 0; i < cnt && 6 + (i + 1) * 12 <= sz; i++) {
+    for (uint32_t i = 0; i < (uint32_t)cnt && 6u + (i + 1u) * 12u <= sz; i++) {
       const uint8_t *r = b + 6 + i * 12;
       uint16_t pid = be16(r), eid = be16(r + 2), lid = be16(r + 4), nid = be16(r + 6), slen = be16(r + 8), soff = be16(r + 10);
-      if (nid == 5 && pid == 3 && eid == 1 && lid == 0x409 && strOff + soff + slen <= sz) {
+      if (nid == 5 && pid == 3 && eid == 1 && lid == 0x409 && (uint32_t)strOff + soff + slen <= sz) {
         printf("FONT name.ver=");
-        for (uint16_t k = 0; k + 1 < slen; k += 2) putchar(b[strOff + soff + k + 1]);
+        for (uint32_t k = 0; k + 1u < (uint32_t)slen; k += 2) putchar(b[strOff + soff + k + 1]);
         putchar('\n');
         break;
       }
     }
     g.face->ReleaseFontTable(ctx);
   }
-  // COLR v0 & v1 lookup for g.gid
   if (SUCCEEDED(g.face->TryGetFontTable(tag4("COLR"), &tbl, &sz, &ctx, &exists)) && exists && tbl && sz >= 34) {
     const uint8_t *b = (const uint8_t *)tbl;
     uint16_t ver = be16(b), numBase = be16(b + 2);
     uint32_t baseOff = be32(b + 4), layerOff = be32(b + 8);
-    uint16_t numLayer = be16(b + 12);
-    for (uint16_t i = 0; i < numBase && baseOff + (i + 1) * 6 <= sz; i++) {
+    for (uint32_t i = 0; i < (uint32_t)numBase && baseOff + (i + 1u) * 6u <= sz; i++) {
       const uint8_t *r = b + baseOff + i * 6;
       if (be16(r) == g.gid) {
         uint16_t first = be16(r + 2), n = be16(r + 4);
         printf("COLRv0 gid=%u firstLayer=%u numLayers=%u:", g.gid, first, n);
-        for (uint16_t k = 0; k < n && k < 8 && layerOff + (first + k + 1) * 4 <= sz; k++) {
+        for (uint32_t k = 0; k < (uint32_t)n && k < 8u && layerOff + ((uint32_t)first + k + 1u) * 4u <= sz; k++) {
           const uint8_t *lr = b + layerOff + (first + k) * 4;
           printf(" (lg=%u,pal=%u)", be16(lr), be16(lr + 2));
         }
@@ -5361,9 +5355,9 @@ static void inspect_seguiemj(const WCHAR *glyph) {
     }
     if (ver >= 1) {
       uint32_t baseV1Off = be32(b + 14);
-      if (baseV1Off && baseV1Off + 4 <= sz) {
+      if (baseV1Off && baseV1Off + 4u <= sz) {
         uint32_t nV1 = be32(b + baseV1Off);
-        for (uint32_t i = 0; i < nV1 && baseV1Off + 4 + (i + 1) * 6 <= sz; i++) {
+        for (uint32_t i = 0; i < nV1 && baseV1Off + 4u + (i + 1u) * 6u <= sz; i++) {
           const uint8_t *r = b + baseV1Off + 4 + i * 6;
           if (be16(r) == g.gid) {
             uint32_t poff = be32(r + 2);
@@ -5376,7 +5370,6 @@ static void inspect_seguiemj(const WCHAR *glyph) {
     }
     g.face->ReleaseFontTable(ctx);
   }
-  // Factory4::TranslateColorGlyphRun with COLR_PAINT_TREE
   DWRITE_GLYPH_RUN run = {};
   run.fontFace = g.face; run.fontEmSize = g.em; run.glyphCount = 1;
   run.glyphIndices = &g.gid; run.glyphAdvances = &g.adv; run.glyphOffsets = &g.off;
@@ -5392,10 +5385,9 @@ static void inspect_seguiemj(const WCHAR *glyph) {
         const DWRITE_COLOR_GLYPH_RUN1 *cr = NULL;
         if (SUCCEEDED(en4->GetCurrentRun(&cr)) && cr) {
           printf("  run1[%d] fmt=0x%x palIdx=%u runCol=(%.3f,%.3f,%.3f,%.3f) gcount=%u gid0=%u\n",
-                 n, (unsigned)cr->glyphImageFormat, cr->paletteIndex,
+                 n, (unsigned)cr->glyphImageFormat, (unsigned)cr->paletteIndex,
                  cr->runColor.r, cr->runColor.g, cr->runColor.b, cr->runColor.a,
                  cr->glyphRun.glyphCount, cr->glyphRun.glyphIndices ? cr->glyphRun.glyphIndices[0] : 0);
-          // Inspect layer glyph design bounds
           if (cr->glyphRun.glyphIndices && cr->glyphRun.glyphCount > 0 && cr->glyphRun.fontFace) {
             DWRITE_GLYPH_METRICS lgm = {};
             cr->glyphRun.fontFace->GetDesignGlyphMetrics(cr->glyphRun.glyphIndices, 1, &lgm, FALSE);
@@ -5410,7 +5402,6 @@ static void inspect_seguiemj(const WCHAR *glyph) {
     }
     dw4->Release();
   }
-  // Also check ID2D1DeviceContext4::DrawColorGlyphRun (if available)
   {
     int cw = 128, ch = 128;
     IWICBitmap *bmp = NULL;
@@ -5438,13 +5429,16 @@ static void inspect_seguiemj(const WCHAR *glyph) {
           if (SUCCEEDED(bmp->Lock(&r, WICBitmapLockRead, &lk))) {
             UINT st = 0, by = 0; BYTE *s0 = NULL; lk->GetStride(&st); lk->GetDataPointer(&by, &s0);
             uint8_t *px = (uint8_t *)calloc((size_t)cw * ch, 4);
-            for (int y = 0; y < ch; y++) for (int x = 0; x < cw; x++) {
-              const BYTE *s = s0 + (size_t)y * st + x * 4;
-              uint8_t *o = px + ((size_t)y * cw + x) * 4;
-              o[0]=s[2]; o[1]=s[1]; o[2]=s[0]; o[3]=s[3];
+            if (px) {
+              for (int y = 0; y < ch; y++) for (int x = 0; x < cw; x++) {
+                const BYTE *s = s0 + (size_t)y * st + x * 4;
+                uint8_t *o = px + ((size_t)y * cw + x) * 4;
+                o[0]=s[2]; o[1]=s[1]; o[2]=s[0]; o[3]=s[3];
+              }
+              dump_stats("DC4-DrawTextLayout-14@1.5", px, cw, ch, true, true);
+              free(px);
             }
-            dump_stats("DC4-DrawTextLayout-14@1.5", px, cw, ch, true, true);
-            free(px); lk->Release();
+            lk->Release();
           }
           br->Release();
           dc4->Release();
@@ -5463,7 +5457,6 @@ static void probe_emoji_clip2(void) {
   inspect_seguiemj(L"\U0001F534");
   Target t = {}; t.d2d = d2d; t.wic = wic;
 
-  // Check FE0F vs no FE0F, and sizes 12..18 @ 1.5x, plus U/1 height!
   const WCHAR *variants[] = {L"\U0001F534", L"\U0001F534\uFE0F"};
   for (int vi = 0; vi < 2; vi++) {
     IDWriteTextLayout *l = make_layout(variants[vi], (int)wcslen(variants[vi]), 14, 400, 0);
@@ -5475,7 +5468,9 @@ static void probe_emoji_clip2(void) {
     l->Release();
   }
 
-  for (int sz : {12, 13, 14, 15, 16, 17, 18}) {
+  const int sizes[] = {12, 13, 14, 15, 16, 17, 18};
+  for (size_t si = 0; si < sizeof(sizes) / sizeof(sizes[0]); si++) {
+    int sz = sizes[si];
     IDWriteTextLayout *l = make_layout(L"\U0001F534", 2, sz, 400, 0);
     ClusterBounds cb = {}; measure_bounds(l, 400, &cb);
     Drawn d = {}; draw_cluster(l, &cb, 1.5, 0, sz, 400, &t, &d);
@@ -5493,7 +5488,6 @@ static void probe_emoji_clip2(void) {
     lu->Release();
   }
 
-  // Test sub_dx phases & text_tuning=1 & DrawTextLayout with CLIP option
   {
     IDWriteTextLayout *l = make_layout(L"\U0001F534", 2, 14, 400, 0);
     ClusterBounds cb = {}; measure_bounds(l, 400, &cb);
@@ -5502,7 +5496,6 @@ static void probe_emoji_clip2(void) {
       char lbl[32]; snprintf(lbl, sizeof(lbl), "SUB-%d", sub);
       if (d.px) { dump_stats(lbl, d.px, d.pw, d.ph, false, false); free(d.px); }
     }
-    // Check D2D1_DRAW_TEXT_OPTIONS_CLIP to see what a layout-clipped circle looks like
     target_ensure(&t, 1.5);
     t.rt->BeginDraw();
     t.rt->Clear(D2D1::ColorF(0, 0, 0, 0));
@@ -5513,14 +5506,16 @@ static void probe_emoji_clip2(void) {
     if (SUCCEEDED(t.bitmap->Lock(&r, WICBitmapLockRead, &lk))) {
       UINT st = 0, by = 0; BYTE *s0 = NULL; lk->GetStride(&st); lk->GetDataPointer(&by, &s0);
       uint8_t *px = (uint8_t *)calloc(128 * 128, 4);
-      for (int y = 0; y < 128; y++) for (int x = 0; x < 128; x++) {
-        const BYTE *s = s0 + (size_t)y * st + x * 4; uint8_t *o = px + ((size_t)y * 128 + x) * 4;
-        o[0]=s[2]; o[1]=s[1]; o[2]=s[0]; o[3]=s[3];
+      if (px) {
+        for (int y = 0; y < 128; y++) for (int x = 0; x < 128; x++) {
+          const BYTE *s = s0 + (size_t)y * st + x * 4; uint8_t *o = px + ((size_t)y * 128 + x) * 4;
+          o[0]=s[2]; o[1]=s[1]; o[2]=s[0]; o[3]=s[3];
+        }
+        dump_stats("OPTS-CLIP-14@1.5", px, 128, 128, true, false);
+        free(px);
       }
-      dump_stats("OPTS-CLIP-14@1.5", px, 128, 128, true, false);
-      free(px); lk->Release();
+      lk->Release();
     }
-    // Check ClearType antialias mode
     t.rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
     t.rt->BeginDraw();
     t.rt->Clear(D2D1::ColorF(0, 0, 0, 0));
@@ -5530,16 +5525,18 @@ static void probe_emoji_clip2(void) {
     if (SUCCEEDED(t.bitmap->Lock(&r, WICBitmapLockRead, &lk))) {
       UINT st = 0, by = 0; BYTE *s0 = NULL; lk->GetStride(&st); lk->GetDataPointer(&by, &s0);
       uint8_t *px = (uint8_t *)calloc(128 * 128, 4);
-      for (int y = 0; y < 128; y++) for (int x = 0; x < 128; x++) {
-        const BYTE *s = s0 + (size_t)y * st + x * 4; uint8_t *o = px + ((size_t)y * 128 + x) * 4;
-        o[0]=s[2]; o[1]=s[1]; o[2]=s[0]; o[3]=s[3];
+      if (px) {
+        for (int y = 0; y < 128; y++) for (int x = 0; x < 128; x++) {
+          const BYTE *s = s0 + (size_t)y * st + x * 4; uint8_t *o = px + ((size_t)y * 128 + x) * 4;
+          o[0]=s[2]; o[1]=s[1]; o[2]=s[0]; o[3]=s[3];
+        }
+        dump_stats("CT-14@1.5", px, 128, 128, false, false);
+        free(px);
       }
-      dump_stats("CT-14@1.5", px, 128, 128, false, false);
-      free(px); lk->Release();
+      lk->Release();
     }
     l->Release();
   }
-  // Test ahead_thread path via mb_host_glyphs_ahead
   {
     mb_text_set_scale(1.5);
     moonbit_string_t s = mstr(L"1. \U0001F534 U");
@@ -5564,8 +5561,9 @@ static void probe_emoji_clip2(void) {
     }
     free(smem); mfree(s);
   }
-  // Test other scales at 14pt
-  for (double sc : {1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0}) {
+  const double scales[] = {1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0};
+  for (size_t si = 0; si < sizeof(scales) / sizeof(scales[0]); si++) {
+    double sc = scales[si];
     IDWriteTextLayout *l = make_layout(L"\U0001F534", 2, 14, 400, 0);
     ClusterBounds cb = {}; measure_bounds(l, 400, &cb);
     Drawn d = {}; draw_cluster(l, &cb, sc, 0, 14, 400, &t, &d);
