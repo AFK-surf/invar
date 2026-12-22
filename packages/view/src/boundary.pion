@@ -26,6 +26,68 @@ import "signals"
 // moved to 00_init_order.pion: faults_said
 
 ///|
+/// Saved fault state for a scoped capture (`faults_enter` / `FaultScope::exit`).
+pub struct FaultScope {
+  priv prev_stop : Bool
+  priv prev_told : Option[(String) -> Unit]
+  priv prev_said : Array[String]
+  priv caught : Array[String]
+  priv mut exited : Bool
+}
+
+///|
+/// Begin a scoped fault capture: faults do not halt (`faults_stop = false`), the per-message deduplication table
+/// (`faults_said`) starts empty so repeated captures still observe the same fault, and each fault is both recorded
+/// in this scope and forwarded to any outer `fault_told`. Pair every call with `FaultScope::exit` to restore
+/// `faults_stop`, `fault_told`, and `faults_said`.
+pub fn faults_enter() -> FaultScope {
+  let prev_stop = faults_stop.v
+  let prev_told = fault_told.v
+  let prev_said : Array[String] = []
+  faults_said.each(fn(k, _) { prev_said.push(k) })
+  for k in prev_said {
+    faults_said.remove(k)
+  }
+  let caught : Array[String] = []
+  faults_stop.v = false
+  fault_told.v = Some(fn(said : String) {
+    caught.push(said)
+    match prev_told {
+      Some(f) => f(said)
+      Option::None => ()
+    }
+  })
+  FaultScope::{ prev_stop, prev_told, prev_said, caught, exited: false }
+}
+
+///|
+/// Faults recorded so far inside this scope without ending it.
+pub fn FaultScope::faults(self : FaultScope) -> Array[String] {
+  self.caught
+}
+
+///|
+/// End this scoped fault capture, restoring the prior `faults_stop`, `fault_told`, and `faults_said` state,
+/// and return all faults caught inside the scope. Calling `exit` more than once is a no-op after the first call.
+pub fn FaultScope::exit(self : FaultScope) -> Array[String] {
+  if self.exited {
+    return self.caught
+  }
+  self.exited = true
+  let now : Array[String] = []
+  faults_said.each(fn(k, _) { now.push(k) })
+  for k in now {
+    faults_said.remove(k)
+  }
+  for k in self.prev_said {
+    faults_said.set(k, true)
+  }
+  faults_stop.v = self.prev_stop
+  fault_told.v = self.prev_told
+  self.caught
+}
+
+///|
 /// A fault with no boundary round it known (said outside any node): stopped where faults stop, else told.
 pub fn fault(said : String) -> Unit {
   if faults_stop.v {
