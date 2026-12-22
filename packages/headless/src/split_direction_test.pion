@@ -1,0 +1,34 @@
+import "view"
+import "signals"
+
+test "split direction: dragging and keys follow the horizontal handle" {
+  for horizontal in [true, false] {
+    let d : signals::Signal[Option[view::Direction]] = signals::signal(Some(view::Direction::Rtl))
+    let value = signals::signal(50.0)
+    let handles : Array[view::View] = []
+    let tree = make_tree(fn(root : view::View) {
+      root.dir(fn() { d.get() })
+      handles.push(split(root, fn() { "Panels" }, fn() { value.get() }, min=0.0, max=100.0, step=5.0, fn(x) { value.set(x) }, fn(h, _) { h.width(200.0).height(200.0) }, axis=if horizontal { SplitAxis::Horizontal } else { SplitAxis::Vertical }, span=fn() { 200.0 }))
+    })
+    tree.frame(200.0, 200.0, now=0.0) |> ignore
+    let h = handles[0]
+    tree.drag_at(h.id(), .Down, 100.0, 100.0, 10.0) |> ignore
+    tree.drag_at(h.id(), .Moved, 60.0, 60.0, 20.0) |> ignore
+    hd_check(value.get() == (if horizontal { 70.0 } else { 30.0 }), "drag in RTL: \{value.get()}")
+    d.set(Some(view::Direction::Ltr))
+    tree.drag_at(h.id(), .Moved, 80.0, 80.0, 30.0) |> ignore
+    tree.drag_at(h.id(), .Up, 80.0, 80.0, 40.0) |> ignore
+    hd_check(value.get() == 40.0, "drag in LTR")
+    h.ask_focus(visible=true) |> ignore
+    let back = if horizontal { split_key_left } else { split_key_up }
+    let next = if horizontal { split_key_right } else { split_key_down }
+    hd_check(tree.key_at(back, 0, 50.0) && value.get() == 35.0, "step in LTR")
+    d.set(Some(view::Direction::Rtl))
+    hd_check(tree.key_at(back, 0, 60.0) && value.get() == (if horizontal { 40.0 } else { 30.0 }), "step in RTL")
+    hd_check(tree.key_at(next, 0, 70.0) && value.get() == 35.0, "step back")
+    hd_check(tree.step_at(h.id(), 1, 80.0) && value.get() == 40.0, "increment")
+    hd_check(tree.key_at(split_key_home, 0, 90.0) && value.get() == 0.0, "Home")
+    hd_check(tree.key_at(split_key_end, 0, 100.0) && value.get() == 100.0, "End")
+    tree.dispose()
+  }
+}
