@@ -88,9 +88,12 @@ enum {
 #endif
 // Optional process-wide observer. Pass NULL to unregister. Do not reenter.
 IV_REMOTE_API void iv_remote_set_diagnostic(iv_remote_diag_fn callback, void *context);
-// Reconfiguring with IV_CAP_IMPORT after any op has been sent in the current
-// epoch requires a strictly newer epoch (otherwise IV_STALE) so delayed reports
-// from the prior configuration cannot acknowledge newly numbered ops.
+// Reconfiguring with IV_CAP_SHADER after any op has been sent in the current
+// epoch returns IV_STALE, so delayed reports from the prior configuration
+// cannot acknowledge newly numbered ops: pass a newer epoch to reconfigure, or
+// use iv_remote_restart(newer_epoch) to restart the existing configuration.
+// A configuration without IV_CAP_SHADER is still accepted in that epoch;
+// granting IV_CAP_SHADER again in it still returns IV_STALE.
 IV_REMOTE_API iv_result iv_remote_configure(const iv_remote_sink *sink, uint64_t epoch);
 // A NULL parent on a windowless host attaches a logical surface: valid, with iv_remote_view returning NULL (do not
 // read that as a failed attach; a negative id is one).

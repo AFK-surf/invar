@@ -24,7 +24,7 @@ typedef struct {
 // Checks `config` for iv_remote_configure at `start` against the current `epoch` (`epoch_ops_sent`: an op has been
 // sent in it): IV_INVALID for a short struct, missing packet/wake, zero start or live_bytes out of range;
 // IV_UNSUPPORTED for an unknown ABI, capabilities beyond the ABI's or missing what they require; IV_STALE for an
-// older start, or reusing the epoch with IV_CAP_IMPORT once ops were sent. Fills `out` only on IV_OK.
+// older start, or reusing the epoch with IV_CAP_SHADER once ops were sent. Fills `out` only on IV_OK.
 iv_result iv_remote_validate_sink(const iv_remote_sink *config, uint64_t start, uint64_t epoch, int epoch_ops_sent,
                                   iv_remote_sink_config *out);
 
@@ -125,6 +125,12 @@ int iv_remote_op_timers_earliest(const iv_remote_op_timers *t, int can_wake, int
 // Clears the popped slot before returning so re-entrant callbacks may inspect, replace or re-arm either slot
 // without stale state; callers loop with updated `done_mask |= (1 << which)`.
 int iv_remote_op_timers_pop_due(iv_remote_op_timers *t, double now_ms, int done_mask, uint64_t *out_gen);
+
+// ---- Image ID allocation ----
+
+// Advances the image ID counter within [1, IV_LAYER_TEX_BASE - 1] so allocated image IDs never enter
+// the reserved layer texture ID namespace (>= IV_LAYER_TEX_BASE).
+uint32_t iv_remote_next_image_id(uint32_t prev);
 
 #ifdef __cplusplus
 }

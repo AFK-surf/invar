@@ -241,7 +241,7 @@ int ivr_image_load(const uint8_t *data, int n, int limit) {
     images = [NSMutableDictionary new];
     decode_queue = dispatch_queue_create("invar.remote.decode", DISPATCH_QUEUE_SERIAL);
   }
-  do { next_image = next_image % 0xffffff + 1; } while (images[@(next_image)]);
+  do { next_image = (int)iv_remote_next_image_id((uint32_t)next_image); } while (images[@(next_image)]);
   int image = next_image;
   IVImage *pending = [IVImage new];
   images[@(image)] = pending;
