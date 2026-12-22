@@ -1,0 +1,179 @@
+// A list kept as one group holding no headers (its rows' instances put straight in it), set again as another group as
+// its rows come and go while it scrolls (Damage::leaf_list_shift_try): said as a shift of its clip, only what came,
+// went or changed drawn again. Set again where it is, what changed alone is.
+
+/// List group `id`: rows `from` up to `to`, each a box 360 x 48 and an icon, 64 apart from row 0 at `y`; row `other` in
+/// another colour.
+fn ll_set(d : Damage, id : Int, from : Int, to : Int, y : Double, other~ : Int = -1) -> Int {
+  let n = (to - from) * 2
+  let g = FixedArray::make(n * inst_size, 0.0f)
+  for i in 0..<n {
+    let row = from + i / 2
+    let o = i * inst_size
+    let icon = i % 2 == 1
+    g[o] = if icon { 28.0 } else { 20.0 }
+    g[o + 1] = (y + row.to_double() * 64.0 + (if icon { 12.0 } else { 0.0 })).to_float()
+    g[o + 2] = if icon { 24.0 } else { 360.0 }
+    g[o + 3] = if icon { 24.0 } else { 48.0 }
+    g[o + 8] = if row == other { 0.9 } else { 0.2 }
+    g[o + 9] = Float::from_int(row % 7) / 10.0
+    g[o + 10] = if icon { 0.8 } else { 0.4 }
+    g[o + 11] = 1.0
+    g[o + 18] = 400.0
+    g[o + 19] = 600.0
+  }
+  d.group_set(id, g, n, moves=FixedArray::make(n, 15), frozen=true)
+  n
+}
+
+test "leaf list: set again as another as it scrolls, said as a shift of its clip" {
+  for scale in [1.0, 2.0, 3.0, 3.25] {
+    for back in [false, true] {
+      let d = Damage::new()
+      let by = 80.0 / scale
+      let (y_a, y_b) = if back { (-by, 0.0) } else { (0.0, -by) }
+      let a = ll_set(d, 101, 0, if back { 11 } else { 10 }, y_a)
+      let _ = lo_next(d, lo_frame(101, a), scale)
+      let b = ll_set(d, 102, 0, if back { 10 } else { 11 }, y_b)
+      let parts = lo_next(d, lo_frame(102, b), scale)
+      guard d.shift() is Some(sh) else { panic("no shift \{scale} \{back}") }
+      debug_assert(sh.dx_px == 0 && sh.dy_px == (if back { 80 } else { -80 }), "how far \{scale} \{back}")
+      debug_assert(!cr_whole(parts) && lo_area(parts) < 400.0 * 600.0 * 0.3, "little drawn again \{scale} \{back}")
+      // (the strip the move bares)
+      debug_assert(lo_meets(parts, 0.0, if back { 0.0 } else { 600.0 - by }, 400.0, if back { by } else { 600.0 }), "bared \{scale} \{back}")
+    }
+  }
+}
+
+test "leaf list: a row that changed as the list moved is drawn again where it was moved to and where it is" {
+  let d = Damage::new()
+  let a = ll_set(d, 101, 0, 10, 0.0)
+  let _ = lo_next(d, lo_frame(101, a), 2.0)
+  let b = ll_set(d, 102, 0, 11, -40.0, other=4)
+  let parts = lo_next(d, lo_frame(102, b), 2.0)
+  debug_assert(d.shift() is Some(_) && !cr_whole(parts), "shifted")
+  debug_assert(lo_meets(parts, 20.0, 217.0, 380.0, 263.0), "row 4 drawn again")
+  debug_assert(!lo_meets(parts, 20.0, 90.0, 380.0, 130.0), "row 2 left to the pixels moved")
+}
+
+test "leaf list: set again where it is, the row that changed alone drawn again" {
+  let d = Damage::new()
+  let a = ll_set(d, 101, 0, 10, 0.0)
+  let _ = lo_next(d, lo_frame(101, a), 2.0)
+  let b = ll_set(d, 102, 0, 10, 0.0, other=4)
+  let parts = lo_next(d, lo_frame(102, b), 2.0)
+  debug_assert(d.shift() is None && !cr_whole(parts), "no shift")
+  debug_assert(lo_meets(parts, 20.0, 257.0, 380.0, 303.0) && lo_area(parts) < 400.0 * 600.0 * 0.15, "row 4 alone")
+}
+
+test "leaf list: rows moved apart are not said as a shift" {
+  let d = Damage::new()
+  let a = ll_set(d, 101, 0, 10, 0.0)
+  let _ = lo_next(d, lo_frame(101, a), 2.0)
+  // (not by whole pixels)
+  let b = ll_set(d, 102, 0, 10, -20.2)
+  let _ = lo_next(d, lo_frame(102, b), 2.0)
+  debug_assert(d.shift() is None, "no shift")
+}
+
+test "leaf list: a header drawing a part of a group, or it faded, makes nothing the size of the group" {
+  for what in ["part", "faded", "whole"] {
+    let d = Damage::new()
+    let n = ll_set(d, 101, 0, 20, 0.0)
+    let _ = ll_set(d, 102, 0, 20, -20.0)
+    // (each header moved, so that what it draws is not as the group holds it)
+    let frame = fn(id : Int) -> FixedArray[Float] {
+      lo_frame(id, if what == "part" { 10 } else { n }, y=-4.0, fade=if what == "faded" { 0.5 } else { 0.0 })
+    }
+    list_scratch.own_a = FixedArray::make(0, 0.0f)
+    list_scratch.own_b = FixedArray::make(0, 0.0f)
+    let _ = lo_next(d, frame(101), 2.0)
+    let _ = lo_next(d, frame(102), 2.0)
+    let made = list_scratch.own_a.length() + list_scratch.own_b.length()
+    debug_assert((made > 0) == (what == "whole"), "\{what}: \{made} numbers made")
+    debug_assert(what == "whole" || d.shift() is None, "\{what}: no shift")
+  }
+}
+
+/// The rows of a list drawn by the renderer of these tests (sp_kept_differs): each its number (its look), where it is and
+/// how tall.
+fn ll_group(rows : Array[(Int, Double, Double)]) -> FixedArray[Float] {
+  let f = SpFrame::new()
+  let far = (-10000.0, -10000.0, 10000.0, 10000.0)
+  for r in rows {
+    let (look, y, h) = r
+    let _ = f.put(0, 16.0, y, 300.0, h, 0.1 + (look % 13).to_double() * 0.06, far)
+    let _ = f.put(1, 28.0, y + 12.0, 10.0, 14.0, 0.05 + (look % 11).to_double() * 0.05, far)
+    let _ = f.put(1, 40.0, y + 12.0, 8.0, 14.0, 0.9 - (look % 7).to_double() * 0.1, far)
+  }
+  f.done()
+}
+
+/// Rows `from` up to `to`, 64 apart and 48 tall from row 0 at `off`.
+fn ll_rows(from : Int, to : Int, off : Double) -> Array[(Int, Double, Double)] {
+  let out : Array[(Int, Double, Double)] = []
+  for i in from..<to { out.push((i, off + i.to_double() * 64.0, 48.0)) }
+  out
+}
+
+test "leaf list: rows come, gone, put in, taken out, changed or sized as it scrolls, under a bar, to the pixel" {
+  // (the list under a bar left where it is, cut to its clip)
+  let clip = (0.0, 40.0, sp_w, 600.0)
+  for scale in [1.0, 2.0, 3.0] {
+    for mode in ["down", "up", "gone at the top", "come at the top", "put in", "taken out", "recoloured", "sized", "two swapped", "all recoloured"] {
+      let a = if mode == "gone at the top" { ll_rows(0, 12, 0.0) } else { ll_rows(1, 11, 0.0) }
+      let by = if mode == "up" || mode == "come at the top" { 24.0 } else { -24.0 }
+      let b = ll_rows(if mode == "come at the top" || mode == "up" { 0 } else { 1 }, if mode == "down" { 12 } else { 11 }, by)
+      if mode == "gone at the top" {
+        let _ = b.remove(0)
+      } else if mode == "put in" {
+        for i in 5..<b.length() { b[i] = (b[i].0, b[i].1 + 64.0, b[i].2) }
+        b.insert(5, (77, b[4].1 + 64.0, 48.0))
+      } else if mode == "taken out" {
+        let _ = b.remove(5)
+        for i in 5..<b.length() { b[i] = (b[i].0, b[i].1 - 64.0, b[i].2) }
+      } else if mode == "recoloured" {
+        b[4] = (b[4].0 + 3, b[4].1, b[4].2)
+      } else if mode == "sized" {
+        b[4] = (b[4].0, b[4].1, 30.0)
+      } else if mode == "two swapped" {
+        let t = b[3].0
+        b[3] = (b[4].0, b[3].1, 48.0)
+        b[4] = (t, b[4].1, 48.0)
+      } else if mode == "all recoloured" {
+        for i in 0..<b.length() { b[i] = (b[i].0 + 100, b[i].1 + i.to_double() * 3.0, 48.0) }
+      }
+      let groups : Map[Int, FixedArray[Float]] = Map::new()
+      groups.set(701, ll_group(a))
+      groups.set(702, ll_group(b))
+      let frame = fn(id : Int, n : Int) -> FixedArray[Float] {
+        let f = SpFrame::new()
+        let _ = f.put(0, 0.0, 0.0, sp_w, sp_h, 0.95, (0.0, 0.0, sp_w, sp_h))
+        cd_head(f, id, n, 0.0, 0.0, clip)
+        // (standing for all it draws out: itself and a slot after it for each of the others)
+        f.set(1, 9, n.to_double())
+        for _ in 1..<n {
+          let _ = f.put(0, 0.0, 0.0, 0.0, 0.0, 0.0, (0.0, 0.0, 0.0, 0.0))
+        }
+        let _ = f.put(0, 0.0, 560.0, sp_w, 80.0, 0.7, (0.0, 0.0, sp_w, sp_h))
+        f.done()
+      }
+      let fa = frame(701, a.length() * 3)
+      let fb = frame(702, b.length() * 3)
+      let d = Damage::new()
+      let set = fn(id : Int, g : FixedArray[Float]) { d.group_set(id, g, g.length() / 64, moves=FixedArray::make(g.length() / 64, 15), frozen=true) }
+      set(701, ll_group(a))
+      let _ = sp_next(d, fa, scale)
+      set(702, ll_group(b))
+      let parts = sp_next(d, fb, scale)
+      let differ = sp_kept_differs(fa, fb, parts, d.shift(), scale, groups)
+      debug_assert(differ == 0, "\{mode}: \{differ} pixels differ at \{scale}x")
+      if mode == "all recoloured" { continue }
+      guard d.shift() is Some(sh) else { panic("\{mode}: no shift at \{scale}x: \{d.whole_reason()}") }
+      debug_assert(sh.dx_px == 0 && !sp_whole(parts), "\{mode}: moved along alone at \{scale}x")
+      if mode != "put in" && mode != "taken out" {
+        debug_assert(sh.dy_px.to_double() == by * scale, "\{mode}: moved by \{sh.dy_px} at \{scale}x")
+      }
+    }
+  }
+}

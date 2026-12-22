@@ -32,6 +32,38 @@ fn Damage::is_list_head_pair(self : Damage, prev : FixedArray[Float], k_old : In
   }
 }
 
+/// Whether header unit `k_old` of the kept frame `prev` and unit `k_new` of the frame `inst` both draw a list kept as one
+/// group holding no headers (its rows' instances put straight in it), all of it drawn (own_all_drawn), cut to the same
+/// clip, more than half the window: drawn again as any change is, all of the window would be.
+fn Damage::is_leaf_list_pair(self : Damage, prev : FixedArray[Float], k_old : Int, inst : FixedArray[Float], k_new : Int, window : Rect) -> Bool {
+  let oa = k_old * inst_size
+  let ob = k_new * inst_size
+  if prev[oa + 5] != f13 || inst[ob + 5] != f13 || !quads_same(prev, oa, inst, ob, 16, 20) {
+    return false
+  }
+  let clip = Rect::{ x0: inst[ob + 16].to_double(), y0: inst[ob + 17].to_double(), x1: inst[ob + 18].to_double(), y1: inst[ob + 19].to_double() }
+  if clip.within(window).area() <= whole_share * window.area() {
+    return false
+  }
+  match (self.info(prev[oa + 12].to_int(), true), self.info(inst[ob + 12].to_int(), false)) {
+    (Some(a), Some(b)) =>
+    a.heads.length() == 0 &&
+    b.heads.length() == 0 &&
+    a.own_inst is Some(_) &&
+    b.own_inst is Some(_) &&
+    own_all_drawn(a, group_at(prev, k_old), prev, oa) &&
+    own_all_drawn(b, group_at(inst, k_new), inst, ob)
+    _ => false
+  }
+}
+
+/// Whether header `h` (of `hv` at `ho`) draws all of list `g`, not faded, nothing of it a shift of the canvas cannot
+/// carry: asked before anything the size of the group is made or gone through.
+fn own_all_drawn(g : GroupInfo, h : GroupAt, hv : FixedArray[Float], ho : Int) -> Bool {
+  let (from, to) = g.drawn(h)
+  from == 0 && to == g.n && hv[ho + 11] == f0 && !g.fixed.live
+}
+
 /// The headers group `g` holds as `head` draws them (Damage::each_group's room), each where it draws its group: its
 /// place the Float32 sum of the list's and its own (groups.h mb_group_out), carried as its `shift_from`.
 fn list_rows_into(head : GroupAt, g : GroupInfo, rows : Array[GroupAt]) -> Unit {
@@ -902,9 +934,104 @@ fn Damage::list_diff_try(
   order : Int,
   shift_ok : Bool,
 ) -> Bool {
-  let result = self.list_diff_rows(prev, seg_old, n_old, inst, seg, count, k, scale, window, parts, orders, old_changed, order, shift_ok)
+  let result = if self.is_leaf_list_pair(prev, k, inst, k, window) {
+    shift_ok && self.leaf_list_shift_try(prev, seg_old, inst, seg, k, scale, window, parts, orders, order)
+  } else {
+    self.list_diff_rows(prev, seg_old, n_old, inst, seg, count, k, scale, window, parts, orders, old_changed, order, shift_ok)
+  }
   list_scratch.reset()
   result
+}
+
+/// As Damage::list_diff_try for a list kept as one group holding no headers (Damage::is_leaf_list_pair), set again as
+/// another or moved where a shift of all of it is refused: how far most of its instances moved, by whole pixels of the
+/// window (as a span's loose units tell it, Damage::span_pairs), said as a shift of its clip, those the shift does not
+/// carry drawn again where they were moved to and where they are (Damage::list_own_pair, as a list's own beside its
+/// rows). Not so (none moved, none carried): nothing added.
+fn Damage::leaf_list_shift_try(
+  self : Damage,
+  prev : FixedArray[Float],
+  seg_old : Int,
+  inst : FixedArray[Float],
+  seg : Int,
+  k : Int,
+  scale : Double,
+  window : Rect,
+  parts : Array[Rect],
+  orders : Array[Int],
+  order : Int,
+) -> Bool {
+  if scale <= 0.0 {
+    return false
+  }
+  let h_old = group_at(prev, k)
+  let h_new = group_at(inst, k)
+  let (g_old, g_new) = match (self.info(h_old.id, true), self.info(h_new.id, false)) {
+    (Some(a), Some(b)) => (a, b)
+    _ => return false
+  }
+  let (raw_old, raw_new) = match (g_old.own_inst, g_new.own_inst) {
+    (Some(a), Some(b)) => (a, b)
+    _ => return false
+  }
+  let exact = (1.0 / scale).to_float().to_double() * scale == 1.0
+  let ko = k * inst_size
+  let n_old = own_count(g_old)
+  let n_new = own_count(g_new)
+  let was = list_own_drawn(raw_old, g_old.own_moves, n_old, prev, ko, h_old.cut, true)
+  let now = list_own_drawn(raw_new, g_new.own_moves, n_new, inst, ko, h_new.cut, false)
+  let (win_x, win_y) = match self.span_pairs(was, now, 0, n_old, n_new, scale, exact, true) {
+    Some(w) => w
+    None => return false
+  }
+  list_scratch.reset()
+  if win_x == 0 && win_y == 0 {
+    return false
+  }
+  let clip = h_new.clip_within(shift_canvas_bounds(window, scale))
+  if clip.empty() {
+    return false
+  }
+  let clean = match self.shift_ground_clean(prev, inst, k, clip, scale) {
+    Some(c) => c
+    None => return false
+  }
+  let dx_px = win_x.to_double()
+  let dy_px = win_y.to_double()
+  let px_box = match shift_pixels(clean, scale, dx_px, dy_px) {
+    Some(b) => b
+    None => return false
+  }
+  let dx = dx_px / scale
+  let dy = dy_px / scale
+  let keep = ShiftKeep::new()
+  let no_rows : Array[GroupAt] = []
+  let none_kept = FixedArray::make(0, false)
+  if self.list_own_pair(
+    prev, inst, k, g_old, h_old, no_rows, none_kept, g_new, h_new, no_rows, none_kept, clean, dx, dy, dx_px, dy_px,
+    win_x, win_y, scale, exact, keep,
+  ) != 2 || !list_scratch.own_kept_b.contains(true) {
+    return false
+  }
+  let more : Array[Rect] = []
+  let more_at : Array[Int] = []
+  if !self.shift_parts(prev, seg_old, inst, seg, k, clean, px_box, dx, dy, dx_px, dy_px, scale, keep, more, more_at) {
+    return false
+  }
+  add_excluded_strips(clip, clean, more, more_at)
+  list_own_left(g_old, h_old, list_scratch.own_kept_a, true, clean, dx, dy, window, more, more_at, order)
+  list_own_left(g_new, h_new, list_scratch.own_kept_b, false, clean, dx, dy, window, more, more_at, order)
+  self.list_told(inst, k, more.length())
+  add_parts_batch(parts, more, orders, more_at, limit=whole_share * window.area())
+  self.shift_now = Some(ScrollShift::{
+    clip_x: clean.x0,
+    clip_y: clean.y0,
+    clip_w: clean.x1 - clean.x0,
+    clip_h: clean.y1 - clean.y0,
+    dx_px: win_x,
+    dy_px: win_y,
+  })
+  true
 }
 
 // what the shift moved that is not so now: where it went, and outside the clip where it was (each made only where it is
@@ -1340,18 +1467,10 @@ fn Damage::list_own_pair(
   let n_a = own_count(g_old)
   let n_b = own_count(g_new)
   let ko = k * inst_size
-  let (da0, da1) = g_old.drawn(h_old)
-  let (db0, db1) = g_new.drawn(h_new)
   if (n_a > 0 && g_old.own_inst is None) ||
   (n_b > 0 && g_new.own_inst is None) ||
-  da0 != 0 ||
-  da1 != g_old.n ||
-  db0 != 0 ||
-  db1 != g_new.n ||
-  prev[ko + 11] != f0 ||
-  inst[ko + 11] != f0 ||
-  g_old.fixed.live ||
-  g_new.fixed.live ||
+  !own_all_drawn(g_old, h_old, prev, ko) ||
+  !own_all_drawn(g_new, h_new, inst, ko) ||
   rows_old.length() != g_old.heads.length() ||
   rows_new.length() != g_new.heads.length() {
     return 1
@@ -1376,30 +1495,8 @@ fn Damage::list_own_pair(
   // cuts any of them, as they are kept)
   let cut_old = !(prev[ko + 16] == f0 && prev[ko + 17] == f0 && prev[ko + 18] == f0 && prev[ko + 19] == f0)
   let cut_new = !(inst[ko + 16] == f0 && inst[ko + 17] == f0 && inst[ko + 18] == f0 && inst[ko + 19] == f0)
-  let own_a = if own_raw_ready(raw_a, n_a, prev, ko, cut_old) {
-    raw_a
-  } else {
-    if list_scratch.own_a.length() < n_a * inst_size {
-      list_scratch.own_a = FixedArray::make(n_a * inst_size, f0)
-    }
-    let out = list_scratch.own_a
-    for i in 0..<n_a {
-      raw_inst_out(out, i, raw_a, g_old.own_moves, i, prev, ko, cut_old)
-    }
-    out
-  }
-  let own_b = if own_raw_ready(raw_b, n_b, inst, ko, cut_new) {
-    raw_b
-  } else {
-    if list_scratch.own_b.length() < n_b * inst_size {
-      list_scratch.own_b = FixedArray::make(n_b * inst_size, f0)
-    }
-    let out = list_scratch.own_b
-    for j in 0..<n_b {
-      raw_inst_out(out, j, raw_b, g_new.own_moves, j, inst, ko, cut_new)
-    }
-    out
-  }
+  let own_a = list_own_drawn(raw_a, g_old.own_moves, n_a, prev, ko, cut_old, true)
+  let own_b = list_own_drawn(raw_b, g_new.own_moves, n_b, inst, ko, cut_new, false)
   let kept_a = list_scratch.own_kept_a
   let kept_b = list_scratch.own_kept_b
   for _ in 0..<n_a {
@@ -1617,6 +1714,26 @@ let own_edge_near : Double = 0.02
 
 /// When list_scratch's table is set back (each of its slots let go) rather than its stamp counted on.
 let own_ht_stamp_max : Int = 0x3FFFFFFF
+
+/// The `n` own instances of `raw` (each with its bits of `moves`) as their header (of `hv` at `ho`) draws them, those of
+/// the kept frame's list (`old`) or this one's: `raw` itself where the header neither moves nor cuts any of them, else
+/// put in list_scratch's room for that frame.
+fn list_own_drawn(raw : FixedArray[Float], moves : Option[FixedArray[Int]], n : Int, hv : FixedArray[Float], ho : Int, cut : Bool, old : Bool) -> FixedArray[Float] {
+  if own_raw_ready(raw, n, hv, ho, cut) {
+    return raw
+  }
+  let had = if old { list_scratch.own_a } else { list_scratch.own_b }
+  let out = if had.length() < n * inst_size { FixedArray::make(n * inst_size, f0) } else { had }
+  if old {
+    list_scratch.own_a = out
+  } else {
+    list_scratch.own_b = out
+  }
+  for i in 0..<n {
+    raw_inst_out(out, i, raw, moves, i, hv, ho, cut)
+  }
+  out
+}
 
 /// Whether `n` own instances of `raw` are as their header (of `hv` at `ho`) draws them (raw_inst_out) already: the
 /// header not moved and, where it cuts them (`cut`), none of them reaching past its clip.

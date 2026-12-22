@@ -840,8 +840,9 @@ fn Damage::span_find_cut(
       break
     }
   }
-  let hi_old = run_old[n_run - 1] + 1
-  let hi_new = run_new[n_run - 1] + 1
+  // (a layer the last carried is in, taken to its end: a disabled button the last of a column)
+  let hi_old = span_layer_end(prev, lo_old, run_old[n_run - 1] + 1, end_old)
+  let hi_new = span_layer_end(inst, lo_new, run_new[n_run - 1] + 1, end_new)
   // (under the first: one colour in both frames, the clip trimmed clear of what is drawn under it where that can be told)
   let clean = match self.shift_ground_clean(prev, inst, lo_new, clip, scale, k_old=lo_old) {
     Some(c) => c

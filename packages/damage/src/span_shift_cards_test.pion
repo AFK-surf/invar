@@ -456,3 +456,208 @@ test "scroll shift: a list's header drawing a unit not finite is never moved, it
     }
   }
 }
+
+/// The ground, then a card more than half the window tall, its words, and shorter cards under it, all scrolled by
+/// `off`; `end`: a button drawn faint (a layer of its own) the last of them.
+fn cd_tall(off : Double, end : Bool) -> FixedArray[Float] {
+  let f = cd_tall_open(off)
+  if end {
+    cd_layer(f, sp_h * 0.5 + off, 0.0, fn(f : SpFrame, y : Double) { let _ = f.put(0, 260.0, y, 40.0, 40.0, 0.3, (0.0, 0.0, sp_w, sp_h)) })
+  }
+  f.done()
+}
+
+/// A layer 40 by 40 at `y`, blurred by `sigma`, holding what `inner` puts at `y`.
+fn cd_layer(f : SpFrame, y : Double, sigma : Double, inner : (SpFrame, Double) -> Unit) -> Unit {
+  let win = (0.0, 0.0, sp_w, sp_h)
+  let open = f.put(14, 260.0, y, 40.0, 40.0, 1.0, win)
+  f.set(open, 7, sigma)
+  inner(f, y)
+  let shut = f.put(15, 260.0, y, 40.0, 40.0, 1.0, win)
+  f.set(shut, 7, sigma)
+  // (as the renderer above draws it, half over what is in it)
+  f.set(shut, 11, 0.5)
+}
+
+/// cd_tall's frame, open for more.
+fn cd_tall_open(off : Double) -> SpFrame {
+  let f = SpFrame::new()
+  let win = (0.0, 0.0, sp_w, sp_h)
+  let _ = f.put(0, 0.0, 0.0, sp_w, sp_h, 0.95, win)
+  let card = f.put(0, 4.0, off, sp_w - 8.0, sp_h * 0.62, 0.5, win)
+  // (its corners round: a square one moved is told by its edges alone)
+  f.set(card, 4, 12.0)
+  for i in 0..<6 {
+    let _ = f.put(1, 20.0 + i.to_double() * 16.0, 40.0 + i.to_double() * 24.0 + off, 10.0, 14.0, 0.1 + i.to_double() * 0.05, win)
+  }
+  for i in 0..<3 {
+    let y = sp_h * 0.62 + 12.0 + i.to_double() * 60.0 + off
+    let _ = f.put(0, 16.0, y, 300.0, 48.0, 0.6 + i.to_double() * 0.05, win)
+    let _ = f.put(1, 28.0, y + 12.0, 10.0, 14.0, 0.2 + i.to_double() * 0.05, win)
+  }
+  f
+}
+
+test "span shift cards: what the last layer of the column holds, and what is over it, to the pixel" {
+  let win = (0.0, 0.0, sp_w, sp_h)
+  let box = fn(f : SpFrame, y : Double) { let _ = f.put(0, 262.0, y + 2.0, 30.0, 30.0, 0.3, win) }
+  for scale in [1.0, 2.0, 3.0] {
+    for mode in ["plain", "nested", "blurred", "glass", "still bar over", "still bar in it", "still clip", "recoloured", "gone"] {
+      let fs : Array[FixedArray[Float]] = []
+      for s in 0..<6 {
+        let off = 0.0 - s.to_double() * 8.0
+        let y = sp_h * 0.5 + off
+        let f = cd_tall_open(off)
+        if mode == "nested" {
+          cd_layer(f, y, 0.0, fn(f : SpFrame, y : Double) { cd_layer(f, y, 0.0, box) })
+        } else if mode == "blurred" {
+          cd_layer(f, y, 6.0, box)
+        } else if mode == "glass" {
+          cd_layer(f, y, 0.0, fn(f : SpFrame, y : Double) { cd_glass(f, 262.0, y + 2.0, 30.0, 30.0) })
+        } else if mode == "still bar in it" {
+          cd_layer(f, y, 0.0, fn(f : SpFrame, y : Double) {
+            box(f, y)
+            let _ = f.put(0, 262.0, 300.0, 30.0, 12.0, 0.7, win)
+          })
+        } else if mode == "still clip" {
+          cd_layer(f, y, 0.0, fn(f : SpFrame, y : Double) { let _ = f.put(0, 262.0, y + 2.0, 30.0, 30.0, 0.3, (0.0, 310.0, sp_w, 330.0)) })
+        } else if mode == "recoloured" {
+          cd_layer(f, y, 0.0, fn(f : SpFrame, y : Double) { let _ = f.put(0, 262.0, y + 2.0, 30.0, 30.0, 0.3 + s.to_double() * 0.1, win) })
+        } else if !(mode == "gone" && s % 2 == 1) {
+          cd_layer(f, y, 0.0, box)
+        }
+        if mode == "still bar over" {
+          let _ = f.put(0, 0.0, 300.0, sp_w, 24.0, 0.7, win)
+        }
+        fs.push(f.done())
+      }
+      let n = cd_run(fs, scale, -8.0, "last layer, \{mode}")
+      debug_assert(n == 5, "last layer, \{mode}: each step a shift at \{scale}x: \{n}")
+    }
+  }
+}
+
+test "span shift cards: a blurred last layer whose inside changed is drawn again as far as its blur goes" {
+  let win = (0.0, 0.0, sp_w, sp_h)
+  for scale in [1.0, 2.0, 3.0] {
+    let at = fn(off : Double, tone : Double) -> FixedArray[Float] {
+      let f = cd_tall_open(off)
+      cd_layer(f, sp_h * 0.5 + off, 6.0, fn(f : SpFrame, y : Double) { let _ = f.put(0, 262.0, y + 2.0, 30.0, 30.0, tone, win) })
+      f.done()
+    }
+    let d = Damage::new()
+    let _ = sp_next(d, at(0.0, 0.3), scale)
+    let parts = sp_next(d, at(-8.0, 0.6), scale)
+    let y = sp_h * 0.5 - 8.0
+    debug_assert(d.shift() is Some(_), "a shift at \{scale}x")
+    debug_assert(sp_covers(parts, 242.0, y - 18.0, 318.0, y + 58.0), "its blur drawn again at \{scale}x")
+  }
+}
+
+test "span shift cards: a last layer blurred by more or less as it scrolls is drawn again as far as either blur goes" {
+  // (the renderer of these tests draws no blur: how far the parts reach is asked instead)
+  let win = (0.0, 0.0, sp_w, sp_h)
+  for scale in [1.0, 2.0, 3.0] {
+    for sigmas in [(6.0, 0.0), (0.0, 6.0), (6.0, 2.0), (2.0, 6.0)] {
+      let at = fn(off : Double, sigma : Double) -> FixedArray[Float] {
+        let f = cd_tall_open(off)
+        cd_layer(f, sp_h * 0.5 + off, sigma, fn(f : SpFrame, y : Double) { let _ = f.put(0, 262.0, y + 2.0, 30.0, 30.0, 0.3, win) })
+        f.done()
+      }
+      let d = Damage::new()
+      let _ = sp_next(d, at(0.0, sigmas.0), scale)
+      let parts = sp_next(d, at(-8.0, sigmas.1), scale)
+      // (the old picture is moved to where the layer now is, its fringe with it: both reach round the one place)
+      let r = dmax(sigmas.0, sigmas.1) * 3.0
+      let y = sp_h * 0.5 - 8.0
+      debug_assert(sp_covers(parts, 260.0 - r, y - r, 300.0 + r, y + 40.0 + r), "\{sigmas.0} to \{sigmas.1} at \{scale}x")
+      if d.shift() is None {
+        // (no pixels moved: where it was, too)
+        debug_assert(sp_covers(parts, 260.0 - r, y + 8.0 - r, 300.0 + r, y + 48.0 + r), "where it was, \{sigmas.0} to \{sigmas.1} at \{scale}x")
+      }
+    }
+  }
+}
+
+test "span shift cards: a last layer not ended is never part of a shift" {
+  for scale in [1.0, 2.0, 3.0] {
+    let d = Damage::new()
+    for s in 0..<4 {
+      let off = 0.0 - s.to_double() * 8.0
+      let f = cd_tall_open(off)
+      let _ = f.put(14, 260.0, sp_h * 0.5 + off, 40.0, 40.0, 1.0, (0.0, 0.0, sp_w, sp_h))
+      let _ = f.put(0, 262.0, sp_h * 0.5 + 2.0 + off, 30.0, 30.0, 0.3, (0.0, 0.0, sp_w, sp_h))
+      let _ = sp_next(d, f.done(), scale)
+      debug_assert(d.shift() is None, "none at \{scale}x step \{s}")
+    }
+  }
+}
+
+test "span shift: span_layer_end takes in the layers left open, no more, and none that do not end" {
+  let end = fn(kinds : Array[Int], lo : Int, hi : Int, end : Int) -> Int {
+    let f = SpFrame::new()
+    for k in kinds { let _ = f.put(k, 0.0, 0.0, 10.0, 10.0, 0.5, (0.0, 0.0, sp_w, sp_h)) }
+    span_layer_end(f.done(), lo, hi, end)
+  }
+  debug_assert(end([0, 14, 0, 15, 0], 0, 2, 5) == 4, "to its end, not past it")
+  debug_assert(end([0, 14, 0, 15, 0], 0, 4, 5) == 4, "ended already")
+  debug_assert(end([14, 14, 0, 15, 15, 0], 0, 3, 6) == 5, "nested: the outer's end")
+  debug_assert(end([14, 14, 0, 15, 15, 0], 0, 3, 4) == 3, "the outer's end past the span: as it was")
+  debug_assert(end([14, 0, 14, 15, 15], 0, 2, 5) == 5, "one begun after it is within the outer")
+  debug_assert(end([0, 14, 0, 0], 0, 2, 4) == 2, "never ended: as it was")
+  debug_assert(end([0, 0, 14, 15], 0, 2, 4) == 2, "none begun: the next layer left out")
+}
+
+test "span shift cards: a first card more than half the window is one shift with the rest, to the pixel" {
+  for scale in [1.0, 2.0, 3.0] {
+    let fs : Array[FixedArray[Float]] = []
+    for s in 0..<6 { fs.push(cd_tall(0.0 - s.to_double() * 8.0, false)) }
+    let n = cd_run(fs, scale, -8.0, "a tall first card")
+    debug_assert(n == 5, "each step a shift at \{scale}x: \{n}")
+  }
+}
+
+test "span shift cards: a faint button the last of the column is taken whole, not cut from its layer" {
+  for scale in [1.0, 2.0, 3.0] {
+    let d = Damage::new()
+    let _ = sp_next(d, cd_tall(0.0, true), scale)
+    for s in 1..<6 {
+      let y = sp_h * 0.5 - s.to_double() * 8.0
+      let parts = sp_next(d, cd_tall(0.0 - s.to_double() * 8.0, true), scale)
+      match d.shift() {
+        Some(sh) => debug_assert(sh.dy_px == (-8.0 * scale).to_int(), "moved by \{sh.dy_px} at \{scale}x")
+        None => debug_assert(false, "no shift at \{scale}x step \{s}: \{d.whole_reason()}")
+      }
+      // (drawn again where it is and where its pixels were moved to: the same place)
+      debug_assert(sp_covers(parts, 260.0, y, 300.0, y + 40.0), "the button drawn again at \{scale}x step \{s}")
+      debug_assert(sp_share(parts) < 0.2, "little else: \{sp_share(parts)}")
+    }
+  }
+}
+
+test "span shift cards: a first card more than half the window recoloured, sized or put under another is drawn whole" {
+  for scale in [1.0, 2.0, 3.0] {
+    for how in 0..<3 {
+      let a = cd_tall(0.0, false)
+      let b = cd_tall(0.0, false)
+      if how == 0 {
+        b[64 + 8] = 0.2
+      } else if how == 1 {
+        b[64 + 3] = b[64 + 3] + 30.0
+      } else {
+        // (the card and the last under it change places in the order drawn)
+        let last = b.length() / 64 - 2
+        for j in 0..<64 {
+          let t = b[64 + j]
+          b[64 + j] = b[last * 64 + j]
+          b[last * 64 + j] = t
+        }
+      }
+      let d = Damage::new()
+      let _ = sp_next(d, a, scale)
+      let parts = sp_next(d, b, scale)
+      debug_assert(d.shift() is None, "no shift said of \{how} at \{scale}x")
+      debug_assert(sp_whole(parts), "drawn whole, \{how} at \{scale}x: \{sp_share(parts)}")
+    }
+  }
+}
