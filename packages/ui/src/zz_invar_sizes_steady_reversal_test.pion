@@ -55,3 +55,62 @@ test "sizes_steady: C1 spring reversal suppresses only turnaround stopped-dead f
   let (f_post_bad, _) = sizes_steady_fault(hard_post, period, turned=-1.0e9, reversed=1010.0)
   debug_assert(f_post_bad is Some(_), "post-reversal dead stop (d2 > stop_jerk * d1) must still be caught")
 }
+
+///|
+test "sizes_steady: same-sign C1 spring reversal speed crest allowed while snaps and dips still fail" {
+  let period = 1000.0 / 60.0
+  // 5-sample window from rapid reversed C1 spring taps (reversed inside open interval (s0.1, s3.1)):
+  // normalized 60fps velocities: vb=-6.43, v0=-12.60, v1=-24.80, v2=-17.77 (monotonic, braking after reversal)
+  let crest : Array[(Double, Double, Double)] = [
+    (1064.6666666666665, 1064.6666666666665, 250.304),
+    (1080.6666666666665, 1080.6666666666665, 244.128),
+    (1096.6666666666665, 1096.6666666666665, 232.029),
+    (1112.6666666666665, 1112.6666666666665, 208.219),
+    (1128.6666666666665, 1128.6666666666665, 191.155),
+  ]
+
+  // 5. Same-sign crest without active reversal, with stale reversal, or at endpoints s0.1/s3.1 MUST fail;
+  //    active reversals strictly inside (s0.1, s3.1) (on-frame s2.1 and inter-frame in (s2.1, s3.1)) MUST pass
+  let (f_no_rev, _) = sizes_steady_fault(crest, period, turned=-1.0e9, reversed=-1.0)
+  debug_assert(f_no_rev is Some(_), "same-sign speed crest without reversal must still be caught")
+  let (f_stale_rev, _) = sizes_steady_fault(crest, period, turned=-1.0e9, reversed=1064.0)
+  debug_assert(f_stale_rev is Some(_), "same-sign speed crest with stale reversal before window must still be caught")
+  let (f_at_s0, _) = sizes_steady_fault(crest, period, turned=-1.0e9, reversed=1080.6666666666665)
+  debug_assert(f_at_s0 is Some(_), "reversal exactly at s0.1 must still be caught")
+  let (f_at_s3, _) = sizes_steady_fault(crest, period, turned=-1.0e9, reversed=1128.6666666666665)
+  debug_assert(f_at_s3 is Some(_), "reversal exactly at s3.1 has no causal effect on [s2, s3] and must still be caught")
+  let (f_active_rev, _) = sizes_steady_fault(crest, period, turned=-1.0e9, reversed=1112.6666666666665)
+  debug_assert(f_active_rev is Option::None, "active C1 spring reversal at s2.1 inside (s0, s3) must allow same-sign speed crest")
+  let (f_interframe_rev, _) = sizes_steady_fault(crest, period, turned=-1.0e9, reversed=1120.0)
+  debug_assert(f_interframe_rev is Option::None, "inter-frame C1 spring reversal inside (s2, s3) must allow same-sign speed crest")
+
+  // 6. Isolated braking-side >4x snap during reversal MUST still fail (|v0|=30 >= 0.25*|v1|=22.5, |v2|=10 < 22.5)
+  let snap : Array[(Double, Double, Double)] = [
+    (1050.0, 1050.0, 0.0),
+    (1066.6666666666667, 1066.6666666666667, 30.0),
+    (1083.3333333333333, 1083.3333333333333, 120.0),
+    (1100.0, 1100.0, 130.0),
+  ]
+  let (f_snap, _) = sizes_steady_fault(snap, period, turned=-1.0e9, reversed=1083.3333333333333)
+  debug_assert(f_snap is Some(_), "braking-side >4x snap must still fail even during a C1 spring reversal window")
+
+  // 7. Same-sign mid-flight stall/dip during reversal MUST still fail (|v2| > |v1|)
+  let dip : Array[(Double, Double, Double)] = [
+    (1050.0, 1050.0, 0.0),
+    (1066.6666666666667, 1066.6666666666667, 20.0),
+    (1083.3333333333333, 1083.3333333333333, 22.0),
+    (1100.0, 1100.0, 42.0),
+  ]
+  let (f_dip, _) = sizes_steady_fault(dip, period, turned=-1.0e9, reversed=1083.3333333333333)
+  debug_assert(f_dip is Some(_), "same-sign mid-flight stall/dip must still fail even during a C1 spring reversal window")
+
+  // 8. Acceleration-side >4x snap during reversal MUST still fail (|v0| < 0.25 * |v1|, even when |v2| >= 0.25 * |v1|)
+  let accel_snap : Array[(Double, Double, Double)] = [
+    (1050.0, 1050.0, 0.0),
+    (1066.6666666666667, 1066.6666666666667, 10.0),
+    (1083.3333333333333, 1083.3333333333333, 110.0),
+    (1100.0, 1100.0, 140.0),
+  ]
+  let (f_accel_snap, _) = sizes_steady_fault(accel_snap, period, turned=-1.0e9, reversed=1083.3333333333333)
+  debug_assert(f_accel_snap is Some(_), "acceleration-side >4x snap must still fail even during a C1 spring reversal window")
+}

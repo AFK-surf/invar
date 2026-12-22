@@ -810,6 +810,11 @@ fn sizes_steady_fault(all : Array[(Double, Double, Double)], period : Double, tu
       ((s0.2 - all[0].2) / (s0.1 - all[0].1) * period).abs() < 0.25 * v1.abs()
       let on = v1 * v2 > 0.0 && v2.abs() >= 0.25 * v1.abs() && v2.abs() <= v1.abs()
       let sets_out = on && (v0.abs() < 0.5 || (rest_before && v0 * v1 > 0.0 && v0.abs() < v1.abs()))
+      // (a geometry-driving C1 spring with `marks_turn=true` reversing inside `(s0.1, s3.1)` switches
+      // Newtonian acceleration from accelerating to braking across the reversal, producing a same-sign
+      // speed crest `0.25*|v1| <= |v0| < |v1|` followed by continuous braking `0.25*|v1| <= |v2| <= |v1|`;
+      // sign-flipping jitter, mid-flight dips, and >4x single-frame snaps on either side still fail)
+      let rev_crest = reversed > s0.1 && reversed < s3.1 && on && v0 * v1 > 0.0 && v0.abs() >= 0.25 * v1.abs() && v0.abs() < v1.abs()
       let off_v = (v1 - (v0 + v2) / 2.0).abs()
       let toward_v1 = if v1 > 0.0 { 1.0 } else { -1.0 }
       let sliver_end = px > 0.0 &&
@@ -864,6 +869,7 @@ fn sizes_steady_fault(all : Array[(Double, Double, Double)], period : Double, tu
       let dv12 = if has_sliver { dmax(0.0, (v1 - v2).abs() - (eps1 + eps2)) } else { (v1 - v2).abs() }
       let off_net = if has_sliver { dmax(0.0, off_v - (0.5 * eps0 + eps1 + 0.5 * eps2)) } else { off_v }
       if !sets_out &&
+      !rev_crest &&
       !resting &&
       (v1 - v0) * (v1 - v2) > 0.0 &&
       dv01 > least &&
