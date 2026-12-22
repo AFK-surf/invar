@@ -8464,7 +8464,7 @@ pub fn Tree::fades_smooth_of(self : Tree, id : NodeId) -> Bool {
 /// Tree::pivot_held_side).
 fn Tree::pivot_of(self : Tree, at : Int, w : Double, h : Double) -> (Double, Double) {
   let n = self.nodes[at]
-  guard n.look.pivot_drawn() else { return n.pivot_at(w, h) }
+  guard n.look.pivot_drawn() else { return self.pivot_at_node(at, n, w, h) }
   if n.draw_flag(draw_box_stale) {
     let words = signals::ref_new(0)
     n.set_drawn_box(self.drawn_box_of(at, lines=n.look.pivot() is Pivot::DrawnSide(_), words=words))

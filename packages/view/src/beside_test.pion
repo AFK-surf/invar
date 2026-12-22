@@ -350,3 +350,275 @@ test "beside_place_of snapshots overlay_scale in stay branch when anchor leaves"
     halt::saying("stay branch post-stop beside_place_of drifted: x=" + x1.to_string() + " y=" + y1.to_string() + " s=" + s1.to_string())
   }
 }
+
+///|
+fn assert_near(actual : Double, expected : Double, label : String) -> Unit {
+  if (actual - expected).abs() > 0.001 {
+    halt::saying(label + ": expected " + expected.to_string() + ", got " + actual.to_string())
+  }
+}
+
+///|
+fn beside_pivot_case(
+  side : Side,
+  along : Along,
+  rtl_mode : Int,
+  flip : Bool,
+  ax : Double,
+  ay : Double,
+  aw : Double,
+  ah : Double,
+  ow : Double,
+  oh : Double,
+  scale_val : Double,
+) -> (Double, Double, Double, Double, Double, Double, Option[Side]) {
+  // rtl_mode: 0 = LTR, 1 = root.dir(Rtl), 2 = inherit_context_from(rtl_ctx), 3 = explicit beside(rtl=true),
+  //           4 = root.dir(Rtl) with explicit beside(rtl=false)
+  let mut ov_v : Option[View] = Option::None
+  let t = Tree::new(
+    fn(root) {
+      if rtl_mode == 1 || rtl_mode == 4 {
+        let _ = root.dir(Some(Direction::Rtl))
+      }
+      let rtl_ctx : Option[View] = if rtl_mode == 2 {
+        Some(root.box(fn(ctx) { let _ = ctx.dir(Some(Direction::Rtl)).width(1.0).height(1.0) }))
+      } else {
+        Option::None
+      }
+      let mut anchor_id : Option[NodeId] = Option::None
+      let _ = root.box(fn(a) {
+        anchor_id = Some(a.id())
+        let _ = a.over_xy(ax, ay).width(aw).height(ah)
+      })
+      let rtl_opt : Option[Bool] = if rtl_mode == 3 {
+        Some(true)
+      } else if rtl_mode == 4 {
+        Some(false)
+      } else {
+        Option::None
+      }
+      match anchor_id {
+        Some(aid) => {
+          let _ = root.box(fn(ov) {
+            ov_v = Some(ov)
+            match rtl_ctx {
+              Some(ctx) => { let _ = ov.inherit_context_from(ctx) }
+              Option::None => ()
+            }
+            let _ = ov
+            .over(true)
+            .width(ow)
+            .height(oh)
+            .beside(aid, side=side, along=along, offset=4.0, flip=flip, rtl?=rtl_opt)
+            .scale(scale_val, about=Pivot::FromBeside)
+          })
+        }
+        Option::None => ()
+      }
+    },
+    time=fn() { 0.0 },
+  )
+  t.frame(1200.0, 600.0)
+  let ov = match ov_v { Some(v) => v, Option::None => halt::saying("missing ov") }
+  let (px, py) = t.pivot_of(ov.id().at, ow, oh)
+  let (dx, dy, dw, dh) = match t.drawn_bounds(ov.id()) {
+    Some(b) => b
+    Option::None => halt::saying("missing drawn_bounds")
+  }
+  let went = t.went_over(ov.id())
+  t.dispose()
+  (px, py, dx, dy, dw, dh, went)
+}
+
+///|
+test "beside pivot rtl: 450pt bottom start scale(0.96) mirrors across ltr and all rtl sources" {
+  let ow = 450.0
+  let oh = 120.0
+  let ax = 500.0
+  let ay = 100.0
+  let aw = 40.0
+  let ah = 20.0
+  let s = 0.96
+
+  // LTR: pivot at (0, 0), left edge stays flush with anchor left edge (500.0)
+  let (px0, py0, dx0, dy0, dw0, _, _) = beside_pivot_case(Side::Bottom, Along::Start, 0, true, ax, ay, aw, ah, ow, oh, s)
+  assert_near(px0, 0.0, "ltr pivot x")
+  assert_near(py0, 0.0, "ltr pivot y")
+  assert_near(dx0, ax, "ltr left edge")
+  assert_near(dy0, ay + ah + 4.0, "ltr top edge")
+  assert_near(dw0, ow * s, "ltr scaled width")
+
+  // RTL via root.dir(Rtl), inherit_context_from, and explicit beside(rtl=true):
+  // pivot at (450, 0), right edge stays flush with anchor right edge (540.0); without fix it drifts 18pt to 522.0
+  for mode in [1, 2, 3] {
+    let (px, py, dx, dy, dw, _, _) = beside_pivot_case(Side::Bottom, Along::Start, mode, true, ax, ay, aw, ah, ow, oh, s)
+    assert_near(px, ow, "rtl mode=\{mode} pivot x")
+    assert_near(py, 0.0, "rtl mode=\{mode} pivot y")
+    assert_near(dx + dw, ax + aw, "rtl mode=\{mode} right edge")
+    assert_near(dx, ax + aw - ow * s, "rtl mode=\{mode} left edge")
+    assert_near(dy, ay + ah + 4.0, "rtl mode=\{mode} top edge")
+  }
+
+  // Explicit beside(rtl=false) on RTL root stays unmirrored
+  let (px4, py4, dx4, _, _, _, _) = beside_pivot_case(Side::Bottom, Along::Start, 4, true, ax, ay, aw, ah, ow, oh, s)
+  assert_near(px4, 0.0, "rtl root explicit false pivot x")
+  assert_near(py4, 0.0, "rtl root explicit false pivot y")
+  assert_near(dx4, ax, "rtl root explicit false left edge")
+}
+
+///|
+test "beside pivot rtl: bottom end, top start/end (incl flip), and unmirrored left/right vertical axis" {
+  let ow = 450.0
+  let oh = 120.0
+  let ax = 500.0
+  let aw = 40.0
+  let ah = 20.0
+  let s = 0.96
+
+  // Bottom + End (RTL): pivot (0, 0), left edge flush with anchor left (500.0)
+  let (be_px, be_py, be_dx, be_dy, _, _, _) = beside_pivot_case(Side::Bottom, Along::End, 1, true, ax, 100.0, aw, ah, ow, oh, s)
+  assert_near(be_px, 0.0, "rtl bottom end pivot x")
+  assert_near(be_py, 0.0, "rtl bottom end pivot y")
+  assert_near(be_dx, ax, "rtl bottom end left edge")
+  assert_near(be_dy, 124.0, "rtl bottom end top edge")
+
+  // Bottom + Middle (RTL): pivot (w/2, 0)
+  let (bm_px, bm_py, _, _, _, _, _) = beside_pivot_case(Side::Bottom, Along::Middle, 1, true, ax, 100.0, aw, ah, ow, oh, s)
+  assert_near(bm_px, ow * 0.5, "rtl bottom middle pivot x")
+  assert_near(bm_py, 0.0, "rtl bottom middle pivot y")
+
+  // Top + Start (RTL): pivot (w, h), right edge flush with anchor right, bottom edge flush with ay - 4
+  let (ts_px, ts_py, ts_dx, ts_dy, ts_dw, ts_dh, _) = beside_pivot_case(Side::Top, Along::Start, 1, true, ax, 300.0, aw, ah, ow, oh, s)
+  assert_near(ts_px, ow, "rtl top start pivot x")
+  assert_near(ts_py, oh, "rtl top start pivot y")
+  assert_near(ts_dx + ts_dw, ax + aw, "rtl top start right edge")
+  assert_near(ts_dy + ts_dh, 296.0, "rtl top start bottom edge")
+
+  // Top + End (RTL): pivot (0, h), left edge flush with anchor left, bottom edge flush with ay - 4
+  let (te_px, te_py, te_dx, te_dy, _, te_dh, _) = beside_pivot_case(Side::Top, Along::End, 1, true, ax, 300.0, aw, ah, ow, oh, s)
+  assert_near(te_px, 0.0, "rtl top end pivot x")
+  assert_near(te_py, oh, "rtl top end pivot y")
+  assert_near(te_dx, ax, "rtl top end left edge")
+  assert_near(te_dy + te_dh, 296.0, "rtl top end bottom edge")
+
+  // Bottom flipped to Top (RTL): anchor near viewport bottom (y=560 in 600h)
+  let (fs_px, fs_py, fs_dx, fs_dy, fs_dw, fs_dh, fs_went) = beside_pivot_case(Side::Bottom, Along::Start, 1, true, ax, 560.0, aw, ah, ow, oh, s)
+  debug_assert(fs_went == Some(Side::Top), "flipped start went to Top")
+  assert_near(fs_px, ow, "rtl flipped top start pivot x")
+  assert_near(fs_py, oh, "rtl flipped top start pivot y")
+  assert_near(fs_dx + fs_dw, ax + aw, "rtl flipped top start right edge")
+  assert_near(fs_dy + fs_dh, 556.0, "rtl flipped top start bottom edge")
+
+  let (fe_px, fe_py, fe_dx, fe_dy, _, fe_dh, fe_went) = beside_pivot_case(Side::Bottom, Along::End, 1, true, ax, 560.0, aw, ah, ow, oh, s)
+  debug_assert(fe_went == Some(Side::Top), "flipped end went to Top")
+  assert_near(fe_px, 0.0, "rtl flipped top end pivot x")
+  assert_near(fe_py, oh, "rtl flipped top end pivot y")
+  assert_near(fe_dx, ax, "rtl flipped top end left edge")
+  assert_near(fe_dy + fe_dh, 556.0, "rtl flipped top end bottom edge")
+
+  // Left + Start (RTL): vertical axis NOT mirrored -> pivot (w, 0.0)
+  let (ls_px, ls_py, ls_dx, ls_dy, ls_dw, _, _) = beside_pivot_case(Side::Left, Along::Start, 1, true, ax, 200.0, aw, ah, ow, oh, s)
+  assert_near(ls_px, ow, "rtl left start pivot x")
+  assert_near(ls_py, 0.0, "rtl left start pivot y")
+  assert_near(ls_dx + ls_dw, ax - 4.0, "rtl left start right edge")
+  assert_near(ls_dy, 200.0, "rtl left start top edge")
+
+  // Right + Start (RTL): vertical axis NOT mirrored -> pivot (0.0, 0.0)
+  let (rs_px, rs_py, rs_dx, rs_dy, _, _, _) = beside_pivot_case(Side::Right, Along::Start, 1, true, ax, 200.0, aw, ah, ow, oh, s)
+  assert_near(rs_px, 0.0, "rtl right start pivot x")
+  assert_near(rs_py, 0.0, "rtl right start pivot y")
+  assert_near(rs_dx, ax + aw + 4.0, "rtl right start left edge")
+  assert_near(rs_dy, 200.0, "rtl right start top edge")
+}
+
+///|
+test "beside pivot rtl: dynamic ltr -> rtl -> ltr switch updates pivot and edges with zero signal leak" {
+  let base_nodes = signals::live_node_count()
+  let base_links = signals::live_link_count()
+  let dir_sig : signals::Signal[Option[Direction]] = signals::signal(Some(Direction::Ltr))
+  let scale_sig = signals::signal(0.96)
+  let ow = 450.0
+  let oh = 120.0
+  let ax = 500.0
+  let ay = 100.0
+  let aw = 40.0
+  let ah = 20.0
+  let mut ov_v : Option[View] = Option::None
+  let t = Tree::new(
+    fn(root) {
+      let _ = root.dir(fn() { dir_sig.get() })
+      let mut anchor_id : Option[NodeId] = Option::None
+      let _ = root.box(fn(a) {
+        anchor_id = Some(a.id())
+        let _ = a.over_xy(ax, ay).width(aw).height(ah)
+      })
+      match anchor_id {
+        Some(aid) => {
+          let _ = root.box(fn(ov) {
+            ov_v = Some(ov)
+            let _ = ov
+            .over(true)
+            .width(ow)
+            .height(oh)
+            .beside(aid, side=Side::Bottom, along=Along::Start, offset=4.0)
+            .scale(fn() { scale_sig.get() }, about=Pivot::FromBeside)
+          })
+        }
+        Option::None => ()
+      }
+    },
+    time=fn() { 0.0 },
+  )
+  let ov = match ov_v { Some(v) => v, Option::None => halt::saying("missing ov") }
+
+  // Frame 1: LTR
+  t.frame(1200.0, 600.0, now=0.0)
+  debug_assert(t.dir_rtl_n == 0, "initial ltr dir_rtl_n")
+  let (p1x, p1y) = t.pivot_of(ov.id().at, ow, oh)
+  let n = t.nodes[ov.id().at]
+  assert_near(p1x, 0.0, "step1 ltr pivot_of x")
+  assert_near(p1y, 0.0, "step1 ltr pivot_of y")
+  assert_near(n.lpx(), 0.0, "step1 ltr lpx")
+  let (d1x, _, d1w, _) = match t.drawn_bounds(ov.id()) { Some(b) => b, Option::None => halt::saying("missing bounds 1") }
+  assert_near(d1x, ax, "step1 ltr left edge")
+  assert_near(d1w, ow * 0.96, "step1 ltr width")
+
+  // Frame 2: LTR -> RTL while open and scaled
+  dir_sig.set(Some(Direction::Rtl))
+  t.frame(1200.0, 600.0, now=16.0)
+  debug_assert(t.dir_rtl_n == 1, "step2 rtl dir_rtl_n")
+  let (p2x, p2y) = t.pivot_of(ov.id().at, ow, oh)
+  assert_near(p2x, ow, "step2 rtl pivot_of x")
+  assert_near(p2y, 0.0, "step2 rtl pivot_of y")
+  assert_near(n.lpx(), ow, "step2 rtl lpx")
+  let (d2x, _, d2w, _) = match t.drawn_bounds(ov.id()) { Some(b) => b, Option::None => halt::saying("missing bounds 2") }
+  assert_near(d2x + d2w, ax + aw, "step2 rtl right edge")
+  assert_near(d2x, ax + aw - ow * 0.96, "step2 rtl left edge")
+
+  // Frame 3: scale update in place while RTL keeps pivot mirrored (Tree::place path)
+  scale_sig.set(0.90)
+  t.frame(1200.0, 600.0, now=32.0)
+  assert_near(n.lpx(), ow, "step3 rtl scaled lpx")
+  let (d3x, _, d3w, _) = match t.drawn_bounds(ov.id()) { Some(b) => b, Option::None => halt::saying("missing bounds 3") }
+  assert_near(d3x + d3w, ax + aw, "step3 rtl scaled right edge")
+  assert_near(d3w, ow * 0.90, "step3 rtl scaled width")
+
+  // Frame 4: RTL -> LTR while open and scaled
+  scale_sig.set(0.96)
+  dir_sig.set(Some(Direction::Ltr))
+  t.frame(1200.0, 600.0, now=48.0)
+  debug_assert(t.dir_rtl_n == 0, "step4 ltr dir_rtl_n")
+  let (p4x, p4y) = t.pivot_of(ov.id().at, ow, oh)
+  assert_near(p4x, 0.0, "step4 ltr pivot_of x")
+  assert_near(p4y, 0.0, "step4 ltr pivot_of y")
+  assert_near(n.lpx(), 0.0, "step4 ltr lpx")
+  let (d4x, _, d4w, _) = match t.drawn_bounds(ov.id()) { Some(b) => b, Option::None => halt::saying("missing bounds 4") }
+  assert_near(d4x, ax, "step4 ltr left edge")
+  assert_near(d4w, ow * 0.96, "step4 ltr width")
+
+  t.dispose()
+  debug_assert(
+    signals::live_node_count() == base_nodes && signals::live_link_count() == base_links,
+    "signal leak after dynamic beside pivot rtl switch",
+  )
+}
