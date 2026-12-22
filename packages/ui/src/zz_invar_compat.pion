@@ -1467,6 +1467,7 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     clipboard_id: hostapi::next_clipboard_id(),
     back_on: false,
     wheel_kept: false,
+    menu_kept: false,
     window_shows: 0,
     platform: 0,
     keys: 0,

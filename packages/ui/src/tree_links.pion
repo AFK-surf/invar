@@ -124,7 +124,7 @@ pub fn runs_links(v : view::View, runs : () -> Array[text::Run], tap : (String) 
     v.on_menu(fn(m) {
       match piece_at(m.x, m.y) {
         Some(p) => f(href(p.0), in_window(p, m.x))
-        Option::None => ()
+        Option::None => leave_menu_to_host()
       }
     })
     |> ignore

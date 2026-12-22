@@ -256,6 +256,9 @@ fn OverlayStack::press(self : OverlayStack, count : Int, x : Double, y : Double,
     self.pending_touch = Some((count, top.id))
     return
   }
+  // (said before it is asked whether it may close: one that stays, and asks to discard what was typed, answered this
+  // press all the same, and no menu of the host's comes over that)
+  top.node.window_down_closes()
   if signals::untracked(fn() { (top.before_dismiss)(OverlayDismiss::Outside) }) {
     return
   }

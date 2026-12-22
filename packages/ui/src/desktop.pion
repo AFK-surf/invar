@@ -862,6 +862,8 @@ fn Ctx::secondary_press(self : Ctx, x : Double, y : Double) -> Unit {
     self.holders(k, under)
     under.push(self.hit_ids[k])
     under.reverse()
+    // (what it is on reads it as the next frame is built, Ctx::right_clicked: taken to want it, the host answered now)
+    menu_taken()
   }
   desk.mutable_menus.push((under, x, y))
   // a press all the same for what lies over the page (overlay.pion)

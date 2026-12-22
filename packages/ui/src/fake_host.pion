@@ -1782,6 +1782,11 @@ fn FakeHost::wheel_kept(self : FakeHost, kept : Bool) -> Unit {
 }
 
 ///|
+fn FakeHost::menu_kept(self : FakeHost, kept : Bool) -> Unit {
+  self.menu_kept = kept
+}
+
+///|
 /// Something reading the widgets out (Tester's a11y_on).
 fn FakeHost::a11y_on(self : FakeHost) -> Bool {
   self.a11y
@@ -5328,6 +5333,7 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.close_tab = fn() { self.close_tab() }
   h.back_enabled = fn(a0) { self.back_enabled(a0) }
   h.wheel_kept = fn(a0) { self.wheel_kept(a0) }
+  h.menu_kept = fn(a0) { self.menu_kept(a0) }
   h.a11y_on = fn() { self.a11y_on() }
   h.screen_reader_on = fn() { self.screen_reader }
   h.a11y_tree = fn(a0) { self.a11y_tree(a0) }

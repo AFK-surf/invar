@@ -418,6 +418,7 @@ pub fn HoverCard::card(self : HoverCard, parent : view::View, label : () -> Stri
             return
           }
         }
+        v.window_down_closes()
         self.now_to(false)
       })
     }

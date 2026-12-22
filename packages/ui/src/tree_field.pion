@@ -894,6 +894,8 @@ pub fn field_menu_on(v : view::View, field : Field, enabled? : () -> Bool) -> Un
   v.on_menu(fn(m) {
     if enabled() {
       field.open_menu(m.wx, m.wy)
+    } else {
+      leave_menu_to_host()
     }
   })
   |> ignore
@@ -928,8 +930,13 @@ pub fn on_field_menu(v : view::View, f : (Int, Double, Double, Int) -> Unit) -> 
 
 ///|
 /// Tells the window's field-menu listeners of a right click on field `id` at (`x`, `y`) with actions `can`.
+/// With no listener, and nothing drawn of an old view's that could read it as its next frame is built, no menu comes of
+/// it: the host's then.
 fn notify_field_menu(id : Int, x : Double, y : Double, can : Int) -> Unit {
   if field_menu_asked.is_empty() {
+    if g().hit_ids.is_empty() {
+      leave_menu_to_host()
+    }
     return
   }
   let list = field_menu_asked.copy()
@@ -958,13 +965,19 @@ fn tree_field_right_clicked(id : view::NodeId, x : Double, y : Double) -> Unit {
 pub fn Field::open_menu(self : Field, x : Double, y : Double) -> Unit {
   match self.st.tree_node {
     Some(id) if tree_fields.contains(id) => {
-      guard view_app.v is Some(tree) && tree.can_focus(id) else { return }
+      guard view_app.v is Some(tree) && tree.can_focus(id) else {
+        leave_menu_to_host()
+        return
+      }
       tree_field_right_clicked(id, x, y)
     }
     _ => {
       let id = self.st.built_id
       let c = g()
-      guard id != 0 && collections::opt_map_or(c.editors.get(id), false, fn(e) { physical_equal(e, self.st) }) else { return }
+      guard id != 0 && collections::opt_map_or(c.editors.get(id), false, fn(e) { physical_equal(e, self.st) }) else {
+        leave_menu_to_host()
+        return
+      }
       if c.focus != id {
         c.focus_field(self)
       }

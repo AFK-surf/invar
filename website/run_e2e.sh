@@ -1,7 +1,8 @@
 #!/usr/bin/env sh
 # End-to-end verification of the official website: the Invar app it is (`website/app`, pure Pion to wasm32 + WebGL2),
 # its static bundler (`website/src`), the `website/phone_demo` Apple UI gates, the built page's static checks, the page
-# in a browser, and `lg::Slider`'s finger / mouse input in the Studio.
+# in a browser, `lg::Slider`'s finger / mouse input in the Studio, and whose the right click's menu is (the app's or the
+# browser's: `scripts/web_menu_probe`).
 # Usage: sh website/run_e2e.sh [path/to/pionc]
 # (esbuild minifies the JS runtime where it is found (INVAR_ESBUILD or PATH); without it the page is the same, larger.)
 set -eu
@@ -49,6 +50,7 @@ step "fmt"
 #     on `site_bundler`: `shell_check` (--shell-only positive & negative checks)
 #     on `lg_web`: `app_build` (reuses view+ui+lg wasm32 CAS entries populated by lg_web, avoiding duplicate 4-core builds)
 #                  and `slider_hand` (lg::Slider touch/mouse E2E in Studio, in parallel with `app_build`)
+#     on `app_build`: `menu_probe` (a small app of `ui`'s wasm32 CAS entries), then `menu_host` (the right click's menu)
 #     on `app_build,site_bundler,lg_web`: `bundle_page` (dist bundle + check_page.mjs)
 #     on `bundle_page`: desktop, lifecycle and phone checks (a and b on smaller pools)
 # - Off-critical-path unit tests & static audits (nice -n 5, two at a time on a four-core runner):
@@ -114,6 +116,8 @@ together --pool browser="$browser_slots" --pool background=2 \
     fi
   ' sh "$TMPD" "$ROOT_DIR" :: \
   browser/slider_hand@lg_web node website/e2e/slider_hand.mjs "$TMPD/lg_web" :: \
+  menu_probe@app_build sh -c 'PIONC="$1" python3 scripts/invar web build --pkg scripts/web_menu_probe --out "$2/menu_probe" --json >/dev/null' sh "$PIONC" "$TMPD" :: \
+  browser/menu_host@menu_probe node website/e2e/menu_host.mjs "$TMPD/menu_probe" :: \
   bundle_page@app_build,site_bundler,lg_web sh -c '
     set -eu
     TMPD="$1"; ROOT_DIR="$2"

@@ -1,0 +1,203 @@
+// Whose a menu asked for is, as the host is told (@hostapi.menu_kept, Tester::menu_kept): the app's where something of
+// it takes the right click or the menu key, else the host's own (a browser's).
+
+import "signals"
+import "view"
+
+///|
+/// Two boxes 100x40 one above the other at the window's left: "menu" asks for a menu (counted in `asked`), "plain" asks
+/// for none and can have the focus.
+fn menu_host_tester(asked : signals::Ref[Int], open? : signals::Signal[Bool]) -> Tester {
+  Tester::tree(fn(root : view::View) {
+    root.box(fn(v) {
+      v.size(100.0, 40.0).focusable(true).says(Some(view::said(.Button, label="menu"))).on_menu(fn(_) {
+        asked.v = asked.v + 1
+        match open {
+          Some(o) => o.set(true)
+          Option::None => ()
+        }
+      })
+      |> ignore
+    })
+    |> ignore
+    root.box(fn(v) {
+      v.size(100.0, 40.0).focusable(true).on_press(fn() { }).says(Some(view::said(.Button, label="plain")))
+      |> ignore
+    })
+    |> ignore
+    match open {
+      Some(o) =>
+      root.show(fn() { o.get() }, fn(v) {
+        v.over_at((Some(150.0), Some(0.0), Option::None, Option::None)).size(60.0, 60.0).says(Some(view::said(.Menu, label="open menu"))).on_press(fn() { }).activates_opener()
+        |> ignore
+      })
+      |> ignore
+      Option::None => ()
+    }
+  }, w=240.0, h=200.0)
+}
+
+test "menu_host: a right click is the app's where a node asks for a menu, the host's elsewhere" {
+  let asked = signals::ref_new(0)
+  let t = menu_host_tester(asked)
+  t.draw()
+  t.right_click(50.0, 20.0)
+  debug_assert(asked.v == 1 && t.menu_kept(), "on the node with a menu: the app's")
+  t.right_click(50.0, 60.0)
+  debug_assert(asked.v == 1 && !t.menu_kept(), "on a button with none: the host's")
+  t.right_click(200.0, 180.0)
+  debug_assert(!t.menu_kept(), "on nothing: the host's")
+  t.dispose()
+}
+
+test "menu_host: the menu key and Shift+F10 likewise, by where the focus is" {
+  let asked = signals::ref_new(0)
+  let t = menu_host_tester(asked)
+  t.draw()
+  t.key(key_code_context_menu)
+  debug_assert(asked.v == 0 && !t.menu_kept(), "no focus: the host's")
+  t.key(key_tab)
+  t.key(key_code_context_menu)
+  debug_assert(asked.v == 1 && t.menu_kept(), "the menu key on the node with a menu")
+  t.key(key_tab)
+  t.key(key_code_f10, mods=mod_shift_key)
+  debug_assert(asked.v == 1 && !t.menu_kept(), "Shift+F10 on the button with none")
+  t.dispose()
+}
+
+test "menu_host: with a menu of the app's up, a right click anywhere is the app's" {
+  let open = signals::signal(false)
+  let t = menu_host_tester(signals::ref_new(0), open=open)
+  t.draw()
+  t.right_click(50.0, 20.0)
+  debug_assert(t.menu_kept() && open.get(), "opened")
+  t.right_click(180.0, 30.0)
+  debug_assert(t.menu_kept(), "on the open menu itself")
+  t.right_click(200.0, 180.0)
+  debug_assert(t.menu_kept(), "beside it")
+  open.set(false)
+  t.draw()
+  t.right_click(200.0, 180.0)
+  debug_assert(!t.menu_kept(), "once it is gone: the host's")
+  t.dispose()
+}
+
+test "menu_host: buttons taken whole, and a menu left to the host" {
+  let left = signals::ref_new(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(v) { v.size(100.0, 40.0).on_buttons(fn(_) { }) |> ignore }) |> ignore
+    root.box(fn(v) {
+      v.size(100.0, 40.0).on_menu(fn(_) {
+        left.v = left.v + 1
+        leave_menu_to_host()
+      })
+      |> ignore
+    })
+    |> ignore
+  }, w=240.0, h=200.0)
+  t.draw()
+  t.right_click(50.0, 20.0)
+  debug_assert(t.menu_kept(), "a node that takes the secondary button whole")
+  t.right_click(50.0, 60.0)
+  debug_assert(left.v == 1 && !t.menu_kept(), "a node with no menu to show there")
+  t.dispose()
+}
+
+test "menu_host: a field's right click is the app's where it shows the field's menu, else the host's" {
+  for heard in [false, true] {
+    let menus = signals::ref_new(0)
+    let ed = Field::new(text="words")
+    let t = Tester::tree(fn(root : view::View) {
+      let _ = field(root, ed).width(160.0).height(32.0)
+      if heard {
+        on_field_menu(root, fn(_, _, _, _) { menus.v = menus.v + 1 })
+      }
+    }, w=240.0, h=200.0)
+    t.draw()
+    t.right_click(20.0, 16.0)
+    debug_assert(t.menu_kept() == heard, "a right click on it (heard: \{heard})")
+    t.key(key_code_context_menu)
+    debug_assert(t.menu_kept() == heard, "the menu key in it (heard: \{heard})")
+    debug_assert(menus.v == (if heard { 2 } else { 0 }), "menus told: \{menus.v}")
+    t.dispose()
+  }
+}
+
+test "menu_host: a menu up with no opener found is a menu up; one taken back or gone is not" {
+  let on = signals::signal(false)
+  let shown = signals::signal(true)
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(fn() { shown.get() }, fn(v) {
+      v.over_at((Some(150.0), Some(0.0), Option::None, Option::None)).size(60.0, 60.0).says(Some(view::said(.Menu, label="open menu"))).activates_opener(active=fn() { on.get() })
+      |> ignore
+    })
+    |> ignore
+  }, w=240.0, h=200.0)
+  for step in [(true, true), (false, true), (true, true), (true, false)] {
+    let (up, there) = step
+    on.set(up)
+    shown.set(there)
+    t.draw()
+    t.right_click(180.0, 30.0)
+    debug_assert(t.menu_kept() == (up && there), "up \{up}, there \{there}")
+  }
+  t.dispose()
+}
+
+test "menu_host: a right click that closed a layer is the app's, the next one not" {
+  let open = signals::signal(true)
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(fn() { open.get() }, fn(v) {
+      v.over_at((Some(150.0), Some(0.0), Option::None, Option::None)).size(60.0, 60.0)
+      v.reacts(fn() { v.window_downs() }, at_start=false, fn(_) {
+        v.window_down_closes()
+        open.set(false)
+      })
+      |> ignore
+    })
+    |> ignore
+  }, w=240.0, h=200.0)
+  t.draw()
+  t.right_click(20.0, 150.0)
+  debug_assert(t.menu_kept() && !open.get(), "closed by it: the app's")
+  t.key(key_code_context_menu)
+  debug_assert(!t.menu_kept(), "the menu key after it closed nothing")
+  t.right_click(20.0, 150.0)
+  debug_assert(!t.menu_kept(), "nothing left to close: the host's")
+  t.dispose()
+}
+
+test "menu_host: a field's ground leaves the menu to the host while it, or its field, is off" {
+  let ed = Field::new(text="words")
+  let on = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) {
+    on_field_menu(root, fn(_, _, _, _) { })
+    let _ = field(root, ed).width(160.0).height(32.0)
+    root.box(fn(v) {
+      v.size(160.0, 40.0)
+      field_menu_on(v, ed, enabled=fn() { on.get() })
+    })
+    |> ignore
+  }, w=240.0, h=200.0)
+  t.draw()
+  t.right_click(20.0, 50.0)
+  debug_assert(!t.menu_kept(), "off: the host's")
+  on.set(true)
+  t.right_click(20.0, 50.0)
+  debug_assert(t.menu_kept(), "on: the field's menu")
+  t.dispose()
+}
+
+test "menu_host: asked again while the app is still being asked, each has its own answer" {
+  let asked = signals::ref_new(0)
+  let t = menu_host_tester(asked)
+  let inner = signals::ref_new(true)
+  menu_asked_of_app(fn() {
+    menu_taken()
+    menu_asked_of_app(fn() { leave_menu_to_host() })
+    inner.v = t.menu_kept()
+  })
+  debug_assert(!inner.v, "the inner one: the host's")
+  debug_assert(t.menu_kept(), "the outer one, taken before it: the app's still")
+  t.dispose()
+}

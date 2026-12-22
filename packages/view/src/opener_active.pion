@@ -111,6 +111,12 @@ fn Tree::implicit_opener(self : Tree, layer : NodeId) -> (Option[NodeId], Int) {
   (Option::None, 0)
 }
 
+/// Whether a layer that activates an opener (View::activates_opener: a menu, a popover) is up in this tree, its opener
+/// found and living or not.
+pub fn Tree::opened_layer_up(self : Tree) -> Bool {
+  self.layers_up > 0
+}
+
 /// Keep the target, nearest declared opener, or node acted on active while this layer is present.
 /// A late-mounted trigger can supply target_by, followed while this layer lives. A fixed target wins.
 /// Leaving releases immediately. A reversal restores the reference while the layer is enabled.
@@ -125,6 +131,17 @@ pub fn View::activates_opener(self : View, active? : () -> Bool, target? : NodeI
       held.v = Option::None
       tree.change_opener(id, -1)
     }
+  }
+  let counted = signals::ref_new(false)
+  let up = fn(on : Bool) {
+    if counted.v != on {
+      counted.v = on
+      tree.layers_up = if on { tree.layers_up + 1 } else if tree.layers_up > 0 { tree.layers_up - 1 } else { 0 }
+    }
+  }
+  let gone = fn() {
+    up(false)
+    release()
   }
   let resolve = fn() -> Option[NodeId] {
     if target is Some(id) {
@@ -161,12 +178,13 @@ pub fn View::activates_opener(self : View, active? : () -> Bool, target? : NodeI
   let enabled = active.unwrap_or(fn() { true })
   let refresh = fn() {
     if !self.leaving_now() && signals::untracked(enabled) {
+      up(true)
       acquire()
     } else {
-      release()
+      gone()
     }
   }
-  self.on_leaving(release).on_back(refresh).owns(release)
+  self.on_leaving(gone).on_back(refresh).owns(gone)
   if target is None && target_by is Some(read_target) {
     self.reacts(read_target, at_start=false, fn(_) {
       signals::batch(fn() {
@@ -178,12 +196,13 @@ pub fn View::activates_opener(self : View, active? : () -> Bool, target? : NodeI
   if active is Some(read) {
     self.reacts(read, at_start=false, fn(on) {
       if on {
+        up(!self.leaving_now())
         acquire()
       } else {
         if !self.leaving_now() {
           fallback.v = Option::None
         }
-        release()
+        gone()
       }
     })
   }

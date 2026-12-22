@@ -229,7 +229,8 @@ assert.ok(H && typeof H.run === "function" && typeof H.setIme === "function" && 
 
 const told = [];
 const keys = [];
-H.run("ime test", noop, noop, noop, (code, mods) => keys.push([code, mods]), (kind, text, a, b) => told.push([kind, text, a, b]));
+const pointers = [];
+H.run("ime test", noop, (kind, x, y, button) => { pointers.push([kind, button]); H.onAsk?.(kind, button); }, noop, (code, mods) => { keys.push([code, mods]); H.onAskKey?.(code, mods); }, (kind, text, a, b) => told.push([kind, text, a, b]));
 
 const pw = doc.body.children.find((el) => el.tagName === "INPUT");
 assert.ok(pw, "a password input set up beside the textarea");
@@ -679,6 +680,18 @@ assert.equal(ev.defaultPrevented, false, "window Cmd+Shift+R does not preventDef
   }
 }
 
+// An event at `el` as the page's listeners get it: the window's capturing ones, the element's, the window's own.
+function bubble(type, el, init = {}) {
+  const ev = new FakeEvent(type, { target: el, ...init });
+  const at = (t, capture) => [...(t.listeners.get(type) || [])]
+    .filter((_, i) => { const o = t.listenerOpts.get(type)[i]; return !!(o === true || o?.capture) === capture; })
+    .forEach((f) => f(ev));
+  at(win, true);
+  if (el !== win) { at(el, true); at(el, false); }
+  at(win, false);
+  return ev;
+}
+
 // 11. ContextMenu (54) and Shift+F10 (51, mods=1) dispatch in both window and IME field,
 //     while plain F10 stays with the browser outside key-catcher mode and IME contextmenu is prevented.
 {
@@ -692,7 +705,7 @@ assert.equal(ev.defaultPrevented, false, "window Cmd+Shift+R does not preventDef
   assert.equal(eCtx.defaultPrevented, true, "window ContextMenu keydown defaultPrevented");
   let eCtxUp = win.dispatch("keyup", { key: "ContextMenu", code: "ContextMenu" });
   assert.equal(eCtxUp.defaultPrevented, true, "window ContextMenu keyup defaultPrevented (Win Chromium)");
-  let eBodyCtx = win.dispatch("contextmenu", { target: doc.body });
+  let eBodyCtx = bubble("contextmenu", doc.body);
   assert.equal(eBodyCtx.defaultPrevented, true, "window contextmenu on body suppressed");
   let eExtInputCtx = win.dispatch("contextmenu", { target: { tagName: "INPUT" } });
   assert.equal(eExtInputCtx.defaultPrevented, false, "external DOM INPUT keeps native contextmenu");
@@ -712,7 +725,7 @@ assert.equal(ev.defaultPrevented, false, "window Cmd+Shift+R does not preventDef
   let eImeF10 = ta.dispatch("keydown", { key: "F10", code: "F10" });
   assert.equal(eImeF10.defaultPrevented, false, "IME plain F10 stays with browser when not catching");
   assert.deepEqual(keys, [[54, 0], [51, 1]], `IME context-menu keys: ${JSON.stringify(keys)}`);
-  let eNativeCtx = ta.dispatch("contextmenu", {});
+  let eNativeCtx = bubble("contextmenu", ta);
   assert.equal(eNativeCtx.defaultPrevented, true, "IME textarea suppresses native browser contextmenu");
 
   // Key catcher mode: both ContextMenu and plain F10 reach catcher.
@@ -725,6 +738,148 @@ assert.equal(ev.defaultPrevented, false, "window Cmd+Shift+R does not preventDef
   assert.deepEqual(keys, [[54, 0], [51, 0]], `catcher keys: ${JSON.stringify(keys)}`);
   H.keyCatch(false);
   H.setIme(false, 0, 0, 0, 0, "", 0, 0);
+}
+
+// 11b. The browser's own menu is let through where the app took nothing of the press or key asking for it
+//      (H.menuKept, the answer it gives while it is handed them), and what is held is let go of with it.
+{
+  let kept = false;
+  const answer = () => { H.menuKept = kept; };
+  H.onAsk = (kind, button) => { if (kind === 0 && button === 2) answer(); };
+  H.onAskKey = (code) => { if (code === 54 || code === 51) answer(); };
+  const mouse = (type, button, more = {}) => bubble(type, canvas, { pointerId: 1, pointerType: "mouse", button, clientX: 5, clientY: 5, ...more });
+  const menu = (el = canvas, more = {}) => bubble("contextmenu", el, { clientX: 5, clientY: 5, ...more }).defaultPrevented;
+  const released = [];
+  canvas.releasePointerCapture = (id) => released.push(id);
+  const start = (k) => { kept = k; pointers.length = 0; keys.length = 0; released.length = 0; };
+
+  for (const k of [false, true]) {
+    // macOS and Linux: the menu at once, the button still down; its going up may never come, or come late
+    start(k);
+    mouse("pointerdown", 2);
+    assert.equal(menu(), k, `menu on the press, kept ${k}`);
+    if (k) {
+      mouse("pointerup", 2);
+      assert.deepEqual(pointers, [[0, 2], [2, 2]], "the app's menu: the press goes on");
+    } else {
+      assert.deepEqual(pointers, [[0, 2], [3, 0]], "the browser's menu: the press called off");
+      assert.deepEqual(released, [1], "and its capture let go of");
+      mouse("pointerup", 2);
+      assert.equal(pointers.length, 2, "its going up later is told no more");
+    }
+    // Windows: the menu once the button is up
+    start(k);
+    mouse("pointerdown", 2);
+    mouse("pointerup", 2);
+    assert.equal(menu(), k, `menu on the let-go, kept ${k}`);
+    assert.deepEqual(pointers, [[0, 2], [2, 2]], "nothing left held, nothing called off");
+    // macOS's Control-click: the secondary button's, down and up, Control let go of first or not
+    start(k);
+    mouse("pointerdown", 0, { ctrlKey: true });
+    mouse("pointerup", 0);
+    assert.deepEqual(pointers, [[0, 2], [2, 2]], "Control-click is the secondary button");
+    assert.equal(menu(), k, `Control-click's menu, kept ${k}`);
+    // the keyboard's: the key, then the menu on what has the browser's focus
+    for (const key of [{ key: "ContextMenu", code: "ContextMenu" }, { key: "F10", code: "F10", shiftKey: true }]) {
+      start(k);
+      assert.equal(bubble("keydown", doc.body, key).defaultPrevented, k, `${key.key} kept ${k}`);
+      if (key.key === "ContextMenu") assert.equal(bubble("keyup", doc.body, key).defaultPrevented, k, `its keyup kept ${k}`);
+      assert.equal(menu(doc.body), k, `${key.key}'s menu, kept ${k}`);
+    }
+  }
+
+  // elsewhere than macOS, Control with the primary button is a primary press
+  const platform = win.navigator.platform;
+  win.navigator.platform = "Win32";
+  start(false);
+  mouse("pointerdown", 0, { ctrlKey: true });
+  mouse("pointerup", 0, { ctrlKey: true });
+  assert.deepEqual(pointers, [[0, 0], [2, 0]], "Control-click on Windows is a primary press");
+  win.navigator.platform = platform;
+
+  // a finger held, on the press or on the let-go (Windows): never the browser's
+  start(false);
+  bubble("pointerdown", canvas, { pointerId: 7, pointerType: "touch", button: 0, clientX: 5, clientY: 5 });
+  assert.equal(menu(canvas, { pointerType: "touch" }), true, "a finger held: kept away");
+  bubble("pointerup", canvas, { pointerId: 7, pointerType: "touch", button: 0, clientX: 5, clientY: 5 });
+
+  // the secondary button with the primary held comes as no press of its own: the drag goes on, no menu over it
+  start(false);
+  mouse("pointerdown", 0);
+  for (const again of ["once", "twice"]) assert.equal(menu(), true, `with the primary button held: kept away ${again}`);
+  mouse("pointerup", 0);
+  assert.deepEqual(pointers, [[0, 0], [2, 0]], "the primary press goes on");
+
+  // the menu key pressed in a drag, the app taking nothing of it: kept away, the drag goes on
+  for (const key of [{ key: "ContextMenu", code: "ContextMenu" }, { key: "F10", code: "F10", shiftKey: true }]) {
+    start(false);
+    mouse("pointerdown", 0);
+    bubble("keydown", doc.body, key);
+    assert.equal(menu(doc.body), true, `${key.key} with the primary button held: kept away`);
+    bubble("keyup", doc.body, key);
+    assert.equal(menu(doc.body), true, `${key.key} with the primary button held, its keyup's: kept away`);
+    mouse("pointerup", 0);
+    assert.deepEqual(pointers, [[0, 0], [2, 0]], `${key.key} in a drag: the drag goes on to its let-go`);
+    assert.deepEqual(released, [], "its capture kept");
+  }
+
+  // a right click of the mouse with a finger held, at the press or at the let-go: kept away, the finger goes on
+  for (const late of [false, true]) {
+    const finger = (type) => bubble(type, canvas, { pointerId: 7, pointerType: "touch", button: 0, clientX: 5, clientY: 5 });
+    start(false);
+    finger("pointerdown");
+    mouse("pointerdown", 2);
+    if (late) mouse("pointerup", 2);
+    assert.equal(menu(), true, "a right click with a finger held: kept away");
+    if (!late) mouse("pointerup", 2);
+    finger("pointerup");
+    assert.deepEqual(pointers.map((p) => p[0]), [10, 0, 2, 12], "both go on to their let-go");
+    assert.deepEqual(released, [], "neither capture let go of");
+  }
+
+  // a finger called off before its menu comes: kept away still
+  start(false);
+  bubble("pointerdown", canvas, { pointerId: 7, pointerType: "touch", button: 0, clientX: 5, clientY: 5 });
+  bubble("pointercancel", canvas, { pointerId: 7, pointerType: "touch", button: 0, clientX: 5, clientY: 5 });
+  assert.equal(menu(), true, "a finger called off, then its menu: kept away");
+
+  // an answer no menu came of is not kept past the window's losing the focus
+  start(true);
+  mouse("pointerdown", 2);
+  mouse("pointerup", 2);
+  win.dispatch("blur", {});
+  assert.equal(menu(doc.createElement("div")), false, "after the window lost the focus: the browser's");
+
+  // a press on the page's own elements, after one the app took: the browser's
+  start(true);
+  mouse("pointerdown", 2);
+  mouse("pointerup", 2);
+  menu();
+  const aside = doc.createElement("div");
+  bubble("pointerdown", aside, { pointerId: 1, pointerType: "mouse", button: 2 });
+  assert.equal(menu(aside), false, "elsewhere in the page: the browser's");
+
+  // macOS' Shift+F10 is followed by no `contextmenu`: its answer is not kept for a later one's
+  const timers = [], was = win.setTimeout;
+  win.setTimeout = (f) => timers.push(f);
+  for (const k of [false, true]) {
+    start(k);
+    bubble("keydown", doc.body, { key: "F10", code: "F10", shiftKey: true });
+    bubble("keyup", doc.body, { key: "F10", code: "F10", shiftKey: true });
+    for (const f of timers.splice(0)) f();
+    assert.equal(menu(aside), false, "elsewhere in the page, after the key: the browser's");
+    assert.equal(menu({ closest: (q) => q === "#a11y", tagName: "BUTTON", listeners: new Map(), listenerOpts: new Map() }), true,
+      "asked by a screen reader of the widgets read out: kept away");
+  }
+  win.setTimeout = was;
+
+  // an app that does not say (built before it could): kept away, as ever
+  H.onAsk = H.onAskKey = undefined;
+  start(false);
+  mouse("pointerdown", 2);
+  assert.equal(menu(), true, "an app that gives no answer keeps it");
+  mouse("pointerup", 2);
+  delete canvas.releasePointerCapture;
 }
 
 // 12. Key-catcher real keyup pairing vs synthetic non-hardware key taps (soft keyboard '\n', file paste):
