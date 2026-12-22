@@ -512,6 +512,17 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
 
   (
     set -euo pipefail
+    build_one apple_color_gamut_test "$OUT_DIR/apple_color_gamut_test" \
+      cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_color_gamut_test.m \
+      -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO \
+      -framework AVFoundation -framework CoreMedia -framework CoreVideo -lz \
+      -o "$OUT_DIR/apple_color_gamut_test"
+    run_t "$OUT_DIR/apple_color_gamut_test"
+  ) > "$TEST_LOG_DIR/apple-color-gamut.log" 2>&1 &
+  PID_APPLE_GAMUT=$!
+
+  (
+    set -euo pipefail
     build_one apple_image_test "$OUT_DIR/apple_image_test" \
       cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_image_test.m \
       -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO \
@@ -899,6 +910,7 @@ PY
   wait "$PID_APPLE_IMAGE" || AN_FAIL=1
   wait "$PID_SPIN" || AN_FAIL=1
   wait "$PID_OFFSCREEN_LAYER_PIPE" || AN_FAIL=1
+  wait "$PID_APPLE_GAMUT" || AN_FAIL=1
   wait "$PID_VEIL" || AN_FAIL=1
   wait "$PID_BATCH" || AN_FAIL=1
   wait "$PID_VIEWS" || AN_FAIL=1
@@ -923,7 +935,7 @@ PY
   cat "$SLOT_DIR/gpu3d-exec.log" >> "$TEST_LOG_DIR/raw-premul.log"
   cat "$IOS_ARCHIVE_LOG"
   cat "$TEST_LOG_DIR/grab-nav.log" "$TEST_LOG_DIR/text.log" "$TEST_LOG_DIR/apple-idle.log" "$TEST_LOG_DIR/raw-premul.log" "$TEST_LOG_DIR/ios-ime.log" \
-    "$TEST_LOG_DIR/apple-render-sleep.log" "$TEST_LOG_DIR/apple-render-atlas.log" "$TEST_LOG_DIR/apple-image.log" "$TEST_LOG_DIR/apple-spin.log" "$TEST_LOG_DIR/apple-offscreen-layer-pipelines.log" "$TEST_LOG_DIR/apple-render-veil.log" "$TEST_LOG_DIR/apple-render-batch.log" \
+    "$TEST_LOG_DIR/apple-render-sleep.log" "$TEST_LOG_DIR/apple-render-atlas.log" "$TEST_LOG_DIR/apple-image.log" "$TEST_LOG_DIR/apple-spin.log" "$TEST_LOG_DIR/apple-offscreen-layer-pipelines.log" "$TEST_LOG_DIR/apple-color-gamut.log" "$TEST_LOG_DIR/apple-render-veil.log" "$TEST_LOG_DIR/apple-render-batch.log" \
     "$TEST_LOG_DIR/apple-views.log" "$TEST_LOG_DIR/apple-stream-ack.log" "$TEST_LOG_DIR/app-calls-post-utf8.log" \
     "$TEST_LOG_DIR/bands.log" "$TEST_LOG_DIR/embed-receipt.log" "$TEST_LOG_DIR/embed-flags.log" "$TEST_LOG_DIR/mac-updater.log" "$TEST_LOG_DIR/update-delta.log" "$TEST_LOG_DIR/mac-tray-panel.log" "$TEST_LOG_DIR/mac-before-quit.log" "$TEST_LOG_DIR/mac-link-watchdog.log" "$TEST_LOG_DIR/mac-backdrop-warp.log" "$TEST_LOG_DIR/apple-share-pick.log" "$TEST_LOG_DIR/apple-midi.log" "$TEST_LOG_DIR/mac-syntax.log"
   BUILD_LOGS=("$TEST_LOG_DIR"/*.log)

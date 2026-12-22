@@ -359,6 +359,14 @@ int32_t mb_host_hover_kinds(void) { return -1; }
 void mb_host_set_win_text_tuning(int32_t on) { (void)on; }
 #endif
 
+// Display P3 color gamut opt-in (apple_render.m, hostapi::set_color_gamut / surface_gamut):
+// non-Apple native hosts currently remain sRGB.
+#if !defined(__APPLE__)
+int32_t mb_host_set_color_gamut(int32_t code) { return code == 0 ? 1 : 0; }
+int32_t mb_host_surface_gamut(void) { return 0; }
+void mb_render_set_offscreen_gamut(int32_t mode) { (void)mode; }
+#endif
+
 extern void mb_host_text_menu_own(moonbit_string_t words);
 extern void mb_host_selected_text(moonbit_string_t text);
 extern void mb_host_set_ime(int32_t active, double x, double y, double w, double h,

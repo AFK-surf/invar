@@ -201,7 +201,7 @@ static void turns_on_screen(id<MTLDevice> d, int flipped, const float *inst, int
   CHECK(set != nil);
   // its picture at (30, 20), 20 by 20, its pivot (40, 30), a period of 800 ms, clockwise
   const double geo[12] = {30, 20, 20, 20, 40, 30, 0, 0, 100, 100, 800, 2};
-  CHECK(mb_spin_put(set, 1, hash, geo, 1, inst, 1, NULL) == 1);
+  CHECK(mb_spin_put(set, 1, hash, geo, 1, inst, 1, NULL, 0) == 1);
   CHECK(mb_spin_npics > 0 && mb_spin_pics[0].hash == hash);
   CABasicAnimation *a = (CABasicAnimation *)[set.marks[@1].turn animationForKey:MB_SPIN_ANIM_KEY];
   double t0 = a.beginTime;
@@ -219,13 +219,13 @@ static void turns_on_screen(id<MTLDevice> d, int flipped, const float *inst, int
   CHECK(red_at(px, 40, 38));
   // counter-clockwise: a quarter on, the left middle
   const double geo2[12] = {30, 20, 20, 20, 40, 30, 0, 0, 100, 100, 800, 2};
-  CHECK(mb_spin_put(set, 1, hash, geo2, 0, inst, 1, NULL) == 1);
+  CHECK(mb_spin_put(set, 1, hash, geo2, 0, inst, 1, NULL, 0) == 1);
   a = (CABasicAnimation *)[set.marks[@1].turn animationForKey:MB_SPIN_ANIM_KEY];
   ca_draw(d, top, a.beginTime + 0.2, px);
   CHECK(red_at(px, 32, 30));
   // cut to its clip (none of it shown past y 24)
   const double cut[12] = {30, 20, 20, 20, 40, 30, 0, 0, 100, 24, 800, 2};
-  CHECK(mb_spin_put(set, 1, hash, cut, 0, inst, 1, NULL) == 1);
+  CHECK(mb_spin_put(set, 1, hash, cut, 0, inst, 1, NULL, 0) == 1);
   a = (CABasicAnimation *)[set.marks[@1].turn animationForKey:MB_SPIN_ANIM_KEY];
   ca_draw(d, top, a.beginTime + 0.0001, px);
   CHECK(red_at(px, 40, 22));
@@ -250,7 +250,7 @@ static void layer_order(const float *inst) {
   double start[6];
   mb_spin_begin(set);
   for (int i = 0; i < 6; i++) {
-    CHECK(mb_spin_put(set, i, 12345, geo, 1, inst, 1, NULL));
+    CHECK(mb_spin_put(set, i, 12345, geo, 1, inst, 1, NULL, 0));
     MBSpinMark *mark = set.marks[@(i)];
     [clips addObject:mark.clip];
     animations[i] = [mark.turn animationForKey:MB_SPIN_ANIM_KEY];
@@ -262,7 +262,7 @@ static void layer_order(const float *inst) {
   for (int frame = 0; frame < 12; frame++) {
     mb_spin_begin(set);
     for (int i = 0; i < 6; i++) {
-      CHECK(mb_spin_put(set, i, 12345, geo, 1, inst, 1, NULL));
+      CHECK(mb_spin_put(set, i, 12345, geo, 1, inst, 1, NULL, 0));
       CAAnimation *a = [set.marks[@(i)].turn animationForKey:MB_SPIN_ANIM_KEY];
       CHECK(a == animations[i] && a.beginTime == start[i]);
     }
@@ -274,7 +274,7 @@ static void layer_order(const float *inst) {
   // The front of the declaration list disappears. Only its own clip is detached.
   reset_counts();
   mb_spin_begin(set);
-  for (int i = 1; i < 6; i++) CHECK(mb_spin_put(set, i, 12345, geo, 1, inst, 1, NULL));
+  for (int i = 1; i < 6; i++) CHECK(mb_spin_put(set, i, 12345, geo, 1, inst, 1, NULL, 0));
   mb_spin_end(set);
   CHECK(!clips[0].superlayer && !set.marks[@0]);
   CHECK([set.root.sublayers isEqualToArray:[clips subarrayWithRange:NSMakeRange(1, 5)]]);
@@ -282,10 +282,10 @@ static void layer_order(const float *inst) {
 
   // A second declaration moves key 1 behind the rest in declaration order and changes its pivot.
   mb_spin_begin(set);
-  for (int i = 1; i < 6; i++) CHECK(mb_spin_put(set, i, 12345, geo, 1, inst, 1, NULL));
+  for (int i = 1; i < 6; i++) CHECK(mb_spin_put(set, i, 12345, geo, 1, inst, 1, NULL, 0));
   reset_counts();
   geo[4] += 0.25;
-  CHECK(mb_spin_put(set, 1, 12345, geo, 1, inst, 1, NULL));
+  CHECK(mb_spin_put(set, 1, 12345, geo, 1, inst, 1, NULL, 0));
   CHECK(set.marks[@1].turn.position.x == geo[4] && set.marks[@1].turn.anchorPoint.x == geo[4] / geo[2]);
   CHECK([set.marks[@1].turn animationForKey:MB_SPIN_ANIM_KEY] == animations[1]);
   CHECK(transactions == 1 && added == 0 && inserted == 0 && removed == 0);
@@ -295,19 +295,19 @@ static void layer_order(const float *inst) {
 
   // Two surviving marks swap while a newly declared clip goes between them.
   mb_spin_begin(set);
-  for (NSNumber *key in @[@1, @6, @2]) CHECK(mb_spin_put(set, key.intValue, 12345, geo, 1, inst, 1, NULL));
+  for (NSNumber *key in @[@1, @6, @2]) CHECK(mb_spin_put(set, key.intValue, 12345, geo, 1, inst, 1, NULL, 0));
   mb_spin_end(set);
   CHECK(([set.root.sublayers isEqualToArray:@[clips[1], set.marks[@6].clip, clips[2]]]));
   mb_spin_begin(set);
-  CHECK(mb_spin_put(set, 2, 12345, geo, 1, inst, 1, NULL));
-  CHECK(mb_spin_put(set, 1, 12345, geo, 1, inst, 1, NULL));
+  CHECK(mb_spin_put(set, 2, 12345, geo, 1, inst, 1, NULL, 0));
+  CHECK(mb_spin_put(set, 1, 12345, geo, 1, inst, 1, NULL, 0));
   mb_spin_end(set);
   CHECK(([set.root.sublayers isEqualToArray:@[clips[2], clips[1]]]));
 
   reset_counts();
   mb_spin_begin(set);
-  CHECK(mb_spin_put(set, 1, 12345, geo, 1, inst, 1, NULL));
-  CHECK(mb_spin_put(set, 2, 12345, geo, 1, inst, 1, NULL));
+  CHECK(mb_spin_put(set, 1, 12345, geo, 1, inst, 1, NULL, 0));
+  CHECK(mb_spin_put(set, 2, 12345, geo, 1, inst, 1, NULL, 0));
   CHECK(transactions == 0 && added == 0 && inserted == 0 && removed == 0);
   mb_spin_end(set);
   CHECK(([set.root.sublayers isEqualToArray:@[clips[1], clips[2]]]));
@@ -315,10 +315,10 @@ static void layer_order(const float *inst) {
 
   // A later declaration cannot be drawn. Its earlier handoff is revoked immediately.
   mb_spin_begin(set);
-  CHECK(mb_spin_put(set, 2, 12345, geo, 1, inst, 1, NULL));
+  CHECK(mb_spin_put(set, 2, 12345, geo, 1, inst, 1, NULL, 0));
   geo[2] = MB_SPIN_MOST_PX;
   reset_counts();
-  CHECK(!mb_spin_put(set, 2, 12345, geo, 1, inst, 1, NULL));
+  CHECK(!mb_spin_put(set, 2, 12345, geo, 1, inst, 1, NULL, 0));
   CHECK(!clips[2].superlayer && !set.marks[@2] && set.order.count == 0);
   CHECK(removed == 1 && !removedWithActions && transactions == 1);
   mb_spin_end(set);
@@ -351,7 +351,7 @@ static void handoff(SpinMetalLayer *host, const float *inst) {
       if (step == 4) {
         CHECK(!mb_spin_fallback(set, @1));
       } else if (step < 6) {
-        CHECK(mb_spin_put(set, 1, step < 3 ? 71 : 72, geo, 1, inst, 1, NULL));
+        CHECK(mb_spin_put(set, 1, step < 3 ? 71 : 72, geo, 1, inst, 1, NULL, 0));
       }
       mb_spin_end(set);
       // Mount, steady, move, replace image, fall back, mount, omit, steady.
@@ -454,7 +454,7 @@ int main(void) {
     int drawn0 = mb_spin_drawn, found0 = mb_spin_found;
     for (int k = 0; k < 20; k++) {
       const double geo[12] = {10, 10 + 30 * k, 20, 20, 20, 20 + 30 * k, 0, 0, 400, 300, 800, 2};
-      CHECK(mb_spin_put(set, k, 0x7777, geo, k % 2 == 0, inst, 1, NULL) == 1);
+      CHECK(mb_spin_put(set, k, 0x7777, geo, k % 2 == 0, inst, 1, NULL, 0) == 1);
     }
     CHECK(mb_spin_drawn == drawn0 + 1 && mb_spin_found == found0 + 19);
     CHECK(mb_spin_count(1) == 20 && mb_spin_npics >= 1);
@@ -480,7 +480,7 @@ int main(void) {
     mb_spin_begin(set);
     for (int k = 0; k < 10; k++) {
       const double geo[12] = {10, 10 + 30 * k - 25, 20, 20, 20, 20 + 30 * k - 25, 0, 0, 400, 300, 800, 2};
-      CHECK(mb_spin_put(set, k, 0x7777, geo, k % 2 == 0, inst, 1, NULL) == 1);
+      CHECK(mb_spin_put(set, k, 0x7777, geo, k % 2 == 0, inst, 1, NULL, 0) == 1);
     }
     CHECK([set.marks[@0].turn animationForKey:MB_SPIN_ANIM_KEY] == a0);
     CHECK(set.marks[@0].turn.position.y == -5.0);
@@ -490,16 +490,16 @@ int main(void) {
     // A period said anew: its animation anew.
     mb_spin_begin(set);
     const double slow[12] = {10, 10, 20, 20, 20, 20, 0, 0, 400, 300, 1200, 2};
-    CHECK(mb_spin_put(set, 0, 0x7777, slow, 1, inst, 1, NULL) == 1);
+    CHECK(mb_spin_put(set, 0, 0x7777, slow, 1, inst, 1, NULL, 0) == 1);
     CABasicAnimation *a2 = (CABasicAnimation *)[set.marks[@0].turn animationForKey:MB_SPIN_ANIM_KEY];
     CHECK(a2 != a0 && fabs(a2.duration - 1.2) < 1e-12);
     // Nothing it can show: refused, not kept.
     const double bad[12] = {10, 10, 20, 20, 20, 20, 0, 0, 0, 0, 800, 2};
-    CHECK(mb_spin_put(set, 30, 0x7777, bad, 1, inst, 1, NULL) == 0);
+    CHECK(mb_spin_put(set, 30, 0x7777, bad, 1, inst, 1, NULL, 0) == 0);
     CHECK(set.marks[@30] == nil);
     // A picture it cannot draw (too large): refused, the app draws it.
     const double huge[12] = {0, 0, 900, 900, 450, 450, 0, 0, 400, 300, 800, 2};
-    CHECK(mb_spin_put(set, 31, 0x9999, huge, 1, inst, 1, NULL) == 0);
+    CHECK(mb_spin_put(set, 31, 0x9999, huge, 1, inst, 1, NULL, 0) == 0);
     CHECK(set.marks[@31] == nil);
     mb_spin_end(set);
     CHECK(mb_spin_count(1) == 1);
@@ -530,26 +530,71 @@ int main(void) {
       MBSpinSet *gs = mb_spin_set(6, host);
       CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
       CGColorSpaceRef p3 = CGColorSpaceCreateWithName(kCGColorSpaceDisplayP3);
-      CHECK(mb_spin_put(gs, 1, 123, gb, 1, g, 1, srgb) == 1);
+      CHECK(mb_spin_put(gs, 1, 123, gb, 1, g, 1, srgb, 0) == 1);
       CHECK(mid_alpha(gs, 1, 16) == 255);
-      CHECK(mb_spin_put(gs, 3, 456, vb, 1, inst, 1, srgb) == 1);
+      CHECK(mb_spin_put(gs, 3, 456, vb, 1, inst, 1, srgb, 0) == 1);
       id vector_pic = gs.marks[@3].turn.contents;
       memset(cell, 0, sizeof cell);
       CHECK(mb_atlas_upload(0, 0, 0, 16, 16, cell));
       int drawn = mb_spin_drawn;
-      CHECK(mb_spin_put(gs, 1, 123, gb, 1, g, 1, srgb) == 1);
+      CHECK(mb_spin_put(gs, 1, 123, gb, 1, g, 1, srgb, 0) == 1);
       CHECK(mid_alpha(gs, 1, 16) == 0);
-      CHECK(mb_spin_put(gs, 2, 123, gb, 1, g, 1, srgb) == 1);
+      CHECK(mb_spin_put(gs, 2, 123, gb, 1, g, 1, srgb, 0) == 1);
       CHECK(mid_alpha(gs, 2, 16) == 0);
       CHECK(mb_spin_drawn == drawn + 1);
-      CHECK(mb_spin_put(gs, 3, 456, vb, 1, inst, 1, srgb) == 1);
+      CHECK(mb_spin_put(gs, 3, 456, vb, 1, inst, 1, srgb, 0) == 1);
       CHECK(gs.marks[@3].turn.contents == vector_pic && mb_spin_drawn == drawn + 1);
-      // The window on a screen of another colour space: the mark showing it tagged anew, its pixels as they were.
-      CHECK(mb_spin_put(gs, 3, 456, vb, 1, inst, 1, p3) == 1);
+      // Same gamut (0) on a screen of another colour space profile: the mark showing it tagged anew, pixels unchanged.
+      CHECK(mb_spin_put(gs, 3, 456, vb, 1, inst, 1, p3, 0) == 1);
       CHECK(CFEqual(CGImageGetColorSpace((__bridge CGImageRef)gs.marks[@3].turn.contents), p3));
       CHECK(mb_spin_drawn == drawn + 1);
-      CHECK(mb_spin_put(gs, 3, 456, vb, 1, inst, 1, srgb) == 1);
+      CHECK(mb_spin_put(gs, 3, 456, vb, 1, inst, 1, srgb, 0) == 1);
       CHECK(CFEqual(CGImageGetColorSpace((__bridge CGImageRef)gs.marks[@3].turn.contents), srgb));
+
+      // Cross-gamut (sRGB gamut_p3=0 vs Display P3 gamut_p3=1) with identical hash MUST NOT reuse or retag pixels:
+      // an untagged sRGB red picture (kind 4) renders (255,0,0) in sRGB and ~(234,51,35) in Display P3.
+      {
+        const uint8_t red_srgb[4] = {255, 0, 0, 255};
+        test_images[5] = picture(d, 8, red_srgb);
+        float pmark[MB_INST];
+        picture_mark(pmark, 5, 2, 2, 16, 16, 1, 1, 1, 0);
+        const double pgeo[12] = {0, 0, 20, 20, 10, 10, 0, 0, 100, 100, 800, 2};
+        int d0 = mb_spin_drawn;
+        mb_render_set_offscreen_gamut(0);
+        CHECK(mb_spin_put(gs, 4, 0x55AA, pgeo, 1, pmark, 1, srgb, 0) == 1);
+        CHECK(mb_spin_drawn == d0 + 1);
+        CGImageRef im_srgb = (__bridge CGImageRef)gs.marks[@4].turn.contents;
+        CHECK(CFEqual(CGImageGetColorSpace(im_srgb), srgb));
+        CFDataRef ds = CGDataProviderCopyData(CGImageGetDataProvider(im_srgb));
+        const uint8_t *ps = CFDataGetBytePtr(ds) + (20 * 40 + 20) * 4;
+        CHECK(ps[2] == 255 && ps[1] == 0 && ps[0] == 0);
+        CFRelease(ds);
+
+        mb_render_set_offscreen_gamut(1);
+        CHECK(mb_spin_put(gs, 4, 0x55AA, pgeo, 1, pmark, 1, p3, 1) == 1);
+        CHECK(mb_spin_drawn == d0 + 2);  // MUST re-render for P3, never retag sRGB pixels
+        CGImageRef im_p3 = (__bridge CGImageRef)gs.marks[@4].turn.contents;
+        CHECK(CFEqual(CGImageGetColorSpace(im_p3), p3));
+        CFDataRef dp = CGDataProviderCopyData(CGImageGetDataProvider(im_p3));
+        const uint8_t *pp = CFDataGetBytePtr(dp) + (20 * 40 + 20) * 4;
+        CHECK(abs((int)pp[2] - 234) <= 2 && abs((int)pp[1] - 51) <= 2 && abs((int)pp[0] - 35) <= 2);
+        CFRelease(dp);
+
+        // Switching back to gamut_p3=0 hits the sRGB cache entry cleanly without contaminating either gamut.
+        mb_render_set_offscreen_gamut(0);
+        CHECK(mb_spin_put(gs, 4, 0x55AA, pgeo, 1, pmark, 1, srgb, 0) == 1);
+        CHECK(mb_spin_drawn == d0 + 2);
+        CGImageRef im_back = (__bridge CGImageRef)gs.marks[@4].turn.contents;
+        CHECK(CFEqual(CGImageGetColorSpace(im_back), srgb));
+        CFDataRef db = CGDataProviderCopyData(CGImageGetDataProvider(im_back));
+        const uint8_t *pb2 = CFDataGetBytePtr(db) + (20 * 40 + 20) * 4;
+        CHECK(pb2[2] == 255 && pb2[1] == 0 && pb2[0] == 0);
+        CFRelease(db);
+
+        mb_render_set_offscreen_gamut(-1);
+        test_images[5] = nil;
+      }
+
       CGColorSpaceRelease(srgb);
       CGColorSpaceRelease(p3);
       mb_spin_drop(6);
@@ -579,7 +624,7 @@ int main(void) {
       int drawn = mb_spin_drawn, kept = mb_spin_npics;
       picture_mark(pm, 1, 2, 2, 16, 16, 1, 1, 1, 0);
       mb_spin_begin(ps);
-      CHECK(mb_spin_put(ps, 1, 0x4401, pb, 1, pm, 1, srgb) == 0);
+      CHECK(mb_spin_put(ps, 1, 0x4401, pb, 1, pm, 1, srgb, 0) == 0);
       CHECK(ps.marks[@1] == nil && mb_spin_drawn == drawn && mb_spin_npics == kept);
       // decoded since: drawn, opaque green where it is, clear past its edge
       test_images[1] = picture(d, 8, green);
@@ -588,7 +633,7 @@ int main(void) {
       CHECK(pmid[0] == 0 && pmid[1] == 255 && pmid[2] == 0 && pmid[3] == 255);
       const uint8_t *pout = bgra + (1 * 40 + 1) * 4;
       CHECK(pout[3] == 0);
-      CHECK(mb_spin_put(ps, 1, 0x4401, pb, 1, pm, 1, srgb) == 1);
+      CHECK(mb_spin_put(ps, 1, 0x4401, pb, 1, pm, 1, srgb, 0) == 1);
       CHECK(mb_spin_drawn == drawn + 1);
       {
         CGImageRef im = (__bridge CGImageRef)ps.marks[@1].turn.contents;
@@ -603,18 +648,18 @@ int main(void) {
       picture_mark(pm, 2, 2, 2, 16, 16, 1, 0, 0, 1);
       CHECK(mb_render_spin_pixels(pm, 1, 40, 40, 2.0, bgra) == 1);
       CHECK(pmid[0] == 0 && pmid[1] == 0 && pmid[2] == 255 && pmid[3] == 255);
-      CHECK(mb_spin_put(ps, 2, 0x4402, pb, 1, pm, 1, srgb) == 1);
+      CHECK(mb_spin_put(ps, 2, 0x4402, pb, 1, pm, 1, srgb, 0) == 1);
       CHECK(mid_alpha(ps, 2, 40) == 255 && mb_spin_drawn == drawn + 2);
       // its texture let go of (the picture freed): the mark that would be drawn anew is not, nor kept
       test_images[2] = nil;
       CHECK(mb_render_spin_pixels(pm, 1, 40, 40, 2.0, bgra) == 0);
       // (neither the mark showing it, its key and hash as they were, nor another finding its picture kept)
-      CHECK(mb_spin_put(ps, 2, 0x4402, pb, 1, pm, 1, srgb) == 0);
+      CHECK(mb_spin_put(ps, 2, 0x4402, pb, 1, pm, 1, srgb, 0) == 0);
       CHECK(ps.marks[@2] == nil && ps.order.count == 1 && ps.order.firstObject == ps.marks[@1].clip);
-      CHECK(mb_spin_put(ps, 3, 0x4402, pb, 1, pm, 1, srgb) == 0);
+      CHECK(mb_spin_put(ps, 3, 0x4402, pb, 1, pm, 1, srgb, 0) == 0);
       CHECK(ps.marks[@3] == nil && mb_spin_drawn == drawn + 2);
       picture_mark(pm, 2, 2, 2, 16, 16, 0, 0, 1, 1);
-      CHECK(mb_spin_put(ps, 2, 0x4403, pb, 1, pm, 1, srgb) == 0);
+      CHECK(mb_spin_put(ps, 2, 0x4403, pb, 1, pm, 1, srgb, 0) == 0);
       CHECK(ps.marks[@2] == nil && mb_spin_drawn == drawn + 2);
       mb_spin_end(ps);
       CGColorSpaceRelease(srgb);

@@ -616,6 +616,37 @@ static UIColor *nav_rgba(id v) {
                          alpha:(c & 0xFF) / 255.0];
 }
 
+static BOOL nav_p3_channels(id p3v, double out[4]) {
+  if (![p3v isKindOfClass:NSArray.class] || [(NSArray *)p3v count] != 4) return NO;
+  NSArray *arr = (NSArray *)p3v;
+  for (int i = 0; i < 4; i++) {
+    id item = arr[(NSUInteger)i];
+    if (![item isKindOfClass:NSNumber.class] || item == (id)kCFBooleanTrue || item == (id)kCFBooleanFalse) return NO;
+    double x = [item doubleValue];
+    if (!isfinite(x) || x < 0.0 || x > 1.0) return NO;
+    out[i] = x;
+  }
+  return YES;
+}
+
+static uint64_t nav_color_key(id rgbaVal, id p3Val) {
+  uint64_t low = (uint64_t)((uint32_t)[rgbaVal unsignedLongLongValue]);
+  double p3[4];
+  if (!nav_p3_channels(p3Val, p3)) return low;
+  uint64_t r10 = (uint64_t)llround(p3[0] * 1023.0) & 0x3FFull;
+  uint64_t g10 = (uint64_t)llround(p3[1] * 1023.0) & 0x3FFull;
+  uint64_t b10 = (uint64_t)llround(p3[2] * 1023.0) & 0x3FFull;
+  return (1ull << 62) | (r10 << 52) | (g10 << 42) | (b10 << 32) | low;
+}
+
+static UIColor *nav_color(id rgbaVal, id p3Val) {
+  double p3[4];
+  if (nav_p3_channels(p3Val, p3)) {
+    return [UIColor colorWithDisplayP3Red:(CGFloat)p3[0] green:(CGFloat)p3[1] blue:(CGFloat)p3[2] alpha:(CGFloat)p3[3]];
+  }
+  return nav_rgba(rgbaVal);
+}
+
 // The title of what is up over the whole window (a picture's name) over it: on a glass of its own, as the bar's items
 // are (iOS 26's UIGlassEffect, a capsule round the words), not bare words over the picture; iOS
 // 18's bar its words. None: none.
@@ -1703,12 +1734,12 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
   self.menuPlaces = menuPlaces;
   // (the app says which place the slot stands for: what was shown ahead of its answer is let go)
   if (more) self.overflowShownId = nil;
-  uint64_t inkVal = [b[@"ink"] unsignedLongLongValue];
-  uint64_t accentVal = [b[@"chosen_ink"] unsignedLongLongValue];
+  uint64_t inkVal = nav_color_key(b[@"ink"], b[@"ink_p3"]);
+  uint64_t accentVal = nav_color_key(b[@"chosen_ink"], b[@"chosen_ink_p3"]);
   BOOL inkChanged = mb_ios_nav_color_changed(self.appliedColorsValid, self.appliedInkVal, inkVal);
   BOOL accentChanged = mb_ios_nav_color_changed(self.appliedColorsValid, self.appliedAccentVal, accentVal);
-  UIColor *ink = inkChanged ? (inkVal ? nav_rgba(b[@"ink"]) : UIColor.labelColor) : (self.barInk ?: UIColor.labelColor);
-  UIColor *accent = accentChanged ? (accentVal ? nav_rgba(b[@"chosen_ink"]) : UIColor.tintColor) : (self.barAccent ?: UIColor.tintColor);
+  UIColor *ink = inkChanged ? (inkVal ? nav_color(b[@"ink"], b[@"ink_p3"]) : UIColor.labelColor) : (self.barInk ?: UIColor.labelColor);
+  UIColor *accent = accentChanged ? (accentVal ? nav_color(b[@"chosen_ink"], b[@"chosen_ink_p3"]) : UIColor.tintColor) : (self.barAccent ?: UIColor.tintColor);
   if (accentChanged) {
     self.tabBar.tintColor = accent;
     self.view.tintColor = accent;

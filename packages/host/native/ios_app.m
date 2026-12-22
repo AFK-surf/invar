@@ -327,6 +327,11 @@ static void link_stop(CADisplayLink *l) {
 // the new size the while between (its words drawn wide), as mac_app.m's drawWithWindow does for
 // a window's resize. Not in a scripted run (its frames are its steps'), nor before the first frame, nor within one.
 static BOOL in_frame;
+static void ios_sync_gamut(UITraitCollection *tc) {
+  int p3 = (tc && tc.displayGamut == UIDisplayGamutP3) ? 1 : 0;
+  mb_render_set_window_screen_p3(0, p3);
+}
+
 static double drawn_for;
 // A detached view may never see the lift: the press closed in the app too. Put in a window (or moved to another
 // screen): the display's top rate and the link's range told for its screen now.
@@ -334,6 +339,7 @@ static double drawn_for;
   [super didMoveToWindow];
   if (self == the_view && !self.window) gesture_cancel();
   if (self == the_view && self.window) {
+    ios_sync_gamut(self.traitCollection);
     double top = (double)ios_screen_effective_max_hz(self.window.windowScene.screen);
     if (top > 0) mb_ios_wake_display(&wk, top, 0);
     link_rate(self.link);
@@ -1167,11 +1173,12 @@ static MBController *the_controller;
 - (void)viewDidLoad {
   [super viewDidLoad];
   if (@available(iOS 17.0, *)) {
-    [self registerForTraitChanges:@[ UITraitUserInterfaceStyle.class, UITraitDisplayScale.class ]
+    [self registerForTraitChanges:@[ UITraitUserInterfaceStyle.class, UITraitDisplayScale.class, UITraitDisplayGamut.class ]
                        withHandler:^(id<UITraitEnvironment> env, UITraitCollection *was) {
                          MBController *c = (MBController *)env;
                          if (dark_explicit < 0 && c.traitCollection.userInterfaceStyle != was.userInterfaceStyle)
                            [c applyDark:initial_dark(c.traitCollection)];
+                         ios_sync_gamut(c.traitCollection);
                          [the_view requestFrame];
                        }];
     [self registerForTraitChanges:@[ UITraitHorizontalSizeClass.class, UITraitVerticalSizeClass.class ]
@@ -1203,8 +1210,11 @@ static MBController *the_controller;
   UITraitCollection *now = self.traitCollection;
   if (dark_explicit < 0 && (!was || now.userInterfaceStyle != was.userInterfaceStyle))
     [self applyDark:initial_dark(now)];
-  if (!was || now.userInterfaceStyle != was.userInterfaceStyle || now.displayScale != was.displayScale)
+  if (!was || now.userInterfaceStyle != was.userInterfaceStyle || now.displayScale != was.displayScale ||
+      now.displayGamut != was.displayGamut) {
+    ios_sync_gamut(now);
     [the_view requestFrame];
+  }
   if (self.isViewLoaded &&
       (!was || now.horizontalSizeClass != was.horizontalSizeClass || now.verticalSizeClass != was.verticalSizeClass))
     [self saySizeClasses];
@@ -2464,9 +2474,10 @@ void mb_host_spin_layers_begin(void) {
 int32_t mb_host_spin_layers_put(int32_t key, int64_t hash, const double *geo, int32_t clockwise, const float *inst,
                                 int32_t count) {
   if (![NSThread isMainThread] || !the_view.layer) return 0;
-  // (untagged, as the Metal layer's pixels are: sRGB)
-  CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-  int32_t ok = mb_spin_put(mb_spin_set(0, the_view.layer), key, hash, geo, clockwise, inst, count, cs);
+  int gamut_p3 = mb_host_surface_gamut() ? 1 : 0;
+  // Match the Metal layer's colorspace: Display P3 when active, else sRGB.
+  CGColorSpaceRef cs = CGColorSpaceCreateWithName(gamut_p3 ? kCGColorSpaceDisplayP3 : kCGColorSpaceSRGB);
+  int32_t ok = mb_spin_put(mb_spin_set(0, the_view.layer), key, hash, geo, clockwise, inst, count, cs, gamut_p3);
   CGColorSpaceRelease(cs);
   return ok;
 }

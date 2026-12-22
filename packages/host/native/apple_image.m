@@ -48,12 +48,80 @@ static void finish(int iid, int state, int w, int h, int ow, int oh, id<MTLTextu
   });
 }
 
-// A premultiplied RGBA bitmap (sRGB) of w by h to draw an image into; its
-// pixels in *px, for finish_rgba.
-static CGContextRef rgba_context(int w, int h, void **px) {
+// Premultiplied sRGB8 -> Display P3 8-bit CPU conversion for raw byte uploads (MBRAWPRE / BMP)
+// when the application opted into Display P3. Neutral grays (r == g == b) are invariant under D65
+// and take a zero-math fast path.
+static const float *image_srgb8_to_lin_lut(void) {
+  static float tbl[256];
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    for (int i = 0; i < 256; i++) {
+      double c = (double)i / 255.0;
+      tbl[i] = (float)(c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4));
+    }
+  });
+  return tbl;
+}
+
+static inline float image_lin_to_srgb_1(float v) {
+  if (v <= 0.0f) return 0.0f;
+  if (v >= 1.0f) return 1.0f;
+  return v <= 0.0031308f ? v * 12.92f : 1.055f * powf(v, 1.0f / 2.4f) - 0.055f;
+}
+
+static void convert_srgb_premul_to_p3(uint8_t *px, int w, int h, int is_bgra) {
+  const float *lut = image_srgb8_to_lin_lut();
+  size_t n = (size_t)w * (size_t)h;
+  for (size_t i = 0; i < n; i++) {
+    uint8_t *p = px + i * 4u;
+    uint8_t a = p[3];
+    if (a == 0) continue;
+    uint8_t r8 = is_bgra ? p[2] : p[0];
+    uint8_t g8 = p[1];
+    uint8_t b8 = is_bgra ? p[0] : p[2];
+    if (r8 == g8 && g8 == b8) continue;
+    float lr, lg, lb;
+    if (a == 255) {
+      lr = lut[r8];
+      lg = lut[g8];
+      lb = lut[b8];
+    } else {
+      float inv_a = 1.0f / (float)a;
+      float ur = fminf((float)r8 * inv_a, 1.0f);
+      float ug = fminf((float)g8 * inv_a, 1.0f);
+      float ub = fminf((float)b8 * inv_a, 1.0f);
+      lr = ur <= 0.04045f ? ur / 12.92f : powf((ur + 0.055f) / 1.055f, 2.4f);
+      lg = ug <= 0.04045f ? ug / 12.92f : powf((ug + 0.055f) / 1.055f, 2.4f);
+      lb = ub <= 0.04045f ? ub / 12.92f : powf((ub + 0.055f) / 1.055f, 2.4f);
+    }
+    float pr = 0.8224619687f * lr + 0.1775380313f * lg;
+    float pg = 0.0331941989f * lr + 0.9668058011f * lg;
+    float pb = 0.0170826307f * lr + 0.0723974407f * lg + 0.9105199286f * lb;
+    float scale = (float)a;
+    int or8 = (int)(image_lin_to_srgb_1(pr) * scale + 0.5f);
+    int og8 = (int)(image_lin_to_srgb_1(pg) * scale + 0.5f);
+    int ob8 = (int)(image_lin_to_srgb_1(pb) * scale + 0.5f);
+    if (or8 < 0) or8 = 0; else if (or8 > (int)a) or8 = (int)a;
+    if (og8 < 0) og8 = 0; else if (og8 > (int)a) og8 = (int)a;
+    if (ob8 < 0) ob8 = 0; else if (ob8 > (int)a) ob8 = (int)a;
+    if (is_bgra) {
+      p[2] = (uint8_t)or8;
+      p[1] = (uint8_t)og8;
+      p[0] = (uint8_t)ob8;
+    } else {
+      p[0] = (uint8_t)or8;
+      p[1] = (uint8_t)og8;
+      p[2] = (uint8_t)ob8;
+    }
+  }
+}
+
+// A premultiplied RGBA bitmap (sRGB, or Display P3 when wide-gamut opt-in is active) of w by h to draw an image
+// into; its pixels in *px, for finish_rgba.
+static CGContextRef rgba_context(int w, int h, void **px, int want_p3) {
   size_t bpr = (size_t)w * 4;
   *px = calloc(bpr, h);
-  CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+  CGColorSpaceRef cs = CGColorSpaceCreateWithName(want_p3 ? kCGColorSpaceDisplayP3 : kCGColorSpaceSRGB);
   CGContextRef ctx = CGBitmapContextCreate(*px, w, h, 8, bpr, cs,
       kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
   CGColorSpaceRelease(cs);
@@ -108,7 +176,7 @@ static void upload_mips_cr(id<MTLTexture> tex, const uint8_t *base, int w, int h
 
 // The bitmap drawn (rgba_context's pixels, freed here) as the image's
 // texture: the image ready.
-static void finish_rgba(int iid, void *px, int w, int h, int ow, int oh) {
+static void finish_rgba(int iid, void *px, int w, int h, int ow, int oh, int gamut_p3) {
   MTLTextureDescriptor *td = [MTLTextureDescriptor
       texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:w height:h mipmapped:YES];
   td.usage = MTLTextureUsageShaderRead;
@@ -118,6 +186,7 @@ static void finish_rgba(int iid, void *px, int w, int h, int ow, int oh) {
     finish(iid, -1, 0, 0, 0, 0, nil);
     return;
   }
+  if (gamut_p3) tex.label = @"invar.p3";
   upload_mips_cr(tex, (const uint8_t *)px, w, h, 0);
   free(px);
   finish(iid, 1, w, h, ow, oh, tex);
@@ -154,12 +223,13 @@ static void decode(int iid, CGImageSourceRef src, int max_px) {
   }
   int w = (int)CGImageGetWidth(img), h = (int)CGImageGetHeight(img);
   if (ow == 0) { ow = w; oh = h; }
+  int want_p3 = mb_render_color_gamut_requested() ? 1 : 0;
   void *px;
-  CGContextRef ctx = rgba_context(w, h, &px);
+  CGContextRef ctx = rgba_context(w, h, &px, want_p3);
   CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), img);
   CGContextRelease(ctx);
   CGImageRelease(img);
-  finish_rgba(iid, px, w, h, ow, oh);
+  finish_rgba(iid, px, w, h, ow, oh, want_p3);
 }
 
 #if TARGET_OS_IPHONE
@@ -186,15 +256,16 @@ static void photo_thumb(int iid, NSString *lid, int max_px) {
   }
   double k = MIN(1.0, (double)max_px / MAX(im.size.width * im.scale, im.size.height * im.scale));
   int w = MAX(1, (int)lround(im.size.width * im.scale * k)), h = MAX(1, (int)lround(im.size.height * im.scale * k));
+  int want_p3 = mb_render_color_gamut_requested() ? 1 : 0;
   void *px;
-  CGContextRef ctx = rgba_context(w, h, &px);
+  CGContextRef ctx = rgba_context(w, h, &px, want_p3);
   CGContextTranslateCTM(ctx, 0, h);
   CGContextScaleCTM(ctx, 1, -1);
   UIGraphicsPushContext(ctx);
   [im drawInRect:CGRectMake(0, 0, w, h)];
   UIGraphicsPopContext();
   CGContextRelease(ctx);
-  finish_rgba(iid, px, w, h, (int)a.pixelWidth, (int)a.pixelHeight);
+  finish_rgba(iid, px, w, h, (int)a.pixelWidth, (int)a.pixelHeight, want_p3);
 }
 #endif
 
@@ -283,7 +354,19 @@ static int load_raw_premul_now(const uint8_t *d, size_t n, int max_px) {
   td.usage = MTLTextureUsageShaderRead;
   id<MTLTexture> tex = [dev newTextureWithDescriptor:td];
   if (!tex) return 0;
-  upload_mips_cr(tex, d + MB_RAW_PREMUL_HEADER_BYTES, w, h, 0);
+  int want_p3 = mb_render_color_gamut_requested() ? 1 : 0;
+  if (want_p3) {
+    size_t sz = (size_t)w * (size_t)h * 4u;
+    uint8_t *px = (uint8_t *)malloc(sz);
+    if (!px) return 0;
+    memcpy(px, d + MB_RAW_PREMUL_HEADER_BYTES, sz);
+    convert_srgb_premul_to_p3(px, w, h, 0);
+    tex.label = @"invar.p3";
+    upload_mips_cr(tex, px, w, h, 0);
+    free(px);
+  } else {
+    upload_mips_cr(tex, d + MB_RAW_PREMUL_HEADER_BYTES, w, h, 0);
+  }
   setup();
   int iid = ++next_id;
   MBImage *im = [MBImage new];
@@ -310,6 +393,7 @@ static BOOL decode_raw_premul(int iid, const uint8_t *d, size_t n, int max_px) {
   }
   int tw = 0, th = 0;
   mb_raw_premul_target_size(w, h, max_px, device_max_side(dev), &tw, &th);
+  int want_p3 = mb_render_color_gamut_requested() ? 1 : 0;
   if (tw == w && th == h) {
     MTLTextureDescriptor *td = [MTLTextureDescriptor
         texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:(NSUInteger)w height:(NSUInteger)h mipmapped:YES];
@@ -319,7 +403,21 @@ static BOOL decode_raw_premul(int iid, const uint8_t *d, size_t n, int max_px) {
       finish(iid, -1, 0, 0, 0, 0, nil);
       return YES;
     }
-    upload_mips_cr(tex, d + MB_RAW_PREMUL_HEADER_BYTES, w, h, 0);
+    if (want_p3) {
+      size_t sz = (size_t)w * (size_t)h * 4u;
+      uint8_t *px = (uint8_t *)malloc(sz);
+      if (!px) {
+        finish(iid, -1, 0, 0, 0, 0, nil);
+        return YES;
+      }
+      memcpy(px, d + MB_RAW_PREMUL_HEADER_BYTES, sz);
+      convert_srgb_premul_to_p3(px, w, h, 0);
+      tex.label = @"invar.p3";
+      upload_mips_cr(tex, px, w, h, 0);
+      free(px);
+    } else {
+      upload_mips_cr(tex, d + MB_RAW_PREMUL_HEADER_BYTES, w, h, 0);
+    }
     finish(iid, 1, w, h, w, h, tex);
     return YES;
   }
@@ -329,7 +427,8 @@ static BOOL decode_raw_premul(int iid, const uint8_t *d, size_t n, int max_px) {
     return YES;
   }
   mb_raw_premul_downscale(d + MB_RAW_PREMUL_HEADER_BYTES, w, h, px, tw, th);
-  finish_rgba(iid, px, tw, th, w, h);
+  if (want_p3) convert_srgb_premul_to_p3(px, tw, th, 0);
+  finish_rgba(iid, px, tw, th, w, h, want_p3);
   return YES;
 }
 
@@ -359,7 +458,22 @@ static BOOL decode_raw_bgra(int iid, const uint8_t *d, size_t n, int max_px) {
     finish(iid, -1, 0, 0, 0, 0, nil);
     return YES;
   }
-  upload_mips_cr(tex, d + off, rw, rh, 1);
+  int want_p3 = mb_render_color_gamut_requested() ? 1 : 0;
+  if (want_p3) {
+    size_t sz = (size_t)rw * (size_t)rh * 4u;
+    uint8_t *px = (uint8_t *)malloc(sz);
+    if (!px) {
+      finish(iid, -1, 0, 0, 0, 0, nil);
+      return YES;
+    }
+    memcpy(px, d + off, sz);
+    convert_srgb_premul_to_p3(px, rw, rh, 1);
+    tex.label = @"invar.p3";
+    upload_mips_cr(tex, px, rw, rh, 1);
+    free(px);
+  } else {
+    upload_mips_cr(tex, d + off, rw, rh, 1);
+  }
   finish(iid, 1, rw, rh, rw, rh, tex);
   return YES;
 }
@@ -501,8 +615,9 @@ int32_t mb_host_pdf_page_load(int32_t doc, int32_t page, int32_t max_px) {
       double ph = turned ? box.size.width : box.size.height;
       double scale = lim / fmax(pw, ph);
       int w = (int)fmax(1, round(pw * scale)), h = (int)fmax(1, round(ph * scale));
+      int want_p3 = mb_render_color_gamut_requested() ? 1 : 0;
       void *px;
-      CGContextRef ctx = rgba_context(w, h, &px);
+      CGContextRef ctx = rgba_context(w, h, &px, want_p3);
       CGContextSetRGBFillColor(ctx, 1, 1, 1, 1);
       CGContextFillRect(ctx, CGRectMake(0, 0, w, h));
       CGContextScaleCTM(ctx, (double)w / pw, (double)h / ph);
@@ -519,7 +634,7 @@ int32_t mb_host_pdf_page_load(int32_t doc, int32_t page, int32_t max_px) {
       CGContextSetRenderingIntent(ctx, kCGRenderingIntentDefault);
       CGContextDrawPDFPage(ctx, pg);
       CGContextRelease(ctx);
-      finish_rgba(iid, px, w, h, (int)round(pw), (int)round(ph));
+      finish_rgba(iid, px, w, h, (int)round(pw), (int)round(ph), want_p3);
     }
   });
 }

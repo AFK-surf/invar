@@ -5,6 +5,7 @@
 // real-window recording.
 // Ported from libs/ui/src/film/{picture.pion,film.pion,scene.pion}.
 
+import "color"
 import "host"
 import "hostapi"
 import "ui"
@@ -23,14 +24,29 @@ fn is_inf_d(x : Double) -> Bool {
   x == inf || x == -inf
 }
 
-fn clear_rgb_from_theme(dark : Bool) -> (Double, Double, Double) {
+fn host_supports_offscreen_p3() -> Bool {
+  host::set_offscreen_gamut(Some(true))
+  let ok = match host::native_host().surface_gamut {
+    Some(f) => f() == 1
+    None => false
+  }
+  host::set_offscreen_gamut(None)
+  ok
+}
+
+fn clear_rgb_from_theme(dark : Bool, p3~ : Bool = false) -> (Double, Double, Double) {
   let bg = ui::tree_theme().bg
   if (bg & 0xFFL) != 0L {
-    (
-      ((bg >> 24) & 0xFFL).to_double() / 255.0,
-      ((bg >> 16) & 0xFFL).to_double() / 255.0,
-      ((bg >> 8) & 0xFFL).to_double() / 255.0,
-    )
+    if p3 {
+      let (r, g, b, _) = color::unpack_for_gamut(bg, true)
+      (r, g, b)
+    } else {
+      (
+        ((bg >> 24) & 0xFFL).to_double() / 255.0,
+        ((bg >> 16) & 0xFFL).to_double() / 255.0,
+        ((bg >> 8) & 0xFFL).to_double() / 255.0,
+      )
+    }
   } else if dark {
     (0.08, 0.09, 0.11)
   } else {
@@ -68,10 +84,10 @@ pub fn prepare_metal_instances(scene : ui::Scene) -> (FixedArray[Float], Int) {
         continue
       }
       if kind != 12 &&
-        out[base + 16] == 0.0f &&
-        out[base + 17] == 0.0f &&
-        out[base + 18] == 0.0f &&
-        out[base + 19] == 0.0f {
+      out[base + 16] == 0.0f &&
+      out[base + 17] == 0.0f &&
+      out[base + 18] == 0.0f &&
+      out[base + 19] == 0.0f {
         out[base + 16] = 0.0f
         out[base + 17] = 0.0f
         out[base + 18] = 1.0e9f
@@ -227,11 +243,15 @@ fn native_tester(
   window_corner : Double,
   list_motion_overlap_allowed~ : Bool = false,
   keeps_sources~ : Bool = false,
+  p3~ : Bool = false,
   on_begun? : () -> Unit,
 ) -> ui::Tester {
   let keep = native_atlas_kept(scale)
   let run_begun = fn() {
     patch_native_text_and_images(hostapi::host())
+    if p3 {
+      let _ = hostapi::set_color_gamut(hostapi::ColorGamut::DisplayP3)
+    }
     match on_begun {
       Some(f) => f()
       None => ()
@@ -239,51 +259,53 @@ fn native_tester(
   }
   let t = match theme {
     Some(tf) =>
-      ui::Tester::tree(
-        tree,
-        w=w,
-        h=h,
-        scale=scale,
-        theme=tf,
-        transitions_only=transitions_only,
-        platform=platform,
-        dark=dark,
-        window_inset=inset,
-        window_corner=window_corner,
-        // Screenshot/film preview renders are not interactive UI tests; skip test-only frame audits.
-        corners_held=false,
-        unnamed_press_held=false,
-        unseen_press_held=false,
-        effect_in_view_held=false,
-        untracked_read_held=false,
-        list_motion_overlap_allowed=list_motion_overlap_allowed,
-        fanout_limit=0,
-        keeps_sources=keeps_sources,
-        keep_glyph_atlas=keep,
-        begun=run_begun,
-      )
+    ui::Tester::tree(
+      tree,
+      w=w,
+      h=h,
+      scale=scale,
+      theme=tf,
+      transitions_only=transitions_only,
+      platform=platform,
+      dark=dark,
+      window_inset=inset,
+      window_corner=window_corner,
+      // Screenshot/film preview renders are not interactive UI tests; skip test-only frame audits.
+      corners_held=false,
+      unnamed_press_held=false,
+      unseen_press_held=false,
+      effect_in_view_held=false,
+      untracked_read_held=false,
+      list_motion_overlap_allowed=list_motion_overlap_allowed,
+      fanout_limit=0,
+      keeps_sources=keeps_sources,
+      keep_glyph_atlas=keep,
+      color_gamut_supported=p3,
+      begun=run_begun,
+    )
     None =>
-      ui::Tester::tree(
-        tree,
-        w=w,
-        h=h,
-        scale=scale,
-        transitions_only=transitions_only,
-        platform=platform,
-        dark=dark,
-        window_inset=inset,
-        window_corner=window_corner,
-        corners_held=false,
-        unnamed_press_held=false,
-        unseen_press_held=false,
-        effect_in_view_held=false,
-        untracked_read_held=false,
-        list_motion_overlap_allowed=list_motion_overlap_allowed,
-        fanout_limit=0,
-        keeps_sources=keeps_sources,
-        keep_glyph_atlas=keep,
-        begun=run_begun,
-      )
+    ui::Tester::tree(
+      tree,
+      w=w,
+      h=h,
+      scale=scale,
+      transitions_only=transitions_only,
+      platform=platform,
+      dark=dark,
+      window_inset=inset,
+      window_corner=window_corner,
+      corners_held=false,
+      unnamed_press_held=false,
+      unseen_press_held=false,
+      effect_in_view_held=false,
+      untracked_read_held=false,
+      list_motion_overlap_allowed=list_motion_overlap_allowed,
+      fanout_limit=0,
+      keeps_sources=keeps_sources,
+      keep_glyph_atlas=keep,
+      color_gamut_supported=p3,
+      begun=run_begun,
+    )
   }
   // Match upstream film/bench setup: draw once without in-frame reference-scene / corner-look double passes,
   // avoiding races with async native image decoding on macOS, with list rows snapped to device pixels
@@ -417,9 +439,13 @@ fn snapshot_tester(
   transparent : Bool,
   async_write : Bool,
 ) -> Bool {
-  let (r, g, b) = clear_rgb_from_theme(dark)
-  let (inst, count) = prepare_metal_instances(snapshot_scene(t, w, h, scale))
-  save_snapshot_inst(inst, count, r, g, b, path, transparent=transparent, async_write=async_write)
+  let scene = snapshot_scene(t, w, h, scale)
+  let (r, g, b) = clear_rgb_from_theme(dark, p3=scene.frame_p3)
+  let (inst, count) = prepare_metal_instances(scene)
+  host::set_offscreen_gamut(Some(scene.frame_p3))
+  let ok = save_snapshot_inst(inst, count, r, g, b, path, transparent=transparent, async_write=async_write)
+  host::set_offscreen_gamut(None)
+  ok
 }
 
 /// The scene a snapshot of the Tester's tree draws: each newly requested picture already settled on its mount frame
@@ -479,10 +505,11 @@ pub fn picture(
   transitions_only~ : Bool = true,
   solid_glass~ : Bool = false,
   async_write~ : Bool = false,
+  p3~ : Bool = false,
 ) -> Bool {
   if !is_supported() || path == "" || w <= 0.0 || h <= 0.0 || scale <= 0.0 ||
-     is_nan_d(w) || is_nan_d(h) || is_nan_d(scale) || is_inf_d(w) || is_inf_d(h) || is_inf_d(scale) ||
-     at < 0.0 || is_nan_d(at) || is_inf_d(at) || fps <= 0 || max <= 0 {
+  is_nan_d(w) || is_nan_d(h) || is_nan_d(scale) || is_inf_d(w) || is_inf_d(h) || is_inf_d(scale) ||
+  at < 0.0 || is_nan_d(at) || is_inf_d(at) || fps <= 0 || max <= 0 {
     say("picture: an output path, positive finite size, non-negative time and a supported host are required")
     return false
   }
@@ -513,7 +540,9 @@ pub fn picture(
   }
   // (drawn as the app runs: a fault is told, not stopped at, as in ui::run; isolated and restored once the Tester is gone)
   let fault_scope = view::faults_enter()
-  let t = native_tester(tree, w, h, scale, theme, transitions_only, platform, dark, inset, window_corner)
+  let eff_p3 = p3 && host_supports_offscreen_p3()
+  host::set_offscreen_gamut(Some(eff_p3))
+  let t = native_tester(tree, w, h, scale, theme, transitions_only, platform, dark, inset, window_corner, p3=eff_p3)
   t.set_frame_period(1000.0 / fps.to_double())
   let mut ok_drive = true
   if prepare != "" {
@@ -566,11 +595,13 @@ pub fn picture(
     gates_ok = false
   }
   let (saved, scene_fault) = if gates_ok {
-    let (r, g, b) = clear_rgb_from_theme(dark)
-    let (inst, count) = prepare_metal_instances(snapshot_scene(t, w, h, scale))
+    let scene = snapshot_scene(t, w, h, scale)
+    let (r, g, b) = clear_rgb_from_theme(dark, p3=scene.frame_p3)
+    let (inst, count) = prepare_metal_instances(scene)
     if faults_held && fault_scope.faults().length() > 0 {
       (false, true)
     } else {
+      host::set_offscreen_gamut(Some(scene.frame_p3))
       (save_snapshot_inst(inst, count, r, g, b, path, transparent=transparent, async_write=async_write), false)
     }
   } else {
@@ -579,6 +610,7 @@ pub fn picture(
   if scene_fault {
     gates_ok = false
   }
+  host::set_offscreen_gamut(None)
   dispose_keeping_atlas(t, scale)
   let ok_faults = view_faults_ok(fault_scope.exit(), "picture", faults_held)
   if saved && !ok_faults && !async_write {
@@ -626,6 +658,7 @@ pub fn picture_tree(
   transitions_only~ : Bool = true,
   solid_glass~ : Bool = false,
   async_write~ : Bool = false,
+  p3~ : Bool = false,
 ) -> Bool {
   picture(
     tree,
@@ -653,6 +686,7 @@ pub fn picture_tree(
     transitions_only=transitions_only,
     solid_glass=solid_glass,
     async_write=async_write,
+    p3=p3,
   )
 }
 
@@ -682,6 +716,7 @@ pub fn picture_bytes(
   theme? : () -> ui::Theme,
   transitions_only~ : Bool = true,
   solid_glass~ : Bool = false,
+  p3~ : Bool = false,
 ) -> Option[Bytes] {
   picture_bytes_seq.v = picture_bytes_seq.v + 1
   let dir = run_dir()
@@ -707,6 +742,7 @@ pub fn picture_bytes(
     theme?=theme,
     transitions_only=transitions_only,
     solid_glass=solid_glass,
+    p3=p3,
   )
   let res = if ok { read_file_bytes(tmp_path) } else { None }
   let _ = remove_file(tmp_path)
@@ -740,11 +776,12 @@ pub fn film(
   list_motion_overlap_allowed~ : Bool = false,
   theme? : () -> ui::Theme,
   transitions_only~ : Bool = true,
+  p3~ : Bool = false,
 ) -> Bool {
   let _ = (copied, allow_incomplete)
   if !is_supported() || out == "" || w <= 0.0 || h <= 0.0 || scale <= 0.0 ||
-     is_nan_d(w) || is_nan_d(h) || is_nan_d(scale) || is_inf_d(w) || is_inf_d(h) || is_inf_d(scale) ||
-     fps <= 0 || max <= 0 {
+  is_nan_d(w) || is_nan_d(h) || is_nan_d(scale) || is_inf_d(w) || is_inf_d(h) || is_inf_d(scale) ||
+  fps <= 0 || max <= 0 {
     say("film: invalid arguments or unsupported host")
     return false
   }
@@ -768,19 +805,25 @@ pub fn film(
   }
   // (drawn as the app runs, as picture's)
   let fault_scope = view::faults_enter()
-  let t = native_tester(tree, w, h, scale, theme, transitions_only, platform, dark, inset, window_corner, list_motion_overlap_allowed=list_motion_overlap_allowed)
+  let eff_p3 = p3 && host_supports_offscreen_p3()
+  host::set_offscreen_gamut(Some(eff_p3))
+  let t = native_tester(tree, w, h, scale, theme, transitions_only, platform, dark, inset, window_corner, list_motion_overlap_allowed=list_motion_overlap_allowed, p3=eff_p3)
   t.set_frame_period(1000.0 / fps.to_double())
   if prepare != "" {
     let setup = t.drive(prepare, max=max)
     if !drive_passed(setup) {
       log_drive_failures(setup)
       say("film: preparation did not pass")
+      host::set_offscreen_gamut(None)
       dispose_keeping_atlas(t, scale)
       let _ = view_faults_ok(fault_scope.exit(), "film", faults_held)
       return false
     }
   }
+  let init_p3 = t.scene().frame_p3
+  host::set_offscreen_gamut(Some(init_p3))
   if !film_open(out, pw, ph, fps) {
+    host::set_offscreen_gamut(None)
     dispose_keeping_atlas(t, scale)
     let _ = view_faults_ok(fault_scope.exit(), "film", faults_held)
     return false
@@ -793,24 +836,27 @@ pub fn film(
   let last_g = ui::ref_new(-1.0)
   let last_b = ui::ref_new(-1.0)
   let last_light_angle = ui::ref_new(0.0)
+  let last_frame_p3 = ui::ref_new(false)
   film_frames_asked.v = 0
   film_frames_drawn.v = 0
   let draw_frame = fn(t : ui::Tester) -> Bool {
     film_frames_asked.v = film_frames_asked.v + 1
-    let (r, g, b) = clear_rgb_from_theme(dark)
     let scene = t.scene()
+    let (r, g, b) = clear_rgb_from_theme(dark, p3=scene.frame_p3)
     let (inst, count) = prepare_metal_instances(scene)
     let prev_h = hostapi::host()
     hostapi::set_host(offscreen_native_host(prev_h))
+    host::set_offscreen_gamut(Some(scene.frame_p3))
     let light_angle = ui::glass_light_angle()
     let same = has_drawn.v &&
-      !has_live_stream_instance(inst, count) &&
-      count == last_count.v &&
-      r == last_r.v &&
-      g == last_g.v &&
-      b == last_b.v &&
-      light_angle == last_light_angle.v &&
-      instances_equal(inst, last_inst.v, count * inst_size)
+    !has_live_stream_instance(inst, count) &&
+    count == last_count.v &&
+    r == last_r.v &&
+    g == last_g.v &&
+    b == last_b.v &&
+    light_angle == last_light_angle.v &&
+    scene.frame_p3 == last_frame_p3.v &&
+    instances_equal(inst, last_inst.v, count * inst_size)
     let ok_draw = if same {
       true
     } else {
@@ -824,6 +870,7 @@ pub fn film(
         last_g.v = g
         last_b.v = b
         last_light_angle.v = light_angle
+        last_frame_p3.v = scene.frame_p3
       }
       drawn
     }
@@ -845,12 +892,12 @@ pub fn film(
       false
     }
     None =>
-      if drive_passed(run.logs) {
-        true
-      } else {
-        log_drive_failures(run.logs)
-        false
-      }
+    if drive_passed(run.logs) {
+      true
+    } else {
+      log_drive_failures(run.logs)
+      false
+    }
   }
   let ok_scrolls = ok_run && (!scrolls_held || scrolls_ok(t, "film"))
   let ok_corners = if ok_scrolls && corners_held {
@@ -872,7 +919,11 @@ pub fn film(
   } else {
     (ok_corners, false)
   }
+  if has_drawn.v {
+    host::set_offscreen_gamut(Some(last_frame_p3.v))
+  }
   let closed = film_close(written.v)
+  host::set_offscreen_gamut(None)
   dispose_keeping_atlas(t, scale)
   let ok_faults = view_faults_ok(fault_scope.exit(), "film", faults_held)
   if saved_last && !ok_faults {
@@ -909,6 +960,7 @@ pub fn film_tree(
   list_motion_overlap_allowed~ : Bool = false,
   theme? : () -> ui::Theme,
   transitions_only~ : Bool = true,
+  p3~ : Bool = false,
 ) -> Bool {
   film(
     tree,
@@ -933,5 +985,6 @@ pub fn film_tree(
     list_motion_overlap_allowed=list_motion_overlap_allowed,
     theme?=theme,
     transitions_only=transitions_only,
+    p3=p3,
   )
 }

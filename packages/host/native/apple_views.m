@@ -522,6 +522,8 @@ void mb_views_forget(int wid) {
 @property(nonatomic, strong) PView *content;  // in it: at the view's rect
 @property(nonatomic, strong) PView *bg;       // in it under its content, at the same rect: a web view's backing
 @property(nonatomic, assign) uint32_t bgRgba;  // its backing's colour (0xRRGGBBAA; alpha 0: none shown)
+@property(nonatomic, assign) BOOL hasBgP3;
+@property(nonatomic, assign) double bgP3R, bgP3G, bgP3B, bgP3A;
 @property(nonatomic) double x, y, w, h, cx0, cy0, cx1, cy1;
 @property(nonatomic) double r0, r1, r2, r3;  // its corners (top left, then round it)
 @property(nonatomic) BOOL shown, placed, failed, closed;
@@ -3406,8 +3408,9 @@ static BOOL browser_ua_app_ok(NSString *s) {
 
 // What a browser asks beyond its partition and zones (browser_settings.h's mb_browser_opts, read as it reads them).
 typedef struct {
-  BOOL persistent, openTab, hover, download, downloadAsk, mediaAsk, dialogAsk, hasBg, bridge;
+  BOOL persistent, openTab, hover, download, downloadAsk, mediaAsk, dialogAsk, hasBg, hasBgP3, bridge;
   uint32_t bg;
+  double bgP3[4];
   char userAgentApp[257];
 } MBBrowserOpts;
 
@@ -3462,6 +3465,24 @@ static NSString *browser_arg(NSString *arg, NSString **partition, NSArray<NSStri
     opts->hasBg = YES;
     opts->bg = (uint32_t)n;
   }
+  id bgP3 = o[@"bg_p3"];
+  if (bgP3 && [bgP3 isKindOfClass:NSArray.class] && [(NSArray *)bgP3 count] == 4) {
+    BOOL okP3 = YES;
+    for (int i = 0; i < 4; i++) {
+      id item = ((NSArray *)bgP3)[(NSUInteger)i];
+      if (![item isKindOfClass:NSNumber.class] || item == (id)kCFBooleanTrue || item == (id)kCFBooleanFalse) {
+        okP3 = NO;
+        break;
+      }
+      double v = [item doubleValue];
+      if (!isfinite(v) || v < 0.0 || v > 1.0) {
+        okP3 = NO;
+        break;
+      }
+      opts->bgP3[i] = v;
+    }
+    if (okP3) opts->hasBgP3 = YES;
+  }
   if (ua && [(NSString *)ua length]) {
     const char *utf8 = [(NSString *)ua UTF8String];
     if (!utf8 || strlen(utf8) > 256) return nil;
@@ -3487,50 +3508,71 @@ static NSArray<NSString *> *browser_watched(void) {
 }
 
 
-// A web view's backing in its colour (bgRgba): shown where that has any alpha, else hidden (the app's canvas under it).
+// A web view's backing in its colour (bgRgba, or Display P3 when hasBgP3): shown where alpha > 0, else hidden.
 static void sync_bg_view(MBNative *v) {
   if (!v.bg) return;
   uint32_t rgba = v.bgRgba;
-  CGFloat r = (rgba >> 24 & 255) / 255.0, g = (rgba >> 16 & 255) / 255.0, b = (rgba >> 8 & 255) / 255.0,
-          a = (rgba & 255) / 255.0;
+  CGFloat r = v.hasBgP3 ? (CGFloat)v.bgP3R : (rgba >> 24 & 255) / 255.0;
+  CGFloat g = v.hasBgP3 ? (CGFloat)v.bgP3G : (rgba >> 16 & 255) / 255.0;
+  CGFloat b = v.hasBgP3 ? (CGFloat)v.bgP3B : (rgba >> 8 & 255) / 255.0;
+  CGFloat a = v.hasBgP3 ? (CGFloat)v.bgP3A : (rgba & 255) / 255.0;
+  BOOL clear = v.hasBgP3 ? (v.bgP3A <= 0.0) : ((rgba & 255) == 0);
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
 #if TARGET_OS_OSX
-  if ((rgba & 255) == 0) {
+  if (clear) {
     v.bg.layer.backgroundColor = NULL;
     v.bg.hidden = YES;
   } else {
-    v.bg.layer.backgroundColor = [NSColor colorWithSRGBRed:r green:g blue:b alpha:a].CGColor;
+    NSColor *col = v.hasBgP3 ? [NSColor colorWithDisplayP3Red:r green:g blue:b alpha:a]
+                             : [NSColor colorWithSRGBRed:r green:g blue:b alpha:a];
+    v.bg.layer.backgroundColor = col.CGColor;
     v.bg.hidden = NO;
   }
 #else
-  if ((rgba & 255) == 0) {
+  if (clear) {
     v.bg.backgroundColor = nil;
     v.bg.hidden = YES;
   } else {
-    v.bg.backgroundColor = [UIColor colorWithRed:r green:g blue:b alpha:a];
+    v.bg.backgroundColor = v.hasBgP3 ? [UIColor colorWithDisplayP3Red:r green:g blue:b alpha:a]
+                                     : [UIColor colorWithRed:r green:g blue:b alpha:a];
     v.bg.hidden = NO;
   }
 #endif
   [CATransaction commit];
 }
 
-// A browser's background (0xRRGGBBAA): what its web view shows before and around its page (its under-page area; on
-// iOS its own and its scroll view's too), white where it was given none; its backing (sync_bg_view) the same.
-static void browser_set_background(MBNative *v, uint32_t rgba) {
+// A browser's background (0xRRGGBBAA, with optional Display P3 channels): what its web view shows before and around
+// its page (its under-page area; on iOS its own and its scroll view's too), white where it was given none.
+static void browser_set_background_ex(MBNative *v, uint32_t rgba, BOOL hasP3, double pr, double pg, double pb, double pa) {
   v.bgRgba = rgba;
-  CGFloat r = (rgba >> 24 & 255) / 255.0, g = (rgba >> 16 & 255) / 255.0, b = (rgba >> 8 & 255) / 255.0,
-          a = (rgba & 255) / 255.0;
+  v.hasBgP3 = hasP3;
+  v.bgP3R = pr;
+  v.bgP3G = pg;
+  v.bgP3B = pb;
+  v.bgP3A = pa;
+  CGFloat r = hasP3 ? (CGFloat)pr : (rgba >> 24 & 255) / 255.0;
+  CGFloat g = hasP3 ? (CGFloat)pg : (rgba >> 16 & 255) / 255.0;
+  CGFloat b = hasP3 ? (CGFloat)pb : (rgba >> 8 & 255) / 255.0;
+  CGFloat a = hasP3 ? (CGFloat)pa : (rgba & 255) / 255.0;
 #if TARGET_OS_OSX
-  if (@available(macOS 12.0, *)) v.web.underPageBackgroundColor = [NSColor colorWithSRGBRed:r green:g blue:b alpha:a];
+  if (@available(macOS 12.0, *)) {
+    v.web.underPageBackgroundColor = hasP3 ? [NSColor colorWithDisplayP3Red:r green:g blue:b alpha:a]
+                                           : [NSColor colorWithSRGBRed:r green:g blue:b alpha:a];
+  }
 #else
-  UIColor *c = [UIColor colorWithRed:r green:g blue:b alpha:a];
+  UIColor *c = hasP3 ? [UIColor colorWithDisplayP3Red:r green:g blue:b alpha:a]
+                     : [UIColor colorWithRed:r green:g blue:b alpha:a];
   v.web.opaque = a >= 1;
   v.web.backgroundColor = c;
   v.web.scrollView.backgroundColor = c;
   if (@available(iOS 15.0, *)) v.web.underPageBackgroundColor = c;
 #endif
   sync_bg_view(v);
+}
+
+static void browser_set_background(MBNative *v, uint32_t rgba) {
+  browser_set_background_ex(v, rgba, NO, 0.0, 0.0, 0.0, 0.0);
 }
 
 static MBNative *open_browser(int32_t vid, NSString *arg) {
@@ -3610,7 +3652,8 @@ static MBNative *open_browser(int32_t vid, NSString *arg) {
 #endif
   v.web = wv;
   // (its background, before its first page is drawn: the app's where it gave one, else white)
-  browser_set_background(v, opts.hasBg ? opts.bg : 0xFFFFFFFFu);
+  browser_set_background_ex(v, opts.hasBg ? opts.bg : 0xFFFFFFFFu, opts.hasBgP3,
+                            opts.bgP3[0], opts.bgP3[1], opts.bgP3[2], opts.bgP3[3]);
   for (NSString *k in browser_watched()) [wv addObserver:v forKeyPath:k options:0 context:kBrowser];
   v.browserWatched = YES;
   v.content = wv;
@@ -4622,6 +4665,20 @@ void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
     }
     long long c = digits ? t.longLongValue : -1;
     if (v.kind == 5 && v.web && digits && c >= 0 && c <= 0xFFFFFFFFll) browser_set_background(v, (uint32_t)c);
+    return;
+  }
+  // Optional Display P3 background channels ("r10,g10,b10,a8" integers in 0..1023 / 0..255,
+  // locale-independent) paired with what == 8.
+  if (what == 13) {
+    if (v.kind == 5 && v.web) {
+      int r10 = 0, g10 = 0, b10 = 0, a8 = 0;
+      char extra = 0;
+      if (sscanf(t.UTF8String, "%d,%d,%d,%d%c", &r10, &g10, &b10, &a8, &extra) == 4 &&
+          r10 >= 0 && r10 <= 1023 && g10 >= 0 && g10 <= 1023 &&
+          b10 >= 0 && b10 <= 1023 && a8 >= 0 && a8 <= 255) {
+        browser_set_background_ex(v, v.bgRgba, YES, r10 / 1023.0, g10 / 1023.0, b10 / 1023.0, a8 / 255.0);
+      }
+    }
     return;
   }
   // a browser's find in its page ("f" or "b" then what to find; "" its end): WebKit's own find, nothing run in the

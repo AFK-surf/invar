@@ -121,6 +121,8 @@ typedef struct {
   atomic_int drop_streak;
   _Atomic uint64_t gpu_backoff_until_us;
   int clear;  // window drawn on transparent ground (mb_render_set_clear)
+  int screen_p3;  // 1 when this window's display can represent Display P3
+  int gamut_p3;  // 1 when Display P3 opt-in is active on this window's layer & shaders
   id<MTLTexture> ad_tex[2];
   id<MTLTexture> ad_peak_tex;
   int ad_cur;
@@ -164,6 +166,9 @@ typedef struct {
 } MBRenderWin;
 static MBRenderWin render_wins[MB_WINS] = {[0 ... MB_WINS - 1] = {.w = 800, .h = 600, .scale = 2, .ad_rb_cur = -1}};
 static MBRenderWin *rw = &render_wins[0];
+static atomic_int color_gamut_requested = 0;  // 0 = sRGB (default), 1 = Display P3 opt-in
+static int at_gamut_p3 = 0;
+static atomic_int offscreen_gamut_mode = -1;
 static os_unfair_lock present_mu = OS_UNFAIR_LOCK_INIT;
 
 // Adaptive readback epoch kept outside `MBRenderWin` so `mb_render_forget()` can reset `*w` without ever
@@ -237,7 +242,8 @@ static NSString *shader_src = @
 "// the same across (from its left, from its right)\n"
 "struct Inst { float4 rect; float4 p; float4 color; float4 c2; float4 clip; float4 pad; float4 rc; float4 rs; float4 rot; float4 rr; float4 oclip; float4 orc; float4 ors; float4 fade; float4 fadex; float4 rclip; };\n"
 "// (text_gamma: mb_text_cov's exponent for dark words, mb_text_dark_gamma below; 1 leaves every cover bare)\n"
-"struct U { float2 vp; float scale; float text_gamma; float2 origin; float blur_layer; float pad; };\n"
+"// (gamut_flags bitmask: bit 0 = target Display P3 luma/dither, bit 1 = external tex P3->sRGB, bit 2 = external tex sRGB->P3)\n"
+"struct U { float2 vp; float scale; float text_gamma; float2 origin; float blur_layer; float gamut_flags; };\n"
 "// glass: where a point's backdrop is in the blurred copy (uv = p * map.xy + map.zw, kept in uvc), a liquid group's\n"
 "// bounds, shapes and corners, how many (misc.x); misc.y 1 where what it copied of a native view's hole is let through\n"
 "// (glass_through)\n"
@@ -266,13 +272,60 @@ static NSString *shader_src = @
 "}\n"
 "static float3 backdrop(texture2d<float> bd, constant G& g, float2 p) { return backdrop4(bd, g, p).rgb; }\n"
 "static float luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }\n"
+"static float3 mb_luma_weights(float gamut_flags) {\n"
+"  return (int(gamut_flags + 0.5) & 1) != 0 ? float3(0.2289746, 0.6917385, 0.0792869) : float3(0.2126, 0.7152, 0.0722);\n"
+"}\n"
+"static float mb_srgb_to_lin_1(float v) {\n"
+"  return v <= 0.04045 ? v / 12.92 : pow(max((v + 0.055) / 1.055, 0.0), 2.4);\n"
+"}\n"
+"static float mb_lin_to_srgb_1(float v) {\n"
+"  float x = clamp(v, 0.0, 1.0);\n"
+"  return x <= 0.0031308 ? x * 12.92 : 1.055 * pow(x, 1.0 / 2.4) - 0.055;\n"
+"}\n"
+"static float3 mb_srgb_to_p3(float3 c) {\n"
+"  float3 l = float3(mb_srgb_to_lin_1(c.r), mb_srgb_to_lin_1(c.g), mb_srgb_to_lin_1(c.b));\n"
+"  float3 p = float3(\n"
+"    0.8224619687 * l.r + 0.1775380313 * l.g,\n"
+"    0.0331941989 * l.r + 0.9668058011 * l.g,\n"
+"    0.0170826307 * l.r + 0.0723974407 * l.g + 0.9105199286 * l.b\n"
+"  );\n"
+"  return float3(mb_lin_to_srgb_1(p.r), mb_lin_to_srgb_1(p.g), mb_lin_to_srgb_1(p.b));\n"
+"}\n"
+"static float4 mb_srgb_premul_to_p3(float4 p) {\n"
+"  if (p.a <= 1e-5) return p;\n"
+"  float3 unp = clamp(p.rgb / p.a, 0.0, 1.0);\n"
+"  return float4(mb_srgb_to_p3(unp) * p.a, p.a);\n"
+"}\n"
+"static float3 mb_p3_to_srgb(float3 c) {\n"
+"  float3 l = float3(mb_srgb_to_lin_1(c.r), mb_srgb_to_lin_1(c.g), mb_srgb_to_lin_1(c.b));\n"
+"  float3 s = float3(\n"
+"    1.2249401763 * l.r - 0.2249401763 * l.g,\n"
+"    -0.0420569547 * l.r + 1.0420569547 * l.g,\n"
+"    -0.0196375546 * l.r - 0.0786360456 * l.g + 1.0982736002 * l.b\n"
+"  );\n"
+"  return float3(mb_lin_to_srgb_1(s.r), mb_lin_to_srgb_1(s.g), mb_lin_to_srgb_1(s.b));\n"
+"}\n"
+"static float4 mb_p3_premul_to_srgb(float4 p) {\n"
+"  if (p.a <= 1e-5) return p;\n"
+"  float3 unp = clamp(p.rgb / p.a, 0.0, 1.0);\n"
+"  return float4(mb_p3_to_srgb(unp) * p.a, p.a);\n"
+"}\n"
+"// External texture / tagged layer gamut conversion only when source gamut mismatches the active surface\n"
+"// (internal offscreen targets bl_tex / perspective scratch have tex_id == 0 and are never converted).\n"
+"static float4 mb_convert_ext_tex(float4 pic, float tex_id, float gamut_flags) {\n"
+"  int gf = int(gamut_flags + 0.5);\n"
+"  if ((gf & 6) == 0 || tex_id <= 0.5) return pic;\n"
+"  if ((gf & 2) != 0) return mb_p3_premul_to_srgb(pic);\n"
+"  if ((gf & 4) != 0) return mb_srgb_premul_to_p3(pic);\n"
+"  return pic;\n"
+"}\n"
 "// A glyph's cover of the words' atlas (bare: no font smoothing) as drawn in `rgb`: dark words (luma to 0.35) raised to\n"
 "// `g` (< 1: its edge's partial pixels fuller, Skia's mask gamma for dark on light), eased to the bare cover by luma\n"
 "// 0.65, light words on dark drawn with it as it is; a pixel it does not cover, or covers whole, as it is. fmain and\n"
 "// ffast_ui both take it from here, so a glyph drawn by either is the same to the byte.\n"
-"static float mb_text_cov(float ta, float3 rgb, float g) {\n"
+"static float mb_text_cov(float ta, float3 rgb, float g, float gamut_flags) {\n"
 "  if (g <= 0.0 || g == 1.0 || ta <= 0.0 || ta >= 1.0) return ta;\n"
-"  float k = mix(g, 1.0, smoothstep(0.35, 0.65, luma(rgb)));\n"
+"  float k = mix(g, 1.0, smoothstep(0.35, 0.65, dot(rgb, mb_luma_weights(gamut_flags))));\n"
 "  return k == 1.0 ? ta : pow(ta, k);\n"
 "}\n"
 "static float mb_ink_luma(float3 c) { return dot(c * c, float3(0.2126, 0.7152, 0.0722)); }\n"
@@ -1095,12 +1148,13 @@ MB_CORNER_SL
 "    float2 uv = clamp(at + tex, at + 0.5, at + I.c2.zw - 0.5);\n"
 "    // (a texel's centre, a power of two over: the same texel as its place in texels)\n"
 "    float4 t = colour ? catlas.sample(s, uv / side, uint(layer)) : float4(atlas.sample(s, uv / side, uint(layer)).r);\n"
+"    if (colour && (int(u.gamut_flags + 0.5) & 1) != 0) t = mb_srgb_premul_to_p3(t);\n"
 "    if (kind == 1 && I.p.x > 0.5) {\n"
 "      float gt = clamp(u.blur_layer > 0.0 && I.rot.x == 0.0 ? (in.pos.x + in.origin_px.x - in.rect_px.x) / max(in.rect_px.z, 1e-6) : (p.x - I.rect.x) / max(I.rect.z, 1e-6), 0.0, 1.0);\n"
 "      float4 c0 = float4(col.rgb * col.a, col.a);\n"
 "      float4 c1 = float4(I.rr.rgb * I.rr.a, I.rr.a);\n"
 "      float4 cm = mix(c0, c1, gt);\n"
-"      float ta = colour ? t.a : mb_text_cov(t.a, cm.rgb / max(cm.a, 1e-4), u.text_gamma);\n"
+"      float ta = colour ? t.a : mb_text_cov(t.a, cm.rgb / max(cm.a, 1e-4), u.text_gamma, u.gamut_flags);\n"
 "      return (cm * ta) * cover;\n"
 "    }\n"
 "    if (kind == 11 && I.pad.w == 0.0 && (I.pad.y != 0.0 || I.pad.z != 0.0)) {\n"
@@ -1113,12 +1167,12 @@ MB_CORNER_SL
 "      return (gf * t.a) * cover;\n"
 "    }\n"
 "    if (kind == 1 || kind == 7) {\n"
-"      float ta = colour ? t.a : mb_text_cov(t.a, col.rgb, u.text_gamma);\n"
+"      float ta = colour ? t.a : mb_text_cov(t.a, col.rgb, u.text_gamma, u.gamut_flags);\n"
 "      return (float4(col.rgb, 1.0) * (ta * col.a)) * cover;\n"
 "    }\n"
 "    // (a shape's or halo's mask: its cover as it is)\n"
 "    if (kind == 11) return (float4(col.rgb, 1.0) * (t.a * col.a)) * cover;\n"
-"    if (I.p.w > 0.0) t.rgb = mix(t.rgb, float3(dot(t.rgb, float3(0.2126, 0.7152, 0.0722))), I.p.w);\n"
+"    if (I.p.w > 0.0) t.rgb = mix(t.rgb, float3(dot(t.rgb, mb_luma_weights(u.gamut_flags))), I.p.w);\n"
 "    return (t * col.a) * cover;\n"
 "  }\n"
 "  if (kind == 6) {\n"
@@ -2128,6 +2182,7 @@ MB_CORNER_SL
 "    float4 pic = (one_kind == 4)\n"
 "      ? mb_sample_pic(img, si, clamp(uv, 0.0, 1.0), dudx, dudy)\n"
 "      : img.sample(si, clamp(uv, 0.0, 1.0), gradient2d(dudx, dudy));\n"
+"    if (I.pad.z >= -0.5) pic = mb_convert_ext_tex(pic, I.pad.x, u.gamut_flags);\n"
 "    float edge = clamp(0.5 - d * u.scale, 0.0, 1.0);\n"
 "    if (I.pad.z > 0.5) {\n"
 "      // Only picture edges inside the frame cut it; the frame's clip covers shared edges once.\n"
@@ -2158,7 +2213,7 @@ MB_CORNER_SL
 "    } else {\n"
 "      pic.rgb *= col.rgb;\n"
 "    }\n"
-"    if (I.p.w > 0.0) pic.rgb = mix(pic.rgb, float3(dot(pic.rgb, float3(0.2126, 0.7152, 0.0722))), I.p.w);\n"
+"    if (I.p.w > 0.0) pic.rgb = mix(pic.rgb, float3(dot(pic.rgb, mb_luma_weights(u.gamut_flags))), I.p.w);\n"
 "    return (pic * (col.a * edge)) * cover;\n"
 "  }\n"
 "  if (kind == 17) {\n"
@@ -2177,10 +2232,12 @@ MB_CORNER_SL
 "    float2 dudx = dfdx(uv_raw);\n"
 "    float2 dudy = dfdy(uv_raw);\n"
 "    float4 pic = img.sample(si, clamp(uv, 0.0, 1.0), gradient2d(dudx, dudy));\n"
+"    pic = mb_convert_ext_tex(pic, I.pad.x, u.gamut_flags);\n"
 "    pic.rgb *= col.rgb;\n"
 "    return (pic * (col.a * edge)) * cover;\n"
 "  }\n"
 "  if (kind == 2) {\n"
+"    bool p3_dither = (int(u.gamut_flags + 0.5) & 1) != 0;\n"
 "    // inside its box alone (c2.x below 0, CSS's inset box-shadow): what lies outside the hole its edge makes (moved\n"
 "    // by c2.yz, pulled in by c2.w, its corners less c2.w) inside the box, blurred by p.w (0: a sharp edge, the\n"
 "    // box's cover less the hole's, so an edge the hole shares with the box leaves nothing)\n"
@@ -2191,7 +2248,9 @@ MB_CORNER_SL
 "      float inb = clamp(0.5 - d * u.scale, 0.0, 1.0);\n"
 "      float sa = I.p.w > 0.0 ? inb * (1.0 - mb_shadow(q, hh, hr, I.p.w))\n"
 "                             : max(inb - clamp(0.5 - mb_sd_box(q, hh, hr, band) * u.scale, 0.0, 1.0), 0.0);\n"
-"      return (float4(col.rgb, 1.0) * col.a * sa) * cover;\n"
+"      float eff_a = col.a * sa;\n"
+"      if (p3_dither && eff_a > 0.0 && eff_a < 1.0) eff_a = clamp(eff_a + mb_dither(p * u.scale) / 255.0, 0.0, 1.0);\n"
+"      return (float4(col.rgb, 1.0) * eff_a) * cover;\n"
 "    }\n"
 "    if (I.pad.x <= -2.5) {\n"
 "      float d_sh = sd_bubble_shape(p, I.rect, s_rr0, I.pad.x);\n"
@@ -2201,7 +2260,9 @@ MB_CORNER_SL
 "        float db = sd_bubble_shape(p + float2(0.0, I.c2.y), I.rect, s_rr0, I.pad.x);\n"
 "        a *= clamp(0.5 + db * u.scale, 0.0, 1.0);\n"
 "      }\n"
-"      return (float4(col.rgb, 1.0) * col.a * a) * cover;\n"
+"      float eff_a = col.a * a;\n"
+"      if (p3_dither && eff_a > 0.0 && eff_a < 1.0) eff_a = clamp(eff_a + mb_dither(p * u.scale) / 255.0, 0.0, 1.0);\n"
+"      return (float4(col.rgb, 1.0) * eff_a) * cover;\n"
 "    }\n"
 "    // as Core Animation's: the shape blurred, sigma its radius (corner.sl mb_shadow)\n"
 "    float a = mb_shadow(qlocal, hs, rad, max(I.p.w, 0.25));\n"
@@ -2211,7 +2272,9 @@ MB_CORNER_SL
 "      float db = mb_sd_box(q, hs, mb_corner_of(q, I.rr), band);\n"
 "      a *= clamp(0.5 + db * u.scale, 0.0, 1.0);\n"
 "    }\n"
-"    return (float4(col.rgb, 1.0) * col.a * a) * cover;\n"
+"    float eff_a = col.a * a;\n"
+"    if (p3_dither && eff_a > 0.0 && eff_a < 1.0) eff_a = clamp(eff_a + mb_dither(p * u.scale) / 255.0, 0.0, 1.0);\n"
+"    return (float4(col.rgb, 1.0) * eff_a) * cover;\n"
 "  }\n"
 "  float a = clamp(0.5 - d * u.scale, 0.0, 1.0);\n"
 "  if (kind == 16) {\n"
@@ -2329,7 +2392,7 @@ MB_CORNER_SL
 "    bool exact = max(off.x, off.y) <= 0.05 && max(abs(r0.x - r0i.x), abs(r0.y - r0i.y)) <= 0.05;\n"
 "    float2 tex = exact ? floor((u.blur_layer > 0.0 ? in.pos.xy + in.origin_px : p * u.scale) - r0i) + 0.5 : u.blur_layer > 0.0 ? (in.pos.xy + in.origin_px - in.rect_px.xy) / in.rect_px.zw * I.c2.zw : (p - I.rect.xy) / I.rect.zw * I.c2.zw;\n"
 "    float2 uv = clamp(at + tex, at + 0.5, at + I.c2.zw - 0.5);\n"
-"    float ta = mb_text_cov(atlas.sample(s, uv / side, uint(layer)).r, col.rgb, u.text_gamma);\n"
+"    float ta = mb_text_cov(atlas.sample(s, uv / side, uint(layer)).r, col.rgb, u.text_gamma, u.gamut_flags);\n"
 "    return float4(col.rgb, 1.0) * (ta * col.a);\n"
 "  }\n"
 "  float2 hs = I.rect.zw * 0.5;\n"
@@ -2840,6 +2903,19 @@ static id<MTLRenderPipelineState> kind_pipe(id<MTLRenderPipelineState> p, int ki
 
 
 static id<MTLTexture> tex_of(int tid);
+#ifdef MB_FRAME_TEX_TABLE
+static int tex_is_p3(int tid);
+#else
+static inline int tex_is_p3(int tid) {
+  if (tid <= 0) return -1;
+  id<MTLTexture> tex = tex_of(tid);
+  if (!tex) return -1;
+  NSString *lbl = [tex respondsToSelector:@selector(label)] ? tex.label : nil;
+  if ([lbl isEqualToString:@"invar.p3"]) return 1;
+  if (tid > MB_LAYER_TEX) return [lbl isEqualToString:@"invar.srgb"] ? 0 : -1;
+  return 0;
+}
+#endif
 
 #ifndef MB_CORE_ENCODER
 #define MB_CORE_ENCODER(e) (e)
@@ -3605,6 +3681,7 @@ typedef struct {
   int32_t whole, picked;
   Grab grab;
   double key[7];
+  int gamut_p3;
   int valid;
   int tid;
   unsigned used;
@@ -4713,10 +4790,12 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
 
 // The slot whose blur is of what the capture now is (under_now), or -1.
 static int slot_same(const Grab *m, const double key[7]) {
+  int cur_p3 = at_gamut_p3 ? 1 : 0;
   for (int i = 0; i < MB_GLASS_SLOTS; i++) {
     GlassSlot *s = &slots[i];
-    if (s->valid && s->under_n == under_now_n && s->whole == under_whole && s->picked == under_picked &&
-        memcmp(&s->grab, m, sizeof *m) == 0 && memcmp(s->key, key, sizeof s->key) == 0 &&
+    if (s->valid && s->gamut_p3 == cur_p3 && s->under_n == under_now_n && s->whole == under_whole &&
+        s->picked == under_picked && memcmp(&s->grab, m, sizeof *m) == 0 &&
+        memcmp(s->key, key, sizeof s->key) == 0 &&
         memcmp(s->under, under_now, under_now_n * sizeof(float)) == 0)
       return i;
   }
@@ -5170,6 +5249,7 @@ static void slot_keep(int i, const Grab *m, const double key[7]) {
   s->picked = under_picked;
   s->grab = *m;
   memcpy(s->key, key, sizeof s->key);
+  s->gamut_p3 = at_gamut_p3 ? 1 : 0;
   s->valid = 1;
 }
 
@@ -5246,9 +5326,19 @@ static int mb_test_enc_plain;
 // A render pass's encoder and what it was last given: its pipeline and fragment texture 1 (the image a run shows),
 // each set again only when it changes. Only begin_pass_ex makes one, and it fills this in as it binds them.
 typedef struct {
+  float vp[2];
+  float scale;
+  float text_gamma;
+  float origin[2];
+  float blur_layer;
+  float gamut_flags;
+} MBPassUniform;
+
+typedef struct {
   id<MTLRenderCommandEncoder> enc;
   id<MTLRenderPipelineState> pipe;
   id<MTLTexture> tex1;
+  MBPassUniform u;
 } MBEncState;
 
 static inline void enc_pipe(MBEncState *s, id<MTLRenderPipelineState> want) {
@@ -5263,6 +5353,22 @@ static inline void enc_tex1(MBEncState *s, id<MTLTexture> want) {
   [s->enc setFragmentTexture:want atIndex:1];
   s->tex1 = want;
   MB_TEST_COUNT(mb_test_enc_tex1_sets);
+}
+
+static inline void enc_gamut(MBEncState *s, float want_gf) {
+  if (want_gf == s->u.gamut_flags) return;
+  s->u.gamut_flags = want_gf;
+  [s->enc setFragmentBytes:&s->u length:sizeof(s->u) atIndex:1];
+}
+
+static inline float gamut_flags_for_tex(int tid, int hole) {
+  int gf = at_gamut_p3 ? 1 : 0;
+  if (!hole && tid > 0) {
+    int tp3 = tex_is_p3(tid);
+    if (tp3 == 1 && !at_gamut_p3) gf |= 2;
+    else if (tp3 == 0 && at_gamut_p3) gf |= 4;
+  }
+  return (float)gf;
 }
 
 // The exponent a dark glyph's partial cover is raised to (fmain, ffast_ui: mb_text_cov), as Skia's mask gamma does
@@ -5294,9 +5400,9 @@ static id<MTLRenderCommandEncoder> begin_pass_ex(id<MTLCommandBuffer> cb, id<MTL
     [enc setViewport:(MTLViewport){0, 0, (double)vpw, (double)vph, 0, 1}];
     [enc setScissorRect:(MTLScissorRect){0, 0, (NSUInteger)vpw, (NSUInteger)vph}];
   }
-  // (text_gamma: dark words' cover's exponent, mb_text_cov)
-  struct { float vp[2]; float scale; float text_gamma; float origin[2]; float blur_layer, pad; } u = {
-    {vp_w, vp_h}, (float)at_scale, mb_text_dark_gamma(), {ox, oy}, 0.0f, 0.0f};
+  // (text_gamma: dark words' cover's exponent, mb_text_cov; gamut_flags: bit 0 = Display P3 target)
+  MBPassUniform u = {
+    {vp_w, vp_h}, (float)at_scale, mb_text_dark_gamma(), {ox, oy}, 0.0f, at_gamut_p3 ? 1.0f : 0.0f};
   [enc setRenderPipelineState:p];
   [enc setVertexBuffer:buf offset:0 atIndex:0];
   for (int i = 0; i < MB_BLUR_LAYERS; ++i) if (target == bl_tex[i]) u.blur_layer = 1.0f;
@@ -5320,6 +5426,7 @@ static id<MTLRenderCommandEncoder> begin_pass_ex(id<MTLCommandBuffer> cb, id<MTL
   st->enc = enc;
   st->pipe = p;
   st->tex1 = stand_tex;
+  st->u = u;
   return enc;
 }
 
@@ -6249,6 +6356,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
       memset(comp + 32, 0, 8 * sizeof(float));
       enc_pipe(&es, kind_pipe(p, 4));
       enc_tex1(&es, comp_tex);
+      enc_gamut(&es, at_gamut_p3 ? 1.0f : 0.0f);
       [enc setVertexBytes:comp length:sizeof comp atIndex:0];
       [enc setFragmentBytes:comp length:sizeof comp atIndex:0];
       [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:1 baseInstance:0];
@@ -6390,6 +6498,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
         if (ctid > 0 && ctid <= MB_STREAM_TEX && !ct) encode_missing = 1;
         enc_pipe(&ls, cown ? kind_pipe(p, ck) : p);
         enc_tex1(&ls, ct ?: stand_tex);
+        enc_gamut(&ls, gamut_flags_for_tex(ctid, 0));
         [lenc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:ce - cs baseInstance:cs];
         cs = ce;
       }
@@ -6664,6 +6773,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
       }
     }
     enc_tex1(&es, t ?: stand_tex);
+    enc_gamut(&es, gamut_flags_for_tex(tid, hole));
     if (!cull_run) {
       if (no_band) [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6
                            instanceCount:end - start baseInstance:start];

@@ -1565,6 +1565,51 @@ struct Inst {
 @group(1) @binding(0) var u_img: texture_2d<f32>;
 @group(1) @binding(1) var s_img: sampler;
 
+fn mb_luma_weights(gf: f32) -> vec3<f32> {
+  return select(vec3<f32>(0.2126, 0.7152, 0.0722), vec3<f32>(0.2289746, 0.6917385, 0.0792869), (i32(gf + 0.5) & 1) != 0);
+}
+fn mb_srgb_to_lin_1(v: f32) -> f32 {
+  return select(pow(max((v + 0.055) / 1.055, 0.0), 2.4), v / 12.92, v <= 0.04045);
+}
+fn mb_lin_to_srgb_1(v: f32) -> f32 {
+  let x = clamp(v, 0.0, 1.0);
+  return select(1.055 * pow(x, 1.0 / 2.4) - 0.055, x * 12.92, x <= 0.0031308);
+}
+fn mb_srgb_to_p3(c: vec3<f32>) -> vec3<f32> {
+  let l = vec3<f32>(mb_srgb_to_lin_1(c.r), mb_srgb_to_lin_1(c.g), mb_srgb_to_lin_1(c.b));
+  let p = vec3<f32>(
+    0.8224619687 * l.r + 0.1775380313 * l.g,
+    0.0331941989 * l.r + 0.9668058011 * l.g,
+    0.0170826307 * l.r + 0.0723974407 * l.g + 0.9105199286 * l.b
+  );
+  return vec3<f32>(mb_lin_to_srgb_1(p.r), mb_lin_to_srgb_1(p.g), mb_lin_to_srgb_1(p.b));
+}
+fn mb_srgb_premul_to_p3(p: vec4<f32>) -> vec4<f32> {
+  if (p.a <= 1e-5) { return p; }
+  let unp = clamp(p.rgb / p.a, vec3<f32>(0.0), vec3<f32>(1.0));
+  return vec4<f32>(mb_srgb_to_p3(unp) * p.a, p.a);
+}
+fn mb_p3_to_srgb(c: vec3<f32>) -> vec3<f32> {
+  let l = vec3<f32>(mb_srgb_to_lin_1(c.r), mb_srgb_to_lin_1(c.g), mb_srgb_to_lin_1(c.b));
+  let s = vec3<f32>(
+    1.2249401763 * l.r - 0.2249401763 * l.g,
+    -0.0420569547 * l.r + 1.0420569547 * l.g,
+    -0.0196375546 * l.r - 0.0786360456 * l.g + 1.0982736002 * l.b
+  );
+  return vec3<f32>(mb_lin_to_srgb_1(s.r), mb_lin_to_srgb_1(s.g), mb_lin_to_srgb_1(s.b));
+}
+fn mb_p3_premul_to_srgb(p: vec4<f32>) -> vec4<f32> {
+  if (p.a <= 1e-5) { return p; }
+  let unp = clamp(p.rgb / p.a, vec3<f32>(0.0), vec3<f32>(1.0));
+  return vec4<f32>(mb_p3_to_srgb(unp) * p.a, p.a);
+}
+fn mb_convert_ext_tex(pic: vec4<f32>, gf_f: f32) -> vec4<f32> {
+  let gf = i32(gf_f + 0.5);
+  if ((gf & 2) != 0) { return mb_p3_premul_to_srgb(pic); }
+  if ((gf & 4) != 0) { return mb_srgb_premul_to_p3(pic); }
+  return pic;
+}
+
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) @interpolate(flat) v_rot: vec4<f32>,
@@ -2015,8 +2060,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
       return o * cover;
     }
     var tc = t;
+    if (kind == 3 && (i32(u.opt_f.z + 0.5) & 1) != 0) {
+      tc = mb_srgb_premul_to_p3(tc);
+    }
     if (kind == 3 && v_p.w > 0.0) {
-      tc = vec4<f32>(mix(tc.rgb, vec3<f32>(dot(tc.rgb, vec3<f32>(0.2126, 0.7152, 0.0722))), v_p.w), tc.a);
+      tc = vec4<f32>(mix(tc.rgb, vec3<f32>(dot(tc.rgb, mb_luma_weights(u.opt_f.z))), v_p.w), tc.a);
     }
     o = select(tc * col.a, vec4<f32>(col.rgb, 1.0) * (t.a * col.a), kind == 1 || kind == 11);
     return o * cover;
@@ -2040,6 +2088,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let dudx = select(dpdx_p, vec2<f32>(1.0, 0.0), axis_aligned) / extent * in.v_c2.zw;
     let dudy = select(dpdy_p, vec2<f32>(0.0, 1.0), axis_aligned) / extent * in.v_c2.zw;
     var pic = mb_sample_pic(clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), dudx, dudy);
+    if (in.v_pad.z >= -0.5) {
+      pic = mb_convert_ext_tex(pic, u.opt_f.z);
+    }
     var edge = clamp(0.5 - d * u.scale, 0.0, 1.0);
     if (in.v_pad.z > 0.5) {
       let size = in.v_rect.zw / in.v_c2.zw;
@@ -2077,13 +2128,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
       pic = vec4<f32>(pic.rgb * col.rgb, pic.a);
     }
     if (v_p.w > 0.0) {
-      pic = vec4<f32>(mix(pic.rgb, vec3<f32>(dot(pic.rgb, vec3<f32>(0.2126, 0.7152, 0.0722))), v_p.w), pic.a);
+      pic = vec4<f32>(mix(pic.rgb, vec3<f32>(dot(pic.rgb, mb_luma_weights(u.opt_f.z))), v_p.w), pic.a);
     }
     o = pic * (col.a * edge);
     return o * cover;
   }
 
   if (ONE_KIND == 2) {
+    let p3_dither = (i32(u.opt_f.z + 0.5) & 1) != 0;
     if (in.v_c2.x < -0.5) {
       let q = local_q - in.v_c2.yz;
       let hh = max(hs - vec2<f32>(in.v_c2.w), vec2<f32>(0.0));
@@ -2099,7 +2151,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
       } else {
         sa = max(inb - clamp(0.5 - mb_sd_box(q, hh, hr, band) * u.scale, 0.0, 1.0), 0.0);
       }
-      o = vec4<f32>(col.rgb, 1.0) * (col.a * sa);
+      var eff_a = col.a * sa;
+      if (p3_dither && eff_a > 0.0 && eff_a < 1.0) { eff_a = clamp(eff_a + mb_dither(p * u.scale) / 255.0, 0.0, 1.0); }
+      o = vec4<f32>(col.rgb, 1.0) * eff_a;
       return o * cover;
     }
     var a = mb_shadow(local_q, hs, rad, max(v_p.w, 0.25));
@@ -2108,7 +2162,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
       let db = mb_sd_box(q, hs, mb_corner_of(q, in.v_rr), band);
       a = a * clamp(0.5 + db * u.scale, 0.0, 1.0);
     }
-    o = vec4<f32>(col.rgb, 1.0) * (col.a * a);
+    var eff_a = col.a * a;
+    if (p3_dither && eff_a > 0.0 && eff_a < 1.0) { eff_a = clamp(eff_a + mb_dither(p * u.scale) / 255.0, 0.0, 1.0); }
+    o = vec4<f32>(col.rgb, 1.0) * eff_a;
     return o * cover;
   }
 
@@ -2192,6 +2248,51 @@ struct Inst {
 
 @group(2) @binding(0) var u_bd: texture_2d<f32>;
 @group(2) @binding(1) var u_ad: texture_2d<f32>;
+
+fn mb_luma_weights(gf: f32) -> vec3<f32> {
+  return select(vec3<f32>(0.2126, 0.7152, 0.0722), vec3<f32>(0.2289746, 0.6917385, 0.0792869), (i32(gf + 0.5) & 1) != 0);
+}
+fn mb_srgb_to_lin_1(v: f32) -> f32 {
+  return select(pow(max((v + 0.055) / 1.055, 0.0), 2.4), v / 12.92, v <= 0.04045);
+}
+fn mb_lin_to_srgb_1(v: f32) -> f32 {
+  let x = clamp(v, 0.0, 1.0);
+  return select(1.055 * pow(x, 1.0 / 2.4) - 0.055, x * 12.92, x <= 0.0031308);
+}
+fn mb_srgb_to_p3(c: vec3<f32>) -> vec3<f32> {
+  let l = vec3<f32>(mb_srgb_to_lin_1(c.r), mb_srgb_to_lin_1(c.g), mb_srgb_to_lin_1(c.b));
+  let p = vec3<f32>(
+    0.8224619687 * l.r + 0.1775380313 * l.g,
+    0.0331941989 * l.r + 0.9668058011 * l.g,
+    0.0170826307 * l.r + 0.0723974407 * l.g + 0.9105199286 * l.b
+  );
+  return vec3<f32>(mb_lin_to_srgb_1(p.r), mb_lin_to_srgb_1(p.g), mb_lin_to_srgb_1(p.b));
+}
+fn mb_srgb_premul_to_p3(p: vec4<f32>) -> vec4<f32> {
+  if (p.a <= 1e-5) { return p; }
+  let unp = clamp(p.rgb / p.a, vec3<f32>(0.0), vec3<f32>(1.0));
+  return vec4<f32>(mb_srgb_to_p3(unp) * p.a, p.a);
+}
+fn mb_p3_to_srgb(c: vec3<f32>) -> vec3<f32> {
+  let l = vec3<f32>(mb_srgb_to_lin_1(c.r), mb_srgb_to_lin_1(c.g), mb_srgb_to_lin_1(c.b));
+  let s = vec3<f32>(
+    1.2249401763 * l.r - 0.2249401763 * l.g,
+    -0.0420569547 * l.r + 1.0420569547 * l.g,
+    -0.0196375546 * l.r - 0.0786360456 * l.g + 1.0982736002 * l.b
+  );
+  return vec3<f32>(mb_lin_to_srgb_1(s.r), mb_lin_to_srgb_1(s.g), mb_lin_to_srgb_1(s.b));
+}
+fn mb_p3_premul_to_srgb(p: vec4<f32>) -> vec4<f32> {
+  if (p.a <= 1e-5) { return p; }
+  let unp = clamp(p.rgb / p.a, vec3<f32>(0.0), vec3<f32>(1.0));
+  return vec4<f32>(mb_p3_to_srgb(unp) * p.a, p.a);
+}
+fn mb_convert_ext_tex(pic: vec4<f32>, gf_f: f32) -> vec4<f32> {
+  let gf = i32(gf_f + 0.5);
+  if ((gf & 2) != 0) { return mb_p3_premul_to_srgb(pic); }
+  if ((gf & 4) != 0) { return mb_srgb_premul_to_p3(pic); }
+  return pic;
+}
 @group(2) @binding(2) var u_veil: texture_2d<f32>;
 @group(2) @binding(3) var s_bd: sampler;
 
@@ -3403,8 +3504,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
       return o * cover;
     }
     var tc = t;
+    if (kind == 3 && (i32(u.opt_f.z + 0.5) & 1) != 0) {
+      tc = mb_srgb_premul_to_p3(tc);
+    }
     if (kind == 3 && v_p.w > 0.0) {
-      tc = vec4<f32>(mix(tc.rgb, vec3<f32>(dot(tc.rgb, vec3<f32>(0.2126, 0.7152, 0.0722))), v_p.w), tc.a);
+      tc = vec4<f32>(mix(tc.rgb, vec3<f32>(dot(tc.rgb, mb_luma_weights(u.opt_f.z))), v_p.w), tc.a);
     }
     o = select(tc * col.a, vec4<f32>(col.rgb, 1.0) * (t.a * col.a), kind == 1 || kind == 7 || kind == 11);
     return o * cover;
@@ -4339,6 +4443,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let dudx = (d_lp_dx / sz) * in.v_c2.zw;
     let dudy = (d_lp_dy / sz) * in.v_c2.zw;
     var pic = textureSampleGrad(u_img, s_img, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), dudx, dudy);
+    pic = mb_convert_ext_tex(pic, u.opt_f.z);
     pic = vec4<f32>(pic.rgb * col.rgb, pic.a);
     o = pic * (col.a * edge);
     return o * cover;
@@ -4368,6 +4473,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let dudx = select(dpdx_p, vec2<f32>(1.0, 0.0), axis_aligned) / extent * in.v_c2.zw;
     let dudy = select(dpdy_p, vec2<f32>(0.0, 1.0), axis_aligned) / extent * in.v_c2.zw;
     var pic = mb_sample_pic(clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), dudx, dudy);
+    if (in.v_pad.z >= -0.5) {
+      pic = mb_convert_ext_tex(pic, u.opt_f.z);
+    }
     var edge = clamp(0.5 - d * u.scale, 0.0, 1.0);
     if (in.v_pad.z > 0.5) {
       let size = in.v_rect.zw / in.v_c2.zw;
@@ -4405,13 +4513,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
       pic = vec4<f32>(pic.rgb * col.rgb, pic.a);
     }
     if (v_p.w > 0.0) {
-      pic = vec4<f32>(mix(pic.rgb, vec3<f32>(dot(pic.rgb, vec3<f32>(0.2126, 0.7152, 0.0722))), v_p.w), pic.a);
+      pic = vec4<f32>(mix(pic.rgb, vec3<f32>(dot(pic.rgb, mb_luma_weights(u.opt_f.z))), v_p.w), pic.a);
     }
     o = pic * (col.a * edge);
     return o * cover;
   }
 
   if (ONE_KIND == 2) {
+    let p3_dither = (i32(u.opt_f.z + 0.5) & 1) != 0;
     if (in.v_c2.x < -0.5) {
       let q = local_q - in.v_c2.yz;
       let hh = max(hs - vec2<f32>(in.v_c2.w), vec2<f32>(0.0));
@@ -4427,7 +4536,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
       } else {
         sa = max(inb - clamp(0.5 - mb_sd_box(q, hh, hr, band) * u.scale, 0.0, 1.0), 0.0);
       }
-      o = vec4<f32>(col.rgb, 1.0) * (col.a * sa);
+      var eff_a = col.a * sa;
+      if (p3_dither && eff_a > 0.0 && eff_a < 1.0) { eff_a = clamp(eff_a + mb_dither(p * u.scale) / 255.0, 0.0, 1.0); }
+      o = vec4<f32>(col.rgb, 1.0) * eff_a;
       return o * cover;
     }
     if (!SHORT_CLIP && in.v_pad.x <= -2.5) {
@@ -4438,7 +4549,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let db = sd_bubble_shape(p + vec2<f32>(0.0, in.v_c2.y), in.v_rect, s_rr0, in.v_pad.x);
         a_sh = a_sh * clamp(0.5 + db * u.scale, 0.0, 1.0);
       }
-      o = vec4<f32>(col.rgb, 1.0) * (col.a * a_sh);
+      var eff_a = col.a * a_sh;
+      if (p3_dither && eff_a > 0.0 && eff_a < 1.0) { eff_a = clamp(eff_a + mb_dither(p * u.scale) / 255.0, 0.0, 1.0); }
+      o = vec4<f32>(col.rgb, 1.0) * eff_a;
       return o * cover;
     }
     var a = mb_shadow(local_q, hs, rad, max(v_p.w, 0.25));
@@ -4447,7 +4560,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
       let db = mb_sd_box(q, hs, mb_corner_of(q, in.v_rr), band);
       a = a * clamp(0.5 + db * u.scale, 0.0, 1.0);
     }
-    o = vec4<f32>(col.rgb, 1.0) * (col.a * a);
+    var eff_a = col.a * a;
+    if (p3_dither && eff_a > 0.0 && eff_a < 1.0) { eff_a = clamp(eff_a + mb_dither(p * u.scale) / 255.0, 0.0, 1.0); }
+    o = vec4<f32>(col.rgb, 1.0) * eff_a;
     return o * cover;
   }
 

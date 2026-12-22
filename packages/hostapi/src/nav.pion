@@ -91,7 +91,33 @@ pub fn NavBar::to_json(self : NavBar) -> String {
   for f in self.floating {
     floating.push(codec::Json::Object(collections::ordered_map_from_array([("item", nav_item_json(f.item)), ("x", codec::Json::number(f.x)), ("y", codec::Json::number(f.y)), ("w", codec::Json::number(f.w)), ("h", codec::Json::number(f.h)), ("blocked", codec::Json::boolean(f.blocked))])))
   }
-  let j : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("floating", codec::Json::array(floating)), ("groups", codec::Json::array(groups)), ("selected", codec::Json::string(self.selected)), ("ink", codec::Json::number((self.ink & 0xFFFFFFFFL).to_double())), ("chosen_ink", codec::Json::number((self.chosen_ink & 0xFFFFFFFFL).to_double())), ("more_icon", codec::Json::string(self.more_icon)), ("bare", codec::Json::boolean(self.bare)), ("title", codec::Json::string(self.title))]))
+  let fields : Array[(String, codec::Json)] = [
+    ("floating", codec::Json::array(floating)),
+    ("groups", codec::Json::array(groups)),
+    ("selected", codec::Json::string(self.selected)),
+    ("ink", codec::Json::number((self.ink & 0xFFFFFFFFL).to_double())),
+    ("chosen_ink", codec::Json::number((self.chosen_ink & 0xFFFFFFFFL).to_double())),
+    ("more_icon", codec::Json::string(self.more_icon)),
+    ("bare", codec::Json::boolean(self.bare)),
+    ("title", codec::Json::string(self.title)),
+  ]
+  if color_gamut_requested() && self.ink >= 0L && (self.ink & 0x4000000000000000L) != 0L {
+    fields.push(("ink_p3", codec::Json::array([
+      codec::Json::number(((self.ink >> 52) & 0x3FFL).to_double() / 1023.0),
+      codec::Json::number(((self.ink >> 42) & 0x3FFL).to_double() / 1023.0),
+      codec::Json::number(((self.ink >> 32) & 0x3FFL).to_double() / 1023.0),
+      codec::Json::number((self.ink & 0xFFL).to_double() / 255.0),
+    ])))
+  }
+  if color_gamut_requested() && self.chosen_ink >= 0L && (self.chosen_ink & 0x4000000000000000L) != 0L {
+    fields.push(("chosen_ink_p3", codec::Json::array([
+      codec::Json::number(((self.chosen_ink >> 52) & 0x3FFL).to_double() / 1023.0),
+      codec::Json::number(((self.chosen_ink >> 42) & 0x3FFL).to_double() / 1023.0),
+      codec::Json::number(((self.chosen_ink >> 32) & 0x3FFL).to_double() / 1023.0),
+      codec::Json::number((self.chosen_ink & 0xFFL).to_double() / 255.0),
+    ])))
+  }
+  let j : codec::Json = codec::Json::Object(collections::ordered_map_from_array(fields))
   j.stringify()
 }
 
