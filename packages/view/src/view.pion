@@ -895,6 +895,8 @@ pub struct Tree {
   mut measured_ms : Double
   mut boxes_held : Int
   boxes_held_at : Array[Int]
+  after_boxes : Array[() -> Unit]
+  mut after_boxes_next : Int
   mut boxes_one_by_one : Int
   // whether any node of it ever said a system tip (View::system_tip): none, none looked for under the pointer
   mut tips_said : Bool
@@ -1671,6 +1673,8 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     preps: PrepBook::new(),
     boxes_held: 0,
     boxes_held_at: [],
+    after_boxes: [],
+    after_boxes_next: 0,
     boxes_one_by_one: 0,
     timed: Option::None,
     structuring: 0,
@@ -3046,6 +3050,7 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.pointer_again = false
   self.bindings_due.clear()
   self.room_probes.clear()
+  self.after_boxes.clear()
   self.after_bindings.clear()
   self.bindings = 0
   self.pulls_marked.clear()
@@ -14414,6 +14419,38 @@ fn Tree::boxes_flushed(self : Tree) -> Unit {
     }
   }
   self.boxes_held_at.clear()
+  self.finish_box_changes()
+}
+
+///|
+/// Run after the current box change, or immediately if idle. A layout or
+/// Tab order read can flush early. Work added during a flush runs at the
+/// tail of the same queue. Disposal drops any outstanding callbacks.
+pub fn Tree::after_box_change(self : Tree, f : () -> Unit) -> Unit {
+  if self.gone { return }
+  self.after_boxes.push(f)
+  if self.boxes_held == 0 { self.finish_box_changes() }
+}
+
+fn Tree::finish_box_changes(self : Tree) -> Unit {
+  if self.after_boxes_next > 0 || self.after_boxes.is_empty() || self.gone { return }
+  // Advance before calling out. Only the outer flush runs and clears the
+  // queue. Bound successive rounds of new work, not the number of groups.
+  let mut rounds = 0
+  while self.after_boxes_next < self.after_boxes.length() {
+    rounds += 1
+    if rounds > 1000 {
+      halt::saying("after_box_change callbacks did not settle", loc="view.pion")
+    }
+    let end = self.after_boxes.length()
+    while self.after_boxes_next < end && !self.gone {
+      let f = self.after_boxes[self.after_boxes_next]
+      self.after_boxes_next += 1
+      f()
+    }
+  }
+  self.after_boxes.clear()
+  self.after_boxes_next = 0
 }
 
 ///|

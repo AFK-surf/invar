@@ -1709,6 +1709,7 @@ fn Tree::first_focusable_walk(self : Tree, at : Int, takes : Option[(Said) -> Bo
 
 /// First tab-focusable descendant inside `layer` in `kids_in_order` DFS order.
 pub fn Tree::first_focusable_in(self : Tree, layer : NodeId, takes? : (Said) -> Bool) -> Option[NodeId] {
+  self.finish_box_changes()
   if !self.keys_own(layer) {
     return None
   }
