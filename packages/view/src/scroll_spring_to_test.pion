@@ -353,3 +353,105 @@ test "scroll goes_by_code distinguishes programmatic glides from notched mouse w
   sst_check(transitions.length() == 5 && !transitions[4], "reactive goes_by_code fired false on user wheel takeover")
   watch()
 }
+
+///|
+test "scroll spring_to: follow a receding edge back into a column or row" {
+  for across in [false, true] {
+    for target in [200.0, 1159.0] {
+      let s = if across { Scroll::across() } else { Scroll::plain() }
+      let extra = signals::signal(0.0)
+      let (tree, _, _) = growth_tree(s, extra)
+      s.put(s.most())
+      s.spring_to(target)
+      extra.set(-40.0)
+      tree.frame(200.0, 200.0, now=0.0)
+      debug_assert(s.goes_by_code() && s.at(tree) == 1160.0, "keep moving from the new edge")
+      let dt = 1000.0 / 240.0
+      tree.frame(200.0, 200.0, now=dt)
+      let x = s.at(tree)
+      debug_assert(x < 1160.0 && x >= target, "move on the first frame")
+      extra.set(0.0)
+      tree.frame(200.0, 200.0, now=dt)
+      debug_assert(s.at(tree) == x, "growing again must not expose the old path")
+      tree.frame(200.0, 200.0, now=600.0)
+      debug_assert(s.glides_till() is None && s.at(tree) == target, "land at the requested stop")
+      tree.dispose()
+    }
+  }
+}
+
+///|
+test "scroll spring_to: stop when a shorter column clips both the position and target" {
+  for target in [1160.0, 1180.0] {
+    let s = Scroll::plain()
+    let extra = signals::signal(0.0)
+    let (tree, _, _) = growth_tree(s, extra)
+    s.put(s.most())
+    s.spring_to(target)
+    extra.set(-40.0)
+    tree.frame(200.0, 200.0, now=0.0)
+    debug_assert(s.glides_till() is None && s.at(tree) == 1160.0, "already at the clipped stop")
+    extra.set(0.0)
+    tree.frame(200.0, 200.0, now=600.0)
+    debug_assert(s.glides_till() is None && s.at(tree) == 1160.0, "stay at rest after growth")
+    tree.dispose()
+  }
+}
+
+///|
+test "scroll spring_to: a new spring survives the old landing time" {
+  let s = Scroll::plain()
+  let extra = signals::signal(0.0)
+  let (tree, _, _) = growth_tree(s, extra)
+  s.put(s.most())
+  s.spring_to(200.0)
+  guard s.glides_till() is Some(end) else { panic("no spring") }
+  extra.set(-100.0)
+  tree.frame(200.0, 200.0, now=8.0)
+  debug_assert(s.at(tree) == 1100.0, "clipped during the glide")
+  tree.frame(200.0, 200.0, now=end)
+  debug_assert(s.goes_by_code() && s.at(tree) > 200.0, "old landing cancelled")
+  tree.frame(200.0, 200.0, now=end + 16.0)
+  debug_assert(s.glides_till() is None && s.at(tree) == 200.0, "new landing")
+  tree.dispose()
+}
+
+///|
+test "scroll spring_to: successive clips keep the incoming speed and never cross a close target" {
+  let s = Scroll::plain()
+  let height = signals::signal(1400.0)
+  let tree = Tree::new(fn(root) {
+    root.scrolls(s, fn(body) {
+      body.box(fn(v) { v.rigid().height(fn() { Some(height.get()) }) })
+    }, fades=false)
+  })
+  tree.frame(200.0, 200.0, now=0.0)
+  s.put(s.most())
+  s.spring_to(0.0)
+  tree.frame(200.0, 200.0, now=32.0)
+  let mut prev = s.at(tree)
+  for t in [40.0, 48.0, 56.0, 64.0, 72.0, 80.0] {
+    tree.frame(200.0, 200.0, now=t)
+    let x = s.at(tree)
+    let speed = s.fling_speed_at(t)
+    // Five one-point clips on consecutive frames, then just half a point left.
+    let clip = if t == 80.0 { 0.5 } else { x - 1.0 }
+    height.set(200.0 + clip)
+    tree.frame(200.0, 200.0, now=t)
+    let next = s.fling_speed_at(t)
+    debug_assert(speed < -1.0 && (next - speed).abs() < 0.000001, "speed at \{t}: \{speed} to \{next}")
+    debug_assert((s.at(tree) - clip).abs() < 0.000001, "start at the new edge")
+    debug_assert(prev - x > 40.0, "keep moving on the next frame")
+    prev = clip
+  }
+  guard s.fling.untracked() is Some(f) else { panic("no spring") }
+  let mut last = f.x0
+  for i in 1..<501 {
+    let x = fling_at(f, f.t0 + i.to_double() / 100.0)
+    debug_assert(x >= -0.000001 && x <= last + 0.000001, "unclamped position \{last} to \{x}")
+    last = x
+  }
+  tree.frame(200.0, 200.0, now=f.end_t)
+  debug_assert(!s.goes_on() && s.at(tree) == 0.0, "land at the start")
+  tree.dispose()
+}

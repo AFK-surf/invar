@@ -22,9 +22,9 @@ import "signals"
 ///|
 /// A fling under way: set out from `x0` at `v0` (points a ms, down the column) at `t0`, at rest at `end_x` at `end_t`;
 /// a page's list's its platform's way (none: a box kept to a height's). `aim`: how far its end was moved from where its
-/// way would have it rest (Scroll::settle_to), come by as it goes (fling_aim_at), none at its start (`spring`: let go
-/// of at rest, drawn to it as a spring is, how far through its time the spring goes (ω·T, fling_spring_k_for); 0 not
-/// so). `by_user`: whether the user's hand started it (true: fling / `Scroll::settle_to`), or the app's code did
+/// way would have it rest (Scroll::settle_to), come by as it goes (fling_aim_at), zero at its start. A positive `spring` is
+/// ω·T for a critically damped spring. Its v0 belongs to the spring itself, including on a clipped start.
+/// `by_user`: whether the user's hand started it (true: fling / `Scroll::settle_to`), or the app's code did
 /// (false: `Scroll::spring_to`), controlling `bar_by_hand` visibility.
 struct Fling {
   x0 : Double
@@ -46,9 +46,8 @@ struct Fling {
 }
 
 ///|
-/// How far a fling's moved end (`aim`) has it off its own way at `t`, and how fast that goes (points a ms): nothing and
-/// still as it sets out, all of it and still at its end; on the way an ease whose speed is none at both ends
-/// (3u² − 2u³), or, let go of at rest, a spring damped critically, its end made exact.
+/// How far a fling's moved end (`aim`) has it off its own way at `t`, and how fast that goes (points a ms): an ease
+/// (3u² − 2u³) or a critically damped spring with the end made exact.
 fn fling_aim_at(f : Fling, t : Double) -> (Double, Double) {
   guard f.aim is Some(aim) else { return (0.0, 0.0) }
   let len = f.end_t - f.t0
@@ -58,10 +57,17 @@ fn fling_aim_at(f : Fling, t : Double) -> (Double, Double) {
   let u = dclamp((t - f.t0) / len, 0.0, 1.0)
   if f.spring > 0.0 {
     let k = f.spring
-    let whole = 1.0 - (1.0 + k) * dmath::exp(-k)
-    let g = (1.0 - (1.0 + k * u) * dmath::exp(-k * u)) / whole
-    let dg = k * k * u * dmath::exp(-k * u) / whole
-    (aim * g, aim * dg / len)
+    let end = dmath::exp(-k)
+    let e = dmath::exp(-k * u)
+    let whole = 1.0 - (1.0 + k) * end
+    let g = (1.0 - (1.0 + k * u) * e) / whole
+    let dg = k * k * u * e / whole
+    // The incoming velocity contributes v0/ω · (1 − exp(−ωt)). The
+    // remaining distance starts at rest. Both parts move the same way
+    // since ω ≥ v0/aim, even just half a point from the destination.
+    let lead = f.v0 * len / k
+    let rest = aim - lead * (1.0 - end)
+    (lead * (1.0 - e) + rest * g, f.v0 * e + rest * dg / len)
   } else {
     (aim * u * u * (3.0 - 2.0 * u), aim * 6.0 * u * (1.0 - u) / len)
   }
@@ -96,6 +102,7 @@ let fling_spring_px : Double = 3.0
 /// far it can go.
 fn fling_at(f : Fling, t : Double) -> Double {
   let off = if f.aim is None { 0.0 } else { fling_aim_at(f, t).0 }
+  if f.spring > 0.0 { return f.x0 + off }
   let tw = if f.way_end > 0.0 && t > f.way_end { f.way_end } else { t }
   match f.way {
     Some(w) => w.at(f, tw) + off
@@ -741,7 +748,7 @@ fn Scroll::plain_fling_grew(self : Scroll, f : Fling, t : Double, d : Double) ->
   // A free fling toward the fixed start, or one cut short there, needs a new landing.
   let chosen = f.aim is Some(_)
   let clipped = raw < top || raw + d <= top || f.end_x + d <= top
-  let toward_start = f.v0 < 0.0 && (!chosen || f.end_x == top)
+  let toward_start = f.spring == 0.0 && f.v0 < 0.0 && (!chosen || f.end_x == top)
   if !clipped && !toward_start {
     let till = if chosen { end } else { f.till + d }
     self.fling.set(Some(Fling::{ ..f, x0: f.x0 + d, end_x: end, till }))
@@ -908,6 +915,7 @@ fn Scroll::speed_now(self : Scroll, tree : Tree, at : Int, t : Double) -> Double
 /// Signed velocity (points a ms) of an active fling at moment `t`, or 0.0 if none is under way.
 fn Scroll::fling_speed_at(self : Scroll, t : Double) -> Double {
   match self.fling.untracked() {
+    Some(f) if f.spring > 0.0 => fling_aim_at(f, t).1
     Some(f) if t < f.end_t =>
     fling_aim_at(f, t).1 +
     (if f.way_end > 0.0 && t > f.way_end { 0.0 } else { match f.way {
@@ -1542,6 +1550,12 @@ pub fn Scroll::spring_to(self : Scroll, to : Double) -> Unit {
     }
   }
   guard active is Some((v, s)) else { return }
+  s.spring_here(v, to, 0.0)
+}
+
+///|
+/// Stay on the same host when a shorter layout clips an ongoing spring.
+fn Scroll::spring_here(s : Scroll, v : View, to : Double, velocity : Double) -> Unit {
   signals::untracked(fn() {
     if s.hand_on.untracked() {
       return
@@ -1595,7 +1609,11 @@ pub fn Scroll::spring_to(self : Scroll, to : Double) -> Unit {
     // Wake any non-`bar_by_hand` bar before installing the fling so `BarState::woke` sees the prior `hides_at`
     // and records `in_at = t` if hidden; then re-notify after `s.fling.set` so `rested_at` holds through `end_t`.
     s.scrolled_at(t, by_user=false)
-    s.fling.set(Some(fling_toward(None, x0, t, want, false)))
+    let f = fling_toward(None, x0, t, want, false)
+    let incoming = velocity / (want - x0)
+    s.fling.set(Some(if incoming > 0.0 {
+      Fling::{ ..f, v0: velocity, spring: dmax(f.spring, incoming * (f.end_t - t)) }
+    } else { f }))
     s.scrolled_at(t, by_user=false)
     s.list_settles(v, t)
   })
@@ -2356,12 +2374,16 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     if s.as_list {
       s.foot_moved(self, t, most)
     }
-    // (a box kept to a height's fling past how far it can go now: stopped there; a page's list's meets its foot instead,
-    // worked out just now)
+    // A spring heading back inside must leave from the new edge. Keeping the part of its
+    // path beyond that edge would stall the first frames and jump if the room grew again.
     if !s.as_list &&
-    s.fling.untracked() is Some(_) &&
+    s.fling.untracked() is Some(f) &&
     signals::untracked(fn() { s.where_at(t) }) >= most {
-      s.stopped(t) |> ignore
+      if !f.by_user && f.end_x < most {
+        s.spring_here(self, f.end_x, s.fling_speed_at(t))
+      } else {
+        s.stopped(t) |> ignore
+      }
     }
     // (no further than it can go, but at its foot however far that comes to be: Scroll::to_foot)
     s.keep_in_room(most)
