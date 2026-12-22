@@ -32,6 +32,7 @@ pub struct Host {
   pub mut display_corner_at : Option[(Int) -> Double]
   pub mut set_window_backdrop : Option[(Int) -> Bool]
   pub mut set_window_backdrop_rect : Option[(Double, Double, Double, Double, Double) -> Bool]
+  pub mut set_window_backdrop_appearance : Option[(Int) -> Bool]
   pub mut window_backdrop_supported : Option[() -> Bool]
   pub mut set_color_gamut : Option[(Int) -> Bool]
   pub mut surface_gamut : Option[() -> Int]
@@ -473,6 +474,7 @@ pub fn Host::noop() -> Host {
     display_corner_at: Option::None,
     set_window_backdrop: Option::None,
     set_window_backdrop_rect: Option::None,
+    set_window_backdrop_appearance: Option::None,
     window_backdrop_supported: Option::None,
     set_color_gamut: Option::None,
     surface_gamut: Option::None,
@@ -918,6 +920,44 @@ pub fn Host::set_window_backdrop_rect(
 }
 
 ///|
+/// Appearance for the active window's clipped native backdrop material.
+#derive(Eq)
+pub enum WindowBackdropAppearance {
+  System
+  Light
+  Dark
+}
+
+///|
+pub fn WindowBackdropAppearance::to_code(self : WindowBackdropAppearance) -> Int {
+  match self {
+    WindowBackdropAppearance::System => -1
+    WindowBackdropAppearance::Light => 0
+    WindowBackdropAppearance::Dark => 1
+  }
+}
+
+///|
+pub fn WindowBackdropAppearance::from_code(code : Int) -> WindowBackdropAppearance {
+  match code {
+    0 => WindowBackdropAppearance::Light
+    1 => WindowBackdropAppearance::Dark
+    _ => WindowBackdropAppearance::System
+  }
+}
+
+///|
+pub fn Host::set_window_backdrop_appearance(
+  self : Host,
+  appearance : WindowBackdropAppearance,
+) -> Bool {
+  match self.set_window_backdrop_appearance {
+    Some(f) => f(appearance.to_code())
+    Option::None => false
+  }
+}
+
+///|
 pub fn Host::window_backdrop_supported(self : Host) -> Bool {
   match self.window_backdrop_supported {
     Some(f) => f()
@@ -1328,6 +1368,13 @@ pub fn window_backdrop_forget(wid : Int) -> Unit {
 /// non-empty rect returns `false` so callers can fall back to an opaque surface.
 pub fn set_window_backdrop_rect(x : Double, y : Double, w : Double, h : Double, radius : Double) -> Bool {
   current.v.set_window_backdrop_rect(x, y, w, h, radius)
+}
+
+///|
+/// Set the appearance of the active window's clipped native backdrop material. Returns `false`
+/// when the host does not install this hook.
+pub fn set_window_backdrop_appearance(appearance : WindowBackdropAppearance) -> Bool {
+  current.v.set_window_backdrop_appearance(appearance)
 }
 
 ///|
