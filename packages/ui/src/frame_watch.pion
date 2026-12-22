@@ -1514,6 +1514,8 @@ fn frame_draw_pass(
     "a moment it waits for came, asked at \{looks_base.wake_by}"
   } else if glyphs_short_owed() {
     "the glyph atlas ran short of room"
+  } else if view_layers_first_owed(c) {
+    "a layer can give focus to its first stop"
   } else {
     ""
   }

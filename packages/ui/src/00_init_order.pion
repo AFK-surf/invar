@@ -3743,6 +3743,7 @@ let old_show_due : signals::Ref[Option[Int]] = signals::ref_new(None)
 let old_focus_shown : signals::Ref[Int] = signals::ref_new(0)
 
 let layer_focus_open : Array[LayerFocus] = []
+let layer_first_waiting : Array[LayerFocus] = []
 
 let leaving_ime_nodes : collections::OrderedMap[view::NodeId, (view::View, () -> Bool)] = collections::ordered_map_new()
 

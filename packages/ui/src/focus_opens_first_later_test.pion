@@ -1,0 +1,243 @@
+import "signals"
+import "view"
+
+// A reference rebuild may itself give the focus away. Inspect the frame the host would
+// draw before the Tester checks it against that rebuild.
+fn first_later_frame(t : Tester, focused : () -> Bool, why : String) -> Unit {
+  let saved = frame_look.v
+  let seen = signals::ref_new(false)
+  frame_look.v = Some(fn(c, w, h, scale, time, kind, scrolled) {
+    seen.v = focused()
+    if saved is Some(check) { check(c, w, h, scale, time, kind, scrolled) }
+  })
+  t.frame()
+  frame_look.v = saved
+  debug_assert(seen.v && focused(), why)
+}
+
+fn first_later_field(mode : Int) -> Unit {
+  let loading = signals::signal(true)
+  let nodes : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    root.fill()
+    root.box(fn(card) {
+      nodes.push(card)
+      card.size(300.0, 200.0).focusable(true, keys=0, tab=false)
+      card.focus_opens_first(takes=fn(_) {
+        let first = card.tree.first_focusable_in(card.id())
+        !(first is Some(id) && card.tree.said_of(id) is Some(s) && s.role is view::Role::TextField)
+      })
+      let search = fn(v : view::View) -> Unit {
+        field(v, Field::new(), placeholder="Find").size(100.0, 40.0)
+      }
+      let button = fn(v : view::View) -> Unit {
+        v.box(fn(b) {
+          nodes.push(b)
+          b.size(80.0, 40.0).says(view::said(.Button, label=if mode == 0 { "Save" } else { "Copy" }))
+          b.focusable(fn() { mode != 0 || !loading.get() })
+        })
+      }
+      if mode == 0 {
+        button(card)
+        search(card)
+      } else if mode == 1 {
+        card.show(fn() { loading.get() }, search)
+        button(card)
+      } else {
+        card.each(fn() { if loading.get() { [1, 2] } else { [2, 1] } }, fn(i) { i }, fn(row, i) {
+          if signals::untracked(fn() { i.get() }) == 1 { search(row) } else { button(row) }
+        })
+      }
+    })
+  })
+  t.frames(10)
+  debug_assert(nodes[0].focused() && !t.ime().0, "the card waits while a field comes first")
+  loading.set(false)
+  first_later_frame(t, fn() { nodes[1].focused() }, "give the button focus on its first eligible frame")
+  t.frames(9)
+  debug_assert(nodes.length() == 2 && nodes[1].focused() && !t.ime().0, "focus stays on the original button")
+  t.dispose()
+}
+
+test "focus_opens_first: Save becomes available before Find" {
+  first_later_field(0)
+}
+
+test "focus_opens_first: removing Find uncovers Copy" {
+  first_later_field(1)
+}
+
+test "focus_opens_first: moving Copy ahead of Find" {
+  first_later_field(2)
+}
+
+fn first_later() -> Unit {
+  let ready = signals::signal(false)
+  let open = signals::signal(false)
+  let nodes : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    root.fill()
+    root.box(fn(o) { o.size(100.0, 40.0).focusable(true) })
+    root.box(fn(layer) {
+      nodes.push(layer)
+      layer.size(300.0, 200.0).focusable(true, keys=0, tab=false).focus_opens_first(active=fn() { open.get() })
+      layer.box(fn(b) {
+        nodes.push(b)
+        b.size(82.0, 50.0).focusable(ready)
+        b.ring(fn() { if b.focus_shown() { (2.0, 2.0, 0x0000FFFFL) } else { (0.0, 0.0, 0L) } })
+      })
+    })
+  }, w=390.0, h=844.0, platform=1)
+  t.frames(3, ms=16.0)
+  t.tab()
+  t.frames(3, ms=16.0)
+  open.set(true)
+  t.frames(60, ms=16.0)
+  debug_assert(nodes[0].focused(), "ground holds focus while loading")
+  ready.set(true)
+  first_later_frame(t, fn() { nodes[1].focus_shown() }, "first control takes keyboard focus on the frame it becomes available")
+  t.dispose()
+}
+
+test "focus_opens_first: a control enabled later gets focus on that frame" {
+  first_later()
+}
+
+test "focus_opens_first: a waiting layer follows input changes but skips paint-only frames" {
+  for mode in 0..<5 {
+    let ready = signals::signal(false)
+    let open = signals::signal(false)
+    let paint = signals::signal(false)
+    let calls = signals::ref_new(0)
+    let nodes : Array[view::View] = []
+    let t = Tester::tree(fn(root) {
+      root.fill()
+      root.box(fn(o) { o.size(100.0, 40.0).focusable(true) })
+      root.box(fn(layer) {
+        layer.size(300.0, 200.0).focusable(true, keys=0, tab=false)
+        layer.focus_opens_first(active=fn() { open.get() }, takes=fn(s) {
+          if !looks_ref_pass.v { calls.v += 1 }
+          s.label == "Continue"
+        })
+        layer.ground(fn() { if paint.get() { 0xff0000ffL } else { 0xffffffffL } })
+        layer.box(fn(b) { b.size(80.0, 40.0).focusable(true).says(view::said(.Button, label="Later")) })
+        let add = fn(parent : view::View) -> Unit {
+          parent.box(fn(b) {
+            nodes.push(b)
+            b.size(80.0, 40.0).focusable(true).says(view::said(.Button, label="Continue"))
+            if mode == 0 { b.presses(ready) }
+            if mode == 1 { b.tab_stop(ready) }
+            if mode == 2 { b.laid_nowhere(fn() { !ready.get() }) }
+            if mode == 3 {
+              b.says(fn() { Some(view::said(.Button, label=if ready.get() { "Continue" } else { "Later" })) })
+            }
+          })
+        }
+        if mode == 4 { layer.show(fn() { ready.get() }, add) } else { add(layer) }
+      })
+    })
+    t.frames(3)
+    t.tab()
+    open.set(true)
+    t.frames(8)
+    let before = calls.v
+    for i in 0..<10 {
+      paint.toggle()
+      t.frame()
+    }
+    debug_assert(before > 0 && calls.v == before, "no scans during paint")
+    ready.set(true)
+    first_later_frame(t, fn() { nodes[0].focused() }, "new stop in mode \{mode}")
+    t.dispose()
+  }
+}
+
+test "focus_opens_first: a hosted stop becomes available through its parent" {
+  for mode in 0..<3 {
+    let ready = signals::signal(false)
+    let id = signals::ref_new(0)
+    let t = Tester::tree(fn(root) {
+      root.box(fn(layer) {
+        layer.size(300.0, 200.0).focusable(true, tab=false).focus_opens_first()
+        layer.box(fn(parent) {
+          if mode == 0 { parent.presses(ready) }
+          if mode == 1 { parent.in_use(ready) }
+          if mode == 2 { parent.bones(fn() { if ready.get() { 0L } else { 0xccccccffL } }) }
+          old(parent, fn(c) {
+            id.v = c.id("hosted")
+            c.box(id=id.v, w=.Px(80.0), h=.Px(32.0), taps=true, fn() { })
+            c.focusable(id.v)
+          }).size(120.0, 50.0)
+        })
+      })
+    })
+    t.frames(8)
+    debug_assert(id.v != 0 && g().focus != id.v, "hosted stop is initially blocked")
+    ready.set(true)
+    first_later_frame(t, fn() { g().focus == id.v }, "hosted stop in mode \{mode}")
+    t.dispose()
+  }
+}
+
+test "focus_opens_first: a covering modal prevents empty handoffs" {
+  let ready = signals::signal(false)
+  let cover = signals::signal(false)
+  let label = signals::signal(false)
+  let nodes : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    root.box(fn(layer) {
+      layer.size(300.0, 200.0).focus_opens_first()
+      layer.box(fn(b) {
+        nodes.push(b)
+        b.size(80.0, 40.0).focusable(ready)
+      })
+    })
+    root.box(fn(v) {
+      v.over(true).size(100.0, 40.0).modal(cover)
+      v.says(fn() { Some(view::said(.Button, label=if label.get() { "A" } else { "B" })) })
+    })
+  })
+  t.frames(8)
+  cover.set(true)
+  t.frames(3)
+  ready.set(true)
+  for i in 0..<5 {
+    label.toggle()
+    t.frame()
+    debug_assert(!nodes[0].focused() && !t.built_why().contains("a layer can give focus to its first stop"), "still covered")
+  }
+  cover.set(false)
+  first_later_frame(t, fn() { nodes[0].focused() }, "focus after uncovering")
+  t.dispose()
+}
+
+test "focus_opens_first: skeleton colour and accessible bounds do not change Tab order" {
+  let colour = signals::signal(false)
+  let offset = signals::ref_new(0.0)
+  let calls = signals::ref_new(0)
+  let t = Tester::tree(fn(root) {
+    root.tree.root().slides(fn(_) { offset.v }, fn() { -1.0 }, sliding=fn() { true })
+    root.box(fn(v) { v.size(40.0, 40.0).bones(fn() { if colour.get() { 0xccccccffL } else { 0xddddddffL } }) })
+    root.box(fn(layer) {
+      layer.size(300.0, 200.0).focusable(true, tab=false)
+      layer.focus_opens_first(takes=fn(s) { if !looks_ref_pass.v { calls.v += 1 }; s.label == "Continue" })
+      layer.box(fn(b) { b.size(80.0, 40.0).focusable(true).says(view::said(.Button, label="Later")) })
+    })
+  })
+  t.set_a11y(true)
+  t.frames(8)
+  let before = calls.v
+  for i in 0..<10 {
+    colour.toggle()
+    t.frame()
+  }
+  debug_assert(before > 0 && calls.v == before, "no scans for skeleton colour")
+  let initial = t.a11y_said()
+  for i in 1..<11 {
+    offset.v = i.to_double()
+    t.fake.wants = true
+    t.frame()
+  }
+  debug_assert(t.a11y_said() != initial && calls.v == before, "no scans for accessible bounds")
+  t.dispose()
+}

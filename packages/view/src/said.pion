@@ -498,6 +498,7 @@ fn View::says_bind(self : View, said : Live[Option[Said]], loc : String) -> Unit
     let n = tree.nodes[at]
     let was = n.interact.input.said is Some(_)
     n.set_said(s)
+    tree.focus_stops_rev += 1
     if was != (s is Some(_)) {
       tree.kids_seek_invalidate()
     }
