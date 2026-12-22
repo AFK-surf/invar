@@ -5631,15 +5631,18 @@ static void probe_emoji_clip(void) {
   {
     mb_text_set_scale(1.5);
     moonbit_string_t s = mstr(L"1. 🔴 U");
-    int32_t keys[16] = {};
-    double advs[16] = {};
-    int32_t n = mb_host_shape(s, 14, 400, 0, keys, advs, 16);
+    uint32_t *smem = (uint32_t *)calloc(2 + 16 * 4 * 2, sizeof(uint32_t));
+    smem[0] = 16 * 4;
+    double *sout = (double *)(smem + 2);
+    int32_t n = mb_host_shape(s, 14, 400, 0, sout);
     printf("mb_host_shape('1. RED U') n=%d\n", n);
     for (int i = 0; i < n; i++) {
+      int32_t key = (int32_t)sout[i * 4 + 3];
+      double adv = sout[i * 4 + 2];
       double out[7] = {};
-      mb_host_glyph(keys[i], out);
+      mb_host_glyph(key, out);
       printf("  cluster[%d] key=%d adv=%.3f w=%.3f h=%.3f ox=%.3f oy=%.3f col=%.0f held=%dx%d\n",
-             i, keys[i], advs[i], out[2], out[3], out[4], out[5], out[6], held_w, held_h);
+             i, key, adv, out[2], out[3], out[4], out[5], out[6], held_w, held_h);
       if (out[6] > 0 && held_px) {
         dump_alpha_stats("I-mb_host_glyph-RED", held_px, held_w, held_h, true);
       }
@@ -5647,6 +5650,7 @@ static void probe_emoji_clip(void) {
       held_px = NULL;
       held_key = -1;
     }
+    free(smem);
     mfree(s);
   }
   target_release_test(&target);
