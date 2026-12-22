@@ -1,0 +1,309 @@
+import "text"
+import "signals"
+import "view"
+
+test "drag escape: only a plain Escape after slop belongs to the drag" {
+  let log : Array[String] = []
+  let t = Tester::tree(fn(root) {
+    root.on_key_first(fn(k) {
+      if k.code != key_escape { return false }
+      log.push("Key")
+      true
+    })
+    root.box(fn(v) {
+      v.fill().gesture(8.0, drag=fn(d) { log.push(drag_lost_kind_tag(d.kind)) })
+    })
+  })
+  t.frame()
+  t.press_at(30.0, 30.0)
+  t.hold_move(32.0, 30.0)
+  t.key(key_escape)
+  t.hold_move(60.0, 30.0)
+  t.key(key_escape, mods=mod_shift)
+  t.key(key_escape)
+  t.hold_move(90.0, 30.0)
+  t.release(90.0, 30.0)
+  t.key(key_escape)
+  debug_assert(log.join(",") == "Key,Down,Key,Off,Key", log.join(","))
+  t.dispose()
+}
+
+test "drag escape: touch stops until a fresh press" {
+  let log : Array[String] = []
+  let t = Tester::tree(fn(root) {
+    root.box(fn(v) {
+      v.fill().on_drag(fn(d) { log.push(drag_lost_kind_tag(d.kind)) }, captures=true)
+    })
+  }, pointing=.Finger, native=.Finger)
+  t.frame()
+  t.touch(0, 40.0, 30.0)
+  t.touch(1, 70.0, 30.0)
+  t.key(key_escape)
+  t.touch(1, 90.0, 30.0)
+  t.touch(2, 90.0, 30.0)
+  t.touch(0, 40.0, 30.0)
+  t.touch(2, 40.0, 30.0)
+  debug_assert(log.join(",") == "Down,Moved,Off,Down,Up", log.join(","))
+  t.dispose()
+}
+
+test "drag escape: disabling or removing a drag target sends Off once" {
+  for remove in [false, true] {
+    let log : Array[String] = []
+    let live = signals::signal(true)
+    let t = Tester::tree(fn(root) {
+      root.show(fn() { !remove || live.get() }, fn(v) {
+        v.fill().presses(fn() { remove || live.get() }).on_drag(fn(d) { log.push(drag_lost_kind_tag(d.kind)) })
+      })
+    })
+    t.frame()
+    t.press_at(30.0, 30.0)
+    t.hold_move(70.0, 30.0)
+    live.set(false)
+    t.frame()
+    debug_assert(log.join(",") == "Down,Moved,Off", "remove=\{remove} \{log.join(",")}")
+    live.set(true)
+    t.frame()
+    t.hold_move(90.0, 30.0)
+    t.release(90.0, 30.0)
+    debug_assert(log.length() == 3, log.join(","))
+    t.dispose()
+  }
+}
+
+test "drag escape: the scroll thumb lets go" {
+  let s = view::Scroll::new()
+  let t = bbh_column(s, true, [])
+  t.frame()
+  guard view_tree() is Some(tree) else { panic("missing tree") }
+  t.move_to(395.0, 40.0)
+  bbh_frames_most(t, 240.0)
+  guard bbh_thumb() is Some((x, y)) else { panic("missing thumb") }
+  t.press_at(x, y)
+  t.hold_move(x, y + 50.0)
+  t.frame()
+  let was = s.at(tree)
+  debug_assert(was > 0.0, "thumb moved")
+  t.key(key_escape)
+  t.hold_move(x, y + 90.0)
+  t.release(x, y + 90.0)
+  t.frame()
+  debug_assert(s.at(tree) == was, "thumb kept moving")
+  t.dispose()
+}
+
+test "drag escape: the selection stops following the pointer" {
+  let f = Field::new(text="ABCDEFGHIJKL")
+  let t = Tester::tree(fn(root) {
+    root.pad_all(20.0)
+    field(root, f, font_size=16.0, min_lines=1, max_lines=1, mono=true).width(200.0)
+  }, w=240.0, h=120.0)
+  f.focus()
+  t.frame()
+  t.press_at(24.0, 30.0)
+  t.hold_move(80.0, 30.0)
+  t.frame()
+  let end = f.st.caret
+  debug_assert(end > f.st.anchor, "selected some text")
+  t.key(key_escape)
+  t.hold_move(160.0, 30.0)
+  t.release(160.0, 30.0)
+  t.frame()
+  debug_assert(f.st.caret == end, "selection kept moving")
+  t.dispose()
+}
+
+test "drag escape: the remaining touch cannot start scrolling a parent" {
+  for cancel in [true, false] {
+    let s = view::Scroll::new()
+    let enabled = signals::signal(true)
+    let t = Tester::tree(fn(root) {
+      scroll_box(root, fn(body) {
+        body.box(fn(v) {
+          v.height(500.0).rigid().presses(enabled).on_drag(fn(_) { () }, captures=true)
+        })
+      }, scroll=s)
+    }, w=200.0, h=160.0, pointing=.Finger, native=.Finger)
+    t.frame()
+    guard view_tree() is Some(tree) else { panic("missing tree") }
+    t.touch(0, 40.0, 130.0)
+    t.touch(1, 40.0, 100.0)
+    if cancel { t.key(key_escape) } else { enabled.set(false); t.frame() }
+    for y in [80.0, 60.0, 40.0] { t.touch(1, 40.0, y) }
+    t.touch(2, 40.0, 40.0)
+    t.frame()
+    debug_assert(s.at(tree) == 0.0, "parent scrolled")
+    t.dispose()
+  }
+}
+
+test "drag escape: a document press is not a drag until it moves" {
+  let h = TestDocHarness::new([("line", "First second third")])
+  let ds = DocSurface::new(h.make_model())
+  let keys = signals::ref_new(0)
+  let t = Tester::tree(fn(root) {
+    root.on_key_first(fn(k) {
+      if k.code != key_escape { return false }
+      keys.v += 1
+      true
+    })
+    root.box(fn(doc) {
+      doc_surface(doc, ds)
+      doc.box(fn(b) { doc_block(b, ds, "line", fn() { h.text_of("line") }) })
+    })
+  })
+  t.frame()
+  guard ds.block_rect("line") is Some((x, y, _, height)) else { panic("missing block") }
+  let mid = y + height / 2.0
+  t.press_at(x + 1.0, mid)
+  t.key(key_escape)
+  debug_assert(keys.v == 1 && ds.dragging, "press belongs to the window")
+  t.hold_move(x + 50.0, mid)
+  guard h.sel.untracked() is Some(sel) && sel.focus.offset > 0 else { panic("document selection") }
+  t.key(key_escape)
+  debug_assert(keys.v == 1 && !ds.dragging, "document drag consumes Escape")
+  t.hold_move(x + 120.0, mid)
+  t.release(x + 120.0, mid)
+  debug_assert(h.sel.untracked() is Some(last) && last.focus.offset == sel.focus.offset, "document selection moved")
+  t.dispose()
+}
+
+test "drag escape: selected words stop following the mouse" {
+  let t = Tester::tree(fn(root) {
+    words_picked(root)
+    root.box(fn(v) { v.words_runs([text::plain("First second third")], look=view::WordsLook::of(16.0, line=24.0)) })
+  }, platform=0, pointing=.Mouse, native=.Mouse)
+  t.frame()
+  t.press_at(1.0, 9.0)
+  t.hold_move(42.0, 9.0)
+  t.frame()
+  let text = g().selected_text()
+  debug_assert(picked.dragging && text != "", "words selected")
+  t.key(key_escape)
+  debug_assert(!picked.dragging, "word drag ended")
+  t.hold_move(120.0, 9.0)
+  t.release(120.0, 9.0)
+  debug_assert(g().selected_text() == text, "selection changed")
+  t.dispose()
+}
+
+test "drag escape: a field thumb takes even a one point drag" {
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(tfb_tree(Field::new(text=tfb_lines(24)), Field::new(text=tfb_lines(30)), ids), w=320.0, h=480.0, platform=0, pointing=.Mouse)
+  t.frame()
+  let id = tree_said_id(ids[0])
+  guard g().bar_drawn(id) is Some(b) else { panic("missing bar") }
+  let y = b.ty + b.th / 2.0
+  let x = b.x1 - 1.0
+  t.move_to(x, y)
+  for _ in 0..<40 { t.frame(ms=16.0) }
+  t.press_at(x, y)
+  t.hold_move(x, y + 1.0)
+  guard tree_fields.get(ids[0]) is Some(tf) && tf.bar && !tf.strayed else { panic("thumb held") }
+  t.key(key_escape)
+  debug_assert(!tf.bar && !tf.editing, "thumb released")
+  t.release(x, y + 20.0)
+  t.dispose()
+}
+
+test "drag escape: a long press stops extending the word selection" {
+  let scroll = view::Scroll::new()
+  let t = Tester::tree(fn(root) { build_android_chat_tree(root, scroll, 3) }, w=412.0, h=892.0, platform=2, pointing=.Finger)
+  t.frame(ms=16.0)
+  t.touch_raw(0, 1, 50.0, 26.0, 100.0)
+  t.frame(ms=16.0)
+  t.frame(ms=450.0)
+  debug_assert(picked.finger && picked.dragging, "finger pick")
+  let words = selected_words()
+  t.key(key_escape)
+  debug_assert(!picked.dragging, "finger drag ended")
+  t.touch_raw(1, 1, 150.0, 80.0, 560.0)
+  t.touch_raw(2, 1, 150.0, 80.0, 570.0)
+  t.frame()
+  debug_assert(selected_words() == words, "finger selection changed")
+  t.dispose()
+}
+
+test "drag escape: a field selection handle moves before the drag threshold" {
+  let f = Field::new(text="hello world sample text")
+  let t = Tester::tree(fn(root) {
+    root.box(fn(b) {
+      b.over_xy(20.0, 200.0).width(350.0)
+      field(b, f, label="field", font_size=17.0, max_lines=4) |> ignore
+    })
+  }, w=390.0, h=400.0, platform=2, pointing=.Finger, native=.Finger)
+  t.draw()
+  t.press_at(80.0, 210.0)
+  t.run_for(long_press_ms + 20.0)
+  t.release(80.0, 210.0)
+  t.draw()
+  let x = f.st.sel_bx + handle_r
+  let y = f.st.sel_by + handle_r + 6.0
+  t.press_at(x, y)
+  t.hold_move(x + 1.0, y)
+  debug_assert(g().handle_drag != 0 && finger_reads() is Some(_), "handle held")
+  t.key(key_escape)
+  debug_assert(g().handle_drag == 0 && finger_reads() is None, "handle released")
+  t.release(x + 60.0, y)
+  debug_assert(!f.st.menu, "no menu on cancellation")
+  t.dispose()
+}
+
+test "drag escape: a touch document drag releases the loupe without a menu" {
+  let h = TestDocHarness::new([("line", "First second third")])
+  let ds = DocSurface::new(h.make_model())
+  let t = Tester::tree(fn(root) {
+    root.box(fn(doc) {
+      doc_surface(doc, ds)
+      doc.box(fn(b) { doc_block(b, ds, "line", fn() { h.text_of("line") }) })
+    })
+  }, pointing=.Finger, platform=2, native=.Finger)
+  t.draw()
+  guard ds.block_rect("line") is Some((x, y, _, height)) else { panic("missing block") }
+  let mid = y + height / 2.0
+  t.press_at(x + 18.0, mid)
+  t.run_for(long_press_ms + 20.0)
+  debug_assert(ds.touch_word_drag && ds.dragging, "dragging word")
+  t.key(key_escape)
+  t.release(x + 18.0, mid)
+  t.draw()
+  debug_assert(!ds.dragging && !ds.touch_menu && finger_reads() is None, "document word released")
+  let hx = ds.sel_bx + handle_r
+  let hy = ds.sel_by + handle_r
+  t.press_at(hx, hy)
+  debug_assert(ds.handle_drag == 3, "end handle held")
+  t.key(key_escape)
+  t.release(hx + 20.0, hy)
+  debug_assert(ds.handle_drag == 0 && !ds.touch_menu && finger_reads() is None, "document handle released")
+  t.dispose()
+}
+
+test "drag escape: a mouse can select text inside touch slop" {
+  let f = Field::new(text="ABCDEFGHIJKL")
+  let keys : Array[Int] = []
+  let t = Tester::tree(fn(root) {
+    root.pad_all(20.0)
+    root.on_key_first(fn(k) {
+      if k.code != key_escape { return false }
+      keys.push(k.code)
+      true
+    })
+    field(root, f, font_size=10.0, min_lines=1, max_lines=1, mono=true).width(200.0)
+  }, w=240.0, h=120.0)
+  f.focus()
+  t.frame()
+  t.press_at(24.0, 26.0)
+  t.hold_move(24.0, 26.0)
+  t.key(key_escape)
+  debug_assert(keys.length() == 1, "a stationary press leaves Escape to the window")
+  t.hold_move(29.5, 26.0)
+  t.frame()
+  let end = f.st.caret
+  debug_assert(end > f.st.anchor && 5.5 <= touch_slop(), "selected within touch slop")
+  t.key(key_escape)
+  t.hold_move(160.0, 26.0)
+  t.release(160.0, 26.0)
+  t.frame()
+  debug_assert(keys.length() == 1 && f.st.caret == end, "a short selection owns Escape and stops moving")
+  t.dispose()
+}

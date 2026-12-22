@@ -1337,6 +1337,13 @@ fn tree_field_handle_down(x : Double, y : Double, at : Double) -> Bool {
 }
 
 ///|
+fn tree_field_drag_active(id : view::NodeId) -> Bool {
+  guard tree_fields.get(tree_field_pressing(id)) is Some(tf) else { return false }
+  // Handles and thumbs move immediately, without waiting for touch slop.
+  tf.scrolling || (tf.editing && (tf.strayed || tf.word_drag || tf.bar || tf.handle != 0))
+}
+
+///|
 /// The press on field node `id` moved to (`x`, `y`) at `at`: where it took it (as it went down, a long press, a handle),
 /// what is picked or where the caret is followed there (true: its own); else how far it went told (a finger past the
 /// slop no tap, no hold), what holds it free to take it over (false). False for what is no field.
@@ -1344,8 +1351,10 @@ fn tree_field_moved(id : view::NodeId, x : Double, y : Double, at : Double, more
   let more = more.unwrap_or(false)
   guard tree_fields.get(id) is Some(tf) else { return false }
   tf.track.add(at, y)
+  // Text selection follows the mouse from its first move. A finger waiting for a tap or hold still gets slop.
+  let slop = if tf.editing && !tf.bar && tf.handle == 0 { 0.0 } else { touch_slop() }
   match tf.down {
-    Some((x0, y0)) if (x - x0).abs() > touch_slop() || (y - y0).abs() > touch_slop() => {
+    Some((x0, y0)) if (x - x0).abs() > slop || (y - y0).abs() > slop => {
       tf.strayed = true
       if !tf.editing {
         (tf.hold_off)()

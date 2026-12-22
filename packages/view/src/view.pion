@@ -12366,6 +12366,12 @@ pub fn Tree::press_held(self : Tree, id : NodeId) -> Bool {
 }
 
 ///|
+/// A drag that owns the hold, excluding a press or a gesture still waiting for its slop.
+pub fn Tree::drag_active(self : Tree) -> Bool {
+  self.held is Some(h) && !self.downs.is_empty() && !self.yields(h)
+}
+
+///|
 /// The hold (a finger held on a node: Tree::held) called off where that node is `at` or in it, at the moment of what
 /// called it off (taking no input from then: leaving, said to take none; the window no longer in front): told so once
 /// (Off), at once, whatever frames come; what it set going for the hold (a hold's moment) let go with it.
@@ -13994,6 +14000,11 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
       }
       Option::None => ()
     }
+  }
+  // Give a drag its last event while its handler and the subtree it uses are still live.
+  if !in_subtree && self.held is Some(_) && !self.downs.is_empty() {
+    self.hold_lost_in(at)
+    guard n.is_live() && n.gen() == gen else { return }
   }
   // (a burst of the wheel it took along one way ended, called off, as it goes: wheel_sweep.pion)
   if self.wheel_sweep is Some(sw) {
