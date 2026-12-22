@@ -388,8 +388,7 @@ fn Ctx::tree_field_rests(self : Ctx, id : view::NodeId, tf : TreeField) -> Bool 
   if tf.editing || tf.down is Some(_) || tf.word_drag || tf.scrolling || tf.bar || tf.strayed {
     return false
   }
-  if st.marked != "" || st.floating is Some(_) || st.menu || st.handle || st.sel_handles || st.scroll != 0.0 ||
-  st.scroll_x != 0.0 {
+  if !st.field_at_rest((tf.max_lines)() > 1) {
     return false
   }
   // (words of their own by a callback (inlines_fn) not kept in its paint_cache, as tree_field's cache_eligible: nor
@@ -401,7 +400,7 @@ fn Ctx::tree_field_rests(self : Ctx, id : view::NodeId, tf : TreeField) -> Bool 
     Some(sw) => if sw.max > 1.0 || sw.rest >= 0.0 || sw.x != 0.0 { return false }
     None => ()
   }
-  !self.has_focus(said) && !self.focus_parked(said)
+  !self.field_focus_held(said)
 }
 
 ///|

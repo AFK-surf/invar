@@ -14522,6 +14522,16 @@ fn old_whole_island() -> Option[view::NodeId] {
 /// take no press): what an old view that may take input no more holds let go of then, at that cause (view_captures_off).
 let modal_parked_field : signals::Ref[Option[(view::NodeId, Bool)]] = signals::ref_new(Option::None)
 
+fn modal_covers_editor(tree : view::Tree, id : view::NodeId) -> Bool {
+  tree.lives(id) && tree.modal_top() is Some(_) && !tree.allows(id)
+}
+
+fn modal_forget_editor(id : view::NodeId) -> Bool {
+  guard modal_parked_field.v is Some((n, _)) && n == id else { return false }
+  modal_parked_field.v = None
+  true
+}
+
 fn view_modals_told() -> Unit {
   view_captures_off(view_moment(), fn(owner) { !old_owner_open(owner) }, back_gone=fn(owner) { !held_back_open(owner) })
   nav_focus_due_told()
@@ -14529,12 +14539,14 @@ fn view_modals_told() -> Unit {
   doc_surface_hook_asked_told()
   match (modal_parked_field.v, view_app.v) {
     (Some((fnid, vis)), Some(tree)) =>
-    if tree.can_focus(fnid) {
-      modal_parked_field.v = Option::None
-      if g().focus == 0 && pending_focus_field.v is Option::None && tree_fields_asked.is_empty() && doc_surfaces_asked.is_empty() {
+    // The last covering modal has one chance to return focus. A later change in
+    // visibility or availability must not revive a failed return.
+    if !modal_covers_editor(tree, fnid) {
+      if g().focus == 0 && pending_focus_field.v is Option::None && tree_fields_asked.is_empty() && doc_surfaces_asked.is_empty() && tree.can_focus(fnid) {
         g().focus_moved(tree_said_id(fnid), visible=vis)
         g().sync_ime()
       }
+      if modal_forget_editor(fnid) { tree_field_redraw_id(fnid) }
     }
     _ => ()
   }
@@ -16725,12 +16737,15 @@ fn Ctx::top_old_return_layer(self : Ctx) -> Int {
 }
 
 ///|
-/// Whether `target` does not currently have `self.focus`, yet closing the open layers (`self.layer_return` and
-/// `layer_focus_open`) would return `self.focus` to `target`.
-fn Ctx::focus_parked(self : Ctx, target : Int) -> Bool {
+/// Whether a modal or menu is holding the focus for `target`.
+fn Ctx::focus_parked(self : Ctx, target : Int, taking~ : Bool = false) -> Bool {
   if target == 0 || self.focus == target {
     return false
   }
+  // During the handoff the modal is gone, but the last painted position still
+  // belongs to the field until focus_told_tree consumes the saved focus.
+  if modal_parked_field.v is Some((n, _)) && tree_said_ids.get(target) == Some(n) &&
+  view_app.v is Some(t) && (taking || signals::untracked(fn() { modal_covers_editor(t, n) })) { return true }
   let mut cur = self.focus
   let seen : Array[Int] = [cur]
   for _ in 0..<16 {
@@ -16918,7 +16933,7 @@ fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[
   let c = g()
   let (held_now, vis_now) = t.focused_now()
   if held_now is Some(nid) && c.focus != tree_said_id(nid) {
-    c.focus = tree_said_id(nid)
+    c.set_focus_id(tree_said_id(nid), false)
     c.focus_visible = vis_now
   }
   // Close bottom up, including layers that are themselves about to close.
@@ -17013,7 +17028,7 @@ fn view_focus_lost(n : view::NodeId) -> Unit {
     Option::Some(k) if c.focus == k => {
       if tree_fields.contains(n) || tree_doc_surfaces.contains(n) {
         match view_app.v {
-          Some(tree) if tree.modal_top() is Some(_) && !tree.allows(n) => {
+          Some(tree) if modal_covers_editor(tree, n) => {
             modal_parked_field.v = Some((n, c.focus_visible))
           }
           _ => ()

@@ -198,7 +198,7 @@ test "pick_at 02: more lines than it shows: put on a line it scrolled to, scroll
   pick_at_assert(seen.scroll > 0.0, "scrolled: " + pick_at_show(seen))
 }
 
-test "pick_at 03: one line scrolled sideways (caret at its start first, and at its end)" {
+test "pick_at 03: one long line starts at the leading edge for either initial caret" {
   let long = "the quick brown fox jumps over the lazy dog and keeps on running far past the end"
   // its caret at its start first (a box drawn from its start, as a page's own is): the point read there
   let (ox, oy, lh) = pick_at_origin(long, 120.0, 1, 1)
@@ -206,9 +206,9 @@ test "pick_at 03: one line scrolled sideways (caret at its start first, and at i
     f.pick(0, 0)
   })
   pick_at_assert(at_start.sel.1 > 0 && at_start.sel.1 < 20, "near its start: " + pick_at_show(at_start))
-  // its caret at its end (Field::new's): laid out scrolled to its end, the point read in what shows there
-  let at_end = pick_at_equal_case("one line from its end", long, 120.0, 1, 1, ox + 30.0, oy + lh * 0.5)
-  pick_at_assert(at_end.scroll_x > 0.0 && at_end.sel.1 > 50, "scrolled sideways, near its end: " + pick_at_show(at_end))
+  // The initial caret at the end does not change which letters the press sees.
+  let at_end = pick_at_equal_case("one line with caret at end", long, 120.0, 1, 1, ox + 30.0, oy + lh * 0.5)
+  pick_at_assert(at_end.scroll_x == 0.0 && at_end.sel.1 > 0 && at_end.sel.1 < at_start.sel.1, "near its start: " + pick_at_show(at_end))
 }
 
 test "pick_at 04: said twice before it is laid out, the last said" {

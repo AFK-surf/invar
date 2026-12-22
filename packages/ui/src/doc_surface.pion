@@ -1170,6 +1170,7 @@ fn doc_surface_gone(id : view::NodeId, ds : DocSurface) -> Unit {
   let was_focused = c.focus == said || ds.focused_sig.untracked()
   match tree_doc_surfaces.get(id) {
     Some(cur) if physical_equal(cur, ds) => {
+      modal_forget_editor(id)
       tree_doc_surfaces.remove(id)
       tree_doc_blocks_rev.v += 1
     }

@@ -1,0 +1,77 @@
+import "signals"
+import "view"
+
+fn field_stop_case(action : String) -> Unit {
+  let f = Field::new(text="one two three four five six seven eight nine ten eleven twelve thirteen")
+  let open = signals::signal(false)
+  let off = signals::signal(false)
+  let t = Tester::tree(fn(root) {
+    root.box(fn(group) {
+      group.width(120.0).height(36.0).presses(fn() { action != "parent" || !off.get() })
+      group.show(fn() { action != "remove" || !off.get() }, fn(box) {
+        box.fill()
+        field(box, f, max_lines=1, font_size=15.0, line=22.0, disabled=fn() { action == "disabled" && off.get() })
+        .laid_nowhere(fn() { action == "hidden" && off.get() })
+      })
+    })
+    root.show(fn() { open.get() }, fn(v) { v.over(true).modal(true) })
+  }, w=120.0, h=80.0)
+  t.frame()
+  f.focus()
+  f.pick(50, 66)
+  t.frame()
+  open.set(true)
+  t.frame()
+  t.frame()
+  debug_assert(f.parked() && f.st.scroll_x > 0.0, "selection is held under the modal")
+  if action == "release" {
+    f.let_go()
+    debug_assert(t.frame_as_host(), "releasing the field owes a frame")
+  } else {
+    off.set(true)
+    t.frame()
+    if action == "remove" { debug_assert(modal_parked_field.v is None, "removed editor retained") }
+    open.set(false)
+    t.frame()
+  }
+  debug_assert(!f.parked() && !f.focused() && modal_parked_field.v is None, "return still pending")
+  if action != "hidden" && action != "remove" {
+    debug_assert(f.st.scroll_x == 0.0, "text stayed scrolled")
+    for r in t.drawn_rects() { debug_assert(r.4 != f.st.sel_color, "selection still painted") }
+  }
+  open.set(false)
+  off.set(false)
+  t.frame()
+  debug_assert(!f.focused() && !f.parked() && f.st.scroll_x == 0.0, "focus came back too late")
+  f.focus()
+  f.pick_at(30.0, 11.0)
+  t.frame()
+  debug_assert(f.selection() == (4, 4), fr_sel(f.selection()))
+  t.dispose()
+}
+
+test "field stop: parent no longer takes presses on return" { field_stop_case("parent") }
+test "field stop: disabled on return" { field_stop_case("disabled") }
+test "field stop: hidden on return" { field_stop_case("hidden") }
+test "field stop: removed under a modal" { field_stop_case("remove") }
+test "field stop: releasing a parked field repaints it" { field_stop_case("release") }
+
+test "field stop: a disabled field keeps focus without reserving caret space" {
+  let f = Field::new(text="abcdefghij")
+  let off = signals::signal(false)
+  let t = Tester::tree(fn(root) {
+    field(root, f, max_lines=1, font_size=16.0, disabled=fn() { off.get() })
+  }, w=81.0, h=80.0)
+  t.frame()
+  f.focus()
+  t.frame()
+  let x = f.st.scroll_x
+  debug_assert(x > 0.0, "focused caret")
+  off.set(true)
+  t.frame()
+  debug_assert(f.focused() && f.st.scroll_x == 0.0, "disabled caret space")
+  off.set(false)
+  t.frame()
+  debug_assert(f.focused() && f.st.scroll_x == x, "caret after re-enabling")
+  t.dispose()
+}

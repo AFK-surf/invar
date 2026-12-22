@@ -2776,7 +2776,8 @@ fn Ctx::paint_field(
   // selection (kept visible while a menu or modal parks the field's focus)
   let a = if st.anchor < st.caret { st.anchor } else { st.caret }
   let b = if st.anchor < st.caret { st.caret } else { st.anchor }
-  if (focused || (!disabled && self.focus_parked(fb.id))) && a != b && ml == 0 {
+  let held = focused || (!disabled && self.focus_parked(fb.id))
+  if held && a != b && ml == 0 {
     let (x0, l0) = st.place_of(tl, a)
     let (x1, l1) = st.place_of(tl, b)
     let s = tl.shaped
@@ -2974,7 +2975,7 @@ fn Ctx::paint_field(
   let up = st.scroll
   let down = if field_is_single_line(fb, tl) { 0.0 } else { dmax(0.0, tl.h - (fb.h - fb.pad_t - fb.pad_b)) - st.scroll }
   let back = st.scroll_x
-  let on = dmax(0.0, tl.w - dmax(0.0, fb.w - fb.pad_l - fb.pad_r - caret_w)) - st.scroll_x
+  let on = dmax(0.0, tl.w - field_room(avail_w, field_is_single_line(fb, tl), held)) - st.scroll_x
   if up > 0.0 || down > 0.0 || back > 0.0 || on > 0.0 {
     let a = self.inst
     for q in i0..<self.ninst {
@@ -3076,6 +3077,7 @@ fn Ctx::paint_field(
   }
   if !focused {
     st.menu = false
+    st.floating = None
   }
 }
 
@@ -3388,6 +3390,7 @@ fn Ctx::sync_ime_now(self : Ctx) -> Unit {
 /// draft it writes into, what it read), and the Field that keeps this, held by what keeps the draft, held them: a ring
 /// native's counting never frees once the draft is let go. Said again by the next editor built over it.
 fn EditorState::clear_handlers(self : EditorState) -> Unit {
+  self.laid_focused_id = 0
   self.on_submit = Option::None
   self.on_change = Option::None
   self.on_edit = Option::None
@@ -3502,6 +3505,7 @@ fn EditorState::fresh(text : String, now : Double) -> EditorState {
     sets_sig: Option::None,
     inlines_fn: Option::None,
     pick_wait: Option::None,
+    laid_focused_id: 0,
   }
 }
 
