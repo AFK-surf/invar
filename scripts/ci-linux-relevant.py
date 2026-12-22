@@ -32,6 +32,10 @@
                                               webkit_probe=true|false
                                                                   whether an input of linux-native's live WebKitGTK
                                                                   unbridged egress probe (WEBKIT_PROBE) is touched
+                                              native_incremental=true|false
+                                                                  whether an input of linux-web-android's
+                                                                  scripts/test-native-incremental.sh (NATIVE_INCREMENTAL)
+                                                                  is touched
                                               hits=P1 P2 P3[ ...] the first linux_native inputs touched
                                             A renamed file counts under its old name too. An empty list, one of 3000
                                             files or more (GitHub's cap: it may be cut) or a malformed record fails
@@ -43,9 +47,11 @@
                                             invoked by linux-static-js-java and linux_grab_page_test, and
                                             cross-checks ci-main-reuse.py
 
-linux-gate gates linux-x86_64, linux-web-android, and linux-static-js-java on pull requests. linux-native skips
-the Linux native host check on a pull request only when linux_native is false AND main's native host cache holds
-this exact NATIVE_HASH (main built all the test binaries); it passes --skip-gles when gles_render is false.
+linux-gate gates linux-x86_64, linux-native, linux-web-android, and linux-static-js-java on pull requests.
+linux-native is skipped on a pull request only when linux_native is false AND main's native host cache holds this
+exact NATIVE_HASH (main built all the test binaries); when linux-native runs it passes --skip-gles if gles_render
+is false. native_incremental gates scripts/test-native-incremental.sh inside linux-web-android (on pull requests
+via linux-gate, on push:main via `git diff --no-renames --name-only`).
 When webkit_probe is true (a pull request's files, or on push:main the files the push changed) linux-native installs
 WebKitGTK 6.0 and Xvfb and runs the live unbridged egress probe for real; otherwise it adds nothing.
 push:main never skips via linux-gate. The lists err wide, as ci-macos-relevant.py's do.
@@ -214,6 +220,18 @@ WEBKIT_PROBE = (
     ".github/workflows/ci.yml",
 )
 WEBKIT_PROBE_ROOTS = ("packages/host/tests/linux_grab_page_test.c",)
+
+# Inputs of scripts/test-native-incremental.sh (runs inside linux-web-android): the script itself, the helper and
+# fingerprinter it sources/imports, check-ios-host.sh (line 378 checks COMPILER_ID), and the CI files that decide
+# the skip.
+NATIVE_INCREMENTAL = (
+    "scripts/native-build-one.sh",
+    "scripts/native-fingerprint.py",
+    "scripts/test-native-incremental.sh",
+    "scripts/check-ios-host.sh",
+    "scripts/ci-linux-relevant.py",
+    ".github/workflows/ci.yml",
+)
 WEBKIT_PROBE_CLOSURE_OTHERS = (
     "packages/host/compat/moonbit.h",
     "packages/host/native/browser_bridge.h",
@@ -393,6 +411,10 @@ def needs_webkit_probe(path):
     return match(path, WEBKIT_PROBE) and not match(path, ("**/*.md",))
 
 
+def needs_native_incremental(path):
+    return match(path, NATIVE_INCREMENTAL) and not match(path, ("**/*.md",))
+
+
 def needs_linux_x86_64(path):
     return not hashed(path, LINUX_X86_64_IRRELEVANT)
 
@@ -452,6 +474,7 @@ def decide(paths):
         "linux_web_android": any(needs_linux_web_android(p) for p in paths),
         "linux_static_js_java": static_wire or static_web_js or static_android_java,
         "webkit_probe": any(needs_webkit_probe(p) for p in paths),
+        "native_incremental": any(needs_native_incremental(p) for p in paths),
         "hits": hits,
     }
 
@@ -491,6 +514,7 @@ def _decision(count, paths, failopen):
             "linux_web_android": True,
             "linux_static_js_java": True,
             "webkit_probe": True,
+            "native_incremental": True,
             "hits": [],
         }
     return {"count": count, "failopen": "", **decide(paths)}
@@ -511,6 +535,7 @@ def format_decision(d):
         f"linux_web_android={b(d['linux_web_android'])}",
         f"linux_static_js_java={b(d['linux_static_js_java'])}",
         f"webkit_probe={b(d['webkit_probe'])}",
+        f"native_incremental={b(d['native_incremental'])}",
         f"hits={hits}",
     ]) + "\n"
 
@@ -964,6 +989,41 @@ WEBKIT_DECISION_SELF_TEST = {
     "paths blank lines": ("\n  \n", "paths", True, True),
 }
 
+# path: native_incremental
+NATIVE_INCREMENTAL_SELF_TEST = {
+    "scripts/native-build-one.sh": True,
+    "scripts/native-fingerprint.py": True,
+    "scripts/test-native-incremental.sh": True,
+    "scripts/check-ios-host.sh": True,
+    "scripts/ci-linux-relevant.py": True,
+    ".github/workflows/ci.yml": True,
+    "packages/ui/src/app.pion": False,
+    "website/app/src/hero.pion": False,
+    "scripts/check-linux-host.sh": False,
+    "scripts/ci-main-reuse.py": False,
+    "web/host.js": False,
+    "README.md": False,
+}
+
+# name: (input, mode, native_incremental, failopen set)
+NATIVE_INCREMENTAL_DECISION_SELF_TEST = {
+    "pr native-build-one.sh": (json.dumps([_rec("scripts/native-build-one.sh")]), "pr", True, False),
+    "pr check-ios-host.sh renamed away": (
+        json.dumps([_rec("scripts/old-ios.sh", "scripts/check-ios-host.sh")]),
+        "pr", True, False,
+    ),
+    "pr pion only": (json.dumps([_rec("packages/ui/src/app.pion")]), "pr", False, False),
+    "pr empty list": ("[]", "pr", True, True),
+    "pr not json": ("<html>rate limited</html>", "pr", True, True),
+    "paths native-fingerprint.py": ("packages/ui/src/app.pion\nscripts/native-fingerprint.py\n", "paths", True, False),
+    "paths ci.yml": (".github/workflows/ci.yml\n", "paths", True, False),
+    "paths crlf": ("scripts/test-native-incremental.sh\r\n", "paths", True, False),
+    "paths unrelated": ("packages/ui/src/app.pion\nwebsite/app/src/hero.pion\n", "paths", False, False),
+    "paths docs only": ("README.md\n", "paths", False, False),
+    "paths empty": ("", "paths", True, True),
+    "paths blank lines": ("\n  \n", "paths", True, True),
+}
+
 
 def self_test(root):
     bad = check_cas_inputs(root, "linux")
@@ -1025,12 +1085,14 @@ def self_test(root):
             bad.append(f"gles include closure: {p} is not on LINUX_NATIVE")
     if len(closure) < len(GLES_ROOTS) + 5:
         bad.append(f"gles include closure suspiciously small: {closure}")
-    # ci.yml's Linux NATIVE_HASH is exactly LINUX_NATIVE_HASH (the skip trusts main's cache under that key).
+    # ci.yml's Linux NATIVE_HASH is exactly LINUX_NATIVE_HASH in both linux-gate and linux-native (the skip trusts
+    # main's cache under that key).
     if workflow_hash_patterns(root, "linux-x86_64", "NATIVE_HASH") is not None:
         bad.append("ci.yml linux-x86_64 still computes NATIVE_HASH")
-    got = workflow_hash_patterns(root, "linux-native", "NATIVE_HASH")
-    if got != LINUX_NATIVE_HASH:
-        bad.append(f"ci.yml linux-native NATIVE_HASH differs from LINUX_NATIVE_HASH: {got}")
+    for job in ("linux-gate", "linux-native"):
+        got = workflow_hash_patterns(root, job, "NATIVE_HASH")
+        if got != LINUX_NATIVE_HASH:
+            bad.append(f"ci.yml {job} NATIVE_HASH differs from LINUX_NATIVE_HASH: {got}")
     # Every file check-linux-host.sh compiles (and every local header those include) is a Linux native input and is
     # in NATIVE_HASH: a skipped linux-host or a reused cached test program can then never hide a change to it.
     roots, host_files, unresolved = linux_host_closure(root)
@@ -1156,6 +1218,24 @@ def self_test(root):
     for p in GLES_RENDER:
         if not any(c in p for c in "*?[") and not os.path.isfile(os.path.join(root, p)):
             bad.append(f"GLES_RENDER names a missing file: {p}")
+    # native_incremental scope rules, fail-open behavior, and coverage of linux-web-android.
+    for p, want in NATIVE_INCREMENTAL_SELF_TEST.items():
+        if needs_native_incremental(p) != want:
+            bad.append(f"native_incremental {p}: {not want} (want {want})")
+    for name, (text, mode, want, failopen) in NATIVE_INCREMENTAL_DECISION_SELF_TEST.items():
+        d = pr_files_decision(text) if mode == "pr" else paths_decision(text)
+        if (d["native_incremental"], bool(d["failopen"])) != (want, failopen):
+            bad.append(f"native_incremental decision {name}: {(d['native_incremental'], bool(d['failopen']))} (want {(want, failopen)})")
+        if "native_incremental=" + ("true" if want else "false") not in format_decision(d).splitlines():
+            bad.append(f"native_incremental decision {name}: native_incremental missing from the output")
+    for name, (text, *_rest, failopen) in PR_FILES_SELF_TEST.items():
+        if failopen and not pr_files_decision(text)["native_incremental"]:
+            bad.append(f"pr-files {name}: fails open without native_incremental")
+    for p in NATIVE_INCREMENTAL:
+        if not needs_linux_web_android(p):
+            bad.append(f"NATIVE_INCREMENTAL input is not a linux_web_android input: {p}")
+        if not os.path.isfile(os.path.join(root, p)):
+            bad.append(f"NATIVE_INCREMENTAL names a missing file: {p}")
     return bad, (len(closure), len(host_files), len(cstub_files), len(mjs_closure), len(android_files), len(wire_files),
                  len(wk_closure))
 
@@ -1171,7 +1251,8 @@ def main(argv):
                 f"OK: ci-linux-relevant.py rules ({len(SELF_TEST)} paths, {len(PR_FILES_SELF_TEST)} pr-files cases;"
                 f" closures: gles_render_test {n[0]}, check-linux-host.sh {n[1]}, Linux cstubs {n[2]},"
                 f" web-js {n[3]}, check-android-host.sh {n[4]}, wire {n[5]}, linux_grab_page_test {n[6]} files;"
-                f" {len(WEBKIT_PROBE_SELF_TEST)} webkit_probe paths, {len(WEBKIT_DECISION_SELF_TEST)} webkit decisions)"
+                f" {len(WEBKIT_PROBE_SELF_TEST)} webkit_probe paths, {len(WEBKIT_DECISION_SELF_TEST)} webkit decisions;"
+                f" {len(NATIVE_INCREMENTAL_SELF_TEST)} native_incremental paths, {len(NATIVE_INCREMENTAL_DECISION_SELF_TEST)} native_incremental decisions)"
             )
         return 1 if bad else 0
     if argv[1:] == ["--pr-files"]:
