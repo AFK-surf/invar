@@ -12,7 +12,7 @@ font = { path = "../font" }
 shape = { path = "../shape" }
 text = { path = "../text" }
 pixels = { path = "../pixels" }
-zip = { path = "../zip" }
+flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.14", subdir = "packages/flate" }
 
 [dev-dependencies]
 halt = { path = "../halt" }

@@ -5,7 +5,7 @@ import "font"
 import "shape"
 import "skia"
 import "text"
-import "zip"
+import "flate"
 
 // usvg's text layout (text/mod.rs): fonts resolved with the font database, each
 // chunk shaped run by run in bidi order, glyphs gathered into clusters, spacing, anchors, baselines, text paths and
@@ -1272,9 +1272,9 @@ fn shape_with_font(chunk : TextChunk, font : ResolvedFont, small_caps : Bool, ke
 fn svg_glyph(face : font::Face, glyph : Int) -> Option[Node] {
   guard face.svg_document(glyph) is Some((data, start, end)) else { return Option::None }
   let data = if data.length() >= 2 && data[0] == 31.to_byte() && data[1] == 139.to_byte() {
-    match zip::gunzip(data) {
-      Some(d) => d
-      Option::None => return Option::None
+    match flate::gzip_decompress(data) {
+      Ok(d) => d
+      Err(_) => return Option::None
     }
   } else {
     data

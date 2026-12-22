@@ -816,3 +816,29 @@ test "svg: apply_fe_drop_shadow LUT matches independent per-pixel reference byte
     assert_svg_bytes_eq(out_fast.pixmap.data, pm_ref.data, "apply_fe_drop_shadow LUT parity")
   }
 }
+
+test "svg: a gzipped SVG is read as the one it holds; one cut short or damaged is refused" {
+  // `gzip -9` of an 8 x 8 red rect
+  let z : Array[Int] = [
+    31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 109, 140, 203, 10, 128, 32,
+    16, 0, 127, 69, 232, 176, 55, 87, 234, 18, 161, 254, 76, 169, 43, 216,
+    3, 93, 218, 62, 63, 187, 119, 27, 152, 97, 108, 187, 147, 122, 246, 114,
+    52, 7, 196, 124, 45, 136, 34, 162, 101, 210, 103, 77, 56, 26, 99, 176,
+    23, 160, 36, 111, 76, 14, 102, 80, 20, 114, 34, 254, 208, 219, 26, 86,
+    254, 85, 42, 230, 82, 28, 12, 49, 246, 131, 1, 244, 246, 219, 248, 23,
+    243, 220, 147, 177, 110, 0, 0, 0,
+  ]
+  let svgz = Bytes::new(z.length())
+  for i, v in z { svgz[i] = v.to_byte() }
+  match rasterize(svgz, 8) {
+    Some((w, h, rgba)) => {
+      debug_assert(w == 8 && h == 8, "svgz size")
+      debug_assert(px_rgba(rgba, w, 4, 4) == (255, 0, 0, 255), "svgz pixels")
+    }
+    None => debug_assert(false, "svgz refused")
+  }
+  debug_assert(SvgDoc::parse(svgz.slice(0, z.length() - 9)) is None, "a gzip cut short is refused")
+  let damaged = svgz.slice(0, z.length())
+  damaged[z.length() - 8] = (z[z.length() - 8] ^ 1).to_byte()
+  debug_assert(SvgDoc::parse(damaged) is None, "a gzip whose CRC-32 is wrong is refused")
+}

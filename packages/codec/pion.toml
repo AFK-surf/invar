@@ -9,4 +9,4 @@ collections = { path = "../collections" }
 dmath = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "dmath-v0.1.1", subdir = "packages/dmath" }
 utf16 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "utf16-v0.1.1", subdir = "packages/utf16" }
 base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-v0.1.2", subdir = "packages/base64" }
-url = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "url-v0.1.5", subdir = "packages/url" }
+url = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "url-v0.1.6", subdir = "packages/url" }

@@ -1,9 +1,9 @@
 import "collections"
+import "flate"
 import "halt"
-import "zip"
 
-// pixels' PNG written a few rows at a time: what it deflated inflated again (zip) and unfiltered is the
-// pixels it was given, its check right, the codes it made whole and none too long.
+// pixels' PNG written a few rows at a time: what it deflated inflated again (flate) and unfiltered is the
+// pixels it was given, its check right.
 
 ///|
 fn paeth(a : Int, b : Int, c : Int) -> Int {
@@ -42,7 +42,7 @@ fn png_rgb(png : Bytes) -> (Int, Int, Array[Int]) {
     }
     at = at + 12 + len
   }
-  let raw = collections::bytes_to_array(collections::opt_unwrap(zip::inflate(collections::bytes_from_array(z), start=2)))
+  let raw = collections::bytes_to_array(deflated(flate::deflate_decompress(collections::bytes_from_array(z).slice(2, z.length()))))
   let mut s1 = 1
   let mut s2 = 0
   for v in raw {
@@ -135,6 +135,23 @@ test "a PNG of what a screen shows (its ground, a few lines of marks on it) is a
 }
 
 ///|
+test "a PNG's end asked twice is the same PNG, its rows all given or some left black" {
+  for given in [3, 1, 0] {
+    let p = PngRows::new(4, 3)
+    p.add(FixedArray::make(4 * 3 * 4, 0x40.to_byte()), given)
+    let first = p.end()
+    let second = p.end()
+    if first != second { panic("the second end differs, \{given} rows given") }
+    let want = Array::make(4 * 3 * 3, 0)
+    for i in 0..<(given * 4 * 3) { want[i] = 0x40 }
+    if png_rgb(second) != (4, 3, want) { panic("not its pixels, \{given} rows given") }
+    // (rows given past its end left out, as those past its height)
+    p.add(FixedArray::make(4 * 4, 0x80.to_byte()), 1)
+    if p.end() != first { panic("changed after its end") }
+  }
+}
+
+///|
 test "a PNG of one colour, one row, and of rows given past its height" {
   let (one, want) = written(5, 1, 1, fn(_, _) { 0x112233 })
   if !(png_rgb(one).2 == want) { panic("assertion failed at png_rows_wbtest_test.pion:140: expected true") }
@@ -142,26 +159,4 @@ test "a PNG of one colour, one row, and of rows given past its height" {
   p.add(FixedArray::make(2 * 3 * 4, 64.to_byte()), 3)
   if !(p.rows() == 2) { panic("assert_eq failed at png_rows_wbtest_test.pion:143") }
   if !(png_rgb(p.end()).2 == Array::make(12, 0x40)) { panic("assertion failed at png_rows_wbtest_test.pion:144: expected true") }
-}
-
-///|
-test "Huffman lengths: none longer than said, the code whole (Kraft's sum one)" {
-  // counts doubling: a tree 24 deep unless held to 15, and to 7
-  let f = FixedArray::make(30, 0)
-  for i in 0..<24 {
-    f[i] = 1 << i
-  }
-  for most in [15, 7] {
-    let l = huff_lengths(f, most)
-    let mut kraft = 0
-    for i in 0..<30 {
-      if f[i] > 0 {
-        if !(l[i] >= 1 && l[i] <= most) { panic("assertion failed at png_rows_wbtest_test.pion:159: expected true") }
-        kraft = kraft + (1 << (most - l[i]))
-      } else {
-        if !(l[i] == 0) { panic("assert_eq failed at png_rows_wbtest_test.pion:162") }
-      }
-    }
-    if !(kraft == (1 << most)) { panic("assert_eq failed at png_rows_wbtest_test.pion:165") }
-  }
 }

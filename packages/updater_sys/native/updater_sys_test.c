@@ -19,12 +19,13 @@
 #include <windows.h>
 typedef struct {
   const char *lock_path;
+  const char *mutex_prefix;
   int64_t result;
 } WinTryLockArg;
 
 static DWORD WINAPI win_try_lock_thread(LPVOID p) {
   WinTryLockArg *a = (WinTryLockArg *)p;
-  a->result = up_lock_try(a->lock_path);
+  a->result = up_lock_try(a->lock_path, a->mutex_prefix);
   if (a->result > 0) up_lock_release(a->result);
   return 0;
 }
@@ -32,6 +33,7 @@ static DWORD WINAPI win_try_lock_thread(LPVOID p) {
 typedef struct {
   wchar_t dir[MAX_PATH];
   HANDLE ready;
+  DWORD hold_ms;
 } WinHoldDirArg;
 
 static DWORD WINAPI win_hold_dir_thread(LPVOID p) {
@@ -39,9 +41,18 @@ static DWORD WINAPI win_hold_dir_thread(LPVOID p) {
   HANDLE h = CreateFileW(a->dir, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
                          NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
   SetEvent(a->ready);
-  Sleep(150);
+  Sleep(a->hold_ms);
   if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
   return 0;
+}
+
+static int64_t win_try_lock_elsewhere(const char *lock_path, const char *mutex_prefix) {
+  WinTryLockArg a = { lock_path, mutex_prefix, -1 };
+  HANDLE th = CreateThread(NULL, 0, win_try_lock_thread, &a, 0, NULL);
+  if (!th) return -1;
+  WaitForSingleObject(th, 5000);
+  CloseHandle(th);
+  return a.result;
 }
 #endif
 
@@ -89,7 +100,7 @@ int main(int argc, char **argv) {
   char fpath[600];
   snprintf(fpath, sizeof fpath, "%s/sub/state.json", root);
   const char *payload = "{\"build\":12646}";
-  check(up_write_file_atomic(fpath, payload, (int64_t)strlen(payload)) == 0, "write_file_atomic");
+  check(up_write_file_atomic(fpath, payload, (int64_t)strlen(payload), 0) == 0, "write_file_atomic");
   int64_t rlen = 0;
   char *got = up_read_file(fpath, &rlen);
   check(got != NULL && rlen == (int64_t)strlen(payload) && strcmp(got, payload) == 0, "read_file matches");
@@ -105,7 +116,7 @@ int main(int argc, char **argv) {
   // Known SHA-256 of "abc"
   char abc_path[600];
   snprintf(abc_path, sizeof abc_path, "%s/abc.txt", root);
-  check(up_write_file_atomic(abc_path, "abc", 3) == 0, "write abc");
+  check(up_write_file_atomic(abc_path, "abc", 3, 0) == 0, "write abc");
   int64_t hlen = 0;
   char *hex = up_file_sha256(abc_path, &hlen);
   check(hex != NULL && hlen == 64 &&
@@ -116,24 +127,55 @@ int main(int argc, char **argv) {
   // 2. Cross-process / same-process exclusive lock contention
   char lpath[600];
   snprintf(lpath, sizeof lpath, "%s/updater.lock", root);
-  int64_t lk1 = up_lock_try(lpath);
+  int64_t lk1 = up_lock_try(lpath, NULL);
   check(lk1 > 0, "first lock acquired");
 #ifdef _WIN32
   // Win32 named mutexes are reentrant on the owning thread; test contention from a second thread.
-  WinTryLockArg la = { lpath, -1 };
-  HANDLE lth = CreateThread(NULL, 0, win_try_lock_thread, &la, 0, NULL);
-  check(lth != NULL, "spawn lock contention thread");
-  WaitForSingleObject(lth, 5000);
-  CloseHandle(lth);
-  check(la.result == 0, "second concurrent lock reports busy");
+  check(win_try_lock_elsewhere(lpath, NULL) == 0, "second concurrent lock reports busy");
+  check(win_try_lock_elsewhere(lpath, "") == 0, "an empty prefix is the default mutex");
+  check(win_try_lock_elsewhere(lpath, UP_DEFAULT_MUTEX_PREFIX) == 0, "the default prefix spelled out is the same mutex");
+  check(win_try_lock_elsewhere(lpath, "example-updater") > 0, "another prefix is another mutex");
+  {
+    // The name the desktop host opens (win_update.h `update_helper_lock_held`): unchanged for the default prefix.
+    uint64_t h1 = 14695981039346656037ULL, h2 = 1099511628211ULL;
+    for (const unsigned char *p = (const unsigned char *)lpath; *p; p++) {
+      unsigned char c = (*p >= 'A' && *p <= 'Z') ? (unsigned char)(*p + 32) : *p;
+      if (c == '/') c = '\\';
+      h1 = (h1 ^ c) * 1099511628211ULL;
+      h2 = (h2 ^ (uint64_t)(c + 17)) * 14695981039346656037ULL;
+    }
+    char mname[128];
+    snprintf(mname, sizeof mname, "Local\\invar-updater-%016llx%016llx", (unsigned long long)h1, (unsigned long long)h2);
+    HANDLE mh = OpenMutexA(SYNCHRONIZE, FALSE, mname);
+    check(mh != NULL, "the default lock is the mutex the desktop host looks for");
+    CloseHandle(mh);
+  }
 #else
-  int64_t lk2 = up_lock_try(lpath);
+  int64_t lk2 = up_lock_try(lpath, NULL);
   check(lk2 == 0, "second concurrent lock reports busy");
 #endif
   check(up_lock_release(lk1) == 0, "first lock released");
-  int64_t lk3 = up_lock_try(lpath);
+  int64_t lk3 = up_lock_try(lpath, NULL);
   check(lk3 > 0, "lock re-acquired after release");
   check(up_lock_release(lk3) == 0, "third lock released");
+  int64_t lk4 = up_lock_try(lpath, "example-updater");
+  check(lk4 > 0, "lock acquired with a prefix of its own");
+  check(up_lock_release(lk4) == 0, "fourth lock released");
+  {
+    char longest[65], too_long[66];
+    memset(longest, 'a', 64);
+    longest[64] = '\0';
+    memset(too_long, 'a', 65);
+    too_long[65] = '\0';
+    int64_t lk5 = up_lock_try(lpath, longest);
+    check(lk5 > 0 && up_lock_release(lk5) == 0, "a 64-byte prefix is taken");
+    check(up_lock_try(lpath, too_long) < 0, "a longer prefix is an error, not a name cut short");
+    check(up_lock_try(lpath, "a\\b") < 0 && up_lock_try(lpath, "a b") < 0, "a malformed mutex prefix is an error");
+  }
+  check(strcmp(up_env_prefix_or_default(NULL), "INVAR_UPDATER") == 0, "default env prefix");
+  check(strcmp(up_mutex_prefix_or_default(""), "invar-updater") == 0, "default mutex prefix");
+  check(!up_env_prefix_or_default("A-B") && !up_env_prefix_or_default("1A") && !up_env_prefix_or_default("A=B"),
+        "malformed env prefixes refused");
 
   // 3. Persistent log append
   char logp[600];
@@ -197,8 +239,8 @@ int main(int argc, char **argv) {
   snprintf(dirB, sizeof dirB, "%s/appB", root);
   snprintf(fileA, sizeof fileA, "%s/marker", dirA);
   snprintf(fileB, sizeof fileB, "%s/marker", dirB);
-  check(up_write_file_atomic(fileA, "OLD", 3) == 0, "write OLD marker");
-  check(up_write_file_atomic(fileB, "NEW", 3) == 0, "write NEW marker");
+  check(up_write_file_atomic(fileA, "OLD", 3, 0) == 0, "write OLD marker");
+  check(up_write_file_atomic(fileB, "NEW", 3, 0) == 0, "write NEW marker");
   check(up_same_volume(dirA, dirB) == 1, "same_volume true");
   err[0] = '\0';
   int32_t sw = up_atomic_swap(dirA, dirB, err, sizeof err);
@@ -215,7 +257,7 @@ int main(int argc, char **argv) {
   char link_src[650], link_dst[650], ren_src[650], ren_dst[650];
   snprintf(link_src, sizeof link_src, "%s/link_src.bin", root);
   snprintf(link_dst, sizeof link_dst, "%s/link_dst.bin", root);
-  check(up_write_file_atomic(link_src, "hello-link", 10) == 0, "write link_src");
+  check(up_write_file_atomic(link_src, "hello-link", 10, 0) == 0, "write link_src");
   check(up_link_or_copy(link_src, link_dst) == 0, "up_link_or_copy succeeds");
   char *lread = up_read_file(link_dst, &rlen);
   check(lread != NULL && rlen == 10 && strcmp(lread, "hello-link") == 0, "linked file matches contents");
@@ -232,12 +274,16 @@ int main(int argc, char **argv) {
   check(up_mkdir_p(ren_src) == 0, "mkdir ren_dir_a");
   check(up_rename_retry(ren_src, ren_dst, 500) == 0, "up_rename_retry moves directory");
   check(!up_exists(ren_src) && up_is_dir(ren_dst), "ren_dir_b exists after rename_retry");
-  check(up_exe_in_use(link_dst) == 0, "idle file reports exe_in_use == 0");
+  check(up_exe_in_use(link_dst, NULL) == 0, "idle file reports exe_in_use == 0");
 #ifndef _WIN32
   check(up_setenv("INVAR_UPDATER_TEST_IN_USE_PATH", link_dst) == 0, "setenv test busy path");
-  check(up_exe_in_use(link_dst) == 1, "test busy path reports exe_in_use == 1");
+  check(up_exe_in_use(link_dst, NULL) == 1, "test busy path reports exe_in_use == 1");
   check(up_setenv("INVAR_UPDATER_TEST_IN_USE_PATH", "") == 0, "clear test busy path");
-  check(up_exe_in_use(link_dst) == 0, "cleared test busy path reports exe_in_use == 0");
+  check(up_exe_in_use(link_dst, NULL) == 0, "cleared test busy path reports exe_in_use == 0");
+  check(up_setenv("EXAMPLE_TEST_IN_USE_PATH", link_dst) == 0, "setenv test busy path of another prefix");
+  check(up_exe_in_use(link_dst, "EXAMPLE") == 1, "another env prefix reads its own variable");
+  check(up_exe_in_use(link_dst, NULL) == 0, "the default env prefix does not read it");
+  check(up_setenv("EXAMPLE_TEST_IN_USE_PATH", "") == 0, "clear test busy path of another prefix");
 #else
   {
     // Verify real NTFS hardlink (same file index, link count == 2)
@@ -262,6 +308,7 @@ int main(int argc, char **argv) {
     snprintf(lock_dst, sizeof lock_dst, "%s\\lock_dir_b", root);
     check(up_mkdir_p(lock_src) == 0, "mkdir lock_dir_a");
     WinHoldDirArg ha;
+    ha.hold_ms = 150;
     MultiByteToWideChar(CP_UTF8, 0, lock_src, -1, ha.dir, MAX_PATH);
     ha.ready = CreateEventW(NULL, TRUE, FALSE, NULL);
     HANDLE th = CreateThread(NULL, 0, win_hold_dir_thread, &ha, 0, NULL);
@@ -272,14 +319,33 @@ int main(int argc, char **argv) {
     CloseHandle(ha.ready);
     check(!up_exists(lock_src) && up_is_dir(lock_dst), "lock_dir_b exists after retry rename");
 
+    // up_write_file_atomic over a file held open for 1 s: fails at once by default, waits it out with retry_ms
+    char held[650];
+    snprintf(held, sizeof held, "%s\\held.json", root);
+    check(up_write_file_atomic(held, "old", 3, 0) == 0, "write held.json");
+    WinHoldDirArg hf;
+    hf.hold_ms = 1000;
+    MultiByteToWideChar(CP_UTF8, 0, held, -1, hf.dir, MAX_PATH);
+    hf.ready = CreateEventW(NULL, TRUE, FALSE, NULL);
+    HANDLE hth = CreateThread(NULL, 0, win_hold_dir_thread, &hf, 0, NULL);
+    WaitForSingleObject(hf.ready, 2000);
+    check(up_write_file_atomic(held, "new", 3, 0) != 0, "a held target fails the default single try");
+    check(up_write_file_atomic(held, "new", 3, INT64_MAX) == 0, "retry_ms, however long, waits out the held target");
+    WaitForSingleObject(hth, 5000);
+    CloseHandle(hth);
+    CloseHandle(hf.ready);
+    char *hread = up_read_file(held, &rlen);
+    check(hread != NULL && rlen == 3 && memcmp(hread, "new", 3) == 0, "held.json has the new contents");
+    up_free(hread);
+
     // Verify up_exe_in_use: missing=0, idle=0, running=1, readonly+running=1 (Toolhelp32), exited=0
     char missing[650], exe_copy[650], self[MAX_PATH];
     snprintf(missing, sizeof missing, "%s\\does_not_exist.exe", root);
     snprintf(exe_copy, sizeof exe_copy, "%s\\probe_in_use.exe", root);
-    check(up_exe_in_use(missing) == 0, "missing exe reports 0");
+    check(up_exe_in_use(missing, NULL) == 0, "missing exe reports 0");
     GetModuleFileNameA(NULL, self, MAX_PATH);
     check(CopyFileA(self, exe_copy, FALSE), "copy self as probe_in_use.exe");
-    check(up_exe_in_use(exe_copy) == 0, "idle exe reports 0");
+    check(up_exe_in_use(exe_copy, NULL) == 0, "idle exe reports 0");
     char evname[128], cmdline[MAX_PATH * 2];
     snprintf(evname, sizeof evname, "Local\\updater-sys-test-ev-%lu", (unsigned long)GetCurrentProcessId());
     HANDLE ev = CreateEventA(NULL, TRUE, FALSE, evname);
@@ -292,17 +358,17 @@ int main(int argc, char **argv) {
     check(CreateProcessA(exe_copy, cmdline, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, root, &si, &pi),
           "spawn running probe_in_use.exe");
     Sleep(100);
-    check(up_exe_in_use(exe_copy) == 1, "running exe reports 1");
+    check(up_exe_in_use(exe_copy, NULL) == 1, "running exe reports 1");
     check(SetFileAttributesA(exe_copy, FILE_ATTRIBUTE_READONLY), "mark running exe read-only");
-    check(up_exe_in_use(exe_copy) == 1, "read-only running exe reports 1 via Toolhelp32");
+    check(up_exe_in_use(exe_copy, NULL) == 1, "read-only running exe reports 1 via Toolhelp32");
     SetEvent(ev);
     WaitForSingleObject(pi.hProcess, 5000);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     CloseHandle(ev);
-    check(up_exe_in_use(exe_copy) == 0, "exited read-only exe reports 0 via Toolhelp32");
+    check(up_exe_in_use(exe_copy, NULL) == 0, "exited read-only exe reports 0 via Toolhelp32");
     SetFileAttributesA(exe_copy, FILE_ATTRIBUTE_NORMAL);
-    check(up_exe_in_use(exe_copy) == 0, "exited normal exe reports 0");
+    check(up_exe_in_use(exe_copy, NULL) == 0, "exited normal exe reports 0");
   }
 #endif
 
@@ -341,25 +407,25 @@ int main(int argc, char **argv) {
       "<key>LSMinimumSystemVersion</key><string>13.0</string>"
       "</dict></plist>\n";
 
-  check(up_write_file_atomic(plistOld, p_old, (int64_t)strlen(p_old)) == 0, "write old plist");
-  check(up_write_file_atomic(exeOld, "#!/bin/sh\nexit 0\n", 17) == 0, "write old exe");
+  check(up_write_file_atomic(plistOld, p_old, (int64_t)strlen(p_old), 0) == 0, "write old plist");
+  check(up_write_file_atomic(exeOld, "#!/bin/sh\nexit 0\n", 17, 0) == 0, "write old exe");
   chmod(exeOld, 0755);
 
   // Reject LSMinimumSystemVersion > current macOS
-  check(up_write_file_atomic(plistNew, p_bad_os, (int64_t)strlen(p_bad_os)) == 0, "write bad-os plist");
-  check(up_write_file_atomic(exeNew, "#!/bin/sh\nexit 0\n", 17) == 0, "write new exe");
+  check(up_write_file_atomic(plistNew, p_bad_os, (int64_t)strlen(p_bad_os), 0) == 0, "write bad-os plist");
+  check(up_write_file_atomic(exeNew, "#!/bin/sh\nexit 0\n", 17, 0) == 0, "write new exe");
   chmod(exeNew, 0755);
   check(up_mac_verify_bundle(appNew, appOld, 101, 100, 0, err, sizeof err) < 0,
         "LSMinimumSystemVersion 99.0 rejected");
 
   // Reject missing executable (+x deleted, simulating TemporaryItems partial purge!)
-  check(up_write_file_atomic(plistNew, p_good, (int64_t)strlen(p_good)) == 0, "write good plist");
+  check(up_write_file_atomic(plistNew, p_good, (int64_t)strlen(p_good), 0) == 0, "write good plist");
   unlink(exeNew);
   check(up_mac_verify_bundle(appNew, appOld, 101, 100, 0, err, sizeof err) < 0,
         "deleted CFBundleExecutable rejected before swap");
 
   // Restore +x -> passes unsigned verification and mac_bundle_build reads CFBundleVersion
-  check(up_write_file_atomic(exeNew, "#!/bin/sh\nexit 0\n", 17) == 0, "restore new exe");
+  check(up_write_file_atomic(exeNew, "#!/bin/sh\nexit 0\n", 17, 0) == 0, "restore new exe");
   chmod(exeNew, 0755);
   check(up_mac_bundle_build(appOld) == 100, "mac_bundle_build reads CFBundleVersion 100");
   check(up_mac_bundle_build(appNew) == 101, "mac_bundle_build reads CFBundleVersion 101");
@@ -381,7 +447,7 @@ int main(int argc, char **argv) {
   check_err(up_mac_verify_bundle(appNew, appOld, 101, 100, 1, err, sizeof err) < 0,
             "mismatched target designated requirement rejects different ad-hoc signer", err);
   // 3. Tamper executable after signing -> Security.framework MUST reject!
-  check(up_write_file_atomic(exeNew, "#!/bin/sh\n# tampered\nexit 0\n", 28) == 0, "tamper signed exe");
+  check(up_write_file_atomic(exeNew, "#!/bin/sh\n# tampered\nexit 0\n", 28, 0) == 0, "tamper signed exe");
   chmod(exeNew, 0755);
   err[0] = '\0';
   check_err(up_mac_verify_bundle(appNew, NULL, 101, 100, 1, err, sizeof err) < 0,

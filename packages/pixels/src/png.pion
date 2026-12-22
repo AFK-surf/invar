@@ -182,7 +182,7 @@ fn png_finish(out : FixedArray[Byte], idat_end : Int, table : ImmArray[UInt]) ->
 
 ///|
 /// 4-bit indexed-colour pixels (`w` × `h`, `indices` 0..15 per pixel, `palette` 3 bytes per colour, `alphas` 1 byte per
-/// colour) as a PNG (color type 3, bit depth 4, PLTE + tRNS), delegated to official `png` (`png-v0.1.2`).
+/// colour) as a PNG (color type 3, bit depth 4, PLTE + tRNS), delegated to official `png` (`png-v0.1.4`).
 pub fn png_indexed(w : Int, h : Int, palette : FixedArray[Byte], alphas : FixedArray[Byte], indices : FixedArray[Byte]) -> Bytes {
   let pal_b = collections::bytes_from_fixed_array(palette)
   let trns_b = collections::bytes_from_fixed_array(alphas)
