@@ -1016,6 +1016,9 @@ pub fn run_all_cpu(filter : String) -> Array[BenchResult] {
   if want("tester_frames_checked") {
     out.push(bench_tester_frames_checked())
   }
+  if want("fixed_words_60") {
+    out.push(bench_fixed_words_60())
+  }
   if want("tree_update_10pct_1k") {
     out.push(bench_tree_update_10pct_1k())
   }

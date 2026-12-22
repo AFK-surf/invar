@@ -1,4 +1,6 @@
+import "flex"
 import "signals"
+import "text"
 
 fn bf_scope(at : Int) -> TransitionScope {
   TransitionScope::{ tree: -2, at: at, gen: 0 }
@@ -149,5 +151,158 @@ test "a declined default scroll action resumes below its binding" {
   })
   gd_check(tree.stroke(9, 0, 1.0, from=target.v), "modified stroke handled")
   gd_check(calls == [scroll_foot, scroll_page_down], "remaining bindings matched in order")
+  tree.dispose()
+}
+
+test "nested binding runs consume the inner words repaint" {
+  let label = signals::signal("one")
+  let change = signals::signal(false)
+  let tree = Tree::new(fn(root) {
+    let inner = root.box(fn(v) { v.size(96.0, 28.0).words(label) })
+    root.box(fn(v) {
+      v.bind(Prop::WordsLook, By(fn() { change.get() }), Phase::Both, fn(t, _, changed) {
+        if changed {
+          guard gd_bound(t, inner.at, Prop::Words.ord()) is Some(b) else { abort("missing words binding") }
+          label.set("two")
+          (b.run)()
+        }
+      })
+    })
+  })
+  tree.frame(200.0, 100.0, now=0.0)
+  let before = tree.work.laid
+  change.set(true)
+  tree.frame(200.0, 100.0, now=16.0)
+  gd_check(tree.work.laid > before, "the outer binding must still lay out")
+  tree.dispose()
+}
+
+test "nested binding runs keep an inner initial words setter local" {
+  for kind in ["constant", "static", "live"] {
+    let change = signals::signal(false)
+    let label = signals::signal("two")
+    let make = fn() {
+      Tree::new(fn(root) {
+        let inner = root.box(fn(wrapper) {
+          wrapper.size(96.0, 28.0).lays_out_alone()
+        }).box(fn(v) { v.size(96.0, 28.0).words("one") })
+        root.box(fn(v) {
+          v.height(32.0).ground(0x345678FFL).says(Some(said(.Text)))
+          v.bind(Prop::WordsLook, By(fn() { change.get() }), Phase::Both, fn(t, at, changed) {
+            apply_width(t, at, Some(if changed { 120.0 } else { 50.0 }))
+            if changed {
+              if kind == "constant" { inner.words("two") }
+              else if kind == "static" { inner.words(fn() { "two" }) }
+              else { inner.words(label) }
+            }
+          })
+        })
+      })
+    }
+    let tree = make()
+    tree.frame(200.0, 100.0, now=0.0)
+    change.set(true)
+    tree.frame(200.0, 100.0, now=16.0)
+    let fresh = make()
+    fresh.frame(200.0, 100.0, now=16.0)
+    pso_same(pso_snap(tree), pso_snap(fresh), kind)
+    for d in tree.drawn() {
+      gd_check(tree.finger_areas(d.id) == fresh.finger_areas(d.id), kind + " finger areas")
+      gd_check(tree.said_of(d.id) == fresh.said_of(d.id), kind + " accessibility")
+    }
+    tree.dispose()
+    fresh.dispose()
+  }
+}
+
+test "words repaint: keep measurements and clear only first-line metrics" {
+  let align = signals::signal(true)
+  let label = signals::signal("one")
+  let views : Array[View] = []
+  let tree = Tree::new(fn(root) {
+    root.row(true).lines_up_baseline(align)
+    root.box(fn(w) {
+      views.push(w.box(fn(v) {
+        v.size(96.0, 28.0).words(label)
+        v.measured(1, fn(_, _) {
+          flex::first_line_told(14.0, 8.0)
+          (96.0, 28.0)
+        })
+      }))
+    })
+    root.box(fn(v) { v.size(20.0, 32.0) })
+  })
+  tree.frame(200.0, 100.0, now=0.0)
+  align.set(false)
+  tree.frame(200.0, 100.0, now=8.0)
+  let f = tree.nodes[views[0].at].flex
+  f.set_m_out_gen(1)
+  gd_check(!f.dirty() && f.p_ok(), "initial layout consumed")
+  gd_check(f.first_baseline() == 14.0 && f.first_line_mid() == 8.0, "stored first line")
+  label.set("two")
+  tree.frame(200.0, 100.0, now=16.0)
+  gd_check(!f.dirty() && f.p_ok() && f.m_out_gen() == 1, "keep the measured box")
+  gd_check(f.first_baseline().is_nan() && f.first_line_mid().is_nan(), "forget the first line")
+  gd_check(!tree.nodes[0].flex.dirty(), "the holder keeps its box")
+  tree.dispose()
+}
+
+test "words repaint: scrolling reuses a row whose runs changed color" {
+  let rows : Array[View] = []
+  let sc = Scroll::list()
+  let color = signals::signal(0x112233FFL)
+  let tree = Tree::new(fn(root) {
+    root.fill().scrolls_window(sc, fn() { [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] }, fn(row, k) {
+      if k == 2 {
+        rows.push(row)
+        row.words_runs(fn() { [text::span("row", color=color.get())] })
+      } else {
+        row.height(40.0)
+      }
+    }, est=40.0, at_once=true)
+  }, measure_runs=fn(_, _, _, _, _) { (42.0, 40.0) })
+  tree.frame(200.0, 100.0, now=0.0)
+  let before = tree.work.measured
+  gd_check(before > 0, "row measured at mount")
+  color.set(0x334455FFL)
+  tree.frame(200.0, 100.0, now=16.0)
+  gd_check(tree.work.measured == before, "color alone needs no measure")
+  // Bring new rows into view while keeping the recolored row (80..120) visible.
+  let passes = fill_passes.v
+  sc.put(64.0)
+  tree.frame(200.0, 100.0, now=32.0)
+  gd_check(fill_passes.v > passes && sc.drawn_now() == 64.0, "refill after scrolling")
+  gd_check(rows.length() == 1 && rows[0].alive(), "same row still mounted")
+  gd_check(tree.work.measured == before, "extra row measures: " + (tree.work.measured - before).to_string())
+  tree.dispose()
+}
+
+test "words repaint: a whole-box anchor needs no placement" {
+  let label = signals::signal("one")
+  let tree = Tree::new(fn(root) {
+    let a = root.box(fn(v) { v.size(96.0, 28.0).words(label) })
+    root.box(fn(v) { v.over(true).size(32.0, 16.0).beside(a.id()) })
+  })
+  tree.frame(200.0, 100.0, now=0.0)
+  let before = tree.work.besides
+  gd_check(before > 0, "placed at mount")
+  label.set("two")
+  tree.frame(200.0, 100.0, now=16.0)
+  gd_check(tree.work.besides == before, "whole box stayed in place")
+  tree.dispose()
+}
+
+test "words repaint: empty spans need layout" {
+  gd_check(!runs_keep_size([], []), "empty runs")
+}
+
+test "words repaint: infinite dimensions need layout" {
+  let inf = Double::from_bits(0x7ff0000000000000L)
+  let tree = Tree::new(fn(root) {
+    for dims in [(inf, 24.0), (96.0, inf)] {
+      let v = root.box(fn(v) { v.size(dims.0, dims.1).words("x") })
+      gd_check(!v.tree.fixed_words(v.at, v.tree.nodes[v.at]), "infinite length")
+    }
+  })
   tree.dispose()
 }

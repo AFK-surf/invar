@@ -35,6 +35,20 @@ pub struct Run {
   pub diagonal_fractions : Bool
 }
 ///|
+/// When adding a Run field, decide here whether it changes layout. Callers check
+/// effective backgrounds and joins between adjacent links in their own context.
+/// `emph` records emphasis for copying. Only `italic` changes the slant here.
+pub fn Run::lays_alike(self : Run, other : Run) -> Bool {
+  physical_equal(self, other) ||
+  (self.text == other.text && self.weight == other.weight && self.italic == other.italic &&
+    self.code == other.code && self.mono == other.mono && self.serif == other.serif &&
+    self.scale == other.scale && self.leads() == other.leads() && self.face == other.face &&
+    self.ground == other.ground && self.drawing == other.drawing &&
+    self.drawing_strokes == other.drawing_strokes && self.tabular == other.tabular &&
+    self.diagonal_fractions == other.diagonal_fractions)
+}
+
+///|
 /// A run's ground shaped as a label on its line rather than code's (CSS's inline-block: a tag before words), in ems of
 /// the run's size: `room` either side of its words on it, `height` (centred on its words' ink), its `corner`, and
 /// `after` it, off it, before what follows.

@@ -933,6 +933,9 @@ pub struct Tree {
   priv reach_chain : Array[Int]
   priv reach_chain_at : Array[Int]
   priv mut binding_answered : Bool
+  // Only the binding on this slot may keep its box. An inner initial setter
+  // can leave its slot here without ever going through bind_run_set.
+  priv mut words_paint_at : Int
   priv mut lifting : Bool
   priv mut laids : Int
   priv mut held_kept : Array[(Drawn, Int, Bool)]
@@ -1637,6 +1640,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     reach_chain: [],
     reach_chain_at: [],
     binding_answered: false,
+    words_paint_at: -1,
     lifting: false,
     laids: 0,
     held_kept: [],
@@ -5700,6 +5704,7 @@ fn Tree::bind_run_apply_enter(self : Tree, b : Bound, gen : Int, frame : BindRun
   let n = self.nodes[at]
   if !b.live() || !n.is_live() || n.gen() != gen { return false }
   self.work.bound += 1
+  self.words_paint_at = -1
   if b.is_turn() && self.turn_fast_has(at, gen) {
     frame.turn_node = Some(n)
     frame.turn = n.look.extra_part.xform.turn
@@ -5964,6 +5969,8 @@ fn Tree::bind_run_set(self : Tree, b : Bound, frame : BindRunFrame) -> Unit {
     if n.look.extra_part.xform.turn != frame.turn {
       self.turns_only_bump()
     }
+  } else if self.words_paint_at == at && phase is Phase::Both {
+    self.words_repainted_at(at)
   } else {
     self.bound_marked(at, phase, moves_hits=b.moves_hits())
   }
@@ -10477,8 +10484,45 @@ fn Tree::words_measure_of(self : Tree) -> flex::MeasureHook {
   }
 }
 
+///|
+/// The box stays put. A later layout can ask for the first line through a cached
+/// wrapper, and pivots and floating notes can follow the ink inside the box.
+fn Tree::words_repainted_at(self : Tree, at : Int) -> Unit {
+  self.words_paint_at = -1
+  // Keep the measured box reusable. No layout follows to clear a dirty flag.
+  self.nodes[at].flex.clear_first_line_metrics()
+  self.drawn_stale_from(at)
+  // A piece can move inside the box. Re-read it after all bindings have run.
+  if self.has_margin_items() || self.has_beside_piece() {
+    self.place_marked_at(at)
+  }
+  self.hits_bump()
+  self.look_marked_at(at, words=true)
+}
+
+fn Tree::has_beside_piece(self : Tree) -> Bool {
+  for at in self.besides_at {
+    let n = self.nodes[at]
+    if n.is_live() && n.interact.input.extra.beside_piece is Some(_) { return true }
+  }
+  false
+}
+
+///|
+fn Tree::fixed_words(self : Tree, at : Int, n : Node) -> Bool {
+  let st = n.flex.style
+  st.width_kind() == flex::LEN_PT && st.height_kind() == flex::LEN_PT &&
+  st.width_value().is_finite() && st.height_value().is_finite() &&
+  n.interact.motion.shorter.is_empty() && !n.interact.input.bit(input_cut_middle) &&
+  !n.look.drawn_cut() && n.look.extra_part.runs.is_empty() &&
+  (self.placed_words_n == 0 || self.placed_at(at, n.gen()) is None) &&
+  (!n.look.words_middle() || (!n.look.words_look.wrap && !n.look.words_breaks())) &&
+  !self.lined_up_by_first_line(at)
+}
+
 fn apply_words(tree : Tree, at : Int, s : String) -> Unit {
   let nd = tree.nodes[at]
+  let fixed = nd.words != "" && s != "" && tree.fixed_words(at, nd)
   nd.set_look_words(tree, at, s)
   if nd.words_framed() && s != "" {
     tree.words_padded_track(at)
@@ -10498,6 +10542,7 @@ fn apply_words(tree : Tree, at : Int, s : String) -> Unit {
   }
   // (how its words are set said: what follows it told, once this is)
   nd.words_told()
+  if fixed { tree.words_paint_at = at }
 }
 
 ///|
@@ -10894,9 +10939,29 @@ fn Tree::runs_pick_owed_in(self : Tree, at : Int) -> Unit {
 }
 
 ///|
+/// Link groups can hold a break or share capsule padding (Rich::run_link_layout_bits).
+/// Leave changed groups and grounds to layout, even when all the text is the same.
+fn runs_keep_size(old : Array[text::Run], next : Array[text::Run]) -> Bool {
+  guard !old.is_empty() && old.length() == next.length() else { return false }
+  for i, a in old {
+    let b = next[i]
+    if i > 0 {
+      let joined = a.link != "" && old[i - 1].link == a.link
+      if joined != (b.link != "" && next[i - 1].link == b.link) { return false }
+      if joined && a.ground is Some(_) && (a.bg != b.bg || old[i - 1].bg != next[i - 1].bg) { return false }
+    }
+    if (a.bg == 0L) != (b.bg == 0L) || !a.lays_alike(b) { return false }
+    if a.link != b.link && a.drawing is Some(_) { return false }
+  }
+  true
+}
+
+///|
 /// Its words in pieces `rs` set (View::words_runs): their words one after another, the pieces, and what follows them told.
 fn apply_runs(tree : Tree, at : Int, rs : Array[text::Run]) -> Unit {
   let nd = tree.nodes[at]
+  let paint = !nd.interact.input.bit(input_cut_middle) && !nd.look.drawn_cut() &&
+  runs_keep_size(nd.look.extra_part.runs, rs)
   let words = match rs.length() {
     0 => ""
     1 => rs[0].text
@@ -10924,6 +10989,7 @@ fn apply_runs(tree : Tree, at : Int, rs : Array[text::Run]) -> Unit {
   }
   // (how its words are set said: what follows it told, once this is)
   nd.words_told()
+  if paint { tree.words_paint_at = at }
 }
 
 ///|

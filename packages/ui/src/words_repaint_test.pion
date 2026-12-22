@@ -1,0 +1,321 @@
+import "flex"
+import "signals"
+import "text"
+import "view"
+
+fn repaint_areas(tree : view::Tree) -> Array[view::FingerAreas] {
+  let areas : Array[view::FingerAreas] = []
+  for d in tree.drawn() {
+    areas.push(tree.finger_areas(d.id))
+  }
+  areas
+}
+
+// The one Text node has a new host number and id in each tree.
+fn repaint_said(t : Tester) -> Array[String] {
+  let fields = t.a11y_said().split("\u{1f}")
+  debug_assert(fields.length() > 9, "the host received a Text node")
+  fields[0] = ""
+  fields[2] = ""
+  fields
+}
+
+// Compare an incremental frame with a fresh tree at the final value. drawn_text includes
+// the laid-out boxes and every instance (glyphs by key, independent of atlas placement).
+fn repaint_case(
+  name : String,
+  paint : Bool,
+  build : (view::View, signals::Signal[Bool]) -> Unit,
+  row~ : Bool = true,
+  width~ : Double = 420.0,
+  place~ : Bool = false,
+  align? : signals::Signal[Bool],
+) -> Unit {
+  let changed = signals::signal(false)
+  let trees : Array[view::Tree] = []
+  let make = fn() {
+    let t = Tester::tree(fn(root : view::View) {
+      root.row(row)
+      trees.push(root.tree)
+      build(root, changed)
+      root.box(fn(v : view::View) { v.words("end") })
+    }, w=width, h=180.0, platform=0, pointing=Pointing::Mouse)
+    t.set_a11y(true)
+    t.frame()
+    view_pointer(1, 5.0, 8.0, 0)
+    t.frame()
+    t
+  }
+  let t = make()
+  if align is Some(on) {
+    on.set(false)
+    t.frame()
+  }
+  // Prime the selection cache while the old runs are still under the pointer.
+  let old = tree_sels()
+  let passes = trees[0].work().passes
+  let hits = trees[0].hits_said()
+  changed.set(true)
+  t.frame()
+  let laid = t.frame_perf().tree_laid
+  if paint { debug_assert(t.frame_perf().laid == 0, name + ": no layout") }
+  if paint && !place {
+    debug_assert(trees[0].work().passes == passes, name + ": no placement pass")
+  }
+  if paint { debug_assert(trees[0].hits_said() != hits, name + ": refresh hits") }
+  if align is Some(on) {
+    on.set(true)
+    t.frame()
+  }
+  let picks = tree_sels()
+  if name == "add" || name == "remove" {
+    debug_assert(old.length() == 1 && picks.length() == 1 && old[0].runs != picks[0].runs, "link changed under selection")
+  }
+  let areas = repaint_areas(trees[0])
+  let span = trees[0].root().shown_across()
+  let cursor = t.cursor()
+  let drawn = t.drawn_text()
+  let said = repaint_said(t)
+  let words = t.words_said()
+  t.dispose()
+  let fresh = make()
+  debug_assert(drawn == fresh.drawn_text(), name + ": boxes and drawing")
+  debug_assert(said == repaint_said(fresh), name + ": screen reader")
+  debug_assert(words == fresh.words_said(), name + ": words")
+  debug_assert(areas == repaint_areas(trees[1]), name + ": finger areas")
+  debug_assert(span == trees[1].root().shown_across(), name + ": visible span")
+  debug_assert(cursor == fresh.cursor(), name + ": stationary pointer")
+  let now = tree_sels()
+  debug_assert(picks.length() == now.length(), name + ": selectable nodes")
+  for i, p in picks {
+    let q = now[i]
+    debug_assert(p.text == q.text && p.runs == q.runs && p.x0 == q.x0 && p.x1 == q.x1 && p.y0 == q.y0 && p.y1 == q.y1, name + ": selection")
+  }
+  fresh.dispose()
+  debug_assert((laid == 0) == paint, name + ": laid " + laid.to_string())
+}
+
+fn repaint_words(name : String, paint : Bool, before~ : String = "one", after~ : String = "second") -> Unit {
+  repaint_case(name, paint, row=name != "shorter", width=if name == "shrink" { 80.0 } else { 420.0 }, fn(root, changed) {
+    if name == "baseline" { root.lines_up_baseline(true) }
+    if name == "first line" { root.lines_up_first_line(true) }
+    root.box(fn(v : view::View) {
+      v.says(Some(view::said(.Text)))
+      if name != "auto width" { v.width(104.0) }
+      if name != "auto height" { v.height(72.0) }
+      if name == "NaN width" { v.width(0.0 / 0.0) }
+      if name == "NaN height" { v.height(0.0 / 0.0) }
+      if name == "shrink" || name == "min" { v.shrink(1.0) }
+      if name == "min" { v.min_width(0.0) }
+      if name == "placed" {
+        v.words_placed(fn() { [text::placed_span(if changed.get() { after } else { before }, 4.0)] })
+      } else {
+        v.words(fn() { if changed.get() { after } else { before } }, one_line=name != "wrap")
+      }
+      if name == "shorter" { v.shorter(["s"]) }
+      if name == "cut" { v.cut_middle(true) }
+      if name == "breaks" { v.words_breaks(true) }
+      if name == "wrap" || name == "middle" || name == "breaks" { v.words_middle(true) }
+    })
+  })
+}
+
+test "words repaint: fixed boxes" {
+  repaint_words("fixed", true)
+  repaint_words("min", true)
+  repaint_words("shrink", true)
+  repaint_words("middle", true)
+}
+
+test "words repaint: layout dependencies" {
+  for name in ["auto width", "auto height", "baseline", "first line", "shorter", "placed"] {
+    repaint_words(name, false)
+  }
+  repaint_words("cut", false, after="a_very_long_filename.txt")
+  repaint_words("wrap", false, after="some words over two lines")
+  repaint_words("breaks", false, after="two\nlines")
+  repaint_words("added", false, before="")
+  repaint_words("removed", false, after="")
+}
+
+test "words repaint: six digits for sixty frames" {
+  let number = signals::signal("100000")
+  let told = signals::ref_new(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(v : view::View) {
+      v.size(96.0, 28.0).words(number).says(Some(view::said(.Text)))
+      v.reacts(fn() { v.words_said() }, fn(n) { told.v = n })
+    })
+  })
+  t.set_a11y(true)
+  t.frame()
+  for i in 1..<61 {
+    let s = (100000 + i).to_string()
+    number.set(s)
+    t.frame(ms=1000.0 / 240.0)
+    debug_assert(t.words_said()[0].0 == s && t.a11y_said().contains(s), "draw and read " + s)
+    debug_assert(told.v == i, "words_said follows each update")
+    debug_assert(t.frame_perf().tree_laid == 0 && t.frame_perf().laid == 0, "fixed counter")
+  }
+  t.dispose()
+}
+
+fn repaint_runs(name : String, paint : Bool, before : Array[text::Run], after : Array[text::Run]) -> Unit {
+  repaint_case(name, paint, fn(root, changed) {
+    root.box(fn(v : view::View) { v.says(Some(view::said(.Text))).words_runs(fn() { if changed.get() { after } else { before } }) })
+  })
+}
+
+test "words repaint: paint fields" {
+  let old = [text::span("x")]
+  repaint_runs("emph", true, old, [text::span("x", emph=true)])
+  repaint_runs("color", true, old, [text::span("x", color=0x123456FFL)])
+  repaint_runs("strike", true, old, [text::span("x", strike=true)])
+  repaint_runs("underline", true, old, [text::span("x", underline=true)])
+  repaint_runs("link", true, old, [text::span("x", link="doc")])
+  let d = text::InlineDrawing::{ width: 1.0, height: 1.0, baseline: 0.8, paths: [], words: [] }
+  repaint_runs("image", true, [text::span("x", drawing=Some(d))], [text::span("x", drawing=Some(d), drawing_image=Some(1))])
+  repaint_runs("background", true, [text::span("x", bg=0x123456FFL)], [text::span("x", bg=0x789ABCDEL)])
+}
+
+test "words repaint: theme" {
+  let light : Array[text::Run] = []
+  let dark : Array[text::Run] = []
+  for _ in 0..<200 {
+    light.push(text::span("i", color=0x111111FFL))
+    dark.push(text::span("i", color=0x345678FFL))
+  }
+  repaint_runs("theme", true, light, dark)
+}
+
+test "words repaint: run layout fields" {
+  let g = text::Ground::{ room: 0.2, height: 1.0, corner: 0.2, after: 0.1 }
+  let d = text::InlineDrawing::{ width: 1.0, height: 1.0, baseline: 0.8, paths: [], words: [] }
+  let old = [text::span("x")]
+  repaint_runs("count", false, old, [text::span("x"), text::span("")])
+  repaint_runs("text", false, old, [text::span("wide")])
+  repaint_runs("weight", false, old, [text::span("x", weight=700)])
+  repaint_runs("italic", false, old, [text::span("x", italic=true)])
+  repaint_runs("code", false, old, [text::span("x", code=true)])
+  repaint_runs("mono", false, old, [text::span("x", mono=true)])
+  repaint_runs("serif", false, old, [text::span("x", serif=true)])
+  repaint_runs("face", false, old, [text::span("x", face=Some(3))])
+  repaint_runs("scale", false, old, [text::span("x", scale=1.5)])
+  repaint_runs("ground", false, old, [text::span("x", ground=Some(g))])
+  repaint_runs("drawing", false, old, [text::span("x", drawing=Some(d))])
+  repaint_runs("drawing link", false, [text::span("", drawing=Some(d))], [text::span("", drawing=Some(d), link="doc")])
+  repaint_runs("strokes", false, old, [text::span("x", drawing_strokes=[text::inline_stroke([], 0.1)])])
+  repaint_runs("tabular", false, old, [text::span("x", tabular=Some(true))])
+  repaint_runs("fractions", false, old, [text::span("x", diagonal_fractions=true)])
+  let bg = text::span("x", bg=0x123456FFL)
+  repaint_runs("add bg", false, old, [bg])
+  repaint_runs("remove bg", false, [bg], old)
+  let pill = text::span("x", link="doc", ground=Some(g), bg=0x123456FFL)
+  repaint_runs("split bg", false, [pill, pill], [pill, text::span("x", link="doc", ground=Some(g), bg=0x345678FFL)])
+  repaint_runs("split link", false, [pill, pill], [pill, text::span("x", link="other", ground=Some(g), bg=0x123456FFL)])
+}
+
+test "words repaint: a following binding still lays out" {
+  repaint_case("look", false, fn(root, changed) {
+    root.box(fn(v : view::View) {
+      v.size(96.0, 36.0).says(Some(view::said(.Text)))
+      v.words(fn() { if changed.get() { "two" } else { "one" } })
+      v.words_look(fn() { view::WordsLook::of(if changed.get() { 18.0 } else { 12.0 }) })
+    })
+  })
+}
+
+test "words repaint: a cut run is selected again" {
+  repaint_case("cut runs", false, fn(root, changed) {
+    root.box(fn(v : view::View) {
+      v.width(72.0).says(Some(view::said(.Text))).cut_middle(true)
+      v.words_runs(fn() { [text::span("a_very_long_filename.txt", color=if changed.get() { 0x112233FFL } else { 0x334455FFL })] }, look=view::words_plain.one_line())
+    })
+  })
+}
+
+test "words repaint: NaN width" { repaint_words("NaN width", false) }
+test "words repaint: NaN height" { repaint_words("NaN height", false) }
+
+fn repaint_later(name : String) -> Unit {
+  let align = signals::signal(true)
+  repaint_case(name, true, align=align, fn(root, changed) {
+    if name == "late baseline" { root.lines_up_baseline(align) } else { root.lines_up_first_line(align) }
+    root.box(fn(w : view::View) {
+      w.box(fn(v : view::View) {
+        v.size(100.0, 40.0).says(Some(view::said(.Text)))
+        v.words(fn() { if changed.get() { "new" } else { "old" } }, one_line=true)
+        // Give the two strings distinct first lines even with the test font.
+        v.measured(1, fn(_, _) {
+          let base = if changed.untracked() { 18.0 } else { 2.0 }
+          flex::first_line_told(base, base / 2.0)
+          (100.0, 40.0)
+        })
+      })
+    })
+    root.box(fn(v : view::View) { v.size(20.0, 32.0) })
+  })
+}
+
+test "words repaint: late baseline" { repaint_later("late baseline") }
+test "words repaint: late middle" { repaint_later("late middle") }
+
+test "words repaint: scaled ancestor" {
+  repaint_case("drawn side", true, row=false, place=true, fn(root, changed) {
+    root.lines_up(view::Along::End)
+    root.box(fn(w : view::View) {
+      w.size(200.0, 40.0).scale(0.5, about=.DrawnSide(0.5))
+      w.box(fn(v : view::View) {
+        v.size(200.0, 30.0).says(Some(view::said(.Text)))
+        v.words(fn() { if changed.get() { "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWW" } else { "i" } }, one_line=true)
+      })
+    })
+  })
+}
+
+fn repaint_link(name : String, add : Bool, beside : Bool) -> Unit {
+  repaint_case(name, true, place=beside, fn(root, changed) {
+    words_picked(root)
+    let spans = fn() { [text::span("docs", link=if changed.get() == add { "doc" } else { "" })] }
+    let anchor = root.box(fn(v : view::View) {
+      v.size(96.0, 40.0).says(Some(view::said(.Text))).words_runs(spans)
+      runs_links(v, spans, fn(_) { })
+    })
+    if beside {
+      root.box(fn(v : view::View) {
+        v.over(true).size(60.0, 18.0).ground(0x234567FFL)
+        v.beside(anchor.id(), piece=runs_link_piece(anchor, 0, "doc"), while_seen=true)
+      })
+    }
+  })
+}
+
+test "words repaint: link added" { repaint_link("add", true, false) }
+test "words repaint: link removed" { repaint_link("remove", false, false) }
+test "words repaint: beside a removed link" { repaint_link("removed anchor", false, true) }
+test "words repaint: beside a new link" { repaint_link("new anchor", true, true) }
+
+test "words repaint: joined labels" {
+  repaint_case("joined", true, fn(root, changed) {
+    root.joined(Some(view::joined_corners(6.0, seam=(1.0, 0x234567FFL))))
+    root.box(fn(v : view::View) {
+      v.size(96.0, 40.0).ground(0x112233FFL).says(Some(view::said(.Text)))
+      v.words(fn() { if changed.get() { "changed" } else { "one" } })
+    })
+  })
+}
+
+test "words repaint: margin note" {
+  repaint_case("margin", true, place=true, fn(root, changed) {
+    let anchor = root.box(fn(v : view::View) {
+      v.size(100.0, 60.0).says(Some(view::said(.Text)))
+      v.words(fn() { if changed.get() { "a second line" } else { "one" } })
+    })
+    root.box(fn(v : view::View) {
+      v.over(true).offset((200.0, 0.0)).size(60.0, 18.0).ground(0x345678FFL)
+      v.in_margin(root, gap=2.0, fn() {
+        Some((anchor, fn(_, _) { Some((0.0, if anchor.shows_words_now("one") { 0.0 } else { 24.0 }, 1.0, 1.0)) }))
+      })
+    })
+  })
+}

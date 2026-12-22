@@ -2320,7 +2320,7 @@ fn Node::set_first_line_mid(self : Node, v : Double) -> Unit {
 
 ///|
 /// Its first-line metrics forgotten (NaN): one pointer compare where it keeps none.
-fn Node::clear_first_line_metrics(self : Node) -> Unit {
+pub fn Node::clear_first_line_metrics(self : Node) -> Unit {
   let e = self.extra
   if !physical_equal(e, no_node_extra) {
     e.first_baseline = undef
