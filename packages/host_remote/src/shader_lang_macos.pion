@@ -1,0 +1,3 @@
+fn select_shader_source(msl : String, _hlsl : String) -> String {
+  msl
+}

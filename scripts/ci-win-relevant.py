@@ -18,6 +18,7 @@ except ImportError:  # pragma: no cover - Python < 3.11 fallback
 WORKFLOW = ".github/workflows/win-shaders.yml"
 EMBED_ROOTS = (
     "examples/embed_host/guest",
+    "examples/embed_host/remote_guest",
     "examples/backdrop_probe",
     "packages/updater_cli",
 )
@@ -36,6 +37,7 @@ EMBED_PION_PACKAGES = (
     "packages/headless_core",
     "packages/host",
     "packages/host_gpu3d",
+    "packages/host_remote",
     "packages/hostapi",
     "packages/icons",
     "packages/lg",
@@ -57,8 +59,9 @@ EMBED_PION_PACKAGES = (
 EMBED_EXCLUDED = (
     "*_test.pion",
     "*_wbtest.pion",
-    # Nested workspace package under packages/damage that is outside EMBED_PION_PACKAGES.
+    # Nested workspace packages outside EMBED_PION_PACKAGES.
     "packages/damage/parity/**",
+    "packages/host_remote/tests/**",
 )
 COMMON_ALL = (
     WORKFLOW,
@@ -150,6 +153,7 @@ SHADERS_ROOTS = (
     "packages/host/native/win_text.cpp",
     "packages/host/remote/iv_host.c",
     "packages/host_remote/native/remote_common.c",
+    "packages/host_remote/native/remote_ops.c",
 )
 SHADER_TESTS = (
     "packages/host/tests/win_render_test.cpp",
@@ -183,6 +187,7 @@ REMOTE_E2E = (
     "packages/host/remote/iv_layout.h",
     "packages/host_remote/native/iv_remote.h",
     "packages/host_remote/native/remote_common.*",
+    "packages/host_remote/native/remote_ops.*",
     "packages/host_remote/native/remote_win.cpp",
 )
 # The remote host's platform-neutral core and the headers it compiles with (remote_common_test), the remote
@@ -239,7 +244,10 @@ INPUTS = {
     # Keep all package manifests in scope so any dependency graph edit triggers
     # win-embed-smoke, while limiting `.pion` inputs to the exact transitive
     # `[dependencies]` closure (excluding test files and nested sub-packages).
-    "embed": COMMON_ALL + HOST_AND_EMBED + IMPORT_FIXTURE + (
+    "embed": COMMON_ALL + HOST_AND_EMBED + IMPORT_FIXTURE + REMOTE_E2E + (
+        "packages/host/remote/iv_gpu.h",
+        "packages/host/wire/iv_wire.c",
+        "packages/host/wire/iv_wire.h",
         "scripts/ci-win-updater.ps1",
         "scripts/ci-win-embed.cmd",
         "pion.toml",
@@ -550,6 +558,12 @@ CASES = {
         "packages/host/native/gpu3d_exec.h",
         "packages/host/compat/moonbit.h", "packages/host/compat/pion_mb_compat.c",
         "packages/host/tests/win_import_fixture.h", "packages/host/tests/win_import_fixture.cpp",
+        "packages/host/remote/iv_gpu.h", "packages/host/wire/iv_wire.h", "packages/host/wire/iv_wire.c",
+        "packages/host/remote/iv_host.h", "packages/host/remote/iv_layout.h",
+        "packages/host_remote/native/iv_remote.h", "packages/host_remote/native/remote_common.c",
+        "packages/host_remote/native/remote_common.h", "packages/host/remote/iv_host.c",
+        "packages/host_remote/native/remote_ops.c", "packages/host_remote/native/remote_ops.h",
+        "packages/host_remote/native/remote_win.cpp",
     ),
     ("shaders-bake", "shaders", "embed"): (
         "packages/host/native/win_d3d_core.h",
@@ -561,13 +575,6 @@ CASES = {
     ),
     ("shaders-bake", "shaders", "host"): (
         "scripts/ci-win-build.ps1", "scripts/ci-win-run.ps1",
-    ),
-    ("shaders", "host"): (
-        "packages/host/remote/iv_gpu.h", "packages/host/wire/iv_wire.h", "packages/host/wire/iv_wire.c",
-        "packages/host/remote/iv_host.h", "packages/host/remote/iv_layout.h",
-        "packages/host_remote/native/iv_remote.h", "packages/host_remote/native/remote_common.c",
-        "packages/host_remote/native/remote_common.h", "packages/host/remote/iv_host.c",
-        "packages/host_remote/native/remote_win.cpp",
     ),
     ("host", "embed"): (
         "packages/host/tools/fetch-webview2.sh", "examples/embed_host/host_win.c",
@@ -603,8 +610,6 @@ CASES = {
         "packages/film/native/film_bridge.c", "packages/film/native/film_bridge.h",
         "packages/film/tests/win_film_bridge_test.c",
         "packages/host_remote/tests/remote_common_test.c",
-        "packages/host_remote/native/remote_ops.c",
-        "packages/host_remote/native/remote_ops.h",
         "packages/host_remote/tests/remote_ops_test.c",
         "packages/host/tests/iv_win_text_remote_test.cpp",
         "packages/host_remote/tests/remote_win_test.cpp",

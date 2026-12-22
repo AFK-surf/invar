@@ -1,7 +1,7 @@
 // The remote host on Windows: no window and no Direct3D device. win_text.cpp shapes and rasterizes text into the
 // atlas iv_host.c cuts into tiles, and every frame goes to the embedder's sink as an IV_WIRE packet. Surfaces are
-// logical: their size comes from iv_remote_resize and their input from the iv_remote_input_* calls. Wire v1: the
-// GPU ops of wire v2 (shaders, layers, meshes, 3D, imports) are not supported here.
+// logical: their size comes from iv_remote_resize and their input from the iv_remote_input_* calls. Wire v2 GPU ops
+// (shaders in HLSL, layers, meshes, 3D, imports) are produced via the shared remote_ops.c core.
 //
 // Threads: every entry point runs on the embedder's main thread. Image decoding (a pool of at most three threads),
 // timers and mb_app_call from other threads leave their result in an inbox and call the sink's wake; the next
@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "remote_common.h"
+#include "remote_ops.h"
 #include "raw_premul.h"
 #include "win_orient.h"
 
@@ -52,8 +53,13 @@ void ivr_key(int, int, int);
 void ivr_text(int, int, const char *, int, int, int);
 void ivr_outside(int, int, int);
 void ivr_state(int);
+void ivr_shader_sync(int);
+void ivr_mesh_sync(int);
+void ivr_gpu3d_sync(int);
+void ivr_import_sync(int);
 // The text's (win_text.cpp) and the atlas's (iv_host.c).
 int32_t mb_render_atlas_lost_bumps(void);
+int32_t mb_text_generation_now(void);
 // win_text.cpp's refusals, kept for each surface (as win.h's mb_text_refusals): one surface's refused glyphs ask for
 // one frame, and another surface's frame drawn whole never asks again for them.
 typedef struct {
@@ -118,7 +124,9 @@ static Surface *surfaces[MaxSurfaces + 1];  // by id, 1..MaxSurfaces
 static std::vector<Surface *> *doomed;      // detached while in use: freed once no call is under way
 static Surface *current, *drawing;
 static iv_frame frame;
-static int32_t frame_lost;
+static int32_t frame_lost, frame_text_gen;
+static int32_t last_frame_lost, last_frame_text_gen;
+static uint32_t last_frame_atlas_gen;
 static iv_result result;
 static int ticking, busy, scheduled_in_tick, scheduled_external, modifiers, hovered;
 static double event_ms = -1;
@@ -150,7 +158,59 @@ struct Deadline {
 };
 static Deadline deadlines[MaxDeadlines];
 static int deadline_count;
+static iv_remote_op_timers op_timers;
 static PTP_TIMER timer;
+
+#ifdef IV_REMOTE_WIN_TEST_HOOKS
+static int fail_timer_create_for_test;
+extern "C" void iv_remote_win_set_fail_timer_create_for_test(int fail) {
+  fail_timer_create_for_test = fail ? 1 : 0;
+}
+extern "C" void iv_remote_win_drop_timer_for_test(void) {
+  if (timer) {
+    SetThreadpoolTimer(timer, NULL, 0, 0);
+    WaitForThreadpoolTimerCallbacks(timer, TRUE);
+    CloseThreadpoolTimer(timer);
+    timer = NULL;
+  }
+}
+extern "C" void iv_remote_win_set_layer_cooldown_for_test(double base_ms, double max_ms, double now_ms) {
+  ivo_g.layer_cooldown_base_ms = base_ms;
+  ivo_g.layer_cooldown_max_ms = max_ms;
+  ivo_g.clock_override_ms = now_ms;
+  ivo_g.reset_cooldown_ms = base_ms;
+  ivo_g.reset_cooldown_until_ms = 0;
+  ivo_g.reset_last_sent_ms = 0;
+  ivo_g.reset_delayed_at_ms = 0;
+  ivo_g.reset_timer_target_ms = 0;
+  ivo_g.reset_pending_tail = false;
+  ++ivo_g.reset_timer_gen;
+  ivo_g.layer_event_seq = 0;
+  ivo_blocked_clear(&ivo_g.blocked_layers);
+}
+#endif
+
+static int any_surface_attached(void) {
+  for (int i = 1; i <= MaxSurfaces; i++)
+    if (surfaces[i]) return 1;
+  return 0;
+}
+
+static int core_to_slot_timer(int which) {
+  switch (which) {
+    case IVO_TIMER_RESET: return IV_REMOTE_TIMER_RESET;
+    case IVO_TIMER_OWED: return IV_REMOTE_TIMER_OWED;
+  }
+  abort();
+}
+
+static int slot_to_core_timer(int which) {
+  switch (which) {
+    case IV_REMOTE_TIMER_RESET: return IVO_TIMER_RESET;
+    case IV_REMOTE_TIMER_OWED: return IVO_TIMER_OWED;
+  }
+  abort();
+}
 
 static Surface *surface(int id) { return id > 0 && id <= MaxSurfaces ? surfaces[id] : NULL; }
 static int on_main(void) {
@@ -210,14 +270,28 @@ static void wakes_from_threads(int live) {
 
 static VOID CALLBACK timer_fired(PTP_CALLBACK_INSTANCE, PVOID, PTP_TIMER) { post(NULL, 0); }
 
+static int ensure_timer(void) {
+  if (timer) return 1;
+#ifdef IV_REMOTE_WIN_TEST_HOOKS
+  if (fail_timer_create_for_test) return 0;
+#endif
+  timer = CreateThreadpoolTimer(timer_fired, NULL, NULL);
+  return timer != NULL;
+}
+
 static void arm_timer(void) {
-  if (!deadline_count) {
+  int has_other = deadline_count > 0;
+  double other_at = 0.0;
+  if (has_other) {
+    other_at = deadlines[0].at;
+    for (int i = 1; i < deadline_count; i++) other_at = fmin(other_at, deadlines[i].at);
+  }
+  double first = 0.0;
+  if (!iv_remote_op_timers_earliest(&op_timers, any_surface_attached(), has_other, other_at, &first)) {
     if (timer) SetThreadpoolTimer(timer, NULL, 0, 0);
     return;
   }
-  if (!timer && !(timer = CreateThreadpoolTimer(timer_fired, NULL, NULL))) return;
-  double first = deadlines[0].at;
-  for (int i = 1; i < deadline_count; i++) first = fmin(first, deadlines[i].at);
+  if (!ensure_timer()) return;
   double ms = fmin(fmax(ceil(first - ivr_now()), 1.0), 86400000.0);
   ULARGE_INTEGER due;
   due.QuadPart = (ULONGLONG)(-(LONGLONG)(ms * 10000.0));  // relative, in 100 ns
@@ -271,6 +345,13 @@ static void drain(void) {
     Surface *s = surface(d.wid);
     if (!d.wid) all = 1;
     else if (s && s->host && s->pending && !s->paused && s->frames.starved_since_ms == d.since) available(s, now);
+  }
+  int op_done_mask = 0;
+  uint64_t op_gen = 0;
+  int due_slot;
+  while ((due_slot = iv_remote_op_timers_pop_due(&op_timers, now, op_done_mask, &op_gen)) != IV_REMOTE_TIMER_NONE) {
+    op_done_mask |= (1 << due_slot);
+    ivo_timer(slot_to_core_timer(due_slot), op_gen);
   }
   arm_timer();
   if (all) ivr_request_all();
@@ -380,6 +461,52 @@ void ivr_window_drag(void) {
 
 }  // extern "C"
 
+// ---- Op-stream host hooks ----
+
+static uint64_t host_epoch(void) { return epoch; }
+
+static int host_surface_state(int wid) {
+  Surface *s = surface(wid);
+  if (!s || !s->host) return IVO_SURFACE_NONE;
+  return s->paused ? IVO_SURFACE_PAUSED : IVO_SURFACE_ACTIVE;
+}
+
+static Surface *pick_surface(int wid) {
+  Surface *s = current ? current : (wid > 0 ? surface(wid) : NULL);
+  if (!s) {
+    for (int i = 1; i <= MaxSurfaces; i++) {
+      if (!surfaces[i]) continue;
+      s = surfaces[i];
+      if (!s->paused) break;
+    }
+  }
+  return (s && s->host) ? s : NULL;
+}
+
+static void host_schedule_any(int wid) {
+  Surface *s = pick_surface(wid);
+  if (s && s != drawing) schedule(s);
+}
+
+static void host_schedule_surface(int wid) { schedule(surface(wid)); }
+
+static void host_arm_timer(int which, double delay_ms, uint64_t gen) {
+  int slot = core_to_slot_timer(which);
+  double at = ivr_now() + delay_ms;
+  if (iv_remote_op_timers_arm(&op_timers, slot, at, gen)) ivo_timer_cancelled(which);
+  arm_timer();
+}
+
+extern "C" const ivo_host_fns ivo_host = {
+    ivr_now,
+    host_epoch,
+    host_surface_state,
+    host_arm_timer,
+    host_schedule_any,
+    host_schedule_surface,
+    ivr_outside,
+};
+
 // ---- Configuration, surfaces ----
 
 iv_result iv_remote_configure(const iv_remote_sink *config, uint64_t start) {
@@ -387,14 +514,28 @@ iv_result iv_remote_configure(const iv_remote_sink *config, uint64_t start) {
     if (surfaces[i]) return IV_NO_SPACE;
   if (ticking) return IV_NO_SPACE;
   iv_remote_sink_config valid;
-  iv_result rc = iv_remote_validate_sink(config, start, epoch, 0, &valid);
+  iv_result rc = iv_remote_validate_sink(config, start, epoch, ivo_g.epoch_ops_sent ? 1 : 0, &valid);
   if (rc != IV_OK) return rc;
+  if (valid.sink.abi_version >= IV_WIRE_V2 && (valid.caps & IV_CAP_SHADER)) {
+    if (!ensure_timer()) return IV_NO_SPACE;
+  }
+  bool epoch_changed = (start != epoch);
   main_thread.store(GetCurrentThreadId(), std::memory_order_relaxed);
   sink = valid.sink;
   sink_caps = valid.caps;
   epoch = start;
   configured = 1;
+  ivo_configure(valid.sink.abi_version, IV_SHADER_LANG_HLSL, valid.caps, valid.gpu3d_caps, valid.live_bytes,
+                epoch_changed);
+  last_frame_lost = mb_render_atlas_lost_bumps();
+  last_frame_text_gen = mb_text_generation_now();
+  last_frame_atlas_gen = (uint32_t)(last_frame_text_gen + last_frame_lost);
   scheduled_in_tick = scheduled_external = 0;
+  ivr_shader_sync(ivo_shader_enabled() ? 1 : 0);
+  ivr_mesh_sync(ivo_mesh_enabled() ? 1 : 0);
+  ivr_gpu3d_sync(ivo_gpu3d_enabled() ? 1 : 0);
+  ivr_import_sync(ivo_import_enabled() ? 1 : 0);
+  ivo_settle_imports();
   return IV_OK;
 }
 
@@ -419,6 +560,7 @@ iv_result iv_remote_restart(uint64_t next) {
     s->frames.due = 0;
   }
   epoch = next;
+  ivo_restart();
   return IV_OK;
 }
 
@@ -464,7 +606,10 @@ extern "C" int ivr_attach(void *parent, int clear, int flags) {
   int first = 1;
   for (int i = 1; i <= MaxSurfaces; i++) first &= surfaces[i] == NULL;
   surfaces[wid] = s;
-  if (first) wakes_from_threads(1);
+  if (first) {
+    wakes_from_threads(1);
+    arm_timer();
+  }
   schedule(s);
   return wid;
 }
@@ -474,12 +619,11 @@ extern "C" void ivr_detach(int id) {
   if (!s) return;
   if (drawing == s) drawing = NULL;
   if (s->focused) modifiers = 0;
+  ivo_surface_detached(id);
   surfaces[id] = NULL;
   iv_host_destroy(s->host);
   s->host = NULL;
-  int any = 0;
-  for (int i = 1; i <= MaxSurfaces; i++) any |= surfaces[i] != NULL;
-  if (!any) {
+  if (!any_surface_attached()) {
     scheduled_in_tick = scheduled_external = 0;
     deadline_count = 0;
     wakes_from_threads(0);
@@ -529,8 +673,13 @@ void iv_remote_set_paused(int id, int paused) {
   Surface *s = surface(id);
   if (!s || s->paused == (paused != 0)) return;
   s->paused = paused != 0;
-  if (s->paused) s->frames.starved_since_ms = s->frames.last_starved_diag_ms = 0;
-  else if (s->pending || s->frames.wanted || s->frames.due) schedule(s);
+  if (s->paused) {
+    s->frames.starved_since_ms = s->frames.last_starved_diag_ms = 0;
+    return;
+  }
+  bool owed = ivo_owed(id);
+  if (s->pending || s->frames.wanted || s->frames.due || owed) schedule(s);
+  if (owed) ivo_resume_owed();
 }
 
 void iv_remote_invalidate(int id) { schedule(surface(id)); }
@@ -573,12 +722,15 @@ void iv_remote_abort(int id) {
   }
 }
 
-// Wire v1 sends no GPU ops: there is no report to take and no owed timer.
-void iv_remote_ops_report(const uint8_t *, size_t) {}
-uint64_t iv_remote_owed_timer_fires_for_test(void) { return 0; }
-uint64_t iv_remote_owed_timer_stale_fires_for_test(void) { return 0; }
-uint32_t iv_remote_owed_timer_delay_ms_for_test(void) { return 0; }
-uint32_t iv_remote_owed_timer_inflight_for_test(void) { return 0; }
+void iv_remote_ops_report(const uint8_t *bytes, size_t length) {
+  if (!on_main()) return;
+  if (sink.abi_version < IV_WIRE_V2) return;
+  ivo_report(bytes, length);
+}
+uint64_t iv_remote_owed_timer_fires_for_test(void) { return ivo_owed_timer_fires(); }
+uint64_t iv_remote_owed_timer_stale_fires_for_test(void) { return ivo_owed_timer_stale_fires(); }
+uint32_t iv_remote_owed_timer_delay_ms_for_test(void) { return ivo_owed_timer_delay_ms(); }
+uint32_t iv_remote_owed_timer_inflight_for_test(void) { return ivo_owed_timer_inflight(); }
 
 // ---- Images ----
 
@@ -732,6 +884,11 @@ static iv_result evict_image(Surface *s) {
 static iv_result drain_drops(Surface *s, uint8_t *packet) {
   iv_frame empty = frame;
   empty.instance_count = empty.damage_count = 0;
+  empty.op_count = 0;
+  empty.ops_first_seq = 0;
+  empty.ops = NULL;
+  empty.ops_bytes = 0;
+  empty.ops_wire = NULL;
   size_t length;
   iv_gpu_lease lease;
   iv_result rc;
@@ -749,19 +906,42 @@ static iv_result drain_drops(Surface *s, uint8_t *packet) {
   return IV_OK;
 }
 
-// The images the frame draws, pinned to this frame before any eviction; the unbound ones in `missing`.
-static void pin_images(Surface *s, const float *data, int count, int collect, std::set<int> &missing) {
-  uint64_t seq = ++s->image_frame_seq;
+// The images the frame and its layer-render ops draw, pinned to this frame before any eviction; unbound scene images
+// go into `missing` (strict), unbound op-only images go into `op_missing` (best-effort).
+static void scan_instance_images(Surface *s, const float *data, int count, uint64_t seq, float max_img, int collect,
+                                 int op_only, const std::set<int> *strict_missing, std::set<int> &missing) {
   for (int i = 0; i < count; i++, data += IV_INSTANCE_FLOATS) {
     float tid = data[20];
-    if (!(tid > 0 && tid <= (float)0xffffff && tid == truncf(tid)) || (uint32_t)tid == frame.backdrop) continue;
-    auto b = s->bound.find((int)tid);
-    if (b != s->bound.end()) b->second = seq;
-    else if (collect) missing.insert((int)tid);
+    if (!(tid > 0 && tid <= max_img && tid == truncf(tid)) || (uint32_t)tid == frame.backdrop) continue;
+    int key = (int)tid;
+    auto b = s->bound.find(key);
+    if (b != s->bound.end()) {
+      b->second = seq;
+    } else if (collect) {
+      if (op_only) {
+        if (strict_missing && strict_missing->count(key)) continue;
+        Image *im = image(key);
+        if (!im || im->state != 1) continue;
+      }
+      missing.insert(key);
+    }
   }
 }
 
-static iv_result bind_images(Surface *s, const std::set<int> &missing, uint8_t *packet) {
+static void pin_images_with_ops(Surface *s, const float *data, int count, int collect, const iv_op *ops,
+                                uint32_t op_count, std::set<int> &missing, std::set<int> &op_missing) {
+  uint64_t seq = ++s->image_frame_seq;
+  float max_img = (float)(ivo_shader_enabled() ? IV_LAYER_TEX_BASE : 0xffffffU);
+  scan_instance_images(s, data, count, seq, max_img, collect, 0, NULL, missing);
+  for (uint32_t i = 0; i < op_count; ++i) {
+    if (ops[i].kind != IV_OP_LAYER_RENDER || !ops[i].u.layer_render.instance_count) continue;
+    scan_instance_images(s, ops[i].u.layer_render.instances, (int)ops[i].u.layer_render.instance_count, seq, max_img,
+                         collect, 1, &missing, op_missing);
+  }
+}
+
+static iv_result bind_images(Surface *s, const std::set<int> &missing, const std::set<int> &op_missing,
+                             uint8_t *packet) {
   for (int id : missing) {
     Image *im = image(id);
     if (!im || im->state != 1) return IV_INVALID;
@@ -794,6 +974,26 @@ static iv_result bind_images(Surface *s, const std::set<int> &missing, uint8_t *
     }
     if (rc != IV_OK) return rc;
     s->bound[id] = s->image_frame_seq;
+  }
+  // Best-effort bind for op-only images: never fail the frame on IV_LIMIT or unready images.
+  for (int id : op_missing) {
+    if (s->bound.count(id)) continue;
+    Image *im = image(id);
+    if (!im || im->state != 1) continue;
+    if (s->bound.size() >= most && evict_image(s) != IV_OK) break;
+    if (s->image_drops + s->bound.size() + 1 > most && drain_drops(s, packet) != IV_OK) break;
+    iv_update u = {(uint32_t)id, IV_BGRA8_PREMUL, {0, 0, (uint32_t)im->w, (uint32_t)im->h}, (uint32_t)im->len, im->px};
+    iv_result rc = iv_host_image(s->host, &u);
+    while (rc == IV_LIMIT) {
+      if (!s->image_drops || s->image_drops + s->bound.size() < most) {
+        if (evict_image(s) != IV_OK) break;
+      }
+      if (s->image_drops && s->image_drops + s->bound.size() >= most) {
+        if (drain_drops(s, packet) != IV_OK) break;
+      }
+      rc = iv_host_image(s->host, &u);
+    }
+    if (rc == IV_OK) s->bound[id] = s->image_frame_seq;
   }
   return IV_OK;
 }
@@ -924,15 +1124,19 @@ extern "C" void ivr_present(const float *data, int count, double r, double g, do
   }
   frame.instance_count = (uint32_t)count;
   int lost = mb_render_atlas_lost_bumps() != frame_lost;
-  std::set<int> missing;
-  pin_images(s, data, count, !lost, missing);
+  ivo_present_batch batch;
+  ivo_fill(&batch);
+  std::set<int> missing, op_missing;
+  pin_images_with_ops(s, data, count, !lost, batch.ops, batch.op_count, missing, op_missing);
   if (lost) {
+    ivo_fill_end(&batch);
     free(storage);
     result = IV_LIMIT;
     return;
   }
-  result = bind_images(s, missing, packet);
+  result = bind_images(s, missing, op_missing, packet);
   if (result != IV_OK) {
+    ivo_fill_end(&batch);
     free(storage);
     diagnose(s, IV_DIAG_IMAGE_FAILED, result, 0);
     return;
@@ -943,8 +1147,18 @@ extern "C" void ivr_present(const float *data, int count, double r, double g, do
     frame.clear[2] = (float)b;
     frame.clear[3] = 1;
   }
+  if (ivo_owed(s->wid)) {
+    frame.damage_count = 0;
+  }
+  if (sink.abi_version >= IV_WIRE_V2) {
+    frame.op_count = batch.op_count;
+    frame.ops_first_seq = batch.op_count ? batch.ops_first_seq : 0;
+    frame.ops = batch.op_count ? batch.ops : NULL;
+    frame.ops_bytes = 0;
+    frame.ops_wire = NULL;
+  }
   size_t floats = (size_t)count * IV_INSTANCE_FLOATS;
-  // Resource admission cannot account for the instance payload yet: evict images until the scene fits.
+  // Resource admission cannot account for the instance payload yet: shrink ops or evict images until the scene fits.
   int retrying = 0;
   for (;;) {
     if (frame.origin_x != 0 || frame.origin_y != 0)
@@ -952,8 +1166,25 @@ extern "C" void ivr_present(const float *data, int count, double r, double g, do
     else
       result = iv_host_encode(s->host, &frame, data, floats, packet, sizeof(packet), &length, &lease);
     // A refused upload can close the underlying frame on the first call.
-    if (retrying && result == IV_STALE) result = IV_LIMIT;
+    if (retrying && result == IV_STALE) {
+      result = IV_LIMIT;
+      if (ivo_shader_enabled()) break;
+    }
     if (result != IV_LIMIT) break;
+    int shrink = ivo_shrink(&batch, frame.op_count, frame.damage_count, (uint32_t)frame.instance_count);
+    if (shrink == IVO_SHRINK_REPLACED) {
+      retrying = 1;
+      continue;
+    }
+    if (shrink == IVO_SHRINK_HALVE) {
+      frame.op_count /= 2;
+      if (!frame.op_count) {
+        frame.ops_first_seq = 0;
+        frame.ops = NULL;
+      }
+      retrying = 1;
+      continue;
+    }
     retrying = 1;
     iv_result eviction = evict_image(s);
     if (eviction == IV_LIMIT) break;
@@ -962,8 +1193,13 @@ extern "C" void ivr_present(const float *data, int count, double r, double g, do
       break;
     }
   }
+  uint32_t sent_ops = frame.op_count;
+  frame.ops = NULL;
+  frame.op_count = 0;
+  frame.ops_first_seq = 0;
   free(storage);
   if (result != IV_OK) {
+    ivo_fill_end(&batch);
     diagnose(s, IV_DIAG_ENCODE_FAILED, result, 0);
     return;
   }
@@ -971,10 +1207,14 @@ extern "C" void ivr_present(const float *data, int count, double r, double g, do
   drawing = NULL;
   iv_remote_slots_assign(&s->frames, &lease, frame.ticket);
   if (!sink.packet(sink.context, &lease, packet, length)) {
+    ivo_fill_end(&batch);
     iv_remote_retire(&lease, IV_CANCELED);
     result = IV_NO_SPACE;
     diagnose(s, IV_DIAG_ENCODE_FAILED, result, 0);
-  } else s->atlas_retry = 0;
+  } else {
+    s->atlas_retry = 0;
+    ivo_sent(&batch, sent_ops, s->wid);
+  }
 }
 
 // The atlas is process-wide: a different surface's cached images may have blocked this upload before the
@@ -1007,6 +1247,7 @@ iv_result iv_remote_tick(double ms) {
   ++busy;
   ticking = 1;  // (from here: calls posted while the inbox is taken in wait for the next tick, a nested tick refused)
   drain();
+  ivo_tick();
   scheduled_in_tick = scheduled_external = 0;
   iv_result rc = IV_OK;
   for (int i = 1; i <= MaxSurfaces; i++) {
@@ -1020,6 +1261,10 @@ iv_result iv_remote_tick(double ms) {
       current = drawing = s;
       s->full = s->pending = 0;
       frame_lost = mb_render_atlas_lost_bumps();
+      frame_text_gen = mb_text_generation_now();
+      last_frame_atlas_gen = frame.atlas_generation;
+      last_frame_lost = frame_lost;
+      last_frame_text_gen = frame_text_gen;
       ivr_frame(s->wid, s->layout_w, s->layout_h, frame.scale, ms);
       iv_remote_abort(s->wid);
       current = NULL;
@@ -1211,32 +1456,91 @@ const char *ivr_ax_next(void) {
   return current->ax_message.c_str();
 }
 
-// ---- Wire v2 GPU ops: not supported on this host ----
+// ---- Wire v2 GPU ops (backed by remote_ops.c) ----
 
-int ivr_shader_supported(void) { return 0; }
-int ivr_layer_supported(void) { return 0; }
-int ivr_layer_render_supported(void) { return 0; }
-int ivr_mesh_supported(void) { return 0; }
-int ivr_import_supported(void) { return 0; }
-int ivr_gpu3d_enabled(void) { return 0; }
-int ivr_gpu3d_caps(void) { return 0; }
-int ivr_shader_create(int, int, const char *, int) { return 0; }
-void ivr_shader_destroy(int) {}
-int ivr_shader_run(int, int, int, int, int, const double *, int, const int *, int, int) { return 0; }
-int ivr_layer_render(int, int, int, int, double, const float *, int) { return 0; }
-void ivr_layer_destroy(int, int) {}
-int ivr_layer_import(int, int, int, int, int, int) { return 0; }
-int ivr_mesh_draw_batch(int, int, int, int, int, const float *, int, const uint32_t *, int, const double *, int) {
-  return 0;
+int ivr_shader_supported(void) { return ivo_shader_enabled() ? 1 : 0; }
+int ivr_layer_supported(void) { return ivo_shader_enabled() ? 1 : 0; }
+int ivr_layer_render_supported(void) { return ivo_layer_render_enabled() ? 1 : 0; }
+int ivr_mesh_supported(void) { return ivo_mesh_enabled() ? 1 : 0; }
+int ivr_import_supported(void) { return ivo_import_enabled() ? 1 : 0; }
+int ivr_gpu3d_enabled(void) { return ivo_gpu3d_enabled() ? 1 : 0; }
+int ivr_gpu3d_caps(void) { return ivo_gpu3d_caps(); }
+
+int ivr_shader_create(int wid, int id, const char *src, int src_len) {
+  if (!ivo_shader_enabled() || id <= 0 || !src || src_len <= 0 || src_len > IV_MAX_SHADER_SOURCE) return 0;
+  if (memchr(src, 0, (size_t)src_len) != NULL) return 0;
+  if (!ivo_utf8_valid(src, (size_t)src_len)) return 0;
+  return ivo_shader_create(wid, id, src, src_len);
 }
-int ivr_gpu3d_buffer_create(int, int, int, const uint8_t *, int) { return 0; }
-int ivr_gpu3d_buffer_update(int, int, int, const uint8_t *, int) { return 0; }
-void ivr_gpu3d_buffer_destroy(int, int) {}
-int ivr_gpu3d_sampler_create(int, int, int, int, int, int, int) { return 0; }
-void ivr_gpu3d_sampler_destroy(int, int) {}
-int ivr_gpu3d_pipeline_create(int, int, const uint8_t *, int) { return 0; }
-void ivr_gpu3d_pipeline_destroy(int, int) {}
-int ivr_gpu3d_pass_run(int, int, int, int, int, const uint8_t *, int) { return 0; }
-void ivr_gpu3d_reset(int) {}
+void ivr_shader_destroy(int id) { ivo_shader_destroy(id); }
+
+int ivr_shader_run(int wid, int prog_id, int layer_id, int w, int h, const double *uniforms, int n_uniforms,
+                   const int *tex_ids, int n_tex, int flags) {
+  return ivo_shader_run(wid, prog_id, layer_id, w, h, uniforms, n_uniforms, tex_ids, n_tex, flags);
+}
+
+int ivr_layer_render(int wid, int layer_id, int pw, int ph, double scale, const float *inst, int count) {
+  if (!ivo_layer_render_begin(layer_id, pw, ph, scale, inst, count)) return 0;
+  if (iv_host_atlas_refused()) return 0;
+  int32_t cur_lost = mb_render_atlas_lost_bumps();
+  int32_t cur_text_gen = mb_text_generation_now();
+  if (drawing ? (cur_lost != frame_lost || cur_text_gen != frame_text_gen)
+              : (cur_lost != last_frame_lost || cur_text_gen != last_frame_text_gen))
+    return 0;
+  uint32_t op_atlas_gen = drawing ? frame.atlas_generation : last_frame_atlas_gen;
+  if (!ivo_layer_render_admit(layer_id, pw, ph)) return 0;
+  const float *rows = inst;
+  int n = count;
+  float *storage = NULL;
+  if (n > 0) {
+    if (expand_rows(&rows, &n, &storage) != IV_OK) {
+      free(storage);
+      return 0;
+    }
+  }
+  ivo_blob *inst_data = NULL;
+  bool copied = ivo_layer_render_copy(rows, n, &inst_data);
+  free(storage);
+  if (!copied) return 0;
+  return ivo_layer_render_commit(wid, layer_id, pw, ph, scale, op_atlas_gen, n, inst_data);
+}
+
+void ivr_layer_destroy(int wid, int layer_id) { ivo_layer_destroy(wid, layer_id); }
+
+int ivr_layer_import(int wid, int frame_id, int layer_id, int w, int h, int flags) {
+  return ivo_layer_import(wid, frame_id, layer_id, w, h, flags);
+}
+
+int ivr_mesh_draw_batch(int wid, int target_layer_id, int phys_w, int phys_h, int clear,
+                        const float *verts, int n_verts,
+                        const int32_t *indices, int n_indices,
+                        const float *cmds, int n_cmds) {
+  return ivo_mesh_draw_batch(wid, target_layer_id, phys_w, phys_h, clear, verts, n_verts, indices, n_indices, cmds,
+                             n_cmds);
+}
+
+int ivr_gpu3d_buffer_create(int wid, int id, int usage, const uint8_t *data, int len) {
+  return ivo_gpu3d_buffer_create(wid, id, usage, data, len);
+}
+int ivr_gpu3d_buffer_update(int wid, int id, int offset, const uint8_t *data, int len) {
+  return ivo_gpu3d_buffer_update(wid, id, offset, data, len);
+}
+void ivr_gpu3d_buffer_destroy(int wid, int id) { ivo_gpu3d_buffer_destroy(wid, id); }
+
+int ivr_gpu3d_sampler_create(int wid, int id, int wrap_s, int wrap_t, int mag_f, int min_f, int cmp_f) {
+  return ivo_gpu3d_sampler_create(wid, id, wrap_s, wrap_t, mag_f, min_f, cmp_f);
+}
+void ivr_gpu3d_sampler_destroy(int wid, int id) { ivo_gpu3d_sampler_destroy(wid, id); }
+
+int ivr_gpu3d_pipeline_create(int wid, int id, const uint8_t *desc, int desc_len) {
+  return ivo_gpu3d_pipeline_create(wid, id, desc, desc_len);
+}
+void ivr_gpu3d_pipeline_destroy(int wid, int id) { ivo_gpu3d_pipeline_destroy(wid, id); }
+
+int ivr_gpu3d_pass_run(int wid, int target_layer_id, int phys_w, int phys_h, int flags,
+                       const uint8_t *pass_bytes, int pass_len) {
+  return ivo_gpu3d_pass_run(wid, target_layer_id, phys_w, phys_h, flags, pass_bytes, pass_len);
+}
+void ivr_gpu3d_reset(int wid) { ivo_gpu3d_reset(wid); }
 
 }  // extern "C"

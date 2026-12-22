@@ -90,6 +90,42 @@ int iv_remote_hit_rects_contains(const double *rects, int count, double x, doubl
 // terminator; `out` may be NULL to measure) and returns the length the whole conversion takes.
 size_t iv_remote_utf16_to_utf8(const uint16_t *utf16, size_t length, char *out, size_t capacity);
 
+// ---- Dedicated op-stream timer slots (reset & owed) ----
+
+enum {
+  IV_REMOTE_TIMER_NONE = 0,
+  IV_REMOTE_TIMER_RESET = 1,
+  IV_REMOTE_TIMER_OWED = 2,
+};
+
+typedef struct {
+  int armed;
+  double at_ms;
+  uint64_t gen;
+} iv_remote_timer_slot;
+
+typedef struct {
+  iv_remote_timer_slot reset;
+  iv_remote_timer_slot owed;
+} iv_remote_op_timers;
+
+// Arms the dedicated slot for `which` (IV_REMOTE_TIMER_RESET or IV_REMOTE_TIMER_OWED) at absolute time `at_ms`
+// with `gen`. Returns 1 if an already-armed IV_REMOTE_TIMER_OWED slot was replaced before firing (so the host
+// notifies the core to decrement owed_timer_inflight without counting a stale fire), else 0.
+int iv_remote_op_timers_arm(iv_remote_op_timers *t, int which, double at_ms, uint64_t gen);
+
+// Computes the earliest absolute deadline across the dedicated slots (only when `can_wake` is non-zero) and an
+// optional caller deadline (`has_other` / `other_at_ms`). Dedicated slots keep their armed state when `can_wake`
+// is 0; they simply do not arm the OS timer. Returns 1 and writes `*out_at_ms` when a deadline exists, else 0.
+int iv_remote_op_timers_earliest(const iv_remote_op_timers *t, int can_wake, int has_other, double other_at_ms,
+                                 double *out_at_ms);
+
+// Pops at most one due dedicated slot (at_ms <= now_ms) whose bit `(1 << which)` is not set in `done_mask`.
+// When both are due, the earlier `at_ms` wins; exact ties fire IV_REMOTE_TIMER_RESET before IV_REMOTE_TIMER_OWED.
+// Clears the popped slot before returning so re-entrant callbacks may inspect, replace or re-arm either slot
+// without stale state; callers loop with updated `done_mask |= (1 << which)`.
+int iv_remote_op_timers_pop_due(iv_remote_op_timers *t, double now_ms, int done_mask, uint64_t *out_gen);
+
 #ifdef __cplusplus
 }
 #endif

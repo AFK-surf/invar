@@ -240,3 +240,68 @@ size_t iv_remote_utf16_to_utf8(const uint16_t *utf16, size_t length, char *out, 
   }
   return at;
 }
+
+int iv_remote_op_timers_arm(iv_remote_op_timers *t, int which, double at_ms, uint64_t gen) {
+  if (!t) return 0;
+  if (which == IV_REMOTE_TIMER_RESET) {
+    t->reset.armed = 1;
+    t->reset.at_ms = at_ms;
+    t->reset.gen = gen;
+    return 0;
+  }
+  if (which == IV_REMOTE_TIMER_OWED) {
+    int replaced = t->owed.armed ? 1 : 0;
+    t->owed.armed = 1;
+    t->owed.at_ms = at_ms;
+    t->owed.gen = gen;
+    return replaced;
+  }
+  return 0;
+}
+
+int iv_remote_op_timers_earliest(const iv_remote_op_timers *t, int can_wake, int has_other, double other_at_ms,
+                                 double *out_at_ms) {
+  int found = 0;
+  double best = 0.0;
+  if (has_other) {
+    found = 1;
+    best = other_at_ms;
+  }
+  if (t && can_wake) {
+    if (t->reset.armed && (!found || t->reset.at_ms < best)) {
+      found = 1;
+      best = t->reset.at_ms;
+    }
+    if (t->owed.armed && (!found || t->owed.at_ms < best)) {
+      found = 1;
+      best = t->owed.at_ms;
+    }
+  }
+  if (found && out_at_ms) *out_at_ms = best;
+  return found;
+}
+
+int iv_remote_op_timers_pop_due(iv_remote_op_timers *t, double now_ms, int done_mask, uint64_t *out_gen) {
+  if (!t) return IV_REMOTE_TIMER_NONE;
+  int r_due = t->reset.armed && !(done_mask & (1 << IV_REMOTE_TIMER_RESET)) && t->reset.at_ms <= now_ms;
+  int o_due = t->owed.armed && !(done_mask & (1 << IV_REMOTE_TIMER_OWED)) && t->owed.at_ms <= now_ms;
+  if (!r_due && !o_due) return IV_REMOTE_TIMER_NONE;
+  int pick = IV_REMOTE_TIMER_NONE;
+  if (r_due && o_due) {
+    pick = (t->owed.at_ms < t->reset.at_ms) ? IV_REMOTE_TIMER_OWED : IV_REMOTE_TIMER_RESET;
+  } else {
+    pick = r_due ? IV_REMOTE_TIMER_RESET : IV_REMOTE_TIMER_OWED;
+  }
+  if (pick == IV_REMOTE_TIMER_RESET) {
+    if (out_gen) *out_gen = t->reset.gen;
+    t->reset.armed = 0;
+    t->reset.at_ms = 0.0;
+    t->reset.gen = 0;
+  } else {
+    if (out_gen) *out_gen = t->owed.gen;
+    t->owed.armed = 0;
+    t->owed.at_ms = 0.0;
+    t->owed.gen = 0;
+  }
+  return pick;
+}

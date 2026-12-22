@@ -11,6 +11,8 @@ ui = { path = "../ui" }
 "src/remote_test.pion" = ["macos"]
 "src/unsupported_test.pion" = ["linux", "ios", "android", "wasm"]
 "src/remote.pion" = ["macos", "windows"]
+"src/shader_lang_macos.pion" = ["macos"]
+"src/shader_lang_windows.pion" = ["windows"]
 "src/unsupported.pion" = ["linux", "ios", "android", "wasm"]
 
 [link.macos]
@@ -37,6 +39,7 @@ c_sources = [
   "../host/native/win_text.cpp",
   "../host/compat/pion_mb_compat.c",
   "native/remote_common.c",
+  "native/remote_ops.c",
   "native/remote_win.cpp",
 ]
 cc_flags = ["-O2", "-DINVAR_HOST_TEXT_ONLY", "-I../host/compat", "-I../host/native"]

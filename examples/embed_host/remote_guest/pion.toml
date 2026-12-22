@@ -1,0 +1,30 @@
+[package]
+name = "remote_smoke_guest"
+version = "0.1.0"
+license = "MIT"
+edition = "2026"
+
+[dependencies]
+host_remote = { path = "../../../packages/host_remote" }
+hostapi = { path = "../../../packages/hostapi" }
+ui = { path = "../../../packages/ui" }
+
+[link.windows]
+flags = [
+  "-Wl,/EXPORT:remote_smoke_install",
+  "-Wl,/EXPORT:remote_smoke_start",
+  "-Wl,/EXPORT:remote_smoke_caps_mask",
+  "-Wl,/EXPORT:remote_smoke_gpu3d_caps",
+  "-Wl,/EXPORT:remote_smoke_shader_create",
+  "-Wl,/EXPORT:remote_smoke_import_start",
+  "-Wl,/EXPORT:remote_smoke_import_done_count",
+  "-Wl,/EXPORT:remote_smoke_import_last_ok",
+  "-Wl,/EXPORT:remote_smoke_g3d_buffer_create",
+  "-Wl,/EXPORT:iv_remote_configure",
+  "-Wl,/EXPORT:iv_remote_attach",
+  "-Wl,/EXPORT:iv_remote_detach",
+  "-Wl,/EXPORT:iv_remote_resize",
+  "-Wl,/EXPORT:iv_remote_tick",
+  "-Wl,/EXPORT:iv_remote_retire",
+  "-Wl,/EXPORT:iv_remote_ops_report",
+]

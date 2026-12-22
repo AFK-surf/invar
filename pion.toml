@@ -91,6 +91,7 @@ members = [
   "examples/backdrop_probe",
   "examples/texture_warp",
   "examples/embed_host/guest",
+  "examples/embed_host/remote_guest",
   "examples/gpu3d_hair_bench",
 
   # Scaffold templates: `invar new` copies their src/* (examples/templates/README.md)

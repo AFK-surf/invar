@@ -131,7 +131,12 @@ enum {
   IV_OP_G3D_RESET = 14,
   IV_OP_LAYER_IMPORT = 15
 };
-enum { IV_SHADER_LANG_MSL = 1 };
+// Shader languages carried by IV_OP_PROGRAM. Accepting IV_SHADER_LANG_HLSL widens the set of valid
+// wire v2 packets; older decoders that do not recognize 2 reject the whole packet (iv_wire_inspect
+// also rejects it and iv_wire_import_frames returns 0). IV_CAP_SHADER alone does not indicate which
+// language the playback side accepts, so an embedder granting IV_CAP_SHADER to a Windows producer must
+// ensure the playback device can execute HLSL programs (paired upgrade).
+enum { IV_SHADER_LANG_MSL = 1, IV_SHADER_LANG_HLSL = 2 };
 enum { IV_SHADER_FLAG_FLOAT16 = 1, IV_SHADER_FLAG_MIPMAPS = 2 };
 enum { IV_IMPORT_FLAG_MIPMAPS = 1 };
 enum { IV_MESH_FLAG_CLEAR = 1 };

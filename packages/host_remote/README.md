@@ -3,8 +3,8 @@
 Use `host_remote` as the process's only native host. The ordinary `host` and
 `film` packages install or link a different implementation of the same ABI.
 It runs on macOS (AppKit views) and Windows (no window: logical surfaces fed
-by the `iv_remote_input_*` calls, wire v1); on other targets `available()`
-returns false and `install()` leaves the current host untouched.
+by the `iv_remote_input_*` calls, wire v1 and v2 producer); on other targets
+`available()` returns false and `install()` leaves the current host untouched.
 
 On macOS the application owns the main loop. The UI runs on the main thread.
 
@@ -44,11 +44,33 @@ On macOS the application owns the main loop. The UI runs on the main thread.
    the guest to compile and execute fragment shaders on the device GPU (up to
    `IV_MAX_COMPILE_PER_PACKET` (4) new-source programs compile synchronously on
    the encode thread per packet, and a shader can occupy the GPU until command
-   buffer timeout); grant it only to guests trusted to that extent. Shader
-   programs and target layers are service-scoped (epoch-scoped), shared across
-   bound surfaces, and preserved across resize, full resource replays, and
-   surface detach/reattach; they are cleared only on device restart /
-   `iv_remote_restart` or by explicit drop ops. Shader inputs are restricted to
+   buffer timeout); grant it only to guests trusted to that extent. Wire v2
+   accepts `IV_SHADER_LANG_MSL` (1) and `IV_SHADER_LANG_HLSL` (2) in
+   `IV_OP_PROGRAM`. Allowing `IV_SHADER_LANG_HLSL` widens the set of valid v2
+   packets: older decoders that do not recognize `2` reject the whole packet
+   (`iv_wire_inspect` also rejects it and `iv_wire_import_frames` returns `0`).
+   `IV_CAP_SHADER` alone does not advertise which shader language the playback
+   side supports, so an embedder granting `IV_CAP_SHADER` to a Windows producer
+   must pair it with a playback device that can execute HLSL programs (the
+   in-tree D3D11 playback device does not accept v2 ops yet, so embedders using
+   it should not grant v2 op capabilities yet). Windows shader producers require
+   HLSL source; an empty HLSL string fails shader creation with no MSL fallback.
+   On Windows, op-stream timers fire inside `iv_remote_tick`, so re-entrant
+   `iv_remote_restart`, `iv_remote_resize`, or `iv_remote_configure` calls from
+   a timer-driven notification are refused by the in-tick guard (unlike macOS,
+   where timers run on the main dispatch queue outside a tick). For shader
+   source UTF-8 validation, the macOS host uses Foundation's `NSString` (which
+   accepts a lone `0xA9` byte on tested macOS versions), whereas the Windows
+   host uses strict RFC 3629 validation and rejects it. Metal reports
+   `IV_OP_FAIL_COMPILE` for a wire-valid non-MSL program and removes any
+   existing program with the same ID. It continues processing the packet in
+   sequence. Shader programs and target layers are service-scoped
+   (epoch-scoped), shared across bound surfaces, and preserved across resize,
+   full resource replays, and surface detach/reattach; they are ordinarily
+   cleared on device restart / `iv_remote_restart` or by explicit drop ops
+   (except that a failed `IV_OP_PROGRAM` for an existing ID, whether due to
+   invalid UTF-8, compile failure, or a non-MSL language on Metal, removes the
+   previous program). Shader inputs are restricted to
    `0` or target layers (image and backdrop IDs are rejected by `shader_run` and
    wire validation); when `IV_CAP_SHADER` is granted, backdrop IDs must be
    `<= IV_LAYER_TEX_BASE`. If no surface is currently attached, queued ops wait
@@ -194,7 +216,16 @@ On macOS the application owns the main loop. The UI runs on the main thread.
    bind the new generations. ImageIO decodes in memory on a serial CPU queue.
    Images are shared by UI windows and mirrored into each surface. The complete
    live image, glyph, op and instance set must fit a wire packet (8 MiB, 256
-   resource updates, 256 ops). Check tick's result for encoding limits.
+   resource updates, 256 ops). On macOS and Windows, resident images referenced
+   by the scene or by a `LAYER_RENDER` op in the selected batch share the same
+   resource budget and are pinned against ordinary eviction for that present
+   attempt. If encoding still exceeds the packet limits after shortening the op
+   prefix and evicting unused images, that surface can fail with `IV_LIMIT`
+   without submitting a frame. Images that are needed only by ops and are not
+   already bound are bound on a best-effort basis, so a submitted packet may
+   contain an op whose image is missing. A later attempt may succeed after a
+   change in the scene, selected ops, or resident resources. Check tick's
+   result for encoding limits.
 5. Use `iv_remote_request` for a receipt, `iv_remote_cancel` to withdraw it.
    Report visible presentation with `iv_remote_presented` before final
    release. Only `iv_remote_take` consumes the earned ticket. Retire each
