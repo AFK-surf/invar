@@ -5,7 +5,7 @@ The rules of AGENTS.md 1.7 for merging a pull request, kept here to keep AGENTS.
 - **Parallel pull requests are allowed; each merge to `main` is cleared by the maintainer.** Before you merge a pull request:
   1. Leave a comment on it that starts `Ready for main:` and says what it changes and which evidence below it brings,
      and add the label `ci:macos`. **Both `macos-arm64` and `macos-smoke` must pass on the head being cleared.**
-     A pull request runs both on every push that touches macOS inputs (`scripts/ci-macos-relevant.py`).
+     A non-draft pull request runs both on every push that touches macOS inputs (`scripts/ci-macos-relevant.py`); pull requests still in draft when the gate checks defer both until labelled `ci:macos`.
      The label runs both on the current head and every push after. If either job was skipped on an in-repo pull request, the
      `macOS on Ready` workflow re-runs `macos-gate` and its dependents right away when the CI run has ended, or waits up to
      150s for an in-progress run to end before re-running. If the run is still going after 150s, or on a pull request from a
