@@ -1335,10 +1335,8 @@ test "unhosted tree compacts focus layer queues when no on_layers_focus listener
     open.set(false)
     tree.frame(400.0, 300.0)
   }
-  let opened = tree.focus_opened.length()
-  let gone = tree.focus_gone.length()
+  debug_assert(tree.focus_pending.is_empty() && tree.focus_rules.is_empty(), "unhosted tree retained disposed layers")
   tree.dispose()
-  debug_assert(opened == 0 && gone == 0, "unhosted tree must compact focus_opened=\{opened} focus_gone=\{gone}")
 }
 
 test "reactive View::turn updates Drawn.turn in Place phase without Look rebuild" {

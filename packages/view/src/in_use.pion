@@ -62,8 +62,7 @@ fn Tree::in_use_at(self : Tree, at : Int) -> Bool {
 }
 
 ///|
-/// Whether node `id` (living) is in use (View::in_use): what a layer going gives the focus back to is asked (ui's
-/// back_takes_input), as whether a modal layer is over it is not.
+/// Whether node `id` (living) is in use (View::in_use): independent of any modal layer over it.
 pub fn Tree::in_use(self : Tree, id : NodeId) -> Bool {
   self.alive_id(id) && self.in_use_at(id.at)
 }

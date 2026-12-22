@@ -4010,8 +4010,7 @@ pub fn Ctx::blur(self : Ctx) -> Unit {
   // (the window's tree's layers too: none of them gives it back as it goes, view_layers_focus; nor keeps what asks for
   // it under one just opened as what it gives back, view_focus_kept_for)
   for l in layer_focus_open {
-    l.back = 0
-    l.back_in = Option::None
+    l.stops.clear()
     l.fresh = false
   }
   if had {

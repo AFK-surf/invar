@@ -1,0 +1,88 @@
+import "signals"
+
+test "retained focus: leave, come back and dispose give one notice per transition" {
+  let mounted = signals::signal(true)
+  let shown = signals::signal(true)
+  let active = signals::signal(true) // independent of the leave transition
+  let tree = Tree::new(fn(root) {
+    root.show(fn() { mounted.get() }, fn(slot) {
+      slot.show(fn() { shown.get() }, fn(layer) {
+        layer.width(100.0).height(100.0).focus_returns(active=fn() { active.get() })
+      }, leave=200.0)
+    })
+  })
+  let events : Array[String] = []
+  tree.on_layers_focus(fn(gone, opened) {
+    for _ in gone { events.push("gone") }
+    for _ in opened { events.push("open") }
+  })
+  tree.frame(320.0, 240.0, now=0.0)
+  shown.set(false)
+  shown.set(true)
+  debug_assert(events == ["open", "gone", "open"], "back while active")
+  shown.set(false)
+  active.set(false)
+  shown.set(true)
+  debug_assert(events.length() == 4, "back while inactive")
+  active.set(true)
+  mounted.set(false)
+  active.set(false)
+  tree.dispose()
+  debug_assert(events == ["open", "gone", "open", "gone", "open", "gone"], "direct disposal")
+}
+
+fn layer_commit_notices(initial : Bool) -> Array[String] {
+  let active = signals::signal(initial)
+  let tree = Tree::new(fn(root) {
+    root.box(fn(layer) { layer.focus_returns(active=fn() { active.get() }) })
+    root.reacts(fn() { active.get() }, at_start=false, fn(on) {
+      if on != initial { active.set(initial) }
+    })
+  })
+  let events : Array[String] = []
+  let listen = fn() {
+    tree.on_layers_focus(fn(gone, opened) {
+      for _ in gone { events.push("gone") }
+      for _ in opened { events.push("open") }
+    })
+  }
+  if !initial { listen() }
+  tree.event(1.0, fn() { active.set(!initial) })
+  if initial { listen() }
+  let result = events.copy()
+  tree.dispose()
+  result
+}
+
+test "layer commit: a transient opening is silent" {
+  debug_assert(layer_commit_notices(false).is_empty(), "unexpected close")
+}
+
+test "layer commit: opening survives until the host subscribes" {
+  debug_assert(layer_commit_notices(true) == ["open"], "initial opening lost")
+}
+
+test "one focus rule: all active conditions must hold" {
+  let a = signals::signal(false)
+  let b = signals::signal(false)
+  let tree = Tree::new(fn(root) {
+    root.box(fn(v) {
+      v.focus_returns(active=fn() { a.get() })
+      v.focus_returns(active=fn() { b.get() })
+    })
+  })
+  let events : Array[Bool] = []
+  tree.on_layers_focus(fn(gone, opened) {
+    for _ in gone { events.push(false) }
+    for _ in opened { events.push(true) }
+  })
+  tree.frame(320.0, 240.0, now=0.0)
+  a.set(true)
+  debug_assert(events.is_empty(), "second gate closed")
+  b.set(true)
+  a.set(false)
+  b.set(false)
+  b.set(true)
+  debug_assert(events == [true, false], "first gate closed")
+  tree.dispose()
+}

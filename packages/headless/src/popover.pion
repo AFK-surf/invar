@@ -111,7 +111,7 @@ pub fn Popover::content(self : Popover, parent : view::View, label : () -> Strin
   parent.box(loc=loc, made_for=made_for.unwrap_or(loc), fn(v) {
     let (stack, entry) = overlay_join(v, fn(_) { self.close() }, fn() { !(self.now)() }, self.esc, self.outside, self.opener.v)
     look(v)
-    v.focus_opens_first() |> ignore
+    v.focus_opens_first(active=self.now) |> ignore
     v.activates_opener(active=self.now, target_by=fn() { self.trigger_id.get() })
     if held_back_goes_on {
       v.held_back_goes_on() |> ignore

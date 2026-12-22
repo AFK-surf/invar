@@ -1,0 +1,232 @@
+import "signals"
+import "view"
+
+test "layer return: an uncovered first stop can wait for layout" {
+  let cover = signals::signal(true)
+  let show = signals::signal(false)
+  let buttons : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    root.box(fn(v) {
+      let b = layer_button(v).laid_nowhere(cover)
+      buttons.push(b)
+      v.focusable(true, tab=false).focus_opens_first(active=fn() { show.get() })
+    })
+    root.show(fn() { cover.get() }, fn(v) {
+      v.modal(true).focus_opens(layer_button(v))
+    })
+  })
+  t.frame()
+  show.set(true)
+  t.frame()
+  cover.set(false)
+  t.frame()
+  debug_assert(buttons[0].focused(), "stuck on the ground")
+  t.dispose()
+}
+
+test "layer return: a pointer opener survives a reopen" {
+  let on = signals::signal(false)
+  let again = signals::ref_new(false)
+  let buttons : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    buttons.push(layer_button(root).says(Some(view::said(.Button, label="Open"))).on_press(fn() { on.set(true) }))
+    root.box(fn(v) {
+      buttons.push(layer_button(v))
+      v.presses(on).focus_opens(buttons[1], active=fn() { on.get() })
+    })
+    root.reacts(fn() { on.get() }, at_start=false, fn(yes) { if !yes && again.v { on.set(true) } })
+  })
+  t.frame()
+  t.tap(10.0, 10.0)
+  debug_assert(buttons[1].focused(), "pointer opening")
+  again.v = true
+  buttons[0].tree.event(10.0, fn() { on.set(false) })
+  t.frame()
+  debug_assert(buttons[1].focused(), "reopening")
+  again.v = false
+  on.set(false)
+  t.frame()
+  debug_assert(buttons[0].focused(), "lost pointer opener")
+  t.dispose()
+}
+
+test "layer return: a hundred modal swaps keep one stop" {
+  let which = signals::signal(0)
+  let buttons : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    let page = layer_button(root)
+    buttons.push(page)
+    for k in [1, 2] {
+      root.box(fn(v) {
+        let active = fn() { which.get() == k }
+        v.presses(active).modal(active).opened_by(.ByNode(page.id())).focus_opens(layer_button(v), active~)
+      })
+    }
+  })
+  t.frame()
+  which.set(1)
+  t.frame()
+  for i in 0..<100 {
+    which.set(2 - i % 2)
+    t.frame()
+    debug_assert(layer_focus_open.length() == 1, "only one layer")
+    let count = layer_focus_open[0].stops.length()
+    debug_assert(count == 1, "swap \{i}: \{count} stops")
+  }
+  which.set(0)
+  t.frame()
+  debug_assert(buttons[0].focused(), "page")
+  t.dispose()
+}
+
+test "layer return: close the middle before the top" {
+  let on = [signals::signal(false), signals::signal(false), signals::signal(false)]
+  let buttons : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    buttons.push(layer_button(root))
+    for k in 0..<3 {
+      root.box(fn(v) {
+        let b = layer_button(v)
+        buttons.push(b)
+        v.presses(on[k]).modal(on[k]).focus_opens(b, active=fn() { on[k].get() })
+      })
+    }
+  })
+  t.frame()
+  buttons[0].ask_focus()
+  for k in 0..<3 { on[k].set(true); t.frame() }
+  on[1].set(false)
+  t.frame()
+  debug_assert(buttons[3].focused(), "top")
+  on[2].set(false)
+  t.frame()
+  debug_assert(buttons[1].focused(), "outer")
+  on[0].set(false)
+  t.frame()
+  debug_assert(buttons[0].focused(), "page")
+  t.dispose()
+}
+
+test "layer return: reopening the outer layer cannot revive its old stop" {
+  let a = signals::signal(false)
+  let b = signals::signal(false)
+  let buttons : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    buttons.push(layer_button(root))
+    for on in [a, b] {
+      root.box(fn(v) {
+        let child = layer_button(v)
+        buttons.push(child)
+        v.presses(on).modal(on).focus_opens(child, active=fn() { on.get() })
+      })
+    }
+  })
+  t.frame()
+  buttons[0].ask_focus()
+  a.set(true)
+  t.frame()
+  b.set(true)
+  t.frame()
+  a.set(false)
+  t.frame()
+  a.set(true)
+  t.frame()
+  debug_assert(buttons[2].focused(), "inner")
+  a.set(false)
+  t.frame()
+  b.set(false)
+  t.frame()
+  debug_assert(buttons[0].focused(), "original page")
+  t.dispose()
+}
+
+///|
+/// Sample the retained, returning pair from the lifetime matrix. Cross all
+/// three-step traces starting with a press (the opener must still exist)
+/// with both input methods, explicit or implicit openers, and delayed layout.
+fn return_trace(trace : Array[Int], delayed : Bool, named : Bool, keys : Bool) -> Unit {
+  let on = [signals::signal(false), signals::signal(false)]
+  let again = [signals::ref_new(false), signals::ref_new(false)]
+  let live = signals::signal(true)
+  let page : Array[view::View] = []
+  let apply = fn(action : Int) -> Unit {
+    if action < 4 {
+      on[0].set(action % 2 == 1)
+      on[1].set(action >= 2)
+    } else if action == 6 {
+      live.set(false)
+    } else {
+      again[action - 4].v = true
+      on[action - 4].set(false)
+    }
+  }
+  let t = Tester::tree(fn(root) {
+    root.show(fn() { live.get() }, fn(v) {
+      page.push(layer_button(v).says(Some(view::said(.Button, label="Open"))).on_press(fn() { apply(trace[0]) }))
+    })
+    for k in 0..<2 {
+      root.box(fn(v) {
+        let active = fn() { on[k].get() }
+        v.over(true).presses(active).modal(active)
+        if named { v.opened_by(.ByNode(page[0].id())) }
+        let b = layer_button(v)
+        if delayed {
+          b.laid_nowhere(fn() { !active() })
+          v.focusable(true, tab=false).focus_opens_first(active~)
+        } else {
+          v.focus_opens(b, active~)
+        }
+      })
+      root.reacts(fn() { on[k].get() }, at_start=false, fn(yes) { if !yes && again[k].v { on[k].set(true) } })
+    }
+  })
+  t.frame()
+  let start = page[0]
+  let tree = start.tree
+  for i in 0..<3 {
+    if i != 0 {
+      tree.event(tree.logic_at(), fn() { apply(trace[i]) })
+    } else if keys {
+      debug_assert(start.ask_focus(visible=true) && tree.press_focused_at(start.id(), tree.logic_at()), "key")
+    } else {
+      t.tap(10.0, 10.0)
+    }
+    again[0].v = false
+    again[1].v = false
+    t.frame()
+    if i == 0 {
+      debug_assert(!layer_focus_open.is_empty(), "opened")
+      let first = layer_focus_open[0]
+      debug_assert(!first.stops.is_empty(), "no opener")
+      debug_assert(first.stops[0].0 == tree_said_id(start.id()), "other opener")
+    }
+    for l in layer_focus_open {
+      for stop in l.stops {
+        if stop.1 is Some(owner) {
+          debug_assert(owner != l.layer && arr_any(layer_focus_open, fn(o) { o.layer == owner }), "closed owner")
+        }
+      }
+    }
+    if on[0].get() || on[1].get() {
+      guard tree.focused_now().0 is Some(n) && tree.can_focus(n) && tree.allows(n) && !arr_any(layer_focus_open, fn(l) { l.layer == n }) else {
+        panic("no stop: \{trace[0]}\{trace[1]}\{trace[2]} at \{i}, delayed \{delayed}, named \{named}, keys \{keys}")
+      }
+    } else if live.get() && !start.focused() {
+      panic("no return: \{trace[0]}\{trace[1]}\{trace[2]} at \{i}, delayed \{delayed}, named \{named}, keys \{keys}")
+    }
+  }
+  t.dispose()
+}
+
+test "layer return: three commits with a press, a named opener and delayed layout" {
+  let traces : Array[Array[Int]] = []
+  stop_traces([], 0, false, traces)
+  for trace in traces {
+    if trace[0] == 6 { continue }
+    for delayed in [false, true] {
+      for named in [false, true] {
+        for keys in [false, true] { return_trace(trace, delayed, named, keys) }
+      }
+    }
+  }
+}

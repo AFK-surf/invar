@@ -1,0 +1,257 @@
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+fn retained_button(parent : view::View, name : String, open : signals::Signal[Bool]) -> view::View {
+  headless::button(parent, fn() { name }, fn(_) { open.set(true) }, fn(b, _) { b.width(80.0).height(32.0) })
+}
+
+test "retained focus: keyboard and pointer each get back their own trigger" {
+  let open = signals::signal(false)
+  let buttons : Array[view::View] = []
+  let t = ui::Tester::tree(fn(root) {
+    buttons.push(retained_button(root, "A", open))
+    buttons.push(retained_button(root, "B", open))
+    headless::overlay(root, fn(_) { open.set(false) }, fn(v, _) {
+      v.width(160.0).height(100.0)
+      retained_button(v, "First", open)
+      retained_button(v, "Next", open)
+    }, modal=true, inert=fn() { !open.get() })
+  })
+  t.tab()
+  for i, name in ["A", "B", "A"] {
+    if i == 0 {
+      t.key(ui::key_code_enter)
+    } else {
+      t.click(.Button, label=name)
+    }
+    debug_assert(open.get() && rf_focus(t) == "First", "open: " + rf_focus(t))
+    if i == 2 {
+      t.tab()
+      debug_assert(rf_focus(t) == "Next", "inside")
+    }
+    t.key(ui::key_escape)
+    debug_assert(!open.get() && rf_focus(t) == name, "return: " + rf_focus(t))
+    debug_assert(buttons[i % 2].focus_shown() == (i != 1), "keep current focus visibility")
+  }
+  t.dispose()
+}
+
+test "retained focus: initial target and explicit return policy" {
+  for retained in [false, true] {
+    for restore in [true, false] {
+      let open = signals::signal(false)
+      let t = ui::Tester::tree(fn(root) {
+        retained_button(root, "Other", open)
+        let anchor = retained_button(root, "Anchor", open)
+        let make = fn(layer : view::View) -> Unit {
+          layer.width(160.0).height(100.0)
+          retained_button(layer, "First", open)
+          let target = retained_button(layer, "Target", open)
+          headless::overlay(layer, fn(_) { open.set(false) }, fn(_, _) {}, in_node=true, auto_focus=true, initial_focus=target, anchor=anchor, return_focus=restore, inert?=if retained { Some(fn() { !open.get() }) } else { None })
+        }
+        if retained { root.box(make) } else { root.show(fn() { open.get() }, make) }
+      })
+      for _ in 0..<3 {
+        t.click(.Button, label="Other")
+        debug_assert(rf_focus(t) == "Target", "explicit target: " + rf_focus(t))
+        t.key(ui::key_escape)
+        debug_assert(rf_focus(t) == (if restore { "Anchor" } else { "<none>" }), "explicit return: " + rf_focus(t))
+      }
+      t.dispose()
+    }
+  }
+}
+
+test "retained focus: nested layers return through a removed opener" {
+  for retained in [false, true] {
+    let outer = signals::signal(false)
+    let inner = signals::signal(false)
+    let keep = signals::signal(true)
+    let t = ui::Tester::tree(fn(root) {
+      retained_button(root, "Page", outer)
+      headless::overlay(root, fn(_) { outer.set(false) }, fn(v, _) {
+        v.width(160.0).height(100.0)
+        retained_button(v, "Fallback", inner)
+        v.show(fn() { keep.get() }, fn(slot) { retained_button(slot, "Trigger", inner) })
+      }, modal=true, inert=fn() { !outer.get() })
+      let make = fn(parent : view::View) -> Unit {
+        headless::overlay(parent, fn(_) { inner.set(false) }, fn(v, _) {
+          v.width(160.0).height(100.0)
+          retained_button(v, "Inside", inner)
+        }, modal=true, inert?=if retained { Some(fn() { !inner.get() }) } else { None })
+      }
+      if retained { make(root) } else { root.show(fn() { inner.get() }, make) }
+    })
+    for stays in [true, false] {
+      t.click(.Button, label="Page")
+      t.tab()
+      debug_assert(rf_focus(t) == "Trigger", "outer: " + rf_focus(t))
+      t.key(ui::key_code_enter)
+      debug_assert(rf_focus(t) == "Inside", "inner: " + rf_focus(t))
+      keep.set(stays)
+      t.key(ui::key_escape)
+      debug_assert(rf_focus(t) == (if stays { "Trigger" } else { "Fallback" }), "outer again: " + rf_focus(t))
+      t.key(ui::key_escape)
+      debug_assert(rf_focus(t) == "Page", "page: " + rf_focus(t))
+    }
+    t.dispose()
+  }
+}
+
+test "retained focus: programmatic opens remember the current focus each time" {
+  let open = signals::signal(false)
+  let buttons : Array[view::View] = []
+  let t = ui::Tester::tree(fn(root) {
+    for label in ["A", "B"] {
+      buttons.push(retained_button(root, label, open))
+    }
+    headless::overlay(root, fn(_) { open.set(false) }, fn(v, _) {
+      v.width(160.0).height(100.0)
+      retained_button(v, "First", open)
+    }, auto_focus=true, inert=fn() { !open.get() })
+  })
+  for i in 0..<3 {
+    let button = buttons[i % 2]
+    button.ask_focus(visible=true)
+    t.frame()
+    debug_assert(button.focused(), "before open")
+    open.set(true)
+    t.frame()
+    debug_assert(rf_focus(t) == "First", "programmatic open: " + rf_focus(t))
+    open.set(false)
+    t.frame()
+    debug_assert(button.focus_shown(), "return to the current stop")
+  }
+  t.dispose()
+}
+
+fn layer_commit_hidden(modal : Bool, explicit : Bool) -> Unit {
+  let open = signals::signal(false)
+  let t = ui::Tester::tree(fn(root) {
+    retained_button(root, "Page", open)
+    root.box(fn(layer) {
+      layer.width(180.0).height(100.0).laid_nowhere(fn() { !open.get() })
+      retained_button(layer, "First", open)
+      let target = retained_button(layer, "Target", open)
+      headless::overlay(layer, fn(_) { open.set(false) }, fn(_, _) {}, in_node=true, modal=modal, auto_focus=true, initial_focus?=if explicit { Some(target) } else { None }, inert=fn() { !open.get() })
+    })
+  })
+  t.tab()
+  t.key(ui::key_code_enter)
+  t.frame()
+  debug_assert(rf_focus(t) == (if explicit { "Target" } else { "First" }), "opening: " + rf_focus(t))
+  t.key(ui::key_escape)
+  debug_assert(rf_focus(t) == "Page", "close: " + rf_focus(t))
+  t.dispose()
+}
+
+test "layer commit: modal first after layout" { layer_commit_hidden(true, false) }
+test "layer commit: modal explicit after layout" { layer_commit_hidden(true, true) }
+test "layer commit: nonmodal first after layout" { layer_commit_hidden(false, false) }
+test "layer commit: nonmodal explicit after layout" { layer_commit_hidden(false, true) }
+
+fn layer_commit_nested(mode : String, pointer : Bool) -> Unit {
+  let outer = signals::signal(false)
+  let inner = signals::signal(false)
+  let valid = signals::signal(true)
+  let t = ui::Tester::tree(fn(root) {
+    retained_button(root, "Page", outer)
+    let triggers : Array[view::View] = []
+    let make = fn(parent : view::View) -> Unit {
+      headless::overlay(parent, fn(_) { outer.set(false) }, fn(v, _) {
+        v.width(160.0).height(100.0)
+        retained_button(v, "Fallback", inner)
+        v.show(fn() { mode != "leave" || valid.get() }, fn(slot) {
+          slot.presses(fn() { mode != "inert" || valid.get() })
+          triggers.push(headless::button(slot, fn() { "Trigger" }, fn(_) { inner.set(true) }, fn(b, _) { b.width(80.0).height(32.0) }, disabled=fn() { mode == "disabled" && !valid.get() }))
+        }, leave=200.0)
+      }, modal=true, inert?=if mode == "unmount" { None } else { Some(fn() { !outer.get() }) })
+    }
+    if mode == "unmount" { root.show(fn() { outer.get() }, make) } else { make(root) }
+    root.show(fn() { inner.get() }, fn(parent) {
+      headless::overlay(parent, fn(_) { inner.set(false) }, fn(v, _) {
+        v.width(160.0).height(100.0)
+        retained_button(v, "Inside", inner)
+      }, modal=true, anchor?=if mode == "anchor" { Some(triggers[0]) } else { None })
+    })
+  })
+  t.click(.Button, label="Page")
+  if pointer { t.click(.Button, label="Trigger") } else { t.tab(); t.key(ui::key_code_enter) }
+  debug_assert(rf_focus(t) == "Inside", "opening inner: " + rf_focus(t))
+  let close = mode == "close" || mode == "unmount" || mode == "anchor"
+  if close { outer.set(false) } else { view::transition(fn() { valid.set(false) }) }
+  t.frame()
+  t.key(ui::key_escape)
+  debug_assert(rf_focus(t) == (if close { "Page" } else { "Fallback" }), mode + ": " + rf_focus(t))
+  t.dispose()
+}
+
+test "layer commit: outer closed before inner" { layer_commit_nested("close", true) }
+test "layer commit: outer removed before inner" { layer_commit_nested("unmount", true) }
+test "layer commit: anchor in closed outer" { layer_commit_nested("anchor", false) }
+test "layer commit: trigger leaving" { layer_commit_nested("leave", false) }
+test "layer commit: trigger disabled" { layer_commit_nested("disabled", false) }
+test "layer commit: trigger under inert ancestor" { layer_commit_nested("inert", false) }
+test "layer commit: pointer trigger under inert ancestor" { layer_commit_nested("inert", true) }
+
+test "layer commit: reopening keeps the original return and resets the first stop" {
+  let open = signals::signal(false)
+  let again = signals::ref_new(false)
+  let t = ui::Tester::tree(fn(root) {
+    retained_button(root, "Page", open)
+    headless::overlay(root, fn(_) { open.set(false) }, fn(v, _) {
+      v.width(160.0).height(100.0)
+      retained_button(v, "First", open)
+      retained_button(v, "Next", open)
+    }, modal=true, inert=fn() { !open.get() })
+    root.reacts(fn() { open.get() }, at_start=false, fn(on) { if !on && again.v { open.set(true) } })
+  })
+  t.tab()
+  t.key(ui::key_code_enter)
+  t.tab()
+  debug_assert(rf_focus(t) == "Next", "second stop")
+  again.v = true
+  t.key(ui::key_escape)
+  debug_assert(rf_focus(t) == "First", "reopen: " + rf_focus(t))
+  again.v = false
+  t.key(ui::key_escape)
+  debug_assert(rf_focus(t) == "Page", "lost return: " + rf_focus(t))
+  t.dispose()
+}
+
+test "one focus rule: a dialog keeps the target given in its look" {
+  let open = signals::signal(false)
+  let t = ui::Tester::tree(fn(root) {
+    retained_button(root, "Show", open)
+    headless::dialog(root, fn() { "Save" }, fn() { open.get() }, fn() { open.set(false) }, fn(v, _) {
+      v.width(160.0).height(100.0)
+      retained_button(v, "First", open)
+      v.focus_opens(retained_button(v, "Target", open))
+    })
+  })
+  t.tab()
+  t.key(ui::key_code_enter)
+  debug_assert(rf_focus(t) == "Target", "dialog: " + rf_focus(t))
+  t.key(ui::key_escape)
+  debug_assert(rf_focus(t) == "Show", "return: " + rf_focus(t))
+  t.dispose()
+}
+
+test "one focus rule: an active and a mount declaration close together" {
+  let open = signals::signal(false)
+  let t = ui::Tester::tree(fn(root) {
+    retained_button(root, "Show", open)
+    root.box(fn(v) {
+      let to = retained_button(v, "Inside", open)
+      v.focus_opens(to, active=fn() { open.get() })
+      v.focus_opens(to)
+    })
+  })
+  t.click(.Button, label="Show")
+  debug_assert(rf_focus(t) == "Inside", "open: " + rf_focus(t))
+  open.set(false)
+  debug_assert(rf_focus(t) == "Show", "return: " + rf_focus(t))
+  t.dispose()
+}
