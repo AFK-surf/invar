@@ -1017,7 +1017,7 @@ int ivr_image_load(const uint8_t *data, int n, int limit) {
   Image *im = (Image *)calloc(1, sizeof(Image));
   if (j && im && (j->data = (uint8_t *)malloc((size_t)n))) {
     memcpy(j->data, data, (size_t)n);
-    do next_image = next_image % 0xffffff + 1;
+    do next_image = (int)iv_remote_next_image_id((uint32_t)next_image);
     while (images->count(next_image));
     j->mail.job = j;
     j->id = next_image;

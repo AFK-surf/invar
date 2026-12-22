@@ -1199,12 +1199,30 @@ static void run_v2_tests(const std::vector<uint8_t> &png) {
     CHECK_V2(seen_buf_drop && seen_samp_drop && seen_pipe_drop && seen_g3d_reset);
     CHECK_V2(seen_layer_100_drops == 1 && seen_layer_101_drops == 1 && seen_prog_drop);
 
-    // 17b. Reconfiguring with the same epoch after ops were sent is rejected with IV_STALE; ep + 1 succeeds.
+    // 17b. Same-epoch reconfigure after ops were sent is rejected with IV_STALE for IV_CAP_SHADER (with or
+    // without IV_CAP_IMPORT), while V1 and V2 without IV_CAP_SHADER still succeed; ep + 1 succeeds and allows
+    // same-epoch reconfigure before any op is sent in the new epoch.
     ivr_detach(s1);
     s1 = 0;
+    iv_remote_sink v2_shader = v2;
+    v2_shader.capabilities = IV_CAP_SHADER;
+    v2_shader.gpu3d_caps = 0;
+    iv_remote_sink v2_noshader = v2;
+    v2_noshader.capabilities = 0;
+    v2_noshader.gpu3d_caps = 0;
+    iv_remote_sink v1_sink = v2;
+    v1_sink.abi_version = IV_WIRE_V1;
+    v1_sink.capabilities = IV_CAP_BACKDROP;
+    v1_sink.gpu3d_caps = 0;
+    CHECK_V2(iv_remote_configure(&v2, ep) == IV_STALE);
+    CHECK_V2(iv_remote_configure(&v2_shader, ep) == IV_STALE);
+    CHECK_V2(iv_remote_configure(&v2_noshader, ep) == IV_OK);
+    CHECK_V2(iv_remote_configure(&v1_sink, ep) == IV_OK);
+    CHECK_V2(iv_remote_configure(&v2_shader, ep) == IV_STALE);
     CHECK_V2(iv_remote_configure(&v2, ep) == IV_STALE);
     ep += 1;
-    CHECK_V2(iv_remote_configure(&v2, ep) == IV_OK);
+    CHECK_V2(iv_remote_configure(&v2_shader, ep) == IV_OK);
+    CHECK_V2(iv_remote_configure(&v2, ep) == IV_OK);  // no op sent in new epoch yet -> OK
     s1 = ivr_attach(NULL, 0, 0);
     CHECK_V2(s1 == 1 && iv_remote_resize(s1, 64, 32, 1) == IV_OK);
 

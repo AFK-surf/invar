@@ -30,7 +30,7 @@ iv_result iv_remote_validate_sink(const iv_remote_sink *config, uint64_t start, 
   if ((caps & IV_CAP_GPU3D) && (caps & (IV_CAP_SHADER | IV_CAP_LAYER)) != (IV_CAP_SHADER | IV_CAP_LAYER))
     return IV_UNSUPPORTED;
   if (start < epoch) return IV_STALE;
-  if ((caps & IV_CAP_IMPORT) && start == epoch && epoch_ops_sent) return IV_STALE;
+  if ((caps & IV_CAP_SHADER) && start == epoch && epoch_ops_sent) return IV_STALE;
   memset(&out->sink, 0, sizeof(out->sink));
   memcpy(&out->sink, config, config->struct_size < sizeof(out->sink) ? config->struct_size : sizeof(out->sink));
   out->caps = caps;
@@ -304,4 +304,8 @@ int iv_remote_op_timers_pop_due(iv_remote_op_timers *t, double now_ms, int done_
     t->owed.gen = 0;
   }
   return pick;
+}
+
+uint32_t iv_remote_next_image_id(uint32_t prev) {
+  return prev % (IV_LAYER_TEX_BASE - 1U) + 1U;
 }

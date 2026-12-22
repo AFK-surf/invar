@@ -2951,9 +2951,10 @@ static void layer_import_guest_tests(NSView *parent) {
   assert(outside_log[1].kind == 28 && outside_log[1].b == req_cb && outside_log[1].c == 0);
   assert(imports_settling.count == 0 && imports_pending.count == 0);
 
-  // 16) Same-epoch reconfigure with IV_CAP_IMPORT:
-  // allowed before any op is sent; rejected with IV_STALE once an op was sent in that epoch;
-  // ep + 1 succeeds; without IV_CAP_IMPORT same-epoch reconfigure still succeeds after ops sent.
+  // 16) Same-epoch reconfigure with IV_CAP_SHADER:
+  // allowed before any op is sent; rejected with IV_STALE once an op was sent in that epoch (with or without
+  // IV_CAP_IMPORT); ep + 1 succeeds; without IV_CAP_SHADER same-epoch reconfigure still succeeds while keeping
+  // epoch_ops_sent set for any subsequent IV_CAP_SHADER reconfigure in the same epoch.
   assert(iv_remote_configure(&cfg, ep) == IV_OK);  // no op sent in ep yet -> OK
   assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
   assert(iv_remote_resize(1, 100, 100, 1) == IV_OK);
@@ -2965,21 +2966,26 @@ static void layer_import_guest_tests(NSView *parent) {
   ivr_detach(1);
   outside_log_count = 0;
   assert(iv_remote_configure(&cfg, ep) == IV_STALE);  // op was sent in ep -> IV_STALE, untouched
+  assert(iv_remote_configure(&cfg_no_import, ep) == IV_STALE);  // IV_CAP_SHADER alone -> IV_STALE, untouched
   assert(outside_log_count == 0 && imports_pending.count == 1);
-  // Same epoch WITHOUT IV_CAP_IMPORT still succeeds (legacy behavior):
-  assert(iv_remote_configure(&cfg_no_import, ep) == IV_OK);
+  // Same-epoch reconfigure WITHOUT IV_CAP_SHADER is still allowed and settles the pending import with 0,
+  // while keeping epoch_ops_sent set so IV_CAP_SHADER / IV_CAP_IMPORT remain IV_STALE in this epoch:
+  iv_remote_sink cfg_no_shader = cfg;
+  cfg_no_shader.capabilities = 0;
+  cfg_no_shader.gpu3d_caps = 0;
+  assert(iv_remote_configure(&cfg_no_shader, ep) == IV_OK);
   assert(outside_log_count == 1 && outside_log[0].kind == 28 && outside_log[0].b == req_ep && outside_log[0].c == 0);
-  // Chain: ops were sent in ep (even after non-IMPORT reconfigure cleared sent_op_seq) ->
-  // same epoch WITH IV_CAP_IMPORT must still return IV_STALE!
+  assert(imports_pending.count == 0 && imports_settling.count == 0);
+  assert(iv_remote_configure(&cfg_no_import, ep) == IV_STALE);
   assert(iv_remote_configure(&cfg, ep) == IV_STALE);
-  // Newer epoch WITH IV_CAP_IMPORT succeeds:
   ep += 1;
   assert(iv_remote_configure(&cfg, ep) == IV_OK);
   test_fail_total = 0;
-  // Also test chain starting WITHOUT IV_CAP_IMPORT: send an op -> same epoch without IMPORT OK ->
-  // same epoch with IMPORT returns IV_STALE.
+  // Also test starting with IV_CAP_SHADER only: send an op -> same epoch with SHADER or IMPORT returns IV_STALE;
+  // V2 without SHADER succeeds at the same epoch, and chaining back to SHADER / IMPORT at that epoch still returns
+  // IV_STALE until ep + 1.
   ep += 1;
-  assert(iv_remote_configure(&cfg_no_import, ep) == IV_OK);
+  assert(iv_remote_configure(&cfg_no_import, ep) == IV_OK);  // no op sent in ep yet -> OK
   assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
   assert(iv_remote_resize(1, 100, 100, 1) == IV_OK);
   assert(ivr_shader_create(1, 801, "void main(){}", 13) == 1);
@@ -2987,7 +2993,10 @@ static void layer_import_guest_tests(NSView *parent) {
   assert(sent_op_seq > 0);
   iv_remote_retire(&last[1], IV_RELEASED);
   ivr_detach(1);
-  assert(iv_remote_configure(&cfg_no_import, ep) == IV_OK);
+  assert(iv_remote_configure(&cfg_no_import, ep) == IV_STALE);
+  assert(iv_remote_configure(&cfg, ep) == IV_STALE);
+  assert(iv_remote_configure(&cfg_no_shader, ep) == IV_OK);
+  assert(iv_remote_configure(&cfg_no_import, ep) == IV_STALE);
   assert(iv_remote_configure(&cfg, ep) == IV_STALE);
   ep += 1;
   assert(iv_remote_configure(&cfg, ep) == IV_OK);

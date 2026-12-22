@@ -105,13 +105,21 @@ static void test_validate_sink(void) {
   s.struct_size = (uint32_t)offsetof(iv_remote_sink, live_bytes);
   CHECK(iv_remote_validate_sink(&s, 1, 0, 0, &out) == IV_OK && out.live_bytes == IV_GPU_LIVE_BYTES);
 
-  // Epochs: never older; the same one with imports only before any op was sent in it.
+  // Epochs: never older; the same one with IV_CAP_SHADER only before any op was sent in it.
   s = full_sink(IV_WIRE_V2, IV_CAP_SHADER | IV_CAP_IMPORT);
   CHECK(iv_remote_validate_sink(&s, 4, 5, 0, &out) == IV_STALE);
   CHECK(iv_remote_validate_sink(&s, 5, 5, 0, &out) == IV_OK);
   CHECK(iv_remote_validate_sink(&s, 5, 5, 1, &out) == IV_STALE);
   CHECK(iv_remote_validate_sink(&s, 6, 5, 1, &out) == IV_OK);
   s = full_sink(IV_WIRE_V2, IV_CAP_SHADER);
+  CHECK(iv_remote_validate_sink(&s, 5, 5, 0, &out) == IV_OK);
+  CHECK(iv_remote_validate_sink(&s, 5, 5, 1, &out) == IV_STALE);
+  CHECK(iv_remote_validate_sink(&s, 6, 5, 1, &out) == IV_OK);
+  s = full_sink(IV_WIRE_V2, 0);
+  CHECK(iv_remote_validate_sink(&s, 5, 5, 1, &out) == IV_OK);
+  s = full_sink(IV_WIRE_V2, IV_CAP_BACKDROP);
+  CHECK(iv_remote_validate_sink(&s, 5, 5, 1, &out) == IV_OK);
+  s = full_sink(IV_WIRE_V1, IV_CAP_BACKDROP);
   CHECK(iv_remote_validate_sink(&s, 5, 5, 1, &out) == IV_OK);
 }
 
@@ -451,6 +459,19 @@ static void test_op_timers_pop_due_rearm_and_stale(void) {
   CHECK(iv_remote_op_timers_pop_due(&t, 600.0, 0, &gen) == IV_REMOTE_TIMER_OWED && gen == 99);
 }
 
+static void test_next_image_id(void) {
+  const uint32_t max_id = IV_LAYER_TEX_BASE - 1U;
+  CHECK(iv_remote_next_image_id(0U) == 1U);
+  CHECK(iv_remote_next_image_id(1U) == 2U);
+  CHECK(iv_remote_next_image_id(max_id - 1U) == max_id);
+  CHECK(iv_remote_next_image_id(max_id) == 1U);
+  const uint32_t samples[] = {0U, 1U, max_id - 1U, max_id, IV_LAYER_TEX_BASE, 0xfffffeU, 0xffffffU, UINT32_MAX};
+  for (size_t i = 0; i < sizeof(samples) / sizeof(samples[0]); i++) {
+    uint32_t next = iv_remote_next_image_id(samples[i]);
+    CHECK(next >= 1U && next < IV_LAYER_TEX_BASE);
+  }
+}
+
 int main(void) {
   test_validate_sink();
   test_compute_bounds();
@@ -461,6 +482,7 @@ int main(void) {
   test_op_timers_earliest_and_can_wake();
   test_op_timers_pop_due_order_and_ties();
   test_op_timers_pop_due_rearm_and_stale();
+  test_next_image_id();
   if (failed) return 1;
   printf("remote_common_test: ok\n");
   return 0;
