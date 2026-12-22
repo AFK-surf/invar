@@ -309,6 +309,9 @@ int iv_wire_op_read(const uint8_t *ops_wire, size_t ops_bytes, size_t *offset, i
 // to learn which frames the pass that carries the packet must lend.
 size_t iv_wire_import_frames(const uint8_t *packet, size_t length, uint32_t *frames, size_t capacity);
 
+// Strict RFC 3629 UTF-8 validator shared by producers and replay devices.
+int iv_wire_utf8_valid(const char *bytes, size_t len);
+
 #ifdef __cplusplus
 }
 #endif

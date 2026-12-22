@@ -64,6 +64,19 @@ typedef struct {
 // backend IV_UNSUPPORTED). The host then destroys the service (iv_gpu_destroy, allowed with leases
 // outstanding), makes a new device, creates and binds a new service under a newer epoch, and restarts the guest
 // with that epoch (iv_remote_restart) so it replays everything. IV_NEED_FULL alone keeps the device.
+// Direct3D 11 wire v2 (IV_CAP_SHADER with HLSL, IV_CAP_LAYER; MESH, GPU3D and IMPORT return IV_UNSUPPORTED) commits
+// ops sequentially onto the immediate context as each op runs rather than rolling them back when the carrying frame
+// fails, and content_lost is always 0. Host contract for Direct3D 11 wire v2:
+// 1. Call iv_gpu_take_report after every iv_gpu_encode (whether it returns IV_OK or IV_LIMIT / IV_NO_SPACE /
+//    IV_NEED_FULL; skip only IV_DEVICE_LOST, which destroys and recreates the service) and after each iv_gpu_retire.
+//    Deliver taken reports in take order to iv_remote_ops_report on the producer's tick thread, never re-entrantly
+//    from the producer's packet callback.
+// 2. When iv_gpu_encode fails, there is no device lease. Deliver iv_remote_retire(..., IV_CANCELED) first and then
+//    the report taken from that call with no intervening producer tick, so the producer replays a full frame
+//    (IV_FULL_FRAME | IV_FULL_RESOURCES) instead of an incremental frame based on the failed one.
+// 3. Reports are epoch-scoped: after replacing the device under a newer epoch, stop forwarding reports from the old
+//    epoch (the producer also discards them).
+// 4. Deliver every taken report without loss; if a report cannot be delivered, restart with a newer epoch.
 iv_result iv_gpu_create(const iv_gpu_device *device, iv_gpu **out);
 // Runtime 3D capability bitmask supported by this device (0 if IV_CAP_GPU3D was not
 // granted, gpu3d_api was NULL, or 3D executor initialization failed). Reports the
@@ -135,19 +148,25 @@ iv_result iv_gpu_unbind(iv_gpu *gpu, uint32_t surface, uint64_t generation);
 //    buffer; if reports cannot be delivered, restart with a newer epoch.
 // Shader programs (IV_MAX_PROGRAMS = 256) and target layers
 // (IV_MAX_LAYERS = 256) are service-scoped (epoch-scoped), shared across bound
-// surfaces, preserved across IV_FULL_RESOURCES and any surface bind/unbind
-// sequence, and released only by IV_OP_PROGRAM_DROP / IV_OP_LAYER_DROP or
-// iv_gpu_destroy. Ordered GPU ops are deduplicated and applied exactly once in
-// sequence order by the device; no extra packet delivery ordering is required.
+// surfaces, and preserved across IV_FULL_RESOURCES and any surface bind/unbind
+// sequence; existing entries can be removed by IV_OP_PROGRAM_DROP /
+// IV_OP_LAYER_DROP, iv_gpu_destroy, a failed compile or a hard layer failure,
+// or replaced by a successful later definition or layer rebuild. A removed or
+// replaced layer texture stays alive while any lease still holds it. Ordered
+// GPU ops are deduplicated and applied exactly once in sequence order by the
+// device; no extra packet delivery ordering is required.
 // Ops piggyback on frames: a truncated surface (whose packet could not carry
 // the full unacknowledged window) reschedules itself on the next report, or via
 // a 100 ms fallback timer backing off to 6.4 s if reports stop arriving; if the
 // host accepts a packet without delivering it to the device, the protocol does
 // not retransmit it on its own, relying on the host to later drive a full
 // replay on that surface (as already required for frames) or a subsequent frame
-// to carry the remaining unacknowledged prefix. Every command buffer for which iv_gpu_encode returns IV_OK
-// must eventually be passed to iv_gpu_retire even if never committed, otherwise
-// the uncommitted slot blocks subsequent encodes with IV_NO_SPACE.
+// to carry the remaining unacknowledged prefix. Retire every lease returned by
+// iv_gpu_encode, including Metal leases for uncommitted command buffers.
+// Outstanding Direct3D 11 leases may also be released by destroying a lost
+// service. An outstanding lease prevents reuse of its surface slot or render
+// target (IV_NO_SPACE). On Metal, an uncommitted leased command buffer also
+// blocks later encodes.
 // Surface textures (atlases and images) and shader target layers count toward the
 // service-wide configured live_bytes limit (default IV_GPU_LIVE_BYTES = 128 MiB,
 // up to IV_GPU_LIVE_BYTES_MAX = 1 GiB) by Metal allocatedSize across three ledgers,
@@ -157,20 +176,38 @@ iv_result iv_gpu_unbind(iv_gpu *gpu, uint32_t surface, uint64_t generation);
 // adaptive state). Because all three ledgers may be populated concurrently, peak
 // unified-memory usage can reach ~2-3x the configured live_bytes (e.g. 2-3 GiB
 // when configured to 1 GiB). Borrowed
-// targets and backdrops are excluded. Never sample the target. Discard the buffer
-// on error. Commit in encode order before the next encode, or cancel by retiring
-// the unsubmitted buffer and replay both FULL flags on the next frame.
+// targets and backdrops are excluded. Never sample the target. On Direct3D 11,
+// target layer bytes are estimated from the full mip chain (no allocated-size
+// query is available), and the dynamic offscreen layer instance vertex buffer
+// (WRITE_DISCARD) is outside live_bytes, matching the scene instance vertex
+// buffer. When reusing an existing target layer, Direct3D 11 does not clear it
+// before SHADER_RUN (unwritten pixels retain prior contents), whereas Metal
+// leaves them undefined; callers must treat unwritten pixels as undefined. On
+// Direct3D 11, failure to allocate an intermediate texture during LAYER_RENDER,
+// including a glass capture cache texture, fails the op and removes any
+// existing target layer unless the device is lost. The op reports
+// IV_OP_FAIL_LAYER_PENDING when a live_bytes refusal is the first failure in
+// its pass. On Metal, discard the command buffer on error, and commit in encode
+// order before the next encode (or cancel by retiring the unsubmitted buffer
+// and replay both FULL flags on the next frame). On Direct3D 11 there is no
+// cancellable command buffer: follow the wire v2 host contract on
+// iv_gpu_create above. After IV_DEVICE_LOST, replace the service under a newer
+// epoch and forward no report from the old one. For other encode failures,
+// cancel the producer lease before forwarding any report from that call, with
+// no producer tick in between.
 iv_result iv_gpu_encode(iv_gpu *gpu, const iv_gpu_pass *pass, const uint8_t *packet,
                         size_t length, iv_gpu_lease *out);
 
 // Take the pending opaque GPU ops report (at most IV_REPORT_MAX = 8192 bytes;
 // report v3: 56-byte header carrying runtime gpu3d_caps at offset 12 + 16-byte records)
 // to forward in take order to the guest's iv_remote_ops_report. Call after iv_gpu_encode
-// returns IV_OK (after committing the command buffer) and after each iv_gpu_retire. If capacity is
+// returns IV_OK (after committing the command buffer) and after each iv_gpu_retire; on
+// Direct3D 11, also call after a failed iv_gpu_encode (any non-IV_DEVICE_LOST error) as
+// required by the Direct3D 11 wire v2 host contract above. If capacity is
 // at least IV_REPORT_HEADER_BYTES (56) but cannot hold all pending records,
 // writes as many records as fit, sets IV_REPORT_FLAG_OVERFLOW, clears the
 // pending backlog, and still advances ops_applied acknowledgment. Returns 0
-// when nothing new is pending or capacity < IV_REPORT_HEADER_BYTES.
+// when nothing new is pending or capacity < IV_REPORT_HEADER_BYTES (without consuming).
 size_t iv_gpu_take_report(iv_gpu *gpu, uint8_t *dst, size_t capacity);
 
 // Retire after GPU and consumer release, including hidden frames. Never a receipt.

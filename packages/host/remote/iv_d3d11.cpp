@@ -1,8 +1,9 @@
 // The remote device on Direct3D 11 (iv_gpu.h): a guest's packets replayed into a host's BGRA8 targets with the
 // Windows renderer's own core and passes (win_d3d_core.h, win_d3d_passes.h), nothing of a window. Each surface keeps
 // its replica of the guest's atlas and images, a lease holds what a frame drew from till the host retires it, and
-// every texture the service makes is counted against live_bytes. Granted: IV_CAP_BACKDROP alone (no ops). A device
-// removed or reset is IV_DEVICE_LOST, kept till the service is destroyed.
+// every texture the service makes is counted against live_bytes. Granted: IV_CAP_BACKDROP on wire v1, plus
+// IV_CAP_SHADER (HLSL) and IV_CAP_LAYER on wire v2 (IV_CAP_MESH, IV_CAP_GPU3D and IV_CAP_IMPORT return
+// IV_UNSUPPORTED). A device removed or reset is IV_DEVICE_LOST, kept till the service is destroyed.
 #include "iv_gpu.h"
 // The retained groups' entry points (groups.h, through the passes) under names of their own, so the service links
 // beside a producer that holds them (iv_host.c, remote_win.cpp); it never takes a group.
@@ -13,6 +14,7 @@
 #define mb_host_group_way iv_d3d11_group_way
 #define mb_host_self_drive iv_d3d11_self_drive
 #include "../native/win_d3d_core.h"
+#include "../native/win_d3d_custom.h"
 #include "../native/win_d3d_passes.h"
 #undef mb_host_groups_here
 #undef mb_host_group_drop
@@ -41,22 +43,37 @@ enum {
 // draw only its damage over it.
 static const GUID iv_d3d11_kept_guid = {0x6c1f0b8e, 0x3d2a, 0x4f61, {0x9b, 0x52, 0x1e, 0x7a, 0x40, 0xc3, 0x88, 0x15}};
 struct IvKept {
-  uint64_t nonce, generation, serial;
+  uint64_t nonce, generation, serial, redraw_gen;
   uint32_t surface;
   float scale;
 };
+static_assert(sizeof(IvKept) == 40, "IvKept has no padding");
 
-// A replayed texture (an atlas or an image): listed in a surface's table and/or leased by slots in flight.
+// A replayed texture (an atlas, an image, or a service-wide layer): listed in a table and/or leased by slots.
 struct IvRes {
   ID3D11Texture2D *t;
   ID3D11ShaderResourceView *srv;
+  ID3D11RenderTargetView *rtv;
   size_t bytes;
   uint32_t w, h, pages, leases;
-  int listed;
+  int listed, f16, mips;
 };
 struct IvEntry {
   uint32_t id;
   IvRes *r;
+};
+struct IvLayer {
+  uint32_t id;
+  IvRes *r;
+};
+struct IvProgram {
+  uint32_t id;
+  ID3D11PixelShader *ps;
+  char *src;
+  uint32_t len;
+};
+struct IvOpFail {
+  uint32_t reason, seq_lo, layer, aux;
 };
 // A surface's table as the packet leaves it: `r` what it holds now, `fresh` made anew (sized w × h × pages, `r`'s
 // pages copied in), `pid` which entry an update wrote, `used` drawn from by the frame.
@@ -70,8 +87,8 @@ struct IvSlot {
   uint64_t serial;
   ID3D11Texture2D *target;
   uint32_t n_uses;
-  // (what the frame drew from, and the old textures its grown atlas was copied from)
-  IvRes *uses[2 * IV_MAX_TEXTURES];
+  // (what the frame drew from, the old textures its grown atlas was copied from, and layers touched by ops/scene)
+  IvRes *uses[2 * IV_MAX_TEXTURES + 2 * IV_MAX_LAYERS];
 };
 struct IvSurface {
   iv_base base;
@@ -112,6 +129,25 @@ struct iv_gpu {
   // the textures the packet copies from into grown ones, leased with its frame
   IvRes *copy_src[IV_MAX_TEXTURES];
   uint32_t n_copy;
+  // service-wide shader programs, layers, and op/report state (V2 with IV_CAP_SHADER)
+  IvLayer layers[IV_MAX_LAYERS];
+  uint32_t n_layers;
+  IvProgram programs[IV_MAX_PROGRAMS];
+  uint32_t n_programs;
+  ID3D11Buffer *custom_cb;
+  ID3D11Texture2D *dummy_tex;
+  ID3D11ShaderResourceView *dummy_srv;
+  ID3D11Buffer *layer_vbuf;
+  size_t layer_vbuf_cap;
+  float *layer_inst;
+  size_t layer_inst_cap;
+  uint64_t ops_applied, fail_total, redraw_gen, last_reported_ops;
+  IvOpFail report_fails[IV_REPORT_MAX_RECORDS];
+  uint32_t n_fails;
+  int report_dirty, report_overflow;
+  IvRes *track[2 * IV_MAX_LAYERS];
+  uint32_t n_track;
+  long custom_compiles;
   // the ground's alpha drawn last: kept blurs are of grounds at it
   float last_clear_a;
   // what the frame being drawn resolves through (the hooks') and what kept glass blurs are kept against
@@ -140,16 +176,27 @@ enum {
   IV_D3D11_FAULT_BACKDROP,     // the backdrop's CreateShaderResourceView
   IV_D3D11_FAULT_PASS_LOST,    // the passes told of a lost device (hook_device_lost) as they encode
   IV_D3D11_FAULT_CORE,         // win_d3d_core_init
+  IV_D3D11_FAULT_LAYER_TEX,    // a layer's CreateTexture2D (layer_make)
+  IV_D3D11_FAULT_LAYER_RTV,    // a layer's CreateRenderTargetView
+  IV_D3D11_FAULT_LAYER_SRV,    // a layer's CreateShaderResourceView
+  IV_D3D11_FAULT_CUSTOM_CB,    // custom shader constant buffer (ensure_custom_cb)
+  IV_D3D11_FAULT_DUMMY_TEX,    // 1x1 transparent fallback texture/SRV (ensure_dummy_srv)
+  IV_D3D11_FAULT_CUSTOM_COMPILE,  // custom shader compile (exec_ops IV_OP_PROGRAM)
+  IV_D3D11_FAULT_LAYER_VBUF,   // offscreen layer instance buffer CreateBuffer (ensure_layer_vbuf)
+  IV_D3D11_FAULT_LAYER_MAP,    // offscreen layer instance buffer Map
 };
 #ifdef IV_D3D11_TEST
-static int fault_at, fault_skip;
+static int fault_at, fault_skip, fault_hits;
+static int fault_calls[32];
 static HRESULT fault_hr;
 static HRESULT fault(int at) {
+  if (at > 0 && at < 32) ++fault_calls[at];
   if (fault_at != at) return S_OK;
   if (fault_skip > 0) {
     --fault_skip;
     return S_OK;
   }
+  if (FAILED(fault_hr)) ++fault_hits;
   return fault_hr;
 }
 // (the first `skip` reaches of `at` made as usual, every later one answered `hr`)
@@ -157,8 +204,20 @@ extern "C" void iv_d3d11_test_fault_after(int at, long hr, int skip) {
   fault_at = at;
   fault_hr = (HRESULT)hr;
   fault_skip = skip > 0 ? skip : 0;
+  if (at != 0) fault_hits = 0;
 }
 extern "C" void iv_d3d11_test_fault(int at, long hr) { iv_d3d11_test_fault_after(at, hr, 0); }
+extern "C" int iv_d3d11_test_fault_hits(void) {
+  int h = fault_hits;
+  fault_hits = 0;
+  return h;
+}
+extern "C" int iv_d3d11_test_fault_calls(int at) {
+  if (at <= 0 || at >= 32) return 0;
+  int c = fault_calls[at];
+  fault_calls[at] = 0;
+  return c;
+}
 #else
 #define fault(at) S_OK
 #endif
@@ -228,6 +287,7 @@ static int busy(const IvSurface *s) {
 
 static void res_maybe_free(IvRes *r) {
   if (!r || r->listed || r->leases) return;
+  if (r->rtv) r->rtv->Release();
   if (r->srv) r->srv->Release();
   if (r->t) r->t->Release();
   free(r);
@@ -351,11 +411,52 @@ static void copy_src_let_go(iv_gpu *g) {
   g->n_copy = 0;
 }
 
+static int track_layer(iv_gpu *g, IvRes *r, size_t reserve) {
+  if (!r) return 1;
+  for (uint32_t i = 0; i < g->n_track; ++i)
+    if (g->track[i] == r) return 1;
+  if (g->n_track >= 2 * IV_MAX_LAYERS) return 0;
+  if (r->leases == 0) {
+    if (r->bytes > room(g->live_bytes, g->pending + reserve)) return 0;
+    g->pending += r->bytes;
+  }
+  r->leases++;
+  g->track[g->n_track++] = r;
+  return 1;
+}
+
+static void track_let_go(iv_gpu *g) {
+  for (uint32_t i = 0; i < g->n_track; ++i) {
+    IvRes *r = g->track[i];
+    if (--r->leases == 0) {
+      g->pending -= r->bytes;
+      res_maybe_free(r);
+    }
+  }
+  g->n_track = 0;
+}
+
+static int use_surface(iv_gpu *g, IvPlan *p, size_t *reserve) {
+  if (!p || p->used) return 1;
+  if (p->r->leases == 0) {
+    if (p->r->bytes > room(g->live_bytes, g->pending + *reserve)) return 0;
+    *reserve += p->r->bytes;
+  }
+  p->used = 1;
+  return 1;
+}
+
+static IvLayer *layer_find(iv_gpu *g, uint32_t id, uint32_t *at);
+
 // ---- the passes' hooks ----
 
 static ID3D11ShaderResourceView *hook_srv(void *user, int tid) {
   iv_gpu *g = (iv_gpu *)user;
   if (g->backdrop_srv && tid > 0 && (uint32_t)tid == g->backdrop_id) return g->backdrop_srv;
+  if (tid > MB_LAYER_TEX && (g->capabilities & IV_CAP_SHADER)) {
+    IvLayer *l = layer_find(g, (uint32_t)tid - MB_LAYER_TEX, NULL);
+    return l ? l->r->srv : NULL;
+  }
   IvRes *r = tid > 0 ? table_find(g->cur, (uint32_t)tid) : NULL;
   return r ? r->srv : NULL;
 }
@@ -441,7 +542,13 @@ extern "C" iv_result iv_gpu_create(const iv_gpu_device *d, iv_gpu **out) {
   }
   if (d->backend != IV_GPU_D3D11 || (d->abi_version != IV_WIRE_V1 && d->abi_version != IV_WIRE_V2))
     return IV_UNSUPPORTED;
-  if (d->capabilities & ~(uint32_t)IV_CAP_BACKDROP) return IV_UNSUPPORTED;
+  if (d->abi_version == IV_WIRE_V1) {
+    if (d->capabilities & ~(uint32_t)IV_CAP_BACKDROP) return IV_UNSUPPORTED;
+  } else {
+    uint32_t allowed = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER;
+    if (d->capabilities & ~allowed) return IV_UNSUPPORTED;
+    if ((d->capabilities & IV_CAP_LAYER) && !(d->capabilities & IV_CAP_SHADER)) return IV_UNSUPPORTED;
+  }
   ID3D11Device *dev = NULL;
   ID3D11DeviceContext *ctx = NULL;
   void *nd = d->native.d3d11.device, *nc = d->native.d3d11.context;
@@ -471,6 +578,7 @@ extern "C" iv_result iv_gpu_create(const iv_gpu_device *d, iv_gpu **out) {
   LARGE_INTEGER qpc;
   QueryPerformanceCounter(&qpc);
   g->nonce = ((uint64_t)(uintptr_t)g * 0x9e3779b97f4a7c15ull) ^ (uint64_t)qpc.QuadPart ^ d->epoch;
+  if (!g->nonce) g->nonce = 1;
   g->abi_version = d->abi_version;
   g->capabilities = d->capabilities;
   g->live_bytes = (size_t)live_bytes;
@@ -546,6 +654,23 @@ extern "C" iv_result iv_gpu_destroy(iv_gpu *g) {
       slot_release(g, slot);
     }
   for (int i = 0; i < IV_D3D11_SURFACES; ++i) reset_surface(g, &g->surfaces[i]);
+  for (uint32_t i = 0; i < g->n_programs; ++i) {
+    if (g->programs[i].ps) g->programs[i].ps->Release();
+    free(g->programs[i].src);
+  }
+  g->n_programs = 0;
+  for (uint32_t i = 0; i < g->n_layers; ++i) {
+    IvRes *r = g->layers[i].r;
+    g->bytes -= r->bytes;
+    r->listed = 0;
+    res_maybe_free(r);
+  }
+  g->n_layers = 0;
+  if (g->custom_cb) g->custom_cb->Release();
+  if (g->dummy_srv) g->dummy_srv->Release();
+  if (g->dummy_tex) g->dummy_tex->Release();
+  if (g->layer_vbuf) g->layer_vbuf->Release();
+  free(g->layer_inst);
   win_d3d_passes_release(&g->passes);
   for (size_t i = 0; i < g->n_inter; ++i) g->inter[i].t->Release();
   free(g->inter);
@@ -643,9 +768,13 @@ static iv_result validate_draw(iv_gpu *g, const float *v, uint32_t n, uint32_t b
     int tid = (int)v[20];
     if (v[20] != (float)tid) return IV_INVALID;
     if (tid > 0 && (uint32_t)tid != backdrop_id) {
-      IvPlan *p = tid <= MB_LAYER_TEX ? plan_find(g, (uint32_t)tid, NULL) : NULL;
-      if (!p) return IV_INVALID;
-      p->used = 1;
+      if (tid > MB_LAYER_TEX && (g->capabilities & IV_CAP_SHADER)) {
+        // Layer textures are service-wide; a missing layer simply skips drawing that instance.
+      } else {
+        IvPlan *p = tid <= MB_LAYER_TEX ? plan_find(g, (uint32_t)tid, NULL) : NULL;
+        if (!p) return IV_INVALID;
+        p->used = 1;
+      }
     }
     if (kind == 1 || kind == 3 || kind == 7 || kind == 11) {
       float side = atlas ? (float)atlas->w : 0.0f;
@@ -856,6 +985,691 @@ static iv_result draw(iv_gpu *g, IvSurface *s, const iv_frame *f, ID3D11Texture2
   return p->encode_missing ? IV_NEED_FULL : IV_OK;
 }
 
+// ---- service-wide programs, layers, ops, and reports (V2 with IV_CAP_SHADER) ----
+
+static void put32_le(uint8_t *p, uint32_t v) {
+  p[0] = (uint8_t)v;
+  p[1] = (uint8_t)(v >> 8);
+  p[2] = (uint8_t)(v >> 16);
+  p[3] = (uint8_t)(v >> 24);
+}
+
+static void put64_le(uint8_t *p, uint64_t v) {
+  put32_le(p, (uint32_t)v);
+  put32_le(p + 4, (uint32_t)(v >> 32));
+}
+
+static void record_op_failure(iv_gpu *g, uint32_t reason, uint32_t seq_lo, uint32_t layer, uint32_t aux) {
+  ++g->fail_total;
+  if (g->n_fails < IV_REPORT_MAX_RECORDS) {
+    g->report_fails[g->n_fails++] = {reason, seq_lo, layer, aux};
+  } else {
+    g->report_overflow = 1;
+  }
+}
+
+static IvProgram *program_find(iv_gpu *g, uint32_t id, uint32_t *at) {
+  uint32_t lo = 0, hi = g->n_programs;
+  while (lo < hi) {
+    uint32_t mid = (lo + hi) / 2;
+    if (g->programs[mid].id == id) {
+      if (at) *at = mid;
+      return &g->programs[mid];
+    }
+    if (g->programs[mid].id < id) lo = mid + 1;
+    else hi = mid;
+  }
+  if (at) *at = lo;
+  return NULL;
+}
+
+static void program_drop(iv_gpu *g, uint32_t id) {
+  uint32_t at = 0;
+  IvProgram *p = program_find(g, id, &at);
+  if (!p) return;
+  if (p->ps) p->ps->Release();
+  free(p->src);
+  memmove(&g->programs[at], &g->programs[at + 1], (size_t)(--g->n_programs - at) * sizeof *p);
+}
+
+static IvLayer *layer_find(iv_gpu *g, uint32_t id, uint32_t *at) {
+  uint32_t lo = 0, hi = g->n_layers;
+  while (lo < hi) {
+    uint32_t mid = (lo + hi) / 2;
+    if (g->layers[mid].id == id) {
+      if (at) *at = mid;
+      return &g->layers[mid];
+    }
+    if (g->layers[mid].id < id) lo = mid + 1;
+    else hi = mid;
+  }
+  if (at) *at = lo;
+  return NULL;
+}
+
+static int layer_drop(iv_gpu *g, uint32_t id) {
+  uint32_t at = 0;
+  IvLayer *l = layer_find(g, id, &at);
+  if (!l) return 0;
+  IvRes *r = l->r;
+  g->bytes -= r->bytes;
+  r->listed = 0;
+  memmove(&g->layers[at], &g->layers[at + 1], (size_t)(--g->n_layers - at) * sizeof *l);
+  win_d3d_passes_slots_invalidate_layer(&g->passes, (int32_t)id);
+  res_maybe_free(r);
+  return 1;
+}
+
+static size_t layer_mip_bytes(uint32_t w, uint32_t h, int f16, int mips) {
+  size_t bpp = f16 ? 8 : 4;
+  size_t total = (size_t)w * (size_t)h * bpp;
+  if (!mips || (w <= 1 && h <= 1)) return total;
+  uint32_t mw = w, mh = h;
+  while (mw > 1 || mh > 1) {
+    mw = mw > 1 ? mw / 2 : 1;
+    mh = mh > 1 ? mh / 2 : 1;
+    total += (size_t)mw * (size_t)mh * bpp;
+  }
+  return total;
+}
+
+static IvRes *layer_make(iv_gpu *g, uint32_t w, uint32_t h, int f16, int mips) {
+  int eff_mips = mips && (w > 1 || h > 1) ? 1 : 0;
+  IvRes *r = (IvRes *)calloc(1, sizeof *r);
+  if (!r) return NULL;
+  D3D11_TEXTURE2D_DESC td;
+  win_d3d_custom_target_desc((int)w, (int)h, f16, eff_mips, &td);
+  HRESULT hr = fault(IV_D3D11_FAULT_LAYER_TEX);
+  if (SUCCEEDED(hr)) hr = g->dev->CreateTexture2D(&td, NULL, &r->t);
+  if (SUCCEEDED(hr) && r->t) {
+    hr = fault(IV_D3D11_FAULT_LAYER_RTV);
+    if (SUCCEEDED(hr)) hr = g->dev->CreateRenderTargetView(r->t, NULL, &r->rtv);
+  }
+  if (SUCCEEDED(hr) && r->rtv) {
+    hr = fault(IV_D3D11_FAULT_LAYER_SRV);
+    if (SUCCEEDED(hr)) hr = g->dev->CreateShaderResourceView(r->t, NULL, &r->srv);
+  }
+  if (FAILED(hr) || !r->t || !r->rtv || !r->srv) {
+    lost_by(g, hr);
+    res_maybe_free(r);
+    return NULL;
+  }
+  r->w = w;
+  r->h = h;
+  r->pages = 1;
+  r->f16 = f16;
+  r->mips = eff_mips;
+  r->bytes = layer_mip_bytes(w, h, f16, eff_mips);
+  return r;
+}
+
+static iv_result ensure_custom_cb(iv_gpu *g) {
+  if (g->custom_cb) return IV_OK;
+  HRESULT hr = fault(IV_D3D11_FAULT_CUSTOM_CB);
+  if (SUCCEEDED(hr)) hr = win_d3d_custom_cb_create(g->dev, &g->custom_cb);
+  if (FAILED(hr) || !g->custom_cb) return lost_by(g, hr) ? IV_DEVICE_LOST : IV_NO_SPACE;
+  return IV_OK;
+}
+
+static iv_result ensure_dummy_srv(iv_gpu *g) {
+  if (g->dummy_srv) return IV_OK;
+  static const uint32_t zero_px = 0;
+  D3D11_TEXTURE2D_DESC td = {};
+  td.Width = 1;
+  td.Height = 1;
+  td.MipLevels = 1;
+  td.ArraySize = 1;
+  td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  td.SampleDesc.Count = 1;
+  td.Usage = D3D11_USAGE_IMMUTABLE;
+  td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+  D3D11_SUBRESOURCE_DATA init = {&zero_px, 4, 0};
+  ID3D11Texture2D *t = NULL;
+  ID3D11ShaderResourceView *srv = NULL;
+  HRESULT hr = fault(IV_D3D11_FAULT_DUMMY_TEX);
+  if (SUCCEEDED(hr)) hr = g->dev->CreateTexture2D(&td, &init, &t);
+  if (SUCCEEDED(hr) && t) hr = g->dev->CreateShaderResourceView(t, NULL, &srv);
+  if (FAILED(hr) || !t || !srv) {
+    if (srv) srv->Release();
+    if (t) t->Release();
+    return lost_by(g, hr) ? IV_DEVICE_LOST : IV_NO_SPACE;
+  }
+  g->dummy_tex = t;
+  g->dummy_srv = srv;
+  return IV_OK;
+}
+
+static iv_result ensure_layer_vbuf(iv_gpu *g, size_t bytes) {
+  if (g->layer_vbuf && g->layer_vbuf_cap >= bytes) return IV_OK;
+  size_t most = (size_t)IV_MAX_LAYER_RENDER_BYTES + (size_t)MB_INST * sizeof(float);
+  size_t cap = g->layer_vbuf_cap * 2 > bytes ? g->layer_vbuf_cap * 2 : bytes;
+  if (cap > most) cap = most;
+  if (g->layer_vbuf) g->layer_vbuf->Release();
+  g->layer_vbuf = NULL;
+  g->layer_vbuf_cap = 0;
+  D3D11_BUFFER_DESC bd = {(UINT)cap, D3D11_USAGE_DYNAMIC, D3D11_BIND_VERTEX_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
+  if (cap < bytes) return IV_NO_SPACE;
+  HRESULT hr = fault(IV_D3D11_FAULT_LAYER_VBUF);
+  if (SUCCEEDED(hr)) hr = g->dev->CreateBuffer(&bd, NULL, &g->layer_vbuf);
+  if (FAILED(hr) || !g->layer_vbuf) return lost_by(g, hr) ? IV_DEVICE_LOST : IV_NO_SPACE;
+  g->layer_vbuf_cap = cap;
+  return IV_OK;
+}
+
+static int ensure_layer_inst(iv_gpu *g, size_t floats) {
+  if (g->layer_inst && g->layer_inst_cap >= floats) return 1;
+  float *grown = (float *)realloc(g->layer_inst, floats * sizeof(float));
+  if (!grown) return 0;
+  g->layer_inst = grown;
+  g->layer_inst_cap = floats;
+  return 1;
+}
+
+static void layer_commit(iv_gpu *g, uint32_t id, IvLayer *existing, uint32_t lat, IvRes *target_res) {
+  if (existing) {
+    IvRes *old = existing->r;
+    g->bytes = g->bytes - old->bytes + target_res->bytes;
+    old->listed = 0;
+    target_res->listed = 1;
+    existing->r = target_res;
+    res_maybe_free(old);
+  } else {
+    target_res->listed = 1;
+    g->bytes += target_res->bytes;
+    memmove(&g->layers[lat + 1], &g->layers[lat], (size_t)(g->n_layers++ - lat) * sizeof(IvLayer));
+    g->layers[lat] = {id, target_res};
+  }
+}
+
+static iv_result exec_ops(iv_gpu *g, IvSurface *s, const iv_frame *f, size_t *reserve, int *quota_stopped,
+                          int *gap_seen, int *layer_mutated) {
+  if (!f->op_count) return IV_OK;
+  if (f->ops_first_seq > g->ops_applied && f->ops_first_seq - g->ops_applied > 1) {
+    *gap_seen = 1;
+    g->report_dirty = 1;
+    return IV_OK;
+  }
+  size_t off = 0;
+  unsigned compiles = 0;
+  int applied_any = 0;
+  iv_op op;
+  for (uint32_t idx = 0; iv_wire_op_read(f->ops_wire, f->ops_bytes, &off, &op); ++idx) {
+    uint64_t seq = f->ops_first_seq + idx;
+    uint32_t seq_lo = (uint32_t)seq;
+    if (seq <= g->ops_applied) continue;
+    if (op.kind == IV_OP_PROGRAM) {
+      uint32_t pid = op.u.program.id;
+      if (op.u.program.lang != IV_SHADER_LANG_HLSL) {
+        program_drop(g, pid);
+        record_op_failure(g, IV_OP_FAIL_COMPILE, seq_lo, 0, pid);
+        g->ops_applied = seq;
+        applied_any = 1;
+        continue;
+      }
+      if (!iv_wire_utf8_valid(op.u.program.source, op.u.program.length)) {
+        program_drop(g, pid);
+        record_op_failure(g, IV_OP_FAIL_COMPILE, seq_lo, 0, pid);
+        g->ops_applied = seq;
+        applied_any = 1;
+        continue;
+      }
+      uint32_t at = 0;
+      IvProgram *existing = program_find(g, pid, &at);
+      if (existing && existing->len == op.u.program.length &&
+          (op.u.program.length == 0 || memcmp(existing->src, op.u.program.source, op.u.program.length) == 0)) {
+        g->ops_applied = seq;
+        applied_any = 1;
+        continue;
+      }
+      if (compiles >= IV_MAX_COMPILE_PER_PACKET) {
+        *quota_stopped = 1;
+        break;
+      }
+      if (!existing && g->n_programs >= IV_MAX_PROGRAMS) {
+        record_op_failure(g, IV_OP_FAIL_PROGRAM_LIMIT, seq_lo, 0, pid);
+        g->ops_applied = seq;
+        applied_any = 1;
+        continue;
+      }
+      ++compiles;
+      ++g->custom_compiles;
+      ID3D11PixelShader *ps = NULL;
+      ID3DBlob *err_blob = NULL;
+      HRESULT hr = fault(IV_D3D11_FAULT_CUSTOM_COMPILE);
+      WinD3DCustomCompileStatus st = WIN_D3D_CUSTOM_ERR_COMPILE;
+      if (SUCCEEDED(hr)) {
+        hr = S_OK;
+        st = win_d3d_custom_compile(g->dev, op.u.program.source, op.u.program.length, &ps, &hr, &err_blob);
+      }
+      if (err_blob) err_blob->Release();
+      if (st == WIN_D3D_CUSTOM_OK && ps) {
+        char *src_copy = (char *)malloc(op.u.program.length ? op.u.program.length : 1);
+        if (!src_copy) {
+          ps->Release();
+          program_drop(g, pid);
+          record_op_failure(g, IV_OP_FAIL_COMPILE, seq_lo, 0, pid);
+          g->ops_applied = seq;
+          applied_any = 1;
+          continue;
+        }
+        if (op.u.program.length) memcpy(src_copy, op.u.program.source, op.u.program.length);
+        if (existing) {
+          if (existing->ps) existing->ps->Release();
+          free(existing->src);
+          existing->ps = ps;
+          existing->src = src_copy;
+          existing->len = op.u.program.length;
+        } else {
+          memmove(&g->programs[at + 1], &g->programs[at], (size_t)(g->n_programs++ - at) * sizeof(IvProgram));
+          g->programs[at] = {pid, ps, src_copy, op.u.program.length};
+        }
+        g->ops_applied = seq;
+        applied_any = 1;
+      } else {
+        if (ps) ps->Release();
+        if (lost_by(g, hr)) return IV_DEVICE_LOST;
+        program_drop(g, pid);
+        record_op_failure(g, IV_OP_FAIL_COMPILE, seq_lo, 0, pid);
+        g->ops_applied = seq;
+        applied_any = 1;
+      }
+    } else if (op.kind == IV_OP_PROGRAM_DROP) {
+      program_drop(g, op.u.program_drop.id);
+      g->ops_applied = seq;
+      applied_any = 1;
+    } else if (op.kind == IV_OP_LAYER_DROP) {
+      if (layer_drop(g, op.u.layer_drop.layer)) *layer_mutated = 1;
+      g->ops_applied = seq;
+      applied_any = 1;
+    } else if (op.kind == IV_OP_SHADER_RUN) {
+      const auto *sr = &op.u.shader_run;
+      IvProgram *sh = program_find(g, sr->program, NULL);
+      if (!sh || !sh->ps) {
+        record_op_failure(g, IV_OP_FAIL_PROGRAM_MISSING, seq_lo, sr->layer, sr->program);
+        g->ops_applied = seq;
+        applied_any = 1;
+        continue;
+      }
+      int f16 = (sr->flags & IV_SHADER_FLAG_FLOAT16) ? 1 : 0;
+      int mips = (sr->flags & IV_SHADER_FLAG_MIPMAPS) && (sr->width > 1 || sr->height > 1) ? 1 : 0;
+      uint32_t lat = 0;
+      IvLayer *existing = layer_find(g, sr->layer, &lat);
+      IvRes *target_res = NULL;
+      int target_new = 0;
+      if (existing && existing->r->w == sr->width && existing->r->h == sr->height && existing->r->f16 == f16 &&
+          existing->r->mips == mips) {
+        target_res = existing->r;
+      } else {
+        if (!existing && g->n_layers >= IV_MAX_LAYERS) {
+          record_op_failure(g, IV_OP_FAIL_LAYER_LIMIT, seq_lo, sr->layer, 0);
+          g->ops_applied = seq;
+          applied_any = 1;
+          continue;
+        }
+        size_t need = layer_mip_bytes(sr->width, sr->height, f16, mips);
+        size_t old_bytes = existing ? existing->r->bytes : 0;
+        size_t live_after = g->bytes - old_bytes;
+        size_t pend_total = g->pending + *reserve;
+        size_t high = pend_total > live_after ? pend_total : live_after;
+        if (need > room(g->live_bytes, high)) {
+          if (existing && layer_drop(g, sr->layer)) *layer_mutated = 1;
+          record_op_failure(g, IV_OP_FAIL_LAYER_BUDGET, seq_lo, sr->layer, 0);
+          g->ops_applied = seq;
+          applied_any = 1;
+          continue;
+        }
+        target_res = layer_make(g, sr->width, sr->height, f16, mips);
+        if (!target_res) {
+          if (g->lost) return IV_DEVICE_LOST;
+          if (existing && layer_drop(g, sr->layer)) *layer_mutated = 1;
+          record_op_failure(g, IV_OP_FAIL_LAYER_INTERNAL, seq_lo, sr->layer, 0);
+          g->ops_applied = seq;
+          applied_any = 1;
+          continue;
+        }
+        target_new = 1;
+      }
+      if (!track_layer(g, target_res, *reserve)) {
+        if (target_new) res_maybe_free(target_res);
+        if (existing && layer_drop(g, sr->layer)) *layer_mutated = 1;
+        record_op_failure(g, IV_OP_FAIL_LAYER_PENDING, seq_lo, sr->layer, 0);
+        g->ops_applied = seq;
+        applied_any = 1;
+        continue;
+      }
+      // target_res is now in g->track; if target_new and a later step fails before table commit,
+      // track_let_go / slot_release releases it once (do not call res_maybe_free here).
+      ID3D11ShaderResourceView *in_srv[4] = {NULL, NULL, NULL, NULL};
+      int missing_input = 0, input_pending_fail = 0, need_dummy = 0;
+      for (int k = 0; k < 4; ++k) {
+        uint32_t iid = sr->inputs[k];
+        if (!iid) {
+          need_dummy = 1;
+          continue;
+        }
+        IvLayer *il = iid > MB_LAYER_TEX ? layer_find(g, iid - MB_LAYER_TEX, NULL) : NULL;
+        if (!il) {
+          missing_input = 1;
+          need_dummy = 1;
+          continue;
+        }
+        if (!track_layer(g, il->r, *reserve)) {
+          input_pending_fail = 1;
+          break;
+        }
+        in_srv[k] = il->r->srv;
+      }
+      if (input_pending_fail) {
+        if (existing && layer_drop(g, sr->layer)) *layer_mutated = 1;
+        record_op_failure(g, IV_OP_FAIL_LAYER_PENDING, seq_lo, sr->layer, 0);
+        g->ops_applied = seq;
+        applied_any = 1;
+        continue;
+      }
+      iv_result cb_rc = ensure_custom_cb(g);
+      if (cb_rc != IV_OK) {
+        if (cb_rc == IV_DEVICE_LOST) return IV_DEVICE_LOST;
+        if (existing && layer_drop(g, sr->layer)) *layer_mutated = 1;
+        record_op_failure(g, IV_OP_FAIL_LAYER_INTERNAL, seq_lo, sr->layer, 0);
+        g->ops_applied = seq;
+        applied_any = 1;
+        continue;
+      }
+      if (need_dummy) {
+        iv_result dm_rc = ensure_dummy_srv(g);
+        if (dm_rc != IV_OK) {
+          if (dm_rc == IV_DEVICE_LOST) return IV_DEVICE_LOST;
+          if (existing && layer_drop(g, sr->layer)) *layer_mutated = 1;
+          record_op_failure(g, IV_OP_FAIL_LAYER_INTERNAL, seq_lo, sr->layer, 0);
+          g->ops_applied = seq;
+          applied_any = 1;
+          continue;
+        }
+        for (int k = 0; k < 4; ++k)
+          if (!in_srv[k]) in_srv[k] = g->dummy_srv;
+      }
+      if (target_new) {
+        if (existing) {
+          IvRes *old = existing->r;
+          g->bytes = g->bytes - old->bytes + target_res->bytes;
+          old->listed = 0;
+          target_res->listed = 1;
+          existing->r = target_res;
+          res_maybe_free(old);
+        } else {
+          target_res->listed = 1;
+          g->bytes += target_res->bytes;
+          memmove(&g->layers[lat + 1], &g->layers[lat], (size_t)(g->n_layers++ - lat) * sizeof(IvLayer));
+          g->layers[lat] = {sr->layer, target_res};
+        }
+      }
+      win_d3d_passes_slots_invalidate_layer(&g->passes, (int32_t)sr->layer);
+      *layer_mutated = 1;
+      ID3D11ShaderResourceView *null_srvs[8] = {};
+      g->ctx->PSSetShaderResources(0, 8, null_srvs);
+      win_d3d_custom_constants(g->ctx, g->custom_cb, (int)target_res->w, (int)target_res->h, sr->uniforms,
+                               (int)sr->uniform_count);
+      win_d3d_custom_draw(g->ctx, &g->core, g->custom_cb, sh->ps, target_res->rtv, (int)target_res->w,
+                          (int)target_res->h, in_srv);
+      ID3D11Buffer *null_cb = NULL;
+      g->ctx->OMSetRenderTargets(0, NULL, NULL);
+      g->ctx->PSSetShader(NULL, NULL, 0);
+      g->ctx->PSSetConstantBuffers(0, 1, &null_cb);
+      if (target_res->mips) g->ctx->GenerateMips(target_res->srv);
+      if (device_removed(g)) return IV_DEVICE_LOST;
+      if (missing_input) record_op_failure(g, IV_OP_FAIL_LAYER_INPUT_MISSING, seq_lo, sr->layer, 0);
+      g->ops_applied = seq;
+      applied_any = 1;
+    } else if (op.kind == IV_OP_LAYER_RENDER) {
+      const auto *lr = &op.u.layer_render;
+      uint32_t lat = 0;
+      IvLayer *existing = layer_find(g, lr->layer, &lat);
+      size_t n_floats = (size_t)lr->instance_count * MB_INST;
+      if (n_floats > 0) {
+        if (!ensure_layer_inst(g, n_floats)) {
+          if (existing && layer_drop(g, lr->layer)) *layer_mutated = 1;
+          record_op_failure(g, IV_OP_FAIL_LAYER_INTERNAL, seq_lo, lr->layer, 0);
+          g->ops_applied = seq;
+          applied_any = 1;
+          continue;
+        }
+        memcpy(g->layer_inst, lr->instances_wire, n_floats * sizeof(float));
+      }
+      IvPlan *atlas_plan = plan_find(g, IV_ATLAS_MASK, NULL);
+      int uses_glyph = 0, content_bad = 0;
+      for (uint32_t i = 0; i < lr->instance_count; ++i) {
+        const float *v = g->layer_inst + (size_t)i * MB_INST;
+        int kind = (int)v[5];
+        int tid = (int)v[20];
+        if (v[20] != (float)tid) {
+          content_bad = 1;
+          break;
+        }
+        if (tid > 0) {
+          if (tid == (int)(MB_LAYER_TEX + lr->layer) || (f->backdrop && (uint32_t)tid == f->backdrop)) {
+            content_bad = 1;
+            break;
+          }
+          if (tid <= MB_LAYER_TEX && !plan_find(g, (uint32_t)tid, NULL)) {
+            content_bad = 1;
+            break;
+          }
+        }
+        if (kind == 1 || kind == 3 || kind == 7 || kind == 11) {
+          uses_glyph = 1;
+          float side = atlas_plan ? (float)atlas_plan->w : 0.0f;
+          if (lr->atlas_generation != f->atlas_generation || !atlas_plan || v[12] < 0 || v[13] < 0 || v[14] <= 0 ||
+              v[15] <= 0 || v[12] + v[14] > side || v[13] + v[15] > side * (float)atlas_plan->pages ||
+              fmodf(v[13], side) + v[15] > side) {
+            content_bad = 1;
+            break;
+          }
+        }
+        if (kind == 6 && (fabsf(v[21]) > (float)IV_MAX_SIDE || fabsf(v[22]) > 16.0f)) {
+          content_bad = 1;
+          break;
+        }
+      }
+      if (content_bad) {
+        if (existing && layer_drop(g, lr->layer)) *layer_mutated = 1;
+        record_op_failure(g, IV_OP_FAIL_LAYER_CONTENT, seq_lo, lr->layer, 0);
+        g->ops_applied = seq;
+        applied_any = 1;
+        continue;
+      }
+      IvRes *target_res = NULL;
+      int target_new = 0;
+      if (existing && existing->r->w == lr->width && existing->r->h == lr->height && !existing->r->f16 &&
+          !existing->r->mips) {
+        target_res = existing->r;
+      } else {
+        if (!existing && g->n_layers >= IV_MAX_LAYERS) {
+          record_op_failure(g, IV_OP_FAIL_LAYER_LIMIT, seq_lo, lr->layer, 0);
+          g->ops_applied = seq;
+          applied_any = 1;
+          continue;
+        }
+        size_t need = layer_mip_bytes(lr->width, lr->height, 0, 0);
+        size_t old_bytes = existing ? existing->r->bytes : 0;
+        size_t live_after = g->bytes - old_bytes;
+        size_t pend_total = g->pending + *reserve;
+        size_t high = pend_total > live_after ? pend_total : live_after;
+        if (need > room(g->live_bytes, high)) {
+          if (existing && layer_drop(g, lr->layer)) *layer_mutated = 1;
+          record_op_failure(g, IV_OP_FAIL_LAYER_BUDGET, seq_lo, lr->layer, 0);
+          g->ops_applied = seq;
+          applied_any = 1;
+          continue;
+        }
+        target_res = layer_make(g, lr->width, lr->height, 0, 0);
+        if (!target_res) {
+          if (g->lost) return IV_DEVICE_LOST;
+          if (existing && layer_drop(g, lr->layer)) *layer_mutated = 1;
+          record_op_failure(g, IV_OP_FAIL_LAYER_INTERNAL, seq_lo, lr->layer, 0);
+          g->ops_applied = seq;
+          applied_any = 1;
+          continue;
+        }
+        target_new = 1;
+      }
+      if (!track_layer(g, target_res, *reserve)) {
+        if (target_new) res_maybe_free(target_res);
+        if (existing && layer_drop(g, lr->layer)) *layer_mutated = 1;
+        record_op_failure(g, IV_OP_FAIL_LAYER_PENDING, seq_lo, lr->layer, 0);
+        g->ops_applied = seq;
+        applied_any = 1;
+        continue;
+      }
+      int missing_input = 0, pending_fail = 0;
+      if (uses_glyph && atlas_plan && !use_surface(g, atlas_plan, reserve)) pending_fail = 1;
+      for (uint32_t i = 0; i < lr->instance_count && !pending_fail; ++i) {
+        int tid = (int)g->layer_inst[(size_t)i * MB_INST + 20];
+        if (tid > MB_LAYER_TEX) {
+          IvLayer *il = layer_find(g, (uint32_t)tid - MB_LAYER_TEX, NULL);
+          if (!il) {
+            missing_input = 1;
+          } else if (!track_layer(g, il->r, *reserve)) {
+            pending_fail = 1;
+          }
+        } else if (tid > 0) {
+          IvPlan *ip = plan_find(g, (uint32_t)tid, NULL);
+          if (ip && !use_surface(g, ip, reserve)) pending_fail = 1;
+        }
+      }
+      if (pending_fail) {
+        if (existing && layer_drop(g, lr->layer)) *layer_mutated = 1;
+        record_op_failure(g, IV_OP_FAIL_LAYER_PENDING, seq_lo, lr->layer, 0);
+        g->ops_applied = seq;
+        applied_any = 1;
+        continue;
+      }
+      static const float zero_clear[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+      if (lr->instance_count == 0) {
+        ID3D11ShaderResourceView *null_srvs[8] = {};
+        g->ctx->PSSetShaderResources(0, 8, null_srvs);
+        g->ctx->VSSetShaderResources(0, 8, null_srvs);
+        g->ctx->ClearRenderTargetView(target_res->rtv, zero_clear);
+        if (device_removed(g)) return IV_DEVICE_LOST;
+        if (target_new) layer_commit(g, lr->layer, existing, lat, target_res);
+        win_d3d_passes_slots_invalidate_layer(&g->passes, (int32_t)lr->layer);
+        *layer_mutated = 1;
+        g->ops_applied = seq;
+        applied_any = 1;
+        continue;
+      }
+      size_t stride = MB_INST * sizeof(float);
+      iv_result vb_rc = ensure_layer_vbuf(g, ((size_t)lr->instance_count + 1) * stride);
+      D3D11_MAPPED_SUBRESOURCE lm;
+      if (vb_rc == IV_OK) {
+        HRESULT hr = fault(IV_D3D11_FAULT_LAYER_MAP);
+        if (SUCCEEDED(hr)) hr = g->ctx->Map(g->layer_vbuf, 0, D3D11_MAP_WRITE_DISCARD, 0, &lm);
+        if (FAILED(hr)) vb_rc = lost_by(g, hr) ? IV_DEVICE_LOST : IV_NO_SPACE;
+      }
+      if (vb_rc != IV_OK) {
+        if (vb_rc == IV_DEVICE_LOST) return IV_DEVICE_LOST;
+        if (existing && layer_drop(g, lr->layer)) *layer_mutated = 1;
+        record_op_failure(g, IV_OP_FAIL_LAYER_INTERNAL, seq_lo, lr->layer, 0);
+        g->ops_applied = seq;
+        applied_any = 1;
+        continue;
+      }
+      float *ldst = (float *)lm.pData;
+      win_pack_insts(ldst, g->layer_inst, lr->instance_count);
+      float *lgr = ldst + (size_t)lr->instance_count * MB_INST;
+      memset(lgr, 0, stride);
+      lgr[0] = lgr[1] = -16.0f;
+      lgr[2] = (float)((double)lr->width / (double)lr->scale + 32.0);
+      lgr[3] = (float)((double)lr->height / (double)lr->scale + 32.0);
+      lgr[16] = lgr[17] = -1e9f;
+      lgr[18] = lgr[19] = 1e9f;
+      g->ctx->Unmap(g->layer_vbuf, 0);
+
+      // Explicit state handoff into WinD3DPasses with surface = NULL and glass capture slots isolated.
+      WinD3DPassEnv saved_env = g->env;
+      int saved_ad_mode = g->passes.ad_mode;
+      int saved_donor_ready = g->passes.donor_plan_ready;
+      uint32_t saved_damage_mask = g->passes.damage_pins.mask;
+      IvSurface *saved_cur = g->cur;
+      ID3D11ShaderResourceView *saved_bsrv = g->backdrop_srv;
+      uint32_t saved_bid = g->backdrop_id;
+      int32_t saved_agen = g->atlas_gen;
+
+      win_d3d_passes_slots_invalidate_all(&g->passes);
+      WinD3DPassEnv *e = &g->env;
+      e->surface = NULL;
+      e->vw = (double)lr->width / (double)lr->scale;
+      e->vh = (double)lr->height / (double)lr->scale;
+      e->vscale = lr->scale;
+      e->fb_w = (int)lr->width;
+      e->fb_h = (int)lr->height;
+      e->clear_win = 1;
+      e->vbuf = g->layer_vbuf;
+      IvRes *atlas_res = table_find(s, IV_ATLAS_MASK);
+      e->atlas_srv = atlas_res ? atlas_res->srv : NULL;
+      e->atlas_side = atlas_res ? (int)atlas_res->w : 0;
+      g->passes.ad_mode = -1;
+      g->passes.donor_plan_ready = 0;
+      g->passes.damage_pins.mask = 0;
+      g->cur = s;
+      g->backdrop_srv = NULL;
+      g->backdrop_id = 0;
+      g->atlas_gen = (int32_t)f->atlas_generation;
+      g->pass_error = IV_OK;
+
+      ID3D11ShaderResourceView *null_srvs[8] = {};
+      g->ctx->PSSetShaderResources(0, 8, null_srvs);
+      g->ctx->VSSetShaderResources(0, 8, null_srvs);
+      win_d3d_passes_encode_rects(&g->passes, target_res->rtv, (int)lr->width, (int)lr->height,
+                                  (int32_t)lr->instance_count, zero_clear, g->layer_inst, NULL, -1, 1);
+
+      // Unified exit: unbind RTV, SRVs, and IA vertex buffer, invalidate capture slots, restore state.
+      ID3D11Buffer *null_vb = NULL;
+      UINT zero_u = 0;
+      g->ctx->OMSetRenderTargets(0, NULL, NULL);
+      g->ctx->PSSetShaderResources(0, 8, null_srvs);
+      g->ctx->VSSetShaderResources(0, 8, null_srvs);
+      g->ctx->IASetVertexBuffers(0, 1, &null_vb, &zero_u, &zero_u);
+      win_d3d_passes_slots_invalidate_all(&g->passes);
+      iv_result pe = g->pass_error;
+      int em = g->passes.encode_missing;
+      int ed = g->passes.encode_degraded;
+      g->env = saved_env;
+      g->passes.ad_mode = saved_ad_mode;
+      g->passes.donor_plan_ready = saved_donor_ready;
+      g->passes.damage_pins.mask = saved_damage_mask;
+      g->cur = saved_cur;
+      g->backdrop_srv = saved_bsrv;
+      g->backdrop_id = saved_bid;
+      g->atlas_gen = saved_agen;
+      g->pass_error = IV_OK;
+
+      if (pe == IV_DEVICE_LOST || device_removed(g)) return IV_DEVICE_LOST;
+      if (pe == IV_LIMIT) {
+        win_d3d_passes_glass_free_shared(&g->passes);
+        if (existing && layer_drop(g, lr->layer)) *layer_mutated = 1;
+        record_op_failure(g, IV_OP_FAIL_LAYER_PENDING, seq_lo, lr->layer, 0);
+      } else if (em) {
+        if (existing && layer_drop(g, lr->layer)) *layer_mutated = 1;
+        record_op_failure(g, IV_OP_FAIL_LAYER_CONTENT, seq_lo, lr->layer, 0);
+      } else if (ed || pe != IV_OK) {
+        if (existing && layer_drop(g, lr->layer)) *layer_mutated = 1;
+        record_op_failure(g, IV_OP_FAIL_LAYER_INTERNAL, seq_lo, lr->layer, 0);
+      } else {
+        if (target_new) layer_commit(g, lr->layer, existing, lat, target_res);
+        win_d3d_passes_slots_invalidate_layer(&g->passes, (int32_t)lr->layer);
+        *layer_mutated = 1;
+        if (missing_input) record_op_failure(g, IV_OP_FAIL_LAYER_INPUT_MISSING, seq_lo, lr->layer, 0);
+      }
+      g->ops_applied = seq;
+      applied_any = 1;
+    }
+    // Other op kinds (MESH_DRAW, G3D_*, LAYER_IMPORT) cannot reach here: iv_wire_decode gates
+    // every op against the negotiated capabilities, and this device only grants SHADER | LAYER.
+  }
+  if (!applied_any) g->report_dirty = 1;
+  return IV_OK;
+}
+
 static iv_result encode(iv_gpu *g, IvSurface *s, IvSlot *slot, const iv_gpu_pass *pass, const uint8_t *packet,
                         size_t length, ID3D11Texture2D *target, ID3D11Texture2D *bg, iv_gpu_lease *out) {
   if (!target) return IV_INVALID;
@@ -893,9 +1707,10 @@ static iv_result encode(iv_gpu *g, IvSurface *s, IvSlot *slot, const iv_gpu_pass
   iv_result result = iv_wire_decode(packet, length, &s->base, &f, g->inst, g->inst_cap - MB_INST);
   if (result != IV_OK) return result;
   if (f.serial <= s->last) return IV_STALE;
-  if (f.op_count) return IV_UNSUPPORTED;
+  if (f.op_count && !(g->capabilities & IV_CAP_SHADER)) return IV_UNSUPPORTED;
   if (f.slot != pass->slot || f.width != td.Width || f.height != td.Height || f.backdrop != pass->backdrop_id ||
-      (!!bg != !!f.backdrop) || f.backdrop > IV_D3D11_IMAGE_MAX_ID)
+      (!!bg != !!f.backdrop) || f.backdrop > IV_D3D11_IMAGE_MAX_ID ||
+      ((g->capabilities & IV_CAP_SHADER) && f.backdrop > IV_LAYER_TEX_BASE))
     return IV_INVALID;
   int atlas_changed = 0, images_changed = 0;
   result = plan_updates(g, s, &f, &atlas_changed, &images_changed);
@@ -910,6 +1725,27 @@ static iv_result encode(iv_gpu *g, IvSurface *s, IvSlot *slot, const iv_gpu_pass
     if (p->used && (p->fresh || !p->r->leases)) more += (size_t)p->w * p->h * p->pages * 4;
     // (a grown texture's old one, copied from, held with the frame too)
     if (p->fresh && p->r && !p->r->leases) more += p->r->bytes;
+  }
+  IvRes *scene_layers[IV_MAX_LAYERS];
+  uint32_t n_scene_layers = 0;
+  if (g->capabilities & IV_CAP_SHADER) {
+    const float *v = g->inst;
+    for (uint32_t i = 0; i < f.instance_count; ++i, v += MB_INST) {
+      int tid = (int)v[20];
+      if (tid <= MB_LAYER_TEX) continue;
+      IvLayer *l = layer_find(g, (uint32_t)tid - MB_LAYER_TEX, NULL);
+      if (!l) continue;
+      int dup = 0;
+      for (uint32_t j = 0; j < n_scene_layers; ++j)
+        if (scene_layers[j] == l->r) {
+          dup = 1;
+          break;
+        }
+      if (!dup) {
+        scene_layers[n_scene_layers++] = l->r;
+        if (!l->r->leases) more += l->r->bytes;
+      }
+    }
   }
   if (more > room(g->live_bytes, g->pending)) return IV_LIMIT;
   host_state_off(g);
@@ -930,7 +1766,15 @@ static iv_result encode(iv_gpu *g, IvSurface *s, IvSlot *slot, const iv_gpu_pass
   g->last_surface = s->base.surface;
   g->last_clear_a = f.clear[3];
   if (f.flags & IV_FULL_RESOURCES) win_d3d_ad_forget(&s->state);
-  IvKept was = {}, now = {g->nonce, f.generation, f.base_serial, f.surface, f.scale};
+  IvKept was, now;
+  memset(&was, 0, sizeof was);
+  memset(&now, 0, sizeof now);
+  now.nonce = g->nonce;
+  now.generation = f.generation;
+  now.serial = f.base_serial;
+  now.redraw_gen = g->redraw_gen;
+  now.surface = f.surface;
+  now.scale = f.scale;
   UINT was_size = (UINT)sizeof was;
   int kept = f.clear[3] == 1.0f && !(f.flags & IV_FULL_FRAME) && !bg &&
              SUCCEEDED(target->GetPrivateData(iv_d3d11_kept_guid, &was_size, &was)) && was_size == sizeof was &&
@@ -946,6 +1790,35 @@ static iv_result encode(iv_gpu *g, IvSurface *s, IvSlot *slot, const iv_gpu_pass
       return lost_by(g, hr) ? IV_DEVICE_LOST : IV_NO_SPACE;
     }
   }
+  size_t reserve = 0;
+  g->n_track = 0;
+  if (g->capabilities & IV_CAP_SHADER) {
+    for (uint32_t i = 0; i < g->n_plan; ++i) {
+      IvRes *r = g->plan[i].r;
+      if (g->plan[i].used && r && !r->leases) reserve += r->bytes;
+    }
+    for (uint32_t i = 0; i < n_scene_layers; ++i) {
+      if (!track_layer(g, scene_layers[i], reserve)) {
+        track_let_go(g);
+        if (bsrv) bsrv->Release();
+        copy_src_let_go(g);
+        reset_surface(g, s);
+        return IV_LIMIT;
+      }
+    }
+  }
+  int quota_stopped = 0, gap_seen = 0, layer_mutated = 0;
+  if ((g->capabilities & IV_CAP_SHADER) && f.op_count) {
+    result = exec_ops(g, s, &f, &reserve, &quota_stopped, &gap_seen, &layer_mutated);
+    if (result != IV_OK) {
+      track_let_go(g);
+      if (bsrv) bsrv->Release();
+      copy_src_let_go(g);
+      reset_surface(g, s);
+      if (layer_mutated) ++g->redraw_gen;
+      return result;
+    }
+  }
   g->cur = s;
   g->backdrop_srv = bsrv;
   g->backdrop_id = bg ? f.backdrop : 0;
@@ -956,12 +1829,17 @@ static iv_result encode(iv_gpu *g, IvSurface *s, IvSlot *slot, const iv_gpu_pass
   g->backdrop_id = 0;
   if (bsrv) bsrv->Release();
   if (result != IV_OK) {
+    // Committed op writes on the immediate context remain safely held by the D3D11 runtime until execution
+    // finishes; dropping track leases here releases the app's accounting without deferred reclamation.
+    track_let_go(g);
     copy_src_let_go(g);
     reset_surface(g, s);
+    if (layer_mutated) ++g->redraw_gen;
     return result;
   }
   now.serial = f.serial;
   target->SetPrivateData(iv_d3d11_kept_guid, (UINT)sizeof now, &now);
+  if (quota_stopped || gap_seen) ++g->redraw_gen;
   slot->n_uses = 0;
   for (uint32_t i = 0; i < g->n_plan; ++i) {
     IvRes *r = g->plan[i].r;
@@ -972,6 +1850,9 @@ static iv_result encode(iv_gpu *g, IvSurface *s, IvSlot *slot, const iv_gpu_pass
   // (the copy sources' leases, taken above, now the slot's)
   for (uint32_t i = 0; i < g->n_copy; ++i) slot->uses[slot->n_uses++] = g->copy_src[i];
   g->n_copy = 0;
+  // (tracked layer leases, taken above, now the slot's)
+  for (uint32_t i = 0; i < g->n_track; ++i) slot->uses[slot->n_uses++] = g->track[i];
+  g->n_track = 0;
   target->AddRef();
   slot->target = target;
   slot->serial = f.serial;
@@ -1008,12 +1889,37 @@ extern "C" iv_result iv_gpu_encode(iv_gpu *g, const iv_gpu_pass *pass, const uin
   return result;
 }
 
-extern "C" size_t iv_gpu_take_report(iv_gpu *gpu, uint8_t *dst, size_t capacity) {
-  // (no ops are granted: nothing is ever pending to report)
-  (void)gpu;
-  (void)dst;
-  (void)capacity;
-  return 0;
+extern "C" size_t iv_gpu_take_report(iv_gpu *g, uint8_t *dst, size_t capacity) {
+  if (!g || !dst || capacity < IV_REPORT_HEADER_BYTES) return 0;
+  uint32_t count = g->n_fails;
+  if (!g->report_dirty && !g->report_overflow && !count && g->ops_applied == g->last_reported_ops) return 0;
+  size_t max_fit = (capacity - IV_REPORT_HEADER_BYTES) / IV_REPORT_RECORD_BYTES;
+  if (max_fit > IV_REPORT_MAX_RECORDS) max_fit = IV_REPORT_MAX_RECORDS;
+  uint32_t emit = count > (uint32_t)max_fit ? (uint32_t)max_fit : count;
+  uint32_t flags = (g->report_overflow || emit < count) ? IV_REPORT_FLAG_OVERFLOW : 0;
+  size_t total = IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES * (size_t)emit;
+  put32_le(dst + 0, IV_REPORT_V3);
+  put32_le(dst + 4, emit);
+  put32_le(dst + 8, flags);
+  put32_le(dst + 12, 0);
+  put64_le(dst + 16, g->epoch);
+  put64_le(dst + 24, g->nonce);
+  put64_le(dst + 32, g->ops_applied);
+  put64_le(dst + 40, 0);
+  put64_le(dst + 48, g->fail_total);
+  for (uint32_t i = 0; i < emit; ++i) {
+    const IvOpFail *fail = &g->report_fails[i];
+    uint8_t *p = dst + IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES * (size_t)i;
+    put32_le(p + 0, fail->reason);
+    put32_le(p + 4, fail->seq_lo);
+    put32_le(p + 8, fail->layer);
+    put32_le(p + 12, fail->aux);
+  }
+  g->n_fails = 0;
+  g->report_overflow = 0;
+  g->report_dirty = 0;
+  g->last_reported_ops = g->ops_applied;
+  return total;
 }
 
 extern "C" iv_result iv_gpu_retire(iv_gpu *g, const iv_gpu_lease *lease) {
@@ -1049,5 +1955,161 @@ extern "C" void iv_d3d11_test_stats_of(iv_gpu *g, iv_d3d11_test_stats *out) {
   out->runtime_compiles = g->core.runtime_compiles;
   out->baked_miss = g->core.baked_miss;
 }
+struct iv_d3d11_test_ops_stats {
+  long custom_compiles;
+  uint32_t n_programs, n_layers;
+  uint64_t ops_applied, fail_total, redraw_gen;
+};
+extern "C" void iv_d3d11_test_ops_stats_of(iv_gpu *g, iv_d3d11_test_ops_stats *out) {
+  out->custom_compiles = g->custom_compiles;
+  out->n_programs = g->n_programs;
+  out->n_layers = g->n_layers;
+  out->ops_applied = g->ops_applied;
+  out->fail_total = g->fail_total;
+  out->redraw_gen = g->redraw_gen;
+}
 extern "C" void iv_d3d11_test_set_live_bytes(iv_gpu *g, size_t bytes) { g->live_bytes = bytes; }
+extern "C" void iv_d3d11_test_fill_programs(iv_gpu *g, uint32_t count) {
+  if (!g) return;
+  if (count > IV_MAX_PROGRAMS) count = IV_MAX_PROGRAMS;
+  for (uint32_t id = 1; g->n_programs < count; ++id) {
+    uint32_t at = 0;
+    if (program_find(g, id, &at)) continue;
+    char *src = (char *)calloc(1, 1);
+    if (!src) break;
+    memmove(&g->programs[at + 1], &g->programs[at], (size_t)(g->n_programs++ - at) * sizeof(IvProgram));
+    g->programs[at] = {id, NULL, src, 0};
+  }
+}
+extern "C" void iv_d3d11_test_fill_layers(iv_gpu *g, uint32_t count) {
+  if (!g) return;
+  if (count > IV_MAX_LAYERS) count = IV_MAX_LAYERS;
+  for (uint32_t id = 1; g->n_layers < count; ++id) {
+    uint32_t at = 0;
+    if (layer_find(g, id, &at)) continue;
+    IvRes *r = layer_make(g, 1, 1, 0, 0);
+    if (!r) break;
+    r->listed = 1;
+    g->bytes += r->bytes;
+    memmove(&g->layers[at + 1], &g->layers[at], (size_t)(g->n_layers++ - at) * sizeof(IvLayer));
+    g->layers[at] = {id, r};
+  }
+}
+extern "C" int iv_d3d11_test_layer_desc(iv_gpu *g, uint32_t id, uint32_t *w, uint32_t *h, uint32_t *mip_levels,
+                                        uint32_t *fmt, size_t *bytes) {
+  if (!g) return 0;
+  IvLayer *l = layer_find(g, id, NULL);
+  if (!l || !l->r || !l->r->t) return 0;
+  D3D11_TEXTURE2D_DESC td = {};
+  l->r->t->GetDesc(&td);
+  if (w) *w = td.Width;
+  if (h) *h = td.Height;
+  if (mip_levels) *mip_levels = td.MipLevels;
+  if (fmt) *fmt = (uint32_t)td.Format;
+  if (bytes) *bytes = l->r->bytes;
+  return 1;
+}
+extern "C" int iv_d3d11_test_check_context_clean(iv_gpu *g) {
+  if (!g || !g->ctx) return 0;
+  int clean = 1;
+  ID3D11PixelShader *ps = NULL;
+  g->ctx->PSGetShader(&ps, NULL, NULL);
+  if (ps) {
+    IUnknown *id = ident(ps);
+    for (uint32_t i = 0; i < g->n_programs; ++i)
+      if (g->programs[i].ps && ident(g->programs[i].ps) == id) clean = 0;
+    ps->Release();
+  }
+  ID3D11Buffer *cb = NULL;
+  g->ctx->PSGetConstantBuffers(0, 1, &cb);
+  if (cb) {
+    if (g->custom_cb && ident(cb) == ident(g->custom_cb)) clean = 0;
+    cb->Release();
+  }
+  ID3D11ShaderResourceView *srvs[8] = {};
+  g->ctx->PSGetShaderResources(0, 8, srvs);
+  for (int s = 0; s < 8; ++s) {
+    if (!srvs[s]) continue;
+    IUnknown *id = ident(srvs[s]);
+    if (g->dummy_srv && ident(g->dummy_srv) == id) clean = 0;
+    for (uint32_t i = 0; i < g->n_layers; ++i)
+      if (g->layers[i].r->srv && ident(g->layers[i].r->srv) == id) clean = 0;
+    srvs[s]->Release();
+  }
+  ID3D11RenderTargetView *rtv = NULL;
+  g->ctx->OMGetRenderTargets(1, &rtv, NULL);
+  if (rtv) {
+    IUnknown *id = ident(rtv);
+    for (uint32_t i = 0; i < g->n_layers; ++i)
+      if (g->layers[i].r->rtv && ident(g->layers[i].r->rtv) == id) clean = 0;
+    rtv->Release();
+  }
+  ID3D11Buffer *vb = NULL;
+  UINT stride = 0, offset = 0;
+  g->ctx->IAGetVertexBuffers(0, 1, &vb, &stride, &offset);
+  if (vb) {
+    if (g->layer_vbuf && ident(vb) == ident(g->layer_vbuf)) clean = 0;
+    vb->Release();
+  }
+  return clean;
+}
+extern "C" int iv_d3d11_test_surface_ad_info(iv_gpu *g, uint32_t surface, uint64_t *serial_out,
+                                             uint32_t *active_slots_out) {
+  IvSurface *s = find_surface(g, surface);
+  if (!s) return 0;
+  if (serial_out) *serial_out = s->state.ad_frame_serial;
+  if (active_slots_out) {
+    uint32_t n = 0;
+    for (int i = 0; i < MB_ADAPTIVE_MAX; ++i)
+      if (s->state.ad_slots[i].active) ++n;
+    *active_slots_out = n;
+  }
+  return 1;
+}
+extern "C" int iv_d3d11_test_check_invariants(iv_gpu *g) {
+  if (!g) return 0;
+  size_t sum_bytes = 0;
+  for (int i = 0; i < IV_D3D11_SURFACES; ++i) sum_bytes += g->surfaces[i].bytes;
+  for (uint32_t i = 0; i < g->n_layers; ++i) sum_bytes += g->layers[i].r->bytes;
+  if (sum_bytes != g->bytes) return 0;
+  size_t cap_seen = 64, n_seen = 0;
+  IvRes **seen = (IvRes **)malloc(cap_seen * sizeof *seen);
+  if (!seen) return 0;
+  size_t sum_pending = 0;
+  int ok = 1;
+  for (int i = 0; i < IV_D3D11_SURFACES && ok; ++i) {
+    for (int j = 0; j < IV_SLOTS && ok; ++j) {
+      const IvSlot *slot = &g->surfaces[i].slot[j];
+      if (!slot->busy) continue;
+      for (uint32_t k = 0; k < slot->n_uses; ++k) {
+        IvRes *r = slot->uses[k];
+        if (!r || !r->leases) {
+          ok = 0;
+          break;
+        }
+        int dup = 0;
+        for (size_t m = 0; m < n_seen; ++m)
+          if (seen[m] == r) {
+            dup = 1;
+            break;
+          }
+        if (!dup) {
+          if (n_seen == cap_seen) {
+            cap_seen *= 2;
+            IvRes **grown = (IvRes **)realloc(seen, cap_seen * sizeof *grown);
+            if (!grown) {
+              ok = 0;
+              break;
+            }
+            seen = grown;
+          }
+          seen[n_seen++] = r;
+          sum_pending += r->bytes;
+        }
+      }
+    }
+  }
+  free(seen);
+  return ok && sum_pending == g->pending ? 1 : 0;
+}
 #endif

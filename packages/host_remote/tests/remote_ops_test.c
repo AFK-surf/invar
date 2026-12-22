@@ -991,7 +991,20 @@ static void test_utf8_valid(void) {
   assert(!ivo_utf8_valid("\xF0\x9F\x98", 3));         // truncated 4-byte
   assert(!ivo_utf8_valid("\xE1\x80" "A", 3));         // misplaced continuation
 
-  // Max shader source length (IV_MAX_SHADER_SOURCE, 256 KiB): clean and truncated tail.
+  // Cut short by the length alone: the bytes after `len` would complete each sequence, so a validator that
+  // reads past `len` accepts them. One per lead class: each has its own bounds check.
+  assert(!ivo_utf8_valid("\xC2\x80", 1));
+  assert(!ivo_utf8_valid("\xDF\xBF", 1));
+  assert(!ivo_utf8_valid("\xE0\xA0\x80", 2));
+  assert(!ivo_utf8_valid("\xE1\x80\x80", 2));
+  assert(!ivo_utf8_valid("\xEE\x80\x80", 2));
+  assert(!ivo_utf8_valid("\xED\x9F\xBF", 2));
+  assert(!ivo_utf8_valid("\xF0\x90\x80\x80", 3));
+  assert(!ivo_utf8_valid("\xF1\x80\x80\x80", 3));
+  assert(!ivo_utf8_valid("\xF4\x8F\xBF\xBF", 3));
+
+  // Max shader source length (IV_MAX_SHADER_SOURCE, 256 KiB): clean, a 4-byte sequence at the tail, then
+  // one whose last byte is not a continuation.
   unsigned char *big = (unsigned char *)malloc(IV_MAX_SHADER_SOURCE);
   assert(big != NULL);
   memset(big, 'a', IV_MAX_SHADER_SOURCE);
@@ -1002,6 +1015,18 @@ static void test_utf8_valid(void) {
   big[IV_MAX_SHADER_SOURCE - 1] = 0x80U;
   assert(ivo_utf8_valid((const char *)big, IV_MAX_SHADER_SOURCE));
   big[IV_MAX_SHADER_SOURCE - 1] = 0xC2U;
+  assert(!ivo_utf8_valid((const char *)big, IV_MAX_SHADER_SOURCE));
+  // Truncated at the very end of the allocation: a 2-byte lead as the last byte, then a 3-byte and a 4-byte
+  // sequence each missing its last byte.
+  memset(big + IV_MAX_SHADER_SOURCE - 4, 'a', 4);
+  big[IV_MAX_SHADER_SOURCE - 1] = 0xC2U;
+  assert(!ivo_utf8_valid((const char *)big, IV_MAX_SHADER_SOURCE));
+  big[IV_MAX_SHADER_SOURCE - 2] = 0xE2U;
+  big[IV_MAX_SHADER_SOURCE - 1] = 0x82U;
+  assert(!ivo_utf8_valid((const char *)big, IV_MAX_SHADER_SOURCE));
+  big[IV_MAX_SHADER_SOURCE - 3] = 0xF0U;
+  big[IV_MAX_SHADER_SOURCE - 2] = 0x9FU;
+  big[IV_MAX_SHADER_SOURCE - 1] = 0x98U;
   assert(!ivo_utf8_valid((const char *)big, IV_MAX_SHADER_SOURCE));
   free(big);
 }

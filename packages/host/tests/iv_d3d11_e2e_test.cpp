@@ -40,6 +40,15 @@ void ivr_dirty(double x, double y, double w, double h);
 double ivr_now(void);
 int ivr_image_load(const uint8_t *data, int n, int limit);
 void ivr_image_free(int id);
+int ivr_shader_supported(void);
+int ivr_layer_supported(void);
+int ivr_layer_render_supported(void);
+int ivr_shader_create(int wid, int id, const char *src, int src_len);
+void ivr_shader_destroy(int id);
+int ivr_shader_run(int wid, int prog_id, int layer_id, int w, int h, const double *uniforms, int n_uniforms,
+                   const int *tex_ids, int n_tex, int flags);
+int ivr_layer_render(int wid, int layer_id, int pw, int ph, double scale, const float *inst, int count);
+void ivr_layer_destroy(int wid, int layer_id);
 // win_text.cpp's.
 int32_t mb_host_text_key(moonbit_string_t text, double size, int32_t weight, int32_t style);
 void mb_host_glyph(int32_t key, double *out);
@@ -53,8 +62,15 @@ struct iv_d3d11_test_stats {
 };
 void iv_d3d11_test_stats_of(iv_gpu *g, iv_d3d11_test_stats *out);
 void iv_d3d11_test_fault(int at, long hr);
+int iv_d3d11_test_fault_hits(void);
+void iv_d3d11_test_set_live_bytes(iv_gpu *g, size_t bytes);
+int iv_d3d11_test_check_context_clean(iv_gpu *g);
+int iv_d3d11_test_check_invariants(iv_gpu *g);
+// remote_win.cpp's (IV_REMOTE_WIN_TEST_HOOKS).
+void iv_remote_win_set_layer_cooldown_for_test(double base_ms, double max_ms, double now_ms);
+void iv_remote_win_set_clock_for_test(double now_ms);
 }
-enum { FAULT_REMOVED = 1 };  // iv_d3d11.cpp IV_D3D11_FAULT_REMOVED: GetDeviceRemovedReason answers the armed result
+enum { FAULT_REMOVED = 1, FAULT_RTV = 7 };  // iv_d3d11.cpp IV_D3D11_FAULT_*
 
 static int failed, checks;
 #define CHECK(x)                                                   \
@@ -78,6 +94,8 @@ static const int BLUE_AT[2] = {116, 100};
 // ---- The app's side: what remote.pion's callbacks would hand the producer ----
 
 static int put_gen = -1, image_id, image_state, with_damage;
+static int v2_mode, v2_show_layer2, v2_dirty_layer1, v2_dirty_layer2;
+static int outside_gpu_reset_count, outside_layer_lost_count;
 static double glyph_m[7];  // mb_host_glyph: _, _, w, h, ox, oy, colour
 
 static float *row(float (*rows)[INST], int *n, double x, double y, double w, double h, int kind, double r, double g,
@@ -100,6 +118,20 @@ static float *row(float (*rows)[INST], int *n, double x, double y, double w, dou
 }
 
 extern "C" void ivr_frame(int, double, double, double, double) {
+  if (v2_mode) {
+    float rows[MOST][INST];
+    int n = 0;
+    float *q1 = row(rows, &n, 8, 8, 48, 48, 4, 1, 1, 1, 1, (double)(IV_LAYER_TEX_BASE + 1));
+    q1[14] = q1[15] = 1.0f;
+    if (v2_show_layer2) {
+      float *q2 = row(rows, &n, 72, 8, 48, 48, 4, 1, 1, 1, 1, (double)(IV_LAYER_TEX_BASE + 2));
+      q2[14] = q2[15] = 1.0f;
+    }
+    if (v2_dirty_layer1) ivr_dirty(8, 8, 48, 48);
+    if (v2_dirty_layer2) ivr_dirty(72, 8, 48, 48);
+    ivr_present(&rows[0][0], n, 0, 0, 0);
+    return;
+  }
   if (put_gen != mb_host_atlas_generation()) {  // (a new atlas: the glyph drawn and put again, at its top left)
     moonbit_string_t text = moonbit_make_string_raw(1);
     text[0] = L'W';
@@ -135,6 +167,8 @@ extern "C" void ivr_key(int, int, int) {}
 extern "C" void ivr_text(int, int, const char *, int, int, int) {}
 extern "C" void ivr_outside(int kind, int id, int state) {
   if (kind == 1 && id == image_id) image_state = state;
+  if (kind == 22) outside_gpu_reset_count++;
+  if (kind == 27) outside_layer_lost_count++;
 }
 extern "C" void ivr_state(int) {}
 extern "C" void ivr_shader_sync(int) {}
@@ -587,6 +621,474 @@ static void run(D3D_DRIVER_TYPE type, const char *label, uint64_t epoch) {
   if (id > 0) ivr_detach(id);
 }
 
+static void run_v2(D3D_DRIVER_TYPE type, const char *label, uint64_t epoch) {
+  const uint32_t v2_caps = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER;
+  auto rd32_le = [](const uint8_t *p) -> uint32_t {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+  };
+  auto rd64_le = [&](const uint8_t *p) -> uint64_t {
+    return (uint64_t)rd32_le(p) | ((uint64_t)rd32_le(p + 4) << 32);
+  };
+  auto open_v2 = [&](Consumer &c, uint64_t ep) -> int {
+    memset(&c, 0, sizeof c);
+    HRESULT hr = make_device(type, &c.dev, &c.ctx);
+    CHECK(SUCCEEDED(hr) && c.dev && c.ctx);
+    if (FAILED(hr) || !c.dev || !c.ctx) return 0;
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = W;
+    td.Height = H;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    hr = c.dev->CreateTexture2D(&td, NULL, &c.target);
+    CHECK(SUCCEEDED(hr) && c.target);
+    if (FAILED(hr) || !c.target) return 0;
+    c.dev_base = settled(c, c.dev);
+    c.ctx_base = refs_of(c.ctx);
+    c.target_base = refs_of(c.target);
+    iv_gpu_device gd = {};
+    gd.struct_size = sizeof gd;
+    gd.abi_version = IV_WIRE_V2;
+    gd.capabilities = v2_caps;
+    gd.backend = IV_GPU_D3D11;
+    gd.epoch = ep;
+    gd.native.d3d11.device = c.dev;
+    gd.native.d3d11.context = c.ctx;
+    CHECK(iv_gpu_create(&gd, &c.gpu) == IV_OK && c.gpu != NULL);
+    return c.gpu != NULL;
+  };
+
+  iv_base pb2 = {};
+  float pinst2[MOST * INST];
+  auto peek_v2 = [&](const Packet &p) -> iv_frame {
+    iv_frame f = {};
+    f.struct_size = sizeof f;
+    if (p.lease.epoch != pb2.epoch || p.lease.generation != pb2.generation) {
+      pb2 = {};
+      pb2.epoch = p.lease.epoch;
+      pb2.generation = p.lease.generation;
+      pb2.surface = p.lease.surface;
+      pb2.abi_version = IV_WIRE_V2;
+      pb2.capabilities = v2_caps;
+    }
+    CHECK(iv_wire_decode(p.bytes.data(), p.bytes.size(), &pb2, &f, pinst2, MOST * INST) == IV_OK);
+    pb2.serial = f.serial;
+    pb2.atlas_generation = f.atlas_generation;
+    return f;
+  };
+
+  enum { EV_RETIRE_CANCELED = 1, EV_OPS_REPORT = 2, EV_TICK = 3, EV_RETIRE_RELEASED = 4 };
+  std::vector<int> host_events;
+  auto host_retire_canceled = [&](const iv_gpu_lease &l) {
+    host_events.push_back(EV_RETIRE_CANCELED);
+    iv_remote_retire(&l, IV_CANCELED);
+  };
+  auto host_retire_released = [&](const iv_gpu_lease &l) {
+    host_events.push_back(EV_RETIRE_RELEASED);
+    iv_remote_retire(&l, IV_RELEASED);
+  };
+  auto host_deliver_report = [&](const uint8_t *rep, size_t n) {
+    host_events.push_back(EV_OPS_REPORT);
+    iv_remote_ops_report(rep, n);
+  };
+  auto host_tick = [&]() -> int {
+    host_events.push_back(EV_TICK);
+    return tick();
+  };
+  auto host_play_retired = [&](Consumer &c, const Packet &p) -> int {
+    if (pb2.epoch != p.lease.epoch || pb2.generation != p.lease.generation || pb2.serial < p.lease.serial) {
+      (void)peek_v2(p);
+    }
+    iv_gpu_lease lease;
+    iv_result rc = play(c, p, &lease);
+    CHECK(rc == IV_OK);
+    if (rc != IV_OK) {
+      printf("FAIL: replay: %d\n", (int)rc);
+      host_retire_canceled(p.lease);
+      return 0;
+    }
+    CHECK(iv_gpu_retire(c.gpu, &lease) == IV_OK);
+    iv_remote_presented(&p.lease);
+    host_retire_released(p.lease);
+    return 1;
+  };
+
+  // Pin the op-stream cooldown clock so slow machines cannot fire a wall-clock delayed reset mid-run.
+  iv_remote_win_set_layer_cooldown_for_test(2000.0, 64000.0, 1000.0);
+
+  iv_remote_sink sink = {};
+  sink.struct_size = sizeof sink;
+  sink.abi_version = IV_WIRE_V2;
+  sink.capabilities = v2_caps;
+  sink.wake = on_wake;
+  sink.packet = on_packet;
+  sink.hit = on_hit;
+  CHECK(iv_remote_configure(&sink, epoch) == IV_OK);
+  CHECK(ivr_shader_supported() == 1 && ivr_layer_supported() == 1 && ivr_layer_render_supported() == 1);
+
+  Consumer a = {}, b = {};
+  int id = 0;
+  v2_mode = 1;
+  v2_show_layer2 = 1;
+  v2_dirty_layer1 = 0;
+  v2_dirty_layer2 = 0;
+  outside_gpu_reset_count = 0;
+  outside_layer_lost_count = 0;
+  packets.clear();
+
+  const char *hlsl_solid = "float4 invar_frag(float2 uv){float4 u=invar_u(0);return float4(u.r,u.g,u.b,u.a);}";
+  const char *hlsl_swap = "float4 invar_frag(float2 uv){float4 c=invar_tex0(uv);return float4(c.b,c.g,c.r,c.a);}";
+  float cyan_inst[INST] = {};
+  cyan_inst[2] = cyan_inst[3] = 32.0f;
+  cyan_inst[9] = 0.90f;
+  cyan_inst[10] = 0.95f;
+  cyan_inst[11] = 1.0f;
+  cyan_inst[16] = cyan_inst[17] = -1e9f;
+  cyan_inst[18] = cyan_inst[19] = 1e9f;
+
+  uint8_t rep[IV_REPORT_MAX];
+  uint8_t old_epoch_rep[IV_REPORT_MAX];
+  size_t old_epoch_rep_len = 0;
+
+  if (open_v2(a, epoch)) {
+    id = ivr_attach(NULL, 0, 0);
+    CHECK(id > 0 && iv_remote_resize(id, W, H, 1) == IV_OK);
+    if (id > 0) {
+      // 1. Normal path: outside-frame ivr_layer_render is refused before the first frame of an epoch and accepted
+      //    after it; emit frame 1 with shader_create + shader_run (layer 1 orange), then layer_render (layer 2 cyan).
+      double orange[4] = {0.95, 0.45, 0.05, 1.0};
+      CHECK(ivr_layer_render(id, 2, 32, 32, 1.0, cyan_inst, 1) == 0);
+      CHECK(ivr_shader_create(id, 1, hlsl_solid, (int)strlen(hlsl_solid)) == 1);
+      CHECK(ivr_shader_run(id, 1, 1, 32, 32, orange, 4, NULL, 0, 0) == 1);
+      iv_remote_invalidate(id);
+      CHECK(host_tick() == 1);
+      if (!packets.empty()) {
+        Packet p = packets.back();
+        CHECK(host_play_retired(a, p));
+        size_t rlen = iv_gpu_take_report(a.gpu, rep, sizeof rep);
+        CHECK(rlen == IV_REPORT_HEADER_BYTES && rd64_le(rep + 32) >= 2);
+        if (rlen) {
+          memcpy(old_epoch_rep, rep, rlen);
+          old_epoch_rep_len = rlen;
+          host_deliver_report(rep, rlen);
+        }
+      }
+      CHECK(ivr_layer_render(id, 2, 32, 32, 1.0, cyan_inst, 1) == 1);
+      iv_remote_invalidate(id);
+      CHECK(host_tick() == 1);
+      if (!packets.empty()) {
+        Packet p = packets.back();
+        CHECK(host_play_retired(a, p));
+        size_t rlen = iv_gpu_take_report(a.gpu, rep, sizeof rep);
+        CHECK(rlen == IV_REPORT_HEADER_BYTES && rd64_le(rep + 32) >= 3);
+        if (rlen) host_deliver_report(rep, rlen);
+        CHECK(iv_d3d11_test_check_context_clean(a.gpu) == 1 && iv_d3d11_test_check_invariants(a.gpu) == 1);
+        uint8_t *px = pixels(a);
+        if (px) {
+          const uint8_t *p1 = at(px, 32, 32), *p2 = at(px, 96, 32);
+          CHECK(p1[2] > 210 && p1[1] > 90 && p1[1] < 140 && p1[0] < 40 && p1[3] == 255);
+          CHECK(p2[2] < 30 && p2[1] > 200 && p2[0] > 210 && p2[3] == 255);
+          free(px);
+        }
+      }
+      CHECK(outside_gpu_reset_count == 0);
+
+      // 1b. Producer-driven shader input chain: program 3 reads layer 1 (IV_LAYER_TEX_BASE + 1) into layer 2
+      //     swapping R and B -> layer 2 becomes blue-dominant (B > 210, R < 40) with zero report failures.
+      CHECK(ivr_shader_create(id, 3, hlsl_swap, (int)strlen(hlsl_swap)) == 1);
+      int in_tex[1] = {IV_LAYER_TEX_BASE + 1};
+      CHECK(ivr_shader_run(id, 3, 2, 32, 32, NULL, 0, in_tex, 1, 0) == 1);
+      iv_remote_invalidate(id);
+      CHECK(host_tick() == 1);
+      if (!packets.empty()) {
+        Packet p = packets.back();
+        CHECK(host_play_retired(a, p));
+        size_t rlen = iv_gpu_take_report(a.gpu, rep, sizeof rep);
+        CHECK(rlen == IV_REPORT_HEADER_BYTES && rd32_le(rep + 4) == 0);
+        if (rlen) host_deliver_report(rep, rlen);
+        uint8_t *px = pixels(a);
+        if (px) {
+          const uint8_t *p2 = at(px, 96, 32);
+          CHECK(p2[0] > 210 && p2[1] > 90 && p2[1] < 140 && p2[2] < 40 && p2[3] == 255);
+          free(px);
+        }
+      }
+      CHECK(outside_gpu_reset_count == 0);
+
+      // 2. Destroying a displayed layer + partial damage: NOT full frame, only layer 2's rect cleared to ground.
+      int resets_before = outside_gpu_reset_count;
+      ivr_layer_destroy(id, 2);
+      v2_show_layer2 = 0;
+      v2_dirty_layer1 = 0;
+      v2_dirty_layer2 = 1;
+      iv_remote_invalidate(id);
+      CHECK(host_tick() == 1);
+      if (!packets.empty()) {
+        Packet p = packets.back();
+        iv_frame f = peek_v2(p);
+        CHECK(!(f.flags & IV_FULL_FRAME) && f.damage_count == 1);
+        CHECK(host_play_retired(a, p));
+        size_t rlen = iv_gpu_take_report(a.gpu, rep, sizeof rep);
+        if (rlen) host_deliver_report(rep, rlen);
+        uint8_t *px = pixels(a);
+        if (px) {
+          const uint8_t *p1 = at(px, 32, 32), *p2 = at(px, 96, 32);
+          CHECK(p1[2] > 210 && p1[1] > 90 && p1[1] < 140 && p1[0] < 40);
+          CHECK(!lit(p2));
+          free(px);
+        }
+      }
+      v2_dirty_layer2 = 0;
+      CHECK(outside_gpu_reset_count == resets_before);
+
+      // 3. Last frame fails (FAULT_RTV): immediate take_report, host contract ordering
+      //    (retire(IV_CANCELED) -> ops_report -> tick, zero intervening tick), full-frame replay recovers.
+      double green[4] = {0.05, 0.95, 0.10, 1.0};
+      CHECK(ivr_shader_run(id, 1, 1, 32, 32, green, 4, NULL, 0, 0) == 1);
+      v2_dirty_layer1 = 1;
+      iv_remote_invalidate(id);
+      CHECK(host_tick() == 1);
+      if (!packets.empty()) {
+        Packet failed_pkt = packets.back();
+        iv_frame ff = peek_v2(failed_pkt);
+        CHECK(ff.op_count == 1);
+        iv_gpu_lease unused_lease = {};
+        iv_d3d11_test_fault(FAULT_RTV, E_OUTOFMEMORY);
+        iv_result frc = play(a, failed_pkt, &unused_lease);
+        iv_d3d11_test_fault(0, S_OK);
+        CHECK(iv_d3d11_test_fault_hits() == 1);
+        CHECK(frc == IV_NO_SPACE);
+        size_t rlen = iv_gpu_take_report(a.gpu, rep, sizeof rep);
+        CHECK(rlen == IV_REPORT_HEADER_BYTES);
+        size_t ev_mark = host_events.size();
+        host_retire_canceled(failed_pkt.lease);
+        if (rlen) host_deliver_report(rep, rlen);
+        CHECK(host_tick() == 1);
+        CHECK(host_events.size() == ev_mark + 3 && host_events[ev_mark + 0] == EV_RETIRE_CANCELED &&
+              host_events[ev_mark + 1] == EV_OPS_REPORT && host_events[ev_mark + 2] == EV_TICK);
+        Packet replay = packets.back();
+        iv_frame rf = peek_v2(replay);
+        CHECK((rf.flags & (IV_FULL_FRAME | IV_FULL_RESOURCES)) == (IV_FULL_FRAME | IV_FULL_RESOURCES));
+        CHECK(rf.op_count == 0);
+        CHECK(host_play_retired(a, replay));
+        size_t rlen2 = iv_gpu_take_report(a.gpu, rep, sizeof rep);
+        if (rlen2) host_deliver_report(rep, rlen2);
+        uint8_t *px = pixels(a);
+        if (px) {
+          const uint8_t *p1 = at(px, 32, 32);
+          CHECK(p1[1] > 210 && p1[2] < 40 && p1[0] < 50 && p1[3] == 255);
+          free(px);
+        }
+      }
+      // Follow-up op after failed frame: producer still emits valid ops with no extra reset.
+      double blue[4] = {0.05, 0.15, 0.95, 1.0};
+      CHECK(ivr_shader_run(id, 1, 1, 32, 32, blue, 4, NULL, 0, 0) == 1);
+      iv_remote_invalidate(id);
+      CHECK(host_tick() == 1);
+      if (!packets.empty()) {
+        CHECK(host_play_retired(a, packets.back()));
+        size_t rlen = iv_gpu_take_report(a.gpu, rep, sizeof rep);
+        if (rlen) host_deliver_report(rep, rlen);
+        uint8_t *px = pixels(a);
+        if (px) {
+          const uint8_t *p1 = at(px, 32, 32);
+          CHECK(p1[0] > 210 && p1[2] < 40 && p1[3] == 255);
+          free(px);
+        }
+      }
+      CHECK(outside_gpu_reset_count == resets_before);
+
+      // 4. Persistent budget shortage on layer 3 -> IV_OP_FAIL_LAYER_BUDGET (layer_lost +1, reset unchanged);
+      //    redrawing existing layer 1 succeeds; retrying blocked layer 3 is refused (== 0) and schedules a
+      //    delayed reset; advancing the pinned clock past 3050 ms fires exactly one reset; after restoring
+      //    budget, layer 3 succeeds.
+      int resets_4 = outside_gpu_reset_count;
+      int lost_4 = outside_layer_lost_count;
+      iv_d3d11_test_set_live_bytes(a.gpu, 4096);
+      CHECK(ivr_shader_run(id, 1, 3, 64, 64, orange, 4, NULL, 0, 0) == 1);
+      iv_remote_invalidate(id);
+      CHECK(host_tick() == 1);
+      if (!packets.empty()) {
+        CHECK(host_play_retired(a, packets.back()));
+        size_t rlen = iv_gpu_take_report(a.gpu, rep, sizeof rep);
+        CHECK(rlen == IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES &&
+              rd32_le(rep + IV_REPORT_HEADER_BYTES) == IV_OP_FAIL_LAYER_BUDGET);
+        if (rlen) host_deliver_report(rep, rlen);
+      }
+      CHECK(outside_layer_lost_count == lost_4 + 1 && outside_gpu_reset_count == resets_4);
+      double yellow[4] = {0.95, 0.90, 0.05, 1.0};
+      CHECK(ivr_shader_run(id, 1, 1, 32, 32, yellow, 4, NULL, 0, 0) == 1);
+      iv_remote_invalidate(id);
+      CHECK(host_tick() == 1);
+      if (!packets.empty()) {
+        CHECK(host_play_retired(a, packets.back()));
+        size_t rlen = iv_gpu_take_report(a.gpu, rep, sizeof rep);
+        if (rlen) host_deliver_report(rep, rlen);
+        uint8_t *px = pixels(a);
+        if (px) {
+          const uint8_t *p1 = at(px, 32, 32);
+          CHECK(p1[2] > 210 && p1[1] > 200 && p1[0] < 40 && p1[3] == 255);
+          free(px);
+        }
+      }
+      // Retry layer 3 while blocked (now=1000 < 3000): refused (== 0), owed delayed reset at 3050, reset count
+      // unchanged.
+      CHECK(ivr_shader_run(id, 1, 3, 64, 64, orange, 4, NULL, 0, 0) == 0);
+      CHECK(outside_gpu_reset_count == resets_4);
+      // Advance pinned clock past 3050 ms without clearing blocked state -> tick fires exactly one delayed reset.
+      // The reset is a notice to the app (ivr_outside kind 22): the tick hands over no frame of its own.
+      iv_remote_win_set_clock_for_test(3100.0);
+      CHECK(host_tick() == 0);
+      CHECK(outside_gpu_reset_count == resets_4 + 1);
+      // Restore budget -> layer 3 is unblocked and succeeds with zero failure records.
+      iv_d3d11_test_set_live_bytes(a.gpu, IV_GPU_LIVE_BYTES);
+      CHECK(ivr_shader_run(id, 1, 3, 64, 64, orange, 4, NULL, 0, 0) == 1);
+      iv_remote_invalidate(id);
+      CHECK(host_tick() == 1);
+      if (!packets.empty()) {
+        CHECK(host_play_retired(a, packets.back()));
+        size_t rlen = iv_gpu_take_report(a.gpu, rep, sizeof rep);
+        CHECK(rlen == IV_REPORT_HEADER_BYTES && rd32_le(rep + 4) == 0);
+        if (rlen) host_deliver_report(rep, rlen);
+      }
+      CHECK(outside_gpu_reset_count == resets_4 + 1);
+
+      // 5. capacity < 56 does not consume; full-size take_report afterwards delivers and producer continues cleanly.
+      int resets_cap = outside_gpu_reset_count;
+      double purple[4] = {0.80, 0.10, 0.90, 1.0};
+      CHECK(ivr_shader_run(id, 1, 1, 32, 32, purple, 4, NULL, 0, 0) == 1);
+      iv_remote_invalidate(id);
+      CHECK(host_tick() == 1);
+      if (!packets.empty()) {
+        CHECK(host_play_retired(a, packets.back()));
+        CHECK(iv_gpu_take_report(a.gpu, rep, IV_REPORT_HEADER_BYTES - 1) == 0);
+        size_t rlen = iv_gpu_take_report(a.gpu, rep, sizeof rep);
+        CHECK(rlen == IV_REPORT_HEADER_BYTES);
+        if (rlen) host_deliver_report(rep, rlen);
+        uint8_t *px = pixels(a);
+        if (px) {
+          const uint8_t *p1 = at(px, 32, 32);
+          CHECK(p1[2] > 180 && p1[0] > 200 && p1[1] < 50 && p1[3] == 255);
+          free(px);
+        }
+      }
+      CHECK(outside_gpu_reset_count == resets_cap);
+
+      // 6. Report record overflow (capacity == IV_REPORT_HEADER_BYTES with a pending failure record):
+      //    advance past section 4's reset cooldown (until 5100 ms), then overflow emits exactly one GPU reset;
+      //    drop bad program 2 before section 7's restart.
+      iv_remote_win_set_clock_for_test(6000.0);
+      int resets_6 = outside_gpu_reset_count;
+      const char *bad_hlsl = "not valid hlsl {{{";
+      CHECK(ivr_shader_create(id, 2, bad_hlsl, (int)strlen(bad_hlsl)) == 1);
+      iv_remote_invalidate(id);
+      CHECK(host_tick() == 1);
+      if (!packets.empty()) {
+        CHECK(host_play_retired(a, packets.back()));
+        size_t rlen = iv_gpu_take_report(a.gpu, rep, IV_REPORT_HEADER_BYTES);
+        CHECK(rlen == IV_REPORT_HEADER_BYTES && (rd32_le(rep + 8) & IV_REPORT_FLAG_OVERFLOW) != 0);
+        if (rlen) host_deliver_report(rep, rlen);
+      }
+      CHECK(outside_gpu_reset_count == resets_6 + 1);
+      ivr_shader_destroy(2);
+      CHECK(ivr_shader_run(id, 1, 1, 32, 32, orange, 4, NULL, 0, 0) == 1);
+      iv_remote_invalidate(id);
+      CHECK(host_tick() == 1);
+      if (!packets.empty()) {
+        CHECK(host_play_retired(a, packets.back()));
+        size_t rlen = iv_gpu_take_report(a.gpu, rep, sizeof rep);
+        CHECK(rlen == IV_REPORT_HEADER_BYTES);
+        if (rlen) host_deliver_report(rep, rlen);
+        uint8_t *px = pixels(a);
+        if (px) {
+          const uint8_t *p1 = at(px, 32, 32);
+          CHECK(p1[2] > 210 && p1[1] > 90 && p1[1] < 140 && p1[0] < 40 && p1[3] == 255);
+          free(px);
+        }
+      }
+      CHECK(outside_gpu_reset_count == resets_6 + 1);
+
+      // 7. Device / epoch swap: destroy a (check COM refs without ClearState first), late old-epoch report discarded,
+      //    re-create shader & layer_render on epoch + 1 -> pixels match and refs restored.
+      CHECK(iv_d3d11_test_check_context_clean(a.gpu) == 1 && iv_d3d11_test_check_invariants(a.gpu) == 1);
+      CHECK(iv_gpu_destroy(a.gpu) == IV_OK);
+      a.gpu = NULL;
+      CHECK(refs_of(a.ctx) == a.ctx_base && refs_of(a.target) == a.target_base);
+      CHECK(settled(a, a.dev) == a.dev_base);
+      consumer_close(a);
+
+      if (open_v2(b, epoch + 1)) {
+        CHECK(iv_remote_restart(epoch + 1) == IV_OK);
+        int resets_re = outside_gpu_reset_count;
+        if (old_epoch_rep_len) host_deliver_report(old_epoch_rep, old_epoch_rep_len);
+        CHECK(outside_gpu_reset_count == resets_re);
+        v2_show_layer2 = 1;
+        v2_dirty_layer1 = 0;
+        v2_dirty_layer2 = 0;
+        CHECK(ivr_layer_render(id, 2, 32, 32, 1.0, cyan_inst, 1) == 0);
+        CHECK(ivr_shader_create(id, 1, hlsl_solid, (int)strlen(hlsl_solid)) == 1);
+        CHECK(ivr_shader_run(id, 1, 1, 32, 32, green, 4, NULL, 0, 0) == 1);
+        packets.clear();
+        iv_remote_invalidate(id);
+        CHECK(host_tick() == 1);
+        if (!packets.empty()) {
+          Packet p = packets.back();
+          CHECK(p.lease.epoch == epoch + 1);
+          CHECK(host_play_retired(b, p));
+          size_t rlen = iv_gpu_take_report(b.gpu, rep, sizeof rep);
+          CHECK(rlen == IV_REPORT_HEADER_BYTES);
+          if (rlen) host_deliver_report(rep, rlen);
+        }
+        CHECK(ivr_layer_render(id, 2, 32, 32, 1.0, cyan_inst, 1) == 1);
+        iv_remote_invalidate(id);
+        CHECK(host_tick() == 1);
+        if (!packets.empty()) {
+          Packet p = packets.back();
+          CHECK(p.lease.epoch == epoch + 1);
+          CHECK(host_play_retired(b, p));
+          size_t rlen = iv_gpu_take_report(b.gpu, rep, sizeof rep);
+          CHECK(rlen == IV_REPORT_HEADER_BYTES);
+          if (rlen) host_deliver_report(rep, rlen);
+          uint8_t *px = pixels(b);
+          if (px) {
+            const uint8_t *p1 = at(px, 32, 32), *p2 = at(px, 96, 32);
+            CHECK(p1[1] > 210 && p1[2] < 40 && p1[0] < 50 && p1[3] == 255);
+            CHECK(p2[2] < 30 && p2[1] > 200 && p2[0] > 210 && p2[3] == 255);
+            free(px);
+          }
+        }
+        CHECK(outside_gpu_reset_count == resets_re);
+        CHECK(iv_d3d11_test_check_context_clean(b.gpu) == 1 && iv_d3d11_test_check_invariants(b.gpu) == 1);
+        CHECK(iv_gpu_destroy(b.gpu) == IV_OK);
+        b.gpu = NULL;
+        CHECK(refs_of(b.ctx) == b.ctx_base && refs_of(b.target) == b.target_base);
+        CHECK(settled(b, b.dev) == b.dev_base);
+      }
+      printf("iv_d3d11_e2e_test: [%s v2] shader+layer e2e ok\n", label);
+    }
+  }
+  if (id > 0) {
+    ivr_layer_destroy(id, 1);
+    ivr_layer_destroy(id, 2);
+    ivr_layer_destroy(id, 3);
+    ivr_shader_destroy(1);
+    ivr_shader_destroy(2);
+    ivr_shader_destroy(3);
+    ivr_detach(id);
+  }
+  iv_remote_win_set_layer_cooldown_for_test(2000.0, 64000.0, 0.0);
+  v2_mode = 0;
+  v2_show_layer2 = 0;
+  v2_dirty_layer1 = 0;
+  v2_dirty_layer2 = 0;
+  packets.clear();
+  consumer_close(a);
+  consumer_close(b);
+}
+
 // What D3D11CreateDevice answers when there is no hardware adapter (or none at the feature levels asked): skipped.
 // Anything else (out of memory, an invalid call, a driver failing) is a failure.
 static int no_hardware(HRESULT hr) {
@@ -597,7 +1099,9 @@ int main(void) {
   // (S_FALSE, already initialised on this thread, is balanced too; RPC_E_CHANGED_MODE is not ours to undo)
   HRESULT co_hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
   setvbuf(stdout, NULL, _IONBF, 0);
+  // Producer rejects epochs smaller than the current one (IV_STALE), so keep epochs strictly increasing across runs.
   run(D3D_DRIVER_TYPE_WARP, "warp", 10);
+  run_v2(D3D_DRIVER_TYPE_WARP, "warp", 14);
   int warp_failed = failed;
   ID3D11Device *hw = NULL;
   ID3D11DeviceContext *hw_ctx = NULL;
@@ -606,6 +1110,7 @@ int main(void) {
   if (hw) hw->Release();
   if (SUCCEEDED(hr)) {
     run(D3D_DRIVER_TYPE_HARDWARE, "hardware", 20);
+    run_v2(D3D_DRIVER_TYPE_HARDWARE, "hardware", 24);
   } else if (no_hardware(hr)) {
     printf("iv_d3d11_e2e_test: hardware D3D11 adapter unavailable (hr=0x%08lx), WARP e2e %s\n", (unsigned long)hr,
            warp_failed ? "FAILED" : "verified");

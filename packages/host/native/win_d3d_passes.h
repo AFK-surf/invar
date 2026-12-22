@@ -223,6 +223,7 @@ struct WinD3DPasses {
   D3D11_RECT cut;
   // a picture the frame being drawn has none of yet
   int encode_missing;
+  int encode_degraded;
   // counters of the last win_d3d_passes_encode_rects (and of segs uploads)
   int encode_inst_submitted;
   int encode_lens_drawn;
@@ -364,14 +365,17 @@ static inline WinD3DLevel level_tex(WinD3DPasses *p, DXGI_FORMAT format, int w, 
   td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
   HRESULT hr = p->e->create_tex2d ? p->e->create_tex2d(p->e->user, &td, NULL, &l.t) : dev->CreateTexture2D(&td, NULL, &l.t);
   if (FAILED(hr) || !l.t) {
+    p->encode_degraded = 1;
     pass_device_lost(p, hr);
     return WinD3DLevel{};
   }
   if (FAILED(dev->CreateRenderTargetView(l.t, NULL, &l.rt)) || !l.rt) {
+    p->encode_degraded = 1;
     l.t->Release();
     return WinD3DLevel{};
   }
   if (FAILED(dev->CreateShaderResourceView(l.t, NULL, &l.srv)) || !l.srv) {
+    p->encode_degraded = 1;
     l.rt->Release();
     l.t->Release();
     return WinD3DLevel{};
@@ -1119,6 +1123,7 @@ static inline int ensure_bl_comp_vbuf(WinD3DPasses *p) {
   HRESULT hr = dev->CreateBuffer(&bd, NULL, &p->bl_comp_vbuf);
   if (FAILED(hr) || !p->bl_comp_vbuf) {
     p->bl_comp_vbuf = NULL;
+    p->encode_degraded = 1;
     pass_device_lost(p, hr);
     return 0;
   }
@@ -1699,6 +1704,10 @@ static inline void win_d3d_passes_slots_invalidate_layer(WinD3DPasses *p, int32_
   for (int i = 0; i < MB_GLASS_SLOTS; i++) {
     if (slot_uses_tid(&p->gslots[i], target_tid)) p->gslots[i].valid = 0;
   }
+}
+
+static inline void win_d3d_passes_slots_invalidate_all(WinD3DPasses *p) {
+  for (int i = 0; i < MB_GLASS_SLOTS; i++) p->gslots[i].valid = 0;
 }
 
 // Whether instance i (its run of glass starting at `run`) draws anything in g (x0, y0, x1, y1, points): its quad as
@@ -2526,6 +2535,7 @@ static inline void win_d3d_passes_encode_rects(WinD3DPasses *p, ID3D11RenderTarg
   float clear[4] = {clear_win ? 0.0f : bg[0], clear_win ? 0.0f : bg[1], clear_win ? 0.0f : bg[2],
                     clear_win ? 0.0f : 1.0f};
   p->encode_missing = 0;
+  p->encode_degraded = 0;
   p->encode_inst_submitted = 0;
   p->encode_lens_drawn = 0;
   // (the glyphs queued for the atlas put in before anything draws from it)
@@ -2717,6 +2727,8 @@ static inline void win_d3d_passes_encode_rects(WinD3DPasses *p, ID3D11RenderTarg
             ctx->DrawInstanced(6, 1, 0, 0);
             ctx->IASetVertexBuffers(0, 1, &env->vbuf, &stride, &off);
             ctx->PSSetShaderResources(1, 1, &core->stand_srv);
+          } else {
+            p->encode_degraded = 1;
           }
         } else if (L.sigma > 0.0f && ensure_blur_py(p, L.w, L.h) && ensure_bl_comp_vbuf(p)) {
           static const float zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
@@ -2789,8 +2801,11 @@ static inline void win_d3d_passes_encode_rects(WinD3DPasses *p, ID3D11RenderTarg
             ctx->DrawInstanced(6, 1, 0, 0);
             ctx->IASetVertexBuffers(0, 1, &env->vbuf, &stride, &off);
             ctx->PSSetShaderResources(1, 1, &core->stand_srv);
+          } else {
+            p->encode_degraded = 1;
           }
         } else {
+          if (L.sigma != 0.0f) p->encode_degraded = 1;
           cur_rtv = L.prev_rtv;
           p->cut_on = L.prev_cut_on;
           p->cut = L.prev_cut;
@@ -2943,6 +2958,7 @@ static inline void win_d3d_passes_encode_rects(WinD3DPasses *p, ID3D11RenderTarg
           continue;
         }
         if (!ensure_lens_levels(p, lpw, lph)) {
+          p->encode_degraded = 1;
           // (glass_free unbound every slot, the atlas's too, and the capture: the pipeline bound again for what
           // follows, the next glass captured anew)
           main_state(p, cur_rtv, pw, ph);

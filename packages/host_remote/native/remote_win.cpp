@@ -188,6 +188,9 @@ extern "C" void iv_remote_win_set_layer_cooldown_for_test(double base_ms, double
   ivo_g.layer_event_seq = 0;
   ivo_blocked_clear(&ivo_g.blocked_layers);
 }
+extern "C" void iv_remote_win_set_clock_for_test(double now_ms) {
+  ivo_g.clock_override_ms = now_ms;
+}
 #endif
 
 static int any_surface_attached(void) {
