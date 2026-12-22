@@ -3056,6 +3056,139 @@ static int run_liquid_specialization_parity(void) {
   return ok;
 }
 
+static int check_rgba_near(const char *label, const uint8_t got[4], int er, int eg, int eb, int ea) {
+  int dr = abs((int)got[0] - er);
+  int dg = abs((int)got[1] - eg);
+  int db = abs((int)got[2] - eb);
+  int da = abs((int)got[3] - ea);
+  if (dr <= 2 && dg <= 2 && db <= 2 && da <= 2) return 1;
+  fprintf(stderr, "FAIL: shader_target_mips %s got=(%u,%u,%u,%u) want=(%d,%d,%d,%d)\n",
+          label, got[0], got[1], got[2], got[3], er, eg, eb, ea);
+  return 0;
+}
+
+// Verifies custom shader mip generation on BGRA8 and RGBA16F targets and non-mip HDR capture.
+// The 16x16 stripe pattern sets R to 1-texel columns, G to 2-texel columns, B to a 1x1 checkerboard.
+// Sampling at uv=(8.5/16, 8.5/16) hits texel (8,8) at LOD 0 -> (255,255,255,255); at LOD 1 (8x8)
+// it lands at 4.25, blending block 3 (G=0) and block 4 (G=1) with weights 0.25/0.75 while R and B
+// average to 0.5 -> (128,191,128,255); at LOD 2 (4x4) all RGB channels average to 0.5 -> (128,128,128,255).
+// For capture_source with gain=0.5, linear RGB is scaled and clamped to [0,1] then sRGB-encoded:
+// (2.0, 0.5, -1.0) -> (1.0, 0.25, 0.0) -> (255, 137, 0, 255); (0.0, 0.5, -1.0) -> (0, 137, 0, 255).
+static int run_shader_target_mips(void) {
+  int ok = 1;
+  constexpr int src_f8 = 4000040, src_f16 = 4000041, out_l = 4000044;
+  constexpr int cap_m0 = 4000043;
+  const char *stripes =
+      "float4 invar_frag(float2 uv) {"
+      "  float tx = floor(uv.x * 16.0);"
+      "  float ty = floor(uv.y * 16.0);"
+      "  float r = (invar_mod(tx, 2.0) < 0.5) ? 1.0 : 0.0;"
+      "  float g = (invar_mod(floor(tx * 0.5), 2.0) < 0.5) ? 1.0 : 0.0;"
+      "  float b = (invar_mod(tx + ty, 2.0) < 0.5) ? 1.0 : 0.0;"
+      "  return float4(r, g, b, 1.0);"
+      "}";
+  const char *sample_lod =
+      "float4 invar_frag(float2 uv) {"
+      "  return invar_tex0_lod(float2(8.5 / 16.0, 8.5 / 16.0), invar_u(0).x);"
+      "}";
+  if (!mb_host_shader_create(41, "", "", stripes)) {
+    fprintf(stderr, "FAIL: shader_target_mips create shader 41\n");
+    ok = 0;
+  }
+  if (!mb_host_shader_create(42, "", "", sample_lod)) {
+    fprintf(stderr, "FAIL: shader_target_mips create shader 42\n");
+    ok = 0;
+  }
+  if (!mb_host_shader_run(41, src_f8, 16, 16, NULL, 0, NULL, 0, 2)) {
+    fprintf(stderr, "FAIL: shader_target_mips run stripes BGRA8\n");
+    ok = 0;
+  }
+  if (!mb_host_shader_run(41, src_f16, 16, 16, NULL, 0, NULL, 0, 3)) {
+    fprintf(stderr, "FAIL: shader_target_mips run stripes RGBA16F\n");
+    ok = 0;
+  }
+  static const int want[3][4] = {
+      {255, 255, 255, 255},
+      {128, 191, 128, 255},
+      {128, 128, 128, 255},
+  };
+  uint8_t px[4] = {};
+  int32_t in_f8[1] = {MB_LAYER_TEX + src_f8};
+  int32_t in_f16[1] = {MB_LAYER_TEX + src_f16};
+  for (int lod = 0; lod <= 2; ++lod) {
+    double u[4] = {(double)lod, 0.0, 0.0, 0.0};
+    char label[32];
+    snprintf(label, sizeof(label), "BGRA8 lod=%d", lod);
+    if (!mb_host_shader_run(42, out_l, 1, 1, u, 4, in_f8, 1, 0) ||
+        mb_host_layer_read_rgba(out_l, px, 4) != 4) {
+      fprintf(stderr, "FAIL: shader_target_mips %s run/read\n", label);
+      ok = 0;
+    } else {
+      ok &= check_rgba_near(label, px, want[lod][0], want[lod][1], want[lod][2], want[lod][3]);
+    }
+  }
+  for (int lod = 0; lod <= 2; ++lod) {
+    double u[4] = {(double)lod, 0.0, 0.0, 0.0};
+    char label[32];
+    snprintf(label, sizeof(label), "RGBA16F lod=%d", lod);
+    if (!mb_host_shader_run(42, out_l, 1, 1, u, 4, in_f16, 1, 0) ||
+        mb_host_layer_read_rgba(out_l, px, 4) != 4) {
+      fprintf(stderr, "FAIL: shader_target_mips %s run/read\n", label);
+      ok = 0;
+    } else {
+      ok &= check_rgba_near(label, px, want[lod][0], want[lod][1], want[lod][2], want[lod][3]);
+    }
+  }
+
+  ID3D11Device *dev = static_cast<ID3D11Device *>(mb_render_device());
+  uint16_t hdr[4 * 4 * 4];
+  for (int y = 0; y < 4; ++y) {
+    for (int x = 0; x < 4; ++x) {
+      int i = (y * 4 + x) * 4;
+      hdr[i + 0] = (x < 2) ? 0x4000 : 0x0000;  // 2.0 or 0.0
+      hdr[i + 1] = (y < 2) ? 0x3800 : 0x0000;  // 0.5 or 0.0
+      hdr[i + 2] = 0xbc00;                     // -1.0
+      hdr[i + 3] = 0x3c00;                     // 1.0
+    }
+  }
+  D3D11_TEXTURE2D_DESC td = {};
+  td.Width = 4;
+  td.Height = 4;
+  td.MipLevels = 1;
+  td.ArraySize = 1;
+  td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+  td.SampleDesc.Count = 1;
+  td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+  D3D11_SUBRESOURCE_DATA sd = {hdr, 4 * 4 * sizeof(uint16_t), 0};
+  ID3D11Texture2D *tex = NULL;
+  ID3D11ShaderResourceView *srv = NULL;
+  if (dev && SUCCEEDED(dev->CreateTexture2D(&td, &sd, &tex)) &&
+      SUCCEEDED(dev->CreateShaderResourceView(tex, NULL, &srv))) {
+    int rc0 = mb_render_capture_frame(cap_m0, 4, 4, 0, 0.5, srv);
+    uint8_t c0[64] = {};
+    int n0 = mb_host_layer_read_rgba(cap_m0, c0, 64);
+    if (rc0 != 1 || n0 != 64) {
+      fprintf(stderr, "FAIL: shader_target_mips capture_mips0 rc=%d bytes=%d want=(1,64)\n", rc0, n0);
+      ok = 0;
+    } else {
+      ok &= check_rgba_near("capture_mips0 p0", c0, 255, 137, 0, 255);
+      ok &= check_rgba_near("capture_mips0 p3", c0 + 12, 0, 137, 0, 255);
+    }
+  } else {
+    fprintf(stderr, "FAIL: shader_target_mips create HDR capture source\n");
+    ok = 0;
+  }
+  if (srv) srv->Release();
+  if (tex) tex->Release();
+  mb_host_shader_destroy(41);
+  mb_host_shader_destroy(42);
+  mb_host_layer_destroy(src_f8);
+  mb_host_layer_destroy(src_f16);
+  mb_host_layer_destroy(cap_m0);
+  mb_host_layer_destroy(out_l);
+  return ok;
+}
+
 int main(int argc, char **argv) {
   if (argc >= 2 && strcmp(argv[1], "--dump-shader-inputs") == 0) {
     _setmode(_fileno(stdout), _O_BINARY);
@@ -3131,6 +3264,10 @@ int main(int argc, char **argv) {
 
   if (pass == 2 && !capture_stream_test()) {
     fprintf(stderr, "FAIL: HDR capture and explicit mip sampling\n");
+    ok = 0;
+  }
+  if (pass == 2 && !run_shader_target_mips()) {
+    fprintf(stderr, "FAIL: custom shader target mips and non-mip capture\n");
     ok = 0;
   }
   if (pass == 2 && !win_layer_import_test::run()) {
