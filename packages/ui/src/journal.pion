@@ -229,6 +229,13 @@ fn late_band(late : Double) -> Int {
 // moved to 00_init_order.pion: journal_mlo8_dom
 
 ///|
+/// Of the frames counted in `moved_laid` past 8 ms (bands 2 on) since the last summary, those whose thread CPU time was
+/// provably >= 8 ms ([0]: `over_8`) and all whose CPU time could be decided against 8 ms ([1]: `measured`), read from
+/// the parallel raw `journal_ring_cpu` table.
+// kept across runs: put back as a run begins (journal_reset) and as a summary is said (journal_said_shown)
+// moved to 00_init_order.pion: journal_mlo8_cpu
+
+///|
 /// The frame being presented's parts (ms): all of it (WorstFrame's total_ms), the tree's, painting's, glyphs' (of
 /// painting's) and messages'. Written as it is presented (journal_frame), read and put back to 0 by the seal it closes
 /// (journal_seal): 0 where the frame said none.
@@ -382,6 +389,8 @@ struct SummaryExtra {
   mlo8_dom_paint : Int
   mlo8_dom_msgs : Int
   mlo8_dom_other : Int
+  mlo8_cpu_over_8 : Int
+  mlo8_cpu_measured : Int
   present : Option[PresentStats]
   digest : PresentDigest
   dmg_whole_first : Int
@@ -460,6 +469,7 @@ fn journal_maybe_roll_summary(seal : Seal, at : Double, hidden : Bool, away~ : B
 ///|
 // kept across runs: put back as a run begins (journal_reset)
 // moved to 00_init_order.pion: journal_ring
+// moved to 00_init_order.pion: journal_ring_cpu
 
 ///|
 /// How many entries were ever put into the ring, and the first of the interval still open.
@@ -678,6 +688,7 @@ pub fn touch_moves_told(f : Option[() -> Unit]) -> Unit {
 ///|
 fn journal_reset() -> Unit {
   if journal_ring.v.length() > 0 { journal_ring.v.fill(Boundary(Seal::Idle, 0.0)) }
+  if journal_ring_cpu.v.length() > 0 { journal_ring_cpu.v.fill(-1.0) }
   journal_at.fill(0)
   journal_small.fill(0.0)
   journal_dirty_at.v = -1.0
@@ -707,6 +718,7 @@ fn journal_reset() -> Unit {
   journal_late_bands.fill(0)
   journal_extra_ms.fill(0.0)
   journal_mlo8_dom.fill(0)
+  journal_mlo8_cpu.fill(0)
   journal_dmg_whole.fill(0)
   presented_whole_reason.v = 0
   journal_mlo8_took.fill(0.0)
@@ -757,11 +769,16 @@ pub fn hangs() -> Array[Hang] {
 }
 
 ///|
-fn journal_put(e : Entry) -> Unit {
+fn journal_put(e : Entry, cpu_ms~ : Double = -1.0) -> Unit {
   if journal_ring.v.length() == 0 {
     journal_ring.v = FixedArray::make(journal_cap, Entry::Boundary(Seal::Idle, 0.0))
+    journal_ring_cpu.v = FixedArray::make(journal_cap, -1.0)
+  } else if journal_ring_cpu.v.length() != journal_cap {
+    journal_ring_cpu.v = FixedArray::make(journal_cap, -1.0)
   }
-  journal_ring.v[(journal_at[0] % journal_cap)] = e
+  let slot = journal_at[0] % journal_cap
+  journal_ring.v[slot] = e
+  journal_ring_cpu.v[slot] = cpu_ms
   journal_at[0] += 1
 }
 
@@ -910,7 +927,7 @@ fn journal_work(what : Done, start : Double, end : Double, cpu_ms? : Double, lat
     return
   }
   journal_flush_small()
-  journal_put(Entry::Work(Worked::{ what: what, start: start, end: end, notes: notes }))
+  journal_put(Entry::Work(Worked::{ what: what, start: start, end: end, notes: notes }), cpu_ms=cpu_ms)
 }
 
 ///|
@@ -1373,6 +1390,9 @@ fn journal_seal(seal : Seal, at : Double, gpu_slow~ : Bool = false, away~ : Bool
     // (a moved_laid frame of 8 ms or more: which of its parts was most, counted; the others read nothing more)
     if kind == 3 && band >= 2 {
       journal_mlo8_count()
+      if to - from < journal_cap {
+        journal_mlo8_cpu_count(ring, journal_ring_cpu.v, first, to, dirty, small_ms)
+      }
     }
   }
   journal_mlo8_took.fill(0.0)
@@ -1499,6 +1519,42 @@ fn journal_mlo8_count() -> Unit {
 }
 
 ///|
+/// Classifies a slow `moved_laid` frame (>= 8 ms) against the 8 ms CPU budget from the parallel raw `journal_ring_cpu`
+/// table (unrounded, covering sub-4 ms pieces and immune to `"cpu"` work_took notes), with zero extra syscalls.
+/// Frames whose `[cpu_lo, cpu_hi]` interval straddles 8 ms, that have no valid CPU sample, or whose interval filled
+/// the ring (`to - from == journal_cap`, so the seal boundary overwrote slot 0) leave both counters unchanged so
+/// `over_8 / measured` stays unbiased and `0 <= over_8 <= measured <= mlo8_total`.
+fn journal_mlo8_cpu_count(ring : FixedArray[Entry], ring_cpu : FixedArray[Double], first : Int, to : Int, dirty : Double, small_ms : Double) -> Unit {
+  let mut saw_cpu = false
+  let mut cpu_lo = 0.0
+  let mut unmeasured_wall = 0.0
+  for i in first..<to {
+    let slot = i % journal_cap
+    if ring[slot] is Entry::Work(w) && !(w.what is Small(_, _)) && (dirty < 0.0 || w.end >= dirty) {
+      let raw_wall = w.end - w.start
+      let wall = if raw_wall > 0.0 && raw_wall < 1.0e12 { raw_wall } else { 0.0 }
+      let raw_cpu = if slot < ring_cpu.length() { ring_cpu[slot] } else { -1.0 }
+      if raw_wall >= 0.0 && raw_wall < 1.0e12 && raw_cpu >= 0.0 && raw_cpu <= raw_wall + 0.05 {
+        saw_cpu = true
+        cpu_lo += dmin(raw_cpu, raw_wall)
+      } else {
+        unmeasured_wall += wall
+      }
+    }
+  }
+  if !saw_cpu {
+    return
+  }
+  let cpu_hi = cpu_lo + unmeasured_wall + dmax(0.0, small_ms)
+  if cpu_lo >= 8.0 {
+    journal_mlo8_cpu[0] += 1
+    journal_mlo8_cpu[1] += 1
+  } else if cpu_hi < 8.0 {
+    journal_mlo8_cpu[1] += 1
+  }
+}
+
+///|
 fn journal_dmg_whole_note(reason : Int) -> Unit {
   if reason >= 1 && reason <= 8 {
     journal_dmg_whole[reason - 1] += 1
@@ -1551,6 +1607,8 @@ fn journal_said_shown(at : Double) -> Unit {
     mlo8_dom_paint: journal_mlo8_dom[2],
     mlo8_dom_msgs: journal_mlo8_dom[3],
     mlo8_dom_other: journal_mlo8_dom[4],
+    mlo8_cpu_over_8: journal_mlo8_cpu[0],
+    mlo8_cpu_measured: journal_mlo8_cpu[1],
     dmg_whole_first: journal_dmg_whole[0],
     dmg_whole_frame: journal_dmg_whole[1],
     dmg_whole_known: journal_dmg_whole[2],
@@ -1587,6 +1645,7 @@ fn journal_said_shown(at : Double) -> Unit {
   journal_late_bands.fill(0)
   journal_extra_ms.fill(0.0)
   journal_mlo8_dom.fill(0)
+  journal_mlo8_cpu.fill(0)
   journal_dmg_whole.fill(0)
   presented_whole_reason.v = 0
   journal_mlo8_took.fill(0.0)
@@ -1914,6 +1973,18 @@ pub fn HangSummary::moved_laid_over_8_dominant(self : HangSummary) -> (Int, Int,
 }
 
 ///|
+/// Of this summary window's `moved_laid` frames of 8 ms or more (its bands 2 on) whose thread CPU time could be
+/// decided against the 8 ms budget from raw per-piece thread CPU samples in `journal_ring_cpu`, those with CPU >= 8 ms
+/// and all decided frames: `(over_8, measured)`, with `0 <= over_8 <= measured`; `(0, 0)` where none were decided, or
+/// the summary is not one of the recent kept.
+pub fn HangSummary::moved_laid_over_8_cpu(self : HangSummary) -> (Int, Int) {
+  match summary_extra_of(self) {
+    Some(e) => (e.mlo8_cpu_over_8, e.mlo8_cpu_measured)
+    Option::None => (0, 0)
+  }
+}
+
+///|
 /// Whole frames by first presentation, frame settings, known damage, diff, list or shift,
 /// glass rebind, lighting and capture expansion. All zero outside the recent summaries.
 pub fn HangSummary::damage_whole_reasons(self : HangSummary) -> (Int, Int, Int, Int, Int, Int, Int, Int) {
@@ -2075,6 +2146,8 @@ pub fn HangSummary::json(self : HangSummary) -> codec::Json {
         ("mlo8_dom_paint", e.mlo8_dom_paint),
         ("mlo8_dom_msgs", e.mlo8_dom_msgs),
         ("mlo8_dom_other", e.mlo8_dom_other),
+        ("mlo8_cpu_over_8", e.mlo8_cpu_over_8),
+        ("mlo8_cpu_measured", e.mlo8_cpu_measured),
         ("dmg_whole_first", e.dmg_whole_first),
         ("dmg_whole_frame", e.dmg_whole_frame),
         ("dmg_whole_known", e.dmg_whole_known),

@@ -1687,6 +1687,9 @@ let journal_extra_ms : FixedArray[Double] = [0.0, 0.0]
 let journal_mlo8_dom : FixedArray[Int] = FixedArray::make(5, 0)
 
 // invar-process-global: process-wide performance/telemetry/journal state
+let journal_mlo8_cpu : FixedArray[Int] = FixedArray::make(2, 0)
+
+// invar-process-global: process-wide performance/telemetry/journal state
 let journal_dmg_whole : FixedArray[Int] = FixedArray::make(8, 0)
 
 // invar-process-global: process-wide performance/telemetry/journal state
@@ -1772,6 +1775,9 @@ let journal_notes : collections::OrderedMap[String, Double] = collections::order
 
 // invar-process-global: process-wide performance/telemetry/journal state
 let journal_ring : signals::Ref[FixedArray[Entry]] = signals::ref_new([])
+
+// invar-process-global: process-wide performance/telemetry/journal state (parallel raw cpu_ms per journal_ring slot)
+let journal_ring_cpu : signals::Ref[FixedArray[Double]] = signals::ref_new(FixedArray::make(0, -1.0))
 
 // invar-process-global: process-wide performance/telemetry/journal state
 let journal_at : FixedArray[Int] = FixedArray::make(2, 0)
