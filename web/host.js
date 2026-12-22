@@ -5842,6 +5842,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // Bound the lookahead to a small batch of plain fills and its end marker.
   // A nested layer or capture could reuse the pyramid before this layer ends.
   const DIRECT_BLUR_CHILDREN = 8;
+  // As far ahead as a layer outside the cut is looked through: a control and its words.
+  const CULLED_LAYER_CHILDREN = 64;
   function simpleBlurLayer(start, n) {
     const last = Math.min(n - 1, start + DIRECT_BLUR_CHILDREN + 1);
     for (let i = start + 1; i <= last; i++) {
@@ -5862,18 +5864,21 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // Only a short, self-contained run of shapes. A nested layer, texture or
   // capture may have work outside its composite, so leave those to drawFrame.
   function plainLayerEnd(start, n, cull = false) {
-    const last = Math.min(n - 1, start + DIRECT_BLUR_CHILDREN + 1);
+    const last = Math.min(n - 1, start + (cull ? CULLED_LAYER_CHILDREN : DIRECT_BLUR_CHILDREN) + 1);
     for (let i = start + 1; i <= last; i++) {
       const b = i * INST, kind = Math.round(f32[b + 5]);
       if (kind === 15) {
         // Only culling skips the composite itself. Reuse still applies all
         // current clips and fades, even when they extend beyond the opening.
+        // The rounded cut (60-63) only takes away from it.
         if (cull) {
-          for (let j = 40; j < INST; j++) if (f32[b + j] !== 0) return -1;
+          for (let j = 40; j < 60; j++) if (f32[b + j] !== 0) return -1;
         }
         return i;
       }
-      if ((kind !== 0 && kind !== 2) || f32[b + 20] !== 0) return -1;
+      // (one not drawn at all may hold words, shapes and gradients too: they draw nowhere but in the layer)
+      const plain = kind === 0 || kind === 2 || (cull && (kind === 1 || kind === 3 || kind === 11 || kind === 16));
+      if (!plain || f32[b + 20] !== 0) return -1;
     }
     return -1;
   }
@@ -11522,6 +11527,13 @@ void main() {
         const bi = start * INST;
         const sigma = Math.abs(f32[bi + 7]);
         const passthrough = (sigma <= 0 && f32[bi + 6] > 0.5);
+        // A group that holds nothing (all of it left out off the window) draws nothing.
+        if (passthrough && start + 1 < n && Math.round(f32[bi + INST + 5]) === 15) {
+          gl.activeTexture(gl.TEXTURE1);
+          gl.bindTexture(gl.TEXTURE_2D, standTex);
+          start += 2;
+          continue;
+        }
         const [px0, py0, px1, py1] = blurLayerBounds(f32, bi, sigma, sc, tw, th);
         const bw = px1 - px0, bh = py1 - py0;
         const pb0 = th - (py0 + bh);
