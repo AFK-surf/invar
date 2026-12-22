@@ -3,6 +3,57 @@
 #include "../../host/native/apple_mesh_valid.h"
 #include "../native/remote.m"
 
+// Compatibility aliases for the C op-stream core (packages/host_remote/native/remote_ops.h).
+#include "../../host/native/gpu3d_exec.h"
+
+static inline const ivo_queued_op *ivo_op_at(size_t i) { return &ivo_g.unacked_ops.items[i]; }
+static inline const ivo_queued_op *ivo_op_last(void) { return &ivo_g.unacked_ops.items[ivo_g.unacked_ops.count - 1]; }
+static inline const ivo_import *ivo_import_pending_at(size_t i) { return &ivo_g.imports_pending.items[i]; }
+static inline uint32_t rd32_le(const uint8_t *p) {
+  return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+static inline uint64_t rd64_le(const uint8_t *p) { return (uint64_t)rd32_le(p) | ((uint64_t)rd32_le(p + 4) << 32); }
+
+#define next_op_seq ivo_g.next_op_seq
+#define acked_op_seq ivo_g.acked_op_seq
+#define sent_op_seq ivo_g.sent_op_seq
+#define unacked_op_bytes ivo_g.unacked_op_bytes
+#define unacked_g3d_upload_bytes ivo_g.unacked_g3d_upload_bytes
+#define g3d_live_buffer_bytes ivo_g.g3d_live_buffer_bytes
+#define g3d_live_rt_bytes ivo_g.g3d_live_rt_bytes
+#define g3d_reset_seq ivo_g.g3d_reset_seq
+#define g3d_runtime_caps ivo_g.g3d_runtime_caps
+#define layer_event_seq ivo_g.layer_event_seq
+#define reset_cooldown_ms ivo_g.reset_cooldown_ms
+#define reset_cooldown_until_ms ivo_g.reset_cooldown_until_ms
+#define reset_delayed_at_ms ivo_g.reset_delayed_at_ms
+#define reset_pending_tail ivo_g.reset_pending_tail
+#define dev_instance ivo_g.dev_instance
+#define dev_content_lost ivo_g.dev_content_lost
+#define dev_fail_total ivo_g.dev_fail_total
+#define in_ops_report ivo_g.in_ops_report
+#define ops_report_overflow ivo_g.ops_report_overflow
+#define import_next_request ivo_g.import_next_request
+#define epoch_ops_sent ivo_g.epoch_ops_sent
+#define stream_gen ivo_g.stream_gen
+#define layer_test_now_ms ivo_g.clock_override_ms
+#define unacked_ops ivo_g.unacked_ops
+#define blocked_layers ivo_g.blocked_layers
+#define imports_pending ivo_g.imports_pending
+#define imports_settling ivo_g.imports_settling
+#define queued_ops_reports ivo_g.queued_ops_reports
+#define g3d_buffers ivo_g.g3d_buffers
+#define g3d_failed_buffers ivo_g.g3d_failed_buffers
+#define g3d_layer_special_target ivo_g.g3d_layer_special_target
+#define MaxUnackedOps IVO_MAX_UNACKED_OPS
+#define MaxQueuedOpBytes IVO_MAX_QUEUED_OP_BYTES
+#define MaxQueuedG3dUploadBytes IVO_MAX_QUEUED_G3D_UPLOAD_BYTES
+#define MaxQueuedOpsReports IVO_MAX_QUEUED_OPS_REPORTS
+#define is_layer_blocked ivo_is_layer_blocked
+#define flush_reset_tail ivo_tick
+#define request_reset ivo_request_reset
+#define IVBlockedLayer ivo_blocked_layer
+
 extern int mb_atlas_upload(int, int, int, int, int, const void *);
 extern void mb_render_atlas_reset(void);
 extern uint64_t mb_text_atlas_gen_calls_for_test(void);
@@ -491,8 +542,8 @@ static void layer_render_atlas_and_reasons(NSView *parent) {
   assert(iv_remote_tick(ivr_now()) == IV_OK);
   iv_remote_retire(&last[1], IV_RELEASED);
   assert(lr_frame_rc == 1 && lr_frame_resets_delta == 0 && lr_frame_gen_calls_delta == 0);
-  assert(unacked_ops.count == 1 && unacked_ops[0]->op.kind == IV_OP_LAYER_RENDER &&
-         unacked_ops[0]->op.u.layer_render.atlas_generation == lr_frame_expected_gen);
+  assert(unacked_ops.count == 1 && ivo_op_at(0)->op.kind == IV_OP_LAYER_RENDER &&
+         ivo_op_at(0)->op.u.layer_render.atlas_generation == lr_frame_expected_gen);
   feed_report(ep, 1, next_op_seq, 0, 0, NULL, NULL, NULL);
 
   // (2) Happy path out-of-frame: stamps last_frame_atlas_gen without calling mb_host_atlas_generation().
@@ -503,7 +554,7 @@ static void layer_render_atlas_and_reasons(NSView *parent) {
   assert(ivr_layer_render(1, 56, 16, 16, 1.0, rect, 1) == 1);
   assert(iv_host_atlas_reset_count_for_test() == r0);
   assert(mb_text_atlas_gen_calls_for_test() == g0);
-  assert(unacked_ops.count == 1 && unacked_ops[0]->op.u.layer_render.atlas_generation == lr_frame_expected_gen);
+  assert(unacked_ops.count == 1 && ivo_op_at(0)->op.u.layer_render.atlas_generation == lr_frame_expected_gen);
   feed_report(ep, 1, next_op_seq, 0, 0, NULL, NULL, NULL);
 
   // (3) In-frame upload refused during build: hook MUST return 0, never call mb_host_atlas_generation() or reset atlas.
@@ -801,9 +852,9 @@ static void layer_render_atlas_and_reasons(NSView *parent) {
       assert(layer_lost_count == 2 && layer_lost_ids[0] == 135 && layer_lost_ids[1] == 136);
       assert(layer_lost_reenter_calls == 2);
       assert(unacked_ops.count == 3);
-      assert(((IVQueuedOp *)unacked_ops[0])->seq == q137);
-      assert(((IVQueuedOp *)unacked_ops[1])->seq == q137 + 1);
-      assert(((IVQueuedOp *)unacked_ops[2])->seq == q137 + 2);
+      assert(ivo_op_at(0)->seq == q137);
+      assert(ivo_op_at(1)->seq == q137 + 1);
+      assert(ivo_op_at(2)->seq == q137 + 2);
       feed_report(ep, 2, next_op_seq, 0, 0, NULL, NULL, NULL);
       for (int lid = 130; lid <= 138; ++lid) ivr_layer_destroy(1, lid);
       feed_report(ep, 2, next_op_seq, 0, 0, NULL, NULL, NULL);
@@ -824,7 +875,7 @@ static void layer_render_atlas_and_reasons(NSView *parent) {
         uint32_t r1[1] = {IV_OP_FAIL_LAYER_BUDGET}, s1[1] = {(uint32_t)w1}, l1[1] = {140};
         feed_report(ep, 2, w1, 0, 1, r1, s1, l1);
         assert(layer_lost_count == 0);
-        IVBlockedLayer *b = blocked_layers[@(140)];
+        IVBlockedLayer *b = ivo_blocked_find(&blocked_layers, 140);
         assert(b != nil && b->until_ms == 0 && !b->owed_reset && b->deferred);
         assert(reset_delayed_at_ms == d0);
         assert(ivr_shader_run(1, 10, 140, 16, 16, NULL, 0, NULL, 0, 0) == 1);  // W3
@@ -866,7 +917,7 @@ static void layer_render_atlas_and_reasons(NSView *parent) {
         double d1 = reset_delayed_at_ms;
         feed_report(ep, 2, w2, 0, 0, NULL, NULL, NULL);
         assert(layer_lost_count == 0 && !is_layer_blocked(142) && reset_delayed_at_ms == d1);
-        IVBlockedLayer *b = blocked_layers[@(142)];
+        IVBlockedLayer *b = ivo_blocked_find(&blocked_layers, 142);
         assert(b != nil && !b->deferred);
         assert(ivr_shader_run(1, 10, 142, 16, 16, NULL, 0, NULL, 0, 0) == 1);
         uint64_t w5 = next_op_seq;
@@ -875,7 +926,7 @@ static void layer_render_atlas_and_reasons(NSView *parent) {
         uint32_t r3[1] = {IV_OP_FAIL_LAYER_BUDGET}, s3[1] = {(uint32_t)w5}, l3[1] = {142};
         feed_report(ep, 2, w5, 0, 1, r3, s3, l3);
         assert(layer_lost_count == 0 && !is_layer_blocked(142) && reset_delayed_at_ms == d2);
-        assert(blocked_layers[@(142)] != nil && ((IVBlockedLayer *)blocked_layers[@(142)])->deferred);
+        assert(ivo_blocked_find(&blocked_layers, 142) != NULL && ivo_blocked_find(&blocked_layers, 142)->deferred);
         feed_report(ep, 2, next_op_seq, 0, 0, NULL, NULL, NULL);
       }
 
@@ -890,7 +941,7 @@ static void layer_render_atlas_and_reasons(NSView *parent) {
         uint32_t r1[1] = {IV_OP_FAIL_LAYER_LIMIT}, s1[1] = {(uint32_t)w1}, l1[1] = {143};
         feed_report(ep, 2, w1, 0, 1, r1, s1, l1);
         assert(layer_lost_count == 0);
-        IVBlockedLayer *b = blocked_layers[@(143)];
+        IVBlockedLayer *b = ivo_blocked_find(&blocked_layers, 143);
         assert(b != nil && b->until_ms == 0 && !b->owed_reset && b->deferred);
         assert(reset_delayed_at_ms == d0);
         assert(ivr_shader_run(1, 10, 143, 16, 16, NULL, 0, NULL, 0, 0) == 1);
@@ -916,7 +967,7 @@ static void layer_render_atlas_and_reasons(NSView *parent) {
         uint32_t r2[1] = {IV_OP_FAIL_LAYER_CONTENT}, s2[1] = {(uint32_t)w2}, l2[1] = {144};
         feed_report(ep, 2, w2, 0, 1, r2, s2, l2);
         assert(layer_lost_count == 0 && !is_layer_blocked(144));
-        IVBlockedLayer *b = blocked_layers[@(144)];
+        IVBlockedLayer *b = ivo_blocked_find(&blocked_layers, 144);
         assert(b == nil || !b->deferred);
         feed_report(ep, 2, next_op_seq, 0, 0, NULL, NULL, NULL);
       }
@@ -930,7 +981,7 @@ static void layer_render_atlas_and_reasons(NSView *parent) {
         uint32_t r1[1] = {IV_OP_FAIL_LAYER_BUDGET}, s1[1] = {(uint32_t)w1}, l1[1] = {145};
         feed_report(ep, 2, w1, 0, 1, r1, s1, l1);
         ivr_layer_destroy(1, 145);
-        assert(blocked_layers[@(145)] == nil);
+        assert(ivo_blocked_find(&blocked_layers, 145) == NULL);
         assert(ivr_shader_run(1, 10, 145, 16, 16, NULL, 0, NULL, 0, 0) == 1);
         uint64_t w1p = next_op_seq;
         assert(ivr_shader_run(1, 10, 145, 16, 16, NULL, 0, NULL, 0, 0) == 1);
@@ -949,7 +1000,7 @@ static void layer_render_atlas_and_reasons(NSView *parent) {
         ivr_layer_destroy(1, 146);
         uint32_t r1[1] = {IV_OP_FAIL_LAYER_BUDGET}, s1[1] = {(uint32_t)w1}, l1[1] = {146};
         feed_report(ep, 2, w1, 0, 1, r1, s1, l1);
-        assert(layer_lost_count == 0 && blocked_layers[@(146)] == nil);
+        assert(layer_lost_count == 0 && ivo_blocked_find(&blocked_layers, 146) == NULL);
         feed_report(ep, 2, next_op_seq, 0, 0, NULL, NULL, NULL);
       }
 
@@ -968,7 +1019,7 @@ static void layer_render_atlas_and_reasons(NSView *parent) {
         uint32_t r2[1] = {IV_OP_FAIL_LAYER_BUDGET}, s2[1] = {(uint32_t)w2}, l2[1] = {147};
         feed_report(ep, 2, w2, 0, 1, r2, s2, l2);
         assert(layer_lost_count == 1 && layer_lost_ids[0] == 147 && is_layer_blocked(147));
-        IVBlockedLayer *b = blocked_layers[@(147)];
+        IVBlockedLayer *b = ivo_blocked_find(&blocked_layers, 147);
         assert(b != nil);
         double h_cd = b->cooldown_ms, h_until = b->until_ms, h_settle = b->settle_at_ms;
         uint32_t r3[1] = {IV_OP_FAIL_LAYER_BUDGET}, s3[1] = {(uint32_t)w3}, l3[1] = {147};
@@ -1013,7 +1064,7 @@ static void layer_render_atlas_and_reasons(NSView *parent) {
         int resets_j0 = outside_resets;
         feed_report_ex(ep, 2, w3, 0, IV_REPORT_FLAG_OVERFLOW, test_fail_total, 0, NULL, NULL, NULL, NULL);
         assert(outside_resets == resets_j0 + 1);
-        IVBlockedLayer *b = blocked_layers[@(149)];
+        IVBlockedLayer *b = ivo_blocked_find(&blocked_layers, 149);
         assert(b != nil && b->deferred);
         feed_report(ep, 2, next_op_seq, 0, 0, NULL, NULL, NULL);
       }
@@ -1035,14 +1086,16 @@ static void layer_render_atlas_and_reasons(NSView *parent) {
         uint32_t r2[1] = {IV_OP_FAIL_LAYER_BUDGET}, s2[1] = {(uint32_t)w2}, l2[1] = {150};
         feed_report(ep, 2, w2, 0, 1, r2, s2, l2);
         assert(layer_lost_count == 1 && layer_lost_ids[0] == 150 && is_layer_blocked(150));
-        IVBlockedLayer *b = blocked_layers[@(150)];
-        assert(b != nil && b->deferred);
+        IVBlockedLayer *b = ivo_blocked_find(&blocked_layers, 150);
+        assert(b != NULL && b->deferred);
         uint32_t r3[1] = {IV_OP_FAIL_LAYER_BUDGET}, s3[1] = {(uint32_t)w3}, l3[1] = {150};
         feed_report(ep, 2, w3, 0, 1, r3, s3, l3);
         assert(layer_lost_count == 2 && layer_lost_ids[1] == 150);
+        b = ivo_blocked_find(&blocked_layers, 150);
         layer_test_now_ms = b->settle_at_ms + 1.0;
         int resets_k0 = outside_resets;
         feed_report(ep, 2, next_op_seq, 0, 0, NULL, NULL, NULL);
+        b = ivo_blocked_find(&blocked_layers, 150);
         assert(outside_resets == resets_k0 + 1 && !is_layer_blocked(150) && b->deferred);
         assert(ivr_shader_run(1, 10, 150, 16, 16, NULL, 0, NULL, 0, 0) == 1);
         uint64_t w4 = next_op_seq;
@@ -1090,7 +1143,7 @@ static void layer_render_atlas_and_reasons(NSView *parent) {
       assert(ivr_layer_render(1, 88, 16, 16, 1.0, rect, 1) == 1);
       ss7[0] = (uint32_t)next_op_seq;
       feed_report(ep, 2, next_op_seq, 0, 1, rr7, ss7, ll7);
-      assert(blocked_layers[@(88)]->until_ms == T + 550.0);
+      assert(ivo_blocked_find(&blocked_layers, 88)->until_ms == T + 550.0);
       ivr_layer_destroy(1, 88);
       feed_report(ep, 2, next_op_seq, 0, 0, NULL, NULL, NULL);
     }
@@ -1188,7 +1241,7 @@ static void layer_render_atlas_and_reasons(NSView *parent) {
       assert(ivr_layer_render(1, 93, 16, 16, 1.0, rect, 1) == 1);
       uint32_t c1r[1] = {IV_OP_FAIL_LAYER_BUDGET}, c1s[1] = {(uint32_t)next_op_seq}, c1l[1] = {93};
       feed_report(ep, 2, next_op_seq, 0, 1, c1r, c1s, c1l);
-      assert(is_layer_blocked(93) && blocked_layers[@(93)]->owed_reset);
+      assert(is_layer_blocked(93) && ivo_blocked_find(&blocked_layers, 93)->owed_reset);
       layer_test_now_ms = 12021.0;
       ivr_layer_destroy(1, 92);  // unrelated DROP queued after 93's block began
       oneshot_calls = 0;
@@ -1347,8 +1400,8 @@ static void mesh_draw_guest_tests(NSView *parent) {
   assert(ivr_mesh_draw_batch(1, 210, 16, 16, 1, verts, 4, indices, 6, cmd, 1) == 1);
   ivr_layer_destroy(1, 210);
   assert(unacked_ops.count == 4);
-  assert(unacked_ops[0]->op.kind == IV_OP_MESH_DRAW && unacked_ops[1]->op.kind == IV_OP_LAYER_DROP &&
-         unacked_ops[2]->op.kind == IV_OP_MESH_DRAW && unacked_ops[3]->op.kind == IV_OP_LAYER_DROP);
+  assert(ivo_op_at(0)->op.kind == IV_OP_MESH_DRAW && ivo_op_at(1)->op.kind == IV_OP_LAYER_DROP &&
+         ivo_op_at(2)->op.kind == IV_OP_MESH_DRAW && ivo_op_at(3)->op.kind == IV_OP_LAYER_DROP);
   // Ack those 4 ops so window is clean.
   feed_report(ep, 3, next_op_seq, 0, 0, NULL, NULL, NULL);
   assert(unacked_ops.count == 0);
@@ -1484,8 +1537,8 @@ static void mesh_draw_guest_tests(NSView *parent) {
     current = nil;
     assert(result == IV_OK);
     assert(received[1].instance_count == IV_MAX_INSTANCES && received[1].op_count == 1);
-    assert(unacked_ops[0]->seq == hol_seq && unacked_ops[0]->op.kind == IV_OP_LAYER_DROP &&
-           unacked_ops[0]->op.u.layer_drop.layer == 250);
+    assert(ivo_op_at(0)->seq == hol_seq && ivo_op_at(0)->op.kind == IV_OP_LAYER_DROP &&
+           ivo_op_at(0)->op.u.layer_drop.layer == 250);
     assert(is_layer_blocked(250) && outside_resets == r0_cnt && reset_delayed_at_ms == 9060.0);
     // HOL block is transient (NOT persistent): an unrelated LAYER_DROP ack must NOT unblock 250.
     assert(ivr_mesh_draw_batch(1, 259, 16, 16, 1, verts, 4, indices, 6, cmd, 1) == 1);
@@ -1561,7 +1614,7 @@ static void mesh_draw_guest_tests(NSView *parent) {
       ivr_present(*huge_scene, IV_MAX_UPDATES, 0, 0, 0);
       current = nil;
       assert(result == IV_OK);
-      assert(unacked_ops.count == 1 && unacked_ops[0]->op.kind == IV_OP_LAYER_RENDER);
+      assert(unacked_ops.count == 1 && ivo_op_at(0)->op.kind == IV_OP_LAYER_RENDER);
       assert(!is_layer_blocked(257) && outside_resets == r_p1 && reset_delayed_at_ms == 0);
       iv_remote_retire(&last[1], IV_RELEASED);
       assert(iv_remote_resize(1, 100, 100, 1) == IV_OK);
@@ -1583,7 +1636,7 @@ static void mesh_draw_guest_tests(NSView *parent) {
     current = nil;
     assert(result == IV_OK);
     assert(received[1].op_count == 0);
-    assert(unacked_ops.count == 1 && unacked_ops[0]->op.kind == IV_OP_MESH_DRAW);
+    assert(unacked_ops.count == 1 && ivo_op_at(0)->op.kind == IV_OP_MESH_DRAW);
     iv_remote_retire(&last[1], IV_RELEASED);
     ivr_layer_destroy(1, 252);
     feed_report(ep, 3, next_op_seq, 0, 0, NULL, NULL, NULL);
@@ -1617,7 +1670,7 @@ static void mesh_draw_guest_tests(NSView *parent) {
     assert(ivr_mesh_draw_batch(1, 256, 16, 16, 1, verts, 4, indices, 6, cmd, 1) == 1);
     uint64_t nc_s1 = next_op_seq;
     assert(ivr_mesh_draw_batch(1, 256, 16, 16, 0, verts, 4, indices, 6, cmd, 1) == 1);
-    assert((unacked_ops.lastObject->op.u.mesh_draw.flags & IV_MESH_FLAG_CLEAR) == 0);
+    assert((ivo_op_last()->op.u.mesh_draw.flags & IV_MESH_FLAG_CLEAR) == 0);
     uint64_t nc_s2 = next_op_seq;
     int r_nc = outside_resets;
     uint32_t rnc[1] = {IV_OP_FAIL_LAYER_PENDING}, snc[1] = {(uint32_t)nc_s1}, lnc[1] = {256};
@@ -1892,25 +1945,28 @@ static void gpu3d_guest_tests(NSView *parent) {
   for (int i = 0; i < 32; ++i) src_b[i] = (uint8_t)(0x40 + i);
   assert(ivr_gpu3d_buffer_create(1, 1, 0, src_b, 32) == 1);
   memset(src_b, 0xff, sizeof(src_b));
-  assert(unacked_ops.count == 1 && unacked_ops[0]->op.kind == IV_OP_G3D_BUFFER);
-  assert(unacked_ops[0]->op.u.g3d_buffer.data[0] == 0x40 && unacked_ops[0]->op.u.g3d_buffer.data[31] == 0x5f);
-  // Direct queue_op pointer fixup check: stack pointer must be repointed to owned NSData.
+  assert(unacked_ops.count == 1 && ivo_op_at(0)->op.kind == IV_OP_G3D_BUFFER);
+  assert(ivo_op_at(0)->op.u.g3d_buffer.data[0] == 0x40 && ivo_op_at(0)->op.u.g3d_buffer.data[31] == 0x5f);
+  // Direct queue_op pointer fixup check: stack pointer must be repointed to owned blob.
   {
     uint8_t stack_buf[8] = {1, 2, 3, 4, 5, 6, 7, 8};
-    NSData *owned = [NSData dataWithBytes:stack_buf length:sizeof(stack_buf)];
+    ivo_blob *owned = ivo_blob_new(stack_buf, sizeof(stack_buf));
     iv_op qop = {0};
     qop.kind = IV_OP_G3D_BUFFER;
     qop.u.g3d_buffer.id = 999;
     qop.u.g3d_buffer.total_length = 8;
     qop.u.g3d_buffer.length = 8;
     qop.u.g3d_buffer.data = stack_buf;
-    assert(queue_op(&qop, owned));
+    assert(ivo_queue_op(&qop, owned));
     memset(stack_buf, 0xee, sizeof(stack_buf));
-    assert(unacked_ops.lastObject->op.u.g3d_buffer.data == owned.bytes);
-    assert(unacked_ops.lastObject->op.u.g3d_buffer.data[0] == 1);
-    unacked_op_bytes -= unacked_ops.lastObject->wire_bytes;
-    unacked_g3d_upload_bytes -= unacked_ops.lastObject->wire_bytes;
-    [unacked_ops removeLastObject];
+    assert(ivo_op_last()->op.u.g3d_buffer.data == owned->data);
+    assert(ivo_op_last()->op.u.g3d_buffer.data[0] == 1);
+    ivo_queued_op *last_op = &unacked_ops.items[unacked_ops.count - 1];
+    unacked_op_bytes -= last_op->wire_bytes;
+    unacked_g3d_upload_bytes -= last_op->wire_bytes;
+    ivo_blob_release(last_op->source);
+    unacked_ops.count -= 1;
+    ivo_blob_release(owned);
     next_op_seq -= 1;
   }
 
@@ -1918,8 +1974,8 @@ static void gpu3d_guest_tests(NSView *parent) {
   uint8_t patch_b[4] = {0xaa, 0xbb, 0xcc, 0xdd};
   assert(ivr_gpu3d_buffer_update(1, 1, 4, patch_b, 4) == 1);
   assert(unacked_ops.count == 2);
-  assert(unacked_ops[1]->op.u.g3d_buffer.offset == 0 && unacked_ops[1]->op.u.g3d_buffer.length == 32);
-  assert(unacked_ops[1]->op.u.g3d_buffer.data[0] == 0x40 && unacked_ops[1]->op.u.g3d_buffer.data[4] == 0xaa);
+  assert(ivo_op_at(1)->op.u.g3d_buffer.offset == 0 && ivo_op_at(1)->op.u.g3d_buffer.length == 32);
+  assert(ivo_op_at(1)->op.u.g3d_buffer.data[0] == 0x40 && ivo_op_at(1)->op.u.g3d_buffer.data[4] == 0xaa);
   // Ack those 2 ops.
   feed_report(ep, 10, next_op_seq, 0, 0, NULL, NULL, NULL);
   assert(unacked_ops.count == 0 && unacked_g3d_upload_bytes == 0);
@@ -1942,20 +1998,20 @@ static void gpu3d_guest_tests(NSView *parent) {
   NSUInteger before_fail_cnt = unacked_ops.count;
   assert(ivr_gpu3d_buffer_create(1, 5, 0, buf6m, 6 * 1024 * 1024) == 0);
   assert(unacked_ops.count == before_fail_cnt);  // zero partial chunks enqueued!
-  assert(g3d_buffers[@(5)] == nil);
+  assert(ivo_g3d_buffer_find(&g3d_buffers, 5) == NULL);
   // 2D shader create + run still succeeds in the reserved 4 MiB headroom!
   const char *msl = "float4 invar_frag(float2 uv) { return float4(1,0,0,1); }";
   assert(ivr_shader_create(1, 50, msl, (int)strlen(msl)) == 1);
   assert(ivr_shader_run(1, 50, 300, 16, 16, NULL, 0, NULL, 0, 0) == 1);
   // Drop & reset bypass window caps even when total window reaches MaxUnackedOps!
   ivr_gpu3d_buffer_destroy(1, 4);
-  assert(unacked_ops.lastObject->op.kind == IV_OP_G3D_BUFFER_DROP);
+  assert(ivo_op_last()->op.kind == IV_OP_G3D_BUFFER_DROP);
   while (unacked_ops.count < MaxUnackedOps) {
     assert(ivr_shader_run(1, 50, 300, 16, 16, NULL, 0, NULL, 0, 0) == 1);
   }
   assert(unacked_ops.count == MaxUnackedOps);
   ivr_gpu3d_reset(1);
-  assert(unacked_ops.lastObject->op.kind == IV_OP_G3D_RESET);
+  assert(ivo_op_last()->op.kind == IV_OP_G3D_RESET);
   feed_report(ep, 10, next_op_seq, 0, 0, NULL, NULL, NULL);
   free(big2m); free(buf6m); free(buf3m);
 
@@ -1978,7 +2034,7 @@ static void gpu3d_guest_tests(NSView *parent) {
   assert(ivr_gpu3d_pass_run(1, 310, 16, 16, 0, pass_cc, (int)len_cc) == 1);
   NSUInteger before_ld2 = unacked_ops.count;
   ivr_layer_destroy(1, 310);
-  assert(unacked_ops.count == before_ld2 + 1 && unacked_ops.lastObject->op.kind == IV_OP_LAYER_DROP);
+  assert(unacked_ops.count == before_ld2 + 1 && ivo_op_last()->op.kind == IV_OP_LAYER_DROP);
   feed_report(ep, 10, next_op_seq, 0, 0, NULL, NULL, NULL);
 
   // 7) Compile quota in ivr_present: 3 pipelines (2 units each) -> first packet carries at most 2 pipelines (4 units)!
@@ -2027,7 +2083,7 @@ static void gpu3d_guest_tests(NSView *parent) {
   test_fail_total += 1;
   feed_report_ex(ep, 10, seq16b, 0, 0, test_fail_total, 1, cv_r, cv_s, cv_k, cv_id);
   assert(outside_resets == r_before);  // covered -> no reset!
-  assert(![g3d_failed_buffers containsObject:@(16)]);  // covered failure must not be left in failed_buffers
+  assert(!ivo_u32_set_has(&g3d_failed_buffers, 16));  // covered failure must not be left in failed_buffers
 
   //    (d) Failure queued BEFORE an emitted reset (watermark g3d_reset_seq), reported AFTER -> ignored (0 resets, not marked failed)!
   layer_test_now_ms = 4000.0;
@@ -2041,7 +2097,7 @@ static void gpu3d_guest_tests(NSView *parent) {
   uint32_t wm_r[1] = {IV_OP_FAIL_G3D_OBJECT_INTERNAL}, wm_s[1] = {(uint32_t)seq17}, wm_k[1] = {IV_G3D_OBJ_BUFFER}, wm_id[1] = {17};
   test_fail_total += 1;
   feed_report_ex(ep, 10, seq17, 0, 0, test_fail_total, 1, wm_r, wm_s, wm_k, wm_id);
-  assert(outside_resets == r_before && ![g3d_failed_buffers containsObject:@(17)]);
+  assert(outside_resets == r_before && !ivo_u32_set_has(&g3d_failed_buffers, 17));
   ivr_gpu3d_reset(1);
   feed_report_ex(ep, 10, next_op_seq, 0, 0, test_fail_total, 0, NULL, NULL, NULL, NULL);
 
@@ -2118,7 +2174,7 @@ static void gpu3d_guest_tests(NSView *parent) {
     uint32_t g2r[1] = {IV_OP_FAIL_G3D_OBJECT_INTERNAL}, g2s[1] = {(uint32_t)s21}, g2k[1] = {IV_G3D_OBJ_BUFFER}, g2id[1] = {21};
     test_fail_total += 1;
     feed_report_ex(ep, 10, next_op_seq, 0, 0, test_fail_total, 1, g2r, g2s, g2k, g2id);
-    assert(outside_resets == rr && ![g3d_failed_buffers containsObject:@(21)]);
+    assert(outside_resets == rr && !ivo_u32_set_has(&g3d_failed_buffers, 21));
   }
 
   //    (e5) [g3] ivr_gpu3d_reset() advances g3d_reset_seq watermark itself (without request_reset).
@@ -2527,9 +2583,9 @@ static void layer_import_guest_tests(NSView *parent) {
   assert(ivr_layer_import(1, 1, 801, 8192, 8192, 0) == 0);                 // 256 MiB > 128 MiB budget
 
   // 3D special target rejected
-  [g3d_layer_special_target addObject:@(802)];
+  ivo_u32_set_add(&g3d_layer_special_target, 802);
   assert(ivr_layer_import(1, 1, 802, 16, 16, 0) == 0);
-  [g3d_layer_special_target removeObject:@(802)];
+  ivo_u32_set_remove(&g3d_layer_special_target, 802);
 
   // 3) Enqueue -> packet contains op & iv_wire_import_frames finds it; ack -> (28, req, 1)
   outside_log_count = 0;
@@ -2629,7 +2685,7 @@ static void layer_import_guest_tests(NSView *parent) {
   uint64_t s806 = next_op_seq;
   uint32_t r806[1] = {IV_OP_FAIL_LAYER_BUDGET}, sq806[1] = {(uint32_t)s806}, l806[1] = {806};
   feed_report(ep, 50, s806, 0, 1, r806, sq806, l806);
-  assert(is_layer_blocked(806) && blocked_layers[@(806)]->owed_reset);
+  assert(is_layer_blocked(806) && ivo_blocked_find(&blocked_layers, 806)->owed_reset);
   // Arm a global tail reset
   layer_test_now_ms = 25010.0;
   feed_report_ex(ep, 50, next_op_seq, dev_content_lost, IV_REPORT_FLAG_OVERFLOW, test_fail_total, 0, NULL, NULL, NULL, NULL);
@@ -2638,12 +2694,12 @@ static void layer_import_guest_tests(NSView *parent) {
   assert(reset_pending_tail);
   // Enqueue import on 806 itself after its cooldown expires (until_ms < now < settle_at_ms):
   // layer_refuses_write(806) now allows writes, but importing into 806 must NOT clear its owed_reset.
-  layer_test_now_ms = blocked_layers[@(806)]->until_ms + 1.0;
-  assert(layer_test_now_ms < blocked_layers[@(806)]->settle_at_ms);
+  layer_test_now_ms = ivo_blocked_find(&blocked_layers, 806)->until_ms + 1.0;
+  assert(layer_test_now_ms < ivo_blocked_find(&blocked_layers, 806)->settle_at_ms);
   int req_owed_806 = ivr_layer_import(1, 56, 806, 16, 16, 0);
-  assert(req_owed_806 > reqB && blocked_layers[@(806)]->owed_reset);
+  assert(req_owed_806 > reqB && ivo_blocked_find(&blocked_layers, 806)->owed_reset);
   int req_tail = ivr_layer_import(1, 49, 807, 16, 16, 0);
-  assert(req_tail > req_owed_806 && blocked_layers[@(806)]->owed_reset);
+  assert(req_tail > req_owed_806 && ivo_blocked_find(&blocked_layers, 806)->owed_reset);
   // Advance past tail deadline: same report flushes entry tail reset (22) AND acks req_tail -> (28, req_tail, 1)
   outside_log_count = 0;
   layer_test_now_ms = 25400.0;
@@ -2668,7 +2724,8 @@ static void layer_import_guest_tests(NSView *parent) {
   assert(s_drop2 > s_drop1 + 1);  // second DROP was queued after IMPORT, not deduped against first DROP
   // Verify the second DROP is actually in unacked_ops after the IMPORT
   int found_drop2 = 0;
-  for (IVQueuedOp *q in unacked_ops) {
+  for (size_t qi = 0; qi < unacked_ops.count; ++qi) {
+    const ivo_queued_op *q = ivo_op_at(qi);
     if (q->seq == s_drop2 && q->op.kind == IV_OP_LAYER_DROP && q->op.u.layer_drop.layer == 807) found_drop2 = 1;
   }
   assert(found_drop2 == 1);
@@ -2711,7 +2768,7 @@ static void layer_import_guest_tests(NSView *parent) {
   assert(iv_remote_restart(ep) == IV_OK);
   test_fail_total = 0;
   assert(import_reenter_new_req > req_rst);
-  assert(imports_pending.count == 1 && imports_pending[0]->request == import_reenter_new_req);
+  assert(imports_pending.count == 1 && ivo_import_pending_at(0)->request == import_reenter_new_req);
   int idx_imp0 = -1, idx_rst22 = -1;
   for (int i = 0; i < outside_log_count; ++i) {
     if (outside_log[i].kind == 28 && outside_log[i].b == req_rst && outside_log[i].c == 0) idx_imp0 = i;
@@ -2734,7 +2791,7 @@ static void layer_import_guest_tests(NSView *parent) {
   import_reenter_new_req = 0;
   feed_report(ep, 52, 0, 0, 0, NULL, NULL, NULL);  // instance_id 51 -> 52 triggers handle_device_restart
   assert(import_reenter_new_req > req_inst);
-  assert(imports_pending.count == 1 && imports_pending[0]->request == import_reenter_new_req);
+  assert(imports_pending.count == 1 && ivo_import_pending_at(0)->request == import_reenter_new_req);
   idx_imp0 = -1;
   idx_rst22 = -1;
   for (int i = 0; i < outside_log_count; ++i) {
@@ -2803,7 +2860,7 @@ static void layer_import_guest_tests(NSView *parent) {
   }
   assert(saw_cfg_active == 1 && saw_cfg_muted == 0);
   assert(import_reenter_new_req > req_cfg_muted);
-  assert(imports_pending.count == 1 && imports_pending[0]->request == import_reenter_new_req);
+  assert(imports_pending.count == 1 && ivo_import_pending_at(0)->request == import_reenter_new_req);
 
   // Reconfigure again WITHOUT IV_CAP_IMPORT: previous re-entrant request settles with 0, and a re-entrant
   // import inside that callback is rejected under the new capabilities.
@@ -3014,7 +3071,7 @@ static void layer_import_guest_tests(NSView *parent) {
   int req_gB = import_entry_reset_new_req;
   assert(req_gB > req_gA);
   assert(acked_op_seq == 0 && dev_instance == 0);
-  assert(imports_pending.count == 1 && imports_pending[0]->request == req_gB);
+  assert(imports_pending.count == 1 && ivo_import_pending_at(0)->request == req_gB);
   for (int i = 0; i < outside_log_count; ++i) {
     assert(!(outside_log[i].kind == 28 && outside_log[i].b == req_gB));
   }
@@ -3100,7 +3157,7 @@ static void layer_import_guest_tests(NSView *parent) {
   int req_iB = import_entry_reset_new_req;
   assert(req_iB > req_nc);
   assert(acked_op_seq == 0 && dev_instance == 0);
-  assert(imports_pending.count == 1 && imports_pending[0]->request == req_iB);
+  assert(imports_pending.count == 1 && ivo_import_pending_at(0)->request == req_iB);
   for (int i = 0; i < outside_log_count; ++i) {
     assert(outside_log[i].kind != 27);
     assert(!(outside_log[i].kind == 28 && outside_log[i].b == req_iB));
@@ -3350,7 +3407,7 @@ static void ops_report_reentrancy_tests(NSView *parent) {
   feed_data(idle);
   outside_hook = NULL;
   assert(reenter_fired && outside_log_count == 1 && outside_resets == resets_before);
-  assert(imports_pending.count == 1 && imports_pending[0]->request == req_q2 && count_import_events(req_q2) == 0);
+  assert(imports_pending.count == 1 && ivo_import_pending_at(0)->request == req_q2 && count_import_events(req_q2) == 0);
   assert(!in_ops_report && queued_ops_reports.count == 0 && !ops_report_overflow);
 
   // 4b) 63 idle reports, a 64th acknowledging q2 and a 65th acknowledging q3: the 65th is dropped. The 64 drain
@@ -3377,7 +3434,7 @@ static void ops_report_reentrancy_tests(NSView *parent) {
   assert(iq2 >= 0 && iq3 > iq2 && count_import_events(req_q2) == 1 && count_import_events(req_q3) == 1);
   assert(outside_resets >= resets_before + 2 || reset_pending_tail);
   // q3 keeps its place, muted, until its op is acknowledged.
-  assert(imports_pending.count == 1 && imports_pending[0]->request == req_q3 && imports_pending[0]->muted);
+  assert(imports_pending.count == 1 && ivo_import_pending_at(0)->request == req_q3 && ivo_import_pending_at(0)->muted);
   assert(imports_settling.count == 0 && acked_op_seq == seq_q2);
   assert(!in_ops_report && queued_ops_reports.count == 0 && !ops_report_overflow);
   outside_log_count = 0;

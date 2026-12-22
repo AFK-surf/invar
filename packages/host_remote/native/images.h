@@ -153,7 +153,7 @@ static NSSet<NSNumber *> *pin_images_with_ops(IVSurface *s, const float *data, i
   NSNumber *seq = @(++s->image_frame_seq);
   NSMutableSet<NSNumber *> *missing = nil;
   NSMutableSet<NSNumber *> *op_missing = nil;
-  float max_img = (float)(shader_enabled() ? IV_LAYER_TEX_BASE : 0xffffffU);
+  float max_img = (float)(ivo_shader_enabled() ? IV_LAYER_TEX_BASE : 0xffffffU);
   scan_instance_images(s, data, count, seq, max_img, collect, NO, nil, &missing);
   for (uint32_t i = 0; i < op_count; ++i) {
     if (ops[i].kind != IV_OP_LAYER_RENDER || !ops[i].u.layer_render.instance_count) continue;

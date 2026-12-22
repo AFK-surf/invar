@@ -351,8 +351,8 @@ int main(int argc, char **argv) {
       upload_wire_bytes += g_last_pkt_len;
       ++upload_packets;
       first_hdr = send_packet_and_recv(p2c[1], c2p[0]);
-    } while (unacked_ops.count > 0 && upload_packets < 32);
-    assert(unacked_ops.count == 0);
+    } while (ivo_g.unacked_ops.count > 0 && upload_packets < 32);
+    assert(ivo_g.unacked_ops.count == 0);
     double upload_total_ms = now_ms() - upload_t0;
     assert((first_hdr.center_bgra >> 24) == 255);
 

@@ -69,7 +69,6 @@ COMMON_ALL = (
     "packages/host/native/**",
 )
 SHADERS_ONLY_NATIVE = (
-    "packages/host/native/gpu3d_exec.h",
     "packages/host/native/win_d3d_core.h",
     "packages/host/native/win_d3d_passes.h",
     "packages/host/native/win_render.cpp",
@@ -198,6 +197,8 @@ REMOTE_COMMON = (
     "packages/host_remote/native/iv_remote.h",
     "packages/host_remote/native/remote_common.*",
     "packages/host_remote/tests/remote_common_test.c",
+    "packages/host_remote/native/remote_ops.*",
+    "packages/host_remote/tests/remote_ops_test.c",
     "packages/host_remote/native/remote_win.cpp",
     "packages/host_remote/tests/remote_win_test.cpp",
 )
@@ -545,6 +546,7 @@ CASES = {
         "packages/host/native/win_text.cpp", "packages/host/native/win_orient.h",
         "packages/host/native/first_window.h",
         "packages/host/native/embed_flags.h",
+        "packages/host/native/gpu3d_exec.h",
         "packages/host/compat/moonbit.h", "packages/host/compat/pion_mb_compat.c",
         "packages/host/tests/win_import_fixture.h", "packages/host/tests/win_import_fixture.cpp",
     ),
@@ -553,7 +555,6 @@ CASES = {
         "Packages/Host/Native/WIN_SHADERS_BAKED.H",
     ),
     ("shaders", "embed"): (
-        "packages/host/native/gpu3d_exec.h",
         "packages/host/native/win_render.cpp",
         "pion.lock",
     ),
@@ -601,6 +602,9 @@ CASES = {
         "packages/film/native/film_bridge.c", "packages/film/native/film_bridge.h",
         "packages/film/tests/win_film_bridge_test.c",
         "packages/host_remote/tests/remote_common_test.c",
+        "packages/host_remote/native/remote_ops.c",
+        "packages/host_remote/native/remote_ops.h",
+        "packages/host_remote/tests/remote_ops_test.c",
         "packages/host/tests/iv_win_text_remote_test.cpp",
         "packages/host_remote/tests/remote_win_test.cpp",
     ),
@@ -709,6 +713,8 @@ def self_test():
             "packages/host/tests/embed_flags_test.c",
             "packages/host/tests/wake_slots_test.c",
             "packages/host_remote/tests/remote_common_test.c",
+            "packages/host_remote/native/remote_ops.c",
+            "packages/host_remote/tests/remote_ops_test.c",
             "packages/host/tests/iv_win_text_remote_test.cpp",
             "packages/host_remote/native/remote_win.cpp",
             "packages/host_remote/tests/remote_win_test.cpp",

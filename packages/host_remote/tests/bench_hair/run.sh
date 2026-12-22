@@ -28,6 +28,7 @@ cc -fobjc-arc -O2 -Wall -Werror -Wno-unused-function -fno-autolink -Wl,-dead_str
   "$DIR/guest_bench.m" "$ROOT/packages/host/remote/iv_host.c" "$ROOT/packages/host/remote/iv_mac.m" \
   "$ROOT/packages/host/wire/iv_wire.c" "$ROOT/packages/host/native/apple_text.m" \
   "$ROOT/packages/host_remote/native/remote_common.c" \
+  "$ROOT/packages/host_remote/native/remote_ops.c" \
   -framework AppKit -framework Foundation -framework CoreGraphics -framework CoreText -framework ImageIO -framework QuartzCore -framework CoreFoundation \
   -o "$out/guest_bench"
 
