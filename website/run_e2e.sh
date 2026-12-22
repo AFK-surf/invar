@@ -52,7 +52,7 @@ step "fmt"
 #                  and `slider_hand` (lg::Slider touch/mouse E2E in Studio, in parallel with `app_build`)
 #     on `app_build`: `menu_probe` (a small app of `ui`'s wasm32 CAS entries), then `menu_host` (the right click's menu)
 #     on `app_build,site_bundler,lg_web`: `bundle_page` (dist bundle + check_page.mjs)
-#     on `bundle_page`: desktop, lifecycle and phone checks (a and b on smaller pools)
+#     on `bundle_page`: balanced hero, players and opening checks (a and b on smaller pools)
 # - Off-critical-path unit tests & static audits (nice -n 5, two at a time on a four-core runner):
 #     `test_site`, `test_app`, `test_phone`, `audit_web` (single consolidated reactive audit for website/app + website/phone_demo)
 # (pionc's CAS takes writers at once: CI's jobs share one already; the whole repository's audit runs in linux-x86_64.)
@@ -64,9 +64,9 @@ if [ "$(uname -s)" = Linux ] && command -v nproc >/dev/null; then
 fi
 if [ "$browser_slots" -eq 3 ]; then
   set -- \
-    browser/desktop@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" desktop :: \
-    browser/lifecycle@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" lifecycle :: \
-    browser/phone@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" phone
+    browser/hero@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" hero :: \
+    browser/players@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" players :: \
+    browser/opening@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" opening
 else
   set -- \
     browser/site_a@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" a :: \
