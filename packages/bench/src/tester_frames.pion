@@ -90,3 +90,28 @@ pub fn bench_tester_frames_checked(warmup~ : Int = 1, iters~ : Int = 8) -> Bench
   }
   summarize_samples("tester_frames_checked", samples, checksum, hw.with_counters([counter_int("frames", 96), counter_int("drawn_nodes", drawn_n)]))
 }
+
+/// Sixty frames of a six-digit counter. Count layout separately from the final drawing.
+fn bench_fixed_words_60() -> BenchResult {
+  let label = signals::signal("100000")
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.box(fn(v : view::View) { v.size(96.0, 28.0).words(label, one_line=true) })
+  }, w=160.0, h=80.0)
+  t.check_looks(false)
+  t.frame()
+  let hw = hw_sampler()
+  let samples : Array[Double] = []
+  let mut laid = 0
+  for i in 1..<61 {
+    hw.begin()
+    let start = now_ms()
+    label.set((100000 + i).to_string())
+    t.frame(ms=1000.0 / 240.0)
+    samples.push(now_ms() - start)
+    hw.end()
+    laid += t.frame_perf().tree_laid
+  }
+  let checksum = t.frame_hash()
+  t.dispose()
+  summarize_samples("fixed_words_60", samples, checksum, hw.with_counters([counter_int("laid", laid)]))
+}

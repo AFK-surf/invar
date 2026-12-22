@@ -1244,10 +1244,7 @@ fn rich_geom_eq(a : Rich, b : Rich) -> Bool {
     }
     a_lead = a.run_link_lead(i, a_lead)
     b_lead = b.run_link_lead(i, b_lead)
-    if !physical_equal(x, y) && (x.text != y.text || x.weight != y.weight ||
-      x.italic != y.italic || x.code != y.code || x.mono != y.mono || x.serif != y.serif ||
-      x.scale != y.scale || x.leads() != y.leads() || x.face != y.face || x.ground != y.ground ||
-      x.drawing != y.drawing || x.drawing_strokes != y.drawing_strokes || x.tabular != y.tabular || x.diagonal_fractions != y.diagonal_fractions) {
+    if !x.lays_alike(y) {
       return false
     }
   }
