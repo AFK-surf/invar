@@ -1379,7 +1379,7 @@ function buildHarnessHtml() {
         for (let k = 0; k < 80; k++) {
           H.renderDirty(0, 0, -1, -1);
           const st = H.present(buf, n, 0, 0, 0);
-          if (st === 'presented') return true;
+          if (st === 'presented' && !H.isShaderWaiting()) return true;
           await new Promise((r) => setTimeout(r, 15));
         }
         return false;
@@ -1634,7 +1634,7 @@ function buildHarnessHtml() {
           for (let k = 0; k < 80; k++) {
             H.renderDirty(0, 0, -1, -1);
             const st = H.present(buf, n, 0, 0, 0);
-            if (st === 'presented') return true;
+            if (st === 'presented' && !H.isShaderWaiting()) return true;
             await new Promise((r) => setTimeout(r, 15));
           }
           return false;
@@ -2431,6 +2431,71 @@ function buildHarnessHtml() {
           rclipRebuilt, rotRebuilt, kindRebuilt, stepScanCounts, stepDiffs, b3bBackend, b3bUncap, ...d,
         }));
       }
+    }
+
+    // E27: the glass pipelines held, the first frame is shown at once, short of its glass, and told as waiting
+    // (H.isShaderWaiting); let come, the window's own next frame has it, and a picture read back then is the frame drawn
+    // with its glass from the start.
+    {
+      let letCome;
+      const gate = new Promise((r) => { letCome = r; });
+      let held = 0;
+      const rest = () => new Promise((r) => setTimeout(r, 15));
+      const words = makeInst(40, 48, 48, 24, 7);
+      words[6] = 91; words[8] = words[9] = words[10] = 0.1; words[11] = 1;
+      words[14] = 16 / 4096; words[15] = 16 / 4096; words[21] = 64; words[22] = 60; words[23] = -(16 * 4096 + 16);
+      const scene = () => pack(makeRect(0, 0, W, Hh, 0.9, 0.1, 0.1, 1), makeFrosted(8, 8, 60, 60, 12, { blur: 6, a: 0.25, tid: -8 }),
+        makeLiquid(24, 36, 80, 56, 14, { r: 1, g: 1, b: 1, a: 0.35, blur: 6, refract: 10, adapt: -1.0, tid: -9 }), words);
+      const page = async (hold) => {
+        const f = await loadIframe('/iframe?INVAR_WEB_BACKEND=webgpu');
+        f.style.width = W + 'px'; f.style.height = Hh + 'px';
+        const w = f.contentWindow, H = w.__mbhost;
+        Object.defineProperty(w, 'devicePixelRatio', { value: 2, configurable: true });
+        const c = w.document.getElementById('c');
+        c.style.width = W + 'px'; c.style.height = Hh + 'px';
+        const origCpa = w.GPUDevice.prototype.createRenderPipelineAsync;
+        w.GPUDevice.prototype.createRenderPipelineAsync = function(desc) {
+          const pipe = origCpa.call(this, desc);
+          if (!hold || ![5, 6, 13, 20, 21].includes((desc.fragment.constants || {}).ONE_KIND)) return pipe;
+          held++;
+          return gate.then(() => pipe);
+        };
+        // (given on the window's frames alone, as an app's is)
+        const p = { f, w, H, s: null, told: [] };
+        H.run('late-glass', () => { if (p.s) p.told.push(H.present(p.s.buf, p.s.n, 0, 0, 0)); }, () => {}, () => {}, () => {}, () => {});
+        await H.ready;
+        const solid = new Uint8Array(16 * 16);
+        solid.fill(255);
+        H.atlasPut(0, 0, 16, 16, solid);
+        return p;
+      };
+      const give = async (p) => {
+        p.s = scene();
+        p.H.renderDirty(0, 0, -1, -1);
+        p.H.requestFrame();
+        for (let k = 0; k < 80 && !p.told.includes('presented'); k++) await rest();
+        return p.told.includes('presented');
+      };
+      const late = await page(true), H27 = late.H;
+      const shown = await give(late);
+      const waited = H27.isShaderWaiting();
+      const short = await H27.renderPixelsAsync();
+      letCome();
+      for (let k = 0; k < 200 && H27.isShaderWaiting(); k++) await rest();
+      const done = !H27.isShaderWaiting();
+      const px = await H27.renderPixelsAsync();
+      // (kept as a picture, a frame waits for its glass: never drawn short of it)
+      const pRef = await page(false);
+      pRef.H.refFrame('e27');
+      const shownRef = await give(pRef);
+      const ref = await pRef.H.renderPixelsAsync();
+      const dShort = diffPixels(short, ref), d = diffPixels(px, ref);
+      const uncap = late.w.__uncaptured.length + pRef.w.__uncaptured.length;
+      const pass = shown && waited && done && shownRef && held > 0 && dShort.maxDiff > 0 && d.maxDiff === 0 && uncap === 0 &&
+        H27.backendKind() === 'webgpu' && pRef.H.backendKind() === 'webgpu';
+      report.extras.push({ name: 'E27_late_glass_is_drawn_once_it_comes', pass, diffPixels: d.diffPixels, totalPixels: d.totalPixels, maxDiff: d.maxDiff, backend: H27.backendKind() });
+      if (!pass) { report.ok = false; report.errors.push('E27 failed: ' + JSON.stringify({ shown, waited, done, shownRef, held, dShort, d, told: late.told, refTold: pRef.told, errs: [...late.w.__uncaptured, ...pRef.w.__uncaptured] })); }
+      for (const p of [late, pRef]) { p.H.stop(); p.f.remove(); }
     }
 
     // E25: WebGL2 overdraw/damage optimizations parity + active-trigger proof:

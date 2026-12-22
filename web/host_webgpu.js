@@ -161,6 +161,8 @@
   const WGPU_BASIC_KIND_SET = new Set(WGPU_BASIC_KINDS);
   const WGPU_FAST_START_KINDS = [0, 1, 2, 4, 11, 16];
   const WGPU_FAST_RUN_MIN = 64;
+  // Glass (kind 5, and kind 6's own pipelines): the slowest to compile, by far.
+  const WGPU_GLASS_KIND_SET = new Set([5, 6, 13, 20, 21]);
   const isBasicPipeKind = (k) => k === -1 || WGPU_BASIC_KIND_SET.has(k);
   const WGPU_ALL_INST_KIND_SET = new Set([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18]);
   const WGPU_PIPELINE_CONCURRENCY = 8;
@@ -5517,6 +5519,8 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       pipelineQueue: [],
       pipelineWaiters: new Set(),
       pipelineInFlight: 0,
+      glassAwaited,
+      glassFailed: new Set(),
       prewarmStarted: false,
       prewarmTimer: 0,
       frameScopeTimers: new Set(),
@@ -6099,11 +6103,17 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
                 mod.getCompilationInfo(),
                 new Promise((resolve, rej) => {
                   st.fullCoreCancel = () => resolve({ __cancelled: true });
-                  st.fullCoreTimer = setTimeout(() => {
+                  const overdue = () => {
+                    // (glass alone waits for it: frames are drawn without it meanwhile, so it may take its time)
+                    if (fullCoreForGlassOnly()) {
+                      st.fullCoreTimer = setTimeout(overdue, wgpuPipelineTimeoutMs());
+                      return;
+                    }
                     st.fullCoreTimer = 0;
                     st.fullCoreCancel = null;
                     rej(new Error('invar-core-full compile timeout'));
-                  }, wgpuPipelineTimeoutMs());
+                  };
+                  st.fullCoreTimer = setTimeout(overdue, wgpuPipelineTimeoutMs());
                 }),
               ]).finally(() => {
                 if (st.fullCoreTimer) { clearTimeout(st.fullCoreTimer); st.fullCoreTimer = 0; }
@@ -6142,7 +6152,19 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       return ensureFullCoreModAndValidation().validPromise;
     }
 
+    function fullCoreForGlassOnly() {
+      if (st.fullCoreSync) return false;
+      let glass = false;
+      for (const job of st.pipelineJobs.values()) {
+        if (!job.useCore) continue;
+        if (!job.late) return false;
+        glass = true;
+      }
+      return glass;
+    }
+
     function getFullCoreModSync() {
+      st.fullCoreSync = true;
       return ensureFullCoreModAndValidation().mod;
     }
 
@@ -6214,6 +6236,17 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       job.timer = setTimeout(() => {
         job.timer = 0;
         if (job.finished || st.lost || B.stopped || st.gen !== gen || B.deviceGen !== gen) return;
+        if (job.late) {
+          // Nothing waits for it: its place in the queue goes to the next, and it is still taken when it comes.
+          job.overdue = true;
+          if (job.inFlight) {
+            job.inFlight = false;
+            st.pipelineInFlight = Math.max(0, st.pipelineInFlight - 1);
+          }
+          H.log('invar webgpu glass pipeline overdue (' + job.key + '): drawn without it');
+          pumpPipelineQueue();
+          return;
+        }
         job.timedOut = true;
         job.finished = true;
         if (job.inFlight) {
@@ -6245,7 +6278,10 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         return;
       }
       while (st.pipelineInFlight < WGPU_PIPELINE_CONCURRENCY && st.pipelineQueue.length > 0) {
-        const job = st.pipelineQueue.shift();
+        // (a glass pipeline is slow to compile: never beside one the frame itself waits for)
+        const at = B.wgpuFramePipelinesPending > 0 ? st.pipelineQueue.findIndex((j) => !j.late) : 0;
+        if (at < 0) break;
+        const job = st.pipelineQueue.splice(at, 1)[0];
         if (job.finished) continue;
         if (st.lost || B.stopped || st.gen !== B.deviceGen) {
           if (job.timer) { clearTimeout(job.timer); job.timer = 0; }
@@ -6256,6 +6292,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         }
         job.inFlight = true;
         st.pipelineInFlight++;
+        if (job.late) armJobTimer(job);
         const gen = st.gen;
         let prom;
         try {
@@ -6285,9 +6322,10 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         prom.then((pipe) => {
           if (job.finished || job.timedOut) return;
           job.finished = true;
+          const held = job.inFlight;
           job.inFlight = false;
           if (job.timer) { clearTimeout(job.timer); job.timer = 0; }
-          st.pipelineInFlight = Math.max(0, st.pipelineInFlight - 1);
+          if (held) st.pipelineInFlight = Math.max(0, st.pipelineInFlight - 1);
           if (B.wgpuPipelinesPending > 0) B.wgpuPipelinesPending--;
           if (job.urgent && B.wgpuFramePipelinesPending > 0) B.wgpuFramePipelinesPending--;
           st.pipelineJobs.delete(job.key);
@@ -6303,6 +6341,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
               drainWgpuPipelineQueue(st);
               inWin(0, () => fallbackToWebGL2('wgpu-pipeline-null:' + job.key, true));
             } else {
+              if (job.late) st.glassFailed.add(job.key);
               pumpPipelineQueue();
             }
             return;
@@ -6320,9 +6359,10 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         }, (err) => {
           if (job.finished || job.timedOut) return;
           job.finished = true;
+          const held = job.inFlight;
           job.inFlight = false;
           if (job.timer) { clearTimeout(job.timer); job.timer = 0; }
-          st.pipelineInFlight = Math.max(0, st.pipelineInFlight - 1);
+          if (held) st.pipelineInFlight = Math.max(0, st.pipelineInFlight - 1);
           if (B.wgpuPipelinesPending > 0) B.wgpuPipelinesPending--;
           if (job.urgent && B.wgpuFramePipelinesPending > 0) B.wgpuFramePipelinesPending--;
           st.pipelineJobs.delete(job.key);
@@ -6335,13 +6375,14 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
               inWin(0, () => fallbackToWebGL2('wgpu-pipeline-error:' + job.key, true));
             }
           } else {
+            if (job.late) st.glassFailed.add(job.key);
             pumpPipelineQueue();
           }
         });
       }
     }
 
-    function ensurePipelineAsync(kind, format, blendMode, urgent = false, shortClip = false, useCore = false) {
+    function ensurePipelineAsync(kind, format, blendMode, urgent = false, shortClip = false, useCore = false, late = false) {
       if (!isBasicPipeKind(kind)) useCore = true;
       const idx = pipeIndex(kind, format, blendMode, shortClip, useCore);
       if (idx >= 0) {
@@ -6361,6 +6402,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
           const job = st.pipelineJobs.get(key);
           if (job && !job.finished) {
             if (!job.urgent) {
+              job.late = job.overdue = false;
               job.urgent = true;
               B.wgpuFramePipelinesPending++;
             }
@@ -6386,13 +6428,13 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         };
         st.pipelineWaiters.add(settle);
         const job = {
-          key, idx, kind, format, blendMode, shortClip, useCore, urgent,
+          key, idx, kind, format, blendMode, shortClip, useCore, urgent, late,
           resolve: settle, settle,
-          timer: 0, inFlight: false, finished: false, timedOut: false,
+          timer: 0, inFlight: false, finished: false, timedOut: false, overdue: false,
         };
         st.pipelineJobs.set(key, job);
-        armJobTimer(job);
-        if (urgent) st.pipelineQueue.unshift(job);
+        if (!late) armJobTimer(job);
+        if (urgent || late) st.pipelineQueue.unshift(job);
         else st.pipelineQueue.push(job);
         pumpPipelineQueue();
       });
@@ -7253,6 +7295,97 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       }
       ensurePipelineAsync(kind, format, blendMode, true, false, useCore);
       return null;
+    }
+
+    // (the frame is read back or kept as a picture, not only shown)
+    function pictureKept() {
+      return B.rendering || shotAt >= 0 || B.refFrameName !== null;
+    }
+
+    // The pipeline a glass shape is drawn with, or null where it is not there yet, or never will be: the frame is then
+    // drawn with a plain fill in the shape's place (glassStandIn), and whole again once the pipeline has come
+    // (glassCameSince). A picture that is kept, a capture's, waits for it as for any other.
+    function glassPipeline(kind, format, syncCompile, shortClip) {
+      if (syncCompile || pictureKept()) {
+        return getPipelineFor(kind, format, 'premul', syncCompile, shortClip, true);
+      }
+      const ask = (short) => {
+        if (st.glassFailed.has(`${kind}:${format}:premul:${short ? 1 : 0}:1`)) return;
+        ensurePipelineAsync(kind, format, 'premul', false, short, true, true);
+      };
+      if (shortClip) {
+        if (hasPipelineReady(kind, format, 'premul', true, true)) return getPipelineFor(kind, format, 'premul', false, true, true);
+        if (B.firstFrameSubmitted) ask(true);
+      }
+      if (hasPipelineReady(kind, format, 'premul', false, true)) return getPipelineFor(kind, format, 'premul', false, false, true);
+      ask(false);
+      return null;
+    }
+
+    // Whether a glass pipeline the window's picture was drawn short of (ww.glassMissing, their keys) has come since.
+    function glassCameSince(ww) {
+      if (ww && ww.glassMissing) for (const key of ww.glassMissing) if (st.pipelines.has(key)) return true;
+      return false;
+    }
+
+    // The glass pipelines the window's picture is short of that are compiling and not overdue, or null.
+    function glassComing(ww) {
+      let keys = null;
+      if (ww && !ww.destroyed && ww.glassMissing) {
+        for (const key of ww.glassMissing) {
+          const job = st.pipelineJobs.get(key);
+          if (job && !job.finished && !job.overdue) (keys || (keys = [])).push(key);
+        }
+      }
+      return keys;
+    }
+
+    // Whether a window still open shows a picture short of a glass pipeline that is coming, or that has come, its frame
+    // with it not drawn yet (H.isShaderWaiting, of all windows).
+    function glassAwaited() {
+      for (let i = 0; i < MB_WINS; i++) {
+        const w = wins[i];
+        if (w && (w.closed || w.closing)) continue;
+        const ww = i === B.winActive ? B.wgpuWin : w && w.wgpuWin;
+        if (ww && !ww.destroyed && (glassCameSince(ww) || glassComing(ww))) return true;
+      }
+      return false;
+    }
+
+    // Glass shape `i` of `arr` as a plain fill (kind 0) of about its material's tone; null where the glass has none to
+    // speak of (clear glass, a droplet, a progressive blur), and what is under it shows as it is.
+    function glassStandIn(arr, i) {
+      const b = i * INST, kind = Math.round(arr[b + 5]);
+      let cr = arr[b + 8], cg = arr[b + 9], cb = arr[b + 10], a = arr[b + 11];
+      if (kind === 5) {
+        if (arr[b + 22] < -0.5) return null;
+      } else {
+        // (the material's own light and what it lets through at rest, FS's `emission` and `transmittance`)
+        const t = Math.min(Math.max((a - 0.105) / 0.2, 0), 1);
+        const dense = a < 0.46 ? 0 : (a - 0.404) / 0.596;
+        if (Math.max(cr, cg, cb) - Math.min(cr, cg, cb) > 0.08) {
+          a = Math.max(a, 0.404);
+        } else if (0.2126 * cr + 0.7152 * cg + 0.0722 * cb < 0.35) {
+          a = 0.41 + 0.59 * dense;
+          const m = dense ** 1.5, own = (34 / 255) * (1 - m);
+          cr = (own + cr * m) / a; cg = (own + cg * m) / a; cb = (own + cb * m) / a;
+        } else {
+          a = 0.525 + 0.475 * dense ** 1.35;
+          const own = (253 / 255) * (1 - dense);
+          cr = own + cr * dense; cg = own + cg * dense; cb = own + cb * dense;
+        }
+        a *= t * t * (3 - 2 * t);
+      }
+      a *= arr[b + 15];
+      if (!(a > 0)) return null;
+      const s = new Float32Array(arr.subarray(b, b + INST));
+      s[5] = 0; s[6] = 0; s[7] = 0;
+      s[8] = cr; s[9] = cg; s[10] = cb; s[11] = Math.min(a, 1);
+      s[12] = s[13] = s[14] = s[15] = 0;
+      if (!(s[36] > 0 || s[37] > 0 || s[38] > 0 || s[39] > 0)) s[36] = s[37] = s[38] = s[39] = s[4];
+      s[20] = 0;
+      if (kind !== 5 || s[23] < 0) s[21] = s[22] = s[23] = 0;
+      return s;
     }
 
     function createSyncPipelineChecked(label, desc) {
@@ -8248,6 +8381,27 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         return 1;
       };
 
+      // Glass shapes [from, from + count) with their pipeline, or the plain fills of [from, until) in their place.
+      const drawGlass = (gk, gShort, from, count, until) => {
+        const glass = WGPU_GLASS_KIND_SET.has(gk);
+        const pipe = glass ? glassPipeline(gk, curFormat, syncCompile, gShort)
+          : getPipelineFor(gk, curFormat, 'premul', syncCompile, gShort, true);
+        if (pipe) return drawInstRange(pipe, st.standView, 1, from, count);
+        if (!glass || syncCompile || pictureKept()) return 0;
+        if (!state.glassMissing) state.glassMissing = new Set();
+        state.glassMissing.add(`${gk}:${curFormat}:premul:0:1`);
+        if (gShort) state.glassMissing.add(`${gk}:${curFormat}:premul:1:1`);
+        const first = n + 1 + state.compInsts.length;
+        for (let i = from; i < until; i++) {
+          const fill = glassStandIn(arr, i);
+          if (fill) state.compInsts.push(fill);
+        }
+        const fills = n + 1 + state.compInsts.length - first;
+        if (fills === 0) return 1;
+        const plain = getPipelineFor(0, curFormat, 'premul');
+        return plain ? drawInstRange(plain, st.standView, 1, first, fills) : 0;
+      };
+
       const drawBandedWgpu = (pipe, imgView, mips, startIdx, endIdx) => {
         const toX0 = curScissor[0];
         const toY0 = curScissor[1];
@@ -8839,12 +8993,11 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
                   let gShort = (WGPU_SHORT_CLIP_MASK & (1 << gk)) !== 0;
                   if (gShort) {
                     for (let gi = rs; gi < re; gi++) {
-                      if (!isShortClipInst(arr, gi * INST, gk)) { gShort = false; break; }
+                      if (!isShortClipInst(arr, gi * INST, gk, sc)) { gShort = false; break; }
                     }
                   }
-                  const gPipe = getPipelineFor(gk, curFormat, 'premul', syncCompile, gShort, true);
-                  if (!gPipe) { endPass(); return 0; }
-                  if (drawInstRange(gPipe, st.standView, 1, rs, re - rs) < 0) { endPass(); return -1; }
+                  const res = drawGlass(gk, gShort, rs, re - rs, re);
+                  if (res !== 1) { endPass(); return res; }
                   rs = re;
                 }
               } else {
@@ -8852,12 +9005,11 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
                 let gShort = (WGPU_SHORT_CLIP_MASK & (1 << kind)) !== 0;
                 if (gShort) {
                   for (let gi = start; gi < start + drawCount; gi++) {
-                    if (!isShortClipInst(arr, gi * INST, kind)) { gShort = false; break; }
+                    if (!isShortClipInst(arr, gi * INST, kind, sc)) { gShort = false; break; }
                   }
                 }
-                const gPipe = getPipelineFor(kind, curFormat, 'premul', syncCompile, gShort, true);
-                if (!gPipe) { endPass(); return 0; }
-                if (drawInstRange(gPipe, st.standView, 1, start, drawCount) < 0) { endPass(); return -1; }
+                const res = drawGlass(kind, gShort, start, drawCount, end);
+                if (res !== 1) { endPass(); return res; }
               }
             }
             start = end;
@@ -9436,6 +9588,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       let ready = !!(fastRectSurf || getPipelineFor(0, origFormat, 'premul', false, false, false));
       let blurPops = 0;
       let glassCaptures = 0;
+      let glassFills = 0;
       let lensCount = 0;
       let runCount = 0;
       let bandable = 0;
@@ -9484,6 +9637,20 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
           else { if ((checkedSurf & bit) !== 0) return; checkedSurf |= bit; }
         }
         if (!getPipelineFor(k, fmt, blendMode, false, false, useCore)) ready = false;
+      };
+      // A frame does not wait for a glass pipeline: a plain fill takes the shape's place (glassStandIn).
+      const checkGlass = (k, isRgba8, sc) => {
+        if (pictureKept()) {
+          checkPipe(k, isRgba8, 'premul', sc, true);
+        } else {
+          const fmt = isRgba8 ? 'rgba8unorm' : origFormat;
+          glassPipeline(k, fmt, false, sc);
+          // (counted even where its short clip form is there: a run it shares with a shape of another clip has the one)
+          if (!hasPipelineReady(k, fmt, 'premul', false, true)) {
+            glassFills++;
+            checkPipe(0, isRgba8, 'premul', false);
+          }
+        }
       };
 
       for (let i = 0; i < n; ) {
@@ -9565,10 +9732,11 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
           if (kind === 6 && arr[b + 23] <= 0) {
             const gk = liquidKindFor(b);
             if (gk !== prevRunKind || tid !== prevRunTid) { runCount++; prevRunKind = gk; prevRunTid = tid; prevRunSub = 0; }
-            checkPipe(gk, isRgba8, 'premul', isShortClipInst(arr, b, gk, B.dpr), true);
+            checkGlass(gk, isRgba8, isShortClipInst(arr, b, gk, B.dpr));
           } else {
             if (kind !== prevRunKind || tid !== prevRunTid) { runCount++; prevRunKind = kind; prevRunTid = tid; prevRunSub = 0; }
-            checkPipe(kind, isRgba8, kind === 9 ? 'destout' : 'premul', kind !== 9 && isShortClipInst(arr, b, kind, B.dpr), true);
+            if (kind === 5 || kind === 6) checkGlass(kind, isRgba8, isShortClipInst(arr, b, kind, B.dpr));
+            else checkPipe(kind, isRgba8, kind === 9 ? 'destout' : 'premul', kind !== 9 && isShortClipInst(arr, b, kind, B.dpr), true);
           }
           i++;
           continue;
@@ -9619,7 +9787,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       }
       const pureSolidRuns = (collectRuns && !hasGlass && !hasBlurLayer && lensCount === 0 && !hasVeil && unsupKind < 0);
       return {
-        unsupKind, ready, blurPops, glassCaptures, lensCount, runCount, bandable, adaptiveNonGlass,
+        unsupKind, ready, blurPops, glassCaptures, glassFills, lensCount, runCount, bandable, adaptiveNonGlass,
         hasGlass, hasBlurLayer, hasLens: lensCount > 0, hasVeil,
         runs: pureSolidRuns ? runs : null,
         runsMeta: pureSolidRuns ? {
@@ -9920,7 +10088,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     }
 
     function canPresentQuiet() {
-      if (!B.wgpuWin || !B.dirtyTold || B.dirtyWhole || B.shiftHas || B.dirty.length || B.missing) return false;
+      if (!B.wgpuWin || !B.dirtyTold || B.dirtyWhole || B.shiftHas || B.dirty.length || B.missing || glassCameSince(B.wgpuWin)) return false;
       const W = B.canvas.width | 0, Hh = B.canvas.height | 0;
       const maxDim = (st.device.limits && st.device.limits.maxTextureDimension2D) || 8192;
       return W <= maxDim && Hh <= maxDim && wgpuQuiet(wgpuHasSurface(W, Hh));
@@ -9936,17 +10104,18 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         return wgpuFallbackAndMaybeReplay('wgpu-canvas-oversized:' + W + 'x' + Hh, buf, n, r, g, b);
       }
       const haveSurface = wgpuHasSurface(W, Hh);
+      const glassCame = glassCameSince(B.wgpuWin);
       let preDiff = null;
       if (!fromCache) {
         B.adToldSame = B.dirtyTold && !B.dirtyWhole && !B.shiftHas && B.dirty.length === 0 && !B.missing && haveSurface;
-        if (wgpuQuiet(B.adToldSame)) {
+        if (!glassCame && wgpuQuiet(B.adToldSame)) {
           B.adToldSame = false;
           B.dirtyTold = false;
           adNextDt();
           glassIdleTick();
           return 'quiet';
         }
-        const fastRes = tryZeroRescanSolidFastPath(buf, n, r, g, b, forceCv, W, Hh);
+        const fastRes = glassCame ? null : tryZeroRescanSolidFastPath(buf, n, r, g, b, forceCv, W, Hh);
         if (fastRes && fastRes.status !== null) {
           return fastRes.status;
         }
@@ -9976,6 +10145,15 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       } else {
         if (!B.lastKept) return 'deferred';
         n = B.lastN; r = B.lastR; g = B.lastG; b = B.lastB;
+      }
+      if (glassCame) {
+        // Drawn whole, with none of the backdrops captured over the plain fills. Adaptive shapes and words that first
+        // came over those start from what is under them now, as on a first frame, and ease from nothing.
+        B.dirtyWhole = true;
+        slotsInvalidate();
+        B.wgpuWin.blPyCache = null;
+        for (const s of B.adSlots) if (s.overFills) { s.overFills = s.active = false; s.settleLeft = 0; }
+        for (const v of B.veil.slots) if (v.overFills) { v.overFills = false; v.isNew = true; }
       }
       return withVideoPictures(n, () => drawWgpuFrame(fromCache, buf, n, r, g, b, forceCv, W, Hh, haveSurface, preDiff));
     }
@@ -10040,6 +10218,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       const directSwap = !forceCv && wholeNow && requestedWhole && !doShift && !B.rendering && B.refFrameName === null && !scan.hasGlass;
       let mipBatch = null;
       let submittedWhole = wholeNow;
+      let glassMissing = null;
       const adSnap = (scan.hasGlass || scan.hasVeil) ? {
         adCur: curWin.adCur || 0,
         veilCur: curWin.veilCur || 0,
@@ -10094,7 +10273,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         // If multi-region exceeds hard buffer limits, degrade to whole-frame encoding before giving up.
         let partsCount = Math.max(1, partsTopLeft ? partsTopLeft.length : 1);
         const tryAllocCapacities = (pc) => {
-          const instNeed = n + 1 + scan.blurPops * pc;
+          const instNeed = n + 1 + (scan.blurPops + scan.glassFills) * pc;
           const uboNeed = (scan.runCount + scan.bandable * 2 + scan.blurPops + (scan.hasGlass ? scan.adaptiveNonGlass * 2 + scan.glassCaptures * 4 : 0) + 16) * pc;
           const postNeed = (scan.glassCaptures * 14 + scan.blurPops * 8 + scan.lensCount * 6 + 16) * pc;
           const adNeed = ((AD_MAX * 2 + VEIL_MAX) * Math.max(1, scan.glassCaptures) + 16) * pc;
@@ -10327,6 +10506,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
           }
         }
         queue.submit([enc.finish()]);
+        glassMissing = state.glassMissing || null;
         mipBatch = null;
         if (mipEncoded && mipEncoded.length > 0) markMipmapsReady(st, mipEncoded);
         if (mipFailed && mipFailed.length > 0) requeueFailedMipmaps(st, mipFailed);
@@ -10370,6 +10550,22 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       }
       adFinalizeFrame(submittedWhole, B.adFrameSerial);
       B.missing = B.drewMissing;
+      if (glassMissing) {
+        if (!submittedWhole && curWin.glassMissing) for (const key of curWin.glassMissing) glassMissing.add(key);
+        curWin.glassMissing = glassMissing;
+        for (let i = 0; i < AD_MAX; i++) {
+          const s = B.adSlots[i], was = adSnap.adSlots[i];
+          s.overFills = s.active && (!was.active || !!was.overFills);
+        }
+        for (let i = 0; i < VEIL_MAX; i++) {
+          const v = B.veil.slots[i], was = adSnap.veilSlots[i];
+          v.overFills = was.who !== 0 && (was.isNew || !!was.overFills);
+        }
+      } else if (submittedWhole && curWin.glassMissing) {
+        curWin.glassMissing = null;
+        for (const s of B.adSlots) s.overFills = false;
+        for (const v of B.veil.slots) v.overFills = false;
+      }
       if (directSwap) {
         curWin.swapOk = !B.missing;
         curWin.swapW = W;
