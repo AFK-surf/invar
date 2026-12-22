@@ -240,6 +240,47 @@ struct ShapeMotion {
 }
 
 ///|
+/// Pack integer atlas coordinates `(x, y)` into a single 64-bit lookup key.
+fn shape_uv_key(x : Int, y : Int) -> Int64 {
+  ((x.to_int64() & 0xFFFFFFFFL) << 32) | (y.to_int64() & 0xFFFFFFFFL)
+}
+
+///|
+/// Metadata kept for each live L2 shape atlas tile, including precomputed UV key and snapshot hash.
+struct ShapeGlyphTile {
+  rkey : ShapeRasterKey
+  content : ShapeContent
+  tile_sc : Double
+  sx : Int
+  sy : Int
+  sw : Int
+  sh : Int
+  uv_key : Int64
+  snap_key : Double
+}
+
+///|
+/// FNV-1a snapshot hash identifying a shape tile's geometry and sub-tile coordinates.
+fn shape_tile_snap_hash(
+  content : ShapeContent,
+  rkey : ShapeRasterKey,
+  sx : Int,
+  sy : Int,
+  sw : Int,
+  sh : Int,
+) -> Double {
+  let mut h = 0x811C9DC5
+  h = (h ^ content.geom_hash) * 0x01000193
+  h = (h ^ (rkey.tile_sx + sx)) * 0x01000193
+  h = (h ^ (rkey.tile_sy + sy)) * 0x01000193
+  h = (h ^ sw) * 0x01000193
+  h = (h ^ sh) * 0x01000193
+  h = (h ^ rkey.px_q) * 0x01000193
+  h = (h ^ rkey.py_q) * 0x01000193
+  (h & 0x3FFFFFFF).to_double()
+}
+
+///|
 /// Global shape content + L1 A8 raster LRU (8 MB cap) + L2 glyph-key allocator (`<= -0x40000000`).
 struct ShapeCache {
   content_ids : collections::OrderedMap[ShapeContentKey, Int]
@@ -250,7 +291,8 @@ struct ShapeCache {
   mut next_glyph_key : Int
   patches : collections::OrderedMap[ShapeTileKey, Array[ShapePatch]]
   tile_to_glyph : collections::OrderedMap[ShapeTileKey, Int]
-  glyph_to_tile : collections::OrderedMap[Int, (ShapeRasterKey, ShapeContent, Double, Int, Int, Int, Int)]
+  glyph_to_tile : collections::OrderedMap[Int, ShapeGlyphTile]
+  uv_to_glyph : collections::OrderedMap[Int64, Int]
   mut rasterized : Int
   mut lru_hits : Int
   mut put_count : Int
@@ -280,6 +322,7 @@ fn ShapeCache::new() -> ShapeCache {
     patches: collections::ordered_map_new(),
     tile_to_glyph: collections::ordered_map_new(),
     glyph_to_tile: collections::ordered_map_new(),
+    uv_to_glyph: collections::ordered_map_new(),
     rasterized: 0,
     lru_hits: 0,
     put_count: 0,
@@ -296,20 +339,23 @@ fn ShapeCache::new() -> ShapeCache {
 fn shape_glyph_gone(k : Int) -> Unit {
   if k <= shape_glyph_key_base {
     match shapes_cache.glyph_to_tile.get(k) {
-      Some((rkey, _, _, sx, sy, sw, sh)) => {
+      Some(tile) => {
         shape_evict_gen.v += 1L
         let tkey = ShapeTileKey::{
-          content_id: rkey.content_id,
-          sc_bits: rkey.sc_bits,
-          px_q: rkey.px_q,
-          py_q: rkey.py_q,
-          sx: rkey.tile_sx + sx,
-          sy: rkey.tile_sy + sy,
-          sw: sw,
-          sh: sh,
+          content_id: tile.rkey.content_id,
+          sc_bits: tile.rkey.sc_bits,
+          px_q: tile.rkey.px_q,
+          py_q: tile.rkey.py_q,
+          sx: tile.rkey.tile_sx + tile.sx,
+          sy: tile.rkey.tile_sy + tile.sy,
+          sw: tile.sw,
+          sh: tile.sh,
         }
         if shapes_cache.tile_to_glyph.get(tkey) == Some(k) {
           shapes_cache.tile_to_glyph.remove(tkey)
+        }
+        if shapes_cache.uv_to_glyph.get(tile.uv_key) == Some(k) {
+          shapes_cache.uv_to_glyph.remove(tile.uv_key)
         }
       }
       Option::None => ()
@@ -328,6 +374,7 @@ fn shapes_atlas_forget() -> Unit {
   shapes_cache.next_glyph_key = shape_glyph_key_base
   shapes_cache.tile_to_glyph.clear()
   shapes_cache.glyph_to_tile.clear()
+  shapes_cache.uv_to_glyph.clear()
   shapes_cache.refused_frame = -1
   shapes_cache.refused = 0
 }
@@ -344,6 +391,7 @@ fn shapes_forget_all() -> Unit {
   shapes_cache.next_glyph_key = shape_glyph_key_base
   shapes_cache.tile_to_glyph.clear()
   shapes_cache.glyph_to_tile.clear()
+  shapes_cache.uv_to_glyph.clear()
   shapes_cache.rasterized = 0
   shapes_cache.lru_hits = 0
   shapes_cache.put_count = 0
@@ -937,6 +985,14 @@ fn shape_tile_hit(tkey : ShapeTileKey, sc : Double) -> Option[Glyph] {
       }
       Option::None => {
         shapes_cache.tile_to_glyph.remove(tkey)
+        match shapes_cache.glyph_to_tile.get(k) {
+          Some(tile) => {
+            if shapes_cache.uv_to_glyph.get(tile.uv_key) == Some(k) {
+              shapes_cache.uv_to_glyph.remove(tile.uv_key)
+            }
+          }
+          Option::None => ()
+        }
         shapes_cache.glyph_to_tile.remove(k)
         Option::None
       }
@@ -999,9 +1055,24 @@ fn shape_tile_put(
         in_colour: false,
         sc: sc,
       }
+      let uv_key = shape_uv_key(x, y)
       text_cache.glyphs.set(key, g)
       shapes_cache.tile_to_glyph.set(tkey, key)
-      shapes_cache.glyph_to_tile.set(key, (raster.key, content, sc, src_sx, src_sy, sw, sh))
+      shapes_cache.glyph_to_tile.set(
+        key,
+        ShapeGlyphTile::{
+          rkey: raster.key,
+          content: content,
+          tile_sc: sc,
+          sx: src_sx,
+          sy: src_sy,
+          sw: sw,
+          sh: sh,
+          uv_key: uv_key,
+          snap_key: shape_tile_snap_hash(content, raster.key, src_sx, src_sy, sw, sh),
+        },
+      )
+      shapes_cache.uv_to_glyph.set(uv_key, key)
       glyph_kept(key, g)
       Some(g)
     }
@@ -2800,6 +2871,26 @@ fn Ctx::shift_shape_tile_spans_remove(self : Ctx, k : Int) -> Unit {
 }
 
 ///|
+/// O(1) reverse lookup of a live shape atlas tile by `(u, v)` and pixel size `(tiw, tih)`.
+/// Atlas coordinates are non-negative integers with disjoint live rectangles, so `(u - 0.5, u + 0.5)`
+/// contains at most one integer equal to `u.round().to_int()`.
+fn shape_tile_at_uv(u : Double, v : Double, tiw : Int, tih : Int) -> Option[ShapeGlyphTile] {
+  if !u.is_finite() || !v.is_finite() || u < -0.5 || v < -0.5 || u >= 1073741824.0 || v >= 1073741824.0 {
+    return Option::None
+  }
+  let uv_key = shape_uv_key(u.round().to_int(), v.round().to_int())
+  match shapes_cache.uv_to_glyph.get(uv_key) {
+    Some(gk) =>
+    match (shapes_cache.glyph_to_tile.get(gk), text_cache.glyphs.get(gk)) {
+      (Some(tile), Some(g)) if (g.u - u).abs() < 0.5 && (g.v - v).abs() < 0.5 && tile.sw == tiw && tile.sh == tih =>
+      Some(tile)
+      _ => Option::None
+    }
+    Option::None => Option::None
+  }
+}
+
+///|
 /// Sample coverage of a `kind 11` atlas tile at logical point `(x, y)` from the L1 raster cache.
 fn shape_tile_cover_at(a : FixedArray[Float], b : Int, x : Double, y : Double, _scale : Double) -> Double {
   let mut px = x
@@ -2829,46 +2920,41 @@ fn shape_tile_cover_at(a : FixedArray[Float], b : Int, x : Double, y : Double, _
   if tw <= 0.0 || th <= 0.0 {
     return 0.0
   }
-  // Find matching glyph key in `text_cache.glyphs` by `(u, v)`.
-  for slot_index in 0..<shapes_cache.glyph_to_tile.slot_len() {
-    guard shapes_cache.glyph_to_tile.slot_live(slot_index) else { continue }
-    let gk = shapes_cache.glyph_to_tile.slot_key(slot_index)
-    let (rkey, content, tile_sc, sx, sy, sw, sh) = shapes_cache.glyph_to_tile.slot_val(slot_index)
-    match text_cache.glyphs.get(gk) {
-      Some(g) if (g.u - u).abs() < 0.5 && (g.v - v).abs() < 0.5 && sw == tw.round().to_int() && sh == th.round().to_int() => {
-        let lx = ((px - rx) / rw * sw.to_double()).floor().to_int()
-        let ly = ((py - ry) / rh * sh.to_double()).floor().to_int()
-        let cx = if lx < 0 { 0 } else if lx >= sw { sw - 1 } else { lx }
-        let cy = if ly < 0 { 0 } else if ly >= sh { sh - 1 } else { ly }
-        match shapes_cache.rasters.get(rkey) {
-          Some(r) => return r.cover[(sy + cy) * r.tw + (sx + cx)].to_int().to_double() / 255.0
-          Option::None =>
-          // L1 was evicted while L2 atlas tile is still live: transiently rasterise this tile (test-only path, never writes L1).
-          match shape_rasterize_subtile_pure(
-            content.outlines,
-            content.fill,
-            content.hw,
-            content.even_odd,
-            content.bx0,
-            content.by0,
-            tile_sc,
-            rkey.px_q,
-            rkey.py_q,
-            rkey.tile_sx + sx,
-            rkey.tile_sy + sy,
-            sw,
-            sh,
-            local=rkey.local,
-          ) {
-            Some(data) => return data[cy * sw + cx].to_int().to_double() / 255.0
-            Option::None => return 0.0
-          }
+  let tiw = tw.round().to_int()
+  let tih = th.round().to_int()
+  match shape_tile_at_uv(u, v, tiw, tih) {
+    Some(tile) => {
+      let lx = ((px - rx) / rw * tile.sw.to_double()).floor().to_int()
+      let ly = ((py - ry) / rh * tile.sh.to_double()).floor().to_int()
+      let cx = if lx < 0 { 0 } else if lx >= tile.sw { tile.sw - 1 } else { lx }
+      let cy = if ly < 0 { 0 } else if ly >= tile.sh { tile.sh - 1 } else { ly }
+      match shapes_cache.rasters.get(tile.rkey) {
+        Some(r) => r.cover[(tile.sy + cy) * r.tw + (tile.sx + cx)].to_int().to_double() / 255.0
+        Option::None =>
+        // L1 was evicted while L2 atlas tile is still live: transiently rasterise this tile (test-only path, never writes L1).
+        match shape_rasterize_subtile_pure(
+          tile.content.outlines,
+          tile.content.fill,
+          tile.content.hw,
+          tile.content.even_odd,
+          tile.content.bx0,
+          tile.content.by0,
+          tile.tile_sc,
+          tile.rkey.px_q,
+          tile.rkey.py_q,
+          tile.rkey.tile_sx + tile.sx,
+          tile.rkey.tile_sy + tile.sy,
+          tile.sw,
+          tile.sh,
+          local=tile.rkey.local,
+        ) {
+          Some(data) => data[cy * tile.sw + cx].to_int().to_double() / 255.0
+          Option::None => 0.0
         }
       }
-      _ => ()
     }
+    Option::None => 0.0
   }
-  0.0
 }
 
 ///|
@@ -2878,29 +2964,15 @@ fn shape_tile_cover_at(a : FixedArray[Float], b : Int, x : Double, y : Double, _
 fn shape_tile_snapshot_key(u : Double, v : Double, tw : Double, th : Double) -> Double {
   let tiw = tw.round().to_int()
   let tih = th.round().to_int()
-  for slot_index in 0..<shapes_cache.glyph_to_tile.slot_len() {
-    guard shapes_cache.glyph_to_tile.slot_live(slot_index) else { continue }
-    let gk = shapes_cache.glyph_to_tile.slot_key(slot_index)
-    let (rkey, content, _tile_sc, sx, sy, sw, sh) = shapes_cache.glyph_to_tile.slot_val(slot_index)
-    match text_cache.glyphs.get(gk) {
-      Some(g) if (g.u - u).abs() < 0.5 && (g.v - v).abs() < 0.5 && sw == tiw && sh == tih => {
-        let mut h = 0x811C9DC5
-        h = (h ^ content.geom_hash) * 0x01000193
-        h = (h ^ (rkey.tile_sx + sx)) * 0x01000193
-        h = (h ^ (rkey.tile_sy + sy)) * 0x01000193
-        h = (h ^ sw) * 0x01000193
-        h = (h ^ sh) * 0x01000193
-        h = (h ^ rkey.px_q) * 0x01000193
-        h = (h ^ rkey.py_q) * 0x01000193
-        return (h & 0x3FFFFFFF).to_double()
-      }
-      _ => ()
+  match shape_tile_at_uv(u, v, tiw, tih) {
+    Some(tile) => tile.snap_key
+    Option::None => {
+      let mut h = 0x811C9DC5
+      h = (h ^ tiw) * 0x01000193
+      h = (h ^ tih) * 0x01000193
+      (h & 0x3FFFFFFF).to_double()
     }
   }
-  let mut h = 0x811C9DC5
-  h = (h ^ tiw) * 0x01000193
-  h = (h ^ tih) * 0x01000193
-  (h & 0x3FFFFFFF).to_double()
 }
 
 ///|
