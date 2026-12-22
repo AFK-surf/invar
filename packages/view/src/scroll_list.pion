@@ -542,10 +542,10 @@ fn list_planned(t : Double, x0 : Double, speed : Double, way : ListWay, same : D
         Some(Past::{ feel: feel, edge: edge, over: same, back: Some(p), h: way.h, px: way.px })
       }
     }
-    Fling::{ x0: x0, v0: speed, t0: t, end_t: end_t, end_x: bound, till: bound, way: Some(ListWay::{ ..way, hit, same }), aim: None, spring: 0.0, way_end: 0.0, by_user: true }
+    Fling::{ x0: x0, v0: speed, t0: t, end_t: end_t, end_x: bound, till: bound, way: Some(ListWay::{ ..way, hit, same }), aim: None, spring: 0.0, way_end: 0.0, by_user: true, to_start: false }
   } else {
     let end_x = x0 + sign * dmax(0.0, way.gone(speed, len) - way.eats)
-    Fling::{ x0: x0, v0: speed, t0: t, end_t: t + len, end_x: end_x, till: bound, way: Some(ListWay::{ ..way, same }), aim: None, spring: 0.0, way_end: 0.0, by_user: true }
+    Fling::{ x0: x0, v0: speed, t0: t, end_t: t + len, end_x: end_x, till: bound, way: Some(ListWay::{ ..way, same }), aim: None, spring: 0.0, way_end: 0.0, by_user: true, to_start: false }
   }
   if f.end_t <= t && collections::opt_unwrap(f.way).hit is Option::None {
     return Option::None
@@ -568,7 +568,7 @@ fn Scroll::fling_grew(self : Scroll, f : Fling, w : ListWay, t : Double, d : Dou
   // before what grew; then none yet, its foot where the layout puts it worked out then, Scroll::foot_moved)
   let bound = if f.v0 < 0.0 {
     signals::untracked(fn() { self.top_now() })
-  } else if fling_at({ let base_4 : Fling = f; Fling::{ x0: f.x0 + d, v0: base_4.v0, t0: base_4.t0, end_t: base_4.end_t, end_x: base_4.end_x, till: base_4.till, way: base_4.way, aim: base_4.aim, spring: base_4.spring, way_end: base_4.way_end, by_user: base_4.by_user } }, t) < self.most() {
+  } else if fling_at(Fling::{ ..f, x0: f.x0 + d }, t) < self.most() {
     self.most()
   } else {
     Double::from_bits(0x7ff0000000000000L)
@@ -794,5 +794,5 @@ fn met_now(f : Fling, w : ListWay, t : Double, bound : Double, density : Double)
       Some(Past::{ feel: feel, edge: edge, over: w.same, back: Some(p), h: w.h, px: w.px })
     }
   }
-  { let base_5 : Fling = f; Fling::{ x0: base_5.x0, v0: base_5.v0, t0: base_5.t0, end_t: t, end_x: bound, till: bound, way: Some(ListWay::{ ..w, hit, }), aim: None, spring: base_5.spring, way_end: 0.0, by_user: base_5.by_user } }
+  Fling::{ ..f, end_t: t, end_x: bound, till: bound, way: Some(ListWay::{ ..w, hit }), aim: None, way_end: 0.0 }
 }

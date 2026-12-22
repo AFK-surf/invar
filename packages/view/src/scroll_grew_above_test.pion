@@ -913,3 +913,87 @@ test "grew above: shifting a return clipped behind the start releases from rest"
   debug_assert(s.drawn_now() == 90.0, "shifted target")
   tree.dispose()
 }
+
+test "grew above: programmatic springs keep both ends and follow interior content" {
+  for across in [false, true] {
+    for rtl in [false, true] {
+      for target in [0.0, 1.0, 550.0, 1200.0] {
+        let s = if across { Scroll::across() } else { Scroll::plain() }
+        let extra = signals::signal(0.0)
+        let (tree, _, marker) = growth_tree(s, extra, rtl=rtl)
+        s.put(900.0)
+        s.spring_to(target)
+        for t in [48.0, 72.0] {
+          tree.frame(200.0, 200.0, now=t)
+          let pos = growth_pos(marker, across)
+          let speed = s.fling_speed_at(t)
+          extra.set(extra.untracked() + 64.0)
+          s.grew_above(64.0)
+          tree.frame(200.0, 200.0, now=t)
+          debug_assert((growth_pos(marker, across) - pos).abs() < 0.01, "keep the visible content")
+          debug_assert(growth_speed_matches(s, t, speed), "keep the velocity")
+        }
+        tree.frame(200.0, 200.0, now=2000.0)
+        let want = if target == 0.0 { 0.0 } else if target == 1200.0 { s.most() } else { target + 128.0 }
+        debug_assert(s.drawn_now() == want && s.glides_till() is None, "target \{target}, landed at \{s.drawn_now()}, wanted \{want}")
+        tree.dispose()
+      }
+    }
+  }
+}
+
+test "grew above: a hand catches a spring after its start moved away" {
+  for across in [false, true] {
+    let s = if across { Scroll::across() } else { Scroll::plain() }
+    let extra = signals::signal(0.0)
+    let (tree, host, _) = growth_tree(s, extra, rtl=true)
+    s.put(900.0)
+    s.spring_to(0.0)
+    tree.frame(200.0, 200.0, now=48.0)
+    extra.set(64.0)
+    s.grew_above(64.0)
+    tree.frame(200.0, 200.0, now=64.0)
+    let caught = s.at(tree)
+    tree.drag_at(host.id(), Down, 80.0, 80.0, 64.0)
+    tree.drag_at(host.id(), Moved, 100.0, 60.0, 80.0)
+    tree.frame(200.0, 200.0, now=2000.0)
+    debug_assert(s.in_hand() && (s.at(tree) - caught - 20.0).abs() < 0.01, "follow the hand through the old landing")
+    tree.dispose()
+  }
+}
+
+test "grew above: a clipped interior spring is still a content target" {
+  let s = Scroll::plain()
+  let extra = signals::signal(0.0)
+  let (tree, _, _) = growth_tree(s, extra)
+  s.put(900.0)
+  s.spring_to(64.0)
+  s.grew_above(-64.0)
+  s.grew_above(64.0)
+  tree.frame(200.0, 200.0, now=2000.0)
+  debug_assert(s.drawn_now() == 64.0, "follow the content back")
+  tree.dispose()
+}
+
+test "grew above: restarting at a shorter end keeps the original destination" {
+  for target in [0.0, 64.0] {
+    let s = Scroll::plain()
+    let extra = signals::signal(0.0)
+    let (tree, _, tail) = growth_tree(s, extra)
+    s.put(900.0)
+    s.spring_to(target)
+    tree.frame(200.0, 200.0, now=40.0)
+    extra.set(-64.0)
+    s.grew_above(-64.0)
+    tail.height(300.0)
+    tree.frame(200.0, 200.0, now=40.0)
+    debug_assert(s.at(tree) == 436.0 && s.glides_till() is Some(_), "restart at the new end")
+    tree.frame(200.0, 200.0, now=56.0)
+    extra.set(0.0)
+    s.grew_above(64.0)
+    tree.frame(200.0, 200.0, now=56.0)
+    tree.frame(200.0, 200.0, now=2000.0)
+    debug_assert(s.drawn_now() == target, "landed at \{s.drawn_now()}, wanted \{target}")
+    tree.dispose()
+  }
+}
