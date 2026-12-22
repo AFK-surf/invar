@@ -759,6 +759,38 @@ fn steady_samples_text(all : Array[(Double, Double, Double)]) -> String {
   sb.to_string()
 }
 
+///| A grid may start at a fractional position. Allow for subtraction there.
+fn steady_whole_step(step : Double) -> Bool {
+  (step - step.round()).abs() < 1.0e-6
+}
+
+///| Can one choice of positions within half a grid step satisfy both
+/// braking limits? Work in the direction of travel. Put the earliest
+/// position low, s2 low and s3 high. These choices help both limits.
+fn steady_braking_fits(grid : Double, period : Double, dtb : Double, dt0 : Double, dt1 : Double, dt2 : Double, d0 : Double, d1 : Double, d2 : Double) -> Bool {
+  if grid <= 0.0 { return false }
+  // Speed change for one grid step in each frame.
+  let a = grid * period / dt0
+  let b = grid * period / dt1
+  let c = grid * period / dt2
+  let q = stop_jerk * 2.0 * period / (dt0 + dt1)
+  let r = 2.0 * period / (dt1 + dt2)
+  // Start with s0 low and s1 high. This maximizes stop_jerk*d1 - d2.
+  let last = d2 - r * (b + c)
+  let spare = stop_jerk * d1 + q * (a + b) - last
+  if spare < -1.0e-9 { return false }
+  if dtb <= 0.0 { return true }
+
+  // Moving s0 up by a fraction x of a step costs q*a*x of that margin.
+  // Moving s1 down costs more and helps the earlier limit less. Spend
+  // the margin on s0 first, then on s1 only if it helps. Both are linear.
+  let p = stop_jerk * 2.0 * period / (dtb + dt0)
+  let x = dclamp(spare / (q * a), 0.0, 1.0)
+  let y = dclamp((spare - q * a * x) / (q * (a + b) + r * b), 0.0, 1.0)
+  let earlier = stop_jerk * d0 - p * a - last
+  earlier + p * (grid * period / dtb + a) * x + dmax(0.0, p * a - r * b) * y >= -1.0e-9
+}
+
 ///|
 /// A measure's last frames (rows_steady_fault's samples, the display's frames `period` apart; it last turned back at
 /// `turned`): the frame before the last a step or a spike (off both frames round it the same way), or a dead stop (at
@@ -868,25 +900,32 @@ fn sizes_steady_fault(all : Array[(Double, Double, Double)], period : Double, tu
         // (one that set out in it, from rest at a moment between those two frames, a piece of a frame at speed (2, 25, …):
         // no slowing of its to go by, the frame after its first the one before)
         let back = all_len > 4 && all[all_len - 5].1 < s0.1
-        let d0 = if back {
+        let (d0, dtb) = if back {
           let ab = all[all_len - 5]
           let tb = ab.1
-          if reversed > tb && reversed <= s0.1 {
-            d1
+          let vb = (s0.2 - ab.2) / (s0.1 - tb) * period
+          if (reversed > tb && reversed <= s0.1) || (vb * v0 >= 0.0 && vb.abs() < 0.25 * v0.abs()) {
+            (d1, 0.0)
           } else {
-            let vb = (s0.2 - ab.2) / (s0.1 - tb) * period
-            if vb * v0 >= 0.0 && vb.abs() < 0.25 * v0.abs() {
-              d1
-            } else {
-              (vb - v0) * toward * (2.0 * period) / (s1.1 - tb)
-            }
+            ((vb - v0) * toward * (2.0 * period) / (s1.1 - tb), s0.1 - tb)
           }
         } else {
-          d1
+          (d1, 0.0)
         }
-        let before = if d0 < d1 { d0 } else { d1 }
+        let before = dmin(d0, d1)
         if before <= 0.0 || d2 > stop_jerk * before {
-          return (Some("stopped dead from \{v1.to_string()} a frame (\{v0.to_string()} before; slowing \{before.to_string()} then \{d2.to_string()}) at \{s3.1.to_string()} seen=[\{steady_samples_text(all)}]"), turned)
+          // Keep a cut at constant speed (10, 10, 5, 0). Only an observed
+          // slowdown can be explained by rounding the positions.
+          let fits = if before <= 0.0 {
+            false
+          } else {
+            let whole = steady_whole_step(s1.2 - s0.2) && steady_whole_step(s2.2 - s1.2) &&
+            steady_whole_step(s3.2 - s2.2) && (dtb == 0.0 || steady_whole_step(s0.2 - all[all_len - 5].2))
+            steady_braking_fits(if whole { 1.0 } else { px }, period, dtb, dt0, dt1, dt2, d0, d1, d2)
+          }
+          if !fits {
+            return (Some("stopped dead from \{v1.to_string()} a frame (\{v0.to_string()} before; slowing \{before.to_string()} then \{d2.to_string()}) at \{s3.1.to_string()} seen=[\{steady_samples_text(all)}]"), turned)
+          }
         }
       }
       // (a speed crest across a C1 reversal of the way that drives this very measure (rev_crest: its own, or a move across

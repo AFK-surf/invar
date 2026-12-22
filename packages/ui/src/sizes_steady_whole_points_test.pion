@@ -1,0 +1,166 @@
+///| A box under a card that opens from 40 to 200pt on a critically damped spring (stiffness 815.7) and is turned back
+///| after 9 frames at 240 Hz: the places it is drawn at, by whole points, and as the spring has them.
+
+///|
+test "sizes_steady: a spring turned back is no dead stop for being drawn by whole points" {
+  let period = 1000.0 / 240.0
+  let at = [1533.3333333333333, 1537.5, 1541.6666666666667, 1545.8333333333333, 1550.0]
+  let drawn = [103.5, 110.5, 115.5, 118.5, 118.5]
+  let seen : Array[(Double, Double, Double)] = []
+  for i, t in at {
+    seen.push((t, t, drawn[i]))
+  }
+  // (turned back at the moment of the frame at 1537.5)
+  let (fault, _) = sizes_steady_fault(seen, period, turned=-1.0e9, reversed=1537.5)
+  debug_assert(fault is Option::None, "\{fault.unwrap_or("")}")
+}
+
+///|
+test "sizes_steady: the same spring as it goes, not rounded, is judged steady" {
+  let period = 1000.0 / 240.0
+  let at = [1533.3333333333333, 1537.5, 1541.6666666666667, 1545.8333333333333, 1550.0]
+  let goes = [103.45424460, 110.45415310, 115.74950046, 118.25378589, 118.71026950]
+  let seen : Array[(Double, Double, Double)] = []
+  for i, t in at {
+    seen.push((t, t, goes[i]))
+  }
+  let (fault, _) = sizes_steady_fault(seen, period, turned=-1.0e9, reversed=1537.5)
+  debug_assert(fault is Option::None, "\{fault.unwrap_or("")}")
+}
+
+///|
+test "sizes_steady: a rounded spring can exceed the braking ratio by half a point" {
+  // The same spring over 264pt. Snapping 145.20, 156.75, 165.49, 169.62, 170.37
+  // gives steps of 12, 8, 5, 0. The last loss is 5, against a limit of 4.5.
+  let period = 1000.0 / 240.0
+  // Translate the second trace to a fractional origin and mirror it.
+  for sign in [1.0, -1.0] {
+    let seen : Array[(Double, Double, Double)] = []
+    let drawn = if sign > 0.0 { [145.0, 157.0, 165.0, 170.0, 170.0] } else { [0.1, 12.1, 20.1, 25.1, 25.1] }
+    for i, place in drawn {
+      let t = i.to_double() * period
+      seen.push((t, t, sign * place))
+    }
+    let (fault, _) = sizes_steady_fault(seen, period, turned=-1.0e9, reversed=period, px=0.5)
+    debug_assert(fault is Option::None, fault.unwrap_or(""))
+  }
+}
+
+///|
+test "sizes_steady: a turn at the window edge still exposes an abrupt stop" {
+  // Steps of 15, 12, 0 exceed the limit even with rounding. A fractional trace
+  // with steps of 8.25, 5.25, 0 has no evidence of whole-point snapping.
+  for step in [9.0, 15.0, 8.25] {
+    let end = step + step - 3.0
+    let seen = [(0.0, 0.0, 0.0), (1.0, 1.0, step), (2.0, 2.0, end), (3.0, 3.0, end)]
+    let (fault, _) = sizes_steady_fault(seen, 1.0, turned=-1.0e9, reversed=0.0)
+    if step == 9.0 {
+      // 9, 6, 0 fits once the earlier loss can vary too.
+      debug_assert(fault is Option::None, fault.unwrap_or(""))
+    } else {
+      debug_assert(fault.unwrap_or("").starts_with("stopped dead"), "abrupt stop after \{step}")
+    }
+  }
+}
+
+///|
+test "sizes_steady: the rounding allowance follows the length of the last frame" {
+  // Both pairs brake by 3 per frame. Even the most favorable rounding
+  // leaves the fastest trace above the limit (7.667 versus 7.5).
+  for pair in [(8.0, 0.5), (11.0, 2.0), (16.0, 2.0)] {
+    let (step, dt) = pair
+    let end = step + step - 3.0
+    let t = 2.0 + dt
+    let seen = [(0.0, 0.0, 0.0), (1.0, 1.0, step), (2.0, 2.0, end), (t, t, end)]
+    let (fault, _) = sizes_steady_fault(seen, 1.0, turned=-1.0e9)
+    if step < 16.0 {
+      debug_assert(fault is Option::None, fault.unwrap_or(""))
+    } else {
+      debug_assert(fault.unwrap_or("").starts_with("stopped dead"), "stop over two frames")
+    }
+  }
+}
+
+///|
+test "sizes_steady: rounding can hide the earlier loss of speed" {
+  let period = 1000.0 / 240.0
+  let seen : Array[(Double, Double, Double)] = []
+  for i, place in [47.5, 40.5, 36.5, 33.5, 33.5] {
+    let t = (30 + i).to_double() * period
+    seen.push((t, t, place))
+  }
+  let (fault, _) = sizes_steady_fault(seen, period, turned=-1.0e9, reversed=126.64)
+  debug_assert(fault is Option::None, fault.unwrap_or(""))
+  // Half-point steps have only a quarter point of uncertainty at each end.
+  let fractional = [(0.0, 0.0, 0.0), (1.0, 1.0, 5.5), (2.0, 2.0, 9.5), (3.0, 3.0, 9.5)]
+  for px in [0.0, 0.25, 0.5] {
+    let (f, _) = sizes_steady_fault(fractional, 1.0, turned=-1.0e9, px~)
+    debug_assert((f is Option::None) == (px == 0.5), "grid \{px}")
+  }
+}
+
+///|
+test "sizes_steady: the same positions must satisfy both earlier losses" {
+  // 7, 6, 5, 0 just fits. For 7.5, 6.5, 5.5, 0 each loss fits separately,
+  // but the two would need different values at the shared samples.
+  for speed in [7.0, 7.5] {
+    let end = 3.0 * speed - 3.0
+    let seen = [(0.0, 0.0, 0.0), (1.0, 1.0, speed), (2.0, 2.0, 2.0 * speed - 1.0), (3.0, 3.0, end), (4.0, 4.0, end)]
+    let (fault, _) = sizes_steady_fault(seen, 1.0, turned=-1.0e9, px=1.0)
+    debug_assert((fault is Option::None) == (speed == 7.0), "starting at \{speed}")
+  }
+  // Both middle positions must move. Moving only the first leaves a
+  // quarter point missing, moving the second all the way overcorrects.
+  let inside = [(0.0, 0.0, 0.0), (1.0, 1.0, 9.25), (2.0, 2.0, 17.5), (3.0, 3.0, 22.75), (4.0, 4.0, 22.75)]
+  let (fits, _) = sizes_steady_fault(inside, 1.0, turned=-1.0e9, px=1.0)
+  debug_assert(fits is Option::None, fits.unwrap_or(""))
+  // A stop between samples still counts even when the last two losses match.
+  let cut = [(0.0, 0.0, 0.0), (1.0, 1.0, 10.0), (2.0, 2.0, 20.0), (3.0, 3.0, 25.0), (4.0, 4.0, 25.0)]
+  let (fault, _) = sizes_steady_fault(cut, 1.0, turned=-1.0e9)
+  debug_assert(fault.unwrap_or("").starts_with("stopped dead"), "10, 10, 5, 0")
+}
+
+///|
+test "sizes_steady: seeded critically damped springs turned back at 240 Hz" {
+  let period = 1000.0 / 240.0
+  let seed = signals::ref_new(7)
+  let draw = fn() -> Int {
+    seed.v = (seed.v * 1103515245 + 12345) & 0x7fffffff
+    seed.v / 65536
+  }
+  let unit = fn() { draw().to_double() / 32768.0 }
+  let times = [0.084, 0.112, 0.22, 0.26, 0.4]
+  let frequency = fn() { 6.283185307179586 / (1.2 * times[draw() % 5]) }
+  let mut stops = 0
+  for _ in 0..<1200 {
+    let w = frequency()
+    let back = frequency()
+    let from = unit() * 300.0
+    let to = from + (if draw() % 2 == 0 { 1.0 } else { -1.0 }) * (20.0 + 580.0 * unit())
+    let k = 2 + draw() % 39
+    let fraction = unit()
+    let turn = (k.to_double() + (if draw() % 3 == 0 { fraction } else { 0.0 })) * period
+    let offset = unit()
+    let t = turn / 1000.0
+    let at = to + head_spring_pos_at(1.0, w * w, from - to, 0.0, t)
+    let velocity = (to - from) * w * w * t * dmath::exp(-w * t)
+    let seen : Array[(Double, Double, Double)] = []
+    for i in 0..<(k + 60) {
+      let now = i.to_double() * period
+      let pos = if now <= turn {
+        to + head_spring_pos_at(1.0, w * w, from - to, 0.0, now / 1000.0)
+      } else {
+        from + head_spring_pos_at(1.0, back * back, at - from, velocity, (now - turn) / 1000.0)
+      }
+      seen.push((now, now, (pos + offset).round() - offset))
+      if i >= 3 {
+        let (fault, _) = sizes_steady_fault(seen, period, turned=-1.0e9, reversed=turn)
+        if fault.unwrap_or("").starts_with("stopped dead") {
+          stops += 1
+          break
+        }
+      }
+    }
+  }
+  debug_assert(stops <= 1, "false dead stops: \{stops}")
+}
