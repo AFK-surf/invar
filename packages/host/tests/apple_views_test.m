@@ -8,7 +8,9 @@
 // one of a window let go of put in none; a window let go of while another is in place taking its views and frosts with
 // it, the other's left as they were; several frosts over one view, each just over the one before, as the views under
 // them are raised in turn; a frost over a view gone from the window put nowhere, those after it put as told; and
-// frosts asked for with no window in place, or with no numbers, putting nothing.
+// frosts asked for with no window in place, or with no numbers, putting nothing. And a camera's preview (apple_camera.h),
+// its frames and interruptions made here: a frame of brightness copied only where one is asked for, packed, never
+// mirrored, taken once, and dropped as the camera is lost, turned or closed.
 //   cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_views_test.m -framework Cocoa \
 //     -framework QuartzCore -framework CoreGraphics -framework CoreText -framework ImageIO -framework CoreVideo \
 //     -framework AVFoundation -framework CoreMedia -framework WebKit -framework VideoToolbox -framework JavaScriptCore \
@@ -23,6 +25,11 @@
 #include <sys/socket.h>
 #include <stdio.h>
 #include <unistd.h>
+// (a camera's view, iOS's, built here too: run_camera)
+#define MB_CAMERA 1
+#import "../native/apple_camera_luma.h"
+static int luma_copies;  // how many frames' brightness were copied (counted on the camera's queue, read once it is done)
+#define mb_luma_copy(...) (luma_copies++, mb_luma_copy(__VA_ARGS__))
 #import "../native/apple_views.m"
 
 // (what apple_views.m asks of the rest of the host: none of it asked of here but strings, read as the test writes
@@ -41,8 +48,11 @@ moonbit_string_t moonbit_make_string_raw(int32_t n) {
   return NULL;
 }
 moonbit_bytes_t moonbit_make_bytes(int32_t n, int value) {
-  (void)n, (void)value;
-  return NULL;
+  // (the last one made, as large as asked)
+  static uint8_t *made;
+  made = realloc(made, (size_t)n + 1);
+  memset(made, value, (size_t)n + 1);
+  return (moonbit_bytes_t)made;
 }
 CTFontRef mb_platform_font(double size, int weight, int mono) {
   (void)weight, (void)mono;
@@ -51,6 +61,7 @@ CTFontRef mb_platform_font(double size, int weight, int mono) {
 void mb_stream_attach_layer(int sid, CALayer *layer) { (void)sid, (void)layer; }
 void mb_stream_layout(int sid, double w, double h) { (void)sid, (void)w, (void)h; }
 static int outside_count, outside_last_kind, outside_last_id, outside_last_state;
+static int stood_lost;  // how often a view was said to be lost (MB_OUTSIDE_STOOD, -1)
 static int request_frame_count;
 static int canvas_hover_sync_calls, canvas_hover_sync_last_wid = -1;
 void mb_host_outside(int32_t kind, int32_t id, int32_t state) {
@@ -58,6 +69,7 @@ void mb_host_outside(int32_t kind, int32_t id, int32_t state) {
   outside_last_kind = kind;
   outside_last_id = id;
   outside_last_state = state;
+  if (kind == MB_OUTSIDE_STOOD && state == -1) stood_lost++;
 }
 void mb_host_request_frame(void) { request_frame_count++; }
 void mb_host_wake_now(void) { request_frame_count++; }
@@ -2453,6 +2465,449 @@ static void run_unbridged_site_offline(void) {
             n_pre + n_tls + n_dyn + n_sub, n_pre, n_tls, n_dyn, n_sub, state.UTF8String);
 }
 
+// ---- a camera's preview (kind 6, apple_camera.h) ----
+
+// what a camera's frames come from
+@interface MBFakeConnection : NSObject
+@property(nonatomic, getter=isEnabled) BOOL enabled;
+@property(nonatomic, getter=isVideoOrientationSupported) BOOL supportsVideoOrientation;
+@property(nonatomic) NSInteger videoOrientation;  // 1 upright, 3 on its side (AVCaptureVideoOrientation)
+@end
+@implementation MBFakeConnection
+@end
+// a preview layer's: only its connection
+@interface MBFakeLayer : NSObject
+@property(nonatomic, strong) id connection, session;
+@end
+@implementation MBFakeLayer
+@end
+
+// the camera asked for, its permission and its session left out: how often, and the last ask's generation
+static int cam_permits, cam_gen;
+static void cam_permit(id self, SEL cmd, int gen) {
+  (void)self, (void)cmd;
+  cam_permits++;
+  cam_gen = gen;
+}
+
+static void cam_turn_loop(void) {
+  for (int i = 0; i < 4; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, false);
+}
+
+static MBFakeConnection *cam_conn(void) {
+  MBFakeConnection *conn = [MBFakeConnection new];
+  conn.enabled = conn.supportsVideoOrientation = YES;
+  conn.videoOrientation = 1;
+  return conn;
+}
+
+// The camera got: its frames count from now on.
+static MBFakeConnection *cam_got(MBCamera *c, BOOL mirrored) {
+  MBFakeConnection *conn = cam_conn();
+  int turn = [c orient:(AVCaptureConnection *)conn];
+  CHECK([c take:(AVCaptureConnection *)conn mirrored:mirrored turn:turn gen:cam_gen]);
+  return conn;
+}
+
+// A frame of w x h from `conn` put on the camera's own queue: brightness x + 10 y, its rows padded.
+static void cam_send(MBCamera *c, MBFakeConnection *conn, size_t w, size_t h) {
+  CVPixelBufferRef pb = NULL;
+  NSDictionary *opts = @{(__bridge NSString *)kCVPixelBufferBytesPerRowAlignmentKey : @64};
+  CHECK(CVPixelBufferCreate(NULL, w, h, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, (__bridge CFDictionaryRef)opts,
+                            &pb) == kCVReturnSuccess);
+  CVPixelBufferLockBaseAddress(pb, 0);
+  uint8_t *y = CVPixelBufferGetBaseAddressOfPlane(pb, 0), *uv = CVPixelBufferGetBaseAddressOfPlane(pb, 1);
+  size_t ys = CVPixelBufferGetBytesPerRowOfPlane(pb, 0), uvs = CVPixelBufferGetBytesPerRowOfPlane(pb, 1);
+  CHECK(ys > w);
+  memset(y, 0xEE, ys * h);
+  for (size_t j = 0; j < h; j++)
+    for (size_t i = 0; i < w; i++) y[j * ys + i] = (uint8_t)(i + 10 * j);
+  memset(uv, 128, uvs * CVPixelBufferGetHeightOfPlane(pb, 1));
+  CVPixelBufferUnlockBaseAddress(pb, 0);
+  CMVideoFormatDescriptionRef fmt = NULL;
+  CMVideoFormatDescriptionCreateForImageBuffer(NULL, pb, &fmt);
+  CMSampleTimingInfo at = {kCMTimeInvalid, kCMTimeZero, kCMTimeInvalid};
+  CMSampleBufferRef sb = NULL;
+  CHECK(CMSampleBufferCreateReadyWithImageBuffer(NULL, pb, fmt, &at, &sb) == noErr);
+  dispatch_async(c.fq, ^{
+    [c captureOutput:c.output didOutputSampleBuffer:sb fromConnection:(AVCaptureConnection *)conn];
+    CFRelease(sb);
+  });
+  CFRelease(fmt);
+  CVPixelBufferRelease(pb);
+}
+
+// ... and heard by the main thread.
+static void cam_frame(MBCamera *c, MBFakeConnection *conn, size_t w, size_t h) {
+  cam_send(c, conn, w, h);
+  dispatch_sync(c.fq, ^{});
+  cam_turn_loop();
+}
+
+static void cam_note(MBCamera *c, NSNotificationName name) {
+  [NSNotificationCenter.defaultCenter postNotificationName:name object:c.session];
+  cam_turn_loop();
+}
+
+// Its frame of brightness taken: its size, 0 none.
+static int cam_take(int32_t id, const uint8_t **data) {
+  int32_t dims[2] = {7, 7};
+  const uint8_t *d = (const uint8_t *)mb_host_view_luma(id, dims);
+  if (data) *data = d;
+  CHECK((dims[0] == 0) == (dims[1] == 0));
+  return dims[0] * 10000 + dims[1];
+}
+
+static void run_camera_luma(void) {
+  size_t w, h;
+  const struct { size_t sw, sh; int32_t max; size_t w, h; } sizes[] = {
+      {1920, 1080, 640, 640, 360}, {1080, 1920, 640, 360, 640}, {640, 480, 1000, 640, 480}, {640, 480, 0, 640, 480},
+      {640, 480, -5, 640, 480},    {4000, 2, 100, 100, 1},      {640, 480, 1, 1, 1},        {640, 480, INT32_MAX, 640, 480}};
+  for (size_t i = 0; i < sizeof sizes / sizeof *sizes; i++) {
+    mb_luma_size(sizes[i].sw, sizes[i].sh, sizes[i].max, &w, &h);
+    CHECK(w == sizes[i].w && h == sizes[i].h);
+  }
+  // each the mean of what it stands for, the bytes past a row's end never read
+  const uint8_t src[] = {0, 10, 20, 30, 250, 250, 20, 30, 40, 50, 250, 250};
+  uint8_t out[9];
+  memset(out, 9, sizeof out);
+  CHECK(mb_luma_copy(src, 6, 4, 2, out, 2, 1) && out[0] == 15 && out[1] == 35 && out[2] == 9);
+  CHECK(mb_luma_copy(src, 6, 4, 2, out, 4, 2) && out[3] == 30 && out[4] == 20 && out[7] == 50 && out[8] == 9);
+  // (never larger, never past its rows)
+  CHECK(!mb_luma_copy(src, 6, 4, 2, out, 5, 1) && !mb_luma_copy(src, 3, 4, 2, out, 4, 2) && !mb_luma_copy(NULL, 6, 4, 2, out, 2, 1));
+}
+
+static void run_camera(void) {
+  Method permit = class_getInstanceMethod(MBCamera.class, @selector(permit:));
+  IMP was = method_setImplementation(permit, (IMP)cam_permit);
+  double info[10];
+  const uint8_t *d = NULL;
+  CHECK(mb_host_view_open(6, u16(@"sideways")) == 0 && mb_host_view_open(6, u16(@"")) == 0);
+
+  int32_t id = mb_host_view_open(6, u16(@"front"));
+  MBNative *v = views[@(id)];
+  MBCamera *c = v.camera;
+  CHECK(id > 0 && c && mb_host_view_info(id, info) == 0 && info[3] == 0 && info[6] == 0 && info[7] == 0);
+  // asked for before the camera is even asked for: its first frame
+  mb_host_view_control(id, 31, 3);
+  cam_turn_loop();
+  CHECK(cam_permits == 1);
+  MBFakeConnection *conn = cam_got(c, YES);
+  CHECK(v.content && c.preview.hidden && cam_take(id, NULL) == 0);
+  cam_frame(c, conn, 6, 4);
+  CHECK(mb_host_view_info(id, info) == 1 && info[3] == 6 && info[4] == 4 && info[6] == 1 && !c.preview.hidden);
+  // (6 x 4 at most 3: 3 x 2, each of 2 x 2; the front camera's, from its left all the same)
+  CHECK(cam_take(id, &d) == 30002 && d[0] == 6 && d[1] == 8 && d[2] == 10 && d[3] == 26);
+  CHECK(cam_take(id, NULL) == 0);
+
+  // none asked for: nothing copied, the app not woken, and its frames turned off once none was for a while
+  int wakes = request_frame_count, copies = luma_copies;
+  cam_frame(c, conn, 6, 4);
+  CHECK(luma_copies == copies && !c.luma && request_frame_count == wakes && conn.enabled);
+  [c setValue:@0 forKey:@"askedAt"];
+  cam_frame(c, conn, 6, 4);
+  dispatch_sync(c.cq, ^{});
+  CHECK(!conn.enabled && request_frame_count == wakes);
+  mb_host_view_control(id, 31, 0);
+  dispatch_sync(c.cq, ^{});
+  CHECK(conn.enabled);
+  cam_frame(c, conn, 6, 4);
+  CHECK(request_frame_count > wakes && luma_copies == copies + 1);
+  CHECK(cam_take(id, &d) == 60004 && d[0] == 0 && d[5] == 5 && d[6] == 10 && d[23] == 35);
+  // (one ask, one frame; asked again, the one ready goes)
+  cam_frame(c, conn, 6, 4);
+  CHECK(cam_take(id, NULL) == 0);
+  mb_host_view_control(id, 31, 0);
+  cam_frame(c, conn, 6, 4);
+  mb_host_view_control(id, 31, 2);
+  CHECK(cam_take(id, NULL) == 0);
+  cam_frame(c, conn, 6, 4);
+  CHECK(cam_take(id, NULL) == 20001);
+  const struct { double asked; int most; } mosts[] = {
+      {INFINITY, INT32_MAX}, {1e18, INT32_MAX}, {640.9, 640}, {0.5, 1}, {0, 0}, {-3, 0}, {NAN, 0}};
+  for (size_t i = 0; i < sizeof mosts / sizeof *mosts; i++) {
+    mb_host_view_control(id, 31, mosts[i].asked);
+    CHECK([[c valueForKey:@"lumaMax"] intValue] == mosts[i].most);
+  }
+
+  // interrupted and back before the app's next frame: said to be lost, what was asked for or ready dropped
+  for (int ready = 0; ready < 2; ready++) {
+    mb_host_view_control(id, 31, 0);
+    if (ready) cam_frame(c, conn, 6, 4);
+    CHECK((c.luma != nil) == ready);
+    int lost = stood_lost, permits = cam_permits;
+    cam_note(c, AVCaptureSessionWasInterruptedNotification);
+    CHECK(stood_lost == lost + 1 && mb_host_view_info(id, info) == -6 && info[3] == 0 && info[6] == 0 && c.preview.hidden);
+    CHECK(cam_take(id, NULL) == 0);
+    // (none asked of a camera that is lost; a frame it still had counts for nothing)
+    mb_host_view_control(id, 31, 0);
+    cam_frame(c, conn, 6, 4);
+    CHECK(!c.luma && mb_host_view_info(id, info) == -6);
+    cam_note(c, AVCaptureSessionInterruptionEndedNotification);
+    CHECK(cam_permits == permits + 1 && mb_host_view_info(id, info) == 0 && stood_lost == lost + 1);
+    conn = cam_got(c, YES);
+    cam_frame(c, conn, 6, 4);
+    CHECK(mb_host_view_info(id, info) == 1 && cam_take(id, NULL) == 0);
+  }
+  // failed under it
+  mb_host_view_control(id, 31, 0);
+  int lost = stood_lost;
+  cam_note(c, AVCaptureSessionRuntimeErrorNotification);
+  CHECK(stood_lost == lost + 1 && mb_host_view_info(id, info) == -6 && cam_take(id, NULL) == 0);
+  // an interruption's end while it is asked for already: what was asked of it meanwhile goes, and the app is told
+  cam_note(c, AVCaptureSessionInterruptionEndedNotification);
+  mb_host_view_control(id, 31, 0);
+  lost = stood_lost;
+  cam_note(c, AVCaptureSessionInterruptionEndedNotification);
+  CHECK(stood_lost == lost + 1 && mb_host_view_info(id, info) == 0);
+  conn = cam_got(c, YES);
+  cam_frame(c, conn, 6, 4);
+  CHECK(mb_host_view_info(id, info) == 1 && cam_take(id, NULL) == 0);
+
+  // a frame grabbed as it shows: the front camera's mirrored
+  mb_host_view_control(id, 21, 0);
+  CHECK(v.stillState == 1);
+  cam_frame(c, conn, 200, 2);
+  for (int i = 0; i < 200 && v.stillState == 1; i++) cam_turn_loop();
+  CHECK(v.stillState == 2 && v.still.length > 0);
+  NSBitmapImageRep *rep = v.still ? [NSBitmapImageRep imageRepWithData:v.still] : nil;
+  CHECK(rep.pixelsWide == 200 && [rep colorAtX:2 y:0].redComponent > [rep colorAtX:197 y:0].redComponent + 0.3);
+
+  // turned: the one it showed counts no more, neither its frame ready nor one of its that comes late
+  mb_host_view_control(id, 31, 0);
+  cam_frame(c, conn, 6, 4);
+  int permits = cam_permits;
+  mb_host_view_control(id, 30, 1);
+  CHECK(cam_permits == permits && c.luma);  // (the front one already: nothing)
+  mb_host_view_control(id, 30, 0);
+  CHECK(cam_permits == permits + 1 && !c.front && cam_take(id, NULL) == 0 && mb_host_view_info(id, info) == 0);
+  mb_host_view_control(id, 31, 0);
+  MBFakeConnection *back = cam_got(c, NO);
+  cam_frame(c, conn, 6, 4);
+  CHECK(!c.luma && mb_host_view_info(id, info) == 0);
+  cam_frame(c, back, 4, 6);
+  CHECK(mb_host_view_info(id, info) == 1 && info[3] == 4 && info[4] == 6 && cam_take(id, NULL) == 40006);
+
+  // closed: nothing of it left, no frame of it counts
+  mb_host_view_control(id, 31, 0);
+  mb_host_view_close(id);
+  cam_frame(c, back, 6, 4);
+  CHECK(!c.luma && cam_take(id, NULL) == 0 && c.closed);
+  lost = stood_lost;
+  cam_note(c, AVCaptureSessionWasInterruptedNotification);
+  CHECK(stood_lost == lost);
+
+  // turned before it was asked for: asked for once, of the other camera
+  permits = cam_permits;
+  id = mb_host_view_open(6, u16(@"back"));
+  mb_host_view_control(id, 30, 1);
+  cam_turn_loop();
+  CHECK(cam_permits == permits + 1 && views[@(id)].camera.front);
+  mb_host_view_close(id);
+  method_setImplementation(permit, was);
+}
+
+// The camera's preview, its size, a frame of brightness and one grabbed all lie the same way: 6 x 4 where on its side.
+static void cam_agrees(MBNative *v, MBFakeConnection *conn, BOOL side) {
+  MBCamera *c = v.camera;
+  double info[10];
+  CHECK(conn.videoOrientation == (side ? 3 : 1));
+  CHECK(((MBFakeConnection *)((MBFakeLayer *)(id)c.layer).connection).videoOrientation == conn.videoOrientation);
+  CHECK(mb_host_view_info(v.vid, info) == 1 && info[3] == (side ? 6 : 4) && info[4] == (side ? 4 : 6));
+  CHECK(cam_take(v.vid, NULL) == (side ? 60004 : 40006));
+  for (int i = 0; i < 200 && v.stillState == 1; i++) cam_turn_loop();
+  NSBitmapImageRep *rep = v.still ? [NSBitmapImageRep imageRepWithData:v.still] : nil;
+  CHECK(v.stillState == 2 && rep.pixelsWide == (side ? 6 : 4) && rep.pixelsHigh == (side ? 4 : 6));
+}
+
+// The window turned, the camera turned and its session lost while one is being opened.
+static void run_camera_races(void) {
+  Method permit = class_getInstanceMethod(MBCamera.class, @selector(permit:));
+  IMP was = method_setImplementation(permit, (IMP)cam_permit);
+  double info[10];
+  int32_t vid = mb_host_view_open(6, u16(@"back"));
+  MBNative *v = views[@(vid)];
+  MBCamera *c = v.camera;
+  MBFakeLayer *layer = [MBFakeLayer new];
+  layer.connection = cam_conn();
+  c.layer = (AVCaptureVideoPreviewLayer *)(id)layer;
+  cam_turn_loop();
+
+  // the window turned after the connection was set and before its frames count: set again as they do
+  mb_host_view_control(vid, 31, 0);
+  MBFakeConnection *conn = cam_conn();
+  int turn = [c orient:(AVCaptureConnection *)conn];
+  [c turnTo:3];
+  CHECK(conn.videoOrientation == 1);
+  CHECK([c take:(AVCaptureConnection *)conn mirrored:NO turn:turn gen:cam_gen]);
+  CHECK(conn.videoOrientation == 3);
+  cam_frame(c, conn, 6, 4);
+  mb_host_view_control(vid, 21, 0);
+  cam_frame(c, conn, 6, 4);
+  cam_agrees(v, conn, YES);
+
+  // turned with the first frame on its way: that one shows nothing, answers nothing. First as it is not heard yet, then
+  // as it comes before the connection is set
+  mb_host_view_control(vid, 30, 1);
+  mb_host_view_control(vid, 31, 0);
+  conn = cam_got(c, NO);
+  cam_send(c, conn, 6, 4);
+  dispatch_sync(c.fq, ^{});
+  dispatch_suspend(c.cq);
+  [c turnTo:1];
+  cam_turn_loop();
+  CHECK(mb_host_view_info(vid, info) == 0 && info[3] == 0 && !c.luma);
+  cam_frame(c, conn, 6, 4);
+  CHECK(conn.videoOrientation == 3 && mb_host_view_info(vid, info) == 0 && !c.luma);
+  dispatch_resume(c.cq);
+  dispatch_sync(c.cq, ^{});
+  cam_frame(c, conn, 4, 6);
+  mb_host_view_control(vid, 21, 0);
+  cam_frame(c, conn, 4, 6);
+  cam_agrees(v, conn, NO);
+
+  // turned while it shows, a frame asked for and one grabbed, both answered by one of before that was not heard yet
+  mb_host_view_control(vid, 31, 0);
+  mb_host_view_control(vid, 21, 0);
+  cam_send(c, conn, 4, 6);
+  dispatch_sync(c.fq, ^{});
+  [c turnTo:3];
+  dispatch_sync(c.cq, ^{});
+  for (int i = 0; i < 20; i++) cam_turn_loop();
+  CHECK(!c.luma && v.stillState == 1 && mb_host_view_info(vid, info) == 1 && info[3] == 6 && info[4] == 4);
+  cam_frame(c, conn, 6, 4);
+  cam_agrees(v, conn, YES);
+  // frames of before that come even after the connection was set: none answers what was asked since
+  [c turnTo:1];
+  dispatch_sync(c.cq, ^{});
+  mb_host_view_control(vid, 31, 0);
+  mb_host_view_control(vid, 21, 0);
+  cam_frame(c, conn, 6, 4);
+  cam_frame(c, conn, 6, 4);
+  for (int i = 0; i < 20; i++) cam_turn_loop();
+  CHECK(!c.luma && v.stillState == 1 && mb_host_view_info(vid, info) == 1 && info[3] == 4 && info[4] == 6);
+  cam_frame(c, conn, 4, 6);
+  cam_agrees(v, conn, NO);
+  // (turned and back before any frame: as large as before is as it is to be, one made in between is not)
+  [c turnTo:3];
+  dispatch_sync(c.cq, ^{});
+  [c turnTo:1];
+  dispatch_sync(c.cq, ^{});
+  mb_host_view_control(vid, 31, 0);
+  mb_host_view_control(vid, 21, 0);
+  cam_frame(c, conn, 6, 4);
+  for (int i = 0; i < 20; i++) cam_turn_loop();
+  CHECK(!c.luma && v.stillState == 1 && mb_host_view_info(vid, info) == 1 && info[3] == 4 && info[4] == 6);
+  cam_frame(c, conn, 4, 6);
+  cam_agrees(v, conn, NO);
+  // (one counted: none is late any more, whatever its size)
+  mb_host_view_control(vid, 31, 0);
+  cam_frame(c, conn, 6, 4);
+  CHECK(cam_take(vid, NULL) == 60004);
+  cam_frame(c, conn, 4, 6);
+  CHECK(mb_host_view_info(vid, info) == 1 && info[3] == 4 && info[4] == 6);
+  // (frames that do not turn with the window: waited for about a second, then taken as they are)
+  [c turnTo:3];
+  dispatch_sync(c.cq, ^{});
+  mb_host_view_control(vid, 31, 0);
+  for (int i = 0; i < kCameraLate; i++) cam_send(c, conn, 4, 6);
+  dispatch_sync(c.fq, ^{});
+  cam_turn_loop();
+  CHECK(!c.luma);
+  cam_frame(c, conn, 4, 6);
+  CHECK(cam_take(vid, NULL) == 40006 && mb_host_view_info(vid, info) == 1 && info[3] == 4 && info[4] == 6);
+  cam_frame(c, conn, 6, 4);
+  CHECK(mb_host_view_info(vid, info) == 1 && info[3] == 6 && info[4] == 4);
+  // (its frames off: on again, so that the size is one of a frame)
+  [c setValue:@0 forKey:@"askedAt"];
+  cam_frame(c, conn, 6, 4);
+  dispatch_sync(c.cq, ^{});
+  CHECK(!conn.enabled);
+  [c turnTo:1];
+  dispatch_sync(c.cq, ^{});
+  CHECK(conn.enabled && conn.videoOrientation == 1);
+  cam_frame(c, conn, 4, 6);
+
+  // turned upside down with the first frame on its way: the next, as large as it, shows all the same
+  mb_host_view_control(vid, 30, 0);
+  conn = cam_got(c, NO);
+  cam_send(c, conn, 4, 6);
+  dispatch_sync(c.fq, ^{});
+  dispatch_suspend(c.cq);
+  [c turnTo:2];
+  cam_turn_loop();
+  CHECK(mb_host_view_info(vid, info) == 0);
+  // (nor one that comes before its connection is set, which no size tells)
+  cam_frame(c, conn, 4, 6);
+  CHECK(conn.videoOrientation == 1 && mb_host_view_info(vid, info) == 0);
+  dispatch_resume(c.cq);
+  dispatch_sync(c.cq, ^{});
+  cam_frame(c, conn, 4, 6);
+  CHECK(conn.videoOrientation == 2 && mb_host_view_info(vid, info) == 1 && info[3] == 4 && info[4] == 6);
+  mb_host_view_control(vid, 30, 1);
+
+  // turned to the other camera and back, the first one's connection used again: a frame of it from before is not heard
+  dispatch_suspend(c.fq);
+  cam_send(c, conn, 4, 6);
+  mb_host_view_control(vid, 30, 0);
+  mb_host_view_control(vid, 30, 1);
+  mb_host_view_control(vid, 31, 0);
+  turn = [c orient:(AVCaptureConnection *)conn];
+  dispatch_semaphore_t took = dispatch_semaphore_create(0);
+  int gen = cam_gen;
+  dispatch_async(c.cq, ^{
+    [c take:(AVCaptureConnection *)conn mirrored:YES turn:turn gen:gen];
+    dispatch_semaphore_signal(took);
+  });
+  dispatch_semaphore_wait(took, dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC));
+  dispatch_resume(c.fq);
+  dispatch_sync(c.cq, ^{});
+  dispatch_sync(c.fq, ^{});
+  cam_turn_loop();
+  CHECK(mb_host_view_info(vid, info) == 0 && !c.luma);
+  cam_frame(c, conn, 4, 6);
+  CHECK(mb_host_view_info(vid, info) == 1 && cam_take(vid, NULL) == 40006);
+
+  // an interruption's end heard after the camera was turned: the new one opens once, what was asked of it kept
+  int said0 = stood_lost, permits0 = cam_permits;
+  [NSNotificationCenter.defaultCenter postNotificationName:AVCaptureSessionInterruptionEndedNotification object:c.session];
+  mb_host_view_control(vid, 30, 0);
+  mb_host_view_control(vid, 31, 0);
+  cam_turn_loop();
+  CHECK(stood_lost == said0 && cam_permits == permits0 + 1 && mb_host_view_info(vid, info) == 0);
+  // (and what the one before gave says nothing of its frames, as large as those though the window turned)
+  [c turnTo:3];
+  cam_frame(c, cam_got(c, NO), 4, 6);
+  CHECK(mb_host_view_info(vid, info) == 1 && cam_take(vid, NULL) == 40006);
+  [c turnTo:1];
+  mb_host_view_control(vid, 30, 1);
+
+  // its session failed or interrupted, and the camera turned before the main thread heard: the new one opens all the same
+  NSNotificationName lost[] = {AVCaptureSessionRuntimeErrorNotification, AVCaptureSessionWasInterruptedNotification};
+  for (int i = 0; i < 2; i++) {
+    int said = stood_lost, permits = cam_permits;
+    [NSNotificationCenter.defaultCenter postNotificationName:lost[i] object:c.session];
+    mb_host_view_control(vid, 30, i);
+    mb_host_view_control(vid, 31, 0);
+    cam_turn_loop();
+    CHECK(stood_lost == said && cam_permits == permits + 1 && mb_host_view_info(vid, info) == 0);
+    conn = cam_got(c, NO);
+    cam_frame(c, conn, 4, 6);
+    CHECK(mb_host_view_info(vid, info) == 1 && cam_take(vid, NULL) == 40006);
+    // (its own is heard, and it is back once an interruption ends)
+    cam_note(c, lost[i]);
+    CHECK(stood_lost == said + 1 && mb_host_view_info(vid, info) == -6);
+    cam_note(c, AVCaptureSessionInterruptionEndedNotification);
+    CHECK(cam_permits == permits + 2 && mb_host_view_info(vid, info) == 0);
+    cam_frame(c, cam_got(c, NO), 4, 6);
+    CHECK(mb_host_view_info(vid, info) == 1);
+  }
+  mb_host_view_close(vid);
+  dispatch_sync(c.cq, ^{});
+  cam_turn_loop();
+  method_setImplementation(permit, was);
+}
+
 int main(void) {
   @autoreleasepool {
     // (the views' own lines, vlog's on stdout, kept out of the check's)
@@ -2475,6 +2930,9 @@ int main(void) {
     run_unbridged_site_frames();
     run_unbridged_site_offline();
     run_keep_save_path();
+    run_camera_luma();
+    run_camera();
+    run_camera_races();
     fflush(stdout);
     dup2(out, 1);
     close(out);
