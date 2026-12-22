@@ -618,10 +618,8 @@ pub struct Tree {
   mut focus_row_list : Option[NodeId]
   mut focus_row_n : Int
   mut focus_parked : Option[(NodeId, Bool)]
-  focus_opened : Array[(NodeId, Option[NodeId])]
-  focus_gone : Array[NodeId]
-  focus_firsts : collections::OrderedSet[NodeId]
-  focus_first_takes : collections::OrderedMap[NodeId, (Said) -> Bool]
+  focus_pending : collections::OrderedMap[NodeId, FocusRule]
+  focus_rules : collections::OrderedMap[NodeId, FocusRule]
   layer_openers : collections::OrderedMap[NodeId, Opener]
   // (acts started in the current person input/event, keyed by globally unique signals cause ID: Tree::acted_on_now; and,
   // for each layer that gives the focus, the one it was as the layer opened: Tree::acted_opener_of)
@@ -1393,10 +1391,8 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     focus_row_n: 0,
     focus_parked: Option::None,
     focus_visible: false,
-    focus_opened: [],
-    focus_gone: [],
-    focus_firsts: collections::ordered_set_from_array([]),
-    focus_first_takes: collections::ordered_map_new(),
+    focus_pending: collections::ordered_map_new(),
+    focus_rules: collections::ordered_map_new(),
     layer_openers: collections::ordered_map_new(),
     acts: Option::None,
     press_by: Option::None,
@@ -3081,7 +3077,8 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.flip_lists.clear()
   self.old_built_waits.clear()
   self.shown_bys.clear()
-  self.focus_first_takes.clear()
+  self.focus_rules.clear()
+  self.focus_pending.clear()
   self.sight_tellers.clear()
   self.shakes_said.clear()
   self.alone_asks.clear()
@@ -17555,14 +17552,14 @@ fn Tree::wheelless_at(self : Tree, at : Int) -> Bool {
 /// nowhere), whatever a modal layer says of it.
 // bind n once per hop without retaining self.nodes in pressless_own_at / out_at
 // O(1) where no live node carries any of these marks (zz_invar_hit_hot.pion)
-fn Tree::pressless_own_at(self : Tree, at : Int) -> Bool {
+fn Tree::pressless_own_at(self : Tree, at : Int, wait_layout~ : Bool = false) -> Bool {
   if self.pressless_marked_none() {
     return false
   }
   let mut i = at
   while i >= 0 {
     // (in its bones: not there yet, View::bones)
-    if self.nodes[i].left_at() >= 0.0 || self.nodes[i].inert() || self.nodes[i].out() || self.nodes[i].interact.input.extra.bones != 0L {
+    if self.nodes[i].left_at() >= 0.0 || self.nodes[i].inert() || (!wait_layout && self.nodes[i].out()) || self.nodes[i].interact.input.extra.bones != 0L {
       return true
     }
     i = self.nodes[i].parent()

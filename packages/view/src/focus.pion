@@ -582,6 +582,17 @@ fn Tree::inputs_each(self : Tree, at : Int) -> Unit {
   }
 }
 
+// One registration per layer. A commit compares the final state with what the host saw.
+struct FocusRule {
+  mut active : Option[signals::Signal[() -> Bool]]
+  target : Option[NodeId]
+  mut open : Bool
+  mut told : Bool
+  first : Bool
+  takes : Option[(Said) -> Bool]
+  returns : Bool
+}
+
 ///|
 /// A layer (a node over others, modal or not) that gives the keyboard's focus to `to`, a node it holds, as it opens,
 /// and gives it back to what had it then as it goes (leaving, or let go), where the focus is in it or nowhere then, as
@@ -589,8 +600,12 @@ fn Tree::inputs_each(self : Tree, at : Int) -> Unit {
 /// closed it is committed whole, as what a modal layer says is (Tree::modals_now): the layers opened in one change
 /// each in turn from the lowest, as they are drawn, the focus on the topmost's `to`, each giving it back to what the
 /// one under it gave it to (Tree::on_layers_focus).
-pub fn View::focus_opens(self : View, to : View) -> View {
-  self.layer_focus(Some(to.id()))
+/// With `active`, a retained layer opens each time it becomes active and closes when inactive.
+/// `return_focus=false` opts out of giving back focus when the layer closes.
+/// Without `active` the layer opens on mount. Leaving closes either kind until it comes back.
+/// On the same layer the first declaration sets the policy. Every active condition must hold.
+pub fn View::focus_opens(self : View, to : View, active? : () -> Bool, return_focus? : Bool) -> View {
+  self.layer_focus(Some(to.id()), active?=active, return_focus?=return_focus)
 }
 
 ///|
@@ -601,34 +616,36 @@ pub fn View::focus_opens(self : View, to : View) -> View {
 /// no keys, no Tab stop: a dialog's), given it as it opens. `takes`: to the first of what it holds that takes it and says
 /// what `takes` holds (View::says; a dialog's fields and choices, not its buttons), its own ground keeping it where none
 /// does; an old view it hosts, what that registered.
-pub fn View::focus_opens_first(self : View, takes? : (Said) -> Bool) -> View {
-  guard self.live() is Some(_) else { return self }
-  let layer = self.id()
-  let tree = self.tree
-  tree.focus_firsts.insert(layer)
-  match takes {
-    Some(f) => tree.focus_first_takes.set(layer, f)
-    Option::None => ()
-  }
-  self.owns(fn() {
-    tree.focus_firsts.remove(layer)
-    tree.focus_first_takes.remove(layer)
-  })
-  self.layer_focus(Some(layer))
+pub fn View::focus_opens_first(self : View, takes? : (Said) -> Bool, active? : () -> Bool, return_focus? : Bool) -> View {
+  self.layer_focus(Some(self.id()), first=true, takes?=takes, active?=active, return_focus?=return_focus)
 }
 
 ///|
 /// Whether layer `layer` gives the focus to the first of what it holds that takes it as it opens
 /// (View::focus_opens_first).
 pub fn Tree::opens_first(self : Tree, layer : NodeId) -> Bool {
-  self.focus_firsts.contains(layer)
+  match self.focus_rules.get(layer) {
+    Some(rule) => rule.first
+    None => false
+  }
 }
 
 ///|
 /// What layer `layer` gives the focus to the first of only, as it opens: what that one says holding (View::focus_opens_first's
 /// `takes`); None, the first of what it holds that takes it, whatever it says.
 pub fn Tree::opens_first_takes(self : Tree, layer : NodeId) -> Option[(Said) -> Bool] {
-  self.focus_first_takes.get(layer)
+  match self.focus_rules.get(layer) {
+    Some(rule) => rule.takes
+    None => None
+  }
+}
+
+/// Whether the layer gives back focus on close.
+pub fn Tree::returns_focus(self : Tree, layer : NodeId) -> Bool {
+  match self.focus_rules.get(layer) {
+    Some(rule) => rule.returns
+    None => true
+  }
 }
 
 ///|
@@ -636,8 +653,8 @@ pub fn Tree::opens_first_takes(self : Tree, layer : NodeId) -> Option[(Said) -> 
 /// where it is (a field a finger opened a menu beside: kit's dropdown_menu's initial focus none), what had it as it
 /// opened, or what that one under it gives back, given it back as it goes where the focus is in it then or nowhere;
 /// what opens over it in the same change gives back what had it before this one, as though this one were not there.
-pub fn View::focus_returns(self : View) -> View {
-  self.layer_focus(Option::None)
+pub fn View::focus_returns(self : View, active? : () -> Bool) -> View {
+  self.layer_focus(Option::None, active?=active)
 }
 
 ///|
@@ -684,45 +701,73 @@ pub fn Tree::opener_of(self : Tree, layer : NodeId) -> Option[Opener] {
 }
 
 ///|
-/// Whether node `id` could be given the focus as a layer over it goes (View::opened_by): it lives, is not leaving and
-/// takes the focus (View::focusable); what a modal layer over it keeps from input may still be given it, as that goes.
-pub fn Tree::focus_back_takes(self : Tree, id : NodeId) -> Bool {
-  self.alive_id(id) && !self.leaving_at(id.at) && self.nodes[id.at].interact.input.bit(input_focusable)
+/// A layer may give focus through a modal that is closing or wait for layout.
+/// A hosted stop has its own focusability, but shares its island's input gates.
+pub fn Tree::focus_back_takes(self : Tree, id : NodeId, hosted~ : Bool = false) -> Bool {
+  self.alive_id(id) && (hosted || self.nodes[id.at].interact.input.bit(input_focusable)) &&
+  self.held_from_root(id.at) && self.in_use_at(id.at) && !self.pressless_own_at(id.at, wait_layout=true)
 }
 
 ///|
-/// Layer `self` told as giving the focus to `target` as it opens (none: nothing), giving back as it goes.
-fn View::layer_focus(self : View, target : Option[NodeId]) -> View {
+fn View::layer_focus(self : View, target : Option[NodeId], active? : () -> Bool, first~ : Bool = false, takes? : (Said) -> Bool, return_focus? : Bool) -> View {
   guard self.live() is Some(_) else { return self }
   let layer = self.id()
   let tree = self.tree
-  // (gone: told once as it goes; come back as it leaves (the same node, shown again), opened again)
-  let gone = signals::ref_new(false)
-  let went = fn() {
-    if !gone.v {
-      gone.v = true
-      tree.focus_gone.push(layer)
-      tree.modals_told()
+  let existing = tree.focus_rules.get(layer)
+  let rule = match existing {
+    Some(r) => {
+      // The first declaration chooses the policy. A later press can still be
+      // the opener while this opening is waiting for the host.
+      if r.open && !r.told && signals::current_cause() != 0 { tree.acted_open(layer) }
+      if active is None { return self }
+      r
+    }
+    None => {
+      let r = FocusRule::{ target, active: None, open: false, told: false, first, takes, returns: return_focus.unwrap_or(true) }
+      tree.focus_rules.set(layer, r)
+      r
     }
   }
-  tree.acted_open(layer)
-  tree.focus_opened.push((layer, target))
-  tree.modals_told()
-  // (told as it, or what holds it, starts leaving and as it comes back, however it goes: with a show's `leave`, or
-  // closing its room down a column on a cause's change, where what is leaving reads nothing of its leaving: so the
-  // focus given back as it is closed, the same either way)
-  self.on_leaving(went) |> ignore
-  self.on_back(fn() {
-    // (not while it is still on its own way out: what holds it come back tells it back too, View::come_back)
-    if gone.v && !tree.leaving_at(layer.at) {
-      gone.v = false
-      tree.acted_open(layer)
-      tree.focus_opened.push((layer, target))
-      tree.modals_told()
+  let update = fn(on : Bool) {
+    if on == rule.open { return }
+    rule.open = on
+    if on { tree.acted_open(layer) }
+    if on || rule.told {
+      tree.focus_pending.set(layer, rule)
+    } else {
+      tree.focus_pending.remove(layer)
     }
-  }) |> ignore
-  self.owns(went)
-  self.owns(fn() { tree.layer_acted.remove(layer) })
+    tree.modals_told()
+  }
+  if existing is None {
+    let close = fn() { update(false) }
+    self.on_leaving(close)
+    self.on_back(fn() {
+      if !rule.open && !tree.leaving_at(layer.at) {
+        match rule.active {
+          Some(check) => update((check.untracked())())
+          None => update(true)
+        }
+      }
+    })
+    self.owns(fn() {
+      close()
+      tree.focus_rules.remove(layer)
+      tree.layer_acted.remove(layer)
+    })
+  }
+  match (active, rule.active) {
+    (Some(read), Some(check)) => {
+      let prior = check.untracked()
+      check.set(fn() { prior() && read() })
+    }
+    (Some(read), None) => {
+      let check = signals::signal_by(read, same=fn(_, _) { false })
+      rule.active = Some(check)
+      self.reacts(fn() { (check.get())() && !self.leaving() }, update)
+    }
+    (None, _) => update(true)
+  }
   self
 }
 
@@ -732,64 +777,34 @@ fn View::layer_focus(self : View, target : Option[NodeId]) -> View {
 /// lowest first as they are drawn, each with the node it gives the focus to (`opened`: the focus to the topmost's,
 /// where it can take it; each giving it back to what had it before it, the one under it's; none: View::focus_returns,
 /// the focus left where it is, what is over it giving back what had it before it).
-// retain initial-mount focus_opened until host registers on_layers_focus
+/// A layer closed and reopened in the same commit is opened again without a close.
+/// It gets a new opener and stack position. If it still held focus or focus was lost,
+/// the host carries the previous stop over to the new opening.
 pub fn Tree::on_layers_focus(self : Tree, f : (Array[NodeId], Array[(NodeId, Option[NodeId])]) -> Unit) -> Unit {
   self.by_host.on_layers_focus = f
   self.has_layers_focus = true
-  if self.focus_opened.length() > 0 || self.focus_gone.length() > 0 {
-    self.layers_focus_told()
-  }
+  self.layers_focus_told()
 }
 
 ///|
-/// The layers that give the focus opened and gone since last told, told what hosts the tree (Tree::on_layers_focus):
-/// those opened that still are and are not leaving, as they are drawn, the lowest first.
 fn Tree::layers_focus_told(self : Tree) -> Unit {
-  if self.focus_opened.is_empty() && self.focus_gone.is_empty() {
-    return
-  }
-  if !self.has_layers_focus {
-    let kept : Array[(NodeId, Option[NodeId])] = []
-    for o in self.focus_opened {
-      if self.alive_id(o.0) && !self.leaving_at(o.0.at) && !self.focus_gone.contains(o.0) && !array_any(kept, fn(p) { p.0 == o.0 }) {
-        kept.push(o)
-      }
-    }
-    self.focus_opened.clear()
-    for o in kept {
-      self.focus_opened.push(o)
-    }
-    self.focus_gone.clear()
-    return
-  }
+  let pending = self.focus_pending
+  if !self.has_layers_focus || pending.is_empty() { return }
   let gone : Array[NodeId] = []
-  for l in self.focus_gone {
-    if !gone.contains(l) {
-      gone.push(l)
-    }
-  }
-  self.focus_gone.clear()
-  // (those open as the change leaves them: not let go, not leaving; one gone and come back in it, open)
-  let opened : Array[(NodeId, Option[NodeId])] = []
-  for o in self.focus_opened {
-    if self.alive_id(o.0) && !self.leaving_at(o.0.at) && !collections::arr_iter(opened).any(fn(p) { p.0 == o.0 }) {
-      opened.push(o)
-    }
-  }
-  self.focus_opened.clear()
   let by : Array[((NodeId, Option[NodeId]), Array[Int])] = []
-  for o in opened {
-    match self.layer_path(o.0.at) {
-      Some(p) => {
-        let mut j = by.length()
-        while j > 0 && drawn_after(by[j - 1].1, p) {
-          j = j - 1
-        }
-        collections::arr_insert(by, j, (o, p))
-      }
-      Option::None => ()
+  for id in pending.keys() {
+    guard pending.get(id) is Some(rule) else { continue }
+    if rule.open && self.alive_id(id) && !self.leaving_at(id.at) && self.layer_path(id.at) is Some(path) {
+      let mut j = by.length()
+      while j > 0 && drawn_after(by[j - 1].1, path) { j -= 1 }
+      collections::arr_insert(by, j, ((id, rule.target), path))
+      rule.told = true
+    } else if rule.told {
+      gone.push(id)
+      rule.told = false
     }
   }
+  pending.clear()
   (self.by_host.on_layers_focus)(gone, collections::arr_map(by, fn(e) { e.0 }))
 }
 

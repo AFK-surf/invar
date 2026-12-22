@@ -1,0 +1,242 @@
+import "signals"
+import "view"
+
+fn layer_button(v : view::View) -> view::View {
+  v.box(fn(b) { b.width(80.0).height(32.0).focusable(true) })
+}
+
+test "layer stop: waiting for layout under a modal leaves its focus alone" {
+  let open = signals::signal(false)
+  let modal = signals::signal(false)
+  let buttons : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    root.box(fn(v) {
+      v.laid_nowhere(fn() { !open.get() }).focus_opens(layer_button(v), active=fn() { open.get() })
+    })
+    root.show(fn() { modal.get() }, fn(v) {
+      let b = layer_button(v)
+      buttons.push(b)
+      v.modal(true).focus_opens(b)
+    })
+  })
+  t.frame()
+  modal.set(true)
+  t.frame()
+  debug_assert(buttons[0].focused(), "modal open")
+  open.set(true)
+  t.frame()
+  debug_assert(buttons[0].focused(), "lost to covered target")
+  t.dispose()
+}
+
+test "layer stop: old opener removed from a live island" {
+  let show = signals::signal(true)
+  let open = signals::signal(false)
+  let id = signals::ref_new(0)
+  let buttons : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    buttons.push(layer_button(root))
+    old(root, fn(c) {
+      if show.get() {
+        id.v = c.id("opener")
+        c.box(id=id.v, w=.Px(80.0), h=.Px(32.0), taps=true, fn() { })
+        c.focusable(id.v)
+      }
+    }).width(120.0).height(50.0)
+    root.show(fn() { open.get() }, fn(v) {
+      v.opened_by(.ByOld(id.v)).focus_opens(layer_button(v))
+    })
+  })
+  t.frame()
+  buttons[0].ask_focus()
+  debug_assert(g().old_focus_island(id.v) is Some(_), "missing island")
+  debug_assert(find_focusable(g().last_focusables, id.v) is Some(_), "old stop not registered")
+  open.set(true)
+  t.frame()
+  show.set(false)
+  t.frame()
+  debug_assert(find_focusable(g().last_focusables, id.v) is None, "old stop still present")
+  open.set(false)
+  t.frame()
+  debug_assert(buttons[0].focused(), "returned to removed control")
+  t.dispose()
+}
+
+test "layer stop: a covered opener yields to the previous focus" {
+  let outer = signals::signal(false)
+  let inner = signals::signal(false)
+  let buttons : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    let page = layer_button(root)
+    root.show(fn() { outer.get() }, fn(v) {
+      let b = layer_button(v)
+      buttons.push(b)
+      v.modal(true).focus_opens(b)
+    })
+    root.show(fn() { inner.get() }, fn(v) {
+      v.modal(true).opened_by(.ByNode(page.id())).focus_opens(layer_button(v))
+    })
+  })
+  t.frame()
+  outer.set(true)
+  t.frame()
+  inner.set(true)
+  t.frame()
+  inner.set(false)
+  t.frame()
+  debug_assert(buttons[0].focused(), "covered opener suppressed back")
+  t.dispose()
+}
+
+test "layer stop: closing a nonreturning child with its parent" {
+  let a = signals::signal(false)
+  let b = signals::signal(false)
+  let buttons : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    buttons.push(layer_button(root))
+    root.box(fn(v) {
+      v.presses(a).focus_opens(layer_button(v), active=fn() { a.get() })
+      v.box(fn(w) { w.presses(b).focus_opens(layer_button(w), active=fn() { b.get() }, return_focus=false) })
+    })
+  })
+  t.frame()
+  buttons[0].ask_focus()
+  a.set(true)
+  t.frame()
+  b.set(true)
+  t.frame()
+  buttons[0].tree.event(10.0, fn() { a.set(false); b.set(false) })
+  t.frame()
+  debug_assert(buttons[0].focused(), "child suppressed parent")
+  t.dispose()
+}
+
+test "layer stop: reopening takes a new opener" {
+  let open = signals::signal(false)
+  let again = signals::ref_new(false)
+  let buttons : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    buttons.push(layer_button(root))
+    buttons.push(layer_button(root))
+    let layer = root.box(fn(v) {
+      v.opened_by(.ByNode(buttons[0].id())).focus_opens(layer_button(v), active=fn() { open.get() })
+    })
+    root.reacts(fn() { open.get() }, at_start=false, fn(on) {
+      if !on && again.v {
+        layer.opened_by(.ByNode(buttons[1].id()))
+        open.set(true)
+      }
+    })
+  })
+  t.frame()
+  buttons[0].ask_focus()
+  open.set(true)
+  t.frame()
+  again.v = true
+  buttons[0].tree.event(10.0, fn() { open.set(false) })
+  t.frame()
+  again.v = false
+  open.set(false)
+  t.frame()
+  debug_assert(buttons[1].focused(), "stale opener")
+  t.dispose()
+}
+
+///|
+/// Each layer has three lifetimes, with or without a modal and with or without return.
+fn stop_fixture(root : view::View, mode : Int, on : signals::Signal[Bool], reopen : signals::Ref[Bool]) -> Unit {
+  let install = fn(v : view::View) -> Unit {
+    v.over(true).width(100.0).height(40.0)
+    if mode >= 6 { v.modal(on) }
+    if mode % 3 == 2 { v.laid_nowhere(fn() { !on.get() }) }
+    let b = layer_button(v)
+    let returns = mode % 6 < 3
+    if mode % 3 == 0 {
+      v.focus_opens(b, return_focus=returns)
+    } else {
+      v.presses(on).focus_opens(b, active=fn() { on.get() }, return_focus=returns)
+    }
+  }
+  if mode % 3 == 0 { root.show(fn() { on.get() }, install) } else { root.box(install) }
+  root.reacts(fn() { on.get() }, at_start=false, fn(yes) { if !yes && reopen.v { on.set(true) } })
+}
+
+///|
+/// 0..3 set the two open bits in one commit (including a swap), 4 and 5
+/// reopen one layer in that commit, 6 removes the original opener.
+/// Every shorter trace occurs as a prefix of a length-three trace.
+fn stop_traces(prefix : Array[Int], mask : Int, removed : Bool, out : Array[Array[Int]]) -> Unit {
+  if prefix.length() == 3 { out.push(prefix.copy()); return }
+  for action in 0..<7 {
+    if action == mask || (action == 4 && mask % 2 == 0) || (action == 5 && mask < 2) || (action == 6 && removed) { continue }
+    prefix.push(action)
+    stop_traces(prefix, if action < 4 { action } else { mask }, removed || action == 6, out)
+    prefix.pop()
+  }
+}
+
+test "layer stop: two layers across three commits" {
+  let traces : Array[Array[Int]] = []
+  stop_traces([], 0, false, traces)
+  debug_assert(traces.length() == 92, "coverage")
+  for a in 0..<12 {
+    for b in 0..<12 {
+      let on = [signals::signal(false), signals::signal(false)]
+      let again = [signals::ref_new(false), signals::ref_new(false)]
+      let live = signals::signal(true)
+      let page : Array[view::View] = []
+      let editor = Field::new(text="Notes")
+      let t = Tester::tree(fn(root) {
+        root.show(fn() { live.get() }, fn(v) { page.push(layer_button(v)) })
+        layer_button(root)
+        field(root, editor, max_lines=1)
+        stop_fixture(root, a, on[0], again[0])
+        stop_fixture(root, b, on[1], again[1])
+      }, w=280.0, h=200.0)
+      t.frame()
+      let tree = page[0].tree
+      tree.on_layers_focus(fn(gone, opened) {
+        for entry in opened { debug_assert(!gone.contains(entry.0), "contradictory handoff") }
+        view_layers_focus(tree, gone, opened)
+      })
+      for trace in traces {
+        tree.event(tree.logic_at(), fn() { on[0].set(false); on[1].set(false); live.set(true) })
+        tree.frame(280.0, 200.0, now=tree.logic_at())
+        let start = page[page.length() - 1]
+        debug_assert(start.ask_focus(), "initial focus")
+        let mut restore = true
+        for action in trace {
+          let was_a = on[0].get()
+          let was_b = on[1].get()
+          tree.event(tree.logic_at(), fn() {
+            if action < 4 {
+              on[0].set(action % 2 == 1)
+              on[1].set(action >= 2)
+            } else if action == 6 {
+              live.set(false)
+            } else {
+              again[action - 4].v = true
+              on[action - 4].set(false)
+            }
+          })
+          again[0].v = false
+          again[1].v = false
+          tree.frame(280.0, 200.0, now=tree.logic_at())
+          let x = on[0].get()
+          let y = on[1].get()
+          restore = restore && (!x || a % 6 < 3) && (!y || b % 6 < 3)
+          let now = tree.focused_now().0
+          if now is Some(n) {
+            debug_assert(tree.can_focus(n) && tree.allows(n), "invalid focus")
+          } else if action == 4 || action == 5 || (x && !was_a) || (y && !was_b) || (restore && (x || y) && live.get()) {
+            panic("empty focus: modes \{a},\{b}, trace \{trace[0]}\{trace[1]}\{trace[2]}, action \{action}")
+          }
+          if !x && !y && live.get() && restore && !start.focused() {
+            panic("lost return: modes \{a},\{b}, trace \{trace[0]}\{trace[1]}\{trace[2]}")
+          }
+        }
+      }
+      t.dispose()
+    }
+  }
+}

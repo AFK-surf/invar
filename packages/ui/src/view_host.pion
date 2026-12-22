@@ -15132,6 +15132,12 @@ pub fn tree_read_out_id(v : view::View) -> Int {
 }
 
 ///|
+/// Includes ids of nodes that have since left the tree.
+fn is_tree_said_id(id : Int) -> Bool {
+  id >= -2_000_000_000 && id < tree_said_next.v
+}
+
+///|
 /// The id node `id` of the window's tree is read out by.
 fn tree_said_id(id : view::NodeId) -> Int {
   match tree_said_of.get(id) {
@@ -15221,8 +15227,7 @@ fn tree_said_action(id : Int, action : view::Action) -> Bool {
       true
     }
     // (an id the tree once read out, its node let go or another tree's: nothing; never an old view's)
-    // (an id the tree once read out, its node let go or another tree's: nothing; never an old view's)
-    _ => id >= -2_000_000_000 && id < tree_said_next.v
+    _ => is_tree_said_id(id)
   }
 }
 
@@ -15555,7 +15560,7 @@ fn sync_ctx_focus_from_tree() -> Unit {
       }
     }
     Option::None => {
-      if tree_said_ids.contains(c.focus) || (c.focus >= -2_000_000_000 && c.focus < tree_said_next.v) {
+      if tree_said_ids.contains(c.focus) || is_tree_said_id(c.focus) {
         c.focus_moved(0)
       }
     }
@@ -15580,7 +15585,7 @@ fn focus_told_tree(c : Ctx) -> Unit {
     }
     Option::None => {
       // (an id the tree once read out, nobody's now)
-      if c.focus >= -2_000_000_000 && c.focus < tree_said_next.v {
+      if is_tree_said_id(c.focus) {
         c.focus = 0
         c.focus_returned = false
       }
@@ -15787,16 +15792,13 @@ fn old_part_within(c : Ctx, island : view::NodeId, id : Int) -> Option[(Double, 
 }
 
 ///|
-/// A layer of the tree's that gives the focus, open (View::focus_opens): what it gives the focus back to as it goes (what
-/// had it before it opened, as Ctx's focus names it: 0 none) and the layer of these that holds that, if one does.
+/// Return stops in priority order, each with its containing open layer, if any.
 struct LayerFocus {
   layer : view::NodeId
-  mut back : Int
-  mut back_in : Option[view::NodeId]
+  returns : Bool
+  mut stops : Array[(Int, Option[view::NodeId])]
   mut fresh : Bool
-  mut first : Bool
-  mut opener : Option[view::Opener]
-  mut opener_in : Option[view::NodeId]
+  mut pending : Option[view::NodeId]
 }
 
 ///|
@@ -15806,19 +15808,19 @@ struct LayerFocus {
 
 ///|
 /// The layer of layer_focus_open that holds what Ctx's focus names `id` (a node of tree `t`'s), if one does.
-fn layer_focus_holding(t : view::Tree, id : Int) -> Option[view::NodeId] {
-  guard focus_node_of(id) is Some(n) else { return Option::None }
-  collections::opt_map(arr_find_first(layer_focus_open, fn(l) { t.holds(l.layer, n) }), fn(l) { l.layer })
+fn layer_focus_holding(t : view::Tree, node : Option[view::NodeId]) -> Option[LayerFocus] {
+  guard node is Some(n) else { return None }
+  let mut i = layer_focus_open.length()
+  while i > 0 {
+    i -= 1
+    if t.holds(layer_focus_open[i].layer, n) { return Some(layer_focus_open[i]) }
+  }
+  None
 }
 
 ///|
-/// Whether field `id`, asked to have the focus in an old view built now (what it says is said in: Ctx::island_said, none
-/// in an old layer of its own), is kept from it by a modal layer of the tree's that gives the focus, open over that old
-/// view: not taken from the layer, hidden under it (as an old modal overlay gives back what a field under it took:
-/// Ctx::layers_focus). Asked as the frame the layer opened in builds it (before the page under it was first drawn, as a
-/// fixture's question; or in the change that opened it), what that layer gives back as it goes, as an old overlay built
-/// over the page in that frame has what the page gave the focus to before it (Ctx::overlay's layer_return, recorded as
-/// it opens); asked after, what it had as it opened kept (the old overlay's, recorded once).
+/// A field covered by a modal cannot take focus. On the opening frame its
+/// request belongs after the opener but before the previous focus.
 fn tree_focus_kept_for(node : view::NodeId, id : Int) -> Bool {
   guard view_app.v is Some(t) else { return false }
   if signals::untracked(fn() { t.allows_as_its_own(node) }) {
@@ -15827,18 +15829,18 @@ fn tree_focus_kept_for(node : view::NodeId, id : Int) -> Bool {
   if !signals::untracked(fn() { t.holds(t.root().id(), node) && t.presses_here(node) && t.in_use(node) }) {
     return false
   }
-  // (the layer just over it: the lowest open that does not hold it, over the one that does, if one does)
-  let under = collections::opt_map(arr_find_first(layer_focus_open, fn(l) { t.holds(l.layer, node) }), fn(l) { l.layer })
-  match arr_search_by(layer_focus_open, fn(l) { !t.holds(l.layer, node) && l.back_in == under }) {
-    Some(i) => {
-      // (asked as the frame it opened in builds it: what it gives back; asked after: what had it as it opened kept)
-      if layer_focus_open[i].fresh {
-        layer_focus_open[i].back = id
-      }
-      true
+  let under = collections::opt_map(layer_focus_holding(t, Some(node)), fn(l) { l.layer })
+  for l in layer_focus_open {
+    if t.holds(l.layer, node) { continue }
+    if under is Some(_) && !arr_any(l.stops, fn(s) { s.1 == under }) { continue }
+    if l.fresh && l.returns {
+      let by = layer_opener(t, l.layer, true)
+      let front = if !l.stops.is_empty() && l.stops[0].0 == by { [l.stops[0], (id, under)] } else { [(id, under)] }
+      l.stops = stops_join(t, l.layer, front, l.stops)
     }
-    Option::None => false
+    return true
   }
+  false
 }
 
 ///|
@@ -15848,23 +15850,16 @@ fn view_focus_kept_for(c : Ctx, id : Int) -> Bool {
 }
 
 ///|
-/// Whether what Ctx's focus names `id` takes input now, as the focus would be given back to it (view_layers_focus): a
-/// stop of an old view, where the node it is hosted in is where presses are taken (Tree::presses_here: nothing that
-/// holds it put away, leaving or said to take none) and is in use (Tree::in_use), a modal layer still over it or not (what that keeps from input may
-/// still be given it, for that one to give back as it goes); none, a node of the tree's (held so as it is given it:
-/// focus_told_tree), or one of the old frame's own layers, as it is.
-fn back_takes_input(t : view::Tree, id : Int) -> Bool {
-  if id == 0 || tree_said_ids.contains(id) {
-    return true
+/// A handoff can wait for layout, but cannot take focus through a modal.
+/// Only tracing a parked field's return path looks through the covering layers.
+fn layer_stop(t : view::Tree, id : Int, through~ : Bool = false) -> Bool {
+  if id == 0 { return false }
+  let hosted = !tree_said_ids.contains(id)
+  if focus_node_of(id) is Some(n) {
+    if !t.focus_back_takes(n, hosted=hosted) || (!through && !t.allows(n)) { return false }
+    if !hosted || t.laid_out_nowhere(n) { return true }
   }
-  match focus_node_of(id) {
-    // (nor in a part not in use, behind the one that is: the keyboard's focus none of it, View::in_use; asked of that
-    // alone, not of Tree::takes_keys whole, which a modal layer over it would say no to as well)
-    // (nor in a part not in use, behind the one that is: the keyboard's focus none of it, View::in_use; asked of that
-    // alone, not of Tree::takes_keys whole, which a modal layer over it would say no to as well)
-    Some(n) => t.presses_here(n) && t.in_use(n)
-    Option::None => true
-  }
+  find_focusable(g().last_focusables, id) is Some(_)
 }
 
 ///|
@@ -16074,64 +16069,12 @@ fn Ctx::focus_parked(self : Ctx, target : Int) -> Bool {
       match view_app.v {
         Some(t) if !layer_focus_open.is_empty() =>
         next = signals::untracked(fn() {
-          let n = layer_focus_open.length()
-          let backs : Array[Int] = []
-          let back_ins : Array[Option[view::NodeId]] = []
-          for l in layer_focus_open {
-            match layer_opener_back(t, l.opener) {
-              Some((k, k_in)) => {
-                backs.push(k)
-                back_ins.push(k_in)
-              }
-              Option::None if l.opener_in is Some(o) && arr_any(layer_focus_open, fn(x) { x.layer == o }) => {
-                backs.push(l.back)
-                back_ins.push(Some(o))
-              }
-              Option::None => {
-                backs.push(l.back)
-                back_ins.push(l.back_in)
-              }
-            }
-          }
-          for i in 0..<n {
-            let li = layer_focus_open[i].layer
-            for j in 0..<n {
-              if back_ins[j] == Some(li) {
-                backs[j] = backs[i]
-                back_ins[j] = back_ins[i]
-              }
-            }
-          }
-          let idx = if cur == 0 {
-            Some(n - 1)
+          let layer = if cur == 0 {
+            collections::arr_last(layer_focus_open)
           } else {
-            let node = match focus_node_of(cur) {
-              Some(nd) => Some(nd)
-              Option::None =>
-              match editor_node_of(self, cur) {
-                Some(nd) => Some(nd)
-                Option::None => self.focusable_island(cur)
-              }
-            }
-            match node {
-              Some(nd) => {
-                let mut hit : Option[Int] = Option::None
-                for i in 0..<n {
-                  let li = layer_focus_open[i].layer
-                  if nd == li || t.holds(li, nd) || !t.holds(nd, nd) {
-                    hit = Some(i)
-                    break
-                  }
-                }
-                hit
-              }
-              None => Option::None
-            }
+            layer_focus_holding(t, focus_node_of(cur))
           }
-          match idx {
-            Some(i) if back_takes_input(t, backs[i]) => Some(backs[i])
-            _ => None
-          }
+          collections::opt_map(layer, fn(l) { l.return_to(t, through=true) })
         })
         _ => ()
       }
@@ -16141,7 +16084,7 @@ fn Ctx::focus_parked(self : Ctx, target : Int) -> Bool {
         if b == target {
           return true
         }
-        if seen.contains(b) {
+        if b == 0 || seen.contains(b) {
           return false
         }
         seen.push(b)
@@ -16154,174 +16097,127 @@ fn Ctx::focus_parked(self : Ctx, target : Int) -> Bool {
 }
 
 ///|
-/// What a layer of tree `t` opened by `opener` (View::opened_by) gives the focus back to as it goes, as Ctx's focus names
-/// it, and the layer of layer_focus_open that holds that: the node that opened it where it still takes the focus
-/// (Tree::focus_back_takes), something of an old view where that was built in the last frame; else none (what had it as
-/// it opened, then).
-fn layer_opener_back(t : view::Tree, opener : Option[view::Opener]) -> Option[(Int, Option[view::NodeId])] {
-  let k = match opener {
-    Some(view::Opener::ByNode(n)) if t.focus_back_takes(n) => tree_said_id(n)
-    Some(view::Opener::ByOld(k)) if find_focusable(g().last_focusables, k) is Some(_) => k
-    _ => return Option::None
+/// Append the second list, or splice it at references to a closing layer.
+fn stops_join(t : view::Tree, layer : view::NodeId, front : Array[(Int, Option[view::NodeId])],
+  back : Array[(Int, Option[view::NodeId])], replace? : view::NodeId) -> Array[(Int, Option[view::NodeId])] {
+  let out : Array[(Int, Option[view::NodeId])] = []
+  let add = fn(stop : (Int, Option[view::NodeId])) -> Unit {
+    let (id, owner) = stop
+    if id == 0 || owner == Some(layer) || arr_any(out, fn(s) { s.0 == id }) { return }
+    if is_tree_said_id(id) {
+      guard tree_said_ids.get(id) is Some(n) && t.lives(n) else { return }
+    }
+    out.push(stop)
   }
-  Some((k, layer_focus_holding(t, k)))
+  for s in front {
+    if replace is Some(_) && s.1 == replace { for b in back { add(b) } } else { add(s) }
+  }
+  if replace is None { for b in back { add(b) } }
+  out
 }
 
 ///|
-/// The layer of layer_focus_open that holds what opened a layer (`opener`, View::opened_by), as it opens.
-fn layer_opener_in(t : view::Tree, opener : Option[view::Opener]) -> Option[view::NodeId] {
-  match opener {
-    Some(view::Opener::ByNode(n)) => collections::opt_map(arr_find_first(layer_focus_open, fn(l) { t.holds(l.layer, n) }), fn(l) { l.layer })
-    Some(view::Opener::ByOld(k)) => layer_focus_holding(t, k)
-    Option::None => Option::None
+fn layer_opener(t : view::Tree, layer : view::NodeId, implicit : Bool) -> Int {
+  match t.opener_of(layer) {
+    Some(.ByNode(n)) => tree_said_id(n)
+    Some(.ByOld(k)) => k
+    None if implicit && t.acted_opener_of(layer) is Some(n) => tree_said_id(n)
+    None => 0
   }
 }
 
 ///|
-/// The layers of tree `t` that give the focus gone (`gone`) and opened (`opened`, the lowest first, each with the node
-/// it gives it to) in a change committed whole (Tree::on_layers_focus), at that moment. Gone: what gives the focus back
-/// to something in one of them gives it back to what that one would have instead (whatever went first, whatever was
-/// focused in it), the whole of it given back so first; then, where the focus is in one gone or nowhere, it goes back to
-/// what that one gives it back to (as Ctx::layers_focus does for the old frame's layers). Opened: each keeps what had
-/// it before it (the one under it's, the lowest what has it now) and the layer that holds that; the focus to the
-/// topmost's where it can take it.
+/// The ground holds focus until the first stop is laid out. A parked-field
+/// query looks through covering layers without consuming the pending handoff.
+fn LayerFocus::claim(self : LayerFocus, t : view::Tree, through~ : Bool = false) -> Int {
+  let target = match self.pending {
+    // On the opening pass the complete Tab order includes hosted fields
+    // still being built. Let view_layers_first resolve it after their requests.
+    Some(_) if self.fresh && t.opens_first(self.layer) => None
+    Some(n) if !t.opens_first(self.layer) && t.lives(n) => Some(n)
+    _ => t.first_focusable_in(self.layer, takes?=t.opens_first_takes(self.layer))
+  }
+  let id = tree_said_id(target.unwrap_or(self.layer))
+  if !layer_stop(t, id, through~) { return 0 }
+  if !through && target is Some(_) { self.pending = None }
+  id
+}
+
+///|
+fn LayerFocus::return_to(self : LayerFocus, t : view::Tree, through~ : Bool = false) -> Int {
+  if !self.returns { return 0 }
+  for s in self.stops {
+    if layer_stop(t, s.0, through~) { return s.0 }
+  }
+  for s in self.stops {
+    if s.1 is Some(owner) && arr_find_first(layer_focus_open, fn(l) { l.layer == owner }) is Some(l) {
+      return l.claim(t, through~)
+    }
+  }
+  0
+}
+
+///|
+/// Opening and returning use the same handoff. An old view waits on its island.
+fn layer_give(t : view::Tree, id : Int, returned : Bool) -> Unit {
+  let c = g()
+  if focus_node_of(id) is Some(n) && t.laid_out_nowhere(n) {
+    if c.focus != 0 { c.focus_moved(0) }
+    if tree_said_ids.contains(id) {
+      t.focus_park(n, c.focus_visible)
+    } else {
+      old_focus_parked.v = Some((id, n, c.focus_visible))
+    }
+    return
+  }
+  c.focus_moved(id, returned=returned)
+  if returned && focus_node_of(id) is Some(n) { t.acted_gave_back(n) }
+}
+
+///|
+/// Splice out the previous opening before another layer can point back to it.
+fn layer_take(t : view::Tree, i : Int) -> LayerFocus {
+  let l = layer_focus_open[i]
+  collections::arr_remove(layer_focus_open, i)
+  for other in layer_focus_open {
+    if arr_any(other.stops, fn(s) { s.1 == Some(l.layer) }) {
+      other.stops = stops_join(t, other.layer, other.stops, if l.returns { l.stops } else { [] }, replace=l.layer)
+    }
+  }
+  l
+}
+
+///|
 fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[(view::NodeId, Option[view::NodeId])]) -> Unit {
   let c = g()
   let (held_now, vis_now) = t.focused_now()
-  match held_now {
-    Some(nid) => {
-      let sid = tree_said_id(nid)
-      if c.focus != sid {
-        c.focus = sid
-        c.focus_visible = vis_now
-      }
-    }
-    Option::None => ()
+  if held_now is Some(nid) && c.focus != tree_said_id(nid) {
+    c.focus = tree_said_id(nid)
+    c.focus_visible = vis_now
   }
-  let going : Array[LayerFocus] = []
-  for l in layer_focus_open { if gone.contains(l.layer) { going.push(l) } }
-  // (what opened each, where it still takes the focus: given it back in the place of what had it as it opened, and
-  // what it is in given back through as what that had is: View::opened_by)
-  for l in going {
-    match layer_opener_back(t, l.opener) {
-      Some((k, k_in)) => {
-        l.back = k
-        l.back_in = k_in
-      }
-      // (what opened it gone with the layer it was in, going now too: given back as that one gives back)
-      // (what opened it gone with the layer it was in, going now too: given back as that one gives back)
-      Option::None if l.opener_in is Some(o) && gone.contains(o) => l.back_in = Some(o)
-      Option::None => ()
+  // Close bottom up, including layers that are themselves about to close.
+  let mut returning : Option[LayerFocus] = None
+  let focus = focus_node_of(c.focus)
+  let mut i = 0
+  while i < layer_focus_open.length() {
+    let l = layer_focus_open[i]
+    if !gone.contains(l.layer) { i += 1; continue }
+    layer_take(t, i)
+    if l.returns && (c.focus == 0 || (focus is Some(n) && (t.holds(l.layer, n) || !t.lives(n)))) {
+      returning = Some(l)
     }
   }
-  // (given back through what goes: each in it given back to what it would have, till none is)
-  for l in going {
-    for m in layer_focus_open {
-      if m.back_in == Some(l.layer) {
-        m.back = l.back
-        m.back_in = l.back_in
-      }
+  if returning is Some(l) {
+    let mut back = l.return_to(t)
+    let mut j = layer_focus_open.length()
+    while back == 0 && opened.is_empty() && j > 0 {
+      j -= 1
+      let rem = layer_focus_open[j]
+      if rem.pending is Some(_) { back = rem.claim(t) }
     }
+    layer_give(t, back, true)
   }
-  // (the focus in one gone, or nowhere: back to what that gives it back to, the whole of it given back first)
-  // (the focus in one gone: on a node of the tree's in it (or let go with it), or on a stop of an old view it hosts)
-  let focused_in = match focus_node_of(c.focus) {
-    Some(n) => arr_find_first(going, fn(l) { t.holds(l.layer, n) || !t.holds(n, n) })
-    Option::None => Option::None
-  }
-  let back = match focused_in {
-    Some(l) => Some(l.back)
-    Option::None if c.focus == 0 => collections::opt_map(collections::arr_last(going), fn(l) { l.back })
-    Option::None => None
-  }
-  // (given back only to what takes input as it is given it: not to a stop of an old view put away in the same change,
-  // its page taken off for another (a chat archived from a question over it, the next come in its place), which it would
-  // follow off the window; the focus to none then, for what is in front now to take, as an old frame's layer gives
-  // nothing back to what took it meanwhile: Ctx::layers_focus. A node of the tree's is held so as it is given it:
-  // focus_told_tree)
-  // (one still laid out nowhere as it is given it, laid out again in the same change (a layer in its place going as
-  // it comes back): given it as it is laid out next, where nothing takes the focus meanwhile, the focus none till then:
-  // Tree::outs_told, view_outs_told)
-  let waits = match back {
-    Some(b) if b != 0 =>
-    match tree_said_ids.get(b) {
-      Some(n) if t.holds(n, n) && t.laid_out_nowhere(n) => {
-        if c.focus != 0 {
-          c.focus_moved(0)
-        }
-        t.focus_park(n, c.focus_visible)
-        true
-      }
-      Some(_) => false
-      Option::None =>
-      match c.old_focus_island(b) {
-        Some(isl) if arr_any(old_islands, fn(o) { o.id == isl }) && t.laid_out_nowhere(isl) && t.in_use(isl) => {
-          if c.focus != 0 {
-            c.focus_moved(0)
-          }
-          old_focus_parked.v = Some((b, isl, c.focus_visible))
-          true
-        }
-        _ => false
-      }
-    }
-    _ => false
-  }
-  let back = if waits { None } else { collections::opt_filter(back, fn(b) { back_takes_input(t, b) }) }
-  let mut kept_count = 0
-  for l in layer_focus_open {
-    if !gone.contains(l.layer) {
-      layer_focus_open[kept_count] = l
-      kept_count += 1
-    }
-  }
-  layer_focus_open.truncate(kept_count)
-  match back {
-    Some(b) =>
-    if b != 0 {
-      c.focus_moved(b, returned=true)
-      match focus_node_of(b) {
-        Some(n) => t.acted_gave_back(n)
-        Option::None => ()
-      }
-    } else if opened.is_empty() && !waits && !going.is_empty() {
-      // If an underlying open layer remains after closing the top modal (e.g. batch-opened dual modals)
-      // and focus was inside the closing layer or nowhere (back == Some(0)), focus the topmost remaining
-      // layer's first focusable child. Never run when back == None (focus already lives in another layer).
-      let mut moved = false
-      let mut rem_idx = layer_focus_open.length() - 1
-      while rem_idx >= 0 {
-        let rem = layer_focus_open[rem_idx]
-        if !rem.first {
-          rem_idx -= 1
-          continue
-        }
-        let picked = match t.opens_first_takes(rem.layer) {
-          Some(p) => t.first_focusable_in(rem.layer, takes=p)
-          None => t.first_focusable_in(rem.layer)
-        }
-        match picked {
-          Some(fid) if t.can_focus(fid) => {
-            rem.first = false
-            c.focus_moved(tree_said_id(fid), returned=true)
-            moved = true
-            break
-          }
-          _ => ()
-        }
-        rem_idx -= 1
-      }
-      if !moved {
-        c.focus_moved(0, returned=true)
-      }
-    } else {
-      c.focus_moved(0, returned=true)
-    }
-    Option::None => ()
-  }
-  if opened.is_empty() {
-    return
-  }
+  if opened.is_empty() { return }
   // (what had the focus as these opened: none where a layer gone in the act of the person's that opened one of them
   // gave it back there (closed as it opened: what it gave the focus back to is no node it opened over, as
   // Tree::acted_opener_of tells), each read of its own layer once: Tree::acted_given_back_to)
@@ -16334,60 +16230,29 @@ fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[
       _ => ()
     }
   }
+  let owner = fn(id : Int) { collections::opt_map(layer_focus_holding(t, focus_node_of(id)), fn(l) { l.layer }) }
   let mut had = if given_back { 0 } else { c.focus }
-  let mut had_in = layer_focus_holding(t, had)
+  let mut top = 0
   for o in opened {
     let (layer, to) = o
-    // (what opened it: as said (View::opened_by); where none is and nothing had the focus as it opened (a press of the
-    // pointer gives none), what the activation that opened it was dispatched to (Tree::acted_opener_of))
-    let opener = match t.opener_of(layer) {
-      Some(o) => Some(o)
-      Option::None if had == 0 => collections::opt_map(t.acted_opener_of(layer), fn(n) { view::Opener::ByNode(n) })
-      Option::None => Option::None
+    let by = layer_opener(t, layer, had == 0)
+    let mut back = if had == 0 && !given_back && returning is Some(l) { l.stops } else { [(had, owner(had))] }
+    if arr_search_by(layer_focus_open, fn(l) { l.layer == layer }) is Some(i) {
+      let old = layer_take(t, i)
+      if had == 0 || (focus_node_of(had) is Some(n) && t.holds(layer, n)) { back = old.stops }
     }
-    match arr_search_by(layer_focus_open, fn(l) { l.layer == layer }) {
-      Some(i) => {
-        layer_focus_open[i].back = had
-        layer_focus_open[i].back_in = had_in
-        layer_focus_open[i].fresh = true
-        layer_focus_open[i].first = t.opens_first(layer)
-        layer_focus_open[i].opener = opener
-        layer_focus_open[i].opener_in = layer_opener_in(t, opener)
-      }
-      Option::None => {
-        layer_focus_open.push(LayerFocus::{
-          layer: layer,
-          back: had,
-          back_in: had_in,
-          fresh: true,
-          first: t.opens_first(layer),
-          opener: opener,
-          opener_in: layer_opener_in(t, opener),
-        })
-      }
+    let current = LayerFocus::{
+      layer, returns: t.returns_focus(layer), pending: to, fresh: true,
+      stops: stops_join(t, layer, [(by, owner(by))], back),
     }
-    // (one that gives the focus nothing as it opens (View::focus_returns): what had it before it still what had it, for
-    // what opens over it)
-    match to {
-      Some(target) => {
-        had = tree_said_id(target)
-        had_in = Some(layer)
-      }
-      Option::None => ()
+    layer_focus_open.push(current)
+    if to is Some(target) {
+      let stop = current.claim(t)
+      had = if stop == 0 { tree_said_id(target) } else { stop }
+      if stop != 0 { top = stop }
     }
   }
-  // (the focus to the topmost's that gives it to something: one that gives it nothing leaves it where that put it)
-  let mut top_focus : Option[view::NodeId] = None
-  for o in opened {
-    match o.1 {
-      Some(target) => top_focus = Some(target)
-      Option::None => ()
-    }
-  }
-  match top_focus {
-    Option::Some(top) if t.can_focus(top) => c.focus_moved(tree_said_id(top))
-    _ => ()
-  }
+  if top != 0 { layer_give(t, top, false) }
   // (the topmost opened a modal layer giving the focus nothing: what under it has the focus gives it up to it, as an
   // old modal layer's ground takes it, Ctx::focus_taken_under: the one rule)
   match collections::arr_last(opened) {
@@ -16396,7 +16261,8 @@ fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[
         Some(n) => t.holds(layer, n)
         Option::None => false
       }
-      let ground = if t.can_focus(layer) { tree_said_id(layer) } else { 0 }
+      let id = tree_said_id(layer)
+      let ground = if layer_stop(t, id) { id } else { 0 }
       c.focus_taken_under(ground, inside)
     }
     _ => ()
@@ -16872,7 +16738,7 @@ pub fn old_anchor(parent : view::View, id : Int, nowhere : (Double, Double, Doub
 /// the frame is drawn and the keyboard told): where the focus is still on its own ground (given it as it opened, which
 /// takes it: View::focusable; nothing since moved it), to the first in it as Tab goes (its nodes that Tab stops on and
 /// can take it, what the old views it hosts took as this pass built them, in a layer of their own or not), once; the
-/// pass built again from it. None in it: its own ground keeps it, once the frame it opened in has ended.
+/// pass built again from it. Its ground keeps focus until the first stop becomes available.
 fn view_layers_first(c : Ctx) -> Unit {
   guard view_app.v is Some(t) else { return }
   let last_idx = layer_focus_open.length() - 1
@@ -16880,7 +16746,7 @@ fn view_layers_first(c : Ctx) -> Unit {
   while idx >= 0 {
     let l = layer_focus_open[idx]
     idx = idx - 1
-    if !l.first {
+    if l.pending is None || !t.opens_first(l.layer) {
       continue
     }
     let ground_unfocusable_top = idx + 1 == last_idx && !t.can_focus(l.layer) && c.focus == 0
@@ -16888,7 +16754,7 @@ fn view_layers_first(c : Ctx) -> Unit {
       // (under another layer opened over it, the focus there: its own still to give as that goes and gives it back
       // to this one's ground; else the person's or the app's, given it elsewhere)
       if !arr_any(layer_focus_open, fn(o) { o.layer != l.layer && tree_layer_focused(c, t, o.layer) }) {
-        l.first = false
+        l.pending = None
       }
       continue
     }
@@ -16916,11 +16782,9 @@ fn view_layers_first(c : Ctx) -> Unit {
       }
     }
     if first != 0 {
-      l.first = false
+      l.pending = None
       c.focus_moved(first)
       c.read_changed("the focus, into the first a layer of the tree's holds")
-    } else if !l.fresh {
-      l.first = false
     }
   }
 }

@@ -1,0 +1,45 @@
+import "signals"
+import "view"
+
+test "retained focus: inert layers tell the host only while open without layout" {
+  for kind in ["overlay", "return", "neither", "dialog", "drawer", "popover"] {
+    let open = signals::signal(false)
+    let live = fn() { open.get() }
+    let label = fn() { "Choices" }
+    let tree = view::Tree::new(fn(root) {
+      let layer = match kind {
+        "dialog" => dialog(root, label, live, fn() {}, fn(_, _) {})
+        "drawer" => drawer(root, label, live, fn() {}, fn(_, _) {})
+        "popover" => Popover::new(live, fn(on) { open.set(on) }).content(root, label, fn(_) {})
+        _ => overlay(root, fn(_) {}, fn(_, _) {}, inert=fn() { !open.get() }, auto_focus=kind == "overlay", return_focus=kind != "neither")
+      }
+      layer.width(120.0).height(80.0)
+    })
+    let events : Array[String] = []
+    tree.on_layers_focus(fn(gone, opened) {
+      for _ in gone { events.push("gone") }
+      for item in opened {
+        let (id, target) = item
+        debug_assert(target == (if kind == "return" { None } else { Some(id) }), kind)
+        events.push("open")
+      }
+    })
+    tree.frame(320.0, 240.0)
+    debug_assert(events.is_empty(), "inert " + kind + " opened on mount")
+    let laid = tree.work().laid
+    for _ in 0..<3 {
+      open.set(true)
+      tree.frame(320.0, 240.0)
+      debug_assert(tree.work().laid == laid, "layout on open: " + kind)
+      open.set(false)
+      tree.frame(320.0, 240.0)
+      debug_assert(tree.work().laid == laid, "layout on close: " + kind)
+    }
+    tree.dispose()
+    if kind == "neither" {
+      debug_assert(events.is_empty(), kind)
+    } else {
+      debug_assert(events == ["open", "gone", "open", "gone", "open", "gone"], kind)
+    }
+  }
+}

@@ -329,12 +329,12 @@ test "kept-asked Field::focus uses focus_moved(0) without wiping non-modal popov
   input_on.set(false)
   t.frame()
   debug_assert(tr.focused_now().0 == pop_btn_id.v, "popover button focused")
-  debug_assert(layer_focus_open.length() > 0 && layer_focus_open[0].back != 0, "popover recorded return focus")
-  let saved_back = layer_focus_open[0].back
+  debug_assert(layer_focus_open.length() > 0 && layer_focus_open[0].stops[0].0 != 0, "popover recorded return focus")
+  let saved_back = layer_focus_open[0].stops[0].0
 
   waiting.focus()
   debug_assert(waiting.focused(), "waiting field pending while out of use")
-  debug_assert(layer_focus_open.length() > 0 && layer_focus_open[0].back == saved_back, "kept-asked Field::focus must not wipe popover return focus")
+  debug_assert(layer_focus_open.length() > 0 && layer_focus_open[0].stops[0].0 == saved_back, "kept-asked Field::focus must not wipe popover return focus")
   t.dispose()
 }
 
@@ -497,5 +497,40 @@ test "view_host on_focus_asked aligns finger press-down field_keeps with Ctx::fo
   view_pointer(2, sx, sy, 0)
   debug_assert(last_ask_ok.v && !f1.focused() && !t.ime().0, "Mouse click on slider must still focus slider and deactivate IME")
   set_pointing(None)
+  t.dispose()
+}
+
+test "one focus rule: a modal protects an old editor inside two nested layers" {
+  let cover = signals::signal(false)
+  let f = Field::new(text="notes")
+  let t = Tester::tree(fn(root) {
+    root.box(fn(dialog) {
+      dialog.width(240.0).height(180.0).focus_returns()
+      dialog.box(fn(pop) {
+        pop.width(180.0).height(90.0).focus_returns()
+        pop.box(fn(slot) {
+          slot.fill()
+          old(slot, fn(c) { c.editor("notes", field=f, max_lines=1) |> ignore })
+        })
+      })
+    })
+    root.show(fn() { cover.get() }, fn(layer) {
+      layer.over(true).width(120.0).height(60.0).modal(true)
+      let btn = layer.box(fn(b) { b.width(60.0).height(30.0).focusable(true) })
+      layer.focus_opens(btn)
+    })
+  }, w=360.0, h=240.0)
+  t.frame()
+  f.focus()
+  t.frame()
+  let id = g().focus
+  guard g().old_focus_island(id) is Some(island) else { panic("old editor missing") }
+  cover.set(true)
+  t.frame()
+  debug_assert(g().focus != id && layer_focus_open.length() == 3, "modal missing")
+  debug_assert(tree_focus_kept_for(island, id), "editor not protected")
+  cover.set(false)
+  t.frame()
+  debug_assert(g().focus == id, "editor not restored")
   t.dispose()
 }

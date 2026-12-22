@@ -390,7 +390,7 @@ pub fn drawer(parent : view::View, label : () -> String, open : () -> Bool, on_c
     // Default ground drag absorber before `look` runs, so `look` may attach `Drawer::handle` directly to `v` if desired.
     v.on_drag(fn(_) { }) |> ignore
     look(v, state)
-    v.focus_opens_first() |> ignore
+    v.focus_opens_first(active=open) |> ignore
     if return_focus is Some(r) {
       v.opened_by(.ByNode(r.id())) |> ignore
     }

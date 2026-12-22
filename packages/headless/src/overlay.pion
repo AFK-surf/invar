@@ -148,10 +148,13 @@ fn overlay_join(v : view::View, on_dismiss : (OverlayDismiss) -> Unit, inert : (
   }
   stack.entries.push(entry)
   stack.changed.set(stack.changed.untracked() + 1)
-  v.reacts(negated(off), at_start=false, fn(is_live) {
-    if is_live {
-      stack.bring_to_top(entry.id)
-    }
+  // A single watch orders active layers and tracks an outside press until release.
+  let was : signals::Ref[Option[Bool]] = signals::ref_new(None)
+  v.reacts(fn() { if off() { None } else { Some(outside && v.window_held()) } }, fn(now) {
+    let before = was.v
+    was.v = now
+    if before is None && now is Some(_) { stack.bring_to_top(entry.id) }
+    if before == Some(true) && now == Some(false) { stack.release(v) }
   })
   v.owns(fn() { stack.drop(entry.id) }) |> ignore
   (stack, entry)
@@ -170,14 +173,6 @@ fn overlay_wire_dismiss(v : view::View, stack : OverlayStack, entry : OverlayEnt
   if entry.outside {
     window_downs_raw_while(v, live, fn(x, y) {
       stack.press(signals::untracked(fn() { v.window_downs() }), x, y, finger=v.window_down_is_finger())
-    })
-    let was_held : signals::Ref[Option[Bool]] = signals::ref_new(Option::None)
-    v.reacts(fn() { if live() { Some(v.window_held()) } else { Option::None } }, fn(now) {
-      let before = was_held.v
-      was_held.v = now
-      if before == Some(true) && now == Some(false) {
-        stack.release(v)
-      }
     })
   }
 }
@@ -371,16 +366,18 @@ pub fn overlays_open(tree : view::Tree) -> Int {
 /// `anchor` (`dismiss_on_outside`). `inert` while it takes nothing (its caller's way out; leaving is inert too).
 /// `modal`: what it does not hold takes no input while it is not inert. `auto_focus`: the focus to the first of what it
 /// holds that takes it as it opens (its own ground where none does), else left where it is; `return_focus`: given back
-/// to `anchor` as it goes, where it is given (else to what had it as it opened, as auto_focus always does). `label`:
+/// to `anchor` if supplied, otherwise to what held focus when the layer opened. `label`:
 /// read out a Dialog so called (none: nothing read out of it, a toast's layer). `look` is run once as it is made, given
 /// its node and what it reads of it: all that is drawn of it and where it goes (a layer of its own over all, its scrim
 /// beside it). Its node is made at `loc` (`made_for` where a library's part over it was asked for), as the button's is.
-/// Its caller makes it while it shows (View::show). The node.
+/// Mount while shown (View::show), or keep mounted with `inert`. The focus
+/// options apply on every opening and closing, including `return_focus=false` with `auto_focus`.
 
 pub fn overlay(parent : view::View, on_dismiss : (OverlayDismiss) -> Unit, look : (view::View, Overlay) -> Unit, modal? : Bool, dismiss_on_escape? : Bool, dismiss_on_outside? : Bool, inert? : () -> Bool, anchor? : view::View, auto_focus? : Bool, return_focus? : Bool, label? : () -> String, before_dismiss? : (OverlayDismiss) -> Bool, keeps? : () -> Array[view::View], leaves_typing? : Bool, held_back_goes_on? : Bool, first_takes? : (view::Said) -> Bool, initial_focus? : view::View, activates_opener? : Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
   let modal = modal.unwrap_or(false)
   let dismiss_on_escape = dismiss_on_escape.unwrap_or(true)
   let dismiss_on_outside = dismiss_on_outside.unwrap_or(true)
+  let retained = inert is Some(_)
   let inert = match inert { Some(v) => v, None => default_false }
   let auto_focus = match auto_focus { Some(v) => v, None => modal }
   let return_focus = return_focus.unwrap_or(true)
@@ -392,15 +389,16 @@ pub fn overlay(parent : view::View, on_dismiss : (OverlayDismiss) -> Unit, look 
     let (stack, entry) = overlay_join(v, on_dismiss, inert, dismiss_on_escape, dismiss_on_outside, anchor, modal=modal, before_dismiss?=before_dismiss, keeps?=keeps)
     let off = entry.inert
     let live = negated(off)
+    let active = if retained { Some(live) } else { None }
     look(v, Overlay::{ stack: stack, entry: entry })
     // (the framework's layer focus: to what it holds as it opens, or left where it is; back as it goes)
     if auto_focus {
       match initial_focus {
-        Some(target) => v.focus_opens(target).focusable(.By(live), keys=0, tab=false) |> ignore
-        Option::None => v.focus_opens_first(takes?=first_takes).focusable(.By(live), keys=0, tab=false) |> ignore
+        Some(target) => v.focus_opens(target, active?=active, return_focus=return_focus).focusable(.By(live), keys=0, tab=false) |> ignore
+        Option::None => v.focus_opens_first(takes?=first_takes, active?=active, return_focus=return_focus).focusable(.By(live), keys=0, tab=false) |> ignore
       }
     } else if return_focus {
-      v.focus_returns() |> ignore
+      v.focus_returns(active?=active) |> ignore
     }
     if return_focus && anchor is Some(a) {
       v.opened_by(.ByNode(a.id())) |> ignore

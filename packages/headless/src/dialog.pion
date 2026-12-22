@@ -162,7 +162,7 @@ pub fn dialog(parent : view::View, label : () -> String, open : () -> Bool, on_c
     let (stack, entry) = overlay_join(v, fn(_) { close() }, negated(open), close_on_escape, close_on_outside, Option::None, modal=modal, before_dismiss?=before_dismiss)
     look(v, Dialog::{ node: v, now: open, close: close })
     // (the framework's layer focus: to what it holds as it opens, back as it goes)
-    v.focus_opens_first(takes?=first_takes) |> ignore
+    v.focus_opens_first(takes?=first_takes, active=open) |> ignore
     if return_focus is Some(r) {
       v.opened_by(.ByNode(r.id())) |> ignore
     }
