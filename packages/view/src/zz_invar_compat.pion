@@ -1128,6 +1128,7 @@ fn has_node_gen(xs : Array[(Int, Int)], at : Int, gen : Int) -> Bool {
 fn Tree::laid_left(self : Tree) -> Bool {
   self.outs_changed ||
   (self.sizes_due && !self.sized.is_empty()) ||
+  self.bar_corners_due ||
   !self.laid_waits.is_empty() ||
   !self.shows_due.is_empty() ||
   collections::ordered_map_size(self.focus_holds) > 0 ||
@@ -1510,6 +1511,7 @@ pub fn View::inherit_context_from(self : View, anchor : View) -> View {
         sig.set(Option::None)
         tree.besides_dir_moved()
         tree.dir_moved(self_at, self_gen)
+        if !tree.thumbs.is_empty() { tree.bar_corners_due = true }
       }
     }
   })
