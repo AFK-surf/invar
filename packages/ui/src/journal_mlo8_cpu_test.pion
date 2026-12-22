@@ -1,0 +1,478 @@
+// The window's summary distinguishes slow moved_laid frames (>= 8 ms) whose thread CPU time provably met or stayed
+// under the 8 ms budget from those whose interval straddles 8 ms or lacks CPU measurements
+// (HangSummary::moved_laid_over_8_cpu).
+
+import "codec"
+import "hostapi"
+
+///|
+fn jmc_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("mlo8 cpu: " + msg)
+  }
+}
+
+///|
+fn jmc_counted() -> (Int, Int) {
+  (journal_mlo8_cpu[0], journal_mlo8_cpu[1])
+}
+
+///|
+fn jmc_over_8(s : HangSummary) -> Int {
+  s.moved_laid[2] + s.moved_laid[3] + s.moved_laid[4] + s.moved_laid[5]
+}
+
+///|
+fn jmc_json_keys(s : HangSummary) -> Map[String, Double] {
+  let m : Map[String, Double] = Map::new()
+  match s.json() {
+    codec::Json::Object(o) => {
+      for k in ["mlo8_cpu_over_8", "mlo8_cpu_measured"] {
+        match o.get(k) {
+          Some(codec::Json::Number(n, _)) => m[k] = n
+          Some(_) => jmc_check(false, "\{k}: not a number")
+          None => ()
+        }
+      }
+    }
+    _ => jmc_check(false, "HangSummary::json must be Object")
+  }
+  m
+}
+
+///|
+fn jmc_invariant(s : HangSummary) -> Unit {
+  let (over_8, measured) = s.moved_laid_over_8_cpu()
+  let total = jmc_over_8(s)
+  jmc_check(0 <= over_8 && over_8 <= measured && measured <= total, "invariant failed: over_8=\{over_8} measured=\{measured} total=\{total}")
+}
+
+///|
+test "mlo8 cpu: pure CPU >= 8ms counted in both and emitted in JSON" {
+  journal_reset()
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  journal_dirty_at.v = -1.0
+  journal_work(Done::Event("work"), 100.0, 112.0, cpu_ms=9.5, away=false)
+  journal_work(Done::Present, 112.0, 112.4, away=false)
+  journal_work(Done::Event("tiny"), 112.4, 112.6, away=false)
+  journal_moved.v = true
+  journal_laid.v = true
+  journal_seal(Seal::Presented, 112.6, away=false, hidden=false)
+  jmc_check(jmc_counted() == (1, 1), "pure CPU >= 8ms: got \{jmc_counted().0}, \{jmc_counted().1}")
+  journal_said_shown(120.0)
+  jmc_check(summaries.length() == 1, "one summary")
+  let s = summaries[0]
+  jmc_check(s.moved_laid_over_8_cpu() == (1, 1), "summary (1, 1)")
+  jmc_invariant(s)
+  let j = jmc_json_keys(s)
+  jmc_check(j.length() == 2, "two keys, got \{j.length()}")
+  jmc_check(j.get("mlo8_cpu_over_8") == Some(1.0), "json mlo8_cpu_over_8")
+  jmc_check(j.get("mlo8_cpu_measured") == Some(1.0), "json mlo8_cpu_measured")
+  hang_summary_told(None)
+  journal_reset()
+}
+
+///|
+test "mlo8 cpu: OS preemption/wait counts measured only and omits over_8 from JSON" {
+  journal_reset()
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  journal_dirty_at.v = -1.0
+  journal_work(Done::Event("work"), 100.0, 112.0, cpu_ms=3.1, away=false)
+  journal_work(Done::Present, 112.0, 112.4, away=false)
+  journal_work(Done::Event("tiny"), 112.4, 112.6, away=false)
+  journal_moved.v = true
+  journal_laid.v = true
+  journal_seal(Seal::Presented, 112.6, away=false, hidden=false)
+  jmc_check(jmc_counted() == (0, 1), "OS wait: got \{jmc_counted().0}, \{jmc_counted().1}")
+  journal_said_shown(120.0)
+  let s = summaries[0]
+  jmc_check(s.moved_laid_over_8_cpu() == (0, 1), "summary (0, 1)")
+  jmc_invariant(s)
+  let j = jmc_json_keys(s)
+  jmc_check(j.length() == 1, "one key, got \{j.length()}")
+  jmc_check(j.get("mlo8_cpu_over_8") is None, "json omits mlo8_cpu_over_8")
+  jmc_check(j.get("mlo8_cpu_measured") == Some(1.0), "json mlo8_cpu_measured")
+  hang_summary_told(None)
+  journal_reset()
+}
+
+///|
+test "mlo8 cpu: interval straddling 8ms is undecided and omits both JSON keys" {
+  journal_reset()
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  // Case A: measured cpu_lo=4.8 + unmeasured wall=3.5 -> cpu_hi=8.3 >= 8.0
+  journal_dirty_at.v = -1.0
+  journal_work(Done::Event("work"), 100.0, 105.0, cpu_ms=4.8, away=false)
+  journal_work(Done::Present, 105.0, 108.5, away=false)
+  journal_moved.v = true
+  journal_laid.v = true
+  journal_seal(Seal::Presented, 108.5, away=false, hidden=false)
+  jmc_check(jmc_counted() == (0, 0), "unmeasured wall straddle")
+  // Case B: measured cpu_lo=7.4 + small_ms=0.8 -> cpu_hi=8.2 >= 8.0
+  journal_dirty_at.v = -1.0
+  journal_work(Done::Event("work"), 200.0, 207.5, cpu_ms=7.4, away=false)
+  journal_work(Done::Event("tiny"), 207.5, 208.3, away=false)
+  journal_moved.v = true
+  journal_laid.v = true
+  journal_seal(Seal::Presented, 208.3, away=false, hidden=false)
+  jmc_check(jmc_counted() == (0, 0), "small_ms straddle")
+  // Case C: exact upper boundary cpu_hi == 8.0 is not < 8.0, stays undecided
+  journal_dirty_at.v = -1.0
+  journal_work(Done::Event("work"), 300.0, 307.5, cpu_ms=7.5, away=false)
+  journal_work(Done::Event("tiny"), 307.5, 308.0, away=false)
+  journal_moved.v = true
+  journal_laid.v = true
+  journal_seal(Seal::Presented, 308.0, away=false, hidden=false)
+  jmc_check(jmc_counted() == (0, 0), "exact cpu_hi=8.0 undecided")
+  journal_said_shown(320.0)
+  let s = summaries[0]
+  jmc_check(jmc_over_8(s) == 3, "three mlo8 frames counted in bands")
+  jmc_check(s.moved_laid_over_8_cpu() == (0, 0), "summary (0, 0)")
+  jmc_invariant(s)
+  jmc_check(jmc_json_keys(s).length() == 0, "json omits both keys")
+  hang_summary_told(None)
+  journal_reset()
+}
+
+///|
+test "mlo8 cpu: platform without CPU clock leaves counters at zero" {
+  journal_reset()
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  journal_dirty_at.v = -1.0
+  journal_work(Done::Event("work"), 100.0, 112.0, cpu_ms=-1.0, away=false)
+  journal_moved.v = true
+  journal_laid.v = true
+  journal_seal(Seal::Presented, 112.5, away=false, hidden=false)
+  jmc_check(jmc_counted() == (0, 0), "no cpu clock")
+  journal_said_shown(120.0)
+  let s = summaries[0]
+  jmc_check(jmc_over_8(s) == 1, "frame counted in mlo8 band")
+  jmc_check(s.moved_laid_over_8_cpu() == (0, 0), "summary (0, 0)")
+  jmc_invariant(s)
+  jmc_check(jmc_json_keys(s).length() == 0, "json omits both keys")
+  hang_summary_told(None)
+  journal_reset()
+}
+
+///|
+test "mlo8 cpu: dirty cutoff excludes earlier heavy piece and aligns with waited" {
+  journal_reset()
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  journal_work(Done::Event("old"), 90.0, 100.0, cpu_ms=9.5, away=false)
+  journal_dirty_at.v = 105.0
+  journal_work(Done::Event("cur"), 105.0, 115.0, cpu_ms=2.0, away=false)
+  journal_moved.v = true
+  journal_laid.v = true
+  journal_seal(Seal::Presented, 115.5, away=false, hidden=false)
+  jmc_check(jmc_counted() == (0, 1), "dirty excludes old heavy piece")
+  // Exact boundary w.end == dirty is included (matches waited's w.end >= dirty).
+  journal_dirty_at.v = 210.0
+  journal_work(Done::Event("edge"), 200.0, 210.0, cpu_ms=8.5, away=false)
+  journal_moved.v = true
+  journal_laid.v = true
+  journal_seal(Seal::Presented, 210.5, away=false, hidden=false)
+  jmc_check(jmc_counted() == (1, 2), "w.end == dirty included")
+  journal_said_shown(220.0)
+  let s = summaries[0]
+  jmc_check(s.moved_laid_over_8_cpu() == (1, 2), "summary (1, 2)")
+  jmc_invariant(s)
+  let j = jmc_json_keys(s)
+  jmc_check(j.get("mlo8_cpu_over_8") == Some(1.0), "json over_8=1")
+  jmc_check(j.get("mlo8_cpu_measured") == Some(2.0), "json measured=2")
+  hang_summary_told(None)
+  journal_reset()
+}
+
+///|
+test "mlo8 cpu: sums cpu notes across multiple pieces in one interval" {
+  journal_reset()
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  journal_dirty_at.v = -1.0
+  journal_work(Done::Event("p1"), 100.0, 105.0, cpu_ms=4.5, away=false)
+  journal_work(Done::Present, 105.0, 110.0, cpu_ms=4.2, away=false)
+  journal_moved.v = true
+  journal_laid.v = true
+  journal_seal(Seal::Presented, 110.5, away=false, hidden=false)
+  jmc_check(jmc_counted() == (1, 1), "sum 4.5+4.2=8.7 >= 8.0")
+  // Exact lower boundary cpu_lo == 8.0 counts as over_8.
+  journal_dirty_at.v = -1.0
+  journal_work(Done::Event("p1"), 200.0, 205.0, cpu_ms=4.0, away=false)
+  journal_work(Done::Present, 205.0, 210.0, cpu_ms=4.0, away=false)
+  journal_moved.v = true
+  journal_laid.v = true
+  journal_seal(Seal::Presented, 210.5, away=false, hidden=false)
+  jmc_check(jmc_counted() == (2, 2), "exact sum 4.0+4.0=8.0 >= 8.0")
+  journal_said_shown(220.0)
+  let s = summaries[0]
+  jmc_check(s.moved_laid_over_8_cpu() == (2, 2), "summary (2, 2)")
+  jmc_invariant(s)
+  let j = jmc_json_keys(s)
+  jmc_check(j.get("mlo8_cpu_over_8") == Some(2.0), "json over_8=2")
+  jmc_check(j.get("mlo8_cpu_measured") == Some(2.0), "json measured=2")
+  hang_summary_told(None)
+  journal_reset()
+}
+
+///|
+test "mlo8 cpu: ignores non-moved_laid, under-8ms, away, Idle, and Hidden seals" {
+  journal_reset()
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  let cases = [
+    (false, false, 12.0, 10.0, false, Seal::Presented),
+    (false, true, 12.0, 10.0, false, Seal::Presented),
+    (true, false, 12.0, 10.0, false, Seal::Presented),
+    (true, true, 7.9, 7.9, false, Seal::Presented),
+    (true, true, 12.0, 10.0, true, Seal::Presented),
+    (true, true, 12.0, 10.0, false, Seal::Idle),
+    (true, true, 12.0, 10.0, false, Seal::Hidden),
+  ]
+  let mut at = 100.0
+  for c in cases {
+    journal_dirty_at.v = -1.0
+    journal_work(Done::Event("work"), at, at + c.2, cpu_ms=c.3, away=c.4)
+    journal_moved.v = c.0
+    journal_laid.v = c.1
+    journal_seal(c.5, at + c.2 + 0.5, away=c.4, hidden=c.5 == Seal::Hidden)
+    at += 100.0
+  }
+  jmc_check(jmc_counted() == (0, 0), "all filtered cases ignored")
+  journal_said_shown(at)
+  let s = summaries[0]
+  jmc_check(s.moved_laid_over_8_cpu() == (0, 0), "summary (0, 0)")
+  jmc_invariant(s)
+  jmc_check(jmc_json_keys(s).length() == 0, "json omits both keys")
+  hang_summary_told(None)
+  journal_reset()
+}
+
+///|
+test "mlo8 cpu: rolls across summary windows and clears on journal_reset" {
+  journal_reset()
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  journal_dirty_at.v = -1.0
+  journal_work(Done::Event("work"), 100.0, 112.0, cpu_ms=9.5, away=false)
+  journal_moved.v = true
+  journal_laid.v = true
+  journal_seal(Seal::Presented, 112.5, away=false, hidden=false)
+  journal_said_shown(120.0)
+  let s0 = summaries[0]
+  jmc_check(s0.moved_laid_over_8_cpu() == (1, 1), "window 0: (1, 1)")
+  jmc_check(jmc_counted() == (0, 0), "live counters cleared after roll")
+  journal_dirty_at.v = -1.0
+  journal_work(Done::Event("work"), 200.0, 212.0, cpu_ms=2.0, away=false)
+  journal_moved.v = true
+  journal_laid.v = true
+  journal_seal(Seal::Presented, 212.5, away=false, hidden=false)
+  journal_said_shown(220.0)
+  let s1 = summaries[1]
+  jmc_check(s1.moved_laid_over_8_cpu() == (0, 1), "window 1: (0, 1)")
+  jmc_check(s0.moved_laid_over_8_cpu() == (1, 1), "window 0 snapshot kept")
+  // Empty next window omits both keys.
+  journal_dirty_at.v = -1.0
+  journal_work(Done::Event("short"), 300.0, 303.0, away=false)
+  journal_said_shown(310.0)
+  jmc_check(summaries[2].moved_laid_over_8_cpu() == (0, 0), "window 2: (0, 0)")
+  jmc_check(jmc_json_keys(summaries[2]).length() == 0, "window 2 omits both keys")
+  // Reset clears live counters and drops retained summaries.
+  journal_dirty_at.v = -1.0
+  journal_work(Done::Event("work"), 400.0, 412.0, cpu_ms=10.0, away=false)
+  journal_moved.v = true
+  journal_laid.v = true
+  journal_seal(Seal::Presented, 412.5, away=false, hidden=false)
+  jmc_check(jmc_counted() == (1, 1), "before reset: (1, 1)")
+  journal_reset()
+  jmc_check(jmc_counted() == (0, 0), "after reset: live counters (0, 0)")
+  jmc_check(s0.moved_laid_over_8_cpu() == (0, 0), "after reset: expired summary returns (0, 0)")
+  jmc_check(jmc_json_keys(s0).length() == 0, "after reset: expired summary omits both keys")
+  hang_summary_told(None)
+  journal_reset()
+}
+
+///|
+test "mlo8 cpu: raw side-table avoids 0.1ms note rounding false positives and false negatives" {
+  journal_reset()
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  // P1-1a: single piece wall=12.0, cpu=7.96 rounds to 8.0 in notes, must stay (0, 1).
+  journal_dirty_at.v = -1.0
+  journal_work(Done::Event("work"), 100.0, 112.0, cpu_ms=7.96, away=false)
+  journal_moved.v = true
+  journal_laid.v = true
+  journal_seal(Seal::Presented, 112.5, away=false, hidden=false)
+  jmc_check(jmc_counted() == (0, 1), "7.96 must not round to 8.0: got \{jmc_counted().0}, \{jmc_counted().1}")
+  // P1-1b: two pieces wall=5.0, cpu=3.94 + unmeasured wall=0.15 -> cpu_hi=8.03 >= 8.0, must stay undecided (0, 0).
+  journal_dirty_at.v = -1.0
+  journal_work(Done::Event("p1"), 200.0, 205.0, cpu_ms=3.94, away=false)
+  journal_work(Done::Event("p2"), 205.0, 210.0, cpu_ms=3.94, away=false)
+  journal_work(Done::Present, 210.0, 210.15, cpu_ms=-1.0, away=false)
+  journal_moved.v = true
+  journal_laid.v = true
+  journal_seal(Seal::Presented, 210.5, away=false, hidden=false)
+  jmc_check(jmc_counted() == (0, 1), "3.94+3.94+0.15=8.03 must stay undecided: got \{jmc_counted().0}, \{jmc_counted().1}")
+  journal_said_shown(220.0)
+  let s = summaries[0]
+  jmc_check(jmc_over_8(s) == 2 && s.moved_laid_over_8_cpu() == (0, 1), "summary (0, 1) of 2 frames")
+  jmc_invariant(s)
+  let j = jmc_json_keys(s)
+  jmc_check(j.get("mlo8_cpu_over_8") is None && j.get("mlo8_cpu_measured") == Some(1.0), "json measured=1 only")
+  hang_summary_told(None)
+  journal_reset()
+}
+
+///|
+test "mlo8 cpu: ignores spoofed cpu work_took notes" {
+  journal_reset()
+  let summaries : Array[HangSummary] = []
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  // P1-2a: spoofed work_took("cpu", 9.0) with real cpu_ms=2.0 -> (0, 1).
+  journal_dirty_at.v = -1.0
+  hostapi::work_took("cpu", 9.0)
+  journal_work(Done::Event("work"), 100.0, 112.0, cpu_ms=2.0, away=false)
+  journal_moved.v = true
+  journal_laid.v = true
+  journal_seal(Seal::Presented, 112.5, away=false, hidden=false)
+  jmc_check(jmc_counted() == (0, 1), "spoofed note with real cpu=2.0: got \{jmc_counted().0}, \{jmc_counted().1}")
+  // P1-2b: spoofed work_took("cpu", 9.0) with no CPU clock (cpu_ms=-1.0) -> (0, 0).
+  journal_dirty_at.v = -1.0
+  hostapi::work_took("cpu", 9.0)
+  journal_work(Done::Event("work"), 200.0, 212.0, cpu_ms=-1.0, away=false)
+  journal_moved.v = true
+  journal_laid.v = true
+  journal_seal(Seal::Presented, 212.5, away=false, hidden=false)
+  jmc_check(jmc_counted() == (0, 1), "spoofed note without cpu clock must not count: got \{jmc_counted().0}, \{jmc_counted().1}")
+  journal_said_shown(220.0)
+  let s = summaries[0]
+  jmc_check(jmc_over_8(s) == 2 && s.moved_laid_over_8_cpu() == (0, 1), "summary (0, 1)")
+  jmc_invariant(s)
+  hang_summary_told(None)
+  journal_reset()
+}
+
+///|
+test "mlo8 cpu: rejects invalid cpu samples, clamps tiny skew, and floors negative small_ms" {
+  journal_reset()
+  let nan = 0.0 / 0.0
+  let inf = 1.0 / 0.0
+  // Outlier wall=5.0, cpu=9.0 + unmeasured wall=4.0 -> undecided (0, 0).
+  journal_dirty_at.v = -1.0
+  journal_work(Done::Event("bad"), 100.0, 105.0, cpu_ms=9.0, away=false)
+  journal_work(Done::Present, 105.0, 109.0, cpu_ms=-1.0, away=false)
+  journal_moved.v = true
+  journal_laid.v = true
+  journal_seal(Seal::Presented, 109.5, away=false, hidden=false)
+  jmc_check(jmc_counted() == (0, 0), "outlier cpu > wall+0.05 treated as unmeasured")
+  // NaN, +Inf, and negative cpu_ms treated as unmeasured.
+  journal_dirty_at.v = -1.0
+  journal_work(Done::Event("nan"), 200.0, 210.0, cpu_ms=nan, away=false)
+  journal_moved.v = true
+  journal_laid.v = true
+  journal_seal(Seal::Presented, 210.5, away=false, hidden=false)
+  journal_dirty_at.v = -1.0
+  journal_work(Done::Event("inf"), 300.0, 310.0, cpu_ms=inf, away=false)
+  journal_moved.v = true
+  journal_laid.v = true
+  journal_seal(Seal::Presented, 310.5, away=false, hidden=false)
+  journal_dirty_at.v = -1.0
+  journal_work(Done::Event("neg"), 400.0, 410.0, cpu_ms=-2.0, away=false)
+  journal_moved.v = true
+  journal_laid.v = true
+  journal_seal(Seal::Presented, 410.5, away=false, hidden=false)
+  jmc_check(jmc_counted() == (0, 0), "NaN, +Inf, negative cpu_ms ignored")
+  // Slight clock read-order skew wall=10.0, cpu=10.02 clamps to 10.0 -> (1, 1).
+  journal_dirty_at.v = -1.0
+  journal_work(Done::Event("skew"), 500.0, 510.0, cpu_ms=10.02, away=false)
+  journal_moved.v = true
+  journal_laid.v = true
+  journal_seal(Seal::Presented, 510.5, away=false, hidden=false)
+  jmc_check(jmc_counted() == (1, 1), "tiny skew wall=10.0, cpu=10.02 counts (1, 1)")
+  // Negative small_ms floors to 0.0: cpu_lo=7.5 + unmeasured=1.0 + dmax(0.0, -5.0)=8.5 >= 8.0 -> undecided.
+  journal_work(Done::Event("base"), 600.0, 607.5, cpu_ms=7.5, away=false)
+  journal_work(Done::Present, 607.5, 608.5, cpu_ms=-1.0, away=false)
+  journal_mlo8_cpu_count(journal_ring.v, journal_ring_cpu.v, journal_at[1], journal_at[0], -1.0, -5.0)
+  jmc_check(jmc_counted() == (1, 1), "negative small_ms must not lower cpu_hi below 8.0")
+  journal_reset()
+}
+
+///|
+test "mlo8 cpu: skips full-ring boundary overwrite and counts normal wraparound" {
+  journal_reset()
+  // Full ring: 1024 entries (first wall=10, cpu=9 overwritten by seal boundary; 1023 pad wall=4, cpu=0).
+  journal_dirty_at.v = -1.0
+  journal_work(Done::Event("first"), 100.0, 110.0, cpu_ms=9.0, away=false)
+  for k in 0..<(journal_cap - 1) {
+    let s = 110.0 + k.to_double() * 4.0
+    journal_work(Done::Event("pad"), s, s + 4.0, cpu_ms=0.0, away=false)
+  }
+  jmc_check(journal_at[0] - journal_at[1] == journal_cap, "exactly full ring")
+  journal_moved.v = true
+  journal_laid.v = true
+  journal_seal(Seal::Presented, 110.0 + (journal_cap - 1).to_double() * 4.0 + 0.5, away=false, hidden=false)
+  jmc_check(jmc_counted() == (0, 0), "full ring must skip cpu classification")
+  // Normal short wraparound across the 1024 boundary: advance journal_at to 1022, then write 4 entries across wrap.
+  journal_reset()
+  for k in 0..<511 {
+    let s = 100.0 + k.to_double() * 10.0
+    journal_work(Done::Event("idle"), s, s + 2.0, cpu_ms=0.0, away=false)
+    journal_seal(Seal::Idle, s + 2.5, away=false, hidden=false)
+  }
+  jmc_check(journal_at[0] == journal_cap - 2 && journal_at[1] == journal_cap - 2, "positioned at cap-2")
+  journal_dirty_at.v = -1.0
+  let ws = 10000.0
+  for k in 0..<4 {
+    let s = ws + k.to_double() * 4.0
+    journal_work(Done::Event("wrap"), s, s + 4.0, cpu_ms=2.5, away=false)
+  }
+  journal_moved.v = true
+  journal_laid.v = true
+  journal_seal(Seal::Presented, ws + 16.5, away=false, hidden=false)
+  jmc_check(jmc_counted() == (1, 1), "normal wraparound counts (1, 1)")
+  journal_reset()
+}
+
+///|
+test "mlo8 cpu: counts sub-4ms pieces that emit no cpu note" {
+  journal_reset()
+  journal_dirty_at.v = -1.0
+  let fd = FrameDone::{
+    tree: 0.0,
+    messages: 0.0,
+    build: 0.0,
+    layout: 0.0,
+    paint: 0.0,
+    nodes: 0,
+    insts: 0,
+    made: 0,
+    let_go: 0,
+    laid: 0,
+    measured: 0,
+    passes: 1,
+    again: "",
+    bindings: 0,
+    why: "",
+  }
+  journal_work(Done::Frame(fd), 100.0, 106.5, cpu_ms=6.0, away=false)
+  journal_work(Done::Present, 106.5, 109.0, cpu_ms=2.1, away=false)
+  // Verify the sub-4ms Present entry carries no "cpu" note in Worked.notes.
+  let present_slot = (journal_at[0] - 1) % journal_cap
+  match journal_ring.v[present_slot] {
+    Entry::Work(w) => {
+      for n in w.notes {
+        jmc_check(n.0 != "cpu", "sub-4ms Present must not write cpu note")
+      }
+    }
+    _ => jmc_check(false, "expected Work entry")
+  }
+  journal_moved.v = true
+  journal_laid.v = true
+  journal_seal(Seal::Presented, 109.5, away=false, hidden=false)
+  jmc_check(jmc_counted() == (1, 1), "Frame(6.0) + sub-4ms Present(2.1) = 8.1 >= 8.0")
+  journal_reset()
+}
