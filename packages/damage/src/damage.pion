@@ -883,7 +883,8 @@ pub fn Damage::moved(
       }
     }
     shift_val = self.shift_try_moved(prev, self.kept_seg, inst, k_shift, u_shift, changed_u, changed_k, scale, window, more, more_at, old_changed)
-    if shift_val is None && self.is_list_head_pair(prev, u_shift, inst, k_shift) {
+    if shift_val is None &&
+    (self.is_list_head_pair(prev, u_shift, inst, k_shift) || self.is_leaf_list_pair(prev, u_shift, inst, k_shift, window)) {
       return None
     }
   }
@@ -3022,7 +3023,7 @@ fn Damage::changed(
         } else if kv == f13 &&
         prev[o + 5] == f13 &&
         (self.stale.length() > 0 || prev[o + 12] != inst[o + 12] || prev[o + 13] != inst[o + 13] || prev[o + 14] != inst[o + 14]) &&
-        self.is_list_head_pair(prev, k, inst, k) &&
+        (self.is_list_head_pair(prev, k, inst, k) || (shift_ok && self.is_leaf_list_pair(prev, k, inst, k, window))) &&
         (if diff >= 0 { !offset_only(prev, k, inst, k) || !self.group_same(prev, k) } else { !self.group_same(prev, k) }) {
           // (a list whose rows came, went or changed: its rows compared once all else is, Damage::list_diff_try; one only
           // moved whole, not the shift said, has none of them where they were nor a shift of its own)
@@ -3052,7 +3053,7 @@ fn Damage::changed(
       shift_k = head
       head += 1
     } else if head < least &&
-    self.is_list_head_pair(prev, head, inst, head) &&
+    (self.is_list_head_pair(prev, head, inst, head) || (shift_ok && self.is_leaf_list_pair(prev, head, inst, head, window))) &&
     self.list_diff_try(prev, seg_old, n_old, inst, seg, count, head, scale, window, parts, orders, old_changed, head, shift_ok) {
       // (a list whose rows came, went or changed, said by its rows: Damage::list_diff_try)
       self.note_rebind(prev, head, inst, head)
@@ -3211,7 +3212,7 @@ fn Damage::changed(
         self.scratch_whole = true
         if self.whole_sub == 0 { self.whole_sub = 5 }
       }
-    } else if self.is_list_head_pair(prev, shift_k, inst, shift_k) &&
+    } else if (self.is_list_head_pair(prev, shift_k, inst, shift_k) || self.is_leaf_list_pair(prev, shift_k, inst, shift_k, window)) &&
     self.list_diff_try(prev, seg_old, n_old, inst, seg, count, shift_k, scale, window, parts, orders, old_changed, shift_k, shift_ok && self.shift_now is None) {
       // (a list moved whole as rows of it came, went or changed: said by its rows)
       self.note_rebind(prev, shift_k, inst, shift_k)
@@ -3237,12 +3238,19 @@ fn Damage::changed(
         self.scratch_whole = true
         if self.whole_sub == 0 { self.whole_sub = 5 }
       }
+    } else if prev[k * inst_size + 12] != inst[k * inst_size + 12] &&
+    !self.is_list_head_pair(prev, k, inst, k) &&
+    self.try_expanded_diff(prev, inst, count, seg_old, step_skip, k, 1, 1, k, most_area, dirty_tids, has_dirty_tids).0 {
+      // (one kept as a group of no headers that no shift says: what of it changed where it is)
+      ()
     } else {
       self.next_changed(inst, count, seg_old, common_prefix, most_area, step_skip, k, k, diff)
     }
   }
-  // (units moved where no shift is said, or the shift said one unit's of them drawn whole: whether they move as one)
-  if seg == seg_old && span_moves >= 2 && (self.scratch_whole || self.shift_now is None) {
+  // (units moved where no shift is said, or the shift said one unit's of them drawn whole: whether they move as one; of
+  // a frame known drawn whole no unit past that one was compared, so one moved asks it as two do: the first is often the
+  // ground of a card, more than half the window by itself)
+  if seg == seg_old && (span_moves >= 2 || (span_moves == 1 && self.scratch_whole)) && (self.scratch_whole || self.shift_now is None) {
     // As in span_shift_try, but inspect the winning pairs before reset.
     // span_moves already requires a positive scale and a changed unit.
     spanned = self.span_find(prev, seg_old, n_old, inst, seg, count, span_first, -1, scale, window, most_area, step_skip)
