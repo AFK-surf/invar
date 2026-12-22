@@ -277,6 +277,7 @@ pub fn native_host() -> hostapi::Host {
   h.pdf_close = pdf_close
   h.view_text = view_text
   h.view_still = view_still
+  h.view_luma = view_luma
   h.save_file = save_file
   h.word_at = word_at
   h.open_url = open_url

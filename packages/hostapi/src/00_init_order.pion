@@ -154,6 +154,10 @@ pub let view_camera_unavailable : Int = -6
 /// `view_control`'s op turning a camera view to its front camera (`value` > 0, mirrored) or its back one (<= 0).
 pub let view_op_camera_front : Int = 30
 
+/// `view_control`'s op asking a camera view for one frame of its brightness alone (`view_luma` gives it): `value` the
+/// most pixels on its longer side, its own size where <= 0.
+pub let view_op_camera_luma : Int = 31
+
 let nav_said : collections::Cell[Option[(NavBar, Bool)]] = collections::cell(Option::None)
 
 // Keep the optional tables together. Reads and clears before the first write

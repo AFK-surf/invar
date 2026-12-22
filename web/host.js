@@ -12265,34 +12265,41 @@ void main() {
   // each frame of a <video>'s picture shown as it plays (a sound's: each of the page's frames), told: a player's, a
   // camera's
   // (whether they are followed, and the one asked next, kept on the view: stopFrames lets them go, so that its playing
-  // again (a camera turned to the other one) follows them anew)
+  // again (a camera turned to the other one) follows them anew. Each following is of a generation, frameGen: a frame
+  // of one let go of that comes all the same is of the stream before, and touches nothing of this one's)
   function followFrames(id, v, el) {
+    v.frameGen = 0;
     v.frameGoing = false;
     v.frameRequest = null;
     v.frameRaf = null;
-    const frame = (_, meta) => {
+    v.frameStamp = null;
+    const frame = (gen, meta) => {
+      if (gen !== v.frameGen) return;
       v.frameRequest = null;
       v.frameRaf = null;
       if (stopped || !views.has(id)) { v.frameGoing = false; return; }
       const stamp = meta ? meta.presentedFrames : el.getVideoPlaybackQuality?.().totalVideoFrames ?? el.currentTime;
-      if (stamp !== v.frameStamp) { v.frameStamp = stamp; videoChanged(v); }
+      if (stamp !== v.frameStamp) { v.frameStamp = stamp; videoChanged(v); camLuma(id, v); }
       stood(id);
       if (!stopped && !el.paused && !el.ended && views.has(id)) go();
       else v.frameGoing = false;
     };
     const go = () => {
       if (stopped) { v.frameGoing = false; return; }
-      if (el.videoWidth && el.requestVideoFrameCallback) v.frameRequest = el.requestVideoFrameCallback(frame);
-      else v.frameRaf = requestAnimationFrame(frame);
+      const gen = v.frameGen;
+      if (el.videoWidth && el.requestVideoFrameCallback) v.frameRequest = el.requestVideoFrameCallback((_, meta) => frame(gen, meta));
+      else v.frameRaf = requestAnimationFrame(() => frame(gen));
     };
     el.addEventListener('playing', () => { if (!stopped && !v.frameGoing) { v.frameGoing = true; go(); } });
   }
-  // its frames no longer followed: the one asked called off, whichever way it was asked
+  // its frames no longer followed: the one asked called off, whichever way it was asked, and the last one's stamp
+  // forgotten (another stream counts its frames from 1 again)
   function stopFrames(v) {
     if (v.frameRequest != null) v.el.cancelVideoFrameCallback?.(v.frameRequest);
     if (v.frameRaf != null) cancelAnimationFrame(v.frameRaf);
-    v.frameRequest = v.frameRaf = null;
+    v.frameRequest = v.frameRaf = v.frameStamp = null;
     v.frameGoing = false;
+    v.frameGen++;
   }
 
   // ---- a camera's live preview (kind 6, ui's NativeView::camera) ----
@@ -12315,10 +12322,11 @@ void main() {
   }
   const camLive = (id, v, gen) => !stopped && views.get(id) === v && v.camGen === gen;
   // the camera it shows let go of at once: its tracks stopped, its element emptied, its frames no longer followed,
-  // its picture freed
+  // its picture freed, its frame of brightness (asked for, or not taken yet) dropped
   function camStop(v) {
     const s = v.stream;
     v.stream = null;
+    v.lumaAsk = v.luma = null;
     camTracksStop(s);
     stopFrames(v);
     try { v.el.pause?.(); } catch (_) {}
@@ -12337,6 +12345,30 @@ void main() {
     v.info[3] = v.info[4] = v.info[6] = v.info[7] = 0;
     ready(id, v, -1);
     stood(id);
+  }
+  // A frame of its brightness asked for (view_control 31), copied from the next frame the camera shows, once, then the
+  // app woken to take it (viewLuma): never one nobody asked for. Upright, and not mirrored, a front camera's neither
+  // (what a code in it is read from). A frame that cannot be read leaves the ask to the next.
+  function camLuma(id, v) {
+    const ask = v.lumaAsk, el = v.el;
+    if (!ask || !v.stream || !camLive(id, v, ask.gen) || !(el.readyState >= 2)) return;
+    const vw = el.videoWidth | 0, vh = el.videoHeight | 0;
+    if (vw <= 0 || vh <= 0) return;
+    const k = ask.max > 0 ? Math.min(1, ask.max / Math.max(vw, vh)) : 1;
+    const w = Math.max(1, Math.round(vw * k)), h = Math.max(1, Math.round(vh * k));
+    try {
+      const c = v.lumaCanvas || (v.lumaCanvas = document.createElement('canvas'));
+      if (c.width !== w) c.width = w;
+      if (c.height !== h) c.height = h;
+      const ctx = c.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return;
+      ctx.drawImage(el, 0, 0, w, h);
+      const px = ctx.getImageData(0, 0, w, h).data, data = new Uint8Array(w * h);
+      for (let i = 0, p = 0; i < data.length; i++, p += 4) data[i] = (77 * px[p] + 150 * px[p + 1] + 29 * px[p + 2]) >> 8;
+      v.luma = { data, w, h };
+    } catch { return; }
+    v.lumaAsk = null;
+    H.requestFrame();
   }
   // the camera asked for (again): the one shown before let go first
   function camStart(id, v) {
@@ -12868,6 +12900,13 @@ void main() {
         }
         return;
       }
+      // (a frame of its brightness, of the camera it shows now: one ready and not taken let go of. None of a camera that
+      // failed: nothing would answer it)
+      if (op === 31) {
+        v.luma = null;
+        v.lumaAsk = v.state < 0 ? null : { max: value > 0 ? Math.min(0x7fffffff, Math.max(1, Math.floor(value))) : 0, gen: v.camGen };
+        return;
+      }
       if (op !== 21 && op !== 22 && op !== 23) return;
     } else if (!v || v.kind !== 1) return;
     const doSeek = (ms, near) => {
@@ -12928,6 +12967,13 @@ void main() {
       return png;
     }
     return captureVideoPng(v);
+  };
+  // A camera's frame of brightness, taken once: null while none is ready.
+  H.viewLuma = (id) => {
+    const v = views.get(id);
+    const got = (v && v.luma) || null;
+    if (got) v.luma = null;
+    return got;
   };
   function captureVideoPng(v) {
     if (!v || !v.el || typeof document === 'undefined') return new Uint8Array(0);

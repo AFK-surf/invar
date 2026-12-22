@@ -237,6 +237,7 @@ pub struct Host {
   pub mut pdf_close : (Int) -> Unit
   pub mut view_text : (Int, Int) -> Option[String]
   pub mut view_still : (Int) -> Bytes
+  pub mut view_luma : (Int, Array[Int]) -> Bytes
   pub mut save_file : (String, Bytes) -> Bool
   pub mut word_at : (String, Int) -> (Int, Int)
   pub mut open_url : (String) -> Bool
@@ -674,6 +675,7 @@ pub fn Host::noop() -> Host {
     pdf_close: local_unit_int,
     view_text: fn(_, _) { Option::None },
     view_still: local_bytes_int,
+    view_luma: fn(_, _) { Bytes::new(0) },
     save_file: fn(_, _) { false },
     word_at: fn(_, _) { (-1, -1) },
     open_url: local_false_string,
@@ -3379,7 +3381,8 @@ pub fn view_tell(id : Int, what : Int, text : String) -> Unit {
 /// It stands (`view_info`) 0 asking for the camera, 1 showing it (`out` [3] [4] its size, [6] 1; [7] 1 where its
 /// picture is mirrored, -1 where not, as the camera it got faces, which may not be the one asked for; 0 unknown: as
 /// asked), `view_camera_denied` refused, `view_camera_unavailable` none to be had; `view_control` 30 turns it to the
-/// other camera (`view_op_camera_front`), asking again from 0. The browser alone has one now: every other host opens
+/// other camera (`view_op_camera_front`), asking again from 0, 31 asks for a frame of its brightness
+/// (`view_op_camera_luma`, `view_luma`). The browser alone has one now: every other host opens
 /// none (0). Hidden until placed. 0 when this host has no such view.
 pub fn view_open(kind : Int, arg : String) -> Int {
   (current.v.view_open)(kind, arg)
@@ -3430,7 +3433,9 @@ pub fn view_close(id : Int) -> Unit {
 /// A player told: `op` 1 play, 2 pause, 3 to `value` ms (the frame there, exactly), 4 at `value` times its speed, 11
 /// to about `value` ms at once (the nearest key frame: nothing before it decoded); a site: 5 back, 6 forward, 7
 /// reload, 8 laid out at its rect over `value` and drawn at `value` times (a viewport's own size shown smaller); a
-/// camera: 30 to its front camera where `value` > 0, else its back one (`view_op_camera_front`), 21 its frame grabbed.
+/// camera: 30 to its front camera where `value` > 0, else its back one (`view_op_camera_front`), 21 its frame grabbed,
+/// 31 one frame of its brightness asked for, at most `value` pixels on its longer side (`view_op_camera_luma`; past
+/// 2147483647: that many, <= 0: its own size). A camera told 30 for the one it shows already: nothing.
 pub fn view_control(id : Int, op : Int, value : Double) -> Unit {
   (current.v.view_control)(id, op, value)
 }
@@ -3507,6 +3512,30 @@ pub fn view_text(id : Int, what : Int) -> Option[String] {
 /// A video view's frame grabbed (PNG), taken once.
 pub fn view_still(id : Int) -> Bytes {
   (current.v.view_still)(id)
+}
+
+///|
+/// A camera view's frame of brightness asked for (`view_op_camera_luma`), taken once: `w * h` bytes, one a pixel (0
+/// black to 255 white), its rows from the top, each from the left, none padded; `out_dims` [0] w, [1] h (made two long
+/// where shorter). Upright, and never mirrored, a front camera's neither: what a code or a text in it is read from.
+/// Empty, `out_dims` 0 and 0, while none is ready, and on a host that gives none. The host copies a frame only while
+/// one is asked for, off the app's frame where it can, then wakes the app (a frame drawn); asked again before it is
+/// taken, the frame that was ready is let go of; closing the view, turning it to its other camera or its failing drops
+/// both the ask and the frame.
+pub fn view_luma(id : Int, out_dims : Array[Int]) -> Bytes {
+  while out_dims.length() < 2 {
+    out_dims.push(0)
+  }
+  out_dims[0] = 0
+  out_dims[1] = 0
+  let data = (current.v.view_luma)(id, out_dims)
+  let (w, h) = (out_dims[0], out_dims[1])
+  if w <= 0 || h <= 0 || data.length().to_int64() != w.to_int64() * h.to_int64() {
+    out_dims[0] = 0
+    out_dims[1] = 0
+    return Bytes::new(0)
+  }
+  data
 }
 
 ///|

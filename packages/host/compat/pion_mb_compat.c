@@ -496,6 +496,7 @@ extern int32_t mb_host_permission_request(int32_t kind, moonbit_string_t target)
 extern int32_t mb_host_pdf_open(moonbit_bytes_t data);
 extern moonbit_string_t mb_host_view_text(int32_t id, int32_t what);
 extern moonbit_bytes_t mb_host_view_still(int32_t id);
+extern moonbit_bytes_t mb_host_view_luma(int32_t id, int32_t *out_dims);
 extern int32_t mb_host_save_file(moonbit_string_t name, moonbit_bytes_t data);
 
 extern char *invar_host_post_next_utf8(void);
@@ -1869,6 +1870,10 @@ void *pion_host_view_text(int32_t id, int32_t what) {
 
 void *pion_host_view_still(int32_t id) {
   return mb_bytes_to_pion(mb_host_view_still(id));
+}
+
+void *pion_host_view_luma(int32_t id, int32_t *out_dims) {
+  return mb_bytes_to_pion(mb_host_view_luma(id, out_dims));
 }
 
 int32_t pion_host_save_file(const char *name, int64_t name_len, const uint8_t *data, int64_t data_len) {

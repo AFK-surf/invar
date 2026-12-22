@@ -4378,6 +4378,13 @@ moonbit_bytes_t mb_host_view_still(int32_t vid) {
   return out;
 }
 
+// A camera's frame of brightness (@hostapi.view_luma): this host opens no camera view, so there is never one.
+moonbit_bytes_t mb_host_view_luma(int32_t vid, int32_t *out_dims) {
+  (void)vid;
+  if (out_dims) out_dims[0] = out_dims[1] = 0;
+  return moonbit_make_bytes(0, 0);
+}
+
 int32_t mb_host_view_info(int32_t vid, double *out) {
   for (int i = 0; i < 10; i++) out[i] = 0;
   out[0] = -1;

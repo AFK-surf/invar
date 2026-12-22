@@ -153,7 +153,7 @@ function openCamera({ secure = true, media = true, arg = 'front', frameCallbacks
     fire(name) { for (const f of heard[name] || []) f(); },
     play() { this.plays++; return this.playWith ? this.playWith() : Promise.resolve(); },
     pause() { this.pauses++; },
-    requestVideoFrameCallback() { this.frameAsks++; return 40 + this.frameAsks; },
+    requestVideoFrameCallback(f) { this.frameAsks++; this.nextFrame = f; return 40 + this.frameAsks; },
     cancelVideoFrameCallback(n) { this.cancelled.push(n); },
   };
   // (a browser with no requestVideoFrameCallback: its frames followed at the page's)
@@ -173,6 +173,12 @@ function openCamera({ secure = true, media = true, arg = 'front', frameCallbacks
           translate: (...a) => ops.push(['translate', ...a]),
           scale: (...a) => ops.push(['scale', ...a]),
           drawImage: (...a) => ops.push(['drawImage', ...a]),
+          getImageData: (x, y, w, h) => {
+            if (video.tainted) throw new DOMException('Tainted canvas', 'SecurityError');
+            const data = new Uint8ClampedArray(w * h * 4);
+            for (let i = 0; i < w * h; i++) data.set(video.pixel(i, w, h), i * 4);
+            return { data, width: w, height: h };
+          },
         },
         toDataURL: () => 'data:image/png;base64,' + Buffer.from(png).toString('base64'),
       };
@@ -200,7 +206,10 @@ function openCamera({ secure = true, media = true, arg = 'front', frameCallbacks
     video.fire('loadeddata');
   };
   const mirror = () => { H.viewInfo(id, out); return out[7]; };
-  return { H, id, video, asks, ops, events, info, show, rafs, mirror };
+  // the next frame of its stream shown (requestVideoFrameCallback's)
+  let shownFrames = 0;
+  const frame = () => { const f = video.nextFrame; video.nextFrame = null; f(0, { presentedFrames: ++shownFrames }); };
+  return { H, id, video, asks, ops, events, info, show, rafs, mirror, frame };
 }
 
 test('camera: anything but front or back is refused, none opened', () => {
@@ -446,6 +455,164 @@ test('camera: a grab (op 21) is the frame as shown: the front one mirrored, the 
   H.viewControl(id, 21, 0);
   assert.equal(H.viewText(id, 2), '-1');
   assert.deepEqual(ops, []);
+});
+
+// a camera showing a stream of w × h, its frames followed
+async function showing(w, h, options) {
+  const c = openCamera(options);
+  c.asks[0].resolve(fakeStream('first'));
+  await flush();
+  c.show(w, h);
+  c.video.fire('playing');
+  c.video.pixel = (i) => [[255, 255, 255, 255], [255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [0, 0, 0, 255]][i % 5];
+  c.ops.length = 0;
+  return c;
+}
+
+test('camera: a frame of brightness (op 31) copied only when asked for, packed, never mirrored, taken once', async () => {
+  const { H, id, video, ops, frame } = await showing(5, 2);
+  let wakes = 0;
+  H.requestFrame = () => { wakes++; };
+  frame();
+  assert.deepEqual(ops, [], 'none asked: no frame copied');
+  assert.equal(H.viewLuma(id), null);
+  H.viewControl(id, 31, 0);
+  assert.deepEqual(ops, [], 'the next frame is waited for');
+  assert.equal(H.viewLuma(id), null, 'not ready yet');
+  wakes = 0;
+  frame();
+  assert.equal(wakes, 1, 'the app woken to take it');
+  assert.deepEqual(ops, [['drawImage', video, 0, 0, 5, 2]], 'its own size, not mirrored though the front camera');
+  const got = H.viewLuma(id);
+  assert.deepEqual([got.w, got.h], [5, 2]);
+  assert.deepEqual([...got.data], [255, 76, 149, 28, 0, 255, 76, 149, 28, 0]);
+  assert.equal(H.viewLuma(id), null, 'taken once');
+  frame();
+  assert.equal(ops.length, 1, 'one ask, one frame');
+});
+
+test('camera: a frame of brightness kept to the longer side asked, never made larger', async () => {
+  for (const [w, h, max, dw, dh] of [
+    [1280, 720, 640, 640, 360], [720, 1280, 640, 360, 640], [640, 480, 1000, 640, 480], [4000, 2, 100, 100, 1],
+    [640, 480, -1, 640, 480], [640, 480, Infinity, 640, 480], [640, 480, 1e18, 640, 480], [640, 480, NaN, 640, 480],
+  ]) {
+    const { H, id, frame } = await showing(w, h);
+    H.viewControl(id, 31, max);
+    frame();
+    const got = H.viewLuma(id);
+    assert.deepEqual([got.w, got.h, got.data.length], [dw, dh, dw * dh], `${w}x${h} at most ${max}`);
+  }
+});
+
+test('camera: a frame of brightness that cannot be read leaves the ask to the next; asked again, the ready one goes', async () => {
+  const { H, id, video, ops, frame } = await showing(4, 4);
+  H.viewControl(id, 31, 0);
+  video.tainted = true;
+  frame();
+  assert.equal(H.viewLuma(id), null);
+  video.tainted = false;
+  frame();
+  H.viewControl(id, 31, 2);
+  assert.equal(H.viewLuma(id), null, 'the ready one let go of');
+  frame();
+  assert.equal(H.viewLuma(id).w, 2);
+  assert.equal(ops.length, 3);
+});
+
+test('camera: a frame of brightness, asked for or ready, dropped as the camera turns, fails and closes', async () => {
+  for (const ready of [false, true]) {
+    const c = await showing(4, 4);
+    c.H.viewControl(c.id, 31, 0);
+    if (ready) c.frame();
+    const late = c.video.nextFrame;
+    c.H.viewControl(c.id, 30, 0);
+    assert.equal(c.H.viewLuma(c.id), null, 'turned: dropped');
+    c.ops.length = 0;
+    // (the old stream's frame said late, then the new one's: neither answers the old ask)
+    late?.(0, { presentedFrames: 900 });
+    c.asks[1].resolve(fakeStream('back'));
+    await flush();
+    c.show(4, 4);
+    c.video.fire('playing');
+    c.frame();
+    assert.deepEqual(c.ops, [], 'the old ask copies nothing of the other camera');
+    c.H.viewControl(c.id, 31, 0);
+    c.frame();
+    assert.equal(c.H.viewLuma(c.id).w, 4, 'asked again of the one shown');
+  }
+  for (const ready of [false, true]) {
+    const c = await showing(4, 4);
+    c.H.viewControl(c.id, 31, 0);
+    if (ready) c.frame();
+    c.video.fire('error');
+    assert.equal(c.H.viewLuma(c.id), null, 'failed: dropped');
+    c.H.viewControl(c.id, 31, 0);
+    assert.equal(c.H.viewLuma(c.id), null, 'none asked of a camera that failed');
+  }
+  for (const ready of [false, true]) {
+    const c = await showing(4, 4);
+    c.H.viewControl(c.id, 31, 0);
+    if (ready) c.frame();
+    const late = c.video.nextFrame;
+    c.H.viewClose(c.id);
+    c.ops.length = 0;
+    late?.(0, { presentedFrames: 900 });
+    assert.equal(c.H.viewLuma(c.id), null, 'closed: none');
+    assert.deepEqual(c.ops, [], 'nothing copied once closed');
+  }
+});
+
+test('camera: a frame of the stream before, said after the turn, answers nothing of the one shown now', async () => {
+  for (const frameCallbacks of [true, false]) {
+    const c = await showing(4, 4, { frameCallbacks });
+    const { H, id, video, rafs, asks, ops } = c;
+    const late = frameCallbacks ? video.nextFrame : rafs.asked.at(-1);
+    H.viewControl(id, 30, 0);
+    asks[1].resolve(fakeStream('back'));
+    await flush();
+    c.show(4, 4);
+    video.fire('playing');
+    H.viewControl(id, 31, 0);
+    const asked = () => (frameCallbacks ? video.frameAsks : rafs.asked.length);
+    const before = asked(), next = frameCallbacks ? video.nextFrame : rafs.asked.at(-1);
+    assert.notEqual(next, late, 'the new stream is followed by a callback of its own');
+    ops.length = 0;
+    late(0, { presentedFrames: 900 });
+    assert.deepEqual(ops, [], 'nothing copied by the old one');
+    assert.equal(H.viewLuma(id), null, 'nor answered');
+    assert.equal(asked(), before, 'nor another frame asked for beside the new stream\'s');
+    next(0, { presentedFrames: 1 });
+    assert.equal(H.viewLuma(id).w, 4, 'the new stream\'s frame answers it');
+    assert.equal(asked(), before + 1, 'its frames followed on, once');
+    // (the one asked last is still known: called off as the view closes)
+    H.viewClose(id);
+    assert.equal((frameCallbacks ? video.cancelled : rafs.cancelled).at(-1), (frameCallbacks ? 40 : 900) + asked());
+  }
+});
+
+test('camera: a stream\'s first frame counts though the stream before ended on the same count', async () => {
+  const c = await showing(4, 4);
+  c.video.nextFrame(0, { presentedFrames: 1 });
+  c.H.viewControl(c.id, 30, 0);
+  c.asks[1].resolve(fakeStream('back'));
+  await flush();
+  c.show(4, 4);
+  c.video.fire('playing');
+  c.H.viewControl(c.id, 31, 0);
+  c.video.nextFrame(0, { presentedFrames: 1 });
+  assert.equal(c.H.viewLuma(c.id)?.w, 4, 'its first frame answers the ask');
+});
+
+test('camera: asked for before it shows, a frame of brightness is its first', async () => {
+  const c = openCamera();
+  c.H.viewControl(c.id, 31, 0);
+  c.asks[0].resolve(fakeStream('first'));
+  await flush();
+  c.show(4, 4);
+  c.video.pixel = () => [255, 255, 255, 255];
+  c.video.fire('playing');
+  c.frame();
+  assert.equal(c.H.viewLuma(c.id).data[0], 255);
 });
 
 test('camera: a mirrored element keeps each round corner where the hole has it', async () => {

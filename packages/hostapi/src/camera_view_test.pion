@@ -2,6 +2,7 @@ test "camera view codes stay clear of the other views' kinds, ops and states" {
   debug_assert(view_kind_camera == 6, "kind 6 (5 is the browser's)")
   debug_assert(view_camera_denied == -5 && view_camera_unavailable == -6, "past the players' -1..-4")
   debug_assert(view_op_camera_front == 30, "past the players' and sites' ops (1..12, 20..23)")
+  debug_assert(view_op_camera_luma == 31, "past the camera's turn")
 }
 
 test "camera view arg: front or back, anything else refused" {
@@ -38,5 +39,23 @@ test "a host with no camera opens none: the app reads it as unsupported" {
   debug_assert(opened.length() == 2 && opened[1] == (6, "back"), "kind and arg passed through")
   debug_assert(controls.length() == 1 && controls[0] == (7, 30, 1.0), "turned to the front")
   debug_assert(closed == [7], "closed")
+  set_host(Host::noop())
+}
+
+test "view_luma: a host without it gives none, one with it its frame and size" {
+  set_host(Host::noop())
+  let dims = [7, 7, 7]
+  debug_assert(view_luma(1, dims).length() == 0 && dims == [0, 0, 7], "noop host: none, its size 0 by 0")
+  let h = Host::noop()
+  h.view_luma = fn(id, out) {
+    out[0] = 3
+    out[1] = id
+    collections::bytes_makei(6, fn(i) { (i * 51).to_byte() })
+  }
+  set_host(h)
+  let short : Array[Int] = []
+  let got = view_luma(2, short)
+  debug_assert(short == [3, 2] && got.length() == 6 && got[5] == 255.to_byte(), "its frame, the size array made two long")
+  debug_assert(view_luma(3, short).length() == 0 && short == [0, 0], "bytes that do not fill its size: none")
   set_host(Host::noop())
 }

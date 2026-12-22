@@ -246,6 +246,12 @@ pub struct FakeHost {
   priv mut perf_bytes : Double
   priv view_texts : collections::OrderedMap[(Int, Int), String]
   priv view_stills : collections::OrderedMap[Int, Array[Bytes]]
+  // which camera each camera view asks for: true its front one
+  priv camera_fronts : collections::OrderedMap[Int, Bool]
+  // a camera's frame of brightness: asked for (view_control 31: the most pixels on its longer side, 0 its own size),
+  // and ready (its width, height, bytes), not taken yet
+  priv luma_asks : collections::OrderedMap[Int, Int]
+  priv lumas : collections::OrderedMap[Int, (Int, Int, Bytes)]
   priv view_infos : collections::OrderedMap[Int, (Int, FixedArray[Double])]
   priv site_states : collections::OrderedMap[Int, String]
   priv site_bodies : collections::OrderedMap[(Int, Int), Bytes]
@@ -1252,7 +1258,9 @@ fn h_menu_kept(kept : Bool) -> Unit {
 ///|
 /// How a native view stands (view_info) changed (its view's id): told by the host as it does, each change (a player's
 /// frame shown, its clock's tick where it shows none, its size known, ready, buffering, ended…) its own event; the app
-/// reads it as the next frame begins (native.pion's views_arrive) into the view's signals, not each frame.
+/// reads it as the next frame begins (native.pion's views_arrive) into the view's signals, not each frame. Its state: 2
+/// a player with all its bytes still waiting for its first frame, -1 a camera lost (failed, refused, taken by another
+/// app: what was asked of it dropped), said even where it is back before that frame; else 0.
 // moved to 00_init_order.pion: outside_stood
 
 ///|
@@ -2153,6 +2161,20 @@ fn h_view_still(id : Int) -> Bytes {
 }
 
 ///|
+fn h_view_luma(id : Int, out_dims : Array[Int]) -> Bytes {
+  let b = hostapi::view_luma(id, out_dims)
+  if b.length() > 0 && (views_tracer.v is Some(_) || taping()) {
+    let at = collections::ordered_map_from_array([
+      ("view", codec::Json::number(id.to_double())),
+      ("w", codec::Json::number(out_dims[0].to_double())),
+      ("h", codec::Json::number(out_dims[1].to_double())),
+    ])
+    view_say(collections::ordered_map_from_array([("luma", codec::Json::object(at)), ("b", codec::Json::string(codec::hex(b)))]))
+  }
+  b
+}
+
+///|
 /// Who is told what the host says of its views (@ui.trace_views): a run's record of it.
 // kept across runs: the app's own, set once as it starts (a Tester's host says nothing to it)
 // moved to 00_init_order.pion: views_tracer
@@ -2165,6 +2187,7 @@ fn h_view_still(id : Int) -> Bytes {
 /// What a real host says of its native views from now on given to `line`, a JSON object a time, as it changes: how a
 /// view stands (`{"info":{"view":N,"state":S,"at":[view_info's ten numbers]}}`), a video's frames' times and a grab's
 /// state (`{"view":{"view":N,"what":W,"text":T}}`) and a frame grabbed, its bytes in hex (`{"still":{"view":N},"b":HEX}`);
+/// a camera's frame of brightness as it is taken (`{"luma":{"view":N,"w":W,"h":H},"b":HEX}`);
 /// a site view's page's events (`{"site":…}`), its requests' bodies (`{"sitebody":…}`) and where it is
 /// (`{"sitestate":…}`); a stream's events as they are taken (`{"stream":{"id":N,"e":E}}`, stream.pion): what a run keeps
 /// beside its other messages (its own clock added), for a

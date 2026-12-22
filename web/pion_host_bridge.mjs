@@ -3023,6 +3023,16 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const H = host();
       return allocRawBytes(H && H.viewStill ? H.viewStill(id | 0) : new Uint8Array(0));
     },
+    mb_web_view_luma(id, outDimsPtr) {
+      const H = host();
+      const got = H && H.viewLuma ? H.viewLuma(id | 0) : null;
+      const ptr = allocRawBytes(got ? got.data : new Uint8Array(0));
+      // (the memory looked up after the bytes are allocated: it may have grown, its old buffer let go of)
+      const out = new Int32Array(rt.getMemory().buffer, Number(outDimsPtr), 2);
+      out[0] = got ? got.w : 0;
+      out[1] = got ? got.h : 0;
+      return ptr;
+    },
 
     // Streaming media (WebCodecs / MediaSource / WebAudio)
     mb_web_st_open() {
