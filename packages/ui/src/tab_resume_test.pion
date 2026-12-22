@@ -1,0 +1,112 @@
+import "signals"
+import "view"
+
+fn resume_tab(back : Bool, disable : Bool) -> Unit {
+  let on = signals::signal(true)
+  let rows : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    let add = fn(v : view::View) -> Unit {
+      rows.push(v)
+      v.height(40.0).focusable(true).says(Some(view::said(.Button, label="Item " + rows.length().to_string())))
+    }
+    root.box(add)
+    root.box(add)
+    root.show(fn() { disable || on.get() }, fn(slot) {
+      slot.box(fn(v) {
+        add(v)
+        v.focusable(fn() { !disable || on.get() }).on_press(fn() { on.set(false) })
+      })
+    }, at_once=true)
+    root.box(add)
+    root.box(add)
+  })
+  t.frame()
+  for _ in 0..<3 { t.tab() }
+  debug_assert(rows[2].focused(), "middle stop")
+  t.key(key_enter)
+  t.frame()
+  debug_assert(!rows[2].focused(), "lost focus")
+  t.tab(back=back)
+  debug_assert(rows[if back { 1 } else { 3 }].focused(), "adjacent stop")
+  t.dispose()
+}
+
+test "resume focus: Tab after removal" { resume_tab(false, false) }
+test "resume focus: Shift Tab after removal" { resume_tab(true, false) }
+test "resume focus: Tab after disabling" { resume_tab(false, true) }
+test "resume focus: Shift Tab after disabling" { resume_tab(true, true) }
+
+fn resume_hosted(editor : Bool) -> Unit {
+  for back in [false, true] {
+    let on = signals::signal(true)
+    let rows : Array[view::View] = []
+    let t = Tester::tree(fn(root) {
+      let add = fn(v : view::View) -> Unit {
+        rows.push(v)
+        v.height(40.0).focusable(true)
+      }
+      root.box(add)
+      root.box(add)
+      old(root, fn(c) {
+        if on.get() {
+          if editor {
+            c.editor("draft", max_lines=1) |> ignore
+          } else {
+            c.focusable(c.id("Delete"))
+            c.button("Delete", on_press=fn() { () })
+          }
+        }
+      }).width(180.0).height(50.0)
+      root.box(add)
+      root.box(add)
+    })
+    t.frame()
+    for _ in 0..<3 { t.tab() }
+    debug_assert(g().focus != 0 && !is_tree_said_id(g().focus), "hosted stop")
+    on.set(false)
+    t.frame()
+    t.tab(back=back)
+    debug_assert(rows[if back { 1 } else { 2 }].focused(), "adjacent to hosted stop")
+    t.dispose()
+  }
+}
+
+test "resume focus: a missing hosted editor" { resume_hosted(true) }
+test "resume focus: a missing hosted button" { resume_hosted(false) }
+
+test "resume focus: disabled tree stop with open old-frame overlay" {
+  let on = signals::signal(true)
+  let rows : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    let add = fn(v : view::View) -> Unit {
+      rows.push(v)
+      v.height(30.0).focusable(true).says(Some(view::said(.Button, label="Item " + rows.length().to_string())))
+    }
+    root.box(add)
+    root.box(fn(v) {
+      add(v)
+      v.focusable(on)
+    })
+    root.box(add)
+    old(root, fn(c) {
+      c.overlay("ov", modal=false, trap=false, fn() {
+        c.focusable(c.id("L0"))
+        c.button("L0", on_press=fn() { () })
+        c.focusable(c.id("L1"))
+        c.button("L1", on_press=fn() { () })
+        c.focusable(c.id("L2"))
+        c.button("L2", on_press=fn() { () })
+      }) |> ignore
+    }).width(120.0).height(40.0)
+  })
+  t.frame()
+  t.tab()
+  t.tab()
+  debug_assert(rows[1].focused(), "on rows[1]")
+  on.set(false)
+  t.frame()
+  debug_assert(!rows[1].focused(), "rows[1] lost focus")
+  t.tab()
+  debug_assert(rows[2].focused(), "Tab after disabling rows[1] must land on rows[2], got rows[0]=" + rows[0].focused().to_string())
+  t.dispose()
+}

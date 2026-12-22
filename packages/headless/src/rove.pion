@@ -55,68 +55,27 @@ pub fn RovingFocus::add(self : RovingFocus, v : view::View, disabled? : () -> Bo
   let disabled = match disabled { Some(v) => v, None => default_false }
   let preferred = match preferred { Some(v) => v, None => default_false }
 
-  let removed_pos : signals::Ref[Option[Int]] = signals::ref_new(Option::None)
   self.items.push(RoveEntry::{ node: v, off: disabled, first: preferred })
   // keep roving members in visual tree order as dynamic items mount.
   insert_last_by_tree_order(self.items, fn(e) { e.node })
   self.made.set(self.made.untracked() + 1)
-  let fallback = fn() -> Option[view::View] {
-    let n = self.items.length()
-    if n == 0 {
-      return Option::None
+  let prepare = fn() {
+    // Only the focused member needs its former neighbours. The membership
+    // array can be compacted or reordered before the handoff runs.
+    let before : Array[view::View] = []
+    for e in self.items {
+      if physical_equal(e.node.tree, v.tree) && e.node.id() == v.id() { break }
+      before.push(e.node)
     }
-    // when `v` is still attached (e.g. disabled recovery), sync live tree order first.
-    let mut has_v = false
-    for let mut i = 0; i < n; i = i + 1 {
-      if self.items[i].node.id() == v.id() {
-        has_v = true
-        break
-      }
-    }
-    if has_v && view_attached(v) {
-      sort_views_by_tree_order(self.items, fn(e) { e.node })
-    }
-    let mut found_idx : Option[Int] = Option::None
-    for let mut i = 0; i < n; i = i + 1 {
-      if self.items[i].node.id() == v.id() {
-        found_idx = Some(i)
-        break
-      }
-    }
-    let (start_fwd, start_bwd) = match found_idx {
-      Some(idx) => (idx + 1, idx - 1)
-      Option::None => {
-        let p = removed_pos.v.unwrap_or(0)
-        (p, p - 1)
-      }
-    }
-    for i in start_fwd..<n {
-      let e = self.items[i]
-      if e.node.id() != v.id() && view_attached(e.node) && e.node.takes_input() && !(e.off)() {
-        return Some(e.node)
-      }
-    }
-    let mut i = if start_bwd < n { start_bwd } else { n - 1 }
-    while i >= 0 {
-      let e = self.items[i]
-      if e.node.id() != v.id() && view_attached(e.node) && e.node.takes_input() && !(e.off)() {
-        return Some(e.node)
-      }
-      i = i - 1
-    }
-    Option::None
+    fn() { self.neighbour(v, before) }
   }
   // recover focus when a focused roving member is disabled (including via `disabled=` predicate alone).
-  self.recovery.track_with(v, fallback, true, off=disabled)
+  self.recovery.track_with(v, prepare, true, off=disabled, while_focused=fn() {
+    // Remember the visual gap even in groups that manage their own Tab stops.
+    v.tree.track_order_of(v.id())
+    sort_views_by_tree_order(self.items, fn(e) { e.node })
+  })
   v.owns(fn() {
-    let mut pos : Option[Int] = Option::None
-    for let mut i = 0; i < self.items.length(); i = i + 1 {
-      if self.items[i].node.id() == v.id() {
-        pos = Some(i)
-        break
-      }
-    }
-    removed_pos.v = pos
     let mut write = 0
     for let mut read = 0; read < self.items.length(); read = read + 1 {
       let e = self.items[read]
@@ -141,13 +100,36 @@ pub fn RovingFocus::add(self : RovingFocus, v : view::View, disabled? : () -> Bo
     let stop_sel = rove_stop_keyed(self, v)
     v.tab_stop(.By(fn() { stop_sel.has(v.id()) })) |> ignore
     v.reacts(fn() { v.focused() }, fn(f) {
-      if f {
-        // sync tree order on focus so unmount recovery uses visual order after live reorders.
-        sort_views_by_tree_order(self.items, fn(e) { e.node })
-        self.last.set(Some(v.id()))
-      }
+      if f { self.last.set(Some(v.id())) }
     })
   }
+}
+
+///|
+fn RovingFocus::neighbour(self : RovingFocus, v : view::View, before : Array[view::View]) -> Option[view::View] {
+  // Rank the gap among attached rows. A parked row is alive but occupies
+  // no slot. A disabled row still occupies one, even though it cannot win.
+  let mut gap = 0
+  for node in before {
+    if view_attached(node) { gap += 1 }
+  }
+  let rows = self.items.copy()
+  sort_views_by_tree_order(rows, fn(e) { e.node })
+  let mut passed = !view_attached(v)
+  let mut previous : Option[view::View] = None
+  let mut pos = 0
+  for e in rows {
+    if !view_attached(e.node) { continue }
+    if physical_equal(e.node.tree, v.tree) && e.node.id() == v.id() {
+      passed = true
+      gap = pos
+    } else if e.node.takes_input() && !(e.off)() {
+      if passed && pos >= gap { return Some(e.node) }
+      previous = Some(e.node)
+    }
+    pos += 1
+  }
+  previous
 }
 
 ///|
@@ -156,13 +138,13 @@ pub fn RovingFocus::live(self : RovingFocus) -> Array[view::View] {
   // track membership & ancestor slot order/park changes, sort in visual tree order, and exclude parked nodes.
   self.made.get() |> ignore
   track_views_slot_order(self.items, fn(e) { e.node })
-  sort_views_by_tree_order(self.items, fn(e) { e.node })
   let out : Array[view::View] = Array::with_capacity(self.items.length())
   for e in self.items {
     if view_attached(e.node) && e.node.takes_input() && !(e.off)() {
       out.push(e.node)
     }
   }
+  sort_views_by_tree_order(out, fn(node) { node })
   out
 }
 

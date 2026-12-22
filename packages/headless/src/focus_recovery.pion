@@ -21,58 +21,50 @@ pub fn FocusRecovery::new() -> FocusRecovery {
 /// focusability while still mounted; `on_disable=false` recovers only on leaving (`View::on_leaving`) or unmount
 /// (`View::owns`).
 // track optional `off?` predicate so RovingFocus disabled-only transitions recover focus.
-fn FocusRecovery::track_with(self : FocusRecovery, v : view::View, fallback : () -> Option[view::View], on_disable : Bool, off? : () -> Bool) -> Unit {
+fn FocusRecovery::track_with(self : FocusRecovery, v : view::View, prepare : () -> () -> Option[view::View], on_disable : Bool, off? : () -> Bool, while_focused? : () -> Unit) -> Unit {
   let off = match off { Some(v) => v, None => default_false }
   self.tracked.v = self.tracked.v + 1
-  let had_focus = signals::ref_new(false)
+  let had_focus : signals::Ref[Option[Bool]] = signals::ref_new(None)
   let recover = fn() {
-    if !had_focus.v {
-      return
-    }
-    had_focus.v = false
-    let other_focused = match v.tree.focused_now().0 {
-      Some(f) => f != v.id()
-      Option::None => false
-    }
-    if other_focused {
-      return
-    }
-    match signals::untracked(fallback) {
-      Some(next) if next.id() != v.id() && signals::untracked(fn() { next.takes_input() }) && next.tree.takes_keys(next.id()) =>
-      // Schedule at the current cause moment on `next`: if `next` is also being torn down in the same container
-      // unmount (e.g. a closing Menu), `next`'s own `owns_while` cancels this before it can spuriously move focus.
-      next.at_moment(next.cause_at(), fn() {
-        let moved = match next.tree.focused_now().0 {
-          Some(f) => f != v.id()
-          None => false
-        }
-        if !moved &&
-        next.alive() &&
-        signals::untracked(fn() { next.takes_input() }) &&
-        next.tree.takes_keys(next.id()) {
-          next.ask_focus(visible=true) |> ignore
-        }
-      })
-      |> ignore
-      _ => ()
-    }
+    guard had_focus.v is Some(visible) else { return }
+    had_focus.v = None
+    let moved = fn() { v.tree.focused_now().0 is Some(f) && f != v.id() }
+    if moved() { return }
+    // Capture the old position only for a real handoff, before other members move.
+    let fallback = signals::untracked(prepare)
+    // The next member may leave in this very change. Ask after it settles, on a
+    // lifetime shared by all possible replacements.
+    v.tree.root().at_moment(v.cause_at(), fn() {
+      if moved() { return }
+      // A transient disable can end before this callback runs.
+      if v.alive() && v.tree.focused_now().0 == Some(v.id()) && v.tree.can_focus(v.id()) &&
+      signals::untracked(fn() { v.takes_input() && (!on_disable || !off()) }) { return }
+      guard signals::untracked(fallback) is Some(next) && next.id() != v.id() &&
+      next.alive() && signals::untracked(fn() { next.takes_input() }) &&
+      next.tree.takes_keys(next.id()) && !moved() else { return }
+      next.ask_focus(visible=visible) |> ignore
+    }) |> ignore
   }
-  v.reacts(fn() { (v.focused(), v.takes_input(), off()) }, fn(st) {
-    let (focused, takes, is_off) = st
+  v.reacts(fn() {
+    let focused = v.focused()
+    if focused && while_focused is Some(track) { track() }
+    (focused, focused && v.focus_shown(), v.takes_input(), off())
+  }, fn(st) {
+    let (focused, visible, takes, is_off) = st
     if focused && takes && !is_off {
-      had_focus.v = true
+      had_focus.v = Some(visible)
     } else if !takes || (on_disable && is_off) {
       if on_disable {
         recover()
       }
-    } else if had_focus.v {
+    } else if had_focus.v is Some(_) {
       let other_focused = match v.tree.focused_now().0 {
         Some(f) => f != v.id()
         Option::None => false
       }
       if other_focused {
-        had_focus.v = false
-      } else if !v.alive() || (on_disable && (!v.tree.takes_keys(v.id()) || is_off)) {
+        had_focus.v = None
+      } else if !v.alive() || (on_disable && (!v.tree.can_focus(v.id()) || is_off)) {
         recover()
       }
     }
@@ -88,7 +80,7 @@ fn FocusRecovery::track_with(self : FocusRecovery, v : view::View, fallback : ()
 ///|
 /// Track `v`: while it holds focus, if it is unmounted (`View::owns`), begins leaving (`View::on_leaving`), or stops
 /// taking input (`!View::takes_input`) without focus having already moved to another node, ask `fallback()` for a live
-/// focusable replacement and move visible focus there. Untracked or unfocused nodes never steal focus.
+/// focusable replacement and preserve focus visibility. Untracked or unfocused nodes never steal focus.
 pub fn FocusRecovery::track(self : FocusRecovery, v : view::View, fallback : () -> Option[view::View]) -> Unit {
-  self.track_with(v, fallback, true)
+  self.track_with(v, fn() { fallback }, true)
 }

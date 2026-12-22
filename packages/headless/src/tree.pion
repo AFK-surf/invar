@@ -723,7 +723,7 @@ pub fn Tree::item[K : Eq](self : Tree[K], parent : view::View, key : K, label : 
     })
     // Register ancestor-first focus recovery before `rove.add` so parent collapse returns focus to the parent node
     // rather than jumping to the next sibling.
-    self.recovery.track_with(v, ancestor_fallback, false)
+    self.recovery.track_with(v, fn() { ancestor_fallback }, false)
     v.owns(fn() {
       let mut pos : Option[Int] = Option::None
       for let mut i = 0; i < self.entries.length(); i = i + 1 {

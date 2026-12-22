@@ -1,0 +1,199 @@
+import "signals"
+import "view"
+
+test "resume focus: choose after all the departing rows have gone" {
+  for visible in [true, false] {
+    let rows : Array[view::View] = []
+    let keys = signals::signal([1, 2, 3])
+    let group = RovingFocus::new()
+    let tree = make_tree(fn(root) {
+      root.each(fn() { keys.get() }, fn(k) { k }, fn(v, _) {
+        rows.push(v)
+        v.focusable(true)
+        group.add(v)
+      })
+    })
+    tree.frame(200.0, 100.0, now=0.0)
+    debug_assert(rows[0].ask_focus(visible=visible), "initial focus")
+    keys.set([3])
+    tree.frame(200.0, 100.0, now=16.0)
+    debug_assert(rows[2].focused(), "surviving member")
+    debug_assert(rows[2].focus_shown() == visible, "keep the input modality")
+    tree.dispose()
+  }
+}
+
+test "resume focus: a pointer fallback does not acquire a ring" {
+  let on = signals::signal(true)
+  let rows : Array[view::View] = []
+  let tree = make_tree(fn(root) {
+    let a = root.box(fn(v) { v.focusable(on) })
+    let b = root.box(fn(v) { v.focusable(true) })
+    rows.push(a)
+    rows.push(b)
+    FocusRecovery::new().track(a, fn() { Some(b) })
+  })
+  tree.frame(200.0, 100.0, now=0.0)
+  debug_assert(rows[0].ask_focus(visible=false), "pointer focus")
+  on.set(false)
+  tree.frame(200.0, 100.0, now=16.0)
+  debug_assert(rows[1].focused() && !rows[1].focus_shown(), "no ring")
+  tree.dispose()
+}
+
+test "resume focus: a later focus choice wins" {
+  let on = signals::signal(true)
+  let rows : Array[view::View] = []
+  let tree = make_tree(fn(root) {
+    root.show(fn() { on.get() }, fn(v) {
+      v.focusable(true)
+      rows.push(v)
+      FocusRecovery::new().track(v, fn() { Some(rows[1]) })
+    }, at_once=true)
+    for _ in 0..<2 { rows.push(root.box(fn(v) { v.focusable(true) })) }
+  })
+  tree.frame(200.0, 100.0, now=0.0)
+  debug_assert(rows[0].ask_focus(visible=true), "initial focus")
+  on.set(false)
+  debug_assert(rows[2].ask_focus(visible=false), "explicit choice")
+  tree.frame(200.0, 100.0, now=16.0)
+  debug_assert(rows[2].focused() && !rows[2].focus_shown(), "keep explicit focus")
+  tree.dispose()
+}
+
+test "resume focus: disable and re-enable same roving item before frame" {
+  let off = signals::signal(false)
+  let rows : Array[view::View] = []
+  let group = RovingFocus::new()
+  let tree = make_tree(fn(root) {
+    let a = root.box(fn(v) { v.focusable(true) })
+    let b = root.box(fn(v) { v.focusable(true) })
+    rows.push(a)
+    rows.push(b)
+    group.add(a, disabled=fn() { off.get() })
+    group.add(b)
+  })
+  tree.frame(200.0, 100.0, now=0.0)
+  debug_assert(rows[0].ask_focus(visible=true), "focus a")
+  off.set(true)
+  off.set(false)
+  tree.frame(200.0, 100.0, now=16.0)
+  debug_assert(rows[0].focused(), "keep the enabled item focused")
+  tree.dispose()
+}
+
+test "resume focus: RovingFocus(roving=false) reordered then focused item removed" {
+  let keys = signals::signal([1, 2, 3, 4])
+  let by_key : Array[(Int, view::View)] = []
+  let group = RovingFocus::new(roving=false)
+  let tree = make_tree(fn(root) {
+    root.each(fn() { keys.get() }, fn(k) { k }, fn(v, k) {
+      by_key.push((k.untracked(), v))
+      v.focusable(true)
+      group.add(v)
+    })
+  })
+  tree.frame(200.0, 100.0, now=0.0)
+  let v1 = by_key[0].1
+  let v2 = by_key[1].1
+  let v4 = by_key[3].1
+  debug_assert(v1.ask_focus(visible=true), "focus v1")
+  keys.set([2, 3, 4, 1])
+  tree.frame(200.0, 100.0, now=16.0)
+  keys.set([2, 3, 4])
+  tree.frame(200.0, 100.0, now=32.0)
+  debug_assert(v4.focused(), "visual neighbor of v1 after [2,3,4,1] reorder must be v4, got v2=" + v2.focused().to_string())
+  tree.dispose()
+}
+
+test "resume focus: a replacement at the same slot takes focus" {
+  let keys = signals::signal([1, 2, 3])
+  let rows : Array[view::View] = []
+  let group = RovingFocus::new()
+  let tree = make_tree(fn(root) {
+    root.each(fn() { keys.get() }, fn(k) { k }, fn(v, _) {
+      rows.push(v)
+      v.focusable(true)
+      group.add(v)
+    })
+  })
+  tree.frame(200.0, 100.0, now=0.0)
+  debug_assert(rows[0].ask_focus(visible=true), "first item")
+  keys.set([4, 2, 3])
+  tree.frame(200.0, 100.0, now=16.0)
+  debug_assert(rows.length() == 4 && rows[3].focused(), "replacement at the first slot")
+  // Two separate changes are different. The second begins by settling the
+  // first, so an insertion must not steal focus from the surviving member.
+  keys.set([2, 3])
+  keys.set([4, 2, 3])
+  tree.frame(200.0, 100.0, now=32.0)
+  debug_assert(rows[1].focused(), "keep the focus already handed on")
+  tree.dispose()
+}
+
+test "resume focus: a parked predecessor does not occupy the gap" {
+  let keys = signals::signal([1, 2, 3, 4])
+  let rows : Array[view::View] = []
+  let group = RovingFocus::new()
+  let tree = make_tree(fn(root) {
+    root.each(fn() { keys.get() }, fn(k) { k }, fn(v, _) {
+      rows.push(v)
+      v.focusable(true)
+      group.add(v)
+    }, at_once=true, keeps=fn() { [1] })
+  })
+  tree.frame(200.0, 100.0, now=0.0)
+  debug_assert(rows[1].ask_focus(visible=true), "second item")
+  keys.set([3, 4])
+  tree.frame(200.0, 100.0, now=16.0)
+  debug_assert(rows[0].alive() && rows[2].focused(), "skip the parked predecessor")
+  tree.dispose()
+}
+
+test "resume focus: reading live members during removal preserves the gap" {
+  let keys = signals::signal([1, 2, 3, 4])
+  let rows : Array[view::View] = []
+  let group = RovingFocus::new()
+  let tree = make_tree(fn(root) {
+    root.each(fn() { keys.get() }, fn(k) { k }, fn(v, _) {
+      rows.push(v)
+      v.focusable(true)
+      group.add(v)
+    })
+    root.reacts(fn() { group.live().length() }, fn(_) {})
+  })
+  tree.frame(200.0, 100.0, now=0.0)
+  debug_assert(rows[0].ask_focus(visible=true), "first item")
+  keys.set([2, 3, 4])
+  tree.frame(200.0, 100.0, now=16.0)
+  debug_assert(rows[1].focused(), "first remaining member")
+  tree.dispose()
+}
+
+test "resume focus: a new slot in the same batch can fill the gap" {
+  let old = signals::signal(true)
+  let fresh = signals::signal(false)
+  let rows : Array[view::View] = []
+  let group = RovingFocus::new()
+  let member = fn(v : view::View) {
+    rows.push(v)
+    v.focusable(true)
+    group.add(v)
+  }
+  let tree = make_tree(fn(root) {
+    root.box(member)
+    root.show(fn() { old.get() }, member, at_once=true)
+    root.show(fn() { fresh.get() }, member, at_once=true)
+    root.box(member)
+    root.box(member)
+  })
+  tree.frame(200.0, 100.0, now=0.0)
+  debug_assert(rows[1].ask_focus(visible=true), "old slot")
+  signals::batch(fn() {
+    old.set(false)
+    fresh.set(true)
+  })
+  tree.frame(200.0, 100.0, now=16.0)
+  debug_assert(rows[4].focused(), "new slot")
+  tree.dispose()
+}

@@ -330,6 +330,55 @@ fn Ctx::group_items(self : Ctx, gid : Int) -> Array[Focusable] {
 }
 
 ///|
+/// Keep the gap left by a disappearing stop. Earlier stops can leave in the
+/// same change, so resolve the last surviving predecessor only at the next Tab.
+fn Ctx::remember_tab(self : Ctx, id : Int) -> Unit {
+  let stops = self.tab_stops()
+  let mut end = stops.length()
+  for i, f in stops {
+    if f.id == id { end = i; break }
+  }
+  // A disabled stop is already absent. Find its insertion point in tree order
+  // without comparing a full path for every item in a long list.
+  if end == stops.length() && view_app.v is Some(t) && focus_node_of(id) is Some(node) {
+    let stack = t.stack_of(node)
+    let mut lo = 0
+    while lo < end {
+      let mid = (lo + end) / 2
+      let stop = stops[mid]
+      // Match focus_spliced: a hosted layer sits above tree stops of equal rank.
+      let after = if stop.layer != 0 {
+        stack < 0 || self.layer_stack_of(stop.layer) >= stack
+      } else {
+        focus_node_of(stop.id) is Some(other) && t.drawn_later(other, node)
+      }
+      if after {
+        end = mid
+      } else {
+        lo = mid + 1
+      }
+    }
+  }
+  let before : Array[Int] = Array::with_capacity(end)
+  for i in 0..<end { before.push(stops[i].id) }
+  tab_before.v = before
+}
+
+///|
+fn tab_predecessor(stops : Array[Focusable]) -> Int {
+  let before = tab_before.v
+  if before.is_empty() { return -1 }
+  let at : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+  for i, f in stops { at.set(f.id, i) }
+  let mut i = before.length()
+  while i > 0 {
+    i -= 1
+    if at.get(before[i]) is Some(k) { return k }
+  }
+  -1
+}
+
+///|
 /// Tab (`back`: Shift+Tab): the focus to the next stop (the one before), round.
 fn Ctx::tab(self : Ctx, back : Bool) -> Unit {
   let stops = self.tab_stops()
@@ -350,6 +399,10 @@ fn Ctx::tab(self : Ctx, back : Bool) -> Unit {
     }
   }
   let n = stops.length()
+  if at < 0 && self.focus == 0 {
+    let preceding = tab_predecessor(stops)
+    if preceding >= 0 { at = if back { preceding + 1 } else { preceding } }
+  }
   let next = if at < 0 {
     if back {
       n - 1
@@ -521,6 +574,7 @@ fn Ctx::focus_on_press(self : Ctx, target : Int) -> Unit {
 ///|
 /// As the frame ends: what can take the focus now is what Tab goes among next frame.
 fn Ctx::focus_frame_end(self : Ctx) -> Unit {
+  let was = self.focus
   // A one-time code is entered only while its boxes are shown. Its state can outlive those boxes on the same page,
   // but it must not keep the keyboard once they are gone.
   if code_fields.contains(self.focus) && focusable_by_id(self.focusables, self.focus) is None {
@@ -556,9 +610,18 @@ fn Ctx::focus_frame_end(self : Ctx) -> Unit {
           }
           None => ()
         }
-        Option::None => ()
+        Option::None =>
+        // A hosted button can disappear in the same way as an editor.
+        if !is_tree_said_id(self.focus) && self.focus_island.get(self.focus) is Some(i) &&
+        (islands_built.contains(i) || !has_old_island(i)) &&
+        focusable_by_id(self.focusables, self.focus) is None {
+          self.focus_moved(0)
+        }
       }
     }
+  }
+  if was != 0 && self.focus == 0 {
+    self.remember_tab(was)
   }
   // what has it now is what the next frame's keys and presses move it from (Ctx::focus_gained)
   self.focus_before = self.focus
@@ -659,6 +722,7 @@ fn Ctx::focus_moved(self : Ctx, id : Int, visible? : Bool, returned? : Bool) -> 
   let returned = returned.unwrap_or(false)
 
   let was = self.focus
+  if id != 0 && !tab_before.v.is_empty() { tab_before.v = [] }
   pending_focus_field.v = Option::None
   self.focus = id
   self.focus_returned = returned && id != 0
