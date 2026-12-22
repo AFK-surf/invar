@@ -62,3 +62,45 @@ test "Host::noop and custom hooks handle set_window_backdrop_rect" {
   debug_assert(h.set_window_backdrop_rect(8.0, 10.0, 220.0, 160.0, 12.0), "custom hook accepts rect")
   debug_assert(got[0] == 8.0 && got[1] == 10.0 && got[2] == 220.0 && got[3] == 160.0 && got[4] == 12.0, "forwards args")
 }
+
+test "WindowBackdropAppearance round-trips all wire codes" {
+  let cases = [
+    (WindowBackdropAppearance::System, -1),
+    (WindowBackdropAppearance::Light, 0),
+    (WindowBackdropAppearance::Dark, 1),
+  ]
+  for pair in cases {
+    debug_assert(pair.0.to_code() == pair.1, "appearance code mismatch")
+    debug_assert(WindowBackdropAppearance::from_code(pair.1) == pair.0, "appearance from_code mismatch")
+  }
+  debug_assert(WindowBackdropAppearance::from_code(-2) == WindowBackdropAppearance::System, "unknown low falls back to System")
+  debug_assert(WindowBackdropAppearance::from_code(99) == WindowBackdropAppearance::System, "unknown high falls back to System")
+}
+
+test "Host::noop and custom hooks handle set_window_backdrop_appearance" {
+  let h = Host::noop()
+  debug_assert(!h.set_window_backdrop_appearance(WindowBackdropAppearance::System), "noop rejects System")
+  debug_assert(!h.set_window_backdrop_appearance(WindowBackdropAppearance::Light), "noop rejects Light")
+  debug_assert(!h.set_window_backdrop_appearance(WindowBackdropAppearance::Dark), "noop rejects Dark")
+
+  let last = [-99]
+  let prev_hook = h.set_window_backdrop_appearance
+  h.set_window_backdrop_appearance = Some(fn(code : Int) {
+    last[0] = code
+    true
+  })
+  debug_assert(h.set_window_backdrop_appearance(WindowBackdropAppearance::System) && last[0] == -1, "forwards System")
+  debug_assert(h.set_window_backdrop_appearance(WindowBackdropAppearance::Light) && last[0] == 0, "forwards Light")
+  debug_assert(h.set_window_backdrop_appearance(WindowBackdropAppearance::Dark) && last[0] == 1, "forwards Dark")
+  h.set_window_backdrop_appearance = prev_hook
+
+  let saved_global = current.v.set_window_backdrop_appearance
+  current.v.set_window_backdrop_appearance = Some(fn(code : Int) {
+    last[0] = code
+    true
+  })
+  debug_assert(set_window_backdrop_appearance(WindowBackdropAppearance::Light) && last[0] == 0, "global forwards Light")
+  debug_assert(set_window_backdrop_appearance(WindowBackdropAppearance::Dark) && last[0] == 1, "global forwards Dark")
+  debug_assert(set_window_backdrop_appearance(WindowBackdropAppearance::System) && last[0] == -1, "global forwards System")
+  current.v.set_window_backdrop_appearance = saved_global
+}
