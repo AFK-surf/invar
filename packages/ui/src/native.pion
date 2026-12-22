@@ -2488,8 +2488,8 @@ fn views_arrive() -> Unit {
   }
   let ids = views_stirred.copy()
   views_stirred.clear()
-  for v in open_views {
-    if ids.contains(v.id) {
+  for v in open_views.copy() {
+    if !v.closed && ids.contains(v.id) {
       v.stood()
     }
   }

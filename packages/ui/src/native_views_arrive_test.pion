@@ -1,0 +1,99 @@
+import "halt"
+import "signals"
+import "view"
+
+// Regression tests for `views_arrive()` iterating `open_views` while a view's
+// `state` effect synchronously closes itself or another open `NativeView`.
+
+///|
+fn nva_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("native_views_arrive_test: " + msg, loc="native_views_arrive_test.pion")
+  }
+}
+
+///|
+fn nva_read(_offset : Double, _length : Int, _give : (Bytes, Double, Bool) -> Unit) -> () -> Unit {
+  fn() { () }
+}
+
+///|
+fn nva_open_pair() -> (Tester, NativeView, NativeView) {
+  let held : Array[NativeView] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let v1 = NativeView::video("video/mp4", nva_read)
+    let v2 = NativeView::video("video/mp4", nva_read)
+    held.push(v1)
+    held.push(v2)
+    native(root, v1).width(160.0).height(90.0)
+    native(root, v2).width(160.0).height(90.0)
+  }, finish=false)
+  t.frame()
+  (t, held[0], held[1])
+}
+
+test "views arrive: closing self inside state effect does not panic and keeps sibling alive" {
+  let (t, v1, v2) = nva_open_pair()
+  nva_check(v1.here() && v2.here(), "both views opened")
+  nva_check(v1.state() == 0 && v2.state() == 0, "both views initially opening")
+  let v1_states : Array[Int] = []
+  let v2_states : Array[Int] = []
+  let stop1 = signals::effect(fn() {
+    let s = v1.state()
+    v1_states.push(s)
+    if s == 1 {
+      v1.close()
+    }
+  })
+  let stop2 = signals::effect(fn() {
+    v2_states.push(v2.state())
+  })
+  t.finish(2, v1.id(), ok=true)
+  t.frame()
+  nva_check(v1.closed, "v1 closed by its state effect")
+  nva_check(!v2.closed, "v2 remains open")
+  nva_check(v1_states == [0, 1], "v1 state transitions recorded")
+  nva_check(v2_states == [0], "v2 unchanged before its update")
+  t.finish(2, v2.id(), ok=true)
+  t.frame()
+  nva_check(!v2.closed && v2.state() == 1, "v2 receives ready state update")
+  nva_check(v2_states == [0, 1], "v2 state effect ran for update")
+  stop1()
+  stop2()
+  v2.close()
+  t.frame()
+  t.dispose()
+}
+
+test "views arrive: closing sibling stirred in same frame skips closed view" {
+  let (t, v1, v2) = nva_open_pair()
+  nva_check(v1.here() && v2.here(), "both views opened")
+  nva_check(v1.state() == 0 && v2.state() == 0, "both views initially opening")
+  let v1_states : Array[Int] = []
+  let v2_states : Array[Int] = []
+  let stop1 = signals::effect(fn() {
+    let s = v1.state()
+    v1_states.push(s)
+    if s == 1 {
+      v2.close()
+    }
+  })
+  let stop2 = signals::effect(fn() {
+    v2_states.push(v2.state())
+  })
+  let reads_before = t.fake.view_reads
+  t.finish(2, v1.id(), ok=true)
+  t.finish(2, v2.id(), ok=true)
+  nva_check(views_stirred.contains(v1.id()) && views_stirred.contains(v2.id()), "both views stirred for same frame")
+  t.frame()
+  nva_check(!v1.closed && v1.state() == 1, "v1 ready and open")
+  nva_check(v2.closed, "v2 closed by v1 state effect")
+  nva_check(v1_states == [0, 1], "v1 state transitions recorded")
+  nva_check(v2_states == [0], "closed v2 state effect did not fire")
+  nva_check(t.fake.view_reads - reads_before == 1, "closed v2 was not polled via stood()")
+  stop1()
+  stop2()
+  v1.close()
+  t.frame()
+  t.dispose()
+}
