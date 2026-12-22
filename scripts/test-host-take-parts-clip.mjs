@@ -19,7 +19,8 @@ function extractFn(name) {
 }
 
 const takePartsSrc = extractFn('takeParts');
-const shiftBundleSrc = ['takeParts', 'closeGlassParts', 'shiftStretched', 'shiftBlitTrimmed', 'canvasShiftBlit']
+const closeSrc = ['partsMergeable', 'trimStripParts', 'closeGlassParts'].map(extractFn).join('\n');
+const shiftBundleSrc = closeSrc + '\n' + ['takeParts', 'shiftStretched', 'shiftBlitTrimmed', 'canvasShiftBlit']
   .map(extractFn)
   .join('\n');
 
@@ -146,4 +147,66 @@ test('x*dpr = W - eps kept; bottom y*dpr >= Hh dropped vs Hh - eps kept; left/to
   const topKept = runTakeParts({ W, Hh, dpr, dirty: [[0, -10, 100, 10 + 1e-6 / dpr]] });
   assert.equal(topKept.length, 1, '(y+h)*dpr = +eps must be preserved');
   assert.equal(topKept[0][1] + topKept[0][3], Hh);
+});
+
+// The parts closed over glass whose captures are `glass` (x0, y0, x1, y1 in GL pixels), none of them kept.
+function runClose({ W, Hh, parts, glass = [] }) {
+  const INST = 64, f32 = new Float32Array(INST * Math.max(1, glass.length));
+  glass.forEach((_, i) => { f32[i * INST + 5] = 5; f32[i * INST + 20] = -1 - i; });
+  const ctx = {
+    parts: parts.map((p) => p.slice()),
+    n: Math.max(1, glass.length),
+    captureKeys: new Map(),
+    cutOn: false,
+    f32,
+    INST,
+    rtW: () => W,
+    rtH: () => Hh,
+    resetsGlassBinding: () => false,
+    grabOf: (i) => ({ px0: glass[i][0] + 1, pb0: glass[i][1] + 1, w: glass[i][2] - glass[i][0] - 2, h: glass[i][3] - glass[i][1] - 2 }),
+  };
+  vm.runInNewContext(`${closeSrc}\ncloseGlassParts(parts, n, null, null);`, ctx);
+  return JSON.parse(JSON.stringify(ctx.parts));
+}
+
+const partsArea = (parts) => parts.reduce((sum, p) => sum + p[2] * p[3], 0);
+
+test('W=1141 of 351 at DPR=3.25: the last column kept apart from the two bars, not one part of the whole canvas', () => {
+  // 351 * 3.25 = 1140.75: the last pixel column is real and cannot be moved, so each scrolled frame draws it again.
+  const W = 1141, Hh = 2327, dpr = 3.25, cssW = 351, cssH = 716;
+  const res = runShiftPipeline({
+    W, Hh, dpr, cssW, cssH,
+    dirty: [
+      [0, 0, cssW, 34.5],
+      [350.77, 23.4, 0.23, 692.6],
+      [0, 705, cssW, 11],
+      [303, 255, 13, 10],
+    ],
+    shift: [0, 0, cssW, cssH, 0, -76],
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.parts.length, 4);
+  assert.ok(partsArea(res.parts) < 0.1 * W * Hh, `little drawn again: ${partsArea(res.parts) / (W * Hh)}`);
+  assert.ok(res.blits.some((b) => (b[6] - b[4]) * (b[7] - b[5]) > 0.8 * W * Hh), 'the rest moved');
+});
+
+test('a strip reaching into a bar is cut to it, whichever comes first; overlapping parts near in size are one', () => {
+  const bar = [0, 0, 300, 80], strip = [299, 0, 1, 600];
+  assert.deepEqual(runClose({ W: 300, Hh: 600, parts: [bar, strip] }), [bar, [299, 80, 1, 520]]);
+  assert.deepEqual(runClose({ W: 300, Hh: 600, parts: [strip, bar] }), [[299, 80, 1, 520], bar]);
+  assert.deepEqual(runClose({ W: 300, Hh: 600, parts: [[10, 100, 20, 20], [25, 110, 20, 20]] }), [[10, 100, 35, 30]]);
+});
+
+test('glass a part reaches is still drawn whole: the bar grows over its capture, then the strip is cut to the bar', () => {
+  const strip = [299, 0, 1, 600], glass = [[0, 0, 300, 52], [0, 50, 300, 115]];
+  for (const order of [glass, [...glass].reverse()]) {
+    for (const flip of [false, true]) {
+      const parts = [[0, 0, 300, 44], strip];
+      const out = runClose({ W: 300, Hh: 600, parts: flip ? parts.reverse() : parts, glass: order });
+      if (flip) out.reverse();
+      assert.deepEqual(out, [[0, 0, 300, 115], [299, 115, 1, 485]]);
+    }
+  }
+  // (a strip alone across glass takes it all: a capture is never drawn cut)
+  assert.deepEqual(runClose({ W: 300, Hh: 600, parts: [strip], glass: [[0, 200, 300, 260]] }), [[0, 0, 300, 600]]);
 });

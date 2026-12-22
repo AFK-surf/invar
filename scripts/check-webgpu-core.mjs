@@ -614,6 +614,24 @@ function buildScrollFrame(scrollY) {
   return pack(...items);
 }
 
+// Rows across the whole window under a frosted bar over its top, 30 points high.
+function buildBarScrollFrame(scrollY) {
+  const items = [];
+  for (let i = 0; i < 12; i++) {
+    const r = makeInst(0, i * 20 - scrollY, 256, 14, 0);
+    r[8] = (i * 37 % 100) / 100;
+    r[9] = (i * 53 % 100) / 100;
+    r[10] = (i * 71 % 100) / 100;
+    r[11] = 1;
+    items.push(r);
+  }
+  const bar = makeInst(0, 0, 256, 30, 5);
+  bar[7] = 3;
+  bar[8] = 0.9; bar[9] = 0.9; bar[10] = 0.95; bar[11] = 0.4;
+  bar[20] = -1;
+  items.push(bar);
+  return pack(...items);
+}
 
 const LAYER_TEX_C = 12582912;
 
@@ -1070,6 +1088,52 @@ async function run() {
         report.ok = false;
         report.errors.push(name + ' failed: ' + JSON.stringify({ usedShiftCopy, usedSubScissor, backendAfterScroll, ...d }));
       }
+    }
+    // The window's last pixel column drawn again beside a frosted bar and the row scrolled in: three parts that touch,
+    // never one of the whole window, on both backends.
+    {
+      const glWin = fWgl.contentWindow;
+      const origGlScissor = glWin.WebGL2RenderingContext.prototype.scissor;
+      const glScissors = [];
+      glWin.WebGL2RenderingContext.prototype.scissor = function(x, y, w, h) {
+        glScissors.push([x, y, w, h]);
+        return origGlScissor.call(this, x, y, w, h);
+      };
+      const s0 = buildBarScrollFrame(0), s1 = buildBarScrollFrame(6);
+      for (const [name, H, scissors] of [['strips_apart_webgpu', Hgpu, scissorCalls], ['strips_apart_webgl2', Hgl, glScissors]]) {
+        // (glass's programs are made off the frame: asked again until they are ready)
+        for (let i = 0, px = null; i < 100 && !px; i++) {
+          H.renderDirty(0, 0, -1, -1);
+          H.present(s0.buf, s0.n, 0.96, 0.96, 0.98);
+          px = await H.renderPixelsAsync();
+          if (!px) await new Promise((r) => setTimeout(r, 20));
+        }
+        // (a frame kept first: WebGL2 keeps none until one is told in parts)
+        H.renderDirty(0, 190, 256, 2);
+        H.present(s0.buf, s0.n, 0.96, 0.96, 0.98);
+        await H.renderPixelsAsync();
+
+        scissors.length = 0;
+        H.renderScrollShift(0, 0, 256, 192, 0, -12);
+        H.renderDirty(0, 0, 256, 44);
+        H.renderDirty(255, 0, 1, 192);
+        H.renderDirty(0, 184, 256, 8);
+        H.present(s1.buf, s1.n, 0.96, 0.96, 0.98);
+        // (the column by itself: none where the three were made one)
+        const strips = scissors.filter(([, , w, h]) => w <= 8 && h >= 192).length;
+        const movedPx = await H.renderPixelsAsync();
+        H.renderDirty(0, 0, -1, -1);
+        H.present(s1.buf, s1.n, 0.96, 0.96, 0.98);
+        const coldPx = await H.renderPixelsAsync();
+        const d = diffPixels(movedPx, coldPx);
+        const pass = H.backendKind() === name.split('_').pop() && strips > 0 && d.diffPixels === 0 && d.maxDiff === 0;
+        report.partialAndScroll.push({ name, pass, strips, backend: H.backendKind(), ...d });
+        if (!pass) {
+          report.ok = false;
+          report.errors.push(name + ' failed: ' + JSON.stringify({ backend: H.backendKind(), strips, sizes: scissors.slice(0, 12), ...d }));
+        }
+      }
+      glWin.WebGL2RenderingContext.prototype.scissor = origGlScissor;
     }
     gWin.GPURenderPassEncoder.prototype.setScissorRect = origSetScissor;
     gWin.GPUQueue.prototype.writeBuffer = origWriteBuf;
