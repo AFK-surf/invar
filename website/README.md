@@ -36,6 +36,11 @@ python3 scripts/invar web build --pkg packages/lg_web --out out/studio
 # 3. The site
 pionc run website -- website/dist --app-dir out/app --studio-dir out/studio --pion-url https://pion.run
 ```
+For consistent tool selection, pass `--no-auto-tools` to both web builds. This skips Brotli and disables
+automatic discovery of wasm-opt and esbuild (including the compiler's search under `~/.moon`). To keep either
+optimization, set `PION_WASM_OPT` or `INVAR_ESBUILD` to an absolute path to a pinned version. Keep the compiler,
+dependencies and compression library fixed when comparing bytes.
+
 `--wasm <app.wasm>` (or `--app-wasm`) takes the app's `.wasm` from elsewhere; `--shell-only` writes the page and its
 media without the app (layout and copy checks). Deep links open a part: `?at=controls|signals|apps|start` (scrolled to;
 `?at=handoff`, the old page's name for the way in, goes to `start`), `?lang=zh`.

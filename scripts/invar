@@ -6436,8 +6436,17 @@ def _web_build_impl(
     boot_cfg=None,
     precompress=False,
     report_sizes=True,
+    auto_tools=True,
 ):
     import gzip
+    import io
+
+    def gzip_bytes_for(data):
+        # No wall clock, filename or platform-specific OS byte (gzip.compress on Python 3.11/12).
+        buf = io.BytesIO()
+        with gzip.GzipFile(fileobj=buf, mode="wb", compresslevel=9, mtime=0) as stream:
+            stream.write(data)
+        return buf.getvalue()
 
     pkg_name = _pkg_name_from_toml(pkg_dir)
     ok_pkg, err_pkg = _validate_web_pkg_name(pkg_name)
@@ -6470,7 +6479,10 @@ def _web_build_impl(
 
     # Validate optional JS minifier override (and explicit --minify-js) before touching out_dir.
     if minify_js or require_minify_js:
-        esbuild_bin, esb_reason, esb_err = _resolve_esbuild(os.environ)
+        if not auto_tools and not os.environ.get("INVAR_ESBUILD", "").strip():
+            esbuild_bin, esb_reason, esb_err = None, "--no-auto-tools", None
+        else:
+            esbuild_bin, esb_reason, esb_err = _resolve_esbuild(os.environ)
         if esb_err:
             return {
                 "ok": False,
@@ -6483,6 +6495,8 @@ def _web_build_impl(
             if require_minify_js:
                 if esb_reason == "INVAR_WEB_JS_MINIFY=0":
                     err_msg = "--minify-js conflicts with INVAR_WEB_JS_MINIFY=0"
+                elif not auto_tools:
+                    err_msg = "--minify-js with --no-auto-tools requires INVAR_ESBUILD"
                 else:
                     err_msg = "--minify-js requested but esbuild not found (install esbuild or set INVAR_ESBUILD)"
                 return {
@@ -6527,7 +6541,12 @@ def _web_build_impl(
         if not pionc["found"]:
             return {"ok": False, "error": "pionc not found (set PIONC or add to PATH)"}
         env = build_pion_env(pionc)
-        wopt_bin, wopt_reason, wopt_err = _resolve_wasm_opt(env)
+        if not auto_tools and not env.get("PION_WASM_OPT", "").strip():
+            # The compiler also searches PATH and ~/.moon on its own for release builds.
+            env["PION_NO_WASM_OPT"] = "1"
+            wopt_bin, wopt_reason, wopt_err = None, "--no-auto-tools", None
+        else:
+            wopt_bin, wopt_reason, wopt_err = _resolve_wasm_opt(env)
         if (release or do_opt) and wopt_err:
             return {
                 "ok": False,
@@ -6694,8 +6713,8 @@ def _web_build_impl(
             raw_data = f.read()
 
     brotli_bytes = None
-    brotli_skipped = None
-    brotli_bin = shutil.which("brotli")
+    brotli_skipped = None if auto_tools else "--no-auto-tools"
+    brotli_bin = shutil.which("brotli") if auto_tools else None
     if brotli_bin and os.environ.get("INVAR_WEB_BROTLI", "") == "0":
         brotli_bin = None
         brotli_skipped = "INVAR_WEB_BROTLI=0"
@@ -6767,13 +6786,13 @@ def _web_build_impl(
                     pass
 
         with ThreadPoolExecutor(max_workers=2) as ex:
-            f_gz = ex.submit(lambda: gzip.compress(raw_data, compresslevel=9))
+            f_gz = ex.submit(gzip_bytes_for, raw_data)
             f_br = ex.submit(_run_wasm_brotli)
             gz_data = f_gz.result()
             gzip_bytes = len(gz_data)
             brotli_bytes = f_br.result()
     else:
-        gz_data = gzip.compress(raw_data, compresslevel=9)
+        gz_data = gzip_bytes_for(raw_data)
         gzip_bytes = len(gz_data)
 
     if precompress:
@@ -6797,7 +6816,7 @@ def _web_build_impl(
             emitted = []
             with open(src_p, "rb") as sf:
                 data = sf.read()
-            _atomic_write_bytes(src_p, src_p + ".gz", gzip.compress(data, compresslevel=9))
+            _atomic_write_bytes(src_p, src_p + ".gz", gzip_bytes_for(data))
             emitted.append(rel + ".gz")
             if brotli_bin:
                 sz_br = _write_brotli(src_p, src_p + ".br")
@@ -6901,6 +6920,7 @@ def cmd_web(args):
             title,
             release,
             args.opt,
+            auto_tools=not args.no_auto_tools,
             prebuilt_wasm=prebuilt_wasm,
             minify_js=minify_js,
             require_minify_js=bool(opt_minify_js),
@@ -6946,6 +6966,7 @@ def cmd_web(args):
                 title,
                 True,
                 args.opt,
+                auto_tools=not args.no_auto_tools,
                 track_dist=False,
                 prebuilt_wasm=prebuilt_wasm,
                 minify_js=bool(opt_minify_js),
@@ -6988,6 +7009,7 @@ def cmd_web(args):
         title,
         release,
         args.opt,
+        auto_tools=not args.no_auto_tools,
         minify_js=bool(opt_minify_js),
         require_minify_js=bool(opt_minify_js),
         boot_cfg=boot_cfg,
@@ -10235,6 +10257,11 @@ def build_parser():
         "--no-minify-js",
         action="store_true",
         help="Disable esbuild JS minification of copied JS glue",
+    )
+    sp.add_argument(
+        "--no-auto-tools",
+        action="store_true",
+        help="Only use wasm-opt and esbuild when set via PION_WASM_OPT and INVAR_ESBUILD. Skip Brotli.",
     )
     sp.add_argument(
         "--precompress",

@@ -1664,7 +1664,9 @@ assert isinstance(pf, list) and len(pf) > 0, res
 for rel in ('my_web_app.wasm', 'index.html', 'host.js', 'pion_host_bridge.mjs', 'pion_wasm_rt_web.min.mjs'):
     gz = rel + '.gz'
     assert gz in pf and os.path.isfile(os.path.join(out, gz)), f'missing {gz}: {pf}'
-    assert gzip.decompress(open(os.path.join(out, gz), 'rb').read()) == open(os.path.join(out, rel), 'rb').read(), f'gz mismatch on {rel}'
+    payload = open(os.path.join(out, gz), 'rb').read()
+    assert payload[4:8] == bytes(4) and payload[9] == 255, f'non-portable gzip header on {rel}'
+    assert gzip.decompress(payload) == open(os.path.join(out, rel), 'rb').read(), f'gz mismatch on {rel}'
 if shutil.which('brotli') and res.get('brotli_bytes') is not None:
     for rel in ('my_web_app.wasm', 'index.html', 'host.js'):
         br = rel + '.br'
@@ -2037,6 +2039,27 @@ txt = open(src, 'r', encoding='utf-8').read()
 lines = [ln.strip() for ln in txt.splitlines() if ln.strip() and not ln.strip().startswith('//')]
 open(out, 'w', encoding='utf-8').write('/*min*/\\n' + '\\n'.join(lines) + '\\n')
 """)
+
+    # Both the CLI and the compiler normally discover tools. Check the real release path.
+    ambient = os.path.join(td, "ambient")
+    moon = os.path.join(td, ".moon", "bin")
+    os.makedirs(ambient)
+    os.makedirs(moon)
+    marker = os.path.join(td, "unexpected-tool")
+    for directory, tool in [(ambient, "wasm-opt"), (ambient, "esbuild"), (ambient, "brotli"), (moon, "moon-wasm-opt")]:
+        write_exec(os.path.join(directory, tool), f"#!{sys.executable}\nopen({marker!r}, 'w').close()\nraise SystemExit(1)\n")
+    env = dict(base_env, HOME=td, PATH=ambient + os.pathsep + base_env["PATH"], PION_CACHE_DIR=os.path.join(td, "cas_fixed"))
+    env.pop("INVAR_WEB_BROTLI")
+    fixed = ["web", "build", "--pkg", tiny_pkg, "--out", os.path.join(td, "fixed"), "--no-auto-tools", "--json"]
+    rc, d, _ = run_cli(fixed + ["--precompress"], env)
+    assert rc == 0 and not os.path.exists(marker), d
+    assert all(d[key] == "--no-auto-tools" for key in ("wasm_opt_skipped", "js_minify_skipped", "brotli_skipped")), d
+    rc, d, _ = run_cli(fixed + ["--minify-js"], env)
+    assert rc != 0 and "INVAR_ESBUILD" in d["error"], d
+    env.update(PION_WASM_OPT=wopt_spy, INVAR_ESBUILD=esb_spy, WOPT_SPY_LOG=os.path.join(td, "fixed.log"))
+    rc, d, _ = run_cli(fixed, env)
+    assert rc == 0 and d["wasm_opt_by"] == "pionc" and d["js_minify_ran"] and not os.path.exists(marker), d
+    os.remove(esb_log)
 
     esb_fail_mid = os.path.join(td, "esbuild-fail-mid")
     write_exec(esb_fail_mid, f"""#!{sys.executable}

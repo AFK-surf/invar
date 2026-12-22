@@ -27,7 +27,7 @@ c_sources = [
   "native/remote.m",
 ]
 cc_flags = ["-fobjc-arc", "-fno-autolink", "-fvisibility=hidden", "-O2", "-I../host/compat", "-I../host/native"]
-flags = ["-Wl,-dead_strip"]
+flags = ["-Wl,-dead_strip", "-Wl,-objc_stubs_small"]
 frameworks = ["Foundation", "AppKit", "QuartzCore", "CoreText", "CoreGraphics", "ImageIO", "CoreFoundation"]
 
 # No window and no Direct3D: DirectWrite text, WIC images and the wire (remote_win.cpp). pion_mb_compat.c gives the

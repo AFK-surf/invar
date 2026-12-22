@@ -47,9 +47,7 @@ build() {
     -o "$OUT/lib/arm64-v8a/libinvar_android.so" "$OUT/stubs.c"
   "$BT/d8" --min-api 26 --output "$OUT/dex" --lib "$AJ" $(find "$OUT/classes" -name '*.class') "$JARS"/*.jar \
     2>"$OUT/d8.log" || { tail -30 "$OUT/d8.log"; exit 1; }
-  cp "$OUT/base.apk" "$OUT/unsigned.apk"
-  (cd "$OUT/dex" && zip -q "$OUT/unsigned.apk" classes*.dex)
-  (cd "$OUT" && zip -q unsigned.apk lib/arm64-v8a/libinvar_android.so)
+  bash "$ROOT/android/assemble-e2e-apk.sh" "$OUT"
   "$BT/zipalign" -f 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
   keytool -genkeypair -keystore "$OUT/e2e.keystore" -storepass e2e-pass -keypass e2e-pass -alias e2e -keyalg RSA \
     -keysize 2048 -validity 365 -dname "CN=e2e" >/dev/null 2>&1

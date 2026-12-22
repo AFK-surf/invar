@@ -7,6 +7,8 @@ license = "MIT AND Apache-2.0 AND BSD-3-Clause AND CC0-1.0"
 hostapi = { path = "../hostapi" }
 
 [link.macos]
+# Use compact message-send stubs. The default arm64 stubs can vary between identical links.
+flags = ["-Wl,-objc_stubs_small"]
 c_sources = [
   "compat/pion_mb_compat.c",
   "native/apple_render.m",

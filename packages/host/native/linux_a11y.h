@@ -1,3 +1,5 @@
+// G_OBJECT_WARN_INVALID_PROPERTY_ID embeds __FILE__. Keep diagnostics relative to the source tree.
+#line 3 "packages/host/native/linux_a11y.h"
 // The app's widgets for the system's accessibility (Orca, and whatever reads the screen through AT-SPI), as the Mac's
 // mac_app.m gives them to VoiceOver: an accessible object of each node the app told (packages/ui/src/a11y.pion's updates,
 // @hostapi.a11y_tree: what changed, kept by its number; those of no use of their own, flags v, none: what they hold
