@@ -22,6 +22,7 @@ struct TreeSaid {
   mut old_scroll_here : () -> Bool
   mut old_there : (NodeId, Double, Double) -> Bool
   mut on_focus_lost : (NodeId) -> Unit
+  mut on_focus_set : () -> Unit
   mut on_outs : () -> Unit
   mut on_focus_asked : Option[(NodeId, Bool) -> Unit]
   mut on_layers_focus : (Array[NodeId], Array[(NodeId, Option[NodeId])]) -> Unit
@@ -62,6 +63,7 @@ fn TreeSaid::none() -> TreeSaid {
     old_scroll_here: fn() { false },
     old_there: fn(_, _, _) { true },
     on_focus_lost: fn(_) { },
+    on_focus_set: fn() { },
     on_outs: fn() { },
     on_focus_asked: Option::None,
     on_layers_focus: fn(_, _) { },

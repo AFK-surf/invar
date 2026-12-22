@@ -236,7 +236,11 @@ pub fn Tree::focus_to(self : Tree, id : Option[NodeId], visible? : Bool, within?
   if !ok {
     return false
   }
+  let was = self.focused
   self.focus_set(id, visible && id is Some(_), within?=within, show_in_sight=show_in_sight)
+  if was != id {
+    (self.by_host.on_focus_set)()
+  }
   true
 }
 
@@ -282,6 +286,13 @@ fn Tree::focus_lost_in(self : Tree, at : Int) -> Unit {
 /// take no press or no focus, a modal layer over it): which it was.
 pub fn Tree::on_focus_lost(self : Tree, f : (NodeId) -> Unit) -> Unit {
   self.by_host.on_focus_lost = f
+}
+
+///|
+/// What is told as the focus has come to another node, or to none, by `Tree::focus_to`, at the moment of what did it:
+/// what hosts the tree has its own focus follow, so the frame that shows it and the screen reader have it too.
+pub fn Tree::on_focus_set(self : Tree, f : () -> Unit) -> Unit {
+  self.by_host.on_focus_set = f
 }
 
 ///|

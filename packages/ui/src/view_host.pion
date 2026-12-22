@@ -1232,6 +1232,9 @@ fn view_wire_tree(t : view::Tree, tree_wid : Int) -> Unit {
   })
   // (the focus on one of its nodes let go of at a cause: none's from then, on either side)
   t.on_focus_lost(fn(n) { in_tree_wired(t, fn() { view_focus_lost(n) }) })
+  // (the focus moved by the tree alone, Tree::focus_to: the old frame's focus and the screen reader follow in the frame
+  // that comes, which the host owes though nothing drawn changed: sync_ctx_focus_from_tree)
+  t.on_focus_set(fn() { in_tree_wired(t, fn() { focus_frame_owed(t, tree_wid) }) })
   // (what its rows leave out or lay out again told: the focus on an old view's field in it let go of then, and given
   // back as it is laid out again, as the tree's own is: view_outs_told)
   t.on_outs(fn() { in_tree_wired(t, fn() { view_outs_told(t) }) })
@@ -15567,6 +15570,28 @@ fn sync_ctx_focus_from_tree() -> Unit {
   }
 }
 
+///|
+/// The frame that has `Ctx`'s focus follow the tree's (sync_ctx_focus_from_tree, as it begins) asked of the host, where
+/// the two differ: none for what `Ctx` itself has just told the tree. The display's next, not one owed at this moment
+/// (h_request_frame_on): nothing drawn waits on it. That one is asked for the window the host has in place, so a tree of
+/// another window's (moved by what is shared, or by the first's) asks for its own window's.
+fn focus_frame_owed(tree : view::Tree, tree_wid : Int) -> Unit {
+  let c = g()
+  let follows = match tree.focused_now().0 {
+    Some(nid) => c.focus == tree_said_id(nid)
+    Option::None => !(tree_said_ids.contains(c.focus) || is_tree_said_id(c.focus))
+  }
+  if follows {
+    return
+  }
+  if hostapi::window_current() == tree_wid {
+    h_request_frame_on()
+  } else {
+    h_frame_owed_for(tree_wid)
+  }
+}
+
+///|
 fn focus_told_tree(c : Ctx) -> Unit {
   guard view_app.v is Some(tree) else { return }
   // Restore the pointer opener for Tab traversal without moving the list under the pointer.

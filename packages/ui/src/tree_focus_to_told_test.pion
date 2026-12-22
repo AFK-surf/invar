@@ -1,0 +1,105 @@
+import "hostapi"
+import "signals"
+import "view"
+
+///| Two pages in turn: Return on the page turns it, and the page made takes the focus by `Tree::focus_to` as that is
+///| done, in the same frame.
+fn tree_focus_to_told_pages(show_in_sight : Bool) -> Tester {
+  let page = signals::signal(0)
+  Tester::tree(fn(root : view::View) {
+    root.switch_by(fn() { page.get() }, fn(pv : view::View, p : Int) -> Unit {
+      let _ = pv.box(fn(b : view::View) -> Unit {
+        let _ = b.width(80.0).height(40.0)
+        let _ = b.says(view::said(view::Role::Menu, label="Page \{p}")).focusable(true, keys=0)
+        let _ = b.on_focused_key(fn(k : view::Key) -> Bool {
+          if k.code == key_enter {
+            page.set(p + 1)
+            true
+          } else {
+            false
+          }
+        })
+        let _ = b.at_moment(b.cause_at(), fn() { let _ = b.tree.focus_to(Some(b.id()), show_in_sight~) })
+      })
+    })
+  }, w=200.0, h=100.0)
+}
+
+///|
+fn tree_focus_to_told_at(t : Tester) -> String {
+  match t.focused() {
+    Some(s) => s.label
+    None => ""
+  }
+}
+
+test "Tree::focus_to in a frame: a host drawing only what is asked for has the focus where it went, without another event" {
+  for show_in_sight in [true, false] {
+    let t = tree_focus_to_told_pages(show_in_sight)
+    t.frame()
+    t.frame()
+    debug_assert(tree_focus_to_told_at(t) == "Page 0", "made: \{tree_focus_to_told_at(t)}")
+    t.key(key_enter)
+    for _i in 0..<30 {
+      let _ = t.frame_as_host()
+    }
+    debug_assert(tree_focus_to_told_at(t) == "Page 1", "turned, sight \{show_in_sight}: \{tree_focus_to_told_at(t)}")
+    t.dispose()
+  }
+}
+
+test "Tree::focus_to between frames: the host is asked for the frame that shows it, then rests" {
+  let nodes : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    for name in ["One", "Two"] {
+      nodes.push(root.box(fn(b : view::View) -> Unit {
+        let _ = b.width(80.0).height(40.0)
+        let _ = b.says(view::said(view::Role::Button, label=name)).focusable(true, keys=0)
+      }))
+    }
+  }, w=200.0, h=100.0)
+  t.frame()
+  t.frame()
+  for i in [0, 1] {
+    let _ = nodes[i].tree.focus_to(Some(nodes[i].id()))
+    let mut drew = 0
+    for _k in 0..<30 {
+      if t.frame_as_host() {
+        drew = drew + 1
+      }
+    }
+    debug_assert(tree_focus_to_told_at(t) == ["One", "Two"][i], "\{i}: \{tree_focus_to_told_at(t)}")
+    debug_assert(drew >= 1 && drew <= 2, "\{i}: \{drew} frames for it")
+  }
+  let _ = nodes[0].tree.focus_to(None)
+  let _ = t.frame_as_host()
+  debug_assert(tree_focus_to_told_at(t) == "", "let go: \{tree_focus_to_told_at(t)}")
+  t.dispose()
+}
+
+test "Tree::focus_to on another window's tree: that window is asked for its frame, not the one in place" {
+  let nodes : signals::Ref[Array[view::View]] = signals::ref_new([])
+  let t = Tester::tree(fn(root : view::View) { root.words("first") }, w=200.0, h=100.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      let b = root.box(fn(b : view::View) -> Unit {
+        let _ = b.width(80.0).height(40.0)
+        let _ = b.says(view::said(view::Role::Button, label="Second")).focusable(true, keys=0)
+      })
+      nodes.v.push(b)
+    }
+  })
+  let w1 = window_open_here("w1")
+  t.frame()
+  window_frame(w1, 200.0, 100.0, 2.0, 16.0)
+  let log = hook_frame_requests()
+  let mut in_place = 0
+  hostapi::host().request_frame_on = Some(fn() { in_place += 1 })
+  debug_assert(hostapi::window_current() == 0, "the first window in place: \{hostapi::window_current()}")
+  let b = nodes.v[0]
+  log.clear()
+  debug_assert(b.tree.focus_to(Some(b.id()), show_in_sight=false), "takes it")
+  debug_assert(log.count_for(w1) >= 1, "its own window asked: \{log.count_for(w1)}")
+  debug_assert(log.broadcasts == 0 && in_place == 0, "no other window asked: \{log.broadcasts}, \{in_place}")
+  t.dispose()
+}
