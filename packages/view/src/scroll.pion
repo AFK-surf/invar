@@ -43,6 +43,9 @@ struct Fling {
   // of its own): its way held where it rests from then; 0 none so)
   way_end : Double
   by_user : Bool
+  // An interior target clipped to the start by one correction still follows
+  // its content on the next correction. Only an explicit start stays there.
+  to_start : Bool
 }
 
 ///|
@@ -666,7 +669,8 @@ pub fn Scroll::past_moved_by(self : Scroll, t : Double) -> Double {
 ///|
 /// Content before the visible part grew by `d` points (negative for a shrink). Measure from the reading start
 /// for a row, from the top for a column. Move the scroll and its motion with the content, without waking the bar.
-/// The far end moves too. A fling toward the fixed start may reach it earlier, later or no longer at all.
+/// A spring sent to the start keeps that destination. An interior target and
+/// the far end move with the content. A fling toward the fixed start may reach it earlier, later or no longer at all.
 /// For scrolls sharing a position (`beside`), report each change once.
 pub fn Scroll::grew_above(self : Scroll, d : Double) -> Unit {
   if d == 0.0 || !d.is_finite() { return }
@@ -737,12 +741,17 @@ fn Scroll::shift_content(self : Scroll, d : Double) -> Unit {
 /// landing. In flight the far end moves with the content, but the start stays where it was.
 fn Scroll::plain_fling_grew(self : Scroll, f : Fling, t : Double, d : Double) -> Unit {
   let top = self.top_now()
-  let end = dmax(top, f.end_x + d)
+  let end = if f.to_start && t < f.end_t { top } else { dmax(top, f.end_x + d) }
   let raw = if t >= f.end_t { f.end_x } else { fling_at(f, t) }
   let to = dmax(top, dmax(top, raw) + d)
   if t >= f.end_t || (to == top && end == top) {
     self.fling.set(None)
     self.x.set(end)
+    return
+  }
+  if f.to_start {
+    let velocity = if raw <= top { 0.0 } else { self.fling_speed_at(t) }
+    self.fling.set(Some(scroll_spring(to, t, top, velocity, false, true)))
     return
   }
   // A free fling toward the fixed start, or one cut short there, needs a new landing.
@@ -1399,7 +1408,7 @@ fn plain_release(x0 : Double, v0 : Double, t : Double, bound : Double, by_user :
   if v0.abs() <= scroll_stop_v { return None }
   let (end_t, end_x) = scroll_fling_end(x0, v0, t, bound)
   if end_t <= t { return None }
-  Some(Fling::{ x0, v0, t0: t, end_t, end_x, till: bound, way: None, aim: None, spring: 0.0, way_end: 0.0, by_user })
+  Some(Fling::{ x0, v0, t0: t, end_t, end_x, till: bound, way: None, aim: None, spring: 0.0, way_end: 0.0, by_user, to_start: false })
 }
 
 ///|
@@ -1460,8 +1469,7 @@ fn plain_toward(x : Double, u : Double, t : Double, end : Double, top : Double, 
 /// A chosen stop adds a pull with zero initial velocity. At rest it starts a spring instead.
 fn fling_toward(free : Option[Fling], x0 : Double, t : Double, want : Double, by_user : Bool) -> Fling {
   guard free is Some(f) else {
-    let len = fling_spring_ms(want - x0).ceil()
-    return Fling::{ x0, v0: 0.0, t0: t, end_t: t + len, end_x: want, till: want, way: None, aim: Some(want - x0), spring: fling_spring_k_for(want - x0, len), way_end: 0.0, by_user }
+    return scroll_spring(x0, t, want, 0.0, by_user, false)
   }
   // Hold the free path at rest if the pull needs more time.
   let aim = f.aim.unwrap_or(0.0) + (want - f.end_x)
@@ -1554,8 +1562,19 @@ pub fn Scroll::spring_to(self : Scroll, to : Double) -> Unit {
 }
 
 ///|
+/// Preserve velocity toward the destination without overshooting it.
+fn scroll_spring(x0 : Double, t : Double, want : Double, velocity : Double, by_user : Bool, to_start : Bool) -> Fling {
+  let d = want - x0
+  let len = fling_spring_ms(d).ceil()
+  let incoming = if d != 0.0 { velocity / d } else { 0.0 }
+  let v0 = if incoming > 0.0 { velocity } else { 0.0 }
+  let spring = dmax(fling_spring_k_for(d, len), incoming * len)
+  Fling::{ x0, v0, t0: t, end_t: t + len, end_x: want, till: want, way: None, aim: Some(d), spring, way_end: 0.0, by_user, to_start }
+}
+
+///|
 /// Stay on the same host when a shorter layout clips an ongoing spring.
-fn Scroll::spring_here(s : Scroll, v : View, to : Double, velocity : Double) -> Unit {
+fn Scroll::spring_here(s : Scroll, v : View, to : Double, velocity : Double, to_start? : Bool) -> Unit {
   signals::untracked(fn() {
     if s.hand_on.untracked() {
       return
@@ -1609,11 +1628,7 @@ fn Scroll::spring_here(s : Scroll, v : View, to : Double, velocity : Double) -> 
     // Wake any non-`bar_by_hand` bar before installing the fling so `BarState::woke` sees the prior `hides_at`
     // and records `in_at = t` if hidden; then re-notify after `s.fling.set` so `rested_at` holds through `end_t`.
     s.scrolled_at(t, by_user=false)
-    let f = fling_toward(None, x0, t, want, false)
-    let incoming = velocity / (want - x0)
-    s.fling.set(Some(if incoming > 0.0 {
-      Fling::{ ..f, v0: velocity, spring: dmax(f.spring, incoming * (f.end_t - t)) }
-    } else { f }))
+    s.fling.set(Some(scroll_spring(x0, t, want, velocity, false, to_start.unwrap_or(want == top))))
     s.scrolled_at(t, by_user=false)
     s.list_settles(v, t)
   })
@@ -2380,7 +2395,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     s.fling.untracked() is Some(f) &&
     signals::untracked(fn() { s.where_at(t) }) >= most {
       if !f.by_user && f.end_x < most {
-        s.spring_here(self, f.end_x, s.fling_speed_at(t))
+        s.spring_here(self, f.end_x, s.fling_speed_at(t), to_start=f.to_start)
       } else {
         s.stopped(t) |> ignore
       }
