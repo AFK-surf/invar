@@ -45,6 +45,8 @@ scope(world, fn(s : Scope) -> Unit {
 | **Windows** | Direct3D 11 | DirectWrite / Win32 | `packages/host/native/win_render.cpp`, `win_*.c*` | 五端着色器同步门禁 |
 | **Web** | WebGPU（桌面默认主后端）/ WebGL2（移动端、Safari/WebKit 与异常回退；`?INVAR_WEB_BACKEND=webgpu\|webgl2`） | `wasm32` + JS Host Bridge（支持 `wasm-opt -Oz`、`H.renderPixelsAsync()`） | `packages/host_web`, `web/host_webgpu.js`, `web/host.js`, `web/pion_host_bridge.mjs` | `invar web build && invar web check` |
 
+Web 发布时可用 `invar web build --no-auto-tools --precompress`，避免因机器上恰好安装了工具而改变产物。此时只生成 gzip 压缩副本，跳过 Brotli。需要优化时，把 `PION_WASM_OPT` 和 `INVAR_ESBUILD` 分别设为固定版本的可执行文件绝对路径。省略该选项时仍按原有规则自动探测工具。
+
 iPad 指针输入遵循应用的 [`UIApplicationSupportsIndirectInputEvents`](https://developer.apple.com/documentation/bundleresources/information-property-list/uiapplicationsupportsindirectinputevents) 配置。设为 `YES` 时，UIKit 将鼠标或触控板的按键事件标为 `UITouchTypeIndirectPointer`，宿主按鼠标处理。设为 `NO` 时，UIKit 按直接触摸兼容派发，宿主无法据此区分指针和手指。应用未声明该键时，iOS 17 及以后默认开启，此前默认关闭。
 
 ---

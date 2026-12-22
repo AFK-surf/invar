@@ -55,7 +55,7 @@ javac -proc:none -Xlint:none -nowarn --release 17 -cp "$cp" -d "$OUT/classes" \
 ndk="$(ls -d "$SDK"/ndk/* | sort | tail -1)"
 tag="$(ls "$ndk/toolchains/llvm/prebuilt" | head -1)"
 CC="$ndk/toolchains/llvm/prebuilt/$tag/bin/aarch64-linux-android26-clang"
-"$CC" -O2 -shared -fPIC -ffp-contract=off -Wall -Wextra -Wno-unused-parameter -Wno-unused-function \
+"$CC" -fmacro-prefix-map="$ROOT/"= -O2 -shared -fPIC -ffp-contract=off -Wall -Wextra -Wno-unused-parameter -Wno-unused-function \
   -I"$ROOT/packages/host/compat" -I"$ROOT/packages/host/native" \
   "$ROOT/packages/host/native/android_host.c" \
   "$ROOT/packages/host/native/film_none.c" \
@@ -68,9 +68,7 @@ CC="$ndk/toolchains/llvm/prebuilt/$tag/bin/aarch64-linux-android26-clang"
 "$BT/d8" --min-api 26 --output "$OUT/dex" --lib "$AJ" $(find "$OUT/classes" -name '*.class') \
   2>"$OUT/d8.log" || { tail -30 "$OUT/d8.log"; exit 1; }
 
-cp "$OUT/base.apk" "$OUT/unsigned.apk"
-(cd "$OUT/dex" && zip -q "$OUT/unsigned.apk" classes*.dex)
-(cd "$OUT" && zip -q unsigned.apk lib/arm64-v8a/libinvar_android.so)
+bash "$ROOT/android/assemble-e2e-apk.sh" "$OUT"
 "$BT/zipalign" -f 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
 keytool -genkeypair -keystore "$OUT/e2e.keystore" -storepass e2e-pass -keypass e2e-pass -alias e2e -keyalg RSA \
   -keysize 2048 -validity 365 -dname "CN=e2e" >/dev/null 2>&1

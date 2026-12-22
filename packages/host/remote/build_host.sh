@@ -23,6 +23,6 @@ _pion_host_text_key
 END
 cc -dynamiclib -fobjc-arc -fno-autolink -Wall -Werror -Wno-unused-function -I"$root/../native" -I"$root/../compat" \
   "$root"/{iv_host.c,iv_mac.m,../wire/iv_wire.c,../native/apple_text.m,../compat/pion_mb_compat.c} \
-  -Wl,-dead_strip -Wl,-exported_symbols_list,"$tmp/exports" -install_name "@rpath/$(basename "$out")" \
+  -Wl,-dead_strip -Wl,-objc_stubs_small -Wl,-exported_symbols_list,"$tmp/exports" -install_name "@rpath/$(basename "$out")" \
   -framework AppKit -framework Foundation -framework CoreText -framework CoreFoundation \
   -framework CoreGraphics -framework ImageIO -o "$out"
