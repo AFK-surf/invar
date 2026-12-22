@@ -646,9 +646,11 @@ int main(void) {
       img_inst[20] = 1.0f;  // untagged sRGB red image
 
       double times[2] = {0, 0};
-      char tmp_timed_p3[256], tmp_timed_srgb[256];
+      char tmp_timed_p3[256], tmp_timed_reinit[256], tmp_timed_srgb[256], tmp_timed_resize[256];
       snprintf(tmp_timed_p3, sizeof(tmp_timed_p3), "/tmp/invar_timed_p3_%d.png", (int)getpid());
+      snprintf(tmp_timed_reinit, sizeof(tmp_timed_reinit), "/tmp/invar_timed_reinit_%d.png", (int)getpid());
       snprintf(tmp_timed_srgb, sizeof(tmp_timed_srgb), "/tmp/invar_timed_srgb_%d.png", (int)getpid());
+      snprintf(tmp_timed_resize, sizeof(tmp_timed_resize), "/tmp/invar_timed_resize_%d.png", (int)getpid());
 
       // Draw in P3 mode -> off_gamut_p3 becomes 1, center pixel ~(234,51,35)
       mb_render_set_offscreen_gamut(1);
@@ -672,8 +674,31 @@ int main(void) {
       CHECK(read_png_center_rgb(tmp_timed_srgb, &tr1, &tg1, &tb1) == 1);
       CHECK(abs(tr1 - 255) <= 2 && abs(tg1 - 0) <= 2 && abs(tb1 - 0) <= 2);
 
+      // Draw in P3 again, then re-init offscreen at the SAME size: off_target is retained so off_ok resets to 0
+      // while off_gamut_p3 stays 1. Toggle global offscreen gamut OFF before snapshot_drawn to prove the retained
+      // off_gamut_p3 (not the live global toggle) drives Display P3 tagging of the retained texture.
+      mb_render_set_offscreen_gamut(1);
+      mb_render_draw_timed(img_inst, 1, 0.0, 0.0, 0.0, times);
+      CHECK(off_ok == 1 && off_gamut_p3 == 1);
+      CHECK(mb_render_init_offscreen(32.0, 32.0, 1.0) == 1);
+      CHECK(off_ok == 0 && off_gamut_p3 == 1);
+      mb_render_set_offscreen_gamut(0);
+      CHECK(mb_render_snapshot_drawn(tmp_timed_reinit) == 1);
+      check_png_colorspace(tmp_timed_reinit, 1);
+      int tr_re = 0, tg_re = 0, tb_re = 0;
+      CHECK(read_png_center_rgb(tmp_timed_reinit, &tr_re, &tg_re, &tb_re) == 1);
+      CHECK(abs(tr_re - 234) <= 2 && abs(tg_re - 51) <= 2 && abs(tb_re - 35) <= 2);
+
+      // Re-init at a DIFFERENT size -> allocates new off_target and resets off_gamut_p3 to 0.
+      CHECK(mb_render_init_offscreen(40.0, 40.0, 1.0) == 1);
+      CHECK(off_ok == 0 && off_gamut_p3 == 0);
+      CHECK(mb_render_snapshot_drawn(tmp_timed_resize) == 1);
+      check_png_colorspace(tmp_timed_resize, 0);
+
       unlink(tmp_timed_p3);
+      unlink(tmp_timed_reinit);
       unlink(tmp_timed_srgb);
+      unlink(tmp_timed_resize);
       mb_render_set_offscreen_gamut(-1);
     }
 
