@@ -1214,7 +1214,9 @@ test('only adjacent top-level blur markers with two reversed clips omit the laye
   assert.deepEqual(draw([open, rotated, close]), [composite, ...work]);
   const opacity = pair(10, 0);
   opacity[0][6] = 1;
-  assert.deepEqual(draw(opacity), [composite]);
+  // An empty opacity group is a clear layer drawn over the page: left out, and kept as soon as it holds something.
+  assert.deepEqual(draw(opacity), []);
+  assert.deepEqual(draw([opacity[0], fill, opacity[1]]), [composite, composite]);
   for (const y of [829.6666870117188, 729.6666870117188, top, -444.6666564941406]) {
     assert.deepEqual(draw(pair(y)), [], 'empty cover at y=' + y);
   }
@@ -1222,6 +1224,7 @@ test('only adjacent top-level blur markers with two reversed clips omit the laye
   const normal = inst(20, 10, 340, 340, 14);
   normal[7] = 36;
   const before = liquid(5, 5, 35, 20, -1), after = liquid(90, 5, 35, 20, -2);
+  assert.deepEqual(draw([before, ...opacity, after]), draw([before, ...pair(top, 0), after]));
   const follow = [after, normal, fill, inst(0, 0, 0, 0, 15)];
   for (const partial of [false, true]) {
     // An inactive pair also resets the glass binding without changing the target.

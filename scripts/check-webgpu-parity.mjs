@@ -2539,11 +2539,15 @@ function buildHarnessHtml() {
       const closeLayer = makeInst(220, 170, 60, 48, 15);
       closeLayer[11] = 0.6;
       closeLayer.fill(0, 40, INST);
+      // (cut to a rounded rect, as a control in a card is, and an empty group last: neither makes a layer here)
+      closeLayer.fill(24, 24, 28);
+      closeLayer.set([220, 170, 280, 218], 60);
+      const emptyClose = closeLayer.slice();
       const transLead2 = makeRect(0, 0, W25, H25h, 0, 0, 0, 0, 0);
       const accentDot = makeRect(30, 30, 12, 12, 0.95, 0.78, 0.12, 1, 2);
       const transTrail2 = makeRect(0, 0, W25, H25h, 0, 0, 0, 0, 0);
       const sceneB = pack(floorWhite, prefixWhite, transLead, bigRounded, accentCard, transTrail,
-        openLayer, layerChild, layerShadow, closeLayer, transLead2, accentDot, transTrail2);
+        openLayer, layerChild, layerShadow, closeLayer, transLead2, accentDot, transTrail2, openLayer, emptyClose);
 
       passes25.length = 0; draws25.length = 0; texAllocs = 0;
       H25.renderDirty(20, 20, 40, 40);
@@ -2574,6 +2578,37 @@ function buildHarnessHtml() {
       const dBHit = diffPixels(pxBHit_gpu, pxBHit_gl);
       const opt1HitOk = texAllocs >= 1 && passes25.filter((p) => p.loadOp === 'clear' && !p.isBlit).length === 1;
 
+      // Phase D: the layer is on the page already and something changes off it, then in it. The part drawn over the kept
+      //          frame is held to a whole redraw of the same scene, on each backend by itself: two partial draws agree
+      //          also where both leave the old pixels. The whole redraw has no empty group: that one is to change nothing.
+      const recolored = (row) => { const c = row.slice(); c[8] = 0.9; c[9] = 0.1; c[10] = 0.6; return c; };
+      const layerScene = (dot, child, ...tail) => pack(floorWhite, prefixWhite, transLead, bigRounded, accentCard, transTrail,
+        openLayer, child, layerShadow, closeLayer, transLead2, dot, transTrail2, ...tail);
+      const coldDiffs = {};
+      let coldOk = true;
+      for (const [backend, host] of [['webgpu', H25], ['webgl2', Hgl]]) {
+        const shown = async (scene, x, y, w, h) => {
+          host.renderDirty(x, y, w, h);
+          host.present(scene.buf, scene.n, 0, 0, 1);
+          return backend === 'webgpu' ? host.renderPixelsAsync() : host.renderPixels();
+        };
+        for (const [where, dot, child, box] of [
+          ['off', recolored(accentDot), layerChild, [20, 20, 40, 40]],
+          ['in', accentDot, recolored(layerChild), [214, 164, 72, 60]],
+        ]) {
+          const before = await shown(layerScene(accentDot, layerChild, openLayer, emptyClose), 0, 0, -1, -1);
+          passes25.length = 0;
+          tracking25 = backend === 'webgpu';
+          const part = await shown(layerScene(dot, child, openLayer, emptyClose), ...box);
+          tracking25 = false;
+          const layers = passes25.filter((p) => p.loadOp === 'clear' && !p.isBlit).length;
+          const whole = await shown(layerScene(dot, child), 0, 0, -1, -1);
+          const d = diffPixels(part, whole), changed = diffPixels(before, whole).diffPixels;
+          coldDiffs[backend + ':' + where] = { diffPixels: d.diffPixels, maxDiff: d.maxDiff, changed, layers };
+          coldOk = coldOk && d.diffPixels === 0 && changed > 0 && (backend !== 'webgpu' || layers === (where === 'in' ? 1 : 0));
+        }
+      }
+
       w25.GPUDevice.prototype.createRenderPipeline = origCp;
       w25.GPUDevice.prototype.createRenderPipelineAsync = origCpa;
       w25.GPUDevice.prototype.createTexture = origCt;
@@ -2589,7 +2624,7 @@ function buildHarnessHtml() {
       const totalDiffPx = Math.max(0, dA.diffPixels) + Math.max(0, dBDisjoint.diffPixels) + Math.max(0, dBHit.diffPixels);
       const totalPx25 = dA.totalPixels + dBDisjoint.totalPixels + dBHit.totalPixels;
       const maxDiff25 = Math.max(dA.maxDiff, dBDisjoint.maxDiff, dBHit.maxDiff);
-      const pass = opt3ClearOk && opt23TrimOk && opt2RegionTrimOk && opt4FlatOk && opt1DisjointOk && opt1HitOk &&
+      const pass = opt3ClearOk && opt23TrimOk && opt2RegionTrimOk && opt4FlatOk && opt1DisjointOk && opt1HitOk && coldOk &&
         dA.diffPixels === 0 && dBDisjoint.diffPixels === 0 && dBHit.diffPixels === 0 &&
         b25Backend === 'webgpu' && b25Uncap === 0;
       report.extras.push({
@@ -2600,13 +2635,13 @@ function buildHarnessHtml() {
         maxDiff: maxDiff25,
         backend: b25Backend,
         opt1DisjointOk, opt1HitOk, opt23TrimOk, opt2RegionTrimOk, opt3ClearOk, opt4FlatOk,
-        diffs: { whole: dA, disjoint: dBDisjoint, hit: dBHit },
+        diffs: { whole: dA, disjoint: dBDisjoint, hit: dBHit, partAgainstWhole: coldDiffs },
       });
       if (!pass) {
         report.ok = false;
         report.errors.push('E25 failed: ' + JSON.stringify({
           opt1DisjointOk, opt1HitOk, opt23TrimOk, opt2RegionTrimOk, opt3ClearOk, opt4FlatOk,
-          dA, dBDisjoint, dBHit, b25Backend, b25Uncap, sceneDrawsA, regionDrawsB,
+          coldDiffs, dA, dBDisjoint, dBHit, b25Backend, b25Uncap, sceneDrawsA, regionDrawsB,
         }));
       }
     }

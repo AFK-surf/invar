@@ -4498,3 +4498,33 @@ test('KHR idle prewarm tolerates a throwing gl.flush without dropping the poll o
   assert.deepEqual(b.gl.postModes(), PREWARM_POST_MODES);
   b.H.stop();
 });
+
+test('partial draws omit a disjoint opacity layer that holds words, not one that holds a picture or a capture', () => {
+  const b = makeBrowser({ webdriver: true });
+  const open = makeInst(14); open[6] = 1;
+  const close = makeInst(15);
+  const box = makeInst(0), glyph = makeInst(1), ramp = makeInst(16);
+  const words = Array.from({ length: 24 }, () => glyph);
+  const layer = [open, box, ramp, ...words, close];
+  function draws(items, x) {
+    const frame = frameOf(...items);
+    b.H.renderDirty(0, 0, 200, 150);
+    b.H.present(frame, items.length, 1, 1, 1);
+    const before = b.gl.count('drawArraysInstanced');
+    b.H.renderDirty(x, 20, 4, 4);
+    b.H.present(frame, items.length, 1, 1, 1);
+    return b.gl.count('drawArraysInstanced') - before;
+  }
+  assert.equal(draws(layer, 90), 0);
+  assert.ok(draws(layer, 20) > 0);
+  const cutClose = close.slice(); cutClose.set([10, 10, 80, 80], 60);
+  assert.equal(draws([open, box, makeInst(11), cutClose], 90), 0);
+  // A group left empty draws nothing, on a part it meets and on a whole frame.
+  assert.equal(draws([open, close], 20), 0);
+  const picture = makeInst(4); picture[20] = 7;
+  assert.ok(draws([open, box, picture, close], 90) > 0);
+  const glass = makeInst(8);
+  assert.ok(draws([open, box, glass, close], 90) > 0);
+  // Past the lookahead the layer is drawn as before.
+  assert.ok(draws([open, ...Array.from({ length: 70 }, () => glyph), close], 90) > 0);
+});

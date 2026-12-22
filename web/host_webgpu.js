@@ -123,6 +123,8 @@
   const WGPU_CULL_WG_SIZE = 256;
   const WGPU_CULL_SLICE_MAX = 65536;
   const WGPU_DIRECT_BLUR_CHILDREN = 8;
+  // As far ahead as a layer outside the cut is looked through: a control and its words.
+  const CULLED_LAYER_CHILDREN = 64;
   const WGPU_MIN_FLAT = 1024 * 1024;
   const WGPU_PIECE_COST = 16384;
   const WGPU_ZERO_RESCAN_MAX_DIRTY = 256;
@@ -5734,18 +5736,21 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     // Only a short, self-contained run of shapes. A nested layer, texture or
     // capture may have work outside its composite, so leave those to renderRegion.
     function plainLayerEndArr(arr, start, n, cull = false) {
-      const last = Math.min(n - 1, start + WGPU_DIRECT_BLUR_CHILDREN + 1);
+      const last = Math.min(n - 1, start + (cull ? CULLED_LAYER_CHILDREN : WGPU_DIRECT_BLUR_CHILDREN) + 1);
       for (let i = start + 1; i <= last; i++) {
         const b = i * INST, kind = Math.round(arr[b + 5]);
         if (kind === 15) {
           // Only culling skips the composite itself. Reuse still applies all
           // current clips and fades, even when they extend beyond the opening.
+          // The rounded cut (60-63) only takes away from it.
           if (cull) {
-            for (let j = 40; j < INST; j++) if (arr[b + j] !== 0) return -1;
+            for (let j = 40; j < 60; j++) if (arr[b + j] !== 0) return -1;
           }
           return i;
         }
-        if ((kind !== 0 && kind !== 2) || arr[b + 20] !== 0) return -1;
+        // (one not drawn at all may hold words, shapes and gradients too: they draw nowhere but in the layer)
+        const plain = kind === 0 || kind === 2 || (cull && (kind === 1 || kind === 3 || kind === 11 || kind === 16));
+        if (!plain || arr[b + 20] !== 0) return -1;
       }
       return -1;
     }
@@ -8369,6 +8374,11 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
             const bi = start * INST;
             const sigma = Math.abs(arr[bi + 7]);
             const passthrough = (sigma <= 0 && arr[bi + 6] > 0.5);
+            // A group that holds nothing (all of it left out off the window) draws nothing.
+            if (passthrough && start + 1 < n && Math.round(arr[bi + INST + 5]) === 15) {
+              start += 2;
+              continue;
+            }
             const [px0, py0, px1, py1] = blurLayerBounds(arr, bi, sigma, sc, tw, th);
             const bw = px1 - px0, bh = py1 - py0;
             const pb0 = th - (py0 + bh);
