@@ -1,0 +1,40 @@
+test "nested rows reuse the first line found for each child" {
+  for align in [Align::Baseline, Align::FirstLineCenter] {
+    let calls = [0]
+    let icon = Node::new()
+    icon.set_measure(fn(_, _, _, _) {
+      calls[0] += 1
+      (12.0, 12.0)
+    })
+    let mut child = icon
+    for _ in 0..<10 {
+      child = fl_row_of(align, [child, fl_frac_words_node(14.0, 16.0, 12.0)])
+    }
+    compute(child, width=200.0)
+    fl_check(calls[0] < 100, "the icon was measured \{calls[0]} times")
+  }
+}
+
+test "nested rows keep the child's margin separate from the requested line" {
+  for inner in [Align::Baseline, Align::FirstLineCenter] {
+    for outer in [Align::Baseline, Align::FirstLineCenter] {
+      for reverse in [false, true] {
+        let title = fl_frac_words_node(90.0, 30.0, 23.0)
+        let tag = fl_frac_words_node(32.0, 16.0, 12.0)
+        tag.style.set_margin_top(Dim::Pt(3.0))
+        let icon = fl_frac_words_node(12.0, 12.0, 8.0)
+        let row = fl_row_of(inner, [tag, icon])
+        if reverse { row.style.set_wrap(FlexWrap::WrapReverse) }
+        row.style.set_padding_top(Dim::Pt(2.0))
+        let root = fl_row_of(outer, [title, row])
+        compute(root, width=300.0)
+        let base = outer == Align::Baseline
+        let expected = title.top + (if base { 23.0 } else { 15.0 })
+        let actual = row.top + tag.top + (if base { 12.0 } else { 8.0 })
+        fl_eq_d(actual, expected, "the outer row follows the requested line")
+        let dy = if inner == Align::Baseline { 4.0 } else { 2.0 }
+        fl_eq_d(icon.top, tag.top + dy, "the inner row follows its own alignment")
+      }
+    }
+  }
+}
