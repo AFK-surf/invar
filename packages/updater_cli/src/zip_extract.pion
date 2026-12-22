@@ -4,9 +4,9 @@
 // CRC-32 verification, and bounded entry count / per-file / total decompressed byte caps.
 
 import "codec"
+import "flate"
 import "updater_pkg"
 import "updater_sys"
-import "zip"
 
 let ZIP_SIG_LOCAL : Int64 = 0x04034b50L
 let ZIP_SIG_CENTRAL : Int64 = 0x02014b50L
@@ -146,7 +146,7 @@ pub fn extract_zip_bytes_safe(
   }
   let cd_size = codec::read_u32_le(data, eocd + 12).to_int()
   let cd_offset = codec::read_u32_le(data, eocd + 16).to_int()
-  if cd_offset < 0 || cd_size < 0 || cd_offset + cd_size > eocd {
+  if cd_offset < 0 || cd_size < 0 || cd_offset > eocd || cd_size > eocd - cd_offset {
     return Err("invalid zip: central directory out of bounds")
   }
   if !updater_sys::mkdir_p(dest_dir) {
@@ -242,8 +242,8 @@ pub fn extract_zip_bytes_safe(
       continue
     }
 
-    // Parse Local File Header
-    if local_off < 0 || local_off + 30 > data.length() {
+    // Parse Local File Header. Each part is held against the bytes left: a sum of its sizes could overflow.
+    if local_off < 0 || local_off > data.length() - 30 {
       return Err("invalid zip: local header out of bounds")
     }
     if codec::read_u32_le(data, local_off) != ZIP_SIG_LOCAL {
@@ -251,10 +251,15 @@ pub fn extract_zip_bytes_safe(
     }
     let lf_name_len = codec::read_u16_le(data, local_off + 26)
     let lf_extra_len = codec::read_u16_le(data, local_off + 28)
-    let data_start = local_off + 30 + lf_name_len + lf_extra_len
-    if data_start + comp_size > data.length() {
+    let after_header = data.length() - local_off - 30
+    if lf_name_len > after_header || lf_extra_len > after_header - lf_name_len {
+      return Err("invalid zip: local header out of bounds")
+    }
+    let after_names = after_header - lf_name_len - lf_extra_len
+    if comp_size > after_names {
       return Err("invalid zip: compressed data out of bounds")
     }
+    let data_start = data.length() - after_names
 
     let payload = if method == 0 {
       if comp_size != uncomp_size {
@@ -263,20 +268,20 @@ pub fn extract_zip_bytes_safe(
       data.slice(data_start, data_start + comp_size)
     } else if method == 8 {
       let cap = if uncomp_size + 1 < MAX_ENTRY_BYTES { uncomp_size + 1 } else { MAX_ENTRY_BYTES }
-      match zip::inflate_most(data, cap, start=data_start) {
-        Some(b) => {
+      match flate::deflate_decompress_with_limit(data.slice(data_start, data.length()), cap) {
+        Ok(b) => {
           if b.length() != uncomp_size {
             return Err("invalid zip: inflated size mismatch for " + clean_rel)
           }
           b
         }
-        None => return Err("invalid zip: deflate decompression failed for " + clean_rel)
+        Err(_) => return Err("invalid zip: deflate decompression failed for " + clean_rel)
       }
     } else {
       return Err("unsupported zip compression method " + method.to_string() + " for " + clean_rel)
     }
 
-    let actual_crc = zip::crc32(payload).to_int64() & 0xFFFFFFFFL
+    let actual_crc = flate::crc32(payload).to_int64() & 0xFFFFFFFFL
     if actual_crc != (expected_crc & 0xFFFFFFFFL) {
       return Err("zip CRC-32 mismatch for " + clean_rel)
     }

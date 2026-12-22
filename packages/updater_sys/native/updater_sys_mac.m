@@ -343,11 +343,17 @@ int64_t up_mac_open_app(
     const char *nonce,
     int64_t build,
     const char *state_dir,
+    const char *env_prefix,
     int64_t timeout_ms,
     char *err_buf,
     int64_t err_cap) {
   if (!app_path || !*app_path) {
     mac_set_err(err_buf, err_cap, "empty app path");
+    return -EINVAL;
+  }
+  const char *prefix = up_env_prefix_or_default(env_prefix);
+  if (!prefix) {
+    mac_set_err(err_buf, err_cap, "invalid env prefix");
     return -EINVAL;
   }
   @autoreleasepool {
@@ -358,16 +364,17 @@ int64_t up_mac_open_app(
     NSMutableDictionary<NSString *, NSString *> *env =
         [NSProcessInfo.processInfo.environment mutableCopy];
     if (!env) env = [NSMutableDictionary dictionary];
+    NSString *nonceKey = [@(prefix) stringByAppendingString:@"_NONCE"];
     if (nonce && *nonce) {
-      env[@"INVAR_UPDATER_NONCE"] = @(nonce);
+      env[nonceKey] = @(nonce);
     } else {
-      [env removeObjectForKey:@"INVAR_UPDATER_NONCE"];
+      [env removeObjectForKey:nonceKey];
     }
     if (build > 0) {
-      env[@"INVAR_UPDATER_BUILD"] = [NSString stringWithFormat:@"%lld", (long long)build];
+      env[[@(prefix) stringByAppendingString:@"_BUILD"]] = [NSString stringWithFormat:@"%lld", (long long)build];
     }
     if (state_dir && *state_dir) {
-      env[@"INVAR_UPDATER_STATE_DIR"] = @(state_dir);
+      env[[@(prefix) stringByAppendingString:@"_STATE_DIR"]] = @(state_dir);
     }
     cfg.environment = env;
 
@@ -646,8 +653,10 @@ int32_t up_http_download(
     const char *url_s,
     const char *dest_path,
     int64_t expected_size,
+    const char *user_agent,
     char *err_buf,
     int64_t err_cap) {
+  (void)user_agent;
   if (!url_s || !*url_s || !dest_path || !*dest_path) {
     mac_set_err(err_buf, err_cap, "invalid url or dest_path");
     return -EINVAL;

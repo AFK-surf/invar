@@ -26,6 +26,26 @@ void up_free(void *ptr) {
   free(ptr);
 }
 
+static const char *prefix_or_default(const char *prefix, const char *fallback, int is_env) {
+  if (!prefix || !*prefix) return fallback;
+  if (is_env && prefix[0] >= '0' && prefix[0] <= '9') return NULL;
+  size_t n = 0;
+  for (; prefix[n]; n++) {
+    char c = prefix[n];
+    int word = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+    if (n == 64 || (!word && (is_env || (c != '-' && c != '.')))) return NULL;
+  }
+  return prefix;
+}
+
+const char *up_env_prefix_or_default(const char *prefix) {
+  return prefix_or_default(prefix, UP_DEFAULT_ENV_PREFIX, 1);
+}
+
+const char *up_mutex_prefix_or_default(const char *prefix) {
+  return prefix_or_default(prefix, UP_DEFAULT_MUTEX_PREFIX, 0);
+}
+
 void up_exit(int32_t code) {
   fflush(stdout);
   fflush(stderr);

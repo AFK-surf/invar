@@ -1,544 +1,20 @@
-import "collections"
+import "flate"
 
 // Pixels written as a PNG a few rows at a time, compressed: a long picture made here (a shot, Ctx::take_shot) whose
-// pixels are never all held at once, only what is written of them so far. Each row filtered as PNG's encoders choose
-// (of its five filters, the one whose bytes, read as signed, sum smallest), then deflated (RFC 1951): what repeats
-// within the last 32 KB found by a hash of its first three bytes, each block's symbols in Huffman codes of its own (or
-// the fixed ones, where those are shorter). What a screen shows, most of it its ground, comes to a small part of its
-// pixels.
+// pixels are never all held at once, only what is written of them so far. Each row filtered by Sub or Up (the one whose
+// bytes, read as signed, sum smallest), then deflated by `flate`. What a screen shows, most of it its ground, comes to
+// a small part of its pixels.
 
 ///|
-/// How far back a match may be (deflate's window).
-// moved to 00_init_order.pion: z_window
+/// The deflate level rows are written at: higher ones make a photograph's rows a little smaller for much more time.
+let png_rows_level : Int = 3
 
 ///|
-// moved to 00_init_order.pion: z_mask
-
-///|
-/// The shortest and longest match.
-// moved to 00_init_order.pion: z_min
-
-///|
-// moved to 00_init_order.pion: z_max
-
-///|
-/// How many earlier places with the same three bytes are tried for a match at each byte.
-// moved to 00_init_order.pion: z_chain
-
-///|
-/// How many symbols a block holds before it is written.
-// moved to 00_init_order.pion: z_block
-
-///|
-/// The lengths' codes (257 on): each one's least length, and its extra bits.
-// kept across runs: a table of constants, never written
-// moved to 00_init_order.pion: len_base
-
-///|
-// kept across runs: a table of constants, never written
-// moved to 00_init_order.pion: len_extra
-
-///|
-/// The distances' codes: each one's least distance, and its extra bits.
-// kept across runs: a table of constants, never written
-// moved to 00_init_order.pion: dist_base
-
-///|
-// kept across runs: a table of constants, never written
-// moved to 00_init_order.pion: dist_extra
-
-///|
-/// The order the code lengths' own code lengths are written in.
-// kept across runs: a table of constants, never written
-// moved to 00_init_order.pion: cl_order
-
-///|
-/// The low distance codes cover one value each. Each successive pair doubles its range.
-fn dist_code(d : Int) -> Int {
-  let n = d - 1
-  if n < 4 { return n }
-  let shift = 30 - n.leading_zeros()
-  2 * shift + (n >> shift)
-}
-
-/// Above length ten, each group of four codes doubles its range. Length 258 has its own code.
-fn length_code(len : Int) -> Int {
-  let n = len - 3
-  if n < 8 { return n }
-  if len == 258 { return 28 }
-  let shift = 29 - n.leading_zeros()
-  4 * shift + (n >> shift)
-}
-
-///|
-/// `code`'s `len` bits the other way round: a Huffman code as deflate writes it, its first bit lowest.
-fn reverse_bits(code : Int, len : Int) -> Int {
-  let mut r = 0
-  let mut c = code
-  for _ in 0..<len {
-    r = (r << 1) | (c & 1)
-    c = c >> 1
-  }
-  r
-}
-
-///|
-/// The canonical codes of `lens` (RFC 1951 3.2.2), each the other way round, as written.
-fn codes_of(lens : FixedArray[Int]) -> FixedArray[Int] {
-  let count = FixedArray::make(16, 0)
-  for l in lens {
-    if l > 0 {
-      count[l] = count[l] + 1
-    }
-  }
-  // each length's first code: what the shorter ones leave
-  let next = FixedArray::make(16, 0)
-  let mut code = 0
-  for b in 1..<16 {
-    code = (code + count[b - 1]) << 1
-    next[b] = code
-  }
-  let codes = FixedArray::make(lens.length(), 0)
-  for i, l in lens {
-    if l > 0 {
-      codes[i] = reverse_bits(next[l], l)
-      next[l] = next[l] + 1
-    }
-  }
-  codes
-}
-
-///|
-/// The lengths of Huffman codes for symbols seen `freq` times (none for one not seen), none longer than `most`: a
-/// symbol's length its depth in the tree two queues build (the leaves by how often they are seen, the joined after
-/// them), the counts halved till the tree is no deeper than `most`.
-fn huff_lengths(freq : FixedArray[Int], most : Int) -> FixedArray[Int] {
-  let n = freq.length()
-  let lens = FixedArray::make(n, 0)
-  let f = FixedArray::make(n, 0)
-  for i in 0..<n {
-    f[i] = freq[i]
-  }
-  while true {
-    let syms : Array[Int] = []
-    for i in 0..<n {
-      if f[i] > 0 {
-        syms.push(i)
-      }
-    }
-    let m = syms.length()
-    if m == 0 {
-      return lens
-    }
-    if m == 1 {
-      lens[syms[0]] = 1
-      return lens
-    }
-    collections::arr_sort_by(syms, fn(a, b) { if f[a] != f[b] { f[a] - f[b] } else { a - b } })
-    let weight = FixedArray::make(2 * m - 1, 0)
-    let parent = FixedArray::make(2 * m - 1, 0)
-    for k in 0..<m {
-      weight[k] = f[syms[k]]
-    }
-    // the leaves from `leaf`, those joined from `joined` up to `made`: the lighter at the head of either taken next
-    let mut leaf = 0
-    let mut joined = m
-    for made in m..<(2 * m - 1) {
-      let pick = [0, 0]
-      for j in 0..<2 {
-        if leaf < m && (joined >= made || weight[leaf] <= weight[joined]) {
-          pick[j] = leaf
-          leaf = leaf + 1
-        } else {
-          pick[j] = joined
-          joined = joined + 1
-        }
-      }
-      weight[made] = weight[pick[0]] + weight[pick[1]]
-      parent[pick[0]] = made
-      parent[pick[1]] = made
-    }
-    let depth = FixedArray::make(2 * m - 1, 0)
-    let mut deepest = 0
-    for k = 2 * m - 3; k >= 0; k = k - 1 {
-      depth[k] = depth[parent[k]] + 1
-      if k < m && depth[k] > deepest {
-        deepest = depth[k]
-      }
-    }
-    if deepest <= most {
-      for k in 0..<m {
-        lens[syms[k]] = depth[k]
-      }
-      return lens
-    }
-    for i in 0..<n {
-      if f[i] > 0 {
-        f[i] = (f[i] + 1) / 2
-      }
-    }
-  }
-  lens
-}
-
-///|
-/// Bytes deflated as they are added, a block at a time (RFC 1951; zlib's head and check are PngRows').
-struct Deflater {
-  mut data : FixedArray[Byte]
-  mut base : Int
-  mut len : Int
-  mut pos : Int
-  head : FixedArray[Int]
-  prev : FixedArray[Int]
-  lens : FixedArray[Int]
-  vals : FixedArray[Int]
-  mut nsym : Int
-  mut out : FixedArray[Byte]
-  mut nout : Int
-  mut bits : Int
-  mut nbits : Int
-}
-
-///|
-fn Deflater::new() -> Deflater {
-  Deflater::{
-    data: FixedArray::make(4 * z_window, 0.to_byte()),
-    base: 0,
-    len: 0,
-    pos: 0,
-    head: FixedArray::make(z_window, -1),
-    prev: FixedArray::make(z_window, -1),
-    lens: FixedArray::make(z_block, 0),
-    vals: FixedArray::make(z_block, 0),
-    nsym: 0,
-    out: FixedArray::make(65536, 0.to_byte()),
-    nout: 0,
-    bits: 0,
-    nbits: 0,
-  }
-}
-
-///|
-fn Deflater::byte(self : Deflater, v : Int) -> Unit {
-  if self.nout == self.out.length() {
-    let grown = FixedArray::make(self.out.length() * 2, 0.to_byte())
-    self.out.blit_to(grown, len=self.nout)
-    self.out = grown
-  }
-  self.out[self.nout] = (v & 0xFF).to_byte()
-  self.nout = self.nout + 1
-}
-
-///|
-/// `n` bits of `v` (at most 16), the lowest first.
-fn Deflater::put(self : Deflater, v : Int, n : Int) -> Unit {
-  self.bits = self.bits | ((v & ((1 << n) - 1)) << self.nbits)
-  self.nbits = self.nbits + n
-  while self.nbits >= 8 {
-    self.byte(self.bits & 0xFF)
-    self.bits = self.bits >> 8
-    self.nbits = self.nbits - 8
-  }
-}
-
-///|
-fn hash3(d : FixedArray[Byte], at : Int) -> Int {
-  ((d[at].to_int() << 10) ^ (d[at + 1].to_int() << 5) ^ d[at + 2].to_int()) & z_mask
-}
-
-///|
-fn Deflater::insert(self : Deflater, h : Int, p : Int) -> Unit {
-  { self.prev[p & z_mask] = self.head[h] }
-  { self.head[h] = p }
-}
-
-///|
-/// `n` bytes of `src` from `from` added, and coded as far as a match's longest still has bytes after it.
-fn Deflater::add(self : Deflater, src : FixedArray[Byte], from : Int, n : Int) -> Unit {
-  if self.len + n > self.data.length() {
-    let mut size = self.data.length() * 2
-    while size < self.len + n {
-      size = size * 2
-    }
-    let grown = FixedArray::make(size, 0.to_byte())
-    self.data.blit_to(grown, len=self.len)
-    self.data = grown
-  }
-  src.blit_to(self.data, len=n, src_offset=from, dst_offset=self.len)
-  self.len = self.len + n
-  self.code(false)
-}
-
-///|
-/// The bytes held coded, up to the end where `last`, else as far as a match's longest still has bytes after it; what
-/// no match can reach any more let go.
-fn Deflater::code(self : Deflater, last : Bool) -> Unit {
-  let end = self.base + self.len
-  let stop = if last { end } else { end - z_max }
-  let d = self.data
-  let head = self.head
-  let prev = self.prev
-  while self.pos < stop {
-    let p = self.pos
-    let at = p - self.base
-    let left = end - p
-    let mut best = 0
-    let mut dist = 0
-    if left >= z_min {
-      let h = hash3(d, at)
-      let most = if left < z_max { left } else { z_max }
-      let mut c = head[h]
-      let mut tries = z_chain
-      while c >= 0 && p - c <= z_window && tries > 0 {
-        let ca = c - self.base
-        // (one no longer than the best so far passed over by the byte that would make it longer)
-        if d[ca + best] == d[at + best] {
-          let mut l = 0
-          while l < most && d[ca + l] == d[at + l] {
-            l = l + 1
-          }
-          if l > best {
-            best = l
-            dist = p - c
-            if l >= 32 || l >= most {
-              break
-            }
-          }
-        }
-        let before = prev[c & z_mask]
-        if before >= c {
-          break
-        }
-        c = before
-        tries = tries - 1
-      }
-      self.insert(h, p)
-    }
-    if best >= z_min {
-      self.symbol(best, dist)
-      // (skip hashing inside long matches to avoid O(N * chain * 258) degeneration on solid UI runs)
-      if best < 16 {
-        for q in (p + 1)..<(p + best) {
-          if end - q >= z_min {
-            self.insert(hash3(d, q - self.base), q)
-          }
-        }
-      }
-      self.pos = p + best
-    } else {
-      self.symbol(0, d[at].to_int())
-      self.pos = p + 1
-    }
-  }
-  // what is past the window behind the next byte let go, now and then (the rest moved down)
-  let keep = self.pos - z_window
-  let drop = keep - self.base
-  if drop > 2 * z_window {
-    let a = self.data
-    let rem = self.len - drop
-    a.blit_to(a, len=rem, src_offset=drop, dst_offset=0)
-    self.base = keep
-    self.len = rem
-  }
-}
-
-///|
-fn Deflater::symbol(self : Deflater, len : Int, v : Int) -> Unit {
-  self.lens[self.nsym] = len
-  self.vals[self.nsym] = v
-  self.nsym = self.nsym + 1
-  if self.nsym == z_block {
-    self.block(false)
-  }
-}
-
-///|
-/// The code lengths of a block's two codes (`ll`, `dl`, as many as written) run-length coded (RFC 1951 3.2.7): each
-/// symbol of the code lengths' code, and the value of its extra bits.
-fn lengths_coded(ll : FixedArray[Int], nl : Int, dl : FixedArray[Int], nd : Int) -> (Array[Int], Array[Int]) {
-  let seq = FixedArray::make(nl + nd, 0)
-  for i in 0..<nl {
-    seq[i] = ll[i]
-  }
-  for i in 0..<nd {
-    seq[nl + i] = dl[i]
-  }
-  let syms : Array[Int] = []
-  let extras : Array[Int] = []
-  let mut i = 0
-  while i < seq.length() {
-    let l = seq[i]
-    let mut run = 1
-    while i + run < seq.length() && seq[i + run] == l {
-      run = run + 1
-    }
-    i = i + run
-    if l == 0 {
-      while run >= 11 {
-        let k = if run > 138 { 138 } else { run }
-        syms.push(18)
-        extras.push(k - 11)
-        run = run - k
-      }
-      if run >= 3 {
-        syms.push(17)
-        extras.push(run - 3)
-        run = 0
-      }
-    } else {
-      syms.push(l)
-      extras.push(0)
-      run = run - 1
-      while run >= 3 {
-        let k = if run > 6 { 6 } else { run }
-        syms.push(16)
-        extras.push(k - 3)
-        run = run - k
-      }
-    }
-    for _ in 0..<run {
-      syms.push(l)
-      extras.push(0)
-    }
-  }
-  (syms, extras)
-}
-
-///|
-/// The extra bits of a code lengths' symbol.
-fn cl_extra(s : Int) -> Int {
-  match s {
-    16 => 2
-    17 => 3
-    18 => 7
-    _ => 0
-  }
-}
-
-///| RFC 1951 section 3.2.6.
-fn fixed_literal_length(symbol : Int) -> Int {
-  if symbol < 144 { 8 } else if symbol < 256 { 9 } else if symbol < 280 { 7 } else { 8 }
-}
-
-fn fixed_literal_code(symbol : Int) -> Int {
-  let code = if symbol < 144 { 48 + symbol } else if symbol < 256 { 400 + symbol - 144 } else if symbol < 280 { symbol - 256 } else { 192 + symbol - 280 }
-  reverse_bits(code, fixed_literal_length(symbol))
-}
-
-///|
-/// The block's symbols written, ended; the last block of all where `last`: in codes of its own made of how often each
-/// is used, or the fixed ones where those make it shorter.
-fn Deflater::block(self : Deflater, last : Bool) -> Unit {
-  let lf = FixedArray::make(286, 0)
-  let df = FixedArray::make(30, 0)
-  for i in 0..<self.nsym {
-    if self.lens[i] == 0 {
-      lf[self.vals[i]] = lf[self.vals[i]] + 1
-    } else {
-      let lc = 257 + length_code(self.lens[i])
-      lf[lc] = lf[lc] + 1
-      let dc = dist_code(self.vals[i])
-      df[dc] = df[dc] + 1
-    }
-  }
-  lf[256] = 1
-  // (each code of two symbols at least: a code of one is one every decoder takes)
-  let mut literal_count = 0
-  for frequency in lf {
-    if frequency > 0 { literal_count += 1 }
-  }
-  let extra_literal = if literal_count == 1 { if lf[0] > 0 { 1 } else { 0 } } else { -1 }
-  if extra_literal >= 0 { lf[extra_literal] = 1 }
-  let mut dist_count = 0
-  for frequency in df {
-    if frequency > 0 { dist_count += 1 }
-  }
-  let first_extra_dist = if df[0] > 0 { 1 } else { 0 }
-  if dist_count < 2 { df[first_extra_dist] = 1 }
-  if dist_count == 0 { df[1] = 1 }
-  let ll = huff_lengths(lf, 15)
-  let dl = huff_lengths(df, 15)
-  let mut nl = 286
-  while nl > 257 && ll[nl - 1] == 0 {
-    nl = nl - 1
-  }
-  let mut nd = 30
-  while nd > 1 && dl[nd - 1] == 0 {
-    nd = nd - 1
-  }
-  let (cs, ce) = lengths_coded(ll, nl, dl, nd)
-  let cf = FixedArray::make(19, 0)
-  for s in cs {
-    cf[s] = cf[s] + 1
-  }
-  let cl = huff_lengths(cf, 7)
-  let mut nc = 19
-  while nc > 4 && cl[cl_order[nc - 1].to_int()] == 0 {
-    nc = nc - 1
-  }
-  // Only symbols in the block contribute to its size. Both encodings use the same extra bits.
-  if extra_literal >= 0 { lf[extra_literal] = 0 }
-  if dist_count < 2 { df[first_extra_dist] = 0 }
-  if dist_count == 0 { df[1] = 0 }
-  let mut excess = 14 + 3 * nc
-  for s in cs { excess += cl[s] + cl_extra(s) }
-  for s in 0..<nl { excess += lf[s] * (ll[s] - fixed_literal_length(s)) }
-  for s in 0..<nd { excess += df[s] * (dl[s] - 5) }
-  let own = excess < 0
-  self.put(if last { 1 } else { 0 }, 1)
-  self.put(if own { 2 } else { 1 }, 2)
-  let (lcodes, dcodes) = if own {
-    self.put(nl - 257, 5)
-    self.put(nd - 1, 5)
-    self.put(nc - 4, 4)
-    for k in 0..<nc {
-      self.put(cl[cl_order[k].to_int()], 3)
-    }
-    let ccodes = codes_of(cl)
-    for k, s in cs {
-      self.put(ccodes[s], cl[s])
-      self.put(ce[k], cl_extra(s))
-    }
-    (codes_of(ll), codes_of(dl))
-  } else {
-    for i in 0..<nl {
-      if lf[i] == 0 { continue }
-      ll[i] = fixed_literal_length(i)
-      lf[i] = fixed_literal_code(i)
-    }
-    for i in 0..<nd {
-      if df[i] == 0 { continue }
-      dl[i] = 5
-      df[i] = reverse_bits(i, 5)
-    }
-    (lf, df)
-  }
-  for i in 0..<self.nsym {
-    if self.lens[i] == 0 {
-      let v = self.vals[i]
-      self.put(lcodes[v], ll[v])
-    } else {
-      let len = self.lens[i]
-      let lc = length_code(len)
-      self.put(lcodes[257 + lc], ll[257 + lc])
-      self.put(len - len_base[lc], len_extra[lc].to_int())
-      let dist = self.vals[i]
-      let dc = dist_code(dist)
-      self.put(dcodes[dc], dl[dc])
-      self.put(dist - dist_base[dc], dist_extra[dc].to_int())
-    }
-  }
-  self.put(lcodes[256], ll[256])
-  self.nsym = 0
-}
-
-///|
-/// All that was added coded, the last block written and its bits to the byte: what is deflated.
-fn Deflater::finish(self : Deflater) -> Unit {
-  self.code(true)
-  self.block(true)
-  if self.nbits > 0 {
-    self.put(0, 8 - self.nbits)
+/// What `flate` gives where it cannot fail: its level is a valid one, and nothing is written to it once finished.
+fn deflated[T](r : Result[T, flate::FlateError]) -> T {
+  match r {
+    Ok(v) => v
+    Err(_) => panic("PngRows: flate refused its rows")
   }
 }
 
@@ -550,23 +26,23 @@ pub struct PngRows {
   priv mut rows : Int
   priv mut prev : FixedArray[Byte]
   priv mut cur : FixedArray[Byte]
-  priv t_sub : FixedArray[Byte]
-  priv t_up : FixedArray[Byte]
-  priv up_zero : FixedArray[Byte]
-  priv z : Deflater
-  priv mut a : Int
-  priv mut b : Int
+  priv t_sub : Bytes
+  priv t_up : Bytes
+  priv up_zero : Bytes
+  priv z : flate::DeflateStreamEncoder
+  priv out : Array[Bytes]
+  priv mut adler : UInt
 }
 
 ///|
 /// A PNG of `w` × `h` pixels begun.
 pub fn PngRows::new(w : Int, h : Int) -> PngRows {
   let n = w * 3
-  let t_sub = FixedArray::make(n + 1, 0.to_byte())
+  let t_sub = Bytes::new(n + 1)
   t_sub[0] = 1.to_byte()
-  let t_up = FixedArray::make(n + 1, 0.to_byte())
+  let t_up = Bytes::new(n + 1)
   t_up[0] = 2.to_byte()
-  let up_zero = FixedArray::make(n + 1, 0.to_byte())
+  let up_zero = Bytes::new(n + 1)
   up_zero[0] = 2.to_byte()
   PngRows::{
     w: w,
@@ -577,9 +53,9 @@ pub fn PngRows::new(w : Int, h : Int) -> PngRows {
     t_sub: t_sub,
     t_up: t_up,
     up_zero: up_zero,
-    z: Deflater::new(),
-    a: 1,
-    b: 0,
+    z: deflated(flate::DeflateStreamEncoder::new(png_rows_level)),
+    out: [],
+    adler: 1U,
   }
 }
 
@@ -628,14 +104,7 @@ fn PngRows::row(self : PngRows) -> Unit {
       }
     }
     if same {
-      let a = (self.a + 2) % 65521
-      let b = ((self.b.to_int64() + a.to_int64() * (n + 1).to_int64()) % 65521L).to_int()
-      self.a = a
-      self.b = b
-      self.z.add(self.up_zero, 0, n + 1)
-      self.prev = cur
-      self.cur = prev
-      self.rows = self.rows + 1
+      self.written(self.up_zero)
       return
     }
   }
@@ -664,30 +133,29 @@ fn PngRows::row(self : PngRows) -> Unit {
     }
     if s2 < s1 { t2 } else { t1 }
   }
-  // (Adler-32: its sums mod 65521, taken now and then, never past what an Int holds)
-  let mut a = self.a
-  let mut b = self.b
-  let mut k = 0
-  while k <= n {
-    let end = if n + 1 - k > 3800 { k + 3800 } else { n + 1 }
-    for j in k..<end {
-      a = a + out[j].to_int()
-      b = b + a
-    }
-    a = a % 65521
-    b = b % 65521
-    k = end
-  }
-  self.a = a
-  self.b = b
-  self.z.add(out, 0, n + 1)
+  self.written(out)
+}
+
+///|
+/// The row in `cur`, filtered as `line` (its filter byte first), summed and deflated.
+fn PngRows::written(self : PngRows, line : Bytes) -> Unit {
+  self.adler = flate::adler32_update(self.adler, line)
+  self.keep(deflated(self.z.write(line)))
+  let cur = self.cur
+  self.cur = self.prev
   self.prev = cur
-  self.cur = prev
   self.rows = self.rows + 1
 }
 
 ///|
-/// The PNG, its rows not added (where fewer than its height were) its ground's black.
+fn PngRows::keep(self : PngRows, z : Bytes) -> Unit {
+  if z.length() > 0 {
+    self.out.push(z)
+  }
+}
+
+///|
+/// The PNG, its rows not added (where fewer than its height were) its ground's black. Asked again, the same PNG.
 pub fn PngRows::end(self : PngRows) -> Bytes {
   while self.rows < self.h {
     for i in 0..<self.cur.length() {
@@ -695,14 +163,21 @@ pub fn PngRows::end(self : PngRows) -> Bytes {
     }
     self.row()
   }
-  self.z.finish()
-  let z = self.z
+  if !self.z.is_finished() {
+    self.keep(deflated(self.z.finish()))
+  }
+  let n = self.z.total_out().to_int()
   let table = png_crc_table()
-  let out = png_buffer(self.w, self.h, z.nout + 6, 2.to_byte(), table)
+  let out = png_buffer(self.w, self.h, n + 6, 2.to_byte(), table)
   out[41] = 120.to_byte()
   out[42] = 1.to_byte()
-  z.out.blit_to(out, len=z.nout, src_offset=0, dst_offset=43)
-  let check = (self.b << 16) | self.a
-  png_u32(out, 43 + z.nout, check)
-  png_finish(out, 47 + z.nout, table)
+  let mut at = 43
+  for z in self.out {
+    for i in 0..<z.length() {
+      out[at + i] = z[i]
+    }
+    at = at + z.length()
+  }
+  png_u32(out, at, self.adler.reinterpret_as_int())
+  png_finish(out, at + 4, table)
 }

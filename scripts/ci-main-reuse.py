@@ -1823,7 +1823,7 @@ def self_test() -> int:
         ("ci.yml", "web/host.js", ["macos-arm64", "linux-x86_64", "linux-web-android"], False),
         ("ci.yml", "web/pion_host_bridge.mjs", ["macos-native", "linux-static-js-java"], True),
         ("ci.yml", "web/pion_host_bridge.mjs", ["macos-arm64", "linux-x86_64", "linux-web-android"], False),
-        ("ci.yml", "packages/zip/src/zip.pion", all_ci_jobs, False),
+        ("ci.yml", "packages/codec/src/json.pion", all_ci_jobs, False),
         ("ci.yml", "packages/shader_source/src/shader_source.pion", [j for j in all_ci_jobs if j != "linux-static-js-java"], False),
         ("ci.yml", "packages/shader_source/src/shader_source.pion", ["linux-static-js-java"], True),
         ("ci.yml", "packages/bench/src/bench.pion", all_ci_jobs, False),

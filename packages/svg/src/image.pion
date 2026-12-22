@@ -2,7 +2,7 @@ import "collections"
 import "utf16"
 import "pixels"
 import "skia"
-import "zip"
+import "flate"
 
 // usvg's images (parser/image.rs) and resvg's (image.rs): `image` elements and feImage's pictures, from data URLs or
 // files, raster ones decoded when drawn, SVG ones read as a tree of their own.
@@ -246,9 +246,9 @@ fn load_sub_svg(data : Bytes, opt : Options) -> Option[ImageData] {
     fonts: opt.fonts,
   }
   let data = if data.length() >= 2 && data[0] == 31.to_byte() && data[1] == 139.to_byte() {
-    match zip::gunzip(data) {
-      Some(d) => d
-      Option::None => return Option::None
+    match flate::gzip_decompress(data) {
+      Ok(d) => d
+      Err(_) => return Option::None
     }
   } else {
     data

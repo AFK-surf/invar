@@ -1,13 +1,25 @@
 // Minimal cross-platform C11/ObjC OS primitive ABI for `invar-updater`.
 // Zero shell interpolation; all paths and arguments are passed strictly as typed parameters.
+//
+// A name another updater built on this package sets for itself is a parameter; NULL or "" means the `invar-updater`
+// default (the UP_DEFAULT_* below). `env_prefix` and `mutex_prefix` are 1..64 ASCII letters, digits and '_'
+// (`mutex_prefix`: also '-' and '.'), `env_prefix` not starting with a digit. A call given any other fails.
 #ifndef INVAR_UPDATER_SYS_H
 #define INVAR_UPDATER_SYS_H
 
 #include <stdint.h>
 
+#define UP_DEFAULT_ENV_PREFIX "INVAR_UPDATER"
+#define UP_DEFAULT_MUTEX_PREFIX "invar-updater"
+#define UP_DEFAULT_USER_AGENT "invar-updater/1"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+// The prefix to use: the default for NULL or "", `prefix` when well-formed, else NULL.
+const char *up_env_prefix_or_default(const char *prefix);
+const char *up_mutex_prefix_or_default(const char *prefix);
 
 // ---- Process & runtime basics ----
 
@@ -30,7 +42,9 @@ void up_free(void *ptr);
 // ---- Exclusive cross-process lock (POSIX flock / Windows Named Mutex) ----
 
 // Returns handle > 0 on lock acquired, 0 if busy (held by another process), < 0 on I/O error.
-int64_t up_lock_try(const char *lock_path);
+// Programs that exclude each other must pass the same `mutex_prefix`: on Windows it is part of the mutex's name
+// (`Local\<mutex_prefix>-<hash of lock_path>`). POSIX locks the file itself and only checks the prefix.
+int64_t up_lock_try(const char *lock_path, const char *mutex_prefix);
 int32_t up_lock_release(int64_t handle);
 
 // ---- Durable filesystem primitives ----
@@ -52,14 +66,17 @@ int32_t up_rename_retry(const char *src, const char *dst, int64_t timeout_ms);
 int32_t up_link_or_copy(const char *src, const char *dst);
 
 // Return 1 if `exe_path` is currently executing/mapped by a live process, 0 if free/absent, -1 on error.
-int32_t up_exe_in_use(const char *exe_path);
+// POSIX: also 1 for the path in `<env_prefix>_TEST_IN_USE_PATH` (tests).
+int32_t up_exe_in_use(const char *exe_path, const char *env_prefix);
 
 // Read entire file into heap buffer (caller frees via up_free). Returns NULL on error.
 char *up_read_file(const char *path, int64_t *out_len);
 
 // Write data durably via sibling tmp file + fsync/FlushFileBuffers + atomic rename + dir fsync.
+// `retry_ms` > 0: on Windows the rename is retried that long while another process (a scanner, a reader) holds the
+// target open. 0: tried once. POSIX renames over an open file and never waits.
 // Returns 0 on success, negative errno/error code on failure.
-int32_t up_write_file_atomic(const char *path, const char *data, int64_t len);
+int32_t up_write_file_atomic(const char *path, const char *data, int64_t len, int64_t retry_ms);
 
 // Streaming FIPS 180-4 SHA-256 of a file (64-char lowercase hex, caller frees via up_free).
 char *up_file_sha256(const char *path, int64_t *out_len);
@@ -107,11 +124,13 @@ int32_t up_spawn_wait(
 // ---- OS-native resumable HTTPS Range download ----
 
 // Downloads url to dest_path (resuming dest_path.part if present, checking expected_size > 0 if given).
+// `user_agent` is sent on Windows; macOS sends CFNetwork's own and Linux the one of the tool it runs.
 // Returns 0 on success, < 0 on failure (err_buf populated).
 int32_t up_http_download(
     const char *url,
     const char *dest_path,
     int64_t expected_size,
+    const char *user_agent,
     char *err_buf,
     int64_t err_cap);
 
@@ -146,7 +165,7 @@ int32_t up_mac_verify_bundle(
     int64_t err_cap);
 
 // Open a macOS .app bundle via NSWorkspace with explicit trial environment variables
-// (INVAR_UPDATER_NONCE, INVAR_UPDATER_BUILD, INVAR_UPDATER_STATE_DIR) and
+// (<env_prefix>_NONCE, <env_prefix>_BUILD, <env_prefix>_STATE_DIR) and
 // createsNewApplicationInstance = YES.
 // Returns:
 //   > 0 : launched process PID (checked in cleanly)
@@ -158,6 +177,7 @@ int64_t up_mac_open_app(
     const char *nonce,
     int64_t build,
     const char *state_dir,
+    const char *env_prefix,
     int64_t timeout_ms,
     char *err_buf,
     int64_t err_cap);

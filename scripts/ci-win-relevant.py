@@ -52,7 +52,6 @@ EMBED_PION_PACKAGES = (
     "packages/updater_cli",
     "packages/updater_sys",
     "packages/view",
-    "packages/zip",
 )
 EMBED_EXCLUDED = (
     "*_test.pion",

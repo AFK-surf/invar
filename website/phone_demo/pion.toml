@@ -13,5 +13,5 @@ paint = { path = "../../packages/paint" }
 signals = { path = "../../packages/signals" }
 ui = { path = "../../packages/ui" }
 view = { path = "../../packages/view" }
-# Root pin so `png`'s in-repo `../flate` unifies onto the same official `flate` as `zip` (one copy, not two).
-flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.13", subdir = "packages/flate" } # invar-allow: INVAR_E013_UNUSED_DEPENDENCY
+# Root pin so `png`'s in-repo `../flate` unifies onto the same official `flate` as `svg` (one copy, not two).
+flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.14", subdir = "packages/flate" } # invar-allow: INVAR_E013_UNUSED_DEPENDENCY

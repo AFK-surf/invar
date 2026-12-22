@@ -11,9 +11,9 @@
 // - `recover` (idempotent file-level recovery of interrupted Windows Swapping & orphaned Trial)
 
 import "codec"
+import "flate"
 import "updater_pkg"
 import "updater_sys"
-import "zip"
 
 fn push_u16_le(buf : Array[Byte], v : Int) -> Unit {
   buf.push((v & 0xFF) as Byte)
@@ -53,7 +53,7 @@ fn make_test_zip(entries : Array[(String, Bytes, Int, Option[Int64])]) -> Bytes 
     let name_b = name.to_bytes()
     let crc = match crc_ov {
       Some(c) => c
-      None => zip::crc32(data).to_int64() & 0xFFFFFFFFL
+      None => flate::crc32(data).to_int64() & 0xFFFFFFFFL
     }
     offsets.push(out.length())
     crcs.push(crc)
@@ -114,6 +114,86 @@ fn make_test_zip(entries : Array[(String, Bytes, Int, Option[Int64])]) -> Bytes 
   push_u16_le(out, 0)
 
   to_bytes(out)
+}
+
+fn patch_u32_le(b : Bytes, at : Int, v : Int64) -> Unit {
+  for k in 0..<4 {
+    b[at + k] = ((v >> (8 * k)) & 0xFFL).to_int() as Byte
+  }
+}
+
+/// A ZIP of one DEFLATE entry (method 8), and where its central directory entry is.
+fn make_deflated_zip(name : String, content : Bytes) -> (Bytes, Int) {
+  let z = match flate::deflate_compress(content, 6) {
+    Ok(v) => v
+    Err(_) => {
+      debug_assert(false, "deflate_compress")
+      Bytes::new(0)
+    }
+  }
+  let zip = make_test_zip([(name, z, 0x81A4, Some(flate::crc32(content).to_int64() & 0xFFFFFFFFL))])
+  let central = 30 + name.to_bytes().length() + z.length()
+  zip[8] = 8 as Byte
+  zip[central + 10] = 8 as Byte
+  patch_u32_le(zip, 22, content.length().to_int64())
+  patch_u32_le(zip, central + 24, content.length().to_int64())
+  (zip, central)
+}
+
+fn extract_error(zip : Bytes, dir : String) -> String {
+  match extract_zip_bytes_safe(zip, dir) {
+    Ok(_) => "extracted"
+    Err(e) => e
+  }
+}
+
+test "extract_zip_bytes_safe reads DEFLATE entries and refuses wrong sizes, CRCs and bounds" {
+  let root = make_temp_root("deflate")
+  let text = "deflate me, deflate me, deflate me again\n".to_bytes()
+  for content in [Bytes::new(0), text] {
+    let dir = join_path(root, "ok-" + content.length().to_string())
+    let (zip, _) = make_deflated_zip("sub/a.txt", content)
+    debug_assert(extract_zip_bytes_safe(zip, dir).is_ok(), "a DEFLATE entry is extracted")
+    debug_assert(updater_sys::read_file_bytes(join_path(dir, "sub/a.txt")) == Some(content), "its content")
+  }
+
+  let bad = join_path(root, "bad")
+  let refused = fn(patch : (Bytes, Int) -> Unit) -> String {
+    let (zip, central) = make_deflated_zip("a.txt", text)
+    patch(zip, central)
+    extract_error(zip, bad)
+  }
+  let n = text.length().to_int64()
+  debug_assert(
+    refused(fn(z, c) { patch_u32_le(z, c + 24, n + 1L) }) == "invalid zip: inflated size mismatch for a.txt",
+    "a size said too large",
+  )
+  debug_assert(refused(fn(z, c) { patch_u32_le(z, c + 24, n - 1L) }) != "extracted", "a size said too small")
+  debug_assert(refused(fn(z, c) { patch_u32_le(z, c + 24, 0L) }) != "extracted", "a size said zero")
+  debug_assert(
+    refused(fn(z, c) { patch_u32_le(z, c + 16, 0x12345678L) }) == "zip CRC-32 mismatch for a.txt",
+    "a wrong CRC-32",
+  )
+
+  // Offsets and sizes whose sums pass what an Int holds
+  debug_assert(
+    refused(fn(z, c) { patch_u32_le(z, c + 20, 0x7FFFFFFFL) }) == "invalid zip: compressed data out of bounds",
+    "a compressed size near 2^31",
+  )
+  debug_assert(
+    refused(fn(z, c) { patch_u32_le(z, c + 42, 0x7FFFFFFFL) }) == "invalid zip: local header out of bounds",
+    "a local header offset near 2^31",
+  )
+  debug_assert(
+    refused(fn(z, _) { patch_u32_le(z, 26, 0xFFFFFFFFL) }) == "invalid zip: local header out of bounds",
+    "a local name and extra field longer than the archive",
+  )
+  debug_assert(
+    refused(fn(z, _) { patch_u32_le(z, z.length() - 10, 0x7FFFFFFFL) }) == "invalid zip: central directory out of bounds",
+    "a central directory size near 2^31",
+  )
+  debug_assert(!updater_sys::exists(join_path(bad, "a.txt")), "nothing refused is written")
+  let _ = updater_sys::rm_rf(root)
 }
 
 fn make_temp_root(tag : String) -> String {

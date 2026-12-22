@@ -132,8 +132,8 @@ char *up_random_hex(int32_t nbytes, int64_t *out_len) {
   return hex;
 }
 
-int64_t up_lock_try(const char *lock_path) {
-  if (!lock_path || !*lock_path) return -EINVAL;
+int64_t up_lock_try(const char *lock_path, const char *mutex_prefix) {
+  if (!lock_path || !*lock_path || !up_mutex_prefix_or_default(mutex_prefix)) return -EINVAL;
   const char *slash = strrchr(lock_path, '/');
   if (slash && slash > lock_path) {
     size_t dn = (size_t)(slash - lock_path);
@@ -361,9 +361,13 @@ int32_t up_link_or_copy(const char *src, const char *dst) {
   return 0;
 }
 
-int32_t up_exe_in_use(const char *exe_path) {
+int32_t up_exe_in_use(const char *exe_path, const char *env_prefix) {
+  const char *prefix = up_env_prefix_or_default(env_prefix);
+  if (!prefix) return -1;
   if (!exe_path || !*exe_path) return 0;
-  const char *test_busy = getenv("INVAR_UPDATER_TEST_IN_USE_PATH");
+  char test_var[96];
+  snprintf(test_var, sizeof test_var, "%s_TEST_IN_USE_PATH", prefix);
+  const char *test_busy = getenv(test_var);
   if (test_busy && *test_busy && strcmp(test_busy, exe_path) == 0) {
     return 1;
   }
@@ -411,7 +415,8 @@ char *up_read_file(const char *path, int64_t *out_len) {
   return buf;
 }
 
-int32_t up_write_file_atomic(const char *path, const char *data, int64_t len) {
+int32_t up_write_file_atomic(const char *path, const char *data, int64_t len, int64_t retry_ms) {
+  (void)retry_ms; // rename(2) replaces a file others hold open
   if (!path || !*path || len < 0 || (len > 0 && !data)) return -EINVAL;
   const char *slash = strrchr(path, '/');
   if (slash && slash > path) {
@@ -851,10 +856,11 @@ int64_t up_mac_open_app(
     const char *nonce,
     int64_t build,
     const char *state_dir,
+    const char *env_prefix,
     int64_t timeout_ms,
     char *err_buf,
     int64_t err_cap) {
-  (void)app_path; (void)nonce; (void)build; (void)state_dir; (void)timeout_ms;
+  (void)app_path; (void)nonce; (void)build; (void)state_dir; (void)env_prefix; (void)timeout_ms;
   set_err(err_buf, err_cap, "mac open is only available on macOS");
   return -ENOTSUP;
 }
@@ -874,8 +880,10 @@ int32_t up_http_download(
     const char *url,
     const char *dest_path,
     int64_t expected_size,
+    const char *user_agent,
     char *err_buf,
     int64_t err_cap) {
+  (void)user_agent;
   if (!url || !*url || !dest_path || !*dest_path) {
     set_err(err_buf, err_cap, "invalid url or dest_path");
     return -EINVAL;

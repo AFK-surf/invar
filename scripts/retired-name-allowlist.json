@@ -382,16 +382,6 @@
       "why": "draw-list dump format header that dump readers check"
     },
     {
-      "file": "packages/zip/src/zip_test.pion",
-      "text": "#|B2MhAoBq8KrI01nQgEpplBAyKWGSQgUgRmBUiVgEkAQtPN3P1D0fnL+pO/3JRzr+osLJDPrToLFKS0U6cx2i34qLOQwfnKwNp886rAWikYRCBS",
-      "why": "base64 test data (not the word)"
-    },
-    {
-      "file": "packages/zip/src/zz_invar_test.pion",
-      "text": "\"B2MhAoBq8KrI01nQgEpplBAyKWGSQgUgRmBUiVgEkAQtPN3P1D0fnL+pO/3JRzr+osLJDPrToLFKS0U6cx2i34qLOQwfnKwNp886rAWikYRCBS\" +",
-      "why": "base64 test data (not the word)"
-    },
-    {
       "file": "packages/host/native/invar_env.h",
       "text": "// it had before (MBUI_<NAME>, \"MBUI_ENV\", debug.mbui.<name>, MBUI<Name>): what starts a program, or packs an app,",
       "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24)"

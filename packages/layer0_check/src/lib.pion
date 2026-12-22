@@ -1,8 +1,8 @@
-// Aggregate workspace verification for Invar Layer 0 (halt, dmath, codec, zip, signals, text).
+// Aggregate workspace verification for Invar Layer 0 (halt, dmath, codec, signals, text).
 import "halt"
 import "dmath"
 import "codec"
-import "zip"
+import "crypto"
 import "signals"
 import "text"
 
@@ -10,7 +10,7 @@ pub fn layer0_smoke() -> Bool {
   let msg = halt::said("ok", "layer0")
   let s = dmath::sin(2.0)
   let b64 = codec::base64("pion".to_bytes())
-  let h = zip::sha256("abc".to_bytes())
+  let h = crypto::sha256_hex("abc".to_bytes())
   let sig = signals::signal(7)
   let r = text::bold("hello")
   msg.starts_with("ok") &&

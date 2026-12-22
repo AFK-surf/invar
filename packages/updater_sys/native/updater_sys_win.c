@@ -146,7 +146,7 @@ char *up_random_hex(int32_t nbytes, int64_t *out_len) {
 }
 
 // Hash lock_path into a safe Windows Local\ Named Mutex identifier (FNV-1a 64-bit).
-static void mutex_name_for_path(const char *path, wchar_t out[128]) {
+static void mutex_name_for_path(const char *path, const char *prefix, wchar_t out[128]) {
   uint64_t h1 = 14695981039346656037ULL;
   uint64_t h2 = 1099511628211ULL;
   for (const unsigned char *p = (const unsigned char *)path; *p; p++) {
@@ -155,14 +155,16 @@ static void mutex_name_for_path(const char *path, wchar_t out[128]) {
     h1 = (h1 ^ c) * 1099511628211ULL;
     h2 = (h2 ^ (uint64_t)(c + 17)) * 14695981039346656037ULL;
   }
-  _snwprintf(out, 128, L"Local\\invar-updater-%016llx%016llx",
+  // (at most 64 ASCII bytes of prefix: always within 128)
+  _snwprintf(out, 128, L"Local\\%hs-%016llx%016llx", prefix,
              (unsigned long long)h1, (unsigned long long)h2);
 }
 
-int64_t up_lock_try(const char *lock_path) {
-  if (!lock_path || !*lock_path) return -1;
+int64_t up_lock_try(const char *lock_path, const char *mutex_prefix) {
+  const char *prefix = up_mutex_prefix_or_default(mutex_prefix);
+  if (!lock_path || !*lock_path || !prefix) return -1;
   wchar_t mname[128];
-  mutex_name_for_path(lock_path, mname);
+  mutex_name_for_path(lock_path, prefix, mname);
   HANDLE h = CreateMutexW(NULL, FALSE, mname);
   if (!h) return -1;
   DWORD w = WaitForSingleObject(h, 0);
@@ -337,6 +339,23 @@ int32_t up_rename(const char *src, const char *dst) {
   return ok ? 0 : -1;
 }
 
+// MoveFileExW, retried for up to `timeout_ms` while another process holds either path open (<= 0: tried once).
+static BOOL move_file_retry_w(const wchar_t *ws, const wchar_t *wd, DWORD flags, int64_t timeout_ms) {
+  int64_t start = up_mono_ms();
+  int64_t delay = 25;
+  for (;;) {
+    if (MoveFileExW(ws, wd, flags)) return TRUE;
+    DWORD err = GetLastError();
+    if (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED && err != ERROR_LOCK_VIOLATION) return FALSE;
+    // (time spent against the timeout: a sum with the clock could overflow)
+    int64_t spent = up_mono_ms() - start;
+    if (timeout_ms <= 0 || spent >= timeout_ms) return FALSE;
+    int64_t rem = timeout_ms - spent;
+    up_sleep_ms(delay < rem ? delay : rem);
+    if (delay < 200) delay *= 2;
+  }
+}
+
 int32_t up_rename_retry(const char *src, const char *dst, int64_t timeout_ms) {
   wchar_t *ws = utf8_to_wide(src);
   wchar_t *wd = utf8_to_wide(dst);
@@ -349,20 +368,7 @@ int32_t up_rename_retry(const char *src, const char *dst, int64_t timeout_ms) {
   DWORD flags = (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY))
                     ? MOVEFILE_WRITE_THROUGH
                     : (MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-  int64_t deadline = up_mono_ms() + (timeout_ms > 0 ? timeout_ms : 0);
-  int64_t delay = 25;
-  BOOL ok = FALSE;
-  for (;;) {
-    ok = MoveFileExW(ws, wd, flags);
-    if (ok) break;
-    DWORD err = GetLastError();
-    if (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED && err != ERROR_LOCK_VIOLATION) break;
-    int64_t now = up_mono_ms();
-    if (timeout_ms <= 0 || now >= deadline) break;
-    int64_t rem = deadline - now;
-    up_sleep_ms(delay < rem ? delay : rem);
-    if (delay < 200) delay *= 2;
-  }
+  BOOL ok = move_file_retry_w(ws, wd, flags, timeout_ms);
   free(ws);
   free(wd);
   return ok ? 0 : -1;
@@ -384,7 +390,8 @@ int32_t up_link_or_copy(const char *src, const char *dst) {
   return ok ? 0 : -1;
 }
 
-int32_t up_exe_in_use(const char *exe_path) {
+int32_t up_exe_in_use(const char *exe_path, const char *env_prefix) {
+  if (!up_env_prefix_or_default(env_prefix)) return -1;
   if (!exe_path || !*exe_path) return 0;
   wchar_t *w = utf8_to_wide(exe_path);
   if (!w) return -1;
@@ -481,7 +488,7 @@ char *up_read_file(const char *path, int64_t *out_len) {
   return buf;
 }
 
-int32_t up_write_file_atomic(const char *path, const char *data, int64_t len) {
+int32_t up_write_file_atomic(const char *path, const char *data, int64_t len, int64_t retry_ms) {
   if (!path || !*path || len < 0 || (len > 0 && !data)) return -1;
   // Ensure parent dir exists
   const char *sl = strrchr(path, '/');
@@ -527,7 +534,7 @@ int32_t up_write_file_atomic(const char *path, const char *data, int64_t len) {
   }
   if (ok) ok = FlushFileBuffers(f) ? 1 : 0;
   CloseHandle(f);
-  if (!ok || !MoveFileExW(wtmp, wdst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+  if (!ok || !move_file_retry_w(wtmp, wdst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH, retry_ms)) {
     DeleteFileW(wtmp);
     free(wtmp); free(wdst);
     return -1;
@@ -775,7 +782,7 @@ int32_t up_spawn_wait(
 
 // ---- Native WinHTTP resumable Range download ----
 
-static int win_download_once(const wchar_t *wurl, const wchar_t *wpart, int64_t expected_size, int *can_retry, char *err_buf, int64_t err_cap) {
+static int win_download_once(const wchar_t *wurl, const wchar_t *wpart, int64_t expected_size, const wchar_t *wagent, int *can_retry, char *err_buf, int64_t err_cap) {
   *can_retry = 0;
   URL_COMPONENTS uc;
   memset(&uc, 0, sizeof uc);
@@ -799,7 +806,7 @@ static int win_download_once(const wchar_t *wurl, const wchar_t *wpart, int64_t 
   }
   if (expected_size > 0 && have == expected_size) return 0;
 
-  HINTERNET s = WinHttpOpen(L"invar-updater/1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+  HINTERNET s = WinHttpOpen(wagent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                             WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
   HINTERNET c = s ? WinHttpConnect(s, host, uc.nPort, 0) : NULL;
   HINTERNET r = c ? WinHttpOpenRequest(c, L"GET", path, NULL, WINHTTP_NO_REFERER,
@@ -877,6 +884,7 @@ int32_t up_http_download(
     const char *url,
     const char *dest_path,
     int64_t expected_size,
+    const char *user_agent,
     char *err_buf,
     int64_t err_cap) {
   if (!url || !*url || !dest_path || !*dest_path) {
@@ -889,12 +897,13 @@ int32_t up_http_download(
   snprintf(part8, dlen + 6, "%s.part", dest_path);
   wchar_t *wurl = utf8_to_wide(url);
   wchar_t *wpart = utf8_to_wide(part8);
+  wchar_t *wagent = utf8_to_wide(user_agent && *user_agent ? user_agent : UP_DEFAULT_USER_AGENT);
   int failures = 0;
   int rc = -1;
   for (;;) {
     int64_t before = up_file_size(part8);
     int retry = 0;
-    rc = win_download_once(wurl, wpart, expected_size, &retry, err_buf, err_cap);
+    rc = win_download_once(wurl, wpart, expected_size, wagent, &retry, err_buf, err_cap);
     if (rc == 0) break;
     if (!retry) break;
     if (up_file_size(part8) > before) failures = 0;
@@ -912,6 +921,7 @@ int32_t up_http_download(
   }
   free(wurl);
   free(wpart);
+  free(wagent);
   if (rc == 0) {
     rc = up_rename(part8, dest_path);
     if (rc != 0) win_set_err(err_buf, err_cap, "failed to move downloaded file into place");
@@ -959,10 +969,11 @@ int64_t up_mac_open_app(
     const char *nonce,
     int64_t build,
     const char *state_dir,
+    const char *env_prefix,
     int64_t timeout_ms,
     char *err_buf,
     int64_t err_cap) {
-  (void)app_path; (void)nonce; (void)build; (void)state_dir; (void)timeout_ms;
+  (void)app_path; (void)nonce; (void)build; (void)state_dir; (void)env_prefix; (void)timeout_ms;
   win_set_err(err_buf, err_cap, "mac open is only available on macOS");
   return -1;
 }

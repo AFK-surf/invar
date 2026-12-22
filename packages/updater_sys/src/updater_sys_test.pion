@@ -34,6 +34,38 @@ test "updater_sys basic filesystem, atomic write, sha256, lock, and env roundtri
     }
     _ => debug_assert(false, "lock_try should acquire fresh lock")
   }
+  match lock_try(lp, mutex_prefix="example-updater") {
+    LockResult::Acquired(h) => debug_assert(lock_release(h), "lock_release of a lock with its own prefix")
+    _ => debug_assert(false, "lock_try should take a prefix of the caller's")
+  }
+  debug_assert(lock_try(lp, mutex_prefix="no spaces") is LockResult::Error(_), "a malformed mutex prefix is an error")
+
+  // Names of the caller's own, beside the defaults
+  if os_name() != "windows" {
+    debug_assert(setenv("EXAMPLE_TEST_IN_USE_PATH", f), "setenv busy path")
+    debug_assert(exe_in_use_status(f, env_prefix="EXAMPLE") == 1, "exe_in_use reads the caller's variable")
+    debug_assert(exe_in_use_status(f) == 0, "the default prefix does not")
+    debug_assert(setenv("EXAMPLE_TEST_IN_USE_PATH", ""), "clear busy path")
+  }
+  debug_assert(exe_in_use_status(f, env_prefix="A-B") == -1, "a malformed env prefix is an error")
+  debug_assert(mac_open_app(tmp + "/No.app", env_prefix="A-B").is_err(), "mac_open_app refuses a malformed env prefix")
+  // A NUL would end the prefix early in C: none is taken for the default ("") or for what comes before it ("FOO")
+  for bad in ["\0FOO", "FOO\0BAR", "FOO\0"] {
+    debug_assert(bad.length() > 3, "the NUL is in the string")
+    debug_assert(lock_try(lp, mutex_prefix=bad) is LockResult::Error(_), "lock_try refuses a NUL in the prefix")
+    debug_assert(exe_in_use_status(f, env_prefix=bad) == -1, "exe_in_use_status refuses a NUL in the prefix")
+    debug_assert(
+      mac_open_app(tmp + "/No.app", env_prefix=bad) is Err("invalid env prefix"),
+      "mac_open_app refuses a NUL in the prefix",
+    )
+  }
+  debug_assert(exe_in_use_status(f, env_prefix="") == 0, "an empty env prefix is the default")
+  match lock_try(lp, mutex_prefix="") {
+    LockResult::Acquired(h) => debug_assert(lock_release(h), "lock_release under the default prefix")
+    _ => debug_assert(false, "an empty mutex prefix is the default")
+  }
+  debug_assert(write_text_atomic(f, "hello again", retry_ms=100L), "write_text_atomic with retry_ms")
+  debug_assert(read_file_text(f).unwrap_or("") == "hello again", "rewritten")
 
   // set_exec and is_exec
   debug_assert(set_exec(f), "set_exec succeeds")

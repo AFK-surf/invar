@@ -25,8 +25,8 @@ subdir = "packages/ordered_collections"
 [[package]]
 name = "url"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:url-v0.1.5"
-rev = "0b95a828c11f27b4aa6c4a826bf0c60f34662067"
+ref = "tag:url-v0.1.6"
+rev = "0b87feadc004d098a56cd9682bb22ac28b1876e6"
 subdir = "packages/url"
 
 [[package]]

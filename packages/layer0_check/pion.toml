@@ -7,6 +7,6 @@ license = "MIT"
 halt = { path = "../halt" }
 dmath = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "dmath-v0.1.1", subdir = "packages/dmath" }
 codec = { path = "../codec" }
-zip = { path = "../zip" }
+crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.8", subdir = "packages/crypto" }
 signals = { path = "../signals" }
 text = { path = "../text" }
