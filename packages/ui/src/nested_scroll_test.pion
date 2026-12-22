@@ -1,0 +1,112 @@
+// A list in a list, under a finger: the inner one scrolls while it can go the finger's way; at its end there (or as tall
+// as what it holds) the one round it takes the finger, never one under the layer it is drawn in.
+
+import "signals"
+import "view"
+
+///|
+/// A page of `600pt` scrolled in a `400pt` window, holding a `200pt` list of `inner` points at its top.
+fn nested_scroll_tree(page : view::Scroll, list : view::Scroll, inner : Double, platform : Int) -> Tester {
+  Tester::tree(fn(root : view::View) -> Unit {
+    let _ = scroll_box(root, scroll=page, fn(col : view::View) -> Unit {
+      let _ = col.box(fn(frame : view::View) -> Unit {
+        let _ = frame.height(view::Live::Is(Some(200.0))).shrink(view::Live::Is(0.0))
+        let _ = scroll_box(frame, scroll=list, fn(c : view::View) -> Unit {
+          let _ = c.box(fn(b : view::View) -> Unit { let _ = b.height(view::Live::Is(Some(inner))).shrink(view::Live::Is(0.0)) })
+        })
+      })
+      let _ = col.box(fn(b : view::View) -> Unit { let _ = b.height(view::Live::Is(Some(400.0))).shrink(view::Live::Is(0.0)) })
+    })
+  }, w=300.0, h=400.0, platform~)
+}
+
+///|
+/// A finger dragged from `y0` to `y1` in the inner list, held there a while and let go.
+fn nested_scroll_drag(t : Tester, y0 : Double, y1 : Double) -> Unit {
+  t.touch(0, 150.0, y0)
+  for i in 1..=10 {
+    t.frame(ms=16.0)
+    t.touch(1, 150.0, y0 + (y1 - y0) * i.to_double() / 10.0)
+  }
+  t.frames(20, ms=16.0)
+  t.touch(2, 150.0, y1)
+  t.frames(120, ms=16.0)
+}
+
+test "nested scroll: a list as tall as what it holds hands the finger to the page round it" {
+  for platform in [1, 2] {
+    let (page, list) = (view::Scroll::new(), view::Scroll::new())
+    let t = nested_scroll_tree(page, list, 200.0, platform)
+    t.frames(2, ms=16.0)
+    nested_scroll_drag(t, 150.0, 50.0)
+    debug_assert(page.drawn_now() > 60.0, "\{platform}: the page scrolled: \{page.drawn_now()}")
+    debug_assert(list.drawn_now().abs() < 0.01, "\{platform}: the list did not: \{list.drawn_now()}")
+    t.dispose()
+  }
+}
+
+test "nested scroll: the inner list scrolls first, at its end the next drag is the page's; back up the same way" {
+  for platform in [1, 2] {
+    let (page, list) = (view::Scroll::new(), view::Scroll::new())
+    let t = nested_scroll_tree(page, list, 260.0, platform)
+    t.frames(2, ms=16.0)
+    nested_scroll_drag(t, 180.0, 60.0)
+    debug_assert((list.drawn_now() - 60.0).abs() < 0.5 && page.drawn_now().abs() < 0.01, "\{platform}: the list to its foot alone: \{list.drawn_now()} \{page.drawn_now()}")
+    nested_scroll_drag(t, 180.0, 60.0)
+    debug_assert(page.drawn_now() > 60.0, "\{platform}: then the page: \{page.drawn_now()}")
+    // (the page put back at its top, the list at its foot: up is the list's first)
+    page.put(0.0)
+    t.frames(2, ms=16.0)
+    nested_scroll_drag(t, 60.0, 180.0)
+    debug_assert(list.drawn_now() < 0.5, "\{platform}: the list back up: \{list.drawn_now()}")
+    t.dispose()
+  }
+}
+
+test "nested scroll: with nothing round it that can go that way, a list still pulls past its end as its platform does" {
+  let (page, list) = (view::Scroll::new(), view::Scroll::new())
+  let t = nested_scroll_tree(page, list, 260.0, 1)
+  t.frames(2, ms=16.0)
+  // (both at their top, pulled down: the inner's rubber band)
+  t.touch(0, 150.0, 60.0)
+  for i in 1..=10 {
+    t.frame(ms=16.0)
+    t.touch(1, 150.0, 60.0 + 10.0 * i.to_double())
+  }
+  t.frame(ms=16.0)
+  debug_assert(list.past_drawn_now().abs() > 1.0 && page.past_drawn_now().abs() < 0.01, "the inner pulled: \{list.past_drawn_now()} \{page.past_drawn_now()}")
+  t.touch(2, 150.0, 160.0)
+  t.dispose()
+}
+
+test "nested scroll: who takes the finger is settled as it sets off: a list that took it keeps it past its end, its own pull and all" {
+  for platform in [1, 2] {
+    let (page, list) = (view::Scroll::new(), view::Scroll::new())
+    let t = nested_scroll_tree(page, list, 230.0, platform)
+    t.frames(2, ms=16.0)
+    // (30pt to go, dragged 130: the rest is the list's own pull, none of it the page's)
+    nested_scroll_drag(t, 180.0, 50.0)
+    debug_assert((list.drawn_now() - 30.0).abs() < 0.5, "\{platform}: the list at its foot, sprung back: \{list.drawn_now()}")
+    debug_assert(page.drawn_now().abs() < 0.01, "\{platform}: the page never moved in that drag: \{page.drawn_now()}")
+    t.dispose()
+  }
+}
+
+test "nested scroll: a modal layer's list never hands a finger to the page under it" {
+  let (page, list) = (view::Scroll::new(), view::Scroll::new())
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    let _ = scroll_box(root, scroll=page, fn(col : view::View) -> Unit {
+      let _ = col.box(fn(layer : view::View) -> Unit {
+        let _ = layer.height(view::Live::Is(Some(200.0))).shrink(view::Live::Is(0.0)).modal(view::Live::Is(true))
+        let _ = scroll_box(layer, scroll=list, fn(c : view::View) -> Unit {
+          let _ = c.box(fn(b : view::View) -> Unit { let _ = b.height(view::Live::Is(Some(200.0))).shrink(view::Live::Is(0.0)) })
+        })
+      })
+      let _ = col.box(fn(b : view::View) -> Unit { let _ = b.height(view::Live::Is(Some(400.0))).shrink(view::Live::Is(0.0)) })
+    })
+  }, w=300.0, h=400.0, platform=1)
+  t.frames(2, ms=16.0)
+  nested_scroll_drag(t, 150.0, 50.0)
+  debug_assert(page.drawn_now().abs() < 0.01, "the page under a modal layer stays: \{page.drawn_now()}")
+  t.dispose()
+}
