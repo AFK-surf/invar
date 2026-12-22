@@ -1,0 +1,94 @@
+import "signals"
+
+///|
+fn wrs_turn(id : Int, at : Double) -> WayTurn {
+  let p = HeadPath::new(HeadPathKind::Spring(1.0, 420.0), delay=0.0, from=0.0, to=100.0, v0=0.0, start=0.0, dur=500.0)
+  WayTurn::{ way_id: id, at_ms: at, prev0: None, prev: p, next: p }
+}
+
+///|
+fn wrs_none(tree : Tree, at : Int) -> Bool {
+  let mut none = true
+  for m in 0..<4 {
+    if tree.way_turn_own_at(at, m) is Some(_) {
+      none = false
+    }
+  }
+  for a in 0..<2 {
+    if tree.way_turn_translate_at(at, a) is Some(_) {
+      none = false
+    }
+  }
+  none
+}
+
+///|
+test "way_reversed: a way's turn is kept on the very measure said, of its own node of its own tree, and let go with it" {
+  let shown = signals::signal(true)
+  let a_node : signals::Ref[Option[View]] = signals::ref_new(None)
+  let b_node : signals::Ref[Option[View]] = signals::ref_new(None)
+  let tree_a = Tree::new(fn(root) {
+    root.show(fn() { shown.get() }, at_once=true, fn(v) {
+      a_node.v = Some(v)
+      v.width(20.0).height(20.0) |> ignore
+    })
+  })
+  tree_a.frame(200.0, 100.0, now=0.0) |> ignore
+  let tree_b = Tree::new(fn(root) {
+    root.show(fn() { true }, at_once=true, fn(v) {
+      b_node.v = Some(v)
+      v.width(20.0).height(20.0) |> ignore
+    })
+  })
+  tree_b.frame(200.0, 100.0, now=0.0) |> ignore
+  let a = gd_view(a_node.v)
+  let b = gd_view(b_node.v)
+  gd_check(a.at == b.at, "both trees hold their node at the same slot")
+  // (each axis to its own map alone)
+  a.note_way_turn(wrs_turn(1, 10.0), WayAxis::TranslateX)
+  a.note_way_turn(wrs_turn(2, 12.0), WayAxis::OwnHeight)
+  gd_check(tree_a.way_turn_translate_at(a.at, 0) is Some(t) && t.way_id == 1, "a move across kept as a move across")
+  gd_check(tree_a.way_turn_own_at(a.at, 3) is None, "a move across is not its own left")
+  gd_check(tree_a.way_turn_own_at(a.at, 0) is Some(t) && t.way_id == 2, "its own height kept as its own")
+  gd_check(tree_a.way_turn_translate_at(a.at, 1) is None, "its own height carries nothing down")
+  // (another tree's node at the same slot: nothing of it)
+  gd_check(!tree_b.has_way_turns() && wrs_none(tree_b, b.at), "another tree's node at the same slot is not marked")
+  // (an older turn of another way never takes a later one's place; the same way's own always does)
+  a.note_way_turn(wrs_turn(3, 5.0), WayAxis::TranslateX)
+  gd_check(tree_a.way_turn_translate_at(a.at, 0) is Some(t) && t.way_id == 1, "an older turn of another way is not kept over a later one")
+  a.note_way_turn(wrs_turn(1, 8.0), WayAxis::TranslateX)
+  gd_check(tree_a.way_turn_translate_at(a.at, 0) is Some(t) && t.at_ms == 8.0, "the same way's turn said again is kept")
+  // (forgotten by its own way only)
+  a.clear_way_turn(9, WayAxis::OwnHeight)
+  gd_check(tree_a.way_turn_own_at(a.at, 0) is Some(_), "another way's clearing keeps it")
+  a.clear_way_turn(2, WayAxis::OwnHeight)
+  gd_check(tree_a.way_turn_own_at(a.at, 0) is None, "its own way's clearing forgets it")
+  gd_check(tree_a.way_turn_translate_at(a.at, 0) is Some(_), "and nothing else")
+  // (told and forgotten over and over, none kept in between: its letting go said once for this making of it)
+  a.clear_way_turn(1, WayAxis::TranslateX)
+  gd_check(!tree_a.has_way_turns(), "none kept before")
+  let drops = tree_a.nodes[a.at].life.drop_next()
+  for i in 0..<20 {
+    a.note_way_turn(wrs_turn(10 + i, 50.0 + i.to_double()), WayAxis::OwnWidth)
+    gd_check(tree_a.has_way_turns(), "told: kept")
+    a.clear_way_turn(10 + i, WayAxis::OwnWidth)
+    gd_check(!tree_a.has_way_turns(), "forgotten: none kept")
+  }
+  gd_check(tree_a.nodes[a.at].life.drop_next() == drops, "turns told and forgotten again and again add nothing to let go")
+  gd_check(tree_a.way_turns_owned.length() == 1, "one making's letting go said")
+  a.note_way_turn(wrs_turn(1, 80.0), WayAxis::TranslateX)
+  gd_check(tree_a.has_way_turns(), "a turn kept as it is let go")
+  // (let go: all of its turns with it; a node made again at that slot starts with none)
+  shown.set(false)
+  tree_a.frame(200.0, 100.0, now=16.0) |> ignore
+  gd_check(!tree_a.has_way_turns(), "a node let go takes its turns with it")
+  gd_check(tree_a.way_turns_owned.length() == 0, "and its letting go with it")
+  shown.set(true)
+  tree_a.frame(200.0, 100.0, now=32.0) |> ignore
+  let a2 = gd_view(a_node.v)
+  gd_check(a2.at == a.at && a2.gen != a.gen, "the slot is made again, another making")
+  gd_check(wrs_none(tree_a, a2.at), "a node made again at the slot starts with no turn")
+  // (a node let go told nothing)
+  a.note_way_turn(wrs_turn(4, 40.0), WayAxis::OwnLeft)
+  gd_check(!tree_a.has_way_turns(), "a turn told a node let go is not kept")
+}
