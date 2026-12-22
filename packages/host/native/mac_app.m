@@ -128,6 +128,9 @@ static int go_back(int wid);
 // the wake its window's frame last asked for (mb_host_wake_after, mb_now_ms's clock; -1 none): the run's (wake_for)
 // the earliest of its windows'
 @property(nonatomic) double wakeFor;
+@property(nonatomic) BOOL pinchDown;
+@property(nonatomic) NSPoint pinchLastPt;
+@property(nonatomic) int pinchLastMods;
 // the latest time this window's frames were drawn for (ms, mb_now_ms's clock; -1 none): its own, never put back by a
 // frame drawn at once or a tick of its own, never held by another window's display (one at 60 Hz beside one at 120)
 @property(nonatomic) double drawnFor;
@@ -1093,12 +1096,20 @@ static void window_shown_now(void);
 static void held_shown(MBView *v);
 static double window_content_zoom = 1.0;
 static mb_window_key_fn window_key;
+static mb_pinch_fn pinch_cb;
 
 void mb_host_set_window_zoom(double zoom) {
   if (zoom > 0) window_content_zoom = zoom;
 }
 
 void mb_host_set_window_key(mb_window_key_fn f) { window_key = f; }
+void mb_host_set_pinch(mb_pinch_fn f) { pinch_cb = f; }
+
+static void mac_pinch_cancel_view(MBView *v, int wid) {
+  if (!v || !v.pinchDown) return;
+  v.pinchDown = NO;
+  if (pinch_cb) pinch_cb(wid, 4, v.pinchLastPt.x, v.pinchLastPt.y, 0.0, v.pinchLastMods);
+}
 
 // the device beyond the window (device.pion): a key catcher's keys, the clipboard, awake, haptics
 #include "apple_device.h"
@@ -2454,15 +2465,46 @@ static NSCursor *cursor_of(int kind) {
   mb_cb.wheel(wid, p.x, p.y, -dx, -dy, phase | (mods << 4));
   event_time = prev_event_time;
 }
-// a trackpad's pinch: a wheel with ⌃ held and marked a pinch (ui's wheel_mod_pinch), as a browser gives one: a
-// picture zooms by it (its magnification as a hundredth of a wheel's point each way), no list scrolls
+// a trackpad's pinch: offer full-phase pinch to View::on_pinch first; when unclaimed, fall back 100% to the
+// legacy synthetic wheel_pinch path (Ctrl + pinch bit) so existing on_wheel / window_zoom callers are unchanged.
 - (void)magnifyWithEvent:(NSEvent *)e {
   int wid = view_wid(self);
   if (wid < 0) return;
+  clear_stale_sleep_if_active(self.window);
   NSPoint p = [self pt:e];
+  NSEventModifierFlags m = e.modifierFlags;
+  int mods = ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
+             ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
+  double mag = e.magnification;
+  NSEventPhase ep = e.phase;
+  int phase = 0;
+  if (ep & NSEventPhaseBegan) phase = 1;
+  else if (ep & NSEventPhaseEnded) phase = 3;
+  else if (ep & NSEventPhaseCancelled) phase = 4;
+  else if (ep & (NSEventPhaseChanged | NSEventPhaseStationary)) phase = 2;
+  // Synthetic single-shot events (NSEventPhaseNone) carry no Ended phase: keep phase = 0
+  // so they fall back directly to legacy wheel_pinch without locking pinchState.
+
   double prev_event_time = event_time;
   event_time = e.timestamp * 1000.0;
-  mb_cb.wheel(wid, p.x, p.y, 0, -e.magnification * 100.0, 1 | ((2 | 16) << 4));
+  if (!pinch_cb || phase == 0) {
+    if (mag != 0.0) {
+      mb_cb.wheel(wid, p.x, p.y, 0, -mag * 100.0, 1 | ((2 | 16) << 4));
+    }
+    event_time = prev_event_time;
+    return;
+  }
+  if (phase == 1 || phase == 2) {
+    self.pinchDown = YES;
+    self.pinchLastPt = p;
+    self.pinchLastMods = mods;
+  } else {
+    self.pinchDown = NO;
+  }
+  int handled = pinch_cb(wid, phase, p.x, p.y, mag, mods);
+  if (!handled && (phase == 1 || phase == 2) && mag != 0.0) {
+    mb_cb.wheel(wid, p.x, p.y, 0, -mag * 100.0, 1 | ((2 | 16) << 4));
+  }
   event_time = prev_event_time;
 }
 
@@ -4947,6 +4989,7 @@ static void win_closed(int wid) {
   MBWinSlot *slot = win_slot_of(wid);
   if (!slot || wid == 0) return;
   BOOL was_overlay = slot.overlay;
+  mac_pinch_cancel_view(slot.view, wid);
   mac_pointer_lock_release_window(wid, slot.win);
   double trace_t0 = mac_frame_trace_on() ? CACurrentMediaTime() : 0;
   mb_spin_drop(wid);
@@ -5358,6 +5401,7 @@ static int win_open(NSString *what) {
                                                                                 mac_outside_arm(ks);
                                                                                 return;
                                                                               }
+                                                                              if (ks.view) mac_pinch_cancel_view(ks.view, wid);
                                                                               // (once: not again where a click outside said it, nor twice)
                                                                               mac_outside_say_blur(ks, wid);
                                                                             }]];
@@ -7813,7 +7857,10 @@ void mb_embed_set_flags(int32_t wid, int32_t flags) {
   NSWindow *w = v.window;
   if (w && mb_embed_should_resign_focus(before, flags) && w.firstResponder == v) [w makeFirstResponder:nil];
   // Click-through turned on under the pointer: the app told it left, as when it moves onto what is not the canvas.
-  if (mb_embed_is_click_through(1, flags) && !mb_embed_is_click_through(1, before)) mac_canvas_leave(v, wid, NO);
+  if (mb_embed_is_click_through(1, flags) && !mb_embed_is_click_through(1, before)) {
+    mac_pinch_cancel_view(v, wid);
+    mac_canvas_leave(v, wid, NO);
+  }
 }
 
 void mb_embed_detach(int32_t wid) {
@@ -7826,6 +7873,7 @@ void mb_embed_detach(int32_t wid) {
   }
   [slot.observers removeAllObjects];
   if (slot.view) {
+    mac_pinch_cancel_view(slot.view, wid);
     [slot.view.link invalidate];
     slot.view.link = nil;
     slot.view.wantFrame = NO;
@@ -8086,6 +8134,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
                                                       object:w
                                                        queue:nil
                                                   usingBlock:^(NSNotification *n) {
+                                                    mac_pinch_cancel_view(win_slot_of(0).view ?: the_view, 0);
                                                     mac_pointer_lock_release_window(0, (NSWindow *)n.object);
                                                     mac_stream_window_closed(0);
                                                     exit(0);
@@ -8105,8 +8154,12 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
                                                     usingBlock:^(NSNotification *n) {
                                                       mb_views_set_window_visible(0, w.isVisible && !w.isMiniaturized ? 1 : 0);
                                                       if ([n.name isEqualToString:NSWindowDidBecomeKeyNotification] ||
-                                                          [n.name isEqualToString:NSWindowDidResignKeyNotification])
-                                                        window_modifiers(0, [n.name isEqualToString:NSWindowDidBecomeKeyNotification]);
+                                                          [n.name isEqualToString:NSWindowDidResignKeyNotification]) {
+                                                        BOOL became = [n.name isEqualToString:NSWindowDidBecomeKeyNotification];
+                                                        window_modifiers(0, became);
+                                                        if (!became)
+                                                          mac_pinch_cancel_view(win_slot_of(0).view ?: the_view, 0);
+                                                      }
                                                       MBWinSlot *slot0 = win_slot_of(0);
                                                       BOOL isOcc = [name isEqualToString:NSWindowDidChangeOcclusionStateNotification];
                                                       BOOL occVisible = isOcc && (w.occlusionState & NSWindowOcclusionStateVisible) != 0;

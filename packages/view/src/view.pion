@@ -836,6 +836,9 @@ pub struct Tree {
   // (what of it says it takes a burst of the wheel along one way (View::on_wheel_sweep), and the one burst under way:
   // None till the first says so, and again once none does, nothing asked of a wheel then: wheel_sweep.pion)
   priv mut wheel_sweep : Option[WheelSweeps]
+  // (what of it says it takes a staged pinch gesture (View::on_pinch), and the single active session:
+  // None till the first says so, and again once none does, nothing asked on the hot path: pinch.pion)
+  priv mut pinch : Option[Pinches]
   mut unsettled_clean : Bool
   mut settling_unsettled : Bool
   mut answer_unsettled : Bool
@@ -1558,6 +1561,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     wheel_plain_wheels: -1,
     wheel_walks: 0,
     wheel_sweep: Option::None,
+    pinch: Option::None,
     unsettled_clean: false,
     settling_unsettled: false,
     answer_unsettled: false,
@@ -2950,6 +2954,7 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.wheel_plain = false
   self.wheel_plain_took = NodeId::{ at: -1, gen: 0 }
   self.wheel_sweep_forget()
+  self.pinch_forget()
   self.unsettled_clean = false
   self.answer_unsettled = false
   self.rest_book_clear()
@@ -5573,7 +5578,9 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
         let set = tree.bind_static_set(at, gen)
         if set {
           apply(tree, at, v)
-          tree.bind_set_marked(at, prop, phase)
+          if at < tree.nodes.length() && tree.nodes[at].is_live() && tree.nodes[at].gen() == gen {
+            tree.bind_set_marked(at, prop, phase)
+          }
         }
         tree.bind_apply_leave(saves, was, prev_room, empty_transition_scopes)
         self.bind_static_done(n, prop, set)
@@ -5601,7 +5608,7 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
           } else {
             last.v = v
             apply(tree, b.at(), v)
-            tree.bind_run_set(b, frame)
+            tree.bind_run_set(b, gen, frame)
           }
         }
         tree.bind_run_end(frame)
@@ -5612,7 +5619,7 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
       let saves = tree.bind_apply_enter(b)
       if tree.bind_run_live(b, tree.nodes[at], gen) {
         apply(tree, at, v)
-        tree.bind_first_done(b)
+        tree.bind_first_done(b, gen)
       }
       tree.bind_apply_leave(saves, was, prev_room, empty_transition_scopes)
     }
@@ -5943,8 +5950,9 @@ fn Tree::bind_run_live(self : Tree, b : Bound, n : Node, gen : Int) -> Bool {
 
 ///|
 /// What binding `b` marks as it first sets what it read (View::bind).
-fn Tree::bind_first_done(self : Tree, b : Bound) -> Unit {
+fn Tree::bind_first_done(self : Tree, b : Bound, gen : Int) -> Unit {
   let at = b.at()
+  guard at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() && self.nodes[at].gen() == gen else { return }
   if b.affects_sel() {
     self.sel_rev = self.sel_rev + 1
   }
@@ -5959,8 +5967,9 @@ fn Tree::bind_first_done(self : Tree, b : Bound) -> Unit {
 /// What binding `b` of node `n` marks as its run sets what it read anew (View::bind): a turn alone of a node turned
 /// fast (its old angle and drawing state kept on the active frame) told as a turn and nothing laid out or
 /// painted again for it; else marked as its phase says.
-fn Tree::bind_run_set(self : Tree, b : Bound, frame : BindRunFrame) -> Unit {
+fn Tree::bind_run_set(self : Tree, b : Bound, gen : Int, frame : BindRunFrame) -> Unit {
   let at = b.at()
+  guard at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() && self.nodes[at].gen() == gen else { return }
   if b.affects_sel() {
     self.sel_rev = self.sel_rev + 1
   }
@@ -9637,6 +9646,7 @@ pub fn View::presses(self : View, into on : Live[Bool]) -> View {
       self.tree.back_lost_in(self.at)
       self.tree.forward_lost_in(self.at)
       self.tree.wheel_sweep_lost_in(self.at)
+      self.tree.pinch_lost_in(self.at)
     }
     // (what hosts it holds in it told, at this cause, once the change is committed whole: Tree::on_modals)
     self.tree.modals_told(within=self.at)
@@ -10189,6 +10199,9 @@ fn Tree::modals_now(self : Tree) -> Unit {
   // no sample of it waited for, wheel_sweep.pion)
   if self.wheel_sweep is Some(_) {
     self.wheel_sweep_check_eligible()
+  }
+  if self.pinch is Some(_) {
+    self.pinch_check_eligible()
   }
   // (whether each node asked takes input now told it, at this cause: View::takes_input)
   self.inputs_told()
@@ -11354,6 +11367,10 @@ fn Tree::wheel_at_body(self : Tree, x : Double, y : Double, dx : Double, dy : Do
   if !self.moves_unlaid {
     self.laid_now(via=7)
   }
+  // (an active or spent pinch swallows wheel samples and folds fine trackpad pan into focal delta: pinch.pion)
+  if self.pinch is Some(p) && (p.active || p.spent) && self.pinch_on_wheel(p, dx, dy, mods, t) {
+    return true
+  }
   // (a burst of the wheel taken along one way, or spent so: its, before anything else is asked, wheel_sweep.pion)
   if self.wheel_sweep is Some(sw) && self.wheel_sweep_first(sw, dx, dy, mods, t) {
     return true
@@ -11626,7 +11643,7 @@ fn Tree::wheel_plain_under(self : Tree, took : NodeId) -> Bool {
     let ws = aux.wheel_nodes
     for k in 0..<ws.length() {
       let w = ws[k]
-      if w != took && self.alive_id(w) && (self.nodes[w.at].interact.input.extra.on_wheel is Some(_) || self.wheel_sweep_has(w)) && self.holds_at(took.at, w.at) {
+      if w != took && self.alive_id(w) && (self.nodes[w.at].interact.input.extra.on_wheel is Some(_) || self.wheel_sweep_has(w) || self.pinch_has(w)) && self.holds_at(took.at, w.at) {
         plain = false
         break
       }
@@ -11652,6 +11669,7 @@ fn Tree::wheel_plain_under(self : Tree, took : NodeId) -> Bool {
     if m.hosted() ||
     m.interact.input.extra.on_wheel is Some(_) ||
     self.wheel_sweep_has(NodeId::{ at, gen: m.gen() }) ||
+    self.pinch_has(NodeId::{ at, gen: m.gen() }) ||
     m.interact.input.bit(input_wheel_passes) ||
     m.interact.input.bit(input_top_row) {
       plain = false
@@ -13928,6 +13946,11 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
     self.wheel_sweep_let_go(sw, at, gen)
     guard n.is_live() && n.gen() == gen else { return }
   }
+  // (a staged pinch registration or active session on this node cleaned up as it goes: pinch.pion)
+  if self.pinch is Some(p) {
+    self.pinch_let_go(p, at, gen)
+    guard n.is_live() && n.gen() == gen else { return }
+  }
   // (on a flight's way, or one of an id: that flight over, its id counted no more, shared.pion)
   if (n.interact.motion.motion_flags & motion_owned) != 0 {
     self.share_let_go(at)
@@ -13949,6 +13972,13 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
   // closing menu's `gone` may synchronously tear down this node's parent and recycle that slot into an unrelated live
   // subtree, so `inputs_count`, `marked_up` and `order_taken_out` must run against the real parent first, and `n.live`
   // must already be false so no callback can re-enter `let_go` on this node)
+  // Final silent cleanup in case a teardown callback re-registered on_wheel_sweep or on_pinch on this dying node.
+  if self.wheel_sweep is Some(sw) {
+    self.wheel_sweep_drop_reg_silent(sw, at, gen)
+  }
+  if self.pinch is Some(p) {
+    self.pinch_drop_reg_silent(p, at, gen)
+  }
   // its marks counted no more as it dies (zz_invar_hit_hot.pion)
   if (n.draw_flags & (node_inert | node_out | node_hosted)) != 0L || (n.interact.input.bits & (input_wheel_passes | input_top_row)) != 0L || n.interact.input.extra_owned() || (n.interact.motion.motion_flags & motion_owned) != 0 { self.hot_marks_dead(at, n) }
   n.set_live(false)
@@ -14087,6 +14117,13 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
   guard self.live_node_at(at, gen) is Some(_) else { return }
   self.share_let_go(at)
   guard self.live_node_at(at, gen) is Some(n) else { return }
+  // Final silent cleanup in case a teardown callback re-registered on_wheel_sweep or on_pinch on this dying node.
+  if self.wheel_sweep is Some(sw) {
+    self.wheel_sweep_drop_reg_silent(sw, at, gen)
+  }
+  if self.pinch is Some(p) {
+    self.pinch_drop_reg_silent(p, at, gen)
+  }
   // its marks counted no more as it dies (zz_invar_hit_hot.pion)
   self.hot_marks_dead(at, n)
   n.set_live(false)
@@ -14608,6 +14645,7 @@ fn View::park(self : View, v : View, rest? : Bool) -> () -> Unit {
   self.tree.back_lost_in(v.at)
   self.tree.forward_lost_in(v.at)
   self.tree.wheel_sweep_lost_in(v.at)
+  self.tree.pinch_lost_in(v.at)
   // (re-verify parent link after signals above: a reaction may have already detached or let go of `v` or `self`)
   guard self.live() is Some(n) && v.live() is Some(m) && m.parent() == self.at else {
     answering(fn() { wake() })
@@ -16427,6 +16465,7 @@ fn View::leave(self : View, v : View, ms : Double) -> Unit {
   self.tree.back_lost_in(v.at)
   self.tree.forward_lost_in(v.at)
   self.tree.wheel_sweep_lost_in(v.at)
+  self.tree.pinch_lost_in(v.at)
   self.tree.modals_told(within=v.at)
   self.tree.due_leaving(v.id())
   // (one of an id in it: what may fly from it as the change is committed whole, shared.pion)

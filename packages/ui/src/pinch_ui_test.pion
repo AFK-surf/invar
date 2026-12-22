@@ -1,0 +1,755 @@
+// End-to-end ui::Tester regression tests for View::on_pinch (zero check_looks(false)).
+
+import "signals"
+import "view"
+
+fn pui_check(ok : Bool, what : String) -> Unit {
+  if !ok {
+    abort("pinch_ui_test: " + what)
+  }
+}
+
+fn pui_near(a : Double, b : Double, eps~ : Double = 1.0e-4) -> Bool {
+  (a - b).abs() <= eps
+}
+
+///|
+test "ui::Tester pinch: bubbling, capture outside bounds, pinch_cancel, and window blur Cancelled" {
+  let log : Array[String] = []
+  let t = Tester::tree(fn(r) {
+    r.fill() |> ignore
+    r.box(fn(card) {
+      card
+      .width(160.0)
+      .height(120.0)
+      .on_pinch(fn(ev) {
+        log.push("\{ev.phase.to_string()}:cap=\{ev.captured}:s=\{ev.scale}:dx=\{ev.dx}:dy=\{ev.dy}")
+        true
+      }) |> ignore
+    }) |> ignore
+  }, w=400.0, h=300.0)
+
+  // Full normal lifecycle with pointer leaving target box
+  t.pinch_begin(80.0, 60.0)
+  t.pinch_to(350.0, 260.0, 0.5)
+  t.pinch_end(350.0, 260.0)
+  pui_check(log.length() == 3, "expected 3 events, got \{log.length()}: \{log.join(" | ")}")
+  pui_check(log[0] == "Began:cap=false:s=1:dx=0:dy=0", "Began: \{log[0]}")
+  pui_check(log[1] == "Changed:cap=true:s=1.5:dx=270:dy=200", "Changed: \{log[1]}")
+  pui_check(log[2] == "Ended:cap=true:s=1.5:dx=0:dy=0", "Ended: \{log[2]}")
+
+  // Tester::pinch_cancel cancels once
+  log.clear()
+  t.pinch_begin(80.0, 60.0)
+  t.pinch_to(90.0, 70.0, 0.25)
+  t.pinch_cancel()
+  pui_check(log.length() == 3 && log[2] == "Cancelled:cap=true:s=1.25:dx=0:dy=0", "pinch_cancel: \{log.join(" | ")}")
+
+  // Window blur (app_state_taken(1) -> not front) cancels active pinch once
+  log.clear()
+  t.pinch_begin(80.0, 60.0)
+  t.pinch_to(90.0, 70.0, 0.2)
+  t.app_state(true, false)
+  t.app_state(true, false)
+  pui_check(log.length() == 3 && log[2] == "Cancelled:cap=true:s=1.2:dx=0:dy=0", "window blur Cancelled once: \{log.join(" | ")}")
+  t.dispose()
+}
+
+///|
+test "ui::Tester pinch: concurrent wheel_fingers pan folds into pinch and does not scroll underlying Scroll" {
+  let sc = view::Scroll::new()
+  let pan_dx = signals::ref_new(0.0)
+  let pan_dy = signals::ref_new(0.0)
+  let changed_n = signals::ref_new(0)
+  let tree_ref : signals::Ref[Option[view::Tree]] = signals::ref_new(Option::None)
+
+  let t = Tester::tree(fn(r) {
+    tree_ref.v = Some(r.tree)
+    r.fill() |> ignore
+    scroll_box(r, fn(inner) {
+      inner.width(320.0).height(800.0).on_pinch(fn(ev) {
+        if ev.phase == view::PinchIs::Changed {
+          changed_n.v = changed_n.v + 1
+          pan_dx.v = pan_dx.v + ev.dx
+          pan_dy.v = pan_dy.v + ev.dy
+        }
+        true
+      }) |> ignore
+    }, scroll=sc) |> ignore
+  }, w=320.0, h=240.0)
+
+  guard tree_ref.v is Some(tree) else { abort("pinch_ui_test: missing tree") }
+  // Baseline scroll offset is 0
+  pui_check(pui_near(sc.at(tree), 0.0), "initial scroll is 0")
+
+  // Begin pinch, then inject trackpad wheel_fingers (phase = 1)
+  t.pinch_begin(120.0, 120.0)
+  t.wheel_phase(120.0, 120.0, 40.0, 1, dx=12.0)
+  pui_check(pui_near(sc.at(tree), 0.0), "scroll offset stayed strictly 0 during active pinch: \{sc.at(tree)}")
+  pui_check(changed_n.v == 1, "folded into 1 pinch Changed: \{changed_n.v}")
+  pui_check(pui_near(pan_dx.v, -12.0) && pui_near(pan_dy.v, -40.0), "folded dx=-12 dy=-40: (\{pan_dx.v}, \{pan_dy.v})")
+  t.pinch_end(108.0, 80.0)
+  t.dispose()
+}
+
+///|
+test "ui::Tester pinch: 100% fallback to legacy wheel_pinch when unclaimed and zero stray pulse on pinch_end" {
+  let wheel_events : Array[(Double, Int)] = []
+  let decliner_called = signals::ref_new(0)
+
+  let t = Tester::tree(fn(r) {
+    r
+    .fill()
+    .on_wheel_moves(fn(w) {
+      wheel_events.push((w.dy, w.mods))
+      true
+    })
+    .on_pinch(fn(_) {
+      decliner_called.v = decliner_called.v + 1
+      false
+    }) |> ignore
+  }, w=320.0, h=240.0)
+
+  // Unclaimed Began (mag=0.0) emits no wheel pulse; Changed (mag=0.2) falls back to wheel_pinch (dy = -20.0); Ended emits 0 pulses
+  t.pinch_begin(100.0, 100.0)
+  pui_check(decliner_called.v == 1, "decliner asked on Began")
+  pui_check(wheel_events.length() == 0, "zero-mag Began emits no wheel pulse")
+
+  t.pinch_to(100.0, 100.0, 0.2)
+  pui_check(wheel_events.length() == 1, "Changed fell back to 1 wheel event: \{wheel_events.length()}")
+  pui_check(pui_near(wheel_events[0].0, -20.0), "fallback dy = -mag*100 = -20.0: \{wheel_events[0].0}")
+  pui_check((wheel_events[0].1 & view::wheel_pinch) != 0, "fallback carries wheel_pinch bit")
+
+  t.pinch_end(100.0, 100.0)
+  pui_check(wheel_events.length() == 1, "pinch_end emits zero stray wheel pulses: \{wheel_events.length()}")
+
+  // Also verify host_pinch respects window_zoom_drawn (scales wx/wy, keeps magnification unscaled)
+  let got_wx = signals::ref_new(0.0)
+  let got_scale = signals::ref_new(0.0)
+  let t2 = Tester::tree(fn(r) {
+    r.fill().on_pinch(fn(ev) {
+      got_wx.v = ev.wx
+      got_scale.v = ev.scale
+      true
+    }) |> ignore
+  }, w=400.0, h=300.0)
+  window_zoom_drawn.v = 2.0
+  pui_check(host_pinch(1, 200.0, 100.0, 0.5, 0), "host_pinch claimed under 2x window_zoom")
+  pui_check(pui_near(got_wx.v, 100.0), "wx divided by window_zoom=2: \{got_wx.v}")
+  pui_check(pui_near(got_scale.v, 1.5), "magnification unscaled under window_zoom: \{got_scale.v}")
+  host_pinch(3, 200.0, 100.0, 0.0, 0) |> ignore
+  window_zoom_drawn.v = 1.0
+  t2.dispose()
+  t.dispose()
+}
+
+///|
+test "ui::Tester pinch: trackpad pan + stationary magnify has zero reverse kickback and zero Ended snap-back" {
+  let events : Array[view::Pinch] = []
+  let t = Tester::tree(fn(r) {
+    r.fill().on_pinch(fn(ev) {
+      events.push(ev)
+      true
+    }) |> ignore
+  }, w=400.0, h=300.0)
+
+  t.pinch_begin(120.0, 120.0)
+  // wheel_phase passes scroll dx/dy; negative scroll dx/dy yields positive screen pan (+12, +40)
+  t.wheel_phase(120.0, 120.0, -40.0, 1, dx=-12.0)
+  t.pinch_to(120.0, 120.0, 0.2)
+  t.pinch_end(120.0, 120.0)
+
+  pui_check(events.length() == 4, "expected 4 events, got \{events.length()}")
+  pui_check(pui_near(events[2].dx, 0.0) && pui_near(events[2].dy, 0.0), "pinch_to zero kickback: (\{events[2].dx}, \{events[2].dy})")
+  pui_check(pui_near(events[2].wx, 132.0) && pui_near(events[2].wy, 160.0), "pinch_to wx/wy: (\{events[2].wx}, \{events[2].wy})")
+  pui_check(pui_near(events[3].wx, 132.0) && pui_near(events[3].wy, 160.0), "pinch_end wx/wy: (\{events[3].wx}, \{events[3].wy})")
+  t.dispose()
+}
+
+///|
+test "ui::Tester pinch: mid-pinch cancel swallows trailing pinch_to and wheel_fingers without wheel_pinch fallback" {
+  let wheel_leaks = signals::ref_new(0)
+  let pinch_phases : Array[String] = []
+  let show_target = signals::signal(true)
+
+  let t = Tester::tree(fn(r) {
+    r
+    .fill()
+    .on_wheel_moves(fn(_) {
+      wheel_leaks.v = wheel_leaks.v + 1
+      true
+    }) |> ignore
+    r.show(fn() { show_target.get() }, fn(host) {
+      host.box(fn(b) {
+        b.width(200.0).height(200.0).on_pinch(fn(ev) {
+          pinch_phases.push(ev.phase.to_string())
+          true
+        }) |> ignore
+      }) |> ignore
+    })
+  }, w=320.0, h=240.0)
+
+  t.pinch_begin(100.0, 100.0)
+  // Unmount sole on_pinch node mid-pinch via show(false)
+  show_target.set(false)
+  t.frame()
+  pui_check(pinch_phases.join(",") == "Began,Cancelled", "Cancelled on show(false): \{pinch_phases.join(",")}")
+
+  // Trailing pinch_to and wheel_fingers must be swallowed (0 fallback to on_wheel / wheel_pinch)
+  t.pinch_to(100.0, 100.0, 0.25)
+  t.wheel_phase(100.0, 100.0, 20.0, 1, dx=5.0)
+  pui_check(wheel_leaks.v == 0, "0 wheel/wheel_pinch leaks during spent: \{wheel_leaks.v}")
+
+  // pinch_end clears spent, then remounting allows fresh pinch_begin
+  t.pinch_end(100.0, 100.0)
+  show_target.set(true)
+  t.frame()
+  t.pinch_begin(100.0, 100.0)
+  t.pinch_end(100.0, 100.0)
+  pui_check(pinch_phases.join(",") == "Began,Cancelled,Began,Ended", "recovered after pinch_end: \{pinch_phases.join(",")}")
+  t.dispose()
+}
+
+///|
+test "ui::Tester pinch: old_root_hit blocks Began penetration and active pinch holds concurrent wheel_fingers" {
+  let pinch_events : Array[view::Pinch] = []
+  let t = Tester::tree(fn(r) {
+    r.fill().on_pinch(fn(ev) {
+      pinch_events.push(ev)
+      true
+    }) |> ignore
+  }, w=320.0, h=240.0)
+
+  // Install an old-layer root hit overlay covering (0,0)-(150,150)
+  let c = g()
+  c.hit_ids.push(9991)
+  c.hit_rects.push(0.0)
+  c.hit_rects.push(0.0)
+  c.hit_rects.push(150.0)
+  c.hit_rects.push(150.0)
+  c.hit_clips.push(0.0)
+  c.hit_clips.push(0.0)
+  c.hit_clips.push(320.0)
+  c.hit_clips.push(240.0)
+
+  // Began inside old_root_hit overlay must NOT penetrate to on_pinch
+  pui_check(!on_pinch(1, 50.0, 50.0, 0.0, 0), "Began blocked by old_root_hit")
+  pui_check(pinch_events.length() == 0, "0 pinch events under old_root_hit")
+
+  // Began outside old_root_hit succeeds, then concurrent wheel_fingers over old_root_hit still folds into active pinch
+  pui_check(on_pinch(1, 200.0, 200.0, 0.0, 0), "Began outside old_root_hit claimed")
+  pui_check(view_wheel(50.0, 50.0, -10.0, -20.0, view::wheel_fingers), "wheel_fingers over old_root_hit held by active pinch")
+  pui_check(pinch_events.length() == 2, "folded into active pinch: \{pinch_events.length()}")
+  pui_check(pui_near(pinch_events[1].dx, 10.0) && pui_near(pinch_events[1].dy, 20.0), "folded delta: (\{pinch_events[1].dx}, \{pinch_events[1].dy})")
+  on_pinch(3, 200.0, 200.0, 0.0, 0) |> ignore
+  t.dispose()
+}
+
+///|
+test "ui::Tester pinch: pinch_cancel, app_state background, and discrete wheel_notch do not permanently lock scrolling" {
+  let sc = view::Scroll::new()
+  let show_target = signals::signal(true)
+  let tree_ref : signals::Ref[Option[view::Tree]] = signals::ref_new(Option::None)
+
+  let t = Tester::tree(fn(r) {
+    tree_ref.v = Some(r.tree)
+    r.fill() |> ignore
+    scroll_box(r, fn(inner) {
+      inner.width(320.0).height(800.0) |> ignore
+      inner.show(fn() { show_target.get() }, fn(host) {
+        host.box(fn(b) {
+          b.width(320.0).height(800.0).on_pinch(fn(_) { true }) |> ignore
+        }) |> ignore
+      })
+    }, scroll=sc) |> ignore
+  }, w=320.0, h=240.0)
+
+  guard tree_ref.v is Some(tree) else { abort("pinch_ui_test: missing tree") }
+
+  // 1. pinch_begin -> pinch_cancel -> immediate wheel scrolls underlying Scroll
+  t.pinch_begin(100.0, 100.0)
+  t.pinch_cancel()
+  pui_check(!tree.pinch_live() && !tree.pinch_spent(), "pinch_cancel cleared active and spent")
+  t.wheel_phase(100.0, 100.0, 60.0, 1)
+  pui_check(sc.at(tree) > 0.0, "Scroll moved after pinch_cancel: \{sc.at(tree)}")
+
+  // 2. Mid-pinch unmount (spent=true): wheel_fingers swallowed, app_state blur clears spent, then wheel_fingers scrolls
+  let before_blur = sc.at(tree)
+  t.pinch_begin(100.0, 100.0)
+  show_target.set(false)
+  t.frame()
+  pui_check(tree.pinch_spent(), "spent set after mid-pinch unmount")
+  t.wheel_phase(100.0, 100.0, 40.0, 1)
+  pui_check(pui_near(sc.at(tree), before_blur), "wheel_fingers swallowed while spent")
+  t.app_state(true, false)
+  pui_check(!tree.pinch_spent(), "view_sweeps_lost on app_state background cleared spent")
+  t.wheel_phase(100.0, 100.0, 40.0, 1)
+  pui_check(sc.at(tree) > before_blur, "Scroll moved after app_state cleared spent: \{sc.at(tree)} vs \{before_blur}")
+
+  // 3. Mid-pinch unmount (spent=true): discrete wheel_notch (phase=4) scrolls and unfreezes spent
+  show_target.set(true)
+  t.frame()
+  let before_notch = sc.at(tree)
+  t.pinch_begin(100.0, 100.0)
+  show_target.set(false)
+  t.frame()
+  pui_check(tree.pinch_spent(), "spent set before wheel_notch")
+  t.wheel_phase(100.0, 100.0, 40.0, 4)
+  pui_check(!tree.pinch_spent(), "discrete wheel_notch cleared spent")
+  t.advance(200.0)
+  t.frame()
+  pui_check(sc.at(tree) > before_notch, "Scroll moved on discrete wheel_notch: \{sc.at(tree)} vs \{before_notch}")
+
+  // 4. Mid-pinch unmount (spent=true, live=false) -> Tester::pinch_cancel() clears spent so wheel_fingers recovers
+  show_target.set(true)
+  t.frame()
+  let before_cancel_spent = sc.at(tree)
+  t.pinch_begin(100.0, 100.0)
+  show_target.set(false)
+  t.frame()
+  pui_check(tree.pinch_spent() && !tree.pinch_live(), "spent=true and live=false after unmount")
+  t.pinch_cancel()
+  pui_check(!tree.pinch_spent() && !tree.has_pinch(), "Tester::pinch_cancel cleared spent")
+  t.wheel_phase(100.0, 100.0, 40.0, 1)
+  pui_check(sc.at(tree) > before_cancel_spent, "wheel_fingers recovered after pinch_cancel on spent")
+  t.dispose()
+}
+
+///|
+test "Tester::pinch fallback wheel uses Ctrl|pinch mask matching native host" {
+  let fallback_mods : Array[Int] = []
+  let t = Tester::tree(fn(r) {
+    r.fill() |> ignore
+    r.box(fn(b) {
+      b
+      .width(200.0)
+      .height(200.0)
+      .on_wheel_moves(fn(m) {
+        fallback_mods.push(m.mods)
+        true
+      })
+      .on_pinch(fn(_) { false }) |> ignore
+    }) |> ignore
+  }, w=320.0, h=240.0)
+  t.pinch_begin(80.0, 80.0, magnification=0.2, mods=8)
+  t.pinch_to(80.0, 80.0, 0.1, mods=8)
+  t.pinch_end(80.0, 80.0, mods=8)
+  pui_check(fallback_mods.length() == 2, "expected 2 fallback wheel events: \{fallback_mods.length()}")
+  let want = wheel_mod_ctrl | wheel_mod_pinch
+  pui_check(
+    (fallback_mods[0] & 31) == want && (fallback_mods[1] & 31) == want,
+    "fallback wheel mods matched Ctrl|pinch (\{want}): got \{fallback_mods[0]}, \{fallback_mods[1]}",
+  )
+  t.dispose()
+}
+
+///|
+test "ui::Tester pinch: Began hitting old_root_hit closes prior active tree session cleanly" {
+  let phases : Array[view::PinchIs] = []
+  let wheel_hits = signals::ref_new(0)
+  let tree_ref : signals::Ref[Option[view::Tree]] = signals::ref_new(Option::None)
+  let t = Tester::tree(fn(r) {
+    tree_ref.v = Some(r.tree)
+    r.fill() |> ignore
+    r.box(fn(b) {
+      b
+      .width(320.0)
+      .height(240.0)
+      .on_wheel_moves(fn(_) {
+        wheel_hits.v = wheel_hits.v + 1
+        true
+      })
+      .on_pinch(fn(ev) {
+        phases.push(ev.phase)
+        true
+      }) |> ignore
+    }) |> ignore
+  }, w=320.0, h=240.0)
+
+  guard tree_ref.v is Some(tree) else { abort("pinch_ui_test: missing tree") }
+
+  // 1. Claim pinch in tree at (200, 200)
+  t.pinch_begin(200.0, 200.0)
+  pui_check(tree.pinch_live(), "tree session active at (200,200)")
+
+  // 2. Register an old_root_hit overlay at (0..100, 0..100) and start a new Began there without sending Ended
+  let c = g()
+  c.hit_ids.push(9992)
+  c.hit_rects.push(0.0)
+  c.hit_rects.push(0.0)
+  c.hit_rects.push(100.0)
+  c.hit_rects.push(100.0)
+  c.hit_clips.push(0.0)
+  c.hit_clips.push(0.0)
+  c.hit_clips.push(320.0)
+  c.hit_clips.push(240.0)
+  pui_check(!on_pinch(1, 50.0, 50.0, 0.2, 0), "old_root_hit Began returns false")
+  pui_check(
+    phases.length() == 2 && phases[0] == view::PinchIs::Began && phases[1] == view::PinchIs::Cancelled,
+    "old_root_hit Began cancelled prior tree session: \{phases.length()}",
+  )
+  pui_check(!tree.pinch_live() && !tree.pinch_spent(), "tree neither live nor spent after old_root_hit cancel")
+  // Subsequent wheel_fingers in tree must not be swallowed
+  let before_w = wheel_hits.v
+  t.wheel_phase(200.0, 200.0, 20.0, 1)
+  pui_check(wheel_hits.v > before_w, "wheel_fingers delivered to tree after old_root_hit cancel")
+  t.dispose()
+}
+
+///|
+test "ui::Tester pinch: Tester::pinch_cancel during probing Began aborts capture and restores wheel" {
+  let sc = view::Scroll::new()
+  let phases : Array[view::PinchIs] = []
+  let tree_ref : signals::Ref[Option[view::Tree]] = signals::ref_new(Option::None)
+  let tester_ref : signals::Ref[Option[Tester]] = signals::ref_new(Option::None)
+  let t = Tester::tree(fn(r) {
+    tree_ref.v = Some(r.tree)
+    r.fill() |> ignore
+    scroll_box(r, fn(inner) {
+      inner
+      .width(320.0)
+      .height(800.0)
+      .on_pinch(fn(ev) {
+        phases.push(ev.phase)
+        if ev.phase == view::PinchIs::Began {
+          match tester_ref.v {
+            Some(ts) => ts.pinch_cancel()
+            Option::None => ()
+          }
+        }
+        true
+      }) |> ignore
+    }, scroll=sc) |> ignore
+  }, w=320.0, h=240.0)
+  tester_ref.v = Some(t)
+  guard tree_ref.v is Some(tree) else { abort("pinch_ui_test: missing tree") }
+  t.pinch_begin(100.0, 100.0)
+  pui_check(
+    phases.length() == 2 && phases[0] == view::PinchIs::Began && phases[1] == view::PinchIs::Cancelled,
+    "pinch_cancel during probing delivered Began + Cancelled once: \{phases.length()}",
+  )
+  pui_check(!tree.pinch_busy(), "tree not busy after probing pinch_cancel")
+  t.wheel_phase(100.0, 100.0, 60.0, 1)
+  pui_check(sc.at(tree) > 0.0, "Scroll moved after probing pinch_cancel: \{sc.at(tree)}")
+  t.dispose()
+}
+
+///|
+test "ui::Tester pinch: mid-stream Changed respects old_root_hit & cancels back swipe, active Changed crosses into old_root, and dispose in Began has zero fallback" {
+  // 4 & 6. Idle tree receives Changed (phase 2) over old_root_hit -> blocked & declined (no penetration);
+  //        then after End, claim outside old_root_hit -> subsequent Changed moving into old_root_hit still goes to captured target
+  let pinch_phases : Array[view::PinchIs] = []
+  let t = Tester::tree(fn(r) {
+    r.fill().on_pinch(fn(ev) {
+      pinch_phases.push(ev.phase)
+      true
+    }) |> ignore
+  }, w=320.0, h=240.0)
+
+  let c = g()
+  c.hit_ids.push(9993)
+  c.hit_rects.push(0.0)
+  c.hit_rects.push(0.0)
+  c.hit_rects.push(100.0)
+  c.hit_rects.push(100.0)
+  c.hit_clips.push(0.0)
+  c.hit_clips.push(0.0)
+  c.hit_clips.push(320.0)
+  c.hit_clips.push(240.0)
+
+  pui_check(!on_pinch(2, 50.0, 50.0, 0.2, 0), "idle Changed over old_root_hit returns false")
+  pui_check(pinch_phases.length() == 0, "idle Changed over old_root_hit did not penetrate")
+  pui_check(!on_pinch(2, 200.0, 200.0, 0.2, 0), "trailing Changed after declined stays declined")
+  pui_check(pinch_phases.length() == 0, "trailing Changed did not penetrate")
+  on_pinch(3, 200.0, 200.0, 0.0, 0) |> ignore
+
+  // Active capture outside old_root_hit -> Changed moving inside old_root_hit (50,50) still routes to captured target
+  pui_check(on_pinch(1, 200.0, 200.0, 0.1, 0), "Began outside old_root_hit claimed")
+  pui_check(on_pinch(2, 50.0, 50.0, 0.2, 0), "captured Changed inside old_root_hit still delivered")
+  pui_check(
+    pinch_phases.length() == 2 && pinch_phases[0] == view::PinchIs::Began && pinch_phases[1] == view::PinchIs::Changed,
+    "captured Changed crossed into old_root_hit: \{pinch_phases.length()}",
+  )
+  on_pinch(3, 50.0, 50.0, 0.0, 0) |> ignore
+  t.dispose()
+
+  // 5. Idle tree receives Changed (phase 2) in clear area while back swipe is active -> claims and cancels back swipe
+  let claimed2 = signals::ref_new(0)
+  let t2 = Tester::tree(fn(r) {
+    r.fill().on_pinch(fn(ev) {
+      if ev.phase == view::PinchIs::Began {
+        claimed2.v = claimed2.v + 1
+      }
+      true
+    }) |> ignore
+  }, w=320.0, h=240.0)
+  wheel_back.v.sweep = WheelSweep::Back
+  pui_check(on_pinch(2, 160.0, 120.0, 0.2, 0), "mid-stream Changed in clear area claimed")
+  pui_check(claimed2.v == 1, "mid-stream Changed promoted to Began once")
+  pui_check(wheel_back.v.sweep == WheelSweep::Still, "back swipe cancelled on mid-stream Changed claim")
+  on_pinch(3, 160.0, 120.0, 0.0, 0) |> ignore
+  t2.dispose()
+
+  // 7. Direct on_pinch(1, ...) & Tester::pinch_begin where Began calls tree.dispose() (both true and false):
+  //    assert on_pinch returns true directly AND Tester::pinch_begin emits zero fallback wheel (wheel_went == 0)
+  for ret in [true, false] {
+    let tree_ref : signals::Ref[Option[view::Tree]] = signals::ref_new(Option::None)
+    let t3 = Tester::tree(fn(r) {
+      tree_ref.v = Some(r.tree)
+      r.fill().on_pinch(fn(ev) {
+        if ev.phase == view::PinchIs::Began {
+          match tree_ref.v {
+            Some(tr) => tr.dispose()
+            Option::None => ()
+          }
+        }
+        ret
+      }) |> ignore
+    }, w=320.0, h=240.0)
+    wheel_went.v = 0
+    pui_check(on_pinch(1, 100.0, 100.0, 0.2, 0), "on_pinch returns true after dispose (ret=\{ret})")
+    pui_check(wheel_went.v == 0, "wheel_went stayed 0 on direct on_pinch (ret=\{ret})")
+    t3.dispose()
+
+    let tree_ref2 : signals::Ref[Option[view::Tree]] = signals::ref_new(Option::None)
+    let t4 = Tester::tree(fn(r) {
+      tree_ref2.v = Some(r.tree)
+      r.fill().on_pinch(fn(ev) {
+        if ev.phase == view::PinchIs::Began {
+          match tree_ref2.v {
+            Some(tr) => tr.dispose()
+            Option::None => ()
+          }
+        }
+        ret
+      }) |> ignore
+    }, w=320.0, h=240.0)
+    wheel_went.v = 0
+    t4.pinch_begin(100.0, 100.0, magnification=0.2)
+    pui_check(wheel_went.v == 0, "0 fallback wheel via Tester::pinch_begin after dispose (ret=\{ret}): \{wheel_went.v}")
+    t4.dispose()
+  }
+}
+
+///|
+test "ui::Tester pinch: UI on_pinch PinchScope guards view_event_said at_moment Ended, and spent clears for next UI pinch_begin" {
+  // 1. UI entry with at_moment firing Ended inside view_event_said when entering at +20ms (both phase=1 and idle phase=2)
+  for entry_phase in [1, 2] {
+    let sc = view::Scroll::new()
+    let pinch_hits = signals::ref_new(0)
+    let moment_fired = signals::ref_new(0)
+    let tree_ref : signals::Ref[Option[view::Tree]] = signals::ref_new(Option::None)
+    let t = Tester::tree(fn(r) {
+      tree_ref.v = Some(r.tree)
+      r.fill() |> ignore
+      scroll_box(r, fn(inner) {
+        inner
+        .width(320.0)
+        .height(800.0)
+        .on_pinch(fn(_) {
+          pinch_hits.v = pinch_hits.v + 1
+          true
+        }) |> ignore
+      }, scroll=sc) |> ignore
+    }, w=320.0, h=240.0)
+    guard tree_ref.v is Some(tree) else { abort("pinch_ui_test: missing tree") }
+    let t0 = t.fake.time
+    tree.root().at_moment(t0 + 10.0, fn() {
+      moment_fired.v = moment_fired.v + 1
+      on_pinch(3, 100.0, 100.0, 0.0, 0) |> ignore
+    }) |> ignore
+    t.fake.time = t0 + 20.0
+    wheel_went.v = 0
+    pui_check(
+      on_pinch(entry_phase, 100.0, 100.0, 0.2, 0),
+      "UI on_pinch(\{entry_phase}) absorbed after view_event_said at_moment Ended",
+    )
+    pui_check(moment_fired.v == 1, "at_moment actually fired inside view_event_said (phase=\{entry_phase}): \{moment_fired.v}")
+    pui_check(pinch_hits.v == 0, "handler never invoked (phase=\{entry_phase}): \{pinch_hits.v}")
+    pui_check(wheel_went.v == 0, "0 fallback wheel (phase=\{entry_phase})")
+    pui_check(!tree.pinch_busy(), "tree not busy (phase=\{entry_phase})")
+    t.wheel_phase(100.0, 100.0, 60.0, 1)
+    pui_check(sc.at(tree) > 0.0, "Scroll recovered (phase=\{entry_phase}): \{sc.at(tree)}")
+    t.dispose()
+  }
+
+  // 2. P2-1 via UI Tester::pinch_begin: unmount A (spent=true, no Ended) then pinch_begin on B succeeds
+  let show_a = signals::signal(true)
+  let b_claimed = signals::ref_new(0)
+  let tree2_ref : signals::Ref[Option[view::Tree]] = signals::ref_new(Option::None)
+  let t2 = Tester::tree(fn(r) {
+    tree2_ref.v = Some(r.tree)
+    r.fill().as_row() |> ignore
+    r.show(fn() { show_a.get() }, fn(host) {
+      host.box(fn(a) {
+        a.width(160.0).height(240.0).on_pinch(fn(_) { true }) |> ignore
+      }) |> ignore
+    })
+    r.box(fn(b) {
+      b.width(160.0).height(240.0).on_pinch(fn(ev) {
+        if ev.phase == view::PinchIs::Began {
+          b_claimed.v = b_claimed.v + 1
+        }
+        true
+      }) |> ignore
+    }) |> ignore
+  }, w=320.0, h=240.0)
+  guard tree2_ref.v is Some(tree2) else { abort("pinch_ui_test: missing tree2") }
+  t2.pinch_begin(50.0, 50.0)
+  show_a.set(false)
+  t2.frame()
+  pui_check(tree2.pinch_spent(), "spent=true after A unmount in UI")
+  t2.pinch_begin(50.0, 50.0)
+  pui_check(b_claimed.v == 1 && tree2.pinch_live(), "B claimed via Tester::pinch_begin after prior spent: \{b_claimed.v}")
+  t2.pinch_end(50.0, 50.0)
+  t2.dispose()
+}
+
+///|
+test "ui::Tester pinch: session_id clears same-gesture spent across view_event_said, preserves B spent, and tree swap absorbs declined Changed" {
+  // 1. UI view_event_said at_moment unmounts A (spent=true) while same-gesture Ended/Cancelled enters ->
+  //    A Cancelled once, !pinch_busy, side-table released (!has_pinch), wheel_fingers scrolls
+  for end_phase in [3, 4] {
+    let sc = view::Scroll::new()
+    let a_cancels = signals::ref_new(0)
+    let show_a = signals::signal(true)
+    let moment_fired = signals::ref_new(0)
+    let tree_ref : signals::Ref[Option[view::Tree]] = signals::ref_new(Option::None)
+    let t = Tester::tree(fn(r) {
+      tree_ref.v = Some(r.tree)
+      r.fill() |> ignore
+      scroll_box(r, fn(inner) {
+        inner.width(320.0).height(800.0) |> ignore
+        inner.show(fn() { show_a.get() }, fn(host) {
+          host.box(fn(box) {
+            box.width(320.0).height(800.0).on_pinch(fn(ev) {
+              if ev.phase == view::PinchIs::Cancelled {
+                a_cancels.v = a_cancels.v + 1
+              }
+              true
+            }) |> ignore
+          }) |> ignore
+        })
+      }, scroll=sc) |> ignore
+    }, w=320.0, h=240.0)
+    guard tree_ref.v is Some(tree) else { abort("pinch_ui_test: missing tree") }
+    pui_check(on_pinch(1, 100.0, 100.0, 0.0, 0), "UI A claimed")
+    let t0 = t.fake.time
+    tree.root().at_moment(t0 + 10.0, fn() {
+      moment_fired.v = moment_fired.v + 1
+      show_a.set(false)
+    }) |> ignore
+    t.fake.time = t0 + 20.0
+    pui_check(on_pinch(end_phase, 100.0, 100.0, 0.0, 0), "UI same-gesture phase=\{end_phase} handled")
+    pui_check(moment_fired.v == 1, "UI at_moment fired once (phase=\{end_phase})")
+    pui_check(a_cancels.v == 1, "UI A Cancelled once (phase=\{end_phase}): \{a_cancels.v}")
+    pui_check(!tree.pinch_busy(), "UI !pinch_busy (phase=\{end_phase})")
+    pui_check(!tree.has_pinch(), "UI side-table released (phase=\{end_phase})")
+    t.wheel_phase(100.0, 100.0, 60.0, 1)
+    pui_check(sc.at(tree) > 0.0, "UI Scroll recovered after same-gesture spend clear (phase=\{end_phase}): \{sc.at(tree)}")
+    t.dispose()
+  }
+
+  // 2. UI view_event_said at_moment has B take over and unmount B (B spent); outer A Ended must NOT clear B spent
+  let show_b = signals::signal(true)
+  let moment2 = signals::ref_new(0)
+  let tree2_ref : signals::Ref[Option[view::Tree]] = signals::ref_new(Option::None)
+  let t2 = Tester::tree(fn(r) {
+    tree2_ref.v = Some(r.tree)
+    r.fill().as_row() |> ignore
+    r.box(fn(a) {
+      a.width(160.0).height(240.0).on_pinch(fn(_) { true }) |> ignore
+    }) |> ignore
+    r.show(fn() { show_b.get() }, fn(host) {
+      host.box(fn(box) {
+        box.width(160.0).height(240.0).on_pinch(fn(_) { true }) |> ignore
+      }) |> ignore
+    })
+  }, w=320.0, h=240.0)
+  guard tree2_ref.v is Some(tree2) else { abort("pinch_ui_test: missing tree2") }
+  pui_check(on_pinch(1, 50.0, 100.0, 0.0, 0), "UI A claimed before B takeover")
+  let t2_0 = t2.fake.time
+  tree2.root().at_moment(t2_0 + 10.0, fn() {
+    moment2.v = moment2.v + 1
+    on_pinch(1, 220.0, 100.0, 0.0, 0) |> ignore
+    show_b.set(false)
+  }) |> ignore
+  t2.fake.time = t2_0 + 20.0
+  pui_check(on_pinch(3, 50.0, 100.0, 0.0, 0), "UI stale A Ended absorbed")
+  pui_check(moment2.v == 1, "UI at_moment fired once for B takeover+unmount")
+  pui_check(tree2.pinch_spent(), "UI B spent preserved after stale A Ended")
+  t2.dispose()
+
+  // 3. R7 P2-1: Original tree declines Began; during Changed view_event_said at_moment swaps view_app.v to a new tree
+  //    -> on_pinch(2, ...) MUST return true (absorbed) and new tree receives 0 fallback wheel events
+  let new_wheels = signals::ref_new(0)
+  let moment3 = signals::ref_new(0)
+  let tree3_ref : signals::Ref[Option[view::Tree]] = signals::ref_new(Option::None)
+  let new_tree = view::Tree::new(fn(r) {
+    r.width(Some(320.0)).height(Some(240.0)).on_wheel(fn(_) {
+      new_wheels.v = new_wheels.v + 1
+      true
+    }) |> ignore
+  })
+  new_tree.frame(320.0, 240.0, now=0.0)
+  let t3 = Tester::tree(fn(r) {
+    tree3_ref.v = Some(r.tree)
+    r.fill().on_pinch(fn(_) { false }) |> ignore
+  }, w=320.0, h=240.0)
+  guard tree3_ref.v is Some(tree3) else { abort("pinch_ui_test: missing tree3") }
+  pui_check(!on_pinch(1, 100.0, 100.0, 0.0, 0), "original tree declined Began")
+  let t3_0 = t3.fake.time
+  tree3.root().at_moment(t3_0 + 10.0, fn() {
+    moment3.v = moment3.v + 1
+    view_app.v = Some(new_tree)
+  }) |> ignore
+  t3.fake.time = t3_0 + 20.0
+  wheel_went.v = 0
+  pui_check(on_pinch(2, 100.0, 100.0, 0.25, 0), "declined Changed absorbed on tree swap")
+  pui_check(moment3.v == 1, "tree swap at_moment fired once")
+  pui_check(new_wheels.v == 0 && wheel_went.v == 0, "new tree received 0 fallback wheel events: \{new_wheels.v}")
+  view_app.v = Some(tree3)
+  new_tree.dispose()
+  t3.dispose()
+
+  // 4. R8 P2: Declined Began -> non-zero Changed where after_frame_app swaps or disposes tree before view_event_said
+  //    returns -> on_pinch MUST return true (zero fallback to new tree), while unchanged tree still returns false
+  let new_wheels4 = signals::ref_new(0)
+  let new_tree4 = view::Tree::new(fn(r) {
+    r.width(Some(320.0)).height(Some(240.0)).on_wheel(fn(_) {
+      new_wheels4.v = new_wheels4.v + 1
+      true
+    }) |> ignore
+  })
+  new_tree4.frame(320.0, 240.0, now=0.0)
+  let tree4_ref : signals::Ref[Option[view::Tree]] = signals::ref_new(Option::None)
+  let t4 = Tester::tree(fn(r) {
+    tree4_ref.v = Some(r.tree)
+    r.fill().on_pinch(fn(_) { false }) |> ignore
+  }, w=320.0, h=240.0)
+  guard tree4_ref.v is Some(tree4) else { abort("pinch_ui_test: missing tree4") }
+  pui_check(!on_pinch(1, 100.0, 100.0, 0.0, 0), "R8 P2: original tree declined Began")
+  // 4a. Unchanged tree still returns false for normal legacy wheel fallback
+  pui_check(!on_pinch(2, 100.0, 100.0, 0.25, 0), "R8 P2: declined Changed with unchanged tree still falls back (false)")
+  // 4b. Deferred tree swap via app_afters during view_event_said -> returns true, 0 fallback wheel on new_tree4
+  let after_swap_ran = signals::ref_new(0)
+  app_afters.push((ui_ctx_epoch.v, fn() {
+    after_swap_ran.v = after_swap_ran.v + 1
+    view_app.v = Some(new_tree4)
+  }))
+  wheel_went.v = 0
+  pui_check(on_pinch(2, 100.0, 100.0, 0.25, 0), "R8 P2: declined Changed absorbed after app_afters tree swap")
+  pui_check(after_swap_ran.v == 1, "R8 P2: app_afters swap ran inside view_event_said")
+  pui_check(new_wheels4.v == 0 && wheel_went.v == 0, "R8 P2: 0 fallback wheel on replacement tree")
+  view_app.v = Some(tree4)
+  new_tree4.dispose()
+  // 4c. Deferred tree dispose via app_afters during view_event_said -> returns true
+  let after_dispose_ran = signals::ref_new(0)
+  app_afters.push((ui_ctx_epoch.v, fn() {
+    after_dispose_ran.v = after_dispose_ran.v + 1
+    tree4.dispose()
+  }))
+  pui_check(on_pinch(2, 100.0, 100.0, 0.25, 0), "R8 P2: declined Changed absorbed after app_afters tree dispose")
+  pui_check(after_dispose_ran.v == 1 && tree4.alive() == 0, "R8 P2: app_afters dispose ran inside view_event_said")
+  t4.dispose()
+}

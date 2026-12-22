@@ -78,6 +78,23 @@ fn wheel_back_fresh() -> WheelBack {
 }
 
 ///|
+/// Cancel any deciding or active horizontal back-swipe detection (e.g. when `View::on_pinch` claims a gesture).
+fn wheel_back_cancel() -> Unit {
+  let s = wheel_back.v
+  (s.let_go)()
+  s.let_go = fn() { }
+  if s.sweep == WheelSweep::Back {
+    g().back_gesture(3, s.x0 + s.across, view_moment()) |> ignore
+  } else if s.sweep == .Forward {
+    g().forward_gesture(3, s.x0 + s.across, view_moment()) |> ignore
+  }
+  s.sweep = .Still
+  s.across = 0.0
+  s.win_n = 0
+  s.win_at = 0
+}
+
+///|
 // a window's own (window_kept.pion), a run's own (reset_globals)
 // moved to 00_init_order.pion: wheel_back
 

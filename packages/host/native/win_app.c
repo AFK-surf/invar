@@ -608,6 +608,7 @@ void mb_host_set_window_zoom(double zoom) {
   if (zoom > 0) ws->window_content_zoom = zoom;
 }
 void mb_host_set_window_key(mb_window_key_fn f) { window_key = f; }
+void mb_host_set_pinch(mb_pinch_fn f) { (void)f; }
 int32_t mb_host_window_key(int32_t code, int32_t mods) { return window_key ? window_key(win_active, code, mods) : 0; }
 static const char *script;
 static const wchar_t *shot_dir;

@@ -16,6 +16,7 @@ import "halt"
 pub struct Host {
   pub mut set_window_zoom : (Double) -> Unit
   pub mut set_window_key : ((Int, Int, Int) -> Int) -> Unit
+  pub mut set_pinch : ((Int, Int, Double, Double, Double, Int) -> Bool) -> Unit
   pub mut wheel_kept : (Bool) -> Unit
   pub mut menu_kept : (Bool) -> Unit
   pub mut window_setup : (Double, Double, Double, Double, Bool) -> Unit
@@ -455,6 +456,7 @@ pub fn Host::noop() -> Host {
   Host::{
     set_window_zoom: local_unit_double,
     set_window_key: fn(_) { () },
+    set_pinch: fn(_) { () },
     wheel_kept: local_unit_bool,
     menu_kept: local_unit_bool,
     window_setup: fn(_, _, _, _, _) { () },
@@ -1427,6 +1429,14 @@ pub fn set_window_zoom(zoom : Double) -> Unit {
 /// An app's window-wide key, offered before an embedded native page takes it; nonzero when the app took it.
 pub fn set_window_key(f : (Int, Int, Int) -> Int) -> Unit {
   (current.v.set_window_key)(f)
+}
+
+///|
+/// A staged pinch gesture at `(wx, wy)` in the window (`phase`: 1 Began, 2 Changed, 3 Ended, 4 Cancelled;
+/// `magnification`: per-step incremental delta `scale / prev - 1.0`; `mods`: modifier mask);
+/// returns true when the app claimed the pinch, false to fall back to the legacy wheel pinch path.
+pub fn set_pinch(f : (Int, Int, Double, Double, Double, Int) -> Bool) -> Unit {
+  (current.v.set_pinch)(f)
 }
 
 ///|

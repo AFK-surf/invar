@@ -153,6 +153,9 @@ fn start_host_window(title : String) -> Unit {
     })
     if taken.v { 1 } else { 0 }
   })
+  hostapi::set_pinch(fn(wid, phase, wx, wy, mag, mods) {
+    host_pinch_window(wid, phase, wx, wy, mag, mods)
+  })
   hostapi::set_app_state(fn(s) { on_app_state(s) })
   outside_told.v = hostapi::set_outside(fn(k, id, st) { on_outside(k, id, st) })
   back_sync_pending.v = true
@@ -3201,6 +3204,72 @@ fn on_wheel(x : Double, y : Double, dx : Double, dy : Double, phase : Int) -> Un
     }
   }, what="wheel", input=!continuing)
   h_wheel_kept(zoom_wheel_kept.v)
+}
+
+///|
+/// Staged pinch event routed into the window's tree (`phase`: 1 Began, 2 Changed, 3 Ended, 4 Cancelled).
+/// Returns true when claimed by a `View::on_pinch` handler; false falls back to the legacy wheel pinch path.
+fn on_pinch(phase : Int, wx : Double, wy : Double, mag : Double, mods : Int) -> Bool {
+  let p = match phase {
+    1 => view::PinchIs::Began
+    2 => view::PinchIs::Changed
+    3 => view::PinchIs::Ended
+    4 => view::PinchIs::Cancelled
+    _ => return false
+  }
+  let orig_tree = match view_app.v {
+    Some(tree) => {
+      if !tree.has_pinch() {
+        return false
+      }
+      tree
+    }
+    Option::None => return false
+  }
+  let sc = orig_tree.pinch_begin_scope(p)
+  if !sc.is_live() {
+    return false
+  }
+  let taken = signals::ref_new(false)
+  let ran = signals::ref_new(false)
+  let claimed = signals::ref_new(false)
+  view_event_said(fn() { }, fn() {
+    ran.v = true
+    match view_app.v {
+      Some(tree) if physical_equal(tree, orig_tree) => {
+        let at = view_moment()
+        taken.v = tree.pinch_at_scoped(
+          sc,
+          p,
+          wx,
+          wy,
+          mag,
+          mods,
+          at,
+          blocked=Some(fn() {
+            let c = g()
+            if !old_hits.is_empty() {
+              old_hits_place(c, Some(tree))
+            }
+            old_root_hit(c, wx, wy, pressed=false)
+          }),
+          on_claim=Some(fn() { claimed.v = true }),
+        )
+      }
+      _ => taken.v = true
+    }
+  }, what="pinch", input=sc.is_starting())
+  if !ran.v {
+    taken.v = true
+  }
+  orig_tree.pinch_end_scope(sc)
+  guard view_app.v is Some(cur_tree) && physical_equal(cur_tree, orig_tree) && orig_tree.alive() > 0 else {
+    return true
+  }
+  if claimed.v {
+    wheel_back_cancel()
+  }
+  taken.v
 }
 
 ///|

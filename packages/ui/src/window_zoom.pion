@@ -73,6 +73,45 @@ fn host_wheel(x : Double, y : Double, dx : Double, dy : Double, phase : Int) -> 
 }
 
 ///|
+///|
+fn host_pinch_window(wid : Int, phase : Int, wx : Double, wy : Double, mag : Double, mods : Int) -> Bool {
+  if wid < 0 {
+    return false
+  }
+  if wid == 0 && !windows_ever_beside.v && window_now.now == 0 {
+    return host_pinch(phase, wx, wy, mag, mods)
+  }
+  if wid == 0 {
+    let t_opt = if window_now.now == 0 { view_app.v } else { window_zero_tree.v }
+    match t_opt {
+      Some(tree) => if !tree.has_pinch() { return false }
+      Option::None => return false
+    }
+  } else {
+    if !windows_beside.contains(wid) {
+      return false
+    }
+    match window_trees.get(wid) {
+      Some(tree) => if !tree.has_pinch() { return false }
+      Option::None => return false
+    }
+  }
+  let taken = signals::ref_new(false)
+  in_host_window_id(wid, fn() { taken.v = host_pinch(phase, wx, wy, mag, mods) })
+  taken.v
+}
+
+///|
+fn host_pinch(phase : Int, wx : Double, wy : Double, mag : Double, mods : Int) -> Bool {
+  match view_app.v {
+    Some(tree) => if !tree.has_pinch() { return false }
+    Option::None => return false
+  }
+  let z = window_zoom_drawn.v
+  on_pinch(phase, wx / z, wy / z, mag, mods)
+}
+
+///|
 // Whether the wheel being handed in zoomed something of the app's (keep_zoom_wheel), told the host as it is handled.
 // moved to 00_init_order.pion: zoom_wheel_kept
 

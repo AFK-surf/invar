@@ -1,0 +1,1681 @@
+// Unit tests for first-class staged pinch gestures (`View::on_pinch`, `packages/view/src/pinch.pion`).
+
+import "signals"
+
+fn pinch_check(ok : Bool, what : String) -> Unit {
+  if !ok {
+    abort("pinch_test: " + what)
+  }
+}
+
+fn pinch_near(a : Double, b : Double, eps~ : Double = 1.0e-6) -> Bool {
+  (a - b).abs() <= eps
+}
+
+///|
+test "on_pinch: lazy side-table stays None without registrations and releases when last node goes" {
+  let tree = Tree::new(fn(r) {
+    r.width(Some(300.0)).height(Some(200.0)) |> ignore
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  pinch_check(!tree.pinch_table_allocated(), "initially None")
+  pinch_check(!tree.pinch_at(.Began, 50.0, 50.0, 0.0, 0, 10.0), "unregistered returns false")
+  pinch_check(!tree.pinch_table_allocated(), "still None after unclaimed pinch")
+
+  let child = tree.root().box(fn(b) {
+    b.width(Some(100.0)).height(Some(100.0)).on_pinch(fn(_) { true }) |> ignore
+  })
+  pinch_check(tree.pinch_table_allocated(), "allocated on registration")
+  child.let_go()
+  pinch_check(!tree.pinch_table_allocated(), "released back to None after last node let_go")
+  tree.dispose()
+}
+
+///|
+test "on_pinch: nested bubbling and capture lock with local coords" {
+  let inner_claims = signals::ref_new(false)
+  let log : Array[String] = []
+  let dx_sig = signals::signal(0.0)
+  let dy_sig = signals::signal(0.0)
+
+  let tree = Tree::new(fn(r) {
+    r.width(Some(400.0)).height(Some(300.0)) |> ignore
+    r.box(fn(outer) {
+      outer
+      .width(Some(300.0))
+      .height(Some(200.0))
+      .offset(fn() { (dx_sig.get(), dy_sig.get()) })
+      .on_pinch(fn(ev) {
+        log.push("outer:\{ev.phase.to_string()}:cap=\{ev.captured}:s=\{ev.scale}:x=\{ev.x}:y=\{ev.y}:dx=\{ev.dx}:dy=\{ev.dy}")
+        true
+      }) |> ignore
+      outer.box(fn(inner) {
+        inner
+        .width(Some(120.0))
+        .height(Some(100.0))
+        .on_pinch(fn(ev) {
+          log.push("inner:\{ev.phase.to_string()}:cap=\{ev.captured}")
+          inner_claims.v
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  tree.frame(400.0, 300.0, now=0.0)
+
+  // 1. Inner declines -> outer claims
+  pinch_check(tree.pinch_at(.Began, 50.0, 40.0, 0.0, 0, 10.0), "outer claimed")
+  pinch_check(log.length() == 2, "inner declined then outer claimed: \{log.length()}")
+  pinch_check(log[0] == "inner:Began:cap=false", "inner saw Began uncaptured: \{log[0]}")
+  pinch_check(log[1] == "outer:Began:cap=false:s=1:x=50:y=40:dx=0:dy=0", "outer Began: \{log[1]}")
+
+  // Move focal point OUTSIDE outer's rect and shift outer's offset: still routed to outer
+  dx_sig.set(20.0)
+  dy_sig.set(10.0)
+  tree.frame(400.0, 300.0, now=0.0)
+  pinch_check(tree.pinch_at(.Changed, 380.0, 290.0, 0.5, 0, 20.0), "changed routed while outside")
+  pinch_check(tree.pinch_at(.Ended, 380.0, 290.0, 0.0, 0, 30.0), "ended routed")
+  pinch_check(log.length() == 4, "4 events total: \{log.length()}")
+  pinch_check(log[2] == "outer:Changed:cap=true:s=1.5:x=360:y=280:dx=330:dy=250", "outer Changed: \{log[2]}")
+  pinch_check(log[3] == "outer:Ended:cap=true:s=1.5:x=360:y=280:dx=0:dy=0", "outer Ended: \{log[3]}")
+
+  // 2. Inner claims -> outer never sees it
+  log.clear()
+  inner_claims.v = true
+  dx_sig.set(0.0)
+  dy_sig.set(0.0)
+  tree.frame(400.0, 300.0, now=0.0)
+  pinch_check(tree.pinch_at(.Began, 50.0, 40.0, 0.0, 0, 40.0), "inner claimed")
+  pinch_check(tree.pinch_at(.Changed, 60.0, 50.0, 0.25, 0, 50.0), "inner changed")
+  pinch_check(tree.pinch_at(.Ended, 60.0, 50.0, 0.0, 0, 60.0), "inner ended")
+  pinch_check(log.length() == 3, "only inner saw events: \{log.length()}")
+  pinch_check(log[0] == "inner:Began:cap=false" && log[1] == "inner:Changed:cap=true" && log[2] == "inner:Ended:cap=true", "inner lifecycle")
+  tree.dispose()
+}
+
+///|
+test "on_pinch: numerical guardrails against NaN, +/-Inf, extreme contraction and explosion" {
+  let scales : Array[Double] = []
+  let mags : Array[Double] = []
+  let wxs : Array[Double] = []
+  let tree = Tree::new(fn(r) {
+    r
+    .width(Some(300.0))
+    .height(Some(200.0))
+    .on_pinch(fn(ev) {
+      scales.push(ev.scale)
+      mags.push(ev.magnification)
+      wxs.push(ev.wx)
+      true
+    }) |> ignore
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+
+  let nan = 0.0 / 0.0
+  let pos_inf = 1.0 / 0.0
+  let neg_inf = -1.0 / 0.0
+
+  // Non-finite focal point on Began is rejected cleanly
+  pinch_check(!tree.pinch_at(.Began, nan, 50.0, 0.0, 0, 1.0), "NaN wx rejected on Began")
+  pinch_check(!tree.pinch_at(.Began, 50.0, pos_inf, 0.0, 0, 2.0), "+Inf wy rejected on Began")
+  pinch_check(scales.length() == 0, "no callbacks on rejected Began")
+
+  // Valid Began with NaN magnification sanitizes mag to 0.0 and scale to 1.0
+  pinch_check(tree.pinch_at(.Began, 50.0, 50.0, nan, 0, 10.0), "Began with NaN mag")
+  pinch_check(pinch_near(scales[0], 1.0) && pinch_near(mags[0], 0.0), "Began sanitized to scale=1, mag=0")
+
+  // NaN / +Inf / -Inf magnification on Changed never poisons scale
+  pinch_check(tree.pinch_at(.Changed, 60.0, 50.0, nan, 0, 11.0), "Changed NaN mag")
+  pinch_check(tree.pinch_at(.Changed, 60.0, 50.0, pos_inf, 0, 12.0), "Changed +Inf mag")
+  pinch_check(tree.pinch_at(.Changed, 60.0, 50.0, neg_inf, 0, 13.0), "Changed -Inf mag")
+  pinch_check(pinch_near(scales[1], 1.0) && pinch_near(scales[2], 1.0) && pinch_near(scales[3], 1.0), "non-finite mags leave scale intact")
+
+  // Non-finite focal point on Changed falls back to last_wx/last_wy
+  pinch_check(tree.pinch_at(.Changed, nan, neg_inf, 0.0, 0, 14.0), "Changed non-finite coords")
+  pinch_check(pinch_near(wxs[4], 60.0), "non-finite wx fell back to 60.0")
+
+  // Extreme negative contraction: factor lower-bounded >= 0.05, scale clamped to [1e-3, 1e3]
+  pinch_check(tree.pinch_at(.Changed, 60.0, 50.0, -2.0, 0, 15.0), "extreme contraction -2.0")
+  pinch_check(pinch_near(scales[5], 0.05), "first extreme contraction clamped factor to 0.05: \{scales[5]}")
+  pinch_check(tree.pinch_at(.Changed, 60.0, 50.0, -100.0, 0, 16.0), "second extreme contraction")
+  pinch_check(tree.pinch_at(.Changed, 60.0, 50.0, -100.0, 0, 17.0), "third extreme contraction")
+  pinch_check(pinch_near(scales[7], 1.0e-3), "scale floored at 1e-3: \{scales[7]}")
+
+  // Extreme expansion: clamped to 1e3
+  pinch_check(tree.pinch_at(.Changed, 60.0, 50.0, 1.0e7, 0, 18.0), "extreme expansion")
+  pinch_check(pinch_near(scales[8], 1.0e3), "scale ceiling at 1e3: \{scales[8]}")
+
+  pinch_check(tree.pinch_at(.Ended, 60.0, 50.0, 0.0, 0, 19.0), "Ended cleanly")
+  tree.dispose()
+}
+
+///|
+test "on_pinch: mutex with WheelSweeps and concurrent wheel_fingers pan folding" {
+  let sweep_log : Array[String] = []
+  let pinch_log : Array[String] = []
+  let wheel_hits = signals::ref_new(0)
+
+  let tree = Tree::new(fn(r) {
+    r
+    .width(Some(300.0))
+    .height(Some(200.0))
+    .on_wheel_sweep(
+      slop=10.0,
+      fn(d) {
+        sweep_log.push("began:\{d}")
+        true
+      },
+      fn(d, _) { sweep_log.push("moved:\{d}") },
+      fn(_, lifted) { sweep_log.push("ended:\{lifted}") },
+    )
+    .on_pinch(fn(ev) {
+      pinch_log.push("\{ev.phase.to_string()}:s=\{ev.scale}:m=\{ev.magnification}:dx=\{ev.dx}:dy=\{ev.dy}")
+      true
+    }) |> ignore
+    r.box(fn(child) {
+      child
+      .width(Some(300.0))
+      .height(Some(200.0))
+      .on_wheel_moves(fn(_) {
+        wheel_hits.v = wheel_hits.v + 1
+        true
+      }) |> ignore
+    }) |> ignore
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+
+  // Start an active WheelSweep first (child declines? Wait: child takes on_wheel_moves! Let's test sweep directly on a separate tree below,
+  // and test wheel_fingers pan folding here without child stealing sweep)
+  tree.dispose()
+
+  let sweep_log2 : Array[String] = []
+  let pinch_log2 : Array[String] = []
+  let scroller_hits = signals::ref_new(0)
+  let tree2 = Tree::new(fn(r) {
+    r
+    .width(Some(300.0))
+    .height(Some(200.0))
+    .on_wheel_sweep(
+      slop=10.0,
+      fn(_) {
+        sweep_log2.push("began")
+        true
+      },
+      fn(d, _) { sweep_log2.push("moved:\{d}") },
+      fn(_, lifted) { sweep_log2.push("ended:\{lifted}") },
+    )
+    .on_pinch(fn(ev) {
+      pinch_log2.push("\{ev.phase.to_string()}:s=\{ev.scale}:m=\{ev.magnification}:dx=\{ev.dx}:dy=\{ev.dy}")
+      true
+    })
+    .on_wheel_moves(fn(_) {
+      scroller_hits.v = scroller_hits.v + 1
+      false
+    }) |> ignore
+  })
+  tree2.frame(300.0, 200.0, now=0.0)
+
+  // Drive WheelSweep into Active
+  tree2.wheel_at(100.0, 100.0, 12.0, 0.0, wheel_fingers, 10.0) |> ignore
+  pinch_check(tree2.wheel_sweep_said() == "active", "sweep active before pinch: \{tree2.wheel_sweep_said()}")
+  pinch_check(sweep_log2.length() == 2, "began + moved")
+
+  // Claim on_pinch: immediately cancels WheelSweep (ended:false)
+  pinch_check(tree2.pinch_at(.Began, 100.0, 100.0, 0.0, 0, 20.0), "pinch claimed")
+  pinch_check(sweep_log2.length() == 3 && sweep_log2[2] == "ended:false", "sweep cancelled on pinch Began: \{sweep_log2.join(",")}")
+
+  // Concurrent fine two-finger pan during active pinch: swallowed from scroller & sweep, folded as PinchIs::Changed
+  let before_scroller = scroller_hits.v
+  pinch_check(tree2.wheel_at(100.0, 100.0, 15.0, -8.0, wheel_fingers, 30.0), "wheel swallowed during pinch")
+  pinch_check(scroller_hits.v == before_scroller, "scroller saw 0 wheel events during active pinch")
+  pinch_check(sweep_log2.length() == 3, "sweep saw 0 wheel events during active pinch")
+  pinch_check(pinch_log2.length() == 2 && pinch_log2[1] == "Changed:s=1:m=0:dx=-15:dy=8", "pan folded: \{pinch_log2.join(",")}")
+
+  pinch_check(tree2.pinch_at(.Ended, 85.0, 108.0, 0.0, 0, 40.0), "pinch ended")
+  tree2.dispose()
+}
+
+///|
+test "on_pinch: auto-Cancelled on let_go (no re-entrancy double fire), presses(false), laid_nowhere, park, leave, modals_now" {
+  // (a) let_go + re-entrant let_go inside Cancelled callback -> exactly 1 Cancelled
+  let cancels = signals::ref_new(0)
+  let holder : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(r) {
+    r.width(Some(300.0)).height(Some(200.0)) |> ignore
+    let v = r.box(fn(b) {
+      b
+      .width(Some(200.0))
+      .height(Some(200.0))
+      .on_pinch(fn(ev) {
+        if ev.phase == .Cancelled {
+          cancels.v = cancels.v + 1
+          match holder.v {
+            Some(x) => x.let_go()
+            Option::None => ()
+          }
+        }
+        true
+      }) |> ignore
+    })
+    holder.v = Some(v)
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  pinch_check(tree.pinch_at(.Began, 50.0, 50.0, 0.0, 0, 10.0), "began for let_go")
+  match holder.v {
+    Some(v) => v.let_go()
+    Option::None => ()
+  }
+  pinch_check(cancels.v == 1, "let_go fired Cancelled exactly once: \{cancels.v}")
+  pinch_check(!tree.pinch_live(), "not live after let_go")
+  tree.dispose()
+
+  // (b) presses(false) on ancestor
+  let press_on = signals::signal(true)
+  let c_press = signals::ref_new(0)
+  let tree2 = Tree::new(fn(r) {
+    r.width(Some(300.0)).height(Some(200.0)) |> ignore
+    r.box(fn(anc) {
+      anc.width(Some(200.0)).height(Some(200.0)).presses(fn() { press_on.get() }) |> ignore
+      anc.box(fn(b) {
+        b.width(Some(100.0)).height(Some(100.0)).on_pinch(fn(ev) {
+          if ev.phase == .Cancelled { c_press.v = c_press.v + 1 }
+          true
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  tree2.frame(300.0, 200.0, now=0.0)
+  pinch_check(tree2.pinch_at(.Began, 50.0, 50.0, 0.0, 0, 10.0), "began for presses")
+  press_on.set(false)
+  tree2.frame(300.0, 200.0, now=0.0)
+  pinch_check(c_press.v == 1, "presses(false) fired Cancelled once: \{c_press.v}")
+  tree2.dispose()
+
+  // (c) laid_nowhere(true) on ancestor
+  let hidden = signals::signal(false)
+  let c_nowhere = signals::ref_new(0)
+  let tree3 = Tree::new(fn(r) {
+    r.width(Some(300.0)).height(Some(200.0)) |> ignore
+    r.box(fn(anc) {
+      anc.width(Some(200.0)).height(Some(200.0)).laid_nowhere(fn() { hidden.get() }) |> ignore
+      anc.box(fn(b) {
+        b.width(Some(100.0)).height(Some(100.0)).on_pinch(fn(ev) {
+          if ev.phase == .Cancelled { c_nowhere.v = c_nowhere.v + 1 }
+          true
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  tree3.frame(300.0, 200.0, now=0.0)
+  pinch_check(tree3.pinch_at(.Began, 50.0, 50.0, 0.0, 0, 10.0), "began for laid_nowhere")
+  hidden.set(true)
+  tree3.frame(300.0, 200.0, now=0.0)
+  pinch_check(c_nowhere.v == 1, "laid_nowhere(true) fired Cancelled once: \{c_nowhere.v}")
+  tree3.dispose()
+
+  // (d) park
+  let c_park = signals::ref_new(0)
+  let parked_v : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree4 = Tree::new(fn(r) {
+    r.width(Some(300.0)).height(Some(200.0)) |> ignore
+    let v = r.box(fn(b) {
+      b.width(Some(100.0)).height(Some(100.0)).on_pinch(fn(ev) {
+        if ev.phase == .Cancelled { c_park.v = c_park.v + 1 }
+        true
+      }) |> ignore
+    })
+    parked_v.v = Some(v)
+  })
+  tree4.frame(300.0, 200.0, now=0.0)
+  pinch_check(tree4.pinch_at(.Began, 50.0, 50.0, 0.0, 0, 10.0), "began for park")
+  match parked_v.v {
+    Some(v) => {
+      let drop_park = tree4.root().park(v)
+      pinch_check(c_park.v == 1, "park fired Cancelled once: \{c_park.v}")
+      drop_park()
+    }
+    Option::None => ()
+  }
+  tree4.dispose()
+
+  // (e) modal layer popup (modals_now)
+  let c_modal = signals::ref_new(0)
+  let tree5 = Tree::new(fn(r) {
+    r.width(Some(300.0)).height(Some(200.0)) |> ignore
+    r.box(fn(b) {
+      b.width(Some(100.0)).height(Some(100.0)).on_pinch(fn(ev) {
+        if ev.phase == .Cancelled { c_modal.v = c_modal.v + 1 }
+        true
+      }) |> ignore
+    }) |> ignore
+  })
+  tree5.frame(300.0, 200.0, now=0.0)
+  pinch_check(tree5.pinch_at(.Began, 50.0, 50.0, 0.0, 0, 10.0), "began for modal")
+  let m = tree5.root().box(fn(mv) { mv.width(Some(300.0)).height(Some(200.0)).modal(true) |> ignore })
+  tree5.frame(300.0, 200.0, now=0.0)
+  pinch_check(c_modal.v == 1, "modal popup fired Cancelled once: \{c_modal.v}")
+  m.let_go()
+  tree5.dispose()
+
+  // (f) leaving via show(false) with fade-out transition + (g) new Began arriving before previous Ended
+  let shown6 = signals::signal(true)
+  let log6 : Array[String] = []
+  let tree6 = Tree::new(fn(r) {
+    r.width(Some(300.0)).height(Some(200.0)) |> ignore
+    r.show(fn() { shown6.get() }, fn(host) {
+      host.box(fn(b) {
+        b.width(Some(120.0)).height(Some(120.0)).on_pinch(fn(ev) {
+          log6.push(ev.phase.to_string())
+          true
+        }) |> ignore
+      }) |> ignore
+    })
+  })
+  tree6.frame(300.0, 200.0, now=0.0)
+  pinch_check(tree6.pinch_at(.Began, 50.0, 50.0, 0.0, 0, 10.0), "began 1")
+  // New Began without Ended cancels first session once, then begins second
+  pinch_check(tree6.pinch_at(.Began, 50.0, 50.0, 0.0, 0, 20.0), "began 2")
+  pinch_check(log6.join(",") == "Began,Cancelled,Began", "unended Began cancelled previous once: \{log6.join(",")}")
+  // Hide via show(false) -> leave cancels active session once
+  shown6.set(false)
+  tree6.frame(300.0, 200.0, now=30.0)
+  pinch_check(log6.join(",") == "Began,Cancelled,Began,Cancelled", "show(false) leave cancelled once: \{log6.join(",")}")
+  tree6.dispose()
+}
+
+///|
+test "on_pinch: slot generation reuse safety and bidirectional wheel_node_dead guard" {
+  // 1. Slot generation reuse: unmount node A and reuse slot for node B -> stale session never hits B
+  let a_events : Array[String] = []
+  let b_events : Array[String] = []
+  let a_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(r) {
+    r.width(Some(300.0)).height(Some(200.0)) |> ignore
+    let a = r.box(fn(v) {
+      v.width(Some(100.0)).height(Some(100.0)).on_pinch(fn(ev) {
+        a_events.push(ev.phase.to_string())
+        true
+      }) |> ignore
+    })
+    a_ref.v = Some(a)
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  let a_at = match a_ref.v {
+    Some(a) => a.at
+    Option::None => -1
+  }
+  pinch_check(tree.pinch_at(.Began, 50.0, 50.0, 0.0, 0, 10.0), "A began")
+  match a_ref.v {
+    Some(a) => a.let_go()
+    Option::None => ()
+  }
+  // Allocate new node reusing slot `a_at` with higher generation
+  let b = tree.root().box(fn(v) {
+    v.width(Some(100.0)).height(Some(100.0)).on_pinch(fn(ev) {
+      b_events.push(ev.phase.to_string())
+      true
+    }) |> ignore
+  })
+  pinch_check(b.at == a_at, "slot reused: b.at=\{b.at} a_at=\{a_at}")
+  tree.frame(300.0, 200.0, now=0.0)
+  // Stale Changed/Ended from old session are consumed as spent (no fallback) and must NOT be delivered to B
+  pinch_check(tree.pinch_at(.Changed, 50.0, 50.0, 0.2, 0, 20.0), "stale Changed swallowed as spent")
+  pinch_check(tree.pinch_at(.Ended, 50.0, 50.0, 0.0, 0, 30.0), "stale Ended clears spent")
+  pinch_check(b_events.length() == 0, "B received 0 stale events: \{b_events.join(",")}")
+  pinch_check(a_events.length() == 2 && a_events[0] == "Began" && a_events[1] == "Cancelled", "A received Began + Cancelled")
+  tree.dispose()
+
+  // 2. Bidirectional wheel_node_dead guard: removing wheel_sweep while on_pinch stays on the same node
+  //    keeps the node in perf.wheel_nodes so pinch hit-testing still finds it.
+  let pinch_seen = signals::ref_new(0)
+  let dual_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree2 = Tree::new(fn(r) {
+    r.width(Some(300.0)).height(Some(200.0)) |> ignore
+    let d = r.box(fn(v) {
+      v
+      .width(Some(150.0))
+      .height(Some(150.0))
+      .on_wheel_sweep(fn(_) { true }, fn(_, _) { () }, fn(_, _) { () })
+      .on_pinch(fn(_) {
+        pinch_seen.v = pinch_seen.v + 1
+        true
+      }) |> ignore
+    })
+    dual_ref.v = Some(d)
+  })
+  tree2.frame(300.0, 200.0, now=0.0)
+  match (dual_ref.v, tree2.wheel_sweep) {
+    (Some(d), Some(sw)) => {
+      // Simulate wheel_sweep unregistration on `d` while `on_pinch` is still live
+      tree2.wheel_sweep_let_go(sw, d.at, d.gen)
+    }
+    _ => pinch_check(false, "expected dual node and wheel_sweep")
+  }
+  pinch_check(tree2.pinch_at(.Began, 50.0, 50.0, 0.0, 0, 10.0), "on_pinch still reachable after wheel_sweep removed")
+  pinch_check(pinch_seen.v == 1, "pinch handler invoked once: \{pinch_seen.v}")
+  tree2.dispose()
+}
+
+///|
+test "on_pinch: orthogonal raw focal coords vs concurrent trackpad pan offset (zero kickback or snap-back)" {
+  let events : Array[Pinch] = []
+  let tree = Tree::new(fn(r) {
+    r.width(Some(400.0)).height(Some(300.0)) |> ignore
+    r.box(fn(b) {
+      b
+      .width(Some(300.0))
+      .height(Some(250.0))
+      .offset(fn() { (20.0, 10.0) })
+      .on_pinch(fn(ev) {
+        events.push(ev)
+        true
+      }) |> ignore
+    }) |> ignore
+  })
+  tree.frame(400.0, 300.0, now=0.0)
+
+  // AppKit trackpad: cursor stays stationary at (120, 120) while concurrent two-finger pan shifts (+12, +40)
+  pinch_check(tree.pinch_at(.Began, 120.0, 120.0, 0.0, 0, 10.0), "began at (120,120)")
+  pinch_check(tree.wheel_at(120.0, 120.0, -12.0, -40.0, wheel_fingers, 15.0), "wheel_fingers pan (+12,+40)")
+  pinch_check(tree.pinch_at(.Changed, 120.0, 120.0, 0.2, 0, 20.0), "magnify Changed at stationary (120,120)")
+  pinch_check(tree.pinch_at(.Ended, 120.0, 120.0, 0.0, 0, 30.0), "magnify Ended at stationary (120,120)")
+
+  pinch_check(events.length() == 4, "expected 4 events, got \{events.length()}")
+  // Event 1: folded wheel pan -> dx=+12, dy=+40, eff=(132,160), local=(112,150)
+  pinch_check(pinch_near(events[1].dx, 12.0) && pinch_near(events[1].dy, 40.0), "pan Changed dx/dy: (\{events[1].dx}, \{events[1].dy})")
+  pinch_check(pinch_near(events[1].wx, 132.0) && pinch_near(events[1].wy, 160.0), "pan Changed wx/wy: (\{events[1].wx}, \{events[1].wy})")
+  pinch_check(pinch_near(events[1].x, 112.0) && pinch_near(events[1].y, 150.0), "pan Changed local x/y: (\{events[1].x}, \{events[1].y})")
+  // Event 2: stationary pinch Changed -> dx=0, dy=0 (no reverse kickback), wx=132, wy=160
+  pinch_check(pinch_near(events[2].dx, 0.0) && pinch_near(events[2].dy, 0.0), "pinch Changed zero kickback dx/dy: (\{events[2].dx}, \{events[2].dy})")
+  pinch_check(pinch_near(events[2].wx, 132.0) && pinch_near(events[2].wy, 160.0), "pinch Changed wx/wy: (\{events[2].wx}, \{events[2].wy})")
+  pinch_check(pinch_near(events[2].x, 112.0) && pinch_near(events[2].y, 150.0), "pinch Changed local x/y: (\{events[2].x}, \{events[2].y})")
+  pinch_check(pinch_near(events[2].scale, 1.2), "pinch Changed scale=1.2: \{events[2].scale}")
+  // Event 3: Ended -> wx=132, wy=160 (no snap-back to 120,120)
+  pinch_check(pinch_near(events[3].wx, 132.0) && pinch_near(events[3].wy, 160.0), "pinch Ended wx/wy: (\{events[3].wx}, \{events[3].wy})")
+  pinch_check(pinch_near(events[3].x, 112.0) && pinch_near(events[3].y, 150.0), "pinch Ended local x/y: (\{events[3].x}, \{events[3].y})")
+  tree.dispose()
+}
+
+///|
+test "on_pinch: spent guard swallows trailing Changed and wheel_fingers after mid-pinch cancel, even when sole node unmounts" {
+  // 1. Sole on_pinch node unmounts mid-pinch -> spent survives in side-table, swallows trailing Changed + wheel_fingers,
+  //    then releases side-table back to None on Ended.
+  let wheel_leaks = signals::ref_new(0)
+  let sole_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(r) {
+    r
+    .width(Some(300.0))
+    .height(Some(200.0))
+    .on_wheel_moves(fn(_) {
+      wheel_leaks.v = wheel_leaks.v + 1
+      true
+    }) |> ignore
+    let v = r.box(fn(b) {
+      b.width(Some(150.0)).height(Some(150.0)).on_pinch(fn(_) { true }) |> ignore
+    })
+    sole_ref.v = Some(v)
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+
+  pinch_check(tree.pinch_at(.Began, 50.0, 50.0, 0.0, 0, 10.0), "sole node began")
+  match sole_ref.v {
+    Some(v) => v.let_go()
+    Option::None => ()
+  }
+  pinch_check(tree.pinch_table_allocated(), "spent keeps side-table alive after sole node unmount")
+  pinch_check(tree.pinch_at(.Changed, 50.0, 50.0, 0.25, 0, 20.0), "trailing Changed swallowed while spent")
+  pinch_check(tree.wheel_at(50.0, 50.0, 10.0, 10.0, wheel_fingers, 25.0), "trailing wheel_fingers swallowed while spent")
+  pinch_check(wheel_leaks.v == 0, "0 wheel leaks during spent: \{wheel_leaks.v}")
+  pinch_check(tree.pinch_at(.Ended, 50.0, 50.0, 0.0, 0, 30.0), "Ended clears spent")
+  pinch_check(!tree.pinch_table_allocated(), "side-table released to None once Ended clears spent")
+  tree.dispose()
+
+  // 2. modals_now cancels active pinch -> trailing Changed & wheel_fingers swallowed; Ended clears spent; next Began works
+  let modal_leaks = signals::ref_new(0)
+  let pinch_phases : Array[String] = []
+  let tree2 = Tree::new(fn(r) {
+    r
+    .width(Some(300.0))
+    .height(Some(200.0))
+    .on_wheel_moves(fn(_) {
+      modal_leaks.v = modal_leaks.v + 1
+      true
+    }) |> ignore
+    r.box(fn(b) {
+      b.width(Some(150.0)).height(Some(150.0)).on_pinch(fn(ev) {
+        pinch_phases.push(ev.phase.to_string())
+        true
+      }) |> ignore
+    }) |> ignore
+  })
+  tree2.frame(300.0, 200.0, now=0.0)
+  pinch_check(tree2.pinch_at(.Began, 50.0, 50.0, 0.0, 0, 10.0), "began before modal")
+  let m = tree2.root().box(fn(mv) { mv.width(Some(300.0)).height(Some(200.0)).modal(true) |> ignore })
+  tree2.frame(300.0, 200.0, now=15.0)
+  pinch_check(pinch_phases.join(",") == "Began,Cancelled", "modal cancelled active pinch")
+  pinch_check(tree2.pinch_at(.Changed, 50.0, 50.0, 0.3, 0, 20.0), "post-modal Changed swallowed")
+  pinch_check(tree2.wheel_at(50.0, 50.0, 5.0, 10.0, wheel_fingers, 25.0), "post-modal wheel_fingers swallowed")
+  pinch_check(modal_leaks.v == 0, "0 wheel leaks after modal cancel: \{modal_leaks.v}")
+  pinch_check(tree2.pinch_at(.Ended, 50.0, 50.0, 0.0, 0, 30.0), "Ended clears spent after modal")
+  m.let_go()
+  tree2.frame(300.0, 200.0, now=35.0)
+  pinch_check(tree2.pinch_at(.Began, 50.0, 50.0, 0.0, 0, 40.0), "next Began works after Ended")
+  pinch_check(tree2.pinch_at(.Ended, 50.0, 50.0, 0.0, 0, 50.0), "next Ended works")
+  pinch_check(pinch_phases.join(",") == "Began,Cancelled,Began,Ended", "phases: \{pinch_phases.join(",")}")
+  tree2.dispose()
+}
+
+///|
+test "on_pinch: pinch_lost clears spent (no permanent wheel lock) and wheel_notch unfreezes spent" {
+  // 1. pinch_lost() on active pinch clears spent immediately -> subsequent wheel_fingers and wheel_notch pass through
+  let wheel_hits = signals::ref_new(0)
+  let tree = Tree::new(fn(r) {
+    r
+    .width(Some(300.0))
+    .height(Some(200.0))
+    .on_wheel_moves(fn(_) {
+      wheel_hits.v = wheel_hits.v + 1
+      true
+    })
+    .on_pinch(fn(_) { true }) |> ignore
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  pinch_check(tree.pinch_at(.Began, 50.0, 50.0, 0.0, 0, 10.0), "began before pinch_lost")
+  tree.pinch_lost()
+  pinch_check(!tree.pinch_live() && !tree.pinch_spent(), "pinch_lost cleared active and spent")
+  pinch_check(tree.wheel_at(50.0, 50.0, 0.0, 20.0, wheel_fingers, 20.0), "wheel_fingers delivered to on_wheel_moves")
+  pinch_check(wheel_hits.v == 1, "on_wheel_moves saw wheel_fingers after pinch_lost: \{wheel_hits.v}")
+  pinch_check(tree.wheel_at(50.0, 50.0, 0.0, 20.0, wheel_notch, 30.0), "wheel_notch delivered to on_wheel_moves")
+  pinch_check(wheel_hits.v == 2, "on_wheel_moves saw wheel_notch after pinch_lost: \{wheel_hits.v}")
+  tree.dispose()
+
+  // 2. Sole node unmounts mid-pinch (spent=true): wheel_fingers swallowed, but wheel_notch passes through and unfreezes spent + releases side-table
+  let notch_hits = signals::ref_new(0)
+  let sole_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree2 = Tree::new(fn(r) {
+    r
+    .width(Some(300.0))
+    .height(Some(200.0))
+    .on_wheel_moves(fn(_) {
+      notch_hits.v = notch_hits.v + 1
+      true
+    }) |> ignore
+    let v = r.box(fn(b) {
+      b.width(Some(150.0)).height(Some(150.0)).on_pinch(fn(_) { true }) |> ignore
+    })
+    sole_ref.v = Some(v)
+  })
+  tree2.frame(300.0, 200.0, now=0.0)
+  pinch_check(tree2.pinch_at(.Began, 50.0, 50.0, 0.0, 0, 10.0), "sole began")
+  match sole_ref.v {
+    Some(v) => v.let_go()
+    Option::None => ()
+  }
+  pinch_check(tree2.pinch_spent() && tree2.pinch_table_allocated(), "spent active after sole unmount")
+  pinch_check(tree2.wheel_at(50.0, 50.0, 5.0, 10.0, wheel_fingers, 20.0), "wheel_fingers swallowed while spent")
+  pinch_check(notch_hits.v == 0, "0 wheel leaks on wheel_fingers: \{notch_hits.v}")
+  pinch_check(tree2.wheel_at(50.0, 50.0, 0.0, 40.0, wheel_notch, 30.0), "wheel_notch delivered to on_wheel_moves")
+  pinch_check(notch_hits.v == 1, "on_wheel_moves saw discrete wheel_notch: \{notch_hits.v}")
+  pinch_check(!tree2.pinch_spent() && !tree2.pinch_table_allocated(), "wheel_notch cleared spent and released side-table")
+  tree2.dispose()
+
+  // 3. Sole node unmounts mid-pinch (spent=true) then pinch_lost() clears spent and releases side-table
+  let sole_ref3 : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree3 = Tree::new(fn(r) {
+    r.width(Some(300.0)).height(Some(200.0)) |> ignore
+    let v = r.box(fn(b) {
+      b.width(Some(150.0)).height(Some(150.0)).on_pinch(fn(_) { true }) |> ignore
+    })
+    sole_ref3.v = Some(v)
+  })
+  tree3.frame(300.0, 200.0, now=0.0)
+  pinch_check(tree3.pinch_at(.Began, 50.0, 50.0, 0.0, 0, 10.0), "sole3 began")
+  match sole_ref3.v {
+    Some(v) => v.let_go()
+    Option::None => ()
+  }
+  pinch_check(tree3.pinch_spent() && tree3.pinch_table_allocated(), "spent active before pinch_lost")
+  tree3.pinch_lost()
+  pinch_check(!tree3.pinch_spent() && !tree3.pinch_table_allocated(), "pinch_lost cleared spent and released side-table")
+  tree3.dispose()
+}
+
+///|
+test "on_pinch: laid_nowhere Cancelled calling tree.dispose() after flow_held_taken does not panic" {
+  let node_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree_ref : signals::Ref[Option[Tree]] = signals::ref_new(Option::None)
+  let cancelled = signals::ref_new(0)
+  let tree = Tree::new(fn(r) {
+    tree_ref.v = Some(r.tree)
+    r.width(Some(300.0)).height(Some(200.0)) |> ignore
+    let v = r.box(fn(b) {
+      b
+      .width(Some(150.0))
+      .height(Some(150.0))
+      .on_pinch(fn(ev) {
+        if ev.phase == .Cancelled {
+          cancelled.v = cancelled.v + 1
+          match tree_ref.v {
+            Some(t) => t.dispose()
+            Option::None => ()
+          }
+        }
+        true
+      }) |> ignore
+    })
+    node_ref.v = Some(v)
+  })
+  tree.flow_held_taken()
+  tree.frame(300.0, 200.0, now=0.0)
+  pinch_check(tree.pinch_at(.Began, 50.0, 50.0, 0.0, 0, 10.0), "began before laid_nowhere dispose")
+  match node_ref.v {
+    Some(v) => v.laid_nowhere(true) |> ignore
+    Option::None => ()
+  }
+  pinch_check(cancelled.v == 1, "Cancelled fired once before dispose: \{cancelled.v}")
+}
+
+///|
+test "on_pinch: re-entrant Began takeover (Cancelled->Began and Began->Began returning false) preserves nested session" {
+  // Path A: A is active; outer Began at C cancels A; A's Cancelled re-enters Began at B (claimed by B).
+  // Outer Began must not overwrite B with C and must return true.
+  let tree_ref : signals::Ref[Option[Tree]] = signals::ref_new(Option::None)
+  let b_phases : Array[PinchIs] = []
+  let c_hits = signals::ref_new(0)
+  let tree = Tree::new(fn(r) {
+    tree_ref.v = Some(r.tree)
+    r.width(Some(300.0)).height(Some(200.0)).as_row() |> ignore
+    r.box(fn(a) {
+      a.width(Some(100.0)).height(Some(200.0)).on_pinch(fn(ev) {
+        if ev.phase == .Cancelled {
+          match tree_ref.v {
+            Some(t) => t.pinch_at(.Began, 150.0, 50.0, 0.1, 0, 20.0) |> ignore
+            Option::None => ()
+          }
+        }
+        true
+      }) |> ignore
+    }) |> ignore
+    r.box(fn(b) {
+      b.width(Some(100.0)).height(Some(200.0)).on_pinch(fn(ev) {
+        b_phases.push(ev.phase)
+        true
+      }) |> ignore
+    }) |> ignore
+    r.box(fn(c) {
+      c.width(Some(100.0)).height(Some(200.0)).on_pinch(fn(_) {
+        c_hits.v = c_hits.v + 1
+        true
+      }) |> ignore
+    }) |> ignore
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  pinch_check(tree.pinch_at(.Began, 50.0, 50.0, 0.0, 0, 10.0), "A claimed Began")
+  pinch_check(tree.pinch_at(.Began, 250.0, 50.0, 0.0, 0, 20.0), "outer Began returns true after nested takeover")
+  pinch_check(c_hits.v == 0, "C must not be probed after A's Cancelled re-entered Began: \{c_hits.v}")
+  pinch_check(tree.pinch_at(.Changed, 150.0, 50.0, 0.2, 0, 30.0), "B receives Changed")
+  pinch_check(tree.pinch_at(.Ended, 150.0, 50.0, 0.0, 0, 40.0), "B receives Ended")
+  pinch_check(
+    b_phases.length() == 3 && b_phases[0] == .Began && b_phases[1] == .Changed && b_phases[2] == .Ended,
+    "B lifecycle intact: \{b_phases.length()}",
+  )
+  tree.dispose()
+
+  // Path B: X's Began re-enters Began at B (claimed by B) then returns false.
+  // Outer Began must return true (no fallback) and must not bubble to outer ancestor.
+  let tree2_ref : signals::Ref[Option[Tree]] = signals::ref_new(Option::None)
+  let b2_phases : Array[PinchIs] = []
+  let parent_hits = signals::ref_new(0)
+  let tree2 = Tree::new(fn(r) {
+    tree2_ref.v = Some(r.tree)
+    r
+    .width(Some(300.0))
+    .height(Some(200.0))
+    .as_row()
+    .on_pinch(fn(_) {
+      parent_hits.v = parent_hits.v + 1
+      true
+    }) |> ignore
+    r.box(fn(x) {
+      x.width(Some(100.0)).height(Some(200.0)).on_pinch(fn(ev) {
+        if ev.phase == .Began {
+          match tree2_ref.v {
+            Some(t) => t.pinch_at(.Began, 150.0, 50.0, 0.1, 0, 10.0) |> ignore
+            Option::None => ()
+          }
+        }
+        false
+      }) |> ignore
+    }) |> ignore
+    r.box(fn(b) {
+      b.width(Some(100.0)).height(Some(200.0)).on_pinch(fn(ev) {
+        b2_phases.push(ev.phase)
+        true
+      }) |> ignore
+    }) |> ignore
+  })
+  tree2.frame(300.0, 200.0, now=0.0)
+  pinch_check(tree2.pinch_at(.Began, 50.0, 50.0, 0.0, 0, 10.0), "outer Began returns true despite X returning false")
+  pinch_check(parent_hits.v == 0, "outer parent not bubbled after nested claim: \{parent_hits.v}")
+  pinch_check(tree2.pinch_at(.Changed, 150.0, 50.0, 0.2, 0, 20.0), "B2 receives Changed")
+  pinch_check(tree2.pinch_at(.Ended, 150.0, 50.0, 0.0, 0, 30.0), "B2 receives Ended")
+  pinch_check(
+    b2_phases.length() == 3 && b2_phases[0] == .Began && b2_phases[1] == .Changed && b2_phases[2] == .Ended,
+    "B2 lifecycle intact: \{b2_phases.length()}",
+  )
+  tree2.dispose()
+}
+
+///|
+test "on_pinch: sync unmount returning true in Began sets spent, and rebind cancels old closure cleanly" {
+  // 1. Sole node unmounts itself inside Began and returns true: Cancelled once + spent swallows Changed until Ended
+  let sole_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let phases : Array[PinchIs] = []
+  let tree = Tree::new(fn(r) {
+    r.width(Some(300.0)).height(Some(200.0)) |> ignore
+    let v = r.box(fn(b) {
+      b.width(Some(150.0)).height(Some(150.0)).on_pinch(fn(ev) {
+        phases.push(ev.phase)
+        if ev.phase == .Began {
+          match sole_ref.v {
+            Some(node) => node.let_go()
+            Option::None => ()
+          }
+        }
+        true
+      }) |> ignore
+    })
+    sole_ref.v = Some(v)
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  pinch_check(tree.pinch_at(.Began, 50.0, 50.0, 0.1, 0, 10.0), "sync unmount Began returns true")
+  pinch_check(
+    phases.length() == 2 && phases[0] == .Began && phases[1] == .Cancelled,
+    "sync unmount Began delivered Began + Cancelled once: \{phases.length()}",
+  )
+  pinch_check(tree.pinch_spent() && tree.pinch_table_allocated(), "spent preserved after sync unmount in Began")
+  pinch_check(tree.pinch_at(.Changed, 50.0, 50.0, 0.2, 0, 20.0), "trailing Changed swallowed by spent")
+  pinch_check(tree.pinch_at(.Ended, 50.0, 50.0, 0.0, 0, 30.0), "Ended consumes spent")
+  pinch_check(!tree.pinch_spent() && !tree.pinch_table_allocated(), "side-table released on Ended")
+  tree.dispose()
+
+  // 2. Rebinding on_pinch on active node cancels old closure and never sends old Changed/Ended to new closure
+  let node_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let f1_phases : Array[PinchIs] = []
+  let f2_phases : Array[PinchIs] = []
+  let tree2 = Tree::new(fn(r) {
+    r.width(Some(300.0)).height(Some(200.0)) |> ignore
+    let v = r.box(fn(b) {
+      b.width(Some(150.0)).height(Some(150.0)).on_pinch(fn(ev) {
+        f1_phases.push(ev.phase)
+        true
+      }) |> ignore
+    })
+    node_ref.v = Some(v)
+  })
+  tree2.frame(300.0, 200.0, now=0.0)
+  pinch_check(tree2.pinch_at(.Began, 50.0, 50.0, 0.0, 0, 10.0), "f1 began")
+  match node_ref.v {
+    Some(v) =>
+    v.on_pinch(fn(ev) {
+      f2_phases.push(ev.phase)
+      true
+    }) |> ignore
+    Option::None => ()
+  }
+  pinch_check(
+    f1_phases.length() == 2 && f1_phases[0] == .Began && f1_phases[1] == .Cancelled,
+    "rebind cancelled f1: \{f1_phases.length()}",
+  )
+  pinch_check(tree2.pinch_at(.Changed, 50.0, 50.0, 0.2, 0, 20.0), "old Changed swallowed by spent")
+  pinch_check(tree2.pinch_at(.Ended, 50.0, 50.0, 0.0, 0, 30.0), "old Ended clears spent")
+  pinch_check(f2_phases.length() == 0, "f2 saw zero events from old session: \{f2_phases.length()}")
+  pinch_check(tree2.pinch_at(.Began, 50.0, 50.0, 0.1, 0, 40.0), "f2 claims next Began")
+  pinch_check(tree2.pinch_at(.Ended, 50.0, 50.0, 0.0, 0, 50.0), "f2 receives next Ended")
+  pinch_check(
+    f2_phases.length() == 2 && f2_phases[0] == .Began && f2_phases[1] == .Ended,
+    "f2 new session intact: \{f2_phases.length()}",
+  )
+  tree2.dispose()
+}
+
+///|
+test "on_pinch: let_go Cancelled re-registering on_pinch on self leaks zero regs and wheel_nodes" {
+  let node_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(r) {
+    r.width(Some(300.0)).height(Some(200.0)) |> ignore
+    let v = r.box(fn(b) {
+      b
+      .width(Some(150.0))
+      .height(Some(150.0))
+      .on_wheel_moves(fn(_) { false })
+      .on_wheel_sweep(fn(_) { true }, fn(_, _) { () }, fn(_, _) { () })
+      .on_pinch(fn(ev) {
+        if ev.phase == .Cancelled {
+          match node_ref.v {
+            Some(self_v) => self_v.on_pinch(fn(_) { true }) |> ignore
+            Option::None => ()
+          }
+        }
+        true
+      }) |> ignore
+    })
+    node_ref.v = Some(v)
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  pinch_check(tree.pinch_at(.Began, 50.0, 50.0, 0.0, 0, 10.0), "three-listener node began")
+  match node_ref.v {
+    Some(v) => v.let_go()
+    Option::None => ()
+  }
+  pinch_check(tree.pinch_at(.Ended, 50.0, 50.0, 0.0, 0, 20.0), "Ended clears spent")
+  pinch_check(!tree.pinch_table_allocated(), "pinch side-table released with zero leaked regs")
+  let wheel_nodes_len = match tree.perf_aux_opt() {
+    Some(aux) => aux.wheel_nodes.length()
+    Option::None => 0
+  }
+  pinch_check(wheel_nodes_len == 0, "wheel_nodes empty after three-listener teardown: \{wheel_nodes_len}")
+  tree.dispose()
+}
+
+///|
+test "on_pinch: pure pinch sibling does not block underlying on_wheel or declined fallback, and declined does not pin table" {
+  let wheel_hits = signals::ref_new(0)
+  let pinch_node : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(r) {
+    r.width(Some(300.0)).height(Some(200.0)) |> ignore
+    r.box(fn(lower) {
+      lower
+      .over(true)
+      .width(Some(200.0))
+      .height(Some(200.0))
+      .on_wheel_moves(fn(_) {
+        wheel_hits.v = wheel_hits.v + 1
+        true
+      }) |> ignore
+    }) |> ignore
+    let upper = r.box(fn(u) {
+      u
+      .over(true)
+      .width(Some(200.0))
+      .height(Some(200.0))
+      .on_pinch(fn(_) { false }) |> ignore
+    })
+    pinch_node.v = Some(upper)
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  // Normal wheel must pass past the pure-pinch upper sibling to lower on_wheel_moves
+  pinch_check(tree.wheel_at(50.0, 50.0, 0.0, 12.0, wheel_fingers, 10.0), "normal wheel reached lower sibling")
+  pinch_check(wheel_hits.v == 1, "lower on_wheel_moves saw normal wheel: \{wheel_hits.v}")
+  // Declined pinch + fallback wheel_pinch must also reach lower on_wheel_moves
+  pinch_check(!tree.pinch_at(.Began, 50.0, 50.0, 0.2, 0, 20.0), "upper pinch declined")
+  pinch_check(
+    tree.wheel_at(50.0, 50.0, 0.0, -20.0, wheel_pinch | 2, 20.0),
+    "fallback wheel_pinch reached lower sibling",
+  )
+  pinch_check(wheel_hits.v == 2, "lower on_wheel_moves saw fallback wheel_pinch: \{wheel_hits.v}")
+  // Removing sole pinch node after a declined Began (with no Ended) must immediately free side-table
+  match pinch_node.v {
+    Some(v) => v.let_go()
+    Option::None => ()
+  }
+  pinch_check(!tree.pinch_table_allocated(), "declined Began does not pin side-table after unmount")
+  tree.dispose()
+}
+
+///|
+test "on_pinch: probing Began interrupted by pinch_lost, double-decline bubbling, and outer-claim + inner-decline" {
+  // 1. Began calls tree.pinch_lost() synchronously and returns true -> Cancelled once, not live, no lingering capture
+  let tree1_ref : signals::Ref[Option[Tree]] = signals::ref_new(Option::None)
+  let phases1 : Array[PinchIs] = []
+  let tree1 = Tree::new(fn(r) {
+    tree1_ref.v = Some(r.tree)
+    r.width(Some(300.0)).height(Some(200.0)) |> ignore
+    r.box(fn(b) {
+      b.width(Some(150.0)).height(Some(150.0)).on_pinch(fn(ev) {
+        phases1.push(ev.phase)
+        if ev.phase == .Began {
+          match tree1_ref.v {
+            Some(t) => t.pinch_lost()
+            Option::None => ()
+          }
+        }
+        true
+      }) |> ignore
+    }) |> ignore
+  })
+  tree1.frame(300.0, 200.0, now=0.0)
+  pinch_check(tree1.pinch_at(.Began, 50.0, 50.0, 0.1, 0, 10.0), "Began interrupted by pinch_lost returns true")
+  pinch_check(!tree1.pinch_live() && !tree1.pinch_spent(), "no lingering active/spent capture after Began->pinch_lost")
+  pinch_check(
+    phases1.length() == 2 && phases1[0] == .Began && phases1[1] == .Cancelled,
+    "handler saw Began then Cancelled once: \{phases1.length()}",
+  )
+  pinch_check(!tree1.pinch_busy(), "tree1 not busy after Began->pinch_lost")
+  // Under SSOT, a subsequent Changed with no active/spent/declined session starts a fresh Began (never a stale Changed)
+  pinch_check(tree1.pinch_at(.Changed, 50.0, 50.0, 0.2, 0, 20.0), "mid-stream Changed starts fresh Began")
+  pinch_check(phases1.length() == 4 && phases1[2] == .Began && phases1[3] == .Cancelled, "fresh Began (not stale Changed): \{phases1.length()}")
+  tree1.dispose()
+
+  // 2. Outer Began triggers nested Began that declines, outer also declines -> continues bubbling to ancestor
+  let tree2_ref : signals::Ref[Option[Tree]] = signals::ref_new(Option::None)
+  let nested_done = signals::ref_new(false)
+  let ancestor_claim = signals::ref_new(true)
+  let ancestor_hits = signals::ref_new(0)
+  let tree2 = Tree::new(fn(r) {
+    tree2_ref.v = Some(r.tree)
+    r.width(Some(300.0)).height(Some(200.0)).as_row() |> ignore
+    r.box(fn(anc) {
+      anc
+      .width(Some(150.0))
+      .height(Some(200.0))
+      .on_pinch(fn(ev) {
+        if ev.phase == .Began {
+          ancestor_hits.v = ancestor_hits.v + 1
+          return ancestor_claim.v
+        }
+        true
+      }) |> ignore
+      anc.box(fn(child) {
+        child.width(Some(100.0)).height(Some(200.0)).on_pinch(fn(ev) {
+          if ev.phase == .Began && !nested_done.v {
+            nested_done.v = true
+            match tree2_ref.v {
+              Some(t) => t.pinch_at(.Began, 250.0, 50.0, 0.0, 0, 10.0) |> ignore
+              Option::None => ()
+            }
+          }
+          false
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+    r.box(fn(other) {
+      other.width(Some(150.0)).height(Some(200.0)).on_pinch(fn(_) { false }) |> ignore
+    }) |> ignore
+  })
+  tree2.frame(300.0, 200.0, now=0.0)
+  pinch_check(tree2.pinch_at(.Began, 50.0, 50.0, 0.1, 0, 10.0), "double-decline bubbled to ancestor and claimed")
+  pinch_check(ancestor_hits.v == 1, "ancestor saw Began once: \{ancestor_hits.v}")
+  pinch_check(tree2.pinch_at(.Ended, 50.0, 50.0, 0.0, 0, 20.0), "ancestor ended cleanly")
+  // When ancestor also declines, double-decline falls back (returns false)
+  nested_done.v = false
+  ancestor_claim.v = false
+  pinch_check(!tree2.pinch_at(.Began, 50.0, 50.0, 0.1, 0, 30.0), "all-decline returns false for fallback")
+  pinch_check(ancestor_hits.v == 2, "ancestor saw second Began before fallback: \{ancestor_hits.v}")
+  tree2.dispose()
+
+  // 3. Outer Began triggers nested Began that declines, outer returns true -> outer claims normally
+  let tree3_ref : signals::Ref[Option[Tree]] = signals::ref_new(Option::None)
+  let phases3 : Array[PinchIs] = []
+  let tree3 = Tree::new(fn(r) {
+    tree3_ref.v = Some(r.tree)
+    r.width(Some(300.0)).height(Some(200.0)).as_row() |> ignore
+    r.box(fn(a) {
+      a.width(Some(150.0)).height(Some(200.0)).on_pinch(fn(ev) {
+        phases3.push(ev.phase)
+        if ev.phase == .Began {
+          match tree3_ref.v {
+            Some(t) => t.pinch_at(.Began, 250.0, 50.0, 0.0, 0, 10.0) |> ignore
+            Option::None => ()
+          }
+        }
+        true
+      }) |> ignore
+    }) |> ignore
+    r.box(fn(b) {
+      b.width(Some(150.0)).height(Some(200.0)).on_pinch(fn(_) { false }) |> ignore
+    }) |> ignore
+  })
+  tree3.frame(300.0, 200.0, now=0.0)
+  pinch_check(tree3.pinch_at(.Began, 50.0, 50.0, 0.1, 0, 10.0), "outer claimed after inner decline")
+  pinch_check(tree3.pinch_at(.Changed, 50.0, 50.0, 0.2, 0, 20.0), "outer received Changed")
+  pinch_check(tree3.pinch_at(.Ended, 50.0, 50.0, 0.0, 0, 30.0), "outer received Ended")
+  pinch_check(
+    phases3.length() == 3 && phases3[0] == .Began && phases3[1] == .Changed && phases3[2] == .Ended,
+    "outer lifecycle intact: \{phases3.length()}",
+  )
+  tree3.dispose()
+}
+
+///|
+test "on_pinch: rebind A->B where A.Cancelled registers C and claims C never overwrites C or cancels B" {
+  let node_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree_ref : signals::Ref[Option[Tree]] = signals::ref_new(Option::None)
+  let a_phases : Array[PinchIs] = []
+  let b_hits = signals::ref_new(0)
+  let c_phases : Array[PinchIs] = []
+  let tree = Tree::new(fn(r) {
+    tree_ref.v = Some(r.tree)
+    r.width(Some(300.0)).height(Some(200.0)) |> ignore
+    let v = r.box(fn(box) {
+      box.width(Some(150.0)).height(Some(150.0)).on_pinch(fn(ev) {
+        a_phases.push(ev.phase)
+        if ev.phase == .Cancelled {
+          match node_ref.v {
+            Some(self_v) => {
+              self_v.on_pinch(fn(cev) {
+                c_phases.push(cev.phase)
+                true
+              }) |> ignore
+              match tree_ref.v {
+                Some(t) => t.pinch_at(.Began, 50.0, 50.0, 0.1, 0, 20.0) |> ignore
+                Option::None => ()
+              }
+            }
+            Option::None => ()
+          }
+        }
+        true
+      }) |> ignore
+    })
+    node_ref.v = Some(v)
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  pinch_check(tree.pinch_at(.Began, 50.0, 50.0, 0.0, 0, 10.0), "A claimed Began")
+  match node_ref.v {
+    Some(v) =>
+    v.on_pinch(fn(_) {
+      b_hits.v = b_hits.v + 1
+      true
+    }) |> ignore
+    Option::None => ()
+  }
+  pinch_check(tree.pinch_at(.Changed, 50.0, 50.0, 0.2, 0, 30.0), "C receives Changed")
+  pinch_check(tree.pinch_at(.Ended, 50.0, 50.0, 0.0, 0, 40.0), "C receives Ended")
+  pinch_check(a_phases.length() == 2 && a_phases[0] == .Began && a_phases[1] == .Cancelled, "A saw Began + Cancelled")
+  pinch_check(b_hits.v == 0, "B saw 0 events (never stray Cancelled): \{b_hits.v}")
+  pinch_check(
+    c_phases.length() == 3 && c_phases[0] == .Began && c_phases[1] == .Changed && c_phases[2] == .Ended,
+    "C lifecycle intact: \{c_phases.length()}",
+  )
+  tree.dispose()
+}
+
+///|
+test "on_pinch: retire_parked_at and let_go Cancelled re-registering wheel_sweep clean both tables and wheel_nodes" {
+  // 1. Three-listener node parked + retired via retire_parked_at -> both tables None & wheel_nodes empty BEFORE next walk
+  let node_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(r) {
+    r.width(Some(300.0)).height(Some(200.0)) |> ignore
+    let v = r.box(fn(b) {
+      b
+      .width(Some(150.0))
+      .height(Some(150.0))
+      .on_wheel_moves(fn(_) { false })
+      .on_wheel_sweep(fn(_) { true }, fn(_, _) { () }, fn(_, _) { () })
+      .on_pinch(fn(_) { true }) |> ignore
+    })
+    node_ref.v = Some(v)
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  match node_ref.v {
+    Some(v) => {
+      tree.root().park(v) |> ignore
+      v.retire_parked()
+    }
+    Option::None => ()
+  }
+  pinch_check(!tree.pinch_table_allocated(), "pinch side-table None after retire_parked_at")
+  pinch_check(tree.wheel_sweep is Option::None, "wheel_sweep side-table None after retire_parked_at")
+  let wn_len1 = match tree.perf_aux_opt() {
+    Some(aux) => aux.wheel_nodes.length()
+    Option::None => 0
+  }
+  pinch_check(wn_len1 == 0, "wheel_nodes empty immediately after retire_parked_at: \{wn_len1}")
+  tree.dispose()
+
+  // 2. Normal let_go where pinch Cancelled re-registers on_wheel_sweep on self -> both tables & wheel_nodes clean
+  let node2_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree2 = Tree::new(fn(r) {
+    r.width(Some(300.0)).height(Some(200.0)) |> ignore
+    let v = r.box(fn(b) {
+      b
+      .width(Some(150.0))
+      .height(Some(150.0))
+      .on_wheel_moves(fn(_) { false })
+      .on_wheel_sweep(fn(_) { true }, fn(_, _) { () }, fn(_, _) { () })
+      .on_pinch(fn(ev) {
+        if ev.phase == .Cancelled {
+          match node2_ref.v {
+            Some(self_v) =>
+            self_v.on_wheel_sweep(fn(_) { true }, fn(_, _) { () }, fn(_, _) { () }) |> ignore
+            Option::None => ()
+          }
+        }
+        true
+      }) |> ignore
+    })
+    node2_ref.v = Some(v)
+  })
+  tree2.frame(300.0, 200.0, now=0.0)
+  pinch_check(tree2.pinch_at(.Began, 50.0, 50.0, 0.0, 0, 10.0), "began before let_go wheel_sweep rebind")
+  match node2_ref.v {
+    Some(v) => v.let_go()
+    Option::None => ()
+  }
+  pinch_check(tree2.pinch_at(.Ended, 50.0, 50.0, 0.0, 0, 20.0), "Ended clears spent")
+  pinch_check(!tree2.pinch_table_allocated(), "pinch side-table None after let_go")
+  pinch_check(tree2.wheel_sweep is Option::None, "wheel_sweep side-table None after let_go rebind")
+  let wn_len2 = match tree2.perf_aux_opt() {
+    Some(aux) => aux.wheel_nodes.length()
+    Option::None => 0
+  }
+  pinch_check(wn_len2 == 0, "wheel_nodes empty after let_go rebind: \{wn_len2}")
+  tree2.dispose()
+}
+
+///|
+test "on_pinch: probing Began interrupted by sync Ended aborts capture, and yielded sets_together laid_nowhere does not cancel" {
+  // 1. Began synchronously calls tree.pinch_at(.Ended, ...) and returns true -> Cancelled once, !pinch_busy, wheel recovers
+  let tree_ref : signals::Ref[Option[Tree]] = signals::ref_new(Option::None)
+  let phases : Array[PinchIs] = []
+  let wheel_hits = signals::ref_new(0)
+  let tree = Tree::new(fn(r) {
+    tree_ref.v = Some(r.tree)
+    r.width(Some(300.0)).height(Some(200.0)) |> ignore
+    r.box(fn(b) {
+      b
+      .width(Some(150.0))
+      .height(Some(150.0))
+      .on_wheel_moves(fn(_) {
+        wheel_hits.v = wheel_hits.v + 1
+        true
+      })
+      .on_pinch(fn(ev) {
+        phases.push(ev.phase)
+        if ev.phase == .Began {
+          match tree_ref.v {
+            Some(t) => t.pinch_at(.Ended, 50.0, 50.0, 0.0, 0, 10.0) |> ignore
+            Option::None => ()
+          }
+        }
+        true
+      }) |> ignore
+    }) |> ignore
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  pinch_check(tree.pinch_at(.Began, 50.0, 50.0, 0.1, 0, 10.0), "Began interrupted by sync Ended returns true")
+  pinch_check(!tree.pinch_busy(), "not busy after Began->Ended")
+  pinch_check(
+    phases.length() == 2 && phases[0] == .Began && phases[1] == .Cancelled,
+    "handler saw Began then Cancelled once: \{phases.length()}",
+  )
+  pinch_check(tree.wheel_at(50.0, 50.0, 0.0, 20.0, wheel_fingers, 20.0), "normal wheel recovers after Began->Ended")
+  pinch_check(wheel_hits.v == 1, "on_wheel_moves saw wheel: \{wheel_hits.v}")
+  tree.dispose()
+
+  // 2. sets_together yielding on laid_nowhere(true) when direct binding already owns .Nowhere keeps pinch alive
+  let toggle = signals::signal(false)
+  let group_runs = signals::ref_new(0)
+  let node_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let phases2 : Array[PinchIs] = []
+  let tree2 = Tree::new(fn(r) {
+    r.width(Some(300.0)).height(Some(200.0)) |> ignore
+    let v = r.box(fn(b) {
+      b
+      .height(Some(150.0))
+      .sets_together(fn() { toggle.get() }, fn(on) {
+        group_runs.v = group_runs.v + 1
+        b.width(Some(if on { 120.0 } else { 100.0 })).laid_nowhere(on) |> ignore
+      })
+      .laid_nowhere(false)
+      .on_pinch(fn(ev) {
+        phases2.push(ev.phase)
+        true
+      }) |> ignore
+    })
+    node_ref.v = Some(v)
+  })
+  tree2.frame(300.0, 200.0, now=0.0)
+  pinch_check(group_runs.v == 1, "sets_together ran initially: \{group_runs.v}")
+  pinch_check(tree2.pinch_at(.Began, 50.0, 50.0, 0.0, 0, 10.0), "began before yielded sets_together")
+  toggle.set(true)
+  tree2.frame(300.0, 200.0, now=20.0)
+  pinch_check(group_runs.v == 2, "sets_together ran second time on toggle: \{group_runs.v}")
+  match node_ref.v {
+    Some(v) =>
+    pinch_check(
+      tree2.nodes[v.at].flex.style.display() == flex::Flex,
+      "node display remained Flex after yielded laid_nowhere(true)",
+    )
+    Option::None => ()
+  }
+  pinch_check(tree2.pinch_live(), "pinch still live when sets_together yielded laid_nowhere(true)")
+  pinch_check(phases2.length() == 1 && phases2[0] == .Began, "no spurious Cancelled: \{phases2.length()}")
+  pinch_check(tree2.pinch_at(.Ended, 50.0, 50.0, 0.0, 0, 30.0), "Ended delivered normally")
+  tree2.dispose()
+}
+
+///|
+test "on_pinch: SSOT A.Cancelled->Ended skips B, nested decline preserves outer claim, and Ended+nested decline absorbs fallback" {
+  // 1. A active; new Began at B cancels A; A.Cancelled fires sync Ended -> B is NEVER probed, !pinch_busy, wheel recovers
+  let tree1_ref : signals::Ref[Option[Tree]] = signals::ref_new(Option::None)
+  let b_hits = signals::ref_new(0)
+  let wheel_hits = signals::ref_new(0)
+  let tree1 = Tree::new(fn(r) {
+    tree1_ref.v = Some(r.tree)
+    r.width(Some(300.0)).height(Some(200.0)).as_row() |> ignore
+    r.box(fn(a) {
+      a.width(Some(150.0)).height(Some(200.0)).on_pinch(fn(ev) {
+        if ev.phase == .Cancelled {
+          match tree1_ref.v {
+            Some(t) => t.pinch_at(.Ended, 50.0, 50.0, 0.0, 0, 20.0) |> ignore
+            Option::None => ()
+          }
+        }
+        true
+      }) |> ignore
+    }) |> ignore
+    r.box(fn(b) {
+      b
+      .width(Some(150.0))
+      .height(Some(200.0))
+      .on_wheel_moves(fn(_) {
+        wheel_hits.v = wheel_hits.v + 1
+        true
+      })
+      .on_pinch(fn(_) {
+        b_hits.v = b_hits.v + 1
+        true
+      }) |> ignore
+    }) |> ignore
+  })
+  tree1.frame(300.0, 200.0, now=0.0)
+  pinch_check(tree1.pinch_at(.Began, 50.0, 50.0, 0.0, 0, 10.0), "A claimed Began")
+  pinch_check(tree1.pinch_at(.Began, 200.0, 50.0, 0.1, 0, 20.0), "outer Began absorbed after A.Cancelled->Ended")
+  pinch_check(b_hits.v == 0, "B must never be probed after A.Cancelled->Ended: \{b_hits.v}")
+  pinch_check(!tree1.pinch_busy(), "tree not busy after A.Cancelled->Ended")
+  pinch_check(tree1.wheel_at(200.0, 50.0, 0.0, 20.0, wheel_fingers, 30.0), "normal wheel recovers")
+  pinch_check(wheel_hits.v == 1, "on_wheel_moves saw wheel: \{wheel_hits.v}")
+  tree1.dispose()
+
+  // 2. Outer Began A triggers nested Began B (all decline), then A returns true -> A claims cleanly & receives Ended
+  //    (nested decline must NOT pollute declined flag)
+  let tree2_ref : signals::Ref[Option[Tree]] = signals::ref_new(Option::None)
+  let a2_phases : Array[PinchIs] = []
+  let tree2 = Tree::new(fn(r) {
+    tree2_ref.v = Some(r.tree)
+    r.width(Some(300.0)).height(Some(200.0)).as_row() |> ignore
+    r.box(fn(a) {
+      a.width(Some(150.0)).height(Some(200.0)).on_pinch(fn(ev) {
+        a2_phases.push(ev.phase)
+        if ev.phase == .Began {
+          match tree2_ref.v {
+            Some(t) => t.pinch_at(.Began, 200.0, 50.0, 0.0, 0, 10.0) |> ignore
+            Option::None => ()
+          }
+        }
+        true
+      }) |> ignore
+    }) |> ignore
+    r.box(fn(b) {
+      b.width(Some(150.0)).height(Some(200.0)).on_pinch(fn(_) { false }) |> ignore
+    }) |> ignore
+  })
+  tree2.frame(300.0, 200.0, now=0.0)
+  pinch_check(tree2.pinch_at(.Began, 50.0, 50.0, 0.1, 0, 10.0), "A claimed despite nested decline")
+  pinch_check(tree2.pinch_at(.Changed, 50.0, 50.0, 0.2, 0, 20.0), "A received Changed")
+  pinch_check(tree2.pinch_at(.Ended, 50.0, 50.0, 0.0, 0, 30.0), "A received Ended")
+  pinch_check(
+    a2_phases.length() == 3 && a2_phases[0] == .Began && a2_phases[1] == .Changed && a2_phases[2] == .Ended,
+    "A2 lifecycle intact: \{a2_phases.length()}",
+  )
+  tree2.dispose()
+
+  // 3. Outer Began A fires sync Ended, then nested Began B declines, then A returns false -> outer returns true (no stale fallback!)
+  let tree3_ref : signals::Ref[Option[Tree]] = signals::ref_new(Option::None)
+  let tree3 = Tree::new(fn(r) {
+    tree3_ref.v = Some(r.tree)
+    r.width(Some(300.0)).height(Some(200.0)).as_row() |> ignore
+    r.box(fn(a) {
+      a.width(Some(150.0)).height(Some(200.0)).on_pinch(fn(ev) {
+        if ev.phase == .Began {
+          match tree3_ref.v {
+            Some(t) => {
+              t.pinch_at(.Ended, 50.0, 50.0, 0.0, 0, 10.0) |> ignore
+              t.pinch_at(.Began, 200.0, 50.0, 0.0, 0, 10.0) |> ignore
+            }
+            Option::None => ()
+          }
+        }
+        false
+      }) |> ignore
+    }) |> ignore
+    r.box(fn(b) {
+      b.width(Some(150.0)).height(Some(200.0)).on_pinch(fn(_) { false }) |> ignore
+    }) |> ignore
+  })
+  tree3.frame(300.0, 200.0, now=0.0)
+  pinch_check(
+    tree3.pinch_at(.Began, 50.0, 50.0, 0.2, 0, 10.0),
+    "outer Began absorbed (returns true, no stale fallback) after sync Ended + nested decline",
+  )
+  pinch_check(!tree3.pinch_busy(), "tree3 not busy")
+  tree3.dispose()
+}
+
+///|
+test "on_pinch: bring_to at_moment Ended aborts Began before probe, and dispose() in Began absorbs with zero fallback" {
+  // 1. at_moment(10.0) fires Ended during bring_to(20.0) inside pinch_at(.Began, ..., 20.0)
+  let tree1_ref : signals::Ref[Option[Tree]] = signals::ref_new(Option::None)
+  let pinch_hits = signals::ref_new(0)
+  let wheel_hits = signals::ref_new(0)
+  let tree1 = Tree::new(fn(r) {
+    tree1_ref.v = Some(r.tree)
+    r.width(Some(300.0)).height(Some(200.0)) |> ignore
+    r.at_moment(10.0, fn() {
+      match tree1_ref.v {
+        Some(t) => t.pinch_at(.Ended, 50.0, 50.0, 0.0, 0, 10.0) |> ignore
+        Option::None => ()
+      }
+    }) |> ignore
+    r.box(fn(b) {
+      b
+      .width(Some(150.0))
+      .height(Some(150.0))
+      .on_wheel_moves(fn(_) {
+        wheel_hits.v = wheel_hits.v + 1
+        true
+      })
+      .on_pinch(fn(_) {
+        pinch_hits.v = pinch_hits.v + 1
+        true
+      }) |> ignore
+    }) |> ignore
+  })
+  tree1.frame(300.0, 200.0, now=0.0)
+  pinch_check(tree1.pinch_at(.Began, 50.0, 50.0, 0.1, 0, 20.0), "Began absorbed after bring_to at_moment Ended")
+  pinch_check(pinch_hits.v == 0, "handler never invoked after bring_to Ended: \{pinch_hits.v}")
+  pinch_check(!tree1.pinch_busy(), "tree1 not busy after bring_to Ended")
+  pinch_check(tree1.wheel_at(50.0, 50.0, 0.0, 20.0, wheel_fingers, 30.0), "normal wheel recovers")
+  pinch_check(wheel_hits.v == 1, "on_wheel_moves saw wheel: \{wheel_hits.v}")
+  tree1.dispose()
+
+  // 2. Began callback calls tree.dispose() and returns true -> handler receives 1 Cancelled, pinch_at returns true (no fallback)
+  let tree2_ref : signals::Ref[Option[Tree]] = signals::ref_new(Option::None)
+  let phases2 : Array[PinchIs] = []
+  let tree2 = Tree::new(fn(r) {
+    tree2_ref.v = Some(r.tree)
+    r.width(Some(300.0)).height(Some(200.0)) |> ignore
+    r.box(fn(b) {
+      b.width(Some(150.0)).height(Some(150.0)).on_pinch(fn(ev) {
+        phases2.push(ev.phase)
+        if ev.phase == .Began {
+          match tree2_ref.v {
+            Some(t) => t.dispose()
+            Option::None => ()
+          }
+        }
+        true
+      }) |> ignore
+    }) |> ignore
+  })
+  tree2.frame(300.0, 200.0, now=0.0)
+  pinch_check(tree2.pinch_at(.Began, 50.0, 50.0, 0.2, 0, 10.0), "dispose() returning true returns true (no fallback)")
+  pinch_check(
+    phases2.length() == 2 && phases2[0] == .Began && phases2[1] == .Cancelled,
+    "dispose() returning true delivered Began + Cancelled once: \{phases2.length()}",
+  )
+
+  // 3. Began callback calls tree.dispose() and returns false -> 0 Cancelled, pinch_at returns true (no fallback)
+  let tree3_ref : signals::Ref[Option[Tree]] = signals::ref_new(Option::None)
+  let phases3 : Array[PinchIs] = []
+  let tree3 = Tree::new(fn(r) {
+    tree3_ref.v = Some(r.tree)
+    r.width(Some(300.0)).height(Some(200.0)) |> ignore
+    r.box(fn(b) {
+      b.width(Some(150.0)).height(Some(150.0)).on_pinch(fn(ev) {
+        phases3.push(ev.phase)
+        if ev.phase == .Began {
+          match tree3_ref.v {
+            Some(t) => t.dispose()
+            Option::None => ()
+          }
+        }
+        false
+      }) |> ignore
+    }) |> ignore
+  })
+  tree3.frame(300.0, 200.0, now=0.0)
+  pinch_check(tree3.pinch_at(.Began, 50.0, 50.0, 0.2, 0, 10.0), "dispose() returning false returns true (no fallback)")
+  pinch_check(phases3.length() == 1 && phases3[0] == .Began, "dispose() returning false delivered no Cancelled: \{phases3.length()}")
+}
+
+///|
+test "on_pinch: PinchScope rejects cross-session non-starting events after at_moment takeover, and spent clears before blocked()" {
+  // 1a. A claims at 5ms; at_moment(10ms) starts Began claimed by B; at 20ms outer sends A's Changed/Ended/Cancelled
+  //     -> B's scale & lifecycle remain untouched (still active), outer returns true (absorbed)
+  for stale_phase in [PinchIs::Changed, PinchIs::Ended, PinchIs::Cancelled] {
+    let tree_ref : signals::Ref[Option[Tree]] = signals::ref_new(Option::None)
+    let b_phases : Array[PinchIs] = []
+    let b_scales : Array[Double] = []
+    let tree = Tree::new(fn(r) {
+      tree_ref.v = Some(r.tree)
+      r.width(Some(300.0)).height(Some(200.0)).as_row() |> ignore
+      r.at_moment(10.0, fn() {
+        match tree_ref.v {
+          Some(t) => t.pinch_at(.Began, 200.0, 50.0, 0.0, 0, 10.0) |> ignore
+          Option::None => ()
+        }
+      }) |> ignore
+      r.box(fn(a) {
+        a.width(Some(150.0)).height(Some(200.0)).on_pinch(fn(_) { true }) |> ignore
+      }) |> ignore
+      r.box(fn(b) {
+        b.width(Some(150.0)).height(Some(200.0)).on_pinch(fn(ev) {
+          b_phases.push(ev.phase)
+          b_scales.push(ev.scale)
+          true
+        }) |> ignore
+      }) |> ignore
+    })
+    tree.frame(300.0, 200.0, now=0.0)
+    pinch_check(tree.pinch_at(.Began, 50.0, 50.0, 0.0, 0, 5.0), "A claimed at 5ms")
+    pinch_check(
+      tree.pinch_at(stale_phase, 50.0, 50.0, 0.5, 0, 20.0),
+      "stale \{stale_phase.to_string()} absorbed after at_moment takeover",
+    )
+    pinch_check(tree.pinch_live(), "B still active after stale \{stale_phase.to_string()}")
+    pinch_check(
+      b_phases.length() == 1 && b_phases[0] == .Began && pinch_near(b_scales[0], 1.0),
+      "B untouched by stale \{stale_phase.to_string()}: len=\{b_phases.length()}",
+    )
+    tree.dispose()
+  }
+
+  // 1b. A claims at 5ms; at_moment(10ms) fires Began cancelling A and B declines; at 20ms outer sends A's Changed
+  //     -> absorbed (returns true, zero fallback)
+  let tree_d_ref : signals::Ref[Option[Tree]] = signals::ref_new(Option::None)
+  let tree_d = Tree::new(fn(r) {
+    tree_d_ref.v = Some(r.tree)
+    r.width(Some(300.0)).height(Some(200.0)).as_row() |> ignore
+    r.at_moment(10.0, fn() {
+      match tree_d_ref.v {
+        Some(t) => t.pinch_at(.Began, 200.0, 50.0, 0.0, 0, 10.0) |> ignore
+        Option::None => ()
+      }
+    }) |> ignore
+    r.box(fn(a) {
+      a.width(Some(150.0)).height(Some(200.0)).on_pinch(fn(_) { true }) |> ignore
+    }) |> ignore
+    r.box(fn(b) {
+      b.width(Some(150.0)).height(Some(200.0)).on_pinch(fn(_) { false }) |> ignore
+    }) |> ignore
+  })
+  tree_d.frame(300.0, 200.0, now=0.0)
+  pinch_check(tree_d.pinch_at(.Began, 50.0, 50.0, 0.0, 0, 5.0), "A claimed at 5ms (decline case)")
+  pinch_check(
+    tree_d.pinch_at(.Changed, 50.0, 50.0, 0.5, 0, 20.0),
+    "stale A Changed absorbed (returns true, no fallback) after at_moment B declined",
+  )
+  tree_d.dispose()
+
+  // 2. P2-1: Unmount captured target A (leaves p.spent=true without Ended), then Began on B with blocked=Some(false)
+  //    must clear p.spent before blocked() so B claims normally
+  let a_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let b_claimed = signals::ref_new(0)
+  let tree_s = Tree::new(fn(r) {
+    r.width(Some(300.0)).height(Some(200.0)).as_row() |> ignore
+    let a = r.box(fn(box) {
+      box.width(Some(150.0)).height(Some(200.0)).on_pinch(fn(_) { true }) |> ignore
+    })
+    a_ref.v = Some(a)
+    r.box(fn(b) {
+      b.width(Some(150.0)).height(Some(200.0)).on_pinch(fn(ev) {
+        if ev.phase == .Began {
+          b_claimed.v = b_claimed.v + 1
+        }
+        true
+      }) |> ignore
+    }) |> ignore
+  })
+  tree_s.frame(300.0, 200.0, now=0.0)
+  pinch_check(tree_s.pinch_at(.Began, 50.0, 50.0, 0.0, 0, 10.0), "A claimed before unmount")
+  match a_ref.v {
+    Some(v) => v.let_go()
+    Option::None => ()
+  }
+  pinch_check(tree_s.pinch_spent(), "spent=true after A unmount")
+  pinch_check(
+    tree_s.pinch_at(.Began, 200.0, 50.0, 0.1, 0, 20.0, blocked=Some(fn() { false })),
+    "new Began with blocked=false claimed B after prior spent",
+  )
+  pinch_check(b_claimed.v == 1 && tree_s.pinch_live(), "B received Began and became active: \{b_claimed.v}")
+  tree_s.dispose()
+}
+
+///|
+test "on_pinch: session_id clears same-gesture spent on bring_to unmount/rebind Ended/Cancelled, never clears B spent" {
+  // 1a. A claims at 5ms; at_moment(10ms) unmounts A (only registration -> spent=true);
+  //     at 20ms Ended / Cancelled arrives -> Cancelled once, !pinch_busy, side-table released, wheel_fingers scrolls
+  for end_phase in [PinchIs::Ended, PinchIs::Cancelled] {
+    let wheel_hits = signals::ref_new(0)
+    let a_cancels = signals::ref_new(0)
+    let a_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+    let moment_fired = signals::ref_new(0)
+    let tree = Tree::new(fn(r) {
+      r
+      .width(Some(300.0))
+      .height(Some(200.0))
+      .on_wheel_moves(fn(_) {
+        wheel_hits.v = wheel_hits.v + 1
+        true
+      }) |> ignore
+      r.at_moment(10.0, fn() {
+        moment_fired.v = moment_fired.v + 1
+        match a_ref.v {
+          Some(v) => v.let_go()
+          Option::None => ()
+        }
+      }) |> ignore
+      let a = r.box(fn(box) {
+        box.width(Some(300.0)).height(Some(200.0)).on_pinch(fn(ev) {
+          if ev.phase == .Cancelled {
+            a_cancels.v = a_cancels.v + 1
+          }
+          true
+        }) |> ignore
+      })
+      a_ref.v = Some(a)
+    })
+    tree.frame(300.0, 200.0, now=0.0)
+    pinch_check(tree.pinch_at(.Began, 50.0, 50.0, 0.0, 0, 5.0), "A claimed at 5ms")
+    pinch_check(
+      tree.pinch_at(end_phase, 50.0, 50.0, 0.0, 0, 20.0),
+      "same-gesture \{end_phase.to_string()} handled after bring_to unmount",
+    )
+    pinch_check(moment_fired.v == 1, "at_moment fired once (unmount \{end_phase.to_string()})")
+    pinch_check(a_cancels.v == 1, "A Cancelled exactly once (unmount \{end_phase.to_string()}): \{a_cancels.v}")
+    pinch_check(!tree.pinch_busy(), "!pinch_busy after unmount \{end_phase.to_string()}")
+    pinch_check(tree.pinch is Option::None, "side-table released after unmount \{end_phase.to_string()}")
+    pinch_check(tree.wheel_at(50.0, 50.0, 0.0, 60.0, wheel_fingers, 25.0), "wheel_fingers delivered after unmount")
+    pinch_check(wheel_hits.v == 1, "wheel_fingers reached wheel handler after unmount \{end_phase.to_string()}: \{wheel_hits.v}")
+    tree.dispose()
+  }
+
+  // 1b. A claims at 5ms; at_moment(10ms) rebinds on_pinch on A (spent=true);
+  //     at 20ms Ended / Cancelled arrives -> A Cancelled once, !pinch_busy, wheel_fingers reaches underlying wheel
+  for end_phase in [PinchIs::Ended, PinchIs::Cancelled] {
+    let wheel_hits = signals::ref_new(0)
+    let a_cancels = signals::ref_new(0)
+    let a_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+    let moment_fired = signals::ref_new(0)
+    let tree = Tree::new(fn(r) {
+      r
+      .width(Some(300.0))
+      .height(Some(200.0))
+      .on_wheel_moves(fn(_) {
+        wheel_hits.v = wheel_hits.v + 1
+        true
+      }) |> ignore
+      r.at_moment(10.0, fn() {
+        moment_fired.v = moment_fired.v + 1
+        match a_ref.v {
+          Some(v) => v.on_pinch(fn(_) { false }) |> ignore
+          Option::None => ()
+        }
+      }) |> ignore
+      let a = r.box(fn(box) {
+        box.width(Some(300.0)).height(Some(200.0)).on_pinch(fn(ev) {
+          if ev.phase == .Cancelled {
+            a_cancels.v = a_cancels.v + 1
+          }
+          true
+        }) |> ignore
+      })
+      a_ref.v = Some(a)
+    })
+    tree.frame(300.0, 200.0, now=0.0)
+    pinch_check(tree.pinch_at(.Began, 50.0, 50.0, 0.0, 0, 5.0), "A claimed at 5ms (rebind)")
+    pinch_check(
+      tree.pinch_at(end_phase, 50.0, 50.0, 0.0, 0, 20.0),
+      "same-gesture \{end_phase.to_string()} handled after bring_to rebind",
+    )
+    pinch_check(moment_fired.v == 1, "at_moment fired once (rebind \{end_phase.to_string()})")
+    pinch_check(a_cancels.v == 1, "A Cancelled exactly once (rebind \{end_phase.to_string()}): \{a_cancels.v}")
+    pinch_check(!tree.pinch_busy(), "!pinch_busy after rebind \{end_phase.to_string()}")
+    pinch_check(tree.wheel_at(50.0, 50.0, 0.0, 60.0, wheel_fingers, 25.0), "wheel_fingers delivered after rebind")
+    pinch_check(wheel_hits.v == 1, "wheel_fingers reached wheel handler after rebind \{end_phase.to_string()}: \{wheel_hits.v}")
+    tree.dispose()
+  }
+
+  // 2. A claims at 5ms; at_moment(10ms) has B take over and immediately unmount B (B is spent);
+  //    at 20ms outer delivers A's stale Ended -> MUST NOT clear B's spent!
+  for end_phase in [PinchIs::Ended, PinchIs::Cancelled] {
+    let b_ref : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+    let tree_ref : signals::Ref[Option[Tree]] = signals::ref_new(Option::None)
+    let moment_fired = signals::ref_new(0)
+    let tree = Tree::new(fn(r) {
+      tree_ref.v = Some(r.tree)
+      r.width(Some(300.0)).height(Some(200.0)).as_row() |> ignore
+      r.at_moment(10.0, fn() {
+        moment_fired.v = moment_fired.v + 1
+        match tree_ref.v {
+          Some(t) => {
+            t.pinch_at(.Began, 200.0, 50.0, 0.0, 0, 10.0) |> ignore
+            match b_ref.v {
+              Some(b) => b.let_go()
+              Option::None => ()
+            }
+          }
+          Option::None => ()
+        }
+      }) |> ignore
+      r.box(fn(a) {
+        a.width(Some(150.0)).height(Some(200.0)).on_pinch(fn(_) { true }) |> ignore
+      }) |> ignore
+      let b = r.box(fn(box) {
+        box.width(Some(150.0)).height(Some(200.0)).on_pinch(fn(_) { true }) |> ignore
+      })
+      b_ref.v = Some(b)
+    })
+    tree.frame(300.0, 200.0, now=0.0)
+    pinch_check(tree.pinch_at(.Began, 50.0, 50.0, 0.0, 0, 5.0), "A claimed at 5ms (B spent guard)")
+    pinch_check(
+      tree.pinch_at(end_phase, 50.0, 50.0, 0.0, 0, 20.0),
+      "stale A \{end_phase.to_string()} absorbed",
+    )
+    pinch_check(moment_fired.v == 1, "at_moment fired once (B spent guard)")
+    pinch_check(tree.pinch_spent(), "B spent MUST stay true after stale A \{end_phase.to_string()}")
+    tree.dispose()
+  }
+}

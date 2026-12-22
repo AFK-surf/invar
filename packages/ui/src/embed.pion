@@ -38,6 +38,9 @@ pub fn embed_start(
     in_host_window_id(wid, fn() { view_event(fn() { taken.v = window_key_taken(code, mods) }, what="key") })
     if taken.v { 1 } else { 0 }
   })
+  hostapi::set_pinch(fn(wid, phase, wx, wy, mag, mods) {
+    host_pinch_window(wid, phase, wx, wy, mag, mods)
+  })
   hostapi::set_app_state(fn(s) { on_app_state(s) })
   outside_told.v = hostapi::set_outside(fn(k, id, st) { on_outside(k, id, st) })
   hostapi::embed_start(

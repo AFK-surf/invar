@@ -574,6 +574,7 @@ fn Tree::wheel_sweep_ask(self : Tree, sw : WheelSweeps, id : NodeId, dx : Double
 fn Tree::wheel_sweep_let_go(self : Tree, sw : WheelSweeps, at : Int, gen : Int) -> Unit {
   guard sw.regs.get(at) is Some(r) && r.gen == gen else { return }
   collections::ordered_map_let_go(sw.regs, at)
+  self.wheel_node_maybe_dead(NodeId::{ at, gen })
   let mine = sw.target.at == at && sw.target.gen == gen
   if mine {
     match sw.state {
@@ -586,6 +587,29 @@ fn Tree::wheel_sweep_let_go(self : Tree, sw : WheelSweeps, at : Int, gen : Int) 
     }
   }
   self.wheel_sweep_idle(sw)
+}
+
+///|
+/// Final silent cleanup right before marking `(at, gen)` dead (`let_go_at` / `retire_parked_at`):
+/// drops any `on_wheel_sweep` registration or active target without firing callbacks so no stale closure
+/// or `wheel_nodes` entry can leak past node death.
+fn Tree::wheel_sweep_drop_reg_silent(self : Tree, sw : WheelSweeps, at : Int, gen : Int) -> Unit {
+  let mut changed = false
+  if sw.regs.get(at) is Some(r) && r.gen == gen {
+    collections::ordered_map_let_go(sw.regs, at)
+    self.wheel_node_maybe_dead(NodeId::{ at, gen })
+    changed = true
+  }
+  if sw.target.at == at && sw.target.gen == gen {
+    match sw.state {
+      .Spent => sw.target = wheel_sweep_none
+      _ => sw.still()
+    }
+    changed = true
+  }
+  if changed {
+    self.wheel_sweep_idle(sw)
+  }
 }
 
 ///|

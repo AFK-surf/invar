@@ -1,0 +1,1121 @@
+// First-class staged pinch-zoom gesture primitive (`View::on_pinch`):
+// - Zero expansion of core per-node structs (`Node`, `Bound`, `NodeLife`, `ViewBlock`, `NodeInteract`, `NodeInput`, `Look`).
+// - Lazy side-table on `Tree.pinch : Option[Pinches]`: `None` until the first node registers `on_pinch`, and released
+//   back to `None` once no registrations or active/declined sessions remain.
+// - `Began` bubbles innermost-first across the visible hit chain; the first handler returning `true` claims the session
+//   and receives all subsequent `Changed`/`Ended`/`Cancelled` events directly (`captured = true`) regardless of pointer
+//   travel. Unclaimed gestures fall back untouched to the legacy `wheel_pinch` path.
+
+///|
+/// Phase of a first-class pinch gesture (`View::on_pinch`).
+#derive(Eq)
+pub enum PinchIs {
+  Began
+  Changed
+  Ended
+  Cancelled
+}
+
+///|
+pub fn PinchIs::to_string(self : PinchIs) -> String {
+  match self {
+    PinchIs::Began => "Began"
+    PinchIs::Changed => "Changed"
+    PinchIs::Ended => "Ended"
+    PinchIs::Cancelled => "Cancelled"
+  }
+}
+
+///|
+/// Payload delivered to a `View::on_pinch` handler.
+pub struct Pinch {
+  pub phase : PinchIs
+  pub scale : Double
+  pub magnification : Double
+  pub wx : Double
+  pub wy : Double
+  pub x : Double
+  pub y : Double
+  pub dx : Double
+  pub dy : Double
+  pub w : Double
+  pub h : Double
+  pub mods : Int
+  pub captured : Bool
+  pub at : Double
+}
+
+///|
+/// Per-node registration in `Pinches.regs`, keyed by `node.at` and guarded by `gen` and monotonic `reg_id`.
+struct PinchReg {
+  gen : Int
+  reg_id : Int
+  handler : (Pinch) -> Bool
+}
+
+///|
+/// Sparse side-table holding all `on_pinch` registrations and the single active pinch session for a `Tree`.
+struct Pinches {
+  regs : collections::OrderedMap[Int, PinchReg]
+  mut active : Bool
+  mut declined : Bool
+  mut spent : Bool
+  mut probing : Int
+  mut next_reg_id : Int
+  mut target : NodeId
+  mut target_reg_id : Int
+  mut target_handler : Option[(Pinch) -> Bool]
+  mut scale : Double
+  mut raw_wx : Double
+  mut raw_wy : Double
+  mut pan_x : Double
+  mut pan_y : Double
+  mut last_mods : Int
+  mut epoch : Int
+  mut session_id : Int
+}
+
+///|
+fn pinch_finite(v : Double) -> Bool {
+  v == v && (v - v) == 0.0
+}
+
+///|
+fn pinch_clamp_scale(s : Double) -> Double {
+  if !pinch_finite(s) || s < 1.0e-3 {
+    1.0e-3
+  } else if s > 1.0e3 {
+    1.0e3
+  } else {
+    s
+  }
+}
+
+///|
+fn pinch_step_factor(mag : Double) -> Double {
+  let raw = 1.0 + mag
+  if !pinch_finite(raw) || raw < 0.05 {
+    0.05
+  } else {
+    raw
+  }
+}
+
+///|
+fn pinch_asked(f : (Pinch) -> Bool, ev : Pinch) -> Bool {
+  if signals::untracked_depth() > 0 {
+    let was_sub = signals::push_untracked()
+    let r = f(ev)
+    signals::pop_untracked(was_sub)
+    r
+  } else {
+    signals::untracked(fn() { f(ev) })
+  }
+}
+
+///|
+/// Register a first-class pinch gesture handler on this node.
+/// On `PinchIs::Began`, return `true` to claim and capture the gesture (`Changed`/`Ended`/`Cancelled` are then routed
+/// directly to this node), or `false` to let it bubble to outer ancestors or fall back to legacy `wheel_pinch`.
+pub fn View::on_pinch(self : View, f : (Pinch) -> Bool) -> View {
+  if self.no_box_refused("View::on_pinch") {
+    return self
+  }
+  guard self.live() is Some(_) else { return self }
+  let tree = self.tree
+  let id = self.id()
+  let p = match tree.pinch {
+    Some(p) => p
+    Option::None => {
+      let p = Pinches::{
+        regs: collections::ordered_map_new(),
+        active: false,
+        declined: false,
+        spent: false,
+        probing: 0,
+        next_reg_id: 0,
+        target: wheel_sweep_none,
+        target_reg_id: 0,
+        target_handler: Option::None,
+        scale: 1.0,
+        raw_wx: 0.0,
+        raw_wy: 0.0,
+        pan_x: 0.0,
+        pan_y: 0.0,
+        last_mods: 0,
+        epoch: 0,
+        session_id: 0,
+      }
+      tree.pinch = Some(p)
+      p
+    }
+  }
+  let was_active_self = p.active && p.target.at == id.at && p.target.gen == id.gen
+  p.next_reg_id = p.next_reg_id + 1
+  p.regs.set(id.at, PinchReg::{ gen: id.gen, reg_id: p.next_reg_id, handler: f })
+  tree.wheel_node_said(id)
+  tree.wheel_hit_valid = false
+  tree.wheel_plain_took = wheel_sweep_none
+  if was_active_self {
+    tree.pinch_cancel_now(p, tree.logic_said())
+  }
+  self
+}
+
+///|
+/// Whether node `id` currently has a live `on_pinch` registration.
+fn Tree::pinch_has(self : Tree, id : NodeId) -> Bool {
+  match self.pinch {
+    Some(p) =>
+    match p.regs.get(id.at) {
+      Some(r) => r.gen == id.gen
+      Option::None => false
+    }
+    Option::None => false
+  }
+}
+
+///|
+/// Look up the live `PinchReg` for `id`, verifying liveness and generation.
+fn Tree::pinch_reg(self : Tree, p : Pinches, id : NodeId) -> Option[PinchReg] {
+  guard id.at >= 0 && self.alive_id(id) else { return Option::None }
+  match p.regs.get(id.at) {
+    Some(r) if r.gen == id.gen => Some(r)
+    _ => Option::None
+  }
+}
+
+///|
+/// Whether `id` is still eligible to receive captured pinch events.
+fn Tree::pinch_eligible(self : Tree, id : NodeId) -> Bool {
+  self.alive_id(id) &&
+  self.wheel_sweep_attached(id.at) &&
+  !self.wheelless_at(id.at) &&
+  !self.nowhere_at(id.at)
+}
+
+///|
+/// Release `self.pinch` back to `None` when no registrations, active/spent sessions, or in-flight probes remain.
+fn Tree::pinch_idle(self : Tree, p : Pinches) -> Unit {
+  guard p.regs.is_empty() && !p.active && !p.spent && p.probing == 0 else { return }
+  match self.pinch {
+    Some(now) if physical_equal(now, p) => self.pinch = Option::None
+    _ => ()
+  }
+}
+
+///|
+/// Cancel the active pinch session (if any), clearing state and bumping `takeover_seq` before invoking the captured
+/// handler once. Always invokes the handler bound to the active session (`p.target_handler`), never a replacement
+/// closure written to `p.regs`.
+fn Tree::pinch_cancel_now(
+  self : Tree,
+  p : Pinches,
+  at : Double,
+  wx~ : Option[Double] = Option::None,
+  wy~ : Option[Double] = Option::None,
+  mods~ : Option[Int] = Option::None,
+  mark_spent~ : Bool = true,
+) -> Unit {
+  guard p.active else { return }
+  let target = p.target
+  let h_opt = p.target_handler
+  let scale = p.scale
+  let cur_raw_wx = match wx {
+    Some(v) if pinch_finite(v) => v
+    _ => p.raw_wx
+  }
+  let cur_raw_wy = match wy {
+    Some(v) if pinch_finite(v) => v
+    _ => p.raw_wy
+  }
+  let eff_wx = cur_raw_wx + p.pan_x
+  let eff_wy = cur_raw_wy + p.pan_y
+  let cur_mods = match mods {
+    Some(m) => m
+    Option::None => p.last_mods
+  }
+  p.epoch = p.epoch + 1
+  p.active = false
+  p.declined = false
+  p.spent = mark_spent
+  p.target = wheel_sweep_none
+  p.target_reg_id = 0
+  p.target_handler = Option::None
+  p.pan_x = 0.0
+  p.pan_y = 0.0
+  self.pinch_idle(p)
+  match h_opt {
+    Some(handler) => {
+      let (nx, ny, ns, w, h) = if target.at >= 0 &&
+      target.at < self.nodes.length() &&
+      self.nodes[target.at].is_live() &&
+      self.nodes[target.at].gen() == target.gen {
+        let (px, py, ps) = self.placed(target.at)
+        let n = self.nodes[target.at]
+        (px, py, if ps == 0.0 { 1.0 } else { ps }, n.flex.width, n.flex.height)
+      } else {
+        (0.0, 0.0, 1.0, 0.0, 0.0)
+      }
+      let ev = Pinch::{
+        phase: .Cancelled,
+        scale,
+        magnification: 0.0,
+        wx: eff_wx,
+        wy: eff_wy,
+        x: (eff_wx - nx) / ns,
+        y: (eff_wy - ny) / ns,
+        dx: 0.0,
+        dy: 0.0,
+        w,
+        h,
+        mods: cur_mods,
+        captured: true,
+        at,
+      }
+      pinch_asked(handler, ev) |> ignore
+    }
+    Option::None => ()
+  }
+}
+
+///|
+/// Deliver a single terminal `.Cancelled` to `handler` for `id` without touching any active session state on `p`.
+fn Tree::pinch_deliver_cancel_alone(
+  self : Tree,
+  id : NodeId,
+  handler : (Pinch) -> Bool,
+  scale : Double,
+  wx : Double,
+  wy : Double,
+  mods : Int,
+  at : Double,
+) -> Unit {
+  let (cnx, cny, cns, cw, ch) = if id.at >= 0 &&
+  id.at < self.nodes.length() &&
+  self.nodes[id.at].is_live() &&
+  self.nodes[id.at].gen() == id.gen {
+    let (px, py, ps) = self.placed(id.at)
+    let cn = self.nodes[id.at]
+    (px, py, if ps == 0.0 { 1.0 } else { ps }, cn.flex.width, cn.flex.height)
+  } else {
+    (0.0, 0.0, 1.0, 0.0, 0.0)
+  }
+  let cancel_ev = Pinch::{
+    phase: .Cancelled,
+    scale,
+    magnification: 0.0,
+    wx,
+    wy,
+    x: (wx - cnx) / cns,
+    y: (wy - cny) / cns,
+    dx: 0.0,
+    dy: 0.0,
+    w: cw,
+    h: ch,
+    mods,
+    captured: true,
+    at,
+  }
+  pinch_asked(handler, cancel_ev) |> ignore
+}
+
+///|
+/// Outermost-entry guard for staged pinch dispatch (`Tree::pinch_begin_scope` / `pinch_at_scoped` / `pinch_end_scope`).
+/// Captures `probing`, `epoch0`, and `was_declined` before host/UI event settlement (`view_event_said` / `bring_to`).
+pub struct PinchScope {
+  priv table : Option[Pinches]
+  priv starting : Bool
+  priv was_declined : Bool
+  priv was_active_or_spent : Bool
+  priv epoch0 : Int
+  priv session_id0 : Int
+}
+
+///|
+pub fn PinchScope::is_live(self : PinchScope) -> Bool {
+  self.table is Some(_)
+}
+
+///|
+pub fn PinchScope::is_starting(self : PinchScope) -> Bool {
+  self.starting
+}
+
+///|
+/// Handle a `p.epoch != sc.epoch0` mismatch after `view_event_said` / `bring_to` / `event` settlement.
+/// If this is the terminal `Ended`/`Cancelled` for the same physical gesture that became `spent` during
+/// settlement (same `session_id`, no new gesture claimed), clear `spent` and release the side-table if idle.
+/// Otherwise absorb without affecting any newly claimed or replaced session.
+fn Tree::pinch_epoch_mismatch(self : Tree, p : Pinches, sc : PinchScope, phase : PinchIs) -> Bool {
+  if !sc.starting &&
+  (phase == .Ended || phase == .Cancelled) &&
+  sc.was_active_or_spent &&
+  !p.active &&
+  p.spent &&
+  p.session_id == sc.session_id0 {
+    p.spent = false
+    p.declined = false
+    p.epoch = p.epoch + 1
+    self.pinch_idle(p)
+  }
+  true
+}
+
+///|
+/// Whether `self` is live and `self.pinch` still points to the exact `Pinches` instance `p`.
+fn Tree::pinch_same_live(self : Tree, p : Pinches) -> Bool {
+  self.nodes.length() > 0 &&
+  self.nodes[0].is_live() &&
+  self.pinch is Some(p2) &&
+  physical_equal(p2, p)
+}
+
+///|
+/// Enter an outermost pinch dispatch scope before running any host/UI settlement or `bring_to(t)`.
+pub fn Tree::pinch_begin_scope(self : Tree, phase : PinchIs) -> PinchScope {
+  guard self.pinch is Some(p) && self.nodes.length() > 0 && self.nodes[0].is_live() else {
+    return PinchScope::{
+      table: Option::None,
+      starting: false,
+      was_declined: false,
+      was_active_or_spent: false,
+      epoch0: 0,
+      session_id0: 0,
+    }
+  }
+  let starting = match phase {
+    .Began => true
+    .Changed => p.probing == 0 && !p.active && !p.spent && !p.declined
+    _ => false
+  }
+  let was_declined = p.declined
+  let was_active_or_spent = p.active || p.spent
+  let epoch0 = p.epoch
+  let session_id0 = p.session_id
+  if starting {
+    p.probing = p.probing + 1
+  }
+  PinchScope::{ table: Some(p), starting, was_declined, was_active_or_spent, epoch0, session_id0 }
+}
+
+///|
+/// Symmetrically close a `PinchScope` opened by `Tree::pinch_begin_scope`.
+pub fn Tree::pinch_end_scope(self : Tree, sc : PinchScope) -> Unit {
+  if sc.starting {
+    match sc.table {
+      Some(p) => {
+        p.probing = p.probing - 1
+        if self.pinch_same_live(p) {
+          self.pinch_idle(p)
+        }
+      }
+      Option::None => ()
+    }
+  }
+}
+
+///|
+fn Tree::pinch_at_scoped_inner(
+  self : Tree,
+  sc : PinchScope,
+  phase : PinchIs,
+  wx : Double,
+  wy : Double,
+  magnification : Double,
+  mods : Int,
+  at : Double,
+  blocked : Option[() -> Bool],
+  claimed_new : signals::Ref[Bool],
+) -> Bool {
+  guard sc.table is Some(p) else { return false }
+  let t = if self.cause_at >= 0.0 { self.cause_at } else { at }
+  if self.cause_at < 0.0 {
+    self.bring_to(t)
+  }
+  if !self.pinch_same_live(p) {
+    return true
+  }
+  if p.epoch != sc.epoch0 {
+    return self.pinch_epoch_mismatch(p, sc, phase)
+  }
+  if self.cause_at >= 0.0 {
+    self.events_open += 1
+    self.hits_batch_next()
+    signals::start_batch()
+    let r = if signals::untracked_depth() > 0 {
+      let was_sub = signals::push_untracked()
+      let res = self.pinch_at_body(p, sc, phase, wx, wy, magnification, mods, t, blocked, claimed_new)
+      signals::pop_untracked(was_sub)
+      res
+    } else {
+      signals::untracked(fn() {
+        self.pinch_at_body(p, sc, phase, wx, wy, magnification, mods, t, blocked, claimed_new)
+      })
+    }
+    signals::end_batch()
+    self.hits_batch_next()
+    self.events_open -= 1
+    self.acted_done()
+    self.gone_again()
+    return r
+  }
+  let took_ref = signals::ref_new(false)
+  let ran = signals::ref_new(false)
+  self.event(t, fn() {
+    ran.v = true
+    took_ref.v = self.pinch_at_body(p, sc, phase, wx, wy, magnification, mods, t, blocked, claimed_new)
+  })
+  if !ran.v {
+    true
+  } else {
+    took_ref.v
+  }
+}
+
+///|
+/// Dispatch a staged pinch event inside an already-opened `PinchScope`. Caller must close `sc` via `pinch_end_scope`.
+pub fn Tree::pinch_at_scoped(
+  self : Tree,
+  sc : PinchScope,
+  phase : PinchIs,
+  wx : Double,
+  wy : Double,
+  magnification : Double,
+  mods : Int,
+  at : Double,
+  blocked~ : Option[() -> Bool] = Option::None,
+  on_claim~ : Option[() -> Unit] = Option::None,
+) -> Bool {
+  let claimed_new = signals::ref_new(false)
+  let took = self.pinch_at_scoped_inner(sc, phase, wx, wy, magnification, mods, at, blocked, claimed_new)
+  if claimed_new.v {
+    match on_claim {
+      Some(f) => f()
+      Option::None => ()
+    }
+  }
+  took
+}
+
+///|
+/// Dispatch a staged pinch event at `(wx, wy)` in the window. Returns `true` when claimed or absorbed by `on_pinch`,
+/// `false` when unclaimed (caller falls back to legacy `wheel_pinch` for `Began`/`Changed`).
+pub fn Tree::pinch_at(
+  self : Tree,
+  phase : PinchIs,
+  wx : Double,
+  wy : Double,
+  magnification : Double,
+  mods : Int,
+  at : Double,
+  blocked~ : Option[() -> Bool] = Option::None,
+  on_claim~ : Option[() -> Unit] = Option::None,
+) -> Bool {
+  let sc = self.pinch_begin_scope(phase)
+  if !sc.is_live() {
+    return false
+  }
+  let claimed_new = signals::ref_new(false)
+  let took = self.pinch_at_scoped_inner(sc, phase, wx, wy, magnification, mods, at, blocked, claimed_new)
+  self.pinch_end_scope(sc)
+  if claimed_new.v {
+    match on_claim {
+      Some(f) => f()
+      Option::None => ()
+    }
+  }
+  took
+}
+
+///|
+fn Tree::pinch_begin_body(
+  self : Tree,
+  p : Pinches,
+  wx : Double,
+  wy : Double,
+  mag : Double,
+  mods : Int,
+  t : Double,
+  epoch0 : Int,
+  blocked : Option[() -> Bool],
+  claimed_new : signals::Ref[Bool],
+) -> Bool {
+  let mut cur_epoch = epoch0
+  if !self.pinch_same_live(p) || p.epoch != cur_epoch {
+    return true
+  }
+  if !pinch_finite(wx) || !pinch_finite(wy) {
+    p.declined = false
+    if p.active {
+      self.pinch_cancel_now(p, t, mark_spent=false)
+    } else {
+      if p.spent || p.probing > 1 {
+        p.epoch = p.epoch + 1
+      }
+      p.spent = false
+    }
+    return false
+  }
+  p.declined = false
+  if p.active {
+    let expected_epoch = cur_epoch + 1
+    self.pinch_cancel_now(p, t, mark_spent=false)
+    cur_epoch = expected_epoch
+    if !self.pinch_same_live(p) || p.epoch != cur_epoch || p.active || p.spent {
+      return true
+    }
+  }
+  p.spent = false
+  match blocked {
+    Some(is_blocked) => {
+      let b = is_blocked()
+      if !self.pinch_same_live(p) || p.epoch != cur_epoch || p.active || p.spent {
+        return true
+      }
+      if b {
+        if p.probing == 1 && !p.active && !p.spent {
+          p.declined = true
+        }
+        return false
+      }
+    }
+    Option::None => ()
+  }
+  if !self.moves_unlaid {
+    self.laid_now(via=7)
+  }
+  if !self.pinch_same_live(p) || p.epoch != cur_epoch || p.active || p.spent {
+    return true
+  }
+  let hits : Array[NodeId] = []
+  let now = self.logic_said()
+  self.each_drawn_found_nodes_raw(fn(_, _, node_at, cx, cy, _, s, _, _) {
+    let n0 = self.nodes[node_at]
+    let cid = n0.drawn_id(self, node_at)
+    let cw = n0.drawn_w(self, node_at)
+    let ch = n0.drawn_h(self, node_at)
+    if self.finger_on_at(cid, cw, ch, cx, cy, s, wx, wy, now, tracked=false, wheel=true) {
+      let n = if cid.at == node_at { n0 } else { self.nodes[cid.at] }
+      if n.interact.input.extra.on_wheel is Some(_) ||
+      n.interact.input.extra.on_drag is Some(_) ||
+      n.interact.input.has_on_press() ||
+      n.interact.input.bit(input_top_row) ||
+      (self.wheel_sweep is Some(_) && self.wheel_sweep_has(cid)) ||
+      self.pinch_has(cid) {
+        hits.push(cid)
+      }
+    }
+    false
+  }, wx, wy, wheels=true)
+  if !self.pinch_same_live(p) || p.epoch != cur_epoch || p.active || p.spent {
+    return true
+  }
+  let passed : Array[NodeId] = []
+  let mut k = hits.length() - 1
+  while k >= 0 {
+    let hit = hits[k]
+    k = k - 1
+    if !self.pinch_same_live(p) {
+      return true
+    }
+    let h = self.nodes[hit.at]
+    guard h.is_live() && h.gen() == hit.gen else { continue }
+    let mut held = false
+    for pa in passed {
+      if self.holds(pa, hit) {
+        held = true
+        break
+      }
+    }
+    if held {
+      continue
+    }
+    let chain : Array[NodeId] = []
+    let mut through : Option[NodeId] = Option::None
+    let mut i = hit.at
+    while i >= 0 {
+      let n = self.nodes[i]
+      chain.push(NodeId::{ at: i, gen: n.gen() })
+      if n.interact.input.bit(input_wheel_passes) {
+        through = Some(NodeId::{ at: i, gen: n.gen() })
+        break
+      }
+      i = n.parent()
+    }
+    for id in chain {
+      if !self.pinch_same_live(p) {
+        return true
+      }
+      guard self.pinch_eligible(id) else { continue }
+      guard self.pinch_reg(p, id) is Some(r) else { continue }
+      let n = self.nodes[id.at]
+      let (nx, ny, ps) = self.placed(id.at)
+      let ns = if ps == 0.0 { 1.0 } else { ps }
+      let scale0 = pinch_clamp_scale(pinch_step_factor(mag))
+      let ev = Pinch::{
+        phase: .Began,
+        scale: scale0,
+        magnification: mag,
+        wx,
+        wy,
+        x: (wx - nx) / ns,
+        y: (wy - ny) / ns,
+        dx: 0.0,
+        dy: 0.0,
+        w: n.flex.width,
+        h: n.flex.height,
+        mods,
+        captured: false,
+        at: t,
+      }
+      let claimed = pinch_asked(r.handler, ev)
+      if !self.pinch_same_live(p) {
+        if claimed {
+          let cancel_ev = Pinch::{
+            phase: .Cancelled,
+            scale: scale0,
+            magnification: 0.0,
+            wx,
+            wy,
+            x: ev.x,
+            y: ev.y,
+            dx: 0.0,
+            dy: 0.0,
+            w: ev.w,
+            h: ev.h,
+            mods,
+            captured: true,
+            at: t,
+          }
+          pinch_asked(r.handler, cancel_ev) |> ignore
+        }
+        return true
+      }
+      if p.epoch != cur_epoch {
+        if claimed {
+          self.pinch_deliver_cancel_alone(id, r.handler, scale0, wx, wy, mods, t)
+        }
+        return true
+      }
+      if claimed {
+        if self.pinch_reg(p, id) is Some(r_now) &&
+        r_now.reg_id == r.reg_id &&
+        self.pinch_eligible(id) {
+          p.epoch = p.epoch + 1
+          p.session_id = p.session_id + 1
+          p.active = true
+          p.declined = false
+          p.spent = false
+          p.target = id
+          p.target_reg_id = r.reg_id
+          p.target_handler = Some(r.handler)
+          p.scale = scale0
+          p.raw_wx = wx
+          p.raw_wy = wy
+          p.pan_x = 0.0
+          p.pan_y = 0.0
+          p.last_mods = mods
+          if self.wheel_sweep is Some(sw) {
+            self.wheel_sweep_call_off(sw)
+          }
+          self.wheel_burst_clear()
+          self.wheel_hit_valid = false
+        } else {
+          p.epoch = p.epoch + 1
+          p.session_id = p.session_id + 1
+          p.active = false
+          p.declined = false
+          p.spent = true
+          p.target = wheel_sweep_none
+          p.target_reg_id = 0
+          p.target_handler = Option::None
+          p.pan_x = 0.0
+          p.pan_y = 0.0
+          if self.wheel_sweep is Some(sw) {
+            self.wheel_sweep_call_off(sw)
+          }
+          self.wheel_burst_clear()
+          self.wheel_hit_valid = false
+          self.pinch_deliver_cancel_alone(id, r.handler, scale0, wx, wy, mods, t)
+        }
+        claimed_new.v = true
+        return true
+      }
+    }
+    guard through is Some(pa) else { break }
+    passed.push(pa)
+  }
+  if !self.pinch_same_live(p) || p.epoch != cur_epoch || p.active || p.spent {
+    return true
+  }
+  if p.probing == 1 && !p.active && !p.spent {
+    p.declined = true
+  }
+  false
+}
+
+///|
+fn Tree::pinch_at_body(
+  self : Tree,
+  p : Pinches,
+  sc : PinchScope,
+  phase : PinchIs,
+  wx : Double,
+  wy : Double,
+  magnification : Double,
+  mods : Int,
+  t : Double,
+  blocked : Option[() -> Bool],
+  claimed_new : signals::Ref[Bool],
+) -> Bool {
+  if !self.pinch_same_live(p) {
+    return true
+  }
+  if p.epoch != sc.epoch0 {
+    return self.pinch_epoch_mismatch(p, sc, phase)
+  }
+  let mag = if pinch_finite(magnification) { magnification } else { 0.0 }
+  match phase {
+    .Began => self.pinch_begin_body(p, wx, wy, mag, mods, t, sc.epoch0, blocked, claimed_new)
+    .Changed => {
+      if sc.starting {
+        return self.pinch_begin_body(p, wx, wy, mag, mods, t, sc.epoch0, blocked, claimed_new)
+      }
+      if p.probing > 0 {
+        return true
+      }
+      if p.active {
+        let target = p.target
+        guard p.target_handler is Some(handler) &&
+        self.pinch_reg(p, target) is Some(r) &&
+        r.reg_id == p.target_reg_id &&
+        self.pinch_eligible(target) else {
+          self.pinch_cancel_now(p, t)
+          return true
+        }
+        let cur_raw_wx = if pinch_finite(wx) { wx } else { p.raw_wx }
+        let cur_raw_wy = if pinch_finite(wy) { wy } else { p.raw_wy }
+        let dx = cur_raw_wx - p.raw_wx
+        let dy = cur_raw_wy - p.raw_wy
+        let next_scale = pinch_clamp_scale(p.scale * pinch_step_factor(mag))
+        p.scale = next_scale
+        p.raw_wx = cur_raw_wx
+        p.raw_wy = cur_raw_wy
+        p.last_mods = mods
+        let eff_wx = cur_raw_wx + p.pan_x
+        let eff_wy = cur_raw_wy + p.pan_y
+        let n = self.nodes[target.at]
+        let (nx, ny, ps) = self.placed(target.at)
+        let ns = if ps == 0.0 { 1.0 } else { ps }
+        let ev = Pinch::{
+          phase: .Changed,
+          scale: next_scale,
+          magnification: mag,
+          wx: eff_wx,
+          wy: eff_wy,
+          x: (eff_wx - nx) / ns,
+          y: (eff_wy - ny) / ns,
+          dx,
+          dy,
+          w: n.flex.width,
+          h: n.flex.height,
+          mods,
+          captured: true,
+          at: t,
+        }
+        pinch_asked(handler, ev) |> ignore
+        return true
+      }
+      if p.spent {
+        return true
+      }
+      if p.declined {
+        return false
+      }
+      !sc.was_declined
+    }
+    .Ended => {
+      p.declined = false
+      if !p.active {
+        if p.spent || p.probing > 0 {
+          p.epoch = p.epoch + 1
+        }
+        p.spent = false
+        self.pinch_idle(p)
+        return true
+      }
+      let target = p.target
+      let h_opt = p.target_handler
+      let scale = p.scale
+      let cur_raw_wx = if pinch_finite(wx) { wx } else { p.raw_wx }
+      let cur_raw_wy = if pinch_finite(wy) { wy } else { p.raw_wy }
+      let eff_wx = cur_raw_wx + p.pan_x
+      let eff_wy = cur_raw_wy + p.pan_y
+      p.epoch = p.epoch + 1
+      p.active = false
+      p.spent = false
+      p.target = wheel_sweep_none
+      p.target_reg_id = 0
+      p.target_handler = Option::None
+      p.pan_x = 0.0
+      p.pan_y = 0.0
+      self.pinch_idle(p)
+      match h_opt {
+        Some(handler) => {
+          let (nx, ny, ns, w, h) = if target.at >= 0 &&
+          target.at < self.nodes.length() &&
+          self.nodes[target.at].is_live() &&
+          self.nodes[target.at].gen() == target.gen {
+            let (px, py, ps) = self.placed(target.at)
+            let n = self.nodes[target.at]
+            (px, py, if ps == 0.0 { 1.0 } else { ps }, n.flex.width, n.flex.height)
+          } else {
+            (0.0, 0.0, 1.0, 0.0, 0.0)
+          }
+          let ev = Pinch::{
+            phase: .Ended,
+            scale,
+            magnification: 0.0,
+            wx: eff_wx,
+            wy: eff_wy,
+            x: (eff_wx - nx) / ns,
+            y: (eff_wy - ny) / ns,
+            dx: 0.0,
+            dy: 0.0,
+            w,
+            h,
+            mods,
+            captured: true,
+            at: t,
+          }
+          pinch_asked(handler, ev) |> ignore
+        }
+        Option::None => ()
+      }
+      true
+    }
+    .Cancelled => {
+      p.declined = false
+      if !p.active {
+        if p.spent || p.probing > 0 {
+          p.epoch = p.epoch + 1
+        }
+        p.spent = false
+        self.pinch_idle(p)
+        return true
+      }
+      self.pinch_cancel_now(
+        p,
+        t,
+        wx=if pinch_finite(wx) { Some(wx) } else { Option::None },
+        wy=if pinch_finite(wy) { Some(wy) } else { Option::None },
+        mods=Some(mods),
+        mark_spent=false,
+      )
+      true
+    }
+  }
+}
+
+///|
+/// While a pinch session is active, swallow wheel samples to keep `WheelSweeps` and underlying scrollers quiet,
+/// folding concurrent fine two-finger trackpad pan (`wheel_fingers` without notch/momentum/lift/touch/pinch)
+/// into a `PinchIs::Changed` focal-point delta on the captured target.
+fn Tree::pinch_on_wheel(self : Tree, p : Pinches, dx : Double, dy : Double, mods : Int, t : Double) -> Bool {
+  if !p.active {
+    if p.spent {
+      if (mods & (wheel_fingers | wheel_pinch)) != 0 {
+        self.wheel_sweep_took(wheel_sweep_none)
+        return true
+      }
+      if (mods & wheel_notch) != 0 {
+        p.spent = false
+        self.pinch_idle(p)
+      }
+      return false
+    }
+    return false
+  }
+  let target = p.target
+  guard p.target_handler is Some(handler) &&
+  self.pinch_reg(p, target) is Some(r) &&
+  r.reg_id == p.target_reg_id &&
+  self.pinch_eligible(target) else {
+    self.pinch_cancel_now(p, t)
+    self.wheel_sweep_took(wheel_sweep_none)
+    return true
+  }
+  self.wheel_sweep_took(target)
+  let fine_pan = (mods & wheel_fingers) != 0 &&
+  (mods & (wheel_notch | wheel_momentum | wheel_lift | wheel_touch | wheel_pinch)) == 0
+  if fine_pan && (dx != 0.0 || dy != 0.0) {
+    let pdx = if pinch_finite(dx) { -dx } else { 0.0 }
+    let pdy = if pinch_finite(dy) { -dy } else { 0.0 }
+    if pdx != 0.0 || pdy != 0.0 {
+      p.pan_x = p.pan_x + pdx
+      p.pan_y = p.pan_y + pdy
+      let eff_wx = p.raw_wx + p.pan_x
+      let eff_wy = p.raw_wy + p.pan_y
+      let n = self.nodes[target.at]
+      let (nx, ny, ps) = self.placed(target.at)
+      let ns = if ps == 0.0 { 1.0 } else { ps }
+      let ev = Pinch::{
+        phase: .Changed,
+        scale: p.scale,
+        magnification: 0.0,
+        wx: eff_wx,
+        wy: eff_wy,
+        x: (eff_wx - nx) / ns,
+        y: (eff_wy - ny) / ns,
+        dx: pdx,
+        dy: pdy,
+        w: n.flex.width,
+        h: n.flex.height,
+        mods: mods & 15,
+        captured: true,
+        at: t,
+      }
+      pinch_asked(handler, ev) |> ignore
+    }
+  }
+  true
+}
+
+///|
+/// Hook 1 (`Tree::let_go_at`): remove registration for `(at, gen)`, guard `wheel_node_dead`, and cancel if active.
+fn Tree::pinch_let_go(self : Tree, p : Pinches, at : Int, gen : Int) -> Unit {
+  guard p.regs.get(at) is Some(r) && r.gen == gen else { return }
+  collections::ordered_map_let_go(p.regs, at)
+  self.wheel_node_maybe_dead(NodeId::{ at, gen })
+  if p.active && p.target.at == at && p.target.gen == gen {
+    self.pinch_cancel_now(p, self.logic_said())
+    return
+  }
+  self.pinch_idle(p)
+}
+
+///|
+/// Hook 1b (`Tree::let_go_at` & `Tree::retire_parked_at`, right before marking `n` dead):
+/// silently drop any registration re-added on `(at, gen)` during teardown callbacks so no stale closure
+/// or `wheel_nodes` entry can leak past node death.
+fn Tree::pinch_drop_reg_silent(self : Tree, p : Pinches, at : Int, gen : Int) -> Unit {
+  let mut changed = false
+  if p.regs.get(at) is Some(r) && r.gen == gen {
+    collections::ordered_map_let_go(p.regs, at)
+    self.wheel_node_maybe_dead(NodeId::{ at, gen })
+    changed = true
+  }
+  if p.active && p.target.at == at && p.target.gen == gen {
+    p.epoch = p.epoch + 1
+    p.active = false
+    p.declined = false
+    p.spent = true
+    p.target = wheel_sweep_none
+    p.target_reg_id = 0
+    p.target_handler = Option::None
+    p.pan_x = 0.0
+    p.pan_y = 0.0
+    changed = true
+  }
+  if changed {
+    self.pinch_idle(p)
+  }
+}
+
+///|
+/// Hook 2/3/4 (`View::presses(false)`, `View::park`, `View::leave`, `View::laid_nowhere(true)`):
+/// cancel an active pinch whose target lies inside subtree `at`.
+fn Tree::pinch_lost_in(self : Tree, at : Int) -> Unit {
+  guard self.pinch is Some(p) && p.active && p.target.at >= 0 && self.alive_id(p.target) else { return }
+  guard self.wheel_sweep_within(p.target.at, at) else { return }
+  self.pinch_cancel_now(p, self.logic_said())
+}
+
+///|
+/// Hook 5 (`Tree::modals_now`): cancel an active pinch if its target is no longer eligible.
+fn Tree::pinch_check_eligible(self : Tree) -> Unit {
+  guard self.pinch is Some(p) && p.active else { return }
+  guard !self.pinch_eligible(p.target) else { return }
+  self.pinch_cancel_now(p, self.logic_said())
+}
+
+///|
+/// Hook 6 (`view_sweeps_lost` on window blur/background/close/detach): cancel an active pinch once.
+pub fn Tree::pinch_lost(self : Tree) -> Unit {
+  guard self.pinch is Some(p) else { return }
+  p.declined = false
+  if p.active {
+    self.pinch_cancel_now(p, self.logic_said(), mark_spent=false)
+  } else {
+    if p.spent || p.probing > 0 {
+      p.epoch = p.epoch + 1
+    }
+    p.spent = false
+    self.pinch_idle(p)
+  }
+}
+
+///|
+/// Mark the current physical pinch as declined (used when `old_root_hit` intercepts `Began` above the tree)
+/// so trailing `Changed` samples fall back to legacy `wheel_pinch` until physical `Ended`/`Cancelled`.
+pub fn Tree::pinch_decline(self : Tree) -> Unit {
+  guard self.pinch is Some(p) else { return }
+  if !p.active && !p.spent && p.probing == 0 {
+    p.declined = true
+  }
+}
+
+///|
+/// Whether a pinch session is active, spent, or currently probing `Began`.
+pub fn Tree::pinch_busy(self : Tree) -> Bool {
+  match self.pinch {
+    Some(p) => p.active || p.spent || p.probing > 0
+    Option::None => false
+  }
+}
+
+///|
+/// Whether the current physical pinch was declined (trailing `Changed` falls back to `wheel_pinch`).
+pub fn Tree::pinch_declined(self : Tree) -> Bool {
+  match self.pinch {
+    Some(p) => p.declined
+    Option::None => false
+  }
+}
+
+///|
+/// Whether this tree currently has any `on_pinch` registrations or an active/spent pinch session.
+pub fn Tree::has_pinch(self : Tree) -> Bool {
+  self.pinch is Some(_)
+}
+
+///|
+/// Whether a pinch session is currently active on this tree.
+pub fn Tree::pinch_live(self : Tree) -> Bool {
+  match self.pinch {
+    Some(p) => p.active
+    Option::None => false
+  }
+}
+
+///|
+/// Whether a cancelled pinch session is currently swallowing trailing physical events until finger lift.
+pub fn Tree::pinch_spent(self : Tree) -> Bool {
+  match self.pinch {
+    Some(p) => p.spent
+    Option::None => false
+  }
+}
+
+///|
+/// Hook 7 (`Tree::let_go_kept`): drop the entire side-table on tree disposal.
+fn Tree::pinch_forget(self : Tree) -> Unit {
+  self.pinch = Option::None
+}
+
+///|
+/// For tests: whether the lazy pinch side-table is currently allocated.
+fn Tree::pinch_table_allocated(self : Tree) -> Bool {
+  self.pinch is Some(_)
+}

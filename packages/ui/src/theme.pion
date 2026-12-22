@@ -779,6 +779,8 @@ pub fn Ctx::with_theme(self : Ctx, t : Theme, body : () -> Unit) -> Unit {
 /// Which way words and rows run (Radix's DirectionProvider, CSS's `dir`): view's, the one a view's node says
 /// (view::View::dir) and an old view builds in (Ctx::set_direction).
 pub use view::Direction
+pub use view::PinchIs
+pub use view::Pinch
 
 ///|
 /// The direction in force where the view is building.

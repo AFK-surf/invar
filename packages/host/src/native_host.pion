@@ -37,6 +37,7 @@ pub fn native_host() -> hostapi::Host {
   let h = hostapi::Host::noop()
   h.set_window_zoom = set_window_zoom
   h.set_window_key = set_window_key
+  h.set_pinch = set_pinch
   h.wheel_kept = wheel_kept
   h.window_setup = window_setup
   h.window_hold = window_hold
