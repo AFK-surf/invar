@@ -433,6 +433,11 @@ pub struct KeyedList[K, V] {
   same : (V, V) -> Bool
 }
 
+/// Create an ordered reactive key-value store. `same` should be a stable,
+/// transitive, non-reentrant equivalence relation (it must not re-entrantly
+/// mutate this `KeyedList`, and two values deemed equal must be
+/// interchangeable to subscribers). When an existing key receives a value
+/// with `same == true` but a distinct reference, `vals` is silently refreshed.
 pub fn keyed_list[K : Eq, V](same? : (V, V) -> Bool) -> KeyedList[K, V] {
   let cmp = match same {
     Some(f) => f

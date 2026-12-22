@@ -44,14 +44,17 @@ test "identity map starts empty, grows, and swaps windows" {
 
 test "journal storage waits for the first entry" {
   let old_ring = journal_ring.v
+  let old_cpu = journal_ring_cpu.v
   let old_at = journal_at[0]
   let old_from = journal_at[1]
   journal_ring.v = []
+  journal_ring_cpu.v = []
   journal_at.fill(0)
-  debug_assert(journal().is_empty() && journal_ring.v.length() == 0, "empty journal")
+  debug_assert(journal().is_empty() && journal_ring.v.length() == 0 && journal_ring_cpu.v.length() == 0, "empty journal")
   journal_put(Entry::Boundary(Seal::Idle, 0.0))
-  debug_assert(journal_ring.v.length() == journal_cap && journal().length() == 1, "first entry")
+  debug_assert(journal_ring.v.length() == journal_cap && journal_ring_cpu.v.length() == journal_cap && journal().length() == 1, "first entry")
   journal_ring.v = old_ring
+  journal_ring_cpu.v = old_cpu
   journal_at[0] = old_at
   journal_at[1] = old_from
 }

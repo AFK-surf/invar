@@ -2431,10 +2431,13 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     // (a page's list's pulled past its end, where its platform's is; but at its end in a list that can still go that
     // way, that one's to scroll, as nested scrolls are on both: a list as tall as what it holds never keeps a finger
     // from the page it stands in)
-    let can = (if along < 0.0 { x < s.most() } else { x > 0.0 }) ||
-    (s.as_list && (self.tree.by_host.list_feel)().0 != Desktop && (across || !self.tree.list_round_goes(self.at, along < 0.0)))
+    let sl = slop()
+    let directional = along.abs() > sl && along.abs() >= other.abs()
+    let can = directional &&
+    ((if along < 0.0 { x < s.most() } else { x > 0.0 }) ||
+      (s.as_list && (self.tree.by_host.list_feel)().0 != Desktop && (across || !self.tree.list_round_goes(self.at, along < 0.0))))
     // allow zoomed list to claim 2D pan past slop (scroll_zoom)
-    let takes = (along.abs() > slop() && along.abs() >= other.abs() && can) || s.zoom_claims(dx, dy, slop())
+    let takes = can || s.zoom_claims(dx, dy, sl)
     s.claimed = takes
     takes
   }, scrolls=true, for_in?=for_in)

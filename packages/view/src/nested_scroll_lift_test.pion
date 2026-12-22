@@ -1,0 +1,54 @@
+import "signals"
+
+test "list_round_goes stops at a lifting layer node" {
+  let outer = Scroll::new()
+  let inner = Scroll::new()
+  let layer_id : signals::Ref[Option[NodeId]] = signals::ref_new(None)
+  let inner_id : signals::Ref[Option[NodeId]] = signals::ref_new(None)
+  let t = Tree::new(fn(root : View) -> Unit {
+    root.width(300.0).height(400.0)
+    root.box(fn(page : View) -> Unit {
+      page.width(300.0).height(400.0).scrolls(outer, fn(col : View) -> Unit {
+        col.box(fn(layer : View) -> Unit {
+          layer_id.v = Some(layer.id())
+          layer.width(300.0).height(200.0).shrink(0.0)
+          layer.box(fn(frame : View) -> Unit {
+            inner_id.v = Some(frame.id())
+            frame.width(300.0).height(200.0).scrolls(inner, fn(held : View) -> Unit {
+              held.box(fn(b : View) -> Unit {
+                b.width(300.0).height(200.0).shrink(0.0)
+              })
+            })
+          })
+        })
+        col.box(fn(tail : View) -> Unit {
+          tail.width(300.0).height(400.0).shrink(0.0)
+        })
+      })
+    })
+  })
+  t.at(0.0)
+  let _ = t.frame(300.0, 400.0, now=0.0)
+  outer.put(100.0)
+  guard layer_id.v is Some(lid) && inner_id.v is Some(iid) else {
+    abort("missing nested scroll nodes")
+  }
+  debug_assert(t.lists_scrolled.length() == 2, "two scrolled lists expected")
+  debug_assert(t.list_round_goes(iid.at, true), "outer can go down without lift")
+  debug_assert(t.list_round_goes(iid.at, false), "outer can go up without lift")
+  let n = t.nodes[lid.at]
+  let rect = (0.0, 0.0, 300.0, 200.0)
+  n.motion_mut().lift = Some(Lift::{
+    follow: lid.at, top: 0, top_gen: 0, top_watches: None, host: 0, box: false,
+    kids_a: 1.0, old: false, from_s: 1.0, hang: rect, d: rect, late: 0.0,
+    k: 1.0, ky: 1.0, fixed: None, a: 1.0, from: t.look_from(lid.at, 1.0),
+    stays: None, within: None, from_cut: None, particle: false, bare_ground: false,
+    origin: rect, t_lin: 0.0, has_old: false,
+  })
+  debug_assert(!t.list_round_goes(iid.at, true), "lift stops downward handoff")
+  debug_assert(!t.list_round_goes(iid.at, false), "lift stops upward handoff")
+  n.motion_mut().lift = None
+  debug_assert(t.list_round_goes(iid.at, true), "clearing lift restores downward handoff")
+  debug_assert(t.list_round_goes(iid.at, false), "clearing lift restores upward handoff")
+  t.dispose()
+}
