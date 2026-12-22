@@ -122,13 +122,15 @@ fn repaint_words(name : String, paint : Bool, before~ : String = "one", after~ :
 
 test "words repaint: fixed boxes" {
   repaint_words("fixed", true)
+  repaint_words("baseline", true)
+  repaint_words("first line", true)
   repaint_words("min", true)
   repaint_words("shrink", true)
   repaint_words("middle", true)
 }
 
 test "words repaint: layout dependencies" {
-  for name in ["auto width", "auto height", "baseline", "first line", "shorter", "placed"] {
+  for name in ["auto width", "auto height", "shorter", "placed"] {
     repaint_words(name, false)
   }
   repaint_words("cut", false, after="a_very_long_filename.txt")
@@ -318,4 +320,104 @@ test "words repaint: margin note" {
       })
     })
   })
+}
+
+fn changed_line(baseline : Bool) -> Unit {
+  let ys : Array[(Double, Double)] = []
+  for start in ["1,204", "87"] {
+    let said = signals::signal(start)
+    let vs : Array[view::View] = []
+    let tree = view::Tree::new(fn(root) {
+      root.row(true)
+      if baseline { root.lines_up_baseline(true) } else { root.lines_up_first_line(true) }
+      for i in 0..<2 {
+        vs.push(root.box(fn(v) {
+          v.words(fn() { if i == 0 { said.get() } else { "other" } }, look=view::WordsLook::of(13.0, line=16.0, wrap=false), one_line=true).size(80.0, 16.0)
+        }))
+      }
+    }, measure=fn(s, _, _, _) {
+      let base = if s == "87" { 14.0 } else if s == "other" { 12.0 } else { 2.0 }
+      flex::first_line_told(base, base / 2.0)
+      (80.0, 16.0)
+    })
+    tree.frame(200.0, 100.0, now=0.0) |> ignore
+    let laid = tree.work().laid
+    said.set("87")
+    tree.frame(200.0, 100.0, now=16.0) |> ignore
+    tree.frame(200.0, 100.0, now=32.0) |> ignore
+    debug_assert(vs[0].shows_words_now("87"), "text did not update")
+    if start != "87" { debug_assert(tree.work().laid > laid, "different first lines need layout") }
+    ys.push((vs[0].rect().1, vs[1].rect().1))
+    tree.dispose()
+  }
+  debug_assert(ys[0].0 == ys[1].0 && ys[0].1 == ys[1].1, "baseline=\{baseline} updated=\{ys[0].0},\{ys[0].1} fresh=\{ys[1].0},\{ys[1].1}")
+}
+
+test "words repaint: changed middle matches fresh layout" { changed_line(false) }
+test "words repaint: changed baseline matches fresh layout" { changed_line(true) }
+
+test "words repaint: a fixed amount still lines up after two updates" {
+  let said = signals::signal("1,204")
+  let t = Tester::tree(fn(root) {
+    root.box(fn(row) {
+      row.row(true).lines_up_first_line(true)
+      row.box(fn(v) {
+        v.words(fn() { said.get() }, look=view::WordsLook::of(13.0, line=16.0, wrap=false)).size(80.0, 16.0)
+      })
+    })
+  }, w=200.0, h=100.0)
+  t.frames(2)
+  for s in ["87", "102"] {
+    said.set(s)
+    t.frame()
+    debug_assert(t.frame_perf().tree_laid == 0, "laid out " + t.frame_perf().tree_laid.to_string())
+  }
+  t.dispose()
+}
+
+test "words repaint: mixed changes keep every box where a new row puts it" {
+  let samples = ["1,204", "87", "Hello", "中文", "A界文", "語🙂", "long words in this box"]
+  for baseline in [false, true] {
+    let word = signals::signal(samples[0])
+    let align = signals::signal(true)
+    let size = signals::signal(13.0)
+    let vs : Array[view::View] = []
+    let make = fn() {
+      vs.clear()
+      let t = Tester::tree(fn(root) {
+        root.row(true)
+        if baseline { root.lines_up_baseline(align) } else { root.lines_up_first_line(align) }
+        vs.push(root.box(fn(v) {
+          v.size(80.0, 32.0).words(word).words_look(fn() { view::WordsLook::of(size.get(), wrap=false) })
+        }))
+        vs.push(root.box(fn(v) { v.size(96.0, 24.0).words("other", one_line=true) }))
+      }, w=220.0, h=80.0)
+      t.frame()
+      t
+    }
+    let frames : Array[(String, Bool, Double)] = []
+    let expected : Array[(Double, Double, Double, Double)] = []
+    let t = make()
+    let mut seed = 73
+    for _ in 0..<64 {
+      seed = (seed * 25173 + 13849) % 65536
+      if seed % 5 != 0 { word.set(samples[(seed / 7) % samples.length()]) }
+      if seed % 3 == 0 { align.toggle() }
+      if seed % 4 == 0 { size.set(10.0 + ((seed / 17) % 11).to_double()) }
+      frames.push((word.untracked(), align.untracked(), size.untracked()))
+      t.frame()
+      for v in vs { expected.push(v.rect()) }
+    }
+    t.dispose()
+    for i, f in frames {
+      word.set(f.0)
+      align.set(f.1)
+      size.set(f.2)
+      let fresh = make()
+      for j, v in vs {
+        debug_assert(expected[i * 2 + j] == v.rect(), "baseline=\{baseline}, frame \{i}, box \{j}, word \{f.0}")
+      }
+      fresh.dispose()
+    }
+  }
 }
