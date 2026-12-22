@@ -707,25 +707,35 @@ fn Node::scaled_at(self : Node, w : Double, h : Double, px : Double, py : Double
 }
 
 ///|
-/// Where node `self` is drawn bigger or smaller about, in points where it is its own, laid out `w` by `h`.
-fn Node::pivot_at(self : Node, w : Double, h : Double) -> (Double, Double) {
+/// Where node `n` (at `at`) is drawn bigger or smaller about, in points where it is its own, laid out `w` by `h`.
+fn Tree::pivot_at_node(self : Tree, at : Int, n : Node, w : Double, h : Double) -> (Double, Double) {
   // (matched one after the other, no pair made: asked of every node drawn turned or scaled, each frame)
-  match self.look.pivot() {
+  match n.look.pivot() {
     Pivot::At(x, y) => (x * w, y * h)
     Pivot::Drawn => (0.5 * w, 0.5 * h)
     Pivot::DrawnSide(y) => (0.5 * w, y * h)
     Pivot::FromBeside =>
-    match self.interact.input.extra.beside {
+    match n.interact.input.extra.beside {
       Option::None => (0.5 * w, 0.5 * h)
       Some(b) => {
-        let across = match b.along {
-          Along::Start => 0.0
-          Along::Middle => 0.5
-          Along::End => 1.0
-        }
-        let side = match self.interact.motion.went {
+        let side = match n.interact.motion.went {
           Some(s) => s
           Option::None => b.side
+        }
+        let across = match b.along {
+          Along::Middle => 0.5
+          Along::Start =>
+          if (side == Side::Bottom || side == Side::Top) && self.beside_rtl(at, b) {
+            1.0
+          } else {
+            0.0
+          }
+          Along::End =>
+          if (side == Side::Bottom || side == Side::Top) && self.beside_rtl(at, b) {
+            0.0
+          } else {
+            1.0
+          }
         }
         match side {
           Side::Bottom => (across * w, 0.0)
