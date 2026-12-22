@@ -1,0 +1,1463 @@
+// Regression tests for `window_close_inner` preserving a closing secondary/embedded window's
+// real `window_slots` entry and per-window detached flag across `window_state_closed(wid)` when
+// a reactive callback observes `this_window_visible()`.
+
+import "hostapi"
+import "signals"
+import "view"
+
+fn wcd_install_counting_layout_watch(sig : signals::Signal[Int], fires : signals::Ref[Int]) -> signals::Watch {
+  match layout_watch.v {
+    Some(prev) => prev.stop()
+    Option::None => ()
+  }
+  let w = signals::watch(fn() { fires.v = fires.v + 1 })
+  w.read(fn() { sig.get() |> ignore })
+  layout_watch.v = Some(w)
+  w
+}
+
+fn wcd_assert_close_maps_clean(wid : Int, label : String) -> Unit {
+  debug_assert(
+    disposing_window_slots.length() == 0,
+    "\{label}: disposing_window_slots leaked \{disposing_window_slots.length()} entries",
+  )
+  debug_assert(
+    disposing_window_detached.length() == 0,
+    "\{label}: disposing_window_detached leaked \{disposing_window_detached.length()} entries",
+  )
+  debug_assert(
+    window_closing_gen.length() == 0,
+    "\{label}: window_closing_gen leaked \{window_closing_gen.length()} entries",
+  )
+  debug_assert(
+    !window_slots.contains(wid),
+    "\{label}: window_slots still contains closed wid \{wid}",
+  )
+}
+
+test "window close dispose slot: secondary and embedded close preserves real slot across this_window_visible callback" {
+  let watch_sig = signals::signal(0)
+  let watch_fires = signals::ref_new(0)
+  let cb_fires = signals::ref_new(0)
+  let owns_saw_frame_watch = signals::ref_new(false)
+  let owns_saw_layout_watch = signals::ref_new(false)
+  let owns_count = signals::ref_new(0)
+  let frame_sig = signals::signal(0)
+  let created : Array[signals::Watch] = []
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  t.check_looks(false)
+  let next_embed_wid = signals::ref_new(10)
+  hostapi::host().embed_attach = Some(fn(_p, _clear) {
+    let id = next_embed_wid.v
+    next_embed_wid.v = id + 1
+    id
+  })
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      let _ = root.words(view::Live::By(fn() { "v\{frame_sig.get()}" }))
+      root.reacts(
+        fn() { this_window_visible() },
+        fn(vis : Bool) {
+          if !vis {
+            cb_fires.v = cb_fires.v + 1
+          }
+        },
+        at_start=false,
+      )
+      root.owns(fn() {
+        owns_count.v = owns_count.v + 1
+        owns_saw_frame_watch.v = frame_watch.v is Some(_)
+        owns_saw_layout_watch.v = layout_watch.v is Some(_)
+      })
+      |> ignore
+    }
+  })
+
+  let mut failed_msg = ""
+  for round in 0..<4 {
+    let use_embed = round >= 2
+    let sec = if use_embed {
+      embed_attach(ptr_null(), "embedded-\{round}")
+    } else {
+      window_open_here("secondary-\{round}")
+    }
+    debug_assert(sec > 0, "round \{round}: secondary window opened")
+    let drew = window_frame(sec, 320.0, 240.0, 2.0, 10.0 + round.to_double())
+    debug_assert(drew, "round \{round}: secondary window frame drew")
+    t.set_window_state(sec, true, false)
+    let mut installed = false
+    in_window(sec, fn() {
+      let w = wcd_install_counting_layout_watch(watch_sig, watch_fires)
+      created.push(w)
+      installed = layout_watch.v is Some(_) && frame_watch.v is Some(_)
+    })
+    debug_assert(installed, "round \{round}: watches installed in secondary window slot")
+    debug_assert(current_window_id() == 0, "round \{round}: closing from primary window")
+
+    cb_fires.v = 0
+    owns_count.v = 0
+    owns_saw_frame_watch.v = false
+    owns_saw_layout_watch.v = false
+    let fires_before = watch_fires.v
+    if use_embed {
+      embed_detach(sec)
+    } else {
+      window_close_here(sec)
+    }
+
+    watch_sig.set(watch_sig.untracked() + 1)
+    let leaked_fires = watch_fires.v - fires_before
+    if cb_fires.v != 1 || owns_count.v != 1 || !owns_saw_frame_watch.v || !owns_saw_layout_watch.v || leaked_fires != 0 {
+      failed_msg = "round \{round} (embed=\{use_embed}): cb_fires=\{cb_fires.v} owns=\{owns_count.v} frame_watch=\{owns_saw_frame_watch.v} layout_watch=\{owns_saw_layout_watch.v} leaked_fires=\{leaked_fires}"
+      break
+    }
+    wcd_assert_close_maps_clean(sec, "round \{round}")
+  }
+
+  for w in created {
+    w.stop()
+  }
+  t.dispose()
+  debug_assert(failed_msg == "", failed_msg)
+}
+
+test "window close dispose slot: closing from inside secondary window survives switching to primary and back" {
+  let watch_sig = signals::signal(0)
+  let watch_fires = signals::ref_new(0)
+  let cb_fires = signals::ref_new(0)
+  let switched_to_zero = signals::ref_new(false)
+  let reentered_saw_layout_watch = signals::ref_new(false)
+  let back_wid = signals::ref_new(-1)
+  let owns_saw_layout_watch = signals::ref_new(false)
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  t.check_looks(false)
+  set_window_tree(fn(wid : Int, _what : String) {
+    fn(root : view::View) {
+      root.reacts(
+        fn() { this_window_visible() },
+        fn(vis : Bool) {
+          if !vis {
+            cb_fires.v = cb_fires.v + 1
+            in_window(0, fn() {
+              switched_to_zero.v = current_window_id() == 0
+              in_window(wid, fn() { reentered_saw_layout_watch.v = layout_watch.v is Some(_) })
+            })
+            back_wid.v = current_window_id()
+          }
+        },
+        at_start=false,
+      )
+      root.owns(fn() { owns_saw_layout_watch.v = layout_watch.v is Some(_) }) |> ignore
+    }
+  })
+
+  let sec = window_open_here("self-close")
+  debug_assert(sec > 0, "secondary window opened")
+  debug_assert(window_frame(sec, 320.0, 240.0, 2.0, 10.0), "secondary window drew")
+  t.set_window_state(sec, true, false)
+
+  let mut created : Option[signals::Watch] = Option::None
+  in_window(sec, fn() {
+    created = Some(wcd_install_counting_layout_watch(watch_sig, watch_fires))
+    window_close_here(sec)
+  })
+
+  let fires_before = watch_fires.v
+  watch_sig.set(watch_sig.untracked() + 1)
+  let leaked_fires = watch_fires.v - fires_before
+  match created {
+    Some(w) => w.stop()
+    Option::None => ()
+  }
+  t.dispose()
+
+  debug_assert(cb_fires.v == 1, "this_window_visible callback fired once, got \{cb_fires.v}")
+  debug_assert(switched_to_zero.v && back_wid.v == sec, "callback switched to window 0 and returned to \{sec}, got \{back_wid.v}")
+  debug_assert(reentered_saw_layout_watch.v, "re-entering closing window from window 0 kept its real slot")
+  debug_assert(owns_saw_layout_watch.v, "t.dispose ran against the real window slot")
+  debug_assert(leaked_fires == 0, "layout watch stopped on close, got \{leaked_fires} fires")
+  wcd_assert_close_maps_clean(sec, "self-close")
+}
+
+test "window close dispose slot: tree_opt == None still disposes parked secondary window slot" {
+  let watch_sig = signals::signal(0)
+  let watch_fires = signals::ref_new(0)
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  t.check_looks(false)
+  hostapi::host().embed_attach = Some(fn(_p, _clear) { 23 })
+  let sec = embed_attach(ptr_null(), "slot-only")
+  debug_assert(sec == 23, "embedded window opened")
+  // Temporarily clear the maker so entering `sec` allocates and populates `window_slots[sec]` without building a tree.
+  let saved_maker = window_tree_maker.v
+  window_tree_maker.v = Option::None
+  let mut created : Option[signals::Watch] = Option::None
+  in_window(sec, fn() {
+    created = Some(wcd_install_counting_layout_watch(watch_sig, watch_fires))
+  })
+  window_tree_maker.v = saved_maker
+
+  debug_assert(window_trees.get(sec) is Option::None, "precondition: no tree registered for sec")
+  debug_assert(window_slots.contains(sec), "precondition: sec slot parked in window_slots")
+  debug_assert(current_window_id() == 0, "precondition: closing from primary window")
+
+  let fires_before = watch_fires.v
+  embed_detach(sec)
+  watch_sig.set(watch_sig.untracked() + 1)
+  let leaked_fires = watch_fires.v - fires_before
+  match created {
+    Some(w) => w.stop()
+    Option::None => ()
+  }
+  t.dispose()
+
+  debug_assert(leaked_fires == 0, "parked slot layout watch must be stopped when tree_opt is None, got \{leaked_fires} fires")
+  wcd_assert_close_maps_clean(sec, "tree-none")
+}
+
+test "window close dispose slot: closing secondary from primary does not leak primary window_host_detached" {
+  let cb_fires = signals::ref_new(0)
+  let cb_host_det = signals::ref_new(true)
+  let cb_said_det = signals::ref_new(true)
+  let dispose_host_det = signals::ref_new(true)
+  let dispose_said_det = signals::ref_new(true)
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  t.check_looks(false)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      root.reacts(
+        fn() { this_window_visible() },
+        fn(vis : Bool) {
+          if !vis {
+            cb_fires.v = cb_fires.v + 1
+            cb_host_det.v = window_host_detached.v
+            cb_said_det.v = host_said_detached.v
+          }
+        },
+        at_start=false,
+      )
+      root.owns(fn() {
+        dispose_host_det.v = window_host_detached.v
+        dispose_said_det.v = host_said_detached.v
+      })
+      |> ignore
+    }
+  })
+
+  let sec = window_open_here("detached-isolation")
+  debug_assert(sec > 0, "secondary window opened")
+  debug_assert(window_frame(sec, 320.0, 240.0, 2.0, 10.0), "secondary window drew")
+  t.set_window_state(sec, true, false)
+
+  debug_assert(current_window_id() == 0, "precondition: primary window active")
+  window_host_detached.v = true
+  window_close_here(sec)
+  let primary_det_after = window_host_detached.v
+  window_host_detached.v = false
+
+  debug_assert(cb_fires.v == 1, "this_window_visible callback fired once, got \{cb_fires.v}")
+  debug_assert(!cb_host_det.v && !cb_said_det.v, "callback must not inherit primary window_host_detached")
+  debug_assert(!dispose_host_det.v && !dispose_said_det.v, "dispose must not inherit primary window_host_detached")
+  debug_assert(primary_det_after, "primary window_host_detached restored after close")
+  wcd_assert_close_maps_clean(sec, "detached-isolation")
+
+  // Closing from inside the secondary window itself preserves that window's own `window_host_detached`.
+  let sec2 = window_open_here("detached-self")
+  debug_assert(sec2 > 0, "second secondary window opened")
+  debug_assert(window_frame(sec2, 320.0, 240.0, 2.0, 11.0), "second secondary window drew")
+  t.set_window_state(sec2, true, false)
+  cb_fires.v = 0
+  cb_host_det.v = false
+  cb_said_det.v = false
+  dispose_host_det.v = false
+  dispose_said_det.v = false
+  in_window(sec2, fn() {
+    window_host_detached.v = true
+    host_said_detached.v = true
+    window_close_here(sec2)
+    window_host_detached.v = false
+    host_said_detached.v = false
+  })
+  t.dispose()
+  debug_assert(cb_fires.v == 1, "self-close callback fired once, got \{cb_fires.v}")
+  debug_assert(cb_host_det.v && cb_said_det.v, "self-close callback preserved secondary window_host_detached")
+  debug_assert(dispose_host_det.v && dispose_said_det.v, "self-close dispose preserved secondary window_host_detached")
+  wcd_assert_close_maps_clean(sec2, "detached-self")
+}
+
+test "window close dispose slot: focused secondary close preserves real slot across this_window_focused callback" {
+  let watch_sig = signals::signal(0)
+  let watch_fires = signals::ref_new(0)
+  let cb_fires = signals::ref_new(0)
+  let owns_count = signals::ref_new(0)
+  let owns_saw_frame_watch = signals::ref_new(false)
+  let owns_saw_layout_watch = signals::ref_new(false)
+  let frame_sig = signals::signal(0)
+  let created : Array[signals::Watch] = []
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  t.check_looks(false)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      let _ = root.words(view::Live::By(fn() { "f\{frame_sig.get()}" }))
+      root.reacts(
+        fn() { this_window_focused() },
+        fn(focused : Bool) {
+          if !focused {
+            cb_fires.v = cb_fires.v + 1
+          }
+        },
+        at_start=false,
+      )
+      root.owns(fn() {
+        owns_count.v = owns_count.v + 1
+        owns_saw_frame_watch.v = frame_watch.v is Some(_)
+        owns_saw_layout_watch.v = layout_watch.v is Some(_)
+      })
+      |> ignore
+    }
+  })
+
+  let sec = window_open_here("focused-close")
+  debug_assert(sec > 0, "secondary window opened")
+  debug_assert(window_frame(sec, 320.0, 240.0, 2.0, 10.0), "secondary window drew")
+  t.set_window_state(sec, true, true)
+  let mut installed = false
+  in_window(sec, fn() {
+    created.push(wcd_install_counting_layout_watch(watch_sig, watch_fires))
+    installed = layout_watch.v is Some(_) && frame_watch.v is Some(_)
+  })
+  debug_assert(installed, "watches installed in focused secondary window slot")
+  debug_assert(window_focused_of(sec), "precondition: secondary window is focused")
+
+  let fires_before = watch_fires.v
+  window_close_here(sec)
+  watch_sig.set(watch_sig.untracked() + 1)
+  let leaked_fires = watch_fires.v - fires_before
+
+  for w in created {
+    w.stop()
+  }
+  t.dispose()
+
+  debug_assert(cb_fires.v == 1, "this_window_focused callback fired once on true->false edge, got \{cb_fires.v}")
+  debug_assert(owns_count.v == 1, "owns ran once on close, got \{owns_count.v}")
+  debug_assert(owns_saw_frame_watch.v, "owns saw real frame_watch")
+  debug_assert(owns_saw_layout_watch.v, "owns saw real layout_watch")
+  debug_assert(leaked_fires == 0, "layout watch stopped on close, got \{leaked_fires} fires")
+  wcd_assert_close_maps_clean(sec, "focused-close")
+}
+
+test "window close dispose slot: dispose_primary_tree preserves disposing slot and avoids stealing reopened gen" {
+  // Part 1: disposing a primary tree during a secondary window's close callback keeps the
+  // closing generation's real slot in `disposing_window_slots[prev_g]` across re-entrant `in_window`.
+  let watch_sig1 = signals::signal(0)
+  let watch_fires1 = signals::ref_new(0)
+  let cb_fires = signals::ref_new(0)
+  let reentered_saw_layout_watch = signals::ref_new(false)
+  let owns_saw_layout_watch = signals::ref_new(false)
+  let sec1_ref = signals::ref_new(0)
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  t.check_looks(false)
+  let extra_primary1 = view::Tree::new(fn(root : view::View) {
+    root.owns(fn() {
+      // Re-enter the closing secondary window from window 0 inside primary t.dispose().
+      in_window(sec1_ref.v, fn() { reentered_saw_layout_watch.v = layout_watch.v is Some(_) })
+    })
+    |> ignore
+  })
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      root.reacts(
+        fn() { this_window_visible() },
+        fn(vis : Bool) {
+          if !vis {
+            cb_fires.v = cb_fires.v + 1
+            dispose_primary_tree(extra_primary1)
+          }
+        },
+        at_start=false,
+      )
+      root.owns(fn() { owns_saw_layout_watch.v = layout_watch.v is Some(_) }) |> ignore
+    }
+  })
+
+  let sec1 = window_open_here("primary-dispose-during-close")
+  sec1_ref.v = sec1
+  debug_assert(sec1 > 0, "expected secondary window id > 0, got \{sec1}")
+  debug_assert(window_frame(sec1, 320.0, 240.0, 2.0, 10.0), "secondary window drew")
+  t.set_window_state(sec1, true, false)
+
+  let mut created1 : Option[signals::Watch] = Option::None
+  in_window(sec1, fn() {
+    created1 = Some(wcd_install_counting_layout_watch(watch_sig1, watch_fires1))
+    window_close_here(sec1)
+  })
+  let fires_before1 = watch_fires1.v
+  watch_sig1.set(watch_sig1.untracked() + 1)
+  let leaked_fires1 = watch_fires1.v - fires_before1
+  match created1 {
+    Some(w) => w.stop()
+    Option::None => ()
+  }
+  let p1_cb = cb_fires.v
+  let p1_reentered = reentered_saw_layout_watch.v
+  let p1_owns = owns_saw_layout_watch.v
+  let p1_disposing_slots = disposing_window_slots.length()
+  let p1_disposing_det = disposing_window_detached.length()
+  let p1_closing_gen = window_closing_gen.length()
+  let p1_has_slot = window_slots.contains(sec1)
+  t.dispose()
+
+  // Part 2: disposing a primary tree while a live secondary window is active does not steal
+  // the slot of a newer generation reopened under the same `wid` during `t.dispose()`.
+  let watch_sig2a = signals::signal(0)
+  let watch_fires2a = signals::ref_new(0)
+  let watch_sig2b = signals::signal(0)
+  let watch_fires2b = signals::ref_new(0)
+  let reopened_slot_present_after = signals::ref_new(false)
+  let created2a : Array[signals::Watch] = []
+  let created2b : Array[signals::Watch] = []
+  let t2 = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  t2.check_looks(false)
+  hostapi::host().embed_attach = Some(fn(_p, _clear) { 27 })
+  let sec2 = embed_attach(ptr_null(), "reopen-gen1")
+  debug_assert(sec2 == 27, "expected embedded wid 27, got \{sec2}")
+  let saved_maker = window_tree_maker.v
+  window_tree_maker.v = Option::None
+  in_window(sec2, fn() {
+    created2a.push(wcd_install_counting_layout_watch(watch_sig2a, watch_fires2a))
+  })
+  let extra_primary2 = view::Tree::new(fn(root : view::View) {
+    root.owns(fn() {
+      // Simulate the same wid being reopened under a newer generation during primary t.dispose()
+      // (without calling embed_detach inside tree teardown, which the lifecycle guard forbids).
+      collections::ordered_map_let_go(window_slots, sec2)
+      let reopened = embed_attach(ptr_null(), "reopen-gen2")
+      debug_assert(reopened == sec2, "reopened same wid \{sec2}, got \{reopened}")
+      in_window(sec2, fn() {
+        created2b.push(wcd_install_counting_layout_watch(watch_sig2b, watch_fires2b))
+      })
+      debug_assert(window_slots.contains(sec2), "precondition: reopened gen2 slot parked in window_slots")
+    })
+    |> ignore
+  })
+  let mut gen2_slot_after_dispose = false
+  in_window(sec2, fn() {
+    dispose_primary_tree(extra_primary2)
+    gen2_slot_after_dispose = window_slots.contains(sec2)
+  })
+  reopened_slot_present_after.v = window_slots.contains(sec2)
+  window_tree_maker.v = saved_maker
+
+  let fires_before2b = watch_fires2b.v
+  embed_detach(sec2)
+  watch_sig2b.set(watch_sig2b.untracked() + 1)
+  let leaked_fires2b = watch_fires2b.v - fires_before2b
+
+  for w in created2a {
+    w.stop()
+  }
+  for w in created2b {
+    w.stop()
+  }
+  let p2_disposing_slots = disposing_window_slots.length()
+  let p2_disposing_det = disposing_window_detached.length()
+  let p2_closing_gen = window_closing_gen.length()
+  let p2_has_slot = window_slots.contains(sec2)
+  t2.dispose()
+
+  let errs : Array[String] = []
+  if p1_cb != 1 {
+    errs.push("part1: this_window_visible callback fired \{p1_cb} times (expected 1)")
+  }
+  if !p1_reentered {
+    errs.push("part1: re-entering closing window during dispose_primary_tree did not see real slot")
+  }
+  if !p1_owns {
+    errs.push("part1: closing window t.dispose did not see real slot")
+  }
+  if leaked_fires1 != 0 {
+    errs.push("part1: closing window layout watch leaked \{leaked_fires1} fires")
+  }
+  if p1_disposing_slots != 0 || p1_disposing_det != 0 || p1_closing_gen != 0 || p1_has_slot {
+    errs.push("part1: close maps dirty (slots=\{p1_disposing_slots}, det=\{p1_disposing_det}, closing=\{p1_closing_gen}, has_slot=\{p1_has_slot})")
+  }
+  if !gen2_slot_after_dispose || !reopened_slot_present_after.v {
+    errs.push("part2: dispose_primary_tree stole reopened gen2 slot (inside=\{gen2_slot_after_dispose}, after=\{reopened_slot_present_after.v})")
+  }
+  if leaked_fires2b != 0 {
+    errs.push("part2: reopened gen2 watch leaked \{leaked_fires2b} fires")
+  }
+  if p2_disposing_slots != 0 || p2_disposing_det != 0 || p2_closing_gen != 0 || p2_has_slot {
+    errs.push("part2: close maps dirty (slots=\{p2_disposing_slots}, det=\{p2_disposing_det}, closing=\{p2_closing_gen}, has_slot=\{p2_has_slot})")
+  }
+  debug_assert(errs.length() == 0, errs.join(" | "))
+}
+
+test "window close dispose slot: reopen same wid inside close callback keeps gen2 slot and resources alive" {
+  let watch_sig1 = signals::signal(0)
+  let watch_fires1 = signals::ref_new(0)
+  let watch_sig2 = signals::signal(0)
+  let watch_fires2 = signals::ref_new(0)
+  let reopened_once = signals::ref_new(false)
+  let g2_gen_ref = signals::ref_new(0)
+  let created1 : Array[signals::Watch] = []
+  let created2 : Array[signals::Watch] = []
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  t.check_looks(false)
+  hostapi::host().embed_attach = Some(fn(_p, _clear) { 31 })
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      root.reacts(
+        fn() { this_window_visible() },
+        fn(vis : Bool) {
+          if !vis && !reopened_once.v {
+            reopened_once.v = true
+            let g2 = embed_attach(ptr_null(), "reopen-in-cb", clear_bg=true)
+            debug_assert(g2 == 31, "expected reopened wid 31, got \{g2}")
+            g2_gen_ref.v = match window_live_gen.get(g2) {
+              Some(g) => g
+              Option::None => 0
+            }
+            // Detach gen2's watch from gen1's `View::reacts` owner scope so it models gen2's own lifetime.
+            signals::detached(fn() {
+              in_window(g2, fn() {
+                created2.push(wcd_install_counting_layout_watch(watch_sig2, watch_fires2))
+              })
+            })
+          }
+        },
+        at_start=false,
+      )
+      |> ignore
+    }
+  })
+
+  let sec = embed_attach(ptr_null(), "reopen-cb-gen1")
+  debug_assert(sec == 31, "expected embedded wid 31, got \{sec}")
+  let g1_gen = match window_live_gen.get(sec) {
+    Some(g) => g
+    Option::None => 0
+  }
+  debug_assert(g1_gen > 0, "precondition: gen1 live")
+  debug_assert(window_frame(sec, 320.0, 240.0, 2.0, 10.0), "gen1 drew")
+  t.set_window_state(sec, true, false)
+  in_window(sec, fn() {
+    created1.push(wcd_install_counting_layout_watch(watch_sig1, watch_fires1))
+  })
+
+  // Close gen1 from primary window; gen1's callback synchronously reopens wid 31 as gen2.
+  let fires_before1 = watch_fires1.v
+  embed_detach(sec)
+  watch_sig1.set(watch_sig1.untracked() + 1)
+  let leaked_fires1 = watch_fires1.v - fires_before1
+
+  let g2_clear_bg_preserved = window_clear_ids.contains(sec)
+  let g2_slot_after_g1_close = window_slots.contains(sec)
+  let g2_live_gen_after_g1_close = match window_live_gen.get(sec) {
+    Some(g) => g
+    Option::None => 0
+  }
+  let fires_before2_live = watch_fires2.v
+  watch_sig2.set(watch_sig2.untracked() + 1)
+  let g2_fires_while_live = watch_fires2.v - fires_before2_live
+
+  // Now close gen2 and assert all watches stopped and all 4 maps are clean.
+  let fires_before2_close = watch_fires2.v
+  embed_detach(sec)
+  watch_sig2.set(watch_sig2.untracked() + 1)
+  let leaked_fires2 = watch_fires2.v - fires_before2_close
+
+  let has_slot = window_slots.contains(sec)
+  let has_live_gen = window_live_gen.contains(sec)
+  let disp_slots = disposing_window_slots.length()
+  let disp_det = disposing_window_detached.length()
+  let closing_len = window_closing_gen.length()
+  let clear_bg_after_g2 = window_clear_ids.contains(sec)
+
+  for w in created1 {
+    w.stop()
+  }
+  for w in created2 {
+    w.stop()
+  }
+  t.dispose()
+
+  let errs : Array[String] = []
+  if !reopened_once.v || g2_gen_ref.v <= g1_gen {
+    errs.push("reopen precondition failed (reopened=\{reopened_once.v}, g1=\{g1_gen}, g2=\{g2_gen_ref.v})")
+  }
+  if leaked_fires1 != 0 {
+    errs.push("gen1 watch leaked \{leaked_fires1} fires after gen1 close")
+  }
+  if !g2_slot_after_g1_close || g2_live_gen_after_g1_close != g2_gen_ref.v {
+    errs.push("gen2 state disturbed by gen1 close (slot=\{g2_slot_after_g1_close}, live_gen=\{g2_live_gen_after_g1_close}, expected=\{g2_gen_ref.v})")
+  }
+  if !g2_clear_bg_preserved {
+    errs.push("gen2 clear_bg resource was wiped by gen1 close")
+  }
+  if g2_fires_while_live != 1 {
+    errs.push("gen2 watch did not stay alive after gen1 close (fires=\{g2_fires_while_live})")
+  }
+  if leaked_fires2 != 0 {
+    errs.push("gen2 watch leaked \{leaked_fires2} fires after gen2 close")
+  }
+  if has_slot || has_live_gen || disp_slots != 0 || disp_det != 0 || closing_len != 0 || clear_bg_after_g2 {
+    errs.push("maps dirty after gen2 close (slot=\{has_slot}, live=\{has_live_gen}, disp_slots=\{disp_slots}, disp_det=\{disp_det}, closing=\{closing_len}, clear_bg=\{clear_bg_after_g2})")
+  }
+  debug_assert(errs.length() == 0, errs.join(" | "))
+}
+
+test "window close dispose slot: nested in_window closing and reopening same wid keeps gen2 slot" {
+  let watch_sig1 = signals::signal(0)
+  let watch_fires1 = signals::ref_new(0)
+  let watch_sig2 = signals::signal(0)
+  let watch_fires2 = signals::ref_new(0)
+  let created1 : Array[signals::Watch] = []
+  let created2 : Array[signals::Watch] = []
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  t.check_looks(false)
+  hostapi::host().embed_attach = Some(fn(_p, _clear) { 37 })
+  let saved_maker = window_tree_maker.v
+  window_tree_maker.v = Option::None
+
+  let sec = embed_attach(ptr_null(), "nested-reopen-gen1")
+  debug_assert(sec == 37, "expected embedded wid 37, got \{sec}")
+  let g1_gen = match window_live_gen.get(sec) {
+    Some(g) => g
+    Option::None => 0
+  }
+  let g2_gen_ref = signals::ref_new(0)
+  let g2_slot_inside_outer = signals::ref_new(false)
+  let outer_saw_empty_slot = signals::ref_new(false)
+
+  in_window(sec, fn() {
+    created1.push(wcd_install_counting_layout_watch(watch_sig1, watch_fires1))
+    in_window(0, fn() {
+      embed_detach(sec)
+      let g2 = embed_attach(ptr_null(), "nested-reopen-gen2")
+      debug_assert(g2 == sec, "expected reopened wid \{sec}, got \{g2}")
+      g2_gen_ref.v = match window_live_gen.get(g2) {
+        Some(g) => g
+        Option::None => 0
+      }
+      in_window(g2, fn() {
+        created2.push(wcd_install_counting_layout_watch(watch_sig2, watch_fires2))
+      })
+    })
+    g2_slot_inside_outer.v = window_slots.contains(sec)
+    outer_saw_empty_slot.v = layout_watch.v is Option::None
+  })
+  window_tree_maker.v = saved_maker
+
+  let g2_slot_after_outer = window_slots.contains(sec)
+  let fires_before1 = watch_fires1.v
+  watch_sig1.set(watch_sig1.untracked() + 1)
+  let leaked_fires1 = watch_fires1.v - fires_before1
+
+  let fires_before2_live = watch_fires2.v
+  watch_sig2.set(watch_sig2.untracked() + 1)
+  let g2_fires_while_live = watch_fires2.v - fires_before2_live
+
+  let fires_before2_close = watch_fires2.v
+  embed_detach(sec)
+  watch_sig2.set(watch_sig2.untracked() + 1)
+  let leaked_fires2 = watch_fires2.v - fires_before2_close
+
+  let has_slot = window_slots.contains(sec)
+  let has_live_gen = window_live_gen.contains(sec)
+  let disp_slots = disposing_window_slots.length()
+  let disp_det = disposing_window_detached.length()
+  let closing_len = window_closing_gen.length()
+
+  for w in created1 {
+    w.stop()
+  }
+  for w in created2 {
+    w.stop()
+  }
+  t.dispose()
+
+  let errs : Array[String] = []
+  if g2_gen_ref.v <= g1_gen {
+    errs.push("reopen precondition failed (g1=\{g1_gen}, g2=\{g2_gen_ref.v})")
+  }
+  if !g2_slot_inside_outer.v || !g2_slot_after_outer {
+    errs.push("gen2 slot stolen or dropped (inside_outer=\{g2_slot_inside_outer.v}, after_outer=\{g2_slot_after_outer})")
+  }
+  if !outer_saw_empty_slot.v {
+    errs.push("outer returning to dead gen1 did not get fresh empty slot")
+  }
+  if leaked_fires1 != 0 {
+    errs.push("gen1 watch leaked \{leaked_fires1} fires")
+  }
+  if g2_fires_while_live != 1 {
+    errs.push("gen2 watch did not fire while live (fires=\{g2_fires_while_live})")
+  }
+  if leaked_fires2 != 0 {
+    errs.push("gen2 watch leaked \{leaked_fires2} fires after gen2 close")
+  }
+  if has_slot || has_live_gen || disp_slots != 0 || disp_det != 0 || closing_len != 0 {
+    errs.push("maps dirty after gen2 close (slot=\{has_slot}, live=\{has_live_gen}, disp_slots=\{disp_slots}, disp_det=\{disp_det}, closing=\{closing_len})")
+  }
+  debug_assert(errs.length() == 0, errs.join(" | "))
+}
+
+test "window close dispose slot: reopen clears gen1 when_idle and clear_bg before gen2 opens" {
+  let g1_idle_runs = signals::ref_new(0)
+  let g2_idle_runs = signals::ref_new(0)
+  let reopened_once = signals::ref_new(false)
+  let g2_gen_ref = signals::ref_new(0)
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  t.check_looks(false)
+  hostapi::host().embed_attach = Some(fn(_p, _clear) { 39 })
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      root.reacts(
+        fn() { this_window_visible() },
+        fn(vis : Bool) {
+          if !vis && !reopened_once.v {
+            reopened_once.v = true
+            let g2 = embed_attach(ptr_null(), "idle-clear-gen2", clear_bg=false)
+            debug_assert(g2 == 39, "expected reopened wid 39, got \{g2}")
+            g2_gen_ref.v = match window_live_gen.get(g2) {
+              Some(g) => g
+              Option::None => 0
+            }
+            signals::detached(fn() {
+              in_window(g2, fn() {
+                when_idle(fn(_d) {
+                  g2_idle_runs.v = g2_idle_runs.v + 1
+                  true
+                })
+                |> ignore
+              })
+            })
+          }
+        },
+        at_start=false,
+      )
+      |> ignore
+    }
+  })
+
+  let sec = embed_attach(ptr_null(), "idle-clear-gen1", clear_bg=true)
+  debug_assert(sec == 39, "expected embedded wid 39, got \{sec}")
+  let g1_gen = match window_live_gen.get(sec) {
+    Some(g) => g
+    Option::None => 0
+  }
+  debug_assert(window_clear_ids.contains(sec), "precondition: gen1 clear_bg set")
+  debug_assert(window_frame(sec, 320.0, 240.0, 2.0, 10.0), "gen1 drew")
+  t.set_window_state(sec, true, false)
+  in_window(sec, fn() {
+    when_idle(fn(_d) {
+      g1_idle_runs.v = g1_idle_runs.v + 1
+      true
+    })
+    |> ignore
+  })
+
+  embed_detach(sec)
+  let clear_bg_after_g1 = window_clear_ids.contains(sec)
+  in_window(sec, fn() { idle_run() |> ignore })
+
+  let g1_runs = g1_idle_runs.v
+  let g2_runs = g2_idle_runs.v
+  embed_detach(sec)
+  let clear_bg_after_g2 = window_clear_ids.contains(sec)
+  let has_live_gen = window_live_gen.contains(sec)
+  let disp_slots = disposing_window_slots.length()
+  let disp_det = disposing_window_detached.length()
+  let closing_len = window_closing_gen.length()
+  let has_slot = window_slots.contains(sec)
+  t.dispose()
+
+  let errs : Array[String] = []
+  if !reopened_once.v || g2_gen_ref.v <= g1_gen {
+    errs.push("reopen precondition failed (reopened=\{reopened_once.v}, g1=\{g1_gen}, g2=\{g2_gen_ref.v})")
+  }
+  if clear_bg_after_g1 {
+    errs.push("gen1 clear_bg leaked into gen2")
+  }
+  if g1_runs != 0 || g2_runs != 1 {
+    errs.push("idle queue mismatch (g1_runs=\{g1_runs}, g2_runs=\{g2_runs})")
+  }
+  if clear_bg_after_g2 || has_live_gen || has_slot || disp_slots != 0 || disp_det != 0 || closing_len != 0 {
+    errs.push("maps dirty after gen2 close (clear_bg=\{clear_bg_after_g2}, live=\{has_live_gen}, slot=\{has_slot}, disp_slots=\{disp_slots}, disp_det=\{disp_det}, closing=\{closing_len})")
+  }
+  debug_assert(errs.length() == 0, errs.join(" | "))
+}
+
+test "window close dispose slot: stale gen1 close skips host close or detach and keeps gen2 framework entry" {
+  // Part A: embedded attach/detach path must not call host embed_detach for gen1 after gen2 reopened.
+  let embed_detach_calls = signals::ref_new(0)
+  let embed_reopened = signals::ref_new(false)
+  let embed_g2_gen = signals::ref_new(0)
+  let t1 = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  t1.check_looks(false)
+  hostapi::host().embed_attach = Some(fn(_p, _clear) { 41 })
+  hostapi::host().embed_detach = Some(fn(_wid) { embed_detach_calls.v = embed_detach_calls.v + 1 })
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      root.reacts(
+        fn() { this_window_visible() },
+        fn(vis : Bool) {
+          if !vis && !embed_reopened.v {
+            embed_reopened.v = true
+            let g2 = embed_attach(ptr_null(), "host-embed-g2")
+            debug_assert(g2 == 41, "expected embed reopen wid 41, got \{g2}")
+            embed_g2_gen.v = match window_live_gen.get(g2) {
+              Some(g) => g
+              Option::None => 0
+            }
+          }
+        },
+        at_start=false,
+      )
+      |> ignore
+    }
+  })
+  let sec_a = embed_attach(ptr_null(), "host-embed-g1")
+  debug_assert(sec_a == 41, "expected embed wid 41, got \{sec_a}")
+  debug_assert(window_frame(sec_a, 320.0, 240.0, 2.0, 10.0), "embed gen1 drew")
+  t1.set_window_state(sec_a, true, false)
+  embed_detach(sec_a)
+  let a_after_g1 = embed_detach_calls.v
+  let a_g2_live = window_live_gen.get(sec_a) == Some(embed_g2_gen.v)
+  embed_detach(sec_a)
+  let a_after_g2 = embed_detach_calls.v
+  let a_clean = !window_slots.contains(sec_a) && !window_live_gen.contains(sec_a) && disposing_window_slots.length() == 0 && disposing_window_detached.length() == 0 && window_closing_gen.length() == 0
+  t1.dispose()
+
+  // Part B: window_open_here/window_close_here path must not call host window_close_id for gen1 after gen2 reopened.
+  let win_close_calls = signals::ref_new(0)
+  let win_reopened = signals::ref_new(false)
+  let win_g2_gen = signals::ref_new(0)
+  let t2 = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  t2.check_looks(false)
+  hostapi::host().window_open_id = fn(_what) { 42 }
+  hostapi::host().window_close_id = fn(_wid) { win_close_calls.v = win_close_calls.v + 1 }
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      root.reacts(
+        fn() { this_window_visible() },
+        fn(vis : Bool) {
+          if !vis && !win_reopened.v {
+            win_reopened.v = true
+            let g2 = window_open_here("host-win-g2")
+            debug_assert(g2 == 42, "expected window reopen wid 42, got \{g2}")
+            win_g2_gen.v = match window_live_gen.get(g2) {
+              Some(g) => g
+              Option::None => 0
+            }
+          }
+        },
+        at_start=false,
+      )
+      |> ignore
+    }
+  })
+  let sec_b = window_open_here("host-win-g1")
+  debug_assert(sec_b == 42, "expected window wid 42, got \{sec_b}")
+  debug_assert(window_frame(sec_b, 320.0, 240.0, 2.0, 10.0), "window gen1 drew")
+  t2.set_window_state(sec_b, true, false)
+  window_close_here(sec_b)
+  let b_after_g1 = win_close_calls.v
+  let b_g2_live = window_live_gen.get(sec_b) == Some(win_g2_gen.v)
+  window_close_here(sec_b)
+  let b_after_g2 = win_close_calls.v
+  let b_clean = !window_slots.contains(sec_b) && !window_live_gen.contains(sec_b) && disposing_window_slots.length() == 0 && disposing_window_detached.length() == 0 && window_closing_gen.length() == 0
+  t2.dispose()
+
+  // Part C: window_open_framework path must fire gen1 on_gone once while preserving gen2's windows_framework entry and skipping host close.
+  let fw_close_calls = signals::ref_new(0)
+  let fw_reopened = signals::ref_new(false)
+  let g1_gone = signals::ref_new(0)
+  let g2_gone = signals::ref_new(0)
+  let t3 = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  t3.check_looks(false)
+  hostapi::host().window_open_id = fn(_what) { 43 }
+  hostapi::host().window_close_id = fn(_wid) { fw_close_calls.v = fw_close_calls.v + 1 }
+  let sec_c = window_open_framework(
+    "{}",
+    FrameworkWindow::{
+      kind: "test_fw_g1",
+      make: fn(root : view::View) {
+        root.reacts(
+          fn() { this_window_visible() },
+          fn(vis : Bool) {
+            if !vis && !fw_reopened.v {
+              fw_reopened.v = true
+              let g2 = window_open_framework(
+                "{}",
+                FrameworkWindow::{
+                  kind: "test_fw_g2",
+                  make: fn(_r : view::View) { () },
+                  on_gone: fn() { g2_gone.v = g2_gone.v + 1 },
+                },
+              )
+              debug_assert(g2 == 43, "expected framework reopen wid 43, got \{g2}")
+            }
+          },
+          at_start=false,
+        )
+        |> ignore
+      },
+      on_gone: fn() { g1_gone.v = g1_gone.v + 1 },
+    },
+  )
+  debug_assert(sec_c == 43, "expected framework wid 43, got \{sec_c}")
+  debug_assert(window_frame(sec_c, 320.0, 240.0, 2.0, 10.0), "framework gen1 drew")
+  t3.set_window_state(sec_c, true, false)
+  window_close_here(sec_c)
+  let c_g1_gone_after_g1 = g1_gone.v
+  let c_g2_gone_after_g1 = g2_gone.v
+  let c_has_fw_after_g1 = windows_framework.contains(sec_c)
+  let c_close_after_g1 = fw_close_calls.v
+  window_close_here(sec_c)
+  let c_g2_gone_after_g2 = g2_gone.v
+  let c_has_fw_after_g2 = windows_framework.contains(sec_c)
+  let c_close_after_g2 = fw_close_calls.v
+  let c_clean = !window_slots.contains(sec_c) && !window_live_gen.contains(sec_c) && disposing_window_slots.length() == 0 && disposing_window_detached.length() == 0 && window_closing_gen.length() == 0
+  t3.dispose()
+
+  let errs : Array[String] = []
+  if !embed_reopened.v || !a_g2_live || a_after_g1 != 0 || a_after_g2 != 1 || !a_clean {
+    errs.push("partA(embed): reopened=\{embed_reopened.v} g2_live=\{a_g2_live} detach_after_g1=\{a_after_g1} detach_after_g2=\{a_after_g2} clean=\{a_clean}")
+  }
+  if !win_reopened.v || !b_g2_live || b_after_g1 != 0 || b_after_g2 != 1 || !b_clean {
+    errs.push("partB(win): reopened=\{win_reopened.v} g2_live=\{b_g2_live} close_after_g1=\{b_after_g1} close_after_g2=\{b_after_g2} clean=\{b_clean}")
+  }
+  if !fw_reopened.v || c_g1_gone_after_g1 != 1 || c_g2_gone_after_g1 != 0 || !c_has_fw_after_g1 || c_close_after_g1 != 0 || c_g2_gone_after_g2 != 1 || c_has_fw_after_g2 || c_close_after_g2 != 1 || !c_clean {
+    errs.push("partC(fw): reopened=\{fw_reopened.v} g1_gone=\{c_g1_gone_after_g1} g2_gone_after_g1=\{c_g2_gone_after_g1} has_fw_after_g1=\{c_has_fw_after_g1} close_after_g1=\{c_close_after_g1} g2_gone_after_g2=\{c_g2_gone_after_g2} has_fw_after_g2=\{c_has_fw_after_g2} close_after_g2=\{c_close_after_g2} clean=\{c_clean}")
+  }
+  debug_assert(errs.length() == 0, errs.join(" | "))
+}
+
+test "window close dispose slot: mic Idle signal callback reopening gen2 preserves gen2 tilt stream and window visibility" {
+  mic_clear_all()
+  tilt_clear_all()
+  let reopened_once = signals::ref_new(false)
+  let g2_gen_ref = signals::ref_new(0)
+  let g1_mic_ref : signals::Ref[Option[MicStream]] = signals::ref_new(Option::None)
+  let g2_tilt_ref : signals::Ref[Option[TiltStream]] = signals::ref_new(Option::None)
+  let g2_tilt_started = signals::ref_new(false)
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  t.check_looks(false)
+  t.mic_enable()
+  t.tilt_enable()
+  hostapi::host().embed_attach = Some(fn(_p, _clear) { 45 })
+  let sec = embed_attach(ptr_null(), "mic-reopen-g1")
+  debug_assert(sec == 45, "expected embedded wid 45, got \{sec}")
+  let g1_gen = match window_live_gen.get(sec) {
+    Some(g) => g
+    Option::None => 0
+  }
+  debug_assert(window_frame(sec, 320.0, 240.0, 2.0, 10.0), "gen1 drew")
+  t.set_window_state(sec, true, false)
+  debug_assert(window_visible_of(sec), "precondition: gen1 visible")
+
+  let mut m1_started = false
+  let mut watch_opt : Option[signals::Watch] = Option::None
+  in_window(sec, fn() {
+    let m = MicStream::new()
+    m1_started = m.start()
+    g1_mic_ref.v = Some(m)
+    let w = signals::watch(fn() {
+      match m.state() {
+        MicState::Idle => {
+          if !reopened_once.v {
+            reopened_once.v = true
+            signals::detached(fn() {
+              let g2 = embed_attach(ptr_null(), "mic-reopen-g2")
+              debug_assert(g2 == 45, "expected reopened wid 45, got \{g2}")
+              g2_gen_ref.v = match window_live_gen.get(g2) {
+                Some(g) => g
+                Option::None => 0
+              }
+              t.set_window_state(g2, true, false)
+              in_window(g2, fn() {
+                let ts = TiltStream::new()
+                g2_tilt_started.v = ts.start()
+                g2_tilt_ref.v = Some(ts)
+              })
+            })
+          }
+        }
+        _ => ()
+      }
+    })
+    w.read(fn() { m.state() |> ignore })
+    watch_opt = Some(w)
+  })
+  debug_assert(m1_started, "precondition: gen1 mic stream started")
+
+  embed_detach(sec)
+  let g1_mic_active_after = match g1_mic_ref.v {
+    Some(m) => m.is_active()
+    Option::None => false
+  }
+  let g2_tilt_active_after_g1 = match g2_tilt_ref.v {
+    Some(ts) => ts.is_active()
+    Option::None => false
+  }
+  let g2_tilt_live_after_g1 = tilt_stream_live_count()
+  let g2_vis_after_g1 = window_visible_of(sec)
+  let g2_state_bits_after_g1 = match window_state_sigs.get(sec) {
+    Some(s) => s.untracked()
+    Option::None => -1
+  }
+
+  embed_detach(sec)
+  let g2_tilt_active_after_g2 = match g2_tilt_ref.v {
+    Some(ts) => ts.is_active()
+    Option::None => false
+  }
+  let g2_tilt_live_after_g2 = tilt_stream_live_count()
+  let g1_mic_live_after_g2 = mic_stream_live_count()
+  let g2_state_bits_after_g2 = match window_state_sigs.get(sec) {
+    Some(s) => s.untracked()
+    Option::None => -1
+  }
+  let g2_vis_after_g2 = window_visible_of(sec)
+  let has_slot = window_slots.contains(sec)
+  let has_live_gen = window_live_gen.contains(sec)
+  let disp_slots = disposing_window_slots.length()
+  let disp_det = disposing_window_detached.length()
+  let closing_len = window_closing_gen.length()
+
+  match watch_opt {
+    Some(w) => w.stop()
+    Option::None => ()
+  }
+  mic_clear_all()
+  tilt_clear_all()
+  t.dispose()
+
+  let errs : Array[String] = []
+  if !reopened_once.v || g2_gen_ref.v <= g1_gen || !g2_tilt_started.v {
+    errs.push("precondition failed (reopened=\{reopened_once.v}, g1=\{g1_gen}, g2=\{g2_gen_ref.v}, tilt_started=\{g2_tilt_started.v})")
+  }
+  if g1_mic_active_after {
+    errs.push("gen1 mic stream remained active after gen1 close")
+  }
+  if !g2_tilt_active_after_g1 || g2_tilt_live_after_g1 != 1 {
+    errs.push("gen2 tilt stream was torn down by gen1 close (active=\{g2_tilt_active_after_g1}, live=\{g2_tilt_live_after_g1})")
+  }
+  if !g2_vis_after_g1 || g2_state_bits_after_g1 != 9 {
+    errs.push("gen2 window_state_sigs overwritten by gen1 window_state_closed (vis=\{g2_vis_after_g1}, bits=\{g2_state_bits_after_g1})")
+  }
+  if g2_tilt_active_after_g2 || g2_tilt_live_after_g2 != 0 || g1_mic_live_after_g2 != 0 || g2_vis_after_g2 || g2_state_bits_after_g2 != 0 {
+    errs.push("cleanup failed after gen2 close (tilt_active=\{g2_tilt_active_after_g2}, tilt_live=\{g2_tilt_live_after_g2}, mic_live=\{g1_mic_live_after_g2}, vis=\{g2_vis_after_g2}, bits=\{g2_state_bits_after_g2})")
+  }
+  if has_slot || has_live_gen || disp_slots != 0 || disp_det != 0 || closing_len != 0 {
+    errs.push("maps dirty after gen2 close (slot=\{has_slot}, live=\{has_live_gen}, disp_slots=\{disp_slots}, disp_det=\{disp_det}, closing=\{closing_len})")
+  }
+  debug_assert(errs.length() == 0, errs.join(" | "))
+}
+
+test "window close dispose slot: clipboard cancel callback reopening gen2 keeps gen2 clear_bg when_idle tilt and visibility" {
+  tilt_clear_all()
+  let reopened_once = signals::ref_new(false)
+  let g2_gen_ref = signals::ref_new(0)
+  let g2_idle_runs = signals::ref_new(0)
+  let g2_tilt_ref : signals::Ref[Option[TiltStream]] = signals::ref_new(Option::None)
+  let g2_tilt_started = signals::ref_new(false)
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  t.check_looks(false)
+  t.tilt_enable()
+  let h = hostapi::host()
+  let prev_begin = h.clipboard_begin_image_then
+  let prev_finish = h.clipboard_finish_image
+  let prev_cancel = h.clipboard_cancel_image
+  hostapi::host().embed_attach = Some(fn(_p, _clear) { 47 })
+  h.clipboard_begin_image_then = Some(fn(_cb : (Bool) -> Unit) -> Int { 1 })
+  h.clipboard_finish_image = Some(fn(_id : Int, _data : Bytes) -> Unit { () })
+  h.clipboard_cancel_image = Some(fn(_id : Int) -> Unit {
+    if !reopened_once.v {
+      reopened_once.v = true
+      signals::detached(fn() {
+        let g2 = embed_attach(ptr_null(), "clip-reopen-g2", clear_bg=true)
+        debug_assert(g2 == 47, "expected reopened wid 47, got \{g2}")
+        g2_gen_ref.v = match window_live_gen.get(g2) {
+          Some(g) => g
+          Option::None => 0
+        }
+        t.set_window_state(g2, true, false)
+        in_window(g2, fn() {
+          when_idle(fn(_d) {
+            g2_idle_runs.v = g2_idle_runs.v + 1
+            true
+          })
+          |> ignore
+          let ts = TiltStream::new()
+          g2_tilt_started.v = ts.start()
+          g2_tilt_ref.v = Some(ts)
+        })
+      })
+    }
+  })
+
+  let sec = embed_attach(ptr_null(), "clip-reopen-g1", clear_bg=false)
+  debug_assert(sec == 47, "expected embedded wid 47, got \{sec}")
+  let g1_gen = match window_live_gen.get(sec) {
+    Some(g) => g
+    Option::None => 0
+  }
+  debug_assert(window_frame(sec, 320.0, 240.0, 2.0, 10.0), "gen1 drew")
+  t.set_window_state(sec, true, false)
+  debug_assert(window_visible_of(sec), "precondition: gen1 visible")
+  in_window(sec, fn() {
+    clipboard_begin_image_then(fn(_ok : Bool) { () }) |> ignore
+  })
+
+  embed_detach(sec)
+  let g2_clear_bg_after_g1 = window_clear_ids.contains(sec)
+  let g2_vis_after_g1 = window_visible_of(sec)
+  let g2_state_bits_after_g1 = match window_state_sigs.get(sec) {
+    Some(s) => s.untracked()
+    Option::None => -1
+  }
+  let g2_tilt_active_after_g1 = match g2_tilt_ref.v {
+    Some(ts) => ts.is_active()
+    Option::None => false
+  }
+  in_window(sec, fn() { idle_run() |> ignore })
+  let g2_idle_after_g1 = g2_idle_runs.v
+
+  embed_detach(sec)
+  let g2_clear_bg_after_g2 = window_clear_ids.contains(sec)
+  let g2_state_bits_after_g2 = match window_state_sigs.get(sec) {
+    Some(s) => s.untracked()
+    Option::None => -1
+  }
+  let g2_vis_after_g2 = window_visible_of(sec)
+  let g2_tilt_active_after_g2 = match g2_tilt_ref.v {
+    Some(ts) => ts.is_active()
+    Option::None => false
+  }
+  let g2_tilt_live_after_g2 = tilt_stream_live_count()
+  let has_slot = window_slots.contains(sec)
+  let has_live_gen = window_live_gen.contains(sec)
+  let disp_slots = disposing_window_slots.length()
+  let disp_det = disposing_window_detached.length()
+  let closing_len = window_closing_gen.length()
+
+  h.clipboard_begin_image_then = prev_begin
+  h.clipboard_finish_image = prev_finish
+  h.clipboard_cancel_image = prev_cancel
+  tilt_clear_all()
+  t.dispose()
+
+  let errs : Array[String] = []
+  if !reopened_once.v || g2_gen_ref.v <= g1_gen || !g2_tilt_started.v {
+    errs.push("precondition failed (reopened=\{reopened_once.v}, g1=\{g1_gen}, g2=\{g2_gen_ref.v}, tilt_started=\{g2_tilt_started.v})")
+  }
+  if !g2_clear_bg_after_g1 {
+    errs.push("gen2 clear_bg was wiped by gen1 close")
+  }
+  if !g2_vis_after_g1 || g2_state_bits_after_g1 != 9 {
+    errs.push("gen2 window_state_sigs overwritten by gen1 close (vis=\{g2_vis_after_g1}, bits=\{g2_state_bits_after_g1})")
+  }
+  if !g2_tilt_active_after_g1 {
+    errs.push("gen2 tilt stream was torn down by gen1 close")
+  }
+  if g2_idle_after_g1 != 1 {
+    errs.push("gen2 when_idle was cancelled by gen1 close (runs=\{g2_idle_after_g1})")
+  }
+  if g2_clear_bg_after_g2 || g2_vis_after_g2 || g2_state_bits_after_g2 != 0 || g2_tilt_active_after_g2 || g2_tilt_live_after_g2 != 0 {
+    errs.push("cleanup failed after gen2 close (clear_bg=\{g2_clear_bg_after_g2}, vis=\{g2_vis_after_g2}, bits=\{g2_state_bits_after_g2}, tilt_active=\{g2_tilt_active_after_g2}, tilt_live=\{g2_tilt_live_after_g2})")
+  }
+  if has_slot || has_live_gen || disp_slots != 0 || disp_det != 0 || closing_len != 0 {
+    errs.push("maps dirty after gen2 close (slot=\{has_slot}, live=\{has_live_gen}, disp_slots=\{disp_slots}, disp_det=\{disp_det}, closing=\{closing_len})")
+  }
+  debug_assert(errs.length() == 0, errs.join(" | "))
+}
+
+test "window close dispose slot: window_closed_by_host clipboard cancel reopening gen2 keeps gen2 clear_bg when_idle tilt and visibility" {
+  tilt_clear_all()
+  let reopened_once = signals::ref_new(false)
+  let g2_gen_ref = signals::ref_new(0)
+  let g2_idle_runs = signals::ref_new(0)
+  let g2_tilt_ref : signals::Ref[Option[TiltStream]] = signals::ref_new(Option::None)
+  let g2_tilt_started = signals::ref_new(false)
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  t.check_looks(false)
+  t.tilt_enable()
+  let h = hostapi::host()
+  let prev_embed_attach = h.embed_attach
+  let prev_begin = h.clipboard_begin_image_then
+  let prev_finish = h.clipboard_finish_image
+  let prev_cancel = h.clipboard_cancel_image
+  h.embed_attach = Some(fn(_p, _clear) { 48 })
+  h.clipboard_begin_image_then = Some(fn(_cb : (Bool) -> Unit) -> Int { 1 })
+  h.clipboard_finish_image = Some(fn(_id : Int, _data : Bytes) -> Unit { () })
+  h.clipboard_cancel_image = Some(fn(_id : Int) -> Unit {
+    if !reopened_once.v {
+      reopened_once.v = true
+      signals::detached(fn() {
+        let g2 = embed_attach(ptr_null(), "host-clip-reopen-g2", clear_bg=true)
+        debug_assert(g2 == 48, "expected reopened wid 48, got \{g2}")
+        g2_gen_ref.v = match window_live_gen.get(g2) {
+          Some(g) => g
+          Option::None => 0
+        }
+        t.set_window_state(g2, true, false)
+        in_window(g2, fn() {
+          when_idle(fn(_d) {
+            g2_idle_runs.v = g2_idle_runs.v + 1
+            true
+          })
+          |> ignore
+          let ts = TiltStream::new()
+          g2_tilt_started.v = ts.start()
+          g2_tilt_ref.v = Some(ts)
+        })
+      })
+    }
+  })
+
+  let sec = embed_attach(ptr_null(), "host-clip-reopen-g1", clear_bg=false)
+  debug_assert(sec == 48, "expected embedded wid 48, got \{sec}")
+  let g1_gen = match window_live_gen.get(sec) {
+    Some(g) => g
+    Option::None => 0
+  }
+  debug_assert(window_frame(sec, 320.0, 240.0, 2.0, 10.0), "gen1 drew")
+  t.set_window_state(sec, true, false)
+  debug_assert(window_visible_of(sec), "precondition: gen1 visible")
+  in_window(sec, fn() {
+    clipboard_begin_image_then(fn(_ok : Bool) { () }) |> ignore
+  })
+
+  window_closed_by_host(sec)
+  let g2_live_after_g1 = match window_live_gen.get(sec) {
+    Some(g) => g
+    Option::None => 0
+  }
+  let g2_clear_bg_after_g1 = window_clear_ids.contains(sec)
+  let g2_vis_after_g1 = window_visible_of(sec)
+  let g2_state_bits_after_g1 = match window_state_sigs.get(sec) {
+    Some(s) => s.untracked()
+    Option::None => -1
+  }
+  let g2_tilt_active_after_g1 = match g2_tilt_ref.v {
+    Some(ts) => ts.is_active()
+    Option::None => false
+  }
+  in_window(sec, fn() { idle_run() |> ignore })
+  let g2_idle_after_g1 = g2_idle_runs.v
+
+  window_closed_by_host(sec)
+  let g2_clear_bg_after_g2 = window_clear_ids.contains(sec)
+  let g2_state_bits_after_g2 = match window_state_sigs.get(sec) {
+    Some(s) => s.untracked()
+    Option::None => -1
+  }
+  let g2_vis_after_g2 = window_visible_of(sec)
+  let g2_tilt_active_after_g2 = match g2_tilt_ref.v {
+    Some(ts) => ts.is_active()
+    Option::None => false
+  }
+  let g2_tilt_live_after_g2 = tilt_stream_live_count()
+  let has_slot = window_slots.contains(sec)
+  let has_live_gen = window_live_gen.contains(sec)
+  let disp_slots = disposing_window_slots.length()
+  let disp_det = disposing_window_detached.length()
+  let closing_len = window_closing_gen.length()
+
+  h.embed_attach = prev_embed_attach
+  h.clipboard_begin_image_then = prev_begin
+  h.clipboard_finish_image = prev_finish
+  h.clipboard_cancel_image = prev_cancel
+  tilt_clear_all()
+  t.dispose()
+
+  let errs : Array[String] = []
+  if !reopened_once.v || g2_gen_ref.v <= g1_gen || !g2_tilt_started.v {
+    errs.push("precondition failed (reopened=\{reopened_once.v}, g1=\{g1_gen}, g2=\{g2_gen_ref.v}, tilt_started=\{g2_tilt_started.v})")
+  }
+  if g2_live_after_g1 != g2_gen_ref.v {
+    errs.push("gen2 was closed by gen1 window_closed_by_host (live=\{g2_live_after_g1}, expected=\{g2_gen_ref.v})")
+  }
+  if !g2_clear_bg_after_g1 {
+    errs.push("gen2 clear_bg was wiped by gen1 close")
+  }
+  if !g2_vis_after_g1 || g2_state_bits_after_g1 != 9 {
+    errs.push("gen2 window_state_sigs overwritten by gen1 close (vis=\{g2_vis_after_g1}, bits=\{g2_state_bits_after_g1})")
+  }
+  if !g2_tilt_active_after_g1 {
+    errs.push("gen2 tilt stream was torn down by gen1 close")
+  }
+  if g2_idle_after_g1 != 1 {
+    errs.push("gen2 when_idle was cancelled by gen1 close (runs=\{g2_idle_after_g1})")
+  }
+  if g2_clear_bg_after_g2 || g2_vis_after_g2 || g2_state_bits_after_g2 != 0 || g2_tilt_active_after_g2 || g2_tilt_live_after_g2 != 0 {
+    errs.push("cleanup failed after gen2 close (clear_bg=\{g2_clear_bg_after_g2}, vis=\{g2_vis_after_g2}, bits=\{g2_state_bits_after_g2}, tilt_active=\{g2_tilt_active_after_g2}, tilt_live=\{g2_tilt_live_after_g2})")
+  }
+  if has_slot || has_live_gen || disp_slots != 0 || disp_det != 0 || closing_len != 0 {
+    errs.push("maps dirty after gen2 close (slot=\{has_slot}, live=\{has_live_gen}, disp_slots=\{disp_slots}, disp_det=\{disp_det}, closing=\{closing_len})")
+  }
+  debug_assert(errs.length() == 0, errs.join(" | "))
+}
+
+test "window close dispose slot: layer_read_rgba_cancel hook reopening gen2 preserves gen2 resources across host and local close" {
+  let errs : Array[String] = []
+  let modes : Array[(Bool, Int)] = [(true, 49), (false, 50)]
+  for mode in modes {
+    let (use_host_close, fixed_wid) = mode
+    let label = if use_host_close { "host" } else { "local" }
+    tilt_clear_all()
+    let reopened_once = signals::ref_new(false)
+    let g2_gen_ref = signals::ref_new(0)
+    let g2_idle_runs = signals::ref_new(0)
+    let g2_tilt_ref : signals::Ref[Option[TiltStream]] = signals::ref_new(Option::None)
+    let g2_tilt_started = signals::ref_new(false)
+    let g2_vis_cb_fires = signals::ref_new(0)
+    let g1_req_ref = signals::ref_new(0)
+    let next_req = signals::ref_new(400)
+    let cancelled : Array[Int] = []
+    let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+    t.check_looks(false)
+    t.tilt_enable()
+    let h = hostapi::host()
+    let prev_embed_attach = h.embed_attach
+    hostapi::save_layer_read_hook()
+    h.embed_attach = Some(fn(_p, _clear) { fixed_wid })
+    hostapi::set_layer_read_async_hooks(
+      fn(_lid : Int) -> Int {
+        next_req.v = next_req.v + 1
+        next_req.v
+      },
+      fn(_req_id : Int, _out : FixedArray[Byte], _max_len : Int) -> Int { 0 },
+      fn(req_id : Int) -> Unit {
+        cancelled.push(req_id)
+        if !reopened_once.v && req_id == g1_req_ref.v {
+          reopened_once.v = true
+          signals::detached(fn() {
+            let g2 = embed_attach(ptr_null(), "layer-cancel-reopen-g2", clear_bg=true)
+            debug_assert(g2 == fixed_wid, "expected reopened wid \{fixed_wid}, got \{g2}")
+            g2_gen_ref.v = match window_live_gen.get(g2) {
+              Some(g) => g
+              Option::None => 0
+            }
+            t.set_window_state(g2, true, false)
+            in_window(g2, fn() {
+              let w = signals::watch(fn() { g2_vis_cb_fires.v = g2_vis_cb_fires.v + 1 })
+              w.read(fn() { this_window_visible() |> ignore })
+              layout_watch.v = Some(w)
+              when_idle(fn(_d) {
+                g2_idle_runs.v = g2_idle_runs.v + 1
+                true
+              })
+              |> ignore
+              let ts = TiltStream::new()
+              g2_tilt_started.v = ts.start()
+              g2_tilt_ref.v = Some(ts)
+            })
+          })
+        }
+      },
+    )
+
+    let target = ShaderTarget::new(2, 2)
+    let sec = embed_attach(ptr_null(), "layer-cancel-reopen-g1", clear_bg=false)
+    debug_assert(sec == fixed_wid, "expected embedded wid \{fixed_wid}, got \{sec}")
+    let g1_gen = match window_live_gen.get(sec) {
+      Some(g) => g
+      Option::None => 0
+    }
+    debug_assert(window_frame(sec, 320.0, 240.0, 2.0, 10.0), "gen1 drew")
+    t.set_window_state(sec, true, false)
+    debug_assert(window_visible_of(sec), "precondition: gen1 visible")
+    in_window(sec, fn() {
+      target.read_rgba_async(fn(_res) { () })
+    })
+    g1_req_ref.v = next_req.v
+
+    if use_host_close {
+      window_closed_by_host(sec)
+    } else {
+      window_close_here(sec)
+    }
+    let cancel_count_after_g1 = cancelled.length()
+    let cancel_first = if cancelled.length() > 0 { cancelled[0] } else { -1 }
+    let g2_live_after_g1 = match window_live_gen.get(sec) {
+      Some(g) => g
+      Option::None => 0
+    }
+    let g2_clear_bg_after_g1 = window_clear_ids.contains(sec)
+    let g2_vis_after_g1 = window_visible_of(sec)
+    let g2_state_bits_after_g1 = match window_state_sigs.get(sec) {
+      Some(s) => s.untracked()
+      Option::None => -1
+    }
+    let g2_tilt_active_after_g1 = match g2_tilt_ref.v {
+      Some(ts) => ts.is_active()
+      Option::None => false
+    }
+    let g2_vis_fires_after_g1 = g2_vis_cb_fires.v
+    in_window(sec, fn() { idle_run() |> ignore })
+    let g2_idle_after_g1 = g2_idle_runs.v
+
+    if use_host_close {
+      window_closed_by_host(sec)
+    } else {
+      window_close_here(sec)
+    }
+    let cancel_count_after_g2 = cancelled.length()
+    let g2_clear_bg_after_g2 = window_clear_ids.contains(sec)
+    let g2_state_bits_after_g2 = match window_state_sigs.get(sec) {
+      Some(s) => s.untracked()
+      Option::None => -1
+    }
+    let g2_vis_after_g2 = window_visible_of(sec)
+    let g2_tilt_active_after_g2 = match g2_tilt_ref.v {
+      Some(ts) => ts.is_active()
+      Option::None => false
+    }
+    let g2_tilt_live_after_g2 = tilt_stream_live_count()
+    let waiters_left = layer_read_waiters.length()
+    let has_slot = window_slots.contains(sec)
+    let has_live_gen = window_live_gen.contains(sec)
+    let disp_slots = disposing_window_slots.length()
+    let disp_det = disposing_window_detached.length()
+    let closing_len = window_closing_gen.length()
+
+    target.destroy()
+    h.embed_attach = prev_embed_attach
+    hostapi::restore_layer_read_hook()
+    tilt_clear_all()
+    t.dispose()
+
+    if !reopened_once.v || g2_gen_ref.v <= g1_gen || !g2_tilt_started.v {
+      errs.push("\{label}: precondition failed (reopened=\{reopened_once.v}, g1=\{g1_gen}, g2=\{g2_gen_ref.v}, tilt_started=\{g2_tilt_started.v})")
+    }
+    if cancel_count_after_g1 != 1 || cancel_first != g1_req_ref.v || cancel_count_after_g2 != 1 {
+      errs.push("\{label}: layer_read_rgba_cancel count/id wrong (after_g1=\{cancel_count_after_g1}, first=\{cancel_first}, expected=\{g1_req_ref.v}, after_g2=\{cancel_count_after_g2})")
+    }
+    if g2_live_after_g1 != g2_gen_ref.v {
+      errs.push("\{label}: gen2 closed by gen1 close (live=\{g2_live_after_g1}, expected=\{g2_gen_ref.v})")
+    }
+    if !g2_clear_bg_after_g1 {
+      errs.push("\{label}: gen2 clear_bg wiped by gen1 close")
+    }
+    if !g2_vis_after_g1 || g2_state_bits_after_g1 != 9 || g2_vis_fires_after_g1 != 0 {
+      errs.push("\{label}: gen2 window_state_sigs clobbered by gen1 close (vis=\{g2_vis_after_g1}, bits=\{g2_state_bits_after_g1}, vis_fires=\{g2_vis_fires_after_g1})")
+    }
+    if !g2_tilt_active_after_g1 {
+      errs.push("\{label}: gen2 tilt stream torn down by gen1 close")
+    }
+    if g2_idle_after_g1 != 1 {
+      errs.push("\{label}: gen2 when_idle cancelled by gen1 close (runs=\{g2_idle_after_g1})")
+    }
+    if g2_clear_bg_after_g2 || g2_vis_after_g2 || g2_state_bits_after_g2 != 0 || g2_tilt_active_after_g2 || g2_tilt_live_after_g2 != 0 || waiters_left != 0 {
+      errs.push("\{label}: cleanup failed after gen2 close (clear_bg=\{g2_clear_bg_after_g2}, vis=\{g2_vis_after_g2}, bits=\{g2_state_bits_after_g2}, tilt_active=\{g2_tilt_active_after_g2}, tilt_live=\{g2_tilt_live_after_g2}, waiters=\{waiters_left})")
+    }
+    if has_slot || has_live_gen || disp_slots != 0 || disp_det != 0 || closing_len != 0 {
+      errs.push("\{label}: maps dirty after gen2 close (slot=\{has_slot}, live=\{has_live_gen}, disp_slots=\{disp_slots}, disp_det=\{disp_det}, closing=\{closing_len})")
+    }
+  }
+  debug_assert(errs.length() == 0, errs.join(" | "))
+}

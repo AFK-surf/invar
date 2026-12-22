@@ -255,7 +255,7 @@ fn clipboard_cancel_image_writes_for_window(wid : Int) -> Unit {
     }
   }
   for f in to_cancel {
-    f()
+    defer_or_run_close_cb(f)
   }
 }
 

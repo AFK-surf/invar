@@ -61,6 +61,8 @@ pub fn embed_attach(parent_view : Ptr, what : String, clear_bg~ : Bool = false, 
   // (over no opaque ground: what is drawn there shows what is under it)
   if clear_bg {
     window_clear_ids.set(wid, true)
+  } else {
+    window_clear_ids.remove(wid)
   }
   window_open_seq.v = window_open_seq.v + 1
   let open_gen = window_open_seq.v
@@ -88,6 +90,8 @@ pub fn embed_attach_texture(
   // (over no opaque ground: what is drawn there shows what is under it)
   if clear_bg {
     window_clear_ids.set(wid, true)
+  } else {
+    window_clear_ids.remove(wid)
   }
   window_open_seq.v = window_open_seq.v + 1
   let open_gen = window_open_seq.v
@@ -107,7 +111,9 @@ pub fn embed_detach(wid : Int) -> Unit {
   if windows_beside.contains(wid) {
     window_close_inner(wid, false, "embed_detach")
   }
-  hostapi::embed_detach(wid)
+  if window_live_gen.get(wid).is_none() {
+    hostapi::embed_detach(wid)
+  }
 }
 
 ///|

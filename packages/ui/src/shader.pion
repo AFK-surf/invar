@@ -568,7 +568,9 @@ fn shader_cancel_layer_imports_for(layer_id : Int) -> Unit {
   }
   for item in reqs {
     let (_, w, wgen, on_done) = item
-    dispatch_layer_import_in_window(w, wgen, fn() { on_done(false) })
+    defer_or_run_close_cb(fn() {
+      dispatch_layer_import_in_window(w, wgen, fn() { on_done(false) })
+    })
   }
 }
 
