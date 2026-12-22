@@ -1,0 +1,513 @@
+// Unit tests for binary-search OKLab/OKLCH gamut mapping, APCA 0.0.98G-4g contrast,
+// dual-gamut ensure_lc, shared-alpha see_through, and oklab_apart.
+
+import "dmath"
+
+fn apca_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("apca_test: " + msg)
+  }
+}
+
+fn apca_near(a : Double, b : Double, eps~ : Double = 1.0e-4) -> Bool {
+  (a - b).abs() <= eps
+}
+
+// Reference binary-search OKLCH -> sRGB gamut mapping.
+fn ref_from_oklch(l : Double, c : Double, h : Double) -> Int64 {
+  let ll = if l < 0.0 { 0.0 } else if l > 1.0 { 1.0 } else { l }
+  let rad = h * 3.141592653589793 / 180.0
+  let ca = dmath::cos(rad)
+  let sa = dmath::sin(rad)
+  let lin_to_255 = fn(x : Double) -> Double {
+    let cl = if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
+    let v = if cl <= 0.0031308 { cl * 12.92 } else { 1.055 * dmath::pow(cl, 1.0 / 2.4) - 0.055 }
+    v * 255.0
+  }
+  if c <= 0.0 {
+    let v = (lin_to_255(ll * ll * ll) + 0.5).to_int64()
+    let n = if v < 0L { 0L } else if v > 255L { 255L } else { v }
+    return (n << 24) | (n << 16) | (n << 8) | 0xFFL
+  }
+  let mut chroma = c
+  let (r0, g0, b0) = oklab_to_linear_srgb(ll, chroma * ca, chroma * sa)
+  if !linear_in_gamut(r0, g0, b0) {
+    let mut lo = 0.0
+    let mut hi = chroma
+    let mut i = 0
+    while i < 24 {
+      let mid = (lo + hi) * 0.5
+      let (mr, mg, mb) = oklab_to_linear_srgb(ll, mid * ca, mid * sa)
+      if linear_in_gamut(mr, mg, mb) { lo = mid } else { hi = mid }
+      i = i + 1
+    }
+    chroma = lo
+  }
+  let (r, g, b) = oklab_to_linear_srgb(ll, chroma * ca, chroma * sa)
+  let ch = fn(x : Double) -> Int64 {
+    let n = (lin_to_255(x) + 0.5).to_int64()
+    if n < 0L { 0L } else if n > 255L { 255L } else { n }
+  }
+  (ch(r) << 24) | (ch(g) << 16) | (ch(b) << 8) | 0xFFL
+}
+
+test "gamut: binary-search oklab/oklch sRGB and P3 gamut mapping + reference parity" {
+  // Exact roundtrip for sRGB samples
+  for c in [0x0285FFFFL, 0xD03434FFL, 0x248A3DFFL, 0x5B5BD6FFL, 0x808080FFL, 0xF5F5F5FFL, 0x0D0D0DFFL, 0xFBBF24FFL] {
+    let lch = to_oklch(c)
+    apca_assert(pack_oklch_srgb(lch) == c, "pack_oklch_srgb roundtrip mismatch for \{to_hex(c)}")
+    let lab = to_oklab(c)
+    apca_assert(pack_rgba8(oklab_to_srgb_gamut(lab)) == c, "oklab_to_srgb_gamut roundtrip mismatch for \{to_hex(c)}")
+  }
+  // Exact parity with reference binary-search OKLCH gamut mapping across in-gamut, gray, and out-of-gamut points
+  let probes : Array[(Double, Double, Double)] = [
+    (0.0, 0.0, 0.0),
+    (0.5, 0.0, 120.0),
+    (1.0, 0.0, 0.0),
+    (0.65, 0.28, 25.0),
+    (0.70, 0.50, 140.0),
+    (0.85, 0.35, 95.0),
+    (0.55, 0.40, 265.0),
+    (0.45, 0.30, 340.0),
+  ]
+  for p in probes {
+    let (l, ch, h) = p
+    let got = pack_oklch_srgb(Oklch::new(l, ch, h))
+    let want = ref_from_oklch(l, ch, h)
+    apca_assert(got == want, "pack_oklch_srgb(\{l},\{ch},\{h}) got \{to_hex(got)} != ref \{to_hex(want)}")
+  }
+  // Independent fixed expected literal vectors for pack_oklch_srgb and oklch_to_p3_gamut
+  let fixed_vecs : Array[(Double, Double, Double, Int64, Double, Double, Double)] = [
+    (0.627955, 0.257683, 29.2339, 0xFF0000FFL, 0.917487, 0.200287, 0.138560),
+    (0.70, 0.25, 145.0, 0x00BF34FFL, 0.274876, 0.751343, 0.225443),
+    (0.65, 0.28, 25.0, 0xFF333CFFL, 0.977384, 0.145957, 0.200115),
+    (0.55, 0.25, 265.0, 0x275BFFFFL, 0.205435, 0.351428, 0.966983),
+    (0.85, 0.20, 95.0, 0xF2CB00FFL, 0.940322, 0.797277, 0.046707),
+  ]
+  for v in fixed_vecs {
+    let (l, ch, h, want_srgb, pr, pg, pb) = v
+    let got_srgb = pack_oklch_srgb(Oklch::new(l, ch, h))
+    apca_assert(got_srgb == want_srgb, "fixed vector sRGB mismatch: got \{to_hex(got_srgb)} != want \{to_hex(want_srgb)}")
+    let got_p3 = oklch_to_p3_gamut(Oklch::new(l, ch, h))
+    apca_assert(
+      apca_near(got_p3.r, pr, eps=1.0e-5) &&
+      apca_near(got_p3.g, pg, eps=1.0e-5) &&
+      apca_near(got_p3.b, pb, eps=1.0e-5),
+      "fixed vector P3 mismatch: got=(\{got_p3.r},\{got_p3.g},\{got_p3.b}) want=(\{pr},\{pg},\{pb})",
+    )
+  }
+  // Out-of-sRGB OKLCH keeps higher chroma in Display P3 than in sRGB while preserving lightness and hue
+  let vivid = Oklch::new(0.7, 0.35, 142.0)
+  let p3_out = oklch_to_p3_gamut(vivid)
+  let srgb_out = oklch_to_srgb_gamut(vivid)
+  let lch_p3 = oklab_to_oklch(p3_to_oklab(p3_out))
+  let lch_srgb = oklab_to_oklch(srgb_to_oklab(srgb_out))
+  apca_assert(lch_p3.c > lch_srgb.c + 0.03, "P3 gamut must retain strictly more chroma than sRGB: \{lch_p3.c} vs \{lch_srgb.c}")
+  apca_assert(apca_near(lch_p3.l, 0.7, eps=0.01) && apca_near(lch_p3.h, 142.0, eps=2.0), "P3 gamut preserves L and H")
+  // Non-finite / out-of-range safety
+  let pos_inf = 1.0 / 0.0
+  let neg_inf = -1.0 / 0.0
+  let nan_l = oklch_to_srgb_gamut(Oklch::new(0.0 / 0.0, 0.2, 30.0, alpha=0.6))
+  apca_assert(nan_l.r == 0.0 && nan_l.g == 0.0 && nan_l.b == 0.0 && apca_near(nan_l.alpha, 0.6), "NaN L -> black keeping alpha")
+  let pinf_l_srgb = oklch_to_srgb_gamut(Oklch::new(pos_inf, 0.2, 30.0, alpha=0.4))
+  let ninf_l_srgb = oklch_to_srgb_gamut(Oklch::new(neg_inf, 0.2, 30.0, alpha=0.4))
+  let pinf_lab_srgb = oklab_to_srgb_gamut(Oklab::new(pos_inf, 0.1, -0.1, alpha=0.4))
+  let ninf_lab_srgb = oklab_to_srgb_gamut(Oklab::new(neg_inf, 0.1, -0.1, alpha=0.4))
+  apca_assert(
+    pinf_l_srgb.r == 0.0 && pinf_l_srgb.g == 0.0 && pinf_l_srgb.b == 0.0 && apca_near(pinf_l_srgb.alpha, 0.4) &&
+    ninf_l_srgb.r == 0.0 && ninf_l_srgb.g == 0.0 && ninf_l_srgb.b == 0.0 && apca_near(ninf_l_srgb.alpha, 0.4) &&
+    pinf_lab_srgb.r == 0.0 && pinf_lab_srgb.g == 0.0 && pinf_lab_srgb.b == 0.0 && apca_near(pinf_lab_srgb.alpha, 0.4) &&
+    ninf_lab_srgb.r == 0.0 && ninf_lab_srgb.g == 0.0 && ninf_lab_srgb.b == 0.0 && apca_near(ninf_lab_srgb.alpha, 0.4),
+    "±Inf L sRGB -> black keeping alpha",
+  )
+  let pinf_l_p3 = oklch_to_p3_gamut(Oklch::new(pos_inf, 0.2, 30.0, alpha=0.4))
+  let ninf_l_p3 = oklch_to_p3_gamut(Oklch::new(neg_inf, 0.2, 30.0, alpha=0.4))
+  let pinf_lab_p3 = oklab_to_p3_gamut(Oklab::new(pos_inf, 0.1, -0.1, alpha=0.4))
+  let ninf_lab_p3 = oklab_to_p3_gamut(Oklab::new(neg_inf, 0.1, -0.1, alpha=0.4))
+  apca_assert(
+    pinf_l_p3.r == 0.0 && pinf_l_p3.g == 0.0 && pinf_l_p3.b == 0.0 && apca_near(pinf_l_p3.alpha, 0.4) &&
+    ninf_l_p3.r == 0.0 && ninf_l_p3.g == 0.0 && ninf_l_p3.b == 0.0 && apca_near(ninf_l_p3.alpha, 0.4) &&
+    pinf_lab_p3.r == 0.0 && pinf_lab_p3.g == 0.0 && pinf_lab_p3.b == 0.0 && apca_near(pinf_lab_p3.alpha, 0.4) &&
+    ninf_lab_p3.r == 0.0 && ninf_lab_p3.g == 0.0 && ninf_lab_p3.b == 0.0 && apca_near(ninf_lab_p3.alpha, 0.4),
+    "±Inf L P3 -> black keeping alpha",
+  )
+  let inf_c = oklch_to_p3_gamut(Oklch::new(0.5, 1.0 / 0.0, 30.0))
+  apca_assert(apca_near(inf_c.r, inf_c.g) && apca_near(inf_c.g, inf_c.b) && inf_c.r > 0.3, "Inf C -> neutral gray")
+  let nan_h_srgb = oklch_to_srgb_gamut(Oklch::new(0.5, 0.2, 0.0 / 0.0))
+  let inf_h_srgb = oklch_to_srgb_gamut(Oklch::new(0.5, 0.2, 1.0 / 0.0))
+  let nan_h_p3 = oklch_to_p3_gamut(Oklch::new(0.5, 0.2, 0.0 / 0.0))
+  let inf_h_p3 = oklch_to_p3_gamut(Oklch::new(0.5, 0.2, 1.0 / 0.0))
+  apca_assert(
+    nan_h_srgb.r == nan_h_srgb.g && nan_h_srgb.g == nan_h_srgb.b && nan_h_srgb.r > 0.3 &&
+    inf_h_srgb.r == inf_h_srgb.g && inf_h_srgb.g == inf_h_srgb.b && inf_h_srgb.r > 0.3,
+    "NaN/Inf H sRGB -> neutral gray at L=0.5",
+  )
+  apca_assert(
+    nan_h_p3.r == nan_h_p3.g && nan_h_p3.g == nan_h_p3.b && nan_h_p3.r > 0.3 &&
+    inf_h_p3.r == inf_h_p3.g && inf_h_p3.g == inf_h_p3.b && inf_h_p3.r > 0.3,
+    "NaN/Inf H P3 -> neutral gray at L=0.5",
+  )
+  let hi_l = oklab_to_srgb_gamut(Oklab::new(2.0, 0.3, -0.3))
+  apca_assert(hi_l.r == 1.0 && hi_l.g == 1.0 && hi_l.b == 1.0, "L > 1 clamps to white")
+  let lo_l = oklab_to_srgb_gamut(Oklab::new(-1.0, 0.3, -0.3))
+  apca_assert(lo_l.r == 0.0 && lo_l.g == 0.0 && lo_l.b == 0.0, "L < 0 clamps to black")
+  // Huge finite hue (1e308 * pi overflows Double if unnormalized) must match norm_hue and stay finite
+  let huge_h = 1.0e308
+  let huge_norm = norm_hue(huge_h)
+  let huge_srgb = oklch_to_srgb_gamut(Oklch::new(0.65, 0.25, huge_h))
+  let ref_huge_srgb = oklch_to_srgb_gamut(Oklch::new(0.65, 0.25, huge_norm))
+  apca_assert(
+    huge_srgb == ref_huge_srgb &&
+    (huge_srgb.r - huge_srgb.r) == 0.0 &&
+    (huge_srgb.g - huge_srgb.g) == 0.0 &&
+    (huge_srgb.b - huge_srgb.b) == 0.0 &&
+    (huge_srgb.r + huge_srgb.g + huge_srgb.b) > 0.5,
+    "huge finite hue sRGB must match norm_hue and stay finite",
+  )
+  let huge_p3 = oklch_to_p3_gamut(Oklch::new(0.65, 0.25, huge_h))
+  let ref_huge_p3 = oklch_to_p3_gamut(Oklch::new(0.65, 0.25, huge_norm))
+  apca_assert(
+    huge_p3 == ref_huge_p3 &&
+    (huge_p3.r - huge_p3.r) == 0.0 &&
+    (huge_p3.g - huge_p3.g) == 0.0 &&
+    (huge_p3.b - huge_p3.b) == 0.0 &&
+    (huge_p3.r + huge_p3.g + huge_p3.b) > 0.5,
+    "huge finite hue P3 must match norm_hue and stay finite",
+  )
+}
+
+test "apca: 0.0.98G-4g published reference vectors, thresholds, and Display P3 awareness" {
+  apca_assert(lc_body == 75.0 && lc_text == 60.0 && lc_solid == 50.0 && lc_large == 45.0 && lc_mark == 30.0, "standard Lc floors")
+  let refs : Array[(Int64, Int64, Double)] = [
+    (0x888888FFL, 0xFFFFFFFFL, 63.056469930209424),
+    (0xFFFFFFFFL, 0x888888FFL, -68.54146436644962),
+    (0x000000FFL, 0xAAAAAAFFL, 58.146262578561334),
+    (0xAAAAAAFFL, 0x000000FFL, -56.24113336839742),
+    (0x112233FFL, 0xDDEEFFFFL, 91.66830811481631),
+    (0xDDEEFFFFL, 0x112233FFL, -93.06770049484275),
+  ]
+  for pair in refs {
+    let (words, ground, want) = pair
+    let got = apca_signed(words, ground)
+    apca_assert((got - want).abs() < 1.0e-10, "apca_signed mismatch: got \{got} != want \{want}")
+    apca_assert((apca(words, ground) - want.abs()).abs() < 1.0e-10, "apca magnitude mismatch")
+  }
+  apca_assert(apca(0x777777FFL, 0x777777FFL) == 0.0, "identical colors must be 0")
+  apca_assert(apca(0x050505FFL, 0x060606FFL) == 0.0, "near-black pair under floor must be 0")
+  // Neutral gray pair matches closely across sRGB (sum 1.0000001) and P3 (sum 1.0)
+  let g_srgb = apca_signed_for(0x888888FFL, 0xFFFFFFFFL, false)
+  let g_p3 = apca_signed_for(0x888888FFL, 0xFFFFFFFFL, true)
+  apca_assert((g_srgb - g_p3).abs() < 1.0e-4, "neutral grays must match across sRGB and P3: \{g_srgb} vs \{g_p3}")
+  // Pure Display P3 red (1,0,0) with explicit sRGB red (1,0,0) fallback: P3 Y (0.22897) != sRGB Y (0.21267)
+  let p3_red = pack_p3(P3a::new(1.0, 0.0, 0.0), fallback=Srgba::new(1.0, 0.0, 0.0))
+  let lc_p3 = apca_signed_for(p3_red, 0xFFFFFFFFL, true)
+  let lc_srgb = apca_signed_for(p3_red, 0xFFFFFFFFL, false)
+  apca_assert(lc_p3 > 40.0 && lc_srgb > 40.0 && (lc_srgb - lc_p3) > 1.5, "P3 red Lc must reflect P3 luminance: p3=\{lc_p3} srgb=\{lc_srgb}")
+  apca_assert((apca_signed(p3_red, 0xFFFFFFFFL) - lc_p3).abs() < 1.0e-12, "apca_signed auto-selects P3 for P3 input")
+  // Pure Display P3 green (0,1,0) with explicit sRGB green fallback: P3 Y (0.69174) != sRGB Y (0.71515)
+  let p3_green = pack_p3(P3a::new(0.0, 1.0, 0.0), fallback=Srgba::new(0.0, 1.0, 0.0))
+  let lc_gp3 = apca_signed_for(p3_green, 0x000000FFL, true)
+  let lc_gsrgb = apca_signed_for(p3_green, 0x000000FFL, false)
+  apca_assert((lc_gp3 - lc_gsrgb).abs() > 1.5, "P3 green Lc on black must differ from sRGB: p3=\{lc_gp3} srgb=\{lc_gsrgb}")
+}
+
+test "ensure_lc: sRGB parity and Display P3 dual-gamut floor preservation" {
+  // Reference sRGB cases
+  apca_assert(ensure_lc(0x252525FFL, 0xFFFFFFFFL, lc_text) == 0x252525FFL, "already readable sRGB left untouched")
+  let moved = ensure_lc(0x6A8FD0FFL, 0xFFFFFFFFL, lc_text)
+  apca_assert(!is_p3(moved), "sRGB pair must return sRGB")
+  apca_assert(apca(moved, 0xFFFFFFFFL) >= lc_text, "sRGB light ground meets lc_text")
+  apca_assert(relative_luminance(moved) < relative_luminance(0x6A8FD0FFL), "darkened on white")
+  let h0 = to_oklch(0x6A8FD0FFL).h
+  let h1 = to_oklch(moved).h
+  apca_assert((h0 - h1).abs() < 3.0, "hue preserved on light ground")
+  let lit = ensure_lc(0x30406AFFL, 0x121212FFL, lc_text)
+  apca_assert(!is_p3(lit) && apca(lit, 0x121212FFL) >= lc_text && relative_luminance(lit) > relative_luminance(0x30406AFFL), "lightened on dark")
+  apca_assert((ensure_lc(0x6A8FD080L, 0xFFFFFFFFL, lc_text) & 0xFFL) == 0x80L, "sRGB alpha preserved")
+
+  // Display P3 dual-gamut enforcement: both p3=true and p3=false must satisfy `least`
+  let p3_accent = pack_oklch_p3(Oklch::new(0.68, 0.28, 145.0, alpha=0.8))
+  let p3_light_res = ensure_lc(p3_accent, 0xFFFFFFFFL, lc_text)
+  apca_assert(is_p3(p3_light_res), "P3 input must return tagged P3")
+  apca_assert((p3_light_res & 0xFFL) == (p3_accent & 0xFFL), "P3 alpha must be preserved")
+  apca_assert(
+    apca_signed_for(p3_light_res, 0xFFFFFFFFL, true).abs() >= lc_text &&
+    apca_signed_for(p3_light_res, 0xFFFFFFFFL, false).abs() >= lc_text,
+    "P3 result on white must meet lc_text in both P3 and sRGB fallback",
+  )
+
+  let p3_dark_ground = pack_oklch_p3(Oklch::new(0.18, 0.08, 270.0))
+  let p3_dark_res = ensure_lc(pack_oklch_p3(Oklch::new(0.42, 0.26, 25.0, alpha=0.75)), p3_dark_ground, lc_text)
+  apca_assert(is_p3(p3_dark_res), "P3 pair on dark must return tagged P3")
+  apca_assert((p3_dark_res & 0xFFL) == (0.75 * 255.0).round().to_int64(), "P3 dark alpha preserved")
+  apca_assert(
+    apca_signed_for(p3_dark_res, p3_dark_ground, true).abs() >= lc_text &&
+    apca_signed_for(p3_dark_res, p3_dark_ground, false).abs() >= lc_text,
+    "P3 result on dark P3 ground must meet lc_text in both P3 and sRGB fallback",
+  )
+
+  // sRGB words on P3 ground also produces dual-gamut-safe P3 output
+  let srgb_on_p3 = ensure_lc(0x405070CCL, p3_dark_ground, lc_solid)
+  apca_assert(is_p3(srgb_on_p3) && (srgb_on_p3 & 0xFFL) == 0xCCL, "sRGB words on P3 ground preserves alpha and returns P3")
+  apca_assert(
+    apca_signed_for(srgb_on_p3, p3_dark_ground, true).abs() >= lc_solid &&
+    apca_signed_for(srgb_on_p3, p3_dark_ground, false).abs() >= lc_solid,
+    "sRGB words on P3 ground meets floor in both gamuts",
+  )
+
+  // Non-finite least (+Inf / NaN) and translucent alpha preservation
+  let translucent_srgb = 0x6A8FD080L
+  let translucent_p3 = pack_oklch_p3(Oklch::new(0.65, 0.25, 145.0, alpha=0.5))
+  apca_assert(ensure_lc(translucent_srgb, 0xFFFFFFFFL, 0.0 / 0.0) == translucent_srgb, "NaN least leaves sRGB untouched")
+  apca_assert(ensure_lc(translucent_p3, 0xFFFFFFFFL, 0.0 / 0.0) == translucent_p3, "NaN least leaves P3 untouched")
+  let inf_srgb_light = ensure_lc(translucent_srgb, 0xFFFFFFFFL, 1.0 / 0.0)
+  apca_assert(!is_p3(inf_srgb_light) && inf_srgb_light == 0x00000080L, "+Inf least on white falls back to black preserving alpha: \{to_hex(inf_srgb_light)}")
+  let inf_srgb_dark = ensure_lc(translucent_srgb, 0x000000FFL, 1.0 / 0.0)
+  apca_assert(!is_p3(inf_srgb_dark) && inf_srgb_dark == 0xFFFFFF80L, "+Inf least on black falls back to white preserving alpha: \{to_hex(inf_srgb_dark)}")
+  let inf_p3 = ensure_lc(translucent_p3, 0xFFFFFFFFL, 1.0 / 0.0)
+  apca_assert(
+    is_p3(inf_p3) && (inf_p3 & 0xFFFFFFFFL) == (0x00000000L | (translucent_p3 & 0xFFL)),
+    "+Inf least on P3 falls back to max-contrast black preserving P3 tag and alpha",
+  )
+
+  // Minimal |ΔL| direction choice over mid-gray ground (#888888):
+  // #666666 must darken (smaller |ΔL| than crossing #888888 to white), while #999999 must lighten.
+  let near_dark = ensure_lc(0x666666FFL, 0x888888FFL, 30.0)
+  let l_66 = to_oklch(0x666666FFL).l
+  let l_near_dark = to_oklch(near_dark).l
+  apca_assert(
+    !is_p3(near_dark) && apca(near_dark, 0x888888FFL) >= 30.0 && l_near_dark < l_66 && (l_66 - l_near_dark) < 0.25,
+    "#666666 on #888888 least=30 must choose closer darker solution: got \{to_hex(near_dark)} L=\{l_near_dark} vs start L=\{l_66}",
+  )
+  let near_light = ensure_lc(0x999999FFL, 0x888888FFL, 30.0)
+  let l_99 = to_oklch(0x999999FFL).l
+  let l_near_light = to_oklch(near_light).l
+  apca_assert(
+    !is_p3(near_light) && apca(near_light, 0x888888FFL) >= 30.0 && l_near_light > l_99,
+    "#999999 on #888888 least=30 must choose closer lighter solution: got \{to_hex(near_light)} L=\{l_near_light} vs start L=\{l_99}",
+  )
+
+  // Opposite-polarity explicit fallback grounds: interior anchor L* finds dual-gamut feasible mid-gray
+  // and maximizes min(|Lc_p3|, |Lc_srgb|) when least is unreachable or +Inf.
+  let opp_dark_p3 = pack_p3(P3a::new(0.0, 0.0, 0.0), fallback=Srgba::new(1.0, 1.0, 1.0))
+  let opp_light_p3 = pack_p3(P3a::new(1.0, 1.0, 1.0), fallback=Srgba::new(0.0, 0.0, 0.0))
+  let dual_min_lc = fn(cand : Int64, g : Int64) -> Double {
+    let p = apca_signed_for(cand, g, true).abs()
+    let s = apca_signed_for(cand, g, false).abs()
+    if p < s { p } else { s }
+  }
+  for opp_g in [opp_dark_p3, opp_light_p3] {
+    let ok_mid = ensure_lc(0x202020FFL, opp_g, 30.0)
+    apca_assert(
+      is_p3(ok_mid) &&
+      apca_signed_for(ok_mid, opp_g, true).abs() >= 30.0 &&
+      apca_signed_for(ok_mid, opp_g, false).abs() >= 30.0,
+      "opposite-polarity ground least=30 must find dual-gamut feasible mid-gray",
+    )
+    let ref_80 = dual_min_lc(0x808080FFL, opp_g)
+    let ref_88 = dual_min_lc(0x888888FFL, opp_g)
+    let unreach = ensure_lc(0x20202080L, opp_g, 100.0)
+    let unreach_min = dual_min_lc(unreach, opp_g)
+    apca_assert(
+      is_p3(unreach) &&
+      (unreach & 0xFFL) == 0x80L &&
+      unreach_min > 40.0 &&
+      unreach_min >= ref_80 &&
+      unreach_min >= ref_88,
+      "opposite-polarity ground unreachable least=100 must beat #808080/#888888 benchmarks: got \{unreach_min} vs \{ref_80}/\{ref_88}",
+    )
+    let inf_opp = ensure_lc(0x20202080L, opp_g, 1.0 / 0.0)
+    let inf_min = dual_min_lc(inf_opp, opp_g)
+    apca_assert(
+      is_p3(inf_opp) &&
+      (inf_opp & 0xFFL) == 0x80L &&
+      inf_min > 40.0 &&
+      inf_min >= ref_80 &&
+      inf_min >= ref_88,
+      "opposite-polarity ground +Inf must beat #808080/#888888 benchmarks preserving alpha: got \{inf_min} vs \{ref_80}/\{ref_88}",
+    )
+  }
+
+  // Case where P3 already passes but sRGB fallback forces adjustment
+  let srgb_forces = pack_p3(P3a::new(0.0, 0.0, 0.0), fallback=Srgba::new(0.75, 0.75, 0.75))
+  let forced_res = ensure_lc(srgb_forces, 0xFFFFFFFFL, 60.0)
+  apca_assert(
+    is_p3(forced_res) &&
+    apca_signed_for(forced_res, 0xFFFFFFFFL, true).abs() >= 60.0 &&
+    apca_signed_for(forced_res, 0xFFFFFFFFL, false).abs() >= 60.0,
+    "sRGB-fallback-only failure must adjust so both P3 and sRGB meet 60.0",
+  )
+}
+
+test "see_through: sRGB exact reconstruction and P3 dual-gamut shared-A8 roundtrip" {
+  // Pure sRGB on white: exact reconstruction
+  for c in [0xE6F0FFFFL, 0xFCE8E6FFL, 0xD2E3FCFFL, 0x808080FFL, 0x3B82F6FFL] {
+    let st = see_through(c, 0xFFFFFFFFL)
+    apca_assert(!is_p3(st), "pure sRGB see_through must stay sRGB")
+    let comp = over_rgba(0xFFFFFFFFL, st)
+    let dr = (((comp >> 24) & 0xFFL) - ((c >> 24) & 0xFFL)).abs()
+    let dg = (((comp >> 16) & 0xFFL) - ((c >> 16) & 0xFFL)).abs()
+    let db = (((comp >> 8) & 0xFFL) - ((c >> 8) & 0xFFL)).abs()
+    apca_assert(dr <= 1L && dg <= 1L && db <= 1L, "sRGB see_through over white drifted: \{to_hex(c)} -> \{to_hex(comp)}")
+  }
+  // Identical color -> alpha 0
+  apca_assert((see_through(0x334455FFL, 0x334455FFL) & 0xFFL) == 0L, "identical sRGB -> alpha 0")
+
+  // Display P3 on white (all channels <= ground -> exact reconstruction in BOTH sRGB and Display P3!)
+  let p3_samples : Array[Int64] = [
+    pack_p3(P3a::new(0.95, 0.55, 0.50)),
+    pack_p3(P3a::new(0.55, 0.92, 0.60)),
+    pack_oklch_p3(Oklch::new(0.85, 0.14, 150.0)),
+    pack_p3(P3a::new(0.95, 0.25, 0.20)),
+    pack_oklch_p3(Oklch::new(0.75, 0.20, 25.0)),
+  ]
+  for c in p3_samples {
+    let st = see_through(c, 0xFFFFFFFFL)
+    apca_assert(is_p3(st), "P3 see_through must stay tagged P3")
+    apca_assert((st & 0xFFL) > 0L && (st & 0xFFL) < 255L, "P3 tint on white must be genuinely translucent: alpha=\{st & 0xFFL}")
+    let comp = over_rgba(0xFFFFFFFFL, st)
+    // Verify low 32-bit sRGB reconstruction
+    let dr = (((comp >> 24) & 0xFFL) - ((c >> 24) & 0xFFL)).abs()
+    let dg = (((comp >> 16) & 0xFFL) - ((c >> 16) & 0xFFL)).abs()
+    let db = (((comp >> 8) & 0xFFL) - ((c >> 8) & 0xFFL)).abs()
+    apca_assert(dr <= 1L && dg <= 1L && db <= 1L, "P3 see_through sRGB fallback drifted: \{to_hex(c)} -> \{to_hex(comp)}")
+    // Verify high 30-bit Display P3 reconstruction
+    let p_want = unpack_p3(c)
+    let p_got = unpack_p3(comp)
+    let tol = 2.0 / 1023.0 + 1.0e-6
+    apca_assert(
+      (p_got.r - p_want.r).abs() <= tol &&
+      (p_got.g - p_want.g).abs() <= tol &&
+      (p_got.b - p_want.b).abs() <= tol,
+      "P3 see_through P3 channels drifted: want=(\{p_want.r},\{p_want.g},\{p_want.b}) got=(\{p_got.r},\{p_got.g},\{p_got.b})",
+    )
+  }
+
+  // Display P3 over dark ground (all channels >= ground -> exact reconstruction in both gamuts!)
+  let dark_g = 0x101010FFL
+  let p3_dark_wash = pack_p3(P3a::new(0.35, 0.12, 0.10))
+  let st_dark = see_through(p3_dark_wash, dark_g)
+  apca_assert(is_p3(st_dark) && (st_dark & 0xFFL) > 0L && (st_dark & 0xFFL) < 255L, "P3 dark wash translucent")
+  let comp_dark = over_rgba(dark_g, st_dark)
+  let pw = unpack_p3(p3_dark_wash)
+  let pg = unpack_p3(comp_dark)
+  apca_assert(
+    (pg.r - pw.r).abs() <= 2.0 / 1023.0 + 1.0e-6 &&
+    (pg.g - pw.g).abs() <= 2.0 / 1023.0 + 1.0e-6 &&
+    (pg.b - pw.b).abs() <= 2.0 / 1023.0 + 1.0e-6,
+    "P3 dark wash reconstructed accurately",
+  )
+  // Identical P3 color -> alpha 0, P3 tag preserved
+  let p3_zero = see_through(p3_dark_wash, p3_dark_wash)
+  apca_assert(is_p3(p3_zero) && (p3_zero & 0xFFL) == 0L, "identical P3 -> alpha 0 keeping P3 tag")
+
+  // Mixed-polarity over mid-gray (some channels > ground, some < ground): must respect dark-channel bound
+  let mid_gray = 0x808080FFL
+  let mixed_srgb = 0xC82880FFL
+  let st_mix_srgb = see_through(mixed_srgb, mid_gray)
+  apca_assert(!is_p3(st_mix_srgb) && (st_mix_srgb & 0xFFL) == 176L, "mixed-polarity sRGB alpha must be 176, got \{st_mix_srgb & 0xFFL}")
+  let comp_mix_srgb = over_rgba(mid_gray, st_mix_srgb)
+  let mdr = (((comp_mix_srgb >> 24) & 0xFFL) - ((mixed_srgb >> 24) & 0xFFL)).abs()
+  let mdg = (((comp_mix_srgb >> 16) & 0xFFL) - ((mixed_srgb >> 16) & 0xFFL)).abs()
+  let mdb = (((comp_mix_srgb >> 8) & 0xFFL) - ((mixed_srgb >> 8) & 0xFFL)).abs()
+  apca_assert(mdr <= 1L && mdg <= 1L && mdb <= 1L, "mixed-polarity sRGB see_through drifted: \{to_hex(mixed_srgb)} -> \{to_hex(comp_mix_srgb)}")
+
+  let mixed_p3 = pack_p3(P3a::new(0.70, 0.22, 0.50))
+  let st_mix_p3 = see_through(mixed_p3, mid_gray)
+  apca_assert(is_p3(st_mix_p3) && (st_mix_p3 & 0xFFL) > 0L && (st_mix_p3 & 0xFFL) < 255L, "mixed-polarity P3 translucent: alpha=\{st_mix_p3 & 0xFFL}")
+  let comp_mix_p3 = over_rgba(mid_gray, st_mix_p3)
+  let pmr = (((comp_mix_p3 >> 24) & 0xFFL) - ((mixed_p3 >> 24) & 0xFFL)).abs()
+  let pmg = (((comp_mix_p3 >> 16) & 0xFFL) - ((mixed_p3 >> 16) & 0xFFL)).abs()
+  let pmb = (((comp_mix_p3 >> 8) & 0xFFL) - ((mixed_p3 >> 8) & 0xFFL)).abs()
+  apca_assert(pmr <= 1L && pmg <= 1L && pmb <= 1L, "mixed-polarity P3 sRGB fallback drifted: \{to_hex(mixed_p3)} -> \{to_hex(comp_mix_p3)}")
+  let p_mix_want = unpack_p3(mixed_p3)
+  let p_mix_got = unpack_p3(comp_mix_p3)
+  let mix_tol = 2.0 / 1023.0 + 1.0e-6
+  apca_assert(
+    (p_mix_got.r - p_mix_want.r).abs() <= mix_tol &&
+    (p_mix_got.g - p_mix_want.g).abs() <= mix_tol &&
+    (p_mix_got.b - p_mix_want.b).abs() <= mix_tol,
+    "mixed-polarity P3 channels drifted: want=(\{p_mix_want.r},\{p_mix_want.g},\{p_mix_want.b}) got=(\{p_mix_got.r},\{p_mix_got.g},\{p_mix_got.b})",
+  )
+  // Dual-tagged mixed-polarity P3 over mid-gray P3 ground
+  let mid_p3_ground = pack_p3(P3a::new(0.50, 0.50, 0.50))
+  let st_mix_dual = see_through(mixed_p3, mid_p3_ground)
+  apca_assert(is_p3(st_mix_dual) && (st_mix_dual & 0xFFL) > 0L && (st_mix_dual & 0xFFL) < 255L, "dual-tagged mixed-polarity P3 translucent")
+  let comp_mix_dual = over_rgba(mid_p3_ground, st_mix_dual)
+  let p_dual_got = unpack_p3(comp_mix_dual)
+  apca_assert(
+    (p_dual_got.r - p_mix_want.r).abs() <= mix_tol &&
+    (p_dual_got.g - p_mix_want.g).abs() <= mix_tol &&
+    (p_dual_got.b - p_mix_want.b).abs() <= mix_tol,
+    "dual-tagged mixed-polarity P3 channels drifted",
+  )
+  // Chromatic untagged sRGB ground paired with tagged P3 exercises unrounded float fallback path
+  let chrom_srgb_ground = 0x336699FFL
+  let st_chrom = see_through(mixed_p3, chrom_srgb_ground)
+  apca_assert(is_p3(st_chrom) && (st_chrom & 0xFFL) > 0L && (st_chrom & 0xFFL) < 255L, "P3 over chromatic sRGB ground translucent")
+  let comp_chrom = over_rgba(chrom_srgb_ground, st_chrom)
+  let p_chrom_got = unpack_p3(comp_chrom)
+  apca_assert(
+    (p_chrom_got.r - p_mix_want.r).abs() <= mix_tol &&
+    (p_chrom_got.g - p_mix_want.g).abs() <= mix_tol &&
+    (p_chrom_got.b - p_mix_want.b).abs() <= mix_tol,
+    "P3 over chromatic sRGB ground channels drifted",
+  )
+
+  // Exact rational-grid (lcm(255, 1023) = 86955) ceiling counterexamples:
+  // 1) Dual-tagged 10-bit 9->6 / 8-bit 3->2 must yield exact A8 == 85 (not 86)
+  let c10 = pack_p3(
+    P3a::new(6.0 / 1023.0, 6.0 / 1023.0, 6.0 / 1023.0),
+    fallback=Srgba::new(2.0 / 255.0, 2.0 / 255.0, 2.0 / 255.0),
+  )
+  let g10 = pack_p3(
+    P3a::new(9.0 / 1023.0, 9.0 / 1023.0, 9.0 / 1023.0),
+    fallback=Srgba::new(3.0 / 255.0, 3.0 / 255.0, 3.0 / 255.0),
+  )
+  let st_exact85 = see_through(c10, g10)
+  apca_assert(is_p3(st_exact85) && (st_exact85 & 0xFFL) == 85L, "10-bit 9->6 / 8-bit 3->2 must yield exact A8 == 85, got \{st_exact85 & 0xFFL}")
+
+  // 2) Mixed tagged 172/1023 over untagged neutral-gray 0x2B2B2BFF (43/255) must yield exact A8 == 1 (not 2)
+  let c_mix1 = pack_p3(
+    P3a::new(172.0 / 1023.0, 172.0 / 1023.0, 172.0 / 1023.0),
+    fallback=Srgba::new(43.0 / 255.0, 43.0 / 255.0, 43.0 / 255.0),
+  )
+  let st_mix1 = see_through(c_mix1, 0x2B2B2BFFL)
+  apca_assert(is_p3(st_mix1) && (st_mix1 & 0xFFL) == 1L, "172/1023 over 0x2B2B2BFF must yield exact A8 == 1, got \{st_mix1 & 0xFFL}")
+  let comp_mix1 = over_rgba(0x2B2B2BFFL, st_mix1)
+  let pm1_want = unpack_p3(c_mix1)
+  let pm1_got = unpack_p3(comp_mix1)
+  let tol1 = 1.0 / 1023.0 + 1.0e-6
+  apca_assert(
+    (pm1_got.r - pm1_want.r).abs() <= tol1 &&
+    (pm1_got.g - pm1_want.g).abs() <= tol1 &&
+    (pm1_got.b - pm1_want.b).abs() <= tol1,
+    "172/1023 over 0x2B2B2BFF P3 roundtrip drifted beyond 1/1023",
+  )
+
+  // 3) Mixed tagged 682/1023 over #FFFFFF must yield exact A8 == 85
+  let c_w85 = pack_p3(
+    P3a::new(682.0 / 1023.0, 682.0 / 1023.0, 682.0 / 1023.0),
+    fallback=Srgba::new(170.0 / 255.0, 170.0 / 255.0, 170.0 / 255.0),
+  )
+  let st_w85 = see_through(c_w85, 0xFFFFFFFFL)
+  apca_assert(is_p3(st_w85) && (st_w85 & 0xFFL) == 85L, "682/1023 over #FFFFFF must yield exact A8 == 85, got \{st_w85 & 0xFFL}")
+
+  // Cases genuinely requiring A8 == 255 (opaque) in sRGB and Display P3
+  apca_assert(see_through(0xFF0000FFL, 0x00FF00FFL) == 0xFF0000FFL, "sRGB red over green requires opaque A8 == 255")
+  let p3_opaque = see_through(pack_p3(P3a::new(1.0, 0.0, 0.0)), 0x000000FFL)
+  apca_assert(is_p3(p3_opaque) && (p3_opaque & 0xFFL) == 255L, "P3 pure red over black requires opaque A8 == 255, got \{p3_opaque & 0xFFL}")
+}
+
+test "oklab_apart: perceptual distance for sRGB and Display P3" {
+  apca_assert(oklab_apart(0x3B82F6FFL, 0x3B82F6FFL) == 0.0, "identical sRGB -> 0")
+  apca_assert(apca_near(oklab_apart(0x000000FFL, 0xFFFFFFFFL), 1.0, eps=1.0e-4), "black/white -> 1.0")
+  let d1 = oklab_apart(0xFF0000FFL, 0x0000FFFFL)
+  let d2 = oklab_apart(0x0000FFFFL, 0xFF0000FFL)
+  apca_assert((d1 - d2).abs() < 1.0e-12 && d1 > 0.3, "symmetric and positive")
+  // Wide-gamut P3 red must be perceptually apart from sRGB red
+  let p3_red = pack_p3(P3a::new(1.0, 0.0, 0.0))
+  let d_p3 = oklab_apart(p3_red, 0xFF0000FFL)
+  apca_assert(d_p3 > 0.03, "P3 red must differ perceptually from sRGB red, got \{d_p3}")
+  apca_assert(oklab_apart(p3_red, p3_red) == 0.0, "identical P3 -> 0")
+}

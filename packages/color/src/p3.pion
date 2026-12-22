@@ -153,19 +153,15 @@ pub fn oklab_to_p3_clip(c : Oklab) -> P3a {
   }
 }
 
-/// Convert `Oklab` to `P3a`, reducing chroma via 24-step binary search (preserving lightness and hue)
-/// when the color lies outside the Display P3 gamut.
-pub fn oklab_to_p3_gamut(c : Oklab) -> P3a {
-  let chroma = dmath::sqrt(c.a * c.a + c.b * c.b)
-  if dmath::is_nan(c.l) || (c.l - c.l) != 0.0 {
-    return P3a::{ r: 0.0, g: 0.0, b: 0.0, alpha: clamp01(c.alpha) }
+fn oklab_dir_to_p3_gamut(l : Double, chroma : Double, ux : Double, uy : Double, alpha : Double) -> P3a {
+  if dmath::is_nan(l) || (l - l) != 0.0 {
+    return P3a::{ r: 0.0, g: 0.0, b: 0.0, alpha: clamp01(alpha) }
   }
-  let ll = clamp01(c.l)
+  let ll = clamp01(l)
   if dmath::is_nan(chroma) || (chroma - chroma) != 0.0 || chroma <= 0.0 || ll <= 0.0 || ll >= 1.0 {
-    return oklab_to_p3_clip(Oklab::{ l: ll, a: 0.0, b: 0.0, alpha: c.alpha })
+    let v = linear_to_srgb_clip(ll * ll * ll)
+    return P3a::{ r: v, g: v, b: v, alpha: clamp01(alpha) }
   }
-  let ux = c.a / chroma
-  let uy = c.b / chroma
   let mut ch = if chroma > 0.6 { 0.6 } else { chroma }
   let (r0, g0, b0) = oklab_to_linear_p3(ll, ch * ux, ch * uy)
   if !linear_in_gamut(r0, g0, b0) {
@@ -189,46 +185,30 @@ pub fn oklab_to_p3_gamut(c : Oklab) -> P3a {
     r: linear_to_srgb_clip(r),
     g: linear_to_srgb_clip(g),
     b: linear_to_srgb_clip(b),
-    alpha: clamp01(c.alpha),
+    alpha: clamp01(alpha),
   }
 }
 
-fn oklab_to_srgb_gamut_bsearch(c : Oklab) -> Srgba {
+/// Convert `Oklab` to `P3a`, reducing chroma via 24-step binary search (preserving lightness and hue)
+/// when the color lies outside the Display P3 gamut. Non-finite lightness (`NaN`, `±Inf`) maps to black
+/// `(0.0, 0.0, 0.0)` while preserving clamped alpha.
+pub fn oklab_to_p3_gamut(c : Oklab) -> P3a {
   let chroma = dmath::sqrt(c.a * c.a + c.b * c.b)
-  if dmath::is_nan(c.l) || (c.l - c.l) != 0.0 {
-    return Srgba::{ r: 0.0, g: 0.0, b: 0.0, alpha: clamp01(c.alpha) }
+  if dmath::is_nan(chroma) || (chroma - chroma) != 0.0 || chroma <= 0.0 {
+    return oklab_dir_to_p3_gamut(c.l, 0.0, 0.0, 0.0, c.alpha)
   }
-  let ll = clamp01(c.l)
-  if dmath::is_nan(chroma) || (chroma - chroma) != 0.0 || chroma <= 0.0 || ll <= 0.0 || ll >= 1.0 {
-    return oklab_to_srgb_clip(Oklab::{ l: ll, a: 0.0, b: 0.0, alpha: c.alpha })
+  oklab_dir_to_p3_gamut(c.l, chroma, c.a / chroma, c.b / chroma, c.alpha)
+}
+
+/// Convert `Oklch` to `P3a`, reducing chroma via 24-step binary search (preserving lightness and hue)
+/// when the color lies outside the Display P3 gamut. Non-finite lightness (`NaN`, `±Inf`) maps to black
+/// `(0.0, 0.0, 0.0)` while preserving clamped alpha.
+pub fn oklch_to_p3_gamut(c : Oklch) -> P3a {
+  if c.hue_powerless || dmath::is_nan(c.c) || (c.c - c.c) != 0.0 || c.c <= 0.0 || dmath::is_nan(c.h) || (c.h - c.h) != 0.0 {
+    return oklab_dir_to_p3_gamut(c.l, 0.0, 0.0, 0.0, c.alpha)
   }
-  let ux = c.a / chroma
-  let uy = c.b / chroma
-  let mut ch = if chroma > 0.5 { 0.5 } else { chroma }
-  let (r0, g0, b0) = oklab_to_linear_srgb(ll, ch * ux, ch * uy)
-  if !linear_in_gamut(r0, g0, b0) {
-    let mut lo = 0.0
-    let mut hi = ch
-    let mut it = 0
-    while it < 24 {
-      let mid = (lo + hi) * 0.5
-      let (mr, mg, mb) = oklab_to_linear_srgb(ll, mid * ux, mid * uy)
-      if linear_in_gamut(mr, mg, mb) {
-        lo = mid
-      } else {
-        hi = mid
-      }
-      it = it + 1
-    }
-    ch = lo
-  }
-  let (r, g, b) = oklab_to_linear_srgb(ll, ch * ux, ch * uy)
-  Srgba::{
-    r: linear_to_srgb_clip(r),
-    g: linear_to_srgb_clip(g),
-    b: linear_to_srgb_clip(b),
-    alpha: clamp01(c.alpha),
-  }
+  let rad = norm_hue(c.h) * pi / 180.0
+  oklab_dir_to_p3_gamut(c.l, c.c, dmath::cos(rad), dmath::sin(rad), c.alpha)
 }
 
 /// Convert `P3a` to `Srgba`, preserving in-sRGB colors directly and mapping out-of-sRGB colors
@@ -250,7 +230,7 @@ pub fn p3_to_srgb_gamut(c : P3a) -> Srgba {
       alpha: a,
     }
   }
-  oklab_to_srgb_gamut_bsearch(p3_to_oklab(P3a::{ r, g, b, alpha: a }))
+  oklab_to_srgb_gamut(p3_to_oklab(P3a::{ r, g, b, alpha: a }))
 }
 
 fn pack_p3_low32(p3 : P3a, low32 : Int64) -> Int64 {
@@ -273,9 +253,8 @@ pub fn pack_p3(p3 : P3a, fallback? : Srgba) -> Int64 {
 /// Pack an `Oklch` color directly into a Display P3 tagged `Int64` with OKLab-gamut-mapped
 /// Display P3 channels in the high 32 bits and OKLab-gamut-mapped sRGB8 fallback in the low 32 bits.
 pub fn pack_oklch_p3(c : Oklch) -> Int64 {
-  let lab = oklch_to_oklab(c)
-  let p3 = oklab_to_p3_gamut(lab)
-  let fb = oklab_to_srgb_gamut_bsearch(lab)
+  let p3 = oklch_to_p3_gamut(c)
+  let fb = oklch_to_srgb_gamut(c)
   pack_p3(p3, fallback=fb)
 }
 

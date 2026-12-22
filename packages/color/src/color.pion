@@ -155,7 +155,9 @@ fn srgb_to_linear(c : Double) -> Double {
 
 fn linear_to_srgb_clip(v : Double) -> Double {
   let c = clamp01(v)
-  if c <= 0.0031308 {
+  if c >= 1.0 {
+    1.0
+  } else if c <= 0.0031308 {
     12.92 * c
   } else {
     1.055 * dmath::pow(c, 1.0 / 2.4) - 0.055
@@ -206,31 +208,69 @@ pub fn oklab_to_srgb_clip(c : Oklab) -> Srgba {
   }
 }
 
-/// Convert OKLab to sRGB using chroma-stepping gamut reduction.
-pub fn oklab_to_srgb_gamut(c : Oklab) -> Srgba {
-  let chroma = dmath::sqrt(c.a * c.a + c.b * c.b)
-  if dmath::is_nan(chroma) || (chroma - chroma) != 0.0 || dmath::is_nan(c.l) || (c.l - c.l) != 0.0 || chroma <= 0.0 {
-    return oklab_to_srgb_clip(Oklab::{ l: clamp01(c.l), a: 0.0, b: 0.0, alpha: c.alpha })
+fn oklab_dir_to_srgb_gamut(l : Double, chroma : Double, ux : Double, uy : Double, alpha : Double) -> Srgba {
+  if dmath::is_nan(l) || (l - l) != 0.0 {
+    return Srgba::{ r: 0.0, g: 0.0, b: 0.0, alpha: clamp01(alpha) }
   }
-  let ux = c.a / chroma
-  let uy = c.b / chroma
-  // Max in-gamut sRGB OKLab chroma is ~0.314 (pure blue); capping search start at 0.5 guarantees <= 100 steps.
+  let ll = clamp01(l)
+  if dmath::is_nan(chroma) || (chroma - chroma) != 0.0 || chroma <= 0.0 || ll <= 0.0 || ll >= 1.0 {
+    let v = linear_to_srgb_clip(ll * ll * ll)
+    return Srgba::{ r: v, g: v, b: v, alpha: clamp01(alpha) }
+  }
+  // Max in-gamut sRGB OKLab chroma is ~0.323 (pure blue); capping search start at 0.5 bounds huge/overflow inputs
+  // while staying identical to unbounded bisection for all realistic chromas <= 0.5.
   let mut ch = if chroma > 0.5 { 0.5 } else { chroma }
-  while ch > 0.0 {
-    let (r, g, b) = oklab_to_linear_srgb(c.l, ch * ux, ch * uy)
-    if r >= -0.0001 && r <= 1.0001 && g >= -0.0001 && g <= 1.0001 && b >= -0.0001 && b <= 1.0001 {
-      break
+  let (r0, g0, b0) = oklab_to_linear_srgb(ll, ch * ux, ch * uy)
+  if !linear_in_gamut(r0, g0, b0) {
+    let mut lo = 0.0
+    let mut hi = ch
+    let mut it = 0
+    while it < 24 {
+      let mid = (lo + hi) * 0.5
+      let (mr, mg, mb) = oklab_to_linear_srgb(ll, mid * ux, mid * uy)
+      if linear_in_gamut(mr, mg, mb) {
+        lo = mid
+      } else {
+        hi = mid
+      }
+      it = it + 1
     }
-    ch = ch - 0.005
+    ch = lo
   }
-  let ch2 = if ch < 0.0 { 0.0 } else { ch }
-  let (r, g, b) = oklab_to_linear_srgb(c.l, ch2 * ux, ch2 * uy)
+  let (r, g, b) = oklab_to_linear_srgb(ll, ch * ux, ch * uy)
   Srgba::{
     r: linear_to_srgb_clip(r),
     g: linear_to_srgb_clip(g),
     b: linear_to_srgb_clip(b),
-    alpha: clamp01(c.alpha),
+    alpha: clamp01(alpha),
   }
+}
+
+/// Convert OKLab to sRGB, reducing chroma via 24-step binary search (preserving lightness and hue)
+/// when the color lies outside the sRGB gamut. Non-finite lightness (`NaN`, `±Inf`) maps to black
+/// `(0.0, 0.0, 0.0)` while preserving clamped alpha.
+pub fn oklab_to_srgb_gamut(c : Oklab) -> Srgba {
+  let chroma = dmath::sqrt(c.a * c.a + c.b * c.b)
+  if dmath::is_nan(chroma) || (chroma - chroma) != 0.0 || chroma <= 0.0 {
+    return oklab_dir_to_srgb_gamut(c.l, 0.0, 0.0, 0.0, c.alpha)
+  }
+  oklab_dir_to_srgb_gamut(c.l, chroma, c.a / chroma, c.b / chroma, c.alpha)
+}
+
+/// Convert OKLCH to sRGB, reducing chroma via 24-step binary search (preserving lightness and hue)
+/// when the color lies outside the sRGB gamut. Non-finite lightness (`NaN`, `±Inf`) maps to black
+/// `(0.0, 0.0, 0.0)` while preserving clamped alpha.
+pub fn oklch_to_srgb_gamut(c : Oklch) -> Srgba {
+  if c.hue_powerless || dmath::is_nan(c.c) || (c.c - c.c) != 0.0 || c.c <= 0.0 || dmath::is_nan(c.h) || (c.h - c.h) != 0.0 {
+    return oklab_dir_to_srgb_gamut(c.l, 0.0, 0.0, 0.0, c.alpha)
+  }
+  let rad = norm_hue(c.h) * pi / 180.0
+  oklab_dir_to_srgb_gamut(c.l, c.c, dmath::cos(rad), dmath::sin(rad), c.alpha)
+}
+
+/// Pack an `Oklch` color directly into an sRGB `0xRRGGBBAA` `Int64` using binary-search gamut mapping.
+pub fn pack_oklch_srgb(c : Oklch) -> Int64 {
+  pack_rgba8(oklch_to_srgb_gamut(c))
 }
 
 /// Convert OKLCH to OKLab.
@@ -528,7 +568,7 @@ pub fn mix_rgba_oklab(a : Int64, t : Double, b : Int64) -> Int64 {
   match try_mix_oklab(la, Some(k * 100.0), lb, Some((1.0 - k) * 100.0)) {
     Some(mixed) =>
     if is_p3(a) || is_p3(b) {
-      pack_p3(oklab_to_p3_gamut(mixed), fallback=oklab_to_srgb_gamut_bsearch(mixed))
+      pack_p3(oklab_to_p3_gamut(mixed), fallback=oklab_to_srgb_gamut(mixed))
     } else {
       pack_rgba8(oklab_to_srgb_clip(mixed))
     }
