@@ -36,6 +36,7 @@ struct DirIntent {
 ///|
 /// What node `at` kept of a direction let go with it: what it said, what it works out, what it says.
 fn Tree::drop_dir_at(self : Tree, at : Int) -> Unit {
+  if !self.dir_waiting.is_empty() { self.dir_waiting.remove(at) }
   if !self.dir_intents.is_empty() {
     self.dir_intents.remove(at)
   }
@@ -187,12 +188,18 @@ fn View::dir_catch_up(self : View) -> Unit {
   let todo = [self.at]
   let seen : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
   let portals = !tree.context_origins.is_empty()
+  let waking = !tree.dir_waiting.is_empty()
+  if waking { signals::start_batch() }
   while true {
     while todo.pop() is Some(at) {
       if seen.get(at) is Some(_) {
         continue
       }
       seen.set(at, true)
+      if waking && tree.dir_waiting.get(at) is Some(s) {
+        tree.dir_waiting.remove(at)
+        s.set(true)
+      }
       tree.dir_catch_up_at(at, todo)
     }
     // (overlays linked into what it holds: theirs too, till no more are)
@@ -216,6 +223,7 @@ fn View::dir_catch_up(self : View) -> Unit {
       todo.push(m)
     }
   }
+  if waking { signals::end_batch() }
 }
 
 ///|
@@ -388,7 +396,7 @@ pub fn View::dirs_said(self : View) -> Bool {
 /// out again as that changes.
 pub fn View::dir_now(self : View) -> Direction {
   guard self.alive() else { return Direction::Ltr }
-  if self.tree.dir_no_rtl_now() {
+  if self.tree.dir_no_rtl_now(self.at) {
     return Direction::Ltr
   }
   match self.dir_said() {
@@ -418,16 +426,29 @@ fn Tree::dir_none_said_now(self : Tree) -> Bool {
 }
 
 ///|
-/// Whether no live node of it says Rtl and nothing follows what reads one now: each left to right, no dir_memo made.
-fn Tree::dir_no_rtl_now(self : Tree) -> Bool {
-  self.dir_rtl_n == 0 && !signals::has_active_sub()
+/// With no Rtl, wait at the node read, without computing its ancestors. The first
+/// dir_catch_up reaching this node wakes its readers to follow their own path.
+/// Readers elsewhere stay asleep. View::dir_said still distinguishes Ltr from None.
+fn Tree::dir_no_rtl_now(self : Tree, at : Int) -> Bool {
+  if self.dir_rtl_n > 0 { return false }
+  if !signals::has_active_sub() { return true }
+  let waiting = match self.dir_waiting.get(at) {
+    Some(s) => s
+    Option::None => {
+      let s = signals::broadcast_signal(false)
+      self.dirs_touched = true
+      self.dir_waiting.set(at, s)
+      s
+    }
+  }
+  !waiting.get()
 }
 
 ///|
 /// Whether it runs right to left as it is said now (View::dir_now), followed.
 pub fn View::dir_is_rtl(self : View) -> Bool {
   guard self.alive() else { return false }
-  if self.tree.dir_no_rtl_now() {
+  if self.tree.dir_no_rtl_now(self.at) {
     return false
   }
   self.dir_said() == Some(Direction::Rtl)
@@ -437,7 +458,7 @@ pub fn View::dir_is_rtl(self : View) -> Bool {
 /// View::dir_is_rtl of node `at` (of `gen`), no View made to ask it where none says Rtl and nothing follows it
 /// (Tree::bar_near_at, at each pointer move).
 fn Tree::dir_is_rtl_at(self : Tree, at : Int, gen : Int) -> Bool {
-  if self.dir_no_rtl_now() {
+  if self.dir_no_rtl_now(at) {
     return false
   }
   View::{ tree: self, at: at, gen: gen }.dir_is_rtl()

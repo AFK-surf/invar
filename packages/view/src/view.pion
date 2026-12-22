@@ -767,6 +767,7 @@ pub struct Tree {
   priv mut dir_said_n : Int
   // (how many live nodes currently say Direction::Rtl, mirroring their dirs slots: View::dir)
   priv mut dir_rtl_n : Int
+  priv dir_waiting : collections::OrderedMap[Int, signals::Signal[Bool]]
   priv mut dirs_touched : Bool
   // (what a node said that a direction turns, as it says it, by its place: its generation and it, View::dir_box)
   priv dir_intents : collections::OrderedMap[Int, (Int, DirIntent)]
@@ -1516,6 +1517,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     dir_explicit: collections::ordered_map_new(),
     dir_said_n: 0,
     dir_rtl_n: 0,
+    dir_waiting: collections::ordered_map_new(),
     dirs_touched: false,
     dir_intents: collections::ordered_map_new(),
     dir_memos: collections::ordered_map_new(),
@@ -3021,6 +3023,7 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.dir_explicit.clear()
   self.dir_said_n = 0
   self.dir_rtl_n = 0
+  self.dir_waiting.clear()
   self.dirs_touched = false
   self.dir_intents.clear()
   for i in 0..<self.dir_memos.slot_len() {
