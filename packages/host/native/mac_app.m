@@ -142,6 +142,8 @@ static int go_back(int wid);
 // what the app's input method is to be told of this window waits for the window's next frame (window ops 12, 13:
 // @hostapi.ime_owed): imeActive may be out of date till then (frameBeforeKey)
 @property(nonatomic) BOOL imeOwed;
+@property(nonatomic) BOOL standaloneWatchdogArmed;
+- (void)drawFrame;
 @end
 
 // The view of the window drawn or handing input now (win_use: the first's between them), and its box below.
@@ -785,6 +787,7 @@ static void mac_sync_tray_dock_policy(void);
 static uint64_t front_gen;
 static void pause_all_links(void);
 static void rebind_all_links(void);
+static void rebind_all_links_for(MBView *skip_watchdog);
 static void trim_all_renders(BOOL force_all);
 static void clear_stale_sleep_if_active(NSWindow *w);
 static void screen_changed(NSWindow *w);
@@ -845,6 +848,10 @@ static const char *script;
 // (a display link's tick come for view `v`, whatever it then draws: counted by the tests)
 #ifndef MB_HOST_LINK_TICKED
 #define MB_HOST_LINK_TICKED(v) ((void)(v))
+#endif
+// Fallback delay before a shown standalone window rebinds a silently stalled display link and draws.
+#ifndef MB_MAC_STANDALONE_LINK_WATCHDOG_MS
+#define MB_MAC_STANDALONE_LINK_WATCHDOG_MS 260
 #endif
 
 #ifndef MB_MAC_LOW_POWER_MODE
@@ -1299,6 +1306,42 @@ static BOOL mac_slot_may_focus(MBWinSlot *s) {
 }
 @end
 
+static void arm_standalone_link_watchdog(MBView *v, double min_delay_ms) {
+  if (embed_mode || settle || !v || v.standaloneWatchdogArmed) return;
+  if (!v.wantFrame || !view_window_shown(v) || sleep_holds_links() || !(v.linkAskedAt > 0)) return;
+  double delay_ms = (double)MB_MAC_STANDALONE_LINK_WATCHDOG_MS - (MB_HOST_MEDIA_TIME() - v.linkAskedAt) * 1000.0;
+  if (delay_ms < min_delay_ms) delay_ms = min_delay_ms;
+  if (delay_ms < 5.0) delay_ms = 5.0;
+  v.standaloneWatchdogArmed = YES;
+  __weak MBView *wv = v;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay_ms * (double)NSEC_PER_MSEC)),
+                 dispatch_get_main_queue(), ^{
+                   MBView *sv = wv;
+                   if (!sv) return;
+                   sv.standaloneWatchdogArmed = NO;
+                   BOOL live = sv.window &&
+                               (win_slots.count == 0 ? (sv == the_view) : (win_slot_of(sv.wid).view == sv));
+                   if (!live || !sv.wantFrame || settle || embed_mode || sleep_holds_links() ||
+                       !view_window_shown(sv)) {
+                     return;
+                   }
+                   if (in_app_frame || present_now_depth > 0) {
+                     arm_standalone_link_watchdog(sv, (double)MB_MAC_STANDALONE_LINK_WATCHDOG_MS);
+                     return;
+                   }
+                   CFTimeInterval last = sv.linkAskedAt;
+                   if (!(last > 0)) return;
+                   if ((MB_HOST_MEDIA_TIME() - last) * 1000.0 + 1.0 < (double)MB_MAC_STANDALONE_LINK_WATCHDOG_MS) {
+                     arm_standalone_link_watchdog(sv, 0);
+                     return;
+                   }
+                   rebind_all_links_for(sv);
+                   frame_late = 0;
+                   sv.lastTick = -1.0;
+                   [sv drawFrame];
+                 });
+}
+
 @implementation MBView
 
 - (instancetype)initWithFrame:(NSRect)f {
@@ -1564,6 +1607,7 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
   // cleared as it is (tell_state, finish_window_hide); an embedded one's window is hidden with no word, so it is
   // always asked the long way)
   if (!settle && !embed_mode && self.wantFrame && self.link && !self.link.paused && self.linkAskedAt > 0 &&
+      self.standaloneWatchdogArmed &&
       self.pacedHz == 0 && self.linkAppliedPacedHz == 0 && self.cachedScreenMaxHz >= 0 &&
       self.cachedRawScreenMaxHz >= 0 && self.cachedLowPower >= 0 && self.linkAppliedMaxHz == self.cachedScreenMaxHz &&
       self.linkAppliedRawMaxHz == self.cachedRawScreenMaxHz && self.linkAppliedLowPower == self.cachedLowPower &&
@@ -1603,7 +1647,7 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
   // leaving linkAskedAt armed across occlusion would either thrash rebind_all_links() every 250ms or fire on uncover.
   // (never inside a present (mb_embed_present_now_ex): its own frame, drawn right after, is the one drawn)
   if (shown && self.linkAskedAt > 0 && now - self.linkAskedAt > 0.25 && !in_app_frame && present_now_depth <= 0) {
-    rebind_all_links();
+    rebind_all_links_for(self);
     frame_late = 0;
     self.lastTick = -1.0;
     [self drawFrame];
@@ -1628,6 +1672,8 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
                        [sv drawFrame];
                      }
                    });
+  } else if (shown && !embed_mode) {
+    arm_standalone_link_watchdog(self, 0);
   }
 }
 
@@ -2025,6 +2071,10 @@ static void pump(void) {
   // (drawWithWindow) is drawn on the main thread, none of it held back here.
   if (!settle && record_dir == NULL && !script && mb_render_present_busy_of(self.wid)) {
     if (mac_frame_trace_on()) fprintf(stderr, "invar.trace defer wid=%d reason=present_busy\n", (int)self.wid);
+    if (!embed_mode) {
+      if (self.linkAskedAt <= 0) self.linkAskedAt = now;
+      arm_standalone_link_watchdog(self, 0);
+    }
     return;
   }
   // Lateness still measures the gap between CPU frame starts, independent of presentation lead.
@@ -5716,7 +5766,9 @@ static void pause_all_links(void) {
 // per-(CALocalDisplay, CFRunLoop) shared CA::Display::DisplayLink drops to zero and is never reused across display
 // wake (where _idle_countdown stuck at 5 ignores setPaused:NO) or external monitor hotplug (where CALocalDisplay is
 // recreated under the same CGDirectDisplayID).
-static void rebind_all_links(void) {
+static void rebind_all_links(void) { rebind_all_links_for(nil); }
+
+static void rebind_all_links_for(MBView *skip_watchdog) {
   finish_buttons_move();
   if (win_slots.count == 0) {
     [the_view.link invalidate];
@@ -5746,9 +5798,13 @@ static void rebind_all_links(void) {
       the_view.link = MB_MAKE_DISPLAY_LINK(the_view, the_view, @selector(tick:));
       apply_link_rate(the_view);
       [the_view.link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
-      BOOL active = !hold && ((the_view.wantFrame && view_window_shown(the_view)) || wake_for >= 0);
+      BOOL shown = view_window_shown(the_view);
+      BOOL active = !hold && ((the_view.wantFrame && shown) || wake_for >= 0);
       the_view.link.paused = !active;
-      the_view.linkAskedAt = (active && view_window_shown(the_view)) ? now : 0;
+      the_view.linkAskedAt = (active && shown) ? now : 0;
+      if (!embed_mode && !hold && the_view.wantFrame && shown && the_view != skip_watchdog) {
+        arm_standalone_link_watchdog(the_view, 0);
+      }
     }
     return;
   }
@@ -5758,9 +5814,13 @@ static void rebind_all_links(void) {
     v.link = MB_MAKE_DISPLAY_LINK(v, v, @selector(tick:));
     apply_link_rate(v);
     [v.link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
-    BOOL active = !hold && ((v.wantFrame && view_window_shown(v)) || wake_for >= 0);
+    BOOL shown = view_window_shown(v);
+    BOOL active = !hold && ((v.wantFrame && shown) || wake_for >= 0);
     v.link.paused = !active;
-    v.linkAskedAt = (active && view_window_shown(v)) ? now : 0;
+    v.linkAskedAt = (active && shown) ? now : 0;
+    if (!embed_mode && !hold && v.wantFrame && shown && v != skip_watchdog) {
+      arm_standalone_link_watchdog(v, 0);
+    }
   }
 }
 
