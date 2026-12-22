@@ -26,13 +26,8 @@ fn opt_dir_same(a : Option[Direction], b : Option[Direction]) -> Bool {
 }
 
 ///|
-/// What a node said that a direction turns, as it said it (View::dir_box_apply): how it lines up what it holds and how
-/// it lines up itself (View::lines_up, View::lined_up: their start a column's left, or its right where it runs right to
-/// left), and its logical sides (View::padding_logical, View::margin_logical, View::over_logical: `(top, end, bottom,
-/// start)`). None where it said none of it, or said that property another way since.
+/// The logical sides of a box before its direction turns them into physical sides (View::dir_box_apply).
 struct DirIntent {
-  mut lines : Option[Option[Along]]
-  mut lined : Option[Option[Along]]
   mut pad : Option[(Double, Double, Double, Double)]
   mut margin : Option[(Double, Double, Double, Double)]
   mut over : Option[(Option[Double], Option[Double], Option[Double], Option[Double])]
@@ -94,7 +89,7 @@ fn View::dir_intent(self : View) -> DirIntent {
   match self.tree.dir_intents.get(self.at) {
     Some((g, d)) if g == self.gen => d
     _ => {
-      let d = DirIntent::{ lines: None, lined: None, pad: None, margin: None, over: None }
+      let d = DirIntent::{ pad: None, margin: None, over: None }
       self.tree.dir_intents.set(self.at, (self.gen, d))
       d
     }
@@ -110,50 +105,12 @@ fn View::dir_intent_drop(self : View, prop : Prop) -> Unit {
   match self.tree.dir_intents.get(self.at) {
     Some((g, d)) if g == self.gen =>
     match prop {
-      .LinesUp => d.lines = None
-      .FillsAcross => d.lined = None
       .Padding => d.pad = None
       .Margin => d.margin = None
       .Over => d.over = None
       _ => ()
     }
     _ => ()
-  }
-}
-
-///|
-/// How it lines up what it holds as said, `a` (View::lines_up), kept for its direction, its box turned at once.
-fn View::dir_intent_lines(self : View, a : Option[Along]) -> Unit {
-  let d = self.dir_intent()
-  let had = d.lines is Some(_)
-  d.lines = Some(a)
-  // (what its box follows grown by its row: bound again to follow it, View::dir_box_follow)
-  if !had {
-    self.dir_box_refollow()
-  }
-  self.dir_box_now()
-}
-
-///|
-/// How it lines itself up as said, `a` (View::lined_up), kept for its direction, its box turned at once.
-fn View::dir_intent_lined(self : View, a : Option[Along]) -> Unit {
-  let d = self.dir_intent()
-  let had = d.lined is Some(_)
-  d.lined = Some(a)
-  // (what its box follows grown by the row holding it: bound again to follow it, View::dir_box_follow)
-  if !had {
-    self.dir_box_refollow()
-  }
-  self.dir_box_now()
-}
-
-///|
-/// Its box's binding let go where it has one, to be bound again following what it now says (View::dir_box_follow).
-fn View::dir_box_refollow(self : View) -> Unit {
-  guard self.live() is Some(n) && n.prop_has(Prop::BoxDir.ord()) else { return }
-  n.prop_stop(self.tree, Prop::BoxDir.ord())
-  if self.tree.dir_rtl_n == 0 {
-    self.dir_box_apply(false)
   }
 }
 
@@ -172,9 +129,8 @@ fn View::dir_box_now(self : View) -> Unit {
 }
 
 ///|
-/// Its box laid out as direction `rtl` (right to left) turns what it said: its row from its right (RowReverse), its
-/// start and end swapped across a column (what it holds, View::lines_up; it in a column holding it, View::lined_up), its
-/// logical sides its right and left; as it said them left to right.
+/// Turn the row, the start edge of a column and its logical sides. Flex resolves both align-items and
+/// align-self against the container's axis, including stretch when an item cannot fill the line.
 fn View::dir_box_apply(self : View, rtl : Bool) -> Unit {
   guard self.live() is Some(n) else { return }
   let was_row = n.flex.style.direction()
@@ -186,28 +142,9 @@ fn View::dir_box_apply(self : View, rtl : Bool) -> Unit {
   if n.flex.style.direction() != was_row {
     self.tree.cuts_under(self.at)
   }
-  let align = fn(a : Option[Along], none : flex::Align) -> flex::Align {
-    match a {
-      Option::None => none
-      Some(Along::Start) => flex::Align::FlexStart
-      Some(Along::Middle) => .Center
-      Some(Along::End) => .FlexEnd
-    }
-  }
+  n.flex.set_style_column_rtl(rtl)
   match self.tree.dir_intents.get(self.at) {
     Some((g, d)) if g == self.gen => {
-      let column = !(n.flex.style.direction() == flex::FlexDirection::Row || n.flex.style.direction() == flex::FlexDirection::RowReverse)
-      match d.lines {
-        Some(a) => n.flex.set_style_align_items(align(if rtl && column { along_mirrored(a) } else { a }, flex::Align::Stretch))
-        Option::None => ()
-      }
-      match d.lined {
-        Some(a) => {
-          let in_column = !signals::untracked(fn() { self.in_row() })
-          n.flex.set_style_align_self(align(if rtl && in_column { along_mirrored(a) } else { a }, flex::Align::Auto))
-        }
-        Option::None => ()
-      }
       match d.pad {
         Some(p) => {
           let (l, t, r, b) = logical_sides(p, rtl)
@@ -230,33 +167,21 @@ fn View::dir_box_apply(self : View, rtl : Bool) -> Unit {
 }
 
 ///|
-/// Its box followed as its direction says (View::dir_box_apply): bound once (Prop::BoxDir), apart from what it said of
-/// its row, its lining up and its sides, which stay as said (and whose they are: View::sets_together); worked out again
-/// as its direction, its row or the row holding it changes. Not of a node of no box (View::contents) or a slot.
+/// Follow the direction once per box. Changing the axis does not change what direction it reads.
 fn View::dir_box_follow(self : View) -> Unit {
   guard self.live() is Some(n) else { return }
   if n.slot() || n.draw_flag(node_no_box) || n.prop_has(Prop::BoxDir.ord()) {
     return
   }
   self.tree.dirs_touched = true
-  // (its row and the row holding it read only where how it lines up turns with them: a box that only said its sides
-  // reads neither, its holder's row said otherwise waking none of them)
-  let reads = match self.tree.dir_intents.get(self.at) {
-    Some((g, d)) if g == self.gen => (d.lines is Some(_), d.lined is Some(_))
-    _ => (false, false)
-  }
-  self.bind(.BoxDir, Live::By(fn() {
-    (self.dir_is_rtl(), if reads.0 { self.row_now() } else { false }, if reads.1 { self.in_row() } else { false })
-  }), .Layout, fn(_tree, _at, v) { self.dir_box_apply(v.0) })
+  self.bind(.BoxDir, Live::By(fn() { self.dir_is_rtl() }), .Layout, fn(_tree, _at, rtl) { self.dir_box_apply(rtl) })
 }
 
 ///|
 /// It and what it holds (and the overlays linked into it, View::inherit_context_from) made to follow their direction
 /// where they do not yet: what was made before any node of the tree said one (each reads it through what holds it from
 /// then on, View::dir_said). Its words told it (View::words_dir_follow); its box turned (View::dir_box_follow) where it
-/// is a row, lines up what it holds or itself from a start or an end, or said logical sides; what was said once of how
-/// it lines up read back from its layout. Of it and what it holds alone, each once: nothing else of the tree is told,
-/// and nothing said there is said again.
+/// is a row, has logical sides, or holds children in a right-to-left column.
 fn View::dir_catch_up(self : View) -> Unit {
   let tree = self.tree
   let todo = [self.at]
@@ -317,49 +242,24 @@ fn Tree::dir_catch_up_at(self : Tree, at : Int, todo : Array[Int]) -> Unit {
     v.words_dir_follow()
   }
   let st = n.flex.style
-  let along_of = fn(a : flex::Align) -> Option[Option[Along]] {
-    match a {
-      flex::Align::FlexStart => Some(Some(Along::Start))
-      flex::Align::FlexEnd => Some(Some(Along::End))
-      _ => Option::None
-    }
-  }
-  let kept = match self.dir_intents.get(at) {
-    Some((g, d)) if g == n.gen() => Some(d)
-    _ => Option::None
-  }
-  let mut box = st.direction() == flex::FlexDirection::Row ||
+  if st.direction() == flex::FlexDirection::Row ||
   st.direction() == flex::FlexDirection::RowReverse ||
-  kept is Some(_)
-  // (how it lines up said before any direction was: read back from its layout)
-  let lines_kept = match kept {
-    Some(d) => d.lines is Some(_)
-    Option::None => false
-  }
-  if !lines_kept {
-    match along_of(st.align_items()) {
-      Some(a) => {
-        v.dir_intent().lines = Some(a)
-        box = true
-      }
-      Option::None => ()
-    }
-  }
-  let lined_kept = match kept {
-    Some(d) => d.lined is Some(_)
-    Option::None => false
-  }
-  if !lined_kept {
-    match along_of(st.align_self()) {
-      Some(a) => {
-        v.dir_intent().lined = Some(a)
-        box = true
-      }
-      Option::None => ()
-    }
-  }
-  if box {
+  (self.dir_intents.get(at) is Some((g, _)) && g == n.gen()) {
     v.dir_box_follow()
+  } else {
+    self.dir_column_follow(at)
+  }
+}
+
+///|
+/// A plain column needs the direction only when it has boxes to place, and only from its first RTL layout.
+fn Tree::dir_column_follow(self : Tree, at : Int) -> Unit {
+  let n = self.nodes[at]
+  if n.flex.has_kids() && !n.prop_has(Prop::BoxDir.ord()) {
+    let v = self.handle(at)
+    if signals::untracked(fn() { v.dir_is_rtl() }) {
+      v.dir_box_follow()
+    }
   }
 }
 
@@ -449,13 +349,15 @@ pub fn View::dir(self : View, into d : Live[Option[Direction]], loc~ : String = 
       let now_rtl = v == Some(Direction::Rtl)
       if !was_rtl && now_rtl {
         tree.dir_rtl_n += 1
+      } else if was_rtl && !now_rtl && tree.dir_rtl_n > 0 {
+        tree.dir_rtl_n -= 1
+      }
+      // Clearing an LTR override can reveal an RTL column too. Update its boxes before readers can run.
+      if now_rtl || (cur == Some(Direction::Ltr) && v is None && tree.dir_rtl_n > 0) {
+        signals::start_batch()
         s.set(v)
         tree.handle(at).dir_catch_up()
-      } else if was_rtl && !now_rtl {
-        if tree.dir_rtl_n > 0 {
-          tree.dir_rtl_n -= 1
-        }
-        s.set(v)
+        signals::end_batch()
       } else {
         s.set(v)
       }

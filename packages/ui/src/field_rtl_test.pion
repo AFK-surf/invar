@@ -61,7 +61,7 @@ fn fr_tree(rtl : signals::Signal[Bool], f : Field, hint : String, centered? : Bo
       field(b, f, max_lines=1, font_size=14.0, line=20.0, placeholder=hint, centered=centered.unwrap_or(false)) |> ignore
     })
     |> ignore
-  }, w=320.0, h=120.0)
+  }, w=300.0, h=120.0)
 }
 
 test "field rtl: its empty caret and its placeholder at its right, a left to right placeholder in its own order" {
@@ -269,7 +269,7 @@ test "scroll across rtl: words picked past its left go on toward its end, right 
         |> ignore
       })
       |> ignore
-    }, w=320.0, h=120.0)
+    }, w=300.0, h=120.0)
     t.frame(ms=16.0)
     match view_app.v {
       Some(tree) => {

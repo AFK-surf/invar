@@ -23,13 +23,13 @@ fn r2_portal(seed : Bool, scoped : Bool) -> Unit {
   } else {
     root.box(fn(p : View) { p.inherit_context_from(anchor) |> ignore; make(p) }) |> ignore
   }
-  tree.frame(300.0,300.0,now=0.0)
+  tree.frame(200.0,300.0,now=0.0)
   let k = held[0]
   let initial = k.rect().0
   let followed = signals::computed(fn(_ : Option[Bool]) { k.dir_is_rtl() })
   let before = followed.get()
   a.dir(Some(Direction::Rtl)) |> ignore
-  tree.frame(300.0,300.0,now=16.0)
+  tree.frame(200.0,300.0,now=16.0)
   let value = k.dir_is_rtl()
   let seen = followed.get()
   let words = k.words_rtl_now()
@@ -154,7 +154,7 @@ fn r2_pad(kind : Int) -> Unit {
     if kind == 1 { k.pad_xy(7.0,3.0) |> ignore }
     if kind == 2 { k.padding((7.0,3.0,7.0,3.0)) |> ignore }
   })
-  let a = p.box(fn(k : View) { k.width(40.0).height(10.0) |> ignore })
+  let a = p.box(fn(k : View) { k.height(10.0) |> ignore })
   tree.frame(300.0,300.0,now=0.0)
   let x = a.rect().0
   p.dir(Some(Direction::Rtl)) |> ignore
@@ -216,19 +216,19 @@ test "direction r2: bound as it changes before any direction, then a first direc
   let sk = s.box(fn(k : View) {
     k.width(Some(40.0)).height(Some(10.0)).lined_up(fn() { if start.get() { Some(Along::Start) } else { Some(Along::End) } }) |> ignore
   })
-  tree.frame(300.0, 300.0, now=0.0)
+  tree.frame(200.0, 300.0, now=0.0)
   debug_assert(rk[0].rect().0 == 0.0 && ck.rect().0 == 0.0 && sk.rect().0 == 0.0, "left to right first")
   root.dir(Some(Direction::Rtl)) |> ignore
-  tree.frame(300.0, 300.0, now=16.0)
+  tree.frame(200.0, 300.0, now=16.0)
   debug_assert(rk[0].rect().0 == 160.0 && rk[1].rect().0 == 120.0, "row turned: \{rk[0].rect().0} \{rk[1].rect().0}")
   debug_assert(ck.rect().0 == 160.0 && sk.rect().0 == 160.0, "lined up from the right: \{ck.rect().0} \{sk.rect().0}")
   across.set(false)
   start.set(false)
-  tree.frame(300.0, 300.0, now=32.0)
+  tree.frame(200.0, 300.0, now=32.0)
   debug_assert(rk[1].rect().1 > rk[0].rect().1, "still as it changes: a column")
   debug_assert(ck.rect().0 == 0.0 && sk.rect().0 == 0.0, "End, right to left: the left: \{ck.rect().0} \{sk.rect().0}")
   across.set(true)
-  tree.frame(300.0, 300.0, now=48.0)
+  tree.frame(200.0, 300.0, now=48.0)
   debug_assert(rk[0].rect().0 == 160.0, "a row again, from its right")
   tree.dispose()
 }

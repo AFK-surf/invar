@@ -1,0 +1,93 @@
+import "signals"
+
+test "direction column: fixed and capped children stretch from the right" {
+  let tree = Tree::new(fn(_) { })
+  let root = tree.root()
+  ignore(root.dir(Some(Direction::Rtl)))
+  let col = root.box(fn(v) { ignore(v.width(200.0)) })
+  let fixed = col.box(fn(v) { ignore(v.width(50.0).height(10.0)) })
+  let capped = col.box(fn(v) { ignore(v.max_width(70.0).height(10.0)) })
+  let full = col.box(fn(v) { ignore(v.height(10.0)) })
+  tree.frame(200.0, 100.0, now=0.0)
+  debug_assert(fixed.rect().0 == 150.0, "fixed at \{fixed.rect().0}")
+  debug_assert(capped.rect().0 == 130.0 && capped.rect().2 == 70.0, "capped at \{capped.rect().0}")
+  debug_assert(full.rect().0 == 0.0 && full.rect().2 == 200.0, "full width")
+  tree.dispose()
+}
+
+test "direction column: absolute child without insets follows the static position" {
+  let tree = Tree::new(fn(_) { })
+  let root = tree.root()
+  let k = root.box(fn(v) { ignore(v.over(true, edges=(None, None, None, None)).width(50.0).height(10.0)) })
+  let pinned = root.box(fn(v) { ignore(v.over_xy(20.0, 0.0).width(50.0).height(10.0)) })
+  ignore(root.dir(Some(Direction::Rtl)))
+  tree.frame(200.0, 100.0, now=0.0)
+  debug_assert(k.rect().0 == 150.0, "static at \{k.rect().0}")
+  debug_assert(pinned.rect().0 == 20.0, "explicit left")
+  tree.dispose()
+}
+
+test "direction column: change direction with a nested override and a slot" {
+  let tree = Tree::new(fn(_) { })
+  let root = tree.root()
+  let d = signals::signal(Some(Direction::Ltr))
+  let override = signals::signal(Some(Direction::Ltr))
+  ignore(root.dir(fn() { d.get() }))
+  let col = root.box(fn(v) { ignore(v.width(180.0).dir(fn() { override.get() })) })
+  let k = col.slot("item").box(fn(v) { ignore(v.width(40.0).height(10.0)) })
+  tree.frame(200.0, 100.0, now=0.0)
+  debug_assert(k.rect().0 == 0.0 && !tree.nodes[col.at].prop_has(Prop::BoxDir.ord()), "ltr")
+  d.set(Some(Direction::Rtl))
+  tree.frame(200.0, 100.0, now=16.0)
+  debug_assert(k.rect().0 == 20.0 && !tree.nodes[col.at].prop_has(Prop::BoxDir.ord()), "ltr inside rtl")
+  override.set(Option::None)
+  tree.frame(200.0, 100.0, now=32.0)
+  debug_assert(k.rect().0 == 160.0, "inherited")
+  d.set(Some(Direction::Ltr))
+  tree.frame(200.0, 100.0, now=48.0)
+  debug_assert(k.rect().0 == 0.0, "back to ltr")
+  tree.dispose()
+}
+
+test "direction column: a child wider than its column overflows to the left in RTL" {
+  let tree = Tree::new(fn(_) { })
+  let root = tree.root()
+  let child = root.box(fn(v) { ignore(v.width(250.0).height(10.0)) })
+  tree.frame(200.0, 100.0, now=0.0)
+  debug_assert(child.rect().0 == 0.0 && child.rect().2 == 250.0, "ltr overflows to the right")
+  ignore(root.dir(Some(Direction::Rtl)))
+  tree.frame(200.0, 100.0, now=16.0)
+  debug_assert(child.rect().0 == -50.0 && child.rect().2 == 250.0, "rtl at \{child.rect().0}")
+  tree.dispose()
+}
+
+test "direction column: dropping the anchor restores the physical direction" {
+  let tree = Tree::new(fn(_) { })
+  let root = tree.root()
+  root.dir(Some(Direction::Rtl))
+  let island = root.box(fn(v) { v.dir(Some(Direction::Ltr)) })
+  let anchor = island.box(fn(_) { })
+  let overlay = root.box(fn(v) { v.over_xy(0.0, 0.0).width(200.0).inherit_context_from(anchor) })
+  let col = overlay.box(fn(v) { v.width(200.0) })
+  let item = col.box(fn(v) { v.width(40.0).height(10.0) })
+  tree.frame(200.0, 100.0, now=0.0)
+  debug_assert(!col.dir_is_rtl() && item.rect().0 == 0.0, "inherited LTR")
+  island.drop(anchor)
+  tree.frame(200.0, 100.0, now=16.0)
+  debug_assert(col.dir_is_rtl() && item.rect().0 == 160.0, "after unlink at \{item.rect().0}")
+  tree.dispose()
+}
+
+test "direction column: an overflowing child with automatic margins keeps the right edge" {
+  for sides in [(true, false, false, false), (false, false, true, false), (true, false, true, false)] {
+    let tree = Tree::new(fn(_) { })
+    let root = tree.root()
+    let item = root.box(fn(v) { v.width(250.0).height(10.0).margin_auto(sides) })
+    tree.frame(200.0, 100.0, now=0.0)
+    debug_assert(item.rect().0 == 0.0, "LTR overflow")
+    root.dir(Some(Direction::Rtl))
+    tree.frame(200.0, 100.0, now=16.0)
+    debug_assert(item.rect().0 == -50.0, "RTL overflow at \{item.rect().0}")
+    tree.dispose()
+  }
+}

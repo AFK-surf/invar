@@ -38,7 +38,7 @@ fn dir_row(outer : Option[Live[Option[Direction]]], own : Option[Option[Directio
     })
     |> ignore
   })
-  tree.frame(300.0, 300.0, now=0.0)
+  tree.frame(200.0, 300.0, now=0.0)
   (tree, kids)
 }
 
@@ -66,13 +66,13 @@ test "direction: right to left a row runs from its right, and back as it is said
   dir_check(kids[0].dir_is_rtl(), "the row's boxes inherit right to left")
   dir_check(dir_xs(kids) == "160,120,80", "right to left, from its right: \{dir_xs(kids)}")
   d.set(Some(Direction::Ltr))
-  tree.frame(300.0, 300.0, now=16.0)
+  tree.frame(200.0, 300.0, now=16.0)
   dir_check(!kids[0].dir_is_rtl() && dir_xs(kids) == "0,40,80", "back to left to right: \{dir_xs(kids)}")
   d.set(Option::None)
-  tree.frame(300.0, 300.0, now=32.0)
+  tree.frame(200.0, 300.0, now=32.0)
   dir_check(dir_xs(kids) == "0,40,80", "none said: the root's, left to right: \{dir_xs(kids)}")
   d.set(Some(Direction::Rtl))
-  tree.frame(300.0, 300.0, now=48.0)
+  tree.frame(200.0, 300.0, now=48.0)
   dir_check(dir_xs(kids) == "160,120,80", "right to left again: \{dir_xs(kids)}")
   tree.dispose()
 }
@@ -111,7 +111,7 @@ fn dir_column(rtl : Bool, row : Bool, along : Option[Along], own : Option[Option
     })
     |> ignore
   })
-  tree.frame(300.0, 300.0, now=0.0)
+  tree.frame(200.0, 300.0, now=0.0)
   let x = dir_x(held.v)
   tree.dispose()
   x
@@ -155,7 +155,7 @@ fn dir_logical(rtl : Bool, pad : (Double, Double, Double, Double), over_start : 
     })
     |> ignore
   })
-  tree.frame(300.0, 300.0, now=0.0)
+  tree.frame(200.0, 300.0, now=0.0)
   let r = (dir_x(inner.v), dir_x(lay.v), dir_x(marg.v))
   tree.dispose()
   r
@@ -183,10 +183,10 @@ test "direction: logical sides follow a direction said otherwise" {
     })
     |> ignore
   })
-  tree.frame(300.0, 300.0, now=0.0)
+  tree.frame(200.0, 300.0, now=0.0)
   dir_check(dir_x(inner.v) == 10.0, "left to right: \{dir_x(inner.v)}")
   d.set(Some(Direction::Rtl))
-  tree.frame(300.0, 300.0, now=16.0)
+  tree.frame(200.0, 300.0, now=16.0)
   dir_check(dir_x(inner.v) == 150.0, "right to left: \{dir_x(inner.v)}")
   tree.dispose()
 }
@@ -525,17 +525,17 @@ test "direction: a row's logical margins mirror exactly as it turns, inside it e
     })
     |> ignore
   })
-  tree.frame(300.0, 300.0, now=0.0)
+  tree.frame(200.0, 300.0, now=0.0)
   let ltr = (kids[0].rect().0, kids[1].rect().0)
   dir_check(ltr == (14.0, 14.0 + 40.0 + 6.0 + 9.0), "left to right: \{ltr.0} \{ltr.1}")
   d.set(Some(Direction::Rtl))
-  tree.frame(300.0, 300.0, now=16.0)
+  tree.frame(200.0, 300.0, now=16.0)
   let rtl = (kids[0].rect().0, kids[1].rect().0)
   // (each the mirror of where it was: 200 less its right edge then)
   dir_check(rtl.0 == 200.0 - (ltr.0 + 40.0) && rtl.1 == 200.0 - (ltr.1 + 30.0), "right to left, mirrored: \{rtl.0} \{rtl.1}")
   dir_check(rtl.1 >= 0.0 && rtl.0 + 40.0 <= 200.0, "inside the row")
   d.set(Some(Direction::Ltr))
-  tree.frame(300.0, 300.0, now=32.0)
+  tree.frame(200.0, 300.0, now=32.0)
   dir_check((kids[0].rect().0, kids[1].rect().0) == ltr, "back as it was")
   tree.dispose()
 }

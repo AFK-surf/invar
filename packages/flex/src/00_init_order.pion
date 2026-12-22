@@ -422,7 +422,7 @@ let extra_dims_scratch : ExtraDims = ExtraDims::new()
 // styles set alike, no animation state and its intern_hash, never written; no_extra_dims in a way not yet filled.
 let extra_dims_intern_cache : FixedArray[ExtraDims] = FixedArray::make(256, no_extra_dims)
 
-// Where each of a Style's enums, switches and soft-least mode sits in its `layout_flags` (the low 31 bits; the drop
+// Where each of a Style's enums, switches and soft-least mode sits in its `layout_flags` (the low 32 bits; the drop
 // is the high 32), and the word a new Style starts with: justify FlexStart (1), align-items Stretch (4),
 // align-content FlexStart (1), everything else 0.
 let LF_DISPLAY : Int = 0
@@ -438,6 +438,7 @@ let LF_FITS : Int64 = 1L << 26
 let LF_ONE_OF : Int64 = 1L << 27
 let LF_STRETCH_PAST_MAX : Int64 = 1L << 28
 let LF_SOFT_MIN : Int = 29
+let LF_COLUMN_RTL : Int64 = 1L << 31
 let LF_DROP : Int = 32
 // The bits of -1.0, the soft least size kept as mode 1.
 let SOFT_MIN_NONE_BITS : Int64 = (-1.0).to_bits()

@@ -3328,6 +3328,22 @@ pub fn Node::set_style_stretch_past_max(self : Node, on : Bool) -> Unit {
 }
 
 ///|
+/// Start a column's lines and their items at the right. Rows keep their vertical cross axis.
+pub fn Node::set_style_column_rtl(self : Node, on : Bool) -> Unit {
+  let s = self.style
+  if s.lf_flag(LF_COLUMN_RTL) == on {
+    return
+  }
+  if s.is_owned() {
+    s.set_lf_flag(LF_COLUMN_RTL, on)
+  } else {
+    let sc = scratch_of(s)
+    sc.set_lf_flag(LF_COLUMN_RTL, on)
+    self.restyle(s, sc)
+  }
+}
+
+///|
 pub fn Node::set_style_drop(self : Node, v : Int) -> Unit {
   let s = self.style
   if s.is_owned() {

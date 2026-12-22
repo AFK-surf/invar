@@ -505,6 +505,8 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
     })
     // (its thumb, and as far round it as a press takes it: held, it moves the column as far as it goes for a point)
     over.box(fn(thumb) {
+      // Both offsets below are measured from the physical top left, including on RTL tracks.
+      thumb.over_xy(0.0, 0.0)
       // (a thumb, for what over it yields to one: Tree::is_thumb)
       let me = thumb.id()
       self.tree.thumbs.set(me.at, me)
@@ -654,6 +656,7 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
         }
       }, captures=true)
       thumb.box(fn(ink) {
+        ink.over_xy(0.0, 0.0)
         let long = fn() { Some(track(0.0).1) }
         (if across { ink.height(Live::Is(Some(b.size))).width(Live::By(long)) } else { ink.width(Live::Is(Some(b.size))).height(Live::By(long)) })
         .offset(Live::Is((b.grab, b.grab)))

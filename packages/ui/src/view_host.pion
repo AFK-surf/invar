@@ -16750,6 +16750,8 @@ pub fn old_anchor(parent : view::View, id : Int, nowhere : (Double, Double, Doub
     a
     .width(view::Live::By(fn() { Some(at.get().2) }))
     .height(view::Live::By(fn() { Some(at.get().3) }))
+    // Window offsets count from the physical left. Keep this placeholder in flow.
+    .lined_up(fn() { if parent.dir_is_rtl() && !a.in_row() { Some(view::Along::End) } else { None } })
     .offset(view::Live::By(fn() {
       let (x, y, _, _) = at.get()
       (x, y)

@@ -45,7 +45,7 @@ fn dw_tree(d : signals::Signal[Option[view::Direction]], said : Bool, center : B
       }
     })
     |> ignore
-  }, w=300.0, h=200.0)
+  }, w=200.0, h=200.0)
 }
 
 test "direction words: right to left a node's words stand at its right, and back as it is said otherwise" {

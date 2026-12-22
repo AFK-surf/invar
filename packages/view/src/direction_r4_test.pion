@@ -43,10 +43,11 @@ fn r4_override(tick : Bool) -> Unit {
   root.dir(Some(Direction::Ltr)) |> ignore
   let on = signals::signal(false)
   let p = root.box(fn(k : View) {
+    k.over_xy(0.0, 0.0)
     k.sets_together(fn() { on.get() },fn(v) { k.width(if v {200.0} else {180.0}).pad(7.0) |> ignore })
     k.padding_logical((0.0,4.0,0.0,10.0)) |> ignore
   })
-  let a = p.box(fn(v : View) { v.width(40.0).height(10.0) |> ignore })
+  let a = p.box(fn(v : View) { v.height(10.0) |> ignore })
   tree.frame(300.0,300.0,now=0.0)
   let start = a.rect().0
   if tick { on.set(true) }
@@ -184,7 +185,7 @@ test "direction r4: group updates logical sides in both directions" {
       k.padding_logical((0.0, if on { 5.0 } else { 4.0 }, 0.0, if on { 11.0 } else { 10.0 })) |> ignore
     }) |> ignore
   })
-  let a = p.box(fn(k : View) { k.width(20.0).height(10.0) |> ignore })
+  let a = p.box(fn(k : View) { k.height(10.0) |> ignore })
   tree.frame(300.0,300.0,now=0.0)
   let x = a.rect().0
   p.dir(Some(Direction::Rtl)) |> ignore

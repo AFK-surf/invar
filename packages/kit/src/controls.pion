@@ -130,6 +130,7 @@ pub fn switch(
         knob_ref.v = Some(knob)
         let r = lk.knob_size * 0.5
         let _ = knob
+        .over_xy(0.0, 0.0)
         .width(view::Live::Is(Some(lk.knob_size)))
         .height(view::Live::Is(Some(lk.knob_size)))
         .corners(view::Live::Is(Some((r, r, r, r))))
@@ -193,6 +194,7 @@ pub fn slider(
         .ground(view::Live::Is(lk.track_bg))
         let _ = track.box(fn(fill : view::View) -> Unit {
           let _ = fill
+          .over_xy(0.0, 0.0)
           .width(view::Live::By(fn() -> Option[Double] { Some(width * frac()) }))
           .height(view::Live::Is(Some(lk.track_h)))
           .corners(view::Live::Is(Some((r, r, r, r))))
@@ -250,6 +252,7 @@ pub fn progress(
       .ground(view::Live::Is(lk.track_bg))
       let _ = v.box(fn(bar : view::View) -> Unit {
         let _ = bar
+        .over_xy(0.0, 0.0)
         .width(view::Live::By(fn() -> Option[Double] {
           if p.indeterminate() {
             Some(width * 0.35)
