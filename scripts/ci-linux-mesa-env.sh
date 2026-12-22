@@ -83,8 +83,10 @@ else
 fi
 platform="${ImageOS:-ubuntu}-${CPU_FP}"
 MESA_PREFIX="mesa-shader-v4-${GITHUB_JOB}-$platform"
-# Reuse a pre-split snapshot only on the first restore for this job and CPU.
-echo "mesa_shader_legacy=mesa-shader-v3-$platform" >> "$GITHUB_OUTPUT"
+# mesa-shader-v3 is retired now that v4 holds per-job CPU-scoped snapshots.
+# Keep emitting mesa_shader_legacy equal to the current v4 prefix so existing
+# ci.yml restore-keys stay on v4 without touching ci.yml.
+echo "mesa_shader_legacy=${MESA_PREFIX}" >> "$GITHUB_OUTPUT"
 echo "Mesa llvmpipe CPU fingerprint: ${CPU_FP}"
 echo "mesa_shader_prefix=${MESA_PREFIX}" >> "$GITHUB_OUTPUT"
 echo "mesa_shader_base=${MESA_PREFIX}-${MESA_SHADER_HASH}" >> "$GITHUB_OUTPUT"
