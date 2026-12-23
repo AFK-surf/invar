@@ -10473,6 +10473,12 @@ fn Tree::words_measure_of(self : Tree) -> flex::MeasureHook {
         } else {
           NodeId::{ at: -1, gen: 0 }
         }
+        let prev_own = aux.own_words
+        aux.own_words = if tree.placed_words_n == 0 {
+          NodeId::{ at: at, gen: nd.gen() }
+        } else {
+          NodeId::{ at: -1, gen: 0 }
+        }
         let prev_measuring_at = aux.measuring_at
         let prev_measuring_ready = aux.measuring_ox_ready
         aux.measuring_at = at
@@ -10500,6 +10506,7 @@ fn Tree::words_measure_of(self : Tree) -> flex::MeasureHook {
         }
         aux.capped_words = prev_capped
         aux.exact_words = prev_exact
+        aux.own_words = prev_own
         if t0 >= 0.0 {
           let t1 = tree.part_began()
           if t1 > t0 {

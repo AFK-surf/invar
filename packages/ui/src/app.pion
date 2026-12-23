@@ -592,6 +592,7 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   }
   // what the window's tree shaped as it was laid out handed to the host to draw ahead now, while the old views are
   // built and the frame painted, not after all of it (text.pion glyphs_ahead: when the work is done, not what is drawn)
+  view_ahead_spent.v = (0, 0)
   if !frame_unseen.v {
     view_flush_glyphs_ahead()
   }

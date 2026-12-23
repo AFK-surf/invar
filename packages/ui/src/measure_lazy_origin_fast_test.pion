@@ -40,7 +40,7 @@ test "words without glyph prewarming skip the padded origin and preserve exact m
 }
 
 ///|
-test "nested explicit prewarm restores scalar state and enqueues the measured quarter pixel phase" {
+test "nested explicit prewarm restores scalar state and enqueues the placed quarter pixel phase" {
   let t = Tester::new(fn(_c) { () }, scale=1.0)
   fake_ahead.v = Some([])
   let made : signals::Ref[Option[view::Tree]] = signals::ref_new(None)
@@ -63,10 +63,7 @@ test "nested explicit prewarm restores scalar state and enqueues the measured qu
       let ox = tree.measuring_origin_x()
       origin_check(view_measure_origin(tree, true) == ox && ox == 1.25, "padded origin")
       origin_check(view_measure_origin(tree, false) == 0.0, "unknown origin")
-      origin_check(!glyphs_laid.is_empty(), "no glyphs queued")
-      let key = glyphs_laid[0]
-      origin_check(key == glyph_sub_at(key, ox, g().scale, words_zoom.v), "phase")
-      glyphs_laid.clear()
+      origin_check(glyphs_laid.is_empty() && !tree.perf.words_shaped.is_empty(), "queued before it is placed")
       measuring_origin_x.v = 0.0
       checked.v = true
     }
@@ -74,6 +71,12 @@ test "nested explicit prewarm restores scalar state and enqueues the measured qu
   })
   tree.frame(200.0, 100.0, now=0.0)
   origin_check(checked.v, "missing measure callback")
+  glyphs_laid.clear()
+  view_exact_ahead(tree)
+  origin_check(tree.perf.words_shaped.is_empty() && !glyphs_laid.is_empty(), "no glyphs queued")
+  let key = glyphs_laid[0]
+  origin_check(key == glyph_sub_at(key, 1.25, g().scale, words_zoom.v), "phase")
+  glyphs_laid.clear()
   tree.dispose()
   fake_ahead.v = None
   t.dispose()

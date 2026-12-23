@@ -5,6 +5,7 @@ import "paint"
 import "pixels"
 import "signals"
 import "text"
+import "utf16"
 import "view"
 
 // The window as a tree made once (the way there's 3): every window (ui.run's, a Tester's) is a tree of
@@ -915,6 +916,17 @@ fn view_measure_origin(tree : view::Tree, known : Bool) -> Double {
 }
 
 ///|
+/// Whether the glyphs of the words `tree` now measures are asked for ahead once they are placed (view_exact_ahead), not
+/// as they are measured: where they will stand is a guess till then, and one wrong by a quarter of a pixel (centred, in
+/// a box drawn smaller, at no whole pixel) has them drawn at another phase, for nothing.
+fn view_words_later(tree : view::Tree) -> Bool {
+  let id = tree.perf.own_words
+  if id.at < 0 || !laid_ahead_enabled() || paint_ahead_able() { return false }
+  tree.perf.words_shaped.set(id.at, id)
+  true
+}
+
+///|
 fn view_tree_measure(made : signals::Ref[Option[view::Tree]], words : String, look : view::WordsLook, width : Double, scale : Double) -> (Double, Double) {
   let prev_x = measuring_origin_x.v
   let prev_known = measuring_origin_known.v
@@ -927,10 +939,14 @@ fn view_tree_measure(made : signals::Ref[Option[view::Tree]], words : String, lo
         }
         return view_exact_line(words, look, width, scale, tree.measuring_tabular(), tree.measuring_face(), tree.measuring_trim())
       }
+      let prev_defer = text_cache.defer_glyphs
+      text_cache.defer_glyphs = view_words_later(tree) || prev_defer
       let known = tree.measuring_origin_known()
       measuring_origin_x.v = view_measure_origin(tree, known)
       measuring_origin_known.v = known
-      view_words_measure_set(words, look, false, width, scale, tabular=tree.measuring_tabular(), face=tree.measuring_face(), trim=tree.measuring_trim(), capped=tree.perf.capped_words)
+      let set = view_words_measure_set(words, look, false, width, scale, tabular=tree.measuring_tabular(), face=tree.measuring_face(), trim=tree.measuring_trim(), capped=tree.perf.capped_words)
+      text_cache.defer_glyphs = prev_defer
+      set
     }
     None => {
       measuring_origin_x.v = 0.0
@@ -949,10 +965,14 @@ fn view_tree_measure_runs(made : signals::Ref[Option[view::Tree]], runs : Array[
   let prev_known = measuring_origin_known.v
   let result = match made.v {
     Some(tree) => {
+      let prev_defer = text_cache.defer_glyphs
+      text_cache.defer_glyphs = view_words_later(tree) || prev_defer
       let known = tree.measuring_origin_known()
       measuring_origin_x.v = view_measure_origin(tree, known)
       measuring_origin_known.v = known
-      view_runs_measure(runs, look, set, width, scale, tabular=tree.measuring_tabular(), face=tree.measuring_face(), trim=tree.measuring_trim())
+      let size = view_runs_measure(runs, look, set, width, scale, tabular=tree.measuring_tabular(), face=tree.measuring_face(), trim=tree.measuring_trim())
+      text_cache.defer_glyphs = prev_defer
+      size
     }
     None => {
       measuring_origin_x.v = 0.0
@@ -971,10 +991,14 @@ fn view_tree_measure_kept(made : signals::Ref[Option[view::Tree]], words : Strin
   let prev_known = measuring_origin_known.v
   let result = match made.v {
     Some(tree) => {
+      let prev_defer = text_cache.defer_glyphs
+      text_cache.defer_glyphs = view_words_later(tree) || prev_defer
       let known = tree.measuring_origin_known()
       measuring_origin_x.v = view_measure_origin(tree, known)
       measuring_origin_known.v = known
-      view_words_measure_kept(words, look, width, scale, tabular=tree.measuring_tabular(), face=tree.measuring_face(), trim=tree.measuring_trim())
+      let size = view_words_measure_kept(words, look, width, scale, tabular=tree.measuring_tabular(), face=tree.measuring_face(), trim=tree.measuring_trim())
+      text_cache.defer_glyphs = prev_defer
+      size
     }
     None => {
       measuring_origin_x.v = 0.0
@@ -993,10 +1017,14 @@ fn view_tree_measure_runs_kept(made : signals::Ref[Option[view::Tree]], runs : A
   let prev_known = measuring_origin_known.v
   let result = match made.v {
     Some(tree) => {
+      let prev_defer = text_cache.defer_glyphs
+      text_cache.defer_glyphs = view_words_later(tree) || prev_defer
       let known = tree.measuring_origin_known()
       measuring_origin_x.v = view_measure_origin(tree, known)
       measuring_origin_known.v = known
-      view_runs_measure_kept(runs, look, set, width, scale, tabular=tree.measuring_tabular(), face=tree.measuring_face(), trim=tree.measuring_trim())
+      let size = view_runs_measure_kept(runs, look, set, width, scale, tabular=tree.measuring_tabular(), face=tree.measuring_face(), trim=tree.measuring_trim())
+      text_cache.defer_glyphs = prev_defer
+      size
     }
     None => {
       measuring_origin_x.v = 0.0
@@ -1337,6 +1365,8 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   match old_tree {
     Some(t) => {
       t.perf.words_pending.clear()
+      t.perf.words_shaped.clear()
+      t.perf.words_far.clear()
       t.on_look_set(None)
       dispose_primary_tree(t)
       // the nodes lending a scope of picked words let go with their tree, all at once (each let go as its
@@ -1730,58 +1760,171 @@ fn view_line_layout(words : String, look : view::WordsLook, size : Double, line 
 }
 
 ///|
-/// Drain only the exact-width leaves measured since the last placement.
-/// drawn_one checks the generation and walks the ancestor path, not siblings.
-fn view_exact_ahead(tree : view::Tree) -> Unit {
+/// Asks ahead for the glyphs of the words measured since the last placement, each at the phase it is drawn at now that
+/// it is placed: those in the window first, then the rest (a list's rows made before they come in). Of the lines
+/// measured by their width alone, never shaped, only those within a window of it: a long column's far ones wait.
+/// However long the column, no more than view_ahead_most nodes are placed in one window's frame, however often it is
+/// asked in it (view_ahead_spent), those left waiting out of sight by a frame before among them, and of what is out of
+/// sight no more glyphs are gone through than the host keeps waiting: none of a node with more than that itself. Either
+/// way the rest is left for the next frame. Each of the three that wait has its share of a frame, however many come in
+/// the others: a quarter for those out of sight, half of the rest each for the unshaped and the shaped.
+/// drawn_one checks the generation and walks the ancestor path, not siblings. How many glyphs it went through.
+fn view_exact_ahead(tree : view::Tree) -> Int {
   let pending = tree.perf.words_pending
-  if pending.is_empty() { return }
-  let ids = pending.values()
-  pending.clear()
-  if !laid_ahead_enabled() || paint_ahead_able() { return }
+  let shaped = tree.perf.words_shaped
+  let far = tree.perf.words_far
+  if pending.is_empty() && shaped.is_empty() && far.is_empty() { return 0 }
+  if !laid_ahead_enabled() || paint_ahead_able() {
+    pending.clear()
+    shaped.clear()
+    far.clear()
+    return 0
+  }
+  let ids : Array[view::NodeId] = []
+  let (placed, gone) = view_ahead_spent.v
+  let old = far.length()
+  let fresh = view_ahead_most - placed - imin(old, view_ahead_most / 4)
+  view_ahead_take(pending, ids, imax(fresh / 2, fresh - shaped.length()))
+  let unshaped = ids.length()
+  view_ahead_take(shaped, ids, fresh)
   let (w, h) = view_window.v
   let prev = text_cache.defer_glyphs
   let prev_x = measuring_origin_x.v
   let prev_known = measuring_origin_known.v
   measuring_origin_known.v = false
-  for id in ids {
-    guard tree.drawn_one(id) is Some((c, x, y, a, s, ux, _, _)) else { continue }
-    if !(a > 0.0 && s > 0.0 && x < w && y < h && x + c.w * s > 0.0 && y + c.h * s > 0.0) ||
-    c.words_look.wrap || c.words_breaks || !c.runs.is_empty() { continue }
-    let (tx, ty, tw, th, _) = words_box_of(tree, id, c.w, c.h)
-    let (x0, y0, x1, y1) = tree.draw_clip_bounds(id)
-    if !(tw > 0.0 && th > 0.0 && dmax(x + tx * s, dmax(x0, 0.0)) < dmin(x + (tx + tw) * s, dmin(x1, w)) &&
-      dmax(y + ty * s, dmax(y0, 0.0)) < dmin(y + (ty + th) * s, dmin(y1, h))) { continue }
-    let shown = c.words_drawn.unwrap_or(c.words)
-    if shown == "" { continue }
-    text_cache.defer_glyphs = true
-    let scale = tree.words_scale_of(id)
-    let k = c.words_look
-    let tl = view_words_drawn_layout(shown, k, scale, tw, false, c.words_tabular, rtl=c.words_rtl, face=c.words_face)
-    text_cache.defer_glyphs = prev
-    let dx = words_line_dx(words_align_in(c.words_center, c.words_rtl, tw), tl.w)
-    measuring_origin_x.v = ux - glyphs_carried[0] + tx + dx
-    if tl.xs_raw.is_empty() && s <= 1.0 && words_zoom.v == 1.0 {
-      laid_ahead_single(tl.shaped, max_w=tw)
-      ()
-    } else {
-      let bucket = if s <= 1.0 { 1.0 } else { glyph_zoom_bucket(s) }
-      let z = words_zoom.v
-      words_zoom.v = z * bucket
-      let keys = zoomed_keys(tl.shaped.text, tl.shaped, view_sp(scale, k.size), k.weight, view_words_style_for(c.words_tabular, k, face=c.words_face), view_spacing(scale, k))
-      words_zoom.v = z
-      let mut xc = 0.0
-      for i in 0..<tl.shaped.count() {
-        if glyphs_laid.length() >= glyphs_ahead_most { break }
-        let pen = tl.pen_x_at(i, if tl.xs_raw.is_empty() { xc } else { tl.xs_raw[i] })
-        xc = xc + tl.shaped.adv[i]
-        let key = keys.unwrap_or(tl.shaped.keys)[i]
-        if key >= 0 { laid_ahead_enqueue(key, pen, measuring_origin_x.v, g().scale * bucket, if keys is Some(_) { z * bucket } else { 1.0 }) }
-      }
-      laid_ahead_finish()
+  let mut seen = 0
+  for i, id in ids {
+    let n = view_exact_ahead_one(tree, id, w, h, prev, 0.0)
+    if n < 0 { far.set(id.at, (id, if i < unshaped { 1.0 } else { -1.0 })) } else { seen = seen + n }
+  }
+  // (a node with no glyph counted as one: walked to all the same. Those waiting from before come first and are placed
+  // again: `old` of them, counted with the frame's)
+  let mut unseen = 0
+  let done : Array[Int] = []
+  for i in 0..<far.slot_len() {
+    if gone + unseen >= view_ahead_most { break }
+    if far.slot_live(i) {
+      if done.length() < old && placed + ids.length() + done.length() >= view_ahead_most { break }
+      let (id, past) = far.slot_val(i)
+      unseen = unseen + imax(view_exact_ahead_one(tree, id, w, h, prev, past), 1)
+      done.push(far.slot_key(i))
     }
   }
+  for at in done { far.remove(at) }
   measuring_origin_known.v = prev_known
   measuring_origin_x.v = prev_x
+  view_ahead_spent.v = (placed + ids.length() + imin(old, done.length()), gone + unseen)
+  seen + unseen
+}
+
+///|
+/// The most nodes view_exact_ahead places in one frame, and the most glyphs of words out of sight it goes through (the
+/// last node of them whole): as many as the web's host keeps waiting.
+let view_ahead_most : Int = 1024
+
+///|
+/// Of view_ahead_most, the nodes placed and the glyphs of words out of sight gone through since the window's frame began
+/// (app.pion): an image come in the frame has it drawn again, and what an event lays out is asked for after it.
+let view_ahead_spent : signals::Ref[(Int, Int)] = signals::ref_new((0, 0))
+
+///|
+/// Moves the nodes waiting longest in `from` to `ids`, till it holds `most`.
+fn view_ahead_take(from : collections::OrderedMap[Int, view::NodeId], ids : Array[view::NodeId], most : Int) -> Unit {
+  let had = ids.length()
+  if had + from.length() <= most {
+    for id in from.values() { ids.push(id) }
+    from.clear()
+    return
+  }
+  let taken : Array[Int] = []
+  for i in 0..<from.slot_len() {
+    if ids.length() >= most { break }
+    if from.slot_live(i) {
+      ids.push(from.slot_val(i))
+      taken.push(from.slot_key(i))
+    }
+  }
+  for at in taken { from.remove(at) }
+}
+
+///|
+/// Whether `words` are more than view_exact_ahead goes through at once out of sight, told before they are laid out.
+fn view_ahead_too_long(words : String) -> Bool {
+  // (three bytes at most to a UTF-16 unit: a very long text is not counted)
+  let bytes = words.length()
+  bytes > view_ahead_most && (bytes > view_ahead_most * 3 || utf16::len(words) > view_ahead_most)
+}
+
+///|
+/// view_exact_ahead's for node `id`: how many glyphs it went through; -1, nothing asked for, where it stands past the
+/// window by more than `past` of its size (0: where none of it is seen now), below 0 wherever it stands.
+fn view_exact_ahead_one(tree : view::Tree, id : view::NodeId, w : Double, h : Double, prev : Bool, past : Double) -> Int {
+  guard tree.drawn_one(id) is Some((c, x, y, a, s, ux, _, _)) else { return 0 }
+  if !(s > 0.0) { return 0 }
+  let (tx, ty, tw, th, _) = words_box_of(tree, id, c.w, c.h)
+  if !(tw > 0.0 && th > 0.0) { return 0 }
+  if past > 0.0 && !(x < w * (1.0 + past) && y < h * (1.0 + past) && x + c.w * s > -w * past && y + c.h * s > -h * past) { return -1 }
+  if past == 0.0 {
+    if !(a > 0.0 && x < w && y < h && x + c.w * s > 0.0 && y + c.h * s > 0.0) { return -1 }
+    let (x0, y0, x1, y1) = tree.draw_clip_bounds(id)
+    if !(dmax(x + tx * s, dmax(x0, 0.0)) < dmin(x + (tx + tw) * s, dmin(x1, w)) &&
+      dmax(y + ty * s, dmax(y0, 0.0)) < dmin(y + (ty + th) * s, dmin(y1, h))) { return -1 }
+  }
+  let scale = tree.words_scale_of(id)
+  let k = c.words_look
+  let center = words_align_in(c.words_center, c.words_rtl, tw)
+  let ox = ux - glyphs_carried[0] + tx
+  let bucket = if s <= 1.0 { 1.0 } else { glyph_zoom_bucket(s) }
+  let sc = g().scale * bucket
+  let z = words_zoom.v
+  if !c.runs.is_empty() {
+    if c.words == "" || past != 0.0 && view_ahead_too_long(c.words) { return 0 }
+    text_cache.defer_glyphs = true
+    let (r, lay, _) = view_runs_laid(c.runs, k, c.runs_look, tw, scale, kept=c.words_breaks, tabular=c.words_tabular, rtl=c.words_rtl, face=c.words_face)
+    text_cache.defer_glyphs = prev
+    words_zoom.v = z * bucket
+    let zoomed = rich_zoomed_keys(r, lay)
+    words_zoom.v = z
+    for i in 0..<lay.keys.length() {
+      if glyphs_laid.length() >= glyphs_ahead_most { break }
+      if lay.keys[i] < 0 { continue }
+      let (key, at_zoom) = match zoomed {
+        Some(big) if big[i] >= 0 => (big[i], z * bucket)
+        _ => (lay.keys[i], 1.0)
+      }
+      let l = if lay.line_of.is_empty() { 0 } else { lay.line_of[i] }
+      let dx = if l < lay.lines.length() { words_line_dx(center, lay.lines[l].w) } else { 0.0 }
+      laid_ahead_enqueue(key, lay.xs[i] + (if lay.pre.is_empty() { 0.0 } else { lay.pre[i] }), ox + dx, sc, at_zoom)
+    }
+    laid_ahead_finish()
+    return lay.keys.length()
+  }
+  let shown = c.words_drawn.unwrap_or(c.words)
+  if shown == "" || past != 0.0 && view_ahead_too_long(shown) { return 0 }
+  text_cache.defer_glyphs = true
+  let tl = view_words_drawn_layout(shown, k, scale, tw, c.words_breaks, c.words_tabular, rtl=c.words_rtl, face=c.words_face)
+  text_cache.defer_glyphs = prev
+  if !k.wrap && tl.xs_raw.is_empty() && s <= 1.0 && z == 1.0 {
+    measuring_origin_x.v = ox + words_line_dx(center, tl.w)
+    laid_ahead_single(tl.shaped, max_w=tw)
+    return tl.shaped.count()
+  }
+  words_zoom.v = z * bucket
+  let keys = zoomed_keys(tl.shaped.text, tl.shaped, view_sp(scale, k.size), k.weight, view_words_style_for(c.words_tabular, k, face=c.words_face), view_spacing(scale, k))
+  words_zoom.v = z
+  let at_zoom = if keys is Some(_) { z * bucket } else { 1.0 }
+  let mut xc = 0.0
+  for i in 0..<tl.shaped.count() {
+    if glyphs_laid.length() >= glyphs_ahead_most { break }
+    let pen = tl.pen_x_at(i, if tl.xs_raw.is_empty() { xc } else { tl.xs_raw[i] })
+    xc = xc + tl.shaped.adv[i]
+    let l = tl.line_of_at(i)
+    let dx = if l < tl.line_count() { words_line_dx(center, tl.line_w_of(l)) } else { 0.0 }
+    let key = keys.unwrap_or(tl.shaped.keys)[i]
+    if key >= 0 { laid_ahead_enqueue(key, pen, ox + dx, sc, at_zoom) }
+  }
+  laid_ahead_finish()
+  tl.shaped.count()
 }
 
 ///|

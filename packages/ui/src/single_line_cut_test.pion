@@ -61,7 +61,7 @@ test "cold single line exact width measures without shaping and prewarms only vi
     set_view_app(fn(root) {
       root.as_col().clip()
       root.box(fn(p) { p.width(260.0).shrink(0.0).words(words,look=look).words_trim(true).words_middle(true).words_tabular(true); () })
-      root.box(fn(p) { p.height(130.0).shrink(0.0); () })
+      root.box(fn(p) { p.height(330.0).shrink(0.0); () })
       root.box(fn(p) { p.width(260.0).shrink(0.0).words(far,look=look); () })
       ()
     })

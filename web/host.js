@@ -248,13 +248,20 @@
   const shotAt = shotParam === null ? -1 : /^[0-9]+(\.[0-9]+)?$/.test(shotParam) ? Number(shotParam) : -2;
   let clock = 0;
   let frames = 0, inFrame = false, lastRafTs = -1;
+  // The display's frame as the quickest of the run's frames tell it: a missed turn or a late wake, which displayFrame
+  // follows, hardly moves it (glyphAheadAfterFrame's allowance: no longer for the page running late).
+  let framePeriod = 1000 / 60;
   function tick(rafTs) {
+    const entered = performance.now();
     pending = false;
     pendingRaf = 0;
     if (typeof rafTs === 'number' && rafTs >= 0) {
       if (lastRafTs >= 0) {
         const dt = rafTs - lastRafTs;
-        if (dt >= 3 && dt <= 25) displayFrame = displayFrame * 0.8 + dt * 0.2;
+        if (dt >= 3 && dt <= 25) {
+          displayFrame = displayFrame * 0.8 + dt * 0.2;
+          framePeriod += (dt - framePeriod) * (dt < framePeriod ? 0.5 : 0.02);
+        }
       }
       lastRafTs = rafTs;
     } else {
@@ -283,6 +290,7 @@
     }
     if (shotAt < 0) {
       frames++;
+      glyphAheadAfterFrame(entered);
       return;
     }
     if (frameDeferredThisTick) return; // deferred (e.g. WebGPU init or pipeline compile): retry when ready
@@ -14476,6 +14484,8 @@ void main() {
   const GLYPH_AHEAD_SLICE_MS = 5;
   const GLYPH_AHEAD_MIN_IDLE_MS = 3;
   const GLYPH_AHEAD_RETRY_MS = 120;
+  // (how much of a display frame the page's own work and glyphs drawn ahead after it may take together)
+  const GLYPH_AHEAD_FRAME_SHARE = 0.5;
   const GLYPH_AHEAD_QUIET_MS = 120;
   const GLYPH_AHEAD_WHEEL_MS = 150;
   // key -> { e, r: rasterizeGlyph's, bgen, dpr, gen }: what it was drawn under, checked as it is taken
@@ -15978,6 +15988,24 @@ void main() {
     }
     return false;
   };
+  // One waiting drawn ahead, the first asked for; whether it was drawn, not there already.
+  function glyphAheadOne() {
+    const key = aheadQueue.values().next().value;
+    aheadQueue.delete(key);
+    const e = entries[key & 0x03FFFFFF];
+    if (!e || aheadCache.has(key) || fontVariantPending(e)) return false;
+    keepGlyphAhead(key, e, rasterizeGlyph(e, key, true));
+    return true;
+  }
+  // A light frame just drawn (begun at `began`) leaves time: what a list scrolling asked ahead for the rows about to
+  // come in is drawn in it, up to half a display frame in all. The browser gives a page that scrolls next to no idle
+  // time, and glyphs left to the frame that shows them came by the dozen in one, which then missed its turn.
+  function glyphAheadAfterFrame(began) {
+    if (aheadQueue.size === 0 || stopped || winActive !== 0 || winsOpen || shaderWaitRaf || shaderDeferred
+      || (prewarmInFlight && !hasParallelExt())) return;
+    const until = began + framePeriod * GLYPH_AHEAD_FRAME_SHARE;
+    while (aheadQueue.size !== 0 && performance.now() < until) glyphAheadOne();
+  }
   function glyphAheadSlice(deadline) {
     aheadIdle = 0;
     if (stopped) return;
@@ -15993,12 +16021,7 @@ void main() {
     let drawn = 0;
     while (drawn < GLYPH_AHEAD_SLICE && aheadQueue.size !== 0 && performance.now() - start < GLYPH_AHEAD_SLICE_MS
       && (!deadline || deadline.timeRemaining() >= GLYPH_AHEAD_MIN_IDLE_MS)) {
-      const key = aheadQueue.values().next().value;
-      aheadQueue.delete(key);
-      const e = entries[key & 0x03FFFFFF];
-      if (!e || aheadCache.has(key) || fontVariantPending(e)) continue;
-      keepGlyphAhead(key, e, rasterizeGlyph(e, key, true));
-      drawn++;
+      if (glyphAheadOne()) drawn++;
     }
     // (idle time too short to draw any: asked again after a wait, not at every frame's idle moment)
     scheduleGlyphAhead(drawn === 0 ? GLYPH_AHEAD_RETRY_MS : 0);
