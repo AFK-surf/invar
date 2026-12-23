@@ -1,0 +1,81 @@
+import "signals"
+
+test "pointer timing: a bar reaction lets the due reader measure the changed box before returning" {
+  let now = signals::ref_new(0.0)
+  let reads : Array[Double] = []
+  let during = signals::ref_new(false)
+  let t = Tree::new(fn(root) {
+    root.box(fn(col) {
+      col.width(100.0).height(100.0)
+      let box = col.box(fn(b) { b.width(20.0).height(10.0) })
+      col.reacts(fn() { col.bar_near(10.0) }, fn(near) {
+        if near { box.width(60.0) }
+      })
+      col.at_moment(10.0, fn() {
+        during.v = col.tree.withins_passing
+        reads.push(box.laid_size().0)
+      }) |> ignore
+    })
+  }, time=fn() { now.v })
+  t.frame(100.0, 100.0, now=0.0)
+  now.v = 10.0
+  t.point_at(95.0, 20.0)
+  debug_assert(reads.length() == 1, "due before point_at returned: \{reads.length()}")
+  debug_assert(!during.v && reads[0] == 60.0, "during=\{during.v}, width=\{reads[0]}")
+  t.frame(100.0, 100.0, now=10.0)
+  debug_assert(reads.length() == 1, "once")
+  t.dispose()
+}
+
+test "pointer timing: a held box sees the bar change on resize in the same frame" {
+  let now = signals::ref_new(0.0)
+  let held : Array[View] = []
+  let widths : Array[Double] = []
+  let t = Tree::new(fn(root) {
+    let box = root.box(fn(b) {
+      b.width(20.0).height(30.0).on_press(fn() { })
+    })
+    held.push(box)
+    root.reacts(fn() { root.bar_near(10.0) }, fn(near) {
+      if near { box.width(60.0) }
+    })
+    root.at_moment(10.0, fn() {
+      widths.push(box.laid_size().0)
+    }) |> ignore
+  }, time=fn() { now.v })
+  t.frame(200.0, 100.0, now=0.0)
+  t.point_at(95.0, 20.0)
+  t.hold_press(held[0].id())
+  now.v = 10.0
+  t.frame(100.0, 100.0, now=5.0)
+  debug_assert(widths.length() == 1, "due in the resize frame: \{widths.length()}")
+  debug_assert(widths[0] == 60.0 && held[0].rect().2 == 60.0, "width=\{widths[0]}")
+  debug_assert(t.press_held(held[0].id()), "still held")
+  t.frame(100.0, 100.0, now=10.0)
+  debug_assert(widths.length() == 1, "once across both frames")
+  t.dispose()
+}
+
+test "pointer timing: nested advances keep the latest request and respect cancellation" {
+  let times : Array[Double] = []
+  let t = Tree::new(fn(root) {
+    for at in [10.0, 20.0, 30.0] {
+      root.at_moment(at, fn() { times.push(root.tree.logic_at()) }) |> ignore
+    }
+    let stop = root.at_moment(15.0, fn() { times.push(-1.0) })
+    root.reacts(fn() { root.bar_near(10.0) }, fn(near) {
+      if near {
+        root.tree.advance(20.0)
+        root.tree.advance(10.0)
+        stop()
+        debug_assert(times.is_empty(), "no timeline work inside pointer reactions")
+      }
+    })
+  })
+  t.frame(100.0, 100.0, now=0.0)
+  t.pointer_is(95.0, 20.0)
+  debug_assert(times == [10.0, 20.0] && t.logic_at() == 20.0, "due in order, latest request wins")
+  t.advance(30.0)
+  debug_assert(times == [10.0, 20.0, 30.0], "future work stays scheduled")
+  t.dispose()
+}

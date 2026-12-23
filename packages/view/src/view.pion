@@ -646,6 +646,7 @@ pub struct Tree {
   // (each node whose being under the pointer is read, as (at, gen) side by side: Tree::withins_told)
   withins_at : Array[Int]
   mut withins_passing : Bool
+  priv mut withins_upto : Double
   // (how deep a piece under the pointer is being worked out: Tree::piece_in, read as the tree is placed)
   priv mut pointer_probing : Int
   priv mut pointer_still : Option[PointerStill]
@@ -1428,6 +1429,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     beside_widths: collections::ordered_map_new(),
     withins_at: [],
     withins_passing: false,
+    withins_upto: -1.0,
     pointer_probing: 0,
     pointer_still: Option::None,
     pointer_again: false,
@@ -10142,7 +10144,7 @@ fn Tree::withins_settled(self : Tree) -> Unit {
     self.pointer_still_holds()
     self.withins_passing = true
     self.bars_near_told()
-    self.withins_passing = false
+    self.withins_finished()
   }
 }
 
@@ -10181,6 +10183,20 @@ fn Tree::withins_owed_now(self : Tree) -> Unit {
 }
 
 ///|
+/// Drain at the end of this pass, even for pointer moves outside a frame.
+/// Clear the request first as a due change can itself move the pointer.
+fn Tree::withins_finished(self : Tree) -> Unit {
+  self.withins_passing = false
+  let upto = self.withins_upto
+  if upto >= 0.0 {
+    self.withins_upto = -1.0
+    if !self.gone {
+      signals::isolate_flush(fn() { self.advance_logic(upto) })
+    }
+  }
+}
+
+///|
 /// Finish pointer work told as an immediate layout restored the drawn clock. The original layout was needed at the
 /// change's moment; this pass uses the restored clock without switching it back and recursively entering that layout.
 fn Tree::withins_restored(self : Tree) -> Unit {
@@ -10201,7 +10217,7 @@ fn Tree::withins_restored(self : Tree) -> Unit {
     self.pointer_still_holds()
     self.withins_passing = true
     self.bars_near_told()
-    self.withins_passing = false
+    self.withins_finished()
   }
 }
 
@@ -18782,14 +18798,20 @@ pub fn Tree::advance(self : Tree, upto : Double) -> Unit {
 /// What was due before a new change, committed before that change reads or writes anything. The drawing clock is
 /// told separately so a structure can tell it together with its own change (Tree::at_cause).
 fn Tree::advance_logic(self : Tree, upto : Double) -> Unit {
-  // (what the changes of the moment it was at owe, settled as of it before anything of a later one)
-  if upto > self.logic && !self.advancing && !self.defer_event_settle {
-    self.withins_owed_now()
-  }
   // (one thing due at a time, all it does committed before the next is chosen: asked again while one is being done (a
   // structure it changed committing), the loop doing it goes on from where it is once that one is done)
   if self.advancing {
     return
+  }
+  // A pointer reaction can commit a change via at_cause. A due reader could only
+  // measure the old placement here. Finish the pass before settling or advancing.
+  if self.withins_passing {
+    self.withins_upto = dmax(self.withins_upto, upto)
+    return
+  }
+  // (what the changes of the moment it was at owe, settled as of it before anything of a later one)
+  if upto > self.logic && !self.defer_event_settle {
+    self.withins_owed_now()
   }
   self.advancing = true
   self.advance_host_clock = match self.host_clock {
@@ -19839,7 +19861,7 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
         break
       }
     }
-    self.withins_passing = false
+    self.withins_finished()
   } else if pointer_ready && self.bar_cols.length() > 0 && (ordered || self.changed.length() > 0 || self.bars_due) {
     // (which column's bar the pointer is along told anew as what is drawn or found there changes without anything
     // placed: an order, what bounds input, what takes it; in this same pass)
@@ -19868,7 +19890,7 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
         break
       }
     }
-    self.withins_passing = false
+    self.withins_finished()
   }
   self.scrolls_shown_at(self.clock.untracked())
   self.clear_unsettled()

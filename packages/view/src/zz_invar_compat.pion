@@ -1153,7 +1153,7 @@ fn Tree::withins_tell_guarded(self : Tree) -> Unit {
       break
     }
   }
-  self.withins_passing = false
+  self.withins_finished()
   if changed || self.bars_due {
     self.withins_settled()
   }
