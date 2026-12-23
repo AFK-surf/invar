@@ -265,10 +265,12 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
   }
   let ms_len = ms.length()
   let mut last_valid = false
+  let mut last_m = 0
   let mut last_x0 = 0
   let mut last_y0 = 0
   let mut last_x1 = 0
   let mut last_y1 = 0
+  let mut last_r_off = -1
   let mut px_max = f0
   let mut px_strict_asc = true
   let mut o = 0
@@ -276,9 +278,12 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
     let kind = inst[o + 5].to_int()
     let m = if k < ms_len { ms[k] } else { 0 }
     let rotated = inst[o + 32] != f0
-    if m == 0 && (kind == 1 || kind == 0) && !rotated &&
+    let fast_0 = (m == 0 || m == 15) &&
+    inst[o + 24] == f0 && inst[o + 25] == f0 && inst[o + 26] == f0 && inst[o + 27] == f0
+    let fast_r = !fast_0 && m == 0x3C00F &&
+    (inst[o + 24] > f0 || inst[o + 25] > f0 || inst[o + 26] > f0 || inst[o + 27] > f0)
+    if (fast_0 || fast_r) && (kind == 1 || kind == 0) && !rotated &&
     inst[o + 20] < f_stream_tex_base && inst[o + 21] == f0 && inst[o + 22] == f0 &&
-    inst[o + 24] == f0 && inst[o + 25] == f0 && inst[o + 26] == f0 && inst[o + 27] == f0 &&
     inst[o + 40] == f0 && inst[o + 41] == f0 && inst[o + 42] == f0 && inst[o + 43] == f0 &&
     inst[o + 44] == f0 && inst[o + 45] == f0 && inst[o + 46] == f0 && inst[o + 47] == f0 &&
     inst[o + 53] == f0 && inst[o + 55] == f0 && inst[o + 57] == f0 && inst[o + 59] == f0 {
@@ -309,18 +314,63 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
       (c0 - c0) + (c1 - c1) + (c2 - c2) + (c3 - c3) != f0 {
         fixed.unsafe_reach = true
       }
-      if !last_valid || c0.reinterpret_as_int() != last_x0 || c1.reinterpret_as_int() != last_y0 ||
+      if fast_r {
+        let same_clip = last_valid && m == last_m && last_r_off >= 0 &&
+        c0.reinterpret_as_int() == last_x0 && c1.reinterpret_as_int() == last_y0 &&
+        c2.reinterpret_as_int() == last_x1 && c3.reinterpret_as_int() == last_y1 &&
+        inst[o + 24].reinterpret_as_int() == inst[last_r_off + 24].reinterpret_as_int() &&
+        inst[o + 25].reinterpret_as_int() == inst[last_r_off + 25].reinterpret_as_int() &&
+        inst[o + 26].reinterpret_as_int() == inst[last_r_off + 26].reinterpret_as_int() &&
+        inst[o + 27].reinterpret_as_int() == inst[last_r_off + 27].reinterpret_as_int() &&
+        inst[o + 28].reinterpret_as_int() == inst[last_r_off + 28].reinterpret_as_int() &&
+        inst[o + 29].reinterpret_as_int() == inst[last_r_off + 29].reinterpret_as_int() &&
+        inst[o + 30].reinterpret_as_int() == inst[last_r_off + 30].reinterpret_as_int() &&
+        inst[o + 31].reinterpret_as_int() == inst[last_r_off + 31].reinterpret_as_int() &&
+        inst[o + 60].reinterpret_as_int() == inst[last_r_off + 60].reinterpret_as_int() &&
+        inst[o + 61].reinterpret_as_int() == inst[last_r_off + 61].reinterpret_as_int() &&
+        inst[o + 62].reinterpret_as_int() == inst[last_r_off + 62].reinterpret_as_int() &&
+        inst[o + 63].reinterpret_as_int() == inst[last_r_off + 63].reinterpret_as_int()
+        if !same_clip {
+          let mut r_ok = true
+          for j in 0..<4 {
+            let rv = inst[o + 24 + j]
+            let sv = inst[o + 28 + j]
+            if rv != rv || sv != sv { r_ok = false }
+            let r = rv.to_double().abs()
+            if r > 0.0 {
+              let s = sv.to_double()
+              let mult = if s < 0.0 { 1.0 } else if s >= 1.0 { 1.25 } else { 1.75 }
+              fixed.round = dmax(fixed.round, r * mult)
+            }
+          }
+          fixed.edges(inst, o + 16, 15, square=true)
+          let rc_ok = rect_told(inst, o + 60)
+          if !rc_ok { fixed.unsafe_reach = true }
+          fixed.edges(inst, o + 60, 15)
+          let ok = r_ok && rc_ok && c0 == c0 && c1 == c1 && c2 == c2 && c3 == c3
+          last_valid = ok
+          last_m = m
+          last_x0 = c0.reinterpret_as_int()
+          last_y0 = c1.reinterpret_as_int()
+          last_x1 = c2.reinterpret_as_int()
+          last_y1 = c3.reinterpret_as_int()
+          last_r_off = if ok { o } else { -1 }
+        }
+      } else if !last_valid || m != last_m || c0.reinterpret_as_int() != last_x0 || c1.reinterpret_as_int() != last_y0 ||
       c2.reinterpret_as_int() != last_x1 || c3.reinterpret_as_int() != last_y1 {
-        fixed.edges(inst, o + 16, 0)
+        fixed.edges(inst, o + 16, m, square=true)
         last_valid = c0 == c0 && c1 == c1 && c2 == c2 && c3 == c3
+        last_m = m
         last_x0 = c0.reinterpret_as_int()
         last_y0 = c1.reinterpret_as_int()
         last_x1 = c2.reinterpret_as_int()
         last_y1 = c3.reinterpret_as_int()
+        last_r_off = -1
       }
     } else {
       // Outer clips can replace extrema and moving fades can append more x coordinates.
       last_valid = false
+      last_r_off = -1
       px_strict_asc = false
       // Keep an upper bound even after duplicate or unordered positions.
       // A horizontal fade can introduce an arbitrary second coordinate.

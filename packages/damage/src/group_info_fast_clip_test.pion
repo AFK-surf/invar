@@ -1,0 +1,164 @@
+// Verifies group_info's fast paths for moving square clips (m == 15) and
+// moving rounded inner clips (m == 0x3C00F) match ShiftNote::note exactly,
+// including transitions, corner smoothness regimes, signed zeros, and NaN.
+
+fn gifc_put_glyph(
+  inst : FixedArray[Float],
+  k : Int,
+  x : Float,
+  y : Float,
+  c0 : Float,
+  c1 : Float,
+  c2 : Float,
+  c3 : Float,
+) -> Unit {
+  let o = k * inst_size
+  inst[o] = x
+  inst[o + 1] = y
+  inst[o + 2] = Float::from_double(8.0)
+  inst[o + 3] = Float::from_double(12.0)
+  inst[o + 5] = f1
+  inst[o + 11] = f1
+  inst[o + 16] = c0
+  inst[o + 17] = c1
+  inst[o + 18] = c2
+  inst[o + 19] = c3
+}
+
+fn gifc_set_round(
+  inst : FixedArray[Float],
+  k : Int,
+  r : Float,
+  s : Float,
+  rc0 : Float,
+  rc1 : Float,
+  rc2 : Float,
+  rc3 : Float,
+) -> Unit {
+  let o = k * inst_size
+  for j in 0..<4 {
+    inst[o + 24 + j] = r
+    inst[o + 28 + j] = s
+  }
+  inst[o + 60] = rc0
+  inst[o + 61] = rc1
+  inst[o + 62] = rc2
+  inst[o + 63] = rc3
+}
+
+fn gifc_same_floats(a : Array[Float], b : Array[Float]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    let x = a[i]
+    let y = b[i]
+    if x != y && !(x != x && y != y) {
+      return false
+    }
+  }
+  true
+}
+
+fn gifc_check_matches_note(label : String, inst : FixedArray[Float], moves : FixedArray[Int], n : Int) -> Unit {
+  let gi = group_info(inst, n, moves=moves, frozen=true)
+  let ref_note = ShiftNote::new()
+  for k in 0..<n {
+    let o = k * inst_size
+    ref_note.note(inst, o, inst[o + 5].to_int(), moves[k])
+  }
+  shift_dedup_sorted(ref_note.px)
+  shift_dedup_sorted(ref_note.py)
+  shift_dedup_sorted(ref_note.rx)
+  shift_dedup_sorted(ref_note.ry)
+  shift_dedup_sorted(ref_note.hx)
+  shift_dedup_sorted(ref_note.hy)
+  let got = gi.fixed
+  let ok =
+  got.live == ref_note.live &&
+  got.has_rot == ref_note.has_rot &&
+  got.unsafe_reach == ref_note.unsafe_reach &&
+  got.round == ref_note.round &&
+  got.fx0 == ref_note.fx0 &&
+  got.fy0 == ref_note.fy0 &&
+  got.fx1 == ref_note.fx1 &&
+  got.fy1 == ref_note.fy1 &&
+  gifc_same_floats(got.px, ref_note.px) &&
+  gifc_same_floats(got.py, ref_note.py) &&
+  gifc_same_floats(got.hx, ref_note.hx) &&
+  gifc_same_floats(got.hy, ref_note.hy) &&
+  gifc_same_floats(got.rx, ref_note.rx) &&
+  gifc_same_floats(got.ry, ref_note.ry)
+  if !ok {
+    halt::saying(
+      "\{label}: mismatch got=(round=\{got.round}, unsafe=\{got.unsafe_reach}, fx=[\{got.fx0},\{got.fy0},\{got.fx1},\{got.fy1}], hx=\{got.hx.length()}, rx=\{got.rx.length()}) ref=(round=\{ref_note.round}, unsafe=\{ref_note.unsafe_reach}, fx=[\{ref_note.fx0},\{ref_note.fy0},\{ref_note.fx1},\{ref_note.fy1}], hx=\{ref_note.hx.length()}, rx=\{ref_note.rx.length()})",
+      loc="group_info_fast_clip_test.pion",
+    )
+  }
+}
+
+test "group_info: m == 15 and m == 0x3C00F fast paths match ShiftNote::note" {
+  let n = 12
+  let inst = FixedArray::make(n * inst_size, f0)
+  let moves = FixedArray::make(n, 0)
+  let c0 = Float::from_double(8.0)
+  let c1 = Float::from_double(10.0)
+  let c2 = Float::from_double(343.0)
+  let c3 = Float::from_double(90.0)
+  // 0: m == 0
+  gifc_put_glyph(inst, 0, Float::from_double(10.0), Float::from_double(20.0), f0, f0, Float::from_double(351.0), Float::from_double(760.0))
+  moves[0] = 0
+  // 1..3: repeated m == 15 square clip
+  for i in 1..=3 {
+    gifc_put_glyph(inst, i, Float::from_double(12.0 + i.to_double() * 8.0), Float::from_double(24.0), c0, c1, c2, c3)
+    moves[i] = 15
+  }
+  // 4..6: repeated m == 0x3C00F rounded clip (smoothness 0 <= s < 1 -> 1.75x)
+  for i in 4..=6 {
+    gifc_put_glyph(inst, i, Float::from_double(40.0 + i.to_double() * 8.0), Float::from_double(24.0), c0, c1, c2, c3)
+    gifc_set_round(inst, i, Float::from_double(12.0), Float::from_double(0.6), c0, c1, c2, c3)
+    moves[i] = 0x3C00F
+  }
+  // 7: changed smoothness (s < 0 -> 1.0x) and larger radius
+  gifc_put_glyph(inst, 7, Float::from_double(100.0), Float::from_double(24.0), c0, c1, c2, c3)
+  gifc_set_round(inst, 7, Float::from_double(16.0), Float::from_double(-1.0), c0, c1, c2, c3)
+  moves[7] = 0x3C00F
+  // 8: changed smoothness (s >= 1 -> 1.25x)
+  gifc_put_glyph(inst, 8, Float::from_double(110.0), Float::from_double(24.0), c0, c1, c2, c3)
+  gifc_set_round(inst, 8, Float::from_double(20.0), Float::from_double(1.5), c0, c1, c2, c3)
+  moves[8] = 0x3C00F
+  // 9: transition back to m == 15 with changed clip rect
+  gifc_put_glyph(inst, 9, Float::from_double(120.0), Float::from_double(100.0), c0, Float::from_double(96.0), c2, Float::from_double(180.0))
+  moves[9] = 15
+  // 10: transition back to m == 0
+  gifc_put_glyph(inst, 10, Float::from_double(130.0), Float::from_double(100.0), f0, f0, Float::from_double(351.0), Float::from_double(760.0))
+  moves[10] = 0
+  // 11: kind 0 solid rounded rect with m == 0x3C00F
+  gifc_put_glyph(inst, 11, Float::from_double(16.0), Float::from_double(120.0), c0, Float::from_double(96.0), c2, Float::from_double(180.0))
+  inst[11 * inst_size + 5] = f0
+  gifc_set_round(inst, 11, Float::from_double(12.0), f0, c0, Float::from_double(96.0), c2, Float::from_double(180.0))
+  moves[11] = 0x3C00F
+  gifc_check_matches_note("transitions", inst, moves, n)
+
+  // Signed zero and NaN safety on m == 0x3C00F
+  let n2 = 4
+  let inst2 = FixedArray::make(n2 * inst_size, f0)
+  let moves2 = FixedArray::make(n2, 0x3C00F)
+  let nan_f = Float::from_bits(0x7fc00000)
+  let neg0 = Float::from_bits(0x80000000)
+  gifc_put_glyph(inst2, 0, Float::from_double(10.0), Float::from_double(20.0), neg0, c1, c2, c3)
+  gifc_set_round(inst2, 0, Float::from_double(12.0), f0, neg0, c1, c2, c3)
+  gifc_put_glyph(inst2, 1, Float::from_double(20.0), Float::from_double(20.0), f0, c1, c2, c3)
+  gifc_set_round(inst2, 1, Float::from_double(12.0), f0, f0, c1, c2, c3)
+  gifc_put_glyph(inst2, 2, Float::from_double(30.0), Float::from_double(20.0), c0, c1, c2, c3)
+  gifc_set_round(inst2, 2, Float::from_double(12.0), f0, nan_f, c1, c2, c3)
+  gifc_put_glyph(inst2, 3, Float::from_double(40.0), Float::from_double(20.0), c0, c1, c2, c3)
+  gifc_set_round(inst2, 3, Float::from_double(12.0), f0, c0, c1, c2, c3)
+  gifc_check_matches_note("signed_zero_and_nan", inst2, moves2, n2)
+
+  // Non-finite radius rect sets unsafe_reach without poisoning next instance
+  let gi2 = group_info(inst2, n2, moves=moves2, frozen=true)
+  if !gi2.fixed.unsafe_reach {
+    halt::saying("expected unsafe_reach for NaN rounded clip rect", loc="group_info_fast_clip_test.pion")
+  }
+}

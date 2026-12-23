@@ -1,0 +1,206 @@
+// Regression tests for clipped rows kept inside ListRiding (anchor space),
+// ride_scan_range's square/rounded clip caches, and unclipped off-band scrolling.
+
+import "signals"
+import "view"
+
+fn lcr_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    halt::saying(msg, loc="zz_list_clip_ride_test.pion")
+  }
+}
+
+fn lcr_mount_clipped_list(rows : Int, clipped : Bool, w : Double, h : Double, scale : Double) -> (Tester, view::Scroll) {
+  let scroll = view::Scroll::list()
+  let fld = Field::new(text="note")
+  let t = Tester::new(fn(_) { () }, platform=1, w=w, h=h, scale=scale, time=0.0)
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.scrolls(scroll, fn(held : view::View) {
+      held.as_col().pad(8.0).gap(6.0)
+      for i in 0..<rows {
+        held.box(fn(row : view::View) {
+          row.height(72.0).shrink(0.0).as_col().gap(4.0).pad_xy(8.0, 6.0).ground(if i % 2 == 0 { 0xF7F7FAFFL } else { 0xFFFFFFFFL }).radius(12.0)
+          if clipped {
+            row.clips(true)
+          }
+          row.box(fn(top : view::View) {
+            top.as_row().gap(6.0)
+            top.box(fn(badge : view::View) {
+              badge.size(20.0, 20.0).radius(6.0).ground(0x0A84FFFFL)
+            })
+            top.box(fn(title : view::View) {
+              title.grow(1.0).words("Card row \{i} heading")
+            })
+          })
+          row.box(fn(sub : view::View) {
+            sub.as_row().gap(6.0)
+            sub.box(fn(body : view::View) {
+              body.grow(1.0).words("Detail text for row \{i}")
+            })
+            if i == 8 {
+              sub.box(fn(btn : view::View) {
+                btn.group_alpha(0.45).ground(0xE5E5EAFFL).radius(8.0).pad_xy(8.0, 3.0).presses(false).words("Disabled")
+              })
+            }
+            if i == 9 {
+              let _ = field(sub, fld, label="Note", max_lines=1)
+            }
+          })
+        })
+      }
+    }, fades=false, fill=false).fill()
+  })
+  t.draw()
+  t.frame_at(16.0)
+  (t, scroll)
+}
+
+fn lcr_count_nested_heads() -> Int {
+  let mut nested = 0
+  for gid in ride_groups.keys() {
+    match ride_groups.get(gid) {
+      Some(rk) if rk.heads() => {
+        let m = rk.inst.length() / inst_size
+        for i in 0..<m {
+          if rk.inst[i * inst_size + 5] == 13.0f {
+            nested = nested + 1
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  nested
+}
+
+fn lcr_fresh_shown(rows : Int, clipped : Bool, step : Double) -> Array[String] {
+  let (tf, sf) = lcr_mount_clipped_list(rows, clipped, 351.0, 760.0, 3.25)
+  sf.put(step)
+  tf.frame_at(32.0)
+  let want = ltc_drawn(351.0, 760.0).shown
+  tf.dispose()
+  want
+}
+
+test "list clip ride: clipped rounded rows stay kept as nested headers past anchor threshold" {
+  let steps = [400.0, 760.0, 1080.0, 1360.0, 1640.0, 1920.0, 1600.0, 1280.0, 1040.0, 0.0]
+  let wants : Array[Array[String]] = []
+  for step in steps {
+    wants.push(lcr_fresh_shown(40, true, step))
+  }
+  let (t, scroll) = lcr_mount_clipped_list(40, true, 351.0, 760.0, 3.25)
+  let mut max_nested = 0
+  let mut at = 32.0
+  let mut idx = 0
+  for step in steps {
+    let recs = t.scroll_fastpath_trace(fn() {
+      scroll.put(step)
+      t.frame_at(at)
+    })
+    at = at + 16.0
+    if step >= 1080.0 {
+      let nh = lcr_count_nested_heads()
+      if nh > max_nested {
+        max_nested = nh
+      }
+      let got = ltc_drawn(351.0, 760.0).shown
+      let want = wants[idx]
+      lcr_check(got == want, "clipped row parity mismatch at y=\{step}: got=\{got.length()} want=\{want.length()}")
+      if step == 1600.0 || step == 1280.0 {
+        let last_r = recs[recs.length() - 1]
+        lcr_check(last_r.rows_drawn == 0, "expected return scroll at y=\{step} to reuse kept clipped rows, got \{last_r.to_string()}")
+      }
+    }
+    lcr_check(!recs.is_empty(), "expected scroll attribution record at y=\{step}")
+    idx = idx + 1
+  }
+  // A steady micro-scroll within the band must hit Ride/Shift.
+  let steady = t.scroll_fastpath_trace(fn() {
+    scroll.put(12.0)
+    t.frame_at(at)
+  })
+  lcr_check(!steady.is_empty() && sfa_is_fast(steady[steady.length() - 1].mode), "expected fast path on steady clipped scroll: \{sfa_recs_str(steady)}")
+  t.dispose()
+  lcr_check(max_nested > 0, "expected kept clipped rows to emit nested kind-13 headers past anchor space, got \{max_nested}")
+}
+
+test "list clip ride: unclipped list preserves parity and steady fast path across bands" {
+  let steps = [260.0, 520.0, 820.0, 1140.0, 760.0, 200.0]
+  let wants : Array[Array[String]] = []
+  for step in steps {
+    wants.push(lcr_fresh_shown(45, false, step))
+  }
+  let (t, scroll) = lcr_mount_clipped_list(45, false, 351.0, 760.0, 3.25)
+  let mut at = 32.0
+  let mut idx = 0
+  for step in steps {
+    scroll.put(step)
+    t.frame_at(at)
+    at = at + 16.0
+    let got = ltc_drawn(351.0, 760.0).shown
+    let want = wants[idx]
+    lcr_check(got == want, "unclipped parity mismatch at y=\{step}: got=\{got.length()} want=\{want.length()}")
+    idx = idx + 1
+  }
+  let steady = t.scroll_fastpath_trace(fn() {
+    scroll.put(212.0)
+    t.frame_at(at)
+  })
+  lcr_check(!steady.is_empty() && sfa_is_fast(steady[steady.length() - 1].mode), "expected fast path on steady unclipped scroll: \{sfa_recs_str(steady)}")
+  t.dispose()
+}
+
+test "list clip ride: ride_scan_range caches match ride_moves_fast across clip transitions" {
+  let n = 10
+  let inst = FixedArray::make(n * inst_size, 0.0f)
+  let moves = FixedArray::make(n, 0)
+  let e : FixedArray[Double] = [0.0, 0.0, 351.0, 760.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  let put_clip = fn(k : Int, c0 : Float, c1 : Float, c2 : Float, c3 : Float) -> Unit {
+    let b = k * inst_size
+    inst[b + 5] = 1.0f
+    inst[b + 16] = c0
+    inst[b + 17] = c1
+    inst[b + 18] = c2
+    inst[b + 19] = c3
+  }
+  let put_round = fn(k : Int, r : Float, s : Float, rc0 : Float, rc1 : Float, rc2 : Float, rc3 : Float) -> Unit {
+    let b = k * inst_size
+    for j in 0..<4 {
+      inst[b + 24 + j] = r
+      inst[b + 28 + j] = s
+    }
+    inst[b + 60] = rc0
+    inst[b + 61] = rc1
+    inst[b + 62] = rc2
+    inst[b + 63] = rc3
+  }
+  let nan_f = Float::from_bits(0x7fc00000)
+  let neg0 = Float::from_bits(0x80000000)
+  put_clip(0, 0.0f, 0.0f, 351.0f, 760.0f)
+  put_clip(1, 8.0f, 10.0f, 343.0f, 82.0f)
+  put_clip(2, 8.0f, 10.0f, 343.0f, 82.0f)
+  put_clip(3, 8.0f, 10.0f, 343.0f, 82.0f)
+  put_round(3, 12.0f, 0.6f, 8.0f, 10.0f, 343.0f, 82.0f)
+  put_clip(4, 8.0f, 10.0f, 343.0f, 82.0f)
+  put_round(4, 12.0f, 0.6f, 8.0f, 10.0f, 343.0f, 82.0f)
+  put_clip(5, 8.0f, 10.0f, 343.0f, 82.0f)
+  put_round(5, 16.0f, 0.0f, 8.0f, 10.0f, 343.0f, 82.0f)
+  put_clip(6, neg0, 10.0f, 343.0f, 82.0f)
+  put_round(6, 12.0f, 0.6f, neg0, 10.0f, 343.0f, 82.0f)
+  put_clip(7, nan_f, 10.0f, 343.0f, 82.0f)
+  put_clip(8, 8.0f, 100.0f, 343.0f, 180.0f)
+  inst[8 * inst_size + 40] = 4.0f
+  put_clip(9, 8.0f, 100.0f, 343.0f, 180.0f)
+  let (_, _, has_outer, mu, _) = ride_scan_range(inst, moves, 0, n, e, empty_ride_ints, empty_ride_ints, false, 0, true)
+  let mut ref_mu = 0
+  for i in 0..<n {
+    let want = ride_moves_fast(inst, i * inst_size, e)
+    lcr_check(moves[i] == want, "ride_scan_range mismatch at i=\{i}: got=\{moves[i]} want=\{want}")
+    ref_mu = ref_mu | want
+  }
+  lcr_check(mu == ref_mu, "moves_union mismatch: got=\{mu} want=\{ref_mu}")
+  lcr_check(has_outer, "expected has_outer=true")
+}
