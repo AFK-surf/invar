@@ -40,6 +40,50 @@ static inline BOOL mb_ios_nav_is_more_item(NSDictionary *d) {
   return menu.count > 0;
 }
 
+typedef enum {
+  MBIosNavItemKindPlace = 0,
+  MBIosNavItemKindBarButton = 1,   // `act/` or `lead/` bar button item (may itself be prominent)
+  MBIosNavItemKindActionTab = 2,   // prominent non-bar-button item routed to the dedicated prominent tab
+  MBIosNavItemKindMore = 3,        // place/settings item carrying an overflow menu
+} MBIosNavItemKind;
+
+// Classify an item from a non-foldable nav group. Bar buttons (`act/` and `lead/`) take precedence over
+// `prominent` so an active prominent bar button stays a UIBarButtonItem instead of replacing the tab bar's
+// dedicated prominent action tab.
+static inline MBIosNavItemKind mb_ios_nav_classify_item(NSDictionary *d, BOOL hasMore) {
+  if (![d isKindOfClass:NSDictionary.class]) return MBIosNavItemKindPlace;
+  NSString *ident = [d[@"id"] isKindOfClass:NSString.class] ? d[@"id"] : nil;
+  if ([ident hasPrefix:@"act/"] || [ident hasPrefix:@"lead/"]) return MBIosNavItemKindBarButton;
+  if ([d[@"prominent"] boolValue]) return MBIosNavItemKindActionTab;
+  if (!hasMore && mb_ios_nav_is_more_item(d)) return MBIosNavItemKindMore;
+  return MBIosNavItemKindPlace;
+}
+
+// Whether the resolved `wantId` matches a real selectable destination tab (excluding the dedicated
+// prominent action tab). When false, the active destination is outside the tab bar and `tabBar.tintColor`
+// should dim to `ink` while `view.tintColor` stays `accent` for prominent bar buttons.
+static inline BOOL mb_ios_nav_tab_bar_uses_accent(NSString *wantId, NSString *actionId) {
+  if (!wantId.length) return NO;
+  if (actionId.length && [wantId isEqualToString:actionId]) return NO;
+  return YES;
+}
+
+// Whether tapping an already-selected regular tab must emit a nav event from `shouldSelectTab:` because
+// UIKit does not call `didSelectTab:` when the tab is already selected, yet the active destination
+// (`selectedPlaceId`) is elsewhere (e.g. empty for an out-of-bar destination).
+static inline BOOL mb_ios_nav_should_emit_retap(NSString *tabId, NSString *selectedPlaceId) {
+  if (!tabId.length) return NO;
+  if (!selectedPlaceId.length) return YES;
+  return ![selectedPlaceId isEqualToString:tabId];
+}
+
+// Whether overflow handoff should anchor the morph glyph at the live pressed lens. True only when the
+// live snapshot actually captured accented artwork inside the overflow slot; otherwise `overflowGlyphImage:`
+// falls back to slot-centered `drawSlot:` and `handoffGlyphAtLens` must stay NO so both paths agree.
+static inline BOOL mb_ios_nav_use_live_overflow_glyph(NSUInteger matchedAccentCount, CGFloat lensWidth) {
+  return matchedAccentCount > 0 && lensWidth > 1;
+}
+
 // Clear the cached overflow layout signature if tabs changed while the tab bar was hidden (`bare`), so exiting `bare`
 // still re-probes overflow with the new tab list.
 static inline NSString *mb_ios_nav_next_overflow_layout_key(BOOL bare, BOOL tabsChanged, NSString *overflowLayoutKey) {

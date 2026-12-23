@@ -479,6 +479,7 @@ API_AVAILABLE(ios(18.0))
 @property(nonatomic, copy) NSString *selectedPlaceId;
 @property(nonatomic, copy) NSString *moreIconData;
 @property(nonatomic) BOOL hasActionTab;
+@property(nonatomic) BOOL tabBarHasMatchedPlace;
 @property(nonatomic) BOOL appliedActionInkValid;
 @property(nonatomic) uint64_t appliedActionInkVal;
 @property(nonatomic) BOOL appliedColorsValid;
@@ -1368,6 +1369,8 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
         if ([tab.identifier isEqualToString:self.selectedPlaceId]) want = tab;
     }
   }
+  BOOL tabUsesAccent = mb_ios_nav_tab_bar_uses_accent(want.identifier, self.action);
+  self.tabBarHasMatchedPlace = tabUsesAccent;
   // (none said: keep the tab it was opened over, unless that tab is gone)
   if (!want && !self.selectedPlaceId.length && self.selectedTab && [self.tabs containsObject:self.selectedTab])
     want = self.selectedTab;
@@ -1380,6 +1383,12 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
     self.choosing = YES;
     self.selectedTab = want;
     self.choosing = NO;
+  }
+  UIColor *tabTint = tabUsesAccent
+                         ? (self.barAccent ?: UIColor.tintColor)
+                         : (self.barInk ?: UIColor.labelColor);
+  if (!((self.tabBar.tintColor == tabTint) || [self.tabBar.tintColor isEqual:tabTint])) {
+    self.tabBar.tintColor = tabTint;
   }
   BOOL isOverflow = (self.selectedTab != nil && [self.selectedTab.identifier isEqualToString:nav_more_id]);
   self.wasOverflowSelected = isOverflow;
@@ -1711,14 +1720,14 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
       continue;
     }
     for (NSDictionary *d in g[@"items"]) {
-      // (the one most wanted the tab bar's own action at its end, set apart as the system sets search apart; what opens
-      // over the page the navigation bar's item)
-      if ([d[@"prominent"] boolValue]) act = d;
-      else if ([d[@"id"] hasPrefix:@"act/"] || [d[@"id"] hasPrefix:@"lead/"]) [buttons addObject:d];
-      // (a place or settings item with a menu of destinations: the overflow slot as the app says it, itself the item
-      // the slot stands for now, its rows the items in its menu; the places before it are the bar's own)
-      else if (!more && mb_ios_nav_is_more_item(d)) more = d;
-      else [places addObject:d];
+      // Bar buttons (`act/` and `lead/`) stay UIBarButtonItems even when marked prominent; any other prominent item
+      // becomes the tab bar's dedicated prominent action tab. A place/settings item with a menu becomes the overflow slot.
+      switch (mb_ios_nav_classify_item(d, more != nil)) {
+        case MBIosNavItemKindBarButton: [buttons addObject:d]; break;
+        case MBIosNavItemKindActionTab: act = d; break;
+        case MBIosNavItemKindMore: more = d; break;
+        case MBIosNavItemKindPlace: [places addObject:d]; break;
+      }
     }
   }
   if (!places.count) {
@@ -1741,7 +1750,6 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
   UIColor *ink = inkChanged ? (inkVal ? nav_color(b[@"ink"], b[@"ink_p3"]) : UIColor.labelColor) : (self.barInk ?: UIColor.labelColor);
   UIColor *accent = accentChanged ? (accentVal ? nav_color(b[@"chosen_ink"], b[@"chosen_ink_p3"]) : UIColor.tintColor) : (self.barAccent ?: UIColor.tintColor);
   if (accentChanged) {
-    self.tabBar.tintColor = accent;
     self.view.tintColor = accent;
     self.appliedAccentVal = accentVal;
   }
@@ -1848,6 +1856,13 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
       CGRect r = v ? [tab frameInView:v] : CGRectZero;
       say_system(@{@"nav" : tab.identifier, @"at" : @[ @(r.origin.x), @(r.origin.y), @(r.size.width), @(r.size.height) ]});
     }
+    return NO;
+  }
+  // When the active place is outside the tab bar (e.g. `selected: ""`), UIKit keeps the previous tab selected and
+  // does not fire `didSelectTab:` when the user taps it again. Forward the tap so the app can return to that tab.
+  if (!self.choosing && tab == c.selectedTab &&
+      mb_ios_nav_should_emit_retap(tab.identifier, self.selectedPlaceId)) {
+    say_system(@{@"nav" : tab.identifier});
     return NO;
   }
   [self ensureSlotBarItemsForIdent:tab.identifier animate:NO];

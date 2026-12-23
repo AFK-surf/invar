@@ -808,6 +808,13 @@ static inline void mbo_pick(MBOverflow *m, int row) {
   m->anchorSelectedSlot = m->primaryCount;
   m->anchorOverflowSelected = true;
 }
+// Commit a row pick only when the active destination belongs to the tab bar (`commit == true`). When the
+// active destination is outside the tab bar (`commit == false`), leave `activeRow` and anchor selection
+// untouched so an ignored navigation never mutates scroll/selection state on the next open.
+static inline void mbo_pick_row(MBOverflow *m, int row, bool commit) {
+  if (!commit) return;
+  mbo_pick(m, row);
+}
 
 // ---- the owner's side: the last slot's zone, the lens it lifts ----
 // Whether a dragging finger is on the overflow slot's side of the bar (the slot and all past it, a little off the bar
