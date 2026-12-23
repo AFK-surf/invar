@@ -2872,13 +2872,26 @@ static dispatch_group_t kinds_made;
 static id<MTLLibrary> shader_lib;
 static id<MTLRenderPipelineState> make_pipe(id<MTLLibrary> lib, MTLPixelFormat fmt, BOOL blend, NSString *frag, int kind);
 
+static void pipe_cache_store_kpipe(id<MTLDevice> d, id<MTLLibrary> lib, int kind, id<MTLRenderPipelineState> p);
+#ifdef IV_METAL_TEST_STATS
+static _Atomic uint32_t mb_stat_kpipe_hits, mb_stat_kpipe_misses;
+static _Atomic uint32_t mb_stat_mesh_hits, mb_stat_mesh_misses;
+static _Atomic uint32_t mb_stat_custom_hits, mb_stat_custom_misses;
+#endif
+
 // `kind`'s own pipeline asked for: made on a queue of its own, once, whatever thread asks.
 static void kind_pipe_ask(int kind) {
   int none = 0;
   if (!shader_lib || !atomic_compare_exchange_strong(&kpipe_state[kind], &none, 1)) return;
+#ifdef IV_METAL_TEST_STATS
+  atomic_fetch_add_explicit(&mb_stat_kpipe_misses, 1, memory_order_relaxed);
+#endif
   id<MTLLibrary> lib = shader_lib;
+  id<MTLDevice> d = dev;
   dispatch_group_async(kinds_made, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-    kpipe[kind] = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"fmain", kind);
+    id<MTLRenderPipelineState> p = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"fmain", kind);
+    kpipe[kind] = p;
+    if (p && d) pipe_cache_store_kpipe(d, lib, kind, p);
     atomic_store_explicit(&kpipe_state[kind], 2, memory_order_release);
   });
 }
@@ -2998,6 +3011,8 @@ static id<MTLRenderPipelineState> make_post_pipe(id<MTLLibrary> lib, MTLPixelFor
   return p;
 }
 
+enum { MB_CUSTOM_SHADER_CACHE_CAP = 64 };
+
 typedef struct {
   id<MTLDevice> dev;
   id<MTLLibrary> lib;
@@ -3013,25 +3028,40 @@ typedef struct {
   id<MTLRenderPipelineState> csub_bgra;
   id<MTLRenderPipelineState> csub_rgba;
   id<MTLRenderPipelineState> csub_deep;
+  id<MTLRenderPipelineState> kpipe[MB_KINDS];
 #ifdef MB_REMOTE_UPLOAD
-  id<MTLRenderPipelineState> kpipe4;
   id<MTLRenderPipelineState> csub_mask;
 #endif
   id<MTLRenderPipelineState> adpipe;
   id<MTLRenderPipelineState> adpeakpipe;
   id<MTLRenderPipelineState> veilpipe;
+  id<MTLDevice> mesh_dev;
+  id<MTLRenderPipelineState> mesh_pipes[7];
+  id<MTLDevice> custom_dev;
+  NSMutableDictionary<NSString *, id> *custom_shaders;
+  NSMutableArray<NSString *> *custom_order;
 } MBPipeCache;
 
 static os_unfair_lock pipe_cache_mu = OS_UNFAIR_LOCK_INIT;
 static MBPipeCache pipe_cache;
 
+static void pipe_cache_store_kpipe(id<MTLDevice> d, id<MTLLibrary> lib, int kind, id<MTLRenderPipelineState> p) {
+  if (!d || !lib || !p || kind < 0 || kind >= MB_KINDS) return;
+  os_unfair_lock_lock(&pipe_cache_mu);
+  if (pipe_cache.dev == d && pipe_cache.lib == lib) {
+    pipe_cache.kpipe[kind] = p;
+  }
+  os_unfair_lock_unlock(&pipe_cache_mu);
+}
+
 static void prepare_pipelines(void) {
-  // Cache immutable shader library and base pipelines per MTLDevice; mutable textures
+  // Cache immutable shader library and base/specialized pipelines per MTLDevice; mutable textures
   // (atlas, stand_tex, stand_catlas) are recreated per call because callers take ownership.
-  // Strong dev ref prevents pointer ABA across destroy/recreate; apple_mesh_reset_pipes() stays separate.
+  // Strong dev ref prevents pointer ABA across destroy/recreate.
   // Callers are serialized (apple_render.m runs once in constructor; iv_metal.m guards service singleton),
-  // and pipe_cache_mu guards cache state reads/writes against any concurrent caller.
+  // and pipe_cache_mu guards cache state reads/writes against any concurrent caller or kpipe worker.
   BOOL hit = NO;
+  uint32_t restored_kpipe_mask = 0;
   os_unfair_lock_lock(&pipe_cache_mu);
   if (dev && pipe_cache.dev == dev && pipe_cache.lib != nil) {
     shader_lib = pipe_cache.lib;
@@ -3047,8 +3077,13 @@ static void prepare_pipelines(void) {
     csub_bgra = pipe_cache.csub_bgra;
     csub_rgba = pipe_cache.csub_rgba;
     csub_deep = pipe_cache.csub_deep;
+    for (int i = 0; i < MB_KINDS; ++i) {
+      if (pipe_cache.kpipe[i]) {
+        kpipe[i] = pipe_cache.kpipe[i];
+        restored_kpipe_mask |= (1u << i);
+      }
+    }
 #ifdef MB_REMOTE_UPLOAD
-    kpipe[4] = pipe_cache.kpipe4;
     csub_mask = pipe_cache.csub_mask;
 #endif
     adpipe = pipe_cache.adpipe;
@@ -3058,7 +3093,16 @@ static void prepare_pipelines(void) {
   }
   os_unfair_lock_unlock(&pipe_cache_mu);
 
-  if (!hit) {
+  if (hit) {
+    for (int i = 0; i < MB_KINDS; ++i) {
+      if (restored_kpipe_mask & (1u << i)) {
+        atomic_store_explicit(&kpipe_state[i], 2, memory_order_release);
+#ifdef IV_METAL_TEST_STATS
+        atomic_fetch_add_explicit(&mb_stat_kpipe_hits, 1, memory_order_relaxed);
+#endif
+      }
+    }
+  } else {
     NSError *err = nil;
     id<MTLLibrary> lib = [dev newLibraryWithSource:shader_src options:nil error:&err];
     if (!lib) {
@@ -3103,6 +3147,9 @@ static void prepare_pipelines(void) {
 #endif
         adpipe && adpeakpipe && veilpipe) {
       os_unfair_lock_lock(&pipe_cache_mu);
+      if (pipe_cache.dev != dev || pipe_cache.lib != lib) {
+        for (int i = 0; i < MB_KINDS; ++i) pipe_cache.kpipe[i] = nil;
+      }
       pipe_cache.dev = dev;
       pipe_cache.lib = lib;
       pipe_cache.mpipe = mpipe;
@@ -3118,7 +3165,7 @@ static void prepare_pipelines(void) {
       pipe_cache.csub_rgba = csub_rgba;
       pipe_cache.csub_deep = csub_deep;
 #ifdef MB_REMOTE_UPLOAD
-      pipe_cache.kpipe4 = kpipe[4];
+      pipe_cache.kpipe[4] = kpipe[4];
       pipe_cache.csub_mask = csub_mask;
 #endif
       pipe_cache.adpipe = adpipe;
@@ -7089,9 +7136,37 @@ static MB_CUSTOM_SHADER *custom_shader_compile(const char *msl, size_t msl_len, 
       @"}\n";
   NSString *body = [[NSString alloc] initWithBytes:msl length:msl_len encoding:NSUTF8StringEncoding];
   if (!body) return nil;
+  // All inputs affecting (vert, frag, pipe_u8) are (dev, body): kPrefix/kSuffix, entry points
+  // (_invar_vs/_invar_fs), BGRA8Unorm, blendingEnabled=NO, sampleCount=1, and options=nil are fixed.
+  id<MTLDevice> d = dev;
+  MB_CUSTOM_SHADER *cached = nil;
+  os_unfair_lock_lock(&pipe_cache_mu);
+  if (d && pipe_cache.custom_dev == d && pipe_cache.custom_shaders) {
+    cached = (MB_CUSTOM_SHADER *)pipe_cache.custom_shaders[body];
+    if (cached && pipe_cache.custom_order) {
+      [pipe_cache.custom_order removeObject:body];
+      [pipe_cache.custom_order addObject:body];
+    }
+  }
+  os_unfair_lock_unlock(&pipe_cache_mu);
+  if (cached) {
+#ifdef IV_METAL_TEST_STATS
+    atomic_fetch_add_explicit(&mb_stat_custom_hits, 1, memory_order_relaxed);
+#endif
+    MB_CUSTOM_SHADER *sh = [MB_CUSTOM_SHADER new];
+    sh->vert = cached->vert;
+    sh->frag = cached->frag;
+    sh->pipe_u8 = cached->pipe_u8;
+    sh->source = cached->source;
+    // Leave pipe_f16 per-wrapper (nil) so concurrent callers never race on lazy float16 creation.
+    return sh;
+  }
+#ifdef IV_METAL_TEST_STATS
+  atomic_fetch_add_explicit(&mb_stat_custom_misses, 1, memory_order_relaxed);
+#endif
   NSString *src = [NSString stringWithFormat:@"%@%@%@", kPrefix, body, kSuffix];
   NSError *err = nil;
-  id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
+  id<MTLLibrary> lib = [d newLibraryWithSource:src options:nil error:&err];
   if (!lib) {
     if (err_out) *err_out = err;
     return nil;
@@ -7105,6 +7180,27 @@ static MB_CUSTOM_SHADER *custom_shader_compile(const char *msl, size_t msl_len, 
   sh->source = body;
   sh->pipe_u8 = custom_shader_pipe(sh, MTLPixelFormatBGRA8Unorm, err_out);
   if (!sh->pipe_u8) return nil;
+  MB_CUSTOM_SHADER *tpl = [MB_CUSTOM_SHADER new];
+  tpl->vert = vf;
+  tpl->frag = ff;
+  tpl->pipe_u8 = sh->pipe_u8;
+  tpl->source = body;
+  os_unfair_lock_lock(&pipe_cache_mu);
+  if (pipe_cache.custom_dev != d || !pipe_cache.custom_shaders || !pipe_cache.custom_order) {
+    pipe_cache.custom_dev = d;
+    pipe_cache.custom_shaders = [NSMutableDictionary new];
+    pipe_cache.custom_order = [NSMutableArray new];
+  }
+  if (pipe_cache.custom_shaders[body]) {
+    [pipe_cache.custom_order removeObject:body];
+  } else if (pipe_cache.custom_order.count >= MB_CUSTOM_SHADER_CACHE_CAP) {
+    NSString *evict = pipe_cache.custom_order[0];
+    [pipe_cache.custom_order removeObjectAtIndex:0];
+    [pipe_cache.custom_shaders removeObjectForKey:evict];
+  }
+  pipe_cache.custom_shaders[body] = tpl;
+  [pipe_cache.custom_order addObject:body];
+  os_unfair_lock_unlock(&pipe_cache_mu);
   return sh;
 }
 
@@ -7161,6 +7257,25 @@ static int apple_mesh_ensure_pipes(void) {
   if (apple_mesh_ready > 0) return 1;
   if (apple_mesh_ready < 0) return 0;
   if (!dev) return 0;
+  // All inputs affecting kMeshMSL and apple_mesh_pipes[0..6] are (dev, static constants).
+  id<MTLDevice> mesh_dev = dev;
+  BOOL mesh_hit = NO;
+  os_unfair_lock_lock(&pipe_cache_mu);
+  if (pipe_cache.mesh_dev == mesh_dev && pipe_cache.mesh_pipes[0] != nil) {
+    for (int i = 0; i < 7; i++) apple_mesh_pipes[i] = pipe_cache.mesh_pipes[i];
+    mesh_hit = YES;
+  }
+  os_unfair_lock_unlock(&pipe_cache_mu);
+  if (mesh_hit) {
+#ifdef IV_METAL_TEST_STATS
+    atomic_fetch_add_explicit(&mb_stat_mesh_hits, 1, memory_order_relaxed);
+#endif
+    apple_mesh_ready = 1;
+    return 1;
+  }
+#ifdef IV_METAL_TEST_STATS
+  atomic_fetch_add_explicit(&mb_stat_mesh_misses, 1, memory_order_relaxed);
+#endif
   static NSString *const kMeshMSL =
       @"#include <metal_stdlib>\n"
       @"using namespace metal;\n"
@@ -7270,6 +7385,10 @@ static int apple_mesh_ensure_pipes(void) {
       return 0;
     }
   }
+  os_unfair_lock_lock(&pipe_cache_mu);
+  pipe_cache.mesh_dev = mesh_dev;
+  for (int i = 0; i < 7; i++) pipe_cache.mesh_pipes[i] = apple_mesh_pipes[i];
+  os_unfair_lock_unlock(&pipe_cache_mu);
   apple_mesh_ready = 1;
   return 1;
 }

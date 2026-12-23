@@ -93,9 +93,9 @@ static void launch_consumer(void) {
   assert([task launchAndReturnError:NULL]);
 }
 
-static int spawn_count, reset_count, first_frame_count, warm_frame_count;
-static double launch_ms, reset_ms, first_frame_ms, warm_frame_ms, producer_t0;
-static BOOL consumer_needs_reset, consumer_needs_first_frame;
+static int spawn_count, reset_count, first_frame_count, post_reset_frame_count, warm_frame_count;
+static double launch_ms, reset_ms, first_frame_ms, post_reset_frame_ms, warm_frame_ms, producer_t0;
+static BOOL consumer_needs_reset, consumer_needs_first_frame, consumer_needs_post_reset;
 static const uint32_t kResetMagic = 0x7fffffffU;
 
 static void stop(void) {
@@ -108,6 +108,7 @@ static void stop(void) {
   task_done = nil;
   consumer_needs_reset = NO;
   consumer_needs_first_frame = NO;
+  consumer_needs_post_reset = NO;
 }
 
 static void reset_consumer_next(void) {
@@ -209,6 +210,7 @@ static int v2_use_gpu3d = 0;  // 0=off, 1=v2gpu3d, 2=v2gpu3d_noapi
 static NSData *render_v2_ex(BOOL deliver_report) {
   double frame_t0 = 0.0;
   BOOL is_first_frame = NO;
+  BOOL is_post_reset = NO;
   NSString *mode = v2_use_gpu3d == 2 ? @"v2gpu3d_noapi" :
                    (v2_use_gpu3d == 1 ? @"v2gpu3d" :
                    (v2_use_mesh ? @"v2mesh" :
@@ -225,6 +227,7 @@ static NSData *render_v2_ex(BOOL deliver_report) {
     ++spawn_count;
     consumer_needs_reset = NO;
     consumer_needs_first_frame = YES;
+    consumer_needs_post_reset = NO;
     printf("consumer(v2) pid=%d\n", task.processIdentifier);
   } else if (consumer_needs_reset) {
     double tr0 = now();
@@ -242,10 +245,13 @@ static NSData *render_v2_ex(BOOL deliver_report) {
     reset_ms += now() - tr0;
     ++reset_count;
     consumer_needs_reset = NO;
+    consumer_needs_post_reset = YES;
     printf("consumer(v2) reset pid=%d epoch=%llu mode=%s\n", task.processIdentifier, ep, mstr);
   }
   is_first_frame = consumer_needs_first_frame;
+  is_post_reset = consumer_needs_post_reset;
   consumer_needs_first_frame = NO;
+  consumer_needs_post_reset = NO;
   frame_t0 = now();
   uint32_t n = (uint32_t)packet.length;
   uint32_t wire_n = next_render_force_err ? (n | 0x80000000U) : n;
@@ -258,6 +264,7 @@ static NSData *render_v2_ex(BOOL deliver_report) {
   if (((const uint8_t *)st_data.bytes)[0] == 0) {
     double dt = now() - frame_t0;
     if (is_first_frame) { first_frame_ms += dt; ++first_frame_count; }
+    else if (is_post_reset) { post_reset_frame_ms += dt; ++post_reset_frame_count; }
     else { warm_frame_ms += dt; ++warm_frame_count; }
     return nil;  // IV_NEED_FULL
   }
@@ -292,6 +299,7 @@ static NSData *render_v2_ex(BOOL deliver_report) {
   memcpy(last_a0_px, a0_data.bytes, 24);
   double dt = now() - frame_t0;
   if (is_first_frame) { first_frame_ms += dt; ++first_frame_count; }
+  else if (is_post_reset) { post_reset_frame_ms += dt; ++post_reset_frame_count; }
   else { warm_frame_ms += dt; ++warm_frame_count; }
   return reply;
 }
@@ -313,6 +321,7 @@ static NSData *render(int red) {
     consumer_needs_first_frame = YES;
     printf("consumer pid=%d\n", task.processIdentifier);
   }
+  assert(!consumer_needs_reset);
   BOOL is_first_frame = consumer_needs_first_frame;
   consumer_needs_first_frame = NO;
   double frame_t0 = now();
@@ -578,7 +587,7 @@ int main(int argc, char **argv) {
     assert(![dropped isEqual:render(0)]);
     iv_remote_retire(&lease, IV_RELEASED);
     puts("clipped list scroll and glass pixels ok");
-    stop();
+    reset_consumer_next();
     assert(guest_status(4) > 0);
     region(v);
     input((NSView<NSTextInputClient> *)v);
@@ -2022,8 +2031,9 @@ int main(int argc, char **argv) {
     warpWin.contentView = nil;
     [warpWin close];
     puts("remote backdrop warp panel ok");
-    printf("producer summary: spawns=%d launch=%.1fms first_frames=%d first=%.1fms resets=%d reset=%.1fms warm_frames=%d warm=%.1fms total=%.1fms\n",
+    printf("producer summary: spawns=%d launch=%.1fms first_frames=%d first=%.1fms resets=%d reset=%.1fms post_reset_frames=%d post_reset=%.1fms warm_frames=%d warm=%.1fms total=%.1fms\n",
            spawn_count, launch_ms, first_frame_count, first_frame_ms,
-           reset_count, reset_ms, warm_frame_count, warm_frame_ms, now() - producer_t0);
+           reset_count, reset_ms, post_reset_frame_count, post_reset_frame_ms,
+           warm_frame_count, warm_frame_ms, now() - producer_t0);
   }
 }
