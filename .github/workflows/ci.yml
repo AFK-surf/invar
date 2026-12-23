@@ -152,8 +152,12 @@ jobs:
     timeout-minutes: 3
     outputs:
       # 'true' when this main run built new CAS entries and did not save them (it reached the save past the budget,
-      # or the save failed): macos-cas-seed then saves them, with the keys this job uploads as an artifact.
+      # or the save failed): macos-cas-seed then saves them using the keys exported below (recomputing them only if
+      # this job was cancelled before writing outputs).
       cas_owed: ${{ github.ref == 'refs/heads/main' && steps.cas-save-budget.conclusion == 'success' && steps.cas-save.outcome != 'success' }}
+      cas_base: ${{ steps.pion-env.outputs.cas_base }}
+      cas_prefix: ${{ steps.pion-env.outputs.cas_prefix }}
+      cstub_key: ${{ steps.pion-env.outputs.cstub_key }}
     permissions:
       contents: read
       actions: write # Prune older main caches
@@ -451,29 +455,6 @@ jobs:
           CAS_PREFIX="pion-cas-v6-macos-arm64-${ImageOS:-macos}-${CC_FP}-${PION_ID}"
           echo "cas_prefix=${CAS_PREFIX}" >> "$GITHUB_OUTPUT"
           echo "cas_base=${CAS_PREFIX}-${CAS_HASH}" >> "$GITHUB_OUTPUT"
-
-      - name: Write the cache keys for macos-cas-seed (main)
-        # Job outputs are only set when a job reaches its end: one cut off inside a step has none (job 149253526186
-        # has no "Evaluate and set job outputs"), and macos-cas-seed then had no keys to save under. So the keys go up
-        # as an artifact as soon as they are known; macos-cas-seed reads them whether this job succeeds or is cut off.
-        if: github.ref == 'refs/heads/main'
-        env:
-          CAS_BASE: ${{ steps.pion-env.outputs.cas_base }}
-          CAS_PREFIX: ${{ steps.pion-env.outputs.cas_prefix }}
-          CSTUB_KEY: ${{ steps.pion-env.outputs.cstub_key }}
-        run: printf 'cas_base=%s\ncas_prefix=%s\ncstub_key=%s\n' "$CAS_BASE" "$CAS_PREFIX" "$CSTUB_KEY" > "$RUNNER_TEMP/macos-cache-keys.txt"
-
-      - name: Upload the cache keys for macos-cas-seed (main)
-        if: github.ref == 'refs/heads/main'
-        # Only for a cut-off run's seed: an artifact service failure must not fail this job (the seed then finds no
-        # keys and stops).
-        continue-on-error: true
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: macos-cache-keys
-          path: ${{ runner.temp }}/macos-cache-keys.txt
-          retention-days: 1
-          if-no-files-found: error
 
       - name: Restore pion CAS cache
         id: cas-cache
@@ -1646,24 +1627,18 @@ jobs:
           touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
           nohup sudo -n mdutil -a -i off </dev/null >/dev/null 2>&1 &
 
-      - name: Download the cache keys macos-arm64 computed
-        id: keys-dl
-        continue-on-error: true
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: macos-cache-keys
-          path: ${{ runner.temp }}/macos-cache-keys
-
-      - name: Read the cache keys
+      - name: Read the cache keys from macos-arm64 outputs
         id: keys
+        env:
+          CAS_BASE: ${{ needs.macos-arm64.outputs.cas_base }}
+          CAS_PREFIX: ${{ needs.macos-arm64.outputs.cas_prefix }}
+          CSTUB_KEY: ${{ needs.macos-arm64.outputs.cstub_key }}
         run: |
-          F="$RUNNER_TEMP/macos-cache-keys/macos-cache-keys.txt"
-          if [ -s "$F" ] && grep -q '^cas_base=.' "$F"; then
-            cat "$F" >> "$GITHUB_OUTPUT"
-            echo "have=true" >> "$GITHUB_OUTPUT"
+          if [ -n "$CAS_BASE" ] && [ -n "$CAS_PREFIX" ] && [ -n "$CSTUB_KEY" ]; then
+            printf 'cas_base=%s\ncas_prefix=%s\ncstub_key=%s\nhave=true\n' "$CAS_BASE" "$CAS_PREFIX" "$CSTUB_KEY" >> "$GITHUB_OUTPUT"
           else
             echo "have=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=No CAS seed::macos-arm64 left no cache keys (it stopped before computing them); nothing to seed"
+            echo "::notice title=Recomputing CAS seed keys::macos-arm64 left no cache key outputs (likely cancelled mid-run); recomputing them after checkout"
           fi
 
       - name: Look for a full CAS of this tree
@@ -1679,29 +1654,14 @@ jobs:
             ${{ steps.keys.outputs.cas_base }}-full-
           lookup-only: true
 
-      - name: Configure pion toolchain env
-        # What macos-arm64 exports for the toolchain cache's layout, so the entries built here are the ones it looks up.
-        run: |
-          {
-            echo "PIONC=$GITHUB_WORKSPACE/.pion/out/pionc2"
-            echo "PION_QBE=$GITHUB_WORKSPACE/.pion/out/qbe"
-            echo "PION_RT_LIB=$GITHUB_WORKSPACE/.pion/out/libpionrt.a"
-            echo "PION_RT_SIMD_LIB=$GITHUB_WORKSPACE/.pion/out/libpionrt_simd.a"
-            echo "PION_WASM_RT=$GITHUB_WORKSPACE/.pion/runtime/pion_wasm_rt.mjs"
-            echo "PION_CACHE_DIR=$RUNNER_TEMP/pion-cas"
-            echo "PION_CACHE_MAX_MB=1024"
-            echo "PION_STRICT_STUB=1"
-          } >> "$GITHUB_ENV"
-          echo "$GITHUB_WORKSPACE/.pion/out" >> "$GITHUB_PATH"
-
       - name: Checkout invar
-        if: steps.keys.outputs.have == 'true' && steps.full-lookup.outputs.cache-matched-key == ''
+        if: steps.keys.outputs.have != 'true' || steps.full-lookup.outputs.cache-matched-key == ''
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 
       - name: Restore pion toolchain cache (pionc2, qbe, libpionrt.a, libpionrt_simd.a, pion_wasm_rt.mjs, std)
-        if: steps.keys.outputs.have == 'true' && steps.full-lookup.outputs.cache-matched-key == ''
+        if: steps.keys.outputs.have != 'true' || steps.full-lookup.outputs.cache-matched-key == ''
         # The same paths and key as macos-arm64, which restored or built and saved this entry.
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -1716,20 +1676,87 @@ jobs:
           key: pion-v7-macos-arm64-${{ env.PION_SHA }}
           fail-on-cache-miss: true
 
+      - name: Configure pion toolchain env
+        # What macos-arm64 exports for the toolchain cache's layout, so the entries built here are the ones it looks up.
+        if: steps.keys.outputs.have != 'true' || steps.full-lookup.outputs.cache-matched-key == ''
+        run: |
+          {
+            echo "PIONC=$GITHUB_WORKSPACE/.pion/out/pionc2"
+            echo "PION_QBE=$GITHUB_WORKSPACE/.pion/out/qbe"
+            echo "PION_RT_LIB=$GITHUB_WORKSPACE/.pion/out/libpionrt.a"
+            echo "PION_RT_SIMD_LIB=$GITHUB_WORKSPACE/.pion/out/libpionrt_simd.a"
+            echo "PION_WASM_RT=$GITHUB_WORKSPACE/.pion/runtime/pion_wasm_rt.mjs"
+            echo "PION_CACHE_DIR=$RUNNER_TEMP/pion-cas"
+            echo "PION_CACHE_MAX_MB=1024"
+            echo "PION_STRICT_STUB=1"
+          } >> "$GITHUB_ENV"
+          echo "$GITHUB_WORKSPACE/.pion/out" >> "$GITHUB_PATH"
+
+      - name: Compute cache keys (fallback when macos-arm64 left no outputs)
+        # Job outputs are unset if macos-arm64 was cancelled mid-run. Recompute the exact same keys as macos-arm64's
+        # "Configure pion toolchain env" step so this job avoids uploading an artifact on every normal main push.
+        id: keys-fallback
+        if: steps.keys.outputs.have != 'true'
+        env:
+          CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/host/native/corner.sl', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**', '!packages/host/native/linux.h', '!packages/host/native/linux_*', '!packages/host/native/ios_*', '!packages/**/*_test.c', '!packages/**/*_test.m', '!packages/**/*_test.h', '!packages/host_remote/tests/consumer.m', '!packages/host_remote/tests/producer.m', '!packages/host_remote/tests/reliability.m', '!packages/host_remote/tests/target.m', '!packages/host_remote/tests/bench_hair/**', 'packages/**/*.pion', 'examples/**/*.pion') }}
+          CSTUB_HASH: ${{ hashFiles('packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/host/native/corner.sl', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**', '!packages/host/native/linux.h', '!packages/host/native/linux_*', '!packages/host/native/ios_*', '!packages/**/*_test.c', '!packages/**/*_test.m', '!packages/**/*_test.h', '!packages/host_remote/tests/consumer.m', '!packages/host_remote/tests/producer.m', '!packages/host_remote/tests/reliability.m', '!packages/host_remote/tests/target.m', '!packages/host_remote/tests/bench_hair/**') }}
+        run: |
+          cc --version 2>&1 | head -n 1 | tr -cs 'A-Za-z0-9._' '-' | cut -c1-36 > "${{ runner.temp }}/cc_fp.txt" &
+          PID_CC_FP=$!
+          (xcrun --sdk macosx --show-sdk-version 2>/dev/null | tr -cs 'A-Za-z0-9._' '-' || echo unknown) > "${{ runner.temp }}/mac_sdk_fp.txt" &
+          PID_MAC_FP=$!
+          SEARCH_ROOT="$GITHUB_WORKSPACE/.pion"
+          PIONC_BIN=""
+          for cand in "$SEARCH_ROOT/out/pionc2" "$SEARCH_ROOT/out/pionc" "$SEARCH_ROOT/bin/pionc2" "$SEARCH_ROOT/bin/pionc"; do
+            if [ -f "$cand" ]; then PIONC_BIN="$cand"; break; fi
+          done
+          [ -n "$PIONC_BIN" ] || PIONC_BIN="$(find "$SEARCH_ROOT" -type f \( -name pionc2 -o -name pionc \) | head -n 1)"
+          QBE_BIN="$SEARCH_ROOT/out/qbe"
+          [ -f "$QBE_BIN" ] || QBE_BIN="$(find "$SEARCH_ROOT" -type f -name qbe | head -n 1)"
+          RT_LIB="$SEARCH_ROOT/out/libpionrt.a"
+          [ -f "$RT_LIB" ] || RT_LIB="$(find "$SEARCH_ROOT" -type f -name libpionrt.a | head -n 1)"
+          SIMD_LIB="$SEARCH_ROOT/out/libpionrt_simd.a"
+          [ -f "$SIMD_LIB" ] || SIMD_LIB="$(find "$SEARCH_ROOT" -type f -name libpionrt_simd.a | head -n 1)"
+          WASM_RT="$SEARCH_ROOT/runtime/pion_wasm_rt.mjs"
+          [ -f "$WASM_RT" ] || WASM_RT="$(find "$SEARCH_ROOT" -type f -name pion_wasm_rt.mjs | head -n 1)"
+          test -n "$PIONC_BIN" && test -n "$QBE_BIN" && test -n "$RT_LIB" && test -n "$CAS_HASH" && test -n "$CSTUB_HASH"
+          PION_ID=$(shasum -a 256 "$PIONC_BIN" "$QBE_BIN" "$RT_LIB" ${SIMD_LIB:+"$SIMD_LIB"} ${WASM_RT:+"$WASM_RT"} | awk '{print $1}' | shasum -a 256 | awk '{print $1}')
+          wait "$PID_CC_FP" "$PID_MAC_FP"
+          CC_FP="$(cat "${{ runner.temp }}/cc_fp.txt")"
+          MAC_SDK_FP="$(cat "${{ runner.temp }}/mac_sdk_fp.txt")"
+          rm -f "${{ runner.temp }}/cc_fp.txt" "${{ runner.temp }}/mac_sdk_fp.txt"
+          CSTUB_PREFIX="pion-cstub-v1-macos-arm64-${ImageOS:-macos}-${CC_FP}-mac${MAC_SDK_FP}"
+          echo "cstub_key=${CSTUB_PREFIX}-${CSTUB_HASH}" >> "$GITHUB_OUTPUT"
+          CAS_PREFIX="pion-cas-v6-macos-arm64-${ImageOS:-macos}-${CC_FP}-${PION_ID}"
+          echo "cas_prefix=${CAS_PREFIX}" >> "$GITHUB_OUTPUT"
+          echo "cas_base=${CAS_PREFIX}-${CAS_HASH}" >> "$GITHUB_OUTPUT"
+
+      - name: Look for a full CAS of this tree (fallback after recomputing keys)
+        id: full-lookup-fallback
+        if: steps.keys.outputs.have != 'true' && steps.keys-fallback.outputs.cas_base != ''
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/pion-cas
+          key: ${{ steps.keys-fallback.outputs.cas_base }}-full-run
+          restore-keys: |
+            ${{ steps.keys-fallback.outputs.cas_base }}-full-run-
+            ${{ steps.keys-fallback.outputs.cas_base }}-full-
+          lookup-only: true
+
       - name: Restore pion CAS cache
         id: cas-cache
-        if: steps.keys.outputs.have == 'true' && steps.full-lookup.outputs.cache-matched-key == ''
+        if: (steps.keys.outputs.cas_base != '' || steps.keys-fallback.outputs.cas_base != '') && steps.full-lookup.outputs.cache-matched-key == '' && steps.full-lookup-fallback.outputs.cache-matched-key == ''
         timeout-minutes: 1
         continue-on-error: true
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/pion-cas
-          key: ${{ steps.keys.outputs.cas_base }}-full-run
+          key: ${{ steps.keys.outputs.cas_base || steps.keys-fallback.outputs.cas_base }}-full-run
           restore-keys: |
-            ${{ steps.keys.outputs.cas_base }}-full-run-
-            ${{ steps.keys.outputs.cas_base }}-full-
-            ${{ steps.keys.outputs.cas_base }}
-            ${{ steps.keys.outputs.cas_prefix }}-
+            ${{ steps.keys.outputs.cas_base || steps.keys-fallback.outputs.cas_base }}-full-run-
+            ${{ steps.keys.outputs.cas_base || steps.keys-fallback.outputs.cas_base }}-full-
+            ${{ steps.keys.outputs.cas_base || steps.keys-fallback.outputs.cas_base }}
+            ${{ steps.keys.outputs.cas_prefix || steps.keys-fallback.outputs.cas_prefix }}-
 
       - name: Discard incomplete pion CAS
         id: cas-cleanup
@@ -1739,16 +1766,16 @@ jobs:
           echo "::notice::Pion CAS restore failed or timed out. Rebuilding from a clean cache."
 
       - name: Restore pion cstub cache (the native C/Obj-C .o macos-arm64 just compiled)
-        if: steps.keys.outputs.have == 'true' && steps.full-lookup.outputs.cache-matched-key == ''
+        if: (steps.keys.outputs.cas_base != '' || steps.keys-fallback.outputs.cas_base != '') && steps.full-lookup.outputs.cache-matched-key == '' && steps.full-lookup-fallback.outputs.cache-matched-key == ''
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ${{ runner.temp }}/pion-cas/obj/cstub_*.o
             ${{ runner.temp }}/pion-cas/obj/cstub_dep_*.deps
-          key: ${{ steps.keys.outputs.cstub_key }}
+          key: ${{ steps.keys.outputs.cstub_key || steps.keys-fallback.outputs.cstub_key }}
 
       - name: Build workspace test binaries for the CAS, stopping in time to save
-        if: steps.keys.outputs.have == 'true' && steps.full-lookup.outputs.cache-matched-key == ''
+        if: (steps.keys.outputs.cas_base != '' || steps.keys-fallback.outputs.cas_base != '') && steps.full-lookup.outputs.cache-matched-key == '' && steps.full-lookup-fallback.outputs.cache-matched-key == ''
         id: seed
         run: |
           set -u
@@ -1820,7 +1847,7 @@ jobs:
             wait "$PID" || RC=$?
             if [ "$RC" -ne 0 ]; then
               KIND=partial
-              echo "::warning title=CAS seed build failed::invar test --no-run exited $RC; saving available objects"
+              echo "::warning title=CAS seed build failed::seed build failed (rc=$RC); saving available objects"
               tail -n 40 "$RUNNER_TEMP/seed.err" || true
             fi
           fi
@@ -1869,7 +1896,7 @@ jobs:
           path: ${{ runner.temp }}/pion-cas
           # (-seed-: macos-arm64's own cancel path saves <cas_base>-partial-<run>-<attempt> in the same run, and a
           # cache key cannot be saved twice; the restore-keys and the prune prefixes match both)
-          key: ${{ steps.keys.outputs.cas_base }}-${{ steps.seed.outputs.kind }}-seed-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ${{ steps.keys.outputs.cas_base || steps.keys-fallback.outputs.cas_base }}-${{ steps.seed.outputs.kind }}-seed-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Prune older main caches (keep newest 2 per prefix)
         if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.cas-save.outcome == 'success' }}

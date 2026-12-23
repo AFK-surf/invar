@@ -657,6 +657,60 @@ def web_cache_errors(jobs: dict[str, list[str]] | dict[str, tuple[str, ...]]) ->
     return list(_web_cache_errors(tuple(jobs.get("linux-web-android", ())), tuple(jobs.get("linux-web-cas-seed", ()))))
 
 
+@functools.lru_cache(maxsize=32)
+def _macos_seed_keys_errors(arm64: tuple[str, ...], seed: tuple[str, ...]) -> tuple[str, ...]:
+    """Ensure macos-arm64 exports CAS/cstub keys and macos-cas-seed's fallback matches pion-env verbatim."""
+    errors: list[str] = []
+    outputs: set[str] = set()
+    in_outputs = False
+    for line in arm64:
+        if line == "    outputs:":
+            in_outputs = True
+            continue
+        if in_outputs:
+            if line and not line.startswith("      "):
+                break
+            stripped = line.strip()
+            if stripped and not stripped.startswith("#"):
+                outputs.add(stripped)
+    for key in ("cas_base", "cas_prefix", "cstub_key"):
+        want = f"{key}: ${{{{ steps.pion-env.outputs.{key} }}}}"
+        if want not in outputs:
+            errors.append(f"ci.yml:macos-arm64 outputs must export `{want}`")
+
+    env_step = _step_with_id(arm64, "pion-env")
+    fb_step = _step_with_id(seed, "keys-fallback")
+    if not fb_step:
+        errors.append("ci.yml:macos-cas-seed must define `id: keys-fallback` to recompute keys when macos-arm64 was cancelled")
+        return tuple(errors)
+    if not env_step:
+        errors.append("ci.yml:macos-arm64 has no `id: pion-env` step to compare with keys-fallback")
+        return tuple(errors)
+
+    def pick_lines(step: tuple[str, ...], section: str, prefix: str) -> list[str]:
+        return [l.strip() for l in sub_block(step, section) if l.strip().startswith(prefix)]
+
+    for section, prefix in (
+        ("env", "CAS_HASH:"),
+        ("env", "CSTUB_HASH:"),
+        ("run", "PION_ID=$("),
+        ("run", "CSTUB_PREFIX="),
+        ("run", "CAS_PREFIX="),
+        ("run", 'echo "cstub_key='),
+        ("run", 'echo "cas_prefix='),
+        ("run", 'echo "cas_base='),
+    ):
+        want = pick_lines(env_step, section, prefix)
+        got = pick_lines(fb_step, section, prefix)
+        if not want or got != want:
+            errors.append(f"ci.yml:macos-cas-seed keys-fallback `{prefix}` differs from macos-arm64 pion-env")
+    return tuple(errors)
+
+
+def macos_seed_keys_errors(jobs: dict[str, list[str]] | dict[str, tuple[str, ...]]) -> list[str]:
+    return list(_macos_seed_keys_errors(tuple(jobs.get("macos-arm64", ())), tuple(jobs.get("macos-cas-seed", ()))))
+
+
 @functools.lru_cache(maxsize=512)
 def _cas_restore_errors(job: str, lines: tuple[str, ...]) -> tuple[str, ...]:
     errors: list[str] = []
@@ -809,7 +863,7 @@ def check(workflows: dict[str, str], script: str, root: Path) -> tuple[list[str]
             elif want is not None and at != [want]:
                 errors.append(f"{check_name}: runs in {at}, must run in [{want!r}]")
     return (errors + script_gate_errors(script) + macos_pkgs_errors(workflows) + linux_pkgs_errors(workflows)
-            + preseed_errors(workflows) + web_cache_errors(ci_jobs)), where
+            + preseed_errors(workflows) + web_cache_errors(ci_jobs) + macos_seed_keys_errors(ci_jobs)), where
 
 
 def load(root: Path) -> tuple[dict[str, str], str]:
@@ -1064,6 +1118,32 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
         for name, old, new in web_cases:
             broken = ci_text[:web_start] + ci_text[web_start:].replace(old, new, 1)
             cases.append((f"Web CAS {name}", {**workflows, "ci.yml": broken}))
+
+    seed_start = ci_text.find("  macos-cas-seed:\n")
+    if mac_start >= 0 and seed_start > mac_start:
+        for key in ("cas_base", "cas_prefix", "cstub_key"):
+            line = f"      {key}: ${{{{ steps.pion-env.outputs.{key} }}}}\n"
+            if line in ci_text[mac_start:seed_start]:
+                broken = ci_text[:mac_start] + ci_text[mac_start:seed_start].replace(line, "", 1) + ci_text[seed_start:]
+                cases.append((f"macos-arm64 outputs dropped {key}", {**workflows, "ci.yml": broken}))
+            else:
+                problems.append(f"self-test: could not construct macos-arm64 output drop case for {key}")
+        fb_cases = [
+            ("CAS_HASH drifted", "'examples/**/*.pion') }}", "'examples/**/*.pion', 'web/**/*.js') }}"),
+            ("CSTUB_HASH drifted", "bench_hair/**') }}", "bench_hair/**', 'web/**/*.js') }}"),
+            ("PION_ID drifted", '${WASM_RT:+"$WASM_RT"} | awk', '${WASM_RT:+"$WASM_RT"} .pion/std/VERSION | awk'),
+            ("CSTUB_PREFIX drifted", 'CSTUB_PREFIX="pion-cstub-v1-macos-arm64-', 'CSTUB_PREFIX="pion-cstub-v2-macos-arm64-'),
+            ("CAS_PREFIX drifted", 'CAS_PREFIX="pion-cas-v6-macos-arm64-', 'CAS_PREFIX="pion-cas-v7-macos-arm64-'),
+            ("keys-fallback step removed", "        id: keys-fallback\n", "        id: keys-other\n"),
+        ]
+        for name, old, new in fb_cases:
+            if old in ci_text[seed_start:linux_start]:
+                broken = ci_text[:seed_start] + ci_text[seed_start:linux_start].replace(old, new, 1) + ci_text[linux_start:]
+                cases.append((f"macos-cas-seed {name}", {**workflows, "ci.yml": broken}))
+            else:
+                problems.append(f"self-test: could not construct macos-cas-seed case {name!r}")
+    else:
+        problems.append("self-test: could not locate macos-arm64/macos-cas-seed for key drift cases")
 
     for name, broken in cases:
         errors, where = check(broken, script, root)
