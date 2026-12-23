@@ -177,3 +177,397 @@ test "leaf list: rows come, gone, put in, taken out, changed or sized as it scro
     }
   }
 }
+
+/// Repeated-glyph leaf list group (every shape repeats >= 2 times) so `span_pairs` falls back to `span_gram_votes`.
+fn ll_kgram_group(lines : Int, off : Double) -> FixedArray[Float] {
+  let f = SpFrame::new()
+  let far = (-10000.0, -10000.0, 10000.0, 10000.0)
+  for i in 0..<lines {
+    let m = 10.0 + i.to_double() * 24.0 + off
+    let _ = f.put(0, 8.0, m + 2.0, 335.0, 20.0, 0.6, far)
+    let mut x = 16.0
+    for k in 0..<(6 + (i * 5) % 4) {
+      let s = kg_shape(i, k)
+      let _ = f.put(1, x, m + 7.0, 6.0 + s.to_double(), 10.0, 0.1 + 0.1 * s.to_double(), far)
+      x += 8.0 + s.to_double()
+    }
+  }
+  f.done()
+}
+
+/// Leaf list frame with non-zero header offset and clip so `own_raw_ready` returns `false`.
+fn ll_moved_frame(id : Int, n : Int, hx : Double, hy : Double, clip : (Double, Double, Double, Double)) -> FixedArray[Float] {
+  let f = SpFrame::new()
+  let _ = f.put(0, 0.0, 0.0, sp_w, sp_h, 0.95, (0.0, 0.0, sp_w, sp_h))
+  cd_head(f, id, n, hx, hy, clip)
+  f.set(1, 9, n.to_double())
+  for _ in 1..<n {
+    let _ = f.put(0, 0.0, 0.0, 0.0, 0.0, 0.0, (0.0, 0.0, 0.0, 0.0))
+  }
+  let _ = f.put(0, 0.0, 560.0, sp_w, 80.0, 0.7, (0.0, 0.0, sp_w, sp_h))
+  f.done()
+}
+
+test "leaf list: moved clipping header with repeated-glyph 3-gram path matches pixels and shift" {
+  let clip = (0.0, 40.0, sp_w, 560.0)
+  for scale in [1.0, 2.0, 2.625, 3.0] {
+    let group_dy = -24.0
+    let head_dy = -8.0
+    let dy = group_dy + head_dy
+    let ga = ll_kgram_group(26, 0.0)
+    let gb = ll_kgram_group(27, group_dy)
+    let na = ga.length() / inst_size
+    let nb = gb.length() / inst_size
+    let hx = 4.0
+    let hy_a = 12.0
+    let hy_b = hy_a + head_dy
+    let fa = ll_moved_frame(801, na, hx, hy_a, clip)
+    let fb = ll_moved_frame(802, nb, hx, hy_b, clip)
+    let groups : Map[Int, FixedArray[Float]] = Map::new()
+    groups.set(801, ga)
+    groups.set(802, gb)
+    let d = Damage::new()
+    d.group_set(801, ga, na, moves=FixedArray::make(na, 15), frozen=true)
+    d.group_set(802, gb, nb, moves=FixedArray::make(nb, 15), frozen=true)
+    debug_assert(!own_raw_ready(ga, na, fa, inst_size, true), "header moves and clips so own_raw_ready is false")
+    let _ = sp_next(d, fa, scale)
+    list_scratch.own_a = FixedArray::make(0, 0.0f)
+    list_scratch.own_b = FixedArray::make(0, 0.0f)
+    let parts = sp_next(d, fb, scale)
+    debug_assert(list_scratch.own_a.length() >= na * inst_size && list_scratch.own_b.length() >= nb * inst_size, "own_a/own_b materialized at \{scale}x")
+    let differ = sp_kept_differs(fa, fb, parts, d.shift(), scale, groups)
+    debug_assert(differ == 0, "kgram leaf list: \{differ} pixels differ at \{scale}x")
+    guard d.shift() is Some(sh) else { panic("kgram leaf list: no shift at \{scale}x: \{d.whole_reason()}") }
+    debug_assert(sh.dx_px == 0 && sh.dy_px == (dy * scale).to_int(), "kgram leaf list shift at \{scale}x: got \{sh.dx_px},\{sh.dy_px}")
+    debug_assert(!sp_whole(parts) && sp_share(parts) < 0.35, "kgram leaf list partial repaint at \{scale}x")
+  }
+}
+
+test "leaf list: n > 4096 keeps own_a/own_b across reset_keep_own and shrinks after list_diff_try" {
+  let n = 4100
+  let make_big = fn(off : Double, extra_shift : Double) -> FixedArray[Float] {
+    let g = FixedArray::make(n * inst_size, 0.0f)
+    for i in 0..<n {
+      let o = i * inst_size
+      g[o] = 20.0
+      g[o + 1] = (off + i.to_double() * 8.0 + extra_shift).to_float()
+      g[o + 2] = 300.0
+      g[o + 3] = 6.0
+      g[o + 8] = Float::from_int(i % 251) / 251.0
+      g[o + 9] = Float::from_int((i / 251) % 31) / 31.0
+      g[o + 10] = 0.5
+      g[o + 11] = 1.0
+      g[o + 18] = 400.0
+      g[o + 19] = 600.0
+    }
+    g
+  }
+  let ga = make_big(0.0, 0.0)
+  let gb = make_big(-16.0, 0.0)
+  let d = Damage::new()
+  d.group_set(901, ga, n, moves=FixedArray::make(n, 15), frozen=true)
+  d.group_set(902, gb, n, moves=FixedArray::make(n, 15), frozen=true)
+  let win = Rect::{ x0: 0.0, y0: 0.0, x1: 400.0, y1: 600.0 }
+  let fa = lo_frame(901, n, y=2.0)
+  let fb = lo_frame(902, n, y=2.0)
+  // Verify reset_keep_own preserves > 4096 * inst_size buffers while clearing other scratch fields.
+  let _ = list_own_drawn(ga, Some(FixedArray::make(n, 15)), n, fa, inst_size, true, true)
+  let _ = list_own_drawn(gb, Some(FixedArray::make(n, 15)), n, fb, inst_size, true, false)
+  list_scratch.pair_old.push(1)
+  list_scratch.votes.push(2)
+  list_scratch.run_old.push(3)
+  list_scratch.by_id.set(7, 9)
+  list_scratch.reset_keep_own()
+  debug_assert(list_scratch.own_a.length() == n * inst_size, "own_a retained by reset_keep_own")
+  debug_assert(list_scratch.own_b.length() == n * inst_size, "own_b retained by reset_keep_own")
+  debug_assert(list_scratch.pair_old.is_empty() && list_scratch.votes.is_empty() && list_scratch.run_old.is_empty() && list_scratch.by_id.length() == 0, "other scratch cleared by reset_keep_own")
+  // Verify full list_diff_try succeeds and shrinks own_a/own_b on return.
+  let parts : Array[Rect] = []
+  let orders : Array[Int] = []
+  let ok = d.list_diff_try(fa, 1 + n, 1 + n, fb, 1 + n, 1 + n, 1, 2.0, win, parts, orders, [], 1, true)
+  debug_assert(ok, "n > 4096 list_diff_try shifted")
+  guard d.shift() is Some(sh) else { panic("n > 4096 missing shift") }
+  debug_assert(sh.dx_px == 0 && sh.dy_px == -32, "n > 4096 shift delta")
+  debug_assert(list_scratch.own_a.length() == 0 && list_scratch.own_b.length() == 0, "own_a/own_b shrunk after list_diff_try")
+}
+
+/// Reference loop implementation of `raw_inst_out` for bit-exact regression checks.
+fn ref_raw_inst_out(
+  out : FixedArray[Float],
+  at : Int,
+  raw : FixedArray[Float],
+  moves : Option[FixedArray[Int]],
+  i : Int,
+  hv : FixedArray[Float],
+  ho : Int,
+  cut : Bool,
+) -> Unit {
+  let b = at * inst_size
+  blit_floats(raw, i * inst_size, out, b, inst_size)
+  let dx = hv[ho]
+  let dy = hv[ho + 1]
+  let m = match moves {
+    Some(ms) => if i < ms.length() { ms[i] } else { 0 }
+    None => 0
+  }
+  out[b] += dx
+  out[b + 1] += dy
+  if out[b + 5] == f17 {
+    out[b + 32] += dx
+    out[b + 33] += dy
+    out[b + 34] += dx
+    out[b + 35] += dy
+    out[b + 36] += dx
+    out[b + 37] += dy
+    out[b + 38] += dx
+    out[b + 39] += dy
+  }
+  if m != 0 {
+    for j in 0..<4 {
+      let by = if j % 2 == 0 { dx } else { dy }
+      if (m & (1 << j)) != 0 { out[b + 16 + j] += by }
+      if (m & (16 << j)) != 0 { out[b + 40 + j] += by }
+      if (m & (16384 << j)) != 0 { out[b + 60 + j] += by }
+    }
+    if out[b + 5] != f17 {
+      if (m & 256) != 0 {
+        out[b + 33] += dx
+        out[b + 34] += dy
+      }
+      for j in 0..<4 {
+        if (m & (512 << j)) != 0 {
+          out[b + 52 + 2 * j] += if j < 2 { dy } else { dx }
+        }
+      }
+    }
+  }
+  if cut {
+    if out[b + 16] < hv[ho + 16] { out[b + 16] = hv[ho + 16] }
+    if out[b + 17] < hv[ho + 17] { out[b + 17] = hv[ho + 17] }
+    if out[b + 18] > hv[ho + 18] { out[b + 18] = hv[ho + 18] }
+    if out[b + 19] > hv[ho + 19] { out[b + 19] = hv[ho + 19] }
+  }
+}
+
+test "raw_inst_out: unrolled mask dispatch is bit-exact across all mask groups, kinds, and cuts" {
+  let masks : Array[Int] = [0, 0x3FFFF, 0x15555, 0x2AAAA]
+  for bit in 0..<18 {
+    masks.push(1 << bit)
+    masks.push(0x3FFFF ^ (1 << bit))
+  }
+  let groups : Array[Int] = [0xF, 0xF0, 0x100, 0x1E00, 0x3C000]
+  for g in 0..<32 {
+    let mut gm = 0
+    for b in 0..<5 {
+      if (g & (1 << b)) != 0 { gm = gm | groups[b] }
+    }
+    masks.push(gm)
+  }
+  let mut seed = 1234567
+  for _ in 0..<256 {
+    seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF
+    masks.push(seed & 0x3FFFF)
+  }
+  let raw = FixedArray::make(inst_size, 0.0f)
+  for s in 0..<inst_size {
+    raw[s] = (s.to_double() * 0.375 - 11.125).to_float()
+  }
+  raw[16] = -10.5f
+  raw[17] = -4.25f
+  raw[18] = 180.75f
+  raw[19] = 240.125f
+  let hv = FixedArray::make(inst_size, 0.0f)
+  hv[0] = 3.125f
+  hv[1] = -7.625f
+  hv[16] = 0.0f
+  hv[17] = 2.5f
+  hv[18] = 175.0f
+  hv[19] = 220.0f
+  let got = FixedArray::make(inst_size, 0.0f)
+  let exp = FixedArray::make(inst_size, 0.0f)
+  let mv = FixedArray::make(1, 0)
+  for kind in [0.0f, 1.0f, 17.0f] {
+    raw[5] = kind
+    for cut in [false, true] {
+      for m in masks {
+        mv[0] = m
+        raw_inst_out(got, 0, raw, Some(mv), 0, hv, 0, cut)
+        ref_raw_inst_out(exp, 0, raw, Some(mv), 0, hv, 0, cut)
+        for s in 0..<inst_size {
+          debug_assert(got[s].reinterpret_as_int() == exp[s].reinterpret_as_int(), "kind=\{kind} cut=\{cut} m=\{m} slot=\{s}")
+        }
+      }
+    }
+  }
+  // Signed-zero (+0.0f / -0.0f) and NaN bit-pattern parity across all mask groups, kinds, and cuts.
+  let pos0 = 0.0f
+  let neg0 = -0.0f
+  let nan = pos0 / pos0
+  debug_assert(neg0.reinterpret_as_int() != pos0.reinterpret_as_int(), "negative zero bit pattern preserved")
+  debug_assert(nan != nan, "NaN sentinel preserved")
+  let edge_masks : Array[Int] = [0, 0xF, 0xF0, 0x100, 0x1E00, 0x3C000, 0x15555, 0x2AAAA, 0x3FFFF]
+  let edge_d : Array[(Float, Float)] = [
+    (pos0, pos0),
+    (neg0, neg0),
+    (neg0, pos0),
+    (pos0, neg0),
+    (nan, neg0),
+    (neg0, nan),
+    (3.125f, -7.625f),
+  ]
+  let edge_raw = FixedArray::make(inst_size, pos0)
+  let edge_hv = FixedArray::make(inst_size, pos0)
+  let init_vals : Array[Float] = [pos0, neg0, nan]
+  for init_v in init_vals {
+    for s in 0..<inst_size {
+      edge_raw[s] = init_v
+    }
+    edge_hv[16] = if init_v.reinterpret_as_int() == pos0.reinterpret_as_int() { neg0 } else { pos0 }
+    edge_hv[17] = init_v
+    edge_hv[18] = neg0
+    edge_hv[19] = nan
+    for dxy in edge_d {
+      edge_hv[0] = dxy.0
+      edge_hv[1] = dxy.1
+      for kind in [0.0f, 1.0f, 17.0f] {
+        edge_raw[5] = kind
+        for cut in [false, true] {
+          for m in edge_masks {
+            mv[0] = m
+            raw_inst_out(got, 0, edge_raw, Some(mv), 0, edge_hv, 0, cut)
+            ref_raw_inst_out(exp, 0, edge_raw, Some(mv), 0, edge_hv, 0, cut)
+            for s in 0..<inst_size {
+              let gi = got[s].reinterpret_as_int()
+              let ei = exp[s].reinterpret_as_int()
+              let both_nan = got[s] != got[s] && exp[s] != exp[s]
+              debug_assert(gi == ei && (both_nan || got[s] == exp[s]), "edge kind=\{kind} cut=\{cut} m=\{m} slot=\{s}")
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+test "span_pairs and own_ht: collisions, duplicate -1 sentinel, stamp wrap, need_run=false, and non-power-of-two scales" {
+  // 1. Direct open-addressed table collision + duplicate -1 + stamp wrap checks.
+  list_scratch.reset()
+  let (keys, vals, gen, stamp, mask) = own_ht_begin(4)
+  debug_assert(mask == 15, "minimum cap 16")
+  let k1 = 5
+  let k2 = 5 + 16
+  let k3 = 5 + 32
+  let s1 = own_ht_find(keys, gen, stamp, mask, k1)
+  gen[s1] = stamp; keys[s1] = k1; vals[s1] = 10
+  let s2 = own_ht_find(keys, gen, stamp, mask, k2)
+  debug_assert(s2 != s1, "colliding key probed to next slot")
+  gen[s2] = stamp; keys[s2] = k2; vals[s2] = 20
+  let s3 = own_ht_find(keys, gen, stamp, mask, k3)
+  debug_assert(s3 != s1 && s3 != s2, "second colliding key probed past both")
+  gen[s3] = stamp; keys[s3] = k3; vals[s3] = 30
+  let dup_s = own_ht_find(keys, gen, stamp, mask, k2)
+  debug_assert(dup_s == s2 && gen[dup_s] == stamp, "colliding key retrieved")
+  vals[dup_s] = -1
+  debug_assert(vals[own_ht_find(keys, gen, stamp, mask, k1)] == 10, "neighbor intact")
+  debug_assert(vals[own_ht_find(keys, gen, stamp, mask, k2)] == -1, "duplicate marked -1")
+  debug_assert(vals[own_ht_find(keys, gen, stamp, mask, k3)] == 30, "third neighbor intact")
+  // Stamp wrap at own_ht_stamp_max must clear stale gen=1 entries in both the hit slot and adjacent probe slot.
+  gen[s1] = 1; keys[s1] = k1; vals[s1] = 999
+  gen[s2] = 1; keys[s2] = k2; vals[s2] = 888
+  list_scratch.own_ht_stamp = own_ht_stamp_max
+  let (wk, wv, wg, ws, wm) = own_ht_begin(4)
+  debug_assert(ws == 1, "stamp wrapped to 1")
+  let ws1 = own_ht_find(wk, wg, ws, wm, k1)
+  let ws2 = own_ht_find(wk, wg, ws, wm, k2)
+  debug_assert(wg[s1] == 0 && wg[s2] == 0, "stale gen=1 entries cleared after wrap")
+  debug_assert(wg[ws1] != ws && wv[ws1] == 999, "old hit slot invisible after wrap")
+  debug_assert(wg[ws2] != ws, "old adjacent probe slot invisible after wrap")
+  // 2. Duplicate unique-unit keys get -1 and do not outvote the truly unique unit.
+  let dup_frame = fn(dup_dy : Double, uniq_dy : Double, second_dup : Bool) -> FixedArray[Float] {
+    let f = SpFrame::new()
+    let cut = (0.0, 0.0, sp_w, sp_h)
+    let _ = f.put(0, 0.0, 0.0, sp_w, sp_h, 0.95, cut)
+    let _ = f.put(0, 20.0, 100.0 + dup_dy, 40.0, 20.0, 0.2, cut)
+    if second_dup {
+      let _ = f.put(0, 120.0, 200.0 + dup_dy, 40.0, 20.0, 0.2, cut)
+    }
+    let _ = f.put(0, 20.0, 300.0 + uniq_dy, 60.0, 20.0, 0.7, cut)
+    f.done()
+  }
+  let a = dup_frame(0.0, 0.0, true)
+  let b = dup_frame(40.0, -16.0, false)
+  let d = Damage::new()
+  for scale in [2.625, 2.75, 3.25] {
+    let exact = (1.0 / scale).to_float().to_double() * scale == 1.0
+    list_scratch.reset()
+    let w_no_run = d.span_pairs(a, b, 1, a.length() / inst_size, b.length() / inst_size, scale, exact, true, need_run=false)
+    debug_assert(list_scratch.run_old.is_empty() && list_scratch.run_new.is_empty(), "need_run=false skips run build")
+    list_scratch.reset()
+    let w_run = d.span_pairs(a, b, 1, a.length() / inst_size, b.length() / inst_size, scale, exact, true, need_run=true)
+    debug_assert(w_no_run == w_run, "need_run=false matches need_run=true at \{scale}x")
+    debug_assert(w_no_run == Some((0, (-16.0 * scale).round().to_int())), "duplicate key -1 skipped at \{scale}x")
+    debug_assert(!list_scratch.run_old.is_empty(), "need_run=true builds run at \{scale}x")
+  }
+  // 3. Repeated-glyph 3-gram path matches between need_run=false and need_run=true at non-power-of-two scales.
+  for scale in [2.625, 2.75, 3.25] {
+    let exact = (1.0 / scale).to_float().to_double() * scale == 1.0
+    let ka = kg_frame(0.0)
+    let kb = kg_frame(-24.0)
+    list_scratch.reset()
+    let w_no_run = d.span_pairs(ka, kb, 1, ka.length() / inst_size, kb.length() / inst_size, scale, exact, true, need_run=false)
+    debug_assert(list_scratch.run_old.is_empty() && list_scratch.run_new.is_empty(), "kgram need_run=false skips run build")
+    list_scratch.reset()
+    let w_run = d.span_pairs(ka, kb, 1, ka.length() / inst_size, kb.length() / inst_size, scale, exact, true, need_run=true)
+    debug_assert(w_no_run == w_run && w_no_run == Some((0, (-24.0 * scale).round().to_int())), "kgram need_run parity at \{scale}x")
+  }
+  // 4. Duplicate 3-grams at conflicting offsets are dropped (-1), returning None.
+  let two_blocks = fn(off0 : Double, off1 : Double, both_same_off : Bool) -> FixedArray[Float] {
+    let f = SpFrame::new()
+    let cut = (0.0, 0.0, sp_w, sp_h)
+    let _ = f.put(0, 0.0, 0.0, sp_w, sp_h, 0.95, cut)
+    for bidx in 0..<2 {
+      let off = if bidx == 0 { off0 } else if both_same_off { off0 } else { off1 }
+      let base_y = 60.0 + bidx.to_double() * 200.0 + off
+      let _ = f.put(1, 20.0, base_y, 8.0, 10.0, 0.2, cut)
+      let _ = f.put(1, 32.0, base_y, 8.0, 10.0, 0.3, cut)
+      let _ = f.put(1, 44.0, base_y, 8.0, 10.0, 0.4, cut)
+    }
+    f.done()
+  }
+  let g0 = two_blocks(0.0, 0.0, true)
+  let g1 = two_blocks(24.0, -24.0, false)
+  list_scratch.reset()
+  debug_assert(d.span_pairs(g0, g1, 1, g0.length() / inst_size, g1.length() / inst_size, 2.75, false, true, need_run=false) is None, "duplicate 3-grams dropped")
+}
+
+test "leaf list: identical-position triple AAA shifts via list_own_pair dups while need_run=true returns None" {
+  let full = (0.0, 0.0, sp_w, sp_h)
+  let make_aaa = fn(y : Double) -> FixedArray[Float] {
+    let f = SpFrame::new()
+    for _ in 0..<3 {
+      let _ = f.put(0, 20.0, y, 40.0, 20.0, 0.2, full)
+    }
+    f.done()
+  }
+  let ga = make_aaa(100.0)
+  let gb = make_aaa(84.0)
+  let d = Damage::new()
+  list_scratch.reset()
+  debug_assert(d.span_pairs(ga, gb, 0, 3, 3, 1.0, true, true, need_run=true) is None, "need_run=true drops AAA via unique placed key")
+  list_scratch.reset()
+  debug_assert(d.span_pairs(ga, gb, 0, 3, 3, 1.0, true, true, need_run=false) == Some((0, -16)), "need_run=false returns (0, -16) for AAA")
+  let fa = ll_moved_frame(911, 3, 0.0, 0.0, full)
+  let fb = ll_moved_frame(912, 3, 0.0, 0.0, full)
+  let groups : Map[Int, FixedArray[Float]] = Map::new()
+  groups.set(911, ga)
+  groups.set(912, gb)
+  d.group_set(911, ga, 3, moves=FixedArray::make(3, 15), frozen=true)
+  d.group_set(912, gb, 3, moves=FixedArray::make(3, 15), frozen=true)
+  let _ = sp_next(d, fa, 1.0)
+  let parts = sp_next(d, fb, 1.0)
+  guard d.shift() is Some(sh) else { panic("AAA leaf list: no shift: \{d.whole_reason()}") }
+  debug_assert(sh.dx_px == 0 && sh.dy_px == -16, "AAA leaf list shift: got \{sh.dx_px},\{sh.dy_px}")
+  let differ = sp_kept_differs(fa, fb, parts, d.shift(), 1.0, groups)
+  debug_assert(differ == 0, "AAA leaf list: \{differ} pixels differ")
+  debug_assert(!sp_whole(parts), "AAA leaf list repaints partially")
+}

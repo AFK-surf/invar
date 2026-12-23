@@ -1332,27 +1332,34 @@ fn raw_inst_out(
     out[b + 39] += dy
   }
   if m != 0 {
-    for j in 0..<4 {
-      let by = if j % 2 == 0 { dx } else { dy }
-      if (m & (1 << j)) != 0 {
-        out[b + 16 + j] += by
-      }
-      if (m & (16 << j)) != 0 {
-        out[b + 40 + j] += by
-      }
-      if (m & (16384 << j)) != 0 {
-        out[b + 60 + j] += by
-      }
+    if (m & 15) != 0 {
+      if (m & 1) != 0 { out[b + 16] += dx }
+      if (m & 2) != 0 { out[b + 17] += dy }
+      if (m & 4) != 0 { out[b + 18] += dx }
+      if (m & 8) != 0 { out[b + 19] += dy }
+    }
+    if (m & 240) != 0 {
+      if (m & 16) != 0 { out[b + 40] += dx }
+      if (m & 32) != 0 { out[b + 41] += dy }
+      if (m & 64) != 0 { out[b + 42] += dx }
+      if (m & 128) != 0 { out[b + 43] += dy }
+    }
+    if (m & 0x3C000) != 0 {
+      if (m & 0x4000) != 0 { out[b + 60] += dx }
+      if (m & 0x8000) != 0 { out[b + 61] += dy }
+      if (m & 0x10000) != 0 { out[b + 62] += dx }
+      if (m & 0x20000) != 0 { out[b + 63] += dy }
     }
     if out[b + 5] != f17 {
       if (m & 256) != 0 {
         out[b + 33] += dx
         out[b + 34] += dy
       }
-      for j in 0..<4 {
-        if (m & (512 << j)) != 0 {
-          out[b + 52 + 2 * j] += if j < 2 { dy } else { dx }
-        }
+      if (m & 0x1E00) != 0 {
+        if (m & 512) != 0 { out[b + 52] += dy }
+        if (m & 1024) != 0 { out[b + 54] += dy }
+        if (m & 2048) != 0 { out[b + 56] += dx }
+        if (m & 4096) != 0 { out[b + 58] += dx }
       }
     }
   }
