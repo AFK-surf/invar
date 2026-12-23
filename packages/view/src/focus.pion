@@ -462,7 +462,8 @@ fn Tree::row_focus_holds(self : Tree, list : NodeId) -> Option[Int] {
 /// before it is drawn. `room`: down a column, how tall it is and how much of that what lies over its top and its foot
 /// covers, as it is now: what it keeps the focus in sight in as that changes (Tree::holds_now).
 pub fn View::shows(self : View, f : (Double, Double) -> Double, across? : Bool, room? : () -> (Double, Double, Double)) -> View {
-  self.shows_with_ring(fn(a, b, _, _) { f(a, b) }, across=across.unwrap_or(false), room?=room)
+  // Custom scrollers reserve their own ring space around the control bounds.
+  self.shows_with_ring(fn(a, b, before, after) { f(a + before, b - after) }, across=across.unwrap_or(false), room?=room)
 }
 
 ///|
