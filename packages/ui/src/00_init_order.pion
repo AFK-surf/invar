@@ -3654,6 +3654,8 @@ let over_scrim_clear : Double = 12.0
 
 let glyphs_held_sc : signals::Ref[Double] = signals::ref_new(0.0)
 
+let view_web_lines_seen : signals::Ref[Int] = signals::ref_new(-1)
+
 let island_building : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
 
 // invar-process-global: process-wide shared runtime state

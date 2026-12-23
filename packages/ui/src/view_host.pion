@@ -1871,9 +1871,28 @@ fn runs_have_break(runs : Array[text::Run]) -> Bool {
 /// pieces are made a paragraph, for the node (view_rich, read as it is laid out) and for what lays them out ahead of it
 /// (RichPrewarmSpec::of_words, read untracked).
 fn view_rich_in(runs : Array[text::Run], look : view::WordsLook, set : view::RunsLook, scale : Double, kept : Bool, tabular : Option[Bool], rtl : Bool, face : Int, shaped_in : Int) -> Rich {
+  let eff_face = if words_face_on(face) { face } else { 0 }
   // (in the face the nearest of what holds it says for words (View::words_face), each piece that says nothing of its
-  // face, nor is code or `mono`: those kept as they say)
+  // face, nor is code or `mono`: those kept as they say; when a non-code paragraph face is placed in Rich.faces, mark
+  // un-faced code/mono runs as face 0 so the paragraph face does not bleed onto them)
   let runs = words_face_runs(runs, face)
+  let runs = if eff_face != 0 && eff_face != hostapi::face_code {
+    let mut copied = false
+    let mut out = runs
+    for i in 0..<out.length() {
+      let r = out[i]
+      if r.face is Option::None && (r.code || r.mono) {
+        if !copied {
+          out = out.copy()
+          copied = true
+        }
+        out[i] = text::Run::{ ..r, face: Some(0) }
+      }
+    }
+    out
+  } else {
+    runs
+  }
   // (on one line where they do not wrap: what breaks them run on with a space across all of them at once, a break and
   // what blanks follow it perhaps in two of them, as Ctx::rich's; each as weighty and inked as it was; on their lines
   // as written where they keep their breaks, as Ctx::rich's `breaks`)
@@ -1909,7 +1928,7 @@ fn view_rich_in(runs : Array[text::Run], look : view::WordsLook, set : view::Run
     base: 0,
     select: false,
     max_lines: look.max_lines,
-    faces: if set.words { faces_style(true, 0) } else { view_words_style(tabular=tabular, look=look) },
+    faces: if set.words { faces_style(true, eff_face) } else { view_words_style(tabular=tabular, look=look, face=face) },
     shaped_in,
     cjk_override: set.cjk,
     code_cjk_override: set.code_cjk,
@@ -2117,7 +2136,11 @@ fn publish_frame_environment(c : Ctx, initial_tree : Option[view::Tree], w : Dou
     // (the tree's own: its rows' grid, its room; where either changes, set with the rest in one batch)
     need_tree = tree.rows_grid != c.rows_grid_of(scale) || tree.last_w != w || tree.last_h != h
   }
+  let web_changed = sync_web_lines_seen()
   if !(need_zoom || need_scale || need_ime || need_size || need_theme || need_corner || need_inset || need_tree) {
+    if web_changed {
+      view_words_rescaled()
+    }
     if initial_tree is Some(tree) {
       tree.set_rows_grid(c.rows_grid_of(scale))
       tree.room_of(w, h, now=view_logic_at.v)
@@ -2131,6 +2154,9 @@ fn publish_frame_environment(c : Ctx, initial_tree : Option[view::Tree], w : Dou
     }
     if need_scale {
       c.scale_sig.set(scale)
+    }
+    if web_changed || (need_scale && web_lines.v) {
+      view_words_rescaled()
     }
     if need_ime {
       ime_said.set(ime)
