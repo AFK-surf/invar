@@ -2863,11 +2863,9 @@ static void test_mac_low_power_effective_hz(MBView *v0) {
   NSInteger saved_am = v0.linkAppliedMaxHz;
   NSInteger saved_ar = v0.linkAppliedRawMaxHz;
   int saved_alp = v0.linkAppliedLowPower;
-  int saved_afx = v0.linkAppliedFixedRate;
   NSInteger saved_cached = v0.cachedScreenMaxHz;
   NSInteger saved_raw = v0.cachedRawScreenMaxHz;
   int saved_lp = v0.cachedLowPower;
-  int saved_fx = v0.cachedScreenFixedRate;
 
   MBFallbackDisplayLink *fb = [[MBFallbackDisplayLink alloc] initWithView:v0 target:probe selector:@selector(onTick:)];
   v0.link = fb;
@@ -2875,7 +2873,7 @@ static void test_mac_low_power_effective_hz(MBView *v0) {
   v0.cachedScreenMaxHz = 120;
   v0.linkAppliedPacedHz = 0.0;
   v0.linkAppliedMaxHz = 120;
-  fb.preferredFrameRateRange = CAFrameRateRangeMake(60.0f, 120.0f, 120.0f);
+  fb.preferredFrameRateRange = CAFrameRateRangeMake(102.0f, 120.0f, 120.0f);
 
   NSScreen *scr = v0.window.screen ?: NSScreen.mainScreen;
   NSInteger rawHz = scr ? scr.maximumFramesPerSecond : 0;
@@ -2886,8 +2884,7 @@ static void test_mac_low_power_effective_hz(MBView *v0) {
   NSInteger expLow = mb_apple_effective_max_hz(rawHz, 1);
   CHECK(v0.cachedScreenMaxHz == expLow);
   CHECK(v0.linkAppliedMaxHz == expLow);
-  CAFrameRateRange expRangeLow =
-      mb_mac_desired_frame_rate_range(0.0, rawHz, 1, mac_screen_is_fixed_refresh(scr));
+  CAFrameRateRange expRangeLow = mb_mac_desired_frame_rate_range(0.0, rawHz, 1);
   CHECK(fb.preferredFrameRateRange.minimum == expRangeLow.minimum &&
         fb.preferredFrameRateRange.maximum == expRangeLow.maximum &&
         fb.preferredFrameRateRange.preferred == expRangeLow.preferred);
@@ -2911,11 +2908,9 @@ static void test_mac_low_power_effective_hz(MBView *v0) {
   v0.linkAppliedMaxHz = saved_am;
   v0.linkAppliedRawMaxHz = saved_ar;
   v0.linkAppliedLowPower = saved_alp;
-  v0.linkAppliedFixedRate = saved_afx;
   v0.cachedScreenMaxHz = saved_cached;
   v0.cachedRawScreenMaxHz = saved_raw;
   v0.cachedLowPower = saved_lp;
-  v0.cachedScreenFixedRate = saved_fx;
 }
 
 static void test_mac_latency_type_and_looked_at(MBView *v0) {
@@ -3588,38 +3583,42 @@ static void non_mod_test_text_cb(int32_t wid, int32_t kind, moonbit_string_t s, 
 }
 
 static void test_promotion_frame_rate_range(MBView *v0) {
-  // 1. Pure range mapping: >60 Hz active requests (60, maxHz, maxHz) on VRR/unknown and (maxHz, maxHz, maxHz) on
-  //    fixed-refresh displays, and (30, 60, 60) in Low Power Mode for both; <=60 Hz keeps default either way; paced
-  //    keeps (p, p, p) either way.
-#define RANGE_IS(r, lo, hi, pref) ((r).minimum == (lo) && (r).maximum == (hi) && (r).preferred == (pref))
+  // 1. Pure range mapping: >60 Hz active always lifts minimum to 0.85 * top (floored at max(61, top - 1)) regardless
+  //    of fixed vs VRR refresh intervals; Low Power Mode keeps (30, 60, 60); <=60 Hz keeps default; paced keeps
+  //    (p, p, p).
+#define RANGE_IS(r, lo, hi, pref) \
+  (fabsf((r).minimum - (lo)) < 1e-4f && (r).maximum == (hi) && (r).preferred == (pref))
 #define RANGE_DEFAULT(r) \
-  RANGE_IS(r, CAFrameRateRangeDefault.minimum, CAFrameRateRangeDefault.maximum, CAFrameRateRangeDefault.preferred)
-  CHECK(RANGE_IS(mb_mac_desired_frame_rate_range(0.0, 120, 0, 0), 60.0f, 120.0f, 120.0f));
-  CHECK(RANGE_IS(mb_mac_desired_frame_rate_range(0.0, 144, 0, 0), 60.0f, 144.0f, 144.0f));
-  CHECK(RANGE_IS(mb_mac_desired_frame_rate_range(0.0, 180, 0, 0), 60.0f, 180.0f, 180.0f));
-  CHECK(RANGE_IS(mb_mac_desired_frame_rate_range(0.0, 120, 0, 1), 120.0f, 120.0f, 120.0f));
-  CHECK(RANGE_IS(mb_mac_desired_frame_rate_range(0.0, 144, 0, 1), 144.0f, 144.0f, 144.0f));
-  CHECK(RANGE_IS(mb_mac_desired_frame_rate_range(0.0, 180, 0, 1), 180.0f, 180.0f, 180.0f));
-  CHECK(RANGE_IS(mb_mac_desired_frame_rate_range(0.0, 120, 1, 0), 30.0f, 60.0f, 60.0f));
-  CHECK(RANGE_IS(mb_mac_desired_frame_rate_range(0.0, 144, 1, 0), 30.0f, 60.0f, 60.0f));
-  CHECK(RANGE_IS(mb_mac_desired_frame_rate_range(0.0, 180, 1, 0), 30.0f, 60.0f, 60.0f));
-  CHECK(RANGE_IS(mb_mac_desired_frame_rate_range(0.0, 120, 1, 1), 30.0f, 60.0f, 60.0f));
-  CHECK(RANGE_IS(mb_mac_desired_frame_rate_range(0.0, 144, 1, 1), 30.0f, 60.0f, 60.0f));
-  CHECK(RANGE_IS(mb_mac_desired_frame_rate_range(0.0, 180, 1, 1), 30.0f, 60.0f, 60.0f));
-  CHECK(RANGE_DEFAULT(mb_mac_desired_frame_rate_range(0.0, 60, 0, 0)));
-  CHECK(RANGE_DEFAULT(mb_mac_desired_frame_rate_range(0.0, 60, 0, 1)));
-  CHECK(RANGE_DEFAULT(mb_mac_desired_frame_rate_range(0.0, 60, 1, 0)));
-  CHECK(RANGE_DEFAULT(mb_mac_desired_frame_rate_range(0.0, 60, 1, 1)));
-  CHECK(RANGE_DEFAULT(mb_mac_desired_frame_rate_range(0.0, 0, 0, 0)));
-  CHECK(RANGE_DEFAULT(mb_mac_desired_frame_rate_range(0.0, 0, 0, 1)));
-  CHECK(RANGE_DEFAULT(mb_mac_desired_frame_rate_range(0.0, 0, 1, 0)));
-  CHECK(RANGE_DEFAULT(mb_mac_desired_frame_rate_range(0.0, 0, 1, 1)));
-  CHECK(RANGE_IS(mb_mac_desired_frame_rate_range(30.0, 120, 0, 0), 30.0f, 30.0f, 30.0f));
-  CHECK(RANGE_IS(mb_mac_desired_frame_rate_range(30.0, 120, 0, 1), 30.0f, 30.0f, 30.0f));
-  CHECK(RANGE_IS(mb_mac_desired_frame_rate_range(30.0, 120, 1, 0), 30.0f, 30.0f, 30.0f));
-  CHECK(RANGE_IS(mb_mac_desired_frame_rate_range(30.0, 120, 1, 1), 30.0f, 30.0f, 30.0f));
-  CHECK(RANGE_IS(mb_mac_desired_frame_rate_range(10.0, 120, 0, 0), 10.0f, 10.0f, 10.0f));
-  CHECK(RANGE_IS(mb_mac_desired_frame_rate_range(10.0, 120, 0, 1), 10.0f, 10.0f, 10.0f));
+  ((r).minimum == CAFrameRateRangeDefault.minimum && (r).maximum == CAFrameRateRangeDefault.maximum && \
+   (r).preferred == CAFrameRateRangeDefault.preferred)
+#define CHECK_ACTIVE_HIGH_HZ(hz, exp_lo)                                                                    \
+  do {                                                                                                      \
+    CAFrameRateRange _r = mb_mac_desired_frame_rate_range(0.0, (hz), 0);                                    \
+    float _top = (float)(hz);                                                                               \
+    CHECK(RANGE_IS(_r, (exp_lo), _top, _top));                                                              \
+    CHECK(_r.minimum > 60.0f && _r.minimum > _top / 2.0f && _r.minimum < _top * 0.99f);                    \
+  } while (0)
+  CHECK_ACTIVE_HIGH_HZ(65, 64.0f);
+  CHECK_ACTIVE_HIGH_HZ(75, 63.75f);
+  CHECK_ACTIVE_HIGH_HZ(120, 102.0f);
+  CHECK_ACTIVE_HIGH_HZ(144, 122.4f);
+  CHECK_ACTIVE_HIGH_HZ(180, 153.0f);
+  CHECK_ACTIVE_HIGH_HZ(240, 204.0f);
+  CHECK(RANGE_IS(mb_mac_desired_frame_rate_range(0.0, 65, 1), 30.0f, 60.0f, 60.0f));
+  CHECK(RANGE_IS(mb_mac_desired_frame_rate_range(0.0, 75, 1), 30.0f, 60.0f, 60.0f));
+  CHECK(RANGE_IS(mb_mac_desired_frame_rate_range(0.0, 120, 1), 30.0f, 60.0f, 60.0f));
+  CHECK(RANGE_IS(mb_mac_desired_frame_rate_range(0.0, 144, 1), 30.0f, 60.0f, 60.0f));
+  CHECK(RANGE_IS(mb_mac_desired_frame_rate_range(0.0, 180, 1), 30.0f, 60.0f, 60.0f));
+  CHECK(RANGE_IS(mb_mac_desired_frame_rate_range(0.0, 240, 1), 30.0f, 60.0f, 60.0f));
+  CHECK(RANGE_DEFAULT(mb_mac_desired_frame_rate_range(0.0, 60, 0)));
+  CHECK(RANGE_DEFAULT(mb_mac_desired_frame_rate_range(0.0, 60, 1)));
+  CHECK(RANGE_DEFAULT(mb_mac_desired_frame_rate_range(0.0, 0, 0)));
+  CHECK(RANGE_DEFAULT(mb_mac_desired_frame_rate_range(0.0, 0, 1)));
+  CHECK(RANGE_IS(mb_mac_desired_frame_rate_range(30.0, 120, 0), 30.0f, 30.0f, 30.0f));
+  CHECK(RANGE_IS(mb_mac_desired_frame_rate_range(30.0, 120, 1), 30.0f, 30.0f, 30.0f));
+  CHECK(RANGE_IS(mb_mac_desired_frame_rate_range(30.0, 180, 0), 30.0f, 30.0f, 30.0f));
+  CHECK(RANGE_IS(mb_mac_desired_frame_rate_range(10.0, 120, 0), 10.0f, 10.0f, 10.0f));
+  CHECK(RANGE_IS(mb_mac_desired_frame_rate_range(10.0, 180, 1), 10.0f, 10.0f, 10.0f));
 
   // 2. Per-view apply_link_rate updates EVERY window's link when its pacedHz changes (regression for old global link_hz
   //    that updated only the first view to tick and left secondary views stuck on the previous range).
@@ -3630,11 +3629,9 @@ static void test_promotion_frame_rate_range(MBView *v0) {
   NSInteger saved_am = v0.linkAppliedMaxHz;
   NSInteger saved_ar = v0.linkAppliedRawMaxHz;
   int saved_alp = v0.linkAppliedLowPower;
-  int saved_afx = v0.linkAppliedFixedRate;
   NSInteger saved_cm = v0.cachedScreenMaxHz;
   NSInteger saved_cr = v0.cachedRawScreenMaxHz;
   int saved_clp = v0.cachedLowPower;
-  int saved_cfx = v0.cachedScreenFixedRate;
   MBView *v1 = [[MBView alloc] initWithFrame:NSMakeRect(0, 0, 100, 100)];
   id<MBDisplayLink> link0 = [[MBFallbackDisplayLink alloc] initWithView:v0 target:probe selector:@selector(onTick:)];
   id<MBDisplayLink> link1 = [[MBFallbackDisplayLink alloc] initWithView:v1 target:probe selector:@selector(onTick:)];
@@ -3644,12 +3641,10 @@ static void test_promotion_frame_rate_range(MBView *v0) {
   v0.linkAppliedMaxHz = -1;
   v0.linkAppliedRawMaxHz = -1;
   v0.linkAppliedLowPower = -1;
-  v0.linkAppliedFixedRate = -1;
   v1.linkAppliedPacedHz = -1.0;
   v1.linkAppliedMaxHz = -1;
   v1.linkAppliedRawMaxHz = -1;
   v1.linkAppliedLowPower = -1;
-  v1.linkAppliedFixedRate = -1;
   v0.pacedHz = v1.pacedHz = 24.0;
   apply_link_rate(v0);
   apply_link_rate(v1);
@@ -3660,10 +3655,10 @@ static void test_promotion_frame_rate_range(MBView *v0) {
   apply_link_rate(v1);
   NSScreen *s0 = v0.window.screen ?: NSScreen.mainScreen;
   NSScreen *s1 = v1.window.screen ?: NSScreen.mainScreen;
-  CAFrameRateRange exp0 = mb_mac_desired_frame_rate_range(0.0, s0 ? s0.maximumFramesPerSecond : 0,
-                                                          MB_MAC_LOW_POWER_MODE(), mac_screen_is_fixed_refresh(s0));
-  CAFrameRateRange exp1 = mb_mac_desired_frame_rate_range(0.0, s1 ? s1.maximumFramesPerSecond : 0,
-                                                          MB_MAC_LOW_POWER_MODE(), mac_screen_is_fixed_refresh(s1));
+  CAFrameRateRange exp0 =
+      mb_mac_desired_frame_rate_range(0.0, s0 ? s0.maximumFramesPerSecond : 0, MB_MAC_LOW_POWER_MODE());
+  CAFrameRateRange exp1 =
+      mb_mac_desired_frame_rate_range(0.0, s1 ? s1.maximumFramesPerSecond : 0, MB_MAC_LOW_POWER_MODE());
   CHECK(link0.preferredFrameRateRange.minimum == exp0.minimum &&
         link0.preferredFrameRateRange.maximum == exp0.maximum &&
         link0.preferredFrameRateRange.preferred == exp0.preferred);
@@ -3671,36 +3666,38 @@ static void test_promotion_frame_rate_range(MBView *v0) {
         link1.preferredFrameRateRange.maximum == exp1.maximum &&
         link1.preferredFrameRateRange.preferred == exp1.preferred);
 
-  // 2b. Same 120 Hz screen switching cachedScreenFixedRate 0 <-> 1 updates preferredFrameRateRange, and
-  //     invalidate_screen_max_hz_for_window clears cachedScreenFixedRate along with the other cached rate fields.
+  // 2b. Switching cached screen Hz across 120 / 180 / 60 / 144 updates preferredFrameRateRange, and
+  //     invalidate_screen_max_hz_for_window clears all three cached rate fields.
   v0.pacedHz = 0.0;
   v0.cachedScreenMaxHz = 120;
   v0.cachedRawScreenMaxHz = 120;
   v0.cachedLowPower = 0;
-  v0.cachedScreenFixedRate = 0;
   v0.linkAppliedPacedHz = -1.0;
   v0.linkAppliedMaxHz = -1;
   v0.linkAppliedRawMaxHz = -1;
   v0.linkAppliedLowPower = -1;
-  v0.linkAppliedFixedRate = -1;
   apply_link_rate(v0);
-  CHECK(RANGE_IS(link0.preferredFrameRateRange, 60.0f, 120.0f, 120.0f) && v0.linkAppliedFixedRate == 0);
-  v0.cachedScreenFixedRate = 1;
+  CHECK(RANGE_IS(link0.preferredFrameRateRange, 102.0f, 120.0f, 120.0f));
+  v0.cachedScreenMaxHz = 180;
+  v0.cachedRawScreenMaxHz = 180;
   apply_link_rate(v0);
-  CHECK(RANGE_IS(link0.preferredFrameRateRange, 120.0f, 120.0f, 120.0f) && v0.linkAppliedFixedRate == 1);
-  v0.cachedScreenFixedRate = 0;
+  CHECK(RANGE_IS(link0.preferredFrameRateRange, 153.0f, 180.0f, 180.0f));
+  v0.cachedScreenMaxHz = 60;
+  v0.cachedRawScreenMaxHz = 60;
   apply_link_rate(v0);
-  CHECK(RANGE_IS(link0.preferredFrameRateRange, 60.0f, 120.0f, 120.0f) && v0.linkAppliedFixedRate == 0);
+  CHECK(RANGE_DEFAULT(link0.preferredFrameRateRange));
+  v0.cachedScreenMaxHz = 144;
+  v0.cachedRawScreenMaxHz = 144;
+  apply_link_rate(v0);
+  CHECK(RANGE_IS(link0.preferredFrameRateRange, 122.4f, 144.0f, 144.0f));
   invalidate_screen_max_hz_for_window(v0.window);
-  CHECK(v0.cachedScreenMaxHz == -1 && v0.cachedRawScreenMaxHz == -1 && v0.cachedLowPower == -1 &&
-        v0.cachedScreenFixedRate == -1);
-  v0.cachedScreenMaxHz = 120;
-  v0.cachedRawScreenMaxHz = 120;
+  CHECK(v0.cachedScreenMaxHz == -1 && v0.cachedRawScreenMaxHz == -1 && v0.cachedLowPower == -1);
+  v0.cachedScreenMaxHz = 180;
+  v0.cachedRawScreenMaxHz = 180;
   v0.cachedLowPower = 0;
-  v0.cachedScreenFixedRate = 1;
   invalidate_screen_max_hz_for_window(nil);
-  CHECK(v0.cachedScreenMaxHz == -1 && v0.cachedRawScreenMaxHz == -1 && v0.cachedLowPower == -1 &&
-        v0.cachedScreenFixedRate == -1);
+  CHECK(v0.cachedScreenMaxHz == -1 && v0.cachedRawScreenMaxHz == -1 && v0.cachedLowPower == -1);
+#undef CHECK_ACTIVE_HIGH_HZ
 #undef RANGE_IS
 #undef RANGE_DEFAULT
 
@@ -3712,11 +3709,9 @@ static void test_promotion_frame_rate_range(MBView *v0) {
   v0.linkAppliedMaxHz = saved_am;
   v0.linkAppliedRawMaxHz = saved_ar;
   v0.linkAppliedLowPower = saved_alp;
-  v0.linkAppliedFixedRate = saved_afx;
   v0.cachedScreenMaxHz = saved_cm;
   v0.cachedRawScreenMaxHz = saved_cr;
   v0.cachedLowPower = saved_clp;
-  v0.cachedScreenFixedRate = saved_cfx;
 
   // 3. Real rebind_all_links() recreates the view's link, applies the current rate range immediately before
   //    adding to the run loop, and keeps idle views paused (0 FPS).
@@ -9952,7 +9947,6 @@ static MBView *pw_surface(int wid, MockStateWindow **w, MBWinSlot **s, MockQuiet
   v.cachedScreenMaxHz = 120;  // (a ProMotion screen: 20 Hz is every 6th of its frames)
   v.cachedRawScreenMaxHz = 120;
   v.cachedLowPower = 0;
-  v.cachedScreenFixedRate = 0;
   l.paused = YES;
   *ql = l;
   return v;
@@ -10741,7 +10735,7 @@ static void test_mac_closed_loop_present(MBView *v0, MBWinSlot *s0) {
     mv.linkAppliedMaxHz = -1;
     int rs0 = ql.rangeSets;
     [mv requestFrame];
-    CHECK(cl_range_is(ql, 60.0f, 120.0f, 120.0f) && ql.rangeSets == rs0 + 1);
+    CHECK(cl_range_is(ql, 102.0f, 120.0f, 120.0f) && ql.rangeSets == rs0 + 1);
     CHECK(mv.cachedScreenMaxHz == 120 && mv.cachedRawScreenMaxHz == 120 && mv.cachedLowPower == 0);
     CHECK(mv.linkAppliedMaxHz == 120 && mv.linkAppliedRawMaxHz == 120 && mv.linkAppliedLowPower == 0);
     CHECK(win_active == 16 && mb_host_display_hz() == 120.0);
@@ -10770,76 +10764,53 @@ static void test_mac_closed_loop_present(MBView *v0, MBWinSlot *s0) {
     mac_refresh_all_link_rates();
     CHECK(mv.cachedScreenMaxHz == 60 && mv.cachedRawScreenMaxHz == 120);
     CHECK(cl_range_is(ql, 30.0f, 60.0f, 60.0f));
-    // (out of Low Power Mode: (60, 120, 120) at once, the frames' rate 120)
+    // (out of Low Power Mode: (102, 120, 120) at once, the frames' rate 120)
     cl_power(0);
-    CHECK(cl_range_is(ql, 60.0f, 120.0f, 120.0f));
+    CHECK(cl_range_is(ql, 102.0f, 120.0f, 120.0f));
     CHECK(mv.cachedScreenMaxHz == 120 && mv.linkAppliedLowPower == 0 && mb_host_display_hz() == 120.0);
     // (and a 144 Hz screen in Low Power Mode: (30, 60, 60) too)
     scr.mockHz = 144;
     cl_power(1);
     CHECK(cl_range_is(ql, 30.0f, 60.0f, 60.0f) && mb_host_display_hz() == 60.0);
-    // (mac_screen_is_fixed_refresh boundaries and live VRR <-> fixed-120 Hz screen switch)
-    CHECK(mac_screen_is_fixed_refresh(nil) == 0);
-    MockHzScreen *fx = [MockHzScreen new];
-    fx.mockMinRefreshInterval = 0.0;
-    fx.mockMaxRefreshInterval = 0.0;
-    CHECK(mac_screen_is_fixed_refresh((NSScreen *)fx) == 0);
-    fx.mockMinRefreshInterval = 1.0 / 120.0;
-    fx.mockMaxRefreshInterval = 1.0 / 24.0;
-    CHECK(mac_screen_is_fixed_refresh((NSScreen *)fx) == 0);
-    fx.mockMinRefreshInterval = 1.0 / 120.0;
-    fx.mockMaxRefreshInterval = 1.0 / 120.0;
-    CHECK(mac_screen_is_fixed_refresh((NSScreen *)fx) == 1);
-    fx.mockMaxRefreshInterval = 1.0 / 120.0 + 5e-5;
-    CHECK(mac_screen_is_fixed_refresh((NSScreen *)fx) == 0);
-    fx.mockMaxRefreshInterval = 1.0 / 120.0 + 2e-4;
-    CHECK(mac_screen_is_fixed_refresh((NSScreen *)fx) == 0);
-    fx.mockMinRefreshInterval = 1.0 / 500.0;
-    fx.mockMaxRefreshInterval = 1.0 / 480.0;
-    CHECK(mac_screen_is_fixed_refresh((NSScreen *)fx) == 0);
-    fx.mockMinRefreshInterval = 1.0 / 60.0;
-    fx.mockMaxRefreshInterval = 1.0 / 120.0;
-    CHECK(mac_screen_is_fixed_refresh((NSScreen *)fx) == 0);
-    fx.mockMinRefreshInterval = -1.0;
-    fx.mockMaxRefreshInterval = -1.0;
-    CHECK(mac_screen_is_fixed_refresh((NSScreen *)fx) == 0);
-    fx.mockMinRefreshInterval = NAN;
-    fx.mockMaxRefreshInterval = NAN;
-    CHECK(mac_screen_is_fixed_refresh((NSScreen *)fx) == 0);
-    fx.mockMinRefreshInterval = INFINITY;
-    fx.mockMaxRefreshInterval = INFINITY;
-    CHECK(mac_screen_is_fixed_refresh((NSScreen *)fx) == 0);
-    fx.mockMinRefreshInterval = 0.0;
-    fx.mockMaxRefreshInterval = 1.0 / 120.0;
-    CHECK(mac_screen_is_fixed_refresh((NSScreen *)fx) == 0);
-    // (fixed 120 Hz screen in Low Power Mode stays (30, 60, 60); normal mode uses (120, 120, 120))
+    // (both fixed and VRR 120 / 180 Hz screens lift minimum above 60 Hz without querying refresh intervals, and
+    // cross-screen invalidation recomputes the range cleanly)
+    int ri0 = scr.refreshIntervalCalls;
     scr.mockHz = 120;
     scr.mockMinRefreshInterval = 1.0 / 120.0;
     scr.mockMaxRefreshInterval = 1.0 / 120.0;
     invalidate_screen_max_hz_for_window(mw);
-    CHECK(mv.cachedScreenFixedRate == -1);
+    CHECK(mv.cachedScreenMaxHz == -1 && mv.cachedRawScreenMaxHz == -1 && mv.cachedLowPower == -1);
     apply_link_rate(mv);
-    CHECK(mv.cachedScreenFixedRate == 1 && mv.linkAppliedFixedRate == 1);
     CHECK(cl_range_is(ql, 30.0f, 60.0f, 60.0f) && mb_host_display_hz() == 60.0);
     int rsFx = ql.rangeSets;
     cl_power(0);
-    CHECK(ql.rangeSets == rsFx + 1 && cl_range_is(ql, 120.0f, 120.0f, 120.0f));
-    CHECK(mv.cachedScreenFixedRate == 1 && mv.linkAppliedFixedRate == 1 && mb_host_display_hz() == 120.0);
-    // (fast path skips refreshInterval queries when matched, and catches linkAppliedFixedRate mismatch)
-    int ri0 = scr.refreshIntervalCalls;
+    CHECK(ql.rangeSets == rsFx + 1 && cl_range_is(ql, 102.0f, 120.0f, 120.0f));
+    CHECK(mb_host_display_hz() == 120.0 && scr.refreshIntervalCalls == ri0);
+    // (fast path skips both Hz and refresh-interval queries when matched)
+    int hzFx = scr.hzCalls;
     for (int i = 0; i < 20; i++) [mv requestFrame];
-    CHECK(ql.rangeSets == rsFx + 1 && scr.refreshIntervalCalls == ri0);
-    mv.linkAppliedFixedRate = 0;
-    [mv requestFrame];
-    CHECK(ql.rangeSets == rsFx + 2 && cl_range_is(ql, 120.0f, 120.0f, 120.0f) && mv.linkAppliedFixedRate == 1);
-    // (switching back to VRR 120 Hz at the same Hz refreshes to (60, 120, 120))
+    CHECK(ql.rangeSets == rsFx + 1 && scr.hzCalls == hzFx && scr.refreshIntervalCalls == ri0);
+    // (switching to VRR 120 Hz at the same Hz keeps (102, 120, 120) without a redundant range update)
     scr.mockMinRefreshInterval = 1.0 / 120.0;
     scr.mockMaxRefreshInterval = 1.0 / 24.0;
     invalidate_screen_max_hz_for_window(mw);
-    CHECK(mv.cachedScreenFixedRate == -1);
+    CHECK(mv.cachedScreenMaxHz == -1 && mv.cachedRawScreenMaxHz == -1 && mv.cachedLowPower == -1);
     apply_link_rate(mv);
-    CHECK(ql.rangeSets == rsFx + 3 && cl_range_is(ql, 60.0f, 120.0f, 120.0f));
-    CHECK(mv.cachedScreenFixedRate == 0 && mv.linkAppliedFixedRate == 0);
+    CHECK(ql.rangeSets == rsFx + 1 && cl_range_is(ql, 102.0f, 120.0f, 120.0f) && scr.refreshIntervalCalls == ri0);
+    // (switching to VRR 180 Hz updates to (153, 180, 180), and fixed 180 Hz matches identically)
+    scr.mockHz = 180;
+    scr.mockMinRefreshInterval = 1.0 / 180.0;
+    scr.mockMaxRefreshInterval = 1.0 / 48.0;
+    invalidate_screen_max_hz_for_window(mw);
+    apply_link_rate(mv);
+    CHECK(ql.rangeSets == rsFx + 2 && cl_range_is(ql, 153.0f, 180.0f, 180.0f));
+    CHECK(ql.preferredFrameRateRange.minimum > 60.0f && mb_host_display_hz() == 180.0);
+    scr.mockMinRefreshInterval = 1.0 / 180.0;
+    scr.mockMaxRefreshInterval = 1.0 / 180.0;
+    invalidate_screen_max_hz_for_window(mw);
+    apply_link_rate(mv);
+    CHECK(ql.rangeSets == rsFx + 2 && cl_range_is(ql, 153.0f, 180.0f, 180.0f) && scr.refreshIntervalCalls == ri0);
+    scr.mockHz = 120;
     scr.mockMinRefreshInterval = 0.0;
     scr.mockMaxRefreshInterval = 0.0;
     test_low_power_mode = -1;
