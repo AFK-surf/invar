@@ -7625,9 +7625,8 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
   // (a still look drawn inside what a column scrolls by its offset alone: baked into its instances, the list kept one
   // group scrolled by its header (Ctx::node_look_fold); else applied each frame of the looks, the row and list spoiled.
   // Never the look of the node so scrolled itself (a scroll bar's thumb, whose fade every scroll wakes))
-  let folded = self.ninst > i0 &&
-  tree.node_looks_n > 0 &&
-  tree.has_node_look(cat) &&
+  let has_node_look = self.ninst > i0 && tree.node_looks_n > 0 && tree.has_node_look(cat)
+  let folded = has_node_look &&
   !shooting.v &&
   !dry_run_glyphs.v &&
   groups_on() &&
@@ -7636,7 +7635,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
     Some(l) => l.id != cid && self.node_look_fold(tree, l, cid, i0, s, tree.node_look_alpha_only(cat))
     None => false
   })
-  if !folded && self.ninst > i0 && tree.node_looks_n > 0 && tree.has_node_look(cat) {
+  if !folded && has_node_look && tree.has_node_look(cat) {
     // (only a paint of the window's own: an offscreen shot's or snapshot's tree, a reference or hit paint leave what the
     // window's lists folded as it is)
     if !shooting.v && !dry_run_glyphs.v && dr.mode == 0 {

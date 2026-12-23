@@ -47,8 +47,7 @@ test "retained walk reads committed geometry and the current press state" {
     })
     if hits.v != 1 { panic("leaf missing") }
   }
-  t.node_looks.set(id.at, (id.gen, NodeLook::{ at: fn(_) { (0.5, 7.0, 2.0, 1.0) }, alpha_only: false, pace_hz: 0.0 }))
-  t.node_looks_n = t.node_looks.length()
+  t.set_node_look_entry(id.at, id.gen, NodeLook::{ at: fn(_) { (0.5, 7.0, 2.0, 1.0) }, alpha_only: false, pace_hz: 0.0 })
   let hits = signals::ref_new(0)
   for d in t.drawn() {
     if d.id == id {
@@ -241,8 +240,7 @@ test "retained walk delivers the same snapshot to geometry and text visitors" {
   n.cache_content(t, id.at, saved)
   n.words = "live"
   n.lw = saved.w + 5.0
-  t.node_looks.set(id.at, (id.gen, NodeLook::{ at: fn(_) { (0.25, 100.0, 10.0, 1.0) }, alpha_only: true, pace_hz: 0.0 }))
-  t.node_looks_n = 1
+  t.set_node_look_entry(id.at, id.gen, NodeLook::{ at: fn(_) { (0.25, 100.0, 10.0, 1.0) }, alpha_only: true, pace_hz: 0.0 })
   for pass in 0..<2 {
     if pass == 1 { n.draw_flags = n.draw_flags & content_cached.lnot() }
     let w = if pass == 0 { saved.w } else { n.lw }
@@ -276,4 +274,288 @@ test "retained walk delivers the same snapshot to geometry and text visitors" {
   }
   n.cache_content(t, id.at, saved)
   t.dispose()
+}
+
+test "side-array look and thumb indexes stay aligned across clear and slot reuse" {
+  let refs : Array[View] = []
+  let t = Tree::new(fn(root) {
+    root.box(fn(p) {
+      refs.push(p)
+      p.box(fn(v) { refs.push(v) })
+    })
+  })
+  let parent = refs[0]
+  let v = refs[1]
+  let id = v.id()
+  debug_assert(!t.has_node_look(id.at), "unset node look")
+  v.visual_look(alpha_only=true, pace_hz=30.0, fn(_) { (0.5, 1.0, 2.0, 1.0) }) |> ignore
+  debug_assert(t.has_node_look(id.at) && t.node_look_alpha_only(id.at) && t.node_look_pace(id) == 30.0, "set node look")
+  debug_assert(t.node_look_at(id, 0.0) is Some(_), "node_look_at hit")
+  v.visual_look_clear()
+  debug_assert(!t.has_node_look(id.at) && !t.node_look_alpha_only(id.at) && t.node_look_pace(id) == 0.0, "cleared node look")
+  v.visual_look(fn(_) { (0.25, 0.0, 0.0, 1.0) }) |> ignore
+  t.let_go_at(id.at, id.gen)
+  let recycled = t.made(parent.at)
+  debug_assert(recycled.at == id.at && recycled.gen != id.gen, "slot reused")
+  debug_assert(!t.has_node_look(recycled.at) && t.node_look_at(id, 0.0) is None, "recycled slot has no stale node look")
+  // Thumb gen tracking (including clamp timestamp and stale-gen clear guard)
+  let thumb_a = BarThumb::{ id: recycled.id(), column: parent.id(), across: true, clear: signals::ref_new((0.0, 0.0)), apply: fn() { }, clamp_entered_at: 12.5 }
+  t.set_thumb_entry(recycled.at, thumb_a)
+  debug_assert(t.thumb_corner_clamp(recycled.id()) == (12.5, true), "thumb clamp hit")
+  debug_assert(t.thumb_corner_clamp(id) == (-1.0, false), "stale thumb gen rejected")
+  t.clear_thumb_gen(recycled.at, id.gen)
+  debug_assert(t.thumb_corner_clamp(recycled.id()) == (12.5, true), "wrong-gen clear ignored")
+  let thumb_len = t.thumb_gens.length()
+  t.thumbs.remove(recycled.at)
+  t.clear_thumb_gen(recycled.at, recycled.gen)
+  debug_assert(
+    t.thumb_corner_clamp(recycled.id()) == (-1.0, false) &&
+    t.thumbs.is_empty() &&
+    t.thumb_gens.length() == thumb_len &&
+    t.thumb_gens[recycled.at] == -1,
+    "thumb gen cleared in place without shrinking side array",
+  )
+  // drawn_clear_of checks exact (at, gen) without boxing Option[NodeId]
+  t.drawn_clear_set(t.nodes[recycled.at], Some(parent.id()))
+  debug_assert(t.drawn_clear_of(recycled.id(), parent.id()), "drawn_clear_of hit")
+  debug_assert(!t.drawn_clear_of(recycled.id(), NodeId::{ at: parent.at, gen: parent.gen + 1 }), "drawn_clear_of rejects stale gen")
+  t.dispose()
+  debug_assert(t.node_look_gens.is_empty() && t.thumb_gens.is_empty(), "dispose clears side arrays")
+}
+
+test "sole node_look and thumb detach retains side-array length for O(1) reattach" {
+  let high : Array[View] = []
+  let t = Tree::new(fn(root) {
+    for i in 0..<600 {
+      root.box(fn(v) {
+        if i == 599 { high.push(v) }
+      })
+    }
+  })
+  let target = high[0]
+  let id = target.id()
+  debug_assert(id.at >= 599, "expected high slot")
+  target.visual_look(fn(_) { (0.5, 0.0, 0.0, 1.0) }) |> ignore
+  let look_len = t.node_look_gens.length()
+  debug_assert(look_len > id.at && t.node_looks_n == 1 && t.has_node_look(id.at), "initial look")
+  target.visual_look_clear()
+  debug_assert(
+    t.node_looks_n == 0 &&
+    !t.has_node_look(id.at) &&
+    t.node_look_gens.length() == look_len &&
+    t.node_look_gens[id.at] == -1,
+    "detach keeps node_look_gens backing storage",
+  )
+  // Re-attach at the same high slot must reuse the existing backing length.
+  target.visual_look(fn(_) { (0.8, 0.0, 0.0, 1.0) }) |> ignore
+  debug_assert(t.node_looks_n == 1 && t.has_node_look(id.at) && t.node_look_gens.length() == look_len, "reattach look")
+  // Same check for drop_slot_looks when clearing the sole node_look entry.
+  t.drop_slot_looks(id.at)
+  debug_assert(
+    t.node_looks_n == 0 &&
+    !t.has_node_look(id.at) &&
+    t.node_look_gens.length() == look_len &&
+    t.node_look_gens[id.at] == -1,
+    "drop_slot_looks keeps node_look_gens backing storage",
+  )
+  let thumb = BarThumb::{ id, column: t.root().id(), across: false, clear: signals::ref_new((0.0, 0.0)), apply: fn() { }, clamp_entered_at: 3.0 }
+  t.set_thumb_entry(id.at, thumb)
+  let thumb_len = t.thumb_gens.length()
+  debug_assert(thumb_len > id.at && t.thumb_corner_clamp(id) == (3.0, false), "initial thumb")
+  t.thumbs.remove(id.at)
+  t.clear_thumb_gen(id.at, id.gen)
+  debug_assert(
+    t.thumbs.is_empty() &&
+    t.thumb_corner_clamp(id) == (-1.0, false) &&
+    t.thumb_gens.length() == thumb_len &&
+    t.thumb_gens[id.at] == -1,
+    "detach keeps thumb_gens backing storage",
+  )
+  t.set_thumb_entry(id.at, thumb)
+  debug_assert(t.thumb_corner_clamp(id) == (3.0, false) && t.thumb_gens.length() == thumb_len, "reattach thumb")
+  t.dispose()
+  debug_assert(t.node_look_gens.is_empty() && t.thumb_gens.is_empty(), "dispose clears side arrays")
+}
+
+fn hw_mount_foot(v : View, s : Scroll, feet : Array[View]) -> Unit {
+  v.width(300.0).height(200.0).scrolls_window(s, fn() { [1, 2, 3] },
+    fn(row : View, _ : Int) { row.height(50.0) |> ignore },
+    foot=fn(f : View) { feet.push(f); f.height(24.0) |> ignore }, at_once=true) |> ignore
+}
+
+test "same_scroll_foot_split survives cross-tree migration, plain scroll re-mount, and same-node replacement" {
+  // 1. Overlapping cross-tree migration with distinct foot slot indices -> disposing old tree keeps new foot intact
+  //    (list_window.pion compares bare foot_at index on teardown, so equal slot indices across two trees are a separate pre-existing issue)
+  let s1 = Scroll::list()
+  let feet1 : Array[View] = []
+  let hosts1 : Array[View] = []
+  let a1 = Tree::new(fn(root : View) { root.box(fn(v : View) { hosts1.push(v); hw_mount_foot(v, s1, feet1) }) |> ignore })
+  let b1 = Tree::new(fn(root : View) {
+    root.box(fn(_) { }) |> ignore
+    root.box(fn(v : View) { hosts1.push(v); hw_mount_foot(v, s1, feet1) }) |> ignore
+  })
+  let at1 = s1.foot_at
+  a1.dispose()
+  let h1 = b1.nodes[hosts1[1].at].scroll_held()
+  debug_assert(s1.foot_at == at1 && b1.same_scroll_foot_split(NodeId::{ at: h1, gen: b1.nodes[h1].gen() }, feet1[1].id()), "cross-tree migration kept active foot")
+  b1.dispose()
+  // 2. Old tree foot migrates to plain scroll -> disposing old tree leaves no foot split
+  let s2 = Scroll::list()
+  let a2 = Tree::new(fn(root : View) {
+    root.scrolls_window(s2, fn() { [1] }, fn(row : View, _ : Int) { row.height(42.0) |> ignore }, foot=fn(f : View) { f.height(24.0) |> ignore }) |> ignore
+  })
+  let b_spare : Array[View] = []
+  let b2 = Tree::new(fn(root : View) {
+    root.scrolls(s2, fn(h : View) { h.box(fn(c : View) { b_spare.push(c) }) }) |> ignore
+  })
+  a2.dispose()
+  let h2 = b2.nodes[0].scroll_held()
+  debug_assert(!b2.same_scroll_foot_split(NodeId::{ at: h2, gen: b2.nodes[h2].gen() }, b_spare[0].id()), "plain scroll host must not report foot split")
+  b2.dispose()
+  // 3. Same-node scroll replacement -> tearing down old scroll's foot keeps replacement scroll's foot mark
+  let s3 = Scroll::list()
+  let q3 = Scroll::list()
+  let feet3 : Array[View] = []
+  let t3 = Tree::new(fn(root : View) {
+    hw_mount_foot(root, s3, feet3)
+    hw_mount_foot(root, q3, feet3)
+  })
+  let h3 = t3.nodes[0].scroll_held()
+  let id3 = NodeId::{ at: h3, gen: t3.nodes[h3].gen() }
+  let f3 = feet3[1].id()
+  debug_assert(t3.same_scroll_foot_split(id3, f3), "replacement foot split active initially")
+  t3.let_go_at(s3.foot_at, t3.nodes[s3.foot_at].gen())
+  debug_assert(t3.same_scroll_foot_split(id3, f3), "old foot teardown kept replacement foot split")
+  t3.dispose()
+}
+
+test "exhausted slot retires permanently so stale gen-0 handle cannot clear new look" {
+  let t = Tree::new(fn(_ : View) { })
+  let old = t.root().box(fn(_) { })
+  let ix = old.at
+  t.let_go_at(ix, old.gen)
+  t.nodes[ix].set_gen(2147483647)
+  let v = t.root().box(fn(v : View) {
+    v.visual_look(alpha_only=true, fn(_) { (0.5, 0.0, 0.0, -1.0) }) |> ignore
+  })
+  let old_alive = old.alive()
+  old.visual_look_clear()
+  let live = v.alive()
+  let hit = t.node_look_at(v.id(), 0.0) is Some(_)
+  let has = t.has_node_look(v.at)
+  let alpha = t.node_look_alpha_only(v.at)
+  let vat = v.at
+  t.dispose()
+  debug_assert(vat != ix && !old_alive && live && hit && has && alpha, "vat=\{vat} ix=\{ix} old_alive=\{old_alive} live=\{live} hit=\{hit} has=\{has} alpha=\{alpha}")
+}
+
+test "retiring one generation-exhausted slot preserves alive" {
+  let t = Tree::new(fn(_ : View) { })
+  let old = t.root().box(fn(_) { })
+  t.let_go_at(old.at, old.gen)
+  t.nodes[old.at].set_gen(2147483647)
+  let before = t.alive()
+  let fresh = t.root().box(fn(_) { })
+  let during = t.alive()
+  t.let_go_at(fresh.at, fresh.gen)
+  let after = t.alive()
+  let nodes = t.nodes.length()
+  let free = t.free.length()
+  t.dispose()
+  if during != before + 1 || after != before {
+    panic("before=\{before} during=\{during} after=\{after} slots=\{nodes} free=\{free}")
+  }
+}
+
+test "same-host remount inside holds_top observer preserves foot split" {
+  let t = Tree::new(fn(_ : View) { })
+  let v = t.root().box(fn(_) { })
+  let s = Scroll::list()
+  let feet : Array[View] = []
+  let held : Array[View] = []
+  let seen = signals::ref_new(false)
+  s.holds_top(fn() { 20.0 })
+  let stop = signals::effect(fn() {
+    s.drawn(t) |> ignore
+    if !seen.v && s.is_mounted() {
+      seen.v = true
+      v.scrolls_window(s, fn() { [1] }, fn(row : View, _ : Int) { row.height(42.0) |> ignore },
+        foot=fn(f : View) { feet.push(f); f.height(24.0) |> ignore }, at_once=true) |> ignore
+    }
+  })
+  v.width(200.0).height(100.0).scrolls(s, fn(h : View) { held.push(h) }) |> ignore
+  stop()
+  t.frame(200.0, 100.0)
+  let f = s.foot_at
+  let h = t.nodes[v.at].scroll_held()
+  let split = t.same_scroll_foot_split(held[0].id(), feet[0].id())
+  let faults = t.scroll_faults().length()
+  t.dispose()
+  if f < 0 || !split { panic("foot=\{f} held=\{h} split=\{split} faults=\{faults}") }
+}
+
+test "same-host remount while final footer child is released leaves no stale foot split" {
+  let s = Scroll::list()
+  let show = signals::signal(true)
+  let owners : Array[View] = []
+  let hosts : Array[View] = []
+  let held : Array[View] = []
+  let feet : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.show(fn() { show.get() }, fn(v : View) { owners.push(v) }, at_once=true)
+    root.box(fn(v : View) {
+      hosts.push(v)
+      v.width(200.0).height(100.0).scrolls_window(s, fn() { [1] },
+        fn(row : View, _ : Int) { row.height(42.0) |> ignore },
+        foot=fn(f : View) {
+          guard f.parent() is Some(p) else { panic("missing parent") }
+          feet.push(p)
+          for child in v.kids() { child.lives_with(owners[0]) |> ignore }
+          f.height(24.0)
+          f.owns(fn() { v.scrolls(s, fn(h : View) { held.push(h) }) |> ignore }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  t.frame(200.0, 100.0)
+  show.set(false)
+  t.frame(200.0, 100.0)
+  debug_assert(!feet[0].alive(), "foot still alive")
+  let faults = t.scroll_faults().length()
+  debug_assert(held.length() == 1 && faults == 0, "held=\{held.length()} faults=\{faults}")
+  let spares : Array[View] = []
+  for _ in 0..<5 { spares.push(hosts[0].box(fn(_) { })) }
+  for view in spares {
+    debug_assert(
+      !t.same_scroll_foot_split(held[0].id(), view.id()),
+      "old=\{feet[0].id().at} new=\{view.id().at} split=true faults=\{faults}",
+    )
+  }
+  t.dispose()
+}
+
+test "same-host remount inside footer followed by dropping old footer leaves no stale foot split" {
+  let s = Scroll::list()
+  let old : Array[Int] = []
+  let hosts : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(v : View) {
+      hosts.push(v)
+      v.width(200.0).height(100.0).scrolls_window(s, fn() { [1] },
+        fn(row : View, _ : Int) { row.height(42.0) |> ignore },
+        foot=fn(f : View) {
+          old.push(s.foot_at)
+          f.height(24.0)
+          v.scrolls(s, fn(_ : View) { }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  let was = old[0]
+  t.let_go_at(was, t.nodes[was].gen())
+  let dead = !t.nodes[was].is_live()
+  let foot = s.foot_at
+  let spare = hosts[0].box(fn(_ : View) { })
+  let held = t.nodes[hosts[0].at].scroll_held()
+  let split = t.same_scroll_foot_split(t.handle(held).id(), spare.id())
+  t.dispose()
+  debug_assert(foot == -1 && !split, "old=\{was} dead=\{dead} foot=\{foot} recycled=\{spare.at} split=\{split}")
 }
