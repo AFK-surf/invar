@@ -959,6 +959,7 @@ pub struct Tree {
   priv mut frame_seq_num : Int
   priv mut frame_deadline_ms : Double
   priv mut frame_budget_on : Bool
+  priv mut in_frame : Bool
   priv mut frame_rows_mounted : Int
   priv mut frame_defer_hydration : Bool
   priv mut frame_hydration_owner : Int
@@ -1670,6 +1671,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     frame_seq_num: 0,
     frame_deadline_ms: -1.0,
     frame_budget_on: false,
+    in_frame: false,
     frame_rows_mounted: 0,
     frame_defer_hydration: false,
     frame_hydration_owner: -1,
@@ -19241,7 +19243,9 @@ fn Tree::frame_once(self : Tree, w : Double, h : Double, now? : Double) -> Bool 
     return false
   }
   // run frame inside with_tree_room and keep paired self.room signal updated
-  with_tree_room(self.room, fn() {
+  let was_in_frame = self.in_frame
+  self.in_frame = true
+  let drawn = with_tree_room(self.room, fn() {
     if self.rooming < 0 {
       self.flush_deferred_fills() |> ignore
     }
@@ -19254,6 +19258,8 @@ fn Tree::frame_once(self : Tree, w : Double, h : Double, now? : Double) -> Bool 
     }
     drawn
   })
+  self.in_frame = was_in_frame
+  drawn
 }
 
 ///|
@@ -19414,6 +19420,13 @@ pub fn Tree::frame_budget_configured(self : Tree) -> Bool {
 }
 
 ///|
+/// Whether new list row mounts should yield because a finite frame budget is configured on this
+/// tree and layout is running outside an active `Tree::frame_once` call (e.g. inter-frame `laid_now`).
+pub fn Tree::interframe_budget_yield(self : Tree) -> Bool {
+  !self.frame_budget_active() && self.frame_budget_configured() && !self.in_frame
+}
+
+///|
 /// Whether the active frame work deadline has been reached.
 pub fn Tree::frame_budget_exceeded(self : Tree) -> Bool {
   if self.frame_deadline_ms < 0.0 {
@@ -19434,7 +19447,8 @@ pub fn Tree::defer_fill_next_frame(self : Tree, id : NodeId) -> Unit {
       return
     }
   }
-  self.deferred_fills.push((id, self.frame_seq_num))
+  let seq = if self.frame_budget_active() { self.frame_seq_num } else { 0 }
+  self.deferred_fills.push((id, seq))
 }
 
 ///|
@@ -19460,7 +19474,7 @@ pub fn Tree::flush_deferred_fills(self : Tree) -> Bool {
   self.deferred_fills.clear()
   for entry in queued {
     let (id, seq) = entry
-    if self.frame_seq_num > 0 && seq == self.frame_seq_num {
+    if self.frame_budget_active() && self.frame_seq_num > 0 && seq == self.frame_seq_num {
       keep.push(entry)
     } else if id.at >= 0 && id.at < self.nodes.length() && self.nodes[id.at].is_live() && self.nodes[id.at].gen() == id.gen {
       self.layout_marked_at(id.at)
