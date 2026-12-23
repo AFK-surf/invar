@@ -99,6 +99,7 @@ OTHER_PLATFORM = (
     "scripts/ci-bootstrap-pion-linux.sh",
     "scripts/ci-install-linux-deps.sh",
     "scripts/ci-ccache-stats.sh",
+    "scripts/ci-win-*",
 )
 # The inputs of apple-native (scripts/check-ios-host.sh): ci.yml's macOS NATIVE_HASH (the native host cache key) plus
 # the film files the script compiles and reads outside it, the scripts that drive it and the CI that decides the skip.
@@ -350,6 +351,8 @@ SELF_TEST = {
     "scripts/ci-trim-cas.py": True,
     "scripts/ci-main-reuse.py": True,
     "scripts/ci-install-linux-deps.sh": False,
+    "scripts/ci-win-embed.cmd": False,
+    "scripts/ci-win-vcvars.py": False,
     ".github/workflows/ci.yml": True,
     ".github/workflows/win-shaders.yml": False,
     "MERGING.md": False,

@@ -42,6 +42,7 @@ jobs:
           sparse-checkout: |
             scripts/ci-win-relevant.py
             scripts/ci-main-reuse.py
+            scripts/ci-win-vcvars.py
             .github/workflows/win-shaders.yml
             examples/embed_host/guest/pion.toml
             examples/embed_host/remote_guest/pion.toml
@@ -66,6 +67,7 @@ jobs:
         run: |
           python3 scripts/ci-win-relevant.py --self-test
           python3 scripts/ci-main-reuse.py --self-test
+          python3 scripts/ci-win-vcvars.py --self-test
           run_all() {
             echo "Running all Windows jobs ($1)"
             printf 'shaders=true\nshaders-bake=true\nhost=true\nembed=true\n' >> "$GITHUB_OUTPUT"
@@ -240,6 +242,7 @@ jobs:
           !/packages/
           /scripts/ci-win-build.ps1
           /scripts/ci-win-run.ps1
+          /scripts/ci-win-vcvars.py
           /packages/host/tools/win_bake_pass1.cpp
           /packages/host/tools/bake_win_shaders.c
           /packages/host/native/win_d3d_core.h
@@ -271,9 +274,56 @@ jobs:
           restore-keys: |
             win-shaders-bake-bin-v1-${{ steps.win-env.outputs.env_fp }}-
 
-      - name: Setup MSVC Developer Environment
+      - name: Compute MSVC vcvars cache key
+        id: vcvars-key
         if: steps.bin-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        shell: cmd
+        run: python scripts\ci-win-vcvars.py key || exit /b 0
+
+      - name: Restore MSVC vcvars env cache
+        id: vcvars-cache
+        if: steps.bin-cache.outputs.cache-hit != 'true' && steps.vcvars-key.outcome == 'success' && steps.vcvars-key.outputs.vcvars_key != ''
+        continue-on-error: true
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/vcvars-env
+          key: ${{ steps.vcvars-key.outputs.vcvars_key }}
+
+      - name: Apply MSVC vcvars env cache
+        id: vcvars-apply
+        if: steps.bin-cache.outputs.cache-hit != 'true' && steps.vcvars-cache.outcome == 'success' && steps.vcvars-cache.outputs.cache-hit == 'true'
+        continue-on-error: true
+        shell: cmd
+        run: python scripts\ci-win-vcvars.py apply || exit /b 0
+
+      - name: Snapshot env before MSVC Developer Environment
+        if: github.ref == 'refs/heads/main' && steps.bin-cache.outputs.cache-hit != 'true' && steps.vcvars-key.outcome == 'success' && steps.vcvars-key.outputs.vcvars_key != '' && steps.vcvars-cache.outcome == 'success' && steps.vcvars-cache.outputs.cache-hit != 'true' && (steps.vcvars-apply.outcome != 'success' || steps.vcvars-apply.outputs.ok != 'true')
+        continue-on-error: true
+        shell: cmd
+        run: python scripts\ci-win-vcvars.py snapshot || exit /b 0
+
+      - name: Setup MSVC Developer Environment
+        if: steps.bin-cache.outputs.cache-hit != 'true' && (steps.vcvars-apply.outcome != 'success' || steps.vcvars-apply.outputs.ok != 'true')
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+
+      - name: Capture MSVC vcvars env cache
+        id: vcvars-capture
+        if: github.ref == 'refs/heads/main' && steps.bin-cache.outputs.cache-hit != 'true' && steps.vcvars-key.outcome == 'success' && steps.vcvars-key.outputs.vcvars_key != '' && steps.vcvars-cache.outcome == 'success' && steps.vcvars-cache.outputs.cache-hit != 'true' && (steps.vcvars-apply.outcome != 'success' || steps.vcvars-apply.outputs.ok != 'true')
+        continue-on-error: true
+        env:
+          VCVARS_VS_PATH: ${{ steps.vcvars-key.outputs.vs_path }}
+        shell: cmd
+        run: python scripts\ci-win-vcvars.py capture || exit /b 0
+
+      - name: Save MSVC vcvars env cache
+        if: success() && github.ref == 'refs/heads/main' && steps.bin-cache.outputs.cache-hit != 'true' && steps.vcvars-key.outcome == 'success' && steps.vcvars-key.outputs.vcvars_key != '' && steps.vcvars-cache.outcome == 'success' && steps.vcvars-cache.outputs.cache-hit != 'true' && steps.vcvars-capture.outcome == 'success' && steps.vcvars-capture.outputs.ok == 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/vcvars-env
+          key: ${{ steps.vcvars-key.outputs.vcvars_key }}
 
       - name: Build changed Windows shader-bake binaries (incremental, parallel)
         id: win-build
@@ -527,6 +577,7 @@ jobs:
           !/packages/
           /scripts/ci-win-build.ps1
           /scripts/ci-win-run.ps1
+          /scripts/ci-win-vcvars.py
           /packages/host/pion.toml
           /packages/host_gpu3d/pion.toml
           /packages/host/compat/**
@@ -622,9 +673,56 @@ jobs:
           restore-keys: |
             win-shaders-bin-v5-${{ steps.win-env.outputs.env_fp }}-
 
-      - name: Setup MSVC Developer Environment
+      - name: Compute MSVC vcvars cache key
+        id: vcvars-key
         if: steps.bin-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        shell: cmd
+        run: python scripts\ci-win-vcvars.py key || exit /b 0
+
+      - name: Restore MSVC vcvars env cache
+        id: vcvars-cache
+        if: steps.bin-cache.outputs.cache-hit != 'true' && steps.vcvars-key.outcome == 'success' && steps.vcvars-key.outputs.vcvars_key != ''
+        continue-on-error: true
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/vcvars-env
+          key: ${{ steps.vcvars-key.outputs.vcvars_key }}
+
+      - name: Apply MSVC vcvars env cache
+        id: vcvars-apply
+        if: steps.bin-cache.outputs.cache-hit != 'true' && steps.vcvars-cache.outcome == 'success' && steps.vcvars-cache.outputs.cache-hit == 'true'
+        continue-on-error: true
+        shell: cmd
+        run: python scripts\ci-win-vcvars.py apply || exit /b 0
+
+      - name: Snapshot env before MSVC Developer Environment
+        if: github.ref == 'refs/heads/main' && steps.bin-cache.outputs.cache-hit != 'true' && steps.vcvars-key.outcome == 'success' && steps.vcvars-key.outputs.vcvars_key != '' && steps.vcvars-cache.outcome == 'success' && steps.vcvars-cache.outputs.cache-hit != 'true' && (steps.vcvars-apply.outcome != 'success' || steps.vcvars-apply.outputs.ok != 'true')
+        continue-on-error: true
+        shell: cmd
+        run: python scripts\ci-win-vcvars.py snapshot || exit /b 0
+
+      - name: Setup MSVC Developer Environment
+        if: steps.bin-cache.outputs.cache-hit != 'true' && (steps.vcvars-apply.outcome != 'success' || steps.vcvars-apply.outputs.ok != 'true')
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+
+      - name: Capture MSVC vcvars env cache
+        id: vcvars-capture
+        if: github.ref == 'refs/heads/main' && steps.bin-cache.outputs.cache-hit != 'true' && steps.vcvars-key.outcome == 'success' && steps.vcvars-key.outputs.vcvars_key != '' && steps.vcvars-cache.outcome == 'success' && steps.vcvars-cache.outputs.cache-hit != 'true' && (steps.vcvars-apply.outcome != 'success' || steps.vcvars-apply.outputs.ok != 'true')
+        continue-on-error: true
+        env:
+          VCVARS_VS_PATH: ${{ steps.vcvars-key.outputs.vs_path }}
+        shell: cmd
+        run: python scripts\ci-win-vcvars.py capture || exit /b 0
+
+      - name: Save MSVC vcvars env cache
+        if: success() && github.ref == 'refs/heads/main' && steps.bin-cache.outputs.cache-hit != 'true' && steps.vcvars-key.outcome == 'success' && steps.vcvars-key.outputs.vcvars_key != '' && steps.vcvars-cache.outcome == 'success' && steps.vcvars-cache.outputs.cache-hit != 'true' && steps.vcvars-capture.outcome == 'success' && steps.vcvars-capture.outputs.ok == 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/vcvars-env
+          key: ${{ steps.vcvars-key.outputs.vcvars_key }}
 
       - name: Fetch pinned gpu native sources for win_gpu3d_test
         if: steps.bin-cache.outputs.cache-hit != 'true'
@@ -797,6 +895,7 @@ jobs:
           !/packages/
           /scripts/ci-win-build.ps1
           /scripts/ci-win-run.ps1
+          /scripts/ci-win-vcvars.py
           /scripts/ci-win-live-launch.cs
           /scripts/ci-win-pe-entry-check.ps1
           /examples/embed_host/host_win.c
@@ -878,9 +977,56 @@ jobs:
           restore-keys: |
             win-host-tests-bin-v1-${{ steps.win-env.outputs.env_fp }}-
 
-      - name: Setup MSVC Developer Environment
+      - name: Compute MSVC vcvars cache key
+        id: vcvars-key
         if: steps.bin-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        shell: cmd
+        run: python scripts\ci-win-vcvars.py key || exit /b 0
+
+      - name: Restore MSVC vcvars env cache
+        id: vcvars-cache
+        if: steps.bin-cache.outputs.cache-hit != 'true' && steps.vcvars-key.outcome == 'success' && steps.vcvars-key.outputs.vcvars_key != ''
+        continue-on-error: true
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/vcvars-env
+          key: ${{ steps.vcvars-key.outputs.vcvars_key }}
+
+      - name: Apply MSVC vcvars env cache
+        id: vcvars-apply
+        if: steps.bin-cache.outputs.cache-hit != 'true' && steps.vcvars-cache.outcome == 'success' && steps.vcvars-cache.outputs.cache-hit == 'true'
+        continue-on-error: true
+        shell: cmd
+        run: python scripts\ci-win-vcvars.py apply || exit /b 0
+
+      - name: Snapshot env before MSVC Developer Environment
+        if: github.ref == 'refs/heads/main' && steps.bin-cache.outputs.cache-hit != 'true' && steps.vcvars-key.outcome == 'success' && steps.vcvars-key.outputs.vcvars_key != '' && steps.vcvars-cache.outcome == 'success' && steps.vcvars-cache.outputs.cache-hit != 'true' && (steps.vcvars-apply.outcome != 'success' || steps.vcvars-apply.outputs.ok != 'true')
+        continue-on-error: true
+        shell: cmd
+        run: python scripts\ci-win-vcvars.py snapshot || exit /b 0
+
+      - name: Setup MSVC Developer Environment
+        if: steps.bin-cache.outputs.cache-hit != 'true' && (steps.vcvars-apply.outcome != 'success' || steps.vcvars-apply.outputs.ok != 'true')
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+
+      - name: Capture MSVC vcvars env cache
+        id: vcvars-capture
+        if: github.ref == 'refs/heads/main' && steps.bin-cache.outputs.cache-hit != 'true' && steps.vcvars-key.outcome == 'success' && steps.vcvars-key.outputs.vcvars_key != '' && steps.vcvars-cache.outcome == 'success' && steps.vcvars-cache.outputs.cache-hit != 'true' && (steps.vcvars-apply.outcome != 'success' || steps.vcvars-apply.outputs.ok != 'true')
+        continue-on-error: true
+        env:
+          VCVARS_VS_PATH: ${{ steps.vcvars-key.outputs.vs_path }}
+        shell: cmd
+        run: python scripts\ci-win-vcvars.py capture || exit /b 0
+
+      - name: Save MSVC vcvars env cache
+        if: success() && github.ref == 'refs/heads/main' && steps.bin-cache.outputs.cache-hit != 'true' && steps.vcvars-key.outcome == 'success' && steps.vcvars-key.outputs.vcvars_key != '' && steps.vcvars-cache.outcome == 'success' && steps.vcvars-cache.outputs.cache-hit != 'true' && steps.vcvars-capture.outcome == 'success' && steps.vcvars-capture.outputs.ok == 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/vcvars-env
+          key: ${{ steps.vcvars-key.outputs.vcvars_key }}
 
       - name: Restore WebView2 SDK cache
         # The SDK is pinned (V= in fetch-webview2.sh, hashed into the key): an immutable NuGet download, kept per pin.
@@ -1322,8 +1468,55 @@ jobs:
             .pion/std
           key: ${{ steps.pion-cache.outputs.cache-primary-key }}
 
+      - name: Compute MSVC vcvars cache key
+        id: vcvars-key
+        continue-on-error: true
+        shell: cmd
+        run: python scripts\ci-win-vcvars.py key || exit /b 0
+
+      - name: Restore MSVC vcvars env cache
+        id: vcvars-cache
+        if: steps.vcvars-key.outcome == 'success' && steps.vcvars-key.outputs.vcvars_key != ''
+        continue-on-error: true
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/vcvars-env
+          key: ${{ steps.vcvars-key.outputs.vcvars_key }}
+
+      - name: Apply MSVC vcvars env cache
+        id: vcvars-apply
+        if: steps.vcvars-cache.outcome == 'success' && steps.vcvars-cache.outputs.cache-hit == 'true'
+        continue-on-error: true
+        shell: cmd
+        run: python scripts\ci-win-vcvars.py apply || exit /b 0
+
+      - name: Snapshot env before MSVC Developer Environment
+        if: github.ref == 'refs/heads/main' && steps.vcvars-key.outcome == 'success' && steps.vcvars-key.outputs.vcvars_key != '' && steps.vcvars-cache.outcome == 'success' && steps.vcvars-cache.outputs.cache-hit != 'true' && (steps.vcvars-apply.outcome != 'success' || steps.vcvars-apply.outputs.ok != 'true')
+        continue-on-error: true
+        shell: cmd
+        run: python scripts\ci-win-vcvars.py snapshot || exit /b 0
+
       - name: Setup MSVC Developer Environment
+        if: (steps.vcvars-apply.outcome != 'success' || steps.vcvars-apply.outputs.ok != 'true')
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+
+      - name: Capture MSVC vcvars env cache
+        id: vcvars-capture
+        if: github.ref == 'refs/heads/main' && steps.vcvars-key.outcome == 'success' && steps.vcvars-key.outputs.vcvars_key != '' && steps.vcvars-cache.outcome == 'success' && steps.vcvars-cache.outputs.cache-hit != 'true' && (steps.vcvars-apply.outcome != 'success' || steps.vcvars-apply.outputs.ok != 'true')
+        continue-on-error: true
+        env:
+          VCVARS_VS_PATH: ${{ steps.vcvars-key.outputs.vs_path }}
+        shell: cmd
+        run: python scripts\ci-win-vcvars.py capture || exit /b 0
+
+      - name: Save MSVC vcvars env cache
+        if: success() && github.ref == 'refs/heads/main' && steps.vcvars-key.outcome == 'success' && steps.vcvars-key.outputs.vcvars_key != '' && steps.vcvars-cache.outcome == 'success' && steps.vcvars-cache.outputs.cache-hit != 'true' && steps.vcvars-capture.outcome == 'success' && steps.vcvars-capture.outputs.ok == 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/vcvars-env
+          key: ${{ steps.vcvars-key.outputs.vcvars_key }}
 
       - name: Restore Windows Pion CAS cache
         id: embed-cas
