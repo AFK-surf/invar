@@ -1,0 +1,374 @@
+// Regression tests for PAINT_ROOT_STACK closing open Riding and ListRiding scopes
+// before paint_walk_close_all shrinks clip_stack, plus Ctx::ride_end defense-in-depth.
+
+import "collections"
+import "signals"
+import "view"
+
+fn rrsc_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    halt::saying(msg, loc="ride_root_stack_clip_test.pion")
+  }
+}
+
+test "ride_root_stack: clipped root holder containing PAINT_ROOT_STACK closes cleanly" {
+  let tick = signals::signal(0)
+  let slot_ids : Array[view::NodeId] = []
+  let ov_ids : Array[view::NodeId] = []
+  let t = Tester::tree(
+    fn(root) {
+      root.as_col().width(400.0).height(300.0).clips(true).ground(0xFFFFFFFFL)
+      root.show(
+        fn() { true },
+        fn(slot : view::View) {
+          slot_ids.push(slot.id())
+          slot.box(fn(bg : view::View) {
+            bg.width(180.0).height(40.0).ground(0x224466FFL).words("base content", look=view::words_plain) |> ignore
+          })
+          slot.box(fn(ov : view::View) {
+            ov_ids.push(ov.id())
+            ov
+            .over_at((Some(20.0), Some(60.0), None, None))
+            .stacked(10)
+            .width(180.0)
+            .height(44.0)
+            .ground(0xCC3355FFL)
+            .words("overlay menu", look=view::words_plain)
+            |> ignore
+          })
+        },
+        contents=true,
+      )
+      root.box(fn(tail : view::View) {
+        tail.width(80.0).height(24.0).ground(fn() {
+          if tick.get() % 2 == 0 { 0x112233FFL } else { 0x445566FFL }
+        }).words("tail", look=view::words_plain)
+        |> ignore
+      })
+    },
+    w=400.0,
+    h=300.0,
+    scale=1.0,
+  )
+  rrsc_check(slot_ids.length() == 1 && ov_ids.length() == 1, "expected slot and overlay ids")
+  let tree = collections::opt_unwrap(view_tree())
+  rrsc_check(tree.root_holds(ov_ids[0]), "overlay inside root show slot must be root-held")
+  rrsc_check((tree.paint_flags_of(ov_ids[0]) & view::PAINT_ROOT_STACK) != 0, "overlay must carry PAINT_ROOT_STACK")
+  let clip_len0 = clip_stack.length()
+  let mut ms = 0.0
+  // Step enough frames for the slot holder to qualify and enter ride_begin_at with clips0=1, clip_at=28.
+  for _ in 0..<(ride_holder_after + 6) {
+    tick.set(tick.untracked() + 1)
+    ms = ms + 16.0
+    t.frame_at(ms)
+    rrsc_check(ridings.is_empty(), "ridings must be empty after frame")
+    rrsc_check(list_riding.v is Option::None, "list_riding must be empty after frame")
+    rrsc_check(clip_stack.length() == clip_len0, "clip_stack must stay balanced: got \{clip_stack.length()} want \{clip_len0}")
+  }
+  let words = t.drawn_of("overlay menu")
+  rrsc_check(words is Some(_), "overlay menu must be drawn")
+  rrsc_check(t.drawn_of("base content") is Some(_), "base content must be drawn")
+  rrsc_check(t.drawn_of("tail") is Some(_), "tail sibling must be drawn")
+  rrsc_check(!ride_kept.contains(slot_ids[0]), "spoiled root holder must not be cached")
+  t.dispose()
+}
+
+fn rrsc_near(a : Double, b : Double, msg : String) -> Unit {
+  if (a - b).abs() > 0.01 {
+    halt::saying("\{msg}: got \{a} want \{b}", loc="ride_root_stack_clip_test.pion")
+  }
+}
+
+fn rrsc_row_width(i : Int) -> Double {
+  120.0 + i.to_double() * 10.0
+}
+
+fn rrsc_find_rect_y(order : Array[(Int, Double, Double, Double, Double, Double)], w : Double, h : Double) -> Option[Double] {
+  for inst in order {
+    let (kind, _, y, iw, ih, _) = inst
+    if kind == 0 && (iw - w).abs() < 0.01 && (ih - h).abs() < 0.01 {
+      return Some(y)
+    }
+  }
+  Option::None
+}
+
+fn rrsc_row_positions(t : Tester, count : Int) -> Array[Option[Double]] {
+  let order = t.drawn_order()
+  let out : Array[Option[Double]] = []
+  for i in 0..<count {
+    out.push(rrsc_find_rect_y(order, rrsc_row_width(i), 40.0))
+  }
+  out
+}
+
+fn rrsc_check_positions_eq(
+  got : Array[Option[Double]],
+  want : Array[Option[Double]],
+  label : String,
+) -> Unit {
+  rrsc_check(got.length() == want.length(), "\{label}: row count mismatch")
+  for i in 0..<got.length() {
+    match (got[i], want[i]) {
+      (Some(gy), Some(wy)) => rrsc_near(gy, wy, "\{label}: row \{i} y mismatch")
+      (Option::None, Option::None) => ()
+      _ => {
+        let gs = match got[i] { Some(v) => "\{v}", Option::None => "none" }
+        let ws = match want[i] { Some(v) => "\{v}", Option::None => "none" }
+        halt::saying("\{label}: row \{i} visibility mismatch (got=\{gs} want=\{ws})", loc="ride_root_stack_clip_test.pion")
+      }
+    }
+  }
+}
+
+fn rrsc_run_root_stack_scroll(
+  groups_on : Bool,
+  attrib_on : Bool,
+) -> (Array[Option[Double]], Array[Option[Double]]) {
+  let scroll = view::Scroll::list()
+  let tick = signals::signal(0)
+  let held_ids : Array[view::NodeId] = []
+  let t = Tester::new(fn(_) { () }, platform=1, w=400.0, h=300.0, scale=1.0, time=0.0)
+  t.set_groups(groups_on)
+  set_scroll_fastpath_attrib(attrib_on)
+  set_view_app(fn(root : view::View) {
+    root.as_col().width(400.0).height(300.0).clips(true).ground(0xFFFFFFFFL)
+    root.scrolls(
+      scroll,
+      fn(held : view::View) {
+        held_ids.push(held.id())
+        held.as_col().stacked(5).pad(8.0).gap(6.0).ground(0xF0F0F4FFL)
+        for i in 0..<12 {
+          held.box(fn(row : view::View) {
+            row.width(rrsc_row_width(i)).height(40.0).shrink(0.0).ground(0xDDEEEEFFL).words("list item \{i}", look=view::words_plain) |> ignore
+          })
+        }
+      },
+      fades=false,
+      fill=false,
+    ).fill()
+    root.box(fn(tail : view::View) {
+      tail.height(20.0).ground(fn() {
+        if tick.get() % 2 == 0 { 0x222222FFL } else { 0x555555FFL }
+      })
+      |> ignore
+    })
+  })
+  let tag = "groups=\{groups_on} attrib=\{attrib_on}"
+  t.draw()
+  let clip_len0 = clip_stack.length()
+  scroll.put(64.0)
+  t.frame_at(16.0)
+  tick.set(1)
+  t.frame_at(32.0)
+  let tree = collections::opt_unwrap(view_tree())
+  rrsc_near(scroll.at(tree), 64.0, "\{tag}: scroll at 64")
+  rrsc_check(list_riding.v is Option::None, "\{tag}: list_riding must be closed after 64pt frame")
+  rrsc_check(ridings.is_empty(), "\{tag}: ridings must be empty after 64pt frame")
+  rrsc_check(clip_stack.length() == clip_len0, "\{tag}: clip_stack must stay balanced at 64pt")
+  rrsc_check(held_ids.length() == 1, "\{tag}: expected list held id")
+  let hid = held_ids[0]
+  rrsc_check(tree.root_holds(hid), "\{tag}: list held node must be root-held")
+  rrsc_check((tree.paint_flags_of(hid) & view::PAINT_ROOT_STACK) != 0, "\{tag}: list held node must carry PAINT_ROOT_STACK")
+  rrsc_check(!ride_kept.contains(hid), "\{tag}: root-held stacked list must not be cached")
+  let pos64 = rrsc_row_positions(t, 12)
+  // Scroll only (no sibling tick mutation) to verify offsets_flat triggers repaint and moves rows by -32pt.
+  scroll.put(96.0)
+  t.frame_at(48.0)
+  rrsc_near(scroll.at(tree), 96.0, "\{tag}: scroll at 96")
+  rrsc_check(list_riding.v is Option::None, "\{tag}: list_riding must be closed after 96pt frame")
+  rrsc_check(ridings.is_empty(), "\{tag}: ridings must be empty after 96pt frame")
+  rrsc_check(clip_stack.length() == clip_len0, "\{tag}: clip_stack must stay balanced at 96pt")
+  rrsc_check(!ride_kept.contains(hid), "\{tag}: root-held stacked list must not be cached after 96pt")
+  let pos96 = rrsc_row_positions(t, 12)
+  if attrib_on {
+    rrsc_check(scroll_attrib_active.is_empty(), "\{tag}: scroll_attrib_active must be empty after frame")
+    rrsc_check(scroll_attrib_flat_pending.is_empty(), "\{tag}: scroll_attrib_flat_pending must be empty after frame")
+    let recs = scroll_fastpath_records()
+    let mut matched = 0
+    for rec in recs {
+      if rec.list_id == hid {
+        matched += 1
+        rrsc_check(rec.mode != Ride && rec.mode != Shift, "\{tag}: PAINT_ROOT_STACK list must not ride or shift")
+        rrsc_check(rec.reason.contains("root layer stack"), "\{tag}: expected root layer stack reason, got \{rec.reason}")
+      }
+    }
+    rrsc_check(matched >= 1, "\{tag}: expected at least 1 scroll fastpath record for root-held stacked list")
+  }
+  set_scroll_fastpath_attrib(false)
+  t.dispose()
+  (pos64, pos96)
+}
+
+test "ride_root_stack: root-held stacked scrolling list keeps offset and repaints on scroll" {
+  let (base64, base96) = rrsc_run_root_stack_scroll(false, false)
+  match (base64[3], base96[3]) {
+    (Some(y64), Some(y96)) => rrsc_near(y96, y64 - 32.0, "groups=false baseline row 3 must scroll up by 32pt")
+    _ => rrsc_check(false, "groups=false baseline must draw row 3 at 64pt and 96pt")
+  }
+  for attrib_on in [false, true] {
+    let (got64, got96) = rrsc_run_root_stack_scroll(true, attrib_on)
+    rrsc_check_positions_eq(got64, base64, "groups=true attrib=\{attrib_on} at 64pt")
+    rrsc_check_positions_eq(got96, base96, "groups=true attrib=\{attrib_on} at 96pt")
+  }
+}
+
+fn rrsc_run_sliding_root_stack(
+  groups_on : Bool,
+  attrib_on : Bool,
+) -> (Array[Double], Array[Double]) {
+  let off = signals::signal(-20.0)
+  let ov_ids : Array[view::NodeId] = []
+  let t = Tester::new(fn(_) { () }, platform=1, w=400.0, h=300.0, scale=1.0, time=0.0)
+  t.set_groups(groups_on)
+  set_scroll_fastpath_attrib(attrib_on)
+  set_view_app(fn(root : view::View) {
+    root.as_col().width(400.0).height(300.0).clips(true).ground(0xFFFFFFFFL)
+    root.slides(
+      fn(_) { off.untracked() },
+      fn() { -1.0 },
+      across=false,
+      sliding=fn() { true },
+      woke=fn() { off.get() },
+    )
+    |> ignore
+    root.box(fn(bg : view::View) {
+      bg.width(180.0).height(60.0).ground(0x224466FFL).words("anc base", look=view::words_plain) |> ignore
+    })
+    root.box(fn(ov : view::View) {
+      ov_ids.push(ov.id())
+      ov
+      .over_at((Some(20.0), Some(60.0), None, None))
+      .stacked(10)
+      .width(180.0)
+      .height(44.0)
+      .ground(0xCC3355FFL)
+      .words("anc overlay", look=view::words_plain)
+      ov.box(fn(kid : view::View) {
+        kid
+        .over_at((Some(10.0), Some(12.0), None, None))
+        .width(100.0)
+        .height(16.0)
+        .ground(0x44AA88FFL)
+        |> ignore
+      })
+    })
+    root.box(fn(tail : view::View) {
+      tail.width(80.0).height(24.0).ground(0x112233FFL).words("anc tail", look=view::words_plain) |> ignore
+    })
+  })
+  let tag = "sliding root groups=\{groups_on} attrib=\{attrib_on}"
+  t.draw()
+  let clip_len0 = clip_stack.length()
+  t.frame_at(16.0)
+  rrsc_check(ov_ids.length() == 1, "\{tag}: expected overlay id")
+  let tree = collections::opt_unwrap(view_tree())
+  let rid = tree.root().id()
+  let oid = ov_ids[0]
+  rrsc_check(tree.root_holds(oid), "\{tag}: overlay under sliding root must be root-held")
+  rrsc_check((tree.paint_flags_of(oid) & view::PAINT_ROOT_STACK) != 0, "\{tag}: overlay must carry PAINT_ROOT_STACK")
+  rrsc_check(list_riding.v is Option::None, "\{tag}: ancestor list_riding must be closed at -20pt")
+  rrsc_check(ridings.is_empty(), "\{tag}: ridings must be empty at -20pt")
+  rrsc_check(clip_stack.length() == clip_len0, "\{tag}: clip_stack must stay balanced at -20pt")
+  rrsc_check(!ride_kept.contains(rid), "\{tag}: sliding root must not be cached at -20pt")
+  let read_ys = fn(step : String) -> Array[Double] {
+    let order = t.drawn_order()
+    let labels = ["anc base", "anc overlay", "anc overlay child", "anc tail"]
+    let sizes = [(180.0, 60.0), (180.0, 44.0), (100.0, 16.0), (80.0, 24.0)]
+    let out : Array[Double] = []
+    for i in 0..<4 {
+      let (w, h) = sizes[i]
+      match rrsc_find_rect_y(order, w, h) {
+        Some(y) => out.push(y)
+        Option::None => halt::saying("\{tag} \{step}: \{labels[i]} rect must be drawn", loc="ride_root_stack_clip_test.pion")
+      }
+    }
+    out
+  }
+  let ys20 = read_ys("at -20pt")
+  // Offset-only update (-20pt -> -44pt) to verify offsets_flat repaints all four rects by -24pt.
+  off.set(-44.0)
+  t.frame_at(32.0)
+  rrsc_check(list_riding.v is Option::None, "\{tag}: ancestor list_riding must be closed at -44pt")
+  rrsc_check(ridings.is_empty(), "\{tag}: ridings must be empty at -44pt")
+  rrsc_check(clip_stack.length() == clip_len0, "\{tag}: clip_stack must stay balanced at -44pt")
+  rrsc_check(!ride_kept.contains(rid), "\{tag}: sliding root must not be cached at -44pt")
+  let ys44 = read_ys("at -44pt")
+  if attrib_on {
+    rrsc_check(scroll_attrib_active.is_empty(), "\{tag}: scroll_attrib_active must be empty")
+    rrsc_check(scroll_attrib_flat_pending.is_empty(), "\{tag}: scroll_attrib_flat_pending must be empty")
+    let recs = scroll_fastpath_records()
+    let mut matched = 0
+    for rec in recs {
+      if rec.list_id == rid {
+        matched += 1
+        rrsc_check(rec.mode != Ride && rec.mode != Shift, "\{tag}: sliding root must not ride or shift")
+        rrsc_check(rec.reason.contains("tree root"), "\{tag}: expected tree root reason, got \{rec.reason}")
+      }
+    }
+    rrsc_check(matched >= 1, "\{tag}: expected at least 1 scroll fastpath record for sliding root")
+  }
+  set_scroll_fastpath_attrib(false)
+  t.dispose()
+  (ys20, ys44)
+}
+
+test "ride_root_stack: ancestor ListRiding containing descendant PAINT_ROOT_STACK closes cleanly" {
+  let labels = ["anc base", "anc overlay", "anc overlay child", "anc tail"]
+  let (base20, base44) = rrsc_run_sliding_root_stack(false, false)
+  rrsc_near(base20[1], 40.0, "groups=false baseline anc overlay y at -20pt")
+  rrsc_near(base20[2], 52.0, "groups=false baseline anc overlay child y at -20pt")
+  for i in 0..<4 {
+    rrsc_near(base44[i], base20[i] - 24.0, "groups=false baseline \{labels[i]} must move -24pt")
+  }
+  for attrib_on in [false, true] {
+    let (got20, got44) = rrsc_run_sliding_root_stack(true, attrib_on)
+    for i in 0..<4 {
+      rrsc_near(got20[i], base20[i], "groups=true attrib=\{attrib_on} at -20pt \{labels[i]}")
+      rrsc_near(got44[i], base44[i], "groups=true attrib=\{attrib_on} at -44pt \{labels[i]}")
+    }
+  }
+}
+
+test "ride_root_stack: ride_end handles spoiled and shrunk clip_stack without panic" {
+  let t = Tester::tree(fn(_) { () }, w=400.0, h=300.0, scale=1.0)
+  let c = g()
+  ride_walked.v = RideWalks::new()
+  let base_len = clip_stack.length()
+
+  // Outer riding + spoiled inner holder whose clip frame is popped before ride_end.
+  let outer_id = view::NodeId::{ at: 10, gen: 0 }
+  let inner_id = view::NodeId::{ at: 11, gen: 0 }
+  ride_walked_by(inner_id, 1, 0, 0.0, 0.0, 1.0) |> ignore
+  c.ride_begin_at(outer_id, 100.0, 40.0, 1, 0.0, 0.0, 1.0, 0.0, 0.0, 0, 0, holder=true)
+  push_unclipped()
+  rrsc_check(clip_stack.length() == base_len + clip_n, "pushed one clip frame")
+  c.ride_begin_at(inner_id, 80.0, 30.0, 1, 0.0, 0.0, 1.0, 0.0, 0.0, 1, 0, holder=true)
+  match riding_now() {
+    Some(r) => r.spoiled = true
+    Option::None => rrsc_check(false, "expected inner riding")
+  }
+  pop_clip()
+  rrsc_check(clip_stack.length() == base_len, "clip_stack shrank below inner clip_at")
+  c.ride_end()
+  match riding_now() {
+    Some(outer) => rrsc_check(outer.spoiled, "inner spoiled flag must propagate to outer riding")
+    Option::None => rrsc_check(false, "expected outer riding to remain")
+  }
+  let w = ride_walked.v
+  let p = collections::opt_unwrap(w.pages[0])
+  rrsc_check(p.same[inner_id.at] == ride_holder_spoiled_once, "spoiled holder must record ride_walked_spoil")
+  c.ride_end()
+  rrsc_check(ridings.is_empty(), "ridings must be empty after closing outer")
+
+  // Non-spoiled riding whose clip_at is out of bounds must also let go safely without panic.
+  let oob_id = view::NodeId::{ at: 12, gen: 0 }
+  push_unclipped()
+  c.ride_begin_at(oob_id, 50.0, 20.0, 1, 0.0, 0.0, 1.0, 0.0, 0.0, 1, 0, holder=false)
+  pop_clip()
+  rrsc_check(clip_stack.length() == base_len, "clip_stack shrank below oob clip_at")
+  c.ride_end()
+  rrsc_check(ridings.is_empty(), "ridings must be empty after oob ride_end")
+  rrsc_check(!ride_kept.contains(oob_id), "oob riding must not be cached")
+  t.dispose()
+}
