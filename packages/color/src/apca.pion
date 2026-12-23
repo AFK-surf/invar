@@ -98,20 +98,54 @@ pub fn apca(words : Int64, ground : Int64) -> Double {
   apca_signed(words, ground).abs()
 }
 
-/// Adjust `words` along OKLCH lightness alone (preserving hue and alpha) by the smallest `|ΔL|` needed
-/// to achieve at least `least` APCA `Lc` on `ground`.
-/// When either input is tagged Display P3, packs the result with `pack_oklch_p3`, searches both endpoints
-/// and the dual-gamut interior balance anchor `L*`, enforces `least` simultaneously in Display P3 and sRGB
-/// fallback, and falls back to the anchor maximizing `min(|Lc_p3|, |Lc_srgb|)` when `least` is unreachable.
-pub fn ensure_lc(words : Int64, ground : Int64, least : Double) -> Int64 {
-  if dmath::is_nan(least) || least <= 0.0 {
+/// Minimum of `|APCA Lc|` across both sRGB and Display P3 surfaces, regardless of whether inputs
+/// carry a Display P3 tag (an untagged sRGB color is still converted to Display P3 on a P3 surface).
+pub fn apca_min(words : Int64, ground : Int64) -> Double {
+  let s = apca_signed_for(words, ground, false).abs()
+  let p = apca_signed_for(words, ground, true).abs()
+  if p < s { p } else { s }
+}
+
+/// Adjust `words` along OKLCH lightness alone (preserving hue and alpha) toward each candidate anchor
+/// (`0.0`, `1.0`, plus the dual-gamut interior balance anchor `L*` when checking both gamuts) using a
+/// 64-step uniform coarse scan to bracket the first passing sub-interval followed by a 24-step binary
+/// search. Whenever any anchor or coarse-scan sample is reachable, strictly guarantees `>= least` and
+/// picks the smallest `|ΔL|` among the passing anchor candidates; because OKLab gamut boundaries (such
+/// as pure blue) are non-convex, does not promise the mathematical global minimum `|ΔL|` across narrow
+/// sub-step gamut islands.
+/// Returns `words` unchanged when `least <= 0.0`, `least` is `NaN`, `through <= 0.0`, or
+/// `through < 1.0 && (words & 0xFFL) == 0L && (ground & 0xFFL) != 0L`.
+/// When `through < 1.0`, evaluates contrast and `L*` on `lerp_rgba(ground, cand, through)` while
+/// returning the unblended candidate color; on zero-gain unreachable fallbacks under `through < 1.0`,
+/// preserves `words` when `!pack_p3 || is_p3(words)`.
+/// When either input is tagged Display P3, packs the result with `pack_oklch_p3`. When either input is
+/// tagged Display P3 or `both_gamuts=true`, enforces `least` simultaneously in Display P3 and sRGB and
+/// falls back to the anchor maximizing `min(|Lc_p3|, |Lc_srgb|)` when `least` is unreachable.
+pub fn ensure_lc(
+  words : Int64,
+  ground : Int64,
+  least : Double,
+  through~ : Double = 1.0,
+  both_gamuts~ : Bool = false,
+) -> Int64 {
+  if dmath::is_nan(least) || least <= 0.0 || through <= 0.0 {
     return words
   }
-  let dual_p3 = is_p3(words) || is_p3(ground)
+  let pack_p3 = is_p3(words) || is_p3(ground)
+  let check_both = both_gamuts || pack_p3
+  let use_through = through < 1.0
+  let alpha_byte = words & 0xFFL
+  if use_through && alpha_byte == 0L && (ground & 0xFFL) != 0L {
+    return words
+  }
+  let seen = fn(cand : Int64) -> Int64 {
+    if use_through { lerp_rgba(ground, cand, through) } else { cand }
+  }
   let score = fn(cand : Int64) -> Double {
-    let s = apca_signed_for(cand, ground, false).abs()
-    if dual_p3 {
-      let p = apca_signed_for(cand, ground, true).abs()
+    let c = seen(cand)
+    let s = apca_signed_for(c, ground, false).abs()
+    if check_both {
+      let p = apca_signed_for(c, ground, true).abs()
       if p < s { p } else { s }
     } else {
       s
@@ -120,22 +154,22 @@ pub fn ensure_lc(words : Int64, ground : Int64, least : Double) -> Int64 {
   let passes = fn(cand : Int64) -> Bool {
     score(cand) >= least
   }
-  if passes(words) {
+  let start_score = score(words)
+  if start_score >= least {
     return words
   }
   let lch = to_oklch(words)
   let start_l = clamp01(lch.l)
-  let alpha_byte = words & 0xFFL
   let alpha01 = alpha_byte.to_double() / 255.0
   let paint = fn(x : Double) -> Int64 {
     let next = Oklch::{ l: x, c: lch.c, h: lch.h, alpha: alpha01, hue_powerless: lch.hue_powerless }
-    if dual_p3 {
+    if pack_p3 {
       (pack_oklch_p3(next) & -256L) | alpha_byte
     } else {
       (pack_oklch_srgb(next) & 0xFFFFFF00L) | alpha_byte
     }
   }
-  let anchors : Array[Double] = if dual_p3 {
+  let anchors : Array[Double] = if check_both {
     let find_cross = fn(p3 : Bool) -> Double {
       let yg = apca_screen_y(ground, p3)
       let mut lo = 0.0
@@ -143,7 +177,7 @@ pub fn ensure_lc(words : Int64, ground : Int64, least : Double) -> Int64 {
       let mut it = 0
       while it < 24 {
         let mid = (lo + hi) * 0.5
-        if apca_screen_y(paint(mid), p3) < yg {
+        if apca_screen_y(seen(paint(mid)), p3) < yg {
           lo = mid
         } else {
           hi = mid
@@ -160,7 +194,7 @@ pub fn ensure_lc(words : Int64, ground : Int64, least : Double) -> Int64 {
     let mut it = 0
     while it < 24 {
       let mid = (a + b) * 0.5
-      let cm = paint(mid)
+      let cm = seen(paint(mid))
       let lc_p3 = apca_signed_for(cm, ground, true).abs()
       let lc_srgb = apca_signed_for(cm, ground, false).abs()
       let inc_v = if inc_p3 { lc_p3 } else { lc_srgb }
@@ -190,9 +224,28 @@ pub fn ensure_lc(words : Int64, ground : Int64, least : Double) -> Int64 {
       best_fb_score = anchor_sc
       best_fb_anchor = anchor
     }
-    if anchor_sc >= least {
-      let mut near = start_l
-      let mut far = anchor
+    let mut near = start_l
+    let mut far = anchor
+    let mut found = false
+    let mut prev = start_l
+    let mut s_i = 1
+    while s_i <= 64 {
+      let x = if s_i == 64 { anchor } else { start_l + (anchor - start_l) * s_i.to_double() / 64.0 }
+      let sc_x = score(paint(x))
+      if sc_x > best_fb_score || (sc_x == best_fb_score && x < best_fb_anchor) {
+        best_fb_score = sc_x
+        best_fb_anchor = x
+      }
+      if sc_x >= least {
+        near = prev
+        far = x
+        found = true
+        break
+      }
+      prev = x
+      s_i = s_i + 1
+    }
+    if found || anchor_sc >= least {
       let mut it = 0
       while it < 24 {
         let mid = (near + far) * 0.5
@@ -214,7 +267,13 @@ pub fn ensure_lc(words : Int64, ground : Int64, least : Double) -> Int64 {
       }
     }
   }
-  if has_best { best_cand } else { paint(best_fb_anchor) }
+  if has_best {
+    best_cand
+  } else if use_through && best_fb_score <= start_score && (!pack_p3 || is_p3(words)) {
+    words
+  } else {
+    paint(best_fb_anchor)
+  }
 }
 
 fn see_through_min_level(
