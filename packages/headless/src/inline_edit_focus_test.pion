@@ -1,0 +1,77 @@
+import "signals"
+import "view"
+
+test "inline edit: of two in a window Enter and F2 open the one that has the focus, and neither without it" {
+  let edits : Array[InlineEdit] = []
+  let nodes : Array[view::View] = []
+  let tree = make_tree(fn(root : view::View) {
+    for name in ["One", "Two"] {
+      let ie = InlineEdit::new(fn() { name }, fn(_s) { () })
+      edits.push(ie)
+      nodes.push(root.box(fn(v) { ie.preview(v.width(200.0).height(20.0)) }))
+    }
+  })
+  tree.frame(200.0, 100.0, now=0.0) |> ignore
+  let open = fn() { (edits[0].editing(), edits[1].editing()) }
+  hd_check(!tree.key_at(inline_edit_key_f2, 0, 10.0) && open() == (false, false), "no focus: neither opens")
+  nodes[1].ask_focus(visible=true) |> ignore
+  hd_check(tree.key_at(inline_edit_key_f2, 0, 20.0) && open() == (false, true), "F2 opens the second alone")
+  edits[1].cancel()
+  nodes[0].ask_focus(visible=true) |> ignore
+  hd_check(tree.key_at(ie_key_enter, 0, 30.0) && open() == (true, false), "Enter opens the first alone")
+  tree.dispose()
+}
+
+test "inline edit: an editor open without the focus leaves Enter and Escape to what has it" {
+  for key in [ie_key_enter, ie_key_escape] {
+    // (made open while disabled, so it never asked for the focus; then let go on, another control focused)
+    let off = signals::signal(true)
+    let heard = view::ref_new(0)
+    let ends = view::ref_new(0)
+    let ie = InlineEdit::new(fn() { "One" }, fn(_s) { ends.v = ends.v + 1 }, on_cancel=fn() { ends.v = ends.v + 1 }, disabled=fn() { off.get() }, start_editing=true)
+    let nodes : Array[view::View] = []
+    let tree = make_tree(fn(root : view::View) {
+      nodes.push(root.box(fn(v) {
+        v.width(200.0).height(20.0).focusable(true).on_focused_key(fn(_k) {
+          heard.v = heard.v + 1
+          true
+        }) |> ignore
+      }))
+      nodes.push(root.box(fn(v) { ie.editor(v.width(200.0).height(20.0)) }))
+    })
+    tree.frame(200.0, 100.0, now=0.0) |> ignore
+    nodes[0].ask_focus(visible=true) |> ignore
+    off.set(false)
+    tree.frame(200.0, 100.0, now=10.0) |> ignore
+    hd_check(tree.key_at(key, 0, 20.0) && heard.v == 1 && ie.editing() && ends.v == 0, "the focused one hears it: \{heard.v} \{ends.v}")
+    nodes[1].ask_focus(visible=true) |> ignore
+    hd_check(tree.key_at(key, 0, 30.0) && heard.v == 1 && !ie.editing() && ends.v == 1, "the editor, once it has the focus: \{heard.v} \{ends.v}")
+    tree.dispose()
+  }
+}
+
+test "inline edit: of two started together the keys end only the one the focus came to" {
+  for key in [ie_key_enter, ie_key_escape] {
+    let edits : Array[InlineEdit] = []
+    let tree = make_tree(fn(root : view::View) {
+      for name in ["One", "Two"] {
+        let ie = InlineEdit::new(fn() { name }, fn(_s) { () })
+        edits.push(ie)
+        root.box(fn(v) { ie.editor(v.width(200.0).height(20.0)) }) |> ignore
+      }
+    })
+    tree.frame(200.0, 100.0, now=0.0) |> ignore
+    signals::batch(fn() {
+      edits[0].start()
+      edits[1].start()
+    })
+    tree.frame(200.0, 100.0, now=10.0) |> ignore
+    let open = fn() { (edits[0].editing(), edits[1].editing()) }
+    hd_check(open() == (true, true), "both open")
+    hd_check(tree.key_at(key, 0, 20.0) && open() == (true, false), "the second, which has the focus, ends")
+    tree.frame(200.0, 100.0, now=30.0) |> ignore
+    tree.key_at(key, 0, 40.0) |> ignore
+    hd_check(open() == (true, false), "the first, without it, stays")
+    tree.dispose()
+  }
+}

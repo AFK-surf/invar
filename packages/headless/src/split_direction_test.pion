@@ -32,3 +32,21 @@ test "split direction: dragging and keys follow the horizontal handle" {
     tree.dispose()
   }
 }
+
+test "split keys: of two handles only the focused one moves, and neither without the focus" {
+  let a = signals::signal(50.0)
+  let b = signals::signal(50.0)
+  let handles : Array[view::View] = []
+  let tree = make_tree(fn(root : view::View) {
+    for value in [a, b] {
+      handles.push(split(root, fn() { "Panels" }, fn() { value.get() }, min=0.0, max=100.0, step=5.0, fn(x) { value.set(x) }, fn(h, _) { h.width(200.0).height(100.0) }))
+    }
+  })
+  tree.frame(200.0, 200.0, now=0.0) |> ignore
+  hd_check(!tree.key_at(split_key_right, 0, 10.0) && a.get() == 50.0 && b.get() == 50.0, "no focus: \{a.get()} \{b.get()}")
+  handles[0].ask_focus(visible=true) |> ignore
+  hd_check(tree.key_at(split_key_right, 0, 20.0) && a.get() == 55.0 && b.get() == 50.0, "the first: \{a.get()} \{b.get()}")
+  handles[1].ask_focus(visible=true) |> ignore
+  hd_check(tree.key_at(split_key_home, 0, 30.0) && a.get() == 55.0 && b.get() == 0.0, "the second: \{a.get()} \{b.get()}")
+  tree.dispose()
+}

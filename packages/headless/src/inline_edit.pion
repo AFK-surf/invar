@@ -159,7 +159,7 @@ pub fn InlineEdit::preview(self : InlineEdit, v : view::View, on_activate_double
   |> ignore
   let able = fn() { !(self.disabled_)() }
   control_input(v, able, keys=0)
-  .on_key(fn(k) {
+  .on_focused_key(fn(k) {
     if (self.disabled_)() || self.editing_.untracked() || k.mods != 0 {
       return false
     }
@@ -199,7 +199,7 @@ pub fn InlineEdit::editor(self : InlineEdit, v : view::View) -> Unit {
   v
   .presses(.By(able))
   .focusable(.By(able), keys=0)
-  .on_key(fn(k) {
+  .on_focused_key(fn(k) {
     if !self.editing_.untracked() || k.mods != 0 {
       return false
     }
