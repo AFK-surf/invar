@@ -592,3 +592,355 @@ test "to_stays at rest: said View::shared again as one that stays, opened again:
   debug_assert(tree.shared_stays.get("a") is Some(all) && !all.contains(p.id().at), "let go of, still among the ends that stay")
   tree.dispose()
 }
+
+test "shared_stays_hidden_ids tracks exact intersection count across disjoint, matching, unmount, and duplicate ids" {
+  let flight = stays_boxes_linear(100.0)
+  let show_mov_only = signals::signal(true)
+  let show_stay_a = signals::signal(false)
+  let show_stay_b = signals::signal(false)
+  let show_mov_a = signals::signal(false)
+  let show_dup_s1 = signals::signal(false)
+  let show_dup_s2 = signals::signal(false)
+  let show_dup_m1 = signals::signal(false)
+  let stay_a_id : signals::Ref[Option[NodeId]] = ref_new(None)
+  let stay_b_id : signals::Ref[Option[NodeId]] = ref_new(None)
+  let extra_mov_id : signals::Ref[Option[NodeId]] = ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.width(400.0).height(300.0)
+    root.show(fn() { show_mov_only.get() }, fn(v : View) {
+      v.width(40.0).height(40.0).ground(0x112233FFL).shared("mov-only", flight) |> ignore
+    })
+    root.show(fn() { show_stay_a.get() }, fn(v : View) {
+      stay_a_id.v = Some(v.id())
+      v.width(40.0).height(40.0).ground(0x445566FFL).shared("stay-a", flight, stays=true) |> ignore
+    })
+    root.show(fn() { show_stay_b.get() }, fn(v : View) {
+      stay_b_id.v = Some(v.id())
+      v.width(40.0).height(40.0).ground(0x778899FFL).shared("stay-b", flight, stays=true) |> ignore
+    })
+    root.show(fn() { show_mov_a.get() }, fn(v : View) {
+      v.width(80.0).height(80.0).ground(0xAABBCCFFL).shared("stay-a", flight, with_stays=true) |> ignore
+    })
+    root.show(fn() { show_dup_s1.get() }, fn(v : View) {
+      v.width(30.0).height(30.0).shared("dup", flight, stays=true) |> ignore
+    })
+    root.show(fn() { show_dup_s2.get() }, fn(v : View) {
+      v.width(30.0).height(30.0).shared("dup", flight, stays=true) |> ignore
+    })
+    root.show(fn() { show_dup_m1.get() }, fn(v : View) {
+      v.width(50.0).height(50.0).shared("dup", flight, with_stays=true) |> ignore
+    })
+    root.box(fn(v : View) {
+      extra_mov_id.v = Some(v.id())
+      v.width(10.0).height(10.0)
+    })
+  })
+  let alpha_of = fn(target : NodeId) -> Double {
+    let mut found = -1.0
+    tree.each_drawn_paint_ord(fn(_ord, _flags, c, _x, _y, a, _s, _ux, _uy) {
+      if c.id == target {
+        found = a
+      }
+      false
+    })
+    found
+  }
+
+  // 1. Only shared_moving mounted: no hidden stays, fast walk eligible.
+  tree.frame(400.0, 300.0, now=0.0)
+  debug_assert(tree.shared_moving.get("mov-only") == Some(1), "mov-only must be counted in shared_moving")
+  debug_assert(tree.shared_stays.is_empty(), "shared_stays must be empty")
+  debug_assert(tree.shared_stays_hidden_ids == 0, "only moving must keep hidden count at 0")
+  debug_assert(!tree.flies_now(), "only moving must not report flies_now()")
+  tree.each_drawn_paint_ord(fn(_ord, _flags, _c, _x, _y, _a, _s, _ux, _uy) { false })
+  debug_assert(tree.walks[0].x.length() == 0, "only moving must stay on each_drawn_walk_fast")
+
+  // 2. Both shared_moving and shared_stays non-empty with disjoint IDs: still fast path, alpha 1.0.
+  show_stay_a.set(true)
+  show_stay_b.set(true)
+  tree.frame(400.0, 300.0, now=16.0)
+  let sa = collections::opt_unwrap(stay_a_id.v)
+  let sb = collections::opt_unwrap(stay_b_id.v)
+  debug_assert(!tree.shared_moving.is_empty() && !tree.shared_stays.is_empty(), "both maps must be non-empty")
+  debug_assert(tree.shared_stays_hidden_ids == 0, "disjoint ids must keep hidden count at 0")
+  debug_assert(!tree.flies_now(), "disjoint ids must not report flies_now()")
+  debug_assert(alpha_of(sa) == 1.0 && alpha_of(sb) == 1.0, "disjoint stays nodes must draw at alpha 1.0")
+  debug_assert(tree.walks[0].x.length() == 0, "disjoint ids must stay on each_drawn_walk_fast")
+
+  // 3. Matching ID mounted: flies_now() == true, stays node hidden at alpha 0.0, unrelated stays stays 1.0.
+  show_mov_a.set(true)
+  tree.frame(400.0, 300.0, now=32.0)
+  tree.frame(400.0, 300.0, now=300.0)
+  debug_assert(tree.flights.is_empty(), "flight must have settled before resting check")
+  debug_assert(tree.shared_stays_hidden_ids == 1, "matching id must increment hidden count to 1")
+  debug_assert(tree.flies_now(), "matching id must report flies_now()")
+  debug_assert(alpha_of(sa) == 0.0, "matching stays node must be hidden at alpha 0.0")
+  debug_assert(alpha_of(sb) == 1.0, "unrelated stays node must remain at alpha 1.0")
+  debug_assert(tree.walks[0].x.length() > 0, "matching id must enter each_drawn_walk_full")
+
+  // 4. Unmounting moving, then re-matching and unmounting stays, both drop hidden count back to 0.
+  show_mov_a.set(false)
+  tree.frame(400.0, 300.0, now=316.0)
+  tree.frame(400.0, 300.0, now=600.0)
+  debug_assert(tree.flights.is_empty(), "return flight must have settled")
+  debug_assert(tree.shared_stays_hidden_ids == 0, "unmounting moving must reset hidden count to 0")
+  debug_assert(!tree.flies_now(), "unmounting moving must clear flies_now()")
+  debug_assert(alpha_of(sa) == 1.0, "stays node must return to alpha 1.0")
+
+  show_mov_a.set(true)
+  tree.frame(400.0, 300.0, now=616.0)
+  tree.frame(400.0, 300.0, now=900.0)
+  debug_assert(tree.shared_stays_hidden_ids == 1 && tree.flies_now(), "re-matching must set hidden count to 1")
+  show_stay_a.set(false)
+  tree.frame(400.0, 300.0, now=916.0)
+  tree.frame(400.0, 300.0, now=1200.0)
+  debug_assert(tree.flights.is_empty(), "flight after stays unmount must settle")
+  debug_assert(tree.shared_stays_hidden_ids == 0, "unmounting stays must reset hidden count to 0")
+  debug_assert(!tree.flies_now(), "unmounting stays must clear flies_now()")
+
+  // 5. Multiple stays and multiple moving entries for the same id must count as a single hidden id.
+  show_dup_s1.set(true)
+  show_dup_s2.set(true)
+  show_dup_m1.set(true)
+  tree.frame(400.0, 300.0, now=1216.0)
+  tree.frame(400.0, 300.0, now=1500.0)
+  debug_assert(tree.shared_stays_hidden_ids == 1 && tree.flies_now(), "2 stays + 1 moving must count as 1")
+  show_dup_s1.set(false)
+  tree.frame(400.0, 300.0, now=1516.0)
+  debug_assert(tree.shared_stays_hidden_ids == 1 && tree.flies_now(), "1 stays + 1 moving must still count as 1")
+  show_dup_s2.set(false)
+  tree.frame(400.0, 300.0, now=1532.0)
+  tree.frame(400.0, 300.0, now=1800.0)
+  debug_assert(tree.shared_stays_hidden_ids == 0 && !tree.flies_now(), "0 stays + 1 moving must drop to 0")
+
+  show_dup_s1.set(true)
+  tree.frame(400.0, 300.0, now=1816.0)
+  debug_assert(tree.shared_stays_hidden_ids == 1 && tree.flies_now(), "re-added stays with live moving must count as 1")
+  let extra = collections::opt_unwrap(extra_mov_id.v)
+  tree.share_counted(extra.at, "dup", 1)
+  debug_assert(tree.shared_moving.get("dup") == Some(2), "moving count must reach 2")
+  debug_assert(tree.shared_stays_hidden_ids == 1, "2 moving + 1 stays must not double-increment")
+  tree.share_counted(extra.at, "dup", -1)
+  debug_assert(tree.shared_moving.get("dup") == Some(1), "moving count must return to 1")
+  debug_assert(tree.shared_stays_hidden_ids == 1, "removing one of two moving must not decrement early")
+  show_dup_m1.set(false)
+  tree.frame(400.0, 300.0, now=1832.0)
+  tree.frame(400.0, 300.0, now=2100.0)
+  debug_assert(tree.shared_stays_hidden_ids == 0 && !tree.flies_now(), "removing last moving must drop hidden count to 0")
+
+  tree.dispose()
+}
+
+test "shared_stays_hidden_ids updates cleanly on live role switches, id changes, empty clear, and unmount" {
+  let fs = faults_enter()
+  let flight = stays_boxes_linear(100.0)
+  let show_a = signals::signal(true)
+  let show_b = signals::signal(true)
+  let show_c = signals::signal(true)
+  let show_d = signals::signal(true)
+  let id_a : signals::Ref[Option[NodeId]] = ref_new(None)
+  let id_d : signals::Ref[Option[NodeId]] = ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.width(400.0).height(300.0)
+    root.show(fn() { show_a.get() }, fn(v : View) {
+      id_a.v = Some(v.id())
+      v.width(40.0).height(40.0).ground(0x112233FFL).shared("x", flight) |> ignore
+    })
+    root.show(fn() { show_b.get() }, fn(v : View) {
+      v.width(40.0).height(40.0).ground(0x223344FFL).shared("x", flight) |> ignore
+    })
+    root.show(fn() { show_c.get() }, fn(v : View) {
+      v.width(40.0).height(40.0).ground(0x334455FFL).shared("y", flight) |> ignore
+    })
+    root.show(fn() { show_d.get() }, fn(v : View) {
+      id_d.v = Some(v.id())
+      v.width(40.0).height(40.0).ground(0x445566FFL).shared("z", flight) |> ignore
+    })
+  })
+  let alpha_of = fn(target : NodeId) -> Double {
+    let mut found = -1.0
+    tree.each_drawn_paint_ord(fn(_ord, _flags, c, _x, _y, a, _s, _ux, _uy) {
+      if c.id == target {
+        found = a
+      }
+      false
+    })
+    found
+  }
+
+  tree.frame(400.0, 300.0, now=0.0)
+  let a_id = collections::opt_unwrap(id_a.v)
+  let d_id = collections::opt_unwrap(id_d.v)
+  debug_assert(tree.shared_moving.get("x") == Some(2), "A and B start moving under x")
+  debug_assert(tree.shared_stays.is_empty(), "no stays nodes initially")
+  debug_assert(tree.shared_stays_hidden_ids == 0 && !tree.flies_now(), "count starts at 0")
+
+  // 1. Same-ID role switch moving -> stays: A moves out of shared_moving["x"] into shared_stays["x"], hidden 0 -> 1.
+  tree.handle(a_id.at).shared("x", flight, stays=true) |> ignore
+  tree.frame(400.0, 300.0, now=16.0)
+  debug_assert(tree.shared_moving.get("x") == Some(1), "moving x must drop from 2 to 1 after A becomes stays")
+  debug_assert(tree.shared_stays.get("x") is Some(all) && all.contains(a_id.at), "A must be registered in shared_stays[x]")
+  debug_assert(tree.shared_stays_hidden_ids == 1 && tree.flies_now(), "hidden count must rise 0 -> 1")
+  debug_assert(alpha_of(a_id) == 0.0, "stays node A must draw at alpha 0.0 while B moves x")
+
+  // 2. Second distinct intersecting id via simultaneous role + id change (z/moving -> y/stays): hidden 1 -> 2.
+  tree.handle(d_id.at).shared("y", flight, stays=true) |> ignore
+  tree.frame(400.0, 300.0, now=32.0)
+  debug_assert(tree.shared_moving.get("z") is None, "old moving id z must be removed")
+  debug_assert(tree.shared_stays.get("y") is Some(all) && all.contains(d_id.at), "D must move into shared_stays[y]")
+  debug_assert(tree.shared_stays_hidden_ids == 2 && tree.flies_now(), "two intersecting ids must give hidden count 2")
+  debug_assert(alpha_of(a_id) == 0.0 && alpha_of(d_id) == 0.0, "both stays nodes must hide at alpha 0.0")
+
+  // 3. Same-ID role switch stays -> moving on A: hidden 2 -> 1, A visible again.
+  tree.handle(a_id.at).shared("x", flight, stays=false) |> ignore
+  tree.frame(400.0, 300.0, now=48.0)
+  debug_assert(tree.shared_moving.get("x") == Some(2), "moving x must return to 2")
+  debug_assert(tree.shared_stays.get("x") is None, "shared_stays[x] must be empty after A becomes moving")
+  debug_assert(tree.shared_stays_hidden_ids == 1 && tree.flies_now(), "hidden count must drop 2 -> 1")
+  debug_assert(alpha_of(a_id) == 1.0 && alpha_of(d_id) == 0.0, "A must draw at 1.0 while D stays hidden at 0.0")
+
+  // 4. Empty clear while switching role (A: x/moving -> x/stays -> ""/moving): hidden 2 -> 1.
+  tree.handle(a_id.at).shared("x", flight, stays=true) |> ignore
+  debug_assert(tree.shared_stays_hidden_ids == 2, "hidden count must return to 2")
+  tree.handle(a_id.at).shared("", flight, stays=false) |> ignore
+  tree.frame(400.0, 300.0, now=64.0)
+  debug_assert(tree.shared_stays.get("x") is None, "empty clear with role flip must detach old stays[x]")
+  debug_assert(tree.shared_moving.get("x") == Some(1), "B must remain in shared_moving[x]")
+  debug_assert(tree.shared_stays_hidden_ids == 1, "hidden count must drop 2 -> 1 on empty clear")
+
+  // 5. Simultaneous role + id switch stays -> moving on D (y/stays -> x/moving): hidden 1 -> 0.
+  tree.handle(d_id.at).shared("x", flight, stays=false) |> ignore
+  tree.frame(400.0, 300.0, now=80.0)
+  debug_assert(tree.shared_stays.get("y") is None, "old stays[y] must be removed on stays -> moving id switch")
+  debug_assert(tree.shared_moving.get("x") == Some(2), "D must join shared_moving[x]")
+  debug_assert(tree.shared_stays_hidden_ids == 0 && !tree.flies_now(), "hidden count must reach 0")
+
+  // 6. Unmount check: switch D back to stays[y] (0 -> 1), then unmount D (1 -> 0).
+  tree.handle(d_id.at).shared("y", flight, stays=true) |> ignore
+  tree.frame(400.0, 300.0, now=96.0)
+  debug_assert(tree.shared_stays_hidden_ids == 1 && tree.flies_now(), "re-intersecting D with C must count 1")
+  show_d.set(false)
+  tree.frame(400.0, 300.0, now=112.0)
+  tree.frame(400.0, 300.0, now=400.0)
+  debug_assert(tree.flights.is_empty(), "flights must settle after unmount")
+  debug_assert(tree.shared_stays.get("y") is None, "unmounted D must leave shared_stays[y]")
+  debug_assert(tree.shared_stays_hidden_ids == 0 && !tree.flies_now(), "unmount must drop hidden count 1 -> 0")
+
+  tree.dispose()
+  fs.exit()
+}
+
+test "each_drawn_walk_fast hides later stays node mutated mid-walk to match active moving id" {
+  let flight = stays_boxes_linear(100.0)
+  let trigger_id : signals::Ref[Option[NodeId]] = ref_new(None)
+  let stay_id : signals::Ref[Option[NodeId]] = ref_new(None)
+  let child_id : signals::Ref[Option[NodeId]] = ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.width(400.0).height(300.0)
+    root.box(fn(v : View) {
+      trigger_id.v = Some(v.id())
+      v.width(40.0).height(40.0).ground(0x112233FFL).shared("m", flight) |> ignore
+    })
+    root.box(fn(v : View) {
+      stay_id.v = Some(v.id())
+      v.width(40.0).height(40.0).ground(0x445566FFL).shared("s", flight, stays=true) |> ignore
+      v.box(fn(ch : View) {
+        child_id.v = Some(ch.id())
+        ch.width(10.0).height(10.0).ground(0xAABBCCFFL) |> ignore
+      })
+    })
+  })
+  tree.frame(400.0, 300.0, now=0.0)
+  let trig = collections::opt_unwrap(trigger_id.v)
+  let stay = collections::opt_unwrap(stay_id.v)
+  let ch = collections::opt_unwrap(child_id.v)
+  debug_assert(tree.shared_stays_hidden_ids == 0 && !tree.flies_now(), "disjoint at walk entry")
+
+  let mut stay_a = -1.0
+  let mut child_a = -1.0
+  let mut mutated = false
+  tree.each_drawn_paint_ord(fn(_ord, _flags, c, _x, _y, a, _s, _ux, _uy) {
+    if c.id == trig && !mutated {
+      mutated = true
+      tree.handle(stay.at).shared("m", flight, stays=true) |> ignore
+      debug_assert(tree.shared_stays_hidden_ids == 1, "mid-walk mutation must increment hidden count")
+    }
+    if c.id == stay {
+      stay_a = a
+    }
+    if c.id == ch {
+      child_a = a
+    }
+    false
+  })
+  debug_assert(mutated, "trigger node must have been visited before stays node")
+  debug_assert(tree.walks[0].x.length() == 0, "walk must have entered each_drawn_walk_fast")
+  debug_assert(stay_a == 0.0, "later stays node mutated mid-walk must be hidden at alpha 0.0")
+  debug_assert(child_a == 0.0, "child of stays node mutated mid-walk must inherit alpha 0.0")
+
+  tree.dispose()
+}
+
+test "each_drawn_walk_full hides later stays node mutated mid-walk while an unrelated node flies" {
+  let flight = stays_boxes_linear(200.0)
+  let show_fly = signals::signal(false)
+  let trigger_id : signals::Ref[Option[NodeId]] = ref_new(None)
+  let stay_id : signals::Ref[Option[NodeId]] = ref_new(None)
+  let child_id : signals::Ref[Option[NodeId]] = ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.width(400.0).height(300.0)
+    root.box(fn(v : View) {
+      v.over(true).offset((10.0, 10.0)).width(20.0).height(20.0).ground(0x222222FFL).shared("fly", flight, stays=true) |> ignore
+    })
+    root.show(fn() { show_fly.get() }, fn(v : View) {
+      v.over(true).offset((120.0, 10.0)).width(40.0).height(40.0).ground(0x333333FFL).shared("fly", flight, with_stays=true) |> ignore
+    })
+    root.box(fn(v : View) {
+      trigger_id.v = Some(v.id())
+      v.width(40.0).height(40.0).ground(0x112233FFL).shared("m", flight) |> ignore
+    })
+    root.box(fn(v : View) {
+      stay_id.v = Some(v.id())
+      v.width(40.0).height(40.0).ground(0x445566FFL).shared("s", flight, stays=true) |> ignore
+      v.box(fn(ch : View) {
+        child_id.v = Some(ch.id())
+        ch.width(10.0).height(10.0).ground(0xAABBCCFFL) |> ignore
+      })
+    })
+  })
+  tree.frame(400.0, 300.0, now=0.0)
+  show_fly.set(true)
+  tree.frame(400.0, 300.0, now=16.0)
+  tree.frame(400.0, 300.0, now=250.0)
+  show_fly.set(false)
+  tree.frame(400.0, 300.0, now=266.0)
+  let trig = collections::opt_unwrap(trigger_id.v)
+  let stay = collections::opt_unwrap(stay_id.v)
+  let ch = collections::opt_unwrap(child_id.v)
+  debug_assert(tree.flights.length() > 0, "unrelated fly thumbnail must be flying")
+  debug_assert(tree.shared_stays_hidden_ids == 0, "hidden count must start at 0 while unrelated node flies")
+
+  let mut stay_a = -1.0
+  let mut child_a = -1.0
+  let mut mutated = false
+  tree.each_drawn_paint_ord(fn(_ord, _flags, c, _x, _y, a, _s, _ux, _uy) {
+    if c.id == trig && !mutated {
+      mutated = true
+      tree.handle(stay.at).shared("m", flight, stays=true) |> ignore
+      debug_assert(tree.shared_stays_hidden_ids == 1, "mid-walk mutation must increment hidden count")
+    }
+    if c.id == stay {
+      stay_a = a
+    }
+    if c.id == ch {
+      child_a = a
+    }
+    false
+  })
+  debug_assert(mutated, "trigger node must have been visited before stays node")
+  debug_assert(tree.walks[0].x.length() > 0, "walk must have entered each_drawn_walk_full")
+  debug_assert(stay_a == 0.0, "later stays node mutated mid-walk in full walk must be hidden at alpha 0.0")
+  debug_assert(child_a == 0.0, "child of stays node mutated mid-walk in full walk must inherit alpha 0.0")
+
+  tree.dispose()
+}

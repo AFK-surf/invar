@@ -270,14 +270,30 @@ pub fn View::shared(self : View, into id : Live[String], flight : Flight, stays?
 
   guard self.live() is Some(n) else { return self }
   ignore(loc)
+  let tree = self.tree
+  let at = self.at
+  let gen = self.gen
+  if n.interact.motion.share_stays != stays {
+    match n.interact.motion.share {
+      Some(was) => {
+        // Detach under the previous role before flipping share_stays so set() re-registers under the new role.
+        if n.interact.motion.share_stays && n.interact.motion.lift is Some(l) && l.stays is Some(e) && !e.at_start {
+          match tree.flying_of(at) {
+            Some(f) => tree.flight_over(f)
+            Option::None => ()
+          }
+        }
+        tree.share_counted(at, was, -1)
+        if n.interact.motion.is_owned() { n.interact.motion.share = Option::None }
+      }
+      Option::None => ()
+    }
+  }
   n.motion_mut().share_flight = Some(flight)
   n.set_share_stays(stays)
   n.set_share_with_stays(with_stays && !stays)
   n.set_share_told(if stays { Option::None } else { told })
   n.set_share_route(if stays { Option::None } else { route })
-  let tree = self.tree
-  let at = self.at
-  let gen = self.gen
   let first = signals::ref_new(true)
   let set = fn(s : String) {
     let n = tree.nodes[at]
@@ -1070,6 +1086,7 @@ fn Tree::share_counted(self : Tree, at : Int, id : String, by : Int) -> Unit {
   self.share_count(id, by)
   if self.nodes[at].interact.motion.share_stays {
     let all = collections::ordered_map_get_mapkey(self.shared_stays, id).unwrap_or([])
+    let was_stays = !all.is_empty()
     if by > 0 {
       if !all.contains(at) {
         all.push(at)
@@ -1091,6 +1108,10 @@ fn Tree::share_counted(self : Tree, at : Int, id : String, by : Int) -> Unit {
         self.shared_stays.set(id, all)
       }
     }
+    let now_stays = !all.is_empty()
+    if was_stays != now_stays && collections::ordered_map_get_mapkey(self.shared_moving, id).unwrap_or(0) > 0 {
+      self.shared_stays_hidden_ids = self.shared_stays_hidden_ids + (if now_stays { 1 } else { -1 })
+    }
     // (one that stays come or gone as one that moves lives: drawn nowhere, or there again)
     self.lift_marked(at)
     return
@@ -1103,6 +1124,13 @@ fn Tree::share_counted(self : Tree, at : Int, id : String, by : Int) -> Unit {
     self.shared_moving.set(id, k)
   }
   if (was > 0) != (k > 0) {
+    let has_stays = match collections::ordered_map_get_mapkey(self.shared_stays, id) {
+      Some(all) => !all.is_empty()
+      Option::None => false
+    }
+    if has_stays {
+      self.shared_stays_hidden_ids = self.shared_stays_hidden_ids + (if k > 0 { 1 } else { -1 })
+    }
     self.stays_marked(id)
   }
 }

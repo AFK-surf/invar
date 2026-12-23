@@ -40,12 +40,12 @@ test "scrolls_reused spare stays measured but leaves drawing and input until cla
       abort("drawn_one disagrees with row visibility \{visible}")
     }
     for full in [false, true] {
-      if full { tree.shared_moving.set("unrelated", 0) }
+      if full { tree.shared_stays_hidden_ids += 1 }
       let mut seen = false
       tree.each_drawn_scaled(fn(c, _, _, _, _) {
         if c.id == id { seen = true }
       }, inputs_only=true)
-      if full { tree.shared_moving.clear() }
+      if full { tree.shared_stays_hidden_ids -= 1 }
       if seen != visible { abort("input walk disagrees with row visibility \{visible}, full=\{full}") }
     }
   }

@@ -450,13 +450,13 @@ test "content cache: scalar paint geometry and scroll opt-out match the full wal
       false
     }
     if mode == 0 {
-      // An unrelated shared-motion entry selects the full walker without changing this scene.
-      tree.shared_moving.set("unrelated", 0)
+      // Force the full walker without changing this scene.
+      tree.shared_stays_hidden_ids += 1
       tree.each_drawn_paint_ord(take, offsets=fn(c) {
         debug_assert(c.id == scroll, "offset predicate only receives the scroller")
         allow
       })
-      tree.shared_moving.clear()
+      tree.shared_stays_hidden_ids -= 1
     } else if mode == 1 {
       tree.each_drawn_paint_ord(take, offsets=fn(c) {
         debug_assert(c.id == scroll, "fast offset predicate only receives the scroller")
@@ -547,7 +547,7 @@ test "content cache: an uncommitted scroll node uses its default offset without 
   let off = 57.0
   parent.set_scroll_off(Some(ScrollOff::{ across: false, by: fn(_) { off }, till: Option::None, path: Option::None, alpha: Option::None, alpha_path: Option::None }))
   let collect_y = fn(full : Bool, scalar : Bool) {
-    if full { tree.shared_moving.set("unrelated", 0) }
+    if full { tree.shared_stays_hidden_ids += 1 }
     let mut y = 0.0
     let visit = fn(
       _ : Int, _ : Int, c : Content,
@@ -563,7 +563,7 @@ test "content cache: an uncommitted scroll node uses its default offset without 
     } else {
       tree.each_drawn_paint_ord(visit, offsets=fn(_) { false })
     }
-    if full { tree.shared_moving.remove("unrelated") }
+    if full { tree.shared_stays_hidden_ids -= 1 }
     y
   }
   let still_y = collect_y(false, false)
