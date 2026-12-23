@@ -41,15 +41,22 @@ def clean_ephemeral_cas(cas_dir: Path) -> int:
     return removed
 
 
-def dir_bytes(root: Path) -> int:
+def dir_stats(root: Path) -> tuple[int, dict[str, list[int]]]:
     total = 0
+    buckets: dict[str, list[int]] = {}  # top-level subdir -> [files, bytes]
     for base, _, files in os.walk(root):
+        rel = os.path.relpath(base, root)
+        top = "(root)" if rel == "." else rel.split(os.sep, 1)[0]
         for f in files:
             try:
-                total += os.lstat(os.path.join(base, f)).st_size
+                sz = os.lstat(os.path.join(base, f)).st_size
             except OSError:
-                pass
-    return total
+                continue
+            total += sz
+            row = buckets.setdefault(top, [0, 0])
+            row[0] += 1
+            row[1] += sz
+    return total, buckets
 
 
 def key_kind(key: str) -> str:
@@ -150,11 +157,11 @@ def trim() -> bool:
         return False
     cas_dir = Path(cas_raw)
     index_path = cas_dir / "index.tsv"
-    before_disk = dir_bytes(cas_dir)
+    before_disk, _ = dir_stats(cas_dir)
     before = index_stats(index_path)
     removed_stage = clean_ephemeral_cas(cas_dir)
     ok = pack_ci(cas_dir, partial=False)
-    after_disk = dir_bytes(cas_dir)
+    after_disk, after_dirs = dir_stats(cas_dir)
     after = index_stats(index_path)
     indexed_before = sum(row[1] for row in before.values())
     indexed_after = sum(row[1] for row in after.values())
@@ -168,6 +175,10 @@ def trim() -> bool:
         b = before.get(kind, [0, 0])
         a = after.get(kind, [0, 0])
         lines.append(f"{kind:<14}{b[0]:>12}{mb(b[1]):>12}{a[0]:>12}{mb(a[1]):>12}")
+    top_dirs = sorted(after_dirs.items(), key=lambda kv: (-kv[1][1], kv[0]))
+    if top_dirs:
+        summary = ", ".join(f"{name}={mb(b)}/{n}f" for name, (n, b) in top_dirs[:8])
+        lines.append(f"trim-cas: dirs after: {summary}")
     print(*lines, sep="\n")
     if os.getenv("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fp:
