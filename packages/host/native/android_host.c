@@ -3995,6 +3995,8 @@ void mb_host_system_tip(const char *text, int64_t len, double x, double y, doubl
 void mb_host_set_badge(int32_t n) { (void)n; }
 // The menu bar (@hostapi.menu_setup): none here.
 void mb_host_menu_setup(moonbit_string_t json) { (void)json; }
+int32_t mb_host_tray_update(const char *json, int64_t len) { (void)json; (void)len; return 0; }
+moonbit_string_t mb_host_tray_place(void) { return moonbit_make_string_raw(0); }
 int32_t mb_host_auto_launch(void) { return 0; }
 int32_t mb_host_set_auto_launch(int32_t enabled) { (void)enabled; return 0; }
 int32_t mb_host_hotkey_set(moonbit_string_t id, moonbit_string_t accel) { (void)id; (void)accel; return 0; }

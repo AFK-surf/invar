@@ -614,6 +614,98 @@ test "tray_set_lines forwards both lines and clears through the same hook" {
   ha_assert(calls[1] == ("", ""), "empty strings forwarded to clear")
 }
 
+test "tray_update and tray_place forward typed hooks, encode JSON, and reject non-finite numbers" {
+  let previous = host()
+  let h = Host::noop()
+  set_host(h)
+  // noop returns false / None
+  ha_assert(!tray_update(TrayUpdate::new(pressed=true)), "noop tray_update returns false")
+  ha_assert(tray_place().is_none(), "noop tray_place returns None")
+
+  let seen : Array[TrayUpdate] = []
+  h.tray_update = Some(fn(u : TrayUpdate) -> Bool {
+    seen.push(u)
+    true
+  })
+  let u1 = TrayUpdate::new(icon_png="aGVsbG8=", template=false, height=21.6, length=48.0, pressed=true)
+  ha_assert(tray_update(u1), "custom tray_update hook forwards typed struct")
+  ha_assert(seen.length() == 1, "one call recorded")
+  ha_assert(seen[0].icon_png == Some("aGVsbG8=") && seen[0].template == Some(false) && seen[0].height == Some(21.6) && seen[0].length == Some(48.0) && seen[0].pressed == Some(true), "fields preserved")
+
+  // Non-finite numbers are rejected in hostapi before invoking the hook.
+  let nan = 0.0 / 0.0
+  let inf = 1.0 / 0.0
+  let ninf = -1.0 / 0.0
+  ha_assert(!tray_update(TrayUpdate::new(height=nan, pressed=true)), "NaN height rejected")
+  ha_assert(!tray_update(TrayUpdate::new(height=inf)), "+Inf height rejected")
+  ha_assert(!tray_update(TrayUpdate::new(length=nan)), "NaN length rejected")
+  ha_assert(!tray_update(TrayUpdate::new(length=ninf)), "-Inf length rejected")
+  ha_assert(seen.length() == 1, "hook not invoked on non-finite input")
+
+  // JSON encoding omits None fields and preserves empty string to clear overlay.
+  match tray_update_json(TrayUpdate::new(pressed=true)) {
+    Some(s) => {
+      ha_assert(s == "{\"pressed\":true}", "only present fields encoded")
+    }
+    None => panic("hostapi_test: expected Some(json) for pressed-only update")
+  }
+  match tray_update_json(TrayUpdate::new(icon_png="")) {
+    Some(s) => ha_assert(s == "{\"icon_png\":\"\"}", "empty icon_png clears overlay")
+    None => panic("hostapi_test: expected Some(json) for clear overlay")
+  }
+  match tray_update_json(u1) {
+    Some(s) => {
+      match codec::parse_json(s) {
+        Ok(.Object(m)) => {
+          ha_assert(m.get("icon_png") == Some(codec::Json::string("aGVsbG8=")), "encoded icon_png")
+          ha_assert(m.get("template") == Some(.False), "encoded template")
+          ha_assert(m.get("pressed") == Some(.True), "encoded pressed")
+          match m.get("height") {
+            Some(codec::Json::Number(v, _)) => ha_assert((v - 21.6).abs() < 0.001, "encoded height")
+            _ => panic("hostapi_test: expected numeric height")
+          }
+          match m.get("length") {
+            Some(codec::Json::Number(v, _)) => ha_assert((v - 48.0).abs() < 0.001, "encoded length")
+            _ => panic("hostapi_test: expected numeric length")
+          }
+        }
+        _ => panic("hostapi_test: expected JSON object")
+      }
+    }
+    None => panic("hostapi_test: expected Some(json) for full update")
+  }
+  ha_assert(tray_update_json(TrayUpdate::new(height=nan)).is_none(), "tray_update_json rejects NaN height")
+  ha_assert(tray_update_json(TrayUpdate::new(length=inf)).is_none(), "tray_update_json rejects Inf length")
+
+  // tray_place parsing: normal, dark/light, missing fields, empty, malformed.
+  h.tray_place = Some(fn() -> String {
+    "{\"x\":1180.0,\"y\":0.0,\"w\":28.0,\"h\":24.0,\"work_x\":0.0,\"work_y\":24.0,\"work_w\":1512.0,\"work_h\":958.0,\"scale\":2.0,\"dark\":true}"
+  })
+  match tray_place() {
+    Some(p) => {
+      ha_assert(p.x == 1180.0 && p.y == 0.0 && p.w == 28.0 && p.h == 24.0, "tray_place rect")
+      ha_assert(p.work_x == 0.0 && p.work_y == 24.0 && p.work_w == 1512.0 && p.work_h == 958.0, "tray_place work area")
+      ha_assert(p.scale == 2.0 && p.dark, "tray_place scale and dark=true")
+    }
+    None => panic("hostapi_test: expected Some(TrayPlace)")
+  }
+  h.tray_place = Some(fn() -> String { "{\"x\":12.0,\"dark\":false}" })
+  match tray_place() {
+    Some(p) => {
+      ha_assert(p.x == 12.0 && p.y == 0.0 && p.w == 0.0 && p.scale == 1.0 && !p.dark, "missing fields fall back safely")
+    }
+    None => panic("hostapi_test: expected Some(TrayPlace) for partial object")
+  }
+  h.tray_place = Some(fn() -> String { "" })
+  ha_assert(tray_place().is_none(), "empty string returns None")
+  h.tray_place = Some(fn() -> String { "[]" })
+  ha_assert(tray_place().is_none(), "non-object JSON returns None")
+  h.tray_place = Some(fn() -> String { "not-json" })
+  ha_assert(tray_place().is_none(), "malformed JSON returns None")
+
+  set_host(previous)
+}
+
 test "system_tray_activate and system_window_blur parse system_channel payloads" {
   let tray_json = "{\"tray_activate\":{\"kind\":\"primary\",\"x\":1180.0,\"y\":0.0,\"w\":28.0,\"h\":24.0,\"work_x\":0.0,\"work_y\":24.0,\"work_w\":1512.0,\"work_h\":958.0,\"scale\":2.0}}"
   match system_tray_activate(tray_json) {

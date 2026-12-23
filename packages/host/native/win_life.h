@@ -1798,6 +1798,10 @@ static WCHAR *tray_words(const char *in) {
   return out;
 }
 
+// Lightweight tray updates and placement (@hostapi.tray_update, @hostapi.tray_place): macOS only.
+int32_t mb_host_tray_update(const char *json, int64_t len) { (void)json; (void)len; return 0; }
+moonbit_string_t mb_host_tray_place(void) { return moonbit_make_string_raw(0); }
+
 // The app's menus (@hostapi.menu_setup): Windows has no menu bar of the app's; its "tray" menu is the icon's.
 void mb_host_menu_setup(moonbit_string_t json_s) {
   int n = Moonbit_array_length(json_s);

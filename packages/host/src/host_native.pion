@@ -507,6 +507,8 @@ extern "C" fn c_system_tip(text : Ptr, text_len : Int64, x : Double, y : Double,
 extern "C" fn c_set_badge(n : Int) -> Unit = "mb_host_set_badge"
 extern "C" fn c_menu_setup(json : Ptr, json_len : Int64) -> Unit = "pion_host_menu_setup"
 extern "C" fn c_tray_set_lines(top : Ptr, top_len : Int64, bottom : Ptr, bottom_len : Int64) -> Unit = "pion_host_tray_set_lines"
+extern "C" fn c_tray_update(json : Ptr, json_len : Int64) -> Int = "pion_host_tray_update"
+extern "C" fn c_tray_place() -> Ptr = "pion_host_tray_place"
 extern "C" fn c_app_said(name : Ptr, name_len : Int64) -> Ptr = "pion_host_app_said"
 extern "C" fn c_app_tell(name : Ptr, name_len : Int64, arg : Ptr, arg_len : Int64) -> Unit = "pion_host_app_tell"
 extern "C" fn c_set_site_name(name : Ptr, name_len : Int64) -> Unit = "pion_host_set_site_name"
@@ -822,6 +824,17 @@ fn menu_setup(json : String) -> Unit { c_menu_setup(str_data_ptr(json), json.len
 
 fn tray_set_lines(top : String, bottom : String) -> Unit {
   c_tray_set_lines(str_data_ptr(top), top.length().to_int64(), str_data_ptr(bottom), bottom.length().to_int64())
+}
+
+fn tray_update(u : hostapi::TrayUpdate) -> Bool {
+  match hostapi::tray_update_json(u) {
+    Some(json) => c_tray_update(str_data_ptr(json), json.length().to_int64()) != 0
+    None => false
+  }
+}
+
+fn tray_place() -> String {
+  take_c_str(c_tray_place())
 }
 fn app_said(name : String) -> String { take_c_str(c_app_said(str_data_ptr(name), name.length().to_int64())) }
 fn app_tell(name : String, arg : String) -> Unit {
