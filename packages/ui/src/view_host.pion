@@ -4363,7 +4363,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         return false
       }
       let k = clip_top()
-      if view_skip_try_at(tree, at, gen, x, y, s, k) {
+      if view_skip_try_at(tree, at, gen, x, y, s, k, Option::None) {
         return true
       }
       // A plain leaf beyond the prefetch margin would emit nothing. Check
@@ -4481,17 +4481,21 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       view_skip_close_to_at(tree, cat, cgen)
       let sk = cs.length() - clip_n
       let node_unsteady = cycle_mark || (has_unsteady && paint_walk_unsteady(self, tree, sticks, reveals, cid))
+      // (in a list drawn whole as one its column's clip is opened: asked of the list's own cut instead, ListCull; what is
+      // passed over so noted there, and not while a glass may yet take what is drawn next as its own)
       if !node_unsteady &&
       st.grouping is Option::None &&
-      no_rides &&
-      list_now is Option::None &&
+      (match list_now {
+        Some(l) => l.cull.on && list_cull_sub_ok && !glass_share_open()
+        Option::None => no_rides
+      }) &&
       (st.rare_open & skip_block) == 0 &&
       lens_open.is_empty() &&
       !(has_scrolled && view_skip_holds_scrolled_at(tree, cat, cgen, scrolled)) &&
-      view_skip_try_at(tree, cat, cgen, x, y, s, sk) {
+      view_skip_try_at(tree, cat, cgen, x, y, s, sk, list_now) {
         return true
       }
-      view_skip_enter_at(tree, p, x, y, s, pflags, sk, has_tree_scrims, node_unsteady, placed_any)
+      view_skip_enter_at(tree, p, x, y, s, pflags, sk, has_tree_scrims, node_unsteady, placed_any, list_now)
     }
     if has_perspectives && st.persp_local {
       x = x - st.persp_ox
@@ -4613,6 +4617,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     } else {
       None
     }
+    // (where it lies before its list's anchor: the anchor stepping on moves all the list holds, none of it changed)
+    let own_x = x
+    let own_y = y
     match list_now {
       Some(l) => {
         x = x + l.ax
@@ -4905,9 +4912,22 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       if row {
         ride_holder_out()
       }
-      let holder = !row &&
-      (!no_rides || list_now is Option::None) &&
-      ride_holder_at(tree, p, paint_rev, x, y, a)
+      // (in a list drawn whole as one: a part of it no longer than what shows, drawn whole as it comes in, so that it is
+      // kept, and passed over past it. Nothing else there: what the list's cut leaves an edge off can never be kept, and
+      // what lies in such a part is kept with it)
+      let fits = !row && lc_here && s == 1.0 && lb1 < lb3 && !list_part_whole() &&
+      (match list_now {
+        Some(l) => l.cull.holds_part(lb0, lb1, lb2, lb3)
+        Option::None => false
+      })
+      let part = fits && (list_off < 0 || ride_kept.contains_at(cat, cgen))
+      let holder = if fits {
+        // (one not yet come in counted as gone through as well)
+        ride_holder_at(tree, p, paint_rev, own_x, own_y, a, after=1) && part
+      } else {
+        !row && !lc_here && (!no_rides || list_now is Option::None) &&
+        ride_holder_at(tree, p, paint_rev, own_x, own_y, a)
+      }
       // (what is drawn grown or shrunk is none by itself: kept with what holds it)
       if (row || holder) && s == 1.0 {
         match self.ride_kept_for_at(tree, cid, hosted, x, y, a, s, ux, uy) {
@@ -4975,7 +4995,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           // (what holds others kept, not drawn as kept though nothing of it changed: let go, ride_holder_moved)
           Option::None if holder && ride_kept.contains_at(cat, cgen) => ride_holder_moved(cid)
           Option::None => {
-            self.ride_begin_at(cid, cw, ch, paint_rev, x, y, a, ux, uy, clipping.length(), ring_buf.ids.length(), island=hosted, holder=holder)
+            self.ride_begin_at(cid, cw, ch, paint_rev, x, y, a, ux, uy, clipping.length(), ring_buf.ids.length(), island=hosted, holder=holder, whole=holder && part)
             no_rides = false
             st.open_scope(tree, walk_ord)
           }
@@ -4998,18 +5018,27 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       // (its words, laid out and not seen (a title faded in as a page scrolls, a page's bar before it shows): shaped
       // and their glyphs handed to the host to draw ahead, near the clip and at their own size only, as what is culled
       // has its words, so the frame it shows in draws them from the atlas rather than drawing them itself)
-      if (p.has_words_or_runs || p.has_words_drawn) && bones == 0L && !is_hits && !shooting.v && !dry_run_glyphs.v &&
-      (s - 1.0).abs() <= 1.0e-4 && words_ahead_able() &&
-      view_near_clip(x, y, cw * s, ch * s, cs.length() - clip_n, s) &&
-      view_near_box(x, y, cw * s, ch * s, 0.0, 0.0, self.width, self.height, s) &&
-      hidden_words_budget_left(frame_serial.v) {
-        view_words_ahead_at(tree, node_at, cid, cw, ch, x, s, true)
+      // (some left to ask, too far yet or none left to ask this frame: asked the next time, view_skip_asks)
+      let mut to_ask = has_image
+      if (p.has_words_or_runs || p.has_words_drawn) && (s - 1.0).abs() <= 1.0e-4 && words_ahead_able() {
+        if bones == 0L && !is_hits && !shooting.v && !dry_run_glyphs.v &&
+        view_near_clip(x, y, cw * s, ch * s, cs.length() - clip_n, s) &&
+        view_near_box(x, y, cw * s, ch * s, 0.0, 0.0, self.width, self.height, s) &&
+        hidden_words_budget_left(frame_serial.v) {
+          view_words_ahead_at(tree, node_at, cid, cw, ch, x, s, true)
+          if !hidden_words_budget_left(frame_serial.v) { to_ask = true }
+        } else {
+          to_ask = true
+        }
       }
       // bound offscreen prefetch to near-clip margin against the active clip,
       // then push clipping containers' clips (respecting `clips_way`) for their children so
       // off-screen strip tiles stay bounded even while faded out or scaled down.
       if has_image && bones == 0L && view_near_clip(x, y, cw * s, ch * s, cs.length() - clip_n, s) {
         self.ride_spot(tree.paint_content_at(node_at), x, y, s, a, false)
+      }
+      if to_ask && list_now is Some(_) {
+        view_skip_asks()
       }
       if clips && !clips_self {
         let clip_h = dmax(0.0, ch + tree.clips_past_of(cid)) * s
@@ -5572,8 +5601,19 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       // (left out by its list's cut: its plain words too, a few a frame, where it is drawn (its phase, which its layout
       // could only guess), so that they are drawn before the column brings them in: view_words_ahead_at)
       let list_left = list_off >= 0 && (st.rare_open & rm_window_cull_block) == 0
-      if (p.has_runs || (list_left && p.has_words_or_runs)) && (s - 1.0).abs() <= 1.0e-4 && words_ahead_able() && list_near {
-        view_words_ahead_at(tree, node_at, cid, cw, ch, x, s, list_left)
+      // (its picture asked each time; its words too far yet, or none left to ask this frame: asked the next time,
+      // view_skip_asks)
+      let mut to_ask = has_image
+      if p.has_words_or_runs && (s - 1.0).abs() <= 1.0e-4 && words_ahead_able() {
+        if list_near && (p.has_runs || list_left) {
+          view_words_ahead_at(tree, node_at, cid, cw, ch, x, s, list_left)
+          if !hidden_words_budget_left(frame_serial.v) { to_ask = true }
+        } else {
+          to_ask = true
+        }
+      }
+      if to_ask && list_now is Some(_) {
+        view_skip_asks()
       }
       // only prefetch culled images within adaptive near-clip margin of the active clip. (Kept for a page wholly off the
       // window too, as are its words shaped ahead above: a page slid off is one a push is about to bring in, its
@@ -17177,10 +17217,18 @@ fn hidden_words_first(shown : String, look : view::WordsLook, ox : Double, scale
   }
   hidden_words_budget_spend(frame_serial.v)
   if hidden_words_asked.length() >= hidden_words_asked_most {
-    hidden_words_asked.clear()
+    hidden_words_let_go()
   }
   hidden_words_asked.set(key, true)
   true
+}
+
+///|
+/// Every unseen word asked ahead forgotten: each asked again as it is next come to, what was passed over for having none
+/// left to ask gone through again (view_skip_words_turn).
+fn hidden_words_let_go() -> Unit {
+  hidden_words_asked.clear()
+  hidden_words_gone.v += 1
 }
 
 ///|

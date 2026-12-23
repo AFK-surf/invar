@@ -957,11 +957,7 @@ fn shape_sub_cover(src : FixedArray[Byte], tw : Int, sx : Int, sy : Int, sw : In
   }
   let out = FixedArray::make(sw * sh, 0.to_byte())
   for row in 0..<sh {
-    let s_off = (sy + row) * tw + sx
-    let d_off = row * sw
-    for col in 0..<sw {
-      out[d_off + col] = src[s_off + col]
-    }
+    src.blit_to(out, len=sw, src_offset=(sy + row) * tw + sx, dst_offset=row * sw)
   }
   out
 }

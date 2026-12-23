@@ -136,7 +136,7 @@ fn list_cull_new(hc : FixedArray[Double], dx : Double, dy : Double, ww : Double,
 /// Where box (x0, y0, x1, y1) in the list's terms lies wholly outside its cut (its clip's, or, `seen_ok`, also what of
 /// it the window shows): the place in `out` it is kept by (the way it is off: across the column first, as that never
 /// moves; its axis times 4, its cut (clip 0, window 1) times 2, its side (low 0, high 1)); -1 where it is not, or is not a
-/// number.
+/// number. What lies in a part of the list drawn whole (list_part_whole) is never off it the way the column scrolls.
 fn ListCull::side(self : ListCull, x0 : Double, y0 : Double, x1 : Double, y1 : Double, seen_ok : Bool) -> Int {
   let m = list_cull_room
   let cross = if self.across { 1 } else { 0 }
@@ -150,10 +150,10 @@ fn ListCull::side(self : ListCull, x0 : Double, y0 : Double, x1 : Double, y1 : D
       let lo = c[w * 4 + axis * 2]
       let hi = c[w * 4 + axis * 2 + 1]
       if b1 + m < lo {
-        return axis * 4 + w * 2
+        return if axis != cross && list_part_whole() { -1 } else { axis * 4 + w * 2 }
       }
       if b0 - m > hi {
-        return axis * 4 + w * 2 + 1
+        return if axis != cross && list_part_whole() { -1 } else { axis * 4 + w * 2 + 1 }
       }
     }
   }
@@ -172,10 +172,10 @@ fn ListCull::side_along(self : ListCull, x0 : Double, y0 : Double, x1 : Double, 
     let lo = self.cut[w * 4 + axis * 2]
     let hi = self.cut[w * 4 + axis * 2 + 1]
     if b1 + m < lo {
-      return axis * 4 + w * 2
+      return if list_part_whole() { -1 } else { axis * 4 + w * 2 }
     }
     if b0 - m > hi {
-      return axis * 4 + w * 2 + 1
+      return if list_part_whole() { -1 } else { axis * 4 + w * 2 + 1 }
     }
   }
   -1
@@ -292,6 +292,25 @@ fn ListCull::note(self : ListCull, at : Int, x0 : Double, y0 : Double, x1 : Doub
 fn ListCull::near(self : ListCull, x0 : Double, y0 : Double, x1 : Double, y1 : Double, s : Double) -> Bool {
   let c = self.cut
   view_near_box(x0, y0, x1 - x0, y1 - y0, c[8], c[10], c[9], c[11], s)
+}
+
+///|
+/// Whether a part of the list, box (x0, y0, x1, y1) in its terms, is drawn whole as it comes near what shows, nothing of
+/// it left out, so that it may be kept as it was drawn (Riding's `whole`): one no longer, the way the column scrolls, than
+/// what of its clip the window shows. The list is walked again each time its column has scrolled its band, and what this
+/// cut an edge off could never be kept: a card holding a screen drawn small was gone through each time, all of it.
+fn ListCull::holds_part(self : ListCull, x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Bool {
+  let c = self.cut
+  if self.across { x1 - x0 <= c[9] - c[8] } else { y1 - y0 <= c[11] - c[10] }
+}
+
+///|
+/// Whether what is drawn now lies in a part of its list drawn whole (Riding's `whole`).
+fn list_part_whole() -> Bool {
+  for r in ridings {
+    if r.whole { return true }
+  }
+  false
 }
 
 ///|

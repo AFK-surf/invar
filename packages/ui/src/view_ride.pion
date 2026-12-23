@@ -808,6 +808,8 @@ struct Riding {
   // (what of it its list left out off its cut across (ListCull): that cut across, its clip's then what of it the window
   // showed (lo, hi each), in the list's own terms; empty: none left out so)
   mut cut : Array[Double]
+  // (a list's part drawn whole, nothing of it left out by that list's cut, so that it may be kept: ListCull::holds_part)
+  whole : Bool
 }
 
 ///|
@@ -1669,7 +1671,7 @@ fn ride_scan_range(
 
 ///|
 /// A row being drawn begun (`c` at (x, y), as opaque as `a`, laid out at (ux, uy)), its instances from here on its.
-fn Ctx::ride_begin_at(self : Ctx, id : view::NodeId, w : Double, h : Double, rev : Int, x : Double, y : Double, a : Double, ux : Double, uy : Double, clips : Int, rings : Int, island~ : Bool = false, holder~ : Bool = false) -> Unit {
+fn Ctx::ride_begin_at(self : Ctx, id : view::NodeId, w : Double, h : Double, rev : Int, x : Double, y : Double, a : Double, ux : Double, uy : Double, clips : Int, rings : Int, island~ : Bool = false, holder~ : Bool = false, whole~ : Bool = false) -> Unit {
   if !holder {
     ridings_rows.v = ridings_rows.v + 1
   }
@@ -1696,6 +1698,7 @@ fn Ctx::ride_begin_at(self : Ctx, id : view::NodeId, w : Double, h : Double, rev
     island: island,
     holder: holder,
     cut: empty_ride_doubles,
+    whole: whole,
   })
 }
 
@@ -1732,6 +1735,9 @@ fn Ctx::ride_end(self : Ctx, win_w~ : Double = 0.0, win_h~ : Double = 0.0) -> Un
     ridings_rows.v = ridings_rows.v - 1
   }
   let win = win_w > 0.0 && win_h > 0.0
+  // (in a list drawn whole as one: laid out along the list, not where the window shows it, and in the list's room, of
+  // which the frame's end leaves out nothing by where it lies; where each reaches asked all the same)
+  let in_list = list_riding.v is Some(l) && !l.spoiled
   if !r.spoiled && win {
     // (what it drew that the frame's end may leave out by where it lies: one left out now spoils it; else where each
     // reaches, its own box and, lying outside its own clip, that clip's edge facing it, is where the row reaches, so
@@ -1748,7 +1754,7 @@ fn Ctx::ride_end(self : Ctx, win_w~ : Double = 0.0, win_h~ : Double = 0.0) -> Un
         let c2 = s[b + 18].to_double()
         let c3 = s[b + 19].to_double()
         let said = view_clip_said(c0, c1, c2, c3)
-        if said && view_inst_off_clip_window(s, b, win_w, win_h, self.scale) {
+        if said && !in_list && view_inst_off_clip_window(s, b, win_w, win_h, self.scale) {
           r.spoiled = true
           break
         }
@@ -2184,15 +2190,122 @@ fn Ctx::ride_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, hoste
   let y0 = k.reach_y0
   let x1 = k.reach_x1
   let y1 = k.reach_y1
-  guard dx == 0.0 || ((kb & rk_inside_x) != 0L && ride_side(x0 + dx, x1 + dx, e[0], e[2]) == 0) else { return Option::None }
-  guard dy == 0.0 || ((kb & rk_inside_y) != 0L && ride_side(y0 + dy, y1 + dy, e[1], e[3]) == 0) else { return Option::None }
-  guard ride_clip_matches(clip_top(), e) else { return Option::None }
+  guard (dx == 0.0 || ((kb & rk_inside_x) != 0L && ride_side(x0 + dx, x1 + dx, e[0], e[2]) == 0)) &&
+  (dy == 0.0 || ((kb & rk_inside_y) != 0L && ride_side(y0 + dy, y1 + dy, e[1], e[3]) == 0)) &&
+  ride_clip_matches(clip_top(), e) else {
+    return if hosted || lost { Option::None } else { ride_kept_stepped(id, k, x, y, dx, dy) }
+  }
   // (what its list left out of it off its cut across: only in such a list, not moved across, its cut no wider)
   let ca = k.extra.cut_across
   guard ca.is_empty() || list_cull_row_fits(ca, dx, dy) else { return Option::None }
   // (holding what its list's cut across now leaves out, kept where it showed whole: walked anew, ListCull)
   guard !list_cull_row_holds_unseen(k, dx, dy) else { return Option::None }
   Some(k)
+}
+
+///|
+/// Row kept `k` of node `id`, (dx, dy) from where it was, as its list's anchor stepped on (list_anchor), the clip it is
+/// in gone as far as it did (ride_stepped): kept so from here on. None where that is not what moved it.
+fn ride_kept_stepped(id : view::NodeId, k : RideKept, x : Double, y : Double, dx : Double, dy : Double) -> Option[RideKept] {
+  guard list_riding.v is Some(_) && (dx == 0.0) != (dy == 0.0) && !ride_clip_matches(clip_top(), k.clip) else { return Option::None }
+  guard ride_stepped(k, x, y, dx, dy, clip_top()) is Some(st) else { return Option::None }
+  guard st.extra.cut_across.is_empty() || list_cull_row_fits(st.extra.cut_across, dx, dy) else { return Option::None }
+  guard !list_cull_row_holds_unseen(st, 0.0, 0.0) else { return Option::None }
+  ride_keep(id, st)
+  Some(st)
+}
+
+///|
+/// A clip's edge as good as none (push_unclipped's 1e9, either way).
+let ride_edge_none : Double = 1.0e8
+
+///|
+/// Row kept `k` as it would be kept at (x, y), (dx, dy) from where it was (one of them 0), where the clip it is in (the
+/// stack's at `at`) went as far: all it drew and each clip in it moved, nothing left where it was. What a list drawn
+/// whole as one holds goes so as the list's anchor steps on (list_anchor), its every clip with it. None where the clip
+/// is another than that, or rounded, or where `k` has what is drawn anew (pictures), glass or a group of its own.
+fn ride_stepped(k : RideKept, x : Double, y : Double, dx : Double, dy : Double, at : Int) -> Option[RideKept] {
+  let ex = k.extra
+  guard k.group() < 0 && ex.spots.is_empty() && ex.glass_ats.is_empty() && ex.band_ats.is_empty() else { return Option::None }
+  let e = k.clip
+  guard e.length() == clip_n && !clip_is_apart(at) else { return Option::None }
+  for j in 0..<clip_n {
+    let v = clip_stack[at + j]
+    if j >= 4 {
+      guard v == 0.0 && e[j] == 0.0 else { return Option::None }
+    } else if e[j].abs() >= ride_edge_none {
+      guard v == e[j] else { return Option::None }
+    } else {
+      guard (v - e[j] - (if j % 2 == 0 { dx } else { dy })).abs() < 1.0e-6 else { return Option::None }
+    }
+  }
+  let n = k.inst.length() / inst_size
+  // (each number of its clips and fades that is one moves: none is the clip's own, staying)
+  let nowhere = FixedArray::make(clip_n, 0.0 / 0.0)
+  let all = FixedArray::make(n, 0)
+  let mut union = 0
+  for i in 0..<n {
+    let b = i * inst_size
+    let mut mv = ride_moves(k.inst, b, nowhere)
+    for j in 0..<4 {
+      if k.inst[b + 16 + j].to_double().abs() >= ride_edge_none {
+        mv = mv & (-1 - (1 << j))
+      }
+    }
+    all[i] = mv
+    union = union | mv
+  }
+  let whole = ride_kept_new(rev=k.rev(), x=k.x, y=k.y, a=ex.a, ux=k.ux, uy=k.uy, scale=k.scale, zoom=ex.zoom, glyphs=k.glyphs(), owned=false, clip=e, inst=k.inst, moves=all, inside_x=false, inside_y=false, nodes=k.nodes(), kept=k.kept, group=-1, out=n, scrims=k.scrims(), moves_union=union, clips_match_e=false)
+  let inst = FixedArray::make(n * inst_size, 0.0f)
+  ride_put(whole, 0, n, inst, 0, dx, dy, 0.0, 0.0, 0.0, 0.0, 0.0)
+  // (the clip's own edges as it has them now, to the last bit)
+  let to = ride_clip_kept_at(at)
+  for i in 0..<n {
+    let b = i * inst_size + 16
+    for j in 0..<4 {
+      if k.inst[b + j] == e[j].to_float() { inst[b + j] = to[j].to_float() }
+    }
+  }
+  let moves = FixedArray::make(n, 0)
+  let (band_ats, glass_ats, has_outer_clip, moves_union, _) = ride_scan_range(inst, moves, 0, n, to, empty_ride_ints, empty_ride_ints, false, 0, true)
+  Some(ride_kept_new(
+    rev=k.rev(),
+    x~,
+    y~,
+    a=ex.a,
+    ux=k.ux,
+    uy=k.uy,
+    scale=k.scale,
+    zoom=ex.zoom,
+    glyphs=k.glyphs(),
+    owned=k.owned(),
+    clip=to,
+    inst~,
+    moves~,
+    owners_o=ex.owners_o,
+    owners_x0=ex.owners_x0,
+    owners_x1=ex.owners_x1,
+    owners_tat=ex.owners_tat,
+    owners_tgen=ex.owners_tgen,
+    owners_mk=ex.owners_mk,
+    reach_x0=k.reach_x0 + dx,
+    reach_y0=k.reach_y0 + dy,
+    reach_x1=k.reach_x1 + dx,
+    reach_y1=k.reach_y1 + dy,
+    inside_x=k.inside_x(),
+    inside_y=k.inside_y(),
+    nodes=k.nodes(),
+    kept=k.kept,
+    group=-1,
+    out=k.out(),
+    scrims=k.scrims(),
+    band_ats~,
+    glass_ats~,
+    has_outer_clip~,
+    moves_union~,
+    clips_match_e=k.clips_match_e(),
+    cut_across=ex.cut_across,
+  ))
 }
 
 ///|
@@ -3134,14 +3247,15 @@ fn ride_note_cycling(tree : view::Tree, id : view::NodeId) -> Unit {
 /// paragraph's node of words, alone or alone in what holds it: else its glyphs set and drawn again each time what holds
 /// it is gone through, as a rapidly updating text node does on every edit; a box drawing a ground alone is not worth
 /// keeping); not an old view, in its bones, glass, what a column scrolls by its offset alone, nor what was found holding
-/// such (ride_unkept). Each node gone through is marked so; one that changed lets go of what it kept.
-fn ride_holder_at(tree : view::Tree, p : view::PaintNode, rev : Int, x : Double, y : Double, a : Double) -> Bool {
+/// such (ride_unkept). Each node gone through is marked so; one that changed lets go of what it kept. `after`: so many
+/// times running instead (a list's part, gone through once each time its column has scrolled its band).
+fn ride_holder_at(tree : view::Tree, p : view::PaintNode, rev : Int, x : Double, y : Double, a : Double, after~ : Int = ride_holder_after) -> Bool {
   let id = p.id
   let cat = id.at
   let cgen = id.gen
   let now = tree.drawn_rev(id)
   let same = ride_walked_by(id, rev, now, x, y, a)
-  if same < ride_holder_after {
+  if same < after {
     if same == 0 && ride_kept.contains_at(cat, cgen) {
       ride_let_go(id)
     }

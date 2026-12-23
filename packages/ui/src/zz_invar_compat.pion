@@ -907,7 +907,7 @@ pub fn reset_glyph_atlas() -> Unit {
   glyphs_ahead_laid_keys.clear()
   glyphs_ahead_laid_bases.clear()
   paint_ahead_clear()
-  hidden_words_asked.clear()
+  hidden_words_let_go()
   fake_ahead_paint_count.v = 0
   view_blocks.clear()
   view_slide_lost.clear()
@@ -932,7 +932,7 @@ pub fn reset_glyph_atlas() -> Unit {
   glyphs_ahead_laid_keys.clear()
   glyphs_ahead_laid_bases.clear()
   paint_ahead_clear()
-  hidden_words_asked.clear()
+  hidden_words_let_go()
   fake_ahead_paint_count.v = 0
   view_blocks.clear()
   view_slide_lost.clear()

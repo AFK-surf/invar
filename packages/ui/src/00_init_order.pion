@@ -3239,6 +3239,10 @@ let glyphs_ahead_laid_bases : collections::OrderedMap[Int, Bool] = collections::
 // invar-process-global: process-wide shared font/glyph/shaping cache or table
 let hidden_words_asked : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
 
+// (how often hidden_words_asked was let go: hidden_words_let_go)
+// invar-process-global: process-wide shared font/glyph/shaping cache or table
+let hidden_words_gone : signals::Ref[Int] = signals::ref_new(0)
+
 let hidden_words_asked_most : Int = 1024
 
 // invar-process-global: process-wide shared runtime state

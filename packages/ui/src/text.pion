@@ -1321,7 +1321,7 @@ fn glyphs_forget(told~ : Bool = true, reason~ : AtlasResetReason = Other) -> Uni
   text_cache.fresh.clear()
   glyphs_laid.clear()
   // (unseen words asked ahead into an atlas let go: asked again, view_words_ahead_at)
-  hidden_words_asked.clear()
+  hidden_words_let_go()
   if !glyphs_ahead_laid_keys.is_empty() {
     glyphs_ahead_laid_keys.clear()
   }

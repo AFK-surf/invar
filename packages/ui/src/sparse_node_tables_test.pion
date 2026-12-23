@@ -109,6 +109,7 @@ fn sparse_measure(id : view::NodeId, x : Double, y : Double, s : Double, special
   m.push(x + 50.0)
   m.push(y + 60.0)
   m.push(special)
+  m.push(x)
   view_skip_close()
 }
 
@@ -122,7 +123,7 @@ test "sparse node tables: ViewSkipKept takes a slot only for what is measured" {
   view_skip_paint_rev.v = 7
   let far = 1.0e6
   sparse_measure(sparse_id(40000, 3), far, far, 2.0, 0.0)
-  debug_assert(kept.gen.length() == 1 && kept.rev.length() == 1 && kept.box.length() == 5, "one slot, not 40001")
+  debug_assert(kept.gen.length() == 1 && kept.rev.length() == 1 && kept.box.length() == 6, "one slot, not 40001")
   debug_assert(kept.slot_at(40000) == 0 && kept.slot_at(39999) == -1 && kept.slot_at(40256) == -1, "slot by index")
   debug_assert(kept.slot_pages.length() == (40000 >> 8) + 1, "pages up to the highest index's")
   let mut made = 0
@@ -140,7 +141,7 @@ test "sparse node tables: ViewSkipKept takes a slot only for what is measured" {
   debug_assert(kept.gen.length() == 2 && kept.slot_at(41000) == 1 && kept.gen[1] == view_skip_spoiled(1), "kept as spoiled")
   // (taken so as it began, nothing such found in it: kept as any other)
   sparse_measure(sparse_id(41000, 1), far, far, 2.0, 2.0)
-  debug_assert(kept.gen.length() == 2 && kept.gen[1] == 1 && kept.box[9] == 2.0, "kept clean in its slot")
+  debug_assert(kept.gen.length() == 2 && kept.gen[1] == 1 && kept.box[10] == 2.0, "kept clean in its slot")
   sparse_measure(sparse_id(41000, 1), far, far, 2.0, 1.0)
   // (pass over: a clip far from it)
   let saved = [clip_stack[0], clip_stack[1], clip_stack[2], clip_stack[3]]
@@ -150,29 +151,29 @@ test "sparse node tables: ViewSkipKept takes a slot only for what is measured" {
   clip_stack[2] = 100.0
   clip_stack[3] = 100.0
   let passed = view_skip_passed.v
-  debug_assert(view_skip_try_at(tree, 40000, 3, far, far, 2.0, 0), "passed over far from the clip")
+  debug_assert(view_skip_try_at(tree, 40000, 3, far, far, 2.0, 0, Option::None), "passed over far from the clip")
   debug_assert(view_skip_passed.v == passed + 1, "counted")
-  debug_assert(!view_skip_try_at(tree, 40000, 4, far, far, 2.0, 0), "another generation")
-  debug_assert(!view_skip_try_at(tree, 40000, 3, far, far, 1.0, 0), "another scale")
-  debug_assert(!view_skip_try_at(tree, 40000, 3, far, far, 2.0, -1), "no clip")
-  debug_assert(!view_skip_try_at(tree, 40000, 3, 10.0, 10.0, 2.0, 0), "near the clip")
-  debug_assert(!view_skip_try_at(tree, 39999, 3, far, far, 2.0, 0), "an index never measured")
-  debug_assert(!view_skip_try_at(tree, 40001, 3, far, far, 2.0, 0), "a neighbour never measured")
-  debug_assert(!view_skip_try_at(tree, 1 << 20, 3, far, far, 2.0, 0), "past what is kept")
-  debug_assert(!view_skip_try_at(tree, 41000, 1, far, far, 2.0, 0), "kept as spoiled, never passed over")
-  debug_assert(!view_skip_try_at(tree, -1, 3, far, far, 2.0, 0), "a negative index")
+  debug_assert(!view_skip_try_at(tree, 40000, 4, far, far, 2.0, 0, Option::None), "another generation")
+  debug_assert(!view_skip_try_at(tree, 40000, 3, far, far, 1.0, 0, Option::None), "another scale")
+  debug_assert(!view_skip_try_at(tree, 40000, 3, far, far, 2.0, -1, Option::None), "no clip")
+  debug_assert(!view_skip_try_at(tree, 40000, 3, 10.0, 10.0, 2.0, 0, Option::None), "near the clip")
+  debug_assert(!view_skip_try_at(tree, 39999, 3, far, far, 2.0, 0, Option::None), "an index never measured")
+  debug_assert(!view_skip_try_at(tree, 40001, 3, far, far, 2.0, 0, Option::None), "a neighbour never measured")
+  debug_assert(!view_skip_try_at(tree, 1 << 20, 3, far, far, 2.0, 0, Option::None), "past what is kept")
+  debug_assert(!view_skip_try_at(tree, 41000, 1, far, far, 2.0, 0, Option::None), "kept as spoiled, never passed over")
+  debug_assert(!view_skip_try_at(tree, -1, 3, far, far, 2.0, 0, Option::None), "a negative index")
   // (measured again: in its own slot; another node takes the next)
   view_skip_paint_rev.v = 9
   sparse_measure(sparse_id(40000, 5), far, far, 2.0, 0.0)
   debug_assert(kept.gen.length() == 2 && kept.gen[0] == 5 && kept.rev[0] == 9, "slot written in place")
   sparse_measure(sparse_id(5, 1), far, far, 3.0, 0.0)
-  debug_assert(kept.gen.length() == 3 && kept.box.length() == 15 && kept.slot_at(5) == 2 && kept.box[14] == 3.0, "next slot")
-  debug_assert(view_skip_try_at(tree, 5, 1, far, far, 3.0, 0), "the new slot passed over")
+  debug_assert(kept.gen.length() == 3 && kept.box.length() == 18 && kept.slot_at(5) == 2 && kept.box[16] == 3.0, "next slot")
+  debug_assert(view_skip_try_at(tree, 5, 1, far, far, 3.0, 0, Option::None), "the new slot passed over")
   // (what was kept and is now special: let go, its slot kept for it)
   sparse_measure(sparse_id(40000, 5), far, far, 2.0, 1.0)
   debug_assert(kept.gen[0] == view_skip_spoiled(5) && kept.slot_at(40000) == 0 && kept.gen.length() == 3, "let go in place")
-  debug_assert(!view_skip_try_at(tree, 40000, 5, far, far, 2.0, 0), "no longer passed over")
-  debug_assert(view_skip_try_at(tree, 5, 1, far, far, 3.0, 0), "the other slot untouched")
+  debug_assert(!view_skip_try_at(tree, 40000, 5, far, far, 2.0, 0, Option::None), "no longer passed over")
+  debug_assert(view_skip_try_at(tree, 5, 1, far, far, 3.0, 0, Option::None), "the other slot untouched")
   clip_changed()
   clip_stack[0] = saved[0]
   clip_stack[1] = saved[1]

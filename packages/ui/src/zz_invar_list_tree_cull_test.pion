@@ -237,13 +237,13 @@ fn ltc_run(cull : Bool, looks : Bool, steps : Array[Double], across~ : Bool = fa
     }
     scroll.put(steps[i])
     let r0 = ride_drawn.v
-    let l0 = list_cull_left.v + list_cull_passed.v
+    let l0 = list_cull_left.v + list_cull_passed.v + view_skip_passed.v
     let w0 = paint_nodes_walked.v
     t.frame_at(at)
     at = at + 16.0
     run.again.push(ride_drawn.v - r0)
     run.walked.push(paint_nodes_walked.v - w0)
-    run.cut.push(list_cull_left.v + list_cull_passed.v - l0)
+    run.cut.push(list_cull_left.v + list_cull_passed.v + view_skip_passed.v - l0)
     let d = ltc_drawn(ltc_w, ltc_h)
     run.shown.push(d.shown)
     run.all.push(d.all)
@@ -546,6 +546,176 @@ test "list tree cull: rows holding what is drawn at another size are drawn again
   }
 }
 
+// (a column holding one row alone, `parts` cards one under another in it, each of five boxes in a box, none clipping
+// what it holds; a line of the 41st card's ink by `ink`)
+fn ltc_page(root : view::View, scroll : view::Scroll, parts : Int, ink : signals::Signal[Int64], cut~ : Bool = false) -> Unit {
+  root.fill().ground(0xFFFFFFFFL)
+  root.box(fn(top : view::View) {
+    top.width(ltc_w).height(ltc_h).shrink(0.0)
+    top.scrolls(scroll, fn(held : view::View) {
+      held.as_col()
+      held.box(fn(page : view::View) {
+        page.as_col().gap(12.0).pad(16.0)
+        if cut { page.clips(true) }
+        for i in 0..<parts {
+          page.box(fn(card : view::View) {
+            card.as_col().gap(4.0).pad(8.0).shrink(0.0).ground(0xF2F2F7FFL).radius(12.0)
+            // (every third cut to its own round box, a line past its side)
+            if cut && i % 3 == 0 {
+              card.clips(true).border(0x0A84FFFFL, 1.0)
+              card.box(fn(b : view::View) { b.width(ltc_w).height(6.0).shrink(0.0).ground(0xFF3B30FFL) })
+            }
+            for j in 0..<5 {
+              card.box(fn(b : view::View) {
+                b.height(20.0).shrink(0.0).as_row()
+                b.box(fn(w : view::View) {
+                  if i == 40 && j == 2 {
+                    w.words("card \{i} line \{j}").ink(fn() { ink.get() })
+                  } else {
+                    w.words("card \{i} line \{j}")
+                  }
+                })
+              })
+            }
+          })
+        }
+      })
+    })
+  })
+}
+
+test "list tree cull: a page in one row walked again goes through what lies near what shows alone" {
+  let run = fn(skip : Bool, looks : Bool) {
+    let scroll = view::Scroll::list()
+    let ink = signals::signal(0x000000FFL)
+    let t = Tester::new(fn(_) { () }, platform=1, w=ltc_w, h=ltc_h, scale=3.0, time=0.0)
+    view_skip_enabled.v = skip
+    t.set_groups(true)
+    t.set_rows_on_pixels(true)
+    t.check_looks(looks)
+    set_view_app(fn(root : view::View) { ltc_page(root, scroll, 80, ink) })
+    t.draw()
+    t.frame_at(16.0)
+    t.frame_at(32.0)
+    let shown : Array[Array[String]] = []
+    let walked : Array[Int] = []
+    let mut at = 48.0
+    // (each step past the band: walked again; the last four after the ink of a card far below, then of one that shows)
+    let steps = [300.0, 600.0, 900.0, 1200.0, 1500.0, 1800.0, 6000.0, 300.0, 5600.0, 5900.0]
+    for i in 0..<steps.length() {
+      if i == 5 { ink.set(0xFF0000FFL) }
+      if i == 9 { ink.set(0x00FF00FFL) }
+      scroll.put(steps[i])
+      let w0 = paint_nodes_walked.v
+      t.frame_at(at)
+      at = at + 16.0
+      walked.push(paint_nodes_walked.v - w0)
+      shown.push(ltc_drawn(ltc_w, ltc_h).shown)
+    }
+    t.dispose()
+    view_skip_enabled.v = true
+    (shown, walked)
+  }
+  for looks in [false, true] {
+    let (shown, walked) = run(true, looks)
+    let (all, every) = run(false, looks)
+    for i in 0..<shown.length() {
+      ltc_check(shown[i] == all[i], "looks \{looks}: step \{i} shows as walked whole: \{shown[i].length()} of \{all[i].length()}")
+    }
+    if !looks {
+      // (its rows kept as they come in either way; past them, what is far or has nothing left to ask not gone through)
+      let mut went = 0
+      let mut whole = 0
+      for i in 1..<walked.length() {
+        went += walked[i]
+        whole += every[i]
+      }
+      ltc_check(whole > 3000 && went * 3 < whole, "walked\{ltc_ints(walked)} of\{ltc_ints(every)}")
+    }
+  }
+}
+
+test "list tree cull: what a list keeps goes with its anchor as that steps on, each clip with it" {
+  // (a page cut to its own box, which the anchor (list_anchor: 0, 1024 from 512 on, 2048 from 1536 on) moves as well)
+  let steps = [300.0, 520.0, 740.0, 960.0, 1180.0, 1400.0, 1620.0, 1840.0, 1620.0, 1400.0]
+  let run = fn(steps : Array[Double]) {
+    let scroll = view::Scroll::list()
+    let ink = signals::signal(0x000000FFL)
+    let t = Tester::new(fn(_) { () }, platform=1, w=ltc_w, h=ltc_h, scale=3.0, time=0.0)
+    t.set_groups(true)
+    t.set_rows_on_pixels(true)
+    set_view_app(fn(root : view::View) { ltc_page(root, scroll, 80, ink, cut=true) })
+    t.draw()
+    t.frame_at(16.0)
+    t.frame_at(32.0)
+    let shown : Array[Array[String]] = []
+    let walked : Array[Int] = []
+    let mut at = 48.0
+    for step in steps {
+      scroll.put(step)
+      let w0 = paint_nodes_walked.v
+      t.frame_at(at)
+      at = at + 16.0
+      walked.push(paint_nodes_walked.v - w0)
+      shown.push(ltc_drawn(ltc_w, ltc_h).shown)
+    }
+    t.dispose()
+    (shown, walked)
+  }
+  let (shown, walked) = run(steps)
+  for i in 0..<steps.length() {
+    let (first, _) = run([steps[i]])
+    ltc_check(shown[i] == first[0], "step \{i} shows as scrolled first there: \{shown[i].length()} of \{first[0].length()}")
+  }
+  // (each step past the band walked again: at the anchor's steps on (1, 6) what was kept not gone through either)
+  for i in [1, 6] {
+    ltc_check(walked[i] > 0 && walked[i] < 200, "step \{i}: walked\{ltc_ints(walked)}")
+  }
+}
+
+test "list tree cull: a part come in below the window's height in the list's own terms is kept the first time" {
+  // (the list drawn whole as one, laid out along itself: what comes in as it scrolls on lies past 805 there)
+  let scroll = view::Scroll::list()
+  let ids : Array[view::NodeId] = []
+  let t = Tester::new(fn(_) { () }, platform=1, w=ltc_w, h=ltc_h, scale=3.0, time=0.0)
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(top : view::View) {
+      top.width(ltc_w).height(ltc_h).shrink(0.0)
+      top.scrolls(scroll, fn(held : view::View) {
+        held.as_col()
+        held.box(fn(page : view::View) {
+          page.as_col()
+          for i in 0..<40 {
+            page.box(fn(card : view::View) {
+              ids.push(card.id())
+              card.as_col().height(100.0).shrink(0.0)
+              for j in 0..<5 {
+                card.box(fn(b : view::View) {
+                  b.height(20.0).shrink(0.0).as_row()
+                  b.box(fn(w : view::View) { w.words("card \{i} line \{j}") })
+                })
+              }
+            })
+          }
+        })
+      })
+    })
+  })
+  t.draw()
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+  scroll.put(300.0)
+  t.frame_at(48.0)
+  // (from 300 to 1105 shown: the cards from 900 to 1100, wholly past the window's height as laid out)
+  for i in [9, 10] {
+    ltc_check(ride_kept.contains_at(ids[i].at, ids[i].gen), "card \{i} kept as it first came in")
+  }
+  t.dispose()
+}
+
 test "list tree cull: a list's cut keeps what lies near what shows and notes how far in what it leaves reaches" {
   // (a column clipped to 0..351 by 100..700 in a 351 by 805 window, drawn moved up 1000: its band a quarter of 600)
   let hc : FixedArray[Double] = [0.0, 100.0, 351.0, 700.0]
@@ -683,4 +853,103 @@ test "list tree cull: a field and a look in a clip of no height keep going" {
     let off = ltc_held_void(false, with_field)
     ltc_check(on.0 == off.0 && on.1 == off.1, "field \{with_field}: drawn and looked at as without the cut: \{on.0} vs \{off.0} marks, \{on.1} vs \{off.1} looks")
   }
+}
+
+// (a page of 80 cards in one row walked again time after time where it lies, as the ink of its first card changes: how
+// many keys and which pictures the host is asked for ahead at each of four stages, and how many nodes are gone through)
+fn ltc_asked(skip : Bool) -> (Array[Int], Array[Array[String]], Array[Int]) {
+  hidden_words_let_go()
+  let keys : Array[Int] = []
+  let had = fake_ahead.v
+  fake_ahead.v = Some(keys)
+  let scroll = view::Scroll::list()
+  let ink = signals::signal(0x000000FFL)
+  let left = signals::signal(20.0)
+  let t = Tester::new(fn(_) { () }, platform=1, w=ltc_w, h=ltc_h, scale=3.0, time=0.0)
+  view_skip_enabled.v = skip
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  t.check_looks(false)
+  for i in 0..<80 { t.add_image("ltc/card\{i}.png", 120, 120) }
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(top : view::View) {
+      top.width(ltc_w).height(ltc_h).shrink(0.0).padding(fn() { (left.get(), 0.0, 40.0 - left.get(), 0.0) })
+      top.box(fn(col : view::View) {
+        col.fill()
+        col.scrolls(scroll, fn(held : view::View) {
+          held.as_col()
+          held.box(fn(page : view::View) {
+            page.as_col()
+            for i in 0..<80 {
+              page.box(fn(card : view::View) {
+                card.as_col().height(120.0).shrink(0.0)
+                for j in 0..<4 {
+                  card.box(fn(b : view::View) {
+                    b.height(20.0).shrink(0.0).as_row()
+                    b.box(fn(w : view::View) {
+                      if i == 0 { w.words("first \{j}").ink(fn() { ink.get() }) } else { w.words("card \{i} line \{j}") }
+                    })
+                  })
+                }
+                // (words and a picture in one node)
+                card.box(fn(b : view::View) {
+                  b.width(40.0).height(40.0).shrink(0.0).words("both \{i}").image(Some(("ltc/card\{i}.png", "", 0)))
+                })
+              })
+            }
+          })
+        })
+      })
+    })
+  })
+  t.draw()
+  let mut at = 16.0
+  let mut n = 0
+  let again = fn(times : Int) {
+    for _ in 0..<times {
+      n += 1
+      ink.set(0xFFL | (n * 256).to_int64())
+      t.frame_at(at)
+      at = at + 16.0
+    }
+  }
+  let asked : Array[Int] = []
+  let loads : Array[Array[String]] = []
+  let walked : Array[Int] = []
+  // (all asked, from the first frame on; those asked let go; moved across by part of a pixel; the pictures' decodes let go)
+  for stage in 0..<4 {
+    let k0 = if stage == 0 { 0 } else { keys.length() }
+    let l0 = if stage == 0 { 0 } else { t.image_loads().length() }
+    if stage == 1 { hidden_words_let_go() }
+    if stage == 2 { left.set(20.125) }
+    if stage == 3 { for i in 0..<80 { image_cache.remove("ltc/card\{i}.png") } }
+    again(12)
+    let w0 = paint_nodes_walked.v
+    again(1)
+    walked.push(paint_nodes_walked.v - w0)
+    asked.push(keys.length() - k0)
+    let srcs : Array[String] = []
+    let all = t.image_loads()
+    for i in l0..<all.length() { srcs.push(all[i].0) }
+    loads.push(srcs)
+  }
+  t.dispose()
+  view_skip_enabled.v = true
+  fake_ahead.v = had
+  hidden_words_let_go()
+  (asked, loads, walked)
+}
+
+test "list tree cull: what lies near what shows is asked ahead again as what it asked stands no more" {
+  let (asked, loads, walked) = ltc_asked(true)
+  let (all, every, whole) = ltc_asked(false)
+  for i in 0..<4 {
+    ltc_check(asked[i] == all[i], "stage \{i}: keys asked\{ltc_ints(asked)}, gone through whole\{ltc_ints(all)}")
+    ltc_check(loads[i] == every[i], "stage \{i}: \{loads[i].length()} pictures asked, gone through whole \{every[i].length()}")
+  }
+  ltc_check(all[0] > 0 && all[1] > 0 && all[2] > 0, "words asked at each stage\{ltc_ints(all)}")
+  // (some past the list's cut: ten cards at most lie within it)
+  ltc_check(every[3].length() > 10, "pictures of cards past the cut asked again: \{every[3].length()}")
+  ltc_check(walked[0] < whole[0], "gone through\{ltc_ints(walked)} of\{ltc_ints(whole)}")
 }
