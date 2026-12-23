@@ -52,6 +52,8 @@ pub fn native_host() -> hostapi::Host {
   h.display_corner_at = Some(display_corner_at)
   h.set_window_backdrop = Some(set_window_backdrop)
   h.set_window_backdrop_rect = Some(set_window_backdrop_rect)
+  h.set_window_backdrop_appearance = Some(set_window_backdrop_appearance)
+  h.set_window_backdrop_opacity = Some(set_window_backdrop_opacity)
   h.window_backdrop_supported = Some(window_backdrop_supported)
   h.window_drag = window_drag
   h.start_file_drag = start_file_drag

@@ -359,9 +359,10 @@ void mb_render_skip_hidden(void) { render_skip_hidden_calls++; }
 static uint64_t render_last_receipt;
 // (nonzero: the renderer fails the next presents, none counted as presented)
 static int render_present_fail;
+static int render_last_layers_changed;
 int mb_render_present_frame(const float *inst, int32_t count, double r, double g, double b, uint64_t receipt,
                             int spin_changed) {
-  (void)spin_changed;
+  render_last_layers_changed = spin_changed;
   render_last_receipt = receipt;
   mb_render_present(inst, count, r, g, b);
   return render_present_fail ? 0 : 1;
@@ -6796,6 +6797,521 @@ static void test_rounded_keep_warm_panel(void) {
   unsetenv("INVAR_WINDOW");
 }
 
+static void (^backdrop_rect_before_present)(void);
+static void (^backdrop_rect_after_present)(void);
+static BOOL backdrop_rect_do_present;
+
+static void backdrop_rect_frame_cb(int32_t wid, double w, double h, double scale, double t) {
+  (void)wid, (void)w, (void)h, (void)scale, (void)t;
+  if (backdrop_rect_before_present) backdrop_rect_before_present();
+  if (backdrop_rect_do_present) mb_host_present(NULL, 0, 0.0, 0.0, 0.0);
+  if (backdrop_rect_after_present) backdrop_rect_after_present();
+}
+
+static void run_backdrop_rect_frame_ex(MBWinSlot *slot, BOOL do_present, BOOL force_revealing,
+                                       void (^before_present)(void), void (^after_present)(void)) {
+  mb_frame_fn saved = mb_cb.frame;
+  backdrop_rect_before_present = before_present;
+  backdrop_rect_after_present = after_present;
+  backdrop_rect_do_present = do_present;
+  render_last_layers_changed = -1;
+  if (force_revealing) slot.revealing = YES;
+  mb_cb.frame = backdrop_rect_frame_cb;
+  [slot.view drawFrame];
+  mb_cb.frame = saved;
+  backdrop_rect_before_present = nil;
+  backdrop_rect_after_present = nil;
+}
+
+static void run_backdrop_rect_frame(MBWinSlot *slot, BOOL do_present, void (^before_present)(void),
+                                    void (^after_present)(void)) {
+  run_backdrop_rect_frame_ex(slot, do_present, YES, before_present, after_present);
+}
+
+static void test_backdrop_rect_material_and_sync(void) {
+  int back = win_active;
+  NSString *clearSpec = @"{\"panel\":true,\"borderless\":true,\"clear\":true,\"visible\":true,"
+                        @"\"x\":40,\"y\":40,\"w\":300,\"h\":200}";
+  int pw = mb_host_windows(1, 0, mb_string_from_ns(clearSpec));
+  CHECK(pw > 0);
+  MBWinSlot *ps = win_slots[@(pw)];
+  CHECK(ps != nil && ps.clearWindow && ps.box != nil && ps.view != nil);
+  if (!ps) {
+    win_use(back);
+    return;
+  }
+
+  CGFloat boxH = ps.box.bounds.size.height;
+  Class glassCls = NSClassFromString(@"NSGlassEffectView");
+
+  // 1. In own frame before present: setter only records (no view created yet); after frame ends, view is created
+  //    at box.subviews[0] with expected frame/radius/alpha/appearance and renderer saw layers_changed == 1.
+  win_use(pw);
+  CHECK(mb_host_set_window_backdrop_appearance(-2) == 0);
+  CHECK(mb_host_set_window_backdrop_appearance(2) == 0);
+  CHECK(mb_host_set_window_backdrop_appearance(1) == 1);
+  CHECK(mb_host_set_window_backdrop_opacity(0.65) == 1);
+  CHECK(ps.backdropRectView == nil);
+
+  __block BOOL viewNilRightAfterSetter = NO;
+  run_backdrop_rect_frame(ps, YES, ^{
+    CHECK(mb_host_set_window_backdrop_rect(20.0, 30.0, 160.0, 80.0, 16.0) == 1);
+    viewNilRightAfterSetter = (ps.backdropRectView == nil);
+  }, nil);
+  CHECK(viewNilRightAfterSetter);
+  CHECK(render_last_layers_changed == 1);
+  CHECK(ps.backdropRectView != nil);
+  CHECK(ps.box.subviews.count >= 2 && ps.box.subviews[0] == ps.backdropRectView);
+  CGFloat wantY1 = ps.box.isFlipped ? 30.0 : (boxH - 30.0 - 80.0);
+  NSRect wantFrame1 = NSMakeRect(20.0, wantY1, 160.0, 80.0);
+  CHECK(NSEqualRects(ps.backdropRectView.frame, wantFrame1));
+  if (glassCls) {
+    CHECK([ps.backdropRectView isKindOfClass:glassCls]);
+    CHECK(fabs([[ps.backdropRectView valueForKey:@"cornerRadius"] doubleValue] - 16.0) < 1e-4);
+  } else {
+    CHECK([ps.backdropRectView isKindOfClass:[NSVisualEffectView class]]);
+    CHECK(((NSVisualEffectView *)ps.backdropRectView).maskImage != nil);
+  }
+  NSPoint insideBox = NSMakePoint(wantFrame1.origin.x + wantFrame1.size.width * 0.5,
+                                  wantFrame1.origin.y + wantFrame1.size.height * 0.5);
+  CHECK([ps.box hitTest:insideBox] != ps.backdropRectView);
+  CHECK([ps.backdropRectView hitTest:NSMakePoint(40.0, 40.0)] == nil);
+  CHECK(fabs(ps.backdropRectView.alphaValue - 0.65) < 1e-4);
+  CHECK([ps.backdropRectView.appearance.name isEqualToString:NSAppearanceNameDarkAqua]);
+
+  // 9. Consecutive frames with identical rect: renderer receives layers_changed == 0.
+  for (int i = 0; i < 4; i++) {
+    run_backdrop_rect_frame(ps, YES, ^{
+      CHECK(mb_host_set_window_backdrop_rect(20.0, 30.0, 160.0, 80.0, 16.0) == 1);
+    }, nil);
+    CHECK(render_last_layers_changed == 0);
+  }
+
+  // 2. Outside frame: setter leaves view frame unchanged and requests a frame; next presented frame applies it.
+  win_use(pw);
+  ps.view.wantFrame = NO;
+  CHECK(mb_host_set_window_backdrop_rect(30.0, 40.0, 150.0, 70.0, 12.0) == 1);
+  CHECK(NSEqualRects(ps.backdropRectView.frame, wantFrame1));
+  CHECK(ps.view.wantFrame == YES);
+  run_backdrop_rect_frame(ps, YES, nil, nil);
+  CGFloat wantY2 = ps.box.isFlipped ? 40.0 : (boxH - 40.0 - 70.0);
+  NSRect wantFrame2 = NSMakeRect(30.0, wantY2, 150.0, 70.0);
+  CHECK(render_last_layers_changed == 1);
+  CHECK(NSEqualRects(ps.backdropRectView.frame, wantFrame2));
+
+  // 3. Inside another window's frame callback, win_use(pw) sets a new rect for pw:
+  //    after that other window's frame ends, pw's view is still unchanged and pw requested a frame;
+  //    pw's own frame then applies it.
+  int ow = mb_host_windows(1, 0, mb_string_from_ns(@"{\"visible\":true,\"w\":240,\"h\":160}"));
+  CHECK(ow > 0);
+  MBWinSlot *os = win_slots[@(ow)];
+  CHECK(os != nil && !os.clearWindow);
+  ps.view.wantFrame = NO;
+  run_backdrop_rect_frame(os, YES, ^{
+    win_use(pw);
+    CHECK(mb_host_set_window_backdrop_rect(36.0, 44.0, 140.0, 64.0, 10.0) == 1);
+    win_use(ow);
+  }, nil);
+  CHECK(NSEqualRects(ps.backdropRectView.frame, wantFrame2));
+  CHECK(ps.view.wantFrame == YES);
+  run_backdrop_rect_frame(ps, YES, nil, nil);
+  CGFloat wantY3 = ps.box.isFlipped ? 44.0 : (boxH - 44.0 - 64.0);
+  NSRect wantFrame3 = NSMakeRect(36.0, wantY3, 140.0, 64.0);
+  CHECK(render_last_layers_changed == 1);
+  CHECK(NSEqualRects(ps.backdropRectView.frame, wantFrame3));
+
+  // 4. Failed present (render_present_fail = 1): does not apply; clearing fail and running next frame applies it.
+  render_present_fail = 1;
+  run_backdrop_rect_frame(ps, YES, ^{
+    CHECK(mb_host_set_window_backdrop_rect(42.0, 48.0, 130.0, 60.0, 10.0) == 1);
+  }, nil);
+  CHECK(render_last_layers_changed == 1);
+  CHECK(NSEqualRects(ps.backdropRectView.frame, wantFrame3));
+  render_present_fail = 0;
+  run_backdrop_rect_frame(ps, YES, nil, nil);
+  CGFloat wantY4 = ps.box.isFlipped ? 48.0 : (boxH - 48.0 - 60.0);
+  NSRect wantFrame4 = NSMakeRect(42.0, wantY4, 130.0, 60.0);
+  CHECK(render_last_layers_changed == 1);
+  CHECK(NSEqualRects(ps.backdropRectView.frame, wantFrame4));
+
+  // 5. Present first, then set new rect in the same frame callback: not applied this frame, requests next frame;
+  //    next frame applies it.
+  ps.view.wantFrame = NO;
+  run_backdrop_rect_frame(ps, YES, nil, ^{
+    CHECK(mb_host_set_window_backdrop_rect(48.0, 52.0, 120.0, 56.0, 8.0) == 1);
+  });
+  CHECK(render_last_layers_changed == 0);
+  CHECK(NSEqualRects(ps.backdropRectView.frame, wantFrame4));
+  CHECK(ps.view.wantFrame == YES);
+  run_backdrop_rect_frame(ps, YES, nil, nil);
+  CGFloat wantY5 = ps.box.isFlipped ? 52.0 : (boxH - 52.0 - 56.0);
+  NSRect wantFrame5 = NSMakeRect(48.0, wantY5, 120.0, 56.0);
+  CHECK(render_last_layers_changed == 1);
+  CHECK(NSEqualRects(ps.backdropRectView.frame, wantFrame5));
+
+  // 6. Frame callback sets rect and does not call mb_host_present across consecutive frames:
+  //    stays owed without self-waking (wantFrame stays NO); next presented frame applies it.
+  ps.view.wantFrame = NO;
+  run_backdrop_rect_frame(ps, NO, ^{
+    CHECK(mb_host_set_window_backdrop_rect(10.0, 15.0, 60.0, 40.0, 8.0) == 1);
+  }, nil);
+  CHECK(render_last_layers_changed == -1);
+  CHECK(NSEqualRects(ps.backdropRectView.frame, wantFrame5));
+  CHECK(mac_backdrop_rect_owed(ps) == YES);
+  CHECK(ps.view.wantFrame == NO);
+  for (int i = 0; i < 3; i++) {
+    ps.view.wantFrame = NO;
+    run_backdrop_rect_frame(ps, NO, i == 1 ? ^{
+      CHECK(mb_host_set_window_backdrop_rect(10.0, 15.0, 60.0, 40.0, 8.0) == 1);
+    } : nil, nil);
+    CHECK(render_last_layers_changed == -1);
+    CHECK(NSEqualRects(ps.backdropRectView.frame, wantFrame5));
+    CHECK(mac_backdrop_rect_owed(ps) == YES);
+    CHECK(ps.view.wantFrame == NO);
+  }
+  run_backdrop_rect_frame(ps, YES, nil, nil);
+  CGFloat wantY6 = ps.box.isFlipped ? 15.0 : (boxH - 15.0 - 40.0);
+  NSRect wantFrame6 = NSMakeRect(10.0, wantY6, 60.0, 40.0);
+  CHECK(render_last_layers_changed == 1);
+  CHECK(NSEqualRects(ps.backdropRectView.frame, wantFrame6));
+
+  // 6c. Outside-frame set wakes at most once; consecutive non-presenting frames do not re-wake.
+  win_use(pw);
+  ps.view.wantFrame = NO;
+  CHECK(mb_host_set_window_backdrop_rect(12.0, 16.0, 64.0, 42.0, 8.0) == 1);
+  CHECK(ps.view.wantFrame == YES);
+  for (int i = 0; i < 3; i++) {
+    ps.view.wantFrame = NO;
+    run_backdrop_rect_frame(ps, NO, nil, nil);
+    CHECK(render_last_layers_changed == -1);
+    CHECK(NSEqualRects(ps.backdropRectView.frame, wantFrame6));
+    CHECK(mac_backdrop_rect_owed(ps) == YES);
+    CHECK(ps.view.wantFrame == NO);
+  }
+  run_backdrop_rect_frame(ps, YES, nil, nil);
+  CGFloat wantY6c = ps.box.isFlipped ? 16.0 : (boxH - 16.0 - 42.0);
+  NSRect wantFrame6c = NSMakeRect(12.0, wantY6c, 64.0, 42.0);
+  CHECK(render_last_layers_changed == 1);
+  CHECK(NSEqualRects(ps.backdropRectView.frame, wantFrame6c));
+  run_backdrop_rect_frame(ps, YES, ^{
+    CHECK(mb_host_set_window_backdrop_rect(10.0, 15.0, 60.0, 40.0, 8.0) == 1);
+  }, nil);
+  CHECK(NSEqualRects(ps.backdropRectView.frame, wantFrame6));
+
+  // 6b. Invisible window frame: mb_host_present returns early without invoking the renderer;
+  //     material stays unchanged and owed without requesting a frame; re-showing holds/schedules a frame.
+  win_use(pw);
+  mb_host_window_set_visible(pw, 0);
+  ps.revealing = NO;
+  ps.view.wantFrame = NO;
+  run_backdrop_rect_frame_ex(ps, YES, NO, ^{
+    CHECK(mb_host_set_window_backdrop_rect(14.0, 18.0, 70.0, 44.0, 9.0) == 1);
+  }, nil);
+  CHECK(render_last_layers_changed == -1);
+  CHECK(NSEqualRects(ps.backdropRectView.frame, wantFrame6));
+  CHECK(mac_backdrop_rect_owed(ps) == YES);
+  CHECK(ps.view.wantFrame == NO);
+  CHECK(ps.view.held == NO);
+  mb_host_window_set_visible(pw, 1);
+  CHECK(ps.view.held == YES);
+  run_backdrop_rect_frame(ps, YES, nil, nil);
+  CGFloat wantY6b = ps.box.isFlipped ? 18.0 : (boxH - 18.0 - 44.0);
+  NSRect wantFrame6b = NSMakeRect(14.0, wantY6b, 70.0, 44.0);
+  CHECK(render_last_layers_changed == 1);
+  CHECK(NSEqualRects(ps.backdropRectView.frame, wantFrame6b));
+  // Restore wantFrame6 for steps 7-8 below.
+  run_backdrop_rect_frame(ps, YES, ^{
+    CHECK(mb_host_set_window_backdrop_rect(10.0, 15.0, 60.0, 40.0, 8.0) == 1);
+  }, nil);
+  CHECK(NSEqualRects(ps.backdropRectView.frame, wantFrame6));
+
+  // 7. Changing only window zoom (without re-calling setter) recomputes frame & radius on the next frame,
+  //    and restores when zoom returns to 1.0.
+  win_use(pw);
+  mb_host_set_window_zoom(2.0);
+  run_backdrop_rect_frame(ps, YES, nil, nil);
+  CGFloat zoomY = ps.box.isFlipped ? 30.0 : (boxH - 30.0 - 80.0);
+  NSRect zoomFrame = NSMakeRect(20.0, zoomY, 120.0, 80.0);
+  CHECK(render_last_layers_changed == 1);
+  CHECK(NSEqualRects(ps.backdropRectView.frame, zoomFrame));
+  CHECK(fabs(ps.backdropRectRadius - 16.0) < 1e-4);
+
+  // 8. Overflowing coordinate under zoom 2.0 returns 0 and leaves both view and desired rect untouched.
+  CHECK(mb_host_set_window_backdrop_rect(1e308, 10.0, 100.0, 50.0, 8.0) == 0);
+  CHECK(NSEqualRects(ps.backdropRectView.frame, zoomFrame));
+  CHECK(ps.backdropRectX == 10.0 && ps.backdropRectW == 60.0);
+  mb_host_set_window_zoom(1.0);
+  run_backdrop_rect_frame(ps, YES, nil, nil);
+  CHECK(render_last_layers_changed == 1);
+  CHECK(NSEqualRects(ps.backdropRectView.frame, wantFrame6));
+  CHECK(fabs(ps.backdropRectRadius - 8.0) < 1e-4);
+
+  // 14. Far-edge overflow at zoom 1.0 returns 0 and leaves desired state and view untouched.
+  CHECK(mb_host_set_window_backdrop_rect(1e308, 10.0, 1e308, 50.0, 8.0) == 0);
+  CHECK(mb_host_set_window_backdrop_rect(10.0, 1e308, 50.0, 1e308, 8.0) == 0);
+  CHECK(NSEqualRects(ps.backdropRectView.frame, wantFrame6));
+  CHECK(ps.backdropRectX == 10.0 && ps.backdropRectY == 15.0 && ps.backdropRectW == 60.0 && ps.backdropRectH == 40.0);
+
+  // 15. Derived owed: applied A -> set B (no present) -> set back to A -> not owed, next frame layers_changed == 0.
+  CHECK(mb_host_set_window_backdrop_rect(22.0, 25.0, 72.0, 42.0, 10.0) == 1);
+  CHECK(mac_backdrop_rect_owed(ps) == YES);
+  CHECK(mb_host_set_window_backdrop_rect(10.0, 15.0, 60.0, 40.0, 8.0) == 1);
+  CHECK(mac_backdrop_rect_owed(ps) == NO);
+  run_backdrop_rect_frame(ps, YES, nil, nil);
+  CHECK(render_last_layers_changed == 0);
+
+  // 11. Present outside any frame (frame_view == nil): applies on success; leaves owed on failure.
+  CHECK(frame_view == nil);
+  win_use(pw);
+  CHECK(mb_host_set_window_backdrop_rect(16.0, 20.0, 80.0, 48.0, 10.0) == 1);
+  CGFloat wantY11a = ps.box.isFlipped ? 20.0 : (boxH - 20.0 - 48.0);
+  NSRect wantFrame11a = NSMakeRect(16.0, wantY11a, 80.0, 48.0);
+  render_last_layers_changed = -1;
+  ps.revealing = YES;
+  mb_host_present(NULL, 0, 0.0, 0.0, 0.0);
+  CHECK(render_last_layers_changed == 1);
+  CHECK(NSEqualRects(ps.backdropRectView.frame, wantFrame11a));
+  CHECK(mac_backdrop_rect_owed(ps) == NO);
+
+  render_present_fail = 1;
+  CHECK(mb_host_set_window_backdrop_rect(20.0, 24.0, 84.0, 50.0, 10.0) == 1);
+  render_last_layers_changed = -1;
+  ps.revealing = YES;
+  mb_host_present(NULL, 0, 0.0, 0.0, 0.0);
+  CHECK(render_last_layers_changed == 1);
+  CHECK(NSEqualRects(ps.backdropRectView.frame, wantFrame11a));
+  CHECK(mac_backdrop_rect_owed(ps) == YES);
+  render_present_fail = 0;
+  ps.revealing = YES;
+  mb_host_present(NULL, 0, 0.0, 0.0, 0.0);
+  CGFloat wantY11b = ps.box.isFlipped ? 24.0 : (boxH - 24.0 - 50.0);
+  NSRect wantFrame11b = NSMakeRect(20.0, wantY11b, 84.0, 50.0);
+  CHECK(NSEqualRects(ps.backdropRectView.frame, wantFrame11b));
+
+  // 12. Embedded surface clear: mb_embed_clear_visual removes backdropRectView with the canvas while keeping
+  //     desired state; failed present leaves both cleared/hidden; succeeded present restores both in one call.
+  {
+    BOOL saved_embed = embed_mode;
+    embed_mode = YES;
+    NSRect er = NSMakeRect(0, 0, 300, 200);
+    MockStateWindow *hw = [[MockStateWindow alloc] initWithContentRect:er
+                                                             styleMask:NSWindowStyleMaskBorderless
+                                                               backing:NSBackingStoreBuffered
+                                                                 defer:NO];
+    hw.releasedWhenClosed = NO;
+    hw.mockVisible = YES;
+    NSView *content = [[NSView alloc] initWithFrame:er];
+    hw.contentView = content;
+    NSView *parent = [[NSView alloc] initWithFrame:er];
+    [content addSubview:parent];
+    int32_t ewid = mb_embed_attach_ex((__bridge void *)parent, 1, 0);
+    CHECK(ewid > 0);
+    MBWinSlot *es = win_slot_of(ewid);
+    CHECK(es != nil && es.clearWindow && es.box != nil && es.view != nil);
+    if (es) {
+      win_use(ewid);
+      run_backdrop_rect_frame(es, YES, ^{
+        CHECK(mb_host_set_window_backdrop_rect(12.0, 16.0, 120.0, 64.0, 10.0) == 1);
+      }, nil);
+      CGFloat eboxH = es.box.bounds.size.height;
+      CGFloat ewantY = es.box.isFlipped ? 16.0 : (eboxH - 16.0 - 64.0);
+      NSRect ewantFrame = NSMakeRect(12.0, ewantY, 120.0, 64.0);
+      CHECK(es.backdropRectView != nil && NSEqualRects(es.backdropRectView.frame, ewantFrame));
+      CHECK(mb_embed_clear_visual(ewid) == 1);
+      CHECK(es.backdropRectView == nil);
+      CHECK(es.backdropRectOn == YES);
+      CHECK(es.view.layer.hidden == YES);
+      CHECK(mac_backdrop_rect_owed(es) == YES);
+
+      render_present_fail = 1;
+      run_backdrop_rect_frame(es, YES, nil, nil);
+      CHECK(es.backdropRectView == nil);
+      CHECK(es.view.layer.hidden == YES);
+
+      render_present_fail = 0;
+      run_backdrop_rect_frame(es, YES, nil, nil);
+      CHECK(render_last_layers_changed == 1);
+      CHECK(es.backdropRectView != nil && NSEqualRects(es.backdropRectView.frame, ewantFrame));
+      CHECK(es.view.layer.hidden == NO);
+      mb_embed_detach(ewid);
+    }
+    [hw close];
+    embed_mode = saved_embed;
+    win_use(pw);
+  }
+
+  // 13. Whole-window backdrop coexistence (both orders) on a clear window with cornerRadius.
+  {
+    NSString *bwSpec = @"{\"panel\":true,\"borderless\":true,\"clear\":true,\"visible\":true,"
+                       @"\"cornerRadius\":12,\"x\":60,\"y\":60,\"w\":280,\"h\":180}";
+    int bw = mb_host_windows(1, 0, mb_string_from_ns(bwSpec));
+    CHECK(bw > 0);
+    MBWinSlot *bs = win_slots[@(bw)];
+    CHECK(bs != nil && bs.clearWindow);
+    if (bs) {
+      win_use(bw);
+      // Order A: whole-window backdrop first, then rect.
+      CHECK(mb_host_set_window_backdrop(1) == 1);
+      CHECK(bs.backdropView != nil && bs.backdropView.hidden == NO);
+      render_present_fail = 1;
+      run_backdrop_rect_frame(bs, YES, ^{
+        CHECK(mb_host_set_window_backdrop_rect(10.0, 10.0, 100.0, 60.0, 8.0) == 1);
+      }, nil);
+      CHECK(bs.backdropView.hidden == NO && bs.backdropRectView == nil);
+      render_present_fail = 0;
+      run_backdrop_rect_frame(bs, YES, nil, nil);
+      CHECK(render_last_layers_changed == 1);
+      CHECK(bs.backdropView.hidden == YES && bs.backdropRectView != nil);
+
+      // Failed present on clear does not unhide whole-window backdrop early.
+      render_present_fail = 1;
+      run_backdrop_rect_frame(bs, YES, ^{
+        CHECK(mb_host_set_window_backdrop_rect(0.0, 0.0, 0.0, 0.0, 0.0) == 1);
+      }, nil);
+      CHECK(bs.backdropView.hidden == YES && bs.backdropRectView != nil);
+      render_present_fail = 0;
+      run_backdrop_rect_frame(bs, YES, nil, nil);
+      CHECK(render_last_layers_changed == 1);
+      CHECK(bs.backdropView.hidden == NO && bs.backdropRectView == nil);
+
+      // Order B: rect applied first, then whole-window backdrop -> newly created backdropView starts hidden;
+      // clearing rect unhides it on the next presented frame.
+      CHECK(mb_host_set_window_backdrop(0) == 1);
+      CHECK(bs.backdropView == nil);
+      run_backdrop_rect_frame(bs, YES, ^{
+        CHECK(mb_host_set_window_backdrop_rect(12.0, 12.0, 90.0, 50.0, 8.0) == 1);
+      }, nil);
+      CHECK(bs.backdropRectView != nil);
+      CHECK(mb_host_set_window_backdrop(1) == 1);
+      CHECK(bs.backdropView != nil && bs.backdropView.hidden == YES);
+      run_backdrop_rect_frame(bs, YES, ^{
+        CHECK(mb_host_set_window_backdrop_rect(0.0, 0.0, 0.0, 0.0, 0.0) == 1);
+      }, nil);
+      CHECK(bs.backdropRectView == nil && bs.backdropView.hidden == NO);
+
+      setenv("INVAR_WINDOW", "1", 1);
+      mb_host_windows(3, bw, mb_string_from_ns(@""));
+      CHECK(wait_until(^BOOL { return win_slots[@(bw)] == nil; }, MB_TEST_WAIT_MOST,
+                       "coexistence backdrop test window slot gone", ^NSString * {
+                         return slots_left(@[ @(bw) ]);
+                       }));
+      unsetenv("INVAR_WINDOW");
+    }
+    win_use(pw);
+  }
+
+  // 10. Radius clamping, non-finite coordinate rejection, non-finite radius -> 0, opacity/appearance, clear,
+  //     opaque & overlay rejection, and window-close cleanup.
+  run_backdrop_rect_frame(ps, YES, ^{
+    CHECK(mb_host_set_window_backdrop_rect(24.0, 34.0, 160.0, 80.0, 999.0) == 1);
+  }, nil);
+  CHECK(fabs(ps.backdropRectRadius - 40.0) < 1e-4);
+
+  NSView *kept = ps.backdropRectView;
+  NSRect keptFrame = kept.frame;
+  CHECK(mb_host_set_window_backdrop_rect(NAN, 10.0, 100.0, 50.0, 8.0) == 0);
+  run_backdrop_rect_frame(ps, YES, nil, nil);
+  CHECK(render_last_layers_changed == 0);
+  CHECK(ps.backdropRectView == kept && NSEqualRects(ps.backdropRectView.frame, keptFrame));
+
+  run_backdrop_rect_frame(ps, YES, ^{
+    CHECK(mb_host_set_window_backdrop_rect(10.0, 10.0, 100.0, 50.0, NAN) == 1);
+  }, nil);
+  CHECK(ps.backdropRectView != nil && fabs(ps.backdropRectRadius - 0.0) < 1e-4);
+  if (glassCls) {
+    CHECK(fabs([[ps.backdropRectView valueForKey:@"cornerRadius"] doubleValue] - 0.0) < 1e-4);
+  } else {
+    CHECK(((NSVisualEffectView *)ps.backdropRectView).maskImage == nil);
+  }
+  run_backdrop_rect_frame(ps, YES, ^{
+    CHECK(mb_host_set_window_backdrop_rect(12.0, 10.0, 100.0, 50.0, INFINITY) == 1);
+  }, nil);
+  CHECK(ps.backdropRectView != nil && fabs(ps.backdropRectRadius - 0.0) < 1e-4);
+  if (glassCls) {
+    CHECK(fabs([[ps.backdropRectView valueForKey:@"cornerRadius"] doubleValue] - 0.0) < 1e-4);
+  } else {
+    CHECK(((NSVisualEffectView *)ps.backdropRectView).maskImage == nil);
+  }
+
+  run_backdrop_rect_frame(ps, YES, ^{
+    CHECK(mb_host_set_window_backdrop_opacity(0.35) == 1);
+  }, nil);
+  CHECK(fabs(ps.backdropRectView.alphaValue - 0.35) < 1e-4);
+  run_backdrop_rect_frame(ps, YES, ^{
+    CHECK(mb_host_set_window_backdrop_opacity(-0.5) == 1);
+  }, nil);
+  CHECK(fabs(ps.backdropRectView.alphaValue - 0.0) < 1e-4);
+  run_backdrop_rect_frame(ps, YES, ^{
+    CHECK(mb_host_set_window_backdrop_opacity(2.0) == 1);
+  }, nil);
+  CHECK(fabs(ps.backdropRectView.alphaValue - 1.0) < 1e-4);
+  CHECK(mb_host_set_window_backdrop_opacity(NAN) == 0);
+  CHECK(mb_host_set_window_backdrop_opacity(INFINITY) == 0);
+
+  run_backdrop_rect_frame(ps, YES, ^{
+    CHECK(mb_host_set_window_backdrop_appearance(0) == 1);
+  }, nil);
+  CHECK([ps.backdropRectView.appearance.name isEqualToString:NSAppearanceNameAqua]);
+  run_backdrop_rect_frame(ps, YES, ^{
+    CHECK(mb_host_set_window_backdrop_appearance(-1) == 1);
+  }, nil);
+  CHECK(ps.backdropRectView.appearance == nil);
+  CHECK(mb_host_set_window_backdrop_appearance(99) == 0);
+
+  // Clear ignores non-finite radius; repeated clear does not trigger layers_changed.
+  run_backdrop_rect_frame(ps, YES, ^{
+    CHECK(mb_host_set_window_backdrop_rect(0.0, 0.0, 0.0, 0.0, NAN) == 1);
+  }, nil);
+  CHECK(render_last_layers_changed == 1);
+  CHECK(ps.backdropRectView == nil);
+  run_backdrop_rect_frame(ps, YES, ^{
+    CHECK(mb_host_set_window_backdrop_rect(0.0, 0.0, 0.0, 0.0, 0.0) == 1);
+  }, nil);
+  CHECK(render_last_layers_changed == 0);
+
+  // Opaque window rejects non-empty rect/appearance/opacity, accepts clear.
+  win_use(ow);
+  CHECK(mb_host_set_window_backdrop_rect(10.0, 10.0, 100.0, 50.0, 8.0) == 0);
+  CHECK(os.backdropRectView == nil);
+  CHECK(mb_host_set_window_backdrop_appearance(0) == 0);
+  CHECK(mb_host_set_window_backdrop_opacity(0.5) == 0);
+  CHECK(mb_host_set_window_backdrop_rect(0.0, 0.0, 0.0, 0.0, 0.0) == 1);
+
+  // Overlay window rejects non-empty rect/appearance/opacity, accepts clear.
+  win_use(pw);
+  ps.overlay = YES;
+  CHECK(mb_host_set_window_backdrop_rect(10.0, 10.0, 100.0, 50.0, 8.0) == 0);
+  CHECK(mb_host_set_window_backdrop_appearance(0) == 0);
+  CHECK(mb_host_set_window_backdrop_opacity(0.5) == 0);
+  CHECK(mb_host_set_window_backdrop_rect(0.0, 0.0, 0.0, 0.0, 0.0) == 1);
+  ps.overlay = NO;
+
+  // Closing the window immediately clears the material view and all desired/applied slot state.
+  run_backdrop_rect_frame(ps, YES, ^{
+    CHECK(mb_host_set_window_backdrop_rect(12.0, 12.0, 90.0, 50.0, 10.0) == 1);
+    CHECK(mb_host_set_window_backdrop_appearance(1) == 1);
+    CHECK(mb_host_set_window_backdrop_opacity(0.5) == 1);
+  }, nil);
+  CHECK(ps.backdropRectView != nil);
+  setenv("INVAR_WINDOW", "1", 1);
+  NSArray *opened = @[ @(ow), @(pw) ];
+  for (NSNumber *k in opened) mb_host_windows(3, k.intValue, mb_string_from_ns(@""));
+  CHECK(wait_until(^BOOL {
+          for (NSNumber *k in opened)
+            if (win_slots[k] != nil) return NO;
+          return YES;
+        }, MB_TEST_WAIT_MOST, "backdrop rect test windows' slots gone as they close",
+        ^NSString * { return slots_left(opened); }));
+  unsetenv("INVAR_WINDOW");
+  CHECK(ps.backdropRectView == nil);
+  CHECK(ps.backdropRectOn == NO);
+  CHECK(ps.backdropRectHasFrame == NO);
+  CHECK(fabs(ps.backdropRectOpacity - 1.0) < 1e-4);
+  CHECK(ps.backdropRectAppearance == -1);
+  win_use(back);
+  printf("mac_tray_panel: backdrop rect material, appearance, opacity, sync and cleanup checked\n");
+}
+
 static void test_role_sizes(void) {
   NSString *role = NSUUID.UUID.UUIDString;
   for (NSString *phase in @[ @"--role-save", @"--role-read" ]) {
@@ -12873,6 +13389,7 @@ int main(int argc, char **argv) {
       test_secondary_full_screen_behavior();
       test_warm_reopen();
       test_rounded_keep_warm_panel();
+      test_backdrop_rect_material_and_sync();
       test_role_sizes();
       test_primary_window_placement();
       test_mac_edit_can_and_fullscreen_level_restore(v0, s0);

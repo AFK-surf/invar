@@ -104,3 +104,40 @@ test "Host::noop and custom hooks handle set_window_backdrop_appearance" {
   debug_assert(set_window_backdrop_appearance(WindowBackdropAppearance::System) && last[0] == -1, "global forwards System")
   current.v.set_window_backdrop_appearance = saved_global
 }
+
+test "Host::noop and custom hooks handle set_window_backdrop_opacity" {
+  let h = Host::noop()
+  let nan = 0.0 / 0.0
+  let inf = 1.0 / 0.0
+  let ninf = -1.0 / 0.0
+  debug_assert(!h.set_window_backdrop_opacity(0.5), "noop rejects opacity")
+  debug_assert(!h.set_window_backdrop_opacity(nan), "noop rejects NaN")
+
+  let last = [-1.0]
+  let calls = [0]
+  let prev_hook = h.set_window_backdrop_opacity
+  h.set_window_backdrop_opacity = Some(fn(op : Double) {
+    calls[0] = calls[0] + 1
+    last[0] = op
+    true
+  })
+  debug_assert(h.set_window_backdrop_opacity(0.4) && last[0] == 0.4, "forwards in-range opacity")
+  debug_assert(h.set_window_backdrop_opacity(-0.5) && last[0] == 0.0, "clamps low opacity to 0")
+  debug_assert(h.set_window_backdrop_opacity(2.5) && last[0] == 1.0, "clamps high opacity to 1")
+  let before_nonfinite = calls[0]
+  debug_assert(!h.set_window_backdrop_opacity(nan), "rejects NaN")
+  debug_assert(!h.set_window_backdrop_opacity(inf), "rejects +Inf")
+  debug_assert(!h.set_window_backdrop_opacity(ninf), "rejects -Inf")
+  debug_assert(calls[0] == before_nonfinite, "non-finite does not invoke hook")
+  h.set_window_backdrop_opacity = prev_hook
+
+  let saved_global = current.v.set_window_backdrop_opacity
+  current.v.set_window_backdrop_opacity = Some(fn(op : Double) {
+    last[0] = op
+    true
+  })
+  debug_assert(set_window_backdrop_opacity(0.75) && last[0] == 0.75, "global forwards opacity")
+  debug_assert(set_window_backdrop_opacity(1.5) && last[0] == 1.0, "global clamps high opacity")
+  debug_assert(!set_window_backdrop_opacity(nan), "global rejects NaN")
+  current.v.set_window_backdrop_opacity = saved_global
+}
