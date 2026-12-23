@@ -686,6 +686,19 @@ def check_cas_inputs(root, platform):
     excluded = (("win.h", "win_*", "android_*", "android/**", "linux.h", "linux_*", "ios_*")
                 if mac else ("apple.h", "apple_*", "ios_*", "mac_*", "win.h", "win_*", "android_*", "android/**"))
     native += tuple("!packages/host/native/" + pattern for pattern in excluded)
+    if mac:
+        # Standalone test C/Obj-C sources and headers compiled by check scripts rather than pion.toml
+        # (checked against cstub_closure below; guest/ax.m and tests/contract.m remain hashed).
+        native += (
+            "!packages/**/*_test.c",
+            "!packages/**/*_test.m",
+            "!packages/**/*_test.h",
+            "!packages/host_remote/tests/consumer.m",
+            "!packages/host_remote/tests/producer.m",
+            "!packages/host_remote/tests/reliability.m",
+            "!packages/host_remote/tests/target.m",
+            "!packages/host_remote/tests/bench_hair/**",
+        )
     manifests = ("packages/**/pion.toml", "examples/**/pion.toml")
     bad = []
     for job in jobs:

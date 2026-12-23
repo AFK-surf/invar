@@ -388,8 +388,8 @@ jobs:
       - name: Configure pion toolchain env
         id: pion-env
         env:
-          CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/host/native/corner.sl', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**', '!packages/host/native/linux.h', '!packages/host/native/linux_*', '!packages/host/native/ios_*', 'packages/**/*.pion', 'examples/**/*.pion') }}
-          CSTUB_HASH: ${{ hashFiles('packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/host/native/corner.sl', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**', '!packages/host/native/linux.h', '!packages/host/native/linux_*', '!packages/host/native/ios_*') }}
+          CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/host/native/corner.sl', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**', '!packages/host/native/linux.h', '!packages/host/native/linux_*', '!packages/host/native/ios_*', '!packages/**/*_test.c', '!packages/**/*_test.m', '!packages/**/*_test.h', '!packages/host_remote/tests/consumer.m', '!packages/host_remote/tests/producer.m', '!packages/host_remote/tests/reliability.m', '!packages/host_remote/tests/target.m', '!packages/host_remote/tests/bench_hair/**', 'packages/**/*.pion', 'examples/**/*.pion') }}
+          CSTUB_HASH: ${{ hashFiles('packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/host/native/corner.sl', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**', '!packages/host/native/linux.h', '!packages/host/native/linux_*', '!packages/host/native/ios_*', '!packages/**/*_test.c', '!packages/**/*_test.m', '!packages/**/*_test.h', '!packages/host_remote/tests/consumer.m', '!packages/host_remote/tests/producer.m', '!packages/host_remote/tests/reliability.m', '!packages/host_remote/tests/target.m', '!packages/host_remote/tests/bench_hair/**') }}
         run: |
           if [ -d "$GITHUB_WORKSPACE/.pion/release" ]; then
             SEARCH_ROOT="$GITHUB_WORKSPACE/.pion/release"
@@ -1036,8 +1036,8 @@ jobs:
       - name: Configure pion toolchain env
         id: pion-env
         env:
-          CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/host/native/corner.sl', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**', '!packages/host/native/linux.h', '!packages/host/native/linux_*', '!packages/host/native/ios_*', 'packages/**/*.pion', 'examples/**/*.pion') }}
-          CSTUB_HASH: ${{ hashFiles('packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/host/native/corner.sl', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**', '!packages/host/native/linux.h', '!packages/host/native/linux_*', '!packages/host/native/ios_*') }}
+          CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/host/native/corner.sl', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**', '!packages/host/native/linux.h', '!packages/host/native/linux_*', '!packages/host/native/ios_*', '!packages/**/*_test.c', '!packages/**/*_test.m', '!packages/**/*_test.h', '!packages/host_remote/tests/consumer.m', '!packages/host_remote/tests/producer.m', '!packages/host_remote/tests/reliability.m', '!packages/host_remote/tests/target.m', '!packages/host_remote/tests/bench_hair/**', 'packages/**/*.pion', 'examples/**/*.pion') }}
+          CSTUB_HASH: ${{ hashFiles('packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/host/native/corner.sl', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**', '!packages/host/native/linux.h', '!packages/host/native/linux_*', '!packages/host/native/ios_*', '!packages/**/*_test.c', '!packages/**/*_test.m', '!packages/**/*_test.h', '!packages/host_remote/tests/consumer.m', '!packages/host_remote/tests/producer.m', '!packages/host_remote/tests/reliability.m', '!packages/host_remote/tests/target.m', '!packages/host_remote/tests/bench_hair/**') }}
         run: |
           if [ -d "$GITHUB_WORKSPACE/.pion/release" ]; then
             SEARCH_ROOT="$GITHUB_WORKSPACE/.pion/release"
@@ -1149,6 +1149,8 @@ jobs:
             ${{ steps.pion-env.outputs.cstub_cdylib_prefix }}-
 
       - name: Run Metal CLI, MT stress, JSX build & embed host (pipelined)
+        env:
+          CAS_EXACT_HIT: ${{ steps.cas-cache.outputs.cache-hit == 'true' || startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
         run: |
           set -euo pipefail
           exec 3>&1
@@ -1156,6 +1158,9 @@ jobs:
           progress() { printf '[+%3ds] %s\n' "$(( $(date +%s) - STEP_START ))" "$1" >&3 || true; }
           mkdir -p "${{ runner.temp }}/ci-logs" target
           rm -f "$CI_JSON_DIR/build_cas.ready"
+          if [ "${CAS_EXACT_HIT:-}" = "true" ]; then
+            touch "$CI_JSON_DIR/build_cas.ready"
+          fi
           # CPU seconds a sub-task's waited-for children used (bash `times`, second line), for the timing report: `times`
           # runs in this shell, never in a $(...) child, whose counts start at zero.
           cpu_s() {
@@ -1164,7 +1169,7 @@ jobs:
             CPU_S=$(awk 'NR == 2 { t = 0; for (i = 1; i <= 2; i++) { split($i, a, "m"); t += a[1] * 60 + a[2] } printf "%.1f", t }' "$f" || true)
             rm -f "$f"
           }
-          progress "start pipelined checks (macos-smoke)"
+          progress "start pipelined checks (macos-smoke, cas_exact=${CAS_EXACT_HIT:-false})"
 
           # Independent Metal remote encoder check: zero dependency on pionc, build_cas.ready, or embed_host.
           (
@@ -1174,11 +1179,18 @@ jobs:
           ) > "${{ runner.temp }}/ci-logs/metal-remote-check.log" 2>&1 &
           PID_METAL_REMOTE=$!
 
-          # Warm the non-test CAS first. Release all consumers even if the build fails.
+          # Warm the non-test CAS first on partial/cold runs. On exact -full- hits, consumers are already released at T=0.
           (
             set -euo pipefail
             SECONDS=0; trap 'rc=$?; touch "$CI_JSON_DIR/build_cas.ready" || true; cpu_s; echo "jsx-build ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done jsx-build (${SECONDS}s, rc=$rc)"' EXIT
-            "$PIONC" build --jobs 2 -o "${{ runner.temp }}/jsx_app" examples/jsx_app
+            if [ "${CAS_EXACT_HIT:-}" = "true" ]; then
+              JSX_JOBS=1
+              JSX_CMD=(nice -n 15 "$PIONC")
+            else
+              JSX_JOBS=2
+              JSX_CMD=("$PIONC")
+            fi
+            "${JSX_CMD[@]}" build --jobs "$JSX_JOBS" -o "${{ runner.temp }}/jsx_app" examples/jsx_app
             rm -f "${{ runner.temp }}/jsx_app"
           ) > "${{ runner.temp }}/ci-logs/jsx-build.log" 2>&1 &
           PID_JSX=$!
