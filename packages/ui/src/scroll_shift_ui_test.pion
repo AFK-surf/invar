@@ -78,7 +78,7 @@ test "ui: Host::noop default rn_scroll_shift fails open to whole-frame rn_dirty"
   debug_assert(x == 0.0 && y == 0.0 && w < 0.0 && hh < 0.0, "fail-open must request whole-frame redraw")
 }
 
-test "ui: a column painted anew as it scrolls says why when assert_scroll_shift fails" {
+test "ui: a column painted anew as it scrolls says why, its pixels shifted all the same" {
   for fades in [true, false] {
     let scroll = view::Scroll::new()
     let t = Tester::new(fn(_) { () }, platform=2, w=320.0, h=480.0, scale=2.0, time=0.0)
@@ -107,8 +107,9 @@ test "ui: a column painted anew as it scrolls says why when assert_scroll_shift 
     let blocks = t.scroll_shift_blocks()
     t.dispose()
     if fades {
-      // (its ends faded by default: painted anew, and said so)
-      debug_assert(shifts == 0, "a faded Scroll::new column is painted anew: \{shifts} shifts")
+      // (its ends faded by default: painted anew, and said so; between its fades, the top one growing here, the host
+      // still moves the pixels it has)
+      debug_assert(shifts == 1, "a faded Scroll::new column's pixels are moved between its fades: \{shifts} shifts")
       debug_assert(
         blocks.length() == 1 && blocks[0].contains("edge fade"),
         "the fade said as why it is painted anew: \{blocks.join(" | ")}",

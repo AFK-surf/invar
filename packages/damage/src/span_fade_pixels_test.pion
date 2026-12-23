@@ -1,0 +1,143 @@
+// A scrolled column drawn unit by unit, its edges faded the more the further it is from its ends: scrolled by whole
+// pixels, what a host keeping its pixels shows is what the frame drawn whole shows, to the pixel, and the rows between
+// the fades are carried, not drawn again.
+
+let sfp_top : Double = 12.0
+let sfp_foot : Double = 118.0
+
+/// Column `seed` scrolled by `off` of `far` points: its ground, its boxes, each cut and faded at the column's edges.
+fn sfp_frame(seed : Int, off : Double, far : Double) -> FixedArray[Float] {
+  let rng = D93Rng::{ s: (seed * 6007 + 5).to_int64() }
+  let f = SpFrame::new()
+  let _ = f.put(0, 0.0, 0.0, lp_w, lp_h, 0.95, (0.0, 0.0, lp_w, lp_h))
+  for i in 0..<14 {
+    let k = f.put(0, lp_num(rng, 2, 40) + 0.0625, sfp_top + 12.0 * i.to_double() + 0.0625 - off, lp_num(rng, 8, 40), lp_num(rng, 4, 11), lp_int(rng, 1, 14).to_double() / 16.0, (0.0, sfp_top, lp_w, sfp_foot))
+    f.set(k, 52, sfp_top)
+    f.set(k, 53, -dmin(off, 18.0))
+    f.set(k, 54, sfp_foot)
+    f.set(k, 55, -dmin(far - off, 18.0))
+  }
+  f.done()
+}
+
+fn sfp_draw(to : LpPic, a : FixedArray[Float], mask : FixedArray[Bool]) -> Unit {
+  let all = (-1.0e4, -1.0e4, 1.0e4, 1.0e4)
+  for k in 0..<(a.length() / inst_size) {
+    let o = k * inst_size
+    let b = lp_box(a, o, 0, f0, f0, all, 0.0, 0.0, 0.0)
+    for y in 0..<to.h {
+      let at = (y.to_double() + 0.5) / to.s
+      let mut alpha = 1.0
+      if a[o + 53] != f0 { alpha *= dmin(1.0, dmax(0.0, (at - a[o + 52].to_double()) / a[o + 53].to_double().abs())) }
+      if a[o + 55] != f0 { alpha *= dmin(1.0, dmax(0.0, (a[o + 54].to_double() - at) / a[o + 55].to_double().abs())) }
+      if at < b.1 || at >= b.3 { continue }
+      let down = alpha
+      for x in 0..<to.w {
+        let i = y * to.w + x
+        let ax = (x.to_double() + 0.5) / to.s
+        alpha = down
+        if a[o + 57] != f0 { alpha *= dmin(1.0, dmax(0.0, (ax - a[o + 56].to_double()) / a[o + 57].to_double().abs())) }
+        if a[o + 59] != f0 { alpha *= dmin(1.0, dmax(0.0, (a[o + 58].to_double() - ax) / a[o + 59].to_double().abs())) }
+        if ax < b.0 || ax >= b.2 || (mask.length() > 0 && !mask[i]) { continue }
+        to.c[i] = a[o + 8].to_double() * alpha + to.c[i] * (1.0 - alpha)
+      }
+    }
+  }
+}
+
+test "span fade pixels: a column whose edges fade more as it is scrolled is shifted between them, to the pixel" {
+  let mut light = 0
+  let mut frames = 0
+  for scale in [1.0, 2.0, 3.0, 3.25] {
+    for seed in 0..<8 {
+      let far = 60.0
+      let show = fn(a : FixedArray[Float]) -> LpPic {
+        let p = LpPic::new(scale, 0.95, 1.0)
+        sfp_draw(p, a, FixedArray::make(0, false))
+        p
+      }
+      let d = Damage::new()
+      let mut px = 0
+      let mut a = sfp_frame(seed, 0.0, far)
+      let _ = sp_at(d, a, scale)
+      let mut was = show(a)
+      // (from its very top, where none fades, on to its foot, and back)
+      let last = (far * scale).floor().to_int()
+      for to in [2, 5, 9, 30, last - 20, last - 3, last, last - 4, 40, 7, 1, 0] {
+        if to < 0 || to > last { continue }
+        px = to
+        a = sfp_frame(seed, px.to_double() / scale, far)
+        let parts = sp_at(d, a, scale)
+        let now = show(a)
+        frames += 1
+        if !sp_whole(parts) {
+          let wrong = lp_wrong(was, now, parts, d.shift(), fn(pic, mask) { sfp_draw(pic, a, mask) })
+          debug_assert(wrong == 0, "\{wrong} pixels wrong, seed \{seed} at \{scale}x to \{px}: \{msx_show(parts)}")
+          if d.shift() is Some(_) { light += 1 }
+        }
+        was = now
+      }
+    }
+  }
+  debug_assert(light * 10 > frames * 6, "\{light} of \{frames} carried")
+}
+
+/// Boxes in a column (a row where `across`) scrolled by `off`, every third faded at the edges along the way it is not
+/// scrolled, `wide` points deep.
+fn sfp_crossed(seed : Int, off : Double, wide : Double, across : Bool) -> FixedArray[Float] {
+  let rng = D93Rng::{ s: (seed * 7001 + 11).to_int64() }
+  let f = SpFrame::new()
+  let _ = f.put(0, 0.0, 0.0, lp_w, lp_h, 0.95, (0.0, 0.0, lp_w, lp_h))
+  for i in 0..<16 {
+    let along = 2.0 + 11.0 * i.to_double() + 0.0625 - off
+    let thick = lp_num(rng, 4, 10)
+    let c = lp_int(rng, 1, 14).to_double() / 16.0
+    let all = (0.0, 0.0, lp_w, lp_h)
+    let k = if across { f.put(0, along, 6.0625, thick, 100.0, c, all) } else { f.put(0, 6.0625, along, 70.0, thick, c, all) }
+    if i % 3 == 0 {
+      let (at, from, to) = if across { (52, 6.0, 106.0) } else { (56, 6.0, 76.0) }
+      f.set(k, at, from)
+      f.set(k, at + 1, -wide)
+      f.set(k, at + 2, to)
+      f.set(k, at + 3, -(16.0 - wide))
+    }
+  }
+  f.done()
+}
+
+test "span fade pixels: a fade across the way it is scrolled, deeper or shallower, is drawn again, to the pixel" {
+  let mut light = 0
+  for across in [false, true] {
+    for scale in [1.0, 2.0, 3.25] {
+      for seed in 0..<4 {
+        let d = Damage::new()
+        let show = fn(a : FixedArray[Float]) -> LpPic {
+          let p = LpPic::new(scale, 0.95, 1.0)
+          sfp_draw(p, a, FixedArray::make(0, false))
+          p
+        }
+        let mut a = sfp_crossed(seed, 0.0, 0.0, across)
+        let _ = sp_at(d, a, scale)
+        let mut was = show(a)
+        // (on and back, each edge's from none to all of it, back to none, and part of the way)
+        for step in [(4, 16.0), (9, 0.0), (5, 16.0), (2, 7.0), (12, 7.0), (6, 12.0), (0, 0.0)] {
+          let (to, wide) = step
+          a = sfp_crossed(seed, to.to_double() / scale, wide, across)
+          let parts = sp_at(d, a, scale)
+          let now = show(a)
+          if !sp_whole(parts) {
+            let wrong = lp_wrong(was, now, parts, d.shift(), fn(pic, mask) { sfp_draw(pic, a, mask) })
+            debug_assert(wrong == 0, "\{wrong} pixels wrong, across \{across}, seed \{seed} at \{scale}x to \{to}, \{wide} deep: \{msx_show(parts)}")
+            if d.shift() is Some(_) { light += 1 }
+          }
+          was = now
+        }
+      }
+    }
+  }
+  debug_assert(light > 80, "\{light} of 168 carried")
+}
+
+fn sp_at(d : Damage, a : FixedArray[Float], scale : Double) -> Array[(Double, Double, Double, Double)] {
+  d.next(a, a.length() / inst_size, lp_w, lp_h, scale, 0.95, 0.95, 0.95, groups=true, shift_ok=true)
+}

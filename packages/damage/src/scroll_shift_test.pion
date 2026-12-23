@@ -767,8 +767,8 @@ test "smooth fades exclude the entire fixed band from a shift and track moving r
   let n2 = ShiftNote::new()
   n2.note(a, 0, 0, 512 | 4096)
   debug_assert(!n2.live, "moving fade must not mark group live")
-  debug_assert(n2.py.length() == 2 && n2.py[1] == 12.0f, "top moving fade (>=1pt) goes to py")
-  debug_assert(n2.px.length() == 2 && n2.px[1] == 100.0f, "right moving fade (>=1pt) goes to px")
+  debug_assert(n2.py.length() == 1 && n2.py[0] == 12.0f, "top moving fade (>=1pt) goes to py")
+  debug_assert(n2.px.length() == 1 && n2.px[0] == 100.0f, "right moving fade (>=1pt) goes to px")
   debug_assert(n2.my.is_empty() && n2.mx.is_empty(), ">=1pt moving fade does not use hard my/mx")
   a[53] = 0.5f
   a[59] = -0.5f

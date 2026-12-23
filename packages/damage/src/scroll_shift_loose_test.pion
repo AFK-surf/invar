@@ -193,3 +193,38 @@ test "scroll_shift: a lens, a layer left open or cut, or too many to draw again 
     debug_assert(ssl_moved(many, n, -20.0).1 == (n == 64), "as many as may be: " + n.to_string())
   }
 }
+
+test "scroll_shift: a box where a glyph's texels would be taken otherwise is carried, a glyph there is not" {
+  // (151.4 at 3.25 is a twentieth of a pixel from whole: which side its Float32 sums fall on turns as it moves)
+  for kind in [0, 1] {
+    let g = ssl_group(5)
+    ssg_rect(g, 2, 262.5, 151.4, 21.5, 17.0, kind=kind)
+    let loose = fn(y : Double) -> FixedArray[Float] {
+      let f = make_floats(6 * inst_size, f0)
+      ssg_rect(f, 0, 0.0, 0.0, 400.0, 600.0, c=1.0)
+      for k in 0..<5 {
+        g.blit_to(f, len=inst_size, src_offset=k * inst_size, dst_offset=(k + 1) * inst_size)
+        f[(k + 1) * inst_size + 1] = g[k * inst_size + 1] + y.to_float()
+      }
+      f
+    }
+    let d = Damage::new()
+    let e = Damage::new()
+    d.group_set(300, g, 5, moves=FixedArray::make(5, 15))
+    let mut carried = 0
+    let mut again = 0
+    for px in 200..<260 {
+      let y = px.to_double() / 3.25
+      let _ = d.next(ssg_frame(300, 5, y), 6, 400.0, 600.0, 3.25, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+      let parts = e.next(loose(y), 6, 400.0, 600.0, 3.25, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+      if px == 200 { continue }
+      if d.shift() is Some(_) { carried += 1 }
+      if e.shift() is None || ssl_covers(parts, 270.0, 151.4 + y + 8.0) { again += 1 }
+    }
+    if kind == 0 {
+      debug_assert(carried == 59 && again == 0, "a box: \{carried} carried, \{again} drawn again")
+    } else {
+      debug_assert(carried < 59 && again > 0, "a glyph: \{carried} carried, \{again} drawn again")
+    }
+  }
+}

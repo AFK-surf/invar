@@ -60,9 +60,14 @@ struct ShiftNote {
   mut cy0 : Double
   mut cx1 : Double
   mut cy1 : Double
-  /// Leaf instance positions (x, y), checked for Float32 rounding drift.
+  /// Leaf instance positions (x, y), checked for Float32 rounding drift and for where the hosts take a glyph's or an
+  /// icon's texels whole (shift_sample_fits).
   mut px : Array[Float]
   mut py : Array[Float]
+  /// Those of plain boxes (kind 0), checked for the drift alone: the hosts cover a box's pixels by how far they are
+  /// from its edge, and take no texel by where it is.
+  mut bx : Array[Float]
+  mut by : Array[Float]
   /// Narrow fades' edges that move with the header, checked for Float32 drift and pixel-center proximity.
   mut mx : Array[Float]
   mut my : Array[Float]
@@ -192,6 +197,8 @@ fn ShiftNote::new() -> ShiftNote {
     cy1: 1.0e18,
     px: empty_shift_floats,
     py: empty_shift_floats,
+    bx: empty_shift_floats,
+    by: empty_shift_floats,
     mx: empty_shift_floats,
     my: empty_shift_floats,
     rx: empty_shift_floats,
@@ -229,6 +236,17 @@ fn shift_live(a : FixedArray[Float], o : Int, kind : Int, m : Int) -> Bool {
   (((m / 16) & 15) == 0 && shift_outer_excludes(a, o))
 }
 
+/// A plain box's position noted.
+fn ShiftNote::box_at(self : ShiftNote, x : Float, y : Float) -> Unit {
+  if self.bx.is_empty() {
+    self.bx = [x]
+    self.by = [y]
+    return
+  }
+  shift_append_coord(self.bx, x)
+  if self.by[self.by.length() - 1] != y { shift_append_coord(self.by, y) }
+}
+
 /// Instance at `o` of `a` (its kind `kind`, `m` its bits: groups.h mb_group_inst_moved) noted. `layered`: a layer's, or
 /// drawn in one: drawn again with it (`loose`).
 fn ShiftNote::note(self : ShiftNote, a : FixedArray[Float], o : Int, kind : Int, m : Int, layered~ : Bool = false) -> Unit {
@@ -257,8 +275,10 @@ fn ShiftNote::note(self : ShiftNote, a : FixedArray[Float], o : Int, kind : Int,
     }
     return
   }
-  // Both position arrays start together on the first leaf.
-  if self.px.is_empty() {
+  // (a box's moving fade is noted among a glyph's places, along one way alone: either array may start before the other)
+  if kind == 0 {
+    self.box_at(a[o], a[o + 1])
+  } else if self.px.is_empty() || self.py.is_empty() {
     self.px = shift_push_coord(self.px, a[o])
     self.py = shift_push_coord(self.py, a[o + 1])
   } else {
@@ -836,7 +856,8 @@ fn shift_delta_fits(old_off : Float, new_off : Float, delta : Double, pixels : D
 // shift_clip_edge_exact proves every host keeps the same pixels on both sides of it. `clip` and `round` (a rounded
 // clip's edge): the hosts compare the pixel with the edge quantized to a 64th of a pixel (shift_q64) wherever they
 // can; there that alone decides (shift_q64_moved), even for a residue of an ulp or an edge on a pixel's middle.
-fn shift_coord_fits(c : Float, old_off : Float, new_off : Float, delta : Double, pixels : Double, scale : Double, exact_scale : Bool, hard : Bool, clip~ : Bool = false, round~ : Bool = false) -> Bool {
+// `sampled`: a glyph's or an icon's corner, by which the hosts take its texels whole or blended (shift_sample_fits).
+fn shift_coord_fits(c : Float, old_off : Float, new_off : Float, delta : Double, pixels : Double, scale : Double, exact_scale : Bool, hard : Bool, clip~ : Bool = false, round~ : Bool = false, sampled~ : Bool = true) -> Bool {
   let old_f = c + old_off
   let new_f = c + new_off
   let mut bound = clip
@@ -867,6 +888,11 @@ fn shift_coord_fits(c : Float, old_off : Float, new_off : Float, delta : Double,
   // Coverage is continuous at half pixels. Glyph sampling can still switch
   // to exact texels near an integer. Check both host and shader products.
   let sf = scale.to_float()
+  if !sampled {
+    let af = (old_f * sf).to_double()
+    let bf = (new_f * sf).to_double()
+    return a - a == 0.0 && b - b == 0.0 && af - af == 0.0 && bf - bf == 0.0
+  }
   shift_sample_fits(a, b, pixels) && shift_sample_fits((old_f * sf).to_double(), (new_f * sf).to_double(), pixels)
 }
 
@@ -1090,7 +1116,7 @@ fn shift_fits_from(
 // positions have ample Double precision at every such boundary.
 fn shift_positions_fit(
   coords : Array[Float], old_off : Float, new_off : Float, delta : Double,
-  pixels : Double, scale : Double, exact_scale : Bool,
+  pixels : Double, scale : Double, exact_scale : Bool, sampled : Bool,
 ) -> Bool {
   if exact_scale && (scale == 1.0 || scale == 2.0 || scale == 4.0 || scale == 8.0 || scale == 16.0) &&
   delta * scale == pixels && pixels.abs() < 1.0e6 && pixels.floor() == pixels {
@@ -1098,13 +1124,13 @@ fn shift_positions_fit(
       let old_c = (c + old_off).to_double()
       let new_c = (c + new_off).to_double()
       if new_c != old_c + delta { return false }
-      if old_c.abs() >= 1.0e6 && !shift_coord_fits(c, old_off, new_off, delta, pixels, scale, exact_scale, false) {
+      if old_c.abs() >= 1.0e6 && !shift_coord_fits(c, old_off, new_off, delta, pixels, scale, exact_scale, false, sampled=sampled) {
         return false
       }
     }
   } else {
     for c in coords {
-      if !shift_coord_fits(c, old_off, new_off, delta, pixels, scale, exact_scale, false) { return false }
+      if !shift_coord_fits(c, old_off, new_off, delta, pixels, scale, exact_scale, false, sampled=sampled) { return false }
     }
   }
   true
@@ -1146,7 +1172,8 @@ fn shift_fits_scalars(
   }
   // Leaf positions and moving clip edges (groups.h): reject Float32 rounding drift, and keep hard moving clip edges away from pixel centers (n + 0.5).
   if dx != 0.0 && fit {
-    fit = shift_positions_fit(f.px, old_x, new_x, dx, dx_px, scale, exact_scale)
+    fit = shift_positions_fit(f.px, old_x, new_x, dx, dx_px, scale, exact_scale, true) &&
+    (f.bx.is_empty() || shift_positions_fit(f.bx, old_x, new_x, dx, dx_px, scale, exact_scale, false))
     if fit {
       for c in f.mx {
         if !shift_coord_fits(c, old_x, new_x, dx, dx_px, scale, exact_scale, true) {
@@ -1181,7 +1208,8 @@ fn shift_fits_scalars(
     }
   }
   if dy != 0.0 && fit {
-    fit = shift_positions_fit(f.py, old_y, new_y, dy, dy_px, scale, exact_scale)
+    fit = shift_positions_fit(f.py, old_y, new_y, dy, dy_px, scale, exact_scale, true) &&
+    (f.by.is_empty() || shift_positions_fit(f.by, old_y, new_y, dy, dy_px, scale, exact_scale, false))
     if fit {
       for c in f.my {
         if !shift_coord_fits(c, old_y, new_y, dy, dy_px, scale, exact_scale, true) {

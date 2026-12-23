@@ -46,6 +46,8 @@ fn check_plain_group(inst : FixedArray[Float], n : Int, moves : FixedArray[Int])
   }
   check_shift_coords(x.px, y.px)
   check_shift_coords(x.py, y.py)
+  check_shift_coords(x.bx, y.bx)
+  check_shift_coords(x.by, y.by)
   check_shift_coords(x.mx, y.mx)
   check_shift_coords(x.my, y.my)
   check_shift_coords(x.hx, y.hx)
@@ -111,5 +113,25 @@ test "plain group matches scalar notes across ordered and mixed coordinates" {
     a[20] = v
     check_plain_group(a, n, ms)
     shift_check(group_info(a, 1).fixed.live == (v.to_double() >= stream_tex_base), "stream")
+  }
+}
+
+test "a box's moving fade, noted before any glyph, along either way, is kept with the glyphs after it" {
+  // (which side fades, its bit, and whether that is along x)
+  for side in [(52, 512, false), (54, 1024, false), (56, 2048, true), (58, 4096, true)] {
+    let (slot, bit, across) = side
+    let a = FixedArray::make(3 * inst_size, f0)
+    for i in 0..<3 {
+      ss_rect(a, i, 10.0 + i.to_double(), 42.0 + i.to_double(), 6.0, 8.0)
+      a[i * inst_size + 5] = if i == 0 { f0 } else { 1.0f }
+    }
+    a[slot] = 90.0f
+    a[slot + 1] = 8.0f
+    let ms = FixedArray::make(3, 0)
+    ms[0] = bit
+    check_plain_group(a, 3, ms)
+    let f = group_info(a, 3, moves=ms).fixed
+    check_shift_coords(f.px, if across { [90.0f, 11.0f, 12.0f] } else { [11.0f, 12.0f] })
+    check_shift_coords(f.py, if across { [43.0f, 44.0f] } else { [90.0f, 43.0f, 44.0f] })
   }
 }
