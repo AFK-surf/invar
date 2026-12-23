@@ -850,7 +850,7 @@
   // Each frame says at its end how many of its asks the host has not answered and what they are: a run to a declared
   // moment (shot_at) keeps its clock still while any is.
   // its kinds, named as ui's outside_* (packages/ui/src/00_init_order.pion) (this host has no picker, gallery, marks or update; a frame
-  // grab asked of a video fails at once, told so)
+  // of a video at a given moment is the one it shows, there at once; the one it shows, as a JPEG, once that is encoded)
   const OUTSIDE_IMAGE = 1, OUTSIDE_VIEW = 2, OUTSIDE_GRAB = 6, OUTSIDE_CLIP = 9, OUTSIDE_POSTED = 11, OUTSIDE_STOOD = 13;
   const OUTSIDE_SPACE = 18; // Hardware Space, state 1 down or 0 released.
   const OUTSIDE_KEY_UP = 19; // Hardware/logical key release, id = key code, state = modifiers.
@@ -12861,8 +12861,7 @@ void main() {
     const v = views.get(id);
     if (!v) return;
     views.delete(id);
-    v.still = null;
-    v.grab = undefined;
+    dropGrab(v);
     if (v.kind === 1) {
       stopFrames(v);
       freeVideoPicture(v);
@@ -12940,19 +12939,46 @@ void main() {
     else if (op === 4) v.el.playbackRate = value;
     // how loud, 0 to 1 (NativeView::volume)
     else if (op === 10) v.el.volume = Math.max(0, Math.min(1, value));
-    else if (op === 21 || op === 22) {
-      // The current frame is readable, but the exact frame shown by the compositor is not.
-      const png = op === 21 ? captureVideoPng(v) : null;
-      v.still = png && png.length ? png : null;
-      v.grab = v.still ? '2' : '-1';
-      tell(OUTSIDE_GRAB, id, v.still ? 1 : -1);
-      // Each request needs its own notification even when the view id stays the same.
-      told.delete(OUTSIDE_GRAB + ':' + id);
-    } else if (op === 23) {
-      v.grab = undefined;
-      v.still = null;
+    else if (op === 21) {
+      dropGrab(v);
+      grabbed(id, v, captureVideoPng(v));
     }
+    else if (op === 22) grabShown(id, v, value);
+    else if (op === 23) dropGrab(v);
   };
+  // What a grab of `v` came to: its bytes, none where it could not be had; the app told of each (not by `tell`, which
+  // tells an id once), but of none given up, asked again or closed before it is.
+  function grabbed(id, v, bytes) {
+    v.still = bytes && bytes.length ? bytes : null;
+    v.grab = v.still ? '2' : '-1';
+    const gen = v.grabGen, state = v.still ? 1 : -1;
+    queueMicrotask(() => { if (!stopped && outside && views.get(id) === v && v.grabGen === gen) outside(OUTSIDE_GRAB, id, state); });
+  }
+  // No grab of `v` going any more, nor one waiting to be read: what is still being encoded is told to no one.
+  function dropGrab(v) {
+    v.grabGen = (v.grabGen || 0) + 1;
+    v.grab = undefined;
+    v.still = null;
+  }
+  // The frame `v` shows now, at most `side` pixels on its longer side (all of them where that says nothing), as a JPEG
+  // (NativeView::grab_shown): drawn at once, encoded off the page's own work, told once it is there.
+  function grabShown(id, v, side) {
+    dropGrab(v);
+    const gen = v.grabGen;
+    const done = (bytes) => { if (!stopped && views.get(id) === v && v.grabGen === gen) grabbed(id, v, bytes); };
+    const none = () => done(null);
+    try {
+      const c = videoCanvas(v, side);
+      if (!c) { none(); return; }
+      // (one whose picture another origin keeps to itself throws here)
+      c.toBlob((blob) => {
+        if (blob) blob.arrayBuffer().then((b) => done(new Uint8Array(b))).catch(none);
+        else none();
+      }, 'image/jpeg', 0.9);
+    } catch {
+      none();
+    }
+  }
   H.viewText = (id, what) => {
     const v = views.get(id);
     if (!v || what !== 2 || v.grab === undefined) return '';
@@ -12976,27 +13002,37 @@ void main() {
     if (got) v.luma = null;
     return got;
   };
-  function captureVideoPng(v) {
-    if (!v || !v.el || typeof document === 'undefined') return new Uint8Array(0);
+  // The frame `v` shows now on a canvas of its own, at most `side` pixels on its longer side (0: all of them); null
+  // where it shows none.
+  function videoCanvas(v, side) {
+    if (!v || !v.el || typeof document === 'undefined') return null;
     const el = v.el;
     const tag = (el.tagName || '').toUpperCase();
-    if (tag !== 'VIDEO' && tag !== 'CANVAS') return new Uint8Array(0);
-    if (tag === 'VIDEO' && typeof el.readyState === 'number' && el.readyState < 2) return new Uint8Array(0);
-    const w = tag === 'VIDEO' ? (el.videoWidth | 0) : (el.width | 0);
-    const h = tag === 'VIDEO' ? (el.videoHeight | 0) : (el.height | 0);
-    if (w <= 0 || h <= 0) return new Uint8Array(0);
+    if (tag !== 'VIDEO' && tag !== 'CANVAS') return null;
+    if (tag === 'VIDEO' && typeof el.readyState === 'number' && el.readyState < 2) return null;
+    const fullW = tag === 'VIDEO' ? (el.videoWidth | 0) : (el.width | 0);
+    const fullH = tag === 'VIDEO' ? (el.videoHeight | 0) : (el.height | 0);
+    if (fullW <= 0 || fullH <= 0) return null;
+    const k = side > 0 ? Math.min(1, side / Math.max(fullW, fullH)) : 1;
+    const w = Math.max(1, Math.round(fullW * k));
+    const h = Math.max(1, Math.round(fullH * k));
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext('2d');
+    if (!ctx) return null;
+    // (a front camera's frame as it shows: mirrored)
+    if (v.kind === 6 && v.mirrored) {
+      ctx.translate(w, 0);
+      ctx.scale(-1, 1);
+    }
+    ctx.drawImage(el, 0, 0, w, h);
+    return c;
+  }
+  function captureVideoPng(v) {
     try {
-      const c = document.createElement('canvas');
-      c.width = w;
-      c.height = h;
-      const ctx = c.getContext('2d');
-      if (!ctx) return new Uint8Array(0);
-      // (a front camera's frame as it shows: mirrored)
-      if (v.kind === 6 && v.mirrored) {
-        ctx.translate(w, 0);
-        ctx.scale(-1, 1);
-      }
-      ctx.drawImage(el, 0, 0, w, h);
+      const c = videoCanvas(v, 0);
+      if (!c) return new Uint8Array(0);
       const url = c.toDataURL('image/png');
       const idx = url.indexOf(',');
       if (idx < 0) return new Uint8Array(0);
