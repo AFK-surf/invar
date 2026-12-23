@@ -5021,13 +5021,18 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     !(has_particles && tree.lift_particle_of(cid) is Some(_)) &&
     !(has_perspectives && perspective_node_active(tree_phys_id, cid)) &&
     !(has_perspective_strips && perspective_strip_has(tree_phys_id, cid)) {
+      let lc_off_along = match list_now {
+        Some(l) if list_off >= 0 && !l.cull.across_at(list_off) => true
+        _ => false
+      }
       let row = ridings_rows.v == 0 &&
       ((ride_may_wh(cw, ch, x, y) && (pflags & view::PAINT_RIDES_SCROLL) != 0) || island_rides_at(cid, hosted, bones))
-      if row {
+      if row && !lc_off_along {
         ride_holder_out()
       }
       let holder = !row &&
       (!no_rides || list_now is Option::None) &&
+      (!lc_off_along || ride_kept.contains_at(cat, cgen)) &&
       ride_holder_at(tree, p, paint_rev, x, y, a)
       // (what is drawn grown or shrunk is none by itself: kept with what holds it)
       if (row || holder) && s == 1.0 {
@@ -5094,7 +5099,17 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           }
           // (what holds others kept, not drawn as kept though nothing of it changed: let go, ride_holder_moved)
           // (what holds others kept, not drawn as kept though nothing of it changed: let go, ride_holder_moved)
-          Option::None if holder && ride_kept.contains_at(cat, cgen) => ride_holder_moved(cid)
+          Option::None if holder && ride_kept.contains_at(cat, cgen) => {
+            ride_holder_moved(cid)
+            if lc_off_along && !no_rides {
+              ride_spoil()
+            }
+          }
+          Option::None if lc_off_along => {
+            if !no_rides {
+              ride_spoil()
+            }
+          }
           Option::None => {
             self.ride_begin_at(cid, cw, ch, paint_rev, x, y, a, ux, uy, clipping.length(), ring_buf.ids.length(), island=hosted, holder=holder)
             no_rides = false

@@ -2301,17 +2301,67 @@ fn ride_scan_range(
   let e1 = e[1].to_float()
   let e2 = e[2].to_float()
   let e3 = e[3].to_float()
+  let mut last_valid = false
+  let mut last_c0 = 0.0f
+  let mut last_c1 = 0.0f
+  let mut last_c2 = 0.0f
+  let mut last_c3 = 0.0f
+  let mut last_mv = 0
+  let mut last_r_off = -1
+  let mut last_r_mv = 0
   let mut b = i0 * inst_size
   for i in i0..<i1 {
     let kind = inst[b + 5]
     let outer = !(inst[b + 40] == 0.0f && inst[b + 41] == 0.0f && inst[b + 42] == 0.0f && inst[b + 43] == 0.0f)
     if outer { has_outer_clip = true }
     // Each range is scanned once into freshly zeroed storage.
-    if !(kind != 17.0f && !outer &&
-      inst[b + 16] == e0 && inst[b + 17] == e1 && inst[b + 18] == e2 && inst[b + 19] == e3 &&
-      inst[b + 24] == 0.0f && inst[b + 25] == 0.0f && inst[b + 26] == 0.0f && inst[b + 27] == 0.0f &&
-      inst[b + 32] == 0.0f && inst[b + 53] == 0.0f && inst[b + 55] == 0.0f &&
-      inst[b + 57] == 0.0f && inst[b + 59] == 0.0f) {
+    if kind != 17.0f && !outer &&
+    inst[b + 32] == 0.0f && inst[b + 53] == 0.0f && inst[b + 55] == 0.0f &&
+    inst[b + 57] == 0.0f && inst[b + 59] == 0.0f {
+      if inst[b + 24] == 0.0f && inst[b + 25] == 0.0f && inst[b + 26] == 0.0f && inst[b + 27] == 0.0f {
+        let c0 = inst[b + 16]
+        let c1 = inst[b + 17]
+        let c2 = inst[b + 18]
+        let c3 = inst[b + 19]
+        if !(c0 == e0 && c1 == e1 && c2 == e2 && c3 == e3) {
+          let mv = if last_valid && c0 == last_c0 && c1 == last_c1 && c2 == last_c2 && c3 == last_c3 {
+            last_mv
+          } else {
+            let m = (if c0 != e0 { 1 } else { 0 }) |
+            (if c1 != e1 { 2 } else { 0 }) |
+            (if c2 != e2 { 4 } else { 0 }) |
+            (if c3 != e3 { 8 } else { 0 })
+            last_valid = c0 == c0 && c1 == c1 && c2 == c2 && c3 == c3
+            last_c0 = c0
+            last_c1 = c1
+            last_c2 = c2
+            last_c3 = c3
+            last_mv = m
+            m
+          }
+          moves[i] = mv
+          moves_union = moves_union | mv
+        }
+      } else if last_r_off >= 0 &&
+      inst[b + 16] == inst[last_r_off + 16] && inst[b + 17] == inst[last_r_off + 17] &&
+      inst[b + 18] == inst[last_r_off + 18] && inst[b + 19] == inst[last_r_off + 19] &&
+      inst[b + 24] == inst[last_r_off + 24] && inst[b + 25] == inst[last_r_off + 25] &&
+      inst[b + 26] == inst[last_r_off + 26] && inst[b + 27] == inst[last_r_off + 27] &&
+      inst[b + 28] == inst[last_r_off + 28] && inst[b + 29] == inst[last_r_off + 29] &&
+      inst[b + 30] == inst[last_r_off + 30] && inst[b + 31] == inst[last_r_off + 31] &&
+      inst[b + 60] == inst[last_r_off + 60] && inst[b + 61] == inst[last_r_off + 61] &&
+      inst[b + 62] == inst[last_r_off + 62] && inst[b + 63] == inst[last_r_off + 63] {
+        let mv = last_r_mv
+        moves[i] = mv
+        moves_union = moves_union | mv
+      } else {
+        let mv = ride_moves_fast(inst, b, e)
+        last_r_off = b
+        last_r_mv = mv
+        moves[i] = mv
+        moves_union = moves_union | mv
+      }
+    } else {
       let mv = ride_moves_fast(inst, b, e)
       moves[i] = mv
       moves_union = moves_union | mv
@@ -2408,7 +2458,7 @@ fn Ctx::ride_end(self : Ctx, win_w~ : Double = 0.0, win_h~ : Double = 0.0) -> Un
   if !r.holder {
     ridings_rows.v = ridings_rows.v - 1
   }
-  let win = win_w > 0.0 && win_h > 0.0
+  let win = win_w > 0.0 && win_h > 0.0 && list_riding.v is Option::None
   if !r.spoiled && win {
     // (what it drew that the frame's end may leave out by where it lies: one left out now spoils it; else where each
     // reaches, its own box and, lying outside its own clip, that clip's edge facing it, is where the row reaches, so
