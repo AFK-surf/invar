@@ -30,6 +30,28 @@ fn with_image_wait_budget_ms[T](ms : Double, f : () -> T) -> T {
   out
 }
 
+fn with_virtual_image_wait[T](
+  budget_ms : Double,
+  f : (signals::Ref[Double], signals::Ref[Int]) -> T,
+) -> T {
+  let prev_budget = image_wait_budget_ms.v
+  let prev_now = image_wait_now_hook.v
+  let prev_pump = image_wait_pump_hook.v
+  let fake_now = ui::ref_new(0.0)
+  let pump_count = ui::ref_new(0)
+  image_wait_budget_ms.v = budget_ms
+  image_wait_now_hook.v = Some(fn() -> Double { fake_now.v })
+  image_wait_pump_hook.v = Some(fn(ms : Double) -> Unit {
+    fake_now.v = fake_now.v + ms
+    pump_count.v = pump_count.v + 1
+  })
+  let out = f(fake_now, pump_count)
+  image_wait_budget_ms.v = prev_budget
+  image_wait_now_hook.v = prev_now
+  image_wait_pump_hook.v = prev_pump
+  out
+}
+
 test "film: a run's own directory is one no other run or user could have made first" {
   let dir = run_dir()
   debug_assert(dir != "" && run_dir() == dir, "run_dir must be made once and kept: \{dir}")
@@ -3577,12 +3599,12 @@ test "film_batch_settles_multiple_images_in_parallel_with_shared_deadline" {
     film_check(r >= 220, "batch image \{i} must decode and draw red, got \{r}")
   }
 
-  // Six permanently stalled images in the same frame share ONE 250ms monotonic wall-clock deadline (production default is 2000ms):
+  // Six permanently stalled images in the same frame share ONE 250ms virtual deadline (production default is 2000ms):
   let pic_slow = film_test_tmp("invar_film_batch_slow_\{process_id()}.png")
-  let native_now = host::native_host().now
-  let t0 = native_now()
-  let ok_slow = with_image_wait_budget_ms(250.0, fn() {
-    picture(
+  let slow_now = ui::ref_new(-1.0)
+  let slow_pumps = ui::ref_new(-1)
+  let ok_slow = with_virtual_image_wait(250.0, fn(fake_now, pump_count) {
+    let ok = picture(
       fn(root : view::View) -> Unit {
         let h = hostapi::host()
         h.image_info = fn(_id : Int, _out : FixedArray[Double]) -> Int { 0 }
@@ -3607,13 +3629,15 @@ test "film_batch_settles_multiple_images_in_parallel_with_shared_deadline" {
       h=20.0,
       scale=1.0,
     )
+    slow_now.v = fake_now.v
+    slow_pumps.v = pump_count.v
+    ok
   })
-  let elapsed_ms = native_now() - t0
   let _ = remove_file(pic_slow)
   film_check(ok_slow, "picture() with 6 stalled images must still finish cleanly")
   film_check(
-    elapsed_ms < 900.0,
-    "6 stalled images must share one ~250ms deadline rather than 6x serial wait, took \{elapsed_ms}ms",
+    slow_now.v == 250.0 && slow_pumps.v == 25,
+    "6 stalled images must share one 250ms virtual deadline (25 pumps), got now=\{slow_now.v}ms pumps=\{slow_pumps.v}",
   )
 
   // R4 regression 1: `FrameOutbox.bind(most=1)` must drain at most ONCE per logical frame even when an
@@ -3687,10 +3711,21 @@ test "film_batch_settles_multiple_images_in_parallel_with_shared_deadline" {
 
   // R4 regression 2: chained multi-round image mounts within ONE logical frame share ONE absolute deadline
   // (350ms test budget; production default is 2000ms) rather than granting a fresh budget on every settle round.
+  // Use `MBRAWPRE` (`ui::raw_premul_of`) so the first image decodes synchronously once virtual time reaches 250ms,
+  // avoiding real sleep or background PNG decode races.
+  let red_raw = match ui::raw_premul_of(32, 32, c_red.pixels()) {
+    Some(b) => b
+    None => {
+      film_check(false, "raw_premul_of(32, 32) must succeed")
+      red_png
+    }
+  }
   let pic_chain = film_test_tmp("invar_film_chain_budget_\{process_id()}.png")
-  let t_chain0 = native_now()
-  let ok_chain = with_image_wait_budget_ms(350.0, fn() {
-    picture(
+  let chain_now = ui::ref_new(-1.0)
+  let chain_pumps = ui::ref_new(-1)
+  let chain_loads = ui::ref_new(0)
+  let ok_chain = with_virtual_image_wait(350.0, fn(fake_now, pump_count) {
+    let ok = picture(
       fn(root : view::View) -> Unit {
         let h = hostapi::host()
         let load = h.image_load_bytes
@@ -3698,19 +3733,20 @@ test "film_batch_settles_multiple_images_in_parallel_with_shared_deadline" {
         let started_at : Map[Int, Double] = Map::new()
         h.image_load_bytes = fn(d : Bytes, px : Int) -> Int {
           let id = load(d, px)
-          started_at[id] = native_now()
+          chain_loads.v = chain_loads.v + 1
+          started_at[id] = fake_now.v
           id
         }
         h.image_info = fn(id : Int, out : FixedArray[Double]) -> Int {
           match started_at.get(id) {
-            Some(st) if native_now() - st < 250.0 => 0
+            Some(st) if fake_now.v - st < 250.0 => 0
             _ => info(id, out)
           }
         }
         hostapi::set_host(h)
-        ui::add_image("mem:film-chain-1", red_png)
-        ui::add_image("mem:film-chain-2", red_png)
-        ui::add_image("mem:film-chain-3", red_png)
+        ui::add_image("mem:film-chain-1", red_raw)
+        ui::add_image("mem:film-chain-2", red_raw)
+        ui::add_image("mem:film-chain-3", red_raw)
         let _ = root.ground(view::Live::Is(ui::rgba(0, 0, 0, 255)))
         let _ = root.box(fn(b : view::View) -> Unit {
           let _ = b
@@ -3746,14 +3782,27 @@ test "film_batch_settles_multiple_images_in_parallel_with_shared_deadline" {
       h=24.0,
       scale=1.0,
     )
+    chain_now.v = fake_now.v
+    chain_pumps.v = pump_count.v
+    ok
   })
-  let chain_elapsed = native_now() - t_chain0
-  let _ = remove_file(pic_chain)
   film_check(ok_chain, "picture() with chained 250ms images must finish cleanly")
   film_check(
-    chain_elapsed < 650.0,
-    "chained image rounds in one logical frame must share one ~350ms deadline, took \{chain_elapsed}ms",
+    chain_now.v == 350.0 && chain_pumps.v == 35,
+    "chained image rounds in one logical frame must share one 350ms virtual deadline (35 pumps), got now=\{chain_now.v}ms pumps=\{chain_pumps.v}",
   )
+  film_check(
+    chain_loads.v == 2,
+    "chained 250ms images under 350ms budget must mount chain-1 and chain-2 only (never chain-3), got \{chain_loads.v} loads",
+  )
+  let px_chain = decode_png_rgba(pic_chain, 80, 24)
+  let _ = remove_file(pic_chain)
+  let r_chain1 = px_chain[(10 * 80 + 10) * 4].to_int()
+  let r_chain2 = px_chain[(10 * 80 + 30) * 4].to_int()
+  let r_chain3 = px_chain[(10 * 80 + 50) * 4].to_int()
+  film_check(r_chain1 >= 220, "chain-1 must be ready at 250ms and draw red, got \{r_chain1}")
+  film_check(r_chain2 < 20, "chain-2 must time out at 350ms and stay black, got \{r_chain2}")
+  film_check(r_chain3 < 20, "chain-3 must never mount and stay black, got \{r_chain3}")
 
   // R5 regression 3: image settle completes BEFORE `h_present` and `after_drawn_frame`, so a
   // `after_drawn_frame` state change registered on the image-mount frame (Red -> Green) never
