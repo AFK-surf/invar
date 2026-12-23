@@ -1,4 +1,5 @@
 import "collections"
+import "signals"
 import "text"
 import "view"
 
@@ -65,6 +66,60 @@ test "words made out of sight are asked ahead at the phase they are drawn at onc
   gap_case("smaller, in pieces", fn(v) { v.box(fn(w) { w.scale(0.85).words_runs([text::span("Hamburg")], look=look).words_centered(true) }) })
   gap_case("larger", fn(v) { v.box(fn(w) { w.scale(1.5).words("Hamburg", look=look).words_centered(true) }) })
   gap_case("larger, in pieces", fn(v) { v.box(fn(w) { w.scale(1.5).words_runs([text::span("Hamburg")], look=look).words_centered(true) }) })
+}
+
+///|
+test "words of a list's row kept out of sight are asked ahead at the phase they are drawn at once it is shown" {
+  let look = view::WordsLook::of(17.0, weight=400, wrap=false)
+  let wraps = view::WordsLook::of(13.0, weight=400, wrap=true)
+  let kept : signals::Signal[Array[Int]] = signals::signal([])
+  let keys : Array[Int] = []
+  for i in 0..<60 { keys.push(i) }
+  let scroll = view::Scroll::list()
+  let t = Tester::new(fn(_c) { () }, w=351.0, h=200.0, scale=3.25)
+  clear_shapes()
+  glyphs_forget()
+  let asked : Array[Int] = []
+  fake_ahead.v = Some(asked)
+  set_view_app(fn(root) {
+    // (not at the window's own edge: what holds the list moves its rows too)
+    root.as_col().pad(5.1).box(fn(list) { list.fill().scrolls_window(scroll, fn() { keys }, fn(v : view::View, id : Int) {
+      v.as_col().pad(13.3).height(200.0).shrink(0.0)
+      if id == 50 { v.box(fn(w) { w.words("Hamburg", look=look).flight_mark() }) }
+      if id == 40 {
+        v.box(fn(w) { w.words("Hamburg", look=look) })
+        v.box(fn(w) { w.words("Kiel", look=look).words_centered(true) })
+        v.box(fn(w) { w.words("Quickly down to Jever by foot", look=wraps).words_centered(true) })
+        v.box(fn(w) { w.scale(0.85).words_runs([text::span("Vaduz")], look=look).words_centered(true) })
+        v.box(fn(w) { w.scale(1.5).words("Emden", look=look).words_centered(true) })
+      }
+    }, est=200.0, at_once=true, keep_alive=fn() { kept.get() }) })
+  })
+  t.draw()
+  if asked.length() != 0 { panic("\{asked.length()} asked before the row is kept") }
+  // (a mark over what flies is put by that as it is shown: where, and how big, is not known before)
+  kept.set([50])
+  for _i in 0..<3 { t.frame(ms=16.0) }
+  if asked.length() != 0 { panic("\{asked.length()} asked of a mark over what flies") }
+  kept.set([40])
+  for _i in 0..<3 { t.frame(ms=16.0) }
+  let before = gap_keys()
+  let told = asked.length()
+  if told == 0 { panic("nothing asked ahead of a row kept out of sight") }
+  scroll.put(8000.0)
+  for _i in 0..<3 { t.frame(ms=16.0) }
+  let mut drawn = 0
+  for k in gap_keys().keys() {
+    if !before.contains(k) {
+      drawn = drawn + 1
+      let mut there = false
+      for i in 0..<told { if (asked[i] & 0x0FFFFFFF) == k { there = true } }
+      if !there { panic("glyph \{k & 0x03FFFFFF} drawn at phase \{(k >> 26) & 3}, not asked so") }
+    }
+  }
+  if drawn < 20 { panic("\{drawn} glyphs came in") }
+  fake_ahead.v = None
+  t.dispose()
 }
 
 ///|

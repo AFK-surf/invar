@@ -23094,6 +23094,35 @@ pub fn Tree::drawn_one(self : Tree, id : NodeId) -> Option[(Content, Double, Dou
 }
 
 ///|
+/// Node `id` where it is kept out of sight in a list's row (keep_alive's, a spare slot's), in no order and so none of
+/// Tree::drawn_one's: its content, its laid place across, as drawn_one's, and its scale, as they will be once the row is
+/// shown. None where nothing that holds it is so hidden, or it is left out, lifted or a mark over what flies.
+pub fn Tree::kept_one(self : Tree, id : NodeId) -> Option[(Content, Double, Double)] {
+  guard self.alive_id(id) else { return Option::None }
+  let mut at = id.at
+  let mut ux = 0.0
+  let mut s = 1.0
+  let mut hidden = false
+  while at >= 0 && !(at < self.order_of.length() && self.in_order(at)) {
+    let n = self.nodes[at]
+    // (lifted, or a mark over what flies: put by what is there as it is shown, nothing said of it now)
+    if n.out() || n.interact.motion.lift is Some(_) || n.interact.motion.flight_mark { return Option::None }
+    if n.draw_flag(node_spare_hidden) { hidden = true }
+    // (a slot is in no order: what it holds is its holder's)
+    if !n.slot() {
+      ux = ux + n.lx
+      s = s * n.ls()
+      if n.interact.motion.scroll_off is Some(o) && o.across { ux = ux + scroll_off_untracked(o.by, self.clock.untracked()) }
+    }
+    at = n.parent()
+  }
+  guard hidden && at >= 0 else { return Option::None }
+  guard self.nodes[id.at].peek_content(self, id.at) is Some(c) else { return Option::None }
+  guard self.drawn_one_into(NodeId::{ at: at, gen: self.nodes[at].gen() }) else { return Option::None }
+  Some((c, self.drawn_ux + ux, self.drawn_s * s))
+}
+
+///|
 /// Tree::drawn_one with nothing made: whether node `id` is drawn now, and, where it is, what it found kept in the
 /// tree's `drawn_*` (its content's size as Node::read_content has it, where it is drawn, how opaque, its scale, its laid
 /// place and its place in the order), read before anything else asks it again.

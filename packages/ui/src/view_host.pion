@@ -1859,7 +1859,16 @@ fn view_ahead_too_long(words : String) -> Bool {
 /// view_exact_ahead's for node `id`: how many glyphs it went through; -1, nothing asked for, where it stands past the
 /// window by more than `past` of its size (0: where none of it is seen now), below 0 wherever it stands.
 fn view_exact_ahead_one(tree : view::Tree, id : view::NodeId, w : Double, h : Double, prev : Bool, past : Double) -> Int {
-  guard tree.drawn_one(id) is Some((c, x, y, a, s, ux, _, _)) else { return 0 }
+  // (a list's row kept out of sight is drawn nowhere yet, and nothing in it is measured again as it is shown: asked for
+  // now, wherever it is, in the turn of those out of sight)
+  let (c, x, y, a, s, ux, kept) = match tree.drawn_one(id) {
+    Some((c, x, y, a, s, ux, _, _)) => (c, x, y, a, s, ux, false)
+    None => match tree.kept_one(id) {
+      Some((c, ux, s)) => (c, 0.0, 0.0, 0.0, s, ux, true)
+      None => return 0
+    }
+  }
+  if kept && past == 0.0 { return -1 }
   if !(s > 0.0) { return 0 }
   let (tx, ty, tw, th, _) = words_box_of(tree, id, c.w, c.h)
   if !(tw > 0.0 && th > 0.0) { return 0 }
