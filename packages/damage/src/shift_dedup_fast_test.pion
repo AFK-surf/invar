@@ -34,8 +34,10 @@ test "shift: one baseline, unique moving edges and sorted long runs" {
 
 fn shift_compare(c : Float, old : Float, next : Float, delta : Double, pixels : Double, scale : Double) -> Unit {
   let exact = (1.0 / scale).to_float().to_double() * scale == 1.0
-  let want = shift_coord_fits(c, old, next, delta, pixels, scale, exact, false)
-  shift_check(shift_positions_fit([c], old, next, delta, pixels, scale, exact) == want, "pixel rounding")
+  for sampled in [true, false] {
+    let want = shift_coord_fits(c, old, next, delta, pixels, scale, exact, false, sampled=sampled)
+    shift_check(shift_positions_fit([c], old, next, delta, pixels, scale, exact, sampled) == want, "pixel rounding")
+  }
 }
 
 test "shift: soft position fast path agrees with scalar pixel rounding" {

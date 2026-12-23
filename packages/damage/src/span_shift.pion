@@ -66,15 +66,32 @@ fn span_alike(prev : FixedArray[Float], ka : Int, inst : FixedArray[Float], kb :
     }
     j += if j == 12 || j == 36 { 8 } else { 4 }
   }
-  span_can_pair(inst, kb, exact, dirty_tids, has_dirty_tids) &&
-  prev[oa + 53] == inst[ob + 53] &&
+  if !span_can_pair(inst, kb, exact, dirty_tids, has_dirty_tids) { return false }
+  // (most fade as they did, or not at all: told at once)
+  if prev[oa + 53] == inst[ob + 53] &&
   prev[oa + 55] == inst[ob + 55] &&
   prev[oa + 57] == inst[ob + 57] &&
   prev[oa + 59] == inst[ob + 59] &&
   (prev[oa + 52] == inst[ob + 52] || prev[oa + 53] != f0) &&
   (prev[oa + 54] == inst[ob + 54] || prev[oa + 55] != f0) &&
   (prev[oa + 56] == inst[ob + 56] || prev[oa + 57] != f0) &&
-  (prev[oa + 58] == inst[ob + 58] || prev[oa + 59] != f0)
+  (prev[oa + 58] == inst[ob + 58] || prev[oa + 59] != f0) {
+    return true
+  }
+  span_fade_alike(prev, oa + 52, inst, ob + 52) &&
+  span_fade_alike(prev, oa + 54, inst, ob + 54) &&
+  span_fade_alike(prev, oa + 56, inst, ob + 56) &&
+  span_fade_alike(prev, oa + 58, inst, ob + 58)
+}
+
+/// Whether the fade at `at` of `a` (its place, its width: 0 none) and the one at `bt` of `b` may be one unit's in two
+/// frames: as wide, or one growing or going (a scrolled column's edge, faded the more the further it is scrolled),
+/// neither frame's fading what is carried (span_loose_fits).
+fn span_fade_alike(a : FixedArray[Float], at : Int, b : FixedArray[Float], bt : Int) -> Bool {
+  let w0 = a[at + 1]
+  let w1 = b[bt + 1]
+  if w0 == w1 { return a[at] == b[bt] || w0 != f0 }
+  w0 - w0 + (w1 - w1) + (a[at] - a[at]) + (b[bt] - b[bt]) == f0
 }
 
 /// Whether numbers `from` to `to` (a multiple of four apart) of `a` at `oa` and of `b` at `ob` are the same, four at a
@@ -90,7 +107,7 @@ fn quads_same(a : FixedArray[Float], oa : Int, b : FixedArray[Float], ob : Int, 
   true
 }
 
-/// Hash the fields compared by span_alike, omitting the position and, for loose units, clip and fade positions.
+/// Hash the fields compared by span_alike, omitting the position and, for loose units, its clips' places and its fades.
 fn span_base_hash(a : FixedArray[Float], k : Int) -> Int64 {
   let o = k * inst_size
   let mut h = fnv_offset_val
@@ -109,10 +126,6 @@ fn span_base_hash(a : FixedArray[Float], k : Int) -> Int64 {
   for j in 44..<52 {
     h = (h ^ a[o + j].reinterpret_as_int().to_int64()) * fnv_prime_val
   }
-  h = (h ^ a[o + 53].reinterpret_as_int().to_int64()) * fnv_prime_val
-  h = (h ^ a[o + 55].reinterpret_as_int().to_int64()) * fnv_prime_val
-  h = (h ^ a[o + 57].reinterpret_as_int().to_int64()) * fnv_prime_val
-  h = (h ^ a[o + 59].reinterpret_as_int().to_int64()) * fnv_prime_val
   h
 }
 
@@ -128,12 +141,12 @@ fn span_placed_key(base_h : Int64, px : Int, py : Int) -> Int {
 /// Edge `at` of loose unit `ka` of `prev` (at `oa`) and of unit `kb` of `inst` (at `ob`) along a way moved `d` points
 /// (`d_px` pixels): where it was (the same to the bit), or moved with it to the pixel (`hard`: an edge, kept off the
 /// pixels' middles; shift_coord_fits, `clip`: a square clip's, `round`: a rounded one's, each quantized as the hosts do).
-fn span_edge_moved(prev : FixedArray[Float], oa : Int, inst : FixedArray[Float], ob : Int, at : Int, d : Double, d_px : Double, scale : Double, exact : Bool, hard : Bool, clip~ : Bool = false, round~ : Bool = false) -> Int {
+fn span_edge_moved(prev : FixedArray[Float], oa : Int, inst : FixedArray[Float], ob : Int, at : Int, d : Double, d_px : Double, scale : Double, exact : Bool, hard : Bool, clip~ : Bool = false, round~ : Bool = false, sampled~ : Bool = true) -> Int {
   let old = prev[oa + at]
   let now = inst[ob + at]
   if old.reinterpret_as_int() == now.reinterpret_as_int() {
     0
-  } else if d != 0.0 && shift_coord_fits(f0, old, now, d, d_px, scale, exact, hard, clip=clip, round=round) {
+  } else if d != 0.0 && shift_coord_fits(f0, old, now, d, d_px, scale, exact, hard, clip=clip, round=round, sampled=sampled) {
     1
   } else {
     2
@@ -307,7 +320,8 @@ fn span_loose_fits(
   keep.reset()
   let oa = ka * inst_size
   let ob = kb * inst_size
-  if inst[ob + 5] == f4 &&
+  let kind = inst[ob + 5]
+  if kind == f4 &&
   (
     !span_px_shift_exact(prev, ka, inst, kb, dx_px, dy_px, scale) ||
     span_pic_inside(prev, oa, scale) != span_pic_inside(inst, ob, scale)
@@ -315,13 +329,14 @@ fn span_loose_fits(
     return false
   }
   // (where it is: moved with it along each way it moves, the same along one it does not)
-  if span_edge_moved(prev, oa, inst, ob, 0, dx, dx_px, scale, exact, false) != (if dx == 0.0 { 0 } else { 1 }) ||
-  span_edge_moved(prev, oa, inst, ob, 1, dy, dy_px, scale, exact, false) != (if dy == 0.0 { 0 } else { 1 }) {
+  let sampled = kind != f0
+  if span_edge_moved(prev, oa, inst, ob, 0, dx, dx_px, scale, exact, false, sampled=sampled) != (if dx == 0.0 { 0 } else { 1 }) ||
+  span_edge_moved(prev, oa, inst, ob, 1, dy, dy_px, scale, exact, false, sampled=sampled) != (if dy == 0.0 { 0 } else { 1 }) {
     return false
   }
   // (a glyph's or a tile's edges, drawn with no ramp, kept off the pixels' middles along each way it moves, as a hard
   // clip's are: one on a middle covers the pixel in one frame and not in the other)
-  if (inst[ob + 5] == f1 || inst[ob + 5] == f3) &&
+  if (kind == f1 || kind == f3) &&
   (
     (
       dx != 0.0 &&
@@ -357,7 +372,7 @@ fn span_loose_fits(
       return false
     }
     keep.round = dmax(keep.round, span_round(prev, oa, 44))
-  } else if !quads_same(prev, oa, inst, ob, 40, 44) {
+  } else if inst[ob + 40] != f0 || inst[ob + 41] != f0 || inst[ob + 42] != f0 || inst[ob + 43] != f0 {
     return false
   }
   let inner = prev[oa + 24] != f0 || prev[oa + 25] != f0 || prev[oa + 26] != f0 || prev[oa + 27] != f0
@@ -371,9 +386,21 @@ fn span_loose_fits(
   }
   // (its fades: those moving with it to the pixel, a sharp one kept off the pixels' middles; those left where they are
   // fading the pixels moved, drawn again where either frame has them fade: ShiftKeep's clean)
+  if prev[oa + 53] == f0 && prev[oa + 55] == f0 && prev[oa + 57] == f0 && prev[oa + 59] == f0 &&
+  inst[ob + 53] == f0 && inst[ob + 55] == f0 && inst[ob + 57] == f0 && inst[ob + 59] == f0 {
+    return true
+  }
   for f in 0..<4 {
     let at = 52 + 2 * f
     let width = prev[oa + at + 1]
+    if width != inst[ob + at + 1] {
+      // (across the way it moves, the fade is over the whole of what is carried: drawn again. Along it, one growing or
+      // going: what is carried is past both)
+      if (if f < 2 { dy } else { dx }) == 0.0 { return false }
+      span_fade_clear(prev, oa + at, f, keep.clean)
+      span_fade_clear(inst, ob + at, f, keep.clean)
+      continue
+    }
     if width == f0 {
       continue
     }
@@ -387,20 +414,27 @@ fn span_loose_fits(
       return false
     }
     if m == 0 {
-      let p = prev[oa + at].to_double()
-      let w = width.to_double().abs()
-      if f == 0 {
-        keep.clean.y0 = dmax(keep.clean.y0, p + w)
-      } else if f == 1 {
-        keep.clean.y1 = dmin(keep.clean.y1, p - w)
-      } else if f == 2 {
-        keep.clean.x0 = dmax(keep.clean.x0, p + w)
-      } else {
-        keep.clean.x1 = dmin(keep.clean.x1, p - w)
-      }
+      span_fade_clear(prev, oa + at, f, keep.clean)
     }
   }
   true
+}
+
+/// `clean` cut to where the fade at `at` of `a` (its place, its width: 0 none), the `f`th (from the top, the foot, the
+/// left, the right), fades nothing.
+fn span_fade_clear(a : FixedArray[Float], at : Int, f : Int, clean : Rect) -> Unit {
+  let p = a[at].to_double()
+  let w = a[at + 1].to_double().abs()
+  if w == 0.0 { return }
+  if f == 0 {
+    clean.y0 = dmax(clean.y0, p + w)
+  } else if f == 1 {
+    clean.y1 = dmin(clean.y1, p - w)
+  } else if f == 2 {
+    clean.x0 = dmax(clean.x0, p + w)
+  } else {
+    clean.x1 = dmin(clean.x1, p - w)
+  }
 }
 
 /// Units `k_old` of the kept frame and `k` of this one (-1: none) to be drawn again as any change is, as a span's shift

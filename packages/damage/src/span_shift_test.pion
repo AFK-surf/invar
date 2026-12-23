@@ -922,7 +922,7 @@ test "span shift: cached and placed hashes match the field-by-field reference" {
     a[inst_size + 5] = Float::from_int(kind)
     let mut h = fnv_offset_val
     for j in 2..<64 {
-      if kind == 13 || j < 16 || (j >= 20 && j < 40) || (j >= 44 && j < 60 && (j < 52 || (j & 1) == 1)) {
+      if kind == 13 || j < 16 || (j >= 20 && j < 40) || (j >= 44 && j < 52) {
         h = (h ^ a[inst_size + j].reinterpret_as_int().to_int64()) * fnv_prime_val
       }
     }

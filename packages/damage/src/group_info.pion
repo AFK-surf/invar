@@ -292,20 +292,25 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
     inst[o + 53] == f0 && inst[o + 55] == f0 && inst[o + 57] == f0 && inst[o + 59] == f0 && !layered {
       let x = inst[o]
       let y = inst[o + 1]
-      if fixed.px.is_empty() {
-        fixed.px = [x]
-        fixed.py = [y]
-        px_max = x
-        px_strict_asc = x == x
+      if kind == 0 {
+        fixed.box_at(x, y)
       } else {
-        if x > px_max {
+        if fixed.px.is_empty() {
+          fixed.px = [x]
+          px_max = x
+          px_strict_asc = x == x
+        } else if x > px_max {
           fixed.px.push(x)
           px_max = x
         } else {
           px_strict_asc = false
           shift_append_coord(fixed.px, x)
         }
-        if fixed.py[fixed.py.length() - 1] != y { shift_append_coord(fixed.py, y) }
+        if fixed.py.is_empty() {
+          fixed.py = [y]
+        } else if fixed.py[fixed.py.length() - 1] != y {
+          shift_append_coord(fixed.py, y)
+        }
       }
       // Min/max take the second operand on ties, including opposite signed zeros.
       let c0 = inst[o + 16]
@@ -611,6 +616,8 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
   own.y1 = ry1
   if !px_strict_asc { shift_dedup_sorted(fixed.px) }
   shift_dedup_sorted(fixed.py)
+  shift_dedup_sorted(fixed.bx)
+  shift_dedup_sorted(fixed.by)
   shift_dedup_sorted(fixed.mx)
   shift_dedup_sorted(fixed.my)
   shift_dedup_sorted(fixed.rx)
