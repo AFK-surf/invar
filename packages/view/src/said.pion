@@ -662,7 +662,7 @@ struct SaidHeldSeen {
 fn Tree::said_held_seen(self : Tree, id : NodeId, parent : Option[NodeId]) -> SaidHeldSeen {
   let (px, py) = match parent {
     Some(p) =>
-    match self.drawn_place(p) {
+    match self.drawn_bounds(p, drawn=true) {
       Some((x, y, _, _)) => (x, y)
       None => (0.0, 0.0)
     }
