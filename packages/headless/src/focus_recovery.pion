@@ -16,22 +16,33 @@ pub fn FocusRecovery::new() -> FocusRecovery {
   FocusRecovery::{ tracked: signals::ref_new(0) }
 }
 
+// A fresh fallback can capture a new member order even when focus and
+// visibility have not changed. Each observation replaces the old one.
+struct FocusHandoff {
+  visible : Bool
+  fallback : () -> Option[view::View]
+}
+
+impl Eq for FocusHandoff {
+  fn equal(a : FocusHandoff, b : FocusHandoff) -> Bool {
+    physical_equal(a, b)
+  }
+}
+
 ///|
 /// Internal tracker with configurable disable recovery: `on_disable=true` recovers when `v` stops taking input or
 /// focusability while still mounted; `on_disable=false` recovers only on leaving (`View::on_leaving`) or unmount
 /// (`View::owns`).
 // track optional `off?` predicate so RovingFocus disabled-only transitions recover focus.
-fn FocusRecovery::track_with(self : FocusRecovery, v : view::View, prepare : () -> () -> Option[view::View], on_disable : Bool, off? : () -> Bool, while_focused? : () -> Unit) -> Unit {
+fn FocusRecovery::track_with(self : FocusRecovery, v : view::View, prepare : () -> () -> Option[view::View], on_disable : Bool, off? : () -> Bool) -> Unit {
   let off = match off { Some(v) => v, None => default_false }
   self.tracked.v = self.tracked.v + 1
-  let had_focus : signals::Ref[Option[Bool]] = signals::ref_new(None)
+  let had_focus : signals::Ref[Option[FocusHandoff]] = signals::ref_new(None)
   let recover = fn() {
-    guard had_focus.v is Some(visible) else { return }
+    guard had_focus.v is Some(handoff) else { return }
     had_focus.v = None
     let moved = fn() { v.tree.focused_now().0 is Some(f) && f != v.id() }
     if moved() { return }
-    // Capture the old position only for a real handoff, before other members move.
-    let fallback = signals::untracked(prepare)
     // The next member may leave in this very change. Ask after it settles, on a
     // lifetime shared by all possible replacements.
     v.tree.root().at_moment(v.cause_at(), fn() {
@@ -39,20 +50,26 @@ fn FocusRecovery::track_with(self : FocusRecovery, v : view::View, prepare : () 
       // A transient disable can end before this callback runs.
       if v.alive() && v.tree.focused_now().0 == Some(v.id()) && v.tree.can_focus(v.id()) &&
       signals::untracked(fn() { v.takes_input() && (!on_disable || !off()) }) { return }
-      guard signals::untracked(fallback) is Some(next) && next.id() != v.id() &&
+      guard signals::untracked(handoff.fallback) is Some(next) && next.id() != v.id() &&
       next.alive() && signals::untracked(fn() { next.takes_input() }) &&
       next.tree.takes_keys(next.id()) && !moved() else { return }
-      next.ask_focus(visible=visible) |> ignore
+      next.ask_focus(visible=handoff.visible) |> ignore
     }) |> ignore
   }
   v.reacts(fn() {
     let focused = v.focused()
-    if focused && while_focused is Some(track) { track() }
-    (focused, focused && v.focus_shown(), v.takes_input(), off())
+    let takes = v.takes_input()
+    let is_off = off()
+    // Keep the last order observed with focus. Removal can register new
+    // siblings before notifying the departing member, even before layout.
+    let saved = if focused && takes && !is_off {
+      Some(FocusHandoff::{ visible: v.focus_shown(), fallback: prepare() })
+    } else { None }
+    (saved, takes, is_off)
   }, fn(st) {
-    let (focused, visible, takes, is_off) = st
-    if focused && takes && !is_off {
-      had_focus.v = Some(visible)
+    let (saved, takes, is_off) = st
+    if saved is Some(_) {
+      had_focus.v = saved
     } else if !takes || (on_disable && is_off) {
       if on_disable {
         recover()
