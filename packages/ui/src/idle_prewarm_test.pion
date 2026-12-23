@@ -1,0 +1,78 @@
+import "damage"
+
+test "idle prewarm steps return 1,1,1,1,0, handle out-of-range, and are idempotent" {
+  debug_assert(ui_idle_prewarm_step(-1) == 0, "negative step returns 0")
+  for _ in 0..<2 {
+    debug_assert(ui_idle_prewarm_step(0) == 1, "step 0 returns 1")
+    debug_assert(ui_idle_prewarm_step(1) == 1, "step 1 returns 1")
+    debug_assert(ui_idle_prewarm_step(2) == 1, "step 2 returns 1")
+    debug_assert(ui_idle_prewarm_step(3) == 1, "step 3 returns 1")
+    debug_assert(ui_idle_prewarm_step(4) == 0, "step 4 returns 0")
+    debug_assert(ui_idle_prewarm_step(5) == 0, "step 5 returns 0")
+    debug_assert(ui_idle_prewarm_step(99) == 0, "step 99 returns 0")
+  }
+}
+
+test "idle prewarm damage steps exercise leaf-list shift, loose span shift, and clipped group shift" {
+  let d0 = idle_prewarm_damage_leaf_list()
+  debug_assert(d0.shift() is Some(_), "leaf list prewarm should trigger a shift")
+  let d1 = idle_prewarm_damage_span()
+  debug_assert(d1.shift() is Some(_), "loose span prewarm should trigger a shift")
+  let d2 = idle_prewarm_damage_grouped()
+  debug_assert(d2.shift() is Some(_), "clipped group prewarm should trigger a shift")
+}
+
+test "idle prewarm leaves zero leaked state and does not disturb Tester tree or frame hash" {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.height(40.0)
+        b.ground(0x336699ffL)
+      })
+    },
+    w=200.0,
+    h=200.0,
+    scale=2.0,
+  )
+  let hash_before = t.frame_hash()
+  let count_before = t.instances()
+  let leaked_before = leaked_state()
+  for step in 0..<5 {
+    let want = if step < 4 { 1 } else { 0 }
+    debug_assert(ui_idle_prewarm_step(step) == want, "step \{step} return value")
+  }
+  let leaked_after = leaked_state()
+  debug_assert(leaked_after == leaked_before, "no new leaked state while tree is live")
+  debug_assert(t.instances() == count_before, "instance count unchanged")
+  debug_assert(t.frame_hash() == hash_before, "frame hash unchanged")
+  t.draw()
+  debug_assert(t.frame_hash() == hash_before, "frame hash unchanged after redraw")
+  debug_assert(leaked_state() == leaked_before, "no new leaked state after redraw")
+  t.dispose()
+  for step in 0..<5 {
+    let want = if step < 4 { 1 } else { 0 }
+    debug_assert(ui_idle_prewarm_step(step) == want, "post-dispose step \{step}")
+  }
+  // Creating a fresh Tester runs tester_make's leaked_state() check before resetting.
+  let t2 = Tester::tree(fn(_root : view::View) { () }, w=100.0, h=100.0, scale=2.0)
+  t2.dispose()
+}
+
+test "idle prewarm preserves pending tree_moment_waits callbacks" {
+  let waits = view::tree_moment_waits_kept()
+  let prev = waits.v.copy()
+  let fired = signals::ref_new(0)
+  waits.v.push(fn() { fired.v += 1 })
+  for step in 0..<5 {
+    let want = if step < 4 { 1 } else { 0 }
+    debug_assert(ui_idle_prewarm_step(step) == want, "step \{step} return value")
+  }
+  debug_assert(waits.v.length() == prev.length() + 1, "tree_moment_waits callback preserved")
+  let cb = waits.v[waits.v.length() - 1]
+  cb()
+  debug_assert(fired.v == 1, "preserved callback fires normally")
+  waits.v.clear()
+  for f in prev {
+    waits.v.push(f)
+  }
+}

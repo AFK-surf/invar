@@ -1410,6 +1410,16 @@ export function attachHostBridge(rt, perfHooks = {}) {
         markStopped(new Error("host stopped during startup"));
       } else {
         attachDesktopListeners();
+        if (H && typeof H.setIdlePrewarm === "function") {
+          const rawExp = rt.getExports();
+          if (rawExp && typeof rawExp.web_idle_prewarm === "function") {
+            H.setIdlePrewarm((step) => {
+              const cur = wasm();
+              if (!cur || typeof cur.web_idle_prewarm !== "function") return 0;
+              return cur.web_idle_prewarm(step | 0) ? 1 : 0;
+            });
+          }
+        }
       }
     },
 

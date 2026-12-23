@@ -157,6 +157,7 @@ fn start_host_window(title : String) -> Unit {
     host_pinch_window(wid, phase, wx, wy, mag, mods)
   })
   hostapi::set_app_state(fn(s) { on_app_state(s) })
+  hostapi::set_idle_prewarm(ui_idle_prewarm_step)
   outside_told.v = hostapi::set_outside(fn(k, id, st) { on_outside(k, id, st) })
   back_sync_pending.v = true
   hostapi::run(

@@ -2113,3 +2113,679 @@ test('expandGroups bounds culling, allUnclipped bulk path, short-buffer guard an
     }
   }
 });
+
+async function makeIdleHost({ ua = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)', platform = 'MacIntel',
+  search = '', webdriver = false, fenceSync = true, shadow = false, dpr = 2, w = 390, h = 844,
+  useIdle = true, allowPopups = false, getSyncStatus = null } = {}) {
+  const { readFileSync } = await import('node:fs');
+  const vm = await import('node:vm');
+  const { makeGl } = await import('./test-host-present-lib.mjs');
+  const source = readFileSync(process.env.INVAR_HOST_JS || new URL('../web/host.js', import.meta.url), 'utf8');
+  const attachGlHelpers = (target, onCheckFb = null) => {
+    let checkFbMode = 'ok';
+    let boundFb = null;
+    let boundTex = null;
+    const origCheckFb = target.gl.checkFramebufferStatus;
+    target.gl.checkFramebufferStatus = (...a) => {
+      if (onCheckFb) onCheckFb();
+      if (checkFbMode === 'throw') throw new Error('checkFramebufferStatus failed');
+      if (checkFbMode === 'fail') return 0;
+      return origCheckFb(...a);
+    };
+    const origBindFb = target.gl.bindFramebuffer;
+    target.gl.bindFramebuffer = (t, fb) => { boundFb = fb; return origBindFb(t, fb); };
+    const origBindTex = target.gl.bindTexture;
+    target.gl.bindTexture = (t, tex) => { if (t === target.gl.TEXTURE_2D) boundTex = tex; return origBindTex(t, tex); };
+    if (fenceSync) {
+      target.gl.fenceSync = () => ({});
+      target.gl.getSyncParameter = () => (getSyncStatus ? getSyncStatus(target.gl) : 0x911a); // ALREADY_SIGNALED
+      target.gl.deleteSync = () => {};
+      target.gl.SYNC_GPU_COMMANDS_COMPLETE = 0x9117;
+      target.gl.SYNC_STATUS = 0x9114;
+      target.gl.UNSIGNALED = 0x9118;
+      target.gl.SIGNALED = 0x9119;
+      target.gl.ALREADY_SIGNALED = 0x911a;
+      target.gl.CONDITION_SATISFIED = 0x911c;
+      target.gl.TIMEOUT_EXPIRED = 0x911b;
+      target.gl.WAIT_FAILED = 0x911d;
+    }
+    return {
+      setCheckFbMode: (m) => { checkFbMode = m; },
+      getBoundFb: () => boundFb,
+      getBoundTex: () => boundTex,
+    };
+  };
+  const main = makeGl(source, shadow);
+  let checkFbCalls = 0;
+  const mainState = attachGlHelpers(main, () => { checkFbCalls++; });
+  const counts = { fillText: 0, getImageData: 0, idleAsked: 0, idleCancelled: 0 };
+  const make2d = () => {
+    let text = '';
+    return {
+      font: '', fillStyle: '', textBaseline: '', textAlign: '',
+      save() {}, restore() {}, clearRect() {}, scale() {}, translate() {},
+      measureText: (s) => ({ width: (s || '').length * 8, actualBoundingBoxAscent: 12, actualBoundingBoxDescent: 4,
+        actualBoundingBoxLeft: 0, actualBoundingBoxRight: (s || '').length * 8,
+        fontBoundingBoxAscent: 14, fontBoundingBoxDescent: 4 }),
+      fillText(s) { text = s; counts.fillText++; },
+      getImageData(x, y, cw, ch) {
+        counts.getImageData++;
+        const data = new Uint8ClampedArray(cw * ch * 4);
+        if (cw > 2 && ch > 2 && text) data[((1 * cw) + 1) * 4 + 3] = 255;
+        return { data, width: cw, height: ch };
+      },
+    };
+  };
+  const element = () => ({
+    style: {}, attributes: [], listeners: new Map(),
+    setAttribute() {}, removeAttribute() {}, appendChild() {}, remove() {}, focus() {},
+    addEventListener(name, f) { this.listeners.set(name, [...(this.listeners.get(name) || []), f]); },
+    removeEventListener(name, f) { this.listeners.set(name, (this.listeners.get(name) || []).filter((x) => x !== f)); },
+    dispatch(name, ev = {}) { for (const f of [...(this.listeners.get(name) || [])]) f(ev); },
+  });
+  const canvas = { ...element(), width: 0, height: 0, getContext: () => main.gl,
+    getBoundingClientRect: () => ({ width: w, height: h, left: 0, top: 0 }) };
+  const ime = element();
+  const document = {
+    ...element(), title: 'main', body: element(), head: element(), documentElement: element(), hidden: false,
+    fonts: new Set(),
+    createElement: () => ({ ...element(), width: 0, height: 0, getContext: make2d }),
+    getElementById: (id) => (id === 'c' ? canvas : ime),
+  };
+  const rafs = [];
+  const idles = [];
+  const timers = [];
+  const popups = [];
+  let nextId = 1;
+  let now = 1000;
+  const win = {
+    ...element(), document,
+    navigator: { platform, userAgent: ua, webdriver },
+    location: { search },
+    URLSearchParams, Intl, Blob, devicePixelRatio: dpr,
+    ImageData: class {
+      constructor(a, cw, ch) {
+        if (typeof a === 'number') { this.width = a; this.height = cw; this.data = new Uint8ClampedArray(a * cw * 4); }
+        else { this.data = a; this.width = cw; this.height = ch; }
+      }
+    },
+    performance: { now: () => now },
+    queueMicrotask,
+    requestAnimationFrame(f) { const id = nextId++; rafs.push({ id, f }); return id; },
+    cancelAnimationFrame(id) { const i = rafs.findIndex((r) => r.id === id); if (i >= 0) rafs.splice(i, 1); },
+    ...(useIdle ? {
+      requestIdleCallback(f) { counts.idleAsked++; const id = nextId++; idles.push({ id, f }); return id; },
+      cancelIdleCallback(id) { const i = idles.findIndex((r) => r.id === id); if (i >= 0) { idles.splice(i, 1); counts.idleCancelled++; } },
+    } : {}),
+    setTimeout(f, ms = 0) { const id = nextId++; timers.push({ id, f, ms }); return id; },
+    clearTimeout(id) { const i = timers.findIndex((r) => r.id === id); if (i >= 0) timers.splice(i, 1); },
+    getComputedStyle: () => ({ backgroundColor: '' }),
+    ...(allowPopups ? {
+      open() {
+        const pgl = makeGl(source, shadow);
+        attachGlHelpers(pgl);
+        const pcanvas = { ...element(), width: 0, height: 0, getContext: () => pgl.gl,
+          getBoundingClientRect: () => ({ width: 200, height: 200, left: 0, top: 0 }) };
+        const pdoc = { ...element(), title: '', body: element(), head: element(), documentElement: element(),
+          createElement: (tag) => (tag === 'canvas' ? pcanvas : { ...element(), width: 0, height: 0, getContext: make2d }) };
+        const prafs = [];
+        const pwin = {
+          ...element(), closed: false, innerWidth: 200, innerHeight: 200, screenX: 0, screenY: 0,
+          devicePixelRatio: 1, document: pdoc, focus() {}, close() { this.closed = true; },
+          requestAnimationFrame(f) { const id = nextId++; prafs.push({ id, f }); return id; },
+          cancelAnimationFrame(id) { const i = prafs.findIndex((r) => r.id === id); if (i >= 0) prafs.splice(i, 1); },
+        };
+        const entry = { win: pwin, canvas: pcanvas, gl: pgl, rafs: prafs };
+        popups.push(entry);
+        return pwin;
+      },
+    } : {}),
+  };
+  win.window = win;
+  vm.runInNewContext(source, win, { filename: 'host.js' });
+  const H = win.__mbhost;
+  return {
+    H, gl: main, canvas, win, rafs, idles, timers, counts, popups,
+    getCheckFbCalls: () => checkFbCalls,
+    resetCheckFbCalls: () => { checkFbCalls = 0; },
+    setCheckFbMode: mainState.setCheckFbMode,
+    getBoundFb: mainState.getBoundFb,
+    getBoundTex: mainState.getBoundTex,
+    advanceNow: (ms) => { now += ms; },
+  };
+}
+
+test('frameInGesture skips glyphAheadAfterFrame while ordinary rAF tick drains it', async () => {
+  const { H, canvas, rafs, idles, counts } = await makeIdleHost({
+    ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)',
+    platform: 'iPhone',
+  });
+  H.run('test', () => {}, () => {}, () => {}, () => {}, () => {});
+  await Promise.resolve();
+  await Promise.resolve();
+  const shapeOut = new Float64Array(16);
+  const shaped = H.shape('AB', 16, 400, 0, shapeOut);
+  assert.ok(shaped >= 1);
+  const k0 = shapeOut[0] | 0;
+  H.glyphsAhead(new Int32Array([k0]), 1);
+  assert.equal(H.glyphAheadStats().queued, 1);
+  assert.equal(H.glyphAheadStats().entries, 0);
+
+  // Touch pointerdown runs frameInGesture() while a rAF is pending: must NOT drain aheadQueue.
+  const imgBefore = counts.getImageData;
+  H.requestFrame();
+  assert.ok(rafs.length > 0);
+  canvas.dispatch('pointerdown', {
+    pointerId: 1, pointerType: 'touch', clientX: 20, clientY: 20, button: 0, buttons: 1,
+    preventDefault() {},
+  });
+  assert.equal(counts.getImageData, imgBefore, 'pointerdown gesture tick must not rasterize glyphs ahead');
+  assert.equal(H.glyphAheadStats().queued, 1);
+  assert.equal(H.glyphAheadStats().entries, 0);
+
+  // Release pointer and run a normal rAF tick: glyphAheadAfterFrame drains normally.
+  canvas.dispatch('pointerup', {
+    pointerId: 1, pointerType: 'touch', clientX: 20, clientY: 20, button: 0, buttons: 0,
+    preventDefault() {},
+  });
+  rafs.length = 0;
+  H.requestFrame();
+  assert.ok(rafs.length > 0);
+  rafs.shift().f(1016);
+  assert.ok(H.glyphAheadStats().entries >= 1 || counts.getImageData > imgBefore,
+    'ordinary rAF tick must still run glyphAheadAfterFrame');
+  // Drain any queued idle callbacks cleanly.
+  idles.length = 0;
+  H.stop();
+});
+
+test('idle prewarm schedules after mainPresentedOnce, allocates cv2, steps wasm to 0, yields, and cancels on stop', async () => {
+  const host = await makeIdleHost();
+  const { H, canvas, idles, counts } = host;
+  const steps = [];
+  H.setIdlePrewarm((step) => {
+    steps.push(step);
+    return step < 3 ? 1 : 0;
+  });
+  H.run('test', () => {}, () => {}, () => {}, () => {}, () => {});
+  assert.equal(idles.length, 0, 'must not schedule before first present');
+
+  const frame = small();
+  presentDamaged(H, frame);
+  assert.equal(idles.length, 1, 'schedules first idle slice after mainPresentedOnce');
+  // Trigger a partial frame so cv exists before JS-1 checks cv && !cv2.
+  presentDamaged(H, frame, [[0, 0, 1, 1]]);
+  host.resetCheckFbCalls();
+
+  // Yield when deadline.timeRemaining() < 4.
+  idles.shift().f({ timeRemaining: () => 2 });
+  assert.equal(host.getCheckFbCalls(), 0, 'must yield when idle budget < 4ms');
+  assert.equal(steps.length, 0);
+  assert.equal(idles.length, 1);
+
+  // Yield when a pointer is active.
+  canvas.dispatch('pointerdown', {
+    pointerId: 7, pointerType: 'touch', clientX: 10, clientY: 10, button: 0, buttons: 1,
+    preventDefault() {},
+  });
+  idles.shift().f({ timeRemaining: () => 16 });
+  assert.equal(host.getCheckFbCalls(), 0, 'must yield while pointer is active');
+  assert.equal(steps.length, 0);
+  assert.equal(idles.length, 1);
+  canvas.dispatch('pointerup', {
+    pointerId: 7, pointerType: 'touch', clientX: 10, clientY: 10, button: 0, buttons: 0,
+    preventDefault() {},
+  });
+
+  // Slice 1: JS-1 (cv2 preallocation via ensureCanvas2 -> checkFramebufferStatus).
+  idles.shift().f({ timeRemaining: () => 16 });
+  assert.equal(host.getCheckFbCalls(), 1, 'JS-1 must preallocate cv2 once');
+  assert.equal(steps.length, 0, 'at most one small step per idle slice');
+  assert.equal(idles.length, 1);
+
+  // Slice 2: JS-2 (pure JS scroll helper prewarm, zero checkFramebufferStatus, zero wasm step).
+  idles.shift().f({ timeRemaining: () => 16 });
+  assert.equal(host.getCheckFbCalls(), 1, 'JS-2 must not allocate framebuffers');
+  assert.equal(steps.length, 0, 'JS-2 and wasm steps run in separate slices');
+  assert.equal(idles.length, 1);
+
+  // Slices 3..6: Wasm steps 0, 1, 2, 3 (returns 0 on step 3 and stops).
+  for (let i = 0; i < 4; i++) {
+    idles.shift().f({ timeRemaining: () => 16 });
+    assert.deepEqual(steps, Array.from({ length: i + 1 }, (_, k) => k));
+    assert.equal(idles.length, i < 3 ? 1 : 0);
+  }
+  assert.equal(idles.length, 0, 'must stop scheduling after callback returns 0');
+
+  // Calling H.stop() on a fresh host cancels pending idle handle and prevents further calls.
+  const stopHost = await makeIdleHost();
+  let calledAfterStop = 0;
+  stopHost.H.setIdlePrewarm(() => { calledAfterStop++; return 1; });
+  stopHost.H.run('test', () => {}, () => {}, () => {}, () => {}, () => {});
+  presentDamaged(stopHost.H, frame);
+  assert.equal(stopHost.idles.length, 1);
+  const cancelledBefore = stopHost.counts.idleCancelled;
+  stopHost.H.stop();
+  assert.equal(stopHost.counts.idleCancelled, cancelledBefore + 1, 'H.stop must cancel idle handle');
+  assert.equal(stopHost.idles.length, 0);
+  assert.equal(calledAfterStop, 0);
+
+  // shot_at disables idle prewarm completely.
+  const shotHost = await makeIdleHost({ search: '?shot_at=100' });
+  let shotSteps = 0;
+  shotHost.H.setIdlePrewarm(() => { shotSteps++; return 1; });
+  shotHost.H.run('test', () => {}, () => {}, () => {}, () => {}, () => {});
+  presentDamaged(shotHost.H, frame);
+  assert.equal(shotHost.idles.length, 0, 'shotAt >= 0 must not schedule idle prewarm');
+  assert.equal(shotSteps, 0);
+
+  // window.__done aborts a scheduled idle prewarm before running.
+  const doneHost = await makeIdleHost();
+  let doneSteps = 0;
+  doneHost.H.setIdlePrewarm(() => { doneSteps++; return 1; });
+  doneHost.H.run('test', () => {}, () => {}, () => {}, () => {}, () => {});
+  presentDamaged(doneHost.H, frame);
+  assert.equal(doneHost.idles.length, 1);
+  doneHost.win.__done = true;
+  doneHost.idles.shift().f({ timeRemaining: () => 16 });
+  assert.equal(doneSteps, 0);
+  assert.equal(doneHost.idles.length, 0);
+
+  // window.__shot aborts a scheduled idle prewarm before running.
+  const wshotHost = await makeIdleHost();
+  let wshotSteps = 0;
+  wshotHost.H.setIdlePrewarm(() => { wshotSteps++; return 1; });
+  wshotHost.H.run('test', () => {}, () => {}, () => {}, () => {}, () => {});
+  presentDamaged(wshotHost.H, frame);
+  assert.equal(wshotHost.idles.length, 1);
+  wshotHost.win.__shot = { frame: 1, t: 0 };
+  wshotHost.idles.shift().f({ timeRemaining: () => 16 });
+  assert.equal(wshotSteps, 0);
+  assert.equal(wshotHost.idles.length, 0);
+
+  // navigator.webdriver disables cv2 preallocation (canPrewarm() is false).
+  const wdHost = await makeIdleHost({ webdriver: true });
+  wdHost.H.run('test', () => {}, () => {}, () => {}, () => {}, () => {});
+  presentDamaged(wdHost.H, frame);
+  presentDamaged(wdHost.H, frame, [[0, 0, 1, 1]]);
+  wdHost.resetCheckFbCalls();
+  wdHost.idles.shift().f({ timeRemaining: () => 16 });
+  assert.equal(wdHost.getCheckFbCalls(), 0, 'cv2 must not preallocate when canPrewarm() is false');
+  wdHost.H.stop();
+
+  // When cv does not exist yet (first whole frame only), JS-1 skips ensureCanvas2.
+  const noCvHost = await makeIdleHost();
+  noCvHost.H.run('test', () => {}, () => {}, () => {}, () => {}, () => {});
+  presentDamaged(noCvHost.H, frame);
+  noCvHost.resetCheckFbCalls();
+  noCvHost.idles.shift().f({ timeRemaining: () => 16 });
+  assert.equal(noCvHost.getCheckFbCalls(), 0, 'JS-1 must skip ensureCanvas2 before cv exists');
+  noCvHost.H.stop();
+});
+
+test('bridge wires web_idle_prewarm through fail-stop enter and stops on throw', async () => {
+  const { attachHostBridge } = await import('../web/pion_host_bridge.mjs');
+  const prev = globalThis.__mbhost;
+  let registered = null;
+  let isStopped = false;
+  const seen = [];
+  globalThis.__mbhost = {
+    run: () => {},
+    stopped: () => isStopped,
+    stop: () => { isStopped = true; },
+    setIdlePrewarm: (fn) => { registered = fn; },
+    requestFrame: () => {},
+  };
+  try {
+    const rt = {
+      imports: { pion_rt: {} },
+      readUtf8: () => 'app',
+      getMemory: () => null,
+      getExports: () => ({
+        web_idle_prewarm: (step) => {
+          seen.push(step);
+          if (step === 1) throw new Error('boom');
+          return 1;
+        },
+      }),
+    };
+    const { bridge } = attachHostBridge(rt);
+    bridge.mb_web_run(0n, 0n);
+    assert.equal(typeof registered, 'function');
+    assert.equal(registered(0), 1);
+    const origErr = console.error;
+    console.error = () => {};
+    try {
+      assert.equal(registered(1), 0, 'throw in web_idle_prewarm must return 0 and stop');
+    } finally {
+      console.error = origErr;
+    }
+    assert.equal(isStopped, true);
+    assert.equal(registered(2), 0, 'stopped bridge must return 0 without re-entering wasm');
+    assert.deepEqual(seen, [0, 1]);
+  } finally {
+    globalThis.__mbhost = prev;
+  }
+});
+
+test('idle prewarm Phase 0 restores null FRAMEBUFFER and TEXTURE_2D bindings on success and failure', async () => {
+  const frame = small();
+  for (const mode of ['ok', 'fail', 'throw']) {
+    const host = await makeIdleHost();
+    host.H.run('test', () => {}, () => {}, () => {}, () => {}, () => {});
+    presentDamaged(host.H, frame);
+    presentDamaged(host.H, frame, [[0, 0, 1, 1]]);
+    host.resetCheckFbCalls();
+    host.setCheckFbMode(mode);
+    if (mode === 'throw') {
+      assert.doesNotThrow(() => host.idles.shift().f({ timeRemaining: () => 16 }));
+    } else {
+      host.idles.shift().f({ timeRemaining: () => 16 });
+    }
+    assert.equal(host.getCheckFbCalls(), 1, `${mode}: Phase 0 ran ensureCanvas2`);
+    assert.equal(host.getBoundFb(), null, `${mode}: FRAMEBUFFER restored to null`);
+    assert.equal(host.getBoundTex(), null, `${mode}: TEXTURE_2D restored to null`);
+    host.H.stop();
+  }
+});
+
+test('idle prewarm yields to secondary window activePointers and shaderWaitRaf and resumes on release/close', async () => {
+  let auxWid = 0;
+  let popupPresented = false;
+  let allowPopupPresent = false;
+  let syncReady = true;
+  const host = await makeIdleHost({
+    useIdle: false,
+    allowPopups: true,
+    getSyncStatus: (g) => (syncReady || g === host.gl.gl ? 0x911a : 0x9118),
+  });
+  const { H, rafs, timers, popups } = host;
+  const frame = small();
+  const steps = [];
+  H.setIdlePrewarm((step) => {
+    steps.push(step);
+    return step < 4 ? 1 : 0;
+  });
+  H.run('test', () => {
+    const w = H.windows(4, 0, '');
+    if (w === 0) presentDamaged(H, frame);
+    else if (auxWid && w === auxWid && allowPopupPresent && !popupPresented) {
+      popupPresented = true;
+      presentDamaged(H, frame);
+    }
+  }, () => {}, () => {}, () => {}, () => {});
+  await Promise.resolve();
+  await Promise.resolve();
+  while (rafs.length > 0) rafs.shift().f(1000);
+  assert.equal(timers.length, 1, 'schedules fallback setTimeout idle prewarm after mainPresentedOnce');
+
+  auxWid = H.windows(1, 0, JSON.stringify({ title: 'aux', w: 200, h: 200 }));
+  assert.ok(auxWid > 0);
+  const popup = popups[0];
+  while (rafs.length > 0) rafs.shift().f(1000);
+  while (popup.rafs.length > 0) popup.rafs.shift().f(1000);
+
+  // Secondary window holds a pointer: main idle prewarm must defer without re-polling.
+  popup.canvas.dispatch('pointerdown', {
+    pointerId: 42, pointerType: 'touch', clientX: 10, clientY: 10, button: 0, buttons: 1,
+    preventDefault() {},
+  });
+  const prewarmTimers = () => timers.filter((t) => t.ms === 16);
+  assert.equal(prewarmTimers().length, 1);
+  const heldTimer = prewarmTimers()[0];
+  timers.splice(timers.indexOf(heldTimer), 1);
+  heldTimer.f();
+  assert.equal(steps.length, 0, 'must not advance idle prewarm while popup pointer is held');
+  assert.equal(prewarmTimers().length, 0, 'fallback defers cleanly without busy polling');
+
+  // Releasing the secondary window pointer resumes idle prewarm automatically.
+  popup.canvas.dispatch('pointerup', {
+    pointerId: 42, pointerType: 'touch', clientX: 10, clientY: 10, button: 0, buttons: 0,
+    preventDefault() {},
+  });
+  assert.equal(prewarmTimers().length, 1, 'releasing popup pointer resumes deferred idle prewarm');
+
+  // Secondary window waits on a shader fence: main idle prewarm must defer until wait resolves or window closes.
+  syncReady = false;
+  allowPopupPresent = true;
+  H.requestFrame();
+  while (rafs.length > 0) rafs.shift().f(1016);
+  assert.ok(popup.rafs.length > 0);
+  popup.rafs.shift().f(1016);
+  assert.ok(popup.rafs.length > 0, 'popup scheduled shaderWaitRaf');
+  const nextTimer = prewarmTimers()[0];
+  timers.splice(timers.indexOf(nextTimer), 1);
+  nextTimer.f();
+  assert.equal(steps.length, 0, 'must not advance idle prewarm while popup shaderWaitRaf is active');
+  assert.equal(prewarmTimers().length, 0, 'fallback defers cleanly during popup shaderWaitRaf');
+
+  // Closing the popup clears its wait (on microtask) and resumes main idle prewarm to completion.
+  H.windows(3, auxWid, '');
+  await Promise.resolve();
+  assert.equal(prewarmTimers().length, 1, 'closing popup resumes deferred idle prewarm');
+  let guard = 0;
+  while (prewarmTimers().length > 0 && guard++ < 20) {
+    const t = prewarmTimers()[0];
+    timers.splice(timers.indexOf(t), 1);
+    t.f();
+  }
+  assert.deepEqual(steps, [0, 1, 2, 3, 4], 'idle prewarm completes all wasm steps after popup closes');
+  H.stop();
+});
+
+test('idle prewarm resumes after shaderWaitRaf clears without requestIdleCallback or user input', async () => {
+  let syncReady = false;
+  const host = await makeIdleHost({
+    useIdle: false,
+    getSyncStatus: () => (syncReady ? 0x911a : 0x9118),
+  });
+  const { H, rafs, timers } = host;
+  const frame = small();
+  const steps = [];
+  H.setIdlePrewarm((step) => {
+    steps.push(step);
+    return step < 4 ? 1 : 0;
+  });
+  H.run('test', () => {}, () => {}, () => {}, () => {}, () => {});
+  // First present succeeds once fence is ready, setting mainPresentedOnce and arming fallback timer.
+  syncReady = true;
+  presentDamaged(H, frame);
+  const prewarmTimers = () => timers.filter((t) => t.ms === 16);
+  assert.equal(prewarmTimers().length, 1);
+
+  // Subsequent frame defers on shaderWaitRaf.
+  syncReady = false;
+  const f2 = { ...frame, buf: frame.buf.slice() };
+  f2.buf[5] = 2; // distinct kind so a new program link waits on fence
+  presentDamaged(H, f2);
+  assert.ok(rafs.length > 0, 'scheduled shaderWaitRaf');
+
+  // Fallback idle slice sees shaderWaitRaf and defers (no busy re-poll).
+  const firstTimer = prewarmTimers()[0];
+  timers.splice(timers.indexOf(firstTimer), 1);
+  firstTimer.f();
+  assert.equal(steps.length, 0);
+  assert.equal(prewarmTimers().length, 0, 'deferred without polling while shaderWaitRaf active');
+
+  // Fence finishes: shaderWaitRaf runs presentCached(true) and resumes idle prewarm with zero further input.
+  syncReady = true;
+  rafs.shift().f(1016);
+  assert.equal(prewarmTimers().length, 1, 'shaderWaitRaf completion resumes deferred idle prewarm');
+  let guard = 0;
+  while (prewarmTimers().length > 0 && guard++ < 20) {
+    const t = prewarmTimers()[0];
+    timers.splice(timers.indexOf(t), 1);
+    t.f();
+  }
+  assert.deepEqual(steps, [0, 1, 2, 3, 4], 'all wasm steps run to completion after shader wait clears');
+  H.stop();
+});
+
+test('nested frameInGesture preserves inGestureTick guard until outer gesture tick ends', async () => {
+  const { H, canvas, rafs, idles, counts } = await makeIdleHost({
+    ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)',
+    platform: 'iPhone',
+  });
+  let inOuterFrame = false;
+  let nested = false;
+  H.run('test', () => {
+    if (inOuterFrame && !nested) {
+      nested = true;
+      H.requestFrame();
+      canvas.dispatch('pointerdown', {
+        pointerId: 2, pointerType: 'touch', clientX: 25, clientY: 25, button: 0, buttons: 1,
+        preventDefault() {},
+      });
+    }
+  }, () => {}, () => {}, () => {}, () => {});
+  await Promise.resolve();
+  await Promise.resolve();
+  while (rafs.length > 0) rafs.shift().f(1000);
+  const shapeOut = new Float64Array(16);
+  const shaped = H.shape('AB', 16, 400, 0, shapeOut);
+  assert.ok(shaped >= 1);
+  H.glyphsAhead(new Int32Array([shapeOut[0] | 0]), 1);
+  const imgBefore = counts.getImageData;
+  inOuterFrame = true;
+  H.requestFrame();
+  canvas.dispatch('pointerdown', {
+    pointerId: 1, pointerType: 'touch', clientX: 20, clientY: 20, button: 0, buttons: 1,
+    preventDefault() {},
+  });
+  assert.equal(nested, true, 'inner gesture tick executed inside outer frame callback');
+  assert.equal(counts.getImageData, imgBefore, 'outer gesture tick remained guarded after inner frameInGesture');
+  assert.equal(H.glyphAheadStats().queued, 1);
+  idles.length = 0;
+  rafs.length = 0;
+  H.stop();
+});
+
+test('scheduleShaderWait !lastKept early exit clears stale shaderDeferred after visibilitychange and resumes idle prewarm', async () => {
+  let auxWid = 0;
+  let allowPopupPresent = false;
+  let popupPresented = false;
+  let syncReady = true;
+  const host = await makeIdleHost({
+    useIdle: false,
+    allowPopups: true,
+    getSyncStatus: (g) => (syncReady || g === host.gl.gl ? 0x911a : 0x9118),
+  });
+  const { H, rafs, timers, popups, win } = host;
+  const frame = small();
+  const steps = [];
+  H.setIdlePrewarm((step) => {
+    steps.push(step);
+    return step < 4 ? 1 : 0;
+  });
+  H.run('test', () => {
+    const w = H.windows(4, 0, '');
+    if (w === 0) presentDamaged(H, frame);
+    else if (auxWid && w === auxWid && allowPopupPresent && !popupPresented) {
+      popupPresented = true;
+      presentDamaged(H, frame);
+    }
+  }, () => {}, () => {}, () => {}, () => {});
+  await Promise.resolve();
+  await Promise.resolve();
+  while (rafs.length > 0) rafs.shift().f(1000);
+
+  auxWid = H.windows(1, 0, JSON.stringify({ title: 'aux', w: 200, h: 200 }));
+  assert.ok(auxWid > 0);
+  const popup = popups[0];
+  while (rafs.length > 0) rafs.shift().f(1000);
+  while (popup.rafs.length > 0) popup.rafs.shift().f(1000);
+
+  // Popup defers on shader fence (sets shaderWaitRaf + shaderDeferred = true).
+  syncReady = false;
+  allowPopupPresent = true;
+  H.requestFrame();
+  while (rafs.length > 0) rafs.shift().f(1016);
+  popup.rafs.shift().f(1016);
+  assert.ok(popup.rafs.length > 0, 'popup scheduled shaderWaitRaf');
+
+  // Control: while page stays visible and popup is still waiting, fallback prewarm stays deferred.
+  const prewarmTimers = () => timers.filter((t) => t.ms === 16);
+  const t0 = prewarmTimers()[0];
+  timers.splice(timers.indexOf(t0), 1);
+  t0.f();
+  assert.equal(steps.length, 0);
+  assert.equal(prewarmTimers().length, 0, 'stays deferred while popup shader wait is live');
+
+  // Hide and re-show main document (trimRender frees popup lastKept); popup shaderWaitRaf exits via !lastKept.
+  win.document.hidden = true;
+  win.document.dispatch('visibilitychange');
+  win.document.hidden = false;
+  win.document.dispatch('visibilitychange');
+  while (popup.rafs.length > 0) popup.rafs.shift().f(1032);
+  while (rafs.length > 0) rafs.shift().f(1032);
+  assert.equal(prewarmTimers().length, 1, '!lastKept early exit cleared stale shaderDeferred and resumed idle prewarm');
+
+  let guard = 0;
+  while (prewarmTimers().length > 0 && guard++ < 20) {
+    const t = prewarmTimers()[0];
+    timers.splice(timers.indexOf(t), 1);
+    t.f();
+  }
+  assert.deepEqual(steps, [0, 1, 2, 3, 4], 'idle prewarm finishes all wasm steps after visibilitychange !lastKept exit');
+  H.windows(3, auxWid, '');
+  await Promise.resolve();
+  H.stop();
+});
+
+test('contextmenu releasing activePointers resumes deferred idle prewarm without pointerup on main and secondary windows', async () => {
+  for (const usePopup of [false, true]) {
+    const host = await makeIdleHost({ useIdle: false, allowPopups: usePopup });
+    const { H, canvas, rafs, timers, popups, win } = host;
+    const frame = small();
+    const steps = [];
+    H.setIdlePrewarm((step) => {
+      steps.push(step);
+      return step < 4 ? 1 : 0;
+    });
+    H.run('test', () => {
+      if (H.windows(4, 0, '') === 0) presentDamaged(H, frame);
+    }, () => {
+      H.menuKept = false;
+    }, () => {}, () => {}, () => {});
+    await Promise.resolve();
+    await Promise.resolve();
+    while (rafs.length > 0) rafs.shift().f(1000);
+
+    let targetCanvas = canvas;
+    let targetWin = win;
+    let auxWid = 0;
+    if (usePopup) {
+      auxWid = H.windows(1, 0, JSON.stringify({ title: 'aux', w: 200, h: 200 }));
+      assert.ok(auxWid > 0);
+      while (rafs.length > 0) rafs.shift().f(1000);
+      while (popups[0].rafs.length > 0) popups[0].rafs.shift().f(1000);
+      targetCanvas = popups[0].canvas;
+      targetWin = popups[0].win;
+    }
+
+    targetCanvas.dispatch('pointerdown', {
+      pointerId: 9, pointerType: 'mouse', clientX: 20, clientY: 20, button: 2, buttons: 2,
+      preventDefault() {},
+    });
+    const prewarmTimers = () => timers.filter((t) => t.ms === 16);
+    assert.equal(prewarmTimers().length, 1);
+    const deferred = prewarmTimers()[0];
+    timers.splice(timers.indexOf(deferred), 1);
+    deferred.f();
+    assert.equal(steps.length, 0, `${usePopup ? 'popup' : 'main'}: deferred while right-button held`);
+    assert.equal(prewarmTimers().length, 0);
+
+    // Browser takes over contextmenu and deletes activePointers[9] without sending pointerup.
+    targetWin.dispatch('contextmenu', { defaultPrevented: false, target: targetCanvas, preventDefault() {} });
+    assert.equal(prewarmTimers().length, 1, `${usePopup ? 'popup' : 'main'}: contextmenu resumed deferred idle prewarm`);
+    let guard = 0;
+    while (prewarmTimers().length > 0 && guard++ < 20) {
+      const t = prewarmTimers()[0];
+      timers.splice(timers.indexOf(t), 1);
+      t.f();
+    }
+    assert.deepEqual(steps, [0, 1, 2, 3, 4], `${usePopup ? 'popup' : 'main'}: completed all wasm steps after contextmenu`);
+    if (auxWid) { H.windows(3, auxWid, ''); await Promise.resolve(); }
+    H.stop();
+  }
+});

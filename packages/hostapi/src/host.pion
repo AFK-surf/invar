@@ -392,6 +392,7 @@ pub struct Host {
   pub mut web_view_available : () -> Bool
   pub mut app_version_string : () -> String
   pub mut window_set_exclude_from_capture : (Int, Bool) -> Bool
+  pub mut set_idle_prewarm : ((Int) -> Int) -> Unit
 }
 
 ///|
@@ -835,6 +836,7 @@ pub fn Host::noop() -> Host {
     web_view_available: local_false,
     app_version_string: local_empty,
     window_set_exclude_from_capture: fn(_, _) { false },
+    set_idle_prewarm: fn(_) { () },
   }
 }
 
@@ -2322,6 +2324,13 @@ pub fn glyphs_ahead(keys : FixedArray[Int], n : Int) -> Unit {
 /// Whether the current host supports drawing glyphs ahead off the frames' thread (`glyphs_ahead`).
 pub fn glyphs_ahead_able() -> Bool {
   (current.v.glyphs_ahead_able)()
+}
+
+///|
+/// Registers a step-by-step idle prewarm callback (`f(step)` returns `1` when another step remains, `0` when done)
+/// that a host may invoke in idle slices after the first frame is presented. Default is a no-op.
+pub fn set_idle_prewarm(f : (Int) -> Int) -> Unit {
+  (current.v.set_idle_prewarm)(f)
 }
 
 ///|

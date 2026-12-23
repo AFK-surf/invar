@@ -1,0 +1,434 @@
+import "damage"
+import "signals"
+import "view"
+
+// Step-by-step post-first-frame idle prewarm invoked by the web host (one small isolated step per idle slice)
+// so first-scroll damage, tree traversal, and pointer/scroll helpers are already compiled without affecting
+// startup frames or Tester runs.
+// Note: constructing scratch `view::Tree` / `view::Scroll` instances intentionally advances monotonic ID
+// counters (`scrolls_made`, `phys_id`), while `tree_moment_waits_kept` is saved and restored across the step.
+
+fn idle_prewarm_leaf_list_group(d : damage::Damage, id : Int, y : Double) -> Int {
+  let n = 5
+  let g = FixedArray::make(n * inst_size, 0.0f)
+  for i in 0..<n {
+    let o = i * inst_size
+    let is_glyph = i == 4
+    g[o] = if is_glyph { 28.0 } else { 20.0 }
+    g[o + 1] = if is_glyph {
+      (y + 192.0 + 12.0).to_float()
+    } else {
+      (y + i.to_double() * 64.0).to_float()
+    }
+    g[o + 2] = if is_glyph { 24.0 } else { 360.0 }
+    g[o + 3] = if is_glyph { 24.0 } else { 48.0 }
+    g[o + 5] = if is_glyph { 1.0 } else { 0.0 }
+    g[o + 8] = 0.2
+    g[o + 9] = Float::from_int(i + 1) / 10.0
+    g[o + 10] = if is_glyph { 0.8 } else { 0.4 }
+    g[o + 11] = 1.0
+    g[o + 18] = 400.0
+    g[o + 19] = 600.0
+  }
+  d.group_set(id, g, n, moves=FixedArray::make(n, 15), frozen=true)
+  n
+}
+
+fn idle_prewarm_leaf_list_frame(id : Int, n : Int) -> FixedArray[Float] {
+  let f = FixedArray::make((1 + n) * inst_size, 0.0f)
+  // Slot 0: solid window ground required by shift_ground_clean.
+  f[2] = 400.0
+  f[3] = 600.0
+  f[8] = 1.0
+  f[9] = 1.0
+  f[10] = 1.0
+  f[11] = 1.0
+  f[18] = 400.0
+  f[19] = 600.0
+  // Slot 1: leaf list group header spanning `n` slots.
+  let o = inst_size
+  f[o + 5] = 13.0
+  f[o + 12] = Float::from_int(id)
+  f[o + 14] = Float::from_int(n)
+  f[o + 18] = 400.0
+  f[o + 19] = 600.0
+  f
+}
+
+fn idle_prewarm_damage_leaf_list() -> damage::Damage {
+  let d = damage::Damage::new()
+  let n1 = idle_prewarm_leaf_list_group(d, 101, 0.0)
+  let _ = d.next(
+    idle_prewarm_leaf_list_frame(101, n1),
+    1 + n1,
+    400.0,
+    600.0,
+    2.0,
+    1.0,
+    1.0,
+    1.0,
+    groups=true,
+    shift_ok=true,
+  )
+  let n2 = idle_prewarm_leaf_list_group(d, 102, -16.0)
+  let _ = d.next(
+    idle_prewarm_leaf_list_frame(102, n2),
+    1 + n2,
+    400.0,
+    600.0,
+    2.0,
+    1.0,
+    1.0,
+    1.0,
+    groups=true,
+    shift_ok=true,
+  )
+  d
+}
+
+fn idle_prewarm_span_frame(off : Double) -> (FixedArray[Float], Int) {
+  let cards = 8
+  let n = 2 + cards * 2
+  let f = FixedArray::make(n * inst_size, 0.0f)
+  // Instance 0: window background.
+  f[2] = 400.0
+  f[3] = 600.0
+  f[8] = 0.95
+  f[9] = 0.95
+  f[10] = 0.95
+  f[11] = 1.0
+  f[18] = 400.0
+  f[19] = 600.0
+  // Instance 1: fixed header.
+  let h1 = inst_size
+  f[h1 + 2] = 400.0
+  f[h1 + 3] = 60.0
+  f[h1 + 8] = 0.7
+  f[h1 + 9] = 0.7
+  f[h1 + 10] = 0.7
+  f[h1 + 11] = 1.0
+  f[h1 + 18] = 400.0
+  f[h1 + 19] = 60.0
+  let mut idx = 2
+  for i in 0..<cards {
+    let y = 88.0 + i.to_double() * 56.0 + off
+    let cy0 = dmax(y, 60.0).to_float()
+    let cy1 = dmin(y + 52.0, 600.0).to_float()
+    let tone = (0.3 + i.to_double() * 0.05).to_float()
+    let b = idx * inst_size
+    f[b] = 16.0
+    f[b + 1] = y.to_float()
+    f[b + 2] = 320.0
+    f[b + 3] = 52.0
+    f[b + 8] = tone
+    f[b + 9] = 0.5
+    f[b + 10] = 0.5
+    f[b + 11] = 1.0
+    f[b + 16] = 16.0
+    f[b + 17] = cy0
+    f[b + 18] = 336.0
+    f[b + 19] = cy1
+    idx += 1
+    let g = idx * inst_size
+    f[g] = 28.0
+    f[g + 1] = (y + 12.0).to_float()
+    f[g + 2] = 10.0
+    f[g + 3] = 14.0
+    f[g + 5] = 1.0
+    f[g + 8] = 0.1
+    f[g + 9] = tone
+    f[g + 10] = 0.2
+    f[g + 11] = 1.0
+    f[g + 16] = 16.0
+    f[g + 17] = cy0
+    f[g + 18] = 336.0
+    f[g + 19] = cy1
+    idx += 1
+  }
+  (f, idx)
+}
+
+fn idle_prewarm_damage_span() -> damage::Damage {
+  let d = damage::Damage::new()
+  let (f1, n1) = idle_prewarm_span_frame(0.0)
+  let _ = d.next(f1, n1, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, shift_ok=true)
+  let (f2, n2) = idle_prewarm_span_frame(-16.0)
+  let _ = d.next(f2, n2, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, shift_ok=true)
+  d
+}
+
+fn idle_prewarm_damage_grouped() -> damage::Damage {
+  // Part A: clipped group header shifted in place (shift_find, shift_find_walk, group_layers, group_layers_walk).
+  let d = damage::Damage::new()
+  let gn = 4
+  let g = FixedArray::make(gn * inst_size, 0.0f)
+  for i in 0..<gn {
+    let o = i * inst_size
+    g[o] = 16.0
+    g[o + 1] = (80.0 + i.to_double() * 60.0).to_float()
+    g[o + 2] = 320.0
+    g[o + 3] = 48.0
+    g[o + 8] = 0.25
+    g[o + 9] = Float::from_int(i + 1) / 8.0
+    g[o + 10] = 0.6
+    g[o + 11] = 1.0
+    g[o + 16] = 0.0
+    g[o + 17] = 60.0
+    g[o + 18] = 400.0
+    g[o + 19] = 600.0
+  }
+  d.group_set(201, g, gn, moves=FixedArray::make(gn, 15), frozen=true)
+  let make_clipped = fn(dy : Float) -> FixedArray[Float] {
+    let f = FixedArray::make(3 * inst_size, 0.0f)
+    // Slot 0: solid window ground.
+    f[2] = 400.0
+    f[3] = 600.0
+    f[8] = 1.0
+    f[9] = 1.0
+    f[10] = 1.0
+    f[11] = 1.0
+    f[18] = 400.0
+    f[19] = 600.0
+    // Slot 1: fixed top header.
+    let h1 = inst_size
+    f[h1 + 2] = 400.0
+    f[h1 + 3] = 60.0
+    f[h1 + 8] = 0.7
+    f[h1 + 9] = 0.7
+    f[h1 + 10] = 0.7
+    f[h1 + 11] = 1.0
+    f[h1 + 18] = 400.0
+    f[h1 + 19] = 60.0
+    // Slot 2: clipped group header shifted by `dy`.
+    let h2 = 2 * inst_size
+    f[h2 + 1] = dy
+    f[h2 + 5] = 13.0
+    f[h2 + 12] = 201.0
+    f[h2 + 14] = Float::from_int(gn)
+    f[h2 + 16] = 0.0
+    f[h2 + 17] = 60.0
+    f[h2 + 18] = 400.0
+    f[h2 + 19] = 600.0
+    f
+  }
+  let _ = d.next(make_clipped(0.0f), 3, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  let _ = d.next(make_clipped(-16.0f), 3, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+
+  // Part B: plain instances replaced by a group header (try_expanded_diff, expand_units, expand_header_into, raw_inst_out).
+  let d_exp = damage::Damage::new()
+  let gn2 = 3
+  let g2 = FixedArray::make(gn2 * inst_size, 0.0f)
+  for i in 0..<gn2 {
+    let o = i * inst_size
+    g2[o] = 16.0
+    g2[o + 1] = (80.0 + i.to_double() * 60.0).to_float()
+    g2[o + 2] = 320.0
+    g2[o + 3] = 48.0
+    g2[o + 8] = 0.4
+    g2[o + 9] = Float::from_int(i + 1) / 6.0
+    g2[o + 10] = 0.5
+    g2[o + 11] = 1.0
+    g2[o + 18] = 400.0
+    g2[o + 19] = 600.0
+  }
+  d_exp.group_set(202, g2, gn2, moves=FixedArray::make(gn2, 15), frozen=true)
+  let f_plain = FixedArray::make((1 + gn2) * inst_size, 0.0f)
+  f_plain[2] = 400.0
+  f_plain[3] = 600.0
+  f_plain[8] = 1.0
+  f_plain[9] = 1.0
+  f_plain[10] = 1.0
+  f_plain[11] = 1.0
+  f_plain[18] = 400.0
+  f_plain[19] = 600.0
+  for i in 0..<gn2 {
+    let dst = (1 + i) * inst_size
+    let src = i * inst_size
+    for j in 0..<inst_size {
+      f_plain[dst + j] = g2[src + j]
+    }
+  }
+  let f_grp = FixedArray::make(2 * inst_size, 0.0f)
+  f_grp[2] = 400.0
+  f_grp[3] = 600.0
+  f_grp[8] = 1.0
+  f_grp[9] = 1.0
+  f_grp[10] = 1.0
+  f_grp[11] = 1.0
+  f_grp[18] = 400.0
+  f_grp[19] = 600.0
+  f_grp[inst_size + 5] = 13.0
+  f_grp[inst_size + 12] = 202.0
+  f_grp[inst_size + 14] = Float::from_int(gn2)
+  f_grp[inst_size + 18] = 400.0
+  f_grp[inst_size + 19] = 600.0
+  let _ = d_exp.next(f_plain, 1 + gn2, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  let _ = d_exp.next(f_grp, 2, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+
+  // Part C: shifted span with a differing leading card (span_gram_votes, span_gram_key).
+  let d_gram = damage::Damage::new()
+  let (g_a, n_a) = idle_prewarm_span_frame(0.0)
+  let (g_b, n_b) = idle_prewarm_span_frame(-16.0)
+  g_b[2 * inst_size + 8] = 0.85
+  let _ = d_gram.next(g_a, n_a, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, shift_ok=true)
+  let _ = d_gram.next(g_b, n_b, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, shift_ok=true)
+  d
+}
+
+fn idle_prewarm_view_tree() -> Unit {
+  signals::untracked(fn() {
+    let waits = view::tree_moment_waits_kept()
+    let saved_waits = waits.v.copy()
+    let scroll = view::Scroll::new()
+    let sc_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+    let t = view::Tree::new(
+      fn(root : view::View) {
+        let sc = root.scrolls(
+          scroll,
+          fn(content : view::View) {
+            for _ in 0..<3 {
+              content.box(fn(item : view::View) { item.height(100.0) })
+            }
+          },
+          slop=6.0,
+        )
+        sc_id.v = Some(sc.id())
+      },
+      time=fn() { 0.0 },
+    )
+    t.frame(200.0, 200.0, now=0.0)
+    t.went_down(0.0, x=100.0, y=100.0, finger=true)
+    let _ = t.stack_takes(100.0, 100.0)
+    t.hold_in_found(100.0, 100.0, 0.0)
+    let chain = t.claimers_at(100.0, 100.0)
+    let _ = t.claimer_of(chain, 0.0, -24.0)
+    t.point_at(100.0, 100.0)
+    t.hold_in_moved(100.0, 80.0)
+    t.set_moves_held(false)
+    t.from_person(fn() { () })
+    match sc_id.v {
+      Some(id) => {
+        let _ = t.max_fingers(id)
+        let _ = t.scroll_keeps_typing(id, None)
+        let _ = t.subtree_has_backdrop(id)
+        let _ = t.cursor_of(id)
+        let _ = t.drag_at(id, .Down, 100.0, 100.0, 0.0, finger=0)
+        let _ = t.drag_at(id, .Moved, 100.0, 76.0, 16.0, finger=0)
+        let _ = t.drag_at(id, .Up, 100.0, 52.0, 32.0, finger=0)
+      }
+      None => ()
+    }
+    t.went_up(32.0, called_off=false, moved=true)
+    let _ = t.wheel_at(100.0, 100.0, 0.0, 16.0, 0, 16.0)
+    scroll.put(16.0)
+    t.frame(200.0, 200.0, now=16.0)
+    match sc_id.v {
+      Some(id) => {
+        let _ = t.scroll_off_of(id, 16.0)
+        let _ = t.scroll_viewport_bounds(id)
+      }
+      None => ()
+    }
+    t.each_drawn_paint_nodes_ord(fn(_ord, _pflags, p, _x, _y, _a, _s, _ux, _uy) {
+      let _ = t.scroll_off_of(p.id, 16.0)
+      let _ = t.scroll_viewport_bounds(p.id)
+      true
+    })
+    let _ = view_pointer_now(t, -1, 0.0, 0.0, 0, 0, false, false)
+    t.dispose()
+    waits.v.clear()
+    for f in saved_waits {
+      waits.v.push(f)
+    }
+  })
+}
+
+fn idle_prewarm_ride_put() -> Unit {
+  let src = FixedArray::make(inst_size, 0.0f)
+  src[0] = 16.0
+  src[1] = 80.0
+  src[2] = 320.0
+  src[3] = 48.0
+  src[11] = 1.0
+  src[16] = 0.0
+  src[17] = 60.0
+  src[18] = 400.0
+  src[19] = 600.0
+  let clip = FixedArray::make(clip_n, 0.0)
+  clip[1] = 60.0
+  clip[2] = 400.0
+  clip[3] = 600.0
+  let k = RideKept::{
+    clip: clip,
+    inst: src,
+    moves: FixedArray::make(1, 15),
+    kept: empty_ride_kept,
+    extra: no_ride_kept_extra,
+    x: 0.0,
+    y: 0.0,
+    ux: 0.0,
+    uy: 0.0,
+    scale: 2.0,
+    reach_x0: 0.0,
+    reach_y0: 60.0,
+    reach_x1: 400.0,
+    reach_y1: 600.0,
+    rev_group: 0L,
+    held: rk_held_none,
+    bits: rk_clips_match_e,
+  }
+  let out = FixedArray::make(inst_size, 0.0f)
+  ride_put(k, 0, 1, out, 0, 0.0, -16.0, 0.0, 0.0, 60.0, 400.0, 600.0)
+}
+
+fn idle_prewarm_scroll_math() -> Unit {
+  let _ = touch_slop()
+  let vel = Velocity::new()
+  vel.add(0.0, 0.0, 100.0)
+  vel.add(16.0, 0.0, 68.0)
+  vel.up(32.0, 0.0, 36.0)
+  let _ = vel.get()
+  let _ = vel.get_at(32.0)
+  vel.reset()
+  let s = view::Scroll::new()
+  s.put(12.0)
+  let _ = s.reach()
+  let _ = s.most()
+  let _ = s.goes()
+  s.edge_toward(-200.0)
+  let by : ByNode[Int] = ByNode::new()
+  let id = view::NodeId::{ at: 0, gen: 1 }
+  by.put(id, 1)
+  let _ = by.get(id)
+  let _ = by.contains(id)
+  by.remove(id)
+  by.clear()
+  idle_prewarm_ride_put()
+}
+
+/// Runs one isolated idle prewarm step. Returns `1` if another step remains, `0` when finished or out of range.
+fn ui_idle_prewarm_step(step : Int) -> Int {
+  match step {
+    0 => {
+      let _ = idle_prewarm_damage_leaf_list()
+      1
+    }
+    1 => {
+      let _ = idle_prewarm_damage_span()
+      1
+    }
+    2 => {
+      let _ = idle_prewarm_damage_grouped()
+      1
+    }
+    3 => {
+      idle_prewarm_view_tree()
+      1
+    }
+    4 => {
+      idle_prewarm_scroll_math()
+      0
+    }
+    _ => 0
+  }
+}

@@ -16,6 +16,7 @@ struct WebCbSlots {
   mut outside : (Int, Int, Int) -> Unit
   mut back : (Int, Int, Double, Double, Int) -> Unit
   mut app_state : (Int) -> Unit
+  mut idle_prewarm : (Int) -> Int
 }
 
 let cb_slots : WebCbSlots = WebCbSlots::{
@@ -28,6 +29,7 @@ let cb_slots : WebCbSlots = WebCbSlots::{
   outside: fn(_k : Int, _id : Int, _st : Int) -> Unit { () },
   back: fn(_wid : Int, _k : Int, _x : Double, _p : Double, _e : Int) -> Unit { () },
   app_state: fn(_st : Int) -> Unit { () },
+  idle_prewarm: fn(_step : Int) -> Int { 0 },
 }
 
 /// Legacy Web-only raw `keyup` callback (`code`, `mods`).
@@ -88,6 +90,10 @@ extern "C" fn web_cb_back(wid : Int, kind : Int, x : Double, p : Double, e : Int
 
 extern "C" fn web_cb_app_state(st : Int) -> Unit = "web_app_state" {
   (cb_slots.app_state)(st)
+}
+
+extern "C" fn web_cb_idle_prewarm(step : Int) -> Int = "web_idle_prewarm" {
+  (cb_slots.idle_prewarm)(step)
 }
 
 // ---- Words put on the clipboard with the browser's answer (`hostapi::clipboard_set_then`) ----
@@ -1176,6 +1182,9 @@ pub fn web_host() -> hostapi::Host {
   h.set_app_state = fn(f : (Int) -> Unit) -> Unit {
     cb_slots.app_state = f
     mb_web_set_app_state()
+  }
+  h.set_idle_prewarm = fn(f : (Int) -> Int) -> Unit {
+    cb_slots.idle_prewarm = f
   }
 
   // Images, URLs & performance metrics
