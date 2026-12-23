@@ -178,16 +178,15 @@ fn earliest_view_by_tree_order(nodes : Array[view::View]) -> Option[view::View] 
 
 // subscribe to ancestor slot/root order/park revisions for items, deduplicating consecutive siblings.
 fn track_views_slot_order[T](arr : Array[T], node_of : (T) -> view::View) -> Unit {
-  let mut last_parent : Option[view::NodeId] = Option::None
+  let mut last_parent : Option[view::View] = Option::None
   for let mut i = 0; i < arr.length(); i = i + 1 {
     let v = node_of(arr[i])
     match v.parent() {
       Some(p) => {
-        let pid = p.id()
-        if last_parent == Some(pid) {
+        if last_parent == Some(p) {
           continue
         }
-        last_parent = Some(pid)
+        last_parent = Some(p)
         v.tree.track_order_of(v.id())
       }
       Option::None => v.tree.track_order_of(v.id())
@@ -201,9 +200,9 @@ fn track_views_slot_order[T](arr : Array[T], node_of : (T) -> view::View) -> Uni
 // only the old and new stops. The last member to rest releases the watch.
 struct RoveStopEntry {
   rf : RovingFocus
-  compute : (Option[view::NodeId]) -> Option[view::NodeId]
-  mut last : Option[view::NodeId]
-  selected : signals::Keyed[view::NodeId]
+  compute : (Option[RoveId]) -> Option[RoveId]
+  mut last : Option[RoveId]
+  selected : signals::Keyed[RoveId]
   // None once members span trees, until the last member unmounts.
   mut tree : Option[view::Tree]
   mut due : Bool
@@ -276,7 +275,7 @@ fn rove_stop_stop_watch(entry : RoveStopEntry) -> Unit {
 fn rove_stop_entry_for(
   rf : RovingFocus,
   tree : view::Tree,
-  compute : (Option[view::NodeId]) -> Option[view::NodeId],
+  compute : (Option[RoveId]) -> Option[RoveId],
 ) -> RoveStopEntry {
   for let mut i = 0; i < rove_stop_cache.length(); i = i + 1 {
     if physical_equal(rove_stop_cache[i].rf, rf) {
@@ -289,7 +288,7 @@ fn rove_stop_entry_for(
     }
   }
   let depth = signals::push_owner(Option::None)
-  let sel : signals::Keyed[view::NodeId] = signals::keyed()
+  let sel : signals::Keyed[RoveId] = signals::keyed()
   signals::pop_owner(depth)
   let entry = RoveStopEntry::{
     rf,
@@ -310,8 +309,8 @@ fn rove_stop_entry_for(
 fn rove_stop_keyed_with(
   rf : RovingFocus,
   v : view::View,
-  compute : (Option[view::NodeId]) -> Option[view::NodeId],
-) -> signals::Keyed[view::NodeId] {
+  compute : (Option[RoveId]) -> Option[RoveId],
+) -> signals::Keyed[RoveId] {
   let entry = rove_stop_entry_for(rf, v.tree, compute)
   v.when_active(fn() {
     entry.active_members = entry.active_members + 1
@@ -330,8 +329,8 @@ fn rove_stop_keyed_with(
   entry.selected
 }
 
-fn rove_stop_keyed(rf : RovingFocus, v : view::View) -> signals::Keyed[view::NodeId] {
-  rove_stop_keyed_with(rf, v, fn(_) { rf.stop_at() })
+fn rove_stop_keyed(rf : RovingFocus, v : view::View) -> signals::Keyed[RoveId] {
+  rove_stop_keyed_with(rf, v, fn(_) { stop_id(rf.stop_node()) })
 }
 
 fn rove_stop_cache_drop(rf : RovingFocus) -> Unit {

@@ -193,12 +193,13 @@ test "group removal: a radio stop read alone can cache the intermediate choice" 
     group.item(root, fn() { 1 }, fn() { "Small" }, fn(_, _) {})
   })
   let stop = first.root().memo(fn() { group.stop_at_id(None) })
-  let chosen = second.focus_order()[0].id
+  let id = second.focus_order()[0].id
+  let chosen = RoveId::{ tree: second.root().tree_id(), at: id.at, gen: id.gen }
   signals::batch(fn() {
     third.dispose()
     assert(stop() == Some(chosen), "cached choice")
     second.dispose()
   })
-  assert(stop() == Some(group.items[0].node.id()), "last radio wins")
+  assert(stop() == Some(rove_id(group.items[0].node)), "last radio wins")
   first.dispose()
 }

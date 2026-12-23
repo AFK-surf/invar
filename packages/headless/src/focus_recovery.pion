@@ -50,7 +50,7 @@ fn FocusRecovery::track_with(self : FocusRecovery, v : view::View, prepare : () 
       // A transient disable can end before this callback runs.
       if v.alive() && v.tree.focused_now().0 == Some(v.id()) && v.tree.can_focus(v.id()) &&
       signals::untracked(fn() { v.takes_input() && (!on_disable || !off()) }) { return }
-      guard signals::untracked(handoff.fallback) is Some(next) && next.id() != v.id() &&
+      guard signals::untracked(handoff.fallback) is Some(next) && !next.same(v) &&
       next.alive() && signals::untracked(fn() { next.takes_input() }) &&
       next.tree.takes_keys(next.id()) && !moved() else { return }
       next.ask_focus(visible=handoff.visible) |> ignore

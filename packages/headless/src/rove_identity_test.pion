@@ -1,0 +1,94 @@
+import "signals"
+import "view"
+
+fn matching_rows(prefer_second~ : Bool = false) -> (RovingFocus, view::Tree, view::Tree) {
+  let group = RovingFocus::new()
+  let build = fn(root : view::View) -> Unit {
+    root.box(fn(v) {
+      v.focusable(true)
+      let preferred = prefer_second && !group.items.is_empty()
+      group.add(v, preferred=fn() { preferred })
+    })
+  }
+  let a = make_tree(build)
+  let b = make_tree(build)
+  a.frame(200.0, 100.0, now=0.0)
+  b.frame(200.0, 100.0, now=0.0)
+  assert(group.items[0].node.id() == group.items[1].node.id(), "same local id")
+  (group, a, b)
+}
+
+test "same id: stale stop in closing tree" {
+  let (group, a, b) = matching_rows()
+  let survivor = group.items[1].node
+  signals::batch(fn() {
+    a.dispose()
+    assert(group.focus_stop(visible=false), "focus survivor")
+    assert(survivor.focused() && !survivor.focus_shown(), "keep the input modality")
+  })
+  b.dispose()
+}
+
+test "same id: preference belongs to one tree" {
+  let (group, a, b) = matching_rows(prefer_second=true)
+  assert(group.focus_stop() && group.items[1].node.focused(), "preferred focus")
+  assert(!group.items[0].node.focused(), "leave the other tree alone")
+  a.dispose()
+  b.dispose()
+}
+
+test "same id: only one tab stop, following the last focus" {
+  let (group, a, b) = matching_rows()
+  assert(a.focus_order().length() == 1 && b.focus_order().is_empty(), "first stop")
+  assert(group.items[1].node.ask_focus(visible=true), "focus second")
+  assert(a.focus_order().is_empty() && b.focus_order().length() == 1, "second stop")
+  assert(group.focus_stop() && !group.items[0].node.focused(), "remember the tree")
+  a.dispose()
+  b.dispose()
+}
+
+test "same id: radio selection follows the tree" {
+  let groups : Array[RadioGroup[Int]] = []
+  let chosen = signals::signal(2)
+  let first = make_tree(fn(root) {
+    radio_group(root, fn() { "Name" }, fn() { chosen.get() }, fn(k) { chosen.set(k) }, fn(body, group) {
+      groups.push(group)
+      group.item(body, fn() { 1 }, fn() { "First" }, fn(_, _) {})
+    })
+  })
+  let group = groups[0]
+  let second = make_tree(fn(root) {
+    root.box(fn(_) {})
+    group.item(root, fn() { 2 }, fn() { "Second" }, fn(_, _) {})
+  })
+  assert(group.items[0].node.id() == group.items[1].node.id(), "same local id")
+  assert(first.focus_order().is_empty() && second.focus_order().length() == 1, "second selected")
+  chosen.set(1)
+  assert(second.focus_order().is_empty() && first.focus_order().length() == 1, "first selected")
+  assert(group.items[0].node.ask_focus(visible=true), "start on first")
+  assert(first.key_at(group_key_end, 0, 16.0) && chosen.get() == 2, "choose the target in the second tree")
+  second.dispose()
+  first.dispose()
+}
+
+test "same id: an explicit fallback can name a member of another tree" {
+  let on = signals::signal(true)
+  let rows : Array[view::View] = []
+  let first = make_tree(fn(root) {
+    let a = root.box(fn(v) { v.focusable(on) })
+    rows.push(a)
+    FocusRecovery::new().track(a, fn() { Some(rows[1]) })
+  })
+  let second = make_tree(fn(root) {
+    rows.push(root.box(fn(v) { v.focusable(true) }))
+  })
+  first.frame(200.0, 100.0, now=0.0)
+  second.frame(200.0, 100.0, now=0.0)
+  assert(rows[0].id() == rows[1].id(), "same local id")
+  assert(rows[0].ask_focus(visible=true), "start on first")
+  on.set(false)
+  first.frame(200.0, 100.0, now=16.0)
+  assert(rows[1].focused() && rows[1].focus_shown(), "explicit fallback")
+  second.dispose()
+  first.dispose()
+}
