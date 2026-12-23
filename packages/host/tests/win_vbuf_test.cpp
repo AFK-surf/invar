@@ -5315,6 +5315,84 @@ int main(int argc, char **argv) {
     off_ok = 1;
     mb_host_layer_destroy(42);
     CHECK(rw->shown_ok == 0 && canvas_ok == 0 && off_ok == 0);
+
+    // Scoped invalidation pixel parity: odd/even layer IDs (101/102), unrelated layer (103),
+    // covering dirty partial redraw vs cold full frame, disjoint dirty fallback, and cap overflow.
+    const int32_t L_ODD = 101, L_EVEN = 102, L_UNREL = 103;
+    float lp_red[MB_INST], lp_green[MB_INST], lp_blue[MB_INST];
+    fill_p0_rect(lp_red, 0.0, 0.0, 36.0, 36.0, 0.0, 0.90, 0.12, 0.10, 1.0, 0.0);
+    fill_p0_rect(lp_green, 0.0, 0.0, 36.0, 36.0, 0.0, 0.10, 0.85, 0.20, 1.0, 0.0);
+    fill_p0_rect(lp_blue, 0.0, 0.0, 36.0, 36.0, 0.0, 0.10, 0.20, 0.92, 1.0, 0.0);
+    CHECK(mb_host_layer_render(L_ODD, 36, 36, 1.0, lp_red, 1) == 1);
+    CHECK(mb_host_layer_render(L_EVEN, 36, 36, 1.0, lp_green, 1) == 1);
+    CHECK(mb_host_layer_render(L_UNREL, 8, 8, 1.0, lp_red, 1) == 1);
+    static float oe_scene[3 * MB_INST];
+    fill_p0_rect(oe_scene + 0 * MB_INST, 8.0, 8.0, 36.0, 36.0, 4.0, 1.0, 1.0, 1.0, 1.0,
+                 (double)MB_LAYER_TEX + (double)L_EVEN);
+    oe_scene[0 * MB_INST + 12] = 0.0f; oe_scene[0 * MB_INST + 13] = 0.0f;
+    oe_scene[0 * MB_INST + 14] = 1.0f; oe_scene[0 * MB_INST + 15] = 1.0f;
+    fill_p0_rect(oe_scene + 1 * MB_INST, 68.0, 8.0, 36.0, 36.0, 4.0, 1.0, 1.0, 1.0, 1.0,
+                 (double)MB_LAYER_TEX + (double)L_ODD);
+    oe_scene[1 * MB_INST + 12] = 0.0f; oe_scene[1 * MB_INST + 13] = 0.0f;
+    oe_scene[1 * MB_INST + 14] = 1.0f; oe_scene[1 * MB_INST + 15] = 1.0f;
+    fill_p0_rect(oe_scene + 2 * MB_INST, 8.0, 72.0, 36.0, 36.0, 0.0, 0.30, 0.45, 0.65, 1.0, 0.0);
+
+    // Cold baseline (whole frame).
+    CHECK(mb_render_present_opts(oe_scene, 3, 0.08, 0.09, 0.11, 1) == 1);
+    CHECK(rw->shown_ok == 1 && canvas_ok == 1);
+
+    // (a) Unrelated layer 103 mutation keeps shown_ok/canvas_ok intact and does not defeat skip.
+    CHECK(mb_host_layer_render(L_UNREL, 8, 8, 1.0, lp_blue, 1) == 1);
+    CHECK(rw->shown_ok == 1 && canvas_ok == 1);
+    CHECK(win_layer_mut_affects(rw, oe_scene, 3) == 0);
+    mb_host_render_dirty(0.0, 0.0, 0.0, 0.0);
+    CHECK(mb_render_present_opts(oe_scene, 3, 0.08, 0.09, 0.11, 0) == 0);
+    CHECK(rw->shown_ok == 1 && canvas_ok == 1);
+
+    // (b) Odd layer 101 mutated with covering dirty: stays partial (canvas_ok==1, last_submit_parts>0)
+    //     and matches a cold full redraw byte-for-byte across the full target.
+    CHECK(mb_host_layer_render(L_ODD, 36, 36, 1.0, lp_blue, 1) == 1);
+    CHECK(rw->shown_ok == 1 && canvas_ok == 1);
+    CHECK(win_layer_mut_affects(rw, oe_scene, 3) == 1);
+    mb_host_render_dirty(68.0, 8.0, 36.0, 36.0);
+    CHECK(mb_render_present_opts(oe_scene, 3, 0.08, 0.09, 0.11, 0) == 1);
+    CHECK(canvas_ok == 1 && last_submit_parts > 0);
+    uint8_t *px_part = read_offscreen_bgra(fb_w, fb_h);
+    canvas_ok = 0;
+    rw->shown_ok = 0;
+    CHECK(mb_render_present_opts(oe_scene, 3, 0.08, 0.09, 0.11, 1) == 1);
+    CHECK(last_submit_parts == -1);
+    uint8_t *px_cold = read_offscreen_bgra(fb_w, fb_h);
+    CHECK(px_part != NULL && px_cold != NULL && bgra_diff_bytes(px_part, px_cold, fb_w, fb_h) == 0);
+    free(px_part);
+    free(px_cold);
+
+    // (c) Odd layer 101 mutated with disjoint dirty: falls back to full redraw (last_submit_parts==-1)
+    //     and matches a cold full redraw byte-for-byte.
+    CHECK(mb_host_layer_render(L_ODD, 36, 36, 1.0, lp_red, 1) == 1);
+    mb_host_render_dirty(8.0, 72.0, 36.0, 36.0);
+    CHECK(mb_render_present_opts(oe_scene, 3, 0.08, 0.09, 0.11, 0) == 1);
+    CHECK(last_submit_parts == -1);
+    uint8_t *px_bypass = read_offscreen_bgra(fb_w, fb_h);
+    canvas_ok = 0;
+    rw->shown_ok = 0;
+    CHECK(mb_render_present_opts(oe_scene, 3, 0.08, 0.09, 0.11, 1) == 1);
+    px_cold = read_offscreen_bgra(fb_w, fb_h);
+    CHECK(px_bypass != NULL && px_cold != NULL && bgra_diff_bytes(px_bypass, px_cold, fb_w, fb_h) == 0);
+    free(px_bypass);
+    free(px_cold);
+
+    // (d) Mutation log overflow (> MB_WIN_LAYER_MUT_CAP distinct layers): conservatively forces
+    //     win_layer_mut_affects == 1 and full redraw (last_submit_parts == -1).
+    for (int32_t k = 0; k < MB_WIN_LAYER_MUT_CAP + 1; k++) win_layer_mutated(500 + k);
+    CHECK(win_layer_mut_affects(rw, oe_scene, 3) == 1);
+    mb_host_render_dirty(8.0, 72.0, 36.0, 36.0);
+    CHECK(mb_render_present_opts(oe_scene, 3, 0.08, 0.09, 0.11, 0) == 1);
+    CHECK(last_submit_parts == -1);
+
+    mb_host_layer_destroy(L_ODD);
+    mb_host_layer_destroy(L_EVEN);
+    mb_host_layer_destroy(L_UNREL);
   }
 
   // 18c2. An adaptive slot's backdrop changed only past its box, within its glass's blur reach (3 sigma and 2: blur 6,

@@ -1474,3 +1474,80 @@ test('ensureLevels 512px minimum floor avoids 256 -> 512 pyramid reallocation wh
   const rgb10Allocs = gl.ops.filter(([op, , , format]) => op === 'texStorage2D' && format === gl.gl.RGB10_A2);
   assert.equal(rgb10Allocs.length, 0, `expected 0 pyramid RGB10_A2 reallocations on lift, got ${rgb10Allocs.length}`);
 });
+
+test('scoped offscreen layer mutation preserves partial redraw on WebGL2 and falls back on miss/overflow/destroy', () => {
+  const LAYER_TEX = 12582912;
+  const L_ODD = 101, L_EVEN = 102, L_UNREL = 103;
+  const W = 200, Hh = 160;
+  const { H, gl } = makeHost({ w: W, h: Hh, dpr: 1 });
+  const lp = (r, g, b) => {
+    const a = inst(0, 0, 36, 36, 0);
+    a[8] = r; a[9] = g; a[10] = b; a[11] = 1;
+    return new Float64Array(a);
+  };
+  assert.equal(H.layerRender(L_ODD, 36, 36, 1, lp(0.9, 0.1, 0.1), 1), 1);
+  assert.equal(H.layerRender(L_EVEN, 36, 36, 1, lp(0.1, 0.85, 0.2), 1), 1);
+  assert.equal(H.layerRender(L_UNREL, 8, 8, 1, lp(0.5, 0.5, 0.5), 1), 1);
+  const evenImg = inst(8, 8, 36, 36, 4, LAYER_TEX + L_EVEN);
+  evenImg[12] = 0; evenImg[13] = 0; evenImg[14] = 1; evenImg[15] = 1;
+  const oddImg = inst(68, 8, 36, 36, 4, LAYER_TEX + L_ODD);
+  oddImg[12] = 0; oddImg[13] = 0; oddImg[14] = 1; oddImg[15] = 1;
+  const unrelRect = inst(8, 72, 36, 36, 0);
+  unrelRect[8] = 0.2; unrelRect[9] = 0.4; unrelRect[10] = 0.7; unrelRect[11] = 1;
+  const pack = (rows) => ({ buf: Float64Array.from(rows.flatMap((r) => Array.from(r))), n: rows.length });
+  const frame = pack([evenImg, oddImg, unrelRect]);
+
+  // Prime partial cv baseline
+  presentDamaged(H, frame);
+  presentDamaged(H, frame, [[8, 72, 36, 36]]);
+
+  // (a) Unrelated layer update blocks stale quiet skip but keeps partial redraw (scissored draw)
+  assert.equal(H.layerRender(L_UNREL, 8, 8, 1, lp(0.1, 0.2, 0.9), 1), 1);
+  gl.reset();
+  gl.recording(true);
+  const stUnrel = presentQuiet(H, frame);
+  assert.notEqual(stUnrel, 'quiet', 'pending layer mutation blocks quiet skip so layerMutCheck runs');
+  assert.ok(gl.ops.some(([op, , , w, h]) => op === 'scissor' && w < W && h < Hh) || gl.stats.draws === 0,
+    'unrelated layer update does not force a full-canvas clear');
+
+  // (b) Odd layer 101 mutated with covering dirty stays scissored partial (does not collide with even 102)
+  assert.equal(H.layerRender(L_ODD, 36, 36, 1, lp(0.1, 0.2, 0.95), 1), 1);
+  gl.reset();
+  gl.recording(true);
+  presentDamaged(H, frame, [[68, 8, 36, 36]]);
+  const covScissors = gl.ops.filter(([op]) => op === 'scissor');
+  assert.ok(covScissors.length > 0 && covScissors.every(([, , , w, h]) => w < W && h < Hh),
+    `covering dirty on odd layer 101 stays partial, got ${JSON.stringify(covScissors)}`);
+
+  // (c) Odd layer 101 mutated with disjoint dirty falls back to full-frame redraw (no partial scissor)
+  assert.equal(H.layerRender(L_ODD, 36, 36, 1, lp(0.95, 0.1, 0.1), 1), 1);
+  gl.reset();
+  gl.recording(true);
+  presentDamaged(H, frame, [[8, 72, 36, 36]]);
+  assert.equal(gl.ops.filter(([op]) => op === 'scissor').length, 0,
+    'disjoint dirty on mutated odd layer 101 must fall back to full redraw');
+
+  // Re-prime partial cv, then overflow LAYER_MUT_CAP (64) with 65 distinct layer IDs -> full redraw
+  presentDamaged(H, frame, [[8, 72, 36, 36]]);
+  for (let i = 0; i < 65; i++) {
+    assert.equal(H.layerRender(500 + i, 2, 2, 1, lp(0.2, 0.3, 0.4), 1), 1);
+  }
+  gl.reset();
+  gl.recording(true);
+  presentDamaged(H, frame, [[8, 72, 36, 36]]);
+  assert.equal(gl.ops.filter(([op]) => op === 'scissor').length, 0,
+    'layer mutation log overflow (>64 distinct layers) must fall back to full redraw');
+
+  // Re-prime partial cv, then layerDestroy invalidates cvOk -> full redraw
+  presentDamaged(H, frame, [[8, 72, 36, 36]]);
+  H.layerDestroy(L_ODD);
+  const frameAfter = pack([evenImg, unrelRect]);
+  gl.reset();
+  gl.recording(true);
+  presentDamaged(H, frameAfter, [[8, 72, 36, 36]]);
+  assert.equal(gl.ops.filter(([op]) => op === 'scissor').length, 0,
+    'layerDestroy must invalidate cvOk and force full redraw');
+  H.layerDestroy(L_EVEN);
+  H.layerDestroy(L_UNREL);
+  for (let i = 0; i < 65; i++) H.layerDestroy(500 + i);
+});

@@ -251,6 +251,8 @@ pub struct ShaderTarget {
   mut ph : Int
   mut rendered_w : Int
   mut rendered_h : Int
+  /// Tracks whether the target has no drawn content (freshly created or cleared with `n_cmds == 0`).
+  /// Empty clears on a target with `cleared_empty == true` skip texture allocation and leave `rendered_w/h` unchanged.
   mut cleared_empty : Bool
   f16 : Bool
   mipmaps : Bool
@@ -348,6 +350,9 @@ pub fn ShaderTarget::rev(self : ShaderTarget) -> Int {
 /// Renders a batch of indexed 2D textured triangle meshes into this 8-bit `ShaderTarget` via
 /// `hostapi::mesh_draw_batch` and bumps its reactive revision + window texture damage so bound
 /// `ui::shader_view` nodes repaint with the fresh GPU texture. Rejects float16 targets cleanly.
+/// When `n_cmds == 0` with valid bounds/counts and `(!clear || self.cleared_empty)`, returns `true`
+/// immediately without invoking `hostapi::mesh_draw_batch`, notifying listeners, or requesting a frame;
+/// an empty clear on a fresh target therefore neither allocates a backing texture nor updates `rendered_w/h`.
 pub fn ShaderTarget::draw_mesh_batch(
   self : ShaderTarget,
   clear : Bool,

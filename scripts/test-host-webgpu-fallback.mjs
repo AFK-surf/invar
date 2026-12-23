@@ -10572,3 +10572,136 @@ test('invalidatePopupImage: main-only image decode preserves unrelated popup cvO
   assert.equal(env.H._debugPopupState(unrelatedWid).blPyCache, blSentinel, 'unrelated popup blPyCache still intact');
   env.H.stop();
 });
+
+test('scoped offscreen layer mutation preserves partial redraw on WebGPU and falls back on miss/overflow/destroy', async () => {
+  const LAYER_TEX = 12582912;
+  const L_ODD = 101, L_EVEN = 102, L_UNREL = 103;
+  const mock = makeMockGpu();
+  const passLog = [];
+  const origReq = mock.gpu.requestAdapter.bind(mock.gpu);
+  mock.gpu.requestAdapter = async (...a) => {
+    const ad = await origReq(...a);
+    const origDev = ad.requestDevice.bind(ad);
+    ad.requestDevice = async (...da) => {
+      const dev = await origDev(...da);
+      const origEnc = dev.createCommandEncoder.bind(dev);
+      dev.createCommandEncoder = () => {
+        const enc = origEnc();
+        const origBrp = enc.beginRenderPass.bind(enc);
+        enc.beginRenderPass = (desc) => {
+          const att = desc && desc.colorAttachments && desc.colorAttachments[0];
+          const rec = { loadOp: att ? att.loadOp : null, scissors: [] };
+          passLog.push(rec);
+          const pass = origBrp(desc);
+          const origSc = pass.setScissorRect.bind(pass);
+          pass.setScissorRect = (x, y, w, h) => { rec.scissors.push([x, y, w, h]); return origSc(x, y, w, h); };
+          return pass;
+        };
+        return enc;
+      };
+      return dev;
+    };
+    return ad;
+  };
+  const env = createEnv({
+    search: '?INVAR_WEB_BACKEND=webgpu',
+    mockGpu: mock,
+    hostInstrument: (src) => src.replace('  globalThis.__mbhost = H;', '  H._cvOk = () => !!(wgpuWin && wgpuWin.cvOk); globalThis.__mbhost = H;'),
+  });
+  env.win.devicePixelRatio = 1;
+  env.initialCanvas.width = 200;
+  env.initialCanvas.height = 160;
+  env.initialCanvas.getBoundingClientRect = () => ({ width: 200, height: 160, left: 0, top: 0 });
+  env.H.run('wgpu-layer-mut-scoped', () => {}, () => {}, () => {}, () => {}, () => {});
+  await env.H.ready;
+  await flushMicrotasks(24);
+  assert.equal(env.H.backendKind(), 'webgpu');
+
+  const lp = (r, g, b) => {
+    const a = inst(0, 0, 36, 36, 0);
+    a[8] = r; a[9] = g; a[10] = b; a[11] = 1;
+    return new Float64Array(a);
+  };
+  assert.equal(env.H.layerRender(L_ODD, 36, 36, 1, lp(0.9, 0.1, 0.1), 1), 1);
+  assert.equal(env.H.layerRender(L_EVEN, 36, 36, 1, lp(0.1, 0.85, 0.2), 1), 1);
+  assert.equal(env.H.layerRender(L_UNREL, 8, 8, 1, lp(0.5, 0.5, 0.5), 1), 1);
+  const evenImg = inst(8, 8, 36, 36, 4, LAYER_TEX + L_EVEN);
+  evenImg[12] = 0; evenImg[13] = 0; evenImg[14] = 1; evenImg[15] = 1;
+  const oddImg = inst(68, 8, 36, 36, 4, LAYER_TEX + L_ODD);
+  oddImg[12] = 0; oddImg[13] = 0; oddImg[14] = 1; oddImg[15] = 1;
+  const unrelRect = inst(8, 72, 36, 36, 0);
+  unrelRect[8] = 0.2; unrelRect[9] = 0.4; unrelRect[10] = 0.7; unrelRect[11] = 1;
+  const pack = (rows) => {
+    const b = new Float64Array(rows.length * 64);
+    rows.forEach((r, i) => b.set(r, i * 64));
+    return { buf: b, n: rows.length };
+  };
+  const frame = pack([evenImg, oddImg, unrelRect]);
+  const presentUntil = async (f, dirty) => {
+    for (let w = 0; w < 6; w++) {
+      if (dirty) env.H.renderDirty(...dirty);
+      else env.H.renderDirty(0, 0, -1, -1);
+      const st = env.H.present(f.buf, f.n, 0.08, 0.09, 0.11);
+      await flushMicrotasks(12);
+      if (st === 'presented' || st === 'pending-scope' || st === 'quiet') return st;
+    }
+    throw new Error('WebGPU frame did not present');
+  };
+
+  // Prime partial cv baseline
+  await presentUntil(frame, null);
+  await presentUntil(frame, [8, 72, 36, 36]);
+  assert.equal(env.H._cvOk(), true);
+
+  // Quiet frame with no pending mutation returns 'quiet'
+  assert.equal(await presentUntil(frame, [0, 0, 0, 0]), 'quiet');
+
+  // (a) Unrelated layer update blocks stale quiet skip but keeps cvOk and avoids full scene redraw
+  assert.equal(env.H.layerRender(L_UNREL, 8, 8, 1, lp(0.1, 0.2, 0.9), 1), 1);
+  passLog.length = 0;
+  const stUnrel = await presentUntil(frame, [0, 0, 0, 0]);
+  assert.notEqual(stUnrel, 'quiet', 'pending layer mutation blocks quiet skip so layerMutCheck runs');
+  assert.equal(env.H._cvOk(), true, 'unrelated layer update preserves cvOk');
+  assert.equal(passLog.length, 1,
+    `unrelated layer update with empty dirty must only blit kept cv (1 pass, no scene redraw), got ${JSON.stringify(passLog)}`);
+
+  // (b) Odd layer 101 mutated with covering dirty stays partial (loadOp='load', tight scissor)
+  assert.equal(env.H.layerRender(L_ODD, 36, 36, 1, lp(0.1, 0.2, 0.95), 1), 1);
+  passLog.length = 0;
+  await presentUntil(frame, [68, 8, 36, 36]);
+  assert.equal(env.H._cvOk(), true, 'covering dirty on odd layer 101 keeps cvOk');
+  assert.ok(passLog.some((p) => p.loadOp === 'load' && p.scissors.some(([, , w, h]) => w < 200 && h < 160)),
+    `covering dirty on odd layer 101 must use loadOp=load partial scissor, got ${JSON.stringify(passLog)}`);
+
+  // (c) Odd layer 101 mutated with disjoint dirty falls back to full clear redraw
+  assert.equal(env.H.layerRender(L_ODD, 36, 36, 1, lp(0.95, 0.1, 0.1), 1), 1);
+  passLog.length = 0;
+  await presentUntil(frame, [8, 72, 36, 36]);
+  assert.equal(passLog[0].loadOp, 'clear',
+    `disjoint dirty on mutated odd layer 101 must force full clear redraw, got ${JSON.stringify(passLog)}`);
+
+  // (d) Mutation log overflow (>64 distinct layers) falls back to full clear redraw
+  await presentUntil(frame, [8, 72, 36, 36]);
+  for (let i = 0; i < 65; i++) {
+    assert.equal(env.H.layerRender(500 + i, 2, 2, 1, lp(0.2, 0.3, 0.4), 1), 1);
+  }
+  passLog.length = 0;
+  await presentUntil(frame, [8, 72, 36, 36]);
+  assert.equal(passLog[0].loadOp, 'clear',
+    `layer mutation log overflow (>64 distinct layers) must force full clear redraw, got ${JSON.stringify(passLog)}`);
+
+  // (e) layerDestroy invalidates cvOk and forces full clear redraw
+  await presentUntil(frame, [8, 72, 36, 36]);
+  assert.equal(env.H._cvOk(), true);
+  env.H.layerDestroy(L_ODD);
+  assert.equal(env.H._cvOk(), false, 'layerDestroy must invalidate cvOk immediately');
+  passLog.length = 0;
+  await presentUntil(pack([evenImg, unrelRect]), [8, 72, 36, 36]);
+  assert.equal(passLog[0].loadOp, 'clear',
+    `layerDestroy must force full clear redraw, got ${JSON.stringify(passLog)}`);
+
+  env.H.layerDestroy(L_EVEN);
+  env.H.layerDestroy(L_UNREL);
+  for (let i = 0; i < 65; i++) env.H.layerDestroy(500 + i);
+  env.H.stop();
+});
