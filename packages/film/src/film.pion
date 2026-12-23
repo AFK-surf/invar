@@ -190,7 +190,7 @@ fn patch_native_text_and_images(cur : hostapi::Host) -> Unit {
   ui::images_reset()
   let native_now = native.now
   ui::set_image_wait_hook(Some(fn() -> ((() -> Bool) -> Unit) {
-    let deadline = native_now() + 2000.0
+    let deadline = native_now() + image_wait_budget_ms.v
     let tries = ui::ref_new(0)
     fn(poll_done : () -> Bool) -> Unit {
       while tries.v < 200 {
@@ -207,6 +207,9 @@ fn patch_native_text_and_images(cur : hostapi::Host) -> Unit {
     }
   }))
 }
+
+// Package-private test seam: production always waits up to 2000 ms for offscreen image decode.
+let image_wait_budget_ms : signals::Ref[Double] = ui::ref_new(2000.0)
 
 // The glyph atlas the last picture or film left (its tree disposed keeping it), what its native host's atlas generation
 // and the scale and the atlas's epoch were then: the next one at the same scale keeps the glyphs placed while nothing
