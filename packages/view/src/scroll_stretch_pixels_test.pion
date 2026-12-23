@@ -1,0 +1,81 @@
+// Android's stretch of a list past an end goes by whole pixels of the screen (Scroll::stretch_drawn): what is stretched is
+// drawn again whole at each step of it, so a frame that pulls it less than a pixel on draws nothing.
+
+import "signals"
+
+test "a list pulled past an end on Android stretches by whole pixels, to the nearest, and goes back to none" {
+  // (each end, pulled slowly and let go; one pulled fast; and a phone's 3.25 pixels to a point)
+  for way in [(1.0, 1.0, 40, 3.0), (-1.0, 1.0, 40, 3.0), (1.0, 30.0, 5, 3.0), (1.0, 1.0, 40, 3.25), (-1.0, 1.0, 40, 3.25)] {
+    let (dir, step, pulls, scale) = way
+    let scroll = Scroll::list()
+    let host_id : signals::Ref[Option[NodeId]] = signals::ref_new(None)
+    let tree = Tree::new(fn(root : View) {
+      root.width(300.0).height(400.0)
+      root.box(fn(frame : View) {
+        host_id.v = Some(frame.id())
+        frame.width(300.0).height(400.0).scrolls(scroll, fn(held : View) {
+          held.width(300.0).height(1000.0) |> ignore
+        })
+      })
+    })
+    tree.lists_feel(fn() { (ListFeel::Android, scale) })
+    let id = match host_id.v {
+      Some(x) => x
+      None => abort("the list's frame")
+    }
+    let mut now = 1000.0
+    tree.at(now)
+    let _ = tree.frame(300.0, 400.0, now=now)
+    if dir < 0.0 {
+      scroll.put(600.0)
+      tree.at(now)
+      let _ = tree.frame(300.0, 400.0, now=now)
+    }
+    let high = 400.0 * scale
+    let mut last = 0.0
+    let mut steps = 0
+    let mut stands = 0
+    let mut most = 0.0
+    let look = fn(at : Double) -> Unit {
+      let s = tree.stretch_of(id)
+      let px = s * high
+      debug_assert((px - px.round()).abs() < 0.000001, "whole pixels: \{px}")
+      let exact = match scroll.past_at(at) {
+        Some((edge, x, _)) => stretch_amount(x) * edge.to_double() * high
+        None => 0.0
+      }
+      debug_assert((px - exact).abs() <= 0.500001, "to the nearest: \{px}, \{exact}")
+      if s == last {
+        if (exact - px).abs() > 0.001 {
+          stands = stands + 1
+        }
+      } else {
+        steps = steps + 1
+      }
+      if s.abs() > most.abs() {
+        most = s
+      }
+      last = s
+    }
+    let mut y = 200.0
+    tree.drag_at(id, Down, 150.0, y, now, finger=0)
+    for _ in 0..<pulls {
+      y = y + step * dir
+      now = now + 8.0
+      tree.drag_at(id, Moved, 150.0, y, now, finger=0)
+      tree.at(now)
+      let _ = tree.frame(300.0, 400.0, now=now)
+      look(now)
+    }
+    tree.drag_at(id, Up, 150.0, y, now, finger=0)
+    for _ in 0..<200 {
+      now = now + 8.0
+      tree.at(now)
+      let _ = tree.frame(300.0, 400.0, now=now)
+      look(now)
+    }
+    debug_assert(most * dir * high >= 3.0, "stretched at the end it is pulled at: \{most * high}")
+    debug_assert(steps >= 4 && stands >= 8, "some frames a step, others none: \{steps}, \{stands}")
+    debug_assert(last == 0.0 && !(scroll.past_at(now) is Some(_)), "gone: \{last}")
+  }
+}
