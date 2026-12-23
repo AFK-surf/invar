@@ -411,7 +411,7 @@ async function openingAfterShaderWait() {
 const said = [];
 if (part === 'all' || part === 'lifecycle' || part === 'opening' || part === 'b' || part === 'p2') await openingAfterShaderWait();
 if (part === 'all' || part === 'desktop' || part === 'hero' || part === 'a' || part === 'p1') said.push(await desktopAndLanguage());
-if (part === 'all' || part === 'phone' || part === 'players' || part === 'a' || part === 'p2') said.push(await phoneScreen());
+if (part === 'all' || part === 'phone' || part === 'opening' || part === 'a' || part === 'p2') said.push(await phoneScreen());
 if (part === 'all' || part === 'lifecycle' || part === 'players' || part === 'b' || part === 'p3') said.push(await playersAndLoadFailures());
 if (part === 'all' || part === 'desktop' || part === 'opening' || part === 'b' || part === 'p4') said.push(await reducedMotionCheck());
 pass(`site in a browser${part === 'all' ? '' : ` (part ${part})`}: ${said.join('; ')}`);
