@@ -471,7 +471,7 @@ fn Field::app_edited(self : Field) -> Unit {
 }
 
 pub fn Field::handle_key(self : Field, code : Int, mods : Int) -> Bool {
-  if code == key_of_char('v') && (mods & (mod_cmd | mod_ctrl)) != 0 {
+  if !tree_field_read_only_st(self.st) && code == key_of_char('v') && (mods & (mod_cmd | mod_ctrl)) != 0 {
     match self.st.tree_node {
       Option::Some(nid) => {
         match clipboard_read() {
@@ -581,6 +581,9 @@ pub fn Field::edit_menu_actions(self : Field) -> Array[EditAction] {
 }
 
 pub fn Field::perform_edit_action(self : Field, action : EditAction) -> Unit {
+  if tree_field_read_only_st(self.st) && (action is EditAction::Cut || action is EditAction::Paste) {
+    return
+  }
   let now = h_now()
   let c = g()
   let said_id = match self.st.tree_node {

@@ -3715,7 +3715,8 @@ fn key_in(code : Int, mods : Int) -> Unit {
     code
   }
   // ⌘Z, ⇧⌘Z (Ctrl+Z, Ctrl+Y elsewhere) with a field focused: its edits undone and done again (editor_undo.pion)
-  let step = if c.editors.contains(focus) { step_of(code, mods, h_keys()) } else { None }
+  let field_ro = c.editors.contains(focus) && tree_field_read_only_said(focus)
+  let step = if c.editors.contains(focus) && !field_ro { step_of(code, mods, h_keys()) } else { None }
   // every key the app may read (Ctx::key_pressed), and whether the focused field takes it (the editor's own keys)
   desk_key(code, mods, c.editors.contains(focus) && (field_key(code) || step is Some(_)))
   if under && !page_copy {
@@ -3724,7 +3725,7 @@ fn key_in(code : Int, mods : Int) -> Unit {
   }
   // ⌘V (Ctrl+V) as the app's key: the host saw files or a picture on the clipboard (mac_app.m, win_app.c), read for
   // the field focused (Ctx::editor: them where it takes files, its words where it does not)
-  if code == key_of_char('v') && (mods & (mod_cmd | mod_ctrl)) != 0 && c.editors.contains(focus) {
+  if !field_ro && code == key_of_char('v') && (mods & (mod_cmd | mod_ctrl)) != 0 && c.editors.contains(focus) {
     match clipboard_read() {
       Some(r) => desk_start_pasting(focus, r)
       Option::None => ()
@@ -3890,7 +3891,7 @@ fn on_text_now(kind : Int, s : String, a : Int, b : Int) -> Unit {
       return
     }
     match c.editors.get(c.focus) {
-      Some(st) if utf16::len(st.marked) > 0 => st.text_input(2, "", 0, 0, h_now())
+      Some(st) if utf16::len(st.marked) > 0 && !tree_field_read_only_st(st) => st.text_input(2, "", 0, 0, h_now())
       _ => ()
     }
     if c.editors.contains(c.focus) || c.dev.catchers.contains(c.focus) {
@@ -3912,6 +3913,9 @@ fn on_text_now(kind : Int, s : String, a : Int, b : Int) -> Unit {
   // the input method deleting around the caret (`a` before, `b` after: Android's deleteSurroundingText): a field's
   // Backspace, its Delete
   if kind == text_delete_around {
+    if tree_field_read_only_said(c.focus) {
+      return
+    }
     if a > 0 {
       key_in(key_backspace, 0)
     }
@@ -3922,10 +3926,23 @@ fn on_text_now(kind : Int, s : String, a : Int, b : Int) -> Unit {
   }
   match c.editors.get(c.focus) {
     Some(st) if kind == text_float_begin || kind == text_float_move || kind == text_float_end => {
+      if tree_field_read_only_st(st) {
+        return
+      }
       float_caret(c, st, kind, a.to_double() / text_float_unit, b.to_double() / text_float_unit, h_now())
       h_request_frame()
     }
     Some(st) => {
+      if tree_field_read_only_st(st) {
+        if kind != 3 && kind != text_menu_select && kind != text_state && kind != text_composing && kind != text_edit_op {
+          return
+        }
+        st.text_input(kind, s, a, b, h_now())
+        if kind == 3 || kind == text_menu_select || kind == text_state {
+          h_request_frame()
+        }
+        return
+      }
       st.text_input(kind, s, a, b, h_now())
       h_request_frame()
     }

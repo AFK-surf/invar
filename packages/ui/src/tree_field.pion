@@ -96,6 +96,7 @@ struct TreeField {
   mut paint_cache : Option[FieldPaintCache]
   mut enter_sends_auto : Bool
   off : Option[() -> Bool]
+  ro : Option[() -> Bool]
 }
 
 fn TreeField::is_disabled(self : TreeField) -> Bool {
@@ -127,6 +128,57 @@ fn tree_field_disabled_st(st : EditorState) -> Bool {
       _ => false
     }
     Option::None => false
+  }
+}
+
+fn TreeField::is_read_only(self : TreeField) -> Bool {
+  match self.ro {
+    Some(f) => signals::untracked(f)
+    Option::None => false
+  }
+}
+
+fn tree_field_read_only_id(id : view::NodeId) -> Bool {
+  match tree_fields.get(id) {
+    Some(tf) => tf.is_read_only()
+    Option::None => false
+  }
+}
+
+fn tree_field_read_only_said(said : Int) -> Bool {
+  match tree_said_ids.get(said) {
+    Some(id) => tree_field_read_only_id(id)
+    Option::None => false
+  }
+}
+
+fn tree_field_read_only_st(st : EditorState) -> Bool {
+  match st.tree_node {
+    Some(id) =>
+    match tree_fields.get(id) {
+      Some(tf) if physical_equal(tf.st, st) => tf.is_read_only()
+      _ => false
+    }
+    Option::None => false
+  }
+}
+
+fn tree_field_clear_composing_for_read_only(st : EditorState) -> Unit {
+  st.pending_edit_ops.clear()
+  st.comp_a = -1
+  st.comp_b = -1
+  st.floating = Option::None
+  st.handle = false
+  st.handle_on = false
+  if st.marked != "" {
+    st.marked = ""
+    st.marked_caret = 0
+    st.marked_ins_ranges = []
+    st.let_go = true
+    st.typed = Option::None
+    st.bump_app_edit()
+    st.words_told()
+    field_written()
   }
 }
 
@@ -244,8 +296,11 @@ fn view_content_dh(tree : view::Tree, c : view::Content, s : Double) -> Double {
 /// surrogate pairs are never split, rejected inserts at the cap preserve undo history, and `Field::set` is unaffected).
 /// `placeholder_by`: its placeholder as it is now, followed (in place of `placeholder`). `label`: what a screen reader
 /// calls it (none: its placeholder). `label_by`: what a screen reader calls it as it is now, followed (a language
-/// said otherwise: read anew, its words kept; where it says nothing, `label`, else its placeholder). The node made.
-pub fn field(parent : view::View, field : Field, placeholder? : String, font_size? : Double, weight? : Int, line? : Double, min_lines? : Int, max_lines? : Int, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, enter_sends? : Bool, command_sends? : Bool, shorter? : Array[String], trim? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, max_length? : Int, secret? : Bool, words? : Bool, mono? : Bool, centered? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), submitted? : (String) -> Unit, pasted? : (String) -> Unit, edited? : (String) -> Unit, edit? : (FieldEdit) -> Unit, on_copy? : (String, Array[AtomicSpan]) -> String, max_lines_by? : () -> Int, paste_limit_by? : () -> Int, max_length_by? : () -> Int, files? : (Array[(String, Bytes)]) -> Unit, folders? : (Array[DroppedPath]) -> Unit, size_by? : () -> Double, weight_by? : () -> Int, line_by? : () -> Double, colors_by? : () -> (Int64, Int64, Int64), placeholder_by? : () -> String, label? : String, label_by? : () -> String, disabled? : () -> Bool) -> view::View {
+/// said otherwise: read anew, its words kept; where it says nothing, `label`, else its placeholder). `read_only` /
+/// `read_only_by`: keeps the field focusable, scrollable, selectable, and copyable while blocking edits, IME, paste,
+/// cut, undo/redo, Enter, and `Action::SetText` (`read_only_by` takes precedence over `read_only` when provided).
+/// The node made.
+pub fn field(parent : view::View, field : Field, placeholder? : String, font_size? : Double, weight? : Int, line? : Double, min_lines? : Int, max_lines? : Int, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, enter_sends? : Bool, command_sends? : Bool, shorter? : Array[String], trim? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, max_length? : Int, secret? : Bool, words? : Bool, mono? : Bool, centered? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), submitted? : (String) -> Unit, pasted? : (String) -> Unit, edited? : (String) -> Unit, edit? : (FieldEdit) -> Unit, on_copy? : (String, Array[AtomicSpan]) -> String, max_lines_by? : () -> Int, paste_limit_by? : () -> Int, max_length_by? : () -> Int, files? : (Array[(String, Bytes)]) -> Unit, folders? : (Array[DroppedPath]) -> Unit, size_by? : () -> Double, weight_by? : () -> Int, line_by? : () -> Double, colors_by? : () -> (Int64, Int64, Int64), placeholder_by? : () -> String, label? : String, label_by? : () -> String, disabled? : () -> Bool, read_only? : Bool, read_only_by? : () -> Bool) -> view::View {
   let placeholder = match placeholder { Some(v) => v, None => "" }
   let font_size = font_size.unwrap_or(15.0)
   let weight = weight.unwrap_or(weight_regular)
@@ -267,6 +322,10 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
   let mono = mono.unwrap_or(false)
   let pasted = match pasted { Some(v) => v, None => fn(_) { } }
   let label = match label { Some(v) => v, None => "" }
+  let ro : Option[() -> Bool] = match read_only_by {
+    Some(f) => Some(f)
+    Option::None => if read_only.unwrap_or(false) { Some(fn() { true }) } else { Option::None }
+  }
 
   // (its size and its colours as said once, or followed as they change (`size_by`; `colors_by`: its words', its
   // placeholder's, its caret's): words written over a picture, as big as the picture is drawn, in the colour picked)
@@ -420,6 +479,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
       paint_cache: Option::None,
       enter_sends_auto: enter_sends_auto,
       off: disabled,
+      ro: ro,
     }
     // (its words a paragraph right to left where its node's direction says so (view::View::dir), at the end of each
     // line where not centred, followed: laid out and drawn again in it as that is said otherwise, its caret, what is
@@ -442,6 +502,9 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
       if max_lines_by is Some(_) || max_lines > 1 {
         let sw = signals::untracked(fn() { g().scroll_state(tree_said_id(id), true) })
         sw.field = true
+      }
+      if ro is Some(ro_fn) && signals::untracked(ro_fn) {
+        signals::untracked(fn() { tree_field_clear_composing_for_read_only(st) })
       }
     })
     let sets_sig = match st.sets_sig {
@@ -541,6 +604,46 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
         f.cursor(view::Live::Is(Some(view::Cursor::IBeam))) |> ignore
       }
     }
+    match read_only_by {
+      Some(ro_fn) =>
+      f.reacts(ro_fn, fn(is_ro) {
+        in_tree_window(f.tree, fn() {
+          guard st.tree_node == Some(id) && tree_fields.get(id) is Some(tf) else { return }
+          let c = g()
+          let said = tree_said_id(id)
+          if is_ro {
+            if tf.handle == 1 {
+              tf.handle = 0
+              if c.handle_drag == said {
+                c.handle_drag = 0
+              }
+              tree_finger_read.v.set(None)
+            }
+            desk_cancel_pasting_for(said)
+            tree_field_clear_composing_for_read_only(st)
+            if st.menu && (st.sel().0 == st.sel().1 || st.can() == 0) {
+              st.menu = false
+            }
+            if c.focus == said {
+              c.sync_ime()
+              c.sync_edit_can()
+            }
+            tf.redraw()
+          } else {
+            st.pending_edit_ops.clear()
+            st.comp_a = -1
+            st.comp_b = -1
+            if c.focus == said && !tf.is_disabled() {
+              st.blink0 = view_moment()
+              c.sync_ime()
+              c.sync_edit_can()
+            }
+            tf.redraw()
+          }
+        })
+      }, at_start=false)
+      Option::None => ()
+    }
     f
     .ink(view::Live::By(fn() {
       let (ink, hint, _) = match colors_by {
@@ -566,7 +669,11 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
         Some(off) => Some(off())
         Option::None => Option::None
       }
-      let acts : Array[view::Action] = if is_off is Some(true) { [] } else { [.SetText("")] }
+      let is_ro : Bool = match ro {
+        Some(ro_fn) => ro_fn()
+        Option::None => false
+      }
+      let acts : Array[view::Action] = if is_off is Some(true) || is_ro { [] } else { [.SetText("")] }
       if f.combobox_scope() is Some(cb) && (cb.active)() {
         return Some(view::said(
           .Combobox,
@@ -1074,6 +1181,10 @@ pub fn field_edit_now(id : Int, what : Int) -> Unit {
   if tree_field_disabled_said(id) {
     return
   }
+  if tree_field_read_only_said(id) &&
+  (what == hostapi::text_menu_paste || what == hostapi::text_menu_cut || what == hostapi::text_menu_undo || what == hostapi::text_menu_redo) {
+    return
+  }
   if doc_surface_hook_edit_now(id, what) {
     return
   }
@@ -1295,7 +1406,7 @@ fn tree_field_handle_hit(x : Double, y : Double) -> Option[(view::NodeId, TreeFi
   let which = st.on_sel_handle(lx, ly)
   if which != 0 {
     Some((id, tf, which, ly - (if which == 2 { st.sel_ay } else { st.sel_by })))
-  } else if st.on_handle(lx, ly) {
+  } else if !tf.is_read_only() && st.on_handle(lx, ly) {
     Some((id, tf, 1, ly - st.handle_y))
   } else {
     Option::None
@@ -1443,7 +1554,7 @@ fn tree_field_tapped(id : view::NodeId) -> Unit {
   } else {
     if to_end {
       caret_at_end(st, t)
-      st.handle = utf16::len(st.text) > 0
+      st.handle = !tf.is_read_only() && utf16::len(st.text) > 0
     } else {
       st.tap_caret_at(was_focused, x, y, t)
     }
@@ -1762,7 +1873,7 @@ fn tree_field_asked(id : view::NodeId, action : view::Action) -> Bool {
   guard tree_fields.get(id) is Some(tf) else { return false }
   match action {
     .SetText(t) => {
-      if tf.is_disabled() {
+      if tf.is_disabled() || tf.is_read_only() {
         return false
       }
       let st = tf.st
@@ -1824,9 +1935,31 @@ fn desk_orphan_pasting() -> Unit {
 }
 
 ///|
+/// Cancels any active pending clipboard read (`desk.pasting`) targeting field `said`,
+/// moving an unfinished read into `desk.stale_pasting` so its host handle and ticket
+/// are drained and released without ever delivering to the field after recovery.
+fn desk_cancel_pasting_for(said : Int) -> Unit {
+  match desk.pasting {
+    Some((pid, r)) if pid == said => {
+      desk.pasting = Option::None
+      if r.got() is Option::None {
+        desk.stale_pasting.push(r)
+      }
+    }
+    _ => ()
+  }
+}
+
+///|
 /// Replaces the active pending clipboard read (`desk.pasting`), retaining any superseded still-pending read in
 /// `desk.stale_pasting` so its host handle and `outside_clip` ticket are drained and released when it completes.
 fn desk_start_pasting(said : Int, r : ClipboardRead) -> Unit {
+  if tree_field_read_only_said(said) {
+    if r.got() is Option::None {
+      orphaned_pasting.push(r)
+    }
+    return
+  }
   match desk.pasting {
     Some((_, prev)) =>
     if prev.got() is Option::None {
@@ -1854,7 +1987,7 @@ fn tree_fields_pasting(now : Double) -> Unit {
         if doc_surface_hook_apply_clipboard(pid, got) {
           return
         }
-        guard tree_said_ids.get(pid) is Some(id) && tree_fields.get(id) is Some(tf) && !tf.is_disabled() else { return }
+        guard tree_said_ids.get(pid) is Some(id) && tree_fields.get(id) is Some(tf) && !tf.is_disabled() && !tf.is_read_only() else { return }
         // (folders copied in the Finder, where it takes them: by their paths; the files beside them as files, never the
         // names the Finder puts there as words)
         let by_path = match tf.folders {

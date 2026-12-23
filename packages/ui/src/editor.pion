@@ -187,6 +187,9 @@ fn EditorState::ime_let_go_owed(self : EditorState) -> Unit {
 /// Commit marked text only once a press actually places or extends the selection. On iOS the keyboard
 /// ignores a new selection while the old mark is active, so sync_ime must send ime_let_go before set_ime.
 fn EditorState::commit_composing_by_hand(self : EditorState, now : Double) -> Unit {
+  if tree_field_read_only_st(self) {
+    return
+  }
   if self.marked != "" {
     if h_platform() == 1 {
       self.let_go = true
@@ -1086,22 +1089,6 @@ fn EditorState::key_edit(self : EditorState, code : Int, mods : Int, now : Doubl
   if mods == 0 && self.leaves.contains(code) {
     return Option::None
   }
-  let shift = (mods & mod_shift) != 0
-  self.blink0 = now
-  self.handle = false
-  // a key (the menu's own included) puts the menu away; what is picked loses its handles, but for all of it picked
-  // by a finger's menu, which keeps both (Compose's TextFieldSelectionManager.selectAll)
-  let picked = self.sel_handles
-  let menu_was = self.menu
-  self.menu = false
-  self.sel_handles = false
-  // the caret stands beside the letter it did until a key moves it (each move says so again)
-  let by = self.caret_by()
-  self.upstream = -1
-  let t = self.text
-  let (anchor, caret) = (self.anchor, self.caret)
-  let before_spans = clone_spans(self.spans)
-  // normalize raw platform copy/cut/select-all chords for headless Tester key input
   let is_apple_keys = h_keys() == 0 || h_keys() == 1
   let primary_mod = if is_apple_keys { mod_cmd } else { mod_ctrl }
   let forbid_mod = if is_apple_keys { mod_ctrl | mod_alt } else { mod_cmd | mod_alt }
@@ -1118,6 +1105,30 @@ fn EditorState::key_edit(self : EditorState, code : Int, mods : Int, now : Doubl
   } else {
     code
   }
+  if tree_field_read_only_st(self) {
+    if code == key_cut || code == key_enter {
+      return Option::None
+    }
+    match edit_of(code, mods, h_keys()) {
+      Some(.Erase(_)) => return Option::None
+      _ => ()
+    }
+  }
+  let shift = (mods & mod_shift) != 0
+  self.blink0 = now
+  self.handle = false
+  // a key (the menu's own included) puts the menu away; what is picked loses its handles, but for all of it picked
+  // by a finger's menu, which keeps both (Compose's TextFieldSelectionManager.selectAll)
+  let picked = self.sel_handles
+  let menu_was = self.menu
+  self.menu = false
+  self.sel_handles = false
+  // the caret stands beside the letter it did until a key moves it (each move says so again)
+  let by = self.caret_by()
+  self.upstream = -1
+  let t = self.text
+  let (anchor, caret) = (self.anchor, self.caret)
+  let before_spans = clone_spans(self.spans)
   // (a key that moves nothing, a copy, leaves it there)
   if by is Before {
     self.stand_by(by)
@@ -1140,7 +1151,7 @@ fn EditorState::key_edit(self : EditorState, code : Int, mods : Int, now : Doubl
       // (from the floating menu, over words picked or the caret: picked, both handles and the menu over all of it)
       if picked || menu_was {
         self.sel_handles = utf16::len(t) > 0
-        self.menu = utf16::len(t) > 0
+        self.menu = utf16::len(t) > 0 && (!tree_field_read_only_st(self) || self.can() != 0)
       }
     } else if code == key_copy || code == key_cut {
       if code == key_copy {
@@ -1218,6 +1229,38 @@ fn EditorState::submit_told(self : EditorState) -> Unit {
 /// What the host's text event `kind` does to the field (put_text), kept to undo (editor_undo.pion): a paste a step of
 /// its own, all else typing. A composition's first change and its commit are one step; each candidate is its own.
 fn EditorState::text_input(self : EditorState, kind : Int, s : String, a : Int, b : Int, now : Double) -> Unit {
+  if tree_field_read_only_st(self) {
+    if kind == 3 || kind == text_menu_select {
+      ()
+    } else if kind == text_composing {
+      self.comp_a = a
+      self.comp_b = b
+      return
+    } else if kind == text_edit_op {
+      self.pending_edit_ops.push((a, b, s))
+      return
+    } else if kind == text_state {
+      let ca = self.comp_a
+      let cb = self.comp_b
+      let had_ops = !self.pending_edit_ops.is_empty()
+      self.comp_a = -1
+      self.comp_b = -1
+      self.pending_edit_ops.clear()
+      let has_comp = ca >= 0 && cb > ca
+      if self.marked != "" || has_comp || had_ops || s != self.text {
+        return
+      }
+      let (anchor, caret, before_spans) = (self.anchor, self.caret, clone_spans(self.spans))
+      let n = utf16::len(s)
+      let sa = clamp_utf16_boundary(s, imin(imax(a, 0), n))
+      let sb = clamp_utf16_boundary(s, imin(imax(b, 0), n))
+      self.put_text(3, "", sa, sb, now)
+      self.typed_told(self.text, anchor, caret, before_spans, [], FieldEditBy::Moved)
+      return
+    } else {
+      return
+    }
+  }
   if kind == text_edit_op {
     self.pending_edit_ops.push((a, b, s))
     return
@@ -2725,6 +2768,7 @@ fn Ctx::paint_field(
     }
   }
   let disabled = tree_field_disabled_said(fb.id)
+  let read_only = tree_field_read_only_said(fb.id)
   let focused = self.has_focus(fb.id) && !disabled
   let ml = utf16::len(st.marked)
   let avail_w = dmax(fb.w - fb.pad_l - fb.pad_r, 0.0)
@@ -2885,7 +2929,7 @@ fn Ctx::paint_field(
     }
   }
   // composition underline
-  if ml > 0 {
+  if ml > 0 && !read_only {
     let (x0, l0) = tl.caret(st.caret)
     let (x1, l1) = tl.caret(st.caret + ml)
     for l in l0..=l1 {
@@ -2897,7 +2941,7 @@ fn Ctx::paint_field(
   }
   // caret (the keyboard's trackpad's while it moves it)
   let floating = match st.floating {
-    Some(f) if focused && ml == 0 =>
+    Some(f) if focused && !read_only && ml == 0 =>
     if self.paint_float_caret(st, f, tl, fb, alpha) {
       true
     } else {
@@ -2906,7 +2950,7 @@ fn Ctx::paint_field(
     }
     _ => false
   }
-  if focused && !floating && (a == b || ml > 0) {
+  if focused && !read_only && !floating && (a == b || ml > 0) {
     let since = self.clock - st.blink0
     // blinking till caret_blinks_for_ms, then shown at rest: each blink a look by the clock (Ctx::blink_look), the
     // field painted again only as it comes to rest
@@ -2947,7 +2991,7 @@ fn Ctx::paint_field(
   // hanging from the middle of its foot, a circle 25 across under a corner turned to point up, over everything (a
   // popup's, a window of its own over the app's on Android: no box cuts it and nothing painted after it covers it,
   // Ctx::paint_top)
-  if focused && st.handle && field_touch_feel() && a == b && ml == 0 && utf16::len(st.text) > 0 {
+  if focused && !read_only && st.handle && field_touch_feel() && a == b && ml == 0 && utf16::len(st.text) > 0 {
     let (cx, cy, cw, ch) = st.caret_box(tl, fb, st.caret)
     let x = cx + cw / 2.0
     let y = cy + ch
@@ -2970,7 +3014,7 @@ fn Ctx::paint_field(
     }
   } else {
     st.handle_on = false
-    if !focused {
+    if !focused || read_only {
       st.handle = false
     }
   }
@@ -3041,7 +3085,7 @@ fn Ctx::paint_field(
 /// and guarantees a terminal `h_set_ime` emission even when the focused editor is not yet laid out.
 fn Ctx::sync_ime_resync(self : Ctx) -> Unit {
   let typing = self.typing_allowed()
-  let typing = if tree_field_disabled_said(typing) { 0 } else { typing }
+  let typing = if tree_field_disabled_said(typing) || tree_field_read_only_said(typing) { 0 } else { typing }
   match self.editors.get(typing) {
     Some(st) if utf16::len(st.marked) > 0 => {
       let old_text = st.text
@@ -3119,6 +3163,15 @@ fn Ctx::ime_session_leaving(self : Ctx, next : Option[EditorState], next_secret 
     Some(st) if physical_equal(prev, st) && self.ime_session_was_secret == next_secret => return
     _ => ()
   }
+  if tree_field_read_only_st(prev) {
+    prev.marked = ""
+    prev.marked_caret = 0
+    prev.marked_ins_ranges = []
+    prev.let_go = true
+    prev.typed = Option::None
+    self.ime_orphans_owed.push(prev)
+    return
+  }
   prev.drop_orphan_composing()
   self.ime_orphans_owed.push(prev)
 }
@@ -3167,7 +3220,7 @@ fn Ctx::sync_ime_now(self : Ctx) -> Unit {
   // its input method put away while the layer is over it, its focus kept for it (Ctx::typing_allowed); while a sheet
   // sinks away over it, its input method stays put away until the sheet has gone: Ctx::ime_held_by_sheet)
   let raw = self.typing_allowed()
-  let raw = if tree_field_disabled_said(raw) { 0 } else { raw }
+  let raw = if tree_field_disabled_said(raw) || tree_field_read_only_said(raw) { 0 } else { raw }
   let held = self.ime_held_by_sheet(raw)
   if raw != 0 && !held {
     self.focus_returned = false
@@ -4049,7 +4102,7 @@ fn Ctx::put_editor_text(self : Ctx, key : String, text : String) -> Unit {
 /// on it does: read first, then its files or its picture where the field takes files (Ctx::field_files), else its
 /// words.
 pub fn Ctx::field_paste(self : Ctx, id : Int) -> Unit {
-  if tree_field_disabled_said(id) {
+  if tree_field_disabled_said(id) || tree_field_read_only_said(id) {
     return
   }
   match clipboard_read() {
@@ -4138,8 +4191,9 @@ fn EditorState::pick_word(self : EditorState, x : Double, y : Double, now : Doub
     self.caret_to_point(tl, x, y)
     self.anchor = self.caret
     self.sel_handles = false
-    self.handle = utf16::len(self.text) > 0
-    self.menu = true
+    let ro = tree_field_read_only_st(self)
+    self.handle = !ro && utf16::len(self.text) > 0
+    self.menu = !ro || self.can() != 0
     false
   }
   let ly = y - self.oy
@@ -4195,9 +4249,10 @@ fn EditorState::tap_caret_at(self : EditorState, was_focused : Bool, x : Double,
   let was_at = self.caret_place()
   let was_marked = self.marked != ""
   place_caret_at(self, x, y, t)
-  self.handle = utf16::len(self.text) > 0
+  self.handle = !tree_field_read_only_st(self) && utf16::len(self.text) > 0
   if was_focused && !was_marked && was_a == was_b && self.caret == was_caret && self.caret_place() == was_at {
-    self.menu = !was_menu
+    let next_menu = !was_menu
+    self.menu = next_menu && (!tree_field_read_only_st(self) || self.can() != 0)
   }
 }
 
@@ -4359,8 +4414,15 @@ fn EditorState::sel_handle_to(self : EditorState, which : Int, x : Double, y : D
 fn EditorState::can(self : EditorState) -> Int {
   let (a, b) = self.sel()
   let n = utf16::len(self.text)
-  (if a != b && !self.secret { hostapi::text_menu_cut | hostapi::text_menu_copy } else { 0 }) |
-  hostapi::text_menu_paste |
+  let read_only = tree_field_read_only_st(self)
+  let copy_cut = if a != b && !self.secret {
+    if read_only { hostapi::text_menu_copy } else { hostapi::text_menu_cut | hostapi::text_menu_copy }
+  } else {
+    0
+  }
+  let paste = if read_only { 0 } else { hostapi::text_menu_paste }
+  copy_cut |
+  paste |
   (if n > 0 && !(a == 0 && b == n) { hostapi::text_menu_select_all } else { 0 })
 }
 
@@ -4369,6 +4431,9 @@ fn EditorState::can(self : EditorState) -> Int {
 /// undone or the last undone done again where there is one, none while the input method composes (text_menu_undo,
 /// text_menu_redo). The floating text menu over a field offers `can`'s alone.
 fn EditorState::can_edit(self : EditorState) -> Int {
+  if tree_field_read_only_st(self) {
+    return self.can()
+  }
   self.can() |
   (if self.undos.length() > 0 && self.marked == "" { hostapi::text_menu_undo } else { 0 }) |
   (if self.redos.length() > 0 && self.marked == "" { hostapi::text_menu_redo } else { 0 })
@@ -4411,6 +4476,10 @@ pub fn Ctx::field_can(self : Ctx, id : Int) -> Int {
 /// clipboard's in); the focus its again (an edit menu's choice, the menu having had it).
 pub fn Ctx::field_edit(self : Ctx, id : Int, what : Int, paste? : String) -> Unit {
   if tree_field_disabled_said(id) {
+    return
+  }
+  if tree_field_read_only_said(id) &&
+  (what == hostapi::text_menu_paste || what == hostapi::text_menu_cut || what == hostapi::text_menu_undo || what == hostapi::text_menu_redo) {
     return
   }
   let paste = match paste { Some(v) => v, None => "" }
@@ -4532,7 +4601,7 @@ fn Ctx::sync_text_menu(self : Ctx) -> Unit {
   let (field_want, own_bar) = self.field_menu_compute()
   let mut is_static = false
   let want = match field_want {
-    Some(m) => if own_bar { Option::None } else { Some((m.x, m.y, m.w, m.h, m.can)) }
+    Some(m) => if own_bar || m.can == 0 { Option::None } else { Some((m.x, m.y, m.w, m.h, m.can)) }
     // (words a finger picked with the pointer, let go of: finger_select.pion)
     // (words a finger picked with the pointer, let go of: finger_select.pion)
     Option::None => {
@@ -4562,12 +4631,12 @@ fn Ctx::sync_text_menu(self : Ctx) -> Unit {
   }
   self.menu_sig = sig
   match want {
-    Some((x, y, w, h, can)) => {
+    Some((x, y, w, h, can)) if can != 0 => {
       if own != "" {
         h_text_menu_own(own)
       }
       h_text_menu(true, x, y, w, h, if is_static { can | 128 } else { can })
     }
-    Option::None => h_text_menu(false, 0.0, 0.0, 0.0, 0.0, 0)
+    _ => h_text_menu(false, 0.0, 0.0, 0.0, 0.0, 0)
   }
 }
