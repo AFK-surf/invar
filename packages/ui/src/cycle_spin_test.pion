@@ -636,7 +636,7 @@ test "cycle spin: only a decoded picture's texture is handed over; a stream's, a
   }
   // (any of them tagged and turned here, their texture kept: the tag where a picture has none)
   a[20] = (hostapi::stream_tex_base + 7).to_float()
-  let cy = CycleLook::{ period: 1000.0, resident: false, held: false, same_box: false, pure_turn: true, node: None, wake_from: 0.0, look: fn(_) { look(rot=1.0) }, loc: "", spin_dir: 1, blink_from: 0.0, blink_half: 0.0 }
+  let cy = CycleLook::{ period: 1000.0, resident: false, held: false, same_box: false, pure_turn: true, node: None, wake_from: 0.0, look: fn(_) { look(rot=1.0) }, loc: "", spin_dir: 1, blink_from: 0.0, blink_half: 0.0, in_box: false, box_stretch: -1, box_after: -1, box_rel: None, tag_co: None }
   debug_assert(cycle_tag(a, 0, 1, cy), "tagged")
   debug_assert(a[20] == (hostapi::stream_tex_base + 7).to_float() && a[7] < 0.0f && cycle_tag_of(a, 0) > 0, "in slot 7, its texture kept")
   // (a picture with a blur of its own, were there one: not tagged over it)
@@ -685,7 +685,7 @@ test "cycle spin: a picture's tag survives its recording drawn scaled (transform
   let c = t.ctx()
   let b = spin_pic_at(t)
   let q = b / inst_size
-  let cy = CycleLook::{ period: 1000.0, resident: false, held: false, same_box: false, pure_turn: true, node: None, wake_from: 0.0, look: fn(_) { look(rot=1.0) }, loc: "", spin_dir: 1, blink_from: 0.0, blink_half: 0.0 }
+  let cy = CycleLook::{ period: 1000.0, resident: false, held: false, same_box: false, pure_turn: true, node: None, wake_from: 0.0, look: fn(_) { look(rot=1.0) }, loc: "", spin_dir: 1, blink_from: 0.0, blink_half: 0.0, in_box: false, box_stretch: -1, box_after: -1, box_rel: None, tag_co: None }
   debug_assert(cycle_tag(c.inst, q, q+1, cy), "tagged")
   let tag = cycle_tag_of(c.inst, b)
   c.transform_insts_raw(q, q+1, 0.0, 0.0, 2.0, 2.0, 0.0, 0.0, -1)

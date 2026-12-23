@@ -7591,7 +7591,12 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
     }
   }
   if self.ninst > i0 && !view_cycle_looks.is_empty() && view_cycle_looks.get(tree.phys_id()) is Some(nodes) &&
-  nodes.get(cid) is Some(Some(cy)) && cycle_tag(self.inst, i0, self.ninst, cy, scale=self.scale) {
+  nodes.get(cid) is Some(Some(cy)) && cycle_tag(
+    self.inst, i0, self.ninst, cy, scale=self.scale,
+    node_box=Some((x, y, x + cw * s, y + ch * s)),
+    skip_from=if ring_at >= 0 && ring_count > 0 { i0 + ring_at } else { -1 },
+    skip_to=if ring_at >= 0 && ring_count > 0 { i0 + ring_at + ring_count } else { -1 },
+  ) {
     ride_spoil()
     match list_riding.v {
       Some(l) => l.cycle_marks = true
