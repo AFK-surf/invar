@@ -35,6 +35,7 @@ static BOOL relaunch_asked, mac_quitting, update_reopens;
 #import "apple.h"
 #include "apple_overlay_panel.h"
 #include "mac_embed.h"
+#include "mac_pinch_trackpad.h"
 #import "apple_share_pick.h"
 #import "url_parts.h"
 #include <stdatomic.h>
@@ -132,9 +133,8 @@ static int go_back(int wid);
 // the wake its window's frame last asked for (mb_host_wake_after, mb_now_ms's clock; -1 none): the run's (wake_for)
 // the earliest of its windows'
 @property(nonatomic) double wakeFor;
-@property(nonatomic) BOOL pinchDown;
-@property(nonatomic) NSPoint pinchLastPt;
-@property(nonatomic) int pinchLastMods;
+@property(nonatomic, strong) MBPinchTrackpad *pinch;
+- (void)updatePinchTouches:(NSEvent *)e inView:(NSView *)view;
 // the latest time this window's frames were drawn for (ms, mb_now_ms's clock; -1 none): its own, never put back by a
 // frame drawn at once or a tick of its own, never held by another window's display (one at 60 Hz beside one at 120)
 @property(nonatomic) double drawnFor;
@@ -1160,10 +1160,20 @@ void mb_host_set_window_zoom(double zoom) {
 void mb_host_set_window_key(mb_window_key_fn f) { window_key = f; }
 void mb_host_set_pinch(mb_pinch_fn f) { pinch_cb = f; }
 
+static MBPinchEmit mac_pinch_emit(int wid) {
+  if (!pinch_cb || wid < 0) return nil;
+  return ^BOOL(int phase, NSPoint p, double mag, int mods) {
+    return pinch_cb && pinch_cb(wid, phase, p.x, p.y, mag, mods);
+  };
+}
+
 static void mac_pinch_cancel_view(MBView *v, int wid) {
-  if (!v || !v.pinchDown) return;
-  v.pinchDown = NO;
-  if (pinch_cb) pinch_cb(wid, 4, v.pinchLastPt.x, v.pinchLastPt.y, 0.0, v.pinchLastMods);
+  [v.pinch cancel:mac_pinch_emit(wid)];
+}
+
+static void mac_pinch_cancel_all(void) {
+  if (win_slots.count == 0) mac_pinch_cancel_view(the_view, 0);
+  for (MBWinSlot *slot in win_slots.allValues) mac_pinch_cancel_view(slot.view, slot.wid);
 }
 
 // the device beyond the window (device.pion): a key catcher's keys, the clipboard, awake, haptics
@@ -1469,6 +1479,9 @@ static void arm_standalone_link_watchdog(MBView *v, double min_delay_ms) {
 
 - (instancetype)initWithFrame:(NSRect)f {
   self = [super initWithFrame:f];
+  self.pinch = [MBPinchTrackpad new];
+  self.allowedTouchTypes = NSTouchTypeMaskIndirect;
+  self.wantsRestingTouches = NO;
   self.wid = win_making;
   self.linkAppliedPacedHz = -1.0;
   self.linkAppliedMaxHz = -1;
@@ -1656,6 +1669,7 @@ static void arm_standalone_link_watchdog(MBView *v, double min_delay_ms) {
 static void *const window_visible_watched = (void *)&window_visible_watched;
 
 - (void)viewWillMoveToWindow:(NSWindow *)w {
+  if (!w) mac_pinch_cancel_view(self, view_wid(self));
   [super viewWillMoveToWindow:w];
   if (self.watchesWindow) [self.window removeObserver:self forKeyPath:@"visible" context:window_visible_watched];
   self.watchesWindow = w && embed_mode && win_slot_of(self.wid).embedded;
@@ -2302,6 +2316,23 @@ int32_t mb_host_gamepads(double *out) {
 
 // the event's own time (seconds since startup, CACurrentMediaTime's clock) while the app handles it
 static double event_time = -1;
+
+// Pinch callbacks use the input sample's time, including a pointer or wheel takeover.
+static BOOL mac_pinch_pointer_event(MBView *v, NSEvent *e, int wid) {
+  if (!v.pinch.tracksPan) return NO;
+  double prev_event_time = event_time;
+  event_time = e.timestamp * 1000.0;
+  BOOL suppressed = NO;
+  if (e.type == NSEventTypeMouseMoved)
+    suppressed = [v.pinch suppressMouseAt:e.timestamp emit:mac_pinch_emit(wid)];
+  else if (e.type == NSEventTypeScrollWheel)
+    suppressed = [v.pinch suppressScroll:e emit:mac_pinch_emit(wid)];
+  else
+    [v.pinch endCoasting:mac_pinch_emit(wid)];
+  event_time = prev_event_time;
+  return suppressed;
+}
+
 static void mouse(int wid, int kind, NSPoint p, NSEvent *e) {
   event_time = e.timestamp * 1000.0;
   mb_cb.pointer(wid, kind, p.x, p.y, 0);
@@ -2413,6 +2444,7 @@ void mb_app_sync_canvas_hover(int wid) {
 - (void)mouseDown:(NSEvent *)e {
   int wid = view_wid(self);
   if (wid < 0) return;
+  mac_pinch_pointer_event(self, e, wid);
   clear_stale_sleep_if_active(self.window);
   mac_canvas_enter(self);
   NSPoint p = [self pt:e];
@@ -2456,6 +2488,7 @@ void mb_app_sync_canvas_hover(int wid) {
 - (void)mouseMoved:(NSEvent *)e {
   int wid = view_wid(self);
   if (wid < 0) return;
+  if (mac_pinch_pointer_event(self, e, wid)) return;
   // AppKit routes NSEventTypeMouseMoved to firstResponder regardless of hitTest:. When MBView is
   // still firstResponder while the pointer moves over an embedded native view or titlebar chrome,
   // ignore the move here so we never re-enter canvasHovered or emit a stray pointer(1).
@@ -2483,6 +2516,7 @@ void mb_app_sync_canvas_hover(int wid) {
 - (void)otherMouseDown:(NSEvent *)e {
   int wid = view_wid(self);
   if (wid < 0) return;
+  mac_pinch_pointer_event(self, e, wid);
   if (e.buttonNumber == 2) {
     mac_canvas_enter(self);
     mouse_button(wid, 0, [self pt:e], e, 3);
@@ -2502,6 +2536,7 @@ void mb_app_sync_canvas_hover(int wid) {
 - (void)rightMouseDown:(NSEvent *)e {
   int wid = view_wid(self);
   if (wid < 0) return;
+  mac_pinch_pointer_event(self, e, wid);
   clear_stale_sleep_if_active(self.window);
   mac_canvas_enter(self);
   mouse_button(wid, 0, [self pt:e], e, 2);
@@ -2514,11 +2549,15 @@ void mb_app_sync_canvas_hover(int wid) {
 }
 // the pointer gone out of the window (nothing hovered), and its shape where it comes in
 - (void)mouseExited:(NSEvent *)e {
-  (void)e;
   // (its window closed: no longer over it, told no one; view_wid in mac_canvas_leave)
   if (view_wid(self) < 0) {
     self.canvasHovered = NO;
     return;
+  }
+  if (self.pinch.tracksPan) {
+    NSWindow *w = self.window;
+    if (!self.pinch.coasting || (w && NSPointInRect([w convertPointToScreen:e.locationInWindow], w.frame))) return;
+    mac_pinch_pointer_event(self, e, self.wid);
   }
   mac_canvas_leave(self, self.wid, NO);
 }
@@ -2594,6 +2633,7 @@ static NSCursor *cursor_of(int kind) {
 - (void)scrollWheel:(NSEvent *)e {
   int wid = view_wid(self);
   if (wid < 0) return;
+  if (mac_pinch_pointer_event(self, e, wid)) return;
   clear_stale_sleep_if_active(self.window);
   NSPoint p = [self pt:e];
   BOOL precise = e.hasPreciseScrollingDeltas;
@@ -2616,46 +2656,38 @@ static NSCursor *cursor_of(int kind) {
   mb_cb.wheel(wid, p.x, p.y, -dx, -dy, phase | (mods << 4));
   event_time = prev_event_time;
 }
-// a trackpad's pinch: offer full-phase pinch to View::on_pinch first; when unclaimed, fall back 100% to the
-// legacy synthetic wheel_pinch path (Ctrl + pinch bit) so existing on_wheel / window_zoom callers are unchanged.
+- (void)updatePinchTouches:(NSEvent *)e inView:(NSView *)view {
+  int wid = view_wid(self);
+  if (wid < 0 || !pinch_cb) return;
+  double prev_event_time = event_time;
+  event_time = e.timestamp * 1000.0;
+  [self.pinch touches:e inView:view emit:mac_pinch_emit(wid) hover:^{ mb_app_sync_canvas_hover(wid); }];
+  event_time = prev_event_time;
+}
+- (void)touchesBeganWithEvent:(NSEvent *)e { [self updatePinchTouches:e inView:self]; }
+- (void)touchesMovedWithEvent:(NSEvent *)e { [self updatePinchTouches:e inView:self]; }
+- (void)touchesEndedWithEvent:(NSEvent *)e { [self updatePinchTouches:e inView:self]; }
+- (void)touchesCancelledWithEvent:(NSEvent *)e {
+  double prev_event_time = event_time;
+  event_time = e.timestamp * 1000.0;
+  mac_pinch_cancel_view(self, view_wid(self));
+  event_time = prev_event_time;
+}
+
+// Offer the gesture to View::on_pinch before the legacy Ctrl + wheel_pinch path.
 - (void)magnifyWithEvent:(NSEvent *)e {
   int wid = view_wid(self);
   if (wid < 0) return;
   clear_stale_sleep_if_active(self.window);
-  NSPoint p = [self pt:e];
   NSEventModifierFlags m = e.modifierFlags;
   int mods = ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
              ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
-  double mag = e.magnification;
-  NSEventPhase ep = e.phase;
-  int phase = 0;
-  if (ep & NSEventPhaseBegan) phase = 1;
-  else if (ep & NSEventPhaseEnded) phase = 3;
-  else if (ep & NSEventPhaseCancelled) phase = 4;
-  else if (ep & (NSEventPhaseChanged | NSEventPhaseStationary)) phase = 2;
-  // Synthetic single-shot events (NSEventPhaseNone) carry no Ended phase: keep phase = 0
-  // so they fall back directly to legacy wheel_pinch without locking pinchState.
-
   double prev_event_time = event_time;
   event_time = e.timestamp * 1000.0;
-  if (!pinch_cb || phase == 0) {
-    if (mag != 0.0) {
-      mb_cb.wheel(wid, p.x, p.y, 0, -mag * 100.0, 1 | ((2 | 16) << 4));
-    }
-    event_time = prev_event_time;
-    return;
-  }
-  if (phase == 1 || phase == 2) {
-    self.pinchDown = YES;
-    self.pinchLastPt = p;
-    self.pinchLastMods = mods;
-  } else {
-    self.pinchDown = NO;
-  }
-  int handled = pinch_cb(wid, phase, p.x, p.y, mag, mods);
-  if (!handled && (phase == 1 || phase == 2) && mag != 0.0) {
-    mb_cb.wheel(wid, p.x, p.y, 0, -mag * 100.0, 1 | ((2 | 16) << 4));
-  }
+  BOOL tracked = self.pinch.tracksPan;
+  [self.pinch magnify:e mods:mods point:^{ return [self pt:e]; } emit:mac_pinch_emit(wid)
+                wheel:^(NSPoint p, double mag) { mb_cb.wheel(wid, p.x, p.y, 0, -mag * 100.0, 1 | ((2 | 16) << 4)); }];
+  if (tracked && !self.pinch.tracksPan && (e.phase & NSEventPhaseEnded)) mb_app_sync_canvas_hover(wid);
   event_time = prev_event_time;
 }
 
@@ -3313,7 +3345,53 @@ static void mac_install_key_up_monitor(void) {
   }];
 }
 
+// Continue receiving touch samples while the cursor crosses titlebar or native subviews.
+static BOOL mac_pinch_route_event(MBView *v, NSEvent *e) {
+  if (!v.pinch.tracksPan) return NO;
+  switch (e.type) {
+    case NSEventTypeGesture:
+      if ([e touchesMatchingPhase:NSTouchPhaseAny inView:nil].count == 0) return NO;
+      if ([e touchesMatchingPhase:NSTouchPhaseCancelled inView:nil].count > 0)
+        [v touchesCancelledWithEvent:e];
+      else
+        [v updatePinchTouches:e inView:nil];
+      return YES;
+    case NSEventTypeMagnify:
+      [v magnifyWithEvent:e];
+      return YES;
+    case NSEventTypeMouseMoved:
+    case NSEventTypeLeftMouseDown:
+    case NSEventTypeRightMouseDown:
+    case NSEventTypeOtherMouseDown:
+    case NSEventTypeScrollWheel:
+      return mac_pinch_pointer_event(v, e, view_wid(v));
+    default: return NO;
+  }
+}
+
+static void mac_pinch_install_embed_monitor(void) {
+  static id monitor;
+  if (monitor) return;
+  NSEventMask mask = NSEventMaskGesture | NSEventMaskMagnify | NSEventMaskMouseMoved |
+                     NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown |
+                     NSEventMaskOtherMouseDown | NSEventMaskScrollWheel;
+  monitor = [NSEvent addLocalMonitorForEventsMatchingMask:mask handler:^NSEvent *(NSEvent *e) {
+    NSWindow *window = e.window;
+    if (!window || !pinch_cb) return e;
+    MBView *claimed = nil;
+    for (NSNumber *key in win_slots) {
+      MBWinSlot *slot = win_slots[key];
+      if (slot.embedded && slot.view.pinch.tracksPan && slot.view.window == window) {
+        claimed = slot.view;
+        break;
+      }
+    }
+    return mac_pinch_route_event(claimed, e) ? nil : e;
+  }];
+}
+
 static BOOL mb_window_send_event_pre(NSWindow *self, NSEvent *e) {
+  if (pinch_cb && mac_pinch_route_event(slot_of_window(self).view, e)) return YES;
   // Release even if focus moved from the canvas to another responder while held; deduplicated against
   // mac_key_up_monitor via mac_last_handled_keyup so neither Space nor MB_OUTSIDE_KEY_UP double-fires.
   if (e.type == NSEventTypeKeyUp) {
@@ -3414,6 +3492,7 @@ static BOOL mb_window_send_event_pre(NSWindow *self, NSEvent *e) {
 - (void)miniaturize:(id)sender {
   int wid = win_of(self);
   if (wid == 0 && primary_save_timer) mac_primary_flush(win_slot_of(0));
+  mac_pinch_cancel_view(win_slot_of(wid).view, wid);
   mac_pointer_lock_release_window(wid, self);
   if (mac_minimize_to_tray(self)) return;
   [super miniaturize:sender];
@@ -6970,6 +7049,7 @@ static int win_open(NSString *what) {
   [slot.observers addObject:[[NSNotificationCenter defaultCenter] addObserverForName:NSWindowWillMiniaturizeNotification
                                                                               object:w queue:nil
                                                                           usingBlock:^(NSNotification *n) {
+                                                                            mac_pinch_cancel_view(seen, wid);
                                                                             mac_pointer_lock_release_window(wid, (NSWindow *)n.object);
                                                                           }]];
   for (NSNotificationName name in @[ NSWindowDidChangeOcclusionStateNotification, NSWindowDidDeminiaturizeNotification,
@@ -8108,6 +8188,7 @@ static void tray_panel_shown(MBWinSlot *slot) {
   mac_terminated = YES;
   tray_remove_pressed_monitor();
   mac_cancel_quit_fallback_timer();
+  mac_pinch_cancel_all();
   mac_pointer_lock_release();
   mac_quitting = YES;
   mac_primary_flush(win_slot_of(0));
@@ -8149,6 +8230,7 @@ static void watch_sleep(void) {
   NSNotificationCenter *ws = NSWorkspace.sharedWorkspace.notificationCenter;
   [ws addObserverForName:NSWorkspaceWillSleepNotification object:nil queue:NSOperationQueue.mainQueue
               usingBlock:^(NSNotification *n) {
+                mac_pinch_cancel_all();
                 mac_pointer_lock_release();
                 if (!asleep_at) asleep_at = MB_HOST_MONO_NS() ?: 1;
                 woke_said_at = 0;
@@ -8172,6 +8254,7 @@ static void watch_sleep(void) {
               }];
   [ws addObserverForName:NSWorkspaceScreensDidSleepNotification object:nil queue:NSOperationQueue.mainQueue
               usingBlock:^(NSNotification *n) {
+                mac_pinch_cancel_all();
                 mac_pointer_lock_release();
                 screens_asleep = 1;
                 pause_all_links();
@@ -8180,6 +8263,7 @@ static void watch_sleep(void) {
   [ws addObserverForName:NSWorkspaceActiveSpaceDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
               usingBlock:^(NSNotification *n) {
                 (void)n;
+                mac_pinch_cancel_all();
                 mac_pointer_lock_release();
                 tell_state();
               }];
@@ -9702,6 +9786,26 @@ int32_t mb_embed_attach_ex(void *parent_nsview, int32_t clear_bg, int32_t flags)
       [v requestFrame];
     }
   }
+  for (NSNotificationName name in @[ NSWindowDidResignKeyNotification, NSWindowWillCloseNotification,
+                                     NSWindowWillMiniaturizeNotification,
+                                     NSApplicationWillResignActiveNotification, NSApplicationWillHideNotification ]) {
+    id obs = [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil
+                                                          usingBlock:^(NSNotification *n) {
+      MBView *sv = wv;
+      if (sv && (n.object == sv.window || n.object == NSApp)) mac_pinch_cancel_view(sv, wid);
+    }];
+    [slot.observers addObject:obs];
+  }
+  for (NSNotificationName name in @[ NSWorkspaceWillSleepNotification, NSWorkspaceScreensDidSleepNotification,
+                                     NSWorkspaceActiveSpaceDidChangeNotification ]) {
+    NSNotificationCenter *ws = NSWorkspace.sharedWorkspace.notificationCenter;
+    id obs = [ws addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
+      (void)n;
+      mac_pinch_cancel_view(wv, wid);
+    }];
+    [slot.observers addObject:obs];
+  }
+  mac_pinch_install_embed_monitor();
   mac_install_power_state_observer();
   return wid;
 }
@@ -9737,6 +9841,7 @@ void mb_embed_detach(int32_t wid) {
   mb_spin_drop(wid);
   for (id obs in slot.observers) {
     [NSNotificationCenter.defaultCenter removeObserver:obs];
+    [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:obs];
   }
   [slot.observers removeAllObjects];
   if (slot.view) {
@@ -9965,9 +10070,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
                                                               win_use(back);
                                                               return canvas ? nil : e;
                                                             }];
-    // a trackpad's pinch over a page that gives two fingers to the canvas (ui's Touch: PinchOut), the canvas's: the page
-    // does not zoom (the canvas takes no pinch of its own on the Mac yet: it goes no further); in its own window, as
-    // the wheel's
+    // A native page may give its pinch to the canvas, just as for the wheel.
     static id magnify_monitor;
     if (!magnify_monitor)
       magnify_monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskMagnify
@@ -9976,6 +10079,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
                                                                 int wid = win_of(e.window);
                                                                 MBView *v = wid >= 0 ? win_slot_of(wid).view : nil;
                                                                 if (!v) return e;
+                                                                if (mac_pinch_route_event(v, e)) return nil;
                                                                 int back = win_active;
                                                                 win_use(wid);
                                                                 NSPoint p = [v convertPoint:e.locationInWindow fromView:nil];
@@ -10008,6 +10112,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
                                                       object:w
                                                        queue:nil
                                                   usingBlock:^(NSNotification *n) {
+                                                    mac_pinch_cancel_view(win_slot_of(0).view ?: the_view, 0);
                                                     mac_pointer_lock_release_window(0, (NSWindow *)n.object);
                                                   }];
     watch_sleep();
@@ -10063,6 +10168,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
       [[NSNotificationCenter defaultCenter] addObserverForName:name object:nil queue:nil
                                                     usingBlock:^(NSNotification *n) {
                                                       (void)n;
+                                                      mac_pinch_cancel_all();
                                                       mac_pointer_lock_release();
                                                     }];
     }
