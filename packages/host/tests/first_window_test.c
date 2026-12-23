@@ -3,6 +3,7 @@
 //   cc -Wall -Wextra -Werror -Ipackages/host/native packages/host/tests/first_window_test.c -o target/first_window_test
 #include <stdio.h>
 #include "first_window.h"
+#include "win_backdrop.h"
 #include "win_reveal.h"
 
 static int failures;
@@ -214,6 +215,39 @@ int main(void) {
     CHECK(mb_win_front_take_on_uncloak(1, 0, 1, &front_pending) == 0 && front_pending == 0);
     CHECK(mb_win_front_defer_if_held(1, &front_pending) == 1 && front_pending == 1);
     CHECK(mb_win_front_take_on_uncloak(1, 1, 0, &front_pending) == 0 && front_pending == 0);
+  }
+
+  // window_hold() + mb_app_reveal_after_frame(0) (without mb_host_window_show): uncloaking clears the startup hold
+  // so win_slot_hidden() stops keeping the visible window click-through (WS_EX_LAYERED | WS_EX_TRANSPARENT)
+  {
+    int window_held = 1, win_to_show = 0, win_shown = 0, slot_held = 0, reveal_st = 1, cloaked = 1;
+    double retry_at = -1.0, paced_at = -1.0, paced_margin = 0.0;
+    int fake_hwnd = 1;
+    mock_uncloak_calls = 0;
+
+    // 1. While waiting for reveal frame (reveal_st == 1): stays cloaked, held, and click-through
+    int u0 = mb_win0_reveal_step(&fake_hwnd, &slot_held, &reveal_st, 0, 0, 0, 0, 10.0, &retry_at, &paced_at,
+                                 &paced_margin, mock_cloak_ok);
+    mb_win0_clear_hold_on_uncloak(u0, window_held, &win_to_show, &win_shown);
+    CHECK(u0 == 0 && win_shown == 0 && mock_uncloak_calls == 0);
+    CHECK(mb_win_effective_ignores(0, cloaked, 0, window_held && !win_shown, 0, 0, 0) == 1);
+
+    // 2. When keep_cloaked prevents uncloak even after reveal frame is ready: hold and click-through stay on
+    reveal_st = 2;
+    int u_kept = mb_win0_reveal_step(&fake_hwnd, &slot_held, &reveal_st, 0, 0, 0, 1, 20.0, &retry_at, &paced_at,
+                                     &paced_margin, mock_cloak_ok);
+    mb_win0_clear_hold_on_uncloak(u_kept, window_held, &win_to_show, &win_shown);
+    CHECK(u_kept == 0 && win_shown == 0 && mock_uncloak_calls == 0);
+    CHECK(mb_win_effective_ignores(0, cloaked, 0, window_held && !win_shown, 0, 0, 0) == 1);
+
+    // 3. Reveal frame ready and uncloaked: hold clears and click-through turns off immediately
+    reveal_st = 2;
+    int u1 = mb_win0_reveal_step(&fake_hwnd, &slot_held, &reveal_st, 0, 0, 0, 0, 30.0, &retry_at, &paced_at,
+                                 &paced_margin, mock_cloak_ok);
+    if (u1) cloaked = 0;
+    mb_win0_clear_hold_on_uncloak(u1, window_held, &win_to_show, &win_shown);
+    CHECK(u1 == 1 && mock_uncloak_calls == 1 && win_shown == 1 && win_to_show == 0 && reveal_st == 0);
+    CHECK(mb_win_effective_ignores(0, cloaked, 0, window_held && !win_shown, 0, 0, 0) == 0);
   }
 
   if (failures) return 1;

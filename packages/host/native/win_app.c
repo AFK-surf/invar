@@ -1405,6 +1405,7 @@ static void held_shown_now(void) {
   int w0_uncloaked = mb_win0_reveal_step(hwnd, &w0->held, &win0_reveal, first_ready, window_to_show && !window_shown,
                                          w0->closing, w0->keep_cloaked, now, &w0->uncloak_retry_at, &w0->paced_at,
                                          &w0->paced_margin, cloak_v);
+  mb_win0_clear_hold_on_uncloak(w0_uncloaked, window_held, &window_to_show, &window_shown);
   if (w0_uncloaked || w0_was_through != win_slot_click_through(w0)) win_hit_rects_refresh_slot(w0);
   if (w0_uncloaked && win0_held_restore_max) {
     win0_held_restore_max = 0;
