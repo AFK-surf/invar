@@ -1,0 +1,130 @@
+// Where parts of a paragraph are, asked for all at once (runs_pieces) as each on its own (runs_piece), and by looking at
+// what the text covers alone (RichLayout::rects) as by looking at all of the paragraph.
+
+import "collections"
+import "signals"
+import "text"
+import "utf16"
+import "view"
+
+///|
+/// RichLayout::rects, every cluster of the paragraph looked at.
+fn pieces_all_rects(lay : RichLayout, a : Int, b : Int) -> Array[(Double, Double, Double, Double)] {
+  let out = []
+  let n = lay.prep.starts.length()
+  if lay.lv.length() > 0 {
+    let starts = collections::arr_makei(n, fn(c) { if rich_trails(lay.prep, c) { lay.prep.starts[c] - 1 } else { lay.prep.starts[c] } })
+    for l in 0..<lay.lines.length() {
+      let (la, lb) = lay.line_range(l)
+      guard la < b && lb > a else { continue }
+      for sp in text::visual_selection_spans(starts, lay.adv, lay.xs, lay.lv, lay.prep.cu, lay.lines[l].start, lay.lines[l].end, a, b) {
+        out.push((sp.0, lay.lines[l].y, sp.1 - sp.0, lay.lines[l].h))
+      }
+    }
+    return out
+  }
+  let mut l = -1
+  let mut x0 = 0.0
+  let mut x1 = 0.0
+  for c in 0..<n {
+    let s = lay.prep.starts[c]
+    let in_it = if rich_trails(lay.prep, c) { s > a && s <= b } else { s >= a && s < b }
+    guard in_it && !is_nl(lay.prep.cu[c]) else { continue }
+    if lay.line_of_at(c) != l {
+      if l >= 0 { out.push((x0, lay.lines[l].y, x1 - x0, lay.lines[l].h)) }
+      l = lay.line_of_at(c)
+      x0 = lay.xs[c]
+      x1 = x0
+    }
+    x0 = dmin(x0, lay.xs[c])
+    x1 = dmax(x1, lay.xs[c] + lay.adv[c])
+  }
+  if l >= 0 { out.push((x0, lay.lines[l].y, x1 - x0, lay.lines[l].h)) }
+  out
+}
+
+///|
+/// Paragraphs of what there is: words of either way, a break, wide letters, a letter of two units, marks after a link and
+/// room of no text between words.
+fn pieces_paragraphs() -> Array[Array[text::Run]] {
+  let mark = Some(rc_mark())
+  let link = "https://example.com/a"
+  [
+    [text::plain("plain words that go on to a second line and a third")],
+    [text::plain("one "), text::bold("two"), text::span("", drawing=mark), text::span("", drawing=mark), text::plain(" three\nfour 集群监控面板 five 😀 six")],
+    [text::plain("see "), text::span("docs", link=link), text::span("", drawing=mark, link=link), text::plain(" or "), text::code("x := 1"), text::plain(" and more after it")],
+    [text::plain("يغادر معظم الناس README "), text::span("", drawing=mark), text::plain("في الخطوة 12 الثانية\nand back")],
+    [text::plain("abc "), text::span("ملف", link=link), text::span("", drawing=mark, link=link), text::plain(" def يومين.")],
+    [text::span("", drawing=mark), text::plain("after")],
+  ]
+}
+
+///|
+test "rects: what a part of a paragraph covers is the same looked for among its own letters as among all, whatever way they read, wrapped anywhere" {
+  let t = rc_view([text::plain("x")], 280.0)
+  t.draw()
+  let mut some = 0
+  for runs in pieces_paragraphs() {
+    for rtl in [false, true] {
+      for w in [40.0, 90.0, 1000.0] {
+        let lay = layout_rich(rc_rich(runs, rtl~), w)
+        let n = utf16::len(lay.prep.text)
+        // (one letter looked for among those that share its place, not among the paragraph's)
+        for a in 0..<n {
+          let (from, to) = lay.clusters_between(a, a + 1)
+          rc_check(to - from <= 4, "[\{a}, \{a + 1}) of \{n} looked for among \{to - from}")
+        }
+        // (nor its offsets told anew for more than the letters asked for, a link's mark among them or not)
+        let count = lay.prep.starts.length()
+        for from in 0..<count {
+          let (starts, first) = lay.picked_by(from, count)
+          rc_check(if first == 0 && from > 0 { physical_equal(starts, lay.prep.starts) } else { starts.length() == count - first }, "\{starts.length()} offsets told for [\{from}, \{count})")
+        }
+        for a in -1..<(n + 2) {
+          for b in -1..<(n + 2) {
+            let now = lay.rects(a, b)
+            rc_check(now == pieces_all_rects(lay, a, b), "[\{a}, \{b}) of \"\{lay.prep.text}\" rtl=\{rtl} in \{w}")
+            some = some + now.length()
+          }
+        }
+      }
+    }
+  }
+  rc_check(some > 10000, "only \{some} rectangles looked at")
+  t.dispose()
+}
+
+///|
+test "runs_pieces: every part asked for at once is where runs_piece has it, none where there is none" {
+  for runs in pieces_paragraphs() {
+    for rtl in [false, true] {
+      for centered in [false, true] {
+        let boxes : Array[view::View] = []
+        let t = Tester::tree(fn(root : view::View) {
+          root.dir(fn() { Some(if rtl { view::Direction::Rtl } else { view::Direction::Ltr }) })
+          boxes.push(root.box(fn(b : view::View) {
+            b.width(120.0).padding((3.0, 5.0, 7.0, 9.0)).words_runs(runs, look=view::WordsLook::{ ..view::WordsLook::of(15.0, line=22.0), wrap: true }).words_centered(centered)
+          }))
+        }, w=300.0, h=400.0)
+        t.frame()
+        let b = boxes[0]
+        let mut n = 0
+        for r in runs { n = n + utf16::len(r.text) }
+        let parts : Array[(Int, Int)] = [(0, 0), (2, 1), (0, n + 1), (0, n)]
+        for i in 0..<n { parts.push((i, i + 1)) }
+        let all = runs_pieces(b, parts)(120.0, 200.0)
+        rc_check(all.length() == parts.length() && all[0] is None && all[1] is None && all[2] is None && all[3] is Some(_), "as many as asked for, none for no part")
+        for k, p in parts {
+          rc_check(all[k] == runs_piece(b, p.0, p.1)(120.0, 200.0), "[\{p.0}, \{p.1}) rtl=\{rtl} centered=\{centered}")
+        }
+        t.dispose()
+      }
+    }
+  }
+  let boxes : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) { boxes.push(root.box(fn(_b) { () })) })
+  t.frame()
+  rc_check(runs_pieces(boxes[0], [(0, 1), (1, 2)])(100.0, 20.0) == [None, None], "a node of no words has no part")
+  rc_check(runs_pieces(boxes[0], [])(100.0, 20.0).is_empty(), "nothing asked for")
+  t.dispose()
+}

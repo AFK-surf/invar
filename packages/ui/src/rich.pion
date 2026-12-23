@@ -81,11 +81,15 @@ fn rich_shift_at(lay : RichLayout, y : Double, center_in : Double) -> Double {
   if !words_lined_in(center_in) || lay.lines.length() == 0 {
     return 0.0
   }
-  let mut l = lay.lines.length() - 1
-  for k in 0..<lay.lines.length() {
+  // (found by halves: lines stand one under another)
+  let mut l = 0
+  let mut last = lay.lines.length() - 1
+  while l < last {
+    let k = (l + last) / 2
     if y < lay.lines[k].y + lay.lines[k].h {
-      l = k
-      break
+      last = k
+    } else {
+      l = k + 1
     }
   }
   rich_line_x(lay, l, 0.0, center_in)
@@ -994,18 +998,7 @@ fn Rich::run_link_lead(self : Rich, k : Int, before : Int) -> Int {
 /// capsule's divider or dot): no line breaks before it, and a caret or a selection at its offset (which it shares with
 /// what comes after it) takes it with what is before it. Recorded at prep time (RichRun's `flags`, rich_run_trails)
 /// rather than inferred from `pre`, so bidi pill-padding shifts that zero a leading globe's `pre` never misclassify it
-/// as trailing. Whether any cluster of the paragraph `p` is one.
-fn rich_any_trails(p : RichPrep) -> Bool {
-  for run in p.runs {
-    if (run.flags & rich_run_trails) != 0 {
-      return true
-    }
-  }
-  false
-}
-
-///|
-/// Whether cluster `c` of paragraph `p` is such a mark (rich_any_trails').
+/// as trailing.
 fn rich_trails(p : RichPrep, c : Int) -> Bool {
   c > 0 && c < p.starts.length() && (p.runs[p.run_of_at(c)].flags & rich_run_trails) != 0
 }
@@ -2675,51 +2668,76 @@ pub fn RichLayout::caret(self : RichLayout, off : Int) -> (Double, Double, Doubl
 }
 
 ///|
+/// The clusters [from, to) among which are all those of the text from `a` until `b` (a mark at `b` that trails what is
+/// before it with them), found by halves: a paragraph's clusters are in the order of its text.
+fn RichLayout::clusters_between(self : RichLayout, a : Int, b : Int) -> (Int, Int) {
+  let starts = self.prep.starts
+  let first = fn(before : (Int) -> Bool) {
+    let mut lo = 0
+    let mut hi = starts.length()
+    while lo < hi {
+      let mid = (lo + hi) / 2
+      if before(starts[mid]) { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+  }
+  (first(fn(s) { s < a }), first(fn(s) { s <= b }))
+}
+
+///|
+/// The offsets clusters [from, to) are picked by, and the cluster the first of them is of: the paragraph's own, or where
+/// a mark among them trails what is before it (a link's ↗), those of [from, to) alone told anew, such a mark's one less.
+/// It belongs to the text before its offset, not after it: one less maps `s > a && s <= b` onto `visual_selection_spans`'s
+/// `[a, b)`.
+fn RichLayout::picked_by(self : RichLayout, from : Int, to : Int) -> (Array[Int], Int) {
+  let starts = self.prep.starts
+  for c in from..<to {
+    if rich_trails(self.prep, c) {
+      return (collections::arr_makei(to - from, fn(i) { if rich_trails(self.prep, from + i) { starts[from + i] - 1 } else { starts[from + i] } }), from)
+    }
+  }
+  (starts, 0)
+}
+
+///|
 /// The rectangles (x, y, w, h; one a line, or where a line holds right-to-left text, one each stretch of it seen
 /// together: text::visual_selection_spans) the text from `a` until `b` covers: a selection's, a link's.
 pub fn RichLayout::rects(self : RichLayout, a : Int, b : Int) -> Array[(Double, Double, Double, Double)] {
   let out = []
+  guard a < b else { return out }
+  // (only what the text covers is looked at, however long the paragraph)
+  let (from, to) = self.clusters_between(a, b)
+  guard from < to else { return out }
   if self.lv.length() > 0 {
-    // (a mark trailing what is before it (a link's ↗) belongs to the text before its offset, not after it:
-    // shifting its selection offset by -1 maps `s > a && s <= b` onto `visual_selection_spans`'s `[a, b)`)
-    let sel_starts = if !rich_any_trails(self.prep) {
-      self.prep.starts
-    } else {
-      collections::arr_makei(self.prep.starts.length(), fn(c) {
-        if rich_trails(self.prep, c) {
-          self.prep.starts[c] - 1
-        } else {
-          self.prep.starts[c]
-        }
-      })
-    }
-    for l in 0..<self.lines.length() {
+    let (starts, starts_from) = self.picked_by(from, to)
+    for l in self.line_of_at(from)..<(self.line_of_at(to - 1) + 1) {
       let (la, lb) = self.line_range(l)
       if la >= b || lb <= a {
         continue
       }
+      let line = self.lines[l]
       let spans = text::visual_selection_spans(
-        sel_starts,
+        starts,
         self.adv,
         self.xs,
         self.lv,
         self.prep.cu,
-        self.lines[l].start,
-        self.lines[l].end,
+        if line.start > from { line.start } else { from },
+        if line.end < to { line.end } else { to },
         a,
         b,
+        starts_from~,
       )
       for sp in spans {
-        out.push((sp.0, self.lines[l].y, sp.1 - sp.0, self.lines[l].h))
+        out.push((sp.0, line.y, sp.1 - sp.0, line.h))
       }
     }
     return out
   }
-  let n = self.prep.starts.length()
   let mut l = -1
   let mut x0 = 0.0
   let mut x1 = 0.0
-  for c in 0..<n {
+  for c in from..<to {
     let s = self.prep.starts[c]
     // (a mark trailing what is before it (a link's ↗) is in the text before its offset, not after it)
     let trails = rich_trails(self.prep, c)

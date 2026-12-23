@@ -6,9 +6,10 @@
 /// The stretches (x0, x1), left to right and apart, that the clusters of a line [`line_a`, `line_b`) picked in
 /// [`sel_a`, `sel_b`) (UTF-16 offsets) are drawn over: `starts` each cluster's offset, `adv` its advance, `xs` where it
 /// is drawn on its line, `lv` its bidirectional level (empty: all left to right), `cu` its first code unit. A line's
-/// terminator and a cluster drawn as nothing cover none.
-pub fn visual_selection_spans(starts : Array[Int], adv : Array[Double], xs : Array[Double], lv : Array[Int], cu : Array[Int], line_a : Int, line_b : Int, sel_a : Int, sel_b : Int) -> Array[(Double, Double)] {
-  let mut n = starts.length()
+/// terminator and a cluster drawn as nothing cover none. `starts` may hold the offsets of the clusters from
+/// `starts_from` on alone (none before it is looked at): what tells a few clusters' anew need not copy all before them.
+pub fn visual_selection_spans(starts : Array[Int], adv : Array[Double], xs : Array[Double], lv : Array[Int], cu : Array[Int], line_a : Int, line_b : Int, sel_a : Int, sel_b : Int, starts_from~ : Int = 0) -> Array[(Double, Double)] {
+  let mut n = starts_from + starts.length()
   if adv.length() < n {
     n = adv.length()
   }
@@ -18,7 +19,8 @@ pub fn visual_selection_spans(starts : Array[Int], adv : Array[Double], xs : Arr
   if cu.length() < n {
     n = cu.length()
   }
-  let a = if line_a < 0 { 0 } else { line_a }
+  let floor = if starts_from > 0 { starts_from } else { 0 }
+  let a = if line_a < floor { floor } else { line_a }
   let b = if line_b > n { n } else { line_b }
   let out : Array[(Double, Double)] = []
   if lv.is_empty() {
@@ -27,7 +29,7 @@ pub fn visual_selection_spans(starts : Array[Int], adv : Array[Double], xs : Arr
     let mut x1 = 0.0
     let mut any = false
     for c in a..<b {
-      if !picked_cluster(starts, adv, cu, c, sel_a, sel_b) {
+      if !picked_cluster(starts[c - starts_from], adv, cu, c, sel_a, sel_b) {
         continue
       }
       let c0 = xs[c]
@@ -53,7 +55,7 @@ pub fn visual_selection_spans(starts : Array[Int], adv : Array[Double], xs : Arr
   }
   // (some right to left: the picked clusters by where they are drawn, those that touch or overlap one stretch)
   for c in a..<b {
-    if picked_cluster(starts, adv, cu, c, sel_a, sel_b) {
+    if picked_cluster(starts[c - starts_from], adv, cu, c, sel_a, sel_b) {
       let iv = (xs[c], xs[c] + adv[c])
       let mut j = out.length()
       out.push(iv)
@@ -85,7 +87,7 @@ pub fn visual_selection_spans(starts : Array[Int], adv : Array[Double], xs : Arr
 }
 
 ///|
-/// Whether cluster `c` is picked in [`sel_a`, `sel_b`) and covers anything: no line terminator, drawn as something.
-fn picked_cluster(starts : Array[Int], adv : Array[Double], cu : Array[Int], c : Int, sel_a : Int, sel_b : Int) -> Bool {
-  starts[c] >= sel_a && starts[c] < sel_b && adv[c] > 0.0 && !is_hard_break(cu[c])
+/// Whether cluster `c`, at offset `start`, is picked in [`sel_a`, `sel_b`) and covers anything: no line terminator, drawn as something.
+fn picked_cluster(start : Int, adv : Array[Double], cu : Array[Int], c : Int, sel_a : Int, sel_b : Int) -> Bool {
+  start >= sel_a && start < sel_b && adv[c] > 0.0 && !is_hard_break(cu[c])
 }
