@@ -1,0 +1,225 @@
+// Where a field's caret stands where words of the two ways meet: the two letters at one place in the words are drawn
+// apart there, and the caret stands beside the one it came past (EditorState::caret_by), not always the one after it.
+
+import "signals"
+import "utf16"
+import "view"
+
+///|
+/// A field `w` wide of words `words`, the caret at `caret`, in a window that reads right to left (`rtl`) or not, focused.
+fn cby_field(words : String, caret : Int, rtl~ : Bool = false, w~ : Double = 280.0, lines~ : Int = 1, platform~ : Int = 0) -> (Tester, Field) {
+  let f = Field::new()
+  let t = Tester::tree(fn(root : view::View) {
+    root.dir(fn() { Some(if rtl { view::Direction::Rtl } else { view::Direction::Ltr }) })
+    root.box(fn(b : view::View) {
+      b.width(Some(w))
+      let _ = field(b, f, max_lines=lines, font_size=14.0, line=20.0, label="Words")
+    })
+  }, w=300.0, h=300.0, platform~)
+  f.focus()
+  f.set(words, caret=caret)
+  t.frame(ms=16.0)
+  t.draw()
+  (t, f)
+}
+
+///|
+fn cby_layout(f : Field) -> TextLayout {
+  match f.st.tl {
+    Some(tl) => tl
+    Option::None => panic("caret_by_test: not laid out")
+  }
+}
+
+///|
+/// The two edges of the letter at `c` in `f`'s words as they are drawn (x of its start, x of its end, its line).
+fn cby_letter(f : Field, c : Int) -> (Double, Double, Int) {
+  let tl = cby_layout(f)
+  let x = tl.x_at(c) + f.st.line_dx(tl, tl.line_of_at(c))
+  let rtl = tl.lv().length() > c && tl.lv()[c] % 2 == 1
+  let far = x + tl.adv_at(c)
+  if rtl { (far, x, tl.line_of_at(c)) } else { (x, far, tl.line_of_at(c)) }
+}
+
+///|
+/// Where the caret shows in `f` (x, line).
+fn cby_caret(f : Field) -> (Double, Int) {
+  f.st.place_of(cby_layout(f), f.st.display_caret())
+}
+
+///|
+fn cby_said(f : Field, what : String) -> String {
+  let (x, line) = cby_caret(f)
+  "\{what}: '\{f.st.display()}' at \{f.st.display_caret()}, shown at \{x} on line \{line}"
+}
+
+///|
+/// The caret holds to the end of the letter before it (`before`), or to the start of the one after it, wherever that is
+/// drawn: the one after it where there is none before, or it is on another line; the one before where none is after.
+fn cby_holds(f : Field, before : Bool, what : String) -> Unit {
+  let at = f.st.display_caret()
+  let n = cby_layout(f).shaped.count()
+  if n == 0 { return }
+  let (x, line) = cby_caret(f)
+  // (a line break has no place of its own: the end of its line)
+  let before = before || (at < n && is_nl(cby_layout(f).shaped.cu_at(at)))
+  if at >= n && is_nl(cby_layout(f).shaped.cu_at(n - 1)) {
+    debug_assert(line == cby_layout(f).line_count() - 1, cby_said(f, what) + ", not on the last line")
+    return
+  }
+  let after_is = if at < n { Some(cby_letter(f, at)) } else { Option::None }
+  let want = if at > 0 && (before || at >= n) {
+    let (_, end, l) = cby_letter(f, at - 1)
+    match after_is {
+      Some((start, _, l2)) if l2 != l => (start, l2)
+      _ => (end, l)
+    }
+  } else {
+    let (start, _, l) = cby_letter(f, imin(at, n - 1))
+    (start, l)
+  }
+  debug_assert((x - want.0).abs() < 0.01 && line == want.1, cby_said(f, what) + ", its letter at \{want.0} on line \{want.1}")
+}
+
+test "caret_by: typed before words of the other way, it stays beside what is typed" {
+  for c in [("hello", "שלום", false), ("שלום", "hello", true), ("שלום", "hello", false), ("hello", "שלום", true)] {
+    let (words, typed, rtl) = c
+    let (t, f) = cby_field(words, 0, rtl~)
+    for i in 0..<utf16::len(typed) {
+      t.type_text(sub(typed, i, i + 1))
+      cby_holds(f, true, "typed, rtl \{rtl}")
+    }
+    // (the caret the input method and the window are told is the same one)
+    let (x, _, _, _) = t.ime_rect()
+    debug_assert((x - f.st.ox - cby_caret(f).0).abs() < 1.5, "told \{x}, shown \{f.st.ox + cby_caret(f).0}")
+    t.dispose()
+  }
+}
+
+test "caret_by: whatever is typed, deleted, walked over or pressed, it stands beside the letter that says so" {
+  let letters = ["a", "b", " ", "\n", "1", "א", "ב", "ג", "c", "."]
+  for seed in 0..<24 {
+    let mut r = (seed * 7919 + 17) % 1000003
+    let next = fn(n : Int) -> Int {
+      r = (r * 1103 + 12345) % 1000003
+      (r / 7) % n
+    }
+    let wraps = seed % 3 == 2
+    let (t, f) = cby_field("ab אבג cd", next(10), rtl=seed % 2 == 1, w=if wraps { 60.0 } else { 280.0 }, lines=20)
+    for step in 0..<40 {
+      let what = "seed \{seed}, step \{step}"
+      let was = (f.text(), f.st.caret)
+      match next(8) {
+        0 | 1 | 2 => {
+          t.type_text(letters[next(letters.length())])
+          cby_holds(f, true, what + " typed")
+        }
+        3 => {
+          t.key(key_code_left)
+          if f.st.caret != was.1 { cby_holds(f, false, what + " back") }
+        }
+        4 => {
+          t.key(key_code_right)
+          if f.st.caret != was.1 { cby_holds(f, true, what + " on") }
+        }
+        5 => {
+          let back = next(2) == 0
+          t.key(if back { key_code_backspace } else { key_code_delete })
+          if f.text() != was.0 { cby_holds(f, back, what + (if back { " backspace" } else { " delete" })) }
+        }
+        6 => {
+          let back = next(2) == 0
+          t.key(if back { key_code_left } else { key_code_right }, mods=mod_alt)
+          if f.st.caret != was.1 { cby_holds(f, !back, what + " by a word") }
+        }
+        _ => {
+          let n = cby_layout(f).shaped.count()
+          if n > 0 {
+            let c = next(n)
+            let (start, end, line) = cby_letter(f, c)
+            // (its first third or its last: the side of it that is nearer)
+            let near_end = next(2) == 0
+            let x = if near_end { end + (start - end) / 4.0 } else { start + (end - start) / 4.0 }
+            // (a line break, or a space a line wraps after, hanging out of the field: no press is on it)
+            if x < 0.0 || x > f.st.center_w || is_nl(cby_layout(f).shaped.cu_at(c)) {
+              continue
+            }
+            t.tap_once(f.st.ox + x, f.st.oy + (line.to_double() + 0.5) * 20.0)
+            t.frame(ms=700.0)
+            let (cx, cl) = cby_caret(f)
+            let edge = if near_end { end } else { start }
+            debug_assert((cx - edge).abs() < 0.01 && cl == line, cby_said(f, what + " pressed letter \{c}") + ", its edge at \{edge} on line \{line}")
+          }
+        }
+      }
+      // (a copy, and the host saying the caret again, move nothing)
+      let shown = cby_caret(f)
+      t.key(key_code_copy)
+      t.ime_select(f.st.caret, f.st.caret)
+      debug_assert(f.st.upstream_wraps || cby_caret(f) == shown, cby_said(f, what + " moved by nothing"))
+    }
+    t.dispose()
+  }
+}
+
+test "caret_by: in words being composed it stands beside the one before it there" {
+  let (t, f) = cby_field("hello", 0)
+  t.compose("של")
+  cby_holds(f, true, "composing")
+  on_text(1, "של", 0, 0)
+  t.draw()
+  cby_holds(f, false, "at the start of what is composed")
+  t.compose("שלו")
+  t.type_text("שלום")
+  cby_holds(f, true, "put in")
+  t.dispose()
+}
+
+test "caret_by: an undo and an app's own words leave it as they did, and a field put back shows it where it was" {
+  let (t, f) = cby_field("hello", 0)
+  t.type_text("של")
+  let shown = cby_caret(f)
+  let kept = f.kept()
+  f.set("של" + "hello!", caret=2)
+  t.frame(ms=16.0)
+  cby_holds(f, false, "said by the app")
+  f.put_kept(kept)
+  t.frame(ms=16.0)
+  debug_assert(cby_caret(f) == shown, cby_said(f, "put back") + ", was \{shown.0}")
+  f.st.step(Step::Undo, 0.0)
+  t.frame(ms=16.0)
+  cby_holds(f, false, "undone")
+  t.dispose()
+}
+
+test "caret_by: words of one way show it where they did, whichever letter it stands beside" {
+  for c in [("a line of words that wraps into a few of them, and\nanother after it", false, 90.0), ("שלום עולם שלום עולם שלום עולם\nשלום", true, 280.0)] {
+    let (words, rtl, w) = c
+    let (t, f) = cby_field(words, 0, rtl~, w~, lines=20)
+    let tl = cby_layout(f)
+    for off in 0..=utf16::len(words) {
+      let (a, b) = (tl.caret_side(off, Next), tl.caret_side(off, Before))
+      debug_assert(a == b, "'\{words}' at \{off}: \{a.0} on \{a.1}, \{b.0} on \{b.1}")
+    }
+    t.dispose()
+  }
+}
+
+test "caret_by: an input method that tells the words whole moves it as one that tells what it typed" {
+  let (t, f) = cby_field("hello", 0, platform=2)
+  t.ime_state("שhello", 1, 1)
+  t.ime_state("שלhello", 2, 2)
+  cby_holds(f, true, "typed")
+  // (said again, nothing changed)
+  t.ime_state("שלhello", 2, 2)
+  cby_holds(f, true, "said again")
+  t.ime_state("שלello", 2, 2)
+  cby_holds(f, false, "deleted after it")
+  t.ime_state("של1ello", 3, 3)
+  t.ime_state("שלello", 2, 2)
+  cby_holds(f, true, "deleted before it")
+  t.ime_state("שלello", 3, 3)
+  t.ime_state("שלello", 2, 2)
+  cby_holds(f, false, "put there")
+  t.dispose()
+}

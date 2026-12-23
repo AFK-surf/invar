@@ -3513,7 +3513,7 @@ fn doc_move_horizontal(ds : DocSurface, dir : Int, word : Bool, line_end : Bool,
       Some(blk) =>
       match blk.tl {
         Some(tl) => {
-          let (eoff, _) = tl.line_end_at(off, false, dir)
+          let (eoff, _) = tl.line_end_at(off, Next, dir)
           next_pos = DocPos::new(cur.focus.block, doc_clamp_int(eoff, 0, n))
         }
         Option::None => next_pos = DocPos::new(cur.focus.block, if dir < 0 { 0 } else { n })
