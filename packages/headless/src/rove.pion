@@ -1,3 +1,4 @@
+import "collections"
 import "signals"
 import "view"
 
@@ -76,21 +77,20 @@ fn RovingFocus::add_member(self : RovingFocus, v : view::View, disabled : () -> 
   if order_now { insert_last_by_tree_order(self.items, fn(e) { e.node }) }
   self.made.set(self.made.untracked() + 1)
   let prepare = fn() {
-    // Only the focused member needs its former neighbours. The membership
-    // array can be compacted or reordered before the handoff runs.
-    let before : Array[view::View] = []
-    for e in self.items {
-      if physical_equal(e.node.tree, v.tree) && e.node.id() == v.id() { break }
-      before.push(e.node)
-    }
-    fn() { self.neighbour(v, before) }
-  }
-  // recover focus when a focused roving member is disabled (including via `disabled=` predicate alone).
-  self.recovery.track_with(v, prepare, true, off=disabled, while_focused=fn() {
-    // Remember the visual gap even in groups that manage their own Tab stops.
+    self.track_members()
     v.tree.track_order_of(v.id())
     sort_views_by_tree_order(self.items, fn(e) { e.node })
-  })
+    // Keep only local IDs. Holding the views would retain removed subtrees.
+    let order : Array[view::NodeId] = Array::with_capacity(self.items.length())
+    for e in self.items {
+      if physical_equal(e.node.tree, v.tree) && view_attached(e.node) && !e.node.leaving_now() {
+        order.push(e.node.id())
+      }
+    }
+    fn() { self.neighbour(v, order) }
+  }
+  // recover focus when a focused roving member is disabled (including via `disabled=` predicate alone).
+  self.recovery.track_with(v, prepare, true, off=disabled)
   v.owns(fn() {
     if self.items.is_empty() || self.pruning is RovePrune::Unread { return }
     let schedule = self.pruning is RovePrune::Idle
@@ -110,28 +110,47 @@ fn RovingFocus::add_member(self : RovingFocus, v : view::View, disabled : () -> 
 }
 
 ///|
-fn RovingFocus::neighbour(self : RovingFocus, v : view::View, before : Array[view::View]) -> Option[view::View] {
-  // Rank the gap among attached rows. A parked row is alive but occupies
-  // no slot. A disabled row still occupies one, even though it cannot win.
-  let mut gap = 0
-  for node in before {
-    if view_attached(node) { gap += 1 }
+fn RovingFocus::neighbour(self : RovingFocus, v : view::View, order : Array[view::NodeId]) -> Option[view::View] {
+  // Build the index only on an actual handoff.
+  let old : collections::OrderedMap[view::NodeId, Bool] = collections::ordered_map_new()
+  let mut before = true
+  for id in order {
+    if id == v.id() { before = false } else { old.set(id, before) }
   }
-  let rows = self.items.copy()
+  // Parked and departing rows occupy no slot. Disabled rows still do.
+  let rows : Array[RoveEntry] = []
+  for e in self.items {
+    if physical_equal(e.node.tree, v.tree) && view_attached(e.node) && !e.node.leaving_now() {
+      rows.push(e)
+    }
+  }
   sort_views_by_tree_order(rows, fn(e) { e.node })
-  let mut passed = !view_attached(v)
+  // A section on either side can reorder independently. Find the last
+  // surviving predecessor and first surviving successor in the final order.
+  let mut gap = 0
+  let mut right = rows.length()
+  for i, e in rows {
+    let id = e.node.id()
+    if id == v.id() {
+      // A disabled member still marks its own slot.
+      gap = i + 1
+      break
+    }
+    match old.get(id) {
+      Some(true) => gap = i + 1
+      Some(false) if i < right => right = i
+      _ => ()
+    }
+  }
+  // Without a predecessor, only the slot just before the successor
+  // can replace the removed row. If disabled, keep looking forward.
+  if gap == 0 && right > 0 && right < rows.length() { gap = right - 1 }
   let mut previous : Option[view::View] = None
-  let mut pos = 0
-  for e in rows {
-    if !view_attached(e.node) { continue }
-    if physical_equal(e.node.tree, v.tree) && e.node.id() == v.id() {
-      passed = true
-      gap = pos
-    } else if e.node.takes_input() && !(e.off)() {
-      if passed && pos >= gap { return Some(e.node) }
+  for i, e in rows {
+    if e.node.id() != v.id() && e.node.takes_input() && !(e.off)() {
+      if i >= gap { return Some(e.node) }
       previous = Some(e.node)
     }
-    pos += 1
   }
   previous
 }

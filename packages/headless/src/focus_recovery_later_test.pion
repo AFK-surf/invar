@@ -197,3 +197,147 @@ test "resume focus: a new slot in the same batch can fill the gap" {
   debug_assert(rows[4].focused(), "new slot")
   tree.dispose()
 }
+
+fn check_roving_window(old : Array[Int], fresh : Array[Int], focus : Int, want : Int, off? : Int) -> Unit {
+  for animated in [true, false] {
+    let keys = signals::signal(old)
+    let group = RovingFocus::new(axis=.Horizontal, wraps=false)
+    let rows : Array[(Int, view::View)] = []
+    let tree = make_tree(fn(root) {
+      root.each(fn() { keys.get() }, fn(k) { k }, fn(v, k) {
+        rows.push((k.untracked(), v))
+        v.focusable(true)
+        group.add(v, disabled=fn() { Some(k.get()) == off })
+      }, at_once=true, leave=if animated { 100.0 } else { 0.0 }, pop_leave=animated)
+    })
+    tree.frame(320.0, 80.0, now=0.0)
+    debug_assert(rows[focus].1.ask_focus(visible=true), "initial focus")
+    tree.frame(320.0, 80.0, now=8.0)
+    keys.set(fresh)
+    tree.frame(320.0, 80.0, now=16.0)
+    let mut got = -1
+    for row in rows {
+      if row.1.focused() { got = row.0 }
+    }
+    debug_assert(got == want, "expected \{want}, got \{got}")
+    tree.dispose()
+  }
+}
+
+test "resume focus: prepending rows while deleting the last row keeps its previous neighbour" {
+  let old : Array[Int] = []
+  let fresh : Array[Int] = []
+  for k in 179..<200 { old.push(k) }
+  for k in 170..<199 { fresh.push(k) }
+  check_roving_window(old, fresh, 20, 198)
+}
+
+test "resume focus: a new prefix cannot displace the following row" {
+  check_roving_window([3, 4, 5, 6], [1, 2, 3, 6], 1, 6)
+}
+
+test "resume focus: a replacement between surviving neighbours wins despite a new prefix" {
+  check_roving_window([3, 4, 5], [1, 2, 3, 8, 5], 1, 8)
+}
+
+test "resume focus: skip a disabled predecessor after prepending rows" {
+  check_roving_window([3, 4, 5, 6], [0, 1, 2, 3, 4, 5], 3, 4, off=5)
+}
+
+test "resume focus: a reordered section before the gap does not take focus" {
+  for animated in [true, false] {
+    let first = signals::signal([1, 2])
+    let second = signals::signal([3, 4])
+    let group = RovingFocus::new()
+    let rows : Array[view::View] = []
+    let tree = make_tree(fn(root) {
+      for keys in [first, second] {
+        root.each(fn() { keys.get() }, fn(k) { k }, fn(v, _) {
+          rows.push(v)
+          v.focusable(true)
+          group.add(v)
+        }, at_once=true, leave=if animated { 100.0 } else { 0.0 }, pop_leave=animated)
+      }
+    })
+    tree.frame(320.0, 80.0, now=0.0)
+    debug_assert(rows[2].ask_focus(visible=true), "initial focus")
+    first.set([2, 1])
+    tree.frame(320.0, 80.0, now=8.0)
+    second.set([4])
+    tree.frame(320.0, 80.0, now=16.0)
+    debug_assert(rows[3].focused(), "stay in the second section")
+    tree.dispose()
+  }
+}
+
+test "resume focus: a reordered section on either side still borders the gap" {
+  check_roving_window([1, 2, 3, 4], [4, 3, 2], 0, 4)
+  check_roving_window([1, 2, 3, 4], [2, 1, 4], 2, 4)
+  check_roving_window([1, 2, 3, 4], [3, 2, 1], 3, 1)
+}
+
+test "resume focus: a disabled replacement at the start occupies its slot" {
+  check_roving_window([3, 4, 5], [1, 2, 4, 5], 0, 4, off=2)
+}
+
+fn check_before_layout(initial : Array[Int], focus : Int, insert : Array[Int], remove : Array[Int], want : Int) -> Unit {
+  let keys = signals::signal(initial)
+  let rows : Array[view::View] = []
+  let group = RovingFocus::new()
+  let tree = make_tree(fn(root) {
+    root.each(fn() { keys.get() }, fn(k) { k }, fn(v, _) {
+      rows.push(v)
+      v.focusable(true)
+      group.add(v)
+    }, at_once=true)
+  })
+  if !insert.is_empty() { tree.frame(320.0, 80.0, now=0.0) }
+  if focus >= initial.length() { keys.set(insert) }
+  debug_assert(rows[focus].ask_focus(visible=true), "initial focus")
+  if focus < initial.length() && !insert.is_empty() { keys.set(insert) }
+  keys.set(remove)
+  tree.frame(320.0, 80.0, now=16.0)
+  debug_assert(rows[want].focused(), "recover before layout")
+  tree.dispose()
+}
+
+test "resume focus: remove the last row before the first frame" {
+  check_before_layout([1, 2, 3, 4], 3, [], [1, 2, 3], 2)
+}
+
+test "resume focus: remove a middle row before the first frame" {
+  check_before_layout([1, 2, 3, 4], 2, [], [1, 2, 4], 3)
+}
+
+test "resume focus: append and remove between frames" {
+  check_before_layout([1, 2], 4, [1, 2, 3, 4, 5], [1, 2, 3, 4], 3)
+}
+
+test "resume focus: insert before a focused row and remove it between frames" {
+  check_before_layout([1, 2], 1, [1, 3, 4, 2], [1, 3, 4], 3)
+}
+
+test "resume focus: a replacement registered before removal can fill the gap" {
+  let fresh = signals::signal(false)
+  let keys = signals::signal([1, 2])
+  let group = RovingFocus::new()
+  let rows : Array[view::View] = []
+  let member = fn(v : view::View) {
+    rows.push(v)
+    v.focusable(true)
+    group.add(v)
+  }
+  let tree = make_tree(fn(root) {
+    root.box(member)
+    root.show(fn() { fresh.get() }, member, at_once=true)
+    root.each(fn() { keys.get() }, fn(k) { k }, fn(v, _) { member(v) }, at_once=true)
+  })
+  debug_assert(rows[1].ask_focus(visible=true), "initial focus")
+  signals::batch(fn() {
+    fresh.set(true)
+    keys.set([2])
+  })
+  tree.frame(320.0, 80.0, now=16.0)
+  debug_assert(rows[3].focused(), "new member in the old slot")
+  tree.dispose()
+}
