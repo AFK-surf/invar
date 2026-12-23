@@ -60,10 +60,14 @@ fn rft_metrics(px : signals::Ref[Bool], tall : signals::Ref[Double]) -> (Double,
 // ldesc, extra)
 fn rft_ref_prep(r : Rich) -> Array[Double] {
   let sc = g().scale
-  let base_face = normalize_style_face(r.faces & (hostapi::style_face_bits | hostapi::style_words | hostapi::style_mono))
-  let (_, _, own0) = font_metrics(r.size, r.weight, style=base_face)
   let cjk = arr_any(r.runs, fn(run) { words_cjk(run.text) })
   let all_code_or_mono = r.runs.length() > 0 && collections::arr_iter(r.runs).all(fn(run) { run_uses_code_cjk(run, r.run_style(run)) })
+  let all_mono = r.runs.length() > 0 && collections::arr_iter(r.runs).all(fn(run) { run.mono && !run.code && run.face is Option::None && run.drawing is Option::None })
+  let mut base_face = normalize_style_face(r.faces & (hostapi::style_face_bits | hostapi::style_words | hostapi::style_mono))
+  if all_mono && hostapi::face_of_style(base_face) == 0 {
+    base_face = base_face | hostapi::style_mono
+  }
+  let (_, _, own0) = font_metrics(r.size, r.weight, style=base_face)
   let base_cjk_ov = if all_code_or_mono { r.code_cjk_override } else { r.cjk_override }
   let base_eff_cjk = effective_cjk(base_face, base_cjk_ov)
   let base_style = base_face

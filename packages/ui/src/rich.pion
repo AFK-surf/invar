@@ -1575,16 +1575,12 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
   let batch = batch.unwrap_or(true)
 
   let sc = g().scale
-  // (the paragraph's own face asked for once: its line (font_metrics'), whether it sets lines on whole pixels
-  // (whole_pixel_lines'), its ascent and descent (line_metrics'); followed as all_metrics follows what words are
-  // measured in)
-  let base_face = normalize_style_face(r.faces & (hostapi::style_face_bits | hostapi::style_words | hostapi::style_mono))
-  let m0 = all_metrics(r.size, r.weight, base_face)
-  let own0 = m0.line
   // Chinese in it: measured by the CJK font's too (taller), as Android measures a line by the fonts it draws in (as a
-  // browser, by the first font's alone: line_metrics); and whether every run is code: one pass over the runs
+  // browser, by the first font's alone: line_metrics); whether every run is code (for code_cjk_override); and whether
+  // every run is mono with no explicit face or drawing (for the paragraph strut): one pass over the runs
   let mut cjk = false
   let mut all_code_or_mono = r.runs.length() > 0
+  let mut all_mono = r.runs.length() > 0
   for run in r.runs {
     if !cjk && words_cjk(run.text) {
       cjk = true
@@ -1593,7 +1589,19 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
     if all_code_or_mono && !(run.code || run.mono) && !run_uses_code_cjk(run, r.run_style(run)) {
       all_code_or_mono = false
     }
+    if all_mono && !(run.mono && !run.code && run.face is Option::None && run.drawing is Option::None) {
+      all_mono = false
+    }
   }
+  // (the paragraph's own face asked for once: its line (font_metrics'), whether it sets lines on whole pixels
+  // (whole_pixel_lines'), its ascent and descent (line_metrics'); followed as all_metrics follows what words are
+  // measured in)
+  let mut base_face = normalize_style_face(r.faces & (hostapi::style_face_bits | hostapi::style_words | hostapi::style_mono))
+  if all_mono && hostapi::face_of_style(base_face) == 0 {
+    base_face = base_face | hostapi::style_mono
+  }
+  let m0 = all_metrics(r.size, r.weight, base_face)
+  let own0 = m0.line
   let base_cjk_ov = if all_code_or_mono { r.code_cjk_override } else { r.cjk_override }
   let base_eff_cjk = effective_cjk(base_face, base_cjk_ov)
   let base_style = base_face
