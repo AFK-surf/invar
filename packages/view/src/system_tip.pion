@@ -105,7 +105,7 @@ pub fn Tree::system_tip_at(self : Tree, x : Double, y : Double) -> Option[(Strin
     guard n.is_live() else { return Option::None }
     match n.interact.input.extra.system_tip {
       Some(t) => {
-        let (bx, by, _, s) = self.projected(at)
+        let (bx, by, _, s) = self.projected(at, drawn=true)
         return Some((t, bx, by, n.drawn_w(self, at) * s, n.drawn_h(self, at) * s))
       }
       Option::None => ()

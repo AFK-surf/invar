@@ -1,7 +1,7 @@
 // Tree::drawn_one and Tree::drawn_one_into (one walk up its holders, nothing made: no map of where each holder is
 // drawn, no tuple of each, no box of the answer), Tree::bar_near_at with them, what follows the point (Tree's
 // `pointer_x`/`pointer_y`, `point_at_*`, `point_found_*` and the one `point_at_cb`) and Tree::queued's untracked
-// `then`, each against the way it was before, kept here word for word as the reference (`pdz_*_ref`).
+// `then`, each against the way it was before, kept here as the reference (`pdz_*_ref`).
 
 import "signals"
 
@@ -137,8 +137,7 @@ fn Tree::pdz_drawn_one_ref(self : Tree, id : NodeId) -> Option[(Content, Double,
 }
 
 ///|
-/// Tree::bar_near_at as it was before (Tree::drawn_one's answer, Tree::input_bounds' and Tree::placed's tuples):
-/// the reference.
+/// Check the chosen bar against an independent projection of its drawn edge.
 fn Tree::pdz_bar_near_at_ref(self : Tree) -> Option[Int] {
   let px = self.pointer_x
   let py = self.pointer_y
@@ -180,7 +179,7 @@ fn Tree::pdz_bar_near_at_ref(self : Tree) -> Option[Int] {
   }
   let near_h = if top_h >= 0 {
     let n = self.nodes[top_h]
-    let (_, y, sc) = self.placed(top_h)
+    let (_, y, sc) = self.placed(top_h, drawn=true)
     let foot = y + n.flex.height * sc
     py >= foot - n.interact.input.extra.bar_near && py < foot
   } else {
@@ -188,7 +187,7 @@ fn Tree::pdz_bar_near_at_ref(self : Tree) -> Option[Int] {
   }
   let near_v = if top_v >= 0 {
     let n = self.nodes[top_v]
-    let (x, _, sc) = self.placed(top_v)
+    let (x, _, sc) = self.placed(top_v, drawn=true)
     // (along its end: its right, its left where it runs right to left, as its bar is drawn there)
     let rtl = if signals::untracked_depth() > 0 {
       // (untracked by the raw subscriber where tracking is off already, as every pointer move is: nothing made for it)
