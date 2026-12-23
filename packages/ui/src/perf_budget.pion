@@ -1,0 +1,1561 @@
+// Agent-native, zero-HUD deterministic performance budget engine.
+//
+// All diagnostics are machine-readable single-line records and RFC 8259 JSON:
+//   [PERF_BUDGET] rule=<rule> owner="<owner>" loc="<loc>" measured=<n> budget=<m> fix="<hint>"
+//   PerfBudgetReport::to_json()
+//
+// Hard assertions check deterministic counts only (never wall-clock milliseconds).
+// Reuses existing `present_win_part` (`hostapi::SurfacePart`) and `TreeFrame` telemetry.
+
+import "codec"
+import "collections"
+import "hostapi"
+import "signals"
+
+/// Deterministic performance budget thresholds.
+/// Set any numeric limit to a negative value to disable that specific check.
+#derive(Eq)
+pub struct PerfBudget {
+  pub idle_frames : Int
+  pub max_idle_request_frames : Int
+  pub max_idle_shader_runs : Int
+  pub max_idle_mesh_batches : Int
+  pub max_whole_damage_events : Int
+  pub max_whole_damage_share : Double
+  pub max_shader_runs_per_frame : Int
+  pub max_mesh_batches_per_frame : Int
+  pub max_blur_passes_per_frame : Int
+  pub max_gpu_mpx_per_frame : Double
+  pub max_tree_made : Int
+  pub max_tree_let_go : Int
+  pub max_tree_laid : Int
+  pub max_tree_measured : Int
+  pub max_tree_bindings : Int
+  pub max_idle_tree_work : Int
+}
+
+/// Default agent-oriented performance budget with zero-idle-pump enforcement and generous per-frame caps.
+pub fn PerfBudget::default() -> PerfBudget {
+  PerfBudget::{
+    idle_frames: 3,
+    max_idle_request_frames: 0,
+    max_idle_shader_runs: 0,
+    max_idle_mesh_batches: 0,
+    max_whole_damage_events: 0,
+    max_whole_damage_share: -1.0,
+    max_shader_runs_per_frame: 8,
+    max_mesh_batches_per_frame: 16,
+    max_blur_passes_per_frame: 16,
+    max_gpu_mpx_per_frame: 16.0,
+    max_tree_made: 512,
+    max_tree_let_go: 512,
+    max_tree_laid: 512,
+    max_tree_measured: 512,
+    max_tree_bindings: 1024,
+    max_idle_tree_work: 0,
+  }
+}
+
+/// Tighter budget profile suited to steady-state CI gates and overlay components.
+pub fn PerfBudget::strict() -> PerfBudget {
+  PerfBudget::{
+    idle_frames: 3,
+    max_idle_request_frames: 0,
+    max_idle_shader_runs: 0,
+    max_idle_mesh_batches: 0,
+    max_whole_damage_events: 0,
+    max_whole_damage_share: 0.1,
+    max_shader_runs_per_frame: 4,
+    max_mesh_batches_per_frame: 8,
+    max_blur_passes_per_frame: 8,
+    max_gpu_mpx_per_frame: 8.0,
+    max_tree_made: 128,
+    max_tree_let_go: 128,
+    max_tree_laid: 128,
+    max_tree_measured: 128,
+    max_tree_bindings: 256,
+    max_idle_tree_work: 0,
+  }
+}
+
+/// Snapshot of deterministic performance counters and last attributed owner/location per event kind.
+/// `measured_mask` records which dimensions were genuinely observed during the measurement window.
+#derive(Eq)
+pub struct PerfCounts {
+  pub frames : Int
+  pub request_frame_calls : Int
+  pub shader_runs : Int
+  pub mesh_batches : Int
+  /// Layer blur passes only (excludes glass backdrop blurs).
+  pub blur_passes : Int
+  pub whole_damage_events : Int
+  pub gpu_mpx : Double
+  pub tree_made : Int
+  pub tree_let_go : Int
+  pub tree_laid : Int
+  pub tree_measured : Int
+  pub tree_bindings : Int
+  pub measured_mask : Int
+  pub request_frame_owner : String
+  pub request_frame_loc : String
+  pub shader_owner : String
+  pub shader_loc : String
+  pub mesh_owner : String
+  pub mesh_loc : String
+  pub blur_owner : String
+  pub blur_loc : String
+  pub whole_damage_owner : String
+  pub whole_damage_loc : String
+  pub whole_damage_reason : String
+}
+
+let pb_m_frames : Int = 1
+let pb_m_request_frame : Int = 2
+let pb_m_shader_runs : Int = 4
+let pb_m_mesh_batches : Int = 8
+let pb_m_blur_passes : Int = 16
+let pb_m_whole_damage : Int = 32
+let pb_m_tree_work : Int = 64
+let pb_m_surface_part : Int = 128
+let pb_m_gpu_mpx : Int = 256
+
+/// Empty zeroed `PerfCounts` snapshot (all dimensions marked unmeasured).
+pub fn PerfCounts::zero() -> PerfCounts {
+  PerfCounts::{
+    frames: 0,
+    request_frame_calls: 0,
+    shader_runs: 0,
+    mesh_batches: 0,
+    blur_passes: 0,
+    whole_damage_events: 0,
+    gpu_mpx: 0.0,
+    tree_made: 0,
+    tree_let_go: 0,
+    tree_laid: 0,
+    tree_measured: 0,
+    tree_bindings: 0,
+    measured_mask: 0,
+    request_frame_owner: "",
+    request_frame_loc: "",
+    shader_owner: "",
+    shader_loc: "",
+    mesh_owner: "",
+    mesh_loc: "",
+    blur_owner: "",
+    blur_loc: "",
+    whole_damage_owner: "",
+    whole_damage_loc: "",
+    whole_damage_reason: "",
+  }
+}
+
+/// One deterministic performance budget violation.
+#derive(Eq)
+pub struct PerfViolation {
+  pub rule : String
+  pub owner : String
+  pub loc : String
+  pub measured : Double
+  pub budget : Double
+  pub fix : String
+}
+
+/// Structured evaluation report returned by `evaluate_perf_budget` and `Tester::perf_budget_report`.
+/// `ok` is `true` only when `violations` is empty AND every enabled rule (including idle probe when required) was measured.
+#derive(Eq)
+pub struct PerfBudgetReport {
+  pub ok : Bool
+  pub status : String
+  pub idle_probed : Bool
+  pub measured_mask : Int
+  pub unmeasured : Array[String]
+  pub counts : PerfCounts
+  pub violations : Array[PerfViolation]
+  pub surface_part_hits : Int
+  pub surface_part_misses : Int
+  pub surface_part_reason : String
+}
+
+struct PerfBudgetState {
+  mut frames : Int
+  mut request_frames : Int
+  mut shader_runs : Int
+  mut mesh_batches : Int
+  mut blur_passes : Int
+  mut whole_damage : Int
+  mut gpu_px : Double
+  mut tree_made : Int
+  mut tree_let_go : Int
+  mut tree_laid : Int
+  mut tree_measured : Int
+  mut tree_bindings : Int
+  mut measured_mask : Int
+  mut rf_owner : String
+  mut rf_loc : String
+  mut shader_owner : String
+  mut shader_loc : String
+  mut mesh_owner : String
+  mut mesh_loc : String
+  mut blur_owner : String
+  mut blur_loc : String
+  mut wd_owner : String
+  mut wd_loc : String
+  mut wd_reason : String
+  mut hook_rf_last_frame : Bool
+  mut in_idle_probe : Bool
+}
+
+let pb_k_rf : Int = 0
+let pb_k_shader : Int = 1
+let pb_k_mesh : Int = 2
+let pb_k_blur : Int = 3
+let pb_k_wd : Int = 4
+
+// invar-process-global: process-wide deterministic performance budget counters, attribution, and probe flags
+let pb_state : PerfBudgetState = PerfBudgetState::{
+  frames: 0,
+  request_frames: 0,
+  shader_runs: 0,
+  mesh_batches: 0,
+  blur_passes: 0,
+  whole_damage: 0,
+  gpu_px: 0.0,
+  tree_made: 0,
+  tree_let_go: 0,
+  tree_laid: 0,
+  tree_measured: 0,
+  tree_bindings: 0,
+  measured_mask: 0,
+  rf_owner: "",
+  rf_loc: "",
+  shader_owner: "",
+  shader_loc: "",
+  mesh_owner: "",
+  mesh_loc: "",
+  blur_owner: "",
+  blur_loc: "",
+  wd_owner: "",
+  wd_loc: "",
+  wd_reason: "",
+  hook_rf_last_frame: false,
+  in_idle_probe: false,
+}
+// invar-process-global: optional host request_frame delta probe installed only during Tester checks
+let perf_budget_host_rf_probe : signals::Ref[Option[() -> Int]] = signals::ref_new(None)
+
+fn pb_set_pair(st : PerfBudgetState, kind : Int, owner : String, loc : String) -> Unit {
+  if kind == pb_k_rf {
+    if !physical_equal(st.rf_owner, owner) && st.rf_owner != owner {
+      st.rf_owner = owner
+    }
+    if !physical_equal(st.rf_loc, loc) && st.rf_loc != loc {
+      st.rf_loc = loc
+    }
+  } else if kind == pb_k_shader {
+    if !physical_equal(st.shader_owner, owner) && st.shader_owner != owner {
+      st.shader_owner = owner
+    }
+    if !physical_equal(st.shader_loc, loc) && st.shader_loc != loc {
+      st.shader_loc = loc
+    }
+  } else if kind == pb_k_mesh {
+    if !physical_equal(st.mesh_owner, owner) && st.mesh_owner != owner {
+      st.mesh_owner = owner
+    }
+    if !physical_equal(st.mesh_loc, loc) && st.mesh_loc != loc {
+      st.mesh_loc = loc
+    }
+  } else if kind == pb_k_blur {
+    if !physical_equal(st.blur_owner, owner) && st.blur_owner != owner {
+      st.blur_owner = owner
+    }
+    if !physical_equal(st.blur_loc, loc) && st.blur_loc != loc {
+      st.blur_loc = loc
+    }
+  } else {
+    if !physical_equal(st.wd_owner, owner) && st.wd_owner != owner {
+      st.wd_owner = owner
+    }
+    if !physical_equal(st.wd_loc, loc) && st.wd_loc != loc {
+      st.wd_loc = loc
+    }
+  }
+}
+
+fn pb_record_active_hook_attr(st : PerfBudgetState, kind : Int) -> Unit {
+  let ao = before_frame_active_owner.v
+  let al = before_frame_active_loc.v
+  if ao.length() != 0 {
+    pb_set_pair(st, kind, ao, al)
+  } else if al.length() != 0 {
+    pb_set_pair(st, kind, al, al)
+  }
+}
+
+fn pb_restore_counts(c : PerfCounts, gpu_px : Double) -> Unit {
+  let st = pb_state
+  st.frames = c.frames
+  st.request_frames = c.request_frame_calls
+  st.shader_runs = c.shader_runs
+  st.mesh_batches = c.mesh_batches
+  st.blur_passes = c.blur_passes
+  st.whole_damage = c.whole_damage_events
+  st.gpu_px = gpu_px
+  st.tree_made = c.tree_made
+  st.tree_let_go = c.tree_let_go
+  st.tree_laid = c.tree_laid
+  st.tree_measured = c.tree_measured
+  st.tree_bindings = c.tree_bindings
+  st.measured_mask = c.measured_mask
+  st.rf_owner = c.request_frame_owner
+  st.rf_loc = c.request_frame_loc
+  st.shader_owner = c.shader_owner
+  st.shader_loc = c.shader_loc
+  st.mesh_owner = c.mesh_owner
+  st.mesh_loc = c.mesh_loc
+  st.blur_owner = c.blur_owner
+  st.blur_loc = c.blur_loc
+  st.wd_owner = c.whole_damage_owner
+  st.wd_loc = c.whole_damage_loc
+  st.wd_reason = c.whole_damage_reason
+}
+
+fn pb_merge_counts(a : PerfCounts, b : PerfCounts) -> PerfCounts {
+  let pick = fn(x : String, y : String) -> String { if y != "" { y } else { x } }
+  PerfCounts::{
+    frames: a.frames + b.frames,
+    request_frame_calls: a.request_frame_calls + b.request_frame_calls,
+    shader_runs: a.shader_runs + b.shader_runs,
+    mesh_batches: a.mesh_batches + b.mesh_batches,
+    blur_passes: a.blur_passes + b.blur_passes,
+    whole_damage_events: a.whole_damage_events + b.whole_damage_events,
+    gpu_mpx: a.gpu_mpx + b.gpu_mpx,
+    tree_made: a.tree_made + b.tree_made,
+    tree_let_go: a.tree_let_go + b.tree_let_go,
+    tree_laid: a.tree_laid + b.tree_laid,
+    tree_measured: a.tree_measured + b.tree_measured,
+    tree_bindings: a.tree_bindings + b.tree_bindings,
+    measured_mask: a.measured_mask | b.measured_mask,
+    request_frame_owner: pick(a.request_frame_owner, b.request_frame_owner),
+    request_frame_loc: pick(a.request_frame_loc, b.request_frame_loc),
+    shader_owner: pick(a.shader_owner, b.shader_owner),
+    shader_loc: pick(a.shader_loc, b.shader_loc),
+    mesh_owner: pick(a.mesh_owner, b.mesh_owner),
+    mesh_loc: pick(a.mesh_loc, b.mesh_loc),
+    blur_owner: pick(a.blur_owner, b.blur_owner),
+    blur_loc: pick(a.blur_loc, b.blur_loc),
+    whole_damage_owner: pick(a.whole_damage_owner, b.whole_damage_owner),
+    whole_damage_loc: pick(a.whole_damage_loc, b.whole_damage_loc),
+    whole_damage_reason: pick(a.whole_damage_reason, b.whole_damage_reason),
+  }
+}
+
+/// Zero all deterministic performance budget counters and attribution state.
+pub fn reset_perf_budget_counts() -> Unit {
+  pb_restore_counts(PerfCounts::zero(), 0.0)
+}
+
+/// Reset counters and transient probe state between `Tester` runs (preserves startup `before_frame_hooks`).
+fn perf_budget_reset() -> Unit {
+  let st = pb_state
+  reset_perf_budget_counts()
+  perf_budget_host_rf_probe.v = None
+  st.in_idle_probe = false
+  st.hook_rf_last_frame = false
+  before_frame_active_id.v = 0
+  before_frame_active_owner.v = ""
+  before_frame_active_loc.v = ""
+}
+
+/// Return the current window's `hostapi::SurfacePart` telemetry snapshot (unknown when unreported by the host).
+pub fn perf_budget_surface_part() -> hostapi::SurfacePart {
+  present_win_part.v
+}
+
+/// Read a snapshot of the current deterministic performance budget counters.
+pub fn perf_budget_counts() -> PerfCounts {
+  let st = pb_state
+  PerfCounts::{
+    frames: st.frames,
+    request_frame_calls: st.request_frames,
+    shader_runs: st.shader_runs,
+    mesh_batches: st.mesh_batches,
+    blur_passes: st.blur_passes,
+    whole_damage_events: st.whole_damage,
+    gpu_mpx: st.gpu_px / 1000000.0,
+    tree_made: st.tree_made,
+    tree_let_go: st.tree_let_go,
+    tree_laid: st.tree_laid,
+    tree_measured: st.tree_measured,
+    tree_bindings: st.tree_bindings,
+    measured_mask: st.measured_mask,
+    request_frame_owner: st.rf_owner,
+    request_frame_loc: st.rf_loc,
+    shader_owner: st.shader_owner,
+    shader_loc: st.shader_loc,
+    mesh_owner: st.mesh_owner,
+    mesh_loc: st.mesh_loc,
+    blur_owner: st.blur_owner,
+    blur_loc: st.blur_loc,
+    whole_damage_owner: st.wd_owner,
+    whole_damage_loc: st.wd_loc,
+    whole_damage_reason: st.wd_reason,
+  }
+}
+
+fn pb_dmg_whole_reason_name(reason : Int) -> String {
+  match reason {
+    1 => "first"
+    2 => "frame"
+    3 => "known"
+    4 => "diff"
+    5 => "list"
+    6 => "rebind"
+    7 => "light"
+    8 => "capture"
+    _ => "unspecified"
+  }
+}
+
+fn perf_budget_mark_paint_measured() -> Unit {
+  let st = pb_state
+  let want = pb_m_shader_runs | pb_m_mesh_batches | pb_m_blur_passes | pb_m_gpu_mpx
+  let prev = st.measured_mask
+  if (prev & want) != want {
+    st.measured_mask = prev | want
+  }
+}
+
+fn perf_budget_mark_whole_damage_measured() -> Unit {
+  let st = pb_state
+  let prev = st.measured_mask
+  if (prev & pb_m_whole_damage) == 0 {
+    st.measured_mask = prev | pb_m_whole_damage
+  }
+}
+
+fn perf_budget_mark_request_frame_measured() -> Unit {
+  let st = pb_state
+  let prev = st.measured_mask
+  if (prev & pb_m_request_frame) == 0 {
+    st.measured_mask = prev | pb_m_request_frame
+  }
+}
+
+/// Record one or more frames stepped during a budget measurement window.
+pub fn perf_budget_record_frame(count~ : Int = 1) -> Unit {
+  if count > 0 {
+    let st = pb_state
+    st.frames = st.frames + count
+    let prev = st.measured_mask
+    if (prev & pb_m_frames) == 0 {
+      st.measured_mask = prev | pb_m_frames
+    }
+  }
+}
+
+/// Record `count` frame-request calls, defaulting attribution to the active `on_before_frame` hook.
+/// Unattributed follow-up calls never erase an earlier attributed hook owner/location.
+pub fn perf_budget_record_request_frame(owner~ : String = "", loc~ : String = "", count~ : Int = 1) -> Unit {
+  if count <= 0 {
+    return
+  }
+  let st = pb_state
+  st.request_frames = st.request_frames + count
+  let prev = st.measured_mask
+  if (prev & pb_m_request_frame) == 0 {
+    st.measured_mask = prev | pb_m_request_frame
+  }
+  if owner.length() != 0 {
+    if !physical_equal(st.rf_owner, owner) && st.rf_owner != owner {
+      st.rf_owner = owner
+    }
+    if !physical_equal(st.rf_loc, loc) && st.rf_loc != loc {
+      st.rf_loc = loc
+    }
+  } else if loc.length() != 0 {
+    if !physical_equal(st.rf_owner, loc) && st.rf_owner != loc {
+      st.rf_owner = loc
+    }
+    if !physical_equal(st.rf_loc, loc) && st.rf_loc != loc {
+      st.rf_loc = loc
+    }
+  } else if before_frame_active_id.v != 0 {
+    pb_record_active_hook_attr(st, pb_k_rf)
+  }
+}
+
+/// Record `count` custom shader dispatches and optional destination area (`area_px`, converted to megapixels).
+pub fn perf_budget_record_shader_run(
+  owner~ : String = "",
+  loc~ : String = "",
+  area_px~ : Double = 0.0,
+  count~ : Int = 1,
+) -> Unit {
+  if count <= 0 {
+    return
+  }
+  let st = pb_state
+  st.shader_runs = st.shader_runs + count
+  let prev = st.measured_mask
+  if area_px == area_px && area_px >= 0.0 && area_px - area_px == 0.0 {
+    let want = pb_m_shader_runs | pb_m_gpu_mpx
+    if (prev & want) != want {
+      st.measured_mask = prev | want
+    }
+    if area_px > 0.0 {
+      st.gpu_px = st.gpu_px + (if count == 1 { area_px } else { area_px * count.to_double() })
+    }
+  } else if (prev & pb_m_shader_runs) == 0 {
+    st.measured_mask = prev | pb_m_shader_runs
+  }
+  if owner.length() != 0 {
+    if !physical_equal(st.shader_owner, owner) && st.shader_owner != owner {
+      st.shader_owner = owner
+    }
+    if !physical_equal(st.shader_loc, loc) && st.shader_loc != loc {
+      st.shader_loc = loc
+    }
+  } else if loc.length() != 0 {
+    if !physical_equal(st.shader_owner, loc) && st.shader_owner != loc {
+      st.shader_owner = loc
+    }
+    if !physical_equal(st.shader_loc, loc) && st.shader_loc != loc {
+      st.shader_loc = loc
+    }
+  } else if before_frame_active_id.v != 0 {
+    pb_record_active_hook_attr(st, pb_k_shader)
+  }
+}
+
+/// Record `count` mesh batch draws and optional destination area (`area_px`, converted to megapixels).
+pub fn perf_budget_record_mesh_batch(
+  owner~ : String = "",
+  loc~ : String = "",
+  area_px~ : Double = 0.0,
+  count~ : Int = 1,
+) -> Unit {
+  if count <= 0 {
+    return
+  }
+  let st = pb_state
+  st.mesh_batches = st.mesh_batches + count
+  let prev = st.measured_mask
+  if area_px == area_px && area_px >= 0.0 && area_px - area_px == 0.0 {
+    let want = pb_m_mesh_batches | pb_m_gpu_mpx
+    if (prev & want) != want {
+      st.measured_mask = prev | want
+    }
+    if area_px > 0.0 {
+      st.gpu_px = st.gpu_px + (if count == 1 { area_px } else { area_px * count.to_double() })
+    }
+  } else if (prev & pb_m_mesh_batches) == 0 {
+    st.measured_mask = prev | pb_m_mesh_batches
+  }
+  if owner.length() != 0 {
+    if !physical_equal(st.mesh_owner, owner) && st.mesh_owner != owner {
+      st.mesh_owner = owner
+    }
+    if !physical_equal(st.mesh_loc, loc) && st.mesh_loc != loc {
+      st.mesh_loc = loc
+    }
+  } else if loc.length() != 0 {
+    if !physical_equal(st.mesh_owner, loc) && st.mesh_owner != loc {
+      st.mesh_owner = loc
+    }
+    if !physical_equal(st.mesh_loc, loc) && st.mesh_loc != loc {
+      st.mesh_loc = loc
+    }
+  } else if before_frame_active_id.v != 0 {
+    pb_record_active_hook_attr(st, pb_k_mesh)
+  }
+}
+
+/// Record `passes` layer blur passes (excludes glass backdrop blurs) and optional target area (`area_px`, converted to megapixels).
+pub fn perf_budget_record_blur_pass(
+  owner~ : String = "",
+  loc~ : String = "",
+  area_px~ : Double = 0.0,
+  passes~ : Int = 1,
+) -> Unit {
+  if passes <= 0 {
+    return
+  }
+  let st = pb_state
+  st.blur_passes = st.blur_passes + passes
+  let prev = st.measured_mask
+  if area_px == area_px && area_px >= 0.0 && area_px - area_px == 0.0 {
+    let want = pb_m_blur_passes | pb_m_gpu_mpx
+    if (prev & want) != want {
+      st.measured_mask = prev | want
+    }
+    if area_px > 0.0 {
+      st.gpu_px = st.gpu_px + (if passes == 1 { area_px } else { area_px * passes.to_double() })
+    }
+  } else if (prev & pb_m_blur_passes) == 0 {
+    st.measured_mask = prev | pb_m_blur_passes
+  }
+  if owner.length() != 0 {
+    if !physical_equal(st.blur_owner, owner) && st.blur_owner != owner {
+      st.blur_owner = owner
+    }
+    if !physical_equal(st.blur_loc, loc) && st.blur_loc != loc {
+      st.blur_loc = loc
+    }
+  } else if loc.length() != 0 {
+    if !physical_equal(st.blur_owner, loc) && st.blur_owner != loc {
+      st.blur_owner = loc
+    }
+    if !physical_equal(st.blur_loc, loc) && st.blur_loc != loc {
+      st.blur_loc = loc
+    }
+  } else if before_frame_active_id.v != 0 {
+    pb_record_active_hook_attr(st, pb_k_blur)
+  }
+}
+
+/// Record `count` whole-surface damage / invalidation events with an optional root-cause reason.
+pub fn perf_budget_record_whole_damage(
+  owner~ : String = "",
+  loc~ : String = "",
+  reason~ : String = "",
+  count~ : Int = 1,
+) -> Unit {
+  if count <= 0 {
+    return
+  }
+  let st = pb_state
+  st.whole_damage = st.whole_damage + count
+  let prev = st.measured_mask
+  if (prev & pb_m_whole_damage) == 0 {
+    st.measured_mask = prev | pb_m_whole_damage
+  }
+  if owner.length() != 0 {
+    if !physical_equal(st.wd_owner, owner) && st.wd_owner != owner {
+      st.wd_owner = owner
+    }
+    if !physical_equal(st.wd_loc, loc) && st.wd_loc != loc {
+      st.wd_loc = loc
+    }
+  } else if loc.length() != 0 {
+    if !physical_equal(st.wd_owner, loc) && st.wd_owner != loc {
+      st.wd_owner = loc
+    }
+    if !physical_equal(st.wd_loc, loc) && st.wd_loc != loc {
+      st.wd_loc = loc
+    }
+  } else if before_frame_active_id.v != 0 {
+    pb_record_active_hook_attr(st, pb_k_wd)
+  }
+  if reason.length() != 0 && !physical_equal(st.wd_reason, reason) && st.wd_reason != reason {
+    st.wd_reason = reason
+  }
+}
+
+/// Add tree-work counts (matching `TreeFrame`) into the current measurement window.
+pub fn perf_budget_record_tree_work(
+  made~ : Int = 0,
+  let_go~ : Int = 0,
+  laid~ : Int = 0,
+  measured~ : Int = 0,
+  bindings~ : Int = 0,
+) -> Unit {
+  let st = pb_state
+  let prev = st.measured_mask
+  if (prev & pb_m_tree_work) == 0 {
+    st.measured_mask = prev | pb_m_tree_work
+  }
+  if made > 0 { st.tree_made = st.tree_made + made }
+  if let_go > 0 { st.tree_let_go = st.tree_let_go + let_go }
+  if laid > 0 { st.tree_laid = st.tree_laid + laid }
+  if measured > 0 { st.tree_measured = st.tree_measured + measured }
+  if bindings > 0 { st.tree_bindings = st.tree_bindings + bindings }
+}
+
+fn pb_non_empty(s : String, fallback : String) -> String {
+  if s != "" { s } else { fallback }
+}
+
+fn pb_escape_inline(s : String) -> String {
+  let sb = StringBuilder()
+  let n = s.length()
+  let mut i = 0
+  while i < n {
+    let ch = s.code_unit_at(i)
+    if ch == 34 {
+      sb.write_string("\\\"")
+    } else if ch == 92 {
+      sb.write_string("\\\\")
+    } else if ch == 10 {
+      sb.write_string("\\n")
+    } else if ch == 13 {
+      sb.write_string("\\r")
+    } else if ch == 9 {
+      sb.write_string("\\t")
+    } else if ch < 32 {
+      sb.write_string("\\u00")
+      let hex = "0123456789abcdef"
+      sb.write_char(hex.code_unit_at(ch / 16).unsafe_to_char())
+      sb.write_char(hex.code_unit_at(ch % 16).unsafe_to_char())
+    } else {
+      sb.write_char(ch.unsafe_to_char())
+    }
+    i += 1
+  }
+  sb.to_string()
+}
+
+fn pb_fmt_num(v : Double) -> String {
+  if v != v {
+    "NaN"
+  } else if v - v != 0.0 {
+    if v > 0.0 { "Infinity" } else { "-Infinity" }
+  } else if v == v.round() && v.abs() < 1.0e15 {
+    v.to_int64().to_string()
+  } else {
+    ((v * 1000.0).round() / 1000.0).to_string()
+  }
+}
+
+fn pb_json_num(v : Double) -> codec::Json {
+  if v != v || v - v != 0.0 {
+    codec::Json::number(0.0)
+  } else if v == v.round() && v.abs() < 1.0e15 {
+    codec::Json::number(v.to_int64().to_double())
+  } else {
+    codec::Json::number((v * 1000.0).round() / 1000.0)
+  }
+}
+
+/// Format one violation in the canonical single-line agent diagnostic format.
+pub fn PerfViolation::to_line(self : PerfViolation) -> String {
+  "[PERF_BUDGET] rule=\{self.rule} owner=\"\{pb_escape_inline(self.owner)}\" loc=\"\{pb_escape_inline(self.loc)}\" measured=\{pb_fmt_num(self.measured)} budget=\{pb_fmt_num(self.budget)} fix=\"\{pb_escape_inline(self.fix)}\""
+}
+
+/// Encode `PerfCounts` as a `codec::Json` object.
+pub fn PerfCounts::json(self : PerfCounts) -> codec::Json {
+  codec::Json::object(collections::ordered_map_from_array([
+    ("frames", codec::Json::number(self.frames.to_double())),
+    ("request_frame_calls", codec::Json::number(self.request_frame_calls.to_double())),
+    ("shader_runs", codec::Json::number(self.shader_runs.to_double())),
+    ("mesh_batches", codec::Json::number(self.mesh_batches.to_double())),
+    ("blur_passes", codec::Json::number(self.blur_passes.to_double())),
+    ("whole_damage_events", codec::Json::number(self.whole_damage_events.to_double())),
+    ("gpu_mpx", pb_json_num(self.gpu_mpx)),
+    ("tree_made", codec::Json::number(self.tree_made.to_double())),
+    ("tree_let_go", codec::Json::number(self.tree_let_go.to_double())),
+    ("tree_laid", codec::Json::number(self.tree_laid.to_double())),
+    ("tree_measured", codec::Json::number(self.tree_measured.to_double())),
+    ("tree_bindings", codec::Json::number(self.tree_bindings.to_double())),
+    ("request_frame_owner", codec::Json::string(self.request_frame_owner)),
+    ("request_frame_loc", codec::Json::string(self.request_frame_loc)),
+    ("shader_owner", codec::Json::string(self.shader_owner)),
+    ("shader_loc", codec::Json::string(self.shader_loc)),
+    ("mesh_owner", codec::Json::string(self.mesh_owner)),
+    ("mesh_loc", codec::Json::string(self.mesh_loc)),
+    ("blur_owner", codec::Json::string(self.blur_owner)),
+    ("blur_loc", codec::Json::string(self.blur_loc)),
+    ("whole_damage_owner", codec::Json::string(self.whole_damage_owner)),
+    ("whole_damage_loc", codec::Json::string(self.whole_damage_loc)),
+    ("whole_damage_reason", codec::Json::string(self.whole_damage_reason)),
+  ]))
+}
+
+/// Format every violation as a single machine-parseable `[PERF_BUDGET]` line.
+pub fn PerfBudgetReport::lines(self : PerfBudgetReport) -> Array[String] {
+  let out : Array[String] = []
+  for v in self.violations {
+    out.push(v.to_line())
+  }
+  out
+}
+
+/// Encode this report as a `codec::Json` object containing `ok`, `status`, `all_measured`,
+/// `measured`, `unmeasured`, `counts`, `surface_part`, and `violations[]`.
+pub fn PerfBudgetReport::json(self : PerfBudgetReport) -> codec::Json {
+  let viols : Array[codec::Json] = []
+  for v in self.violations {
+    viols.push(
+      codec::Json::object(collections::ordered_map_from_array([
+        ("rule", codec::Json::string(v.rule)),
+        ("owner", codec::Json::string(v.owner)),
+        ("loc", codec::Json::string(v.loc)),
+        ("measured", pb_json_num(v.measured)),
+        ("budget", pb_json_num(v.budget)),
+        ("fix", codec::Json::string(v.fix)),
+      ])),
+    )
+  }
+  let m = self.measured_mask
+  let bit = fn(b : Int) -> codec::Json { codec::Json::boolean((m & b) != 0) }
+  let measured_obj = codec::Json::object(collections::ordered_map_from_array([
+    ("frames", bit(pb_m_frames)),
+    ("request_frame_calls", bit(pb_m_request_frame)),
+    ("shader_runs", bit(pb_m_shader_runs)),
+    ("mesh_batches", bit(pb_m_mesh_batches)),
+    ("blur_passes", bit(pb_m_blur_passes)),
+    ("gpu_mpx", bit(pb_m_gpu_mpx)),
+    ("whole_damage", bit(pb_m_whole_damage)),
+    ("surface_part", bit(pb_m_surface_part)),
+    ("tree_work", bit(pb_m_tree_work)),
+  ]))
+  let unmeasured_arr : Array[codec::Json] = []
+  for name in self.unmeasured {
+    unmeasured_arr.push(codec::Json::string(name))
+  }
+  let sp = codec::Json::object(collections::ordered_map_from_array([
+    ("measured", bit(pb_m_surface_part)),
+    ("hits", codec::Json::number(self.surface_part_hits.to_double())),
+    ("misses", codec::Json::number(self.surface_part_misses.to_double())),
+    ("reason", codec::Json::string(self.surface_part_reason)),
+  ]))
+  codec::Json::object(collections::ordered_map_from_array([
+    ("ok", codec::Json::boolean(self.ok)),
+    ("status", codec::Json::string(self.status)),
+    ("idle_probed", codec::Json::boolean(self.idle_probed)),
+    ("all_measured", codec::Json::boolean(self.unmeasured.is_empty())),
+    ("measured", measured_obj),
+    ("unmeasured", codec::Json::array(unmeasured_arr)),
+    ("counts", self.counts.json()),
+    ("surface_part", sp),
+    ("violations", codec::Json::array(viols)),
+  ]))
+}
+
+/// Serialize this report to standard RFC 8259 JSON with full string escaping.
+pub fn PerfBudgetReport::to_json(self : PerfBudgetReport) -> String {
+  self.json().stringify()
+}
+
+/// Serialize an offscreen film/picture performance envelope as RFC 8259 JSON via `codec::Json`,
+/// avoiding duplicate string escaping in callers that do not depend on `codec`.
+pub fn perf_budget_film_json(
+  mode : String,
+  out_path : String,
+  width_pt : Double,
+  height_pt : Double,
+  scale : Double,
+  width_px : Int,
+  height_px : Int,
+  frames_asked : Int,
+  frames_drawn : Int,
+  elapsed_ms : Double,
+  report : PerfBudgetReport,
+) -> String {
+  codec::Json::object(collections::ordered_map_from_array([
+    ("mode", codec::Json::string(mode)),
+    ("out_path", codec::Json::string(out_path)),
+    ("width_pt", pb_json_num(width_pt)),
+    ("height_pt", pb_json_num(height_pt)),
+    ("scale", pb_json_num(scale)),
+    ("width_px", codec::Json::number(width_px.to_double())),
+    ("height_px", codec::Json::number(height_px.to_double())),
+    ("frames_asked", codec::Json::number(frames_asked.to_double())),
+    ("frames_drawn", codec::Json::number(frames_drawn.to_double())),
+    ("elapsed_ms", pb_json_num(elapsed_ms)),
+    ("perf", report.json()),
+  ])).stringify()
+}
+
+fn pb_surface_part_reason(sp : hostapi::SurfacePart) -> String {
+  if !sp.known() {
+    return ""
+  }
+  if sp.last_reason >= 0 {
+    return surface_part_reason_name(sp.last_reason)
+  }
+  let by = sp.miss_by_reason()
+  let mut best_i = -1
+  let mut best_v = 0
+  for i in 0..<by.length() {
+    if by[i] > best_v {
+      best_v = by[i]
+      best_i = i
+    }
+  }
+  if best_i >= 0 {
+    surface_part_reason_name(best_i)
+  } else {
+    ""
+  }
+}
+
+fn pb_effective_mask(counts : PerfCounts, sp_known : Bool, has_tree_frames : Bool) -> Int {
+  let mut m = counts.measured_mask
+  if counts.frames > 0 { m = m | pb_m_frames }
+  if counts.request_frame_calls > 0 { m = m | pb_m_request_frame }
+  if counts.shader_runs > 0 { m = m | pb_m_shader_runs }
+  if counts.mesh_batches > 0 { m = m | pb_m_mesh_batches }
+  if counts.blur_passes > 0 { m = m | pb_m_blur_passes }
+  if counts.gpu_mpx > 0.0 { m = m | pb_m_gpu_mpx }
+  if counts.whole_damage_events > 0 || sp_known { m = m | pb_m_whole_damage }
+  if sp_known { m = m | pb_m_surface_part }
+  if has_tree_frames || counts.tree_made + counts.tree_let_go + counts.tree_laid + counts.tree_measured + counts.tree_bindings > 0 {
+    m = m | pb_m_tree_work
+  }
+  m
+}
+
+fn pb_unmeasured_lists(mask : Int, budget : PerfBudget, idle_mode : Bool) -> (Array[String], Array[String]) {
+  let all : Array[String] = []
+  let req : Array[String] = []
+  let add = fn(bit : Int, name : String, needed : Bool) -> Unit {
+    if (mask & bit) == 0 {
+      all.push(name)
+      if needed {
+        req.push(name)
+      }
+    }
+  }
+  add(pb_m_frames, "frames", false)
+  add(pb_m_request_frame, "request_frame_calls", idle_mode && budget.max_idle_request_frames >= 0)
+  add(pb_m_shader_runs, "shader_runs", (idle_mode && budget.max_idle_shader_runs >= 0) || budget.max_shader_runs_per_frame >= 0)
+  add(pb_m_mesh_batches, "mesh_batches", (idle_mode && budget.max_idle_mesh_batches >= 0) || budget.max_mesh_batches_per_frame >= 0)
+  add(pb_m_blur_passes, "blur_passes", budget.max_blur_passes_per_frame >= 0)
+  add(pb_m_gpu_mpx, "gpu_mpx", budget.max_gpu_mpx_per_frame >= 0.0)
+  add(pb_m_whole_damage, "whole_damage", budget.max_whole_damage_events >= 0)
+  add(pb_m_surface_part, "surface_part", budget.max_whole_damage_share >= 0.0)
+  let tree_needed = (idle_mode && budget.max_idle_tree_work >= 0) ||
+  (!idle_mode && (budget.max_tree_made >= 0 || budget.max_tree_let_go >= 0 || budget.max_tree_laid >= 0 || budget.max_tree_measured >= 0 || budget.max_tree_bindings >= 0))
+  add(pb_m_tree_work, "tree_work", tree_needed)
+  (all, req)
+}
+
+fn pb_check_shader_pass(out : Array[PerfViolation], counts : PerfCounts, budget : PerfBudget, loc_suffix : String, mask : Int) -> Unit {
+  let loc_or = fn(l : String) -> String {
+    if l != "" {
+      l
+    } else {
+      loc_suffix
+    }
+  }
+  if (mask & pb_m_shader_runs) != 0 && budget.max_shader_runs_per_frame >= 0 && counts.shader_runs > budget.max_shader_runs_per_frame {
+    out.push(PerfViolation::{
+      rule: "shader_pass_budget",
+      owner: pb_non_empty(counts.shader_owner, "<unattributed>"),
+      loc: loc_or(counts.shader_loc),
+      measured: counts.shader_runs.to_double(),
+      budget: budget.max_shader_runs_per_frame.to_double(),
+      fix: "Reduce custom shader dispatches per frame or cache unchanged ShaderTarget outputs",
+    })
+  }
+  if (mask & pb_m_mesh_batches) != 0 && budget.max_mesh_batches_per_frame >= 0 && counts.mesh_batches > budget.max_mesh_batches_per_frame {
+    out.push(PerfViolation::{
+      rule: "shader_pass_budget",
+      owner: pb_non_empty(counts.mesh_owner, "<unattributed>"),
+      loc: loc_or(counts.mesh_loc),
+      measured: counts.mesh_batches.to_double(),
+      budget: budget.max_mesh_batches_per_frame.to_double(),
+      fix: "Batch mesh draw calls or skip redrawing unchanged geometry",
+    })
+  }
+  if (mask & pb_m_blur_passes) != 0 && budget.max_blur_passes_per_frame >= 0 && counts.blur_passes > budget.max_blur_passes_per_frame {
+    out.push(PerfViolation::{
+      rule: "shader_pass_budget",
+      owner: pb_non_empty(counts.blur_owner, "<unattributed>"),
+      loc: loc_or(counts.blur_loc),
+      measured: counts.blur_passes.to_double(),
+      budget: budget.max_blur_passes_per_frame.to_double(),
+      fix: "Reduce stacked blur layers or replace animated full-width blurs with cached/solid surfaces",
+    })
+  }
+  if (mask & pb_m_gpu_mpx) != 0 && budget.max_gpu_mpx_per_frame >= 0.0 && counts.gpu_mpx > budget.max_gpu_mpx_per_frame {
+    let owner = pb_non_empty(
+      counts.shader_owner,
+      pb_non_empty(counts.mesh_owner, pb_non_empty(counts.blur_owner, "<unattributed>")),
+    )
+    let loc = pb_non_empty(
+      counts.shader_loc,
+      pb_non_empty(counts.mesh_loc, pb_non_empty(counts.blur_loc, loc_suffix)),
+    )
+    out.push(PerfViolation::{
+      rule: "shader_pass_budget",
+      owner,
+      loc,
+      measured: counts.gpu_mpx,
+      budget: budget.max_gpu_mpx_per_frame,
+      fix: "Restrict offscreen target dimensions to the visible damage rect instead of full-window passes",
+    })
+  }
+}
+
+fn pb_check_tree_work_one(
+  out : Array[PerfViolation],
+  made : Int,
+  let_go : Int,
+  laid : Int,
+  measured : Int,
+  bindings : Int,
+  budget : PerfBudget,
+  idle_mode : Bool,
+  loc : String,
+) -> Unit {
+  let total = made + let_go + laid + measured + bindings
+  if idle_mode && budget.max_idle_tree_work >= 0 && total > budget.max_idle_tree_work {
+    out.push(PerfViolation::{
+      rule: "tree_work_budget",
+      owner: "tree",
+      loc,
+      measured: total.to_double(),
+      budget: budget.max_idle_tree_work.to_double(),
+      fix: "Eliminate idle node creation, teardown, layout, text measure, and binding reruns on steady frames",
+    })
+    return
+  }
+  let check = fn(metric : String, count : Int, cap : Int) -> Unit {
+    if cap >= 0 && count > cap {
+      out.push(PerfViolation::{
+        rule: "tree_work_budget",
+        owner: "tree:" + metric,
+        loc,
+        measured: count.to_double(),
+        budget: cap.to_double(),
+        fix: "Reduce per-frame tree " + metric + " work by tightening reactive scopes or reusing retained nodes",
+      })
+    }
+  }
+  check("made", made, budget.max_tree_made)
+  check("let_go", let_go, budget.max_tree_let_go)
+  check("laid", laid, budget.max_tree_laid)
+  check("measured", measured, budget.max_tree_measured)
+  check("bindings", bindings, budget.max_tree_bindings)
+}
+
+/// Evaluate deterministic performance rules (`idle_pump`, `whole_damage`, `shader_pass_budget`, `tree_work_budget`)
+/// against `counts`, optional `surface_part` (`hostapi::SurfacePart`), and optional per-frame `TreeFrame` samples.
+pub fn evaluate_perf_budget(
+  counts : PerfCounts,
+  budget : PerfBudget,
+  surface_part? : hostapi::SurfacePart,
+  idle_mode~ : Bool = false,
+  tree_frames? : Array[TreeFrame],
+  idle_probed~ : Bool = idle_mode,
+  require_idle_probe~ : Bool = false,
+) -> PerfBudgetReport {
+  let violations : Array[PerfViolation] = []
+  let sp = match surface_part {
+    Some(p) => p
+    None => hostapi::SurfacePart::unknown()
+  }
+  let sp_known = sp.known()
+  let sp_hits = if sp_known && sp.hits >= 0 { sp.hits } else { -1 }
+  let sp_misses = if sp_known && sp.misses >= 0 { sp.misses } else { -1 }
+  let sp_reason = pb_surface_part_reason(sp)
+  let has_tree_frames = match tree_frames {
+    Some(tfs) => !tfs.is_empty()
+    None => false
+  }
+  let eff_mask = pb_effective_mask(counts, sp_known, has_tree_frames)
+  let (unmeasured, unmeasured_req) = pb_unmeasured_lists(eff_mask, budget, idle_mode)
+  if require_idle_probe && !idle_probed {
+    unmeasured.push("idle_probe")
+    unmeasured_req.push("idle_probe")
+  }
+
+  // 1. idle_pump
+  if idle_mode {
+    if (eff_mask & pb_m_request_frame) != 0 && budget.max_idle_request_frames >= 0 && counts.request_frame_calls > budget.max_idle_request_frames {
+      violations.push(PerfViolation::{
+        rule: "idle_pump",
+        owner: pb_non_empty(counts.request_frame_owner, "<unattributed>"),
+        loc: counts.request_frame_loc,
+        measured: counts.request_frame_calls.to_double(),
+        budget: budget.max_idle_request_frames.to_double(),
+        fix: "Remove unconditional request_frame() from on_before_frame; request frames only on state or clock changes",
+      })
+    }
+    if (eff_mask & pb_m_shader_runs) != 0 && budget.max_idle_shader_runs >= 0 && counts.shader_runs > budget.max_idle_shader_runs {
+      violations.push(PerfViolation::{
+        rule: "idle_pump",
+        owner: pb_non_empty(counts.shader_owner, "<unattributed>"),
+        loc: counts.shader_loc,
+        measured: counts.shader_runs.to_double(),
+        budget: budget.max_idle_shader_runs.to_double(),
+        fix: "Skip CustomShader::run on idle frames; re-run only when uniforms, inputs, or target size change",
+      })
+    }
+    if (eff_mask & pb_m_mesh_batches) != 0 && budget.max_idle_mesh_batches >= 0 && counts.mesh_batches > budget.max_idle_mesh_batches {
+      violations.push(PerfViolation::{
+        rule: "idle_pump",
+        owner: pb_non_empty(counts.mesh_owner, "<unattributed>"),
+        loc: counts.mesh_loc,
+        measured: counts.mesh_batches.to_double(),
+        budget: budget.max_idle_mesh_batches.to_double(),
+        fix: "Skip draw_mesh_batch on idle frames; redraw only when geometry, textures, or viewport change",
+      })
+    }
+  }
+
+  // 2. whole_damage: `total_wd` is the cumulative whole-surface event + `SurfacePart` miss count across the window,
+  // compared against `max_whole_damage_events` (default 0; set negative to allow).
+  let sp_miss_count = if sp_misses > 0 { sp_misses } else { 0 }
+  let total_wd = counts.whole_damage_events + sp_miss_count
+  let wd_reason = pb_non_empty(counts.whole_damage_reason, pb_non_empty(sp_reason, "unspecified"))
+  let wd_owner = pb_non_empty(
+    counts.whole_damage_owner,
+    if sp_miss_count > 0 { "surface_part" } else { "<unattributed>" },
+  )
+  let wd_loc = pb_non_empty(counts.whole_damage_loc, if sp_reason != "" { "reason=" + sp_reason } else { "" })
+  if (eff_mask & pb_m_whole_damage) != 0 && budget.max_whole_damage_events >= 0 && total_wd > budget.max_whole_damage_events {
+    violations.push(PerfViolation::{
+      rule: "whole_damage",
+      owner: wd_owner,
+      loc: wd_loc,
+      measured: total_wd.to_double(),
+      budget: budget.max_whole_damage_events.to_double(),
+      fix: "Restrict invalidation to dirty rects instead of whole-surface redraw (reason: " + wd_reason + ")",
+    })
+  }
+  if budget.max_whole_damage_share >= 0.0 && sp_hits >= 0 && sp_misses >= 0 && sp_hits + sp_misses > 0 {
+    let share = sp_misses.to_double() / (sp_hits + sp_misses).to_double()
+    if share > budget.max_whole_damage_share {
+      violations.push(PerfViolation::{
+        rule: "whole_damage",
+        owner: "surface_part",
+        loc: if sp_reason != "" { "reason=" + sp_reason } else { "" },
+        measured: share,
+        budget: budget.max_whole_damage_share,
+        fix: "Reduce surface_part full-surface misses (reason: " + wd_reason + ")",
+      })
+    }
+  }
+
+  // 3. shader_pass_budget
+  let norm_counts = if counts.frames > 1 {
+    let d = counts.frames.to_double()
+    PerfCounts::{
+      ..counts,
+      shader_runs: (counts.shader_runs.to_double() / d).ceil().to_int(),
+      mesh_batches: (counts.mesh_batches.to_double() / d).ceil().to_int(),
+      blur_passes: (counts.blur_passes.to_double() / d).ceil().to_int(),
+      gpu_mpx: counts.gpu_mpx / d,
+    }
+  } else {
+    counts
+  }
+  pb_check_shader_pass(violations, norm_counts, budget, "", eff_mask)
+
+  // 4. tree_work_budget
+  let norm_tree = fn(n : Int) -> Int {
+    if !idle_mode && counts.frames > 1 {
+      (n.to_double() / counts.frames.to_double()).ceil().to_int()
+    } else {
+      n
+    }
+  }
+  if (eff_mask & pb_m_tree_work) != 0 {
+    match tree_frames {
+      Some(tfs) =>
+      if !tfs.is_empty() {
+        let mut worst_i = 0
+        let mut worst_sum = -1
+        let mut max_made = 0
+        let mut max_let_go = 0
+        let mut max_laid = 0
+        let mut max_measured = 0
+        let mut max_bindings = 0
+        for i, tf in tfs {
+          let sum = tf.made + tf.let_go + tf.laid + tf.measured + tf.bindings
+          if sum > worst_sum {
+            worst_sum = sum
+            worst_i = i
+          }
+          if tf.made > max_made { max_made = tf.made }
+          if tf.let_go > max_let_go { max_let_go = tf.let_go }
+          if tf.laid > max_laid { max_laid = tf.laid }
+          if tf.measured > max_measured { max_measured = tf.measured }
+          if tf.bindings > max_bindings { max_bindings = tf.bindings }
+        }
+        let loc = (if idle_mode { "idle " } else { "" }) + "frame#\{worst_i + 1}"
+        if idle_mode {
+          let tf = tfs[worst_i]
+          pb_check_tree_work_one(
+            violations,
+            tf.made,
+            tf.let_go,
+            tf.laid,
+            tf.measured,
+            tf.bindings,
+            budget,
+            true,
+            loc,
+          )
+        } else {
+          pb_check_tree_work_one(
+            violations,
+            max_made,
+            max_let_go,
+            max_laid,
+            max_measured,
+            max_bindings,
+            budget,
+            false,
+            loc,
+          )
+        }
+      } else {
+        pb_check_tree_work_one(
+          violations,
+          norm_tree(counts.tree_made),
+          norm_tree(counts.tree_let_go),
+          norm_tree(counts.tree_laid),
+          norm_tree(counts.tree_measured),
+          norm_tree(counts.tree_bindings),
+          budget,
+          idle_mode,
+          if idle_mode { "idle" } else { "" },
+        )
+      }
+      None =>
+      pb_check_tree_work_one(
+        violations,
+        norm_tree(counts.tree_made),
+        norm_tree(counts.tree_let_go),
+        norm_tree(counts.tree_laid),
+        norm_tree(counts.tree_measured),
+        norm_tree(counts.tree_bindings),
+        budget,
+        idle_mode,
+        if idle_mode { "idle" } else { "" },
+      )
+    }
+  }
+
+  let status = if !violations.is_empty() {
+    "fail"
+  } else if !unmeasured_req.is_empty() {
+    "unmeasured"
+  } else {
+    "pass"
+  }
+  PerfBudgetReport::{
+    ok: violations.is_empty() && unmeasured_req.is_empty(),
+    status,
+    idle_probed,
+    measured_mask: eff_mask,
+    unmeasured,
+    counts: PerfCounts::{ ..counts, measured_mask: eff_mask },
+    violations,
+    surface_part_hits: sp_hits,
+    surface_part_misses: sp_misses,
+    surface_part_reason: sp_reason,
+  }
+}
+
+/// Snapshot current `Tree::work()` counters if a tree is mounted.
+fn pb_tree_work_snap() -> Option[(Int, Int, Int, Int, Int)] {
+  match view_app.v {
+    Some(tree) => {
+      let w = tree.work()
+      Some((w.made, w.let_go, w.laid, w.measured, w.bindings_run))
+    }
+    None => None
+  }
+}
+
+fn pb_tree_work_delta(before : Option[(Int, Int, Int, Int, Int)], after : Option[(Int, Int, Int, Int, Int)]) -> TreeFrame {
+  match (before, after) {
+    (Some(b), Some(a)) => TreeFrame::{
+      made: journal_since(a.0, b.0),
+      let_go: journal_since(a.1, b.1),
+      laid: journal_since(a.2, b.2),
+      measured: journal_since(a.3, b.3),
+      bindings: journal_since(a.4, b.4),
+    }
+    _ => TreeFrame::{ made: 0, let_go: 0, laid: 0, measured: 0, bindings: 0 }
+  }
+}
+
+/// Run an idle-pump probe for `frames` frames when the tester is at rest (or when a hook requested a frame on the
+/// previous frame via `pb_hook_pump_at`). Does not advance clock; executes before_frame hooks.
+/// Restores `self.frames`, `self.quiet_frames`, `motion_unjudged`, and prior counters afterward.
+/// Returns `(did_probe, idle_counts, per_frame_counts, per_frame_tree)`.
+fn Tester::pb_run_idle_probe(
+  self : Tester,
+  frames : Int,
+) -> (Bool, PerfCounts, Array[PerfCounts], Array[TreeFrame]) {
+  let st = pb_state
+  if frames <= 0 || st.in_idle_probe || wall_read.v {
+    return (false, PerfCounts::zero(), [], [])
+  }
+  let next_at = self.at_due(self.tick_after(self.fake.time))
+  if !self.unasked_at(next_at) && !self.pb_hook_pump_at(next_at) {
+    return (false, PerfCounts::zero(), [], [])
+  }
+  let saved_counts = perf_budget_counts()
+  let saved_gpu_px = st.gpu_px
+  let saved_probe = perf_budget_host_rf_probe.v
+  let saved_hook_rf = st.hook_rf_last_frame
+  let saved_frames = self.frames
+  let saved_quiet = self.quiet_frames
+  let saved_frames_on = self.fake.frames_on
+  let saved_frames_on_seen = frames_on_seen.v
+  let saved_wants = self.fake.wants
+  let saved_non_clock = self.fake.non_clock_requested
+  let saved_clock_wanted = self.fake.clock_frame_wanted
+  let saved_paced = self.fake.paced
+  let saved_wake = self.fake.wake
+  let saved_rf_calls = self.fake.perf_rf_calls
+  let saved_tf_was = tree_frames_was.v
+  let saved_motion = motion_unjudged.v
+  let saved_guard = st.in_idle_probe
+  st.in_idle_probe = true
+  tree_frames_was.v = None
+  motion_unjudged.v = true
+  perf_budget_host_rf_probe.v = Some(fn() -> Int { self.fake.perf_rf_calls })
+  let mut idle_total = PerfCounts::zero()
+  let per_frame : Array[PerfCounts] = []
+  let per_tree : Array[TreeFrame] = []
+  let mut i = 0
+  while i < frames {
+    reset_perf_budget_counts()
+    let tw0 = pb_tree_work_snap()
+    let rf0 = self.fake.perf_rf_calls
+    self.frame_again()
+    let tw1 = pb_tree_work_snap()
+    let rf_host_delta = self.fake.perf_rf_calls - rf0
+    let mut fc = perf_budget_counts()
+    if rf_host_delta > fc.request_frame_calls {
+      let extra = rf_host_delta - fc.request_frame_calls
+      let fb_owner = if fc.request_frame_owner != "" { fc.request_frame_owner } else { "<unattributed>" }
+      perf_budget_record_request_frame(owner=fb_owner, loc=fc.request_frame_loc, count=extra)
+      fc = perf_budget_counts()
+    }
+    let tf = pb_tree_work_delta(tw0, tw1)
+    let fc_full = PerfCounts::{
+      ..fc,
+      frames: 1,
+      tree_made: tf.made,
+      tree_let_go: tf.let_go,
+      tree_laid: tf.laid,
+      tree_measured: tf.measured,
+      tree_bindings: tf.bindings,
+      measured_mask: fc.measured_mask | pb_m_frames | pb_m_request_frame | pb_m_tree_work,
+    }
+    per_frame.push(fc_full)
+    per_tree.push(tf)
+    idle_total = pb_merge_counts(idle_total, fc_full)
+    i += 1
+  }
+  perf_budget_host_rf_probe.v = saved_probe
+  st.hook_rf_last_frame = saved_hook_rf
+  motion_unjudged.v = saved_motion
+  self.frames = saved_frames
+  self.quiet_frames = saved_quiet
+  self.fake.frames_on = saved_frames_on
+  frames_on_seen.v = saved_frames_on_seen
+  self.fake.wants = saved_wants
+  self.fake.non_clock_requested = saved_non_clock
+  self.fake.clock_frame_wanted = saved_clock_wanted
+  self.fake.paced = saved_paced
+  self.fake.wake = saved_wake
+  self.fake.perf_rf_calls = saved_rf_calls
+  tree_frames_was.v = saved_tf_was
+  st.in_idle_probe = saved_guard
+  pb_restore_counts(saved_counts, saved_gpu_px)
+  (true, idle_total, per_frame, per_tree)
+}
+
+/// Evaluate all four deterministic performance budget rules against this `Tester`.
+/// Call at steady state / rest: when the screen is at rest (or only an `on_before_frame` hook requested a frame via
+/// `pb_hook_pump_at`) and `budget.idle_frames > 0`, runs the `idle_pump` probe without perturbing `quiet_frames` or
+/// `tree_frames` (an in-flight finite `on_before_frame` hook animation will be reported as `idle_pump`).
+/// When active clock animations, wakes, or inputs are pending, `idle_pump` is skipped and marked `"idle_probe"`
+/// unmeasured (`ok: false, status: "unmeasured"`).
+pub fn Tester::perf_budget_report(
+  self : Tester,
+  budget~ : PerfBudget = PerfBudget::default(),
+) -> PerfBudgetReport {
+  self.reads_own()
+  let prior = perf_budget_counts()
+  let prior_tfs = tree_frames_kept.copy()
+  let sp = present_win_part.v
+  let (probed, idle_counts, idle_per_frame, idle_tree) = self.pb_run_idle_probe(budget.idle_frames)
+  if !probed {
+    let tf_opt = if prior_tfs.is_empty() { None } else { Some(prior_tfs) }
+    return evaluate_perf_budget(
+      prior,
+      budget,
+      surface_part=sp,
+      idle_mode=false,
+      tree_frames?=tf_opt,
+      idle_probed=false,
+      require_idle_probe=budget.idle_frames > 0,
+    )
+  }
+  let merged = pb_merge_counts(prior, idle_counts)
+  let violations : Array[PerfViolation] = []
+  // Idle pump and idle tree work strictly evaluate only what happened during the idle probe frames.
+  let idle_report = evaluate_perf_budget(
+    idle_counts,
+    PerfBudget::{
+      ..budget,
+      max_whole_damage_events: -1,
+      max_whole_damage_share: -1.0,
+      max_shader_runs_per_frame: -1,
+      max_mesh_batches_per_frame: -1,
+      max_blur_passes_per_frame: -1,
+      max_gpu_mpx_per_frame: -1.0,
+    },
+    idle_mode=true,
+    tree_frames=idle_tree,
+  )
+  for v in idle_report.violations {
+    violations.push(v)
+  }
+  // Check whole_damage against merged explicit counts + live SurfacePart telemetry.
+  let wd_report = evaluate_perf_budget(
+    merged,
+    PerfBudget::{
+      ..budget,
+      max_idle_request_frames: -1,
+      max_idle_shader_runs: -1,
+      max_idle_mesh_batches: -1,
+      max_shader_runs_per_frame: -1,
+      max_mesh_batches_per_frame: -1,
+      max_blur_passes_per_frame: -1,
+      max_gpu_mpx_per_frame: -1.0,
+      max_tree_made: -1,
+      max_tree_let_go: -1,
+      max_tree_laid: -1,
+      max_tree_measured: -1,
+      max_tree_bindings: -1,
+      max_idle_tree_work: -1,
+    },
+    surface_part=sp,
+    idle_mode=false,
+  )
+  for v in wd_report.violations {
+    violations.push(v)
+  }
+  // Check shader_pass_budget against each idle frame and prior counters.
+  // Note: when `prior.frames > 1`, the prior baseline uses ceiling-of-mean (mean for `gpu_mpx`), not a true per-frame peak.
+  let mut peak_shader = if prior.frames > 1 { (prior.shader_runs.to_double() / prior.frames.to_double()).ceil().to_int() } else { prior.shader_runs }
+  let mut peak_mesh = if prior.frames > 1 { (prior.mesh_batches.to_double() / prior.frames.to_double()).ceil().to_int() } else { prior.mesh_batches }
+  let mut peak_blur = if prior.frames > 1 { (prior.blur_passes.to_double() / prior.frames.to_double()).ceil().to_int() } else { prior.blur_passes }
+  let mut peak_mpx = if prior.frames > 1 { prior.gpu_mpx / prior.frames.to_double() } else { prior.gpu_mpx }
+  let mut s_owner = prior.shader_owner
+  let mut s_loc = prior.shader_loc
+  let mut m_owner = prior.mesh_owner
+  let mut m_loc = prior.mesh_loc
+  let mut b_owner = prior.blur_owner
+  let mut b_loc = prior.blur_loc
+  for fc in idle_per_frame {
+    if fc.shader_runs > peak_shader {
+      peak_shader = fc.shader_runs
+      s_owner = pb_non_empty(fc.shader_owner, s_owner)
+      s_loc = pb_non_empty(fc.shader_loc, s_loc)
+    }
+    if fc.mesh_batches > peak_mesh {
+      peak_mesh = fc.mesh_batches
+      m_owner = pb_non_empty(fc.mesh_owner, m_owner)
+      m_loc = pb_non_empty(fc.mesh_loc, m_loc)
+    }
+    if fc.blur_passes > peak_blur {
+      peak_blur = fc.blur_passes
+      b_owner = pb_non_empty(fc.blur_owner, b_owner)
+      b_loc = pb_non_empty(fc.blur_loc, b_loc)
+    }
+    if fc.gpu_mpx > peak_mpx {
+      peak_mpx = fc.gpu_mpx
+    }
+  }
+  let peak_counts = PerfCounts::{
+    ..merged,
+    frames: 1,
+    shader_runs: peak_shader,
+    mesh_batches: peak_mesh,
+    blur_passes: peak_blur,
+    gpu_mpx: peak_mpx,
+    shader_owner: s_owner,
+    shader_loc: s_loc,
+    mesh_owner: m_owner,
+    mesh_loc: m_loc,
+    blur_owner: b_owner,
+    blur_loc: b_loc,
+  }
+  let merged_mask = pb_effective_mask(merged, sp.known(), !prior_tfs.is_empty() || !idle_tree.is_empty())
+  pb_check_shader_pass(violations, peak_counts, budget, "", merged_mask)
+  // Also enforce caller-recorded `tree_frames_from_now` windows when present.
+  if !prior_tfs.is_empty() {
+    let tf_report = evaluate_perf_budget(
+      prior,
+      PerfBudget::{
+        ..budget,
+        max_idle_request_frames: -1,
+        max_idle_shader_runs: -1,
+        max_idle_mesh_batches: -1,
+        max_whole_damage_events: -1,
+        max_whole_damage_share: -1.0,
+        max_shader_runs_per_frame: -1,
+        max_mesh_batches_per_frame: -1,
+        max_blur_passes_per_frame: -1,
+        max_gpu_mpx_per_frame: -1.0,
+        max_idle_tree_work: -1,
+      },
+      idle_mode=false,
+      tree_frames=prior_tfs,
+    )
+    for v in tf_report.violations {
+      violations.push(v)
+    }
+  }
+  let (unmeasured, unmeasured_req) = pb_unmeasured_lists(merged_mask, budget, true)
+  let status = if !violations.is_empty() {
+    "fail"
+  } else if !unmeasured_req.is_empty() {
+    "unmeasured"
+  } else {
+    "pass"
+  }
+  PerfBudgetReport::{
+    ok: violations.is_empty() && unmeasured_req.is_empty(),
+    status,
+    idle_probed: true,
+    measured_mask: merged_mask,
+    unmeasured,
+    counts: PerfCounts::{ ..merged, measured_mask: merged_mask },
+    violations,
+    surface_part_hits: wd_report.surface_part_hits,
+    surface_part_misses: wd_report.surface_part_misses,
+    surface_part_reason: wd_report.surface_part_reason,
+  }
+}
+
+/// Return machine-readable `[PERF_BUDGET]` fault lines for any violated deterministic budget rule.
+pub fn Tester::perf_budget_faults(
+  self : Tester,
+  budget~ : PerfBudget = PerfBudget::default(),
+) -> Array[String] {
+  self.perf_budget_report(budget=budget).lines()
+}
+
+/// Return the JSON string representation of `Tester::perf_budget_report`.
+pub fn Tester::perf_budget_report_json(
+  self : Tester,
+  budget~ : PerfBudget = PerfBudget::default(),
+) -> String {
+  self.perf_budget_report(budget=budget).to_json()
+}
+
+/// Assert zero deterministic performance budget violations, panicking with canonical `[PERF_BUDGET]` lines.
+/// Note: `unmeasured` (e.g. a skipped idle probe under a `request_frame_on` loop) is reported in `PerfBudgetReport`
+/// (`ok: false, status: "unmeasured"`); this assertion currently fails only on `violations`.
+pub fn Tester::assert_perf_budget(
+  self : Tester,
+  budget~ : PerfBudget = PerfBudget::default(),
+  label~ : String = "",
+) -> Unit {
+  let faults = self.perf_budget_faults(budget=budget)
+  if faults.length() > 0 {
+    let mut msg = if label.length() > 0 {
+      "perf_budget failed in \{label} (\{faults.length()} violation(s)):"
+    } else {
+      "perf_budget failed (\{faults.length()} violation(s)):"
+    }
+    for f in faults {
+      msg = "\{msg}\n\{f}"
+    }
+    panic(msg)
+  }
+}

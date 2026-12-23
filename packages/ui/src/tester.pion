@@ -172,6 +172,7 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   journal_reset()
   tree_frames_reset()
   perf_tree_reset()
+  perf_budget_reset()
   run_let_go()
   // A run can end with a frame's resource handover still queued. Finish it before resetting the next run.
   frame_afters_run()
@@ -603,6 +604,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     scale: scale,
     wants: false,
     frames_on: 0,
+    perf_rf_calls: 0,
     drawn: false,
     paced: 0.0,
     wake: -1.0,
@@ -1434,6 +1436,10 @@ fn Tester::window_unasked_here(self : Tester, at : Double) -> Bool {
 /// stream's word, a decode done, the window resized, a frame of the host's asked for). Such a frame an idle host never
 /// draws (Tester::run_as_host's `skip_unasked`): it would draw what the last one did.
 fn Tester::frame_unasked(self : Tester, at : Double) -> Bool {
+  self.frame_unasked_core(at, ignore_host_rf=false)
+}
+
+fn Tester::frame_unasked_core(self : Tester, at : Double, ignore_host_rf~ : Bool = false) -> Bool {
   let hair = at + due_hair
   if !(self.frames > 0 &&
     driver.v is Option::None &&
@@ -1441,9 +1447,8 @@ fn Tester::frame_unasked(self : Tester, at : Double) -> Bool {
     self.before is Option::None &&
     frame_hook.v is Option::None &&
     between_frames.v is Option::None &&
-    !self.fake.wanted() &&
     !self.fake.clock_frame_wanted &&
-    self.fake.frames_on == frames_on_seen.v &&
+    (ignore_host_rf || (!self.fake.wanted() && self.fake.frames_on == frames_on_seen.v)) &&
     !(self.fake.wake > self.fake.time + due_hair && self.fake.wake <= hair) &&
     fake_posted.is_empty() &&
     fake_posted_taken_len() == 0 &&
@@ -1452,7 +1457,7 @@ fn Tester::frame_unasked(self : Tester, at : Double) -> Bool {
     outside_takers.is_empty() &&
     views_stirred.is_empty() &&
     !fake_views_owe(self.fake) &&
-    open_streams.is_empty() &&
+    !fake_streams_owe(self.fake) &&
     self.fake.notice_opened == "" &&
     fx.v.idle() &&
     !fx.v.waits_frame() &&
@@ -1799,7 +1804,16 @@ fn Tester::frame_shown_first(self : Tester, now : Double, shown : Double) -> Uni
   tester_rests_seen()
   // Gallery reads complete on the next frame, including frames that reuse the view.
   self.fake.gallery_frame += 1
+  let pb_st = pb_state
+  if !pb_st.in_idle_probe {
+    pb_st.hook_rf_last_frame = false
+  }
+  let saved_rf_probe = perf_budget_host_rf_probe.v
+  if !pb_st.in_idle_probe && !before_frame_hooks.is_empty() {
+    perf_budget_host_rf_probe.v = Some(fn() -> Int { self.fake.perf_rf_calls })
+  }
   on_frame(self.w, self.h, self.fake.scale, if shown > at { shown } else { at })
+  perf_budget_host_rf_probe.v = saved_rf_probe
   self.unasked_after(unasked, at)
   // (a bench's measured frame ends here: what follows is the Tester's own checks of it, which a device runs not)
   bench_frame_ends()

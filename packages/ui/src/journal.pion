@@ -1228,6 +1228,21 @@ fn journal_frame(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double, cw
     if wr > 0 && !frame_unseen.v {
       journal_dmg_whole_note(wr)
     }
+    if !frame_unseen.v {
+      perf_budget_record_frame()
+      perf_budget_record_tree_work(
+        made=journal_since(now.0, was.0),
+        let_go=journal_since(now.1, was.1),
+        laid=journal_since(now.2, was.2),
+        measured=journal_since(now.3, was.3),
+        bindings=journal_since(bindings, bindings_was),
+      )
+      if wr >= 2 {
+        perf_budget_record_whole_damage(owner="journal", reason=pb_dmg_whole_reason_name(wr))
+      } else if wr == 0 && presented_once.v {
+        perf_budget_mark_whole_damage_measured()
+      }
+    }
     if journal_counts[0].to_int() % 60 == 1 {
       journal_sample_mem()
     }

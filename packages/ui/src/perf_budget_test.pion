@@ -1,0 +1,1145 @@
+// Red/green tests for the agent-native, zero-HUD deterministic performance budget engine.
+
+import "codec"
+import "collections"
+import "hostapi"
+import "signals"
+import "view"
+
+fn pb_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("perf_budget_test: " + msg)
+  }
+}
+
+fn pb_parse_obj(json_text : String) -> collections::OrderedMap[String, codec::Json] {
+  match codec::parse_json(json_text) {
+    Ok(codec::Json::Object(o)) => o
+    Ok(_) => {
+      panic("perf_budget_test: expected JSON object, got: " + json_text)
+    }
+    Err(e) => {
+      panic("perf_budget_test: invalid JSON: " + e + " in: " + json_text)
+    }
+  }
+}
+
+fn pb_str_field(o : collections::OrderedMap[String, codec::Json], k : String) -> String {
+  match o.get(k) {
+    Some(codec::Json::String(s)) => s
+    _ => panic("perf_budget_test: missing string field '" + k + "'")
+  }
+}
+
+fn pb_num_field(o : collections::OrderedMap[String, codec::Json], k : String) -> Double {
+  match o.get(k) {
+    Some(codec::Json::Number(d, _)) => d
+    _ => panic("perf_budget_test: missing number field '" + k + "'")
+  }
+}
+
+fn pb_bool_field(o : collections::OrderedMap[String, codec::Json], k : String) -> Bool {
+  match o.get(k) {
+    Some(codec::Json::True) => true
+    Some(codec::Json::False) => false
+    _ => panic("perf_budget_test: missing bool field '" + k + "'")
+  }
+}
+
+fn pb_surface_part(
+  hits : Int,
+  misses : Int,
+  last_reason : Int,
+) -> hostapi::SurfacePart {
+  hostapi::SurfacePart::{
+    ..hostapi::SurfacePart::unknown(),
+    hits,
+    misses,
+    last_reason,
+    last_sub: 0L,
+    last_age: 1,
+    last_shown: hits + misses,
+  }
+}
+
+test "perf_budget: clean steady state has zero counts and ok=true JSON" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.width(120.0).height(40.0).words("steady") |> ignore
+    }) |> ignore
+  })
+  t.frame()
+  t.frame()
+  reset_perf_budget_counts()
+  let report = t.perf_budget_report()
+  pb_assert(report.ok, "clean steady state must pass")
+  pb_assert(report.violations.is_empty(), "clean steady state must have 0 violations")
+  pb_assert(report.counts.request_frame_calls == 0, "expected 0 request_frame_calls")
+  pb_assert(report.counts.shader_runs == 0, "expected 0 shader_runs")
+  pb_assert(report.counts.mesh_batches == 0, "expected 0 mesh_batches")
+  pb_assert(report.counts.whole_damage_events == 0, "expected 0 whole_damage_events")
+  let parsed = pb_parse_obj(report.to_json())
+  pb_assert(pb_bool_field(parsed, "ok"), "JSON ok must be true")
+  pb_assert(pb_str_field(parsed, "status") == "pass", "JSON status must be pass")
+  pb_assert(!pb_bool_field(parsed, "all_measured"), "JSON all_measured must be false when surface_part is unknown")
+  match parsed.get("measured") {
+    Some(codec::Json::Object(mo)) => {
+      pb_assert(pb_bool_field(mo, "frames"), "frames must be measured")
+      pb_assert(pb_bool_field(mo, "request_frame_calls"), "request_frame_calls must be measured")
+      pb_assert(pb_bool_field(mo, "shader_runs"), "shader_runs must be measured")
+      pb_assert(pb_bool_field(mo, "mesh_batches"), "mesh_batches must be measured")
+      pb_assert(pb_bool_field(mo, "blur_passes"), "blur_passes must be measured")
+      pb_assert(pb_bool_field(mo, "gpu_mpx"), "gpu_mpx must be measured")
+      pb_assert(pb_bool_field(mo, "whole_damage"), "whole_damage must be measured")
+      pb_assert(!pb_bool_field(mo, "surface_part"), "surface_part must be unmeasured on fake host")
+      pb_assert(pb_bool_field(mo, "tree_work"), "tree_work must be measured")
+    }
+    _ => pb_assert(false, "JSON measured must be object")
+  }
+  match parsed.get("unmeasured") {
+    Some(codec::Json::Array(xs)) =>
+    pb_assert(
+      xs.length() == 1 && xs[0] == codec::Json::string("surface_part"),
+      "JSON unmeasured must be [surface_part]",
+    )
+    _ => pb_assert(false, "JSON unmeasured must be array")
+  }
+  match parsed.get("surface_part") {
+    Some(codec::Json::Object(so)) => pb_assert(!pb_bool_field(so, "measured"), "surface_part.measured must be false")
+    _ => pb_assert(false, "JSON surface_part must be object")
+  }
+  match parsed.get("violations") {
+    Some(codec::Json::Array(xs)) => pb_assert(xs.is_empty(), "JSON violations must be empty")
+    _ => pb_assert(false, "JSON violations must be array")
+  }
+  t.assert_perf_budget(label="clean-steady")
+  t.assert_audit_with(AuditPolicy::default().with_perf_budget(), label="audit-clean-steady")
+  t.dispose()
+}
+
+test "perf_budget: idle_pump catches on_before_frame calling h_request_frame and names owner/loc" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.width(120.0).height(40.0).words("overlay") |> ignore
+    }) |> ignore
+  })
+  t.frame()
+  let hook = on_before_frame(
+    fn() -> Unit {
+      h_request_frame()
+    },
+    owner="demo_overlay",
+    loc="demo.pion:42",
+  )
+  let report = t.perf_budget_report()
+  pb_assert(!report.ok, "idle_pump must fail when on_before_frame calls h_request_frame")
+  let lines = report.lines()
+  pb_assert(!lines.is_empty(), "expected violation lines")
+  let line = lines[0]
+  pb_assert(
+    line.contains("[PERF_BUDGET] rule=idle_pump owner=\"demo_overlay\" loc=\"demo.pion:42\" measured=3 budget=0 "),
+    "unexpected single-line format: " + line,
+  )
+  let parsed = pb_parse_obj(report.to_json())
+  pb_assert(!pb_bool_field(parsed, "ok"), "JSON ok must be false")
+  match parsed.get("violations") {
+    Some(codec::Json::Array(xs)) if xs.length() >= 1 =>
+    match xs[0] {
+      codec::Json::Object(vo) => {
+        pb_assert(pb_str_field(vo, "rule") == "idle_pump", "JSON rule must be idle_pump")
+        pb_assert(pb_str_field(vo, "owner") == "demo_overlay", "JSON owner must be demo_overlay")
+        pb_assert(pb_str_field(vo, "loc") == "demo.pion:42", "JSON loc must be demo.pion:42")
+        pb_assert(pb_num_field(vo, "measured") == 3.0, "JSON measured must be 3")
+        pb_assert(pb_num_field(vo, "budget") == 0.0, "JSON budget must be 0")
+      }
+      _ => pb_assert(false, "violation entry must be object")
+    }
+    _ => pb_assert(false, "violations must be non-empty array")
+  }
+  let policy_faults = t.audit_with(AuditPolicy::default().with_perf_budget())
+  pb_assert(!policy_faults.is_empty(), "AuditPolicy::with_perf_budget must catch idle_pump")
+  remove_before_frame(hook)
+  t.dispose()
+}
+
+test "perf_budget: idle_pump catches direct hostapi::request_frame and attributes exact hook among siblings" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.width(100.0).height(30.0).words("siblings") |> ignore
+    }) |> ignore
+  })
+  t.frame()
+  let h_good = on_before_frame(fn() -> Unit { () }, owner="good_hook", loc="good.pion:1")
+  let h_bad = on_before_frame(
+    fn() -> Unit { hostapi::request_frame() },
+    owner="raw_host_pumper",
+    loc="overlay.pion:88",
+  )
+  let h_other = on_before_frame(fn() -> Unit { () }, owner="other_hook", loc="other.pion:2")
+  let lines = t.perf_budget_faults()
+  pb_assert(
+    !lines.is_empty() &&
+    lines[0].contains("rule=idle_pump") &&
+    lines[0].contains("owner=\"raw_host_pumper\"") &&
+    lines[0].contains("loc=\"overlay.pion:88\""),
+    "direct hostapi::request_frame must attribute exact sibling hook, got: " + lines.join(" | "),
+  )
+  let uf = t.unasked_faults()
+  pb_assert(
+    !uf.is_empty() && uf[0].contains("rule=idle_pump") && uf[0].contains("owner=\"raw_host_pumper\""),
+    "unasked_faults must report idle_pump attribution, got: " + uf.join(" | "),
+  )
+  remove_before_frame(h_good)
+  remove_before_frame(h_bad)
+  remove_before_frame(h_other)
+  t.dispose()
+}
+
+test "perf_budget: trailing unattributed h_request_frame does not mask earlier hook attribution" {
+  reset_perf_budget_counts()
+  let hook = on_before_frame(
+    fn() -> Unit {
+      h_request_frame()
+    },
+    owner="attributed_hook",
+    loc="attr.pion:10",
+  )
+  run_before_frame_hooks()
+  perf_budget_record_request_frame()
+  let c = perf_budget_counts()
+  pb_assert(c.request_frame_calls == 2, "expected 2 calls, got \{c.request_frame_calls}")
+  pb_assert(c.request_frame_owner == "attributed_hook", "owner must stay attributed_hook, got " + c.request_frame_owner)
+  pb_assert(c.request_frame_loc == "attr.pion:10", "loc must stay attr.pion:10, got " + c.request_frame_loc)
+  remove_before_frame(hook)
+  reset_perf_budget_counts()
+}
+
+test "perf_budget: on_before_frame fallbacks, nested restore, and metadata cleanup" {
+  let hooks0 = before_frame_hooks.length()
+  let meta0 = before_frame_meta.length()
+  let id_loc = on_before_frame(fn() -> Unit { () }, loc="only_loc.pion:9")
+  let id_anon = on_before_frame(fn() -> Unit { () })
+  let mut outer_seen = ""
+  let mut inner_seen = ""
+  let mut restored_seen = ""
+  let id_outer = on_before_frame(
+    fn() -> Unit {
+      outer_seen = before_frame_active_owner.v
+      let id_inner = on_before_frame(
+        fn() -> Unit {
+          inner_seen = before_frame_active_owner.v
+        },
+        owner="inner_hook",
+        loc="inner.pion:2",
+      )
+      // Trigger only inner metadata via nested check: confirm restore around hook execution.
+      let saved_id = before_frame_active_id.v
+      let saved_o = before_frame_active_owner.v
+      let saved_l = before_frame_active_loc.v
+      match before_frame_meta.get(id_inner) {
+        Some((o, l)) => {
+          before_frame_active_id.v = id_inner
+          before_frame_active_owner.v = o
+          before_frame_active_loc.v = l
+          perf_budget_record_shader_run(area_px=1000000.0)
+          inner_seen = before_frame_active_owner.v
+        }
+        None => ()
+      }
+      before_frame_active_id.v = saved_id
+      before_frame_active_owner.v = saved_o
+      before_frame_active_loc.v = saved_l
+      restored_seen = before_frame_active_owner.v
+      remove_before_frame(id_inner)
+    },
+    owner="outer_hook",
+    loc="outer.pion:1",
+  )
+  pb_assert(before_frame_meta.get(id_loc) == Some(("only_loc.pion:9", "only_loc.pion:9")), "owner must fall back to loc")
+  pb_assert(before_frame_meta.get(id_anon) == Some(("<before_frame#\{id_anon}>", "")), "both empty must fall back to <before_frame#id>")
+  reset_perf_budget_counts()
+  run_before_frame_hooks()
+  pb_assert(outer_seen == "outer_hook" && inner_seen == "inner_hook" && restored_seen == "outer_hook", "nested hook context must restore outer owner")
+  pb_assert(before_frame_active_id.v == 0 && before_frame_active_owner.v == "" && before_frame_active_loc.v == "", "active hook context must clear after run_before_frame_hooks")
+  let c = perf_budget_counts()
+  pb_assert(c.shader_runs == 1 && c.shader_owner == "inner_hook" && c.shader_loc == "inner.pion:2", "shader_run must inherit active hook owner/loc")
+  pb_assert((c.gpu_mpx - 1.0).abs() < 0.0001, "1e6 px must record 1.0 MPx")
+  remove_before_frame(id_loc)
+  remove_before_frame(id_anon)
+  remove_before_frame(id_outer)
+  pb_assert(before_frame_hooks.length() == hooks0 && before_frame_meta.length() == meta0, "remove_before_frame must clean metadata map")
+  let _ = on_before_frame(fn() -> Unit { () }, owner="temp_clear", loc="tmp.pion:1")
+  clear_before_frame_hooks()
+  pb_assert(before_frame_hooks.is_empty() && before_frame_meta.is_empty(), "clear_before_frame_hooks must clear both hooks and metadata")
+  reset_perf_budget_counts()
+}
+
+test "perf_budget: active animation skips idle_pump with zero false positives" {
+  let active = signals::signal(false)
+  let t0_ref : signals::Ref[Double] = signals::ref_new(-1.0)
+  let end_ref : signals::Ref[Double] = signals::ref_new(-1.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b
+      .width(60.0)
+      .height(40.0)
+      .ground(rgba(40, 120, 220, 255))
+      .slides(
+        fn(now : Double) {
+          let start = t0_ref.v
+          let end = end_ref.v
+          if start < 0.0 || end <= start {
+            0.0
+          } else {
+            dclamp((now - start) / (end - start), 0.0, 1.0) * 100.0
+          }
+        },
+        fn() { end_ref.v },
+        across=false,
+        sliding=fn() { active.get() },
+      )
+      |> ignore
+    }) |> ignore
+  })
+  t.frame(ms=16.0)
+  t0_ref.v = t.time()
+  end_ref.v = t.time() + 1000.0
+  active.set(true)
+  let hook = on_before_frame(
+    fn() -> Unit {
+      h_request_frame()
+    },
+    owner="active_anim_hook",
+    loc="anim.pion:7",
+  )
+  t.frame(ms=16.0)
+  pb_assert(g().motion_left || t.fake.clock_frame_wanted, "fixture must be actively animating before checking skip")
+  // Normal path (prior animated frame telemetry kept): skips idle_pump with 0 violations, and reports unmeasured (never pass).
+  let report_keep = t.perf_budget_report()
+  pb_assert(report_keep.violations.is_empty(), "active animation must not trigger idle_pump false positive: " + report_keep.lines().join(" | "))
+  pb_assert(!report_keep.idle_probed && !report_keep.ok && report_keep.status == "unmeasured" && pb_has_str(report_keep.unmeasured, "idle_probe"), "active animation with skipped idle probe must report idle_probed=false and status=unmeasured, got " + report_keep.status + " unmeasured=" + report_keep.unmeasured.join(","))
+  // Reset path (no frames measured while idle probe is skipped): must honestly report status="unmeasured", not ok=true.
+  reset_perf_budget_counts()
+  let report = t.perf_budget_report()
+  pb_assert(report.violations.is_empty(), "active animation after reset must have 0 violations: " + report.lines().join(" | "))
+  pb_assert(!report.ok && report.status == "unmeasured", "skipped idle probe after reset must report status=unmeasured, got " + report.status)
+  remove_before_frame(hook)
+  t.dispose()
+}
+
+test "perf_budget: whole_damage, shader_pass_budget, and tree_work_budget positive and negative cases" {
+  // 1. Unknown SurfacePart (-1 fields) must never trigger a false whole_damage violation,
+  //    and with strict() (and unmeasured counters) must honestly report status="unmeasured" / ok=false.
+  let ok_unknown = evaluate_perf_budget(
+    PerfCounts::zero(),
+    PerfBudget::strict(),
+    surface_part=hostapi::SurfacePart::unknown(),
+    idle_mode=true,
+  )
+  pb_assert(
+    !ok_unknown.ok && ok_unknown.status == "unmeasured" && ok_unknown.violations.is_empty(),
+    "unknown SurfacePart and bare zero counts must report status=unmeasured with 0 violations, got \{ok_unknown.status}",
+  )
+
+  // 2. Explicit whole_damage + known SurfacePart misses trigger whole_damage with reason.
+  let bad_wd = evaluate_perf_budget(
+    PerfCounts::{
+      ..PerfCounts::zero(),
+      whole_damage_events: 1,
+      whole_damage_owner: "bad_layer",
+      whole_damage_loc: "layer.pion:12",
+      whole_damage_reason: "dirty_whole",
+    },
+    PerfBudget::{ ..PerfBudget::default(), max_whole_damage_events: 0, max_whole_damage_share: 0.25 },
+    surface_part=pb_surface_part(1, 3, 0),
+    idle_mode=false,
+  )
+  pb_assert(!bad_wd.ok, "whole_damage must fail when explicit events + SurfacePart misses exceed budget")
+  let wd_lines = bad_wd.lines()
+  pb_assert(wd_lines.length() == 2, "expected count and share whole_damage violations, got \{wd_lines.length()}")
+  pb_assert(wd_lines[0].contains("rule=whole_damage") && wd_lines[0].contains("dirty_whole"), "missing reason in: " + wd_lines[0])
+
+  // 3. shader_pass_budget catches shader_runs, mesh_batches, blur_passes, and gpu_mpx (plus NaN safety).
+  reset_perf_budget_counts()
+  let nan = 0.0 / 0.0
+  perf_budget_record_shader_run(owner="fx_pass", loc="fx.pion:20", area_px=nan, count=5)
+  perf_budget_record_mesh_batch(owner="mesh_pass", loc="mesh.pion:30", area_px=5000000.0, count=9)
+  perf_budget_record_blur_pass(owner="blur_bar", loc="bar.pion:40", area_px=4000000.0, passes=9)
+  let bad_sp = evaluate_perf_budget(perf_budget_counts(), PerfBudget::strict(), idle_mode=false)
+  pb_assert(!bad_sp.ok && bad_sp.violations.length() == 4, "expected all 4 shader_pass_budget violations, got \{bad_sp.violations.length()}")
+  pb_assert(bad_sp.violations[0].rule == "shader_pass_budget" && bad_sp.violations[0].owner == "fx_pass", "shader owner mismatch")
+  pb_assert(bad_sp.violations[1].owner == "mesh_pass", "mesh owner mismatch")
+  pb_assert(bad_sp.violations[2].owner == "blur_bar", "blur owner mismatch")
+  reset_perf_budget_counts()
+
+  // 4. tree_work_budget: idle non-zero fails; active within cap passes; active over cap fails.
+  let idle_dirty = evaluate_perf_budget(
+    PerfCounts::zero(),
+    PerfBudget::default(),
+    idle_mode=true,
+    tree_frames=[TreeFrame::{ made: 0, let_go: 0, laid: 1, measured: 0, bindings: 0 }],
+  )
+  pb_assert(!idle_dirty.ok && idle_dirty.violations[0].rule == "tree_work_budget", "idle tree work must fail")
+  let active_ok = evaluate_perf_budget(
+    PerfCounts::{
+      ..PerfCounts::zero(),
+      measured_mask: pb_m_shader_runs | pb_m_mesh_batches | pb_m_blur_passes | pb_m_gpu_mpx | pb_m_whole_damage,
+    },
+    PerfBudget::default(),
+    idle_mode=false,
+    tree_frames=[TreeFrame::{ made: 10, let_go: 2, laid: 10, measured: 4, bindings: 8 }],
+  )
+  pb_assert(active_ok.ok && active_ok.status == "pass", "measured active tree work within budget must pass")
+  let active_bad = evaluate_perf_budget(
+    PerfCounts::zero(),
+    PerfBudget::strict(),
+    idle_mode=false,
+    tree_frames=[TreeFrame::{ made: 200, let_go: 0, laid: 0, measured: 0, bindings: 0 }],
+  )
+  pb_assert(!active_bad.ok && active_bad.violations[0].owner == "tree:made", "tree:made over strict budget must fail")
+}
+
+test "perf_budget: JSON and single-line formatting escape quotes, backslashes, and newlines" {
+  let tricky_owner = "ovl \"quoted\" \\path\nline2\t!"
+  let tricky_loc = "dir\\file.pion:1\"2"
+  let report = evaluate_perf_budget(
+    PerfCounts::{
+      ..PerfCounts::zero(),
+      request_frame_calls: 2,
+      request_frame_owner: tricky_owner,
+      request_frame_loc: tricky_loc,
+    },
+    PerfBudget::default(),
+    idle_mode=true,
+  )
+  let line = report.lines()[0]
+  pb_assert(!line.contains("\n") && !line.contains("\r"), "single-line diagnostic must not contain raw newline")
+  pb_assert(line.contains("\\\"quoted\\\"") && line.contains("\\\\path\\nline2\\t!"), "single-line escaping mismatch: " + line)
+  let parsed = pb_parse_obj(report.to_json())
+  match parsed.get("violations") {
+    Some(codec::Json::Array(xs)) if xs.length() == 1 =>
+    match xs[0] {
+      codec::Json::Object(vo) => {
+        pb_assert(pb_str_field(vo, "owner") == tricky_owner, "JSON owner roundtrip mismatch")
+        pb_assert(pb_str_field(vo, "loc") == tricky_loc, "JSON loc roundtrip mismatch")
+      }
+      _ => pb_assert(false, "expected violation object")
+    }
+    _ => pb_assert(false, "expected 1 violation")
+  }
+}
+
+test "perf_budget: preserves quiet_frames and caller tree_frames_from_now" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.width(120.0).height(40.0).words("preserve") |> ignore
+    }) |> ignore
+  })
+  t.frame()
+  t.tree_frames_from_now()
+  t.frame()
+  let kept_before = t.tree_frames().length()
+  t.assert_perf_budget(label="preserve-check")
+  pb_assert(t.tree_frames().length() == kept_before, "perf_budget must not alter tree_frames()")
+  let p = paints_alone.v
+  let l = looks_frames.v
+  t.frame()
+  pb_assert(paints_alone.v == p + 1 && looks_frames.v == l, "after perf_budget, quiet frame 2 must still touch paint")
+  t.dispose()
+}
+
+test "perf_budget: idle_pump catches hook registered before frame 0 via perf_budget_faults" {
+  let hook = on_before_frame(
+    fn() -> Unit {
+      hostapi::request_frame()
+    },
+    owner="mount_frame0_pumper",
+    loc="overlay_mount.pion:12",
+  )
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.width(120.0).height(40.0).words("frame0") |> ignore
+    }) |> ignore
+  })
+  t.frame()
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let uf = t.unasked_faults()
+  let pf = t.perf_budget_faults()
+  remove_before_frame(hook)
+  pb_assert(uf.is_empty(), "default unasked_faults must stay silent on hook_pump (no clock advance), got: " + uf.join(" | "))
+  pb_assert(
+    !pf.is_empty() &&
+    pf[0].contains("rule=idle_pump") &&
+    pf[0].contains("owner=\"mount_frame0_pumper\"") &&
+    pf[0].contains("loc=\"overlay_mount.pion:12\""),
+    "perf_budget_faults must catch hook pumping from frame 0, got: " + pf.join(" | "),
+  )
+  t.dispose()
+}
+
+test "perf_budget: empty open stream does not mask idle_pump in perf_budget_report" {
+  let s = Stream::new(shown=fn(_) { () }, broken=fn() { () }, layer=false)
+  let hook = on_before_frame(
+    fn() -> Unit {
+      hostapi::request_frame()
+    },
+    owner="stream_shadow_pumper",
+    loc="stream_ovl.pion:27",
+  )
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.width(120.0).height(40.0).words("stream-idle") |> ignore
+    }) |> ignore
+  })
+  let _ = s.open_external()
+  t.frame()
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let uf = t.unasked_faults()
+  let report = t.perf_budget_report()
+  s.close()
+  remove_before_frame(hook)
+  pb_assert(
+    uf.is_empty(),
+    "default unasked_faults must stay silent on hook_pump, got: " + uf.join(" | "),
+  )
+  pb_assert(
+    !report.ok &&
+    !report.violations.is_empty() &&
+    report.violations[0].rule == "idle_pump" &&
+    report.violations[0].owner == "stream_shadow_pumper",
+    "empty open stream must not mask idle_pump in perf_budget_report, got: " + report.lines().join(" | "),
+  )
+  t.dispose()
+}
+
+test "perf_budget: empty open stream at rest has no false positive and active queued audio skips idle probe" {
+  let s = Stream::new(shown=fn(_) { () }, broken=fn() { () }, layer=false)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.width(120.0).height(40.0).words("stream-clean") |> ignore
+    }) |> ignore
+  })
+  let sid = s.open_external()
+  t.frame()
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let uf_clean = t.unasked_faults()
+  pb_assert(uf_clean.is_empty(), "quiet empty stream without pumper must not false-positive: " + uf_clean.join(" | "))
+  let hook = on_before_frame(
+    fn() -> Unit {
+      hostapi::request_frame()
+    },
+    owner="audio_guarded_hook",
+    loc="audio.pion:9",
+  )
+  t.set_stream_audio(true)
+  t.set_stream_audio_clock(sid, 100.0, 40.0)
+  t.frame(ms=16.0)
+  let r_audio = t.perf_budget_report()
+  let uf_audio = t.unasked_faults()
+  pb_assert(uf_audio.is_empty() && !r_audio.idle_probed && r_audio.violations.is_empty(), "stream with queued audio must skip idle probe: " + r_audio.to_json())
+  // Once queued audio drains to 0, the idle probe must resume and catch the pumping hook via perf_budget_faults.
+  t.set_stream_audio_clock(sid, 140.0, 0.0)
+  t.frame(ms=16.0)
+  let uf_drained = t.unasked_faults()
+  let pf_drained = t.perf_budget_faults()
+  s.close()
+  remove_before_frame(hook)
+  pb_assert(uf_drained.is_empty(), "default unasked_faults must stay silent on hook_pump, got: " + uf_drained.join(" | "))
+  pb_assert(
+    !pf_drained.is_empty() && pf_drained[0].contains("rule=idle_pump") && pf_drained[0].contains("audio_guarded_hook"),
+    "drained stream must resume idle probe and catch pumper via perf_budget_faults, got: " + pf_drained.join(" | "),
+  )
+  t.dispose()
+}
+
+test "perf_budget: finite animation and reduced_motion settle without false positives" {
+  let active = signals::signal(false)
+  let t0_ref : signals::Ref[Double] = signals::ref_new(-1.0)
+  let end_ref : signals::Ref[Double] = signals::ref_new(-1.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b
+      .width(60.0)
+      .height(40.0)
+      .ground(rgba(40, 120, 220, 255))
+      .slides(
+        fn(now : Double) {
+          let start = t0_ref.v
+          let end = end_ref.v
+          if start < 0.0 || end <= start {
+            0.0
+          } else {
+            dclamp((now - start) / (end - start), 0.0, 1.0) * 60.0
+          }
+        },
+        fn() { end_ref.v },
+        across=false,
+        sliding=fn() { active.get() },
+      )
+      |> ignore
+    }) |> ignore
+  })
+  t.frame(ms=16.0)
+  t0_ref.v = t.time()
+  end_ref.v = t.time() + 120.0
+  active.set(true)
+  t.frame(ms=16.0)
+  pb_assert(g().motion_left || t.fake.clock_frame_wanted, "finite animation fixture must start animating")
+  t.run_for(220.0)
+  let uf1 = t.unasked_faults()
+  let r1 = t.perf_budget_report()
+  pb_assert(uf1.is_empty(), "settled finite animation must have 0 unasked_faults: " + uf1.join(" | "))
+  pb_assert(r1.idle_probed && r1.ok, "settled finite animation must probe idle and pass perf_budget (status=" + r1.status + " unmeasured=" + r1.unmeasured.join(",") + "): " + r1.lines().join(" | "))
+  t.dispose()
+
+  set_reduced_motion(Some(true))
+  let rm_active = signals::signal(false)
+  let rm_t0 : signals::Ref[Double] = signals::ref_new(-1.0)
+  let rm_end : signals::Ref[Double] = signals::ref_new(-1.0)
+  let t2 = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b
+      .width(60.0)
+      .height(40.0)
+      .words("reduced")
+      .slides(
+        fn(now : Double) {
+          let start = rm_t0.v
+          let end = rm_end.v
+          if start < 0.0 || end <= start {
+            0.0
+          } else {
+            dclamp((now - start) / (end - start), 0.0, 1.0) * 60.0
+          }
+        },
+        fn() { rm_end.v },
+        across=false,
+        sliding=fn() { !reduced_motion() && rm_active.get() },
+      )
+      |> ignore
+    }) |> ignore
+  })
+  t2.frame(ms=16.0)
+  rm_t0.v = t2.time()
+  rm_end.v = t2.time() + 300.0
+  rm_active.set(true)
+  t2.run_for(50.0)
+  let uf2 = t2.unasked_faults()
+  let r2 = t2.perf_budget_report()
+  set_reduced_motion(None)
+  pb_assert(uf2.is_empty(), "reduced_motion settled must have 0 unasked_faults: " + uf2.join(" | "))
+  pb_assert(r2.idle_probed && r2.ok, "reduced_motion settled must probe idle and pass perf_budget (status=" + r2.status + " unmeasured=" + r2.unmeasured.join(",") + "): " + r2.lines().join(" | "))
+  t2.dispose()
+}
+
+test "perf_budget: bare zero counts report unmeasured instead of ok=true" {
+  let report = evaluate_perf_budget(
+    PerfCounts::zero(),
+    PerfBudget::default(),
+    idle_mode=true,
+  )
+  pb_assert(!report.ok, "bare zero PerfCounts must not claim ok=true")
+  pb_assert(report.status == "unmeasured", "expected status=unmeasured, got " + report.status)
+  pb_assert(report.violations.is_empty(), "bare zero PerfCounts must have 0 violations")
+  pb_assert(report.unmeasured.length() == 9, "expected all 9 dimensions unmeasured, got \{report.unmeasured.length()}")
+  let parsed = pb_parse_obj(report.to_json())
+  pb_assert(!pb_bool_field(parsed, "ok"), "JSON ok must be false")
+  pb_assert(pb_str_field(parsed, "status") == "unmeasured", "JSON status must be unmeasured")
+  pb_assert(!pb_bool_field(parsed, "all_measured"), "JSON all_measured must be false")
+}
+
+test "perf_budget: real production paths record frame, shader_run, mesh_batch, blur_pass, whole_damage, and tree_work" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.size(40.0, 40.0).ground(0x00FF00FFL).blur(2.0) |> ignore
+    }) |> ignore
+  }, w=120.0, h=80.0)
+  reset_perf_budget_counts()
+  t.frame()
+  t.frame()
+  let after_frames = perf_budget_counts()
+  pb_assert((after_frames.measured_mask & pb_m_frames) != 0 && after_frames.frames >= 2, "journal_frame must record frames >= 2, got \{after_frames.frames}")
+  pb_assert((after_frames.measured_mask & pb_m_tree_work) != 0, "journal_frame must mark tree_work measured")
+  pb_assert((after_frames.measured_mask & pb_m_blur_passes) != 0 && after_frames.blur_passes >= 1, "view blur must record blur_passes >= 1, got \{after_frames.blur_passes}")
+  pb_assert((after_frames.measured_mask & pb_m_whole_damage) != 0, "steady second frame must mark whole_damage measured")
+  pb_assert((after_frames.measured_mask & pb_m_gpu_mpx) != 0 && after_frames.gpu_mpx > 0.0, "blur pass must accumulate gpu_mpx > 0")
+
+  // Trigger a real whole_damage event through journal_frame (presented_whole_reason=4 => "diff").
+  presented_whole_reason.v = 4
+  journal_frame(g(), 100.0, 101.0, 102.0, 103.0)
+  let after_wd = perf_budget_counts()
+  pb_assert(after_wd.whole_damage_events >= 1 && after_wd.whole_damage_reason == "diff", "journal_frame must record whole_damage with reason=diff, got \{after_wd.whole_damage_events}/" + after_wd.whole_damage_reason)
+
+  // Trigger real CustomShader::run and ShaderTarget::draw_mesh_batch through host hooks.
+  let prev_ext = hostapi::host_ext()
+  let ext = hostapi::HostExt::noop()
+  ext.layer_supported = fn() -> Bool { true }
+  hostapi::set_host_ext(ext)
+  hostapi::set_shader_hooks(
+    fn(_id : Int, _m : String, _g : String, _h : String) -> Bool { true },
+    fn(_id : Int) -> Unit { () },
+    fn(_sid : Int, _lid : Int, _pw : Int, _ph : Int, _u : FixedArray[Double], _nu : Int, _tids : FixedArray[Int], _nt : Int, _flags : Int) -> Bool { true },
+  )
+  hostapi::set_mesh_hook(fn(
+    _lid : Int,
+    _pw : Int,
+    _ph : Int,
+    _clear : Bool,
+    _v : FixedArray[Float],
+    _nv : Int,
+    _i : FixedArray[Int],
+    _ni : Int,
+    _c : FixedArray[Float],
+    _nc : Int,
+  ) -> Bool { true })
+  let tgt = ShaderTarget::new(64, 64)
+  let sh = match CustomShader::compile_portable("vec4 invar_frag(vec2 uv) { return vec4(uv.x, uv.y, 0.0, 1.0); }") {
+    Ok(s) => s
+    Err(errs) => panic("perf_budget_test: compile_portable failed: " + errs.join("; "))
+  }
+  pb_assert(sh.run(tgt), "CustomShader::run must succeed")
+  let verts = FixedArray::make(4 * 4, Float::from_double(0.0))
+  let idx : FixedArray[Int] = [0, 1, 2, 0, 2, 3]
+  let cmds = FixedArray::make(24, Float::from_double(0.0))
+  pb_assert(
+    hostapi::mesh_write_cmd(cmds, 0, 0, 6, 0, 0, 0, hostapi::mesh_blend_premul, hostapi::mesh_mode_normal, 1.0, 0.0, 0.0, 1.0, 1.0),
+    "mesh_write_cmd must succeed",
+  )
+  pb_assert(tgt.draw_mesh_batch(true, verts, 4, idx, 6, cmds, 1), "ShaderTarget::draw_mesh_batch must succeed")
+  sh.destroy()
+  tgt.destroy()
+  hostapi::reset_shader_hooks()
+  hostapi::set_host_ext(prev_ext)
+
+  // Also verify Scene::push_blur_layer records blur_passes.
+  let blurs_before = perf_budget_counts().blur_passes
+  let sc = Scene::new()
+  let _ = sc.push_blur_layer(0.0, 0.0, 100.0, 50.0, 4.0)
+  let final_c = perf_budget_counts()
+  pb_assert(final_c.shader_runs >= 1 && (final_c.measured_mask & pb_m_shader_runs) != 0, "CustomShader::run must record shader_runs")
+  pb_assert(final_c.mesh_batches >= 1 && (final_c.measured_mask & pb_m_mesh_batches) != 0, "ShaderTarget::draw_mesh_batch must record mesh_batches")
+  pb_assert(final_c.blur_passes == blurs_before + 1, "Scene::push_blur_layer must record blur_passes")
+  t.dispose()
+}
+
+fn pb_has_str(xs : Array[String], want : String) -> Bool {
+  for x in xs {
+    if x == want {
+      return true
+    }
+  }
+  false
+}
+
+test "perf_budget: default unasked_faults allows finite on_before_frame animation and restores clock" {
+  let end_ref : signals::Ref[Double] = signals::ref_new(0.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.size(80.0, 40.0).ground(rgba(40, 120, 220, 255)) |> ignore
+    }) |> ignore
+  }, w=120.0, h=80.0)
+  t.frame(ms=16.0)
+  end_ref.v = t.time() + 300.0
+  let hook = on_before_frame(
+    fn() -> Unit {
+      if t.time() < end_ref.v {
+        hostapi::request_frame()
+      }
+    },
+    owner="finite_bf_anim",
+    loc="anim.pion:12",
+  )
+  t.frame(ms=16.0)
+  let time_before = t.time()
+  let clock_before = g().clock
+  let frames_before = t.frames
+  let uf = t.unasked_faults()
+  let time_after = t.time()
+  let clock_after = g().clock
+  let frames_after = t.frames
+  remove_before_frame(hook)
+  t.dispose()
+  pb_assert(uf.is_empty(), "finite on_before_frame animation must not trigger unasked_faults, got: " + uf.join(" | "))
+  pb_assert(time_after == time_before, "unasked_faults must restore fake.time (\{time_before} vs \{time_after})")
+  pb_assert(clock_after == clock_before, "unasked_faults must restore c.clock (\{clock_before} vs \{clock_after})")
+  pb_assert(frames_after == frames_before, "unasked_faults must restore frame count (\{frames_before} vs \{frames_after})")
+}
+
+test "perf_budget: default unasked_faults and audit do not fire after timer or animation end callback" {
+  let timer_fired : signals::Ref[Int] = signals::ref_new(0)
+  let end_fired : signals::Ref[Int] = signals::ref_new(0)
+  let end_done : signals::Ref[Bool] = signals::ref_new(false)
+  let end_ref : signals::Ref[Double] = signals::ref_new(0.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.size(80.0, 40.0).ground(rgba(40, 120, 220, 255)) |> ignore
+      let _ = after(b, 200.0, fn() {
+        timer_fired.v = timer_fired.v + 1
+      })
+    }) |> ignore
+  }, w=120.0, h=80.0)
+  t.frame(ms=16.0)
+  end_ref.v = t.time() + 300.0
+  let hook = on_before_frame(
+    fn() -> Unit {
+      if t.time() < end_ref.v {
+        hostapi::request_frame()
+      } else if !end_done.v {
+        end_done.v = true
+        end_fired.v = end_fired.v + 1
+      }
+    },
+    owner="finite_side_effect_anim",
+    loc="anim_cb.pion:18",
+  )
+  t.frame(ms=16.0)
+  pb_assert(
+    timer_fired.v == 0 && end_fired.v == 0,
+    "callbacks must not fire before unasked_faults (timer=\{timer_fired.v}, end=\{end_fired.v})",
+  )
+  let time_before = t.time()
+  let clock_before = g().clock
+  let frames_before = t.frames
+  let uf = t.unasked_faults()
+  let timer_after_uf = timer_fired.v
+  let end_after_uf = end_fired.v
+  let frames_after_uf = t.frames
+  let _ = t.audit()
+  let timer_after_audit = timer_fired.v
+  let end_after_audit = end_fired.v
+  let time_after = t.time()
+  let clock_after = g().clock
+  pb_assert(uf.is_empty(), "finite hook animation must not trigger default unasked_faults, got: " + uf.join(" | "))
+  pb_assert(
+    timer_after_uf == 0 && timer_after_audit == 0,
+    "unasked_faults/audit must not fire ui::after(200) early (uf=\{timer_after_uf}, audit=\{timer_after_audit})",
+  )
+  pb_assert(
+    end_after_uf == 0 && end_after_audit == 0,
+    "unasked_faults/audit must not fire animation end callback early (uf=\{end_after_uf}, audit=\{end_after_audit})",
+  )
+  pb_assert(time_after == time_before, "unasked_faults/audit must not advance fake.time (\{time_before} vs \{time_after})")
+  pb_assert(clock_after == clock_before, "unasked_faults/audit must not advance c.clock (\{clock_before} vs \{clock_after})")
+  pb_assert(frames_after_uf == frames_before, "unasked_faults must not change frame count (\{frames_before} vs \{frames_after_uf})")
+  // Advance past 200ms timer (before 300ms animation end).
+  t.run_for(190.0)
+  let timer_mid = timer_fired.v
+  let end_mid = end_fired.v
+  pb_assert(timer_mid == 1, "after(200) must fire once at ~200ms, got \{timer_mid}")
+  pb_assert(end_mid == 0, "animation end callback must not fire before 300ms, got \{end_mid}")
+  // Advance past 300ms animation end.
+  t.run_for(150.0)
+  let timer_final = timer_fired.v
+  let end_final = end_fired.v
+  remove_before_frame(hook)
+  t.dispose()
+  pb_assert(timer_final == 1, "after(200) must fire exactly once total, got \{timer_final}")
+  pb_assert(end_final == 1, "animation end callback must fire exactly once at 300ms, got \{end_final}")
+}
+
+test "perf_budget: default unasked_faults allows same-window ShaderTarget draw without request_frame" {
+  let tgt_ref : Array[Option[ShaderTarget]] = [None]
+  let t = Tester::tree(fn(root : view::View) {
+    root.width(120.0).height(80.0).box(fn(card : view::View) {
+      let tgt = ShaderTarget::new(16, 16)
+      tgt.bind(card)
+      tgt_ref[0] = Some(tgt)
+      let _ = shader_view(card.width(32.0).height(32.0), tgt)
+    }) |> ignore
+  }, w=120.0, h=80.0)
+  let prev_ext = hostapi::host_ext()
+  let ext = hostapi::HostExt::noop()
+  ext.layer_supported = fn() -> Bool { true }
+  ext.layer_destroy = fn(_id : Int) -> Unit { () }
+  hostapi::set_host_ext(ext)
+  hostapi::set_mesh_hook(fn(
+    _lid : Int,
+    _pw : Int,
+    _ph : Int,
+    _clear : Bool,
+    _v : FixedArray[Float],
+    _nv : Int,
+    _i : FixedArray[Int],
+    _ni : Int,
+    _c : FixedArray[Float],
+    _nc : Int,
+  ) -> Bool { true })
+  let tgt = match tgt_ref[0] { Some(x) => x, None => panic("missing target") }
+  t.frame()
+  let verts = FixedArray::make(16, 0.0f)
+  let idx = FixedArray::make(6, 0)
+  let cmds = FixedArray::make(24, 0.0f)
+  pb_assert(
+    hostapi::mesh_write_cmd(cmds, 0, 0, 6, 0, 0, 0, hostapi::mesh_blend_premul, hostapi::mesh_mode_normal, 1.0, 0.0, 0.0, 1.0, 1.0),
+    "mesh_write_cmd must succeed",
+  )
+  let draw_ok = signals::ref_new(false)
+  let draw_calls = signals::ref_new(0)
+  let hook = on_before_frame(
+    fn() -> Unit {
+      draw_calls.v = draw_calls.v + 1
+      draw_ok.v = tgt.draw_mesh_batch(true, verts, 4, idx, 6, cmds, 1)
+    },
+    owner="same_win_mesh_hook",
+    loc="mesh_hook.pion:9",
+  )
+  let uf = t.unasked_faults()
+  let report = t.perf_budget_report()
+  remove_before_frame(hook)
+  tgt.destroy()
+  hostapi::reset_shader_hooks()
+  hostapi::set_host_ext(prev_ext)
+  t.dispose()
+  pb_assert(draw_calls.v > 0 && draw_ok.v, "same-window draw_mesh_batch must actually execute and succeed (calls=\{draw_calls.v}, ok=\{draw_ok.v})")
+  pb_assert(uf.is_empty(), "default unasked_faults must allow same-window draw_mesh_batch without request_frame, got: " + uf.join(" | "))
+  pb_assert(!report.ok && report.lines().join(" | ").contains("rule=idle_pump"), "explicit perf_budget_report must still flag idle mesh_batches, got: " + report.lines().join(" | "))
+}
+
+test "perf_budget: request_frame_on loop reports idle_probe unmeasured instead of pass" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.size(80.0, 40.0).ground(rgba(40, 120, 220, 255)) |> ignore
+    }) |> ignore
+  }, w=120.0, h=80.0)
+  t.frame(ms=16.0)
+  let hook = on_before_frame(
+    fn() -> Unit {
+      hostapi::request_frame_on()
+    },
+    owner="clock_pumper",
+    loc="clock.pion:5",
+  )
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let report = t.perf_budget_report()
+  let parsed = pb_parse_obj(report.to_json())
+  remove_before_frame(hook)
+  t.dispose()
+  pb_assert(report.violations.is_empty(), "skipped idle probe should report unmeasured, not violation: " + report.lines().join(" | "))
+  pb_assert(!report.idle_probed && !report.ok && report.status == "unmeasured", "request_frame_on loop must report idle_probed=false and status=unmeasured, got " + report.status)
+  pb_assert(pb_has_str(report.unmeasured, "idle_probe"), "unmeasured must include idle_probe, got: " + report.unmeasured.join(","))
+  pb_assert(!pb_bool_field(parsed, "idle_probed"), "JSON idle_probed must be false")
+  pb_assert(pb_str_field(parsed, "status") == "unmeasured", "JSON status must be unmeasured")
+}
+
+test "perf_budget: ShaderTarget::draw_3d counts non-empty draws and skips empty or failed passes" {
+  let prev_ext = hostapi::host_ext()
+  let ext = hostapi::HostExt::noop()
+  ext.layer_supported = fn() -> Bool { true }
+  ext.layer_destroy = fn(_id : Int) -> Unit { () }
+  hostapi::set_host_ext(ext)
+  let pass_ok = signals::ref_new(true)
+  hostapi::set_gpu3d_hooks(
+    fn() -> Int { hostapi::gpu3d_cap_supported },
+    fn(_id : Int, _usage : Int, _data : Bytes) -> Bool { true },
+    fn(_id : Int, _off : Int, _data : Bytes) -> Bool { true },
+    fn(_id : Int) -> Unit { () },
+    fn(_id : Int, _ws : Int, _wt : Int, _mag : Int, _min : Int, _cmp : Int) -> Bool { true },
+    fn(_id : Int) -> Unit { () },
+    fn(_id : Int, _desc : Bytes) -> Bool { true },
+    fn(_id : Int) -> Unit { () },
+    fn(_lid : Int, _pw : Int, _ph : Int, _flags : Int, _pass : Bytes) -> Bool { pass_ok.v },
+    fn() -> Unit { () },
+  )
+  let vb = match Gpu3dBuffer::new(Gpu3dBufferUsage::Vertex, Bytes::new(36)) {
+    Some(b) => b
+    None => panic("vb create failed")
+  }
+  let pipe = match Gpu3dPipeline::new(
+    Gpu3dPipelineDesc::{
+      ..Gpu3dPipelineDesc::default(),
+      shader: Gpu3dShaderSource::per_backend(
+        msl="vertex void v() {} fragment float4 f() { return float4(1); }",
+        msl_vertex_entry="v",
+        msl_fragment_entry="f",
+      ),
+      vertex_layout: Gpu3dVertexLayout::{ stride: 12, attrs: [Gpu3dVertexAttr::{ location: 0, format: Gpu3dVertexFormat::Float32x3, offset: 0 }] },
+    },
+  ) {
+    Some(p) => p
+    None => panic("pipeline create failed")
+  }
+  let tgt = ShaderTarget::new(100, 50)
+  // 1. Empty draws list (clear-only pass): must not count.
+  reset_perf_budget_counts()
+  let ok_empty = tgt.draw_3d(Gpu3dPassDesc::{
+    ..Gpu3dPassDesc::default(),
+    clear_color: Some((0.1, 0.2, 0.3, 1.0)),
+    draws: [],
+  })
+  let c_empty = perf_budget_counts()
+  // 2. Zero-count draw call: must not count.
+  reset_perf_budget_counts()
+  let ok_zero = tgt.draw_3d(Gpu3dPassDesc::{
+    ..Gpu3dPassDesc::default(),
+    clear_color: Some((0.1, 0.2, 0.3, 1.0)),
+    draws: [Gpu3dDrawCall::{
+      ..Gpu3dDrawCall::default(),
+      pipeline: pipe,
+      vertex_buffers: [vb],
+      count: 0,
+    }],
+  })
+  let c_zero = perf_budget_counts()
+  // 3. Failed gpu3d_pass_run: must not count.
+  pass_ok.v = false
+  reset_perf_budget_counts()
+  let ok_fail = tgt.draw_3d(Gpu3dPassDesc::{
+    ..Gpu3dPassDesc::default(),
+    clear_color: Some((0.1, 0.2, 0.3, 1.0)),
+    draws: [Gpu3dDrawCall::{
+      ..Gpu3dDrawCall::default(),
+      pipeline: pipe,
+      vertex_buffers: [vb],
+      count: 3,
+    }],
+  })
+  let c_fail = perf_budget_counts()
+  // 4. Valid non-empty draw: must count shader_runs=1 and gpu_mpx=0.005 (100*50 / 1e6).
+  pass_ok.v = true
+  reset_perf_budget_counts()
+  let ok_draw = tgt.draw_3d(Gpu3dPassDesc::{
+    ..Gpu3dPassDesc::default(),
+    clear_color: Some((0.1, 0.2, 0.3, 1.0)),
+    draws: [Gpu3dDrawCall::{
+      ..Gpu3dDrawCall::default(),
+      pipeline: pipe,
+      vertex_buffers: [vb],
+      count: 3,
+    }],
+  })
+  let c_draw = perf_budget_counts()
+  pipe.release()
+  vb.release()
+  tgt.destroy()
+  hostapi::reset_shader_hooks()
+  hostapi::set_host_ext(prev_ext)
+  pb_assert(ok_empty && c_empty.shader_runs == 0 && (c_empty.measured_mask & pb_m_gpu_mpx) == 0, "empty draw_3d must not record shader_runs/gpu_mpx")
+  pb_assert(ok_zero && c_zero.shader_runs == 0 && (c_zero.measured_mask & pb_m_gpu_mpx) == 0, "zero-count draw_3d must not record shader_runs/gpu_mpx")
+  pb_assert(!ok_fail && c_fail.shader_runs == 0 && (c_fail.measured_mask & pb_m_gpu_mpx) == 0, "failed draw_3d must not record shader_runs/gpu_mpx")
+  pb_assert(ok_draw && c_draw.shader_runs == 1 && (c_draw.measured_mask & pb_m_shader_runs) != 0 && (c_draw.measured_mask & pb_m_gpu_mpx) != 0, "non-empty draw_3d must record shader_runs=1 and gpu_mpx measured, got \{c_draw.shader_runs} mask=\{c_draw.measured_mask}")
+  pb_assert((c_draw.gpu_mpx - 0.005).abs() < 0.00001, "100x50 draw_3d must record 0.005 MPx, got \{c_draw.gpu_mpx}")
+}
+
+test "perf_budget: skipped empty draw_mesh_batch does not count mesh_batches" {
+  let prev_ext = hostapi::host_ext()
+  let ext = hostapi::HostExt::noop()
+  ext.layer_supported = fn() -> Bool { true }
+  ext.layer_destroy = fn(_id : Int) -> Unit { () }
+  hostapi::set_host_ext(ext)
+  let host_calls = signals::ref_new(0)
+  hostapi::set_mesh_hook(fn(
+    _lid : Int,
+    _pw : Int,
+    _ph : Int,
+    _clear : Bool,
+    _v : FixedArray[Float],
+    _nv : Int,
+    _i : FixedArray[Int],
+    _ni : Int,
+    _c : FixedArray[Float],
+    _nc : Int,
+  ) -> Bool {
+    host_calls.v = host_calls.v + 1
+    true
+  })
+  let tgt = ShaderTarget::new(100, 50)
+  let verts = FixedArray::make(16, 0.0f)
+  let idx : FixedArray[Int] = [0, 1, 2, 0, 2, 3]
+  let cmds = FixedArray::make(24, 0.0f)
+  pb_assert(
+    hostapi::mesh_write_cmd(cmds, 0, 0, 6, 0, 0, 0, hostapi::mesh_blend_premul, hostapi::mesh_mode_normal, 1.0, 0.0, 0.0, 1.0, 1.0),
+    "mesh_write_cmd must succeed",
+  )
+
+  // 1. Fresh target (cleared_empty=true): skipped empty clear and no-clear both add 0.
+  reset_perf_budget_counts()
+  let h0 = host_calls.v
+  let ok_fresh_clear = tgt.draw_mesh_batch(true, verts, 0, idx, 0, cmds, 0)
+  let ok_fresh_noclear = tgt.draw_mesh_batch(false, verts, 0, idx, 0, cmds, 0)
+  let h_fresh = host_calls.v - h0
+  let c_fresh = perf_budget_counts()
+
+  // 2. Real draw (n_cmds=1): submits once and adds mesh_batches=1, shader_runs=0, gpu_mpx=0.005.
+  reset_perf_budget_counts()
+  let h1 = host_calls.v
+  let ok_draw = tgt.draw_mesh_batch(true, verts, 4, idx, 6, cmds, 1)
+  let h_draw = host_calls.v - h1
+  let c_draw = perf_budget_counts()
+
+  // 3. Empty no-clear on non-empty target: skipped, adds 0.
+  reset_perf_budget_counts()
+  let h2 = host_calls.v
+  let ok_dirty_noclear = tgt.draw_mesh_batch(false, verts, 0, idx, 0, cmds, 0)
+  let h_dirty_noclear = host_calls.v - h2
+  let c_dirty_noclear = perf_budget_counts()
+
+  // 4. Non-empty -> empty clear: submits once and adds mesh_batches=1, shader_runs=0, gpu_mpx=0.005.
+  reset_perf_budget_counts()
+  let h3 = host_calls.v
+  let ok_clear = tgt.draw_mesh_batch(true, verts, 0, idx, 0, cmds, 0)
+  let h_clear = host_calls.v - h3
+  let c_clear = perf_budget_counts()
+
+  // 5. Already-cleared target: subsequent empty clear is skipped and adds 0.
+  reset_perf_budget_counts()
+  let h4 = host_calls.v
+  let ok_again = tgt.draw_mesh_batch(true, verts, 0, idx, 0, cmds, 0)
+  let h_again = host_calls.v - h4
+  let c_again = perf_budget_counts()
+
+  tgt.destroy()
+  hostapi::reset_shader_hooks()
+  hostapi::set_host_ext(prev_ext)
+
+  pb_assert(
+    ok_fresh_clear &&
+    ok_fresh_noclear &&
+    h_fresh == 0 &&
+    c_fresh.mesh_batches == 0 &&
+    c_fresh.shader_runs == 0 &&
+    c_fresh.gpu_mpx == 0.0 &&
+    (c_fresh.measured_mask & (pb_m_mesh_batches | pb_m_gpu_mpx)) == 0,
+    "fresh empty draw_mesh_batch must skip host and count 0 (calls=\{h_fresh}, mesh=\{c_fresh.mesh_batches}, mask=\{c_fresh.measured_mask})",
+  )
+  pb_assert(
+    ok_draw &&
+    h_draw == 1 &&
+    c_draw.mesh_batches == 1 &&
+    c_draw.shader_runs == 0 &&
+    (c_draw.measured_mask & pb_m_mesh_batches) != 0 &&
+    (c_draw.measured_mask & pb_m_gpu_mpx) != 0 &&
+    (c_draw.gpu_mpx - 0.005).abs() < 0.00001,
+    "real draw_mesh_batch must count mesh_batches=1, shader_runs=0, gpu_mpx=0.005 (calls=\{h_draw}, mesh=\{c_draw.mesh_batches}, sh=\{c_draw.shader_runs}, mpx=\{c_draw.gpu_mpx})",
+  )
+  pb_assert(
+    ok_dirty_noclear &&
+    h_dirty_noclear == 0 &&
+    c_dirty_noclear.mesh_batches == 0 &&
+    c_dirty_noclear.shader_runs == 0 &&
+    (c_dirty_noclear.measured_mask & (pb_m_mesh_batches | pb_m_gpu_mpx)) == 0,
+    "empty no-clear on non-empty target must skip host and count 0 (calls=\{h_dirty_noclear}, mesh=\{c_dirty_noclear.mesh_batches})",
+  )
+  pb_assert(
+    ok_clear &&
+    h_clear == 1 &&
+    c_clear.mesh_batches == 1 &&
+    c_clear.shader_runs == 0 &&
+    (c_clear.measured_mask & pb_m_mesh_batches) != 0 &&
+    (c_clear.measured_mask & pb_m_gpu_mpx) != 0 &&
+    (c_clear.gpu_mpx - 0.005).abs() < 0.00001,
+    "non-empty to empty clear must count mesh_batches=1, shader_runs=0, gpu_mpx=0.005 (calls=\{h_clear}, mesh=\{c_clear.mesh_batches}, sh=\{c_clear.shader_runs}, mpx=\{c_clear.gpu_mpx})",
+  )
+  pb_assert(
+    ok_again &&
+    h_again == 0 &&
+    c_again.mesh_batches == 0 &&
+    c_again.shader_runs == 0 &&
+    c_again.gpu_mpx == 0.0 &&
+    (c_again.measured_mask & (pb_m_mesh_batches | pb_m_gpu_mpx)) == 0,
+    "repeat empty clear on already-cleared target must skip host and count 0 (calls=\{h_again}, mesh=\{c_again.mesh_batches})",
+  )
+}

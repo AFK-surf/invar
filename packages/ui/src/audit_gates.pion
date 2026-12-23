@@ -1771,6 +1771,16 @@ pub fn AuditPolicy::with_hover_layout_shift(
   AuditPolicy::{ ..self, hover_layout_shift: true, hover_layout_shift_eps: e }
 }
 
+/// Return a copy of `self` with deterministic performance-budget checks (`Tester::perf_budget_faults`) appended.
+/// Note: `unmeasured` (e.g. a skipped idle probe under a `request_frame_on` loop) is reported in `PerfBudgetReport`
+/// (`ok: false, status: "unmeasured"`); this policy check currently fails only on `violations`.
+pub fn AuditPolicy::with_perf_budget(
+  self : AuditPolicy,
+  budget~ : PerfBudget = PerfBudget::default(),
+) -> AuditPolicy {
+  self.with_check(fn(t : Tester) -> Array[String] { t.perf_budget_faults(budget=budget) })
+}
+
 /// Return a copy of `self` with an additional domain-specific fault checker appended (pure, non-mutating).
 pub fn AuditPolicy::with_check(
   self : AuditPolicy,

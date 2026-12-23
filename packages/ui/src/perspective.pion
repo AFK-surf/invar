@@ -1699,6 +1699,7 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int, outer_sats~
         return
       }
       let out_tid = hostapi::layer_tex_base + out_id
+      perf_budget_record_shader_run(owner="effect_layer", area_px=phys_w.to_double() * phys_h.to_double())
       bump_layer_tex_rev(out_tid)
       mark_window_tex_dirty(at.state.wid, out_tid)
       at.state.last_eff_shader_id = sh_id

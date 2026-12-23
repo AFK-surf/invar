@@ -24,6 +24,7 @@ pub struct FakeHost {
   priv mut scale : Double
   priv mut wants : Bool
   priv mut frames_on : Int
+  priv mut perf_rf_calls : Int
   priv mut drawn : Bool
   priv mut paced : Double
   priv mut wake : Double
@@ -611,6 +612,7 @@ fn host_request_frame_target(wid : Int) -> Unit {
 ///|
 fn h_request_frame_for(wid : Int) -> Unit {
   journal_wants()
+  perf_budget_record_request_frame()
   // (asked from outside a frame: what asked changed what the view is built from, frame_watch.pion)
   if !frame_drawing_any() {
     outside_counted_for(wid)
@@ -644,6 +646,7 @@ fn h_frame_owed_all() -> Unit {
 /// The host's next frame asked for the window currently drawing (@hostapi.request_frame_here).
 fn h_request_frame_here() -> Unit {
   journal_wants()
+  perf_budget_record_request_frame()
   hostapi::request_frame_here()
 }
 
@@ -652,6 +655,7 @@ fn h_request_frame_here() -> Unit {
 /// @hostapi.request_frame_on).
 fn h_request_frame_on() -> Unit {
   journal_wants()
+  perf_budget_record_request_frame()
   hostapi::request_frame_on()
 }
 

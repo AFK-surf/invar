@@ -74,7 +74,7 @@ static int failed;
   } while (0)
 
 int main(void) {
-  // 1. Verify stubbed film_none.c contract through film_bridge.c (all 22 pion_film_* externs).
+  // 1. Verify stubbed film_none.c contract through film_bridge.c (all 23 pion_film_* externs).
   CHECK(pion_film_supported() == 0);
   pion_film_set_view(640.0, 480.0, 2.0);
   pion_film_dirty(0.0, 0.0, 10.0, 10.0);
@@ -120,12 +120,11 @@ int main(void) {
   CHECK(pion_film_ensure_parent_dir(file_path, (int64_t)strlen(file_path)) == 1);
 
   const char payload[] = "invar-film-bridge-ok";
-  FILE *f = fopen(file_path, "wb");
-  CHECK(f != NULL);
-  if (f) {
-    CHECK(fwrite(payload, 1, sizeof payload - 1, f) == sizeof payload - 1);
-    fclose(f);
-  }
+  CHECK(pion_film_write_file(file_path, (int64_t)strlen(file_path), (const uint8_t *)payload, (int64_t)(sizeof payload - 1)) == 1);
+  CHECK(pion_film_write_file(file_path, (int64_t)strlen(file_path), NULL, 1) == 0);
+  CHECK(pion_film_write_file(file_path, (int64_t)strlen(file_path), (const uint8_t *)payload, -1) == 0);
+  // Restore non-empty payload (above rejected calls must leave file intact).
+  CHECK(pion_film_file_size(file_path, (int64_t)strlen(file_path)) == (int64_t)(sizeof payload - 1));
 
   CHECK(pion_film_file_size(file_path, (int64_t)strlen(file_path)) == (int64_t)(sizeof payload - 1));
   uint8_t buf[64];
@@ -153,6 +152,7 @@ int main(void) {
   CHECK(pion_film_file_size(nul_path, 3) == -1);
   CHECK(pion_film_read_file(nul_path, 3, buf, (int64_t)sizeof buf) == -1);
   CHECK(pion_film_remove_file(nul_path, 3) == 0);
+  CHECK(pion_film_write_file(nul_path, 3, (const uint8_t *)payload, 4) == 0);
   CHECK(pion_film_ensure_parent_dir(nul_path, 3) == 0);
   CHECK(pion_film_file_size("", 0) == -1);
   CHECK(pion_film_read_file(file_path, (int64_t)strlen(file_path), buf, -1) == -1);

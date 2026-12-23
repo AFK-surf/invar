@@ -30,6 +30,7 @@ int32_t pion_film_png_verify_strict(const char *path, int64_t path_len);
 void pion_film_say(const char *msg, int64_t msg_len);
 int64_t pion_film_file_size(const char *path, int64_t path_len);
 int64_t pion_film_read_file(const char *path, int64_t path_len, uint8_t *out, int64_t cap);
+int32_t pion_film_write_file(const char *path, int64_t path_len, const uint8_t *data, int64_t data_len);
 int32_t pion_film_pid(void);
 int32_t pion_film_remove_file(const char *path, int64_t path_len);
 int32_t pion_film_ensure_parent_dir(const char *path, int64_t path_len);

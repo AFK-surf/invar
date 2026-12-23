@@ -219,6 +219,7 @@ fn tw_run_shader_silent(prog : CustomShader, dst : ShaderTarget, src_tid : Int, 
     dst.rendered_w = dst.pw
     dst.rendered_h = dst.ph
     dst.cleared_empty = false
+    perf_budget_record_shader_run(owner="texture_warp", area_px=dst.pw.to_double() * dst.ph.to_double())
   }
   ok
 }
@@ -1206,6 +1207,7 @@ fn TextureWarp::set_silent_status(self : TextureWarp, source : TextureSource, fr
   self.out.rendered_w = out_w
   self.out.rendered_h = out_h
   self.out.cleared_empty = n_cmds == 0
+  perf_budget_record_mesh_batch(owner="texture_warp", area_px=out_w.to_double() * out_h.to_double())
   if !use_blur {
     if is_transparent {
       self.release_blur_aux()

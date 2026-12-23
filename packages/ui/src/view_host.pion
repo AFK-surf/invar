@@ -1393,7 +1393,7 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   let my_epoch = ui_ctx_epoch.v
   if clear_hooks {
     clipboard_clear_pending_tickets()
-    before_frame_hooks.clear()
+    clear_before_frame_hooks()
     frame_stats_hooks.clear()
     window_key_up_reset()
     tree_narrow_below_sig.v.set(700.0)
@@ -3142,6 +3142,9 @@ fn view_paint_return(st : ViewPaintScratch) -> Unit {
 
 ///|
 fn paint_walk_emit_blur_marker(self : Ctx, kind : Double, bx : Double, by : Double, bw : Double, bh : Double, sigma : Double, alpha : Double) -> Unit {
+  if kind == 14.0 && sigma > 0.0 {
+    perf_budget_record_blur_pass(area_px=bw * bh)
+  }
   let idx = self.ninst
   let need = (idx + 1) * inst_size
   if need > self.inst.length() {

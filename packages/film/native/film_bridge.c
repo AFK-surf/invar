@@ -371,6 +371,27 @@ int64_t pion_film_read_file(const char *path, int64_t path_len, uint8_t *out, in
   return err ? -1 : (int64_t)n;
 }
 
+int32_t pion_film_write_file(const char *path, int64_t path_len, const uint8_t *data, int64_t data_len) {
+  if (data_len < 0 || (uint64_t)data_len > (uint64_t)SIZE_MAX || (data_len > 0 && !data)) return 0;
+#ifdef _WIN32
+  wchar_t *wpath = film_wpath(path, path_len);
+  if (!wpath) return 0;
+  FILE *f = _wfopen(wpath, L"wb");
+  free(wpath);
+#else
+  char *cpath = film_cpath(path, path_len);
+  if (!cpath) return 0;
+  FILE *f = fopen(cpath, "wb");
+  free(cpath);
+#endif
+  if (!f) return 0;
+  size_t want = (size_t)data_len;
+  size_t wrote = want > 0 ? fwrite(data, 1, want, f) : 0;
+  int err = ferror(f);
+  int close_rc = fclose(f);
+  return (!err && close_rc == 0 && wrote == want) ? 1 : 0;
+}
+
 int32_t pion_film_pid(void) {
 #ifdef _WIN32
   return (int32_t)_getpid();
