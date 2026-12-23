@@ -313,6 +313,7 @@
   H.stop = () => {
     stopped = true;
     clearGlyphAhead();
+    glyphWorkerEnd();
     blPyCache = null;
     for (const s of wins) if (s) s.blPyCache = null;
     groups.clear();
@@ -14613,6 +14614,18 @@ void main() {
   // generation, *LigGen }) in registration order, and which faces are loaded with pwid (true) or being
   const faceFiles = new Map();
   const narrowFaces = new Map();
+  // every FontFace made here, with what it was made of, for the worker drawing glyphs ahead to make its own (a FontFace
+  // does not say its source, and is no other thread's): [id, family, src, descriptors, faceSays then]
+  const faceMade = new WeakMap();
+  // what a face says of itself that the page may set in place, and text is drawn by
+  const faceSays = (f) => [f.family, f.style, f.weight, f.stretch, f.unicodeRange, f.variant, f.featureSettings,
+    f.variationSettings, f.ascentOverride, f.descentOverride, f.lineGapOverride, f.sizeAdjust].join('|');
+  let faceMadeNext = 1;
+  const madeFace = (family, src, desc) => {
+    const ff = new FontFace(family, src, desc);
+    faceMade.set(ff, [faceMadeNext++, family, src, desc, faceSays(ff)]);
+    return ff;
+  };
   // A face's tabular copies: its whole files with tnum (style & 32), or with tnum and pwid (style & 96, so neither the
   // narrow copy's marks nor the tabular digits are lost to the other where a face has both). Whole files, not the
   // digits alone (a unicode-range): a face's tnum also sets its punctuation round figures (Inter's , . : ; ( ) + - =
@@ -14639,7 +14652,7 @@ void main() {
   };
   const tabFontFace = (face, entry, tab) => {
     try {
-      return new FontFace(`mbface${face}${tab.suffix}`, entry.src, tabDescriptors(face, entry.weight, tab));
+      return madeFace(`mbface${face}${tab.suffix}`, entry.src, tabDescriptors(face, entry.weight, tab));
     } catch {
       return null;
     }
@@ -14693,7 +14706,7 @@ void main() {
       d.featureSettings = d.featureSettings ? `${d.featureSettings}, ${tab.feats}` : tab.feats;
       let ff;
       try {
-        ff = new FontFace(`mbface${face}${tab.suffix}`, src, d);
+        ff = madeFace(`mbface${face}${tab.suffix}`, src, d);
       } catch {
         return Promise.resolve(false);
       }
@@ -14745,7 +14758,7 @@ void main() {
     const loads = entries.map((entry) => {
       const d = faceDescriptors(face, entry.weight);
       d.featureSettings = d.featureSettings ? `${d.featureSettings}, "pwid" 1` : '"pwid" 1';
-      const ff = new FontFace(`mbface${face}n`, entry.src, d);
+      const ff = madeFace(`mbface${face}n`, entry.src, d);
       return ff.load().then(() => {
         if (installEntryFace(face, entry, 1, ff, gen, ligGen)) {
           repinOrder(face);
@@ -14756,7 +14769,7 @@ void main() {
     for (const [src, , desc] of cjk || []) {
       const d = { ...desc };
       d.featureSettings = d.featureSettings ? `${d.featureSettings}, "pwid" 1` : '"pwid" 1';
-      const ff = new FontFace(`mbface${face}n`, src, d);
+      const ff = madeFace(`mbface${face}n`, src, d);
       // (a CJK companion's (setCjkFace) kept with it, gone as it goes; one of its files the system has not: the rest
       // narrow as they are)
       loads.push(ff.load().then(() => {
@@ -14939,7 +14952,7 @@ void main() {
     const ligGen = faceLigGen.get(face) || 0;
     let ff;
     try {
-      ff = new FontFace(`mbface${face}`, src, faceDescriptors(face, weight));
+      ff = madeFace(`mbface${face}`, src, faceDescriptors(face, weight));
     } catch (error) {
       if ((faceCancelGen.get(face) || 0) === gen) {
         dispatchHostEvent('invar:face', { face, weight, ok: false, error });
@@ -15034,7 +15047,7 @@ void main() {
       const pending = !entry.settled;
       let ff;
       try {
-        ff = new FontFace(`mbface${face}`, entry.src, faceDescriptors(face, entry.weight));
+        ff = madeFace(`mbface${face}`, entry.src, faceDescriptors(face, entry.weight));
       } catch (error) {
         if (pending && entry.settle && liveLig()) entry.settle(false, error);
         continue;
@@ -15065,7 +15078,7 @@ void main() {
         d.featureSettings = d.featureSettings ? `${d.featureSettings}, "pwid" 1` : '"pwid" 1';
         let ff;
         try {
-          ff = new FontFace(`mbface${face}n`, entry.src, d);
+          ff = madeFace(`mbface${face}n`, entry.src, d);
         } catch {
           continue;
         }
@@ -15171,7 +15184,7 @@ void main() {
     const narrow = narrowFaces.has(face);
     const tabs = TAB_COPIES.filter((tab) => tab.faces.has(face));
     const load = (family, [src, , desc], more) => {
-      const ff = new FontFace(family, src, { ...desc, ...more });
+      const ff = madeFace(family, src, { ...desc, ...more });
       return ff.load().then(() => {
         if (cjkFiles.get(face) !== files) return false;
         document.fonts.add(ff);
@@ -15773,6 +15786,25 @@ void main() {
   // the whole pixel column its quad is put on a glyph at it is drawn (win_text.cpp's sub_dx, the same).
   const subDx = (sub) => sub === 1 ? 0.25 : sub === 2 ? -0.5 : sub === 3 ? -0.25 : 0;
 
+  // `e`'s bounds, unscaled, and how far its ink is moved to stand in the widest digit's room (tabShift): once for each
+  // state of the faces.
+  function measureGlyph(e) {
+    if (e.bgen === boundsGen) return;
+    const f = font(e.size, e.weight, e.style);
+    setMFont(f);
+    const m = mctx.measureText(e.c);
+    e.bl = m.actualBoundingBoxLeft;
+    e.br = m.actualBoundingBoxRight;
+    e.ba = m.actualBoundingBoxAscent;
+    e.bd = m.actualBoundingBoxDescent;
+    if (e.style & 32 && isDigit(e.c) && !tnumDrawn(e.style)) {
+      const fs = getFontState(f);
+      e.tabShift = (tabWidth(fs) - asciiWidth(fs, e.c.charCodeAt(0))) / 2;
+    } else {
+      e.tabShift = 0;
+    }
+    e.bgen = boundsGen;
+  }
   // `e` drawn in black, a pixel round its bounds: its box (in `e`) and its picture, held for H.glyphPut (where it
   // goes in the atlas is the app's: hostapi's atlas.pion). Its ink drawn moved right by its phase (`fullKey`'s), and a
   // digit of words whose digits are one width (style & 32) by as much again as centres it in the widest's room; the
@@ -15785,49 +15817,12 @@ void main() {
   function rasterizeGlyph(e, fullKey, ahead = false) {
     const sc = dpr;
     const sub = (fullKey >>> 26) & 7;
-    if (e.bgen !== boundsGen) {
-      const f = font(e.size, e.weight, e.style);
-      setMFont(f);
-      const m = mctx.measureText(e.c);
-      e.bl = m.actualBoundingBoxLeft;
-      e.br = m.actualBoundingBoxRight;
-      e.ba = m.actualBoundingBoxAscent;
-      e.bd = m.actualBoundingBoxDescent;
-      if (e.style & 32 && isDigit(e.c) && !tnumDrawn(e.style)) {
-        const fs = getFontState(f);
-        e.tabShift = (tabWidth(fs) - asciiWidth(fs, e.c.charCodeAt(0))) / 2;
-      } else {
-        e.tabShift = 0;
-      }
-      e.bgen = boundsGen;
-    }
+    measureGlyph(e);
     const shiftPx = e.tabShift * sc + (sub < 4 ? subDx(sub) : 0);
-    // whole pixels each way from the baseline, so every glyph's baseline is
-    // on a pixel row of its bitmap and glyphs on one line line up (two pixels of room: a canvas's antialiasing reaches
-    // past the ink's bounds it says; the picture is trimmed to a pixel round its ink once drawn, glyphTrim)
-    const pad = 2;
-    const x0 = Math.floor(-e.bl * sc + shiftPx) - pad, x1 = Math.ceil(e.br * sc + shiftPx) + pad;
-    const a = Math.ceil(e.ba * sc), d = Math.ceil(e.bd * sc);
-    const pw = x1 - x0, ph = a + d + 2 * pad;
-    // (larger than 512 a side once trimmed: none, glyphTrim's; a picture of 512 drawn with its room before then)
-    if (pw <= 2 * pad || ph <= 2 * pad || pw > 512 + 2 * (pad - 1) || ph > 512 + 2 * (pad - 1)) return GLYPH_EMPTY;
-    if (pw > rc.width || ph > rc.height) {
-      // (grown by 64 px steps, to the largest glyph yet: a canvas sized anew forgets its state, set again here)
-      rc.width = Math.max(rc.width, Math.ceil(pw / 64) * 64);
-      rc.height = Math.max(rc.height, Math.ceil(ph / 64) * 64);
-      rctxFont = '';
-      // drawn in black, as words are mostly dark on light: a canvas makes light words on nothing heavier (its text's
-      // contrast and gamma for light ink), and words drawn from a white glyph were a sixth bolder than the Mac's app
-      // draws them (Han and Latin alike: 328580 against 282186 of ink, white and black, at 24 px)
-      rctx.fillStyle = '#000';
-      rctx.textBaseline = 'alphabetic';
-    }
-    rctx.clearRect(0, 0, pw, ph);
-    const rf = font(e.size * sc, e.weight, e.style);
-    if (rf !== rctxFont) { rctx.font = rf; rctxFont = rf; }
-    rctx.fillText(e.c, -x0 + shiftPx, pad + a);
-    // (read back always: its picture trimmed to its ink, glyphTrim, and put in the atlas as read)
-    const img = rctx.getImageData(0, 0, pw, ph);
+    const p = glyphPicture(rc, rctx, e.c, font(e.size * sc, e.weight, e.style), sc, shiftPx, e.bl, e.br, e.ba, e.bd, rctxFont);
+    if (!p) return GLYPH_EMPTY;
+    rctxFont = p.font;
+    const { img, x0, y0 } = p;
     // (drawn ahead: whether it has colours read wherever its face's state might ask, the state left as it is till
     // the glyph is taken, glyphColour then, in the order the frames take them, as drawn now)
     let color = 0, scanned = -1;
@@ -15838,8 +15833,39 @@ void main() {
     const tw = t.img.width, th = t.img.height;
     return {
       empty: false, key: fullKey, img: t.img, pw: tw, ph: th, color, scanned,
-      w: tw / sc, h: th / sc, ox: (x0 + t.dx) / sc, oy: (t.dy - a - pad) / sc, bytes: tw * th * 4,
+      w: tw / sc, h: th / sc, ox: (x0 + t.dx) / sc, oy: (t.dy + y0) / sc, bytes: tw * th * 4,
     };
+  }
+  // The character or cluster `c` drawn in `font`, moved right by `shiftPx`, in the top left corner of the canvas `rc`
+  // (`ctx` its context; grown to it, never shrunk) and read back: { img, x0, y0 (where its left and top are from the baseline's start, in
+  // pixels), font (what the canvas's font is now) }; null where it has no size or is over 512 a side. `bl` `br` `ba`
+  // `bd`: its bounds, unscaled. (Whole in itself, as glyphTrim, scanColour and mayBeColour are: the worker's too.)
+  function glyphPicture(rc, ctx, c, font, sc, shiftPx, bl, br, ba, bd, fontNow) {
+    // whole pixels each way from the baseline, so every glyph's baseline is
+    // on a pixel row of its bitmap and glyphs on one line line up (two pixels of room: a canvas's antialiasing reaches
+    // past the ink's bounds it says; the picture is trimmed to a pixel round its ink once drawn, glyphTrim)
+    const pad = 2;
+    const x0 = Math.floor(-bl * sc + shiftPx) - pad, x1 = Math.ceil(br * sc + shiftPx) + pad;
+    const a = Math.ceil(ba * sc), d = Math.ceil(bd * sc);
+    const pw = x1 - x0, ph = a + d + 2 * pad;
+    // (larger than 512 a side once trimmed: none, glyphTrim's; a picture of 512 drawn with its room before then)
+    if (pw <= 2 * pad || ph <= 2 * pad || pw > 512 + 2 * (pad - 1) || ph > 512 + 2 * (pad - 1)) return null;
+    if (pw > rc.width || ph > rc.height) {
+      // (grown by 64 px steps, to the largest glyph yet: a canvas sized anew forgets its state, set again here)
+      rc.width = Math.max(rc.width, Math.ceil(pw / 64) * 64);
+      rc.height = Math.max(rc.height, Math.ceil(ph / 64) * 64);
+      fontNow = '';
+      // drawn in black, as words are mostly dark on light: a canvas makes light words on nothing heavier (its text's
+      // contrast and gamma for light ink), and words drawn from a white glyph were a sixth bolder than the Mac's app
+      // draws them (Han and Latin alike: 328580 against 282186 of ink, white and black, at 24 px)
+      ctx.fillStyle = '#000';
+      ctx.textBaseline = 'alphabetic';
+    }
+    ctx.clearRect(0, 0, pw, ph);
+    if (font !== fontNow) ctx.font = font;
+    ctx.fillText(c, -x0 + shiftPx, pad + a);
+    // (read back always: its picture trimmed to its ink, glyphTrim, and put in the atlas as read)
+    return { img: ctx.getImageData(0, 0, pw, ph), x0, y0: -a - pad, font };
   }
   // drawn in black: a cluster with colours of its own (grey ones too: any pixel of some opacity not black) is an
   // emoji's
@@ -15941,7 +15967,10 @@ void main() {
       if (c !== undefined) {
         aheadCache.delete(key);
         aheadBytes -= c.r.bytes;
-        if (c.e === e && c.bgen === boundsGen && c.dpr === dpr && c.gen === generation) {
+        if (c.faces !== null && (c.faces !== glyphFaces || !glyphFacesNow())) {
+          // (the worker's, and the page's faces are others since: measured again too)
+          e.bgen = -1;
+        } else if (c.e === e && c.bgen === boundsGen && c.dpr === dpr && c.gen === generation) {
           r = c.r;
           // (its colour told now, by the face's state as this frame finds it: glyphColour)
           if (r.scanned >= 0) {
@@ -15953,6 +15982,7 @@ void main() {
     }
     if (r === null) {
       if (aheadQueue.size !== 0) aheadQueue.delete(key);
+      if (aheadSent.size !== 0) aheadSent.delete(key);
       r = rasterizeGlyph(e, key);
     }
     applyGlyph(e, r);
@@ -15971,13 +16001,15 @@ void main() {
     for (let i = 0; i < n && aheadQueue.size < GLYPH_AHEAD_QUEUE_MAX; i++) {
       const k = keys[i] | 0;
       // (bits 28 and up are no glyph key's: text.pion's keys are an index and a phase, bits 26..27)
-      if ((k & ~0x0FFFFFFF) !== 0 || !entries[k & 0x03FFFFFF] || aheadCache.has(k)) continue;
+      if ((k & ~0x0FFFFFFF) !== 0 || !entries[k & 0x03FFFFFF] || aheadCache.has(k) || aheadSent.has(k)) continue;
       aheadQueue.add(k);
     }
+    glyphWorkerAsk();
     scheduleGlyphAhead(0);
   };
   // One drawn ahead kept, the oldest let go of first as far as it needs room (one over 8 MB alone not kept at all).
-  const keepGlyphAhead = (key, e, r) => {
+  // `faces`: of one the worker drew, the page's faces it was drawn with.
+  const keepGlyphAhead = (key, e, r, faces = null) => {
     if (r.bytes > GLYPH_AHEAD_MAX_BYTES) return;
     while (aheadCache.size !== 0
       && (aheadCache.size >= GLYPH_AHEAD_MAX_ENTRIES || aheadBytes + r.bytes > GLYPH_AHEAD_MAX_BYTES)) {
@@ -15985,7 +16017,7 @@ void main() {
       aheadBytes -= aheadCache.get(old).r.bytes;
       aheadCache.delete(old);
     }
-    aheadCache.set(key, { e, r, bgen: boundsGen, dpr, gen: generation });
+    aheadCache.set(key, { e, r, bgen: boundsGen, dpr, gen: generation, faces });
     aheadBytes += r.bytes;
   };
   // Every glyph drawn ahead and asked for let go of, and the idle time or wait asked for called off: text changed (a
@@ -15994,6 +16026,7 @@ void main() {
     aheadCache.clear();
     aheadBytes = 0;
     aheadQueue.clear();
+    glyphWorkerForget();
     if (aheadIdle) {
       if (typeof cancelIdleCallback === 'function') cancelIdleCallback(aheadIdle);
       aheadIdle = 0;
@@ -16059,6 +16092,279 @@ void main() {
     }
     return false;
   };
+  // ---- glyphs drawn ahead off this thread ----
+  // Drawing a glyph and reading it back was the largest single part of a list's scrolling on a phone, ahead or not: it
+  // took the light frames' time, and what those had not for came due in the frame that showed it. Where the browser has
+  // a worker draw text (OffscreenCanvas, and FontFace there), what is asked ahead is drawn by one, with faces of its own
+  // made of the same files; its pictures are kept as those drawn here in idle time are (keepGlyphAhead).
+  // The same glyph as here, where the same face draws it. A face of the page's has the same characters there, being made
+  // of the same file with the same descriptors: so the worker's are the page's own as they are now, in their order,
+  // looked at as glyphs are given, as they come back and as they are shown (glyphFacesNow), and none is used where one
+  // is not to be had there. A character none of them has is the system's, picked by the same font and browser, and by the language: so
+  // of each block (glyphKind) one glyph the languages draw apart is drawn here too and held to the worker's to the byte,
+  // and every glyph by its bounds, measured here as they would be to draw it; where either is not the same, the block is
+  // drawn here, as before. What a system font may have one of and not the next (glyphWhole) is always drawn here.
+  // What the worker runs, whole in itself but for what it is given.
+  function glyphWorkerMain(glyphPicture, glyphTrim, scanColour) {
+    const mctx = new OffscreenCanvas(1, 1).getContext('2d');
+    const rc = new OffscreenCanvas(1, 1), rctx = rc.getContext('2d', { willReadFrequently: true });
+    rctx.fillStyle = '#000';
+    rctx.textBaseline = 'alphabetic';
+    let mfont = '', rfont = '', ready = Promise.resolve();
+    const made = new Map();
+    const setFaces = ({ faces, use, lang }) => {
+      for (const [id, family, src, desc] of faces) made.set(id, new FontFace(family, src, desc));
+      if (lang && 'lang' in rctx) mctx.lang = rctx.lang = lang;
+      return Promise.all(use.map((id) => made.get(id).load())).then(() => {
+        self.fonts.clear();
+        for (const id of use) self.fonts.add(made.get(id));
+        for (const id of [...made.keys()]) if (!use.includes(id)) made.delete(id);
+        mfont = rfont = '';
+      });
+    };
+    // [its size, its left and top from the baseline's start, colours read (-1: not), its bounds] and its picture
+    const drawOne = ([c, fm, fr, shiftPx, scan], sc) => {
+      if (fm !== mfont) { mctx.font = fm; mfont = fm; }
+      const m = mctx.measureText(c);
+      const bounds = [m.actualBoundingBoxLeft, m.actualBoundingBoxRight, m.actualBoundingBoxAscent, m.actualBoundingBoxDescent];
+      const p = glyphPicture(rc, rctx, c, fr, sc, shiftPx, ...bounds, rfont);
+      if (!p) return [[0, 0, 0, 0, -1, ...bounds], null];
+      rfont = p.font;
+      const scanned = scan ? scanColour(p.img) : 0;
+      const t = glyphTrim(p.img);
+      if (!t || t.img.width > 512 || t.img.height > 512) return [[0, 0, 0, 0, scanned, ...bounds], null];
+      return [[t.img.width, t.img.height, p.x0 + t.dx, p.y0 + t.dy, scanned, ...bounds], t.img.data];
+    };
+    const drawAll = ({ id, sc, glyphs }) => {
+      const meta = [], px = [];
+      let len = 0;
+      for (const one of glyphs) {
+        const [m, d] = drawOne(one, sc);
+        meta.push(...m);
+        if (d) { px.push(d); len += d.length; }
+      }
+      const all = new Uint8ClampedArray(len);
+      let at = 0;
+      for (const d of px) { all.set(d, at); at += d.length; }
+      self.postMessage({ id, meta, px: all }, [all.buffer]);
+    };
+    // (one after another; whatever is thrown is said, and the page ends this worker then)
+    self.onmessage = ({ data }) => {
+      ready = ready.then(() => (data.use ? setFaces(data) : drawAll(data))).catch(() => self.postMessage({ failed: true }));
+    };
+  }
+  // A message no larger than this, in glyphs and in what their pictures may take (glyphRoom): the worker answers it
+  // whole, and the first in it are wanted first. What is with the worker in all: no more than may be kept.
+  const GLYPH_WORKER_BATCH = 32, GLYPH_WORKER_BATCH_BYTES = 1 << 20;
+  // about the most bytes the picture of `e` takes
+  const glyphRoom = (e) => 4 * Math.min(512, Math.ceil(e.size * dpr * 1.25) + 4) ** 2;
+  // null: not made yet; false: none to be had, or it failed
+  let glyphWorker = null, glyphWorkerGen = -1;
+  // the page's faces the worker was given, in their order, and whether they are the page's still, as they were made
+  // (found the same, not looked at again in the app's own frame: it takes many glyphs, and nothing else of the page's
+  // runs within it; anywhere else looked at each time)
+  let glyphFaces = [], glyphFacesHeld = false;
+  const glyphFacesNow = () => {
+    if (inFrame && glyphFacesHeld) return true;
+    let i = 0;
+    for (const ff of document.fonts) {
+      if (glyphFaces[i++] !== ff || faceMade.get(ff)[4] !== faceSays(ff)) return false;
+    }
+    if (i !== glyphFaces.length) return false;
+    glyphFacesHeld = true;
+    return true;
+  };
+  // Each message with the worker: id -> { gen, under, sc (what it is drawn under), list: [{ key, e, kind, probe }] }.
+  // aheadSent: key -> the id of the message it is in, so a key let go of and asked again is the later message's alone.
+  // One no longer here is not listened to when it comes back.
+  const glyphBatches = new Map();
+  // (what its pictures may take, id -> bytes and all of them together: till the worker has answered it, listened to or
+  // not, as it draws one let go of all the same)
+  const glyphBatchOut = new Map();
+  let glyphBatchNext = 1, glyphBatchRoom = 0;
+  const aheadSent = new Map();
+  // whether a kind of glyph comes from the worker as it does from here: true, false, the id of the message that will
+  // tell, or none where it is not known
+  const glyphKindSame = new Map();
+  // (one character of ASCII; or of what a Han face has all of: kana, the common Han, their stops and brackets, the full
+  // width ASCII; or a Hangul syllable. A letter with a mark, a symbol, a cluster: a face may have one and not the next)
+  const glyphWhole = (c) => {
+    if (c.length !== 1) return false;
+    const u = c.charCodeAt(0);
+    return (u > 0x20 && u < 0x7F) || (u >= 0x4E00 && u <= 0x9FA5) || (u >= 0x3041 && u <= 0x3093) || (u >= 0x30A1 && u <= 0x30F6)
+      || u === 0x30FC || (u >= 0x3001 && u <= 0x3002) || (u >= 0x300A && u <= 0x3011) || (u >= 0xFF01 && u <= 0xFF5E)
+      || (u >= 0xAC00 && u <= 0xD7A3);
+  };
+  const glyphKind = (e) => {
+    const u = e.c.charCodeAt(0);
+    return `${e.weight}/${e.style}/${u < 0x7F ? 'l' : u >= 0xAC00 && u <= 0xD7A3 ? 'k' : u >= 0x4E00 && u <= 0x9FA5 ? 'h'
+      : u >= 0x3041 && u <= 0x30FF ? 'n' : 'p'}`;
+  };
+  // (a bone, for Han; for the rest that the languages of Han set apart, one of its own; else the first asked for)
+  const GLYPH_PROBES = { h: '\u9AA8', n: '\u3042', p: '\uFF0C' };
+  // A message let go of: its keys still its own are given back (`again`: to be drawn after all), and the kinds it was
+  // to tell of are not known.
+  function glyphBatchEnd(id, again) {
+    const batch = glyphBatches.get(id);
+    glyphBatches.delete(id);
+    for (const { key, kind, probe } of batch.list) {
+      if (probe) {
+        if (glyphKindSame.get(kind) === id) glyphKindSame.delete(kind);
+      } else if (aheadSent.get(key) === id) {
+        aheadSent.delete(key);
+        if (again) aheadQueue.add(key);
+      }
+    }
+  }
+  function glyphWorkerForget(again = false) {
+    for (const id of [...glyphBatches.keys()]) glyphBatchEnd(id, again);
+    aheadSent.clear();
+  }
+  function glyphWorkerEnd(again = false) {
+    if (glyphWorker) glyphWorker.terminate();
+    glyphWorker = false;
+    glyphWorkerForget(again);
+    glyphBatchOut.clear();
+    glyphBatchRoom = 0;
+  }
+  // What was with the worker drawn here after all.
+  function glyphWorkerFailed() {
+    if (!glyphWorker) return;
+    glyphWorkerEnd(!stopped);
+    scheduleGlyphAhead(0);
+  }
+  function glyphWorkerReady() {
+    if (glyphWorker === false) return false;
+    if (glyphWorker === null) {
+      glyphWorker = false;
+      if (typeof Worker !== 'function' || typeof OffscreenCanvas !== 'function' || typeof Blob !== 'function' ||
+          H.env('INVAR_GLYPH_WORKER') === '0') return false;
+      try {
+        const src = `(${glyphWorkerMain})(${glyphPicture},${glyphTrim},${scanColour})`;
+        const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
+        glyphWorker = new Worker(url);
+        URL.revokeObjectURL(url);
+        glyphWorker.onerror = (e) => { if (e.preventDefault) e.preventDefault(); glyphWorkerFailed(); };
+        glyphWorker.onmessageerror = glyphWorkerFailed;
+        glyphWorker.onmessage = ({ data }) => glyphWorkerDrew(data);
+      } catch {
+        glyphWorker = false;
+        return false;
+      }
+    }
+    if (glyphWorkerGen === boundsGen && glyphFacesNow()) return true;
+    // the faces in the page as they are now, in their order; one not made here (a stylesheet's), or set otherwise since,
+    // is not to be had there
+    const use = [], faces = [], had = new Set(glyphFaces), now = [...document.fonts];
+    for (const ff of now) {
+      const made = faceMade.get(ff);
+      if (!made || made[4] !== faceSays(ff)) { glyphWorkerEnd(true); return false; }
+      use.push(made[0]);
+      if (had.has(ff)) continue;
+      let src = made[2];
+      const url = typeof src === 'string' && /^url\((".*")\)$/.exec(src);
+      if (url) src = `url(${JSON.stringify(new URL(JSON.parse(url[1]), document.baseURI).href)})`;
+      faces.push([made[0], made[1], src, made[3]]);
+    }
+    glyphFaces = now;
+    glyphWorkerGen = boundsGen;
+    glyphWorkerForget(true);
+    glyphKindSame.clear();
+    glyphWorker.postMessage({ use, faces, lang: document.documentElement?.lang || '' });
+    return true;
+  }
+  // Those waiting given to the worker, as far as there is room to keep them; the rest wait on (drawn here in idle time,
+  // where the worker's are not the same). As the page's own window is in place alone: another's scale is not the one
+  // glyphs are drawn ahead at.
+  function glyphWorkerAsk() {
+    if (aheadQueue.size === 0 || stopped || winActive !== 0 || !glyphWorkerReady()) return;
+    let list = [], glyphs = [], room = 0;
+    const send = () => {
+      if (list.length === 0) return;
+      const id = glyphBatchNext++;
+      glyphBatches.set(id, { gen: boundsGen, under: generation, sc: dpr, list });
+      glyphBatchOut.set(id, room);
+      glyphBatchRoom += room;
+      for (const { key, kind, probe } of list) {
+        if (probe) glyphKindSame.set(kind, id);
+        else aheadSent.set(key, id);
+      }
+      glyphWorker.postMessage({ id, sc: dpr, glyphs });
+      list = [];
+      glyphs = [];
+      room = 0;
+    };
+    const one = (key, e, kind, probe) => {
+      const need = glyphRoom(e), sub = (key >>> 26) & 7;
+      if (list.length >= GLYPH_WORKER_BATCH || (room > 0 && room + need > GLYPH_WORKER_BATCH_BYTES)) send();
+      room += need;
+      list.push({ key, e, kind, probe });
+      glyphs.push([e.c, font(e.size, e.weight, e.style), font(e.size * dpr, e.weight, e.style),
+        sub < 4 ? subDx(sub) : 0, faceOf(e.style) > 0]);
+    };
+    const probed = new Set();
+    for (const key of aheadQueue) {
+      if (aheadCache.size + aheadSent.size + list.length >= GLYPH_AHEAD_MAX_ENTRIES
+        || glyphBatchRoom + room > GLYPH_AHEAD_MAX_BYTES) break;
+      const e = entries[key & 0x03FFFFFF];
+      if (!e || fontVariantPending(e)) { aheadQueue.delete(key); continue; }
+      // (a digit moved by hand to a width of its own, tabShift, is drawn here)
+      if (!glyphWhole(e.c) || (e.style & 32 && isDigit(e.c) && !tnumDrawn(e.style))) continue;
+      const kind = glyphKind(e), same = glyphKindSame.get(kind);
+      if (same === false) continue;
+      if (same === undefined && !probed.has(kind)) {
+        probed.add(kind);
+        one(0, { c: GLYPH_PROBES[kind.at(-1)] || e.c, size: e.size, weight: e.weight, style: e.style, bgen: -1 }, kind, true);
+      }
+      aheadQueue.delete(key);
+      one(key, e, kind, false);
+    }
+    send();
+  }
+  // What the worker drew: kept, those still this message's, where they are as they would be drawn here.
+  function glyphWorkerDrew({ id, meta, px, failed }) {
+    if (failed) { glyphWorkerFailed(); return; }
+    if (!glyphWorker) return;
+    glyphBatchRoom -= glyphBatchOut.get(id);
+    glyphBatchOut.delete(id);
+    const batch = glyphBatches.get(id);
+    if (!batch) {
+      glyphWorkerAsk();
+      return;
+    }
+    if (batch.gen === boundsGen && batch.sc === dpr && batch.under === generation && glyphFacesNow()) {
+      let at = 0;
+      batch.list.forEach(({ key, e, kind, probe }, i) => {
+        const [w, h, ox, oy, scanned, ...bounds] = meta.slice(i * 9, i * 9 + 9), bytes = w * h * 4, sc = batch.sc;
+        const from = at;
+        at += bytes;
+        if (!probe && (aheadSent.get(key) !== id || glyphKindSame.get(kind) !== true)) return;
+        measureGlyph(e);
+        // (a picture of its own memory: a part of the message's would hold the whole of it as long as it is kept)
+        const r = w === 0 ? (scanned < 0 ? GLYPH_EMPTY : { empty: true, bytes: 0, scanned }) : {
+          empty: false, key, img: new ImageData(px.slice(from, at), w, h), pw: w, ph: h, color: 0, scanned,
+          w: w / sc, h: h / sc, ox: ox / sc, oy: oy / sc, bytes,
+        };
+        const same = e.bl === bounds[0] && e.br === bounds[1] && e.ba === bounds[2] && e.bd === bounds[3]
+          && (!probe || glyphSame(rasterizeGlyph(e, 0, true), r));
+        if (probe || !same) {
+          glyphKindSame.set(kind, same);
+          return;
+        }
+        aheadSent.delete(key);
+        keepGlyphAhead(key, e, r, glyphFaces);
+      });
+    }
+    // (those not kept wait again: asked again, or drawn here where their kind is not the same)
+    glyphBatchEnd(id, true);
+    glyphWorkerAsk();
+    scheduleGlyphAhead(0);
+  }
+  const glyphSame = (a, b) => {
+    if (a.empty !== b.empty || a.scanned !== b.scanned) return false;
+    if (a.empty) return true;
+    return a.pw === b.pw && a.ph === b.ph && a.ox === b.ox && a.oy === b.oy && a.img.data.every((v, i) => v === b.img.data[i]);
+  };
   // One waiting drawn ahead, the first asked for; whether it was drawn, not there already.
   function glyphAheadOne() {
     const key = aheadQueue.values().next().value;
@@ -16085,6 +16391,7 @@ void main() {
       return;
     }
     const start = performance.now();
+    glyphWorkerAsk();
     if (glyphAheadBusy(start)) {
       scheduleGlyphAhead(GLYPH_AHEAD_RETRY_MS);
       return;
@@ -16157,6 +16464,7 @@ void main() {
   };
   // A frame of the window in place begins (tick, tickSlot): one of its before it with none refused ends what was asked.
   const frameBegins = () => {
+    glyphFacesHeld = false;
     const r = refusals[winActive];
     if (!r) return;
     if (!r.inFrame) r.asked = false;

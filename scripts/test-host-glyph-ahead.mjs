@@ -8,9 +8,13 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 
-const source = readFileSync(new URL('../web/host.js', import.meta.url), 'utf8');
+// (HOST_JS: another build of it, the minified one a release serves)
+const source = readFileSync(process.env.HOST_JS || new URL('../web/host.js', import.meta.url), 'utf8');
 class TestImageData {
-  constructor(w, h) { this.width = w; this.height = h; this.data = new Uint8ClampedArray(w * h * 4); }
+  constructor(a, w, h) {
+    if (typeof a === 'number') { h = w; w = a; a = new Uint8ClampedArray(w * h * 4); }
+    this.width = w; this.height = h; this.data = a;
+  }
 }
 
 // A small hash of what was drawn, so each glyph's picture is its own and the same each time it is drawn.
@@ -20,7 +24,7 @@ const hash = (s) => {
   return h >>> 0;
 };
 
-async function makeHost({ idle = true, dpr = 2, big = false, red = '', fillMs = 0 } = {}) {
+async function makeHost({ idle = true, dpr = 2, big = false, red = '', fillMs = 0, worker = null, code = source } = {}) {
   const element = () => ({
     style: {}, listeners: new Map(), setAttribute() {}, removeAttribute() {}, appendChild() {}, remove() {},
     addEventListener(name, f) { this.listeners.set(name, [...(this.listeners.get(name) || []), f]); },
@@ -39,21 +43,24 @@ async function makeHost({ idle = true, dpr = 2, big = false, red = '', fillMs = 
   } });
   const canvas = { ...element(), width: 0, height: 0, getContext: () => gl, setPointerCapture() {},
     getBoundingClientRect: () => ({ width: 256, height: 256, left: 0, top: 0 }) };
-  let last = null;
-  const ctx2d = {
+  // (salt: what a canvas that draws text otherwise adds to what it drew)
+  // (left: how far left of its start it says a text's ink is; boom: what it cannot draw)
+  const makeCtx = (counts, fillMs = 0, { salt = () => '', left = () => 1, boom = '' } = {}) => {
+   let last = null;
+   return {
     font: '', fillStyle: '', textBaseline: '',
     measureText(s) {
       counts.measureText++;
-      return { width: 10, actualBoundingBoxLeft: 1, actualBoundingBoxRight: big ? 200 : 9,
+      return { width: 10, actualBoundingBoxLeft: left(s), actualBoundingBoxRight: big ? 200 : 9,
         actualBoundingBoxAscent: big ? 200 : 11, actualBoundingBoxDescent: 3 };
     },
     clearRect() {},
     // (fillMs: what each glyph's drawing takes on the page's clock)
-    fillText(s, x, y) { counts.fillText++; last = { s, x, y, font: this.font }; clock.now += fillMs; },
+    fillText(s, x, y) { if (boom.includes(s)) throw new Error('boom'); counts.fillText++; last = { s, x, y, font: this.font }; clock.now += fillMs; },
     getImageData(x, y, w, h) {
       counts.getImageData++;
       const data = new Uint8ClampedArray(w * h * 4);
-      const seed = hash(`${last.font}|${last.s}|${last.x}|${last.y}|${w}x${h}`);
+      const seed = hash(`${salt(last)}${last.font}|${last.s}|${last.x}|${last.y}|${w}x${h}`);
       // ink inside a pixel of room, its cover from the seed
       for (let yy = 2; yy < h - 2; yy++) {
         for (let xx = 2; xx < w - 2; xx++) {
@@ -65,7 +72,10 @@ async function makeHost({ idle = true, dpr = 2, big = false, red = '', fillMs = 
       }
       return { data, width: w, height: h };
     },
+   };
   };
+  const salt = { now: () => '', left: () => 1 };
+  const ctx2d = makeCtx(counts, fillMs, { salt: (l) => salt.now(l), left: (s) => salt.left(s) });
   const fonts = new Set();
   const document = {
     ...element(), fonts, body: element(), title: '',
@@ -99,8 +109,53 @@ async function makeHost({ idle = true, dpr = 2, big = false, red = '', fillMs = 
       if (i >= 0) { idleQ.splice(i, 1); counts.idleCancelled++; }
     };
   }
+  // A worker of its own realm, given only what one has; its messages wait for pump().
+  const workers = [];
+  if (worker) {
+    const blobs = new Map();
+    win.Blob = class { constructor(parts) { this.text = parts.join(''); } };
+    win.URL = class extends URL {
+      static createObjectURL(b) { blobs.set('blob:1', b.text); return 'blob:1'; }
+      static revokeObjectURL() {}
+    };
+    win.OffscreenCanvas = class {};
+    win.Worker = class {
+      constructor(url) {
+        if (worker.refused) throw new Error('refused');
+        const w = this, src = blobs.get(url);
+        Object.assign(this, { inbox: [], outbox: [], counts: { fillText: 0, getImageData: 0, measureText: 0 }, faces: [], ended: false });
+        const self = this.self = {
+          URL, Uint8ClampedArray, ImageData: TestImageData, fonts: new Set(), postMessage: (m) => w.outbox.push(m),
+          OffscreenCanvas: class {
+            constructor(cw, ch) { this.width = cw; this.height = ch; }
+            getContext() { return makeCtx(w.counts, 0, worker); }
+          },
+          FontFace: class {
+            constructor(...a) { this.args = a; w.faces.push(a); }
+            load() { return worker.noFace ? Promise.reject(new Error('no face')) : Promise.resolve(this); }
+          },
+        };
+        self.self = self;
+        vm.runInNewContext(src, self, { filename: 'glyph-worker.js' });
+        workers.push(this);
+      }
+      postMessage(m) { this.inbox.push(structuredClone(m)); }
+      terminate() { this.ended = true; }
+    };
+  }
+  // What is with the worker answered, and what that asks for, till nothing is.
+  const pump = async ({ hold = false } = {}) => {
+    for (const w of workers) {
+      while ((w.inbox.length || w.outbox.length) && !w.ended) {
+        while (w.inbox.length) w.self.onmessage({ data: w.inbox.shift() });
+        for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+        if (hold) return;
+        while (w.outbox.length && !w.ended) w.onmessage({ data: w.outbox.shift() });
+      }
+    }
+  };
   win.window = win;
-  vm.runInNewContext(source, win, { filename: 'host.js' });
+  vm.runInNewContext(code, win, { filename: 'host.js' });
   const H = win.__mbhost;
   let onFrame = null;
   H.run('glyph-ahead', (...a) => { if (onFrame) onFrame(...a); }, () => {}, () => {}, () => {}, () => {});
@@ -130,7 +185,7 @@ async function makeHost({ idle = true, dpr = 2, big = false, red = '', fillMs = 
   while (rafQ.length) runRaf();
   resetCounts();
   return {
-    H, win, canvas, counts, uploads, clock, idleQ, timers, rafQ, runIdle, runTimers, runRaf, resetCounts,
+    H, win, canvas, counts, uploads, clock, idleQ, timers, rafQ, runIdle, runTimers, runRaf, resetCounts, workers, pump, salt,
     setLost(v) { lost = v; }, setOnFrame(f) { onFrame = f; },
   };
 }
@@ -633,4 +688,326 @@ test('a slice begins no glyph once 5 ms have gone, however much idle time is lef
     assert.equal(b.timers.length, 0, 'no wait');
     assert.equal(b.counts.requestFrame + b.counts.rafs, 0, 'no frame asked');
   }
+});
+
+// ---- drawn by the worker ----
+const askAhead = (b, text) => { const k = keysOf(b.H, text); b.H.glyphsAhead(Int32Array.from(k), k.length); return k; };
+
+test('the worker draws what is asked ahead, byte for byte as drawn cold, with the faces the page has', async () => {
+  const text = '\u4E2D\u6587Ag';
+  const cold = await makeHost(), b = await makeHost({ worker: {} });
+  await b.H.faceAddAsync(3, 'https://example.com/a.woff2', 400);
+  b.resetCounts();
+  const keysC = keysOf(cold.H, text), keys = askAhead(b, text);
+  assert.equal(stats(b.H).queued, 0, 'all with the worker');
+  await b.pump();
+  const [w] = b.workers;
+  assert.equal(b.workers.length, 1);
+  assert.equal(w.self.fonts.size, b.win.document.fonts.size);
+  assert.ok(w.faces.length > 0 && w.faces.every((f) => f[1] === 'url("https://example.com/a.woff2")'), JSON.stringify(w.faces));
+  assert.equal(stats(b.H).entries, keys.length);
+  assert.equal(b.counts.fillText, 2, 'drawn here: one of each kind, to hold the worker\'s against');
+  b.resetCounts();
+  assert.deepEqual(keys.map((k, i) => glyphOf(b.H, k, 40 * i)), keysC.map((k, i) => glyphOf(cold.H, k, 40 * i)));
+  assert.equal(b.counts.fillText + b.counts.getImageData + b.counts.measureText, 0, 'taken: nothing drawn here');
+  assert.equal(b.counts.requestFrame, 0);
+  // asked again: its kinds are known, nothing drawn here
+  askAhead(b, 'xyz');
+  await b.pump();
+  assert.equal(b.counts.fillText, 0);
+  assert.equal(stats(b.H).entries, 3);
+});
+
+test('where the worker\'s bounds of one glyph are not the page\'s, though the first of its kind the same, it and its like are drawn here', async () => {
+  const text = 'Agqz';
+  const cold = await makeHost(), b = await makeHost({ worker: { left: (c) => c === 'q' ? 2 : 1, salt: (l) => l.s === 'q' ? 'other' : '' } });
+  const keysC = keysOf(cold.H, text), keys = askAhead(b, text);
+  await b.pump();
+  assert.equal(stats(b.H).entries, 2, 'those before it, held to the page\'s each');
+  b.clock.now += 1000;
+  while (b.runIdle()) await b.pump();
+  assert.equal(stats(b.H).entries, 4);
+  assert.deepEqual(keys.map((k, i) => glyphOf(b.H, k, 40 * i)), keysC.map((k, i) => glyphOf(cold.H, k, 40 * i)));
+});
+
+test('a face the page itself adds, its first of the kind held already: what the worker draws without it is not used', async () => {
+  for (const when of ['before it is asked', 'while the worker has it', 'once it is kept']) {
+    const b = await makeHost({ worker: {} });
+    askAhead(b, 'A');
+    await b.pump();
+    assert.equal(stats(b.H).entries, 1);
+    // (of `q` alone: drawn otherwise by the page from now on, and once kept, in other bounds too)
+    const left = (s) => s === 'q' && when === 'once it is kept' ? 4 : 1;
+    const add = () => { b.win.document.fonts.add({ family: 'mbface0' }); b.salt.now = (l) => l.s === 'q' ? 'theirs' : ''; b.salt.left = left; };
+    if (when === 'before it is asked') add();
+    const [k] = askAhead(b, 'q');
+    if (when === 'while the worker has it') add();
+    await b.pump();
+    if (when === 'once it is kept') {
+      assert.equal(stats(b.H).entries, 2);
+      add();
+    } else {
+      assert.equal(b.workers[0].ended, true, when);
+      assert.equal(stats(b.H).queued, 1, when);
+      b.clock.now += 1000;
+      while (b.runIdle()) {}
+    }
+    const cold = await makeHost();
+    cold.salt.now = b.salt.now;
+    cold.salt.left = left;
+    assert.deepEqual(glyphOf(b.H, k, 0), glyphOf(cold.H, keysOf(cold.H, 'q')[0], 0), when);
+  }
+});
+
+test('a face of the page\'s own set otherwise in place, the same object in the same order: what the worker draws is not used', async () => {
+  for (const when of ['before it is asked', 'while the worker has it', 'once it is kept']) {
+    const b = await makeHost({ worker: {} });
+    await b.H.faceAddAsync(3, 'https://example.com/a.woff2', 400);
+    askAhead(b, 'A');
+    await b.pump();
+    assert.equal(stats(b.H).entries, 1);
+    const fonts = [...b.win.document.fonts];
+    assert.ok(fonts.length > 0);
+    const set = () => { fonts[0].unicodeRange = 'U+0041'; b.salt.now = (l) => l.s === 'q' ? 'fallen back' : ''; };
+    if (when === 'before it is asked') set();
+    const [k] = askAhead(b, 'q');
+    if (when === 'while the worker has it') set();
+    await b.pump();
+    if (when === 'once it is kept') {
+      assert.equal(stats(b.H).entries, 2);
+      set();
+    }
+    assert.deepEqual([...b.win.document.fonts], fonts);
+    const cold = await makeHost();
+    cold.salt.now = b.salt.now;
+    assert.deepEqual(glyphOf(b.H, k, 0), glyphOf(cold.H, keysOf(cold.H, 'q')[0], 0), when);
+  }
+});
+
+test('a face added between two glyphs shown in one callback, or two frames: the second is not the worker\'s', async () => {
+  for (const how of ['one callback', 'two frames']) {
+    const cold = await makeHost(), b = await makeHost({ worker: {} });
+    const now = (l) => l.s === 'q' ? 'theirs' : '', left = (s) => s === 'q' ? 4 : 1;
+    const keysC = keysOf(cold.H, 'Aq');
+    const wantA = glyphOf(cold.H, keysC[0], 0);
+    Object.assign(cold.salt, { now, left });
+    const wantQ = glyphOf(cold.H, keysC[1], 40);
+    const [a, q] = askAhead(b, 'Aq');
+    await b.pump();
+    assert.equal(stats(b.H).entries, 2);
+    const add = () => { b.win.document.fonts.add({ family: 'mbface0' }); Object.assign(b.salt, { now, left }); };
+    const got = [];
+    b.resetCounts();
+    if (how === 'one callback') {
+      got.push(glyphOf(b.H, a, 0));
+      add();
+      got.push(glyphOf(b.H, q, 40));
+    } else {
+      let next = () => got.push(glyphOf(b.H, a, 0));
+      b.setOnFrame(() => next());
+      b.H.requestFrame();
+      b.runRaf();
+      add();
+      next = () => got.push(glyphOf(b.H, q, 40));
+      b.H.requestFrame();
+      b.runRaf();
+    }
+    assert.equal(b.counts.fillText, 1, how);
+    assert.deepEqual(got, [wantA, wantQ], how);
+  }
+});
+
+test('the page\'s faces are looked at once in a frame, however many glyphs it takes', async () => {
+  const b = await makeHost({ worker: {} });
+  const keys = askAhead(b, 'ABCDEF');
+  await b.pump();
+  assert.equal(stats(b.H).entries, 6);
+  let looked = 0;
+  const fonts = b.win.document.fonts, each = fonts[Symbol.iterator].bind(fonts);
+  fonts[Symbol.iterator] = () => { looked++; return each(); };
+  b.setOnFrame(() => { looked = 0; for (const k of keys) b.H.glyph(k, new Float64Array(8)); assert.equal(looked, 1); looked = -1; });
+  b.H.requestFrame();
+  b.runRaf();
+  assert.equal(looked, -1);
+  assert.equal(stats(b.H).entries, 0);
+});
+
+test('what a face may have one of and not the next is drawn here, never by the worker: another face\'s there would not be seen', async () => {
+  // (drawn otherwise there, in the same bounds)
+  const own = 'a\u4E2D\u3042\uFF0C\uD55C', here = '\u015f\u00e9\u0634\u2026\u3400\u2500\u{1F600}';
+  const cold = await makeHost(), b = await makeHost({ worker: { salt: (l) => here.includes(l.s) ? 'other' : '' } });
+  const keysC = keysOf(cold.H, own + here), keys = askAhead(b, own + here);
+  await b.pump();
+  assert.equal(b.workers[0].counts.fillText, 5 + 5, 'its own, and one of each kind');
+  assert.equal(stats(b.H).entries, 5);
+  assert.equal(stats(b.H).queued, 7);
+  b.clock.now += 1000;
+  while (b.runIdle()) {}
+  assert.equal(stats(b.H).entries, 12);
+  assert.deepEqual(keys.map((k, i) => glyphOf(b.H, k, 40 * i)), keysC.map((k, i) => glyphOf(cold.H, k, 40 * i)));
+});
+
+test('the atlas\'s generation moved on with the first message out: asked again, all kept, and nothing sent round and round', async () => {
+  const b = await makeHost({ worker: {} });
+  const q = keysOf(b.H, 'q')[0];
+  b.H.glyph(q, new Float64Array(8));
+  askAhead(b, 'abc');
+  b.setLost(true);
+  assert.equal(b.H.glyphPut(q, 0, 0), false, 'refused');
+  b.setLost(false);
+  // (asked again before the old answer is back, and after)
+  askAhead(b, 'abc');
+  await b.pump();
+  askAhead(b, 'abcd');
+  await b.pump();
+  assert.equal(stats(b.H).entries, 4);
+  assert.equal(stats(b.H).queued, 0);
+  assert.ok(b.workers[0].counts.fillText < 20, `the worker drew ${b.workers[0].counts.fillText}`);
+});
+
+test('asked while another window is in place: waits, and is given to the worker as the page is', async (t) => {
+  const at = '  let winActive = 0, winsOpen = 0;';
+  if (!source.includes(at)) return t.skip('a minified build: no name to set');
+  const b = await makeHost({ worker: {}, code: source.replace(at, `${at} globalThis.__winAt = (n) => { winActive = n; };`) });
+  b.win.__winAt(1);
+  askAhead(b, 'abc');
+  assert.equal(b.workers.length, 0);
+  assert.equal(stats(b.H).queued, 3);
+  b.win.__winAt(0);
+  b.runIdle();
+  await b.pump();
+  assert.equal(stats(b.H).entries, 3);
+  assert.equal(b.workers[0].counts.fillText, 4);
+});
+
+test('the worker throwing over a later message ends it, and all it had is drawn here', async () => {
+  const b = await makeHost({ worker: { boom: 'y' } });
+  askAhead(b, 'abc');
+  await b.pump();
+  assert.equal(stats(b.H).entries, 3);
+  askAhead(b, 'xyz');
+  askAhead(b, 'uvw');
+  await b.pump();
+  assert.equal(b.workers[0].ended, true);
+  assert.equal(stats(b.H).queued, 6);
+  b.clock.now += 1000;
+  while (b.runIdle()) {}
+  assert.equal(stats(b.H).entries, 9);
+  assert.equal(b.workers.length, 1, 'not begun again');
+});
+
+test('each picture kept holds its own memory alone, and what is with the worker is bounded in bytes too', async () => {
+  const b = await makeHost({ worker: {} });
+  const made = [];
+  b.win.ImageData = class extends TestImageData { constructor(...a) { super(...a); made.push(this); } };
+  askAhead(b, 'abc');
+  await b.pump();
+  assert.ok(made.length >= 3);
+  for (const img of made) assert.equal(img.data.buffer.byteLength, img.width * img.height * 4);
+  // 400 px glyphs, a megabyte each at most: one a message, and no more than 8 MB of them out at once
+  const big = await makeHost({ worker: {} });
+  const keys = keysOf(big.H, 'abcdefghijklmnopqrstuvwxyz', 200);
+  big.H.glyphsAhead(Int32Array.from(keys), keys.length);
+  const out = big.workers[0].inbox.filter((m) => m.glyphs);
+  assert.ok(out.every((m) => m.glyphs.length === 1), JSON.stringify(out.map((m) => m.glyphs.length)));
+  assert.ok(out.length <= 9 && out.length > 4, `${out.length} out`);
+  await big.pump();
+  assert.equal(stats(big.H).queued, 0, 'the rest as those come back');
+});
+
+test('a kind of glyph the worker draws otherwise is drawn here', async () => {
+  const text = '\u4E2D\u6587Ag';
+  const cold = await makeHost(), b = await makeHost({ worker: { salt: (l) => l.s.charCodeAt(0) >= 0x2000 ? 'other' : '' } });
+  const keysC = keysOf(cold.H, text), keys = askAhead(b, text);
+  await b.pump();
+  assert.equal(stats(b.H).entries, 2, 'the Latin ones kept');
+  assert.equal(stats(b.H).queued, 2, 'the Han ones wait to be drawn here');
+  b.clock.now += 1000;
+  while (b.runIdle()) {}
+  assert.equal(stats(b.H).entries, 4);
+  assert.deepEqual(keys.map((k, i) => glyphOf(b.H, k, 40 * i)), keysC.map((k, i) => glyphOf(cold.H, k, 40 * i)));
+});
+
+test('what the worker drew before text, the scale or a face changed is dropped', async () => {
+  const change = {
+    dpr: (b) => { b.win.devicePixelRatio = 3; b.H.requestFrame(); b.runRaf(); },
+    face: (b) => b.H.faceClear(3),
+    stop: (b) => b.H.stop(),
+  };
+  for (const [why, does] of Object.entries(change)) {
+    const b = await makeHost({ worker: {} });
+    await b.H.faceAddAsync(3, 'https://example.com/a.woff2', 400);
+    askAhead(b, 'abc');
+    await b.pump({ hold: true });
+    assert.ok(b.workers[0].outbox.length > 0);
+    does(b);
+    await b.pump();
+    assert.equal(stats(b.H).entries, 0, why);
+    assert.equal(b.workers[0].ended, why === 'stop', why);
+    if (why === 'stop') continue;
+    // asked again: drawn as things are now
+    const keys = askAhead(b, 'abc');
+    await b.pump();
+    assert.equal(stats(b.H).entries, 3, why);
+    const cold = await makeHost({ dpr: b.win.devicePixelRatio });
+    const sc = b.win.devicePixelRatio;
+    assert.deepEqual(keys.map((k, i) => glyphOf(b.H, k, 40 * i, sc)), keysOf(cold.H, 'abc').map((k, i) => glyphOf(cold.H, k, 40 * i, sc)), why);
+  }
+});
+
+test('a glyph shown while the worker has it is drawn at once, and the worker\'s let go', async () => {
+  const b = await makeHost({ worker: {} });
+  const [k] = askAhead(b, 'a');
+  b.resetCounts();
+  glyphOf(b.H, k, 0);
+  assert.equal(b.counts.fillText, 1);
+  await b.pump();
+  assert.equal(stats(b.H).entries, 0);
+});
+
+test('no worker to be had, one that fails, or a face not made here: drawn here in idle time as before', async () => {
+  const cases = {
+    refused: { worker: { refused: true } },
+    'no face': { worker: { noFace: true }, face: true },
+    error: { worker: {}, does: (b) => b.workers[0].onerror({ preventDefault() {} }) },
+    'a stylesheet\'s face': { worker: {}, before: (b) => b.win.document.fonts.add({ family: 'theirs' }) },
+  };
+  for (const [why, { worker, face, before, does }] of Object.entries(cases)) {
+    const b = await makeHost({ worker });
+    if (face) await b.H.faceAddAsync(3, 'https://example.com/a.woff2', 400);
+    if (before) before(b);
+    askAhead(b, 'abc');
+    if (does) does(b);
+    await b.pump();
+    for (const w of b.workers) assert.equal(w.ended, true, why);
+    assert.equal(stats(b.H).queued, 3, why);
+    b.clock.now += 1000;
+    while (b.runIdle()) {}
+    assert.equal(stats(b.H).entries, 3, why);
+  }
+});
+
+test('what was let go of still counts till the worker has answered it: no more than 8 MB out through any number of changes', async () => {
+  const b = await makeHost({ worker: {} });
+  const text = 'abcdefghijklmnopqrstuvwxyz';
+  const q = keysOf(b.H, 'q')[0];
+  const out = () => b.workers[0].inbox.filter((m) => m.glyphs).length;
+  let first = 0;
+  for (let i = 0; i < 6; i++) {
+    const keys = keysOf(b.H, text, 200);
+    b.H.glyphsAhead(Int32Array.from(keys), keys.length);
+    if (i === 0) first = out();
+    assert.equal(out(), first, `a megabyte each: ${out()} out after ${i} changes`);
+    b.H.glyph(q, new Float64Array(8));
+    b.setLost(true);
+    assert.equal(b.H.glyphPut(q, 0, 0), false);
+    b.setLost(false);
+  }
+  assert.ok(first > 4 && first <= 9, `${first}`);
+  // answered: room again
+  const keys = keysOf(b.H, text, 200);
+  b.H.glyphsAhead(Int32Array.from(keys), keys.length);
+  await b.pump();
+  assert.equal(stats(b.H).queued, 0);
+  assert.ok(stats(b.H).entries > 0);
 });
