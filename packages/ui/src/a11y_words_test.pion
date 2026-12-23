@@ -1,0 +1,265 @@
+import "signals"
+import "view"
+
+///| Check what the host retained, in reading order. Tester also compares
+/// every update with a fresh reading of the tree.
+fn a11y_words_expect(t : Tester, want : String) -> Unit {
+  t.frame()
+  let s = StringBuilder()
+  for line in t.a11y_said().split("\n") {
+    if line == "" { continue }
+    let parts = line.split("\u{1f}")
+    s.write_string(parts[3] + "[" + parts[9] + "]")
+    if parts[3] == "Text" {
+      debug_assert(parts[15] == "", "no action on plain words")
+    }
+  }
+  debug_assert(s.to_string() == want, "heard " + s.to_string() + ", expected " + want)
+}
+
+test "a11y words: two equal messages, a blank and a hidden message" {
+  let t = Tester::tree(fn(root : view::View) {
+    for _i in 0..<2 {
+      root.box(fn(card : view::View) {
+        card.box(fn(v : view::View) { v.words("Tomorrow") })
+      })
+    }
+    root.box(fn(v : view::View) { v.words("  \t ") })
+    root.box(fn(v : view::View) { v.hides(true).words("Hidden") })
+    root.box(fn(v : view::View) { v.words("Invisible").alpha(0.0) })
+  })
+  let passes = g().a11y.passes
+  t.frame()
+  debug_assert(g().a11y.passes == passes, "no reader")
+  t.set_a11y(true)
+  a11y_words_expect(t, "Text[Tomorrow]Text[Tomorrow]")
+  t.dispose()
+}
+
+test "a11y words: the group has no name, each message stands alone" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(gp : view::View) {
+      gp.says(Some(view::said(.Group)))
+      gp.box(fn(v : view::View) { v.words("One") })
+      gp.box(fn(v : view::View) { v.words("Two") })
+    })
+  })
+  t.set_a11y(true)
+  a11y_words_expect(t, "Group[]Text[One]Text[Two]")
+  t.dispose()
+}
+
+test "a11y words: a control speaks once, a labelled row and cell keep their content" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.says(Some(view::said(.Button)))
+      for word in ["Save", "copy"] {
+        b.box(fn(v : view::View) { v.words(word) })
+      }
+    })
+    for role in [view::Role::Button, .Link, .Meter, .TextField, .Row, .Cell, .ListItem] {
+      root.box(fn(b : view::View) {
+        b.says(Some(view::said(role, label="Name")))
+        b.box(fn(v : view::View) { v.words("Body") })
+      })
+    }
+  })
+  t.set_a11y(true)
+  a11y_words_expect(t, "Button[Save copy]Button[Name]Link[Name]Meter[Name]TextField[Name]Row[Name]Text[Body]Cell[Name]Text[Body]ListItem[Name]Text[Body]")
+  t.dispose()
+}
+
+test "a11y words: complete fragments of the name, value and changing description" {
+  let desc = signals::signal("仅未读")
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.says(view::Live::By(fn() { Some(view::said(.Group, label="收件箱", description=desc.get(), value="13 items")) }))
+      for word in ["收件箱", "仅未读", "13", "3", "未读", "来自小林"] {
+        b.box(fn(v : view::View) { v.words(word) })
+      }
+    })
+  })
+  t.set_a11y(true)
+  let rest = "Text[3]Text[未读]Text[来自小林]"
+  a11y_words_expect(t, "Group[收件箱]" + rest)
+  desc.set("全部")
+  a11y_words_expect(t, "Group[收件箱]Text[仅未读]" + rest)
+  desc.set("仅未读")
+  a11y_words_expect(t, "Group[收件箱]" + rest)
+  t.dispose()
+}
+
+test "a11y words: visibility and blank transitions replace the host's children" {
+  let alpha = signals::signal(1.0)
+  let word = signals::signal("Hello")
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.alpha(alpha)
+      b.box(fn(v : view::View) { v.words(word) })
+    })
+  })
+  t.set_a11y(true)
+  a11y_words_expect(t, "Text[Hello]")
+  alpha.set(0.0)
+  a11y_words_expect(t, "")
+  alpha.set(0.5)
+  a11y_words_expect(t, "Text[Hello]")
+  word.set(" ")
+  a11y_words_expect(t, "")
+  word.set("Bye")
+  a11y_words_expect(t, "Text[Bye]")
+  t.dispose()
+}
+
+test "a11y words: complete parts of a row, including punctuation and repeated matches" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(row : view::View) {
+      row.says(Some(view::said(.Group, label="Share link, 9,990, 46%", description="foobar (foo)", value="13.3")))
+      for word in ["Share link", "9,990", "46%", "foo", "990", "3", "13"] {
+        row.box(fn(v : view::View) { v.words(word) })
+      }
+    })
+  })
+  t.set_a11y(true)
+  a11y_words_expect(t, "Group[Share link, 9,990, 46%]Text[990]Text[3]Text[13]")
+  t.dispose()
+}
+
+test "a11y words: a live message changes just its own name" {
+  let word = signals::signal("Start")
+  let t = Tester::tree(fn(root : view::View) {
+    for role in [view::Role::Status, .Alert, .Timer] {
+      root.box(fn(b : view::View) {
+        b.says(Some(view::said(role)))
+        b.box(fn(v : view::View) { v.words(word) })
+      })
+    }
+  })
+  t.set_a11y(true)
+  a11y_words_expect(t, "Status[Start]Alert[Start]Timer[Start]")
+  word.set("End")
+  a11y_words_expect(t, "Status[End]Alert[End]Timer[End]")
+  a11y_words_expect(t, "Status[End]Alert[End]Timer[End]")
+  t.dispose()
+}
+
+test "a11y words: a group fades and changes role while holding a message" {
+  let alpha = signals::signal(1.0)
+  let role = signals::signal(view::Role::Group)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(gp : view::View) {
+      gp.group_alpha(alpha)
+      gp.box(fn(b : view::View) {
+        b.says(fn() { Some(view::said(role.get(), label="Name")) })
+        b.box(fn(v : view::View) { v.words("Body") })
+      })
+    })
+  })
+  t.set_a11y(true)
+  a11y_words_expect(t, "Group[Name]Text[Body]")
+  alpha.set(0.0)
+  a11y_words_expect(t, "Group[Name]")
+  alpha.set(1.0)
+  a11y_words_expect(t, "Group[Name]Text[Body]")
+  role.set(.Button)
+  a11y_words_expect(t, "Button[Name]")
+  role.set(.Row)
+  a11y_words_expect(t, "Row[Name]Text[Body]")
+  t.dispose()
+}
+
+test "a11y words: an amount drawn digit by digit has one spoken replacement" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(amount : view::View) {
+      amount.says(Some(view::said(.Text, label="Amount, $1,280.50")))
+      for digit in ["$", "1", ",", "2", "8", "0", ".", "5", "0"] {
+        amount.box(fn(v : view::View) { v.words(digit) })
+      }
+    })
+  })
+  t.set_a11y(true)
+  a11y_words_expect(t, "Text[Amount, $1,280.50]")
+  t.dispose()
+}
+
+test "a11y words: a plain caption has no action and keeps independent children reachable" {
+  let title = signals::signal("Title")
+  let body = signals::signal("Body")
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(p : view::View) {
+      p.over_xy(12.0, 20.0).size(200.0, 100.0).words(title).on_press(fn() { () })
+      p.box(fn(child : view::View) { child.over_xy(0.0, 30.0).words(body) })
+      p.box(fn(b : view::View) { b.over_xy(0.0, 60.0).says(Some(view::said(.Button, label="Go"))) })
+    })
+  }, unnamed_press_held=false)
+  t.set_a11y(true)
+  a11y_words_expect(t, "Text[Title]Text[Body]Button[Go]")
+  body.set("")
+  a11y_words_expect(t, "Text[Title]Button[Go]")
+  title.set("")
+  a11y_words_expect(t, "Button[Go]")
+  body.set("Body")
+  a11y_words_expect(t, "Text[Body]Button[Go]")
+  title.set("Title")
+  a11y_words_expect(t, "Text[Title]Text[Body]Button[Go]")
+  t.dispose()
+}
+
+test "a11y words: an earlier partial match overlaps a complete phrase" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.says(Some(view::said(.Group, label="xa, a, a")))
+      b.box(fn(v : view::View) { v.words("a, a") })
+    })
+  })
+  t.set_a11y(true)
+  a11y_words_expect(t, "Group[xa, a, a]")
+  t.dispose()
+}
+
+fn a11y_words_breaks(wrapping : Bool) -> Unit {
+  let keep = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.says(Some(view::said(.Group, label="a b")))
+      b.box(fn(v : view::View) {
+        v.size(200.0, 60.0).words("a\nb")
+        if wrapping {
+          v.words_look(fn() { view::WordsLook::of(14.0, wrap=keep.get()) })
+        } else {
+          v.words_look(view::WordsLook::of(14.0, wrap=false)).words_breaks(keep)
+        }
+      })
+    })
+  })
+  t.set_a11y(true)
+  for on in [false, true, false] {
+    keep.set(on)
+    t.frame()
+    debug_assert(t.a11y_said().contains("\u{1f}Text\u{1f}") == on, "separate line: " + t.a11y_said())
+  }
+  t.dispose()
+}
+
+test "a11y words: changing wrap can add or remove a caption" {
+  a11y_words_breaks(true)
+}
+
+test "a11y words: changing preserved breaks can add or remove a caption" {
+  a11y_words_breaks(false)
+}
+
+test "a11y words: a virtual scroll holder keeps its children" {
+  let sc = view::Scroll::new()
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(box : view::View) {
+      box.size(200.0, 80.0).scrolls(sc, fn(body : view::View) {
+        body.words("Holder")
+        body.box(fn(v : view::View) { v.over_xy(12.0, 30.0).words("Child") })
+      })
+    })
+  })
+  t.set_a11y(true)
+  a11y_words_expect(t, "Text[Child]")
+  t.dispose()
+}

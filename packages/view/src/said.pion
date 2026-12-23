@@ -1,6 +1,7 @@
 import "flex"
 import "collections"
 import "signals"
+import "utf16"
 
 // What a node is to whoever cannot see it (a screen reader) and to tests that find it as it would: its role, its
 // state, what can be done to it (ARIA's terms; ui's semantics.pion the old views', View::says the window's tree's).
@@ -120,11 +121,72 @@ pub fn Role::to_string(self : Role) -> String {
 }
 
 ///|
-/// Whether one of this role that says no label of its own is called by what it holds (Tree::words_within): all but
-/// author-named roles (`Table`, `Grid`, `Tree`, `List`, `Meter`), which are named by their author alone (ARIA
-/// name-from-author).
+/// Only an author can name these containers. Their contents remain
+/// individually readable, even when the container has no title.
 pub fn Role::named_by_held(self : Role) -> Bool {
-  self != Role::Table && self != Role::Grid && self != Role::Tree && self != Role::List && self != Role::Meter
+  match self {
+    .Table | .Grid | .Tree | .List | .Meter |
+    .Group | .Dialog | .AlertDialog | .Region | .Navigation | .Form | .TabPanel |
+    .Toolbar | .Menu | .MenuBar | .Listbox | .TabList | .RadioGroup | .ScrollArea => false
+    _ => true
+  }
+}
+
+///|
+/// ARIA roles with presentational children (a ScrollArea is not a scrollbar).
+/// Invar also treats a link, menu or tree item, field or combo as one target:
+/// its author names the whole control, including its visual caption.
+pub fn Role::speaks_as_one(self : Role) -> Bool {
+  match self {
+    .Button | .Checkbox | .Image | .MenuItemCheckbox | .MenuItemRadio | .Option |
+    .ProgressBar | .Radio | .Separator | .Slider | .Switch | .Tab | .Meter => true
+    .Link | .MenuItem | .TreeItem | .TextField | .Combobox => true
+    // An authored text alternative can stand for several painted runs,
+    // e.g. the individually animated digits of an amount.
+    .Text => true
+    _ => false
+  }
+}
+
+///|
+/// Punctuation separates runs too, except inside a number ("9,990" or
+/// "13.3"). Never split a run of CJK characters to find a partial name.
+fn said_boundary(field : String, i : Int, length : Int) -> Bool {
+  if i < 0 || i >= length { return true }
+  let c = utf16::code_unit_at(field, i).to_int()
+  if (c == 44 || c == 46) && i > 0 && i + 1 < length {
+    let a = utf16::code_unit_at(field, i - 1).to_int()
+    let b = utf16::code_unit_at(field, i + 1).to_int()
+    if a >= 48 && a <= 57 && b >= 48 && b <= 57 { return false }
+  }
+  c <= 32 || c == 0xA0 || (c >= 0x2000 && c <= 0x200A) ||
+  ((c < 0xD800 || c > 0xDFFF) && utf16::contains_char(",.:;!?()[]{}·—、。，：；！？（）　", c.unsafe_to_char()))
+}
+
+///|
+fn said_has_words(field : String, words : String) -> Bool {
+  if field == "" || words == "" { return false }
+  if field == words { return true }
+  guard utf16::find(field, words) is Some(first) else { return false }
+  let length = utf16::len(field)
+  let size = utf16::len(words)
+  let mut at = first
+  while at + size <= length {
+    if said_boundary(field, at - 1, length) && said_boundary(field, at + size, length) { return true }
+    // A complete phrase can overlap an earlier partial match.
+    guard utf16::find_from(field, words, at + 1) is Some(next) else { return false }
+    at = next
+  }
+  false
+}
+
+///|
+/// Is this text already read by the holder? A name taken from content
+/// includes every run that words_within reached, even across layout boxes.
+pub fn Role::speaks_words(self : Role, label : String, description : String, value : String, words : String) -> Bool {
+  if label == "" && self.named_by_held() { return true }
+  if label != "" && self.speaks_as_one() { return true }
+  said_has_words(label, words) || said_has_words(description, words) || said_has_words(value, words)
 }
 
 ///|
@@ -539,7 +601,7 @@ pub fn Tree::says_picture(self : Tree, id : NodeId) -> Bool {
 /// it holds in its order): what is read out of the window's tree (ui's semantics_tree splices each old
 /// view's in at its node), as it is now (what was told since the last frame said, no frame waited for).
 // hoist modal state & top-down projection/pressless/allowed in Tree::said_order (zero Drawn alloc)
-pub fn Tree::said_order(self : Tree) -> Array[SaidNode] {
+pub fn Tree::said_order(self : Tree, set? : (String, WordsLook) -> String) -> Array[SaidNode] {
   // (what each says as of now: what the change under way set so far pulled into it, as where things are is for an
   // event, Tree::laid_now; no frame drawn for it)
   signals::untracked(fn() { self.pull() })
@@ -555,6 +617,7 @@ pub fn Tree::said_order(self : Tree) -> Array[SaidNode] {
     let fast_proj = self.stickies.is_empty() && self.section_stickies.is_empty()
     said_order_walk_fast(
       out,
+      set,
       self,
       0,
       -1,
@@ -683,6 +746,40 @@ fn Tree::said_held_seen(self : Tree, id : NodeId, parent : Option[NodeId]) -> Sa
 pub struct SaidPass {
   pub entries : Array[SaidEntry]
   pub root : Option[Array[(Int, Array[SaidKid])]]
+}
+
+///|
+/// Plain words have no stored Said. Only a reading needs to find out
+/// whether an ancestor already spoke them. An explicit title cuts off
+/// name-from-content above it, but opacity still applies all the way up.
+fn Tree::plain_words(self : Tree, at : Int, set : (String, WordsLook) -> String) -> String {
+  let n = self.nodes[at]
+  // Keep declared entries and virtual scroll holders in their original roles.
+  if at == 0 || n.hosted() || !n.content_ready() || self.said_entry_at(at) ||
+  (n.words == "" && !n.draw_flag(content_cached)) {
+    return ""
+  }
+  let words = match n.content(self, at) {
+    Some(c) => if c.words_breaks { c.words } else { set(c.words, c.words_look) }
+    None => if n.look.words_breaks() { n.words } else { set(n.words, n.look.words_look) }
+  }
+  let part = words.trim()
+  if part == "" { return "" }
+  let mut i = at
+  let mut naming = true
+  while i >= 0 {
+    let up = self.nodes[i]
+    if up.look.alpha <= 0.0 || up.look.extra_part.group_alpha <= 0.0 { return "" }
+    if naming {
+      if up.hosted() { naming = false }
+      if up.interact.input.said is Some(s) {
+        if s.role.speaks_words(s.label, s.description, s.value, part) { return "" }
+        if s.label != "" { naming = false }
+      }
+    }
+    i = up.parent()
+  }
+  words
 }
 
 ///|
@@ -859,7 +956,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
     return SaidPass::{ entries: entries, root: None }
   }
   let kept_off = fn(at : Int) { !self.allows_at(at) || self.stack_at(at) <= under }
-  let read = fn(at : Int) { self.said_entry_at(at) && !kept_off(at) }
+  let read = fn(at : Int) { (self.said_entry_at(at) || self.plain_words(at, set) != "") && !kept_off(at) }
   let read_cap_1 = read; let self_cap_1 = self; ()
 
   let visited : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
@@ -869,20 +966,23 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
     let id = NodeId::{ at: at, gen: n.gen() }
     visited.set(at, true)
     let crossed = signals::ref_new(false)
-    let label = match n.interact.input.said {
+    let plain = self.plain_words(at, set)
+    let spoken = if plain == "" { n.interact.input.said } else { Some(said(.Text, label=plain)) }
+    let label = match spoken {
       Some(said) if said.label != "" => Some(said.label)
       Some(said) if words && said.role.named_by_held() =>
       Some(self.words_within(id, fn(h) {
         crossed.v = true
         hosted(h)
       }, set=set),)
-      // (a table: by its author alone)
-      // (a table: by its author alone)
+      // (a container named only by its author)
       Some(_) if words => Some("")
       Some(_) => Option::None
       Option::None => Some("")
     }
-    let held = if kids {
+    // Implicit entries are not stored on the node. Descendant changes
+    // mark the next declared holder, so collect their children here too.
+    let held = if kids || plain != "" {
       let out = []
       for k in self.kids_in_order(at) {
         tree_said_pass_gather_one(read_cap_1, self_cap_1, k, out, crossed)
@@ -910,11 +1010,11 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
     }
     entries.push(SaidEntry::{
       id: id,
-      said: n.interact.input.said,
+      said: spoken,
       rect: rect,
       disabled: self.pressless_at(at) || said_disabled(n.interact.input.said),
-      presses: self.presses_do(id),
-      focus: self.can_focus(id),
+      presses: plain == "" && self.presses_do(id),
+      focus: plain == "" && self.can_focus(id),
       label: label,
       kids: held,
       parent: parent,
@@ -1025,6 +1125,7 @@ pub fn Tree::node_pressless_own(self : Tree, id : NodeId) -> Bool {
 // top-down said_order traversal avoiding per-node Drawn allocation, projected() parent chains, and repeated allows/pressless walks
 fn said_order_walk_fast(
   out : Array[SaidNode],
+  set : Option[(String, WordsLook) -> String],
   self : Tree,
   at : Int,
   parent : Int,
@@ -1075,7 +1176,14 @@ fn said_order_walk_fast(
   }
   let mut next_parent = parent
   let mut next_depth = depth
-  if n.interact.input.said is Some(_) || n.hosted() {
+  let spoken = match set {
+    Some(f) if !hid && (n.words != "" || n.draw_flag(content_cached)) => {
+      let words = self.plain_words(at, f)
+      if words == "" { n.interact.input.said } else { Some(said(.Text, label=words)) }
+    }
+    _ => n.interact.input.said
+  }
+  if spoken is Some(_) || n.hosted() {
     let id = NodeId::{ at: at, gen: n.gen() }
     let rect = if anc_out {
       (0.0, 0.0, 0.0, 0.0)
@@ -1103,7 +1211,7 @@ fn said_order_walk_fast(
     }
     out.push(SaidNode::{
       id: id,
-      said: n.interact.input.said,
+      said: spoken,
       hosted: n.hosted(),
       allowed: allowed,
       hidden: hid,
@@ -1127,6 +1235,7 @@ fn said_order_walk_fast(
       }
       said_order_walk_fast(
         out,
+        set,
         self,
         k,
         next_parent,
@@ -1154,6 +1263,7 @@ fn said_order_walk_fast(
     while ki < klen {
       said_order_walk_fast(
         out,
+        set,
         self,
         self.kid_at(at, ki),
         next_parent,
@@ -1292,7 +1402,7 @@ fn tree_said_pass_walk(entry_cap : (Int, Option[NodeId], Double, Double, Double,
     let fresh = all || !known_cap(id)
     all = fresh
     let again = collections::ordered_map_get_mapkey(self_cap_2.said_again, at) == Some(n.gen())
-    entry_cap(at, parent, x, y, s, fresh || self_cap_2.words_rev_at(at) > seen_cap || again, fresh || self_cap_2.kids_rev_at(at) > seen_cap || again)
+    entry_cap(at, parent, x, y, s, fresh || self_cap_2.words_rev_at(at) > seen_cap || again, fresh || forced || self_cap_2.kids_rev_at(at) > seen_cap || again)
     up = Some(id)
   }
   for k in self_cap_2.kids_in_order(at) {

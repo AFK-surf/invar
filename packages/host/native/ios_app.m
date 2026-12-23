@@ -3383,7 +3383,7 @@ int32_t mb_host_keyboard(void) {
 // what changed, kept by its number; one whose node is gone is no element), held by the view (UIAccessibilityContainer:
 // its accessibilityElements) or by the element of what holds it (those of no use of their own, flags v, none: what they
 // hold their holder's). One that holds others and is a group (a dialog, a menu, a list, a region...) is a container of
-// them and no element itself, as UIKit's own are; any other is one element, what it holds read in its name. Its traits by
+// them and no element itself, as UIKit's own are; separate text under a leaf follows that element in the same container. Its traits by
 // its role and state, its label, value, hint and frame on the screen. What is asked of it (activate, a step up or down,
 // escape) goes to the app on @hostapi.a11y_channel. The app tells its widgets while VoiceOver or Switch Control runs; as
 // either comes on, a frame is asked for. As they change, VoiceOver is told the layout changed (and the screen, as a
@@ -3454,16 +3454,45 @@ static BOOL a11y_groups(MBA11yNode *n) {
       @"Toolbar", @"Region", @"Navigation", @"Form", @"ScrollArea", @"Table", @"Row", @"Cell", @"ColumnHeader",
       @"List", @"ListItem", @"Alert", @"Tree", @"Grid", @"RowHeader"
     ]];
-  return [groups containsObject:n.role] && a11y_shown_kids(n.nid).count > 0;
+  if (![groups containsObject:n.role] || !n.kids.count) return NO;
+  NSArray<NSNumber *> *kids = a11y_shown_kids(n.nid);
+  // A named row, cell or item used to be a stop. Adding plain text alone
+  // must not turn it into an unselectable UIAccessibilityContainer.
+  if (n.label.length || n.value.length || n.actions.length) {
+    for (NSNumber *k in kids)
+      if (![a11y_nodes[k].role isEqualToString:@"Text"]) return YES;
+    return NO;
+  }
+  return kids.count > 0;
 }
 
-static MBA11yElement *a11y_element(int nid);
+static MBA11yElement *a11y_element_in(int nid, id container) {
+  MBA11yNode *n = a11y_nodes[@(nid)];
+  if (!n || !nid || !the_view) return nil;
+  if (!a11y_elements) a11y_elements = [NSMutableDictionary dictionary];
+  MBA11yElement *e = a11y_elements[@(nid)];
+  if (!e) {
+    e = [[MBA11yElement alloc] initWithAccessibilityContainer:container];
+    e.nid = nid;
+    a11y_elements[@(nid)] = e;
+  }
+  e.accessibilityContainer = container;
+  return e;
+}
 
-static NSArray *a11y_elements_of(NSArray<NSNumber *> *ids) {
+static NSArray *a11y_elements_of(NSArray<NSNumber *> *ids, id container) {
   NSMutableArray *out = [NSMutableArray arrayWithCapacity:ids.count];
   for (NSNumber *k in ids) {
-    MBA11yElement *e = a11y_element(k.intValue);
-    if (e) [out addObject:e];
+    MBA11yElement *e = a11y_element_in(k.intValue, container);
+    if (!e) continue;
+    [out addObject:e];
+    MBA11yNode *n = a11y_nodes[k];
+    if (!n.kids.count || a11y_groups(n)) continue;
+    // VoiceOver does not descend into a leaf. Expose independent words
+    // alongside it, leaving table relationships and screen bounds intact.
+    for (NSNumber *child in a11y_shown_kids(n.nid))
+      if ([a11y_nodes[child].role isEqualToString:@"Text"] || [n.role isEqualToString:@"Text"])
+        [out addObjectsFromArray:a11y_elements_of(@[child], container)];
   }
   return out;
 }
@@ -3471,16 +3500,12 @@ static NSArray *a11y_elements_of(NSArray<NSNumber *> *ids) {
 static MBA11yElement *a11y_element(int nid) {
   MBA11yNode *n = a11y_nodes[@(nid)];
   if (!n || !nid || !the_view) return nil;
-  if (!a11y_elements) a11y_elements = [NSMutableDictionary dictionary];
-  MBA11yElement *e = a11y_elements[@(nid)];
-  if (!e) {
-    e = [[MBA11yElement alloc] initWithAccessibilityContainer:the_view];
-    e.nid = nid;
-    a11y_elements[@(nid)] = e;
-  }
   int holder = a11y_shown_holder(n);
-  e.accessibilityContainer = holder ? (id)a11y_element(holder) : (id)the_view;
-  return e;
+  if ([n.role isEqualToString:@"Text"] || [a11y_nodes[@(holder)].role isEqualToString:@"Text"]) {
+    while (holder && !a11y_groups(a11y_nodes[@(holder)]))
+      holder = a11y_shown_holder(a11y_nodes[@(holder)]);
+  }
+  return a11y_element_in(nid, holder ? (id)a11y_element(holder) : (id)the_view);
 }
 
 // what is asked of the node's widget, posted to the app
@@ -3500,7 +3525,7 @@ static void a11y_ask(MBA11yNode *n, NSString *action) {
 }
 - (NSArray *)accessibilityElements {
   MBA11yNode *n = self.node;
-  return n && a11y_groups(n) ? a11y_elements_of(a11y_shown_kids(n.nid)) : nil;
+  return n && a11y_groups(n) ? a11y_elements_of(a11y_shown_kids(n.nid), self) : nil;
 }
 - (UIAccessibilityContainerType)accessibilityContainerType {
   NSString *r = self.node.role;
@@ -3596,6 +3621,14 @@ static void a11y_ask(MBA11yNode *n, NSString *action) {
   a11y_ask(n, @"dismiss");
   return YES;
 }
+// Independent prose in a row is not an extra table column.
+static NSArray<NSNumber *> *a11y_cells(int row) {
+  NSMutableArray<NSNumber *> *cells = [NSMutableArray array];
+  for (NSNumber *k in a11y_shown_kids(row))
+    if (![a11y_nodes[k].role isEqualToString:@"Text"]) [cells addObject:k];
+  return cells;
+}
+
 // a table (its container type DataTable) as UIKit reads one: its kids said Row its rows, each row's kids its cells
 - (NSArray<NSNumber *> *)a11y_rows {
   NSMutableArray<NSNumber *> *out = [NSMutableArray array];
@@ -3610,14 +3643,14 @@ static void a11y_ask(MBA11yNode *n, NSString *action) {
 }
 - (NSUInteger)accessibilityColumnCount {
   NSUInteger most = 0;
-  for (NSNumber *r in [self a11y_rows]) most = MAX(most, a11y_shown_kids(r.intValue).count);
+  for (NSNumber *r in [self a11y_rows]) most = MAX(most, a11y_cells(r.intValue).count);
   return most;
 }
 - (id<UIAccessibilityContainerDataTableCell>)accessibilityDataTableCellElementForRow:(NSUInteger)row
                                                                               column:(NSUInteger)column {
   NSArray<NSNumber *> *rows = [self a11y_rows];
   if (row >= rows.count) return nil;
-  NSArray<NSNumber *> *cells = a11y_shown_kids(rows[row].intValue);
+  NSArray<NSNumber *> *cells = a11y_cells(rows[row].intValue);
   return column < cells.count ? a11y_element(cells[column].intValue) : nil;
 }
 // a cell's place in its table: which of its row's kids it is, which of the table's rows its row is
@@ -3632,7 +3665,7 @@ static void a11y_ask(MBA11yNode *n, NSString *action) {
 - (NSRange)accessibilityColumnRange {
   MBA11yNode *n = self.node;
   int row = n ? a11y_shown_holder(n) : 0;
-  NSUInteger at = row ? [a11y_shown_kids(row) indexOfObject:@(self.nid)] : NSNotFound;
+  NSUInteger at = row ? [a11y_cells(row) indexOfObject:@(self.nid)] : NSNotFound;
   return NSMakeRange(at == NSNotFound ? 0 : at, 1);
 }
 @end
@@ -3645,7 +3678,7 @@ static void a11y_ask(MBA11yNode *n, NSString *action) {
   return NO;
 }
 - (NSArray *)accessibilityElements {
-  return a11y_nodes ? a11y_elements_of(a11y_shown_kids(0)) : nil;
+  return a11y_nodes ? a11y_elements_of(a11y_shown_kids(0), the_view) : nil;
 }
 @end
 

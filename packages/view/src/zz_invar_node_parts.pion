@@ -4218,6 +4218,9 @@ fn Node::set_look_adaptive_ink(self : Node, t : Tree, at : Int, v : Bool) -> Uni
 ///|
 fn Node::set_look_alpha(self : Node, t : Tree, at : Int, v : Double) -> Unit {
   let l = self.look
+  if t.said_tracking && (l.alpha <= 0.0) != (v <= 0.0) {
+    t.said_marked(at, state=true, kids=true)
+  }
   if l.owned() {
     l.alpha = v
   } else if v.to_bits() != l.alpha.to_bits() {
@@ -4272,7 +4275,10 @@ fn Node::set_look_group_alpha(self : Node, t : Tree, at : Int, v : Double) -> Un
     self.preserve_content(t, at)
     let was = self.look.extra_part.group_alpha
     self.look_mut().extra_mut().group_alpha = v
-    if (was <= 0.0) != (v <= 0.0) { t.group_seen_turned() }
+    if (was <= 0.0) != (v <= 0.0) {
+      t.group_seen_turned()
+      if t.said_tracking { t.said_marked(at, state=true, kids=true) }
+    }
     if v < 0.9999 { t.note_list_flat_candidate(at) }
   }
 }
@@ -4754,10 +4760,19 @@ fn Node::set_look_words(self : Node, t : Tree, at : Int, v : String) -> Unit {
   }
   self.preserve_content(t, at)
   self.words = v
+  // A run may enter or leave the reading. Its children then change
+  // holder and need positions relative to their new origin.
+  if t.said_tracking && self.interact.input.said is None {
+    t.said_marked(at, state=true, kids=true)
+  }
 }
 
 ///|
 fn Node::set_look_words_breaks(self : Node, t : Tree, at : Int, v : Bool) -> Unit {
+  if t.said_tracking && self.look.words_breaks() != v && !self.look.words_look.wrap &&
+  self.words != "" && self.interact.input.said is None {
+    t.said_marked(at, state=true, kids=true)
+  }
   if self.look.owned() {
     self.preserve_content(t, at)
     self.look.set_words_breaks(v)
@@ -4833,6 +4848,10 @@ fn Node::set_look_words_drawn(self : Node, t : Tree, at : Int, v : Option[String
 ///|
 fn Node::set_look_words_look(self : Node, t : Tree, at : Int, v : WordsLook) -> Unit {
   let l = self.look
+  if t.said_tracking && l.words_look.wrap != v.wrap && !l.words_breaks() &&
+  self.words != "" && self.interact.input.said is None {
+    t.said_marked(at, state=true, kids=true)
+  }
   if l.owned() {
     self.preserve_content(t, at)
     l.words_look = v

@@ -11,12 +11,18 @@ fn repaint_areas(tree : view::Tree) -> Array[view::FingerAreas] {
   areas
 }
 
-// The one Text node has a new host number and id in each tree.
+// Each tree has its own host and widget numbers. Keep every line, its
+// parent and all other fields, including the trailing plain text.
 fn repaint_said(t : Tester) -> Array[String] {
-  let fields = t.a11y_said().split("\u{1f}")
-  debug_assert(fields.length() > 9, "the host received a Text node")
-  fields[0] = ""
-  fields[2] = ""
+  let fields : Array[String] = []
+  for line in t.a11y_said().split("\n") {
+    if line == "" { continue }
+    let parts = line.split("\u{1f}")
+    for i, part in parts {
+      if i != 0 && i != 2 { fields.push(part) }
+    }
+  }
+  debug_assert(fields.contains("end"), "the host received the last Text node")
   fields
 }
 
