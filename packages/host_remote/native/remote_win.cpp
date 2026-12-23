@@ -82,7 +82,14 @@ struct Surface {
   iv_remote_slot_state frames;
   std::map<int, uint64_t> bound;  // images bound to the host: id -> the last frame that used it
   uint64_t image_frame_seq;
-  unsigned image_drops, buttons;  // buttons: the pointer buttons held (bit per button)
+  uint64_t committed_scene_seq;
+  unsigned present_depth;
+  uint16_t extra_unbinds_since_submit;
+  uint64_t head_max_clean_stream_gen;
+  uint64_t head_max_clean_frame_gen;
+  uint64_t head_max_clean_seq;
+  uint32_t head_max_clean_deps;
+  unsigned buttons;  // buttons: the pointer buttons held (bit per button)
   std::set<int> keys;             // the keys held
   std::vector<std::string> actions;
   std::string ax_message;
@@ -129,6 +136,16 @@ static int32_t last_frame_lost, last_frame_text_gen;
 static uint32_t last_frame_atlas_gen;
 static iv_result result;
 static int ticking, busy, scheduled_in_tick, scheduled_external, modifiers, hovered;
+static int tick_attempted, tick_progress, tick_head_unresidable;
+static uint64_t tick_head_stream_gen, tick_head_seq, tick_prev_sent_op_seq;
+static int tick_retry_wids[MaxSurfaces];
+static int tick_retry_count;
+
+static void add_tick_retry_wid(int wid) {
+  for (int i = 0; i < tick_retry_count; ++i)
+    if (tick_retry_wids[i] == wid) return;
+  if (tick_retry_count < MaxSurfaces) tick_retry_wids[tick_retry_count++] = wid;
+}
 static double event_ms = -1;
 static std::atomic<DWORD> main_thread;  // set as the host is configured or a surface attached
 static iv_remote_input_v1 input_cb;
@@ -545,6 +562,7 @@ iv_result iv_remote_configure(const iv_remote_sink *config, uint64_t start) {
 static iv_result rebind(Surface *s, uint64_t e) {
   iv_result rc = iv_host_bind(s->host, e, ++generation);
   if (rc == IV_OK) {
+    s->extra_unbinds_since_submit = 0;
     iv_remote_slots_reset(&s->frames);
     schedule(s);
   }
@@ -859,32 +877,67 @@ static void deliver(Job *j) {
   free(j);
 }
 
+static inline uint64_t frame_idx_of(uint64_t age) { return age > 0 ? (age - 1) / 3 : 0; }
+
 static iv_result unbind_image(Surface *s, int id) {
+  iv_host_res before, after;
+  iv_host_resources(s->host, &before);
   iv_update u = {};
   u.id = (uint32_t)id;
   u.format = IV_DROP;
   iv_result rc = iv_host_image(s->host, &u);
   if (rc == IV_OK) {
     s->bound.erase(id);
-    s->image_drops++;
+    iv_host_resources(s->host, &after);
+    if (after.pending_drops <= before.pending_drops && s->extra_unbinds_since_submit < IV_MAX_UPDATES + 1)
+      ++s->extra_unbinds_since_submit;
   }
   return rc;
 }
 
-static iv_result evict_image(Surface *s) {
+static iv_result evict_image_parent(Surface *s, uint64_t cur_frame_idx) {
   int victim = 0;
-  uint64_t oldest = s->image_frame_seq;
-  for (auto &b : s->bound)
+  uint64_t oldest_idx = cur_frame_idx;
+  for (auto &b : s->bound) {
+    uint64_t fidx = frame_idx_of(b.second);
+    if (fidx < oldest_idx) {
+      oldest_idx = fidx;
+      victim = b.first;
+    }
+  }
+  return victim ? unbind_image(s, victim) : IV_LIMIT;
+}
+
+static iv_result evict_image_below(Surface *s, uint64_t limit_seq) {
+  int victim = 0;
+  uint64_t oldest = limit_seq;
+  for (auto &b : s->bound) {
     if (b.second < oldest) {
       oldest = b.second;
       victim = b.first;
     }
+  }
   return victim ? unbind_image(s, victim) : IV_LIMIT;
+}
+
+static iv_result evict_image_no_ops(Surface *s, uint64_t scene_seq) {
+  int victim = 0;
+  uint64_t oldest = scene_seq;
+  for (auto &b : s->bound) {
+    if (b.second >= scene_seq) continue;
+    if (iv_host_image_needs_drop(s->host, (uint32_t)b.first)) continue;
+    if (b.second < oldest) {
+      oldest = b.second;
+      victim = b.first;
+    }
+  }
+  if (victim) return unbind_image(s, victim);
+  return evict_image_below(s, scene_seq);
 }
 
 // A sent image can occupy its ID until the next successful encode: drain the drops privately, then cancel to force
 // a full replay. No intermediate frame or ticket is published to the consumer.
-static iv_result drain_drops(Surface *s, uint8_t *packet) {
+static iv_result drain_drops(Surface *s, uint8_t *packet, uint64_t cur_frame_idx, int raw_mode, uint64_t raw_limit) {
   iv_frame empty = frame;
   empty.instance_count = empty.damage_count = 0;
   empty.op_count = 0;
@@ -892,111 +945,726 @@ static iv_result drain_drops(Surface *s, uint8_t *packet) {
   empty.ops = NULL;
   empty.ops_bytes = 0;
   empty.ops_wire = NULL;
-  size_t length;
+  size_t length = 0;
   iv_gpu_lease lease;
   iv_result rc;
   do {
     rc = iv_host_encode(s->host, &empty, NULL, 0, packet, IV_MAX_BYTES, &length, &lease);
-  } while (rc == IV_LIMIT && evict_image(s) == IV_OK);
+  } while (rc == IV_LIMIT &&
+           (raw_mode ? evict_image_below(s, raw_limit) : evict_image_parent(s, cur_frame_idx)) == IV_OK);
   if (rc != IV_OK) return rc;
   iv_host_retire(s->host, &lease, IV_CANCELED);
   iv_frame next;
   rc = iv_host_begin(s->host, lease.slot, &s->target_bounds, &next);
   if (rc != IV_OK) return rc;
-  s->image_drops = 0;
+  s->extra_unbinds_since_submit = 0;
   frame.serial = next.serial;
   frame.ticket = next.ticket;
   return IV_OK;
 }
 
-// The images the frame and its layer-render ops draw, pinned to this frame before any eviction; unbound scene images
-// go into `missing` (strict), unbound op-only images go into `op_missing` (best-effort).
-static void scan_instance_images(Surface *s, const float *data, int count, uint64_t seq, float max_img, int collect,
-                                 int op_only, const std::set<int> *strict_missing, std::set<int> &missing) {
+struct IdList {
+  uint32_t ids[IV_MAX_UPDATES];
+  uint32_t count;
+  int overflow;
+};
+
+static int id_list_has(const IdList *list, uint32_t id) {
+  for (uint32_t i = 0; i < list->count; ++i)
+    if (list->ids[i] == id) return 1;
+  return 0;
+}
+
+static void id_list_add_sorted(IdList *list, uint32_t id) {
+  uint32_t pos = 0;
+  while (pos < list->count && list->ids[pos] < id) ++pos;
+  if (pos < list->count && list->ids[pos] == id) return;
+  if (list->count >= IV_MAX_UPDATES) {
+    list->overflow = 1;
+    return;
+  }
+  if (pos < list->count)
+    memmove(&list->ids[pos + 1], &list->ids[pos], (list->count - pos) * sizeof(uint32_t));
+  list->ids[pos] = id;
+  ++list->count;
+}
+
+static void collect_instance_image_ids(const float *data, int count, float max_img, uint32_t backdrop, IdList *out) {
   for (int i = 0; i < count; i++, data += IV_INSTANCE_FLOATS) {
     float tid = data[20];
-    if (!(tid > 0 && tid <= max_img && tid == truncf(tid)) || (uint32_t)tid == frame.backdrop) continue;
-    int key = (int)tid;
-    auto b = s->bound.find(key);
-    if (b != s->bound.end()) {
-      b->second = seq;
-    } else if (collect) {
-      if (op_only) {
-        if (strict_missing && strict_missing->count(key)) continue;
-        Image *im = image(key);
-        if (!im || im->state != 1) continue;
-      }
-      missing.insert(key);
-    }
+    if (!(tid > 0 && tid <= max_img && tid == truncf(tid)) || (uint32_t)tid == backdrop) continue;
+    id_list_add_sorted(out, (uint32_t)tid);
   }
 }
 
-static void pin_images_with_ops(Surface *s, const float *data, int count, int collect, const iv_op *ops,
-                                uint32_t op_count, std::set<int> &missing, std::set<int> &op_missing) {
-  uint64_t seq = ++s->image_frame_seq;
-  float max_img = (float)(ivo_shader_enabled() ? IV_LAYER_TEX_BASE : 0xffffffU);
-  scan_instance_images(s, data, count, seq, max_img, collect, 0, NULL, missing);
+static void collect_op_ready_images(const iv_op *op, float max_img, uint32_t backdrop, IdList *out,
+                                    uint32_t *total_distinct_out, size_t *total_bytes_out) {
+  out->count = 0;
+  out->overflow = 0;
+  if (total_distinct_out) *total_distinct_out = 0;
+  if (total_bytes_out) *total_bytes_out = 0;
+  if (!op || op->kind != IV_OP_LAYER_RENDER || !op->u.layer_render.instance_count) return;
+  std::set<uint32_t> seen;
+  const float *d = op->u.layer_render.instances;
+  uint32_t n = op->u.layer_render.instance_count;
+  uint32_t distinct = 0;
+  size_t sum_bytes = 0;
+  for (uint32_t i = 0; i < n; ++i, d += IV_INSTANCE_FLOATS) {
+    float tid = d[20];
+    if (!(tid > 0 && tid <= max_img && tid == truncf(tid)) || (uint32_t)tid == backdrop) continue;
+    uint32_t id = (uint32_t)tid;
+    Image *im = image((int)id);
+    if (!im || im->state != 1) continue;
+    if (!seen.insert(id).second) continue;
+    ++distinct;
+    sum_bytes += im->len;
+  }
+  for (uint32_t id : seen) {
+    if (out->count < IV_MAX_UPDATES) out->ids[out->count++] = id;
+    else out->overflow = 1;
+  }
+  if (total_distinct_out) *total_distinct_out = distinct;
+  if (total_bytes_out) *total_bytes_out = sum_bytes;
+}
+
+struct SimState {
+  iv_host_sim host;
+  uint32_t ids[IV_MAX_UPDATES];
+  uint64_t ages[IV_MAX_UPDATES];
+  uint32_t count;
+};
+
+static void sim_state_init(SimState *st, Surface *s) {
+  iv_host_sim_init(&st->host, s->host, s->extra_unbinds_since_submit);
+  st->count = 0;
+  for (auto &b : s->bound) {
+    if (st->count >= IV_MAX_UPDATES) break;
+    st->ids[st->count] = (uint32_t)b.first;
+    st->ages[st->count] = b.second;
+    ++st->count;
+  }
+}
+
+static int sim_find(const SimState *st, uint32_t id) {
+  for (uint32_t i = 0; i < st->count; ++i)
+    if (st->ids[i] == id) return (int)i;
+  return -1;
+}
+
+static void sim_set_age(SimState *st, uint32_t id, uint64_t age) {
+  int idx = sim_find(st, id);
+  if (idx >= 0) {
+    st->ages[idx] = age;
+    return;
+  }
+  if (st->count >= IV_MAX_UPDATES) return;
+  uint32_t pos = 0;
+  while (pos < st->count && st->ids[pos] < id) ++pos;
+  if (pos < st->count) {
+    memmove(&st->ids[pos + 1], &st->ids[pos], (st->count - pos) * sizeof(uint32_t));
+    memmove(&st->ages[pos + 1], &st->ages[pos], (st->count - pos) * sizeof(uint64_t));
+  }
+  st->ids[pos] = id;
+  st->ages[pos] = age;
+  ++st->count;
+}
+
+static iv_result sim_unbind_at(SimState *st, uint32_t idx) {
+  uint32_t id = st->ids[idx];
+  iv_result rc = iv_host_sim_drop(&st->host, id);
+  if (rc == IV_OK) {
+    if (idx + 1U < st->count) {
+      memmove(&st->ids[idx], &st->ids[idx + 1U], (st->count - idx - 1U) * sizeof(uint32_t));
+      memmove(&st->ages[idx], &st->ages[idx + 1U], (st->count - idx - 1U) * sizeof(uint64_t));
+    }
+    --st->count;
+  }
+  return rc;
+}
+
+static iv_result sim_evict_parent(SimState *st, uint64_t cur_frame_idx) {
+  int victim = -1;
+  uint64_t oldest_idx = cur_frame_idx;
+  for (uint32_t i = 0; i < st->count; ++i) {
+    uint64_t fidx = frame_idx_of(st->ages[i]);
+    if (fidx < oldest_idx) {
+      oldest_idx = fidx;
+      victim = (int)i;
+    }
+  }
+  return victim >= 0 ? sim_unbind_at(st, (uint32_t)victim) : IV_LIMIT;
+}
+
+static iv_result sim_evict_below(SimState *st, uint64_t limit_seq) {
+  int victim = -1;
+  uint64_t oldest = limit_seq;
+  for (uint32_t i = 0; i < st->count; ++i) {
+    if (st->ages[i] < oldest) {
+      oldest = st->ages[i];
+      victim = (int)i;
+    }
+  }
+  return victim >= 0 ? sim_unbind_at(st, (uint32_t)victim) : IV_LIMIT;
+}
+
+static void sim_drain_drops(SimState *st) { iv_host_sim_drain_drops(&st->host); }
+
+static uint32_t sim_count_new_phys(const iv_host_sim *h, const uint32_t *ids, uint32_t count) {
+  uint32_t n = 0;
+  for (uint32_t i = 0; i < count; ++i)
+    if (!iv_host_sim_has_tombstone(h, ids[i])) ++n;
+  return n;
+}
+
+static uint32_t host_count_new_phys(const iv_host *h, const uint32_t *ids, uint32_t count) {
+  uint32_t n = 0;
+  for (uint32_t i = 0; i < count; ++i)
+    if (!iv_host_image_has_tombstone(h, ids[i])) ++n;
+  return n;
+}
+
+static iv_result host_bind_single_with_rule(Surface *s, uint32_t id, uint64_t stamp_seq, uint64_t cur_frame_idx,
+                                            int raw_mode, uint64_t raw_limit, uint8_t *packet, int stop_on_limit) {
+  Image *im = image((int)id);
+  if (!im || im->state != 1) return IV_INVALID;
+  iv_update u = {id, IV_BGRA8_PREMUL, {0, 0, (uint32_t)im->w, (uint32_t)im->h}, (uint32_t)im->len, im->px};
+  iv_result rc = iv_host_image(s->host, &u);
+  while (rc == IV_LIMIT) {
+    iv_host_res rs;
+    iv_host_resources(s->host, &rs);
+    unsigned need_phys = iv_host_image_has_tombstone(s->host, id) ? 0U : 1U;
+    if (rs.live_images + rs.tombstones + need_phys > IV_MAX_UPDATES && rs.tombstones > 0) {
+      rc = drain_drops(s, packet, cur_frame_idx, raw_mode, raw_limit);
+      if (rc != IV_OK) return rc;
+    } else {
+      rc = raw_mode ? evict_image_below(s, raw_limit) : evict_image_parent(s, cur_frame_idx);
+      if (rc != IV_OK) return stop_on_limit ? IV_LIMIT : rc;
+      iv_host_resources(s->host, &rs);
+      need_phys = iv_host_image_has_tombstone(s->host, id) ? 0U : 1U;
+      if (rs.live_images + rs.tombstones + need_phys > IV_MAX_UPDATES && rs.tombstones > 0) {
+        rc = drain_drops(s, packet, cur_frame_idx, raw_mode, raw_limit);
+        if (rc != IV_OK) return rc;
+      }
+    }
+    rc = iv_host_image(s->host, &u);
+  }
+  if (rc == IV_OK) s->bound[(int)id] = stamp_seq;
+  return rc;
+}
+
+static int sim_ops_prefix_lossless(const iv_host_sim *h, const iv_op *ops, uint32_t k, float max_img,
+                                   uint32_t backdrop) {
+  for (uint32_t i = 0; i < k; ++i) {
+    if (ops[i].kind != IV_OP_LAYER_RENDER || !ops[i].u.layer_render.instance_count) continue;
+    const float *d = ops[i].u.layer_render.instances;
+    uint32_t n = ops[i].u.layer_render.instance_count;
+    for (uint32_t j = 0; j < n; ++j, d += IV_INSTANCE_FLOATS) {
+      float tid = d[20];
+      if (!(tid > 0 && tid <= max_img && tid == truncf(tid)) || (uint32_t)tid == backdrop) continue;
+      uint32_t id = (uint32_t)tid;
+      Image *im = image((int)id);
+      if (!im || im->state != 1) continue;
+      if (!iv_host_sim_has_pixels(h, id)) return 0;
+    }
+  }
+  return 1;
+}
+
+enum PathPOutcome {
+  PATH_P_OK = 0,
+  PATH_P_REPLACED = 1,
+  PATH_P_FAILED = 2,
+};
+
+static PathPOutcome sim_run_path_p(SimState *st, const IdList *scene_ids, const iv_op *ops, uint32_t op_count,
+                                   const size_t *op_prefix_bytes, uint32_t eff_dmg, uint32_t inst_count,
+                                   uint64_t scene_seq, uint64_t op_seq, uint64_t cur_frame_idx, float max_img,
+                                   uint32_t backdrop, uint32_t *k_out, int *parent_drain_reachable_out) {
+  *k_out = 0;
+  if (parent_drain_reachable_out) *parent_drain_reachable_out = 0;
+
+  IdList scene_missing = {};
+  for (uint32_t i = 0; i < scene_ids->count; ++i) {
+    uint32_t id = scene_ids->ids[i];
+    if (sim_find(st, id) >= 0) {
+      sim_set_age(st, id, scene_seq);
+    } else {
+      Image *im = image((int)id);
+      if (!im || im->state != 1) return PATH_P_FAILED;
+      id_list_add_sorted(&scene_missing, id);
+    }
+  }
+  if (scene_ids->overflow) return PATH_P_FAILED;
+
+  std::set<uint32_t> op_missing;
   for (uint32_t i = 0; i < op_count; ++i) {
     if (ops[i].kind != IV_OP_LAYER_RENDER || !ops[i].u.layer_render.instance_count) continue;
-    scan_instance_images(s, ops[i].u.layer_render.instances, (int)ops[i].u.layer_render.instance_count, seq, max_img,
-                         collect, 1, &missing, op_missing);
+    const float *d = ops[i].u.layer_render.instances;
+    uint32_t n = ops[i].u.layer_render.instance_count;
+    for (uint32_t j = 0; j < n; ++j, d += IV_INSTANCE_FLOATS) {
+      float tid = d[20];
+      if (!(tid > 0 && tid <= max_img && tid == truncf(tid)) || (uint32_t)tid == backdrop) continue;
+      uint32_t id = (uint32_t)tid;
+      if (sim_find(st, id) >= 0) {
+        if (!id_list_has(scene_ids, id)) sim_set_age(st, id, op_seq);
+      } else if (!id_list_has(&scene_missing, id)) {
+        Image *im = image((int)id);
+        if (!im || im->state != 1) continue;
+        op_missing.insert(id);
+      }
+    }
+  }
+
+  if (scene_missing.count > 0) {
+    iv_host_res rs;
+    iv_host_sim_resources(&st->host, &rs);
+    while (rs.live_images + scene_missing.count > IV_MAX_UPDATES) {
+      if (sim_evict_parent(st, cur_frame_idx) != IV_OK) return PATH_P_FAILED;
+      iv_host_sim_resources(&st->host, &rs);
+    }
+    if (parent_drain_reachable_out && !st->host.replay) {
+      unsigned parent_drops = rs.pending_drops + st->host.extra_unbinds;
+      if (parent_drops > 0 && rs.live_images + parent_drops + scene_missing.count > IV_MAX_UPDATES)
+        *parent_drain_reachable_out = 1;
+    }
+    uint32_t new_phys = sim_count_new_phys(&st->host, scene_missing.ids, scene_missing.count);
+    if (rs.live_images + rs.tombstones + new_phys > IV_MAX_UPDATES && rs.tombstones > 0) sim_drain_drops(st);
+    for (uint32_t i = 0; i < scene_missing.count; ++i) {
+      uint32_t id = scene_missing.ids[i];
+      Image *im = image((int)id);
+      iv_result rc = iv_host_sim_bind(&st->host, id, (uint32_t)im->len);
+      while (rc == IV_LIMIT) {
+        iv_host_sim_resources(&st->host, &rs);
+        if (parent_drain_reachable_out && !st->host.replay) {
+          unsigned parent_drops = rs.pending_drops + st->host.extra_unbinds;
+          if (parent_drops > 0 && rs.live_images + parent_drops >= IV_MAX_UPDATES) *parent_drain_reachable_out = 1;
+        }
+        unsigned need_phys = iv_host_sim_has_tombstone(&st->host, id) ? 0U : 1U;
+        if (rs.live_images + rs.tombstones + need_phys > IV_MAX_UPDATES && rs.tombstones > 0) {
+          sim_drain_drops(st);
+        } else {
+          if (sim_evict_parent(st, cur_frame_idx) != IV_OK) return PATH_P_FAILED;
+          iv_host_sim_resources(&st->host, &rs);
+          if (parent_drain_reachable_out && !st->host.replay) {
+            unsigned parent_drops = rs.pending_drops + st->host.extra_unbinds;
+            if (parent_drops > 0 && rs.live_images + parent_drops >= IV_MAX_UPDATES) *parent_drain_reachable_out = 1;
+          }
+          need_phys = iv_host_sim_has_tombstone(&st->host, id) ? 0U : 1U;
+          if (rs.live_images + rs.tombstones + need_phys > IV_MAX_UPDATES && rs.tombstones > 0) sim_drain_drops(st);
+        }
+        rc = iv_host_sim_bind(&st->host, id, (uint32_t)im->len);
+      }
+      if (rc != IV_OK) return PATH_P_FAILED;
+      sim_set_age(st, id, scene_seq);
+    }
+  }
+
+  for (uint32_t id : op_missing) {
+    if (sim_find(st, id) >= 0) continue;
+    Image *im = image((int)id);
+    if (!im || im->state != 1) continue;
+    iv_host_res rs;
+    iv_host_sim_resources(&st->host, &rs);
+    if (rs.live_images >= IV_MAX_UPDATES) {
+      if (sim_evict_parent(st, cur_frame_idx) != IV_OK) break;
+      iv_host_sim_resources(&st->host, &rs);
+    }
+    if (parent_drain_reachable_out && !st->host.replay) {
+      unsigned parent_drops = rs.pending_drops + st->host.extra_unbinds;
+      if (parent_drops > 0 && rs.live_images + parent_drops + 1U > IV_MAX_UPDATES) *parent_drain_reachable_out = 1;
+    }
+    unsigned need_phys = iv_host_sim_has_tombstone(&st->host, id) ? 0U : 1U;
+    if (rs.live_images + rs.tombstones + need_phys > IV_MAX_UPDATES && rs.tombstones > 0) sim_drain_drops(st);
+    iv_result rc = iv_host_sim_bind(&st->host, id, (uint32_t)im->len);
+    while (rc == IV_LIMIT) {
+      iv_host_sim_resources(&st->host, &rs);
+      if (parent_drain_reachable_out && !st->host.replay) {
+        unsigned parent_drops = rs.pending_drops + st->host.extra_unbinds;
+        if (parent_drops > 0 && rs.live_images + parent_drops >= IV_MAX_UPDATES) *parent_drain_reachable_out = 1;
+      }
+      need_phys = iv_host_sim_has_tombstone(&st->host, id) ? 0U : 1U;
+      if (rs.live_images + rs.tombstones + need_phys > IV_MAX_UPDATES && rs.tombstones > 0) {
+        sim_drain_drops(st);
+      } else {
+        if (sim_evict_parent(st, cur_frame_idx) != IV_OK) break;
+        iv_host_sim_resources(&st->host, &rs);
+        if (parent_drain_reachable_out && !st->host.replay) {
+          unsigned parent_drops = rs.pending_drops + st->host.extra_unbinds;
+          if (parent_drops > 0 && rs.live_images + parent_drops >= IV_MAX_UPDATES) *parent_drain_reachable_out = 1;
+        }
+        need_phys = iv_host_sim_has_tombstone(&st->host, id) ? 0U : 1U;
+        if (rs.live_images + rs.tombstones + need_phys > IV_MAX_UPDATES && rs.tombstones > 0) sim_drain_drops(st);
+      }
+      rc = iv_host_sim_bind(&st->host, id, (uint32_t)im->len);
+    }
+    if (rc == IV_OK) sim_set_age(st, id, op_seq);
+  }
+
+  uint32_t op_n = op_count;
+  for (;;) {
+    iv_result rc = iv_host_sim_encode(&st->host, eff_dmg, inst_count, op_prefix_bytes[op_n]);
+    if (rc == IV_OK) {
+      *k_out = op_n;
+      return PATH_P_OK;
+    }
+    if (op_n == 1U && ivo_can_replace_head(eff_dmg, inst_count)) return PATH_P_REPLACED;
+    if (op_n > 0U) {
+      op_n /= 2U;
+      continue;
+    }
+    while (sim_evict_parent(st, cur_frame_idx) == IV_OK) {
+      if (iv_host_sim_encode(&st->host, eff_dmg, inst_count, 0U) == IV_OK) {
+        *k_out = 0;
+        return PATH_P_OK;
+      }
+    }
+    return PATH_P_FAILED;
   }
 }
 
-static iv_result bind_images(Surface *s, const std::set<int> &missing, const std::set<int> &op_missing,
-                             uint8_t *packet) {
-  for (int id : missing) {
-    Image *im = image(id);
-    if (!im || im->state != 1) return IV_INVALID;
-  }
-  // A full ID table needs one private drain for the whole batch: reclaim every slot before any upload.
-  const size_t most = IV_MAX_UPDATES;
-  if (missing.size() > most) return IV_LIMIT;
-  while (s->bound.size() + missing.size() > most) {
-    iv_result rc = evict_image(s);
-    if (rc != IV_OK) return rc;
-  }
-  if (s->image_drops + s->bound.size() + missing.size() > most) {
-    iv_result rc = drain_drops(s, packet);
-    if (rc != IV_OK) return rc;
-  }
-  for (int id : missing) {
-    Image *im = image(id);
-    iv_update u = {(uint32_t)id, IV_BGRA8_PREMUL, {0, 0, (uint32_t)im->w, (uint32_t)im->h}, (uint32_t)im->len, im->px};
-    iv_result rc = iv_host_image(s->host, &u);
-    while (rc == IV_LIMIT) {
-      if (!s->image_drops || s->image_drops + s->bound.size() < most) {
-        rc = evict_image(s);
-        if (rc != IV_OK) return rc;
-      }
-      if (s->image_drops && s->image_drops + s->bound.size() >= most) {
-        rc = drain_drops(s, packet);
-        if (rc != IV_OK) return rc;
-      }
-      rc = iv_host_image(s->host, &u);
+static int sim_l3_try_bind_set(const SimState *base, const uint32_t *need_ids, uint32_t need_count,
+                               const uint32_t *victims, uint32_t victim_count, uint64_t op_seq,
+                               SimState *out_state, uint32_t *out_evict_count, int *out_drained) {
+  SimState t = *base;
+  uint32_t evicted = 0;
+  int drained = 0;
+  if (need_count > 0) {
+    iv_host_res rs;
+    iv_host_sim_resources(&t.host, &rs);
+    while (rs.live_images + need_count > IV_MAX_UPDATES) {
+      if (evicted >= victim_count) return 0;
+      int idx = sim_find(&t, victims[evicted++]);
+      if (idx < 0 || sim_unbind_at(&t, (uint32_t)idx) != IV_OK) return 0;
+      iv_host_sim_resources(&t.host, &rs);
     }
-    if (rc != IV_OK) return rc;
-    s->bound[id] = s->image_frame_seq;
-  }
-  // Best-effort bind for op-only images: never fail the frame on IV_LIMIT or unready images.
-  for (int id : op_missing) {
-    if (s->bound.count(id)) continue;
-    Image *im = image(id);
-    if (!im || im->state != 1) continue;
-    if (s->bound.size() >= most && evict_image(s) != IV_OK) break;
-    if (s->image_drops + s->bound.size() + 1 > most && drain_drops(s, packet) != IV_OK) break;
-    iv_update u = {(uint32_t)id, IV_BGRA8_PREMUL, {0, 0, (uint32_t)im->w, (uint32_t)im->h}, (uint32_t)im->len, im->px};
-    iv_result rc = iv_host_image(s->host, &u);
-    while (rc == IV_LIMIT) {
-      if (!s->image_drops || s->image_drops + s->bound.size() < most) {
-        if (evict_image(s) != IV_OK) break;
-      }
-      if (s->image_drops && s->image_drops + s->bound.size() >= most) {
-        if (drain_drops(s, packet) != IV_OK) break;
-      }
-      rc = iv_host_image(s->host, &u);
+    uint32_t new_phys = sim_count_new_phys(&t.host, need_ids, need_count);
+    if (rs.live_images + rs.tombstones + new_phys > IV_MAX_UPDATES && rs.tombstones > 0) {
+      sim_drain_drops(&t);
+      drained = 1;
     }
-    if (rc == IV_OK) s->bound[id] = s->image_frame_seq;
+    for (uint32_t i = 0; i < need_count; ++i) {
+      uint32_t id = need_ids[i];
+      Image *im = image((int)id);
+      if (!im || im->state != 1) return 0;
+      iv_result rc = iv_host_sim_bind(&t.host, id, (uint32_t)im->len);
+      while (rc == IV_LIMIT) {
+        iv_host_sim_resources(&t.host, &rs);
+        unsigned need_phys = iv_host_sim_has_tombstone(&t.host, id) ? 0U : 1U;
+        if (rs.live_images + rs.tombstones + need_phys > IV_MAX_UPDATES && rs.tombstones > 0) {
+          sim_drain_drops(&t);
+          drained = 1;
+        } else {
+          if (evicted >= victim_count) return 0;
+          int idx = sim_find(&t, victims[evicted++]);
+          if (idx < 0 || sim_unbind_at(&t, (uint32_t)idx) != IV_OK) return 0;
+          iv_host_sim_resources(&t.host, &rs);
+          need_phys = iv_host_sim_has_tombstone(&t.host, id) ? 0U : 1U;
+          if (rs.live_images + rs.tombstones + need_phys > IV_MAX_UPDATES && rs.tombstones > 0) {
+            sim_drain_drops(&t);
+            drained = 1;
+          }
+        }
+        rc = iv_host_sim_bind(&t.host, id, (uint32_t)im->len);
+      }
+      if (rc != IV_OK) return 0;
+      sim_set_age(&t, id, op_seq);
+    }
+  }
+  if (out_state) *out_state = t;
+  if (out_evict_count) *out_evict_count = evicted;
+  if (out_drained) *out_drained = drained;
+  return 1;
+}
+
+static uint32_t sim_build_ordered_victims(const SimState *st, uint64_t op_seq, const IdList *exclude,
+                                          uint32_t *out_victims) {
+  uint32_t idxs[IV_MAX_UPDATES];
+  uint32_t n = 0;
+  for (uint32_t i = 0; i < st->count; ++i) {
+    if (st->ages[i] >= op_seq) continue;
+    if (exclude && id_list_has(exclude, st->ids[i])) continue;
+    idxs[n++] = i;
+  }
+  for (uint32_t i = 1; i < n; ++i) {
+    uint32_t cur = idxs[i];
+    uint64_t age = st->ages[cur];
+    uint32_t j = i;
+    while (j > 0 && st->ages[idxs[j - 1]] > age) {
+      idxs[j] = idxs[j - 1];
+      --j;
+    }
+    idxs[j] = cur;
+  }
+  for (uint32_t i = 0; i < n; ++i) out_victims[i] = st->ids[idxs[i]];
+  return n;
+}
+
+static void sort_ids_desc_bytes_asc_id(uint32_t *ids, uint32_t count) {
+  for (uint32_t i = 1; i < count; ++i) {
+    uint32_t cur = ids[i];
+    size_t cb = image((int)cur)->len;
+    uint32_t j = i;
+    while (j > 0) {
+      uint32_t prev = ids[j - 1];
+      size_t pb = image((int)prev)->len;
+      if (pb > cb || (pb == cb && prev < cur)) break;
+      ids[j] = prev;
+      --j;
+    }
+    ids[j] = cur;
+  }
+}
+
+struct PathFResult {
+  int ok;
+  uint32_t k_f;
+  int head_preuploaded;
+  int did_prep_evict;
+};
+
+static PathFResult sim_run_path_f(SimState *st, const IdList *scene_ids, const iv_op *ops, uint32_t op_count,
+                                  const size_t *op_prefix_bytes, uint32_t eff_dmg, uint32_t inst_count,
+                                  uint64_t scene_seq, uint64_t op_seq, uint64_t dropped_op_seq, float max_img,
+                                  uint32_t backdrop) {
+  PathFResult res = {0, 0, 0, 0};
+  if (scene_ids->overflow) return res;
+
+  IdList scene_missing = {};
+  for (uint32_t i = 0; i < scene_ids->count; ++i) {
+    uint32_t id = scene_ids->ids[i];
+    if (sim_find(st, id) >= 0) {
+      sim_set_age(st, id, scene_seq);
+    } else {
+      Image *im = image((int)id);
+      if (!im || im->state != 1) return res;
+      id_list_add_sorted(&scene_missing, id);
+    }
+  }
+  for (uint32_t i = 0; i < op_count; ++i) {
+    if (ops[i].kind != IV_OP_LAYER_RENDER || !ops[i].u.layer_render.instance_count) continue;
+    uint64_t stamp = (i == 0) ? op_seq : dropped_op_seq;
+    const float *d = ops[i].u.layer_render.instances;
+    uint32_t n = ops[i].u.layer_render.instance_count;
+    for (uint32_t j = 0; j < n; ++j, d += IV_INSTANCE_FLOATS) {
+      float tid = d[20];
+      if (!(tid > 0 && tid <= max_img && tid == truncf(tid)) || (uint32_t)tid == backdrop) continue;
+      uint32_t id = (uint32_t)tid;
+      int idx = sim_find(st, id);
+      if (idx >= 0 && st->ages[idx] < stamp) st->ages[idx] = stamp;
+    }
+  }
+
+  if (scene_missing.count > 0) {
+    iv_host_res rs;
+    iv_host_sim_resources(&st->host, &rs);
+    while (rs.live_images + scene_missing.count > IV_MAX_UPDATES) {
+      if (sim_evict_below(st, scene_seq) != IV_OK) return res;
+      iv_host_sim_resources(&st->host, &rs);
+    }
+    uint32_t new_phys = sim_count_new_phys(&st->host, scene_missing.ids, scene_missing.count);
+    if (rs.live_images + rs.tombstones + new_phys > IV_MAX_UPDATES && rs.tombstones > 0) sim_drain_drops(st);
+    for (uint32_t i = 0; i < scene_missing.count; ++i) {
+      uint32_t id = scene_missing.ids[i];
+      Image *im = image((int)id);
+      iv_result rc = iv_host_sim_bind(&st->host, id, (uint32_t)im->len);
+      while (rc == IV_LIMIT) {
+        iv_host_sim_resources(&st->host, &rs);
+        unsigned need_phys = iv_host_sim_has_tombstone(&st->host, id) ? 0U : 1U;
+        if (rs.live_images + rs.tombstones + need_phys > IV_MAX_UPDATES && rs.tombstones > 0) {
+          sim_drain_drops(st);
+        } else {
+          if (sim_evict_below(st, scene_seq) != IV_OK) return res;
+          iv_host_sim_resources(&st->host, &rs);
+          need_phys = iv_host_sim_has_tombstone(&st->host, id) ? 0U : 1U;
+          if (rs.live_images + rs.tombstones + need_phys > IV_MAX_UPDATES && rs.tombstones > 0) sim_drain_drops(st);
+        }
+        rc = iv_host_sim_bind(&st->host, id, (uint32_t)im->len);
+      }
+      if (rc != IV_OK) return res;
+      sim_set_age(st, id, scene_seq);
+    }
+  }
+
+  uint32_t bound_prefix = 0;
+  for (uint32_t i = 0; i < op_count; ++i) {
+    IdList all_ready = {};
+    collect_op_ready_images(&ops[i], max_img, backdrop, &all_ready, NULL, NULL);
+    if (all_ready.overflow) break;
+    IdList re_pin = {};
+    IdList need = {};
+    for (uint32_t k = 0; k < all_ready.count; ++k) {
+      uint32_t id = all_ready.ids[k];
+      int idx = sim_find(st, id);
+      if (idx >= 0) {
+        if (st->ages[idx] < op_seq) id_list_add_sorted(&re_pin, id);
+      } else {
+        id_list_add_sorted(&need, id);
+      }
+    }
+    uint32_t victims[IV_MAX_UPDATES];
+    uint32_t vcount = sim_build_ordered_victims(st, op_seq, &re_pin, victims);
+    SimState trial;
+    uint32_t v_joint = 0;
+    int drained = 0;
+    int fits_ok = sim_l3_try_bind_set(st, need.ids, need.count, victims, vcount, op_seq, &trial, &v_joint, &drained);
+    size_t probe_bytes = (i == 0) ? 0U : op_prefix_bytes[i + 1];
+    if (fits_ok && iv_host_sim_encode(&trial.host, eff_dmg, inst_count, probe_bytes) == IV_OK) {
+      *st = trial;
+      for (uint32_t k = 0; k < re_pin.count; ++k) sim_set_age(st, re_pin.ids[k], op_seq);
+      bound_prefix = i + 1;
+      continue;
+    }
+    if (i == 0 && fits_ok) {
+      uint32_t sorted_need[IV_MAX_UPDATES];
+      memcpy(sorted_need, need.ids, need.count * sizeof(uint32_t));
+      sort_ids_desc_bytes_asc_id(sorted_need, need.count);
+      uint32_t accepted[IV_MAX_UPDATES];
+      uint32_t acc_count = 0;
+      SimState best_trial = *st;
+      for (uint32_t k = 0; k < need.count; ++k) {
+        accepted[acc_count] = sorted_need[k];
+        SimState cand;
+        uint32_t ce = 0;
+        int cd = 0;
+        if (sim_l3_try_bind_set(st, accepted, acc_count + 1U, victims, vcount, op_seq, &cand, &ce, &cd) &&
+            iv_host_sim_encode(&cand.host, eff_dmg, inst_count, 0U) == IV_OK) {
+          best_trial = cand;
+          ++acc_count;
+        }
+      }
+      if (acc_count > 0) {
+        *st = best_trial;
+        for (uint32_t k = 0; k < re_pin.count; ++k) sim_set_age(st, re_pin.ids[k], op_seq);
+        res.head_preuploaded = 1;
+        break;
+      }
+      if (v_joint > 0) {
+        SimState prep = *st;
+        SimState best_prep = *st;
+        uint32_t best_m = 0;
+        for (uint32_t m = 1; m <= v_joint; ++m) {
+          int idx = sim_find(&prep, victims[m - 1]);
+          if (idx < 0 || sim_unbind_at(&prep, (uint32_t)idx) != IV_OK) break;
+          if (iv_host_sim_encode_delta(&prep.host, eff_dmg, inst_count, 0U) == IV_OK) {
+            best_m = m;
+            best_prep = prep;
+          }
+        }
+        if (best_m > 0) {
+          *st = best_prep;
+          for (uint32_t k = 0; k < re_pin.count; ++k) sim_set_age(st, re_pin.ids[k], op_seq);
+          res.head_preuploaded = 1;
+          res.did_prep_evict = 1;
+          break;
+        }
+      }
+    }
+    break;
+  }
+
+  if (bound_prefix == 0 && !res.head_preuploaded) {
+    for (uint32_t i = 0; i < st->count; ++i)
+      if (st->ages[i] == op_seq) st->ages[i] = dropped_op_seq;
+  }
+
+  uint32_t op_n = bound_prefix;
+  for (;;) {
+    if (iv_host_sim_encode(&st->host, eff_dmg, inst_count, op_prefix_bytes[op_n]) == IV_OK) {
+      res.ok = 1;
+      res.k_f = op_n;
+      return res;
+    }
+    if (op_n > 1U) {
+      op_n /= 2U;
+      continue;
+    }
+    if (op_n == 1U) {
+      if (ivo_can_replace_head(eff_dmg, inst_count)) {
+        res.ok = 1;
+        res.k_f = 1U;
+        return res;
+      }
+      SimState try1 = *st;
+      int fit1 = 0;
+      while (sim_evict_below(&try1, op_seq) == IV_OK) {
+        if (iv_host_sim_encode(&try1.host, eff_dmg, inst_count, op_prefix_bytes[1]) == IV_OK) {
+          *st = try1;
+          fit1 = 1;
+          break;
+        }
+      }
+      if (fit1) {
+        res.ok = 1;
+        res.k_f = 1U;
+        return res;
+      }
+      op_n = 0;
+      for (uint32_t i = 0; i < st->count; ++i)
+        if (st->ages[i] == op_seq) st->ages[i] = dropped_op_seq;
+      continue;
+    }
+    int victim = -1;
+    uint64_t oldest = scene_seq;
+    for (uint32_t i = 0; i < st->count; ++i) {
+      if (st->ages[i] >= scene_seq || iv_host_sim_needs_drop(&st->host, st->ids[i])) continue;
+      if (st->ages[i] < oldest) {
+        oldest = st->ages[i];
+        victim = (int)i;
+      }
+    }
+    if (victim >= 0) {
+      if (sim_unbind_at(st, (uint32_t)victim) != IV_OK) return res;
+      continue;
+    }
+    if (sim_evict_below(st, scene_seq) != IV_OK) return res;
+  }
+}
+
+static void demote_op_seq_unreferenced(Surface *s, const iv_op *ops, uint32_t op_count, float max_img,
+                                       uint32_t backdrop, uint64_t op_seq, uint64_t dropped_op_seq) {
+  IdList keep = {};
+  for (uint32_t i = 0; i < op_count; ++i) {
+    if (ops[i].kind != IV_OP_LAYER_RENDER || !ops[i].u.layer_render.instance_count) continue;
+    collect_instance_image_ids(ops[i].u.layer_render.instances, (int)ops[i].u.layer_render.instance_count, max_img,
+                               backdrop, &keep);
+  }
+  for (auto &b : s->bound) {
+    if (b.second == op_seq && !id_list_has(&keep, (uint32_t)b.first)) b.second = dropped_op_seq;
+  }
+}
+
+static iv_result host_bind_scene_l2(Surface *s, const IdList *scene_ids, uint64_t scene_seq, uint64_t cur_frame_idx,
+                                    uint8_t *packet) {
+  if (scene_ids->overflow) return IV_LIMIT;
+  IdList scene_missing = {};
+  for (uint32_t i = 0; i < scene_ids->count; ++i) {
+    uint32_t id = scene_ids->ids[i];
+    if (s->bound.count((int)id)) {
+      s->bound[(int)id] = scene_seq;
+    } else {
+      Image *im = image((int)id);
+      if (!im || im->state != 1) return IV_INVALID;
+      id_list_add_sorted(&scene_missing, id);
+    }
+  }
+  if (scene_missing.count > 0) {
+    iv_host_res rs;
+    iv_host_resources(s->host, &rs);
+    while (rs.live_images + scene_missing.count > IV_MAX_UPDATES) {
+      iv_result rc = evict_image_below(s, scene_seq);
+      if (rc != IV_OK) return rc;
+      iv_host_resources(s->host, &rs);
+    }
+    uint32_t new_phys = host_count_new_phys(s->host, scene_missing.ids, scene_missing.count);
+    if (rs.live_images + rs.tombstones + new_phys > IV_MAX_UPDATES && rs.tombstones > 0) {
+      iv_result rc = drain_drops(s, packet, cur_frame_idx, 1, scene_seq);
+      if (rc != IV_OK) return rc;
+    }
+    for (uint32_t i = 0; i < scene_missing.count; ++i) {
+      iv_result rc = host_bind_single_with_rule(s, scene_missing.ids[i], scene_seq, cur_frame_idx, 1, scene_seq,
+                                                packet, 0);
+      if (rc != IV_OK) return rc;
+    }
   }
   return IV_OK;
 }
@@ -1112,6 +1780,16 @@ static iv_result expand_rows(const float **rows, int *count, float **storage) {
   return IV_OK;
 }
 
+static void rollback_nested_images(Surface *s, const IdList *entry_live,
+                                   const std::vector<std::pair<int, uint64_t>> &entry_ages) {
+  std::vector<int> newly;
+  for (auto &b : s->bound)
+    if (!id_list_has(entry_live, (uint32_t)b.first)) newly.push_back(b.first);
+  for (int id : newly) unbind_image(s, id);
+  for (auto &p : entry_ages)
+    if (s->bound.count(p.first)) s->bound[p.first] = p.second;
+}
+
 extern "C" void ivr_present(const float *data, int count, double r, double g, double b) {
   Surface *s = drawing;
   if (!s || s != current) return;
@@ -1125,25 +1803,105 @@ extern "C" void ivr_present(const float *data, int count, double r, double g, do
     diagnose(s, IV_DIAG_ENCODE_FAILED, result, 0);
     return;
   }
+
+  int nested = (s->present_depth > 0);
+  ++s->present_depth;
+
+  uint32_t saved_inst_count = frame.instance_count;
+  float saved_clear[4];
+  memcpy(saved_clear, frame.clear, sizeof(saved_clear));
+  uint32_t saved_damage_count = frame.damage_count;
+
+  std::vector<std::pair<int, uint64_t>> entry_ages;
+  entry_ages.reserve(s->bound.size());
+  IdList entry_live_ids = {};
+  for (auto &b : s->bound) {
+    entry_ages.push_back(b);
+    if (iv_host_image_has_pixels(s->host, (uint32_t)b.first)) id_list_add_sorted(&entry_live_ids, (uint32_t)b.first);
+  }
+  iv_host_res entry_res;
+  iv_host_resources(s->host, &entry_res);
+  uint32_t entry_live_count = entry_res.live_images;
+
+  float max_img = (float)(ivo_shader_enabled() ? IV_LAYER_TEX_BASE : 0xffffffU);
+  uint64_t entry_stream_gen = ivo_g.stream_gen;
+  uint64_t entry_prev_sent = ivo_g.sent_op_seq;
+  uint64_t entry_frame_gen = frame.generation;
+  uint64_t entry_head_seq = 0;
+  IdList entry_head_ready_ids = {};
+  uint32_t entry_head_ready_distinct = 0;
+  size_t entry_head_ready_bytes = 0;
+  int track_l0 = (!nested && ticking && ivo_shader_enabled() && ivo_g.unacked_ops.count > 0);
+  if (track_l0) {
+    const ivo_queued_op *head = &ivo_g.unacked_ops.items[0];
+    entry_head_seq = head->seq;
+    if (!tick_attempted || tick_head_seq == 0 || tick_head_stream_gen != entry_stream_gen ||
+        tick_head_seq != entry_head_seq) {
+      tick_head_stream_gen = entry_stream_gen;
+      tick_head_seq = entry_head_seq;
+      tick_prev_sent_op_seq = entry_prev_sent;
+      tick_progress = 0;
+      tick_head_unresidable = 0;
+      tick_retry_count = 0;
+    }
+    collect_op_ready_images(&head->op, max_img, frame.backdrop, &entry_head_ready_ids, &entry_head_ready_distinct,
+                            &entry_head_ready_bytes);
+    if (entry_head_seq > entry_prev_sent && ivo_is_layer_write_op(&head->op, NULL)) {
+      if (entry_head_ready_ids.overflow || entry_head_ready_distinct > IV_MAX_UPDATES ||
+          168U + (size_t)entry_head_ready_distinct * 32U + entry_head_ready_bytes > (size_t)IV_MAX_BYTES) {
+        tick_head_unresidable = 1;
+      }
+    }
+    tick_attempted = 1;
+  }
+
   frame.instance_count = (uint32_t)count;
   int lost = mb_render_atlas_lost_bumps() != frame_lost;
   ivo_present_batch batch;
   ivo_fill(&batch);
-  std::set<int> missing, op_missing;
-  pin_images_with_ops(s, data, count, !lost, batch.ops, batch.op_count, missing, op_missing);
+
+  s->image_frame_seq += 3;
+  uint64_t scene_seq = s->image_frame_seq;
+  uint64_t op_seq = scene_seq - 1;
+  uint64_t dropped_op_seq = scene_seq - 2;
+  uint64_t cur_frame_idx = frame_idx_of(scene_seq);
+
+  IdList scene_ids = {};
+  collect_instance_image_ids(data, count, max_img, frame.backdrop, &scene_ids);
+
   if (lost) {
+    if (!nested) {
+      for (uint32_t i = 0; i < scene_ids.count; ++i) {
+        auto it = s->bound.find((int)scene_ids.ids[i]);
+        if (it != s->bound.end()) it->second = scene_seq;
+      }
+      uint32_t lost_op_count = (sink.abi_version >= IV_WIRE_V2) ? batch.op_count : 0U;
+      for (uint32_t i = 0; i < lost_op_count; ++i) {
+        if (batch.ops[i].kind != IV_OP_LAYER_RENDER || !batch.ops[i].u.layer_render.instance_count) continue;
+        const float *d = batch.ops[i].u.layer_render.instances;
+        uint32_t n_op = batch.ops[i].u.layer_render.instance_count;
+        for (uint32_t j = 0; j < n_op; ++j, d += IV_INSTANCE_FLOATS) {
+          float tid = d[20];
+          if (!(tid > 0 && tid <= max_img && tid == truncf(tid)) || (uint32_t)tid == frame.backdrop) continue;
+          auto it = s->bound.find((int)tid);
+          if (it != s->bound.end() && it->second < op_seq) it->second = op_seq;
+        }
+      }
+      s->committed_scene_seq = scene_seq;
+      if (track_l0) add_tick_retry_wid(s->wid);
+    }
     ivo_fill_end(&batch);
     free(storage);
+    if (nested) {
+      frame.instance_count = saved_inst_count;
+      memcpy(frame.clear, saved_clear, sizeof(saved_clear));
+      frame.damage_count = saved_damage_count;
+    }
+    --s->present_depth;
     result = IV_LIMIT;
     return;
   }
-  result = bind_images(s, missing, op_missing, packet);
-  if (result != IV_OK) {
-    ivo_fill_end(&batch);
-    free(storage);
-    diagnose(s, IV_DIAG_IMAGE_FAILED, result, 0);
-    return;
-  }
+
   if (!s->clear) {
     frame.clear[0] = (float)r;
     frame.clear[1] = (float)g;
@@ -1153,95 +1911,627 @@ extern "C" void ivr_present(const float *data, int count, double r, double g, do
   if (ivo_owed(s->wid)) {
     frame.damage_count = 0;
   }
+  uint32_t eff_dmg = frame.damage_count;
+  uint32_t allow_op_count = (sink.abi_version >= IV_WIRE_V2) ? batch.op_count : 0U;
+
+  size_t op_prefix_bytes[IV_MAX_OPS + 1];
+  op_prefix_bytes[0] = 0;
+  for (uint32_t i = 0; i < allow_op_count; ++i)
+    op_prefix_bytes[i + 1] = op_prefix_bytes[i] + ivo_op_wire_size(&batch.ops[i]);
+
+  // --- Path P dry-run ---
+  SimState sim_p;
+  sim_state_init(&sim_p, s);
+  uint32_t k_parent = 0;
+  int parent_drain_reachable = 0;
+  PathPOutcome p_out = sim_run_path_p(&sim_p, &scene_ids, batch.ops, allow_op_count, op_prefix_bytes, eff_dmg,
+                                      (uint32_t)count, scene_seq, op_seq, cur_frame_idx, max_img, frame.backdrop,
+                                      &k_parent, &parent_drain_reachable);
+
+  int use_path_f = 0;
+  uint32_t path_p_target_k = k_parent;
+  int path_p_is_replaced = (p_out == PATH_P_REPLACED);
+
+  if (p_out == PATH_P_FAILED) {
+    use_path_f = 1;
+  } else if (p_out == PATH_P_OK) {
+    int p_lossless = sim_ops_prefix_lossless(&sim_p.host, batch.ops, k_parent, max_img, frame.backdrop);
+    if (p_lossless) {
+      if (k_parent == 0 && allow_op_count > 0) {
+        SimState sim_f;
+        sim_state_init(&sim_f, s);
+        PathFResult fres = sim_run_path_f(&sim_f, &scene_ids, batch.ops, allow_op_count, op_prefix_bytes, eff_dmg,
+                                          (uint32_t)count, scene_seq, op_seq, dropped_op_seq, max_img, frame.backdrop);
+        if (fres.ok) {
+          IdList head_ready = {};
+          collect_op_ready_images(&batch.ops[0], max_img, frame.backdrop, &head_ready, NULL, NULL);
+          int preserves_head_clean = 1;
+          uint32_t p_bound_missing = 0, f_bound_missing = 0;
+          for (uint32_t i = 0; i < head_ready.count; ++i) {
+            uint32_t id = head_ready.ids[i];
+            if (iv_host_image_clean_sent(s->host, id) && !iv_host_sim_has_pixels(&sim_f.host, id))
+              preserves_head_clean = 0;
+            if (!id_list_has(&entry_live_ids, id)) {
+              if (iv_host_sim_has_pixels(&sim_p.host, id)) ++p_bound_missing;
+              if (iv_host_sim_has_pixels(&sim_f.host, id)) ++f_bound_missing;
+            }
+          }
+          int strictly_advances = (fres.k_f >= 1U) || (preserves_head_clean && f_bound_missing > p_bound_missing) ||
+                                  (p_bound_missing == 0 && fres.did_prep_evict);
+          int zero_extra_evict = 1;
+          for (uint32_t i = 0; i < entry_live_ids.count; ++i) {
+            uint32_t id = entry_live_ids.ids[i];
+            if (iv_host_sim_has_pixels(&sim_p.host, id) && !iv_host_sim_has_pixels(&sim_f.host, id)) {
+              zero_extra_evict = 0;
+              break;
+            }
+          }
+          int retransmit = (batch.ops_first_seq <= ivo_g.sent_op_seq);
+          if (strictly_advances && (zero_extra_evict || retransmit)) use_path_f = 1;
+        }
+      }
+    } else {
+      if (!parent_drain_reachable) {
+        use_path_f = 1;
+      } else {
+        SimState sim_full;
+        sim_state_init(&sim_full, s);
+        sim_drain_drops(&sim_full);
+        uint32_t k_full = 0;
+        PathPOutcome full_out = sim_run_path_p(&sim_full, &scene_ids, batch.ops, allow_op_count, op_prefix_bytes,
+                                               eff_dmg, (uint32_t)count, scene_seq, op_seq, cur_frame_idx, max_img,
+                                               frame.backdrop, &k_full, NULL);
+        if (full_out != PATH_P_OK ||
+            !sim_ops_prefix_lossless(&sim_full.host, batch.ops, k_full, max_img, frame.backdrop)) {
+          use_path_f = 1;
+        } else {
+          uint32_t k_lossless = 0;
+          for (uint32_t k = k_parent; k > 0; --k) {
+            uint32_t cand = k - 1;
+            if (sim_ops_prefix_lossless(&sim_p.host, batch.ops, cand, max_img, frame.backdrop) &&
+                iv_host_sim_encode(&sim_p.host, eff_dmg, (uint32_t)count, op_prefix_bytes[cand]) == IV_OK) {
+              k_lossless = cand;
+              break;
+            }
+          }
+          SimState sim_f;
+          sim_state_init(&sim_f, s);
+          PathFResult fres = sim_run_path_f(&sim_f, &scene_ids, batch.ops, allow_op_count, op_prefix_bytes, eff_dmg,
+                                            (uint32_t)count, scene_seq, op_seq, dropped_op_seq, max_img,
+                                            frame.backdrop);
+          int route_f = 0;
+          if (fres.ok) {
+            int cond_i = 1;
+            for (uint32_t i = 0; i < entry_live_ids.count; ++i) {
+              uint32_t id = entry_live_ids.ids[i];
+              if (iv_host_sim_has_pixels(&sim_full.host, id) && !iv_host_sim_has_pixels(&sim_f.host, id)) {
+                cond_i = 0;
+                break;
+              }
+            }
+            int cond_ii = 0;
+            if (k_lossless == 0 && batch.ops_first_seq <= ivo_g.sent_op_seq) {
+              if (fres.k_f >= 1U) {
+                cond_ii = 1;
+              } else {
+                IdList head_ready = {};
+                collect_op_ready_images(&batch.ops[0], max_img, frame.backdrop, &head_ready, NULL, NULL);
+                int preserves_clean = 1;
+                uint32_t f_bound_missing = 0;
+                for (uint32_t i = 0; i < head_ready.count; ++i) {
+                  uint32_t id = head_ready.ids[i];
+                  if (iv_host_image_clean_sent(s->host, id) && !iv_host_sim_has_pixels(&sim_f.host, id))
+                    preserves_clean = 0;
+                  if (!id_list_has(&entry_live_ids, id) && iv_host_sim_has_pixels(&sim_f.host, id)) ++f_bound_missing;
+                }
+                if (preserves_clean &&
+                    (f_bound_missing >= 1U || (fres.did_prep_evict && sim_f.host.image_count < entry_live_count)))
+                  cond_ii = 1;
+              }
+            }
+            if (cond_i || cond_ii) route_f = 1;
+          }
+          if (route_f) use_path_f = 1;
+          else path_p_target_k = k_lossless;
+        }
+      }
+    }
+  }
+
+  // --- Execute chosen path ---
+  int head_preuploaded = 0;
+  uint32_t initial_op_count = 0;
+  iv_result bind_rc = IV_OK;
+
+  if (!use_path_f) {
+    IdList scene_missing = {};
+    for (uint32_t i = 0; i < scene_ids.count; ++i) {
+      uint32_t id = scene_ids.ids[i];
+      if (s->bound.count((int)id)) {
+        s->bound[(int)id] = scene_seq;
+      } else {
+        Image *im = image((int)id);
+        if (!im || im->state != 1) { bind_rc = IV_INVALID; break; }
+        id_list_add_sorted(&scene_missing, id);
+      }
+    }
+    if (!nested) s->committed_scene_seq = scene_seq;
+    if (bind_rc == IV_OK) {
+      std::set<uint32_t> op_missing;
+      for (uint32_t i = 0; i < allow_op_count; ++i) {
+        if (batch.ops[i].kind != IV_OP_LAYER_RENDER || !batch.ops[i].u.layer_render.instance_count) continue;
+        const float *d = batch.ops[i].u.layer_render.instances;
+        uint32_t n_op = batch.ops[i].u.layer_render.instance_count;
+        for (uint32_t j = 0; j < n_op; ++j, d += IV_INSTANCE_FLOATS) {
+          float tid = d[20];
+          if (!(tid > 0 && tid <= max_img && tid == truncf(tid)) || (uint32_t)tid == frame.backdrop) continue;
+          uint32_t id = (uint32_t)tid;
+          if (s->bound.count((int)id)) {
+            if (!id_list_has(&scene_ids, id)) s->bound[(int)id] = op_seq;
+          } else if (!id_list_has(&scene_missing, id)) {
+            Image *im = image((int)id);
+            if (!im || im->state != 1) continue;
+            op_missing.insert(id);
+          }
+        }
+      }
+      if (scene_missing.count > 0) {
+        iv_host_res rs;
+        iv_host_resources(s->host, &rs);
+        while (rs.live_images + scene_missing.count > IV_MAX_UPDATES) {
+          bind_rc = evict_image_parent(s, cur_frame_idx);
+          if (bind_rc != IV_OK) break;
+          iv_host_resources(s->host, &rs);
+        }
+        if (bind_rc == IV_OK) {
+          uint32_t new_phys = host_count_new_phys(s->host, scene_missing.ids, scene_missing.count);
+          if (rs.live_images + rs.tombstones + new_phys > IV_MAX_UPDATES && rs.tombstones > 0)
+            bind_rc = drain_drops(s, packet, cur_frame_idx, 0, 0);
+        }
+        for (uint32_t i = 0; bind_rc == IV_OK && i < scene_missing.count; ++i) {
+          bind_rc = host_bind_single_with_rule(s, scene_missing.ids[i], scene_seq, cur_frame_idx, 0, 0, packet, 0);
+        }
+      }
+      for (uint32_t id : op_missing) {
+        if (bind_rc != IV_OK) break;
+        if (s->bound.count((int)id)) continue;
+        Image *im = image((int)id);
+        if (!im || im->state != 1) continue;
+        iv_host_res rs;
+        iv_host_resources(s->host, &rs);
+        if (rs.live_images >= IV_MAX_UPDATES) {
+          iv_result ev_rc = evict_image_parent(s, cur_frame_idx);
+          if (ev_rc != IV_OK) {
+            if (ev_rc != IV_LIMIT) bind_rc = ev_rc;
+            break;
+          }
+        }
+        iv_host_resources(s->host, &rs);
+        unsigned need_phys = iv_host_image_has_tombstone(s->host, id) ? 0U : 1U;
+        if (rs.live_images + rs.tombstones + need_phys > IV_MAX_UPDATES && rs.tombstones > 0) {
+          iv_result dr_rc = drain_drops(s, packet, cur_frame_idx, 0, 0);
+          if (dr_rc != IV_OK) {
+            bind_rc = dr_rc;
+            break;
+          }
+        }
+        iv_result op_rc = host_bind_single_with_rule(s, id, op_seq, cur_frame_idx, 0, 0, packet, 1);
+        if (op_rc != IV_OK && op_rc != IV_LIMIT) {
+          bind_rc = op_rc;
+          break;
+        }
+      }
+    }
+    initial_op_count = path_p_is_replaced ? 1U : path_p_target_k;
+  } else {
+    for (uint32_t i = 0; i < allow_op_count; ++i) {
+      if (batch.ops[i].kind != IV_OP_LAYER_RENDER || !batch.ops[i].u.layer_render.instance_count) continue;
+      uint64_t stamp = (i == 0) ? op_seq : dropped_op_seq;
+      const float *d = batch.ops[i].u.layer_render.instances;
+      uint32_t n_op = batch.ops[i].u.layer_render.instance_count;
+      for (uint32_t j = 0; j < n_op; ++j, d += IV_INSTANCE_FLOATS) {
+        float tid = d[20];
+        if (!(tid > 0 && tid <= max_img && tid == truncf(tid)) || (uint32_t)tid == frame.backdrop) continue;
+        auto it = s->bound.find((int)tid);
+        if (it != s->bound.end() && it->second < stamp) it->second = stamp;
+      }
+    }
+    bind_rc = host_bind_scene_l2(s, &scene_ids, scene_seq, cur_frame_idx, packet);
+    if (!nested) s->committed_scene_seq = scene_seq;
+
+    uint32_t bound_prefix = 0;
+    if (bind_rc == IV_OK) {
+      for (uint32_t i = 0; i < allow_op_count; ++i) {
+        IdList all_ready = {};
+        collect_op_ready_images(&batch.ops[i], max_img, frame.backdrop, &all_ready, NULL, NULL);
+        if (all_ready.overflow) break;
+        IdList re_pin = {};
+        IdList need = {};
+        for (uint32_t k = 0; k < all_ready.count; ++k) {
+          uint32_t id = all_ready.ids[k];
+          auto it = s->bound.find((int)id);
+          if (it != s->bound.end()) {
+            if (it->second < op_seq) id_list_add_sorted(&re_pin, id);
+          } else {
+            id_list_add_sorted(&need, id);
+          }
+        }
+        SimState st_now;
+        sim_state_init(&st_now, s);
+        uint32_t victims[IV_MAX_UPDATES];
+        uint32_t vcount = sim_build_ordered_victims(&st_now, op_seq, &re_pin, victims);
+        SimState trial;
+        uint32_t v_joint = 0;
+        int drained = 0;
+        int fits_ok = sim_l3_try_bind_set(&st_now, need.ids, need.count, victims, vcount, op_seq, &trial, &v_joint,
+                                          &drained);
+        size_t probe_bytes = (i == 0) ? 0U : op_prefix_bytes[i + 1];
+        if (fits_ok && iv_host_sim_encode(&trial.host, eff_dmg, (uint32_t)count, probe_bytes) == IV_OK) {
+          for (uint32_t v = 0; v < v_joint && bind_rc == IV_OK; ++v) bind_rc = unbind_image(s, (int)victims[v]);
+          if (bind_rc == IV_OK && drained) {
+            iv_host_res rs;
+            iv_host_resources(s->host, &rs);
+            if (rs.tombstones > 0) bind_rc = drain_drops(s, packet, cur_frame_idx, 1, op_seq);
+          }
+          for (uint32_t k = 0; k < re_pin.count; ++k) s->bound[(int)re_pin.ids[k]] = op_seq;
+          for (uint32_t k = 0; bind_rc == IV_OK && k < need.count; ++k) {
+            bind_rc = host_bind_single_with_rule(s, need.ids[k], op_seq, cur_frame_idx, 1, op_seq, packet, 0);
+          }
+          if (bind_rc != IV_OK) break;
+          bound_prefix = i + 1;
+          continue;
+        }
+        if (i == 0 && fits_ok) {
+          uint32_t sorted_need[IV_MAX_UPDATES];
+          memcpy(sorted_need, need.ids, need.count * sizeof(uint32_t));
+          sort_ids_desc_bytes_asc_id(sorted_need, need.count);
+          uint32_t accepted[IV_MAX_UPDATES];
+          uint32_t acc_count = 0;
+          uint32_t best_evict = 0;
+          int best_drain = 0;
+          for (uint32_t k = 0; k < need.count; ++k) {
+            accepted[acc_count] = sorted_need[k];
+            SimState cand;
+            uint32_t ce = 0;
+            int cd = 0;
+            if (sim_l3_try_bind_set(&st_now, accepted, acc_count + 1U, victims, vcount, op_seq, &cand, &ce, &cd) &&
+                iv_host_sim_encode(&cand.host, eff_dmg, (uint32_t)count, 0U) == IV_OK) {
+              best_evict = ce;
+              best_drain = cd;
+              ++acc_count;
+            }
+          }
+          if (acc_count > 0) {
+            for (uint32_t v = 0; v < best_evict && bind_rc == IV_OK; ++v) bind_rc = unbind_image(s, (int)victims[v]);
+            if (bind_rc == IV_OK && best_drain) {
+              iv_host_res rs;
+              iv_host_resources(s->host, &rs);
+              if (rs.tombstones > 0) bind_rc = drain_drops(s, packet, cur_frame_idx, 1, op_seq);
+            }
+            for (uint32_t k = 0; k < re_pin.count; ++k) s->bound[(int)re_pin.ids[k]] = op_seq;
+            for (uint32_t k = 0; bind_rc == IV_OK && k < acc_count; ++k) {
+              bind_rc = host_bind_single_with_rule(s, accepted[k], op_seq, cur_frame_idx, 1, op_seq, packet, 0);
+            }
+            head_preuploaded = 1;
+            break;
+          }
+          if (v_joint > 0) {
+            SimState prep = st_now;
+            uint32_t best_m = 0;
+            for (uint32_t m = 1; m <= v_joint; ++m) {
+              int idx = sim_find(&prep, victims[m - 1]);
+              if (idx < 0 || sim_unbind_at(&prep, (uint32_t)idx) != IV_OK) break;
+              if (iv_host_sim_encode_delta(&prep.host, eff_dmg, (uint32_t)count, 0U) == IV_OK) best_m = m;
+            }
+            if (best_m > 0) {
+              for (uint32_t v = 0; v < best_m && bind_rc == IV_OK; ++v) bind_rc = unbind_image(s, (int)victims[v]);
+              for (uint32_t k = 0; k < re_pin.count; ++k) s->bound[(int)re_pin.ids[k]] = op_seq;
+              head_preuploaded = 1;
+              break;
+            }
+          }
+        }
+        break;
+      }
+      if (bound_prefix == 0 && !head_preuploaded) {
+        demote_op_seq_unreferenced(s, NULL, 0, max_img, frame.backdrop, op_seq, dropped_op_seq);
+      }
+    }
+    initial_op_count = bound_prefix;
+  }
+
+  if (bind_rc != IV_OK) {
+    result = bind_rc;
+    ivo_fill_end(&batch);
+    free(storage);
+    if (nested) {
+      rollback_nested_images(s, &entry_live_ids, entry_ages);
+      frame.instance_count = saved_inst_count;
+      memcpy(frame.clear, saved_clear, sizeof(saved_clear));
+      frame.damage_count = saved_damage_count;
+    } else if (track_l0) {
+      add_tick_retry_wid(s->wid);
+    }
+    --s->present_depth;
+    diagnose(s, IV_DIAG_IMAGE_FAILED, result, 0);
+    return;
+  }
+
+  // Real-host verification of executable op prefix: never emit a LAYER_RENDER with a missing ready image.
+  // Preserve v29 Case 2 synchronous REPLACED when real host confirms both delta and FULL exceed IV_MAX_BYTES.
+  int force_sync_replace = 0;
+  if (sink.abi_version >= IV_WIRE_V2 && initial_op_count > 0) {
+    uint32_t verified = 0;
+    for (uint32_t i = 0; i < initial_op_count; ++i) {
+      int ok = 1;
+      if (batch.ops[i].kind == IV_OP_LAYER_RENDER && batch.ops[i].u.layer_render.instance_count) {
+        const float *d = batch.ops[i].u.layer_render.instances;
+        uint32_t n_op = batch.ops[i].u.layer_render.instance_count;
+        for (uint32_t j = 0; j < n_op; ++j, d += IV_INSTANCE_FLOATS) {
+          float tid = d[20];
+          if (!(tid > 0 && tid <= max_img && tid == truncf(tid)) || (uint32_t)tid == frame.backdrop) continue;
+          uint32_t id = (uint32_t)tid;
+          Image *im = image((int)id);
+          if (!im || im->state != 1) continue;
+          if (!iv_host_image_has_pixels(s->host, id)) {
+            ok = 0;
+            break;
+          }
+        }
+      }
+      if (!ok) break;
+      verified = i + 1;
+    }
+    if (verified < initial_op_count) {
+      int clear_ok = 1;
+      for (int ci = 0; ci < 4; ++ci)
+        if (!isfinite(frame.clear[ci]) || frame.clear[ci] < 0.0f || frame.clear[ci] > 1.0f) clear_ok = 0;
+      if (clear_ok && !use_path_f && path_p_is_replaced && verified == 0 &&
+          ivo_can_replace_head(frame.damage_count, (uint32_t)frame.instance_count)) {
+        iv_host_sim real_sim;
+        iv_host_sim_init(&real_sim, s->host, s->extra_unbinds_since_submit);
+        if (iv_host_sim_encode(&real_sim, frame.damage_count, (uint32_t)frame.instance_count, op_prefix_bytes[1]) ==
+            IV_LIMIT) {
+          force_sync_replace = 1;
+        }
+      }
+      if (!force_sync_replace) {
+        initial_op_count = verified;
+        demote_op_seq_unreferenced(s, initial_op_count ? batch.ops : NULL, initial_op_count, max_img, frame.backdrop,
+                                   op_seq, dropped_op_seq);
+      }
+    }
+  }
+
   if (sink.abi_version >= IV_WIRE_V2) {
-    frame.op_count = batch.op_count;
-    frame.ops_first_seq = batch.op_count ? batch.ops_first_seq : 0;
-    frame.ops = batch.op_count ? batch.ops : NULL;
+    frame.op_count = initial_op_count;
+    frame.ops_first_seq = initial_op_count ? batch.ops_first_seq : 0;
+    frame.ops = initial_op_count ? batch.ops : NULL;
+    frame.ops_bytes = 0;
+    frame.ops_wire = NULL;
+  } else {
+    frame.op_count = 0;
+    frame.ops_first_seq = 0;
+    frame.ops = NULL;
     frame.ops_bytes = 0;
     frame.ops_wire = NULL;
   }
+
+  uint64_t saved_stream_gen = ivo_g.stream_gen;
   size_t floats = (size_t)count * IV_INSTANCE_FLOATS;
-  // Resource admission cannot account for the instance payload yet: shrink ops or evict images until the scene fits.
   int retrying = 0;
+  int replaced_continuation = 0;
+  int replaced_fallback_raw = 0;
+
   for (;;) {
-    if (frame.origin_x != 0 || frame.origin_y != 0)
-      result = iv_layout_encode(s->host, &frame, data, floats, packet, sizeof(packet), &length, &lease);
-    else
-      result = iv_host_encode(s->host, &frame, data, floats, packet, sizeof(packet), &length, &lease);
-    // A refused upload can close the underlying frame on the first call.
+    if (force_sync_replace) {
+      force_sync_replace = 0;
+      result = IV_LIMIT;
+    } else {
+      if (frame.origin_x != 0 || frame.origin_y != 0)
+        result = iv_layout_encode(s->host, &frame, data, floats, packet, sizeof(packet), &length, &lease);
+      else
+        result = iv_host_encode(s->host, &frame, data, floats, packet, sizeof(packet), &length, &lease);
+    }
     if (retrying && result == IV_STALE) {
       result = IV_LIMIT;
-      if (ivo_shader_enabled()) break;
+      break;
     }
     if (result != IV_LIMIT) break;
-    int shrink = ivo_shrink(&batch, frame.op_count, frame.damage_count, (uint32_t)frame.instance_count);
-    if (shrink == IVO_SHRINK_REPLACED) {
+
+    if (frame.op_count > 1U) {
+      frame.op_count /= 2U;
+      demote_op_seq_unreferenced(s, batch.ops, frame.op_count, max_img, frame.backdrop, op_seq, dropped_op_seq);
       retrying = 1;
       continue;
     }
-    if (shrink == IVO_SHRINK_HALVE) {
-      frame.op_count /= 2;
-      if (!frame.op_count) {
+    if (frame.op_count == 1U) {
+      if (ivo_can_replace_head(frame.damage_count, (uint32_t)frame.instance_count)) {
+        saved_stream_gen = ivo_g.stream_gen;
+        int shrink = ivo_shrink(&batch, 1U, frame.damage_count, (uint32_t)frame.instance_count);
+        if (shrink == IVO_SHRINK_REPLACED) {
+          retrying = 1;
+          if (drawing != s || !iv_host_is_drawing(s->host)) {
+            result = IV_LIMIT;
+            break;
+          }
+          if (saved_stream_gen != ivo_g.stream_gen) {
+            frame.op_count = 0;
+            frame.ops_first_seq = 0;
+            frame.ops = NULL;
+            ivo_mark_owed(s->wid);
+          }
+          iv_result rebind_rc = host_bind_scene_l2(s, &scene_ids, scene_seq, cur_frame_idx, packet);
+          if (rebind_rc != IV_OK) {
+            result = rebind_rc;
+            break;
+          }
+          replaced_continuation = 1;
+          replaced_fallback_raw = 0;
+          continue;
+        }
+      }
+      if (!use_path_f || replaced_continuation) {
+        frame.op_count = 0;
         frame.ops_first_seq = 0;
         frame.ops = NULL;
+        retrying = 1;
+        continue;
       }
+      SimState try1;
+      sim_state_init(&try1, s);
+      size_t one_op_bytes = frame.ops ? ivo_op_wire_size(&frame.ops[0]) : 0U;
+      int can_fit1 = 0;
+      while (sim_evict_below(&try1, op_seq) == IV_OK) {
+        if (iv_host_sim_encode(&try1.host, frame.damage_count, (uint32_t)frame.instance_count, one_op_bytes) == IV_OK) {
+          can_fit1 = 1;
+          break;
+        }
+      }
+      if (can_fit1) {
+        iv_result ev = evict_image_below(s, op_seq);
+        if (ev == IV_OK) {
+          retrying = 1;
+          continue;
+        }
+      }
+      frame.op_count = 0;
+      frame.ops_first_seq = 0;
+      frame.ops = NULL;
+      demote_op_seq_unreferenced(s, NULL, 0, max_img, frame.backdrop, op_seq, dropped_op_seq);
       retrying = 1;
       continue;
     }
+
     retrying = 1;
-    iv_result eviction = evict_image(s);
+    iv_result eviction;
+    if ((!use_path_f && !replaced_continuation) || (replaced_continuation && !replaced_fallback_raw)) {
+      eviction = evict_image_parent(s, cur_frame_idx);
+      if (eviction == IV_LIMIT && replaced_continuation) {
+        replaced_fallback_raw = 1;
+        demote_op_seq_unreferenced(s, NULL, 0, max_img, frame.backdrop, op_seq, dropped_op_seq);
+        eviction = evict_image_no_ops(s, scene_seq);
+      }
+    } else {
+      eviction = evict_image_no_ops(s, scene_seq);
+    }
     if (eviction == IV_LIMIT) break;
     if (eviction != IV_OK) {
       diagnose(s, IV_DIAG_IMAGE_FAILED, eviction, 0);
       break;
     }
   }
+
   uint32_t sent_ops = frame.op_count;
   frame.ops = NULL;
   frame.op_count = 0;
   frame.ops_first_seq = 0;
+  frame.ops_bytes = 0;
+  frame.ops_wire = NULL;
   free(storage);
+
   if (result != IV_OK) {
     ivo_fill_end(&batch);
+    if (nested) {
+      rollback_nested_images(s, &entry_live_ids, entry_ages);
+      frame.instance_count = saved_inst_count;
+      memcpy(frame.clear, saved_clear, sizeof(saved_clear));
+      frame.damage_count = saved_damage_count;
+    } else if (track_l0) {
+      add_tick_retry_wid(s->wid);
+    }
+    --s->present_depth;
     diagnose(s, IV_DIAG_ENCODE_FAILED, result, 0);
     return;
   }
-  s->image_drops = 0;
+
+  if (nested) s->committed_scene_seq = scene_seq;
+  s->extra_unbinds_since_submit = 0;
   drawing = NULL;
   iv_remote_slots_assign(&s->frames, &lease, frame.ticket);
   if (!sink.packet(sink.context, &lease, packet, length)) {
     ivo_fill_end(&batch);
     iv_remote_retire(&lease, IV_CANCELED);
     result = IV_NO_SPACE;
+    if (track_l0) add_tick_retry_wid(s->wid);
+    --s->present_depth;
     diagnose(s, IV_DIAG_ENCODE_FAILED, result, 0);
-  } else {
-    s->atlas_retry = 0;
-    ivo_sent(&batch, sent_ops, s->wid);
+    return;
   }
+  s->atlas_retry = 0;
+  if (saved_stream_gen == ivo_g.stream_gen) {
+    ivo_sent(&batch, sent_ops, s->wid);
+    if (track_l0) {
+      if (ivo_g.sent_op_seq > entry_prev_sent) tick_progress = 1;
+      if (s->head_max_clean_stream_gen != entry_stream_gen ||
+          s->head_max_clean_frame_gen != entry_frame_gen ||
+          s->head_max_clean_seq != entry_head_seq) {
+        s->head_max_clean_stream_gen = entry_stream_gen;
+        s->head_max_clean_frame_gen = entry_frame_gen;
+        s->head_max_clean_seq = entry_head_seq;
+        s->head_max_clean_deps = 0;
+      }
+      uint32_t post_clean = 0;
+      for (uint32_t i = 0; i < entry_head_ready_ids.count; ++i)
+        if (iv_host_image_clean_sent(s->host, entry_head_ready_ids.ids[i])) ++post_clean;
+      if (post_clean > s->head_max_clean_deps) {
+        s->head_max_clean_deps = post_clean;
+        tick_progress = 1;
+      }
+      if ((size_t)sent_ops < ivo_g.unacked_ops.count) add_tick_retry_wid(s->wid);
+    }
+  } else {
+    ivo_fill_end(&batch);
+    ivo_mark_owed(s->wid);
+    if (track_l0) add_tick_retry_wid(s->wid);
+  }
+  --s->present_depth;
 }
 
 // The atlas is process-wide: a different surface's cached images may have blocked this upload before the
 // requesting surface even presented.
 static void recover_atlas(Surface *s) {
+  // Step 1: evict all unused images (age < committed_scene_seq - 1) across surfaces.
   int evicted = 0;
   for (int i = 1; i <= MaxSurfaces; i++) {
     Surface *other = surfaces[i];
     if (!other) continue;
+    uint64_t cut = other->committed_scene_seq > 1 ? other->committed_scene_seq - 1 : 0;
     std::vector<int> stale;
     for (auto &b : other->bound)
-      if (b.second < other->image_frame_seq) stale.push_back(b.first);
+      if (b.second < cut) stale.push_back(b.first);
     for (int id : stale) {
       iv_result rc = unbind_image(other, id);
       if (rc == IV_OK) evicted = 1;
       else diagnose(other, IV_DIAG_IMAGE_FAILED, rc, 0);
     }
   }
-  // Allow one reset even without an eviction. A second refusal without progress means the working set itself
-  // exceeds the replay budget.
-  if (evicted || !s->atlas_retry) {
+  if (evicted) {
     s->atlas_retry = 1;
     schedule(s);
-  } else diagnose(s, IV_DIAG_ENCODE_FAILED, IV_LIMIT, 0);
+    return;
+  }
+  // Step 2: allow one reset retry even without an eviction.
+  if (!s->atlas_retry) {
+    s->atlas_retry = 1;
+    schedule(s);
+    return;
+  }
+  // Step 3: post-reset op-only yield, one image at a time on surfaces blocking the atlas.
+  for (int i = 1; i <= MaxSurfaces; i++) {
+    Surface *other = surfaces[i];
+    if (!other || !other->host || !iv_host_atlas_blocked(other->host)) continue;
+    while (iv_host_atlas_blocked(other->host)) {
+      iv_result rc = evict_image_below(other, other->committed_scene_seq);
+      if (rc == IV_OK) evicted = 1;
+      else {
+        if (rc != IV_LIMIT) diagnose(other, IV_DIAG_IMAGE_FAILED, rc, 0);
+        break;
+      }
+    }
+  }
+  if (evicted) schedule(s);
+  else diagnose(s, IV_DIAG_ENCODE_FAILED, IV_LIMIT, 0);
 }
 
 iv_result iv_remote_tick(double ms) {
@@ -1252,6 +2542,11 @@ iv_result iv_remote_tick(double ms) {
   drain();
   ivo_tick();
   scheduled_in_tick = scheduled_external = 0;
+  tick_attempted = tick_progress = tick_head_unresidable = 0;
+  tick_retry_count = 0;
+  tick_head_stream_gen = ivo_g.stream_gen;
+  tick_head_seq = ivo_g.unacked_ops.count > 0 ? ivo_g.unacked_ops.items[0].seq : 0;
+  tick_prev_sent_op_seq = ivo_g.sent_op_seq;
   iv_result rc = IV_OK;
   for (int i = 1; i <= MaxSurfaces; i++) {
     Surface *s = surfaces[i];
@@ -1279,7 +2574,49 @@ iv_result iv_remote_tick(double ms) {
     } else mb_text_window(NULL);
     if (result != IV_OK) rc = result;
   }
+
+  int need_reset = 0;
+  double reset_at = 0.0;
+  if (tick_head_unresidable && ivo_g.stream_gen == tick_head_stream_gen &&
+      ivo_g.unacked_ops.count > 0 && ivo_g.unacked_ops.items[0].seq == tick_head_seq) {
+    bool req = false;
+    double sat = 0.0;
+    if (ivo_settle_head_to_drop(tick_head_stream_gen, tick_head_seq, &req, &sat)) {
+      for (int i = 0; i < tick_retry_count; ++i) {
+        ivo_mark_owed(tick_retry_wids[i]);
+        schedule(surface(tick_retry_wids[i]));
+      }
+      if (req) { need_reset = 1; reset_at = sat; }
+    }
+  } else if (tick_attempted) {
+    if (tick_progress || ivo_g.sent_op_seq > tick_prev_sent_op_seq) {
+      ivo_g.head_stall_seq = 0;
+      ivo_g.head_stall_ticks = 0;
+    } else if (ivo_g.stream_gen == tick_head_stream_gen && ivo_g.unacked_ops.count > 0 &&
+               ivo_g.unacked_ops.items[0].seq == tick_head_seq) {
+      if (ivo_g.head_stall_seq != tick_head_seq) {
+        ivo_g.head_stall_seq = tick_head_seq;
+        ivo_g.head_stall_ticks = 1;
+      } else {
+        ++ivo_g.head_stall_ticks;
+      }
+      for (int i = 0; i < tick_retry_count; ++i) ivo_mark_owed(tick_retry_wids[i]);
+      if (ivo_g.head_stall_ticks >= 4U) {
+        bool req = false;
+        double sat = 0.0;
+        if (ivo_settle_head_to_drop(tick_head_stream_gen, tick_head_seq, &req, &sat)) {
+          for (int i = 0; i < tick_retry_count; ++i) {
+            ivo_mark_owed(tick_retry_wids[i]);
+            schedule(surface(tick_retry_wids[i]));
+          }
+          if (req) { need_reset = 1; reset_at = sat; }
+        }
+      }
+    }
+  }
+
   ticking = 0;
+  if (need_reset) ivo_request_reset(reset_at);
   --busy;
   free_doomed();
   return rc;

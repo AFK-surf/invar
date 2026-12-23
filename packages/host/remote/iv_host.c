@@ -38,6 +38,7 @@ static iv_update tiles[IV_MAX_UPDATES];
 static unsigned tile_count;
 static size_t tile_bytes;
 static int refused;
+static size_t refused_bytes;
 static uint64_t atlas_reset_count;
 
 void mb_text_set_scale(double scale);
@@ -93,7 +94,10 @@ static uint8_t *tile_at(uint32_t id, uint32_t format, unsigned x, unsigned y, un
     if (j == IV_MAX_UPDATES) return NULL;
     // Every bound surface must be able to replay this process-wide tile.
     for (iv_host *h = hosts; h; h = h->next)
-      if (h->epoch == process_epoch && !fits_replay(h, bytes)) return NULL;
+      if (h->epoch == process_epoch && !fits_replay(h, bytes)) {
+        refused_bytes = bytes;
+        return NULL;
+      }
     uint8_t *pixels = calloc(1, bytes);
     if (!pixels) return NULL;
     tiles[j] = (iv_update){id, format, {x, y, edge, 0}, 0, pixels};
@@ -317,6 +321,7 @@ iv_result iv_host_begin(iv_host *h, uint32_t slot, const iv_bounds *b, iv_frame 
   if (h->serial == UINT64_MAX) return IV_LIMIT;
   drawing = h;
   refused = 0;
+  refused_bytes = 0;
   mb_receipt_arm(&h->receipt);
   mb_text_set_scale(b->scale);
   uint32_t atlas = mb_host_atlas_generation();
@@ -527,4 +532,279 @@ void iv_host_retire(iv_host *h, const iv_gpu_lease *l, int outcome) {
     iv_host_abort(h);
     replay_resources(h);
   }
+}
+
+void iv_host_resources(const iv_host *h, iv_host_res *out) {
+  if (!out) return;
+  memset(out, 0, sizeof(*out));
+  if (!h) return;
+  for (unsigned i = 0; i < IV_MAX_UPDATES; ++i) {
+    const Image *p = &h->images[i];
+    if (!p->data.id) continue;
+    if (p->data.pixels) ++out->live_images;
+    else ++out->tombstones;
+    if (p->drop) ++out->pending_drops;
+  }
+  out->image_bytes = h->bytes;
+  out->replay = h->replay ? 1 : 0;
+  out->packet_full = ((drawing == h && (begun.flags & IV_FULL_RESOURCES) != 0) || h->replay) ? 1 : 0;
+}
+
+int iv_host_image_has_pixels(const iv_host *h, uint32_t id) {
+  if (!h || !id) return 0;
+  for (unsigned i = 0; i < IV_MAX_UPDATES; ++i)
+    if (h->images[i].data.id == id) return h->images[i].data.pixels != NULL ? 1 : 0;
+  return 0;
+}
+
+int iv_host_image_has_tombstone(const iv_host *h, uint32_t id) {
+  if (!h || !id) return 0;
+  for (unsigned i = 0; i < IV_MAX_UPDATES; ++i)
+    if (h->images[i].data.id == id) return h->images[i].data.pixels == NULL ? 1 : 0;
+  return 0;
+}
+
+int iv_host_image_clean_sent(const iv_host *h, uint32_t id) {
+  if (!h || !id) return 0;
+  for (unsigned i = 0; i < IV_MAX_UPDATES; ++i) {
+    const Image *p = &h->images[i];
+    if (p->data.id == id)
+      return (p->data.pixels != NULL && p->sent != 0 && p->drop == 0 && p->end == 0) ? 1 : 0;
+  }
+  return 0;
+}
+
+int iv_host_image_needs_drop(const iv_host *h, uint32_t id) {
+  if (!h || !id) return 0;
+  for (unsigned i = 0; i < IV_MAX_UPDATES; ++i) {
+    const Image *p = &h->images[i];
+    if (p->data.id == id) return (p->sent != 0 && !h->replay) ? 1 : 0;
+  }
+  return 0;
+}
+
+int iv_host_is_drawing(const iv_host *h) { return (h && drawing == h) ? 1 : 0; }
+
+int iv_host_atlas_blocked(const iv_host *h) {
+  if (!h || h->epoch != process_epoch || !refused || !refused_bytes) return 0;
+  return !fits_replay(h, refused_bytes) ? 1 : 0;
+}
+
+void iv_host_sim_init(iv_host_sim *sim, const iv_host *h, uint16_t extra_unbinds) {
+  if (!sim) return;
+  memset(sim, 0, sizeof(*sim));
+  if (!h) return;
+  sim->abi_version = h->abi_version;
+  sim->tile_count = tile_count;
+  sim->tile_bytes = tile_bytes;
+  for (unsigned i = 0; i < tile_count; ++i) {
+    sim->tile_full_wire_bytes += tiles[i].length;
+    if (h->dirty[i]) {
+      ++sim->dirty_tile_count;
+      sim->dirty_tile_bytes += tiles[i].length;
+    }
+  }
+  sim->image_count = h->image_count;
+  sim->image_bytes = h->bytes;
+  sim->replay = h->replay ? 1 : 0;
+  sim->begun_full = (drawing == h && (begun.flags & IV_FULL_RESOURCES) != 0) ? 1 : 0;
+  sim->extra_unbinds = extra_unbinds > IV_MAX_UPDATES + 1 ? (uint16_t)(IV_MAX_UPDATES + 1) : extra_unbinds;
+  for (unsigned i = 0; i < IV_MAX_UPDATES; ++i) {
+    const Image *p = &h->images[i];
+    if (!p->data.id) continue;
+    iv_host_sim_image *d = &sim->images[i];
+    d->id = p->data.id;
+    d->bytes = p->data.length;
+    d->has_pixels = p->data.pixels != NULL ? 1 : 0;
+    d->drop = p->drop ? 1 : 0;
+    d->sent = p->sent ? 1 : 0;
+    d->dirty = p->end != 0 ? 1 : 0;
+    d->dirty_bytes = (p->data.pixels && p->end != 0) ? (uint32_t)(4U * p->data.rect.width * (p->end - p->top)) : 0U;
+  }
+}
+
+void iv_host_sim_resources(const iv_host_sim *sim, iv_host_res *out) {
+  if (!out) return;
+  memset(out, 0, sizeof(*out));
+  if (!sim) return;
+  for (unsigned i = 0; i < IV_MAX_UPDATES; ++i) {
+    const iv_host_sim_image *p = &sim->images[i];
+    if (!p->id) continue;
+    if (p->has_pixels) ++out->live_images;
+    else ++out->tombstones;
+    if (p->drop) ++out->pending_drops;
+  }
+  out->image_bytes = sim->image_bytes;
+  out->replay = sim->replay ? 1 : 0;
+  out->packet_full = (sim->begun_full || sim->replay) ? 1 : 0;
+}
+
+int iv_host_sim_has_pixels(const iv_host_sim *sim, uint32_t id) {
+  if (!sim || !id) return 0;
+  for (unsigned i = 0; i < IV_MAX_UPDATES; ++i)
+    if (sim->images[i].id == id) return sim->images[i].has_pixels ? 1 : 0;
+  return 0;
+}
+
+int iv_host_sim_has_tombstone(const iv_host_sim *sim, uint32_t id) {
+  if (!sim || !id) return 0;
+  for (unsigned i = 0; i < IV_MAX_UPDATES; ++i)
+    if (sim->images[i].id == id) return sim->images[i].has_pixels == 0 ? 1 : 0;
+  return 0;
+}
+
+int iv_host_sim_clean_sent(const iv_host_sim *sim, uint32_t id) {
+  if (!sim || !id) return 0;
+  for (unsigned i = 0; i < IV_MAX_UPDATES; ++i) {
+    const iv_host_sim_image *p = &sim->images[i];
+    if (p->id == id) return (p->has_pixels && p->sent && !p->drop && !p->dirty) ? 1 : 0;
+  }
+  return 0;
+}
+
+int iv_host_sim_needs_drop(const iv_host_sim *sim, uint32_t id) {
+  if (!sim || !id) return 0;
+  for (unsigned i = 0; i < IV_MAX_UPDATES; ++i)
+    if (sim->images[i].id == id) return (sim->images[i].sent && !sim->replay) ? 1 : 0;
+  return 0;
+}
+
+int iv_host_sim_fits_replay(const iv_host_sim *sim, size_t extra) {
+  if (!sim) return 0;
+  enum { V1_UPDATE = 32 };
+  unsigned header = sim->abi_version == IV_WIRE_V2 ? IV_WIRE_V2_HEADER_BYTES : IV_WIRE_V1_HEADER_BYTES;
+  unsigned count = sim->tile_count + sim->image_count + (extra != 0);
+  return count <= IV_MAX_UPDATES &&
+         header + count * V1_UPDATE + sim->tile_bytes + sim->image_bytes + extra <= IV_MAX_BYTES;
+}
+
+iv_result iv_host_sim_drop(iv_host_sim *sim, uint32_t id) {
+  if (!sim || !id || id > 0xffffffU) return IV_INVALID;
+  iv_host_sim_image *p = NULL;
+  iv_host_sim_image *free_slot = NULL;
+  for (unsigned i = 0; i < IV_MAX_UPDATES; ++i) {
+    if (sim->images[i].id == id) { p = &sim->images[i]; break; }
+    if (!free_slot && !sim->images[i].id) free_slot = &sim->images[i];
+  }
+  if (!p && !free_slot) return IV_LIMIT;
+  if (!p) return IV_OK;
+  uint8_t had_drop = p->drop;
+  if (p->has_pixels) {
+    --sim->image_count;
+    sim->image_bytes -= p->bytes;
+  }
+  if (!p->sent || sim->replay) {
+    memset(p, 0, sizeof(*p));
+  } else {
+    memset(p, 0, sizeof(*p));
+    p->id = id;
+    p->drop = 1;
+    p->sent = 1;
+  }
+  if (p->drop <= had_drop && sim->extra_unbinds < IV_MAX_UPDATES + 1) ++sim->extra_unbinds;
+  return IV_OK;
+}
+
+// Whole-image bind simulation only (not partial patches or live image resize).
+iv_result iv_host_sim_bind(iv_host_sim *sim, uint32_t id, uint32_t bytes) {
+  if (!sim || !id || id > 0xffffffU || !bytes) return IV_INVALID;
+  iv_host_sim_image *slot = NULL;
+  for (unsigned i = 0; i < IV_MAX_UPDATES; ++i) {
+    if (!slot && !sim->images[i].id) slot = &sim->images[i];
+    if (sim->images[i].id == id) { slot = &sim->images[i]; break; }
+  }
+  if (!slot) return IV_LIMIT;
+  if (!slot->has_pixels) {
+    if (!iv_host_sim_fits_replay(sim, bytes)) return IV_LIMIT;
+    slot->id = id;
+    slot->bytes = bytes;
+    slot->has_pixels = 1;
+    ++sim->image_count;
+    sim->image_bytes += bytes;
+  }
+  slot->dirty = 1;
+  slot->dirty_bytes = bytes;
+  return IV_OK;
+}
+
+void iv_host_sim_drain_drops(iv_host_sim *sim) {
+  if (!sim) return;
+  sim->replay = 1;
+  sim->begun_full = 1;
+  sim->extra_unbinds = 0;
+  sim->dirty_tile_count = 0;
+  sim->dirty_tile_bytes = 0;
+  for (unsigned i = 0; i < IV_MAX_UPDATES; ++i) {
+    iv_host_sim_image *p = &sim->images[i];
+    if (!p->has_pixels) memset(p, 0, sizeof(*p));
+    else {
+      p->sent = 0;
+      p->drop = 0;
+      p->dirty = 0;
+      p->dirty_bytes = 0;
+    }
+  }
+}
+
+iv_result iv_host_sim_encode(const iv_host_sim *sim, uint32_t damage_count, uint32_t instance_count,
+                             size_t ops_wire_bytes) {
+  if (!sim) return IV_INVALID;
+  if (instance_count > IV_MAX_INSTANCES || damage_count > IV_MAX_DAMAGE) return IV_LIMIT;
+  size_t header = sim->abi_version == IV_WIRE_V2 ? IV_WIRE_V2_HEADER_BYTES : IV_WIRE_V1_HEADER_BYTES;
+  size_t inst_bytes = (size_t)instance_count * IV_INSTANCE_FLOATS * 4U;
+  int full = (sim->begun_full || sim->replay) ? 1 : 0;
+  for (;;) {
+    uint32_t dmg = (!damage_count || full) ? 0U : damage_count;
+    uint32_t u_cnt = full ? sim->tile_count : sim->dirty_tile_count;
+    size_t pix_bytes = full ? sim->tile_full_wire_bytes : sim->dirty_tile_bytes;
+    int over = u_cnt > IV_MAX_UPDATES;
+    for (unsigned i = 0; !over && i < IV_MAX_UPDATES; ++i) {
+      const iv_host_sim_image *p = &sim->images[i];
+      if (!full && p->drop) {
+        if (u_cnt == IV_MAX_UPDATES) { over = 1; break; }
+        ++u_cnt;
+      }
+      if (!p->has_pixels || (!full && !p->dirty)) continue;
+      if (u_cnt == IV_MAX_UPDATES) { over = 1; break; }
+      ++u_cnt;
+      pix_bytes += full ? p->bytes : p->dirty_bytes;
+    }
+    if (!over) {
+      size_t fixed = header + (size_t)dmg * 16U + (size_t)u_cnt * 32U + inst_bytes;
+      if (fixed <= IV_MAX_BYTES && ops_wire_bytes <= IV_MAX_BYTES - fixed &&
+          pix_bytes <= IV_MAX_BYTES - fixed - ops_wire_bytes)
+        return IV_OK;
+    }
+    if (full) return IV_LIMIT;
+    full = 1;
+  }
+}
+
+iv_result iv_host_sim_encode_delta(const iv_host_sim *sim, uint32_t damage_count, uint32_t instance_count,
+                                   size_t ops_wire_bytes) {
+  if (!sim) return IV_INVALID;
+  if (sim->begun_full || sim->replay) return IV_LIMIT;
+  if (instance_count > IV_MAX_INSTANCES || damage_count > IV_MAX_DAMAGE) return IV_LIMIT;
+  size_t header = sim->abi_version == IV_WIRE_V2 ? IV_WIRE_V2_HEADER_BYTES : IV_WIRE_V1_HEADER_BYTES;
+  size_t inst_bytes = (size_t)instance_count * IV_INSTANCE_FLOATS * 4U;
+  uint32_t dmg = damage_count;
+  uint32_t u_cnt = sim->dirty_tile_count;
+  size_t pix_bytes = sim->dirty_tile_bytes;
+  if (u_cnt > IV_MAX_UPDATES) return IV_LIMIT;
+  for (unsigned i = 0; i < IV_MAX_UPDATES; ++i) {
+    const iv_host_sim_image *p = &sim->images[i];
+    if (p->drop) {
+      if (u_cnt == IV_MAX_UPDATES) return IV_LIMIT;
+      ++u_cnt;
+    }
+    if (!p->has_pixels || !p->dirty) continue;
+    if (u_cnt == IV_MAX_UPDATES) return IV_LIMIT;
+    ++u_cnt;
+    pix_bytes += p->dirty_bytes;
+  }
+  size_t fixed = header + (size_t)dmg * 16U + (size_t)u_cnt * 32U + inst_bytes;
+  if (fixed <= IV_MAX_BYTES && ops_wire_bytes <= IV_MAX_BYTES - fixed &&
+      pix_bytes <= IV_MAX_BYTES - fixed - ops_wire_bytes)
+    return IV_OK;
+  return IV_LIMIT;
 }

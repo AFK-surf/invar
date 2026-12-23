@@ -35,6 +35,70 @@ iv_result iv_host_encode(iv_host *host, const iv_frame *frame, const float *inst
 void iv_host_abort(iv_host *host);
 int iv_host_atlas_refused(void);
 
+// Zero-side-effect resource queries and stack-allocated simulation snapshot.
+// Never call mb_host_atlas_generation() or mutate host state.
+typedef struct {
+  unsigned live_images;
+  unsigned tombstones;
+  unsigned pending_drops;
+  size_t image_bytes;
+  int replay;
+  int packet_full;
+} iv_host_res;
+
+typedef struct {
+  uint32_t id;
+  uint32_t bytes;
+  uint32_t dirty_bytes;
+  uint8_t has_pixels;
+  uint8_t drop;
+  uint8_t sent;
+  uint8_t dirty;
+} iv_host_sim_image;
+
+typedef struct {
+  iv_host_sim_image images[IV_MAX_UPDATES];
+  uint32_t abi_version;
+  uint32_t tile_count;
+  uint32_t dirty_tile_count;
+  size_t tile_bytes;
+  size_t dirty_tile_bytes;
+  size_t tile_full_wire_bytes;
+  uint32_t image_count;
+  size_t image_bytes;
+  int replay;
+  int begun_full;
+  uint16_t extra_unbinds;
+} iv_host_sim;
+
+void iv_host_resources(const iv_host *host, iv_host_res *out);
+int iv_host_image_has_pixels(const iv_host *host, uint32_t id);
+int iv_host_image_has_tombstone(const iv_host *host, uint32_t id);
+int iv_host_image_clean_sent(const iv_host *host, uint32_t id);
+int iv_host_image_needs_drop(const iv_host *host, uint32_t id);
+int iv_host_is_drawing(const iv_host *host);
+int iv_host_atlas_blocked(const iv_host *host);
+
+void iv_host_sim_init(iv_host_sim *sim, const iv_host *host, uint16_t extra_unbinds);
+void iv_host_sim_resources(const iv_host_sim *sim, iv_host_res *out);
+int iv_host_sim_has_pixels(const iv_host_sim *sim, uint32_t id);
+int iv_host_sim_has_tombstone(const iv_host_sim *sim, uint32_t id);
+int iv_host_sim_clean_sent(const iv_host_sim *sim, uint32_t id);
+int iv_host_sim_needs_drop(const iv_host_sim *sim, uint32_t id);
+int iv_host_sim_fits_replay(const iv_host_sim *sim, size_t extra);
+iv_result iv_host_sim_drop(iv_host_sim *sim, uint32_t id);
+// Whole-image bind / drop simulation only (not partial patches or in-place
+// resize of an existing live image).
+iv_result iv_host_sim_bind(iv_host_sim *sim, uint32_t id, uint32_t bytes);
+void iv_host_sim_drain_drops(iv_host_sim *sim);
+iv_result iv_host_sim_encode(const iv_host_sim *sim, uint32_t damage_count, uint32_t instance_count,
+                             size_t ops_wire_bytes);
+// Strict delta-only encode check: returns IV_OK only when !sim->begun_full &&
+// !sim->replay and the delta packet fits within IV_MAX_BYTES without falling
+// back to a FULL frame.
+iv_result iv_host_sim_encode_delta(const iv_host_sim *sim, uint32_t damage_count, uint32_t instance_count,
+                                   size_t ops_wire_bytes);
+
 // CPU BGRA8 premultiplied patches. The first defines the extent, drop before
 // resizing. Admission reserves a v1 full replay of live images and atlas tiles.
 // Leave room for the scene too: encode checks the actual expanded instances.

@@ -1487,6 +1487,54 @@ static void test_layer_render_logical_size(void) {
   }
 }
 
+static void test_head_settle_and_helpers(void) {
+  reset_harness(IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH, 100);
+  float inst[IV_INSTANCE_FLOATS] = {0};
+  inst[2] = 10.0f;
+  inst[3] = 10.0f;
+  inst[5] = 4.0f;
+  inst[20] = 1.0f;
+  ivo_blob *blob = NULL;
+  assert(ivo_layer_render_copy(inst, 1, &blob));
+  assert(ivo_layer_render_commit(1, 77, 16, 16, 1.0, 1U, 1, blob) == 1);
+  assert(ivo_g.unacked_ops.count == 1U);
+  uint64_t seq = ivo_g.unacked_ops.items[0].seq;
+  uint64_t sg = ivo_g.stream_gen;
+  uint32_t target = 0;
+  assert(ivo_is_layer_write_op(&ivo_g.unacked_ops.items[0].op, &target) && target == 77U);
+  assert(ivo_op_wire_size(&ivo_g.unacked_ops.items[0].op) == 8U + 24U + 4U * IV_INSTANCE_FLOATS);
+  assert(!ivo_can_replace_head(0U, 1U));
+
+  // Mismatched stream_gen or seq must be refused without mutating the queue.
+  bool req_reset = false;
+  double settle_at = 0.0;
+  assert(!ivo_settle_head_to_drop(sg + 1U, seq, &req_reset, &settle_at));
+  assert(!ivo_settle_head_to_drop(sg, seq + 1U, &req_reset, &settle_at));
+  assert(ivo_g.unacked_ops.items[0].op.kind == IV_OP_LAYER_RENDER);
+
+  // Already-sent head (seq <= sent_op_seq) must not be rewritten.
+  ivo_g.sent_op_seq = seq;
+  assert(!ivo_settle_head_to_drop(sg, seq, &req_reset, &settle_at));
+  assert(ivo_g.unacked_ops.items[0].op.kind == IV_OP_LAYER_RENDER);
+  ivo_g.sent_op_seq = 0U;
+
+  // Never-sent head settles in place to IV_OP_LAYER_DROP, resets stall state, and blocks target layer.
+  ivo_g.head_stall_seq = seq;
+  ivo_g.head_stall_ticks = 4U;
+  assert(ivo_settle_head_to_drop(sg, seq, &req_reset, &settle_at));
+  assert(ivo_g.unacked_ops.items[0].op.kind == IV_OP_LAYER_DROP);
+  assert(ivo_g.unacked_ops.items[0].op.u.layer_drop.layer == 77U);
+  assert(ivo_g.unacked_ops.items[0].source == NULL);
+  assert(ivo_g.head_stall_seq == 0U && ivo_g.head_stall_ticks == 0U);
+  assert(ivo_is_layer_blocked(77));
+  assert(req_reset && settle_at > 0.0);
+
+  // ivo_mark_owed marks surface owed and arms timer.
+  ivo_mark_owed(1);
+  assert(ivo_owed(1));
+  ivo_configure(IV_WIRE_V1, 0, 0, 0, IV_GPU_LIVE_BYTES, true);
+}
+
 int main(void) {
   test_pre_configure_reports();
   assert_no_leaked_blobs();
@@ -1531,6 +1579,8 @@ int main(void) {
   test_program_failure_settle();
   assert_no_leaked_blobs();
   test_layer_render_logical_size();
+  assert_no_leaked_blobs();
+  test_head_settle_and_helpers();
   assert_no_leaked_blobs();
   puts("remote_ops_test ok");
   return 0;

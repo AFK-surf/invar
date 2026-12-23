@@ -224,6 +224,8 @@ typedef struct {
   uint64_t dev_instance;
   uint64_t dev_content_lost;
   uint64_t dev_fail_total;
+  uint64_t head_stall_seq;
+  uint32_t head_stall_ticks;
 } ivo_state;
 
 extern ivo_state ivo_g;
@@ -336,6 +338,12 @@ int ivo_shrink(ivo_present_batch *batch, uint32_t frame_op_count, uint32_t frame
                uint32_t frame_instance_count);
 void ivo_sent(ivo_present_batch *batch, uint32_t sent_ops, int wid);
 void ivo_fill_end(ivo_present_batch *batch);
+bool ivo_is_layer_write_op(const iv_op *op, uint32_t *target_layer_out);
+size_t ivo_op_wire_size(const iv_op *op);
+void ivo_mark_owed(int wid);
+bool ivo_can_replace_head(uint32_t frame_damage_count, uint32_t frame_instance_count);
+bool ivo_settle_head_to_drop(uint64_t expected_stream_gen, uint64_t expected_head_seq,
+                             bool *request_reset_out, double *settle_at_out);
 
 // ---- Owed-timer test readouts ----
 
