@@ -1433,12 +1433,21 @@ jobs:
           # Keep the host's liquid glass settings in its own process.
           $hostOut = "$root\build_win_embed\host.out"
           $hostErr = "$root\build_win_embed\host.err"
+          $gate9Out = "$root\build_win_embed\gate9_pump1.out"
+          $gate9Err = "$root\build_win_embed\gate9_pump1.err"
           $smokeOut = "$root\build_win_embed\smoke.out"
           $smokeErr = "$root\build_win_embed\smoke.err"
           $outLog2 = "$root\build_win_embed\backdrop_probe_nodcomp.out"
           $errLog2 = "$root\build_win_embed\backdrop_probe_nodcomp.err"
           $outExcl = "$root\build_win_embed\backdrop_probe_exclude.out"
           $errExcl = "$root\build_win_embed\backdrop_probe_exclude.err"
+          $gate9Pump1 = $null
+          $tGate9 = $null
+          $gate9TimedOut = $false
+          $gate9Exit = $null
+          $gate9Ms = 0
+          $gate9OutText = ""
+          $gate9ErrText = ""
           $procExcl = $null
           $tExcl = $null
           $exclTimedOut = $false
@@ -1446,12 +1455,37 @@ jobs:
           $exclOut = ""
           $tSmoke = [System.Diagnostics.Stopwatch]::StartNew()
           $smokeTimedOut = $false
-          $smoke = Start-Process -FilePath $env:ComSpec -ArgumentList '/d /c scripts\ci-win-embed.cmd' -NoNewWindow -PassThru -RedirectStandardOutput $hostOut -RedirectStandardError $hostErr
+          $smoke = Start-Process -FilePath $env:ComSpec -ArgumentList '/d /c scripts\ci-win-embed.cmd --skip-gate9-pump1' -NoNewWindow -PassThru -RedirectStandardOutput $hostOut -RedirectStandardError $hostErr
           try {
+            $env:INVAR_ALLOW_OPAQUE_CLEAR = "1"
+            $env:INVAR_GLASS = "liquid"
+            try {
+              $tGate9 = [System.Diagnostics.Stopwatch]::StartNew()
+              $gate9Pump1 = Start-Process -FilePath "$root\build_win_embed\host_win.exe" -ArgumentList @("$root\build_win_embed\embed_guest.dll", '--only-gate9-pump1') -NoNewWindow -PassThru -RedirectStandardOutput $gate9Out -RedirectStandardError $gate9Err
+            } finally {
+              Remove-Item -Path "Env:INVAR_ALLOW_OPAQUE_CLEAR" -ErrorAction SilentlyContinue
+              Remove-Item -Path "Env:INVAR_GLASS" -ErrorAction SilentlyContinue
+            }
+
             $t0 = [System.Diagnostics.Stopwatch]::StartNew()
             & $env:PIONC build examples/backdrop_probe -o $probeExe
             if ($LASTEXITCODE -ne 0) { throw "pionc build examples/backdrop_probe failed ($LASTEXITCODE)" }
             $buildMs = $t0.ElapsedMilliseconds
+
+            # Start exclude mode immediately after probe_build (overlapping updater, remote, no-dcomp, and host_win.exe):
+            # its main window (776,532,240,96), W (776,64,240,200), and W2 (776,320,240,200) sit in the clear right
+            # band of the 1024x768 desktop; W/W2 are floating + noActivate, while updater/remote/no-dcomp do not sample
+            # the desktop and winC is a normal SW_SHOWNOACTIVATE window that does not sample the desktop.
+            $env:BACKDROP_PROBE_MODE = "exclude"
+            $env:BACKDROP_PROBE_EXPECT = "live"
+            try {
+              $tExcl = [System.Diagnostics.Stopwatch]::StartNew()
+              $procExcl = Start-Process -FilePath $probeExe -NoNewWindow -PassThru -RedirectStandardOutput $outExcl -RedirectStandardError $errExcl
+            } finally {
+              Remove-Item -Path "Env:BACKDROP_PROBE_MODE" -ErrorAction SilentlyContinue
+              Remove-Item -Path "Env:BACKDROP_PROBE_EXPECT" -ErrorAction SilentlyContinue
+            }
+
             $tUpd = [System.Diagnostics.Stopwatch]::StartNew()
             & .\scripts\ci-win-updater.ps1
             if ($LASTEXITCODE -ne 0) { throw "Updater E2E exited $LASTEXITCODE" }
@@ -1523,29 +1557,23 @@ jobs:
               throw "backdrop_probe.exe (INVAR_NO_DCOMP=1, INVAR_LOG_CAPTURE_QUERY=1) did not log the expected capture-support check diagnostic line to stderr"
             }
 
-            # Start exclude mode concurrently with host_win.exe: its main window (776,532,240,96), W (776,64,240,200),
-            # and W2 (776,320,240,200) sit in the clear right band of the 1024x768 desktop; W/W2 are floating +
-            # noActivate, while winC is a normal SW_SHOWNOACTIVATE window that does not sample the desktop.
-            $env:BACKDROP_PROBE_MODE = "exclude"
-            $env:BACKDROP_PROBE_EXPECT = "live"
-            try {
-              $tExcl = [System.Diagnostics.Stopwatch]::StartNew()
-              $procExcl = Start-Process -FilePath $probeExe -NoNewWindow -PassThru -RedirectStandardOutput $outExcl -RedirectStandardError $errExcl
-            } finally {
-              Remove-Item -Path "Env:BACKDROP_PROBE_MODE" -ErrorAction SilentlyContinue
-              Remove-Item -Path "Env:BACKDROP_PROBE_EXPECT" -ErrorAction SilentlyContinue
-            }
           } finally {
             $smokeDone = $false
             $smokeTimedOut = $false
             $smokeExit = $null
             $smokeMs = 0
+            $gate9Done = ($null -eq $gate9Pump1)
+            $gate9TimedOut = $false
+            $gate9Exit = $null
+            $gate9Ms = 0
+            $gate9OutText = ""
+            $gate9ErrText = ""
             $exclDone = ($null -eq $procExcl)
             $exclTimedOut = $false
             $exclExit = $null
             $exclMs = 0
             $exclOut = ""
-            while ((-not $smokeDone) -or (-not $exclDone)) {
+            while ((-not $smokeDone) -or (-not $gate9Done) -or (-not $exclDone)) {
               if (-not $smokeDone) {
                 if ($smoke.HasExited) {
                   try { $smoke.WaitForExit(5000) | Out-Null } catch {}
@@ -1559,6 +1587,21 @@ jobs:
                   try { $smoke.Kill($true) } catch {}
                   try { $smoke.WaitForExit(5000) | Out-Null } catch {}
                   $smokeMs = $tSmoke.ElapsedMilliseconds
+                }
+              }
+              if (-not $gate9Done) {
+                if ($gate9Pump1.HasExited) {
+                  try { $gate9Pump1.WaitForExit(5000) | Out-Null } catch {}
+                  $gate9Done = $true
+                  $gate9Ms = try { [int][Math]::Round(($gate9Pump1.ExitTime - $gate9Pump1.StartTime).TotalMilliseconds) } catch { $tGate9.ElapsedMilliseconds }
+                  $gate9Exit = $gate9Pump1.ExitCode
+                  if ($gate9Ms -ge 120000) { $gate9TimedOut = $true }
+                } elseif ($tGate9.ElapsedMilliseconds -ge 120000) {
+                  $gate9TimedOut = $true
+                  $gate9Done = $true
+                  try { $gate9Pump1.Kill($true) } catch {}
+                  try { $gate9Pump1.WaitForExit(5000) | Out-Null } catch {}
+                  $gate9Ms = $tGate9.ElapsedMilliseconds
                 }
               }
               if (-not $exclDone) {
@@ -1576,7 +1619,7 @@ jobs:
                   $exclMs = $tExcl.ElapsedMilliseconds
                 }
               }
-              if ((-not $smokeDone) -or (-not $exclDone)) {
+              if ((-not $smokeDone) -or (-not $gate9Done) -or (-not $exclDone)) {
                 Start-Sleep -Milliseconds 100
               }
             }
@@ -1589,6 +1632,31 @@ jobs:
               Write-Error "Host E2E timed out after ${smokeMs}ms (cap 120000ms)" -ErrorAction Continue
             } elseif ($smokeExit -ne 0) {
               Write-Error "Host E2E exited $smokeExit" -ErrorAction Continue
+            }
+            if ($null -ne $gate9Pump1) {
+              try { if (Test-Path $gate9Out) { Get-Content $gate9Out } } catch { Write-Warning "Failed to read ${gate9Out}: $($_.Exception.Message)" }
+              try { if (Test-Path $gate9Err) { Get-Content $gate9Err } } catch { Write-Warning "Failed to read ${gate9Err}: $($_.Exception.Message)" }
+              Write-Host "gate9-pump1 timing: elapsed=${gate9Ms}ms cap=120000ms timed_out=$gate9TimedOut exit=$(if ($gate9TimedOut) { 'timeout' } else { $gate9Exit })"
+              try { $gate9OutText = if (Test-Path $gate9Out) { Get-Content -Raw $gate9Out } else { "" } } catch { Write-Warning "Failed to read raw ${gate9Out}: $($_.Exception.Message)"; $gate9OutText = "" }
+              $gate9ErrReadOk = $false
+              try {
+                if (Test-Path -LiteralPath $gate9Err -PathType Leaf) {
+                  $gate9ErrText = Get-Content -Raw -LiteralPath $gate9Err -ErrorAction Stop
+                  if ($null -eq $gate9ErrText) { $gate9ErrText = "" }
+                  $gate9ErrReadOk = $true
+                } else {
+                  Write-Warning "Missing ${gate9Err}; cannot verify thermal_throttled=1 was absent"
+                  $gate9ErrText = ""
+                }
+              } catch {
+                Write-Warning "Failed to read raw ${gate9Err}: $($_.Exception.Message)"
+                $gate9ErrText = ""
+              }
+              if ($gate9TimedOut) {
+                Write-Error "Gate 9 (host pump) timed out after ${gate9Ms}ms (cap 120000ms)" -ErrorAction Continue
+              } elseif ($gate9Exit -ne 0) {
+                Write-Error "Gate 9 (host pump) exited $gate9Exit" -ErrorAction Continue
+              }
             }
             if ($null -ne $procExcl) {
               try { if (Test-Path $outExcl) { Get-Content $outExcl } } catch { Write-Warning "Failed to read ${outExcl}: $($_.Exception.Message)" }
@@ -1604,6 +1672,18 @@ jobs:
           }
           if ($smokeTimedOut) { throw "Host E2E timed out after ${smokeMs}ms" }
           if ($smokeExit -ne 0) { throw "Host E2E exited $smokeExit" }
+          if ($null -eq $gate9Pump1) { throw "Gate 9 (host pump) process was not started" }
+          if ($gate9TimedOut) { throw "Gate 9 (host pump) timed out after ${gate9Ms}ms" }
+          if ($gate9Exit -ne 0) { throw "Gate 9 (host pump) exited $gate9Exit" }
+          if ($gate9OutText -notmatch 'Gate 9 \(host pump\) receipts ok') {
+            throw "Gate 9 (host pump) exited 0 without 'Gate 9 (host pump) receipts ok'"
+          }
+          if (-not $gate9ErrReadOk) {
+            throw "Gate 9 (host pump) stderr log missing or unreadable; cannot verify thermal_throttled=1 was absent"
+          }
+          if ($gate9ErrText -match 'thermal_throttled=1') {
+            throw "Gate 9 (host pump) glass drawn solid though INVAR_GLASS=liquid"
+          }
           if ($exclTimedOut) { throw "backdrop_probe.exe (MODE=exclude) timed out after ${exclMs}ms" }
           if ($exclExit -ne 0) { throw "backdrop_probe.exe (MODE=exclude) exited with code $exclExit" }
           if ($exclOut -notmatch 'backdrop probe: exclude ok') {
