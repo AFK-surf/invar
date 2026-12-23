@@ -64,9 +64,9 @@ typedef struct {
 // backend IV_UNSUPPORTED). The host then destroys the service (iv_gpu_destroy, allowed with leases
 // outstanding), makes a new device, creates and binds a new service under a newer epoch, and restarts the guest
 // with that epoch (iv_remote_restart) so it replays everything. IV_NEED_FULL alone keeps the device.
-// Direct3D 11 wire v2 (IV_CAP_SHADER with HLSL, IV_CAP_LAYER; MESH, GPU3D and IMPORT return IV_UNSUPPORTED) commits
-// ops sequentially onto the immediate context as each op runs rather than rolling them back when the carrying frame
-// fails, and content_lost is always 0. Host contract for Direct3D 11 wire v2:
+// Direct3D 11 wire v2 (IV_CAP_SHADER with HLSL, IV_CAP_LAYER, IV_CAP_MESH; GPU3D and IMPORT return IV_UNSUPPORTED)
+// commits ops sequentially onto the immediate context as each op runs rather than rolling them back when the carrying
+// frame fails, and content_lost is always 0. Host contract for Direct3D 11 wire v2:
 // 1. Call iv_gpu_take_report after every iv_gpu_encode (whether it returns IV_OK or IV_LIMIT / IV_NO_SPACE /
 //    IV_NEED_FULL; skip only IV_DEVICE_LOST, which destroys and recreates the service) and after each iv_gpu_retire.
 //    Deliver taken reports in take order to iv_remote_ops_report on the producer's tick thread, never re-entrantly
@@ -178,9 +178,22 @@ iv_result iv_gpu_unbind(iv_gpu *gpu, uint32_t surface, uint64_t generation);
 // when configured to 1 GiB). Borrowed
 // targets and backdrops are excluded. Never sample the target. On Direct3D 11,
 // target layer bytes are estimated from the full mip chain (no allocated-size
-// query is available), and the dynamic offscreen layer instance vertex buffer
-// (WRITE_DISCARD) is outside live_bytes, matching the scene instance vertex
-// buffer. When reusing an existing target layer, Direct3D 11 does not clear it
+// query is available, and mesh target bytes are estimated as w * h * 4 without a
+// post-allocation size recheck), and the dynamic offscreen layer instance vertex
+// buffer as well as the per-service dynamic mesh vertex and index buffers
+// (WRITE_DISCARD, each growing up to IV_MAX_MESH_DRAW_BYTES held by the service;
+// the driver may still retain in-flight backing storage under WRITE_DISCARD) are
+// outside live_bytes, matching the scene instance vertex buffer, so Direct3D 11
+// does not fail IV_OP_MESH_DRAW with IV_OP_FAIL_LAYER_PENDING for mesh buffer
+// bytes or take a post-commit buffer lease. Direct3D 11 has no mesh
+// render-encoder creation step, so there is no IV_NEED_FULL exit: after
+// submitting the draw it checks for device loss (IV_DEVICE_LOST), and the op
+// can still report IV_OP_FAIL_LAYER_INPUT_MISSING. Direct3D 11 mesh
+// pipeline readiness is per-service: the first IV_OP_MESH_DRAW on a service may
+// synchronously compile the two mesh shaders, and a non-device-lost pipeline
+// creation failure persists for the lifetime of that service (subsequent
+// IV_OP_MESH_DRAW ops report IV_OP_FAIL_LAYER_INTERNAL until a new service /
+// epoch is created). When reusing an existing target layer, Direct3D 11 does not clear it
 // before SHADER_RUN (unwritten pixels retain prior contents), whereas Metal
 // leaves them undefined; callers must treat unwritten pixels as undefined. On
 // Direct3D 11, failure to allocate an intermediate texture during LAYER_RENDER,
