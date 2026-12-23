@@ -24,7 +24,7 @@ fn wls_install_metrics() -> () -> Unit {
   //   Custom face 5:      size 13 -> asc 11.4, desc 2.6; size 12 -> asc 10.6, desc 2.4
   host.font_metrics = fn(size, _weight, style, out) {
     let face = hostapi::face_of_style(style)
-    let is_mono = (style & hostapi::style_mono) != 0 || face == hostapi::face_code
+    let is_mono = face == hostapi::face_code || (face == 0 && (style & hostapi::style_mono) != 0)
     if size == 16.0 {
       out[0] = 12.0
       out[1] = 4.0
@@ -38,6 +38,16 @@ fn wls_install_metrics() -> () -> Unit {
         out[0] = 12.2
         out[1] = 3.6
         out[2] = 17.5
+      }
+    } else if face == 4 {
+      if size == 12.0 {
+        out[0] = 8.4
+        out[1] = 1.9
+        out[2] = 12.0
+      } else {
+        out[0] = 9.0
+        out[1] = 2.0
+        out[2] = 14.0
       }
     } else if face == 5 {
       if size == 12.0 {
@@ -525,6 +535,152 @@ test "rich strut: tabular and diagonal_fractions bits do not affect base_face me
   let p_frac = rich_prep(r_frac)
   wls_check(text_cache.metrics.length() == metrics_after_plain && metrics_after_plain >= metrics_before, "tabular/diagonal_fractions must share base_face metrics entry")
   wls_check(wls_near(p_plain.base_asc, p_tab.base_asc) && wls_near(p_plain.base_asc, p_frac.base_asc), "same base_asc across tabular/fractions")
+
+  set_web_lines(was_web)
+  faces_reset()
+  restore()
+  t.dispose()
+}
+
+test "rich strut: Tester::tree all-mono words_runs and JSX Text keep exact 20pt pitch without face_code" {
+  let was_web = web_lines_on()
+  let look = view::WordsLook::{ ..view::words_plain, size: 13.0, line: 20.0 }
+  let set_words = view::RunsLook::{ ..view::runs_plain, words: true }
+  let cases = [
+    (1.0, 14.0, 15.0),
+    (1.5, 21.0 / 1.5, 22.0 / 1.5),
+    (2.0, 14.0, 14.5),
+    (3.0, 43.0 / 3.0, 44.0 / 3.0),
+  ]
+  for entry in cases {
+    let (sc, want_mono_base, want_ui_base) = entry
+    let r_tree = Tester::tree(fn(root : view::View) {
+      let col = root.fill().row(false)
+      // (a) words_runs with words_face(Some(face_code)) while face_code is unregistered
+      let a = col.box(fn(v : view::View) {
+        v.words_face(view::Live::Is(Some(hostapi::face_code))) |> ignore
+        v.words_runs(view::Live::Is([text::span("line1\nline2", mono=true)]), look=look).words_breaks(true) |> ignore
+      })
+      // (b1) words_runs without words_face, default RunsLook
+      let b1 = col.box(fn(v : view::View) {
+        v.words_runs(view::Live::Is([text::span("line1\nline2", mono=true)]), look=look).words_breaks(true) |> ignore
+      })
+      // (b2) words_runs without words_face, RunsLook::{ ..runs_plain, words: true }
+      let b2 = col.box(fn(v : view::View) {
+        v.words_runs(view::Live::Is([text::span("line1\nline2", mono=true)]), look=look).runs_look(set_words).words_breaks(true) |> ignore
+      })
+      // (c) multi-run syntax-highlighted code block
+      let c = col.box(fn(v : view::View) {
+        v.words_runs(view::Live::Is([
+          text::span("fn ", mono=true),
+          text::span("main()\n", mono=true),
+          text::span("  ok", mono=true),
+        ]), look=look).words_breaks(true) |> ignore
+      })
+      // (d) JSX <Text mono={true} /> routed through words_runs
+      let d = Text(col, text="line1\nline2", size=13.0, line=20.0, wrap=true, mono=true)
+      let _ = (a, b1, b2, c, d)
+    }, w=320.0, h=300.0, scale=sc)
+    let restore = wls_install_metrics()
+    set_web_lines(true)
+    wls_check(!face_given(hostapi::face_code), "face_code stays unregistered")
+    wls_check(words_face_style(hostapi::face_code) == 0, "words_face_style(face_code) remains 0 when unregistered")
+    r_tree.frame(ms=16.0)
+    let runs = r_tree.text_runs()
+    let bases : Array[Double] = []
+    for run in runs {
+      let mut seen = false
+      for b in bases {
+        if wls_near(run.base, b) {
+          seen = true
+          break
+        }
+      }
+      if !seen {
+        bases.push(run.base)
+      }
+    }
+    wls_check(bases.length() == 10, "expected 10 distinct line baselines across 5 two-line blocks at sc=\{sc}, got \{bases.length()}")
+    for idx in 0..<5 {
+      let b0 = bases[idx * 2]
+      let b1 = bases[idx * 2 + 1]
+      let step = b1 - b0
+      wls_check(wls_near(step, 20.0), "block \{idx} sc=\{sc} step != 20.0: \{step}")
+      let rel0 = b0 - bases[0]
+      let want_rel0 = idx.to_double() * 40.0
+      wls_check(wls_near(rel0, want_rel0), "block \{idx} sc=\{sc} top offset \{rel0} != \{want_rel0}")
+    }
+    wls_check(wls_near(bases[0], want_mono_base), "all-mono first base at sc=\{sc}: \{bases[0]} != \{want_mono_base}")
+    wls_check(!wls_near(bases[0], want_ui_base), "all-mono base differs from UI at sc=\{sc}")
+    faces_reset()
+    restore()
+    r_tree.dispose()
+  }
+  set_web_lines(was_web)
+}
+
+test "rich strut: mixed prose, inline code pill, explicit run face and unregistered words_face_style stay unchanged" {
+  let was_web = web_lines_on()
+  let t = Tester::new(fn(_) { () }, w=320.0, h=200.0, scale=1.0)
+  let restore = wls_install_metrics()
+  set_web_lines(true)
+  rich_kept.clear()
+
+  wls_check(!face_given(hostapi::face_code), "face_code stays unregistered")
+  wls_check(words_face_style(hostapi::face_code) == 0, "unregistered words_face_style(face_code) must return 0")
+
+  let look = view::WordsLook::{ ..view::words_plain, size: 13.0, line: 20.0 }
+  let set_same_scale = view::RunsLook::{ ..view::runs_plain, code_scale: 1.0 }
+  let cases = [
+    (1.0, 14.0, 15.0),
+    (1.5, 21.0 / 1.5, 22.0 / 1.5),
+    (2.0, 14.0, 14.5),
+    (3.0, 43.0 / 3.0, 44.0 / 3.0),
+  ]
+  for entry in cases {
+    let (sc, want_mono_base, want_ui_base) = entry
+    g().scale = sc
+    let want_ui_desc = 20.0 - want_ui_base
+    let want_mono_desc = 20.0 - want_mono_base
+
+    // Mixed prose + mono keeps UI strut
+    let r_mixed = view_rich([text::plain("prose "), text::span("mono", mono=true)], look, set_same_scale, 1.0, false)
+    let p_mixed = rich_prep(r_mixed)
+    wls_check(wls_near(p_mixed.base_asc, want_ui_base) && wls_near(p_mixed.base_desc, want_ui_desc), "mixed prose+mono strut at sc=\{sc}: (\{p_mixed.base_asc}, \{p_mixed.base_desc}) != (\{want_ui_base}, \{want_ui_desc})")
+    let lay_mixed = layout_rich(r_mixed, 300.0)
+    let want_mixed_base = dmax(want_ui_base, want_mono_base)
+    let want_mixed_h = want_mixed_base + dmax(want_ui_desc, want_mono_desc)
+    wls_check(wls_near(lay_mixed.lines[0].base, want_mixed_base) && wls_near(lay_mixed.lines[0].h, want_mixed_h), "mixed prose+mono layout at sc=\{sc}: base=\{lay_mixed.lines[0].base} h=\{lay_mixed.lines[0].h}")
+
+    // Standalone inline code pill (code=true, mono=false) keeps UI strut
+    let r_pill = view_rich([text::code("inline")], look, set_same_scale, 1.0, false)
+    wls_check(r_pill.runs[0].code && !r_pill.runs[0].mono, "code pill has code=true, mono=false")
+    let p_pill = rich_prep(r_pill)
+    wls_check(wls_near(p_pill.base_asc, want_ui_base) && wls_near(p_pill.base_desc, want_ui_desc), "inline code pill strut at sc=\{sc}: (\{p_pill.base_asc}, \{p_pill.base_desc}) != (\{want_ui_base}, \{want_ui_desc})")
+    let lay_pill = layout_rich(r_pill, 300.0)
+    wls_check(wls_near(lay_pill.lines[0].base, want_mixed_base) && wls_near(lay_pill.lines[0].h, want_mixed_h), "inline code pill layout at sc=\{sc}: base=\{lay_pill.lines[0].base} h=\{lay_pill.lines[0].h}")
+
+    // Empty mono run paired with non-empty mono run still uses mono strut
+    let r_empty_mono = view_rich([text::span("", mono=true), text::span("a\nb", mono=true)], look, view::runs_plain, 1.0, true)
+    let p_empty_mono = rich_prep(r_empty_mono)
+    wls_check(wls_near(p_empty_mono.base_asc, want_mono_base), "empty+mono strut at sc=\{sc}: \{p_empty_mono.base_asc} != \{want_mono_base}")
+  }
+
+  // Explicit non-default run face (face 4 registered) does not force style_mono
+  wls_check(face_add(4, "/fonts/face4.ttf"), "face_add face 4")
+  g().scale = 2.0
+  let r_face4 = view_rich([text::span("a\nb", mono=true, face=Some(4))], look, view::runs_plain, 1.0, true)
+  let p_face4 = rich_prep(r_face4)
+  wls_check(wls_near(p_face4.base_asc, 14.5) && wls_near(p_face4.base_desc, 5.5), "explicit face 4 must keep UI base strut: (\{p_face4.base_asc}, \{p_face4.base_desc})")
+  let lay_face4 = layout_rich(r_face4, 300.0)
+  wls_check(lay_face4.lines.length() == 2 && wls_near(lay_face4.lines[0].base, 14.5) && wls_near(lay_face4.lines[0].h, 21.0), "explicit face 4 layout: base=\{lay_face4.lines[0].base} h=\{lay_face4.lines[0].h}")
+
+  // set.words=true with face_text registered still gives mono strut for all-mono runs
+  wls_check(face_add(hostapi::face_text, "/fonts/text.ttf"), "face_add face_text")
+  let r_words_mono = view_rich([text::span("a\nb", mono=true)], look, view::RunsLook::{ ..view::runs_plain, words: true }, 1.0, true)
+  wls_check((r_words_mono.faces & hostapi::style_words) != 0 && hostapi::face_of_style(r_words_mono.faces) == 0, "set.words=true sets style_words without face bits")
+  let p_words_mono = rich_prep(r_words_mono)
+  wls_check(wls_near(p_words_mono.base_asc, 14.0) && wls_near(p_words_mono.base_desc, 6.0), "all-mono with style_words keeps mono strut: (\{p_words_mono.base_asc}, \{p_words_mono.base_desc})")
 
   set_web_lines(was_web)
   faces_reset()
