@@ -106,13 +106,34 @@ pub fn apca_min(words : Int64, ground : Int64) -> Double {
   if p < s { p } else { s }
 }
 
-/// Adjust `words` along OKLCH lightness alone (preserving hue and alpha) toward each candidate anchor
-/// (`0.0`, `1.0`, plus the dual-gamut interior balance anchor `L*` when checking both gamuts) using a
-/// 64-step uniform coarse scan to bracket the first passing sub-interval followed by a 24-step binary
-/// search. Whenever any anchor or coarse-scan sample is reachable, strictly guarantees `>= least` and
-/// picks the smallest `|ΔL|` among the passing anchor candidates; because OKLab gamut boundaries (such
-/// as pure blue) are non-convex, does not promise the mathematical global minimum `|ΔL|` across narrow
-/// sub-step gamut islands.
+/// The luminances (`apca_screen_y`) that read `least` on `ground`: darker words up to the first, lighter ones from the
+/// second (`apca_signed_for` solved for its words; `-1.0` and `2.0` or so where none do). A hair inside the edge, so
+/// what is within them is never under `least` by a rounding.
+fn apca_least_y(ground : Int64, p3 : Bool, least : Double) -> (Double, Double) {
+  let yg = apca_screen_y(ground, p3)
+  let s = (if least < 7.3 { 0.1 } else { least / 100.0 + 0.027 }) / 1.14 + 1.0e-12
+  let dark = dmath::pow(yg, 0.56) - s
+  (if dark < 0.0 { -1.0 } else { dmath::pow(dark, 1.0 / 0.57) }, dmath::pow(dmath::pow(yg, 0.65) + s, 1.0 / 0.62))
+}
+
+/// Whether some grey reads at all as lighter than `ground` in one gamut and as darker in the other: a tagged color
+/// whose sRGB fallback was said apart from it.
+fn apca_grey_between(ground : Int64) -> Bool {
+  let (dark_s, light_s) = apca_least_y(ground, false, 0.0)
+  let (dark_p, light_p) = apca_least_y(ground, true, 0.0)
+  light_s <= dark_p || light_p <= dark_s
+}
+
+/// How finely `ensure_lc` works out a lightness: a sixtieth of a 10-bit step (`2^-16`).
+let ensure_lc_fine : Double = 1.52587890625e-5
+
+/// Adjust `words` along OKLCH lightness alone (preserving hue and alpha) to the nearest lightness that reads `least`
+/// on `ground`: outward from the words towards black and white at once, each time twice as far, then halved down to
+/// where it begins to read (and towards the balance anchor `L*`, where the ground is light in one gamut and dark in the
+/// other). Whether a lightness reads is told by its luminance (`apca_least_y`); black and white are the extremes of
+/// every channel, so `least` is met wherever either meets it, strictly (`>= least`). A reading span narrower than the
+/// steps can be passed over: OKLab gamut boundaries are non-convex, so a saturated blue (hue ~264) mapped into sRGB
+/// jumps between two boundaries as its lightness moves, and the lightness found there need not be the very nearest.
 /// Returns `words` unchanged when `least <= 0.0`, `least` is `NaN`, `through <= 0.0`, or
 /// `through < 1.0 && (words & 0xFFL) == 0L && (ground & 0xFFL) != 0L`.
 /// When `through < 1.0`, evaluates contrast and `L*` on `lerp_rgba(ground, cand, through)` while
@@ -120,7 +141,7 @@ pub fn apca_min(words : Int64, ground : Int64) -> Double {
 /// preserves `words` when `!pack_p3 || is_p3(words)`.
 /// When either input is tagged Display P3, packs the result with `pack_oklch_p3`. When either input is
 /// tagged Display P3 or `both_gamuts=true`, enforces `least` simultaneously in Display P3 and sRGB and
-/// falls back to the anchor maximizing `min(|Lc_p3|, |Lc_srgb|)` when `least` is unreachable.
+/// falls back to whichever of black, white and `L*` maximizes `min(|Lc_p3|, |Lc_srgb|)` when `least` is unreachable.
 pub fn ensure_lc(
   words : Int64,
   ground : Int64,
@@ -151,9 +172,6 @@ pub fn ensure_lc(
       s
     }
   }
-  let passes = fn(cand : Int64) -> Bool {
-    score(cand) >= least
-  }
   let start_score = score(words)
   if start_score >= least {
     return words
@@ -169,111 +187,92 @@ pub fn ensure_lc(
       (pack_oklch_srgb(next) & 0xFFFFFF00L) | alpha_byte
     }
   }
-  let anchors : Array[Double] = if check_both {
-    let find_cross = fn(p3 : Bool) -> Double {
-      let yg = apca_screen_y(ground, p3)
-      let mut lo = 0.0
-      let mut hi = 1.0
-      let mut it = 0
-      while it < 24 {
-        let mid = (lo + hi) * 0.5
-        if apca_screen_y(seen(paint(mid)), p3) < yg {
-          lo = mid
-        } else {
-          hi = mid
-        }
-        it = it + 1
-      }
-      (lo + hi) * 0.5
+  // What reads in a gamut is a matter of luminance alone: dark enough under the ground, or light enough over it.
+  let edge_s = apca_least_y(ground, false, least)
+  let edge_p = if check_both { apca_least_y(ground, true, least) } else { (2.0, -1.0) }
+  let reads = fn(x : Double) -> Bool {
+    let c = seen(paint(x))
+    let y = apca_screen_y(c, false)
+    if y > edge_s.0 && y < edge_s.1 {
+      return false
     }
-    let x_p3 = find_cross(true)
-    let x_srgb = find_cross(false)
-    let inc_p3 = x_p3 <= x_srgb
-    let mut a = if inc_p3 { x_p3 } else { x_srgb }
-    let mut b = if inc_p3 { x_srgb } else { x_p3 }
-    let mut it = 0
-    while it < 24 {
-      let mid = (a + b) * 0.5
-      let cm = seen(paint(mid))
-      let lc_p3 = apca_signed_for(cm, ground, true).abs()
-      let lc_srgb = apca_signed_for(cm, ground, false).abs()
-      let inc_v = if inc_p3 { lc_p3 } else { lc_srgb }
-      let dec_v = if inc_p3 { lc_srgb } else { lc_p3 }
-      if inc_v < dec_v {
-        a = mid
-      } else {
-        b = mid
-      }
-      it = it + 1
+    if check_both {
+      let y = apca_screen_y(c, true)
+      y <= edge_p.0 || y >= edge_p.1
+    } else {
+      true
     }
-    let l_star = if score(paint(a)) >= score(paint(b)) { a } else { b }
-    [0.0, l_star, 1.0]
-  } else {
-    [0.0, 1.0]
   }
-  let mut best_fb_anchor = 0.0
-  let mut best_fb_score = -1.0
-  let mut has_best = false
-  let mut best_cand = words
+  // Black and white are the far ends of every channel, so where one does not read nothing on its side does. A ground
+  // that is light in one gamut and dark in the other is read best in between, where both read alike.
+  let anchors = [0.0, 1.0]
+  if check_both && apca_grey_between(ground) {
+    let p3_light = apca_screen_y(ground, true) > apca_screen_y(ground, false)
+    let mut lo = 0.0
+    let mut hi = 1.0
+    while hi - lo > ensure_lc_fine {
+      let mid = (lo + hi) * 0.5
+      let c = seen(paint(mid))
+      if -apca_signed_for(c, ground, !p3_light) < apca_signed_for(c, ground, p3_light) {
+        lo = mid
+      } else {
+        hi = mid
+      }
+    }
+    anchors.push(if score(paint(lo)) >= score(paint(hi)) { lo } else { hi })
+  }
+  let mut fallback = words
+  let mut fallback_score = -1.0
+  let ends : Array[Double] = []
+  for anchor in anchors {
+    let end = paint(anchor)
+    let end_score = score(end)
+    if end_score > fallback_score {
+      fallback = end
+      fallback_score = end_score
+    }
+    if end_score >= least {
+      ends.push(anchor)
+    }
+  }
+  if ends.is_empty() {
+    return if use_through && fallback_score <= start_score && (!pack_p3 || is_p3(words)) { words } else { fallback }
+  }
+  // Outward from the words on every side at once, each time twice as far, so that the nearest way is found first and
+  // no farther one is worked out; then halved down to where it begins to read.
+  let mut best = words
   let mut best_dist = 2.0
   let mut best_score = -1.0
-  for anchor in anchors {
-    let anchor_cand = paint(anchor)
-    let anchor_sc = score(anchor_cand)
-    if anchor_sc > best_fb_score || (anchor_sc == best_fb_score && anchor < best_fb_anchor) {
-      best_fb_score = anchor_sc
-      best_fb_anchor = anchor
-    }
-    let mut near = start_l
-    let mut far = anchor
-    let mut found = false
-    let mut prev = start_l
-    let mut s_i = 1
-    while s_i <= 64 {
-      let x = if s_i == 64 { anchor } else { start_l + (anchor - start_l) * s_i.to_double() / 64.0 }
-      let sc_x = score(paint(x))
-      if sc_x > best_fb_score || (sc_x == best_fb_score && x < best_fb_anchor) {
-        best_fb_score = sc_x
-        best_fb_anchor = x
-      }
-      if sc_x >= least {
-        near = prev
-        far = x
-        found = true
-        break
-      }
-      prev = x
-      s_i = s_i + 1
-    }
-    if found || anchor_sc >= least {
-      let mut it = 0
-      while it < 24 {
-        let mid = (near + far) * 0.5
-        if passes(paint(mid)) {
-          far = mid
-        } else {
-          near = mid
+  let mut near_dist = 0.0
+  let mut reach = 1.0 / 256.0
+  while best_dist > 1.0 {
+    for end in ends {
+      let way = (end - start_l).abs()
+      let side = if end < start_l { -1.0 } else { 1.0 }
+      let mut far = if way < reach { way } else { reach }
+      if far >= way || reads(start_l + side * far) {
+        let mut near = near_dist
+        while far - near > ensure_lc_fine {
+          let mid = (near + far) * 0.5
+          if reads(start_l + side * mid) {
+            far = mid
+          } else {
+            near = mid
+          }
         }
-        it = it + 1
-      }
-      let cand = paint(far)
-      let dist = (far - start_l).abs()
-      let sc = score(cand)
-      if !has_best || dist < best_dist - 1.0e-9 || ((dist - best_dist).abs() <= 1.0e-9 && sc > best_score) {
-        has_best = true
-        best_cand = cand
-        best_dist = dist
-        best_score = sc
+        let cand = paint(if far >= way { end } else { start_l + side * far })
+        let cand_score = score(cand)
+        if far < best_dist - 1.0e-9 || ((far - best_dist).abs() <= 1.0e-9 && cand_score > best_score) {
+          best = cand
+          best_dist = far
+          best_score = cand_score
+        }
       }
     }
+    near_dist = reach
+    reach = reach * 2.0
   }
-  if has_best {
-    best_cand
-  } else if use_through && best_fb_score <= start_score && (!pack_p3 || is_p3(words)) {
-    words
-  } else {
-    paint(best_fb_anchor)
-  }
+  best
 }
 
 fn see_through_min_level(
