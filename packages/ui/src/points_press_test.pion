@@ -54,7 +54,7 @@ test "points press: one said to point with its own on_press is pressed by a tap,
     pp_assert(pressed.v == 1, "press_first=\{press_first}: a tap presses it, pressed \{pressed.v}")
     t.move_to(60.0, 20.0)
     t.frame(ms=16.0)
-    pp_assert(t.cursor() == view::Cursor::Hand, "press_first=\{press_first}: the pointer over it is the hand")
+    pp_assert(t.cursor() == view::Cursor::Arrow, "press_first=\{press_first}: the pointer over it is the control's arrow")
     t.dispose()
   }
 }
@@ -191,7 +191,7 @@ test "points press: near-touch hover, cursor and press on a small button match w
   pp_assert(bpin1 == bpin0, "big.pointed_in matches: with=\{bpin1} without=\{bpin0}")
   pp_assert(p1 == p0 && p1, "btn.pointed matches and is true: with=\{p1} without=\{p0}")
   pp_assert(pin1 == pin0 && pin1, "btn.pointed_in matches and is true: with=\{pin1} without=\{pin0}")
-  pp_assert(c1 == c0 && c1 == view::Cursor::Hand, "cursor matches and is Hand: with=\{c1.to_string()} without=\{c0.to_string()}")
+  pp_assert(c1 == c0 && c1 == view::Cursor::Arrow, "cursor matches and is the control's Arrow, not the I-beam round it: with=\{c1.to_string()} without=\{c0.to_string()}")
   pp_assert(pr1 == pr0 && pr1 == 1, "press matches and hits btn once: with=\{pr1} without=\{pr0}")
 }
 

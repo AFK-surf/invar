@@ -1616,7 +1616,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     bar_corners_due: false,
     rows_grid_said: signals::signal(0.0),
     tips_said: false,
-    hands: signals::signal(true),
+    hands: signals::signal(false),
     shared_live: collections::ordered_map_new(),
     shared_n: 0,
     shared_moving: collections::ordered_map_new(),

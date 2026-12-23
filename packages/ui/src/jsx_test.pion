@@ -498,12 +498,12 @@ test "jsx: Box/Row/Col padding, group_alpha (static/signal/closure), circular_co
     None => ()
   }
 
-  // as_ground keeps Arrow cursor rather than Hand on interactive role
+  // as_ground keeps Arrow cursor on interactive role, a control Arrow too
   match (ground_ref.v, ctrl_ref.v) {
     (Some(gid), Some(cid)) => {
       debug_assert(tr.is_ground(gid), "Box as_ground marks node as ground")
       debug_assert(tr.cursor_of(gid) == view::Cursor::Arrow, "as_ground cursor stays Arrow")
-      debug_assert(tr.cursor_of(cid) == view::Cursor::Hand, "control without as_ground cursor is Hand")
+      debug_assert(tr.cursor_of(cid) == view::Cursor::Arrow, "control without as_ground cursor is Arrow")
     }
     _ => debug_assert(false, "ground/ctrl refs missing")
   }
@@ -1199,7 +1199,7 @@ test "jsx: Box padding right edge, nested circular_corners(false), alpha+group_a
     }
     None => debug_assert(false, "co_alpha_ref missing")
   }
-  debug_assert(tr.cursor_of(press_ids[0]) == view::Cursor::Hand, "as_ground + on_press keeps Hand cursor by default")
+  debug_assert(tr.cursor_of(press_ids[0]) == tr.pressed_shape(), "as_ground + on_press: the shape of what is pressed")
   debug_assert(tr.cursor_of(press_ids[1]) == view::Cursor::Arrow, "as_ground + on_press + explicit cursor=Arrow")
   match (tr.drawn_of(press_ids[0]), tr.drawn_of(press_ids[1])) {
     (Some(d0), Some(d1)) => {

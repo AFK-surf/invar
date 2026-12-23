@@ -4270,7 +4270,9 @@ fn Node::set_look_ring_inset(self : Node, t : Tree, at : Int, v : Bool) -> Unit 
 fn Node::set_look_group_alpha(self : Node, t : Tree, at : Int, v : Double) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.group_alpha {
     self.preserve_content(t, at)
+    let was = self.look.extra_part.group_alpha
     self.look_mut().extra_mut().group_alpha = v
+    if (was <= 0.0) != (v <= 0.0) { t.group_seen_turned() }
     if v < 0.9999 { t.note_list_flat_candidate(at) }
   }
 }

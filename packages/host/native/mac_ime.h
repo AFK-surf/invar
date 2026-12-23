@@ -1,3 +1,8 @@
+// What is done as a key writes words (AppKit's own fields hide the pointer till the mouse moves); nothing where the host
+// that includes this says nothing of it.
+#ifndef MB_KEY_WROTE_WORDS
+#define MB_KEY_WROTE_WORDS() ((void)0)
+#endif
 - (void)clearMarkedState {
   self.markedLen = 0;
   self.markedText = nil;
@@ -50,6 +55,7 @@
   int wid = view_wid(self);
   if (wid < 0) return;
   self.imeHandled = YES;
+  MB_KEY_WROTE_WORDS();
   if (![self prepareReplacement:r windowID:wid]) return;
   NSString *s = [string isKindOfClass:[NSAttributedString class]] ? [string string] : (string ?: @"");
   [self clearMarkedState];
@@ -65,6 +71,7 @@
   int wid = view_wid(self);
   if (wid < 0) return;
   self.imeHandled = YES;
+  MB_KEY_WROTE_WORDS();
   if (![self prepareReplacement:r windowID:wid]) return;
   NSString *s = [string isKindOfClass:[NSAttributedString class]] ? [string string] : (string ?: @"");
   if (s.length == 0) {

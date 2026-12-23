@@ -115,7 +115,6 @@ pub fn lg_edit_bar(
           .padding(view::Live::Is((item_pad_x, 0.0, item_pad_x, 0.0)))
           .radius(view::Live::Is(inner_r))
           .lines_up(view::Live::Is(Some(view::Along::Middle)))
-          .cursor(view::Live::Is(Some(view::Cursor::Hand)))
           .ground(
             view::Live::By(fn() {
               if b.pressed() {

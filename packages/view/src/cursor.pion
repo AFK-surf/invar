@@ -1,16 +1,16 @@
 import "signals"
 
 // The pointer's shape over a node of the window's tree (View::cursor), as what it is over says it: said where it is
-// none of what a node is shown by without being told (a hand over what takes presses), what a press on it holds kept
+// none of what a node is shown by without being told (a hand over a link, an arrow over any other control), what a press on it holds kept
 // while held (Tree::cursor_of). ui's (Ctx::cursor, @ui.Cursor) the same type: one shape, said either side.
 
 ///|
-/// The pointer's shape over something: the arrow, a hand (what takes presses), the text's I-beam, a resizing edge's
+/// The pointer's shape over something: the arrow (a control's too), a hand (a link), the text's I-beam, a resizing edge's
 /// (sideways, up and down), a resizing corner's (ResizeNWSE a top left or bottom right one's, ResizeNESW a top right or
 /// bottom left one's), an open hand (what is dragged), and what another machine's pointer may be drawn as besides
 /// (a remote screen's: a closed hand dragging, a crosshair, what cannot be done). What it is over says it
-/// (ui's Ctx::show_cursor, Tree::cursor_of): a field the I-beam, what takes presses the hand, words picked with the
-/// pointer the I-beam; what is none of those as it is (an edge or a corner, what a press on goes to a field, a remote
+/// (ui's Ctx::show_cursor, Tree::cursor_of): a field the I-beam, a link the hand, any other control the arrow, words picked
+/// with the pointer the I-beam; what is none of those as it is (an edge or a corner, what a press on goes to a field, a remote
 /// screen's pointer) is said so (ui's Ctx::cursor, View::cursor).
 
 #derive(Eq)
@@ -106,7 +106,7 @@ pub fn View::cursor(self : View, into shape : Live[Option[Cursor]], loc~ : Strin
 
 ///|
 /// Whether `role` is an interactive control whose default pointer shape (when it takes presses and is not a ground) is
-/// the pressed shape (`Hand`), even when driven by drag/gesture rather than `on_press` (e.g. a slider).
+/// the pressed shape (Tree::pressed_shape; a link's the hand), even when driven by drag/gesture rather than `on_press` (e.g. a slider).
 fn role_is_interactive(role : Role) -> Bool {
   match role {
     Role::Button | Role::Link | Role::Checkbox | Role::Radio | Role::Switch | Role::Tab | Role::MenuItem | Role::MenuItemCheckbox | Role::MenuItemRadio | Role::Option | Role::TreeItem | Role::GridCell | Role::Slider => true
@@ -115,22 +115,24 @@ fn role_is_interactive(role : Role) -> Bool {
 }
 
 ///|
-/// The pointer's shape over node `id` as it is now: the one it says (View::cursor); else the shape of what is pressed
-/// (Tree::pressed_shape: a hand, unless the app said otherwise) where it takes presses (and is not only pointed at: Node::points_only) and
-/// either has an on_press handler or declares an interactive control role (and is not a ground); else the arrow (a
-/// plain dragged region, a ground). One gone: the arrow.
+/// The pointer's shape over node `id` as it is now: the one it says (View::cursor); else, where it takes presses (and is
+/// not only pointed at: Node::points_only) and either has an on_press handler or declares an interactive control role (and
+/// is not a ground), a hand for a link (`Role::Link`) and the shape of what is pressed for any other control
+/// (Tree::pressed_shape: the arrow, unless the app said otherwise); else the arrow (a plain dragged region, a ground). One
+/// gone: the arrow.
 pub fn Tree::cursor_of(self : Tree, id : NodeId) -> Cursor {
   guard self.alive_id(id) else { return Cursor::Arrow }
   let n = self.nodes[id.at]
   match n.interact.input.cursor() {
     Some(c) => c
     Option::None => {
-      let interactive_role = match n.interact.input.said {
-        Some(s) if !n.interact.input.bit(input_as_ground) => role_is_interactive(s.role)
-        _ => false
+      let role = match n.interact.input.said {
+        Some(s) if !n.interact.input.bit(input_as_ground) => Some(s.role)
+        _ => Option::None
       }
+      let interactive_role = match role { Some(r) => role_is_interactive(r); Option::None => false }
       if (n.interact.input.has_on_press() || interactive_role) && !n.points_only() && self.takes_presses(id) {
-        self.pressed_shape()
+        if role is Some(Role::Link) { Cursor::Hand } else { self.pressed_shape() }
       } else {
         Cursor::Arrow
       }
@@ -139,12 +141,12 @@ pub fn Tree::cursor_of(self : Tree, id : NodeId) -> Cursor {
 }
 
 ///|
-/// Whether what is pressed shows the hand as the pointer is over it (true, as it starts), or the arrow: a button, a row,
-/// a link in words, of the window's tree and of the old views hosted in it (ui's Ctx::show_cursor, its links'
-/// nodes: tree_links.pion). An app says false once for the whole window where its platform's own apps keep the arrow
-/// over what they press (Windows' native apps do; the web's and macOS' links show the hand), so none of it shows a
-/// hand; a shape a node or an old view says itself (View::cursor, ui's Ctx::cursor) is still its own. Told anew at
-/// once to a still pointer over the tree (Tree::on_cursor); an old view's at the pointer's next move.
+/// Whether every control shows the hand as the pointer is over it (true), or the arrow (false, as it starts): a button, a
+/// row, a tab, of the window's tree and of the old views hosted in it (ui's Ctx::show_cursor). A link shows the hand
+/// either way (`Role::Link`, a link in words: tree_links.pion): that is what a hand says on macOS, on Windows and on the
+/// web, whose own controls keep the arrow. An app whose page is a web site's, its buttons ways to somewhere else, says
+/// true once for the whole window; a shape a node or an old view says itself (View::cursor, ui's Ctx::cursor) is still
+/// its own. Told anew at once to a still pointer over the tree (Tree::on_cursor); an old view's at the pointer's next move.
 pub fn Tree::hand_over_presses(self : Tree, on : Bool) -> Unit {
   if signals::untracked(fn() { self.hands.get() }) != on {
     self.hands.set(on)
@@ -153,7 +155,7 @@ pub fn Tree::hand_over_presses(self : Tree, on : Bool) -> Unit {
 }
 
 ///|
-/// The pointer's shape over what is pressed, as the app said (Tree::hand_over_presses): the hand, else the arrow.
+/// The pointer's shape over a control that is no link, as the app said (Tree::hand_over_presses): the arrow, or the hand where it said so.
 pub fn Tree::pressed_shape(self : Tree) -> Cursor {
   if self.hands.get() {
     Cursor::Hand

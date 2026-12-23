@@ -968,6 +968,34 @@ pub fn Tree::group_alpha_at(self : Tree, at : Int, gen : Int) -> Double {
 }
 
 ///|
+/// A group faded out whole, or seen again (`View::group_alpha` come to none, or from it): what of it is picked, and what
+/// is under a still pointer, worked out again; as a way goes too, whose end tells nothing of a look alone.
+fn Tree::group_seen_turned(self : Tree) -> Unit {
+  self.sel_rev = self.sel_rev + 1
+  self.hits_bump()
+  if !self.hand_owed && !self.handing {
+    self.hand_owed = true
+    self.hand_owed_at = self.clock.untracked()
+  }
+}
+
+///|
+/// Whether node `id` is drawn in a group faded out whole (`View::group_alpha` at none, its own or that of anything that
+/// holds it): nothing of it is seen, though it is drawn at its own alpha within that group.
+pub fn Tree::in_unseen_group(self : Tree, id : NodeId) -> Bool {
+  guard self.alive_id(id) else { return false }
+  let mut at = id.at
+  while at >= 0 {
+    let n = self.nodes[at]
+    if n.look.extra_part.group_alpha <= 0.0 {
+      return true
+    }
+    at = n.parent()
+  }
+  false
+}
+
+///|
 /// Zero-allocation variant of `Tree::scroll_off_by` taking `(at, gen)` directly.
 pub fn Tree::scroll_off_by_at(self : Tree, at : Int, gen : Int) -> Int {
   guard at >= 0 && at < self.nodes.length() else { return -1 }

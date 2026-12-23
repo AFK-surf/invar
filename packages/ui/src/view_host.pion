@@ -15216,7 +15216,7 @@ fn view_point_tell(tree : view::Tree, over? : Bool) -> Unit {
       match tree.points_now() {
         Some(id) => {
           view_old_pointed(Option::None)
-          view_shape_of.v = OfNode(id)
+          view_shape_of.v = OfNode(id, t is .Pressed(_) || t is .Dragged(_))
         }
         Option::None => view_target_pointed(t, x, y)
       }
@@ -15233,7 +15233,7 @@ fn view_target_pointed(t : view::Target, x : Double, y : Double) -> Unit {
   match t {
     .Pressed(id) | .Dragged(id) => {
       view_old_pointed(Option::None)
-      view_shape_of.v = OfNode(id)
+      view_shape_of.v = OfNode(id, true)
     }
     .Hosted(_) => {
       view_old_pointed(Some((x, y)))
@@ -16605,10 +16605,10 @@ fn view_press_nothing(tree : view::Tree, c : Ctx, x : Double, y : Double) -> Uni
 }
 
 ///|
-/// The owner of the pointer's shape (view_point_tell): a node, the old views, the tree's ground, or the top row that
-/// takes the press over any text beneath it.
+/// The owner of the pointer's shape (view_point_tell): a node (and whether something of the tree's takes a press there, it
+/// or what it lies over), the old views, the tree's ground, or the top row that takes the press over any text beneath it.
 enum ShapeOf {
-  OfNode(view::NodeId)
+  OfNode(view::NodeId, Bool)
   OfOld
   OfGround
   OfTopRow
@@ -16622,24 +16622,30 @@ enum ShapeOf {
 /// The host shown the pointer's shape, where it changed: while a press is held, the shape of what holds it (a node of
 /// the tree's it went down on, a resizing edge dragged off it: its own; the old views', theirs, Ctx::show_cursor keeping
 /// the one it was pressed with); else of what the pointer is over (view_shape_of): a node's (Tree::cursor_of: what it
-/// says, an arrow said one never the hand of what lies under it), the old views', or the arrow. Told as the pointer is
+/// says, an arrow said one never the hand of what lies under it), the old views', or the arrow; an open hand (`Grab`) held
+/// is a closed one (`Grabbing`). Told as the pointer is
 /// told where it is, as what a still pointer is over changes, as a press goes down or up, and as the old frame works
-/// its own out. Where what the pointer is over of the tree's shows the arrow and it is over words of the tree's picked
-/// with the pointer (view_over_words), the I-beam. The top row shows the arrow over text it covers.
+/// its own out. Where nothing of the tree's takes a press there and it is over words of the tree's picked with the pointer
+/// (view_over_words), the I-beam: a press picks them there alone, never a control's words, nor those under a card. The top row shows the arrow over text it covers.
 fn view_cursor_tell() -> Unit {
   let kind = match (view_app.v, view_held.v) {
     (None, _) => desk.old_shape
-    (Some(tree), Some(Dragging(id))) | (Some(tree), Some(ViewHeld::Node(id))) => tree.cursor_of(id).code()
+    // (an open hand closes on what it holds)
+    (Some(tree), Some(Dragging(id))) | (Some(tree), Some(ViewHeld::Node(id))) =>
+    match tree.cursor_of(id) {
+      Grab => view::Cursor::Grabbing.code()
+      c => c.code()
+    }
     (Some(_), Some(ViewHeld::Old(_, _))) => desk.old_shape
     (Some(tree), _) => {
       let k = match view_shape_of.v {
-        .OfNode(id) => tree.cursor_of(id).code()
+        .OfNode(id, _) => tree.cursor_of(id).code()
         .OfOld => desk.old_shape
         .OfGround | .OfTopRow => view::Cursor::Arrow.code()
       }
       if !(view_shape_of.v is .OfOld) && cmd_hover.v is Some(_) {
         view::Cursor::Hand.code()
-      } else if k == view::Cursor::Arrow.code() && (view_shape_of.v is .OfNode(_) || view_shape_of.v is .OfGround) && view_over_words.v {
+      } else if k == view::Cursor::Arrow.code() && (view_shape_of.v is .OfNode(_, false) || view_shape_of.v is .OfGround) && view_over_words.v {
         view::Cursor::IBeam.code()
       } else {
         k
@@ -17313,7 +17319,8 @@ fn view_hand_at(tree : view::Tree, at : Double) -> Unit {
       }
       guard tree.hand_ready() else { return }
       // (view_hand_at is a Tree::on_hand internal callback, also reachable via public Tree::at; never re-enter view_event)
-      tree.event(at, fn() { view_point_tell(tree) })
+      // (the words under it too: come, gone or faded with that change)
+      tree.event(at, fn() { view_pointed_laid(tree, laid=true) })
     }
     _ => ()
   }

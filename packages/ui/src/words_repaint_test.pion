@@ -43,6 +43,8 @@ fn repaint_case(
     t.set_a11y(true)
     t.frame()
     view_pointer(1, 5.0, 8.0, 0)
+    // (as a host's move ends: the words under it too)
+    view_pointed()
     t.frame()
     t
   }
