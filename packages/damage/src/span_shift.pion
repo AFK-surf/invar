@@ -1091,9 +1091,13 @@ fn Damage::span_find_cut(
 }
 
 /// The pairs of the kept frame's units `[head, end_old)` of `prev` and this frame's `[head, end_new)` of `inst` alike but
-/// for where they are, moved by the whole pixels most of them moved (that move said): put in list_scratch's `run_old`
-/// and `run_new`, in order. `by_place`: paired by what they are and where they were (the longest run in the order of
-/// both frames), else each with the unit in its place. None where none moved alike.
+/// for where they are, moved by the whole pixels most of them moved (that move said): when `need_run` is true, put in
+/// list_scratch's `run_old` and `run_new`, in order (when false, returns the winning shift without rebuilding the run).
+/// With `need_run=false`, callers validate the shift through `list_own_pair` (which handles identical-position
+/// duplicates via `dups` and `span_loose_fits`), so a unique 3-gram of identical-position units (e.g. three stacked
+/// identical boxes `AAA`) is accepted rather than dropped as `None` by the unique placed-key rebuild.
+/// `by_place`: paired by what they are and where they were (the longest run in the order of both frames), else each with
+/// the unit in its place. None where none moved alike.
 fn Damage::span_pairs(
   self : Damage,
   prev : FixedArray[Float],
@@ -1104,6 +1108,7 @@ fn Damage::span_pairs(
   scale : Double,
   exact : Bool,
   by_place : Bool,
+  need_run~ : Bool = true,
 ) -> Option[(Int, Int)] {
   // (each pair alike but for where it is: how far it moved, by whole pixels of the window; the move most of them share,
   // by how many instances they draw, taken)
@@ -1115,7 +1120,6 @@ fn Damage::span_pairs(
   let keys_x = list_scratch.keys_x
   let keys_y = list_scratch.keys_y
   let votes = list_scratch.votes
-  let by_key = list_scratch.by_id
   let prev_hash = list_scratch.prev_hash
   let new_hash = list_scratch.new_hash
   if !by_place {
@@ -1128,6 +1132,7 @@ fn Damage::span_pairs(
     // Preserve offsets even for skipped units. Every hash value is valid, so recheck eligibility on lookup.
     prev_hash.clear()
     new_hash.clear()
+    let (keys, vals, gen, stamp, mask) = own_ht_begin(end_old - head)
     for i in head..<end_old {
       if !span_can_pair(prev, i, exact, dirty_tids, has_dirty_tids) {
         prev_hash.push(0L)
@@ -1136,10 +1141,13 @@ fn Damage::span_pairs(
       let bh = span_base_hash(prev, i)
       prev_hash.push(bh)
       let key = span_hash_mix(bh)
-      if by_key.contains(key) {
-        by_key.set(key, -1)
+      let at = own_ht_find(keys, gen, stamp, mask, key)
+      if gen[at] == stamp {
+        vals[at] = -1
       } else {
-        by_key.set(key, i)
+        gen[at] = stamp
+        keys[at] = key
+        vals[at] = i
       }
     }
     for j in head..<end_new {
@@ -1149,9 +1157,9 @@ fn Damage::span_pairs(
       }
       let bh = span_base_hash(inst, j)
       new_hash.push(bh)
-      match by_key.get(span_hash_mix(bh)) {
-        Some(i) => if i >= 0 { self.span_vote(prev, i, inst, j, scale, exact) }
-        None => ()
+      let at = own_ht_find(keys, gen, stamp, mask, span_hash_mix(bh))
+      if gen[at] == stamp && vals[at] >= 0 {
+        self.span_vote(prev, vals[at], inst, j, scale, exact)
       }
     }
   }
@@ -1176,7 +1184,6 @@ fn Damage::span_pairs(
     keys_x.clear()
     keys_y.clear()
     votes.clear()
-    by_key.clear()
     self.span_gram_votes(prev, inst, head, end_old, end_new, scale, exact)
     let k = span_most_votes(votes)
     if k >= 0 && (win < 0 || votes[k] > best || (best == second && votes[k] >= best)) {
@@ -1185,6 +1192,9 @@ fn Damage::span_pairs(
     } else if win < 0 {
       return None
     }
+  }
+  if !need_run {
+    return Some((win_x, win_y))
   }
   // (the pairs moved so: of as many units in both, those voting; else each unit of this frame paired with the one of
   // the kept frame alike where it was once moved back so, the longest run in the order of both frames)
@@ -1201,7 +1211,7 @@ fn Damage::span_pairs(
     pair_old.clear()
     pair_new.clear()
     pair_key.clear()
-    by_key.clear()
+    let (keys, vals, gen, stamp, mask) = own_ht_begin(end_old - head)
     for i in head..<end_old {
       if !span_can_pair(prev, i, exact, dirty_tids, has_dirty_tids) {
         continue
@@ -1210,10 +1220,13 @@ fn Damage::span_pairs(
       let px = (prev[o].to_double() * scale + 0.5).floor().to_int()
       let py = (prev[o + 1].to_double() * scale + 0.5).floor().to_int()
       let key = span_placed_key(prev_hash[i - head], px, py)
-      if by_key.contains(key) {
-        by_key.set(key, -1)
+      let at = own_ht_find(keys, gen, stamp, mask, key)
+      if gen[at] == stamp {
+        vals[at] = -1
       } else {
-        by_key.set(key, i)
+        gen[at] = stamp
+        keys[at] = key
+        vals[at] = i
       }
     }
     // (at a scale not a power of two a place on a pixel's middle rounds either way: the pixels either side asked too)
@@ -1232,14 +1245,14 @@ fn Damage::span_pairs(
         if (ex != 0 && win_x == 0) || (ey != 0 && win_y == 0) {
           continue
         }
-        match by_key.get(span_placed_key(bh, px0 - (win_x + ex), py0 - (win_y + ey))) {
-          Some(i) =>
-          if i >= 0 && span_alike(prev, i, inst, j, exact, dirty_tids, has_dirty_tids) && self.span_delta(prev, i, inst, j, scale, exact) == (win_x, win_y) {
+        let at = own_ht_find(keys, gen, stamp, mask, span_placed_key(bh, px0 - (win_x + ex), py0 - (win_y + ey)))
+        if gen[at] == stamp && vals[at] >= 0 {
+          let i = vals[at]
+          if span_alike(prev, i, inst, j, exact, dirty_tids, has_dirty_tids) && self.span_delta(prev, i, inst, j, scale, exact) == (win_x, win_y) {
             pair_old.push(i)
             pair_new.push(j)
             break
           }
-          None => ()
         }
       }
     }
@@ -1325,9 +1338,9 @@ fn Damage::span_gram_votes(
 ) -> Unit {
   let dirty_tids = self.dirty_tids
   let has_dirty_tids = !dirty_tids.is_empty()
-  let by_key = list_scratch.by_id
   let prev_hash = list_scratch.prev_hash
   let new_hash = list_scratch.new_hash
+  let (keys, vals, gen, stamp, mask) = own_ht_begin(end_old - head)
   let mut run = 0
   for i in head..<end_old {
     if !span_can_pair(prev, i, exact, dirty_tids, has_dirty_tids) {
@@ -1342,10 +1355,13 @@ fn Damage::span_gram_votes(
     if !ok {
       continue
     }
-    if by_key.contains(key) {
-      by_key.set(key, -1)
+    let at = own_ht_find(keys, gen, stamp, mask, key)
+    if gen[at] == stamp {
+      vals[at] = -1
     } else {
-      by_key.set(key, i - 2)
+      gen[at] = stamp
+      keys[at] = key
+      vals[at] = i - 2
     }
   }
   run = 0
@@ -1363,10 +1379,10 @@ fn Damage::span_gram_votes(
     if !ok {
       continue
     }
-    match by_key.get(key) {
-      Some(i0) =>
-      if i0 >= 0 &&
-      prev_hash[i0 - head] == new_hash[j0 - head] &&
+    let at = own_ht_find(keys, gen, stamp, mask, key)
+    if gen[at] == stamp && vals[at] >= 0 {
+      let i0 = vals[at]
+      if prev_hash[i0 - head] == new_hash[j0 - head] &&
       prev_hash[i0 + 1 - head] == new_hash[j0 + 1 - head] &&
       prev_hash[i0 + 2 - head] == new_hash[j0 + 2 - head] {
         let d = self.span_delta(prev, i0, inst, j0, scale, exact)
@@ -1374,7 +1390,6 @@ fn Damage::span_gram_votes(
           self.span_vote(prev, i0, inst, j0, scale, exact)
         }
       }
-      None => ()
     }
   }
 }

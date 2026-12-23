@@ -871,7 +871,7 @@ let list_scratch : ListScratch = ListScratch::{
   own_probe_at: [],
 }
 
-fn ListScratch::reset(self : ListScratch) -> Unit {
+fn ListScratch::reset_keep_own(self : ListScratch) -> Unit {
   if self.glass.length() > 1024 { self.glass = [] } else { self.glass.clear() }
   if self.rows_old.length() > 1024 { self.rows_old = [] } else { self.rows_old.clear() }
   if self.rows_new.length() > 1024 { self.rows_new = [] } else { self.rows_new.clear() }
@@ -893,8 +893,6 @@ fn ListScratch::reset(self : ListScratch) -> Unit {
   if self.chg_old.length() > 1024 { self.chg_old = [] } else { self.chg_old.clear() }
   if self.chg_new.length() > 1024 { self.chg_new = [] } else { self.chg_new.clear() }
   if self.chg_diff.length() > 1024 { self.chg_diff = [] } else { self.chg_diff.clear() }
-  if self.own_a.length() > 4096 * inst_size { self.own_a = FixedArray::make(0, f0) }
-  if self.own_b.length() > 4096 * inst_size { self.own_b = FixedArray::make(0, f0) }
   if self.own_kept_a.length() > 4096 { self.own_kept_a = [] } else { self.own_kept_a.clear() }
   if self.own_kept_b.length() > 4096 { self.own_kept_b = [] } else { self.own_kept_b.clear() }
   if self.own_ht_keys.length() > 8192 {
@@ -909,6 +907,12 @@ fn ListScratch::reset(self : ListScratch) -> Unit {
   if self.own_run_cy1.length() > 1024 { self.own_run_cy1 = [] } else { self.own_run_cy1.clear() }
   self.own_probe_v.clear()
   self.own_probe_at.clear()
+}
+
+fn ListScratch::reset(self : ListScratch) -> Unit {
+  self.reset_keep_own()
+  if self.own_a.length() > 4096 * inst_size { self.own_a = FixedArray::make(0, f0) }
+  if self.own_b.length() > 4096 * inst_size { self.own_b = FixedArray::make(0, f0) }
 }
 
 /// The kept frame's header unit `k` (of `prev`, shapes up to `seg_old`) and this frame's unit `k` (of `inst`, shapes up
@@ -980,11 +984,12 @@ fn Damage::leaf_list_shift_try(
   let n_new = own_count(g_new)
   let was = list_own_drawn(raw_old, g_old.own_moves, n_old, prev, ko, h_old.cut, true)
   let now = list_own_drawn(raw_new, g_new.own_moves, n_new, inst, ko, h_new.cut, false)
-  let (win_x, win_y) = match self.span_pairs(was, now, 0, n_old, n_new, scale, exact, true) {
+  let (win_x, win_y) = match self.span_pairs(was, now, 0, n_old, n_new, scale, exact, true, need_run=false) {
     Some(w) => w
     None => return false
   }
-  list_scratch.reset()
+  // Keep `own_a`/`own_b` alive so `list_own_pair` reuses `was`/`now`; `list_diff_try` calls full `reset()` on exit.
+  list_scratch.reset_keep_own()
   if win_x == 0 && win_y == 0 {
     return false
   }
@@ -1007,9 +1012,10 @@ fn Damage::leaf_list_shift_try(
   let keep = ShiftKeep::new()
   let no_rows : Array[GroupAt] = []
   let none_kept = FixedArray::make(0, false)
+  // `group_at`'s `cut` (Double != 0.0) matches `list_own_pair`'s clip-nonzero check (Float != 0.0f) for every float32.
   if self.list_own_pair(
     prev, inst, k, g_old, h_old, no_rows, none_kept, g_new, h_new, no_rows, none_kept, clean, dx, dy, dx_px, dy_px,
-    win_x, win_y, scale, exact, keep,
+    win_x, win_y, scale, exact, keep, drawn_a=Some(was), drawn_b=Some(now),
   ) != 2 || !list_scratch.own_kept_b.contains(true) {
     return false
   }
@@ -1460,6 +1466,8 @@ fn Damage::list_own_pair(
   scale : Double,
   exact : Bool,
   keep : ShiftKeep,
+  drawn_a~ : Option[FixedArray[Float]] = None,
+  drawn_b~ : Option[FixedArray[Float]] = None,
 ) -> Int {
   if !has_own(g_old) && !has_own(g_new) {
     return 0
@@ -1493,10 +1501,20 @@ fn Damage::list_own_pair(
   }
   // (each as its header draws it, as the hosts put it: groups.h mb_group_inst_moved; where the header neither moves nor
   // cuts any of them, as they are kept)
-  let cut_old = !(prev[ko + 16] == f0 && prev[ko + 17] == f0 && prev[ko + 18] == f0 && prev[ko + 19] == f0)
-  let cut_new = !(inst[ko + 16] == f0 && inst[ko + 17] == f0 && inst[ko + 18] == f0 && inst[ko + 19] == f0)
-  let own_a = list_own_drawn(raw_a, g_old.own_moves, n_a, prev, ko, cut_old, true)
-  let own_b = list_own_drawn(raw_b, g_new.own_moves, n_b, inst, ko, cut_new, false)
+  let own_a = match drawn_a {
+    Some(a) => a
+    None => {
+      let cut_old = !(prev[ko + 16] == f0 && prev[ko + 17] == f0 && prev[ko + 18] == f0 && prev[ko + 19] == f0)
+      list_own_drawn(raw_a, g_old.own_moves, n_a, prev, ko, cut_old, true)
+    }
+  }
+  let own_b = match drawn_b {
+    Some(b) => b
+    None => {
+      let cut_new = !(inst[ko + 16] == f0 && inst[ko + 17] == f0 && inst[ko + 18] == f0 && inst[ko + 19] == f0)
+      list_own_drawn(raw_b, g_new.own_moves, n_b, inst, ko, cut_new, false)
+    }
+  }
   let kept_a = list_scratch.own_kept_a
   let kept_b = list_scratch.own_kept_b
   for _ in 0..<n_a {
@@ -1514,27 +1532,7 @@ fn Damage::list_own_pair(
   let has_dirty_tids = !dirty_tids.is_empty()
   // (the kept frame's own by what they are, among which rows kept, and where they were, to the pixel: those alike in one
   // place each in the table, else each of them in a list of `dup_rows`, in order)
-  let mut cap = 16
-  while cap < 2 * n_a {
-    cap *= 2
-  }
-  if list_scratch.own_ht_keys.length() < cap {
-    list_scratch.own_ht_keys = FixedArray::make(cap, 0)
-    list_scratch.own_ht_vals = FixedArray::make(cap, 0)
-    list_scratch.own_ht_gen = FixedArray::make(cap, 0)
-  }
-  let keys = list_scratch.own_ht_keys
-  let vals = list_scratch.own_ht_vals
-  let gen = list_scratch.own_ht_gen
-  if list_scratch.own_ht_stamp >= own_ht_stamp_max {
-    for s in 0..<gen.length() {
-      gen[s] = 0
-    }
-    list_scratch.own_ht_stamp = 0
-  }
-  list_scratch.own_ht_stamp += 1
-  let stamp = list_scratch.own_ht_stamp
-  let mask = cap - 1
+  let (keys, vals, gen, stamp, mask) = own_ht_begin(n_a)
   let dups = list_scratch.dup_rows
   dups.clear()
   for i in 0..<n_a {
@@ -1777,6 +1775,31 @@ fn own_base_hash(a : FixedArray[Float], k : Int, bucket : Int) -> Int64 {
   h = (h ^ a[o + 13].reinterpret_as_int().to_int64()) * fnv_prime_val
   h = (h ^ a[o + 20].reinterpret_as_int().to_int64()) * fnv_prime_val
   (h ^ bucket.to_int64()) * fnv_prime_val
+}
+
+/// Prepare `list_scratch`'s generational open-addressed Int->Int table for at least `need` distinct entries
+/// (load factor <= 0.5), bumping `own_ht_stamp` (clearing `gen` only on wrap). Returns `(keys, vals, gen, stamp, mask)`.
+fn own_ht_begin(need : Int) -> (FixedArray[Int], FixedArray[Int], FixedArray[Int], Int, Int) {
+  let mut cap = 16
+  while cap < 2 * need {
+    cap *= 2
+  }
+  if list_scratch.own_ht_keys.length() < cap {
+    list_scratch.own_ht_keys = FixedArray::make(cap, 0)
+    list_scratch.own_ht_vals = FixedArray::make(cap, 0)
+    list_scratch.own_ht_gen = FixedArray::make(cap, 0)
+  }
+  let keys = list_scratch.own_ht_keys
+  let vals = list_scratch.own_ht_vals
+  let gen = list_scratch.own_ht_gen
+  if list_scratch.own_ht_stamp >= own_ht_stamp_max {
+    for s in 0..<gen.length() {
+      gen[s] = 0
+    }
+    list_scratch.own_ht_stamp = 0
+  }
+  list_scratch.own_ht_stamp += 1
+  (keys, vals, gen, list_scratch.own_ht_stamp, cap - 1)
 }
 
 /// Where `key` is in list_scratch's table (`keys`, held where `gen` is `stamp`, `mask` one less than its size), or the
