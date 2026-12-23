@@ -1349,3 +1349,821 @@ test "shadow_clip_faults: a shadow drawn under a scale needs room as big" {
   ae_check(drops.length() > 0 && str_contains(drops[0], "bottom") && str_contains(drops[0], "clip(ScaledFrame)"), "2x shadows reaching 38 with 32 under it must report, got \{ae_join(drops)}")
   t_drops.dispose()
 }
+
+test "focus_visible_faults: catches focused node under group_alpha(0), alpha(0), or visual_look(0), passes visible and pending_focus" {
+  // 1. Negative: active focus inside a group_alpha(0.0) ancestor
+  let ga_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let t_ga = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(fade : view::View) {
+        fade.group_alpha(0.0)
+        fade.box(fn(b : view::View) {
+          ga_id.v = Some(b.id())
+          b.width(100.0).height(40.0).focusable(true).says(view::said(view::Role::Button, label="FadeBtn")).on_press(fn() {})
+        })
+      })
+    },
+    w=400.0,
+    h=300.0,
+    unseen_press_held=false,
+  )
+  t_ga.frame()
+  let tr_ga = match view_tree() { Some(tr) => tr, Option::None => panic("missing tree") }
+  ae_check(tr_ga.focus_to(ga_id.v, visible=true), "focus_to FadeBtn must succeed")
+  let ga_fs = t_ga.focus_visible_faults()
+  ae_check(ga_fs.length() == 1 && ga_fs[0].starts_with("focus_visible:") && str_contains(ga_fs[0], "FadeBtn") && str_contains(ga_fs[0], "hidden or faded out"), "group_alpha(0.0) ancestor must fail focus_visible, got \{ae_join(ga_fs)}")
+  t_ga.dispose()
+
+  // 1b. Positive: partial fade (group_alpha(0.5) > unseen_alpha) stays visible and passes
+  let half_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let t_half = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(fade : view::View) {
+        fade.group_alpha(0.5)
+        fade.box(fn(b : view::View) {
+          half_id.v = Some(b.id())
+          b.width(100.0).height(40.0).focusable(true).says(view::said(view::Role::Button, label="HalfBtn")).on_press(fn() {})
+        })
+      })
+    },
+    w=400.0,
+    h=300.0,
+  )
+  t_half.frame()
+  let tr_half = match view_tree() { Some(tr) => tr, Option::None => panic("missing tree") }
+  ae_check(tr_half.focus_to(half_id.v, visible=true), "focus_to HalfBtn must succeed")
+  t_half.assert_focus_visible(label="group-alpha-0.5-visible")
+  t_half.dispose()
+
+  // 2. Negative: active focus inside an alpha(0.0) ancestor
+  let al_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let t_al = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(fade : view::View) {
+        fade.alpha(0.0)
+        fade.box(fn(b : view::View) {
+          al_id.v = Some(b.id())
+          b.width(100.0).height(40.0).focusable(true).says(view::said(view::Role::Button, label="AlphaBtn")).on_press(fn() {})
+        })
+      })
+    },
+    w=400.0,
+    h=300.0,
+    unseen_press_held=false,
+  )
+  t_al.frame()
+  let tr_al = match view_tree() { Some(tr) => tr, Option::None => panic("missing tree") }
+  ae_check(tr_al.focus_to(al_id.v, visible=true), "focus_to AlphaBtn must succeed")
+  let al_fs = t_al.focus_visible_faults()
+  ae_check(al_fs.length() == 1 && al_fs[0].starts_with("focus_visible:") && str_contains(al_fs[0], "AlphaBtn"), "alpha(0.0) ancestor must fail focus_visible, got \{ae_join(al_fs)}")
+  t_al.dispose()
+
+  // 3. Negative: focused node faded by its own visual_look(0.0); Positive: ancestor visual_look(0.0) leaves child visible
+  let vl_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let t_vl = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        vl_id.v = Some(b.id())
+        b.width(100.0).height(40.0).focusable(true).says(view::said(view::Role::Button, label="LookBtn")).on_press(fn() {})
+        b.visual_look(alpha_only=true, fn(_) { (0.0, 0.0, 0.0, -1.0) })
+      })
+    },
+    w=400.0,
+    h=300.0,
+  )
+  t_vl.frame()
+  let tr_vl = match view_tree() { Some(tr) => tr, Option::None => panic("missing tree") }
+  ae_check(tr_vl.focus_to(vl_id.v, visible=true), "focus_to LookBtn must succeed")
+  let vl_fs = t_vl.focus_visible_faults()
+  ae_check(vl_fs.length() == 1 && vl_fs[0].starts_with("focus_visible:") && str_contains(vl_fs[0], "LookBtn") && str_contains(vl_fs[0], "hidden or faded out"), "own visual_look(0.0) must fail focus_visible, got \{ae_join(vl_fs)}")
+  t_vl.dispose()
+
+  let anc_vl_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let t_anc_vl = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(wrap : view::View) {
+        wrap.visual_look(alpha_only=true, fn(_) { (0.0, 0.0, 0.0, -1.0) })
+        wrap.box(fn(b : view::View) {
+          anc_vl_id.v = Some(b.id())
+          b.width(100.0).height(40.0).focusable(true).says(view::said(view::Role::Button, label="VisibleChild")).on_press(fn() {})
+        })
+      })
+    },
+    w=400.0,
+    h=300.0,
+  )
+  t_anc_vl.frame()
+  let tr_anc_vl = match view_tree() { Some(tr) => tr, Option::None => panic("missing tree") }
+  ae_check(tr_anc_vl.focus_to(anc_vl_id.v, visible=true), "focus_to VisibleChild must succeed")
+  t_anc_vl.assert_focus_visible(label="ancestor-visual-look-zero")
+  t_anc_vl.dispose()
+
+  // 3b. Focusable container with own visual_look(0.0):
+  // - visible painted descendant passes
+  let cont_vis_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let t_cont_vis = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(c : view::View) {
+        cont_vis_id.v = Some(c.id())
+        c.width(120.0).height(44.0).focusable(true).says(view::said(view::Role::Button, label="LookContVis")).on_press(fn() {})
+        c.visual_look(alpha_only=true, fn(_) { (0.0, 0.0, 0.0, -1.0) })
+        c.box(fn(lbl : view::View) {
+          lbl.words("Label", look=view::words_plain) |> ignore
+        })
+        c.box(fn(kid : view::View) {
+          kid.width(40.0).height(20.0).ground(rgba(20, 40, 180, 255)) |> ignore
+        })
+      })
+    },
+    w=400.0,
+    h=300.0,
+  )
+  t_cont_vis.frame()
+  let tr_cont_vis = match view_tree() { Some(tr) => tr, Option::None => panic("missing tree") }
+  ae_check(tr_cont_vis.focus_to(cont_vis_id.v, visible=true), "focus_to LookContVis must succeed")
+  t_cont_vis.assert_focus_visible(label="look-zero-container-with-visible-child")
+  t_cont_vis.dispose()
+
+  // - transparent-ground focusable container (no visual_look fade) with visible child passes
+  let transp_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let t_transp = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(c : view::View) {
+        transp_id.v = Some(c.id())
+        c.width(120.0).height(44.0).focusable(true).says(view::said(view::Role::Button, label="TranspCont")).on_press(fn() {})
+        c.box(fn(kid : view::View) {
+          kid.width(40.0).height(20.0).ground(rgba(20, 40, 180, 255)) |> ignore
+        })
+      })
+    },
+    w=400.0,
+    h=300.0,
+  )
+  t_transp.frame()
+  let tr_transp = match view_tree() { Some(tr) => tr, Option::None => panic("missing tree") }
+  ae_check(tr_transp.focus_to(transp_id.v, visible=true), "focus_to TranspCont must succeed")
+  t_transp.assert_focus_visible(label="transparent-container-with-visible-child")
+  t_transp.dispose()
+
+  // - own visual_look(0.0) container whose only descendant is unpainted or faded out still fails
+  let cont_empty_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let t_cont_empty = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(c : view::View) {
+        cont_empty_id.v = Some(c.id())
+        c.width(120.0).height(44.0).focusable(true).says(view::said(view::Role::Button, label="LookContEmpty")).on_press(fn() {})
+        c.visual_look(alpha_only=true, fn(_) { (0.0, 0.0, 0.0, -1.0) })
+        c.box(fn(kid : view::View) {
+          kid.width(40.0).height(20.0) |> ignore
+        })
+      })
+    },
+    w=400.0,
+    h=300.0,
+  )
+  t_cont_empty.frame()
+  let tr_cont_empty = match view_tree() { Some(tr) => tr, Option::None => panic("missing tree") }
+  ae_check(tr_cont_empty.focus_to(cont_empty_id.v, visible=true), "focus_to LookContEmpty must succeed")
+  let ce_fs = t_cont_empty.focus_visible_faults()
+  ae_check(ce_fs.length() == 1 && ce_fs[0].starts_with("focus_visible:") && str_contains(ce_fs[0], "LookContEmpty") && str_contains(ce_fs[0], "hidden or faded out"), "look-zero container with empty child must fail focus_visible, got \{ae_join(ce_fs)}")
+  t_cont_empty.dispose()
+
+  // - own visual_look(0.0) container whose only text descendant has alpha=0 ink still fails
+  let cont_clear_ink_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let t_cont_clear_ink = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(c : view::View) {
+        cont_clear_ink_id.v = Some(c.id())
+        c.width(120.0).height(44.0).focusable(true).says(view::said(view::Role::Button, label="LookContClearInk")).on_press(fn() {})
+        c.visual_look(alpha_only=true, fn(_) { (0.0, 0.0, 0.0, -1.0) })
+        c.box(fn(lbl : view::View) {
+          lbl.words("Ghost", ink=rgba(255, 255, 255, 0), look=view::words_plain) |> ignore
+        })
+      })
+    },
+    w=400.0,
+    h=300.0,
+  )
+  t_cont_clear_ink.frame()
+  let tr_cci = match view_tree() { Some(tr) => tr, Option::None => panic("missing tree") }
+  ae_check(tr_cci.focus_to(cont_clear_ink_id.v, visible=true), "focus_to LookContClearInk must succeed")
+  let cci_fs = t_cont_clear_ink.focus_visible_faults()
+  ae_check(cci_fs.length() == 1 && cci_fs[0].starts_with("focus_visible:") && str_contains(cci_fs[0], "LookContClearInk") && str_contains(cci_fs[0], "hidden or faded out"), "look-zero container with transparent-ink words must fail focus_visible, got \{ae_join(cci_fs)}")
+  t_cont_clear_ink.dispose()
+
+  // - own visual_look(0.0) container whose only solid child is clipped away by an ancestor clip still fails
+  let cont_clipped_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let t_cont_clipped = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(clip_par : view::View) {
+        clip_par.width(120.0).height(44.0).clips(true)
+        clip_par.box(fn(c : view::View) {
+          cont_clipped_id.v = Some(c.id())
+          c.width(120.0).height(44.0).focusable(true).says(view::said(view::Role::Button, label="LookContClipped")).on_press(fn() {})
+          c.visual_look(alpha_only=true, fn(_) { (0.0, 0.0, 0.0, -1.0) })
+          c.box(fn(kid : view::View) {
+            kid.over(true, edges=(Some(200.0), Some(0.0), None, None)).width(40.0).height(20.0).ground(rgba(20, 40, 180, 255)) |> ignore
+          })
+        })
+      })
+    },
+    w=400.0,
+    h=300.0,
+  )
+  t_cont_clipped.frame()
+  let tr_ccl = match view_tree() { Some(tr) => tr, Option::None => panic("missing tree") }
+  ae_check(tr_ccl.focus_to(cont_clipped_id.v, visible=true), "focus_to LookContClipped must succeed")
+  let ccl_fs = t_cont_clipped.focus_visible_faults()
+  ae_check(ccl_fs.length() == 1 && ccl_fs[0].starts_with("focus_visible:") && str_contains(ccl_fs[0], "LookContClipped") && str_contains(ccl_fs[0], "hidden or faded out"), "look-zero container with clipped-out solid child must fail focus_visible, got \{ae_join(ccl_fs)}")
+  t_cont_clipped.dispose()
+
+  // - ancestor group_alpha(0.0) still fails even when container has painted child (eff_sub <= unseen_alpha)
+  let anc_fade_cont_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let t_anc_fade_cont = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(fade : view::View) {
+        fade.group_alpha(0.0)
+        fade.box(fn(c : view::View) {
+          anc_fade_cont_id.v = Some(c.id())
+          c.width(120.0).height(44.0).focusable(true).says(view::said(view::Role::Button, label="AncFadeCont")).on_press(fn() {})
+          c.visual_look(alpha_only=true, fn(_) { (0.0, 0.0, 0.0, -1.0) })
+          c.box(fn(kid : view::View) {
+            kid.width(40.0).height(20.0).ground(rgba(20, 40, 180, 255)) |> ignore
+          })
+        })
+      })
+    },
+    w=400.0,
+    h=300.0,
+    unseen_press_held=false,
+  )
+  t_anc_fade_cont.frame()
+  let tr_afc = match view_tree() { Some(tr) => tr, Option::None => panic("missing tree") }
+  ae_check(tr_afc.focus_to(anc_fade_cont_id.v, visible=true), "focus_to AncFadeCont must succeed")
+  let afc_fs = t_anc_fade_cont.focus_visible_faults()
+  ae_check(afc_fs.length() == 1 && afc_fs[0].starts_with("focus_visible:") && str_contains(afc_fs[0], "AncFadeCont") && str_contains(afc_fs[0], "hidden or faded out"), "group_alpha(0.0) ancestor must fail even with painted child, got \{ae_join(afc_fs)}")
+  t_anc_fade_cont.dispose()
+
+  // 4. Positive: visible focused button inside visible container passes
+  let vis_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let t_vis = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(box : view::View) {
+        box.group_alpha(1.0)
+        box.box(fn(b : view::View) {
+          vis_id.v = Some(b.id())
+          b.width(100.0).height(40.0).focusable(true).says(view::said(view::Role::Button, label="ShownBtn")).on_press(fn() {})
+        })
+      })
+    },
+    w=400.0,
+    h=300.0,
+  )
+  t_vis.frame()
+  let tr_vis = match view_tree() { Some(tr) => tr, Option::None => panic("missing tree") }
+  ae_check(tr_vis.focus_to(vis_id.v, visible=true), "focus_to ShownBtn must succeed")
+  t_vis.assert_focus_visible(label="visible-group-alpha-1")
+  t_vis.dispose()
+
+  // 5. Positive: pending_focus (not active in tree.focused_now()) must never false-positive even inside group_alpha(0.0)
+  let pending_fld = Field::new(text="wait")
+  let t_pend = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(fade : view::View) {
+        fade.group_alpha(0.0).in_use(false)
+        field(fade, pending_fld, max_lines=1, label="PendingField") |> ignore
+      })
+    },
+    w=400.0,
+    h=300.0,
+  )
+  t_pend.frame()
+  pending_fld.focus()
+  let tr_pend = match view_tree() { Some(tr) => tr, Option::None => panic("missing tree") }
+  ae_check(pending_fld.focused() && tr_pend.focused_now().0 is Option::None, "field must be pending_focus without active tree focus")
+  t_pend.assert_focus_visible(label="pending-focus-only")
+  t_pend.dispose()
+}
+
+test "hover_layout_shift_faults: catches padding/width/border reflow, ignores color/alpha/visual_look/scale/tooltip" {
+  // 1. Negative: hovering button grows width & padding, shifting sibling
+  let hovered_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t_bad = Tester::tree(
+    fn(root : view::View) {
+      root.row(true).gap(8.0).pad(12.0)
+      root.box(fn(btn : view::View) {
+        hovered_ref.v = Some(btn)
+        btn
+        .width(fn() { if btn.pointer_within() { Some(140.0) } else { Some(100.0) } })
+        .pad(fn() { if btn.pointer_within() { 14.0 } else { 6.0 } })
+        .height(40.0)
+        .ground(rgba(40, 80, 200, 255))
+        .says(view::said(view::Role::Button, label="GrowBtn"))
+        .on_press(fn() {})
+      })
+      root.box(fn(sib : view::View) {
+        sib
+        .width(80.0)
+        .height(40.0)
+        .ground(rgba(220, 224, 232, 255))
+        .says(view::said(view::Role::Group, label="SiblingBox"))
+      })
+    },
+    w=400.0,
+    h=200.0,
+  )
+  t_bad.frame()
+  let bad_fs = t_bad.hover_layout_shift_faults()
+  ae_check(bad_fs.length() >= 2, "expected faults for both GrowBtn and SiblingBox, got \{ae_join(bad_fs)}")
+  let mut saw_btn = false
+  let mut saw_sib = false
+  for f in bad_fs {
+    ae_check(f.starts_with("hover_layout_shift:") && str_contains(f, "GrowBtn"), "fault format: \{f}")
+    if str_contains(f, "shifted GrowBtn") { saw_btn = true }
+    if str_contains(f, "shifted SiblingBox") { saw_sib = true }
+  }
+  ae_check(saw_btn && saw_sib, "expected both hovered button and sibling shift faults, got \{ae_join(bad_fs)}")
+  // AuditPolicy opt-in integration: off by default, on with with_hover_layout_shift()
+  ae_check(!AuditPolicy::default().hover_layout_shift, "hover_layout_shift must default to false")
+  let p_on = AuditPolicy::default().with_hover_layout_shift(eps=0.5)
+  ae_check(p_on.hover_layout_shift && !AuditPolicy::default().hover_layout_shift, "with_hover_layout_shift must be pure opt-in")
+  let nan = 0.0 / 0.0
+  let p_nan = AuditPolicy::default().with_hover_layout_shift(eps=nan)
+  ae_check(p_nan.hover_layout_shift && p_nan.hover_layout_shift_eps == 0.0, "with_hover_layout_shift clamps NaN eps")
+  let pol_fs = t_bad.audit_with(p_on)
+  let mut saw_pol = false
+  for f in pol_fs {
+    if f.starts_with("hover_layout_shift:") { saw_pol = true }
+  }
+  ae_check(saw_pol, "audit_with(with_hover_layout_shift()) must report hover_layout_shift faults")
+  t_bad.dispose()
+
+  // 2. Negative: hovering button grows horizontal padding, shifting sibling
+  let t_pad = Tester::tree(
+    fn(root : view::View) {
+      root.row(true).gap(8.0).pad(12.0)
+      root.box(fn(btn : view::View) {
+        btn
+        .border(rgba(10, 10, 10, 255), 1.0)
+        .padding(fn() { if btn.pointer_within() { (12.0, 6.0, 12.0, 6.0) } else { (6.0, 6.0, 6.0, 6.0) } })
+        .height(40.0)
+        .says(view::said(view::Role::Button, label="PadBtn"))
+        .on_press(fn() {})
+        btn.words("OK", look=view::words_plain)
+      })
+      root.box(fn(sib : view::View) {
+        sib.width(60.0).height(40.0).ground(rgba(220, 224, 232, 255)).says(view::said(view::Role::Group, label="NextBox"))
+      })
+    },
+    w=400.0,
+    h=200.0,
+  )
+  t_pad.frame()
+  let pad_fs = t_pad.hover_layout_shift_faults()
+  ae_check(pad_fs.length() >= 1 && pad_fs[0].starts_with("hover_layout_shift:"), "padding hover reflow must be caught, got \{ae_join(pad_fs)}")
+  t_pad.dispose()
+
+  // 3. Positive: hover changing ground color, alpha, edge, visual_look (alpha + translation), offset, scale,
+  // and mounting both a Role::Tooltip and a plain Role::Group hover-card popover
+  let clean_btn : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t_ok = Tester::tree(
+    fn(root : view::View) {
+      root.row(true).gap(8.0).pad(12.0)
+      root.box(fn(btn : view::View) {
+        clean_btn.v = Some(btn)
+        btn
+        .width(100.0)
+        .height(40.0)
+        .ground(fn() { if btn.pointer_within() { rgba(60, 100, 220, 255) } else { rgba(40, 80, 200, 255) } })
+        .edge(fn() { if btn.pointer_within() { (2.0, rgba(255, 255, 255, 255)) } else { (0.0, 0L) } })
+        .alpha(fn() { if btn.pointer_within() { 0.85 } else { 1.0 } })
+        .offset(fn() { if btn.pointer_within() { (0.0, -2.0) } else { (0.0, 0.0) } })
+        .scale(fn() { if btn.pointer_within() { 1.06 } else { 1.0 } })
+        .visual_look(fn(_) {
+          if btn.pointer_within() { (0.9, 2.0, -1.0, -1.0) } else { (1.0, 0.0, 0.0, -1.0) }
+        })
+        .says(view::said(view::Role::Button, label="CleanBtn"))
+        .on_press(fn() {})
+      })
+      root.box(fn(sib : view::View) {
+        sib.width(80.0).height(40.0).ground(rgba(220, 224, 232, 255)).says(view::said(view::Role::Group, label="StableSib"))
+      })
+      root.show(fn() {
+        match clean_btn.v {
+          Some(b) => b.pointer_within()
+          Option::None => false
+        }
+      }, fn(tip : view::View) {
+        tip
+        .over(true, edges=(Some(12.0), Some(64.0), None, None))
+        .width(120.0)
+        .height(28.0)
+        .ground(rgba(20, 20, 24, 240))
+        .says(view::said(view::Role::Tooltip, label="TipCard"))
+        tip.words("Hint", ink=rgba(255, 255, 255, 255), look=view::words_plain)
+      })
+      root.show(fn() {
+        match clean_btn.v {
+          Some(b) => b.pointer_within()
+          Option::None => false
+        }
+      }, fn(card : view::View) {
+        card
+        .over(true, edges=(Some(140.0), Some(64.0), None, None))
+        .width(140.0)
+        .height(44.0)
+        .ground(rgba(28, 28, 36, 245))
+        .says(view::said(view::Role::Group, label="HoverCard"))
+        card.words("Details", ink=rgba(255, 255, 255, 255), look=view::words_plain)
+      })
+    },
+    w=400.0,
+    h=200.0,
+  )
+  t_ok.frame()
+  t_ok.assert_no_hover_layout_shift(label="visual-only-and-tooltip")
+  ae_check(t_ok.drawn_by_name("TipCard", role=view::Role::Tooltip).is_none(), "pointer restored to unhovered after audit")
+  t_ok.assert_audit_with(AuditPolicy::default().with_hover_layout_shift(), label="policy-visual-only")
+  // Verify the hover branch actually mounted both TipCard and HoverCard, and that auditing with an active pointer restores it.
+  t_ok.move_to(62.0, 32.0)
+  ae_check(t_ok.drawn_by_name("TipCard", role=view::Role::Tooltip).is_some(), "hovering CleanBtn must mount TipCard")
+  ae_check(t_ok.drawn_by_name("HoverCard", role=view::Role::Group).is_some(), "hovering CleanBtn must mount HoverCard")
+  t_ok.assert_no_hover_layout_shift(label="restore-active-pointer")
+  ae_check(t_ok.drawn_by_name("TipCard", role=view::Role::Tooltip).is_some(), "audit must restore previously hovered pointer")
+  t_ok.dispose()
+
+  // 4. Regression: pre-hovered expanding button must NOT pollute baseline or blame static sibling B.
+  let pre_btn_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let t_pre = Tester::tree(
+    fn(root : view::View) {
+      root.row(true).gap(8.0).pad(12.0)
+      root.box(fn(btn : view::View) {
+        pre_btn_id.v = Some(btn.id())
+        btn
+        .width(fn() { if btn.pointer_within() { Some(140.0) } else { Some(100.0) } })
+        .height(40.0)
+        .ground(rgba(40, 80, 200, 255))
+        .says(view::said(view::Role::Button, label="PreGrowBtn"))
+        .on_press(fn() {})
+      })
+      root.box(fn(sib : view::View) {
+        sib
+        .width(80.0)
+        .height(40.0)
+        .ground(rgba(220, 224, 232, 255))
+        .says(view::said(view::Role::Button, label="StaticBtnB"))
+        .on_press(fn() {})
+      })
+    },
+    w=400.0,
+    h=200.0,
+  )
+  t_pre.frame()
+  // Hover PreGrowBtn before calling the audit.
+  t_pre.move_to(62.0, 32.0)
+  let tr_pre = match view_tree() { Some(tr) => tr, Option::None => panic("missing tree") }
+  ae_check(tr_pre.pointed_now() == pre_btn_id.v, "PreGrowBtn must be pre-hovered")
+  let pre_fs = t_pre.hover_layout_shift_faults()
+  ae_check(pre_fs.length() >= 2, "expected faults for PreGrowBtn and StaticBtnB, got \{ae_join(pre_fs)}")
+  for f in pre_fs {
+    ae_check(str_contains(f, "hovering \"PreGrowBtn\""), "pre-hovered audit must blame only PreGrowBtn, got \{f}")
+    ae_check(!str_contains(f, "hovering \"StaticBtnB\""), "static sibling B must not be blamed for shrink-back, got \{f}")
+  }
+  ae_check(tr_pre.pointed_now() == pre_btn_id.v, "audit must restore pre-hovered PreGrowBtn")
+  t_pre.dispose()
+
+  // 5. Regression: targets.is_empty() early return after leave() must still restore prior hovered pointer.
+  let wide = signals::signal(false)
+  let empty_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let t_empty = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(btn : view::View) {
+        empty_id.v = Some(btn.id())
+        btn
+        .width(fn() { if wide.get() && !btn.pointer_within() { Some(450.0) } else { Some(100.0) } })
+        .height(40.0)
+        .ground(rgba(40, 80, 200, 255))
+        .says(view::said(view::Role::Button, label="ClipOnLeaveBtn"))
+        .on_press(fn() {})
+      })
+    },
+    w=300.0,
+    h=120.0,
+  )
+  t_empty.frame()
+  t_empty.move_to(40.0, 20.0)
+  wide.set(true)
+  t_empty.frame()
+  let tr_empty = match view_tree() { Some(tr) => tr, Option::None => panic("missing tree") }
+  ae_check(tr_empty.pointed_now() == empty_id.v, "ClipOnLeaveBtn must start hovered")
+  let empty_fs = t_empty.hover_layout_shift_faults()
+  ae_check(empty_fs.is_empty(), "empty unhovered press_boxes early return must report no faults, got \{ae_join(empty_fs)}")
+  ae_check(tr_empty.pointed_now() == empty_id.v, "empty press_boxes early return must restore prior hovered pointer")
+  t_empty.dispose()
+
+  // 6. Regression (a): adjacent buttons where A expands over B's baseline center.
+  // Resetting hover between targets must catch both A and B without blaming A's shift on B.
+  let t_adj = Tester::tree(
+    fn(root : view::View) {
+      root.row(true).gap(4.0).pad(12.0)
+      root.box(fn(a : view::View) {
+        a
+        .width(fn() { if a.pointer_within() { Some(220.0) } else { Some(100.0) } })
+        .height(40.0)
+        .ground(rgba(40, 80, 200, 255))
+        .says(view::said(view::Role::Button, label="AdjA"))
+        .on_press(fn() {})
+      })
+      root.box(fn(b : view::View) {
+        b
+        .width(fn() { if b.pointer_within() { Some(120.0) } else { Some(80.0) } })
+        .height(40.0)
+        .ground(rgba(80, 140, 60, 255))
+        .says(view::said(view::Role::Button, label="AdjB"))
+        .on_press(fn() {})
+      })
+    },
+    w=420.0,
+    h=160.0,
+  )
+  t_adj.frame()
+  let adj_fs = t_adj.hover_layout_shift_faults()
+  let mut adj_a_self = 0
+  let mut adj_b_self = 0
+  let mut adj_b_blamed_a = 0
+  for f in adj_fs {
+    if str_contains(f, "hovering \"AdjA\"") && str_contains(f, "shifted AdjA") { adj_a_self += 1 }
+    if str_contains(f, "hovering \"AdjB\"") && str_contains(f, "shifted AdjB") { adj_b_self += 1 }
+    if str_contains(f, "hovering \"AdjB\"") && str_contains(f, "shifted AdjA") { adj_b_blamed_a += 1 }
+  }
+  ae_check(adj_a_self == 1, "expected exactly 1 self-shift fault for AdjA, got \{ae_join(adj_fs)}")
+  ae_check(adj_b_self == 1, "expected AdjB to still be probed and caught, got \{ae_join(adj_fs)}")
+  ae_check(adj_b_blamed_a == 0, "AdjA shift must not be blamed on AdjB, got \{ae_join(adj_fs)}")
+  t_adj.dispose()
+
+  // 7. Regression (b): stacked overlapping buttons — upper shift must not be blamed on occluded lower button.
+  let t_stack = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(stage : view::View) {
+        stage.width(240.0).height(120.0)
+        stage.box(fn(lower : view::View) {
+          lower
+          .over(true, edges=(Some(20.0), Some(20.0), None, None))
+          .width(120.0)
+          .height(50.0)
+          .ground(rgba(120, 120, 140, 255))
+          .says(view::said(view::Role::Button, label="LowerBtn"))
+          .on_press(fn() {})
+        })
+        stage.box(fn(upper : view::View) {
+          upper
+          .over(true, edges=(Some(20.0), Some(20.0), None, None))
+          .width(fn() { if upper.pointer_within() { Some(160.0) } else { Some(120.0) } })
+          .height(50.0)
+          .ground(rgba(40, 80, 200, 255))
+          .says(view::said(view::Role::Button, label="UpperBtn"))
+          .on_press(fn() {})
+        })
+      })
+    },
+    w=300.0,
+    h=160.0,
+  )
+  t_stack.frame()
+  let stack_fs = t_stack.hover_layout_shift_faults()
+  ae_check(stack_fs.length() == 1 && str_contains(stack_fs[0], "hovering \"UpperBtn\"") && str_contains(stack_fs[0], "shifted UpperBtn"), "stacked audit must blame only UpperBtn and skip occluded LowerBtn, got \{ae_join(stack_fs)}")
+  t_stack.dispose()
+
+  // 8. Regression: audit_with runs hover_layout_shift last (after contrast and extra checks).
+  let extra_saw_hover = signals::ref_new(false)
+  let hover_moved = signals::ref_new(false)
+  let t_ord = Tester::tree(
+    fn(root : view::View) {
+      root.pad(12.0).ground(rgba(255, 255, 255, 255))
+      root.box(fn(btn : view::View) {
+        btn
+        .width(fn() { if btn.pointer_within() { Some(140.0) } else { Some(100.0) } })
+        .height(40.0)
+        .ground(rgba(255, 255, 255, 255))
+        .says(view::said(view::Role::Button, label="OrderBtn"))
+        .on_pointer_moved(fn() { hover_moved.v = true })
+        .on_press(fn() {})
+        btn.words("Low", ink=rgba(220, 220, 220, 255), look=view::words_plain) |> ignore
+      })
+    },
+    w=320.0,
+    h=160.0,
+  )
+  t_ord.frame()
+  let p_ord = AuditPolicy::{ ..AuditPolicy::default().with_hover_layout_shift(), contrast: true }
+  .with_check(fn(_ts : Tester) -> Array[String] {
+    extra_saw_hover.v = hover_moved.v
+    ["extra: marker"]
+  })
+  let ord_fs = t_ord.audit_with(p_ord)
+  ae_check(!extra_saw_hover.v, "extra checks must run before hover_layout_shift dispatches pointer frames")
+  ae_check(hover_moved.v, "hover_layout_shift must have dispatched pointer move after extra")
+  let mut idx_contrast = -1
+  let mut idx_extra = -1
+  let mut idx_hover = -1
+  for i in 0..<ord_fs.length() {
+    if str_contains(ord_fs[i], ":1") && idx_contrast < 0 { idx_contrast = i }
+    if ord_fs[i] == "extra: marker" && idx_extra < 0 { idx_extra = i }
+    if ord_fs[i].starts_with("hover_layout_shift:") && idx_hover < 0 { idx_hover = i }
+  }
+  ae_check(idx_contrast >= 0 && idx_extra > idx_contrast && idx_hover > idx_extra, "audit_with order must be contrast -> extra -> hover_layout_shift, got \{ae_join(ord_fs)}")
+  t_ord.dispose()
+
+  // 9. Regression: non-pressable pointer_within panel must restore physical pointer & hover state
+  // on both empty-target early exit and normal exit with buttons.
+  let panel_empty_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t_panel_empty = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(pan : view::View) {
+        panel_empty_ref.v = Some(pan)
+        pan.over(true, edges=(Some(10.0), Some(10.0), None, None)).width(120.0).height(60.0).ground(rgba(230, 234, 240, 255)) |> ignore
+      })
+    },
+    w=300.0,
+    h=160.0,
+  )
+  t_panel_empty.frame()
+  t_panel_empty.move_to(50.0, 30.0)
+  let tr_pe = match view_tree() { Some(tr) => tr, Option::None => panic("missing tree") }
+  let pe_panel = match panel_empty_ref.v { Some(v) => v, Option::None => panic("missing panel") }
+  ae_check(tr_pe.pointed_now() is Option::None && signals::untracked(fn() { pe_panel.pointer_within() }), "non-pressable panel must start hovered")
+  ae_check(t_panel_empty.hover_layout_shift_faults().is_empty(), "no press boxes reports no faults")
+  ae_check(view_point.v == Some((50.0, 30.0)) && signals::untracked(fn() { pe_panel.pointer_within() }), "empty-target exit must restore physical pointer on non-pressable panel")
+  t_panel_empty.dispose()
+
+  let panel_norm_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t_panel_norm = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(stage : view::View) {
+        stage.width(300.0).height(160.0)
+        stage.box(fn(pan : view::View) {
+          panel_norm_ref.v = Some(pan)
+          pan.over(true, edges=(Some(10.0), Some(10.0), None, None)).width(120.0).height(60.0).ground(rgba(230, 234, 240, 255)) |> ignore
+        })
+        stage.box(fn(btn : view::View) {
+          btn.over(true, edges=(Some(160.0), Some(10.0), None, None)).width(80.0).height(40.0).ground(rgba(40, 80, 200, 255)).says(view::said(view::Role::Button, label="OtherBtn")).on_press(fn() {}) |> ignore
+        })
+      })
+    },
+    w=300.0,
+    h=160.0,
+  )
+  t_panel_norm.frame()
+  t_panel_norm.move_to(50.0, 30.0)
+  let tr_pn = match view_tree() { Some(tr) => tr, Option::None => panic("missing tree") }
+  let pn_panel = match panel_norm_ref.v { Some(v) => v, Option::None => panic("missing panel") }
+  ae_check(tr_pn.pointed_now() is Option::None && signals::untracked(fn() { pn_panel.pointer_within() }), "non-pressable panel must start hovered beside button")
+  t_panel_norm.assert_no_hover_layout_shift(label="non-pressable-panel-normal-exit")
+  ae_check(view_point.v == Some((50.0, 30.0)) && signals::untracked(fn() { pn_panel.pointer_within() }), "normal exit must restore physical pointer on non-pressable panel")
+  t_panel_norm.dispose()
+
+  // 10. Regression: when the last-probed overlay button expands over the original pointer coordinate,
+  // exit must leave before restoring view_point so focus returns to the original button, not the expanded overlay.
+  let orig_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let t_ov_restore = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(stage : view::View) {
+        stage.width(320.0).height(160.0)
+        stage.box(fn(orig : view::View) {
+          orig_id.v = Some(orig.id())
+          orig.over(true, edges=(Some(20.0), Some(20.0), None, None)).width(80.0).height(40.0).ground(rgba(60, 120, 80, 255)).says(view::said(view::Role::Button, label="OrigBtn")).on_press(fn() {}) |> ignore
+        })
+        stage.box(fn(late : view::View) {
+          late
+          .over(true, edges=(Some(140.0), Some(20.0), None, None))
+          .width(fn() { if late.pointer_within() { Some(240.0) } else { Some(80.0) } })
+          .offset(fn() { if late.pointer_within() { (-130.0, 0.0) } else { (0.0, 0.0) } })
+          .height(40.0)
+          .ground(rgba(180, 80, 60, 255))
+          .says(view::said(view::Role::Button, label="LateOverlayBtn"))
+          .on_press(fn() {})
+          |> ignore
+        })
+      })
+    },
+    w=320.0,
+    h=160.0,
+  )
+  t_ov_restore.frame()
+  t_ov_restore.move_to(50.0, 35.0)
+  let tr_ovr = match view_tree() { Some(tr) => tr, Option::None => panic("missing tree") }
+  ae_check(tr_ovr.pointed_now() == orig_id.v, "OrigBtn must start hovered")
+  let ovr_fs = t_ov_restore.hover_layout_shift_faults()
+  ae_check(!ovr_fs.is_empty() && str_contains(ovr_fs[0], "hovering \"LateOverlayBtn\""), "expected shift fault on LateOverlayBtn, got \{ae_join(ovr_fs)}")
+  ae_check(view_point.v == Some((50.0, 35.0)) && tr_ovr.pointed_now() == orig_id.v, "exit must leave expanded LateOverlayBtn before restoring OrigBtn")
+  t_ov_restore.dispose()
+
+  // 11. Regression: wide lower expanding button whose center is occluded by a narrow static upper button
+  // must be caught via deterministic inset retry points without blaming the upper button.
+  let t_part = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(stage : view::View) {
+        stage.width(260.0).height(140.0)
+        stage.box(fn(lower : view::View) {
+          lower
+          .over(true, edges=(Some(20.0), Some(20.0), None, None))
+          .width(fn() { if lower.pointed() { Some(180.0) } else { Some(120.0) } })
+          .height(50.0)
+          .ground(rgba(40, 80, 200, 255))
+          .says(view::said(view::Role::Button, label="WideLowerBtn"))
+          .on_press(fn() {})
+          |> ignore
+        })
+        stage.box(fn(upper : view::View) {
+          upper
+          .over(true, edges=(Some(70.0), Some(20.0), None, None))
+          .width(20.0)
+          .height(50.0)
+          .ground(rgba(180, 60, 60, 255))
+          .says(view::said(view::Role::Button, label="NarrowUpperBtn"))
+          .on_press(fn() {})
+          |> ignore
+        })
+      })
+    },
+    w=260.0,
+    h=140.0,
+  )
+  t_part.frame()
+  let part_fs = t_part.hover_layout_shift_faults()
+  ae_check(part_fs.length() == 1 && str_contains(part_fs[0], "hovering \"WideLowerBtn\"") && str_contains(part_fs[0], "shifted WideLowerBtn"), "partially occluded WideLowerBtn must be caught via inset retry, got \{ae_join(part_fs)}")
+  t_part.dispose()
+
+  // 12. Regression: wide occluder covering all old 9-point samples (x=40..120 over x=20..140; 44/80/116 all occluded).
+  // Exact 2D occluder-box subtraction must still reach the 20pt exposed strips on either side.
+  let t_wide_occ = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(stage : view::View) {
+        stage.width(260.0).height(140.0)
+        stage.box(fn(lower : view::View) {
+          lower
+          .over(true, edges=(Some(20.0), Some(20.0), None, None))
+          .width(fn() { if lower.pointed() { Some(180.0) } else { Some(120.0) } })
+          .height(50.0)
+          .ground(rgba(40, 80, 200, 255))
+          .says(view::said(view::Role::Button, label="StripLowerBtn"))
+          .on_press(fn() {})
+          |> ignore
+        })
+        stage.box(fn(upper : view::View) {
+          upper
+          .over(true, edges=(Some(40.0), Some(20.0), None, None))
+          .width(80.0)
+          .height(50.0)
+          .ground(rgba(180, 60, 60, 255))
+          .says(view::said(view::Role::Button, label="WideUpperBtn"))
+          .on_press(fn() {})
+          |> ignore
+        })
+      })
+    },
+    w=260.0,
+    h=140.0,
+  )
+  t_wide_occ.frame()
+  let wide_occ_fs = t_wide_occ.hover_layout_shift_faults()
+  ae_check(wide_occ_fs.length() == 1 && str_contains(wide_occ_fs[0], "hovering \"StripLowerBtn\"") && str_contains(wide_occ_fs[0], "shifted StripLowerBtn"), "wide-occluded StripLowerBtn must be caught via exact box subtraction, got \{ae_join(wide_occ_fs)}")
+  t_wide_occ.dispose()
+
+  // 13. Regression: same-box upper button restricted via View::takes to x=40..120 over lower x=20..140.
+  // Subtracting tree.finger_areas(hit) instead of drawn_bounds must expose both side strips and catch the lower shift.
+  let t_takes_occ = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(stage : view::View) {
+        stage.width(260.0).height(140.0)
+        stage.box(fn(lower : view::View) {
+          lower
+          .over(true, edges=(Some(20.0), Some(20.0), None, None))
+          .width(fn() { if lower.pointed() { Some(180.0) } else { Some(120.0) } })
+          .height(50.0)
+          .ground(rgba(40, 80, 200, 255))
+          .says(view::said(view::Role::Button, label="TakesLowerBtn"))
+          .on_press(fn() {})
+          |> ignore
+        })
+        stage.box(fn(upper : view::View) {
+          upper
+          .over(true, edges=(Some(20.0), Some(20.0), None, None))
+          .width(120.0)
+          .height(50.0)
+          .takes(fn(_, h, _) { [(20.0, 0.0, 100.0, h)] })
+          .ground(rgba(180, 60, 60, 255))
+          .says(view::said(view::Role::Button, label="TakesUpperBtn"))
+          .on_press(fn() {})
+          |> ignore
+        })
+      })
+    },
+    w=260.0,
+    h=140.0,
+  )
+  t_takes_occ.frame()
+  let takes_occ_fs = t_takes_occ.hover_layout_shift_faults()
+  ae_check(takes_occ_fs.length() == 1 && str_contains(takes_occ_fs[0], "hovering \"TakesLowerBtn\"") && str_contains(takes_occ_fs[0], "shifted TakesLowerBtn"), "same-box View::takes occluder must expose side strips and catch TakesLowerBtn, got \{ae_join(takes_occ_fs)}")
+  t_takes_occ.dispose()
+}

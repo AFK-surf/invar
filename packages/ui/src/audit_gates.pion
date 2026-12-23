@@ -1343,6 +1343,226 @@ pub fn align_mid_y_faults(
   faults
 }
 
+fn audit_tooltip_mask(tree : view::Tree, held : Array[(view::Drawn, Int, Bool)]) -> Array[Bool] {
+  let n = held.length()
+  let mask : Array[Bool] = Array::make(n, false)
+  let mut i = 0
+  while i < n {
+    let p = held[i].1
+    let parent_tip = p >= 0 && p < i && mask[p]
+    let self_tip = match tree.said_of(held[i].0.id) {
+      Some(s) =>
+      match s.role {
+        view::Role::Tooltip => true
+        _ => false
+      }
+      Option::None => false
+    }
+    mask[i] = parent_tip || self_tip
+    i += 1
+  }
+  mask
+}
+
+///|
+/// Hover every visible interactive target (`tree.press_boxes()`) and report any node present in both the baseline
+/// frame and the hovered frame whose layout box `(laid_origin, w / scale, h / scale)` shifts by more than `eps` pt.
+/// Newly mounted overlays/tooltips/hover-cards, `Role::Tooltip` subtrees, and pure visual changes (color, opacity,
+/// `visual_look`, `View::scale`, or `View::offset`) do not trigger faults.
+/// Advances frames while probing, then restores the prior pointer state (or leaves if none was hovering).
+pub fn Tester::hover_layout_shift_faults(self : Tester, eps~ : Double = 0.5) -> Array[String] {
+  self.reads_own()
+  let tol = if eps.is_nan() || eps < 0.0 { 0.0 } else { eps }
+  guard view_tree() is Some(tree) else { return [] }
+  let prev_point = view_point.v
+  let prev_pointed = tree.pointed_now()
+  let restore_pointer = fn(at_rest : Bool) {
+    if !at_rest {
+      self.leave()
+    }
+    match prev_point {
+      Some((px, py)) => self.move_to(px, py)
+      Option::None => ()
+    }
+  }
+  // Reset any active physical pointer or hover state before capturing targets and baseline so an already-hovered
+  // control (including non-pressable pointer_within panels) cannot pollute the baseline geometry.
+  let cleared = prev_point.is_some() || prev_pointed.is_some()
+  if cleared {
+    self.leave()
+  }
+  let targets = tree.press_boxes()
+  if targets.is_empty() {
+    restore_pointer(true)
+    return []
+  }
+  let base_scales : Array[Double] = []
+  let base_walk : Array[Double] = []
+  let base_held = tree.drawn_held(scales=base_scales, walk_alphas=base_walk)
+  let (base_eff, _) = held_effective_alphas(tree, base_held, base_walk, g().clock)
+  let base_tips = audit_tooltip_mask(tree, base_held)
+  // Key by NodeId.at and verify NodeId.gen on lookup so slot reuse after unmount never false-matches.
+  let baseline : Map[Int, (Int, Double, Double, Double, Double)] = Map::new()
+  let mut bi = 0
+  while bi < base_held.length() {
+    let sc = if bi < base_scales.length() { base_scales[bi] } else { 1.0 }
+    if base_eff[bi] > unseen_alpha && !base_tips[bi] && sc > 0.0 && !sc.is_nan() {
+      let d = base_held[bi].0
+      let (lx, ly) = tree.laid_origin(d.id).unwrap_or((d.x, d.y))
+      baseline.set(d.id.at, (d.id.gen, lx, ly, d.w / sc, d.h / sc))
+    }
+    bi += 1
+  }
+  let push_sub = fn(
+    work : Array[(Double, Double, Double, Double)],
+    rw : Double,
+    rh : Double,
+    nx0 : Double,
+    ny0 : Double,
+    nx1 : Double,
+    ny1 : Double,
+  ) {
+    let nw = nx1 - nx0
+    let nh = ny1 - ny0
+    if nw >= 0.5 && nh >= 0.5 && (nw < rw || nh < rh) {
+      work.push((nx0, ny0, nx1, ny1))
+    }
+  }
+  let faults : Array[String] = []
+  let mut at_rest = true
+  for target in targets {
+    let (tid, b, _, _) = target
+    if b.2 - b.0 < 0.5 || b.3 - b.1 < 0.5 {
+      continue
+    }
+    let t_label = gate_label_id(tree, tid)
+    // Exact 2D occluder-box subtraction (up to 24 probes per target): unoccluded targets hit on probe 1,
+    // fully occluded targets discard immediately, and wide occluders expose narrow reachable strips cleanly.
+    let mut hit_ok = false
+    let work : Array[(Double, Double, Double, Double)] = [(b.0, b.1, b.2, b.3)]
+    let mut wi = 0
+    let mut probes = 0
+    while wi < work.length() && probes < 24 {
+      let (rx0, ry0, rx1, ry1) = work[wi]
+      wi += 1
+      let rw = rx1 - rx0
+      let rh = ry1 - ry0
+      if rw < 0.5 || rh < 0.5 {
+        continue
+      }
+      if !at_rest {
+        self.leave()
+      }
+      let cx = (rx0 + rx1) * 0.5
+      let cy = (ry0 + ry1) * 0.5
+      self.move_to(cx, cy)
+      at_rest = false
+      probes += 1
+      let pointed = tree.pointed_now()
+      hit_ok = match pointed {
+        Some(hit) => tree.holds(tid, hit)
+        Option::None => false
+      }
+      if hit_ok {
+        break
+      }
+      // Leave before measuring the occluder so an expanding overlay does not mask resting target pixels.
+      self.leave()
+      at_rest = true
+      let mut subtracted = false
+      let mut covered_all = false
+      match pointed {
+        Some(hit) =>
+        match tree.finger_areas(hit) {
+          view::FingerAreas::InWindow(areas) => {
+            let ib = tree.input_bounds(hit)
+            for a in areas {
+              let ax0 = dmax(a.0, ib.0)
+              let ay0 = dmax(a.1, ib.1)
+              let ax1 = dmin(a.2, ib.2)
+              let ay1 = dmin(a.3, ib.3)
+              if ax1 > ax0 && ay1 > ay0 && cx >= ax0 && cx < ax1 && cy >= ay0 && cy < ay1 {
+                let ix0 = dmax(rx0, ax0)
+                let iy0 = dmax(ry0, ay0)
+                let ix1 = dmin(rx1, ax1)
+                let iy1 = dmin(ry1, ay1)
+                subtracted = true
+                if ix0 <= rx0 && ix1 >= rx1 && iy0 <= ry0 && iy1 >= ry1 {
+                  covered_all = true
+                } else {
+                  push_sub(work, rw, rh, rx0, ry0, ix0, ry1)
+                  push_sub(work, rw, rh, ix1, ry0, rx1, ry1)
+                  push_sub(work, rw, rh, ix0, ry0, ix1, iy0)
+                  push_sub(work, rw, rh, ix0, iy1, ix1, ry1)
+                }
+                break
+              }
+            }
+          }
+          view::FingerAreas::AsItHosts => ()
+        }
+        Option::None => ()
+      }
+      if !subtracted && !covered_all && rw >= 2.0 && rh >= 2.0 {
+        push_sub(work, rw, rh, rx0, ry0, cx, cy)
+        push_sub(work, rw, rh, cx, ry0, rx1, cy)
+        push_sub(work, rw, rh, rx0, cy, cx, ry1)
+        push_sub(work, rw, rh, cx, cy, rx1, ry1)
+      }
+    }
+    if !hit_ok {
+      continue
+    }
+    let cur_scales : Array[Double] = []
+    let cur_walk : Array[Double] = []
+    let cur_held = tree.drawn_held(scales=cur_scales, walk_alphas=cur_walk)
+    let (cur_eff, _) = held_effective_alphas(tree, cur_held, cur_walk, g().clock)
+    let cur_tips = audit_tooltip_mask(tree, cur_held)
+    let mut ci = 0
+    while ci < cur_held.length() {
+      let sc = if ci < cur_scales.length() { cur_scales[ci] } else { 1.0 }
+      if cur_eff[ci] > unseen_alpha && !cur_tips[ci] && sc > 0.0 && !sc.is_nan() {
+        let d = cur_held[ci].0
+        match baseline.get(d.id.at) {
+          Some((gen0, x0, y0, w0, h0)) if gen0 == d.id.gen => {
+            let (lx, ly) = tree.laid_origin(d.id).unwrap_or((d.x, d.y))
+            let lw = d.w / sc
+            let lh = d.h / sc
+            let dx = lx - x0
+            let dy = ly - y0
+            let dw = lw - w0
+            let dh = lh - h0
+            if dx.abs() > tol || dy.abs() > tol || dw.abs() > tol || dh.abs() > tol {
+              faults.push(
+                "hover_layout_shift: hovering \{t_label} shifted \{gate_label(tree, d)} by (dx=\{round_tenth(dx)}, dy=\{round_tenth(dy)}, dw=\{round_tenth(dw)}, dh=\{round_tenth(dh)})",
+              )
+            }
+          }
+          _ => ()
+        }
+      }
+      ci += 1
+    }
+  }
+  restore_pointer(at_rest)
+  faults
+}
+
+///|
+/// Assert zero hover-induced layout shifts (`hover_layout_shift_faults`).
+pub fn Tester::assert_no_hover_layout_shift(
+  self : Tester,
+  eps~ : Double = 0.5,
+  label~ : String = "",
+) -> Unit {
+  assert_fault_list(
+    "hover_layout_shift_faults",
+    self.hover_layout_shift_faults(eps=eps),
+    label,
+  )
+}
+
+///|
 /// Combined style-agnostic UI craft audit aggregating room, layer (`Tester::layer_faults`: over_all/stacked said where the
 /// root does not hold it, run with the tree room gate), scroll, corner-clearance, unseen-press, focus-visible, text-overflow, first-line, line-start, and clipped-ancestor shadow gates.
 /// Delegates directly to `self.audit_with(AuditPolicy::default())`. Concentric corners (`corner_faults`) are a
@@ -1382,6 +1602,8 @@ pub struct AuditPolicy {
   pub untracked_read : Bool
   pub effect_in_view : Bool
   pub a11y : Bool
+  pub hover_layout_shift : Bool
+  pub hover_layout_shift_eps : Double
   pub contrast : Bool
   pub extra : Array[(Tester) -> Array[String]]
 }
@@ -1412,6 +1634,8 @@ pub fn AuditPolicy::default() -> AuditPolicy {
     untracked_read: false,
     effect_in_view: false,
     a11y: false,
+    hover_layout_shift: false,
+    hover_layout_shift_eps: 0.5,
     contrast: false,
     extra: [],
   }
@@ -1470,6 +1694,15 @@ pub fn AuditPolicy::with_scroll_glass(
 /// for style libraries whose rounded containers nest their inner corners concentrically (`lg::apple_audit_policy()`).
 pub fn AuditPolicy::with_concentric_corners(self : AuditPolicy) -> AuditPolicy {
   AuditPolicy::{ ..self, corner: true }
+}
+
+/// Return a copy of `self` with the hover layout-shift gate (`Tester::hover_layout_shift_faults`) enabled and configured to `eps`.
+pub fn AuditPolicy::with_hover_layout_shift(
+  self : AuditPolicy,
+  eps~ : Double = 0.5,
+) -> AuditPolicy {
+  let e = if eps.is_nan() || eps < 0.0 { 0.0 } else { eps }
+  AuditPolicy::{ ..self, hover_layout_shift: true, hover_layout_shift_eps: e }
 }
 
 /// Return a copy of `self` with an additional domain-specific fault checker appended (pure, non-mutating).
@@ -1535,6 +1768,9 @@ pub fn Tester::audit_with(self : Tester, policy : AuditPolicy) -> Array[String] 
   if policy.contrast { push_all(self.contrast_faults()) }
   for check in policy.extra {
     push_all(check(self))
+  }
+  if policy.hover_layout_shift {
+    push_all(self.hover_layout_shift_faults(eps=policy.hover_layout_shift_eps))
   }
   out
 }
