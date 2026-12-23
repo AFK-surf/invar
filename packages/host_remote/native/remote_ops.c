@@ -1078,6 +1078,8 @@ static void handle_device_restart(uint64_t new_instance, uint64_t new_ops_applie
   i32_set_clear(&ivo_g.owed_surfaces);
   ivo_g.owed_timer_armed = false;
   ++ivo_g.owed_timer_gen;
+  ivo_g.head_stall_seq = 0U;
+  ivo_g.head_stall_ticks = 0U;
   ivo_g.owed_idle_fires = 0U;
   ivo_g.owed_last_acked_seq = new_ops_applied;
   ivo_g.reset_cooldown_ms = ivo_g.layer_cooldown_base_ms;
@@ -1183,6 +1185,8 @@ void ivo_configure(uint32_t abi_version, uint32_t shader_lang, uint32_t caps, ui
   ivo_g.unacked_op_bytes = 0U;
   ivo_g.next_op_seq = ivo_g.acked_op_seq = ivo_g.sent_op_seq = 0U;
   ivo_g.dev_instance = ivo_g.dev_content_lost = ivo_g.dev_fail_total = 0U;
+  ivo_g.head_stall_seq = 0U;
+  ivo_g.head_stall_ticks = 0U;
 }
 
 void ivo_restart(void) {
@@ -2351,6 +2355,66 @@ void ivo_fill_end(ivo_present_batch *batch) {
   batch->ops_first_seq = 0U;
 }
 
+bool ivo_is_layer_write_op(const iv_op *op, uint32_t *target_layer_out) {
+  return is_layer_write_op(op, target_layer_out, NULL);
+}
+
+size_t ivo_op_wire_size(const iv_op *op) { return op_wire_size(op); }
+
+void ivo_mark_owed(int wid) {
+  bool newly_owed = !ivo_i32_set_has(&ivo_g.owed_surfaces, wid);
+  i32_set_add(&ivo_g.owed_surfaces, wid);
+  if (newly_owed) {
+    ivo_g.owed_idle_fires = 0U;
+    ivo_g.owed_last_acked_seq = ivo_g.acked_op_seq;
+    ivo_g.owed_timer_armed = false;
+    ++ivo_g.owed_timer_gen;
+  }
+  arm_owed_timer();
+}
+
+bool ivo_can_replace_head(uint32_t frame_damage_count, uint32_t frame_instance_count) {
+  if (ivo_g.unacked_ops.count == 0U) return false;
+  const ivo_queued_op *head = &ivo_g.unacked_ops.items[0];
+  uint32_t hol_layer = 0;
+  size_t head_scene_bytes = 168U + (size_t)frame_damage_count * 16U +
+                            (size_t)frame_instance_count * IV_INSTANCE_FLOATS * 4U +
+                            head->wire_bytes;
+  return head_scene_bytes > (size_t)IV_MAX_BYTES &&
+         head->seq > ivo_g.sent_op_seq && is_layer_write_op(&head->op, &hol_layer, NULL);
+}
+
+bool ivo_settle_head_to_drop(uint64_t expected_stream_gen, uint64_t expected_head_seq,
+                             bool *request_reset_out, double *settle_at_out) {
+  if (request_reset_out) *request_reset_out = false;
+  if (settle_at_out) *settle_at_out = 0.0;
+  if (expected_stream_gen != ivo_g.stream_gen || ivo_g.unacked_ops.count == 0U) return false;
+  ivo_queued_op *head = &ivo_g.unacked_ops.items[0];
+  uint32_t hol_layer = 0;
+  if (head->seq != expected_head_seq || head->seq <= ivo_g.sent_op_seq ||
+      !is_layer_write_op(&head->op, &hol_layer, NULL))
+    return false;
+  iv_op drop = {.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = hol_layer}};
+  size_t dbytes = op_wire_size(&drop);
+  uint64_t head_seq = head->seq;
+  ivo_g.unacked_op_bytes = ivo_g.unacked_op_bytes - head->wire_bytes + dbytes;
+  head->op = drop;
+  ivo_blob_release(head->source);
+  head->source = NULL;
+  head->wire_bytes = dbytes;
+  ivo_g.head_stall_seq = 0U;
+  ivo_g.head_stall_ticks = 0U;
+  ivo_blocked_layer *b = block_layer(hol_layer, false);
+  if (b && head_seq > ivo_g.layer_event_seq) {
+    b->owed_reset = true;
+    double settle = b->until_ms + layer_refusal_grace_ms();
+    b->settle_at_ms = settle;
+    if (request_reset_out) *request_reset_out = true;
+    if (settle_at_out) *settle_at_out = settle;
+  }
+  return true;
+}
+
 void ivo_sent(ivo_present_batch *batch, uint32_t sent_ops, int wid) {
   ivo_fill_end(batch);
   if (sent_ops > 0U && ivo_g.unacked_ops.count >= (size_t)sent_ops) {
@@ -2359,15 +2423,7 @@ void ivo_sent(ivo_present_batch *batch, uint32_t sent_ops, int wid) {
     ivo_g.epoch_ops_sent = true;
   }
   if ((size_t)sent_ops < ivo_g.unacked_ops.count) {
-    bool newly_owed = !ivo_i32_set_has(&ivo_g.owed_surfaces, wid);
-    i32_set_add(&ivo_g.owed_surfaces, wid);
-    if (newly_owed) {
-      ivo_g.owed_idle_fires = 0U;
-      ivo_g.owed_last_acked_seq = ivo_g.acked_op_seq;
-      ivo_g.owed_timer_armed = false;
-      ++ivo_g.owed_timer_gen;
-    }
-    arm_owed_timer();
+    ivo_mark_owed(wid);
   } else {
     i32_set_remove(&ivo_g.owed_surfaces, wid);
   }

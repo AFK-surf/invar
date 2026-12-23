@@ -91,6 +91,7 @@ static int packets[3], reject, n;
 static float scene[IV_MAX_UPDATES + 1][IV_INSTANCE_FLOATS];
 static const float *custom_present_rows = NULL;
 static int custom_present_count = 0;
+static void (*frame_pre_present_hook)(int wid) = NULL;
 static iv_frame received[3];
 static iv_base bases[3];
 static NSData *last_raw_pkt[3];
@@ -211,6 +212,7 @@ void ivr_frame(int wid, double w, double h, double scale, double ms) {
     if (lr_frame_mode == 2) mb_text_set_scale(scale);
     lr_frame_mode = 0;
   }
+  if (frame_pre_present_hook) frame_pre_present_hook(wid);
   if (custom_present_rows) {
     ivr_present(custom_present_rows, custom_present_count, 0, 0, 0);
   } else {
@@ -3618,6 +3620,877 @@ static void drain_drops_reentry_clears_ops(NSView *parent) {
   iv_remote_set_layer_cooldown_for_test(2000.0, 64000.0, 0.0);
 }
 
+static int load_raw_premul_img(int w, int h) {
+  size_t len = 16 + (size_t)w * (size_t)h * 4;
+  uint8_t *buf = calloc(1, len);
+  assert(buf != NULL);
+  memcpy(buf, "MBRAWPRE", 8);
+  buf[8] = (uint8_t)(w & 255);
+  buf[9] = (uint8_t)((w >> 8) & 255);
+  buf[12] = (uint8_t)(h & 255);
+  buf[13] = (uint8_t)((h >> 8) & 255);
+  int id = ivr_image_load(buf, (int)len, 0);
+  free(buf);
+  assert(id > 0);
+  await_image(id);
+  return id;
+}
+
+static void make_img_inst(float *row, int img_id) {
+  memset(row, 0, IV_INSTANCE_FLOATS * sizeof(float));
+  row[2] = 10;
+  row[3] = 10;
+  row[5] = 4;
+  row[20] = (float)img_id;
+}
+
+static int nested_bad5_fired = 0;
+static void nested_bad5_hook(int kind, int b, int c) {
+  (void)b;
+  (void)c;
+  if (kind != 22 || nested_bad5_fired) return;
+  nested_bad5_fired = 1;
+  // Early expand_rows failure on bad[5]=NaN must preserve outer frame.ops.
+  float bad[IV_INSTANCE_FLOATS] = {0};
+  bad[5] = NAN;
+  ivr_present(bad, 1, 0, 0, 0);
+  // Also test a nested present that binds a new image then fails at wire stage (bad[0]=NaN):
+  // wait: bad[5] is tested alone here so outer frame.ops stays intact and outer sends DROP.
+}
+
+static int cross_stream_fired = 0;
+static void cross_stream_hook(int kind, int b, int c) {
+  (void)b;
+  (void)c;
+  if (kind != 22 || cross_stream_fired) return;
+  cross_stream_fired = 1;
+  // Simulate cross-stream change during REPLACED outside(22) callback.
+  ++stream_gen;
+}
+
+static int p14_mode = 0;
+static const float *p14_op_rows = NULL;
+static int p14_op_count = 0;
+static int p14_layer = 0;
+static void p14_hook(int wid) {
+  if (!p14_mode) return;
+  p14_mode = 0;
+  assert(ivr_layer_render(wid, p14_layer, 64, 64, 1.0, p14_op_rows, p14_op_count) == 1);
+}
+
+static void dirty4_hook(int wid) {
+  (void)wid;
+  ivr_dirty(0, 0, 10, 10);
+  ivr_dirty(20, 0, 10, 10);
+  ivr_dirty(40, 0, 10, 10);
+  ivr_dirty(60, 0, 10, 10);
+}
+
+static void op_image_backoff_tests(NSView *parent) {
+  iv_remote_sink cfg = {sizeof(cfg), IV_WIRE_V2, NULL, notify, receive_packet};
+  cfg.capabilities = IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH;
+  uint64_t ep = epoch + 1;
+
+  // 0. Zero-side-effect iv_host query helpers never call mb_host_atlas_generation() + iv_host_sim vs real iv_host diff.
+  {
+    assert(iv_remote_configure(&cfg, ++ep) == IV_OK);
+    assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
+    IVSurface *s1 = surfaces[@1];
+    uint64_t g0 = mb_text_atlas_gen_calls_for_test();
+    iv_host_res rs;
+    iv_host_resources(s1->host, &rs);
+    assert(rs.live_images == 0 && rs.tombstones == 0 && rs.pending_drops == 0);
+    assert(!iv_host_image_clean_sent(s1->host, 1));
+    assert(!iv_host_image_needs_drop(s1->host, 1));
+    assert(!iv_host_is_drawing(s1->host));
+    assert(!iv_host_atlas_blocked(s1->host));
+    iv_host_sim sim;
+    iv_host_sim_init(&sim, s1->host, 0);
+    assert(mb_text_atlas_gen_calls_for_test() == g0);
+
+    // Differential check: full-slot unknown-ID IV_DROP returns IV_LIMIT in both real iv_host and iv_host_sim,
+    // and iv_host_sim_encode_delta rejects replay=1 while iv_host_sim_encode accepts FULL.
+    uint8_t px[4] = {255, 255, 255, 255};
+    for (uint32_t i = 1; i <= IV_MAX_UPDATES; ++i) {
+      iv_update u = {i, IV_BGRA8_PREMUL, {0, 0, 1, 1}, 4, px};
+      assert(iv_host_image(s1->host, &u) == IV_OK);
+      assert(iv_host_sim_bind(&sim, i, 4) == IV_OK);
+    }
+    iv_update drop_unk = {9999U, IV_DROP, {0, 0, 0, 0}, 0, NULL};
+    assert(iv_host_image(s1->host, &drop_unk) == IV_LIMIT);
+    assert(iv_host_sim_drop(&sim, 9999U) == IV_LIMIT);
+    iv_host_res r_real, r_sim;
+    iv_host_resources(s1->host, &r_real);
+    iv_host_sim_resources(&sim, &r_sim);
+    assert(r_real.live_images == r_sim.live_images && r_real.tombstones == r_sim.tombstones);
+    assert(iv_host_sim_encode(&sim, 0, 1, 0) == IV_OK);
+    assert(iv_host_sim_encode_delta(&sim, 0, 1, 0) == IV_LIMIT);  // begun_full/replay -> delta-only rejects
+    ivr_detach(1);
+  }
+
+  // 1. Defect 1: Same-priority pinning no longer blocks scene binding.
+  {
+    assert(iv_remote_configure(&cfg, ++ep) == IV_OK);
+    assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
+    int ids[IV_MAX_UPDATES + 1];
+    for (int i = 0; i <= IV_MAX_UPDATES; ++i) ids[i] = load_raw_premul_img(1, 1);
+    float *srows = calloc(IV_MAX_UPDATES, IV_INSTANCE_FLOATS * sizeof(float));
+    for (int i = 0; i < IV_MAX_UPDATES; ++i) make_img_inst(srows + i * IV_INSTANCE_FLOATS, ids[i]);
+    custom_present_rows = srows;
+    custom_present_count = IV_MAX_UPDATES;
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    iv_remote_retire(&last[1], IV_RELEASED);
+
+    assert(ivr_layer_render(1, 101, 16, 16, 1.0, srows, IV_MAX_UPDATES) == 1);
+    float one[IV_INSTANCE_FLOATS];
+    make_img_inst(one, ids[IV_MAX_UPDATES]);
+    custom_present_rows = one;
+    custom_present_count = 1;
+    iv_remote_invalidate(1);
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    assert(surfaces[@1]->bound_images[@(ids[IV_MAX_UPDATES])] != nil);
+    assert(received[1].op_count == 0);  // no lossy LAYER_RENDER emitted
+    iv_remote_retire(&last[1], IV_RELEASED);
+    custom_present_rows = NULL;
+    custom_present_count = 0;
+    free(srows);
+    for (int i = 0; i <= IV_MAX_UPDATES; ++i) ivr_image_free(ids[i]);
+    ivr_detach(1);
+  }
+
+  // 2. Defect 2 + L0 4-tick bounded settlement: zero lossy LAYER_RENDER, settles on tick 4.
+  {
+    assert(iv_remote_configure(&cfg, ++ep) == IV_OK);
+    iv_remote_set_layer_cooldown_for_test(2000.0, 64000.0, 50000.0);
+    assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
+    int bigA = load_raw_premul_img(1088, 1088);  // ~4.73 MiB
+    int bigB = load_raw_premul_img(1088, 1088);  // ~4.73 MiB
+    float rowA[IV_INSTANCE_FLOATS], rowB[IV_INSTANCE_FLOATS];
+    make_img_inst(rowA, bigA);
+    make_img_inst(rowB, bigB);
+    custom_present_rows = rowA;
+    custom_present_count = 1;
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    iv_remote_retire(&last[1], IV_RELEASED);
+
+    assert(ivr_layer_render(1, 102, 64, 64, 1.0, rowB, 1) == 1);
+    for (int t = 1; t <= 3; ++t) {
+      iv_remote_invalidate(1);
+      assert(iv_remote_tick(ivr_now()) == IV_OK);
+      assert(received[1].op_count == 0);
+      assert(surfaces[@1]->bound_images[@(bigB)] == nil);
+      assert(unacked_ops.items[0].op.kind == IV_OP_LAYER_RENDER);
+      assert(ivo_g.head_stall_ticks == (uint32_t)t);
+      iv_remote_retire(&last[1], IV_RELEASED);
+    }
+    // Tick 4 settles head to IV_OP_LAYER_DROP.
+    iv_remote_invalidate(1);
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    assert(received[1].op_count == 0);
+    assert(unacked_ops.items[0].op.kind == IV_OP_LAYER_DROP);
+    assert(unacked_ops.items[0].op.u.layer_drop.layer == 102U);
+    iv_remote_retire(&last[1], IV_RELEASED);
+    // Next tick delivers IV_OP_LAYER_DROP.
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    assert(received[1].op_count == 1);
+    iv_remote_retire(&last[1], IV_RELEASED);
+    custom_present_rows = NULL;
+    custom_present_count = 0;
+    ivr_image_free(bigA);
+    ivr_image_free(bigB);
+    ivr_detach(1);
+  }
+
+  // 3. Defect 3: 0-op encoding livelock broken by Path F demotion/eviction.
+  {
+    assert(iv_remote_configure(&cfg, ++ep) == IV_OK);
+    assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
+    int bigA = load_raw_premul_img(1088, 1088);
+    float rowA[IV_INSTANCE_FLOATS];
+    make_img_inst(rowA, bigA);
+    custom_present_rows = rowA;
+    custom_present_count = 1;
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    iv_remote_retire(&last[1], IV_CANCELED);  // force FULL replay
+    assert(ivr_layer_render(1, 103, 64, 64, 1.0, rowA, 1) == 1);
+
+    float *quads = calloc(IV_MAX_INSTANCES, IV_INSTANCE_FLOATS * sizeof(float));
+    for (int i = 0; i < IV_MAX_INSTANCES; ++i) {
+      quads[(size_t)i * IV_INSTANCE_FLOATS + 2] = 4;
+      quads[(size_t)i * IV_INSTANCE_FLOATS + 3] = 4;
+      quads[(size_t)i * IV_INSTANCE_FLOATS + 11] = 1;
+    }
+    custom_present_rows = quads;
+    custom_present_count = IV_MAX_INSTANCES;
+    iv_remote_invalidate(1);
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    assert(received[1].op_count == 0);
+    iv_remote_retire(&last[1], IV_RELEASED);
+    custom_present_rows = NULL;
+    custom_present_count = 0;
+    free(quads);
+    ivr_image_free(bigA);
+    ivr_detach(1);
+  }
+
+  // 4. Defect 4: Invariant 3 immediate 1-tick settlement (both >8 MiB byte set and >256 distinct images).
+  {
+    assert(iv_remote_configure(&cfg, ++ep) == IV_OK);
+    iv_remote_set_layer_cooldown_for_test(2000.0, 64000.0, 60000.0);
+    assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
+    n = 0;
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    iv_remote_retire(&last[1], IV_RELEASED);
+
+    // 4a: 2 x 4.73 MiB > 8 MiB
+    int big1 = load_raw_premul_img(1088, 1088);
+    int big2 = load_raw_premul_img(1088, 1088);
+    float two[2 * IV_INSTANCE_FLOATS];
+    make_img_inst(two, big1);
+    make_img_inst(two + IV_INSTANCE_FLOATS, big2);
+    assert(ivr_layer_render(1, 104, 64, 64, 1.0, two, 2) == 1);
+    iv_remote_invalidate(1);
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    assert(received[1].op_count == 0);
+    assert(unacked_ops.items[0].op.kind == IV_OP_LAYER_DROP);
+    assert(unacked_ops.items[0].op.u.layer_drop.layer == 104U);
+    iv_remote_retire(&last[1], IV_RELEASED);
+    ivr_image_free(big1);
+    ivr_image_free(big2);
+    ivr_detach(1);
+
+    // 4b: 257 distinct 1x1 ready images (> IV_MAX_UPDATES overflow flag!)
+    assert(iv_remote_configure(&cfg, ++ep) == IV_OK);
+    iv_remote_set_layer_cooldown_for_test(2000.0, 64000.0, 60000.0);
+    assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
+    n = 0;
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    iv_remote_retire(&last[1], IV_RELEASED);
+    int ids[IV_MAX_UPDATES + 1];
+    float *many = calloc(IV_MAX_UPDATES + 1, IV_INSTANCE_FLOATS * sizeof(float));
+    for (int i = 0; i <= IV_MAX_UPDATES; ++i) {
+      ids[i] = load_raw_premul_img(1, 1);
+      make_img_inst(many + i * IV_INSTANCE_FLOATS, ids[i]);
+    }
+    assert(ivr_layer_render(1, 105, 64, 64, 1.0, many, IV_MAX_UPDATES + 1) == 1);
+    iv_remote_invalidate(1);
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    assert(received[1].op_count == 0);
+    assert(unacked_ops.items[0].op.kind == IV_OP_LAYER_DROP);
+    assert(unacked_ops.items[0].op.u.layer_drop.layer == 105U);
+    iv_remote_retire(&last[1], IV_RELEASED);
+    free(many);
+    for (int i = 0; i <= IV_MAX_UPDATES; ++i) ivr_image_free(ids[i]);
+    ivr_detach(1);
+  }
+
+  // 5. Defect 5: Cross-surface recover_atlas 3-step backoff yields op-only images on surface 1.
+  {
+    mb_render_atlas_reset();
+    assert(iv_remote_configure(&cfg, ++ep) == IV_OK);
+    assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
+    int ids[IV_MAX_UPDATES];
+    float *srows = calloc(IV_MAX_UPDATES, IV_INSTANCE_FLOATS * sizeof(float));
+    for (int i = 0; i < IV_MAX_UPDATES; ++i) {
+      ids[i] = load_raw_premul_img(1, 1);
+      make_img_inst(srows + i * IV_INSTANCE_FLOATS, ids[i]);
+    }
+    custom_present_rows = srows;
+    custom_present_count = IV_MAX_UPDATES;
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    iv_remote_retire(&last[1], IV_RELEASED);
+    // Surface 1 now draws 2 scene images while op references the other 254 (op-only).
+    assert(ivr_layer_render(1, 106, 16, 16, 1.0, srows + 2 * IV_INSTANCE_FLOATS, IV_MAX_UPDATES - 2) == 1);
+    custom_present_count = 2;
+    iv_remote_invalidate(1);
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    iv_remote_retire(&last[1], IV_RELEASED);
+    custom_present_rows = NULL;
+    custom_present_count = 0;
+    n = 0;
+    // Surface 2 needs 3 atlas tiles (256 + 3 > 256):
+    // Step 2: first refusal sets atlas_retry with ZERO evictions on s1.
+    // Step 3: each subsequent refusal yields 1 op-only image on s1 (256 -> 255 -> 254 -> 253), then succeeds.
+    assert(ivr_attach((__bridge void *)parent, 0, 0) == 2);
+    int before2 = packets[2];
+    glyphs = 3;
+    assert(iv_remote_tick(ivr_now()) == IV_LIMIT);
+    assert(surfaces[@1]->bound_images.count == IV_MAX_UPDATES);
+    assert(surfaces[@2]->atlas_retry == YES);
+    assert(packets[2] == before2);
+    for (int step = 1; step <= 3; ++step) {
+      mb_render_atlas_reset();
+      assert(iv_remote_tick(ivr_now()) == IV_LIMIT);
+      assert(surfaces[@1]->bound_images.count == (NSUInteger)(IV_MAX_UPDATES - step));
+      assert(packets[2] == before2);
+    }
+    mb_render_atlas_reset();
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    assert(packets[2] == before2 + 1);
+    assert(surfaces[@1]->bound_images.count == IV_MAX_UPDATES - 3);
+    iv_remote_retire(&last[2], IV_RELEASED);
+    glyphs = 0;
+    free(srows);
+    for (int i = 0; i < IV_MAX_UPDATES; ++i) ivr_image_free(ids[i]);
+    ivr_detach(2);
+    ivr_detach(1);
+  }
+
+  // 6. Defect 6: No drifting image_drops counter on !sent unbind.
+  {
+    assert(iv_remote_configure(&cfg, ++ep) == IV_OK);
+    assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
+    IVSurface *s1 = surfaces[@1];
+    int img = load_raw_premul_img(1, 1);
+    IVImage *im = images[@(img)];
+    for (int i = 0; i < 260; ++i) {
+      iv_update u = {(uint32_t)img, IV_BGRA8_PREMUL, {0, 0, (uint32_t)im->w, (uint32_t)im->h},
+                     (uint32_t)im->pixels.length, im->pixels.bytes};
+      assert(iv_host_image(s1->host, &u) == IV_OK);
+      s1->bound_images[@(img)] = @(3);
+      assert(unbind_image(s1, @(img)) == IV_OK);
+    }
+    iv_host_res rs;
+    iv_host_resources(s1->host, &rs);
+    assert(rs.tombstones == 0 && rs.pending_drops == 0);
+    assert(s1->extra_unbinds_since_submit == IV_MAX_UPDATES + 1);  // saturating witness
+    float row[IV_INSTANCE_FLOATS];
+    make_img_inst(row, img);
+    custom_present_rows = row;
+    custom_present_count = 1;
+    drain_drops_encode_calls = 0;
+    observe_drain_drops_encode = 1;
+    iv_remote_invalidate(1);
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    observe_drain_drops_encode = 0;
+    assert(drain_drops_encode_calls == 0);
+    assert(s1->extra_unbinds_since_submit == 0);
+    iv_remote_retire(&last[1], IV_RELEASED);
+    custom_present_rows = NULL;
+    custom_present_count = 0;
+    ivr_image_free(img);
+    ivr_detach(1);
+  }
+
+  // 7. L3 largest-first pre-upload + L0 head_max_clean_deps 7-image incremental pre-upload (>4 ticks, no false settle).
+  {
+    assert(iv_remote_configure(&cfg, ++ep) == IV_OK);
+    iv_remote_set_layer_cooldown_for_test(2000.0, 64000.0, 70000.0);
+    assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
+    n = 0;
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    iv_remote_retire(&last[1], IV_RELEASED);
+
+    // 7 ready images of 1024x288 (1,179,648 B each; total 8,257,536 B + headers <= 8 MiB fits_replay OK).
+    // Scene uses 24,576 imageless quads (~6.29 MiB), leaving ~2.09 MiB per delta packet -> at most 1 image per tick!
+    int imgs[7];
+    for (int i = 0; i < 7; ++i) imgs[i] = load_raw_premul_img(1024, 288);
+    float op_rows[7 * IV_INSTANCE_FLOATS];
+    for (int i = 0; i < 7; ++i) make_img_inst(op_rows + i * IV_INSTANCE_FLOATS, imgs[i]);
+    assert(ivr_layer_render(1, 107, 64, 64, 1.0, op_rows, 7) == 1);
+
+    float *quads = calloc(IV_MAX_INSTANCES, IV_INSTANCE_FLOATS * sizeof(float));
+    for (int i = 0; i < IV_MAX_INSTANCES; ++i) {
+      quads[(size_t)i * IV_INSTANCE_FLOATS + 2] = 4;
+      quads[(size_t)i * IV_INSTANCE_FLOATS + 3] = 4;
+      quads[(size_t)i * IV_INSTANCE_FLOATS + 11] = 1;
+    }
+    custom_present_rows = quads;
+    custom_present_count = IV_MAX_INSTANCES;
+
+    // Ticks 1..6: each tick uploads 1 image, head_max_clean_deps rises 1..6, head_stall_ticks stays 0 (>4 ticks!).
+    for (uint32_t t = 1; t <= 6; ++t) {
+      iv_remote_invalidate(1);
+      assert(iv_remote_tick(ivr_now()) == IV_OK);
+      assert(received[1].op_count == 0);
+      assert(unacked_ops.items[0].op.kind == IV_OP_LAYER_RENDER);
+      assert(surfaces[@1]->head_max_clean_deps == t);
+      assert(ivo_g.head_stall_ticks == 0);
+      iv_remote_retire(&last[1], IV_RELEASED);
+    }
+    // Tick 7 binds the 7th image and emits the head op!
+    iv_remote_invalidate(1);
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    assert(sent_op_seq >= 1);
+    assert(received[1].op_count == 1);
+    assert(ivo_g.head_stall_ticks == 0);
+    iv_remote_retire(&last[1], IV_RELEASED);
+    custom_present_rows = NULL;
+    custom_present_count = 0;
+    free(quads);
+    for (int i = 0; i < 7; ++i) ivr_image_free(imgs[i]);
+    ivr_detach(1);
+  }
+
+  // 8. Nested bad[5]=NaN early return preserves outer frame.ops + REPLACED cross-stream saved_stream_gen.
+  {
+    assert(iv_remote_configure(&cfg, ++ep) == IV_OK);
+    iv_remote_set_layer_cooldown_for_test(-100.0, -100.0, 80000.0);
+    assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
+    n = 0;
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    iv_remote_retire(&last[1], IV_RELEASED);
+
+    const int n_verts = 131060;
+    float *mverts = calloc((size_t)n_verts * IV_MESH_VERT_FLOATS, sizeof(float));
+    int32_t m_idx[3] = {0, 1, 2};
+    float m_cmd[IV_MESH_CMD_FLOATS] = {0};
+    m_cmd[1] = 3.0f;
+    m_cmd[7] = m_cmd[8] = 1.0f;
+    assert(ivr_mesh_draw_batch(1, 108, 64, 64, 1, mverts, n_verts, m_idx, 3, m_cmd, 1) == 1);
+
+    float *outer_rows = calloc(IV_MAX_INSTANCES, IV_INSTANCE_FLOATS * sizeof(float));
+    for (int i = 0; i < IV_MAX_INSTANCES; ++i) {
+      outer_rows[(size_t)i * IV_INSTANCE_FLOATS + 2] = 4;
+      outer_rows[(size_t)i * IV_INSTANCE_FLOATS + 3] = 4;
+      outer_rows[(size_t)i * IV_INSTANCE_FLOATS + 11] = 1;
+    }
+    // 8a: nested bad[5]=NaN preserves outer frame.ops -> outer sends LAYER_DROP.
+    nested_bad5_fired = 0;
+    outside_hook = nested_bad5_hook;
+    custom_present_rows = outer_rows;
+    custom_present_count = IV_MAX_INSTANCES;
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    outside_hook = NULL;
+    assert(nested_bad5_fired == 1);
+    assert(received[1].op_count == 1);
+    assert(unacked_ops.items[0].op.kind == IV_OP_LAYER_DROP);
+    iv_remote_retire(&last[1], IV_RELEASED);
+
+    // 8b: REPLACED cross-stream saved_stream_gen mismatch drops stale batch and marks owed.
+    ivr_detach(1);
+    assert(iv_remote_configure(&cfg, ++ep) == IV_OK);
+    iv_remote_set_layer_cooldown_for_test(-100.0, -100.0, 81000.0);
+    assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
+    custom_present_rows = NULL;
+    custom_present_count = 0;
+    n = 0;
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    iv_remote_retire(&last[1], IV_RELEASED);
+    assert(ivr_mesh_draw_batch(1, 109, 64, 64, 1, mverts, n_verts, m_idx, 3, m_cmd, 1) == 1);
+    cross_stream_fired = 0;
+    outside_hook = cross_stream_hook;
+    custom_present_rows = outer_rows;
+    custom_present_count = IV_MAX_INSTANCES;
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    outside_hook = NULL;
+    assert(cross_stream_fired == 1);
+    assert(received[1].op_count == 0);
+    assert(ivo_owed(1));
+    iv_remote_retire(&last[1], IV_RELEASED);
+
+    custom_present_rows = NULL;
+    custom_present_count = 0;
+    free(outer_rows);
+    free(mverts);
+    ivr_detach(1);
+    iv_remote_set_layer_cooldown_for_test(2000.0, 64000.0, 0.0);
+  }
+
+  // 9a. v28 three-frame complete loop (prep-eviction -> Case 1a pre-upload -> head emit):
+  // A=1025x1024 (4,198,400 B), X=B=611x858 (2,096,952 B), A+X+B > 8 MiB.
+  // Pick IDs so parent NSMutableSet enumerates X before B.
+  // Frame 1: scene {A, X} (FULL, both clean-sent). Enqueue head render(B) + suffix render(X).
+  // Frame 2 (prep-eviction): 6,291,656 B delta, IV_DROP(X) only, A still clean, B unbound, op_count == 0.
+  // Frame 3 (Case 1a -> Path F pre-upload): 8,388,608 B delta, uploads B, X unbound, op_count == 0.
+  // Frame 4 (head emit): 6,291,912 B delta, emits 1-instance render(B) (seq=1).
+  {
+    assert(iv_remote_configure(&cfg, ++ep) == IV_OK);
+    iv_remote_set_layer_cooldown_for_test(2000.0, 64000.0, 90000.0);
+    assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
+    int imgA = load_raw_premul_img(1025, 1024);  // 4,198,400 B
+    int img1 = load_raw_premul_img(611, 858);    // 2,096,952 B
+    int img2 = load_raw_premul_img(611, 858);    // 2,096,952 B
+    NSMutableSet<NSNumber *> *probe = [NSMutableSet setWithObjects:@(img1), @(img2), nil];
+    NSArray<NSNumber *> *ord = probe.allObjects;
+    int imgX = ord[0].intValue;
+    int imgB = ord[1].intValue;
+
+    float f1_rows[2 * IV_INSTANCE_FLOATS], rowX[IV_INSTANCE_FLOATS], rowB[IV_INSTANCE_FLOATS];
+    make_img_inst(f1_rows, imgA);
+    make_img_inst(f1_rows + IV_INSTANCE_FLOATS, imgX);
+    make_img_inst(rowX, imgX);
+    make_img_inst(rowB, imgB);
+    custom_present_rows = f1_rows;
+    custom_present_count = 2;
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    assert((received[1].flags & IV_FULL_FRAME) != 0);
+    assert(iv_host_image_clean_sent(surfaces[@1]->host, (uint32_t)imgA) == 1);
+    assert(iv_host_image_clean_sent(surfaces[@1]->host, (uint32_t)imgX) == 1);
+    iv_remote_retire(&last[1], IV_RELEASED);
+
+    assert(ivr_layer_render(1, 110, 64, 64, 1.0, rowB, 1) == 1);
+    assert(ivr_layer_render(1, 111, 64, 64, 1.0, rowX, 1) == 1);
+
+    float *quads = calloc(IV_MAX_INSTANCES, IV_INSTANCE_FLOATS * sizeof(float));
+    make_img_inst(quads, imgA);
+    for (int i = 1; i < IV_MAX_INSTANCES; ++i) {
+      quads[(size_t)i * IV_INSTANCE_FLOATS + 2] = 4;
+      quads[(size_t)i * IV_INSTANCE_FLOATS + 3] = 4;
+      quads[(size_t)i * IV_INSTANCE_FLOATS + 11] = 1;
+    }
+    custom_present_rows = quads;
+    custom_present_count = IV_MAX_INSTANCES;
+
+    // Frame 2 (prep-eviction): 6,291,656 B, IV_DROP(X) only, A still clean, B unbound.
+    iv_remote_invalidate(1);
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    assert((received[1].flags & IV_FULL_RESOURCES) == 0);
+    assert(last_raw_pkt[1].length == 6291656U);
+    assert(received[1].op_count == 0);
+    assert(received[1].update_count == 1 && received[1].updates[0].id == (uint32_t)imgX &&
+           received[1].updates[0].format == IV_DROP);
+    assert(iv_host_image_clean_sent(surfaces[@1]->host, (uint32_t)imgA) == 1);
+    assert(iv_host_image_has_pixels(surfaces[@1]->host, (uint32_t)imgX) == 0);
+    assert(iv_host_image_has_pixels(surfaces[@1]->host, (uint32_t)imgB) == 0);
+    iv_remote_retire(&last[1], IV_RELEASED);
+
+    // Frame 3 (Case 1a -> Path F pre-upload): 8,388,608 B exact delta, uploads B, X unbound.
+    iv_remote_invalidate(1);
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    assert((received[1].flags & IV_FULL_RESOURCES) == 0);
+    assert(last_raw_pkt[1].length == 8388608U);
+    assert(received[1].op_count == 0);
+    assert(iv_host_image_clean_sent(surfaces[@1]->host, (uint32_t)imgA) == 1);
+    assert(iv_host_image_clean_sent(surfaces[@1]->host, (uint32_t)imgB) == 1);
+    assert(iv_host_image_has_pixels(surfaces[@1]->host, (uint32_t)imgX) == 0);
+    iv_remote_retire(&last[1], IV_RELEASED);
+
+    // Frame 4 (head emit): 6,291,912 B delta, emits 1-instance render(B) (seq=1).
+    iv_remote_invalidate(1);
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    assert((received[1].flags & IV_FULL_RESOURCES) == 0);
+    assert(last_raw_pkt[1].length == 6291912U);
+    assert(received[1].op_count == 1);
+    assert(received[1].ops_first_seq == 1);
+    assert(sent_op_seq == 1);
+    iv_remote_retire(&last[1], IV_RELEASED);
+
+    custom_present_rows = NULL;
+    custom_present_count = 0;
+    free(quads);
+    ivr_image_free(imgA);
+    ivr_image_free(img1);
+    ivr_image_free(img2);
+    ivr_detach(1);
+    iv_remote_set_layer_cooldown_for_test(2000.0, 64000.0, 0.0);
+  }
+
+  // 9b. v23 Case 1b witnessed branch:
+  // 255 sent images on Frame 1: B=1024x509 (2,084,864 B), X (1x1), 252 x 1x1, plus T (1x1).
+  // Unbind T -> 254 live + 1 tombstone (T). Frame 2: 24,576 scene insts using all old except X + T + new U (1x1);
+  // head render(new A, 12 insts) + suffix render(X).
+  // parent_drain_reachable is true (254 + 1 + 2 > 256), sim_full witness keeps X -> stays on Path P 0-op delta, X preserved!
+  {
+    assert(iv_remote_configure(&cfg, ++ep) == IV_OK);
+    iv_remote_set_layer_cooldown_for_test(2000.0, 64000.0, 92000.0);
+    assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
+    int imgB = load_raw_premul_img(1024, 509);  // 2,084,864 B
+    int imgX = load_raw_premul_img(1, 1);
+    int imgT = load_raw_premul_img(1, 1);
+    int imgU = load_raw_premul_img(1, 1);
+    int imgA = load_raw_premul_img(1024, 512);  // 2,097,152 B (> free delta space with 24,576 quads)
+    int rest[252];
+    for (int i = 0; i < 252; ++i) rest[i] = load_raw_premul_img(1, 1);
+
+    float *f1 = calloc(255, IV_INSTANCE_FLOATS * sizeof(float));
+    make_img_inst(f1, imgB);
+    make_img_inst(f1 + IV_INSTANCE_FLOATS, imgX);
+    make_img_inst(f1 + 2 * IV_INSTANCE_FLOATS, imgT);
+    for (int i = 0; i < 252; ++i) make_img_inst(f1 + (3 + i) * IV_INSTANCE_FLOATS, rest[i]);
+    custom_present_rows = f1;
+    custom_present_count = 255;
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    iv_remote_retire(&last[1], IV_RELEASED);
+
+    IVSurface *s1 = surfaces[@1];
+    assert(unbind_image(s1, @(imgT)) == IV_OK);
+    assert(iv_host_image_has_tombstone(s1->host, (uint32_t)imgT) == 1);
+
+    float opA_rows[12 * IV_INSTANCE_FLOATS];
+    for (int i = 0; i < 12; ++i) make_img_inst(opA_rows + i * IV_INSTANCE_FLOATS, imgA);
+    float opX_row[IV_INSTANCE_FLOATS];
+    make_img_inst(opX_row, imgX);
+    assert(ivr_layer_render(1, 112, 64, 64, 1.0, opA_rows, 12) == 1);
+    assert(ivr_layer_render(1, 113, 64, 64, 1.0, opX_row, 1) == 1);
+
+    float *f2 = calloc(IV_MAX_INSTANCES, IV_INSTANCE_FLOATS * sizeof(float));
+    make_img_inst(f2, imgB);
+    make_img_inst(f2 + IV_INSTANCE_FLOATS, imgT);
+    make_img_inst(f2 + 2 * IV_INSTANCE_FLOATS, imgU);
+    for (int i = 0; i < 252; ++i) make_img_inst(f2 + (3 + i) * IV_INSTANCE_FLOATS, rest[i]);
+    for (int i = 255; i < IV_MAX_INSTANCES; ++i) {
+      f2[(size_t)i * IV_INSTANCE_FLOATS + 2] = 4;
+      f2[(size_t)i * IV_INSTANCE_FLOATS + 3] = 4;
+      f2[(size_t)i * IV_INSTANCE_FLOATS + 11] = 1;
+    }
+    custom_present_rows = f2;
+    custom_present_count = IV_MAX_INSTANCES;
+    drain_drops_encode_calls = 0;
+    observe_drain_drops_encode = 1;
+    iv_remote_invalidate(1);
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    observe_drain_drops_encode = 0;
+    assert((received[1].flags & IV_FULL_RESOURCES) == 0);
+    assert(drain_drops_encode_calls == 0);
+    assert(received[1].op_count == 0);
+    assert(iv_host_image_has_pixels(s1->host, (uint32_t)imgX) == 1);
+    assert(s1->bound_images.count == IV_MAX_UPDATES);
+    iv_remote_retire(&last[1], IV_RELEASED);
+
+    custom_present_rows = NULL;
+    custom_present_count = 0;
+    free(f1);
+    free(f2);
+    ivr_image_free(imgB);
+    ivr_image_free(imgX);
+    ivr_image_free(imgT);
+    ivr_image_free(imgU);
+    ivr_image_free(imgA);
+    for (int i = 0; i < 252; ++i) ivr_image_free(rest[i]);
+    ivr_detach(1);
+    iv_remote_set_layer_cooldown_for_test(2000.0, 64000.0, 0.0);
+  }
+
+  // 10. P1-4 regression: queue empty at iv_remote_tick entry, first op enqueued inside ivr_frame.
+  {
+    // 10a: 257-image op enqueued inside ivr_frame settles in 1 tick (Invariant 3).
+    assert(iv_remote_configure(&cfg, ++ep) == IV_OK);
+    iv_remote_set_layer_cooldown_for_test(2000.0, 64000.0, 95000.0);
+    assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
+    n = 0;
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    iv_remote_retire(&last[1], IV_RELEASED);
+    int ids257[IV_MAX_UPDATES + 1];
+    float *rows257 = calloc(IV_MAX_UPDATES + 1, IV_INSTANCE_FLOATS * sizeof(float));
+    for (int i = 0; i <= IV_MAX_UPDATES; ++i) {
+      ids257[i] = load_raw_premul_img(1, 1);
+      make_img_inst(rows257 + i * IV_INSTANCE_FLOATS, ids257[i]);
+    }
+    assert(unacked_ops.count == 0);
+    p14_mode = 1;
+    p14_op_rows = rows257;
+    p14_op_count = IV_MAX_UPDATES + 1;
+    p14_layer = 120;
+    frame_pre_present_hook = p14_hook;
+    iv_remote_invalidate(1);
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    frame_pre_present_hook = NULL;
+    assert(unacked_ops.count == 1 && unacked_ops.items[0].op.kind == IV_OP_LAYER_DROP &&
+           unacked_ops.items[0].op.u.layer_drop.layer == 120U);
+    assert(ivo_owed(1));
+    iv_remote_retire(&last[1], IV_RELEASED);
+    free(rows257);
+    for (int i = 0; i <= IV_MAX_UPDATES; ++i) ivr_image_free(ids257[i]);
+    ivr_detach(1);
+
+    // 10b: Normal op enqueued inside ivr_frame that fails on first tick marks owed and bumps head_stall_ticks == 1.
+    assert(iv_remote_configure(&cfg, ++ep) == IV_OK);
+    iv_remote_set_layer_cooldown_for_test(2000.0, 64000.0, 96000.0);
+    assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
+    int bA = load_raw_premul_img(1088, 1088);
+    int bB = load_raw_premul_img(1088, 1088);
+    float rA[IV_INSTANCE_FLOATS], rB[IV_INSTANCE_FLOATS];
+    make_img_inst(rA, bA);
+    make_img_inst(rB, bB);
+    custom_present_rows = rA;
+    custom_present_count = 1;
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    iv_remote_retire(&last[1], IV_RELEASED);
+    assert(unacked_ops.count == 0);
+    p14_mode = 1;
+    p14_op_rows = rB;
+    p14_op_count = 1;
+    p14_layer = 121;
+    frame_pre_present_hook = p14_hook;
+    iv_remote_invalidate(1);
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    frame_pre_present_hook = NULL;
+    assert(received[1].op_count == 0);
+    assert(unacked_ops.count == 1 && unacked_ops.items[0].op.kind == IV_OP_LAYER_RENDER);
+    assert(ivo_g.head_stall_ticks == 1);
+    assert(ivo_owed(1));
+    iv_remote_retire(&last[1], IV_RELEASED);
+    custom_present_rows = NULL;
+    custom_present_count = 0;
+    ivr_image_free(bA);
+    ivr_image_free(bB);
+    ivr_detach(1);
+
+    // 10c: Strict zero-packet IV_LIMIT (24,576 scene insts + new 4 MiB scene image -> 0 packets, no ivo_sent)
+    // still marks owed and bumps head_stall_ticks == 1.
+    assert(iv_remote_configure(&cfg, ++ep) == IV_OK);
+    iv_remote_set_layer_cooldown_for_test(2000.0, 64000.0, 97000.0);
+    assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
+    n = 0;
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    iv_remote_retire(&last[1], IV_RELEASED);
+    int bigScene = load_raw_premul_img(1024, 1024);  // 4 MiB
+    int tinyOp = load_raw_premul_img(1, 1);
+    float opRow[IV_INSTANCE_FLOATS];
+    make_img_inst(opRow, tinyOp);
+    float *q10c = calloc(IV_MAX_INSTANCES, IV_INSTANCE_FLOATS * sizeof(float));
+    make_img_inst(q10c, bigScene);
+    for (int i = 1; i < IV_MAX_INSTANCES; ++i) {
+      q10c[(size_t)i * IV_INSTANCE_FLOATS + 2] = 4;
+      q10c[(size_t)i * IV_INSTANCE_FLOATS + 3] = 4;
+      q10c[(size_t)i * IV_INSTANCE_FLOATS + 11] = 1;
+    }
+    assert(unacked_ops.count == 0);
+    int before_pkts = packets[1];
+    p14_mode = 1;
+    p14_op_rows = opRow;
+    p14_op_count = 1;
+    p14_layer = 122;
+    frame_pre_present_hook = p14_hook;
+    custom_present_rows = q10c;
+    custom_present_count = IV_MAX_INSTANCES;
+    iv_remote_invalidate(1);
+    assert(iv_remote_tick(ivr_now()) == IV_LIMIT);
+    frame_pre_present_hook = NULL;
+    assert(packets[1] == before_pkts);
+    assert(unacked_ops.count == 1 && unacked_ops.items[0].op.kind == IV_OP_LAYER_RENDER);
+    assert(ivo_g.head_stall_ticks == 1);
+    assert(ivo_owed(1));
+    custom_present_rows = NULL;
+    custom_present_count = 0;
+    free(q10c);
+    ivr_image_free(bigScene);
+    ivr_image_free(tinyOp);
+    ivr_detach(1);
+    iv_remote_set_layer_cooldown_for_test(2000.0, 64000.0, 0.0);
+  }
+
+  // 11. P1 dynamic NSMutableDictionary same-age order-flip regression:
+  // Dynamically probe a 3-key + 4th-key combination whose Foundation NSMutableDictionary enumeration
+  // flips its first two same-age entries upon inserting the 4th key. Place 1x1 on pre-flip first and
+  // 1024x768 (3 MiB) on post-flip first; FULL 24,576-instance frame must evict ONLY the 3 MiB image.
+  {
+    assert(iv_remote_configure(&cfg, ++ep) == IV_OK);
+    assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
+    int probe_id = load_raw_premul_img(1, 1);
+    ivr_image_free(probe_id);
+    int base_id = probe_id + 1;
+    int flip_base = -1, small_id = -1, big_id = -1;
+    for (int shift = 0; shift < 64 && flip_base < 0; ++shift) {
+      int k0 = base_id + shift, k1 = k0 + 1, k2 = k0 + 2, k3 = k0 + 3;
+      NSMutableDictionary<NSNumber *, NSNumber *> *d = [NSMutableDictionary dictionary];
+      d[@(k0)] = @3;
+      d[@(k1)] = @3;
+      d[@(k2)] = @3;
+      NSNumber *first_before = nil;
+      for (NSNumber *k in d) { first_before = k; break; }
+      d[@(k3)] = @6;
+      NSNumber *first_after = nil;
+      for (NSNumber *k in d) {
+        if (k.intValue != k3) { first_after = k; break; }
+      }
+      if (first_before && first_after && first_before.intValue != first_after.intValue) {
+        flip_base = k0;
+        small_id = first_before.intValue;
+        big_id = first_after.intValue;
+      }
+    }
+    assert(flip_base > 0);
+    // Advance image IDs up to flip_base.
+    for (int id = base_id; id < flip_base; ++id) {
+      int tmp = load_raw_premul_img(1, 1);
+      assert(tmp == id);
+      ivr_image_free(tmp);
+    }
+    int k_ids[4];
+    for (int i = 0; i < 4; ++i) {
+      int expect = flip_base + i;
+      k_ids[i] = (expect == big_id) ? load_raw_premul_img(1024, 768) : load_raw_premul_img(1, 1);
+      assert(k_ids[i] == expect);
+    }
+    // Frame 1: bind k_ids[0..2] at the same age, then retire IV_CANCELED to force FULL on Frame 2.
+    float f1[3 * IV_INSTANCE_FLOATS];
+    for (int i = 0; i < 3; ++i) make_img_inst(f1 + i * IV_INSTANCE_FLOATS, k_ids[i]);
+    custom_present_rows = f1;
+    custom_present_count = 3;
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    iv_remote_retire(&last[1], IV_CANCELED);
+
+    // Frame 2 (FULL): scene uses k_ids[3] (triggers dict rehash flipping big_id ahead of small_id) + 24,575 quads.
+    float *q11 = calloc(IV_MAX_INSTANCES, IV_INSTANCE_FLOATS * sizeof(float));
+    make_img_inst(q11, k_ids[3]);
+    for (int i = 1; i < IV_MAX_INSTANCES; ++i) {
+      q11[(size_t)i * IV_INSTANCE_FLOATS + 2] = 4;
+      q11[(size_t)i * IV_INSTANCE_FLOATS + 3] = 4;
+      q11[(size_t)i * IV_INSTANCE_FLOATS + 11] = 1;
+    }
+    custom_present_rows = q11;
+    custom_present_count = IV_MAX_INSTANCES;
+    iv_remote_invalidate(1);
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    assert(iv_host_image_has_pixels(surfaces[@1]->host, (uint32_t)big_id) == 0);
+    assert(iv_host_image_has_pixels(surfaces[@1]->host, (uint32_t)small_id) == 1);
+    iv_remote_retire(&last[1], IV_RELEASED);
+
+    custom_present_rows = NULL;
+    custom_present_count = 0;
+    free(q11);
+    for (int i = 0; i < 4; ++i) ivr_image_free(k_ids[i]);
+    ivr_detach(1);
+  }
+
+  // 12. P2-1 force_sync_replace real trigger:
+  // B=1024x1024 (4 MiB) sent; 24,576 scene insts referencing B + 4 damage rects + unsent render(new A=1280x1024,
+  // 8,191 insts): A cannot bind (B+A > 8 MiB), op wire + scene + 4 damage > 8 MiB -> force_sync_replace fires
+  // synchronous outside(22) and emits DROP in 6,291,700 B packet without encoding missing-image LAYER_RENDER.
+  {
+    assert(iv_remote_configure(&cfg, ++ep) == IV_OK);
+    iv_remote_set_layer_cooldown_for_test(-100.0, -100.0, 98000.0);
+    assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
+    int imgB = load_raw_premul_img(1024, 1024);  // 4,194,304 B
+    int imgA = load_raw_premul_img(1280, 1024);  // 5,242,880 B (B+A > 8 MiB)
+    float rowB[IV_INSTANCE_FLOATS];
+    make_img_inst(rowB, imgB);
+    custom_present_rows = rowB;
+    custom_present_count = 1;
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    assert(iv_host_image_clean_sent(surfaces[@1]->host, (uint32_t)imgB) == 1);
+    iv_remote_retire(&last[1], IV_RELEASED);
+
+    float *opA = calloc(8191, IV_INSTANCE_FLOATS * sizeof(float));
+    for (int i = 0; i < 8191; ++i) make_img_inst(opA + (size_t)i * IV_INSTANCE_FLOATS, imgA);
+    assert(ivr_layer_render(1, 125, 64, 64, 1.0, opA, 8191) == 1);
+
+    float *q12 = calloc(IV_MAX_INSTANCES, IV_INSTANCE_FLOATS * sizeof(float));
+    make_img_inst(q12, imgB);
+    for (int i = 1; i < IV_MAX_INSTANCES; ++i) {
+      q12[(size_t)i * IV_INSTANCE_FLOATS + 2] = 4;
+      q12[(size_t)i * IV_INSTANCE_FLOATS + 3] = 4;
+      q12[(size_t)i * IV_INSTANCE_FLOATS + 11] = 1;
+    }
+    custom_present_rows = q12;
+    custom_present_count = IV_MAX_INSTANCES;
+    outside_log_count = 0;
+    frame_pre_present_hook = dirty4_hook;
+    ivr_request_surface(1);
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    frame_pre_present_hook = NULL;
+    int saw_22 = 0;
+    for (int i = 0; i < outside_log_count; ++i)
+      if (outside_log[i].kind == 22 && outside_log[i].b == 0) saw_22 = 1;
+    assert(saw_22 == 1);
+    assert(last_raw_pkt[1].length == 6291700U);
+    assert(received[1].op_count == 1);
+    assert(unacked_ops.items[0].op.kind == IV_OP_LAYER_DROP && unacked_ops.items[0].op.u.layer_drop.layer == 125U);
+    iv_remote_retire(&last[1], IV_RELEASED);
+
+    custom_present_rows = NULL;
+    custom_present_count = 0;
+    free(opA);
+    free(q12);
+    ivr_image_free(imgB);
+    ivr_image_free(imgA);
+    ivr_detach(1);
+    iv_remote_set_layer_cooldown_for_test(2000.0, 64000.0, 0.0);
+  }
+}
+
 int main(void) {
   @autoreleasepool {
     iv_remote_sink cfg = {sizeof(cfg), IV_WIRE_V1, NULL, notify, receive_packet};
@@ -3639,6 +4512,7 @@ int main(void) {
     layer_import_guest_tests(parent);
     ops_report_reentrancy_tests(parent);
     drain_drops_reentry_clears_ops(parent);
-    puts("delayed receipts, diagnostics, retained images, atlas and byte pressure, AX deltas, layer_render atlas/reasons, mesh_draw guest/parity, gpu3d guest/recovery, configurable live_bytes, layer_import guest, ops report re-entrancy and idle wake ok");
+    op_image_backoff_tests(parent);
+    puts("delayed receipts, diagnostics, retained images, atlas and byte pressure, AX deltas, layer_render atlas/reasons, mesh_draw guest/parity, gpu3d guest/recovery, configurable live_bytes, layer_import guest, ops report re-entrancy, idle wake and op-image backoff ok");
   }
 }

@@ -169,7 +169,11 @@ IV_REMOTE_API void iv_remote_retire(const iv_gpu_lease *lease, int outcome);
 // unsent head layer write plus the packet header and current scene instances
 // alone exceed the 8 MiB packet cap, it is replaced in place at the same
 // sequence number by LAYER_DROP(target) and handled locally as a transient
-// failure (image-upload pressure evicts images instead of replacing the head). IV_CAP_MESH (requires IV_WIRE_V2 and
+// failure. Image-upload pressure prioritizes scene images over op-only images,
+// never emits a LAYER_RENDER with a missing ready dependency, pre-uploads
+// multi-image head dependencies largest-first across ticks, and settles
+// unresidable heads (exceeding 256 images or 8 MiB) in 1 tick or stalled heads
+// after 4 no-progress ticks to LAYER_DROP(target). IV_CAP_MESH (requires IV_WIRE_V2 and
 // IV_CAP_SHADER) enables mesh_supported() and IV_OP_MESH_DRAW (<= 2 MiB, 1..64
 // commands, layer-only sources). IV_CAP_IMPORT (requires IV_WIRE_V2 and
 // IV_CAP_SHADER) enables ordered one-shot embedder texture imports

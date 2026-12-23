@@ -234,16 +234,24 @@ On macOS the application owns the main loop. The UI runs on the main thread.
    bind the new generations. ImageIO decodes in memory on a serial CPU queue.
    Images are shared by UI windows and mirrored into each surface. The complete
    live image, glyph, op and instance set must fit a wire packet (8 MiB, 256
-   resource updates, 256 ops). On macOS and Windows, resident images referenced
-   by the scene or by a `LAYER_RENDER` op in the selected batch share the same
-   resource budget and are pinned against ordinary eviction for that present
-   attempt. If encoding still exceeds the packet limits after shortening the op
-   prefix and evicting unused images, that surface can fail with `IV_LIMIT`
-   without submitting a frame. Images that are needed only by ops and are not
-   already bound are bound on a best-effort basis, so a submitted packet may
-   contain an op whose image is missing. A later attempt may succeed after a
-   change in the scene, selected ops, or resident resources. Check tick's
-   result for encoding limits.
+   resource updates, 256 ops). On macOS and Windows, resident images use a
+   3-tier priority order (scene images outrank the head op's images, which
+   outrank suffix/dropped-op and older unused images), and a `LAYER_RENDER` op
+   is never emitted while any of its ready images is unbound in the surface's
+   host (zero lossy `LAYER_RENDER`). A fast path preserves parent-exact caching
+   whenever the frame encodes losslessly; under resource or byte pressure, the
+   host falls back to lossless op-prefix binding, largest-first incremental
+   pre-upload across frames, and prep-eviction so pending head ops converge
+   without blocking scene rendering or livelocking on `0-op` frames. Across
+   surfaces, atlas recovery first evicts unused images, allows one reset retry,
+   and then yields op-only images one at a time on surfaces that still block the
+   refused atlas upload. For bounded liveness, a never-sent head layer-write op
+   whose own distinct ready image set cannot reside in the 8 MiB / 256-update
+   replay budget is settled in place to `IV_OP_LAYER_DROP` at the end of that
+   tick (1 tick), and a never-sent head op that makes no forward progress (no
+   op-sequence advance and no new clean-sent head image dependency) for 4
+   consecutive attempted ticks is likewise settled to `IV_OP_LAYER_DROP` with a
+   throttled reset. Check tick's result for encoding limits.
 5. Use `iv_remote_request` for a receipt, `iv_remote_cancel` to withdraw it.
    Report visible presentation with `iv_remote_presented` before final
    release. Only `iv_remote_take` consumes the earned ticket. Retire each

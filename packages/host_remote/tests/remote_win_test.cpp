@@ -57,6 +57,7 @@ void ivr_ax_tree(const char *p, int n);
 int ivr_ax_count(void);
 const char *ivr_ax_next(void);
 int ivr_image_load(const uint8_t *data, int n, int limit);
+void ivr_dirty(double x, double y, double w, double h);
 int ivr_image_info(int id, double *out);
 int ivr_image_pixels(int id, uint8_t *out, int n);
 void ivr_image_free(int id);
@@ -487,7 +488,15 @@ static DWORD WINAPI off_thread_report(LPVOID arg) {
 // State for V2 custom frame & outside hooks
 static std::vector<float> v2_custom_inst;
 static int v2_custom_count = 1;
+static int v2_dirty4_once = 0;
 static void v2_simple_frame(int, double, double, double, double) {
+  if (v2_dirty4_once) {
+    v2_dirty4_once = 0;
+    ivr_dirty(0, 0, 10, 10);
+    ivr_dirty(20, 0, 10, 10);
+    ivr_dirty(40, 0, 10, 10);
+    ivr_dirty(60, 0, 10, 10);
+  }
   if (v2_custom_inst.size() >= (size_t)v2_custom_count * IV_INSTANCE_FLOATS && v2_custom_count > 0) {
     ivr_present(v2_custom_inst.data(), v2_custom_count, 0.1, 0.2, 0.3);
   } else {
@@ -1248,6 +1257,275 @@ static void run_v2_tests(const std::vector<uint8_t> &png) {
     CHECK_V2(f.op_count == 1 && ops[0].kind == IV_OP_SHADER_RUN && ops[0].u.shader_run.program == 2 &&
              ops[0].u.shader_run.layer == 200);
     v2_retire(full_caps);
+  }
+
+  // 19. Op-image backoff: scene priority, zero lossy LAYER_RENDER, 1-tick Invariant 3, 4-tick stall, largest-first pre-upload, v28 Case 1a
+  {
+    auto make_raw = [](int w, int h) {
+      std::vector<uint8_t> b(16 + (size_t)w * (size_t)h * 4, 0);
+      memcpy(b.data(), "MBRAWPRE", 8);
+      b[8] = (uint8_t)(w & 255);
+      b[9] = (uint8_t)((w >> 8) & 255);
+      b[12] = (uint8_t)(h & 255);
+      b[13] = (uint8_t)((h >> 8) & 255);
+      int id = ivr_image_load(b.data(), (int)b.size(), 0);
+      CHECK_V2(id > 0);
+      CHECK_V2(wait_for([&] {
+        double info[4] = {};
+        return ivr_image_info(id, info) == 1;
+      }));
+      return id;
+    };
+    auto set_img_row = [](float *r, int id) {
+      memset(r, 0, IV_INSTANCE_FLOATS * sizeof(float));
+      r[2] = 10.0f;
+      r[3] = 10.0f;
+      r[5] = 4.0f;
+      r[20] = (float)id;
+    };
+    auto has_img_upload = [](const iv_frame &fr, int id) {
+      for (uint32_t u = 0; u < fr.update_count; ++u)
+        if (fr.updates[u].id == (uint32_t)id && fr.updates[u].format == IV_BGRA8_PREMUL) return 1;
+      return 0;
+    };
+
+    // 19a. Defect 1: 256 op-only images must not block a new scene image.
+    v2_reset_section(v2, ep, s1, s2, full_caps);
+    CHECK_V2(iv_remote_resize(s1, 100, 100, 1) == IV_OK);
+    std::vector<int> ids(IV_MAX_UPDATES + 1);
+    std::vector<float> rows((size_t)IV_MAX_UPDATES * IV_INSTANCE_FLOATS, 0.0f);
+    for (int i = 0; i <= IV_MAX_UPDATES; ++i) ids[i] = make_raw(1, 1);
+    v2_retire(full_caps);
+    for (int i = 0; i < IV_MAX_UPDATES; ++i) set_img_row(&rows[(size_t)i * IV_INSTANCE_FLOATS], ids[i]);
+    v2_custom_inst = rows;
+    v2_custom_count = IV_MAX_UPDATES;
+    iv_remote_invalidate(s1);
+    CHECK_V2(tick() == 1);
+    f = decode_v2_all_latest(full_caps, inst, ops);
+    CHECK_V2(f.update_count == IV_MAX_UPDATES);
+    v2_retire(full_caps);
+    CHECK_V2(ivr_layer_render(s1, 301, 16, 16, 1.0, rows.data(), IV_MAX_UPDATES) == 1);
+    v2_custom_inst.assign(IV_INSTANCE_FLOATS, 0.0f);
+    set_img_row(v2_custom_inst.data(), ids[IV_MAX_UPDATES]);
+    v2_custom_count = 1;
+    iv_remote_invalidate(s1);
+    CHECK_V2(tick() == 1);
+    f = decode_v2_all_latest(full_caps, inst, ops);
+    CHECK_V2(f.op_count == 0 && has_img_upload(f, ids[IV_MAX_UPDATES]) == 1);
+    v2_retire(full_caps);
+    v2_custom_inst.clear();
+    v2_custom_count = 1;
+    for (int id : ids) ivr_image_free(id);
+
+    // 19b. Defect 2 + 4-tick bounded settlement: zero lossy LAYER_RENDER, settles on tick 4.
+    v2_reset_section(v2, ep, s1, s2, full_caps);
+    CHECK_V2(iv_remote_resize(s1, 100, 100, 1) == IV_OK);
+    iv_remote_win_set_layer_cooldown_for_test(2000.0, 64000.0, 50000.0);
+    int bigA = make_raw(1088, 1088);
+    int bigB = make_raw(1088, 1088);
+    v2_retire(full_caps);
+    std::vector<float> rowA(IV_INSTANCE_FLOATS, 0.0f), rowB(IV_INSTANCE_FLOATS, 0.0f);
+    set_img_row(rowA.data(), bigA);
+    set_img_row(rowB.data(), bigB);
+    v2_custom_inst = rowA;
+    v2_custom_count = 1;
+    iv_remote_invalidate(s1);
+    CHECK_V2(tick() == 1);
+    f = decode_v2_all_latest(full_caps, inst, ops);
+    CHECK_V2(has_img_upload(f, bigA) == 1);
+    v2_retire(full_caps);
+    CHECK_V2(ivr_layer_render(s1, 302, 64, 64, 1.0, rowB.data(), 1) == 1);
+    for (int t = 1; t <= 3; ++t) {
+      iv_remote_invalidate(s1);
+      CHECK_V2(tick() == 1);
+      f = decode_v2_all_latest(full_caps, inst, ops);
+      CHECK_V2(f.op_count == 0 && ivo_g.unacked_ops.items[0].op.kind == IV_OP_LAYER_RENDER &&
+               ivo_g.head_stall_ticks == (uint32_t)t);
+      v2_retire(full_caps);
+    }
+    iv_remote_invalidate(s1);
+    CHECK_V2(tick() == 1);
+    f = decode_v2_all_latest(full_caps, inst, ops);
+    CHECK_V2(f.op_count == 0 && ivo_g.unacked_ops.items[0].op.kind == IV_OP_LAYER_DROP &&
+             ivo_g.unacked_ops.items[0].op.u.layer_drop.layer == 302U);
+    v2_retire(full_caps);
+    v2_custom_inst.clear();
+    v2_custom_count = 1;
+    ivr_image_free(bigA);
+    ivr_image_free(bigB);
+
+    // 19c. Defect 4: Invariant 3 1-tick immediate settlement for >8 MiB head image set.
+    v2_reset_section(v2, ep, s1, s2, full_caps);
+    CHECK_V2(iv_remote_resize(s1, 100, 100, 1) == IV_OK);
+    iv_remote_win_set_layer_cooldown_for_test(2000.0, 64000.0, 60000.0);
+    int b1 = make_raw(1088, 1088);
+    int b2 = make_raw(1088, 1088);
+    v2_retire(full_caps);
+    iv_remote_invalidate(s1);
+    CHECK_V2(tick() == 1);
+    v2_retire(full_caps);
+    std::vector<float> two(2 * IV_INSTANCE_FLOATS, 0.0f);
+    set_img_row(two.data(), b1);
+    set_img_row(two.data() + IV_INSTANCE_FLOATS, b2);
+    CHECK_V2(ivr_layer_render(s1, 303, 64, 64, 1.0, two.data(), 2) == 1);
+    iv_remote_invalidate(s1);
+    CHECK_V2(tick() == 1);
+    f = decode_v2_all_latest(full_caps, inst, ops);
+    CHECK_V2(f.op_count == 0 && ivo_g.unacked_ops.items[0].op.kind == IV_OP_LAYER_DROP &&
+             ivo_g.unacked_ops.items[0].op.u.layer_drop.layer == 303U);
+    v2_retire(full_caps);
+    ivr_image_free(b1);
+    ivr_image_free(b2);
+
+    // 19d. L3 largest-first pre-upload: 24,576 imageless quads (~6.29 MiB) leave ~2.09 MiB per delta packet;
+    // 2 small (400x400, 640 KiB) + 1 large (512x512, 1.05 MiB, highest ID):
+    // tick 1 fits lg + sm1 (~1.69 MiB) only (not sm2), tick 2 uploads sm2 and emits the op.
+    v2_reset_section(v2, ep, s1, s2, full_caps);
+    CHECK_V2(iv_remote_resize(s1, 100, 100, 1) == IV_OK);
+    iv_remote_win_set_layer_cooldown_for_test(2000.0, 64000.0, 70000.0);
+    int sm1 = make_raw(400, 400);
+    int sm2 = make_raw(400, 400);
+    int lg = make_raw(512, 512);
+    CHECK_V2(sm1 < sm2 && sm2 < lg);
+    v2_retire(full_caps);
+    iv_remote_invalidate(s1);
+    CHECK_V2(tick() == 1);
+    v2_retire(full_caps);
+    std::vector<float> op3(3 * IV_INSTANCE_FLOATS, 0.0f);
+    set_img_row(op3.data(), sm1);
+    set_img_row(op3.data() + IV_INSTANCE_FLOATS, sm2);
+    set_img_row(op3.data() + 2 * IV_INSTANCE_FLOATS, lg);
+    CHECK_V2(ivr_layer_render(s1, 304, 64, 64, 1.0, op3.data(), 3) == 1);
+    v2_custom_inst.assign((size_t)IV_MAX_INSTANCES * IV_INSTANCE_FLOATS, 0.0f);
+    for (int i = 0; i < IV_MAX_INSTANCES; ++i) {
+      v2_custom_inst[(size_t)i * IV_INSTANCE_FLOATS + 2] = 4.0f;
+      v2_custom_inst[(size_t)i * IV_INSTANCE_FLOATS + 3] = 4.0f;
+      v2_custom_inst[(size_t)i * IV_INSTANCE_FLOATS + 11] = 1.0f;
+    }
+    v2_custom_count = IV_MAX_INSTANCES;
+    iv_remote_invalidate(s1);
+    CHECK_V2(tick() == 1);
+    f = decode_v2_all_latest(full_caps, inst, ops);
+    CHECK_V2(f.op_count == 0 && ivo_g.head_stall_ticks == 0);
+    CHECK_V2(has_img_upload(f, lg) == 1 && has_img_upload(f, sm1) == 1 && has_img_upload(f, sm2) == 0);
+    v2_retire(full_caps);
+    iv_remote_invalidate(s1);
+    CHECK_V2(tick() == 1);
+    f = decode_v2_all_latest(full_caps, inst, ops);
+    CHECK_V2(has_img_upload(f, sm2) == 1 && f.op_count == 1 && ivo_g.sent_op_seq >= 1);
+    v2_retire(full_caps);
+    v2_custom_inst.clear();
+    v2_custom_count = 1;
+    ivr_image_free(sm1);
+    ivr_image_free(sm2);
+    ivr_image_free(lg);
+
+    // 19e. v28 three-frame complete loop (prep-eviction -> Case 1a pre-upload -> head emit):
+    // A=1025x1024, X=B=611x858, ID(X) < ID(B). Frame 1: scene {A, X} resident.
+    // Enqueue head render(B) + suffix render(X).
+    // Frame 2: 6,291,656 B delta, IV_DROP(X) only, B unbound, op_count == 0.
+    // Frame 3: 8,388,608 B delta, uploads B (Case 1a -> Path F), X unbound, op_count == 0.
+    // Frame 4: 6,291,912 B delta, emits 1-instance render(B) (seq=1).
+    v2_reset_section(v2, ep, s1, s2, full_caps);
+    CHECK_V2(iv_remote_resize(s1, 100, 100, 1) == IV_OK);
+    iv_remote_win_set_layer_cooldown_for_test(2000.0, 64000.0, 80000.0);
+    int imgA = make_raw(1025, 1024);
+    int imgX = make_raw(611, 858);
+    int imgB = make_raw(611, 858);
+    CHECK_V2(imgX < imgB);
+    v2_retire(full_caps);
+    std::vector<float> f1(2 * IV_INSTANCE_FLOATS, 0.0f), rX(IV_INSTANCE_FLOATS, 0.0f), rB(IV_INSTANCE_FLOATS, 0.0f);
+    set_img_row(f1.data(), imgA);
+    set_img_row(f1.data() + IV_INSTANCE_FLOATS, imgX);
+    set_img_row(rX.data(), imgX);
+    set_img_row(rB.data(), imgB);
+    v2_custom_inst = f1;
+    v2_custom_count = 2;
+    iv_remote_invalidate(s1);
+    CHECK_V2(tick() == 1);
+    f = decode_v2_all_latest(full_caps, inst, ops);
+    CHECK_V2(has_img_upload(f, imgA) == 1 && has_img_upload(f, imgX) == 1);
+    v2_retire(full_caps);
+    CHECK_V2(ivr_layer_render(s1, 305, 64, 64, 1.0, rB.data(), 1) == 1);
+    CHECK_V2(ivr_layer_render(s1, 306, 64, 64, 1.0, rX.data(), 1) == 1);
+    v2_custom_inst.assign((size_t)IV_MAX_INSTANCES * IV_INSTANCE_FLOATS, 0.0f);
+    set_img_row(v2_custom_inst.data(), imgA);
+    for (int i = 1; i < IV_MAX_INSTANCES; ++i) {
+      v2_custom_inst[(size_t)i * IV_INSTANCE_FLOATS + 2] = 4.0f;
+      v2_custom_inst[(size_t)i * IV_INSTANCE_FLOATS + 3] = 4.0f;
+      v2_custom_inst[(size_t)i * IV_INSTANCE_FLOATS + 11] = 1.0f;
+    }
+    v2_custom_count = IV_MAX_INSTANCES;
+    // Frame 2: prep-eviction 6,291,656 B, IV_DROP(X) only.
+    iv_remote_invalidate(s1);
+    CHECK_V2(tick() == 1);
+    f = decode_v2_all_latest(full_caps, inst, ops);
+    CHECK_V2((f.flags & IV_FULL_RESOURCES) == 0 && packets.back().bytes.size() == 6291656U && f.op_count == 0 &&
+             f.update_count == 1 && f.updates[0].id == (uint32_t)imgX && f.updates[0].format == IV_DROP &&
+             has_img_upload(f, imgB) == 0);
+    v2_retire(full_caps);
+    // Frame 3: Case 1a pre-upload 8,388,608 B, uploads B only.
+    iv_remote_invalidate(s1);
+    CHECK_V2(tick() == 1);
+    f = decode_v2_all_latest(full_caps, inst, ops);
+    CHECK_V2((f.flags & IV_FULL_RESOURCES) == 0 && packets.back().bytes.size() == 8388608U && f.op_count == 0 &&
+             has_img_upload(f, imgB) == 1 && has_img_upload(f, imgX) == 0);
+    v2_retire(full_caps);
+    // Frame 4: head emit 6,291,912 B, seq=1.
+    iv_remote_invalidate(s1);
+    CHECK_V2(tick() == 1);
+    f = decode_v2_all_latest(full_caps, inst, ops);
+    CHECK_V2((f.flags & IV_FULL_RESOURCES) == 0 && packets.back().bytes.size() == 6291912U && f.op_count == 1 &&
+             f.ops_first_seq == 1);
+    v2_retire(full_caps);
+    v2_custom_inst.clear();
+    v2_custom_count = 1;
+    ivr_image_free(imgA);
+    ivr_image_free(imgX);
+    ivr_image_free(imgB);
+
+    // 19f. P2-1 force_sync_replace real trigger:
+    // B=1024x1024 sent; 24,576 scene insts referencing B + 4 damage rects + unsent render(new A=1280x1024, 8,191 insts):
+    // fires synchronous outside(22) and emits DROP in 6,291,700 B packet without encoding missing-image LAYER_RENDER.
+    v2_reset_section(v2, ep, s1, s2, full_caps);
+    CHECK_V2(iv_remote_resize(s1, 100, 100, 1) == IV_OK);
+    iv_remote_win_set_layer_cooldown_for_test(-100.0, -100.0, 90000.0);
+    int fB = make_raw(1024, 1024);
+    int fA = make_raw(1280, 1024);
+    v2_retire(full_caps);
+    std::vector<float> rfB(IV_INSTANCE_FLOATS, 0.0f);
+    set_img_row(rfB.data(), fB);
+    v2_custom_inst = rfB;
+    v2_custom_count = 1;
+    iv_remote_invalidate(s1);
+    CHECK_V2(tick() == 1);
+    f = decode_v2_all_latest(full_caps, inst, ops);
+    CHECK_V2(has_img_upload(f, fB) == 1);
+    v2_retire(full_caps);
+    std::vector<float> opA(8191 * IV_INSTANCE_FLOATS, 0.0f);
+    for (int i = 0; i < 8191; ++i) set_img_row(&opA[(size_t)i * IV_INSTANCE_FLOATS], fA);
+    CHECK_V2(ivr_layer_render(s1, 307, 64, 64, 1.0, opA.data(), 8191) == 1);
+    v2_custom_inst.assign((size_t)IV_MAX_INSTANCES * IV_INSTANCE_FLOATS, 0.0f);
+    set_img_row(v2_custom_inst.data(), fB);
+    for (int i = 1; i < IV_MAX_INSTANCES; ++i) {
+      v2_custom_inst[(size_t)i * IV_INSTANCE_FLOATS + 2] = 4.0f;
+      v2_custom_inst[(size_t)i * IV_INSTANCE_FLOATS + 3] = 4.0f;
+      v2_custom_inst[(size_t)i * IV_INSTANCE_FLOATS + 11] = 1.0f;
+    }
+    v2_custom_count = IV_MAX_INSTANCES;
+    heard.clear();
+    v2_dirty4_once = 1;
+    ivr_request_surface(s1);
+    CHECK_V2(tick() == 1);
+    f = decode_v2_all_latest(full_caps, inst, ops);
+    CHECK_V2(heard_has("outside 22 0 0"));
+    CHECK_V2(packets.back().bytes.size() == 6291700U && f.op_count == 1 && ops[0].kind == IV_OP_LAYER_DROP &&
+             ops[0].u.layer_drop.layer == 307U);
+    v2_retire(full_caps);
+    v2_custom_inst.clear();
+    v2_custom_count = 1;
+    ivr_image_free(fB);
+    ivr_image_free(fA);
   }
 
   if (s2 > 0) ivr_detach(s2);
