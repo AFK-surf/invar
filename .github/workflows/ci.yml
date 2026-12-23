@@ -3763,13 +3763,24 @@ jobs:
           progress() { printf '[+%3ds] %s\n' "$(( $(date +%s) - STEP_START ))" "$1" >&3 || true; }
           mkdir -p "${{ runner.temp }}/ci-logs" target
           rm -f "$CI_JSON_DIR/web_check.ready" "$CI_JSON_DIR/web_check.ready.tmp" "$CI_JSON_DIR/web_check.json" "$CI_JSON_DIR/web_check.json.tmp"
+          # CPU seconds a sub-task's waited-for children used (bash `times`, second line), for the timing report: `times`
+          # runs in this shell, never in a $(...) child, whose counts start at zero.
+          cpu_s() {
+            CPU_S=0.0
+            [ -n "${RUNNER_TEMP:-}" ] || return 0
+            local f; f=$(mktemp "$RUNNER_TEMP/times.XXXXXX") || return 0
+            times > "$f" || { rm -f "$f" || :; return 0; }
+            CPU_S=$(awk 'NR == 2 { t = 0; for (i = 1; i <= 2; i++) { split($i, a, "m"); t += a[1] * 60 + a[2] } printf "%.1f", t }' "$f" || true)
+            CPU_S="${CPU_S:-0.0}"
+            rm -f "$f" || :
+          }
           progress "start parallel checks (linux-web-android)"
 
           # The lg_web web check comes first: the website's browser step and CLI steps 8 and 8b wait for its
           # lg_web.wasm (web_check.ready), so it is the longest chain of the job when the CAS is cold.
           (
             set -euo pipefail
-            SECONDS=0; trap 'rc=$?; { printf "%s\n" "$rc" > "$CI_JSON_DIR/web_check.ready.tmp" && mv -f "$CI_JSON_DIR/web_check.ready.tmp" "$CI_JSON_DIR/web_check.ready"; } || true; echo "web-check ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done web-check (${SECONDS}s, rc=$rc)"' EXIT
+            SECONDS=0; trap 'rc=$?; { printf "%s\n" "$rc" > "$CI_JSON_DIR/web_check.ready.tmp" && mv -f "$CI_JSON_DIR/web_check.ready.tmp" "$CI_JSON_DIR/web_check.ready"; } || :; cpu_s || :; [ -n "${RUNNER_TEMP:-}" ] && echo "web-check ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || :; progress "done web-check (${SECONDS}s, rc=$rc)"; exit "$rc"' EXIT
             python3 scripts/invar web check --out-wasm "$CI_JSON_DIR/lg_web.wasm" --json > "$CI_JSON_DIR/web_check.json.tmp"
             mv "$CI_JSON_DIR/web_check.json.tmp" "$CI_JSON_DIR/web_check.json"
           ) > "${{ runner.temp }}/ci-logs/web-check.log" 2>&1 &
@@ -3778,14 +3789,14 @@ jobs:
           # (here, not in linux-x86_64: it needs PIONC for `pionc query analyze`, reads no build output, and the native job has no core to spare)
           (
             set -euo pipefail
-            SECONDS=0; trap 'rc=$?; echo "reactive-audit ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done reactive-audit (${SECONDS}s, rc=$rc)"' EXIT
+            SECONDS=0; trap 'rc=$?; cpu_s || :; [ -n "${RUNNER_TEMP:-}" ] && echo "reactive-audit ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || :; progress "done reactive-audit (${SECONDS}s, rc=$rc)"; exit "$rc"' EXIT
             nice -n 5 bash scripts/test-reactive-audit.sh
           ) > "${{ runner.temp }}/ci-logs/reactive-audit.log" 2>&1 &
           PID_REACTIVE=$!
 
           (
             set -euo pipefail
-            SECONDS=0; trap 'rc=$?; echo "site-e2e ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done site-e2e (${SECONDS}s, rc=$rc)"' EXIT
+            SECONDS=0; trap 'rc=$?; cpu_s || :; [ -n "${RUNNER_TEMP:-}" ] && echo "site-e2e ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || :; progress "done site-e2e (${SECONDS}s, rc=$rc)"; exit "$rc"' EXIT
             # (its browser step drives the web check's lg_web.wasm, waited for, not a second build of its own;
             # run_e2e.sh pipelines its browser critical path at normal priority and runs unit tests/audits at nice -n 5)
             INVAR_E2E_LG_WEB_WASM="$CI_JSON_DIR/lg_web.wasm" INVAR_E2E_WAIT_FILE="$CI_JSON_DIR/web_check.ready" \
@@ -3795,7 +3806,7 @@ jobs:
 
           (
             set -euo pipefail
-            SECONDS=0; trap 'rc=$?; echo "cli-web ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done cli-web (${SECONDS}s, rc=$rc)"' EXIT
+            SECONDS=0; trap 'rc=$?; cpu_s || :; [ -n "${RUNNER_TEMP:-}" ] && echo "cli-web ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || :; progress "done cli-web (${SECONDS}s, rc=$rc)"; exit "$rc"' EXIT
             INVAR_CLI_TEST_WEB_CHECK_JSON="$CI_JSON_DIR/web_check.json" \
             INVAR_CLI_TEST_LG_WASM="$CI_JSON_DIR/lg_web.wasm" \
             INVAR_CLI_WAIT_WEB_CHECK_FILE="$CI_JSON_DIR/web_check.ready" \
@@ -3806,7 +3817,7 @@ jobs:
 
           (
             set -euo pipefail
-            SECONDS=0; trap 'rc=$?; echo "web-fail-stop ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done web-fail-stop (${SECONDS}s, rc=$rc)"' EXIT
+            SECONDS=0; trap 'rc=$?; cpu_s || :; [ -n "${RUNNER_TEMP:-}" ] && echo "web-fail-stop ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || :; progress "done web-fail-stop (${SECONDS}s, rc=$rc)"; exit "$rc"' EXIT
             nice -n 5 node scripts/test-web-fail-stop.mjs
           ) > "${{ runner.temp }}/ci-logs/web-fail-stop.log" 2>&1 &
           PID_WEB_FAIL_STOP=$!
@@ -3845,7 +3856,7 @@ jobs:
               progress "skip native-incremental ($ni_reason)"
               exit 0
             fi
-            trap 'rc=$?; echo "native-incremental ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done native-incremental (${SECONDS}s, rc=$rc)"' EXIT
+            trap 'rc=$?; cpu_s || :; [ -n "${RUNNER_TEMP:-}" ] && echo "native-incremental ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || :; progress "done native-incremental (${SECONDS}s, rc=$rc)"; exit "$rc"' EXIT
             echo "native-incremental: running ($ni_reason)"
             nice -n 5 bash scripts/test-native-incremental.sh
           ) > "${{ runner.temp }}/ci-logs/native-incremental.log" 2>&1 &
@@ -3856,14 +3867,14 @@ jobs:
           if [ "$EVENT_NAME" != "pull_request" ]; then
             (
               set -euo pipefail
-              SECONDS=0; trap 'rc=$?; echo "placement-check ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done placement-check (${SECONDS}s, rc=$rc)"' EXIT
+              SECONDS=0; trap 'rc=$?; cpu_s || :; [ -n "${RUNNER_TEMP:-}" ] && echo "placement-check ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || :; progress "done placement-check (${SECONDS}s, rc=$rc)"; exit "$rc"' EXIT
               nice -n 5 python3 scripts/ci-check-placement.py --self-test
             ) > "${{ runner.temp }}/ci-logs/placement-check.log" 2>&1 &
             PID_PLACEMENT=$!
 
             (
               set -euo pipefail
-              SECONDS=0; trap 'rc=$?; echo "first-window-check ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done first-window-check (${SECONDS}s, rc=$rc)"' EXIT
+              SECONDS=0; trap 'rc=$?; cpu_s || :; [ -n "${RUNNER_TEMP:-}" ] && echo "first-window-check ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || :; progress "done first-window-check (${SECONDS}s, rc=$rc)"; exit "$rc"' EXIT
               nice -n 5 python3 scripts/check-first-window-entries.py --self-test
               nice -n 5 python3 scripts/check-first-window-entries.py
             ) > "${{ runner.temp }}/ci-logs/first-window-check.log" 2>&1 &
