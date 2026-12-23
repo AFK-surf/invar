@@ -32,7 +32,7 @@ vm.runInContext(
     take("evClock"),
     "  let rectValid = true, rectLeft = 0, rectTop = 0;",
     "  function pos(e) { return [e.clientX - rectLeft, e.clientY - rectTop]; }",
-    "  let cb = null;",
+    "  let cb = null, stopped = false, winActive = 0, fingersSaidAt = -1, FRAME_WORKER = false;",
     take("ptr").replace("  let evT = -1;\n", ""),
     "  globalThis.setCb = (c) => { cb = c; };",
     "  globalThis.ptr = ptr; globalThis.evClock = evClock; globalThis.evWin = evWin;",

@@ -4473,6 +4473,7 @@ jobs:
                 scripts/test-host-boot.mjs \
                 scripts/test-host-bridge-telemetry.mjs \
                 scripts/test-host-present.mjs \
+                scripts/test-host-frame-worker.mjs \
                 scripts/test-host-glass-capture.mjs \
                 scripts/test-host-backend-boundary.mjs \
                 scripts/test-host-pdf.mjs \
