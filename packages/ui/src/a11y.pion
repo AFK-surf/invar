@@ -1187,7 +1187,7 @@ fn Ctx::a11y_tree_pass(self : Ctx, tree : view::Tree, full : Bool, out : Array[A
   // told in thousandths: what it holds told by how far it is from it, that alone told so (the same however far both
   // are scrolled: one not gone through by a pass told as it was, Tree::said_pass)
   let place_of = fn(id : view::NodeId) {
-    match tree.drawn_place(id) {
+    match tree.drawn_bounds(id, drawn=true) {
       Some((x, y, _, _)) => (x, y)
       Option::None => (0.0, 0.0)
     }

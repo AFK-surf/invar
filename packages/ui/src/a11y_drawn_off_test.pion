@@ -1,0 +1,112 @@
+import "signals"
+import "view"
+
+///| Tester compares the host's incremental accessibility updates with
+/// a full reading as a button moves into place and back out again.
+fn a11y_drawn_off_test(scrolls : Bool, scale : Double, off : Double) -> Unit {
+  let k = signals::signal(0.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(box : view::View) {
+      box.width(200.0)
+      .scale(view::Live::By(fn() { scale + (1.0 - scale) * k.get() }))
+      .drawn_off(view::Live::By(fn() { (0.0, off * (1.0 - k.get())) }))
+      let row = fn(v : view::View) -> Unit {
+        v.box(fn(b : view::View) {
+          b.height(44.0).says(Some(view::said(.Button, label="Rename"))).on_press(fn() { () })
+        })
+      }
+      if scrolls {
+        scroll_box(box, fill=false, bar=false, row)
+      } else {
+        row(box)
+      }
+    })
+  }, w=320.0, h=480.0, platform=1)
+  t.set_a11y(true)
+  for at in [0.0, 0.5, 1.0, 0.5] {
+    k.set(at)
+    t.frames(3, ms=16.0)
+  }
+  t.dispose()
+}
+
+test "a11y drawn off: straight, scaled and drawn off" {
+  a11y_drawn_off_test(false, 0.6, -40.0)
+}
+
+test "a11y drawn off: what a column scrolls, its holder scaled" {
+  a11y_drawn_off_test(true, 0.6, 0.0)
+}
+
+test "a11y drawn off: what a column scrolls, its holder drawn off its place" {
+  a11y_drawn_off_test(true, 1.0, -40.0)
+}
+
+test "a11y drawn off: what a column scrolls, its holder scaled and drawn off its place" {
+  a11y_drawn_off_test(true, 0.6, -40.0)
+}
+
+///| Change the scroll position while the column and its ancestors are
+/// moving. Tester compares the host's incremental reading with a full one.
+fn a11y_scroll_during_scale(rtl : Bool, ancestors : Bool) -> Unit {
+  let k = signals::signal(0.0)
+  let sc = view::Scroll::new()
+  let t = Tester::tree(fn(root : view::View) {
+    if rtl { root.dir(Some(view::Direction::Rtl)) }
+    root.box(fn(outer : view::View) {
+      outer.size(240.0, 160.0)
+      if ancestors {
+        outer.scale(view::Live::By(fn() { 0.75 + 0.25 * k.get() }))
+        outer.drawn_off(view::Live::By(fn() { (12.0 * (1.0 - k.get()), -40.0 * (1.0 - k.get())) }))
+      }
+      outer.box(fn(panel : view::View) {
+        panel.size(200.0, 120.0)
+        if ancestors {
+          panel.scale(view::Live::By(fn() { 0.5 + 0.5 * k.get() }))
+          panel.drawn_off(view::Live::By(fn() { (-8.0 * (1.0 - k.get()), 16.0 * (1.0 - k.get())) }))
+        }
+        panel.box(fn(col : view::View) {
+          col.size(160.0, 80.0).scale(view::Live::By(fn() { 0.5 + 0.5 * k.get() }))
+          col.drawn_off(view::Live::By(fn() { (4.0 * (1.0 - k.get()), -12.0 * (1.0 - k.get())) }))
+          col.scrolls(sc, fn(body : view::View) {
+            body.box(fn(b : view::View) { b.height(44.0).says(Some(view::said(.Button, label="Rename"))).on_press(fn() { () }) })
+            body.box(fn(rest : view::View) { rest.height(400.0) })
+          })
+        })
+      })
+    })
+  }, w=320.0, h=480.0, platform=1)
+  let frame = fn() {
+    t.fake.wants = true
+    t.frame(ms=16.0)
+  }
+  frame()
+  let before = g().a11y.passes
+  k.set(0.125)
+  frame()
+  debug_assert(g().a11y.passes == before, "no listener")
+  t.set_a11y(true)
+  frame()
+  debug_assert(g().a11y.passes > before && t.a11y_said() != "", "listener heard the first frame")
+  for at in [0.25, 0.5, 0.75, 1.0] {
+    k.set(at)
+    sc.put(at * 24.0)
+    frame()
+    debug_assert(sc.drawn_now() > 0.0, "column must scroll")
+    said_told_whole(t, "scroll during scale")
+  }
+  frame()
+  let passes = g().a11y.passes
+  frame()
+  debug_assert(g().a11y.passes == passes, "still at full scale")
+  t.dispose()
+}
+
+test "a11y drawn off: scroll while the column itself scales" {
+  a11y_scroll_during_scale(false, false)
+}
+
+test "a11y drawn off: scroll under two scaling ancestors in both directions" {
+  a11y_scroll_during_scale(false, true)
+  a11y_scroll_during_scale(true, true)
+}

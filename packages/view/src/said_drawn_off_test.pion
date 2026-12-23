@@ -1,0 +1,41 @@
+import "signals"
+
+///| The ancestor offset and outer scroll move both columns together.
+/// Only the inner scroll changes the relative position.
+test "a11y drawn off: nested scroll snapshots use the drawn parent" {
+  let outer = Scroll::new()
+  let inner = Scroll::new()
+  let off = signals::signal(0.0)
+  let mut parent = -1
+  let mut child = -1
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(box : View) {
+      box.size(200.0, 120.0).drawn_off(By(fn() { (off.get(), -off.get()) }))
+      box.scrolls(outer, fn(body : View) {
+        parent = body.at
+        body.box(fn(col : View) {
+          col.size(160.0, 80.0).scrolls(inner, fn(items : View) {
+            child = items.at
+            items.box(fn(b : View) {
+              b.height(400.0).says(Some(said(.Button, label="Open")))
+            })
+          })
+        })
+        body.box(fn(rest : View) { rest.height(400.0) })
+      })
+    })
+  })
+  t.frame(200.0, 120.0, now=0.0)
+  t.said_pass(fn(_) { false }, said_hosted_none, whole=true)
+  outer.put(12.0)
+  inner.put(20.0)
+  off.set(16.0)
+  t.frame(200.0, 120.0, now=16.0)
+  t.said_pass(fn(_) { true }, said_hosted_none)
+  guard t.said_helds.get(child) is Some(snapshot) else { abort("inner scroll missing") }
+  debug_assert(snapshot.parent == Some(t.handle(parent).id()), "inner scroll parent")
+  debug_assert(snapshot.rel.0 == 0.0 && snapshot.rel.1 == -20.0, "inner offset: \{snapshot.rel.0}, \{snapshot.rel.1}")
+  t.frame(200.0, 120.0, now=32.0)
+  debug_assert(t.said_pass(fn(_) { true }, said_hosted_none).entries.is_empty(), "still column reported again")
+  t.dispose()
+}
