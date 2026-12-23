@@ -7143,7 +7143,8 @@ static int win_custom_build_ps(MBWinCustomShader *sh) {
   HRESULT hr = S_OK;
   ID3DBlob *err = NULL;
   WinD3DCustomCompileStatus st =
-      win_d3d_custom_compile(dev, sh->src, strlen(sh->src), &out_ps, &hr, &err);
+      win_d3d_custom_compile_cached(d3d_core.dev ? &d3d_core : NULL, dev, sh->src, strlen(sh->src),
+                                    &out_ps, &hr, &err);
   if (st != WIN_D3D_CUSTOM_OK) {
     if (st == WIN_D3D_CUSTOM_ERR_COMPILE) {
       if (err) {
@@ -7367,7 +7368,7 @@ static int win_mesh_ensure_pipeline(void) {
   if (win_d3d_mesh_pipe_ready(&win_mesh_pipe)) return 1;
   WinD3DMeshPipe next;
   memset(&next, 0, sizeof(next));
-  if (FAILED(win_d3d_mesh_pipe_create(dev, &next))) return 0;
+  if (FAILED(win_d3d_mesh_pipe_create_cached(d3d_core.dev ? &d3d_core : NULL, dev, &next))) return 0;
   win_d3d_mesh_pipe_release(&win_mesh_pipe);
   win_mesh_pipe = next;
   return 1;

@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "win_d3d_passes.h"
+#include "win_d3d_custom.h"
 #include "win_d3d_mesh.h"
 
 static int failed;
@@ -608,6 +609,350 @@ static void test_mesh_pass(Host *h) {
   win_d3d_mesh_pipe_release(&pipe);
 }
 
+static LONG stat_get(const volatile LONG *v) {
+  return InterlockedCompareExchange((volatile LONG *)v, 0, 0);
+}
+
+static bool make_temp_cache_dir(const wchar_t *tag, wchar_t *out, size_t cap) {
+  wchar_t base[MAX_PATH];
+  DWORD n = GetTempPathW(MAX_PATH, base);
+  if (n == 0 || n >= MAX_PATH) return false;
+  int w = _snwprintf(out, cap, L"%lsinvar_%ls_%lu_%llu", base, tag, (unsigned long)GetCurrentProcessId(),
+                     (unsigned long long)GetTickCount64());
+  if (w < 0 || (size_t)w >= cap) return false;
+  RemoveDirectoryW(out);
+  return CreateDirectoryW(out, NULL) != 0;
+}
+
+static void clear_dir_files(const wchar_t *dir, bool remove_dir) {
+  wchar_t pat[MAX_PATH * 2];
+  int w = _snwprintf(pat, MAX_PATH * 2, L"%ls\\*", dir);
+  if (w > 0 && w < MAX_PATH * 2) {
+    WIN32_FIND_DATAW fd;
+    HANDLE fh = FindFirstFileW(pat, &fd);
+    if (fh != INVALID_HANDLE_VALUE) {
+      do {
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
+        wchar_t full[MAX_PATH * 2];
+        int fw = _snwprintf(full, MAX_PATH * 2, L"%ls\\%ls", dir, fd.cFileName);
+        if (fw > 0 && fw < MAX_PATH * 2) DeleteFileW(full);
+      } while (FindNextFileW(fh, &fd));
+      FindClose(fh);
+    }
+  }
+  if (remove_dir) RemoveDirectoryW(dir);
+}
+
+static int count_cso_files(const wchar_t *dir, wchar_t *first_out, size_t first_cap, wchar_t *second_out,
+                           size_t second_cap) {
+  if (first_out && first_cap > 0) first_out[0] = L'\0';
+  if (second_out && second_cap > 0) second_out[0] = L'\0';
+  wchar_t pat[MAX_PATH * 2];
+  int w = _snwprintf(pat, MAX_PATH * 2, L"%ls\\*.cso", dir);
+  if (w <= 0 || w >= MAX_PATH * 2) return 0;
+  WIN32_FIND_DATAW fd;
+  HANDLE fh = FindFirstFileW(pat, &fd);
+  if (fh == INVALID_HANDLE_VALUE) return 0;
+  int count = 0;
+  do {
+    if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
+    wchar_t full[MAX_PATH * 2];
+    int fw = _snwprintf(full, MAX_PATH * 2, L"%ls\\%ls", dir, fd.cFileName);
+    if (fw > 0 && fw < MAX_PATH * 2) {
+      if (count == 0 && first_out && first_cap > 0) {
+        wcsncpy(first_out, full, first_cap - 1);
+        first_out[first_cap - 1] = L'\0';
+      } else if (count == 1 && second_out && second_cap > 0) {
+        wcsncpy(second_out, full, second_cap - 1);
+        second_out[second_cap - 1] = L'\0';
+      }
+    }
+    count++;
+  } while (FindNextFileW(fh, &fd));
+  FindClose(fh);
+  return count;
+}
+
+static bool write_truncated_cso(const wchar_t *path) {
+  HANDLE f = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+  if (f == INVALID_HANDLE_VALUE) return false;
+  const char junk[5] = {'B', 'A', 'D', '!', 0};
+  DWORD put = 0;
+  bool ok = WriteFile(f, junk, sizeof(junk), &put, NULL) != 0 && put == sizeof(junk);
+  CloseHandle(f);
+  return ok;
+}
+
+static bool write_bad_bytecode_cso(const wchar_t *path) {
+  static const unsigned char payload[32] = {
+      0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02, 0x03, 0x04, 0x10, 0x20, 0x30, 0x40, 0x55, 0x66, 0x77, 0x88,
+      0xAA, 0xBB, 0xCC, 0xDD, 0x11, 0x22, 0x33, 0x44, 0x99, 0x88, 0x77, 0x66, 0x00, 0xFF, 0x0F, 0xF0,
+  };
+  ShaderKept head;
+  memcpy(head.magic, "MBSH", 4);
+  head.size = (UINT32)sizeof(payload);
+  head.hash = shader_fnv(payload, sizeof(payload), shader_fnv_start);
+  HANDLE f = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+  if (f == INVALID_HANDLE_VALUE) return false;
+  DWORD put = 0;
+  bool ok = WriteFile(f, &head, sizeof(head), &put, NULL) != 0 && put == sizeof(head) &&
+            WriteFile(f, payload, sizeof(payload), &put, NULL) != 0 && put == sizeof(payload);
+  CloseHandle(f);
+  return ok;
+}
+
+static bool render_custom_ps_pixels(Host *h, const WinD3DCore *core, ID3D11Buffer *cb, ID3D11PixelShader *ps,
+                                    uint8_t out_px[16 * 16 * 4]) {
+  ID3D11Texture2D *dst = texture(h, 16, 16, 1, D3D11_BIND_RENDER_TARGET, NULL);
+  ID3D11RenderTargetView *rtv = NULL;
+  bool ok = dst != NULL && SUCCEEDED(h->dev->CreateRenderTargetView(dst, NULL, &rtv)) && rtv != NULL;
+  if (ok) {
+    win_d3d_custom_constants(h->ctx, cb, 16, 16, NULL, 0);
+    ID3D11ShaderResourceView *in_srv[4] = {core->stand_srv, core->stand_srv, core->stand_srv, core->stand_srv};
+    win_d3d_custom_draw(h->ctx, core, cb, ps, rtv, 16, 16, in_srv);
+    ID3D11Buffer *null_cb = NULL;
+    ID3D11SamplerState *null_samp = NULL;
+    h->ctx->OMSetRenderTargets(0, NULL, NULL);
+    h->ctx->PSSetConstantBuffers(0, 1, &null_cb);
+    h->ctx->PSSetSamplers(0, 1, &null_samp);
+    h->ctx->RSSetState(NULL);
+    h->ctx->VSSetShader(NULL, NULL, 0);
+    h->ctx->PSSetShader(NULL, NULL, 0);
+    memset(out_px, 0, 16 * 16 * 4);
+    ok = read_tex_bgra(h, dst, 16, 16, out_px) != 0;
+  }
+  if (rtv) rtv->Release();
+  if (dst) dst->Release();
+  return ok;
+}
+
+static bool render_mesh_pipe_pixels(Host *h, const WinD3DCore *core, const WinD3DMeshPipe *pipe,
+                                    uint8_t out_px[16 * 16 * 4]) {
+  const float verts[4 * 4] = {
+      0.0f,  0.0f,  0.0f, 0.0f,
+      16.0f, 0.0f,  1.0f, 0.0f,
+      16.0f, 16.0f, 1.0f, 1.0f,
+      0.0f,  16.0f, 0.0f, 1.0f,
+  };
+  const int32_t indices[6] = {0, 1, 2, 0, 2, 3};
+  ID3D11Buffer *vb = NULL, *ib = NULL;
+  size_t vb_cap = 0, ib_cap = 0;
+  ID3D11Texture2D *dst = texture(h, 16, 16, 1, D3D11_BIND_RENDER_TARGET, NULL);
+  ID3D11RenderTargetView *rtv = NULL;
+  bool ok = dst != NULL && SUCCEEDED(h->dev->CreateRenderTargetView(dst, NULL, &rtv)) && rtv != NULL &&
+            SUCCEEDED(win_d3d_mesh_buf_reserve(h->dev, &vb, &vb_cap, 256, D3D11_BIND_VERTEX_BUFFER, sizeof(verts))) &&
+            SUCCEEDED(win_d3d_mesh_buf_reserve(h->dev, &ib, &ib_cap, 256, D3D11_BIND_INDEX_BUFFER, sizeof(indices))) &&
+            SUCCEEDED(win_d3d_mesh_buf_write(h->ctx, vb, verts, sizeof(verts))) &&
+            SUCCEEDED(win_d3d_mesh_buf_write(h->ctx, ib, indices, sizeof(indices)));
+  if (ok) {
+    float cmd[24];
+    fill_mesh_cmd(cmd, 0, 6, 0, 0, 0, 1.0f, 0.25f, 0.5f, 1.0f);
+    win_d3d_mesh_draw(h->ctx, pipe, core->sampler, core->stand_srv, vb, ib, rtv,
+                      16, 16, 1, cmd, 1, 4, 6, NULL, NULL);
+    ID3D11ShaderResourceView *null_srvs[2] = {NULL, NULL};
+    ID3D11Buffer *null_cb = NULL;
+    ID3D11SamplerState *null_samp = NULL;
+    h->ctx->PSSetShaderResources(0, 2, null_srvs);
+    h->ctx->OMSetRenderTargets(0, NULL, NULL);
+    h->ctx->OMSetBlendState(NULL, NULL, 0xffffffff);
+    h->ctx->VSSetConstantBuffers(0, 1, &null_cb);
+    h->ctx->PSSetConstantBuffers(0, 1, &null_cb);
+    h->ctx->PSSetSamplers(0, 1, &null_samp);
+    h->ctx->RSSetState(NULL);
+    h->ctx->VSSetShader(NULL, NULL, 0);
+    h->ctx->PSSetShader(NULL, NULL, 0);
+    h->ctx->IASetInputLayout(NULL);
+    memset(out_px, 0, 16 * 16 * 4);
+    ok = read_tex_bgra(h, dst, 16, 16, out_px) != 0;
+  }
+  if (rtv) rtv->Release();
+  if (dst) dst->Release();
+  if (ib) ib->Release();
+  if (vb) vb->Release();
+  return ok;
+}
+
+static void test_shader_disk_cache(Host *h) {
+  wchar_t custom_dir[MAX_PATH * 2];
+  wchar_t mesh_dir[MAX_PATH * 2];
+  bool have_custom_dir = make_temp_cache_dir(L"custom_cache", custom_dir, MAX_PATH * 2);
+  bool have_mesh_dir = make_temp_cache_dir(L"mesh_cache", mesh_dir, MAX_PATH * 2);
+  CHECK(have_custom_dir && have_mesh_dir);
+  if (!have_custom_dir || !have_mesh_dir) {
+    if (have_custom_dir) clear_dir_files(custom_dir, true);
+    if (have_mesh_dir) clear_dir_files(mesh_dir, true);
+    return;
+  }
+
+  // 1. Custom pixel shader cache: require_baked = true must not block runtime compile.
+  WinD3DCore ccore;
+  memset(&ccore, 0, sizeof(ccore));
+  WinD3DCoreOpts co;
+  memset(&co, 0, sizeof(co));
+  co.cache_dir = custom_dir;
+  co.require_baked = true;
+  co.async_kinds = false;
+  bool c_ok = win_d3d_core_init(&ccore, h->dev, &co);
+  CHECK(c_ok);
+  if (c_ok) {
+    CHECK(count_cso_files(custom_dir, NULL, 0, NULL, 0) == 0);
+
+    ID3D11Buffer *cb = NULL;
+    CHECK(SUCCEEDED(win_d3d_custom_cb_create(h->dev, &cb)) && cb != NULL);
+
+    static const char kSrcA[] = "float4 invar_frag(float2 uv) { return float4(1.0, 0.25, 0.0, 1.0); }\n";
+    static const char kSrcB[] = "float4 invar_frag(float2 uv) { return float4(0.0, 0.5, 1.0, 1.0); }\n";
+    wchar_t cso_a[MAX_PATH * 2];
+    wchar_t cso_b[MAX_PATH * 2];
+    ID3D11PixelShader *ps_cold = NULL, *ps_warm = NULL, *ps_heal = NULL, *ps_heal2 = NULL, *ps_b = NULL;
+    HRESULT hr = S_OK;
+    ID3DBlob *err = NULL;
+
+    // Cold compile: runtime_compiles +1, disk_hits +0, writes 1 .cso.
+    CHECK(win_d3d_custom_compile_cached(&ccore, h->dev, kSrcA, sizeof(kSrcA) - 1, &ps_cold, &hr, &err) ==
+              WIN_D3D_CUSTOM_OK &&
+          ps_cold != NULL);
+    if (err) { err->Release(); err = NULL; }
+    CHECK(stat_get(&ccore.runtime_compiles) == 1 && stat_get(&ccore.disk_hits) == 0);
+    CHECK(count_cso_files(custom_dir, cso_a, MAX_PATH * 2, NULL, 0) == 1);
+
+    // Warm hit: runtime_compiles unchanged, disk_hits +1, renders identical pixels.
+    CHECK(win_d3d_custom_compile_cached(&ccore, h->dev, kSrcA, sizeof(kSrcA) - 1, &ps_warm, &hr, &err) ==
+              WIN_D3D_CUSTOM_OK &&
+          ps_warm != NULL);
+    if (err) { err->Release(); err = NULL; }
+    CHECK(stat_get(&ccore.runtime_compiles) == 1 && stat_get(&ccore.disk_hits) == 1);
+    if (cb && ps_cold && ps_warm) {
+      uint8_t px_cold[16 * 16 * 4], px_warm[16 * 16 * 4];
+      CHECK(render_custom_ps_pixels(h, &ccore, cb, ps_cold, px_cold));
+      CHECK(render_custom_ps_pixels(h, &ccore, cb, ps_warm, px_warm));
+      CHECK(bgra_close(px_cold + (8 * 16 + 8) * 4, 0, 64, 255, 255));
+      CHECK(memcmp(px_cold, px_warm, sizeof(px_cold)) == 0);
+    }
+
+    // Corrupt header (truncated .cso): deleted and recompiled cleanly, then hits again.
+    CHECK(cso_a[0] != L'\0' && write_truncated_cso(cso_a));
+    CHECK(win_d3d_custom_compile_cached(&ccore, h->dev, kSrcA, sizeof(kSrcA) - 1, &ps_heal, &hr, &err) ==
+              WIN_D3D_CUSTOM_OK &&
+          ps_heal != NULL);
+    if (err) { err->Release(); err = NULL; }
+    CHECK(stat_get(&ccore.runtime_compiles) == 2 && stat_get(&ccore.disk_hits) == 1);
+    CHECK(count_cso_files(custom_dir, NULL, 0, NULL, 0) == 1);
+    if (ps_heal) { ps_heal->Release(); ps_heal = NULL; }
+
+    // Valid MBSH header + valid FNV-1a hash of invalid bytecode (CreatePixelShader fails): self-heals.
+    CHECK(write_bad_bytecode_cso(cso_a));
+    CHECK(win_d3d_custom_compile_cached(&ccore, h->dev, kSrcA, sizeof(kSrcA) - 1, &ps_heal2, &hr, &err) ==
+              WIN_D3D_CUSTOM_OK &&
+          ps_heal2 != NULL);
+    if (err) { err->Release(); err = NULL; }
+    CHECK(stat_get(&ccore.runtime_compiles) == 3 && stat_get(&ccore.disk_hits) == 1);
+    if (ps_heal2) { ps_heal2->Release(); ps_heal2 = NULL; }
+    CHECK(win_d3d_custom_compile_cached(&ccore, h->dev, kSrcA, sizeof(kSrcA) - 1, &ps_heal2, &hr, &err) ==
+              WIN_D3D_CUSTOM_OK &&
+          ps_heal2 != NULL);
+    if (err) { err->Release(); err = NULL; }
+    CHECK(stat_get(&ccore.runtime_compiles) == 3 && stat_get(&ccore.disk_hits) == 2);
+    if (ps_heal2) { ps_heal2->Release(); ps_heal2 = NULL; }
+
+    // Source change misses and writes a second .cso.
+    CHECK(win_d3d_custom_compile_cached(&ccore, h->dev, kSrcB, sizeof(kSrcB) - 1, &ps_b, &hr, &err) ==
+              WIN_D3D_CUSTOM_OK &&
+          ps_b != NULL);
+    if (err) { err->Release(); err = NULL; }
+    CHECK(stat_get(&ccore.runtime_compiles) == 4 && stat_get(&ccore.disk_hits) == 2);
+    CHECK(count_cso_files(custom_dir, cso_a, MAX_PATH * 2, cso_b, MAX_PATH * 2) == 2);
+    if (ps_b) { ps_b->Release(); ps_b = NULL; }
+    if (ps_warm) { ps_warm->Release(); ps_warm = NULL; }
+    if (ps_cold) { ps_cold->Release(); ps_cold = NULL; }
+    if (cb) { cb->Release(); cb = NULL; }
+  }
+  win_d3d_core_release(&ccore);
+
+  // 2. Mesh pipeline cache (VS + PS): require_baked = true must not block runtime compile.
+  WinD3DCore mcore;
+  memset(&mcore, 0, sizeof(mcore));
+  WinD3DCoreOpts mo;
+  memset(&mo, 0, sizeof(mo));
+  mo.cache_dir = mesh_dir;
+  mo.require_baked = true;
+  mo.async_kinds = false;
+  bool m_ok = win_d3d_core_init(&mcore, h->dev, &mo);
+  CHECK(m_ok);
+  if (m_ok) {
+    CHECK(count_cso_files(mesh_dir, NULL, 0, NULL, 0) == 0);
+
+    // Key sensitivity: changing tag, source, entry, or target yields a distinct key,
+    // and an alternate-key .cso on disk is ignored (cache miss) and left untouched.
+    static const char kAltSrcA[] = "float4 vs_main() : SV_Position { return float4(0, 0, 0, 1); }\n";
+    static const char kAltSrcB[] = "float4 vs_main() : SV_Position { return float4(1, 0, 0, 1); }\n";
+    UINT64 k_alt = win_d3d_mesh_shader_key("invar_mesh_vs_v1", 17, kAltSrcA, sizeof(kAltSrcA) - 1,
+                                           "vs_main", 8, "vs_4_0", 7);
+    CHECK(k_alt != win_d3d_mesh_shader_key("invar_mesh_vs_v2", 17, kAltSrcA, sizeof(kAltSrcA) - 1,
+                                           "vs_main", 8, "vs_4_0", 7));
+    CHECK(k_alt != win_d3d_mesh_shader_key("invar_mesh_vs_v1", 17, kAltSrcB, sizeof(kAltSrcB) - 1,
+                                           "vs_main", 8, "vs_4_0", 7));
+    CHECK(k_alt != win_d3d_mesh_shader_key("invar_mesh_vs_v1", 17, kAltSrcA, sizeof(kAltSrcA) - 1,
+                                           "ps_main", 8, "vs_4_0", 7));
+    CHECK(k_alt != win_d3d_mesh_shader_key("invar_mesh_vs_v1", 17, kAltSrcA, sizeof(kAltSrcA) - 1,
+                                           "vs_main", 8, "ps_4_0", 7));
+    wchar_t decoy_path[MAX_PATH * 2 + 32];
+    bool have_decoy = shader_path(&mcore, decoy_path, MAX_PATH * 2, k_alt) && write_bad_bytecode_cso(decoy_path);
+    CHECK(have_decoy);
+    CHECK(count_cso_files(mesh_dir, NULL, 0, NULL, 0) == 1);
+
+    WinD3DMeshPipe mp;
+    memset(&mp, 0, sizeof(mp));
+    uint8_t px_cold[16 * 16 * 4], px_warm[16 * 16 * 4];
+    memset(px_cold, 0, sizeof(px_cold));
+    memset(px_warm, 0, sizeof(px_warm));
+    // Cold compile: misses alternate-key decoy, runtime_compiles +2, disk_hits +0, writes 2 new .cso.
+    bool cold_ok = SUCCEEDED(win_d3d_mesh_pipe_create_cached(&mcore, h->dev, &mp)) && win_d3d_mesh_pipe_ready(&mp);
+    CHECK(cold_ok);
+    CHECK(stat_get(&mcore.runtime_compiles) == 2 && stat_get(&mcore.disk_hits) == 0);
+    CHECK(have_decoy && GetFileAttributesW(decoy_path) != INVALID_FILE_ATTRIBUTES);
+    CHECK(count_cso_files(mesh_dir, NULL, 0, NULL, 0) == 3);
+    if (cold_ok) {
+      CHECK(render_mesh_pipe_pixels(h, &mcore, &mp, px_cold));
+      CHECK(bgra_close(px_cold + (8 * 16 + 8) * 4, 255, 128, 64, 255));
+    }
+    if (have_decoy) DeleteFileW(decoy_path);
+    wchar_t mcso_0[MAX_PATH * 2], mcso_1[MAX_PATH * 2];
+    CHECK(count_cso_files(mesh_dir, mcso_0, MAX_PATH * 2, mcso_1, MAX_PATH * 2) == 2);
+    win_d3d_mesh_pipe_release(&mp);
+
+    // Warm hit: runtime_compiles unchanged, disk_hits +2, pipeline ready, renders identical pixels.
+    bool warm_ok = SUCCEEDED(win_d3d_mesh_pipe_create_cached(&mcore, h->dev, &mp)) && win_d3d_mesh_pipe_ready(&mp);
+    CHECK(warm_ok);
+    CHECK(stat_get(&mcore.runtime_compiles) == 2 && stat_get(&mcore.disk_hits) == 2);
+    if (cold_ok && warm_ok) {
+      CHECK(render_mesh_pipe_pixels(h, &mcore, &mp, px_warm));
+      CHECK(memcmp(px_cold, px_warm, sizeof(px_cold)) == 0);
+    }
+    win_d3d_mesh_pipe_release(&mp);
+
+    // Corrupt one .cso (truncated header): self-heals only that stage (runtime +1, disk +1).
+    CHECK(mcso_0[0] != L'\0' && write_truncated_cso(mcso_0));
+    CHECK(SUCCEEDED(win_d3d_mesh_pipe_create_cached(&mcore, h->dev, &mp)) && win_d3d_mesh_pipe_ready(&mp));
+    CHECK(stat_get(&mcore.runtime_compiles) == 3 && stat_get(&mcore.disk_hits) == 3);
+    win_d3d_mesh_pipe_release(&mp);
+
+    // Corrupt both .cso files with valid MBSH header + valid hash of garbage bytes: both self-heal.
+    CHECK(mcso_0[0] != L'\0' && mcso_1[0] != L'\0' && write_bad_bytecode_cso(mcso_0) && write_bad_bytecode_cso(mcso_1));
+    CHECK(SUCCEEDED(win_d3d_mesh_pipe_create_cached(&mcore, h->dev, &mp)) && win_d3d_mesh_pipe_ready(&mp));
+    CHECK(stat_get(&mcore.runtime_compiles) == 5 && stat_get(&mcore.disk_hits) == 3);
+    win_d3d_mesh_pipe_release(&mp);
+
+    // Verify healed cache hits again on both VS and PS.
+    CHECK(SUCCEEDED(win_d3d_mesh_pipe_create_cached(&mcore, h->dev, &mp)) && win_d3d_mesh_pipe_ready(&mp));
+    CHECK(stat_get(&mcore.runtime_compiles) == 5 && stat_get(&mcore.disk_hits) == 5);
+    win_d3d_mesh_pipe_release(&mp);
+  }
+  win_d3d_core_release(&mcore);
+  clear_dir_files(custom_dir, true);
+  clear_dir_files(mesh_dir, true);
+}
+
 int main(void) {
   Host h;
   if (!host_open(&h)) return 1;
@@ -621,6 +966,7 @@ int main(void) {
     test_refused(&h);
     test_release(&h);
     test_mesh_pass(&h);
+    test_shader_disk_cache(&h);
   }
   host_close(&h);
   ULONG after = refs_of(h.dev);
