@@ -251,6 +251,7 @@ INPUTS = {
     # win-embed-smoke, while limiting `.pion` inputs to the exact transitive
     # `[dependencies]` closure (excluding test files and nested sub-packages).
     "embed": COMMON_ALL + HOST_AND_EMBED + IMPORT_FIXTURE + REMOTE_E2E + (
+        "packages/host/remote/iv_d3d11.cpp",
         "packages/host/remote/iv_gpu.h",
         "packages/host/wire/iv_wire.c",
         "packages/host/wire/iv_wire.h",
@@ -577,6 +578,7 @@ CASES = {
     ),
     ("shaders", "embed"): (
         "packages/host/native/win_render.cpp",
+        "packages/host/remote/iv_d3d11.cpp",
         "pion.lock",
     ),
     ("shaders-bake", "shaders", "host"): (
@@ -603,7 +605,7 @@ CASES = {
         "packages/host/tests/win_render_test.cpp", "packages/host/tests/WIN_VBUF_TEST.CPP",
         "packages/host/tests/win_v19_portable_hlsl.h", "packages/host/tests/win_display_capture_stream_test.h",
         "packages/host/tests/win_layer_import_test.h",
-        "packages/host/remote/iv_d3d11.cpp", "packages/host/tests/iv_d3d11_test.cpp",
+        "packages/host/tests/iv_d3d11_test.cpp",
         "packages/host/tests/iv_d3d11_e2e_test.cpp",
     ),
     ("host",): (
@@ -625,7 +627,8 @@ CASES = {
         "packages/ui/src/a11y.pion", "packages/ui/src/app.pion",
         "packages/updater_cli/src/main.pion", "packages/hostapi/src/host.pion",
         "packages/hostapi/native/wake_bridge.c", "examples/embed_host/guest/pion.toml",
-        "examples/embed_host/guest/src/main.pion", "examples/backdrop_probe/pion.toml",
+        "examples/embed_host/guest/src/main.pion", "examples/embed_host/remote_pixels_win.cpp",
+        "examples/backdrop_probe/pion.toml",
         "examples/backdrop_probe/src/main.pion", "scripts/ci-prune-caches.sh",
         "scripts/ci-win-updater.ps1",
         "scripts/ci-win-embed.cmd",
@@ -713,6 +716,7 @@ def self_test():
             )
         for extra in (
             "examples/embed_host/host_win.c",
+            "examples/embed_host/remote_pixels_win.cpp",
             "packages/film/tests/win_film_bridge_test.c",
             "packages/host/tests/first_window_test.c",
             "packages/host/tests/bands_test.c",

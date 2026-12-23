@@ -1222,6 +1222,7 @@ jobs:
           !/packages/host/native/scroll_phase.h
           /packages/host/compat/**
           /packages/host/tools/fetch-webview2.sh
+          /packages/host/remote/iv_d3d11.cpp
           /packages/host/remote/iv_host.c
           /packages/host/remote/iv_host.h
           /packages/host/remote/iv_gpu.h
@@ -1287,6 +1288,42 @@ jobs:
             exit 1
           fi
           echo "Checked out $got in $((SECONDS - t0))s"
+
+      - name: Resolve pinned gpu commit SHA from pion.lock
+        id: gpu-rev
+        shell: bash
+        run: |
+          set -euo pipefail
+          GPU_REV=$(awk '
+            /^\[\[package\]\]/ { in_gpu = 0; next }
+            /^name = "gpu"$/ { in_gpu = 1; next }
+            in_gpu && /^rev = "/ { gsub(/^rev = "|"$/, ""); print; exit }
+          ' pion.lock)
+          if ! [[ "$GPU_REV" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "ERROR: could not extract 40-char gpu commit SHA from pion.lock (got: '$GPU_REV')" >&2
+            exit 1
+          fi
+          echo "rev=$GPU_REV" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch pinned gpu native sources for remote_pixels_win
+        env:
+          GPU_REV: ${{ steps.gpu-rev.outputs.rev }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Fetching AFK-surf/pion-native packages/gpu/native @ $GPU_REV"
+          mkdir -p build_win_embed/gpu_native
+          pids=()
+          for f in pion_gpu.h pion_gpu_host.h pion_gpu_backend.h pion_gpu.c pion_gpu_d3d11.c; do
+            curl -fsSL --retry 3 --retry-all-errors "https://raw.githubusercontent.com/AFK-surf/pion-native/${GPU_REV}/packages/gpu/native/${f}" \
+              -o "build_win_embed/gpu_native/${f}" &
+            pids+=($!)
+          done
+          rc=0
+          for pid in "${pids[@]}"; do
+            wait "$pid" || rc=1
+          done
+          exit "$rc"
 
       - name: Restore WebView2 SDK cache
         # The SDK is pinned (V= in fetch-webview2.sh, hashed into the key): an immutable NuGet download, kept per pin.
@@ -1665,20 +1702,31 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Updater E2E exited $LASTEXITCODE" }
             $updaterMs = $tUpd.ElapsedMilliseconds
             $tRemote = [System.Diagnostics.Stopwatch]::StartNew()
-            $remoteHostBuild = Start-Process cl.exe -NoNewWindow -PassThru -ArgumentList @(
-              '/nologo', '/O2', '/std:c11', '/W4', '/WX', '/utf-8', '/D_CRT_SECURE_NO_WARNINGS',
-              '/Ipackages\host_remote\native', '/Ipackages\host\remote', '/Ipackages\host\wire',
-              'examples\embed_host\remote_smoke_win.c', 'packages\host\wire\iv_wire.c',
-              '/Fo:build_win_embed\', '/Fe:build_win_embed\remote_smoke_win.exe'
-            )
+            $pxObj = 'build_win_embed\remote_pixels_obj'
+            $pxCmd = "`$ErrorActionPreference = 'Stop'; New-Item -ItemType Directory -Force -Path '$pxObj' | Out-Null; " +
+              "& cl.exe /nologo /c /O2 /std:c11 /W4 /WX /utf-8 /D_CRT_SECURE_NO_WARNINGS packages\host\wire\iv_wire.c /Fo:$pxObj\; if (`$LASTEXITCODE) { exit `$LASTEXITCODE }; " +
+              "& cl.exe /nologo /c /O2 /DPION_GPU_HOST_ONLY /Ibuild_win_embed\gpu_native build_win_embed\gpu_native\pion_gpu.c build_win_embed\gpu_native\pion_gpu_d3d11.c /Fo:$pxObj\; if (`$LASTEXITCODE) { exit `$LASTEXITCODE }; " +
+              "& cl.exe /nologo /O2 /EHsc /W3 /WX /utf-8 /D_CRT_SECURE_NO_WARNINGS /Ipackages\host_remote\native /Ipackages\host\native /Ipackages\host\remote /Ipackages\host\wire /Ibuild_win_embed\gpu_native examples\embed_host\remote_pixels_win.cpp packages\host\remote\iv_d3d11.cpp $pxObj\iv_wire.obj $pxObj\pion_gpu.obj $pxObj\pion_gpu_d3d11.obj /Fo:$pxObj\ /Fe:build_win_embed\remote_pixels_win.exe /link d3d11.lib d3dcompiler.lib; exit `$LASTEXITCODE"
+            $pxEnc = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($pxCmd))
+            $remoteHostBuild = $null
+            $remotePixelsBuild = $null
+            $remoteGuestRC = -1
             try {
+              $remoteHostBuild = Start-Process cl.exe -NoNewWindow -PassThru -ArgumentList @(
+                '/nologo', '/O2', '/std:c11', '/W4', '/WX', '/utf-8', '/D_CRT_SECURE_NO_WARNINGS',
+                '/Ipackages\host_remote\native', '/Ipackages\host\remote', '/Ipackages\host\wire',
+                'examples\embed_host\remote_smoke_win.c', 'packages\host\wire\iv_wire.c',
+                '/Fo:build_win_embed\', '/Fe:build_win_embed\remote_smoke_win.exe'
+              )
+              $remotePixelsBuild = Start-Process pwsh -NoNewWindow -PassThru -ArgumentList @('-NoProfile', '-NonInteractive', '-EncodedCommand', $pxEnc)
               & $env:PIONC build --no-main --emit-cdylib build_win_embed\remote_guest.dll examples\embed_host\remote_guest
               $remoteGuestRC = $LASTEXITCODE
             } finally {
-              $remoteHostBuild.WaitForExit()
+              if ($remoteHostBuild) { $remoteHostBuild.WaitForExit() }
+              if ($remotePixelsBuild) { $remotePixelsBuild.WaitForExit() }
             }
-            if ($remoteGuestRC -ne 0 -or $remoteHostBuild.ExitCode -ne 0) {
-              throw "Remote guest build exited $remoteGuestRC, remote smoke host build exited $($remoteHostBuild.ExitCode)"
+            if ($remoteGuestRC -ne 0 -or $remoteHostBuild.ExitCode -ne 0 -or $remotePixelsBuild.ExitCode -ne 0) {
+              throw "Remote guest build exited $remoteGuestRC, remote smoke host build exited $($remoteHostBuild.ExitCode), remote pixels host build exited $($remotePixelsBuild.ExitCode)"
             }
             $remImps = & dumpbin /nologo /imports build_win_embed\remote_guest.dll
             if ($LASTEXITCODE -ne 0) { throw "dumpbin /imports remote_guest.dll failed ($LASTEXITCODE)" }
@@ -1689,6 +1737,8 @@ jobs:
             }
             & build_win_embed\remote_smoke_win.exe build_win_embed\remote_guest.dll
             if ($LASTEXITCODE -ne 0) { throw "remote_smoke_win.exe failed ($LASTEXITCODE)" }
+            & build_win_embed\remote_pixels_win.exe build_win_embed\remote_guest.dll
+            if ($LASTEXITCODE -ne 0) { throw "remote_pixels_win.exe failed ($LASTEXITCODE)" }
             Write-Host "fg_preflight timing: probe_build=${buildMs}ms updater=${updaterMs}ms remote=$($tRemote.ElapsedMilliseconds)ms"
 
           } finally {

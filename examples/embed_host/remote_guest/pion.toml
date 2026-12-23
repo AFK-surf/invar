@@ -7,7 +7,10 @@ edition = "2026"
 [dependencies]
 host_remote = { path = "../../../packages/host_remote" }
 hostapi = { path = "../../../packages/hostapi" }
+shader_source = { path = "../../../packages/shader_source" }
+signals = { path = "../../../packages/signals" }
 ui = { path = "../../../packages/ui" }
+view = { path = "../../../packages/view" }
 
 [link.windows]
 flags = [
@@ -20,11 +23,18 @@ flags = [
   "-Wl,/EXPORT:remote_smoke_import_done_count",
   "-Wl,/EXPORT:remote_smoke_import_last_ok",
   "-Wl,/EXPORT:remote_smoke_g3d_buffer_create",
+  "-Wl,/EXPORT:remote_pixels_start",
+  "-Wl,/EXPORT:remote_pixels_select",
+  "-Wl,/EXPORT:remote_pixels_last_ok",
+  "-Wl,/EXPORT:remote_pixels_warp_active",
+  "-Wl,/EXPORT:remote_pixels_import_done_count",
+  "-Wl,/EXPORT:remote_pixels_import_last_ok",
   "-Wl,/EXPORT:iv_remote_configure",
   "-Wl,/EXPORT:iv_remote_attach",
   "-Wl,/EXPORT:iv_remote_detach",
   "-Wl,/EXPORT:iv_remote_resize",
   "-Wl,/EXPORT:iv_remote_tick",
+  "-Wl,/EXPORT:iv_remote_invalidate",
   "-Wl,/EXPORT:iv_remote_retire",
   "-Wl,/EXPORT:iv_remote_ops_report",
 ]

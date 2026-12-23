@@ -1,17 +1,34 @@
 import "host_remote"
 import "hostapi"
+import "shader_source"
+import "signals"
 import "ui"
+import "view"
 
 struct SmokeState {
   mut imp_tgt : Option[ui::ShaderTarget]
   mut imp_done_count : Int
   mut imp_last_ok : Int
+  scene : signals::Signal[Int]
+  warp_on : signals::Signal[Bool]
+  mut px_imp_frame : Int
+  mut px_imp_done_count : Int
+  mut px_imp_last_ok : Int
+  mut px_last_ok : Int
+  mut px_warp_layer : Option[ui::EffectLayer]
 }
 
 let st : SmokeState = SmokeState::{
   imp_tgt: None,
   imp_done_count: 0,
   imp_last_ok: 0,
+  scene: signals::signal(0),
+  warp_on: signals::signal(false),
+  px_imp_frame: 0,
+  px_imp_done_count: 0,
+  px_imp_last_ok: 0,
+  px_last_ok: 0,
+  px_warp_layer: None,
 }
 
 pub extern "C" fn remote_smoke_install() -> Unit {
@@ -68,3 +85,207 @@ pub extern "C" fn remote_smoke_g3d_buffer_create(id : Int, usage : Int) -> Int {
   data[15] = (0x3C).to_byte()
   if hostapi::gpu3d_buffer_create(id, usage, data) { 1 } else { 0 }
 }
+
+fn build_shader_scene(host : view::View) -> Unit {
+  let tgt = ui::ShaderTarget::new(64, 64)
+  tgt.bind(host)
+  let src = shader_source::ShaderSource::per_backend(
+    msl="",
+    glsl="",
+    hlsl="float4 invar_frag(float2 uv) { return float4(0.20, 0.80, 0.40, 1.0); }\n",
+  )
+  match ui::CustomShader::compile(src) {
+    Some(sh) => {
+      sh.bind(host)
+      st.px_last_ok = if sh.run(tgt) { 1 } else { 0 }
+    }
+    None => st.px_last_ok = 0
+  }
+  let slot = host.box(fn(_) { () }).over_xy(8.0, 8.0).width(64.0).height(64.0)
+  let _ = ui::shader_view(slot, tgt)
+}
+
+fn build_warp_scene(host : view::View) -> Unit {
+  let stage = host
+  .box(fn(s : view::View) {
+    let _ = s.row(true)
+    let _ = s.box(fn(l : view::View) {
+      let _ = l.width(32.0).height(64.0).ground(ui::rgba(240, 20, 20, 255))
+    })
+    let _ = s.box(fn(r : view::View) {
+      let _ = r.width(32.0).height(64.0).ground(ui::rgba(20, 20, 240, 255))
+    })
+  })
+  .over_xy(8.0, 8.0)
+  .width(64.0)
+  .height(64.0)
+  let el = ui::effect_layer(stage, fn() {
+    if st.warp_on.get() {
+      let grid = ui::WarpGrid::from_displacement(4, 4, fn(u : Double, v : Double) -> (Double, Double) {
+        let edge = 4.0 * u * (1.0 - u) * 4.0 * v * (1.0 - v)
+        (0.18 * edge, 0.0)
+      })
+      ui::Effect::warp(ui::WarpFrame::new(grid, blur=1.5, dim=0.25))
+    } else {
+      ui::Effect::none()
+    }
+  })
+  st.px_warp_layer = Some(el)
+  st.px_last_ok = 1
+}
+
+fn build_import_scene(host : view::View) -> Unit {
+  let imp_tgt = ui::ShaderTarget::new(64, 64)
+  imp_tgt.bind(host)
+  let out_tgt = ui::ShaderTarget::new(64, 64)
+  out_tgt.bind(host)
+  st.px_imp_done_count = 0
+  st.px_imp_last_ok = 0
+  let ok_imp = ui::texture_import_to_target(st.px_imp_frame, 64, 64, imp_tgt, fn(res : Bool) {
+    st.px_imp_done_count += 1
+    st.px_imp_last_ok = if res { 1 } else { -1 }
+  })
+  let src = shader_source::ShaderSource::per_backend(
+    msl="",
+    glsl="",
+    hlsl="float4 invar_frag(float2 uv) { float4 col = invar_tex0(uv); return float4(col.b, col.g, col.r, col.a); }\n",
+  )
+  let ok_run = match ui::CustomShader::compile(src) {
+    Some(sh) => {
+      sh.bind(host)
+      sh.run(out_tgt, inputs=[imp_tgt.texture_id()])
+    }
+    None => false
+  }
+  st.px_last_ok = if ok_imp && ok_run { 1 } else { 0 }
+  let slot = host.box(fn(_) { () }).over_xy(8.0, 8.0).width(64.0).height(64.0)
+  let _ = ui::shader_view(slot, out_tgt)
+}
+
+fn build_gpu3d_scene(host : view::View) -> Unit {
+  let tgt = ui::ShaderTarget::new(64, 64)
+  tgt.bind(host)
+  // Two triangles: near yellow (z=0.3) drawn first, wider far cyan (z=0.8) drawn second.
+  // Depth test (Less) must keep center yellow while exposing far cyan outside the near triangle.
+  let vb_data = Bytes::new(72)
+  // Near triangle (z = 0.3)
+  vb_data.write_f32_le(0, 0.0.to_float())
+  vb_data.write_f32_le(4, 0.5.to_float())
+  vb_data.write_f32_le(8, 0.3.to_float())
+  vb_data.write_f32_le(12, (-0.5).to_float())
+  vb_data.write_f32_le(16, (-0.5).to_float())
+  vb_data.write_f32_le(20, 0.3.to_float())
+  vb_data.write_f32_le(24, 0.5.to_float())
+  vb_data.write_f32_le(28, (-0.5).to_float())
+  vb_data.write_f32_le(32, 0.3.to_float())
+  // Far triangle (z = 0.8)
+  vb_data.write_f32_le(36, 0.0.to_float())
+  vb_data.write_f32_le(40, 0.85.to_float())
+  vb_data.write_f32_le(44, 0.8.to_float())
+  vb_data.write_f32_le(48, (-0.85).to_float())
+  vb_data.write_f32_le(52, (-0.75).to_float())
+  vb_data.write_f32_le(56, 0.8.to_float())
+  vb_data.write_f32_le(60, 0.85.to_float())
+  vb_data.write_f32_le(64, (-0.75).to_float())
+  vb_data.write_f32_le(68, 0.8.to_float())
+  let hlsl = "struct VOut { float4 pos : SV_Position; float z : TEXCOORD0; };\n" +
+  "VOut vs_main(float3 pos : ATTR0) { VOut o; o.pos = float4(pos, 1.0); o.z = pos.z; return o; }\n" +
+  "float4 ps_main(VOut v) : SV_Target { return (v.z < 0.5) ? float4(1.0, 0.9, 0.1, 1.0) : float4(0.1, 0.9, 0.9, 1.0); }\n"
+  let desc = ui::Gpu3dPipelineDesc::{
+    ..ui::Gpu3dPipelineDesc::default(),
+    shader: ui::Gpu3dShaderSource::per_backend(
+      hlsl=hlsl,
+      hlsl_vertex_entry="vs_main",
+      hlsl_fragment_entry="ps_main",
+    ),
+    vertex_layout: ui::Gpu3dVertexLayout::{
+      stride: 12,
+      attrs: [
+        ui::Gpu3dVertexAttr::{
+          location: 0,
+          format: ui::Gpu3dVertexFormat::Float32x3,
+          offset: 0,
+        },
+      ],
+    },
+    color_format: ui::Gpu3dTargetFormat::Rgba8,
+    has_depth: true,
+    sample_count: 1,
+    topology: ui::Gpu3dTopology::TriangleList,
+    cull_mode: ui::Gpu3dCullMode::None,
+    depth_state: ui::Gpu3dDepthState::less(),
+    blend_state: ui::Gpu3dBlendState::disabled(),
+  }
+  let ok = match (ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Vertex, vb_data), ui::Gpu3dPipeline::new(desc)) {
+    (Some(vb), Some(pipe)) => {
+      vb.bind(host)
+      pipe.bind(host)
+      let draw = ui::Gpu3dDrawCall::{
+        ..ui::Gpu3dDrawCall::default(),
+        pipeline: pipe,
+        vertex_buffers: [vb],
+        count: 6,
+      }
+      let pass = ui::Gpu3dPassDesc::{
+        ..ui::Gpu3dPassDesc::default(),
+        has_depth: true,
+        sample_count: 1,
+        clear_color: Some((0.05.to_float(), 0.1.to_float(), 0.2.to_float(), 1.0.to_float())),
+        clear_depth: Some(1.0.to_float()),
+        draws: [draw],
+      }
+      tgt.draw_3d(pass)
+    }
+    _ => false
+  }
+  st.px_last_ok = if ok { 1 } else { 0 }
+  let slot = host.box(fn(_) { () }).over_xy(8.0, 8.0).width(64.0).height(64.0)
+  let _ = ui::shader_view(slot, tgt)
+}
+
+fn build_pixels_scene(root : view::View) -> Unit {
+  let _ = root.fill().ground(ui::rgba(40, 40, 40, 255))
+  root.pick(
+    fn() { st.scene.get() },
+    fn(host : view::View, sc : Int) {
+      let _ = host.fill()
+      st.px_warp_layer = None
+      match sc {
+        1 => build_shader_scene(host)
+        2 => build_warp_scene(host)
+        3 => build_import_scene(host)
+        4 => build_gpu3d_scene(host)
+        _ => ()
+      }
+    },
+    at_once=true,
+  )
+}
+
+pub extern "C" fn remote_pixels_start() -> Unit {
+  ui::embed_start(fn(_wid, _what) {
+    fn(root : view::View) { build_pixels_scene(root) }
+  })
+}
+
+pub extern "C" fn remote_pixels_select(scene_id : Int, arg : Int) -> Unit {
+  st.px_last_ok = 0
+  if scene_id == 2 {
+    st.warp_on.set(arg != 0)
+  } else if scene_id == 3 {
+    st.px_imp_frame = arg
+  }
+  st.scene.set(scene_id)
+}
+
+pub extern "C" fn remote_pixels_last_ok() -> Int { st.px_last_ok }
+
+pub extern "C" fn remote_pixels_warp_active() -> Int {
+  match st.px_warp_layer {
+    Some(el) => if el.is_active() { 1 } else { 0 }
+    None => 0
+  }
+}
+
+pub extern "C" fn remote_pixels_import_done_count() -> Int { st.px_imp_done_count }
+pub extern "C" fn remote_pixels_import_last_ok() -> Int { st.px_imp_last_ok }
