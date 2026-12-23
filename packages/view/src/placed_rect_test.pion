@@ -1,0 +1,64 @@
+test "placed rect: a live measurement does not replace just the size of a scaled box" {
+  let t = Tree::new(fn(_) { () })
+  let b = t.root().box(fn(v) { v.width(80.0).height(30.0).scale(1.5) })
+  t.frame(400.0, 200.0, now=0.0)
+  let before = b.rect()
+  debug_assert(before.2 == 120.0 && before.3 == 45.0, "scaled")
+  b.width(160.0).height(60.0)
+  debug_assert(b.laid_size() == (160.0, 60.0), "new measurement")
+  debug_assert(b.rect() == before, "still placed: \{ob_r(b.rect())}")
+  t.frame(400.0, 200.0, now=10.0)
+  debug_assert(b.rect().2 == 240.0 && b.rect().3 == 90.0, "next placement")
+  t.dispose()
+}
+
+test "placed rect: nested contents take the union of the same placement" {
+  let t = Tree::new(fn(root) { root.row(true) })
+  let boxes : Array[View] = []
+  let slot = t.root().contents(fn(outer) {
+    boxes.push(outer.box(fn(v) { v.width(30.0).height(20.0) }))
+    outer.contents(fn(inner) {
+      boxes.push(inner.box(fn(v) { v.width(40.0).height(10.0) }))
+    })
+  })
+  t.frame(400.0, 200.0, now=0.0)
+  let before = slot.rect()
+  boxes[0].width(50.0)
+  boxes[1].width(100.0)
+  debug_assert(boxes[1].laid_window_now().2 == 100.0, "live")
+  debug_assert(slot.rect() == before && before.2 == 70.0, "still placed: \{ob_r(slot.rect())}")
+  t.frame(400.0, 200.0, now=10.0)
+  debug_assert(slot.rect().2 == 150.0, "union after placement")
+  t.dispose()
+}
+
+test "placed rect: a live query in the first observer cannot swallow the next notification" {
+  let t = Tree::new(fn(_) { () })
+  let b = t.root().box(fn(v) { v.width(80.0).height(20.0) })
+  let seen : Array[Double] = []
+  b.on_layout(fn(_, _, w, _) {
+    if w == 80.0 {
+      b.width(160.0)
+      debug_assert(b.laid_place_now().2 == 160.0, "live measurement")
+    }
+  })
+  b.on_layout(fn(_, _, w, _) { seen.push(w) })
+  t.frame(400.0, 200.0, now=0.0)
+  debug_assert(seen == [80.0, 160.0], "first width: \{seen[0]}, count: \{seen.length()}")
+  t.dispose()
+}
+
+test "placed rect: a new box has no placed size and empty contents have no bounds" {
+  let t = Tree::new(fn(_) { () })
+  let empty = t.root().contents(fn(_) { () })
+  let zero = (0.0, 0.0, 0.0, 0.0)
+  debug_assert(empty.rect() == zero, "empty before placement")
+  t.frame(400.0, 200.0, now=0.0)
+  let b = t.root().box(fn(v) { v.width(80.0).height(20.0) })
+  debug_assert(b.laid_size() == (80.0, 20.0), "measured")
+  debug_assert(b.rect() == zero, "new box: \{ob_r(b.rect())}")
+  t.frame(400.0, 200.0, now=10.0)
+  debug_assert(b.rect().2 == 80.0 && b.rect().3 == 20.0, "first placement")
+  debug_assert(empty.rect() == zero, "empty after placement")
+  t.dispose()
+}
