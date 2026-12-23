@@ -1392,6 +1392,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
       record_frame_damage(c)
     }
   })
+  perf_budget_mark_paint_measured()
   hostapi::work_part(fn() { "paint/ahead" }, fn() { glyphs_ahead() })
   // (optional in-frame looks comparison hook: reference paint with view_blocks bypassed and view_paint_work preserved)
   match in_frame_looks_hook.v {

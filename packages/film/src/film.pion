@@ -475,6 +475,102 @@ fn view_faults_ok(faults : Array[String], capture : String, held : Bool) -> Bool
   !held || faults.length() == 0
 }
 
+/// Deterministic performance summary captured during an offscreen `picture` or `film` run.
+/// `elapsed_ms` is informational only (never a hard pass/fail threshold).
+pub struct FilmPerfSummary {
+  pub mode : String
+  pub out_path : String
+  pub width_pt : Double
+  pub height_pt : Double
+  pub scale : Double
+  pub width_px : Int
+  pub height_px : Int
+  pub frames_asked : Int
+  pub frames_drawn : Int
+  pub elapsed_ms : Double
+  pub counts : ui::PerfCounts
+  pub report : ui::PerfBudgetReport
+}
+
+// invar-process-global: last offscreen picture/film performance summary
+let last_film_perf : signals::Ref[Option[FilmPerfSummary]] = ui::ref_new(None)
+
+/// Serialize a `FilmPerfSummary` into RFC 8259 JSON (reusing `ui::perf_budget_film_json` / `codec::Json`).
+pub fn FilmPerfSummary::to_json(self : FilmPerfSummary) -> String {
+  ui::perf_budget_film_json(
+    self.mode,
+    self.out_path,
+    self.width_pt,
+    self.height_pt,
+    self.scale,
+    self.width_px,
+    self.height_px,
+    self.frames_asked,
+    self.frames_drawn,
+    self.elapsed_ms,
+    self.report,
+  )
+}
+
+/// Return the performance summary from the most recent `picture` or `film` call, if any.
+pub fn film_perf_summary() -> Option[FilmPerfSummary] {
+  last_film_perf.v
+}
+
+/// Return the JSON string for the most recent `picture` or `film` call (`"{}"` before any capture).
+pub fn film_perf_json() -> String {
+  match last_film_perf.v {
+    Some(s) => s.to_json()
+    None => "{}"
+  }
+}
+
+fn record_film_perf(
+  mode : String,
+  out_path : String,
+  w : Double,
+  h : Double,
+  scale : Double,
+  frames_asked : Int,
+  frames_drawn : Int,
+  elapsed_ms : Double,
+  counts : ui::PerfCounts,
+  sp : hostapi::SurfacePart,
+  write_sidecar : Bool,
+) -> Unit {
+  let clean_counts = ui::PerfCounts::{
+    ..counts,
+    frames: if counts.frames > 0 { counts.frames } else if frames_drawn > 0 { frames_drawn } else if frames_asked > 0 { frames_asked } else { 1 },
+  }
+  let report = ui::evaluate_perf_budget(
+    clean_counts,
+    ui::PerfBudget::default(),
+    surface_part=sp,
+    idle_mode=false,
+  )
+  let summary = FilmPerfSummary::{
+    mode,
+    out_path,
+    width_pt: w,
+    height_pt: h,
+    scale,
+    width_px: (w * scale).round().to_int(),
+    height_px: (h * scale).round().to_int(),
+    frames_asked,
+    frames_drawn,
+    elapsed_ms: if elapsed_ms >= 0.0 && !is_nan_d(elapsed_ms) && !is_inf_d(elapsed_ms) { elapsed_ms } else { 0.0 },
+    counts: clean_counts,
+    report,
+  }
+  last_film_perf.v = Some(summary)
+  if write_sidecar && out_path != "" {
+    let sidecar = out_path + ".perf.json"
+    if !write_file_string(sidecar, summary.to_json() + "\n") {
+      say("\{mode}: could not write perf sidecar \{sidecar}")
+    }
+  }
+}
+
 /// Render a pure-tree `view::View` scene offscreen via native GPU (Metal / EGL-GLES3) to a PNG file at `path`.
 /// `async_write=true` writes the PNG behind on Apple while the next picture is drawn: `true` then says the picture
 /// was taken, and `flush_pictures()` waits for every such PNG and tells whether all were written (the process waits
@@ -509,6 +605,7 @@ pub fn picture(
   solid_glass~ : Bool = false,
   async_write~ : Bool = false,
   p3~ : Bool = false,
+  perf_sidecar~ : Bool = true,
 ) -> Bool {
   if !is_supported() || path == "" || w <= 0.0 || h <= 0.0 || scale <= 0.0 ||
   is_nan_d(w) || is_nan_d(h) || is_nan_d(scale) || is_inf_d(w) || is_inf_d(h) || is_inf_d(scale) ||
@@ -516,6 +613,8 @@ pub fn picture(
     say("picture: an output path, positive finite size, non-negative time and a supported host are required")
     return false
   }
+  let t_perf_start = now_ms()
+  ui::reset_perf_budget_counts()
   match frame {
     Some(k) => if k < 0 || at > 0.0 || script == "" {
       say("picture: invalid frame capture arguments")
@@ -614,6 +713,10 @@ pub fn picture(
     gates_ok = false
   }
   host::set_offscreen_gamut(None)
+  let pic_counts = ui::perf_budget_counts()
+  let pic_sp = ui::perf_budget_surface_part()
+  let pic_frames = t.frames_on()
+  let pic_elapsed = now_ms() - t_perf_start
   dispose_keeping_atlas(t, scale)
   let ok_faults = view_faults_ok(fault_scope.exit(), "picture", faults_held)
   if saved && !ok_faults && !async_write {
@@ -629,6 +732,8 @@ pub fn picture(
     say("picture: could not write \{path}")
     return false
   }
+  let pic_asked = if pic_frames > 0 { pic_frames } else { 1 }
+  record_film_perf("picture", path, w, h, scale, pic_asked, 1, pic_elapsed, pic_counts, pic_sp, perf_sidecar)
   true
 }
 
@@ -662,6 +767,7 @@ pub fn picture_tree(
   solid_glass~ : Bool = false,
   async_write~ : Bool = false,
   p3~ : Bool = false,
+  perf_sidecar~ : Bool = true,
 ) -> Bool {
   picture(
     tree,
@@ -690,6 +796,7 @@ pub fn picture_tree(
     solid_glass=solid_glass,
     async_write=async_write,
     p3=p3,
+    perf_sidecar=perf_sidecar,
   )
 }
 
@@ -746,6 +853,7 @@ pub fn picture_bytes(
     transitions_only=transitions_only,
     solid_glass=solid_glass,
     p3=p3,
+    perf_sidecar=false,
   )
   let res = if ok { read_file_bytes(tmp_path) } else { None }
   let _ = remove_file(tmp_path)
@@ -780,6 +888,7 @@ pub fn film(
   theme? : () -> ui::Theme,
   transitions_only~ : Bool = true,
   p3~ : Bool = false,
+  perf_sidecar~ : Bool = true,
 ) -> Bool {
   let _ = (copied, allow_incomplete)
   if !is_supported() || out == "" || w <= 0.0 || h <= 0.0 || scale <= 0.0 ||
@@ -788,6 +897,8 @@ pub fn film(
     say("film: invalid arguments or unsupported host")
     return false
   }
+  let t_perf_start = now_ms()
+  ui::reset_perf_budget_counts()
   if !ensure_parent_dir(out) {
     say("film: could not create parent directory for \{out}")
     return false
@@ -927,6 +1038,9 @@ pub fn film(
   }
   let closed = film_close(written.v)
   host::set_offscreen_gamut(None)
+  let film_counts = ui::perf_budget_counts()
+  let film_sp = ui::perf_budget_surface_part()
+  let film_elapsed = now_ms() - t_perf_start
   dispose_keeping_atlas(t, scale)
   let ok_faults = view_faults_ok(fault_scope.exit(), "film", faults_held)
   if saved_last && !ok_faults {
@@ -934,6 +1048,21 @@ pub fn film(
   }
   let ok_media = ok_corners && ok_faults && ok_last && closed
   let published = film_finish(ok_media)
+  if ok_media && published {
+    record_film_perf(
+      "film",
+      out,
+      w,
+      h,
+      scale,
+      film_frames_asked.v,
+      film_frames_drawn.v,
+      film_elapsed,
+      film_counts,
+      film_sp,
+      perf_sidecar,
+    )
+  }
   ok_media && published
 }
 
@@ -964,6 +1093,7 @@ pub fn film_tree(
   theme? : () -> ui::Theme,
   transitions_only~ : Bool = true,
   p3~ : Bool = false,
+  perf_sidecar~ : Bool = true,
 ) -> Bool {
   film(
     tree,
@@ -989,5 +1119,6 @@ pub fn film_tree(
     theme?=theme,
     transitions_only=transitions_only,
     p3=p3,
+    perf_sidecar=perf_sidecar,
   )
 }

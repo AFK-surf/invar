@@ -4289,3 +4289,127 @@ test "film_records_shader_target_updates_with_a_still_tree" {
   let got = center_rgb(snap, 40, 40)
   film_check(rgb_near(got, colors[colors.length() - 1]), "the last frame must show the last colour: got (\{got.0},\{got.1},\{got.2})")
 }
+
+test "picture_writes_perf_sidecar_and_picture_bytes_omits_it" {
+  host::install()
+  let path = film_test_tmp("invar_film_perf_sidecar_\{process_id()}.png")
+  let sidecar = path + ".perf.json"
+  let _ = remove_file(path)
+  let _ = remove_file(sidecar)
+  let ok = picture(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(view::Live::Is(ui::rgba(24, 32, 48, 255))) |> ignore
+    },
+    path=path,
+    w=64.0,
+    h=48.0,
+    scale=1.0,
+  )
+  film_check(ok, "picture() must succeed")
+  let bytes = read_file_bytes(sidecar)
+  film_check(bytes is Some(_), "picture() must write <out>.perf.json sidecar")
+  let text = match bytes {
+    Some(b) => b.to_string()
+    None => ""
+  }
+  let cached_json = film_perf_json()
+  film_check(text.contains("\"mode\":\"picture\""), "sidecar must record mode=picture: \{text}")
+  film_check(text.contains("\"width_px\":64") && text.contains("\"height_px\":48"), "sidecar must record pixel size: \{text}")
+  film_check(text.contains("\"perf\":{\"ok\":false,\"status\":\"unmeasured\",\"idle_probed\":false,\"all_measured\":false"), "cold 1-frame sidecar must mark unmeasured instead of ok=true: \{text}")
+  film_check(text.contains("\"whole_damage\":false"), "cold 1-frame sidecar must mark whole_damage unmeasured: \{text}")
+  film_check(text.contains("\"request_frame_calls\":false"), "sidecar without idle probe must mark request_frame_calls unmeasured: \{text}")
+  film_check(text.contains("\"surface_part\":false"), "sidecar without surface_part telemetry must mark surface_part unmeasured: \{text}")
+  film_check(text.contains("\"violations\":[]"), "cold 1-frame sidecar must have 0 violations: \{text}")
+  film_check(text.contains("\"elapsed_ms\":"), "sidecar must include informational elapsed_ms: \{text}")
+  film_check(cached_json.contains("\"mode\":\"picture\""), "film_perf_json() must reflect last picture run")
+  match film_perf_summary() {
+    Some(s) => film_check(s.frames_asked == 1 && s.frames_drawn == 1 && !s.report.ok && s.report.status == "unmeasured" && s.report.violations.is_empty(), "FilmPerfSummary must honestly report unmeasured on cold 1-frame picture run")
+    None => film_check(false, "film_perf_summary() must be Some")
+  }
+  let _ = remove_file(path)
+  let _ = remove_file(sidecar)
+
+  // Verify picture_bytes disables sidecar creation.
+  let pb = picture_bytes(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(view::Live::Is(ui::rgba(10, 20, 30, 255))) |> ignore
+    },
+    w=32.0,
+    h=32.0,
+    scale=1.0,
+  )
+  film_check(pb is Some(_), "picture_bytes() must succeed")
+  match film_perf_summary() {
+    Some(s) => film_check(read_file_bytes(s.out_path + ".perf.json") is None, "picture_bytes() must not leave a temp .perf.json sidecar")
+    None => ()
+  }
+
+  // Verify multi-frame picture(frame=Some(k)) and picture(at>0.0) report actual Tester frames stepped.
+  let mf_path = film_test_tmp("invar_film_perf_mf_\{process_id()}.png")
+  let mf_sidecar = mf_path + ".perf.json"
+  let _ = remove_file(mf_path)
+  let _ = remove_file(mf_sidecar)
+  let ok_mf = picture(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(view::Live::Is(ui::rgba(24, 32, 48, 255))) |> ignore
+    },
+    path=mf_path,
+    w=64.0,
+    h=48.0,
+    scale=1.0,
+    script="wait 100",
+    frame=4,
+  )
+  film_check(ok_mf, "multi-frame picture(frame=Some(4)) must succeed")
+  match film_perf_summary() {
+    Some(s) => film_check(s.frames_asked >= 4 && s.frames_drawn == 1, "picture(frame=Some(4)) must report >=4 frames asked and 1 snapshot drawn, got \{s.frames_asked}/\{s.frames_drawn}")
+    None => film_check(false, "film_perf_summary() must be Some after picture(frame=Some(4))")
+  }
+  let _ = remove_file(mf_path)
+  let _ = remove_file(mf_sidecar)
+
+  let at_path = film_test_tmp("invar_film_perf_at_\{process_id()}.png")
+  let at_sidecar = at_path + ".perf.json"
+  let _ = remove_file(at_path)
+  let _ = remove_file(at_sidecar)
+  let ok_at = picture(
+    fn(root : view::View) -> Unit {
+      let step = signals::signal(0)
+      let tick : Array[() -> Unit] = []
+      tick.push(fn() {
+        step.set(step.untracked() + 1)
+        let _ = ui::after(root, 16.0, tick[0])
+      })
+      let _ = ui::after(root, 16.0, tick[0])
+      root.box(fn(b : view::View) {
+        let _ = b.width(view::Live::By(fn() { Some(16.0 + step.get().to_double()) })).height(view::Live::Is(Some(16.0))).ground(view::Live::Is(ui::rgba(40, 120, 220, 255)))
+      }) |> ignore
+    },
+    path=at_path,
+    w=64.0,
+    h=48.0,
+    scale=1.0,
+    at=100.0,
+  )
+  film_check(ok_at, "multi-frame picture(at=100.0) must succeed")
+  let at_sidecar_text = match read_file_bytes(at_sidecar) {
+    Some(b) => b.to_string()
+    None => ""
+  }
+  film_check(at_sidecar_text.contains("\"whole_damage\":true"), "multi-frame picture(at=100.0) must measure whole_damage: \{at_sidecar_text}")
+  film_check(at_sidecar_text.contains("\"perf\":{\"ok\":true,\"status\":\"pass\""), "multi-frame picture(at=100.0) must pass with measured dimensions: \{at_sidecar_text}")
+  match film_perf_summary() {
+    Some(s) => film_check(s.frames_asked > 1 && s.frames_drawn == 1 && s.counts.frames > 1 && s.report.ok && s.report.status == "pass", "picture(at=100.0) must report >1 frames asked and pass with counts.frames>1, got \{s.frames_asked}/\{s.frames_drawn}/\{s.counts.frames}/\{s.report.status}")
+    None => film_check(false, "film_perf_summary() must be Some after picture(at=100.0)")
+  }
+  let _ = remove_file(at_path)
+  let _ = remove_file(at_sidecar)
+
+  // Verify write_file_string escapes/roundtrips cleanly inside run_dir.
+  let esc_path = film_test_tmp("invar_film_perf_esc_\{process_id()}.json")
+  let ok_w = write_file_string(esc_path, cached_json)
+  film_check(ok_w, "write_file_string must succeed")
+  let read_back = read_file_bytes(esc_path)
+  film_check(read_back is Some(_), "written file must be readable")
+  let _ = remove_file(esc_path)
+}

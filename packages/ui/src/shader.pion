@@ -390,6 +390,7 @@ pub fn ShaderTarget::draw_mesh_batch(
     self.rendered_w = self.pw
     self.rendered_h = self.ph
     self.cleared_empty = n_cmds == 0 && clear
+    perf_budget_record_mesh_batch(area_px=self.pw.to_double() * self.ph.to_double())
     let owner_wid = self.mark_updated_and_notify()
     shader_target_request_frame_if_needed(owner_wid)
   }
@@ -934,6 +935,7 @@ pub fn CustomShader::run(
     target.rendered_w = target.pw
     target.rendered_h = target.ph
     target.cleared_empty = false
+    perf_budget_record_shader_run(area_px=target.pw.to_double() * target.ph.to_double())
     target.mark_updated_and_notify() |> ignore
   }
   ok

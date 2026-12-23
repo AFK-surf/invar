@@ -1222,6 +1222,16 @@ pub fn ShaderTarget::draw_3d(self : ShaderTarget, pass : Gpu3dPassDesc) -> Bool 
     self.rendered_w = self.pw
     self.rendered_h = self.ph
     self.cleared_empty = false
+    let mut has_draw = false
+    for d in pass.draws {
+      if d.count > 0 && d.instance_count > 0 {
+        has_draw = true
+        break
+      }
+    }
+    if has_draw {
+      perf_budget_record_shader_run(area_px=self.pw.to_double() * self.ph.to_double())
+    }
     let owner_wid = self.mark_updated_and_notify()
     shader_target_request_frame_if_needed(owner_wid)
   }

@@ -147,6 +147,14 @@ pub fn scroll_row(
 
 // invar-process-global: process-wide hook/diagnostic/compat state
 let before_frame_hooks : Array[(Int, () -> Unit)] = []
+// invar-process-global: parallel owner/loc metadata for before_frame_hooks
+let before_frame_meta : Map[Int, (String, String)] = Map::new()
+// invar-process-global: active on_before_frame hook id (0 when none running)
+let before_frame_active_id : signals::Ref[Int] = signals::ref_new(0)
+// invar-process-global: active on_before_frame hook owner for perf budget attribution
+let before_frame_active_owner : signals::Ref[String] = signals::ref_new("")
+// invar-process-global: active on_before_frame hook source location for perf budget attribution
+let before_frame_active_loc : signals::Ref[String] = signals::ref_new("")
 // invar-process-global: process-wide hook/diagnostic/compat state
 let before_frame_next_id : signals::Ref[Int] = signals::ref_new(1)
 // invar-process-global: process-wide hook/diagnostic/compat state
@@ -154,14 +162,23 @@ let before_frame_depth : signals::Ref[Int] = signals::ref_new(0)
 // invar-process-global: process-wide hook/diagnostic/compat state
 let before_frame_wid : signals::Ref[Int] = signals::ref_new(-1)
 
-pub fn on_before_frame(cb : () -> Unit) -> Int {
+pub fn on_before_frame(cb : () -> Unit, owner~ : String = "", loc~ : String = "") -> Int {
   let id = before_frame_next_id.v
   before_frame_next_id.v = id + 1
+  let resolved_owner = if owner != "" {
+    owner
+  } else if loc != "" {
+    loc
+  } else {
+    "<before_frame#\{id}>"
+  }
   before_frame_hooks.push((id, cb))
+  before_frame_meta.set(id, (resolved_owner, loc))
   id
 }
 
 pub fn remove_before_frame(id : Int) -> Unit {
+  before_frame_meta.remove(id)
   let mut i = 0
   while i < before_frame_hooks.length() {
     if before_frame_hooks[i].0 == id {
@@ -172,6 +189,14 @@ pub fn remove_before_frame(id : Int) -> Unit {
   }
 }
 
+fn clear_before_frame_hooks() -> Unit {
+  before_frame_hooks.clear()
+  before_frame_meta.clear()
+  before_frame_active_id.v = 0
+  before_frame_active_owner.v = ""
+  before_frame_active_loc.v = ""
+}
+
 fn run_before_frame_hooks() -> Unit {
   if before_frame_hooks.is_empty() {
     return
@@ -180,11 +205,45 @@ fn run_before_frame_hooks() -> Unit {
   let prev_wid = before_frame_wid.v
   before_frame_wid.v = current_window_id()
   before_frame_depth.v = before_frame_depth.v + 1
+  let host_probe = perf_budget_host_rf_probe.v
   // Frame hooks are event handlers, not builds: their reads never subscribe or report `on_untracked_read`.
   // Each runs untracked inside its own batch (as Tree::event_said): what its writes rebuild is flushed once the
   // untracked scope has closed, so boxes made then stay under the strict read check.
   for entry in snap {
+    let prev_id = before_frame_active_id.v
+    let prev_owner = before_frame_active_owner.v
+    let prev_loc = before_frame_active_loc.v
+    let (h_owner, h_loc) = match before_frame_meta.get(entry.0) {
+      Some(m) => m
+      None => ("<before_frame#\{entry.0}>", "")
+    }
+    before_frame_active_id.v = entry.0
+    before_frame_active_owner.v = h_owner
+    before_frame_active_loc.v = h_loc
+    let pb_st = pb_state
+    let rf_wrap_before = pb_st.request_frames
+    let rf_host_before = match host_probe {
+      Some(f) => f()
+      None => 0
+    }
     signals::batch(fn() -> Unit { signals::untracked(entry.1) })
+    let wrap_delta = pb_st.request_frames - rf_wrap_before
+    let mut host_delta = 0
+    match host_probe {
+      Some(f) => {
+        host_delta = f() - rf_host_before
+        if host_delta > wrap_delta {
+          perf_budget_record_request_frame(owner=h_owner, loc=h_loc, count=host_delta - wrap_delta)
+        }
+      }
+      None => ()
+    }
+    if !pb_st.in_idle_probe && (wrap_delta > 0 || host_delta > wrap_delta) {
+      pb_st.hook_rf_last_frame = true
+    }
+    before_frame_active_id.v = prev_id
+    before_frame_active_owner.v = prev_owner
+    before_frame_active_loc.v = prev_loc
   }
   before_frame_depth.v = before_frame_depth.v - 1
   before_frame_wid.v = prev_wid
@@ -1443,6 +1502,7 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     scale: scale,
     wants: false,
     frames_on: 0,
+    perf_rf_calls: 0,
     drawn: false,
     paced: 0.0,
     wake: -1.0,
@@ -2467,6 +2527,9 @@ pub fn Scene::push_blur_layer(
   clip_y1~ : Double = 1.0e9,
 ) -> Int {
   let sigma = if radius > 0.0 { radius } else { 0.0 }
+  if sigma > 0.0 {
+    perf_budget_record_blur_pass(area_px=w * h)
+  }
   self.push_inst(
     x, y, w, h, 0.0, 14.0, 0.0, sigma, c64(0xFFFF, 0xFFFF), 1.0,
     0.0, 0.0, 0.0, 0.0,

@@ -95,9 +95,13 @@ fn Tester::unasked_said(self : Tester, seen : UnaskedSeen, at : Double, how : St
 /// paint asked for by then, nothing the fake host does by then (one at that very moment too), its glyphs as the frame
 /// had them.
 fn Tester::unasked_at(self : Tester, at : Double) -> Bool {
+  self.unasked_at_core(at, ignore_host_rf=false)
+}
+
+fn Tester::unasked_at_core(self : Tester, at : Double, ignore_host_rf~ : Bool = false) -> Bool {
   let c = g()
   let hair = at + due_hair
-  self.frame_unasked(at) &&
+  self.frame_unasked_core(at, ignore_host_rf=ignore_host_rf) &&
   !c.cycling &&
   !looks_own.cycling &&
   !(c.wake_at >= 0.0 && c.wake_at <= hair) &&
@@ -108,23 +112,76 @@ fn Tester::unasked_at(self : Tester, at : Double) -> Bool {
 }
 
 ///|
+/// Whether the screen is otherwise at rest except that an `on_before_frame` hook requested a frame on the previous
+/// frame (`pb_state.hook_rf_last_frame`). Lets explicit `perf_budget_report` / `perf_budget_faults` probe frame-0 pumping
+/// hooks without triggering on unrelated host wakes when no hook requested a frame.
+fn Tester::pb_hook_pump_at(self : Tester, at : Double) -> Bool {
+  !before_frame_hooks.is_empty() && pb_state.hook_rf_last_frame && self.unasked_at_core(at, ignore_host_rf=true)
+}
+
+///|
 /// Where the screen as it stands, at rest (nothing asks for a frame at the display's next: Tester::frame_unasked; the
 /// time of day not read as it was drawn), is not what a frame drawn again at its moment draws: what shows was not
 /// what it is worked out of (a value told a frame late, a state changed that told nothing), as a device would show it
 /// till something else draws. Each such fault a line, `unasked-frame:` first, with where what parts was made; none
-/// where the screen is not at rest. The frame drawn to look is the Tester's own: not counted, not judged for how what
-/// moves goes, and the screen after it is that frame's, at the same moment.
+/// where the screen is not at rest (including while an `on_before_frame` hook requested a frame on the previous frame;
+/// use explicit `Tester::perf_budget_report` / `perf_budget_faults` to probe frame-0 hook pumping at rest). The frame
+/// drawn to look is the Tester's own: not counted, not judged for how what moves goes, and the screen after it is that
+/// frame's, at the same moment.
 pub fn Tester::unasked_faults(self : Tester) -> Array[String] {
   self.reads_own()
-  if wall_read.v || !self.unasked_at(self.at_due(self.tick_after(self.fake.time))) {
+  let next_at = self.at_due(self.tick_after(self.fake.time))
+  if wall_read.v || !self.unasked_at(next_at) {
     return []
   }
   let seen = unasked_seen(g())
   let frames = self.frames
   let quiet = self.quiet_frames
   let motion = motion_unjudged.v
+  let pb_st = pb_state
+  let saved_pb = perf_budget_counts()
+  let saved_gpu_px = pb_st.gpu_px
+  let saved_probe = perf_budget_host_rf_probe.v
+  let saved_guard = pb_st.in_idle_probe
+  let saved_hook_rf = pb_st.hook_rf_last_frame
+  let rf_host_before = self.fake.perf_rf_calls
+  reset_perf_budget_counts()
+  pb_st.in_idle_probe = true
+  perf_budget_host_rf_probe.v = Some(fn() -> Int { self.fake.perf_rf_calls })
   motion_unjudged.v = true
   self.frame_again()
+  let rf_host_delta = self.fake.perf_rf_calls - rf_host_before
+  let mut idle_pb = perf_budget_counts()
+  if rf_host_delta > idle_pb.request_frame_calls {
+    perf_budget_record_request_frame(
+      owner=pb_non_empty(idle_pb.request_frame_owner, "<unattributed>"),
+      loc=idle_pb.request_frame_loc,
+      count=rf_host_delta - idle_pb.request_frame_calls,
+    )
+    idle_pb = perf_budget_counts()
+  }
+  idle_pb = PerfCounts::{ ..idle_pb, measured_mask: idle_pb.measured_mask | pb_m_frames | pb_m_request_frame }
+  // Default unasked_faults checks frame-request self-pumping only; mesh/shader caps belong to explicit perf_budget_report.
+  let idle_lines = evaluate_perf_budget(
+    idle_pb,
+    PerfBudget::{
+      ..PerfBudget::default(),
+      max_idle_shader_runs: -1,
+      max_idle_mesh_batches: -1,
+      max_whole_damage_events: -1,
+      max_whole_damage_share: -1.0,
+      max_shader_runs_per_frame: -1,
+      max_mesh_batches_per_frame: -1,
+      max_blur_passes_per_frame: -1,
+      max_gpu_mpx_per_frame: -1.0,
+      max_idle_tree_work: -1,
+    },
+    idle_mode=true,
+  ).lines()
+  perf_budget_host_rf_probe.v = saved_probe
+  pb_st.in_idle_probe = saved_guard
+  pb_st.hook_rf_last_frame = saved_hook_rf
+  pb_restore_counts(saved_pb, saved_gpu_px)
   motion_unjudged.v = motion
   self.frames = frames
   self.quiet_frames = quiet
@@ -135,8 +192,10 @@ pub fn Tester::unasked_faults(self : Tester) -> Array[String] {
   match self.unasked_said(seen, at, "a frame drawn again at its moment") {
     Some(s) => [s]
     Option::None =>
-    if self.unasked_at(self.at_due(self.tick_after(at))) {
+    if self.unasked_at(self.at_due(self.tick_after(at))) && idle_lines.is_empty() {
       []
+    } else if !idle_lines.is_empty() {
+      idle_lines
     } else {
       ["unasked-frame: the screen at rest at \{at.to_int()} ms drawn again at its moment asks for another frame: built whole because \{built_why.v}; what is said to move: \{g().motions_left().join("; ")}"]
     }
@@ -217,6 +276,38 @@ fn fake_views_owe(f : FakeHost) -> Bool {
     }
     if v.frames_asked && v.frame_times is Option::None {
       return true
+    }
+  }
+  false
+}
+
+///|
+/// Whether an open `Stream` has pending work that owes a frame (queued output frames, events, acks, hidden markers,
+/// stale direct-video routing, pending host stream messages, or buffered audio). An idle empty open stream owes no
+/// frame and must not mask `idle_pump` probes in `Tester::perf_budget_report`.
+fn fake_streams_owe(f : FakeHost) -> Bool {
+  if open_streams.is_empty() {
+    return false
+  }
+  for s in open_streams {
+    if s.closed {
+      continue
+    }
+    if !s.out.is_empty() || !s.own.is_empty() || !s.acks.is_empty() || !s.hidden.is_empty() {
+      return true
+    }
+    if s.routed.1 && !s.routable() {
+      return true
+    }
+    if s.id != 0 {
+      match f.stream_said.get(s.id) {
+        Some(q) if !q.is_empty() => return true
+        _ => ()
+      }
+      match f.stream_audio_clock.get(s.id) {
+        Some((_, queued)) if queued > 0.0 => return true
+        _ => ()
+      }
     }
   }
   false
