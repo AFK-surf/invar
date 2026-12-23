@@ -391,6 +391,10 @@ jobs:
           CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/host/native/corner.sl', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**', '!packages/host/native/linux.h', '!packages/host/native/linux_*', '!packages/host/native/ios_*', '!packages/**/*_test.c', '!packages/**/*_test.m', '!packages/**/*_test.h', '!packages/host_remote/tests/consumer.m', '!packages/host_remote/tests/producer.m', '!packages/host_remote/tests/reliability.m', '!packages/host_remote/tests/target.m', '!packages/host_remote/tests/bench_hair/**', 'packages/**/*.pion', 'examples/**/*.pion') }}
           CSTUB_HASH: ${{ hashFiles('packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/host/native/corner.sl', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**', '!packages/host/native/linux.h', '!packages/host/native/linux_*', '!packages/host/native/ios_*', '!packages/**/*_test.c', '!packages/**/*_test.m', '!packages/**/*_test.h', '!packages/host_remote/tests/consumer.m', '!packages/host_remote/tests/producer.m', '!packages/host_remote/tests/reliability.m', '!packages/host_remote/tests/target.m', '!packages/host_remote/tests/bench_hair/**') }}
         run: |
+          cc --version 2>&1 | head -n 1 | tr -cs 'A-Za-z0-9._' '-' | cut -c1-36 > "${{ runner.temp }}/cc_fp.txt" &
+          PID_CC_FP=$!
+          (xcrun --sdk macosx --show-sdk-version 2>/dev/null | tr -cs 'A-Za-z0-9._' '-' || echo unknown) > "${{ runner.temp }}/mac_sdk_fp.txt" &
+          PID_MAC_FP=$!
           if [ -d "$GITHUB_WORKSPACE/.pion/release" ]; then
             SEARCH_ROOT="$GITHUB_WORKSPACE/.pion/release"
           else
@@ -434,10 +438,6 @@ jobs:
           if [ -n "$WASM_RT" ]; then
             echo "PION_WASM_RT=$WASM_RT" >> "$GITHUB_ENV"
           fi
-          cc --version 2>&1 | head -n 1 | tr -cs 'A-Za-z0-9._' '-' | cut -c1-36 > "${{ runner.temp }}/cc_fp.txt" &
-          PID_CC_FP=$!
-          (xcrun --sdk macosx --show-sdk-version 2>/dev/null | tr -cs 'A-Za-z0-9._' '-' || echo unknown) > "${{ runner.temp }}/mac_sdk_fp.txt" &
-          PID_MAC_FP=$!
           wait "$PID_CC_FP" "$PID_MAC_FP"
           CC_FP="$(cat "${{ runner.temp }}/cc_fp.txt")"
           MAC_SDK_FP="$(cat "${{ runner.temp }}/mac_sdk_fp.txt")"
@@ -498,6 +498,7 @@ jobs:
 
       - name: Restore pion cstub cache (reuse native C/Obj-C .o across PION_ID bumps)
         id: cstub-cache
+        if: ${{ github.ref == 'refs/heads/main' || !(contains(steps.cas-cache.outputs.cache-matched-key, '-full-') && !contains(steps.cas-cache.outputs.cache-matched-key, '-seed-')) }}
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -1039,6 +1040,10 @@ jobs:
           CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/host/native/corner.sl', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**', '!packages/host/native/linux.h', '!packages/host/native/linux_*', '!packages/host/native/ios_*', '!packages/**/*_test.c', '!packages/**/*_test.m', '!packages/**/*_test.h', '!packages/host_remote/tests/consumer.m', '!packages/host_remote/tests/producer.m', '!packages/host_remote/tests/reliability.m', '!packages/host_remote/tests/target.m', '!packages/host_remote/tests/bench_hair/**', 'packages/**/*.pion', 'examples/**/*.pion') }}
           CSTUB_HASH: ${{ hashFiles('packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/host/native/corner.sl', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**', '!packages/host/native/linux.h', '!packages/host/native/linux_*', '!packages/host/native/ios_*', '!packages/**/*_test.c', '!packages/**/*_test.m', '!packages/**/*_test.h', '!packages/host_remote/tests/consumer.m', '!packages/host_remote/tests/producer.m', '!packages/host_remote/tests/reliability.m', '!packages/host_remote/tests/target.m', '!packages/host_remote/tests/bench_hair/**') }}
         run: |
+          cc --version 2>&1 | head -n 1 | tr -cs 'A-Za-z0-9._' '-' | cut -c1-36 > "${{ runner.temp }}/cc_fp.txt" &
+          PID_CC_FP=$!
+          (xcrun --sdk macosx --show-sdk-version 2>/dev/null | tr -cs 'A-Za-z0-9._' '-' || echo unknown) > "${{ runner.temp }}/mac_sdk_fp.txt" &
+          PID_MAC_FP=$!
           if [ -d "$GITHUB_WORKSPACE/.pion/release" ]; then
             SEARCH_ROOT="$GITHUB_WORKSPACE/.pion/release"
           else
@@ -1082,10 +1087,6 @@ jobs:
           if [ -n "$WASM_RT" ]; then
             echo "PION_WASM_RT=$WASM_RT" >> "$GITHUB_ENV"
           fi
-          cc --version 2>&1 | head -n 1 | tr -cs 'A-Za-z0-9._' '-' | cut -c1-36 > "${{ runner.temp }}/cc_fp.txt" &
-          PID_CC_FP=$!
-          (xcrun --sdk macosx --show-sdk-version 2>/dev/null | tr -cs 'A-Za-z0-9._' '-' || echo unknown) > "${{ runner.temp }}/mac_sdk_fp.txt" &
-          PID_MAC_FP=$!
           wait "$PID_CC_FP" "$PID_MAC_FP"
           CC_FP="$(cat "${{ runner.temp }}/cc_fp.txt")"
           MAC_SDK_FP="$(cat "${{ runner.temp }}/mac_sdk_fp.txt")"
@@ -1126,6 +1127,7 @@ jobs:
 
       - name: Restore pion cstub cache (reuse native C/Obj-C .o across PION_ID bumps)
         id: cstub-cache
+        if: ${{ !(contains(steps.cas-cache.outputs.cache-matched-key, '-full-') && !contains(steps.cas-cache.outputs.cache-matched-key, '-seed-')) }}
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -1134,8 +1136,6 @@ jobs:
           key: ${{ steps.pion-env.outputs.cstub_key }}
           restore-keys: |
             ${{ steps.pion-env.outputs.cstub_prefix }}-
-          # Partial and seed archives (even full seeds) may lack native stubs.
-          lookup-only: ${{ contains(steps.cas-cache.outputs.cache-matched-key, '-full-') && !contains(steps.cas-cache.outputs.cache-matched-key, '-seed-') }}
 
       - name: Restore pion cdylib cstub cache (reuse -fPIC native C/Obj-C .o for embed-host)
         id: cstub-cdylib-cache
