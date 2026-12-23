@@ -22,6 +22,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zlib
 
@@ -245,6 +246,8 @@ def resolve_pionc():
     info["supports_check_jobs"] = bool(re.search(r"^\s*pionc\s+check\b[^\n]*--jobs\b", help_text, re.M))
     # Newer pionc fails a --filter that matches no test unless --allow-empty; invar reports zero matches as ok.
     info["supports_allow_empty"] = bool(re.search(r"^\s*pionc\s+test\b[^\n]*--allow-empty\b", help_text, re.M))
+    if rc == 0:
+        info["supports_query_analyze"] = bool(re.search(r"\bquery\b[^\n]*\banalyze\b", help_text))
     return info
 
 
@@ -1812,6 +1815,8 @@ _AUDIT_SHORT_CODES = {
 def _pionc_supports_query_analyze(pionc_info):
     if not pionc_info.get("found") or not pionc_info.get("path"):
         return False
+    if "supports_query_analyze" in pionc_info:
+        return bool(pionc_info["supports_query_analyze"])
     rc, out, err, _ = run_cmd([pionc_info["path"], "--help"])
     help_text = out + "\n" + err
     return bool(re.search(r"\bquery\b[^\n]*\banalyze\b", help_text))
@@ -2794,11 +2799,11 @@ def _run_m2p_artifact_audit(target_dir, add_diag):
     }
 
 
-def _run_reactive_audit(target_dir, no_reactive, add_diag):
+def _run_reactive_audit(target_dir, no_reactive, add_diag, pionc_resolver=None):
     if no_reactive:
         return {"ran": False, "reason": "disabled via --no-reactive"}
 
-    pionc = resolve_pionc()
+    pionc = (pionc_resolver or resolve_pionc)()
     if not pionc["found"]:
         return {"ran": False, "reason": "pionc not found"}
 
@@ -4854,12 +4859,22 @@ def cmd_audit(args):
             })
         return _add
 
+    pionc_lock = threading.Lock()
+    pionc_box = {}
+
+    def get_pionc():
+        with pionc_lock:
+            if "info" not in pionc_box:
+                pionc_box["info"] = resolve_pionc()
+            return pionc_box["info"]
+
     audit_pool = ThreadPoolExecutor(max_workers=2)
     fut_reactive = audit_pool.submit(
         _run_reactive_audit,
         target_dir,
         no_reactive_flag,
         _collect(reactive_diags),
+        get_pionc,
     )
     fut_m2p = audit_pool.submit(
         _run_m2p_artifact_audit,
@@ -4878,6 +4893,7 @@ def cmd_audit(args):
             fut_m2p,
             reactive_diags,
             m2p_diags,
+            get_pionc,
         )
     finally:
         audit_pool.shutdown(wait=True)
@@ -4893,6 +4909,7 @@ def _cmd_audit_body(
     fut_m2p,
     reactive_diags,
     m2p_diags,
+    pionc_resolver=None,
 ):
     # E001: Hand-rolled Glass::liquid outside packages/lg/ and packages/glass/
     lg_dir = os.path.realpath(os.path.join(INVAR_ROOT, "packages", "lg"))
@@ -5077,7 +5094,7 @@ def _cmd_audit_body(
     tmp_wasm = None
     wasm_path = args.wasm
     if args.build_wasm and not wasm_path:
-        pionc = resolve_pionc()
+        pionc = (pionc_resolver or resolve_pionc)()
         if not pionc["found"]:
             add_diag("INVAR_E004_WASM_IMPORTS", "error", "packages/lg_web", 1, "pionc not found for --build-wasm", "Set PIONC or install pionc2.")
         else:
@@ -5410,7 +5427,7 @@ def _cmd_audit_body(
                             has_scroll_audit = True
         # Only an app that may render Liquid Glass needs the nested-glass gate (fail-closed: kept on any doubt).
         if not has_glass_audit and _app_uses_glass(
-            target_dir, None if getattr(args, "no_reactive", False) else resolve_pionc()
+            target_dir, None if getattr(args, "no_reactive", False) else (pionc_resolver or resolve_pionc)()
         ):
             add_diag(
                 "INVAR_W006_APP_GATES",

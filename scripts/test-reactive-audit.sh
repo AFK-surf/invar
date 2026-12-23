@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+unset PYTHONOPTIMIZE
 
 ROOT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/invar_reactive_audit_test.XXXXXX")"
@@ -1209,6 +1210,8 @@ EOF
 python3 - "$ROOT_DIR" "$TMP_DIR" "$ALL_WS" "$POS_PKG" "$NEG_EXPECT_FILE" "$POS_EXPECT_FILE" "$PIONC" "$FAKE_PIONC" \
   "$GLASS_POS_EXPECT_FILE" "$GLASS_NEG_EXPECT_FILE" <<'PY'
 import concurrent.futures
+import contextlib
+import io
 import runpy
 from pathlib import Path
 from unittest.mock import patch
@@ -1328,16 +1331,54 @@ def load_verified_query_analyze(label, capture_file, rc_file, require_typecheck=
     )
     return qdata, closures
 
-def run_audit(pkg_dir, extra_args, pionc_override=None):
+_node_check_cache = {}
+_orig_run_cmd = cli["run_cmd"]
+def _cached_run_cmd(cmd, cwd=None, env=None, capture=True):
+    if (
+        capture
+        and len(cmd) == 3
+        and cmd[1] == "--check"
+        and os.path.basename(str(cmd[0])).startswith("node")
+    ):
+        fp = os.path.join(cwd, str(cmd[2])) if (cwd and not os.path.isabs(str(cmd[2]))) else str(cmd[2])
+        try:
+            st = os.stat(fp)
+            key = (os.path.realpath(fp), st.st_size, st.st_mtime_ns)
+        except OSError:
+            key = None
+        if key is not None:
+            if key in _node_check_cache:
+                rc, out, err = _node_check_cache[key]
+                return rc, out, err, 0
+            res = _orig_run_cmd(cmd, cwd=cwd, env=env, capture=capture)
+            _node_check_cache[key] = res[:3]
+            return res
+    return _orig_run_cmd(cmd, cwd=cwd, env=env, capture=capture)
+
+
+def run_audit(pkg_dir, extra_args, pionc_override=None, inproc=False):
     env = os.environ.copy()
     env["PIONC"] = pionc_override or pionc_bin
-    cmd = [sys.executable, invar_cli, "audit", "--json", *extra_args, pkg_dir]
-    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    argv = ["audit", "--json", *extra_args, pkg_dir]
+    if inproc:
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        with patch.dict(os.environ, env, clear=True), \
+                patch.dict(cli["main"].__globals__, run_cmd=_cached_run_cmd), \
+                contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+            try:
+                rc = cli["main"](argv)
+            except SystemExit as e:
+                rc = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+        stdout, stderr = out_buf.getvalue(), err_buf.getvalue()
+    else:
+        proc = subprocess.run([sys.executable, invar_cli, *argv], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+        rc, stdout, stderr = proc.returncode, proc.stdout, proc.stderr
     try:
-        data = json.loads(proc.stdout)
+        data = json.loads(stdout)
     except Exception as e:
-        raise AssertionError(f"invalid JSON ({e}):\n{proc.stdout}\n{proc.stderr}")
-    return proc.returncode, data
+        raise AssertionError(f"invalid JSON ({e}):\n{stdout}\n{stderr}")
+    return rc, data
 
 def check_all_ws():
     capture_file, rc_file, wrap_bin = make_query_capture_wrapper("all_ws")
@@ -1475,8 +1516,8 @@ def check_all_ws():
     lines.append(f"[PASS] all_ws consolidated audit: closures_checked={ra.get('closures_checked')} errors={len(err_diags)}/{expected_total} typecheck=OK")
     return lines
 
-def check_degraded(label, extra_args, mode, pionc_override=None):
-    rc, data = run_audit(pos_pkg, extra_args, pionc_override=pionc_override)
+def check_degraded(label, extra_args, mode, pionc_override=None, inproc=False):
+    rc, data = run_audit(pos_pkg, extra_args, pionc_override=pionc_override, inproc=inproc)
     diags = data.get("diagnostics", [])
     codes = [d["code"] for d in diags if d.get("severity") == "error"]
     ra = data.get("reactive_audit", {})
@@ -1508,7 +1549,7 @@ def check_analysis_failures():
             f"echo '{output}'\nexit {rc}\n"
         )
         compiler.chmod(0o755)
-        return run_audit(str(target), args, str(compiler))
+        return run_audit(str(target), args, str(compiler), inproc=True)
 
     for rc, output, expected in (
         (2, "", "exit code 2"),
@@ -1674,25 +1715,62 @@ def check_linux_vmhwm_header_parity():
     assert b1 == b2, f"linux_vmhwm_header_parity: {p1} and {p2} diverged ({len(b1)} vs {len(b2)} bytes)"
     return [f"[PASS] linux_vmhwm_header_parity: identical ({len(b1)} bytes)"]
 
-# Run ONE consolidated workspace audit (loading packages/{glass,ui,view,signals} once instead of 4x)
-# in parallel with the 4 lightweight degradation checks, Worker non-Send gate, and vmhwm header parity gate.
+# Run the fast in-process audit matrix (analysis_failures + 4 degradation checks) on the main thread
+# BEFORE spawning worker threads so os.environ / stdout / stderr redirection is 100% race-free.
+# Keep all_ws (and the concurrent e008 subprocess checks) as real CLI subprocesses for entrypoint coverage.
+def check_pionc_help_retry():
+    responses = iter([(1, "", "transient failure", 1), (0, "  pionc query analyze\n", "", 1)])
+    calls = []
+    def fake_run(cmd, cwd=None, env=None, capture=True):
+        calls.append(cmd)
+        return next(responses)
+    with patch.dict(os.environ, {"PIONC": pionc_bin}, clear=False), \
+            patch.dict(cli["resolve_pionc"].__globals__, run_cmd=fake_run):
+        info = cli["resolve_pionc"]()
+        assert "supports_query_analyze" not in info, f"transient --help failure was cached: {info}"
+        assert cli["_pionc_supports_query_analyze"](info) is True, "expected fallback --help probe to succeed"
+    assert len(calls) == 2, f"expected 2 --help probes, got {len(calls)}"
+    # Successful --help probe is memoized on info and skips a second subprocess call.
+    calls.clear()
+    def ok_legacy(cmd, cwd=None, env=None, capture=True):
+        calls.append(cmd)
+        return (0, "  pionc check\n", "", 1)
+    with patch.dict(os.environ, {"PIONC": pionc_bin}, clear=False), \
+            patch.dict(cli["resolve_pionc"].__globals__, run_cmd=ok_legacy):
+        info = cli["resolve_pionc"]()
+        assert info.get("supports_query_analyze") is False, info
+        assert cli["_pionc_supports_query_analyze"](info) is False
+    assert len(calls) == 1, f"expected memoized --help probe (1 call), got {len(calls)}"
+    return ["[PASS] pionc_help_retry: transient failure not cached; rc=0 memoized"]
+
+serial_tasks = [
+    ("pionc_help_retry", check_pionc_help_retry),
+    ("analysis_failures", check_analysis_failures),
+    ("degrade_no_reactive_flag", lambda: check_degraded("degrade_no_reactive_flag", ["--no-reactive"], "degraded", inproc=True)),
+    ("degrade_legacy_pionc", lambda: check_degraded("degrade_legacy_pionc", [], "degraded", pionc_override=fake_pionc, inproc=True)),
+    ("require_reactive_no_reactive", lambda: check_degraded("require_reactive_no_reactive", ["--no-reactive", "--require-reactive"], "INVAR_E007_REACTIVE_AUDIT_SKIPPED", inproc=True)),
+    ("require_reactive_legacy_pionc", lambda: check_degraded("require_reactive_legacy_pionc", ["--require-reactive"], "INVAR_E007_REACTIVE_AUDIT_SKIPPED", pionc_override=fake_pionc, inproc=True)),
+]
+failed = 0
+for name, fn in serial_tasks:
+    try:
+        for line in fn():
+            print(line)
+    except Exception as e:
+        print(f"[FAIL] {name}: {e}", file=sys.stderr)
+        failed += 1
+
 tasks = [
     ("all_ws", check_all_ws),
-    ("analysis_failures", check_analysis_failures),
     ("linux_vmhwm_header_parity", check_linux_vmhwm_header_parity),
     ("worker_non_send_spawn_rejected", check_worker_non_send_spawn_rejected),
     ("e008_lookalike_signals_pkg", check_e008_lookalike_signals_pkg),
     ("e008_self_root_workspace_signals", check_e008_self_root_workspace_signals),
-    ("degrade_no_reactive_flag", lambda: check_degraded("degrade_no_reactive_flag", ["--no-reactive"], "degraded")),
-    ("degrade_legacy_pionc", lambda: check_degraded("degrade_legacy_pionc", [], "degraded", pionc_override=fake_pionc)),
-    ("require_reactive_no_reactive", lambda: check_degraded("require_reactive_no_reactive", ["--no-reactive", "--require-reactive"], "INVAR_E007_REACTIVE_AUDIT_SKIPPED")),
-    ("require_reactive_legacy_pionc", lambda: check_degraded("require_reactive_legacy_pionc", ["--require-reactive"], "INVAR_E007_REACTIVE_AUDIT_SKIPPED", pionc_override=fake_pionc)),
 ]
 
 max_workers = max(1, min(4, os.cpu_count() or 4))
 with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as ex:
     futs = [(name, ex.submit(fn)) for name, fn in tasks]
-    failed = 0
     for name, fut in futs:
         try:
             for line in fut.result():
@@ -1700,8 +1778,8 @@ with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as ex:
         except Exception as e:
             print(f"[FAIL] {name}: {e}", file=sys.stderr)
             failed += 1
-    if failed:
-        sys.exit(1)
+if failed:
+    sys.exit(1)
 PY
 
 echo "=== ALL REACTIVE AUDIT TESTS PASSED ==="
