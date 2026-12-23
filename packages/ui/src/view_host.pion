@@ -417,6 +417,8 @@ struct ViewBlockExtra {
   cut_to : Int
   // (what it cuts to across, from its left: its words' box, its content box, Tree::words_frame; read only where it cuts,
   // `cut_from` before `cut_to`)
+  // A searchable paragraph never has a horizontal cut. With vb_y_sorted_glyphs
+  // these slots instead hold the min and max ink extents relative to the baseline.
   cut_l : Double
   cut_r : Double
   glyph_color_locked : Array[Int]
@@ -503,6 +505,7 @@ let vb_has_rot : Int64 = 0x8000L
 let vb_dense_plain_glyphs : Int64 = 0x10000L
 // (its runs draw a texture of their own (`drawing_image`): each marked used as the block is composed, view_blit)
 let vb_has_inline_images : Int64 = 0x20000L
+let vb_y_sorted_glyphs : Int64 = 0x40000L
 // (the three a sliding block's phases clear at once)
 let vb_slide_marks : Int64 = 0x1C0L
 // (ring_at + 1 in bits 36..49, ring_count in 50..62)
@@ -6036,7 +6039,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         }
       }
       let k_block = self.ninst
-      let r_at = self.view_drawn_at(tree, p, x, y, a_eff, s, ux, uy, turn, ground_drawn, allow_snap=(st.rare_open & (rm_lifting | rm_perspectiving)) == 0, no_split_shapes=no_split_shapes, ancestor_post_xform=ancestor_post_xform, has_turn=(pflags & view::PAINT_TURN) != 0, ring_seam=ring_seam)
+      let r_at = self.view_drawn_at(tree, p, x, y, a_eff, s, ux, uy, turn, ground_drawn, allow_snap=(st.rare_open & (rm_lifting | rm_perspectiving)) == 0, no_split_shapes=no_split_shapes, ancestor_post_xform=ancestor_post_xform, clip_glyphs=saw_past[0] && win_here && cblur <= 0.0 && !cycle_mark && (st.rare_open & (rm_cull_block | rm_blurring | rm_unveiling | rm_saturating)) == 0 && lens_open.is_empty() && (!reveals || tree.spatial_reveal_of(cid, self.clock) is Option::None), has_turn=(pflags & view::PAINT_TURN) != 0, ring_seam=ring_seam)
       // (its words' glyphs lying wholly outside the cut of the list it is in left out, as were each a node of its own:
       // ListCull, Ctx::list_cull_own_glyphs; never where anything names its instances by their place in it (its glass's
       // capture, its rings, a picture's spot, a cover it is, a fade's scope of what it drew), nor what is moved after it
@@ -7098,7 +7101,7 @@ fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double,
 /// `view_blocks` misses, materializing only for exotic effects (`bones`, `glass`, `shadow`, `runs`, `picture`,
 /// `rects`/`shapes`/`lines`, `halo`), `magnifies_of`, or image draw. Where among the frame's instances its edge was
 /// composed, drawn after what it holds (-1: none).
-fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double, turn : Double, ground_drawn : view::GroundShape, allow_snap~ : Bool = true, pre_content~ : Option[view::Content] = Option::None, no_split_shapes~ : Bool = false, ancestor_post_xform~ : Bool = false, has_turn~ : Bool = false, ring_seam~ : (Double, Double) = (0.0, 0.0)) -> Int64 {
+fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double, turn : Double, ground_drawn : view::GroundShape, allow_snap~ : Bool = true, pre_content~ : Option[view::Content] = Option::None, no_split_shapes~ : Bool = false, ancestor_post_xform~ : Bool = false, clip_glyphs~ : Bool = false, has_turn~ : Bool = false, ring_seam~ : (Double, Double) = (0.0, 0.0)) -> Int64 {
   let node_at = p.at
   let cid = p.id
   let cat = cid.at
@@ -7163,6 +7166,13 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
       _ => tree.glyphs_of(cid) is Option::None
     }
     let plain_glyphs = halo_w <= 0.0 && rigid_glyphs
+    if kept_block is Some(b) && (b.bits & vb_y_sorted_glyphs) != 0L &&
+    clip_glyphs && s == 1.0 && a == 1.0 && turn == 0.0 && !has_turn && !ancestor_post_xform &&
+    plain_glyphs && !has_picture && !has_glass && !adaptive_ink && !edge_after && !edge_dashed &&
+    ring_seam.0 <= 0.0 && self.view_try_glyph_slice(tree, p, b, x, y, ux, uy, origin_x, origin_y) {
+      view_paint_work.copied = view_paint_work.copied + 1
+      return no_view_rings
+    }
     let block = match kept_block {
       Option::Some(b) if (!has_glass || (b.solid() == glass_drawn_solid_at(tree, node_at, true) && b.extra.glass_material == paint_glass_material() && b.glass_contrast() == paint_glass_contrast())) && (!has_picture || b.scale == self.scale) && ((b.bits & vb_edge_after) != 0L) == edge_after && ((b.bits & vb_edge_dashed) != 0L) == edge_dashed && view_block_ring_seam_matches(b, ring_seam) && (!inst_owners_kept() || !physical_equal(b.extra.cell_x0, empty_cell_xs)) && (b.glyphs.is_empty() || (b.scale == self.scale && (b.zoom - words_zoom.v).abs() < 1.0e-6 && self.view_glyph_phase_ok(b, origin_x, origin_y, prev_scale, plain_glyphs, rigid_glyphs, glyph_scale, glyph_zoom, slide_ok))) && (b.kept.is_empty() || glyphs_still(b.kept, prev_scale)) => {
         block_hit = true
@@ -10130,7 +10140,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
   } else {
     no_view_block_extra
   }
-  ViewBlock::{
+  let made = ViewBlock::{
     inst: inst,
     glyphs: glyphs,
     kept: kept,
@@ -10147,6 +10157,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
     extra: extra,
     slide: no_view_block_slide,
   }
+  if (made.bits & vb_y_sorted_glyphs) != 0L { vb_with_glyph_bounds(made) } else { made }
 }
 
 ///|
@@ -10197,6 +10208,90 @@ fn dense_glyph_col(tx : Double) -> Double {
 }
 
 ///|
+/// The prefix already passed the single-baseline checks. Continue at the
+/// first new baseline, accepting only unshifted glyphs in instance order.
+fn vb_multiline_bits(glyphs : UnplacedGlyphs, first : Int) -> Int64 {
+  let v = glyphs.vals
+  let meta = glyphs.meta
+  let mut last = v[2]
+  guard last.abs() < 1.0e8 else { return 0L }
+  for i in first..<glyphs.len {
+    let p = i * 7
+    let base = v[p + 2]
+    guard meta[i * 2] == i && base >= last && base.abs() < 1.0e8 &&
+    v[p + 4] == 0.0 && v[p + 5] == 0.0 && v[p + 6] == 1.0 else { return 0L }
+    last = base
+  }
+  vb_y_sorted_glyphs
+}
+
+///|
+/// A zero-width atlas entry can be recorded without emitting an instance.
+/// Confirm alignment by key (excluding the subpixel phase) and UV, and keep
+/// the vertical ink extremes only for searchable paragraphs.
+fn vb_with_glyph_bounds(b : ViewBlock) -> ViewBlock {
+  let e = b.extra
+  let n = b.glyphs.len
+  b.bits = b.bits & vb_y_sorted_glyphs.lnot()
+  guard b.kept.len == n && e.marks.is_empty() && e.glyph_color_locked.is_empty() &&
+  (b.bits & (vb_has_cut | vb_has_glass_at | vb_has_ring | vb_has_shapes | vb_has_inline_images)) == 0L else { return b }
+  let inst = b.inst
+  let v = b.glyphs.vals
+  let meta = b.glyphs.meta
+  let keys = b.kept.key
+  let uv = b.kept.uv
+  let mut low = v[3]
+  let mut high = v[3]
+  for i in 0..<n {
+    let at = i * inst_size
+    let j = i * 2
+    let oy = v[i * 7 + 3]
+    let h = inst[at + 3].to_double()
+    guard (meta[j + 1] & 0x03FFFFFF) == (keys[i] & 0x03FFFFFF) &&
+    inst[at + 12] == uv[j].to_float() && inst[at + 13] == uv[j + 1].to_float() &&
+    oy.abs() < 1.0e8 && h >= 0.0 && h < 1.0e8 &&
+    (inst[at + 5] == 1.0f || inst[at + 5] == 3.0f) && inst[at + 6] == 0.0f &&
+    inst[at + 7] == 0.0f && view_plain_inst(inst, at) else { return b }
+    low = dmin(low, oy)
+    high = dmax(high, oy + h)
+  }
+  let extra = ViewBlockExtra::{ ..e, cut_l: low, cut_r: high }
+  ViewBlock::{ ..b, bits: b.bits | vb_y_sorted_glyphs, extra: extra }
+}
+
+///|
+/// First baseline at or above the numeric threshold, or the end of the block.
+fn vb_lower_bound(glyphs : UnplacedGlyphs, threshold : Double) -> Int {
+  let mut lo = 0
+  let mut hi = glyphs.len
+  let vals = glyphs.vals
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    if vals[mid * 7 + 2] < threshold {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  lo
+}
+
+///|
+/// Keep a superset of the quads retained by view_inst_off_clip_window. Allow
+/// one pixel for the two independent roundings in view_blit, plus float conversion.
+fn vb_visible_glyphs(b : ViewBlock, y : Double, height : Double, sc : Double, k : Int) -> (Int, Int) {
+  let cs = clip_stack
+  let top = cs[k + 1].to_float().to_double()
+  let bottom = cs[k + 3].to_float().to_double()
+  let pad = 2.0 + 1.0 / sc + 1.0
+  let first = dmax(0.0, top - view_clip_edge_room) - pad - y - b.extra.cut_r
+  let last = dmin(height, bottom + view_clip_edge_room) + pad - y - b.extra.cut_l
+  let lo = vb_lower_bound(b.glyphs, first)
+  let hi = vb_lower_bound(b.glyphs, last)
+  (lo, if hi < lo { lo } else { hi })
+}
+
+///|
 /// Record rotation and the exact layout assumptions of the single-baseline blit.
 fn vb_layout_bits(inst : FixedArray[Float], glyphs : UnplacedGlyphs, ground_n : Int) -> Int64 {
   let n = inst.length() / inst_size
@@ -10219,6 +10314,9 @@ fn vb_layout_bits(inst : FixedArray[Float], glyphs : UnplacedGlyphs, ground_n : 
     let p = i * 7
     if meta[i * 2] != i || v[p + 6] != 1.0 || v[p + 2].reinterpret_as_int64() != bits ||
     v[p + 4].reinterpret_as_int64() != 0L || v[p + 5].reinterpret_as_int64() != 0L {
+      if n >= 128 && v[p + 2] != base {
+        return vb_multiline_bits(glyphs, i)
+      }
       return 0L
     }
   }
@@ -10306,6 +10404,7 @@ fn view_block_new(
     extra: extra,
     slide: no_view_block_slide,
   }
+  let made = if (made.bits & vb_y_sorted_glyphs) != 0L { vb_with_glyph_bounds(made) } else { made }
   match want_ux {
     Some(v) => made.set_want_ux(v)
     Option::None => ()
@@ -10408,6 +10507,8 @@ fn rephased(b : ViewBlock, i : Int, key : Int, sc : Double, zoom : Double) -> Op
   }
   // (its middle as made kept before its instances are written: ViewBlock::drawn_mid)
   b.keep_mid()
+  // Another raster phase may change the bearing and the quad height.
+  b.bits = b.bits & vb_y_sorted_glyphs.lnot()
   let gls = b.glyphs
   let vp = i * 7
   let z = gls.vals[vp + 6]
@@ -11174,6 +11275,86 @@ fn clip_tier(ck : Int) -> Int {
   } else {
     1
   }
+}
+
+///|
+/// Only replay into the window's own clip. A group kept for later scrolling
+/// must retain the whole paragraph. Fractional phase changes use normal replay.
+fn Ctx::view_try_glyph_slice(self : Ctx, tree : view::Tree, p : view::PaintNode, b : ViewBlock, x : Double, y : Double, ux : Double, uy : Double, origin_x : Double, origin_y : Double) -> Bool {
+  let sc = self.scale
+  guard ridings.is_empty() && list_riding.v is None && !shooting.v && !rec_whole.v && !dry_run_glyphs.v &&
+  sc == b.scale && sc >= 0.25 && sc <= 64.0 && (b.zoom - words_zoom.v).abs() < 1.0e-6 &&
+  self.height < 1.0e6 && y.abs() < 1.0e8 && uy.abs() < 1.0e8 &&
+  !p.has_shadow && p.drop_reach <= 0.0 && p.bones == 0L && !p.hosted &&
+  glass_paint.ink_r == 0.0 && !glass_share_open() && clip_out_top() < 0 && lift_shadow_uncut.v is None &&
+  view_compact_held_n(self) == 0 && !view_off_window_held(tree, p.id, true) &&
+  !tree.node_cycles(p.id) && tree.magnifies_of(p.id) is None &&
+  (b.bits & (vb_edge_after | vb_edge_dashed)) == 0L &&
+  (!inst_owners_kept() || (b.extra.cell_x0.length() == b.glyphs.len && b.extra.cell_x1.length() == b.glyphs.len)) &&
+  ride_whole(origin_x - b.ux, sc) && ride_whole(origin_y - b.uy, sc) else { return false }
+  let cs = clip_stack
+  let k = clip_top()
+  guard k >= 0 && view_clip_said(cs[k], cs[k + 1], cs[k + 2], cs[k + 3]) &&
+  view_clip_said(cs[k].to_float().to_double(), cs[k + 1].to_float().to_double(), cs[k + 2].to_float().to_double(), cs[k + 3].to_float().to_double()) else { return false }
+  let (lo, hi) = vb_visible_glyphs(b, y, self.height, sc, k)
+  if lo == 0 && hi == b.glyphs.len { return false }
+  // Both axes moved by whole pixels, so the phase check cannot re-rasterize
+  // the block or defer its positioning.
+  if !self.view_glyph_phase_ok(b, origin_x, origin_y, sc, true, true, sc, words_zoom.v, true) { return false }
+  if lo < hi && !glyphs_still_range(b.kept, sc, lo, hi) { return false }
+  view_slice_counts[0] += 1
+  view_slice_counts[1] += hi - lo
+  view_slice_counts[2] += b.glyphs.len
+  if lo < hi { self.view_blit_glyph_slice(p.id, b, x, y, ux, uy, lo, hi, k) }
+  true
+}
+
+// invar-process-global: diagnostic totals for tests, read as differences across a frame
+let view_slice_counts : FixedArray[Int] = [0, 0, 0]
+
+///|
+/// The general blit's unscaled glyph equations and clip lanes, with one
+/// instance per glyph and no local transforms, fit, marks or ground.
+fn Ctx::view_blit_glyph_slice(self : Ctx, id : view::NodeId, b : ViewBlock, x : Double, y : Double, lx : Double, ly : Double, lo : Int, hi : Int, k : Int) -> Unit {
+  let n = hi - lo
+  while (self.ninst + n) * inst_size > self.inst.length() { self.grow() }
+  let at = self.ninst * inst_size
+  let s = self.inst
+  b.inst.blit_to(s, src_offset=lo * inst_size, dst_offset=at, len=n * inst_size)
+  let cs = clip_stack
+  let tier = clip_tier(k)
+  let cx0 = cs[k].to_float()
+  let cy0 = cs[k + 1].to_float()
+  let cx1 = cs[k + 2].to_float()
+  let cy1 = cs[k + 3].to_float()
+  let v = b.glyphs.vals
+  let sc = self.scale
+  let row_t = ly * sc
+  let row_tp = row_t.round()
+  let row_f = row_t - row_tp
+  let mut dst = at
+  for i in lo..<hi {
+    let p = i * 7
+    let col = dense_glyph_col((lx + v[p]) * sc) / sc + (v[p + 1] * sc).round() / sc
+    let base = (row_f + v[p + 2] * sc + 0.5 + tie_slack).floor()
+    let row = (row_tp + base + (v[p + 3] * sc + 0.5).floor()) / sc
+    s[dst] = ((if x == lx { col } else { x + col - lx }) + v[p + 4]).to_float()
+    s[dst + 1] = ((if y == ly { row } else { y + row - ly }) + v[p + 5]).to_float()
+    s[dst + 16] = cx0
+    s[dst + 17] = cy0
+    s[dst + 18] = cx1
+    s[dst + 19] = cy1
+    if tier > 0 { inst_clip_rounds(s, dst, cs, k, tier) }
+    dst += inst_size
+  }
+  if inst_owners_kept() {
+    let left = b.extra.cell_x0
+    let right = b.extra.cell_x1
+    for i in lo..<hi {
+      inst_owners.set_entry(self.ninst + (i - lo), -1, left[i], right[i], id.at, id.gen, 0)
+    }
+  }
+  self.ninst += n
 }
 
 ///|

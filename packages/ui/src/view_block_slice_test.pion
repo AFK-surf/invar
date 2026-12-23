@@ -1,0 +1,311 @@
+import "paint"
+import "signals"
+import "text"
+import "view"
+
+///|
+fn slice_paragraph(root : view::View, scroll : view::Scroll, shift : signals::Signal[Double], ids : Array[view::NodeId], kind : Int) -> Unit {
+  let mut words = ""
+  for _ in 0..<64 {
+    words = words + (if kind == 2 { "אבגדשָׁלוֹם中文" } else { "Ágjpq中文🌈" })
+  }
+  let body = words + "終"
+  let look = view::WordsLook::{ ..view::words_plain, size: 16.0, line: 23.0, wrap: true }
+  root.as_col().pad(12.0)
+  let sibling = fn() -> Unit {
+    root.box(fn(bar) { bar.height(10.0).bg(0x112233FFL).group_alpha(0.5) |> ignore }) |> ignore
+  }
+  if kind == 10 { sibling() }
+  root.box(fn(frame) {
+    frame.height(119.0).clips(true)
+    if kind == 8 { frame.group_alpha(0.5) |> ignore }
+    if kind == 9 { frame.blur(2.0) |> ignore }
+    if kind == 12 { frame.spatial_reveal(0.0, glyph_ms=200.0, rise_px=24.0) |> ignore }
+    if kind == 14 { frame.content_lens(paint::ContentLens::{ blur: 4.0, refraction: 0.25, bezel: 2.0, alpha: 1.0 }) |> ignore }
+    if kind == 15 { frame.saturation(0.0) |> ignore }
+    let fill = fn(content : view::View) -> Unit {
+      content.shrink(0.0).fills_across(true)
+      content.box(fn(v) {
+        ids.push(v.id())
+        if kind == 13 { v.spatial_reveal(0.0, glyph_ms=200.0, rise_px=24.0) |> ignore }
+        if kind != 6 && kind != 7 {
+          v.offset(fn() { (0.0, 0.0 - shift.get()) })
+        }
+        v.shrink(0.0).fills_across(true).ink(0x183A6BFFL)
+        if kind == 2 {
+          v.dir(Some(view::Direction::Rtl))
+        }
+        if kind == 3 {
+          let tall = text::InlineDrawing::{ width: 1.0, height: 5.0, baseline: 4.0, paths: [], words: [] }
+          let stroke = text::inline_stroke([([0.1, 0.0, 0.7, 4.9], false)], 0.4)
+          v.words_runs([text::span("Ag"), text::span("#", drawing=Some(tall), drawing_strokes=[stroke]), text::span(body)], look~)
+        } else if kind == 4 {
+          v.words(body, look~).words_edge((3.0, 0x223344FFL)).shadow((4.0, 8.0, 0x11223366L))
+        } else if kind == 0 || kind >= 8 {
+          v.words(body, look~)
+        } else {
+          v.words_runs([text::span("Ag"), text::span(body, color=0x293C5AFFL)], look~)
+          if kind == 5 { v.runs_picked((3, 124)) }
+        }
+      })
+    }
+    if kind != 6 && kind != 7 {
+      frame.box(fill)
+    } else {
+      if kind == 7 { frame.radius(6.0) }
+      frame.scrolls(scroll, fill, fades=false)
+    }
+  })
+  if kind == 11 { sibling() }
+}
+
+///|
+fn slice_block(id : view::NodeId) -> ViewBlock {
+  match view_blocks.get(id) {
+    Some(b) => b
+    None => panic("missing paragraph block")
+  }
+}
+
+///|
+fn slice_frames(kind : Int, enabled : Bool) -> Array[Scene] {
+  let ids : Array[view::NodeId] = []
+  let scroll = view::Scroll::new()
+  let shift = signals::signal(0.0)
+  let t = Tester::tree(fn(root) { slice_paragraph(root, scroll, shift, ids, kind) }, w=240.0, h=160.0, scale=2.0, time=if kind == 12 || kind == 13 { 10.0 } else { 0.0 }, begun=fn() { if kind == 7 { groups_host.v = 0 } })
+  let frames = [t.scene()]
+  let start_hits = view_slice_counts[0]
+  let start_copied = view_slice_counts[1]
+  let start_total = view_slice_counts[2]
+  let offsets = if kind == 15 {
+    // Move one point at a time across two line boundaries.
+    let steps : Array[Double] = []
+    for i in 1..<49 { steps.push(i.to_double()) }
+    steps
+  } else if kind >= 12 {
+    [144.0, 160.0, 180.0]
+  } else {
+    [11.5, 131.0, 345.5, if kind != 6 && kind != 7 { 412.0 } else { scroll.reach() }, 0.0]
+  }
+  for offset in offsets {
+    let b = slice_block(ids[0])
+    if !enabled { b.bits = b.bits & vb_y_sorted_glyphs.lnot() }
+    if kind != 6 && kind != 7 { shift.set(offset) } else { scroll.put(offset) }
+    t.fake.wants = true
+    t.frame(ms=if kind == 12 || kind == 13 { 30.0 } else { 16.0 })
+    frames.push(t.scene())
+  }
+  let slice_hits = view_slice_counts[0] - start_hits
+  let copied_insts = view_slice_counts[1] - start_copied
+  let total_insts = view_slice_counts[2] - start_total
+  if enabled && (kind < 3 || kind == 7 || kind == 10 || kind == 11) {
+    debug_assert(slice_hits > 0 && copied_insts > 0 && copied_insts < total_insts, "kind \{kind}: \{slice_hits} slices, \{copied_insts} of \{total_insts}")
+  } else if !enabled || kind < 12 {
+    debug_assert(slice_hits == 0, "kind \{kind}: expected whole replay")
+  }
+  t.dispose()
+  frames
+}
+
+test "vertical slice: clipped plain and rich text, RTL, tall inline strokes, shadows and selection match full replay" {
+  for kind in 0..<8 {
+    let whole = slice_frames(kind, false)
+    let cut = slice_frames(kind, true)
+    for i in 0..<whole.length() {
+      let a = whole[i]
+      let b = cut[i]
+      debug_assert(a.ninst == b.ninst && a.ninst > 0, "kind \{kind} frame \{i}: \{a.ninst} vs \{b.ninst}")
+      for j in 0..<(a.ninst * inst_size) {
+        if a.inst[j].reinterpret_as_int() != b.inst[j].reinterpret_as_int() {
+          panic("kind \{kind} frame \{i} lane \{j}")
+        }
+      }
+    }
+  }
+}
+
+///|
+/// Check that the layer encloses the glyphs or lies entirely on the requested side.
+fn slice_check_layer(scene : Scene, kind : Int) -> Unit {
+  let mut push = -1
+  let mut pop = -1
+  let mut first = scene.ninst
+  let mut last = -1
+  for j in 0..<scene.ninst {
+    let at = j * inst_size
+    let tag = scene.inst[at + 5]
+    if tag == 14.0f {
+      push = j
+      debug_assert(if kind == 9 { scene.inst[at + 7] > 0.0f } else { scene.inst[at + 6] == 1.0f }, "layer type")
+    }
+    if tag == 15.0f { pop = j }
+    if tag == 1.0f || tag == 3.0f {
+      if first > j { first = j }
+      last = j
+    }
+  }
+  debug_assert(push >= 0 && pop > push && first <= last, "layer and glyphs")
+  if kind == 10 {
+    debug_assert(pop < first, "layer closed before paragraph")
+  } else if kind == 11 {
+    debug_assert(push > last, "layer opened after paragraph")
+  } else {
+    debug_assert(push < first && pop > last, "paragraph within layer")
+  }
+}
+
+test "vertical slice: group opacity and blur around the paragraph keep the entire block" {
+  for kind in [8, 9] {
+    let whole = slice_frames(kind, false)
+    let cut = slice_frames(kind, true)
+    for i in 0..<whole.length() {
+      let a = whole[i]
+      let b = cut[i]
+      slice_check_layer(b, kind)
+      debug_assert(a.ninst == b.ninst && a.ninst > 0, "kind \{kind} frame \{i}")
+      for j in 0..<(a.ninst * inst_size) {
+        debug_assert(a.inst[j].reinterpret_as_int() == b.inst[j].reinterpret_as_int(), "kind \{kind} frame \{i} lane \{j}")
+      }
+    }
+  }
+}
+
+test "vertical slice: a layer before or after a paragraph preserves all visible instance bits" {
+  for kind in [10, 11] {
+    let whole = slice_frames(kind, false)
+    let cut = slice_frames(kind, true)
+    let mut shorter = false
+    for i in 0..<whole.length() {
+      let a = whole[i]
+      let b = cut[i]
+      slice_check_layer(a, kind)
+      slice_check_layer(b, kind)
+      if b.ninst < a.ninst { shorter = true }
+      // A layer prevents the final window compaction. Compare the visible
+      // instances with the same filter as the Tester's reference draw.
+      let (left, n) = looks_seen(a.inst, a.ninst, 240.0, 160.0, scale=2.0)
+      let (right, m) = looks_seen(b.inst, b.ninst, 240.0, 160.0, scale=2.0)
+      debug_assert(n == m && n > 0, "kind \{kind} frame \{i}: \{n} vs \{m}")
+      for j in 0..<(n * inst_size) {
+        debug_assert(left[j].reinterpret_as_int() == right[j].reinterpret_as_int(), "kind \{kind} frame \{i} lane \{j}")
+      }
+    }
+    debug_assert(shorter, "the slice omitted clipped glyphs beside a layer")
+  }
+}
+
+///|
+/// Reveals use glyph ordinals, lenses count every child and desaturation
+/// changes the clip padding of color glyphs. All three need the full block.
+fn slice_check_effect(kind : Int) -> Unit {
+  let whole = slice_frames(kind, false)
+  let before = view_slice_counts[0]
+  let cut = slice_frames(kind, true)
+  let hits = view_slice_counts[0] - before
+  let mut color_seen = false
+  for i in 0..<whole.length() {
+    let a = whole[i]
+    let b = cut[i]
+    if kind == 14 {
+      debug_assert(a.ninst > 0 && b.ninst > 0 && a.inst[5] == 8.0f && b.inst[5] == 8.0f, "lens header")
+      debug_assert(a.inst[12] > 0.0f && a.inst[12] == b.inst[12], "frame \{i}: lens children \{a.inst[12]} vs \{b.inst[12]}, hits \{hits}")
+    }
+    debug_assert(a.ninst == b.ninst, "kind \{kind} frame \{i}: \{a.ninst} vs \{b.ninst}, hits \{hits}")
+    if kind == 15 {
+      for j in 0..<b.ninst {
+        if b.inst[j * inst_size + 5] == 3.0f && b.inst[j * inst_size + 7] == 1.0f { color_seen = true }
+      }
+    }
+    for j in 0..<(a.ninst * inst_size) {
+      if a.inst[j].reinterpret_as_int() != b.inst[j].reinterpret_as_int() {
+        panic("kind \{kind} frame \{i} lane \{j % inst_size}: \{a.inst[j]} vs \{b.inst[j]}, hits \{hits}")
+      }
+    }
+  }
+  debug_assert(kind != 15 || color_seen, "desaturated color glyph")
+  debug_assert(hits == 0, "kind \{kind} must replay the entire paragraph, hits \{hits}")
+}
+
+test "vertical slice: spatial_reveal on an ancestor or on the paragraph keeps glyph ordinals" {
+  slice_check_effect(12)
+  slice_check_effect(13)
+}
+
+test "vertical slice: content_lens counts every glyph under its clip" {
+  slice_check_effect(14)
+}
+
+test "vertical slice: saturation keeps color glyphs at the clip edge" {
+  slice_check_effect(15)
+}
+
+test "vertical slice: a missing atlas entry only invalidates the range that reaches it" {
+  let ids : Array[view::NodeId] = []
+  let scroll = view::Scroll::new()
+  let shift = signals::signal(0.0)
+  let t = Tester::tree(fn(root) { slice_paragraph(root, scroll, shift, ids, 1) }, w=240.0, h=160.0, scale=2.0)
+  let b = slice_block(ids[0])
+  debug_assert(b.has(vb_y_sorted_glyphs) && b.kept.len >= 128, "searchable rich paragraph")
+  push_clip(12.0, 12.0, 228.0, 131.0)
+  let (lo, hi) = vb_visible_glyphs(b, -300.0, 160.0, 2.0, clip_top())
+  let (off, end) = vb_visible_glyphs(b, 360.0, 160.0, 2.0, clip_top())
+  debug_assert(lo > 0 && hi > lo && hi < b.kept.len && off == end, "interior lines and fully hidden block")
+  let full = Ctx::new()
+  let part = Ctx::new()
+  full.scale = 2.0
+  part.scale = 2.0
+  full.view_blit(ids[0], b, 12.0, -300.0, 1.0, 12.0, -300.0)
+  part.view_blit_glyph_slice(ids[0], b, 12.0, -300.0, 12.0, -300.0, lo, hi, clip_top())
+  debug_assert(part.ninst == hi - lo && full.ninst == b.kept.len, "only the visible slice copied")
+  for j in 0..<(part.ninst * inst_size) {
+    debug_assert(full.inst[lo * inst_size + j].reinterpret_as_int() == part.inst[j].reinterpret_as_int(), "slice lane")
+  }
+  pop_clip()
+  let key = b.kept.key[b.kept.len - 1]
+  text_cache.glyphs.remove(key)
+  debug_assert(glyphs_still_range(b.kept, 2.0, lo, hi) && !glyphs_still(b.kept, 2.0), "missing final glyph outside the slice")
+  shift.set(b.glyphs.vals[(b.kept.len - 1) * 7 + 2] - 72.0)
+  t.fake.wants = true
+  t.frame(ms=16.0)
+  let next = slice_block(ids[0])
+  debug_assert(!physical_equal(b, next) && glyphs_still(next.kept, 2.0), "newly visible missing glyph rebuilt")
+  t.dispose()
+}
+
+test "vertical slice: short, single-line, displaced, unsorted and unpaired blocks stay whole" {
+  for mode in 0..<8 {
+    let n = if mode == 1 { 127 } else { 128 }
+    let inst = FixedArray::make(n * inst_size, 0.0f)
+    let glyphs = UnplacedGlyphs::with_capacity(n)
+    let kept = KeptGlyphs::with_capacity(n)
+    for i in 0..<n {
+      let base = if i < 64 || mode == 2 || (mode == 3 && i == 96) { 10.0 } else { 30.0 }
+      glyphs.push(i, 1.0, 0.0, base, -8.0, 0.0, if i == 100 && mode == 4 { 1.0 } else { 0.0 }, i, if i == 100 && mode == 5 { 1.5 } else { 1.0 })
+      inst[i * inst_size + 3] = 12.0f
+      inst[i * inst_size + 5] = 1.0f
+      if i != 100 || mode != 6 {
+        kept.push(if mode == 7 && i == 33 { i + 1 } else { i }, 0.0, 0.0)
+      }
+    }
+    let b = view_block_new(inst~, glyphs~, kept~, scale=2.0, zoom=1.0, ux=0.0, w=240.0, h=60.0)
+    debug_assert(b.has(vb_y_sorted_glyphs) == (mode == 0), "eligibility \{mode}")
+    debug_assert(b.has(vb_dense_plain_glyphs) == (mode == 2), "single baseline \{mode}")
+    debug_assert(physical_equal(b.extra, no_view_block_extra) == (mode != 0), "only a searchable block gets extra storage")
+  }
+}
+
+test "vertical slice: an out-of-range first baseline cannot start a searchable block" {
+  let inst = FixedArray::make(128 * inst_size, 0.0f)
+  let glyphs = UnplacedGlyphs::with_capacity(128)
+  let kept = KeptGlyphs::with_capacity(128)
+  for i in 0..<128 {
+    let base = if i < 64 { -2.0e8 } else { 30.0 }
+    glyphs.push(i, 1.0, 0.0, base, -8.0, 0.0, 0.0, i, 1.0)
+    inst[i * inst_size + 3] = 12.0f
+    inst[i * inst_size + 5] = 1.0f
+    kept.push(i, 0.0, 0.0)
+  }
+  let b = view_block_new(inst~, glyphs~, kept~, scale=2.0, zoom=1.0, ux=0.0, w=240.0, h=60.0)
+  debug_assert(!b.has(vb_y_sorted_glyphs), "invalid first baseline")
+  debug_assert(physical_equal(b.extra, no_view_block_extra), "no ink bounds allocated")
+}
