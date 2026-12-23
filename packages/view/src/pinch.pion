@@ -778,6 +778,9 @@ fn Tree::pinch_at_body(
     return self.pinch_epoch_mismatch(p, sc, phase)
   }
   let mag = if pinch_finite(magnification) { magnification } else { 0.0 }
+  if sc.starting && phase == .Changed && mag == 0.0 {
+    return true
+  }
   match phase {
     .Began => self.pinch_begin_body(p, wx, wy, mag, mods, t, sc.epoch0, blocked, claimed_new)
     .Changed => {

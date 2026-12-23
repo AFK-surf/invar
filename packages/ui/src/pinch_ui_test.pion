@@ -753,3 +753,51 @@ test "ui::Tester pinch: session_id clears same-gesture spent across view_event_s
   pui_check(after_dispose_ran.v == 1 && tree4.alive() == 0, "R8 P2: app_afters dispose ran inside view_event_said")
   t4.dispose()
 }
+
+///|
+test "ui::Tester pinch V1: zoom and pan continue through finger count changes" {
+  let events : Array[view::Pinch] = []
+  let t = Tester::tree(fn(r) {
+    r.fill().on_pinch(fn(ev) {
+      events.push(ev)
+      true
+    }) |> ignore
+  }, w=400.0, h=300.0)
+
+  t.pinch_begin(120.0, 100.0)
+  t.pinch_to(132.0, 108.0, 0.25)
+  t.pinch_to(144.0, 104.0, 0.0)
+  t.pinch_to(144.0, 104.0, 0.2)
+  t.pinch_end(144.0, 104.0)
+
+  pui_check(events.length() == 5, "one Began, three Changed and one Ended")
+  pui_check(events[0].phase == .Began && events[4].phase == .Ended, "terminal phases")
+  pui_check(events[1].phase == .Changed && events[2].phase == .Changed && events[3].phase == .Changed, "continuous Changed")
+  pui_check(events[1].wx == 132.0 && events[1].wy == 108.0 && events[1].dx == 12.0 && events[1].dy == 8.0, "two-finger pan")
+  pui_check(events[2].wx == 144.0 && events[2].wy == 104.0 && events[2].dx == 12.0 && events[2].dy == -4.0, "one-finger pan")
+  pui_check(events[3].wx == 144.0 && events[3].wy == 104.0 && events[3].dx == 0.0 && events[3].dy == 0.0, "re-pinch keeps focal point")
+  pui_check(events[4].wx == 144.0 && events[4].wy == 104.0 && events[4].dx == 0.0 && events[4].dy == 0.0, "no release jump")
+  pui_check(pui_near(events[1].scale, 1.25) && events[2].scale == events[1].scale, "pan holds zoom")
+  pui_check(pui_near(events[3].scale, 1.5) && events[4].scale == events[3].scale, "zoom resumes")
+  t.dispose()
+}
+
+///|
+test "ui::Tester pinch V2: orphan pure pan cannot capture a replacement tree" {
+  let events : Array[view::Pinch] = []
+  let old = Tester::tree(fn(r) { r.fill().on_pinch(fn(_) { true }) |> ignore }, w=400.0, h=300.0)
+  old.pinch_begin(120.0, 100.0)
+  old.dispose()
+
+  let t = Tester::tree(fn(r) {
+    r.fill().on_pinch(fn(ev) {
+      events.push(ev)
+      true
+    }) |> ignore
+  }, w=400.0, h=300.0)
+  pui_check(host_pinch(2, 132.0, 108.0, 0.0, 0), "orphan pan absorbed")
+  pui_check(events.length() == 0, "replacement tree received no Began")
+  pui_check(host_pinch(2, 132.0, 108.0, 0.25, 0), "nonzero Changed claims")
+  pui_check(events.length() == 1 && events[0].phase == .Began, "late-start Began on replacement tree")
+  t.dispose()
+}

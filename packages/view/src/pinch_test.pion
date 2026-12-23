@@ -1679,3 +1679,42 @@ test "on_pinch: session_id clears same-gesture spent on bring_to unmount/rebind 
     tree.dispose()
   }
 }
+
+///|
+test "on_pinch V2: orphan pure pan after pinch_lost cannot start a session" {
+  let events : Array[Pinch] = []
+  let tree = Tree::new(fn(r) {
+    r.width(400.0).height(300.0).on_pinch(fn(ev) {
+      events.push(ev)
+      true
+    }) |> ignore
+  })
+  tree.frame(400.0, 300.0, now=0.0)
+  pinch_check(tree.pinch_at(.Began, 100.0, 100.0, 0.0, 0, 10.0), "initial Began claimed")
+  tree.pinch_lost()
+  events.clear()
+  pinch_check(tree.pinch_at(.Changed, 110.0, 120.0, 0.0, 0, 30.0), "orphan pan absorbed")
+  pinch_check(events.length() == 0, "orphan pan did not deliver Began")
+  pinch_check(tree.pinch_at(.Changed, 110.0, 120.0, 0.25, 0, 40.0), "nonzero Changed claims")
+  pinch_check(events.length() == 1 && events[0].phase == .Began, "nonzero Changed delivers Began")
+  tree.dispose()
+}
+
+///|
+test "on_pinch V2: a fresh tree absorbs pure pan before any pinch starts" {
+  let events : Array[Pinch] = []
+  let tree = Tree::new(fn(r) {
+    r.width(400.0).height(300.0).on_pinch(fn(ev) {
+      events.push(ev)
+      true
+    }) |> ignore
+  })
+  tree.frame(400.0, 300.0, now=0.0)
+  // Cross-host contract: translation-only Changed samples continue an existing
+  // pinch, and a nonzero magnification sample can still start one late.
+  pinch_check(tree.pinch_at(.Changed, 100.0, 100.0, 0.0, 0, 10.0), "fresh tree absorbs pure pan")
+  pinch_check(events.length() == 0, "first sample did not deliver Began")
+  pinch_check(tree.pinch_at(.Changed, 100.0, 100.0, 0.25, 0, 20.0), "fresh tree accepts late zoom")
+  pinch_check(events.length() == 1 && events[0].phase == .Began, "late zoom delivers Began")
+  tree.dispose()
+}
