@@ -159,8 +159,8 @@ test "view skip at: the first distant sibling closes the preceding clip, ring an
     root.clip()
     root.box(fn(panel) {
       panel.height(.Is(Some(32.0))).clip()
-        .ring(.Is((2.0, 1.0, 0x225588FFL)))
-        .glass(.Is(Some(paint::Glass::frosted(blur=5.0, tint=0xFFFFFF40L, solid=0xF0F0F0FFL))))
+      .ring(.Is((2.0, 1.0, 0x225588FFL)))
+      .glass(.Is(Some(paint::Glass::frosted(blur=5.0, tint=0xFFFFFF40L, solid=0xF0F0F0FFL))))
       panel.box(fn(leaf) { leaf.words(.Is("Clipped")) |> ignore }) |> ignore
     })
     for _ in 0..<6 {
@@ -190,8 +190,8 @@ test "view skip at: an old block keeps its leaf on the visitor path after moving
     for _ in 0..<2 {
       root.box(fn(leaf) {
         leaf.height(.Is(Some(14.0)))
-          .ground(.By(fn() { if offset.get() == 0.0 { 0x335588FFL } else { 0x5577AAFFL } }))
-          .offset(.By(fn() { (0.0, offset.get()) }))
+        .ground(.By(fn() { if offset.get() == 0.0 { 0x335588FFL } else { 0x5577AAFFL } }))
+        .offset(.By(fn() { (0.0, offset.get()) }))
         ids.push(leaf.id())
       })
     }
@@ -252,7 +252,7 @@ test "view skip at: a scroll viewport fade allows cold culling and closes at the
   t.frame(ms=16.0)
   let plain_delta = view_skip_plain_passed.v - plain0
   let passed_delta = view_skip_passed.v - passed0
-  debug_assert(passed_delta + plain_delta >= distant.length() + following.length() - 1, "offscreen scroll rows/leaves pruned under viewport fade (passed=\{passed_delta}, plain=\{plain_delta})")
+  debug_assert(passed_delta * leaves_per_row + plain_delta >= distant.length() + following.length() - 1, "offscreen scroll rows/leaves pruned under viewport fade (passed=\{passed_delta}, plain=\{plain_delta})")
   // Every pruned offscreen row contributes `leaves_per_row` leaves; among the following siblings, following[0] visits
   // to close the viewport fade/clip and following[1..] are pruned.
   debug_assert(plain_delta >= following.length() - 1 && (plain_delta - (following.length() - 1)) % leaves_per_row == 0, "first sibling visits to close viewport scopes while later siblings prune (passed=\{passed_delta}, plain=\{plain_delta})")

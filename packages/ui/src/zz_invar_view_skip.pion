@@ -166,6 +166,7 @@ let view_skip_plain_passed : signals::Ref[Int] = signals::ref_new(0)
 fn view_skip_forget() -> Unit {
   view_skip_kept.clear()
   view_skip_now.v = ViewSkipKept::new()
+  view_skip_paint_rev.v = -1
   view_skip_passed.v = 0
   view_skip_plain_passed.v = 0
   view_skip_ids.clear()
@@ -208,12 +209,11 @@ fn view_skip_end() -> Unit {
 }
 
 ///|
-/// The paint flags of what is never passed over (view_skip_special_at): turned, its ground drawn in a box of its own,
-/// in the window's stack of layers, grown and cut, flying, a lens, fading or cut softly, stretched, a section's slot,
-/// over a scrim, its words edged.
-let view_skip_flags : Int = view::PAINT_TURN |
+/// A ground callback can move ink without changing the row's revision. Keep it on the walk even when it currently draws as laid.
+let view_skip_always_special : Int = view::PAINT_ROOT_STACK |
 view::PAINT_GROUND_DRAWN |
-view::PAINT_ROOT_STACK |
+view::PAINT_GROUP_ALPHA |
+view::PAINT_SATURATION |
 view::PAINT_GROWN_CUT |
 view::PAINT_LIFT |
 view::PAINT_LENS |
@@ -221,9 +221,11 @@ view::PAINT_FADES_OR_SOFT |
 view::PAINT_STRETCH |
 view::PAINT_SECTION_SLOT |
 view::PAINT_OVER_SCRIM |
-view::PAINT_WORDS_EDGE |
-view::PAINT_GROUP_ALPHA |
-view::PAINT_SATURATION
+view::PAINT_WORDS_EDGE
+
+///|
+/// The turn flag also covers a binding at zero. List culling always checks the full mask.
+let view_skip_flags : Int = view_skip_always_special | view::PAINT_TURN
 
 ///|
 /// The innermost node being measured closed: kept, where nothing in it may not be passed over, as of its count of
@@ -395,7 +397,8 @@ fn view_skip_box_of_at(p : view::PaintNode, x : Double, y : Double, s : Double) 
 /// Whether node `p` (with the walk's paint flags `pflags`) may draw elsewhere than the box the cull looks at,
 /// draw apart from the frame's order, or move by the clock with no change counted: never passed over with what holds it.
 fn view_skip_special_at(tree : view::Tree, p : view::PaintNode, pflags : Int, scrims : Bool) -> Bool {
-  (pflags & view_skip_flags) != 0 ||
+  (pflags & view_skip_always_special) != 0 ||
+  ((pflags & view::PAINT_TURN) != 0 && tree.turn_angle_of(p.id) != 0.0) ||
   p.hosted ||
   p.has_glass ||
   p.adaptive_ink ||
@@ -435,7 +438,10 @@ fn view_skip_enter_at(tree : view::Tree, p : view::PaintNode, x : Double, y : Do
   let mut drawn = -1
   let far = if k >= 0 && !view_near_clip(x0, y0, x1 - x0, y1 - y0, k, s) && tree.held_count(cid) > 0 {
     drawn = tree.drawn_rev(cid)
-    drawn < view_skip_paint_rev.v
+    // Tree starts at revision 1. Initial layout marks the rows at that revision. Changes during the
+    // walk already have a later revision (drawn_rev_taken), so the first scroll can use these measures.
+    let rev = view_skip_paint_rev.v
+    drawn < rev || (rev == 1 && drawn == rev)
   } else {
     false
   }

@@ -566,6 +566,8 @@ test "view_skip: a big container far below holding one glass node has its plain 
   t.fake.wants = true
   t.frame(ms=16.0)
   view_skip_enabled.v = true
+  // Discard the initial paint's measures to observe the first three measuring passes here.
+  view_skip_forget()
   // (first: measured whole, found holding glass: kept as such, its rows within it not measured)
   let p1 = skip_frame(t, tick=tick)
   debug_assert(skip_spoiled(big[0]) && !skip_kept(big[0]), "the container kept as holding glass")
@@ -677,4 +679,198 @@ test "view_skip: a box slid by its offset only while it slides (View::slides' sl
   t.frame(ms=16.0)
   debug_assert(view_skip_passed.v > again, "at rest again, rows far below passed over")
   t.dispose()
+}
+
+///|
+test "view_skip: the initial paint measures distant rows for the first scroll and each run starts empty" {
+  set_view_cull_enabled(true)
+  for _ in 0..<2 {
+    let rows : Array[view::NodeId] = []
+    let scroll = view::Scroll::new()
+    let t = Tester::tree(fn(root) { skip_nested_page(root, scroll, 120, rows, []) }, w=400.0, h=300.0, begun=fn() {
+      debug_assert(view_skip_paint_rev.v == -1 && view_skip_now.v.is_empty() && view_skip_passed.v == 0, "fresh viewport")
+    })
+    debug_assert(skip_kept(rows[119]), "initial measure")
+    let before = view_skip_passed.v
+    t.wheel(100.0, 100.0, 40.0)
+    debug_assert(view_skip_passed.v - before > 80, "first scroll skips the distant rows")
+    t.dispose()
+    debug_assert(view_skip_paint_rev.v == -1 && view_skip_kept.length() == 0, "disposed viewport")
+  }
+}
+
+///|
+/// A visible and a distant row share a transform. Compare the very frame of each change with an
+/// independent full walk, and check the far row's measure after it has settled.
+fn skip_transform_frames(kind : Int, enabled : Bool) -> Array[Scene] {
+  let changed = signals::signal(false)
+  let ids : Array[view::NodeId] = []
+  let scroll = view::Scroll::new()
+  let t = Tester::tree(fn(root) {
+    root.scroll_box(fn(body) {
+      for _ in 0..<48 {
+        body.box(fn(row) {
+          ids.push(row.id())
+          row.height(40.0).bg(0x2266DDFFL)
+          match kind {
+            0 => row.group_alpha(fn() { if changed.get() { 0.5 } else { 1.0 } }) |> ignore
+            1 => row.turn(fn() { if changed.get() { 90.0 } else { 0.0 } }) |> ignore
+            2 => row.ground_drawn(fn() {
+              if changed.get() { view::GroundShape::{ ..view::ground_as_laid, dx: 8.0 } } else { view::ground_as_laid }
+            }) |> ignore
+            _ => row.saturation(fn() { if changed.get() { 0.0 } else { 1.0 } }) |> ignore
+          }
+          row.box(fn(cell) { cell.width(36.0).height(20.0).bg(0xEE6611FFL) |> ignore }) |> ignore
+        }) |> ignore
+      }
+    }, scroll=scroll) |> ignore
+  }, w=240.0, h=160.0, begun=fn() { view_skip_enabled.v = enabled })
+  let frames = [t.scene()]
+  for on in [false, true, false] {
+    changed.set(on)
+    let passed = skip_frame(t)
+    frames.push(t.scene())
+    if enabled && on {
+      debug_assert(passed == 0, "a changed row cannot use its old measure")
+    }
+    let _ = skip_frame(t)
+    let stable = skip_frame(t)
+    if enabled {
+      debug_assert(if on { skip_spoiled(ids[47]) && stable == 0 } else { skip_kept(ids[47]) && stable > 0 }, "transform \{kind}, active \{on}")
+    }
+    frames.push(t.scene())
+  }
+  t.dispose()
+  view_skip_enabled.v = true
+  frames
+}
+
+///|
+fn skip_compare_frames(whole : Array[Scene], skipped : Array[Scene]) -> Unit {
+  debug_assert(whole.length() == skipped.length(), "frame count")
+  for i in 0..<whole.length() {
+    let a = whole[i]
+    let b = skipped[i]
+    debug_assert(a.ninst > 0 && a.ninst == b.ninst, "frame \{i}")
+    for j in 0..<(a.ninst * inst_size) {
+      debug_assert(a.inst[j].to_bits() == b.inst[j].to_bits(), "frame \{i}, lane \{j}")
+    }
+  }
+}
+
+///|
+test "view_skip: group alpha, turn, ground and saturation invalidate and recover through identity" {
+  set_view_cull_enabled(true)
+  for kind in 0..<4 {
+    let whole = skip_transform_frames(kind, false)
+    let skipped = skip_transform_frames(kind, true)
+    skip_compare_frames(whole, skipped)
+  }
+}
+
+///|
+/// A ground can change without a new revision on the row holding it. Move
+/// just the distant cell's ink into the viewport, leaving its row far below.
+fn skip_ground_frames(kind : Int, enabled : Bool) -> Array[Scene] {
+  let scroll = view::Scroll::new()
+  let active = signals::ref_new(false)
+  let height = signals::signal(20.0)
+  let t = Tester::tree(fn(root) {
+    let hdr = root.box(fn(header) {
+      header.height(fn() { Some(if kind == 2 { height.get() } else { 0.0 }) }).shrink(0.0) |> ignore
+    })
+    root.scroll_box(fn(body) {
+      for i in 0..<40 {
+        let distant = i == 35
+        body.box(fn(row) {
+          row.height(40.0).bg(0x2266DDFFL)
+          row.box(fn(cell) {
+            cell.width(if distant { 31.0 } else { 36.0 }).height(20.0).bg(0xEE6611FFL)
+            if distant {
+              if kind == 2 {
+                cell.shown_by(hdr, fn(h) {
+                  if h > 20.0 { view::GroundShape::{ ..view::ground_as_laid, dy: -1360.0 } } else { view::ground_as_laid }
+                }) |> ignore
+              } else {
+                let _ = cell.morph_overlay(ground_drawn_fn=fn(_, py, _, _) {
+                  if (kind == 0 && py < 1390.0) || (kind == 1 && active.v) {
+                    view::GroundShape::{ ..view::ground_as_laid, dy: 40.0 - py }
+                  } else {
+                    view::ground_as_laid
+                  }
+                })
+              }
+            }
+          }) |> ignore
+        }) |> ignore
+      }
+    }, scroll=scroll) |> ignore
+  }, w=240.0, h=160.0, begun=fn() { view_skip_enabled.v = enabled })
+  let frames = [t.scene()]
+  match kind {
+    0 => scroll.put(20.0)
+    1 => active.v = true
+    _ => height.set(40.0)
+  }
+  let _ = skip_frame(t)
+  frames.push(t.scene())
+  t.dispose()
+  view_skip_enabled.v = true
+  for i in 0..<frames.length() {
+    let scene = frames[i]
+    let mut seen = false
+    for j in 0..<scene.ninst {
+      if scene.inst[j * inst_size + 2] == 31.0f { seen = true }
+    }
+    debug_assert(seen == (i == 1), "projected cell, kind \{kind}, frame \{i}")
+  }
+  frames
+}
+
+///|
+test "view_skip: a morph overlay can project a distant ground on scroll or an untracked change" {
+  set_view_cull_enabled(true)
+  for kind in 0..<2 {
+    skip_compare_frames(skip_ground_frames(kind, false), skip_ground_frames(kind, true))
+  }
+}
+
+///|
+test "view_skip: a ground shown by a separate header follows its new height" {
+  set_view_cull_enabled(true)
+  skip_compare_frames(skip_ground_frames(2, false), skip_ground_frames(2, true))
+}
+
+///|
+/// A visible layer prevents final window culling. The nearly opaque row
+/// outside its clip must still encode exactly what the full walk would.
+fn skip_alpha_frames(enabled : Bool) -> Array[Scene] {
+  let t = Tester::tree(fn(root) {
+    root.box(fn(header) {
+      header.height(20.0).bg(0x112233FFL).group_alpha(0.5) |> ignore
+    }) |> ignore
+    root.box(fn(box) {
+      box.height(80.0).clip()
+      for i in 0..<25 {
+        let distant = i == 15
+        box.box(fn(row) {
+          row.height(40.0).shrink(0.0).bg(0x2266DDFFL)
+          if distant { row.group_alpha(0.99995) |> ignore }
+          row.box(fn(cell) { cell.width(36.0).height(20.0).bg(0xEE6611FFL) |> ignore }) |> ignore
+        }) |> ignore
+      }
+    }) |> ignore
+  }, w=240.0, h=1200.0, begun=fn() { view_skip_enabled.v = enabled })
+  let frames = [t.scene()]
+  let _ = skip_frame(t)
+  frames.push(t.scene())
+  t.dispose()
+  view_skip_enabled.v = true
+  frames
+}
+
+///|
+test "view_skip: nearly opaque clipped row beside a visible group layer preserves every instance" {
+  set_view_cull_enabled(true)
+  skip_compare_frames(skip_alpha_frames(false), skip_alpha_frames(true))
 }
