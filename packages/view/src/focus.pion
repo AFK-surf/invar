@@ -30,8 +30,9 @@ pub struct FocusAt {
 /// what it holds takes it or not by its own saying (what holds a node said to take no press, View::presses, keeps it
 /// from it). `tab`: whether Tab stops on it (false: it takes the focus as it is given it, a layer's own ground as it
 /// opens, Tab passing it by). With `keeps`, a node that has focus retains it when it stops taking focus or
-/// presses. It cannot take focus again until enabled. Disabling an ancestor still releases focus unless
-/// the ancestor also opts in with `presses(keeps=true)`.
+/// presses. An ancestor with `presses(keeps=true)` can preserve that existing focus when disabled.
+/// A layer this node opened may return focus to the disabled node itself, but a disabled ancestor always
+/// blocks that return. New focus waits until the node is enabled.
 pub fn View::focusable(self : View, into on : Live[Bool], keys? : Int, tab? : Bool, keeps~ : Bool = false) -> View {
   let keys = match keys { Some(v) => v, None => focus_enter | focus_space }
   let tab = tab.unwrap_or(true)
@@ -281,13 +282,14 @@ pub fn Tree::focus_order(self : Tree, within? : NodeId) -> Array[FocusAt] {
 /// said as the change saying it is committed, View::focusable, View::presses), whatever frame comes: in an event, what
 /// that event set and has not committed yet is not seen. The one that had it and the one that has it told, nothing
 /// else. Set `show_in_sight=false` to move focus without scrolling its ancestors. The host marks the automatic
-/// first Tab stop on opening a layer with `layer_first`. Whether `id` has it now.
-pub fn Tree::focus_to(self : Tree, id : Option[NodeId], visible? : Bool, within? : () -> Option[(Double, Double)], show_in_sight~ : Bool = true, layer_first~ : Bool = false) -> Bool {
+/// first Tab stop on opening a layer with `layer_first` and sets `returned` when restoring focus to the opener. Whether `id` has it now.
+pub fn Tree::focus_to(self : Tree, id : Option[NodeId], visible? : Bool, within? : () -> Option[(Double, Double)], show_in_sight~ : Bool = true, layer_first~ : Bool = false, returned~ : Bool = false) -> Bool {
   let visible = visible.unwrap_or(false)
 
   let ok = match id {
     Some(i) =>
     self.focused == id || self.can_focus(i) ||
+    (returned && self.allows(i) && self.keeps_return(i)) ||
     (self.typing_left_under() && self.alive_id(i) && self.nodes[i.at].interact.input.bit(input_focusable) && self.keys_own(i))
     Option::None => true
   }
@@ -793,9 +795,22 @@ pub fn Tree::opener_of(self : Tree, layer : NodeId) -> Option[Opener] {
 }
 
 ///|
+/// Only the control that lent its focus may keep it while disabled. Its
+/// ancestors and the rest of the input gates still apply.
+fn Tree::keeps_return(self : Tree, id : NodeId) -> Bool {
+  guard self.alive_id(id) else { return false }
+  let n = self.nodes[id.at]
+  let input = n.interact.input
+  input.bit(input_keeps_focus) && (!input.bit(input_focusable) || n.inert()) &&
+  n.left_at() < 0.0 && !n.out() && input.extra.bones == 0L &&
+  self.held_from_root(id.at) && self.in_use_at(id.at) && !self.pressless_own_at(n.parent())
+}
+
+///|
 /// A layer may give focus through a modal that is closing or wait for layout.
 /// A hosted stop has its own focusability, but shares its island's input gates.
-pub fn Tree::focus_back_takes(self : Tree, id : NodeId, hosted~ : Bool = false) -> Bool {
+pub fn Tree::focus_back_takes(self : Tree, id : NodeId, hosted~ : Bool = false, lent~ : Bool = false) -> Bool {
+  if lent && !hosted && self.keeps_return(id) { return true }
   self.alive_id(id) && (hosted || self.nodes[id.at].interact.input.bit(input_focusable)) &&
   self.held_from_root(id.at) && self.in_use_at(id.at) && !self.pressless_own_at(id.at, wait_layout=true)
 }

@@ -4088,7 +4088,8 @@ pub fn Ctx::editor_focused(self : Ctx, key : String) -> Bool {
 /// is drawn let go of from the frame it was let go in, as the focus given is (Ctx::focus_on). The window's tree's
 /// layers as the old frame's: none gives it back.
 pub fn Ctx::blur(self : Ctx) -> Unit {
-  let had = self.focus != 0
+  let had = self.focus != 0 || modal_parked_field.v is Some(_)
+  modal_parked_field.v = None
   self.focus_moved(0)
   if !self.layer_return.is_empty() {
     for slot in 0..<self.layer_return.slot_len() {

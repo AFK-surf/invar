@@ -1,0 +1,73 @@
+// What opened a layer turned off while the layer had its focus (a menu's button made unusable while its menu is open),
+// the layer then closed: a node said to keep the focus it has as it is turned off (View::focusable's `keeps`) gets back
+// what it lent, as it would have kept it had it never lent it; read out as off, answering nothing. One not said so gets
+// none.
+
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+/// "First" and "Opener" (its focus `keeps` or not) in a column, and while `open` a layer opened by "Opener" that takes the focus to
+/// its "Row"; `on`: whether "Opener" is in use. `told`: the presses "Opener" answered.
+fn overlay_focus_off_tree(keeps : Bool, on : signals::Signal[Bool], open : signals::Signal[Bool], told : signals::Ref[Int]) -> ui::Tester {
+  ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(300.0)
+    headless::button(root, fn() { "First" }, fn(_) { () }, fn(v, _) { v.width(80.0).height(24.0) })
+    let opener = root.box(fn(v : view::View) {
+      v.width(80.0).height(24.0)
+      v.presses(on, keeps~).focusable(on, keeps~)
+      v.on_press(fn() { told.v = told.v + 1 })
+      v.says(fn() { Some(view::said(view::Role::Button, label="Opener", disabled=!on.get())) })
+    })
+    headless::button(root, fn() { "After" }, fn(_) { () }, fn(v, _) { v.width(80.0).height(24.0) })
+    root.show(fn() { open.get() }, fn(slot : view::View) {
+      headless::overlay(slot, fn(_) { open.set(false) }, fn(v, _) {
+        v.over(true).width(120.0).height(60.0)
+        headless::button(v, fn() { "Row" }, fn(_) { () }, fn(r, _) { r.width(80.0).height(24.0) })
+      }, anchor=opener, auto_focus=true)
+    })
+  }, w=400.0, h=300.0)
+}
+
+fn overlay_focus_off_at(t : ui::Tester) -> String {
+  match t.focused() { Some(n) => n.label; None => "nothing" }
+}
+
+fn overlay_focus_off_run(keeps : Bool) -> Unit {
+  let on = signals::signal(true)
+  let open = signals::signal(false)
+  let told = signals::ref_new(0)
+  let t = overlay_focus_off_tree(keeps, on, open, told)
+  t.frame()
+  t.tab()
+  t.tab()
+  debug_assert(overlay_focus_off_at(t) == "Opener", "by the keys: \{overlay_focus_off_at(t)}")
+  open.set(true)
+  t.frames(4)
+  debug_assert(overlay_focus_off_at(t) == "Row", "into the layer: \{overlay_focus_off_at(t)}")
+  on.set(false)
+  t.frames(2)
+  open.set(false)
+  t.frames(4)
+  if keeps {
+    debug_assert(overlay_focus_off_at(t) == "Opener", "given back to what keeps it: \{overlay_focus_off_at(t)}")
+    debug_assert(t.focused() is Some(n) && n.disabled, "read out as off")
+    t.key(ui::key_code_enter)
+    t.key(ui::key_space)
+    debug_assert(told.v == 0, "its keys answered nothing: \{told.v}")
+    t.tab()
+    debug_assert(overlay_focus_off_at(t) == "After", "Tab goes on from it: \{overlay_focus_off_at(t)}")
+  } else {
+    debug_assert(overlay_focus_off_at(t) != "Opener", "not said to keep it: none given back")
+  }
+  t.dispose()
+}
+
+test "overlay: what opened it turned off meanwhile gets its focus back as it closes, where it keeps what it has" {
+  overlay_focus_off_run(true)
+}
+
+test "overlay: what opened it turned off meanwhile, not said to keep its focus, gets none back" {
+  overlay_focus_off_run(false)
+}
