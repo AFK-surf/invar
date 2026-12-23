@@ -29,6 +29,7 @@ fn repaint_case(
   row~ : Bool = true,
   width~ : Double = 420.0,
   place~ : Bool = false,
+  no_measure~ : Bool = false,
   align? : signals::Signal[Bool],
 ) -> Unit {
   let changed = signals::signal(false)
@@ -56,10 +57,15 @@ fn repaint_case(
   // Prime the selection cache while the old runs are still under the pointer.
   let old = tree_sels()
   let passes = trees[0].work().passes
+  let measured = trees[0].work().measured
   let hits = trees[0].hits_said()
   changed.set(true)
   t.frame()
   let laid = t.frame_perf().tree_laid
+  if no_measure {
+    let extra = trees[0].work().measured - measured
+    debug_assert(extra == 0, name + ": extra measures " + extra.to_string())
+  }
   if paint { debug_assert(t.frame_perf().laid == 0, name + ": no layout") }
   if paint && !place {
     debug_assert(trees[0].work().passes == passes, name + ": no placement pass")
@@ -423,3 +429,99 @@ test "words repaint: mixed changes keep every box where a new row puts it" {
     }
   }
 }
+
+fn repaint_fixed_runs(name : String, before : Array[text::Run], after : Array[text::Run], base~ : Bool = false, paint~ : Bool = true, trim~ : Bool = true) -> Unit {
+  repaint_case(name, paint, fn(root, changed) {
+    if base { root.lines_up_baseline(true) } else { root.lines_up_first_line(true) }
+    root.box(fn(v) {
+      v.size(168.0, 32.0).says(Some(view::said(.Text)))
+      v.words_runs(fn() { if changed.get() { after } else { before } }, look=view::WordsLook::of(14.0, wrap=false)).words_trim(trim)
+    })
+  })
+}
+
+test "fixed runs: a trimmed clock stays on the same first line" {
+  for base in [false, true] {
+    repaint_fixed_runs("clock", [text::span("09:59", mono=true)], [text::span("10:00", mono=true)], base~)
+  }
+}
+
+test "fixed runs: a link can split without moving its box" {
+  repaint_fixed_runs("links", [text::link("Read ", "a"), text::link("more", "a")], [text::link("Open ", "a"), text::link("docs", "b")])
+}
+
+test "fixed runs: a shared background can split within the box" {
+  let g = text::Ground::{ room: 0.2, height: 1.0, corner: 0.2, after: 0.1 }
+  let part = fn(s : String, color : Int64) { text::span(s, link="a", ground=Some(g), bg=color) }
+  repaint_fixed_runs("ground", [part("A", 0xD0D0D0FFL), part("B", 0xD0D0D0FFL)], [part("A", 0xD0D0D0FFL), part("BCD", 0xFFE0D0FFL)], base=true)
+}
+
+test "fixed runs: a taller first line moves its neighbour" {
+  for base in [false, true] {
+    let before = [text::span("A")]
+    let after = [text::span("B", scale=1.7)]
+    // Trimming one line keeps the cap height of the label's font.
+    repaint_fixed_runs("trimmed", before, after, base~)
+    repaint_fixed_runs("taller", before, after, base~, paint=false, trim=false)
+  }
+}
+
+test "fixed runs: tapping follows the new link text" {
+  let moved = signals::signal(false)
+  let opened = signals::ref_new("")
+  let spans = fn() { if moved.get() { [text::plain("Before "), text::link("Docs", "new")] } else { [text::link("Docs", "old"), text::plain(" after")] } }
+  let labels : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    root.row(true).lines_up_baseline(true)
+    root.box(fn(v) {
+      labels.push(v)
+      v.size(180.0, 36.0).words_runs(spans, look=view::WordsLook::of(15.0, wrap=false)).words_trim(true)
+      runs_links(v, spans, fn(href) { opened.v = href })
+    })
+  }, w=300.0, h=80.0, platform=0, pointing=Pointing::Mouse)
+  t.frame()
+  let link_point = fn() {
+    let v = labels[0]
+    let (x, y, w, h) = v.rect()
+    let pieces = runs_link_pieces(v, w, h)
+    debug_assert(pieces.length() == 1, "one visible link")
+    let p = pieces[0]
+    (x + (p.1 + p.3) / 2.0, y + (p.2 + p.4) / 2.0)
+  }
+  let old = link_point()
+  t.tap(old.0, old.1)
+  t.frame()
+  debug_assert(opened.v == "old", "first link")
+  opened.v = ""
+  let passes = labels[0].tree.work().passes
+  moved.set(true)
+  t.frame()
+  let laid = t.frame_perf().laid
+  let placed = labels[0].tree.work().passes != passes
+  let now = link_point()
+  debug_assert(now.0 > old.0, "link moved")
+  t.tap(old.0, old.1)
+  t.frame()
+  debug_assert(opened.v == "", "the old text no longer opens a link")
+  t.tap(now.0, now.1)
+  t.frame()
+  debug_assert(opened.v == "new", "second link")
+  debug_assert(laid == 0 && !placed, "only paint")
+  t.dispose()
+}
+
+fn repaint_aligned_color(child : Bool) -> Unit {
+  for base in [true, false] {
+    repaint_case("run color", true, no_measure=true, fn(root, changed) {
+      if base { root.lines_up_baseline(true) } else { root.lines_up_first_line(true) }
+      root.box(fn(v) {
+        v.says(Some(view::said(.Text)))
+        v.words_runs(fn() { [text::span("Read", color=if changed.get() { 0x123456FFL } else { 0x234567FFL })] })
+        if child { v.size(96.0, 28.0).box(fn(c) { c.over(true).size(8.0, 8.0) }) }
+      })
+    })
+  }
+}
+
+test "aligned color: a run keeps its measured line" { repaint_aligned_color(false) }
+test "aligned color: a fixed run with an overlay keeps its layout" { repaint_aligned_color(true) }

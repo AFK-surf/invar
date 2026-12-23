@@ -944,6 +944,7 @@ pub struct Tree {
   // Only the binding on this slot may keep its box. An inner initial setter
   // can leave its slot here without ever going through bind_run_set.
   priv mut words_paint_at : Int
+  priv mut words_same_metrics : Bool
   priv mut lifting : Bool
   priv mut laids : Int
   priv mut held_kept : Array[(Drawn, Int, Bool)]
@@ -1653,6 +1654,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     reach_chain_at: [],
     binding_answered: false,
     words_paint_at: -1,
+    words_same_metrics: false,
     lifting: false,
     laids: 0,
     held_kept: [],
@@ -10570,13 +10572,12 @@ fn Tree::words_measure_of(self : Tree) -> flex::MeasureHook {
 /// change of alignment ask for the new words when it needs them.
 fn Tree::words_keep_line(self : Tree, at : Int) -> Bool {
   self.words_paint_at = -1
+  if self.words_same_metrics { return true }
   let n = self.nodes[at]
   if !self.lined_up_by_first_line(at) {
     n.flex.clear_first_line_metrics()
     return true
   }
-  // A paint-only change to runs keeps the same text and metrics.
-  if !n.look.extra_part.runs.is_empty() { return true }
   let p = n.parent()
   let parent = if p >= 0 { self.nodes[p].flex } else { n.flex }
   n.flex.first_line_unchanged(parent.width, parent.height)
@@ -10608,28 +10609,17 @@ fn Tree::fixed_words(self : Tree, at : Int, n : Node) -> Bool {
   let st = n.flex.style
   st.width_kind() == flex::LEN_PT && st.height_kind() == flex::LEN_PT &&
   st.width_value().is_finite() && st.height_value().is_finite() &&
-  n.interact.motion.shorter.is_empty() && !n.interact.input.bit(input_cut_middle) &&
-  !n.look.drawn_cut() && n.look.extra_part.runs.is_empty() &&
+  n.interact.motion.shorter.is_empty() &&
   (self.placed_words_n == 0 || self.placed_at(at, n.gen()) is None) &&
   (!n.look.words_middle() || (!n.look.words_look.wrap && !n.look.words_breaks()))
 }
 
 ///|
-/// Whether its words in pieces said again `rs` lay nothing out, as plain words' (Tree::fixed_words): its box said in
-/// points both ways, whatever they say, words before and after, no drawing among either (one's node is placed by where
-/// its piece is laid), and nothing lined up by their first line (other words may stand on another baseline).
+/// Inline drawings can place their own nodes. For text alone in a fixed box,
+/// words_keep_line checks the first line after installing the new runs.
 fn Tree::fixed_runs(self : Tree, at : Int, n : Node, rs : Array[text::Run]) -> Bool {
   let old = n.look.extra_part.runs
-  let st = n.flex.style
-  guard !old.is_empty() && !rs.is_empty() &&
-  st.width_kind() == flex::LEN_PT && st.height_kind() == flex::LEN_PT &&
-  st.width_value().is_finite() && st.height_value().is_finite() &&
-  n.interact.motion.shorter.is_empty() &&
-  (self.placed_words_n == 0 || self.placed_at(at, n.gen()) is None) &&
-  (!n.look.words_middle() || (!n.look.words_look.wrap && !n.look.words_breaks())) &&
-  !self.lined_up_by_first_line(at) else {
-    return false
-  }
+  guard !old.is_empty() && !rs.is_empty() && self.fixed_words(at, n) else { return false }
   for r in old {
     if r.drawing is Some(_) { return false }
   }
@@ -10641,7 +10631,8 @@ fn Tree::fixed_runs(self : Tree, at : Int, n : Node, rs : Array[text::Run]) -> B
 
 fn apply_words(tree : Tree, at : Int, s : String) -> Unit {
   let nd = tree.nodes[at]
-  let fixed = nd.words != "" && s != "" && tree.fixed_words(at, nd)
+  let fixed = nd.words != "" && s != "" && nd.look.extra_part.runs.is_empty() &&
+  !nd.interact.input.bit(input_cut_middle) && !nd.look.drawn_cut() && tree.fixed_words(at, nd)
   nd.set_look_words(tree, at, s)
   if nd.words_framed() && s != "" {
     tree.words_padded_track(at)
@@ -10661,7 +10652,10 @@ fn apply_words(tree : Tree, at : Int, s : String) -> Unit {
   }
   // (how its words are set said: what follows it told, once this is)
   nd.words_told()
-  if fixed { tree.words_paint_at = at }
+  if fixed {
+    tree.words_paint_at = at
+    tree.words_same_metrics = false
+  }
 }
 
 ///|
@@ -11059,7 +11053,7 @@ fn Tree::runs_pick_owed_in(self : Tree, at : Int) -> Unit {
 
 ///|
 /// Link groups can hold a break or share capsule padding (Rich::run_link_layout_bits).
-/// Leave changed groups and grounds to layout, even when all the text is the same.
+/// Changing either can resize a box that takes its size from the runs.
 fn runs_keep_size(old : Array[text::Run], next : Array[text::Run]) -> Bool {
   guard !old.is_empty() && old.length() == next.length() else { return false }
   for i, a in old {
@@ -11079,8 +11073,9 @@ fn runs_keep_size(old : Array[text::Run], next : Array[text::Run]) -> Bool {
 /// Its words in pieces `rs` set (View::words_runs): their words one after another, the pieces, and what follows them told.
 fn apply_runs(tree : Tree, at : Int, rs : Array[text::Run]) -> Unit {
   let nd = tree.nodes[at]
-  let paint = !nd.interact.input.bit(input_cut_middle) && !nd.look.drawn_cut() &&
-  (runs_keep_size(nd.look.extra_part.runs, rs) || tree.fixed_runs(at, nd, rs))
+  let can_paint = !nd.interact.input.bit(input_cut_middle) && !nd.look.drawn_cut()
+  let same = can_paint && runs_keep_size(nd.look.extra_part.runs, rs)
+  let paint = same || (can_paint && tree.fixed_runs(at, nd, rs))
   let words = match rs.length() {
     0 => ""
     1 => rs[0].text
@@ -11108,7 +11103,10 @@ fn apply_runs(tree : Tree, at : Int, rs : Array[text::Run]) -> Unit {
   }
   // (how its words are set said: what follows it told, once this is)
   nd.words_told()
-  if paint { tree.words_paint_at = at }
+  if paint {
+    tree.words_paint_at = at
+    tree.words_same_metrics = same
+  }
 }
 
 ///|
