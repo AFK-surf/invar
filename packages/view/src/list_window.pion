@@ -1022,7 +1022,12 @@ fn flip_row_drawn_span(ay : Double, ah : Double, dy : Double, dh : Double, is_gr
 /// past the viewport and margin, so focused editors / IME sessions survive scrolling out of view and seamlessly rejoin
 /// normal flex flow when scrolled back in; keys not present in `keys()` are ignored, and removing a key from
 /// `keep_alive()` or `keys()` unmounts/parks it cleanly.
-pub fn View::scrolls_window[K : collections::Hash + Eq + collections::MapKey](self : View, s : Scroll, keys : () -> Array[K], make : (View, K) -> Unit, est? : Double, est_by? : () -> Double, est_of? : (K) -> Option[Double], gap? : Double, gap_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, bar_by_hand? : Bool, bar_extra? : () -> Double, bar_metric? : BarMetric, bar_items? : BarItems[K], top_covered? : () -> Double, bar_clear? : () -> (Double, Double), holds? : (K) -> Bool, follows? : () -> Bool, follows_top? : () -> Bool, from_end? : Bool, comes? : (K) -> Bool, goes? : (K) -> Bool, leaves_room? : (K) -> Bool, comes_whole? : (K) -> Bool, comes_way? : (K) -> Option[(Double, (Double) -> Double)], goes_way? : (K) -> Option[(Double, (Double) -> Double)], uncut? : (K) -> Bool, reorders? : (K) -> Bool, at_once? : Bool, flips? : Bool, place? : ListPlace[K], near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), reused? : (K) -> Option[Int], make_reused? : (View, () -> K) -> Unit, head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear? : () -> Double, end_room? : () -> Double, bands? : (() -> Array[ListBand[K]], (View, () -> ListBand[K]) -> Unit), slices? : (K) -> Int, make_slice? : (View, K, Int) -> Unit, reused_slice? : (K, Int) -> Option[Int], make_reused_slice? : (View, () -> K, () -> Int) -> Unit, keep_first_slice? : (K) -> Bool, keep_alive? : () -> Array[K]) -> View {
+/// `keeps_foot_room`: for a `follows=false`, `from_end=false` vertical list, closing rows near or at the bottom
+/// retains temporary bottom room so remaining rows above stay put while rows below glide up and total scrollable
+/// extent stays steady during exit animations; the room retracts smoothly on wheel/touch scroll, pointer leave, or
+/// `ListPlace::release_foot_room`. Also anchors to the surviving row above when removing the top visible row even for
+/// quiet, reduced-motion, or `at_once` removals.
+pub fn View::scrolls_window[K : collections::Hash + Eq + collections::MapKey](self : View, s : Scroll, keys : () -> Array[K], make : (View, K) -> Unit, est? : Double, est_by? : () -> Double, est_of? : (K) -> Option[Double], gap? : Double, gap_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, bar_by_hand? : Bool, bar_extra? : () -> Double, bar_metric? : BarMetric, bar_items? : BarItems[K], top_covered? : () -> Double, bar_clear? : () -> (Double, Double), holds? : (K) -> Bool, follows? : () -> Bool, follows_top? : () -> Bool, from_end? : Bool, comes? : (K) -> Bool, goes? : (K) -> Bool, leaves_room? : (K) -> Bool, keeps_foot_room? : Bool, comes_whole? : (K) -> Bool, comes_way? : (K) -> Option[(Double, (Double) -> Double)], goes_way? : (K) -> Option[(Double, (Double) -> Double)], uncut? : (K) -> Bool, reorders? : (K) -> Bool, at_once? : Bool, flips? : Bool, place? : ListPlace[K], near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), reused? : (K) -> Option[Int], make_reused? : (View, () -> K) -> Unit, head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear? : () -> Double, end_room? : () -> Double, bands? : (() -> Array[ListBand[K]], (View, () -> ListBand[K]) -> Unit), slices? : (K) -> Int, make_slice? : (View, K, Int) -> Unit, reused_slice? : (K, Int) -> Option[Int], make_reused_slice? : (View, () -> K, () -> Int) -> Unit, keep_first_slice? : (K) -> Bool, keep_alive? : () -> Array[K]) -> View {
   let est = est.unwrap_or(80.0)
   let gap = gap.unwrap_or(0.0)
   // (what is not said is one of the list_* constants, made once for every key type, its key never looked up: only what
@@ -1095,7 +1100,7 @@ pub fn View::scrolls_window[K : collections::Hash + Eq + collections::MapKey](se
   }, leaves_room=match leaves_room {
     Some(f) => fn(i) { f(k(i)) }
     Option::None => list_id_false
-  }, comes_whole=match comes_whole {
+  }, keeps_foot_room=keeps_foot_room.unwrap_or(false), comes_whole=match comes_whole {
     Some(f) => fn(i) { f(k(i)) }
     Option::None => list_id_false
   }, comes_way=match comes_way {
@@ -1194,7 +1199,7 @@ pub fn View::reused_kind(self : View) -> Option[Int] {
 /// more shows. So a list's rows are the same make put by and taken, never made and let go as the list is scrolled, and
 /// a page writes no second make for it. The rest is View::scrolls_window's. Over View::scrolls_window_ids as that is,
 /// so compiled once whatever its keys. `est_of`: as View::scrolls_window's, by key.
-pub fn View::scrolls_reused[K : collections::Hash + Eq + collections::MapKey](self : View, s : Scroll, keys : () -> Array[K], make : (View, () -> K) -> Unit, shape? : (K) -> Int, reuses? : (K) -> Bool, est? : Double, est_by? : () -> Double, est_of? : (K) -> Option[Double], gap? : Double, gap_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, bar_by_hand? : Bool, bar_extra? : () -> Double, bar_metric? : BarMetric, bar_items? : BarItems[K], top_covered? : () -> Double, bar_clear? : () -> (Double, Double), holds? : (K) -> Bool, follows? : () -> Bool, follows_top? : () -> Bool, from_end? : Bool, comes? : (K) -> Bool, goes? : (K) -> Bool, leaves_room? : (K) -> Bool, comes_whole? : (K) -> Bool, comes_way? : (K) -> Option[(Double, (Double) -> Double)], goes_way? : (K) -> Option[(Double, (Double) -> Double)], uncut? : (K) -> Bool, reorders? : (K) -> Bool, at_once? : Bool, flips? : Bool, place? : ListPlace[K], near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear? : () -> Double, end_room? : () -> Double, bands? : (() -> Array[ListBand[K]], (View, () -> ListBand[K]) -> Unit), keep_alive? : () -> Array[K]) -> View {
+pub fn View::scrolls_reused[K : collections::Hash + Eq + collections::MapKey](self : View, s : Scroll, keys : () -> Array[K], make : (View, () -> K) -> Unit, shape? : (K) -> Int, reuses? : (K) -> Bool, est? : Double, est_by? : () -> Double, est_of? : (K) -> Option[Double], gap? : Double, gap_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, bar_by_hand? : Bool, bar_extra? : () -> Double, bar_metric? : BarMetric, bar_items? : BarItems[K], top_covered? : () -> Double, bar_clear? : () -> (Double, Double), holds? : (K) -> Bool, follows? : () -> Bool, follows_top? : () -> Bool, from_end? : Bool, comes? : (K) -> Bool, goes? : (K) -> Bool, leaves_room? : (K) -> Bool, keeps_foot_room? : Bool, comes_whole? : (K) -> Bool, comes_way? : (K) -> Option[(Double, (Double) -> Double)], goes_way? : (K) -> Option[(Double, (Double) -> Double)], uncut? : (K) -> Bool, reorders? : (K) -> Bool, at_once? : Bool, flips? : Bool, place? : ListPlace[K], near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear? : () -> Double, end_room? : () -> Double, bands? : (() -> Array[ListBand[K]], (View, () -> ListBand[K]) -> Unit), keep_alive? : () -> Array[K]) -> View {
   let est = est.unwrap_or(80.0)
   let gap = gap.unwrap_or(0.0)
   // (what is not said is one of the list_* constants, made once for every key type, its key never looked up: only what
@@ -1249,7 +1254,7 @@ pub fn View::scrolls_reused[K : collections::Hash + Eq + collections::MapKey](se
     }, leaves_room=match leaves_room {
       Some(f) => fn(i) { f(k(i)) }
       Option::None => list_id_false
-    }, comes_whole=match comes_whole {
+    }, keeps_foot_room=keeps_foot_room.unwrap_or(false), comes_whole=match comes_whole {
       Some(f) => fn(i) { f(k(i)) }
       Option::None => list_id_false
     }, comes_way=match comes_way {
@@ -1512,7 +1517,7 @@ fn View::set_spare_hidden(self : View, hidden : Bool) -> Bool {
 ///|
 /// View::scrolls_window's work, of its keys by their numbers (ListKeys): compiled once, not once for every type of key
 /// a page's list holds (11 of it were 26 MB of a program's C).
-fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], make : (View, Int) -> Unit, est~ : Double, est_by? : () -> Double, est_of? : (Int) -> Option[Double], gap~ : Double, gap_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, bar_by_hand? : Bool, bar_extra? : () -> Double, bar_metric? : BarMetric, bar_items_count? : (Int) -> Bool, bar_items_total? : () -> (Double, Double), top_covered~ : () -> Double, bar_clear? : () -> (Double, Double), holds~ : (Int) -> Bool, follows~ : () -> Bool, follows_top? : () -> Bool, from_end~ : Bool, comes~ : (Int) -> Bool, goes~ : (Int) -> Bool, leaves_room~ : (Int) -> Bool, comes_whole~ : (Int) -> Bool, comes_way~ : (Int) -> Option[(Double, (Double) -> Double)], goes_way~ : (Int) -> Option[(Double, (Double) -> Double)], uncut~ : (Int) -> Bool, reorders~ : (Int) -> Bool, has_reorders~ : Bool = true, at_once~ : Bool, flips~ : Bool, place~ : PlaceAt, near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), reused? : (Int) -> Option[Int], make_reused? : (View, () -> Int) -> Unit, head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear~ : () -> Double, end_room~ : () -> Double, bands? : (() -> Array[ListBand[Int]], (View, () -> ListBand[Int]) -> Unit), keep_first? : (Int) -> Bool, slice_ends? : (Int) -> (Int, Int), slice_is_first? : (Int) -> Bool, keep_alive? : () -> Array[Int]) -> View {
+fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], make : (View, Int) -> Unit, est~ : Double, est_by? : () -> Double, est_of? : (Int) -> Option[Double], gap~ : Double, gap_by? : () -> Double, heights_version? : () -> Int, slop? : Double, bar? : ScrollBar, bar_by_hand? : Bool, bar_extra? : () -> Double, bar_metric? : BarMetric, bar_items_count? : (Int) -> Bool, bar_items_total? : () -> (Double, Double), top_covered~ : () -> Double, bar_clear? : () -> (Double, Double), holds~ : (Int) -> Bool, follows~ : () -> Bool, follows_top? : () -> Bool, from_end~ : Bool, comes~ : (Int) -> Bool, goes~ : (Int) -> Bool, leaves_room~ : (Int) -> Bool, keeps_foot_room~ : Bool = false, comes_whole~ : (Int) -> Bool, comes_way~ : (Int) -> Option[(Double, (Double) -> Double)], goes_way~ : (Int) -> Option[(Double, (Double) -> Double)], uncut~ : (Int) -> Bool, reorders~ : (Int) -> Bool, has_reorders~ : Bool = true, at_once~ : Bool, flips~ : Bool, place~ : PlaceAt, near_foot? : (Double, () -> Bool, () -> Unit), near_top? : (Double, () -> Bool, () -> Unit), reused? : (Int) -> Option[Int], make_reused? : (View, () -> Int) -> Unit, head? : (View) -> Unit, foot? : (View) -> Unit, foot_clear~ : () -> Double, end_room~ : () -> Double, bands? : (() -> Array[ListBand[Int]], (View, () -> ListBand[Int]) -> Unit), keep_first? : (Int) -> Bool, slice_ends? : (Int) -> (Int, Int), slice_is_first? : (Int) -> Bool, keep_alive? : () -> Array[Int]) -> View {
   let heights_version = match heights_version { Some(v) => v, None => fn() { 0 } }
   // (at its top, kept there as blocks come over it: follows_top; a list that asks for the blocks before its first as
   // its top is reached (near_top) would ask again at once as each comes, kept at its top: the two never together)
@@ -2178,6 +2183,40 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   let section_pin : signals::Ref[Option[(Int, Double, Double, Double, Double, Bool)]] = signals::ref_new(Option::None)
   let section_pin_active = signals::ref_new(false)
   let section_pin_span0 : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
+  // Upward-survivor anchor candidates captured before `column.refill` mutates `column`,
+  // used when the top visible anchor row is removed without reorder.
+  let anchor_above_for : signals::Ref[Option[Int]] = signals::ref_new(Option::None)
+  let anchor_above_cands : Array[(Int, Double)] = []
+  let anchor_above_gate = signals::ref_new(false)
+  // Temporary bottom room retained across row removals for `keeps_foot_room` lists.
+  let foot_hold_whole = signals::ref_new(0.0)
+  let foot_hold_active : signals::Signal[Bool] = signals::signal_by(false, same=view_eq_same)
+  let foot_rel_from = signals::ref_new(0.0)
+  let foot_rel_t0 = signals::ref_new(-1.0)
+  let foot_rel_active : signals::Signal[Bool] = signals::signal_by(false, same=view_eq_same)
+  let foot_rel_off : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let foot_pointer_was = signals::ref_new(false)
+  let foot_hold_snap : signals::Ref[Option[(Double, Double)]] = signals::ref_new(Option::None)
+  let pre_close_snap : signals::Ref[(Column[Int], Array[Int], Bool, Bool, Bool) -> Unit] = signals::ref_new(fn(_, _, _, _, _) { })
+  let post_close_foot : signals::Ref[(Column[Int], Array[Int], Array[Int]) -> Unit] = signals::ref_new(fn(_, _, _) { })
+  let foot_rel_ms : Double = 220.0
+  let cancel_foot_release = fn() {
+    (foot_rel_off.v)()
+    foot_rel_off.v = fn() { }
+    if foot_rel_active.untracked() {
+      foot_rel_active.set(false)
+    }
+    foot_rel_t0.v = -1.0
+    foot_rel_from.v = 0.0
+  }
+  let clear_foot_hold = fn() {
+    cancel_foot_release()
+    foot_hold_whole.v = 0.0
+    if foot_hold_active.untracked() {
+      foot_hold_active.set(false)
+    }
+    foot_pointer_was.v = false
+  }
   let pin_gen = signals::ref_new(0)
   let pin_x = signals::ref_new(0.0)
   let places_of : signals::Ref[(Column[Int]) -> Places[Int]] = signals::ref_new(fn(c) { Places::counted(c) })
@@ -2333,6 +2372,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         }
         _ => ()
       }
+      let laid_once_pre = signals::untracked(fn() { s.seen.get() is Some(_) })
+      let quiet_answer_pre = answering_now() || self.tree.answer_holds(self.at)
+      (pre_close_snap.v)(column, ks, reuse, laid_once_pre, quiet_answer_pre)
       let p = column.refill(ks, g, reuse_head=reuse, matched_suffix=matched_suffix)
       let prepend = column.shift > 0
       let shift_trim = column.shift < 0
@@ -2512,8 +2554,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       let stay_moved = if !laid_once || ak.length() == 0 || physical_equal(ak, was) {
         step_moved
       } else {
-        (anchor_back.v)()
-        if anchor_pure_mono.v {
+        let mv_after = if anchor_pure_mono.v {
           Option::None
         } else {
           let mut ap = 0
@@ -2537,12 +2578,22 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             Option::None
           }
         }
+        if mv_after is Some(_) || (anchor_base.v is Some((bk, _)) && laid_at.contains(bk)) {
+          (anchor_back.v)()
+        }
+        mv_after
       }
       if stay_moved is Some(mv) {
         (anchor_moved.v)(mv)
       }
+      anchor_above_gate.v = gate && !quiet_answer
       if laid_once && keys_diff {
         (anchor_stable.v)(stay_moved)
+      }
+      anchor_above_for.v = Option::None
+      anchor_above_cands.clear()
+      if keeps_foot_room {
+        (post_close_foot.v)(column, was, ks)
       }
       // (those that showed and are gone, each over the first after it still among them (none: at their foot), as far
       // under the top of what showed as it was; those moved, over the first after it that stays where it was)
@@ -4637,7 +4688,14 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   }
   // (how tall what it holds comes to: its blocks where they are now, on its host's pixels, and its foot's room)
   let whole_now = fn() {
-    signals::untracked(fn() { whole_of(places(laid.get())) })
+    signals::untracked(fn() {
+      let base = whole_of(places(laid.get()))
+      if keeps_foot_room && foot_hold_whole.v > 0.0 && !foot_rel_active.untracked() {
+        dmax(base, foot_hold_whole.v)
+      } else {
+        base
+      }
+    })
   }
   let way_steady_fn : signals::Ref[() -> (Double, Bool, Array[(String, NodeId, Bool, Bool)])] = signals::ref_new(fn() { (-1.0, false, []) })
   // (what its blocks' places and its keys were worked out of let go where nothing follows them (read untracked as it is
@@ -4810,6 +4868,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           }
           if foot_room.untracked() != 0.0 {
             foot_room.set(0.0, loc="ui/src/view/list_window.pion:3139:13")
+          }
+          if keeps_foot_room {
+            clear_foot_hold()
           }
           if pin_explicit.v && pin.v is Some(_) {
             clear_pins()
@@ -5379,12 +5440,53 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       } else {
         all.length() - 1
       }
-      let first = holding(all, at0)
-      let mut j = first
-      while j < all.length() && all.top(j) < top + vh && !(all.known(j) && holds(all.key(j))) {
-        j = j + 1
+      // When fill re-anchors without scroll movement (`read_keeps.v`) and the current anchor sits
+      // strictly above a shrinking exit gap above `at0`, keep that upward anchor so shrinking rows
+      // between it and `top` never drag `top` upward.
+      let mut keep_above = -1
+      if read_keeps.v && !all.froms.is_empty() && anchor.v is Some((cur_a, _)) {
+        if laid_at.get(cur_a) is Some(cur_i) && cur_i < at0 {
+          if all.left_over(cur_i) - all.left_over(at0) > 0.000001 {
+            keep_above = cur_i
+          }
+        }
       }
-      let j = if j < all.length() && all.top(j) < top + vh { j } else { first }
+      // During an exit-shrink gap right above `at0` (the space between `at0 - 1`'s foot and `at0`'s top
+      // strictly exceeds the normal row gap), anchor to the nearest surviving row above the gap so the
+      // shrinking gap never drags `top` upward.
+      let mut gap_above = keep_above
+      if gap_above < 0 && !all.froms.is_empty() && at0 > 0 && top < all.top(at0) {
+        let normal_gap = if all.col.has_gap_before(at0) { all.col.gap } else { 0.0 }
+        let unrounded_gap = (all.col.top_summed(at0) - all.left_over(at0)) -
+        (all.col.top_summed(at0 - 1) - all.left_over(at0 - 1) + all.h(at0 - 1))
+        if all.top(at0 - 1) + all.h(at0 - 1) <= top + 0.000001 &&
+        unrounded_gap > normal_gap + 0.000001 {
+          let pk_ap = pinned_key.untracked()
+          let secs_ap = pinned_sections.untracked()
+          let kept_oob_ap = pinned_kept.untracked()
+          let cur_slots_ap = slot_keys.untracked()
+          let mut gp = at0 - 1
+          while gp >= 0 {
+            let gk = all.key(gp)
+            let oob_g = !kept_oob_ap.is_empty() && kept_oob_ap.contains(gk) && !cur_slots_ap.contains(gk)
+            if pk_ap != Some(gk) && !secs_ap.contains(gk) && !oob_g && holds(gk) {
+              gap_above = gp
+              break
+            }
+            gp = gp - 1
+          }
+        }
+      }
+      let j = if gap_above >= 0 {
+        gap_above
+      } else {
+        let first = holding(all, at0)
+        let mut j = first
+        while j < all.length() && all.top(j) < top + vh && !(all.known(j) && holds(all.key(j))) {
+          j = j + 1
+        }
+        if j < all.length() && all.top(j) < top + vh { j } else { first }
+      }
       Some((all.key(j), top - all.top(j)))
     } else {
       Option::None
@@ -5424,6 +5526,112 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
     }
   }
+  pre_close_snap.v = fn(col, ks, reuse, laid_once_pre, quiet_answer_pre) {
+    let was = col.keys
+    anchor_above_for.v = Option::None
+    anchor_above_cands.clear()
+    let motion_red_pre = signals::untracked(self.tree.by_host.motion_reduced)
+    if laid_once_pre &&
+    !signals::untracked(fn() { s.at_foot() }) &&
+    !follows_top_now() &&
+    (keeps_foot_room || (!at_once && !flips && !quiet_answer_pre && !motion_red_pre)) &&
+    !(reuse && ks.length() > was.length()) &&
+    anchor.v is Some((a_pre, a_off_pre)) &&
+    laid_at.get(a_pre) is Some(old_ai) &&
+    old_ai > 0 &&
+    old_ai < was.length() {
+      let dlen = ks.length() - was.length()
+      let shifted = old_ai + dlen
+      // Fast O(1) skip for unchanged anchor, pure prepend, or pure delete strictly before anchor.
+      let alive_fast = (old_ai < ks.length() && ks[old_ai] == a_pre) ||
+      (shifted >= 0 && shifted < ks.length() && ks[shifted] == a_pre)
+      if !alive_fast {
+        let mut a_alive = false
+        for nk in ks {
+          if nk == a_pre {
+            a_alive = true
+            break
+          }
+        }
+        if !a_alive {
+          let old_all = (places_of.v)(col)
+          let old_top = old_all.top(old_ai) + a_off_pre
+          let pk_pre = pinned_key.untracked()
+          let secs_pre = pinned_sections.untracked()
+          let kept_oob_pre = pinned_kept.untracked()
+          let cur_slots_pre = slot_keys.untracked()
+          let mut ks_set : Option[collections::OrderedMap[Int, Bool]] = Option::None
+          let mut pj = old_ai - 1
+          while pj >= 0 {
+            let cand_k = was[pj]
+            let oob_k = !kept_oob_pre.is_empty() && kept_oob_pre.contains(cand_k) && !cur_slots_pre.contains(cand_k)
+            if pk_pre != Some(cand_k) && !secs_pre.contains(cand_k) && !oob_k && holds(cand_k) {
+              let alive = match ks_set {
+                Some(m) => collections::ordered_map_contains_mapkey(m, cand_k)
+                Option::None => {
+                  let near = (pj < ks.length() && ks[pj] == cand_k) ||
+                  (pj + dlen >= 0 && pj + dlen < ks.length() && ks[pj + dlen] == cand_k)
+                  if near {
+                    true
+                  } else {
+                    let m : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+                    for nk in ks {
+                      m.set(nk, true)
+                    }
+                    ks_set = Some(m)
+                    collections::ordered_map_contains_mapkey(m, cand_k)
+                  }
+                }
+              }
+              if alive {
+                anchor_above_cands.push((cand_k, old_top - old_all.top(pj)))
+                anchor_above_for.v = Some(a_pre)
+                break
+              }
+            }
+            pj = pj - 1
+          }
+        }
+      }
+    }
+    foot_hold_snap.v = Option::None
+    if keeps_foot_room &&
+    laid_once_pre &&
+    !from_end &&
+    !signals::untracked(follows) &&
+    !signals::untracked(fn() { s.at_foot() }) &&
+    !ks.is_empty() &&
+    !(reuse && ks.length() > was.length()) {
+      if signals::untracked(fn() { s.seen.get() }) is Some((_, vh_pre)) && vh_pre > 0.0 {
+        let old_all = (places_of.v)(col)
+        let old_top = top_now(old_all, signals::untracked(at))
+        foot_hold_snap.v = Some((old_top, vh_pre))
+      }
+    }
+  }
+  post_close_foot.v = fn(col, was, ks) {
+    let snap = foot_hold_snap.v
+    foot_hold_snap.v = Option::None
+    if ks.is_empty() {
+      clear_foot_hold()
+      if foot_room.untracked() != 0.0 {
+        foot_room.set(0.0)
+      }
+    } else if snap is Some((old_top, old_vh)) {
+      if ks.length() < was.length() {
+        let new_foot = counted(col).foot() + room_under() + signals::untracked(fn() { s.tuck_room.get() })
+        if old_top + old_vh > new_foot + 0.000001 {
+          if foot_rel_active.untracked() {
+            cancel_foot_release()
+          }
+          foot_hold_whole.v = dmax(foot_hold_whole.v, old_top + old_vh)
+          if !foot_hold_active.untracked() {
+            foot_hold_active.set(true)
+          }
+        }
+      }
+    }
+  }
   anchor_stable.v = fn(moved) {
     guard !s.at_foot() else { return }
     guard anchor.v is Some((a, a_off)) else { return }
@@ -5432,6 +5640,20 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let kept_oob = pinned_kept.untracked()
     let cur_slots = slot_keys.untracked()
     let is_oob_kept = fn(k : Int) { !kept_oob.is_empty() && kept_oob.contains(k) && !cur_slots.contains(k) }
+    // When the removed anchor is deleted without reorder (animated close or `keeps_foot_room`),
+    // anchor to the nearest surviving row strictly above so rows above never drop into view.
+    if moved is Option::None &&
+    !laid_at.contains(a) &&
+    anchor_above_for.v == Some(a) &&
+    (keeps_foot_room || (!at_once && !flips && anchor_above_gate.v && !signals::untracked(self.tree.by_host.motion_reduced) && signals::untracked(fn() { goes(a) }))) {
+      for cand in anchor_above_cands {
+        if laid_at.contains(cand.0) && pk != Some(cand.0) && !secs.contains(cand.0) && !is_oob_kept(cand.0) {
+          anchor.v = Some(cand)
+          anchor_start.v = Option::None
+          return
+        }
+      }
+    }
     let vh = anchor_vh.v
     // (the anchor and those that showed with it, as they are drawn in sight now (a way going draws them off where
     // they were laid out), but what is pinned: each with how far under the top of what shows it is drawn)
@@ -7300,6 +7522,12 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       if all.length() == 0 {
         found = []
         show_only([])
+        if keeps_foot_room {
+          clear_foot_hold()
+          if foot_room.untracked() != 0.0 {
+            foot_room.set(0.0)
+          }
+        }
         top = 0.0
         break
       }
@@ -7320,6 +7548,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         pressed_holds = true
         section_pin_top = Some(target_x)
         pin_x.v = target_x
+        if keeps_foot_room {
+          clear_foot_hold()
+        }
         foot_room.set(if !from_end && target_x <= 0.0 { 0.0 } else { dmax(0.0, target_x + vh - blocks_foot(all)) }, loc="ui/src/view/list_window.pion:4692:9")
       } else if !asked &&
       pin.v is Some((k, below, over, was)) &&
@@ -7332,6 +7563,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         aoff = pin_delta(over, was) - below
         // (where its top is at the list's top or over it, held there with nothing under its foot: the list's top is
         // where it shows already, no room under it asked for)
+        if keeps_foot_room {
+          clear_foot_hold()
+        }
         pin_room(all, i, aoff, vh)
       } else if floor.v is Some((lk, e0)) {
         // (a key come at its foot: the stretch from the last that stayed as long as it was, it and what is under it and
@@ -7339,6 +7573,15 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         match laid_at.get(lk) {
           Some(i) if i < all.length() => foot_room.set(dmax(0.0, e0 - (blocks_foot(all) - all.top(i))), loc="ui/src/view/list_window.pion:4710:42")
           _ => (floor_end.v)()
+        }
+      } else if keeps_foot_room && foot_hold_whole.v > 0.0 && !foot_rel_active.untracked() {
+        let bf = blocks_foot(all)
+        let r = dmax(0.0, foot_hold_whole.v - bf)
+        if r != foot_room.untracked() {
+          foot_room.set(r)
+        }
+        if r <= 0.0 && counted(laid.untracked()).foot() + room_under() + signals::untracked(fn() { s.tuck_room.get() }) >= foot_hold_whole.v - 0.000001 {
+          clear_foot_hold()
         }
       }
       if centring {
@@ -7896,9 +8139,18 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     // (held by what was pressed no more: the room kept for it no more than still shows)
     if !(pin.v is Some((k, _, _, _)) && laid_at.contains(k)) &&
     !(section_pin_active.v && section_pin.v is Some((pk, _, _, _, _, _)) && laid_at.contains(pk)) {
-      let left = dmax(0.0, top + vh - blocks_foot(places(laid.untracked())))
+      let bf = blocks_foot(places(laid.untracked()))
+      let left = dmax(0.0, top + vh - bf)
       if left < foot_room.untracked() {
         foot_room.set(left, loc="ui/src/view/list_window.pion:4952:9")
+      }
+      if keeps_foot_room && foot_hold_whole.v > 0.0 && top + vh < foot_hold_whole.v - 0.5 {
+        let trimmed = dmax(0.0, top + vh)
+        if trimmed <= bf + 0.000001 {
+          clear_foot_hold()
+        } else {
+          foot_hold_whole.v = trimmed
+        }
       }
     }
     // (an ask is taken only by a fill that could make what shows: one laid out where what shows could not be made in it
@@ -8641,6 +8893,103 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
   }
   s.whole = Some(whole_now)
+  let start_foot_release = fn(imm : Bool) {
+    guard keeps_foot_room else { return }
+    guard !(pin.v is Some(_)) && !section_pin_active.v else { return }
+    let cur_room = foot_room.untracked()
+    if imm || signals::untracked(self.tree.by_host.motion_reduced) {
+      let had = foot_hold_whole.v > 0.0 || foot_rel_active.untracked() || cur_room > 0.0
+      clear_foot_hold()
+      if cur_room != 0.0 {
+        foot_room.set(0.0)
+      }
+      if had {
+        laid_again()
+      }
+      return
+    }
+    if foot_rel_active.untracked() {
+      return
+    }
+    guard cur_room > 0.000001 || foot_hold_whole.v > 0.0 else {
+      clear_foot_hold()
+      return
+    }
+    let all = places(laid.untracked())
+    let mut held_now = cur_room
+    if s.seen.untracked() is Some((_, vh)) && vh > 0.0 {
+      let cur_top = top_now(all, signals::untracked(at))
+      let visible_room = dmax(0.0, cur_top + vh - blocks_foot(all))
+      held_now = dmin(held_now, visible_room)
+    }
+    if held_now <= 0.000001 {
+      clear_foot_hold()
+      if cur_room != 0.0 {
+        foot_room.set(0.0)
+      }
+      laid_again()
+      return
+    }
+    foot_hold_whole.v = 0.0
+    foot_rel_from.v = held_now
+    let t0 = self.tree.logic_said()
+    foot_rel_t0.v = t0
+    if !foot_hold_active.untracked() {
+      foot_hold_active.set(true)
+    }
+    foot_rel_active.set(true)
+    (foot_rel_off.v)()
+    foot_rel_off.v = self.at_moment(t0 + foot_rel_ms, fn() {
+      clear_foot_hold()
+      if foot_room.untracked() != 0.0 {
+        foot_room.set(0.0)
+      }
+      laid_again()
+    })
+  }
+  place_at.release_foot_room = start_foot_release
+  if keeps_foot_room {
+    s.scroll_input = fn() {
+      if foot_hold_active.untracked() && !foot_rel_active.untracked() {
+        start_foot_release(false)
+      }
+    }
+    self.reacts(fn() {
+      if foot_hold_active.get() { self.pointer_within() } else { false }
+    }, fn(inside) {
+      let was = foot_pointer_was.v
+      foot_pointer_was.v = inside
+      if was && !inside && foot_hold_active.untracked() && !foot_rel_active.untracked() {
+        start_foot_release(false)
+      }
+    })
+    self.reacts(fn() {
+      guard foot_rel_active.get() else { return Option::None }
+      let t0 = foot_rel_t0.v
+      let end = t0 + foot_rel_ms
+      let t = self.drawn_while(fn(now) { now < end })
+      Some(if t >= end { 1.0 } else { dclamp((t - t0) / foot_rel_ms, 0.0, 1.0) })
+    }, fn(u_opt) {
+      guard u_opt is Some(u) else { return }
+      guard foot_rel_active.untracked() else { return }
+      if u >= 1.0 {
+        clear_foot_hold()
+        if foot_room.untracked() != 0.0 {
+          foot_room.set(0.0)
+        }
+        laid_again()
+        return
+      }
+      let eased = u * u * (3.0 - 2.0 * u)
+      let want = dmax(0.0, foot_rel_from.v * (1.0 - eased))
+      let cur = foot_room.untracked()
+      let next = dmin(want, cur)
+      if next != cur {
+        foot_room.set(next)
+        laid_again()
+      }
+    })
+  }
   // (its ways kept till the latest end any of them declares (Style's come_ends, said as the change that set it was
   // taken), waited for as a moment (View::at_moment); there, those whose end is past let go, what shows found again
   // without them, the rest waited for again: one set off anew in a later change, as long as that says. One whose end
@@ -11505,6 +11854,11 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     flip_rebuild.v = fn() { }
     flip_inner_tell.v = fn(_) { }
     fade_off.v = fn() { }
+    clear_foot_hold()
+    pre_close_snap.v = fn(_, _, _, _, _) { }
+    post_close_foot.v = fn(_, _, _) { }
+    place_at.release_foot_room = fn(_) { }
+    s.scroll_input = fn() { }
     pin_unbound.clear()
     sticky_unbound.clear()
     showing_block.clear()
@@ -11589,6 +11943,7 @@ struct PlaceAt {
   mut rest_unwatched : () -> Unit
   mut rest_at : () -> Unit
   mut wake_at : () -> Unit
+  mut release_foot_room : (Bool) -> Unit
   mut curtain : (Int) -> Bool
   mut curtain_blur : Double
   mut curtain_zoom : Double
@@ -11702,6 +12057,7 @@ fn PlaceAt::new() -> PlaceAt {
     rest_unwatched: fn() { },
     rest_at: fn() { },
     wake_at: fn() { },
+    release_foot_room: fn(_) { },
     curtain: fn(_) { false },
     curtain_blur: 0.0,
     curtain_zoom: 1.0,
@@ -11724,6 +12080,15 @@ fn PlaceAt::set_curtain(self : PlaceAt, pred : (Int) -> Bool, blur~ : Double = 0
 /// One for a page's list, asking nothing yet.
 pub fn ListPlace::new[K : collections::Hash + Eq + collections::MapKey]() -> ListPlace[K] {
   ListPlace::{ at: PlaceAt::new(), ids: ListKeys::new(), slices: SliceIds::new() }
+}
+
+///|
+/// Smoothly retract any temporary bottom room retained by `keeps_foot_room` (220ms smoothstep),
+/// or retract it immediately when this method's `at_once` parameter is `true`.
+/// Distinct from the list's own `at_once` option on `View::scrolls_window` / `View::scrolls_reused`,
+/// which disables row enter/exit/reorder animations while still retaining bottom room on close.
+pub fn ListPlace::release_foot_room[K](self : ListPlace[K], at_once? : Bool) -> Unit {
+  (self.at.release_foot_room)(at_once.unwrap_or(false))
 }
 
 ///|
