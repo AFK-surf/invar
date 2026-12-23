@@ -1517,8 +1517,8 @@ test('groupSet lazily computes and caches allCullable and copy, and converts mas
         'function groupCalcBounds(g) { H.allCullCalls++;');
       src = replaceOnce(src, 'function groupCalcCopy(g) {',
         'function groupCalcCopy(g) { H.copyCalls++;');
-      src = replaceOnce(src, 'function groupEmit(a, aU64, b, mask, dx, dy, h0, h1, h2, h3, hasH, cut) {',
-        'function groupEmit(a, aU64, b, mask, dx, dy, h0, h1, h2, h3, hasH, cut) { H.emitCalls++;');
+      src = replaceOnce(src, 'function groupEmit(a, b, mask, dx, dy, h0, h1, h2, h3, hasH, cut) {',
+        'function groupEmit(a, b, mask, dx, dy, h0, h1, h2, h3, hasH, cut) { H.emitCalls++;');
       return src;
     },
   });
@@ -1551,7 +1551,6 @@ test('groupSet lazily computes and caches allCullable and copy, and converts mas
   H.groupSet(10, scrollRows, new Float64Array([1, 2]), 2);
   assert.equal(H.groupGet(10).allCullable, -1);
   assert.equal(H.groupGet(10).copy, -1);
-  assert.equal(H.groupGet(10).u64, null);
   reset();
   show(head(10, 2, 0, 3.5, 0), 2);
   assert.equal(H.allCullCalls, 0);
@@ -1718,7 +1717,7 @@ test('groupSet lazily computes and caches allCullable and copy, and converts mas
   assert.equal(movedOut[16], 15, 'oversized Float64Array moves mask must shift clip x0');
 });
 
-test('expandGroups bounds culling, allUnclipped bulk path, alignment fallbacks and 10k random parity', () => {
+test('expandGroups bounds culling, allUnclipped bulk path, short-buffer guard and 10k random parity', () => {
   const replaceOnce = (src, from, to) => {
     assert.ok(src.includes(from), `missing instrumentation anchor: ${from}`);
     return src.replace(from, to);
@@ -1731,8 +1730,8 @@ test('expandGroups bounds culling, allUnclipped bulk path, alignment fallbacks a
         'const groups = new Map(); H.boundsCalls = 0; H.emitCalls = 0; H.groupGet = (id) => groups.get(id);');
       src = replaceOnce(src, 'function groupCalcBounds(g) {',
         'function groupCalcBounds(g) { H.boundsCalls++;');
-      src = replaceOnce(src, 'function groupEmit(a, aU64, b, mask, dx, dy, h0, h1, h2, h3, hasH, cut) {',
-        'function groupEmit(a, aU64, b, mask, dx, dy, h0, h1, h2, h3, hasH, cut) { H.emitCalls++;');
+      src = replaceOnce(src, 'function groupEmit(a, b, mask, dx, dy, h0, h1, h2, h3, hasH, cut) {',
+        'function groupEmit(a, b, mask, dx, dy, h0, h1, h2, h3, hasH, cut) { H.emitCalls++;');
       return src;
     },
   });
@@ -1870,6 +1869,13 @@ test('expandGroups bounds culling, allUnclipped bulk path, alignment fallbacks a
   const f64Out = show(f64In, 2);
   assert.equal(H.count, 2);
   assert.equal(f64Out[INST], 11);
+
+  // Short buf (64 floats = 1 slot) with kind-13 header and n=2 must not throw RangeError.
+  const shortBuf = new Float32Array(INST);
+  shortBuf.set(head(2, 2, 0, 0, 0, [-50, -50, 200, 200], 0), 0);
+  const shortOut = show(shortBuf, 2);
+  assert.equal(H.count, 2);
+  assert.equal(shortOut[0], 10);
 
   // 4. 10,000-frame seeded random bit-exactness parity against the unoptimized reference.
   const ref = (() => {
