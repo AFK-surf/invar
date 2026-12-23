@@ -239,12 +239,15 @@ static int clip_make_png(NSData *src, NSData **out) {
 
 // The pasteboard read now (its words, its picture's bytes as they are there, its files' URLs), the picture made a PNG
 // and the files read off the main thread, then told (MB_OUTSIDE_CLIP).
-int32_t mb_host_clip_read(void) {
+#if TARGET_OS_IPHONE
+static int32_t clip_read_of(UIPasteboard *pb) {
+#else
+static int32_t clip_read_of(NSPasteboard *pb) {
+#endif
   if (!clip_reads) clip_reads = [NSMutableDictionary new];
   int32_t id = clip_next++;
   clip_reads[@(id)] = @{@"state" : @0};
 #if TARGET_OS_IPHONE
-  UIPasteboard *pb = UIPasteboard.generalPasteboard;
   NSString *text = pb.hasStrings ? (pb.string ?: @"") : @"";
   NSData *pic = nil;
   if (pb.hasImages) {
@@ -256,7 +259,6 @@ int32_t mb_host_clip_read(void) {
   }
   NSArray<NSURL *> *urls = @[];
 #else
-  NSPasteboard *pb = NSPasteboard.generalPasteboard;
   NSString *text = [pb stringForType:NSPasteboardTypeString] ?: @"";
   // files (copied in Finder, or by an app that copies a picture as its file): those, not the icon Finder puts beside
   NSArray<NSURL *> *urls = [pb readObjectsForClasses:@[ NSURL.class ]
@@ -275,12 +277,15 @@ int32_t mb_host_clip_read(void) {
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
     NSData *png = nil;
     int kind = pic ? clip_make_png(pic, &png) : CLIP_NONE;
-    // each file read whole (a folder, one unreadable or past clip_file_max left out)
-    NSMutableArray *names = [NSMutableArray new], *datas = [NSMutableArray new];
+    // each file read whole (one unreadable or past clip_file_max left out), a folder by its path alone
+    NSMutableArray *names = [NSMutableArray new], *datas = [NSMutableArray new], *folders = [NSMutableArray new];
     for (NSURL *u in urls) {
       NSNumber *dir = nil;
       [u getResourceValue:&dir forKey:NSURLIsDirectoryKey error:nil];
-      if (dir.boolValue) continue;
+      if (dir.boolValue) {
+        if (u.path.length) [folders addObject:u.path];
+        continue;
+      }
       NSData *d = [NSData dataWithContentsOfURL:u options:NSDataReadingMappedIfSafe error:nil];
       if (!d || d.length > clip_file_max) continue;
       [names addObject:u.lastPathComponent ?: @"file"];
@@ -295,12 +300,21 @@ int32_t mb_host_clip_read(void) {
         @"png" : png ?: [NSData data],
         @"names" : names,
         @"datas" : datas,
+        @"folders" : folders,
       };
       mb_host_outside(MB_OUTSIDE_CLIP, id, 1);
       mb_host_request_frame();
     });
   });
   return id;
+}
+
+int32_t mb_host_clip_read(void) {
+#if TARGET_OS_IPHONE
+  return clip_read_of(UIPasteboard.generalPasteboard);
+#else
+  return clip_read_of(NSPasteboard.generalPasteboard);
+#endif
 }
 
 int32_t mb_host_clip_state(int32_t id) {
@@ -324,6 +338,12 @@ int32_t mb_host_clip_files(int32_t id) { return (int32_t)[clip_reads[@(id)][@"na
 moonbit_string_t mb_host_clip_file_name(int32_t id, int32_t i) {
   NSArray *names = clip_reads[@(id)][@"names"];
   return mb_string_from_ns(i >= 0 && i < (int32_t)names.count ? names[i] : @"");
+}
+
+// The path of the read's folder `i`, "" past the last.
+moonbit_string_t mb_host_clip_folder(int32_t id, int32_t i) {
+  NSArray *folders = clip_reads[@(id)][@"folders"];
+  return mb_string_from_ns(i >= 0 && i < (int32_t)folders.count ? folders[i] : @"");
 }
 
 moonbit_bytes_t mb_host_clip_file(int32_t id, int32_t i) {

@@ -9,6 +9,7 @@ extern "C" fn c_cl_png(id : Int) -> Ptr = "pion_host_clip_png"
 extern "C" fn c_cl_files(id : Int) -> Int = "mb_host_clip_files"
 extern "C" fn c_cl_file_name(id : Int, i : Int) -> Ptr = "pion_host_clip_file_name"
 extern "C" fn c_cl_file(id : Int, i : Int) -> Ptr = "pion_host_clip_file"
+extern "C" fn c_cl_folder(id : Int, i : Int) -> Ptr = "pion_host_clip_folder"
 extern "C" fn c_cl_end(id : Int) -> Unit = "mb_host_clip_end"
 extern "C" fn c_cl_set(
   text : Ptr,
@@ -36,6 +37,7 @@ fn cl_png(id : Int) -> Bytes { take_mb_bytes(c_cl_png(id)) }
 fn cl_files(id : Int) -> Int { c_cl_files(id) }
 fn cl_file_name(id : Int, i : Int) -> String { take_c_str(c_cl_file_name(id, i)) }
 fn cl_file(id : Int, i : Int) -> Bytes { take_mb_bytes(c_cl_file(id, i)) }
+fn cl_folder(id : Int, i : Int) -> String { take_c_str(c_cl_folder(id, i)) }
 fn cl_end(id : Int) -> Unit { c_cl_end(id) }
 
 fn cl_set(text : String, png : Bytes, label : String) -> Unit {

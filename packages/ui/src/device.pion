@@ -287,16 +287,17 @@ pub impl Eq for ClipPicture {
 
 ///|
 /// What the clipboard held: its words ("" none), its picture, its files (copied in macOS's Finder, or by an app that
-/// copies a picture as its file: each its name and bytes, @hostapi.ClipGot's).
+/// copies a picture as its file: each its name and bytes, @hostapi.ClipGot's), its folders (each its path, unread).
 
 pub struct Clipboard {
   pub text : String
   pub picture : ClipPicture
   pub files : Array[(String, Bytes)]
+  pub folders : Array[String]
 }
 pub impl Eq for Clipboard {
   fn equal(self : Clipboard, other : Clipboard) -> Bool {
-    (self.text == other.text) && (self.picture == other.picture) && ({ let __aa_2 = self.files; let __ab_2 = other.files; let __al_2 = __aa_2.length(); let mut __aeq_2 = __al_2 == __ab_2.length(); if __aeq_2 { let mut __ai_2 = 0; while __ai_2 < __al_2 { if !({ let __ta_3 = __aa_2[__ai_2]; let __tb_3 = __ab_2[__ai_2]; (__ta_3.0 == __tb_3.0) && ({ let __ba_32 = __ta_3.1; let __bb_32 = __tb_3.1; let __bl_32 = __ba_32.length(); let mut __beq_32 = __bl_32 == __bb_32.length(); if __beq_32 { let mut __bi_32 = 0; while __bi_32 < __bl_32 { if __ba_32[__bi_32] != __bb_32[__bi_32] { __beq_32 = false; break }; __bi_32 = __bi_32 + 1 } }; __beq_32 }) }) { __aeq_2 = false; break }; __ai_2 = __ai_2 + 1 } }; __aeq_2 })
+    (self.text == other.text) && (self.folders == other.folders) && (self.picture == other.picture) && ({ let __aa_2 = self.files; let __ab_2 = other.files; let __al_2 = __aa_2.length(); let mut __aeq_2 = __al_2 == __ab_2.length(); if __aeq_2 { let mut __ai_2 = 0; while __ai_2 < __al_2 { if !({ let __ta_3 = __aa_2[__ai_2]; let __tb_3 = __ab_2[__ai_2]; (__ta_3.0 == __tb_3.0) && ({ let __ba_32 = __ta_3.1; let __bb_32 = __tb_3.1; let __bl_32 = __ba_32.length(); let mut __beq_32 = __bl_32 == __bb_32.length(); if __beq_32 { let mut __bi_32 = 0; while __bi_32 < __bl_32 { if __ba_32[__bi_32] != __bb_32[__bi_32] { __beq_32 = false; break }; __bi_32 = __bi_32 + 1 } }; __beq_32 }) }) { __aeq_2 = false; break }; __ai_2 = __ai_2 + 1 } }; __aeq_2 })
   }
 }
 
@@ -421,7 +422,7 @@ fn clipboard_of(h : hostapi::ClipGot) -> Clipboard {
   } else {
     NoPicture
   }
-  Clipboard::{ text: h.text, picture: picture, files: h.files }
+  Clipboard::{ text: h.text, picture: picture, files: h.files, folders: h.folders }
 }
 
 ///|
@@ -441,6 +442,9 @@ fn clip_said(c : Clipboard) -> Unit {
     m.set("files", codec::Json::array(
       collections::arr_map(c.files, fn(f) { codec::Json::object(({ let pairs_1 = [("name", codec::Json::string(f.0)), ("bytes", codec::Json::string(codec::hex(f.1)))]; collections::ordered_map_from_array(pairs_1) })) }),
     ))
+  }
+  if c.folders.length() > 0 {
+    m.set("folders", codec::Json::array(collections::arr_map(c.folders, fn(f) { codec::Json::string(f) })))
   }
   tape_line("CLIPSAID " + codec::Json::object(m).stringify())
 }
@@ -474,7 +478,17 @@ fn clip_of_line(line : String) -> Option[Clipboard] {
     })
     _ => []
   }
-  Some(Clipboard::{ text: str("text"), picture: picture, files: files })
+  let folders = match m.get("folders") {
+    Option::Some(Array(fs)) =>
+    collections::arr_filter_map(fs, fn(f) {
+      match f {
+        .String(path) => Some(path)
+        _ => None
+      }
+    })
+    _ => []
+  }
+  Some(Clipboard::{ text: str("text"), picture: picture, files: files, folders: folders })
 }
 
 ///|
@@ -498,7 +512,7 @@ fn fake_clip_give(f : FakeHost, clip : Clipboard) -> Unit {
 /// taken from the next frame, as a host's answer comes at a frame's boundary. Until a read is answered, the app is not
 /// at rest.
 pub fn Tester::clipboard_gives(self : Tester, text : String) -> Unit {
-  fake_clip_give(self.fake, Clipboard::{ text: text, picture: ClipPicture::NoPicture, files: [] })
+  fake_clip_give(self.fake, Clipboard::{ text: text, picture: ClipPicture::NoPicture, files: [], folders: [] })
 }
 
 ///|
@@ -506,16 +520,17 @@ pub fn Tester::clipboard_gives(self : Tester, text : String) -> Unit {
 pub fn Tester::clipboard_gives_png(self : Tester, png : Bytes, text? : String) -> Unit {
   let text = match text { Some(v) => v, None => "" }
 
-  fake_clip_give(self.fake, Clipboard::{ text: text, picture: ClipPicture::Png(png), files: [] })
+  fake_clip_give(self.fake, Clipboard::{ text: text, picture: ClipPicture::Png(png), files: [], folders: [] })
 }
 
 ///|
 /// The same, the clipboard holding files (their names and bytes, as Finder copies them), and `text` beside them (what
-/// Finder puts there too: their names).
-pub fn Tester::clipboard_gives_files(self : Tester, files : Array[(String, Bytes)], text? : String) -> Unit {
+/// Finder puts there too: their names) and `folders` copied with them (their paths).
+pub fn Tester::clipboard_gives_files(self : Tester, files : Array[(String, Bytes)], text? : String, folders? : Array[String]) -> Unit {
   let text = match text { Some(v) => v, None => "" }
+  let folders = match folders { Some(v) => v, None => [] }
 
-  fake_clip_give(self.fake, Clipboard::{ text: text, picture: ClipPicture::NoPicture, files: files })
+  fake_clip_give(self.fake, Clipboard::{ text: text, picture: ClipPicture::NoPicture, files: files, folders: folders })
 }
 
 ///|

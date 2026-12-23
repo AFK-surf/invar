@@ -187,6 +187,10 @@ fn env_before_frames(f : FakeHost, run : String) -> Unit {
     if drawhash_fields(line) is Some(_) {
       return
     }
+    // (a clipboard's words and paths may hold any of the marks below; it is given at its place, Tester::replay_frames)
+    if clip_of_line(line) is Some(_) {
+      continue
+    }
     if utf16::find(line, "ENV ") is Some(_) {
       replay_env(f, line)
     }

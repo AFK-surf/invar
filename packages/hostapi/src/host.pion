@@ -351,6 +351,7 @@ pub struct Host {
   pub mut cl_files : (Int) -> Int
   pub mut cl_file_name : (Int, Int) -> String
   pub mut cl_file : (Int, Int) -> Bytes
+  pub mut cl_folder : (Int, Int) -> String
   pub mut cl_end : (Int) -> Unit
   pub mut cl_set : (String, Bytes, String) -> Unit
   pub mut dv_copy_shown : () -> Int
@@ -790,6 +791,7 @@ pub fn Host::noop() -> Host {
     cl_files: local_zero_int,
     cl_file_name: local_empty_int_int,
     cl_file: local_bytes_int_int,
+    cl_folder: local_empty_int_int,
     cl_end: local_unit_int,
     cl_set: fn(_, _, _) { () },
     dv_copy_shown: local_zero,
@@ -4126,6 +4128,11 @@ fn cl_file_name(id : Int, i : Int) -> String {
 ///|
 fn cl_file(id : Int, i : Int) -> Bytes {
   (current.v.cl_file)(id, i)
+}
+
+///|
+fn cl_folder(id : Int, i : Int) -> String {
+  (current.v.cl_folder)(id, i)
 }
 
 ///|

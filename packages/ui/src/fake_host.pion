@@ -4473,6 +4473,14 @@ fn FakeHost::cl_file_name(self : FakeHost, id : Int, i : Int) -> String {
 }
 
 ///|
+fn FakeHost::cl_folder(self : FakeHost, id : Int, i : Int) -> String {
+  match self.clip_given(id) {
+    Some(c) if i >= 0 && i < c.folders.length() => c.folders[i]
+    _ => ""
+  }
+}
+
+///|
 fn FakeHost::cl_file(self : FakeHost, id : Int, i : Int) -> Bytes {
   match self.clip_given(id) {
     Some(c) if i >= 0 && i < c.files.length() => c.files[i].1
@@ -5063,7 +5071,7 @@ fn FakeHost::script_step(self : FakeHost, step : String, arg : String) -> String
     // (what the clipboard holds as the app next reads it: Tester::clipboard_gives)
     // (what the clipboard holds as the app next reads it: Tester::clipboard_gives)
     "clip" => {
-      fake_clip_give(self, Clipboard::{ text: arg, picture: ClipPicture::NoPicture, files: [] })
+      fake_clip_give(self, Clipboard::{ text: arg, picture: ClipPicture::NoPicture, files: [], folders: [] })
       ""
     }
     "picks" => {
@@ -5538,6 +5546,7 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.cl_files = fn(a0) { self.cl_files(a0) }
   h.cl_file_name = fn(a0, a1) { self.cl_file_name(a0, a1) }
   h.cl_file = fn(a0, a1) { self.cl_file(a0, a1) }
+  h.cl_folder = fn(a0, a1) { self.cl_folder(a0, a1) }
   h.nt_show = fn(a0, a1, a2, a3, a4, a5) { self.nt_show(a0, a1, a2, a3, a4, a5) }
   h.nt_cancel = fn(a0) { self.nt_cancel(a0) }
   h.nt_state = fn(a0) { self.nt_state(a0) }

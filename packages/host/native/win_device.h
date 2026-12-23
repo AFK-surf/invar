@@ -237,6 +237,13 @@ moonbit_string_t mb_host_clip_file_name(int32_t id, int32_t i) {
   return out;
 }
 
+// (this host says no folders on the clipboard)
+moonbit_string_t mb_host_clip_folder(int32_t id, int32_t i) {
+  (void)id;
+  (void)i;
+  return moonbit_make_string_raw(0);
+}
+
 moonbit_bytes_t mb_host_clip_file(int32_t id, int32_t i) {
   clip_read *r = clip_of(id);
   size_t n = r && r->told && i >= 0 && i < r->files.n ? r->files.lens[i] : 0;

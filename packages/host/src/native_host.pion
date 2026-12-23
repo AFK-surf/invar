@@ -377,6 +377,7 @@ pub fn native_host() -> hostapi::Host {
   h.cl_files = cl_files
   h.cl_file_name = cl_file_name
   h.cl_file = cl_file
+  h.cl_folder = cl_folder
   h.cl_end = cl_end
   h.cl_set = cl_set
   h.dv_copy_shown = fn() -> Int { said_once(copy_shown_said, dv_copy_shown) }

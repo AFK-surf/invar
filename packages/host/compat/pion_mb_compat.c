@@ -511,6 +511,7 @@ extern moonbit_string_t mb_host_clip_text(int32_t id);
 extern moonbit_bytes_t mb_host_clip_png(int32_t id);
 extern moonbit_string_t mb_host_clip_file_name(int32_t id, int32_t i);
 extern moonbit_bytes_t mb_host_clip_file(int32_t id, int32_t i);
+extern moonbit_string_t mb_host_clip_folder(int32_t id, int32_t i);
 extern void mb_host_clip_set(moonbit_string_t text, moonbit_bytes_t png, moonbit_string_t label);
 
 // stream_native
@@ -1928,6 +1929,10 @@ void *pion_host_clip_file_name(int32_t id, int32_t i) {
 
 void *pion_host_clip_file(int32_t id, int32_t i) {
   return mb_bytes_to_pion(mb_host_clip_file(id, i));
+}
+
+void *pion_host_clip_folder(int32_t id, int32_t i) {
+  return mb_str_to_pion(mb_host_clip_folder(id, i));
 }
 
 void pion_host_clip_set(const char *text, int64_t text_len, const uint8_t *png, int64_t png_len,
