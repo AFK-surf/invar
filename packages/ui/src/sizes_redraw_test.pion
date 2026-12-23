@@ -1,0 +1,108 @@
+import "view"
+
+///| Feed a single left edge through the actual five-sample window.
+fn redraw_sample(
+  seen : SizesSeen,
+  t : Double,
+  x : Double,
+  seq : Int,
+  carry~ : Option[view::WayTurn] = None,
+  vertical~ : Bool = false,
+  period~ : Double = 1000.0 / 60.0,
+  px~ : Double = 0.5,
+  shows~ : Bool = true,
+) -> Bool {
+  let scratch = SizesScratch::new()
+  scratch.prepare(1)
+  scratch.crest_on = carry is Some(_)
+  if vertical { scratch.crest_ty[0] = carry } else { scratch.crest_tx[0] = carry }
+  let faults : Array[(Int, String, Int, Double)] = []
+  sizes_check_measure(scratch, FixedArray::make(6, false), faults, t, period, seq, false, false, px, 0, seen, MEASURE_LEFT, x, false, shows, false)
+  !faults.is_empty()
+}
+
+///| A ground carried by a spring. A tap just after its fifth sample clears the carrier's turn.
+fn redraw_crest(mark : Bool) -> SizesSeen {
+  let seen = SizesSeen::new(0, 0L, "")
+  let turn = crest_turn(1133.3333333333333)
+  for s in crest_frames(turn, 1.0, 0.0) {
+    let fault = redraw_sample(seen, s.1, s.2, 1, carry=if mark { Some(turn) } else { None })
+    if s.1 > 1166.0 { debug_assert(fault == !mark, "first judgment") }
+  }
+  seen
+}
+
+///|
+test "sizes redraw: the accepted edge is still accepted after a same-time retarget" {
+  let seen = redraw_crest(true)
+  let s = crest_frames(crest_turn(1133.3333333333333), 1.0, 0.0)[4]
+  debug_assert(!redraw_sample(seen, s.1, s.2, 2), "same sample without its old carrier")
+  debug_assert(redraw_sample(seen, s.1, s.2 - 1.0, 2), "changed edge")
+  debug_assert(redraw_sample(seen, s.1, s.2, 2), "back after a fault")
+}
+
+///|
+test "sizes redraw: never reuse a failure, a different clock, grid or window" {
+  let s = crest_frames(crest_turn(1133.3333333333333), 1.0, 0.0)[4]
+  debug_assert(redraw_sample(redraw_crest(false), s.1, s.2, 2), "repeat failure")
+  debug_assert(redraw_sample(redraw_crest(true), s.1, s.2, 2, period=16.0), "new period")
+  debug_assert(redraw_sample(redraw_crest(true), s.1, s.2, 2, px=1.0), "new grid")
+  debug_assert(redraw_sample(redraw_crest(true), s.1 + 0.01, s.2, 2), "later in the same frame")
+  let seen = redraw_crest(true)
+  redraw_sample(seen, s.1, s.2, 2, shows=false) |> ignore
+  debug_assert(seen.seen_len[measure_slot(MEASURE_LEFT, false)] == 0, "hidden")
+  let stop = SizesSeen::new(0, 0L, "")
+  for i in 0..<4 {
+    debug_assert(!redraw_sample(stop, i.to_double() * 16.0, i.to_double() * 12.0, 1), "moving")
+  }
+  debug_assert(redraw_sample(stop, 64.0, 36.0, 1), "next frame dead stop")
+}
+
+///| Two changes of target 32 ms apart, both just after a frame. The first spring was already moving.
+fn redraw_turn() -> view::WayTurn {
+  let kind = view::HeadPathKind::Spring(0.85, 438.6490844928604)
+  let a = view::HeadPath::new(kind, start=0.0, delay=0.0, dur=500.0, from=2.1964266746937784, to=0.0, v0=-1.4379377584012722)
+  let b = view::HeadPath::new(kind, start=32.0, delay=0.0, dur=500.0, from=head_path_at(a, 32.0), to=3.0, v0=-17.390589639183858)
+  let c = view::HeadPath::new(kind, start=64.0, delay=0.0, dur=500.0, from=head_path_at(b, 64.0), to=0.0, v0=5.328107358094982)
+  view::WayTurn::{ way_id: 1, prev0: Some(a), prev: b, next: c, at_ms: 64.0 }
+}
+
+///|
+fn redraw_twice(
+  turn : Option[view::WayTurn],
+  seq~ : Array[Int] = [6, 6, 8, 8, 10],
+  vertical~ : Bool = false,
+  mirror~ : Double = 1.0,
+  spike~ : Double = 0.0,
+) -> Bool {
+  let seen = SizesSeen::new(0, 0L, "")
+  let x = [200.992415, 181.675385, 168.629747, 170.286364 + spike, 168.479595]
+  for i in 0..<5 {
+    let fault = redraw_sample(seen, (i + 1).to_double() * 16.0, mirror * x[i], seq[i], carry=if i == 4 { turn } else { None }, vertical~)
+    if i == 4 { return fault }
+  }
+  panic("no last frame")
+}
+
+///|
+test "sizes redraw: two spring reversals on the measured axis explain a brief return" {
+  let t = Some(redraw_turn())
+  debug_assert(!redraw_twice(t), "two taps")
+  debug_assert(!redraw_twice(t, mirror=-1.0), "mirrored")
+}
+
+///|
+test "sizes redraw: require both changes of target and both actions on the right path" {
+  let t = redraw_turn()
+  let b = t.prev
+  let c = t.next
+  debug_assert(redraw_twice(None), "unrelated clicks")
+  debug_assert(redraw_twice(Some(t), vertical=true), "other axis")
+  debug_assert(redraw_twice(Some(t), seq=[6, 8, 8, 8, 10]), "first input before the sample")
+  debug_assert(redraw_twice(Some(t), seq=[6, 6, 8, 8, 8]), "second input absent")
+  debug_assert(redraw_twice(Some(view::WayTurn::{ ..t, prev0: None })), "single turn or put")
+  debug_assert(redraw_twice(Some(view::WayTurn::{ ..t, prev: view::HeadPath::{ ..b, v0: b.v0 - 1.0 } })), "first impulse")
+  debug_assert(redraw_twice(Some(view::WayTurn::{ ..t, next: view::HeadPath::{ ..c, v0: c.v0 + 1.0 } })), "second impulse")
+  debug_assert(redraw_twice(Some(view::WayTurn::{ ..t, next: view::HeadPath::{ ..c, from: c.from + 0.01 } })), "put_at")
+  debug_assert(redraw_twice(Some(t), spike=5.0), "step beside real turns")
+}

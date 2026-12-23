@@ -469,6 +469,10 @@ struct SizesSeen {
   seen_val : FixedArray[Double]
   seen_len : FixedArray[Int]
   seen_seq : FixedArray[Int]
+  // A bit per measure, valid only for its current window, on the same display grid.
+  mut accepted : Int
+  mut accepted_period : Double
+  mut accepted_px : Double
   turned : FixedArray[Double]
   turned_seq : FixedArray[Int]
   mut text : String
@@ -497,6 +501,9 @@ fn SizesSeen::new(key_kind : Int, key_bg : Int64, text : String) -> SizesSeen {
     seen_val: FixedArray::make(30, 0.0),
     seen_len: FixedArray::make(6, 0),
     seen_seq: FixedArray::make(30, 0),
+    accepted: 0,
+    accepted_period: 0.0,
+    accepted_px: 0.0,
     turned: FixedArray::make(6, -1.0e9),
     turned_seq: FixedArray::make(6, -1),
     text: text,
@@ -513,6 +520,12 @@ fn SizesSeen::new(key_kind : Int, key_bg : Int64, text : String) -> SizesSeen {
     reused: -1,
     visit_seq: 0,
   }
+}
+
+///|
+fn SizesSeen::reset_window(self : SizesSeen, slot : Int) -> Unit {
+  self.seen_len[slot] = 0
+  self.accepted = self.accepted & (0x7fffffff ^ (1 << slot))
 }
 
 ///|
@@ -808,7 +821,7 @@ fn steady_braking_fits(grid : Double, period : Double, dtb : Double, dt0 : Doubl
 /// (rows_steady.pion's rows_steady_faults: a list node of an old view's with its state); it is said today only where a
 /// drawn box round its cause steps. A round that only prints comes before the chat's page is switched.
 ///|
-fn sizes_steady_fault(all : Array[(Double, Double, Double)], period : Double, turned~ : Double, set_out? : Double, reversed? : Double, corner_clamp? : Double, crest_own_turn~ : Option[view::WayTurn] = Option::None, crest_carry_turn~ : Option[view::WayTurn] = Option::None, unasked? : Bool, px? : Double) -> (Option[String], Double) {
+fn sizes_steady_fault(all : Array[(Double, Double, Double)], period : Double, turned~ : Double, set_out? : Double, reversed? : Double, corner_clamp? : Double, crest_own_turn~ : Option[view::WayTurn] = Option::None, crest_carry_turn~ : Option[view::WayTurn] = Option::None, unasked? : Bool, px? : Double, actions? : FixedArray[Int], first~ : Int = 0) -> (Option[String], Double) {
   let set_out = set_out.unwrap_or(-1.0)
   let reversed = reversed.unwrap_or(-1.0)
   let corner_clamp = corner_clamp.unwrap_or(-1.0)
@@ -951,7 +964,10 @@ fn sizes_steady_fault(all : Array[(Double, Double, Double)], period : Double, tu
       (v1 - v0) * (v1 - v2) > 0.0 &&
       dv01 > least &&
       dv12 > least &&
-      off_net > 0.5 * dmax(v0.abs(), v2.abs()) {
+      off_net > 0.5 * dmax(v0.abs(), v2.abs()) &&
+      !(v0 * v1 < 0.0 && v1 * v2 < 0.0 &&
+        (sizes_two_turns(crest_own_turn, all, off, actions, first, px) ||
+          sizes_two_turns(crest_carry_turn, all, off, actions, first, px))) {
         return (Some("went \{v1.to_string()} a frame between \{v0.to_string()} and \{v2.to_string()} at \{at.to_string()} seen=[\{steady_samples_text(all)}]"), turned)
       }
     }
@@ -1008,6 +1024,7 @@ fn sizes_steady_replay_skipped() -> Unit {
       }
       for s in 0..<6 {
         if ns.seen_len[s] == 5 {
+          ns.accepted = 0
           let base = s * 5
           if m == 5 {
             for j in 0..<5 {
@@ -1170,23 +1187,36 @@ fn sizes_check_measure(
     if shows && holds_now {
       ns.ever = ns.ever | (1 << slot)
     }
-    ns.seen_len[slot] = 0
+    ns.reset_window(slot)
     ns.first_unasked[slot] = false
     return
   }
   if scratch.shaken[i] && m_kind == MEASURE_LEFT {
-    ns.seen_len[slot] = 0
+    ns.reset_window(slot)
     ns.turned[slot] = -1.0e9
     ns.turned_seq[slot] = -1
     ns.first_unasked[slot] = false
     return
   }
   if scratch.stuck[i] && in_row_i && m_kind == MEASURE_TOP {
-    ns.seen_len[slot] = 0
+    ns.reset_window(slot)
     ns.turned[slot] = -1.0e9
     ns.turned_seq[slot] = -1
     ns.first_unasked[slot] = false
     return
+  }
+  // A tap can replace the carrier's path after this sample was judged. Do not
+  // judge the identical window again with evidence from the next movement.
+  if ns.accepted != 0 {
+    let bit = 1 << slot
+    if (ns.accepted & bit) != 0 {
+      let last = base + slen - 1
+      if slen >= 3 && now == ns.seen_t1[last] && m_val == ns.seen_val[last] &&
+      period == ns.accepted_period && px_val == ns.accepted_px {
+        return
+      }
+      ns.accepted = ns.accepted ^ bit
+    }
   }
   let mut flen = slen
   if slen > 0 && now - ns.seen_t0[base + slen - 1] < 0.5 * period {
@@ -1255,7 +1285,7 @@ fn sizes_check_measure(
       } else {
         -1.0
       }
-      let (fault, turn) = sizes_steady_fault(seen_arr, period, turned=turned, set_out=scratch.set_out[i], reversed=scratch.rev_at[i], corner_clamp~, crest_own_turn~, crest_carry_turn~, unasked=ns.first_unasked[slot], px=px_val)
+      let (fault, turn) = sizes_steady_fault(seen_arr, period, turned=turned, set_out=scratch.set_out[i], reversed=scratch.rev_at[i], corner_clamp~, crest_own_turn~, crest_carry_turn~, unasked=ns.first_unasked[slot], px=px_val, actions=ns.seen_seq, first=base)
       if turn != turned {
         // (a turn found anew: of the doing its furthest sample was taken after)
         let mut seq = cur_action_seq
@@ -1278,7 +1308,14 @@ fn sizes_check_measure(
           }
           faults.push((i, said + f, m_kind, went))
         }
-        Option::None => ()
+        Option::None => {
+          if period != ns.accepted_period || px_val != ns.accepted_px {
+            ns.accepted = 0
+            ns.accepted_period = period
+            ns.accepted_px = px_val
+          }
+          ns.accepted = ns.accepted | (1 << slot)
+        }
       }
     }
   }
@@ -2339,7 +2376,7 @@ fn Ctx::sizes_faults_from_buf(
         ns.scale_now_x = sx_at[i]
         ns.scale_now_y = sy_at[i]
         for s in 0..<6 {
-          ns.seen_len[s] = 0
+          ns.reset_window(s)
           ns.turned[s] = -1.0e9
           ns.turned_seq[s] = -1
           ns.first_unasked[s] = false
@@ -2384,11 +2421,11 @@ fn Ctx::sizes_faults_from_buf(
     scale_ratio_y[i] = if sy_at[i] > 0.0 { ns.scale_prev_y / sy_at[i] } else { 1.0 }
     if words && !physical_equal(ns.text, ntext) && ns.text != ntext {
       ns.text = ntext
-      ns.seen_len[4] = 0
+      ns.reset_window(4)
       ns.turned[4] = -1.0e9
       ns.turned_seq[4] = -1
       ns.first_unasked[4] = false
-      ns.seen_len[5] = 0
+      ns.reset_window(5)
       ns.turned[5] = -1.0e9
       ns.turned_seq[5] = -1
       ns.first_unasked[5] = false
@@ -2556,7 +2593,7 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
         let mut any_visible = false
         for s in 0..<6 {
           if (ns.touched & (1 << s)) == 0 {
-            ns.seen_len[s] = 0
+            ns.reset_window(s)
             ns.turned[s] = -1.0e9
             ns.turned_seq[s] = -1
             ns.first_unasked[s] = false
@@ -2744,7 +2781,7 @@ fn sizes_seen_forget(ns : SizesSeen, slot : Int, held : Bool) -> Unit {
   if held {
     ns.ever = ns.ever | (1 << slot)
   }
-  ns.seen_len[slot] = 0
+  ns.reset_window(slot)
   ns.first_unasked[slot] = false
 }
 
@@ -2915,4 +2952,98 @@ fn newer_turn(a : Option[view::WayTurn], b : Option[view::WayTurn]) -> Option[vi
     (Option::None, _) => b
     (_, Option::None) => a
   }
+}
+
+///| A spring's velocity solves the same equation, starting with its initial
+/// velocity and acceleration. Use the same clock and solution as the position.
+fn sizes_spring_turn(before : view::HeadPath, after : view::HeadPath) -> Bool {
+  guard before.kind is view::HeadPathKind::Spring(r, k) else { return false }
+  guard after.kind is view::HeadPathKind::Spring(r2, k2) else { return false }
+  guard spring_sound(r, k) && spring_sound(r2, k2) &&
+  before.delay <= 0.0 && after.delay <= 0.0 &&
+  before.start < after.start && after.start < before.end() &&
+  head_path_at(before, after.start) == after.from &&
+  (after.to - after.from) * after.v0 < 0.0 else { return false }
+  let a = -k * (before.from - before.to) - 2.0 * r * k.sqrt() * before.v0
+  let t = (gone_ms(after.start - before.start) - before.delay) / 1000.0
+  let v = head_spring_pos_at(r, k, before.v0, a, t)
+  (v - after.v0).abs() <= 1.0e-9 * v.abs()
+}
+
+///| Two taps can turn the same carrying spring twice within four samples.
+/// A turn at a sample's time belongs to the following step only if the
+/// action count advances after that sample. Require distinct action steps.
+fn sizes_two_turns(
+  turn : Option[view::WayTurn],
+  samples : Array[(Double, Double, Double)],
+  off : Int,
+  actions : Option[FixedArray[Int]],
+  first : Int,
+  px : Double,
+) -> Bool {
+  guard turn is Some(tn) else { return false }
+  guard tn.prev0 is Some(p0) else { return false }
+  guard actions is Some(seq) else { return false }
+  let t1 = tn.prev.start
+  let t2 = tn.at_ms
+  guard samples[off].1 >= p0.start && samples[off].1 <= t1 &&
+  t1 < t2 && t2 == tn.next.start && t2 < samples[off + 3].1 else { return false }
+  let mut taps = 0
+  for j in off..<(off + 3) {
+    if seq[first + j] < seq[first + j + 1] {
+      let t = if taps == 0 { t1 } else { t2 }
+      if samples[j].1 <= t && t < samples[j + 1].1 {
+        taps = taps + 1
+      }
+    }
+  }
+  guard taps == 2 && sizes_spring_turn(p0, tn.prev) && sizes_spring_turn(tn.prev, tn.next) else { return false }
+
+  // Compare signed speeds relative to the fastest step, which need not be
+  // the middle one. A mirrored carrier reverses all three signs together.
+  let speed = FixedArray::make(3, 0.0)
+  let mut peak = 0.0
+  let mut w = eval_way_turn(tn, samples[off].1)
+  for j in 0..<3 {
+    let here = samples[off + j].1
+    let there = samples[off + j + 1].1
+    let next = eval_way_turn(tn, there)
+    speed[j] = (next - w) / (there - here)
+    peak = dmax(peak, speed[j].abs())
+    w = next
+  }
+  guard speed[0] * speed[1] < 0.0 && speed[1] * speed[2] < 0.0 else { return false }
+  let mirror = if (samples[off + 1].2 - samples[off].2) * speed[0] > 0.0 { 1.0 } else { -1.0 }
+  // Each step contributes a signed interval per unit of peak speed. Every
+  // span, including each pair of steps and the entire window, must admit
+  // the same positive speed d: lo * d <= distance + px, hi * d >= distance - px.
+  let mut low = 0.0
+  let mut high = Double::from_bits(0x7ff0000000000000L)
+  for i in 0..<3 {
+    let mut lo = 0.0
+    let mut hi = 0.0
+    for j in i..<3 {
+      let dt = samples[off + j + 1].1 - samples[off + j].1
+      let ratio = mirror * speed[j] / peak
+      let tolerance = if ratio.abs() == 1.0 { 0.0 } else { 0.10 }
+      lo += dt * dmax(if ratio > 0.0 { 0.0 } else { -1.0 }, ratio - tolerance)
+      hi += dt * dmin(if ratio > 0.0 { 1.0 } else { 0.0 }, ratio + tolerance)
+      let distance = samples[off + j + 1].2 - samples[off + i].2
+      if lo > 0.0 {
+        high = dmin(high, (distance + px) / lo)
+      } else if lo < 0.0 {
+        low = dmax(low, (distance + px) / lo)
+      } else if distance + px < 0.0 {
+        return false
+      }
+      if hi > 0.0 {
+        low = dmax(low, (distance - px) / hi)
+      } else if hi < 0.0 {
+        high = dmin(high, (distance - px) / hi)
+      } else if distance - px > 0.0 {
+        return false
+      }
+    }
+  }
+  low <= high && high > 0.0
 }
