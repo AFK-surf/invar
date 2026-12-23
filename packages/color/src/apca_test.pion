@@ -648,3 +648,47 @@ test "ensure_lc through < 1.0 on opposite-polarity ground and boundary condition
   let unreach_black = ensure_lc(0x6A8FD0FFL, 0x000000FFL, 90.0, through=0.38)
   apca_assert(unreach_black == 0xFFFFFFFFL, "through=0.38 unreachable on black must return white, got \{to_hex(unreach_black)}")
 }
+
+test "ensure_lc: finds the lightness the 64-step scan before it found, over grounds, floors, gamuts and washes" {
+  // (words, ground, least, through) and what they were made with both gamuts held, untagged and tagged Display P3
+  let table : Array[(Int64, Int64, Double, Double, Int64, Int64)] = [
+    (0x6A8FD0FFL, 0xFFFFFFFFL, 60.0, 1.0, 1787744255L, 6658817426614833151L),
+    (0x30406AFFL, 0x121212FFL, 60.0, 1.0, 2645746687L, 7524137837373088767L),
+    (0xFFD400FFL, 0xFFFFFFFFL, 45.0, 1.0, 3416785151L, 8258071199828410623L),
+    (0x00C853FFL, 0xF5F5F5FFL, 60.0, 1.0, 9714943L, 5303385295957539839L),
+    (0x2962FFFFL, 0x101010FFL, 45.0, 1.0, 1637023743L, 6496715138707685375L),
+    (0xFF7A00FFL, 0xFFFFFFFFL, 60.0, 0.72, 2806841599L, 7531386372235264255L),
+    (0x888888FFL, 0x7A7A7AFFL, 30.0, 1.0, 3065427711L, 7898019456783660799L),
+    (0xD500F9FFL, 0x0A1F44FFL, 60.0, 1.0, 3952410623L, 8703575715457925119L),
+    (0xB5651D80L, 0xF5F5DCFFL, 75.0, 1.0, 2420834432L, 7121528174051786880L),
+    (0x3B0A45FFL, 0x16181AFFL, 30.0, 0.72, 3247164671L, 7942343287515106559L),
+    (0x14B8A6FFL, 0xFFFFFFFFL, 60.0, 0.42, 0x000000FFL, 0x40000000000000FFL),
+    (0x666666FFL, 0x888888FFL, 90.0, 1.0, 0xFFFFFFFFL, 0x7FFFFFFFFFFFFFFFL),
+    (0xFFE4E1FFL, 0x5B5BD6FFL, 60.0, 1.0, 0xFFE4E1FFL, 9141849344212001279L),
+  ]
+  for row in table {
+    let (words, ground, least, through, plain, tagged) = row
+    let got = ensure_lc(words, ground, least, through~, both_gamuts=true)
+    apca_assert(got == plain, "\{to_hex(words)} on \{to_hex(ground)} \{least} through \{through}: \{to_hex(got)}, was \{to_hex(plain)}")
+    let got = ensure_lc(pack_oklch_p3(to_oklch(words)), ground, least, through~)
+    apca_assert(got == tagged, "tagged \{to_hex(words)} on \{to_hex(ground)} \{least} through \{through}: \{to_hex(got)}, was \{to_hex(tagged)}")
+  }
+}
+
+test "ensure_lc: its luminance edges tell what apca_signed_for reads, to the 8-bit grey" {
+  for g in 0..<18 {
+    let gv = (g * 15).to_int64()
+    let ground = (gv << 24) | (gv << 16) | (gv << 8) | 0xFFL
+    for p3 in [false, true] {
+      for least in [0.5, 15.0, 30.0, 45.0, 60.0, 75.0, 104.0] {
+        let (dark, light) = apca_least_y(ground, p3, least)
+        for v in 0..<256 {
+          let grey = (v.to_int64() * 0x1010100L) | 0xFFL
+          let y = apca_screen_y(grey, p3)
+          let reads = apca_signed_for(grey, ground, p3).abs() >= least
+          apca_assert((y <= dark || y >= light) == reads, "\{to_hex(grey)} on \{to_hex(ground)} p3=\{p3} least=\{least}")
+        }
+      }
+    }
+  }
+}
