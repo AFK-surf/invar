@@ -1837,3 +1837,498 @@ test "shape_raster: quad_cover_at segment AA does not fade interior past obtuse 
   let cov_obtuse_out = quad_cover_at(cinst, 0, 10.5, 10.5, 1.0)
   debug_assert(cov_obtuse_out > 0.40, "outer AA beside obtuse exterior corner must stay > 0.40, got \{cov_obtuse_out}")
 }
+
+///|
+test "shape_raster: keep_shape_cache reuses exact-key A8 rasters and isolates default Tester" {
+  shapes_forget_all()
+  let tri = paint::shape_of([([3.17, 1.29, 21.43, 4.11, 9.61, 22.73], true)], fill=0x225588FFL)
+  let t1 = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(v : view::View) {
+        v.size(24.0, 24.0).shapes([tri])
+      })
+    },
+    w=80.0,
+    h=80.0,
+    scale=2.0,
+    keep_shape_cache=true,
+  )
+  debug_assert(shapes_cache.rasterized >= 1 && shapes_cache.ever_put, "first run rasterized and uploaded shape")
+  debug_assert(shapes_cache.persist_on && shapes_cache.persist_rasters.length() >= 1 && shapes_cache.persist_raster_bytes > 0, "first run populated exact-key persistent cache")
+  let cov1 = t1.shape_cover(11.0, 10.0)
+  debug_assert(cov1 > 0.5, "first run sample point must hit triangle interior (got \{cov1})")
+  let k1_after = shapes_cache.next_glyph_key
+  debug_assert(k1_after < shape_glyph_key_base, "first run allocated L2 glyph key")
+  t1.dispose()
+
+  let t2 = Tester::tree(
+    fn(root : view::View) {
+      debug_assert(
+        shapes_cache.content_ids.is_empty() &&
+        shapes_cache.contents.is_empty() &&
+        shapes_cache.next_content_id == 1 &&
+        shapes_cache.rasters.is_empty() &&
+        shapes_cache.raster_bytes == 0 &&
+        shapes_cache.rasterized == 0 &&
+        shapes_cache.lru_hits == 0 &&
+        shapes_cache.put_count == 0 &&
+        shapes_cache.gpu_emits == 0 &&
+        !shapes_cache.ever_put &&
+        shapes_cache.patches.is_empty() &&
+        shapes_cache.glyph_to_tile.is_empty() &&
+        shapes_cache.tile_to_glyph.is_empty() &&
+        shapes_cache.uv_to_glyph.is_empty() &&
+        shapes_cache.next_glyph_key == shape_glyph_key_base &&
+        shapes_cache.persist_on &&
+        !shapes_cache.persist_rasters.is_empty(),
+        "keep_shape_cache Tester must reset content, L1/L2 bindings, patches, and counters while keeping persistent rasters",
+      )
+      root.box(fn(v : view::View) {
+        v.size(24.0, 24.0).shapes([tri])
+      })
+    },
+    w=80.0,
+    h=80.0,
+    scale=2.0,
+    keep_shape_cache=true,
+  )
+  debug_assert(shapes_cache.rasterized == 0, "second run must reuse exact-key persistent raster without re-rasterizing (got \{shapes_cache.rasterized})")
+  debug_assert(shapes_cache.lru_hits >= 1, "second run must record L1 cache hit (got \{shapes_cache.lru_hits})")
+  debug_assert(shapes_cache.ever_put && shapes_cache.next_glyph_key == shape_glyph_key_base - 1, "second run re-uploaded tile with restarted L2 key")
+  let cov2 = t2.shape_cover(11.0, 10.0)
+  debug_assert((cov2 - cov1).abs() < 1.0e-6, "coverage must match across runs (cov1=\{cov1}, cov2=\{cov2})")
+  t2.dispose()
+
+  let t3 = Tester::tree(
+    fn(root : view::View) {
+      debug_assert(
+        shapes_cache.content_ids.is_empty() &&
+        shapes_cache.contents.is_empty() &&
+        shapes_cache.rasters.is_empty() &&
+        shapes_cache.raster_bytes == 0 &&
+        !shapes_cache.persist_on &&
+        shapes_cache.persist_rasters.is_empty() &&
+        shapes_cache.persist_raster_bytes == 0 &&
+        shapes_cache.next_content_id == 1 &&
+        shapes_cache.rasterized == 0 &&
+        shapes_cache.lru_hits == 0 &&
+        shapes_cache.glyph_to_tile.is_empty() &&
+        shapes_cache.tile_to_glyph.is_empty() &&
+        shapes_cache.uv_to_glyph.is_empty(),
+        "default Tester (keep_shape_cache=false) must clear content, L1/L2, and persistent caches",
+      )
+      root.box(fn(v : view::View) {
+        v.size(24.0, 24.0).shapes([tri])
+      })
+    },
+    w=80.0,
+    h=80.0,
+    scale=2.0,
+  )
+  debug_assert(shapes_cache.rasterized >= 1 && shapes_cache.lru_hits == 0, "default Tester must rasterize fresh without reusing prior entry")
+  let cov3 = t3.shape_cover(11.0, 10.0)
+  debug_assert((cov3 - cov1).abs() < 1.0e-6, "cold coverage must match warm coverage (cov1=\{cov1}, cov3=\{cov3})")
+  t3.dispose()
+}
+
+///|
+fn sr_draw_exact_case(
+  shape : paint::Shape,
+  sc : Double,
+  keep : Bool,
+  sx : Double,
+  sy : Double,
+  glyph~ : Bool = false,
+) -> (Double, Double, Double, Int64, Double, Int, Int, Int) {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(v : view::View) {
+        v.size(100.0, 40.0).shapes([shape])
+      })
+    },
+    w=120.0,
+    h=60.0,
+    scale=sc,
+    keep_shape_cache=keep,
+    keep_glyph_atlas=glyph,
+  )
+  let ds = t.drawn_shapes()
+  debug_assert(ds.length() == 1, "expected 1 drawn shape, got \{ds.length()}")
+  let x = ds[0].0
+  let tw = ds[0].2
+  let cov = t.shape_cover(sx, sy)
+  let hash = t.frame_hash()
+  let key = t.drawn_instances_keyed()[0][12]
+  let stats = t.shape_stats()
+  t.dispose(keep_glyph_atlas=glyph)
+  (x, tw, cov, hash, key, stats.0, stats.1, stats.2)
+}
+
+///|
+fn sr_exact_match(
+  got : (Double, Double, Double, Int64, Double, Int, Int, Int),
+  want : (Double, Double, Double, Int64, Double, Int, Int, Int),
+  label : String,
+) -> Unit {
+  debug_assert(
+    got.0.to_bits() == want.0.to_bits() &&
+    got.1.to_bits() == want.1.to_bits() &&
+    got.2.to_bits() == want.2.to_bits() &&
+    got.3 == want.3 &&
+    got.4.to_bits() == want.4.to_bits(),
+    "\{label}: got (x=\{got.0}, tw=\{got.1}, cov=\{got.2}, hash=\{got.3}, key=\{got.4}), want (x=\{want.0}, tw=\{want.1}, cov=\{want.2}, hash=\{want.3}, key=\{want.4})",
+  )
+}
+
+///|
+test "shape_raster: keep_shape_cache isolates exact geometry, scales, tile widths, and frame hash" {
+  // 1. 1x same outer 20x16 bounds with differing internal vertical edge (12.1249 vs 12.1251)
+  let step_a = paint::shape_of([([2.0, 2.0, 14.1249, 2.0, 14.1249, 14.0, 22.0, 14.0, 22.0, 18.0, 2.0, 18.0], true)], fill=0x225588FFL)
+  let step_b = paint::shape_of([([2.0, 2.0, 14.1251, 2.0, 14.1251, 14.0, 22.0, 14.0, 22.0, 18.0, 2.0, 18.0], true)], fill=0x225588FFL)
+  let cold_step_a = sr_draw_exact_case(step_a, 1.0, false, 14.5, 9.0)
+  let cold_step_b = sr_draw_exact_case(step_b, 1.0, false, 14.5, 9.0)
+  debug_assert(cold_step_a.2.to_bits() != cold_step_b.2.to_bits(), "cold 1x internal edge must differ")
+  shapes_forget_all()
+  sr_draw_exact_case(step_a, 1.0, true, 14.5, 9.0) |> ignore
+  let ab_step = sr_draw_exact_case(step_b, 1.0, true, 14.5, 9.0)
+  sr_exact_match(ab_step, cold_step_b, "1x internal edge A->B")
+  debug_assert(ab_step.5 == 1 && ab_step.6 == 0, "1x internal edge A->B must rasterize fresh")
+  shapes_forget_all()
+  sr_draw_exact_case(step_b, 1.0, true, 14.5, 9.0) |> ignore
+  let ba_step = sr_draw_exact_case(step_a, 1.0, true, 14.5, 9.0)
+  sr_exact_match(ba_step, cold_step_a, "1x internal edge B->A")
+  debug_assert(ba_step.5 == 1 && ba_step.6 == 0, "1x internal edge B->A must rasterize fresh")
+
+  // 2. 1x, 2x, 3x crossings of 64 device-px phase threshold, plus 1x tile width crossing (60 vs 60.0001)
+  let cases = [
+    (1.0, 64.0, 64.0001, 2.25),
+    (2.0, 32.0, 32.0001, 2.25),
+    (3.0, 21.33332, 21.33336, 2.25),
+    (1.0, 60.0, 60.0001, 2.0),
+  ]
+  for item in cases {
+    let (sc, wa, wb, x) = item
+    let sa = paint::shape_of([([x, 2.0, x + wa, 2.0, x + wa, 18.0, x, 18.0], true)], fill=0x225588FFL)
+    let sb = paint::shape_of([([x, 2.0, x + wb, 2.0, x + wb, 18.0, x, 18.0], true)], fill=0x225588FFL)
+    let cold_a = sr_draw_exact_case(sa, sc, false, x + 0.05, 9.0)
+    let cold_b = sr_draw_exact_case(sb, sc, false, x + 0.05, 9.0)
+    debug_assert(
+      cold_a.0.to_bits() != cold_b.0.to_bits() || cold_a.1.to_bits() != cold_b.1.to_bits() || cold_a.2.to_bits() != cold_b.2.to_bits(),
+      "cold pair sc=\{sc} wa=\{wa} wb=\{wb} must differ",
+    )
+    shapes_forget_all()
+    sr_draw_exact_case(sa, sc, true, x + 0.05, 9.0) |> ignore
+    let ab = sr_draw_exact_case(sb, sc, true, x + 0.05, 9.0)
+    sr_exact_match(ab, cold_b, "sc=\{sc} \{wa}->\{wb}")
+    debug_assert(ab.5 == 1 && ab.6 == 0, "sc=\{sc} \{wa}->\{wb} must miss persistent cache")
+    shapes_forget_all()
+    sr_draw_exact_case(sb, sc, true, x + 0.05, 9.0) |> ignore
+    let ba = sr_draw_exact_case(sa, sc, true, x + 0.05, 9.0)
+    sr_exact_match(ba, cold_a, "sc=\{sc} \{wb}->\{wa}")
+    debug_assert(ba.5 == 1 && ba.6 == 0, "sc=\{sc} \{wb}->\{wa} must miss persistent cache")
+    let aa = sr_draw_exact_case(sa, sc, true, x + 0.05, 9.0)
+    sr_exact_match(aa, cold_a, "sc=\{sc} \{wa}->\{wa}")
+    debug_assert(aa.5 == 0 && aa.6 == 1, "sc=\{sc} \{wa}->\{wa} must hit persistent cache")
+  }
+
+  // 3. Cross-scale isolation: 1x w=32.0001 -> 2x w=32.0
+  let s_cross_a = paint::shape_of([([2.25, 2.0, 34.2501, 2.0, 34.2501, 18.0, 2.25, 18.0], true)], fill=0x225588FFL)
+  let s_cross_b = paint::shape_of([([2.25, 2.0, 34.25, 2.0, 34.25, 18.0, 2.25, 18.0], true)], fill=0x225588FFL)
+  let cold_cross_b = sr_draw_exact_case(s_cross_b, 2.0, false, 2.3, 9.0)
+  shapes_forget_all()
+  sr_draw_exact_case(s_cross_a, 1.0, true, 2.3, 9.0) |> ignore
+  let warm_cross_b = sr_draw_exact_case(s_cross_b, 2.0, true, 2.3, 9.0)
+  sr_exact_match(warm_cross_b, cold_cross_b, "cross 1x->2x")
+  debug_assert(warm_cross_b.5 == 1 && warm_cross_b.6 == 0, "cross 1x->2x must miss persistent cache")
+
+  // 4. Repeat sequence keeps identical frame_hash and instance key across keep_shape_cache/keep_glyph_atlas modes
+  let rep = paint::shape_of([([2.25, 2.0, 26.25, 2.0, 26.25, 18.0, 2.25, 18.0], true)], fill=0x225588FFL)
+  let rep_cold = sr_draw_exact_case(rep, 2.0, false, 2.3, 9.0, glyph=false)
+  for glyph in [true, false] {
+    let modes = [false, true, true, false]
+    for i in 0..<modes.length() {
+      let keep = modes[i]
+      let r = sr_draw_exact_case(rep, 2.0, keep, 2.3, 9.0, glyph=glyph)
+      sr_exact_match(r, rep_cold, "repeat glyph=\{glyph} step=\{i} keep=\{keep}")
+      if keep && i > 0 && modes[i - 1] {
+        debug_assert(r.5 == 0 && r.6 == 1, "consecutive warm step must hit persistent cache (got R=\{r.5} H=\{r.6})")
+      } else {
+        debug_assert(r.5 == 1 && r.6 == 0, "cold or first warm step after false must rasterize fresh (got R=\{r.5} H=\{r.6})")
+      }
+    }
+  }
+}
+
+///|
+fn sr_make_1024_pts(variant : Int) -> Array[Double] {
+  let pts : Array[Double] = []
+  for k in 0..<1024 {
+    let side = k / 256
+    let a = (k % 256).to_double() / 64.0
+    let d = if k == 128 { variant.to_double() / 4096.0 } else { 0.0 }
+    pts.push(if side == 0 { a } else if side == 1 { 4.0 } else if side == 2 { 4.0 - a } else { 0.0 })
+    pts.push(if side == 0 { d } else if side == 1 { a } else if side == 2 { 4.0 } else { 4.0 - a })
+  }
+  pts
+}
+
+///|
+test "shape_raster: persistent cache bills geometry key bytes, evicts, and skips oversized outlines" {
+  shapes_forget_all()
+  shapes_reset_run()
+  // 503 unique 1024-vertex 4x4 shapes (each bills 36 + (2 + 2048)*8 + 256 = 16692 B).
+  // Under the 8 MiB cap at most 502 entries fit, so shape 0 must be evicted.
+  let mut first_content : Option[ShapeContent] = Option::None
+  let mut last_content : Option[ShapeContent] = Option::None
+  for j in 0..<503 {
+    let pts = sr_make_1024_pts(j)
+    let c = shape_content_intern([(pts, true)], true, 0.0, false)
+    if j == 0 { first_content = Some(c) }
+    if j == 502 { last_content = Some(c) }
+    let r = shape_raster_get(c, 1.0, 0, 0)
+    debug_assert(r is Some(_), "raster must succeed for variant \{j}")
+  }
+  let expected_entry = 36 + (2 + 2 * 1024) * 8 + 256
+  debug_assert(
+    shapes_cache.persist_rasters.length() == 502 &&
+    shapes_cache.persist_raster_bytes == 502 * expected_entry &&
+    shapes_cache.persist_raster_bytes <= shape_lru_bytes_max,
+    "expected 502 billed entries <= 8 MiB, got len=\{shapes_cache.persist_rasters.length()} bytes=\{shapes_cache.persist_raster_bytes}",
+  )
+  // L1 must still bill only A8 pixel bytes (36), never key/entry overhead.
+  shapes_reset_run()
+  match last_content {
+    Some(lc) => {
+      let hit = shape_raster_get(lc, 1.0, 0, 0)
+      debug_assert(hit is Some(r) && r.bytes == 36, "L1 raster.bytes must stay A8-only (36)")
+      debug_assert(shapes_cache.rasterized == 0 && shapes_cache.lru_hits == 1, "last variant must hit persistent cache")
+      debug_assert(shapes_cache.raster_bytes == 36, "L1 raster_bytes must equal 36, got \{shapes_cache.raster_bytes}")
+    }
+    Option::None => panic("missing last_content")
+  }
+  // Evicted variant 0 must miss and rasterize fresh.
+  shapes_reset_run()
+  match first_content {
+    Some(fc) => {
+      let miss = shape_raster_get(fc, 1.0, 0, 0)
+      debug_assert(miss is Some(r) && r.bytes == 36, "evicted variant 0 raster.bytes must stay 36")
+      debug_assert(shapes_cache.rasterized == 1 && shapes_cache.lru_hits == 0, "evicted variant 0 must miss persistent cache")
+    }
+    Option::None => panic("missing first_content")
+  }
+  // Oversized outline (> 8 MiB in key bytes alone) must be skipped before inserting into persist_rasters.
+  let huge_pts : Array[Double] = []
+  for _ in 0..<(2 * 524300) {
+    huge_pts.push(0.0)
+  }
+  let huge_content = ShapeContent::{
+    id: 999999,
+    outlines: [(huge_pts, true)],
+    fill: true,
+    hw: 0.0,
+    even_odd: false,
+    origin_x: 0.0,
+    origin_y: 0.0,
+    bx0: 0.0,
+    by0: 0.0,
+    bx1: 4.0,
+    by1: 4.0,
+    bw: 4.0,
+    bh: 4.0,
+    geom_hash: 1,
+    empty: false,
+  }
+  debug_assert(
+    shape_persist_entry_bytes(36L, huge_content) is Option::None,
+    "oversized outline must exceed persistent budget",
+  )
+  shapes_forget_all()
+  shapes_reset_run()
+  shape_raster_get(huge_content, 1.0, 0, 0) |> ignore
+  debug_assert(shapes_cache.persist_rasters.is_empty() && shapes_cache.persist_raster_bytes == 0, "oversized outline must not enter persist_rasters")
+  // Exact FixedArray sizing and cap boundary check for 1023 vs 1024 vertices.
+  for n_verts in [1023, 1024] {
+    let pts : Array[Double] = []
+    for k in 0..<n_verts {
+      pts.push((k % 4).to_double())
+      pts.push(((k / 4) % 4).to_double())
+    }
+    let c = shape_content_intern([(pts, true)], true, 0.0, false)
+    let want_words = 2 + 2 * n_verts
+    let want_bytes = 36 + want_words * 8 + 256
+    match shape_persist_entry_bytes(36L, c) {
+      Some((got_bytes, got_words)) => {
+        debug_assert(got_words == want_words && got_bytes == want_bytes, "exact entry bytes mismatch for n=\{n_verts}")
+        let key = shape_exact_raster_key(c, 1.0, 0, 0, 0, 0, 6, 6, false, got_words)
+        debug_assert(key.geom.length() == want_words, "FixedArray geom length must be exact for n=\{n_verts}")
+      }
+      Option::None => panic("expected Some for n=\{n_verts}")
+    }
+    let exact_a8 = (shape_lru_bytes_max - 256 - want_words * 8).to_int64()
+    debug_assert(shape_persist_entry_bytes(exact_a8, c) is Some(_), "exact cap entry must fit")
+    debug_assert(shape_persist_entry_bytes(exact_a8 + 1L, c) is Option::None, "cap + 1 entry must return None")
+  }
+  shapes_forget_all()
+}
+
+///|
+test "shape_raster: persist_on pauses after Tester dispose and older Tester cannot close newer" {
+  shapes_forget_all()
+  let t = Tester::tree(fn(_ : view::View) { }, keep_shape_cache=true)
+  debug_assert(shapes_cache.persist_on, "persist_on active inside keep_shape_cache Tester")
+  t.dispose()
+  debug_assert(!shapes_cache.persist_on, "persist_on must pause after Tester dispose")
+  let h = hostapi::host()
+  let old_atlas_size = h.atlas_size
+  let old_put_cover = h.atlas_put_cover
+  h.atlas_size = fn(_) { 2048 }
+  let mut outer_uploads = 0
+  h.atlas_put_cover = fn(_, _, _, _, _) { outer_uploads += 1; true }
+  let sq = paint::shape_of([([0.0, 0.0, 20.0, 0.0, 20.0, 20.0, 0.0, 20.0], true)], fill=0x225588FFL)
+  let build = fn(root : view::View) {
+    root.box(fn(v : view::View) { v.size(150.0, 150.0).shapes([sq]) })
+    ()
+  }
+  set_view_app(build)
+  view_frame(160.0, 160.0, 1.0, 1000.0)
+  h.atlas_size = old_atlas_size
+  h.atlas_put_cover = old_put_cover
+  debug_assert(outer_uploads == 1, "outer host should upload once")
+  debug_assert(shapes_cache.persist_rasters.is_empty(), "outer host frame must not populate persist_rasters")
+  let u = Tester::tree(build, w=160.0, h=160.0, scale=1.0, keep_shape_cache=true)
+  let st = u.shape_stats()
+  debug_assert(st.0 == 1 && st.1 == 0 && st.2 == 1, "subsequent Tester must miss after outer host frame, got R/H/U=\{st.0}/\{st.1}/\{st.2}")
+  // Older Tester disposed after a newer Tester starts must not pause the newer run.
+  let newer = Tester::tree(build, w=160.0, h=160.0, scale=1.0, keep_shape_cache=true)
+  u.dispose()
+  debug_assert(shapes_cache.persist_on, "older Tester dispose must not pause newer Tester")
+  newer.dispose()
+  debug_assert(!shapes_cache.persist_on, "newest Tester dispose must pause persist_on")
+  shapes_forget_all()
+}
+
+///|
+test "shape_raster: host_let_go pauses persist_on once drawn and is a no-op before first draw" {
+  shapes_forget_all()
+  // Before the first frame is drawn, host_let_go() must keep both fake.v and persist_on active.
+  let t_nodraw = Tester::tree(
+    fn(_ : view::View) {
+      debug_assert(shapes_cache.persist_on && fake.v is Some(_), "expected active Tester during build")
+      let before = hostapi::host()
+      host_let_go()
+      debug_assert(shapes_cache.persist_on && fake.v is Some(_) && physical_equal(hostapi::host(), before), "host_let_go before first draw must be a no-op")
+    },
+    keep_shape_cache=true,
+  )
+  t_nodraw.dispose()
+  // After drawing, run_let_go() + host_let_go() (with or without subsequent dispose()) must pause persist_on.
+  let sq = paint::shape_of([([0.0, 0.0, 20.0, 0.0, 20.0, 20.0, 0.0, 20.0], true)], fill=0x225588FFL)
+  let build = fn(root : view::View) {
+    root.box(fn(v : view::View) { v.size(150.0, 150.0).shapes([sq]) })
+    ()
+  }
+  for also_dispose in [false, true] {
+    shapes_forget_all()
+    let t = Tester::tree(fn(_ : view::View) { }, keep_shape_cache=true)
+    debug_assert(shapes_cache.persist_on, "persist_on active before host_let_go")
+    run_let_go()
+    host_let_go()
+    debug_assert(!shapes_cache.persist_on, "host_let_go after draw must pause persist_on")
+    if also_dispose {
+      t.dispose()
+      debug_assert(!shapes_cache.persist_on, "dispose after host_let_go must keep persist_on paused")
+    }
+    let h = hostapi::host()
+    let old_atlas_size = h.atlas_size
+    let old_put_cover = h.atlas_put_cover
+    h.atlas_size = fn(_) { 2048 }
+    let mut outer_uploads = 0
+    h.atlas_put_cover = fn(_, _, _, _, _) { outer_uploads += 1; true }
+    set_view_app(build)
+    view_frame(160.0, 160.0, 1.0, 1000.0)
+    h.atlas_size = old_atlas_size
+    h.atlas_put_cover = old_put_cover
+    debug_assert(outer_uploads == 1 && shapes_cache.persist_rasters.is_empty(), "outer host frame after host_let_go must not populate persist_rasters")
+    let u = Tester::tree(build, w=160.0, h=160.0, scale=1.0, keep_shape_cache=true)
+    let st = u.shape_stats()
+    debug_assert(st.0 == 1 && st.1 == 0 && st.2 == 1, "also_dispose=\{also_dispose}: expected R/H/U=1/0/1, got \{st.0}/\{st.1}/\{st.2}")
+    u.dispose()
+  }
+  shapes_forget_all()
+}
+
+///|
+test "shape_raster: persistent cache clones cover bytes away from mutating atlas_put_cover" {
+  shapes_forget_all()
+  let co = 0x225588FFL
+  let sq = ([0.0, 0.0, 20.0, 0.0, 20.0, 20.0, 0.0, 20.0], true)
+  let cold = sr_draw_exact_case(paint::shape_of([sq], fill=co), 1.0, false, 8.5, 10.0)
+  let saved : Array[FixedArray[Byte]] = []
+  let t1 = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(v : view::View) { v.size(150.0, 150.0).shapes([paint::shape_of([sq], fill=co)]) })
+    },
+    w=160.0,
+    h=160.0,
+    scale=1.0,
+    keep_shape_cache=true,
+    begun=fn() {
+      let h = hostapi::host()
+      let orig = h.atlas_put_cover
+      h.atlas_put_cover = fn(x, y, w, z, px) {
+        saved.push(px)
+        orig(x, y, w, z, px)
+      }
+    },
+  )
+  let cov1 = t1.shape_cover(8.5, 10.0)
+  let hash1 = t1.frame_hash()
+  t1.dispose()
+  debug_assert(saved.length() == 1 && cov1 == cold.2, "expected 1 upload matching cold cover")
+  for px in saved {
+    for j in 0..<px.length() { px[j] = 0.to_byte() }
+  }
+  // Mutating the buffer passed on insert must not corrupt a persistent hit;
+  // mutating the buffer passed on hit must not corrupt the next persistent hit either.
+  let saved_hit : Array[FixedArray[Byte]] = []
+  let t2 = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(v : view::View) { v.size(150.0, 150.0).shapes([paint::shape_of([sq], fill=co)]) })
+    },
+    w=160.0,
+    h=160.0,
+    scale=1.0,
+    keep_shape_cache=true,
+    begun=fn() {
+      let h = hostapi::host()
+      let orig = h.atlas_put_cover
+      h.atlas_put_cover = fn(x, y, w, z, px) {
+        saved_hit.push(px)
+        orig(x, y, w, z, px)
+      }
+    },
+  )
+  let st2 = t2.shape_stats()
+  let cov2 = t2.shape_cover(8.5, 10.0)
+  let hash2 = t2.frame_hash()
+  t2.dispose()
+  debug_assert(st2.0 == 0 && st2.1 == 1 && cov2 == cold.2 && hash2 == hash1, "warm hit after insert mutation corrupted: R/H=\{st2.0}/\{st2.1} cov=\{cov2} cold=\{cold.2} hash=\{hash2} want=\{hash1}")
+  for px in saved_hit {
+    for j in 0..<px.length() { px[j] = 0.to_byte() }
+  }
+  let t3 = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(v : view::View) { v.size(150.0, 150.0).shapes([paint::shape_of([sq], fill=co)]) })
+    },
+    w=160.0,
+    h=160.0,
+    scale=1.0,
+    keep_shape_cache=true,
+  )
+  let st3 = t3.shape_stats()
+  let cov3 = t3.shape_cover(8.5, 10.0)
+  let hash3 = t3.frame_hash()
+  t3.dispose()
+  debug_assert(st3.0 == 0 && st3.1 == 1 && cov3 == cold.2 && hash3 == hash1, "warm hit after hit mutation corrupted: R/H=\{st3.0}/\{st3.1} cov=\{cov3} cold=\{cold.2} hash=\{hash3} want=\{hash1}")
+  shapes_forget_all()
+}
