@@ -504,7 +504,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
     )
     match disabled {
       Some(off) => {
-        f.focusable(view::Live::By(fn() { !off() || f.focused() }), keys=0) |> ignore
+        f.focusable(view::Live::By(fn() { !off() || f.focused() }), keys=0, keeps=true) |> ignore
         f.cursor(view::Live::By(fn() { if off() { Option::None } else { Some(view::Cursor::IBeam) } })) |> ignore
         f.reacts(off, fn(is_off) {
           in_tree_window(f.tree, fn() {
@@ -536,7 +536,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
         }, at_start=false)
       }
       Option::None => {
-        f.focusable(view::Live::Is(true), keys=0) |> ignore
+        f.focusable(view::Live::Is(true), keys=0, keeps=true) |> ignore
         // (the pointer an I-beam over it, as over an old view's editor: Ctx's pointer shape, desktop.pion)
         f.cursor(view::Live::Is(Some(view::Cursor::IBeam))) |> ignore
       }
@@ -953,7 +953,7 @@ pub fn field_backdrop(v : view::View, field : Field, enabled? : () -> Bool) -> U
   let enabled = match enabled { Some(v) => v, None => fn() { true } }
 
   v
-  .presses(.By(enabled))
+  .presses(.By(enabled), keeps=true)
   .on_press(fn() { })
   .cursor(view::Live::By(fn() { if enabled() { Some(view::Cursor::IBeam) } else { None } }))
   .as_ground()

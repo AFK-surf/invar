@@ -1,0 +1,205 @@
+import "signals"
+import "view"
+
+test "Reorder::item keeps focus when disabled, skips on new Tab, and preserves grab cancel semantics" {
+  let items = signals::signal_by(["a", "b", "c"], same=str_arr_eq)
+  let item_off = signals::signal(false)
+  let ctrl_off = signals::signal(false)
+  let outer_on = signals::signal(true)
+  let commits : Array[(String, Int, Int)] = []
+  let show_b = signals::signal(true)
+  let nodes : Array[view::View] = []
+  let outer_ref : signals::Ref[Option[view::View]] = view::ref_new(None)
+  let r = Reorder::new(
+    fn() -> Array[String] { items.get() },
+    fn(k : String, from : Int, to : Int) {
+      commits.push((k, from, to))
+      items.set(reorder_apply(items.untracked(), from, to))
+    },
+    disabled=fn() { ctrl_off.get() },
+  )
+  let tree = make_tree(fn(root : view::View) {
+    let outer = root.box(fn(g : view::View) {
+      g.presses(view::Live::By(fn() { outer_on.get() }), keeps=true) |> ignore
+      let a = g.box(fn(v : view::View) { r.item(v, "a") })
+      nodes.push(a)
+      g.show(fn() { show_b.get() }, fn(slot : view::View) {
+        let b = slot.box(fn(v : view::View) { r.item(v, "b", disabled=fn() { item_off.get() }) })
+        nodes.push(b)
+      }, at_once=true)
+      let c = g.box(fn(v : view::View) { r.item(v, "c") })
+      nodes.push(c)
+    })
+    outer_ref.v = Some(outer)
+  })
+  let _ = tree.frame(300.0, 200.0, now=0.0)
+  let a = nodes[0]
+  let b = nodes[1]
+  let c = nodes[2]
+  let outer = match outer_ref.v { Some(v) => v; None => panic("missing outer") }
+
+  // Item-level disable retains focus as Tab anchor only; once focus moves away, Tab order skips b.
+  assert(b.ask_focus(visible=true) && b.focused() && b.focus_shown(), "focus b")
+  assert(tree.focus_order().length() == 3, "all three in order while enabled")
+  item_off.set(true)
+  let _ = tree.frame(300.0, 200.0, now=10.0)
+  assert(b.focused() && b.focus_shown(), "b retains visible focus when disabled")
+  assert(!tree.can_focus(b.id()), "disabled b cannot accept new focus")
+  let order_anchored = tree.focus_order()
+  assert(order_anchored.length() == 3 && order_anchored[1].id == b.id(), "disabled focused b anchors Tab order")
+  assert(!tree.key_at(typeahead_key_space, 0, 12.0) && r.active() is None, "disabled b ignores Space grab")
+  assert(a.ask_focus(visible=true) && !b.focused(), "move focus to a")
+  let order_skipped = tree.focus_order()
+  assert(order_skipped.length() == 2 && order_skipped[0].id == a.id() && order_skipped[1].id == c.id(), "Tab order skips disabled b")
+  assert(!b.ask_focus(visible=true), "cannot re-focus disabled b")
+
+  // Re-enable b, grab with Space, then disable item: focus stays, keys are ignored, no commit.
+  item_off.set(false)
+  let _ = tree.frame(300.0, 200.0, now=20.0)
+  assert(b.ask_focus(visible=true), "re-focus b")
+  assert(tree.key_at(typeahead_key_space, 0, 22.0) && r.is_dragging("b"), "grab b")
+  item_off.set(true)
+  let _ = tree.frame(300.0, 200.0, now=24.0)
+  assert(b.focused() && !tree.can_focus(b.id()), "b retains focus while item disabled mid-grab")
+  assert(!tree.key_at(group_key_down, 0, 26.0) && !tree.key_at(combo_key_enter, 0, 28.0) && !tree.key_at(menu_key_escape, 0, 30.0), "disabled b ignores grab keys")
+  assert(commits.is_empty(), "disabled item does not commit")
+
+  // Controller-level disable: keeps focus, move_drag cancels draft, commit does not invoke callback, start_drag is no-op.
+  item_off.set(false)
+  let _ = tree.frame(300.0, 200.0, now=32.0)
+  ctrl_off.set(true)
+  let _ = tree.frame(300.0, 200.0, now=34.0)
+  assert(b.focused() && !tree.can_focus(b.id()), "b retains focus on controller disable")
+  r.move_drag(20.0, [0.0, 20.0, 40.0])
+  assert(r.active() is None, "move_drag cancels draft when controller disabled")
+  r.start_drag("b", 10.0)
+  assert(r.active() is None, "start_drag ignored when controller disabled")
+  ctrl_off.set(false)
+  let _ = tree.frame(300.0, 200.0, now=36.0)
+  r.start_drag("b", 0.0)
+  r.move_drag(40.0, [0.0, 20.0, 40.0])
+  assert(r.active() is Some(_), "active drag created")
+  ctrl_off.set(true)
+  r.commit()
+  assert(r.active() is None && commits.is_empty(), "commit drops draft without callback when disabled")
+  ctrl_off.set(false)
+  let _ = tree.frame(300.0, 200.0, now=38.0)
+
+  // Outer presses(keeps=true) keeps focus; rebinding without keeps releases it.
+  assert(b.ask_focus(visible=true), "focus b before outer disable")
+  outer_on.set(false)
+  let _ = tree.frame(300.0, 200.0, now=40.0)
+  assert(b.focused() && !tree.can_focus(b.id()), "outer presses(keeps=true) retains b focus")
+  outer.presses(view::Live::Is(false))
+  let _ = tree.frame(300.0, 200.0, now=42.0)
+  assert(!b.focused(), "outer presses without keeps releases b focus")
+  outer.presses(view::Live::By(fn() { outer_on.get() }), keeps=true)
+  outer_on.set(true)
+  let _ = tree.frame(300.0, 200.0, now=44.0)
+
+  // Unmounting grabbed item still cancels active draft.
+  assert(b.ask_focus(visible=true) && tree.key_at(typeahead_key_space, 0, 46.0) && r.is_dragging("b"), "grab b before unmount")
+  show_b.set(false)
+  let _ = tree.frame(300.0, 200.0, now=48.0)
+  assert(r.active() is None, "unmounting grabbed item cancels reorder draft")
+  tree.dispose()
+}
+
+test "Transfer::item keeps focus when disabled, skips on new Tab, and preserves grab cancel semantics" {
+  let item_off = signals::signal(false)
+  let ctrl_off = signals::signal(false)
+  let outer_on = signals::signal(true)
+  let show_t2 = signals::signal(true)
+  let commits : Array[(String, String, Int, String, Int)] = []
+  let nodes : Array[view::View] = []
+  let outer_ref : signals::Ref[Option[view::View]] = view::ref_new(None)
+  let board = Transfer::new(
+    fn() -> Array[String] { ["todo", "done"] },
+    fn(col : String) -> Array[String] { if col == "todo" { ["t1", "t2"] } else { ["t3"] } },
+    fn(k : String, fc : String, fi : Int, tc : String, ti : Int) { commits.push((k, fc, fi, tc, ti)) },
+    disabled=fn() { ctrl_off.get() },
+  )
+  let tree = make_tree(fn(root : view::View) {
+    let outer = root.box(fn(g : view::View) {
+      g.presses(view::Live::By(fn() { outer_on.get() }), keeps=true) |> ignore
+      nodes.push(g.box(fn(v : view::View) { board.item(v, "todo", "t1") }))
+      g.show(fn() { show_t2.get() }, fn(slot : view::View) {
+        nodes.push(slot.box(fn(v : view::View) { board.item(v, "todo", "t2", disabled=fn() { item_off.get() }) }))
+      }, at_once=true)
+      nodes.push(g.box(fn(v : view::View) { board.item(v, "done", "t3") }))
+    })
+    outer_ref.v = Some(outer)
+  })
+  let _ = tree.frame(300.0, 200.0, now=0.0)
+  let t1 = nodes[0]
+  let t2 = nodes[1]
+  let t3 = nodes[2]
+  let outer = match outer_ref.v { Some(v) => v; None => panic("missing outer") }
+
+  assert(t2.ask_focus(visible=true) && t2.focused() && t2.focus_shown(), "focus t2")
+  assert(tree.focus_order().length() == 3, "three stops enabled")
+  item_off.set(true)
+  let _ = tree.frame(300.0, 200.0, now=10.0)
+  assert(t2.focused() && t2.focus_shown() && !tree.can_focus(t2.id()), "disabled t2 retains visible focus")
+  let anchored = tree.focus_order()
+  assert(anchored.length() == 3 && anchored[1].id == t2.id(), "disabled focused t2 anchors Tab order")
+  assert(!tree.key_at(typeahead_key_space, 0, 12.0) && board.active() is None, "disabled t2 ignores Space grab")
+  assert(t1.ask_focus(visible=true) && !t2.focused(), "move focus to t1")
+  let skipped = tree.focus_order()
+  assert(skipped.length() == 2 && skipped[0].id == t1.id() && skipped[1].id == t3.id(), "Tab order skips disabled t2")
+  assert(!t2.ask_focus(visible=true), "cannot re-focus disabled t2")
+
+  // Re-enable, grab, disable item: focus kept, keys ignored, no commit.
+  item_off.set(false)
+  let _ = tree.frame(300.0, 200.0, now=20.0)
+  assert(t2.ask_focus(visible=true) && tree.key_at(typeahead_key_space, 0, 22.0) && board.is_transferring("t2"), "grab t2")
+  item_off.set(true)
+  let _ = tree.frame(300.0, 200.0, now=24.0)
+  assert(t2.focused() && !tree.can_focus(t2.id()), "t2 retains focus while item disabled mid-grab")
+  assert(!tree.key_at(group_key_right, 0, 26.0) && !tree.key_at(combo_key_enter, 0, 28.0) && !tree.key_at(menu_key_escape, 0, 30.0), "disabled t2 ignores grab keys")
+  assert(commits.is_empty(), "disabled transfer item does not commit")
+
+  // Controller-level disable: keeps focus, move_to/step_container cancel, commit drops draft, start is no-op.
+  item_off.set(false)
+  let _ = tree.frame(300.0, 200.0, now=32.0)
+  ctrl_off.set(true)
+  let _ = tree.frame(300.0, 200.0, now=34.0)
+  assert(t2.focused() && !tree.can_focus(t2.id()), "t2 retains focus on controller disable")
+  board.move_to("done", 0)
+  assert(board.active() is None, "move_to cancels draft when disabled")
+  board.start("todo", "t2")
+  assert(board.active() is None, "start ignored when disabled")
+  ctrl_off.set(false)
+  board.start("todo", "t2")
+  assert(board.active() is Some(_), "active transfer started")
+  ctrl_off.set(true)
+  board.step_container(1)
+  assert(board.active() is None, "step_container cancels draft when disabled")
+  ctrl_off.set(false)
+  board.start("todo", "t2")
+  board.move_to("done", 0)
+  ctrl_off.set(true)
+  board.commit()
+  assert(board.active() is None && commits.is_empty(), "commit drops draft without callback when disabled")
+  ctrl_off.set(false)
+  let _ = tree.frame(300.0, 200.0, now=36.0)
+
+  // Outer presses(keeps=true) retains focus; without keeps releases it.
+  assert(t2.ask_focus(visible=true), "focus t2 before outer disable")
+  outer_on.set(false)
+  let _ = tree.frame(300.0, 200.0, now=38.0)
+  assert(t2.focused() && !tree.can_focus(t2.id()), "outer presses(keeps=true) retains t2 focus")
+  outer.presses(view::Live::Is(false))
+  let _ = tree.frame(300.0, 200.0, now=40.0)
+  assert(!t2.focused(), "outer presses without keeps releases t2 focus")
+  outer.presses(view::Live::By(fn() { outer_on.get() }), keeps=true)
+  outer_on.set(true)
+  let _ = tree.frame(300.0, 200.0, now=42.0)
+
+  // Unmounting grabbed item cancels draft.
+  assert(t2.ask_focus(visible=true) && tree.key_at(typeahead_key_space, 0, 44.0) && board.is_transferring("t2"), "grab t2 before unmount")
+  show_t2.set(false)
+  let _ = tree.frame(300.0, 200.0, now=46.0)
+  assert(board.active() is None, "unmounting grabbed transfer item cancels draft")
+  tree.dispose()
+}

@@ -188,7 +188,7 @@ pub fn Reorder::item[K : Eq](self : Reorder[K], v : view::View, key : K, rtl? : 
   let disabled = match disabled { Some(v) => v, None => default_false }
 
   let able = fn() { !((self.off)() || disabled()) }
-  v.focusable(.By(able), keys=0) |> ignore
+  v.focusable(.By(able), keys=0, keeps=true) |> ignore
   v.owns(fn() {
     match self.draft.untracked() {
       Some(d) if d.key == key => self.cancel()
@@ -436,7 +436,7 @@ pub fn Transfer::item[C : Eq, K : Eq](self : Transfer[C, K], v : view::View, con
   let disabled = match disabled { Some(v) => v, None => default_false }
 
   let able = fn() { !((self.off)() || disabled()) }
-  v.focusable(.By(able), keys=0) |> ignore
+  v.focusable(.By(able), keys=0, keeps=true) |> ignore
   v.owns(fn() {
     match self.draft.untracked() {
       Some(d) if d.key == key && d.from_container == container => self.cancel()

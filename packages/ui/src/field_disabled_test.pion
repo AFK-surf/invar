@@ -584,3 +584,216 @@ test "field_disabled: cross-window disabled field focus leaves window A focus in
   fd_assert(!b.st.focus_asked, "window B disabled field did not set focus_asked")
   t.dispose()
 }
+
+test "field_disabled: outer presses(keeps=true) keeps inner field focus for disabled=None and Some(off); without keeps releases it" {
+  for with_off in [false, true] {
+    for group_keeps in [true, false] {
+      let enabled = signals::signal(true)
+      let self_off = signals::signal(false)
+      let fld = Field::new(text="hi")
+      let group_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+      let fv_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+      let before_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+      let after_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+      let tag = "with_off=\{with_off} group_keeps=\{group_keeps}"
+
+      let t = Tester::tree(
+        fn(root : view::View) {
+          root.box(fn(col : view::View) {
+            col.width(360.0).height(240.0)
+            col.box(fn(b : view::View) {
+              b.width(100.0).height(32.0).presses(true).focusable(true).says(Some(view::said(view::Role::Button, label="Before"))) |> ignore
+              before_ref.v = Some(b)
+            })
+            |> ignore
+            col.box(fn(grp : view::View) {
+              grp.width(260.0).height(48.0).presses(view::Live::By(fn() { enabled.get() }), keeps=group_keeps) |> ignore
+              group_ref.v = Some(grp)
+              let fv = if with_off {
+                field(grp, fld, label="Inner", disabled=fn() { self_off.get() })
+              } else {
+                field(grp, fld, label="Inner")
+              }
+              fv.width(220.0).height(36.0) |> ignore
+              fv_ref.v = Some(fv)
+            })
+            |> ignore
+            col.box(fn(a : view::View) {
+              a.width(100.0).height(32.0).presses(true).focusable(true).says(Some(view::said(view::Role::Button, label="After"))) |> ignore
+              after_ref.v = Some(a)
+            })
+            |> ignore
+          })
+          |> ignore
+        },
+        w=400.0,
+        h=300.0,
+      )
+      t.frame(ms=16.0)
+      let grp = match group_ref.v { Some(v) => v; None => panic("missing group") }
+      let fv = match fv_ref.v { Some(v) => v; None => panic("missing field") }
+      let before = match before_ref.v { Some(v) => v; None => panic("missing before") }
+      let after = match after_ref.v { Some(v) => v; None => panic("missing after") }
+      let tree = match view_app.v { Some(tr) => tr; None => panic("missing tree") }
+
+      fld.focus()
+      t.frame(ms=16.0)
+      fd_assert(fld.focused() && fv.takes_input(), "\{tag}: enabled field focused")
+
+      enabled.set(false)
+      t.frame(ms=16.0)
+      fd_assert(!grp.takes_input() && !fv.takes_input() && !tree.can_focus(fv.id()), "\{tag}: group and field reject input")
+      if group_keeps {
+        fd_assert(fld.focused(), "\{tag}: keeps=true retains inner field focus")
+        t.type_text("Z")
+        t.frame(ms=16.0)
+        fd_assert(fld.text() == "hi", "\{tag}: typing blocked while outer group inert: \{fld.text()}")
+
+        // Tab leaves forward to After, Shift+Tab from After skips disabled group directly to Before.
+        t.tab()
+        t.frame(ms=16.0)
+        fd_assert(!fld.focused() && after.focused(), "\{tag}: Tab leaves retained inner field to After")
+        t.tab(back=true)
+        t.frame(ms=16.0)
+        fd_assert(!fld.focused() && before.focused(), "\{tag}: Shift+Tab skips field inside inert group")
+        fld.focus()
+        t.frame(ms=16.0)
+        fd_assert(!fld.focused() && before.focused(), "\{tag}: Field::focus cannot re-enter inert group")
+      } else {
+        fd_assert(!fld.focused(), "\{tag}: without keeps=true outer group releases inner field focus")
+      }
+
+      // Re-enabling restores focusability and editing.
+      enabled.set(true)
+      t.frame(ms=16.0)
+      fld.focus()
+      t.frame(ms=16.0)
+      fd_assert(fld.focused() && fv.takes_input(), "\{tag}: re-enabled field focuses again")
+      t.type_text("!")
+      t.frame(ms=16.0)
+      fd_assert(fld.text() == "hi!", "\{tag}: re-enabled field accepts typing: \{fld.text()}")
+      t.dispose()
+    }
+  }
+}
+
+test "field_disabled: field_backdrop enabled=false keeps inner field focus, releases non-opting child, and blocks re-entry" {
+  for with_off in [false, true] {
+    let enabled = signals::signal(true)
+    let fld = Field::new(text="pad")
+    let frame_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    let fv_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    let plain_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    let before_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    let after_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    let tag = "backdrop with_off=\{with_off}"
+
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.box(fn(col : view::View) {
+          col.width(360.0).height(240.0)
+          col.box(fn(b : view::View) {
+            b.width(100.0).height(32.0).presses(true).focusable(true).says(Some(view::said(view::Role::Button, label="Before"))) |> ignore
+            before_ref.v = Some(b)
+          })
+          |> ignore
+          col.box(fn(frame : view::View) {
+            frame.width(260.0).height(52.0).padding_logical((8.0, 8.0, 8.0, 8.0)).row(true) |> ignore
+            field_backdrop(frame, fld, enabled=fn() { enabled.get() })
+            frame_ref.v = Some(frame)
+            let fv = if with_off {
+              field(frame, fld, label="Composer", disabled=fn() { false })
+            } else {
+              field(frame, fld, label="Composer")
+            }
+            fv.width(180.0).height(36.0) |> ignore
+            fv_ref.v = Some(fv)
+            frame.box(fn(plain : view::View) {
+              plain.width(40.0).height(32.0).focusable(true).says(Some(view::said(view::Role::Button, label="Plain"))) |> ignore
+              plain_ref.v = Some(plain)
+            })
+            |> ignore
+          })
+          |> ignore
+          col.box(fn(a : view::View) {
+            a.width(100.0).height(32.0).presses(true).focusable(true).says(Some(view::said(view::Role::Button, label="After"))) |> ignore
+            after_ref.v = Some(a)
+          })
+          |> ignore
+        })
+        |> ignore
+      },
+      w=400.0,
+      h=300.0,
+    )
+    t.frame(ms=16.0)
+    let frame = match frame_ref.v { Some(v) => v; None => panic("missing frame") }
+    let fv = match fv_ref.v { Some(v) => v; None => panic("missing field") }
+    let plain = match plain_ref.v { Some(v) => v; None => panic("missing plain") }
+    let before = match before_ref.v { Some(v) => v; None => panic("missing before") }
+    let after = match after_ref.v { Some(v) => v; None => panic("missing after") }
+    let tree = match view_app.v { Some(tr) => tr; None => panic("missing tree") }
+    let (bx, by, bw, bh) = fd_bounds(frame.id())
+
+    // Inner field retains focus when backdrop disables; cursor removed; Tab exits and skips on return.
+    fld.focus()
+    t.frame(ms=16.0)
+    t.move_to(bx + 4.0, by + bh * 0.5)
+    t.frame(ms=16.0)
+    fd_assert(fld.focused() && t.cursor() == view::Cursor::IBeam, "\{tag}: enabled backdrop shows IBeam and field focuses")
+    enabled.set(false)
+    t.frame(ms=16.0)
+    fd_assert(fld.focused(), "\{tag}: disabling backdrop keeps inner field focus")
+    fd_assert(!frame.takes_input() && !fv.takes_input() && !tree.can_focus(fv.id()), "\{tag}: backdrop and field reject input")
+    t.move_to(bx + 4.0, by + bh * 0.5)
+    t.frame(ms=16.0)
+    fd_assert(t.cursor() != view::Cursor::IBeam, "\{tag}: disabled backdrop drops IBeam cursor")
+    t.type_text("Q")
+    t.frame(ms=16.0)
+    fd_assert(fld.text() == "pad", "\{tag}: typing blocked while backdrop disabled: \{fld.text()}")
+    t.tab()
+    t.frame(ms=16.0)
+    // Next stop after the disabled backdrop is After (Plain inside the backdrop is inert too).
+    fd_assert(!fld.focused() && after.focused(), "\{tag}: Tab leaves field inside disabled backdrop to After")
+    t.tab(back=true)
+    t.frame(ms=16.0)
+    fd_assert(!fld.focused() && before.focused(), "\{tag}: Shift+Tab skips disabled backdrop")
+    t.tap(bx + bw - 2.0, by + bh * 0.5)
+    t.frame(ms=16.0)
+    fd_assert(!fld.focused(), "\{tag}: tapping disabled backdrop does not refocus field")
+
+    // Re-enable, focus a child that did not opt in to keeps=true, and confirm disabling backdrop releases it.
+    enabled.set(true)
+    t.frame(ms=16.0)
+    fd_assert(plain.ask_focus() && plain.focused(), "\{tag}: plain child focuses when enabled")
+    enabled.set(false)
+    t.frame(ms=16.0)
+    fd_assert(!plain.focused(), "\{tag}: disabling backdrop releases child without keeps=true")
+    t.dispose()
+  }
+}
+
+test "field_disabled: sole field inside disabled presses(keeps=true) container clears focus on Tab" {
+  for back in [false, true] {
+    let enabled = signals::signal(true)
+    let fld = Field::new(text="only")
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(grp : view::View) {
+        grp.width(240.0).height(48.0).presses(view::Live::By(fn() { enabled.get() }), keeps=true) |> ignore
+        field(grp, fld, label="Only").width(200.0).height(36.0) |> ignore
+      })
+      |> ignore
+    })
+    t.frame(ms=16.0)
+    fld.focus()
+    t.frame(ms=16.0)
+    fd_assert(fld.focused(), "focused before disable")
+    enabled.set(false)
+    t.frame(ms=16.0)
+    fd_assert(fld.focused(), "retained on disable")
+    t.tab(back~)
+    t.frame(ms=16.0)
+    fd_assert(!fld.focused() && t.focused() is None, "Tab leaves sole disabled stop (back=\{back})")
+    t.dispose()
+  }
+}
