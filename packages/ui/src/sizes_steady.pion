@@ -64,6 +64,8 @@ struct SizesScratch {
   mut col_at : FixedArray[Double]
   mut set_out : FixedArray[Double]
   mut rev_at : FixedArray[Double]
+  mut clamp_at : FixedArray[Double]
+  mut clamp_across : FixedArray[Bool]
   mut crest_tx : FixedArray[Option[view::WayTurn]]
   mut crest_ty : FixedArray[Option[view::WayTurn]]
   mut crest_own : FixedArray[Option[view::WayTurn]]
@@ -113,6 +115,8 @@ fn SizesScratch::new() -> SizesScratch {
     col_at: FixedArray::make(0, 0.0),
     set_out: FixedArray::make(0, -1.0),
     rev_at: FixedArray::make(0, -1.0),
+    clamp_at: FixedArray::make(0, -1.0),
+    clamp_across: FixedArray::make(0, false),
     crest_tx: FixedArray::make(0, Option::None),
     crest_ty: FixedArray::make(0, Option::None),
     crest_own: FixedArray::make(0, Option::None),
@@ -231,6 +235,8 @@ fn SizesScratch::prepare(self : SizesScratch, k : Int) -> Unit {
     self.col_at = FixedArray::make(n, 0.0)
     self.set_out = FixedArray::make(n, -1.0)
     self.rev_at = FixedArray::make(n, -1.0)
+    self.clamp_at = FixedArray::make(n, -1.0)
+    self.clamp_across = FixedArray::make(n, false)
     self.crest_tx = FixedArray::make(n, Option::None)
     self.crest_ty = FixedArray::make(n, Option::None)
     self.crest_own = FixedArray::make(n * 4, Option::None)
@@ -263,6 +269,8 @@ fn SizesScratch::prepare(self : SizesScratch, k : Int) -> Unit {
     let col_at = self.col_at
     let set_out = self.set_out
     let rev_at = self.rev_at
+    let clamp_at = self.clamp_at
+    let clamp_across = self.clamp_across
     let in_row = self.in_row
     let by_scroll = self.by_scroll
     let put_now = self.put_now
@@ -292,6 +300,8 @@ fn SizesScratch::prepare(self : SizesScratch, k : Int) -> Unit {
       col_at[i] = 0.0
       set_out[i] = -1.0
       rev_at[i] = -1.0
+      clamp_at[i] = -1.0
+      clamp_across[i] = false
       in_row[i] = false
       by_scroll[i] = false
       put_now[i] = false
@@ -324,6 +334,8 @@ fn SizesScratch::prepare_pure_tree(self : SizesScratch, k : Int) -> Unit {
   let row_at = self.row_at
   let col_at = self.col_at
   let set_out = self.set_out
+  let clamp_at = self.clamp_at
+  let clamp_across = self.clamp_across
   let in_row = self.in_row
   let put_now = self.put_now
   let stuck = self.stuck
@@ -336,6 +348,8 @@ fn SizesScratch::prepare_pure_tree(self : SizesScratch, k : Int) -> Unit {
     row_at[i] = 0.0
     col_at[i] = 0.0
     set_out[i] = -1.0
+    clamp_at[i] = -1.0
+    clamp_across[i] = false
     in_row[i] = false
     put_now[i] = false
     stuck[i] = false
@@ -349,6 +363,12 @@ fn SizesScratch::prepare_pure_tree(self : SizesScratch, k : Int) -> Unit {
 
 ///|
 fn SizesScratch::reset(self : SizesScratch) -> Unit {
+  let clamp_at = self.clamp_at
+  let clamp_across = self.clamp_across
+  for i in 0..<self.cap {
+    clamp_at[i] = -1.0
+    clamp_across[i] = false
+  }
   self.order.clear()
   self.up.clear()
   self.gone.clear()
@@ -756,9 +776,10 @@ fn steady_samples_text(all : Array[(Double, Double, Double)]) -> String {
 /// (rows_steady.pion's rows_steady_faults: a list node of an old view's with its state); it is said today only where a
 /// drawn box round its cause steps. A round that only prints comes before the chat's page is switched.
 ///|
-fn sizes_steady_fault(all : Array[(Double, Double, Double)], period : Double, turned~ : Double, set_out? : Double, reversed? : Double, crest_own_turn~ : Option[view::WayTurn] = Option::None, crest_carry_turn~ : Option[view::WayTurn] = Option::None, unasked? : Bool, px? : Double) -> (Option[String], Double) {
+fn sizes_steady_fault(all : Array[(Double, Double, Double)], period : Double, turned~ : Double, set_out? : Double, reversed? : Double, corner_clamp? : Double, crest_own_turn~ : Option[view::WayTurn] = Option::None, crest_carry_turn~ : Option[view::WayTurn] = Option::None, unasked? : Bool, px? : Double) -> (Option[String], Double) {
   let set_out = set_out.unwrap_or(-1.0)
   let reversed = reversed.unwrap_or(-1.0)
+  let corner_clamp = corner_clamp.unwrap_or(-1.0)
   let unasked = unasked.unwrap_or(true)
   let px = px.unwrap_or(0.0)
 
@@ -833,7 +854,7 @@ fn sizes_steady_fault(all : Array[(Double, Double, Double)], period : Double, tu
       // falls among the frames; what it does after, turning back or not, no part of it — except when a geometry-driving
       // C1 spring explicitly opted into `marks_turn=true` reversed direction inside `(s0.1, s3.1]`, where Newtonian
       // acceleration necessarily steps discontinuously across the reversal while `went` spikes/clamps/snaps still fail))
-      if !sliver_end && !(reversed > s0.1 && reversed <= s3.1) && v0.abs() > least && v1.abs() > least && v0 * v1 > 0.0 && v2.abs() < 0.2 * v1.abs() {
+      if !sliver_end && !(reversed > s0.1 && reversed <= s3.1) && !(corner_clamp > s0.1 && corner_clamp <= s3.1) && v0.abs() > least && v1.abs() > least && v0 * v1 > 0.0 && v2.abs() < 0.2 * v1.abs() {
         let toward = if v1 > 0.0 { 1.0 } else { -1.0 }
         // (each loss of speed over the time between the middles of the two frames it is between, in two frames' time: a
         // slowing at one rate loses as much over the same time, a frame twice as long as the rest between them or not;
@@ -1190,7 +1211,12 @@ fn sizes_check_measure(
       } else {
         (scratch.crest_own[i * 4 + m_kind], Option::None)
       }
-      let (fault, turn) = sizes_steady_fault(seen_arr, period, turned=turned, set_out=scratch.set_out[i], reversed=scratch.rev_at[i], crest_own_turn~, crest_carry_turn~, unasked=ns.first_unasked[slot], px=px_val)
+      let corner_clamp = if (m_kind == MEASURE_TOP && !scratch.clamp_across[i]) || (m_kind == MEASURE_LEFT && scratch.clamp_across[i]) {
+        scratch.clamp_at[i]
+      } else {
+        -1.0
+      }
+      let (fault, turn) = sizes_steady_fault(seen_arr, period, turned=turned, set_out=scratch.set_out[i], reversed=scratch.rev_at[i], corner_clamp~, crest_own_turn~, crest_carry_turn~, unasked=ns.first_unasked[slot], px=px_val)
       if turn != turned {
         // (a turn found anew: of the doing its furthest sample was taken after)
         let mut seq = cur_action_seq
@@ -1687,10 +1713,16 @@ fn Ctx::sizes_faults_from_buf(
   let put_now = scratch.put_now
   let shaken = scratch.shaken
   let rev_at = scratch.rev_at
+  let clamp_at = scratch.clamp_at
+  let clamp_across = scratch.clamp_across
   let stuck = scratch.stuck
   let reused_ep = scratch.reused_ep
   let puts_now = scratch.puts_now
   let laids_now = scratch.laids_now
+  let has_thumbs = match tree {
+    Some(tr) => tr.has_thumbs()
+    Option::None => false
+  }
   let has_way_rev = match tree {
     Some(tr) => tr.has_way_reversed()
     Option::None => false
@@ -1857,6 +1889,37 @@ fn Ctx::sizes_faults_from_buf(
       -1.0
     }
     rev_at[i] = dmax(parent_rev, own_rev)
+    if has_thumbs {
+      match tree {
+        Some(tr) => {
+          let own_clamp = if has_fid {
+            tr.thumb_corner_clamp(view::NodeId::{ at: fat, gen: fgen })
+          } else {
+            (-1.0, false)
+          }
+          if own_clamp.0 >= 0.0 {
+            clamp_at[i] = own_clamp.0
+            clamp_across[i] = own_clamp.1
+          } else if p >= 0 && p < k && t_fid_at[p] >= 0 {
+            let parent_clamp = tr.thumb_corner_clamp(view::NodeId::{ at: t_fid_at[p], gen: t_fid_gen[p] })
+            if parent_clamp.0 >= 0.0 {
+              clamp_at[i] = parent_clamp.0
+              clamp_across[i] = parent_clamp.1
+            } else {
+              clamp_at[i] = -1.0
+              clamp_across[i] = false
+            }
+          } else {
+            clamp_at[i] = -1.0
+            clamp_across[i] = false
+          }
+        }
+        Option::None => {
+          clamp_at[i] = -1.0
+          clamp_across[i] = false
+        }
+      }
+    }
     // (a turn of a way that moves its holder, or it, across or down (all it holds with it): carried down, as a speed
     // crest of its left or top is that move's; one of its own measures alone, its own)
     if has_way_rev_measure {

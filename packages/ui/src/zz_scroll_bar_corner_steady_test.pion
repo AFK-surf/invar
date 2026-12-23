@@ -1,0 +1,327 @@
+import "view"
+import "signals"
+
+fn corner_steady_run(omega : Double, spike_on_cross : Bool, stop_after_clamp : Bool) -> (Array[(Bool, String)], Double, Double, Array[Double], Double) {
+  let title_h = signals::signal(30.0)
+  let extra = signals::signal(0.0)
+  let s = view::Scroll::new()
+  let b = view::ScrollBar::{
+    ..tree_scroll_bar(),
+    drawn: fn() { true },
+    ink: fn() { 0x13579BFFL },
+    ink_held: fn() { 0x13579BFFL },
+    fade_ms: 0.0,
+  }
+  let col_id_ref : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.size(400.0, 484.0).clips(true).radius(16.0)
+      root.box(fn(hdr) {
+        hdr.height(fn() { Some(title_h.get()) }).rigid()
+      })
+      root.box(fn(v) {
+        v.fill().ground(0x223344FFL)
+        col_id_ref.v = Some(v.id())
+        v.scrolls(s, fn(body) {
+          body.box(fn(c) { c.height(1200.0).rigid() })
+        }, bar=b, bar_extra=fn() { extra.get() })
+      })
+    },
+    w=400.0,
+    h=484.0,
+    corners_held=false,
+    transitions_only=false,
+  )
+  motion_unjudged.v = true
+  t.frame()
+  s.put(120.0)
+  t.frame()
+  s.put(240.0)
+  t.frame()
+  t.move_to(396.0, 200.0)
+  t.frame()
+  let tree = match view_tree() { Some(tr) => tr, None => abort("no tree") }
+  let col_id = match col_id_ref.v { Some(id) => id, None => abort("no col") }
+  let thumb_id = tree.thumbs_now()[0]
+  g().sizes_faults(t.fake.time, t.motion_period()) |> ignore
+  let mut x = 30.0
+  let mut v = 0.0
+  let dt = 1.0 / 60.0
+  let all_faults : Array[(Bool, String)] = []
+  let fault_times : Array[Double] = []
+  let mut last_col_top = -1.0
+  let mut last_thumb_y = -1.0
+  let mut ink_id : Option[view::NodeId] = Option::None
+  let mut spiked = false
+  let mut spike_at = -1.0
+  for _ in 0..<12 {
+    for _ in 0..<10 {
+      let sdt = dt / 10.0
+      let a = -omega * omega * x - 2.0 * omega * v
+      v = v + a * sdt
+      x = x + v * sdt
+    }
+    let next_h = if x < 0.0 { 0.0 } else { x }
+    title_h.set(next_h)
+    let trigger_spike = spike_on_cross && !spiked && next_h < 16.0
+    if trigger_spike {
+      spiked = true
+      extra.set(1200.0)
+    }
+    t.frame()
+    if trigger_spike {
+      spike_at = t.fake.time
+    }
+    for e in tree.drawn_held() {
+      let (d, _, _) = e
+      if d.id == col_id { last_col_top = d.y }
+      if d.id == thumb_id { last_thumb_y = d.y }
+      if d.ground == 0x13579BFFL { ink_id = Some(d.id) }
+    }
+    for f in g().sizes_faults(t.fake.time, t.motion_period()) {
+      all_faults.push(f)
+      fault_times.push(t.fake.time)
+    }
+  }
+  let mut stop_at = -1.0
+  if stop_after_clamp {
+    let (clamp_at, across) = tree.thumb_corner_clamp(thumb_id)
+    debug_assert(clamp_at >= 0.0 && !across, "thumb must record vertical corner clamp entry")
+    let ink_node_id = match ink_id { Some(id) => id, None => abort("no ink") }
+    let (ink_clamp, _) = tree.thumb_corner_clamp(ink_node_id)
+    debug_assert(ink_clamp < 0.0, "thumb_corner_clamp must only report the thumb node itself")
+    // Advance past the entry window while remaining clamped, then move and stop dead
+    // via bar_extra (no put_now reset) to prove non-crossing frames still fail sizes_steady.
+    let extras = [0.0, 0.0, 0.0, 300.0, 700.0, 700.0, 700.0]
+    for step, ex in extras {
+      extra.set(ex)
+      t.frame()
+      if step == 5 {
+        stop_at = t.fake.time
+      }
+      for f in g().sizes_faults(t.fake.time, t.motion_period()) {
+        all_faults.push(f)
+        fault_times.push(t.fake.time)
+      }
+    }
+  }
+  t.dispose()
+  motion_unjudged.v = false
+  let want_t = if spike_on_cross { spike_at } else { stop_at }
+  (all_faults, last_col_top, last_thumb_y, fault_times, want_t)
+}
+
+fn corner_steady_across_run(omega : Double, content_w : Double) -> (Array[(Bool, String)], Double, Double) {
+  let side_w = signals::signal(30.0)
+  let s = view::Scroll::across()
+  let b = view::ScrollBar::{
+    ..tree_scroll_bar(),
+    drawn: fn() { true },
+    ink: fn() { 0x2468ACFFL },
+    ink_held: fn() { 0x2468ACFFL },
+    fade_ms: 0.0,
+  }
+  let col_id_ref : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.as_row().size(484.0, 200.0).clips(true).radius(16.0)
+      root.box(fn(side) {
+        side.width(fn() { Some(side_w.get()) }).height(200.0).rigid()
+      })
+      root.box(fn(v) {
+        v.fill().ground(0x223344FFL)
+        col_id_ref.v = Some(v.id())
+        v.scrolls(s, fn(body) {
+          body.as_row()
+          body.box(fn(c) { c.width(content_w).height(200.0).rigid() })
+        }, bar=b)
+      })
+    },
+    w=484.0,
+    h=200.0,
+    corners_held=false,
+    transitions_only=false,
+  )
+  motion_unjudged.v = true
+  t.frame()
+  s.put(120.0)
+  t.frame()
+  s.put(240.0)
+  t.frame()
+  t.move_to(200.0, 196.0)
+  t.frame()
+  let tree = match view_tree() { Some(tr) => tr, None => abort("no tree") }
+  let col_id = match col_id_ref.v { Some(id) => id, None => abort("no col") }
+  let thumb_id = tree.thumbs_now()[0]
+  g().sizes_faults(t.fake.time, t.motion_period()) |> ignore
+  let mut x = 30.0
+  let mut v = 0.0
+  let dt = 1.0 / 60.0
+  let all_faults : Array[(Bool, String)] = []
+  let mut last_col_left = -1.0
+  let mut last_thumb_x = -1.0
+  for _ in 0..<12 {
+    for _ in 0..<10 {
+      let sdt = dt / 10.0
+      let a = -omega * omega * x - 2.0 * omega * v
+      v = v + a * sdt
+      x = x + v * sdt
+    }
+    side_w.set(if x < 0.0 { 0.0 } else { x })
+    t.frame()
+    for e in tree.drawn_held() {
+      let (d, _, _) = e
+      if d.id == col_id { last_col_left = d.x }
+      if d.id == thumb_id { last_thumb_x = d.x }
+    }
+    for f in g().sizes_faults(t.fake.time, t.motion_period()) {
+      all_faults.push(f)
+    }
+  }
+  let (clamp_at, across) = tree.thumb_corner_clamp(thumb_id)
+  debug_assert(clamp_at >= 0.0 && across, "horizontal thumb must record across corner clamp entry")
+  t.dispose()
+  motion_unjudged.v = false
+  (all_faults, last_col_left, last_thumb_x)
+}
+
+test "scroll bar corner clamp: vertical and horizontal spring collapse pass sizes_steady" {
+  for omega in [32.0, 34.0] {
+    let (faults, col_top, thumb_y, _, _) = corner_steady_run(omega, false, false)
+    debug_assert(col_top < 16.0, "omega=\{omega} header must cross radius: col_top=\{col_top}")
+    debug_assert((thumb_y - 104.4).abs() < 0.01, "omega=\{omega} thumb must clamp at 104.4: got \{thumb_y}")
+    debug_assert(faults.is_empty(), "omega=\{omega} unexpected sizes_steady faults: \{faults.length()}")
+  }
+  let (h_faults, col_left, thumb_x) = corner_steady_across_run(34.0, 2400.0)
+  debug_assert(col_left < 16.0, "horizontal col must cross radius: col_left=\{col_left}")
+  debug_assert(thumb_x > 50.0 && thumb_x < 65.0, "horizontal thumb must clamp inside track: got \{thumb_x}")
+  let h_msg = if h_faults.is_empty() { "" } else { h_faults[0].1 }
+  debug_assert(h_faults.is_empty(), "horizontal unexpected sizes_steady faults (\{h_faults.length()}): \{h_msg}")
+}
+
+test "scroll bar corner clamp: non-crossing dead stop and crossing spike fail on exact thumb axis and frame" {
+  let (stop_faults, _, _, stop_times, stop_at) = corner_steady_run(34.0, false, true)
+  let mut saw_stop = false
+  for i, f in stop_faults {
+    if !f.0 &&
+    f.1.starts_with("col \"\": its place stopped dead ") &&
+    f.1.contains("at \{stop_at}") &&
+    stop_times[i] == stop_at {
+      saw_stop = true
+    }
+  }
+  debug_assert(saw_stop, "expected vertical thumb stopped dead at \{stop_at}, got \{stop_faults.length()} faults")
+
+  let (spike_faults, _, _, _, spike_at) = corner_steady_run(34.0, true, false)
+  let mut saw_went = false
+  for f in spike_faults {
+    if !f.0 &&
+    f.1.starts_with("col \"\": its place went ") &&
+    f.1.contains("at \{spike_at}") {
+      saw_went = true
+    }
+  }
+  debug_assert(saw_went, "expected vertical thumb went spike at \{spike_at}, got \{spike_faults.length()} faults")
+}
+
+test "scroll bar corner clamp: unmounting last thumb clears cached clamp slots for surviving nodes" {
+  let show_scroller = signals::signal(true)
+  let title_h = signals::signal(30.0)
+  let push_h = signals::signal(0.0)
+  let s = view::Scroll::new()
+  let b = view::ScrollBar::{
+    ..tree_scroll_bar(),
+    drawn: fn() { true },
+    ink: fn() { 0x13579BFFL },
+    ink_held: fn() { 0x13579BFFL },
+    fade_ms: 0.0,
+  }
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.size(400.0, 484.0).clips(true).radius(16.0)
+      root.show(fn() { show_scroller.get() }, fn(host) {
+        host.over_xy(0.0, 0.0).size(400.0, 484.0)
+        host.box(fn(hdr) { hdr.height(fn() { Some(title_h.get()) }).rigid() })
+        host.box(fn(v) {
+          v.fill().ground(0x223344FFL)
+          v.scrolls(s, fn(body) {
+            body.box(fn(c) { c.height(1200.0).rigid() })
+          }, bar=b)
+        })
+      })
+      root.box(fn(sp) { sp.height(fn() { Some(push_h.get()) }).rigid() })
+      // Several plain sibling boxes after the conditional overlay scroller so removing
+      // the last thumb shifts them into the exact traversal slots previously held by thumb/ink.
+      for _ in 0..<6 {
+        root.box(fn(plain) {
+          plain.size(40.0, 10.0).ground(0x556677FFL)
+        })
+      }
+    },
+    w=400.0,
+    h=484.0,
+    corners_held=false,
+    transitions_only=false,
+  )
+  motion_unjudged.v = true
+  t.frame()
+  s.put(240.0)
+  t.frame()
+  t.move_to(396.0, 200.0)
+  t.frame()
+  g().sizes_faults(t.fake.time, t.motion_period()) |> ignore
+  let tree = match view_tree() { Some(tr) => tr, None => abort("no tree") }
+  let thumb_id = tree.thumbs_now()[0]
+  // Keep push_h moving across frames: s0=0, s1=8, s2=16 (thumb enters corner on s2),
+  // s3=16 (dead stop on the same frame the last thumb unmounts so clamp_at is inside (s0, s3]).
+  push_h.set(8.0)
+  t.frame()
+  g().sizes_faults(t.fake.time, t.motion_period()) |> ignore
+  push_h.set(16.0)
+  title_h.set(10.0)
+  t.frame()
+  let (clamp_at, _) = tree.thumb_corner_clamp(thumb_id)
+  debug_assert(clamp_at >= 0.0, "thumb must enter rounded corner before unmount")
+  g().sizes_faults(t.fake.time, t.motion_period()) |> ignore
+  // Unmount the last scroll bar on the dead-stop frame of the surviving plain boxes.
+  show_scroller.set(false)
+  t.frame()
+  debug_assert(!tree.has_thumbs(), "last thumb must be unmounted")
+  let faults = g().sizes_faults(t.fake.time, t.motion_period())
+  let mut caught_count = 0
+  for f in faults {
+    if !f.0 && f.1.starts_with("col \"\": its place stopped dead ") {
+      caught_count = caught_count + 1
+    }
+  }
+  t.dispose()
+  motion_unjudged.v = false
+  debug_assert(caught_count == 6, "expected all 6 surviving plain boxes to report stopped dead, got \{caught_count}")
+}
+
+test "scroll bar corner clamp: fault gate only allows stopped dead on the crossing window" {
+  // Dead stop from -4 -> -3.5 -> 0 at t=1150, crossing recorded at t=1133.333 inside (s0.1, s3.1].
+  let p = 1000.0 / 60.0
+  let s : Array[(Double, Double, Double)] = [
+    (1100.0, 1100.0, 112.0),
+    (1100.0 + p, 1100.0 + p, 108.0),
+    (1100.0 + 2.0 * p, 1100.0 + 2.0 * p, 104.5),
+    (1100.0 + 3.0 * p, 1100.0 + 3.0 * p, 104.5),
+  ]
+  let (allowed, _) = sizes_steady_fault(s, p, turned=-1.0e9, corner_clamp=1100.0 + 2.0 * p)
+  debug_assert(allowed is None, "crossing window must allow stopped dead")
+  let (outside, _) = sizes_steady_fault(s, p, turned=-1.0e9, corner_clamp=1100.0)
+  debug_assert(outside is Some(m) && m.contains("stopped dead"), "clamp_at <= s0.1 must still report stopped dead")
+  let (other_axis, _) = sizes_steady_fault(s, p, turned=-1.0e9, corner_clamp=-1.0)
+  debug_assert(other_axis is Some(m) && m.contains("stopped dead"), "unclamped axis must still report stopped dead")
+
+  // Velocity spike on the crossing window must still report `went`.
+  let spike : Array[(Double, Double, Double)] = [
+    (1100.0, 1100.0, 100.0),
+    (1100.0 + p, 1100.0 + p, 104.0),
+    (1100.0 + 2.0 * p, 1100.0 + 2.0 * p, 120.0),
+    (1100.0 + 3.0 * p, 1100.0 + 3.0 * p, 124.0),
+  ]
+  let (spike_fault, _) = sizes_steady_fault(spike, p, turned=-1.0e9, corner_clamp=1100.0 + 2.0 * p)
+  debug_assert(spike_fault is Some(m) && m.contains("went "), "crossing window must still report went spikes")
+}

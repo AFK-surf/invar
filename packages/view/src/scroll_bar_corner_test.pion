@@ -296,7 +296,7 @@ test "scroll bar corner: compare every live track after 2000 changes" {
       guard t.thumbs.slot_live(j) else { continue }
       let bar = t.thumbs.slot_val(j)
       guard t.alive_id(bar.id) && t.alive_id(bar.column) else { continue }
-      let got = bar.clear.untracked()
+      let got = bar.clear.v
       let want = t.handle(bar.column.at).corner_clear(bar.across)
       debug_assert(got == want, "step \{step}, op \{op} on \{i}, bar \{j}: \{got.0},\{got.1} expected \{want.0},\{want.1}")
       live = live + 1
@@ -316,7 +316,7 @@ test "scroll bar corner: scaling an anchor moves its overlay's track" {
   for i in 0..<2 {
     scale.set(1.0 + i.to_double() * 0.25)
     t.frame(220.0, 400.0, now=i.to_double() * 16.0)
-    let got = t.thumbs.slot_val(0).clear.untracked()
+    let got = t.thumbs.slot_val(0).clear.v
     debug_assert(got == col.corner_clear(false) && rtl_near(got.0, 18.0 - i.to_double() * 1.5), "step \{i}, top \{got.0}")
   }
   t.dispose()
@@ -391,4 +391,123 @@ test "scroll bar corner: the thumb changes length without layout, even while hel
     control.dispose()
     t.dispose()
   }
+}
+
+///|
+test "scroll bar corner: bar_corners_told runs zero reactive binding reruns on cold open and keeps cached values aligned" {
+  let run = fn(r : Double) {
+    let t = Tree::new(fn(root : View) {
+      root.box(fn(card : View) {
+        card.size(200.0, 200.0).clips(true).radius(r)
+        card.scrolls(Scroll::new(), fn(body : View) {
+          body.box(fn(c : View) { c.height(1000.0).rigid() }) |> ignore
+        }, bar=rtl_test_bar())
+        |> ignore
+      })
+      |> ignore
+    })
+    t.frame(200.0, 200.0, now=0.0)
+    let w = t.work()
+    let y = rtl_thumb_box(t).1
+    t.dispose()
+    (w.bindings_run, w.bound, y)
+  }
+  let (sq_runs, sq_bound, sq_y) = run(0.0)
+  let (rd_runs, rd_bound, rd_y) = run(24.0)
+  debug_assert(rtl_near(sq_y, -2.0), "square thumb at \{sq_y}")
+  debug_assert(rtl_near(rd_y, 22.0), "rounded thumb at \{rd_y}")
+  debug_assert(rd_runs == sq_runs, "cold open bindings_run: rounded=\{rd_runs} square=\{sq_runs}")
+  debug_assert(rd_bound == sq_bound, "cold open bound: rounded=\{rd_bound} square=\{sq_bound}")
+
+  // Verify the bindings' cached `last` stays aligned after an imperative corner update:
+  // track=200, content=750 -> thumb_len = 200*200/750 = 53.333;
+  // after clamping to r=20 (track=160, content=750 -> 42.667), changing extra to 100
+  // yields track=160, content=600 -> 53.333 (exact initial value) and must still apply.
+  let make2 = fn(r : Double, ex : Double) {
+    let rs = signals::signal(r)
+    let es = signals::signal(ex)
+    let t2 = Tree::new(fn(root : View) {
+      root.box(fn(card : View) {
+        card.size(200.0, 200.0).clips(true).corners(fn() { let rv = rs.get(); Some((rv, rv, rv, rv)) })
+        card.scrolls(Scroll::new(), fn(body : View) {
+          body.box(fn(c : View) { c.height(500.0).rigid() }) |> ignore
+        }, bar=rtl_test_bar(), bar_extra=fn() { es.get() })
+        |> ignore
+      })
+      |> ignore
+    })
+    t2.frame(200.0, 200.0, now=0.0)
+    (t2, rs, es)
+  }
+  let (t2, r2, e2) = make2(0.0, 250.0)
+  r2.set(20.0)
+  t2.frame(200.0, 200.0, now=16.0)
+  e2.set(100.0)
+  t2.frame(200.0, 200.0, now=32.0)
+  let (fresh2, _, _) = make2(20.0, 100.0)
+  let got2 = rtl_thumb_box(t2)
+  let want2 = rtl_thumb_box(fresh2)
+  debug_assert(rtl_near(got2.1, want2.1) && rtl_near(got2.3, want2.3), "stale last: got=(\{got2.1}, \{got2.3}) want=(\{want2.1}, \{want2.3})")
+  debug_assert(rtl_near(t2.nodes[t2.kid0s[t2.thumbs_now()[0].at]].lh, fresh2.nodes[fresh2.kid0s[fresh2.thumbs_now()[0].at]].lh), "stale ink last")
+  fresh2.dispose()
+  t2.dispose()
+}
+
+///|
+test "scroll bar corner: bar_corners_told never reenters bar_clear and build-time dispose never registers" {
+  // Case 1: changing only the clip radius triggers bar_corners_told; bar_clear must not be
+  // re-invoked (even if armed to dispose the tree), and the thumb must still clamp cleanly.
+  let rs = signals::signal(0.0)
+  let armed = signals::ref_new(false)
+  let calls = signals::ref_new(0)
+  let tree_ref : signals::Ref[Option[Tree]] = signals::ref_new(Option::None)
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(card : View) {
+      card.size(200.0, 200.0).clips(true).corners(fn() { let rv = rs.get(); Some((rv, rv, rv, rv)) })
+      card.scrolls(Scroll::new(), fn(body : View) {
+        body.box(fn(c : View) { c.height(1000.0).rigid() }) |> ignore
+      }, bar=rtl_test_bar(), bar_clear=fn() {
+        calls.v = calls.v + 1
+        if armed.v {
+          if tree_ref.v is Some(tr) {
+            tr.dispose()
+          }
+        }
+        (0.0, 0.0)
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  tree_ref.v = Some(t)
+  t.frame(200.0, 200.0, now=0.0)
+  let calls_before = calls.v
+  debug_assert(t.thumbs_now().length() == 1, "expected one thumb before corner update")
+  armed.v = true
+  rs.set(24.0)
+  t.frame(200.0, 200.0, now=16.0)
+  debug_assert(calls.v == calls_before, "bar_corners_told must not call bar_clear: before=\{calls_before} after=\{calls.v}")
+  debug_assert(t.thumbs_now().length() == 1, "tree must remain live with its thumb registered")
+  debug_assert(rtl_near(rtl_thumb_box(t).1, 22.0), "rounded thumb must clamp at 22.0, got \{rtl_thumb_box(t).1}")
+  t.dispose()
+
+  // Case 2: if bar_clear disposes the tree during initial mount, no panic and no re-registration.
+  let tree_ref2 : signals::Ref[Option[Tree]] = signals::ref_new(Option::None)
+  let t2 = Tree::new(fn(root : View) {
+    tree_ref2.v = Some(root.tree)
+    root.box(fn(card : View) {
+      card.size(200.0, 200.0).clips(true).radius(16.0)
+      card.scrolls(Scroll::new(), fn(body : View) {
+        body.box(fn(c : View) { c.height(1000.0).rigid() }) |> ignore
+      }, bar=rtl_test_bar(), bar_clear=fn() {
+        if tree_ref2.v is Some(tr) {
+          tr.dispose()
+        }
+        (0.0, 0.0)
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  debug_assert(t2.thumbs.is_empty(), "disposed tree must not keep or re-register thumbs")
 }

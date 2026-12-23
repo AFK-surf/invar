@@ -302,31 +302,51 @@ struct BarThumb {
   id : NodeId
   column : NodeId
   across : Bool
-  clear : signals::Signal[(Double, Double)]
+  clear : signals::Ref[(Double, Double)]
+  apply : () -> Unit
+  mut clamp_entered_at : Double
 }
 
 ///|
 /// Measure and paint setters can run before placement. Read the final geometry once after
-/// placement and publish together so readers cannot change the registry during the walk.
+/// placement and update thumbs imperatively so reactive bindings do not rerun on cold open.
 fn Tree::bar_corners_told(self : Tree) -> Unit {
   let prev = signals::start_untracked()
   self.bar_corners_due = false
-  let mut changed = false
   for i in 0..<self.thumbs.slot_len() {
     guard self.thumbs.slot_live(i) else { continue }
     let t = self.thumbs.slot_val(i)
     guard self.alive_id(t.id) && self.alive_id(t.column) else { continue }
     let clear = self.handle(t.column.at).corner_clear(t.across)
-    if t.clear.get() != clear {
-      if !changed {
-        signals::start_batch()
-        changed = true
+    if t.clear.v != clear {
+      let prev_clear = t.clear.v
+      if (prev_clear.0 == 0.0 && clear.0 > 0.0) || (prev_clear.1 == 0.0 && clear.1 > 0.0) {
+        t.clamp_entered_at = self.logic_said()
       }
-      t.clear.set(clear)
+      t.clear.v = clear
+      (t.apply)()
     }
   }
-  if changed { signals::end_batch() }
   signals::end_untracked(prev)
+}
+
+///|
+/// Whether any scroll bar thumb is registered in this tree.
+pub fn Tree::has_thumbs(self : Tree) -> Bool {
+  !self.thumbs.is_empty()
+}
+
+///|
+/// Return the logical timestamp when scroll bar thumb `id` entered a rounded clip corner
+/// (`-1.0` if never) and whether it runs horizontally (`across`).
+pub fn Tree::thumb_corner_clamp(self : Tree, id : NodeId) -> (Double, Bool) {
+  if self.thumbs.is_empty() {
+    return (-1.0, false)
+  }
+  match collections::ordered_map_get_mapkey(self.thumbs, id.at) {
+    Some(t) if t.id == id && t.clamp_entered_at >= 0.0 => (t.clamp_entered_at, t.across)
+    _ => (-1.0, false)
+  }
 }
 
 ///|
@@ -423,17 +443,30 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
     let (vh, s_in, e_in, content, start, end) = along.v
     bar_track_of(s_in, vh - s_in - e_in, vh - s_in - e_in, content - s_in - e_in, x, start, end, b.least, b.inset)
   }
-  let clear = signals::signal_by((0.0, 0.0), same=view_eq_same)
-  let track = fn(x : Double) {
+  let clear = signals::ref_new((0.0, 0.0))
+  // Cache external callback inputs during normal binding reads so BarThumb::apply
+  // inside Tree::bar_corners_told never invokes bar_clear/bar_extra/bar_metric/room.
+  let cached_bar_clear = signals::ref_new((0.0, 0.0))
+  let cached_extra = signals::ref_new(0.0)
+  let cached_most = signals::ref_new(0.0)
+  let cached_tuck = signals::ref_new(0.0)
+  let cached_metric : signals::Ref[Option[(Double, Double)]] = signals::ref_new(None)
+  let track_with = fn(x : Double, refresh : Bool) {
     // (clear of the round corners of what cuts it where its edge runs through them, as ui's bar_track has its clip's:
     // View::corner_clear)
-    let (c0, c1) = clear.get()
+    let (c0, c1) = clear.v
     // (across: from its start and its end, `bar_in` or what `bar_clear` keeps clear there or its corner, the most; its
     // start the right right to left, View::corner_clear's its left and its right as on the screen)
     let (vh, s_in, e_in) = match box_size() {
       Some((bw, bh)) =>
       if across {
-        let (cs, ce) = bar_clear()
+        let (cs, ce) = if refresh {
+          let v = bar_clear()
+          cached_bar_clear.v = v
+          v
+        } else {
+          cached_bar_clear.v
+        }
         let (k0, k1) = if self.dir_is_rtl() { (c1, c0) } else { (c0, c1) }
         // (each read sane alone first: one past all reckoning never drowns the others)
         let bi = bar_clear_sane(bar_in)
@@ -449,42 +482,76 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
     // (and what more it is reckoned to hold, not loaded yet: `bar_extra`, none where it says less than nothing or
     // what is no number or past all reckoning; asked only where the bar reckons in points)
     let extra_now = fn() {
-      match bar_extra {
+      if !refresh {
+        return cached_extra.v
+      }
+      let out = match bar_extra {
         Some(f) => {
           let e = f()
           if e > 0.0 && e < 1.0e12 { e } else { 0.0 }
         }
         Option::None => 0.0
       }
+      cached_extra.v = out
+      out
     }
-    let most = s.most_now()
+    let most = if refresh {
+      let m = s.most_now()
+      cached_most.v = m
+      m
+    } else {
+      cached_most.v
+    }
     // (reckoned in items: as long as that many items of that step, in view or not; else what is loaded, and more)
     let content = match bar_metric {
       Some(m) =>
-      match bar_metric_total(m) {
-        Some((count, step)) => {
-          let top = s.tuck_origin()
-          if vh <= 0.0 || most <= top + 1.0 {
-            // (not laid out yet, or nothing past the view: what is loaded, nothing reckoned past it)
+      if !refresh {
+        let top = cached_tuck.v
+        match cached_metric.v {
+          Some((count, step)) if vh > 0.0 && most > top + 1.0 => {
+            metric_count.v = Some(count)
+            if count * step > vh + 1.0 { count * step } else { vh + most }
+          }
+          Some(_) => {
             metric_count.v = None
             vh + most
-          } else if bar_metric_valid(m, vh, count, top, most) {
-            metric_count.v = Some(count)
-            // (as few items as fit in view, yet what is loaded runs past it (a short list's headings): as long as that
-            // is, so its thumb keeps room to run)
-            if count * step > vh + 1.0 {
-              count * step
-            } else {
-              vh + most
-            }
-          } else {
+          }
+          Option::None => {
             metric_count.v = None
-            vh + most + extra_now()
+            vh + most + cached_extra.v
           }
         }
-        Option::None => {
-          metric_count.v = None
-          vh + most + extra_now()
+      } else {
+        match bar_metric_total(m) {
+          Some((count, step)) => {
+            let top = s.tuck_origin()
+            cached_tuck.v = top
+            if vh <= 0.0 || most <= top + 1.0 {
+              // (not laid out yet, or nothing past the view: what is loaded, nothing reckoned past it)
+              metric_count.v = None
+              cached_metric.v = Some((count, step))
+              vh + most
+            } else if bar_metric_valid(m, vh, count, top, most) {
+              metric_count.v = Some(count)
+              cached_metric.v = Some((count, step))
+              // (as few items as fit in view, yet what is loaded runs past it (a short list's headings): as long as that
+              // is, so its thumb keeps room to run)
+              if count * step > vh + 1.0 {
+                count * step
+              } else {
+                vh + most
+              }
+            } else {
+              metric_count.v = None
+              cached_metric.v = None
+              vh + most + extra_now()
+            }
+          }
+          Option::None => {
+            metric_count.v = None
+            cached_metric.v = None
+            vh + most + extra_now()
+          }
         }
       }
       Option::None => vh + most + extra_now()
@@ -493,12 +560,19 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
     let (start, end) = if across {
       (0.0, 0.0)
     } else {
-      let (t, f) = bar_clear()
+      let (t, f) = if refresh {
+        let v = bar_clear()
+        cached_bar_clear.v = v
+        v
+      } else {
+        cached_bar_clear.v
+      }
       (dmax(t, c0), dmax(f, c1))
     }
     along.v = (vh, s_in, e_in, content, start, end)
     track_along(x)
   }
+  let track = fn(x : Double) { track_with(x, true) }
   // (whether it has a bar at all: what it holds more than a point past what shows, as ui's bar_drawn has it; drawn,
   // come out along its edge and pressed by that alone)
   let has_bar = fn() { s.most_now() - s.tuck_room.get() > s.top_now() + 1.0 }
@@ -543,7 +617,6 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
       thumb.over_xy(0.0, 0.0)
       // (a thumb, for what over it yields to one: Tree::is_thumb)
       let me = thumb.id()
-      self.tree.thumbs.set(me.at, BarThumb::{ id: me, column: self.id(), across, clear })
       // (along its track as far as the column is scrolled at the moment drawn, by its offset alone (Node's scroll_off):
       // nothing of it placed again as it scrolls)
       let tn = self.tree.nodes[me.at]
@@ -583,24 +656,36 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
       let past = signals::ref_new(0.0)
       let drag_most = signals::ref_new(0.0)
       let drag_top = signals::ref_new(0.0)
-      let long = fn() { track(0.0).1 + b.grab * 2.0 }
-      thumb.bar_length(across, b.size + b.grab * 2.0, long)
-      .offset(Live::By(fn() {
-        let (bw, bh) = box_size().unwrap_or((0.0, 0.0))
+      let thumb_thick = b.size + b.grab * 2.0
+      let thumb_off_of = fn(bw : Double, bh : Double, start : Double, len : Double) -> (Double, Double) {
         if across {
           // (right to left: from the right end of its track, as far in as it is from the left left to right)
-          let (start, len, _) = track(0.0)
           (if self.dir_is_rtl() { bw - start - len - b.grab } else { start - b.grab }, bh - b.inset - b.size - b.grab)
         } else if self.dir_is_rtl() {
           // (down a column right to left: along its end, its left)
-          (b.inset - b.grab, track(0.0).0 - b.grab)
+          (b.inset - b.grab, start - b.grab)
         } else {
-          (bw - b.inset - b.size - b.grab, track(0.0).0 - b.grab)
+          (bw - b.inset - b.size - b.grab, start - b.grab)
         }
-      }))
+      }
+      let thumb_off = fn() {
+        let (bw, bh) = box_size().unwrap_or((0.0, 0.0))
+        let (start, len, _) = track(0.0)
+        thumb_off_of(bw, bh, start, len)
+      }
+      let long = fn() { track(0.0).1 + b.grab * 2.0 }
+      let last_thumb_len = collections::cell(0.0)
+      let last_thumb_off = collections::cell((0.0, 0.0))
+      let last_ink_len = collections::cell(0.0)
+      thumb.bar_length(across, thumb_thick, long, last_thumb_len)
+      bar_bind_place(thumb, Prop::Offset, thumb_off, last_thumb_off, fn(tree, at, d) {
+        let n = tree.nodes[at]
+        n.set_look_dx(d.0)
+        n.set_look_dy(d.1)
+      })
       // (a target while it shows: coming, out or going, or out at rest along its edge or held; said by its state,
       // never by the time, as a structure's change is said)
-      .presses(Live::By(fn() {
+      thumb.presses(Live::By(fn() {
         (b.drawn)() && has_bar() && bar.shown_on.get()
       }))
       .on_drag(fn(d) {
@@ -687,9 +772,11 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
           }
         }
       }, captures=true)
+      let ink_id_ref : signals::Ref[Option[NodeId]] = signals::ref_new(Option::None)
       thumb.box(fn(ink) {
+        ink_id_ref.v = Some(ink.id())
         ink.over_xy(0.0, 0.0)
-        ink.bar_length(across, b.size, fn() { track(0.0).1 })
+        ink.bar_length(across, b.size, fn() { track(0.0).1 }, last_ink_len)
         .offset(Live::Is((b.grab, b.grab)))
         .radius(Live::Is(b.size / 2.0))
         .ground(Live::By(fn() { if bar.held.get() || thumb.pointed() { (b.ink_held)() } else { (b.ink)() } }))
@@ -722,6 +809,34 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
         |> ignore
       })
       |> ignore
+      let col_id = self.id()
+      if ink_id_ref.v is Some(ink_id) && self.tree.alive_id(me) && self.tree.alive_id(ink_id) && self.tree.alive_id(col_id) {
+        let apply = fn() {
+          guard self.tree.alive_id(me) && self.tree.alive_id(ink_id) && self.tree.alive_id(col_id) else { return }
+          let (bw, bh) = box_size().unwrap_or((0.0, 0.0))
+          let (start, len, _) = track_with(0.0, false)
+          let t_len = len + b.grab * 2.0
+          if last_thumb_len.v != t_len {
+            last_thumb_len.v = t_len
+            apply_bar_length(self.tree, me.at, across, thumb_thick, t_len)
+            self.tree.place_marked_at(me.at, hits=true, said=true)
+          }
+          let off = thumb_off_of(bw, bh, start, len)
+          if last_thumb_off.v != off {
+            last_thumb_off.v = off
+            let tn = self.tree.nodes[me.at]
+            tn.set_look_dx(off.0)
+            tn.set_look_dy(off.1)
+            self.tree.place_marked_at(me.at, hits=true, said=true)
+          }
+          if last_ink_len.v != len {
+            last_ink_len.v = len
+            apply_bar_length(self.tree, ink_id.at, across, b.size, len)
+            self.tree.place_marked_at(ink_id.at, hits=true, said=true)
+          }
+        }
+        self.tree.thumbs.set(me.at, BarThumb::{ id: me, column: col_id, across, clear, apply, clamp_entered_at: -1.0 })
+      }
     })
     |> ignore
   })
@@ -729,18 +844,93 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
 }
 
 ///|
+fn apply_bar_length(tree : Tree, at : Int, across : Bool, thick : Double, len : Double) -> Unit {
+  let n = tree.nodes[at]
+  let f = n.flex
+  if across { f.set_style_width_pt(len) } else { f.set_style_height_pt(len) }
+  if f.p_ok() {
+    f.resize_overlay(if across { len } else { thick }, if across { thick } else { len }, tree.nodes[n.parent()].flex)
+    tree.drawn_stale_from(at)
+  }
+}
+
+///|
+/// Bind a `Place` property while sharing `last` with `BarThumb::apply` so imperative corner
+/// updates never drift out of sync with the binding's cached value or trigger reactive reruns.
+fn bar_bind_place[T : Eq](
+  v : View,
+  prop : Prop,
+  f : () -> T,
+  last : collections::Cell[T],
+  apply : (Tree, Int, T) -> Unit,
+) -> Unit {
+  guard v.live() is Some(n) else { return }
+  if !v.bind_by_enter(n, prop, "") {
+    return
+  }
+  let tree = v.tree
+  let at = v.at
+  let gen = v.gen
+  let prev_room = current_tree_room_ref.v
+  let reads = tree.bind_read_enter(at, prop.moves_hits(.Place), tree.room_some())
+  let pf = signals::probe_enter()
+  let next = f()
+  tree.bind_read_leave(reads, true)
+  last.v = next
+  if !signals::probe_has_deps(pf) {
+    signals::probe_cancel(pf)
+    let was = tree.cause_at
+    let saves = tree.bind_static_enter()
+    let set = tree.bind_static_set(at, gen)
+    if set {
+      apply(tree, at, next)
+      if at < tree.nodes.length() && tree.nodes[at].is_live() && tree.nodes[at].gen() == gen {
+        tree.bind_set_marked(at, prop, .Place)
+      }
+    }
+    tree.bind_apply_leave(saves, was, prev_room, empty_transition_scopes)
+    v.bind_static_done(n, prop, set)
+    return
+  }
+  if tree.bind_first_stopped(n, gen, pf, prev_room) {
+    return
+  }
+  let b = tree.bind_bound_make(at, gen, prop, .Place, pf)
+  if tree.bind_first_commit_stopped(n, gen, b, prev_room) {
+    return
+  }
+  b.run = fn() {
+    let w = b.watch
+    guard tree.bind_run_begin(b, w) is Some(frame) else { return }
+    let next = w.read(f)
+    if tree.bind_run_apply_enter(b, gen, frame) {
+      if last.v == next {
+        tree.bind_run_same(b)
+      } else {
+        last.v = next
+        apply(tree, b.at(), next)
+        tree.bind_run_set(b, gen, frame)
+      }
+    }
+    tree.bind_run_end(frame)
+  }
+  tree.bind_first_hold(n, prop, b)
+  let was = tree.cause_at
+  let saves = tree.bind_apply_enter(b)
+  if tree.bind_run_live(b, tree.nodes[at], gen) {
+    apply(tree, at, next)
+    tree.bind_first_done(b, gen)
+  }
+  tree.bind_apply_leave(saves, was, prev_room, empty_transition_scopes)
+}
+
+///|
 /// Only the two fixed overlays built above use this. Neither contributes to
 /// its parent's size. Keep their actual hit boxes as long as the thumb.
-fn View::bar_length(self : View, across : Bool, thick : Double, length : () -> Double) -> View {
+fn View::bar_length(self : View, across : Bool, thick : Double, length : () -> Double, last : collections::Cell[Double]) -> View {
   if across { self.height(thick) } else { self.width(thick) }
-  self.bind(if across { Prop::Width } else { Prop::Height }, Live::By(length), .Place, fn(tree, at, len) {
-    let n = tree.nodes[at]
-    let f = n.flex
-    if across { f.set_style_width_pt(len) } else { f.set_style_height_pt(len) }
-    if f.p_ok() {
-      f.resize_overlay(if across { len } else { thick }, if across { thick } else { len }, tree.nodes[n.parent()].flex)
-      tree.drawn_stale_from(at)
-    }
+  bar_bind_place(self, if across { Prop::Width } else { Prop::Height }, length, last, fn(tree, at, len) {
+    apply_bar_length(tree, at, across, thick, len)
   })
   self
 }
