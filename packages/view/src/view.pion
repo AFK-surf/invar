@@ -908,6 +908,7 @@ pub struct Tree {
   priv mut shared_n : Int
   priv shared_moving : collections::OrderedMap[String, Int]
   priv shared_stays : collections::OrderedMap[String, Array[Int]]
+  priv mut shared_stays_hidden_ids : Int
   priv departures : Array[Departure]
   priv arrivals : Array[NodeId]
   priv incoming : Array[Incoming]
@@ -1622,6 +1623,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     shared_n: 0,
     shared_moving: collections::ordered_map_new(),
     shared_stays: collections::ordered_map_new(),
+    shared_stays_hidden_ids: 0,
     departures: [],
     arrivals: [],
     incoming: [],
@@ -22409,12 +22411,12 @@ fn Tree::each_drawn_walk_dispatch(
   let rg = self.rows_grid
   // (what flies: a container's old copy draws what it holds fainter than itself, Tree::held_a)
   let flying = self.flights.length() > 0
-  let has_shared_moving = !self.shared_moving.is_empty()
+  let has_hidden_stays = self.shared_stays_hidden_ids > 0
   let has_stickies = !self.stickies.is_empty()
   let has_sec_stickies = !self.section_stickies.is_empty()
   let has_reveals = !self.reveals.is_empty()
   let has_map_checks = has_stickies || has_sec_stickies || has_reveals
-  if !flying && !has_shared_moving {
+  if !flying && !has_hidden_stays {
     self.each_drawn_walk_fast(
       use_node, f_node, f_content, admit, offsets, offsets_at, skip_at, w, nd, passing, inputs_only, want_flags,
       has_stickies, has_sec_stickies, has_reveals, has_map_checks,
@@ -22426,7 +22428,7 @@ fn Tree::each_drawn_walk_dispatch(
     w.fit_dense(len)
     self.each_drawn_walk_full(
       use_node, f_node, f_content, admit, offsets, offsets_at, skip_at, w.x, w.y, w.a, w.s, w.ux, w.uy, nd, passing, inputs_only, want_flags,
-      flying, has_shared_moving, has_stickies, has_sec_stickies, has_reveals, has_map_checks,
+      flying, has_stickies, has_sec_stickies, has_reveals, has_map_checks,
       g, rg, len, wmarks, wepoch,
       use_inext, inext, inext_rev,
     )
@@ -22565,7 +22567,7 @@ fn Tree::each_drawn_apply_map_checks(
 }
 
 ///|
-// Compact non-flying walk extracted from Tree::each_drawn_in_order (when !flying && !has_shared_moving) to cut register spills & RC overhead. Mirrors `each_drawn_walk_full` line-for-line on all shared
+// Compact non-flying walk extracted from Tree::each_drawn_in_order (when !flying && !has_hidden_stays) to cut register spills & RC overhead. Mirrors `each_drawn_walk_full` line-for-line on all shared
 // steps: any upstream sync or behavior change MUST update both `each_drawn_walk_full` and `each_drawn_walk_fast`.
 fn Tree::each_drawn_walk_fast(
   self : Tree,
@@ -22673,6 +22675,9 @@ fn Tree::each_drawn_walk_fast(
           ly = ly + sy
         }
         df = n.draw_flags
+      }
+      if self.shared_stays_hidden_ids > 0 && n.interact.motion.share_stays && self.stays_hidden(n) {
+        a = 0.0
       }
     }
     // (what holds it kept, the deepest it holds of those kept or itself: every one in the order is after what holds
@@ -22830,7 +22835,6 @@ fn Tree::each_drawn_walk_full(
   inputs_only : Bool,
   want_flags : Bool,
   flying : Bool,
-  has_shared_moving : Bool,
   has_stickies : Bool,
   has_sec_stickies : Bool,
   has_reveals : Bool,
@@ -23008,9 +23012,9 @@ fn Tree::each_drawn_walk_full(
           lx = fx
           ly = fy
         }
-        None => if has_shared_moving && n.interact.motion.share_stays && self.stays_hidden(n) { a = 0.0 }
+        None => if self.shared_stays_hidden_ids > 0 && n.interact.motion.share_stays && self.stays_hidden(n) { a = 0.0 }
       }
-    } else if has_shared_moving && n.interact.motion.share_stays && self.stays_hidden(n) {
+    } else if self.shared_stays_hidden_ids > 0 && n.interact.motion.share_stays && self.stays_hidden(n) {
       a = 0.0
     }
     let mut map_bits = 0

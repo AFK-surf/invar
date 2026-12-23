@@ -2,7 +2,7 @@
 // what holds the node it is at, 64 deep to start with and doubled past that, and no place for each in the order; a place
 // for each is made only for a walk that has something fly or move shared (Tree::each_drawn_walk_full), what next draws
 // anything only for a walk whose `drawing` is not kept in the tree's own. Each walk's numbers bit for bit those of the
-// full walk (forced by an unrelated shared-motion entry, as perf93_parity_test does): deep trees, a list's rows on its
+// full walk (forced via `shared_stays_hidden_ids`, as perf93_parity_test does): deep trees, a list's rows on its
 // host's grid with what cuts grown rows, sticky sections drawn after their list's rows, `inputs_only`, nested walks.
 
 import "signals"
@@ -40,11 +40,7 @@ fn was_sample(ord : Int, pflags : Int, at : Int, x : Double, y : Double, a : Dou
 }
 
 fn was_force_full(tree : Tree, full : Bool) -> Unit {
-  if full {
-    tree.shared_moving.set("__was_full", 0)
-  } else {
-    tree.shared_moving.remove("__was_full")
-  }
+  tree.shared_stays_hidden_ids = if full { 1 } else { 0 }
 }
 
 fn was_collect(tree : Tree, full~ : Bool = false, draws? : (Content) -> Bool, draws_rev? : Int, offsets? : (Content) -> Bool) -> Array[WasSample] {

@@ -1,5 +1,5 @@
 // Perf-93 parity tests for `packages/view/src/{view,perf_aux}.pion` (panic-based checks that also run under `--release`):
-// - `Tree::each_drawn_walk_fast` vs `Tree::each_drawn_walk_full` (forced via an unrelated shared-motion entry) bit-for-bit
+// - `Tree::each_drawn_walk_fast` vs `Tree::each_drawn_walk_full` (forced via `shared_stays_hidden_ids`) bit-for-bit
 //   parity across `pixel_grid`, `rows_grid` (non-zero `grid_put` row snapping + `flip_in.2 != 1.0` + `flip_in.1 > 0.0`
 //   `grown_cut_at` grid-put undo), `drawn_off` (`drawn_exact=false` and `true`), non-1.0 `scale`/`alpha`, `draws`
 //   (`passing=true`), `sticky` + `spatial_reveal` (`has_map_checks=true`), visitor and scalar subtree pruning, and
@@ -46,7 +46,7 @@ fn v93_collect(
     None => -1
   }
   let out : Array[V93Sample] = []
-  if full { tree.shared_moving.set("__parity_full", 0) }
+  if full { tree.shared_stays_hidden_ids += 1 }
   tree.each_drawn_paint_ord(
     fn(ord, pflags, c, x, y, a, s, ux, uy) {
       out.push(V93Sample::{
@@ -70,7 +70,7 @@ fn v93_collect(
     draws_rev?=draws_rev,
     skip_at?=skip_at,
   )
-  if full { tree.shared_moving.remove("__parity_full") }
+  if full { tree.shared_stays_hidden_ids -= 1 }
   out
 }
 
@@ -379,7 +379,7 @@ test "perf93: each_drawn_walk_fast matches each_drawn_walk_full bit-for-bit acro
 
   // 5. Mid-walk dispose stops cleanly on BOTH fast and full walks
   let seen_full = signals::ref_new(0)
-  tree.shared_moving.set("__parity_full", 0)
+  tree.shared_stays_hidden_ids += 1
   tree.each_drawn_paint_ord(
     fn(_ord, _pflags, _c, _x, _y, _a, _s, _ux, _uy) {
       seen_full.v += 1
@@ -394,7 +394,7 @@ test "perf93: each_drawn_walk_fast matches each_drawn_walk_full bit-for-bit acro
     seen_full.v == 4 && tree.walking == 0 && tree.order.length() == 0,
     "full walk dispose must stop cleanly",
   )
-  tree.shared_moving.remove("__parity_full")
+  tree.shared_stays_hidden_ids -= 1
 
   let (tree_fast, _, _, _, _, _, _, _, _) = v93_make_tree()
   let seen_fast = signals::ref_new(0)
