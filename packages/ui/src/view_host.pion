@@ -15656,14 +15656,14 @@ fn tree_said_action(id : Int, action : view::Action) -> Bool {
 /// whole window: all of the old frame's), under what holds that node; what the old frame put over all of it at its
 /// root (its layers) last, as it is drawn over the rest. What a modal layer of the tree keeps from input hidden; a node
 /// taking no presses disabled, read out so.
-fn Ctx::semantics_spliced(self : Ctx, tree : view::Tree) -> Array[SemNode] {
+fn Ctx::semantics_spliced(self : Ctx, tree : view::Tree, reading~ : Bool = false) -> Array[SemNode] {
   let (old, nodes_of) = self.semantics_old()
   // (each old widget's old view: its box's node, -1 the whole window, -2 what is over all of it at its root)
   let owner : Array[Int] = []
   for i in nodes_of { owner.push(self.said_owner(i)) }
   let out : Array[SemNode] = []
   let moved = Array::make(old.length(), -1)
-  let said = tree.said_order()
+  let said = if reading { tree.said_order(set=fn(w, k) { view_words_set(w, k, false) }) } else { tree.said_order() }
   let at = Array::make(said.length(), -1)
   let put_old = fn(k : Int, parent : Int, depth : Int, hidden : Bool, disabled : Bool) {
     let s = old[k]
@@ -15748,6 +15748,7 @@ fn Ctx::semantics_spliced(self : Ctx, tree : view::Tree) -> Array[SemNode] {
         }
         // (what can be done to it, of what it said or would: Activate where a press does something, Focus where it can take the focus)
         let actions : Array[view::Action] = []
+        let declared = !reading || tree.said_of(sn.id) is Some(_)
         let mut has_activate = false
         let mut has_focus = false
         if !sn.disabled {
@@ -15756,11 +15757,11 @@ fn Ctx::semantics_spliced(self : Ctx, tree : view::Tree) -> Array[SemNode] {
             if a is view::Action::Activate { has_activate = true }
             if a is view::Action::Focus { has_focus = true }
           }
-          if tree.presses_do(sn.id) && !has_activate {
+          if declared && tree.presses_do(sn.id) && !has_activate {
             actions.push(.Activate)
           }
         }
-        if tree.can_focus(sn.id) && !has_focus {
+        if declared && tree.can_focus(sn.id) && !has_focus {
           actions.push(view::Action::Focus)
         }
         let is_hidden = !sn.allowed || sn.hidden || stack <= old_modal

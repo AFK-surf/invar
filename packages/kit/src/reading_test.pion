@@ -1,0 +1,75 @@
+import "ui"
+import "view"
+
+///| The host should be able to visit each child exactly once, without
+/// hearing their labels strung together on entry.
+fn reading_check(t : ui::Tester, role : String) -> Unit {
+  t.set_a11y(true)
+  t.frame()
+  t.run_shown(300.0)
+  let mut groups = 0
+  let mut labels = ""
+  for line in t.a11y_said().split("\n") {
+    if line == "" { continue }
+    let fields = line.split("\u{1f}")
+    if fields[3] == role {
+      debug_assert(fields[9] == "", "unexpected name for " + role + ": " + fields[9])
+      groups = groups + 1
+    }
+    if fields[9] != "" && fields[9] != "Profile" { labels = labels + "[" + fields[9] + "]" }
+  }
+  debug_assert(groups == 1 && labels == "[One][Two]", role + " contents: " + t.a11y_said())
+  t.dispose()
+}
+
+fn reading_body(p : view::View) -> Unit {
+  p.box(fn(v : view::View) { v.words("One") })
+  button(p, "Two", fn() { () })
+}
+
+test "reading: untitled dialog" {
+  let t = ui::Tester::tree(fn(root : view::View) {
+    dialog(root, fn() { true }, fn() { () }, reading_body)
+  })
+  reading_check(t, "Dialog")
+}
+
+test "reading: popover" {
+  let t = ui::Tester::tree(fn(root : view::View) {
+    popover(root, fn() { true }, fn() { () }, reading_body)
+  })
+  reading_check(t, "Dialog")
+}
+
+test "reading: hover card" {
+  let t = ui::Tester::tree(fn(root : view::View) {
+    hover_card(root, fn(trig : view::View) {
+      button(trig, "Profile", fn() { () })
+    }, reading_body)
+  })
+  guard t.drawn_by_name("Profile") is Some(d) else { panic("no trigger") }
+  t.move_to(d.x + d.w * 0.5, d.y + d.h * 0.5)
+  t.frame(ms=350.0)
+  reading_check(t, "Group")
+}
+
+test "reading: dropdown menu" {
+  let t = ui::Tester::tree(fn(root : view::View) {
+    dropdown_menu(root, [menu_item("1", "One"), menu_item("2", "Two")], fn() { true }, fn(_) { () }, fn() { () })
+  })
+  reading_check(t, "Menu")
+}
+
+test "reading: radio group" {
+  let t = ui::Tester::tree(fn(root : view::View) {
+    radio_group(root, [item("1", "One"), item("2", "Two")], fn() { "1" }, fn(_) { () })
+  })
+  reading_check(t, "RadioGroup")
+}
+
+test "reading: toggle group" {
+  let t = ui::Tester::tree(fn(root : view::View) {
+    toggle_group(root, [item("1", "One"), item("2", "Two")], fn() { "1" }, fn(_) { () })
+  })
+  reading_check(t, "Group")
+}

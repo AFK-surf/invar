@@ -322,11 +322,7 @@ fn Ctx::semantics_old(self : Ctx) -> (Array[SemNode], Array[Int]) {
       at[i] = out.length() - 1
       up[i] = at[i]
       hid[i] = hidden
-      named[i] = label != "" && s.role != .Group && s.role != .Dialog && s.role != .AlertDialog &&
-      s.role != .Menu && s.role != .Toolbar && s.role != .RadioGroup && s.role != .TabList &&
-      s.role != .TabPanel && s.role != .Region && s.role != .Form && s.role != .MenuBar &&
-      s.role != .Listbox && s.role != .ScrollArea && s.role != .Navigation && s.role != .Table &&
-      s.role != .Row && s.role != .List && (s.role != .ListItem || s.label == "")
+      named[i] = label != "" && (s.role.speaks_as_one() || (s.label == "" && s.role.named_by_held()))
     } else if self.press_target(i) {
       // a box pressed and saying nothing: a button, named by its label or its own words (not a widget's in it)
       let label = if n.label != "" { n.label } else { self.own_words(i) }
@@ -385,7 +381,11 @@ fn Ctx::semantics_old(self : Ctx) -> (Array[SemNode], Array[Int]) {
       up[i] = at[i]
       hid[i] = hidden
       named[i] = true
-    } else if (n.kind == kind_text || n.kind == kind_rich) && !parent_named && n.text != "" {
+    } else if (n.kind == kind_text || n.kind == kind_rich) && !parent_named && n.text.trim() != "" {
+      if parent_out >= 0 {
+        let holder = out[parent_out]
+        if holder.role.speaks_words(holder.label, holder.description, holder.value, n.text.trim()) { continue }
+      }
       let hidden = parent_hid || !in_modal[i]
       let depth = if parent_out >= 0 { out[parent_out].depth + 1 } else { 0 }
       out.push(SemNode::{

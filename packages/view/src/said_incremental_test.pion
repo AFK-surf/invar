@@ -64,7 +64,7 @@ fn said_doc(sections : Int, per : Int) -> SaidDoc {
           let off = section_off[s]
           let pr = section_presses[s]
           sec.row(Is(true)).gap(Is(2.0)).wraps(Is(Some(2.0)))
-          sec.says(Is(Some(said(Role::Group))))
+          sec.says(Is(Some(said(Role::ListItem))))
           sec.offset(By(fn() { off.get() }))
           sec.presses(By(fn() { pr.get() }))
           for k in 0..<per {

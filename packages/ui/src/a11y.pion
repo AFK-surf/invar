@@ -679,7 +679,10 @@ fn a11y_round(v : Double) -> Double {
 /// The tree as it is read now (Ctx::semantics_tree), the nodes not hidden in its order, in lines (A11yMirror::lines
 /// says them): what a host told every change has, as a test checks it.
 pub fn Ctx::a11y_lines(self : Ctx) -> String {
-  let tree = self.semantics_tree()
+  let tree = match view_app.v {
+    Some(v) => self.semantics_spliced(v, reading=true)
+    None => self.semantics_old().0
+  }
   // by the tree's index: the node's number (0 hidden)
   let num = Array::make(tree.length(), 0)
   let names : A11yNames = A11yNames::{ used: collections::ordered_map_new(), seen: collections::ordered_map_new() }
@@ -1063,6 +1066,12 @@ fn Ctx::a11y_words_sel(self : Ctx, words : String, nodes : Array[A11yNode]) -> (
   }
   let mut v = tree.view_of(first)
   while v is Some(at) {
+    // An implicit text entry can disappear as its holder's caption changes.
+    // Keep the selection on the explicitly declared owner, as for copy.
+    if tree.said_of(at.id()) is None {
+      v = at.parent()
+      continue
+    }
     match tree_said_of.get(at.id()) {
       Some(k) => {
         let n = 0x20000000 | ((k - -2_000_000_000) & 0x1FFFFFFF)

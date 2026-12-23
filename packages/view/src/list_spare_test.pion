@@ -857,7 +857,7 @@ test "list_window keep_alive: spare-hidden subtree mutated while hidden refreshe
         if k == 30 {
           row.box(fn(grp : View) {
             group_ref.v = Some(grp)
-            grp.says(Live::Is(Some(said(Role::Group))))
+            grp.says(Live::Is(Some(said(Role::ListItem))))
             grp.box(fn(txt : View) {
               txt.words(Live::By(fn() { heading.get() })) |> ignore
             })
@@ -878,7 +878,7 @@ test "list_window keep_alive: spare-hidden subtree mutated while hidden refreshe
     |> ignore
   })
 
-  // Step 1: row 30 visible -> Group and Extra30 enter SaidCheck mirror (known(Group) == true).
+  // Step 1: row 30 visible -> ListItem and Extra30 enter SaidCheck mirror (known(ListItem) == true).
   s.put(1200.0)
   tree.frame(240.0, 160.0, now=0.0)
   let check = SaidCheck::new(tree)
@@ -896,7 +896,7 @@ test "list_window keep_alive: spare-hidden subtree mutated while hidden refreshe
   tree.frame(240.0, 160.0, now=32.0)
   let _ = check.step("step 3 mutated while hidden")
 
-  // Step 4: with no modal change, scroll back -> row 30 reveals and must refresh Group kids & label.
+  // Step 4: with no modal change, scroll back -> row 30 reveals and must refresh ListItem kids & label.
   s.put(1200.0)
   tree.frame(240.0, 160.0, now=48.0)
   if tree.kept_said() is Some(err) {
@@ -906,13 +906,13 @@ test "list_window keep_alive: spare-hidden subtree mutated while hidden refreshe
   match check.mirror.get(grp_id) {
     Some(e) => {
       if e.label != "After" {
-        abort("expected revealed Group label 'After', got '\{e.label}'")
+        abort("expected revealed ListItem label 'After', got '\{e.label}'")
       }
       if !e.kids.is_empty() {
-        abort("expected revealed Group kids empty after hidden unmount, got \{e.kids.length()}")
+        abort("expected revealed ListItem kids empty after hidden unmount, got \{e.kids.length()}")
       }
     }
-    None => abort("expected Group entry in SaidCheck mirror after reveal")
+    None => abort("expected ListItem entry in SaidCheck mirror after reveal")
   }
   tree.dispose()
 }
@@ -1031,7 +1031,7 @@ test "list_window keep_alive: spare-hidden subtree with fits+drops(1) out() muta
             holder.box(fn(lead : View) { lead.width(100.0).height(20.0) |> ignore }) |> ignore
             holder.box(fn(grp : View) {
               group_ref.v = Some(grp)
-              grp.width(100.0).height(20.0).drops(1).says(Live::Is(Some(said(Role::Group)))) |> ignore
+              grp.width(100.0).height(20.0).drops(1).says(Live::Is(Some(said(Role::Row)))) |> ignore
               grp.box(fn(txt : View) {
                 txt.words(Live::By(fn() { heading.get() })) |> ignore
               })
@@ -1054,13 +1054,13 @@ test "list_window keep_alive: spare-hidden subtree with fits+drops(1) out() muta
     |> ignore
   })
 
-  // Step 1: row 30 visible and wide -> Group not dropped, enters SaidCheck mirror.
+  // Step 1: row 30 visible and wide -> Row not dropped, enters SaidCheck mirror.
   s.put(1200.0)
   tree.frame(240.0, 160.0, now=0.0)
   let grp_v = collections::opt_unwrap(group_ref.v)
   let grp_id = grp_v.id()
   if grp_v.left_out() {
-    abort("expected Group initially not dropped")
+    abort("expected Row initially not dropped")
   }
   let check = SaidCheck::new(tree)
   let _ = check.step("step 1 visible wide")
@@ -1070,22 +1070,22 @@ test "list_window keep_alive: spare-hidden subtree with fits+drops(1) out() muta
   tree.frame(240.0, 160.0, now=16.0)
   let _ = check.step("step 2 hidden")
 
-  // Step 3: while hidden, narrow holder so Group becomes out() via fits+drops(1), and mutate kids + text.
+  // Step 3: while hidden, narrow holder so Row becomes out() via fits+drops(1), and mutate kids + text.
   w_sig.set(120.0)
   extra.set(false)
   heading.set("After")
   tree.frame(240.0, 160.0, now=32.0)
   if !grp_v.left_out() {
-    abort("expected Group dropped (out() == true) while hidden and narrow")
+    abort("expected Row dropped (out() == true) while hidden and narrow")
   }
   let _ = check.step("step 3 out and mutated while hidden")
 
-  // Step 4: same frame reveals row 30 (while Group still has stale out() == true from step 3) and widens holder.
+  // Step 4: same frame reveals row 30 (while Row still has stale out() == true from step 3) and widens holder.
   s.put(1200.0)
   w_sig.set(220.0)
   tree.frame(240.0, 160.0, now=48.0)
   if grp_v.left_out() {
-    abort("expected Group no longer dropped after widen")
+    abort("expected Row no longer dropped after widen")
   }
   if tree.kept_said() is Some(err) {
     abort("step 4 kept_said: \{err}")
@@ -1094,13 +1094,13 @@ test "list_window keep_alive: spare-hidden subtree with fits+drops(1) out() muta
   match check.mirror.get(grp_id) {
     Some(e) => {
       if e.label != "After" {
-        abort("expected revealed Group label 'After', got '\{e.label}'")
+        abort("expected revealed Row label 'After', got '\{e.label}'")
       }
       if !e.kids.is_empty() {
-        abort("expected revealed Group kids empty, got \{e.kids.length()}")
+        abort("expected revealed Row kids empty, got \{e.kids.length()}")
       }
     }
-    None => abort("expected Group entry in SaidCheck mirror after reveal+widen")
+    None => abort("expected Row entry in SaidCheck mirror after reveal+widen")
   }
   tree.dispose()
 }

@@ -140,6 +140,33 @@ const check = (name, fn) => {
   }
 };
 
+check("a named container stays reachable with a plain, non-focusable child", () => {
+  for (const role of ["Row", "Cell", "ListItem"]) {
+    send(tree(true, [
+      node(0, "Region", { kids: [1] }),
+      node(1, role, { label: "Title", kids: [2] }),
+      node(2, "Text", { label: "Body" }),
+    ]));
+    assert.equal(elOf(1).getAttribute("aria-label"), "Title");
+    assert.equal(elOf(2).parentNode, elOf(1));
+    assert.equal(elOf(2).textContent, "Body");
+    assert.equal(elOf(2).tabIndex, -1);
+  }
+});
+
+check("a live message updates a single DOM node in place", () => {
+  for (const role of ["Status", "Alert", "Timer"]) {
+    send(tree(true, [node(0, "Region", { kids: [1] }), node(1, role, { label: "Start" })]));
+    const live = elOf(1);
+    send(tree(false, [node(1, role, { label: "End" })]));
+    assert.equal(elOf(1), live);
+    assert.equal(live.getAttribute("role"), role.toLowerCase());
+    assert.equal(live.children.length, 0);
+    assert.equal(live.textContent, "End");
+    assert.equal(root().children.length, 1);
+  }
+});
+
 check("two-letter state flags map to ARIA states", () => {
   send(tree(true, [
     node(0, "Region", { kids: [1, 2, 3, 4, 5, 6, 7, 8] }),
