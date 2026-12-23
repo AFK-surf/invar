@@ -4636,10 +4636,27 @@ static void test_detached_edges(void) {
     }
     int n0 = entries_n();
     k = cf2 ? shape_guarded(&c, &g, cf2, w, fresh, 400, 7 << 8, out, 64) : -9;
-    if (!(k == -1 && c.aborted)) printf("detached_edges (%s): a guard no longer holding shaped %d\n", what_names[what], k);
-    CHECK(k == -1 && c.aborted);
-    CHECK(entries_n() == n0);
-    CHECK(ctx_format(&c, &g, fresh + 0.25, 400, 7 << 8) == NULL);
+    if (what == 1) {
+      if (!(k > 0 && !c.aborted)) printf("detached_edges (%s): scale change alone aborted: %d\n", what_names[what], k);
+      CHECK(k > 0 && !c.aborted);
+      CHECK(ctx_format(&c, &g, fresh + 0.25, 400, 7 << 8) != NULL);
+      CHECK(mb_host_atlas_generation() == g.gen);
+      // Verify a pure generation++ invalidation (with face_epoch and sweep_epoch unchanged) still aborts.
+      uint32_t fe0 = face_epoch.load(), se0 = sweep_epoch.load();
+      int n_gen0 = entries_n();
+      mb_atlas_lost();
+      CHECK(mb_host_atlas_generation() != g.gen);
+      CHECK(face_epoch.load() == fe0 && sweep_epoch.load() == se0);
+      k = cf2 ? shape_guarded(&c, &g, cf2, w, fresh, 400, 7 << 8, out, 64) : -9;
+      CHECK(k == -1 && c.aborted);
+      CHECK(entries_n() == n_gen0);
+      CHECK(ctx_format(&c, &g, fresh + 0.5, 400, 7 << 8) == NULL);
+    } else {
+      if (!(k == -1 && c.aborted)) printf("detached_edges (%s): a guard no longer holding shaped %d\n", what_names[what], k);
+      CHECK(k == -1 && c.aborted);
+      CHECK(entries_n() == n0);
+      CHECK(ctx_format(&c, &g, fresh + 0.25, 400, 7 << 8) == NULL);
+    }
     if (what == 0) mb_host_face_set_ligatures(7, 1);
     if (what == 1) mb_text_set_scale(text_scale - 1.0);
     if (what == 3) mb_host_face_clear(5);

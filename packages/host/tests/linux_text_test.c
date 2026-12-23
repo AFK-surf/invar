@@ -834,10 +834,27 @@ static void detached_edges(void) {
       default: put_refused(); break;
     }
     int n0 = entries_n();
-    // (new words at a new size: every key made anew)
+    // (new words at a new size: every key made anew; scale change alone keeps the guard valid)
     k = shape_guarded(&c, &g, w, 21.5 + what, 400, 7 << 8, out, 64);
-    check(k == -1 && c.aborted, "(%s) a guard no longer holding shaped %d", what_names[what], k);
-    check(entries_n() == n0, "(%s) a guard no longer holding made keys (%d -> %d)", what_names[what], n0, entries_n());
+    if (what == 1) {
+      check(k > 0 && !c.aborted, "(%s) a scale change alone aborted the guard (%d)", what_names[what], k);
+      check(mb_host_atlas_generation() == g.gen, "(%s) a scale change bumped generation (%d -> %d)", what_names[what],
+            g.gen, mb_host_atlas_generation());
+      // Verify a pure generation++ invalidation (with face_epoch and sweep_epoch unchanged) still aborts.
+      uint32_t fe0 = atomic_load(&face_epoch), se0 = atomic_load(&sweep_epoch);
+      int n_gen0 = entries_n();
+      mb_text_atlas_lost();
+      check(mb_host_atlas_generation() != g.gen, "(%s) atlas_lost did not bump generation", what_names[what]);
+      check(atomic_load(&face_epoch) == fe0 && atomic_load(&sweep_epoch) == se0,
+            "(%s) atlas_lost unexpectedly bumped face_epoch or sweep_epoch", what_names[what]);
+      k = shape_guarded(&c, &g, w, 29.5, 400, 7 << 8, out, 64);
+      check(k == -1 && c.aborted, "(%s) pure generation++ guard shaped %d", what_names[what], k);
+      check(entries_n() == n_gen0, "(%s) pure generation++ guard made keys (%d -> %d)", what_names[what], n_gen0,
+            entries_n());
+    } else {
+      check(k == -1 && c.aborted, "(%s) a guard no longer holding shaped %d", what_names[what], k);
+      check(entries_n() == n0, "(%s) a guard no longer holding made keys (%d -> %d)", what_names[what], n0, entries_n());
+    }
     if (what == 0) mb_host_face_set_ligatures(7, 1);
     if (what == 1) mb_text_set_scale(text_scale - 1.0);
     if (what == 3) mb_text_set_family(old_family);

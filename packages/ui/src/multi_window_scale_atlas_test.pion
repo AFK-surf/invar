@@ -1,0 +1,580 @@
+// Regression tests for multi-window, multi-scale glyph atlas coexistence:
+// distinct `scale * zoom` values live in separate quantized 8-slot buckets
+// (bits 28..30) with zero atlas resets, zero reshapes, zero ViewBlock churn,
+// zero cross-scale glyph aliasing, negative halo/shape key isolation, and
+// safe single-reset fallback beyond 8 active scales.
+
+import "hostapi"
+import "signals"
+import "view"
+
+fn mwsa_tree(root : view::View, text : String, halo : Bool) -> Unit {
+  let _ = root.fill().box(fn(col : view::View) {
+    let wv = col.words(text, look=view::WordsLook::of(16.0, wrap=false))
+    if halo {
+      let _ = wv.words_halo((2.0, 0xFFFFFF88L))
+    } else {
+      let _ = wv
+    }
+  })
+}
+
+fn mwsa_first_glyphs(want_max : Int) -> Array[(Float, Float, Float, Float, Float, Float)] {
+  let sc = view_scene_last()
+  let out : Array[(Float, Float, Float, Float, Float, Float)] = []
+  for i in 0..<sc.ninst {
+    let o = i * inst_size
+    if sc.inst[o + 5] == 1.0f {
+      out.push((sc.inst[o + 12], sc.inst[o + 13], sc.inst[o + 2], sc.inst[o + 3], sc.inst[o + 14], sc.inst[o + 15]))
+      if out.length() >= want_max {
+        break
+      }
+    }
+  }
+  out
+}
+
+fn mwsa_check_pair(scale0 : Double, scale1 : Double) -> Unit {
+  let label = "\{scale0.to_string()}x vs \{scale1.to_string()}x"
+  let msg = "Atlas MultiScale Coexist 0123456789"
+  let t = Tester::tree(
+    fn(root : view::View) { mwsa_tree(root, msg, false) },
+    w=640.0,
+    h=240.0,
+    scale=scale0,
+    windows_beside=true,
+  )
+  set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit {
+    fn(root : view::View) { mwsa_tree(root, msg, false) }
+  })
+  let h = hostapi::host()
+  let prev_glyph = h.glyph
+  let prev_glyph_put = h.glyph_put
+  let prev_glyphs_ahead = h.glyphs_ahead
+  let prev_glyphs_ahead_able = h.glyphs_ahead_able
+  let calls = signals::ref_new(0)
+  let put_calls = signals::ref_new(0)
+  let ahead_calls = signals::ref_new(0)
+  let raw_keys_seen : Array[Int] = []
+  let put_keys_seen : Array[Int] = []
+  let ahead_keys_seen : Array[Int] = []
+  h.glyph = fn(key : Int, out : FixedArray[Double]) {
+    calls.v += 1
+    raw_keys_seen.push(key)
+    let sc = g().scale
+    prev_glyph(key, out)
+    if out[2] > 0.0 && out[3] > 0.0 {
+      // Tag rasterized dimensions by active scale so cross-scale aliasing fails loudly.
+      let tag_w = if (sc * 1000.0).round().to_int() == (scale1 * 1000.0).round().to_int() { 1.0 } else { 0.0 }
+      let tag_h = if (sc * 1000.0).round().to_int() == (scale1 * 1000.0).round().to_int() { 2.0 } else { 0.0 }
+      out[2] = out[2] + tag_w
+      out[3] = out[3] + tag_h
+    }
+  }
+  h.glyph_put = fn(key : Int, x : Int, y : Int) {
+    put_calls.v += 1
+    put_keys_seen.push(key)
+    prev_glyph_put(key, x, y)
+  }
+  h.glyphs_ahead = fn(keys : FixedArray[Int], n : Int) {
+    ahead_calls.v += 1
+    for i in 0..<n {
+      ahead_keys_seen.push(keys[i])
+    }
+    prev_glyphs_ahead(keys, n)
+  }
+  h.glyphs_ahead_able = fn() { true }
+
+  // Round 1: warm both windows at their distinct scales.
+  t.draw()
+  let wid = window_open_here("side")
+  debug_assert(wid > 0, "\{label}: side window opened")
+  t.set_window_beside_size(wid, 640.0, 240.0)
+  t.set_window_beside_scale(wid, scale1)
+  t.draw()
+  debug_assert(window_frame(wid, 640.0, 240.0, scale1, t.time() + 1.0), "\{label}: side window round 1")
+  let calls_after_r1 = calls.v
+  debug_assert(calls_after_r1 > 0, "\{label}: expected rasterization on round 1")
+  debug_assert(put_calls.v > 0, "\{label}: expected glyph_put calls on round 1")
+  debug_assert(ahead_calls.v > 0 && ahead_keys_seen.length() > 0, "\{label}: expected glyphs_ahead calls on round 1")
+  for k in raw_keys_seen {
+    debug_assert(k >= 0 && (k >> 28) == 0, "\{label}: h_glyph must receive raw 28-bit key, got \{k}")
+  }
+  for k in put_keys_seen {
+    debug_assert(k >= 0 && (k >> 28) == 0, "\{label}: h_glyph_put must receive raw 28-bit key, got \{k}")
+  }
+  for k in ahead_keys_seen {
+    debug_assert(k >= 0 && (k >> 28) == 0, "\{label}: h_glyphs_ahead must receive raw 28-bit key, got \{k}")
+  }
+
+  let resets0 = journal_atlas_resets.v
+  let shaped0 = words_shaped_in.untracked()
+  let moves0 = glyph_moves.v
+  let made0 = view_paint_work.made
+
+  // Capture reference glyph rects and atlas UVs for each window.
+  let g0_ref = mwsa_first_glyphs(8)
+  let mut g1_ref : Array[(Float, Float, Float, Float, Float, Float)] = []
+  let mut made1 = 0
+  as_window(wid, fn() {
+    g1_ref = mwsa_first_glyphs(8)
+    made1 = view_paint_work.made
+  })
+  debug_assert(g0_ref.length() > 0 && g0_ref.length() == g1_ref.length(), "\{label}: both windows drew glyphs")
+  for i in 0..<g0_ref.length() {
+    let a = g0_ref[i]
+    let b = g1_ref[i]
+    debug_assert(a.0 != b.0 || a.1 != b.1, "\{label}: glyph \{i} must occupy distinct atlas UVs across scales")
+    debug_assert((b.2.to_double() - a.2.to_double() - 1.0).abs() < 0.01, "\{label}: glyph \{i} gw must reflect \{scale1}x vs \{scale0}x")
+    debug_assert((b.3.to_double() - a.3.to_double() - 2.0).abs() < 0.01, "\{label}: glyph \{i} gh must reflect \{scale1}x vs \{scale0}x")
+    debug_assert((a.4.to_double() - a.2.to_double() * scale0).abs() < 0.5, "\{label}: win0 atlas pw matches \{scale0}x")
+    debug_assert((a.5.to_double() - a.3.to_double() * scale0).abs() < 0.5, "\{label}: win0 atlas ph matches \{scale0}x")
+    debug_assert((b.4.to_double() - b.2.to_double() * scale1).abs() < 0.5, "\{label}: win1 atlas pw matches \{scale1}x")
+    debug_assert((b.5.to_double() - b.3.to_double() * scale1).abs() < 0.5, "\{label}: win1 atlas ph matches \{scale1}x")
+  }
+
+  // Rounds 2..20: alternate drawing both windows with identical text.
+  let mut all_still = true
+  for round in 1..<20 {
+    t.draw()
+    debug_assert(!g().wants_frame, "\{label}: win0 must converge quietly on round \{round}")
+    let g0_now = mwsa_first_glyphs(8)
+    for i in 0..<g0_ref.length() {
+      debug_assert(g0_now[i] == g0_ref[i], "\{label}: win0 glyph \{i} drifted on round \{round}")
+    }
+    let mut b0_checked = 0
+    view_blocks.each(fn(_id, b) {
+      if b.kept.len > 0 {
+        b0_checked += 1
+        if !glyphs_still(b.kept, scale0) {
+          all_still = false
+        }
+      }
+    })
+    debug_assert(b0_checked > 0, "\{label}: win0 must hold cached ViewBlock glyphs")
+
+    debug_assert(
+      window_frame(wid, 640.0, 240.0, scale1, t.time() + 1.0 + round.to_double()),
+      "\{label}: side window round \{round}",
+    )
+    as_window(wid, fn() {
+      debug_assert(!g().wants_frame, "\{label}: win1 must converge quietly on round \{round}")
+      let g1_now = mwsa_first_glyphs(8)
+      for i in 0..<g1_ref.length() {
+        debug_assert(g1_now[i] == g1_ref[i], "\{label}: win1 glyph \{i} drifted on round \{round}")
+      }
+      let mut b1_checked = 0
+      view_blocks.each(fn(_id, b) {
+        if b.kept.len > 0 {
+          b1_checked += 1
+          if !glyphs_still(b.kept, scale1) {
+            all_still = false
+          }
+        }
+      })
+      debug_assert(b1_checked > 0, "\{label}: win1 must hold cached ViewBlock glyphs")
+      debug_assert(view_paint_work.made == made1, "\{label}: win1 view_paint_work.made must stay 0 on round \{round} (got \{view_paint_work.made - made1})")
+    })
+  }
+  debug_assert(all_still, "\{label}: all ViewBlock glyphs_still checks must hit 100%")
+  debug_assert(calls.v == calls_after_r1, "\{label}: rounds 2..20 must invoke h_glyph 0 times (got \{calls.v - calls_after_r1})")
+  debug_assert(journal_atlas_resets.v == resets0, "\{label}: atlas_resets must stay 0")
+  debug_assert(words_shaped_in.untracked() == shaped0, "\{label}: words_shaped_in must stay unchanged")
+  debug_assert(glyph_moves.v == moves0, "\{label}: glyph_moves must stay 0")
+  debug_assert(view_paint_work.made == made0, "\{label}: win0 view_paint_work.made must stay 0 across rounds 2..20 (got \{view_paint_work.made - made0})")
+  as_window(wid, fn() {
+    debug_assert(view_paint_work.made == made1, "\{label}: win1 view_paint_work.made must stay 0 across rounds 2..20 (got \{view_paint_work.made - made1})")
+  })
+
+  h.glyph = prev_glyph
+  h.glyph_put = prev_glyph_put
+  h.glyphs_ahead = prev_glyphs_ahead
+  h.glyphs_ahead_able = prev_glyphs_ahead_able
+  window_close_here(wid)
+  t.draw()
+  t.dispose()
+}
+
+test "multi_window_scale_atlas: 2.0x/2.5x and 1.0x/2.0x coexist across 20 alternating rounds" {
+  mwsa_check_pair(2.0, 2.5)
+  mwsa_check_pair(1.0, 2.0)
+}
+
+test "multi_window_scale_atlas: negative halo and shape keys coexist with multi-scale glyphs" {
+  let msg = "Halo Shape Coexist"
+  let t = Tester::tree(
+    fn(root : view::View) { mwsa_tree(root, msg, true) },
+    w=480.0,
+    h=200.0,
+    scale=2.0,
+    windows_beside=true,
+  )
+  set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit {
+    fn(root : view::View) { mwsa_tree(root, msg, true) }
+  })
+  t.draw()
+  let wid = window_open_here("side_halo")
+  debug_assert(wid > 0, "side halo window opened")
+  t.draw()
+  debug_assert(window_frame(wid, 480.0, 200.0, 2.5, t.time() + 1.0), "side halo window drew")
+
+  // Insert a synthetic shape tile key (<= -0x40000000) and verify pass-through + no collision.
+  let shape_key = shape_glyph_key_base - 42
+  debug_assert(shape_key <= shape_glyph_key_base, "shape key in reserved negative range")
+  debug_assert(glyph_cache_key(shape_key, 2.0) == shape_key, "shape key unchanged at 2.0x")
+  debug_assert(glyph_cache_key(shape_key, 2.5) == shape_key, "shape key unchanged at 2.5x")
+  debug_assert(glyph_cache_key(-1, 2.5) == -1, "halo key unchanged at 2.5x")
+  let shape_g = Glyph::{ u: 13.0, v: 29.0, gw: 10.0, gh: 10.0, ox: 0.0, oy: 0.0, color: false, plot: -1, in_colour: false, sc: 2.0 }
+  text_cache.glyphs.set(shape_key, shape_g)
+
+  // Verify keys in text_cache.glyphs cover slot 0, slot 1, halo (< 0), and shape (<= -0x40000000).
+  let mut slot0_n = 0
+  let mut slot1_n = 0
+  let mut halo_n = 0
+  let mut shape_n = 0
+  text_cache.glyphs.each(fn(k, _g) {
+    if k <= shape_glyph_key_base {
+      shape_n += 1
+    } else if k < 0 {
+      halo_n += 1
+    } else {
+      let s = (k >> 28) & 7
+      debug_assert(k >= 0 && (k & 0x80000000) == 0, "glyph cache key must keep sign bit clear")
+      if s == 0 { slot0_n += 1 } else if s == 1 { slot1_n += 1 }
+    }
+  })
+  debug_assert(slot0_n > 0 && slot1_n > 0, "expected glyphs in both slot 0 (\{slot0_n}) and slot 1 (\{slot1_n})")
+  debug_assert(halo_n > 0 && shape_n == 1, "expected halo (\{halo_n}) and shape (\{shape_n}) entries")
+
+  // Alternate 5 more rounds with zero moves and intact halo/shape entries.
+  let moves0 = glyph_moves.v
+  let resets0 = journal_atlas_resets.v
+  for r in 0..<5 {
+    t.draw()
+    debug_assert(window_frame(wid, 480.0, 200.0, 2.5, t.time() + 2.0 + r.to_double()), "side halo round \{r}")
+  }
+  debug_assert(glyph_moves.v == moves0 && journal_atlas_resets.v == resets0, "coexistence stays move-free and reset-free")
+  debug_assert(text_cache.glyphs.get(shape_key) is Some(sg) && sg.u == 13.0 && sg.v == 29.0, "shape entry intact")
+
+  // Verify glyph_drawn_any_sub respects the active window's scale slot.
+  let mut raw_probe = -1
+  text_cache.glyphs.each(fn(k, _g) {
+    if raw_probe < 0 && k >= 0 && ((k >> 28) & 7) == 0 {
+      raw_probe = k & 0x03FFFFFF
+    }
+  })
+  debug_assert(raw_probe >= 0, "found base glyph key")
+  let ck_slot7 = raw_probe | (7 << 28)
+  text_cache.glyphs.set(ck_slot7, shape_g)
+  // Current window scale is 2.0 (slot 0); switching to an unused scale (3.0) must report false.
+  let prev_sc = g().scale
+  g().scale = 3.0
+  debug_assert(!glyph_drawn_any_sub(raw_probe), "glyph_drawn_any_sub must not alias across scale slots")
+  g().scale = prev_sc
+
+  text_cache.glyphs.remove(shape_key)
+  text_cache.glyphs.remove(ck_slot7)
+  window_close_here(wid)
+  t.draw()
+  t.dispose()
+}
+
+test "multi_window_scale_atlas: overflow past 8 distinct scales resets cleanly without stale eviction" {
+  let msg = "Overflow Scales"
+  let t = Tester::tree(fn(root : view::View) { mwsa_tree(root, msg, false) }, w=400.0, h=160.0, scale=1.0)
+  t.draw()
+  let h = hostapi::host()
+  let prev_glyph = h.glyph
+  let active_sc = signals::ref_new(1.0)
+  h.glyph = fn(key : Int, out : FixedArray[Double]) {
+    prev_glyph(key, out)
+    if out[2] > 0.0 && out[3] > 0.0 {
+      out[2] = out[2] + active_sc.v * 0.1
+    }
+  }
+  let base_k = match text_cache.glyphs.length() > 0 {
+    true => {
+      let mut found = -1
+      text_cache.glyphs.each(fn(k, _g) {
+        if found < 0 && k >= 0 {
+          found = k & 0x0FFFFFFF
+        }
+      })
+      found
+    }
+    false => -1
+  }
+  debug_assert(base_k >= 0, "base glyph key discovered")
+  let fgen0 = text_cache.forget_gen
+  let resets0 = journal_atlas_resets.v
+  // Test the non-drawing immediate-reset path (paint_phase != 1 && ninst == 0).
+  let saved_ninst = g().ninst
+  let saved_pp = paint_phase.v
+  g().ninst = 0
+  paint_phase.v = 0
+
+  // Fill all 8 slots (1.0 already occupies slot 0).
+  let scales : Array[Double] = [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75]
+  for sc in scales {
+    active_sc.v = sc
+    let gl = glyph(base_k, sc)
+    debug_assert(gl.plot >= 0 && (gl.sc - sc).abs() < 0.001, "scale \{sc} placed cleanly")
+  }
+  debug_assert(text_cache.forget_gen == fgen0, "first 8 scales must never trigger forget")
+  debug_assert(journal_atlas_resets.v == resets0, "no reported atlas reset for 8 scales")
+
+  // 9th distinct scale triggers a single clean forget (told=false) and reuses slot 0 safely.
+  active_sc.v = 3.0
+  let gl9 = glyph(base_k, 3.0)
+  debug_assert(text_cache.forget_gen == fgen0 + 1, "9th scale triggers exactly one clean forget")
+  debug_assert(journal_atlas_resets.v == resets0, "overflow fallback forget is told=false")
+  debug_assert(gl9.plot >= 0 && (gl9.sc - 3.0).abs() < 0.001, "9th scale placed cleanly")
+  let ck9 = glyph_cache_key(base_k, 3.0)
+  debug_assert(((ck9 >> 28) & 7) == 0, "9th scale reuses slot 0 after full reset")
+
+  // 10th scale takes slot 1 with no further forget; 9th scale entry stays intact.
+  active_sc.v = 3.5
+  let gl10 = glyph(base_k, 3.5)
+  debug_assert(text_cache.forget_gen == fgen0 + 1, "10th scale must not forget again")
+  debug_assert(gl10.plot >= 0 && (gl10.sc - 3.5).abs() < 0.001, "10th scale placed cleanly")
+  debug_assert(text_cache.glyphs.get(ck9) is Some(kept9) && (kept9.sc - 3.0).abs() < 0.001, "slot 0 entry still live")
+
+  // Switching back to 2.0 and 2.5 afterwards yields exact scale-specific entries.
+  active_sc.v = 2.0
+  let gl2 = glyph(base_k, 2.0)
+  active_sc.v = 2.5
+  let gl25 = glyph(base_k, 2.5)
+  debug_assert((gl2.sc - 2.0).abs() < 0.001 && (gl25.sc - 2.5).abs() < 0.001, "post-overflow scales exact")
+  debug_assert((gl25.gw - gl2.gw - 0.05).abs() < 0.01, "post-overflow geometry matches scale")
+
+  g().ninst = saved_ninst
+  paint_phase.v = saved_pp
+  h.glyph = prev_glyph
+  t.dispose()
+}
+
+fn mwsa_rects_overlap(
+  ax : Int,
+  ay : Int,
+  aw : Int,
+  ah : Int,
+  bx : Int,
+  by : Int,
+  bw : Int,
+  bh : Int,
+) -> Bool {
+  ax < bx + bw && bx < ax + aw && ay < by + bh && by < ay + ah
+}
+
+test "multi_window_scale_atlas: 9th scale resets at frame start so shape and glyph UVs never overlap" {
+  let tri = paint::shape_of([([2.0, 2.0, 22.0, 2.0, 12.0, 22.0], true)], fill=0x112233FFL)
+  let msg = "Shape First 9th"
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.fill().box(fn(col : view::View) {
+        let _ = col.box(fn(v : view::View) {
+          let _ = v.size(24.0, 24.0).shapes(view::Live::Is([tri]))
+        })
+        let _ = col.box(fn(tv : view::View) {
+          let _ = tv.words(msg, look=view::WordsLook::of(16.0, wrap=false))
+        })
+      })
+    },
+    w=400.0,
+    h=200.0,
+    scale=1.0,
+    windows_beside=true,
+  )
+  set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit {
+    fn(root : view::View) {
+      let _ = root.fill().box(fn(col : view::View) {
+        let _ = col.box(fn(v : view::View) {
+          let _ = v.size(24.0, 24.0).shapes(view::Live::Is([tri]))
+        })
+        let _ = col.box(fn(tv : view::View) {
+          let _ = tv.words(msg, look=view::WordsLook::of(16.0, wrap=false))
+        })
+      })
+    }
+  })
+  t.draw()
+  let mut base_k = -1
+  text_cache.glyphs.each(fn(k, _g) {
+    if base_k < 0 && k >= 0 {
+      base_k = k & 0x0FFFFFFF
+    }
+  })
+  debug_assert(base_k >= 0, "base glyph key discovered")
+
+  // Fill all 8 scale slots before opening the 9th-scale frame.
+  let scales : Array[Double] = [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75]
+  for sc in scales {
+    let gl = glyph(base_k, sc)
+    debug_assert(gl.plot >= 0, "slot fill failed at \{sc}")
+  }
+
+  let fgen0 = text_cache.forget_gen
+  let resets0 = journal_atlas_resets.v
+  let h = hostapi::host()
+  let prev_put_cover = h.atlas_put_cover
+  let prev_glyph_put = h.glyph_put
+  let shape_puts : Array[(Int, Int, Int, Int, Int)] = []
+  let glyph_puts : Array[(Int, Int, Int)] = []
+  h.atlas_put_cover = fn(x : Int, y : Int, w : Int, hh : Int, px : FixedArray[Byte]) -> Bool {
+    shape_puts.push((x, y, w, hh, text_cache.forget_gen))
+    prev_put_cover(x, y, w, hh, px)
+  }
+  h.glyph_put = fn(key : Int, x : Int, y : Int) {
+    glyph_puts.push((x, y, text_cache.forget_gen))
+    prev_glyph_put(key, x, y)
+  }
+
+  let wid = window_open_here("side_9th")
+  debug_assert(wid > 0, "9th-scale side window opened")
+  debug_assert(window_frame(wid, 400.0, 200.0, 3.0, t.time() + 1.0), "9th-scale side window drew")
+
+  h.atlas_put_cover = prev_put_cover
+  h.glyph_put = prev_glyph_put
+
+  debug_assert(text_cache.forget_gen == fgen0 + 1, "9th-scale frame must reset once at frame start")
+  debug_assert(journal_atlas_resets.v == resets0, "frame-start scale overflow reset is told=false")
+  debug_assert(!text_cache.scale_overflow, "scale_overflow cleared after frame-start reset")
+  debug_assert(shape_puts.length() > 0 && glyph_puts.length() > 0, "both shape and glyphs uploaded in 9th-scale frame")
+  for sp in shape_puts {
+    debug_assert(sp.4 == fgen0 + 1, "shape uploaded after frame-start reset, not before")
+  }
+  for gp in glyph_puts {
+    debug_assert(gp.2 == fgen0 + 1, "glyph uploaded after same frame-start reset, zero mid-frame reset")
+  }
+
+  // Verify emitted shape (kind 11) and glyph (kind 1) atlas rects do not overlap.
+  let shape_rects : Array[(Int, Int, Int, Int)] = []
+  let glyph_rects : Array[(Int, Int, Int, Int)] = []
+  as_window(wid, fn() {
+    let sc = view_scene_last()
+    for i in 0..<sc.ninst {
+      let o = i * inst_size
+      let kind = sc.inst[o + 5]
+      if kind == 11.0f {
+        shape_rects.push((
+          sc.inst[o + 12].to_double().round().to_int(),
+          sc.inst[o + 13].to_double().round().to_int(),
+          sc.inst[o + 14].to_double().round().to_int(),
+          sc.inst[o + 15].to_double().round().to_int(),
+        ))
+      } else if kind == 1.0f {
+        glyph_rects.push((
+          sc.inst[o + 12].to_double().round().to_int(),
+          sc.inst[o + 13].to_double().round().to_int(),
+          sc.inst[o + 14].to_double().round().to_int(),
+          sc.inst[o + 15].to_double().round().to_int(),
+        ))
+      }
+    }
+  })
+  debug_assert(shape_rects.length() > 0 && glyph_rects.length() > 0, "scene has both shape and glyph instances")
+  for sr in shape_rects {
+    for gr in glyph_rects {
+      debug_assert(!mwsa_rects_overlap(sr.0, sr.1, sr.2, sr.3, gr.0, gr.1, gr.2, gr.3), "shape and glyph atlas rects must not overlap")
+    }
+    let mut found_shape = false
+    text_cache.glyphs.each(fn(k, gl) {
+      if k <= shape_glyph_key_base && gl.u.round().to_int() == sr.0 && gl.v.round().to_int() == sr.1 {
+        found_shape = true
+      }
+    })
+    debug_assert(found_shape, "shape entry intact in text_cache.glyphs at its emitted UV")
+  }
+
+  window_close_here(wid)
+  t.draw()
+  t.dispose()
+}
+
+test "multi_window_scale_atlas: mid-frame 9th scale defers reset and invalid scales never match sentinel" {
+  let msg = "MidFrame Overflow"
+  let t = Tester::tree(fn(root : view::View) { mwsa_tree(root, msg, false) }, w=400.0, h=160.0, scale=1.0)
+  t.draw()
+
+  // P2 sentinel guard: immediately after reset (cur_scale == -1.0), -1.0 / 0.0 / NaN must miss.
+  let fgen_pre = text_cache.forget_gen
+  glyphs_forget(told=false, reason=Other)
+  debug_assert(text_cache.cur_scale == -1.0 && text_cache.cur_scale_sq == -1, "reset sets -1 sentinel")
+  debug_assert(glyph_scale_slot_peek(-1.0) == -1, "peek rejects -1.0 sentinel")
+  debug_assert(glyph_scale_slot_try(-1.0) == -1, "try rejects -1.0 sentinel")
+  debug_assert(glyph_scale_slot_try(0.0) == -1, "try rejects 0.0")
+  debug_assert(glyph_scale_slot_try(0.0 / 0.0) == -1, "try rejects NaN")
+  debug_assert(glyph_scale_slot_peek(0.0 / 0.0) == -1, "peek rejects NaN")
+  debug_assert(text_cache.cur_scale_sq == -1, "invalid scales must not populate cache")
+  debug_assert(text_cache.forget_gen == fgen_pre + 1, "sentinel check ran after clean reset")
+
+  // Re-draw so we have a valid base glyph and live emitted instances (ninst > 0).
+  t.draw()
+  debug_assert(g().ninst > 0, "frame produced instances")
+  let mut base_k = -1
+  text_cache.glyphs.each(fn(k, _g) {
+    if base_k < 0 && k >= 0 {
+      base_k = k & 0x0FFFFFFF
+    }
+  })
+  debug_assert(base_k >= 0, "base glyph key discovered")
+
+  // Fill all 8 scale slots and place a synthetic shape entry in text_cache.glyphs.
+  let scales : Array[Double] = [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75]
+  for sc in scales {
+    let gl = glyph(base_k, sc)
+    debug_assert(gl.plot >= 0, "slot fill failed at \{sc}")
+  }
+  let shape_key = shape_glyph_key_base - 77
+  let shape_g = Glyph::{ u: 17.0, v: 31.0, gw: 12.0, gh: 12.0, ox: 0.0, oy: 0.0, color: false, plot: -1, in_colour: false, sc: 1.0 }
+  text_cache.glyphs.set(shape_key, shape_g)
+
+  let h = hostapi::host()
+  let prev_glyph = h.glyph
+  let ninth_calls = signals::ref_new(0)
+  h.glyph = fn(key : Int, out : FixedArray[Double]) {
+    ninth_calls.v += 1
+    prev_glyph(key, out)
+  }
+
+  let fgen_mid = text_cache.forget_gen
+  let resets0 = journal_atlas_resets.v
+
+  // Guard 1: ninst > 0 outside paint_phase must defer reset.
+  let prev_pp = paint_phase.v
+  paint_phase.v = 0
+  let gl_ninst = glyph(base_k, 3.0)
+  debug_assert(gl_ninst.plot < 0, "mid-frame (ninst > 0) 9th scale returns no_glyph")
+  debug_assert(text_cache.forget_gen == fgen_mid, "ninst > 0 must not reset atlas mid-frame")
+  debug_assert(text_cache.scale_overflow, "scale_overflow marked when ninst > 0")
+  debug_assert(glyphs_short_owed(), "short-frame redraw owed after mid-frame overflow")
+  debug_assert(ninth_calls.v == 0, "rejected 9th scale must not call h_glyph")
+  debug_assert(text_cache.glyphs.get(shape_key) is Some(sg1) && sg1.u == 17.0 && sg1.v == 31.0, "shape entry intact after ninst > 0 overflow")
+
+  // Guard 2: paint_phase == 1 even when ninst == 0 must also defer reset.
+  let saved_ninst = g().ninst
+  g().ninst = 0
+  paint_phase.v = 1
+  text_cache.scale_overflow = false
+  let gl_pp = glyph(base_k, 3.25)
+  g().ninst = saved_ninst
+  paint_phase.v = prev_pp
+  debug_assert(gl_pp.plot < 0, "paint_phase == 1 9th scale returns no_glyph")
+  debug_assert(text_cache.forget_gen == fgen_mid, "paint_phase == 1 must not reset atlas mid-frame")
+  debug_assert(text_cache.scale_overflow, "scale_overflow marked when paint_phase == 1")
+  debug_assert(ninth_calls.v == 0, "rejected paint_phase == 1 9th scale must not call h_glyph")
+  debug_assert(text_cache.glyphs.get(shape_key) is Some(sg2) && sg2.u == 17.0 && sg2.v == 31.0, "shape entry intact after paint_phase == 1 overflow")
+
+  h.glyph = prev_glyph
+
+  // Next frame triggers text_arrive(), clears scale_overflow, resets once cleanly, and recovers.
+  t.draw()
+  debug_assert(text_cache.forget_gen == fgen_mid + 1, "next frame text_arrive resets exactly once")
+  debug_assert(journal_atlas_resets.v == resets0, "deferred overflow reset is told=false")
+  debug_assert(!text_cache.scale_overflow, "scale_overflow cleared on next frame")
+  debug_assert(!glyphs_short_owed(), "no stale short-frame redraw owed after recovery")
+  let gl_rec = glyph(base_k, 3.0)
+  debug_assert(gl_rec.plot >= 0 && (gl_rec.sc - 3.0).abs() < 0.001, "9th scale draws normally after recovery")
+
+  t.dispose()
+}

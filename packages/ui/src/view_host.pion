@@ -10661,13 +10661,17 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : view::Tree) -> Unit {
         let g_meta = b.glyphs.meta
         let g_vals = b.glyphs.vals
         let k_key = b.kept.key
+        let sl = glyph_scale_slot_peek(raster_sc / raster_zoom)
+        let has_scale = sl >= 0
+        let scale_bits = if has_scale { sl << 28 } else { 0 }
         for i in 0..<gn {
           if paint_ahead_buf.length() >= glyphs_ahead_most {
             break
           }
           let vp = i * 7
-          let key = glyph_sub_at(g_meta[i * 2 + 1], origin_x + g_vals[vp], raster_sc, g_vals[vp + 6])
-          if has_kept && key == k_key[i] {
+          let raw = glyph_sub_at(g_meta[i * 2 + 1], origin_x + g_vals[vp], raster_sc, g_vals[vp + 6])
+          let key = if raw < 0 { raw } else { (raw & glyph_key_mask) | scale_bits }
+          if has_scale && has_kept && key == k_key[i] {
             continue
           }
           paint_ahead_push(key)
@@ -10862,12 +10866,22 @@ fn Ctx::view_rephase_at(self : Ctx, b : ViewBlock, origin_x : Double, sc : Doubl
   let n = b.glyphs.length()
   let g_meta = b.glyphs.meta
   let g_vals = b.glyphs.vals
+  let sc_z = sc / zoom
+  let sl = glyph_scale_slot_try(sc_z)
+  if sl < 0 {
+    if glyph_scale_valid(sc_z) {
+      atlas_ran_short(0, 0, 0)
+    }
+    return false
+  }
+  let scale_bits = sl << 28
   if paint_phase.v == 1 && n >= paint_ahead_min_batch && paint_ahead_able() {
-    let has_kept = b.kept.length() == n
+    let has_kept = b.kept.length() == n && b.kept.gen == text_cache.forget_gen
     let k_key = b.kept.key
     for i in 0..<n {
       let vp = i * 7
-      let key = glyph_sub_at(g_meta[i * 2 + 1], origin_x + g_vals[vp], sc, g_vals[vp + 6])
+      let raw = glyph_sub_at(g_meta[i * 2 + 1], origin_x + g_vals[vp], sc, g_vals[vp + 6])
+      let key = if raw < 0 { raw } else { (raw & glyph_key_mask) | scale_bits }
       if has_kept && key == k_key[i] {
         continue
       }
@@ -10875,7 +10889,7 @@ fn Ctx::view_rephase_at(self : Ctx, b : ViewBlock, origin_x : Double, sc : Doubl
     }
     paint_ahead_flush()
   }
-  if b.kept.length() == n {
+  if b.kept.length() == n && b.kept.gen == text_cache.forget_gen {
     // (one kept a glyph, in the glyphs' order: view_made's. A glyph at another phase than it was made at is taken
     // again, its slot written anew; the rest stay as they were, nothing looked up for them: as a page slides in, most
     // frames move a few of a block's glyphs to their next phase)
@@ -10889,7 +10903,8 @@ fn Ctx::view_rephase_at(self : Ctx, b : ViewBlock, origin_x : Double, sc : Doubl
     let mut ok = true
     for i in 0..<n {
       let vp = i * 7
-      let key = glyph_sub_at(g_meta[i * 2 + 1], origin_x + g_vals[vp], sc, g_vals[vp + 6])
+      let raw = glyph_sub_at(g_meta[i * 2 + 1], origin_x + g_vals[vp], sc, g_vals[vp + 6])
+      let key = if raw < 0 { raw } else { (raw & glyph_key_mask) | scale_bits }
       if key == k_key[i] {
         continue
       }
@@ -10928,7 +10943,9 @@ fn Ctx::view_rephase_at(self : Ctx, b : ViewBlock, origin_x : Double, sc : Doubl
   let mut ok = true
   for i in 0..<n {
     let vp = i * 7
-    if rephased(b, i, glyph_sub_at(g_meta[i * 2 + 1], origin_x + g_vals[vp], sc, g_vals[vp + 6]), sc, zoom) is Option::None {
+    let raw = glyph_sub_at(g_meta[i * 2 + 1], origin_x + g_vals[vp], sc, g_vals[vp + 6])
+    let key = if raw < 0 { raw } else { (raw & glyph_key_mask) | scale_bits }
+    if rephased(b, i, key, sc, zoom) is Option::None {
       ok = false
       break
     }
@@ -10958,10 +10975,16 @@ fn view_rephase_missing(b : ViewBlock, origin_x : Double, sc : Double, zoom : Do
   let g_vals = b.glyphs.vals
   let k_key = b.kept.key
   let gsc = sc / zoom
+  let sl = glyph_scale_slot_peek(gsc)
+  if sl < 0 {
+    return n
+  }
+  let scale_bits = sl << 28
   let mut missing = 0
   for i in 0..<n {
     let vp = i * 7
-    let key = glyph_sub_at(g_meta[i * 2 + 1], origin_x + g_vals[vp], sc, g_vals[vp + 6])
+    let raw = glyph_sub_at(g_meta[i * 2 + 1], origin_x + g_vals[vp], sc, g_vals[vp + 6])
+    let key = if raw < 0 { raw } else { (raw & glyph_key_mask) | scale_bits }
     if key == k_key[i] {
       continue
     }
@@ -10976,15 +10999,19 @@ fn view_rephase_missing(b : ViewBlock, origin_x : Double, sc : Double, zoom : Do
 ///|
 /// Block `b`'s glyphs asked of the host ahead at origin `origin_x` (paint_ahead_push), where it draws them off the
 /// frames' thread: for a block that waits its turn to be taken at its phase.
-fn view_rephase_ask_ahead(b : ViewBlock, origin_x : Double, sc : Double) -> Unit {
+fn view_rephase_ask_ahead(b : ViewBlock, origin_x : Double, sc : Double, zoom : Double) -> Unit {
   let n = b.glyphs.length()
   let g_meta = b.glyphs.meta
   let g_vals = b.glyphs.vals
   let k_key = b.kept.key
+  let sl = glyph_scale_slot_peek(sc / zoom)
+  let has_scale = sl >= 0
+  let scale_bits = if has_scale { sl << 28 } else { 0 }
   for i in 0..<n {
     let vp = i * 7
-    let key = glyph_sub_at(g_meta[i * 2 + 1], origin_x + g_vals[vp], sc, g_vals[vp + 6])
-    if key != k_key[i] && text_cache.glyphs.find_slot(key) < 0 {
+    let raw = glyph_sub_at(g_meta[i * 2 + 1], origin_x + g_vals[vp], sc, g_vals[vp + 6])
+    let key = if raw < 0 { raw } else { (raw & glyph_key_mask) | scale_bits }
+    if !has_scale || (key != k_key[i] && text_cache.glyphs.find_slot(key) < 0) {
       view_slide_ahead.push(key)
     }
   }
@@ -11203,7 +11230,7 @@ fn Ctx::view_glyph_phase_ok(self : Ctx, b : ViewBlock, origin_x : Double, origin
     return self.view_settle(b, origin_x, origin_y, false, plain, sc, zoom)
   }
   if ahead {
-    view_rephase_ask_ahead(b, origin_x, sc)
+    view_rephase_ask_ahead(b, origin_x, sc, zoom)
     b.say(vb_ahead_asked, true)
     b.set_ahead_ux(origin_x)
   }

@@ -954,7 +954,7 @@ pub fn frame_offscreen(view : (Ctx) -> Unit, w : Double, h : Double, scale : Dou
   // Offscreen frames bypass frame_drawn, so they read the host generation here (and tell nothing of the window's:
   // its size and pixels are the window's, not this frame's).
   atlas_said.v = Some(h_atlas_generation())
-  text_arrive()
+  text_arrive(scale=scale)
   text_atlas_trim(t)
   frame_moment.v = t
   frame_serial.v += 1

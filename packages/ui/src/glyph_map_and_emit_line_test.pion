@@ -74,6 +74,8 @@ fn mixed_line(general : Bool, origin : Double, carried : Double) -> EtfRun {
   text_cache.atlas = Some(mono)
   text_cache.colour_atlas = Some(colour)
   text_cache.glyphs.clear()
+  glyph_scales_reset()
+  let scale_bits = glyph_scale_slot(2.0) << 28
   guard mono.place(1, 512, 20, glyph_gone) is Some(a) && mono.place(2, 512, 20, glyph_gone) is Some(b) && colour.place(3, 16, 20, glyph_gone) is Some(c) else { abort("test shelves") }
   etf_check(a.0 != b.0, "two shelves")
   for i in 0..<keys.length() {
@@ -83,7 +85,7 @@ fn mixed_line(general : Bool, origin : Double, carried : Double) -> EtfRun {
     let plot = if i == 2 { c.0 } else if i < 5 { a.0 } else { b.0 }
     let value = if i == 4 { no_glyph } else { map_sample(i, plot, i == 2, if i == 6 { 1.0 } else { 2.0 }) }
     for phase in 0..<4 {
-      text_cache.glyphs.set((keys[i] & 0x03FFFFFF) | (phase << 26), value)
+      text_cache.glyphs.set((keys[i] & 0x03FFFFFF) | (phase << 26) | scale_bits, value)
     }
   }
   let old_origin = glyph_origin_x.v

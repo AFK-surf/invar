@@ -965,6 +965,7 @@ pub fn reset_glyph_atlas() -> Unit {
   glyphs_lost.v = true
   glyph_moves.v += 1
   text_cache.glyphs.clear()
+  glyph_scales_reset()
   text_cache.fonts.clear()
   text_cache.last_font = Option::None
   text_cache.seg_fonts.clear()

@@ -572,15 +572,13 @@ static void frame_begins(void) {
   refusals->in_frame = 0;
 }
 
-// Drawn at this many pixels a point (the screen the window is on): a change draws every glyph again, as a face's does
-// (the app places a glyph by its pixels at the scale it was drawn at).
+// Drawn at this many pixels a point (the screen the window is on): the app keys glyphs by quantized scale, so a
+// change drops only pending prewarmed rasters from the old scale without moving the atlas generation on.
 void mb_text_set_scale(double scale) {
   frame_begins();
   if (scale == text_scale) return;
   text_scale = scale;
   ahead_forget();
-  generation++;
-  publish_gen();
 }
 
 int32_t mb_host_face_add(int32_t face, moonbit_string_t path, int32_t weight) {
