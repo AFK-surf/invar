@@ -155,7 +155,7 @@ test "list cull glyphs: a long message's lines far past the list's cut left out,
   let moves : Array[(Int, Double)] = [(4, 0.0), (4, 300.0), (4, 310.0), (4, 900.0), (4, 1500.0), (4, 1510.0), (4, 2400.0), (4, 0.0)]
   let on = lcg_run(true, 120, moves)
   let off = lcg_run(false, 120, moves)
-  ltc_same(LtcRun::{ shown: on.shown, all: [], walked: [], left: 0, passed: 0 }, LtcRun::{ shown: off.shown, all: [], walked: [], left: 0, passed: 0 }, "a long message")
+  ltc_same(LtcRun::{ shown: on.shown, all: [], walked: [], cut: [], left: 0, passed: 0, again: [] }, LtcRun::{ shown: off.shown, all: [], walked: [], cut: [], left: 0, passed: 0, again: [] }, "a long message")
   ltc_check(on.left > 0, "the long message's lines left out: \{on.left}")
   let mut far_on = 0
   let mut far_off = 0
@@ -184,7 +184,7 @@ test "list cull glyphs: a column scrolling keeps its band ahead and little behin
   moves.push((2, y))
   let on = lcg_run(true, 40, moves, rest=24)
   let off = lcg_run(false, 40, moves, rest=24)
-  ltc_same(LtcRun::{ shown: on.shown, all: [], walked: [], left: 0, passed: 0 }, LtcRun::{ shown: off.shown, all: [], walked: [], left: 0, passed: 0 }, "dragged up and back down")
+  ltc_same(LtcRun::{ shown: on.shown, all: [], walked: [], cut: [], left: 0, passed: 0, again: [] }, LtcRun::{ shown: off.shown, all: [], walked: [], cut: [], left: 0, passed: 0, again: [] }, "dragged up and back down")
   // (dragged up past the first frames: above the window, what it scrolls away from, kept no further than its trail,
   // a row and the cull's room past what it keeps, glided since; below it the whole band)
   let behind = list_cull_trail + 2.0 * (42.0 + 6.0 + 4.0) + 16.0 * 3.0
@@ -202,7 +202,7 @@ test "list cull glyphs: a page slid half off the window across draws none of its
   let moves : Array[(Int, Double)] = [(3, 100.0), (3, 200.0), (3, 200.0), (3, 200.0)]
   let on = lcg_run(true, 4, moves, rest=2)
   let off = lcg_run(false, 4, moves, rest=2)
-  ltc_same(LtcRun::{ shown: on.shown, all: [], walked: [], left: 0, passed: 0 }, LtcRun::{ shown: off.shown, all: [], walked: [], left: 0, passed: 0 }, "slid half off the window")
+  ltc_same(LtcRun::{ shown: on.shown, all: [], walked: [], cut: [], left: 0, passed: 0, again: [] }, LtcRun::{ shown: off.shown, all: [], walked: [], cut: [], left: 0, passed: 0, again: [] }, "slid half off the window")
   let last = on.glyphs.length() - 1
   let right_on = lcg_far(on, last, 1.0e9, 1.0e9, 8.0)
   let right_off = lcg_far(off, last, 1.0e9, 1.0e9, 8.0)
@@ -438,7 +438,7 @@ test "list cull glyphs: rows holding a ring round their words, their page slid h
     let (mixed, nested) = v
     let on = lcg_kept_run(true, mixed, moves, nested~)
     let off = lcg_kept_run(false, mixed, moves, nested~)
-    ltc_same(LtcRun::{ shown: on.shown, all: [], walked: [], left: 0, passed: 0 }, LtcRun::{ shown: off.shown, all: [], walked: [], left: 0, passed: 0 }, "bordered rows, mixed \{mixed}, nested \{nested}")
+    ltc_same(LtcRun::{ shown: on.shown, all: [], walked: [], cut: [], left: 0, passed: 0, again: [] }, LtcRun::{ shown: off.shown, all: [], walked: [], cut: [], left: 0, passed: 0, again: [] }, "bordered rows, mixed \{mixed}, nested \{nested}")
     // (each frame but the first slid to 160 and the first slid further to 240 (walked anew so) and, mixed, the first
     // slid back to 0 (its replies' glyphs left out then drawn anew): rows drawn again as kept)
     for i in 0..<moves.length() {

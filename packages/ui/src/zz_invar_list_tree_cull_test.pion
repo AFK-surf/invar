@@ -107,23 +107,41 @@ fn ltc_walk(s : FixedArray[Float], from : Int, count : Int, frame : Bool, ox : D
 
 // (a long column of messages, each a rounded bubble of words, `rows` of them, `tall` points tall; `side`: every third
 // row holding a strip beside it laid out off the window to the left and to the right, each cut to itself; `void`: every
-// row holding a box cut to no height with words and a bar in it; `focus`: a field at its top)
-fn ltc_chat(root : view::View, scroll : view::Scroll, rows : Int, side : Bool, void : Bool, focus : Option[Field], tall : signals::Signal[Double]) -> Unit {
+// row holding a box cut to no height with words and a bar in it; `focus`: a field at its top, or in its row `field_at`;
+// `faint`: its second row drawn faint as one, its children over one another; `blurred`: it blurred: the list not to be
+// kept as drawn; `small`:
+// every row holding a box of words drawn that much its size)
+fn ltc_chat(root : view::View, scroll : view::Scroll, rows : Int, side : Bool, void : Bool, focus : Option[Field], tall : signals::Signal[Double], field_at~ : Int = -1, faint~ : Bool = false, blurred~ : Bool = false, small~ : Option[signals::Signal[Double]] = Option::None) -> Unit {
   root.fill().ground(0xFFFFFFFFL)
   root.box(fn(top : view::View) {
     top.width(ltc_w).height(fn() { Some(tall.get()) }).shrink(0.0)
     top.scrolls(scroll, fn(held : view::View) {
       held.as_col().pad(8.0).gap(6.0)
       match focus {
-        Some(f) => field(held, f, label="Note", max_lines=1) |> ignore
-        Option::None => ()
+        Some(f) if field_at < 0 => field(held, f, label="Note", max_lines=1) |> ignore
+        _ => ()
       }
       for i in 0..<rows {
         held.box(fn(row : view::View) {
           row.height(42.0).shrink(0.0).as_row()
+          if faint && i == 1 {
+            row.group_alpha(0.5)
+          }
+          if blurred && i == 1 {
+            row.blur(2.0)
+          }
+          match focus {
+            Some(f) if field_at == i => field(row, f, label="Note", max_lines=1) |> ignore
+            _ => ()
+          }
           row.box(fn(m : view::View) {
             m.ground(if i % 2 == 0 { 0xF2F2F7FFL } else { 0x0A84FFFFL }).radius(14.0).pad(10.0).words("Message \{i} of the chat")
           })
+          if small is Some(by) {
+            row.box(fn(m : view::View) {
+              m.scale(fn() { by.get() }).ground(0x34C759FFL).radius(8.0).pad(6.0).words("small \{i}")
+            })
+          }
           if side && i % 3 == 0 {
             row.box(fn(l : view::View) {
               l.over(true, edges=(Some(-700.0), Some(0.0), Option::None, Option::None)).width(300.0).height(40.0).clips(true)
@@ -167,17 +185,24 @@ struct LtcRun {
   shown : Array[Array[String]]
   all : Array[Array[(Double, Double, Double, Double)]]
   walked : Array[Int]
+  // (how many nodes each step left out, on their own or passed over)
+  cut : Array[Int]
   left : Int
   passed : Int
+  // (how many rows each step drew again as kept)
+  again : Array[Int]
 }
 
 // (the chat, or the row of cards (`across`), put at each offset of `steps` in turn, a frame each; its column
 // `short` points tall first and the window's height from step `tall_at` on)
-fn ltc_run(cull : Bool, looks : Bool, steps : Array[Double], across~ : Bool = false, side~ : Bool = false, void~ : Bool = false, focus~ : Bool = false, short~ : Double = ltc_h, tall_at~ : Int = -1, list_only~ : Bool = false) -> LtcRun {
+fn ltc_run(cull : Bool, looks : Bool, steps : Array[Double], across~ : Bool = false, side~ : Bool = false, void~ : Bool = false, focus~ : Bool = false, short~ : Double = ltc_h, tall_at~ : Int = -1, list_only~ : Bool = false, field_at~ : Int = -1, faint~ : Bool = false, blurred~ : Bool = false, edit_at~ : Int = -1, small~ : Double = 0.0, small_at~ : Int = -1) -> LtcRun {
+  // (`edit_at`: the step its field is taken up at, from then on being written in)
+  // (`small`: ltc_chat's, half as big again from step `small_at` on)
   // (`list_only`: the cull on but the list's cut off, as before it; set once the Tester puts its switches back)
   set_view_cull_enabled(cull || list_only)
   let scroll = if across { view::Scroll::across() } else { view::Scroll::list() }
   let tall = signals::signal(short)
+  let by = signals::signal(small)
   let f = if focus { Some(Field::new(text="draft")) } else { Option::None }
   let t = Tester::new(fn(_) { () }, platform=1, w=ltc_w, h=ltc_h, scale=3.0, time=0.0)
   list_tree_cull_enabled.v = !list_only
@@ -188,7 +213,7 @@ fn ltc_run(cull : Bool, looks : Bool, steps : Array[Double], across~ : Bool = fa
     if across {
       ltc_row(root, scroll)
     } else {
-      ltc_chat(root, scroll, 60, side, void, f, tall)
+      ltc_chat(root, scroll, 60, side, void, f, tall, field_at=field_at, faint=faint, blurred=blurred, small=if small > 0.0 { Some(by) } else { Option::None })
     }
   })
   t.draw()
@@ -196,17 +221,29 @@ fn ltc_run(cull : Bool, looks : Bool, steps : Array[Double], across~ : Bool = fa
   t.frame_at(32.0)
   let left0 = list_cull_left.v
   let passed0 = list_cull_passed.v
-  let run = LtcRun::{ shown: [], all: [], walked: [], left: 0, passed: 0 }
+  let run = LtcRun::{ shown: [], all: [], walked: [], cut: [], left: 0, passed: 0, again: [] }
   let mut at = 48.0
   for i in 0..<steps.length() {
     if i == tall_at {
       tall.set(ltc_h)
     }
+    if i == edit_at && f is Some(fld) {
+      fld.focus()
+    }
+    if i == small_at {
+      // (a jump on purpose)
+      sizes_steady.held = false
+      by.set(small * 1.5)
+    }
     scroll.put(steps[i])
+    let r0 = ride_drawn.v
+    let l0 = list_cull_left.v + list_cull_passed.v
     let w0 = paint_nodes_walked.v
     t.frame_at(at)
     at = at + 16.0
+    run.again.push(ride_drawn.v - r0)
     run.walked.push(paint_nodes_walked.v - w0)
+    run.cut.push(list_cull_left.v + list_cull_passed.v - l0)
     let d = ltc_drawn(ltc_w, ltc_h)
     run.shown.push(d.shown)
     run.all.push(d.all)
@@ -440,12 +477,73 @@ test "list tree cull: a picture in a box cut to no height in a list is asked for
   ltc_check(ltc_loads(130.0, true) == 1, "one in sight asked for")
 }
 
-test "list tree cull: a list holding a field leaves nothing out" {
-  let steps = [0.0, 600.0, 0.0]
-  let on = ltc_run(true, false, steps, focus=true)
-  let off = ltc_run(false, false, steps, focus=true)
-  ltc_same(on, off, "a field")
-  ltc_check(on.left == 0 && on.passed == 0, "nothing left out: \{on.left} nodes, \{on.passed} passed over")
+test "list tree cull: a list holding a field at rest leaves out what lies far, the field too" {
+  // (at its top, scrolled far past and back; far below, brought in)
+  for field_at in [-1, 40] {
+    for looks in [false, true] {
+      let on = ltc_run(true, looks, ltc_steps, focus=true, field_at=field_at)
+      let off = ltc_run(false, looks, ltc_steps, focus=true, field_at=field_at)
+      ltc_same(on, off, "a field at \{field_at}, looks \{looks}")
+      ltc_check(on.left + on.passed > 0, "a field at \{field_at}, looks \{looks}: the list left out what lay far")
+      ltc_check(ltc_far_all(on, 2.0 * ltc_band, false) == 0, "a field at \{field_at}, looks \{looks}: nothing drawn past its band")
+    }
+  }
+}
+
+test "list tree cull: a list whose field is being written in leaves nothing out from then on" {
+  // (its caret's next turn asked as it is drawn: taken up in sight, then where the list had left it out)
+  for field_at in [-1, 40] {
+    let steps = [0.0, 600.0, 0.0, 610.0, 0.0, 1200.0]
+    let on = ltc_run(true, false, steps, focus=true, field_at=field_at, edit_at=2)
+    ltc_same(on, ltc_run(false, false, steps, focus=true, field_at=field_at, edit_at=2), "a field at \{field_at} written in")
+    // (as drawn before the list's cut: what else is left out off the window still is)
+    let off = ltc_run(true, false, steps, focus=true, field_at=field_at, edit_at=2, list_only=true)
+    ltc_check(on.cut[1] > 0, "a field at \{field_at} at rest: the list left out what lay far:\{ltc_ints(on.cut)}")
+    for i in 2..<steps.length() {
+      ltc_check(on.cut[i] == 0, "a field at \{field_at} written in: nothing left out at step \{i}:\{ltc_ints(on.cut)}")
+      ltc_check(on.all[i].length() == off.all[i].length(), "a field at \{field_at} written in: all drawn at step \{i}: \{on.all[i].length()} of \{off.all[i].length()}")
+    }
+  }
+}
+
+test "list tree cull: a list not kept as drawn leaves out what lies far past what keeps it from being" {
+  // (a field in it: drawn whole as one with a blurred row in it, which spoils it from there on)
+  for looks in [false, true] {
+    let on = ltc_run(true, looks, ltc_steps, focus=true, blurred=true)
+    let off = ltc_run(false, looks, ltc_steps, focus=true, blurred=true)
+    ltc_same(on, off, "a blurred row, looks \{looks}")
+    ltc_check(on.cut[0] > 0 && on.cut[1] > 0, "a blurred row, looks \{looks}: what lay far left out:\{ltc_ints(on.cut)}")
+  }
+}
+
+test "list tree cull: a list holding a field at rest and a faint row is drawn as drawn whole" {
+  for looks in [false, true] {
+    let on = ltc_run(true, looks, ltc_steps, focus=true, faint=true)
+    let off = ltc_run(false, looks, ltc_steps, focus=true, faint=true)
+    ltc_same(on, off, "a faint row, looks \{looks}")
+    ltc_check(on.cut[1] > 0, "a faint row, looks \{looks}: what lay far left out:\{ltc_ints(on.cut)}")
+  }
+}
+
+test "list tree cull: rows holding what is drawn at another size are drawn again as kept, as drawn anew" {
+  for faint in [false, true] {
+    let steps = [0.0, 100.0, 300.0, 520.0, 700.0, 500.0, 320.0, 0.0]
+    let run = ltc_run(true, true, steps, small=0.5, faint=faint)
+    let mut again = 0
+    for n in run.again { again = again + n }
+    ltc_check(again >= 20, "faint \{faint}: rows drawn as kept:\{ltc_ints(run.again)}")
+    // (each step as a list first scrolled there draws it)
+    for i in 0..<steps.length() {
+      let anew = ltc_run(true, true, [steps[i]], small=0.5, faint=faint)
+      ltc_check(run.shown[i] == anew.shown[0], "faint \{faint}: step \{i} as drawn anew: \{run.shown[i].length()} of \{anew.shown[0].length()}")
+    }
+    // (grown while it shows: none drawn as it was)
+    let grown = ltc_run(true, true, steps, small=0.5, small_at=4, faint=faint)
+    for i in 4..<steps.length() {
+      let anew = ltc_run(true, true, [steps[i]], small=0.75, faint=faint)
+      ltc_check(grown.shown[i] == anew.shown[0], "faint \{faint}: grown, step \{i} as drawn anew")
+    }
+  }
 }
 
 test "list tree cull: a list's cut keeps what lies near what shows and notes how far in what it leaves reaches" {

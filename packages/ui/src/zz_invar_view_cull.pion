@@ -104,6 +104,21 @@ fn view_off_window_held(tree : view::Tree, id : view::NodeId, words : Bool) -> B
   tree_draws_overlay_at(id.at, id.gen)
 }
 
+///|
+/// Whether node `id` is held (view_off_window_held) for being a field alone: no look of its own nor its glyphs', no
+/// document's part, native view, stream or terminal.
+fn list_cull_field_only(tree : view::Tree, id : view::NodeId) -> Bool {
+  tree_fields.contains(id) &&
+  !(tree.node_looks_n > 0 && tree.has_node_look(id.at)) &&
+  tree.glyphs_of(id) is None &&
+  !tree_doc_blocks.contains(id) &&
+  !tree_doc_atoms.contains(id) &&
+  !tree_streams.contains(id) &&
+  !tree_terminals.contains(id) &&
+  !tree_natives.contains(id)
+}
+
+///|
 /// Returns whether node `p` at `(x, y)` scaled by `s` — expanded by its drop shadow halo
 /// (`3 * max(blur, 0) * s + 2` around `(x, y + dy * s, w * s, h * s)`, matching Metal and GLES
 /// shadow quad expansion) when it casts a shadow — lies wholly outside `clip_stack[k..k+4]`.

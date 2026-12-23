@@ -376,9 +376,16 @@ fn Ctx::nav_page_admit_why(self : Ctx) -> String {
 /// draws its words as its paint_cache keeps them, nothing by the clock: a sliding page holding it may be held as its
 /// picture (its redraws, words and hint compared before that is drawn again, NavPageField).
 fn Ctx::nav_page_field_idle(self : Ctx, id : view::NodeId, tf : TreeField) -> Bool {
+  tf.measured_rev > 0 && self.tree_field_rests(id, tf)
+}
+
+///|
+/// Whether field `tf` (node `id`) is not being worked on, laid out yet or not (Ctx::nav_page_field_idle, a list leaving
+/// it out far from what it shows: list_cull_needs_whole).
+fn Ctx::tree_field_rests(self : Ctx, id : view::NodeId, tf : TreeField) -> Bool {
   let st = tf.st
   guard tree_said_of.get(id) is Some(said) else { return false }
-  if tf.editing || tf.down is Some(_) || tf.word_drag || tf.scrolling || tf.bar || tf.strayed || tf.measured_rev <= 0 {
+  if tf.editing || tf.down is Some(_) || tf.word_drag || tf.scrolling || tf.bar || tf.strayed {
     return false
   }
   if st.marked != "" || st.floating is Some(_) || st.menu || st.handle || st.sel_handles || st.scroll != 0.0 ||
@@ -398,6 +405,33 @@ fn Ctx::nav_page_field_idle(self : Ctx, id : view::NodeId, tf : TreeField) -> Bo
 }
 
 ///|
+/// Field `tf` (node `id`) as it is drawn now.
+fn nav_page_field_now(id : view::NodeId, tf : TreeField) -> NavPageField {
+  // (read so: a paint drawing it from what was kept of it is told as it is drawn again, as one going through it is)
+  tf.drawn.get() |> ignore
+  let st = tf.st
+  // (its colours as this frame's paint reads them, `colors_by`, paint_tree_field)
+  let (ink, hint_color) = match tf.view.lent(tree_field_colors_lent) {
+    Some(colors) => {
+      let (ink, hint_c, _) = colors()
+      (ink, hint_c)
+    }
+    None => (st.color, st.ph_color)
+  }
+  NavPageField::{
+    id,
+    drawn_rev: tf.drawn_rev,
+    measured_rev: tf.measured_rev,
+    text: st.text,
+    secret: st.secret,
+    hint: if st.text == "" { (tf.hint)() } else { "" },
+    ph_shown: if st.text == "" { st.ph_shown() } else { 0L },
+    ink,
+    hint_color,
+  }
+}
+
+///|
 /// The fields sliding page `id` holds as they are drawn now, all idle (Ctx::nav_page_field_idle): none where any is not.
 fn Ctx::nav_page_fields(self : Ctx, tree : view::Tree, id : view::NodeId) -> Option[Array[NavPageField]] {
   if tree_fields.is_empty() {
@@ -407,28 +441,7 @@ fn Ctx::nav_page_fields(self : Ctx, tree : view::Tree, id : view::NodeId) -> Opt
   for eid in tree_fields.keys() {
     if tree.holds(id, eid) {
       guard tree_fields.get(eid) is Some(tf) && self.nav_page_field_idle(eid, tf) else { return None }
-      // (read so: a paint drawing it from the picture is told as it is drawn again, as one going through it is)
-      tf.drawn.get() |> ignore
-      let st = tf.st
-      // (its colours as this frame's paint reads them, `colors_by`, paint_tree_field)
-      let (ink, hint_color) = match tf.view.lent(tree_field_colors_lent) {
-        Some(colors) => {
-          let (ink, hint_c, _) = colors()
-          (ink, hint_c)
-        }
-        None => (st.color, st.ph_color)
-      }
-      out.push(NavPageField::{
-        id: eid,
-        drawn_rev: tf.drawn_rev,
-        measured_rev: tf.measured_rev,
-        text: st.text,
-        secret: st.secret,
-        hint: if st.text == "" { (tf.hint)() } else { "" },
-        ph_shown: if st.text == "" { st.ph_shown() } else { 0L },
-        ink,
-        hint_color,
-      })
+      out.push(nav_page_field_now(eid, tf))
     }
   }
   Some(out)
@@ -593,7 +606,7 @@ fn Ctx::nav_page_forces(self : Ctx, tree : view::Tree, id : view::NodeId) -> Boo
   }
   // (none of what keeps a list flat but its glass: an old view, bones, what is worked on as the frame ends, a field
   // in use (one at rest drawn as it will stay), a document, what is raised, a stream, a native view)
-  let why = if (tree.subtree_list_flat_detail(id) & 2) != 0 {
+  let why = if (tree.subtree_list_flat_detail(id) & 18) != 0 {
     "forces:old_view_or_bones"
   } else {
     let need = self.nav_page_needs_coordinates(tree, id)

@@ -1,0 +1,137 @@
+// A list drawn whole as one (ListRiding) holding a field at rest, a row faded as one (View::group_alpha) or a shape filled
+// with a gradient is drawn again as kept, moved by its header alone, as any other is: each frame it glides through draws
+// what a list first scrolled there draws, walking none of its rows; what changes in any of them is drawn at once.
+
+import "paint"
+import "signals"
+import "view"
+
+fn lkp_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    halt::saying(msg, loc="zz_invar_list_keep_test.pion")
+  }
+}
+
+// (what is done to it before the frame of a step: nothing, its field written in, its words or colour or its faint row's opacity set)
+enum LkpDo {
+  Nothing
+  Focus
+  Words
+  Ink
+  Fade
+}
+
+struct LkpRun {
+  shown : Array[Array[String]]
+  walked : Array[Int]
+}
+
+fn lkp_run(steps : Array[Double], field~ : Bool = false, faint~ : Bool = false, slope~ : Bool = false, act~ : LkpDo = Nothing, act_at~ : Int = -1) -> LkpRun {
+  let scroll = view::Scroll::list()
+  let a = signals::signal(0.5)
+  let ink = signals::signal(0x1D1D1FFFL)
+  let f = Field::new(text="draft")
+  let t = Tester::new(fn(_) { () }, platform=1, w=ltc_w, h=ltc_h, scale=3.0, time=0.0)
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  t.check_looks(true)
+  let fall = paint::linear_gradient(from=0xFF3B30FFL, to=0x0A84FFFFL, angle=180.0)
+  let box_pts = [([0.0, 0.0, 24.0, 0.0, 24.0, 24.0, 0.0, 24.0], true)]
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.scrolls(scroll, fn(held : view::View) {
+      held.as_col().pad(8.0).gap(6.0)
+      for i in 0..<60 {
+        held.box(fn(row : view::View) {
+          row.height(42.0).shrink(0.0).as_row()
+          if faint && i == 8 {
+            row.group_alpha(fn() { a.get() })
+          }
+          row.box(fn(m : view::View) {
+            m.ground(if i % 2 == 0 { 0xF2F2F7FFL } else { 0x0A84FFFFL }).radius(14.0).pad(10.0).words("Message \{i} of the chat")
+          })
+          if field && i == 9 {
+            field(row, f, colors_by=fn() { (ink.get(), 0x8E8E93FFL, 0x0A84FFFFL) }, label="Note", max_lines=1) |> ignore
+          }
+          if slope && i == 10 {
+            row.box(fn(v : view::View) { v.size(24.0, 24.0).shapes([paint::shape_of(box_pts, fill_gradient=Some(fall))]) })
+          }
+        })
+      }
+    })
+  })
+  t.draw()
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+  let run = LkpRun::{ shown: [], walked: [] }
+  let mut at = 48.0
+  for i in 0..<steps.length() {
+    if i == act_at {
+      match act {
+        Nothing => ()
+        Focus => f.focus()
+        Words => f.set("other words")
+        Ink => ink.set(0xFF3B30FFL)
+        Fade => a.set(0.8)
+      }
+    }
+    scroll.put(steps[i])
+    let w0 = paint_nodes_walked.v
+    t.frame_at(at)
+    at = at + 16.0
+    run.walked.push(paint_nodes_walked.v - w0)
+    run.shown.push(ltc_drawn(ltc_w, ltc_h).shown)
+  }
+  t.dispose()
+  run
+}
+
+// (glides within the band kept round what shows)
+let lkp_steps : Array[Double] = [100.0, 108.0, 120.0, 136.0, 150.0, 141.0]
+
+fn lkp_glides(what : String, field~ : Bool = false, faint~ : Bool = false, slope~ : Bool = false) -> Unit {
+  let run = lkp_run(lkp_steps, field~, faint~, slope~)
+  for i in 0..<lkp_steps.length() {
+    let anew = lkp_run([lkp_steps[i]], field~, faint~, slope~)
+    lkp_check(run.shown[i] == anew.shown[0], "\{what}: step \{i} as drawn anew: \{run.shown[i].length()} of \{anew.shown[0].length()}")
+    lkp_check(i == 0 || run.walked[i] < 20, "\{what}: moved by its header alone:\{ltc_ints(run.walked)}")
+  }
+}
+
+test "list keep: a list holding a field at rest glides on its header alone" {
+  lkp_glides("a field", field=true)
+}
+
+test "list keep: a list holding a row faded as one glides on its header alone" {
+  lkp_glides("a faint row", faint=true)
+}
+
+test "list keep: a list holding a shape filled with a gradient glides on its header alone" {
+  lkp_glides("a gradient", slope=true)
+}
+
+test "list keep: a list holding all three glides on its header alone" {
+  lkp_glides("all three", field=true, faint=true, slope=true)
+}
+
+test "list keep: what changes in what a list keeps is drawn at once" {
+  for act in [Words, Ink, Fade] {
+    let run = lkp_run(lkp_steps, field=true, faint=true, act~, act_at=3)
+    let was = lkp_run(lkp_steps, field=true, faint=true)
+    for i in 0..<lkp_steps.length() {
+      if i < 3 {
+        lkp_check(run.shown[i] == was.shown[i], "step \{i}: nothing changed yet")
+      } else {
+        let anew = lkp_run([lkp_steps[i], lkp_steps[i]], field=true, faint=true, act~, act_at=0)
+        lkp_check(run.shown[i] != was.shown[i], "step \{i}: drawn otherwise once it changed")
+        lkp_check(run.shown[i] == anew.shown[1], "step \{i}: what it changed to as drawn anew: \{run.shown[i].length()} of \{anew.shown[1].length()}")
+      }
+    }
+  }
+}
+
+test "list keep: a list whose field is taken up is walked each frame from then on" {
+  let run = lkp_run(lkp_steps, field=true, act=Focus, act_at=3)
+  lkp_check(run.walked[1] < 20 && run.walked[2] < 20, "at rest: moved by its header alone:\{ltc_ints(run.walked)}")
+  lkp_check(run.walked[3] > 20, "taken up: walked:\{ltc_ints(run.walked)}")
+}

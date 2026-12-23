@@ -296,3 +296,19 @@ test "perf92: empty glyph sentinels stay unmutated and inst_owners columns stay 
   }
   t.dispose()
 }
+
+test "perf92: ride_scan_range keeps a gradient piece that begins before its box, not a plain piece tagged for its cycle" {
+  for slope in [true, false] {
+    let inst : FixedArray[Float] = FixedArray::make(inst_size, 0.0)
+    inst[5] = 11.0f
+    inst[20] = -0.0035f
+    if slope {
+      inst[22] = 0.04f
+    }
+    let (bands, glasses, _, _, groupable) = ride_scan_range(
+      inst, FixedArray::make(1, 0), 0, 1, FixedArray::make(clip_n, 0.0), empty_ride_ints, empty_ride_ints, false, 0, true,
+    )
+    u92_check(groupable == slope, "a piece below 0 in slot 20, gradient \{slope}: groupable \{groupable}")
+    u92_check(bands.is_empty() && glasses.is_empty(), "no glass nor band, gradient \{slope}")
+  }
+}
