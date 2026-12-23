@@ -1,0 +1,145 @@
+// The pointer's shape over what is pressed: an arrow over a control, a hand over a link, words picked under a control or
+// unseen no I-beam, an open hand closed on what it holds.
+
+///|
+fn cs_check(t : Tester, x : Double, y : Double, shape : view::Cursor, what : String) -> Unit {
+  t.move_to(x, y)
+  if t.cursor() != shape {
+    halt::saying("cursor_shape_test: \{what}: \{t.cursor().to_string()}, not \{shape.to_string()}", loc="cursor_shape_test.pion")
+  }
+}
+
+///|
+/// A box 100 by 40 in `root`, called `name` in `role`, pressed.
+fn cs_pressed(root : view::View, role : view::Role, name : String) -> view::View {
+  root.box(fn(b) {
+    b.width(100.0).height(40.0).shrink(0.0).says(view::said(role, label=name)).on_press(fn() { () }) |> ignore
+  })
+}
+
+///|
+fn cs_words(v : view::View, s : String) -> Unit {
+  v.words_runs(view::Live::Is([text::plain(s)]), ink=0x333333FFL, look=view::WordsLook::of(15.0, line=20.0)) |> ignore
+}
+
+test "cursor shape: a control shows the arrow and a link the hand; every control the hand where the app says so, at once" {
+  let tree : signals::Ref[Option[view::Tree]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    tree.v = Some(root.tree)
+    root.width(200.0).height(200.0)
+    cs_pressed(root, .Button, "Save") |> ignore
+    cs_pressed(root, .Link, "Docs") |> ignore
+    cs_pressed(root, .Tab, "Files") |> ignore
+    root.box(fn(b) { b.width(100.0).height(40.0).shrink(0.0).says(view::said(.Group, label="Dismiss")).on_press(fn() { () }) |> ignore }) |> ignore
+  }, w=200.0, h=200.0)
+  t.draw()
+  cs_check(t, 50.0, 20.0, .Arrow, "a button")
+  cs_check(t, 50.0, 60.0, .Hand, "a link")
+  cs_check(t, 50.0, 100.0, .Arrow, "a tab")
+  cs_check(t, 50.0, 140.0, .Arrow, "what is pressed and no control by its role (a scrim)")
+  cs_check(t, 50.0, 180.0, .Arrow, "nothing")
+  t.move_to(50.0, 20.0)
+  match tree.v {
+    Some(tr) => {
+      tr.hand_over_presses(true)
+      debug_assert(t.cursor() == .Hand, "a still pointer over a button told at once")
+      cs_check(t, 50.0, 60.0, .Hand, "a link where every control shows it")
+      cs_check(t, 50.0, 180.0, .Arrow, "nothing where every control shows it")
+    }
+    None => debug_assert(false, "no tree")
+  }
+  t.dispose()
+}
+
+test "cursor shape: words picked with the pointer show no I-beam in a control, nor under what takes the press over them" {
+  let t = Tester::tree(fn(root : view::View) {
+    words_picked(root)
+    root.width(300.0).height(200.0)
+    root.box(fn(v) { cs_words(v.width(200.0).height(20.0).shrink(0.0), "Read and picked here") }) |> ignore
+    let b = cs_pressed(root, .MenuItem, "Copy link")
+    b.box(fn(v) { cs_words(v, "Copy link") }) |> ignore
+    root.box(fn(v) { cs_words(v.width(200.0).height(20.0).shrink(0.0), "Covered by a card") }) |> ignore
+    root.box(fn(card) {
+      card.over(true, edges=(Some(0.0), Some(60.0), None, None)).width(60.0).height(20.0).on_drag(fn(_d) { () }) |> ignore
+    }) |> ignore
+  }, w=300.0, h=200.0)
+  t.draw()
+  cs_check(t, 20.0, 10.0, .IBeam, "words read")
+  cs_check(t, 20.0, 30.0, .Arrow, "a menu item's own words")
+  cs_check(t, 20.0, 70.0, .Arrow, "words under a card")
+  cs_check(t, 100.0, 70.0, .IBeam, "the same words beside it")
+  t.dispose()
+}
+
+test "cursor shape: words in a group faded out whole show no I-beam and are not picked, a still pointer told as they go and come" {
+  let seen = signals::signal(0.0)
+  let t = Tester::tree(fn(root : view::View) {
+    words_picked(root)
+    root.width(300.0).height(100.0)
+    root.box(fn(v) { cs_words(v.width(200.0).height(20.0).shrink(0.0), "Above") }) |> ignore
+    root.box(fn(g) {
+      g.height(20.0).shrink(0.0).group_alpha(view::Live::By(fn() { seen.get() })) |> ignore
+      g.box(fn(v) { cs_words(v.width(200.0).height(20.0), "Unseen") }) |> ignore
+    }) |> ignore
+    root.box(fn(v) { cs_words(v.width(200.0).height(20.0).shrink(0.0), "Below") }) |> ignore
+  }, w=300.0, h=100.0)
+  t.draw()
+  cs_check(t, 20.0, 30.0, .Arrow, "words unseen")
+  t.drag(2.0, 30.0, 120.0, 30.0, steps=4)
+  debug_assert(!picked_words().contains("Unseen"), "picked though unseen")
+  t.drag(1.0, 10.0, 190.0, 50.0, steps=6)
+  let across = picked_words()
+  debug_assert(across.contains("Above") && across.contains("Below") && !across.contains("Unseen"), "picked across it: \{across}")
+  t.move_to(20.0, 30.0)
+  for on in [true, false, true] {
+    seen.set(if on { 1.0 } else { 0.0 })
+    t.frame(ms=16.0)
+    debug_assert(t.cursor() == (if on { view::Cursor::IBeam } else { view::Cursor::Arrow }), "a still pointer, seen \{on}: \{t.cursor().to_string()}")
+  }
+  // (from the other end: a second press on the same spot would be a double click)
+  t.drag(190.0, 50.0, 1.0, 10.0, steps=6)
+  debug_assert(picked_words().contains("Unseen"), "picked across it as it is seen: \{picked_words()}")
+  t.dispose()
+}
+
+test "cursor shape: a still pointer is told as a group under it fades out by the clock" {
+  let going = signals::signal(false)
+  let start = signals::ref_new(-1.0)
+  let t = Tester::tree(fn(root : view::View) {
+    words_picked(root)
+    root.width(300.0).height(100.0)
+    root.box(fn(v) {
+      v.group_alpha(view::Live::By(fn() {
+        if !going.get() { return 1.0 }
+        if start.v < 0.0 { start.v = v.cause_at() }
+        let gone = v.drawn_while(fn(at) { at < start.v + 100.0 }) - start.v
+        1.0 - dclamp(gone / 100.0, 0.0, 1.0)
+      })) |> ignore
+      v.box(fn(w) { cs_words(w.width(200.0).height(20.0), "Going") }) |> ignore
+    }) |> ignore
+  }, w=300.0, h=100.0)
+  t.draw()
+  cs_check(t, 20.0, 10.0, .IBeam, "words seen")
+  going.set(true)
+  t.frame(ms=16.0)
+  debug_assert(t.cursor() == .IBeam, "still seen as it goes")
+  for _i in 0..<12 { t.frame(ms=16.0) }
+  debug_assert(t.cursor() == .Arrow, "told once it is gone")
+  t.dispose()
+}
+
+test "cursor shape: an open hand closes on what it holds, wherever it is carried, and opens as it is let go" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.width(300.0).height(100.0)
+    root.box(fn(b) { b.width(60.0).height(40.0).cursor(view::Cursor::Grab).on_drag(fn(_d) { () }, captures=true) |> ignore }) |> ignore
+  }, w=300.0, h=100.0)
+  t.draw()
+  cs_check(t, 30.0, 20.0, .Grab, "over it")
+  t.press_at(30.0, 20.0)
+  debug_assert(t.cursor() == .Grabbing, "held")
+  cs_check(t, 200.0, 80.0, .Grabbing, "carried off it")
+  t.release(200.0, 80.0)
+  debug_assert(t.cursor() == .Arrow, "let go off it")
+  cs_check(t, 30.0, 20.0, .Grab, "over it again")
+  t.dispose()
+}

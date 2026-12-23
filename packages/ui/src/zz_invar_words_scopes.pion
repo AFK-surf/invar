@@ -156,6 +156,15 @@ fn words_region_of(tree : view::Tree) -> Option[WordsRegion] {
 }
 
 ///|
+/// Whether node `id` (at `at`) is a group faded out whole (View::group_alpha at none): what it holds is drawn at its own
+/// alpha within it, and nothing of it seen, so none of it is picked nor shows the I-beam. All it holds is passed over,
+/// but while anything flies (drawn where its flight has it, by what may not hold it: each words then asked for itself,
+/// Tree::in_unseen_group).
+fn WordsRegion::unseen(self : WordsRegion, at : Int, id : view::NodeId) -> Bool {
+  !self.flying && self.tree.group_alpha_at(at, id.gen) <= 0.0
+}
+
+///|
 /// Whether node `id`, at `ord` in the order the walk goes through, holds nothing that can be picked, nor is: neither a
 /// node lending a scope (words_picked) nor holding one, nor held by one. What lends one is
 /// marked as it is gone through: all it holds, coming next in the order, held by it.

@@ -2448,6 +2448,22 @@ void mb_app_sync_canvas_hover(int wid) {
   }
   mac_canvas_leave(self, self.wid, NO);
 }
+// A corner's resizing cursor where AppKit has none public (before macOS 15): its sideways one turned an eighth, `turn` in
+// degrees, about its middle.
+static NSCursor *cursor_turned(CGFloat turn) {
+  NSImage *from = NSCursor.resizeLeftRightCursor.image;
+  NSSize z = from.size;
+  CGFloat d = ceil(hypot(z.width, z.height));
+  NSImage *to = [NSImage imageWithSize:NSMakeSize(d, d) flipped:NO drawingHandler:^BOOL(NSRect r) {
+    NSAffineTransform *t = [NSAffineTransform transform];
+    [t translateXBy:NSMidX(r) yBy:NSMidY(r)];
+    [t rotateByDegrees:turn];
+    [t concat];
+    [from drawInRect:NSMakeRect(-z.width / 2, -z.height / 2, z.width, z.height)];
+    return YES;
+  }];
+  return [[NSCursor alloc] initWithImage:to hotSpot:NSMakePoint(d / 2, d / 2)];
+}
 static NSCursor *cursor_of(int kind) {
   switch (kind) {
     case 1: return NSCursor.pointingHandCursor;
@@ -2459,7 +2475,7 @@ static NSCursor *cursor_of(int kind) {
     case 7: return NSCursor.crosshairCursor;
     case 8: return NSCursor.operationNotAllowedCursor;
     // a corner's, top left to bottom right (9) and top right to bottom left (10): the window's own corner cursors,
-    // public from macOS 15; before it AppKit has none public, and the crosshair stands for them
+    // public from macOS 15; before it AppKit has none public, and its sideways one turned stands for them
     case 9:
     case 10:
 #if defined(__MAC_15_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_15_0
@@ -2468,7 +2484,14 @@ static NSCursor *cursor_of(int kind) {
                                                                  : NSCursorFrameResizePositionTopRight
                                           inDirections:NSCursorFrameResizeDirectionsAll];
 #endif
-      return NSCursor.crosshairCursor;
+    {
+      static NSCursor *down, *up;
+      if (!down) {
+        down = cursor_turned(-45);
+        up = cursor_turned(45);
+      }
+      return kind == 9 ? down : up;
+    }
     default: return NSCursor.arrowCursor;
   }
 }
@@ -2940,6 +2963,12 @@ static int shift_down(void) {
 
 // ---- NSTextInputClient ----
 
+// (the pointer out of the way of the words a key writes, back as the mouse moves, as in AppKit's own fields: by a key
+// alone, never by dictation, a paste or the app)
+#define MB_KEY_WROTE_WORDS() \
+  do { \
+    if (NSApp.currentEvent.type == NSEventTypeKeyDown) [NSCursor setHiddenUntilMouseMoves:YES]; \
+  } while (0)
 #include "mac_ime.h"
 
 @end

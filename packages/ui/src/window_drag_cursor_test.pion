@@ -46,7 +46,7 @@ test "window drag area shows the arrow over selectable text beneath it" {
   t.move_to(60.0, 11.0)
   wdc_check(t.cursor() == view::Cursor::IBeam, "selectable text outside drag bar must show IBeam")
   t.move_to(10.0, 11.0)
-  wdc_check(t.cursor() == view::Cursor::Hand, "button inside drag bar must show Hand")
+  wdc_check(t.cursor() == view::Cursor::Arrow, "button inside drag bar must show Arrow, not the I-beam of the text under it")
   t.move_to(40.0, 11.0)
   wdc_check(t.drags_window_at(40.0, 11.0), "point (40, 11) must be in window drag area")
   wdc_check(t.cursor() == view::Cursor::Arrow, "window drag area over selectable text must show Arrow")

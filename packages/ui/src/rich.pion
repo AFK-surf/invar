@@ -3033,7 +3033,9 @@ pub fn Ctx::rich(self : Ctx, runs : Array[text::Run], key? : String, style? : Te
   for k, r in runs {
     if link_starts(runs, k) {
       let link = r.link
-      self.on_press(link_id(base, runs, k), fn() { on_link(link) })
+      let id = link_id(base, runs, k)
+      self.on_press(id, fn() { on_link(link) })
+      self.cursor(id, view::Cursor::Hand)
     }
   }
   // a link right clicked (a pointer's secondary button: a desktop's long press) told as held, at once; its menu the

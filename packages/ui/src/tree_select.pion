@@ -829,7 +829,7 @@ fn tree_sel_for_key(base : SelKey, want_layer : SelLayer) -> (Bool, Option[SelTa
     return (false, Option::None)
   }
   guard tree.drawn_one(nid) is Some((c, x, y, a, s, _, _, _)) else { return (false, Option::None) }
-  if c.runs.is_empty() || a <= 0.0 {
+  if c.runs.is_empty() || a <= 0.0 || tree.in_unseen_group(nid) {
     return (true, Option::None)
   }
   guard sel_target_boxes(tree, v, nid, x, y, c.w, c.h, s, c.runs) is Some(boxes) else {
@@ -842,7 +842,7 @@ fn tree_sel_for_key(base : SelKey, want_layer : SelLayer) -> (Bool, Option[SelTa
 ///|
 /// The paragraphs of the window's tree that can be picked as it is laid out and shown now (what an event finds: the
 /// tree laid out as of its moment), in the order they are drawn: a node's words in pieces where what holds it says so
-/// (words_picked), drawn (not clear, not laid out nowhere), taking input (none under a modal layer over it), each with
+/// (words_picked), drawn (not clear, not in a group faded out whole, not laid out nowhere), taking input (none under a modal layer over it), each with
 /// the part of it seen (what holds it cutting it: Tree::seen_bounds), laid out in its own terms as it draws them
 /// (view_runs_laid), as big as it is drawn; none with a finger's pointing.
 /// Callers MUST treat the returned `Array[SelTarget]` as read-only because cache hits return the cached snapshot directly.
@@ -873,10 +873,10 @@ fn tree_sels(finger? : Bool) -> Array[SelTarget] {
       let place_memo = tree.sel_place_memo()
       tree.each_drawn_words_nodes_ord(fn(ord, node_at, cid, cw, ch, _clips, has_runs, x, y, a, s) {
         words_scope_seen.v = words_scope_seen.v + 1
-        if ord >= region.inside_until && region.skips(ord, cid) {
+        if ord >= region.inside_until && region.skips(ord, cid) || region.unseen(node_at, cid) {
           return true
         }
-        if !has_runs || a <= 0.0 || !tree.allows(cid) {
+        if !has_runs || a <= 0.0 || !tree.allows(cid) || region.flying && tree.in_unseen_group(cid) {
           return false
         }
         match tree.view_of(cid) {
@@ -1045,10 +1045,10 @@ fn tree_words_under(x : Double, y : Double, laid? : Bool) -> Bool {
   let seen = signals::ref_new(0)
   // (no marks made: nothing passed over by them, not asked of each node)
   let marked = region.marks is Some(_)
-  tree.each_drawn_words_nodes_ord(fn(ord, _node_at, cid, cw, ch, clips, has_runs, cx, cy, a, s) {
+  tree.each_drawn_words_nodes_ord(fn(ord, node_at, cid, cw, ch, clips, has_runs, cx, cy, a, s) {
     seen.v = seen.v + 1
     // (held by a scope gone through: nothing to ask, as cheap as the whole walk was for it)
-    if found.v || marked && ord >= region.inside_until && region.skips(ord, cid) {
+    if found.v || marked && ord >= region.inside_until && region.skips(ord, cid) || region.unseen(node_at, cid) {
       return true
     }
     // (as the whole walk asked each, the same tests in the same order)
@@ -1058,7 +1058,7 @@ fn tree_words_under(x : Double, y : Double, laid? : Bool) -> Bool {
       if !(x < bx0 || y < by0 || x >= bx1 || y >= by1) {
         match tree.view_of(cid) {
           Some(v) if v.lent(words_picks) is Some(_) && collections::opt_map(v.lent(view::runs_picker), fn(f) { physical_equal(f, words_picker) }) == Some(true) =>
-          found.v = true
+          found.v = !region.flying || !tree.in_unseen_group(cid)
           _ => ()
         }
       }
