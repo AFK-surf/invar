@@ -459,7 +459,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
     a11yGeomTimer = setTimeout(flushA11yGeom, delay);
   }
 
-  function syncA11yElement(node, root, structuralChanged) {
+  function syncA11yElement(node, root) {
     if (node.id === "0") return false;
     const spec = a11yRoleSpec(node.role);
     let el = node.el;
@@ -566,7 +566,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
     }
 
     const last = created ? null : node._last;
-    let semanticChanged = created || structuralChanged;
+    let semanticChanged = created;
 
     if (!last || last.role !== spec.role) {
       if (spec.role) el.setAttribute("role", spec.role);
@@ -906,6 +906,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
     }
 
     let structuralChanged = full;
+    const kidsChangedIds = new Set();
     if (full) {
       cancelA11yGeomTimer();
       pendingA11yGeom.clear();
@@ -932,6 +933,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
         }
         if (prev.kids.length !== n.kids.length || prev.kids.some((k, idx) => k !== n.kids[idx])) {
           structuralChanged = true;
+          kidsChangedIds.add(n.id);
         }
         n.el = prev.el || null;
         n._last = prev._last || null;
@@ -939,6 +941,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
         n.el = null;
         n._last = null;
         structuralChanged = true;
+        kidsChangedIds.add(n.id);
       }
       a11yNodes.set(n.id, n);
     }
@@ -970,17 +973,17 @@ export function attachHostBridge(rt, perfHooks = {}) {
     if (pendingA11yGeom.size === 0) cancelA11yGeomTimer();
 
     let anySemanticOrStruct = structuralChanged;
-    // Parents whose children must be mounted again: all of the batch on a
-    // structural change, and around every element made anew (a role whose tag
+    // Parents whose children must be mounted again: nodes whose kids changed
+    // (or that are new), and around every element made anew (a role whose tag
     // changed), which starts out under the root.
     const remount = new Set();
     for (let i = 0; i < batch.length; i++) {
       const n = batch[i];
       const hadEl = n.el;
-      if (syncA11yElement(n, root, structuralChanged)) {
+      if (syncA11yElement(n, root)) {
         anySemanticOrStruct = true;
       }
-      if (structuralChanged) remount.add(n.id);
+      if (kidsChangedIds.has(n.id)) remount.add(n.id);
       if (n.el && n.el !== hadEl) {
         remount.add(n.id);
         remount.add(n.parent || "0");
