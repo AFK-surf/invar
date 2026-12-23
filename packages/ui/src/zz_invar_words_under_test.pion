@@ -43,13 +43,13 @@ fn wu_whole(x : Double, y : Double) -> Bool {
 /// as it is: its id, its box and its seen bounds (what the walk reads of where it is drawn). Walked again where the tree is
 /// another, where what it places moved (Tree::sel_geometry_rev: its places, laid out, order, lent scopes, runs' geometry),
 /// where it did any other work since (a binding run: an opacity, which sel_geometry_rev leaves to the paint) or the clock
-/// moved (what a column scrolls is drawn off by it); walked whole at each point while the tree says its places are not
-/// still (an order due, a flight, a reveal not begun) or particles fly. Whether it takes the point (Tree::allows: a modal layer over it, as its host says now) and whose picker
+/// moved (what a column scrolls is drawn off by it) or whether particles fly (`has_particle_flights`). Whether it takes the point (Tree::allows: a modal layer over it, as its host says now) and whose picker
 /// it is lent are asked of the tree at each point, as the walk asks them: wu_whole at every point, the walk taken once.
 struct WuSnap {
   mut built : Bool
   mut tree_id : Int
   mut geometry : (Int, Int, Int, Int, Int, Int, Int, Bool)
+  mut particle_flights : Bool
   mut key : Array[Int]
   mut clock : Double
   mut boxes : Array[(view::NodeId, Double, Double, Double, Double, Double, Double, Double, Double)]
@@ -58,7 +58,7 @@ struct WuSnap {
 
 ///|
 fn WuSnap::new() -> WuSnap {
-  WuSnap::{ built: false, tree_id: -1, geometry: (0, 0, 0, 0, 0, 0, 0, false), key: [], clock: 0.0, boxes: [], asked: 0 }
+  WuSnap::{ built: false, tree_id: -1, geometry: (0, 0, 0, 0, 0, 0, 0, false), particle_flights: false, key: [], clock: 0.0, boxes: [], asked: 0 }
 }
 
 ///|
@@ -72,20 +72,18 @@ fn wu_work_key(tree : view::Tree) -> Array[Int] {
 fn WuSnap::whole(self : WuSnap, x : Double, y : Double) -> Bool {
   guard pointing() is Pointing::Mouse && view_app.v is Some(tree) else { return false }
   tree.laid_as_now()
-  // (where the tree says what is drawn where may move by itself: an order due, a flight, a reveal not begun, particles
-  // flying; Tree::sel_geometry_rev's last)
+  // (keep the snapshot across a frozen clock even while flights, reveals, or particles are active;
+  // geometry.7 and particle_flights remain part of the key so any state transition rebuilds it)
   let geometry = tree.sel_geometry_rev()
-  let found = if !geometry.7 || tree.has_particle_flights() {
-    self.built = false
-    self.boxes = []
-    wu_whole(x, y)
-  } else {
+  let found = {
+    let particle_flights = tree.has_particle_flights()
     let key = wu_work_key(tree)
     let clock = h_now()
-    if !self.built || self.tree_id != tree.phys_id() || self.geometry != geometry || self.key != key || self.clock != clock {
+    if !self.built || self.tree_id != tree.phys_id() || self.geometry != geometry || self.particle_flights != particle_flights || self.key != key || self.clock != clock {
       self.built = true
       self.tree_id = tree.phys_id()
       self.geometry = geometry
+      self.particle_flights = particle_flights
       self.key = key
       self.clock = clock
       self.boxes = []

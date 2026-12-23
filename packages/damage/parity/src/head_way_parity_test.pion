@@ -124,9 +124,11 @@ test "head way: a header's path worked out by head_way.h, every moment the app's
   let mut compared = 0
   for _ in 0..<1500 {
     let n = hw_path(r)
+    let ptr = array_data_ptr(n)
+    let (_, _, _, p) = ui::head_way_of_numbers(n)
     for t in hw_moments(r, n) {
       let mine = ui::head_way_at(n, t).to_bits()
-      let host = c_way_at(array_data_ptr(n), t)
+      let host = c_way_at(ptr, t)
       if mine.to_int64() != host {
         panic(
           "header number at " + t.to_string() + " of " + hw_said(n) + ": app " + mine.to_string() + ", host " +
@@ -134,9 +136,8 @@ test "head way: a header's path worked out by head_way.h, every moment the app's
         )
       }
       // (the path's own double too: the float is not all that may differ)
-      let (_, _, _, p) = ui::head_way_of_numbers(n)
       let pd = ui::head_path_at(p, t)
-      hw_check(pd.reinterpret_as_int64() == c_path_at(array_data_ptr(n), t), "path at " + t.to_string() + " of " + hw_said(n))
+      hw_check(pd.reinterpret_as_int64() == c_path_at(ptr, t), "path at " + t.to_string() + " of " + hw_said(n))
       compared += 1
     }
   }
