@@ -7,6 +7,7 @@ import vm from 'node:vm';
 
 const source = readFileSync(new URL('../web/host.js', import.meta.url), 'utf8');
 const png = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 255]);
+const jpeg = Uint8Array.from([255, 216, 255, 224]);
 
 function openVideo() {
   const element = () => ({
@@ -32,7 +33,8 @@ function openVideo() {
   const H = win.__mbhost;
   H.run('test', () => {}, () => {}, () => {}, () => {}, () => {});
   const video = { ...element(), tagName: 'VIDEO', readyState: 2, videoWidth: 640, videoHeight: 360, pause() {} };
-  const draws = [], events = [];
+  // (what is being encoded, each ended by the test: `encodes[i].end(blob)`)
+  const draws = [], events = [], encodes = [];
   const create = document.createElement;
   document.createElement = tag => {
     if (tag === 'video') return video;
@@ -44,16 +46,26 @@ function openVideo() {
         if (type !== 'image/png' || this.width !== 640 || this.height !== 360) return 'data:,';
         return 'data:image/png;base64,' + Buffer.from(png).toString('base64');
       },
+      toBlob(end, type, quality) {
+        if (video.tainted) throw new DOMException('Tainted canvas', 'SecurityError');
+        encodes.push({ end, type, quality, w: this.width, h: this.height });
+      },
     };
   };
   const id = H.viewOpen(1, 'video/mp4');
   H.setOutside((...event) => events.push(event));
-  async function control(op, state) {
-    H.viewControl(id, op, 0);
+  async function control(op, state, value = 0) {
+    H.viewControl(id, op, value);
     await Promise.resolve();
     assert.deepEqual(events.splice(0), state === undefined ? [] : [[6, id, state]]);
   }
-  return { H, id, video, draws, control };
+  // the `i`th frame encoded, as `bytes` (none: it could not be), and what the app is told of it
+  async function encoded(i, state, bytes = jpeg) {
+    encodes[i].end(bytes && new Blob([bytes]));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.deepEqual(events.splice(0), state === undefined ? [] : [[6, id, state]]);
+  }
+  return { H, id, video, draws, control, encodes, encoded };
 }
 
 test('a grab freezes one frame, then direct reads capture live video again', async () => {
@@ -85,7 +97,7 @@ test('undecoded, empty and tainted frames fail and discard any prior grab', asyn
   }
 });
 
-test('cancel is silent, grab_shown fails, and closing drops an unread grab', async () => {
+test('cancel is silent, a grab that fails or is dropped leaves none, and closing drops an unread one', async () => {
   const { H, id, video, control } = openVideo();
   await control(21, 1);
   await control(23);
@@ -94,8 +106,8 @@ test('cancel is silent, grab_shown fails, and closing drops an unread grab', asy
   assert.deepEqual(H.viewStill(id), new Uint8Array(0));
   video.readyState = 2;
   await control(21, 1);
-  await control(22, -1);
   video.readyState = 1;
+  await control(22, -1);
   assert.equal(H.viewText(id, 2), '-1');
   assert.deepEqual(H.viewStill(id), new Uint8Array(0));
   video.readyState = 2;
@@ -103,6 +115,76 @@ test('cancel is silent, grab_shown fails, and closing drops an unread grab', asy
   H.viewClose(id);
   assert.equal(H.viewText(id, 2), '');
   assert.deepEqual(H.viewStill(id), new Uint8Array(0));
+});
+
+test('grab_shown: the frame as it was asked for, no bigger than asked, told once it is encoded', async () => {
+  const { H, id, video, draws, control, encodes, encoded } = openVideo();
+  // (640 × 360: no bigger than 320, then all of it where more is asked or nothing is said)
+  for (const [i, [side, w, h]] of [[320, 320, 180], [1600, 640, 360], [0, 640, 360]].entries()) {
+    await control(22, undefined, side);
+    assert.deepEqual(draws[i], [video, 0, 0, w, h], 'drawn as it is asked for');
+    const { type, quality, w: cw, h: ch } = encodes[i];
+    assert.deepEqual([type, quality, cw, ch], ['image/jpeg', 0.9, w, h]);
+    assert.equal(H.viewText(id, 2), '', 'not there before it is encoded');
+    await encoded(i, 1);
+    assert.equal(H.viewText(id, 2), '2');
+    assert.deepEqual(new Uint8Array(H.viewStill(id)), jpeg);
+  }
+});
+
+test('grab_shown: undecoded, tainted or not encoded, it fails', async () => {
+  const { H, id, video, control, encoded } = openVideo();
+  for (const failure of [{ readyState: 1 }, { videoWidth: 0 }, { tainted: true }]) {
+    Object.assign(video, { readyState: 2, videoWidth: 640, tainted: false }, failure);
+    await control(22, -1, 320);
+    assert.equal(H.viewText(id, 2), '-1');
+  }
+  Object.assign(video, { readyState: 2, videoWidth: 640, tainted: false });
+  await control(22, undefined, 320);
+  await encoded(0, -1, null);
+  assert.equal(H.viewText(id, 2), '-1');
+});
+
+test('a grab there or failed at once, then given up, asked again or closed in the same turn: only the last is told', async () => {
+  // (21 is there at once, 22 fails at once where nothing is decoded)
+  for (const [op, readyState] of [[21, 2], [21, 1], [22, 1]]) {
+    const { H, id, video, control, encoded } = openVideo();
+    const first = () => { video.readyState = readyState; H.viewControl(id, op, 320); video.readyState = 2; };
+    first();
+    await control(23);
+    first();
+    await control(22, undefined, 320);
+    await encoded(0, 1);
+    first();
+    await control(21, 1);
+    first();
+    H.viewClose(id);
+    await control(23);
+  }
+});
+
+test('grab_shown: given up, asked again or its view closed as it is encoded, the old one is told to no one', async () => {
+  const { H, id, control, encoded } = openVideo();
+  await control(22, undefined, 320);
+  await control(23);
+  await encoded(0);
+  assert.equal(H.viewText(id, 2), '');
+  // (two going, the first there last)
+  await control(22, undefined, 320);
+  await control(22, undefined, 320);
+  await encoded(2, 1, Uint8Array.from([2]));
+  await encoded(1);
+  assert.equal(H.viewText(id, 2), '2');
+  assert.deepEqual([...H.viewStill(id)], [2]);
+  // (a frame of the other kind asked meanwhile)
+  await control(22, undefined, 320);
+  await control(21, 1);
+  await encoded(3);
+  assert.deepEqual(H.viewStill(id), png);
+  await control(22, undefined, 320);
+  H.viewClose(id);
+  await encoded(4);
+  assert.equal(H.viewText(id, 2), '');
 });
 
 // ---- a camera's live preview (kind 6, ui's NativeView::camera) ----
