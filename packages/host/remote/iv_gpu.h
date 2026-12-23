@@ -31,7 +31,7 @@ typedef struct {
 
 typedef struct {
   uint32_t frame;
-  void *texture;  // Metal: id<MTLTexture>
+  void *texture;  // Metal: id<MTLTexture>; Direct3D 11: ID3D11Texture2D *
 } iv_gpu_import;
 
 typedef struct {
@@ -64,7 +64,7 @@ typedef struct {
 // backend IV_UNSUPPORTED). The host then destroys the service (iv_gpu_destroy, allowed with leases
 // outstanding), makes a new device, creates and binds a new service under a newer epoch, and restarts the guest
 // with that epoch (iv_remote_restart) so it replays everything. IV_NEED_FULL alone keeps the device.
-// Direct3D 11 wire v2 (IV_CAP_SHADER with HLSL, IV_CAP_LAYER, IV_CAP_MESH, IV_CAP_GPU3D; IMPORT returns IV_UNSUPPORTED)
+// Direct3D 11 wire v2 (IV_CAP_SHADER with HLSL, IV_CAP_LAYER, IV_CAP_MESH, IV_CAP_GPU3D, IV_CAP_IMPORT)
 // commits ops sequentially onto the immediate context as each op runs rather than rolling them back when the carrying
 // frame fails, and content_lost is always 0. Host contract for Direct3D 11 wire v2:
 // 1. Call iv_gpu_take_report after every iv_gpu_encode (whether it returns IV_OK or IV_LIMIT / IV_NO_SPACE /
@@ -132,20 +132,49 @@ iv_result iv_gpu_unbind(iv_gpu *gpu, uint32_t surface, uint64_t generation);
 // 3. Call iv_wire_import_frames on each packet and pass any still-held frames in
 //    iv_gpu_pass.imports (distinct non-zero frame IDs, non-null textures, at most
 //    IV_MAX_IMPORTS = 8; malformed import lists fail the whole pass with IV_INVALID).
-// 4. Each lent texture must be on the same MTLDevice, 2D, BGRA8Unorm, sampleable,
-//    tracked (not MTLHazardTrackingModeUntracked), premultiplied sRGB with top-left
-//    origin, and must not alias the pass target, backdrop, or target layer. Ensure
-//    prior writes are visible (already completed or synchronized on the pass command
-//    buffer) and keep read access valid until the carrying pass's lease retires.
-//    Missing, wrong-sized, or unusable textures are soft op failures
-//    (IV_OP_FAIL_LAYER_IMPORT, aux = frame) and leave the target untouched.
+// 4. Every lent texture holds premultiplied sRGB pixels with a top-left origin
+//    and must not alias the pass target, the backdrop, or the target layer.
+//    Missing or wrong-sized textures, and textures the device's source checks
+//    reject, are soft op failures (IV_OP_FAIL_LAYER_IMPORT, aux = frame) and
+//    leave the target untouched.
+//    Metal: the texture is on the same MTLDevice, 2D, BGRA8Unorm, sampleable,
+//    and tracked (not MTLHazardTrackingModeUntracked). Ensure prior writes are
+//    visible (already completed or synchronized on the pass command buffer) and
+//    keep read access valid until the carrying pass's lease retires.
+//    Direct3D 11: the texture is a COM pointer that answers QueryInterface for
+//    ID3D11Texture2D, created on the service's device, DXGI_FORMAT_B8G8R8A8_UNORM
+//    exactly (its sRGB and typeless forms are refused), single-sample, with
+//    ArraySize == 1 and the op's width and height at mip level 0 (further levels
+//    are ignored), and without D3D11_RESOURCE_MISC_GUARDED,
+//    D3D11_RESOURCE_MISC_RESTRICTED_CONTENT, D3D11_RESOURCE_MISC_HW_PROTECTED or
+//    D3D11_RESOURCE_MISC_TILED; no bind flag is required. Those are the
+//    conditions the service checks, and a texture failing one is the soft failure
+//    above. The embedder guarantees the rest: the whole of level 0 can be read by
+//    a copy on the service's immediate context when iv_gpu_encode is called (for
+//    example, the texture is not mapped), and every earlier write to it is
+//    already visible to that context. Aliasing is detected by COM identity only:
+//    a texture that reaches the storage of the pass target, the backdrop, or the
+//    target layer through another object (for example a second open of the same
+//    shared handle) is not detected and must not be lent. The copy is issued in
+//    op order during iv_gpu_encode (CopySubresourceRegion of level 0, then
+//    GenerateMips when the target layer has more than one level), and the service
+//    holds no reference to the lent texture once iv_gpu_encode returns; point 5
+//    still decides when a frame may be released. An import whose copy was issued
+//    remains applied if a later stage of the carrying frame fails without device
+//    loss. Follow the Direct3D 11 report delivery rules above. An acknowledgement
+//    does not signal GPU completion. The service takes no keyed mutex and does
+//    not flush; an embedder lending a texture shared with another device
+//    synchronizes access to it itself.
 // 5. Release a frame only after all app requests referencing that frame ID have
 //    received on_done and notified the embedder via its own channel (a single
 //    frame ID may be referenced by multiple requests), or after an embedder-chosen
 //    timeout if the app does not respond.
 // 6. After a device restart (new epoch), invalidate all previous frames.
-// 7. Deliver device reports in order without loss after committing the command
-//    buffer; if reports cannot be delivered, restart with a newer epoch.
+// 7. Deliver device reports in order without loss; if reports cannot be
+//    delivered, restart with a newer epoch. Metal: commit the pass command buffer
+//    before taking a report that acknowledges its ops. Direct3D 11: follow the
+//    host contract above, which also takes a report after a failed iv_gpu_encode
+//    unless it returned IV_DEVICE_LOST.
 // Shader programs (IV_MAX_PROGRAMS = 256) and target layers
 // (IV_MAX_LAYERS = 256) are service-scoped (epoch-scoped), shared across bound
 // surfaces, and preserved across IV_FULL_RESOURCES and any surface bind/unbind

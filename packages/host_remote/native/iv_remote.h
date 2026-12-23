@@ -177,15 +177,18 @@ IV_REMOTE_API void iv_remote_retire(const iv_gpu_lease *lease, int outcome);
 // assigns a process-unique immutable frame ID in 1..2^31-1 (app-side entry
 // takes signed 32-bit Int and rejects <= 0), calls
 // iv_wire_import_frames on each packet and lends still-held textures in
-// iv_gpu_pass.imports (same MTLDevice, 2D BGRA8Unorm, sampleable, tracked,
-// premultiplied sRGB, top-left origin, non-aliasing, kept readable until lease
-// retire), invalidates old frames on device restart (new epoch), and MUST
-// deliver device reports in order without loss after committing the command
-// buffer (or call iv_remote_restart with a newer epoch if reports cannot be
-// delivered). Soft IV_OP_FAIL_LAYER_IMPORT records do not block the target or
-// request a reset; each accepted import settles once with outside event 28
-// unless its layer is destroyed first (in which case event 28 is muted and the
-// UI settles locally; state 0 also covers unknown outcomes).
+// iv_gpu_pass.imports (premultiplied sRGB, top-left origin, non-aliasing, and
+// the device backend's own conditions in iv_gpu.h: on Metal the same MTLDevice,
+// 2D BGRA8Unorm, sampleable, tracked, kept readable until lease retire; on
+// Direct3D 11 a same-device ID3D11Texture2D whose level 0 can be copied whole),
+// invalidates old frames on device restart (new epoch), and MUST deliver device
+// reports in order without loss (on Metal after committing the command buffer;
+// on Direct3D 11 as the host contract in iv_gpu.h says), or call
+// iv_remote_restart with a newer epoch if reports cannot be delivered. Soft
+// IV_OP_FAIL_LAYER_IMPORT records do not block the target or request a reset;
+// each accepted import settles once with outside event 28 unless its layer is
+// destroyed first (in which case event 28 is muted and the UI settles locally;
+// state 0 also covers unknown outcomes).
 // Reading a never-written layer is an
 // application error and may trigger throttled resets.
 // A call made from inside a listener callback of an outer report (for example

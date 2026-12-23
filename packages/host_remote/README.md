@@ -56,12 +56,14 @@ On macOS the application owns the main loop. The UI runs on the main thread.
    side supports, so an embedder granting `IV_CAP_SHADER` to a Windows producer
    must pair it with a playback device that can execute HLSL programs (the
    in-tree D3D11 playback device accepts wire v2 `IV_CAP_SHADER` with HLSL,
-   `IV_CAP_LAYER`, `IV_CAP_MESH`, and `IV_CAP_GPU3D` (`IV_CAP_LAYER` and
-   `IV_CAP_MESH` each require `IV_CAP_SHADER`; granting `IV_CAP_GPU3D` requires
-   wire v2 + `IV_CAP_SHADER | IV_CAP_LAYER`, while runtime 3D needs an
+   `IV_CAP_LAYER`, `IV_CAP_MESH`, `IV_CAP_GPU3D`, and `IV_CAP_IMPORT`
+   (`IV_CAP_LAYER`, `IV_CAP_MESH`, and `IV_CAP_IMPORT` each require
+   `IV_CAP_SHADER`; granting `IV_CAP_GPU3D` requires wire v2 +
+   `IV_CAP_SHADER | IV_CAP_LAYER`, while runtime 3D needs an
    `iv_gpu_device.gpu3d_api` table that adopts the device -- creation still
    succeeds with `gpu3d_api == NULL` or a failed adoption and reports runtime
-   `gpu3d_caps == 0` in the first report; `IV_CAP_IMPORT` still returns `IV_UNSUPPORTED`; on D3D11, mesh
+   `gpu3d_caps == 0` in the first report; on D3D11, `IV_CAP_IMPORT` lends a
+   same-device `ID3D11Texture2D` without keyed mutex or flush, mesh
    dynamic buffers are outside `live_bytes`, target bytes are estimated, mesh
    draws do not soft-fail with `IV_NEED_FULL`, mesh pipeline readiness is
    per-service with first-use shader compile and persistent failure within an
@@ -308,10 +310,10 @@ On macOS the application owns the main loop. The UI runs on the main thread.
      1. Grant `IV_CAP_IMPORT` on both `iv_remote_sink.capabilities` and `iv_gpu_device.capabilities` (requires `IV_WIRE_V2` and `IV_CAP_SHADER`). Reconfiguring with `IV_CAP_SHADER` (including `IV_CAP_IMPORT`) after any op has been sent in the current epoch returns `IV_STALE` (pass a newer epoch, or use `iv_remote_restart(newer_epoch)`) so delayed reports from the previous configuration cannot match reset sequence numbers.
      2. Once a frame is ready, pass its process-unique `frame` id (in `1..2^31-1`, since the app-side entry takes signed 32-bit `Int` and rejects `<= 0`) and pixel dimensions to the app over the embedder's own channel. Keep that texture immutable until released.
      3. For every packet received in the `packet` callback, call `iv_wire_import_frames(packet, len, frames, cap)` to see which frame ids the packet references. Pass all still-held referenced textures in `iv_gpu_pass.imports` (with `struct_size == sizeof(iv_gpu_pass)`) for the corresponding `iv_gpu_encode` call, omitting any already-released frame. Entries must have unique non-zero `frame` ids and at most `IV_MAX_IMPORTS` (8) entries.
-     4. Each lent texture must be on the same `MTLDevice` as the `iv_gpu`, 2D, `MTLPixelFormatBGRA8Unorm`, shader-readable (`MTLTextureUsageShaderRead`), not `MTLHazardTrackingModeUntracked`, premultiplied alpha, sRGB, top-left origin, and must not alias the pass target, backdrop, or target layer. The embedder ensures prior writes have completed (by handing only completed textures or encoding synchronization on the pass command buffer) and preserves read access until `iv_gpu_retire` for every pass that carried it.
+     4. Each lent texture holds premultiplied-alpha sRGB pixels with a top-left origin and must not alias the pass target, backdrop, or target layer. On Metal it must be on the same `MTLDevice` as the `iv_gpu`, 2D, `MTLPixelFormatBGRA8Unorm`, shader-readable (`MTLTextureUsageShaderRead`) and not `MTLHazardTrackingModeUntracked`; the embedder ensures prior writes have completed (by handing only completed textures or encoding synchronization on the pass command buffer) and preserves read access until `iv_gpu_retire` for every pass that carried it. On Direct3D 11 it must be an `ID3D11Texture2D` created on the `iv_gpu`'s device, `DXGI_FORMAT_B8G8R8A8_UNORM` exactly, single-sample, with `ArraySize == 1` and the op's width and height at mip level 0, and without `D3D11_RESOURCE_MISC_GUARDED`, `D3D11_RESOURCE_MISC_RESTRICTED_CONTENT`, `D3D11_RESOURCE_MISC_HW_PROTECTED` or `D3D11_RESOURCE_MISC_TILED` (no bind flag is required); the embedder ensures the whole of level 0 can be read by a copy on the device's immediate context (for example, the texture is not mapped) and that earlier writes are visible to that context. The service copies during `iv_gpu_encode`, keeps no reference afterwards, takes no keyed mutex, does not flush, and does not roll a copy back when the carrying frame fails without device loss; see `iv_gpu.h`.
      5. Release a frame only after all app requests referencing that `frame` id have received `on_done` and notified the embedder via its own channel (a single `frame` id may be referenced by multiple requests), or after an embedder-chosen timeout if the app does not respond.
      6. After a device restart (new epoch), invalidate all prior frames and stop attaching them to passes.
-     7. Deliver device reports (`iv_gpu_take_report` -> `iv_remote_ops_report`) in order and without drops, and commit the pass command buffer before taking a report that acknowledges its ops. If a report cannot be delivered, restart with a new epoch (`iv_remote_restart`).
+     7. Deliver device reports (`iv_gpu_take_report` -> `iv_remote_ops_report`) in order and without drops. On Metal, commit the pass command buffer before taking a report that acknowledges its ops. On Direct3D 11, follow the wire v2 host contract in `iv_gpu.h`, which also takes a report after a failed `iv_gpu_encode` unless it returned `IV_DEVICE_LOST`. If a report cannot be delivered, restart with a new epoch (`iv_remote_restart`).
    - **Known limits**:
      - One frame at a time per `texture_import_to_target` call (up to `IV_MAX_IMPORTS` = 8 unacknowledged import ops in flight across all layers, at most one active per target).
      - The guest does not run a fallback resend timer for unacknowledged in-flight imports; if all surfaces are paused or a packet/report is dropped, the request stays pending until a subsequent frame or report arrives (or the app destroys the target).
