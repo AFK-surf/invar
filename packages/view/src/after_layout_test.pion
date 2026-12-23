@@ -1,0 +1,286 @@
+import "signals"
+
+test "after layout: scroll correction and a second width reach every reader together" {
+  let extra = signals::signal(0.0)
+  let s = Scroll::plain()
+  let (t, _, marker) = growth_tree(s, extra)
+  s.put(340.0)
+  t.frame(200.0, 200.0, now=10.0)
+  let width = signals::signal(80.0)
+  let child = marker.box(fn(v) {
+    v.width(fn() { Some(width.get()) }).height(16.0)
+  })
+  let seen : Array[Double] = []
+  child.on_layout(fn(_, _, w, _) {
+    seen.push(w)
+    if w == 80.0 { width.set(104.0) }
+  })
+  let calls = signals::ref_new(0)
+  child.after_layout(fn() {
+    let r = child.rect()
+    debug_assert(r == child.placed_window_now() && r.1 == 60.0 && r.2 == 104.0 && child.laid_size() == (104.0, 16.0), "final box: \{ob_r(r)}")
+    debug_assert(seen == [80.0, 104.0] && s.at(t) == 404.0, "after both reports")
+    calls.v += 1
+  })
+  extra.set(64.0)
+  s.grew_above(64.0)
+  child.laid_window_now()
+  debug_assert(calls.v == 0, "measurement does not take the queue")
+  t.frame(200.0, 200.0, now=20.0)
+  t.frame(200.0, 200.0, now=30.0)
+  debug_assert(calls.v == 1, "one call")
+  t.dispose()
+}
+
+test "after layout: ordered batch, cancellation and release on an otherwise idle frame" {
+  let t = Tree::new(fn(_) { () })
+  let root = t.root()
+  let child = root.box(fn(_) { () })
+  t.frame(200.0, 200.0, now=0.0)
+  let order : Array[Int] = []
+  root.after_layout(fn() {
+    order.push(0)
+    child.let_go()
+    root.after_layout(fn() { order.push(2) })
+  })
+  child.after_layout(fn() { panic("released") })
+  let cancel = root.after_layout(fn() { panic("cancelled") })
+  cancel()
+  cancel()
+  root.after_layout(fn() { order.push(1) })
+  t.frame(200.0, 200.0, now=10.0)
+  debug_assert(order == [0, 1, 2], "nested requests run last")
+  let laid = t.work().laid
+  for i in 0..<100 { root.after_layout(fn() { order.push(i) }) }
+  debug_assert(t.due, "requests a frame")
+  t.frame(200.0, 200.0, now=20.0)
+  debug_assert(order.length() == 103 && order[102] == 99 && t.work().laid == laid && !t.due, "one idle batch")
+  t.dispose()
+}
+
+test "after layout: host adjustment before and a new pointer target after" {
+  let width = signals::signal(90.0)
+  let over = signals::ref_new(false)
+  let t = Tree::new(fn(root) {
+    root.box(fn(v) {
+      v.width(fn() { Some(width.get()) }).height(40.0)
+      v.reacts(fn() { v.pointer_within() }, fn(p) { over.v = p })
+    })
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  t.point_at(50.0, 10.0)
+  let hands : Array[Bool] = []
+  t.on_hand(fn(_) {
+    hands.push(over.v)
+    if hands.length() == 1 { width.set(75.0) }
+  })
+  t.root().after_layout(fn() {
+    debug_assert(over.v && hands == [true], "hand first")
+    width.set(20.0)
+  })
+  t.frame(210.0, 200.0, now=10.0)
+  debug_assert(!over.v && hands == [true, false], "still pointer updated before drawing: \{hands.length()}")
+  t.dispose()
+}
+
+test "after layout: nested measurements and registration alone cannot renew the budget" {
+  let t = Tree::new(fn(_) { () })
+  let v = t.root()
+  let calls = signals::ref_new(0)
+  let again : signals::Ref[() -> Unit] = ref_new(fn() { })
+  again.v = fn() {
+    calls.v += 1
+    v.laid_window_now()
+    if calls.v < 80 { v.after_layout(again.v) }
+  }
+  v.after_layout(again.v)
+  t.frame(200.0, 200.0, now=0.0)
+  debug_assert(calls.v == laid_passes_most && t.due, "bounded queue with wake")
+  t.frame(200.0, 200.0, now=10.0)
+  debug_assert(calls.v == 80 && !t.due, "resumed exactly once")
+  t.dispose()
+}
+
+test "after layout: host and layout notifications share the budget with a later batch" {
+  let width = signals::signal(10.0)
+  let t = Tree::new(fn(_) { () })
+  let box = t.root().box(fn(v) { v.width(fn() { Some(width.get()) }).height(10.0) })
+  let calls = signals::ref_new(0)
+  box.on_layout(fn(_, _, w, _) {
+    if w < 50.0 || (w >= 60.0 && w < 100.0) { width.set(w + 1.0) }
+  })
+  t.on_hand(fn(_) { width.set(60.0) })
+  box.after_layout(fn() {
+    debug_assert(box.rect().2 == 100.0, "not before the last notification")
+    calls.v += 1
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  debug_assert(calls.v == 0 && t.due && t.laid_passes == laid_passes_most, "no new budget after hand")
+  t.frame(200.0, 200.0, now=10.0)
+  debug_assert(calls.v == 1 && !t.due, "remaining changes first")
+  t.dispose()
+}
+
+test "after layout: show once and keep focus in view across a callback resize" {
+  let s = Scroll::plain()
+  let h = signals::signal(200.0)
+  let t = Tree::new(fn(_) { () })
+  let target : Array[View] = []
+  t.root().box(fn(v) {
+    v.width(200.0).height(fn() { Some(h.get()) }).scrolls(s, fn(body) {
+      body.box(fn(p) { p.rigid().height(400.0) })
+      target.push(body.box(fn(p) { p.rigid().height(20.0) }))
+      body.box(fn(p) { p.rigid().height(400.0) })
+    }, fades=false)
+  })
+  let v = target[0]
+  let last = signals::ref_new(-1.0)
+  t.on_hand(fn(_) { h.set(180.0) })
+  t.show_in_sight(v.id(), holds=fn() { true })
+  v.after_layout(fn() {
+    debug_assert(t.shows_due.is_empty() && v.rect().1 == 160.0, "after host resize: \{v.rect().1}")
+    h.set(160.0)
+    v.after_layout(fn() { last.v = v.rect().1 })
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  debug_assert(last.v == 140.0 && v.rect().1 == last.v, "focus adjusted before next batch: \{last.v}")
+  t.dispose()
+}
+
+test "after layout: a forced layout leaves the callback visible to the host" {
+  let t = Tree::new(fn(_) { () })
+  t.frame(200.0, 200.0, now=0.0)
+  t.take_changed()
+  let calls = signals::ref_new(0)
+  t.root().after_layout(fn() { calls.v += 1 })
+  t.laid_now()
+  debug_assert(t.told_since() && calls.v == 0, "a measurement cannot consume the frame request")
+  t.bring_to(10.0)
+  debug_assert(calls.v == 1 && !t.told_since(), "the next real pass consumes it")
+  t.dispose()
+}
+
+test "after layout: an observer registering a callback needs no empty layout" {
+  let seen = signals::ref_new(0)
+  let t = Tree::new(fn(root) {
+    root.on_layout(fn(_, _, _, _) { root.after_layout(fn() { seen.v += 1 }) })
+    root.on_visibility(fn(_, _) { root.after_layout(fn() { seen.v += 1 }) })
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  debug_assert(t.laid_passes == 1 && seen.v == 2 && !t.due, "one batch: \{t.laid_passes}, calls: \{seen.v}")
+  t.dispose()
+}
+
+test "after layout: a host bringing the tree to the pointer cannot refill the budget" {
+  let width = signals::signal(10.0)
+  let t = Tree::new(fn(root) {
+    let b = root.box(fn(v) { v.width(fn() { Some(width.get()) }).height(10.0) })
+    b.on_layout(fn(_, _, w, _) {
+      if w >= 20.0 && w < 200.0 { width.set(w + 1.0) }
+    })
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  t.point_at(5.0, 5.0)
+  t.on_hand(fn(at) {
+    width.set(20.0)
+    t.bring_to(at)
+  })
+  t.root().after_layout(fn() { width.set(12.0) })
+  t.frame(200.0, 200.0, now=10.0)
+  let w = width.untracked()
+  debug_assert(w == 20.0 + laid_passes_most.to_double() && t.due, "remaining budget: \{w}")
+  t.dispose()
+}
+
+test "after layout: pair a container mounted during the follow-up layout" {
+  let width = signals::signal(100.0)
+  let t = Tree::new(fn(root) {
+    root.box(fn(b) {
+      b.width(fn() { Some(width.get()) }).height(100.0).by_room(fn(inner, room) {
+        inner.show(fn() { room.width() > 120.0 }, fn(v) {
+          let flight = Flight::{ way: fn(_) { (100.0, fn(x) { x / 100.0 }) } }
+          v.width(40.0).height(40.0).flies_in(flight, fn(_) { Some((0.0, 0.0, 10.0, 10.0)) }, container=true)
+        })
+      })
+    })
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  t.root().after_layout(fn() { width.set(150.0) })
+  t.frame(200.0, 200.0, now=10.0)
+  debug_assert(!t.pairs_asked && t.flights.length() == 1, "paired in the same frame")
+  t.dispose()
+}
+
+test "after layout: a host hit test at event end keeps the frame request" {
+  let width = signals::signal(40.0)
+  let t = Tree::new(fn(root) {
+    root.box(fn(v) {
+      v.width(fn() { Some(width.get()) }).height(20.0).laid_before_moves()
+    })
+  })
+  t.frame(100.0, 100.0, now=0.0)
+  t.point_at(10.0, 10.0)
+  let calls = signals::ref_new(0)
+  let hands = signals::ref_new(0)
+  t.on_hand(fn(at) {
+    hands.v += 1
+    t.bring_to(at)
+  })
+  t.event(10.0, fn() {
+    t.root().after_layout(fn() { calls.v += 1 })
+    width.set(60.0)
+  })
+  debug_assert(hands.v > 0 && calls.v == 0 && t.told_since(), "host hand: \{hands.v}, calls: \{calls.v}, due: \{t.told_since()}")
+  t.frame(100.0, 100.0, now=10.0)
+  debug_assert(calls.v == 1 && !t.told_since(), "one callback")
+  t.dispose()
+}
+
+test "after layout: an observer in the host hit test keeps the frame request" {
+  let t = Tree::new(fn(_) { () })
+  let b = t.root().box(fn(v) { v.width(40.0).height(20.0).laid_before_moves() })
+  t.frame(100.0, 100.0, now=0.0)
+  t.point_at(10.0, 10.0)
+  let calls = signals::ref_new(0)
+  b.on_layout(fn(_, _, w, _) {
+    if w == 60.0 { b.after_layout(fn() { calls.v += 1 }) }
+  })
+  t.on_hand(fn(at) { t.bring_to(at) })
+  t.event(10.0, fn() { b.width(60.0) })
+  debug_assert(calls.v == 0 && t.told_since(), "host measurement keeps the request")
+  t.frame(100.0, 100.0, now=10.0)
+  debug_assert(calls.v == 1 && !t.told_since(), "one callback")
+  t.dispose()
+}
+
+test "after layout: bring_to inside an event cannot consume its frame request" {
+  let t = Tree::new(fn(_) { () })
+  t.frame(100.0, 100.0, now=0.0)
+  let calls = signals::ref_new(0)
+  t.event(10.0, fn() {
+    t.root().after_layout(fn() { calls.v += 1 })
+    t.bring_to(10.0)
+  })
+  debug_assert(calls.v == 0 && t.told_since(), "a nested bring_to must keep the request")
+  t.frame(100.0, 100.0, now=10.0)
+  debug_assert(calls.v == 1 && !t.told_since(), "one callback")
+  t.dispose()
+}
+
+test "after layout: a synchronous host cannot drain a frame while the event is open" {
+  let t = Tree::new(fn(_) { () })
+  t.frame(100.0, 100.0, now=0.0)
+  let calls = signals::ref_new(0)
+  let frames = signals::ref_new(0)
+  t.event(10.0, fn() {
+    t.on_due(fn() {
+      frames.v += 1
+      debug_assert(frames.v <= 2, "repeated wake: calls=\{calls.v}, change=\{t.in_change()}")
+      t.frame(100.0, 100.0, now=10.0)
+    })
+    t.root().after_layout(fn() { calls.v += 1 })
+    debug_assert(calls.v == 0, "still committing")
+  })
+  debug_assert(calls.v == 1 && !t.told_since(), "once when safe: \{calls.v}")
+  t.dispose()
+}

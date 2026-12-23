@@ -52,6 +52,8 @@ struct ObserveBook {
   layouts : Array[LayoutWatch]
   sights : Array[SightWatch]
   pointers : Array[PointerWatch]
+  mut after : Option[Array[AfterLayout]]
+  mut running_after : Bool
   mut next : Int
   mut telling : Bool
   mut pointer_telling : Bool
@@ -73,6 +75,8 @@ fn Tree::observe_book(self : Tree) -> ObserveBook {
         layouts: [],
         sights: [],
         pointers: [],
+        after: Option::None,
+        running_after: false,
         next: 0,
         telling: false,
         pointer_telling: false,
@@ -83,6 +87,74 @@ fn Tree::observe_book(self : Tree) -> ObserveBook {
       b
     }
   }
+}
+
+///|
+struct AfterLayout {
+  id : NodeId
+  mut run : Option[() -> Unit]
+}
+
+///|
+/// Call f once after placement, scrolling and layout notifications settle,
+/// before drawing, even if nothing needed layout. Returns a cancellation
+/// function. A released node is skipped. Callbacks run in registration order,
+/// untracked in one batch. A callback registered by that batch runs after its
+/// changes have settled. Work beyond the pass limit waits for the next frame.
+pub fn View::after_layout(self : View, f : () -> Unit) -> () -> Unit {
+  guard self.live() is Some(_) else { return fn() { } }
+  let book = self.tree.observe_book()
+  let entry = AfterLayout::{ id: self.id(), run: Some(f) }
+  match book.after {
+    Some(queue) => queue.push(entry)
+    Option::None => book.after = Some([entry])
+  }
+  if !book.running_after && !self.tree.laying && !self.tree.handing && !(self.tree.in_events > 0 && self.tree.in_change()) {
+    self.tree.observed_marked()
+  }
+  fn() { entry.run = Option::None }
+}
+
+///|
+/// A nested bring_to can clear due without consuming the queue. Ask again
+/// when the change or host callback returns. Asking from inside it instead
+/// can loop forever if the host takes frames synchronously in on_due.
+fn Tree::after_layout_wake(self : Tree, book : ObserveBook) -> Unit {
+  if book.after is Some(_) && !book.running_after && !self.laying && !self.handing && !self.in_change() && self.laid_depth == 0 && !self.measuring_bound {
+    self.observed_marked()
+  }
+}
+
+///|
+/// Only a frame or bring_to reaches here. A nested measurement must neither
+/// take the queue nor reset the budget for callbacks registered from it.
+fn Tree::after_layout_now(self : Tree, book : ObserveBook, upto : Double) -> Unit {
+  guard !book.running_after && !self.gone && self.laid_depth == 0 && !self.in_change() && !self.measuring_bound && !self.handing else { return }
+  book.running_after = true
+  while !self.gone && self.laid_passes < laid_passes_most {
+    guard book.after is Some(queue) else { break }
+    book.after = Option::None
+    self.laid_passes = self.laid_passes + 1
+    let hits = self.hits
+    signals::untracked(fn() {
+      signals::batch(fn() {
+        for entry in queue {
+          guard entry.run is Some(f) else { continue }
+          entry.run = Option::None
+          if !self.gone && self.alive_id(entry.id) { f() }
+        }
+      })
+    })
+    if self.gone { break }
+    if self.due { self.laid_more(upto) }
+    if !self.gone && self.pointer_x >= 0.0 && self.hits != hits && !self.hand_owed {
+      self.hand_owed = true
+      self.hand_owed_at = upto
+    }
+    if self.hand_owed && !self.gone { self.hand_laid_out(upto) }
+  }
+  book.running_after = false
+  if book.after is Some(_) { self.observed_marked() }
 }
 
 ///|
