@@ -64,10 +64,58 @@ static void *volatile g_dtor_cb = nullptr;
   fprintf(stderr, "panel backdrop: %s failed (0x%08lx)\n", #call, (unsigned long)result_); return result_; \
 } } while (0)
 
-// HostBackdropBrush is an effect source. Saturation 1 leaves the system's sampled material unchanged.
+// HostBackdropBrush samples the unblurred desktop behind the window.
+// Chain GaussianBlur (WinUI Transient Acrylic radius, 30 DIPs, balanced, hard border to avoid
+// transparent edge bleed) into Saturation 1 so panels control their own tint without color shift.
+static constexpr float kBackdropBlurStdDev = 30.0f;
+static constexpr float kBackdropSaturation = 1.0f;
+
+class GaussianBlur final : public RuntimeClass<RuntimeClassFlags<WinRtClassicComMix | InhibitFtmBase>,
+                                               fx::IGraphicsEffect, fx::IGraphicsEffectSource,
+                                               fx::IGraphicsEffectD2D1Interop, FtmBase> {
+  InspectableClass(L"Invar.HostBackdropGaussianBlur", BaseTrust);
+  HString name;
+ public:
+  ComPtr<fx::IGraphicsEffectSource> source;
+  ComPtr<foundation::IPropertyValue> std_deviation;
+  ComPtr<foundation::IPropertyValue> optimization;
+  ComPtr<foundation::IPropertyValue> border_mode;
+  IFACEMETHODIMP get_Name(HSTRING *out) noexcept override { return name.CopyTo(out); }
+  IFACEMETHODIMP put_Name(HSTRING value) noexcept override { return name.Set(value); }
+  IFACEMETHODIMP GetEffectId(GUID *id) noexcept override { *id = CLSID_D2D1GaussianBlur; return S_OK; }
+  IFACEMETHODIMP GetNamedPropertyMapping(LPCWSTR key, UINT *index,
+                                         fx::GRAPHICS_EFFECT_PROPERTY_MAPPING *map) noexcept override {
+    if (!key || !index || !map) return E_INVALIDARG;
+    if (_wcsicmp(key, L"BlurAmount") == 0) {
+      *index = D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION;
+    } else if (_wcsicmp(key, L"Optimization") == 0) {
+      *index = D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION;
+    } else if (_wcsicmp(key, L"BorderMode") == 0) {
+      *index = D2D1_GAUSSIANBLUR_PROP_BORDER_MODE;
+    } else {
+      return E_INVALIDARG;
+    }
+    *map = fx::GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT;
+    return S_OK;
+  }
+  IFACEMETHODIMP GetPropertyCount(UINT *count) noexcept override { *count = 3; return S_OK; }
+  IFACEMETHODIMP GetProperty(UINT index, foundation::IPropertyValue **out) noexcept override {
+    switch (index) {
+      case D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION: return std_deviation.CopyTo(out);
+      case D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION: return optimization.CopyTo(out);
+      case D2D1_GAUSSIANBLUR_PROP_BORDER_MODE: return border_mode.CopyTo(out);
+      default: return E_BOUNDS;
+    }
+  }
+  IFACEMETHODIMP GetSourceCount(UINT *count) noexcept override { *count = 1; return S_OK; }
+  IFACEMETHODIMP GetSource(UINT index, fx::IGraphicsEffectSource **out) noexcept override {
+    return index ? E_BOUNDS : source.CopyTo(out);
+  }
+};
+
 class Saturation final : public RuntimeClass<RuntimeClassFlags<WinRtClassicComMix | InhibitFtmBase>,
-                                            fx::IGraphicsEffect, fx::IGraphicsEffectSource,
-                                            fx::IGraphicsEffectD2D1Interop, FtmBase> {
+                                             fx::IGraphicsEffect, fx::IGraphicsEffectSource,
+                                             fx::IGraphicsEffectD2D1Interop, FtmBase> {
   InspectableClass(L"Invar.HostBackdropSaturation", BaseTrust);
   HString name;
  public:
@@ -77,7 +125,7 @@ class Saturation final : public RuntimeClass<RuntimeClassFlags<WinRtClassicComMi
   IFACEMETHODIMP put_Name(HSTRING value) noexcept override { return name.Set(value); }
   IFACEMETHODIMP GetEffectId(GUID *id) noexcept override { *id = CLSID_D2D1Saturation; return S_OK; }
   IFACEMETHODIMP GetNamedPropertyMapping(LPCWSTR key, UINT *index, fx::GRAPHICS_EFFECT_PROPERTY_MAPPING *map) noexcept override {
-    if (!key || _wcsicmp(key, L"Saturation") != 0) return E_INVALIDARG;
+    if (!key || !index || !map || _wcsicmp(key, L"Saturation") != 0) return E_INVALIDARG;
     *index = 0;
     *map = fx::GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT;
     return S_OK;
@@ -91,6 +139,31 @@ class Saturation final : public RuntimeClass<RuntimeClassFlags<WinRtClassicComMi
     return index ? E_BOUNDS : source.CopyTo(out);
   }
 };
+
+static HRESULT build_backdrop_effect(fx::IGraphicsEffectSource *source_param,
+                                     ComPtr<fx::IGraphicsEffect> *out_effect) {
+  if (!source_param || !out_effect) return E_INVALIDARG;
+  ComPtr<foundation::IPropertyValueStatics> values;
+  PANEL_TRY(RoGetActivationFactory(HStringReference(RuntimeClass_Windows_Foundation_PropertyValue).Get(),
+                                   IID_PPV_ARGS(&values)));
+  auto blur = Make<GaussianBlur>();
+  if (!blur) return E_OUTOFMEMORY;
+  blur->source = source_param;
+  ComPtr<IInspectable> std_dev_val, opt_val, border_val, sat_val;
+  PANEL_TRY(values->CreateSingle(kBackdropBlurStdDev, &std_dev_val));
+  PANEL_TRY(std_dev_val.As(&blur->std_deviation));
+  PANEL_TRY(values->CreateUInt32(static_cast<UINT32>(D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED), &opt_val));
+  PANEL_TRY(opt_val.As(&blur->optimization));
+  PANEL_TRY(values->CreateUInt32(static_cast<UINT32>(D2D1_BORDER_MODE_HARD), &border_val));
+  PANEL_TRY(border_val.As(&blur->border_mode));
+
+  auto effect = Make<Saturation>();
+  if (!effect) return E_OUTOFMEMORY;
+  PANEL_TRY(blur.As(&effect->source));
+  PANEL_TRY(values->CreateSingle(kBackdropSaturation, &sat_val));
+  PANEL_TRY(sat_val.As(&effect->amount));
+  return effect.As(out_effect);
+}
 
 struct Panel {
   HWND hwnd = nullptr;
@@ -164,15 +237,10 @@ struct Panel {
     HStringReference key(L"Backdrop");
     ComPtr<comp::ICompositionEffectSourceParameter> parameter;
     PANEL_TRY(parameters->Create(key.Get(), &parameter));
-    auto effect = Make<Saturation>();
-    if (!effect) return E_OUTOFMEMORY;
-    PANEL_TRY(parameter.As(&effect->source));
-    ComPtr<foundation::IPropertyValueStatics> values;
-    ComPtr<IInspectable> value;
-    PANEL_TRY(RoGetActivationFactory(HStringReference(RuntimeClass_Windows_Foundation_PropertyValue).Get(),
-                                     IID_PPV_ARGS(&values)));
-    PANEL_TRY(values->CreateSingle(1.0f, &value));
-    PANEL_TRY(value.As(&effect->amount));
+    ComPtr<fx::IGraphicsEffectSource> parameter_source;
+    PANEL_TRY(parameter.As(&parameter_source));
+    ComPtr<fx::IGraphicsEffect> effect;
+    PANEL_TRY(build_backdrop_effect(parameter_source.Get(), &effect));
     PANEL_TRY(owner->CreateEffectFactory(effect.Get(), &factory));
     if (status() < 0) {
       HRESULT error = E_FAIL;
@@ -371,6 +439,22 @@ extern "C" int mb_win_panel_backdrop_set(HWND hwnd, int w, int h, float radius_p
 #ifdef MB_WIN_PANEL_TEST
 // Told, after each teardown of a thread that held anything, whether it ran during process exit.
 // The callback may run under the loader lock: raw Win32 only.
+extern "C" HRESULT mb_win_panel_backdrop_test_create_effect(IUnknown *source_param, IUnknown **out_effect) {
+  if (!source_param || !out_effect) return E_INVALIDARG;
+  *out_effect = nullptr;
+  ComPtr<fx::IGraphicsEffectSource> source;
+  HRESULT hr = source_param->QueryInterface(IID_PPV_ARGS(&source));
+  if (FAILED(hr)) return hr;
+  ComPtr<fx::IGraphicsEffect> effect;
+  hr = build_backdrop_effect(source.Get(), &effect);
+  if (FAILED(hr)) return hr;
+  ComPtr<IUnknown> unk;
+  hr = effect.As(&unk);
+  if (FAILED(hr)) return hr;
+  *out_effect = unk.Detach();
+  return S_OK;
+}
+
 extern "C" void mb_win_panel_backdrop_test_set_dtor_cb(void (*cb)(int shutting_down, int had_live)) {
   InterlockedExchangePointer(&g_dtor_cb, reinterpret_cast<void *>(cb));
 }

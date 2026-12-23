@@ -1,5 +1,8 @@
 #pragma once
 #include <windows.h>
+#ifdef MB_WIN_PANEL_TEST
+#include <unknwn.h>
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -13,6 +16,8 @@ void mb_win_panel_backdrop_invalidate_support(void);
 int mb_win_panel_backdrop_set_unchecked(HWND hwnd, int w, int h, float radius_px);
 int mb_win_panel_backdrop_set_rect_unchecked(HWND hwnd, int sw, int sh, float x, float y, float w, float h,
                                              float radius_px);
+// Build the backdrop effect graph (GaussianBlur -> Saturation) around the caller's source parameter.
+HRESULT mb_win_panel_backdrop_test_create_effect(IUnknown *source_param, IUnknown **out_effect);
 // Called after each thread's panel state is torn down (shutting_down: during process exit).
 void mb_win_panel_backdrop_test_set_dtor_cb(void (*cb)(int shutting_down, int had_live));
 #endif
