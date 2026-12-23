@@ -326,7 +326,7 @@ pub fn agent_snapshot(tree : view::Tree) -> Array[AgentEntry] {
     let confirm = agent_confirm_of(tree, sn.id)
     let actions : Array[String] = []
     if !sn.disabled {
-      if tree.presses_do(sn.id) || s.actions.contains(view::Action::Activate) {
+      if (tree.presses_do(sn.id) && !tree.is_ground(sn.id)) || s.actions.contains(view::Action::Activate) {
         agent_push_unique(actions, "press")
       }
       if tree.can_focus(sn.id) || s.actions.contains(view::Action::Focus) {

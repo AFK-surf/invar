@@ -25732,6 +25732,15 @@ pub fn Tree::activate_at(self : Tree, id : NodeId, at : Double) -> Bool {
       return
     }
     let input = self.nodes[id.at].interact.input
+    if input.bit(input_as_ground) {
+      let explicit_activate = match input.said {
+        Some(s) => s.actions.contains(Action::Activate)
+        Option::None => false
+      }
+      if !explicit_activate {
+        return
+      }
+    }
     if input.has_on_press() {
       pressed.v = true
       self.press_run(id, input.on_press, MenuBy::Asked)

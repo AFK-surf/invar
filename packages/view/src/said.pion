@@ -1013,7 +1013,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
       said: spoken,
       rect: rect,
       disabled: self.pressless_at(at) || said_disabled(n.interact.input.said),
-      presses: plain == "" && self.presses_do(id),
+      presses: plain == "" && self.presses_do(id) && !self.is_ground(id),
       focus: plain == "" && self.can_focus(id),
       label: label,
       kids: held,

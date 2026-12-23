@@ -263,3 +263,232 @@ test "a11y words: a virtual scroll holder keeps its children" {
   a11y_words_expect(t, "Text[Child]")
   t.dispose()
 }
+
+fn sem_has_activate(actions : Array[view::Action]) -> Bool {
+  for a in actions {
+    if a is view::Action::Activate {
+      return true
+    }
+  }
+  false
+}
+
+fn a11y_actions_for_role(lines : String, role : String, label : String) -> Option[String] {
+  for line in lines.split("\n") {
+    if line == "" { continue }
+    let parts = line.split("\u{1f}")
+    if parts[3] == role && parts[9] == label {
+      return Some(parts[15])
+    }
+  }
+  None
+}
+
+test "a11y as_ground: unnamed Menu, Dialog, Group omit implicit Activate/press while swallowing click-through" {
+  for role in [view::Role::Menu, view::Role::Dialog, view::Role::Group] {
+    let under_hits = signals::ref_new(0)
+    let ground_hits = signals::ref_new(0)
+    let inner_hits = signals::ref_new(0)
+    let t = Tester::tree(fn(root : view::View) {
+      root.size(240.0, 160.0)
+      root.box(fn(under : view::View) {
+        under.over(true).over_xy(0.0, 0.0).size(200.0, 120.0)
+        under.presses(true).on_press(fn() { under_hits.v += 1 })
+        under.says(Some(view::said(.Button, label="Under")))
+      })
+      root.box(fn(gp : view::View) {
+        gp.over(true).over_xy(0.0, 0.0).size(200.0, 120.0)
+        gp.presses(true).on_press(fn() { ground_hits.v += 1 }).as_ground()
+        gp.says(Some(view::said(role)))
+        gp.box(fn(btn : view::View) {
+          btn.over(true).over_xy(10.0, 10.0).size(80.0, 32.0)
+          btn.presses(true).on_press(fn() { inner_hits.v += 1 })
+          btn.says(Some(view::said(.Button, label="Inner")))
+        })
+      })
+    }, w=240.0, h=160.0)
+    t.set_a11y(true)
+    t.frame()
+    let role_name = role.to_string()
+    let sems = t.semantics()
+    let mut saw_ground = false
+    let mut saw_inner = false
+    for s in sems {
+      if s.role == role && s.label == "" {
+        saw_ground = true
+        debug_assert(!sem_has_activate(s.actions), role_name + " ground must not synthesize Action::Activate")
+      }
+      if s.role == .Button && s.label == "Inner" {
+        saw_inner = true
+        debug_assert(sem_has_activate(s.actions), role_name + " inner button keeps Action::Activate")
+      }
+    }
+    debug_assert(saw_ground && saw_inner, role_name + " missing ground or inner node in semantics")
+    match a11y_actions_for_role(t.a11y_said(), role_name, "") {
+      Some(acts) => debug_assert(!acts.contains("a"), role_name + " ground a11y_said must not include Activate: " + acts)
+      None => abort(role_name + " ground missing from a11y_said")
+    }
+    match a11y_actions_for_role(g().a11y_lines(), role_name, "") {
+      Some(acts) => debug_assert(!acts.contains("a"), role_name + " ground a11y_lines must not include Activate: " + acts)
+      None => abort(role_name + " ground missing from a11y_lines")
+    }
+    match a11y_actions_for_role(t.a11y_said(), "Button", "Inner") {
+      Some(acts) => debug_assert(acts.contains("a"), role_name + " inner button a11y_said keeps Activate: " + acts)
+      None => abort(role_name + " inner button missing from a11y_said")
+    }
+    let snap = t.agent_snapshot()
+    let mut snap_ground = false
+    let mut snap_inner = false
+    for e in snap {
+      if e.role == role && e.label == "" {
+        snap_ground = true
+        debug_assert(!e.actions.contains("press"), role_name + " ground agent_snapshot must not include press")
+      }
+      if e.role == .Button && e.label == "Inner" {
+        snap_inner = true
+        debug_assert(e.actions.contains("press"), role_name + " inner button agent_snapshot keeps press")
+      }
+    }
+    debug_assert(snap_ground && snap_inner, role_name + " missing ground or inner node in agent_snapshot")
+    t.tap(150.0, 90.0)
+    debug_assert(ground_hits.v == 1 && under_hits.v == 0 && inner_hits.v == 0, role_name + " ground swallows click-through")
+    t.tap(30.0, 20.0)
+    debug_assert(inner_hits.v == 1 && under_hits.v == 0, role_name + " inner button remains clickable")
+    t.dispose()
+  }
+}
+
+test "a11y as_ground: unnamed Menu, Dialog, Group without as_ground synthesize Activate/press and trip sem_unnamed" {
+  for role in [view::Role::Menu, view::Role::Dialog, view::Role::Group] {
+    let t = Tester::tree(fn(root : view::View) {
+      root.size(200.0, 120.0)
+      root.box(fn(gp : view::View) {
+        gp.size(120.0, 60.0)
+        gp.presses(true).on_press(fn() { () })
+        gp.says(Some(view::said(role)))
+      })
+    }, w=200.0, h=120.0, unnamed_press_held=false)
+    t.frame()
+    let tree = match view_tree() {
+      Some(tr) => tr
+      None => abort("missing tree")
+    }
+    let role_name = role.to_string()
+    let sems = g().semantics_spliced(tree)
+    let mut saw_sem = false
+    for s in sems {
+      if s.role == role && s.label == "" {
+        saw_sem = true
+        debug_assert(sem_has_activate(s.actions), role_name + " non-ground must still synthesize Action::Activate")
+        debug_assert(sem_unnamed(s), role_name + " non-ground unnamed must still trip sem_unnamed")
+      }
+    }
+    debug_assert(saw_sem, role_name + " missing non-ground node in semantics_spliced")
+    match a11y_actions_for_role(g().a11y_lines(), role_name, "") {
+      Some(acts) => debug_assert(acts.contains("a"), role_name + " non-ground a11y_lines must still include Activate: " + acts)
+      None => abort(role_name + " non-ground missing from a11y_lines")
+    }
+    let mut saw_snap = false
+    for e in agent_snapshot(tree) {
+      if e.role == role && e.label == "" {
+        saw_snap = true
+        debug_assert(e.actions.contains("press"), role_name + " non-ground agent_snapshot must still include press")
+      }
+    }
+    debug_assert(saw_snap, role_name + " missing non-ground node in agent_snapshot")
+    t.dispose()
+  }
+}
+
+test "a11y as_ground: explicit Action::Activate is preserved on ground nodes" {
+  let hits = signals::ref_new(0)
+  let target : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.size(200.0, 120.0)
+    root.box(fn(gp : view::View) {
+      target.v = Some(gp)
+      gp.size(120.0, 60.0)
+      gp.presses(true).on_press(fn() { hits.v += 1 }).as_ground()
+      gp.says(Some(view::said(view::Role::Group, label="Custom Ground", actions=[view::Action::Activate])))
+    })
+  }, w=200.0, h=120.0)
+  t.set_a11y(true)
+  t.frame()
+  let mut saw_sem = false
+  for s in t.semantics() {
+    if s.role == .Group && s.label == "Custom Ground" {
+      saw_sem = true
+      debug_assert(sem_has_activate(s.actions), "explicit Action::Activate must be preserved on ground node")
+    }
+  }
+  debug_assert(saw_sem, "missing Custom Ground in semantics")
+  match a11y_actions_for_role(t.a11y_said(), "Group", "Custom Ground") {
+    Some(acts) => debug_assert(acts.contains("a"), "explicit Activate must be preserved in a11y_said: " + acts)
+    None => abort("missing Custom Ground in a11y_said")
+  }
+  let mut saw_snap = false
+  for e in t.agent_snapshot() {
+    if e.role == .Group && e.label == "Custom Ground" {
+      saw_snap = true
+      debug_assert(e.actions.contains("press"), "explicit Activate must map to press in agent_snapshot")
+    }
+  }
+  debug_assert(saw_snap, "missing Custom Ground in agent_snapshot")
+  let v = match target.v {
+    Some(v) => v
+    None => abort("missing target view")
+  }
+  let tree = match view_tree() {
+    Some(tr) => tr
+    None => abort("missing tree")
+  }
+  debug_assert(tree.activate_at(v.id(), t.time()), "explicit Activate must succeed on ground node")
+  debug_assert(hits.v == 1, "explicit Activate must run on_press once")
+  t.dispose()
+}
+
+test "a11y as_ground: stale Activate after becoming ground is rejected while physical tap still runs" {
+  let hits = signals::ref_new(0)
+  let target : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.size(200.0, 120.0)
+    root.box(fn(gp : view::View) {
+      target.v = Some(gp)
+      gp.size(120.0, 60.0)
+      gp.presses(true).on_press(fn() { hits.v += 1 })
+      gp.says(Some(view::said(view::Role::Group, label="Backdrop")))
+    })
+  }, w=200.0, h=120.0)
+  t.set_a11y(true)
+  t.frame()
+  let mut sem_id = 0
+  let mut had_activate = false
+  for s in t.semantics() {
+    if s.role == .Group && s.label == "Backdrop" {
+      sem_id = s.id
+      had_activate = sem_has_activate(s.actions)
+    }
+  }
+  debug_assert(sem_id != 0 && had_activate, "before as_ground, node must export Activate and a semantic id")
+  let v = match target.v {
+    Some(v) => v
+    None => abort("missing target view")
+  }
+  let _ = v.as_ground()
+  t.frame()
+  match a11y_actions_for_role(t.a11y_said(), "Group", "Backdrop") {
+    Some(acts) => debug_assert(!acts.contains("a"), "after as_ground, a11y_said must drop Activate: " + acts)
+    None => abort("missing Backdrop in a11y_said after as_ground")
+  }
+  g().ask_action(sem_id, view::Action::Activate)
+  debug_assert(hits.v == 0, "stale ask_action Activate must not fire on_press after as_ground")
+  let tree = match view_tree() {
+    Some(tr) => tr
+    None => abort("missing tree")
+  }
+  debug_assert(!tree.activate_at(v.id(), t.time()), "activate_at must return false after as_ground without explicit Activate")
+  debug_assert(hits.v == 0, "activate_at must not fire on_press after as_ground")
+  t.tap(60.0, 30.0)
+  debug_assert(hits.v == 1, "physical tap must still fire on_press on as_ground backdrop")
+  t.dispose()
+}

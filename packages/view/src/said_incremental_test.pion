@@ -617,3 +617,44 @@ test "said_pass: what a column scrolls, saying nothing, read out again as it scr
 test "said_pass: what a column scrolls, said to be a group, read out again as it scrolls" {
   said_scroll_check(true)
 }
+
+///|
+test "said_pass: calling as_ground after said_tracking clears presses incrementally" {
+  let target : signals::Ref[Option[View]] = signals::ref_new(None)
+  let t = Tree::new(fn(root : View) {
+    root.width(Is(Some(200.0))).height(Is(Some(100.0)))
+    let _ = root.box(fn(v : View) {
+      target.v = Some(v)
+      let _ = v.width(Is(Some(80.0))).height(Is(Some(40.0)))
+      let _ = v.presses(Is(true)).on_press(fn() { () })
+      let _ = v.says(Is(Some(said(Role::Group))))
+    })
+  })
+  t.frame(200.0, 100.0, now=0.0)
+  let v = match target.v {
+    Some(v) => v
+    None => abort("missing target view")
+  }
+  let c = SaidCheck::new(t)
+  let id = v.id()
+  match c.mirror.get(id) {
+    Some(k) => debug_assert(k.presses, "before as_ground, presses should be true")
+    None => abort("before as_ground, target missing from SaidCheck mirror")
+  }
+  let _ = v.as_ground()
+  t.frame(200.0, 100.0, now=16.0)
+  let inc = c.step("as_ground")
+  debug_assert(inc.contains(v.at), "as_ground must mark the node for incremental said_pass")
+  match inc.get(v.at) {
+    Some(e) => debug_assert(!e.presses, "incremental said_pass must clear presses after as_ground")
+    None => abort("missing incremental entry after as_ground")
+  }
+  match c.mirror.get(id) {
+    Some(k) => debug_assert(!k.presses, "SaidCheck mirror must have presses=false after as_ground")
+    None => abort("after as_ground, target missing from SaidCheck mirror")
+  }
+  t.frame(200.0, 100.0, now=32.0)
+  let still = c.step("as_ground, still")
+  debug_assert(still.length() == 0, "as_ground, still: unexpected re-emission")
+  t.dispose()
+}
