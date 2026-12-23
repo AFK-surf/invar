@@ -31,6 +31,11 @@
 #include "moonbit.h"
 #include "iv_remote.h"
 #include "iv_gpu.h"
+#pragma warning(push)
+#pragma warning(disable : 4100 4189 4244 4267)
+#include "pion_gpu_host.h"
+#include "../native/gpu3d_exec.h"
+#pragma warning(pop)
 
 extern "C" {
 // remote_win.cpp's side of remote.pion.
@@ -55,6 +60,18 @@ int ivr_mesh_draw_batch(int wid, int target_layer_id, int phys_w, int phys_h, in
                         const int32_t *indices, int n_indices,
                         const float *cmds, int n_cmds);
 void ivr_layer_destroy(int wid, int layer_id);
+int ivr_gpu3d_enabled(void);
+int ivr_gpu3d_caps(void);
+int ivr_gpu3d_buffer_create(int wid, int id, int usage, const uint8_t *data, int len);
+int ivr_gpu3d_buffer_update(int wid, int id, int offset, const uint8_t *data, int len);
+void ivr_gpu3d_buffer_destroy(int wid, int id);
+int ivr_gpu3d_sampler_create(int wid, int id, int wrap_s, int wrap_t, int mag_f, int min_f, int cmp_f);
+void ivr_gpu3d_sampler_destroy(int wid, int id);
+int ivr_gpu3d_pipeline_create(int wid, int id, const uint8_t *desc, int desc_len);
+void ivr_gpu3d_pipeline_destroy(int wid, int id);
+int ivr_gpu3d_pass_run(int wid, int target_layer_id, int phys_w, int phys_h, int flags,
+                       const uint8_t *pass_bytes, int pass_len);
+void ivr_gpu3d_reset(int wid);
 // win_text.cpp's.
 int32_t mb_host_text_key(moonbit_string_t text, double size, int32_t weight, int32_t style);
 void mb_host_glyph(int32_t key, double *out);
@@ -73,11 +90,13 @@ void iv_d3d11_test_set_live_bytes(iv_gpu *g, size_t bytes);
 int iv_d3d11_test_check_context_clean(iv_gpu *g);
 int iv_d3d11_test_check_invariants(iv_gpu *g);
 size_t iv_d3d11_test_layer_read_rgba(iv_gpu *g, uint32_t layer, uint8_t *dst, size_t cap);
+void iv_d3d11_test_g3d_stats(iv_gpu *g, uint32_t *bufs, uint32_t *samps, uint32_t *pipes, uint32_t *rts,
+                             uint64_t *live_buf_bytes, uint64_t *staging_bytes, uint64_t *rt_mem_bytes);
 // remote_win.cpp's (IV_REMOTE_WIN_TEST_HOOKS).
 void iv_remote_win_set_layer_cooldown_for_test(double base_ms, double max_ms, double now_ms);
 void iv_remote_win_set_clock_for_test(double now_ms);
 }
-enum { FAULT_REMOVED = 1, FAULT_RTV = 7 };  // iv_d3d11.cpp IV_D3D11_FAULT_*
+enum { FAULT_REMOVED = 1, FAULT_RTV = 7, FAULT_LAYER_TEX = 11 };  // iv_d3d11.cpp IV_D3D11_FAULT_*
 
 static int failed, checks;
 #define CHECK(x)                                                   \
@@ -103,7 +122,9 @@ static const int BLUE_AT[2] = {116, 100};
 static int put_gen = -1, image_id, image_state, with_damage;
 static int v2_mode, v2_show_layer2, v2_dirty_layer1, v2_dirty_layer2;
 static int v2_mesh_mode, v2_mesh_show_layer;
+static int v2_bench_show_layer, v2_bench_w, v2_bench_h;
 static int outside_gpu_reset_count, outside_layer_lost_count;
+static void (*g3d_reset_cb)(void);
 static double glyph_m[7];  // mb_host_glyph: _, _, w, h, ox, oy, colour
 
 static float *row(float (*rows)[INST], int *n, double x, double y, double w, double h, int kind, double r, double g,
@@ -129,7 +150,11 @@ extern "C" void ivr_frame(int, double, double, double, double) {
   if (v2_mesh_mode) {
     float rows[MOST][INST];
     int n = 0;
-    if (v2_mesh_show_layer > 0) {
+    if (v2_bench_show_layer > 0) {
+      float *q = row(rows, &n, 0, 0, (double)v2_bench_w, (double)v2_bench_h, 4, 1, 1, 1, 1,
+                     (double)(IV_LAYER_TEX_BASE + v2_bench_show_layer));
+      q[14] = q[15] = 1.0f;
+    } else if (v2_mesh_show_layer > 0) {
       float *q = row(rows, &n, 0, 0, 16, 16, 4, 1, 1, 1, 1, (double)(IV_LAYER_TEX_BASE + v2_mesh_show_layer));
       q[14] = q[15] = 1.0f;
     }
@@ -185,7 +210,10 @@ extern "C" void ivr_key(int, int, int) {}
 extern "C" void ivr_text(int, int, const char *, int, int, int) {}
 extern "C" void ivr_outside(int kind, int id, int state) {
   if (kind == 1 && id == image_id) image_state = state;
-  if (kind == 22) outside_gpu_reset_count++;
+  if (kind == 22) {
+    outside_gpu_reset_count++;
+    if (g3d_reset_cb) g3d_reset_cb();
+  }
   if (kind == 27) outside_layer_lost_count++;
 }
 extern "C" void ivr_state(int) {}
@@ -1458,20 +1486,1252 @@ static void run_v2_mesh(D3D_DRIVER_TYPE type, const char *label, uint64_t epoch)
   printf("iv_d3d11_e2e_test: [%s mesh] e2e ok\n", label);
 }
 
+struct E2eG3dBuf {
+  uint8_t *p;
+  size_t len, cap;
+};
+static void e2e_g3d_put(E2eG3dBuf *b, const void *src, size_t n) {
+  if (b->len + n > b->cap) {
+    size_t nc = b->cap ? b->cap * 2 : 512;
+    while (nc < b->len + n) nc *= 2;
+    uint8_t *np = (uint8_t *)realloc(b->p, nc);
+    if (!np) abort();
+    b->p = np;
+    b->cap = nc;
+  }
+  memcpy(b->p + b->len, src, n);
+  b->len += n;
+}
+static void e2e_g3d_w32(E2eG3dBuf *b, int32_t v) { e2e_g3d_put(b, &v, 4); }
+static void e2e_g3d_wf32(E2eG3dBuf *b, float v) { e2e_g3d_put(b, &v, 4); }
+static void e2e_g3d_wstr(E2eG3dBuf *b, const char *s) {
+  size_t l = strlen(s);
+  e2e_g3d_w32(b, (int32_t)l);
+  e2e_g3d_put(b, s, l);
+}
+
+static E2eG3dBuf e2e_g3d_pipe_solid(const char *hlsl, int has_depth, int samples, int instanced) {
+  E2eG3dBuf b = {NULL, 0, 0};
+  for (int i = 0; i < 5; ++i) e2e_g3d_wstr(&b, "");
+  e2e_g3d_w32(&b, 1);  // 1 uniform block
+  e2e_g3d_w32(&b, 0);
+  e2e_g3d_wstr(&b, "U");
+  e2e_g3d_w32(&b, 0);  // 0 texture bindings
+  if (!instanced) {
+    e2e_g3d_w32(&b, 8);
+    e2e_g3d_w32(&b, 1);
+    e2e_g3d_w32(&b, 0);
+    e2e_g3d_w32(&b, PION_GPU_VF_FLOAT32X2);
+    e2e_g3d_w32(&b, 0);
+  } else {
+    e2e_g3d_w32(&b, 8);
+    e2e_g3d_w32(&b, 3);
+    e2e_g3d_w32(&b, 0);
+    e2e_g3d_w32(&b, PION_GPU_VF_FLOAT32X2);
+    e2e_g3d_w32(&b, 0);
+    e2e_g3d_w32(&b, 1);
+    e2e_g3d_w32(&b, PION_GPU_VF_FLOAT32X4);
+    e2e_g3d_w32(&b, 0);
+    e2e_g3d_w32(&b, 2);
+    e2e_g3d_w32(&b, PION_GPU_VF_FLOAT32X4);
+    e2e_g3d_w32(&b, 16);
+  }
+  e2e_g3d_w32(&b, MB_GPU3D_FMT_BGRA8_UNORM);
+  e2e_g3d_w32(&b, has_depth);
+  e2e_g3d_w32(&b, samples);
+  e2e_g3d_w32(&b, PION_GPU_TOPO_TRIANGLES);
+  e2e_g3d_w32(&b, PION_GPU_CULL_NONE);
+  e2e_g3d_w32(&b, PION_GPU_FRONT_CCW);
+  e2e_g3d_w32(&b, has_depth ? 1 : 0);
+  e2e_g3d_w32(&b, has_depth ? 1 : 0);
+  e2e_g3d_w32(&b, has_depth ? PION_GPU_CMP_LESS : PION_GPU_CMP_ALWAYS);
+  e2e_g3d_w32(&b, 0);
+  e2e_g3d_w32(&b, PION_GPU_BLEND_ONE);
+  e2e_g3d_w32(&b, PION_GPU_BLEND_ZERO);
+  e2e_g3d_w32(&b, PION_GPU_OP_ADD);
+  e2e_g3d_w32(&b, PION_GPU_BLEND_ONE);
+  e2e_g3d_w32(&b, PION_GPU_BLEND_ZERO);
+  e2e_g3d_w32(&b, PION_GPU_OP_ADD);
+  e2e_g3d_w32(&b, 0);
+  e2e_g3d_wf32(&b, 0.0f);
+  e2e_g3d_wf32(&b, 0.0f);
+  if (!instanced) {
+    e2e_g3d_w32(&b, 1);
+    e2e_g3d_w32(&b, 8);
+    e2e_g3d_w32(&b, 0);
+    e2e_g3d_w32(&b, 0);
+  } else {
+    e2e_g3d_w32(&b, 2);
+    e2e_g3d_w32(&b, 8);
+    e2e_g3d_w32(&b, 0);
+    e2e_g3d_w32(&b, 32);
+    e2e_g3d_w32(&b, 1);
+    e2e_g3d_w32(&b, 0);
+    e2e_g3d_w32(&b, 1);
+    e2e_g3d_w32(&b, 1);
+  }
+  e2e_g3d_wstr(&b, hlsl);
+  e2e_g3d_wstr(&b, "vs_main");
+  e2e_g3d_wstr(&b, "ps_main");
+  return b;
+}
+
+static E2eG3dBuf e2e_g3d_pipe_tex(const char *hlsl) {
+  E2eG3dBuf b = {NULL, 0, 0};
+  for (int i = 0; i < 5; ++i) e2e_g3d_wstr(&b, "");
+  e2e_g3d_w32(&b, 0);  // 0 uniform blocks
+  e2e_g3d_w32(&b, 1);  // 1 texture binding
+  e2e_g3d_w32(&b, 0);
+  e2e_g3d_w32(&b, 0);
+  e2e_g3d_wstr(&b, "u_tex");
+  e2e_g3d_w32(&b, 16);
+  e2e_g3d_w32(&b, 2);
+  e2e_g3d_w32(&b, 0);
+  e2e_g3d_w32(&b, PION_GPU_VF_FLOAT32X2);
+  e2e_g3d_w32(&b, 0);
+  e2e_g3d_w32(&b, 1);
+  e2e_g3d_w32(&b, PION_GPU_VF_FLOAT32X2);
+  e2e_g3d_w32(&b, 8);
+  e2e_g3d_w32(&b, MB_GPU3D_FMT_BGRA8_UNORM);
+  e2e_g3d_w32(&b, 0);
+  e2e_g3d_w32(&b, 1);
+  e2e_g3d_w32(&b, PION_GPU_TOPO_TRIANGLES);
+  e2e_g3d_w32(&b, PION_GPU_CULL_NONE);
+  e2e_g3d_w32(&b, PION_GPU_FRONT_CCW);
+  e2e_g3d_w32(&b, 0);
+  e2e_g3d_w32(&b, 0);
+  e2e_g3d_w32(&b, PION_GPU_CMP_ALWAYS);
+  e2e_g3d_w32(&b, 0);
+  e2e_g3d_w32(&b, PION_GPU_BLEND_ONE);
+  e2e_g3d_w32(&b, PION_GPU_BLEND_ZERO);
+  e2e_g3d_w32(&b, PION_GPU_OP_ADD);
+  e2e_g3d_w32(&b, PION_GPU_BLEND_ONE);
+  e2e_g3d_w32(&b, PION_GPU_BLEND_ZERO);
+  e2e_g3d_w32(&b, PION_GPU_OP_ADD);
+  e2e_g3d_w32(&b, 0);
+  e2e_g3d_wf32(&b, 0.0f);
+  e2e_g3d_wf32(&b, 0.0f);
+  e2e_g3d_w32(&b, 1);
+  e2e_g3d_w32(&b, 16);
+  e2e_g3d_w32(&b, 0);
+  e2e_g3d_w32(&b, 0);
+  e2e_g3d_w32(&b, 0);
+  e2e_g3d_wstr(&b, hlsl);
+  e2e_g3d_wstr(&b, "vs_main");
+  e2e_g3d_wstr(&b, "ps_main");
+  return b;
+}
+
+static E2eG3dBuf e2e_g3d_pass_1draw(int w, int h, int has_cc, const float cc[4], int has_cd, float cd, int32_t pipe_id,
+                                    int n_vb, const int32_t *vbs, int32_t count, int32_t inst_count, int32_t ub_id,
+                                    int32_t tex_tid, int32_t samp_id, int32_t first = 0) {
+  E2eG3dBuf b = {NULL, 0, 0};
+  e2e_g3d_w32(&b, has_cc);
+  for (int i = 0; i < 4; ++i) e2e_g3d_wf32(&b, cc ? cc[i] : 0.0f);
+  e2e_g3d_w32(&b, has_cd);
+  e2e_g3d_wf32(&b, cd);
+  e2e_g3d_w32(&b, 0);
+  e2e_g3d_w32(&b, 0);
+  e2e_g3d_w32(&b, w);
+  e2e_g3d_w32(&b, h);
+  e2e_g3d_w32(&b, 1);
+  e2e_g3d_w32(&b, pipe_id);
+  e2e_g3d_w32(&b, n_vb);
+  for (int i = 0; i < n_vb; ++i) e2e_g3d_w32(&b, vbs[i]);
+  e2e_g3d_w32(&b, 0);
+  e2e_g3d_w32(&b, 0);
+  e2e_g3d_w32(&b, count);
+  e2e_g3d_w32(&b, first);
+  e2e_g3d_w32(&b, inst_count);
+  if (ub_id > 0) {
+    e2e_g3d_w32(&b, 1);
+    e2e_g3d_w32(&b, 0);
+    e2e_g3d_w32(&b, ub_id);
+  } else {
+    e2e_g3d_w32(&b, 0);
+  }
+  if (tex_tid > 0 && samp_id > 0) {
+    e2e_g3d_w32(&b, 1);
+    e2e_g3d_w32(&b, 0);
+    e2e_g3d_w32(&b, 0);
+    e2e_g3d_w32(&b, tex_tid);
+    e2e_g3d_w32(&b, samp_id);
+  } else {
+    e2e_g3d_w32(&b, 0);
+  }
+  for (int i = 0; i < 5; ++i) e2e_g3d_w32(&b, 0);
+  return b;
+}
+
+static void print_e2e_g3d_scene_line(const char *label, int idx, const char *name, const uint8_t px[1024]) {
+  uint64_t h = 0xcbf29ce484222325ULL;
+  for (int k = 0; k < 1024; ++k) {
+    h ^= (uint64_t)px[k];
+    h *= 0x100000001b3ULL;
+  }
+  printf("iv_d3d11_e2e_test: e2e-%s-g3d-scene %d %s fnv1a64=%016llx rgba=", label, idx, name, (unsigned long long)h);
+  for (int k = 0; k < 1024; ++k) printf("%02x", px[k]);
+  printf("\n");
+}
+
+static void print_g3d_adapter_line(ID3D11Device *dev, const char *label) {
+  char name[128] = "unknown";
+  unsigned vendor = 0, device = 0;
+  IDXGIDevice *ddev = NULL;
+  if (dev && SUCCEEDED(dev->QueryInterface(__uuidof(IDXGIDevice), (void **)&ddev)) && ddev) {
+    IDXGIAdapter *ad = NULL;
+    if (SUCCEEDED(ddev->GetAdapter(&ad)) && ad) {
+      DXGI_ADAPTER_DESC desc = {};
+      if (SUCCEEDED(ad->GetDesc(&desc))) {
+        size_t o = 0;
+        for (size_t i = 0; i < 127 && desc.Description[i]; ++i) {
+          WCHAR ch = desc.Description[i];
+          name[o++] = (ch >= 32 && ch < 127) ? (char)ch : '?';
+        }
+        name[o] = '\0';
+        vendor = (unsigned)desc.VendorId;
+        device = (unsigned)desc.DeviceId;
+      }
+      ad->Release();
+    }
+    ddev->Release();
+  }
+  printf("iv_d3d11_e2e_test: [%s g3d] adapter \"%s\" vendor=0x%04x device=0x%04x\n", label, name, vendor, device);
+}
+
+static size_t e2e_read_tex_rgba_16(ID3D11Device *d, ID3D11DeviceContext *c, ID3D11Texture2D *tex, uint8_t dst[1024]) {
+  D3D11_TEXTURE2D_DESC td = {};
+  tex->GetDesc(&td);
+  if (td.Width != 16 || td.Height != 16 || td.Format != DXGI_FORMAT_B8G8R8A8_UNORM) return 0;
+  td.MipLevels = 1;
+  td.ArraySize = 1;
+  td.Usage = D3D11_USAGE_STAGING;
+  td.BindFlags = 0;
+  td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  td.MiscFlags = 0;
+  ID3D11Texture2D *st = NULL;
+  if (FAILED(d->CreateTexture2D(&td, NULL, &st)) || !st) return 0;
+  c->CopySubresourceRegion(st, 0, 0, 0, 0, tex, 0, NULL);
+  D3D11_MAPPED_SUBRESOURCE ms = {};
+  size_t out = 0;
+  if (SUCCEEDED(c->Map(st, 0, D3D11_MAP_READ, 0, &ms))) {
+    for (UINT y = 0; y < 16; ++y) {
+      const uint8_t *src = (const uint8_t *)ms.pData + (size_t)y * ms.RowPitch;
+      uint8_t *row = dst + (size_t)y * 16 * 4;
+      for (UINT x = 0; x < 16; ++x) {
+        row[x * 4 + 0] = src[x * 4 + 2];
+        row[x * 4 + 1] = src[x * 4 + 1];
+        row[x * 4 + 2] = src[x * 4 + 0];
+        row[x * 4 + 3] = src[x * 4 + 3];
+      }
+    }
+    c->Unmap(st, 0);
+    out = 1024;
+  }
+  st->Release();
+  return out;
+}
+
+struct E2eDirectTex {
+  int32_t tid;
+  ID3D11Texture2D *tex;
+};
+static int e2e_direct_lookup(void *p, int32_t tid, mb_gpu3d_host_texture *out) {
+  E2eDirectTex *t = (E2eDirectTex *)p;
+  if (t && t->tex && tid == t->tid) {
+    out->struct_size = (uint32_t)sizeof(*out);
+    out->texture = t->tex;
+    out->w = 16;
+    out->h = 16;
+    out->fmt = MB_GPU3D_FMT_BGRA8_UNORM;
+    out->levels = 1;
+    return 1;
+  }
+  return 0;
+}
+
+static struct {
+  int wid;
+  int fired;
+  int rebuilt_ok;
+  int target_layer;
+  int vb_id, ub_id, pipe_id;
+  const uint8_t *vb_bytes;
+  int vb_len;
+  const uint8_t *ub_bytes;
+  int ub_len;
+  const uint8_t *pipe_bytes;
+  int pipe_len;
+  const uint8_t *pass_bytes;
+  int pass_len;
+} e2e_g3d_reset_state;
+
+static void e2e_g3d_on_reset(void) {
+  e2e_g3d_reset_state.fired++;
+  int w = e2e_g3d_reset_state.wid;
+  if (w <= 0) return;
+  ivr_gpu3d_reset(w);
+  int ok = 1;
+  ok &= ivr_gpu3d_buffer_create(w, e2e_g3d_reset_state.vb_id, 0, e2e_g3d_reset_state.vb_bytes,
+                                e2e_g3d_reset_state.vb_len);
+  ok &= ivr_gpu3d_buffer_create(w, e2e_g3d_reset_state.ub_id, 3, e2e_g3d_reset_state.ub_bytes,
+                                e2e_g3d_reset_state.ub_len);
+  ok &= ivr_gpu3d_pipeline_create(w, e2e_g3d_reset_state.pipe_id, e2e_g3d_reset_state.pipe_bytes,
+                                  e2e_g3d_reset_state.pipe_len);
+  ok &= ivr_gpu3d_pass_run(w, e2e_g3d_reset_state.target_layer, 16, 16, 0, e2e_g3d_reset_state.pass_bytes,
+                           e2e_g3d_reset_state.pass_len);
+  e2e_g3d_reset_state.rebuilt_ok = ok;
+}
+
+static void run_v2_g3d(D3D_DRIVER_TYPE type, const char *label, uint64_t epoch) {
+  const uint32_t g3d_caps = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_GPU3D;
+  const mb_gpu3d_host_api *real_api = (const mb_gpu3d_host_api *)pion_gpu_host_api_v1();
+  CHECK(real_api != NULL);
+  if (!real_api) return;
+
+  auto rd32_le = [](const uint8_t *p) -> uint32_t {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+  };
+
+  Consumer a = {};
+  HRESULT hr = make_device(type, &a.dev, &a.ctx);
+  CHECK(SUCCEEDED(hr) && a.dev && a.ctx);
+  if (FAILED(hr) || !a.dev || !a.ctx) {
+    consumer_close(a);
+    return;
+  }
+  D3D11_TEXTURE2D_DESC td = {};
+  td.Width = W;
+  td.Height = H;
+  td.MipLevels = 1;
+  td.ArraySize = 1;
+  td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  td.SampleDesc.Count = 1;
+  td.Usage = D3D11_USAGE_DEFAULT;
+  td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+  hr = a.dev->CreateTexture2D(&td, NULL, &a.target);
+  CHECK(SUCCEEDED(hr) && a.target);
+  if (FAILED(hr) || !a.target) {
+    consumer_close(a);
+    return;
+  }
+  a.dev_base = settled(a, a.dev);
+  a.ctx_base = refs_of(a.ctx);
+  a.target_base = refs_of(a.target);
+
+  iv_gpu_device gd = {};
+  gd.struct_size = sizeof gd;
+  gd.abi_version = IV_WIRE_V2;
+  gd.capabilities = g3d_caps;
+  gd.backend = IV_GPU_D3D11;
+  gd.epoch = epoch;
+  gd.native.d3d11.device = a.dev;
+  gd.native.d3d11.context = a.ctx;
+  gd.gpu3d_api = real_api;
+  CHECK(iv_gpu_create(&gd, &a.gpu) == IV_OK && a.gpu != NULL);
+  if (!a.gpu) {
+    consumer_close(a);
+    return;
+  }
+  print_g3d_adapter_line(a.dev, label);
+  uint32_t dev_caps = iv_gpu_gpu3d_caps(a.gpu);
+  CHECK((dev_caps & IV_G3D_CAP_SUPPORTED) != 0);
+
+  iv_remote_win_set_layer_cooldown_for_test(2000.0, 64000.0, 1000.0);
+  iv_remote_sink sink = {};
+  sink.struct_size = sizeof sink;
+  sink.abi_version = IV_WIRE_V2;
+  sink.capabilities = g3d_caps;
+  sink.gpu3d_caps = dev_caps;
+  sink.wake = on_wake;
+  sink.packet = on_packet;
+  sink.hit = on_hit;
+  CHECK(iv_remote_configure(&sink, epoch) == IV_OK);
+  CHECK(ivr_gpu3d_enabled() == 1);
+
+  v2_mesh_mode = 1;
+  v2_mesh_show_layer = 0;
+  outside_gpu_reset_count = 0;
+  outside_layer_lost_count = 0;
+  packets.clear();
+
+  int id = ivr_attach(NULL, 0, 0);
+  CHECK(id > 0 && iv_remote_resize(id, W, H, 1) == IV_OK);
+
+  const char *hlsl_solid =
+      "cbuffer U : register(b0) { float4 u_col; };\n"
+      "float4 vs_main(float2 pos : ATTR0) : SV_Position { return float4(pos, 0.5, 1.0); }\n"
+      "float4 ps_main() : SV_Target { return u_col; }\n";
+  const char *hlsl_tex =
+      "Texture2D t0 : register(t0); SamplerState s0 : register(s0);\n"
+      "struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
+      "VSOut vs_main(float2 pos : ATTR0, float2 uv : ATTR1) {\n"
+      "  VSOut o; o.pos = float4(pos, 0.5, 1.0); o.uv = uv; return o;\n"
+      "}\n"
+      "float4 ps_main(VSOut i) : SV_Target { return t0.Sample(s0, i.uv); }\n";
+  const char *hlsl_inst =
+      "cbuffer U : register(b0) { float4 u_pad; };\n"
+      "struct VSOut { float4 pos : SV_Position; float4 col : COLOR0; };\n"
+      "VSOut vs_main(float2 pos : ATTR0, float4 tr : ATTR1, float4 col : ATTR2) {\n"
+      "  VSOut o; o.pos = float4(pos * tr.w + tr.xy, tr.z, 1.0); o.col = col; return o;\n"
+      "}\n"
+      "float4 ps_main(VSOut i) : SV_Target { return i.col; }\n";
+  const char *hlsl_2d_grad =
+      "float4 invar_frag(float2 uv) { return float4(uv.x, uv.y, 1.0f - uv.x, 1.0f); }";
+
+  static const float tri_verts[6] = {-0.75f, -0.75f, 0.75f, -0.75f, 0.0f, 0.75f};
+  static const float quad_uv_verts[24] = {
+      -1.0f, -1.0f, 0.0f, 1.0f, 1.0f, -1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.0f,
+      -1.0f, -1.0f, 0.0f, 1.0f, 1.0f, 1.0f,  1.0f, 0.0f, -1.0f, 1.0f, 0.0f, 0.0f,
+  };
+  static const float inst_data[16] = {
+      0.0f, 0.0f, 0.25f, 1.0f, 0.1f, 0.9f, 0.2f, 1.0f,  // near green triangle
+      0.0f, 0.0f, 0.75f, 1.3f, 0.1f, 0.2f, 0.95f, 1.0f, // far larger blue triangle
+  };
+  static const float col_red[4] = {0.9f, 0.2f, 0.1f, 1.0f};
+  static const float col_cyan[4] = {0.1f, 0.9f, 0.85f, 1.0f};
+  static const float clear_bg[4] = {0.1f, 0.15f, 0.25f, 1.0f};
+
+  E2eG3dBuf pipe_solid = e2e_g3d_pipe_solid(hlsl_solid, 0, 1, 0);
+  E2eG3dBuf pipe_tex = e2e_g3d_pipe_tex(hlsl_tex);
+  E2eG3dBuf pipe_inst = e2e_g3d_pipe_solid(hlsl_inst, 1, 4, 1);
+
+  constexpr int sh_grad = 21, src_layer = 81;
+  constexpr int l_s0 = 82, l_s1 = 83, l_s2 = 84, l_big = 85, l_reset = 86;
+  constexpr int b_tri = 1, b_quad = 2, b_inst = 3, b_ub_red = 4, b_big = 5;
+  constexpr int s_lin = 1;
+  constexpr int p_solid = 1, p_tex = 2, p_inst = 3;
+
+  int32_t vb_tri_arr[1] = {b_tri};
+  int32_t vb_quad_arr[1] = {b_quad};
+  int32_t vb_inst_arr[2] = {b_tri, b_inst};
+  int32_t vb_big_arr[1] = {b_big};
+  E2eG3dBuf pass_s0 =
+      e2e_g3d_pass_1draw(16, 16, 1, clear_bg, 0, 1.0f, p_solid, 1, vb_tri_arr, 3, 1, b_ub_red, 0, 0);
+  E2eG3dBuf pass_s1 =
+      e2e_g3d_pass_1draw(16, 16, 1, clear_bg, 0, 1.0f, p_tex, 1, vb_quad_arr, 6, 1, 0, IV_LAYER_TEX_BASE + src_layer, s_lin);
+  E2eG3dBuf pass_s2 =
+      e2e_g3d_pass_1draw(16, 16, 1, clear_bg, 1, 1.0f, p_inst, 2, vb_inst_arr, 3, 2, b_ub_red, 0, 0);
+  E2eG3dBuf pass_big =
+      e2e_g3d_pass_1draw(16, 16, 1, clear_bg, 0, 1.0f, p_solid, 1, vb_big_arr, 3, 1, b_ub_red, 0, 0, 32768);
+
+  uint8_t rep[IV_REPORT_MAX];
+  uint8_t px_dev[1024] = {}, px_dir[1024] = {};
+
+  iv_base pb_g3d = {};
+  float pinst_g3d[MOST * INST];
+  auto decode_g3d = [&](const Packet &p, iv_frame *f_out) -> int {
+    memset(f_out, 0, sizeof *f_out);
+    f_out->struct_size = sizeof *f_out;
+    if (p.lease.epoch != pb_g3d.epoch || p.lease.generation != pb_g3d.generation) {
+      pb_g3d = {};
+      pb_g3d.epoch = p.lease.epoch;
+      pb_g3d.generation = p.lease.generation;
+      pb_g3d.surface = p.lease.surface;
+      pb_g3d.abi_version = IV_WIRE_V2;
+      pb_g3d.capabilities = g3d_caps;
+    }
+    iv_result rc = iv_wire_decode(p.bytes.data(), p.bytes.size(), &pb_g3d, f_out, pinst_g3d, MOST * INST);
+    CHECK(rc == IV_OK);
+    if (rc == IV_OK) {
+      pb_g3d.serial = f_out->serial;
+      pb_g3d.atlas_generation = f_out->atlas_generation;
+      return 1;
+    }
+    return 0;
+  };
+  auto drain_g3d = [&](size_t before, int *saw_c0, int *saw_c1) {
+    for (size_t pi = before; pi < packets.size(); ++pi) {
+      const Packet &pkt = packets[pi];
+      iv_frame df = {};
+      if (decode_g3d(pkt, &df) && (saw_c0 || saw_c1)) {
+        size_t ooff = 0;
+        iv_op op = {};
+        while (iv_wire_op_read(df.ops_wire, df.ops_bytes, &ooff, &op) == 1) {
+          if (op.kind == IV_OP_G3D_BUFFER && op.u.g3d_buffer.id == (uint32_t)b_big &&
+              op.u.g3d_buffer.total_length == 307200u) {
+            if (saw_c0 && op.u.g3d_buffer.offset == 0u && op.u.g3d_buffer.length == 262144u) *saw_c0 = 1;
+            if (saw_c1 && op.u.g3d_buffer.offset == 262144u && op.u.g3d_buffer.length == 45056u) *saw_c1 = 1;
+          }
+        }
+      }
+      CHECK(play_retired(a, pkt));
+      size_t rlen = iv_gpu_take_report(a.gpu, rep, sizeof rep);
+      if (rlen) {
+        CHECK(rlen == IV_REPORT_HEADER_BYTES && rd32_le(rep + 4) == 0);
+        iv_remote_ops_report(rep, rlen);
+      }
+    }
+  };
+
+  if (id > 0) {
+    // 1. Setup 3D resources + 2D SHADER_RUN source layer + 3 scenes through the real producer.
+    CHECK(ivr_shader_create(id, sh_grad, hlsl_2d_grad, (int)strlen(hlsl_2d_grad)) == 1);
+    CHECK(ivr_shader_run(id, sh_grad, src_layer, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+    CHECK(ivr_gpu3d_buffer_create(id, b_tri, 0, (const uint8_t *)tri_verts, (int)sizeof(tri_verts)) == 1);
+    CHECK(ivr_gpu3d_buffer_create(id, b_quad, 0, (const uint8_t *)quad_uv_verts, (int)sizeof(quad_uv_verts)) == 1);
+    CHECK(ivr_gpu3d_buffer_create(id, b_inst, 0, (const uint8_t *)inst_data, (int)sizeof(inst_data)) == 1);
+    CHECK(ivr_gpu3d_buffer_create(id, b_ub_red, 3, (const uint8_t *)col_red, (int)sizeof(col_red)) == 1);
+    CHECK(ivr_gpu3d_sampler_create(id, s_lin, 0, 0, 1, 1, 0) == 1);
+    CHECK(ivr_gpu3d_pipeline_create(id, p_solid, pipe_solid.p, (int)pipe_solid.len) == 1);
+    CHECK(ivr_gpu3d_pipeline_create(id, p_tex, pipe_tex.p, (int)pipe_tex.len) == 1);
+    CHECK(ivr_gpu3d_pipeline_create(id, p_inst, pipe_inst.p, (int)pipe_inst.len) == 1);
+    CHECK(ivr_gpu3d_pass_run(id, l_s0, 16, 16, 0, pass_s0.p, (int)pass_s0.len) == 1);
+    CHECK(ivr_gpu3d_pass_run(id, l_s1, 16, 16, 0, pass_s1.p, (int)pass_s1.len) == 1);
+    CHECK(ivr_gpu3d_pass_run(id, l_s2, 16, 16, IV_G3D_TARGET_DEPTH | IV_G3D_TARGET_MSAA_4X, pass_s2.p,
+                             (int)pass_s2.len) == 1);
+
+    // Pump ticks until all queued ops are flushed (3 pipelines exceed per-packet compile quota of 2).
+    for (int step = 0; step < 6; ++step) {
+      size_t before = packets.size();
+      iv_remote_invalidate(id);
+      if (tick() == 0) break;
+      drain_g3d(before, NULL, NULL);
+      if (step == 0) CHECK(ivr_gpu3d_caps() == (int)dev_caps);
+    }
+    CHECK(ivr_gpu3d_caps() == (int)dev_caps);
+
+    // Direct executor on the same adapter/device for byte-for-byte comparison of the 3 scenes.
+    mb_gpu3d_exec dex = {};
+    CHECK(mb_gpu3d_exec_init(&dex, real_api, MB_GPU3D_HOST_D3D11, (void *)a.dev, (void *)a.ctx,
+                             MB_GPU3D_FMT_BGRA8_UNORM, IV_LAYER_TEX_BASE) == 1);
+    CHECK(mb_gpu3d_exec_buffer_create(&dex, b_tri, 0, tri_verts, (int64_t)sizeof(tri_verts)) == 1);
+    CHECK(mb_gpu3d_exec_buffer_create(&dex, b_quad, 0, quad_uv_verts, (int64_t)sizeof(quad_uv_verts)) == 1);
+    CHECK(mb_gpu3d_exec_buffer_create(&dex, b_inst, 0, inst_data, (int64_t)sizeof(inst_data)) == 1);
+    CHECK(mb_gpu3d_exec_buffer_create(&dex, b_ub_red, 3, col_red, (int64_t)sizeof(col_red)) == 1);
+    CHECK(mb_gpu3d_exec_sampler_create(&dex, s_lin, 0, 0, 1, 1, 0) == 1);
+    CHECK(mb_gpu3d_exec_pipeline_create(&dex, p_solid, pipe_solid.p, (int64_t)pipe_solid.len) == 1);
+    CHECK(mb_gpu3d_exec_pipeline_create(&dex, p_tex, pipe_tex.p, (int64_t)pipe_tex.len) == 1);
+    CHECK(mb_gpu3d_exec_pipeline_create(&dex, p_inst, pipe_inst.p, (int64_t)pipe_inst.len) == 1);
+
+    // Mirror src_layer pixels into a 16x16 BGRA8 texture for the direct executor's Scene 1 lookup.
+    uint8_t src_rgba[1024] = {};
+    CHECK(iv_d3d11_test_layer_read_rgba(a.gpu, src_layer, src_rgba, sizeof src_rgba) == 1024);
+    uint8_t src_bgra[1024] = {};
+    for (int k = 0; k < 256; ++k) {
+      src_bgra[k * 4 + 0] = src_rgba[k * 4 + 2];
+      src_bgra[k * 4 + 1] = src_rgba[k * 4 + 1];
+      src_bgra[k * 4 + 2] = src_rgba[k * 4 + 0];
+      src_bgra[k * 4 + 3] = src_rgba[k * 4 + 3];
+    }
+    D3D11_TEXTURE2D_DESC dtd = {};
+    dtd.Width = 16;
+    dtd.Height = 16;
+    dtd.MipLevels = 1;
+    dtd.ArraySize = 1;
+    dtd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    dtd.SampleDesc.Count = 1;
+    dtd.Usage = D3D11_USAGE_DEFAULT;
+    dtd.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA init_src = {src_bgra, 16 * 4, 0};
+    ID3D11Texture2D *dir_src = NULL;
+    CHECK(SUCCEEDED(a.dev->CreateTexture2D(&dtd, &init_src, &dir_src)) && dir_src != NULL);
+    E2eDirectTex dlookup = {IV_LAYER_TEX_BASE + src_layer, dir_src};
+
+    const struct {
+      const char *name;
+      int layer;
+      int depth_fmt;
+      int samples;
+      const E2eG3dBuf *pass;
+    } scenes[3] = {
+        {"clear_tri", l_s0, MB_GPU3D_FMT_NONE, 1, &pass_s0},
+        {"sample_shader_layer", l_s1, MB_GPU3D_FMT_NONE, 1, &pass_s1},
+        {"depth_msaa_instanced", l_s2, MB_GPU3D_FMT_DEPTH24_STENCIL8, 4, &pass_s2},
+    };
+    for (int si = 0; si < 3; ++si) {
+      ID3D11Texture2D *dt = NULL;
+      CHECK(SUCCEEDED(a.dev->CreateTexture2D(&dtd, NULL, &dt)) && dt != NULL);
+      if (!dt) continue;
+      mb_gpu3d_host_texture htex = {};
+      htex.struct_size = (uint32_t)sizeof(htex);
+      htex.texture = dt;
+      htex.w = 16;
+      htex.h = 16;
+      htex.fmt = MB_GPU3D_FMT_BGRA8_UNORM;
+      htex.levels = 1;
+      int dir_pass_ok = mb_gpu3d_exec_pass(&dex, scenes[si].layer, &htex, 1, scenes[si].depth_fmt, scenes[si].samples,
+                                           scenes[si].pass->p, (int64_t)scenes[si].pass->len, e2e_direct_lookup,
+                                           &dlookup, (void *)a.ctx);
+      CHECK(dir_pass_ok == 1);
+      memset(px_dev, 0, sizeof px_dev);
+      memset(px_dir, 0, sizeof px_dir);
+      size_t nb_dev = iv_d3d11_test_layer_read_rgba(a.gpu, (uint32_t)scenes[si].layer, px_dev, sizeof px_dev);
+      size_t nb_dir = (dir_pass_ok == 1) ? e2e_read_tex_rgba_16(a.dev, a.ctx, dt, px_dir) : 0;
+      CHECK(nb_dev == 1024);
+      CHECK(nb_dir == 1024);
+      if (nb_dev == 1024) {
+        print_e2e_g3d_scene_line(label, si, scenes[si].name, px_dev);
+        // Independent known-point checks not relying on the direct reference.
+        if (si == 0) {
+          const uint8_t *cm = px_dev + (8 * 16 + 8) * 4;
+          const uint8_t *co = px_dev + (0 * 16 + 0) * 4;
+          CHECK(cm[0] > 200 && cm[1] < 80 && cm[2] < 50 && cm[3] == 255);
+          CHECK(co[0] < 50 && co[2] > co[0] + 20 && co[3] == 255);
+        } else if (si == 1) {
+          const uint8_t *pl = px_dev + (8 * 16 + 2) * 4;
+          const uint8_t *pr = px_dev + (8 * 16 + 13) * 4;
+          CHECK(pr[0] > pl[0] + 100 && pl[2] > pr[2] + 100 && pl[3] == 255 && pr[3] == 255);
+        } else if (si == 2) {
+          const uint8_t *cm = px_dev + (8 * 16 + 8) * 4;
+          CHECK(cm[1] > 200 && cm[0] < 60 && cm[2] < 80 && cm[3] == 255);
+        }
+      }
+      if (nb_dev == 1024 && nb_dir == 1024) CHECK(memcmp(px_dev, px_dir, 1024) == 0);
+      mb_gpu3d_exec_invalidate_layer(&dex, scenes[si].layer);
+      dt->Release();
+    }
+    if (dir_src) dir_src->Release();
+    mb_gpu3d_exec_clear(&dex);
+    mb_gpu3d_exec_reset(&dex);
+
+    // 2. Chunked buffer upload (> 256 KiB): 300 KiB vertex buffer splits into (0, 262144) + (262144, 45056);
+    //    triangle vertices live at byte offset 262144 (second chunk) and are drawn via first=32768.
+    {
+      const size_t big_sz = 300u * 1024u;
+      std::vector<uint8_t> big_buf(big_sz, 0);
+      memcpy(big_buf.data() + IV_G3D_CHUNK_MAX, tri_verts, sizeof(tri_verts));
+      CHECK(ivr_gpu3d_buffer_create(id, b_big, 0, big_buf.data(), (int)big_sz) == 1);
+      CHECK(ivr_gpu3d_pass_run(id, l_big, 16, 16, 0, pass_big.p, (int)pass_big.len) == 1);
+      int saw_c0 = 0, saw_c1 = 0;
+      for (int step = 0; step < 4; ++step) {
+        size_t before = packets.size();
+        iv_remote_invalidate(id);
+        if (tick() == 0) break;
+        drain_g3d(before, &saw_c0, &saw_c1);
+      }
+      CHECK(saw_c0 == 1 && saw_c1 == 1);
+      uint8_t px_s0[1024] = {}, px_big[1024] = {};
+      size_t nb0 = iv_d3d11_test_layer_read_rgba(a.gpu, l_s0, px_s0, sizeof px_s0);
+      size_t nbb = iv_d3d11_test_layer_read_rgba(a.gpu, l_big, px_big, sizeof px_big);
+      CHECK(nb0 == 1024 && nbb == 1024);
+      if (nb0 == 1024 && nbb == 1024) CHECK(memcmp(px_s0, px_big, 1024) == 0);
+    }
+
+    // 3. Internal failure -> OUTSIDE_GPU_RESET (event 22) -> app callback rebuilds 3D objects -> rebuilt pass executes.
+    {
+      constexpr int b_reb_v = 11, b_reb_u = 12, p_reb = 11;
+      int32_t vb_reb[1] = {b_reb_v};
+      E2eG3dBuf pass_reb =
+          e2e_g3d_pass_1draw(16, 16, 1, clear_bg, 0, 1.0f, p_reb, 1, vb_reb, 3, 1, b_reb_u, 0, 0);
+      e2e_g3d_reset_state = {};
+      e2e_g3d_reset_state.wid = id;
+      e2e_g3d_reset_state.target_layer = l_reset;
+      e2e_g3d_reset_state.vb_id = b_reb_v;
+      e2e_g3d_reset_state.ub_id = b_reb_u;
+      e2e_g3d_reset_state.pipe_id = p_reb;
+      e2e_g3d_reset_state.vb_bytes = (const uint8_t *)tri_verts;
+      e2e_g3d_reset_state.vb_len = (int)sizeof(tri_verts);
+      e2e_g3d_reset_state.ub_bytes = (const uint8_t *)col_cyan;
+      e2e_g3d_reset_state.ub_len = (int)sizeof(col_cyan);
+      e2e_g3d_reset_state.pipe_bytes = pipe_solid.p;
+      e2e_g3d_reset_state.pipe_len = (int)pipe_solid.len;
+      e2e_g3d_reset_state.pass_bytes = pass_reb.p;
+      e2e_g3d_reset_state.pass_len = (int)pass_reb.len;
+      g3d_reset_cb = e2e_g3d_on_reset;
+
+      int resets_before = outside_gpu_reset_count;
+      int lost_before = outside_layer_lost_count;
+      iv_d3d11_test_fault(FAULT_LAYER_TEX, E_OUTOFMEMORY);
+      CHECK(ivr_gpu3d_pass_run(id, l_reset, 16, 16, 0, pass_s0.p, (int)pass_s0.len) == 1);
+      size_t before_fail = packets.size();
+      iv_remote_invalidate(id);
+      CHECK(tick() == 1);
+      if (packets.size() > before_fail) {
+        iv_frame df = {};
+        (void)decode_g3d(packets[before_fail], &df);
+        CHECK(play_retired(a, packets[before_fail]));
+        iv_d3d11_test_fault(0, S_OK);
+        size_t rlen = iv_gpu_take_report(a.gpu, rep, sizeof rep);
+        CHECK(rlen == IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES && rd32_le(rep + 4) == 1 &&
+              rd32_le(rep + 56) == IV_OP_FAIL_LAYER_INTERNAL && rd32_le(rep + 64) == (uint32_t)l_reset);
+        if (rlen) iv_remote_ops_report(rep, rlen);
+      } else {
+        iv_d3d11_test_fault(0, S_OK);
+      }
+      CHECK(outside_layer_lost_count == lost_before + 1);
+      CHECK(ivr_gpu3d_pass_run(id, l_reset, 16, 16, 0, pass_s0.p, (int)pass_s0.len) == 0);
+
+      // Advancing clock past cooldown fires OUTSIDE_GPU_RESET synchronously inside tick(), and the app callback
+      // enqueues RESET + rebuilt objects + pass which schedule this surface in the same tick().
+      iv_remote_win_set_clock_for_test(3100.0);
+      size_t before_reset_tick = packets.size();
+      (void)tick();
+      g3d_reset_cb = NULL;
+      CHECK(outside_gpu_reset_count == resets_before + 1);
+      CHECK(e2e_g3d_reset_state.fired == 1 && e2e_g3d_reset_state.rebuilt_ok == 1);
+      drain_g3d(before_reset_tick, NULL, NULL);
+
+      // Flush any remaining rebuilt ops across subsequent ticks.
+      for (int step = 0; step < 4; ++step) {
+        size_t before = packets.size();
+        iv_remote_invalidate(id);
+        if (tick() == 0) break;
+        drain_g3d(before, NULL, NULL);
+      }
+      // Verify G3D_RESET cleared old objects: only the 2 rebuilt buffers and 1 rebuilt pipeline remain.
+      uint32_t g3d_nb = 0, g3d_np = 0;
+      iv_d3d11_test_g3d_stats(a.gpu, &g3d_nb, NULL, &g3d_np, NULL, NULL, NULL, NULL);
+      CHECK(g3d_nb == 2 && g3d_np == 1);
+
+      uint8_t px_reb[1024] = {};
+      size_t nbreb = iv_d3d11_test_layer_read_rgba(a.gpu, l_reset, px_reb, sizeof px_reb);
+      CHECK(nbreb == 1024);
+      if (nbreb == 1024) {
+        // Center pixel (8, 8) is inside the rebuilt cyan triangle (0.1, 0.9, 0.85, 1.0).
+        const uint8_t *cm = px_reb + (8 * 16 + 8) * 4;
+        CHECK(cm[0] < 60 && cm[1] > 200 && cm[2] > 180 && cm[3] == 255);
+      }
+      free(pass_reb.p);
+    }
+
+    CHECK(iv_d3d11_test_check_context_clean(a.gpu) == 1 && iv_d3d11_test_check_invariants(a.gpu) == 1);
+    CHECK(iv_gpu_destroy(a.gpu) == IV_OK);
+    a.gpu = NULL;
+    CHECK(refs_of(a.ctx) == a.ctx_base && refs_of(a.target) == a.target_base);
+    CHECK(settled(a, a.dev) == a.dev_base);
+
+    ivr_gpu3d_reset(id);
+    ivr_layer_destroy(id, src_layer);
+    ivr_layer_destroy(id, l_s0);
+    ivr_layer_destroy(id, l_s1);
+    ivr_layer_destroy(id, l_s2);
+    ivr_layer_destroy(id, l_big);
+    ivr_layer_destroy(id, l_reset);
+    ivr_shader_destroy(sh_grad);
+    ivr_detach(id);
+  }
+
+  free(pipe_solid.p);
+  free(pipe_tex.p);
+  free(pipe_inst.p);
+  free(pass_s0.p);
+  free(pass_s1.p);
+  free(pass_s2.p);
+  free(pass_big.p);
+  iv_remote_win_set_layer_cooldown_for_test(2000.0, 64000.0, 0.0);
+  v2_mesh_mode = 0;
+  v2_mesh_show_layer = 0;
+  packets.clear();
+  consumer_close(a);
+  printf("iv_d3d11_e2e_test: [%s g3d] e2e ok\n", label);
+}
+
+// ---- Benchmark mode (--bench-hair): 125,000 instanced hair strands (1280x720, DEPTH | MSAA_4X) ----
+
+static const char *E2E_HAIR_HLSL =
+    "cbuffer Uniforms : register(b0) { float4 params; };\n"
+    "struct VIn { float2 seg_side : ATTR0; float4 root_len : ATTR1; float4 dir_phase : ATTR2; };\n"
+    "struct VOut { float4 pos : SV_Position; float t : TEXCOORD0; float shade : TEXCOORD1; float hue : TEXCOORD2; };\n"
+    "VOut hair_vs(VIn v) {\n"
+    "  float t = v.seg_side.x, side = v.seg_side.y;\n"
+    "  float3 root = v.root_len.xyz;\n"
+    "  float len = v.root_len.w;\n"
+    "  float3 dir = normalize(v.dir_phase.xyz);\n"
+    "  float phase = v.dir_phase.w;\n"
+    "  float time = params.x, aspect = params.y;\n"
+    "  float bend = t * t;\n"
+    "  float sway_x = sin(time * 2.4 + phase + root.x * 3.1) * 0.14 * bend;\n"
+    "  float sway_y = cos(time * 1.9 + phase * 1.3 + root.z * 2.7) * 0.06 * bend;\n"
+    "  float3 p = root + dir * (len * t) + float3(sway_x, sway_y - 0.18 * bend, 0.0);\n"
+    "  float3 view_pos = p - float3(0.0, 0.0, 2.35);\n"
+    "  float inv_z = 1.0 / max(0.35, -view_pos.z);\n"
+    "  float2 ndc = float2(view_pos.x * 1.65 * inv_z / aspect, view_pos.y * 1.65 * inv_z);\n"
+    "  float width = (0.0042 * (1.0 - 0.72 * t)) * inv_z;\n"
+    "  float2 perp = normalize(float2(-dir.y, dir.x + 0.001));\n"
+    "  ndc += perp * (side * width / float2(aspect, 1.0));\n"
+    "  float depth = saturate((-view_pos.z - 0.5) / 4.0);\n"
+    "  VOut o;\n"
+    "  o.pos = float4(ndc, depth, 1.0);\n"
+    "  o.t = t;\n"
+    "  o.shade = clamp(0.45 + 0.55 * dot(normalize(dir + float3(0.2, 0.6, 0.8)), float3(0.3, 0.7, 0.65)), 0.15, 1.0);\n"
+    "  o.hue = frac(phase * 0.15915494);\n"
+    "  return o;\n"
+    "}\n"
+    "float4 hair_fs(VOut v) : SV_Target {\n"
+    "  float3 root_col = float3(0.16, 0.10, 0.07);\n"
+    "  float3 tip_col = lerp(float3(0.76, 0.50, 0.28), float3(0.92, 0.74, 0.48), v.hue);\n"
+    "  float spec = pow(max(0.0, 1.0 - abs(v.t - 0.55) * 2.4), 3.0) * 0.28;\n"
+    "  float3 c = lerp(root_col, tip_col, v.t) * v.shade + float3(spec, spec, spec);\n"
+    "  return float4(c, 1.0);\n"
+    "}\n";
+
+static int e2e_cmp_double(const void *a, const void *b) {
+  double da = *(const double *)a, db = *(const double *)b;
+  return (da > db) - (da < db);
+}
+
+static double e2e_pct_sorted(const double *a, int n, double p) {
+  if (n <= 0) return 0.0;
+  if (n == 1) return a[0];
+  double pos = (p / 100.0) * (double)(n - 1);
+  int lo = (int)floor(pos);
+  int hi = (lo + 1 < n) ? (lo + 1) : (n - 1);
+  double f = pos - (double)lo;
+  return a[lo] * (1.0 - f) + a[hi] * f;
+}
+
+static E2eG3dBuf e2e_g3d_pipe_hair(void) {
+  E2eG3dBuf b = {NULL, 0, 0};
+  for (int i = 0; i < 5; ++i) e2e_g3d_wstr(&b, "");
+  e2e_g3d_w32(&b, 1);
+  e2e_g3d_w32(&b, 0);
+  e2e_g3d_wstr(&b, "Uniforms");
+  e2e_g3d_w32(&b, 0);
+  e2e_g3d_w32(&b, 8);
+  e2e_g3d_w32(&b, 3);
+  e2e_g3d_w32(&b, 0);
+  e2e_g3d_w32(&b, PION_GPU_VF_FLOAT32X2);
+  e2e_g3d_w32(&b, 0);
+  e2e_g3d_w32(&b, 1);
+  e2e_g3d_w32(&b, PION_GPU_VF_FLOAT32X4);
+  e2e_g3d_w32(&b, 0);
+  e2e_g3d_w32(&b, 2);
+  e2e_g3d_w32(&b, PION_GPU_VF_FLOAT32X4);
+  e2e_g3d_w32(&b, 16);
+  e2e_g3d_w32(&b, MB_GPU3D_FMT_BGRA8_UNORM);
+  e2e_g3d_w32(&b, 1);
+  e2e_g3d_w32(&b, 4);
+  e2e_g3d_w32(&b, PION_GPU_TOPO_TRIANGLES);
+  e2e_g3d_w32(&b, PION_GPU_CULL_NONE);
+  e2e_g3d_w32(&b, PION_GPU_FRONT_CCW);
+  e2e_g3d_w32(&b, 1);
+  e2e_g3d_w32(&b, 1);
+  e2e_g3d_w32(&b, PION_GPU_CMP_LESS);
+  e2e_g3d_w32(&b, 0);
+  e2e_g3d_w32(&b, PION_GPU_BLEND_ONE);
+  e2e_g3d_w32(&b, PION_GPU_BLEND_ZERO);
+  e2e_g3d_w32(&b, PION_GPU_OP_ADD);
+  e2e_g3d_w32(&b, PION_GPU_BLEND_ONE);
+  e2e_g3d_w32(&b, PION_GPU_BLEND_ZERO);
+  e2e_g3d_w32(&b, PION_GPU_OP_ADD);
+  e2e_g3d_w32(&b, 0);
+  e2e_g3d_wf32(&b, 0.0f);
+  e2e_g3d_wf32(&b, 0.0f);
+  e2e_g3d_w32(&b, 2);
+  e2e_g3d_w32(&b, 8);
+  e2e_g3d_w32(&b, 0);
+  e2e_g3d_w32(&b, 32);
+  e2e_g3d_w32(&b, 1);
+  e2e_g3d_w32(&b, 0);
+  e2e_g3d_w32(&b, 1);
+  e2e_g3d_w32(&b, 1);
+  e2e_g3d_wstr(&b, E2E_HAIR_HLSL);
+  e2e_g3d_wstr(&b, "hair_vs");
+  e2e_g3d_wstr(&b, "hair_fs");
+  return b;
+}
+
+static int run_bench_hair(void) {
+  const int BW = 1280, BH = 720, STRANDS = 125000, SEGS = 4, WARMUP = 10, ITERS = 300;
+  const uint32_t g3d_caps = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_GPU3D;
+  const mb_gpu3d_host_api *real_api = (const mb_gpu3d_host_api *)pion_gpu_host_api_v1();
+  if (!real_api) {
+    fprintf(stderr, "bench-hair: pion_gpu_host_api_v1() returned NULL\n");
+    return 1;
+  }
+  auto rd32_le = [](const uint8_t *p) -> uint32_t {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+  };
+  auto rd64_le = [&](const uint8_t *p) -> uint64_t {
+    return (uint64_t)rd32_le(p) | ((uint64_t)rd32_le(p + 4) << 32);
+  };
+
+  Consumer a = {};
+  HRESULT hr = make_device(D3D_DRIVER_TYPE_HARDWARE, &a.dev, &a.ctx);
+  if (FAILED(hr) || !a.dev || !a.ctx) {
+    fprintf(stderr, "bench-hair: hardware D3D11 adapter unavailable (hr=0x%08lx)\n", (unsigned long)hr);
+    consumer_close(a);
+    return 1;
+  }
+  print_g3d_adapter_line(a.dev, "bench-hair");
+
+  D3D11_TEXTURE2D_DESC td = {};
+  td.Width = (UINT)BW;
+  td.Height = (UINT)BH;
+  td.MipLevels = 1;
+  td.ArraySize = 1;
+  td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  td.SampleDesc.Count = 1;
+  td.Usage = D3D11_USAGE_DEFAULT;
+  td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+  hr = a.dev->CreateTexture2D(&td, NULL, &a.target);
+  if (FAILED(hr) || !a.target) {
+    fprintf(stderr, "bench-hair: CreateTexture2D failed (hr=0x%08lx)\n", (unsigned long)hr);
+    consumer_close(a);
+    return 1;
+  }
+
+  iv_gpu_device gd = {};
+  gd.struct_size = sizeof gd;
+  gd.abi_version = IV_WIRE_V2;
+  gd.capabilities = g3d_caps;
+  gd.backend = IV_GPU_D3D11;
+  gd.epoch = 100;
+  gd.native.d3d11.device = a.dev;
+  gd.native.d3d11.context = a.ctx;
+  gd.gpu3d_api = real_api;
+  if (iv_gpu_create(&gd, &a.gpu) != IV_OK || !a.gpu) {
+    fprintf(stderr, "bench-hair: iv_gpu_create failed\n");
+    consumer_close(a);
+    return 1;
+  }
+  uint32_t dev_caps = iv_gpu_gpu3d_caps(a.gpu);
+  if ((dev_caps & (IV_G3D_CAP_SUPPORTED | IV_G3D_CAP_MSAA_4X)) != (IV_G3D_CAP_SUPPORTED | IV_G3D_CAP_MSAA_4X)) {
+    fprintf(stderr, "bench-hair: adapter lacks required 3D/MSAA caps (0x%x)\n", dev_caps);
+    consumer_close(a);
+    return 1;
+  }
+
+  iv_remote_sink sink = {};
+  sink.struct_size = sizeof sink;
+  sink.abi_version = IV_WIRE_V2;
+  sink.capabilities = g3d_caps;
+  sink.gpu3d_caps = dev_caps;
+  sink.wake = on_wake;
+  sink.packet = on_packet;
+  sink.hit = on_hit;
+  if (iv_remote_configure(&sink, 100) != IV_OK) {
+    fprintf(stderr, "bench-hair: iv_remote_configure failed\n");
+    consumer_close(a);
+    return 1;
+  }
+
+  v2_mesh_mode = 1;
+  v2_mesh_show_layer = 0;
+  v2_bench_show_layer = 100;
+  v2_bench_w = BW;
+  v2_bench_h = BH;
+  packets.clear();
+  int id = ivr_attach(NULL, 0, 0);
+  if (id <= 0 || iv_remote_resize(id, BW, BH, 1) != IV_OK) {
+    fprintf(stderr, "bench-hair: attach/resize failed\n");
+    if (id > 0) ivr_detach(id);
+    v2_bench_show_layer = 0;
+    consumer_close(a);
+    return 1;
+  }
+
+  float seg_verts[24 * 2];
+  int vi = 0;
+  for (int s = 0; s < SEGS; ++s) {
+    float t0 = (float)s / (float)SEGS;
+    float t1 = (float)(s + 1) / (float)SEGS;
+    float quad[12] = {t0, -1.0f, t0, 1.0f, t1, 1.0f, t0, -1.0f, t1, 1.0f, t1, -1.0f};
+    for (int k = 0; k < 12; ++k) seg_verts[vi++] = quad[k];
+  }
+  float *inst = (float *)malloc((size_t)STRANDS * 8 * sizeof(float));
+  if (!inst) {
+    ivr_detach(id);
+    v2_bench_show_layer = 0;
+    consumer_close(a);
+    return 1;
+  }
+  uint32_t rng = 0x12345678u;
+  for (int i = 0; i < STRANDS; ++i) {
+    rng = rng * 1664525u + 1013904223u;
+    float u = (float)(rng & 0xFFFFu) / 65535.0f;
+    rng = rng * 1664525u + 1013904223u;
+    float v = (float)(rng & 0xFFFFu) / 65535.0f;
+    float theta = u * 6.2831853f;
+    float phi = (v - 0.5f) * 2.2f;
+    float cx = cosf(phi) * cosf(theta), cy = sinf(phi), cz = cosf(phi) * sinf(theta);
+    inst[i * 8 + 0] = cx * 0.72f;
+    inst[i * 8 + 1] = cy * 0.72f;
+    inst[i * 8 + 2] = cz * 0.72f;
+    inst[i * 8 + 3] = 0.28f + 0.14f * u;
+    inst[i * 8 + 4] = cx;
+    inst[i * 8 + 5] = cy + 0.2f;
+    inst[i * 8 + 6] = cz;
+    inst[i * 8 + 7] = theta;
+  }
+  float ubuf[4] = {0.0f, (float)BW / (float)BH, 0.0f, 0.0f};
+  E2eG3dBuf pipe = e2e_g3d_pipe_hair();
+  int setup_ok =
+      ivr_gpu3d_buffer_create(id, 1, 0, (const uint8_t *)seg_verts, (int)sizeof(seg_verts)) &&
+      ivr_gpu3d_buffer_create(id, 2, 0, (const uint8_t *)inst, (int)((size_t)STRANDS * 8 * sizeof(float))) &&
+      ivr_gpu3d_buffer_create(id, 3, 3, (const uint8_t *)ubuf, (int)sizeof(ubuf)) &&
+      ivr_gpu3d_pipeline_create(id, 1, pipe.p, (int)pipe.len);
+  free(inst);
+  free(pipe.p);
+  if (!setup_ok) {
+    fprintf(stderr, "bench-hair: resource creation failed\n");
+    ivr_detach(id);
+    v2_bench_show_layer = 0;
+    consumer_close(a);
+    return 1;
+  }
+
+  // Drain all setup ops and verify zero failures and complete acknowledgment.
+  const uint64_t expected_setup_ops = 1 + ((4000000u + IV_G3D_CHUNK_MAX - 1u) / IV_G3D_CHUNK_MAX) + 1 + 1;
+  uint8_t rep[IV_REPORT_MAX];
+  uint64_t last_ack = 0;
+  for (int step = 0; step < 8 && last_ack < expected_setup_ops; ++step) {
+    packets.clear();
+    iv_remote_invalidate(id);
+    if (iv_remote_tick(ivr_now()) != IV_OK || packets.empty()) {
+      fprintf(stderr, "bench-hair: setup tick produced no packet (ack=%llu/%llu)\n", (unsigned long long)last_ack,
+              (unsigned long long)expected_setup_ops);
+      ivr_detach(id);
+      v2_bench_show_layer = 0;
+      consumer_close(a);
+      return 1;
+    }
+    for (size_t pi = 0; pi < packets.size(); ++pi) {
+      iv_gpu_lease lease = {};
+      if (play(a, packets[pi], &lease) != IV_OK) {
+        fprintf(stderr, "bench-hair: setup play failed\n");
+        ivr_detach(id);
+        v2_bench_show_layer = 0;
+        consumer_close(a);
+        return 1;
+      }
+      iv_gpu_retire(a.gpu, &lease);
+      iv_remote_retire(&packets[pi].lease, IV_RELEASED);
+      size_t rlen = iv_gpu_take_report(a.gpu, rep, sizeof rep);
+      if (rlen) {
+        if (rlen < IV_REPORT_HEADER_BYTES || rd32_le(rep + 4) != 0) {
+          fprintf(stderr, "bench-hair: setup report had failures (rlen=%zu fails=%u)\n", rlen,
+                  rlen >= IV_REPORT_HEADER_BYTES ? rd32_le(rep + 4) : 0u);
+          ivr_detach(id);
+          v2_bench_show_layer = 0;
+          consumer_close(a);
+          return 1;
+        }
+        last_ack = rd64_le(rep + 32);
+        iv_remote_ops_report(rep, rlen);
+      }
+    }
+  }
+  if (last_ack != expected_setup_ops) {
+    fprintf(stderr, "bench-hair: setup ops not fully acknowledged (ack=%llu expected=%llu)\n",
+            (unsigned long long)last_ack, (unsigned long long)expected_setup_ops);
+    ivr_detach(id);
+    v2_bench_show_layer = 0;
+    consumer_close(a);
+    return 1;
+  }
+
+  ID3D11Query *q_disjoint = NULL, *q_start = NULL, *q_end = NULL;
+  D3D11_QUERY_DESC qd = {};
+  qd.Query = D3D11_QUERY_TIMESTAMP_DISJOINT;
+  HRESULT hq0 = a.dev->CreateQuery(&qd, &q_disjoint);
+  qd.Query = D3D11_QUERY_TIMESTAMP;
+  HRESULT hq1 = a.dev->CreateQuery(&qd, &q_start);
+  HRESULT hq2 = a.dev->CreateQuery(&qd, &q_end);
+  if (FAILED(hq0) || FAILED(hq1) || FAILED(hq2) || !q_disjoint || !q_start || !q_end) {
+    fprintf(stderr, "bench-hair: CreateQuery failed (0x%08lx, 0x%08lx, 0x%08lx)\n", (unsigned long)hq0,
+            (unsigned long)hq1, (unsigned long)hq2);
+    if (q_disjoint) q_disjoint->Release();
+    if (q_start) q_start->Release();
+    if (q_end) q_end->Release();
+    ivr_detach(id);
+    v2_bench_show_layer = 0;
+    consumer_close(a);
+    return 1;
+  }
+
+  const float bg[4] = {0.08f, 0.08f, 0.10f, 1.0f};
+  int32_t vbs[2] = {1, 2};
+  E2eG3dBuf pass = e2e_g3d_pass_1draw(BW, BH, 1, bg, 1, 1.0f, 1, 2, vbs, 24, STRANDS, 3, 0, 0);
+
+  LARGE_INTEGER freq = {};
+  QueryPerformanceFrequency(&freq);
+  const LONGLONG query_deadline_ticks = freq.QuadPart * 2;  // 2 seconds per GetData wait
+  auto wait_query = [&](ID3D11Query *q, void *dst, UINT sz) -> int {
+    LARGE_INTEGER qs = {}, qn = {};
+    QueryPerformanceCounter(&qs);
+    for (;;) {
+      HRESULT gr = a.ctx->GetData(q, dst, sz, 0);
+      if (gr == S_OK) return 1;
+      if (gr != S_FALSE) return 0;
+      QueryPerformanceCounter(&qn);
+      if (qn.QuadPart - qs.QuadPart >= query_deadline_ticks) return 0;
+      Sleep(0);
+    }
+  };
+
+  double cpu_ms[300], gpu_ms[300];
+  int gpu_n = 0, gpu_missing = 0;
+  for (int i = 0; i < WARMUP + ITERS; ++i) {
+    ubuf[0] = (float)i * 0.016f;
+    LARGE_INTEGER t0 = {}, t1 = {};
+    QueryPerformanceCounter(&t0);
+    if (!ivr_gpu3d_buffer_update(id, 3, 0, (const uint8_t *)ubuf, (int)sizeof(ubuf)) ||
+        !ivr_gpu3d_pass_run(id, 100, BW, BH, IV_G3D_TARGET_DEPTH | IV_G3D_TARGET_MSAA_4X, pass.p, (int)pass.len)) {
+      fprintf(stderr, "bench-hair: enqueue failed at iter %d\n", i);
+      free(pass.p);
+      q_disjoint->Release();
+      q_start->Release();
+      q_end->Release();
+      ivr_detach(id);
+      v2_bench_show_layer = 0;
+      consumer_close(a);
+      return 1;
+    }
+    iv_remote_invalidate(id);
+    packets.clear();
+    iv_remote_tick(ivr_now());
+    if (packets.size() != 1) {
+      fprintf(stderr, "bench-hair: expected 1 packet at iter %d, got %zu\n", i, packets.size());
+      free(pass.p);
+      q_disjoint->Release();
+      q_start->Release();
+      q_end->Release();
+      ivr_detach(id);
+      v2_bench_show_layer = 0;
+      consumer_close(a);
+      return 1;
+    }
+    Packet p = packets[0];
+    packets.clear();
+    iv_frame fi = {};
+    fi.struct_size = sizeof fi;
+    if (iv_wire_inspect(p.bytes.data(), p.bytes.size(), &fi) != IV_OK || fi.op_count != 2) {
+      fprintf(stderr, "bench-hair: unexpected op_count=%u at iter %d (expected 2)\n", fi.op_count, i);
+      iv_remote_retire(&p.lease, IV_CANCELED);
+      free(pass.p);
+      q_disjoint->Release();
+      q_start->Release();
+      q_end->Release();
+      ivr_detach(id);
+      v2_bench_show_layer = 0;
+      consumer_close(a);
+      return 1;
+    }
+    a.ctx->Begin(q_disjoint);
+    a.ctx->End(q_start);
+    iv_gpu_lease lease = {};
+    iv_result rc = play(a, p, &lease);
+    a.ctx->End(q_end);
+    a.ctx->End(q_disjoint);
+    QueryPerformanceCounter(&t1);
+    if (rc != IV_OK) {
+      fprintf(stderr, "bench-hair: play failed (%d) at iter %d\n", (int)rc, i);
+      free(pass.p);
+      q_disjoint->Release();
+      q_start->Release();
+      q_end->Release();
+      ivr_detach(id);
+      v2_bench_show_layer = 0;
+      consumer_close(a);
+      return 1;
+    }
+    a.ctx->Flush();
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj = {};
+    UINT64 ts0 = 0, ts1 = 0;
+    int q_ok = wait_query(q_disjoint, &dj, (UINT)sizeof dj) && wait_query(q_start, &ts0, (UINT)sizeof ts0) &&
+               wait_query(q_end, &ts1, (UINT)sizeof ts1) && !dj.Disjoint && dj.Frequency > 0 && ts1 >= ts0;
+    iv_gpu_retire(a.gpu, &lease);
+    iv_remote_retire(&p.lease, IV_RELEASED);
+    size_t rlen = iv_gpu_take_report(a.gpu, rep, sizeof rep);
+    if (rlen != IV_REPORT_HEADER_BYTES || rd32_le(rep + 4) != 0 || rd64_le(rep + 32) != last_ack + 2) {
+      fprintf(stderr, "bench-hair: report mismatch at iter %d (rlen=%zu fails=%u ack=%llu expected=%llu)\n", i, rlen,
+              rlen >= IV_REPORT_HEADER_BYTES ? rd32_le(rep + 4) : 0u,
+              rlen >= IV_REPORT_HEADER_BYTES ? (unsigned long long)rd64_le(rep + 32) : 0ull,
+              (unsigned long long)(last_ack + 2));
+      free(pass.p);
+      q_disjoint->Release();
+      q_start->Release();
+      q_end->Release();
+      ivr_detach(id);
+      v2_bench_show_layer = 0;
+      consumer_close(a);
+      return 1;
+    }
+    last_ack += 2;
+    iv_remote_ops_report(rep, rlen);
+    if (i >= WARMUP) {
+      cpu_ms[i - WARMUP] = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)freq.QuadPart;
+      if (q_ok) {
+        gpu_ms[gpu_n++] = (double)(ts1 - ts0) * 1000.0 / (double)dj.Frequency;
+      } else {
+        ++gpu_missing;
+      }
+    }
+  }
+  free(pass.p);
+  q_disjoint->Release();
+  q_start->Release();
+  q_end->Release();
+
+  // Verify non-empty rendered output outside the timed loop before reporting percentiles.
+  const size_t full_bytes = (size_t)BW * (size_t)BH * 4u;
+  uint8_t *rb = (uint8_t *)malloc(full_bytes);
+  size_t rbytes = rb ? iv_d3d11_test_layer_read_rgba(a.gpu, 100, rb, full_bytes) : 0;
+  size_t non_bg = 0;
+  uint64_t digest = 0xcbf29ce484222325ULL;
+  if (rbytes == full_bytes) {
+    for (size_t k = 0; k < full_bytes; ++k) {
+      digest ^= (uint64_t)rb[k];
+      digest *= 0x100000001b3ULL;
+    }
+    for (size_t k = 0; k < (size_t)BW * (size_t)BH; ++k) {
+      int dr = abs((int)rb[k * 4 + 0] - 20);
+      int dg = abs((int)rb[k * 4 + 1] - 20);
+      int db = abs((int)rb[k * 4 + 2] - 26);
+      if (dr > 4 || dg > 4 || db > 4) ++non_bg;
+    }
+  }
+  free(rb);
+  if (rbytes != full_bytes || non_bg == 0) {
+    fprintf(stderr, "bench-hair: readback verification failed (rbytes=%zu expected=%zu non_bg=%zu)\n", rbytes,
+            full_bytes, non_bg);
+    ivr_gpu3d_reset(id);
+    ivr_layer_destroy(id, 100);
+    ivr_detach(id);
+    v2_bench_show_layer = 0;
+    consumer_close(a);
+    return 1;
+  }
+
+  qsort(cpu_ms, (size_t)ITERS, sizeof(double), e2e_cmp_double);
+  printf("iv_d3d11_e2e_test: bench-hair verify: non_bg_pixels=%zu/%d fnv1a64=%016llx\n", non_bg, BW * BH,
+         (unsigned long long)digest);
+  printf("iv_d3d11_e2e_test: bench-hair (%d strands, %dx%d, DEPTH|MSAA_4X, composited into carrying frame, offscreen, "
+         "no present; warmup=%d iters=%d): CPU(same-thread enqueue+encode+decode+D3D submit) "
+         "p50=%.3fms p95=%.3fms p99=%.3fms max=%.3fms",
+         STRANDS, BW, BH, WARMUP, ITERS, e2e_pct_sorted(cpu_ms, ITERS, 50.0), e2e_pct_sorted(cpu_ms, ITERS, 95.0),
+         e2e_pct_sorted(cpu_ms, ITERS, 99.0), cpu_ms[ITERS - 1]);
+  if (gpu_n > 0) {
+    qsort(gpu_ms, (size_t)gpu_n, sizeof(double), e2e_cmp_double);
+    printf(" | GPU(D3D11 timestamp around play) p50=%.3fms p95=%.3fms p99=%.3fms max=%.3fms (valid=%d/%d",
+           e2e_pct_sorted(gpu_ms, gpu_n, 50.0), e2e_pct_sorted(gpu_ms, gpu_n, 95.0),
+           e2e_pct_sorted(gpu_ms, gpu_n, 99.0), gpu_ms[gpu_n - 1], gpu_n, ITERS);
+    if (gpu_missing > 0) printf(" missing=%d", gpu_missing);
+    printf(")\n");
+  } else {
+    printf(" | GPU: unmeasured (valid=0/%d missing=%d)\n", ITERS, gpu_missing);
+  }
+
+  ivr_gpu3d_reset(id);
+  ivr_layer_destroy(id, 100);
+  ivr_detach(id);
+  v2_bench_show_layer = 0;
+  consumer_close(a);
+  return 0;
+}
+
 // What D3D11CreateDevice answers when there is no hardware adapter (or none at the feature levels asked): skipped.
 // Anything else (out of memory, an invalid call, a driver failing) is a failure.
 static int no_hardware(HRESULT hr) {
   return hr == DXGI_ERROR_UNSUPPORTED || hr == DXGI_ERROR_NOT_FOUND || hr == E_NOTIMPL || hr == E_NOINTERFACE;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
   // (S_FALSE, already initialised on this thread, is balanced too; RPC_E_CHANGED_MODE is not ours to undo)
   HRESULT co_hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
   setvbuf(stdout, NULL, _IONBF, 0);
+  if (argc >= 2 && strcmp(argv[1], "--bench-hair") == 0) {
+    int rc = run_bench_hair();
+    if (SUCCEEDED(co_hr)) CoUninitialize();
+    return rc;
+  }
   // Producer rejects epochs smaller than the current one (IV_STALE), so keep epochs strictly increasing across runs.
   run(D3D_DRIVER_TYPE_WARP, "warp", 10);
   run_v2(D3D_DRIVER_TYPE_WARP, "warp", 14);
   run_v2_mesh(D3D_DRIVER_TYPE_WARP, "warp", 17);
+  run_v2_g3d(D3D_DRIVER_TYPE_WARP, "warp", 19);
   int warp_failed = failed;
   ID3D11Device *hw = NULL;
   ID3D11DeviceContext *hw_ctx = NULL;
@@ -1482,6 +2742,7 @@ int main(void) {
     run(D3D_DRIVER_TYPE_HARDWARE, "hardware", 20);
     run_v2(D3D_DRIVER_TYPE_HARDWARE, "hardware", 24);
     run_v2_mesh(D3D_DRIVER_TYPE_HARDWARE, "hardware", 27);
+    run_v2_g3d(D3D_DRIVER_TYPE_HARDWARE, "hardware", 29);
   } else if (no_hardware(hr)) {
     printf("iv_d3d11_e2e_test: hardware D3D11 adapter unavailable (hr=0x%08lx), WARP e2e %s\n", (unsigned long)hr,
            warp_failed ? "FAILED" : "verified");

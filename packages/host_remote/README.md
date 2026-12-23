@@ -56,12 +56,17 @@ On macOS the application owns the main loop. The UI runs on the main thread.
    side supports, so an embedder granting `IV_CAP_SHADER` to a Windows producer
    must pair it with a playback device that can execute HLSL programs (the
    in-tree D3D11 playback device accepts wire v2 `IV_CAP_SHADER` with HLSL,
-   `IV_CAP_LAYER`, and `IV_CAP_MESH` (`IV_CAP_LAYER` and `IV_CAP_MESH` each
-   require `IV_CAP_SHADER`; `IV_CAP_GPU3D` and `IV_CAP_IMPORT` still return
-   `IV_UNSUPPORTED`; on D3D11, mesh dynamic buffers are outside `live_bytes`,
-   target bytes are estimated, mesh draws do not soft-fail with `IV_NEED_FULL`,
-   and mesh pipeline readiness is per-service with first-use shader compile and
-   persistent failure within an epoch (see `iv_gpu.h`); when a
+   `IV_CAP_LAYER`, `IV_CAP_MESH`, and `IV_CAP_GPU3D` (`IV_CAP_LAYER` and
+   `IV_CAP_MESH` each require `IV_CAP_SHADER`; granting `IV_CAP_GPU3D` requires
+   wire v2 + `IV_CAP_SHADER | IV_CAP_LAYER`, while runtime 3D needs an
+   `iv_gpu_device.gpu3d_api` table that adopts the device -- creation still
+   succeeds with `gpu3d_api == NULL` or a failed adoption and reports runtime
+   `gpu3d_caps == 0` in the first report; `IV_CAP_IMPORT` still returns `IV_UNSUPPORTED`; on D3D11, mesh
+   dynamic buffers are outside `live_bytes`, target bytes are estimated, mesh
+   draws do not soft-fail with `IV_NEED_FULL`, mesh pipeline readiness is
+   per-service with first-use shader compile and persistent failure within an
+   epoch, and 3D ops take effect in sequence without carrying-frame rollback
+   (see `iv_gpu.h`); when a
    lens child references an offscreen layer, Windows passes skip that child
    (matching standalone Windows), whereas Metal draws it when the referenced
    layer is present). Windows shader producers require
@@ -249,9 +254,13 @@ On macOS the application owns the main loop. The UI runs on the main thread.
    - Pass `pion_gpu_host_api_v1()` in `iv_gpu_device.gpu3d_api` (older embedders passing
      `struct_size == offsetof(iv_gpu_device, gpu3d_api)` are accepted with runtime 3D
      capability 0) and seed `iv_remote_sink.gpu3d_caps` from `iv_gpu_gpu3d_caps()`.
-   - Device-side 3D objects are immutable: updates are full replacements, destroys are
-     deferred until slot commit/retire, and uncommitted (`NotEnqueued`) slots roll back
-     id tables, staging buffers, and pipeline side-tables cleanly.
+   - Device-side 3D objects are immutable (updates are full replacements). On Metal,
+     destroys are deferred until slot commit/retire and uncommitted (`NotEnqueued`)
+     slots roll back id tables, staging buffers, and pipeline side-tables cleanly. On
+     Direct3D 11, 3D ops take effect in sequence and draws are submitted to the
+     immediate context with immediate destroys and no carrying-frame rollback (see
+     `iv_gpu.h` for D3D11-specific details such as `D24S8` depth attachments and the
+     64 KiB uniform buffer limit).
    - Report v3 carries runtime `gpu3d_caps` at header offset 12 (reporting all capability
      bits proven end-to-end over the remote channel: `IV_G3D_CAP_SUPPORTED`,
      `IV_G3D_CAP_MSAA_4X`, `IV_G3D_CAP_FLOAT_TARGETS`, `IV_G3D_CAP_FLOAT_MSAA`, and
@@ -270,10 +279,11 @@ On macOS the application owns the main loop. The UI runs on the main thread.
      `256` pipelines) and enforces two independent live-memory budgets matching the device:
      `IV_GPU3D_LIVE_BYTES` (`128 MiB`) for 3D buffers only, and `IV_GPU3D_RT_LIVE_BYTES`
      (`1024 MiB`) for executor depth/MSAA attachments via `mb_gpu3d_calc_rt_mem` (at
-     36 B/px for `BGRA8 | DEPTH | MSAA_4X`, a 5120×2880 full-screen target uses 506 MiB
-     [530,841,600 B]; 1024 MiB fits the attachments of an 8-bit 6K full-screen target or
+     36 B/px for `BGRA8 | DEPTH | MSAA_4X` including optional 4x depth resolve as
+     conservatively accounted by the producer, a 5120x2880 full-screen target uses
+     530,841,600 B [506.25 MiB]; 1024 MiB fits the attachments of an 8-bit 6K full-screen target or
      several smaller targets; released on `LAYER_DROP`, target rebuild, `SHADER_RUN`
-     `PROGRAM_MISSING`, rollback, and `G3D_RESET`). Target color textures remain counted in
+     `PROGRAM_MISSING`, `G3D_RESET`, and Metal rollback). Target color textures remain counted in
      the service-wide live-bytes budget (surface textures + target layers, plus
      matching per-ledger caps on pending-retire and shared intermediates; default
      `IV_GPU_LIVE_BYTES` = `128 MiB`, configurable up to `IV_GPU_LIVE_BYTES_MAX` =
@@ -286,10 +296,13 @@ On macOS the application owns the main loop. The UI runs on the main thread.
      (clear-only coverage and owed-reset cancellation) and `IV_OP_FAIL_G3D_OBJECT_*`
      through the unified recovery throttle (`CONTENT` failures mark the resource failed
      without emitting a reset; `INTERNAL` failures emit a throttled `OUTSIDE_GPU_RESET(0)`,
-     which causes `ui::gpu3d` to drop and re-upload all 3D resources on the next frame).
-   - Manual 125k-strand instanced hair benchmark (not run in CI):
-     `bash packages/host_remote/tests/bench_hair/run.sh [width height]` (defaults to
-     `1280 720`; also tested at `2560 1440` and `3456 2234`).
+     which marks all `ui::gpu3d` handles dead so the app recreates its buffers, samplers,
+     and pipelines on its reset / `gpu_surface_epoch()` handler).
+   - Manual 125k-strand instanced hair benchmarks (not run in CI):
+     - macOS / Metal: `bash packages/host_remote/tests/bench_hair/run.sh [width height]`
+       (defaults to `1280 720`; also tested at `2560 1440` and `3456 2234`).
+     - Windows / D3D11: `iv_d3d11_e2e_test.exe --bench-hair` (`1280 720`, `DEPTH | MSAA_4X`,
+       hardware adapter).
 8. **Embedder texture import (`IV_CAP_IMPORT`, requires `IV_WIRE_V2 | IV_CAP_SHADER`)**:
    - **Contract for embedders**:
      1. Grant `IV_CAP_IMPORT` on both `iv_remote_sink.capabilities` and `iv_gpu_device.capabilities` (requires `IV_WIRE_V2` and `IV_CAP_SHADER`). Reconfiguring with `IV_CAP_SHADER` (including `IV_CAP_IMPORT`) after any op has been sent in the current epoch returns `IV_STALE` (pass a newer epoch, or use `iv_remote_restart(newer_epoch)`) so delayed reports from the previous configuration cannot match reset sequence numbers.

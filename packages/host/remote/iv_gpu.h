@@ -64,7 +64,7 @@ typedef struct {
 // backend IV_UNSUPPORTED). The host then destroys the service (iv_gpu_destroy, allowed with leases
 // outstanding), makes a new device, creates and binds a new service under a newer epoch, and restarts the guest
 // with that epoch (iv_remote_restart) so it replays everything. IV_NEED_FULL alone keeps the device.
-// Direct3D 11 wire v2 (IV_CAP_SHADER with HLSL, IV_CAP_LAYER, IV_CAP_MESH; GPU3D and IMPORT return IV_UNSUPPORTED)
+// Direct3D 11 wire v2 (IV_CAP_SHADER with HLSL, IV_CAP_LAYER, IV_CAP_MESH, IV_CAP_GPU3D; IMPORT returns IV_UNSUPPORTED)
 // commits ops sequentially onto the immediate context as each op runs rather than rolling them back when the carrying
 // frame fails, and content_lost is always 0. Host contract for Direct3D 11 wire v2:
 // 1. Call iv_gpu_take_report after every iv_gpu_encode (whether it returns IV_OK or IV_LIMIT / IV_NO_SPACE /
@@ -208,6 +208,28 @@ iv_result iv_gpu_unbind(iv_gpu *gpu, uint32_t surface, uint64_t generation);
 // epoch and forward no report from the old one. For other encode failures,
 // cancel the producer lease before forwarding any report from that call, with
 // no producer tick in between.
+// On Direct3D 11, IV_CAP_GPU3D (requires IV_WIRE_V2 | IV_CAP_SHADER | IV_CAP_LAYER)
+// has the following differences from Metal: (1) 3D ops take effect in sequence and
+// draws are submitted to the immediate context, with no rollback on carrying-frame
+// failure; destroys are immediate (D3D11 retains in-flight referenced objects), so
+// there is no pending-destroy-bytes stall; (2) when a 3D create or draw executed
+// during iv_gpu_encode observes device loss (-2 or GetDeviceRemovedReason() != S_OK),
+// iv_gpu_encode returns IV_DEVICE_LOST with no failure record for that op (adopt and
+// capability queries instead degrade runtime gpu3d_caps to 0); (3) depth attachments
+// use D24S8 rather than Depth32Float (using the same RT attachment byte formula); (4)
+// at most IV_MAX_G3D_BUFFERS concurrent chunked buffer uploads may be staged at once
+// (an excess first chunk reports IV_OP_FAIL_G3D_OBJECT_INTERNAL); (5) uniform buffers
+// larger than 64 KiB (D3D11 constant buffer limit) are rejected before calling the
+// host API with IV_OP_FAIL_G3D_OBJECT_CONTENT, and that CONTENT record does not
+// itself request a reset, while other failures follow Metal's classification ({-4,
+// -5, -6} CONTENT, others INTERNAL); (6) runtime 3D depends on gpu3d_api adopting the
+// host device: the pion_gpu_host_api_v1() table adopts only a device that was not
+// created with D3D11_CREATE_DEVICE_SINGLETHREADED and exposes the Direct3D 11.1
+// interfaces (ID3D11Device1 / ID3D11DeviceContext1; feature level 10_0 is enough);
+// when adoption fails or gpu3d_api is NULL, iv_gpu_gpu3d_caps returns 0, and MSAA_4X
+// additionally requires BGRA8 4x MSAA quality levels > 0; (7) pipeline shaders are
+// compiled by the host-supplied gpu3d_api under the same per-packet compile quota as
+// Metal.
 iv_result iv_gpu_encode(iv_gpu *gpu, const iv_gpu_pass *pass, const uint8_t *packet,
                         size_t length, iv_gpu_lease *out);
 
