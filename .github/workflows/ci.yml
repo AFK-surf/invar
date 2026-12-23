@@ -631,6 +631,110 @@ jobs:
           exec 3>&-
           exit "$FAIL"
 
+      - name: Warm main CAS for macos-smoke cdylibs and external preview
+        if: ${{ success() && github.ref == 'refs/heads/main' && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-run-', steps.pion-env.outputs.cas_base)) }}
+        timeout-minutes: 1
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          python3 - << 'PY'
+          import os, signal, subprocess, time
+
+          job_start = int(os.environ["JOB_START_EPOCH"])
+          t0 = time.time()
+          start_cutoff = job_start + 115
+          # Cap both by the job's 125s budget (10s before cas-save-budget's 135s) and 50s local wall time (10s before timeout-minutes: 1).
+          hard_deadline = min(job_start + 125, t0 + 50)
+          runner_temp = os.environ["RUNNER_TEMP"]
+          pionc = os.environ["PIONC"]
+          repo_root = os.getcwd()
+          rc = 0
+          cur_proc = None
+
+          def _on_term(signum, _frame):
+              raise SystemExit(128 + signum)
+
+          signal.signal(signal.SIGTERM, _on_term)
+
+          def _kill_group(proc):
+              if proc is None:
+                  return
+              try:
+                  os.killpg(proc.pid, signal.SIGKILL)
+              except ProcessLookupError:
+                  pass
+              try:
+                  proc.wait(timeout=5)
+              except subprocess.TimeoutExpired:
+                  pass
+
+          steps = [
+              (
+                  "host_remote/tests/guest",
+                  [pionc, "build", "--jobs", "2", "--no-main", "--emit-cdylib", os.path.join(runner_temp, "warm_guest.dylib"), "guest"],
+                  os.path.join(repo_root, "packages", "host_remote", "tests"),
+                  None,
+              ),
+              (
+                  "embed_host/guest",
+                  [pionc, "build", "--jobs", "2", "--no-main", "--emit-cdylib", os.path.join(runner_temp, "warm_embed_guest.dylib"), os.path.join(repo_root, "examples", "embed_host", "guest")],
+                  repo_root,
+                  None,
+              ),
+              (
+                  "shot-preview",
+                  ["python3", "scripts/test-invar-shot-preview.py", "--build-only"],
+                  repo_root,
+                  {**os.environ, "INVAR_CLI_TEST_TMP_DIR": os.path.join(runner_temp, "invar-cli-e2e")},
+              ),
+          ]
+          try:
+              for label, cmd, cwd, env in steps:
+                  now = time.time()
+                  elapsed = now - job_start
+                  if now >= start_cutoff:
+                      print(f"::notice title=Skip smoke CAS warmup::skipping {label} at {elapsed:.0f}s (>= 115s start cutoff)")
+                      break
+                  if hard_deadline - now <= 1.0:
+                      print(f"::notice title=Skip smoke CAS warmup::skipping {label} at {elapsed:.0f}s (no budget before hard deadline)")
+                      break
+                  cur_proc = subprocess.Popen(cmd, cwd=cwd, env=env, start_new_session=True)
+                  try:
+                      rem = hard_deadline - time.time()
+                      if rem <= 0.0:
+                          raise subprocess.TimeoutExpired(cmd, 0)
+                      sub_rc = cur_proc.wait(timeout=rem)
+                      cur_proc = None
+                      if sub_rc != 0:
+                          print(f"::notice title=Smoke CAS warmup failed::{label} exited rc={sub_rc}")
+                          rc = sub_rc
+                          break
+                  except subprocess.TimeoutExpired:
+                      _kill_group(cur_proc)
+                      cur_proc = None
+                      print(f"::notice title=Smoke CAS warmup timed out::{label} killed at hard deadline")
+                      rc = 124
+                      break
+          except KeyboardInterrupt:
+              rc = 130
+              print("::notice title=Smoke CAS warmup interrupted::caught SIGINT")
+          except SystemExit as exc:
+              rc = exc.code if isinstance(exc.code, int) else 143
+              print(f"::notice title=Smoke CAS warmup terminated::exited rc={rc}")
+          finally:
+              if cur_proc is not None and cur_proc.poll() is None:
+                  _kill_group(cur_proc)
+              cur_proc = None
+              for name in ("warm_guest.dylib", "warm_embed_guest.dylib"):
+                  p = os.path.join(runner_temp, name)
+                  if os.path.exists(p):
+                      os.remove(p)
+              dt = int(round(time.time() - t0))
+              timings = os.path.join(runner_temp, "timings.txt")
+              with open(timings, "a", encoding="utf-8") as f:
+                  f.write(f"smoke-cas-warm {dt}s rc={rc}\n")
+          PY
+
       - name: Trim pion CAS
         id: trim-cas
         if: ${{ github.ref == 'refs/heads/main' }}
@@ -1824,6 +1928,16 @@ jobs:
             CHILD=""
             wait "$FILM_PID" || RC=$?
             FILM_PID=""
+            # Warm --emit-cdylib PIC objects and cstubs matching host_remote check.sh and embed_host run_smoke.sh.
+            (cd packages/host_remote/tests && "$PIONC" build --jobs 2 --no-main --emit-cdylib "$RUNNER_TEMP/warm_guest.dylib" guest) >> "$RUNNER_TEMP/seed.err" 2>&1 &
+            CHILD=$!
+            wait "$CHILD" || RC=$?
+            CHILD=""
+            "$PIONC" build --jobs 2 --no-main --emit-cdylib "$RUNNER_TEMP/warm_embed_guest.dylib" "$PWD/examples/embed_host/guest" >> "$RUNNER_TEMP/seed.err" 2>&1 &
+            CHILD=$!
+            wait "$CHILD" || RC=$?
+            CHILD=""
+            rm -f "$RUNNER_TEMP/warm_guest.dylib" "$RUNNER_TEMP/warm_embed_guest.dylib"
             # Warm the external preview workspace's objects (separate from the root workspace) so cli-step11 hits CAS.
             INVAR_CLI_TEST_TMP_DIR="$RUNNER_TEMP/invar-cli-e2e" python3 scripts/test-invar-shot-preview.py --build-only >> "$RUNNER_TEMP/seed.err" 2>&1 &
             CHILD=$!
