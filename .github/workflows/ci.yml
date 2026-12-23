@@ -1797,6 +1797,11 @@ jobs:
             CHILD=""
             wait "$FILM_PID" || RC=$?
             FILM_PID=""
+            # Warm the external preview workspace's objects (separate from the root workspace) so cli-step11 hits CAS.
+            INVAR_CLI_TEST_TMP_DIR="$RUNNER_TEMP/invar-cli-e2e" python3 scripts/test-invar-shot-preview.py --build-only >> "$RUNNER_TEMP/seed.err" 2>&1 &
+            CHILD=$!
+            wait "$CHILD" || RC=$?
+            CHILD=""
             exit "$RC"
           ) &
           PID=$!
