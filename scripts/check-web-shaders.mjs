@@ -253,23 +253,31 @@ function buildHtmlPage(programs) {
     const results = [];
     const compiledProgs = new Map();
     let passed = 0;
-    for (const item of programs) {
+    // Submit all shader compiles, then all program links, before reading status/logs so
+    // ANGLE/Metal and SwiftShader can compile in parallel instead of stalling per shader.
+    const pendingPrograms = programs.map((item) => {
       const vs = gl.createShader(gl.VERTEX_SHADER);
       gl.shaderSource(vs, item.vs);
       gl.compileShader(vs);
-      const vsOk = !!gl.getShaderParameter(vs, gl.COMPILE_STATUS);
-      const vsLog = vsOk ? '' : (gl.getShaderInfoLog(vs) || 'VS compile failed');
 
       const fs = gl.createShader(gl.FRAGMENT_SHADER);
       gl.shaderSource(fs, item.fs);
       gl.compileShader(fs);
+
+      return { item, vs, fs, prog: gl.createProgram() };
+    });
+    for (const entry of pendingPrograms) {
+      gl.attachShader(entry.prog, entry.vs);
+      gl.attachShader(entry.prog, entry.fs);
+      gl.linkProgram(entry.prog);
+    }
+    for (const { item, vs, fs, prog } of pendingPrograms) {
+      const vsOk = !!gl.getShaderParameter(vs, gl.COMPILE_STATUS);
+      const vsLog = vsOk ? '' : (gl.getShaderInfoLog(vs) || 'VS compile failed');
+
       const fsOk = !!gl.getShaderParameter(fs, gl.COMPILE_STATUS);
       const fsLog = fsOk ? '' : (gl.getShaderInfoLog(fs) || 'FS compile failed');
 
-      const prog = gl.createProgram();
-      gl.attachShader(prog, vs);
-      gl.attachShader(prog, fs);
-      gl.linkProgram(prog);
       const linkOk = !!gl.getProgramParameter(prog, gl.LINK_STATUS);
       const linkLog = linkOk ? '' : (gl.getProgramInfoLog(prog) || 'Program link failed');
 
