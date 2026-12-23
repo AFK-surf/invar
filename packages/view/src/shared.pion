@@ -3977,6 +3977,7 @@ fn Tree::images_asked_now(self : Tree) -> Unit {
 /// is under way (a frame's ends in Tree::brought, which asks for what its passes left standing).
 /// Nothing asked for, nothing done but this test.
 fn Tree::change_ended(self : Tree) -> Unit {
+  if self.observe is Some(book) && !self.due { self.after_layout_wake(book) }
   if self.images_wanted.is_empty() || self.in_change() || self.laying || self.draining > 0 {
     return
   }

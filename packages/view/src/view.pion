@@ -19423,7 +19423,9 @@ pub fn Tree::bring_to(self : Tree, at : Double) -> Unit {
     if self.last_w >= 0.0 {
       self.brought(at, via=1)
       let mut passes = 0
-      while self.pulls_marked.length() > 0 && passes < told_passes_most {
+      // A host can bring the tree here inside a layout callback. Once the
+      // layout limit is reached, leave even the pending pulls for its wake.
+      while self.pulls_marked.length() > 0 && passes < told_passes_most && self.laid_passes < laid_passes_most {
         passes = passes + 1
         self.pull()
         self.brought(at, via=1)
@@ -19452,6 +19454,22 @@ fn Tree::brought(self : Tree, upto : Double, via? : Int) -> Unit {
   self.laid_out(upto)
   self.settling_unsettled = settling_was
   self.laying = laying_was
+  self.layout_finished(upto)
+  if self.hand_owed { self.hand_laid_out(upto) }
+  if self.observe is Some(book) && book.after is Some(_) {
+    self.after_layout_now(book, upto)
+  }
+  self.sights_now()
+  self.clear_unsettled()
+  if !self.in_change() && !self.ways_going_at(upto) {
+    self.drain_parked_garbage()
+  }
+}
+
+///|
+/// A layout started by a callback can mount new containers or request images
+/// just like the initial layout.
+fn Tree::layout_finished(self : Tree, upto : Double) -> Unit {
   // (container flies_in queued while building inside by_room during layout: pair once layout has placed the node)
   if !self.in_change() && self.pairs_asked {
     let was = self.cause_at
@@ -19474,24 +19492,29 @@ fn Tree::brought(self : Tree, upto : Double, via? : Int) -> Unit {
     fault("a binding told as the window's tree was laid out, left with no frame asked for it: told again by each of the \{told_passes_most} passes given to what a layout tells, or where none is made")
     self.marked()
   }
-  // (what a change told in this frame's bindings left under a still pointer, at that change's moment)
-  let hand_was_owed = self.hand_owed
-  self.hand_now()
-  // (what the hand told (a row's look as the pointer comes over it or leaves it, the scroll under it moved) laid out in
-  // this same frame, not the next one: once, where the hand was worked out here and the frame's own passes did not
-  // stop at their bound (what that left is the next frame's, as it is without the hand)
-  if hand_was_owed && !self.hand_owed && !self.handing && !self.in_change() && self.due &&
-  self.laid_passes < laid_passes_most && !self.laid_left() {
-    let laying_was = self.laying
-    self.laying = true
-    self.laid_out(upto)
-    self.laying = laying_was
+}
+
+///|
+/// A host can call bring_to again to hit-test a still pointer. Its work
+/// counts towards the same pass limit as the layout that requested it.
+fn Tree::hand_laid_out(self : Tree, upto : Double) -> Unit {
+  self.hand_now(in_layout=true)
+  if self.due && !self.hand_owed && !self.handing && !self.gone && !self.in_change() &&
+  self.laid_passes < laid_passes_most {
+    self.laid_more(upto)
   }
-  self.sights_now()
-  self.clear_unsettled()
-  if !self.in_change() && !self.ways_going_at(upto) {
-    self.drain_parked_garbage()
-  }
+}
+
+///|
+/// Each follow-up layout needs its own placement and observers but shares
+/// the re-entry limit. Check the limit at the caller, not laid_left: a focus
+/// hold remains on that list even after a successful layout.
+fn Tree::laid_more(self : Tree, upto : Double) -> Unit {
+  let was = self.laying
+  self.laying = true
+  self.laid_out(upto, passes=self.laid_passes)
+  self.laying = was
+  self.layout_finished(upto)
 }
 
 ///|
@@ -19516,14 +19539,16 @@ fn Tree::brought(self : Tree, upto : Double, via? : Int) -> Unit {
 ///|
 /// What was marked laid out and drawn at `upto`, the logic not moved: no moment's work done, nothing due run (for where
 /// things are as an event finds them in the middle of its change: Tree::laid_now).
-fn Tree::laid_out(self : Tree, upto : Double) -> Unit {
+fn Tree::laid_out(self : Tree, upto : Double, passes~ : Int = 0) -> Unit {
   if self.laid_depth == 0 {
     // what every node shares until it writes its own, as made: one found written is put back (and told) before this
     // layout reads it (a test's tree fails on it as it is let go: Tree::dispose)
     if !shared_defaults_intact() {
       shared_defaults_mended() |> ignore
     }
-    self.laid_passes = 0
+    if !self.handing && !(self.observe is Some(book) && book.running_after) {
+      self.laid_passes = passes
+    }
     self.alone_pass = self.alone_pass + 1
   }
   self.laid_depth = self.laid_depth + 1
@@ -19541,8 +19566,13 @@ fn Tree::laid_out(self : Tree, upto : Double) -> Unit {
   }
   // (what follows where nodes are laid out and whether they are seen, told once all of it is, in the outermost pass:
   // what that lays out again counted with its passes, observe.pion)
-  if self.laid_depth == 1 && self.observe is Some(_) {
+  if self.laid_depth == 1 && self.observe is Some(book) {
     self.observed_told(upto)
+    // A forced layout can consume due without taking the queue. The host
+    // must still see that frame request when it checks told_since.
+    if book.after is Some(_) && !self.laying && !book.running_after && !self.gone {
+      self.due = true
+    }
   }
   self.meter.exit()
   self.laid_depth = self.laid_depth - 1
@@ -27497,7 +27527,7 @@ pub fn Tree::ways_end(self : Tree) -> Double {
 ///|
 /// What is under a still pointer told to what follows the hand (Tree::on_hand) where a change or a way's end owed it,
 /// as the change is told whole: once, at its moment.
-fn Tree::hand_now(self : Tree) -> Unit {
+fn Tree::hand_now(self : Tree, in_layout~ : Bool = false) -> Unit {
   // (not in the middle of what is due being done: as that ends, its change or the frame it is of tells it)
   if !self.hand_owed || self.handing || self.advancing || self.committing > 0 || self.cause_at >= 0.0 {
     return
@@ -27514,6 +27544,7 @@ fn Tree::hand_now(self : Tree) -> Unit {
   self.hand_at = at
   (self.by_host.hand)(at)
   self.handing = false
+  if !in_layout && self.observe is Some(book) && !self.due { self.after_layout_wake(book) }
 }
 
 ///|

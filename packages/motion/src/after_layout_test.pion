@@ -1,0 +1,24 @@
+import "view"
+
+test "after layout: a way started at the change is drawn partway through this frame without flex" {
+  let way = NodeWay::new(0.0)
+  let held : Array[view::View] = []
+  let t = view::Tree::new(fn(root) {
+    held.push(root.box(fn(v) {
+      v.words("A").width(20.0).height(20.0).offset(fn() { (way.shown(v), 0.0) })
+    }))
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  let v = held[0]
+  let laid = t.work().laid
+  v.at_moment(10.0, fn() {
+    let at = v.cause_at()
+    v.after_layout(fn() { way.put_at(v, 80.0, 0.0, tween(100.0, ease=.Out), at) })
+  })
+  t.frame(200.0, 200.0, now=35.0)
+  let x = way.value_at(35.0)
+  debug_assert(x > 0.0 && x < 80.0 && v.rect().0 == x && v.placed_window_now().0 == x, "way at 35: \{x}, placed at \{v.rect().0}")
+  debug_assert(t.drawn_place(v.id()) is Some(r) && r.0 == x, "drawn on the path")
+  debug_assert(t.work().laid == laid, "offset only")
+  t.dispose()
+}
