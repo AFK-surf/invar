@@ -43,6 +43,12 @@ static void put(uint8_t *p, uint32_t v) {
   for (int i = 0; i < 4; ++i) p[i] = (uint8_t)(v >> (i * 8));
 }
 
+static float f32_from_bits(uint32_t bits) {
+  float v;
+  memcpy(&v, &bits, 4);
+  return v;
+}
+
 static void reject(const uint8_t *p, size_t n, const iv_base *base, iv_result error) {
   iv_frame out = {.struct_size = sizeof(out), .ticket = 456};
   float data[IV_INSTANCE_FLOATS] = {99};
@@ -959,6 +965,103 @@ static void v2_ops(void) {
     memcpy(copy, lp, ln);
     put(copy + lr_wire_off + 8 + 24, 0x7fc00000U);  // NaN in first float
     reject(copy, ln, &live_layer, IV_INVALID);
+
+    // Logical size (width / scale, height / scale) must be <= 2^24 on both axes.
+    const float sc_s10 = f32_from_bits(0x3A800000U);   // 2^-10
+    const float sc_s10p = f32_from_bits(0x3A7FFFFFU);  // prev float
+    const float sc_s24 = f32_from_bits(0x33800000U);   // 2^-24
+    const float sc_s24p = f32_from_bits(0x337FFFFFU);  // prev float
+    const float sc_s3 = f32_from_bits(0x34400000U);    // 3 * 2^-24
+    const float sc_s3p = f32_from_bits(0x343FFFFFU);   // prev float
+    const float sc_fmin = f32_from_bits(0x00800000U);  // FLT_MIN
+    const float sc_den = f32_from_bits(0x00000001U);   // smallest subnormal
+
+    // Struct path (iv_wire_op_check): accept cases.
+    const struct { uint32_t w, h; float sc; } logical_ok[] = {
+        {16384U, 1U, sc_s10},
+        {1U, 16384U, sc_s10},
+        {1U, 1U, sc_s24},
+        {3U, 1U, sc_s3},
+        {16384U, 16384U, 16.0f},
+    };
+    for (size_t i = 0; i < sizeof(logical_ok) / sizeof(logical_ok[0]); ++i) {
+      iv_op op = {
+          .kind = IV_OP_LAYER_RENDER,
+          .u.layer_render = {
+              .layer = 500U, .width = logical_ok[i].w, .height = logical_ok[i].h,
+              .scale = logical_ok[i].sc,
+          },
+      };
+      assert(iv_wire_op_check(&op) == IV_OK);
+    }
+
+    // Struct path (iv_wire_op_check): reject cases.
+    const struct { uint32_t w, h; float sc; } logical_bad[] = {
+        {16384U, 1U, sc_s10p},
+        {1U, 16384U, sc_s10p},
+        {1U, 1U, sc_s24p},
+        {3U, 1U, sc_s3p},
+        {1U, 1U, sc_fmin},
+        {1U, 1U, sc_den},
+    };
+    for (size_t i = 0; i < sizeof(logical_bad) / sizeof(logical_bad[0]); ++i) {
+      iv_op op = {
+          .kind = IV_OP_LAYER_RENDER,
+          .u.layer_render = {
+              .layer = 500U, .width = logical_bad[i].w, .height = logical_bad[i].h,
+              .scale = logical_bad[i].sc,
+          },
+      };
+      assert(iv_wire_op_check(&op) == IV_INVALID);
+    }
+
+    // Wire byte path (validate_ops_wire) via both iv_wire_decode and iv_wire_encode(ops_wire):
+    // encode (16384, 1, S10) and (1, 16384, S10), verify decode + ops_wire encode succeed,
+    // then mutate only the 4-byte scale field (op header 8 + offset 12) to S10p.
+    const uint32_t wire_pairs[2][2] = {{16384U, 1U}, {1U, 16384U}};
+    for (size_t i = 0; i < 2; ++i) {
+      iv_op wop = {
+          .kind = IV_OP_LAYER_RENDER,
+          .u.layer_render = {
+              .layer = 500U, .width = wire_pairs[i][0], .height = wire_pairs[i][1],
+              .scale = sc_s10,
+          },
+      };
+      iv_frame wf = f;
+      wf.capabilities = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER;
+      wf.op_count = 1;
+      wf.ops_first_seq = 10;
+      wf.ops = &wop;
+      uint8_t wp[4096];
+      size_t wn = 0;
+      assert(iv_wire_encode(&wf, quad, IV_INSTANCE_FLOATS, wp, sizeof(wp), &wn) == IV_OK);
+
+      iv_frame wout = {.struct_size = sizeof(wout)};
+      float winst[IV_INSTANCE_FLOATS];
+      assert(iv_wire_decode(wp, wn, &live_layer, &wout, winst, IV_INSTANCE_FLOATS) == IV_OK);
+
+      iv_frame wf_wire = wf;
+      wf_wire.ops = NULL;
+      wf_wire.ops_wire = wout.ops_wire;
+      wf_wire.ops_bytes = wout.ops_bytes;
+      size_t wn2 = 0;
+      assert(iv_wire_encode(&wf_wire, quad, IV_INSTANCE_FLOATS, copy, sizeof(copy), &wn2) == IV_OK);
+
+      uint32_t wops_off = (uint32_t)wp[156] | ((uint32_t)wp[157] << 8) |
+                          ((uint32_t)wp[158] << 16) | ((uint32_t)wp[159] << 24);
+      uint8_t mut_pkt[4096];
+      memcpy(mut_pkt, wp, wn);
+      uint32_t orig_sc = (uint32_t)mut_pkt[wops_off + 20] | ((uint32_t)mut_pkt[wops_off + 21] << 8) |
+                         ((uint32_t)mut_pkt[wops_off + 22] << 16) | ((uint32_t)mut_pkt[wops_off + 23] << 24);
+      assert(orig_sc == 0x3A800000U);
+      put(mut_pkt + wops_off + 20, 0x3A7FFFFFU);  // S10 -> S10p
+      reject(mut_pkt, wn, &live_layer, IV_INVALID);
+
+      wf_wire.ops_wire = mut_pkt + wops_off;
+      wf_wire.ops_bytes = wout.ops_bytes;
+      size_t mut_used = 0;
+      assert(iv_wire_encode(&wf_wire, quad, IV_INSTANCE_FLOATS, copy, sizeof(copy), &mut_used) == IV_INVALID);
+    }
   }
   // 27) IV_OP_MESH_DRAW & IV_CAP_MESH: round-trip, unaligned read, byte truncation,
   //     multiplication overflows, non-finite floats, non-integer fields, ic/io/bv/idx bounds,

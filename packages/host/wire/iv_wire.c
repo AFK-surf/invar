@@ -78,6 +78,12 @@ static int bounded(float v) {
   return (u & 0x7fffffffU) <= 0x4b800000U;  // finite, at most 2^24 in magnitude
 }
 
+// A layer render's logical size (pixels over scale) stays within the 2^24
+// bound every other wire coordinate carries. Call with a positive scale.
+static int layer_logical_ok(uint32_t w, uint32_t h, float scale) {
+  return (double)w / (double)scale <= 16777216.0 && (double)h / (double)scale <= 16777216.0;
+}
+
 static int valid_instances(const float *native, const uint8_t *wire, uint32_t count) {
   uint32_t lens_end = 0;
   unsigned depth = 0;
@@ -245,7 +251,8 @@ static iv_result validate_op_struct(const iv_op *op, uint32_t caps, uint32_t *pa
         return IV_LIMIT;
       if (!op->u.layer_render.layer || op->u.layer_render.layer > 0xffffffU - IV_LAYER_TEX_BASE ||
           !op->u.layer_render.width || !op->u.layer_render.height ||
-          !bounded(op->u.layer_render.scale) || !(op->u.layer_render.scale > 0.0f && op->u.layer_render.scale <= 16.0f))
+          !bounded(op->u.layer_render.scale) || !(op->u.layer_render.scale > 0.0f && op->u.layer_render.scale <= 16.0f) ||
+          !layer_logical_ok(op->u.layer_render.width, op->u.layer_render.height, op->u.layer_render.scale))
         return IV_INVALID;
       if (op->u.layer_render.instance_count && !op->u.layer_render.instances) return IV_INVALID;
       if (op->u.layer_render.instance_count &&
@@ -512,7 +519,7 @@ static iv_result validate_ops_wire(const uint8_t *wire, uint32_t bytes, uint32_t
       if (w > IV_MAX_SIDE || h > IV_MAX_SIDE || icount > IV_MAX_INSTANCES ||
           icount > IV_MAX_LAYER_RENDER_INSTANCES) return IV_LIMIT;
       if (!layer || layer > 0xffffffU - IV_LAYER_TEX_BASE || !w || !h ||
-          !bounded(sc) || !(sc > 0.0f && sc <= 16.0f)) return IV_INVALID;
+          !bounded(sc) || !(sc > 0.0f && sc <= 16.0f) || !layer_logical_ok(w, h, sc)) return IV_INVALID;
       if (payload - 24U != icount * (4U * IV_INSTANCE_FLOATS)) return IV_INVALID;
       if (icount && !valid_instances(NULL, p + 24, icount)) return IV_INVALID;
     } else if (kind == IV_OP_MESH_DRAW) {

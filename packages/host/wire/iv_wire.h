@@ -204,7 +204,7 @@ typedef struct {
     } shader_run;
     struct {
       uint32_t layer, width, height, atlas_generation, instance_count;
-      float scale;
+      float scale;                   // in (0, 16]; width / scale and height / scale at most 2^24
       const float *instances;        // structured input for iv_wire_encode (instance_count * IV_INSTANCE_FLOATS)
       const uint8_t *instances_wire; // borrowed unaligned wire bytes on iv_wire_op_read
     } layer_render;
