@@ -24,6 +24,27 @@ enum RovePrune {
   Read
 }
 
+// Node IDs are local to a tree. Keep the tree number without retaining
+// the tree when a member is removed.
+#derive(Eq)
+val struct RoveId {
+  tree : Int
+  at : Int
+  gen : Int
+}
+
+fn rove_id(v : view::View) -> RoveId {
+  let id = v.id()
+  RoveId::{ tree: v.tree_id(), at: id.at, gen: id.gen }
+}
+
+fn stop_id(node : Option[view::View]) -> Option[RoveId] {
+  match node {
+    Some(v) => Some(rove_id(v))
+    None => None
+  }
+}
+
 ///|
 /// Composable roving focus behavior for multi-item composite controls.
 pub struct RovingFocus {
@@ -33,7 +54,7 @@ pub struct RovingFocus {
   priv roving : Bool
   priv wraps : Bool
   priv rtl : Option[Bool]
-  priv last : signals::Signal[Option[view::NodeId]]
+  priv last : signals::Signal[Option[RoveId]]
   priv made : signals::Signal[Int]
   priv recovery : FocusRecovery
 }
@@ -102,9 +123,9 @@ fn RovingFocus::add_member(self : RovingFocus, v : view::View, disabled : () -> 
   if self.roving {
     // O(1)-fanout Keyed selector over shared stop_at across all members.
     let stop_sel = rove_stop_keyed(self, v)
-    v.tab_stop(.By(fn() { stop_sel.has(v.id()) })) |> ignore
+    v.tab_stop(.By(fn() { stop_sel.has(rove_id(v)) })) |> ignore
     v.reacts(fn() { v.focused() }, fn(f) {
-      if f { self.last.set(Some(v.id())) }
+      if f { self.last.set(Some(rove_id(v))) }
     })
   }
 }
@@ -197,6 +218,13 @@ pub fn RovingFocus::live(self : RovingFocus) -> Array[view::View] {
 /// in visual tree order, else the first live member in visual tree order; `None` when none can take focus. Tracked when
 /// read inside a binding.
 pub fn RovingFocus::stop_at(self : RovingFocus) -> Option[view::NodeId] {
+  match self.stop_node() {
+    Some(node) => Some(node.id())
+    None => None
+  }
+}
+
+fn RovingFocus::stop_node(self : RovingFocus) -> Option[view::View] {
   self.track_members()
   // track ancestor slot order/park changes so parking `last` or reordering items updates the Tab stop,
   // while static subtrees and unrelated lists elsewhere in the tree subscribe to zero signals.
@@ -210,8 +238,8 @@ pub fn RovingFocus::stop_at(self : RovingFocus) -> Option[view::NodeId] {
   match self.last.get() {
     Some(id) =>
     { for let mut i = 0; i < live.length(); i = i + 1 {
-      if live[i].node.id() == id {
-        return Some(id)
+      if rove_id(live[i].node) == id {
+        return Some(live[i].node)
       }
     } }
     Option::None => ()
@@ -229,10 +257,7 @@ pub fn RovingFocus::stop_at(self : RovingFocus) -> Option[view::NodeId] {
       candidates.push(e.node)
     }
   }
-  match earliest_view_by_tree_order(candidates) {
-    Some(node) => Some(node.id())
-    Option::None => Option::None
-  }
+  earliest_view_by_tree_order(candidates)
 }
 
 ///|
@@ -240,16 +265,8 @@ pub fn RovingFocus::stop_at(self : RovingFocus) -> Option[view::NodeId] {
 pub fn RovingFocus::focus_stop(self : RovingFocus, visible? : Bool) -> Bool {
   let visible = visible.unwrap_or(true)
 
-  match signals::untracked(fn() { self.stop_at() }) {
-    Some(id) => {
-      for let mut i = 0; i < self.items.length(); i = i + 1 {
-        let e = self.items[i]
-        if e.node.id() == id {
-          return e.node.ask_focus(visible=visible)
-        }
-      }
-      false
-    }
+  match signals::untracked(fn() { self.stop_node() }) {
+    Some(node) => node.ask_focus(visible=visible)
     None => false
   }
 }
