@@ -97,6 +97,7 @@ struct TreeField {
   mut enter_sends_auto : Bool
   off : Option[() -> Bool]
   ro : Option[() -> Bool]
+  has_dynamic_style : Bool
 }
 
 fn TreeField::is_disabled(self : TreeField) -> Bool {
@@ -480,6 +481,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
       enter_sends_auto: enter_sends_auto,
       off: disabled,
       ro: ro,
+      has_dynamic_style: size_by is Some(_) || weight_by is Some(_) || line_by is Some(_) || max_lines_by is Some(_),
     }
     // (its words a paragraph right to left where its node's direction says so (view::View::dir), at the end of each
     // line where not centred, followed: laid out and drawn again in it as that is said otherwise, its caret, what is

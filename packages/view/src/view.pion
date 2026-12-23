@@ -22267,6 +22267,59 @@ pub fn Tree::each_drawn_laid_or_past(self : Tree, f : (Content, Double, Double, 
 }
 
 ///|
+/// The scene gone through as `each_drawn_laid_or_past` goes through it, except that returning `true` from `f` stops
+/// the entire walk immediately (including remaining siblings). Routes directly to `each_drawn_walk_full` so
+/// `each_drawn_walk_dispatch` and `each_drawn_walk_fast` keep their exact hot-path signature and inlining.
+pub fn Tree::each_drawn_laid_until(self : Tree, f : (Content, Double, Double, Double, Double, Double, Double) -> Bool) -> Unit {
+  let len = self.order.length()
+  while self.walks.length() <= self.walking {
+    self.walks.push(Walk::new())
+  }
+  let w = self.walks[self.walking]
+  self.walking = self.walking + 1
+  w.fit_dense(len)
+  let flying = self.flights.length() > 0
+  let has_stickies = !self.stickies.is_empty()
+  let has_sec_stickies = !self.section_stickies.is_empty()
+  let has_reveals = !self.reveals.is_empty()
+  let has_map_checks = has_stickies || has_sec_stickies || has_reveals
+  self.each_drawn_walk_full(
+    false,
+    true,
+    noop_drawn_node,
+    fn(_, _, c, x, y, a, s, ux, uy) { f(c, x, y, a, s, ux, uy) },
+    false,
+    Option::None,
+    Option::None,
+    Option::None,
+    w.x,
+    w.y,
+    w.a,
+    w.s,
+    w.ux,
+    w.uy,
+    empty_fixed_int,
+    false,
+    false,
+    false,
+    flying,
+    has_stickies,
+    has_sec_stickies,
+    has_reveals,
+    has_map_checks,
+    self.pixel_grid,
+    self.rows_grid,
+    len,
+    empty_wheel_marks,
+    -1,
+    false,
+    empty_fixed_int,
+    0,
+  )
+  self.walking = self.walking - 1
+}
+
+///|
 /// The scene gone through as each_drawn_laid goes through it, `f` given besides each one's place in the order (Tree's
 /// `order`, what holds it there `order_holder`'s) and optionally its `PAINT_*` bitmask (`want_flags`).
 // Perf-87 fused PAINT_* bitmask emission in Tree::each_drawn_in_order
@@ -22473,7 +22526,7 @@ fn Tree::each_drawn_walk_dispatch(
     // (where any in the order is drawn read, a mark over what flies carried by any: a place for each in the order)
     w.fit_dense(len)
     self.each_drawn_walk_full(
-      use_node, f_node, f_content, admit, offsets, offsets_at, skip_at, w.x, w.y, w.a, w.s, w.ux, w.uy, nd, passing, inputs_only, want_flags,
+      use_node, false, f_node, f_content, admit, offsets, offsets_at, skip_at, w.x, w.y, w.a, w.s, w.ux, w.uy, nd, passing, inputs_only, want_flags,
       flying, has_stickies, has_sec_stickies, has_reveals, has_map_checks,
       g, rg, len, wmarks, wepoch,
       use_inext, inext, inext_rev,
@@ -22864,6 +22917,7 @@ fn Tree::each_drawn_walk_fast(
 fn Tree::each_drawn_walk_full(
   self : Tree,
   use_node : Bool,
+  stop_on_true : Bool,
   f_node : (Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool,
   f_content : (Int, Int, Content, Double, Double, Double, Double, Double, Double) -> Bool,
   admit : Bool,
@@ -23116,6 +23170,9 @@ fn Tree::each_drawn_walk_full(
         skip_inputs = false
       }
       if skip {
+        if stop_on_true {
+          break
+        }
         // (what it holds drawn by `f` as it was: passed over, as one left out is)
         i = if i < cur_len { order_end[i] } else { cur_len }
         continue

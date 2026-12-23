@@ -15136,9 +15136,9 @@ void main() {
   // Glyphs the app asked to have drawn ahead (H.glyphsAhead, hostapi's glyphs_ahead): drawn in the page's idle time,
   // between frames, never in one, and kept here till H.glyph takes them (each taken once) or text changes. Bounded in
   // count and bytes: once full the oldest drawn is let go of for the next (not asked again: none drawn twice).
-  const GLYPH_AHEAD_MAX_ENTRIES = 1024;
+  const GLYPH_AHEAD_MAX_ENTRIES = 2048;
   const GLYPH_AHEAD_MAX_BYTES = 8 * 1024 * 1024;
-  const GLYPH_AHEAD_QUEUE_MAX = 1024;
+  const GLYPH_AHEAD_QUEUE_MAX = 2048;
   // (a slice begins no glyph once 32 are drawn or 5 ms have gone since it started; the one being drawn may run past)
   const GLYPH_AHEAD_SLICE = 32;
   const GLYPH_AHEAD_SLICE_MS = 5;
