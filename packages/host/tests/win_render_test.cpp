@@ -3189,6 +3189,324 @@ static int run_shader_target_mips(void) {
   return ok;
 }
 
+static void mesh_scene_fill_cmd(float *c, int io, int ic, int bv, int t0, int t1, int bm, int sm, float alpha,
+                                float s1r, float s1g, float s1b, float s1a,
+                                float s2r, float s2g, float s2b, float s2a,
+                                float tr, float tg, float tb) {
+  memset(c, 0, 24 * sizeof(float));
+  c[0] = (float)io; c[1] = (float)ic; c[2] = (float)bv;
+  c[3] = (float)t0; c[4] = (float)t1; c[5] = (float)bm; c[6] = (float)sm; c[7] = alpha;
+  c[8] = 8.0f; c[9] = 8.0f; c[10] = 1.0f / 8.0f; c[11] = 1.0f / 8.0f;
+  c[12] = s1r; c[13] = s1g; c[14] = s1b; c[15] = s1a;
+  c[16] = s2r; c[17] = s2g; c[18] = s2b; c[19] = s2a;
+  c[20] = tr;  c[21] = tg;  c[22] = tb;  c[23] = 0.0f;
+}
+
+static int check_mesh_rgba(const char *label, const uint8_t got[4], int er, int eg, int eb, int ea) {
+  int dr = abs((int)got[0] - er);
+  int dg = abs((int)got[1] - eg);
+  int db = abs((int)got[2] - eb);
+  int da = abs((int)got[3] - ea);
+  if (dr <= 2 && dg <= 2 && db <= 2 && da <= 2) return 1;
+  fprintf(stderr, "FAIL: mesh_batch_scenes %s got=(%u,%u,%u,%u) want=(%d,%d,%d,%d)\n",
+          label, got[0], got[1], got[2], got[3], er, eg, eb, ea);
+  return 0;
+}
+
+static void print_mesh_scene_line(int idx, const char *name, const uint8_t px[1024]) {
+  uint64_t h = 0xcbf29ce484222325ULL;
+  for (int k = 0; k < 1024; ++k) {
+    h ^= (uint64_t)px[k];
+    h *= 0x100000001b3ULL;
+  }
+  printf("mesh-scene %d %s fnv1a64=%016llx rgba=", idx, name, (unsigned long long)h);
+  for (int k = 0; k < 1024; ++k) printf("%02x", px[k]);
+  printf("\n");
+}
+
+static int check_mesh_flat_rgba(int idx, const char *name, const uint8_t px[1024],
+                                int er, int eg, int eb, int ea) {
+  for (int k = 0; k < 256; ++k) {
+    const uint8_t *p = px + k * 4;
+    if (abs((int)p[0] - er) > 2 || abs((int)p[1] - eg) > 2 ||
+        abs((int)p[2] - eb) > 2 || abs((int)p[3] - ea) > 2) {
+      fprintf(stderr, "FAIL: mesh_batch_scenes %d %s px(%d,%d) got=(%u,%u,%u,%u) want=(%d,%d,%d,%d)\n",
+              idx, name, k % 16, k / 16, p[0], p[1], p[2], p[3], er, eg, eb, ea);
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static int run_mesh_batch_scenes(void) {
+  int ok = 1;
+  constexpr int sh0 = 43, sh1 = 44;
+  constexpr int src_l0 = 4000301, src_l1 = 4000302, dst_base = 4000310, miss_l = 4000399;
+  constexpr int grow_l = 4000320, img_l = 4000321, stream_l = 4000322;
+  const char *src0 = "float4 invar_frag(float2 uv) { return float4(uv.x * 0.8f, uv.y * 0.8f, (1.0f - uv.x) * 0.6f, 0.8f); }";
+  const char *src1 = "float4 invar_frag(float2 uv) { return float4(uv.x, 1.0f - uv.y, 0.5f, 0.25f + 0.75f * uv.y); }";
+  if (!mb_host_shader_create(sh0, "", "", src0)) {
+    fprintf(stderr, "FAIL: mesh_batch_scenes create shader %d\n", sh0);
+    ok = 0;
+  }
+  if (!mb_host_shader_create(sh1, "", "", src1)) {
+    fprintf(stderr, "FAIL: mesh_batch_scenes create shader %d\n", sh1);
+    ok = 0;
+  }
+  if (!mb_host_shader_run(sh0, src_l0, 16, 16, NULL, 0, NULL, 0, 0)) {
+    fprintf(stderr, "FAIL: mesh_batch_scenes run shader %d\n", sh0);
+    ok = 0;
+  }
+  if (!mb_host_shader_run(sh1, src_l1, 16, 16, NULL, 0, NULL, 0, 0)) {
+    fprintf(stderr, "FAIL: mesh_batch_scenes run shader %d\n", sh1);
+    ok = 0;
+  }
+
+  const float verts[8 * 4] = {
+      0.0f,  0.0f,  0.0f, 0.0f,
+      16.0f, 0.0f,  1.0f, 0.0f,
+      16.0f, 16.0f, 1.0f, 1.0f,
+      0.0f,  16.0f, 0.0f, 1.0f,
+      1.0f,  2.0f,  0.05f, 0.1f,
+      15.0f, 1.0f,  0.95f, 0.05f,
+      14.0f, 15.0f, 0.9f,  0.95f,
+      2.0f,  14.0f, 0.1f,  0.9f,
+  };
+  const int32_t indices[12] = {0, 1, 2, 0, 2, 3, 0, 1, 2, 0, 2, 3};
+  const int s0 = MB_LAYER_TEX + src_l0;
+  const int s1 = MB_LAYER_TEX + src_l1;
+  const int smiss = MB_LAYER_TEX + miss_l;
+  const struct {
+    const char *name;
+    int t0, t1, bm, sm;
+    float alpha;
+    float s1[4], s2[4], tint[3];
+  } cases[10] = {
+      {"bm0_sm0_tex0",        s0,    0,  0, 0, 0.85f, {0,0,0,0}, {0,0,0,0}, {0.9f, 0.8f, 1.0f}},
+      {"bm0_sm0_dual",        s0,    s1, 0, 0, 0.9f,  {1,0,0,0}, {0,1,0,0}, {1.0f, 0.95f, 0.85f}},
+      {"bm1_sm1_mul",         s0,    s1, 1, 1, 0.8f,  {0,0,1,0}, {0,0,0,0}, {0.9f, 0.85f, 0.8f}},
+      {"bm2_sm0_add",         s0,    0,  2, 0, 0.7f,  {0,0,0,0}, {0,0,0,0}, {0.6f, 0.7f, 0.8f}},
+      {"bm3_sm2_mask_r",      s0,    0,  3, 2, 0.9f,  {0,0,0,0}, {0,0,0,0}, {1.0f, 1.0f, 1.0f}},
+      {"bm4_sm2_mask_g",      s0,    0,  4, 2, 0.8f,  {0,0,0,0}, {0,0,0,0}, {1.0f, 1.0f, 1.0f}},
+      {"bm5_sm2_mask_b",      s0,    0,  5, 2, 0.7f,  {0,0,0,0}, {0,0,0,0}, {1.0f, 1.0f, 1.0f}},
+      {"bm6_sm2_mask_a",      s0,    0,  6, 2, 0.95f, {0,0,0,0}, {0,0,0,0}, {1.0f, 1.0f, 1.0f}},
+      {"bm0_sm1_notex",       0,     0,  0, 1, 0.5f,  {0,0,0,0}, {0,0,0,0}, {0.8f, 0.4f, 0.2f}},
+      {"bm0_sm1_missing_src", smiss, 0,  0, 1, 0.9f,  {0,0,0,0}, {0,0,0,0}, {1.0f, 1.0f, 1.0f}},
+  };
+  static const int corners[4][2] = {{0, 0}, {15, 0}, {0, 15}, {15, 15}};
+  static const int want_center[10][4] = {
+      {100, 94,  84,  214},
+      {67,  75,  75,  151},
+      {43,  53,  58,  128},
+      {97,  116, 116, 255},
+      {184, 64,  76,  128},
+      {51,  163, 76,  128},
+      {51,  64,  143, 128},
+      {51,  64,  76,  194},
+      {230, 178, 153, 255},
+      {255, 255, 255, 255},
+  };
+
+  for (int ci = 0; ci < 10; ++ci) {
+    float cmds[2 * 24];
+    mesh_scene_fill_cmd(cmds, 0, 6, 0, 0, 0, 0, 0, 0.5f, 0,0,0,0, 0,0,0,0, 0.4f, 0.5f, 0.6f);
+    mesh_scene_fill_cmd(cmds + 24, 6, 6, 4, cases[ci].t0, cases[ci].t1, cases[ci].bm, cases[ci].sm, cases[ci].alpha,
+                        cases[ci].s1[0], cases[ci].s1[1], cases[ci].s1[2], cases[ci].s1[3],
+                        cases[ci].s2[0], cases[ci].s2[1], cases[ci].s2[2], cases[ci].s2[3],
+                        cases[ci].tint[0], cases[ci].tint[1], cases[ci].tint[2]);
+    int target_id = dst_base + ci;
+    int rc = mb_host_mesh_draw_batch(target_id, 16, 16, 1, verts, 8, indices, 12, cmds, 2);
+    uint8_t px[16 * 16 * 4];
+    memset(px, 0, sizeof(px));
+    int nb = mb_host_layer_read_rgba(target_id, px, (int32_t)sizeof(px));
+    if (rc != 1 || nb != 1024) {
+      fprintf(stderr, "FAIL: mesh_batch_scenes %d %s rc=%d bytes=%d want=(1,1024)\n",
+              ci, cases[ci].name, rc, nb);
+      ok = 0;
+      continue;
+    }
+    print_mesh_scene_line(ci, cases[ci].name, px);
+    for (int c = 0; c < 4; ++c) {
+      const uint8_t *p = px + (corners[c][1] * 16 + corners[c][0]) * 4;
+      char label[64];
+      snprintf(label, sizeof(label), "%d_%s_corner_%d_%d", ci, cases[ci].name, corners[c][0], corners[c][1]);
+      ok &= check_mesh_rgba(label, p, 51, 64, 77, 128);
+    }
+    const uint8_t *center = px + (8 * 16 + 8) * 4;
+    char clabel[64];
+    snprintf(clabel, sizeof(clabel), "%d_%s_center", ci, cases[ci].name);
+    ok &= check_mesh_rgba(clabel, center, want_center[ci][0], want_center[ci][1], want_center[ci][2], want_center[ci][3]);
+  }
+
+  // Scenes 10-12: dynamic VB/IB growth (> 65536 VB bytes, > 32768 IB bytes) and reuse.
+  {
+    float quad_cmd[24];
+    mesh_scene_fill_cmd(quad_cmd, 0, 6, 0, 0, 0, 0, 0, 0.5f, 0,0,0,0, 0,0,0,0, 0.4f, 0.5f, 0.6f);
+    uint8_t px[16 * 16 * 4];
+    memset(px, 0, sizeof(px));
+    int rc10 = mb_host_mesh_draw_batch(grow_l, 16, 16, 1, verts, 4, indices, 6, quad_cmd, 1);
+    int nb10 = mb_host_layer_read_rgba(grow_l, px, (int32_t)sizeof(px));
+    if (rc10 != 1 || nb10 != 1024) {
+      fprintf(stderr, "FAIL: mesh_batch_scenes 10 grow_small_a rc=%d bytes=%d want=(1,1024)\n", rc10, nb10);
+      ok = 0;
+    } else {
+      print_mesh_scene_line(10, "grow_small_a", px);
+      ok &= check_mesh_flat_rgba(10, "grow_small_a", px, 51, 64, 77, 128);
+    }
+
+    const int grid = 72;
+    const int n_gv = (grid + 1) * (grid + 1);
+    const int n_gi = grid * grid * 6;
+    float *gverts = (float *)malloc((size_t)n_gv * 4 * sizeof(float));
+    int32_t *gidx = (int32_t *)malloc((size_t)n_gi * sizeof(int32_t));
+    if (!gverts || !gidx) {
+      fprintf(stderr, "FAIL: mesh_batch_scenes 11 grow_large alloc\n");
+      ok = 0;
+    } else {
+      for (int gy = 0; gy <= grid; ++gy) {
+        for (int gx = 0; gx <= grid; ++gx) {
+          int vi = gy * (grid + 1) + gx;
+          float u = (float)gx / (float)grid;
+          float v = (float)gy / (float)grid;
+          gverts[vi * 4 + 0] = u * 16.0f;
+          gverts[vi * 4 + 1] = v * 16.0f;
+          gverts[vi * 4 + 2] = u;
+          gverts[vi * 4 + 3] = v;
+        }
+      }
+      int ii = 0;
+      for (int gy = 0; gy < grid; ++gy) {
+        for (int gx = 0; gx < grid; ++gx) {
+          int v00 = gy * (grid + 1) + gx;
+          int v10 = v00 + 1;
+          int v01 = v00 + (grid + 1);
+          int v11 = v01 + 1;
+          gidx[ii++] = v00; gidx[ii++] = v10; gidx[ii++] = v11;
+          gidx[ii++] = v00; gidx[ii++] = v11; gidx[ii++] = v01;
+        }
+      }
+      float large_cmd[24];
+      mesh_scene_fill_cmd(large_cmd, 0, n_gi, 0, 0, 0, 0, 0, 1.0f, 0,0,0,0, 0,0,0,0, 0.8f, 0.4f, 0.2f);
+      memset(px, 0, sizeof(px));
+      int rc11 = mb_host_mesh_draw_batch(grow_l, 16, 16, 1, gverts, n_gv, gidx, n_gi, large_cmd, 1);
+      int nb11 = mb_host_layer_read_rgba(grow_l, px, (int32_t)sizeof(px));
+      if (rc11 != 1 || nb11 != 1024) {
+        fprintf(stderr, "FAIL: mesh_batch_scenes 11 grow_large rc=%d bytes=%d want=(1,1024)\n", rc11, nb11);
+        ok = 0;
+      } else {
+        print_mesh_scene_line(11, "grow_large", px);
+        ok &= check_mesh_flat_rgba(11, "grow_large", px, 204, 102, 51, 255);
+      }
+    }
+    free(gverts);
+    free(gidx);
+
+    memset(px, 0, sizeof(px));
+    int rc12 = mb_host_mesh_draw_batch(grow_l, 16, 16, 1, verts, 4, indices, 6, quad_cmd, 1);
+    int nb12 = mb_host_layer_read_rgba(grow_l, px, (int32_t)sizeof(px));
+    if (rc12 != 1 || nb12 != 1024) {
+      fprintf(stderr, "FAIL: mesh_batch_scenes 12 grow_small_b rc=%d bytes=%d want=(1,1024)\n", rc12, nb12);
+      ok = 0;
+    } else {
+      print_mesh_scene_line(12, "grow_small_b", px);
+      ok &= check_mesh_flat_rgba(12, "grow_small_b", px, 51, 64, 77, 128);
+    }
+  }
+
+  // Scenes 13-14: image (t0 = 1) and stream (t0 = MB_STREAM_TEX + 1) SRV resolve branches.
+  {
+    ID3D11Device *dev = static_cast<ID3D11Device *>(mb_render_device());
+    ID3D11ShaderResourceView *saved_pic = g_test_pic_srv;
+    ID3D11ShaderResourceView *saved_stream = g_test_stream_srv;
+    ID3D11Texture2D *pic_tex = NULL, *stream_tex = NULL;
+    ID3D11ShaderResourceView *pic_srv = NULL, *stream_srv = NULL;
+    uint8_t pic_bgra[16 * 16 * 4];
+    uint8_t stream_bgra[16 * 16 * 4];
+    for (int k = 0; k < 256; ++k) {
+      pic_bgra[k * 4 + 0] = 100; pic_bgra[k * 4 + 1] = 180; pic_bgra[k * 4 + 2] = 60;  pic_bgra[k * 4 + 3] = 255;
+      stream_bgra[k * 4 + 0] = 220; stream_bgra[k * 4 + 1] = 90; stream_bgra[k * 4 + 2] = 170; stream_bgra[k * 4 + 3] = 255;
+    }
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = 16;
+    td.Height = 16;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA sd_pic = {pic_bgra, 16 * 4, 0};
+    D3D11_SUBRESOURCE_DATA sd_stream = {stream_bgra, 16 * 4, 0};
+    if (!dev ||
+        FAILED(dev->CreateTexture2D(&td, &sd_pic, &pic_tex)) ||
+        FAILED(dev->CreateShaderResourceView(pic_tex, NULL, &pic_srv)) ||
+        FAILED(dev->CreateTexture2D(&td, &sd_stream, &stream_tex)) ||
+        FAILED(dev->CreateShaderResourceView(stream_tex, NULL, &stream_srv))) {
+      fprintf(stderr, "FAIL: mesh_batch_scenes create image/stream test textures\n");
+      ok = 0;
+    } else {
+      g_test_pic_srv = pic_srv;
+      g_test_stream_srv = stream_srv;
+      const struct {
+        int idx;
+        const char *name;
+        int target_id;
+        int t0;
+        int cr, cg, cb, ca;
+      } ext_cases[2] = {
+          {13, "img_input",    img_l,    1,                 60,  180, 100, 255},
+          {14, "stream_input", stream_l, MB_STREAM_TEX + 1, 170, 90,  220, 255},
+      };
+      for (int ei = 0; ei < 2; ++ei) {
+        float cmds[2 * 24];
+        mesh_scene_fill_cmd(cmds, 0, 6, 0, 0, 0, 0, 0, 0.5f, 0,0,0,0, 0,0,0,0, 0.4f, 0.5f, 0.6f);
+        mesh_scene_fill_cmd(cmds + 24, 6, 6, 4, ext_cases[ei].t0, 0, 0, 0, 1.0f,
+                            0,0,0,0, 0,0,0,0, 1.0f, 1.0f, 1.0f);
+        int rc = mb_host_mesh_draw_batch(ext_cases[ei].target_id, 16, 16, 1, verts, 8, indices, 12, cmds, 2);
+        uint8_t px[16 * 16 * 4];
+        memset(px, 0, sizeof(px));
+        int nb = mb_host_layer_read_rgba(ext_cases[ei].target_id, px, (int32_t)sizeof(px));
+        if (rc != 1 || nb != 1024) {
+          fprintf(stderr, "FAIL: mesh_batch_scenes %d %s rc=%d bytes=%d want=(1,1024)\n",
+                  ext_cases[ei].idx, ext_cases[ei].name, rc, nb);
+          ok = 0;
+          continue;
+        }
+        print_mesh_scene_line(ext_cases[ei].idx, ext_cases[ei].name, px);
+        for (int c = 0; c < 4; ++c) {
+          const uint8_t *p = px + (corners[c][1] * 16 + corners[c][0]) * 4;
+          char label[64];
+          snprintf(label, sizeof(label), "%d_%s_corner_%d_%d",
+                   ext_cases[ei].idx, ext_cases[ei].name, corners[c][0], corners[c][1]);
+          ok &= check_mesh_rgba(label, p, 51, 64, 77, 128);
+        }
+        const uint8_t *center = px + (8 * 16 + 8) * 4;
+        char clabel[64];
+        snprintf(clabel, sizeof(clabel), "%d_%s_center", ext_cases[ei].idx, ext_cases[ei].name);
+        ok &= check_mesh_rgba(clabel, center, ext_cases[ei].cr, ext_cases[ei].cg, ext_cases[ei].cb, ext_cases[ei].ca);
+      }
+    }
+    g_test_pic_srv = saved_pic;
+    g_test_stream_srv = saved_stream;
+    if (stream_srv) stream_srv->Release();
+    if (stream_tex) stream_tex->Release();
+    if (pic_srv) pic_srv->Release();
+    if (pic_tex) pic_tex->Release();
+  }
+
+  fflush(stdout);
+
+  mb_host_shader_destroy(sh0);
+  mb_host_shader_destroy(sh1);
+  mb_host_layer_destroy(src_l0);
+  mb_host_layer_destroy(src_l1);
+  for (int ci = 0; ci < 10; ++ci) mb_host_layer_destroy(dst_base + ci);
+  mb_host_layer_destroy(grow_l);
+  mb_host_layer_destroy(img_l);
+  mb_host_layer_destroy(stream_l);
+  return ok;
+}
+
 int main(int argc, char **argv) {
   if (argc >= 2 && strcmp(argv[1], "--dump-shader-inputs") == 0) {
     _setmode(_fileno(stdout), _O_BINARY);
@@ -3268,6 +3586,10 @@ int main(int argc, char **argv) {
   }
   if (pass == 2 && !run_shader_target_mips()) {
     fprintf(stderr, "FAIL: custom shader target mips and non-mip capture\n");
+    ok = 0;
+  }
+  if (pass == 2 && !run_mesh_batch_scenes()) {
+    fprintf(stderr, "FAIL: mesh batch scenes\n");
     ok = 0;
   }
   if (pass == 2 && !win_layer_import_test::run()) {

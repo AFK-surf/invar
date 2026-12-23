@@ -74,6 +74,7 @@ COMMON_ALL = (
 SHADERS_ONLY_NATIVE = (
     "packages/host/native/win_d3d_core.h",
     "packages/host/native/win_d3d_custom.h",
+    "packages/host/native/win_d3d_mesh.h",
     "packages/host/native/win_d3d_passes.h",
     "packages/host/native/win_render.cpp",
     "packages/host/native/win_shaders_baked.h",
