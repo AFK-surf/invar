@@ -4382,8 +4382,18 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     clip_out_top() < 0
     // (what holds others being drawn to be kept round it let be: it moves as nothing of theirs tells)
     ride_holder_out()
+    // A root-held stacked scrolling container closes open rides/lists in PAINT_ROOT_STACK
+    // before painting children, and a sliding tree root can hold PAINT_ROOT_STACK descendants
+    // that close its list_riding early; keep both flat to preserve offsets and offsets_flat repaints.
+    let is_root = c.id.at == 0
+    let root_stack = !is_root &&
+    tree.stack_of(c.id) >= 0 &&
+    tree.root_holds(c.id) &&
+    (tree.paint_flags_of(c.id) & view::PAINT_ROOT_STACK) != 0
     // (one drawn at no opacity of its own, a page kept off the stage: drawn moved, never kept as one for nothing)
-    let whole = ridings.is_empty() &&
+    let whole = !is_root &&
+    !root_stack &&
+    ridings.is_empty() &&
     list_riding.v is Option::None &&
     tree.alpha_own(c.id) > 0.002 &&
     st.grouping is Option::None &&
@@ -4410,6 +4420,12 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     } else {
       if (flat_why_on.v || scroll_fastpath_attrib_enabled.v) && dr.mode == 0 && !shooting.v && !tree.is_thumb(c.id) {
         let why : Array[String] = []
+        if is_root {
+          why.push("tree root")
+        }
+        if root_stack {
+          why.push("in the window's root layer stack")
+        }
         if !ridings.is_empty() || list_riding.v is Some(_) || st.grouping is Some(_) {
           why.push("inside a row or a list already drawn whole")
         }
@@ -5332,7 +5348,6 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     if (pflags & view::PAINT_ROOT_STACK) != 0 {
       let stack = tree.stack_of(cid)
       if stack >= 0 && tree.root_holds(cid) {
-        ride_spoil()
         let saved_sat : Array[(view::NodeId, Double, Array[Int])] = []
         if (st.rare_open & rm_saturating) != 0 {
           for entry in st.saturating {
@@ -5341,6 +5356,35 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
             }
           }
         }
+        // Close and spoil every open Riding/ListRiding before paint_walk_close_all shrinks clip_stack.
+        while riding_now() is Some(r) {
+          r.spoiled = true
+          if (st.rare_open & rm_fast_fade) != 0 {
+            paint_walk_close_fast_fade_if(self, st, tree, .CloseInside, r.id)
+          }
+          if (st.rare_open & rm_nested_effects) != 0 {
+            paint_walk_close_nested_effects(self, st, tree, .CloseInside, r.id, false)
+          }
+          while clipping_out.length() > 0 && tree.holds_in_order(r.id, clipping_out[clipping_out.length() - 1]) {
+            clipping_out.truncate(clipping_out.length() - 1)
+            pop_clip_out()
+          }
+          paint_walk_close_down(self, st, tree, r.id, r.clips0, r.rings0)
+          self.ride_end(win_w=ride_win[0], win_h=ride_win[1])
+        }
+        no_rides = true
+        if list_riding.v is Some(l) {
+          l.spoiled = true
+        }
+        if scroll_fastpath_attrib_enabled.v {
+          paint_walk_close_lists_all(self, st, tree)
+        } else {
+          match list_riding.v {
+            Some(l) => paint_walk_close_list_riding(self, st, tree, l, Option::None)
+            Option::None => ()
+          }
+        }
+        list_now = Option::None
         nav_scope_stack.clear()
         st.rare_open = st.rare_open & rm_nav_scope.lnot()
         paint_walk_close_fast_fade_if(self, st, tree, .CloseAll, view::NodeId::{ at: -1, gen: -1 })

@@ -2510,15 +2510,23 @@ fn Ctx::ride_end(self : Ctx, win_w~ : Double = 0.0, win_h~ : Double = 0.0) -> Un
     }
   }
   ride_into_outer(r)
+  if r.spoiled {
+    // (what holds others spoiled twice running: not begun again for a while, unless it changes, ride_walked_spoil)
+    if r.holder {
+      ride_walked_spoil(r.id.at)
+    }
+    ride_let_go(r.id)
+    return
+  }
   let k = r.clip_at
+  if k < 0 || k + clip_n > clip_stack.length() {
+    ride_let_go(r.id)
+    return
+  }
   let side_x = ride_side(r.x0, r.x1, clip_stack[k], clip_stack[k + 2])
   let side_y = ride_side(r.y0, r.y1, clip_stack[k + 1], clip_stack[k + 3])
   let n = self.ninst - r.k0
-  if r.spoiled || (!r.island && !r.holder && side_x != 0 && side_y != 0) {
-    // (what holds others spoiled twice running: not begun again for a while, unless it changes, ride_walked_spoil)
-    if r.holder && r.spoiled {
-      ride_walked_spoil(r.id.at)
-    }
+  if !r.island && !r.holder && side_x != 0 && side_y != 0 {
     ride_let_go(r.id)
     return
   }
