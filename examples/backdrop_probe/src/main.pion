@@ -108,8 +108,13 @@ pub fn main(world : World) -> Int {
     probe_requested_frame.v = true
     hostapi::request_frame()
   }
-  hostapi::window_setup(win_w, win_h, win_w, win_h, inset=true)
-  hostapi::window_set_frame(0, win_x, win_y, win_w, win_h)
+  if exclude_mode {
+    hostapi::window_setup(240.0, 96.0, 240.0, 96.0, inset=true)
+    hostapi::window_set_frame(0, 776.0, 532.0, 240.0, 96.0)
+  } else {
+    hostapi::window_setup(win_w, win_h, win_w, win_h, inset=true)
+    hostapi::window_set_frame(0, win_x, win_y, win_w, win_h)
+  }
 
   let installed : signals::Ref[Bool] = signals::ref_new(false)
   let stage : signals::Ref[Int] = signals::ref_new(0)
@@ -158,11 +163,11 @@ pub fn main(world : World) -> Int {
   let post_a : signals::Ref[Int] = signals::ref_new(-1)
 
   // State for BACKDROP_PROBE_MODE=exclude (regular no_redir click-through window capture exclusion E2E).
-  let sec_x = 520.0
+  let sec_x = 776.0
   let sec_y = 64.0
   let sec_w = 240.0
   let sec_h = 200.0
-  let sec2_x = 520.0
+  let sec2_x = 776.0
   let sec2_y = 320.0
   let sec2_w = 240.0
   let sec2_h = 200.0
@@ -571,7 +576,7 @@ pub fn main(world : World) -> Int {
           let n_wid = ui::window_open_here("{\"role\":\"exclude_nudge\",\"clear\":true,\"noActivate\":true,\"level\":\"floating\",\"x\":16,\"y\":700,\"w\":16,\"h\":16}")
           nudge_wid.v = n_wid
           // Step 1: open W click-through and NOT excluded so we can measure initial appear latency L1.
-          let w_wid = ui::window_open_here("{\"role\":\"exclude_target\",\"clear\":true,\"ignoresMouseEvents\":true,\"noActivate\":true,\"level\":\"floating\",\"x\":520,\"y\":64,\"w\":240,\"h\":200}")
+          let w_wid = ui::window_open_here("{\"role\":\"exclude_target\",\"clear\":true,\"ignoresMouseEvents\":true,\"noActivate\":true,\"level\":\"floating\",\"x\":776,\"y\":64,\"w\":240,\"h\":200}")
           if w_wid <= 0 {
             fail("exclude_setup", "window_open_here for W returned \{w_wid}")
             return
@@ -818,7 +823,7 @@ pub fn main(world : World) -> Int {
               hold_t_ms.v = clamp_int(t_raw, 3000, 4000)
               s2_stat.v = "ms=\{read_elapsed}/samples=\{step_samples.v}/cap_updates=\{new_caps}/\{px_str}"
               ui::window_set_ignores_mouse(sec_wid.v, false)
-              let w2_wid = ui::window_open_here("{\"role\":\"exclude_target2\",\"clear\":true,\"ignoresMouseEvents\":true,\"excludeFromCapture\":true,\"noActivate\":true,\"level\":\"floating\",\"x\":520,\"y\":320,\"w\":240,\"h\":200}")
+              let w2_wid = ui::window_open_here("{\"role\":\"exclude_target2\",\"clear\":true,\"ignoresMouseEvents\":true,\"excludeFromCapture\":true,\"noActivate\":true,\"level\":\"floating\",\"x\":776,\"y\":320,\"w\":240,\"h\":200}")
               if w2_wid <= 0 {
                 fail("exclude_7_w2_ready", "window_open_here for W2 returned \{w2_wid}")
                 return
