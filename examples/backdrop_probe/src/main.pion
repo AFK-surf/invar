@@ -192,6 +192,15 @@ pub fn main(world : World) -> Int {
   let s6_stat : signals::Ref[String] = signals::ref_new("")
   let s7a_stat : signals::Ref[String] = signals::ref_new("")
   let s7b_stat : signals::Ref[String] = signals::ref_new("")
+  // W2 opens at 120 -> 130 while capture is already live and runs concurrently with W on the finalized hold_t_ms.
+  // w2_phase: -1 = opened during active capture (checking for leak while waiting for sec2_frames >= 2),
+  // 0 = waiting for hold T (>= 30 samples), 1 = waiting for reappear, 2 = done.
+  let w2_phase : signals::Ref[Int] = signals::ref_new(-1)
+  let w2_started : signals::Ref[Bool] = signals::ref_new(false)
+  let w2_start_ms : signals::Ref[Double] = signals::ref_new(0.0)
+  let w2_cap_base : signals::Ref[Int] = signals::ref_new(0)
+  let w2_samples : signals::Ref[Int] = signals::ref_new(0)
+  let w2_last_px : signals::Ref[String] = signals::ref_new("none")
 
   let is_magenta = fn(r : Int, g : Int, b : Int) -> Bool {
     r > 200 && g < 60 && b > 200
@@ -281,6 +290,10 @@ pub fn main(world : World) -> Int {
       }
       Option::None => ()
     }
+    if sec2_wid.v > 0 {
+      hostapi::window_close_id(sec2_wid.v)
+      sec2_wid.v = 0
+    }
     if sec_wid.v > 0 {
       hostapi::window_close_id(sec_wid.v)
       sec_wid.v = 0
@@ -304,24 +317,26 @@ pub fn main(world : World) -> Int {
     io_eprintln(world, "backdrop probe: stage=\{next} (\{stage_name(next)}) t_ms=\{t_ms} hooks=\{wd_hook_calls.load()} win_state=\{ws}")
   }
 
+  let sample_pixel_from_rgba = fn(rw : Int, rh : Int, px : FixedArray[Byte], target_x : Double, target_y : Double) -> Option[(Int, Int, Int, Int, Int, Int, Int, Int)] {
+    if rw <= 0 || rh <= 0 {
+      return Option::None
+    }
+    let (sx, sy, sw, sh) = hostapi::screen_full_bounds(0)
+    let screen_w = if sw > 0.0 { sw } else { rw.to_double() }
+    let screen_h = if sh > 0.0 { sh } else { rh.to_double() }
+    let cx = clamp_int((((target_x - sx) / screen_w) * rw.to_double()).to_int(), 0, rw - 1)
+    let cy = clamp_int((((target_y - sy) / screen_h) * rh.to_double()).to_int(), 0, rh - 1)
+    let off = (cy * rw + cx) * 4
+    let r = px[off].to_int()
+    let g = px[off + 1].to_int()
+    let b = px[off + 2].to_int()
+    let a = px[off + 3].to_int()
+    Some((cx, cy, rw, rh, r, g, b, a))
+  }
+
   let read_point_pixel = fn(tw : ui::TextureWarp, target_x : Double, target_y : Double) -> Option[(Int, Int, Int, Int, Int, Int, Int, Int)] {
     match tw.target().read_rgba() {
-      Some((rw, rh, px)) => {
-        if rw <= 0 || rh <= 0 {
-          return Option::None
-        }
-        let (sx, sy, sw, sh) = hostapi::screen_full_bounds(0)
-        let screen_w = if sw > 0.0 { sw } else { rw.to_double() }
-        let screen_h = if sh > 0.0 { sh } else { rh.to_double() }
-        let cx = clamp_int((((target_x - sx) / screen_w) * rw.to_double()).to_int(), 0, rw - 1)
-        let cy = clamp_int((((target_y - sy) / screen_h) * rh.to_double()).to_int(), 0, rh - 1)
-        let off = (cy * rw + cx) * 4
-        let r = px[off].to_int()
-        let g = px[off + 1].to_int()
-        let b = px[off + 2].to_int()
-        let a = px[off + 3].to_int()
-        Some((cx, cy, rw, rh, r, g, b, a))
-      }
+      Some((rw, rh, px)) => sample_pixel_from_rgba(rw, rh, px, target_x, target_y)
       Option::None => Option::None
     }
   }
@@ -600,21 +615,7 @@ pub fn main(world : World) -> Int {
           return
         }
 
-        if stage.v == 160 {
-          nudge_sig.set(!nudge_sig.get())
-          if now - step_start_ms.v > 8000.0 {
-            fail("exclude_7_w2_ready", "timeout waiting for W2 paint (sec2_frames=\{sec2_frames.v})")
-            return
-          }
-          if sec2_frames.v < 2 {
-            req_frame()
-            return
-          }
-          begin_excl_step(161, now)
-          return
-        }
-
-        if stage.v == 110 || stage.v == 120 || stage.v == 130 || stage.v == 131 || stage.v == 132 || stage.v == 140 || stage.v == 150 || stage.v == 161 || stage.v == 162 {
+        if stage.v == 110 || stage.v == 120 || stage.v == 130 || stage.v == 131 || stage.v == 132 || stage.v == 140 || stage.v == 150 || stage.v == 160 || stage.v == 161 || stage.v == 162 {
           nudge_sig.set(!nudge_sig.get())
           let tgt = match excl_cap_target.v {
             Some(t) => t
@@ -623,6 +624,27 @@ pub fn main(world : World) -> Int {
           let tw = match tw_ref.v {
             Some(x) => x
             Option::None => { fail(stage_name(stage.v), "TextureWarp missing"); return }
+          }
+          let finish_exclude_ok = fn() -> Unit {
+            check_resumed_after_wake()
+            hostapi::log("backdrop probe: exclude ok (L1=\{l1_ms.v}ms L2=\{l2_ms.v}ms T=\{hold_t_ms.v}ms s1[\{s1_stat.v}] s2[\{s2_stat.v}] s4[\{s4_stat.v}] s4b[\{s4b_stat.v}] s4c[\{s4c_stat.v}] s5[\{s5_stat.v}] s6[\{s6_stat.v}] s7a[\{s7a_stat.v}] s7b[\{s7b_stat.v}] total_cap_ok=\{cap_ok_frames.v})")
+            if excl_stream.v > 0 {
+              ui::display_capture_stream_stop(excl_stream.v)
+              excl_stream.v = 0
+            }
+            match tw_ref.v {
+              Some(t) => { t.release(); tw_ref.v = Option::None }
+              Option::None => ()
+            }
+            match excl_cap_target.v {
+              Some(t) => { t.destroy(); excl_cap_target.v = Option::None }
+              Option::None => ()
+            }
+            if sec2_wid.v > 0 { hostapi::window_close_id(sec2_wid.v); sec2_wid.v = 0 }
+            if sec_wid.v > 0 { hostapi::window_close_id(sec_wid.v); sec_wid.v = 0 }
+            if nudge_wid.v > 0 { hostapi::window_close_id(nudge_wid.v); nudge_wid.v = 0 }
+            wd_done.store(1)
+            hostapi::exit(0)
           }
           let is_hold = stage.v == 130 || stage.v == 140 || stage.v == 161
           // Same 8000 ms ceiling for both hold and condition waits (~5x the 1622 ms worst Step 1
@@ -637,6 +659,17 @@ pub fn main(world : World) -> Int {
               fail(stage_name(stage.v), "\{kind} timeout after \{deadline_ms}ms (at \{entry_elapsed}ms; samples=\{step_samples.v} cap_updates=\{new_caps}\{need_str} last=\{step_last_px.v})")
               return
             }
+            if w2_started.v && w2_phase.v != 2 {
+              let w2_entry_elapsed = (now - w2_start_ms.v).to_int()
+              if w2_entry_elapsed > deadline_ms {
+                let w2_step = if w2_phase.v == -1 { "exclude_7_w2_ready" } else if w2_phase.v == 0 { "exclude_7a_w2_hold" } else { "exclude_7b_w2_reappear" }
+                let w2_kind = if w2_phase.v == -1 { "ready wait" } else if w2_phase.v == 0 { "hold" } else { "condition wait" }
+                let w2_need = if w2_phase.v == -1 { " need sec2_frames>=2 (sec2_frames=\{sec2_frames.v})" } else if w2_phase.v == 0 { " need>=30 samples" } else { "" }
+                let w2_caps = cap_ok_frames.v - w2_cap_base.v
+                fail(w2_step, "W2 \{w2_kind} timeout after \{deadline_ms}ms (at \{w2_entry_elapsed}ms; samples=\{w2_samples.v} cap_updates=\{w2_caps}\{w2_need} last=\{w2_last_px.v})")
+                return
+              }
+            }
             if cap_ok_frames.v > step_last_sampled_cap.v {
               if tw.set(ui::TextureSource::of_target(tgt), ui::WarpFrame::new(ui::WarpGrid::identity(1, 1))) {
                 step_pending_cap.v = cap_ok_frames.v
@@ -646,26 +679,104 @@ pub fn main(world : World) -> Int {
             req_frame()
             return
           }
-          // step_reading.v == true: read back the rendered capture frame and re-read clock right after.
-          let (sx, sy) = if stage.v == 161 || stage.v == 162 {
-            (sec2_x + sec2_w * 0.5, sec2_y + sec2_h * 0.5)
-          } else {
-            (sec_x + sec_w * 0.5, sec_y + sec_h * 0.5)
-          }
-          let read_res = read_point_pixel(tw, sx, sy)
+          // step_reading.v == true: read back the rendered capture frame once and sample W (and W2 if active).
+          let rgba_res = tw.target().read_rgba()
           let read_now = hostapi::now()
           let read_elapsed = (read_now - step_start_ms.v).to_int()
           if read_elapsed > deadline_ms {
             let kind = if is_hold { "hold" } else { "condition wait" }
             let need_str = if is_hold { " need>=30 samples" } else { "" }
-            let detail = match read_res {
+            let detail = match rgba_res {
               Some(_) => "arrived at \{read_elapsed}ms"
               Option::None => "read_rgba returned None at \{read_elapsed}ms"
             }
             fail(stage_name(stage.v), "\{kind} timeout after \{deadline_ms}ms (\{detail}; samples=\{step_samples.v} cap_updates=\{new_caps}\{need_str} last=\{step_last_px.v})")
             return
           }
-          let (cx, cy, rw, rh, r, g, b, a) = match read_res {
+          let (rw_all, rh_all, px_all) = match rgba_res {
+            Some(buf) => buf
+            Option::None => {
+              req_frame()
+              return
+            }
+          }
+          // Advance W2 concurrently from the exact same captured RGBA buffer (no extra GPU readback).
+          if w2_started.v && w2_phase.v != 2 {
+            let w2_elapsed = (read_now - w2_start_ms.v).to_int()
+            let w2_caps = cap_ok_frames.v - w2_cap_base.v
+            if w2_elapsed > deadline_ms {
+              let w2_step = if w2_phase.v == -1 { "exclude_7_w2_ready" } else if w2_phase.v == 0 { "exclude_7a_w2_hold" } else { "exclude_7b_w2_reappear" }
+              let w2_kind = if w2_phase.v == -1 { "ready wait" } else if w2_phase.v == 0 { "hold" } else { "condition wait" }
+              let w2_need = if w2_phase.v == -1 { " need sec2_frames>=2 (sec2_frames=\{sec2_frames.v})" } else if w2_phase.v == 0 { " need>=30 samples" } else { "" }
+              fail(w2_step, "W2 \{w2_kind} timeout after \{deadline_ms}ms (arrived at \{w2_elapsed}ms; samples=\{w2_samples.v} cap_updates=\{w2_caps}\{w2_need} last=\{w2_last_px.v})")
+              return
+            }
+            match sample_pixel_from_rgba(rw_all, rh_all, px_all, sec2_x + sec2_w * 0.5, sec2_y + sec2_h * 0.5) {
+              Some((cx2, cy2, rw2, rh2, r2, g2, b2, a2)) => {
+                w2_samples.v = w2_samples.v + 1
+                let px2_str = "rgba(\{r2},\{g2},\{b2},\{a2})@(\{cx2},\{cy2})/\{rw2}x\{rh2}"
+                w2_last_px.v = px2_str
+                let mag2 = is_magenta(r2, g2, b2)
+                if w2_phase.v == -1 {
+                  if mag2 {
+                    fail("exclude_7a_w2_hold", "W2 (opened with excludeFromCapture+ignoresMouse) leaked magenta while warming up (sec2_frames=\{sec2_frames.v}) at t=\{w2_elapsed}ms (samples=\{w2_samples.v} cap_updates=\{w2_caps} T=\{hold_t_ms.v}ms): \{px2_str}")
+                    return
+                  }
+                  if sec2_frames.v >= 2 {
+                    // Start W2's independent hold T and >=30 sample count on the next captured frame.
+                    w2_phase.v = 0
+                    w2_start_ms.v = read_now
+                    w2_cap_base.v = cap_ok_frames.v
+                    w2_samples.v = 0
+                    w2_last_px.v = "none"
+                    if stage.v == 160 {
+                      begin_excl_step(161, read_now)
+                      return
+                    }
+                  }
+                } else if w2_phase.v == 0 {
+                  if mag2 {
+                    fail("exclude_7a_w2_hold", "W2 (opened with excludeFromCapture+ignoresMouse) appeared magenta at t=\{w2_elapsed}ms (samples=\{w2_samples.v} cap_updates=\{w2_caps} T=\{hold_t_ms.v}ms): \{px2_str}")
+                    return
+                  }
+                  if w2_elapsed >= hold_t_ms.v && w2_samples.v >= 30 {
+                    s7a_stat.v = "ms=\{w2_elapsed}/samples=\{w2_samples.v}/cap_updates=\{w2_caps}/\{px2_str}"
+                    let ok_w2_in = ui::window_set_exclude_from_capture(sec2_wid.v, false)
+                    if !ok_w2_in {
+                      fail("exclude_7b_w2_reappear", "window_set_exclude_from_capture(W2, false) returned false")
+                      return
+                    }
+                    w2_phase.v = 1
+                    w2_start_ms.v = read_now
+                    w2_cap_base.v = cap_ok_frames.v
+                    w2_samples.v = 0
+                    w2_last_px.v = "none"
+                    if stage.v == 161 {
+                      begin_excl_step(162, read_now)
+                      return
+                    }
+                  }
+                } else if w2_phase.v == 1 {
+                  if mag2 {
+                    s7b_stat.v = "ms=\{w2_elapsed}/samples=\{w2_samples.v}/cap_updates=\{w2_caps}/\{px2_str}"
+                    w2_phase.v = 2
+                    if stage.v == 162 {
+                      finish_exclude_ok()
+                      return
+                    }
+                  }
+                }
+              }
+              Option::None => ()
+            }
+          }
+          if stage.v == 160 || stage.v == 161 || stage.v == 162 {
+            step_reading.v = false
+            step_last_sampled_cap.v = step_pending_cap.v
+            req_frame()
+            return
+          }
+          let (cx, cy, rw, rh, r, g, b, a) = match sample_pixel_from_rgba(rw_all, rh_all, px_all, sec_x + sec_w * 0.5, sec_y + sec_h * 0.5) {
             Some(p) => p
             Option::None => {
               req_frame()
@@ -696,7 +807,9 @@ pub fn main(world : World) -> Int {
             return
           }
 
-          // Step 2: wait for W (excluded while click-through) to disappear; measure L2 and set hold T.
+          // Step 2: wait for W (excluded while click-through) to disappear; measure L2, set hold T,
+          // open W2 while capture is already live (immediately checking every captured frame for
+          // first-frame leak), and start W2's independent hold T once sec2_frames >= 2.
           if stage.v == 120 {
             if !mag {
               l2_ms.v = read_elapsed
@@ -705,6 +818,18 @@ pub fn main(world : World) -> Int {
               hold_t_ms.v = clamp_int(t_raw, 3000, 4000)
               s2_stat.v = "ms=\{read_elapsed}/samples=\{step_samples.v}/cap_updates=\{new_caps}/\{px_str}"
               ui::window_set_ignores_mouse(sec_wid.v, false)
+              let w2_wid = ui::window_open_here("{\"role\":\"exclude_target2\",\"clear\":true,\"ignoresMouseEvents\":true,\"excludeFromCapture\":true,\"noActivate\":true,\"level\":\"floating\",\"x\":520,\"y\":320,\"w\":240,\"h\":200}")
+              if w2_wid <= 0 {
+                fail("exclude_7_w2_ready", "window_open_here for W2 returned \{w2_wid}")
+                return
+              }
+              sec2_wid.v = w2_wid
+              w2_started.v = true
+              w2_phase.v = -1
+              w2_start_ms.v = read_now
+              w2_cap_base.v = cap_ok_frames.v
+              w2_samples.v = 0
+              w2_last_px.v = "none"
               begin_excl_step(130, read_now)
               return
             }
@@ -784,66 +909,22 @@ pub fn main(world : World) -> Int {
           if stage.v == 150 {
             if mag {
               s6_stat.v = "ms=\{read_elapsed}/samples=\{step_samples.v}/cap_updates=\{new_caps}/\{px_str}"
-              // Step 7: open W2 with excludeFromCapture + ignoresMouseEvents in spec (non-overlapping).
-              let w2_wid = ui::window_open_here("{\"role\":\"exclude_target2\",\"clear\":true,\"ignoresMouseEvents\":true,\"excludeFromCapture\":true,\"noActivate\":true,\"level\":\"floating\",\"x\":520,\"y\":320,\"w\":240,\"h\":200}")
-              if w2_wid <= 0 {
-                fail("exclude_7_w2_ready", "window_open_here for W2 returned \{w2_wid}")
+              if w2_phase.v == 2 {
+                finish_exclude_ok()
                 return
               }
-              sec2_wid.v = w2_wid
-              begin_excl_step(160, read_now)
+              if w2_phase.v == -1 {
+                begin_excl_step(160, read_now)
+              } else if w2_phase.v == 0 {
+                begin_excl_step(161, read_now)
+              } else {
+                begin_excl_step(162, read_now)
+              }
               return
             }
             req_frame()
             return
           }
-
-          // Step 7a: hold T (>= 30 successful samples) for W2 opened excluded+click-through; must not appear magenta.
-          if stage.v == 161 {
-            if mag {
-              fail("exclude_7a_w2_hold", "W2 (opened with excludeFromCapture+ignoresMouse) appeared magenta at t=\{read_elapsed}ms (samples=\{step_samples.v} cap_updates=\{new_caps} T=\{hold_t_ms.v}ms): \{px_str}")
-              return
-            }
-            if read_elapsed >= hold_t_ms.v && step_samples.v >= 30 {
-              s7a_stat.v = "ms=\{read_elapsed}/samples=\{step_samples.v}/cap_updates=\{new_caps}/\{px_str}"
-              let ok_w2_in = ui::window_set_exclude_from_capture(sec2_wid.v, false)
-              if !ok_w2_in {
-                fail("exclude_7b_w2_reappear", "window_set_exclude_from_capture(W2, false) returned false")
-                return
-              }
-              begin_excl_step(162, read_now)
-              return
-            }
-            req_frame()
-            return
-          }
-
-          // Step 7b: trailing positive control on W2 (wait up to 8s for magenta to reappear).
-          if mag {
-            s7b_stat.v = "ms=\{read_elapsed}/samples=\{step_samples.v}/cap_updates=\{new_caps}/\{px_str}"
-            check_resumed_after_wake()
-            hostapi::log("backdrop probe: exclude ok (L1=\{l1_ms.v}ms L2=\{l2_ms.v}ms T=\{hold_t_ms.v}ms s1[\{s1_stat.v}] s2[\{s2_stat.v}] s4[\{s4_stat.v}] s4b[\{s4b_stat.v}] s4c[\{s4c_stat.v}] s5[\{s5_stat.v}] s6[\{s6_stat.v}] s7a[\{s7a_stat.v}] s7b[\{s7b_stat.v}] total_cap_ok=\{cap_ok_frames.v})")
-            if excl_stream.v > 0 {
-              ui::display_capture_stream_stop(excl_stream.v)
-              excl_stream.v = 0
-            }
-            match tw_ref.v {
-              Some(t) => { t.release(); tw_ref.v = Option::None }
-              Option::None => ()
-            }
-            match excl_cap_target.v {
-              Some(t) => { t.destroy(); excl_cap_target.v = Option::None }
-              Option::None => ()
-            }
-            if sec2_wid.v > 0 { hostapi::window_close_id(sec2_wid.v); sec2_wid.v = 0 }
-            if sec_wid.v > 0 { hostapi::window_close_id(sec_wid.v); sec_wid.v = 0 }
-            if nudge_wid.v > 0 { hostapi::window_close_id(nudge_wid.v); nudge_wid.v = 0 }
-            wd_done.store(1)
-            hostapi::exit(0)
-            return
-          }
-          req_frame()
-          return
         }
 
         // Stage 1: check capability queries and open standalone BackdropWarp::fullscreen.

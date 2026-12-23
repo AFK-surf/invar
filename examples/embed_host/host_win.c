@@ -296,7 +296,15 @@ static DWORD WINAPI gate17_prewarm_thread(LPVOID param) {
   return 0;
 }
 
+static void log_gate_ms(const char *name, DWORD *t0) {
+  DWORD now = GetTickCount();
+  printf("Gate %s elapsed=%lu ms\n", name, (unsigned long)(now - *t0));
+  fflush(stdout);
+  *t0 = now;
+}
+
 int main(int argc, const char **argv) {
+  DWORD gate_t0 = GetTickCount();
   if (argc < 2) {
     fprintf(stderr, "Usage: %s <path/to/embed_guest.dll>\n", argv[0]);
     return 2;
@@ -563,6 +571,7 @@ int main(int argc, const char **argv) {
     return 1;
   }
 
+  log_gate_ms("startup+1..5", &gate_t0);
   // Gate 6: WM_DPICHANGED_AFTERPARENT (0x02E3) redraws Surface B, real Win32
   // SetCapture(winB) capture transfer cancels a held button press cleanly (0 stuck
   // pressed state, 0 bogus click), and L-down + M-down + L-up retains capture for M!
@@ -619,6 +628,7 @@ int main(int argc, const char **argv) {
     return 1;
   }
 
+  log_gate_ms("6", &gate_t0);
   // Gate 7: keys that come before the frame a surface's input method waits for (host.m's Gate 4d). A surface in a
   // host window not shown yet is given the focus from outside its frames, the window is shown, and two keys are sent
   // with no message pumped between: both MUST reach the field (the frame owed is drawn before the key is handled).
@@ -667,6 +677,7 @@ int main(int argc, const char **argv) {
     pump_ms(60);
   }
 
+  log_gate_ms("7", &gate_t0);
   // Gate 9: the host's receipt of a surface's next frame presented (mb_embed_request_presented), as a host that keeps a
   // control of its own over a surface till its content is presented uses it, with the library's own clock (its timer)
   // and with the host's (guest_embed_set_host_pump + guest_embed_tick every 16 ms), real presents only. Each
@@ -946,6 +957,7 @@ int main(int argc, const char **argv) {
     guest_detach(w);
   }
 
+  log_gate_ms("9", &gate_t0);
   // Gate 5b: Host destroys parent HWND BEFORE calling guest_detach; re-attaching
   // into the recycled wid slot must build a fresh working Pion window tree and
   // NEVER post WM_QUIT!
@@ -974,6 +986,7 @@ int main(int argc, const char **argv) {
     return 1;
   }
 
+  log_gate_ms("5b", &gate_t0);
   // Gate 5c: a surface pressed (its child holding the mouse capture, as a context menu's does from WM_LBUTTONDOWN),
   // then parked by the host (hidden, SetParent(child, HWND_MESSAGE)) and detached while still pressed. The capture
   // MUST be let go before the child is destroyed (its WM_CAPTURECHANGED before its WM_DESTROY: a parked child is
@@ -1044,6 +1057,7 @@ int main(int argc, const char **argv) {
     printf("Gate 5c(%d) parked pressed child detached: capture let go before destroy, slot reused\n", pass);
   }
 
+  log_gate_ms("5c", &gate_t0);
   // Gate 8: real-desktop regression for opaque fallback (clear_bg=2) -> runtime switch back to DComp composed.
   // Parent window paints solid red RGB(255,0,0). Start with INVAR_NO_DCOMP=1 so the surface draws an opaque light
   // (#edeae5) frame on its dedicated HTTRANSPARENT child HWND (own_hwnd), verify hit-testing stays on target_hwnd,
@@ -1222,6 +1236,7 @@ int main(int argc, const char **argv) {
 
   guest_detach(widB);
 
+  log_gate_ms("8", &gate_t0);
   // Gate 10: Windows embed app_visible() recovery after all remaining surfaces are
   // hidden and another surface detaches (win_closed -> tell_state -> app_visible=false).
   // Verify re-showing surface 1 via child ShowWindow, parent ShowWindow (no child
@@ -1331,6 +1346,7 @@ int main(int argc, const char **argv) {
     printf("Gate 10 embed app_visible recovery ok (child ShowWindow, parent ShowWindow, SetWindowPos)\n");
   }
 
+  log_gate_ms("10", &gate_t0);
   // Gate 11: mb_embed_present_now synchronously renders & commits a fresh frame for a hidden child HWND
   // (before SWP_SHOWWINDOW) and after same-size SWP_SHOWWINDOW (which sends no WM_SIZE/WM_SHOWWINDOW),
   // refreshing app_visible() to 1 and rejecting invalid wids with 0.
@@ -1381,6 +1397,7 @@ int main(int argc, const char **argv) {
            fP0, fP1, fP2, fP3, vis_after);
   }
 
+  log_gate_ms("11", &gate_t0);
   // Gate 11b: an embedded popup surface hidden, its visual cleared (mb_embed_clear_visual), drawn while hidden without
   // waiting for the compositor (mb_embed_present_now_ex(wid, MB_EMBED_PRESENT_NO_DWM_FLUSH)), then shown and drawn
   // again (flags 0): each 1 on a composed surface, frames drawn each time, invalid wids 0; frames go on after it.
@@ -1452,6 +1469,7 @@ int main(int argc, const char **argv) {
            "[%d->%d] %.2f ms)\n",
            fQ0, fQ1, no_flush_ms, fQ2, fQ3, flush_ms);
   }
+  log_gate_ms("11b", &gate_t0);
   // Gate 11c: a warm-hidden popup surface placed and presented before it is shown (mb_embed_set_bounds, then
   // mb_embed_present_now_ex, MB_EMBED_PRESENT_SYNC_PARENT sizing it to its parent first), nothing shown by either;
   // its root window cloaked meanwhile by the library (mb_embed_set_root_cloaked), uncloaked as it is asked and as the
@@ -1533,6 +1551,7 @@ int main(int argc, const char **argv) {
            fR0, fR1, prc.right, prc.bottom, fR1, fR2, c_seen, c_seen_off, c_after);
   }
 
+  log_gate_ms("11c", &gate_t0);
   // Gate 12: embedded-mode capability queries (layer/mesh/shader/texture_warp/effect_layer == true;
   // overlay_warp/backdrop_warp == false; display_capture_stream reflects WGC availability and is
   // cross-checked against display_capture_stream_start in Gate 17).
@@ -1562,6 +1581,7 @@ int main(int argc, const char **argv) {
            b_dcs ? "WGC available" : "WGC unavailable on this host", b_ti);
   }
 
+  log_gate_ms("12", &gate_t0);
   // Gate 13: effect_layer R<->B swap shader on child HWND (desktop readback + is_active) and texture surface
   // (is_active + frame rendered; host_win has no D3D11 shared-texture readback).
   {
@@ -1625,6 +1645,7 @@ int main(int argc, const char **argv) {
            active_child, r, g, b, active_tex, tr, tg, tb, ta, fTexE);
   }
 
+  log_gate_ms("13", &gate_t0);
   // Gate 14: TextureWarp (ShaderTarget left-red/right-green -> identity + 1/4-right shift with WarpEdge::Transparent)
   // on child HWND (desktop readback) and texture surface (GPU target read_rgba + set/frame verification).
   {
@@ -1742,6 +1763,7 @@ int main(int argc, const char **argv) {
            tl_r, tl_g, tl_b, tl_a, tr_r, tr_g, tr_b, tr_a, tv_a, ts_r, ts_g, ts_b, ts_a);
   }
 
+  log_gate_ms("14", &gate_t0);
   // Gate 15: Cross-surface TextureWarp (ShaderTarget created & drawn on surface A, warped & displayed on surface B).
   {
     HWND winCA = CreateWindowExW(0, wc.lpszClassName, L"Host Cross A", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
@@ -1792,6 +1814,7 @@ int main(int argc, const char **argv) {
            cstatus, lr, lg, lb, rr, rg, rb);
   }
 
+  log_gate_ms("15", &gate_t0);
   // Gate 16: Pion-layer 3D pass (host_gpu3d::install -> ui::gpu3d instanced 3 triangles + depth -> ShaderTarget::draw_3d)
   // on child HWND (desktop BitBlt readback + ShaderTarget::read_rgba + optional 4x MSAA) and texture surface (read_rgba).
   {
@@ -1971,6 +1994,7 @@ int main(int argc, const char **argv) {
     }
   }
 
+  log_gate_ms("16", &gate_t0);
   // Gate 17: Embedded display capture streams (child HWND + headless texture surface; owner registration,
   // static-desktop first frame, content & owner-exclusion pixel assertions, second frame after desktop change,
   // capture exclusion & restore, detach/owner-destroy ok=false on static desktop, mid-stream affinity preservation).
@@ -2366,6 +2390,7 @@ int main(int argc, const char **argv) {
     }
   }
 
+  log_gate_ms("17", &gate_t0);
   // Gate 18: WDA_EXCLUDEFROMCAPTURE style matrix (asserts the 3 rows depended on by production code; prints all 10).
   {
 #ifndef WS_EX_NOREDIRECTIONBITMAP
@@ -2738,6 +2763,7 @@ int main(int argc, const char **argv) {
     }
   }
 
+  log_gate_ms("18", &gate_t0);
   // Gate 19: Capture stream -> TextureWarp -> displayed on a second top-level surface (clear_bg=true).
   if (!gate12_dcs) {
     printf("Gate 19 capture->warp->surface skipped (WGC unavailable)\n");
@@ -2980,6 +3006,7 @@ int main(int argc, const char **argv) {
            si_r, si_g, si_b, sb_r, sb_g, sb_b, ss_r, ss_g, ss_b, sbl_r, sbl_g, sbl_b, f_before, frames_end19);
   }
 
+  log_gate_ms("19", &gate_t0);
   // Gate 20: Cross-surface FrameSnapshot -> TextureSource::of_snapshot -> TextureWarp on surface B.
   {
     int widSA = guest_attach((void *)winA, "SnapSrcA", 0);
@@ -3007,6 +3034,7 @@ int main(int argc, const char **argv) {
            st20, lr, lg, lb, rr, rg, rb);
   }
 
+  log_gate_ms("20", &gate_t0);
   // Gate 21: Effect::warp on an embedded surface (left-red/right-green shifted right by 1/4).
   {
     int widEW = guest_attach((void *)winA, "EffectWarp", 0);
@@ -3031,6 +3059,7 @@ int main(int argc, const char **argv) {
            act21, sr, sg, sb, rr, rg, rb);
   }
 
+  log_gate_ms("21", &gate_t0);
   // Gate 22: Embedder shared-texture import (adapter-aligned producer + display readback +
   // nested message-loop regression + out-of-guard fallback timer + revoke bypass).
   {
@@ -3303,6 +3332,7 @@ int main(int argc, const char **argv) {
            b_graves, (unsigned long)quiet_ms, quiet_seen, eaten_wakes, eaten_other, c_tick_msg, same_timer,
            (unsigned long)c_ms, reoffer_ok, (unsigned long)g22_ms);
   }
+  log_gate_ms("22", &gate_t0);
   DestroyWindow(winA);
   DestroyWindow(winB);
   pump_ms(60);
