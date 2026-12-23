@@ -125,6 +125,7 @@ pub struct Media {
   priv mut scrub_played : Bool
   priv mut pinned : Option[MediaStatus]
   priv volume : signals::Signal[Double]
+  priv mut heard : Double
   priv muted : signals::Signal[Bool]
 }
 
@@ -193,6 +194,7 @@ pub fn Media::new(key? : String, speeds? : Array[Double], nudge_ms? : Double, do
     scrub_played: false,
     pinned: Option::None,
     volume: signals::signal(1.0, same=fn(a, b) { a == b }),
+    heard: 1.0,
     muted: signals::signal(false, same=fn(a, b) { a == b }),
   }
 }
@@ -487,6 +489,9 @@ pub fn Media::volume(self : Media) -> (Double, Bool) {
 /// As loud as `volume` (0 … 1), its sound on again (none at 0).
 pub fn Media::set_volume(self : Media, volume : Double) -> Unit {
   let level = if volume < 0.0 { 0.0 } else if volume > 1.0 { 1.0 } else { volume }
+  if level > 0.0 {
+    self.heard = level
+  }
   match self.view {
     Some(n) => n.volume(level)
     Option::None => ()
@@ -498,14 +503,17 @@ pub fn Media::set_volume(self : Media, volume : Double) -> Unit {
 }
 
 ///|
-/// Its sound off, or on again as loud as it was.
+/// Its sound off, or on again as loud as it was last heard (its volume brought down to nothing meanwhile, too).
 pub fn Media::toggle_mute(self : Media) -> Unit {
-  let muted = !self.muted.untracked()
+  if self.muted.untracked() {
+    self.set_volume(self.heard)
+    return
+  }
   match self.view {
-    Some(n) => n.volume(if muted { 0.0 } else { self.volume.untracked() })
+    Some(n) => n.volume(0.0)
     Option::None => ()
   }
-  self.muted.set(muted)
+  self.muted.set(true)
 }
 
 ///|

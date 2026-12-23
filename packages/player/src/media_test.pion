@@ -480,6 +480,38 @@ test "player: speed and volume notify independently, once per change" {
   stop_rate()
 }
 
+test "player: sound turned on again after the volume was pulled to nothing is as loud as was last heard" {
+  let t = ui::Tester::new(fn(_c : ui::Ctx) -> Unit {}, w=390.0, h=844.0)
+  let m = Media::new()
+  m.open(video_track("a.mp4", "video/mp4"))
+  let levels : Array[(Double, Bool)] = []
+  let stop = signals::effect(fn() { levels.push(m.volume()) })
+  m.set_volume(0.4)
+  m.set_volume(0.0)
+  m.toggle_mute()
+  debug_assert(m.volume() == (0.4, false), "on again at the last level heard")
+  debug_assert(views_count(t.views(), "control", " 10 0.4") == 2, "the player is told that level")
+  debug_assert(levels.length() == 4, "level and mute arrive together")
+  // (off by the key and on again: the level never went)
+  m.toggle_mute()
+  debug_assert(m.volume() == (0.4, true), "off keeps the level")
+  m.toggle_mute()
+  debug_assert(m.volume() == (0.4, false), "on at the level kept")
+  // (pulled to nothing while already off: still the last one heard)
+  m.toggle_mute()
+  m.set_volume(0.0)
+  m.toggle_mute()
+  debug_assert(m.volume() == (0.4, false), "nothing is never the level gone back to")
+  stop()
+  m.close()
+  // (nothing ever heard but its first level)
+  let quiet = Media::new()
+  quiet.set_volume(0.0)
+  quiet.toggle_mute()
+  debug_assert(quiet.volume() == (1.0, false), "a player never heard goes back to its first level")
+  t.dispose()
+}
+
 test "player: open applies playback settings without subscribing to them" {
   let t = ui::Tester::new(fn(_c : ui::Ctx) -> Unit {}, w=390.0, h=844.0)
   let m = Media::new()
