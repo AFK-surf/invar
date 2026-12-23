@@ -188,6 +188,9 @@ static int mid_alpha(MBSpinSet *set, int k, int side) {
   return a;
 }
 
+static double fake_spin_now;
+static double test_spin_now(void) { return fake_spin_now; }
+
 static void turns_on_screen(id<MTLDevice> d, int flipped, const float *inst, int64_t hash) {
   CALayer *top = [CALayer layer];
   top.frame = CGRectMake(0, 0, 100, 100);
@@ -223,8 +226,11 @@ static void turns_on_screen(id<MTLDevice> d, int flipped, const float *inst, int
   a = (CABasicAnimation *)[set.marks[@1].turn animationForKey:MB_SPIN_ANIM_KEY];
   ca_draw(d, top, a.beginTime + 0.2, px);
   CHECK(red_at(px, 32, 30));
-  // cut to its clip (none of it shown past y 24)
+  // cut to its clip (none of it shown past y 24): falls back on the clip-resize frame, promotes once settled
   const double cut[12] = {30, 20, 20, 20, 40, 30, 0, 0, 100, 24, 800, 2};
+  CHECK(mb_spin_put(set, 1, hash, cut, 0, inst, 1, NULL, 0) == 0);
+  CHECK(set.marks[@1] == nil);
+  fake_spin_now += MB_SPIN_SETTLE_SEC;
   CHECK(mb_spin_put(set, 1, hash, cut, 0, inst, 1, NULL, 0) == 1);
   a = (CABasicAnimation *)[set.marks[@1].turn animationForKey:MB_SPIN_ANIM_KEY];
   ca_draw(d, top, a.beginTime + 0.0001, px);
@@ -280,43 +286,55 @@ static void layer_order(const float *inst) {
   CHECK([set.root.sublayers isEqualToArray:[clips subarrayWithRange:NSMakeRange(1, 5)]]);
   CHECK(removed == 1 && !removedWithActions && added == 0 && inserted == 0 && transactions == 1);
 
-  // A second declaration moves key 1 behind the rest in declaration order and changes its pivot.
+  // A second declaration that changes key 1's pivot falls back immediately instead of moving the CALayer mid-frame.
   mb_spin_begin(set);
   for (int i = 1; i < 6; i++) CHECK(mb_spin_put(set, i, 12345, geo, 1, inst, 1, NULL, 0));
   reset_counts();
-  geo[4] += 0.25;
-  CHECK(mb_spin_put(set, 1, 12345, geo, 1, inst, 1, NULL, 0));
-  CHECK(set.marks[@1].turn.position.x == geo[4] && set.marks[@1].turn.anchorPoint.x == geo[4] / geo[2]);
-  CHECK([set.marks[@1].turn animationForKey:MB_SPIN_ANIM_KEY] == animations[1]);
-  CHECK(transactions == 1 && added == 0 && inserted == 0 && removed == 0);
+  double moved_geo[12];
+  memcpy(moved_geo, geo, sizeof moved_geo);
+  moved_geo[4] += 0.25;
+  CHECK(mb_spin_put(set, 1, 12345, moved_geo, 1, inst, 1, NULL, 0) == 0);
+  CHECK(!clips[1].superlayer && !set.marks[@1]);
+  CHECK(transactions == 1 && added == 0 && inserted == 0 && removed == 1 && !removedWithActions);
+  mb_spin_end(set);
+  CHECK(([set.root.sublayers isEqualToArray:@[clips[2], clips[3], clips[4], clips[5]]]));
+
+  // After settling, key 1 re-promotes behind the rest with its updated pivot.
+  fake_spin_now += MB_SPIN_SETTLE_SEC;
+  mb_spin_begin(set);
+  for (int i = 2; i < 6; i++) CHECK(mb_spin_put(set, i, 12345, geo, 1, inst, 1, NULL, 0));
+  CHECK(mb_spin_put(set, 1, 12345, moved_geo, 1, inst, 1, NULL, 0) == 1);
+  CHECK(set.marks[@1].turn.position.x == moved_geo[4] && set.marks[@1].turn.anchorPoint.x == moved_geo[4] / moved_geo[2]);
+  clips[1] = set.marks[@1].clip;
   mb_spin_end(set);
   CHECK(([set.root.sublayers isEqualToArray:@[clips[2], clips[3], clips[4], clips[5], clips[1]]]));
-  CHECK(inserted == 1 && added == 0 && removed == 0 && transactions == 2);
 
   // Two surviving marks swap while a newly declared clip goes between them.
   mb_spin_begin(set);
-  for (NSNumber *key in @[@1, @6, @2]) CHECK(mb_spin_put(set, key.intValue, 12345, geo, 1, inst, 1, NULL, 0));
+  CHECK(mb_spin_put(set, 1, 12345, moved_geo, 1, inst, 1, NULL, 0));
+  CHECK(mb_spin_put(set, 6, 12345, geo, 1, inst, 1, NULL, 0));
+  CHECK(mb_spin_put(set, 2, 12345, geo, 1, inst, 1, NULL, 0));
   mb_spin_end(set);
   CHECK(([set.root.sublayers isEqualToArray:@[clips[1], set.marks[@6].clip, clips[2]]]));
   mb_spin_begin(set);
   CHECK(mb_spin_put(set, 2, 12345, geo, 1, inst, 1, NULL, 0));
-  CHECK(mb_spin_put(set, 1, 12345, geo, 1, inst, 1, NULL, 0));
+  CHECK(mb_spin_put(set, 1, 12345, moved_geo, 1, inst, 1, NULL, 0));
   mb_spin_end(set);
   CHECK(([set.root.sublayers isEqualToArray:@[clips[2], clips[1]]]));
 
   reset_counts();
   mb_spin_begin(set);
-  CHECK(mb_spin_put(set, 1, 12345, geo, 1, inst, 1, NULL, 0));
+  CHECK(mb_spin_put(set, 1, 12345, moved_geo, 1, inst, 1, NULL, 0));
   CHECK(mb_spin_put(set, 2, 12345, geo, 1, inst, 1, NULL, 0));
   CHECK(transactions == 0 && added == 0 && inserted == 0 && removed == 0);
   mb_spin_end(set);
   CHECK(([set.root.sublayers isEqualToArray:@[clips[1], clips[2]]]));
   CHECK(transactions == 1 && inserted == 1 && added == 0 && removed == 0);
 
-  // A later declaration cannot be drawn. Its earlier handoff is revoked immediately.
+  // A later declaration cannot be drawn (pixel size exceeds MB_SPIN_MOST_PX via scale). Its earlier handoff is revoked immediately.
   mb_spin_begin(set);
   CHECK(mb_spin_put(set, 2, 12345, geo, 1, inst, 1, NULL, 0));
-  geo[2] = MB_SPIN_MOST_PX;
+  geo[11] = 64.0;
   reset_counts();
   CHECK(!mb_spin_put(set, 2, 12345, geo, 1, inst, 1, NULL, 0));
   CHECK(!clips[2].superlayer && !set.marks[@2] && set.order.count == 0);
@@ -348,13 +366,15 @@ static void handoff(SpinMetalLayer *host, const float *inst) {
       MBSpinSet *set = mb_spin_set(9, host);
       mb_spin_begin(set);
       if (step == 2) geo[0] = 2;
+      if (step == 3) fake_spin_now += MB_SPIN_SETTLE_SEC;
       if (step == 4) {
         CHECK(!mb_spin_fallback(set, @1));
       } else if (step < 6) {
-        CHECK(mb_spin_put(set, 1, step < 3 ? 71 : 72, geo, 1, inst, 1, NULL, 0));
+        // step 2 moves geo: falls back to Metal atomically (returns 0, still sets txChanged once).
+        CHECK(mb_spin_put(set, 1, step < 3 ? 71 : 72, geo, 1, inst, 1, NULL, 0) == (step != 2));
       }
       mb_spin_end(set);
-      // Mount, steady, move, replace image, fall back, mount, omit, steady.
+      // Mount, steady, move (atomic fallback), settle + replace image, fall back, mount, omit, steady.
       BOOL txChanged = step != 1 && step != 7;
       CHECK(mb_spin_tx_dirty(9) == txChanged && !mb_spin_tx_dirty(0));
       CHECK(transactions == txChanged && commits == 0);
@@ -371,6 +391,156 @@ static void handoff(SpinMetalLayer *host, const float *inst) {
     }
   }
   mb_spin_drop(9);
+}
+
+// Regression tests for moving/scrolling fallback to async Metal and settle-delay re-promotion.
+static void scroll_fallback(SpinMetalLayer *host, const float *inst) {
+  double geo[12] = {10, 10, 20, 20, 20, 20, 0, 0, 400, 300, 800, 2};
+  fake_spin_now = 100.0;
+
+  // (a) Stationary spinner promotes to CALayer on mount, then steady frames leave mb_spin_tx_dirty == 0.
+  {
+    reset_counts();
+    MBSpinFrame outer = mb_spin_frame_begin(11);
+    MBSpinSet *set = mb_spin_set(11, host);
+    mb_spin_begin(set);
+    CHECK(mb_spin_put(set, 1, 0xA001, geo, 1, inst, 1, NULL, 0) == 1);
+    mb_spin_end(set);
+    CHECK(mb_spin_tx_dirty(11) == YES && transactions == 1 && commits == 0);
+    int syncBefore = host.synchronizedDraws;
+    CHECK(mb_render_present_frame(inst, 1, 0, 0, 0, 0, mb_spin_tx_dirty(11)) == 1);
+    CHECK(host.synchronizedDraws == syncBefore + 1);
+    mb_spin_frame_end(outer);
+    CHECK(mb_spin_count(11) == 1 && set.geos.count == 1);
+    [CATransaction flush];
+  }
+  for (int i = 0; i < 3; i++) {
+    fake_spin_now += 0.016;
+    reset_counts();
+    MBSpinFrame outer = mb_spin_frame_begin(11);
+    MBSpinSet *set = mb_spin_set(11, host);
+    mb_spin_begin(set);
+    CHECK(mb_spin_put(set, 1, 0xA001, geo, 1, inst, 1, NULL, 0) == 1);
+    mb_spin_end(set);
+    CHECK(mb_spin_tx_dirty(11) == NO && transactions == 0 && commits == 0);
+    mb_spin_frame_end(outer);
+  }
+
+  // (b) Continuous scrolling frames: frame 1 atomically detaches the CALayer (dirty == 1),
+  // frames 2..N stay on Metal with mb_spin_tx_dirty == 0 and zero synchronous presents.
+  for (int f = 1; f <= 10; f++) {
+    fake_spin_now += 0.016;
+    geo[1] -= 4.0;
+    geo[5] -= 4.0;
+    reset_counts();
+    MBSpinFrame outer = mb_spin_frame_begin(11);
+    MBSpinSet *set = mb_spin_set(11, host);
+    mb_spin_begin(set);
+    CHECK(mb_spin_put(set, 1, 0xA001, geo, 1, inst, 1, NULL, 0) == 0);
+    mb_spin_end(set);
+    BOOL expectDirty = (f == 1);
+    CHECK(mb_spin_tx_dirty(11) == expectDirty && transactions == expectDirty && commits == 0);
+    int syncBefore = host.synchronizedDraws;
+    float scrollInst[MB_INST];
+    memcpy(scrollInst, inst, sizeof scrollInst);
+    scrollInst[1] = (float)f;
+    CHECK(mb_render_present_frame(scrollInst, 1, 0, 0, 0, 0, mb_spin_tx_dirty(11)) == 1);
+    CHECK(host.synchronizedDraws == syncBefore + expectDirty);
+    mb_spin_frame_end(outer);
+    CHECK(mb_spin_count(11) == 0 && set.geos.count == 1);
+    if (f == 1) [CATransaction flush];
+  }
+  present_drain();
+
+  // (c) Scrolling stops: stay on Metal throughout cooldown (< MB_SPIN_SETTLE_SEC),
+  // promote back once >= MB_SPIN_SETTLE_SEC (dirty == 1 once), then steady (dirty == 0).
+  const double stoppedAt = fake_spin_now;
+  const double cooldownSteps[3] = {0.016, 0.10, MB_SPIN_SETTLE_SEC - 0.005};
+  for (int i = 0; i < 3; i++) {
+    fake_spin_now = stoppedAt + cooldownSteps[i];
+    reset_counts();
+    MBSpinFrame outer = mb_spin_frame_begin(11);
+    MBSpinSet *set = mb_spin_set(11, host);
+    mb_spin_begin(set);
+    CHECK(mb_spin_put(set, 1, 0xA001, geo, 1, inst, 1, NULL, 0) == 0);
+    mb_spin_end(set);
+    CHECK(mb_spin_tx_dirty(11) == NO && transactions == 0 && commits == 0 && mb_spin_count(11) == 0);
+    mb_spin_frame_end(outer);
+  }
+  fake_spin_now = stoppedAt + MB_SPIN_SETTLE_SEC;
+  {
+    reset_counts();
+    MBSpinFrame outer = mb_spin_frame_begin(11);
+    MBSpinSet *set = mb_spin_set(11, host);
+    mb_spin_begin(set);
+    CHECK(mb_spin_put(set, 1, 0xA001, geo, 1, inst, 1, NULL, 0) == 1);
+    mb_spin_end(set);
+    CHECK(mb_spin_tx_dirty(11) == YES && transactions == 1 && commits == 0 && mb_spin_count(11) == 1);
+    mb_spin_frame_end(outer);
+    [CATransaction flush];
+  }
+  for (int i = 0; i < 2; i++) {
+    fake_spin_now += 0.016;
+    reset_counts();
+    MBSpinFrame outer = mb_spin_frame_begin(11);
+    MBSpinSet *set = mb_spin_set(11, host);
+    mb_spin_begin(set);
+    CHECK(mb_spin_put(set, 1, 0xA001, geo, 1, inst, 1, NULL, 0) == 1);
+    mb_spin_end(set);
+    CHECK(mb_spin_tx_dirty(11) == NO && transactions == 0 && commits == 0 && mb_spin_count(11) == 1);
+    mb_spin_frame_end(outer);
+  }
+
+  // Disappearing keys are purged from tracking state (both promoted and Metal-fallback keys).
+  {
+    fake_spin_now += 0.016;
+    MBSpinSet *set = mb_spin_set(11, host);
+    double geo2[12] = {50, 50, 20, 20, 60, 60, 0, 0, 400, 300, 800, 2};
+    mb_spin_begin(set);
+    CHECK(mb_spin_put(set, 1, 0xA001, geo, 1, inst, 1, NULL, 0) == 1);
+    CHECK(mb_spin_put(set, 2, 0xA001, geo2, 1, inst, 1, NULL, 0) == 1);
+    mb_spin_end(set);
+    CHECK(set.geos.count == 2 && set.marks.count == 2);
+    // Move key 2 into Metal fallback, keep key 1 stationary.
+    fake_spin_now += 0.016;
+    geo2[0] += 3.0;
+    geo2[4] += 3.0;
+    mb_spin_begin(set);
+    CHECK(mb_spin_put(set, 1, 0xA001, geo, 1, inst, 1, NULL, 0) == 1);
+    CHECK(mb_spin_put(set, 2, 0xA001, geo2, 1, inst, 1, NULL, 0) == 0);
+    mb_spin_end(set);
+    CHECK(set.geos.count == 2 && set.marks.count == 1 && set.geos[@2] != nil && set.marks[@2] == nil);
+    // Omit key 2: tracking state removed with zero CALayer transaction.
+    reset_counts();
+    mb_spin_begin(set);
+    CHECK(mb_spin_put(set, 1, 0xA001, geo, 1, inst, 1, NULL, 0) == 1);
+    mb_spin_end(set);
+    CHECK(set.geos.count == 1 && set.geos[@2] == nil && set.marks.count == 1 && transactions == 0);
+    // Omit key 1: both mark and tracking state removed.
+    mb_spin_begin(set);
+    mb_spin_end(set);
+    CHECK(set.geos.count == 0 && set.marks.count == 0);
+  }
+
+  // Geometry changes across clip position, clip size, element size, and pivot all trigger fallback.
+  for (int field = 0; field < 10; field++) {
+    double base[12] = {20, 20, 20, 20, 30, 30, 0, 0, 400, 300, 800, 2};
+    MBSpinSet *set = mb_spin_set(11, host);
+    mb_spin_begin(set);
+    CHECK(mb_spin_put(set, 10 + field, 0xA002, base, 1, inst, 1, NULL, 0) == 1);
+    mb_spin_end(set);
+    base[field] += 1.0;
+    mb_spin_begin(set);
+    CHECK(mb_spin_put(set, 10 + field, 0xA002, base, 1, inst, 1, NULL, 0) == 0);
+    mb_spin_end(set);
+    CHECK(set.marks[@(10 + field)] == nil && set.geos[@(10 + field)] != nil);
+    // Clean up for next iteration.
+    mb_spin_begin(set);
+    mb_spin_end(set);
+    CHECK(set.geos.count == 0);
+  }
+  mb_spin_drop(11);
+  CHECK(mb_spin_sets[@11] == nil);
 }
 
 int main(void) {
@@ -394,8 +564,11 @@ int main(void) {
     // The renderer draws the picture: the marker red, premultiplied, all else clear.
     float inst[MB_INST];
     marker(inst);
+    fake_spin_now = 10.0;
+    mb_spin_now_fn = test_spin_now;
     handoff(layer, inst);
     layer_order(inst);
+    scroll_fallback(layer, inst);
     uint8_t bgra[40 * 40 * 4];
     memset(bgra, 0x55, sizeof bgra);
     CHECK(mb_render_spin_pixels(inst, 1, 40, 40, 2.0, bgra) == 1);
@@ -476,37 +649,39 @@ int main(void) {
     mb_spin_end(set);
     CHECK(mb_spin_count(1) == 20);
 
-    // Scrolled: the same layers moved, their animations as they were; those not said let go of.
+    // Scrolled: moved spinners fall back to Metal (layers detached) and omitted ones are cleaned up.
     mb_spin_begin(set);
     for (int k = 0; k < 10; k++) {
       const double geo[12] = {10, 10 + 30 * k - 25, 20, 20, 20, 20 + 30 * k - 25, 0, 0, 400, 300, 800, 2};
-      CHECK(mb_spin_put(set, k, 0x7777, geo, k % 2 == 0, inst, 1, NULL, 0) == 1);
+      CHECK(mb_spin_put(set, k, 0x7777, geo, k % 2 == 0, inst, 1, NULL, 0) == 0);
     }
-    CHECK([set.marks[@0].turn animationForKey:MB_SPIN_ANIM_KEY] == a0);
-    CHECK(set.marks[@0].turn.position.y == -5.0);
     CALayer *gone = set.marks[@15].clip;
     mb_spin_end(set);
-    CHECK(mb_spin_count(1) == 10 && gone.superlayer == nil);
-    // A period said anew: its animation anew.
+    CHECK(mb_spin_count(1) == 0 && set.geos.count == 10 && gone.superlayer == nil);
+    // Settled at the new position, then period said anew: its animation anew.
+    fake_spin_now += MB_SPIN_SETTLE_SEC;
     mb_spin_begin(set);
-    const double slow[12] = {10, 10, 20, 20, 20, 20, 0, 0, 400, 300, 1200, 2};
+    const double settled0[12] = {10, -15, 20, 20, 20, -5, 0, 0, 400, 300, 800, 2};
+    CHECK(mb_spin_put(set, 0, 0x7777, settled0, 1, inst, 1, NULL, 0) == 1);
+    CABasicAnimation *a0_settled = (CABasicAnimation *)[set.marks[@0].turn animationForKey:MB_SPIN_ANIM_KEY];
+    const double slow[12] = {10, -15, 20, 20, 20, -5, 0, 0, 400, 300, 1200, 2};
     CHECK(mb_spin_put(set, 0, 0x7777, slow, 1, inst, 1, NULL, 0) == 1);
     CABasicAnimation *a2 = (CABasicAnimation *)[set.marks[@0].turn animationForKey:MB_SPIN_ANIM_KEY];
-    CHECK(a2 != a0 && fabs(a2.duration - 1.2) < 1e-12);
+    CHECK(a2 != a0_settled && fabs(a2.duration - 1.2) < 1e-12);
     // Nothing it can show: refused, not kept.
     const double bad[12] = {10, 10, 20, 20, 20, 20, 0, 0, 0, 0, 800, 2};
     CHECK(mb_spin_put(set, 30, 0x7777, bad, 1, inst, 1, NULL, 0) == 0);
-    CHECK(set.marks[@30] == nil);
+    CHECK(set.marks[@30] == nil && set.geos[@30] == nil);
     // A picture it cannot draw (too large): refused, the app draws it.
     const double huge[12] = {0, 0, 900, 900, 450, 450, 0, 0, 400, 300, 800, 2};
     CHECK(mb_spin_put(set, 31, 0x9999, huge, 1, inst, 1, NULL, 0) == 0);
     CHECK(set.marks[@31] == nil);
     mb_spin_end(set);
-    CHECK(mb_spin_count(1) == 1);
+    CHECK(mb_spin_count(1) == 1 && set.geos.count == 2 && set.geos[@31] != nil);
     // A frame saying none: all let go of; the window dropped: its layer gone.
     mb_spin_begin(set);
     mb_spin_end(set);
-    CHECK(mb_spin_count(1) == 0 && set.root.sublayers.count == 0);
+    CHECK(mb_spin_count(1) == 0 && set.geos.count == 0 && set.root.sublayers.count == 0);
     mb_spin_drop(1);
     CHECK(view.sublayers.count == 0 && mb_spin_sets[@1] == nil);
     mb_spin_pics_trim();
@@ -718,6 +893,7 @@ int main(void) {
         }
       }
     }
+    mb_spin_now_fn = NULL;
   }
   if (failed) {
     fprintf(stderr, "apple_spin_test: %d failed\n", failed);
