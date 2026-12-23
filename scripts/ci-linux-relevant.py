@@ -317,17 +317,22 @@ LINUX_X86_64_IRRELEVANT = (
 # reactive audit, test-web-fail-stop.mjs, test-native-incremental.sh): any path NOT matched here fails
 # open to True. Shared shader corner.sl is excluded via `!` so web shader checks always run on it,
 # and scripts/check-ios-host.sh stays covered because test-native-incremental.sh reads it directly.
+# linux-gate runs ci-check-placement.py and check-first-window-entries.py on PRs, and ci-prune-caches.*
+# never runs on PRs; the self-test proves the 8 linux-web-android roots' transitive pion.toml closure
+# never reaches packages/host_remote, packages/host/remote, packages/kit, or packages/film.
 LINUX_WEB_ANDROID_IRRELEVANT = (
     "**/*.md",
     "packages/host/native/**",
     "!packages/host/native/corner.sl",
     "packages/host/tests/**",
     "packages/host/wire/**",
+    "packages/host/remote/**",
     "packages/host/tools/**",
+    "packages/host_remote/**",
     "packages/hostapi/native/**",
     "packages/damage/parity/native/**",
-    "packages/film/native/**",
-    "packages/film/tests/**",
+    "packages/kit/**",
+    "packages/film/**",
     "android/**",
     "examples/embed_host/**",
     ".github/workflows/win-shaders.yml",
@@ -339,9 +344,32 @@ LINUX_WEB_ANDROID_IRRELEVANT = (
     "scripts/ci-install-linux-deps.sh",
     "scripts/ci-ccache-stats.sh",
     "scripts/ci-linux-mesa-env.sh",
+    "scripts/ci-prune-caches.*",
+    "scripts/test-ci-prune-caches.py",
+    "scripts/ci-check-placement.py",
+    "scripts/check-first-window-entries.py",
     "scripts/fetch-android-compile-jars.py",
     "scripts/test-fetch-android-compile-jars.sh",
     "scripts/test-ios-edit-menu.sh",
+)
+
+# Roots built/checked by linux-web-android (web check, website, phone demo, menu probe, site, glass, fail-stop probe)
+# and exempted packages whose transitive dependency reachability must stay empty.
+LINUX_WEB_ANDROID_ROOTS = (
+    "packages/lg_web",
+    "website",
+    "website/app",
+    "website/phone_demo",
+    "scripts/web_menu_probe",
+    "packages/site",
+    "packages/glass",
+    "scripts/web_fail_stop_probe",
+)
+LINUX_WEB_ANDROID_FORBIDDEN_DEPS = (
+    "packages/host_remote",
+    "packages/host/remote",
+    "packages/kit",
+    "packages/film",
 )
 
 
@@ -664,6 +692,110 @@ def cstub_closure(root, platform):
     return n, sorted(files), unresolved
 
 
+def _iter_dep_tables(obj):
+    """Yield every `[dependencies]`, `[dev-dependencies]`, or nested target dependency dict."""
+    if not isinstance(obj, dict):
+        return
+    for key, val in obj.items():
+        if key in ("dependencies", "dev-dependencies") and isinstance(val, dict):
+            yield key, val
+        elif isinstance(val, dict):
+            yield from _iter_dep_tables(val)
+
+
+def _load_workspace_deps(root):
+    """Parse root `pion.toml` `[workspace.dependencies]` via `tomllib`."""
+    import tomllib
+
+    root_toml = os.path.join(root, "pion.toml")
+    if not os.path.isfile(root_toml):
+        return None, f"{root_toml}: missing root pion.toml"
+    try:
+        with open(root_toml, "rb") as f:
+            data = tomllib.load(f)
+    except Exception as exc:
+        return None, f"pion.toml: parse failed: {exc}"
+    ws = data.get("workspace")
+    if not isinstance(ws, dict):
+        return None, "pion.toml: missing [workspace] table"
+    ws_deps = ws.get("dependencies", {})
+    if not isinstance(ws_deps, dict):
+        return None, "pion.toml: [workspace.dependencies] is not a table"
+    return ws_deps, None
+
+
+def pion_dep_closure(root, roots):
+    """Transitive local path dependency closure from `roots` across [dependencies], [dev-dependencies],
+    nested/target dependency tables, and `[workspace.dependencies]` (`workspace = true`, including
+    `alias = { package = "orig", workspace = true }` matching `manifest_resolve_ws_dep`)."""
+    import tomllib
+
+    ws_deps, ws_err = _load_workspace_deps(root)
+    if ws_err:
+        return [], [ws_err]
+    seen, missing = set(), []
+    todo = list(roots)
+    while todo:
+        pkg = todo.pop()
+        if pkg in seen:
+            continue
+        seen.add(pkg)
+        toml_path = os.path.join(root, pkg, "pion.toml")
+        if not os.path.isfile(toml_path):
+            missing.append(pkg)
+            continue
+        try:
+            with open(toml_path, "rb") as f:
+                data = tomllib.load(f)
+        except Exception as exc:
+            missing.append(f"{pkg}/pion.toml: parse failed: {exc}")
+            continue
+        for tbl_name, deps in _iter_dep_tables(data):
+            for dep_name, spec in deps.items():
+                if not isinstance(spec, dict):
+                    missing.append(f"{pkg}/pion.toml: {tbl_name}.{dep_name} has unexpected shape {type(spec).__name__}")
+                    continue
+                ws_flag = spec.get("workspace")
+                if ws_flag is not None and not isinstance(ws_flag, bool):
+                    missing.append(f"{pkg}/pion.toml: {tbl_name}.{dep_name} has non-boolean workspace={ws_flag!r}")
+                    continue
+                if "path" in spec:
+                    raw_path = spec["path"]
+                    if not isinstance(raw_path, str) or not raw_path:
+                        missing.append(f"{pkg}/pion.toml: {tbl_name}.{dep_name} has invalid path={raw_path!r}")
+                        continue
+                    target = os.path.normpath(os.path.join(pkg, raw_path)).replace(os.sep, "/")
+                    todo.append(target)
+                elif ws_flag is True:
+                    pkg_alias = spec.get("package")
+                    if pkg_alias is not None and (not isinstance(pkg_alias, str) or not pkg_alias):
+                        missing.append(f"{pkg}/pion.toml: {tbl_name}.{dep_name} has invalid package={pkg_alias!r}")
+                        continue
+                    resolved = ws_deps.get(dep_name)
+                    if resolved is None and pkg_alias:
+                        resolved = ws_deps.get(pkg_alias)
+                    if not isinstance(resolved, dict):
+                        label = f"{dep_name} (package={pkg_alias})" if pkg_alias else dep_name
+                        missing.append(f"{pkg}/pion.toml: workspace dependency {label} not in root [workspace.dependencies]")
+                        continue
+                    if "path" in resolved:
+                        raw_path = resolved["path"]
+                        if not isinstance(raw_path, str) or not raw_path:
+                            missing.append(f"pion.toml: workspace dep {dep_name} has invalid path={raw_path!r}")
+                            continue
+                        target = os.path.normpath(raw_path).replace(os.sep, "/")
+                        todo.append(target)
+                    elif "git" in resolved or resolved.get("std") is True:
+                        continue
+                    else:
+                        missing.append(f"pion.toml: workspace dep {dep_name} has no local path, git, or std flag")
+                elif "git" in spec or spec.get("std") is True:
+                    continue
+                else:
+                    missing.append(f"{pkg}/pion.toml: {tbl_name}.{dep_name} has no local path, workspace, git, or std flag")
+    return sorted(seen), missing
+
+
 def workflow_job(root, job):
     with open(os.path.join(root, ".github", "workflows", "ci.yml"), encoding="utf-8") as f:
         text = f.read()
@@ -756,9 +888,19 @@ SELF_TEST = {
     "android/app/src/main/java/dev/invar/FramePacer.java": (False, False, False, False, True, False, False),
     "android/README.md": (False, False, False, False, False, False, False),
     "packages/film/native/film_bridge.c": (False, False, False, False, True, True, False),
-    "packages/film/src/film_native.pion": (False, False, False, False, True, True, True),
-    "packages/film/pion.toml": (False, False, False, False, True, True, True),
+    "packages/film/src/film_native.pion": (False, False, False, False, True, True, False),
+    "packages/film/pion.toml": (False, False, False, False, True, True, False),
     "packages/film/tests/win_film_bridge_test.c": (False, False, False, False, True, True, False),
+    "packages/host_remote/src/main.pion": (False, False, False, False, False, True, False),
+    "packages/host_remote/native/remote_win.cpp": (False, False, False, False, False, True, False),
+    "packages/host/remote/iv_metal.m": (False, False, False, False, False, True, False),
+    "packages/kit/src/kit.pion": (False, False, False, False, False, True, False),
+    "packages/kit/pion.toml": (False, False, False, False, False, True, False),
+    "scripts/ci-prune-caches.py": (False, False, False, False, False, True, False),
+    "scripts/ci-prune-caches.sh": (False, False, False, False, False, True, False),
+    "scripts/test-ci-prune-caches.py": (False, False, False, False, False, True, False),
+    "scripts/ci-check-placement.py": (False, False, False, False, False, True, False),
+    "scripts/check-first-window-entries.py": (False, False, False, False, False, True, False),
     "scripts/check-web-shaders.mjs": (False, False, False, True, False, False, True),
     "scripts/test-web-rt-sync.mjs": (False, False, False, True, False, False, True),
     "scripts/test-web-fail-stop.mjs": (False, False, False, True, False, False, True),
@@ -881,6 +1023,46 @@ PR_FILES_SELF_TEST = {
     "hostapi invar_ext.pion": (
         json.dumps([_rec("packages/hostapi/src/invar_ext.pion")]),
         False, False, False, True, False, True, True, True, False,
+    ),
+    "host_remote only": (
+        json.dumps([_rec("packages/host_remote/src/main.pion")]),
+        False, False, False, False, False, True, False, False, False,
+    ),
+    "host/remote only": (
+        json.dumps([_rec("packages/host/remote/iv_metal.m")]),
+        False, False, False, False, False, True, False, False, False,
+    ),
+    "kit only": (
+        json.dumps([_rec("packages/kit/src/kit.pion")]),
+        False, False, False, False, False, True, False, False, False,
+    ),
+    "film only": (
+        json.dumps([_rec("packages/film/src/film_native.pion")]),
+        False, False, False, False, True, True, False, True, False,
+    ),
+    "film renamed into ui": (
+        json.dumps([_rec("packages/ui/src/moved.pion", "packages/film/src/film_native.pion")]),
+        False, False, False, False, True, True, True, True, False,
+    ),
+    "ci-prune-caches.py only": (
+        json.dumps([_rec("scripts/ci-prune-caches.py")]),
+        False, False, False, False, False, True, False, False, False,
+    ),
+    "ci-prune-caches.sh only": (
+        json.dumps([_rec("scripts/ci-prune-caches.sh")]),
+        False, False, False, False, False, True, False, False, False,
+    ),
+    "test-ci-prune-caches.py only": (
+        json.dumps([_rec("scripts/test-ci-prune-caches.py")]),
+        False, False, False, False, False, True, False, False, False,
+    ),
+    "ci-check-placement.py only": (
+        json.dumps([_rec("scripts/ci-check-placement.py")]),
+        False, False, False, False, False, True, False, False, False,
+    ),
+    "check-first-window-entries.py only": (
+        json.dumps([_rec("scripts/check-first-window-entries.py")]),
+        False, False, False, False, False, True, False, False, False,
     ),
     "host host_native.pion": (
         json.dumps([_rec("packages/host/src/host_native.pion")]),
@@ -1181,6 +1363,53 @@ def self_test(root):
             if needs_static_wire(p) or needs_static_web_js(p) or needs_static_android_java(p):
                 if not mod.path_invalidates_job("linux-static-js-java", "ci.yml", p):
                     bad.append(f"ci-main-reuse drift: {p} triggers linux-static-js-java PR scope but not main reuse")
+    # Automated dependency closure guard: none of the 8 linux-web-android roots (nor the web-app
+    # scaffold template generated by `scripts/invar` for `test-invar-cli.sh --only-web`; E012/E013
+    # are additionally covered by `ci.yml`'s `linux-x86_64` `invar audit --json --require-reactive`)
+    # may transitively depend on the exempted packages (including via `[workspace.dependencies]`).
+    lwa_roots = list(LINUX_WEB_ANDROID_ROOTS)
+    invar_cli_path = os.path.join(root, "scripts", "invar")
+    if os.path.isfile(invar_cli_path):
+        with open(invar_cli_path, encoding="utf-8") as f:
+            invar_src = f.read()
+        m_tpl = re.search(r"else:\s*#\s*web-app\b(.*?)(?=files\[['\"]src/)", invar_src, re.S)
+        if not m_tpl:
+            bad.append("linux_web_android template guard: could not locate web-app pion.toml in scripts/invar")
+        else:
+            tpl_pkgs = sorted({"packages/" + p for p in re.findall(r"\{pkgs_path\}/([A-Za-z0-9_]+)", m_tpl.group(1))})
+            if len(tpl_pkgs) < 4:
+                bad.append(f"linux_web_android template guard: suspiciously few web-app deps: {tpl_pkgs}")
+            lwa_roots.extend(tpl_pkgs)
+    lwa_deps, lwa_missing = pion_dep_closure(root, lwa_roots)
+    if lwa_missing:
+        bad.append(f"linux_web_android dep closure: missing pion.toml for {lwa_missing}")
+    if len(lwa_deps) < 30:
+        bad.append(f"linux_web_android dep closure suspiciously small ({len(lwa_deps)}): {lwa_deps}")
+    for p in lwa_deps:
+        for forbidden in LINUX_WEB_ANDROID_FORBIDDEN_DEPS:
+            if p == forbidden or p.startswith(forbidden + "/"):
+                bad.append(f"linux_web_android dep closure reaches exempted package {p} (rule {forbidden})")
+    # Synthetic negative tests for workspace inheritance (`workspace = true`, `package` alias, and
+    # unresolved workspace dependency fail-closed) in a temporary directory.
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        os.makedirs(os.path.join(td, "packages", "root_pkg"))
+        os.makedirs(os.path.join(td, "packages", "kit"))
+        with open(os.path.join(td, "pion.toml"), "w", encoding="utf-8") as f:
+            f.write('[workspace.dependencies]\nkit = { path = "packages/kit" }\n')
+        with open(os.path.join(td, "packages", "kit", "pion.toml"), "w", encoding="utf-8") as f:
+            f.write('[package]\nname = "kit"\nversion = "0.1.0"\n')
+        for label, dep_line, want_hit, want_miss in (
+            ("workspace_direct", 'kit = { workspace = true }', True, False),
+            ("workspace_alias", 'my_kit = { package = "kit", workspace = true }', True, False),
+            ("workspace_missing", 'ghost = { workspace = true }', False, True),
+            ("workspace_bad_flag", 'kit = { workspace = "true" }', False, True),
+        ):
+            with open(os.path.join(td, "packages", "root_pkg", "pion.toml"), "w", encoding="utf-8") as f:
+                f.write(f'[package]\nname = "root_pkg"\nversion = "0.1.0"\n[dependencies]\n{dep_line}\n')
+            got_deps, got_miss = pion_dep_closure(td, ("packages/root_pkg",))
+            if ("packages/kit" in got_deps) != want_hit or bool(got_miss) != want_miss:
+                bad.append(f"pion_dep_closure negative {label}: deps={got_deps} miss={got_miss}")
     # Regression guards for cross-job inputs read by test-native-incremental.sh and invar audit.
     if not needs_linux_web_android("scripts/check-ios-host.sh"):
         bad.append("linux_web_android drift: scripts/check-ios-host.sh is read by test-native-incremental.sh")
@@ -1250,7 +1479,7 @@ def self_test(root):
         if not os.path.isfile(os.path.join(root, p)):
             bad.append(f"NATIVE_INCREMENTAL names a missing file: {p}")
     return bad, (len(closure), len(host_files), len(cstub_files), len(mjs_closure), len(android_files), len(wire_files),
-                 len(wk_closure))
+                 len(wk_closure), len(lwa_deps))
 
 
 def main(argv):
@@ -1263,7 +1492,8 @@ def main(argv):
             print(
                 f"OK: ci-linux-relevant.py rules ({len(SELF_TEST)} paths, {len(PR_FILES_SELF_TEST)} pr-files cases;"
                 f" closures: gles_render_test {n[0]}, check-linux-host.sh {n[1]}, Linux cstubs {n[2]},"
-                f" web-js {n[3]}, check-android-host.sh {n[4]}, wire {n[5]}, linux_grab_page_test {n[6]} files;"
+                f" web-js {n[3]}, check-android-host.sh {n[4]}, wire {n[5]}, linux_grab_page_test {n[6]},"
+                f" lwa_deps {n[7]} pkgs;"
                 f" {len(WEBKIT_PROBE_SELF_TEST)} webkit_probe paths, {len(WEBKIT_DECISION_SELF_TEST)} webkit decisions;"
                 f" {len(NATIVE_INCREMENTAL_SELF_TEST)} native_incremental paths, {len(NATIVE_INCREMENTAL_DECISION_SELF_TEST)} native_incremental decisions)"
             )
