@@ -1,0 +1,586 @@
+// Regression tests ensuring Glass::with_arrow / tail shape codes propagate to `.edge(...)` instances in view_host
+// only when the actual glass fill instance encodes that shape.
+
+import "paint"
+import "view"
+
+fn gae_expected_arrow(side : Int, off : Double) -> Float {
+  let q = (off * 2.0 + 0.5).floor().to_int()
+  -(3.0 + ((side - 1) * 4096 + q).to_double()).to_float()
+}
+
+fn gae_assert_pad(inst : FixedArray[Float], b : Int, y : Float, r : Float, f : Float, label : String) -> Unit {
+  debug_assert(
+    inst[b + 21] == y && inst[b + 22] == r && inst[b + 23] == f,
+    "\{label}: expected pad=(\{y}, \{r}, \{f}), got (\{inst[b + 21]}, \{inst[b + 22]}, \{inst[b + 23]})",
+  )
+}
+
+fn gae_assert_rect(inst : FixedArray[Float], b : Int, x : Float, y : Float, w : Float, h : Float, label : String) -> Unit {
+  debug_assert(
+    (inst[b] - x).abs() < 0.01f &&
+    (inst[b + 1] - y).abs() < 0.01f &&
+    (inst[b + 2] - w).abs() < 0.01f &&
+    (inst[b + 3] - h).abs() < 0.01f,
+    "\{label}: expected rect=(\{x}, \{y}, \{w}, \{h}), got (\{inst[b]}, \{inst[b + 1]}, \{inst[b + 2]}, \{inst[b + 3]})",
+  )
+}
+
+fn gae_assert_rgb_a(inst : FixedArray[Float], off : Int, rgba : Int64, alpha_mul : Double, label : String) -> Unit {
+  let er = (((rgba >> 24) & 0xFFL).to_double() / 255.0).to_float()
+  let eg = (((rgba >> 16) & 0xFFL).to_double() / 255.0).to_float()
+  let eb = (((rgba >> 8) & 0xFFL).to_double() / 255.0).to_float()
+  let ea = (((rgba & 0xFFL).to_double() / 255.0) * alpha_mul).to_float()
+  debug_assert(
+    (inst[off] - er).abs() < 0.002f &&
+    (inst[off + 1] - eg).abs() < 0.002f &&
+    (inst[off + 2] - eb).abs() < 0.002f &&
+    (inst[off + 3] - ea).abs() < 0.002f,
+    "\{label}: expected rgba=(\{er}, \{eg}, \{eb}, \{ea}), got (\{inst[off]}, \{inst[off + 1]}, \{inst[off + 2]}, \{inst[off + 3]})",
+  )
+}
+
+fn gae_assert_border_rgb_a(inst : FixedArray[Float], b : Int, rgba : Int64, alpha_mul : Double, label : String) -> Unit {
+  gae_assert_rgb_a(inst, b + 12, rgba, alpha_mul, label)
+}
+
+fn gae_over_rgba(bg : Int64, fg : Int64) -> Int64 {
+  let fa = (fg & 0xFFL).to_double() / 255.0
+  let ba = (bg & 0xFFL).to_double() / 255.0
+  let oa = fa + ba * (1.0 - fa)
+  if oa <= 0.0 {
+    return 0L
+  }
+  let fr = ((fg >> 24) & 0xFFL).to_double()
+  let fg_ = ((fg >> 16) & 0xFFL).to_double()
+  let fb = ((fg >> 8) & 0xFFL).to_double()
+  let br = ((bg >> 24) & 0xFFL).to_double()
+  let bg_ = ((bg >> 16) & 0xFFL).to_double()
+  let bb = ((bg >> 8) & 0xFFL).to_double()
+  let r = ((fr * fa + br * ba * (1.0 - fa)) / oa).round().to_int64()
+  let gr = ((fg_ * fa + bg_ * ba * (1.0 - fa)) / oa).round().to_int64()
+  let bl = ((fb * fa + bb * ba * (1.0 - fa)) / oa).round().to_int64()
+  let a = (oa * 255.0).round().to_int64()
+  (r << 24) | (gr << 16) | (bl << 8) | a
+}
+
+test "view_host Glass::ground.with_arrow propagates shape pad_w to regular and edge_after .edge paths" {
+  // 1. Leaf card (regular `.edge` path, no child): solid fill and edge ring both carry top arrow pad_w.
+  let exp_top = gae_expected_arrow(1, 48.0)
+  let t1 = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(card : view::View) {
+        card
+        .width(200.0)
+        .height(100.0)
+        .radius(12.0)
+        .glass(Some(paint::Glass::ground(solid=0xF8F4EEFFL).with_arrow(1, offset=48.0)))
+        .edge((1.0, 0x322D2424L))
+      })
+    },
+    w=260.0,
+    h=180.0,
+    platform=0,
+  )
+  let c1 = g()
+  let mut fill1 = 0
+  let mut edge1 = 0
+  let mut i = 0
+  while i < c1.ninst {
+    let b = i * inst_size
+    if c1.inst[b + 5] == 0.0f && (c1.inst[b + 2] - 200.0f).abs() < 0.5f && (c1.inst[b + 3] - 100.0f).abs() < 0.5f {
+      if c1.inst[b + 6] == 0.0f && c1.inst[b + 11] > 0.5f {
+        fill1 = fill1 + 1
+        gae_assert_rect(c1.inst, b, 0.0f, 0.0f, 200.0f, 100.0f, "leaf arrow fill rect")
+        gae_assert_rgb_a(c1.inst, b + 8, 0xF8F4EEFFL, 1.0, "leaf arrow fill color")
+        gae_assert_pad(c1.inst, b, 0.0f, 0.0f, exp_top, "leaf arrow fill")
+      } else if (c1.inst[b + 6] - 1.0f).abs() < 0.1f && c1.inst[b + 11] == 0.0f && c1.inst[b + 15] > 0.0f {
+        edge1 = edge1 + 1
+        gae_assert_rect(c1.inst, b, 0.0f, 0.0f, 200.0f, 100.0f, "leaf arrow edge rect")
+        gae_assert_border_rgb_a(c1.inst, b, 0x322D2424L, 1.0, "leaf arrow edge color")
+        gae_assert_pad(c1.inst, b, 0.0f, 0.0f, exp_top, "leaf arrow edge")
+      }
+    }
+    i = i + 1
+  }
+  debug_assert(fill1 == 1 && edge1 == 1, "leaf arrow card must emit 1 fill + 1 edge, got fill=\{fill1} edge=\{edge1}")
+  t1.dispose()
+
+  // 2. Container card with child (`edge_after` ring path): fill and replayed ring after child both carry bottom arrow pad_w.
+  let exp_bot = gae_expected_arrow(2, 100.0)
+  let t2 = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(card : view::View) {
+        card
+        .width(200.0)
+        .height(100.0)
+        .radius(12.0)
+        .glass(Some(paint::Glass::ground(solid=0xF8F4EEFFL).with_arrow(2, offset=100.0)))
+        .edge((1.0, 0x322D2424L))
+        card.box(fn(ch : view::View) {
+          ch.width(20.0).height(20.0).ground(0xFFFFFFFFL)
+        })
+      })
+    },
+    w=260.0,
+    h=180.0,
+    platform=0,
+  )
+  let c2 = g()
+  let mut fill2 = -1
+  let mut child2 = -1
+  let mut ring2 = -1
+  let mut j = 0
+  while j < c2.ninst {
+    let b = j * inst_size
+    if c2.inst[b + 5] == 0.0f {
+      if (c2.inst[b + 2] - 20.0f).abs() < 0.5f {
+        child2 = j
+      } else if (c2.inst[b + 2] - 200.0f).abs() < 0.5f {
+        if c2.inst[b + 6] == 0.0f && c2.inst[b + 11] > 0.5f {
+          fill2 = j
+          gae_assert_rect(c2.inst, b, 0.0f, 0.0f, 200.0f, 100.0f, "edge_after arrow fill rect")
+          gae_assert_rgb_a(c2.inst, b + 8, 0xF8F4EEFFL, 1.0, "edge_after arrow fill color")
+          gae_assert_pad(c2.inst, b, 0.0f, 0.0f, exp_bot, "edge_after arrow fill")
+        } else if (c2.inst[b + 6] - 1.0f).abs() < 0.1f && c2.inst[b + 11] == 0.0f && c2.inst[b + 15] > 0.0f {
+          ring2 = j
+          gae_assert_rect(c2.inst, b, 0.0f, 0.0f, 200.0f, 100.0f, "edge_after arrow ring rect")
+          gae_assert_border_rgb_a(c2.inst, b, 0x322D2424L, 1.0, "edge_after arrow ring color")
+          gae_assert_pad(c2.inst, b, 0.0f, 0.0f, exp_bot, "edge_after arrow ring")
+        }
+      }
+    }
+    j = j + 1
+  }
+  debug_assert(fill2 >= 0 && child2 > fill2 && ring2 > child2, "edge_after arrow ring must replay after child")
+  t2.dispose()
+
+  // 3. Container card with explicit `.ground(...)` + `Glass::ground.with_arrow` + `.edge(...)` (`edge_after` ground cutout + ring).
+  let exp_left = gae_expected_arrow(3, 40.0)
+  let ec_over3 = gae_over_rgba(0x336699FFL, 0x322D2424L)
+  let ec_over3_a = ((ec_over3 & 0xFFL).to_double() / 255.0).to_float()
+  let t3 = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(card : view::View) {
+        card
+        .width(200.0)
+        .height(100.0)
+        .radius(12.0)
+        .ground(0x336699FFL)
+        .glass(Some(paint::Glass::ground(solid=0xF8F4EEFFL).with_arrow(3, offset=40.0)))
+        .edge((1.0, 0x322D2424L))
+        card.box(fn(ch : view::View) {
+          ch.width(20.0).height(20.0).ground(0xFFFFFFFFL)
+        })
+      })
+    },
+    w=260.0,
+    h=180.0,
+    platform=0,
+  )
+  let c3 = g()
+  let mut cutout3 = 0
+  let mut ring3 = 0
+  let mut k = 0
+  while k < c3.ninst {
+    let b = k * inst_size
+    if c3.inst[b + 5] == 0.0f && (c3.inst[b + 2] - 200.0f).abs() < 0.5f && (c3.inst[b + 6] - 1.0f).abs() < 0.1f {
+      if c3.inst[b + 11] > 0.5f && c3.inst[b + 15] < 0.0f {
+        cutout3 = cutout3 + 1
+        gae_assert_rect(c3.inst, b, 0.0f, 0.0f, 200.0f, 100.0f, "edge_after arrow ground cutout rect")
+        gae_assert_rgb_a(c3.inst, b + 8, 0x336699FFL, 1.0, "edge_after arrow ground cutout color")
+        debug_assert((c3.inst[b + 15] + ec_over3_a).abs() < 0.002f, "edge_after arrow ground cutout c2.a mismatch: got \{c3.inst[b + 15]}")
+        gae_assert_pad(c3.inst, b, 0.0f, 0.0f, exp_left, "edge_after arrow ground cutout")
+      } else if c3.inst[b + 11] == 0.0f && c3.inst[b + 15] > 0.0f {
+        ring3 = ring3 + 1
+        gae_assert_rect(c3.inst, b, 0.0f, 0.0f, 200.0f, 100.0f, "edge_after arrow ground ring rect")
+        gae_assert_border_rgb_a(c3.inst, b, ec_over3, 1.0, "edge_after arrow ground ring color")
+        gae_assert_pad(c3.inst, b, 0.0f, 0.0f, exp_left, "edge_after arrow ground ring")
+      }
+    }
+    k = k + 1
+  }
+  debug_assert(cutout3 == 1 && ring3 == 1, "expected 1 cutout ground + 1 ring, got cutout=\{cutout3} ring=\{ring3}")
+  t3.dispose()
+
+  // 4. `edge_after` + `edge_dashed` with explicit `.ground(...)` carries right arrow pad_w on both fills.
+  let exp_right = gae_expected_arrow(4, 30.0)
+  let t4 = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(card : view::View) {
+        card
+        .width(200.0)
+        .height(100.0)
+        .radius(12.0)
+        .ground(0x336699FFL)
+        .glass(Some(paint::Glass::ground(solid=0xF8F4EEFFL).with_arrow(4, offset=30.0)))
+        .edge((2.0, 0x007AFFFFL))
+        .edge_dashed(true)
+        card.box(fn(ch : view::View) {
+          ch.width(20.0).height(20.0).ground(0xFFFFFFFFL)
+        })
+      })
+    },
+    w=260.0,
+    h=180.0,
+    platform=0,
+  )
+  let c4 = g()
+  let mut glass_fill4 = 0
+  let mut ground_fill4 = 0
+  let mut dashes4 = 0
+  let mut m = 0
+  while m < c4.ninst {
+    let b = m * inst_size
+    if c4.inst[b + 5] == 10.0f {
+      dashes4 = dashes4 + 1
+    } else if c4.inst[b + 5] == 0.0f && (c4.inst[b + 2] - 200.0f).abs() < 0.5f && c4.inst[b + 6] == 0.0f && c4.inst[b + 11] > 0.5f {
+      gae_assert_rect(c4.inst, b, 0.0f, 0.0f, 200.0f, 100.0f, "edge_after dashed arrow ground rect")
+      gae_assert_pad(c4.inst, b, 0.0f, 0.0f, exp_right, "edge_after dashed arrow ground")
+      if (c4.inst[b + 8] - (0xF8.to_double() / 255.0).to_float()).abs() < 0.002f {
+        glass_fill4 = glass_fill4 + 1
+        gae_assert_rgb_a(c4.inst, b + 8, 0xF8F4EEFFL, 1.0, "edge_after dashed glass fill color")
+      } else {
+        ground_fill4 = ground_fill4 + 1
+        gae_assert_rgb_a(c4.inst, b + 8, 0x336699FFL, 1.0, "edge_after dashed ground fill color")
+      }
+    }
+    m = m + 1
+  }
+  debug_assert(glass_fill4 == 1 && ground_fill4 == 1 && dashes4 > 0, "expected glass fill + ground fill + dashes, got glass=\{glass_fill4} ground=\{ground_fill4} dashes=\{dashes4}")
+  t4.dispose()
+
+  // 5. Leaf (non-`edge_after`) `edge_dashed` with explicit `.ground(...)` carries right arrow pad_w on both fills and emits kind == 10 dashes.
+  let t5 = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(card : view::View) {
+        card
+        .width(200.0)
+        .height(100.0)
+        .radius(12.0)
+        .ground(0x336699FFL)
+        .glass(Some(paint::Glass::ground(solid=0xF8F4EEFFL).with_arrow(4, offset=30.0)))
+        .edge((2.0, 0x007AFFFFL))
+        .edge_dashed(true)
+      })
+    },
+    w=260.0,
+    h=180.0,
+    platform=0,
+  )
+  let c5 = g()
+  let mut glass_fill5 = 0
+  let mut ground_fill5 = 0
+  let mut dashes5 = 0
+  let mut n5 = 0
+  while n5 < c5.ninst {
+    let b = n5 * inst_size
+    if c5.inst[b + 5] == 10.0f {
+      dashes5 = dashes5 + 1
+    } else if c5.inst[b + 5] == 0.0f && (c5.inst[b + 2] - 200.0f).abs() < 0.5f && c5.inst[b + 6] == 0.0f && c5.inst[b + 11] > 0.5f {
+      gae_assert_rect(c5.inst, b, 0.0f, 0.0f, 200.0f, 100.0f, "leaf dashed arrow ground rect")
+      gae_assert_pad(c5.inst, b, 0.0f, 0.0f, exp_right, "leaf dashed arrow ground")
+      if (c5.inst[b + 8] - (0xF8.to_double() / 255.0).to_float()).abs() < 0.002f {
+        glass_fill5 = glass_fill5 + 1
+        gae_assert_rgb_a(c5.inst, b + 8, 0xF8F4EEFFL, 1.0, "leaf dashed glass fill color")
+      } else {
+        ground_fill5 = ground_fill5 + 1
+        gae_assert_rgb_a(c5.inst, b + 8, 0x336699FFL, 1.0, "leaf dashed ground fill color")
+      }
+    }
+    n5 = n5 + 1
+  }
+  debug_assert(glass_fill5 == 1 && ground_fill5 == 1 && dashes5 > 0, "expected leaf glass fill + ground fill + kind==10 dashes, got glass=\{glass_fill5} ground=\{ground_fill5} dashes=\{dashes5}")
+  t5.dispose()
+}
+
+test "view_host derives shape_pad from the actual glass fill instance" {
+  let exp_top = gae_expected_arrow(1, 48.0)
+
+  // 1. Default `Glass::clear().with_arrow(1)` keeps `merge = 16.0, layer = 0`: kind == 6 fill has pad.w >= 0.0,
+  // so `.edge(...)` must stay pad=(0, 0, 0) instead of growing a hollow arrow.
+  let t_clear = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(card : view::View) {
+        card
+        .width(200.0)
+        .height(100.0)
+        .radius(12.0)
+        .glass(Some(paint::Glass::clear().with_arrow(1, offset=48.0)))
+        .edge((1.0, 0xFFFFFF66L))
+      })
+    },
+    w=260.0,
+    h=180.0,
+    platform=0,
+  )
+  let c_clear = g()
+  let mut clear_fill = 0
+  let mut clear_edge = 0
+  let mut i = 0
+  while i < c_clear.ninst {
+    let b = i * inst_size
+    if c_clear.inst[b + 5] == 6.0f {
+      clear_fill = clear_fill + 1
+      gae_assert_rect(c_clear.inst, b, 0.0f, 0.0f, 200.0f, 100.0f, "default clear arrow fill rect")
+      gae_assert_rgb_a(c_clear.inst, b + 8, 0xFFFFFF1AL, 1.0, "default clear arrow fill color")
+      debug_assert(c_clear.inst[b + 23] >= 0.0f, "default clear arrow kind==6 fill must keep merge pad.w >= 0, got \{c_clear.inst[b + 23]}")
+    } else if c_clear.inst[b + 5] == 0.0f && (c_clear.inst[b + 2] - 200.0f).abs() < 0.5f && (c_clear.inst[b + 6] - 1.0f).abs() < 0.1f {
+      clear_edge = clear_edge + 1
+      gae_assert_rect(c_clear.inst, b, 0.0f, 0.0f, 200.0f, 100.0f, "default clear arrow edge rect")
+      gae_assert_border_rgb_a(c_clear.inst, b, 0xFFFFFF66L, 1.0, "default clear arrow edge color")
+      gae_assert_pad(c_clear.inst, b, 0.0f, 0.0f, 0.0f, "default clear merged arrow edge")
+    }
+    i = i + 1
+  }
+  debug_assert(clear_fill == 1 && clear_edge == 1, "expected 1 kind==6 fill + 1 edge for default clear arrow, got fill=\{clear_fill} edge=\{clear_edge}")
+  t_clear.dispose()
+
+  // 2. Frosted glass with `progressive = true` encodes pad.z == -1.0 (not arrow shape): `.edge(...)` must stay pad=(0, 0, 0).
+  let t_prog = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(card : view::View) {
+        card
+        .width(200.0)
+        .height(100.0)
+        .radius(12.0)
+        .glass(Some(paint::Glass::frosted(blur=12.0, tint=0xF0F0F499L, solid=0xF0F0F4FFL, progressive=true).with_arrow(1, offset=48.0)))
+        .edge((1.0, 0x22222288L))
+      })
+    },
+    w=260.0,
+    h=180.0,
+    platform=0,
+  )
+  let c_prog = g()
+  let mut prog_fill = 0
+  let mut prog_edge = 0
+  let mut pi = 0
+  while pi < c_prog.ninst {
+    let b = pi * inst_size
+    if c_prog.inst[b + 5] == 5.0f {
+      prog_fill = prog_fill + 1
+      gae_assert_rect(c_prog.inst, b, 0.0f, 0.0f, 200.0f, 100.0f, "progressive frosted fill rect")
+      gae_assert_rgb_a(c_prog.inst, b + 8, 0xF0F0F499L, 1.0, "progressive frosted fill color")
+      debug_assert(c_prog.inst[b + 22] == -1.0f, "progressive frosted kind==5 fill must have pad.z == -1.0, got \{c_prog.inst[b + 22]}")
+    } else if c_prog.inst[b + 5] == 0.0f && (c_prog.inst[b + 2] - 200.0f).abs() < 0.5f && (c_prog.inst[b + 6] - 1.0f).abs() < 0.1f {
+      prog_edge = prog_edge + 1
+      gae_assert_rect(c_prog.inst, b, 0.0f, 0.0f, 200.0f, 100.0f, "progressive frosted edge rect")
+      gae_assert_border_rgb_a(c_prog.inst, b, 0x22222288L, 1.0, "progressive frosted edge color")
+      gae_assert_pad(c_prog.inst, b, 0.0f, 0.0f, 0.0f, "progressive frosted arrow edge")
+    }
+    pi = pi + 1
+  }
+  debug_assert(prog_fill == 1 && prog_edge == 1, "expected 1 kind==5 fill + 1 edge for progressive frosted, got fill=\{prog_fill} edge=\{prog_edge}")
+  t_prog.dispose()
+
+  // 3. Liquid glass with `layer = 1` zeroes `merge` on `emit_gl`: both kind == 6 fill and `.edge(...)` carry `exp_top`.
+  let t_layer = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(card : view::View) {
+        card
+        .width(200.0)
+        .height(100.0)
+        .radius(12.0)
+        .glass(Some(paint::Glass::liquid(blur=12.0, tint=0x3232388CL, solid=0x2C2C30FFL, merge=16.0, layer=1, adaptive=false).with_arrow(1, offset=48.0)))
+        .edge((1.0, 0xFFFFFF66L))
+      })
+    },
+    w=260.0,
+    h=180.0,
+    platform=0,
+  )
+  let c_layer = g()
+  let mut layer_fill = 0
+  let mut layer_edge = 0
+  let mut li = 0
+  while li < c_layer.ninst {
+    let b = li * inst_size
+    if c_layer.inst[b + 5] == 6.0f {
+      layer_fill = layer_fill + 1
+      gae_assert_rect(c_layer.inst, b, 0.0f, 0.0f, 200.0f, 100.0f, "layer=1 liquid arrow fill rect")
+      gae_assert_rgb_a(c_layer.inst, b + 8, 0x3232388CL, 1.0, "layer=1 liquid arrow fill color")
+      debug_assert(c_layer.inst[b + 23] == exp_top, "layer=1 liquid kind==6 fill expected pad.w=\{exp_top}, got \{c_layer.inst[b + 23]}")
+    } else if c_layer.inst[b + 5] == 0.0f && (c_layer.inst[b + 2] - 200.0f).abs() < 0.5f && (c_layer.inst[b + 6] - 1.0f).abs() < 0.1f {
+      layer_edge = layer_edge + 1
+      gae_assert_rect(c_layer.inst, b, 0.0f, 0.0f, 200.0f, 100.0f, "layer=1 liquid arrow edge rect")
+      gae_assert_border_rgb_a(c_layer.inst, b, 0xFFFFFF66L, 1.0, "layer=1 liquid arrow edge color")
+      gae_assert_pad(c_layer.inst, b, 0.0f, 0.0f, exp_top, "layer=1 liquid arrow edge")
+    }
+    li = li + 1
+  }
+  debug_assert(layer_fill == 1 && layer_edge == 1, "expected 1 kind==6 fill + 1 edge for layer=1 liquid arrow, got fill=\{layer_fill} edge=\{layer_edge}")
+  t_layer.dispose()
+
+  // 4. Liquid arrow glass with `merge = 0.0` + `.edge(...)`: both kind == 6 fill and `.edge(...)` carry `exp_top`.
+  let t_liq = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(card : view::View) {
+        card
+        .width(200.0)
+        .height(100.0)
+        .radius(12.0)
+        .glass(Some(paint::Glass::clear(blur=12.0, tint=0x3232388CL, solid=0x2C2C30FFL, rim=0.65, bezel=12.0, refraction=10.0, chroma=0.06, merge=0.0, adaptive=false).with_arrow(1, offset=48.0)))
+        .edge((1.0, 0xFFFFFF66L))
+      })
+    },
+    w=260.0,
+    h=180.0,
+    platform=0,
+  )
+  let c_liq = g()
+  let mut liq_fill = 0
+  let mut liq_edge = 0
+  let mut qi = 0
+  while qi < c_liq.ninst {
+    let b = qi * inst_size
+    if c_liq.inst[b + 5] == 6.0f {
+      liq_fill = liq_fill + 1
+      gae_assert_rect(c_liq.inst, b, 0.0f, 0.0f, 200.0f, 100.0f, "liquid arrow fill rect")
+      gae_assert_rgb_a(c_liq.inst, b + 8, 0x3232388CL, 1.0, "liquid arrow fill color")
+      debug_assert(c_liq.inst[b + 23] == exp_top, "liquid kind==6 fill expected pad.w=\{exp_top}, got \{c_liq.inst[b + 23]}")
+    } else if c_liq.inst[b + 5] == 0.0f && (c_liq.inst[b + 2] - 200.0f).abs() < 0.5f && (c_liq.inst[b + 6] - 1.0f).abs() < 0.1f {
+      liq_edge = liq_edge + 1
+      gae_assert_rect(c_liq.inst, b, 0.0f, 0.0f, 200.0f, 100.0f, "liquid arrow edge rect")
+      gae_assert_border_rgb_a(c_liq.inst, b, 0xFFFFFF66L, 1.0, "liquid arrow edge color")
+      gae_assert_pad(c_liq.inst, b, 0.0f, 0.0f, exp_top, "liquid arrow edge")
+    }
+    qi = qi + 1
+  }
+  debug_assert(liq_fill == 1 && liq_edge == 1, "expected 1 kind==6 fill + 1 liquid arrow edge rect, got fill=\{liq_fill} edge=\{liq_edge}")
+  t_liq.dispose()
+}
+
+test "view_host preserves notch over arrow, propagates bubble tails, and leaves plain nodes unchanged" {
+  // 1. Explicit notch (`nr > 0.0`) must NOT be overwritten on `.edge` instances (leaf and edge_after).
+  for with_child in [false, true] {
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.box(fn(card : view::View) {
+          card
+          .width(200.0)
+          .height(100.0)
+          .radius(12.0)
+          .notch((12.0, 4.0, 1.0))
+          .glass(Some(paint::Glass::ground(solid=0xF8F4EEFFL).with_arrow(1, offset=48.0)))
+          .edge((1.0, 0xFF0000FFL))
+          if with_child {
+            card.box(fn(ch : view::View) {
+              ch.width(20.0).height(20.0).ground(0xFFFFFFFFL)
+            })
+          }
+        })
+      },
+      w=260.0,
+      h=180.0,
+      platform=0,
+    )
+    let c = g()
+    let mut seen_edge = 0
+    let mut i = 0
+    while i < c.ninst {
+      let b = i * inst_size
+      if c.inst[b + 5] == 0.0f && (c.inst[b + 2] - 200.0f).abs() < 0.5f && (c.inst[b + 6] - 1.0f).abs() < 0.1f && c.inst[b + 11] == 0.0f {
+        seen_edge = seen_edge + 1
+        gae_assert_rect(c.inst, b, 0.0f, 0.0f, 200.0f, 100.0f, "notched edge rect (child=\{with_child})")
+        gae_assert_border_rgb_a(c.inst, b, 0xFF0000FFL, 1.0, "notched edge color (child=\{with_child})")
+        gae_assert_pad(c.inst, b, 12.0f, 4.0f, 1.0f, "notch preserved on arrow edge (child=\{with_child})")
+      }
+      i = i + 1
+    }
+    debug_assert(seen_edge == 1, "expected 1 notched edge rect (child=\{with_child}), got \{seen_edge}")
+    t.dispose()
+  }
+
+  // 2. Bubble tails (`tail=1` -> `-1.0f`, `tail=-2` -> `-2.0f`) propagate to both fill and `.edge`.
+  for tail_val in [1, -2] {
+    let exp_tail = if tail_val > 0 { -1.0f } else { -2.0f }
+    let t_tail = Tester::tree(
+      fn(root : view::View) {
+        root.box(fn(card : view::View) {
+          card
+          .width(120.0)
+          .height(48.0)
+          .radius(18.0)
+          .glass(Some(paint::Glass::ground(solid=0xEAE8E4FFL, tail=tail_val)))
+          .edge((1.0, 0x222222FFL))
+        })
+      },
+      w=200.0,
+      h=120.0,
+      platform=0,
+    )
+    let c_tail = g()
+    let mut tail_fill = 0
+    let mut tail_edge = 0
+    let mut ti = 0
+    while ti < c_tail.ninst {
+      let b = ti * inst_size
+      if c_tail.inst[b + 5] == 0.0f && (c_tail.inst[b + 2] - 120.0f).abs() < 0.5f {
+        if c_tail.inst[b + 6] == 0.0f && c_tail.inst[b + 11] > 0.5f {
+          tail_fill = tail_fill + 1
+          gae_assert_rect(c_tail.inst, b, 0.0f, 0.0f, 120.0f, 48.0f, "bubble tail fill rect (tail=\{tail_val})")
+          gae_assert_rgb_a(c_tail.inst, b + 8, 0xEAE8E4FFL, 1.0, "bubble tail fill color (tail=\{tail_val})")
+          gae_assert_pad(c_tail.inst, b, 0.0f, 0.0f, exp_tail, "bubble tail fill (tail=\{tail_val})")
+        } else if (c_tail.inst[b + 6] - 1.0f).abs() < 0.1f {
+          tail_edge = tail_edge + 1
+          gae_assert_rect(c_tail.inst, b, 0.0f, 0.0f, 120.0f, 48.0f, "bubble tail edge rect (tail=\{tail_val})")
+          gae_assert_border_rgb_a(c_tail.inst, b, 0x222222FFL, 1.0, "bubble tail edge color (tail=\{tail_val})")
+          gae_assert_pad(c_tail.inst, b, 0.0f, 0.0f, exp_tail, "bubble tail edge (tail=\{tail_val})")
+        }
+      }
+      ti = ti + 1
+    }
+    debug_assert(tail_fill == 1 && tail_edge == 1, "expected 1 fill + 1 tailed edge rect (tail=\{tail_val}), got fill=\{tail_fill} edge=\{tail_edge}")
+    t_tail.dispose()
+  }
+
+  // 3. Plain node without glass and hidden glass (`strength=0.0`) keep pad=(0, 0, 0).
+  let ec_plain_over = gae_over_rgba(0xFFFFFFFFL, 0x222222FFL)
+  let ec_plain_over_a = ((ec_plain_over & 0xFFL).to_double() / 255.0).to_float()
+  for hidden_glass in [false, true] {
+    let t_plain = Tester::tree(
+      fn(root : view::View) {
+        root.box(fn(card : view::View) {
+          card
+          .width(120.0)
+          .height(48.0)
+          .radius(12.0)
+          .ground(0xFFFFFFFFL)
+          .edge((1.0, 0x222222FFL))
+          if hidden_glass {
+            card.glass(Some(paint::Glass::ground(solid=0xF8F4EEFFL, strength=0.0).with_arrow(1, offset=48.0)))
+          }
+          card.box(fn(ch : view::View) {
+            ch.width(20.0).height(20.0).ground(0x000000FFL)
+          })
+        })
+      },
+      w=200.0,
+      h=120.0,
+      platform=0,
+    )
+    let c_plain = g()
+    let mut plain_cutout = 0
+    let mut plain_ring = 0
+    let mut pi = 0
+    while pi < c_plain.ninst {
+      let b = pi * inst_size
+      if c_plain.inst[b + 5] == 0.0f && (c_plain.inst[b + 2] - 120.0f).abs() < 0.5f && (c_plain.inst[b + 6] - 1.0f).abs() < 0.1f {
+        gae_assert_rect(c_plain.inst, b, 0.0f, 0.0f, 120.0f, 48.0f, "plain/hidden rect (hidden=\{hidden_glass})")
+        gae_assert_pad(c_plain.inst, b, 0.0f, 0.0f, 0.0f, "plain/hidden edge (hidden=\{hidden_glass})")
+        if c_plain.inst[b + 11] > 0.5f && c_plain.inst[b + 15] < 0.0f {
+          plain_cutout = plain_cutout + 1
+          gae_assert_rgb_a(c_plain.inst, b + 8, 0xFFFFFFFFL, 1.0, "plain/hidden cutout color (hidden=\{hidden_glass})")
+          debug_assert((c_plain.inst[b + 15] + ec_plain_over_a).abs() < 0.002f, "plain/hidden cutout c2.a mismatch")
+        } else if c_plain.inst[b + 11] == 0.0f && c_plain.inst[b + 15] > 0.0f {
+          plain_ring = plain_ring + 1
+          gae_assert_border_rgb_a(c_plain.inst, b, ec_plain_over, 1.0, "plain/hidden ring color (hidden=\{hidden_glass})")
+        }
+      }
+      pi = pi + 1
+    }
+    debug_assert(plain_cutout == 1 && plain_ring == 1, "expected 1 cutout + 1 ring for plain/hidden (hidden=\{hidden_glass}), got cutout=\{plain_cutout} ring=\{plain_ring}")
+    t_plain.dispose()
+  }
+}

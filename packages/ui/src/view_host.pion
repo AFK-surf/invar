@@ -9055,6 +9055,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
     Some(gl) if gl.strength > 0.001 => Some(material_glass(gl, paint_glass_material()))
     _ => Option::None
   }
+  let mut shape_pad = 0.0
   match eff_glass {
     Some(gl) if solid || gl.ground_only => {
       // (a sharp one outside its outline alone where it says so, View::shadow_outside: a solid ground of some
@@ -9085,10 +9086,14 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       if nr > 0.0 { self.notch_last_at(ny, nr, nf) }
       self.apply_corners_last(corners)
       if glass_shape_is_set(gl) {
+        let sp = glass_shape_pad_w(gl, cw, ch)
+        if nr <= 0.0 {
+          shape_pad = sp
+        }
         let b = (self.ninst - 1) * inst_size
         self.inst[b + 21] = 0.0f
         self.inst[b + 22] = 0.0f
-        self.inst[b + 23] = glass_shape_pad_w(gl, cw, ch).to_float()
+        self.inst[b + 23] = sp.to_float()
       }
     }
     Some(gl) => {
@@ -9102,6 +9107,10 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
         gl
       }
       self.glass_inst(0.0, 0.0, cw, ch, radius, emit_gl, emit_gl.strength)
+      let gb = (self.ninst - 1) * inst_size
+      if nr <= 0.0 && self.inst[gb + 23] < -0.5f && (emit_gl.liquid || (self.inst[gb + 21] == 0.0f && self.inst[gb + 22] == 0.0f)) {
+        shape_pad = self.inst[gb + 23].to_double()
+      }
       if !gl.liquid && nr > 0.0 {
         self.notch_last_at(ny, nr, nf)
       }
@@ -9110,10 +9119,15 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       // (none where it has an edge of its own: one edge round it, not two)
       match raw_glass {
         Some(said) if frosted_made(said, gl) && (p.edge_w <= 0.0 || (edge_c & 0xFFL) == 0L) => {
+          let frosted_pad = if self.inst[gb + 23] < -0.5f && self.inst[gb + 21] == 0.0f && self.inst[gb + 22] == 0.0f {
+            self.inst[gb + 23].to_double()
+          } else {
+            0.0
+          }
           self.emit_rect(0.0, 0.0, cw, ch, radius, 0L, frosted_ring_w, frosted_ring(gl), gl.strength)
           if nr > 0.0 { self.notch_last_at(ny, nr, nf) }
-          if glass_shape_is_set(gl) {
-            self.notch_last_at(0.0, 0.0, glass_shape_pad_w(gl, cw, ch))
+          if frosted_pad < -0.5 {
+            self.notch_last_at(0.0, 0.0, frosted_pad)
           }
           self.apply_corners_last(corners)
         }
@@ -9161,7 +9175,11 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
     if edge_dashed {
       if (ground_c & 0xFFL) != 0L {
         self.emit_rect(0.0, 0.0, cw, ch, radius, ground_c, 0.0, 0L, 1.0)
-        if nr > 0.0 { self.notch_last_at(ny, nr, nf) }
+        if nr > 0.0 {
+          self.notch_last_at(ny, nr, nf)
+        } else if shape_pad < 0.0 {
+          self.notch_last_at(0.0, 0.0, shape_pad)
+        }
         self.apply_corners_last(corners)
       }
       if edged {
@@ -9184,12 +9202,20 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
         if ring_a > 0.0 {
           self.inst[(self.ninst - 1) * inst_size + 15] = -ring_a.to_float()
         }
-        if nr > 0.0 { self.notch_last_at(ny, nr, nf) }
+        if nr > 0.0 {
+          self.notch_last_at(ny, nr, nf)
+        } else if shape_pad < 0.0 {
+          self.notch_last_at(0.0, 0.0, shape_pad)
+        }
         self.apply_corners_last(corners)
       }
       ring_at = self.ninst - start
       self.emit_rect(0.0, 0.0, cw, ch, radius, 0L, ew, ec_over, 1.0)
-      if nr > 0.0 { self.notch_last_at(ny, nr, nf) }
+      if nr > 0.0 {
+        self.notch_last_at(ny, nr, nf)
+      } else if shape_pad < 0.0 {
+        self.notch_last_at(0.0, 0.0, shape_pad)
+      }
       self.apply_corners_last(corners)
       ring_count = 1
     }
@@ -9197,6 +9223,9 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
     // (its edge as dashes round its ground, as an old view's box's `dashed` border: its ground filled alone, then them)
     if (ground_c & 0xFFL) != 0L {
       self.emit_rect(0.0, 0.0, cw, ch, radius, ground_c, 0.0, 0L, 1.0)
+      if nr <= 0.0 && shape_pad < 0.0 {
+        self.notch_last_at(0.0, 0.0, shape_pad)
+      }
       self.apply_corners_last(corners)
     }
     self.emit_dashes(0.0, 0.0, cw, ch, radius, ew, ec, 1.0)
@@ -9219,7 +9248,11 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
   } else if (ground_c & 0xFFL) != 0L || edged {
     // (its edge's colour as it says it, drawn or not, as an old view's box's border_color is given whatever its border)
     self.emit_rect(0.0, 0.0, cw, ch, radius, ground_c, if edged { ew } else { 0.0 }, ec, 1.0)
-    if nr > 0.0 { self.notch_last_at(ny, nr, nf) }
+    if nr > 0.0 {
+      self.notch_last_at(ny, nr, nf)
+    } else if shape_pad < 0.0 {
+      self.notch_last_at(0.0, 0.0, shape_pad)
+    }
     self.apply_corners_last(corners)
   }
   // its surface layers (View::gradient, View::inset_shadows) over its ground, inside its edge (CSS's padding
