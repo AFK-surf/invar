@@ -346,10 +346,28 @@ fn Scroll::past_moved(self : Scroll, t : Double) -> Double {
 }
 
 ///|
-/// Android's stretch of what it holds at `t` (View::stretches: EdgeEffect's intensity, from its top positive), followed.
+/// Android's stretch of what it holds at `t` (View::stretches: EdgeEffect's intensity, from its top positive), followed;
+/// by whole pixels of the screen, as what is scrolled is: how far the end it pulls at shows moved, to the nearest. Each
+/// step has all it holds drawn again, nothing of it moved alike: a pull or the last of its way back goes less than a
+/// pixel in most frames, and those draw nothing.
 fn Scroll::stretch_drawn(self : Scroll, t : Double) -> Double {
   match self.past_at(t) {
-    Some((edge, x, Android)) => stretch_amount(x) * edge.to_double()
+    Some((edge, x, Android)) => {
+      // (its height in pixels: what is stretched by `ov` shows `ov` of it past where it was at the far end, to the first
+      // order)
+      let px = match self.fling.get() {
+        Some(fl) => match fl.way {
+          Some(w) => w.px
+          Option::None => 0.0
+        }
+        Option::None => match self.past.get() {
+          Some(p) => p.px
+          Option::None => 0.0
+        }
+      }
+      let ov = stretch_amount(x)
+      (if px > 0.0 { (ov * px).round() / px } else { ov }) * edge.to_double()
+    }
     _ => 0.0
   }
 }
