@@ -7284,7 +7284,7 @@ pub fn Tree::claimers_at(self : Tree, x : Double, y : Double, from? : NodeId, th
     // (one taking over only holds that went down where it says: asked where this one went down, in its terms)
     let there = match n.interact.input.extra.claims_from {
       Some(f) => {
-        let (nx, ny, _, s) = self.projected(i)
+        let (nx, ny, _, s) = self.projected(i, drawn=true)
         signals::untracked(fn() { f((x - nx) / dmax(s, 1.0e-6), (y - ny) / dmax(s, 1.0e-6)) })
       }
       Option::None => true
@@ -8929,14 +8929,11 @@ pub fn Tree::cut_soft_of(self : Tree, id : NodeId) -> Option[(Double, Double, Do
 }
 
 ///|
-/// How far it, and what it holds with it, is drawn off where it is laid out (points), as it changes: where it is drawn
-/// only, pressed and found where it is laid out (a thing on its way from where its cause found it to where it is laid
-/// out now: @motion's Moves::moves_with). Place's: nothing of it laid out or made again. Drawn off by whole pixels of
-/// the host's, so that words carried with it stay crisp; `exact`: by as far as is said, parts of a pixel too, for what
-/// goes so slowly that a pixel is many frames (a thin line following a clock: by whole pixels it is seen to step). What
-/// it holds is carried by the same, its words too: off the pixels while it is, as crisp as ever where it comes to rest
-/// on them.
-
+/// Shift this view and its children in points without changing layout.
+/// Presses, hover and links follow the drawing offset. Painting rounds the
+/// offset to the nearest physical pixel to keep text crisp, unless `exact`
+/// is set. Pointer projection keeps the unrounded offset, so an edge can
+/// differ by up to half a physical pixel per rounded offset.
 pub fn View::drawn_off(self : View, into d : Live[(Double, Double)], exact? : Bool, loc~ : String = "") -> View {
   let exact = exact.unwrap_or(false)
   // (`exact` set with the offset, by the binding that has it: one refused, properties set together run again where
@@ -24201,7 +24198,7 @@ fn Tree::projected(self : Tree, at : Int, drawn~ : Bool = false, for_beside~ : B
   // in a pass that keeps them (Tree::withins_told), where each holder is placed is kept as it is worked out
   // and taken up again from the nearest kept: where nothing sticks and nothing flies, where a node is placed is worked
   // out from its holders' alone, in order down from the root, so what is kept of one holder is the same for all it holds
-  let memo = aux.proj_memo_on && !drawn && !for_beside && !sticks && self.flights.length() == 0
+  let memo = aux.proj_memo_on && drawn && !for_beside && !sticks && self.flights.length() == 0
   let mut x = 0.0
   let mut y = 0.0
   let mut a = 1.0
@@ -24471,7 +24468,7 @@ pub fn Tree::finger_areas(self : Tree, id : NodeId) -> FingerAreas {
   guard self.alive_id(id) && !self.pressless_at(id.at) && self.nodes[id.at].content_ready() else { return none }
   let n = self.nodes[id.at]
   let (w, h) = n.content_size(self, id.at)
-  let (x, y, _, s) = self.projected(id.at)
+  let (x, y, _, s) = self.projected(id.at, drawn=true)
   self.areas_of(n, x, y, w, h, s)
 }
 
@@ -26283,7 +26280,7 @@ fn Tree::pointed_fallback_above(self : Tree, at : Int) -> Option[NodeId] {
       (m.interact.input.extra.on_drag is Some(_) && m.interact.input.extra.claims is Option::None && m.interact.input.extra.hold_only is Option::None) ||
       m.interact.input.has_on_press()
       if takes && m.peek_content(self, p) is Some(c) {
-        let (cx, cy, _, s) = self.projected(p)
+        let (cx, cy, _, s) = self.projected(p, drawn=true)
         if self.finger_on(c, cx, cy, s, px, py, self.logic_said(), tracked=false) {
           let id : NodeId = NodeId::{ at: p, gen: m.gen() }
           self.points_hover = if alone { Some(id) } else { Option::None }
@@ -26638,7 +26635,7 @@ fn Tree::within(self : Tree, at : Int) -> Bool {
     return false
   }
   let n = self.nodes[at]
-  let (x, y, s) = self.placed(at)
+  let (x, y, s) = self.placed(at, drawn=true)
   px >= x && px < x + n.lw * s && py >= y && py < y + n.lh * s
 }
 
@@ -26651,7 +26648,7 @@ fn Tree::within_in_pass(self : Tree, at : Int, n : Node, aux : PerfAux, simple :
   // (no motion part of its own, as most nodes: not scrolled, not lifted, as big as laid out about no point, nothing of
   // it read; one of its own read through once)
   let still = (n.interact.motion.motion_flags & motion_owned) == 0
-  if simple && !n.slot() && (still || (n.interact.motion.scroll_off is Option::None && n.interact.motion.lift is Option::None)) {
+  if simple && !n.draw_flag(node_slot | draw_has_off) && (still || (n.interact.motion.scroll_off is Option::None && n.interact.motion.lift is Option::None)) {
     let mut p = n.parent()
     while p >= 0 && self.nodes[p].slot() {
       p = self.nodes[p].parent()
@@ -26671,7 +26668,7 @@ fn Tree::within_in_pass(self : Tree, at : Int, n : Node, aux : PerfAux, simple :
       return px >= x && px < x + n.lw * s && py >= y && py < y + n.lh * s
     }
   }
-  let (x, y, _, s) = self.projected(at)
+  let (x, y, _, s) = self.projected(at, drawn=true)
   px >= x && px < x + n.lw * s && py >= y && py < y + n.lh * s
 }
 
@@ -26890,6 +26887,10 @@ fn Tree::bar_near_at(self : Tree) -> Option[Int] {
   let mut top_v_ord = -1
   let mut top_h = -1
   let mut top_h_ord = -1
+  // Keep the edges of the same drawn box that won the hit test.
+  let mut left = 0.0
+  let mut right = 0.0
+  let mut foot = 0.0
   for e in self.bar_cols {
     let (at, gen) = e
     guard at >= 0 && at < self.nodes.length() else { continue }
@@ -26903,13 +26904,18 @@ fn Tree::bar_near_at(self : Tree) -> Option[Int] {
     let cy = self.drawn_y
     let s = self.drawn_s
     let ord = self.drawn_i
-    if px >= cx && py >= cy && px < cx + self.drawn_w * s && py < cy + self.drawn_h * s {
+    let end_x = cx + self.drawn_w * s
+    let end_y = cy + self.drawn_h * s
+    if px >= cx && py >= cy && px < end_x && py < end_y {
       let best = if n.interact.input.bit(input_bar_across) { top_h_ord } else { top_v_ord }
       if ord > best && self.point_in_input_bounds(NodeId::{ at: at, gen: gen }, px, py) {
         if n.interact.input.bit(input_bar_across) {
+          foot = end_y
           top_h = at
           top_h_ord = ord
         } else {
+          left = cx
+          right = end_x
           top_v = at
           top_v_ord = ord
         }
@@ -26918,24 +26924,20 @@ fn Tree::bar_near_at(self : Tree) -> Option[Int] {
   }
   let near_h = if top_h >= 0 {
     let n = self.nodes[top_h]
-    let (_, y, sc) = self.placed(top_h)
-    let foot = y + n.flex.height * sc
     py >= foot - n.interact.input.extra.bar_near && py < foot
   } else {
     false
   }
   let near_v = if top_v >= 0 {
     let n = self.nodes[top_v]
-    let (x, _, sc) = self.placed(top_v)
     // (along its end: its right, its left where it runs right to left, as its bar is drawn there)
     // (the column read as it stands, untracked, not the one being found: nothing kept for what finds it, nothing made)
     let was = signals::start_untracked()
     let rtl = self.dir_is_rtl_at(top_v, n.gen())
     signals::end_untracked(was)
     if rtl {
-      px >= x && px < x + n.interact.input.extra.bar_near
+      px >= left && px < left + n.interact.input.extra.bar_near
     } else {
-      let right = x + n.flex.width * sc
       px >= right - n.interact.input.extra.bar_near && px < right
     }
   } else {

@@ -27,7 +27,7 @@ struct PointerBox {
 ///|
 fn Tree::pointer_box(self : Tree, at : Int) -> PointerBox {
   let n = self.nodes[at]
-  PointerBox::{ at: at, gen: n.gen(), placed: self.placed(at), width: n.lw, height: n.lh, }
+  PointerBox::{ at: at, gen: n.gen(), placed: self.placed(at, drawn=true), width: n.lw, height: n.lh, }
 }
 
 ///|

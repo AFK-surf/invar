@@ -1,0 +1,131 @@
+import "signals"
+
+test "drawn pointer: first read follows the same offset as a press" {
+  let t = Tree::new(fn(_) { () })
+  let v = t.root().box(fn(b) { b.size(40.0, 40.0).drawn_off((60.0, 0.0)).on_press(fn() { }) })
+  t.frame(200.0, 100.0, now=0.0)
+  t.point_at(75.0, 20.0)
+  debug_assert(v.pointed() && v.pointer_within(), "inside the drawn box")
+  t.dispose()
+}
+
+test "drawn pointer: siblings sharing a projection keep their own offsets" {
+  let t = Tree::new(fn(_) { () })
+  let parent = t.root().box(fn(b) { b.size(120.0, 80.0).drawn_off((20.0, 0.0)) })
+  let a = parent.box(fn(b) { b.size(40.0, 40.0) })
+  let b = parent.box(fn(v) { v.size(40.0, 40.0).drawn_off((60.0, 0.0)) })
+  let inside = signals::ref_new(false)
+  a.reacts(fn() { a.pointer_within() }, fn(_) { })
+  b.reacts(fn() { b.pointer_within() }, fn(p) { inside.v = p })
+  t.frame(200.0, 100.0, now=0.0)
+  t.point_at(90.0, 50.0)
+  debug_assert(inside.v, "includes both offsets")
+  t.point_at(30.0, 50.0)
+  debug_assert(!inside.v, "outside the shifted child")
+  t.dispose()
+}
+
+test "drawn pointer: shifting an ancestor retries a stopped hover even on the same side of the edge" {
+  let x = signals::signal(0.0)
+  let changes = signals::ref_new(0)
+  let t = Tree::new(fn(root) {
+    root.box(fn(parent) {
+      parent.drawn_off(fn() { (x.get(), 0.0) })
+      parent.box(fn(b) {
+        b.reacts(fn() { b.pointer_within() }, fn(_) { changes.v = changes.v + 1 })
+        b.width(fn() { Some(if b.pointer_within() && changes.v < 200 { 20.0 } else { 40.0 }) }).height(20.0)
+      })
+    })
+  })
+  t.frame(100.0, 100.0, now=0.0)
+  t.point_at(30.0, 10.0)
+  t.frame(100.0, 100.0, now=10.0)
+  let stopped = changes.v
+  debug_assert(t.pointer_still.is_some(), "hover stopped")
+  // The pointer stays inside the wide box and outside the narrow one.
+  x.set(2.0)
+  t.frame(100.0, 100.0, now=20.0)
+  debug_assert(changes.v > stopped && changes.v < 200, "retried and stopped again")
+  let retried = changes.v
+  t.frame(100.0, 100.0, now=30.0)
+  debug_assert(changes.v == retried, "no retry without a change")
+  t.dispose()
+}
+
+test "drawn pointer: link pieces get local coordinates as the text moves" {
+  let x = signals::signal(0.0)
+  let t = Tree::new(fn(_) { () })
+  let v = t.root().box(fn(b) { b.size(100.0, 40.0).drawn_off(fn() { (x.get(), 0.0) }) })
+  let link = signals::ref_new(-1)
+  v.reacts(fn() { v.pointer_piece(fn(px, _) { if px < 50.0 { 0 } else { 1 } }) }, fn(i) { link.v = i })
+  t.frame(200.0, 100.0, now=0.0)
+  t.point_at(70.0, 20.0)
+  debug_assert(link.v == 1, "second piece")
+  x.set(40.0)
+  t.frame(200.0, 100.0, now=10.0)
+  debug_assert(link.v == 0 && v.pointer_here() == Some((30.0, 20.0)), "first piece")
+  t.dispose()
+}
+
+test "drawn pointer: the bar uses the edge of the drawn column on both axes" {
+  for across in [false, true] {
+    let near = signals::ref_new(false)
+    let t = Tree::new(fn(root) {
+      root.box(fn(b) {
+        b.size(100.0, 100.0).drawn_off((30.0, 30.0))
+        b.reacts(fn() { b.bar_near(10.0, across=across) }, fn(v) { near.v = v })
+      })
+    })
+    t.frame(200.0, 200.0, now=0.0)
+    t.point_at(95.0, 95.0)
+    debug_assert(!near.v, "old edge")
+    if across { t.point_at(60.0, 125.0) } else { t.point_at(125.0, 60.0) }
+    debug_assert(near.v, "drawn edge")
+    debug_assert(pdz_bar_all_same(t, 150.0, 150.0, "shifted column") > 0, "grid includes the drawn edge")
+    t.dispose()
+  }
+}
+
+test "drawn pointer: finger areas travel with the view and its parent" {
+  let t = Tree::new(fn(_) { () })
+  let parent = t.root().box(fn(b) { b.size(100.0, 60.0).drawn_off((60.0, 10.0)) })
+  let child = parent.box(fn(b) { b.size(40.0, 40.0).drawn_off((5.0, 8.0)).on_press(fn() { }) })
+  t.frame(200.0, 100.0, now=0.0)
+  debug_assert(t.finger_areas(child.id()) == FingerAreas::InWindow([(65.0, 18.0, 105.0, 58.0)]), "drawn window edges")
+  t.dispose()
+}
+
+test "drawn pointer: removing a child leaves its shifted parent pointed" {
+  let t = Tree::new(fn(_) { () })
+  let parent = t.root().box(fn(b) { b.size(50.0, 50.0).drawn_off((80.0, 0.0)).on_press(fn() { }) })
+  let child = parent.box(fn(b) { b.size(40.0, 40.0).on_press(fn() { }) })
+  t.frame(200.0, 100.0, now=0.0)
+  t.point_at(100.0, 20.0)
+  debug_assert(child.pointed(), "child first")
+  child.let_go()
+  debug_assert(parent.pointed(), "no gap when the child goes away")
+  t.dispose()
+}
+
+test "drawn pointer: edge gestures start at the shifted edge" {
+  let t = Tree::new(fn(_) { () })
+  let parent = t.root().box(fn(b) {
+    b.size(100.0, 50.0).drawn_off((60.0, 0.0))
+    b.claims(fn(_, _) { true }, from=fn(x, _) { x >= 0.0 && x < 10.0 })
+  })
+  let child = parent.box(fn(b) { b.size(100.0, 50.0).on_press(fn() { }) })
+  t.frame(200.0, 100.0, now=0.0)
+  let chain = t.claimers_at(65.0, 20.0, from=child.id())
+  debug_assert(chain.length() == 1 && chain[0].0 == parent.id(), "inside the drawn edge")
+  debug_assert(t.claimers_at(70.0, 20.0, from=child.id()).length() == 0, "past the edge")
+  t.dispose()
+}
+
+test "drawn pointer: a system tip reports the drawn bounds of its owner" {
+  let t = Tree::new(fn(_) { () })
+  let holder = t.root().box(fn(b) { b.size(60.0, 40.0).drawn_off((80.0, 10.0)).system_tip(Some("Tip")) })
+  holder.box(fn(b) { b.size(20.0, 20.0).drawn_off((5.0, 5.0)).on_press(fn() { }) })
+  t.frame(200.0, 100.0, now=0.0)
+  debug_assert(t.system_tip_at(90.0, 20.0) == Some(("Tip", 80.0, 10.0, 60.0, 40.0)), "the holder's drawn bounds")
+  t.dispose()
+}
