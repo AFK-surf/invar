@@ -318,7 +318,7 @@ test "view cycle look tags remain exact and stale drawings cannot capture a reus
   c.nodes.push(Node::new())
   push_clip(0.0, 0.0, 100.0, 100.0)
   let cy = CycleLook::{ period: 800.0, resident: true, held: false, same_box: false, pure_turn: false, node: None,
-    wake_from: 0.0, look: fn(_) { look(alpha=0.25) }, loc: "", spin_dir: 0, blink_from: 0.0, blink_half: 0.0 }
+    wake_from: 0.0, look: fn(_) { look(alpha=0.25) }, loc: "", spin_dir: 0, blink_from: 0.0, blink_half: 0.0, in_box: false, box_stretch: -1, box_after: -1, box_rel: None, tag_co: None }
   let record = Drawing::new()
   cycle_looks_begin()
   cycle_pass.v.last = 16777216
@@ -503,7 +503,7 @@ test "view cycle look scales only the geometry and stroke width of a quadratic B
   let before = inst_copy(c.inst, 0, inst_size)
   cycle_looks_begin()
   let cy = CycleLook::{ period: 800.0, resident: true, held: false, same_box: false, pure_turn: false, node: None,
-    wake_from: 0.0, look: fn(_) { look(scale=0.25) }, loc: "", spin_dir: 0, blink_from: 0.0, blink_half: 0.0 }
+    wake_from: 0.0, look: fn(_) { look(scale=0.25) }, loc: "", spin_dir: 0, blink_from: 0.0, blink_half: 0.0, in_box: false, box_stretch: -1, box_after: -1, box_rel: None, tag_co: None }
   cycle_tag(c.inst, 0, 1, cy)
   c.cycle_looks()
   // (about its middle: its ends and control point moved as points, its width a quarter, its box grown back to keep
@@ -567,7 +567,7 @@ test "view cycle look resident phase wraps cleanly across zero, period, large mu
     wake_from: 0.0,
     look: fn(p) { look(alpha=0.5 + 0.5 * p) },
     loc: "",
-    spin_dir: 0, blink_from: 0.0, blink_half: 0.0,
+    spin_dir: 0, blink_from: 0.0, blink_half: 0.0, in_box: false, box_stretch: -1, box_after: -1, box_rel: None, tag_co: None,
   }
   let neg_cases : Array[(Double, Double)] = [
     (-100.0, 0.875),

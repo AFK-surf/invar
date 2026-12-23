@@ -20,6 +20,21 @@ import "view"
 // time, nothing built, laid out or painted (frame_watch.pion).
 
 ///|
+/// Snapshot of the active `View::clip_out` at `cycle_tag` time, evaluated after stretching,
+/// ring lifting, `node_looks_apply`, and the frame's own `Look` so hit testing matches the
+/// actual drawn geometry.
+struct TagClipOut {
+  arr : FixedArray[Double]
+  // 0-based index into `clip_out_depths` so `stretch_insts` matches `stretch_out_held`.
+  depth : Int
+  apart : Bool
+  // Active riding-list offset and screen-space clip at tag time (`list_ride_flat` shifts by `(dx, dy)`).
+  list_dx : Double
+  list_dy : Double
+  list_hc : Option[(Double, Double, Double, Double)]
+}
+
+///|
 /// A look by the clock: a cycle of `period` ms, stepping on the resident clock (`resident`, Ctx::cycle's) or each
 /// frame; held at its start while motion is reduced (`held`); what `look` gives where the cycle is (0 to 1).
 struct CycleLook {
@@ -38,6 +53,16 @@ struct CycleLook {
   // turn's moment its next step; its phase 0 shown, 0.5 hidden
   blink_from : Double
   blink_half : Double
+  // pivot relative to the node's own laid-out box rather than the padded bounds of its painted instances
+  in_box : Bool
+  // ordinal among tagged instances before ring lifting (-1: none; used by stretch_insts)
+  box_stretch : Int
+  // ordinal among tagged instances after ring lifting (-1: none; used by cycle_looks_on)
+  box_after : Int
+  // node box expressed as fractions of the anchor tagged instance's (x, y, w, h) at tag time
+  box_rel : Option[(Double, Double, Double, Double)]
+  // deferred ancestor `clip_out` snapshot for `in_box` tags, evaluated once final geometry is known
+  tag_co : Option[TagClipOut]
 }
 
 ///|
@@ -66,12 +91,13 @@ pub fn Ctx::cycle_look(self : Ctx, i : Int, period : Double, look : (Double) -> 
     return
   }
   self.tick_said(true, period, loc, node=i)
-  self.drawn_of(i).cycle = Some(CycleLook::{ period, resident, held, look, loc, same_box: false, pure_turn: false, node: None, wake_from: 0.0, spin_dir: 0, blink_from: 0.0, blink_half: 0.0 })
+  self.drawn_of(i).cycle = Some(CycleLook::{ period, resident, held, look, loc, same_box: false, pure_turn: false, node: None, wake_from: 0.0, spin_dir: 0, blink_from: 0.0, blink_half: 0.0, in_box: false, box_stretch: -1, box_after: -1, box_rel: None, tag_co: None })
 }
 
 ///|
 /// Animate the node's own rects, glyphs, shadows and vector marks about their combined
-/// bounds. The callback maps phase [0, 1) to opacity, rotation, scale and translation.
+/// bounds (or, with `in_box=true`, about the node's own laid-out box, avoiding drift from
+/// rasterised AA margins, rounding or asymmetric parts). The callback maps phase [0, 1) to opacity, rotation, scale and translation.
 /// Glass, child nodes and hit targets keep their own transforms. A resident
 /// mark steps every 100 ms; wake_from is the first changing millisecond of its period.
 /// A held mark stays at phase zero while motion is reduced. The phase mapping
@@ -86,20 +112,21 @@ pub fn Ctx::cycle_look(self : Ctx, i : Int, period : Double, look : (Double) -> 
 /// where the mark's own colours are opaque and nothing above it fades it; a colour
 /// or a holder already part see-through is multiplied twice, each time rounded, and
 /// its opacity can be a last place off (far less than a shade).
-pub fn cycle_look(node : view::View, period : Double, look : (Double) -> Look, resident~ : Bool = false, held~ : Bool = true, same_box~ : Bool = false, wake_from~ : Double = 0.0, loc~ : String = "") -> Unit {
-  register_cycle_look(node, period, look, resident=resident, held=held, same_box=same_box, pure_turn=false, wake_from=wake_from, loc=loc)
+pub fn cycle_look(node : view::View, period : Double, look : (Double) -> Look, resident~ : Bool = false, held~ : Bool = true, same_box~ : Bool = false, wake_from~ : Double = 0.0, in_box~ : Bool = false, loc~ : String = "") -> Unit {
+  register_cycle_look(node, period, look, resident=resident, held=held, same_box=same_box, pure_turn=false, wake_from=wake_from, in_box=in_box, loc=loc)
 }
 
 ///|
-/// Turn the node's own marks about their combined center. The callback maps phase [0, 1)
-/// to radians. The cycle sleeps when no rotation can reach the clip and resumes at the
+/// Turn the node's own marks about their combined center (or, with `in_box=true`, about the node's own laid-out box).
+/// The callback maps phase [0, 1) to radians. The cycle sleeps when no rotation can reach the clip and resumes at the
 /// current clock phase. Timing, replacement and cycle_look_clear work as for cycle_look.
-pub fn cycle_turn(node : view::View, period : Double, angle : (Double) -> Double, resident~ : Bool = false, held~ : Bool = true, wake_from~ : Double = 0.0, loc~ : String = "") -> Unit {
-  register_cycle_look(node, period, fn(p) { look(rot=angle(p)) }, resident=resident, held=held, same_box=false, pure_turn=true, wake_from=wake_from, loc=loc)
+pub fn cycle_turn(node : view::View, period : Double, angle : (Double) -> Double, resident~ : Bool = false, held~ : Bool = true, wake_from~ : Double = 0.0, in_box~ : Bool = false, loc~ : String = "") -> Unit {
+  register_cycle_look(node, period, fn(p) { look(rot=angle(p)) }, resident=resident, held=held, same_box=false, pure_turn=true, wake_from=wake_from, in_box=in_box, loc=loc)
 }
 
 ///|
-/// Turn the node's own marks about their combined center a whole turn each `period` ms, clockwise on the screen or
+/// Turn the node's own marks about their combined center (or, with `in_box=true`, about the node's own laid-out box)
+/// a whole turn each `period` ms, clockwise on the screen or
 /// not: a spinner. Drawn as cycle_turn draws `2 pi p` (or `-2 pi p`), the same to the bit, wherever it is drawn by the
 /// app; where the host turns marks in the system's compositor (hostapi::spin_layers_able: Apple's windows), a mark
 /// nothing is drawn over is handed to it instead as a picture made once, and the compositor turns it: no frame of the
@@ -107,9 +134,9 @@ pub fn cycle_turn(node : view::View, period : Double, angle : (Double) -> Double
 /// go). Drawn by the app again, at the phase the clock gives, while anything is drawn over it (a sheet, a menu, a
 /// scrim), while motion is reduced (`held`), in shots and pictures of the window, and where the host could not take it.
 /// Timing, replacement and cycle_look_clear work as for cycle_look.
-pub fn cycle_spin(node : view::View, period : Double, clockwise~ : Bool = true, held~ : Bool = true, loc~ : String = "") -> Unit {
+pub fn cycle_spin(node : view::View, period : Double, clockwise~ : Bool = true, held~ : Bool = true, in_box~ : Bool = false, loc~ : String = "") -> Unit {
   let dir = if clockwise { 1.0 } else { -1.0 }
-  register_cycle_look(node, period, fn(p) { look(rot=dir * 2.0 * spin_pi * p) }, resident=false, held=held, same_box=false, pure_turn=true, wake_from=0.0, loc=loc, spin_dir=if clockwise { 1 } else { -1 })
+  register_cycle_look(node, period, fn(p) { look(rot=dir * 2.0 * spin_pi * p) }, resident=false, held=held, same_box=false, pure_turn=true, wake_from=0.0, in_box=in_box, loc=loc, spin_dir=if clockwise { 1 } else { -1 })
 }
 
 let spin_pi : Double = 3.141592653589793
@@ -117,7 +144,7 @@ let spin_pi : Double = 3.141592653589793
 // A small mark moves few points per frame even when its turn visibly steps at lower rates.
 let spin_min_pace_hz : Double = 60.0
 
-fn register_cycle_look(node : view::View, period : Double, look : (Double) -> Look, resident~ : Bool, held~ : Bool, same_box~ : Bool, pure_turn~ : Bool, wake_from~ : Double, loc~ : String, spin_dir~ : Int = 0) -> Unit {
+fn register_cycle_look(node : view::View, period : Double, look : (Double) -> Look, resident~ : Bool, held~ : Bool, same_box~ : Bool, pure_turn~ : Bool, wake_from~ : Double, in_box~ : Bool = false, loc~ : String, spin_dir~ : Int = 0) -> Unit {
   guard node.alive() else { return }
   if period <= 0.0 {
     cycle_look_clear(node)
@@ -142,7 +169,7 @@ fn register_cycle_look(node : view::View, period : Double, look : (Double) -> Lo
       }
     })
   }
-  nodes.put(id, Some(CycleLook::{ period, resident, held, look, loc, same_box, pure_turn, node: Some(node), wake_from, spin_dir, blink_from: 0.0, blink_half: 0.0 }))
+  nodes.put(id, Some(CycleLook::{ period, resident, held, look, loc, same_box, pure_turn, node: Some(node), wake_from, spin_dir, blink_from: 0.0, blink_half: 0.0, in_box, box_stretch: -1, box_after: -1, box_rel: None, tag_co: None }))
   tree.repaint_node(id)
 }
 
@@ -167,6 +194,11 @@ fn Ctx::blink_look(self : Ctx, i0 : Int, from : Double, half : Double, loc~ : St
     spin_dir: 0,
     blink_from: from,
     blink_half: half,
+    in_box: false,
+    box_stretch: -1,
+    box_after: -1,
+    box_rel: None,
+    tag_co: None,
   }
   ignore(cycle_tag(self.inst, i0, self.ninst, cy, scale=self.scale))
 }
@@ -226,16 +258,125 @@ fn cycle_tag_slot(kind : Float) -> Int {
 }
 
 ///|
+/// Whether instance `b` scales affinely with its rect `(x, y, w, h)` under ancestor transforms.
+/// Excludes `kind 9` (native hole, never moved), `kind 10` (line/Bezier/arc, re-padded when shrunk or
+/// non-uniformly scaled), `kind 17` (perspective quad, AABB recomputed), and `kind 18` (GPU fill, re-padded by 1 pt).
+fn cycle_box_anchor_affine(a : FixedArray[Float], b : Int) -> Bool {
+  let kind = a[b + 5]
+  kind != 9.0f && kind != 10.0f && kind != 17.0f && kind != 18.0f && a[b + 2] > 0.0f && a[b + 3] > 0.0f
+}
+
+///|
+/// Snapshot the active `View::clip_out` entry so `in_box` cycle looks can test cut-out overlap after
+/// stretching, ring lifting, `node_looks_apply`, and the frame's own look transform.
+fn clip_out_snap() -> Option[TagClipOut] {
+  let co = clip_out_top()
+  if co < 0 {
+    return None
+  }
+  let arr = FixedArray::make(12, 0.0)
+  for j in 0..<12 {
+    arr[j] = clip_out_stack[co + j]
+  }
+  let (list_dx, list_dy, list_hc) = match list_riding.v {
+    Some(l) => {
+      let hc = if l.hc[0] == 0.0 && l.hc[1] == 0.0 && l.hc[2] == 0.0 && l.hc[3] == 0.0 {
+        None
+      } else {
+        Some((l.hc[0], l.hc[1], l.hc[2], l.hc[3]))
+      }
+      (l.dx, l.dy, hc)
+    }
+    None => (0.0, 0.0, None)
+  }
+  Some(TagClipOut::{
+    arr,
+    depth: clip_out_depths.length() - 1,
+    apart: clip_is_apart(clip_top()),
+    list_dx,
+    list_dy,
+    list_hc,
+  })
+}
+
+fn clip_out_rect_hits(arr : FixedArray[Double], dx : Double, dy : Double, rx0 : Double, ry0 : Double, rx1 : Double, ry1 : Double) -> Bool {
+  let sm = arr[8]
+  if sm < 0.0 && sm > -0.5 {
+    return true
+  }
+  !(arr[2] + dx <= rx0 || arr[0] + dx >= rx1 || arr[3] + dy <= ry0 || arr[1] + dy >= ry1)
+}
+
+fn clip_out_hits_snap(co : TagClipOut, rx0 : Double, ry0 : Double, rx1 : Double, ry1 : Double) -> Bool {
+  if !(rx1 > rx0 && ry1 > ry0) {
+    return false
+  }
+  if !co.apart {
+    return clip_out_rect_hits(co.arr, co.list_dx, co.list_dy, rx0, ry0, rx1, ry1)
+  }
+  match co.list_hc {
+    Some((h0, h1, h2, h3)) => {
+      let vx0 = dmax(rx0, h0)
+      let vy0 = dmax(ry0, h1)
+      let vx1 = dmin(rx1, h2)
+      let vy1 = dmin(ry1, h3)
+      vx1 > vx0 && vy1 > vy0 && clip_out_rect_hits(co.arr, co.list_dx, co.list_dy, vx0, vy0, vx1, vy1)
+    }
+    None => clip_out_rect_hits(co.arr, co.list_dx, co.list_dy, rx0, ry0, rx1, ry1)
+  }
+}
+
+fn clip_out_put_snap(a : FixedArray[Float], b : Int, co : TagClipOut) -> Unit {
+  if a[b + 44] > 0.0f || a[b + 45] > 0.0f || a[b + 46] > 0.0f || a[b + 47] > 0.0f {
+    if a[b + 24] > 0.0f || a[b + 25] > 0.0f || a[b + 26] > 0.0f || a[b + 27] > 0.0f {
+      if !co.apart {
+        a[b + 16] = if a[b + 40] > a[b + 16] { a[b + 40] } else { a[b + 16] }
+        a[b + 17] = if a[b + 41] > a[b + 17] { a[b + 41] } else { a[b + 17] }
+        a[b + 18] = if a[b + 42] < a[b + 18] { a[b + 42] } else { a[b + 18] }
+        a[b + 19] = if a[b + 43] < a[b + 19] { a[b + 43] } else { a[b + 19] }
+      }
+    } else {
+      for j in 0..<4 {
+        a[b + 60 + j] = a[b + 40 + j]
+      }
+      for j in 0..<8 {
+        a[b + 24 + j] = a[b + 44 + j]
+      }
+    }
+  }
+  a[b + 40] = (co.arr[0] + co.list_dx).to_float()
+  a[b + 41] = (co.arr[1] + co.list_dy).to_float()
+  a[b + 42] = (co.arr[2] + co.list_dx).to_float()
+  a[b + 43] = (co.arr[3] + co.list_dy).to_float()
+  for j in 4..<12 {
+    a[b + 40 + j] = co.arr[j].to_float()
+  }
+}
+
+///|
 /// Instances `i0` to `i1` of `a`, what a node with cycle `cy` drew, tagged with a new tag (those tagged already, by a
 /// cycle look inside it, keep theirs); drawn at `scale` (pixels a point; 0: the frame's).
-fn cycle_tag(a : FixedArray[Float], i0 : Int, i1 : Int, cy : CycleLook, scale~ : Double = 0.0) -> Bool {
-  if cy.pure_turn {
+fn cycle_tag(a : FixedArray[Float], i0 : Int, i1 : Int, cy : CycleLook, scale~ : Double = 0.0, node_box~ : Option[(Double, Double, Double, Double)] = None, skip_from~ : Int = -1, skip_to~ : Int = -1) -> Bool {
+  let pivot_box = if cy.in_box { node_box } else { None }
+  if cy.pure_turn && !cy.in_box {
     cycle_turn_clip_out(a, i0, i1, if scale > 0.0 { scale } else { g().scale })
   }
   let pass = cycle_pass.v
   pass.last += 1
   let tag = pass.last
   let mut used = false
+  let mut ord = 0
+  let mut non_ring_total = 0
+  let mut ring_total = 0
+  let mut box_stretch = -1
+  let mut box_after = -1
+  let mut box_rel : Option[(Double, Double, Double, Double)] = None
+  let mut fallback_stretch = -1
+  let mut fallback_after = -1
+  let mut fallback_rel : Option[(Double, Double, Double, Double)] = None
+  let mut ring_stretch = -1
+  let mut ring_before_anchor = -1
+  let mut ring_rel : Option[(Double, Double, Double, Double)] = None
   for q in i0..<i1 {
     let b = q * inst_size
     // (a turn changes nothing of a native view's hole, and a tagged one would keep a spinner from the compositor)
@@ -243,14 +384,176 @@ fn cycle_tag(a : FixedArray[Float], i0 : Int, i1 : Int, cy : CycleLook, scale~ :
     let s = b + cycle_tag_slot(a[b + 5])
     if cycle_takes(a[b + 5].to_double()) && !is_gradient_shape_inst(a, b) && a[s] == 0.0f {
       used = true
+      let is_ring = skip_from >= 0 && q >= skip_from && q < skip_to
+      if box_stretch < 0 {
+        match pivot_box {
+          Some((nx0, ny0, nx1, ny1)) if a[b + 5] != 9.0f && a[b + 2] > 0.0f && a[b + 3] > 0.0f => {
+            let ix0 = a[b].to_double()
+            let iy0 = a[b + 1].to_double()
+            let iw = a[b + 2].to_double()
+            let ih = a[b + 3].to_double()
+            let rel = Some(((nx0 - ix0) / iw, (ny0 - iy0) / ih, (nx1 - ix0) / iw, (ny1 - iy0) / ih))
+            if is_ring {
+              if ring_stretch < 0 {
+                ring_stretch = ord
+                ring_before_anchor = ring_total
+                ring_rel = rel
+              }
+            } else if cycle_box_anchor_affine(a, b) {
+              box_stretch = ord
+              box_after = non_ring_total
+              box_rel = rel
+            } else if fallback_stretch < 0 {
+              fallback_stretch = ord
+              fallback_after = non_ring_total
+              fallback_rel = rel
+            }
+          }
+          _ => ()
+        }
+      }
+      if is_ring {
+        ring_total += 1
+      } else {
+        non_ring_total += 1
+      }
+      ord += 1
       // Use the bits of a finite normal float, including for adjacent IDs above 2^24.
       a[s] = -Float::from_bits(0x3f800000 + tag)
     }
   }
+  let (chosen_stretch, chosen_after, chosen_rel) = if box_stretch >= 0 {
+    (box_stretch, box_after, box_rel)
+  } else if fallback_stretch >= 0 {
+    (fallback_stretch, fallback_after, fallback_rel)
+  } else if ring_stretch >= 0 {
+    (ring_stretch, non_ring_total + ring_before_anchor, ring_rel)
+  } else {
+    (-1, -1, None)
+  }
   if used || cy.node is None {
-    cycle_frame.set(tag, cy)
+    let tag_co = if used && cy.in_box && !cy.same_box { clip_out_snap() } else { None }
+    cycle_frame.set(tag, CycleLook::{
+      ..cy,
+      box_stretch: if chosen_rel is Some(_) { chosen_stretch } else { -1 },
+      box_after: if chosen_rel is Some(_) { chosen_after } else { -1 },
+      box_rel: chosen_rel,
+      tag_co,
+    })
   }
   used
+}
+
+///|
+/// Overdraw padding around an instance rect matching `clip_out_apply_inst` and `cycle_looks_on`.
+fn cycle_inst_pad(a : FixedArray[Float], b : Int) -> Double {
+  let kind = a[b + 5]
+  if kind == 17.0f || kind == 18.0f {
+    1.0
+  } else if kind == 2.0f {
+    3.0 * a[b + 7].to_double().abs() + 2.0
+  } else if kind == 0.0f {
+    1.0 + dmax(0.0, a[b + 6].to_double()) + inst_tail_pad(a, b)
+  } else if kind == 10.0f || kind == 11.0f {
+    dmax(0.0, a[b + 4].to_double()) + 2.0
+  } else {
+    let blur = a[b + 7].to_double()
+    if blur > 0.0 && kind != 1.0f && kind != 3.0f && kind != 4.0f && kind != 7.0f && kind != 16.0f {
+      3.0 * blur + 2.0
+    } else {
+      1.0
+    }
+  }
+}
+
+///|
+/// Return whether the full-circle rotation reach of a `pure_turn` `in_box` spinner hits its
+/// deferred `tag_co` snapshot, so `cycle_looks_on` can decline compositor handoff while
+/// `cycle_apply_inst_tag_co` still tests each frame's actual rotated rect after `look_inst`.
+fn cycle_turn_reach_hits_tag_co(a : FixedArray[Float], qs : Array[Int], bounds : CycleBounds, l : Look, co : TagClipOut, scale : Double) -> Bool {
+  let (px, py, r0) = spin_reach(bounds, l)
+  if !(r0 > 0.0) {
+    return false
+  }
+  let r = r0 + spin_aa(scale)
+  for q in qs {
+    let b = q * inst_size
+    let kind = a[b + 5]
+    if kind == 12.0f || kind == 13.0f || kind == 14.0f || kind == 15.0f || inst_has_outer_out(a, b) {
+      continue
+    }
+    let clipped = (a[b + 32] == 0.0f || kind == 17.0f || a[b + 35] > 0.5f) &&
+    (a[b + 16] != 0.0f || a[b + 17] != 0.0f || a[b + 18] != 0.0f || a[b + 19] != 0.0f)
+    let rx0 = if clipped { dmax(px - r, a[b + 16].to_double()) } else { px - r }
+    let ry0 = if clipped { dmax(py - r, a[b + 17].to_double()) } else { py - r }
+    let rx1 = if clipped { dmin(px + r, a[b + 18].to_double()) } else { px + r }
+    let ry1 = if clipped { dmin(py + r, a[b + 19].to_double()) } else { py + r }
+    if rx1 > rx0 && ry1 > ry0 && clip_out_hits_snap(co, rx0, ry0, rx1, ry1) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Apply deferred `tag_co` directly from an instance's final post-`look_inst` geometry so
+/// stretch, ring lifting, `node_looks_apply`, static turns, and non-uniform scales share one exact path.
+fn cycle_apply_inst_tag_co(a : FixedArray[Float], b : Int, co : TagClipOut) -> Unit {
+  let kind = a[b + 5]
+  if kind == 12.0f || kind == 13.0f || kind == 14.0f || kind == 15.0f || inst_has_outer_out(a, b) {
+    return
+  }
+  let x = a[b].to_double()
+  let y = a[b + 1].to_double()
+  let w = a[b + 2].to_double()
+  let h = a[b + 3].to_double()
+  let mut x0 = dmin(x, x + w)
+  let mut y0 = dmin(y, y + h)
+  let mut x1 = dmax(x, x + w)
+  let mut y1 = dmax(y, y + h)
+  let angle = if kind == 17.0f || kind == 9.0f { 0.0 } else { a[b + 32].to_double() }
+  if angle != 0.0 {
+    let px = a[b + 33].to_double()
+    let py = a[b + 34].to_double()
+    let cb = dmath::cos(angle)
+    let sb = dmath::sin(angle)
+    let mut rx0 = 1.0e300
+    let mut ry0 = 1.0e300
+    let mut rx1 = -1.0e300
+    let mut ry1 = -1.0e300
+    for cx in [x0, x1] {
+      for cy in [y0, y1] {
+        let u = cx - px
+        let v = cy - py
+        let tx = px + cb * u - sb * v
+        let ty = py + sb * u + cb * v
+        rx0 = dmin(rx0, tx)
+        ry0 = dmin(ry0, ty)
+        rx1 = dmax(rx1, tx)
+        ry1 = dmax(ry1, ty)
+      }
+    }
+    x0 = rx0
+    y0 = ry0
+    x1 = rx1
+    y1 = ry1
+  }
+  let pad = cycle_inst_pad(a, b)
+  x0 = x0 - pad
+  y0 = y0 - pad
+  x1 = x1 + pad
+  y1 = y1 + pad
+  let clipped = (angle == 0.0 || kind == 17.0f || a[b + 35] > 0.5f) &&
+  (a[b + 16] != 0.0f || a[b + 17] != 0.0f || a[b + 18] != 0.0f || a[b + 19] != 0.0f)
+  if clipped {
+    x0 = dmax(x0, a[b + 16].to_double())
+    y0 = dmax(y0, a[b + 17].to_double())
+    x1 = dmin(x1, a[b + 18].to_double())
+    y1 = dmin(y1, a[b + 19].to_double())
+  }
+  if x1 > x0 && y1 > y0 && clip_out_hits_snap(co, x0, y0, x1, y1) {
+    clip_out_put_snap(a, b, co)
+  }
 }
 
 ///|
@@ -288,11 +591,11 @@ fn cycle_turn_clip_out(a : FixedArray[Float], i0 : Int, i1 : Int, scale : Double
   if !(x1 >= x0) || !(y1 >= y0) {
     return
   }
-  let hx = (x1 - x0) / 2.0
-  let hy = (y1 - y0) / 2.0
+  let mx = (x0 + x1) * 0.5
+  let my = (y0 + y1) * 0.5
+  let hx = dmax((x0 - mx).abs(), (x1 - mx).abs())
+  let hy = dmax((y0 - my).abs(), (y1 - my).abs())
   let r = (hx * hx + hy * hy).sqrt() + pad + spin_aa(scale)
-  let mx = x0 + hx
-  let my = y0 + hy
   let apart = clip_is_apart(clip_top())
   for q in i0..<i1 {
     let b = q * inst_size
@@ -387,12 +690,26 @@ struct CycleBounds {
   mut cy0 : Double
   mut cx1 : Double
   mut cy1 : Double
+  mut px0 : Double
+  mut py0 : Double
+  mut px1 : Double
+  mut py1 : Double
+  mut has_pivot : Bool
+  pivot_ord : Int
+  mut pivot_seen : Int
+}
+
+fn CycleBounds::pivot(self : CycleBounds, l : Look) -> (Double, Double) {
+  let x0 = if self.has_pivot { self.px0 } else { self.x0 }
+  let y0 = if self.has_pivot { self.py0 } else { self.y0 }
+  let x1 = if self.has_pivot { self.px1 } else { self.x1 }
+  let y1 = if self.has_pivot { self.py1 } else { self.y1 }
+  (x0 + l.ox * (x1 - x0), y0 + l.oy * (y1 - y0))
 }
 
 fn CycleBounds::meets(self : CycleBounds, l : Look, all_angles~ : Bool = false) -> Bool {
   if self.cx1 <= self.cx0 || self.cy1 <= self.cy0 { return false }
-  let px = self.x0 + l.ox * (self.x1 - self.x0)
-  let py = self.y0 + l.oy * (self.y1 - self.y0)
+  let (px, py) = self.pivot(l)
   let x = px + l.dx
   let y = py + l.dy
   let pad = self.pad * dmax(1.0, dmax(l.sx.abs(), l.sy.abs()))
@@ -450,6 +767,8 @@ fn Ctx::cycle_looks_on(self : Ctx, spin : Bool, apply_wakes~ : Bool = false) -> 
   let a = self.inst
   // what each tag's instances cover, together (x0 y0 x1 y1)
   let boxes : collections::OrderedMap[Int, CycleBounds] = collections::ordered_map_new()
+  // whether any tagged instance in this frame carries a deferred `tag_co` snapshot
+  let mut has_tag_co = false
   // where each spinner's instances are, where the compositor may turn it (spin_looks)
   let spins : collections::OrderedMap[Int, Array[Int]] = collections::ordered_map_new()
   // how deep in blur layers (kinds 14, 15) each spinner's first instance is
@@ -469,32 +788,63 @@ fn Ctx::cycle_looks_on(self : Ctx, spin : Bool, apply_wakes~ : Bool = false) -> 
     if tag == 0 {
       continue
     }
-    if spin {
-      match cycle_frame.get(tag) {
-        Some(cy) if cy.spin_dir != 0 => match spins.get(tag) {
-          Some(qs) => {
-            qs.push(at)
-            // (the deepest in blur layers any of it is)
-            if blur_depth > blur_in.get(tag).unwrap_or(0) {
+    match cycle_frame.get(tag) {
+      Some(cy) => {
+        if cy.tag_co is Some(_) {
+          has_tag_co = true
+        }
+        if spin && cy.spin_dir != 0 {
+          match spins.get(tag) {
+            Some(qs) => {
+              qs.push(at)
+              // (the deepest in blur layers any of it is)
+              if blur_depth > blur_in.get(tag).unwrap_or(0) {
+                blur_in.set(tag, blur_depth)
+              }
+            }
+            None => {
+              spins.set(tag, [at])
               blur_in.set(tag, blur_depth)
             }
           }
-          None => {
-            spins.set(tag, [at])
-            blur_in.set(tag, blur_depth)
-          }
         }
-        _ => ()
       }
+      None => ()
     }
     let (x0, y0, x1, y1) = (a[b].to_double(), a[b + 1].to_double(), a[b].to_double() + a[b + 2].to_double(), a[b + 1].to_double() + a[b + 3].to_double())
     let bounds = match boxes.get(tag) {
       Some(bounds) => bounds
       None => {
-        let bounds = CycleBounds::{ x0, y0, x1, y1, pad: 0.0, cx0: self.width, cy0: self.height, cx1: 0.0, cy1: 0.0 }
+        let pivot_ord = match cycle_frame.get(tag) {
+          Some(cy) => cy.box_after
+          None => -1
+        }
+        let bounds = CycleBounds::{ x0, y0, x1, y1, pad: 0.0, cx0: self.width, cy0: self.height, cx1: 0.0, cy1: 0.0, px0: 0.0, py0: 0.0, px1: 0.0, py1: 0.0, has_pivot: false, pivot_ord, pivot_seen: 0 }
         boxes.set(tag, bounds)
         bounds
       }
+    }
+    if bounds.pivot_ord >= 0 && !bounds.has_pivot {
+      if bounds.pivot_seen == bounds.pivot_ord && a[b + 2] > 0.0f && a[b + 3] > 0.0f {
+        match cycle_frame.get(tag) {
+          Some(cy) => match cy.box_rel {
+            Some((u0, v0, u1, v1)) => {
+              let ix0 = a[b].to_double()
+              let iy0 = a[b + 1].to_double()
+              let iw = a[b + 2].to_double()
+              let ih = a[b + 3].to_double()
+              bounds.px0 = ix0 + u0 * iw
+              bounds.py0 = iy0 + v0 * ih
+              bounds.px1 = ix0 + u1 * iw
+              bounds.py1 = iy0 + v1 * ih
+              bounds.has_pivot = true
+            }
+            None => ()
+          }
+          None => ()
+        }
+      }
+      bounds.pivot_seen += 1
     }
     bounds.x0 = dmin(bounds.x0, x0)
     bounds.y0 = dmin(bounds.y0, y0)
@@ -560,9 +910,15 @@ fn Ctx::cycle_looks_on(self : Ctx, spin : Bool, apply_wakes~ : Bool = false) -> 
         // other looks are applied)
         match spins.get(tag) {
           Some(qs) if next < 0.0 && blur_in.get(tag) == Some(0) && spin_self_ok(a, qs) => {
-            cands.push((tag, cy, bounds, l, qs))
-            cand_reach.set(tag, spin_reach(bounds, l))
-            continue
+            let blocked_by_co = match cy.tag_co {
+              Some(co) => cycle_turn_reach_hits_tag_co(a, qs, bounds, l, co, self.scale)
+              None => false
+            }
+            if !blocked_by_co {
+              cands.push((tag, cy, bounds, l, qs))
+              cand_reach.set(tag, spin_reach(bounds, l))
+              continue
+            }
           }
           _ => ()
         }
@@ -573,7 +929,7 @@ fn Ctx::cycle_looks_on(self : Ctx, spin : Bool, apply_wakes~ : Bool = false) -> 
     }
   }, None => break } } }
   // every look but the spinners' that may be handed over applied first, its tag let go
-  self.cycle_looks_apply(boxes, looks, turned, cand_reach, false)
+  self.cycle_looks_apply(boxes, looks, turned, cand_reach, false, has_tag_co)
   for c in cands {
     let (tag, cy, bounds, l, qs) = c
     if self.spin_look(tag, cy, bounds, l, qs, cand_reach) {
@@ -583,7 +939,7 @@ fn Ctx::cycle_looks_on(self : Ctx, spin : Bool, apply_wakes~ : Bool = false) -> 
     }
   }
   if !cands.is_empty() {
-    self.cycle_looks_apply(boxes, looks, turned, cand_reach, true)
+    self.cycle_looks_apply(boxes, looks, turned, cand_reach, true, has_tag_co)
   }
 }
 
@@ -606,7 +962,7 @@ fn Ctx::cycle_wake(self : Ctx, next : Double, min_hz~ : Double = 0.0) -> Unit {
 ///|
 /// Each tagged instance drawn with its look, its tag let go: the spinners that may be handed over (`cands`) alone, or
 /// all but them. One the compositor turns (`turned`) drawn as nothing here.
-fn Ctx::cycle_looks_apply(self : Ctx, boxes : collections::OrderedMap[Int, CycleBounds], looks : collections::OrderedMap[Int, Look], turned : collections::OrderedMap[Int, Bool], cands : collections::OrderedMap[Int, (Double, Double, Double)], of_cands : Bool) -> Unit {
+fn Ctx::cycle_looks_apply(self : Ctx, boxes : collections::OrderedMap[Int, CycleBounds], looks : collections::OrderedMap[Int, Look], turned : collections::OrderedMap[Int, Bool], cands : collections::OrderedMap[Int, (Double, Double, Double)], of_cands : Bool, has_tag_co : Bool) -> Unit {
   let a = self.inst
   let mut q = 0
   while q < self.ninst {
@@ -625,7 +981,17 @@ fn Ctx::cycle_looks_apply(self : Ctx, boxes : collections::OrderedMap[Int, Cycle
     match looks.get(tag) {
       Some(l) => {
         let bounds = collections::opt_unwrap(boxes.get(tag))
-        look_inst(a, b, l, bounds.x0 + l.ox * (bounds.x1 - bounds.x0), bounds.y0 + l.oy * (bounds.y1 - bounds.y0))
+        let (px, py) = bounds.pivot(l)
+        look_inst(a, b, l, px, py)
+        if has_tag_co {
+          match cycle_frame.get(tag) {
+            Some(cy) => match cy.tag_co {
+              Some(co) => cycle_apply_inst_tag_co(a, b, co)
+              None => ()
+            }
+            None => ()
+          }
+        }
       }
       Option::None => ()
     }

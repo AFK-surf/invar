@@ -449,11 +449,79 @@ fn Ctx::stretch_insts(self : Ctx, from : Int, till : Int, ov : Double, top : Dou
   let c0_eps = (c0 + 0.001).to_float()
   let c1_eps = (c1 - 0.001).to_float()
   let held_shaped = held >= 0 && (clip_has_round(held) || clip_has_outer(held))
+  let mut stretch_seen : Option[collections::OrderedMap[Int, Int]] = None
+  let mut stretch_co_done : Option[collections::OrderedMap[Int, Bool]] = None
   for k in from..<till {
     let b = k * inst_size
     let ay = a[b + 1].to_double()
+    let ah = a[b + 3].to_double()
     let y0 = map(ay)
-    let y1 = map(ay + a[b + 3].to_double())
+    let y1 = map(ay + ah)
+    let mut tag_has_co = false
+    if cycle_pass.v.last != 0 && !cycle_frame.is_empty() {
+      let tag = cycle_tag_of(a, b)
+      if tag > 0 {
+        match cycle_frame.get(tag) {
+          Some(cy) => {
+            tag_has_co = cy.tag_co is Some(_)
+            let mut updated = cy
+            let mut dirty = false
+            if cy.box_stretch >= 0 {
+              match cy.box_rel {
+                Some((u0, v0, u1, v1)) => {
+                  let seen = match stretch_seen {
+                    Some(m) => m
+                    None => {
+                      let m : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+                      stretch_seen = Some(m)
+                      m
+                    }
+                  }
+                  let ord = seen.get(tag).unwrap_or(0)
+                  seen.set(tag, ord + 1)
+                  let nh = y1 - y0
+                  if ord == cy.box_stretch && nh.abs() > 1.0e-9 {
+                    let ny0 = map(ay + v0 * ah)
+                    let ny1 = map(ay + v1 * ah)
+                    updated = CycleLook::{ ..updated, box_rel: Some((u0, (ny0 - y0) / nh, u1, (ny1 - y0) / nh)) }
+                    dirty = true
+                  }
+                }
+                None => ()
+              }
+            }
+            match cy.tag_co {
+              Some(co) if co.depth >= outs_held => {
+                let done = match stretch_co_done {
+                  Some(m) => m
+                  None => {
+                    let m : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+                    stretch_co_done = Some(m)
+                    m
+                  }
+                }
+                if !done.contains(tag) {
+                  done.set(tag, true)
+                  let next_arr = FixedArray::make(12, 0.0)
+                  for j in 0..<12 {
+                    next_arr[j] = co.arr[j]
+                  }
+                  next_arr[1] = map(next_arr[1])
+                  next_arr[3] = map(next_arr[3])
+                  updated = CycleLook::{ ..updated, tag_co: Some(TagClipOut::{ ..co, arr: next_arr }) }
+                  dirty = true
+                }
+              }
+              _ => ()
+            }
+            if dirty {
+              cycle_frame.set(tag, updated)
+            }
+          }
+          _ => ()
+        }
+      }
+    }
     a[b + 1] = y0.to_float()
     a[b + 3] = (y1 - y0).to_float()
     // turned (a turning mark's spokes): where it turns about goes where the stretch puts it, as its rect does (draw.pion's
@@ -501,8 +569,9 @@ fn Ctx::stretch_insts(self : Ctx, from : Int, till : Int, ov : Double, top : Dou
     if moved && held_shaped {
       inst_clip_into(a, b, held)
     }
-    // (the cut-out what holds the list is cut by, where it is stretched into it: clip_out_apply_inst, as it is drawn)
-    if co_held >= 0 && !inst_has_outer_out(a, b) {
+    // (the cut-out what holds the list is cut by, where it is stretched into it: clip_out_apply_inst, as it is drawn;
+    // skip instances with deferred `tag_co` so an outer hole cannot preempt an inner snapshot before final geometry)
+    if co_held >= 0 && !tag_has_co && !inst_has_outer_out(a, b) {
       clip_out_apply_inst(
         a,
         b,

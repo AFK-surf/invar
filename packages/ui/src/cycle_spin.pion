@@ -478,8 +478,9 @@ fn spin_cuts_square(a : FixedArray[Float], b : Int, x0 : Double, y0 : Double, x1
 ///|
 /// Where a spinner of bounds `bounds` turns about with look `l`, and how far it reaches from there turned any way.
 fn spin_reach(bounds : CycleBounds, l : Look) -> (Double, Double, Double) {
-  let px = bounds.x0 + l.ox * (bounds.x1 - bounds.x0) + l.dx
-  let py = bounds.y0 + l.oy * (bounds.y1 - bounds.y0) + l.dy
+  let (px0, py0) = bounds.pivot(l)
+  let px = px0 + l.dx
+  let py = py0 + l.dy
   let rx = dmax((bounds.x0 - px).abs(), (bounds.x1 - px).abs()) + bounds.pad
   let ry = dmax((bounds.y0 - py).abs(), (bounds.y1 - py).abs()) + bounds.pad
   (px, py, (rx * rx + ry * ry).sqrt())

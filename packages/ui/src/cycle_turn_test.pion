@@ -1,4 +1,5 @@
 import "collections"
+import "paint"
 import "signals"
 import "view"
 
@@ -116,4 +117,520 @@ test "cycle turn does not sample other resident phases to decide visibility" {
   t.frame_at(800.0)
   debug_assert(!probed.v && t.wanted_after() == Double::from_bits(0x7ff0000000000000L), "no phase probes or wake")
   t.dispose()
+}
+
+test "cycle in_box pivots about the laid-out box across scales, offsets, looks-alone frames and compositor spin" {
+  // Asymmetric vector mark inside a 16x16 box (right half only: x in [8, 11.75]).
+  let half = paint::shape_of([([8.0, 4.25, 11.75, 4.25, 11.75, 11.75, 8.0, 11.75], true)], fill=0xff8800ffL)
+  for sc in [1.0, 2.0, 3.0] {
+    for in_box in [false, true] {
+      let off_x = signals::signal(20.25)
+      let off_y = signals::signal(30.37)
+      let t = Tester::tree(fn(root : view::View) {
+        root.box(fn(mark) {
+          mark.size(16.0, 16.0).shapes([half]).offset(fn() { (off_x.get(), off_y.get()) })
+          cycle_spin(mark, 1000.0, in_box~)
+        })
+      }, w=200.0, h=100.0, time=0.0, scale=sc)
+      t.frame_at(250.0)
+      let row = collections::opt_unwrap(arr_find_first(t.drawn_instances(), fn(r) { r[5] == 11.0 }))
+      let want_x = 20.25 + 8.0
+      let want_y = 30.37 + 8.0
+      if in_box {
+        debug_assert((row[33] - want_x).abs() < 1.0e-3 && (row[34] - want_y).abs() < 1.0e-3, "spin in_box scale=\{sc}: got (\{row[33]}, \{row[34]}) want (\{want_x}, \{want_y})")
+      } else {
+        debug_assert((row[33] - want_x).abs() > 1.0, "default pivots on raster bbox: scale=\{sc} got \{row[33]}")
+      }
+      if in_box {
+        // Second frame (looks-alone, no repaint) keeps exact box pivot.
+        let looks_before = t.looks_alone()
+        t.frame_at(500.0)
+        debug_assert(t.looks_alone() == looks_before + 1, "expected looks-alone frame at scale=\{sc}")
+        let row2 = collections::opt_unwrap(arr_find_first(t.drawn_instances(), fn(r) { r[5] == 11.0 }))
+        debug_assert((row2[33] - want_x).abs() < 1.0e-3 && (row2[34] - want_y).abs() < 1.0e-3, "looks-alone scale=\{sc}: got (\{row2[33]}, \{row2[34]})")
+        // Translation keeps pivot glued to the node box.
+        off_x.set(55.5)
+        off_y.set(12.25)
+        t.frame_at(750.0)
+        let row3 = collections::opt_unwrap(arr_find_first(t.drawn_instances(), fn(r) { r[5] == 11.0 }))
+        debug_assert((row3[33] - 63.5).abs() < 1.0e-3 && (row3[34] - 20.25).abs() < 1.0e-3, "moved scale=\{sc}: got (\{row3[33]}, \{row3[34]})")
+        // Compositor spin layer receives exact node-box pivot too.
+        t.set_spin_layers_able(true)
+        t.frame_at(1000.0)
+        debug_assert(t.spin_layers().length() == 1, "handed to compositor")
+        let l = t.spin_layers()[0]
+        debug_assert((l.px - 63.5).abs() < 1.0e-3 && (l.py - 20.25).abs() < 1.0e-3, "compositor pivot scale=\{sc}: got (\{l.px}, \{l.py})")
+      }
+      t.dispose()
+    }
+  }
+}
+
+test "cycle_look in_box with ox=0.0 keeps pivot pinned to scaled node box edge under parent scale" {
+  let half = paint::shape_of([([8.0, 4.25, 11.75, 4.25, 11.75, 11.75, 8.0, 11.75], true)], fill=0xff8800ffL)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(holder) {
+      holder.size(16.0, 16.0).offset((10.0, 10.0)).scale(2.0)
+      holder.box(fn(mark) {
+        mark.size(16.0, 16.0).shapes([half])
+        cycle_look(mark, 1000.0, fn(p) { look(rot=p * 6.283185307179586, ox=0.0, oy=0.5) }, in_box=true)
+      })
+    })
+  }, w=200.0, h=100.0, time=0.0, scale=2.0)
+  t.frame_at(250.0)
+  let row = collections::opt_unwrap(arr_find_first(t.drawn_instances(), fn(r) { r[5] == 11.0 }))
+  // holder (10..26, 10..26) scaled 2x about its center (18, 18) -> (2..34, 2..34); ox=0.0, oy=0.5 -> (2.0, 18.0).
+  debug_assert((row[33] - 2.0).abs() < 1.0e-3 && (row[34] - 18.0).abs() < 1.0e-3, "scaled parent pivot: got (\{row[33]}, \{row[34]})")
+  t.dispose()
+}
+
+test "cycle_turn in_box pivots on box center" {
+  let half = paint::shape_of([([8.0, 4.25, 11.75, 4.25, 11.75, 11.75, 8.0, 11.75], true)], fill=0xff8800ffL)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(mark) {
+      mark.size(16.0, 16.0).shapes([half]).offset((20.0, 20.0))
+      cycle_turn(mark, 1000.0, fn(p) { p * 6.283185307179586 }, in_box=true)
+    })
+  }, w=200.0, h=100.0, time=0.0, scale=2.0)
+  t.frame_at(250.0)
+  let row = collections::opt_unwrap(arr_find_first(t.drawn_instances(), fn(r) { r[5] == 11.0 }))
+  debug_assert((row[33] - 28.0).abs() < 1.0e-3 && (row[34] - 28.0).abs() < 1.0e-3, "cycle_turn in_box: got (\{row[33]}, \{row[34]})")
+  t.dispose()
+}
+
+test "cycle_tag in_box skips kind 9 and prefers affine instances over kind 10/18" {
+  let c = Ctx::new()
+  c.width = 200.0
+  c.height = 100.0
+  c.inst = FixedArray::make(3 * inst_size, 0.0f)
+  c.ninst = 3
+  // inst 0: kind 9 (native hole)
+  c.inst[0] = 0.0f
+  c.inst[1] = 0.0f
+  c.inst[2] = 16.0f
+  c.inst[3] = 16.0f
+  c.inst[5] = 9.0f
+  // inst 1: kind 18 (GPU fill quad)
+  let b1 = inst_size
+  c.inst[b1] = 12.0f
+  c.inst[b1 + 1] = 12.0f
+  c.inst[b1 + 2] = 8.0f
+  c.inst[b1 + 3] = 8.0f
+  c.inst[b1 + 5] = 18.0f
+  // inst 2: kind 11 (affine vector shape)
+  let b2 = 2 * inst_size
+  c.inst[b2] = 18.0f
+  c.inst[b2 + 1] = 14.0f
+  c.inst[b2 + 2] = 4.0f
+  c.inst[b2 + 3] = 8.0f
+  c.inst[b2 + 5] = 11.0f
+  cycle_looks_begin()
+  let cy = CycleLook::{
+    period: 1000.0, resident: false, held: false, same_box: false, pure_turn: false,
+    node: None, wake_from: 0.0, look: fn(_) { look(rot=1.0, ox=0.0, oy=0.5) },
+    loc: "", spin_dir: 0, blink_from: 0.0, blink_half: 0.0, in_box: true, box_stretch: -1, box_after: -1, box_rel: None, tag_co: None,
+  }
+  debug_assert(cycle_tag(c.inst, 0, 3, cy, scale=2.0, node_box=Some((10.0, 10.0, 26.0, 26.0))), "tagged")
+  let tag = cycle_tag_of(c.inst, b2)
+  let chosen = collections::opt_unwrap(cycle_frame.get(tag))
+  debug_assert(chosen.box_after == 2 && chosen.box_stretch == 2, "expected affine inst 2, got box_after=\{chosen.box_after} box_stretch=\{chosen.box_stretch}")
+  // Simulate parent scale(2.0) about (0, 0) moving inst 2 cleanly while inst 0 (kind 9) stays put and inst 1 (kind 18) shifts.
+  c.inst[b1] = 23.0f
+  c.inst[b1 + 1] = 23.0f
+  c.inst[b1 + 2] = 18.0f
+  c.inst[b1 + 3] = 18.0f
+  c.inst[b2] = 36.0f
+  c.inst[b2 + 1] = 28.0f
+  c.inst[b2 + 2] = 8.0f
+  c.inst[b2 + 3] = 16.0f
+  c.cycle_looks()
+  debug_assert((c.inst[b2 + 33].to_double() - 20.0).abs() < 1.0e-3 && (c.inst[b2 + 34].to_double() - 36.0).abs() < 1.0e-3, "pivot from affine inst 2: got (\{c.inst[b2 + 33]}, \{c.inst[b2 + 34]})")
+  cycle_looks_begin()
+}
+
+test "cycle_spin in_box with edge border lifted to the end keeps node-box center" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(card) {
+      card.size(100.0, 100.0).edge((2.0, 0x112233ffL)).rects([paint::rect(70.0, 40.0, 10.0, 10.0, color=0xff8800ffL)])
+      cycle_spin(card, 1000.0, in_box=true)
+    })
+  }, w=200.0, h=200.0, time=0.0, scale=2.0)
+  t.frame_at(250.0)
+  let mut saw_small = false
+  let mut saw_border = false
+  for r in t.drawn_instances() {
+    if r[5] == 0.0 && r[2] == 10.0 && r[3] == 10.0 {
+      saw_small = true
+      debug_assert((r[33] - 50.0).abs() < 1.0e-3 && (r[34] - 50.0).abs() < 1.0e-3, "small rect pivot: (\{r[33]}, \{r[34]})")
+    } else if r[5] == 0.0 && r[2] == 100.0 && r[3] == 100.0 {
+      saw_border = true
+      debug_assert((r[33] - 50.0).abs() < 1.0e-3 && (r[34] - 50.0).abs() < 1.0e-3, "border pivot: (\{r[33]}, \{r[34]})")
+    }
+  }
+  debug_assert(saw_small && saw_border, "both small rect and lifted border drawn")
+  t.set_spin_layers_able(true)
+  t.frame_at(500.0)
+  debug_assert(t.spin_layers().length() == 1, "compositor spin layer handed off")
+  let l = t.spin_layers()[0]
+  debug_assert((l.px - 50.0).abs() < 1.0e-3 && (l.py - 50.0).abs() < 1.0e-3, "compositor pivot: (\{l.px}, \{l.py})")
+  t.dispose()
+}
+
+test "cycle_look in_box retains ancestor clip_out just like cycle_turn" {
+  let half_pi = 1.5707963267948966
+  for use_turn in [false, true] {
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(holder) {
+        holder.size(100.0, 100.0).clip_out(Some((45.0, 75.0, 10.0, 10.0, 0.0)))
+        holder.box(fn(mark) {
+          mark.size(100.0, 100.0).rects([paint::rect(75.0, 45.0, 10.0, 10.0, color=0xff8800ffL)])
+          if use_turn {
+            cycle_turn(mark, 1000.0, fn(_) { half_pi }, in_box=true)
+          } else {
+            cycle_look(mark, 1000.0, fn(_) { look(rot=half_pi) }, in_box=true)
+          }
+        })
+      })
+    }, w=200.0, h=200.0, time=0.0, scale=2.0)
+    t.frame_at(250.0)
+    let row = collections::opt_unwrap(arr_find_first(t.drawn_instances(), fn(r) { r[5] == 0.0 && r[2] == 10.0 && r[3] == 10.0 }))
+    let raw = FixedArray::make(inst_size, 0.0f)
+    for i in 0..<inst_size {
+      raw[i] = row[i].to_float()
+    }
+    debug_assert(inst_has_outer_out(raw, 0), "ancestor clip_out retained for use_turn=\{use_turn}")
+    t.dispose()
+  }
+}
+
+test "cycle_look in_box tracks exact mapped node-box midpoint under overscroll stretch regardless of part order" {
+  let ov = 0.25
+  let h = 200.0
+  let want_y = (h * view::stretch_map(ov, 0.0) + h * view::stretch_map(ov, 100.0 / h)) * 0.5
+  for reverse in [false, true] {
+    let c = Ctx::new()
+    c.width = 200.0
+    c.height = 200.0
+    c.inst = FixedArray::make(2 * inst_size, 0.0f)
+    c.ninst = 2
+    let (y_a, y_b) = if reverse { (10.0f, 80.0f) } else { (80.0f, 10.0f) }
+    c.inst[0] = 20.0f
+    c.inst[1] = y_a
+    c.inst[2] = 10.0f
+    c.inst[3] = 10.0f
+    c.inst[5] = 0.0f
+    let b1 = inst_size
+    c.inst[b1] = 20.0f
+    c.inst[b1 + 1] = y_b
+    c.inst[b1 + 2] = 10.0f
+    c.inst[b1 + 3] = 10.0f
+    c.inst[b1 + 5] = 0.0f
+    cycle_looks_begin()
+    let cy = CycleLook::{
+      period: 1000.0, resident: false, held: false, same_box: false, pure_turn: false,
+      node: None, wake_from: 0.0, look: fn(_) { look(rot=1.0) },
+      loc: "", spin_dir: 0, blink_from: 0.0, blink_half: 0.0, in_box: true, box_stretch: -1, box_after: -1, box_rel: None, tag_co: None,
+    }
+    debug_assert(cycle_tag(c.inst, 0, 2, cy, scale=2.0, node_box=Some((0.0, 0.0, 100.0, 100.0))), "tagged")
+    c.stretch_insts(0, 2, ov, 0.0, h, 0.0, h, -1, 0, -1)
+    c.cycle_looks()
+    debug_assert((c.inst[33].to_double() - 50.0).abs() < 1.0e-3 && (c.inst[34].to_double() - want_y).abs() < 1.0e-2, "stretched pivot reverse=\{reverse}: got (\{c.inst[33]}, \{c.inst[34]}) want (50.0, \{want_y})")
+    debug_assert((c.inst[b1 + 33].to_double() - 50.0).abs() < 1.0e-3 && (c.inst[b1 + 34].to_double() - want_y).abs() < 1.0e-2, "second part stretched pivot reverse=\{reverse}")
+    cycle_looks_begin()
+  }
+}
+
+test "cycle_look in_box skips distant clip_out inside local clip so outer rounded clip stays intact" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(bar) {
+      bar
+      .width(Some(300.0))
+      .height(Some(80.0))
+      .clips(true)
+      .radius(40.0)
+      .pad_all(4.0)
+      .clip_out(Some((120.0, 20.0, 20.0, 20.0, 2.0)))
+      bar.box(fn(r) {
+        r.row(true).width(Some(292.0)).height(Some(72.0))
+        r.box(fn(left_sub) {
+          left_sub
+          .width(Some(150.0))
+          .height(Some(72.0))
+          .clips(true)
+          .radius(12.0)
+          left_sub.box(fn(left_fill) {
+            left_fill
+            .width(Some(150.0))
+            .height(Some(72.0))
+            .rects([paint::rect(0.0, 0.0, 24.0, 24.0, color=rgba(255, 0, 0, 255))])
+            cycle_look(left_fill, 1000.0, fn(p) { look(dx=2.0 * p) }, in_box=true)
+          })
+        })
+      })
+    })
+  }, w=320.0, h=100.0, time=0.0, scale=2.0)
+  t.frame_at(250.0)
+  let row = collections::opt_unwrap(arr_find_first(t.drawn_instances(), fn(r) { r[5] == 0.0 && r[2] == 24.0 && r[3] == 24.0 }))
+  let raw = FixedArray::make(inst_size, 0.0f)
+  for i in 0..<inst_size {
+    raw[i] = row[i].to_float()
+  }
+  debug_assert(!inst_has_outer_out(raw, 0), "cutout inside clip yet far from painted rect must not overwrite outer clip")
+  debug_assert(row[44] == 40.0 && row[47] == 40.0, "outer rounded clip radius must remain +40: slot44=\{row[44]}")
+  debug_assert(!in_inst_clip(raw, 0, 8.0, 14.0), "(8,14) outside outer r=40 corner must stay clipped")
+  t.dispose()
+}
+
+test "cycle_turn in_box keeps outer rounded clip when hole stays outside actual rotated rect" {
+  let two_pi = 6.283185307179586
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(bar) {
+      bar
+      .width(Some(300.0))
+      .height(Some(80.0))
+      .clips(true)
+      .radius(40.0)
+      .pad_all(4.0)
+      .clip_out(Some((75.0, 36.0, 8.0, 8.0, 2.0)))
+      bar.box(fn(r) {
+        r.row(true).width(Some(292.0)).height(Some(72.0))
+        r.box(fn(left_sub) {
+          left_sub
+          .width(Some(150.0))
+          .height(Some(72.0))
+          .clips(true)
+          .radius(12.0)
+          left_sub.box(fn(left_fill) {
+            left_fill
+            .width(Some(150.0))
+            .height(Some(72.0))
+            .rects([paint::rect(0.0, 0.0, 24.0, 24.0, color=rgba(255, 0, 0, 255))])
+            cycle_turn(left_fill, 1000.0, fn(p) { two_pi * p }, in_box=true)
+          })
+        })
+      })
+    })
+  }, w=320.0, h=100.0, time=0.0, scale=2.0)
+  for at in [0.0, 250.0] {
+    t.frame_at(at)
+    let row = collections::opt_unwrap(arr_find_first(t.drawn_instances(), fn(r) { r[5] == 0.0 && r[2] == 24.0 && r[3] == 24.0 }))
+    let raw = FixedArray::make(inst_size, 0.0f)
+    for i in 0..<inst_size {
+      raw[i] = row[i].to_float()
+    }
+    debug_assert(!inst_has_outer_out(raw, 0), "hole inside reach circle yet disjoint from rect must not overwrite outer clip at \{at}")
+    debug_assert(row[44] == 40.0 && row[47] == 40.0, "outer rounded clip radius must remain +40 at \{at}: slot44=\{row[44]}")
+    debug_assert(!in_inst_clip(raw, 0, 8.0, 14.0), "(8,14) outside outer r=40 corner must stay clipped at \{at}")
+  }
+  t.dispose()
+}
+
+test "cycle_look in_box applies scale before static turn when testing deferred clip_out" {
+  let half_pi = 1.5707963267948966
+  let ov = signals::signal(0.25)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(holder) {
+      holder.as_col().size(200.0, 200.0).clips(true).stretches(fn() { ov.get() }).clip_out(Some((42.0, 105.0, 10.0, 6.0, 0.0)))
+      holder.box(fn(clipper) {
+        clipper.size(100.0, 100.0).clips(true)
+        clipper.box(fn(mark) {
+          mark.size(100.0, 100.0).turn(half_pi).rects([paint::rect(65.0, 45.0, 10.0, 10.0, color=0xff8800ffL)])
+          cycle_look(mark, 1000.0, fn(_) { look(sx=2.0, sy=1.0) }, in_box=true)
+        })
+      })
+    })
+  }, w=200.0, h=200.0, time=0.0, scale=2.0)
+  t.frame_at(250.0)
+  let row = collections::opt_unwrap(arr_find_first(t.drawn_instances(), fn(r) { r[5] == 0.0 && r[2] == 20.0 }))
+  let raw = FixedArray::make(inst_size, 0.0f)
+  for i in 0..<inst_size {
+    raw[i] = row[i].to_float()
+  }
+  debug_assert(inst_has_outer_out(raw, 0), "non-uniform scale before static turn must apply ancestor clip_out")
+  debug_assert(!in_inst_clip(raw, 0, 47.0, 108.0), "(47,108) inside hole must be excluded")
+  t.dispose()
+}
+
+test "cycle_spin in_box stretched with nested clip_out keeps inner hole over outer hole" {
+  let ov = signals::signal(0.25)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(holder) {
+      holder.as_col().size(200.0, 200.0).clips(true).stretches(fn() { ov.get() }).clip_out(Some((75.0, 65.0, 10.0, 10.0, 0.0)))
+      holder.box(fn(inner) {
+        inner.size(100.0, 100.0).clip_out(Some((42.0, 67.0, 10.0, 8.0, 0.0)))
+        inner.box(fn(mark) {
+          mark.size(100.0, 100.0).rects([paint::rect(75.0, 45.0, 10.0, 10.0, color=0xff8800ffL)])
+          cycle_spin(mark, 1000.0, in_box=true)
+        })
+      })
+    })
+  }, w=200.0, h=200.0, time=0.0, scale=2.0)
+  t.set_spin_layers_able(true)
+  t.frame_at(250.0)
+  debug_assert(t.spin_layers().is_empty(), "mapped inner hole must block compositor handoff")
+  let row = collections::opt_unwrap(arr_find_first(t.drawn_instances(), fn(r) { r[5] == 0.0 && r[2] == 10.0 }))
+  let raw = FixedArray::make(inst_size, 0.0f)
+  for i in 0..<inst_size {
+    raw[i] = row[i].to_float()
+  }
+  debug_assert(inst_has_outer_out(raw, 0), "inner hole must be written")
+  debug_assert((row[40] - 42.0).abs() < 1.0e-3, "inner hole x0 must win over outer 75.0, got \{row[40]}")
+  debug_assert(!in_inst_clip(raw, 0, 47.0, 96.0), "(47,96) inside mapped inner hole must be excluded")
+  t.dispose()
+}
+
+test "cycle_look in_box stretched into an ancestor clip_out excludes hole just like cycle_turn" {
+  let half_pi = 1.5707963267948966
+  for use_turn in [false, true] {
+    let ov = signals::signal(0.25)
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(holder) {
+        holder.as_col().size(200.0, 200.0).clips(true).stretches(fn() { ov.get() }).clip_out(Some((42.0, 105.0, 10.0, 6.0, 0.0)))
+        holder.box(fn(clipper) {
+          clipper.size(100.0, 100.0).clips(true)
+          clipper.box(fn(mark) {
+            mark.size(100.0, 100.0).rects([paint::rect(87.0, 45.0, 10.0, 10.0, color=0xff8800ffL)])
+            if use_turn {
+              cycle_turn(mark, 1000.0, fn(_) { half_pi }, in_box=true)
+            } else {
+              cycle_look(mark, 1000.0, fn(_) { look(rot=half_pi) }, in_box=true)
+            }
+          })
+        })
+      })
+    }, w=200.0, h=200.0, time=0.0, scale=2.0)
+    t.frame_at(250.0)
+    let row = collections::opt_unwrap(arr_find_first(t.drawn_instances(), fn(r) { r[5] == 0.0 && r[2] == 10.0 }))
+    let raw = FixedArray::make(inst_size, 0.0f)
+    for i in 0..<inst_size {
+      raw[i] = row[i].to_float()
+    }
+    debug_assert(inst_has_outer_out(raw, 0), "post-stretch rotation must apply ancestor clip_out for use_turn=\{use_turn}")
+    debug_assert(!in_inst_clip(raw, 0, 47.0, 108.0), "rotated rect must exclude (47,108) for use_turn=\{use_turn}")
+    t.dispose()
+  }
+}
+
+test "cycle_spin in_box stretched into an ancestor clip_out excludes hole and blocks compositor handoff" {
+  for far_hole in [false, true] {
+    let ov = signals::signal(0.25)
+    let hole = if far_hole { (160.0, 160.0, 10.0, 10.0, 0.0) } else { (42.0, 91.0, 10.0, 10.0, 0.0) }
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(holder) {
+        holder.as_col().size(200.0, 200.0).clips(true).stretches(fn() { ov.get() }).clip_out(Some(hole))
+        holder.box(fn(mark) {
+          mark.size(100.0, 100.0).rects([paint::rect(75.0, 45.0, 10.0, 10.0, color=0xff8800ffL)])
+          cycle_spin(mark, 1000.0, in_box=true)
+        })
+      })
+    }, w=200.0, h=200.0, time=0.0, scale=2.0)
+    t.set_spin_layers_able(true)
+    t.frame_at(250.0)
+    if far_hole {
+      debug_assert(t.spin_layers().length() == 1, "far hole must allow compositor handoff")
+    } else {
+      debug_assert(t.spin_layers().is_empty(), "post-stretch hole must block compositor handoff")
+      let row = collections::opt_unwrap(arr_find_first(t.drawn_instances(), fn(r) { r[5] == 0.0 && r[2] == 10.0 }))
+      let raw = FixedArray::make(inst_size, 0.0f)
+      for i in 0..<inst_size {
+        raw[i] = row[i].to_float()
+      }
+      debug_assert(inst_has_outer_out(raw, 0), "post-stretch hole must write cut-out")
+      debug_assert(!in_inst_clip(raw, 0, 47.0, 96.0), "(47,96) inside hole must be excluded")
+    }
+    t.dispose()
+  }
+}
+
+test "cycle_spin in_box shifted by visual_look into an ancestor clip_out excludes hole and blocks compositor handoff" {
+  let inf = Double::from_bits(0x7ff0000000000000L)
+  for far_hole in [false, true] {
+    let hole = if far_hole { (160.0, 160.0, 10.0, 10.0, 0.0) } else { (45.0, 115.0, 10.0, 10.0, 0.0) }
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(holder) {
+        holder.size(200.0, 200.0).clip_out(Some(hole))
+        holder.box(fn(mark) {
+          mark.size(100.0, 100.0).rects([paint::rect(75.0, 45.0, 10.0, 10.0, color=0xff8800ffL)])
+          .visual_look(fn(_) { (1.0, 0.0, 40.0, inf) })
+          cycle_spin(mark, 1000.0, in_box=true)
+        })
+      })
+    }, w=200.0, h=200.0, time=0.0, scale=2.0)
+    t.set_spin_layers_able(true)
+    t.frame_at(250.0)
+    if far_hole {
+      debug_assert(t.spin_layers().length() == 1, "far hole with visual_look must allow compositor handoff")
+    } else {
+      debug_assert(t.spin_layers().is_empty(), "visual_look shifted into hole must block compositor handoff")
+      let row = collections::opt_unwrap(arr_find_first(t.drawn_instances(), fn(r) { r[5] == 0.0 && r[2] == 10.0 && r[3] == 10.0 }))
+      let raw = FixedArray::make(inst_size, 0.0f)
+      for i in 0..<inst_size {
+        raw[i] = row[i].to_float()
+      }
+      debug_assert(inst_has_outer_out(raw, 0), "visual_look shifted into hole must write cut-out")
+      debug_assert(!in_inst_clip(raw, 0, 50.0, 120.0), "(50,120) inside hole must be excluded")
+    }
+    t.dispose()
+  }
+}
+
+test "cycle_look in_box native view stretched into ancestor clip_out retains cut-out" {
+  for in_box in [false, true] {
+    let ov = signals::signal(0.25)
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(holder) {
+        holder.as_col().size(200.0, 200.0).clips(true).stretches(fn() { ov.get() }).clip_out(Some((42.0, 105.0, 10.0, 6.0, 0.0)))
+        let nv = NativeView::page("<p>hello</p>")
+        let v = native(holder, nv).size(100.0, 100.0)
+        cycle_look(v, 1000.0, fn(p) { look(alpha=0.5 + 0.5 * p) }, in_box=in_box)
+      })
+    }, w=200.0, h=200.0, time=0.0, scale=2.0)
+    t.frame_at(250.0)
+    let row = collections::opt_unwrap(arr_find_first(t.drawn_instances(), fn(r) { r[5] == 9.0 }))
+    let raw = FixedArray::make(inst_size, 0.0f)
+    for i in 0..<inst_size {
+      raw[i] = row[i].to_float()
+    }
+    debug_assert(inst_has_outer_out(raw, 0), "stretched kind 9 must retain clip_out for in_box=\{in_box}")
+    debug_assert(!in_inst_clip(raw, 0, 47.0, 108.0), "(47,108) inside hole must be excluded for in_box=\{in_box}")
+    t.dispose()
+  }
+}
+
+test "cycle_look in_box border-only with kind 9 hole keeps border midpoint after ring lift" {
+  let c = Ctx::new()
+  c.width = 200.0
+  c.height = 200.0
+  c.inst = FixedArray::make(2 * inst_size, 0.0f)
+  c.ninst = 2
+  // inst 0: border ring (0..100, 0..100)
+  c.inst[0] = 0.0f
+  c.inst[1] = 0.0f
+  c.inst[2] = 100.0f
+  c.inst[3] = 100.0f
+  c.inst[5] = 0.0f
+  // inst 1: kind 9 native hole (0..60, 0..100)
+  let b1 = inst_size
+  c.inst[b1] = 0.0f
+  c.inst[b1 + 1] = 0.0f
+  c.inst[b1 + 2] = 60.0f
+  c.inst[b1 + 3] = 100.0f
+  c.inst[b1 + 5] = 9.0f
+  cycle_looks_begin()
+  let cy = CycleLook::{
+    period: 1000.0, resident: false, held: false, same_box: false, pure_turn: false,
+    node: None, wake_from: 0.0, look: fn(_) { look(rot=1.0) },
+    loc: "", spin_dir: 0, blink_from: 0.0, blink_half: 0.0, in_box: true, box_stretch: -1, box_after: -1, box_rel: None, tag_co: None,
+  }
+  debug_assert(cycle_tag(c.inst, 0, 2, cy, scale=2.0, node_box=Some((0.0, 0.0, 100.0, 100.0)), skip_from=0, skip_to=1), "tagged")
+  let tag = cycle_tag_of(c.inst, 0)
+  let chosen = collections::opt_unwrap(cycle_frame.get(tag))
+  debug_assert(chosen.box_stretch == 0 && chosen.box_after == 1, "stretch=0 after=1, got (\{chosen.box_stretch}, \{chosen.box_after})")
+  // Simulate ring lift: move border from slot 0 to slot 1 -> [hole (0), border (1)]
+  let border = inst_copy(c.inst, 0, inst_size)
+  c.inst.blit_to(c.inst, len=inst_size, src_offset=inst_size, dst_offset=0)
+  border.blit_to(c.inst, len=inst_size, src_offset=0, dst_offset=inst_size)
+  c.cycle_looks()
+  debug_assert((c.inst[inst_size + 33].to_double() - 50.0).abs() < 1.0e-3 && (c.inst[inst_size + 34].to_double() - 50.0).abs() < 1.0e-3, "border pivot after lift: (\{c.inst[inst_size + 33]}, \{c.inst[inst_size + 34]})")
+  cycle_looks_begin()
 }
