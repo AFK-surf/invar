@@ -473,3 +473,341 @@ test "drag_lost: re-entrant primary press on button inside Off preserves ViewHel
   )
   t.dispose()
 }
+
+test "drag_lost: right-click cancelling drag does not trigger on_menu on node or ancestor" {
+  let events : Array[String] = []
+  let is_dragging = signals::ref_new(false)
+  let drag_pressed = signals::ref_new(false)
+  let drag_menus = signals::ref_new(0)
+  let ancestor_menus = signals::ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(400.0).height(240.0).box(fn(col : view::View) {
+        let _ = col.width(400.0).height(240.0).on_menu(fn(_m : view::Menu) { ancestor_menus.v = ancestor_menus.v + 1 })
+        col.box(fn(d : view::View) {
+          let _ = d
+          .width(200.0)
+          .height(60.0)
+          .on_drag(
+            fn(ev : view::Drag) {
+              events.push(drag_lost_ev("A", ev))
+              match ev.kind {
+                view::DragIs::Down => is_dragging.v = true
+                view::DragIs::Off | view::DragIs::Up => is_dragging.v = false
+                _ => ()
+              }
+            },
+            captures=true,
+          )
+          .on_menu(fn(_m : view::Menu) {
+            if !is_dragging.v {
+              drag_menus.v = drag_menus.v + 1
+            }
+          })
+          d.reacts(fn() { d.pressed() }, fn(p) { drag_pressed.v = p })
+        })
+        let _ = col.box(fn(empty : view::View) {
+          let _ = empty.width(200.0).height(80.0)
+        })
+      })
+    },
+    w=400.0,
+    h=240.0,
+  )
+  t.frame(ms=16.0)
+
+  let targets = [
+    ("on_drag_node", 100.0, 30.0, 1, 0),
+    ("on_ancestor_area", 100.0, 100.0, 0, 1),
+  ]
+  for entry in targets {
+    let (label, rx, ry, want_drag_menu, want_ancestor_menu) = entry
+    events.clear()
+    is_dragging.v = false
+    drag_menus.v = 0
+    ancestor_menus.v = 0
+    // Start left drag on A and move once.
+    view_pointer(0, 100.0, 30.0, 0) |> ignore
+    view_pointer(1, 120.0, 30.0, 0) |> ignore
+    debug_assert(is_dragging.v, "\{label}: expected caller drag state active before right-click")
+    debug_assert(view_held.v is Some(Dragging(_)), "\{label}: expected active Dragging before right-click")
+    debug_assert(drag_pressed.v, "\{label}: expected A pressed during drag")
+    // Right-click down cancels the drag and must be consumed without firing on_menu.
+    let consumed = view_pointer(0, rx, ry, 2)
+    debug_assert(consumed, "\{label}: expected right-click cancel consumed")
+    debug_assert(
+      events == ["A:Down:0", "A:Moved:0", "A:Off:0"],
+      "\{label}: expected immediate Off on right-click down, got [\{drag_lost_join(events)}]",
+    )
+    debug_assert(!is_dragging.v, "\{label}: expected Off callback cleared caller drag state")
+    debug_assert(!drag_pressed.v, "\{label}: expected A released after right-click down")
+    debug_assert(view_held.v is Some(Nowhere), "\{label}: expected Nowhere after right-click down")
+    debug_assert(
+      drag_menus.v == 0 && ancestor_menus.v == 0,
+      "\{label}: right-click cancelling drag must not trigger on_menu (drag=\{drag_menus.v}, ancestor=\{ancestor_menus.v})",
+    )
+    debug_assert(
+      view_down.v is Option::None && !view_down_slot0.v && view_down2.v is Option::None && view_down_extra.is_empty(),
+      "\{label}: expected view_down state cleared on right-click cancel",
+    )
+    debug_assert(
+      view_press_origin.v is Option::None && !view_press_moved.v,
+      "\{label}: expected press origin and moved cleared on right-click cancel",
+    )
+    // Follow-up right-move, right-up, and stale left-up must produce no extra events and clear view_held.
+    view_pointer(1, rx + 20.0, ry, 2) |> ignore
+    view_pointer(2, rx, ry, 2) |> ignore
+    view_pointer(2, 140.0, 30.0, 0) |> ignore
+    debug_assert(
+      events == ["A:Down:0", "A:Moved:0", "A:Off:0"],
+      "\{label}: expected no further drag events after Off, got [\{drag_lost_join(events)}]",
+    )
+    debug_assert(
+      drag_menus.v == 0 && ancestor_menus.v == 0,
+      "\{label}: follow-up events must not trigger on_menu (drag=\{drag_menus.v}, ancestor=\{ancestor_menus.v})",
+    )
+    debug_assert(view_held.v is Option::None, "\{label}: expected view_held cleared after release")
+    // A fresh independent right-click afterwards opens on_menu normally once.
+    view_pointer(0, rx, ry, 2) |> ignore
+    view_pointer(2, rx, ry, 2) |> ignore
+    debug_assert(
+      drag_menus.v == want_drag_menu && ancestor_menus.v == want_ancestor_menu,
+      "\{label}: fresh right-click expected menus (\{want_drag_menu},\{want_ancestor_menu}), got (\{drag_menus.v},\{ancestor_menus.v})",
+    )
+    debug_assert(view_held.v is Option::None, "\{label}: expected view_held cleared after fresh right-click")
+  }
+  t.dispose()
+}
+
+test "drag_lost: right-click cancelling ViewHeld::Node hold does not trigger on_menu on ancestor or click button" {
+  let btn_pressed = signals::ref_new(false)
+  let btn_clicks = signals::ref_new(0)
+  let ancestor_menus = signals::ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(400.0).height(240.0).box(fn(col : view::View) {
+        let _ = col.width(400.0).height(240.0).on_menu(fn(_m : view::Menu) { ancestor_menus.v = ancestor_menus.v + 1 })
+        col.box(fn(btn : view::View) {
+          let _ = btn.width(200.0).height(60.0).says(view::said(view::Role::Button, label="Btn")).on_press(fn() { btn_clicks.v = btn_clicks.v + 1 })
+          btn.reacts(fn() { btn.pressed() }, fn(p) { btn_pressed.v = p })
+        })
+        let _ = col.box(fn(empty : view::View) {
+          let _ = empty.width(200.0).height(80.0)
+        })
+      })
+    },
+    w=400.0,
+    h=240.0,
+  )
+  t.frame(ms=16.0)
+
+  for entry in [("on_button", 100.0, 30.0), ("on_ancestor_area", 100.0, 100.0)] {
+    let (label, rx, ry) = entry
+    btn_clicks.v = 0
+    ancestor_menus.v = 0
+    view_pointer(0, 100.0, 30.0, 0) |> ignore
+    debug_assert(view_held.v is Some(ViewHeld::Node(_)), "\{label}: expected ViewHeld::Node")
+    debug_assert(btn_pressed.v, "\{label}: expected btn pressed")
+    let consumed = view_pointer(0, rx, ry, 2)
+    debug_assert(consumed, "\{label}: expected right-click cancel consumed")
+    debug_assert(!btn_pressed.v, "\{label}: expected btn hold cancelled on right-click down")
+    debug_assert(view_held.v is Some(Nowhere), "\{label}: expected Nowhere after right-click down")
+    debug_assert(btn_clicks.v == 0, "\{label}: right-click must not click button")
+    debug_assert(ancestor_menus.v == 0, "\{label}: right-click cancelling hold must not trigger on_menu, got \{ancestor_menus.v}")
+    debug_assert(
+      view_down.v is Option::None && !view_down_slot0.v && view_down2.v is Option::None && view_down_extra.is_empty(),
+      "\{label}: expected view_down state cleared on right-click cancel",
+    )
+    debug_assert(
+      view_press_origin.v is Option::None && !view_press_moved.v,
+      "\{label}: expected press origin and moved cleared on right-click cancel",
+    )
+    // Follow-up right-move, right-up, and stale left-up leave counts at 0 and clear view_held.
+    view_pointer(1, rx + 20.0, ry, 2) |> ignore
+    view_pointer(2, rx, ry, 2) |> ignore
+    view_pointer(2, 100.0, 30.0, 0) |> ignore
+    debug_assert(btn_clicks.v == 0, "\{label}: follow-up events must not click button")
+    debug_assert(ancestor_menus.v == 0, "\{label}: follow-up events must not trigger on_menu")
+    debug_assert(!btn_pressed.v, "\{label}: expected btn unpressed after release")
+    debug_assert(view_held.v is Option::None, "\{label}: expected view_held cleared after release")
+    // A fresh independent right-click afterwards opens on_menu normally once.
+    view_pointer(0, rx, ry, 2) |> ignore
+    view_pointer(2, rx, ry, 2) |> ignore
+    debug_assert(ancestor_menus.v == 1, "\{label}: fresh right-click expected 1 ancestor menu, got \{ancestor_menus.v}")
+    debug_assert(btn_clicks.v == 0, "\{label}: fresh right-click must not click button")
+    debug_assert(view_held.v is Option::None, "\{label}: expected view_held cleared after fresh right-click")
+  }
+  t.dispose()
+}
+
+test "drag_lost: host entry right-click cancel keeps menu away, preserves open overlay, and clears on right-up" {
+  let events : Array[String] = []
+  let is_dragging = signals::ref_new(false)
+  let drag_menus = signals::ref_new(0)
+  let ancestor_menus = signals::ref_new(0)
+  let btn_clicks = signals::ref_new(0)
+  let reenter = signals::ref_new(false)
+  let open_overlay = signals::signal(false)
+  let outside_dismisses = signals::ref_new(0)
+  let t = Tester::new(
+    fn(c : Ctx) {
+      if open_overlay.get() {
+        let ov = c.overlay("drag_rc_popup", modal=false, outside=true, fn() {
+          c.box(w=Size::Px(80.0), h=Size::Px(60.0), bg=0xFFFFFFFFL, fn() { () }) |> ignore
+        })
+        if ov.dismissed == Some(Dismiss::Outside) {
+          outside_dismisses.v = outside_dismisses.v + 1
+        }
+      }
+    },
+    tree=fn(root : view::View) {
+      let _ = root.width(400.0).height(240.0).box(fn(col : view::View) {
+        let _ = col.width(400.0).height(240.0).on_menu(fn(_m : view::Menu) { ancestor_menus.v = ancestor_menus.v + 1 })
+        let _ = col.box(fn(d : view::View) {
+          let _ = d
+          .width(200.0)
+          .height(60.0)
+          .on_drag(
+            fn(ev : view::Drag) {
+              events.push(drag_lost_ev("A", ev))
+              match ev.kind {
+                view::DragIs::Down => is_dragging.v = true
+                view::DragIs::Off | view::DragIs::Up => {
+                  is_dragging.v = false
+                  if ev.kind == view::DragIs::Off && reenter.v {
+                    reenter.v = false
+                    view_pointer(0, 100.0, 90.0, 0) |> ignore
+                  }
+                }
+                _ => ()
+              }
+            },
+            captures=true,
+          )
+          .on_menu(fn(_m : view::Menu) {
+            if !is_dragging.v {
+              drag_menus.v = drag_menus.v + 1
+            }
+          })
+        })
+        let _ = col.box(fn(b : view::View) {
+          let _ = b
+          .width(200.0)
+          .height(60.0)
+          .on_drag(fn(ev : view::Drag) { events.push(drag_lost_ev("B", ev)) }, captures=true)
+        })
+        let _ = col.box(fn(btn : view::View) {
+          let _ = btn.width(200.0).height(60.0).says(view::said(view::Role::Button, label="Plain")).on_press(fn() { btn_clicks.v = btn_clicks.v + 1 })
+        })
+      })
+    },
+    w=400.0,
+    h=240.0,
+  )
+  t.frame(ms=16.0)
+
+  // Subcase 1: no overlay open — right-click cancelling drag reports menu_kept() == true
+  // and right-up alone clears view_held immediately.
+  events.clear()
+  drag_menus.v = 0
+  ancestor_menus.v = 0
+  on_pointer(0, 150.0, 30.0, 0)
+  on_pointer(1, 160.0, 30.0, 0)
+  debug_assert(view_held.v is Some(Dragging(_)), "host_no_ov: expected active Dragging")
+  on_pointer(0, 150.0, 30.0, 2)
+  debug_assert(t.menu_kept(), "host_no_ov: expected menu_kept() == true when right-click cancels drag")
+  debug_assert(drag_menus.v == 0 && ancestor_menus.v == 0, "host_no_ov: expected no on_menu")
+  debug_assert(events == ["A:Down:0", "A:Moved:0", "A:Off:0"], "host_no_ov: expected Off, got [\{drag_lost_join(events)}]")
+  debug_assert(view_held.v is Some(Nowhere), "host_no_ov: expected Nowhere after right-down")
+  on_pointer(2, 150.0, 30.0, 2)
+  debug_assert(view_held.v is Option::None, "host_no_ov: expected view_held cleared immediately on right-up alone")
+
+  // Subcase 2: no overlay open — re-entrant hold inside Off on right-click also reports menu_kept() == true.
+  events.clear()
+  reenter.v = true
+  on_pointer(0, 150.0, 30.0, 0)
+  on_pointer(0, 150.0, 30.0, 2)
+  debug_assert(t.menu_kept(), "host_reenter: expected menu_kept() == true on re-entrant Off path")
+  debug_assert(view_held.v is Some(Dragging(_)), "host_reenter: expected B Dragging kept")
+  on_pointer(2, 150.0, 30.0, 2)
+  debug_assert(view_held.v is Some(Dragging(_)), "host_reenter: right-up must not drop B Dragging")
+  on_pointer(2, 100.0, 90.0, 0)
+  debug_assert(view_held.v is Option::None, "host_reenter: expected view_held cleared after B up")
+
+  // Subcase 3: open non-modal overlay with outside=true must not receive Dismiss::Outside
+  // when right-click interrupts an active drag; a subsequent normal press still dismisses it.
+  events.clear()
+  outside_dismisses.v = 0
+  drag_menus.v = 0
+  ancestor_menus.v = 0
+  on_pointer(0, 150.0, 30.0, 0)
+  on_pointer(1, 160.0, 30.0, 0)
+  open_overlay.set(true)
+  t.frame(ms=16.0)
+  debug_assert(view_held.v is Some(Dragging(_)), "host_ov: expected active Dragging with overlay open")
+  on_pointer(0, 150.0, 30.0, 2)
+  t.frame(ms=16.0)
+  debug_assert(t.menu_kept(), "host_ov: expected menu_kept() == true")
+  debug_assert(outside_dismisses.v == 0, "host_ov: right-click cancelling drag must not dismiss open overlay, got \{outside_dismisses.v}")
+  debug_assert(!view_press_cancelled.v, "host_ov: view_press_cancelled must be cleared after pointer_in")
+  debug_assert(drag_menus.v == 0 && ancestor_menus.v == 0, "host_ov: expected no on_menu")
+  on_pointer(2, 150.0, 30.0, 2)
+  debug_assert(view_held.v is Option::None, "host_ov: expected view_held cleared immediately on right-up alone")
+
+  // Subcase 4: re-entrant Off path with open overlay also must not dismiss open overlay.
+  events.clear()
+  outside_dismisses.v = 0
+  open_overlay.set(false)
+  t.frame(ms=16.0)
+  reenter.v = true
+  on_pointer(0, 150.0, 30.0, 0)
+  open_overlay.set(true)
+  t.frame(ms=16.0)
+  debug_assert(view_held.v is Some(Dragging(_)), "host_ov_reenter: expected active Dragging with overlay open")
+  on_pointer(0, 150.0, 30.0, 2)
+  t.frame(ms=16.0)
+  debug_assert(t.menu_kept(), "host_ov_reenter: expected menu_kept() == true")
+  debug_assert(outside_dismisses.v == 0, "host_ov_reenter: re-entrant Off must not dismiss open overlay, got \{outside_dismisses.v}")
+  debug_assert(!view_press_cancelled.v, "host_ov_reenter: view_press_cancelled must be cleared after pointer_in")
+  on_pointer(2, 150.0, 30.0, 2)
+  on_pointer(2, 100.0, 90.0, 0)
+  debug_assert(view_held.v is Option::None, "host_ov_reenter: expected view_held cleared")
+
+  // Subcase 5: normal press outside the overlay still dismisses it once.
+  outside_dismisses.v = 0
+  btn_clicks.v = 0
+  on_pointer(0, 150.0, 150.0, 0)
+  t.frame(ms=16.0)
+  debug_assert(outside_dismisses.v == 1, "host_ov_normal: normal outside press must dismiss overlay once, got \{outside_dismisses.v}")
+  on_pointer(2, 150.0, 150.0, 0)
+  debug_assert(btn_clicks.v == 1, "host_ov_normal: expected plain button click once, got \{btn_clicks.v}")
+  t.dispose()
+}
+
+test "drag_lost: host entry right-click cancel of ViewHeld::Node keeps menu away without clicking" {
+  let btn_clicks = signals::ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.width(300.0).height(120.0).box(fn(btn : view::View) {
+        let _ = btn.width(200.0).height(60.0).says(view::said(view::Role::Button, label="Plain")).on_press(fn() { btn_clicks.v = btn_clicks.v + 1 })
+      })
+    },
+    w=300.0,
+    h=120.0,
+  )
+  t.frame(ms=16.0)
+  on_pointer(0, 100.0, 30.0, 0)
+  debug_assert(view_held.v is Some(ViewHeld::Node(_)), "host_node: expected ViewHeld::Node")
+  on_pointer(0, 100.0, 30.0, 2)
+  debug_assert(t.menu_kept(), "host_node: expected menu_kept() == true when right-click cancels hold")
+  debug_assert(btn_clicks.v == 0, "host_node: expected no button click")
+  debug_assert(view_held.v is Some(Nowhere), "host_node: expected Nowhere after right-down")
+  on_pointer(2, 100.0, 30.0, 2)
+  debug_assert(view_held.v is Option::None, "host_node: expected view_held cleared immediately on right-up alone")
+  // Subsequent plain right-click with no on_menu leaves the menu to the host.
+  on_pointer(0, 100.0, 30.0, 2)
+  debug_assert(!t.menu_kept(), "host_node: fresh right-click on plain button leaves menu to host")
+  on_pointer(2, 100.0, 30.0, 2)
+  debug_assert(view_held.v is Option::None, "host_node: expected view_held cleared")
+  t.dispose()
+}
