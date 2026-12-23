@@ -1338,21 +1338,13 @@ static void refuse_download(MBNative *v, WKDownload *d) {
   return NULL;
 }
 
-// The frame showing now, for snapshots (the last one copied when no new one came); retained, or NULL.
+// The frame showing now, for snapshots (the last one copied when no new one came), in sRGB; retained, or NULL.
 - (CGImageRef)copyFrame {
   CVPixelBufferRef pb = NULL;
   CGImageRef img = [self copyShownImage:&pb];
   if (img) return img;
   if (!pb) return NULL;
-  CVPixelBufferLockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
-  size_t w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb);
-  CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-  CGContextRef c = CGBitmapContextCreate(CVPixelBufferGetBaseAddress(pb), w, h, 8, CVPixelBufferGetBytesPerRow(pb),
-                                         cs, kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
-  img = c ? CGBitmapContextCreateImage(c) : NULL;
-  if (c) CGContextRelease(c);
-  CGColorSpaceRelease(cs);
-  CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+  img = mb_apple_frame_picture(NULL, pb, 0);
   CVPixelBufferRelease(pb);
   return img;
 }

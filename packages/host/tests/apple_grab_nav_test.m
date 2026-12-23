@@ -158,6 +158,121 @@ static void test_apple_grab(void) {
   }
 }
 
+// Twelve patches, 40 by 40: eight greys, then a red, a green, a blue and a yellow.
+static const uint8_t patches[12][3] = {
+    {32, 32, 32},    {64, 64, 64},    {96, 96, 96},    {128, 128, 128}, {160, 160, 160}, {192, 192, 192},
+    {224, 224, 224}, {255, 255, 255}, {192, 64, 64},   {64, 160, 80},   {48, 96, 192},   {192, 160, 64}};
+
+static CVPixelBufferRef make_patches(CFStringRef primaries, CFStringRef transfer) {
+  CVPixelBufferRef pb = NULL;
+  if (CVPixelBufferCreate(NULL, 480, 40, kCVPixelFormatType_32BGRA, NULL, &pb) != kCVReturnSuccess) return NULL;
+  CVPixelBufferLockBaseAddress(pb, 0);
+  uint8_t *base = CVPixelBufferGetBaseAddress(pb);
+  for (size_t y = 0; y < 40; y++) {
+    for (size_t x = 0; x < 480; x++) {
+      uint8_t *p = base + y * CVPixelBufferGetBytesPerRow(pb) + x * 4;
+      for (int i = 0; i < 3; i++) p[i] = patches[x / 40][2 - i];
+      p[3] = 255;
+    }
+  }
+  CVPixelBufferUnlockBaseAddress(pb, 0);
+  if (primaries) CVBufferSetAttachment(pb, kCVImageBufferColorPrimariesKey, primaries, kCVAttachmentMode_ShouldPropagate);
+  if (transfer) CVBufferSetAttachment(pb, kCVImageBufferTransferFunctionKey, transfer, kCVAttachmentMode_ShouldPropagate);
+  return pb;
+}
+
+// The middle of each patch of `img`, drawn as apple_image.m draws a picture it decodes (rgba_context, into sRGB).
+static void read_patches(CGImageRef img, int out[12][3]) {
+  static uint8_t px[40][480][4];
+  memset(px, 0, sizeof px);
+  CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+  CGContextRef c = CGBitmapContextCreate(px, 480, 40, 8, 480 * 4, cs,
+                                         kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+  CGColorSpaceRelease(cs);
+  CGContextDrawImage(c, CGRectMake(0, 0, 480, 40), img);
+  CGContextRelease(c);
+  for (int i = 0; i < 12; i++) for (int k = 0; k < 3; k++) out[i][k] = px[20][i * 40 + 20][k];
+}
+
+// The most `got` is off `want` in a channel, over the first `n` patches, and their sum.
+static int patches_off(int got[12][3], const int want[12][3], int n, int *sum) {
+  int most = 0;
+  *sum = 0;
+  for (int i = 0; i < n; i++) {
+    for (int k = 0; k < 3; k++) {
+      int d = abs(got[i][k] - want[i][k]);
+      most = d > most ? d : most;
+      *sum += d;
+    }
+  }
+  return most;
+}
+
+// A video's frame, as a picture and as its JPEG decoded again, is as the player's own layer shows it. What each `shown`
+// says was read, in sRGB, off a window playing these patches in an AVPlayerLayer (macOS 27, a screen with no headroom).
+static void test_apple_grab_colors(void) {
+#define GREY(v) {v, v, v}
+  static const int as_is[12][3] = {GREY(32), GREY(64), GREY(96), GREY(128), GREY(160), GREY(192), GREY(224), GREY(255),
+                                   {192, 64, 64}, {64, 160, 80}, {48, 96, 192}, {192, 160, 64}};
+  static const int bt709[12][3] = {GREY(34), GREY(73), GREY(106), GREY(139), GREY(169), GREY(198), GREY(227), GREY(254),
+                                   {197, 73, 72}, {72, 169, 90}, {55, 107, 198}, {198, 169, 73}};
+  static const int p3[12][3] = {GREY(34), GREY(73), GREY(106), GREY(139), GREY(169), GREY(198), GREY(227), GREY(254),
+                                {214, 60, 66}, {0, 172, 80}, {30, 109, 205}, {204, 167, 49}};
+  static const int pq[12][3] = {GREY(19), GREY(46), GREY(88), GREY(146), GREY(205), GREY(254), GREY(255), GREY(255),
+                                {255, 0, 0}, {0, 212, 0}, {0, 44, 255}, {255, 133, 0}};
+  static const int hlg[12][3] = {GREY(24), GREY(50), GREY(76), GREY(104), GREY(138), GREY(179), GREY(219), GREY(255),
+                                 {220, 0, 49}, {0, 137, 56}, {0, 77, 177}, {209, 132, 26}};
+#undef GREY
+  const struct {
+    const char *name;
+    CFStringRef primaries, transfer;
+    const int (*shown)[3];
+    int most;  // (how far off it may be; -1: nearer than the bytes read as sRGB are: the system maps HDR its own way)
+  } rows[] = {
+      {"untagged", NULL, NULL, as_is, 1},
+      {"sRGB", kCVImageBufferColorPrimaries_ITU_R_709_2, kCVImageBufferTransferFunction_sRGB, as_is, 2},
+      {"BT.709", kCVImageBufferColorPrimaries_ITU_R_709_2, kCVImageBufferTransferFunction_ITU_R_709_2, bt709, 2},
+      {"P3", kCVImageBufferColorPrimaries_P3_D65, kCVImageBufferTransferFunction_ITU_R_709_2, p3, 2},
+      {"PQ", kCVImageBufferColorPrimaries_ITU_R_2020, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ, pq, -1},
+      {"HLG", kCVImageBufferColorPrimaries_ITU_R_2020, kCVImageBufferTransferFunction_ITU_R_2100_HLG, hlg, -1},
+  };
+  for (size_t r = 0; r < sizeof rows / sizeof rows[0]; r++) {
+    // (the space it carries, else its tags alone)
+    for (int carried = 0; carried < 2; carried++) {
+      CVPixelBufferRef pb = make_patches(rows[r].primaries, rows[r].transfer);
+      CHECK(pb != NULL);
+      if (!pb) continue;
+      if (carried) {
+        CGColorSpaceRef cs = mb_apple_frame_color_space(pb);
+        CVBufferRemoveAllAttachments(pb);
+        CVBufferSetAttachment(pb, kCVImageBufferCGColorSpaceKey, cs, kCVAttachmentMode_ShouldPropagate);
+        CGColorSpaceRelease(cs);
+      }
+      NSData *jpeg = mb_apple_encode_frame_jpeg(NULL, pb, 0);
+      CGImageSourceRef from = jpeg ? CGImageSourceCreateWithData((__bridge CFDataRef)jpeg, NULL) : NULL;
+      CGImageRef both[2] = {mb_apple_frame_picture(NULL, pb, 0), from ? CGImageSourceCreateImageAtIndex(from, 0, NULL) : NULL};
+      for (int i = 0; i < 2; i++) {
+        CHECK(both[i] != NULL);
+        if (!both[i]) continue;
+        int got[12][3], bytes[12][3], sum, raw;
+        read_patches(both[i], got);
+        CGImageRelease(both[i]);
+        int most = patches_off(got, rows[r].shown, 12, &sum);
+        for (int p = 0; p < 12; p++) for (int k = 0; k < 3; k++) bytes[p][k] = patches[p][k];
+        patches_off(bytes, rows[r].shown, 12, &raw);
+        // (a JPEG rounds once more)
+        if (rows[r].most >= 0 ? most > rows[r].most + i : sum * 3 > raw * 2) {
+          fprintf(stderr, "%s, %s: %d off in a channel, %d in all (read as sRGB: %d)\n", rows[r].name, i ? "JPEG" : "picture",
+                  most, sum, raw);
+          failed = 1;
+        }
+      }
+      if (from) CFRelease(from);
+      CVPixelBufferRelease(pb);
+    }
+  }
+}
+
 static void test_ios_nav_state(void) {
   // 1. Overflow probe matrix.
   NSString *lkeyA = @"669x951/1/1/2/L/5/1";
@@ -931,6 +1046,7 @@ static void test_ios_nav_overflow(void) {
 int main(void) {
   @autoreleasepool {
     test_apple_grab();
+    test_apple_grab_colors();
     test_ios_nav_state();
     test_ios_nav_overflow();
   }
