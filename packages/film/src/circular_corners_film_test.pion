@@ -23,33 +23,43 @@ fn ccf_rgba(px : FixedArray[Byte], w : Int, x : Int, y : Int) -> (Int, Int, Int,
 }
 
 fn ccf_render(w : Int, h : Int, tag : String, build : (view::View) -> Unit) -> FixedArray[Byte] {
-  let png_path = film_test_tmp("invar_circ_film_\{tag}_\{process_id()}.png")
-  let ok = picture(
-    build,
-    path=png_path,
-    w=w.to_double(),
-    h=h.to_double(),
-    scale=2.0,
-    dark=false,
-  )
-  ccf_check(ok, "film::picture must succeed for " + tag)
-  host::install()
-  let img_id = hostapi::image_load(png_path, 512)
-  ccf_check(img_id > 0, "image_load must return positive id for " + tag)
-  let info = FixedArray::make(4, 0.0)
-  let mut st = hostapi::image_info(img_id, info)
-  let mut tries = 0
-  while st == 0 && tries < 100 {
-    host::pump_main_loop(10.0)
-    st = hostapi::image_info(img_id, info)
-    tries += 1
-  }
-  let _ = remove_file(png_path)
-  ccf_check(st == 1, "decoded PNG must reach ready state for " + tag)
+  let wf = w.to_double()
+  let hf = h.to_double()
+  let scale = 2.0
   let pw = w * 2
   let ph = h * 2
+  let prev_init = hostapi::host()
+  hostapi::set_host(offscreen_native_host(prev_init))
+  let ok_init = init_offscreen(wf, hf, scale)
+  hostapi::set_host(prev_init)
+  ccf_check(ok_init, "init_offscreen must succeed for " + tag)
+  let fault_scope = view::faults_enter()
+  host::set_offscreen_gamut(Some(false))
+  let t = native_tester(build, wf, hf, scale, Option::None, true, 0, false, false, 0.0)
+  t.set_frame_period(1000.0 / 60.0)
+  let ok_scrolls = scrolls_ok(t, "ccf_" + tag)
+  let mut gates_ok = ok_scrolls && fault_scope.faults().length() == 0
   let px = FixedArray::make(pw * ph * 4, 0 as Byte)
-  ccf_check(hostapi::image_pixels(img_id, px), "image_pixels must read back RGBA pixels for " + tag)
+  let ok_px = if gates_ok {
+    let scene = snapshot_scene(t, wf, hf, scale)
+    let (r, g, b) = clear_rgb_from_theme(false, p3=scene.frame_p3)
+    let (inst, count) = prepare_metal_instances(scene)
+    if fault_scope.faults().length() > 0 {
+      gates_ok = false
+      false
+    } else {
+      let native = host::native_host()
+      host::set_offscreen_gamut(Some(scene.frame_p3))
+      (native.drawn_pixels_of)(inst, count, r, g, b, scale, pw, ph, px)
+    }
+  } else {
+    false
+  }
+  host::set_offscreen_gamut(None)
+  dispose_keeping_atlas(t, scale)
+  let ok_faults = view_faults_ok(fault_scope.exit(), "ccf_" + tag, true)
+  ccf_check(gates_ok && ok_faults, "ccf gates must pass for " + tag)
+  ccf_check(ok_px, "drawn_pixels_of must read back RGBA pixels for " + tag)
   px
 }
 
