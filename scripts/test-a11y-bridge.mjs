@@ -993,6 +993,139 @@ check("flush handles child queued before parent and deep >64 ancestor chains acc
   });
 });
 
+check("virtual list scroll mounting/unmounting a card keeps siblings debounced and places new card immediately", () => {
+  withFakeClock(({ advanceBy, pendingCount }) => {
+    send(tree(true, [
+      node(0, "Region", { kids: [1] }),
+      node(1, "Group", { label: "list", x: 0, y: 0, w: 320, h: 400, kids: [10, 11, 12] }),
+      node(10, "Group", { label: "card-0", x: 0, y: 0, w: 300, h: 80, kids: [100] }),
+      node(100, "Text", { label: "old", x: 10, y: 12, w: 100, h: 16 }),
+      node(11, "Group", { label: "card-1", x: 0, y: 100, w: 300, h: 80, kids: [110] }),
+      node(110, "Text", { label: "keep-1", x: 10, y: 14, w: 100, h: 16 }),
+      node(12, "Group", { label: "card-2", x: 0, y: 200, w: 300, h: 80, kids: [120] }),
+      node(120, "Text", { label: "keep-2", x: 10, y: 16, w: 100, h: 16 }),
+    ]));
+    const list = elOf(1);
+    const oldCard = elOf(10), oldChild = elOf(100);
+    const keep1 = elOf(11), keep1Child = elOf(110);
+    const keep2 = elOf(12), keep2Child = elOf(120);
+    resetCssWrites(list, oldCard, oldChild, keep1, keep1Child, keep2, keep2Child);
+    const prevTreeLen = root().dataset.treeLen;
+
+    // Scroll frame: list moves y 0 -> -40, unmounts card 10, mounts card 13 with descendant 130.
+    const scrollWire = tree(false, [
+      node(1, "Group", { label: "list", x: 0, y: -40, w: 320, h: 400, kids: [11, 12, 13] }),
+      node(13, "Group", { label: "card-3", x: 0, y: 300, w: 300, h: 80, kids: [130] }),
+      node(130, "Text", { label: "new-3", x: 10, y: 18, w: 100, h: 16 }),
+    ]);
+    send(scrollWire);
+
+    // Unmounted card removed and DOM order matches kids.
+    assert.equal(elOf(10), null);
+    assert.equal(elOf(100), null);
+    assert.equal(oldCard.parentNode, null);
+    assert.equal(oldChild.parentNode, null);
+    assert.deepEqual(list.children.map((c) => Number(c.dataset.a11yId)), [11, 12, 13]);
+    assert.equal(root().dataset.treeLen, String(scrollWire.length));
+    assert.notEqual(root().dataset.treeLen, prevTreeLen);
+
+    // Scroll container and unchanged siblings/descendants stay debounced on the scroll frame.
+    assert.equal(pendingCount(), 1);
+    assert.equal(
+      list.cssTextWrites + keep1.cssTextWrites + keep1Child.cssTextWrites + keep2.cssTextWrites + keep2Child.cssTextWrites,
+      0,
+      "unchanged siblings and scroll container must not flush synchronously",
+    );
+    assert.equal(oldCard.cssTextWrites + oldChild.cssTextWrites, 0);
+
+    // Newly mounted card and descendant immediately receive exact absolute coordinates with new container y.
+    const newCard = elOf(13), newChild = elOf(130);
+    assert.equal(newCard.cssTextWrites, 1);
+    assert.equal(newChild.cssTextWrites, 1);
+    assert.equal(leftPx(newCard), "0");
+    assert.equal(topPx(newCard), "260");
+    assert.equal(leftPx(newChild), "10");
+    assert.equal(topPx(newChild), "278");
+
+    // Still debounced at +249ms.
+    advanceBy(249);
+    assert.equal(
+      list.cssTextWrites + keep1.cssTextWrites + keep1Child.cssTextWrites + keep2.cssTextWrites + keep2Child.cssTextWrites,
+      0,
+      "still debounced at +249ms",
+    );
+
+    // At +250ms, container and unchanged siblings flush once; new card short-circuits with 0 extra writes.
+    advanceBy(1);
+    assert.equal(pendingCount(), 0);
+    assert.equal(list.cssTextWrites, 1);
+    assert.equal(keep1.cssTextWrites, 1);
+    assert.equal(keep1Child.cssTextWrites, 1);
+    assert.equal(keep2.cssTextWrites, 1);
+    assert.equal(keep2Child.cssTextWrites, 1);
+    assert.equal(topPx(list), "-40");
+    assert.equal(topPx(keep1), "60");
+    assert.equal(topPx(keep1Child), "74");
+    assert.equal(topPx(keep2), "160");
+    assert.equal(topPx(keep2Child), "176");
+    assert.equal(newCard.cssTextWrites, 1, "new card short-circuits with 0 extra writes on flush");
+    assert.equal(newChild.cssTextWrites, 1, "new card descendant short-circuits with 0 extra writes on flush");
+    assert.equal(oldCard.cssTextWrites + oldChild.cssTextWrites, 0);
+  });
+});
+
+check("unrelated node add/remove in the same batch does not break another scroller's debounce", () => {
+  withFakeClock(({ advanceBy, pendingCount }) => {
+    send(tree(true, [
+      node(0, "Region", { kids: [1, 20] }),
+      node(1, "Group", { label: "scroller", x: 0, y: 0, w: 300, h: 400, kids: [2] }),
+      node(2, "Button", { label: "row", x: 12, y: 20, w: 200, h: 40, kids: [3] }),
+      node(3, "Text", { label: "title", x: 4, y: 6, w: 120, h: 16 }),
+      node(20, "Text", { label: "badge-a", x: 250, y: 10, w: 40, h: 16 }),
+    ]));
+    const scroller = elOf(1), row = elOf(2), title = elOf(3), badgeA = elOf(20);
+    resetCssWrites(scroller, row, title, badgeA);
+
+    // Same batch adds unrelated node 21 while scroller only moves y 0 -> -24.
+    const addWire = tree(false, [
+      node(0, "Region", { kids: [1, 20, 21] }),
+      node(1, "Group", { label: "scroller", x: 0, y: -24, w: 300, h: 400, kids: [2] }),
+      node(21, "Text", { label: "badge-b", x: 250, y: 30, w: 40, h: 16 }),
+    ]);
+    send(addWire);
+    assert.equal(pendingCount(), 1);
+    assert.equal(scroller.cssTextWrites + row.cssTextWrites + title.cssTextWrites, 0, "add must not break scroller debounce");
+    assert.equal(elOf(21).cssTextWrites, 1);
+    assert.equal(topPx(elOf(21)), "30");
+    assert.equal(root().dataset.treeLen, String(addWire.length));
+
+    advanceBy(100);
+    // Same batch removes unrelated node 20 while scroller moves y -24 -> -48.
+    const remWire = tree(false, [
+      node(0, "Region", { kids: [1, 21] }),
+      node(1, "Group", { label: "scroller", x: 0, y: -48, w: 300, h: 400, kids: [2] }),
+    ]);
+    send(remWire);
+    assert.equal(elOf(20), null);
+    assert.equal(badgeA.parentNode, null);
+    assert.equal(pendingCount(), 1);
+    assert.equal(scroller.cssTextWrites + row.cssTextWrites + title.cssTextWrites, 0, "remove must not break scroller debounce");
+    assert.equal(root().dataset.treeLen, String(remWire.length));
+
+    advanceBy(249);
+    assert.equal(scroller.cssTextWrites + row.cssTextWrites + title.cssTextWrites, 0, "still debounced at +249ms");
+    advanceBy(1);
+    assert.equal(pendingCount(), 0);
+    assert.equal(scroller.cssTextWrites, 1);
+    assert.equal(row.cssTextWrites, 1);
+    assert.equal(title.cssTextWrites, 1);
+    assert.equal(topPx(scroller), "-48");
+    assert.equal(topPx(row), "-28");
+    assert.equal(topPx(title), "-22");
+    assert.equal(elOf(21).cssTextWrites, 1);
+  });
+});
+
 if (failures) {
   console.error(`${failures} a11y bridge test(s) failed`);
   process.exit(1);
