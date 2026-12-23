@@ -59,6 +59,7 @@ struct ObserveBook {
   mut pointer_telling : Bool
   mut pointer_again : Bool
   mut pointer_gen : Int
+  mut move_owed : Bool
 }
 
 ///|
@@ -82,6 +83,7 @@ fn Tree::observe_book(self : Tree) -> ObserveBook {
         pointer_telling: false,
         pointer_again: false,
         pointer_gen: 0,
+        move_owed: false,
       }
       self.observe = Some(b)
       b
@@ -126,6 +128,29 @@ fn Tree::after_layout_wake(self : Tree, book : ObserveBook) -> Unit {
 }
 
 ///|
+fn Tree::after_pending(self : Tree) -> Bool {
+  self.observe is Some(book) && book.after is Some(_)
+}
+
+///|
+/// Can the host publish a hit now? A check from on_hand that finds
+/// callbacks pending requests a fresh hand once they finish.
+/// When the host has a new sample, place the pointer now so the last
+/// layout pass sees it. Its target gets the move only when followed.
+pub fn Tree::hand_ready(self : Tree, point~ : Option[(Double, Double)] = None) -> Bool {
+  guard self.observe is Some(book) && book.after is Some(_) else { return true }
+  if point is Some((x, y)) && (self.pointer_x != x || self.pointer_y != y) {
+    book.move_owed = true
+    self.pointer_is(x, y)
+  }
+  if self.handing {
+    self.hand_owed = true
+    self.hand_owed_at = dmax(self.hand_owed_at, self.hand_at)
+  }
+  false
+}
+
+///|
 /// Only a frame or bring_to reaches here. A nested measurement must neither
 /// take the queue nor reset the budget for callbacks registered from it.
 fn Tree::after_layout_now(self : Tree, book : ObserveBook, upto : Double) -> Unit {
@@ -146,12 +171,15 @@ fn Tree::after_layout_now(self : Tree, book : ObserveBook, upto : Double) -> Uni
       })
     })
     if self.gone { break }
+    // Even a cancelled callback can be the last thing holding back a
+    // placement. A clean tree would skip the pointer pass in laid_out.
+    if (self.pointer_again || self.bars_due) && book.after is Option::None { self.due = true }
     if self.due { self.laid_more(upto) }
     if !self.gone && self.pointer_x >= 0.0 && self.hits != hits && !self.hand_owed {
       self.hand_owed = true
       self.hand_owed_at = upto
     }
-    if self.hand_owed && !self.gone { self.hand_laid_out(upto) }
+    if self.hand_owed && !self.gone && book.after is Option::None { self.hand_laid_out(upto) }
   }
   book.running_after = false
   if book.after is Some(_) { self.observed_marked() }

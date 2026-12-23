@@ -284,3 +284,89 @@ test "after layout: a synchronous host cannot drain a frame while the event is o
   debug_assert(calls.v == 1 && !t.told_since(), "once when safe: \{calls.v}")
   t.dispose()
 }
+
+test "after layout: a still pointer is told by the next frame when callbacks use up the pass budget" {
+  let t = Tree::new(fn(_) { () })
+  let width = signals::signal(20.0)
+  let box = t.root().box(fn(v) {
+    v.width(fn() { Some(width.get()) }).height(40.0).on_press(fn() { })
+  })
+  let over = signals::ref_new(false)
+  box.reacts(fn() { box.pointer_within() }, fn(p) { over.v = p })
+  t.frame(200.0, 200.0, now=0.0)
+  t.point_at(50.0, 10.0)
+  let calls = signals::ref_new(0)
+  let again : signals::Ref[() -> Unit] = ref_new(fn() { })
+  again.v = fn() {
+    calls.v += 1
+    if calls.v <= laid_passes_most { box.after_layout(again.v) }
+  }
+  t.on_hand(fn(at) {
+    t.bring_to(at)
+    if t.hand_ready() { t.point_at(50.0, 10.0) }
+  })
+  t.event(10.0, fn() {
+    box.after_layout(again.v)
+    width.set(80.0)
+  })
+  t.frame(200.0, 200.0, now=10.0)
+  debug_assert(calls.v == laid_passes_most && t.due && !over.v && !box.pointed(), "one batch left: \{calls.v}")
+  t.frame(200.0, 200.0, now=20.0)
+  debug_assert(calls.v == laid_passes_most + 1 && over.v && box.pointed() && !t.pointer_again && !t.hand_owed, "last placement published")
+  t.dispose()
+}
+
+test "after layout: cancelling a callback still publishes a change to presses alone" {
+  let active = signals::signal(false)
+  let front = signals::ref_new(false)
+  let back = signals::ref_new(false)
+  let t = Tree::new(fn(root) {
+    root.reacts(fn() { root.pointer_within() }, fn(_) { })
+    root.box(fn(b) {
+      b.size(100.0, 100.0)
+      b.reacts(fn() { b.bar_near(16.0) }, fn(v) { back.v = v })
+    })
+    root.box(fn(b) {
+      b.over(true, edges=(Some(0.0), Some(0.0), None, None)).size(100.0, 100.0).presses(active)
+      b.reacts(fn() { b.bar_near(16.0) }, fn(v) { front.v = v })
+    })
+  })
+  t.frame(200.0, 200.0, now=0.0)
+  t.point_at(95.0, 20.0)
+  debug_assert(back.v && !front.v, "back first")
+  t.event_said(10.0, fn() { }, fn() {
+    active.set(true)
+    let cancel = t.root().after_layout(fn() { debug_assert(false, "cancelled") })
+    cancel()
+  }, more=true)
+  t.frame(200.0, 200.0, now=10.0)
+  debug_assert(front.v && !back.v && !t.bars_due, "front=\{front.v} back=\{back.v} bars=\{t.bars_due} again=\{t.pointer_again} due=\{t.due}")
+  t.dispose()
+}
+
+test "after layout: a scrollbar alone never sees the intermediate row" {
+  for within in [false, true] {
+    let off = signals::signal(0.0)
+    let told : Array[String] = []
+    let t = Tree::new(fn(_) { })
+    let root = t.root()
+    if within { root.reacts(fn() { root.pointer_within() }, fn(_) { }) }
+    let spacer = root.box(fn(v) { v.height(40.0) })
+    for name in ["a", "b"] {
+      root.box(fn(v) {
+        v.size(100.0, 40.0).offset(fn() { (0.0, off.get()) })
+        v.reacts(fn() { v.bar_near(16.0) }, fn(on) { if on { told.push(name) } })
+      })
+    }
+    t.frame(200.0, 200.0, now=0.0)
+    t.point_at(95.0, 60.0)
+    t.event(10.0, fn() {
+      spacer.height(0.0)
+      root.after_layout(fn() { off.set(40.0) })
+    })
+    t.frame(200.0, 200.0, now=10.0)
+    let s = told.join(",")
+    debug_assert(s == "a" && !t.bars_due, "within=\{within} near \{s}")
+    t.dispose()
+  }
+}

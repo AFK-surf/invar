@@ -470,6 +470,9 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
     view_point_seen.v = (-1, false, -1)
     view_words_rescaled()
   }
+  if was_batched && view_app.v is Some(tree) {
+    tree.hand_ready(point=view_point.v) |> ignore
+  }
   window_zoom_drawn.v = z
   let (w, h, scale) = (w / z, h / z, scale * z)
   let c = g()

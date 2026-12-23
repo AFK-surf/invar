@@ -1140,6 +1140,10 @@ fn Tree::laid_left(self : Tree) -> Bool {
 /// Run `withins_told()` under `withins_passing`, draining any re-entrant `pointer_again` moves/scrolls,
 /// then settle layout/bars only if a pointer observer actually changed or `bars_due` was marked.
 fn Tree::withins_tell_guarded(self : Tree) -> Unit {
+  if self.pointer_x >= 0.0 && self.after_pending() {
+    self.pointer_again = true
+    return
+  }
   self.withins_passing = true
   let mut changed = false
   let mut passes = 0
