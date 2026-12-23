@@ -91,3 +91,40 @@ test "direction column: an overflowing child with automatic margins keeps the ri
     tree.dispose()
   }
 }
+
+test "direction column: what each, show and pick lay over a card stands by the card's own edges either way round" {
+  for how in 0..<3 {
+    let tree = Tree::new(fn(_) { })
+    let root = tree.root()
+    let d = signals::signal(Some(Direction::Rtl))
+    ignore(root.dir(fn() { d.get() }))
+    let on = signals::signal(false)
+    let made : Array[View] = []
+    let card = root.box(fn(v) { ignore(v.width(200.0).height(100.0)) })
+    let corner = fn(row : View) {
+      made.push(row.box(fn(v) { ignore(v.over_logical((None, Some(10.0), Some(10.0), None)).width(50.0).height(20.0)) }))
+    }
+    if how == 0 {
+      card.each(fn() { if on.get() { [1] } else { [] } }, fn(i : Int) -> Int { i }, fn(row, _item) { corner(row) })
+    } else if how == 1 {
+      card.show(fn() -> Bool { on.get() }, fn(row) { corner(row) })
+    } else {
+      card.pick(fn() { on.get() }, fn(row, up : Bool) { if up { corner(row) } })
+    }
+    tree.frame(200.0, 100.0, now=0.0)
+    on.set(true)
+    tree.frame(200.0, 100.0, now=16.0)
+    let at = fn(x : Double, said : String) {
+      let r = made[0].rect()
+      debug_assert(r.0 == x && r.1 == 70.0 && r.2 == 50.0 && r.3 == 20.0, "\{how} \{said}: \{r.0} \{r.1} \{r.2} \{r.3}")
+    }
+    at(10.0, "rtl")
+    d.set(Some(Direction::Ltr))
+    tree.frame(200.0, 100.0, now=32.0)
+    at(140.0, "turned ltr")
+    d.set(Some(Direction::Rtl))
+    tree.frame(200.0, 100.0, now=48.0)
+    at(10.0, "and back")
+    tree.dispose()
+  }
+}
