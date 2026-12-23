@@ -219,15 +219,18 @@ pub fn NodeWay::go_ms(self : NodeWay, n : view::View, to : Double, ms : Double, 
 }
 
 ///|
-/// On a way from `from` to `to` as `spec` says from the moment `at` (a cause's), as fast as it went at that moment on
-/// the way it was on (its place carried over into the new terms: `from`), its end a moment of `n`'s.
+/// Start at `from` at the moment `at` and tell `n` when the way ends. An explicit `velocity` is in units per second.
+/// Pass zero to start at rest. An omitted or nonfinite velocity keeps the previous way's speed at `at`.
 
-pub fn NodeWay::put_at(self : NodeWay, n : view::View, from : Double, to : Double, spec : Spec, at : Double, loc~ : String = "") -> Unit {
+pub fn NodeWay::put_at(self : NodeWay, n : view::View, from : Double, to : Double, spec : Spec, at : Double, velocity? : Double, loc~ : String = "") -> Unit {
   self.stop()
   if self.prev_path is Some(_) || self.targets is Some(_) {
     self.turns_cleared()
   }
-  let (_, v) = self.way.at(at)
+  let v = match speed_said(velocity) {
+    Some(speed) => speed
+    None => self.way.velocity_at(at)
+  }
   self.way.put(from, loc=loc)
   self.way.go(to, spec, at=at, velocity=v, loc=loc)
   self.arm(n)
@@ -238,14 +241,7 @@ pub fn NodeWay::put_at(self : NodeWay, n : view::View, from : Double, to : Doubl
 /// a moment of `n`'s: set off anew from its start.
 
 pub fn NodeWay::go_from(self : NodeWay, n : view::View, from : Double, to : Double, spec : Spec, at? : Double, loc~ : String = "") -> Unit {
-  self.stop()
-  if self.prev_path is Some(_) || self.targets is Some(_) {
-    self.turns_cleared()
-  }
-  let start = at.unwrap_or(n.cause_at())
-  self.way.put(from, loc=loc)
-  self.way.go(to, spec, at=start, loc=loc)
-  self.arm(n)
+  self.put_at(n, from, to, spec, at.unwrap_or(n.cause_at()), velocity=0.0, loc=loc)
 }
 
 ///|
