@@ -14,7 +14,14 @@ pub fn Tester::focus_visible_faults(self : Tester) -> Array[String] {
     Some(id) => id
     Option::None => return []
   }
-  let held = cached_tree_drawn_held(tree)
+  let (held, scales, walk_alphas) = if tree_drawn_held_cache.v.0 {
+    tree_drawn_held_all(tree, false)
+  } else {
+    let sc : Array[Double] = []
+    let wa : Array[Double] = []
+    let h = tree.drawn_held(scales=sc, walk_alphas=wa)
+    (h, sc, wa)
+  }
   let n = held.length()
   let mut found = -1
   let mut i = 0
@@ -29,6 +36,89 @@ pub fn Tester::focus_visible_faults(self : Tester) -> Array[String] {
     return ["focus_visible: \{gate_label_id(tree, fid)} is focused but not drawn"]
   }
   let d = held[found].0
+  let (eff_own, eff_sub) = held_effective_alphas(tree, held, walk_alphas, g().clock)
+  if eff_sub[found] <= unseen_alpha {
+    return ["focus_visible: \{gate_label(tree, d)} is focused but hidden or faded out (alpha=\{eff_sub[found]})"]
+  }
+  if eff_own[found] <= unseen_alpha {
+    // Own visual_look fades only this node's painting, not its descendants; keep a focusable container passing
+    // when at least one descendant remains visibly drawn inside ancestor clips and the viewport.
+    let mut has_visible_desc = false
+    let mut j = found + 1
+    while j < n {
+      let mut p = held[j].1
+      while p > found {
+        p = held[p].1
+      }
+      if p == found && eff_own[j] > unseen_alpha {
+        let cd = held[j].0
+        let words_visible = cd.words.length() > 0 && (cd.ink & 0xFFL) != 0L
+        let mut runs_visible = false
+        for r in cd.runs {
+          if r.drawing is Some(_) {
+            runs_visible = true
+            break
+          }
+          if r.text.length() > 0 {
+            let ink = if r.color != 0L {
+              r.color
+            } else if r.link != "" {
+              cd.runs_look.link
+            } else if r.code && cd.runs_look.code_ink != 0L {
+              cd.runs_look.code_ink
+            } else {
+              cd.ink
+            }
+            if (ink & 0xFFL) != 0L {
+              runs_visible = true
+              break
+            }
+          }
+        }
+        let draws = (cd.ground & 0xFFL) != 0L ||
+        words_visible ||
+        runs_visible ||
+        (cd.edge.0 > 0.0 && (cd.edge.1 & 0xFFL) != 0L) ||
+        (cd.ring.0 > 0.0 && (cd.ring.2 & 0xFFL) != 0L) ||
+        cd.glass is Some(_) ||
+        cd.image is Some(_) ||
+        cd.picture is Some(_) ||
+        cd.rects.length() > 0 ||
+        cd.shapes.length() > 0 ||
+        cd.lines.length() > 0 ||
+        (cd.shadow.0 > 0.0 && (cd.shadow.2 & 0xFFL) != 0L) ||
+        cd.hosted
+        if draws && cd.w > 0.5 && cd.h > 0.5 {
+          let mut vx0 = cd.x
+          let mut vy0 = cd.y
+          let mut vx1 = cd.x + cd.w
+          let mut vy1 = cd.y + cd.h
+          let mut cp = held[j].1
+          while cp >= 0 && cp < n {
+            let sc = if cp < scales.length() { scales[cp] } else { 1.0 }
+            let (cx0, cy0, cx1, cy1) = audit_intersect_clip(tree, held[cp].0, sc, vx0, vy0, vx1, vy1)
+            vx0 = cx0
+            vy0 = cy0
+            vx1 = cx1
+            vy1 = cy1
+            cp = held[cp].1
+          }
+          vx0 = dmax(vx0, 0.0)
+          vy0 = dmax(vy0, 0.0)
+          vx1 = dmin(vx1, self.w)
+          vy1 = dmin(vy1, self.h)
+          if vx1 - vx0 > 0.5 && vy1 - vy0 > 0.5 {
+            has_visible_desc = true
+            break
+          }
+        }
+      }
+      j += 1
+    }
+    if !has_visible_desc {
+      return ["focus_visible: \{gate_label(tree, d)} is focused but hidden or faded out (alpha=\{eff_own[found]})"]
+    }
+  }
   if d.x + d.w <= 0.5 || d.y + d.h <= 0.5 || d.x >= self.w - 0.5 || d.y >= self.h - 0.5 {
     return ["focus_visible: \{gate_label(tree, d)} is focused but outside viewport or clipped"]
   }
