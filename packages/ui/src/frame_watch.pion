@@ -864,7 +864,9 @@ fn node_looks_apply(c : Ctx, tree_override? : view::Tree, apply_wakes~ : Bool = 
     guard cur is Some((alpha, dx, dy, _)) else { continue }
     let b = h.at * inst_size
     if alpha != h.applied_a {
-      a[b + 11] = (h.base_a.to_double() * alpha).to_float()
+      let to = h.base_a.to_double() * alpha
+      // (a native view's hole cut by no more than the whole of it, nor less than none: look_inst)
+      a[b + 11] = (if a[b + 5] == 9.0f { dmin(dmax(to, 0.0), 1.0) } else { to }).to_float()
       h.applied_a = alpha
       mutated = true
     }
@@ -1308,6 +1310,10 @@ fn looks_frame(c : Ctx, t : Double) -> Double {
     // tree's resident step woken for as a frame built whole asks it, else the step asked for last, now come, is asked
     // again and the next never)
     looks_apply(c) |> ignore
+  }
+  // (the system's views where their holes are now, hidden where a look has faded one to nothing)
+  if !looks_ref_pass.v {
+    native_view_hook_sync_looked(c)
   }
   // Reconcile host IME state on looks-only frames when focus/IME diverged (e.g. after view_focus_lost), without
   // re-emitting h_set_ime on steady-state idle frames or repeatedly poking unlaid editors (`st.tl == None`).

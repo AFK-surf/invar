@@ -480,7 +480,7 @@ function buildHarnessHtml() {
 
     // V14: Adaptive glass over kind 9 native-view hole
     await runParityCase(report.vectors, 'V14_adaptive_glass_over_hole', () => {
-      const hole = makeInst(20, 20, 88, 88, 9); hole[4] = 12; hole[36] = hole[37] = hole[38] = hole[39] = 12;
+      const hole = makeInst(20, 20, 88, 88, 9); hole[4] = 12; hole[11] = 1; hole[36] = hole[37] = hole[38] = hole[39] = 12;
       const glass = makeLiquid(28, 28, 72, 72, 16, { r: 1, g: 1, b: 1, a: 0.35, blur: 6, refract: 10, adapt: -1.0, sat: -1.0 });
       const s = pack(makeRect(0, 0, W, Hh, 0.2, 0.6, 0.9, 1), hole, glass);
       return { gpu: s, gl: s };
@@ -723,7 +723,7 @@ function buildHarnessHtml() {
 
     // V25: PR9 P1-1 — kind=9 hole edge + through liquid glass (must stay on rgb10a2unorm RenderPass, maxDiff <= 1)
     await runParityCase(report.vectors, 'V25_kind9_hole_edge_liquid_through', () => {
-      const hole = makeInst(30, 30, 68, 68, 9); hole[4] = 8; hole[36] = hole[37] = hole[38] = hole[39] = 8;
+      const hole = makeInst(30, 30, 68, 68, 9); hole[4] = 8; hole[11] = 1; hole[36] = hole[37] = hole[38] = hole[39] = 8;
       const glass = makeLiquid(16, 16, 96, 96, 10, { blur: 2, a: 0.35, sat: -1, adapt: -1 });
       const s = pack(makeRect(0, 0, W, Hh, 0.2, 0.6, 0.9, 1), hole, glass);
       return { gpu: s, gl: s };
@@ -987,10 +987,23 @@ function buildHarnessHtml() {
 
     // H14: present_hole_destination_out
     await runParityCase(report.hostE2E, 'H14_present_hole_destination_out', () => {
-      const hole = makeInst(28, 28, 72, 72, 9); hole[4] = 16; hole[36] = hole[37] = hole[38] = hole[39] = 16;
+      const hole = makeInst(28, 28, 72, 72, 9); hole[4] = 16; hole[11] = 1; hole[36] = hole[37] = hole[38] = hole[39] = 16;
       const s = pack(makeRect(0, 0, W, Hh, 0.2, 0.4, 0.8, 1), hole, makeRect(48, 48, 32, 32, 1, 0.9, 0.1, 1));
       return { gpu: s, gl: s };
     });
+
+    // H14b: a native view seen in part (a fade on its way): its hole takes out as much of what is under it as it is
+    // opaque, half of a white ground at 0.5 (the frame black behind it, its alpha half left)
+    for (const al of [0.75, 0.5, 0.25, 0]) {
+      await runParityCase(report.hostE2E, 'H14b_hole_fades_' + al, () => {
+        const hole = makeInst(28, 28, 72, 72, 9); hole[4] = 16; hole[11] = al; hole[36] = hole[37] = hole[38] = hole[39] = 16;
+        const s = pack(makeRect(0, 0, W, Hh, 1, 1, 1, 1), hole);
+        const left = Math.round(255 * (1 - al));
+        const check = (pxGpu, pxGl) => [pxGpu, pxGl].every((P) => P && P.px &&
+          nearRgba(pxAt(P.px, P.w, 64 * SC, 64 * SC), [left, left, left, left], 1));
+        return { gpu: s, gl: s, check };
+      });
+    }
 
     // H15: smooth_fades_partial
     await runParityCase(report.hostE2E, 'H15_smooth_fades_partial', () => {

@@ -3997,7 +3997,7 @@ let tree_stream_painter : signals::Ref[Option[(Ctx, view::NodeId, TreeStream, Do
 let native_view_hooks : signals::Ref[Option[NativeViewHooks]] = signals::ref_new(Option::None)
 
 // invar-process-global: process-wide shared runtime state
-let tree_native_painter : signals::Ref[Option[(Ctx, view::NodeId, TreeNative, Double, Double, Double, Double, Double, Option[(Double, Double, Double, Double)]) -> Unit]] = signals::ref_new(Option::None)
+let tree_native_painter : signals::Ref[Option[(Ctx, view::NodeId, TreeNative, Double, Double, Double, Double, Double, Double, Option[(Double, Double, Double, Double)]) -> Unit]] = signals::ref_new(Option::None)
 
 // invar-process-global: process-wide shared image/media/native-view registry keyed by id
 let pdf_opened_hook : signals::Ref[Option[(Int, Int) -> Unit]] = signals::ref_new(Option::None)

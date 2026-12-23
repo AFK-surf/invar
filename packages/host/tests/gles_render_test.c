@@ -5064,6 +5064,35 @@ static void vertex_attrib_budget_test(GLuint fb) {
         free(px[0]);
         free(px[1]);
       }
+      // (a view seen in part, slot 11: a white picture at 0.5 over a black ground is half white; each step of its fade
+      // drawn again in the view's part alone the bytes of a cold whole frame)
+      for (int i = 0; i < 5; i++) {
+        const float al = 1.0f - 0.25f * i;
+        float sc[3 * MB_INST];
+        rect_at(sc, 0, 0, 150, 300, 0, 0.0, 0.0, 0.0, 0, 150.0, 300.0);
+        rect_at(sc + MB_INST, 10, 10, 100, 80, 9, 1.0, 1.0, 1.0, test_view_tid, 150.0, 300.0);
+        sc[MB_INST + 11] = al;
+        sc[MB_INST + 4] = sc[MB_INST + 36] = sc[MB_INST + 37] = sc[MB_INST + 38] = sc[MB_INST + 39] = 20.0f;
+        sc[MB_INST + 14] = 1.0f; sc[MB_INST + 15] = 1.0f;
+        rect_at(sc + 2 * MB_INST, 20, 70, 20, 10, 0, 0.8, 0.2, 0.1, 0, 150.0, 300.0);
+        if (i) gl_dirty_add(10, 10, 100, 80);
+        gl_present(sc, 3, 0.0, 0.0, 0.0);
+        draw_kept();
+        unsigned char *px = pixels_of_fb(fb);
+        glass_forget();
+        gl_present(sc, 3, 0.0, 0.0, 0.0);
+        draw_kept();
+        unsigned char *cold = pixels_of_fb(fb);
+        const unsigned char *mid = px + ((size_t)(fb_h - 1 - 100) * fb_w + 120) * 4;
+        const unsigned char *over = px + ((size_t)(fb_h - 1 - 150) * fb_w + 60) * 4;
+        int want = (int)lroundf(255.0f * al);
+        printf("gles_render: view at %.2f over black: %d,%d,%d (expected %d)\n", al, mid[0], mid[1], mid[2], want);
+        for (int c = 0; c < 3; c++) CHECK(abs((int)mid[c] - want) <= 1);
+        CHECK(abs((int)over[0] - 204) <= 1 && abs((int)over[1] - 51) <= 1 && abs((int)over[2] - 26) <= 1);
+        CHECK(memcmp(px, cold, (size_t)fb_w * fb_h * 4) == 0);
+        free(px);
+        free(cold);
+      }
       CHECK(epoxy_glGetError() == GL_NO_ERROR && feedback_loops == 0);
       test_view_tid = 0;
       glDeleteTextures(1, &test_view_tex);

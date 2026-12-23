@@ -63,6 +63,7 @@ struct StreamHooks {
 ///|
 struct NativeViewHooks {
   sync_views : (Ctx) -> Unit
+  sync_looked : (Ctx) -> Unit
   view_asks : (Int) -> Unit
   view_stood : (Int, Int) -> Unit
   views_arrive : () -> Unit
@@ -417,6 +418,14 @@ fn native_view_hook_sync(c : Ctx) -> Unit {
 }
 
 ///|
+fn native_view_hook_sync_looked(c : Ctx) -> Unit {
+  match native_view_hooks.v {
+    Some(hk) => (hk.sync_looked)(c)
+    Option::None => ()
+  }
+}
+
+///|
 fn native_view_hook_asks(id : Int) -> Unit {
   match native_view_hooks.v {
     Some(hk) => (hk.view_asks)(id)
@@ -458,10 +467,11 @@ fn tree_native_hook_paint(
   w : Double,
   h : Double,
   s : Double,
+  a : Double,
   ground_corners : Option[(Double, Double, Double, Double)],
 ) -> Unit {
   match tree_native_painter.v {
-    Some(f) => f(c, id, tn, x, y, w, h, s, ground_corners)
+    Some(f) => f(c, id, tn, x, y, w, h, s, a, ground_corners)
     Option::None => ()
   }
 }

@@ -510,6 +510,7 @@ function buildScenarios(imgId, layerId) {
     const bgBox = makeInst(0, 0, 256, 192, 0);
     bgBox[8] = 0.2; bgBox[9] = 0.3; bgBox[10] = 0.7; bgBox[11] = 1;
     const hole = makeInst(48, 36, 160, 120, 9);
+    hole[11] = 1;
     hole[36] = 20; hole[37] = 20; hole[38] = 20; hole[39] = 20;
     scenarios.push({ name: 'kind9_hole', ...pack(bgBox, hole), bg: [0.9, 0.9, 0.9] });
   }

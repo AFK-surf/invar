@@ -7,7 +7,7 @@ test "native_hole_opaque_snapshot" {
   film_check(init_offscreen(32.0, 32.0, 2.0), "init native hole snapshot")
   let inst = FixedArray::make(2 * 64, 0.0f)
   // Cut a native view out of a red ground, then paint half-white over its centre.
-  let hole = film_test_push_inst(inst, 0, 4.0, 4.0, 24.0, 24.0, 0.0, 9.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 8388615.0, 0.0, 0.0, 0.0)
+  let hole = film_test_push_inst(inst, 0, 4.0, 4.0, 24.0, 24.0, 0.0, 9.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 8388615.0, 0.0, 0.0, 0.0)
   let count = film_test_push_inst(inst, hole, 12.0, 12.0, 8.0, 8.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
   mark_dirty_full()
   hostapi::present(inst, count, 1.0, 0.0, 0.0)

@@ -2224,7 +2224,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     #if ONE_KIND < 0 || ONE_KIND == 9
     // a native view's hole: covered as a box's own edge (mb_sd_box: its smooth or circular corners), erased by that
     // cover (drawn destination-out), so its edge meets the element under the canvas without steps
-    if (kind == 9) { vec2 hh = v_rect.zw * 0.5; vec2 hq = p - v_rect.xy - hh; float a = clamp(0.5 - mb_sd_box(hq, hh, mb_corner_of(hq, v_rr), 1.0 + 2.0 / u_scale) * u_scale, 0.0, 1.0); if (a <= 0.0) discard; o = vec4(0.0, 0.0, 0.0, a); return; }
+    if (kind == 9) { vec2 hh = v_rect.zw * 0.5; vec2 hq = p - v_rect.xy - hh; float a = clamp(0.5 - mb_sd_box(hq, hh, mb_corner_of(hq, v_rr), 1.0 + 2.0 / u_scale) * u_scale, 0.0, 1.0); if (a <= 0.0) discard; o = vec4(0.0, 0.0, 0.0, a * v_color.a); return; }
     #endif
     vec4 col = v_color;
     #if ONE_KIND < 0 || ONE_KIND == 18

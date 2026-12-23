@@ -3171,7 +3171,7 @@ function buildHtmlPage(programs) {
     const { hostChecks, hostPassed } = await (hostResult || checkHost());
 
     report = {
-      ok: passed === total && (!other || other.pixels.length === pending.length) && attribChecks.length === passed && attribPassed === attribChecks.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 24,
+      ok: passed === total && (!other || other.pixels.length === pending.length) && attribChecks.length === passed && attribPassed === attribChecks.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 25,
       passed,
       total,
       attribPassed,
@@ -3837,6 +3837,16 @@ function buildHtmlPage(programs) {
               const errs = drainHostErr();
               const ok = errs.length === 0 && partial >= 8 && nearRgba(middle, [0, 0, 0, 0], 0) &&
                 nearRgba(overHole, [102, 26, 13, 128], 2) && nearRgba(overGround, [230, 153, 140, 255], 2);
+              // (the view seen in part, its alpha 0.5 as a fade is on its way: half of what is under it left)
+              frame[11] = 0.5;
+              H.renderDirty(0, 0, -1, -1);
+              H.present(frame, 3, 1, 1, 1);
+              hgl.bindFramebuffer(hgl.FRAMEBUFFER, null);
+              hgl.readPixels(0, 0, cw, ch, hgl.RGBA, hgl.UNSIGNED_BYTE, px);
+              const half = at(hx + hw * 0.3, hy + hh * 0.5), halfErrs = drainHostErr();
+              const halfOk = halfErrs.length === 0 && nearRgba(half, [128, 128, 128, 128], 1);
+              if (halfOk) hostPassed++;
+              hostChecks.push({ name: 'host:present_hole_half_there', ok: halfOk, half, glErrors: halfErrs });
               if (ok) hostPassed++;
               hostChecks.push({ name: 'host:present_hole_destination_out', ok, cw, ch, partial, middle, overHole, overGround, glErrors: errs });
             }

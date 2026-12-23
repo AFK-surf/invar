@@ -1538,7 +1538,7 @@ test "adaptive_glass_over_native_view_hole_keeps_ink" {
   }
   // Opaque black stage, a native view's hole (kind 9) over its left half
   push_inst(inst, 0.0, 0.0, 400.0, 330.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-  push_inst(inst, 0.0, 0.0, 200.0, 330.0, 0.0, 9.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 8388608.0 + 7.0, 0.0, 0.0, 0.0)
+  push_inst(inst, 0.0, 0.0, 200.0, 330.0, 0.0, 9.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 8388608.0 + 7.0, 0.0, 0.0, 0.0)
   // A: Light adaptive capsule over the raw hole; B: the same over the opaque black stage
   capsule(20.0, 36.0, 160.0, 48.0, -400.0)
   icon(44.0, 50.0, 100.0, 60.0, 48.0, 24.0 / 255.0)

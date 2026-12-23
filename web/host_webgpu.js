@@ -3438,7 +3438,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let hq = p - in.v_rect.xy - hh;
     let a = clamp(0.5 - mb_sd_box(hq, hh, mb_corner_of(hq, in.v_rr), 1.0 + 2.0 / u.scale) * u.scale, 0.0, 1.0);
     if (a <= 0.0) { discard; }
-    o = vec4<f32>(0.0, 0.0, 0.0, a);
+    o = vec4<f32>(0.0, 0.0, 0.0, a * col.a);
     return o * cover;
   }
 

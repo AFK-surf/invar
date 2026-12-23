@@ -49,6 +49,9 @@ pub struct NativeView {
   priv mut grab_since : Double
   priv at : FixedArray[Double]
   priv hole : FixedArray[Double]
+  // (`at` as it was painted, while it is what follow_holes made of it: `followed`)
+  priv painted : FixedArray[Double]
+  priv mut followed : Bool
   priv told : FixedArray[Double]
   priv mut told_shown : Bool
   priv mut wid : Int
@@ -249,6 +252,7 @@ fn ensure_native_view_hooks() -> Unit {
   }
   native_view_hooks.v = Some(NativeViewHooks::{
     sync_views: fn(c) { c.sync_views() },
+    sync_looked: fn(c) { c.sync_views_looked() },
     view_asks: fn(id) {
       for v in open_views.copy() {
         if v.id == id {
@@ -340,6 +344,8 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     grab_since: -1.0,
     at: FixedArray::make(12, 0.0),
     hole: FixedArray::make(4, 0.0),
+    painted: FixedArray::make(12, 0.0),
+    followed: false,
     told: FixedArray::make(12, -1.0),
     told_shown: false,
     wid: window_now.now,
@@ -2373,7 +2379,7 @@ pub fn Ctx::native(self : Ctx, v : NativeView, w? : Size, h? : Size, content? : 
 // moved to 00_init_order.pion: native_nodes
 
 ///|
-fn Ctx::paint_native(self : Ctx, i : Int, n : Node) -> Unit {
+fn Ctx::paint_native(self : Ctx, i : Int, n : Node, alpha : Double) -> Unit {
   // (a shot shows no native view: it is the window's, where the page has it)
   if shooting.v {
     return
@@ -2382,7 +2388,7 @@ fn Ctx::paint_native(self : Ctx, i : Int, n : Node) -> Unit {
     Some(x) => x
     Option::None => return
   }
-  if v.paint_in(self, n.x, n.y, n.fw, n.fh, content, radii) && !dr.targets_said {
+  if v.paint_in(self, n.x, n.y, n.fw, n.fh, content, radii, alpha) && !dr.targets_said && !looks_ref_pass.v {
     v.island = None
   }
 }
@@ -2390,10 +2396,12 @@ fn Ctx::paint_native(self : Ctx, i : Int, n : Node) -> Unit {
 ///|
 /// Where `v` shows painted this frame: a node at (nx, ny), `nw` × `nh` where it is drawn, the view's content at
 /// `content` within it (the whole node when None), its corners `radii` (top left, then round it), seen within the node
-/// and the clip it is painted in: its hole among the frame's instances, and where the host is told it is
-/// (Ctx::sync_views); true where its hole was drawn. None where none of it is seen: told hidden. An old view's node
-/// (Ctx::paint_native) and a node of the window's tree (tree_native.pion) alike.
-fn NativeView::paint_in(self : NativeView, c : Ctx, nx : Double, ny : Double, nw : Double, nh : Double, content : Option[(Double, Double, Double, Double)], radii : FixedArray[Double]) -> Bool {
+/// and the clip it is painted in, as opaque as `alpha` (its hole cut by as much: what is under it on the canvas shows
+/// for the rest): its hole among the frame's instances, and where the host is told it is (Ctx::sync_views); true where
+/// its hole was drawn. None where none of it is seen (outside its clip, or faded out whole): told hidden. An old view's
+/// node (Ctx::paint_native) and a node of the window's tree (tree_native.pion) alike. The Tester's paint a frame is held
+/// to (looks_ref_pass) draws the hole and leaves the view as the frame left it.
+fn NativeView::paint_in(self : NativeView, c : Ctx, nx : Double, ny : Double, nw : Double, nh : Double, content : Option[(Double, Double, Double, Double)], radii : FixedArray[Double], alpha : Double) -> Bool {
   let v = self
   if v.closed || v.id == 0 {
     return false
@@ -2430,7 +2438,7 @@ fn NativeView::paint_in(self : NativeView, c : Ctx, nx : Double, ny : Double, nw
   let cy = snap(y)
   let cw = snap(x + w) - cx
   let ch = snap(y + h) - cy
-  if hx1 > hx0 && hy1 > hy0 && cw > 0.0 && ch > 0.0 {
+  if hx1 > hx0 && hy1 > hy0 && cw > 0.0 && ch > 0.0 && alpha > 0.0 {
     // round: the content's own rounded rect, cut by the clips it is painted in (its corners where the content's are,
     // not where the clip cuts it)
     let radius = dmax(dmax(radii[0], radii[1]), dmax(radii[2], radii[3]))
@@ -2448,16 +2456,21 @@ fn NativeView::paint_in(self : NativeView, c : Ctx, nx : Double, ny : Double, nw
     } else {
       ((sx - cx) / cw, (sy - cy) / ch, sw / cw, sh / ch)
     }
-    c.push_inst(sx, sy, sw, sh, radius, 9.0, 0.0, 0.0, 0xFFFFFFFFL, 1.0, u0, v0, du, dv)
+    c.push_inst(sx, sy, sw, sh, radius, 9.0, 0.0, 0.0, 0xFFFFFFFFL, dmin(alpha, 1.0), u0, v0, du, dv)
     c.corners_last_each(radii[0], radii[1], radii[2], radii[3])
     c.inst[(c.ninst - 1) * inst_size + 20] = (hostapi::view_tex_base + v.id).to_float()
+    if looks_ref_pass.v {
+      return true
+    }
     v.hole[0] = sx
     v.hole[1] = sy
     v.hole[2] = sw
     v.hole[3] = sh
     v.wid = window_now.now
   } else {
-    v.hole[2] = 0.0
+    if !looks_ref_pass.v {
+      v.hole[2] = 0.0
+    }
     return false
   }
   // (where it is among the frame's targets: what is over it after it, its covers; found with them where they are found
@@ -2467,6 +2480,7 @@ fn NativeView::paint_in(self : NativeView, c : Ctx, nx : Double, ny : Double, nw
   }
   // (its content on whole device pixels too, as where it shows is: placed between pixels, the row its edge half
   // covers shows what is under the canvas, a line along the picture's edge)
+  v.followed = false
   v.at[0] = cx
   v.at[1] = cy
   v.at[2] = cw
@@ -2625,9 +2639,8 @@ fn Ctx::sync_views(self : Ctx) -> Unit {
     // (shown where this frame draws its hole, wherever that was painted: a row kept and drawn again copies it, its
     // paint not run; a paint of the frame alone, its build the last one's, that did not come to it (scrolled out of
     // its clip, its node put by) has none: not where an earlier paint of the same build had it)
-    let shown = holes.contains(v.id)
+    let shown = self.hole_seen(holes.get(v.id))
     let z = window_zoom_drawn.v
-    let mut moved = shown != v.told_shown || z != v.told_zoom || v.wid != v.told_wid
     if z != v.told_zoom && v.touch != Touch::All {
       h_view_tell(v.id, 2, "\{touch_name(v.touch)} \{(touch_slop() * z).to_string()}")
     }
@@ -2635,54 +2648,89 @@ fn Ctx::sync_views(self : Ctx) -> Unit {
       v.told_page_scale = v.scale * z
       h_view_control(v.id, 8, v.told_page_scale)
     }
-    if shown {
-      for j in 0..<12 {
-        if (v.at[j] - v.told[j]).abs() > 0.01 {
-          moved = true
-        }
-      }
-    }
-    if shown {
+    // (told while its hole is cut by nothing too: a frame of looks alone, which tells none, may show it again)
+    if holes.contains(v.id) {
       v.tell_covers(self)
     }
-    if moved {
-      for j in 0..<12 {
-        v.told[j] = v.at[j]
-      }
-      v.told_shown = shown
-      v.told_zoom = z
-      v.told_wid = v.wid
-      // on a run's log (INVAR_DRAW_LOG): where it was told to go, in device pixels, for the host's own saying where it
-      // put it (VIEWAT) to be compared with (scripts/host_contract.sh HOST views): its rect, its clip, its roundest
-      // corner, then each corner (top left, then round it)
-      if draw_logging() && shown {
-        let px = StringBuilder()
-        let r0 = v.at[8].abs()
-        let r1 = v.at[9].abs()
-        let r2 = v.at[10].abs()
-        let r3 = v.at[11].abs()
-        let most = dmax(dmax(r0, r1), dmax(r2, r3))
-        for x in [v.at[0], v.at[1], v.at[2], v.at[3], v.at[4], v.at[5], v.at[6], v.at[7], most, r0, r1, r2, r3] {
-          px.write_string(" " + (x * self.scale).to_string())
-        }
-        h_log("VIEWTOLD \{v.id}" + px.to_string())
-      }
-      h_view_place(v.id, v.at[0], v.at[1], v.at[2], v.at[3], v.at[4], v.at[5], v.at[6], v.at[7], v.at[8], v.at[9], v.at[10], v.at[11], shown)
-      // (hidden here while another window's frame wanted it: that window's tree told to draw its natives again and
-      // a frame asked of the host's windows, so that window takes it now, not at its next input)
-      if !shown && v.wanted_by >= 0 {
-        let by = v.wanted_by
-        v.wanted_by = -1
-        if by != window_now.now && (by == 0 || windows_beside.contains(by)) {
-          as_window(by, fn() { tree_natives_rev.v = tree_natives_rev.v + 1 })
-          hostapi::request_frame()
-        }
-      }
-    }
+    v.tell_place(self, shown, z)
     if v.hears() {
       v.take_site()
     }
     v.take_reads()
+  }
+}
+
+///|
+/// Whether the native view whose hole is at `at` among the frame's instances is seen at all: a look by the clock may
+/// have faded its hole to nothing with nothing painted again (looks_apply), and what is not seen takes no press.
+fn Ctx::hole_seen(self : Ctx, at : Option[Int]) -> Bool {
+  match at {
+    Some(b) => self.inst[b + 11] > 0.0f
+    Option::None => false
+  }
+}
+
+///|
+/// After a frame of looks alone (looks_frame): each view painted before placed where its hole is now, and shown or
+/// hidden as its hole is. The rest of sync_views is of what a paint changes, and nothing was painted.
+fn Ctx::sync_views_looked(self : Ctx) -> Unit {
+  if open_views.length() == 0 {
+    return
+  }
+  let holes = self.holes_drawn()
+  self.follow_holes(holes)
+  for v in open_views.copy() {
+    if !v.closed && v.wid == window_now.now && holes.contains(v.id) {
+      v.tell_place(self, self.hole_seen(holes.get(v.id)), window_zoom_drawn.v)
+    }
+  }
+}
+
+///|
+/// The host told where the view is (`at`) and whether it is `shown`, where either is not what it was told last.
+fn NativeView::tell_place(self : NativeView, c : Ctx, shown : Bool, z : Double) -> Unit {
+  let v = self
+  let mut moved = shown != v.told_shown || z != v.told_zoom || v.wid != v.told_wid
+  if shown {
+    for j in 0..<12 {
+      if (v.at[j] - v.told[j]).abs() > 0.01 {
+        moved = true
+      }
+    }
+  }
+  if moved {
+    for j in 0..<12 {
+      v.told[j] = v.at[j]
+    }
+    v.told_shown = shown
+    v.told_zoom = z
+    v.told_wid = v.wid
+    // on a run's log (INVAR_DRAW_LOG): where it was told to go, in device pixels, for the host's own saying where it
+    // put it (VIEWAT) to be compared with (scripts/host_contract.sh HOST views): its rect, its clip, its roundest
+    // corner, then each corner (top left, then round it)
+    if draw_logging() && shown {
+      let px = StringBuilder()
+      let r0 = v.at[8].abs()
+      let r1 = v.at[9].abs()
+      let r2 = v.at[10].abs()
+      let r3 = v.at[11].abs()
+      let most = dmax(dmax(r0, r1), dmax(r2, r3))
+      for x in [v.at[0], v.at[1], v.at[2], v.at[3], v.at[4], v.at[5], v.at[6], v.at[7], most, r0, r1, r2, r3] {
+        px.write_string(" " + (x * c.scale).to_string())
+      }
+      h_log("VIEWTOLD \{v.id}" + px.to_string())
+    }
+    h_view_place(v.id, v.at[0], v.at[1], v.at[2], v.at[3], v.at[4], v.at[5], v.at[6], v.at[7], v.at[8], v.at[9], v.at[10], v.at[11], shown)
+    // (hidden here while another window's frame wanted it: that window's tree told to draw its natives again and
+    // a frame asked of the host's windows, so that window takes it now, not at its next input)
+    if !shown && v.wanted_by >= 0 {
+      let by = v.wanted_by
+      v.wanted_by = -1
+      if by != window_now.now && (by == 0 || windows_beside.contains(by)) {
+        as_window(by, fn() { tree_natives_rev.v = tree_natives_rev.v + 1 })
+        hostapi::request_frame()
+      }
+    }
   }
 }
 
@@ -2828,11 +2876,23 @@ fn Ctx::follow_holes(self : Ctx, at : collections::OrderedMap[Int, Int]) -> Unit
       Some(b) => b
       Option::None => continue
     }
+    // (from where it was painted, each time: a frame of looks alone, a row kept and drawn again, move the hole anew
+    // from there with the paint not run)
+    if v.followed {
+      for k in 0..<12 {
+        v.at[k] = v.painted[k]
+      }
+      v.followed = false
+    }
     let (kx, ky) = (a[b + 2].to_double() / v.hole[2], a[b + 3].to_double() / v.hole[3])
     let (bx, by) = (a[b].to_double() - kx * v.hole[0], a[b + 1].to_double() - ky * v.hole[1])
     if kx == 1.0 && ky == 1.0 && bx == 0.0 && by == 0.0 {
       continue
     }
+    for k in 0..<12 {
+      v.painted[k] = v.at[k]
+    }
+    v.followed = true
     v.at[0] = kx * v.at[0] + bx
     v.at[1] = ky * v.at[1] + by
     v.at[2] = kx * v.at[2]

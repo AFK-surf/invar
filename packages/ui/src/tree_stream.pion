@@ -116,7 +116,7 @@ fn Ctx::paint_tree_stream(self : Ctx, id : view::NodeId, ts : TreeStream, x : Do
   match s.view {
     Some(v) if !shooting.v && s.h264 && ts.fit is Fit::FitFill && radius == 0.0 && a >= 1.0 && !s.closed && s.at is Some(_) && (ts.layer)() => {
       let radii = FixedArray::from_array([0.0, 0.0, 0.0, 0.0])
-      if v.paint_in(self, x, y, w, h, Option::None, radii) {
+      if v.paint_in(self, x, y, w, h, Option::None, radii, 1.0) && !looks_ref_pass.v {
         v.island = Some(id)
         v.hits_before = tree_hits_passed.v
       }

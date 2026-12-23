@@ -1,0 +1,268 @@
+///|
+/// The colour's alpha of the first instance drawn of `kind` (-1: none).
+fn native_alpha_drawn(t : Tester, kind : Double) -> Double {
+  for inst in t.drawn_instances() {
+    if inst[5] == kind { return inst[11] }
+  }
+  -1.0
+}
+
+///|
+fn native_alpha_video() -> NativeView {
+  NativeView::video("video/mp4", fn(_from, _most, _answer) { fn() { () } })
+}
+
+///|
+test "a native view is seen as opaque as the node it is in: half way into a fade, half of what is over it is left" {
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(v : view::View) {
+      let _ = v.size(100.0, 60.0).bg(0x000000FFL).alpha_is(0.5)
+      let _ = native(v, native_alpha_video()).size(100.0, 60.0)
+    })
+  }, w=200.0, h=120.0, scale=1.0)
+  t.draw()
+  let ground = native_alpha_drawn(t, 0.0)
+  let hole = native_alpha_drawn(t, 9.0)
+  debug_assert((ground - 0.5).abs() < 0.001, "what holds it is drawn half there: " + ground.to_string())
+  debug_assert((hole - 0.5).abs() < 0.001, "its hole is half cut: " + hole.to_string())
+  t.dispose()
+}
+
+///|
+test "a native view in what fades as one (group_alpha): faded piece by piece, no layer over the view, back to whole" {
+  let alpha = signals::signal(0.5)
+  let shown = signals::signal(true)
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(v : view::View) {
+      let _ = v.size(100.0, 60.0).bg(0x000000FFL).group_alpha(alpha)
+      let _ = v.show(fn() { shown.get() }, fn(inner : view::View) {
+        let _ = native(inner, native_alpha_video()).size(100.0, 60.0)
+      }, at_once=true)
+    })
+  }, w=200.0, h=120.0, scale=1.0)
+  t.draw()
+  let hole = native_alpha_drawn(t, 9.0)
+  let ground = native_alpha_drawn(t, 0.0)
+  debug_assert(native_alpha_drawn(t, 14.0) < 0.0, "no layer is set aside for it")
+  debug_assert((ground - 0.5).abs() < 0.001, "what holds it is drawn half there: " + ground.to_string())
+  debug_assert((hole - 0.5).abs() < 0.001, "its hole is half cut: " + hole.to_string())
+  alpha.set(1.0)
+  t.draw()
+  debug_assert((native_alpha_drawn(t, 9.0) - 1.0).abs() < 0.001, "whole again: its hole is cut whole")
+  // (its view not shown: nothing keeps the rest from fading as one)
+  alpha.set(0.5)
+  shown.set(false)
+  t.draw()
+  debug_assert(native_alpha_drawn(t, 9.0) < 0.0, "no hole while it is hidden")
+  debug_assert(native_alpha_drawn(t, 14.0) >= 0.0, "what is left fades as one")
+  t.dispose()
+}
+
+///|
+test "a native view faded out whole cuts no hole, and is back as soon as it is seen at all" {
+  let alpha = signals::signal(0.0)
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(v : view::View) {
+      let _ = v.size(100.0, 60.0).bg(0x000000FFL).alpha(alpha)
+      let _ = native(v, native_alpha_video()).size(100.0, 60.0)
+    })
+    let _ = root.box(fn(v : view::View) {
+      let _ = v.size(100.0, 60.0).bg(0x000000FFL).group_alpha(alpha)
+      let _ = native(v, native_alpha_video()).size(100.0, 60.0)
+    })
+  }, w=200.0, h=120.0, scale=1.0)
+  let holes = fn() -> Array[Float] {
+    let out : Array[Float] = []
+    for inst in t.drawn_instances() {
+      if inst[5] == 9.0 { out.push(inst[11].to_float()) }
+    }
+    out
+  }
+  t.draw()
+  debug_assert(holes().length() == 0, "at 0: no hole")
+  alpha.set(0.25)
+  t.draw()
+  let some = holes()
+  debug_assert(some.length() == 2 && some[0] == 0.25f && some[1] == 0.25f, "at 0.25: a hole each, a quarter cut")
+  alpha.set(0.0)
+  t.draw()
+  debug_assert(holes().length() == 0, "at 0 again: no hole")
+  t.dispose()
+}
+
+///|
+/// Frames of looks alone, one a step of `ms`: each one's hole as it is presented (-1: none), nothing painted for any.
+fn native_alpha_looks(t : Tester, from : Double, ms : Double, n : Int) -> Array[Double] {
+  t.frame_at(from)
+  t.frame_at(from + ms)
+  let before = t.looks_alone()
+  let out : Array[Double] = []
+  for k in 0..<n {
+    t.frame_at(from + (k + 2).to_double() * ms)
+    debug_assert(t.painted_why() == "", "a frame of looks alone was painted: " + t.painted_why())
+    out.push(native_alpha_drawn(t, 9.0))
+  }
+  debug_assert(t.looks_alone() == before + n, "\{n} frames of looks alone, got \{t.looks_alone() - before}")
+  out
+}
+
+///|
+test "a native view whose opacity moves with nothing painted again (a cycle's look): its hole is cut by as much, by nothing at 0, and it stays where it is" {
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(v : view::View) {
+      let _ = v.size(100.0, 60.0)
+      let node = native(v, native_alpha_video()).size(100.0, 60.0).bg(0x000000FFL)
+      // (moved and scaled too: the system's view does neither by it, so its hole does not)
+      cycle_look(node, 800.0, fn(p) { look(alpha=if p < 0.5 { 1.0 - 2.0 * p } else { 0.0 }, dx=8.0 * p, sx=1.0 - 0.5 * p) })
+    })
+  }, w=200.0, h=120.0, scale=1.0)
+  // 200, 300, 400, 500, 600 ms of 800
+  let holes = native_alpha_looks(t, 0.0, 100.0, 5)
+  let want = [0.5, 0.25, 0.0, 0.0, 0.0]
+  for k in 0..<want.length() {
+    debug_assert((holes[k] - want[k]).abs() < 0.001, "frame \{k}: cut by \{holes[k]}, seen by \{want[k]}")
+  }
+  for inst in t.drawn_instances() {
+    if inst[5] == 9.0 {
+      debug_assert(inst[0] == 0.0 && inst[1] == 0.0 && inst[2] == 100.0 && inst[3] == 60.0, "its hole where the view is")
+      debug_assert(inst[7] == 0.0 && inst[20] > 0.0, "no tag is left in it, and it names its view")
+    }
+  }
+  t.dispose()
+}
+
+///|
+test "a native view whose opacity moves with nothing painted again (View::visual_look): its hole is cut by as much, by nothing at 0" {
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(v : view::View) {
+      let _ = v.size(100.0, 60.0)
+      let node = native(v, native_alpha_video()).size(100.0, 60.0)
+      let _ = node.visual_look(fn(now) { (dmax(0.0, 1.0 - now / 400.0), 0.0, 0.0, -1.0) }, alpha_only=true)
+    })
+  }, w=200.0, h=120.0, scale=1.0)
+  let holes = native_alpha_looks(t, 0.0, 100.0, 4)
+  let want = [0.5, 0.25, 0.0, 0.0]
+  for k in 0..<want.length() {
+    debug_assert((holes[k] - want[k]).abs() < 0.001, "frame \{k}: cut by \{holes[k]}, seen by \{want[k]}")
+  }
+  t.dispose()
+}
+
+///|
+/// A look at `now` ms: whole, gone half way (400 to 800 ms), whole again, gone past each end as a spring goes.
+fn native_alpha_away(now : Double) -> Double {
+  if now < 250.0 { 1.3 } else if now < 350.0 { 0.5 } else if now < 750.0 { -0.2 } else { 1.0 }
+}
+
+///|
+/// Frames of looks alone from 100 ms on, by 100: whether the host has the view shown in each, and its hole's cut.
+fn native_alpha_stands(t : Tester, view : NativeView, n : Int) -> (Array[Bool], Array[Double]) {
+  let shown : Array[Bool] = []
+  let holes : Array[Double] = []
+  t.frame_at(0.0)
+  t.frame_at(100.0)
+  let before = t.looks_alone()
+  for k in 2..<(n + 2) {
+    t.frame_at(k.to_double() * 100.0)
+    debug_assert(t.painted_why() == "", "a frame of looks alone was painted: " + t.painted_why())
+    match t.view_stands(view) {
+      Some((_, _, _, _, on)) => shown.push(on)
+      None => shown.push(false)
+    }
+    holes.push(native_alpha_drawn(t, 9.0))
+  }
+  debug_assert(t.looks_alone() == before + n, "\{n} frames of looks alone")
+  (shown, holes)
+}
+
+///|
+test "a native view a look fades to nothing with nothing painted is hidden on the host (it takes no press), and shown again as it is seen" {
+  // 200 (past whole), 300 (half), 400 to 700 (past none), 800, 900 (whole)
+  let want = [1.0, 0.5, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0]
+  for way in 0..<3 {
+    let kept : signals::Ref[Option[NativeView]] = ref_new(None)
+    let t = Tester::tree(fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.size(100.0, 60.0)
+        let film = native_alpha_video()
+        kept.v = Some(film)
+        let node = native(v, film).size(100.0, 60.0)
+        if way == 0 {
+          cycle_look(node, 2000.0, fn(p) { look(alpha=native_alpha_away(p * 2000.0)) })
+        } else {
+          let _ = node.visual_look(fn(now) { (native_alpha_away(now), 0.0, 0.0, -1.0) }, alpha_only=way == 1)
+        }
+      })
+    }, w=200.0, h=120.0, scale=1.0)
+    let (shown, holes) = native_alpha_stands(t, collections::opt_unwrap(kept.v), want.length())
+    for k in 0..<want.length() {
+      debug_assert((holes[k] - want[k]).abs() < 0.001, "way \{way}, frame \{k}: cut by \{holes[k]}, seen by \{want[k]}")
+      debug_assert(shown[k] == (want[k] > 0.0), "way \{way}, frame \{k}: seen by \{want[k]}, shown on the host: \{shown[k]}")
+    }
+    t.dispose()
+  }
+}
+
+///|
+test "a native view first painted while a look has it at nothing is not shown, and is once the look brings it back" {
+  let kept : signals::Ref[Option[NativeView]] = ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(v : view::View) {
+      let film = native_alpha_video()
+      kept.v = Some(film)
+      let node = native(v, film).size(100.0, 60.0)
+      cycle_look(node, 1000.0, fn(p) { look(alpha=if p < 0.45 { 0.0 } else { 1.0 }) })
+    })
+  }, w=200.0, h=120.0, scale=1.0)
+  let (shown, _) = native_alpha_stands(t, collections::opt_unwrap(kept.v), 5)
+  // 200 to 600 ms
+  debug_assert(shown == [false, false, false, true, true], "hidden to 450 ms, then shown")
+  t.dispose()
+}
+
+///|
+test "a native view moved by a look with nothing painted goes with its hole, from where it was painted each frame" {
+  let kept : signals::Ref[Option[NativeView]] = ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(v : view::View) {
+      let film = native_alpha_video()
+      kept.v = Some(film)
+      let node = native(v, film).size(100.0, 60.0)
+      let _ = node.visual_look(fn(now) { (1.0, now / 20.0, now / 50.0, -1.0) }, alpha_only=false)
+    })
+  }, w=200.0, h=120.0, scale=1.0)
+  t.frame_at(0.0)
+  for k in 1..<9 {
+    t.frame_at(k.to_double() * 100.0)
+    let (x, y, w, h) = t.holes()[0]
+    debug_assert((x - k.to_double() * 5.0).abs() < 0.01 && (y - k.to_double() * 2.0).abs() < 0.01, "frame \{k}: its hole at \{x}, \{y}")
+    match t.view_stands(collections::opt_unwrap(kept.v)) {
+      Some((x0, y0, x1, y1, on)) => debug_assert(on && (x0 - x).abs() < 0.02 && (y0 - y).abs() < 0.02 && (x1 - x - w).abs() < 0.02 && (y1 - y - h).abs() < 0.02, "frame \{k}: the view at \{x0}, \{y0}, its hole at \{x}, \{y}")
+      None => debug_assert(false, "never placed")
+    }
+    // (kept so past the frame: the Tester's own paint of it, which it is held to, leaves the view as it is)
+    let v = collections::opt_unwrap(kept.v)
+    debug_assert((v.at[0] - x).abs() < 0.02 && (v.at[1] - y).abs() < 0.02, "frame \{k}: kept at \{v.at[0]}, \{v.at[1]}, its hole at \{x}, \{y}")
+  }
+  debug_assert(t.looks_alone() > 4, "by looks alone")
+  t.dispose()
+}
+
+///|
+test "a native view closed keeps nothing from fading as one (group_alpha)" {
+  let alpha = signals::signal(1.0)
+  let film = native_alpha_video()
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(v : view::View) {
+      let _ = v.size(100.0, 60.0).bg(0x000000FFL).group_alpha(alpha)
+      let _ = v.box(fn(b : view::View) { let _ = b.size(20.0, 20.0).bg(0xFFFFFFFFL) })
+      let _ = native(v, film).size(100.0, 60.0)
+    })
+  }, w=200.0, h=120.0, scale=1.0)
+  t.draw()
+  film.close()
+  alpha.set(0.5)
+  t.draw()
+  debug_assert(native_alpha_drawn(t, 14.0) >= 0.0, "what is left fades as one")
+  t.dispose()
+}

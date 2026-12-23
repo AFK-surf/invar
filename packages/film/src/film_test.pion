@@ -746,7 +746,7 @@ test "liquid glass v11d light external edge reflection and native-view hole tran
   debug_assert(init_offscreen(200.0, 150.0, 2.0), "init_offscreen hole")
   let inst_h = FixedArray::make(2 * 64, 0.0f)
   let mut nh = 0
-  nh = film_test_push_inst(inst_h, nh, 0.0, 0.0, 200.0, 150.0, 0.0, 9.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 8388615.0, 0.0, 0.0, 0.0)
+  nh = film_test_push_inst(inst_h, nh, 0.0, 0.0, 200.0, 150.0, 0.0, 9.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 8388615.0, 0.0, 0.0, 0.0)
   nh = film_test_push_inst(inst_h, nh, 20.0, 30.0, 160.0, 80.0, 24.0, 6.0, 1.0, 14.0, 253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0, 128.0 / 255.0, 0.6, 20.0, 0.0, 1.0, -390.0, 16.0, 0.0, 0.0)
   mark_dirty_full()
   hostapi::present(inst_h, nh, 0.0, 0.0, 0.0)
