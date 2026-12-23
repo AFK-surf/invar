@@ -223,6 +223,7 @@ pub struct Scroll {
   priv put_rev : signals::Signal[Int]
   priv mut wheel_at : Double
   priv mut keys_at : Double
+  priv mut scroll_input : () -> Unit
   priv mut shared : Bool
 }
 
@@ -421,6 +422,7 @@ fn Scroll::made(as_list : Bool, across? : Bool, rows_list? : Bool) -> Scroll {
     put_rev: signals::signal_by(0, same=view_eq_same),
     wheel_at: -1.0e9,
     keys_at: -1.0e9,
+    scroll_input: fn() { },
     shared: false,
   }
 }
@@ -2449,6 +2451,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     s.room = fn() { Option::None }
     s.mount_gen.set(s.mount_gen.untracked() + 1)
     s.to_foot = fn(_) { false }
+    s.scroll_input = fn() { }
     // (no glide of it told any more: Tree::on_glides)
     (self.tree.by_host.glides_gone)(s.serial)
   })
@@ -2505,6 +2508,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
           s.caught_at = -1.0e9
           s.wheel_at = w.at
         }
+        (s.scroll_input)()
         return ok
       }
     }
@@ -2514,6 +2518,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
       s.caught_at = -1.0e9
       s.wheel_at = w.at
     }
+    (s.scroll_input)()
     ok
   })
   // (a hold that began on what it holds (a button, a field of an old view's, nothing that takes a press) its own once
@@ -2636,6 +2641,9 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
           s.dragged(self, at, -dy)
         } else {
           s.moved(at, -dy) |> ignore
+        }
+        if dy != 0.0 {
+          (s.scroll_input)()
         }
       }
       // (let go: flung at the cumulative driven speed as of then, chained with caught glide momentum when repeated

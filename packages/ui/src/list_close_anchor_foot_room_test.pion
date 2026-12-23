@@ -1,0 +1,737 @@
+// Regression tests for vertical scrolling list row-close stability:
+// Scene A: closing the top visible anchor row (or consecutive top rows) while scrolled in the middle
+//          must keep the viewport offset steady, never pull rows above down into view, and let rows below
+//          glide smoothly upward.
+// Scene B: with `keeps_foot_room=true` on a `follows=false` vertical list, closing bottom/near-bottom rows
+//          retains temporary bottom room so remaining rows above stay put while rows below glide up,
+//          keeping total scrollable extent steady during shrink; wheel/touch scroll, pointer leave, or
+//          `ListPlace::release_foot_room()` smoothly retracts the retained room under `sizes_steady`.
+
+import "signals"
+import "view"
+
+///|
+let lcaf_row_h : Double = 40.0
+
+///|
+fn lcaf_ease_out(u : Double) -> Double {
+  let t = 1.0 - u
+  1.0 - t * t * t
+}
+
+///|
+fn lcaf_keys(n : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  for i in 0..<n {
+    out.push(i)
+  }
+  out
+}
+
+///|
+fn lcaf_without(ks : Array[Int], k : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  for x in ks {
+    if x != k {
+      out.push(x)
+    }
+  }
+  out
+}
+
+///|
+fn lcaf_y(t : Tester, k : Int) -> Double {
+  match t.query(view::Role::Button, label="item\{k}") {
+    Some(n) => n.rect.1
+    Option::None => -9999.0
+  }
+}
+
+///|
+fn lcaf_frames(t : Tester, n : Int) -> Unit {
+  for _ in 0..<n {
+    t.frame(ms=16.0)
+  }
+}
+
+///|
+fn lcaf_open_scene_a(keys : signals::Signal[Array[Int]], s : view::Scroll, reused : Bool, scroll_to : Double, vh? : Double) -> Tester {
+  let vh = vh.unwrap_or(520.0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(p : view::View) {
+        p.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(vh)))
+        if reused {
+          p.scrolls_reused(
+            s,
+            fn() { keys.get() },
+            fn(slot : view::View, k : () -> Int) {
+              slot.box(fn(b : view::View) {
+                b.bg(0x2266AAFFL)
+                .height(view::Live::Is(Some(lcaf_row_h)))
+                .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label="item\{k()}")) }))
+                |> ignore
+              }) |> ignore
+            },
+            est=lcaf_row_h,
+            follows=fn() { false },
+            from_end=false,
+            uncut=fn(_) { true },
+            goes_way=fn(_) { Some((220.0, lcaf_ease_out)) },
+          ) |> ignore
+        } else {
+          p.scrolls_window(
+            s,
+            fn() { keys.get() },
+            fn(slot : view::View, k : Int) {
+              slot.box(fn(b : view::View) {
+                b.bg(0x2266AAFFL)
+                .height(view::Live::Is(Some(lcaf_row_h)))
+                .says(view::Live::Is(Some(view::said(view::Role::Button, label="item\{k}"))))
+                |> ignore
+              }) |> ignore
+            },
+            est=lcaf_row_h,
+            follows=fn() { false },
+            from_end=false,
+            uncut=fn(_) { true },
+            goes_way=fn(_) { Some((220.0, lcaf_ease_out)) },
+          ) |> ignore
+        }
+      }) |> ignore
+    },
+    w=320.0,
+    h=vh,
+  )
+  lcaf_frames(t, 4)
+  s.put(scroll_to)
+  lcaf_frames(t, 4)
+  t
+}
+
+///|
+fn lcaf_assert_scene_a(reused : Bool) -> Unit {
+  let keys = signals::signal(lcaf_keys(40))
+  let s = view::Scroll::list()
+  let t = lcaf_open_scene_a(keys, s, reused, 200.0)
+  debug_assert((s.drawn_now() - 200.0).abs() < 0.5, "start scroll_y=200: \{s.drawn_now()}")
+  debug_assert((lcaf_y(t, 5) - 0.0).abs() < 0.5, "item5 at top before close: \{lcaf_y(t, 5)}")
+  debug_assert((lcaf_y(t, 6) - 40.0).abs() < 0.5, "item6 at y=40 before close: \{lcaf_y(t, 6)}")
+  debug_assert(lcaf_y(t, 4) < -0.5, "item4 above viewport before close: \{lcaf_y(t, 4)}")
+
+  view::transition(fn() { keys.set(lcaf_without(keys.get(), 5)) })
+  let mut prev_y6 = 40.0
+  for step in 1..=20 {
+    t.frame(ms=16.0)
+    let sy = s.drawn_now()
+    let y4 = lcaf_y(t, 4)
+    let y6 = lcaf_y(t, 6)
+    debug_assert((sy - 200.0).abs() < 0.5, "reused=\{reused} step=\{step}: scroll_y drifted to \{sy}")
+    debug_assert(y4 < -0.5, "reused=\{reused} step=\{step}: item4 pulled down to \{y4}")
+    debug_assert(y6 >= -0.5 && y6 <= prev_y6 + 0.5, "reused=\{reused} step=\{step}: item6 did not glide monotonically up: prev=\{prev_y6} now=\{y6}")
+    if step == 1 {
+      debug_assert(y6 > 20.0, "reused=\{reused} step=1: item6 jumped straight to top: \{y6}")
+    }
+    prev_y6 = y6
+  }
+  debug_assert((prev_y6 - 0.0).abs() < 0.5, "reused=\{reused}: item6 settled at top: \{prev_y6}")
+  let faults = t.scroll_faults()
+  debug_assert(faults.length() == 0, "reused=\{reused} scroll_faults: " + faults.join("; "))
+  debug_assert(sizes_steady.found.length() == 0, "reused=\{reused} sizes_steady: \{sizes_steady.found.length()}")
+  t.dispose()
+}
+
+///|
+test "list close anchor: closing top visible row keeps scroll_y steady (scrolls_reused)" {
+  lcaf_assert_scene_a(true)
+}
+
+///|
+test "list close anchor: closing top visible row keeps scroll_y steady (scrolls_window)" {
+  lcaf_assert_scene_a(false)
+}
+
+///|
+test "list close anchor: partial top row, consecutive closes, and row-0 fallback" {
+  // 1. Partial top row (scroll_y = 215, item5 spans 200..240)
+  let keys1 = signals::signal(lcaf_keys(40))
+  let s1 = view::Scroll::list()
+  let t1 = lcaf_open_scene_a(keys1, s1, true, 215.0)
+  view::transition(fn() { keys1.set(lcaf_without(keys1.get(), 5)) })
+  for step in 1..=20 {
+    t1.frame(ms=16.0)
+    debug_assert((s1.drawn_now() - 215.0).abs() < 0.5, "partial step=\{step}: scroll_y drifted to \{s1.drawn_now()}")
+    debug_assert(lcaf_y(t1, 4) < -0.5, "partial step=\{step}: item4 pulled down to \{lcaf_y(t1, 4)}")
+  }
+  debug_assert((lcaf_y(t1, 6) - (-15.0)).abs() < 0.5, "partial: item6 settled at -15: \{lcaf_y(t1, 6)}")
+  debug_assert(t1.scroll_faults().length() == 0, "partial scroll_faults: " + t1.scroll_faults().join("; "))
+  t1.dispose()
+
+  // 2. Consecutive top-row closes (item5 then item6 mid-animation)
+  let keys2 = signals::signal(lcaf_keys(40))
+  let s2 = view::Scroll::list()
+  let t2 = lcaf_open_scene_a(keys2, s2, true, 200.0)
+  view::transition(fn() { keys2.set(lcaf_without(keys2.get(), 5)) })
+  lcaf_frames(t2, 3)
+  view::transition(fn() { keys2.set(lcaf_without(keys2.get(), 6)) })
+  for step in 1..=20 {
+    t2.frame(ms=16.0)
+    debug_assert((s2.drawn_now() - 200.0).abs() < 0.5, "consec step=\{step}: scroll_y drifted to \{s2.drawn_now()}")
+    debug_assert(lcaf_y(t2, 4) < -0.5, "consec step=\{step}: item4 pulled down to \{lcaf_y(t2, 4)}")
+  }
+  debug_assert((lcaf_y(t2, 7) - 0.0).abs() < 0.5, "consec: item7 settled at 0: \{lcaf_y(t2, 7)}")
+  debug_assert(t2.scroll_faults().length() == 0, "consec scroll_faults: " + t2.scroll_faults().join("; "))
+  t2.dispose()
+
+  // 3. Consecutive top-row closes before a layout frame (same batch boundary)
+  let keys3 = signals::signal(lcaf_keys(40))
+  let s3 = view::Scroll::list()
+  let t3 = lcaf_open_scene_a(keys3, s3, true, 200.0)
+  view::transition(fn() {
+    keys3.set(lcaf_without(keys3.get(), 5))
+    keys3.set(lcaf_without(keys3.get(), 6))
+  })
+  for step in 1..=20 {
+    t3.frame(ms=16.0)
+    debug_assert((s3.drawn_now() - 200.0).abs() < 0.5, "same-frame step=\{step}: scroll_y drifted to \{s3.drawn_now()}")
+    debug_assert(lcaf_y(t3, 4) < -0.5, "same-frame step=\{step}: item4 pulled down to \{lcaf_y(t3, 4)}")
+  }
+  debug_assert((lcaf_y(t3, 7) - 0.0).abs() < 0.5, "same-frame: item7 settled at 0: \{lcaf_y(t3, 7)}")
+  t3.dispose()
+
+  // 4. Closing row 0 at scroll_y=0 falls back cleanly
+  let keys4 = signals::signal(lcaf_keys(40))
+  let s4 = view::Scroll::list()
+  let t4 = lcaf_open_scene_a(keys4, s4, true, 0.0)
+  view::transition(fn() { keys4.set(lcaf_without(keys4.get(), 0)) })
+  for step in 1..=20 {
+    t4.frame(ms=16.0)
+    debug_assert((s4.drawn_now() - 0.0).abs() < 0.5, "row0 step=\{step}: scroll_y drifted to \{s4.drawn_now()}")
+  }
+  debug_assert((lcaf_y(t4, 1) - 0.0).abs() < 0.5, "row0: item1 settled at 0: \{lcaf_y(t4, 1)}")
+  t4.dispose()
+}
+
+///|
+fn lcaf_open_scene_b(
+  keys : signals::Signal[Array[Int]],
+  s : view::Scroll,
+  place : view::ListPlace[Int],
+  scroll_to : Double,
+  reused? : Bool,
+  follows? : Bool,
+  at_once? : Bool,
+  keeps_foot_room? : Bool,
+  vh? : Double,
+) -> Tester {
+  let vh = vh.unwrap_or(480.0)
+  let reused = reused.unwrap_or(true)
+  let follows = follows.unwrap_or(false)
+  let at_once = at_once.unwrap_or(false)
+  let keeps_foot_room = keeps_foot_room.unwrap_or(true)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(p : view::View) {
+        p.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(vh)))
+        if reused {
+          p.scrolls_reused(
+            s,
+            fn() { keys.get() },
+            fn(slot : view::View, k : () -> Int) {
+              slot.box(fn(b : view::View) {
+                b.bg(0x2266AAFFL)
+                .height(view::Live::Is(Some(lcaf_row_h)))
+                .says(view::Live::By(fn() { Some(view::said(view::Role::Button, label="item\{k()}")) }))
+                |> ignore
+              }) |> ignore
+            },
+            est=lcaf_row_h,
+            follows=fn() { follows },
+            from_end=false,
+            keeps_foot_room=keeps_foot_room,
+            at_once=at_once,
+            uncut=fn(_) { true },
+            goes_way=fn(_) { Some((220.0, lcaf_ease_out)) },
+            place=place,
+          ) |> ignore
+        } else {
+          p.scrolls_window(
+            s,
+            fn() { keys.get() },
+            fn(slot : view::View, k : Int) {
+              slot.box(fn(b : view::View) {
+                b.bg(0x2266AAFFL)
+                .height(view::Live::Is(Some(lcaf_row_h)))
+                .says(view::Live::Is(Some(view::said(view::Role::Button, label="item\{k}"))))
+                |> ignore
+              }) |> ignore
+            },
+            est=lcaf_row_h,
+            follows=fn() { follows },
+            from_end=false,
+            keeps_foot_room=keeps_foot_room,
+            at_once=at_once,
+            uncut=fn(_) { true },
+            goes_way=fn(_) { Some((220.0, lcaf_ease_out)) },
+            place=place,
+          ) |> ignore
+        }
+      }) |> ignore
+    },
+    w=320.0,
+    h=vh,
+  )
+  lcaf_frames(t, 4)
+  s.put(scroll_to)
+  lcaf_frames(t, 4)
+  t
+}
+
+///|
+test "list foot room: consecutive near-bottom closes keep rows above still and extent steady" {
+  // 25 rows * 40pt = 1000pt, vh = 480pt, scroll_y = 520pt (most)
+  let keys = signals::signal(lcaf_keys(25))
+  let s = view::Scroll::list()
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let t = lcaf_open_scene_b(keys, s, place, 520.0)
+  debug_assert((s.drawn_now() - 520.0).abs() < 0.5, "start scroll_y=520: \{s.drawn_now()}")
+  debug_assert((s.most() - 520.0).abs() < 0.5, "start most=520: \{s.most()}")
+  let y13_0 = lcaf_y(t, 13)
+  let y21_0 = lcaf_y(t, 21)
+  let y23_0 = lcaf_y(t, 23)
+  let y24_0 = lcaf_y(t, 24)
+  debug_assert((y13_0 - 0.0).abs() < 0.5 && (y24_0 - 440.0).abs() < 0.5, "rows before close: y13=\{y13_0} y24=\{y24_0}")
+
+  // Close row 24 (bottom row)
+  view::transition(fn() { keys.set(lcaf_without(keys.get(), 24)) })
+  for step in 1..=20 {
+    t.frame(ms=16.0)
+    debug_assert((s.drawn_now() - 520.0).abs() < 0.5, "close24 step=\{step}: scroll_y=\{s.drawn_now()}")
+    debug_assert((s.most() - 520.0).abs() < 0.5, "close24 step=\{step}: most=\{s.most()}")
+    debug_assert((lcaf_y(t, 13) - y13_0).abs() < 0.5, "close24 step=\{step}: item13 moved to \{lcaf_y(t, 13)}")
+    debug_assert((lcaf_y(t, 21) - y21_0).abs() < 0.5, "close24 step=\{step}: item21 moved to \{lcaf_y(t, 21)}")
+  }
+  // Close row 22 (near-bottom non-last row): rows above (13, 21) stay put, row 23 glides up!
+  view::transition(fn() { keys.set(lcaf_without(keys.get(), 22)) })
+  let mut prev_y23 = y23_0
+  for step in 1..=20 {
+    t.frame(ms=16.0)
+    debug_assert((s.drawn_now() - 520.0).abs() < 0.5, "close22 step=\{step}: scroll_y=\{s.drawn_now()}")
+    debug_assert((s.most() - 520.0).abs() < 0.5, "close22 step=\{step}: most=\{s.most()}")
+    debug_assert((lcaf_y(t, 13) - y13_0).abs() < 0.5, "close22 step=\{step}: item13 moved to \{lcaf_y(t, 13)}")
+    debug_assert((lcaf_y(t, 21) - y21_0).abs() < 0.5, "close22 step=\{step}: item21 moved to \{lcaf_y(t, 21)}")
+    let y23 = lcaf_y(t, 23)
+    debug_assert(y23 <= prev_y23 + 0.5, "close22 step=\{step}: item23 moved down: prev=\{prev_y23} now=\{y23}")
+    prev_y23 = y23
+  }
+  debug_assert((prev_y23 - (y23_0 - lcaf_row_h)).abs() < 0.5, "close22: item23 settled one row up: \{prev_y23}")
+
+  // Pointer never entered the list: room must remain retained
+  lcaf_frames(t, 10)
+  debug_assert((s.drawn_now() - 520.0).abs() < 0.5, "retained without pointer/scroll: \{s.drawn_now()}")
+  debug_assert((s.most() - 520.0).abs() < 0.5, "most retained without pointer/scroll: \{s.most()}")
+
+  // Explicit smooth release retracts 520 -> 440 (23 rows * 40 - 480 = 440)
+  place.release_foot_room()
+  let mut prev_sy = 520.0
+  for step in 1..=25 {
+    t.frame(ms=16.0)
+    let sy = s.drawn_now()
+    debug_assert(sy <= prev_sy + 0.5, "release step=\{step}: scroll_y bounced up: prev=\{prev_sy} now=\{sy}")
+    prev_sy = sy
+  }
+  debug_assert((s.drawn_now() - 440.0).abs() < 0.5, "release settled scroll_y=440: \{s.drawn_now()}")
+  debug_assert((s.most() - 440.0).abs() < 0.5, "release settled most=440: \{s.most()}")
+  debug_assert(t.scroll_faults().length() == 0, "scroll_faults: " + t.scroll_faults().join("; "))
+  debug_assert(sizes_steady.found.length() == 0, "sizes_steady: \{sizes_steady.found.length()}")
+  t.dispose()
+}
+
+///|
+test "list foot room: wheel down at most, wheel up, touch drag, and pointer leave release smoothly" {
+  // 1. Wheel down at most triggers smooth release
+  let keys1 = signals::signal(lcaf_keys(25))
+  let s1 = view::Scroll::list()
+  let p1 : view::ListPlace[Int] = view::ListPlace::new()
+  let t1 = lcaf_open_scene_b(keys1, s1, p1, 520.0)
+  view::transition(fn() { keys1.set(lcaf_without(keys1.get(), 24)) })
+  lcaf_frames(t1, 20)
+  debug_assert((s1.drawn_now() - 520.0).abs() < 0.5, "wdown retained: \{s1.drawn_now()}")
+  t1.wheel(160.0, 240.0, 40.0)
+  let mut prev1 = 520.0
+  for step in 1..=25 {
+    t1.frame(ms=16.0)
+    let sy = s1.drawn_now()
+    debug_assert(sy <= prev1 + 0.5, "wdown step=\{step}: scroll_y bounced: prev=\{prev1} now=\{sy}")
+    prev1 = sy
+  }
+  debug_assert((s1.drawn_now() - 480.0).abs() < 0.5, "wdown settled 480: \{s1.drawn_now()}")
+  debug_assert((s1.most() - 480.0).abs() < 0.5, "wdown most 480: \{s1.most()}")
+  debug_assert(t1.scroll_faults().length() == 0, "wdown faults: " + t1.scroll_faults().join("; "))
+  t1.dispose()
+
+  // 2. Small wheel up into foot room retracts remaining room smoothly
+  let keys2 = signals::signal(lcaf_keys(25))
+  let s2 = view::Scroll::list()
+  let p2 : view::ListPlace[Int] = view::ListPlace::new()
+  let t2 = lcaf_open_scene_b(keys2, s2, p2, 520.0)
+  view::transition(fn() { keys2.set(lcaf_without(keys2.get(), 24)) })
+  lcaf_frames(t2, 20)
+  t2.wheel(160.0, 240.0, -10.0)
+  lcaf_frames(t2, 25)
+  debug_assert((s2.most() - 480.0).abs() < 0.5, "wup small most 480: \{s2.most()}")
+  debug_assert((s2.drawn_now() - 480.0).abs() < 0.5, "wup small scroll_y 480: \{s2.drawn_now()}")
+  debug_assert(t2.scroll_faults().length() == 0, "wup faults: " + t2.scroll_faults().join("; "))
+  t2.dispose()
+
+  // 3. Touch drag triggers release
+  let keys3 = signals::signal(lcaf_keys(25))
+  let s3 = view::Scroll::list()
+  let p3 : view::ListPlace[Int] = view::ListPlace::new()
+  let t3 = lcaf_open_scene_b(keys3, s3, p3, 520.0)
+  view::transition(fn() { keys3.set(lcaf_without(keys3.get(), 24)) })
+  lcaf_frames(t3, 20)
+  t3.drag(160.0, 240.0, 160.0, 260.0, steps=6)
+  lcaf_frames(t3, 25)
+  debug_assert((s3.most() - 480.0).abs() < 0.5, "drag most 480: \{s3.most()}")
+  debug_assert(t3.scroll_faults().length() == 0, "drag faults: " + t3.scroll_faults().join("; "))
+  t3.dispose()
+
+  // 4. Pointer enters list, closes bottom row, leaves list -> releases smoothly
+  let keys4 = signals::signal(lcaf_keys(25))
+  let s4 = view::Scroll::list()
+  let p4 : view::ListPlace[Int] = view::ListPlace::new()
+  let t4 = lcaf_open_scene_b(keys4, s4, p4, 520.0)
+  t4.move_to(160.0, 240.0)
+  view::transition(fn() { keys4.set(lcaf_without(keys4.get(), 24)) })
+  lcaf_frames(t4, 20)
+  debug_assert((s4.drawn_now() - 520.0).abs() < 0.5, "hovering retains room: \{s4.drawn_now()}")
+  t4.leave()
+  let mut mid_seen = false
+  for _ in 1..=25 {
+    t4.frame(ms=16.0)
+    let sy = s4.drawn_now()
+    if sy < 519.0 && sy > 481.0 {
+      mid_seen = true
+    }
+  }
+  debug_assert(mid_seen, "pointer leave should retract smoothly across intermediate offsets")
+  debug_assert((s4.drawn_now() - 480.0).abs() < 0.5, "pointer leave settled 480: \{s4.drawn_now()}")
+  debug_assert((s4.most() - 480.0).abs() < 0.5, "pointer leave most 480: \{s4.most()}")
+  debug_assert(t4.scroll_faults().length() == 0, "leave faults: " + t4.scroll_faults().join("; "))
+  t4.dispose()
+}
+
+///|
+test "list foot room: edge cases (partial deficit, close mid-release, at_once, reduce_motion, empty, append, follows=true, scrolls_window)" {
+  // 1. Partial deficit near bottom: scroll_y=500 (most=520), close row 24 -> new foot 960, need 980 -> room=20
+  let keys1 = signals::signal(lcaf_keys(25))
+  let s1 = view::Scroll::list()
+  let p1 : view::ListPlace[Int] = view::ListPlace::new()
+  let t1 = lcaf_open_scene_b(keys1, s1, p1, 500.0)
+  view::transition(fn() { keys1.set(lcaf_without(keys1.get(), 24)) })
+  lcaf_frames(t1, 20)
+  debug_assert((s1.drawn_now() - 500.0).abs() < 0.5, "partial deficit scroll_y=500: \{s1.drawn_now()}")
+  debug_assert((s1.most() - 500.0).abs() < 0.5, "partial deficit most=500: \{s1.most()}")
+  p1.release_foot_room(at_once=true)
+  t1.frame(ms=16.0)
+  debug_assert((s1.drawn_now() - 480.0).abs() < 0.5 && (s1.most() - 480.0).abs() < 0.5, "at_once release next frame: sy=\{s1.drawn_now()} most=\{s1.most()}")
+  debug_assert(t1.scroll_faults().length() == 0, "at_once release faults: " + t1.scroll_faults().join("; "))
+  debug_assert(sizes_steady.found.length() == 0, "at_once release sizes_steady: \{sizes_steady.found.length()}")
+  t1.dispose()
+
+  // 2. Closing another row mid-release cancels release cleanly and keeps current height
+  let keys2 = signals::signal(lcaf_keys(25))
+  let s2 = view::Scroll::list()
+  let p2 : view::ListPlace[Int] = view::ListPlace::new()
+  let t2 = lcaf_open_scene_b(keys2, s2, p2, 520.0)
+  view::transition(fn() { keys2.set(lcaf_without(keys2.get(), 24)) })
+  lcaf_frames(t2, 20)
+  p2.release_foot_room()
+  lcaf_frames(t2, 6)
+  let sy_mid = s2.drawn_now()
+  debug_assert(sy_mid < 519.0 && sy_mid > 481.0, "mid-release offset: \{sy_mid}")
+  view::transition(fn() { keys2.set(lcaf_without(keys2.get(), 23)) })
+  for step in 1..=20 {
+    t2.frame(ms=16.0)
+    debug_assert((s2.drawn_now() - sy_mid).abs() < 1.0, "re-hold step=\{step}: sy=\{s2.drawn_now()} vs \{sy_mid}")
+  }
+  p2.release_foot_room(at_once=true)
+  lcaf_frames(t2, 4)
+  debug_assert((s2.most() - 440.0).abs() < 0.5, "re-hold released most=440: \{s2.most()}")
+  t2.dispose()
+
+  // 3. Appending a row consumes retained room
+  let keys3 = signals::signal(lcaf_keys(25))
+  let s3 = view::Scroll::list()
+  let p3 : view::ListPlace[Int] = view::ListPlace::new()
+  let t3 = lcaf_open_scene_b(keys3, s3, p3, 520.0)
+  view::transition(fn() { keys3.set(lcaf_without(keys3.get(), 24)) })
+  lcaf_frames(t3, 20)
+  let appended = keys3.get().copy()
+  appended.push(100)
+  view::transition(fn() { keys3.set(appended) })
+  lcaf_frames(t3, 20)
+  debug_assert((s3.most() - 520.0).abs() < 0.5 && (s3.drawn_now() - 520.0).abs() < 0.5, "append consumed room: sy=\{s3.drawn_now()} most=\{s3.most()}")
+  t3.dispose()
+
+  // 4. at_once=true retains foot room on close, and releases immediately
+  let keys4 = signals::signal(lcaf_keys(25))
+  let s4 = view::Scroll::list()
+  let p4 : view::ListPlace[Int] = view::ListPlace::new()
+  let t4 = lcaf_open_scene_b(keys4, s4, p4, 520.0, at_once=true)
+  keys4.set(lcaf_without(keys4.get(), 24))
+  lcaf_frames(t4, 4)
+  debug_assert((s4.drawn_now() - 520.0).abs() < 0.5 && (s4.most() - 520.0).abs() < 0.5, "at_once close retained: sy=\{s4.drawn_now()} most=\{s4.most()}")
+  p4.release_foot_room()
+  lcaf_frames(t4, 25)
+  debug_assert((s4.most() - 480.0).abs() < 0.5 && (s4.drawn_now() - 480.0).abs() < 0.5, "at_once released: sy=\{s4.drawn_now()} most=\{s4.most()}")
+  t4.dispose()
+
+  // 5. reduce_motion retains foot room and releases immediately
+  let keys5 = signals::signal(lcaf_keys(25))
+  let s5 = view::Scroll::list()
+  let p5 : view::ListPlace[Int] = view::ListPlace::new()
+  let t5 = lcaf_open_scene_b(keys5, s5, p5, 520.0)
+  t5.set_reduce_motion(true)
+  view::transition(fn() { keys5.set(lcaf_without(keys5.get(), 24)) })
+  lcaf_frames(t5, 4)
+  debug_assert((s5.drawn_now() - 520.0).abs() < 0.5 && (s5.most() - 520.0).abs() < 0.5, "reduced close retained: sy=\{s5.drawn_now()} most=\{s5.most()}")
+  p5.release_foot_room()
+  lcaf_frames(t5, 2)
+  debug_assert((s5.most() - 480.0).abs() < 0.5 && (s5.drawn_now() - 480.0).abs() < 0.5, "reduced released immediately: sy=\{s5.drawn_now()} most=\{s5.most()}")
+  t5.dispose()
+
+  // 6. keeps_foot_room=true + at_once=true closing top visible row at scroll_y=200 stays at 200
+  let keys6 = signals::signal(lcaf_keys(40))
+  let s6 = view::Scroll::list()
+  let p6 : view::ListPlace[Int] = view::ListPlace::new()
+  let t6 = lcaf_open_scene_b(keys6, s6, p6, 200.0, at_once=true, vh=520.0)
+  keys6.set(lcaf_without(keys6.get(), 5))
+  lcaf_frames(t6, 4)
+  debug_assert((s6.drawn_now() - 200.0).abs() < 0.5, "keeps_foot_room at_once top close: sy=\{s6.drawn_now()}")
+  debug_assert(lcaf_y(t6, 4) < -0.5, "keeps_foot_room at_once top close item4 hidden: \{lcaf_y(t6, 4)}")
+  t6.dispose()
+
+  // 7. Deleting down to empty clears room cleanly
+  let keys7 = signals::signal(lcaf_keys(25))
+  let s7 = view::Scroll::list()
+  let p7 : view::ListPlace[Int] = view::ListPlace::new()
+  let t7 = lcaf_open_scene_b(keys7, s7, p7, 520.0)
+  view::transition(fn() { keys7.set([]) })
+  lcaf_frames(t7, 4)
+  debug_assert((s7.drawn_now() - 0.0).abs() < 0.5 && (s7.most() - 0.0).abs() < 0.5, "empty cleared: sy=\{s7.drawn_now()} most=\{s7.most()}")
+  t7.dispose()
+
+  // 8. scrolls_window also supports keeps_foot_room
+  let keys8 = signals::signal(lcaf_keys(25))
+  let s8 = view::Scroll::list()
+  let p8 : view::ListPlace[Int] = view::ListPlace::new()
+  let t8 = lcaf_open_scene_b(keys8, s8, p8, 520.0, reused=false)
+  view::transition(fn() { keys8.set(lcaf_without(keys8.get(), 24)) })
+  lcaf_frames(t8, 20)
+  debug_assert((s8.drawn_now() - 520.0).abs() < 0.5 && (s8.most() - 520.0).abs() < 0.5, "scrolls_window retained: sy=\{s8.drawn_now()} most=\{s8.most()}")
+  p8.release_foot_room()
+  lcaf_frames(t8, 25)
+  debug_assert((s8.most() - 480.0).abs() < 0.5 && (s8.drawn_now() - 480.0).abs() < 0.5, "scrolls_window released: sy=\{s8.drawn_now()} most=\{s8.most()}")
+  debug_assert(t8.scroll_faults().length() == 0, "scrolls_window faults: " + t8.scroll_faults().join("; "))
+  debug_assert(sizes_steady.found.length() == 0, "scrolls_window sizes_steady: \{sizes_steady.found.length()}")
+  t8.dispose()
+
+  // 9. follows=true does not retain keeps_foot_room bottom room when closing the bottom row
+  let keys9 = signals::signal(lcaf_keys(25))
+  let s9 = view::Scroll::list()
+  let p9 : view::ListPlace[Int] = view::ListPlace::new()
+  let t9 = lcaf_open_scene_b(keys9, s9, p9, 520.0, follows=true)
+  view::transition(fn() { keys9.set(lcaf_without(keys9.get(), 24)) })
+  lcaf_frames(t9, 25)
+  debug_assert((s9.most() - 480.0).abs() < 0.5 && (s9.drawn_now() - 480.0).abs() < 0.5, "follows=true did not retain room: sy=\{s9.drawn_now()} most=\{s9.most()}")
+  debug_assert(t9.scroll_faults().length() == 0, "follows=true faults: " + t9.scroll_faults().join("; "))
+  debug_assert(sizes_steady.found.length() == 0, "follows=true sizes_steady: \{sizes_steady.found.length()}")
+  t9.dispose()
+}
+
+///|
+fn lcaf_without_range(ks : Array[Int], lo : Int, hi : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  for x in ks {
+    if x < lo || x > hi {
+      out.push(x)
+    }
+  }
+  out
+}
+
+///|
+test "list foot room: append or equal-length swap mid-release finishes retracting cleanly" {
+  // 1. Append 1 row mid-release inside a transition (fills only 40pt of 120pt room -> foot_room retracts to 0, most=440)
+  let keys1 = signals::signal(lcaf_keys(25))
+  let s1 = view::Scroll::list()
+  let p1 : view::ListPlace[Int] = view::ListPlace::new()
+  let t1 = lcaf_open_scene_b(keys1, s1, p1, 520.0)
+  view::transition(fn() { keys1.set(lcaf_without_range(keys1.get(), 22, 24)) })
+  lcaf_frames(t1, 20)
+  debug_assert((s1.most() - 520.0).abs() < 0.5 && (s1.drawn_now() - 520.0).abs() < 0.5, "append-mid retained: sy=\{s1.drawn_now()} most=\{s1.most()}")
+  p1.release_foot_room()
+  lcaf_frames(t1, 4)
+  let mid_most1 = s1.most()
+  debug_assert(mid_most1 < 519.0 && mid_most1 > 441.0, "append-mid in flight: most=\{mid_most1}")
+  let appended = keys1.get().copy()
+  appended.push(100)
+  view::transition(fn() { keys1.set(appended) })
+  lcaf_frames(t1, 25)
+  debug_assert((s1.most() - 440.0).abs() < 0.5, "append-mid settled most=440: \{s1.most()}")
+  // With follows=false, if the 220ms room release finishes slightly before the entering row's own
+  // curve finishes, scroll_y settles right where the release ended and does not chase the appended row.
+  debug_assert(s1.drawn_now() <= 440.5 && s1.drawn_now() >= 430.0, "append-mid settled sy in [430, 440]: sy=\{s1.drawn_now()} most=\{s1.most()}")
+  debug_assert(t1.scroll_faults().length() == 0, "append-mid faults: " + t1.scroll_faults().join("; "))
+  debug_assert(sizes_steady.found.length() == 0, "append-mid sizes_steady: \{sizes_steady.found.length()}")
+  t1.dispose()
+
+  // 1b. Immediate (non-transition) append mid-release settles both most and scroll_y at 440
+  let keys1b = signals::signal(lcaf_keys(25))
+  let s1b = view::Scroll::list()
+  let p1b : view::ListPlace[Int] = view::ListPlace::new()
+  let t1b = lcaf_open_scene_b(keys1b, s1b, p1b, 520.0)
+  view::transition(fn() { keys1b.set(lcaf_without_range(keys1b.get(), 22, 24)) })
+  lcaf_frames(t1b, 20)
+  p1b.release_foot_room()
+  lcaf_frames(t1b, 4)
+  let appended1b = keys1b.get().copy()
+  appended1b.push(100)
+  keys1b.set(appended1b)
+  lcaf_frames(t1b, 25)
+  debug_assert((s1b.most() - 440.0).abs() < 0.5, "append-mid imm settled most=440: \{s1b.most()}")
+  debug_assert((s1b.drawn_now() - 440.0).abs() < 0.5, "append-mid imm settled sy=440: \{s1b.drawn_now()}")
+  debug_assert(t1b.scroll_faults().length() == 0, "append-mid imm faults: " + t1b.scroll_faults().join("; "))
+  debug_assert(sizes_steady.found.length() == 0, "append-mid imm sizes_steady: \{sizes_steady.found.length()}")
+  t1b.dispose()
+
+  // 2. Equal-length swap of last two rows mid-release -> must finish retracting to most=400
+  let keys2 = signals::signal(lcaf_keys(25))
+  let s2 = view::Scroll::list()
+  let p2 : view::ListPlace[Int] = view::ListPlace::new()
+  let t2 = lcaf_open_scene_b(keys2, s2, p2, 520.0)
+  view::transition(fn() { keys2.set(lcaf_without_range(keys2.get(), 22, 24)) })
+  lcaf_frames(t2, 20)
+  debug_assert((s2.most() - 520.0).abs() < 0.5, "swap-mid retained: most=\{s2.most()}")
+  p2.release_foot_room()
+  lcaf_frames(t2, 4)
+  let mid_most2 = s2.most()
+  debug_assert(mid_most2 < 519.0 && mid_most2 > 401.0, "swap-mid in flight: most=\{mid_most2}")
+  let swapped = keys2.get().copy()
+  let n = swapped.length()
+  let tmp = swapped[n - 1]
+  swapped[n - 1] = swapped[n - 2]
+  swapped[n - 2] = tmp
+  view::transition(fn() { keys2.set(swapped) })
+  lcaf_frames(t2, 25)
+  debug_assert((s2.most() - 400.0).abs() < 0.5, "swap-mid settled most=400: \{s2.most()}")
+  debug_assert((s2.drawn_now() - 400.0).abs() < 0.5, "swap-mid settled sy=400: \{s2.drawn_now()}")
+  debug_assert(t2.scroll_faults().length() == 0, "swap-mid faults: " + t2.scroll_faults().join("; "))
+  debug_assert(sizes_steady.found.length() == 0, "swap-mid sizes_steady: \{sizes_steady.found.length()}")
+  t2.dispose()
+}
+
+///|
+test "list close anchor: batch deleting 16 or 17 rows through top anchor keeps scroll_y steady" {
+  // 1. Delete 15..30 (16 rows) with keeps_foot_room=true, at_once=true at scroll_y=1200
+  let keys1 = signals::signal(lcaf_keys(100))
+  let s1 = view::Scroll::list()
+  let p1 : view::ListPlace[Int] = view::ListPlace::new()
+  let t1 = lcaf_open_scene_b(keys1, s1, p1, 1200.0, at_once=true)
+  debug_assert((s1.drawn_now() - 1200.0).abs() < 0.5, "batch16 start: \{s1.drawn_now()}")
+  keys1.set(lcaf_without_range(keys1.get(), 15, 30))
+  lcaf_frames(t1, 4)
+  debug_assert((s1.drawn_now() - 1200.0).abs() < 0.5, "batch16 stayed at 1200: \{s1.drawn_now()}")
+  debug_assert(lcaf_y(t1, 14) < -0.5, "batch16 item14 stayed above viewport: \{lcaf_y(t1, 14)}")
+  debug_assert(t1.scroll_faults().length() == 0, "batch16 faults: " + t1.scroll_faults().join("; "))
+  t1.dispose()
+
+  // 2. Delete 14..30 (17 rows) with keeps_foot_room=true, at_once=true at scroll_y=1200
+  let keys2 = signals::signal(lcaf_keys(100))
+  let s2 = view::Scroll::list()
+  let p2 : view::ListPlace[Int] = view::ListPlace::new()
+  let t2 = lcaf_open_scene_b(keys2, s2, p2, 1200.0, at_once=true)
+  debug_assert((s2.drawn_now() - 1200.0).abs() < 0.5, "batch17 start: \{s2.drawn_now()}")
+  keys2.set(lcaf_without_range(keys2.get(), 14, 30))
+  lcaf_frames(t2, 4)
+  debug_assert((s2.drawn_now() - 1200.0).abs() < 0.5, "batch17 stayed at 1200: \{s2.drawn_now()}")
+  debug_assert(lcaf_y(t2, 13) < -0.5, "batch17 item13 stayed above viewport: \{lcaf_y(t2, 13)}")
+  debug_assert(t2.scroll_faults().length() == 0, "batch17 faults: " + t2.scroll_faults().join("; "))
+  t2.dispose()
+
+  // 3. Delete 14..30 (17 rows) with animated exit transition keeps scroll_y=1200 across all frames
+  let keys3 = signals::signal(lcaf_keys(100))
+  let s3 = view::Scroll::list()
+  let p3 : view::ListPlace[Int] = view::ListPlace::new()
+  let t3 = lcaf_open_scene_b(keys3, s3, p3, 1200.0)
+  view::transition(fn() { keys3.set(lcaf_without_range(keys3.get(), 14, 30)) })
+  for step in 1..=20 {
+    t3.frame(ms=16.0)
+    debug_assert((s3.drawn_now() - 1200.0).abs() < 0.5, "batch17 anim step=\{step}: sy=\{s3.drawn_now()}")
+    debug_assert(lcaf_y(t3, 13) < -0.5, "batch17 anim step=\{step}: item13 pulled down to \{lcaf_y(t3, 13)}")
+  }
+  debug_assert(t3.scroll_faults().length() == 0, "batch17 anim faults: " + t3.scroll_faults().join("; "))
+  t3.dispose()
+}
+
+///|
+test "list close anchor: normal row gap with unrelated exit below does not jump anchor upward" {
+  let keys = signals::signal(lcaf_keys(30))
+  let h0 = signals::signal(lcaf_row_h)
+  let s = view::Scroll::list()
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(p : view::View) {
+        p.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(480.0)))
+        p.scrolls_window(
+          s,
+          fn() { keys.get() },
+          fn(slot : view::View, k : Int) {
+            slot.box(fn(b : view::View) {
+              b.bg(0x2266AAFFL)
+              .height(
+                if k == 0 {
+                  view::Live::By(fn() { Some(h0.get()) })
+                } else {
+                  view::Live::Is(Some(lcaf_row_h))
+                },
+              )
+              .says(view::Live::Is(Some(view::said(view::Role::Button, label="item\{k}"))))
+              |> ignore
+            }) |> ignore
+          },
+          est=lcaf_row_h,
+          gap=8.0,
+          follows=fn() { false },
+          from_end=false,
+          uncut=fn(_) { true },
+          goes_way=fn(_) { Some((220.0, lcaf_ease_out)) },
+          keep_alive=fn() { [0] },
+        ) |> ignore
+      }) |> ignore
+    },
+    w=320.0,
+    h=480.0,
+  )
+  lcaf_frames(t, 4)
+  // Delete row 20 far below so `all.froms` is non-empty, then place `top=44.0` inside the normal 8pt gap
+  // between row 0 (0..40) and row 1 (48..88).
+  view::transition(fn() { keys.set(lcaf_without(keys.get(), 20)) })
+  t.frame(ms=16.0)
+  s.put(44.0)
+  t.frame(ms=16.0)
+  let y1_before = lcaf_y(t, 1)
+  debug_assert((y1_before - 4.0).abs() < 0.5, "row 1 starts at y=4: \{y1_before}")
+  // Wait for row 20 exit to settle, then grow row 0 from 40 to 80:
+  // anchoring to row 1 keeps row 1 at y=4 (scroll_y -> 84); wrongly anchoring to row 0 would push row 1 to y=44.
+  lcaf_frames(t, 20)
+  h0.set(80.0)
+  lcaf_frames(t, 4)
+  let y1_after = lcaf_y(t, 1)
+  debug_assert((y1_after - 4.0).abs() < 0.5, "row 1 stayed anchored at y=4: \{y1_after}")
+  debug_assert((s.drawn_now() - 84.0).abs() < 0.5, "scroll_y followed row 1 to 84: \{s.drawn_now()}")
+  debug_assert(t.scroll_faults().length() == 0, "gap control faults: " + t.scroll_faults().join("; "))
+  t.dispose()
+}
