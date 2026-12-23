@@ -774,9 +774,11 @@ test "ui: FrameSnapshot and ShaderTarget read_rgba_async / encode_png_async cove
 
   let t4 = ShaderTarget::new(2, 4)
   hostapi::set_mesh_hook(fn(_id, _w, _h, _clr, _v, _nv, _idx, _ni, _cmds, _nc) { true })
-  let empty_f : FixedArray[Float] = FixedArray::make(0, 0.0)
-  let empty_i : FixedArray[Int] = FixedArray::make(0, 0)
-  snap_check(t4.draw_mesh_batch(true, empty_f, 0, empty_i, 0, empty_f, 0), "mesh_draw_batch records rendered_w/h")
+  let mesh_v : FixedArray[Float] = FixedArray::make(3 * 4, 0.0)
+  let mesh_i : FixedArray[Int] = [0, 1, 2]
+  let mesh_c : FixedArray[Float] = FixedArray::make(24, 0.0)
+  mesh_c[1] = 3.0
+  snap_check(t4.draw_mesh_batch(true, mesh_v, 3, mesh_i, 3, mesh_c, 1), "mesh_draw_batch records rendered_w/h")
   hostapi::reset_mesh_hook()
   t4.resize(4, 2) // equal area (32 bytes) but not yet re-rendered
   hostapi::set_layer_read_async_hooks(

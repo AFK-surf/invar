@@ -64,3 +64,41 @@ test "explicit mip level helpers keep slot and scalar expression" {
   ss_check(src.glsl() == body && src.hlsl().contains("invar_tex0_lod(uv, 0.5)") && src.msl().contains("invar_tex3_lod(uv, invar_u(0).x)"), "LOD translation")
   ss_check(ShaderSource::try_portable("vec4 invar_frag(vec2 uv) { return invar_tex1_lod(vec2(uv.x, uv.y)); }") is Err(_), "missing level")
 }
+
+test "shader_source: lint_portable rejects GLSL ES 3.00 reserved gl_ prefix" {
+  let bad = "vec4 invar_frag(vec2 uv) {\n  vec3 gl_c = vec3(uv, 0.0);\n  return vec4(gl_c, 1.0);\n}\n"
+  let diags = ShaderSource::lint_portable(bad)
+  ss_check(
+    diags.length() == 2 &&
+    diags[0].contains("line 2:") &&
+    diags[0].contains("'gl_c'") &&
+    diags[0].contains("gl_") &&
+    diags[1].contains("line 3:") &&
+    diags[1].contains("'gl_c'"),
+    "gl_ reserved prefix detected on declaration and use",
+  )
+  ss_check(ShaderSource::try_portable(bad) is Err(_), "try_portable rejects gl_ prefix")
+
+  let bad_field = "struct S { float gl_field; };\nvec4 invar_frag(vec2 uv) {\n  S s;\n  s.gl_field = uv.x;\n  return vec4(s.gl_field, 0.0, 0.0, 1.0);\n}\n"
+  ss_check(ShaderSource::try_portable(bad_field) is Err(_), "try_portable rejects gl_ prefix on struct field")
+
+  let ok_body =
+  "// gl_foo inside line comment\n" +
+  "/* gl_bar inside block comment */\n" +
+  "vec4 invar_frag(vec2 uv) {\n" +
+  "  float glint_c = uv.x;\n" +
+  "  float my_gl_c = uv.y;\n" +
+  "  // \"gl_baz\"\n" +
+  "  return vec4(glint_c, my_gl_c, 0.0, 1.0);\n" +
+  "}\n"
+  ss_check(ShaderSource::lint_portable(ok_body).is_empty(), "glint_c, my_gl_c, and gl_ in comments/strings pass")
+  ss_check(ShaderSource::try_portable(ok_body) is Ok(_), "try_portable accepts non-prefixed identifiers")
+  let ok_str = "vec4 invar_frag(vec2 uv) { /* keep */ const char_s = \"gl_foo\"; return vec4(uv, 0.0, 1.0); }\n"
+  // String literals are skipped verbatim by lint_portable (check no gl_ diagnostic fires).
+  let str_diags = ShaderSource::lint_portable(ok_str)
+  let mut saw_gl_diag = false
+  for d in str_diags {
+    if d.contains("gl_") { saw_gl_diag = true }
+  }
+  ss_check(!saw_gl_diag, "gl_foo inside string literal must not trigger gl_ diagnostic")
+}
