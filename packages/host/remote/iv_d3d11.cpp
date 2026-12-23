@@ -1631,7 +1631,8 @@ static iv_result exec_ops(iv_gpu *g, IvSurface *s, const iv_frame *f, const IvLe
       WinD3DCustomCompileStatus st = WIN_D3D_CUSTOM_ERR_COMPILE;
       if (SUCCEEDED(hr)) {
         hr = S_OK;
-        st = win_d3d_custom_compile(g->dev, op.u.program.source, op.u.program.length, &ps, &hr, &err_blob);
+        st = win_d3d_custom_compile_cached(&g->core, g->dev, op.u.program.source, op.u.program.length,
+                                           &ps, &hr, &err_blob);
       }
       if (err_blob) err_blob->Release();
       if (st == WIN_D3D_CUSTOM_OK && ps) {
@@ -2116,7 +2117,7 @@ static iv_result exec_ops(iv_gpu *g, IvSurface *s, const iv_frame *f, const IvLe
       // 1. Pipeline (lazy create with per-service negative cache)
       if (g->mesh_ready == 0) {
         HRESULT hr = fault(IV_D3D11_FAULT_MESH_PIPE);
-        if (SUCCEEDED(hr)) hr = win_d3d_mesh_pipe_create(g->dev, &g->mesh_pipe);
+        if (SUCCEEDED(hr)) hr = win_d3d_mesh_pipe_create_cached(&g->core, g->dev, &g->mesh_pipe);
         if (SUCCEEDED(hr) && win_d3d_mesh_pipe_ready(&g->mesh_pipe)) {
           g->mesh_ready = 1;
         } else {

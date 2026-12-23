@@ -22,23 +22,31 @@ typedef enum {
 } WinD3DCustomCompileStatus;
 
 // Wraps raw HLSL source bytes (src, len) with the custom shader preamble and entry
-// wrapper, compiles with D3DCompile (ps_4_0, D3DCOMPILE_OPTIMIZATION_LEVEL1), and
-// creates the pixel shader on dev.
+// wrapper, checks core's disk bytecode cache when core is non-NULL (unaffected by
+// core->require_baked, since custom shaders cannot be baked ahead of time), falls
+// back to D3DCompile (ps_4_0, D3DCOMPILE_OPTIMIZATION_LEVEL1) on miss or corrupt/
+// incompatible cached bytecode (deleting the bad file), and creates the pixel shader
+// on dev. Only after both D3DCompile and CreatePixelShader succeed is the new
+// bytecode counted as a runtime compile and persisted to disk.
 // The returned WinD3DCustomCompileStatus is the sole success/failure criterion.
-// *hr_out remains S_OK when no D3D API was called; once a D3D API is called, *hr_out
-// receives the raw HRESULT returned by the last API call (which may differ from S_OK
-// even on success). ps_out and errors_out must point to empty (NULL) slots on entry
+// *hr_out receives E_OUTOFMEMORY on WIN_D3D_CUSTOM_ERR_ALLOC (size overflow or malloc
+// failure); when a cached CreatePixelShader fails, *hr_out records that failing HRESULT
+// (or E_FAIL if SUCCEEDED with a NULL shader) before fallback overwrites it with
+// E_OUTOFMEMORY on allocation failure or with the fallback D3D API's raw HRESULT.
+// Once a fallback D3D API is called, *hr_out receives the raw HRESULT returned by the
+// last API call (which may differ from S_OK even on success). ps_out and errors_out must point to empty (NULL) slots on entry
 // (the caller manages and releases any previous shader); when *errors_out is non-NULL
 // on WIN_D3D_CUSTOM_ERR_COMPILE, it is owned and must be released by the caller.
-static inline WinD3DCustomCompileStatus win_d3d_custom_compile(ID3D11Device *dev, const char *src, size_t len,
-                                                               ID3D11PixelShader **ps_out, HRESULT *hr_out,
-                                                               ID3DBlob **errors_out) {
+static inline WinD3DCustomCompileStatus win_d3d_custom_compile_cached(WinD3DCore *core, ID3D11Device *dev,
+                                                                      const char *src, size_t len,
+                                                                      ID3D11PixelShader **ps_out, HRESULT *hr_out,
+                                                                      ID3DBlob **errors_out) {
   if (ps_out) *ps_out = NULL;
   if (hr_out) *hr_out = S_OK;
   if (errors_out) *errors_out = NULL;
   if (!dev || !src || len == 0 || !ps_out) return WIN_D3D_CUSTOM_ERR_ARG;
 
-  const char *kPre =
+  static const char kPre[] =
       "cbuffer _InvarU : register(b0) { float4 _invar_res; float4 _u[16]; };\n"
       "Texture2D _t0 : register(t0);\n"
       "Texture2D _t1 : register(t1);\n"
@@ -90,22 +98,63 @@ static inline WinD3DCustomCompileStatus win_d3d_custom_compile(ID3D11Device *dev
       "float3 invar_mod(float3 x, float3 y) { return x - y * floor(x / y); }\n"
       "float4 invar_mod(float4 x, float y) { return x - y * floor(x / y); }\n"
       "float4 invar_mod(float4 x, float4 y) { return x - y * floor(x / y); }\n";
-  const char *kSuf =
+  static const char kSuf[] =
       "\nfloat4 _invar_fs(float4 pos : SV_Position) : SV_Target {\n"
       "  return invar_frag(pos.xy / invar_res);\n"
       "}\n";
+  static const char kCustomTag[] = "invar_custom_ps_v1";
+  static const char kCustomEntry[] = "_invar_fs";
+  static const char kCustomTarget[] = "ps_4_0";
 
-  size_t npre = strlen(kPre);
-  size_t nsuf = strlen(kSuf);
-  if (len > SIZE_MAX - npre - nsuf - 1) return WIN_D3D_CUSTOM_ERR_ALLOC;
+  const size_t npre = sizeof(kPre) - 1;
+  const size_t nsuf = sizeof(kSuf) - 1;
+  if (len > SIZE_MAX - npre - nsuf - 1) {
+    if (hr_out) *hr_out = E_OUTOFMEMORY;
+    return WIN_D3D_CUSTOM_ERR_ALLOC;
+  }
+
+  wchar_t path[MAX_PATH * 2 + 32];
+  bool kept = false;
+  if (core) {
+    UINT32 made_by[2] = {D3D_COMPILER_VERSION, D3DCOMPILE_OPTIMIZATION_LEVEL1};
+    UINT64 key = shader_fnv(kCustomTag, sizeof(kCustomTag), shader_fnv_start);
+    key = shader_fnv(kPre, npre, key);
+    key = shader_fnv(src, len, key);
+    key = shader_fnv(kSuf, nsuf, key);
+    key = shader_fnv(kCustomEntry, sizeof(kCustomEntry), key);
+    key = shader_fnv(kCustomTarget, sizeof(kCustomTarget), key);
+    key = shader_fnv(made_by, sizeof(made_by), key);
+    kept = shader_path(core, path, MAX_PATH * 2, key);
+    if (kept) {
+      ID3DBlob *was = shader_kept(path);
+      if (was) {
+        ID3D11PixelShader *cached_ps = NULL;
+        HRESULT hr_cached = dev->CreatePixelShader(was->GetBufferPointer(), was->GetBufferSize(), NULL, &cached_ps);
+        was->Release();
+        if (SUCCEEDED(hr_cached) && cached_ps) {
+          win_d3d_core_count(core, WIN_D3D_DISK_HIT);
+          *ps_out = cached_ps;
+          if (hr_out) *hr_out = hr_cached;
+          return WIN_D3D_CUSTOM_OK;
+        }
+        if (hr_out) *hr_out = FAILED(hr_cached) ? hr_cached : E_FAIL;
+        if (cached_ps) cached_ps->Release();
+        DeleteFileW(path);
+      }
+    }
+  }
+
   char *full = (char *)malloc(npre + len + nsuf + 1);
-  if (!full) return WIN_D3D_CUSTOM_ERR_ALLOC;
+  if (!full) {
+    if (hr_out) *hr_out = E_OUTOFMEMORY;
+    return WIN_D3D_CUSTOM_ERR_ALLOC;
+  }
   memcpy(full, kPre, npre);
   memcpy(full + npre, src, len);
   memcpy(full + npre + len, kSuf, nsuf + 1);
 
   ID3DBlob *code = NULL, *err = NULL;
-  HRESULT hr = D3DCompile(full, npre + len + nsuf, "invar_custom", NULL, NULL, "_invar_fs", "ps_4_0",
+  HRESULT hr = D3DCompile(full, npre + len + nsuf, "invar_custom", NULL, NULL, kCustomEntry, kCustomTarget,
                           D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &code, &err);
   free(full);
   if (FAILED(hr) || !code) {
@@ -122,15 +171,24 @@ static inline WinD3DCustomCompileStatus win_d3d_custom_compile(ID3D11Device *dev
 
   ID3D11PixelShader *out_ps = NULL;
   hr = dev->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), NULL, &out_ps);
-  code->Release();
   if (FAILED(hr) || !out_ps) {
+    code->Release();
     if (hr_out) *hr_out = hr;
     if (out_ps) out_ps->Release();
     return WIN_D3D_CUSTOM_ERR_CREATE_PS;
   }
+  win_d3d_core_count(core, WIN_D3D_RUNTIME_COMPILE);
+  if (kept) shader_keep(path, code);
+  code->Release();
   *ps_out = out_ps;
   if (hr_out) *hr_out = hr;
   return WIN_D3D_CUSTOM_OK;
+}
+
+static inline WinD3DCustomCompileStatus win_d3d_custom_compile(ID3D11Device *dev, const char *src, size_t len,
+                                                               ID3D11PixelShader **ps_out, HRESULT *hr_out,
+                                                               ID3DBlob **errors_out) {
+  return win_d3d_custom_compile_cached(NULL, dev, src, len, ps_out, hr_out, errors_out);
 }
 
 // Creates the (4 + 64) * sizeof(float) constant buffer for custom shaders on dev.

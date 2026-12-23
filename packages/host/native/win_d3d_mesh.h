@@ -9,6 +9,7 @@
 #include <d3dcompiler.h>
 #include <stdint.h>
 #include <string.h>
+#include "win_d3d_core.h"
 
 typedef struct WinD3DMeshPipe {
   ID3D11VertexShader *vs;
@@ -40,16 +41,29 @@ static inline void win_d3d_mesh_pipe_release(WinD3DMeshPipe *p) {
   }
 }
 
-// Compiles the inline mesh vertex/pixel shaders and creates all 12 pipeline objects
-// on dev. All-or-nothing: on failure, releases any partial objects, leaves *out
-// zeroed, and returns the failing HRESULT (or E_FAIL if a call succeeded with a
-// NULL output). *out must not hold live pipeline objects on entry: it is zeroed
-// directly without releasing.
-static inline HRESULT win_d3d_mesh_pipe_create(ID3D11Device *dev, WinD3DMeshPipe *out) {
+static inline UINT64 win_d3d_mesh_shader_key(const char *tag, size_t tag_n, const char *src, size_t src_n,
+                                             const char *entry, size_t entry_n, const char *target, size_t target_n) {
+  UINT32 made_by[2] = {D3D_COMPILER_VERSION, D3DCOMPILE_OPTIMIZATION_LEVEL1};
+  UINT64 key = shader_fnv(tag, tag_n, shader_fnv_start);
+  key = shader_fnv(src, src_n, key);
+  key = shader_fnv(entry, entry_n, key);
+  key = shader_fnv(target, target_n, key);
+  return shader_fnv(made_by, sizeof(made_by), key);
+}
+
+// Checks core's disk bytecode cache for the inline mesh vertex/pixel shaders when core
+// is non-NULL (unaffected by core->require_baked), compiles misses or corrupt/incompatible
+// cached blobs (deleting the bad file) with D3DCompile, persists bytecode only after the
+// corresponding GPU objects succeed (VS + InputLayout, PS), and creates all 12 pipeline
+// objects on dev. All-or-nothing: on failure, releases any partial objects, leaves *out
+// zeroed, and returns the failing HRESULT (or E_FAIL if a call succeeded with a NULL
+// output). *out must not hold live pipeline objects on entry: it is zeroed directly
+// without releasing.
+static inline HRESULT win_d3d_mesh_pipe_create_cached(WinD3DCore *core, ID3D11Device *dev, WinD3DMeshPipe *out) {
   if (out) memset(out, 0, sizeof(*out));
   if (!dev || !out) return E_INVALIDARG;
 
-  const char *kMeshHLSL =
+  static const char kMeshHLSL[] =
       "cbuffer MeshU : register(b0) {\n"
       "  float4 u_view;\n"
       "  float4 u_sel1;\n"
@@ -93,6 +107,28 @@ static inline HRESULT win_d3d_mesh_pipe_create(ID3D11Device *dev, WinD3DMeshPipe
       "  }\n"
       "  return c;\n"
       "}\n";
+  static const char kVsTag[] = "invar_mesh_vs_v1";
+  static const char kVsEntry[] = "vs_main";
+  static const char kVsTarget[] = "vs_4_0";
+  static const char kPsTag[] = "invar_mesh_ps_v1";
+  static const char kPsEntry[] = "ps_main";
+  static const char kPsTarget[] = "ps_4_0";
+  const size_t nhlsl = sizeof(kMeshHLSL) - 1;
+  const D3D11_INPUT_ELEMENT_DESC il_desc[2] = {
+      {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+      {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 8, D3D11_INPUT_PER_VERTEX_DATA, 0},
+  };
+
+  wchar_t vs_path[MAX_PATH * 2 + 32];
+  wchar_t ps_path[MAX_PATH * 2 + 32];
+  bool vs_kept = core && shader_path(core, vs_path, MAX_PATH * 2,
+                                     win_d3d_mesh_shader_key(kVsTag, sizeof(kVsTag), kMeshHLSL, nhlsl,
+                                                             kVsEntry, sizeof(kVsEntry),
+                                                             kVsTarget, sizeof(kVsTarget)));
+  bool ps_kept = core && shader_path(core, ps_path, MAX_PATH * 2,
+                                     win_d3d_mesh_shader_key(kPsTag, sizeof(kPsTag), kMeshHLSL, nhlsl,
+                                                             kPsEntry, sizeof(kPsEntry),
+                                                             kPsTarget, sizeof(kPsTarget)));
 
   ID3DBlob *vsb = NULL, *psb = NULL, *err = NULL;
   ID3D11VertexShader *n_vs = NULL;
@@ -105,35 +141,75 @@ static inline HRESULT win_d3d_mesh_pipe_create(ID3D11Device *dev, WinD3DMeshPipe
   int ok = 0;
 
   do {
-    HRESULT hr = D3DCompile(kMeshHLSL, strlen(kMeshHLSL), "invar_mesh", NULL, NULL, "vs_main", "vs_4_0",
-                            D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &vsb, &err);
-    if (err) { err->Release(); err = NULL; }
-    if (FAILED(hr) || !vsb) { res = FAILED(hr) ? hr : E_FAIL; break; }
+    int vs_hit = 0;
+    if (vs_kept) {
+      ID3DBlob *cached = shader_kept(vs_path);
+      if (cached) {
+        HRESULT hr_vs = dev->CreateVertexShader(cached->GetBufferPointer(), cached->GetBufferSize(), NULL, &n_vs);
+        HRESULT hr_il = E_FAIL;
+        if (SUCCEEDED(hr_vs) && n_vs) {
+          hr_il = dev->CreateInputLayout(il_desc, 2, cached->GetBufferPointer(), cached->GetBufferSize(), &n_il);
+        }
+        cached->Release();
+        if (SUCCEEDED(hr_vs) && n_vs && SUCCEEDED(hr_il) && n_il) {
+          win_d3d_core_count(core, WIN_D3D_DISK_HIT);
+          vs_hit = 1;
+        } else {
+          if (n_il) { n_il->Release(); n_il = NULL; }
+          if (n_vs) { n_vs->Release(); n_vs = NULL; }
+          DeleteFileW(vs_path);
+        }
+      }
+    }
+    if (!vs_hit) {
+      HRESULT hr = D3DCompile(kMeshHLSL, nhlsl, "invar_mesh", NULL, NULL, kVsEntry, kVsTarget,
+                              D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &vsb, &err);
+      if (err) { err->Release(); err = NULL; }
+      if (FAILED(hr) || !vsb) { res = FAILED(hr) ? hr : E_FAIL; break; }
+      hr = dev->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), NULL, &n_vs);
+      if (FAILED(hr) || !n_vs) { res = FAILED(hr) ? hr : E_FAIL; break; }
+      hr = dev->CreateInputLayout(il_desc, 2, vsb->GetBufferPointer(), vsb->GetBufferSize(), &n_il);
+      if (FAILED(hr) || !n_il) { res = FAILED(hr) ? hr : E_FAIL; break; }
+      win_d3d_core_count(core, WIN_D3D_RUNTIME_COMPILE);
+      if (vs_kept) shader_keep(vs_path, vsb);
+      vsb->Release();
+      vsb = NULL;
+    }
 
-    hr = D3DCompile(kMeshHLSL, strlen(kMeshHLSL), "invar_mesh", NULL, NULL, "ps_main", "ps_4_0",
-                    D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &psb, &err);
-    if (err) { err->Release(); err = NULL; }
-    if (FAILED(hr) || !psb) { res = FAILED(hr) ? hr : E_FAIL; break; }
-
-    hr = dev->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), NULL, &n_vs);
-    if (FAILED(hr) || !n_vs) { res = FAILED(hr) ? hr : E_FAIL; break; }
-
-    hr = dev->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), NULL, &n_ps);
-    if (FAILED(hr) || !n_ps) { res = FAILED(hr) ? hr : E_FAIL; break; }
-
-    const D3D11_INPUT_ELEMENT_DESC il_desc[2] = {
-        {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
-        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 8, D3D11_INPUT_PER_VERTEX_DATA, 0},
-    };
-    hr = dev->CreateInputLayout(il_desc, 2, vsb->GetBufferPointer(), vsb->GetBufferSize(), &n_il);
-    if (FAILED(hr) || !n_il) { res = FAILED(hr) ? hr : E_FAIL; break; }
+    int ps_hit = 0;
+    if (ps_kept) {
+      ID3DBlob *cached = shader_kept(ps_path);
+      if (cached) {
+        HRESULT hr_ps = dev->CreatePixelShader(cached->GetBufferPointer(), cached->GetBufferSize(), NULL, &n_ps);
+        cached->Release();
+        if (SUCCEEDED(hr_ps) && n_ps) {
+          win_d3d_core_count(core, WIN_D3D_DISK_HIT);
+          ps_hit = 1;
+        } else {
+          if (n_ps) { n_ps->Release(); n_ps = NULL; }
+          DeleteFileW(ps_path);
+        }
+      }
+    }
+    if (!ps_hit) {
+      HRESULT hr = D3DCompile(kMeshHLSL, nhlsl, "invar_mesh", NULL, NULL, kPsEntry, kPsTarget,
+                              D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &psb, &err);
+      if (err) { err->Release(); err = NULL; }
+      if (FAILED(hr) || !psb) { res = FAILED(hr) ? hr : E_FAIL; break; }
+      hr = dev->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), NULL, &n_ps);
+      if (FAILED(hr) || !n_ps) { res = FAILED(hr) ? hr : E_FAIL; break; }
+      win_d3d_core_count(core, WIN_D3D_RUNTIME_COMPILE);
+      if (ps_kept) shader_keep(ps_path, psb);
+      psb->Release();
+      psb = NULL;
+    }
 
     D3D11_BUFFER_DESC cbd;
     memset(&cbd, 0, sizeof(cbd));
     cbd.ByteWidth = (UINT)(20 * sizeof(float));
     cbd.Usage = D3D11_USAGE_DEFAULT;
     cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-    hr = dev->CreateBuffer(&cbd, NULL, &n_cb);
+    HRESULT hr = dev->CreateBuffer(&cbd, NULL, &n_cb);
     if (FAILED(hr) || !n_cb) { res = FAILED(hr) ? hr : E_FAIL; break; }
 
     D3D11_RASTERIZER_DESC rsd;
@@ -209,6 +285,10 @@ static inline HRESULT win_d3d_mesh_pipe_create(ID3D11Device *dev, WinD3DMeshPipe
   out->rs = n_rs;
   for (int i = 0; i < 7; i++) out->blend[i] = n_bl[i];
   return S_OK;
+}
+
+static inline HRESULT win_d3d_mesh_pipe_create(ID3D11Device *dev, WinD3DMeshPipe *out) {
+  return win_d3d_mesh_pipe_create_cached(NULL, dev, out);
 }
 
 // Ensures *buf holds at least `bytes` bytes, growing by doubling from `*cap ? *cap : first_cap`.

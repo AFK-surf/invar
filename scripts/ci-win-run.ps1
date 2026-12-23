@@ -150,7 +150,9 @@ if ($Suite -eq 'shaders-bake') {
     }}
   }
 } elseif ($Suite -eq 'shaders') {
-  New-Item -ItemType Directory -Force -Path "$root\$BuildDir\empty_verify" | Out-Null
+  $pass2CacheDir = "$root\$BuildDir\pass2_runtime_cache"
+  New-Item -ItemType Directory -Force -Path "$root\$BuildDir\empty_verify", $pass2CacheDir | Out-Null
+  Get-ChildItem -LiteralPath $pass2CacheDir -Filter '*.cso' -File -ErrorAction SilentlyContinue | Remove-Item -Force
   $specs = @(
     @{ Name = 'win_vbuf_test'; Exe = "$binDir\win_vbuf_test.exe"; Args = @(); Env = @{ INVAR_NO_WARM = '1'; INVAR_REQUIRE_BAKED = '1' }},
     @{ Name = 'win_gpu3d_test'; Exe = "$binDir\win_gpu3d_test.exe"; Args = @(); Env = @{ INVAR_NO_WARM = '1'; INVAR_REQUIRE_BAKED = '1' }},
@@ -158,8 +160,9 @@ if ($Suite -eq 'shaders-bake') {
     @{ Name = 'win_d3d_passes_test'; Exe = "$binDir\win_d3d_passes_test.exe"; Args = @(); Env = @{ INVAR_NO_WARM = '1'; INVAR_REQUIRE_BAKED = '1' }},
     @{ Name = 'iv_d3d11_test'; Exe = "$binDir\iv_d3d11_test.exe"; Args = @(); Env = @{ INVAR_NO_WARM = '1'; INVAR_REQUIRE_BAKED = '1' }},
     @{ Name = 'iv_d3d11_e2e_test'; Exe = "$binDir\iv_d3d11_e2e_test.exe"; Args = @(); Env = @{ INVAR_NO_WARM = '1'; INVAR_REQUIRE_BAKED = '1' }},
-    # pass2_baked_default runs the full numerical suite; atlas1024 checks only INVAR_ATLAS_SIZE=1024, the 26 baked
-    # shader hits, the V-text-gamma atlas upload and V18-GlassOverlayDamage.
+    # pass2_baked_default runs the full numerical suite (9 distinct custom PS shaders plus 2 mesh VS/PS
+    # shaders cached into pass2_runtime_cache, asserted below); atlas1024 checks INVAR_ATLAS_SIZE=1024 and
+    # keeps empty_verify at 0 .cso for baked core shaders.
     @{ Name = 'pass2_baked_atlas1024'; Exe = "$binDir\win_render_test.exe"; Args = @('--pass2-atlas'); Env = @{
       INVAR_NO_WARM = '1'
       INVAR_IGNORE_BAKED = $null
@@ -173,7 +176,7 @@ if ($Suite -eq 'shaders-bake') {
       INVAR_REQUIRE_BAKED = '1'
       INVAR_ATLAS_SIZE = $null
       MBUI_ATLAS_SIZE = $null  # (its old name too: the renderer still reads it where the new one is unset)
-      INVAR_SHADERS = "$root\$BuildDir\empty_verify"
+      INVAR_SHADERS = $pass2CacheDir
     }}
   )
 } else {
@@ -261,6 +264,14 @@ while ($pending.Count -gt 0 -or $running.Count -gt 0) {
       $r.Ended = $stepSw.Elapsed.TotalSeconds
       Write-TestResult $r
       if ($r.Proc.ExitCode -ne 0) { $failed = $true }
+      if ($Suite -eq 'shaders' -and $r.Name -eq 'pass2_baked_default' -and $r.Proc.ExitCode -eq 0) {
+        $runtimeCso = @(Get-ChildItem -LiteralPath $pass2CacheDir -Filter '*.cso' -File -ErrorAction SilentlyContinue).Count
+        Write-Host "${jobName}: pass2_runtime_cache .cso count: $runtimeCso"
+        if ($runtimeCso -lt 11) {
+          Write-Host "${jobName}: FAIL: expected pass2_baked_default to write >=11 custom/mesh .cso files (got $runtimeCso)"
+          $failed = $true
+        }
+      }
       $running.RemoveAt($i)
       $exited = $true
     }
