@@ -56,6 +56,8 @@ pub struct Host {
   pub mut set_badge : (Int) -> Unit
   pub mut menu_setup : (String) -> Unit
   pub mut tray_set_lines : (String, String) -> Unit
+  pub mut tray_update : Option[(TrayUpdate) -> Bool]
+  pub mut tray_place : Option[() -> String]
   pub mut app_said : (String) -> String
   pub mut app_tell : (String, String) -> Unit
   pub mut set_site_name : (String) -> Unit
@@ -499,6 +501,8 @@ pub fn Host::noop() -> Host {
     set_badge: local_unit_int,
     menu_setup: local_unit_string,
     tray_set_lines: local_unit_string_string,
+    tray_update: Option::None,
+    tray_place: Option::None,
     app_said: local_empty_string,
     app_tell: local_unit_string_string,
     set_site_name: local_unit_string,
@@ -1763,10 +1767,72 @@ pub fn menu_setup(json : String) -> Unit {
 }
 
 ///|
+/// Atomically update the macOS status bar item created by `menu_setup` without rebuilding the menu bar.
+/// Must be called on the main/render thread (other threads return `false`). `None` leaves `icon_png`,
+/// `length`, and `pressed` unchanged; `icon_png` is decoded the same way as `menu_setup`'s `"icon_png"`
+/// (base64, optional `data:` prefix), and `icon_png: Some("")` removes the overlay and restores the
+/// `menu_setup` icon/title (and `tray_set_lines` if active). `length` must be in `0.0..1000.0` pt (`0.0`
+/// restores variable length; out-of-range values reject the whole update). `template` and `height` apply to
+/// the `icon_png` in the same update (defaulting to `true` and `18.0` pt when omitted alongside `icon_png`,
+/// rather than inheriting from a prior overlay; `template` alone re-tints the active overlay, and `height`
+/// alone only validates). At that height, the width rounded to the nearest `0.5` pt must be in `1.0..160.0`
+/// pt; wider images, as well as non-finite or out-of-range numbers, are rejected (`false`) without changing
+/// anything. Currently implemented on macOS only; returns `false` on other platforms or when no tray item exists.
+pub fn Host::tray_update(self : Host, u : TrayUpdate) -> Bool {
+  match u.height {
+    Some(h) if !tray_is_finite(h) => return false
+    _ => ()
+  }
+  match u.length {
+    Some(l) if !tray_is_finite(l) => return false
+    _ => ()
+  }
+  match self.tray_update {
+    Some(f) => f(u)
+    None => false
+  }
+}
+
+///|
+/// Query the current screen rectangle, work area, scale, and dark-appearance state of the macOS status bar
+/// item without waiting for a click. Must be called on the main/render thread (other threads return `None`).
+/// Currently implemented on macOS only; returns `None` on other platforms or when no tray item window exists.
+pub fn Host::tray_place(self : Host) -> Option[TrayPlace] {
+  match self.tray_place {
+    Some(f) => parse_tray_place(f())
+    None => None
+  }
+}
+
+///|
 /// Show two short, right-aligned lines beside the macOS tray icon created by `menu_setup`.
 /// Pass two empty strings to restore its original icon and title. Ignored without a macOS tray item.
 pub fn tray_set_lines(top : String, bottom : String) -> Unit {
   (current.v.tray_set_lines)(top, bottom)
+}
+
+///|
+/// Atomically update the macOS status bar item created by `menu_setup` without rebuilding the menu bar.
+/// Must be called on the main/render thread (other threads return `false`). `None` leaves `icon_png`,
+/// `length`, and `pressed` unchanged; `icon_png` is decoded the same way as `menu_setup`'s `"icon_png"`
+/// (base64, optional `data:` prefix), and `icon_png: Some("")` removes the overlay and restores the
+/// `menu_setup` icon/title (and `tray_set_lines` if active). `length` must be in `0.0..1000.0` pt (`0.0`
+/// restores variable length; out-of-range values reject the whole update). `template` and `height` apply to
+/// the `icon_png` in the same update (defaulting to `true` and `18.0` pt when omitted alongside `icon_png`,
+/// rather than inheriting from a prior overlay; `template` alone re-tints the active overlay, and `height`
+/// alone only validates). At that height, the width rounded to the nearest `0.5` pt must be in `1.0..160.0`
+/// pt; wider images, as well as non-finite or out-of-range numbers, are rejected (`false`) without changing
+/// anything. Currently implemented on macOS only; returns `false` on other platforms or when no tray item exists.
+pub fn tray_update(u : TrayUpdate) -> Bool {
+  current.v.tray_update(u)
+}
+
+///|
+/// Query the current screen rectangle, work area, scale, and dark-appearance state of the macOS status bar
+/// item without waiting for a click. Must be called on the main/render thread (other threads return `None`).
+/// Currently implemented on macOS only; returns `None` on other platforms or when no tray item window exists.
+pub fn tray_place() -> Option[TrayPlace] {
+  current.v.tray_place()
 }
 
 ///|

@@ -941,6 +941,10 @@ static char *tray_words(const char *in) {
   return g_strdup_printf("%.*s%s%s", (int)(at - in), in, app_name(), at + 5);
 }
 
+// Lightweight tray updates and placement (@hostapi.tray_update, @hostapi.tray_place): macOS only.
+int32_t mb_host_tray_update(const char *json, int64_t len) { (void)json; (void)len; return 0; }
+moonbit_string_t mb_host_tray_place(void) { return moonbit_make_string_raw(0); }
+
 // The app's menus (@hostapi.menu_setup): no menu bar of the app's here; its "tray" menu is its icon's.
 void mb_host_menu_setup(moonbit_string_t json_s) {
   char *text = utf8(json_s);

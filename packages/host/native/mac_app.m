@@ -7447,6 +7447,19 @@ static NSMenu *made_tray_menu;
 static BOOL tray_left_event;
 // (`"right": "event"` beside it: a secondary click (right, Ctrl-click) is the app's too, said as a click; else `items` pop)
 static BOOL tray_right_event;
+static BOOL tray_pressed_hold;
+static id tray_pressed_monitor;
+static id tray_pressed_menu_observer;
+static NSImage *tray_overlay_image;
+static CGFloat tray_explicit_length;
+
+static void tray_apply_button_highlight(NSStatusBarButton *btn) {
+  if (!btn) return;
+  [btn highlight:YES];
+  btn.cell.highlighted = YES;
+  btn.state = NSControlStateValueOn;
+  [btn setNeedsDisplay:YES];
+}
 
 // The status button let go of its pressed look. Pressed on mouse down (see mb_host_menu_setup), AppKit keeps the button
 // lit until it sees the matching mouse up; a panel brought front by the press, or a menu popped from it, takes that
@@ -7458,9 +7471,99 @@ static void tray_clear_button_highlight(NSStatusBarButton *btn) {
   btn.state = NSControlStateValueOff;
   [btn setNeedsDisplay:YES];
 }
-// A panel of the run shown (the tray's, brought front by its click): the tray button not left pressed under it.
+
+static void tray_sync_button_highlight(NSStatusBarButton *btn) {
+  if (!btn) return;
+  if (tray_pressed_hold) tray_apply_button_highlight(btn);
+  else tray_clear_button_highlight(btn);
+}
+
+static void tray_install_pressed_monitor(void) {
+  if (!tray_pressed_monitor) {
+    NSEventMask mask = NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp;
+    tray_pressed_monitor = [NSEvent addLocalMonitorForEventsMatchingMask:mask handler:^NSEvent *(NSEvent *ev) {
+      if (tray_pressed_hold && tray_item.button) {
+        NSWindow *bw = tray_item.button.window;
+        if (!ev.window || !bw || ev.window == bw) {
+          __weak NSStatusBarButton *weakBtn = tray_item.button;
+          dispatch_async(dispatch_get_main_queue(), ^{
+            NSStatusBarButton *b = weakBtn;
+            if (tray_pressed_hold && b && b == tray_item.button) tray_apply_button_highlight(b);
+          });
+        }
+      }
+      return ev;
+    }];
+  }
+  if (!tray_pressed_menu_observer) {
+    // Any menu ending tracking (the tray's own, a replaced older menu, or the app's menu bar) restores
+    // the held pressed look idempotently on the next main-queue turn.
+    tray_pressed_menu_observer = [NSNotificationCenter.defaultCenter
+        addObserverForName:NSMenuDidEndTrackingNotification
+                    object:nil
+                     queue:nil
+                usingBlock:^(NSNotification *note) {
+                  (void)note;
+                  if (!tray_pressed_hold || !tray_item.button) return;
+                  __weak NSStatusBarButton *weakBtn = tray_item.button;
+                  dispatch_async(dispatch_get_main_queue(), ^{
+                    NSStatusBarButton *b = weakBtn;
+                    if (tray_pressed_hold && b && b == tray_item.button) tray_apply_button_highlight(b);
+                  });
+                }];
+  }
+}
+
+static void tray_remove_pressed_monitor(void) {
+  if (tray_pressed_monitor) {
+    [NSEvent removeMonitor:tray_pressed_monitor];
+    tray_pressed_monitor = nil;
+  }
+  if (tray_pressed_menu_observer) {
+    [NSNotificationCenter.defaultCenter removeObserver:tray_pressed_menu_observer];
+    tray_pressed_menu_observer = nil;
+  }
+}
+
+static void tray_set_pressed_hold(BOOL hold) {
+  tray_pressed_hold = hold;
+  if (hold) {
+    tray_install_pressed_monitor();
+    if (tray_item.button) tray_apply_button_highlight(tray_item.button);
+  } else {
+    tray_remove_pressed_monitor();
+    if (tray_item.button) tray_clear_button_highlight(tray_item.button);
+  }
+}
+
+typedef struct {
+  NSRect sr;
+  NSRect vf;
+  double scale;
+  BOOL dark;
+} MBTrayPlace;
+
+static BOOL tray_read_place(NSStatusBarButton *btn, MBTrayPlace *out, BOOL require_window) {
+  if (!btn || !out) return NO;
+  NSWindow *bw = btn.window;
+  if (require_window && !bw) return NO;
+  NSRect sr_cocoa = bw ? [bw convertRectToScreen:[btn convertRect:btn.bounds toView:nil]] : NSZeroRect;
+  NSScreen *sc = bw.screen ?: NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+  NSRect vf_cocoa = sc ? sc.visibleFrame : NSZeroRect;
+  out->sr = cocoa_to_top_left(sr_cocoa);
+  out->vf = cocoa_to_top_left(vf_cocoa);
+  out->scale = (sc && sc.backingScaleFactor > 0) ? sc.backingScaleFactor : 1.0;
+  NSAppearanceName best = [btn.effectiveAppearance bestMatchFromAppearancesWithNames:@[
+    NSAppearanceNameAqua,
+    NSAppearanceNameDarkAqua,
+  ]];
+  out->dark = [best isEqualToString:NSAppearanceNameDarkAqua];
+  return YES;
+}
+
+// A panel of the run shown (the tray's, brought front by its click): the tray button not left pressed under it unless held.
 static void tray_panel_shown(MBWinSlot *slot) {
-  if (slot && slot.panel && tray_left_event && tray_item.button) tray_clear_button_highlight(tray_item.button);
+  if (slot && slot.panel && tray_left_event && tray_item.button) tray_sync_button_highlight(tray_item.button);
 }
 
 // tray "show" item: bring main window back to front
@@ -7488,38 +7591,41 @@ static void tray_panel_shown(MBWinSlot *slot) {
         tray_popping = NO;
       }
     }
-    tray_clear_button_highlight(btn);
+    tray_sync_button_highlight(btn);
+    if (tray_pressed_hold) {
+      __weak NSStatusBarButton *weakBtn = btn;
+      dispatch_async(dispatch_get_main_queue(), ^{
+        NSStatusBarButton *b = weakBtn;
+        if (tray_pressed_hold && b && b == tray_item.button) tray_apply_button_highlight(b);
+      });
+    }
     return;
   }
-  // (cleared now, and again once AppKit's mouseDown: that sent this has returned: it may light the button after)
-  tray_clear_button_highlight(btn);
+  // (cleared now, and again once AppKit's mouseDown: that sent this has returned: it may light the button after;
+  // when pressed hold is active, kept lit in both places instead)
+  tray_sync_button_highlight(btn);
   __weak NSStatusBarButton *weakBtn = btn;
   dispatch_async(dispatch_get_main_queue(), ^{
     NSStatusBarButton *b = weakBtn;
-    if (tray_left_event && b && b == tray_item.button) tray_clear_button_highlight(b);
+    if (tray_left_event && b && b == tray_item.button) tray_sync_button_highlight(b);
   });
-  NSWindow *bw = btn.window;
-  NSRect sr_cocoa = bw ? [bw convertRectToScreen:[btn convertRect:btn.bounds toView:nil]] : NSZeroRect;
-  NSScreen *sc = bw.screen ?: NSScreen.mainScreen ?: NSScreen.screens.firstObject;
-  NSRect vf_cocoa = sc ? sc.visibleFrame : NSZeroRect;
-  NSRect sr = cocoa_to_top_left(sr_cocoa);
-  NSRect vf = cocoa_to_top_left(vf_cocoa);
-  double scale = (sc && sc.backingScaleFactor > 0) ? sc.backingScaleFactor : 1.0;
+  MBTrayPlace place;
+  if (!tray_read_place(btn, &place, NO)) return;
   NSString *kind = secondary ? @"secondary"
                    : (ev && (ev.type == NSEventTypeKeyDown || ev.type == NSEventTypeKeyUp)) ? @"keyboard"
                                                                                            : @"primary";
   say_system(@{
     @"tray_activate" : @{
       @"kind" : kind,
-      @"x" : @(sr.origin.x),
-      @"y" : @(sr.origin.y),
-      @"w" : @(sr.size.width),
-      @"h" : @(sr.size.height),
-      @"work_x" : @(vf.origin.x),
-      @"work_y" : @(vf.origin.y),
-      @"work_w" : @(vf.size.width),
-      @"work_h" : @(vf.size.height),
-      @"scale" : @(scale),
+      @"x" : @(place.sr.origin.x),
+      @"y" : @(place.sr.origin.y),
+      @"w" : @(place.sr.size.width),
+      @"h" : @(place.sr.size.height),
+      @"work_x" : @(place.vf.origin.x),
+      @"work_y" : @(place.vf.origin.y),
+      @"work_w" : @(place.vf.size.width),
+      @"work_h" : @(place.vf.size.height),
+      @"scale" : @(place.scale),
     }
   });
 }
@@ -7548,6 +7654,7 @@ static void tray_panel_shown(MBWinSlot *slot) {
 - (void)applicationWillTerminate:(NSNotification *)n {
   (void)n;
   mac_terminated = YES;
+  tray_remove_pressed_monitor();
   mac_cancel_quit_fallback_timer();
   mac_pointer_lock_release();
   mac_quitting = YES;
@@ -7791,7 +7898,7 @@ static NSString *tray_bottom_line;
 // ImageIO itself draws a cut file, the missing rows blank), of 1 to 2048 pixels each way, whose 18-point-high picture
 // is 1 to 64 points wide; files of at most 4 MB.
 enum { TRAY_ICON_MAX_PIXELS = 2048, TRAY_ICON_MAX_BYTES = 4 << 20 };
-static const double tray_icon_height = 18.0, tray_icon_max_width = 64.0;
+static const double tray_icon_height = 18.0, tray_icon_max_width = 64.0, tray_update_max_width = 160.0;
 
 // Whether `data` that says it is a PNG or a JPEG is one whole: a PNG's chunks, IHDR first, each within the bytes, to
 // IEND at the very end; a JPEG ending with its end marker. Other formats: as ImageIO finds them.
@@ -7815,8 +7922,9 @@ static BOOL tray_icon_whole(NSData *data) {
   return YES;
 }
 
-static NSImage *tray_icon_image(NSData *data) {
+static NSImage *tray_icon_image_sized(NSData *data, double height, double max_width) {
   if (!data.length || data.length > TRAY_ICON_MAX_BYTES || !tray_icon_whole(data)) return nil;
+  if (!isfinite(height) || !(height >= 1.0) || !isfinite(max_width) || !(max_width >= 1.0)) return nil;
   CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
   if (!src) return nil;
   BOOL whole = CGImageSourceGetStatus(src) == kCGImageStatusComplete && CGImageSourceGetCount(src) > 0 &&
@@ -7826,8 +7934,8 @@ static NSImage *tray_icon_image(NSData *data) {
   double pw = [props[(__bridge NSString *)kCGImagePropertyPixelWidth] doubleValue];
   double ph = [props[(__bridge NSString *)kCGImagePropertyPixelHeight] doubleValue];
   if (!(pw >= 1 && ph >= 1 && pw <= TRAY_ICON_MAX_PIXELS && ph <= TRAY_ICON_MAX_PIXELS)) return nil;
-  double w = round(tray_icon_height * pw / ph * 2.0) / 2.0;
-  if (!(w >= 1.0 && w <= tray_icon_max_width)) return nil;
+  double w = round(height * pw / ph * 2.0) / 2.0;
+  if (!(w >= 1.0 && w <= max_width)) return nil;
   // (decoded now, every pixel: a damaged stream (its chunks whole, its compressed rows not) decodes to nothing)
   src = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
   CGImageRef cg = src ? CGImageSourceCreateImageAtIndex(src, 0, (__bridge CFDictionaryRef) @{
@@ -7841,11 +7949,25 @@ static NSImage *tray_icon_image(NSData *data) {
   NSBitmapImageRep *rep = decoded ? [[NSBitmapImageRep alloc] initWithCGImage:cg] : nil;
   if (cg) CGImageRelease(cg);
   if (!rep) return nil;
-  NSSize size = NSMakeSize(w, tray_icon_height);
+  NSSize size = NSMakeSize(w, height);
   rep.size = size;
   NSImage *img = [[NSImage alloc] initWithSize:size];
   [img addRepresentation:rep];
   return img;
+}
+
+static NSImage *tray_icon_image(NSData *data) {
+  return tray_icon_image_sized(data, tray_icon_height, tray_icon_max_width);
+}
+
+static NSImage *tray_decode_png_b64(NSString *png, double height, double max_width) {
+  if (![png isKindOfClass:NSString.class] || !png.length) return nil;
+  NSString *b64 = png;
+  NSRange sep = [b64 rangeOfString:@","];
+  if ([b64 hasPrefix:@"data:"]) b64 = sep.location != NSNotFound ? [b64 substringFromIndex:NSMaxRange(sep)] : @"";
+  return tray_icon_image_sized(
+      [[NSData alloc] initWithBase64EncodedString:b64 options:NSDataBase64DecodingIgnoreUnknownCharacters],
+      height, max_width);
 }
 
 // The tray's "icon_png" as an image (tray_icon_image), nil where it gives none. Decoded where it is given: bytes
@@ -7853,10 +7975,7 @@ static NSImage *tray_icon_image(NSData *data) {
 static NSImage *tray_png_image(NSDictionary *mac_tray) {
   id png = mac_tray[@"icon_png"];
   if (![png isKindOfClass:NSString.class] || ![png length]) return nil;
-  NSString *b64 = png;
-  NSRange sep = [b64 rangeOfString:@","];
-  if ([b64 hasPrefix:@"data:"]) b64 = sep.location != NSNotFound ? [b64 substringFromIndex:NSMaxRange(sep)] : @"";
-  return tray_icon_image([[NSData alloc] initWithBase64EncodedString:b64 options:NSDataBase64DecodingIgnoreUnknownCharacters]);
+  return tray_decode_png_b64(png, tray_icon_height, tray_icon_max_width);
 }
 
 // The tray's "icon_path" read and decoded off the main thread (a file of at most 4 MB) each time the tray is given
@@ -7966,6 +8085,16 @@ static void tray_draw_lines(NSStatusBarButton *button, NSString *top, NSString *
   button.image = image;
 }
 
+static void tray_restore_base(NSStatusBarButton *button) {
+  if (!button) return;
+  if (tray_top_line.length || tray_bottom_line.length) {
+    tray_draw_lines(button, tray_top_line, tray_bottom_line);
+  } else {
+    button.image = tray_base_image;
+    button.title = tray_base_title ?: @"";
+  }
+}
+
 void mb_host_tray_set_lines(const char *top, int64_t top_len, const char *bottom, int64_t bottom_len) {
   @autoreleasepool {
     // Own the strings before the FFI call returns, so a queued update can outlive its Pion arguments.
@@ -7977,16 +8106,142 @@ void mb_host_tray_set_lines(const char *top, int64_t top_len, const char *bottom
       if ([top_line isEqualToString:tray_top_line ?: @""] && [bottom_line isEqualToString:tray_bottom_line ?: @""]) return;
       tray_top_line = top_line;
       tray_bottom_line = bottom_line;
+      if (tray_overlay_image) return;
       if (top_line.length || bottom_line.length) {
         tray_draw_lines(button, top_line, bottom_line);
       } else {
         button.image = tray_base_image;
         button.title = tray_base_title;
-        tray_item.length = NSVariableStatusItemLength;
+        if (tray_explicit_length <= 0) tray_item.length = NSVariableStatusItemLength;
       }
     };
     if (NSThread.isMainThread) update();
     else dispatch_async(dispatch_get_main_queue(), update);
+  }
+}
+
+static BOOL tray_json_is_bool(id v) {
+  return [v isKindOfClass:NSNumber.class] && CFGetTypeID((__bridge CFTypeRef)v) == CFBooleanGetTypeID();
+}
+
+static BOOL tray_json_is_num(id v) {
+  return [v isKindOfClass:NSNumber.class] && CFGetTypeID((__bridge CFTypeRef)v) != CFBooleanGetTypeID();
+}
+
+int32_t mb_host_tray_update(const char *json, int64_t len) {
+  if (![NSThread isMainThread]) return 0;
+  @autoreleasepool {
+    NSStatusBarButton *btn = tray_item.button;
+    if (!tray_item || !btn || !json || len <= 0) return 0;
+    NSData *d = [NSData dataWithBytes:json length:(NSUInteger)len];
+    id parsed = [NSJSONSerialization JSONObjectWithData:d options:0 error:NULL];
+    if (![parsed isKindOfClass:NSDictionary.class]) return 0;
+    NSDictionary *dict = (NSDictionary *)parsed;
+
+    id raw_icon = dict[@"icon_png"];
+    id raw_template = dict[@"template"];
+    id raw_height = dict[@"height"];
+    id raw_length = dict[@"length"];
+    id raw_pressed = dict[@"pressed"];
+
+    BOOL has_icon = (raw_icon != nil);
+    BOOL clear_icon = NO;
+    NSString *icon_str = nil;
+    if (has_icon) {
+      if (![raw_icon isKindOfClass:NSString.class]) return 0;
+      icon_str = (NSString *)raw_icon;
+      if (icon_str.length == 0) clear_icon = YES;
+    }
+
+    BOOL has_template = (raw_template != nil);
+    BOOL want_template = YES;
+    if (has_template) {
+      if (!tray_json_is_bool(raw_template)) return 0;
+      want_template = [raw_template boolValue];
+    }
+
+    BOOL has_height = (raw_height != nil);
+    double want_height = tray_icon_height;
+    if (has_height) {
+      if (!tray_json_is_num(raw_height)) return 0;
+      want_height = [raw_height doubleValue];
+      double max_h = NSStatusBar.systemStatusBar.thickness;
+      if (!(max_h >= 1.0)) max_h = 22.0;
+      if (!isfinite(want_height) || want_height < 1.0 || want_height > max_h) return 0;
+    }
+
+    BOOL has_length = (raw_length != nil);
+    double want_length = 0.0;
+    if (has_length) {
+      if (!tray_json_is_num(raw_length)) return 0;
+      want_length = [raw_length doubleValue];
+      if (!isfinite(want_length) || want_length < 0.0 || want_length > 1000.0) return 0;
+    }
+
+    BOOL has_pressed = (raw_pressed != nil);
+    BOOL want_pressed = NO;
+    if (has_pressed) {
+      if (!tray_json_is_bool(raw_pressed)) return 0;
+      want_pressed = [raw_pressed boolValue];
+    }
+
+    NSImage *decoded = nil;
+    if (has_icon && !clear_icon) {
+      decoded = tray_decode_png_b64(icon_str, want_height, tray_update_max_width);
+      if (!decoded) return 0;
+      decoded.template = want_template;
+      NSString *desc = btn.toolTip.length ? btn.toolTip : tray_base_title;
+      if (desc.length) decoded.accessibilityDescription = desc;
+    }
+
+    // All validation passed; apply atomically.
+    if (has_icon) {
+      if (clear_icon) {
+        tray_overlay_image = nil;
+        tray_restore_base(btn);
+      } else {
+        tray_overlay_image = decoded;
+        btn.image = tray_overlay_image;
+        btn.title = @"";
+      }
+    } else if (has_template && tray_overlay_image) {
+      tray_overlay_image.template = want_template;
+      [btn setNeedsDisplay:YES];
+    }
+    if (has_length) {
+      tray_explicit_length = want_length > 0.0 ? (CGFloat)want_length : 0.0;
+      tray_item.length = want_length > 0.0 ? (CGFloat)want_length : NSVariableStatusItemLength;
+    }
+    if (has_pressed) {
+      tray_set_pressed_hold(want_pressed);
+    }
+    return 1;
+  }
+}
+
+moonbit_string_t mb_host_tray_place(void) {
+  if (![NSThread isMainThread]) return moonbit_make_string_raw(0);
+  @autoreleasepool {
+    MBTrayPlace place;
+    if (!tray_item || !tray_read_place(tray_item.button, &place, YES)) {
+      return moonbit_make_string_raw(0);
+    }
+    NSDictionary *dict = @{
+      @"x" : @(place.sr.origin.x),
+      @"y" : @(place.sr.origin.y),
+      @"w" : @(place.sr.size.width),
+      @"h" : @(place.sr.size.height),
+      @"work_x" : @(place.vf.origin.x),
+      @"work_y" : @(place.vf.origin.y),
+      @"work_w" : @(place.vf.size.width),
+      @"work_h" : @(place.vf.size.height),
+      @"scale" : @(place.scale),
+      @"dark" : @(place.dark),
+    };
+    NSData *d = [NSJSONSerialization dataWithJSONObject:dict options:0 error:NULL];
+    if (!d) return moonbit_make_string_raw(0);
+    NSString *s = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
+    return mb_string_from_ns(s ?: @"");
   }
 }
 
@@ -8043,40 +8298,43 @@ static BOOL menu_setup_again(NSArray *menus, NSArray *shape) {
 static void tray_set_button(NSDictionary *mac_tray, NSImage *custom) {
   NSStatusBarButton *btn = tray_item.button;
   if (!btn) return;
-  btn.image = nil;
-  btn.title = @"";
-  btn.toolTip = nil;
   NSString *symbol = [mac_tray[@"symbol"] isKindOfClass:NSString.class] ? mac_tray[@"symbol"] : nil;
   NSString *t_title = [mac_tray[@"title"] isKindOfClass:NSString.class] ? mac_tray[@"title"] : nil;
   NSString *tooltip = [mac_tray[@"tooltip"] isKindOfClass:NSString.class] ? mac_tray[@"tooltip"] : nil;
-  if (tooltip.length) btn.toolTip = tooltip;
-  btn.image = tray_dressed(custom, mac_tray, tooltip ?: t_title);
-  if (!btn.image && symbol.length) {
+  btn.toolTip = tooltip.length ? tooltip : nil;
+  NSImage *base_img = tray_dressed(custom, mac_tray, tooltip ?: t_title);
+  if (!base_img && symbol.length) {
     if (@available(macOS 11.0, *)) {
       NSImage *img = [NSImage imageWithSystemSymbolName:symbol
                                accessibilityDescription:tooltip ?: t_title ?: @""];
       if (img) {
         img.template = YES;
-        btn.image = img;
+        base_img = img;
       }
     }
   }
+  NSString *base_title = @"";
   // (the title beside the icon unless "show_title": false, where it names the menu only; with no icon, always)
-  if (t_title.length && !(btn.image && [mac_tray[@"show_title"] isEqual:@NO])) btn.title = t_title;
-  if (!btn.image && !btn.title.length) {
+  if (t_title.length && !(base_img && [mac_tray[@"show_title"] isEqual:@NO])) base_title = t_title;
+  if (!base_img && !base_title.length) {
     NSImage *icon = [NSApp.applicationIconImage copy];
     if (icon) {
       icon.size = NSMakeSize(18, 18);
       icon.template = YES;
-      btn.image = icon;
+      base_img = icon;
     } else {
       NSString *name = NSRunningApplication.currentApplication.localizedName ?: @"";
-      btn.title = name.length ? [name substringToIndex:1] : @"•";
+      base_title = name.length ? [name substringToIndex:1] : @"•";
     }
   }
-  tray_base_image = btn.image;
-  tray_base_title = btn.title;
-  if (tray_top_line.length || tray_bottom_line.length) tray_draw_lines(btn, tray_top_line, tray_bottom_line);
+  tray_base_image = base_img;
+  tray_base_title = base_title;
+  if (tray_overlay_image) {
+    btn.image = tray_overlay_image;
+    btn.title = @"";
+  } else {
+    tray_restore_base(btn);
+  }
 }
 
 void mb_host_menu_setup(moonbit_string_t json_s) {
@@ -8174,7 +8432,7 @@ void mb_host_menu_setup(moonbit_string_t json_s) {
       if (btn) {
         btn.target = nil;
         btn.action = NULL;
-        tray_clear_button_highlight(btn);
+        tray_sync_button_highlight(btn);
       }
       tray_item.menu = tmenu;
     }
@@ -8183,6 +8441,10 @@ void mb_host_menu_setup(moonbit_string_t json_s) {
     // (a tray icon given while the first window is already out of sight, started hidden: to it now)
     if (window_hidden) mac_tray_demote();
   } else if (tray_item) {
+    tray_pressed_hold = NO;
+    tray_remove_pressed_monitor();
+    tray_overlay_image = nil;
+    tray_explicit_length = 0;
     tray_left_event = NO;
     tray_right_event = NO;
     [NSStatusBar.systemStatusBar removeStatusItem:tray_item];

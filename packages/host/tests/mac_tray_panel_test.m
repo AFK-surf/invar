@@ -11073,6 +11073,375 @@ static void test_tray_press_releases_button(void) {
   CHECK(tray_item == nil && tray_left_event == NO);
 }
 
+static int32_t test_tray_update_ns(NSString *json) {
+  NSData *d = [json dataUsingEncoding:NSUTF8StringEncoding];
+  return mb_host_tray_update((const char *)d.bytes, (int64_t)d.length);
+}
+
+static NSDictionary *test_tray_place_dict(void) {
+  moonbit_string_t ms = mb_host_tray_place();
+  NSString *s = mb_ns_from_string(ms);
+  moonbit_decref(ms);
+  if (!s.length) return nil;
+  NSData *d = [s dataUsingEncoding:NSUTF8StringEncoding];
+  id parsed = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:NULL] : nil;
+  return [parsed isKindOfClass:NSDictionary.class] ? (NSDictionary *)parsed : nil;
+}
+
+static BOOL tray_button_pressed(NSStatusBarButton *b) {
+  return b && b.highlighted && b.cell.highlighted && b.state == NSControlStateValueOn;
+}
+
+// AppKit's own tracking of the tray's system menu, as a click on the status item starts it: opened by the button's
+// performClick:, ended from inside the tracking. The held look is there again a turn after AppKit ends it. Where this
+// session lets AppKit track no menu, it says so on one line and checks nothing.
+static void test_tray_pressed_over_menu_tracking(NSStatusBarButton *btn) {
+  NSMenu *menu = tray_item.menu;
+  CHECK(menu != nil && tray_pressed_hold);
+  if (!menu) return;
+  __block int began = 0, ended = 0;
+  __block BOOL live = YES;
+  NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+  id ob = [nc addObserverForName:NSMenuDidBeginTrackingNotification object:nil queue:nil
+                      usingBlock:^(NSNotification *n) { (void)n; began++; }];
+  id oe = [nc addObserverForName:NSMenuDidEndTrackingNotification object:nil queue:nil
+                      usingBlock:^(NSNotification *n) { (void)n; ended++; }];
+  void (^cancel)(void) = ^{ if (live) [menu cancelTrackingWithoutAnimation]; };
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), cancel);
+  // (the same again each second while the menu is up: the tracking always ends)
+  NSTimer *again = [NSTimer timerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *t) { (void)t; cancel(); }];
+  [NSRunLoop.mainRunLoop addTimer:again forMode:NSRunLoopCommonModes];
+  CFTimeInterval t0 = CACurrentMediaTime();
+  [btn performClick:nil];
+  double ms = (CACurrentMediaTime() - t0) * 1000;
+  live = NO;
+  [again invalidate];
+  [nc removeObserver:ob];
+  [nc removeObserver:oe];
+  if (began == 0 && ms < 200.0) {
+    printf("mac_tray_menu_tracking: SKIP: AppKit tracked no menu from the status item here (performClick: back after "
+           "%.0f ms, app active=%d)\n", ms, (int)NSApp.isActive);
+    return;
+  }
+  drain_main_queue_once();
+  printf("mac_tray_menu_tracking: AppKit tracked the tray's menu for %.0f ms (began %d, ended %d), held look after it=%d\n",
+         ms, began, ended, (int)tray_button_pressed(btn));
+  CHECK(ended > 0);
+  CHECK(tray_button_pressed(btn));
+}
+
+// A real left click posted to the HID tap over the status bar button while pressed hold is active.
+// Skips without moving the pointer or asserting where the session lacks post-event permission or the
+// status item does not settle in the menu bar within 2 s.
+static void test_tray_pressed_over_real_click(NSStatusBarButton *btn) {
+  BOOL may_post = CGPreflightPostEventAccess();
+  __block NSWindow *bw = nil;
+  __block NSRect sr = NSZeroRect;
+  __block NSPoint center_cocoa = NSZeroPoint;
+  __block BOOL on_screen = NO;
+  BOOL (^probe)(void) = ^BOOL {
+    bw = btn.window;
+    sr = bw ? [bw convertRectToScreen:[btn convertRect:btn.bounds toView:nil]] : NSZeroRect;
+    on_screen = NO;
+    if (bw && bw.isVisible && sr.size.width > 0 && sr.size.height > 0) {
+      center_cocoa = NSMakePoint(NSMidX(sr), NSMidY(sr));
+      for (NSScreen *sc in NSScreen.screens) {
+        // (in the menu bar: wholly on this screen and above what the screen leaves to windows)
+        if (NSContainsRect(sc.frame, sr) && NSMinY(sr) >= NSMaxY(sc.visibleFrame) - 1.0) {
+          on_screen = YES;
+          break;
+        }
+      }
+    }
+    return on_screen;
+  };
+  if (may_post) {
+    if (!probe()) tip_pump(probe, 2.0);
+  } else {
+    probe();
+  }
+  if (!may_post || !on_screen) {
+    printf("mac_tray_real_click: SKIP: no real click handed over (may post events=%d, status item in the menu bar=%d, "
+           "window=%d visible=%d frame=%.0f,%.0f %.0fx%.0f screens=%d active=%d)\n",
+           (int)may_post, (int)on_screen, (int)(bw != nil), (int)(bw ? bw.isVisible : NO),
+           sr.origin.x, sr.origin.y, sr.size.width, sr.size.height, (int)NSScreen.screens.count, (int)NSApp.isActive);
+    return;
+  }
+  CGFloat top = NSScreen.screens.firstObject.frame.size.height;
+  CGPoint q = CGPointMake(center_cocoa.x, top - center_cocoa.y);
+  CGEventRef down = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, q, kCGMouseButtonLeft);
+  CGEventRef up = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, q, kCGMouseButtonLeft);
+  if (!down || !up) {
+    if (down) CFRelease(down);
+    if (up) CFRelease(up);
+    printf("mac_tray_real_click: SKIP: could not make the mouse events\n");
+    return;
+  }
+  drain_system_posts();
+  NSPoint saved_cocoa = NSEvent.mouseLocation;
+  CGPoint saved_q = CGPointMake(saved_cocoa.x, top - saved_cocoa.y);
+  CGWarpMouseCursorPosition(q);
+  CGEventPost(kCGHIDEventTap, down);
+  CGEventPost(kCGHIDEventTap, up);
+  CFRelease(down);
+  CFRelease(up);
+  // Safety net on a global concurrent queue: if mouseUp was dropped while AppKit tracks mouseDown on
+  // the main thread, post a second mouseUp after ~1 s so tracking always finishes.
+  static atomic_bool click_pump_done;
+  atomic_store(&click_pump_done, false);
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                 dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                   if (atomic_load(&click_pump_done)) return;
+                   CGEventRef fallback = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, q, kCGMouseButtonLeft);
+                   if (fallback) {
+                     CGEventPost(kCGHIDEventTap, fallback);
+                     CFRelease(fallback);
+                   }
+                 });
+  NSMutableArray<NSDictionary *> *got = [NSMutableArray array];
+  tip_pump(^BOOL {
+    for (NSDictionary *p in drain_system_posts()) {
+      if (p[@"tray_activate"]) [got addObject:p];
+    }
+    return got.count > 0;
+  }, 2.0);
+  tip_pump(^BOOL { return NO; }, 0.3);
+  atomic_store(&click_pump_done, true);
+  for (NSDictionary *p in drain_system_posts()) {
+    if (p[@"tray_activate"]) [got addObject:p];
+  }
+  CGWarpMouseCursorPosition(saved_q);
+  if (got.count == 0) {
+    printf("mac_tray_real_click: SKIP: the posted click did not reach the status item (may post events=1, app active=%d)\n",
+           (int)NSApp.isActive);
+    return;
+  }
+  int activations = (int)got.count;
+  NSString *kind = activations > 0 ? got[0][@"tray_activate"][@"kind"] : nil;
+  BOOL held = tray_button_pressed(btn);
+  printf("mac_tray_real_click: delivered: activations=%d kind=%s held after mouse up=%d\n", activations,
+         kind.UTF8String ?: "none", (int)held);
+  CHECK(activations == 1 && [kind isEqual:@"primary"]);
+  CHECK(held);
+}
+
+static void test_tray_update_and_place(void) {
+  // 0. Without a tray item, tray_update returns false and tray_place returns empty string.
+  mb_host_menu_setup(mb_string_from_ns(@"[]"));
+  CHECK(tray_item == nil);
+  CHECK(test_tray_update_ns(@"{\"length\":48}") == 0);
+  CHECK(test_tray_place_dict() == nil);
+
+  NSString *base_b64 = test_png_b64(36, 36);
+  NSString *ov_b64 = test_png_b64(72, 36);
+  NSString *pill_b64 = test_png_b64(144, 54);
+  NSData *full_png = test_png(36, 36);
+  NSString *cut_b64 = [[full_png subdataWithRange:NSMakeRange(0, full_png.length / 2)] base64EncodedStringWithOptions:0];
+
+  NSString *both = [NSString stringWithFormat:@"\"left\":\"event\",\"right\":\"event\",\"icon_png\":\"%@\",\"title\":\"Base\"", base_b64];
+  test_tray_menu(both);
+  NSStatusBarButton *btn = tray_item.button;
+  CHECK(btn != nil && tray_base_image != nil);
+  NSImage *orig_base = tray_base_image;
+
+  // 1. Overlay image: default 18pt height, data: prefix, template default true, pixel reps unscaled.
+  NSString *ov_json = [NSString stringWithFormat:@"{\"icon_png\":\"data:image/png;base64,%@\"}", ov_b64];
+  CHECK(test_tray_update_ns(ov_json) == 1);
+  CHECK(btn.image != orig_base && btn.image == tray_overlay_image);
+  CHECK(btn.title.length == 0);
+  CHECK(fabs(btn.image.size.height - 18.0) < 0.01 && fabs(btn.image.size.width - 36.0) < 0.01);
+  CHECK(btn.image.isTemplate == YES);
+  NSBitmapImageRep *rep = (NSBitmapImageRep *)btn.image.representations.firstObject;
+  CHECK([rep isKindOfClass:NSBitmapImageRep.class] && rep.pixelsWide == 72 && rep.pixelsHigh == 36);
+
+  // Custom height 21.6pt, template: false, proportional width, pixel reps unscaled.
+  NSString *pill_json = [NSString stringWithFormat:@"{\"icon_png\":\"%@\",\"height\":21.6,\"template\":false}", pill_b64];
+  CHECK(test_tray_update_ns(pill_json) == 1);
+  CHECK(btn.image == tray_overlay_image);
+  CHECK(fabs(btn.image.size.height - 21.6) < 0.01);
+  double expect_w = round(21.6 * 144.0 / 54.0 * 2.0) / 2.0;
+  CHECK(fabs(btn.image.size.width - expect_w) < 0.01);
+  CHECK(btn.image.isTemplate == NO);
+  rep = (NSBitmapImageRep *)btn.image.representations.firstObject;
+  CHECK([rep isKindOfClass:NSBitmapImageRep.class] && rep.pixelsWide == 144 && rep.pixelsHigh == 54);
+
+  // During overlay, tray_set_lines and re-running menu_setup update underlying base without replacing the overlay.
+  NSImage *active_overlay = btn.image;
+  mb_host_tray_set_lines("12", 2, "34", 2);
+  CHECK(btn.image == active_overlay && btn.title.length == 0);
+  NSString *new_base_b64 = test_png_b64(54, 54);
+  NSString *updated_both = [NSString stringWithFormat:@"\"left\":\"event\",\"right\":\"event\",\"icon_png\":\"%@\",\"title\":\"Base2\"", new_base_b64];
+  test_tray_menu(updated_both);
+  CHECK(btn.image == active_overlay && btn.title.length == 0);
+  CHECK(tray_base_image != orig_base && [tray_base_title isEqualToString:@"Base2"]);
+  // Removing overlay restores the latest lines (since tray_set_lines is active).
+  CHECK(test_tray_update_ns(@"{\"icon_png\":\"\"}") == 1);
+  CHECK(tray_overlay_image == nil);
+  CHECK(btn.image != active_overlay && btn.image != tray_base_image && btn.title.length == 0);
+  // Clearing lines restores the latest base image and title.
+  mb_host_tray_set_lines("", 0, "", 0);
+  CHECK(btn.image == tray_base_image && [btn.title isEqualToString:@"Base2"]);
+  // Overlay -> clear without lines restores button.image == tray_base_image directly.
+  CHECK(test_tray_update_ns(ov_json) == 1);
+  CHECK(btn.image == tray_overlay_image);
+  CHECK(test_tray_update_ns(@"{\"icon_png\":\"\"}") == 1);
+  CHECK(btn.image == tray_base_image && [btn.title isEqualToString:@"Base2"]);
+
+  // 2. Length: 48 -> 48; 0 -> NSVariableStatusItemLength.
+  CHECK(test_tray_update_ns(@"{\"length\":48}") == 1);
+  CHECK(fabs(tray_item.length - 48.0) < 0.01);
+  CHECK(test_tray_update_ns(@"{\"length\":0}") == 1);
+  CHECK(tray_item.length == NSVariableStatusItemLength);
+
+  // 3. Atomicity: invalid PNG with valid length and pressed -> returns 0 and nothing changes.
+  NSImage *before_img = btn.image;
+  CGFloat before_len = tray_item.length;
+  BOOL before_pressed = tray_pressed_hold;
+  NSString *bad_png = [NSString stringWithFormat:@"{\"icon_png\":\"%@\",\"length\":60,\"pressed\":true}", cut_b64];
+  CHECK(test_tray_update_ns(bad_png) == 0);
+  CHECK(btn.image == before_img && tray_item.length == before_len && tray_pressed_hold == before_pressed);
+  CHECK(tray_button_released(btn));
+  // Non-object JSON, over-height, over-width, negative length -> returns 0 and nothing changes.
+  CHECK(test_tray_update_ns(@"[]") == 0);
+  CHECK(test_tray_update_ns(@"not-json") == 0);
+  NSString *over_h = [NSString stringWithFormat:@"{\"icon_png\":\"%@\",\"height\":99,\"length\":60,\"pressed\":true}", ov_b64];
+  CHECK(test_tray_update_ns(over_h) == 0);
+  CHECK(btn.image == before_img && tray_item.length == before_len && !tray_pressed_hold);
+  NSString *over_w = [NSString stringWithFormat:@"{\"icon_png\":\"%@\",\"height\":18,\"length\":60,\"pressed\":true}", test_png_b64(400, 18)];
+  CHECK(test_tray_update_ns(over_w) == 0);
+  CHECK(btn.image == before_img && tray_item.length == before_len && !tray_pressed_hold);
+  // Half-point width rounding boundary: 890x100 @ 18pt -> 160.2 -> 160.0 (accepted);
+  // 892x100 @ 18pt -> 160.56 -> 160.5 (rejected atomically with length and pressed).
+  NSString *edge_ok = [NSString stringWithFormat:@"{\"icon_png\":\"%@\",\"height\":18}", test_png_b64(890, 100)];
+  CHECK(test_tray_update_ns(edge_ok) == 1);
+  CHECK(fabs(btn.image.size.width - 160.0) < 0.01 && fabs(btn.image.size.height - 18.0) < 0.01);
+  NSImage *edge_img = btn.image;
+  NSString *edge_bad = [NSString stringWithFormat:@"{\"icon_png\":\"%@\",\"height\":18,\"length\":64,\"pressed\":true}", test_png_b64(892, 100)];
+  CHECK(test_tray_update_ns(edge_bad) == 0);
+  CHECK(btn.image == edge_img && tray_item.length == before_len && !tray_pressed_hold);
+  CHECK(test_tray_update_ns(@"{\"icon_png\":\"\"}") == 1);
+  CHECK(btn.image == before_img);
+  CHECK(test_tray_update_ns(@"{\"length\":-5,\"pressed\":true}") == 0);
+  CHECK(tray_item.length == before_len && !tray_pressed_hold);
+  CHECK(test_tray_update_ns(@"{\"height\":0,\"pressed\":true}") == 0);
+  CHECK(!tray_pressed_hold);
+
+  // 4. Pressed hold: stays pressed across clicks, main queue drain, panel reveal, and menu tracking.
+  CHECK(test_tray_update_ns(@"{\"pressed\":true}") == 1);
+  CHECK(tray_pressed_hold && tray_button_pressed(btn));
+  NSEventType types[] = {NSEventTypeLeftMouseDown, NSEventTypeRightMouseDown};
+  NSString *kinds[] = {@"primary", @"secondary"};
+  for (int i = 0; i < 2; i++) {
+    check_tray_press(types[i], 0, kinds[i]);
+    CHECK(tray_button_pressed(btn));
+    [btn highlight:NO];
+    btn.state = NSControlStateValueOff;
+    drain_main_queue_once();
+    CHECK(tray_button_pressed(btn));
+  }
+  int wid = win_open(@"{\"panel\":true,\"visible\":false,\"x\":140,\"y\":36,\"w\":200,\"h\":160}");
+  MBWinSlot *slot = win_slots[@(wid)];
+  CHECK(wid > 0 && slot.panel);
+  if (slot) {
+    held_shown(slot.view);
+    mb_host_window_set_visible(wid, 1);
+    held_shown(slot.view);
+    CHECK(tray_button_pressed(btn));
+    mb_host_window_set_visible(wid, 1);
+    CHECK(tray_button_pressed(btn));
+    BOOL saved_in_bundle = fake_in_bundle;
+    fake_in_bundle = YES;
+    mb_host_windows(3, wid, NULL);
+    drain_main_queue_once();
+    fake_in_bundle = saved_in_bundle;
+    CHECK(win_slots[@(wid)] == nil);
+  }
+  test_tray_pressed_over_real_click(btn);
+  // pressed: false immediately clears pressed look.
+  CHECK(test_tray_update_ns(@"{\"pressed\":false}") == 1);
+  CHECK(!tray_pressed_hold && tray_button_released(btn));
+
+  // System-menu mode (no "left":"event"): NSMenuDidEndTrackingNotification re-applies pressed hold on next turn,
+  // stops doing so after pressed: false, and removes observer cleanly when tray item is removed.
+  test_tray_menu(@"\"title\":\"MenuOnly\"");
+  btn = tray_item.button;
+  NSMenu *sys_menu = tray_item.menu;
+  CHECK(btn != nil && sys_menu != nil && !tray_left_event);
+  CHECK(test_tray_update_ns(@"{\"pressed\":true}") == 1);
+  CHECK(tray_pressed_hold && tray_pressed_menu_observer != nil && tray_button_pressed(btn));
+  [btn highlight:NO];
+  btn.state = NSControlStateValueOff;
+  [NSNotificationCenter.defaultCenter postNotificationName:NSMenuDidEndTrackingNotification object:sys_menu];
+  drain_main_queue_once();
+  CHECK(tray_button_pressed(btn));
+  // The menu given anew while the one before is still tracked: the old menu's end brings the held look back too.
+  NSMenu *old_menu = sys_menu;
+  test_tray_menu(@"\"title\":\"MenuOnly2\"");
+  CHECK(tray_item.button == btn && tray_item.menu != nil && tray_item.menu != old_menu && tray_pressed_hold);
+  [btn highlight:NO];
+  btn.state = NSControlStateValueOff;
+  [NSNotificationCenter.defaultCenter postNotificationName:NSMenuDidEndTrackingNotification object:old_menu];
+  drain_main_queue_once();
+  CHECK(tray_button_pressed(btn));
+  sys_menu = tray_item.menu;
+  test_tray_pressed_over_menu_tracking(btn);
+  CHECK(test_tray_update_ns(@"{\"pressed\":false}") == 1);
+  CHECK(!tray_pressed_hold && tray_pressed_menu_observer == nil && tray_button_released(btn));
+  [NSNotificationCenter.defaultCenter postNotificationName:NSMenuDidEndTrackingNotification object:sys_menu];
+  drain_main_queue_once();
+  CHECK(tray_button_released(btn));
+  CHECK(test_tray_update_ns(@"{\"pressed\":true}") == 1);
+  CHECK(tray_pressed_menu_observer != nil);
+  mb_host_menu_setup(mb_string_from_ns(@"[]"));
+  CHECK(tray_item == nil && !tray_pressed_hold && tray_pressed_menu_observer == nil);
+  [NSNotificationCenter.defaultCenter postNotificationName:NSMenuDidEndTrackingNotification object:sys_menu];
+  drain_main_queue_once();
+  CHECK(tray_pressed_menu_observer == nil);
+  test_tray_menu(both);
+  btn = tray_item.button;
+  CHECK(btn != nil);
+
+  // Removing tray item clears pressed hold, overlay, and length.
+  CHECK(test_tray_update_ns([NSString stringWithFormat:@"{\"icon_png\":\"%@\",\"length\":52,\"pressed\":true}", ov_b64]) == 1);
+  CHECK(tray_pressed_hold && tray_overlay_image != nil && fabs(tray_item.length - 52.0) < 0.01);
+  mb_host_menu_setup(mb_string_from_ns(@"[]"));
+  CHECK(tray_item == nil && !tray_pressed_hold && tray_overlay_image == nil && tray_explicit_length == 0);
+  test_tray_menu(both);
+  btn = tray_item.button;
+  CHECK(btn != nil && !tray_pressed_hold && tray_button_released(btn) && tray_item.length == NSVariableStatusItemLength);
+
+  // 5. Placement: matches tray_activate coordinates and tracks appearance dark/light.
+  NSDictionary *place = test_tray_place_dict();
+  CHECK(place != nil);
+  NSEvent *ev = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:NSZeroPoint modifierFlags:0 timestamp:0
+                               windowNumber:btn.window.windowNumber context:nil eventNumber:1 clickCount:1 pressure:1];
+  Method method = class_getInstanceMethod(NSApp.class, @selector(currentEvent));
+  IMP fake = imp_implementationWithBlock(^NSEvent *(id app) { return ev; });
+  IMP original = method_setImplementation(method, fake);
+  CHECK([btn sendAction:btn.action to:btn.target]);
+  method_setImplementation(method, original);
+  imp_removeBlock(fake);
+  NSArray<NSDictionary *> *posts = drain_system_posts();
+  CHECK(posts.count == 1);
+  NSDictionary *act = posts[0][@"tray_activate"];
+  CHECK(act != nil);
+  NSArray<NSString *> *keys = @[ @"x", @"y", @"w", @"h", @"work_x", @"work_y", @"work_w", @"work_h", @"scale" ];
+  for (NSString *k in keys) {
+    CHECK(fabs([place[k] doubleValue] - [act[k] doubleValue]) < 0.01);
+  }
+  btn.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+  NSDictionary *dark_place = test_tray_place_dict();
+  CHECK(dark_place != nil && [dark_place[@"dark"] boolValue] == YES);
+  btn.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+  NSDictionary *light_place = test_tray_place_dict();
+  CHECK(light_place != nil && [light_place[@"dark"] boolValue] == NO);
+  btn.appearance = nil;
+
+  drain_system_posts();
+  mb_host_menu_setup(mb_string_from_ns(@"[]"));
+  CHECK(tray_item == nil && test_tray_place_dict() == nil);
+}
+
 static BOOL show_in_startup_frame, skip_startup_present;
 static void startup_frame(int32_t wid, double w, double h, double scale, double t) {
   CHECK(((CAMetalLayer *)the_view.layer).presentsWithTransaction);
@@ -11671,6 +12040,7 @@ int main(int argc, char **argv) {
     CHECK(tray_item == nil && tray_left_event == NO);
 
     test_tray_press_releases_button();
+    test_tray_update_and_place();
     test_checked_menu();
 
     // 2. G1b: window_open_id with panel=true, visible=false, explicit top-left x/y/w/h.
