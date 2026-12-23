@@ -1431,6 +1431,62 @@ static void test_program_failure_settle(void) {
   }
 }
 
+static float f32_from_bits(uint32_t bits) {
+  float v;
+  memcpy(&v, &bits, 4);
+  return v;
+}
+
+static void test_layer_render_logical_size(void) {
+  reset_harness(IV_CAP_SHADER | IV_CAP_LAYER, 1);
+  const uint32_t scales[8] = {
+      0x3A800000U,  // S10 = 2^-10
+      0x3A7FFFFFU,  // S10p
+      0x33800000U,  // S24 = 2^-24
+      0x337FFFFFU,  // S24p
+      0x34400000U,  // S3 = 3 * 2^-24
+      0x343FFFFFU,  // S3p
+      0x00800000U,  // FMIN = FLT_MIN
+      0x00000001U,  // DEN = smallest subnormal
+  };
+  assert(ivo_layer_render_begin(20, 16384, 1, (double)f32_from_bits(scales[0]), NULL, 0));
+  assert(ivo_layer_render_begin(20, 16384, 1, 0x1p-10 - 0x1p-40, NULL, 0));
+  assert(!ivo_layer_render_begin(20, 16384, 1, (double)f32_from_bits(scales[1]), NULL, 0));
+  assert(!ivo_layer_render_begin(20, 1, 16384, (double)f32_from_bits(scales[1]), NULL, 0));
+  assert(!ivo_layer_render_begin(20, 1, 1, (double)f32_from_bits(scales[3]), NULL, 0));
+  assert(!ivo_layer_render_begin(20, 1, 1, 1e-50, NULL, 0));
+
+  const int dims[4][2] = {{16384, 1}, {1, 16384}, {1, 1}, {3, 1}};
+  const bool expect[8][4] = {
+      {true, true, true, true},     // S10
+      {false, false, true, true},   // S10p
+      {false, false, true, false},  // S24
+      {false, false, false, false}, // S24p
+      {false, false, true, true},   // S3
+      {false, false, true, false},  // S3p
+      {false, false, false, false}, // FMIN
+      {false, false, false, false}, // DEN
+  };
+  for (size_t si = 0; si < 8; ++si) {
+    float sc = f32_from_bits(scales[si]);
+    for (size_t di = 0; di < 4; ++di) {
+      iv_op op = {
+          .kind = IV_OP_LAYER_RENDER,
+          .u.layer_render = {
+              .layer = 20U,
+              .width = (uint32_t)dims[di][0],
+              .height = (uint32_t)dims[di][1],
+              .scale = sc,
+          },
+      };
+      bool begin_ok = ivo_layer_render_begin(20, dims[di][0], dims[di][1], (double)sc, NULL, 0);
+      bool wire_ok = (iv_wire_op_check(&op) == IV_OK);
+      assert(begin_ok == expect[si][di]);
+      assert(wire_ok == expect[si][di]);
+    }
+  }
+}
+
 int main(void) {
   test_pre_configure_reports();
   assert_no_leaked_blobs();
@@ -1473,6 +1529,8 @@ int main(void) {
   test_utf8_valid();
   assert_no_leaked_blobs();
   test_program_failure_settle();
+  assert_no_leaked_blobs();
+  test_layer_render_logical_size();
   assert_no_leaked_blobs();
   puts("remote_ops_test ok");
   return 0;

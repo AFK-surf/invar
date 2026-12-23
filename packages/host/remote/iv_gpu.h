@@ -108,6 +108,10 @@ iv_result iv_gpu_unbind(iv_gpu *gpu, uint32_t surface, uint64_t generation);
 // and stateless offscreen encoding (no window adaptive glass state); any content
 // or atlas-generation mismatch skips only that op and reports
 // IV_OP_FAIL_LAYER_CONTENT without failing the packet.
+// The op's logical size (width / scale by height / scale) is held to the same
+// 2^24 bound as other logical coordinates: once the op's other checks pass,
+// the wire codec rejects one beyond it (IV_INVALID) when encoding and when
+// parsing, so a device never replays one.
 // Enabling IV_CAP_MESH (requires IV_WIRE_V2 and IV_CAP_SHADER) additionally
 // allows IV_OP_MESH_DRAW, which renders a 2D indexed textured triangle mesh
 // batch (at most IV_MAX_MESH_DRAW_BYTES = 2 MiB, 1..64 commands, sum of command

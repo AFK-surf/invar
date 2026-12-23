@@ -1871,6 +1871,11 @@ bool ivo_layer_render_begin(int layer_id, int pw, int ph, double scale, const fl
       !isfinite(scale) || !(scale > 0.0 && scale <= 16.0) || count < 0 || count > IV_MAX_INSTANCES ||
       (count > 0 && !inst))
     return false;
+  // Ask the wire itself, with the float the op will carry, so this stage never admits a size or scale the codec rejects.
+  iv_op probe = {.kind = IV_OP_LAYER_RENDER,
+                 .u.layer_render = {.layer = (uint32_t)layer_id, .width = (uint32_t)pw, .height = (uint32_t)ph,
+                                    .scale = (float)scale}};
+  if (iv_wire_op_check(&probe) != IV_OK) return false;
   if (layer_refuses_write(layer_id)) return false;
   return true;
 }
