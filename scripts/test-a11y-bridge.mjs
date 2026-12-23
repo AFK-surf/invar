@@ -24,6 +24,14 @@ class FakeElement {
     this.attrs = new Map();
     this.dataset = {};
     this.style = { cssText: "" };
+    this.cssTextWrites = 0;
+    let css = "";
+    Object.defineProperty(this.style, "cssText", {
+      enumerable: true,
+      configurable: true,
+      get: () => css,
+      set: (v) => { css = String(v); this.cssTextWrites++; },
+    });
     this.listeners = new Map();
     this.textContent = "";
     this.tabIndex = -1;
@@ -575,6 +583,414 @@ check("focused host #ime and #ime-pw receive Combobox ARIA, hide duplicate mirro
   assert.equal(imePw.getAttribute("role"), null);
   doc.body.removeChild(ime);
   doc.body.removeChild(imePw);
+});
+
+const withFakeClock = (fn) => {
+  const origDateNow = Date.now;
+  const origPerf = globalThis.performance;
+  const origPerfNowDesc = origPerf ? Object.getOwnPropertyDescriptor(origPerf, "now") : null;
+  const hasPerfNow = !!(origPerf && typeof origPerf.now === "function");
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  let monoNow = 1000;
+  let wallNow = 1000;
+  let nextId = 1;
+  const timers = new Map();
+  Date.now = () => wallNow;
+  if (hasPerfNow) {
+    Object.defineProperty(origPerf, "now", {
+      configurable: true,
+      writable: true,
+      value: () => monoNow,
+    });
+  }
+  globalThis.setTimeout = (cb, ms = 0) => {
+    const id = nextId++;
+    timers.set(id, { id, cb, runAt: monoNow + Math.max(0, Number(ms) || 0) });
+    return id;
+  };
+  globalThis.clearTimeout = (id) => { timers.delete(id); };
+  const advanceBy = (ms) => {
+    const target = monoNow + ms;
+    while (true) {
+      let earliest = null;
+      for (const t of timers.values()) {
+        if (t.runAt <= target && (!earliest || t.runAt < earliest.runAt || (t.runAt === earliest.runAt && t.id < earliest.id))) {
+          earliest = t;
+        }
+      }
+      if (!earliest) break;
+      const dt = earliest.runAt - monoNow;
+      monoNow = earliest.runAt;
+      wallNow += dt;
+      timers.delete(earliest.id);
+      earliest.cb();
+    }
+    const rem = target - monoNow;
+    monoNow = target;
+    wallNow += rem;
+  };
+  const pendingCount = () => timers.size;
+  const setWallNow = (t) => { wallNow = t; };
+  try {
+    fn({ advanceBy, pendingCount, setWallNow, getNow: () => monoNow, getWallNow: () => wallNow });
+  } finally {
+    Date.now = origDateNow;
+    if (hasPerfNow) {
+      if (origPerfNowDesc) Object.defineProperty(origPerf, "now", origPerfNowDesc);
+      else delete origPerf.now;
+    }
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+  }
+};
+
+const leftPx = (el) => /left:([-\d.]+)px/.exec(el.style.cssText)[1];
+const topPx = (el) => /top:([-\d.]+)px/.exec(el.style.cssText)[1];
+const resetCssWrites = (...els) => { for (const el of els) el.cssTextWrites = 0; };
+
+check("#a11y root container sets contain:strict;", () => {
+  send(tree(true, [node(0, "Region", { kids: [1] }), node(1, "Button", { label: "Go" })]));
+  assert.match(root().style.cssText, /(?:^|;)contain:strict(?:;|$)/);
+});
+
+check("trailing debounce: 500ms of 60fps scroll performs 0 writes, then flushes subtree once at +250ms", () => {
+  withFakeClock(({ advanceBy, pendingCount }) => {
+    send(tree(true, [
+      node(0, "Region", { kids: [1] }),
+      node(1, "Group", { label: "list", x: 0, y: 0, w: 300, h: 400, kids: [2] }),
+      node(2, "Button", { label: "row", x: 10, y: 20, w: 100, h: 40, kids: [3] }),
+      node(3, "Text", { label: "caption", x: 4, y: 6, w: 50, h: 16 }),
+    ]));
+    const p = elOf(1), c = elOf(2), g = elOf(3);
+    resetCssWrites(p, c, g);
+    let y = 0;
+    for (let t = 0; t < 500; t += 16) {
+      y -= 12;
+      send(tree(false, [node(1, "Group", { label: "list", x: 0, y, w: 300, h: 400, kids: [2] })]));
+      assert.equal(p.cssTextWrites + c.cssTextWrites + g.cssTextWrites, 0, `no DOM write during scroll at t=${t}`);
+      if (t + 16 < 500) advanceBy(16);
+    }
+    assert.equal(pendingCount(), 1, "one debounced timer pending after scroll");
+    advanceBy(249);
+    assert.equal(p.cssTextWrites + c.cssTextWrites + g.cssTextWrites, 0, "still debounced at +249ms");
+    advanceBy(1);
+    assert.equal(pendingCount(), 0);
+    assert.equal(p.cssTextWrites, 1, "parent updated once");
+    assert.equal(c.cssTextWrites, 1, "child updated once");
+    assert.equal(g.cssTextWrites, 1, "grandchild updated once");
+    assert.equal(topPx(p), String(y));
+    assert.equal(topPx(c), String(y + 20));
+    assert.equal(topPx(g), String(y + 26));
+    assert.equal(leftPx(g), "14");
+  });
+});
+
+check("max-wait cap prevents starvation during continuous >1000ms animation", () => {
+  withFakeClock(({ advanceBy, pendingCount, getNow }) => {
+    const start = getNow();
+    send(tree(true, [
+      node(0, "Region", { kids: [1] }),
+      node(1, "Group", { label: "anim", x: 0, y: 0, w: 200, h: 200, kids: [2] }),
+      node(2, "Text", { label: "dot", x: 5, y: 7, w: 10, h: 10 }),
+    ]));
+    const p = elOf(1), c = elOf(2);
+    resetCssWrites(p, c);
+    let y = 0;
+    for (let elapsed = 0; elapsed <= 1000; elapsed += 16) {
+      y += 3;
+      send(tree(false, [node(1, "Group", { label: "anim", x: 0, y, w: 200, h: 200, kids: [2] })]));
+      assert.equal(p.cssTextWrites + c.cssTextWrites, 0, `no flush before 1000ms (t=${elapsed})`);
+      const step = Math.min(16, 1000 - (getNow() - start));
+      if (step > 0) advanceBy(step);
+      else break;
+    }
+    assert.equal(getNow() - start, 1000);
+    assert.equal(pendingCount(), 0);
+    assert.equal(p.cssTextWrites, 1, "max-wait flushed parent exactly at 1000ms");
+    assert.equal(c.cssTextWrites, 1, "max-wait flushed child exactly at 1000ms");
+    assert.equal(topPx(p), String(y));
+    assert.equal(topPx(c), String(y + 7));
+    // continuing past 1000ms starts a fresh window and flushes again after trailing debounce
+    y += 10;
+    send(tree(false, [node(1, "Group", { label: "anim", x: 0, y, w: 200, h: 200, kids: [2] })]));
+    advanceBy(250);
+    assert.equal(p.cssTextWrites, 2);
+    assert.equal(c.cssTextWrites, 2);
+    assert.equal(topPx(c), String(y + 7));
+  });
+});
+
+check("scrolling away and back within debounce window performs 0 DOM writes on flush", () => {
+  withFakeClock(({ advanceBy, pendingCount }) => {
+    send(tree(true, [
+      node(0, "Region", { kids: [1] }),
+      node(1, "Group", { label: "scroller", x: 10, y: 20, w: 200, h: 200, kids: [2] }),
+      node(2, "Button", { label: "item", x: 4, y: 8, w: 80, h: 30, kids: [3] }),
+      node(3, "Text", { label: "lbl", x: 2, y: 3, w: 40, h: 12 }),
+    ]));
+    const p = elOf(1), c = elOf(2), g = elOf(3);
+    resetCssWrites(p, c, g);
+    send(tree(false, [node(1, "Group", { label: "scroller", x: 10, y: -180, w: 200, h: 200, kids: [2] })]));
+    advanceBy(32);
+    send(tree(false, [node(1, "Group", { label: "scroller", x: 10, y: 20, w: 200, h: 200, kids: [2] })]));
+    advanceBy(250);
+    assert.equal(pendingCount(), 0);
+    assert.equal(p.cssTextWrites + c.cssTextWrites + g.cssTextWrites, 0, "no-op short circuit skipped all cssText writes");
+    assert.equal(topPx(p), "20");
+    assert.equal(topPx(c), "28");
+    assert.equal(topPx(g), "31");
+  });
+});
+
+check("semanticChanged updates subtree synchronously and cancels idle geometry timer", () => {
+  withFakeClock(({ advanceBy, pendingCount }) => {
+    send(tree(true, [
+      node(0, "Region", { kids: [1] }),
+      node(1, "Group", { label: "card", x: 10, y: 20, w: 100, h: 100, kids: [2] }),
+      node(2, "Button", { label: "inner", x: 5, y: 6, w: 20, h: 20, kids: [3] }),
+      node(3, "Text", { label: "deep", x: 1, y: 1, w: 5, h: 5 }),
+    ]));
+    const p = elOf(1), c = elOf(2), g = elOf(3);
+    resetCssWrites(p, c, g);
+    // first schedule a pure geometry move
+    send(tree(false, [node(1, "Group", { label: "card", x: 50, y: 60, w: 100, h: 100, kids: [2] })]));
+    assert.equal(pendingCount(), 1);
+    assert.equal(p.cssTextWrites + c.cssTextWrites + g.cssTextWrites, 0);
+    // now change label + position together
+    send(tree(false, [node(1, "Group", { label: "card renamed", x: 110, y: 220, w: 100, h: 100, kids: [2] })]));
+    assert.equal(pendingCount(), 0, "pending geometry timer cancelled once queue drained");
+    assert.equal(p.cssTextWrites, 1);
+    assert.equal(c.cssTextWrites, 1);
+    assert.equal(g.cssTextWrites, 1);
+    assert.equal(leftPx(p), "110");
+    assert.equal(leftPx(c), "115");
+    assert.equal(topPx(g), "227");
+    advanceBy(1000);
+    assert.equal(p.cssTextWrites + c.cssTextWrites + g.cssTextWrites, 3, "no extra flush afterwards");
+
+    // semantic change on child leaves parent's pending timer alive and short-circuits child on flush
+    resetCssWrites(p, c, g);
+    send(tree(false, [node(1, "Group", { label: "card renamed", x: 130, y: 240, w: 100, h: 100, kids: [2] })]));
+    assert.equal(pendingCount(), 1);
+    send(tree(false, [node(2, "Button", { label: "inner updated", x: 7, y: 8, w: 20, h: 20, kids: [3] })]));
+    assert.equal(pendingCount(), 1, "parent still pending");
+    assert.equal(p.cssTextWrites, 0);
+    assert.equal(c.cssTextWrites, 1);
+    assert.equal(g.cssTextWrites, 1);
+    assert.equal(leftPx(c), "137");
+    assert.equal(topPx(g), "249");
+    advanceBy(250);
+    assert.equal(pendingCount(), 0);
+    assert.equal(p.cssTextWrites, 1, "parent flushed on schedule");
+    assert.equal(c.cssTextWrites, 1, "child short-circuited with 0 extra writes");
+    assert.equal(g.cssTextWrites, 1, "grandchild short-circuited with 0 extra writes");
+  });
+});
+
+check("full reset and node removal clear pending geometry, timer, and max-wait baseline", () => {
+  withFakeClock(({ advanceBy, pendingCount }) => {
+    const keepPendingUntil900 = (id, label, el) => {
+      for (let t = 0; t <= 900; t += 150) {
+        send(tree(false, [node(id, "Group", { label, x: 0, y: 10 + t, w: 50, h: 50 })]));
+        assert.equal(pendingCount(), 1, `timer stays pending at t=${t}`);
+        assert.equal(el.cssTextWrites, 0, `no flush before reset/removal at t=${t}`);
+        if (t < 900) advanceBy(150);
+      }
+    };
+
+    // 1) full === true reset while timer is live at t=900ms (max-wait remaining = 100ms)
+    send(tree(true, [
+      node(0, "Region", { kids: [1] }),
+      node(1, "Group", { label: "old", x: 0, y: 0, w: 50, h: 50 }),
+    ]));
+    const oldEl = elOf(1);
+    resetCssWrites(oldEl);
+    keepPendingUntil900(1, "old", oldEl);
+    send(tree(true, [
+      node(0, "Region", { kids: [2] }),
+      node(2, "Group", { label: "fresh", x: 0, y: 0, w: 50, h: 50 }),
+    ]));
+    assert.equal(pendingCount(), 0, "full reset cancelled timer");
+    const freshEl = elOf(2);
+    resetCssWrites(oldEl, freshEl);
+    // max-wait baseline was cleared (if stale at t=900ms, remaining would be 100ms and fire by +150ms)
+    send(tree(false, [node(2, "Group", { label: "fresh", x: 0, y: 40, w: 50, h: 50 })]));
+    advanceBy(150);
+    assert.equal(freshEl.cssTextWrites, 0, "fresh 250ms debounce window started after full reset");
+    assert.equal(oldEl.cssTextWrites, 0, "old node never flushed after full reset");
+    advanceBy(100);
+    assert.equal(freshEl.cssTextWrites, 1);
+    assert.equal(oldEl.cssTextWrites, 0);
+    advanceBy(1000);
+    assert.equal(oldEl.cssTextWrites, 0, "no stale flush after full reset");
+    assert.equal(freshEl.cssTextWrites, 1);
+
+    // 2) non-full node removal while timer is live at t=900ms (max-wait remaining = 100ms)
+    resetCssWrites(freshEl);
+    keepPendingUntil900(2, "fresh", freshEl);
+    send(tree(false, [node(0, "Region", { kids: [] })]));
+    assert.equal(pendingCount(), 0, "removing last pending node cancelled timer");
+    // ensure max-wait baseline was also reset for future nodes
+    send(tree(false, [
+      node(0, "Region", { kids: [3] }),
+      node(3, "Group", { label: "next", x: 0, y: 0, w: 50, h: 50 }),
+    ]));
+    const nextEl = elOf(3);
+    resetCssWrites(freshEl, nextEl);
+    send(tree(false, [node(3, "Group", { label: "next", x: 0, y: 30, w: 50, h: 50 })]));
+    advanceBy(150);
+    assert.equal(nextEl.cssTextWrites, 0, "fresh 250ms debounce window after node removal");
+    assert.equal(freshEl.cssTextWrites, 0, "removed node never flushed");
+    advanceBy(100);
+    assert.equal(nextEl.cssTextWrites, 1);
+    assert.equal(freshEl.cssTextWrites, 0);
+    advanceBy(1000);
+    assert.equal(freshEl.cssTextWrites, 0);
+    assert.equal(nextEl.cssTextWrites, 1);
+  });
+});
+
+check("reparenting updates moved subtree immediately without batching child and preserves unrelated timer", () => {
+  withFakeClock(({ advanceBy, pendingCount }) => {
+    send(tree(true, [
+      node(0, "Region", { kids: [1, 2, 4] }),
+      node(1, "Group", { label: "A", x: 10, y: 0, w: 100, h: 100, kids: [3] }),
+      node(2, "Group", { label: "B", x: 200, y: 0, w: 100, h: 100, kids: [] }),
+      node(3, "Button", { label: "C", x: 5, y: 6, w: 20, h: 20, kids: [5] }),
+      node(5, "Text", { label: "E", x: 2, y: 3, w: 10, h: 10 }),
+      node(4, "Group", { label: "D", x: 50, y: 50, w: 40, h: 40 }),
+    ]));
+    const a = elOf(1), b = elOf(2), c = elOf(3), d = elOf(4), e = elOf(5);
+    assert.equal(leftPx(c), "15");
+    assert.equal(leftPx(e), "17");
+    resetCssWrites(a, b, c, d, e);
+
+    // Move A and unrelated node D (pure geometry, within debounce window)
+    send(tree(false, [
+      node(1, "Group", { label: "A", x: 20, y: 0, w: 100, h: 100, kids: [3] }),
+      node(4, "Group", { label: "D", x: 80, y: 50, w: 40, h: 40 }),
+    ]));
+    assert.equal(pendingCount(), 1);
+    assert.equal(a.cssTextWrites + b.cssTextWrites + c.cssTextWrites + d.cssTextWrites + e.cssTextWrites, 0);
+    advanceBy(100);
+
+    // Reparent C from A to B; neither B's geometry nor C/E are sent in batch
+    send(tree(false, [
+      node(1, "Group", { label: "A", x: 20, y: 0, w: 100, h: 100, kids: [] }),
+      node(2, "Group", { label: "B", x: 200, y: 0, w: 100, h: 100, kids: [3] }),
+    ]));
+    assert.equal(c.parentNode, b);
+    assert.equal(leftPx(c), "205", "reparented child placed under B immediately");
+    assert.equal(topPx(c), "6");
+    assert.equal(leftPx(e), "207", "reparented descendant placed under B immediately");
+    assert.equal(topPx(e), "9");
+    assert.equal(c.cssTextWrites, 1);
+    assert.equal(e.cssTextWrites, 1);
+    assert.equal(pendingCount(), 1, "unrelated dirty node D keeps its pending timer");
+    assert.equal(d.cssTextWrites, 0);
+    assert.equal(leftPx(d), "50");
+
+    // Unrelated node D flushes on schedule without rewriting reparented subtree
+    advanceBy(150);
+    assert.equal(pendingCount(), 0);
+    assert.equal(d.cssTextWrites, 1);
+    assert.equal(leftPx(d), "80");
+    assert.equal(c.cssTextWrites, 1);
+    assert.equal(e.cssTextWrites, 1);
+  });
+});
+
+check("max-wait cap uses monotonic clock and is unaffected by Date.now() rollback", () => {
+  withFakeClock(({ advanceBy, pendingCount, getNow, getWallNow, setWallNow }) => {
+    const start = getNow();
+    send(tree(true, [
+      node(0, "Region", { kids: [1] }),
+      node(1, "Group", { label: "anim", x: 0, y: 0, w: 200, h: 200, kids: [2] }),
+      node(2, "Text", { label: "dot", x: 5, y: 7, w: 10, h: 10 }),
+    ]));
+    const p = elOf(1), c = elOf(2);
+    resetCssWrites(p, c);
+    let y = 0;
+    let rolledBack = false;
+    for (let elapsed = 0; elapsed <= 1000; elapsed += 16) {
+      if (!rolledBack && getNow() - start >= 700) {
+        setWallNow(getWallNow() - 5000);
+        rolledBack = true;
+      }
+      y += 3;
+      send(tree(false, [node(1, "Group", { label: "anim", x: 0, y, w: 200, h: 200, kids: [2] })]));
+      assert.equal(p.cssTextWrites + c.cssTextWrites, 0, `no flush before monotonic 1000ms (t=${elapsed})`);
+      const step = Math.min(16, 1000 - (getNow() - start));
+      if (step > 0) advanceBy(step);
+      else break;
+    }
+    assert.equal(rolledBack, true);
+    assert.equal(getNow() - start, 1000);
+    assert.equal(pendingCount(), 0);
+    assert.equal(p.cssTextWrites, 1, "flushed at monotonic 1000ms despite wall-clock rollback");
+    assert.equal(c.cssTextWrites, 1);
+    assert.equal(topPx(p), String(y));
+    assert.equal(topPx(c), String(y + 7));
+  });
+});
+
+check("role tag replacement always writes cssText to the new element even at identical coordinates", () => {
+  send(tree(true, [
+    node(0, "Region", { kids: [1] }),
+    node(1, "Tab", { label: "Home", x: 12, y: 24, w: 80, h: 32, actions: "a" }),
+  ]));
+  const oldEl = elOf(1);
+  assert.equal(oldEl.tagName, "DIV");
+  assert.equal(leftPx(oldEl), "12");
+  assert.equal(topPx(oldEl), "24");
+  send(tree(false, [
+    node(1, "Button", { label: "Home", x: 12, y: 24, w: 80, h: 32, actions: "a" }),
+  ]));
+  const newEl = elOf(1);
+  assert.notEqual(newEl, oldEl);
+  assert.equal(newEl.tagName, "BUTTON");
+  assert.equal(newEl.cssTextWrites, 1, "new element received cssText");
+  assert.match(newEl.style.cssText, /left:12px;top:24px;width:80px;height:32px;/);
+});
+
+check("flush handles child queued before parent and deep >64 ancestor chains accurately", () => {
+  withFakeClock(({ advanceBy, pendingCount }) => {
+    send(tree(true, [
+      node(0, "Region", { kids: [1] }),
+      node(1, "Group", { label: "p", x: 10, y: 20, w: 100, h: 100, kids: [2] }),
+      node(2, "Button", { label: "c", x: 5, y: 6, w: 20, h: 20 }),
+    ]));
+    const p = elOf(1), c = elOf(2);
+    resetCssWrites(p, c);
+    // queue child first, then parent
+    send(tree(false, [node(2, "Button", { label: "c", x: 15, y: 16, w: 20, h: 20 })]));
+    send(tree(false, [node(1, "Group", { label: "p", x: 100, y: 200, w: 100, h: 100, kids: [2] })]));
+    advanceBy(250);
+    assert.equal(pendingCount(), 0);
+    assert.equal(p.cssTextWrites, 1);
+    assert.equal(c.cssTextWrites, 1);
+    assert.equal(leftPx(p), "100");
+    assert.equal(topPx(p), "200");
+    assert.equal(leftPx(c), "115");
+    assert.equal(topPx(c), "216");
+
+    // 70-deep chain exercises the >64-hop fallback in absA11yCoords
+    const deepNodes = [node(0, "Region", { kids: [1] })];
+    for (let i = 1; i <= 70; i++) {
+      deepNodes.push(node(i, "Group", { label: `n${i}`, x: 1, y: 2, w: 10, h: 10, kids: i < 70 ? [i + 1] : [] }));
+    }
+    send(tree(true, deepNodes));
+    const leaf = elOf(70);
+    assert.equal(leftPx(leaf), "70");
+    assert.equal(topPx(leaf), "140");
+    resetCssWrites(leaf);
+    send(tree(false, [node(70, "Group", { label: "n70", x: 11, y: 22, w: 10, h: 10 })]));
+    advanceBy(250);
+    assert.equal(leaf.cssTextWrites, 1);
+    assert.equal(leftPx(leaf), "80");
+    assert.equal(topPx(leaf), "160");
+  });
 });
 
 if (failures) {
