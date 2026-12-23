@@ -10,9 +10,11 @@
 // Each window has a layer of its own over everything of its view's (`root`, y down as the app's points are, turned
 // clockwise by a positive angle as the renderer turns them), and in it a layer cutting each mark to its clip, holding
 // the mark's layer, turned about its pivot. Its phase is the host clock's (the start of the current turn, `now /
-// period` as the app's), so a mark handed over or taken back never jumps, and moving it (a list scrolled) moves the
-// layers alone, the animation going on. What a frame does not say again is let go of (mb_spin_end), and all a window
-// had as it closes, is detached or cleared.
+// period` as the app's), so a mark handed over or taken back never jumps. Moving a CALayer every scrolling frame forces
+// a synchronous Core Animation transaction that stalls the async Metal present queue, so a mark whose geometry (rect,
+// pivot or clip) changes falls back to the renderer immediately (atomic swap on the first frame, zero transactions on
+// subsequent moving frames) and promotes back to a CALayer once its geometry stays unchanged for MB_SPIN_SETTLE_SEC.
+// What a frame does not say again is let go of (mb_spin_end), and all a window had as it closes, is detached or cleared.
 
 #import <Foundation/Foundation.h>
 #import <QuartzCore/QuartzCore.h>
@@ -31,6 +33,23 @@ int32_t mb_render_spin_ready(const float *inst, int32_t count);
 #define MB_SPIN_ANIM_KEY @"invar.spin"
 // (the numbers of an instance, as the renderer's MB_INST)
 #define MB_SPIN_INST 64
+// How long a mark's geometry must stay unchanged after moving before promoting back to a CALayer (seconds).
+#define MB_SPIN_SETTLE_SEC 0.25
+
+// Monotonic clock source (overridable in tests).
+static double (*mb_spin_now_fn)(void);
+static double mb_spin_now(void) { return mb_spin_now_fn ? mb_spin_now_fn() : CACurrentMediaTime(); }
+
+// Last geometry seen for a key and when it last moved.
+@interface MBSpinGeo : NSObject {
+@public
+  double x, y, w, h, px, py, cx0, cy0, cx1, cy1;
+  double movedAt;
+  BOOL hasMoved;
+}
+@end
+@implementation MBSpinGeo
+@end
 
 // One mark shown: its layers and what they were made of.
 @interface MBSpinMark : NSObject
@@ -51,6 +70,8 @@ int32_t mb_render_spin_ready(const float *inst, int32_t count);
 @property(nonatomic, strong) CALayer *root;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, MBSpinMark *> *marks;
 @property(nonatomic, strong) NSMutableOrderedSet<CALayer *> *order; // clips declared this frame, back to front
+@property(nonatomic, strong) NSMutableDictionary<NSNumber *, MBSpinGeo *> *geos;
+@property(nonatomic, strong) NSMutableSet<NSNumber *> *seen; // keys put this frame (including fallbacks)
 @end
 @implementation MBSpinSet
 @end
@@ -194,6 +215,8 @@ static MBSpinSet *mb_spin_set(int wid, CALayer *parent) {
   set = [MBSpinSet new];
   set.marks = [NSMutableDictionary new];
   set.order = [NSMutableOrderedSet new];
+  set.geos = [NSMutableDictionary new];
+  set.seen = [NSMutableSet new];
   CALayer *root = [CALayer layer];
   root.anchorPoint = CGPointZero;
   root.masksToBounds = NO;
@@ -232,6 +255,7 @@ static void mb_spin_animate(CALayer *l, double period_ms, int clockwise) {
 // The frame's marks begin to be said.
 static void mb_spin_begin(MBSpinSet *set) {
   [set.order removeAllObjects];
+  [set.seen removeAllObjects];
 }
 
 // The app will draw this key instead, even if it was already handed over earlier this frame.
@@ -252,12 +276,61 @@ static int mb_spin_fallback(MBSpinSet *set, NSNumber *key) {
 static int mb_spin_put(MBSpinSet *set, int32_t key, int64_t hash, const double *geo, int clockwise, const float *inst,
                        int32_t count, CGColorSpaceRef cs, int gamut_p3) {
   gamut_p3 = gamut_p3 ? 1 : 0;
+  if (!set) return 0;
   NSNumber *k = @(key);
-  if (!geo || !inst || count <= 0 || !set) return mb_spin_fallback(set, k);
+  if (!geo || !inst || count <= 0) {
+    [set.geos removeObjectForKey:k];
+    [set.seen removeObject:k];
+    return mb_spin_fallback(set, k);
+  }
   double x = geo[0], y = geo[1], w = geo[2], h = geo[3], px = geo[4], py = geo[5];
   double cx0 = geo[6], cy0 = geo[7], cx1 = geo[8], cy1 = geo[9], period = geo[10], scale = geo[11];
-  if (!(w > 0) || !(h > 0) || !(period > 0) || !(scale > 0) || !(cx1 > cx0) || !(cy1 > cy0))
+  if (!(w > 0) || !(h > 0) || !(period > 0) || !(scale > 0) || !(cx1 > cx0) || !(cy1 > cy0)) {
+    [set.geos removeObjectForKey:k];
+    [set.seen removeObject:k];
     return mb_spin_fallback(set, k);
+  }
+  double now = mb_spin_now();
+  [set.seen addObject:k];
+  MBSpinGeo *g = set.geos[k];
+  if (!g) {
+    g = [MBSpinGeo new];
+    g->x = x;
+    g->y = y;
+    g->w = w;
+    g->h = h;
+    g->px = px;
+    g->py = py;
+    g->cx0 = cx0;
+    g->cy0 = cy0;
+    g->cx1 = cx1;
+    g->cy1 = cy1;
+    g->movedAt = now;
+    g->hasMoved = NO;
+    set.geos[k] = g;
+  } else {
+    BOOL geoChanged = (g->x != x || g->y != y || g->w != w || g->h != h || g->px != px || g->py != py ||
+                       g->cx0 != cx0 || g->cy0 != cy0 || g->cx1 != cx1 || g->cy1 != cy1);
+    if (geoChanged) {
+      g->x = x;
+      g->y = y;
+      g->w = w;
+      g->h = h;
+      g->px = px;
+      g->py = py;
+      g->cx0 = cx0;
+      g->cy0 = cy0;
+      g->cx1 = cx1;
+      g->cy1 = cy1;
+      g->movedAt = now;
+      g->hasMoved = YES;
+      return mb_spin_fallback(set, k);
+    }
+    if (g->hasMoved && now - g->movedAt < MB_SPIN_SETTLE_SEC) {
+      return mb_spin_fallback(set, k);
+    }
+    g->hasMoved = NO;
+  }
   int32_t pw = (int32_t)lround(w * scale), ph = (int32_t)lround(h * scale);
   MBSpinMark *m = set.marks[k];
   // (a picture's texture let go of, or not decoded: neither the mark showing it nor a picture kept of it shown again)
@@ -334,6 +407,11 @@ static int mb_spin_put(MBSpinSet *set, int32_t key, int64_t hash, const double *
 // The frame's marks said: those it did not say let go of.
 static void mb_spin_end(MBSpinSet *set) {
   if (!set) return;
+  if (set.geos.count != set.seen.count) {
+    for (NSNumber *k in set.geos.allKeys) {
+      if (![set.seen containsObject:k]) [set.geos removeObjectForKey:k];
+    }
+  }
   if (set.marks.count != set.order.count) {
     mb_spin_change();
     for (NSNumber *k in set.marks.allKeys) {
