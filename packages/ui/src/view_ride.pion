@@ -1017,6 +1017,7 @@ fn ride_keep(id : view::NodeId, k : RideKept) -> Unit {
   }
   ride_let_go(id)
   ride_kept.put(id, k)
+  looks_unlooked_said(id)
 }
 
 ///|
@@ -5008,6 +5009,7 @@ fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
   list_flat_notes.remove(l.id.at)
   if was is Some(_) {
     ride_kept.put(l.id, kept)
+    looks_unlooked_said(l.id)
   } else {
     ride_keep(l.id, kept)
     presented.group_set(group, inst, m, moves=moves, frozen=true)

@@ -1,0 +1,227 @@
+// Which frames a motion paints alone are built whole again and compared, where a run is built to compare one in so many
+// (`-D INVAR_LOOKS_EVERY`, tester_fps.pion). Each test sets what the define would, so it says the same however the run is
+// built.
+import "signals"
+import "view"
+
+/// A square that goes right for 200 ms by a place bound to the clock, every frame of it painted alone.
+fn tester_every_scene() -> (Tester, signals::Signal[Double]) {
+  let from = signals::signal(-1.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(v : view::View) {
+      v.size(20.0, 20.0).ground(0x2266ccffL).offset(fn() {
+        let at = from.get()
+        let now = v.drawn_while(fn(now) { at >= 0.0 && now < at + 200.0 })
+        let u = if at < 0.0 { 0.0 } else { dclamp((now - at) / 200.0, 0.0, 1.0) }
+        (u * u * (3.0 - 2.0 * u) * 60.0, 0.0)
+      })
+    })
+  }, w=240.0, h=120.0)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  (t, from)
+}
+
+/// Which of the frames of the way, and the two after it, were built whole again to be compared, and which moved it.
+fn tester_every_compared(every : Int) -> (Array[Bool], Array[Double]) {
+  let (t, from) = tester_every_scene()
+  looks_every.v = every
+  from.set(t.time())
+  let seen : Array[Bool] = []
+  let at : Array[Double] = []
+  for _ in 0..<15 {
+    let before = looks_ref_seq.v
+    t.frame(ms=16.0)
+    seen.push(looks_ref_seq.v > before)
+    at.push(t.drawn_instances()[0][0])
+  }
+  t.dispose()
+  (seen, at)
+}
+
+test "looks every: a run's first frame, each one so many after it and any with nothing after it are due" {
+  for every in 1..<6 {
+    for run in 0..<12 {
+      debug_assert(looks_due(run, every, true) == (run % every == 0), "going: \{run} of \{every}")
+      debug_assert(looks_due(run, every, false), "the last: \{run} of \{every}")
+    }
+  }
+}
+
+test "looks every: a motion's frames are each compared by default; one in four, with its first and its last, at 4" {
+  let (all, at) = tester_every_compared(1)
+  let mut last = 0
+  for i in 1..<at.length() {
+    if at[i] != at[i - 1] {
+      last = i
+    }
+  }
+  debug_assert(last >= 11 && last <= 13, "the way ends on frame \{last}")
+  for i in 0..<last + 1 {
+    debug_assert(all[i], "frame \{i} compared")
+  }
+  // (a period the last frame falls on, and one it does not)
+  debug_assert(last % 5 != 0, "the last frame is none of each fifth: \{last}")
+  for every in [4, 5] {
+    let (some, moved) = tester_every_compared(every)
+    let mut n = 0
+    for i in 0..<last + 1 {
+      debug_assert(at[i] == moved[i], "frame \{i} drawn the same")
+      debug_assert(some[i] == (i % every == 0 || i == last), "one in \{every}, frame \{i} of 0 to \{last}: compared \{some[i]}")
+      if some[i] {
+        n += 1
+      }
+    }
+    debug_assert(n < last, "fewer compared: \{n}")
+  }
+}
+
+test "looks every: a second motion after a rest has its own first frame compared" {
+  let (t, from) = tester_every_scene()
+  looks_every.v = 4
+  for way in 0..<2 {
+    from.set(t.time())
+    let before = looks_ref_seq.v
+    t.frame(ms=16.0)
+    debug_assert(looks_ref_seq.v > before, "way \{way}: its first frame compared")
+    while t.frame_as_host() {
+      ()
+    }
+    debug_assert(looks_painted_run.v == 0, "way \{way}: ended, \{looks_painted_run.v} counted")
+  }
+  t.dispose()
+}
+
+fn tester_every_root() -> view::NodeId {
+  match view_app.v {
+    Some(tree) => tree.root().id()
+    None => abort("no tree")
+  }
+}
+
+/// Still rows in a card whose opacity a signal turns, beside a square that goes right for 200 ms by the clock.
+fn tester_every_rows() -> (Tester, signals::Signal[Double], signals::Signal[Double]) {
+  let from = signals::signal(-1.0)
+  let faint = signals::signal(1.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(v : view::View) {
+      v.size(20.0, 20.0).ground(0x2266ccffL).offset(fn() {
+        let at = from.get()
+        let now = v.drawn_while(fn(now) { at >= 0.0 && now < at + 200.0 })
+        (if at < 0.0 { 0.0 } else { dclamp((now - at) / 200.0, 0.0, 1.0) * 60.0 }, 0.0)
+      })
+    })
+    root.box(fn(v : view::View) {
+      v.size(120.0, 60.0).alpha(fn() { faint.get() })
+      v.box(fn(card : view::View) {
+        card.size(100.0, 40.0).ground(0x888888ffL).clips(true)
+        for i in 0..<6 {
+          card.box(fn(b : view::View) { b.size(20.0 + i.to_double(), 5.0).ground(0x333333ffL) })
+        }
+      })
+    })
+  }, w=240.0, h=120.0)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  (t, from, faint)
+}
+
+/// What the compared frames say where what the frames passed over kept of the still rows is spoiled in slot `slot` of
+/// each instance (11 how opaque, 17 where its cut begins), as a fault in how kept rows are drawn again would keep it.
+fn tester_every_spoiled(slot : Int) -> (Int, Array[String]) {
+  let (t, from, faint) = tester_every_rows()
+  looks_every.v = 4
+  from.set(t.time())
+  t.frame(ms=16.0)
+  faint.set(0.5)
+  let said : Array[String] = []
+  looks_fail_catch.v = Some(said)
+  let mut spoiled = 0
+  for _ in 0..<14 {
+    t.frame(ms=16.0)
+    for i in 0..<looks_unlooked_passed.v {
+      match ride_kept.get(looks_unlooked[i]) {
+        Some(k) => {
+          for j in 0..<k.inst.length() / inst_size {
+            k.inst[j * inst_size + slot] = 0.875f
+            spoiled += 1
+          }
+        }
+        None => ()
+      }
+    }
+  }
+  looks_fail_catch.v = None
+  t.dispose()
+  (spoiled, said)
+}
+
+test "looks every: what a frame passed over kept wrong is seen by the next one compared" {
+  for slot in [11, 17] {
+    let (spoiled, said) = tester_every_spoiled(slot)
+    debug_assert(spoiled > 0, "slot \{slot}: something kept by the frames passed over")
+    debug_assert(!said.is_empty(), "slot \{slot}: \{spoiled} spoiled, none said")
+  }
+}
+
+test "looks every: what the compared frame kept itself is let go too, before it is built whole" {
+  let (t, from, faint) = tester_every_rows()
+  looks_every.v = 4
+  from.set(t.time())
+  t.frame(ms=16.0)
+  faint.set(0.5)
+  for _ in 0..<14 {
+    if looks_unlooked.is_empty() {
+      t.frame(ms=16.0)
+    }
+  }
+  debug_assert(!looks_unlooked.is_empty(), "something kept")
+  // (as if the frame drawn now had kept it, none passed over)
+  looks_unlooked_passed.v = 0
+  let kept = looks_unlooked.copy()
+  looks_unlooked_let_go()
+  for id in kept {
+    debug_assert(ride_kept.get(id) is None, "let go")
+  }
+  debug_assert(looks_unlooked.is_empty(), "nothing noted any more")
+  t.dispose()
+}
+
+test "looks every: a run broken off in the middle of a motion, let go of or not, leaves nothing of it to the next" {
+  for lets_go in [true, false] {
+    let (t, from) = tester_every_scene()
+    looks_every.v = 4
+    from.set(t.time())
+    t.frame(ms=16.0)
+    t.frame(ms=16.0)
+    looks_unlooked_said(tester_every_root())
+    looks_unlooked_passed.v = 1
+    debug_assert(looks_painted_run.v == 2, "in the middle of it: \{looks_painted_run.v}")
+    if lets_go {
+      t.dispose()
+      debug_assert(looks_every.v == 1 && looks_painted_run.v == 0 && looks_unlooked.is_empty() && looks_unlooked_passed.v == 0, "as before any run")
+    }
+    let (some, _) = tester_every_compared(4)
+    debug_assert(some[0] && !some[1] && some[4], "let go of \{lets_go}: its own first frame compared, and the fourth after it")
+  }
+}
+
+test "looks every: said again that the looks are checked, the count begins anew; not checked, nothing is noted" {
+  let (t, from) = tester_every_scene()
+  looks_every.v = 4
+  from.set(t.time())
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  looks_unlooked_said(tester_every_root())
+  looks_unlooked_passed.v = 1
+  debug_assert(looks_painted_run.v == 2, "in the middle of it: \{looks_painted_run.v}")
+  t.check_looks(true)
+  debug_assert(looks_painted_run.v == 0 && looks_unlooked.is_empty() && looks_unlooked_passed.v == 0, "begun anew")
+  looks_check.v = false
+  for _ in 0..<6 {
+    t.frame(ms=16.0)
+  }
+  looks_unlooked_said(tester_every_root())
+  debug_assert(looks_unlooked.is_empty() && looks_painted_run.v == 0, "\{looks_unlooked.length()} noted")
+  t.dispose()
+}

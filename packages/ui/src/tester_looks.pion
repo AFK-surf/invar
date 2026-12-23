@@ -682,6 +682,7 @@ pub fn Tester::motion_unjudged(self : Tester, on : Bool) -> Unit {
 pub fn Tester::check_looks(self : Tester, on : Bool) -> Unit {
   ignore(self)
   looks_check.v = on
+  looks_every_over()
 }
 
 ///|
@@ -796,10 +797,90 @@ fn looks_nodes_kept(c : Ctx) -> Unit {
 }
 
 ///|
+/// Whether what moves goes on after the frame `c` just painted: a motion not at its end or read going, the window's
+/// tree's clock read, a frame asked for. Asked as the frame is looked at, before it ends: `motion_left` still says the
+/// frame before's (on_frame_body).
+fn looks_go_on(c : Ctx) -> Bool {
+  c.wants_frame || c.motion_read || c.motion_owed() || (match view_app.v {
+    Some(tree) => tree.clock_read()
+    Option::None => false
+  })
+}
+
+///|
+/// Whether frame `run` of those painted alone one after another (0 the first) is built whole and compared, one in
+/// `every` of them: the first, each `every`th after it, and any that nothing goes on after (`goes` false: a motion's
+/// last, one alone). What is kept too long stays wrong till it is painted again, so those see it; what is wrong for
+/// fewer than `every` frames in the middle of a motion may be missed. Asked of the window as a whole: where one motion
+/// ends while another goes on, the first one's last frame is none, seen as the next one due is.
+fn looks_due(run : Int, every : Int, goes : Bool) -> Bool {
+  !goes || run % every == 0
+}
+
+///|
+/// Whether a frame drawn of `kind` (looks_looked) is one painted alone that is passed over, not compared (looks_due).
+/// What it kept of its rows is noted (looks_unlooked), so that the next one compared is held to none of it.
+fn looks_passed_over(c : Ctx, kind : Int) -> Bool {
+  if kind == 1 {
+    let run = looks_painted_run.v
+    let goes = looks_go_on(c)
+    // (nothing after it: the next one painted alone is another motion's first)
+    looks_painted_run.v = if goes { run + 1 } else { 0 }
+    if !looks_due(run, looks_every.v, goes) {
+      looks_unlooked_passed.v = looks_unlooked.length()
+      return true
+    }
+  }
+  if kind != 1 {
+    looks_painted_run.v = 0
+  }
+  if kind == 0 {
+    // (built whole, what it kept drawn from what changed)
+    looks_unlooked.truncate(looks_unlooked_passed.v)
+  }
+  false
+}
+
+///|
+/// That the row or list `id` was kept, noted where some frames are passed over (looks_unlooked_let_go).
+fn looks_unlooked_said(id : view::NodeId) -> Unit {
+  if looks_every.v > 1 && looks_check.v {
+    looks_unlooked.push(id)
+  }
+}
+
+///|
+/// What was kept since the last frame compared, let go: kept as a frame passed over drew it, wrong or not, the frame
+/// built whole to be compared would draw it again as wrong, and the two agree. What the frame compared kept itself goes
+/// too: a row is kept once it stood still for some frames, those passed over among them.
+fn looks_unlooked_let_go() -> Unit {
+  for id in looks_unlooked {
+    ride_let_go(id)
+  }
+  looks_unlooked_forget()
+}
+
+///|
+/// Nothing noted of what was kept.
+fn looks_unlooked_forget() -> Unit {
+  looks_unlooked.clear()
+  looks_unlooked_passed.v = 0
+}
+
+///|
+/// The run of frames painted alone and what they kept, begun anew: at a run's beginning and end, and where the Tester is
+/// told to check the looks or not to.
+fn looks_every_over() -> Unit {
+  looks_painted_run.v = 0
+  looks_unlooked_forget()
+}
+
+///|
 /// A frame as it is drawn, looked at where the Tester checks the looks (frame_look, looks_check): built whole or
 /// painted alone, its nodes kept for the compare after it; painted alone or of its looks alone, built whole again as
 /// it began (no row kept; what its builds say to tell told only where the frame told nothing of its own, a list moved
-/// in it having told what follows it) and the two compared, the test failing where they differ.
+/// in it having told what follows it) and the two compared, the test failing where they differ. Of the frames painted
+/// alone, those looks_due says (every one, unless the run is built with `-D INVAR_LOOKS_EVERY`).
 fn looks_looked(c : Ctx, _w : Double, _h : Double, _scale : Double, t : Double, kind : Int, scrolled : Bool) -> Unit {
   if !looks_check.v {
     return
@@ -807,10 +888,17 @@ fn looks_looked(c : Ctx, _w : Double, _h : Double, _scale : Double, t : Double, 
   if kind < 2 {
     looks_nodes_snap_keep(c)
   }
+  // (asked only of a run told to pass some over: what looks_go_on asks forgets the motions at rest)
+  if looks_every.v > 1 && looks_passed_over(c, kind) {
+    return
+  }
   if kind == 0 {
     return
   }
   c.flat_from(0)
+  if looks_every.v > 1 {
+    looks_unlooked_let_go()
+  }
   let n = c.ninst
   let need = n * inst_size + 1
   let alone = if looks_alone_buf.v.length() >= need {
@@ -851,6 +939,8 @@ fn looks_looked(c : Ctx, _w : Double, _h : Double, _scale : Double, t : Double, 
   looks_ref_pass.v = true
   frame_watch_of().read(fn() { frame_body_drawn(c, t, tell=!scrolled) })
   looks_ref_pass.v = false
+  // (built whole, what it kept drawn from what is there now)
+  looks_unlooked_forget()
   // (what it gathered anew let go of what the frame kept for the host names: never handed it, frame_watch.pion)
   head_drive_keep_live()
   text_cache.short = saved_text_short
