@@ -3,6 +3,9 @@
 
 Run --self-test from the same sparse checkout as win-gate (this file and the workflow).
 """
+
+from __future__ import annotations
+
 import argparse
 import fnmatch
 from pathlib import Path
