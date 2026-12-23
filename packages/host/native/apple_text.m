@@ -31,6 +31,7 @@ typedef struct {
   uint8_t subs_queued;
   // (the frames' thread's) 1 while this glyph is queued in fg_pending awaiting end-of-frame batch prewarm
   uint8_t fg_queued;
+  CGGlyph alternate;  // the glyph selected in context, zero to shape the cluster on its own
 } glyph_entry;
 
 // The glyphs' keys, each a cluster of a size, weight and style shaped (intern_at): its entry and its text in fixed
@@ -372,6 +373,7 @@ typedef struct shape_ctx {
   uint64_t bmp_tick;
   // shape_line's scratch
   uint8_t *from, *simple, *glyph_ok;
+  CGGlyph *alternate;
   double *glyph_adv, *glyph_x, *run_end_x;
   size_t char_cap;
   CFIndex *idx;
@@ -1149,7 +1151,7 @@ static void local_keys_free(shape_ctx *c) {
 
 // (intern_key's: the key of string `k` in the table every thread shares, found or made under key_lock)
 static int intern_shared(NSString *k, NSString *cluster, double size, int weight, int style, double dx,
-                         const shape_guard *g) {
+                         CGGlyph alternate, const shape_guard *g) {
   pthread_mutex_lock(&key_lock);
   if (!g) key_lock_main_takes++;
   if (g && !guard_holds(g)) {
@@ -1181,7 +1183,7 @@ static int intern_shared(NSString *k, NSString *cluster, double size, int weight
     entries_pages[p] = ep;
     texts_pages[p] = tp;
   }
-  entries_pages[p][o] = (glyph_entry){size, weight, style, 0, 0, 0, 0, 0, dx, 0, 0};
+  entries_pages[p][o] = (glyph_entry){size, weight, style, 0, 0, 0, 0, 0, dx, 0, 0, alternate};
   texts_pages[p][o] = (CFStringRef)CFBridgingRetain([cluster copy]);
   keys[k] = @(id_);
   atomic_store_explicit(&n_entries, id_ + 1, memory_order_release);
@@ -1196,14 +1198,15 @@ static int intern_shared(NSString *k, NSString *cluster, double size, int weight
 // holds once the lock is taken: never a key of the faces or table it began with put in another's. A key `c` found or
 // made before, in the table it keeps them for, is found again in its own (local_keys) with no lock taken.
 static int intern_key(shape_ctx *c, NSString *cluster, double size, int weight, int style, double dx, int fg,
-                      const shape_guard *g) {
+                      CGGlyph alternate, const shape_guard *g) {
   NSString *k = (dx == 0 && fg == 0)
                     ? [NSString stringWithFormat:@"%@\x01%g\x01%d\x01%d", cluster, size, weight, style]
                     : [NSString stringWithFormat:@"%@\x01%g\x01%d\x01%d\x01%.3f\x01%d", cluster, size, weight, style, dx, fg];
+  if (alternate) k = [k stringByAppendingFormat:@"#%u", alternate];
   NSMutableDictionary<NSString *, NSNumber *> *local = (__bridge NSMutableDictionary *)c->local_keys;
   NSNumber *mine = local[k];
   if (mine) return mine.intValue;
-  int got = intern_shared(k, cluster, size, weight, style, dx, g);
+  int got = intern_shared(k, cluster, size, weight, style, dx, alternate, g);
   if (got >= 0) {
     if (!local) {
       local = [NSMutableDictionary new];
@@ -1220,7 +1223,7 @@ static int intern_key(shape_ctx *c, NSString *cluster, double size, int weight, 
 
 // (the frames' thread's: the faces as they are now)
 static int intern_at(NSString *cluster, double size, int weight, int style, double dx) {
-  return intern_key(&main_ctx, cluster, size, weight, style, dx, face_gen[face_id(style)], NULL);
+  return intern_key(&main_ctx, cluster, size, weight, style, dx, face_gen[face_id(style)], 0, NULL);
 }
 
 static int intern(NSString *cluster, double size, int weight, int style) {
@@ -1257,6 +1260,10 @@ struct bmp_keys {
   CGGlyph tab_glyph[TAB_NUM_COUNT];  // each TAB_NUM_CHARS character's glyph as shaped in this font
   double tab_adv[TAB_NUM_COUNT];     // and its advance
   CGGlyph ascii_glyph[128];
+  struct {
+    CGGlyph isolated, alternate;
+    int key;
+  } marks[128];
   double ascii_nom[128];
 };
 
@@ -1282,6 +1289,7 @@ static void bmp_cache_free(void) { ctx_bmp_cache_free(&main_ctx); }
 // (what is learned of a font's shaping, forgotten)
 static void bmp_forget_learned(bmp_keys *b) {
   b->ascii_nom_ready = 0;
+  memset(b->marks, 0, sizeof(b->marks));
   b->mono_ascii_state = 0;
   b->mono_adv = 0.0;
   b->tab_num_state = 0;
@@ -1389,7 +1397,7 @@ static int ctx_bmp_key(shape_ctx *c, bmp_keys *bk, const font_entry *fe, unichar
     for (int i = 0; i < 256; i++) page[i] = -1;
     bk->pages[hi] = page;
   }
-  int k = intern_key(c, [NSString stringWithCharacters:&ch length:1], size, weight, style, 0, fe->fg, c->guard);
+  int k = intern_key(c, [NSString stringWithCharacters:&ch length:1], size, weight, style, 0, fe->fg, 0, c->guard);
   if (k == KEY_STALE) {
     c->aborted = 1;
     return -1;
@@ -1539,6 +1547,36 @@ static void line_char_advances(shape_ctx *c, CTLineRef line, CFIndex len, double
 static CTLineRef make_line_cached_entry(CFStringRef s, font_entry *fe, int style) {
   (void)style;
   return make_line_attrs_of((__bridge NSString *)s, line_attrs_for(fe, fe->lflags));
+}
+
+// Some faces centre punctuation between digits. A font feature such as tabular figures
+// can also change the nominal glyph even in isolation. Check those characters once per font.
+static CGGlyph contextual_glyph(bmp_keys *bk, font_entry *fe, unichar ch, CGGlyph glyph) {
+  if (!bk->marks[ch].isolated) {
+    NSString *s = [NSString stringWithCharacters:&ch length:1];
+    CTLineRef one = make_line_cached_entry((__bridge CFStringRef)s, fe, bk->style);
+    if (!one) return 0;
+    CFArrayRef runs = CTLineGetGlyphRuns(one);
+    if (CFArrayGetCount(runs) == 1) {
+      CTRunRef run = CFArrayGetValueAtIndex(runs, 0);
+      if (CTRunGetGlyphCount(run) == 1) CTRunGetGlyphs(run, CFRangeMake(0, 1), &bk->marks[ch].isolated);
+    }
+    CFRelease(one);
+  }
+  return bk->marks[ch].isolated && glyph != bk->marks[ch].isolated ? glyph : 0;
+}
+
+// Repeated marks (a clock's colons, for example) need no string lookup after the first.
+static int contextual_key(shape_ctx *c, bmp_keys *bk, const font_entry *fe, unichar ch, CGGlyph glyph, double dx) {
+  if (!dx && bk->marks[ch].alternate == glyph) return bk->marks[ch].key;
+  int key = intern_key(c, [NSString stringWithCharacters:&ch length:1], bk->size, bk->weight, bk->style, dx,
+                       fe->fg, glyph, c->guard);
+  if (key == KEY_STALE) c->aborted = 1;
+  if (!dx && key >= 0) {
+    bk->marks[ch].alternate = glyph;
+    bk->marks[ch].key = key;
+  }
+  return key;
 }
 
 // Lazily verifies that a code face (`style & 2`) has uniform fixed-width ASCII advances with zero kerning, zero
@@ -1782,6 +1820,7 @@ static int32_t shape_line_ctx(shape_ctx *cx, const unichar *u, int32_t len, doub
   // - from[j]: whether any glyph came from character j (0 = part of a preceding ligature -> key -2)
   // - simple[j]: 0 = not 1-to-1 monotonic identity-matrix LTR, 1 = simple (non-ASCII/fallback/run>=254),
   //              2..255 = simple in primary-font run r = tag - 2
+  // - alternate[j]: a different glyph selected by the primary font in context, or zero
   // - glyph_ok[j]: whether character j's shaped glyph ID matches bk->ascii_glyph[u[j]]
   // - glyph_adv[j]: visual advances on RTL lines, cluster origins for ink boxes on simple LTR lines
   // - glyph_x[j]: leftmost glyph x position for character j (NAN: none)
@@ -1793,10 +1832,12 @@ static int32_t shape_line_ctx(shape_ctx *cx, const unichar *u, int32_t len, doub
     cx->from = realloc(cx->from, nc);
     cx->simple = realloc(cx->simple, nc);
     cx->glyph_ok = realloc(cx->glyph_ok, nc);
+    cx->alternate = realloc(cx->alternate, nc * sizeof(CGGlyph));
     cx->glyph_adv = realloc(cx->glyph_adv, sizeof(double) * nc);
     cx->glyph_x = realloc(cx->glyph_x, sizeof(double) * nc);
     cx->run_end_x = realloc(cx->run_end_x, sizeof(double) * nc);
-    if (!cx->from || !cx->simple || !cx->glyph_ok || !cx->glyph_adv || !cx->glyph_x || !cx->run_end_x) abort();
+    if (!cx->from || !cx->simple || !cx->glyph_ok || !cx->alternate
+        || !cx->glyph_adv || !cx->glyph_x || !cx->run_end_x) abort();
     cx->char_cap = nc;
   }
   uint8_t *from = cx->from;
@@ -1808,6 +1849,7 @@ static int32_t shape_line_ctx(shape_ctx *cx, const unichar *u, int32_t len, doub
   memset(from, 0, need_chars);
   memset(simple, 0, need_chars);
   memset(glyph_ok, 0, need_chars);
+  memset(cx->alternate, 0, need_chars * sizeof(CGGlyph));
   for (int32_t j = 0; j <= len; j++) {
     glyph_x[j] = NAN;
     run_end_x[j] = NAN;
@@ -1860,6 +1902,7 @@ static int32_t shape_line_ctx(shape_ctx *cx, const unichar *u, int32_t len, doub
     expect_loc = rr.location + rr.length;
     int run_ltr_mono = !rtl && !(status & (kCTRunStatusNonMonotonic | kCTRunStatusHasNonIdentityMatrix));
     int run_1to1 = run_ltr_mono && gc == rr.length;
+    int has_ascii = 0;
     for (CFIndex g = 0; g < gc; g++) {
       CFIndex ci = idx[g];
       if (run_1to1 && ci != rr.location + g) run_1to1 = 0;
@@ -1871,7 +1914,39 @@ static int32_t shape_line_ctx(shape_ctx *cx, const unichar *u, int32_t len, doub
       }
       if (ci < 0 || ci >= len) continue;
       from[ci] = 1;
+      has_ascii |= u[ci] > ' ' && u[ci] <= '~';
       if (isnan(glyph_x[ci]) || pos[g].x < glyph_x[ci]) glyph_x[ci] = pos[g].x;
+    }
+    // A mark may be the only ASCII in its run. Its glyph belongs to that character
+    // even when a different cluster or a different run rules out fast caret offsets.
+    uint8_t tag = 1;
+    if (has_ascii && run_ltr_mono && rr.location >= 0 && rr.location + rr.length <= len) {
+      CTFontRef rf = (CTFontRef)CFDictionaryGetValue(CTRunGetAttributes(run), kCTFontAttributeName);
+      if (rf == f || (rf && CFEqual(rf, f))) {
+        if (run_1to1 && r < 254 && rr.length >= 2) tag = (uint8_t)(r + 2);
+        const CGGlyph *gs = CTRunGetGlyphsPtr(run);
+        if (!gs) {
+          ensure_shape_glyph_cap(cx, (size_t)gc);
+          CTRunGetGlyphs(run, CFRangeMake(0, gc), cx->glyphs);
+          gs = cx->glyphs;
+        }
+        for (CFIndex g = 0; g < gc; g++) {
+          CFIndex ci = idx[g];
+          // Neither a ligature spanning more than one character nor a character
+          // drawn by several glyphs can be drawn by a single alternate glyph.
+          if (!run_1to1 && (ci < rr.location || ci >= rr.location + rr.length
+              || (g && idx[g - 1] == ci)
+              || (g + 1 < gc ? idx[g + 1] : rr.location + rr.length) != ci + 1)) continue;
+          unichar uc = u[ci];
+          if (uc < ' ' || uc > '~' || !gs[g]) continue;
+          int ts = tab_ok ? tab_num_slot(uc) : -1;
+          if (nom && gs[g] == (ts >= 0 ? bk->tab_glyph[ts] : bk->ascii_glyph[uc])) {
+            glyph_ok[ci] = 1;
+          } else if (uc != ' ') {
+            cx->alternate[ci] = contextual_glyph(bk, fe, uc, gs[g]);
+          }
+        }
+      }
     }
     if (run_1to1 && rr.location >= 0 && rr.location + rr.length <= len) {
       if (r > 0 && !isnan(prev_run_end) && pos[0].x < prev_run_end - 1e-5) any_nonpos = 1;
@@ -1888,30 +1963,6 @@ static int32_t shape_line_ctx(shape_ctx *cx, const unichar *u, int32_t len, doub
       }
       // Encode 1-to-1 LTR run membership in simple[j]: 1 = simple (non-ASCII, fallback font, or run >= 254),
       // 2..255 = simple and shaped with primary font `f` in run r = tag - 2 (eligible for nominal-width checks).
-      // Only query CTRunGetAttributes when the run can contain a printable ASCII pair (zero overhead on CJK runs).
-      uint8_t tag = 1;
-      if (r < 254 && rr.length >= 2 && (u[rr.location] == '\n' || (u[rr.location] >= 0x20 && u[rr.location] <= 0x7E))) {
-        CTFontRef rf = (CTFontRef)CFDictionaryGetValue(CTRunGetAttributes(run), kCTFontAttributeName);
-        if (rf == f || (rf && CFEqual(rf, f))) {
-          tag = (uint8_t)(r + 2);
-          if (nom) {
-            const CGGlyph *gs = CTRunGetGlyphsPtr(run);
-            if (!gs) {
-              ensure_shape_glyph_cap(cx, (size_t)gc);
-              CTRunGetGlyphs(run, CFRangeMake(0, gc), cx->glyphs);
-              gs = cx->glyphs;
-            }
-            for (CFIndex g = 0; g < gc; g++) {
-              unichar uc = u[rr.location + g];
-              int ts = tab_ok ? tab_num_slot(uc) : -1;
-              if (uc >= 0x20 && uc <= 0x7E && gs[g] != 0
-                  && gs[g] == (ts >= 0 ? bk->tab_glyph[ts] : bk->ascii_glyph[uc])) {
-                glyph_ok[rr.location + g] = 1;
-              }
-            }
-          }
-        }
-      }
       memset(simple + rr.location, tag, (size_t)rr.length);
     } else if (!has_no_room && !any_rtl && run_ltr_mono && gc == 1
                && rr.location >= 0 && rr.location + rr.length <= len) {
@@ -2059,11 +2110,13 @@ static int32_t shape_line_ctx(shape_ctx *cx, const unichar *u, int32_t len, doub
       BOOL after_wide = r.location > 0 && u[r.location - 1] >= 0x2E80;
       if (!drawn && k > 0)
         key = -2;
+      else if (r.length == 1 && cx->alternate[r.location])
+        key = contextual_key(cx, bk, fe, c, cx->alternate[r.location], after_wide ? dx : 0);
       else if (r.length == 1 && (dx == 0 || (c < 128 && !after_wide)))
         key = ctx_bmp_key(cx, bk, fe, c, size, weight, style);
       else {
         key = intern_key(cx, [NSString stringWithCharacters:u + r.location length:r.length], size, weight, style, dx,
-                         fe->fg, cx->guard);
+                         fe->fg, 0, cx->guard);
         if (key == KEY_STALE) cx->aborted = 1;
       }
       if (cx->aborted) {
@@ -2363,6 +2416,18 @@ static MBDrawn *draw_cluster_cached(NSString *cluster, double size, int weight, 
   return draw_cluster_with_attrs(cluster, attrs, style, e_dx, sub_px, sc);
 }
 
+// Keep the same glyph on the frame thread and in the other phases drawn ahead.
+static NSDictionary *glyph_attrs(glyph_entry *e, NSString *cluster) {
+  font_entry *fe = font_entry_for(e->size, e->weight, e->style);
+  NSDictionary *attrs = (__bridge NSDictionary *)line_attrs_for(fe, line_flags(e->style));
+  if (!e->alternate) return attrs;
+  CTGlyphInfoRef info = CTGlyphInfoCreateWithGlyph(e->alternate, fe->font, (__bridge CFStringRef)cluster);
+  if (!info) return attrs;
+  NSMutableDictionary *copy = [attrs mutableCopy];
+  copy[(__bridge id)kCTGlyphInfoAttributeName] = CFBridgingRelease(info);
+  return [copy copy];
+}
+
 // the glyph drawn last (mb_host_glyph), its picture until it is put in its atlas (mb_host_glyph_put): its key with its
 // phase
 static int held_key = -1;
@@ -2615,7 +2680,7 @@ static BOOL ahead_ask(int k, uint8_t want, uint8_t first, NSMutableArray<MBAhead
   MBAhead *a = [MBAhead new];
   a.key = k;
   a.cluster = text_at(k);
-  a.attrs = (__bridge NSDictionary *)line_attrs_for(font_entry_for(e->size, e->weight, e->style), line_flags(e->style));
+  a.attrs = glyph_attrs(e, a.cluster);
   a.style = e->style;
   a.dx = e->dx;
   a.scale = text_scale;
@@ -2803,7 +2868,12 @@ static void rasterize(int full_key) {
   glyph_entry *e = entry_at(key);
   MBDrawn *d = drawn_ahead(key, sub);
   if (!d) {
-    d = draw_cluster_cached(text_at(key), e->size, e->weight, e->style, e->dx, sub_dx(sub), text_scale);
+    NSString *cluster = text_at(key);
+    if (e->alternate)
+      d = draw_cluster_with_attrs(cluster, (__bridge CFDictionaryRef)glyph_attrs(e, cluster), e->style,
+                                  e->dx, sub_dx(sub), text_scale);
+    else
+      d = draw_cluster_cached(cluster, e->size, e->weight, e->style, e->dx, sub_dx(sub), text_scale);
   }
   e->subs_queued |= (uint8_t)(1 << sub);
   uint8_t rest = (uint8_t)(SUB_ALL & ~e->subs_queued);
@@ -3085,6 +3155,7 @@ static void shape_ctx_free(shape_ctx *c) {
   free(c->from);
   free(c->simple);
   free(c->glyph_ok);
+  free(c->alternate);
   free(c->glyph_adv);
   free(c->glyph_x);
   free(c->run_end_x);

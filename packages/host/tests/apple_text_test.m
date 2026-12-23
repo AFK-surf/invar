@@ -3129,6 +3129,73 @@ static void alloc_and_ref_guards(void) {
   if (failed == f0) printf("alloc_and_ref_guards: ok\n");
 }
 
+// A punctuation mark can keep its character and take a different glyph between digits.
+// Check the actual covers at all four phases, including the ones drawn ahead.
+static void contextual_mark(NSString *s, int index, int style) {
+  double size = 17;
+  CTFontRef f = font_for(size, 400, style);
+  CTLineRef line = make_line(s, f, style);
+  NSString *mark = [s substringWithRange:NSMakeRange(index, 1)];
+  CTLineRef single = make_line(mark, f, style);
+  CGGlyph chosen = 0, alone = 0;
+  CFArrayRef runs = CTLineGetGlyphRuns(line);
+  for (CFIndex r = 0; r < CFArrayGetCount(runs); r++) {
+    CTRunRef run = CFArrayGetValueAtIndex(runs, r);
+    for (CFIndex g = 0; g < CTRunGetGlyphCount(run); g++) {
+      CFIndex ci;
+      CTRunGetStringIndices(run, CFRangeMake(g, 1), &ci);
+      if (ci == index) CTRunGetGlyphs(run, CFRangeMake(g, 1), &chosen);
+    }
+  }
+  CTRunGetGlyphs(CFArrayGetValueAtIndex(CTLineGetGlyphRuns(single), 0), CFRangeMake(0, 1), &alone);
+  CFRelease(single);
+  CFRelease(line);
+  CHECK(chosen && alone, "%s: missing mark glyph", s.UTF8String);
+  if (!chosen || !alone || chosen == alone) return;  // some system fonts have no alternate
+  int isolated = key_of(mark, size, style);
+  double out[128];
+  int count = shape(s, size, style, out, 32);
+  int row = 0;
+  while (row < count && out[4*row] != index) row++;
+  CHECK(row < count && out[4*row + 1] == 1, "%s: missing cluster at %d", s.UTF8String, index);
+  if (row >= count) return;
+  int k = (int)out[4*row + 3];
+  CHECK(k >= 0 && k != isolated, "%s: glyph %u reused the key for %u", s.UTF8String, chosen, alone);
+  if (k < 0 || k == isolated) return;
+  CHECK(shape(s, size, style, out, 32) == count && out[4*row + 3] == k, "unstable contextual key");
+  NSMutableDictionary *attrs = make_line_attrs(f, style_no_ligatures(style), unspaced() != 0);
+  attrs[(__bridge id)kCTGlyphInfoAttributeName] = CFBridgingRelease(
+      CTGlyphInfoCreateWithGlyph(chosen, f, (__bridge CFStringRef)mark));
+  // Earlier cases can share this key. All of their phases have been taken.
+  entry_at(k)->subs_queued = 0;
+  mb_host_glyph(k, out);
+  mb_text_flush_ahead();
+  drain_ahead_queues();
+  for (int sub = 0; sub < SUB_COUNT; sub++) {
+    MBDrawn *want = draw_cluster_with_attrs(mark, (__bridge CFDictionaryRef)attrs, style, 0, sub_dx(sub), text_scale);
+    CHECK(want.px && drawn_eq(sub ? drawn_ahead(k, sub) : held, want), "%s: wrong glyph at phase %d", s.UTF8String, sub);
+  }
+  CHECK(key_of(mark, size, style) == isolated, "standalone mark changed");
+}
+
+static void contextual_marks(void) {
+  mb_host_atlas_generation();
+  for (NSString *s in @[@"1:2", @"• 1:2", @"“1:2”", @"👨‍👩‍👧 1:2", @"a\u200B 1:2", @"الوقت 1:2",
+                         @"שעה 1:2", @"e\u0301 1:2"]) {
+    contextual_mark(s, (int)[s rangeOfString:@":"].location, 0);
+  }
+  contextual_mark(@"1:2", 1, 128);
+  const char *path = getenv("MB_TEST_VARIABLE_FACE");
+  if (path && *path) {
+    uint32_t *base;
+    CHECK(mb_host_face_add(6, mb_str([NSString stringWithUTF8String:path], &base), 0), "load variable face");
+    free(base);
+    contextual_mark(@"2 * 3 * 4 = 24", 2, 6 << 8);
+    contextual_mark(@"2 * 3 * 4 = 24", 6, (6 << 8) | 32);
+    mb_host_face_clear(6);
+  }
+}
+
 int main(void) {
   signal(SIGALRM, stalled);
   alarm(120);
@@ -3166,6 +3233,7 @@ int main(void) {
     detached_cold_warm();
     detached_stress();
     kerned_ink();
+    contextual_marks();
     glyph_ink_boxes();
     alloc_and_ref_guards();
   }
