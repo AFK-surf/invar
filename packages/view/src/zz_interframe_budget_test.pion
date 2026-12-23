@@ -1,0 +1,352 @@
+// Regression tests ensuring list_window respects Tree::frame_budget_configured()
+// when laid_now() runs between active frames (after end_frame_budget()), while
+// unbudgeted Tree::frame() calls recover cleanly from stale frame sequence numbers.
+
+import "signals"
+
+///|
+fn ifb_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+///|
+fn ifb_arr_eq(a : Array[Int], b : Array[Int]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn ifb_keys(n : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  for i in 0..<n {
+    out.push(i)
+  }
+  out
+}
+
+///|
+fn ifb_keys_range(lo : Int, hi : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  for i in lo..<hi {
+    out.push(i)
+  }
+  out
+}
+
+///|
+fn ifb_row_screen_y(tree : Tree, word : String) -> Option[Double] {
+  let found : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
+  tree.each_drawn(fn(c : Content, _x : Double, y : Double, _alpha : Double) {
+    if c.words == word {
+      found.v = Some(y)
+    }
+  })
+  found.v
+}
+
+///|
+fn ifb_drain_budgeted(tree : Tree, now_ms : signals::Ref[Double], start_t : Double, w : Double, h : Double) -> Int {
+  let mut frames = 0
+  let mut t = start_t
+  while frames < 40 {
+    frames = frames + 1
+    let fs = now_ms.v
+    tree.begin_frame_budget(fs + 16.0, fn() { now_ms.v })
+    tree.frame(w, h, now=t) |> ignore
+    tree.end_frame_budget()
+    t = t + 16.0
+    if !tree.has_deferred_fills() {
+      break
+    }
+  }
+  frames
+}
+
+///|
+test "list_window interframe budget: laid_now after end_frame_budget mounts zero new rows and wakes on_due" {
+  let keys_sig = signals::signal_by(ifb_keys(10), same=ifb_arr_eq)
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let now_ms = signals::ref_new(0.0)
+  let made_total = signals::ref_new(0)
+  let due_count = signals::ref_new(0)
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(240.0)
+    let _ = root.scrolls_window(
+      sc,
+      fn() { keys_sig.get() },
+      fn(v : View, k : Int) {
+        made_total.v = made_total.v + 1
+        now_ms.v = now_ms.v + 1.0
+        v.height(40.0).ground(0x222222FFL)
+        let _ = v.words("row-" + k.to_string())
+      },
+      est=40.0,
+      at_once=true,
+      place=place,
+    )
+  })
+  tree.on_due(fn() { due_count.v = due_count.v + 1 })
+  // Converge initial budgeted viewport (rows 0..5 visible) and settle quiet tree.
+  let _ = ifb_drain_budgeted(tree, now_ms, 0.0, 300.0, 240.0)
+  ifb_assert(tree.frame_budget_configured(), "frame_budget_configured must stay true after end_frame_budget")
+  ifb_assert(!tree.frame_budget_active(), "frame_budget_active must be false after end_frame_budget")
+  let anchor_before = ifb_row_screen_y(tree, "row-0")
+  ifb_assert(anchor_before is Some(_), "row-0 must be drawn before interframe update")
+  let made_before = made_total.v
+  let due_before = due_count.v
+
+  // Inter-frame batch arrival: keep existing key 0 at top and replace/add many new keys.
+  let next_keys : Array[Int] = [0]
+  for i in 100..<124 {
+    next_keys.push(i)
+  }
+  signals::start_batch()
+  keys_sig.set(next_keys)
+  signals::end_batch()
+  tree.laid_now()
+
+  // Must mount ZERO new rows outside an active budgeted frame and notify host via on_due.
+  let made_after_interframe = made_total.v
+  ifb_assert(
+    made_after_interframe == made_before,
+    "interframe laid_now must mount 0 new rows when budget is configured, mounted \{made_after_interframe - made_before}",
+  )
+  let anchor_after = ifb_row_screen_y(tree, "row-0")
+  match (anchor_before, anchor_after) {
+    (Some(b), Some(a)) =>
+    ifb_assert((a - b).abs() <= 0.5, "row-0 anchor jumped from \{b} to \{a}")
+    _ => ifb_assert(false, "row-0 must stay drawn after interframe yield")
+  }
+  ifb_assert(tree.has_deferred_fills(), "interframe yield must defer fill to next budgeted frame")
+  ifb_assert(due_count.v > due_before, "quiet tree must notify on_due after interframe yield")
+
+  // Next budgeted frame(s) must advance via defer_fill_next_frame and finish mounting.
+  let _ = ifb_drain_budgeted(tree, now_ms, 100.0, 300.0, 240.0)
+  ifb_assert(!tree.has_deferred_fills(), "deferred fill must converge on subsequent budgeted frames")
+  ifb_assert(made_total.v > made_before, "new rows must mount once active budgeted frames resume")
+  ifb_assert(ifb_row_screen_y(tree, "row-100") is Some(_), "row-100 must be drawn after convergence")
+  tree.dispose()
+}
+
+///|
+test "list_window interframe budget: step_one extension mounts zero new rows outside active frame" {
+  // Viewport height 240, est=40, actual row height=40 (exact est match so step_one engages).
+  let keys_sig = signals::signal_by(ifb_keys(20), same=ifb_arr_eq)
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let now_ms = signals::ref_new(0.0)
+  let made_total = signals::ref_new(0)
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(240.0)
+    let _ = root.scrolls_window(
+      sc,
+      fn() { keys_sig.get() },
+      fn(v : View, k : Int) {
+        made_total.v = made_total.v + 1
+        now_ms.v = now_ms.v + 1.0
+        v.height(40.0).ground(0x333333FFL)
+        let _ = v.words("ext-" + k.to_string())
+      },
+      est=40.0,
+      at_once=true,
+      place=place,
+    )
+  })
+  // Start from a fully drained budgeted frame (no stale yielded_this_frame).
+  let _ = ifb_drain_budgeted(tree, now_ms, 0.0, 300.0, 240.0)
+  ifb_assert(!tree.has_deferred_fills(), "must start drained before prefetch step")
+  // Arm prefetch with small scrolls under an unbudgeted frame (so row 7 at 280..320 is prefetched unmeasured),
+  // then seal the tree into finite-budget mode with a budgeted frame.
+  let mut t = 64.0
+  for x in [5.0, 8.0, 11.0, 14.0, 17.0] {
+    tree.begin_frame_budget(-1.0, fn() { now_ms.v })
+    sc.put(x)
+    tree.frame(300.0, 240.0, now=t) |> ignore
+    tree.end_frame_budget()
+    t = t + 16.0
+  }
+  let fs_idle = now_ms.v
+  tree.begin_frame_budget(fs_idle + 16.0, fn() { now_ms.v })
+  tree.frame(300.0, 240.0, now=t) |> ignore
+  tree.end_frame_budget()
+  ifb_assert(tree.frame_budget_configured(), "frame_budget_configured must be true")
+  ifb_assert(!tree.frame_budget_active(), "frame_budget_active must be false")
+  let made_before = made_total.v
+  let perf = tree.list_mount_perf()
+  ifb_assert(made_before >= 8, "expected prefetched row 7 before step_one trigger, got \{made_before} (vis=\{perf.visible_rows}, pre=\{perf.prefetch_rows}, def=\{perf.prefetch_deferred})")
+
+  // Scroll down so prefetched row 8 enters view (needs_new_mount == false, window_short == true)
+  // while row 9 (360..400) meets viewport [124, 364) and remains unmounted -> engages step_one(9).
+  sc.put(124.0)
+  tree.laid_now()
+  let made_after_interframe = made_total.v
+  ifb_assert(
+    made_after_interframe == made_before,
+    "interframe step_one must mount 0 new rows, mounted \{made_after_interframe - made_before}",
+  )
+  ifb_assert(tree.has_deferred_fills(), "interframe yield must keep fill deferred")
+
+  // Next budgeted frames must complete the viewport.
+  let _ = ifb_drain_budgeted(tree, now_ms, 100.0, 300.0, 240.0)
+  ifb_assert(!tree.has_deferred_fills(), "step_one test must converge on next budgeted frames")
+  ifb_assert(made_total.v >= 10, "expected scrolled viewport mounted after convergence, got \{made_total.v}")
+  ifb_assert(ifb_row_screen_y(tree, "ext-9") is Some(_), "ext-9 must be drawn after convergence")
+  tree.dispose()
+}
+
+///|
+test "list_window interframe budget: foot_arrival contract preserved after interframe yield and unbudgeted unchanged" {
+  // Part A: budgeted tree, inter-frame yield must mount 0 new rows and not poison yielded_incomplete for foot_arrival.
+  let keys_sig = signals::signal_by(ifb_keys(12), same=ifb_arr_eq)
+  let sc = Scroll::list()
+  let place : ListPlace[Int] = ListPlace::new()
+  let now_ms = signals::ref_new(0.0)
+  let made_foot_12 = signals::ref_new(0)
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(200.0)
+    let _ = root.scrolls_window(
+      sc,
+      fn() { keys_sig.get() },
+      fn(v : View, k : Int) {
+        if k == 12 {
+          made_foot_12.v = made_foot_12.v + 1
+        }
+        let h = if k >= 12 { 52.0 } else { 40.0 }
+        v.height(h).ground(0x111111FFL)
+        let _ = v.words("foot-" + k.to_string())
+      },
+      est=90.0,
+      follows=fn() { true },
+      at_once=true,
+      place=place,
+    )
+  })
+  place.to_end(glide=false)
+  let _ = ifb_drain_budgeted(tree, now_ms, 0.0, 300.0, 200.0)
+  ifb_assert(sc.at_foot(), "must be at foot before interframe arrival")
+  let before_y = match ifb_row_screen_y(tree, "foot-11") {
+    Some(y) => y
+    None => {
+      ifb_assert(false, "foot-11 must be drawn before arrival")
+      0.0
+    }
+  }
+  // Inter-frame append of a new row (actual 52.0, est 90.0). Must NOT mount inter-frame.
+  keys_sig.set(ifb_keys(13))
+  tree.laid_now()
+  ifb_assert(made_foot_12.v == 0, "interframe laid_now must not mount foot-12 before next budgeted frame, got \{made_foot_12.v}")
+  ifb_assert(tree.has_deferred_fills(), "interframe append must defer fill to next budgeted frame")
+
+  // Next budgeted frame has a spent budget; foot_arrival must still engage (not blocked by a bogus yielded_incomplete).
+  tree.begin_frame_budget(now_ms.v + 1.0, fn() { now_ms.v })
+  tree.note_frame_work_done()
+  now_ms.v = now_ms.v + 5.0
+  tree.frame(300.0, 200.0, now=100.0) |> ignore
+  tree.end_frame_budget()
+  ifb_assert(made_foot_12.v == 1, "foot-12 must mount via foot_arrival on next budgeted frame")
+  ifb_assert(ifb_row_screen_y(tree, "foot-12") is Some(_), "foot-12 must be drawn on next budgeted frame")
+  match ifb_row_screen_y(tree, "foot-11") {
+    Some(y) =>
+    ifb_assert(
+      (y - (before_y - 52.0)).abs() <= 1.0,
+      "foot-11 must shift by actual height 52.0 (from \{before_y} to \{before_y - 52.0}), got \{y}",
+    )
+    None => ifb_assert(false, "foot-11 must remain drawn")
+  }
+  ifb_assert(!tree.has_deferred_fills(), "foot_arrival must leave no deferred fills")
+  tree.dispose()
+
+  // Part B: unbudgeted tree (!frame_budget_configured()) keeps synchronous full-viewport mount behavior.
+  let u_keys = signals::signal_by(ifb_keys(10), same=ifb_arr_eq)
+  let u_sc = Scroll::list()
+  let u_place : ListPlace[Int] = ListPlace::new()
+  let u_made = signals::ref_new(0)
+  let u_tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(240.0)
+    let _ = root.scrolls_window(
+      u_sc,
+      fn() { u_keys.get() },
+      fn(v : View, k : Int) {
+        u_made.v = u_made.v + 1
+        v.height(40.0).ground(0x444444FFL)
+        let _ = v.words("unb-" + k.to_string())
+      },
+      est=40.0,
+      at_once=true,
+      place=u_place,
+    )
+  })
+  u_tree.frame(300.0, 240.0, now=0.0) |> ignore
+  ifb_assert(!u_tree.frame_budget_configured(), "unbudgeted tree must have frame_budget_configured == false")
+  let u_before = u_made.v
+  u_keys.set(ifb_keys_range(100, 120))
+  u_tree.laid_now()
+  ifb_assert(u_made.v >= u_before + 6, "unbudgeted laid_now must still mount full viewport synchronously, delta=\{u_made.v - u_before}")
+  u_tree.dispose()
+}
+
+///|
+test "list_window interframe budget: bare tree.frame resumes immediately after budgeted yield with or without laid_now" {
+  for with_laid_now in [false, true] {
+    let keys_sig = signals::signal_by(ifb_keys(24), same=ifb_arr_eq)
+    let sc = Scroll::list()
+    let place : ListPlace[Int] = ListPlace::new()
+    let now_ms = signals::ref_new(0.0)
+    let made_total = signals::ref_new(0)
+    let tree = Tree::new(fn(root : View) {
+      root.width(300.0).height(240.0)
+      let _ = root.scrolls_window(
+        sc,
+        fn() { keys_sig.get() },
+        fn(v : View, k : Int) {
+          made_total.v = made_total.v + 1
+          now_ms.v = now_ms.v + 5.0
+          v.height(40.0).ground(0x555555FFL)
+          let _ = v.words("bare-" + k.to_string())
+        },
+        est=40.0,
+        at_once=true,
+        place=place,
+      )
+    })
+    // Frame N yields mid-viewport under a tight budget, leaving deferred_fills=(id, N) and yielded_frame=N.
+    let f1 = now_ms.v
+    tree.begin_frame_budget(f1 + 1.0, fn() { now_ms.v })
+    tree.frame(300.0, 240.0, now=0.0) |> ignore
+    tree.end_frame_budget()
+    let made_after_f1 = made_total.v
+    ifb_assert(made_after_f1 >= 1 && made_after_f1 < 6, "with_laid_now=\{with_laid_now}: expected partial mount, got \{made_after_f1}")
+    ifb_assert(tree.has_deferred_fills(), "with_laid_now=\{with_laid_now}: frame N must queue deferred fill")
+
+    if with_laid_now {
+      // Inter-frame laid_now must mount ZERO new rows and keep fill deferred.
+      keys_sig.set(ifb_keys_range(100, 124))
+      tree.laid_now()
+      ifb_assert(
+        made_total.v == made_after_f1,
+        "with_laid_now=true: interframe laid_now must mount 0 new rows, mounted \{made_total.v - made_after_f1}",
+      )
+      ifb_assert(tree.has_deferred_fills(), "with_laid_now=true: interframe yield must keep deferred fill")
+    }
+
+    // Subsequent bare tree.frame() (NO begin_frame_budget) must NOT stay stuck on stale seq N.
+    tree.frame(300.0, 240.0, now=16.0) |> ignore
+    ifb_assert(!tree.has_deferred_fills(), "with_laid_now=\{with_laid_now}: single bare tree.frame must flush deferred fills")
+    let expect_word = if with_laid_now { "bare-105" } else { "bare-5" }
+    ifb_assert(
+      ifb_row_screen_y(tree, expect_word) is Some(_),
+      "with_laid_now=\{with_laid_now}: single bare tree.frame must fill viewport (\{expect_word})",
+    )
+    tree.dispose()
+  }
+}
