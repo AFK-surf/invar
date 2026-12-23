@@ -740,6 +740,7 @@ int32_t up_spawn_wait(
   }
 
   int64_t start = up_mono_ms();
+  int64_t poll_ms = 1;
   int status = 0;
   for (;;) {
     pid_t r = waitpid(pid, &status, timeout_ms < 0 ? 0 : WNOHANG);
@@ -766,7 +767,17 @@ int32_t up_spawn_wait(
       set_err(err_buf, err_cap, "child timed out");
       return 1;
     }
-    up_sleep_ms(25);
+    int64_t nap = poll_ms;
+    if (timeout_ms >= 0) {
+      int64_t rem = timeout_ms - (up_mono_ms() - start);
+      if (rem <= 0) continue;
+      if (nap > rem) nap = rem;
+    }
+    up_sleep_ms(nap);
+    if (poll_ms < 25) {
+      poll_ms *= 2;
+      if (poll_ms > 25) poll_ms = 25;
+    }
   }
 }
 

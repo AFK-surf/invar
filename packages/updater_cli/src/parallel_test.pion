@@ -85,15 +85,32 @@ fn par_same(
 test "parallel make-delta writes the serial patch byte for byte at every chunk size and level"(w : World) {
   let root = make_temp_root("delta-par")
   let (old, made) = par_inputs()
+  // Tiny chunks (1, 7) exercise the same shift+insert+edit structure on a 512/540-byte input (>500 / >75 chunks, well
+  // past jobs=4 and done=16) so CI does not repeat 70k single-byte serial deflate context allocations per level.
+  // Chunks >= 4 KiB keep the full 70/72 KiB input across every level.
+  let small_old = Bytes::new(512)
+  par_fill(small_old, 12345, 23)
+  let small_made = Bytes::new(540)
+  for i in 0..<small_made.length() {
+    let from = if i < 200 { i } else if i < 228 { -1 } else { i - 28 }
+    small_made[i] = if from < 0 || from >= small_old.length() {
+      (i * 7 + 3).to_byte()
+    } else if i % 97 == 0 {
+      (small_old[from].to_int() + 1).to_byte()
+    } else {
+      small_old[from]
+    }
+  }
   let chunks = [1, 7, 4096, 65536, updater_pkg::DELTA_CHUNK]
   for ci in 0..<chunks.length() {
+    let (co, cm) = if chunks[ci] < 4096 { (small_old, small_made) } else { (old, made) }
     let levels = [0, 6, 9]
     for li in 0..<levels.length() {
       par_same(
         w,
         root,
-        old,
-        made,
+        co,
+        cm,
         [],
         [],
         chunks[ci],
