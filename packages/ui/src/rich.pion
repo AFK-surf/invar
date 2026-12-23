@@ -1539,7 +1539,7 @@ fn rich_line_metrics(m : FontMetrics, size : Double, weight : Int, cjk : Bool, s
     match effective_cjk(style, cjk_override) {
       Some((cjk_slot, cjk_scale, cjk_weight_off)) => {
         if web_lines.v && cjk_scale == 1.0 && cjk_weight_off == 0 {
-          return (a.round(), d.round())
+          return (web_px(a), web_px(d))
         }
         let cjk_size = size * cjk_scale
         let cjk_weight = imin(imax(weight + cjk_weight_off, 100), 900)
@@ -1548,7 +1548,7 @@ fn rich_line_metrics(m : FontMetrics, size : Double, weight : Int, cjk : Bool, s
         let ca = cm.asc
         let cd = cm.desc
         return if web_lines.v {
-          (dmax(a, ca).round(), dmax(d, cd).round())
+          (web_px(dmax(a, ca)), web_px(dmax(d, cd)))
         } else {
           (dmax(a, ca), dmax(d, cd))
         }
@@ -1557,7 +1557,7 @@ fn rich_line_metrics(m : FontMetrics, size : Double, weight : Int, cjk : Bool, s
     }
   }
   if web_lines.v {
-    (a.round(), d.round())
+    (web_px(a), web_px(d))
   } else if cjk {
     ensure_cjk_metrics(m, size, weight, style)
     (dmax(a, m.cjk_asc), dmax(d, m.cjk_desc))
@@ -1578,7 +1578,8 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
   // (the paragraph's own face asked for once: its line (font_metrics'), whether it sets lines on whole pixels
   // (whole_pixel_lines'), its ascent and descent (line_metrics'); followed as all_metrics follows what words are
   // measured in)
-  let m0 = all_metrics(r.size, r.weight, 0)
+  let base_face = normalize_style_face(r.faces & (hostapi::style_face_bits | hostapi::style_words | hostapi::style_mono))
+  let m0 = all_metrics(r.size, r.weight, base_face)
   let own0 = m0.line
   // Chinese in it: measured by the CJK font's too (taller), as Android measures a line by the fonts it draws in (as a
   // browser, by the first font's alone: line_metrics); and whether every run is code: one pass over the runs
@@ -1594,17 +1595,13 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
     }
   }
   let base_cjk_ov = if all_code_or_mono { r.code_cjk_override } else { r.cjk_override }
-  let base_eff_cjk = effective_cjk(r.faces, base_cjk_ov)
-  let base_style = if base_eff_cjk is Some(_) { r.faces } else { 0 }
+  let base_eff_cjk = effective_cjk(base_face, base_cjk_ov)
+  let base_style = base_face
   let base_cjk_enlarged = match base_eff_cjk {
     Some((_, s, _)) => s > 1.0
     Option::None => false
   }
-  let (a0, d0) = if base_style == 0 {
-    rich_line_metrics(m0, r.size, r.weight, cjk, 0, base_cjk_ov)
-  } else {
-    line_metrics(r.size, r.weight, cjk, style=base_style, cjk_override=base_cjk_ov)
-  }
+  let (a0, d0) = rich_line_metrics(m0, r.size, r.weight, cjk, base_style, base_cjk_ov)
   let lh = if r.line > 0.0 { r.line } else { own0 }
   let px = m0.whole_px
   let base_fit = cjk && base_cjk_enlarged
@@ -2117,7 +2114,8 @@ fn rich_prep_one(r : Rich, run : text::Run, run_cjk : Bool, lh : Double, sc : Do
   // the same way, as it set it)
   let same_metrics = size.reinterpret_as_int64() == r.size.reinterpret_as_int64() &&
   weight == r.weight &&
-  (style & hostapi::style_tabular.lnot()) == (base.style & hostapi::style_tabular.lnot()) &&
+  (style & (hostapi::style_tabular | hostapi::style_diagonal_fractions).lnot()) ==
+  (base.style & (hostapi::style_tabular | hostapi::style_diagonal_fractions).lnot()) &&
   cjk_ov_eq(ov, base.cjk_ov)
   let (a, d) = if same_metrics {
     (base.a, base.d)
@@ -2946,9 +2944,10 @@ fn RichLayout::pieces(self : RichLayout, k : Int) -> Array[(Int, Int, Int)] {
 /// shown as written); in what scrolls sideways it is as wide as it is, never cut. `words`: what people
 /// and agents wrote (a message, a composer's words), set in the face given for them (faces.pion, @hostapi.face_text) where
 /// there is one. `face`: every run in that face (3, @hostapi.face_code, to 30, face_add), where it is given (a face shown in itself).
+/// `mono`: set the paragraph's base style and runs in the monospace code style even when `face_code` is not registered.
 /// `tabular`: digits all one width (as Ctx::text's; where unsaid, the theme's for the app's own words, none for what
 /// people wrote or a face shown in itself).
-pub fn Ctx::rich(self : Ctx, runs : Array[text::Run], key? : String, style? : TextStyle, size? : Double, weight? : Int, color? : Int64, line? : Double, line_em? : Double, trim? : Bool, wrap? : Bool, w? : Size, link_color? : Int64, pressed_bg? : Int64, code_color? : Int64, code_bg? : Int64, code_scale? : Double, tracking? : Double, max_lines? : Int, on_link? : (String) -> Unit, on_link_hold? : Option[(String, (Double, Double, Double, Double)) -> Unit], on_link_shown? : Option[(String, String, Int) -> Unit], words? : Bool, face? : Int, tabular? : Bool, breaks? : Bool, allow_ellipsis? : Bool) -> Int {
+pub fn Ctx::rich(self : Ctx, runs : Array[text::Run], key? : String, style? : TextStyle, size? : Double, weight? : Int, color? : Int64, line? : Double, line_em? : Double, trim? : Bool, wrap? : Bool, w? : Size, link_color? : Int64, pressed_bg? : Int64, code_color? : Int64, code_bg? : Int64, code_scale? : Double, tracking? : Double, max_lines? : Int, on_link? : (String) -> Unit, on_link_hold? : Option[(String, (Double, Double, Double, Double)) -> Unit], on_link_shown? : Option[(String, String, Int) -> Unit], words? : Bool, face? : Int, mono? : Bool, tabular? : Bool, breaks? : Bool, allow_ellipsis? : Bool) -> Int {
   let key = match key { Some(v) => v, None => "" }
   let trim = trim.unwrap_or(false)
   let link_color = match link_color { Some(v) => v, None => 0x0A84FFFFL }
@@ -2961,6 +2960,7 @@ pub fn Ctx::rich(self : Ctx, runs : Array[text::Run], key? : String, style? : Te
   let on_link_shown = match on_link_shown { Some(v) => v, None => Option::None }
   let words = words.unwrap_or(false)
   let face = face.unwrap_or(0)
+  let mono = mono.unwrap_or(false)
   let breaks = breaks.unwrap_or(false)
   let allow_ellipsis = allow_ellipsis.unwrap_or(false)
 
@@ -3107,8 +3107,9 @@ pub fn Ctx::rich(self : Ctx, runs : Array[text::Run], key? : String, style? : Te
     select: desk.selecting,
     max_lines: first(max_lines, st.max_lines).unwrap_or(0),
     faces: faces_style(words, face) |
+    (if mono { hostapi::style_mono } else { 0 }) |
     (
-      if first(tabular, st.tabular).unwrap_or(self.theme.tabular && !words && face == 0) {
+      if first(tabular, st.tabular).unwrap_or(self.theme.tabular && !words && face == 0 && !mono) {
         hostapi::style_tabular
       } else {
         0

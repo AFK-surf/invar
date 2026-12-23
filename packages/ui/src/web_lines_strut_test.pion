@@ -1,0 +1,533 @@
+// Tests for Blink-aligned device-pixel rounding under web_lines (including 1/64px fixed-point negative half-leading),
+// dynamic scale and multi-window web_lines cache invalidation, and rich paragraph struts respecting declared faces.
+
+import "signals"
+import "text"
+import "view"
+
+fn wls_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    halt::saying(msg, loc="web_lines_strut_test.pion")
+  }
+}
+
+fn wls_near(a : Double, b : Double) -> Bool {
+  (a - b).abs() < 1.0e-9
+}
+
+fn wls_install_metrics() -> () -> Unit {
+  let host = hostapi::host()
+  let prev = host.font_metrics
+  // Fractional metrics matching the case where a UI strut stretches a mono line by 1pt at 1x and 0.5pt at 2x:
+  //   UI (default):       size 13 -> asc 12.6, desc 3.2; size 12 -> asc 11.6, desc 2.9; size 16 -> asc 12.0, desc 4.0
+  //   Mono / face_code:   size 13 -> asc 12.2, desc 3.6; size 12 -> asc 11.3, desc 3.4
+  //   Custom face 5:      size 13 -> asc 11.4, desc 2.6; size 12 -> asc 10.6, desc 2.4
+  host.font_metrics = fn(size, _weight, style, out) {
+    let face = hostapi::face_of_style(style)
+    let is_mono = (style & hostapi::style_mono) != 0 || face == hostapi::face_code
+    if size == 16.0 {
+      out[0] = 12.0
+      out[1] = 4.0
+      out[2] = 16.0
+    } else if is_mono {
+      if size == 12.0 {
+        out[0] = 11.3
+        out[1] = 3.4
+        out[2] = 16.0
+      } else {
+        out[0] = 12.2
+        out[1] = 3.6
+        out[2] = 17.5
+      }
+    } else if face == 5 {
+      if size == 12.0 {
+        out[0] = 10.6
+        out[1] = 2.4
+        out[2] = 15.0
+      } else {
+        out[0] = 11.4
+        out[1] = 2.6
+        out[2] = 16.0
+      }
+    } else {
+      if size == 12.0 {
+        out[0] = 11.6
+        out[1] = 2.9
+        out[2] = 16.5
+      } else {
+        out[0] = 12.6
+        out[1] = 3.2
+        out[2] = 18.0
+      }
+    }
+    out[3] = out[0]
+    out[4] = out[1]
+    out[5] = 0.0
+  }
+  words_forgotten()
+  fn() {
+    host.font_metrics = prev
+    words_forgotten()
+  }
+}
+
+test "web_lines: device-pixel rounding at 1x, 1.5x, 2x, 3x, 0.9375x, 1.125x and sc <= 0" {
+  let was_web = web_lines_on()
+  let t = Tester::new(fn(_) { () }, w=320.0, h=200.0, scale=1.0)
+  let restore = wls_install_metrics()
+  set_web_lines(true)
+
+  // Hardcoded expected (scale, size, raw_asc, raw_desc, want_asc, want_desc, want_base) for line=20.0.
+  let cases = [
+    (1.0, 12.0, 11.6, 2.9, 12.0, 3.0, 14.0),
+    (1.5, 12.0, 11.6, 2.9, 17.0 / 1.5, 4.0 / 1.5, 21.0 / 1.5),
+    (2.0, 12.0, 11.6, 2.9, 11.5, 3.0, 14.0),
+    (3.0, 12.0, 11.6, 2.9, 35.0 / 3.0, 9.0 / 3.0, 43.0 / 3.0),
+    (0.9375, 12.0, 11.6, 2.9, 11.0 / 0.9375, 3.0 / 0.9375, 13.0 / 0.9375),
+    (1.125, 12.0, 11.6, 2.9, 13.0 / 1.125, 3.0 / 1.125, 16.0 / 1.125),
+    (0.0, 12.0, 11.6, 2.9, 12.0, 3.0, 14.0),
+    (-1.0, 12.0, 11.6, 2.9, 12.0, 3.0, 14.0),
+    (1.0, 13.0, 12.6, 3.2, 13.0, 3.0, 15.0),
+    (1.5, 13.0, 12.6, 3.2, 19.0 / 1.5, 5.0 / 1.5, 22.0 / 1.5),
+    (2.0, 13.0, 12.6, 3.2, 12.5, 3.0, 14.5),
+    (3.0, 13.0, 12.6, 3.2, 38.0 / 3.0, 10.0 / 3.0, 44.0 / 3.0),
+    (0.9375, 13.0, 12.6, 3.2, 12.0 / 0.9375, 3.0 / 0.9375, 13.0 / 0.9375),
+    (1.125, 13.0, 12.6, 3.2, 14.0 / 1.125, 4.0 / 1.125, 16.0 / 1.125),
+    (0.0, 13.0, 12.6, 3.2, 13.0, 3.0, 15.0),
+    (-1.0, 13.0, 12.6, 3.2, 13.0, 3.0, 15.0),
+  ]
+  for entry in cases {
+    let (sc, sz, raw_a, raw_d, want_a, want_d, want_base) = entry
+    g().scale = sc
+
+    let (ga, gd) = line_metrics(sz, 400, false)
+    wls_check(wls_near(ga, want_a) && wls_near(gd, want_d), "line_metrics sc=\{sc} sz=\{sz}: (\{ga}, \{gd}) != (\{want_a}, \{want_d})")
+
+    let lb = line_baseline(20.0, size=sz, weight=400)
+    wls_check(wls_near(lb, want_base), "line_baseline sc=\{sc} sz=\{sz}: \{lb} != \{want_base}")
+
+    let lb_em = line_baseline(20.0, size=sz, weight=400, em=(raw_a / sz, raw_d / sz))
+    wls_check(wls_near(lb_em, want_base), "line_baseline(em) sc=\{sc} sz=\{sz}: \{lb_em} != \{want_base}")
+
+    let ls = text_line_set(sz, 400, 0, Option::None, 20.0, false, false)
+    wls_check(wls_near(ls.ascent, want_base) && wls_near(ls.line_h, 20.0) && ls.extra == 0.0, "text_line_set sc=\{sc} sz=\{sz}: (\{ls.ascent}, \{ls.line_h}, \{ls.extra}) != (\{want_base}, 20.0, 0.0)")
+
+    let tl = layout_text("hello", sz, 400, 300.0, true, line=20.0)
+    wls_check(wls_near(tl.ascent, want_base) && wls_near(tl.line_h, 20.0) && wls_near(tl.h, 20.0), "layout_text sc=\{sc} sz=\{sz}: (\{tl.ascent}, \{tl.line_h}, \{tl.h}) != (\{want_base}, 20.0, 20.0)")
+
+    let wm = words_measured("hello", sz, 400, 300.0, true, balance=false, line=20.0, spacing=0.0, style=0)
+    wls_check(wls_near(wm.ascent, want_base) && wls_near(wm.line_h, 20.0) && wls_near(wm.h, 20.0), "words_measured sc=\{sc} sz=\{sz}: (\{wm.ascent}, \{wm.line_h}, \{wm.h}) != (\{want_base}, 20.0, 20.0)")
+
+    let r = view_rich([text::plain("hello")], view::WordsLook::{ ..view::words_plain, size: sz, line: 20.0 }, view::runs_plain, 1.0, false)
+    let rl = layout_rich(r, 300.0)
+    wls_check(rl.lines.length() == 1 && wls_near(rl.lines[0].base, want_base) && wls_near(rl.lines[0].h, 20.0), "layout_rich sc=\{sc} sz=\{sz}: base=\{rl.lines[0].base} h=\{rl.lines[0].h} != (\{want_base}, 20.0)")
+  }
+
+  set_web_lines(was_web)
+  restore()
+  t.dispose()
+}
+
+test "web_lines: Blink 1/64px fixed-point negative and positive half-leading boundaries" {
+  let was_web = web_lines_on()
+  let t = Tester::new(fn(_) { () }, w=320.0, h=200.0, scale=1.0)
+  let restore = wls_install_metrics()
+  set_web_lines(true)
+
+  // Direct half-leading boundary checks across 1x, 1.5x, 2x, 3x, 0.9375x, 1.125x and sc <= 0:
+  // raw = -1   -> (-1 / 2) = 0   -> floor =  0 px
+  // raw = -2   -> (-2 / 2) = -1  -> floor = -1 px
+  // raw = -129 -> (-129 / 2) = -64 -> floor = -1 px
+  // raw = -130 -> (-130 / 2) = -65 -> floor = -2 px
+  // raw = +127 -> (127 / 2) = 63  -> floor =  0 px
+  // raw = +128 -> (128 / 2) = 64  -> floor = +1 px
+  let lead_scales = [
+    (1.0, 1.0),
+    (1.5, 1.5),
+    (2.0, 2.0),
+    (3.0, 3.0),
+    (0.9375, 0.9375),
+    (1.125, 1.125),
+    (0.0, 1.0),
+    (-2.0, 1.0),
+  ]
+  for pair in lead_scales {
+    let (sc, sc_eff) = pair
+    wls_check(wls_near(web_half_leading_at(16.0 - 1.0 / (64.0 * sc_eff), 16.0, sc), 0.0), "raw=-1 sc=\{sc}")
+    wls_check(wls_near(web_half_leading_at(16.0 - 2.0 / (64.0 * sc_eff), 16.0, sc), -1.0 / sc_eff), "raw=-2 sc=\{sc}")
+    wls_check(wls_near(web_half_leading_at(16.0 - 129.0 / (64.0 * sc_eff), 16.0, sc), -1.0 / sc_eff), "raw=-129 sc=\{sc}")
+    wls_check(wls_near(web_half_leading_at(16.0 - 130.0 / (64.0 * sc_eff), 16.0, sc), -2.0 / sc_eff), "raw=-130 sc=\{sc}")
+    wls_check(wls_near(web_half_leading_at(16.0 + 127.0 / (64.0 * sc_eff), 16.0, sc), 0.0), "raw=+127 sc=\{sc}")
+    wls_check(wls_near(web_half_leading_at(16.0 + 128.0 / (64.0 * sc_eff), 16.0, sc), 1.0 / sc_eff), "raw=+128 sc=\{sc}")
+  }
+
+  // Quantize line and font_h separately before subtracting (Blink LayoutUnit order):
+  //   1x: line=15.9765625 (1022.5/64) -> round(1022.5)=1023; 1023 - 1024 = -1 -> -1/2 = 0 -> baseline 12.0 (12 px)
+  //   2x: line=15.98828125 (2046.5/128) -> round(2046.5)=2047; 2047 - 2048 = -1 -> -1/2 = 0 -> baseline 12.0 (24 px)
+  let quant_first_cases = [
+    (1.0, 15.9765625, 12.0),
+    (2.0, 15.98828125, 12.0),
+  ]
+  for qc in quant_first_cases {
+    let (sc, line, want_base) = qc
+    g().scale = sc
+    wls_check(wls_near(web_half_leading_at(line, 16.0, sc), 0.0), "quant-first half sc=\{sc} line=\{line}")
+    let sl = set_line(line, 12.0, 4.0, sc, false)
+    wls_check(wls_near(sl.1, want_base), "quant-first set_line sc=\{sc}: \{sl.1} != \{want_base}")
+    let lb = line_baseline(line, size=16.0, weight=400)
+    wls_check(wls_near(lb, want_base), "quant-first line_baseline sc=\{sc}: \{lb} != \{want_base}")
+    let ls = text_line_set(16.0, 400, 0, Option::None, line, false, false)
+    wls_check(wls_near(ls.ascent, want_base), "quant-first text_line_set sc=\{sc}: \{ls.ascent} != \{want_base}")
+    let r = view_rich([text::plain("hello")], view::WordsLook::{ ..view::words_plain, size: 16.0, line: line }, view::runs_plain, 1.0, false)
+    let rl = layout_rich(r, 300.0)
+    wls_check(rl.lines.length() == 1 && wls_near(rl.lines[0].base, want_base), "quant-first layout_rich sc=\{sc}: \{rl.lines[0].base} != \{want_base}")
+  }
+
+  // Non-finite and extreme values never trap or produce non-finite output.
+  let inf = 1.0 / 0.0
+  let nan = 0.0 / 0.0
+  let h_inf_sc = web_half_leading_at(20.0, 16.0, inf)
+  let h_nan_line = web_half_leading_at(nan, 16.0, 2.0)
+  let h_nan_font = web_half_leading_at(16.0, nan, 2.0)
+  let h_inf_line = web_half_leading_at(inf, 16.0, 2.0)
+  let h_huge_pos = web_half_leading_at(1.0e20, 16.0, 2.0)
+  let h_huge_neg = web_half_leading_at(-1.0e20, 16.0, 2.0)
+  wls_check(h_inf_sc.is_finite() && wls_near(h_inf_sc, 2.0), "inf scale falls back to 1x: \{h_inf_sc}")
+  wls_check(h_nan_line.is_finite() && h_nan_line == 0.0, "NaN line returns 0.0: \{h_nan_line}")
+  wls_check(h_nan_font.is_finite() && h_nan_font == 0.0, "NaN font_h returns 0.0: \{h_nan_font}")
+  wls_check(h_inf_line.is_finite() && h_inf_line == 0.0, "inf line returns 0.0: \{h_inf_line}")
+  wls_check(h_huge_pos.is_finite() && wls_near(h_huge_pos, 8388599.5), "huge +line clamps cleanly: \{h_huge_pos}")
+  wls_check(h_huge_neg.is_finite() && wls_near(h_huge_neg, -8388616.0), "huge -line clamps cleanly: \{h_huge_neg}")
+
+  // End-to-end asc=12, desc=4 (size 16) at 1x, 1.5x, 2x, 3x: exact device-pixel baselines 12/18/24/36 for -1/(64*sc),
+  // and 11/17/23/35 for -2/(64*sc) and -129/(64*sc), and 10/16/22/34 for -130/(64*sc).
+  let neg_cases = [
+    (1.0, 1.0, 12.0, 11.0, 10.0),
+    (1.5, 1.5, 12.0, 17.0 / 1.5, 16.0 / 1.5),
+    (2.0, 2.0, 12.0, 11.5, 11.0),
+    (3.0, 3.0, 12.0, 35.0 / 3.0, 34.0 / 3.0),
+    (0.0, 1.0, 12.0, 11.0, 10.0),
+    (-2.0, 1.0, 12.0, 11.0, 10.0),
+  ]
+  for entry in neg_cases {
+    let (sc, sc_eff, b_m1, b_m2_or_m129, b_m130) = entry
+    g().scale = sc
+    let lines_and_wants = [
+      (16.0 - 1.0 / (64.0 * sc_eff), b_m1),
+      (16.0 - 2.0 / (64.0 * sc_eff), b_m2_or_m129),
+      (16.0 - 129.0 / (64.0 * sc_eff), b_m2_or_m129),
+      (16.0 - 130.0 / (64.0 * sc_eff), b_m130),
+    ]
+    for lw in lines_and_wants {
+      let (line, want_base) = lw
+      let sl = set_line(line, 12.0, 4.0, sc, false)
+      wls_check(wls_near(sl.1, want_base) && wls_near(sl.0, line) && sl.2 == 0.0, "set_line sc=\{sc} line=\{line}: \{sl.1} != \{want_base}")
+      let lb = line_baseline(line, size=16.0, weight=400)
+      wls_check(wls_near(lb, want_base), "line_baseline sc=\{sc} line=\{line}: \{lb} != \{want_base}")
+      let ls = text_line_set(16.0, 400, 0, Option::None, line, false, false)
+      wls_check(wls_near(ls.ascent, want_base) && wls_near(ls.line_h, line) && ls.extra == 0.0, "text_line_set sc=\{sc} line=\{line}: \{ls.ascent} != \{want_base}")
+      let r = view_rich([text::plain("hello")], view::WordsLook::{ ..view::words_plain, size: 16.0, line: line }, view::runs_plain, 1.0, false)
+      let rl = layout_rich(r, 300.0)
+      wls_check(rl.lines.length() == 1 && wls_near(rl.lines[0].base, want_base), "layout_rich sc=\{sc} line=\{line}: \{rl.lines[0].base} != \{want_base}")
+    }
+  }
+
+  set_web_lines(was_web)
+  restore()
+  t.dispose()
+}
+
+test "web_lines: dynamic scale switch 1x -> 2x -> 3x -> 1x invalidates layout_text, words_measured and rich_kept caches" {
+  let was_web = web_lines_on()
+  let t = Tester::new(fn(_) { () }, w=320.0, h=200.0, scale=1.0)
+  let restore = wls_install_metrics()
+  set_web_lines(true)
+  rich_kept.clear()
+
+  let gen0 = text_cache.generation
+  let forgotten0 = words_forgotten_count()
+  let sample = "cache invalidation\nsecond line"
+  let r = view_rich([text::plain(sample)], view::WordsLook::{ ..view::words_plain, size: 13.0, line: 20.0 }, view::runs_plain, 1.0, true)
+
+  // Switch g().scale without bumping atlas_generation or calling words_forgotten().
+  let steps = [
+    (1.0, 15.0),
+    (2.0, 14.5),
+    (3.0, 44.0 / 3.0),
+    (1.0, 15.0),
+    (1.125, 16.0 / 1.125),
+    (2.0, 14.5),
+  ]
+  for step in steps {
+    let (sc, want_base) = step
+    g().scale = sc
+
+    let tl = layout_text(sample, 13.0, 400, 300.0, true, line=20.0)
+    wls_check(wls_near(tl.ascent, want_base) && wls_near(tl.line_h, 20.0), "layout_text stale at sc=\{sc}: \{tl.ascent} != \{want_base}")
+
+    let wm = words_measured(sample, 13.0, 400, 300.0, true, balance=false, line=20.0, spacing=0.0, style=0)
+    wls_check(wls_near(wm.ascent, want_base) && wls_near(wm.line_h, 20.0), "words_measured stale at sc=\{sc}: \{wm.ascent} != \{want_base}")
+
+    let one_wm = words_measured("one line", 13.0, 400, 300.0, true, balance=false, line=20.0, spacing=0.0, style=0)
+    wls_check(wls_near(one_wm.ascent, want_base) && wls_near(one_wm.line_h, 20.0), "line_memo stale at sc=\{sc}: \{one_wm.ascent} != \{want_base}")
+
+    let rl = layout_rich(r, 300.0)
+    wls_check(rl.lines.length() == 2 && wls_near(rl.lines[0].base, want_base) && wls_near(rl.lines[0].h, 20.0), "rich_kept stale at sc=\{sc}: \{rl.lines[0].base} != \{want_base}")
+  }
+
+  // Ensure the test truly exercised cache switching with no host atlas reset or words_forgotten().
+  wls_check(text_cache.generation == gen0 && words_forgotten_count() == forgotten0, "cache test must not rely on atlas_generation or words_forgotten")
+
+  set_web_lines(was_web)
+  restore()
+  t.dispose()
+}
+
+test "web_lines: Tester::tree re-measures words when frame scale changes without atlas generation bump" {
+  let was_web = web_lines_on()
+  let node_ref : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let look = view::WordsLook::{ ..view::words_plain, size: 13.0, line: 20.0 }
+    node_ref.push(root.words("line", look=look))
+  }, w=320.0, h=120.0, scale=1.0)
+  let restore = wls_install_metrics()
+  set_web_lines(true)
+  t.frame(ms=16.0)
+  let first_base = t.text_runs()[0].base
+  wls_check(wls_near(first_base, 15.0), "tree 1x base: \{first_base} != 15.0")
+  // Change ctx.scale directly (no atlas generation bump) and call publish_frame_environment.
+  g().scale = 2.0
+  let w_before = signals::untracked(fn() { node_ref[0].words_redone() })
+  publish_frame_environment(g(), view_app.v, 320.0, 120.0, 2.0, 1.0)
+  let w_after = signals::untracked(fn() { node_ref[0].words_redone() })
+  wls_check(w_after == w_before + 1, "publish_frame_environment must trigger words_again on scale change under web_lines: \{w_before} -> \{w_after}")
+  set_web_lines(was_web)
+  restore()
+  t.dispose()
+}
+
+test "web_lines: multi-window round-trip toggle invalidates inactive window even when scale is unchanged" {
+  let was_web = web_lines_on()
+  let look = view::WordsLook::{ ..view::words_plain, size: 13.0, line: 20.0 }
+  let node0 : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    node0.push(root.words("hello", look=look))
+  }, w=320.0, h=120.0, scale=2.0)
+  let restore = wls_install_metrics()
+  set_web_lines(false)
+  t.frame(ms=16.0)
+  wls_check(view_web_lines_seen.v == 0, "window 0 records web_lines=false on first frame")
+  let w0_init = signals::untracked(fn() { node0[0].words_redone() })
+
+  // Mount secondary window 2 at the exact same scale (2.0) and verify first frame only records mode without invalidation.
+  windows_beside.set(2, "aux2")
+  wls_check(window_put_in(2), "enter fresh window 2")
+  wls_check(view_web_lines_seen.v == -1, "window 2 starts with unseen=-1")
+  let node2 : Array[view::View] = []
+  let t2 = view_build_tree(fn(root : view::View) {
+    node2.push(root.words("hello", look=look))
+  })
+  view_app.v = Some(t2)
+  g().scale = 2.0
+  g().scale_sig.set(2.0)
+  tree_theme_said.v.set(Some(g().theme_for(320.0)))
+  let w2_before_first = signals::untracked(fn() { node2[0].words_redone() })
+  publish_frame_environment(g(), view_app.v, 320.0, 120.0, 2.0, 1.0)
+  wls_check(view_web_lines_seen.v == 0, "window 2 records web_lines=false")
+  let w2_init = signals::untracked(fn() { node2[0].words_redone() })
+  wls_check(w2_init == w2_before_first, "window 2 first frame must not spuriously call words_again: \{w2_before_first} -> \{w2_init}")
+  // Steady-state call with identical dimensions/scale hits early-return and triggers nothing.
+  publish_frame_environment(g(), view_app.v, 320.0, 120.0, 2.0, 1.0)
+  wls_check(signals::untracked(fn() { node2[0].words_redone() }) == w2_init, "steady-state frame must not invalidate words")
+
+  // Switch back to window 0 and enable web_lines.
+  wls_check(!window_put_in(0) && window_now.now == 0, "return to window 0")
+  let w0_before_on = signals::untracked(fn() { node0[0].words_redone() })
+  set_web_lines(true)
+  wls_check(view_web_lines_seen.v == 1, "window 0 updates seen=1 on set_web_lines(true)")
+  let w0_after_on = signals::untracked(fn() { node0[0].words_redone() })
+  wls_check(w0_after_on == w0_before_on + 1, "window 0 invalidated immediately: init=\{w0_init} before=\{w0_before_on} after=\{w0_after_on}")
+
+  // Re-enter window 2 at unchanged scale=2.0 via publish_frame_environment's early-return path.
+  wls_check(!window_put_in(2) && window_now.now == 2, "re-enter window 2 (false -> true)")
+  wls_check(view_web_lines_seen.v == 0, "window 2 restores its own seen=0")
+  wls_check(g().scale == 2.0 && g().scale_sig.untracked() == 2.0, "window 2 scale stays unchanged at 2.0")
+  publish_frame_environment(g(), view_app.v, 320.0, 120.0, 2.0, 1.0)
+  wls_check(view_web_lines_seen.v == 1, "window 2 updates seen=1 after publish_frame_environment")
+  wls_check(signals::untracked(fn() { node2[0].words_redone() }) == w2_init + 1, "window 2 must re-measure words on false -> true")
+  wls_check(wls_near(line_baseline(20.0, size=13.0, weight=400), 14.5), "window 2 uses web_lines=true 2x baseline")
+
+  // Round-trip back: toggle off in window 0, then re-enter window 2 via frame_body at unchanged scale=2.0.
+  wls_check(!window_put_in(0) && window_now.now == 0, "return to window 0 (true -> false)")
+  set_web_lines(false)
+  wls_check(view_web_lines_seen.v == 0, "window 0 updates seen=0 on set_web_lines(false)")
+  wls_check(signals::untracked(fn() { node0[0].words_redone() }) == w0_init + 2, "window 0 invalidated on false")
+
+  wls_check(!window_put_in(2) && window_now.now == 2, "re-enter window 2 (true -> false)")
+  wls_check(view_web_lines_seen.v == 1, "window 2 restores its own seen=1")
+  frame_body(g(), 320.0, 120.0, 2.0, 1032.0, tell=false) |> ignore
+  wls_check(view_web_lines_seen.v == 0, "window 2 updates seen=0 after frame_body")
+  wls_check(signals::untracked(fn() { node2[0].words_redone() }) == w2_init + 2, "window 2 must re-measure words on true -> false")
+
+  wls_check(!window_put_in(0) && window_now.now == 0, "cleanup back to window 0")
+  t2.dispose()
+  window_gone(2)
+  set_web_lines(was_web)
+  restore()
+  t.dispose()
+}
+
+test "rich strut: declared face_code and mono keep exact 20pt pitch; inline code in prose keeps UI strut" {
+  let was_web = web_lines_on()
+  let t = Tester::new(fn(_) { () }, w=320.0, h=200.0, scale=1.0)
+  let restore = wls_install_metrics()
+  set_web_lines(true)
+  rich_kept.clear()
+
+  let mono_cases = [
+    (1.0, 14.0, 15.0),
+    (1.5, 21.0 / 1.5, 22.0 / 1.5),
+    (2.0, 14.0, 14.5),
+    (3.0, 43.0 / 3.0, 44.0 / 3.0),
+  ]
+
+  // First test Ctx::rich(..., mono=true) while face_code is NOT registered.
+  for entry in mono_cases {
+    let (sc, want_mono_base, want_ui_base) = entry
+    g().scale = sc
+    let c = g()
+    let id = c.rich(
+      [text::span("alpha\nbeta", mono=true)],
+      size=13.0,
+      line=20.0,
+      wrap=true,
+      breaks=true,
+      mono=true,
+    )
+    let n = c.nodes[id]
+    let rl = match n.rich_layout(300.0) {
+      Some(x) => x
+      Option::None => panic("missing rich_layout for mono Ctx::rich")
+    }
+    wls_check(rl.lines.length() == 2, "mono Ctx::rich lines at sc=\{sc}: \{rl.lines.length()}")
+    wls_check(wls_near(rl.lines[0].h, 20.0) && wls_near(rl.lines[1].h, 20.0), "mono Ctx::rich pitch stretched at sc=\{sc}: (\{rl.lines[0].h}, \{rl.lines[1].h})")
+    wls_check(wls_near(rl.lines[1].y - rl.lines[0].y, 20.0), "mono Ctx::rich step != 20 at sc=\{sc}: \{rl.lines[1].y - rl.lines[0].y}")
+    wls_check(wls_near(rl.lines[0].base, want_mono_base), "mono Ctx::rich baseline at sc=\{sc}: \{rl.lines[0].base} != \{want_mono_base}")
+    wls_check(!wls_near(rl.lines[0].base, want_ui_base), "expected mono baseline to differ from UI at sc=\{sc}")
+  }
+
+  // Register face_code and verify View::words_face / view_rich (set.words=false & true) and Ctx::rich(face=face_code).
+  wls_check(face_add(hostapi::face_code, "/fonts/code.ttf"), "face_add face_code")
+  let look = view::WordsLook::{ ..view::words_plain, size: 13.0, line: 20.0 }
+  let set_words = view::RunsLook::{ ..view::runs_plain, words: true }
+
+  for entry in mono_cases {
+    let (sc, want_mono_base, want_ui_base) = entry
+    g().scale = sc
+    let want_ui_desc = 20.0 - want_ui_base
+    let want_mono_desc = 20.0 - want_mono_base
+
+    // view_rich with face_code and set.words=false
+    let r_plain = view_rich([text::plain("first\nsecond")], look, view::runs_plain, 1.0, true, face=hostapi::face_code)
+    wls_check(hostapi::face_of_style(r_plain.faces) == hostapi::face_code, "view_rich must carry face_code in Rich.faces")
+    let lay_plain = layout_rich(r_plain, 300.0)
+    wls_check(lay_plain.lines.length() == 2, "view_rich code lines at sc=\{sc}")
+    wls_check(wls_near(lay_plain.lines[0].h, 20.0) && wls_near(lay_plain.lines[1].y - lay_plain.lines[0].y, 20.0), "view_rich code pitch at sc=\{sc}: \{lay_plain.lines[0].h}")
+    wls_check(wls_near(lay_plain.lines[0].base, want_mono_base), "view_rich code baseline at sc=\{sc}: \{lay_plain.lines[0].base} != \{want_mono_base}")
+
+    // view_rich with face_code and set.words=true
+    let r_words = view_rich([text::plain("first\nsecond")], look, set_words, 1.0, true, face=hostapi::face_code)
+    wls_check(hostapi::face_of_style(r_words.faces) == hostapi::face_code, "view_rich(words=true) must carry face_code in Rich.faces")
+    let lay_words = layout_rich(r_words, 300.0)
+    wls_check(lay_words.lines.length() == 2 && wls_near(lay_words.lines[0].h, 20.0) && wls_near(lay_words.lines[0].base, want_mono_base), "view_rich(words=true) code metrics at sc=\{sc}")
+
+    // Ctx::rich with face=face_code
+    let c = g()
+    let cid = c.rich([text::plain("first\nsecond")], size=13.0, line=20.0, wrap=true, breaks=true, face=hostapi::face_code)
+    let clay = match c.nodes[cid].rich_layout(300.0) {
+      Some(x) => x
+      Option::None => panic("missing rich_layout for Ctx::rich(face=face_code)")
+    }
+    wls_check(clay.lines.length() == 2 && wls_near(clay.lines[0].h, 20.0) && wls_near(clay.lines[1].y - clay.lines[0].y, 20.0) && wls_near(clay.lines[0].base, want_mono_base), "Ctx::rich(face_code) at sc=\{sc}: h=\{clay.lines[0].h} base=\{clay.lines[0].base}")
+
+    // Control: ordinary prose paragraph with an inline code run (no paragraph face) keeps UI font strut.
+    let r_mixed = view_rich([text::plain("say "), text::span("code", code=true)], look, view::RunsLook::{ ..view::runs_plain, code_scale: 1.0 }, 1.0, false)
+    wls_check(hostapi::face_of_style(r_mixed.faces) == 0 && (r_mixed.faces & hostapi::style_mono) == 0, "prose paragraph must not acquire code face")
+    let lay_mixed = layout_rich(r_mixed, 300.0)
+    let want_mixed_base = dmax(want_ui_base, want_mono_base)
+    let want_mixed_h = want_mixed_base + dmax(want_ui_desc, want_mono_desc)
+    wls_check(wls_near(lay_mixed.lines[0].base, want_mixed_base) && wls_near(lay_mixed.lines[0].h, want_mixed_h), "prose+inline code must keep UI strut at sc=\{sc}: base=\{lay_mixed.lines[0].base} h=\{lay_mixed.lines[0].h} != (\{want_mixed_base}, \{want_mixed_h})")
+  }
+
+  // Non-code custom face 5 in view_rich(words=true) propagates face 5 to Rich.faces without bleeding onto un-faced code/mono runs.
+  wls_check(face_add(5, "/fonts/face5.ttf"), "face_add face 5")
+  g().scale = 2.0
+  let custom_runs = [text::plain("prose "), text::code("code"), text::span("mono", mono=true)]
+  let r_custom = view_rich(custom_runs, look, set_words, 1.0, false, face=5)
+  wls_check(hostapi::face_of_style(r_custom.faces) == 5, "custom face 5 must propagate to Rich.faces")
+  wls_check(hostapi::face_of_style(r_custom.run_style(r_custom.runs[0])) == 5, "prose run in face 5")
+  wls_check(hostapi::face_of_style(r_custom.run_style(r_custom.runs[1])) == 0 && (r_custom.run_style(r_custom.runs[1]) & hostapi::style_mono) != 0, "inline code run keeps face 0 + mono")
+  wls_check(hostapi::face_of_style(r_custom.run_style(r_custom.runs[2])) == 0 && (r_custom.run_style(r_custom.runs[2]) & hostapi::style_mono) != 0, "inline mono run keeps face 0 + mono")
+
+  set_web_lines(was_web)
+  faces_reset()
+  restore()
+  t.dispose()
+}
+
+test "rich strut: Tester::tree View::words_face(face_code) keeps exact 20pt pitch at 1x, 2x and 3x" {
+  let was_web = web_lines_on()
+  let look = view::WordsLook::{ ..view::words_plain, size: 13.0, line: 20.0 }
+  let cases = [
+    (1.0, 14.0),
+    (2.0, 14.0),
+    (3.0, 43.0 / 3.0),
+  ]
+  for entry in cases {
+    let (sc, want_mono_base) = entry
+    let r_tree = Tester::tree(fn(root : view::View) {
+      root.fill().words_face(view::Live::Is(Some(hostapi::face_code))) |> ignore
+      root.words_runs(view::Live::Is([text::plain("line1\nline2")]), look=look).words_breaks(true) |> ignore
+    }, w=320.0, h=120.0, scale=sc)
+    let restore = wls_install_metrics()
+    set_web_lines(true)
+    wls_check(face_add(hostapi::face_code, "/fonts/code.ttf"), "face_add face_code in tree")
+    r_tree.frame(ms=16.0)
+    let runs = r_tree.text_runs()
+    wls_check(runs.length() >= 2, "tree drew two code lines at sc=\{sc}: \{runs.length()}")
+    let step = runs[1].base - runs[0].base
+    wls_check(wls_near(step, 20.0), "Tester::tree View::words_face(face_code) sc=\{sc} pitch != 20.0: \{step}")
+    wls_check(wls_near(runs[0].base, want_mono_base), "Tester::tree View::words_face(face_code) sc=\{sc} base=\{runs[0].base} != \{want_mono_base}")
+    faces_reset()
+    restore()
+    r_tree.dispose()
+  }
+  set_web_lines(was_web)
+}
+
+test "rich strut: tabular and diagonal_fractions bits do not affect base_face metrics cache key" {
+  let was_web = web_lines_on()
+  let t = Tester::new(fn(_) { () }, w=320.0, h=200.0, scale=2.0)
+  let restore = wls_install_metrics()
+  set_web_lines(true)
+  wls_check(face_add(hostapi::face_code, "/fonts/code.ttf"), "face_add face_code")
+  rich_kept.clear()
+
+  let look_plain = view::WordsLook::{ ..view::words_plain, size: 13.0, line: 20.0 }
+  let look_frac = view::WordsLook::{ ..look_plain, diagonal_fractions: true }
+  let r_plain = view_rich([text::plain("12\n34")], look_plain, view::runs_plain, 1.0, true, tabular=Some(false), face=hostapi::face_code)
+  let r_tab = view_rich([text::plain("12\n34")], look_plain, view::runs_plain, 1.0, true, tabular=Some(true), face=hostapi::face_code)
+  let r_frac = view_rich([text::plain("12\n34")], look_frac, view::runs_plain, 1.0, true, face=hostapi::face_code)
+  let metrics_before = text_cache.metrics.length()
+  let p_plain = rich_prep(r_plain)
+  let metrics_after_plain = text_cache.metrics.length()
+  let p_tab = rich_prep(r_tab)
+  let p_frac = rich_prep(r_frac)
+  wls_check(text_cache.metrics.length() == metrics_after_plain && metrics_after_plain >= metrics_before, "tabular/diagonal_fractions must share base_face metrics entry")
+  wls_check(wls_near(p_plain.base_asc, p_tab.base_asc) && wls_near(p_plain.base_asc, p_frac.base_asc), "same base_asc across tabular/fractions")
+
+  set_web_lines(was_web)
+  faces_reset()
+  restore()
+  t.dispose()
+}

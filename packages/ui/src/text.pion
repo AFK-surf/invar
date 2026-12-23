@@ -22,12 +22,13 @@ import "view"
 // caret and hit testing following them.
 
 ///|
-/// A layout kept on its shape (Shaped::lays): the width and line it was made in, and whether its glyphs were drawn
+/// A layout kept on its shape (Shaped::lays): the width, line and scale it was made in, and whether its glyphs were drawn
 /// ahead where they fall (laid_ahead_layout). `flags`: trim (bit 0), wrap (bit 1), ahead_known (bit 2), ahead_zoomed
 /// (bit 3), ahead_moves in the high 32 bits.
 struct KeptTextLay {
   max_w : Double
   line : Double
+  scale : Double
   lay : TextLayout
   mut ahead_ox : Double
   mut flags : Int64
@@ -442,7 +443,7 @@ fn Shaped::lay_at(self : Shaped, i : Int) -> KeptTextLay {
     }
     let c = text_cache.lay0s
     let e = c.lay0[id]
-    return KeptTextLay::{ max_w: e.max_w, line: e.line, lay: c.tl[id], ahead_ox: e.ahead_ox, flags: e.flags }
+    return KeptTextLay::{ max_w: e.max_w, line: e.line, scale: e.scale, lay: c.tl[id], ahead_ox: e.ahead_ox, flags: e.flags }
   }
   self.extra.lays_more[i - 1]
 }
@@ -452,7 +453,7 @@ fn Shaped::lay_at(self : Shaped, i : Int) -> KeptTextLay {
 fn Shaped::lay0_put(self : Shaped, k : KeptTextLay) -> Unit {
   if self.extra.cut is Some(_) { self.extra.cut = None }
   let c = text_cache.lay0s
-  let e = Lay0::{ max_w: k.max_w, line: k.line, w: k.lay.w, ahead_ox: k.ahead_ox, flags: k.flags }
+  let e = Lay0::{ max_w: k.max_w, line: k.line, scale: k.scale, w: k.lay.w, ahead_ox: k.ahead_ox, flags: k.flags }
   let mut id = self.lay0_id()
   if id < 0 {
     if c.free.is_empty() {
@@ -1017,6 +1018,7 @@ struct FontMetrics {
 val struct Lay0 {
   max_w : Double
   line : Double
+  scale : Double
   w : Double
   ahead_ox : Double
   flags : Int64
@@ -1721,12 +1723,76 @@ fn han_metrics(size : Double, weight : Int, style~ : Int = 0) -> (Double, Double
 // moved to 00_init_order.pion: web_lines
 
 ///|
+/// `v` on the nearest device pixel, as Blink rounds a font's ascent and descent: its layout is in device pixels
+/// (zoom-for-DSF), so half points at 2×.
+fn web_px(v : Double) -> Double {
+  let sc = g().scale
+  if sc > 0.0 { (v * sc).round() / sc } else { v.round() }
+}
+
+///|
+/// Quantize `v` to Blink `LayoutUnit` (1/64 device pixel) raw units, clamped to signed 32-bit range.
+fn web_layout_unit_raw(v : Double, sc : Double) -> Int64 {
+  let scaled = v * sc * 64.0
+  if !scaled.is_finite() {
+    return 0L
+  }
+  let clamped = if scaled > 2147483584.0 {
+    2147483584.0
+  } else if scaled < -2147483584.0 {
+    -2147483584.0
+  } else {
+    scaled
+  }
+  clamped.round().to_int64()
+}
+
+///|
+/// Half-leading rounded to a device pixel matching Blink's `LayoutUnit` (1/64 device pixel) `CalculateLeadingSpace`:
+/// quantize `line` and `font_h` (`asc + desc`) to 1/64 device pixels before subtracting, truncate `raw / 2` toward zero,
+/// then floor to a whole device pixel.
+fn web_half_leading_at(line : Double, font_h : Double, sc : Double) -> Double {
+  let sc_eff = if sc > 0.0 && sc.is_finite() { sc } else { 1.0 }
+  if !line.is_finite() || !font_h.is_finite() {
+    return 0.0
+  }
+  let raw = web_layout_unit_raw(line, sc_eff) - web_layout_unit_raw(font_h, sc_eff)
+  let half_raw = raw / 2L
+  let half_px = if half_raw >= 0L { half_raw / 64L } else { -((-half_raw + 63L) / 64L) }
+  half_px.to_double() / sc_eff
+}
+
+///|
+/// `web_half_leading_at` at the current window scale (`g().scale`).
+fn web_half_leading(line : Double, font_h : Double) -> Double {
+  web_half_leading_at(line, font_h, g().scale)
+}
+
+///|
+/// Sync this window's last-seen `web_lines` flag; returns `true` when it changed from a previously observed value
+/// (the first frame only records the active mode without invalidating words).
+fn sync_web_lines_seen() -> Bool {
+  let cur = if web_lines.v { 1 } else { 0 }
+  let seen = view_web_lines_seen.v
+  if seen == -1 {
+    view_web_lines_seen.v = cur
+    false
+  } else if seen != cur {
+    view_web_lines_seen.v = cur
+    true
+  } else {
+    false
+  }
+}
+
+///|
 /// Whether lines are set as a browser sets them from now on (web_lines); the layouts made the other way let go, the
 /// window's tree's words measured and drawn again so (view_words_rescaled), as for any change of how all words are
 /// shaped.
 pub fn set_web_lines(on : Bool) -> Unit {
   if web_lines.v != on {
     web_lines.v = on
+    view_web_lines_seen.v = if on { 1 } else { 0 }
     for k in set_shapes.v {
       k.shaped.clear_lays()
     }
@@ -1756,7 +1822,7 @@ fn line_metrics(size : Double, weight : Int, cjk : Bool, style~ : Int = 0, cjk_o
     match effective_cjk(style, cjk_override) {
       Some((cjk_slot, cjk_scale, cjk_weight_off)) => {
         if web_lines.v && cjk_scale == 1.0 && cjk_weight_off == 0 {
-          return (a.round(), d.round())
+          return (web_px(a), web_px(d))
         }
         let cjk_size = size * cjk_scale
         let cjk_weight = imin(imax(weight + cjk_weight_off, 100), 900)
@@ -1765,7 +1831,7 @@ fn line_metrics(size : Double, weight : Int, cjk : Bool, style~ : Int = 0, cjk_o
         let ca = cm.asc
         let cd = cm.desc
         return if web_lines.v {
-          (dmax(a, ca).round(), dmax(d, cd).round())
+          (web_px(dmax(a, ca)), web_px(dmax(d, cd)))
         } else {
           (dmax(a, ca), dmax(d, cd))
         }
@@ -1774,7 +1840,7 @@ fn line_metrics(size : Double, weight : Int, cjk : Bool, style~ : Int = 0, cjk_o
     }
   }
   if web_lines.v {
-    (a.round(), d.round())
+    (web_px(a), web_px(d))
   } else if cjk {
     ensure_cjk_metrics(m, size, weight, style)
     (dmax(a, m.cjk_asc), dmax(d, m.cjk_desc))
@@ -1798,7 +1864,7 @@ pub fn line_baseline(line : Double, size? : Double, weight? : Int, em? : (Double
   let weight = weight.unwrap_or(400)
 
   let (asc, desc) = match em {
-    Some((a, d)) if web_lines.v => ((a * size).round(), (d * size).round())
+    Some((a, d)) if web_lines.v => (web_px(a * size), web_px(d * size))
     Some((a, d)) => (a * size, d * size)
     Option::None => line_metrics(size, weight, false)
   }
@@ -1833,8 +1899,8 @@ fn cap_height(size : Double, weight : Int, style~ : Int = 0) -> Double {
 fn all_metrics(size : Double, weight : Int, style : Int) -> FontMetrics {
   // (measured in what the host measures in now, followed: measured again as that changes)
   words_shaped_in.get()
-  // (the font's figures change no line of it: its metrics are the same either way)
-  let style = style & hostapi::style_tabular.lnot()
+  // (the font's figures and diagonal fractions change no line of it: its metrics are the same either way)
+  let style = style & (hostapi::style_tabular | hostapi::style_diagonal_fractions).lnot()
   // (the size in tenths, the weight, the style's bits: 5-bit faces and all, each in a field of its own)
   let key = (((size * 10.0).to_int() * 1000 + weight).to_int64() << 13) | (style & 8191).to_int64()
   match text_cache.metrics.get(key) {
@@ -1870,7 +1936,7 @@ fn ensure_cjk_metrics(m : FontMetrics, size : Double, weight : Int, style : Int)
   if !m.cjk_ready {
     let o = metrics_out_buf
     for i in 0..<6 { o[i] = -1.0 }
-    h_font_metrics(size, weight, style & hostapi::style_tabular.lnot(), o)
+    h_font_metrics(size, weight, style & (hostapi::style_tabular | hostapi::style_diagonal_fractions).lnot(), o)
     m.cjk_asc = if o[3] < 0.0 { m.asc } else { o[3] }
     m.cjk_desc = if o[4] < 0.0 { m.desc } else { o[4] }
     m.cjk_ready = true
@@ -1971,7 +2037,7 @@ fn set_line(line : Double, asc : Double, desc : Double, sc : Double, px : Bool, 
     if cjk_fit && asc + desc > line {
       return (line, asc, asc + desc - line)
     }
-    return (line, asc + ((line - asc - desc) / 2.0).floor(), 0.0)
+    return (line, asc + web_half_leading_at(line, asc + desc, sc), 0.0)
   }
   let sc = if sc > 0.0 { sc } else { 1.0 }
   let pitch = if px { (line * sc - 1.0e-6).ceil() / sc } else { line }
@@ -5993,9 +6059,10 @@ fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap 
     if id >= 0 {
       // (trim and wrap as kept_text_lay_flags packs them)
       let want = (if trim { 1L } else { 0L }) | (if wrap { 2L } else { 0L })
+      let cur_sc = g().scale
       let c = text_cache.lay0s
       let e = c.lay0[id]
-      if e.line == line && (e.flags & 3L) == want &&
+      if e.line == line && e.scale == cur_sc && (e.flags & 3L) == want &&
       (!wrap || max_w == e.max_w ||
         (plain && !(e.w > max_w + 0.01) && !(max_w > e.max_w))) {
         let tl = c.tl[id]
@@ -6005,7 +6072,7 @@ fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap 
           if (e.flags & 4L) == 0L ||
           (e.flags >> 32).to_int() != glyph_moves.v ||
           ((e.flags & 8L) != 0L) != zoomed ||
-          (!zoomed && !ahead_origin_same(measuring_origin_x.v, e.ahead_ox, g().scale)) {
+          (!zoomed && !ahead_origin_same(measuring_origin_x.v, e.ahead_ox, cur_sc)) {
             if laid_ahead_layout(s.keys, tl) {
               c.lay0[id] = Lay0::{
                 ..e,
@@ -6020,7 +6087,7 @@ fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap 
       let more = s.extra.lays_more
       for i in 0..<more.length() {
         let kept = more[i]
-        if kept.line == line && (kept.flags & 3L) == want &&
+        if kept.line == line && kept.scale == cur_sc && (kept.flags & 3L) == want &&
         (!wrap || max_w == kept.max_w ||
           (plain && !(kept.lay.w > max_w + 0.01) && !(max_w > kept.max_w))) {
           s.lay_touch(i + 1)
@@ -6045,9 +6112,10 @@ fn lay_kept(s : Shaped, plain : Bool, max_w : Double, wrap : Bool, line : Double
   let id = s.lay0_id()
   // (trim and wrap as kept_text_lay_flags packs them)
   let want = (if trim { 1L } else { 0L }) | (if wrap { 2L } else { 0L })
+  let cur_sc = g().scale
   let c = text_cache.lay0s
   let e = c.lay0[id]
-  if e.line == line && (e.flags & 3L) == want &&
+  if e.line == line && e.scale == cur_sc && (e.flags & 3L) == want &&
   (!wrap || max_w == e.max_w ||
     (plain && !(e.w > max_w + 0.01) && !(max_w > e.max_w))) {
     let tl = c.tl[id]
@@ -6057,7 +6125,7 @@ fn lay_kept(s : Shaped, plain : Bool, max_w : Double, wrap : Bool, line : Double
       if (e.flags & 4L) == 0L ||
       (e.flags >> 32).to_int() != glyph_moves.v ||
       ((e.flags & 8L) != 0L) != zoomed ||
-      (!zoomed && !ahead_origin_same(measuring_origin_x.v, e.ahead_ox, g().scale)) {
+      (!zoomed && !ahead_origin_same(measuring_origin_x.v, e.ahead_ox, cur_sc)) {
         if laid_ahead_layout(s.keys, tl) {
           c.lay0[id] = Lay0::{
             ..e,
@@ -6072,7 +6140,7 @@ fn lay_kept(s : Shaped, plain : Bool, max_w : Double, wrap : Bool, line : Double
   let more = s.extra.lays_more
   for i in 0..<more.length() {
     let kept = more[i]
-    if kept.line == line && (kept.flags & 3L) == want &&
+    if kept.line == line && kept.scale == cur_sc && (kept.flags & 3L) == want &&
     (!wrap || max_w == kept.max_w ||
       (plain && !(kept.lay.w > max_w + 0.01) && !(max_w > kept.max_w))) {
       s.lay_touch(i + 1)
@@ -6430,6 +6498,7 @@ fn layout_text_made(
     s.lay_keep(KeptTextLay::{
       max_w: max_w,
       line: line,
+      scale: g().scale,
       lay: tl,
       ahead_ox: ahead_ox,
       flags: kept_text_lay_flags(trim, wrap, ahead_known, zoomed, glyph_moves.v),
@@ -6509,8 +6578,8 @@ fn text_line_set(size : Double, weight : Int, style : Int, cjk_override : Option
   match comp {
     Some((cjk_slot, cjk_scale, cjk_weight_off)) =>
     if web_lines.v && cjk_scale == 1.0 && cjk_weight_off == 0 {
-      asc = asc.round()
-      desc = desc.round()
+      asc = web_px(asc)
+      desc = web_px(desc)
     } else {
       let cjk_weight = imin(imax(weight + cjk_weight_off, 100), 900)
       let cjk_style = (base_style & hostapi::style_face_bits.lnot()) | hostapi::style_face(cjk_slot)
@@ -6518,14 +6587,14 @@ fn text_line_set(size : Double, weight : Int, style : Int, cjk_override : Option
       asc = dmax(asc, cm.asc)
       desc = dmax(desc, cm.desc)
       if web_lines.v {
-        asc = asc.round()
-        desc = desc.round()
+        asc = web_px(asc)
+        desc = web_px(desc)
       }
     }
     Option::None =>
     if web_lines.v {
-      asc = asc.round()
-      desc = desc.round()
+      asc = web_px(asc)
+      desc = web_px(desc)
     } else if cjk {
       ensure_cjk_metrics(mb, size, weight, base_style)
       asc = dmax(asc, mb.cjk_asc)
@@ -6546,7 +6615,7 @@ fn text_line_set(size : Double, weight : Int, style : Int, cjk_override : Option
     if cjk && cjk_enlarged && asc + desc > set_h {
       extra = asc + desc - set_h
     } else {
-      ascent = asc + ((set_h - asc - desc) / 2.0).floor()
+      ascent = asc + web_half_leading(set_h, asc + desc)
     }
   } else {
     let px = m0.whole_px

@@ -387,14 +387,14 @@ fn tslf_ref_line_metrics(size : Double, weight : Int, cjk : Bool, style? : Int, 
     match effective_cjk(style, cjk_override) {
       Some((cjk_slot, cjk_scale, cjk_weight_off)) => {
         if web_lines.v && cjk_scale == 1.0 && cjk_weight_off == 0 {
-          return (a.round(), d.round())
+          return (web_px(a), web_px(d))
         }
         let cjk_size = size * cjk_scale
         let cjk_weight = imin(imax(weight + cjk_weight_off, 100), 900)
         let cjk_style = (style & hostapi::style_face_bits.lnot()) | hostapi::style_face(cjk_slot)
         let (ca, cd, _) = font_metrics(cjk_size, cjk_weight, style=cjk_style)
         return if web_lines.v {
-          (dmax(a, ca).round(), dmax(d, cd).round())
+          (web_px(dmax(a, ca)), web_px(dmax(d, cd)))
         } else {
           (dmax(a, ca), dmax(d, cd))
         }
@@ -403,7 +403,7 @@ fn tslf_ref_line_metrics(size : Double, weight : Int, cjk : Bool, style? : Int, 
     }
   }
   if web_lines.v {
-    (a.round(), d.round())
+    (web_px(a), web_px(d))
   } else if cjk {
     let (ha, hd) = han_metrics(size, weight, style=style)
     (dmax(a, ha), dmax(d, hd))

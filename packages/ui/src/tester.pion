@@ -256,6 +256,7 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   text_short_reset()
   view_logic_at.v = 0.0
   web_lines.v = false
+  view_web_lines_seen.v = -1
   faces_reset()
   text_table.v = None
   inputs_since.v = false
