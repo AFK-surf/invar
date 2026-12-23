@@ -1513,12 +1513,12 @@ test('groupSet lazily computes and caches allCullable and copy, and converts mas
         'H.flat = buf; H.count = n; const status = "presented";');
       src = replaceOnce(src, 'const groups = new Map();',
         'const groups = new Map(); H.allCullCalls = 0; H.copyCalls = 0; H.emitCalls = 0; H.groupGet = (id) => groups.get(id);');
-      src = replaceOnce(src, 'function groupCalcAllCullable(g) {',
-        'function groupCalcAllCullable(g) { H.allCullCalls++;');
+      src = replaceOnce(src, 'function groupCalcBounds(g) {',
+        'function groupCalcBounds(g) { H.allCullCalls++;');
       src = replaceOnce(src, 'function groupCalcCopy(g) {',
         'function groupCalcCopy(g) { H.copyCalls++;');
-      src = replaceOnce(src, 'function groupEmit(a, b, mask, h, p, cut) {',
-        'function groupEmit(a, b, mask, h, p, cut) { H.emitCalls++;');
+      src = replaceOnce(src, 'function groupEmit(a, aU64, b, mask, dx, dy, h0, h1, h2, h3, hasH, cut) {',
+        'function groupEmit(a, aU64, b, mask, dx, dy, h0, h1, h2, h3, hasH, cut) { H.emitCalls++;');
       return src;
     },
   });
@@ -1546,26 +1546,35 @@ test('groupSet lazily computes and caches allCullable and copy, and converts mas
     return a;
   };
 
-  // 1. Scroll / clipped groups never trigger allCullable or copy scans.
+  // 1. Unclipped non-faded scroll never triggers bounds or copy scans; groupSet stays lazy.
   const scrollRows = pack([quad(0, 0, 10, 10, 0), quad(10, 10, 20, 20, 16)]);
   H.groupSet(10, scrollRows, new Float64Array([1, 2]), 2);
   assert.equal(H.groupGet(10).allCullable, -1);
   assert.equal(H.groupGet(10).copy, -1);
+  assert.equal(H.groupGet(10).u64, null);
   reset();
   show(head(10, 2, 0, 3.5, 0), 2);
-  show(head(10, 2, 0, 0, 0.5, [0, 0, 50, 50]), 2);
-  show(head(10, 2, -1, 0, 0, [0, 0, 50, 50]), 2);
   assert.equal(H.allCullCalls, 0);
   assert.equal(H.copyCalls, 0);
-  assert.equal(H.emitCalls, 6);
+  assert.equal(H.emitCalls, 2);
   assert.equal(H.groupGet(10).allCullable, -1);
   assert.equal(H.groupGet(10).copy, -1);
 
-  // 2. Lazy allCullable: fade >= 1 culls finite cullable groups and caches 1.
+  // Clipped scroll lazily computes bounds once and caches it.
+  reset();
+  show(head(10, 2, 0, 0, 0.5, [0, 0, 50, 50]), 2);
+  show(head(10, 2, -1, 0, 0, [0, 0, 50, 50]), 2);
+  assert.equal(H.allCullCalls, 1);
+  assert.equal(H.copyCalls, 0);
+  assert.equal(H.emitCalls, 4);
+  assert.equal(H.groupGet(10).allCullable, 1);
+  assert.equal(H.groupGet(10).copy, -1);
+
+  // 2. Lazy allCullable: fade >= 1 culls finite cullable groups using cached bounds.
   reset();
   show(head(10, 2, 0, 0, 1), 2);
   assert.equal(H.count, 0);
-  assert.equal(H.allCullCalls, 1);
+  assert.equal(H.allCullCalls, 0, 'cached allCullable from clipped scroll must not rescan');
   assert.equal(H.copyCalls, 0);
   assert.equal(H.emitCalls, 0);
   assert.equal(H.groupGet(10).allCullable, 1);
@@ -1707,4 +1716,394 @@ test('groupSet lazily computes and caches allCullable and copy, and converts mas
   H.groupSet(31, shifted, new Float64Array([1, 0]), 1);
   const movedOut = show(head(31, 1, 5, 0, 0), 1);
   assert.equal(movedOut[16], 15, 'oversized Float64Array moves mask must shift clip x0');
+});
+
+test('expandGroups bounds culling, allUnclipped bulk path, alignment fallbacks and 10k random parity', () => {
+  const replaceOnce = (src, from, to) => {
+    assert.ok(src.includes(from), `missing instrumentation anchor: ${from}`);
+    return src.replace(from, to);
+  };
+  const { H } = makeHost({
+    instrument: src => {
+      src = replaceOnce(src, 'const status = renderBackend.present(buf, n, r, g, b);',
+        'H.flat = buf; H.count = n; const status = "presented";');
+      src = replaceOnce(src, 'const groups = new Map();',
+        'const groups = new Map(); H.boundsCalls = 0; H.emitCalls = 0; H.groupGet = (id) => groups.get(id);');
+      src = replaceOnce(src, 'function groupCalcBounds(g) {',
+        'function groupCalcBounds(g) { H.boundsCalls++;');
+      src = replaceOnce(src, 'function groupEmit(a, aU64, b, mask, dx, dy, h0, h1, h2, h3, hasH, cut) {',
+        'function groupEmit(a, aU64, b, mask, dx, dy, h0, h1, h2, h3, hasH, cut) { H.emitCalls++;');
+      return src;
+    },
+  });
+  const reset = () => { H.boundsCalls = 0; H.emitCalls = 0; };
+  const head = (id, n = 1, dx = 0, dy = 0, fade = 0, cut = null, first = 0) => {
+    const h = new Float32Array(INST);
+    h[0] = dx; h[1] = dy; h[5] = 13; h[11] = fade; h[12] = id; h[13] = first; h[14] = n;
+    if (cut) h.set(cut, 16);
+    return h;
+  };
+  const show = (buf, n = buf.length / INST) => {
+    H.present(buf, n, 1, 1, 1);
+    return H.flat;
+  };
+  const pack = (rows) => {
+    const a = new Float32Array(rows.length * INST);
+    rows.forEach((r, i) => a.set(r, i * INST));
+    return a;
+  };
+  const quad = (x, y, w, h, kind = 0, clip = [-1e5, -1e5, 1e5, 1e5]) => {
+    const r = Float32Array.from(inst(x, y, w, h, kind));
+    r.set(clip, 16);
+    return r;
+  };
+  const bitsOf = (arr, count) => Array.from(new Uint32Array(arr.buffer, arr.byteOffset, count * INST));
+
+  // 1. O(1) whole-group clip skip (all 4 edges + inverted clip) never calls groupEmit.
+  const boxRows = pack([quad(10, 20, 30, 40, 0), quad(50, 60, 20, 10, 16)]);
+  H.groupSet(1, boxRows, [0, 0], 2);
+  for (const cut of [
+    [100, 0, 200, 200],  // group left of h0 - 2
+    [-200, 0, -50, 200], // group right of h2 + 2
+    [0, 100, 200, 200],  // group above h1 - 2
+    [0, -200, 200, -50], // group below h3 + 2
+    [50, 0, 40, 100],    // inverted h2 < h0
+    [0, 50, 100, 40],    // inverted h3 < h1
+  ]) {
+    reset();
+    show(pack([head(1, 2, 0, 0, 0, cut), new Float32Array(INST)]), 2);
+    assert.equal(H.count, 0, `expected whole-group cull for cut=${JSON.stringify(cut)}`);
+    assert.equal(H.emitCalls, 0);
+  }
+  assert.equal(H.boundsCalls, 0, 'bounds stay cached across repeated clip checks');
+
+  // 2. allUnclipped bulk path with (m & 0xF) === 0xF, (m & 0xF) === 0, partial slice, -0.0 and NaN payload.
+  const unclipA = quad(10, 20, 30, 40, 0, [5, 15, 45, 65]);
+  const unclipB = quad(0, 20, 20, 20, 1, [-1e5, -1e5, 1e5, 1e5]);
+  unclipB[0] = -0;
+  new Uint32Array(unclipB.buffer)[48] = 0x7fa12345;
+  new Uint32Array(unclipB.buffer)[49] = 0xffc00001;
+  unclipB[33] = 3; unclipB[34] = 4; unclipB[40] = 1; unclipB[41] = 2; unclipB[42] = 3; unclipB[43] = 4;
+  unclipB[52] = 5; unclipB[54] = 6; unclipB[56] = 7; unclipB[58] = 8;
+  unclipB[60] = 9; unclipB[61] = 10; unclipB[62] = 11; unclipB[63] = 12;
+  const unclipC = quad(10, 10, 10, 10, 10, [-1e5, -1e5, 1e5, 1e5]);
+  H.groupSet(2, pack([unclipA, unclipB, unclipC]), [0xF, 0x3DFF0, 0], 3);
+  reset();
+  const fullOut = show(pack([head(2, 3, 2, -1, 0, [-50, -50, 200, 200]), new Float32Array(INST), new Float32Array(INST)]), 3);
+  assert.equal(H.count, 3);
+  assert.equal(H.emitCalls, 0, 'allUnclipped group must take bulk fast path');
+  assert.equal(H.groupGet(2).allUnclipped, 1);
+  assert.equal(fullOut[0], 12);
+  assert.equal(fullOut[16], 7);
+  assert.ok(Object.is(fullOut[INST], 2));
+  assert.equal(new Uint32Array(fullOut.buffer, fullOut.byteOffset, 3 * INST)[INST + 48], 0x7fa12345);
+  assert.equal(new Uint32Array(fullOut.buffer, fullOut.byteOffset, 3 * INST)[INST + 49], 0xffc00001);
+  assert.deepEqual(Array.from(fullOut.subarray(INST + 40, INST + 44)), [3, 1, 5, 3]);
+  assert.deepEqual(Array.from(fullOut.subarray(INST + 60, INST + 64)), [11, 9, 13, 11]);
+  assert.equal(fullOut[INST + 33], 5); assert.equal(fullOut[INST + 34], 3);
+  assert.equal(fullOut[INST + 52], 4); assert.equal(fullOut[INST + 54], 5);
+  assert.equal(fullOut[INST + 56], 9); assert.equal(fullOut[INST + 58], 10);
+
+  // Partial slice with dx = 0 clears -0.0 in moved slot and clamps clip.
+  reset();
+  const sliceOut = show(head(2, 1, 0, 0, 0, [0, 0, 100, 100], 1), 1);
+  assert.equal(H.count, 1);
+  assert.equal(H.emitCalls, 0, 'partial slice of allUnclipped group still takes bulk fast path');
+  assert.ok(Object.is(sliceOut[0], 0), 'moved -0.0 + 0 must become +0.0');
+  assert.deepEqual(Array.from(sliceOut.subarray(16, 20)), [0, 0, 100, 100]);
+
+  // 3. Cancellation guard (> 1e5), partial mask, and rounded-clip guard disable allUnclipped.
+  const huge = quad(100001, 0, 10, 10, 1, [-1e6, -1e6, 1e6, 1e6]);
+  const partialMask = quad(0, 0, 10, 10, 1, [-1e5, -1e5, 1e5, 1e5]);
+  const round1 = quad(0, 0, 10, 10, 1, [-1e5, -1e5, 1e5, 1e5]); round1[24] = 0.01;
+  const round2 = quad(0, 0, 10, 10, 1, [-1e5, -1e5, 1e5, 1e5]); round2[44] = 0.01;
+  const tightNoMove = quad(0, 0, 10, 10, 1, [-99999, -1e5, 1e5, 1e5]);
+  for (const [id, row, mask, cut] of [
+    [3, huge, 0, [0, 0, 200000, 100]],
+    [4, partialMask, 5, [-100, -100, 100, 100]],
+    [5, round1, 0, [-100, -100, 100, 100]],
+    [6, round2, 0, [-100, -100, 100, 100]],
+    [7, tightNoMove, 0, [-100, -100, 100, 100]],
+  ]) {
+    H.groupSet(id, row, [mask], 1);
+    reset();
+    show(head(id, 1, 0, 0, 0, cut), 1);
+    assert.equal(H.groupGet(id).allUnclipped, 0, `group ${id} must disable allUnclipped`);
+    assert.equal(H.emitCalls, 1, `group ${id} must fall back to groupEmit`);
+  }
+
+  // Negative/NaN radius does not trigger round-clip rejection in groupOutside or allUnclipped.
+  const nanRad = quad(10, 10, 10, 10, 1, [-1e5, -1e5, 1e5, 1e5]);
+  nanRad[24] = NaN; nanRad[44] = -5;
+  H.groupSet(8, nanRad, [0], 1);
+  reset();
+  show(head(8, 1, 0, 0, 0, [0, 0, 100, 100]), 1);
+  assert.equal(H.groupGet(8).allUnclipped, 1);
+  assert.equal(H.emitCalls, 0);
+
+  // Shifted past +1e5 stays out of allUnclipped.
+  reset();
+  show(head(2, 1, 100000, 0, 0, [0, 0, 200000, 200000], 0), 1);
+  assert.equal(H.emitCalls, 1);
+
+  // Float64 non-associativity boundary near ±1e8 falls back to groupEmit cleanly.
+  const boundary = quad(1e8 - 16, 0, 0, 0, 2, [-1e9, -1e9, 1e9, 1e9]);
+  boundary[7] = 1; // grow = 5, exact float32 x = 99999984 -> maxX + dx = -11
+  H.groupSet(9, boundary, [0], 1);
+  reset();
+  show(head(9, 1, -1e8, 0, 0, [-8.99995, -10, 100, 10]), 1);
+  assert.equal(H.count, 0);
+  assert.equal(H.emitCalls, 1, 'boundary within 2.0001 margin falls back to groupEmit');
+
+  // Unaligned Float32Array (byteOffset % 8 === 4) and Float64Array inputs preserve bits.
+  const backing = new ArrayBuffer((2 * INST + 1) * 4);
+  const unaligned = new Float32Array(backing, 4, 2 * INST);
+  unaligned.set(quad(1, 2, 10, 10, 12), 0);
+  new Uint32Array(backing, 4, 2 * INST)[48] = 0x7fa54321;
+  unaligned.set(head(2, 1, 1, 2, 0, [-50, -50, 200, 200], 2), INST);
+  const uaOut = show(unaligned, 2);
+  assert.equal(H.count, 2);
+  assert.equal(new Uint32Array(uaOut.buffer, uaOut.byteOffset, 2 * INST)[48], 0x7fa54321);
+  const f64In = new Float64Array(2 * INST);
+  f64In.set(unaligned.subarray(0, INST), 0);
+  f64In.set(head(2, 1, 1, 2, 0, [-50, -50, 200, 200], 2), INST);
+  const f64Out = show(f64In, 2);
+  assert.equal(H.count, 2);
+  assert.equal(f64Out[INST], 11);
+
+  // 4. 10,000-frame seeded random bit-exactness parity against the unoptimized reference.
+  const ref = (() => {
+    const groups = new Map();
+    let expanded = new Float32Array(0), written = 0, lensLeft = 0;
+    const headers = new Float32Array(20 * 8);
+    const cuts = [16, 60, 40];
+    const growOf = (a, b) => {
+      if (a[b + 32] !== 0 || a[b + 20] !== 0 || a[b + 23] !== 0 ||
+          a[b + 53] !== 0 || a[b + 55] !== 0 || a[b + 57] !== 0 || a[b + 59] !== 0) return -1;
+      switch (Math.trunc(Math.fround(a[b + 5] + 0.5))) {
+        case 0: return a[b + 21] !== 0 || a[b + 22] !== 0 ? -1 : 1;
+        case 16: return 1;
+        case 1: case 3: case 10: case 11: return 0;
+        case 2: return Math.abs(a[b + 7]) * 3 + 2;
+        default: return -1;
+      }
+    };
+    const outsideOf = (a, b, grow) => {
+      const x = a[b], y = a[b + 1], w = a[b + 2], h = a[b + 3];
+      let x0 = Math.min(x, x + w) - grow, y0 = Math.min(y, y + h) - grow;
+      let x1 = Math.max(x, x + w) + grow, y1 = Math.max(y, y + h) + grow;
+      if (a[b + 18] < a[b + 16] || a[b + 19] < a[b + 17]) return true;
+      for (const j of cuts) {
+        const r = b + (j === 60 ? 24 : 44);
+        if (j !== 16 && !(a[r] > 0 || a[r + 1] > 0 || a[r + 2] > 0 || a[r + 3] > 0)) continue;
+        const p = b + j;
+        x0 = Math.max(x0, a[p] - 2); y0 = Math.max(y0, a[p + 1] - 2);
+        x1 = Math.min(x1, Math.max(a[p], a[p + 2]) + 2);
+        y1 = Math.min(y1, Math.max(a[p + 1], a[p + 3]) + 2);
+        if (x1 < x0 || y1 < y0) return true;
+      }
+      return false;
+    };
+    const cutOf = (a, b, h, p) => {
+      for (let j = 16; j < 20; j++) if (j < 18 ? a[b + j] < h[p + j] : a[b + j] > h[p + j]) a[b + j] = h[p + j];
+    };
+    const emit = (a, b, mask, h, p, cut) => {
+      const dx = h ? h[p] : 0, dy = h ? h[p + 1] : 0;
+      const grow = lensLeft ? -1 : growOf(a, b);
+      if (grow >= 0 && cut) {
+        const x = a[b], y = a[b + 1], w = a[b + 2], ht = a[b + 3];
+        if (h[p + 18] < h[p + 16] || h[p + 19] < h[p + 17] ||
+            Math.max(x, x + w) + dx + grow < h[p + 16] - 2 || Math.min(x, x + w) + dx - grow > h[p + 18] + 2 ||
+            Math.max(y, y + ht) + dy + grow < h[p + 17] - 2 || Math.min(y, y + ht) + dy - grow > h[p + 19] + 2) return;
+      }
+      const o = written * INST, f = expanded;
+      f.set(a.subarray(b, b + INST), o);
+      if (h) {
+        f[o] += dx; f[o + 1] += dy;
+        for (let j = 0; j < 4; j++) {
+          const d = j & 1 ? dy : dx;
+          if (mask & (1 << j)) f[o + 16 + j] += d;
+          if (mask & (16 << j)) f[o + 40 + j] += d;
+          if (mask & (16384 << j)) f[o + 60 + j] += d;
+        }
+        if (f[o + 5] === 17) {
+          for (let j = 32; j < 40; j += 2) { f[o + j] += dx; f[o + j + 1] += dy; }
+        } else {
+          if (mask & 256) { f[o + 33] += dx; f[o + 34] += dy; }
+          if (mask & 512) f[o + 52] += dy;
+          if (mask & 1024) f[o + 54] += dy;
+          if (mask & 2048) f[o + 56] += dx;
+          if (mask & 4096) f[o + 58] += dx;
+        }
+        if (cut) cutOf(f, o, h, p);
+      }
+      if (grow >= 0 && outsideOf(f, o, grow)) return;
+      written++;
+      if (lensLeft) lensLeft--;
+      else if (Math.round(f[o + 5]) === 8) lensLeft = Math.max(0, Math.trunc(Math.fround(f[o + 12] + 0.5)));
+    };
+    const out = (h, p, room, depth) => {
+      const n = Math.min(room, Math.max(1, h[p + 14] | 0));
+      const g = depth < 8 && groups.get(h[p + 12] | 0);
+      const first = h[p + 13] | 0;
+      let used = 0;
+      if (g && (g.heads || (first >= 0 && first <= g.n - n))) {
+        const cut = !!(h[p + 16] || h[p + 17] || h[p + 18] || h[p + 19]);
+        for (let i = g.heads ? 0 : first; i < g.n && used < n; i++) {
+          const b = i * INST;
+          if (g.a[b + 5] !== 13) { emit(g.a, b, g.masks[i], h, p, cut); used++; continue; }
+          const q = depth * 20;
+          headers.set(g.a.subarray(b, b + 20), q);
+          headers[q] += h[p]; headers[q + 1] += h[p + 1]; headers[q + 15] += h[p + 15];
+          if (cut) {
+            if (headers[q + 16] || headers[q + 17] || headers[q + 18] || headers[q + 19]) cutOf(headers, q, h, p);
+            else headers.set(h.subarray(p + 16, p + 20), q + 16);
+          }
+          used += out(headers, q, n - used, depth + 1);
+        }
+      }
+      const pad = Math.min(n - used, lensLeft);
+      if (pad) { expanded.fill(0, written * INST, (written + pad) * INST); written += pad; lensLeft -= pad; }
+      return n;
+    };
+    const fade = (start, amt) => {
+      const f = expanded, keep = 1 - amt;
+      let depth = 0;
+      for (let i = start; i < written; i++) {
+        const b = i * INST, k = f[b + 5];
+        if (k === 14) { depth++; continue; }
+        if (k === 15) depth = Math.max(0, depth - 1);
+        if (depth) continue;
+        f[b + 11] *= keep;
+        if (k === 0 || k === 16) f[b + 15] *= keep;
+        else if ((k === 1 && f[b + 4] > 0.5) || (k === 11 && f[b + 23] === 0 && (f[b + 21] || f[b + 22]))) f[b + 39] *= keep;
+      }
+    };
+    return {
+      groupSet(id, instBuf, moves, n) {
+        const a = new Float32Array(n * INST), masks = new Int32Array(n);
+        a.set(instBuf.subarray(0, a.length));
+        for (let i = 0; i < n; i++) masks[i] = moves[i];
+        let heads = false;
+        for (let i = 0; i < n; i++) if (a[i * INST + 5] === 13) { heads = true; break; }
+        groups.set(id, { a, masks, n, heads });
+      },
+      expand(buf, n) {
+        let first = 0;
+        while (first < n && buf[first * INST + 5] !== 13) first++;
+        if (first >= n) return { flat: buf, count: n };
+        if (expanded.length < n * INST) expanded = new Float32Array(2 * n * INST);
+        written = lensLeft = 0;
+        for (let i = 0; i < n;) {
+          const b = i * INST;
+          if (buf[b + 5] !== 13) { emit(buf, b, 0, null, 0, false); i++; }
+          else { const start = written; i += out(buf, b, n - i, 0); if (buf[b + 11]) fade(start, buf[b + 11]); }
+        }
+        return { flat: expanded, count: written };
+      },
+    };
+  })();
+
+  let seed = 0x12345678;
+  const rng = () => {
+    seed = (Math.imul(seed ^ (seed >>> 15), 2246822519) + 3266489917) >>> 0;
+    return seed;
+  };
+  const rInt = (lo, hi) => lo + (rng() % (hi - lo + 1));
+  const rFloat = () => {
+    const mode = rng() % 20;
+    if (mode === 0) return -0;
+    if (mode === 1) return 0;
+    if (mode === 2) return Infinity;
+    if (mode === 3) return -Infinity;
+    if (mode === 4) return NaN;
+    if (mode === 5) return (rInt(-1, 1)) * 1e5;
+    if (mode === 6) return (rInt(-1, 1)) * 1e8;
+    return rInt(-200, 400) + (rng() % 16) / 16;
+  };
+  const kinds = [0, 1, 2, 3, 4, 8, 7.6, 10, 11, 12, 14, 15, 16, 17];
+  const nanBits = [0x7fa12345, 0x7fc00001, 0xffc00001, 0x80000000];
+  const randLeaf = (maxId) => {
+    const r = new Float32Array(INST);
+    const ru = new Uint32Array(r.buffer);
+    r[0] = rFloat(); r[1] = rFloat(); r[2] = rFloat(); r[3] = rFloat();
+    r[4] = rng() % 2;
+    r[5] = kinds[rng() % kinds.length];
+    r[7] = (rng() % 8 === 0) ? rFloat() : (rng() % 6);
+    r[11] = (rng() % 4 === 0) ? 1 : (rng() % 5) / 4;
+    r[12] = rInt(0, 3);
+    r[15] = rFloat();
+    if (rng() % 3 === 0) {
+      r.set([-1e5, -1e5, 1e5, 1e5], 16);
+    } else if (rng() % 2 === 0) {
+      r[16] = rInt(-100, 100); r[17] = rInt(-100, 100);
+      r[18] = r[16] + rInt(-10, 300); r[19] = r[17] + rInt(-10, 300);
+    } else {
+      r[16] = rFloat(); r[17] = rFloat(); r[18] = rFloat(); r[19] = rFloat();
+    }
+    if (rng() % 6 === 0) r[20] = rFloat();
+    if (rng() % 8 === 0) r[21] = rInt(-1, 1);
+    if (rng() % 8 === 0) r[22] = rInt(-1, 1);
+    if (rng() % 8 === 0) r[23] = rInt(-1, 1);
+    if (rng() % 4 === 0) r[24 + (rng() % 4)] = rFloat();
+    if (rng() % 4 === 0) r[44 + (rng() % 4)] = rFloat();
+    if (rng() % 8 === 0) r[32] = rFloat();
+    r[33] = rFloat(); r[34] = rFloat();
+    for (let j = 40; j < 44; j++) r[j] = rFloat();
+    for (let j = 52; j < 64; j += (rng() % 2 ? 2 : 1)) r[j] = rFloat();
+    if (rng() % 3 === 0) ru[48 + (rng() % 4)] = nanBits[rng() % nanBits.length];
+    if (maxId > 0 && rng() % 5 === 0) {
+      const h = head(rInt(100, maxId), rInt(0, 4), rFloat(), rFloat(), 0, rng() % 2 ? [rFloat(), rFloat(), rFloat(), rFloat()] : null, rInt(-1, 2));
+      h[15] = rInt(0, 5);
+      return h;
+    }
+    return r;
+  };
+  const maskPool = [0, 0xF, 0x5, 0xF0, 0x3C000, 0x1F00, 0x3DFFF, 0x3DFF0, 0x100, 0x200, 0x400, 0x800, 0x1000];
+  for (let id = 100; id < 112; id++) {
+    const gn = rInt(1, 5);
+    const rows = Array.from({ length: gn }, () => randLeaf(id > 102 ? 105 : 0));
+    const masks = Array.from({ length: gn }, () => maskPool[rng() % maskPool.length]);
+    const packed = pack(rows);
+    H.groupSet(id, packed, masks, gn);
+    ref.groupSet(id, packed, masks, gn);
+  }
+  for (let f = 0; f < 10000; f++) {
+    if (f % 200 === 0) {
+      const id = 100 + (rng() % 12);
+      const gn = rInt(1, 5);
+      const rows = Array.from({ length: gn }, () => randLeaf(id > 102 ? 105 : 0));
+      const masks = Array.from({ length: gn }, () => maskPool[rng() % maskPool.length]);
+      const packed = pack(rows);
+      H.groupSet(id, packed, masks, gn);
+      ref.groupSet(id, packed, masks, gn);
+    }
+    const total = rInt(1, 10);
+    const frame = new Float32Array(total * INST);
+    for (let i = 0; i < total;) {
+      if (rng() % 2 === 0) {
+        frame.set(randLeaf(0), i * INST);
+        i++;
+      } else {
+        const span = rInt(1, total - i);
+        const gid = rng() % 10 === 0 ? 999 : rInt(100, 111);
+        const cut = rng() % 3 === 0 ? null
+          : rng() % 2 === 0 ? [rInt(-50, 50), rInt(-50, 50), rInt(50, 250), rInt(50, 250)]
+          : [rFloat(), rFloat(), rFloat(), rFloat()];
+        const fade = rng() % 4 === 0 ? 1 : rng() % 3 === 0 ? 0.5 : 0;
+        const dx = rng() % 3 === 0 ? 0 : rFloat();
+        const dy = rng() % 3 === 0 ? 0 : rFloat();
+        const h = head(gid, span, dx, dy, fade, cut, rInt(-1, 3));
+        h[15] = rInt(0, 5);
+        frame.set(h, i * INST);
+        i += span;
+      }
+    }
+    const expected = ref.expand(frame, total);
+    const actual = show(frame, total);
+    assert.equal(H.count, expected.count, `frame ${f} count mismatch`);
+    if (H.count > 0) {
+      assert.deepEqual(bitsOf(actual, H.count), bitsOf(expected.flat, expected.count), `frame ${f} bit mismatch`);
+    }
+  }
 });
