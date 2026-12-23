@@ -50,6 +50,7 @@ int ivr_shader_supported(void);
 int ivr_layer_supported(void);
 int ivr_layer_render_supported(void);
 int ivr_mesh_supported(void);
+int ivr_import_supported(void);
 int ivr_shader_create(int wid, int id, const char *src, int src_len);
 void ivr_shader_destroy(int id);
 int ivr_shader_run(int wid, int prog_id, int layer_id, int w, int h, const double *uniforms, int n_uniforms,
@@ -59,6 +60,7 @@ int ivr_mesh_draw_batch(int wid, int target_layer_id, int phys_w, int phys_h, in
                         const float *verts, int n_verts,
                         const int32_t *indices, int n_indices,
                         const float *cmds, int n_cmds);
+int ivr_layer_import(int wid, int frame, int layer_id, int w, int h, int flags);
 void ivr_layer_destroy(int wid, int layer_id);
 int ivr_gpu3d_enabled(void);
 int ivr_gpu3d_caps(void);
@@ -122,8 +124,14 @@ static const int BLUE_AT[2] = {116, 100};
 static int put_gen = -1, image_id, image_state, with_damage;
 static int v2_mode, v2_show_layer2, v2_dirty_layer1, v2_dirty_layer2;
 static int v2_mesh_mode, v2_mesh_show_layer;
+static int v2_import_mode, v2_import_show_n, v2_import_layers[3];
 static int v2_bench_show_layer, v2_bench_w, v2_bench_h;
 static int outside_gpu_reset_count, outside_layer_lost_count;
+struct ImportEv {
+  int req;
+  int status;
+};
+static std::vector<ImportEv> outside_import_events;
 static void (*g3d_reset_cb)(void);
 static double glyph_m[7];  // mb_host_glyph: _, _, w, h, ox, oy, colour
 
@@ -147,6 +155,19 @@ static float *row(float (*rows)[INST], int *n, double x, double y, double w, dou
 }
 
 extern "C" void ivr_frame(int, double, double, double, double) {
+  if (v2_import_mode) {
+    float rows[MOST][INST];
+    int n = 0;
+    for (int i = 0; i < v2_import_show_n && i < 3; ++i) {
+      if (v2_import_layers[i] > 0) {
+        float *q = row(rows, &n, (double)(i * 24), 0, 16, 16, 4, 1, 1, 1, 1,
+                       (double)(IV_LAYER_TEX_BASE + v2_import_layers[i]));
+        q[14] = q[15] = 1.0f;
+      }
+    }
+    ivr_present(&rows[0][0], n, 0, 0, 0);
+    return;
+  }
   if (v2_mesh_mode) {
     float rows[MOST][INST];
     int n = 0;
@@ -215,6 +236,7 @@ extern "C" void ivr_outside(int kind, int id, int state) {
     if (g3d_reset_cb) g3d_reset_cb();
   }
   if (kind == 27) outside_layer_lost_count++;
+  if (kind == 28) outside_import_events.push_back({id, state});
 }
 extern "C" void ivr_state(int) {}
 extern "C" void ivr_shader_sync(int) {}
@@ -2712,6 +2734,446 @@ static int run_bench_hair(void) {
   return 0;
 }
 
+static void print_e2e_import_scene_line(const char *label, int idx, const char *name, const uint8_t px[1024]) {
+  uint64_t h = 0xcbf29ce484222325ULL;
+  for (int k = 0; k < 1024; ++k) {
+    h ^= (uint64_t)px[k];
+    h *= 0x100000001b3ULL;
+  }
+  printf("iv_d3d11_e2e_test: e2e-%s-import-scene %d %s fnv1a64=%016llx rgba=", label, idx, name,
+         (unsigned long long)h);
+  for (int k = 0; k < 1024; ++k) printf("%02x", px[k]);
+  printf("\n");
+}
+
+static void print_import_adapter_line(ID3D11Device *dev, const char *label) {
+  char name[128] = "unknown";
+  unsigned vendor = 0, device = 0;
+  IDXGIDevice *ddev = NULL;
+  if (dev && SUCCEEDED(dev->QueryInterface(__uuidof(IDXGIDevice), (void **)&ddev)) && ddev) {
+    IDXGIAdapter *ad = NULL;
+    if (SUCCEEDED(ddev->GetAdapter(&ad)) && ad) {
+      DXGI_ADAPTER_DESC desc = {};
+      if (SUCCEEDED(ad->GetDesc(&desc))) {
+        size_t o = 0;
+        for (size_t i = 0; i < 127 && desc.Description[i]; ++i) {
+          WCHAR ch = desc.Description[i];
+          name[o++] = (ch >= 32 && ch < 127) ? (char)ch : '?';
+        }
+        name[o] = '\0';
+        vendor = (unsigned)desc.VendorId;
+        device = (unsigned)desc.DeviceId;
+      }
+      ad->Release();
+    }
+    ddev->Release();
+  }
+  printf("iv_d3d11_e2e_test: [%s import] adapter \"%s\" vendor=0x%04x device=0x%04x\n", label, name, vendor, device);
+}
+
+static void run_v2_import(D3D_DRIVER_TYPE type, const char *label, uint64_t epoch) {
+  const uint32_t caps = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_IMPORT;
+  auto open_import = [&](Consumer &c, uint64_t ep) -> int {
+    memset(&c, 0, sizeof c);
+    HRESULT hr = make_device(type, &c.dev, &c.ctx);
+    CHECK(SUCCEEDED(hr) && c.dev && c.ctx);
+    if (FAILED(hr) || !c.dev || !c.ctx) return 0;
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = W;
+    td.Height = H;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    hr = c.dev->CreateTexture2D(&td, NULL, &c.target);
+    CHECK(SUCCEEDED(hr) && c.target);
+    if (FAILED(hr) || !c.target) return 0;
+    c.dev_base = settled(c, c.dev);
+    c.ctx_base = refs_of(c.ctx);
+    c.target_base = refs_of(c.target);
+    iv_gpu_device gd = {};
+    gd.struct_size = sizeof gd;
+    gd.abi_version = IV_WIRE_V2;
+    gd.capabilities = caps;
+    gd.backend = IV_GPU_D3D11;
+    gd.epoch = ep;
+    gd.native.d3d11.device = c.dev;
+    gd.native.d3d11.context = c.ctx;
+    CHECK(iv_gpu_create(&gd, &c.gpu) == IV_OK && c.gpu != NULL);
+    return c.gpu != NULL;
+  };
+
+  struct LentEntry {
+    uint32_t frame;
+    ID3D11Texture2D *tex;
+  };
+  std::vector<LentEntry> lent_table;
+
+  auto play_import = [&](Consumer &c, const Packet &p, uint32_t *out_frames, size_t *out_nf) -> int {
+    uint32_t frames[IV_MAX_IMPORTS] = {};
+    size_t nf = iv_wire_import_frames(p.bytes.data(), p.bytes.size(), frames, IV_MAX_IMPORTS);
+    if (out_nf) *out_nf = nf;
+    if (out_frames) {
+      size_t copy_n = nf < IV_MAX_IMPORTS ? nf : (size_t)IV_MAX_IMPORTS;
+      for (size_t i = 0; i < copy_n; ++i) out_frames[i] = frames[i];
+    }
+    iv_gpu_import imports[IV_MAX_IMPORTS] = {};
+    ULONG refs_before[IV_MAX_IMPORTS] = {};
+    ID3D11Texture2D *lent_ptrs[IV_MAX_IMPORTS] = {};
+    uint32_t imp_n = 0;
+    for (size_t i = 0; i < nf && i < IV_MAX_IMPORTS; ++i) {
+      for (size_t j = 0; j < lent_table.size(); ++j) {
+        if (lent_table[j].frame == frames[i] && lent_table[j].tex) {
+          imports[imp_n].frame = frames[i];
+          imports[imp_n].texture = lent_table[j].tex;
+          lent_ptrs[imp_n] = lent_table[j].tex;
+          refs_before[imp_n] = refs_of(lent_table[j].tex);
+          imp_n++;
+          break;
+        }
+      }
+    }
+    if (c.surface != p.lease.surface || c.generation != p.lease.generation) {
+      CHECK(iv_gpu_bind(c.gpu, p.lease.surface, p.lease.generation) == IV_OK);
+      c.surface = p.lease.surface;
+      c.generation = p.lease.generation;
+    }
+    iv_gpu_pass pass = {};
+    pass.struct_size = sizeof pass;
+    pass.backend = IV_GPU_D3D11;
+    pass.surface = p.lease.surface;
+    pass.slot = p.lease.slot;
+    pass.native.d3d11.context = c.ctx;
+    pass.native.d3d11.target = c.target;
+    pass.imports = imp_n ? imports : NULL;
+    pass.import_count = imp_n;
+    iv_gpu_lease lease = {};
+    iv_result rc = iv_gpu_encode(c.gpu, &pass, p.bytes.data(), p.bytes.size(), &lease);
+    CHECK(rc == IV_OK);
+    if (rc != IV_OK) {
+      printf("FAIL: import replay: %d\n", (int)rc);
+      iv_remote_retire(&p.lease, IV_CANCELED);
+      return 0;
+    }
+    CHECK(iv_gpu_retire(c.gpu, &lease) == IV_OK);
+    iv_remote_presented(&p.lease);
+    iv_remote_retire(&p.lease, IV_RELEASED);
+    for (uint32_t k = 0; k < imp_n; ++k) CHECK(refs_of(lent_ptrs[k]) == refs_before[k]);
+    uint8_t rep[IV_REPORT_MAX] = {};
+    size_t rlen = iv_gpu_take_report(c.gpu, rep, sizeof rep);
+    if (rlen > 0) iv_remote_ops_report(rep, rlen);
+    return 1;
+  };
+
+  iv_remote_win_set_layer_cooldown_for_test(2000.0, 64000.0, 1000.0);
+
+  iv_remote_sink sink = {};
+  sink.struct_size = sizeof sink;
+  sink.abi_version = IV_WIRE_V2;
+  sink.capabilities = caps;
+  sink.wake = on_wake;
+  sink.packet = on_packet;
+  sink.hit = on_hit;
+  CHECK(iv_remote_configure(&sink, epoch) == IV_OK);
+  CHECK(ivr_import_supported() == 1);
+
+  Consumer a = {};
+  int id = 0;
+  v2_import_mode = 1;
+  v2_import_show_n = 0;
+  v2_import_layers[0] = v2_import_layers[1] = v2_import_layers[2] = 0;
+  outside_gpu_reset_count = 0;
+  outside_layer_lost_count = 0;
+  outside_import_events.clear();
+  packets.clear();
+
+  constexpr int L1 = 701, L2 = 702, L3 = 703, L4 = 704, sh_copy = 71;
+  uint8_t pat_a_rgba[1024] = {};
+  uint8_t pat_a_bgra[1024] = {};
+  uint8_t pat_b_rgba[1024] = {};
+  uint8_t pat_b_bgra[1024] = {};
+  for (int y = 0; y < 16; ++y) {
+    for (int x = 0; x < 16; ++x) {
+      uint8_t r = (uint8_t)((x * 255) / 15);
+      uint8_t g = (uint8_t)((y * 255) / 15);
+      uint8_t b = (uint8_t)(((15 - x) * 200) / 15);
+      uint8_t al = 255;
+      size_t off = ((size_t)y * 16 + (size_t)x) * 4;
+      pat_a_rgba[off + 0] = r;
+      pat_a_rgba[off + 1] = g;
+      pat_a_rgba[off + 2] = b;
+      pat_a_rgba[off + 3] = al;
+      pat_a_bgra[off + 0] = b;
+      pat_a_bgra[off + 1] = g;
+      pat_a_bgra[off + 2] = r;
+      pat_a_bgra[off + 3] = al;
+
+      uint8_t r2 = (uint8_t)(((15 - y) * 220) / 15);
+      uint8_t g2 = (uint8_t)((x * 180) / 15);
+      uint8_t b2 = (uint8_t)((y * 255) / 15);
+      pat_b_rgba[off + 0] = r2;
+      pat_b_rgba[off + 1] = g2;
+      pat_b_rgba[off + 2] = b2;
+      pat_b_rgba[off + 3] = 255;
+      pat_b_bgra[off + 0] = b2;
+      pat_b_bgra[off + 1] = g2;
+      pat_b_bgra[off + 2] = r2;
+      pat_b_bgra[off + 3] = 255;
+    }
+  }
+
+  ID3D11Texture2D *src_tex = NULL;
+  ID3D11Texture2D *src_tex2 = NULL;
+  if (open_import(a, epoch)) {
+    print_import_adapter_line(a.dev, label);
+    D3D11_TEXTURE2D_DESC sd = {};
+    sd.Width = 16;
+    sd.Height = 16;
+    sd.MipLevels = 1;
+    sd.ArraySize = 1;
+    sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    sd.SampleDesc.Count = 1;
+    sd.Usage = D3D11_USAGE_DEFAULT;
+    sd.BindFlags = 0;
+    D3D11_SUBRESOURCE_DATA init = {};
+    init.pSysMem = pat_a_bgra;
+    init.SysMemPitch = 16 * 4;
+    CHECK(SUCCEEDED(a.dev->CreateTexture2D(&sd, &init, &src_tex)) && src_tex != NULL);
+    if (src_tex) lent_table.push_back({7, src_tex});
+    D3D11_SUBRESOURCE_DATA init2 = {};
+    init2.pSysMem = pat_b_bgra;
+    init2.SysMemPitch = 16 * 4;
+    CHECK(SUCCEEDED(a.dev->CreateTexture2D(&sd, &init2, &src_tex2)) && src_tex2 != NULL);
+    if (src_tex2) lent_table.push_back({9, src_tex2});
+
+    id = ivr_attach(NULL, 0, 0);
+    CHECK(id > 0 && iv_remote_resize(id, W, H, 1) == IV_OK);
+
+    if (id > 0 && src_tex && src_tex2) {
+      // 1. Import succeeds: producer emits frame 7 -> L1, embedder lends src_tex, device copies exact pixels.
+      outside_import_events.clear();
+      int req1 = ivr_layer_import(id, 7, L1, 16, 16, 0);
+      CHECK(req1 > 0);
+      v2_import_layers[0] = L1;
+      v2_import_show_n = 1;
+      iv_remote_invalidate(id);
+      size_t start = packets.size();
+      CHECK(tick() >= 1);
+      int saw_frame7 = 0;
+      for (size_t pi = start; pi < packets.size(); ++pi) {
+        uint32_t fr[IV_MAX_IMPORTS] = {};
+        size_t nf = 0;
+        CHECK(play_import(a, packets[pi], fr, &nf));
+        if (nf == 1 && fr[0] == 7) saw_frame7++;
+      }
+      CHECK(saw_frame7 == 1);
+      CHECK(outside_import_events.size() == 1 && outside_import_events[0].req == req1 &&
+            outside_import_events[0].status == 1);
+      uint8_t px1[1024] = {};
+      size_t got1 = iv_d3d11_test_layer_read_rgba(a.gpu, L1, px1, sizeof px1);
+      CHECK(got1 == 1024);
+      if (got1 == 1024) {
+        CHECK(memcmp(px1, pat_a_rgba, 1024) == 0);
+        print_e2e_import_scene_line(label, 0, "imported", px1);
+      }
+
+      // 2. Consumed by SHADER_RUN (L1 -> L2) and MESH_DRAW (L1 -> L3), displayed in the carrying scene.
+      const char *hlsl_copy = "float4 invar_frag(float2 uv) { return invar_tex0(uv); }";
+      CHECK(ivr_shader_create(id, sh_copy, hlsl_copy, (int)strlen(hlsl_copy)) == 1);
+      int tex_ids[1] = {IV_LAYER_TEX_BASE + L1};
+      CHECK(ivr_shader_run(id, sh_copy, L2, 16, 16, NULL, 0, tex_ids, 1, 0) == 1);
+      static const float verts[4 * 4] = {
+          0.0f,  0.0f,  0.0f, 0.0f,
+          16.0f, 0.0f,  1.0f, 0.0f,
+          16.0f, 16.0f, 1.0f, 1.0f,
+          0.0f,  16.0f, 0.0f, 1.0f,
+      };
+      static const int32_t indices[6] = {0, 1, 2, 0, 2, 3};
+      float cmd_copy[IV_MESH_CMD_FLOATS];
+      e2e_mesh_fill_cmd(cmd_copy, 0, 6, 0, IV_LAYER_TEX_BASE + L1, 0, 0, 0, 1.0f, 0, 0, 0, 0, 0, 0, 0, 0, 1.0f, 1.0f,
+                        1.0f);
+      CHECK(ivr_mesh_draw_batch(id, L3, 16, 16, 1, verts, 4, indices, 6, cmd_copy, 1) == 1);
+      v2_import_layers[0] = L1;
+      v2_import_layers[1] = L2;
+      v2_import_layers[2] = L3;
+      v2_import_show_n = 3;
+      iv_remote_invalidate(id);
+      start = packets.size();
+      CHECK(tick() >= 1);
+      for (size_t pi = start; pi < packets.size(); ++pi) CHECK(play_import(a, packets[pi], NULL, NULL));
+      uint8_t px2[1024] = {};
+      size_t got2 = iv_d3d11_test_layer_read_rgba(a.gpu, L2, px2, sizeof px2);
+      CHECK(got2 == 1024);
+      if (got2 == 1024) {
+        int ok2 = 1;
+        for (int k = 0; k < 1024; ++k) {
+          if (!close_to(px2[k], pat_a_rgba[k], 1)) {
+            ok2 = 0;
+            break;
+          }
+        }
+        CHECK(ok2 == 1);
+        print_e2e_import_scene_line(label, 1, "shader", px2);
+      }
+      uint8_t px3[1024] = {};
+      size_t got3 = iv_d3d11_test_layer_read_rgba(a.gpu, L3, px3, sizeof px3);
+      CHECK(got3 == 1024);
+      if (got3 == 1024) {
+        int ok3 = 1;
+        for (int k = 0; k < 1024; ++k) {
+          if (!close_to(px3[k], pat_a_rgba[k], 2)) {
+            ok3 = 0;
+            break;
+          }
+        }
+        CHECK(ok3 == 1);
+        print_e2e_import_scene_line(label, 2, "mesh", px3);
+      }
+
+      // 3. Not lent: frame 8 is absent from the embedder's table -> status 0, no reset/loss, L4 not created.
+      outside_import_events.clear();
+      int resets_b = outside_gpu_reset_count;
+      int lost_b = outside_layer_lost_count;
+      int req2 = ivr_layer_import(id, 8, L4, 16, 16, 0);
+      CHECK(req2 > 0);
+      iv_remote_invalidate(id);
+      start = packets.size();
+      CHECK(tick() >= 1);
+      for (size_t pi = start; pi < packets.size(); ++pi) CHECK(play_import(a, packets[pi], NULL, NULL));
+      CHECK(outside_import_events.size() == 1 && outside_import_events[0].req == req2 &&
+            outside_import_events[0].status == 0);
+      CHECK(outside_gpu_reset_count == resets_b && outside_layer_lost_count == lost_b);
+      uint8_t px4[1024] = {};
+      CHECK(iv_d3d11_test_layer_read_rgba(a.gpu, L4, px4, sizeof px4) == 0);
+
+      // 4. Carrying frame fails (FAULT_RTV): copy into L1 stays applied, report taken immediately,
+      //    retire(IV_CANCELED) -> ops_report with no intervening tick -> event 28 (req3, 1), full-frame replay has
+      //    op_count == 0 and 0 import refs, L1 equals second source pat_b.
+      {
+        outside_import_events.clear();
+        int resets_f = outside_gpu_reset_count;
+        int lost_f = outside_layer_lost_count;
+        int req3 = ivr_layer_import(id, 9, L1, 16, 16, 0);
+        CHECK(req3 > 0);
+        iv_remote_invalidate(id);
+        start = packets.size();
+        CHECK(tick() == 1);
+        if (packets.size() > start) {
+          Packet failed_pkt = packets.back();
+          iv_frame ff = {};
+          ff.struct_size = sizeof ff;
+          CHECK(iv_wire_inspect(failed_pkt.bytes.data(), failed_pkt.bytes.size(), &ff) == IV_OK);
+          CHECK(ff.op_count == 1);
+          uint32_t fr9[IV_MAX_IMPORTS] = {};
+          size_t nf9 = iv_wire_import_frames(failed_pkt.bytes.data(), failed_pkt.bytes.size(), fr9, IV_MAX_IMPORTS);
+          CHECK(nf9 == 1 && fr9[0] == 9);
+          iv_gpu_import imp9 = {9, src_tex2};
+          ULONG r9_0 = refs_of(src_tex2);
+          if (a.surface != failed_pkt.lease.surface || a.generation != failed_pkt.lease.generation) {
+            CHECK(iv_gpu_bind(a.gpu, failed_pkt.lease.surface, failed_pkt.lease.generation) == IV_OK);
+            a.surface = failed_pkt.lease.surface;
+            a.generation = failed_pkt.lease.generation;
+          }
+          iv_gpu_pass pass = {};
+          pass.struct_size = sizeof pass;
+          pass.backend = IV_GPU_D3D11;
+          pass.surface = failed_pkt.lease.surface;
+          pass.slot = failed_pkt.lease.slot;
+          pass.native.d3d11.context = a.ctx;
+          pass.native.d3d11.target = a.target;
+          pass.imports = &imp9;
+          pass.import_count = 1;
+          iv_gpu_lease unused_lease = {};
+          iv_d3d11_test_fault(FAULT_RTV, E_OUTOFMEMORY);
+          iv_result frc = iv_gpu_encode(a.gpu, &pass, failed_pkt.bytes.data(), failed_pkt.bytes.size(), &unused_lease);
+          iv_d3d11_test_fault(0, S_OK);
+          CHECK(frc == IV_NO_SPACE);
+          CHECK(iv_d3d11_test_fault_hits() == 1);
+          CHECK(refs_of(src_tex2) == r9_0);
+          uint8_t rep[IV_REPORT_MAX] = {};
+          size_t rlen = iv_gpu_take_report(a.gpu, rep, sizeof rep);
+          uint32_t rec_cnt = (uint32_t)rep[4] | ((uint32_t)rep[5] << 8) | ((uint32_t)rep[6] << 16) |
+                             ((uint32_t)rep[7] << 24);
+          CHECK(rlen == IV_REPORT_HEADER_BYTES && rec_cnt == 0);
+          iv_remote_retire(&failed_pkt.lease, IV_CANCELED);
+          if (rlen) iv_remote_ops_report(rep, rlen);
+          CHECK(outside_import_events.size() == 1 && outside_import_events[0].req == req3 &&
+                outside_import_events[0].status == 1);
+          start = packets.size();
+          CHECK(tick() == 1);
+          if (packets.size() > start) {
+            Packet replay = packets.back();
+            iv_frame rf = {};
+            rf.struct_size = sizeof rf;
+            CHECK(iv_wire_inspect(replay.bytes.data(), replay.bytes.size(), &rf) == IV_OK);
+            CHECK((rf.flags & (IV_FULL_FRAME | IV_FULL_RESOURCES)) == (IV_FULL_FRAME | IV_FULL_RESOURCES));
+            CHECK(rf.op_count == 0);
+            size_t nf_r = 99;
+            CHECK(play_import(a, replay, NULL, &nf_r));
+            CHECK(nf_r == 0);
+          }
+          CHECK(outside_import_events.size() == 1);
+          CHECK(outside_gpu_reset_count == resets_f && outside_layer_lost_count == lost_f);
+          uint8_t px_k[1024] = {};
+          size_t got_k = iv_d3d11_test_layer_read_rgba(a.gpu, L1, px_k, sizeof px_k);
+          CHECK(got_k == 1024);
+          if (got_k == 1024) {
+            CHECK(memcmp(px_k, pat_b_rgba, 1024) == 0);
+            print_e2e_import_scene_line(label, 3, "kept", px_k);
+          }
+        }
+      }
+
+      // 5. After outcomes settle, embedder drops its lent table and releases both sources; one more frame has 0
+      //    import references and replays IV_OK.
+      lent_table.clear();
+      src_tex->Release();
+      src_tex = NULL;
+      src_tex2->Release();
+      src_tex2 = NULL;
+      iv_remote_invalidate(id);
+      start = packets.size();
+      CHECK(tick() >= 1);
+      for (size_t pi = start; pi < packets.size(); ++pi) {
+        size_t nf = 99;
+        CHECK(play_import(a, packets[pi], NULL, &nf));
+        CHECK(nf == 0);
+      }
+
+      CHECK(iv_d3d11_test_check_context_clean(a.gpu) == 1 && iv_d3d11_test_check_invariants(a.gpu) == 1);
+      CHECK(iv_gpu_destroy(a.gpu) == IV_OK);
+      a.gpu = NULL;
+      CHECK(refs_of(a.ctx) == a.ctx_base && refs_of(a.target) == a.target_base);
+      CHECK(settled(a, a.dev) == a.dev_base);
+    }
+  }
+
+  if (src_tex) {
+    src_tex->Release();
+    src_tex = NULL;
+  }
+  if (src_tex2) {
+    src_tex2->Release();
+    src_tex2 = NULL;
+  }
+  if (id > 0) {
+    ivr_layer_destroy(id, L1);
+    ivr_layer_destroy(id, L2);
+    ivr_layer_destroy(id, L3);
+    ivr_layer_destroy(id, L4);
+    ivr_shader_destroy(sh_copy);
+    ivr_detach(id);
+  }
+  v2_import_mode = 0;
+  v2_import_show_n = 0;
+  v2_import_layers[0] = v2_import_layers[1] = v2_import_layers[2] = 0;
+  outside_import_events.clear();
+  consumer_close(a);
+  packets.clear();
+}
+
 // What D3D11CreateDevice answers when there is no hardware adapter (or none at the feature levels asked): skipped.
 // Anything else (out of memory, an invalid call, a driver failing) is a failure.
 static int no_hardware(HRESULT hr) {
@@ -2750,6 +3212,8 @@ int main(int argc, char **argv) {
     printf("FAIL: hardware D3D11 device: hr=0x%08lx\n", (unsigned long)hr);
     CHECK(SUCCEEDED(hr));
   }
+  run_v2_import(D3D_DRIVER_TYPE_WARP, "warp", 31);
+  if (SUCCEEDED(hr)) run_v2_import(D3D_DRIVER_TYPE_HARDWARE, "hardware", 33);
   // (every COM object of the runs released by now: the consumers closed, the producer's image and surface freed)
   if (SUCCEEDED(co_hr)) CoUninitialize();
   if (failed) {

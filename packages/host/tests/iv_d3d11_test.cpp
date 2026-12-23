@@ -78,6 +78,7 @@ extern "C" void iv_d3d11_test_fault(int at, long hr);
 extern "C" void iv_d3d11_test_fault_after(int at, long hr, int skip);
 extern "C" int iv_d3d11_test_fault_hits(void);
 extern "C" int iv_d3d11_test_fault_calls(int at);
+extern "C" void iv_d3d11_test_lent_misc_next(unsigned flags);
 
 static int failed;
 static int checks;
@@ -311,7 +312,7 @@ static void test_create(void) {
                               IV_CAP_GPU3D,
                               IV_CAP_SHADER | IV_CAP_GPU3D,
                               IV_CAP_LAYER | IV_CAP_GPU3D,
-                              IV_CAP_SHADER | IV_CAP_IMPORT,
+                              IV_CAP_IMPORT,
                               0x100};
   for (uint32_t caps : refused) {
     bad = d;
@@ -323,8 +324,10 @@ static void test_create(void) {
                                  IV_CAP_LAYER,
                                  IV_CAP_MESH,
                                  IV_CAP_GPU3D,
+                                 IV_CAP_IMPORT,
                                  IV_CAP_SHADER | IV_CAP_LAYER,
                                  IV_CAP_SHADER | IV_CAP_MESH,
+                                 IV_CAP_SHADER | IV_CAP_IMPORT,
                                  IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_GPU3D};
   for (uint32_t caps : v1_refused) {
     bad = d;
@@ -335,6 +338,7 @@ static void test_create(void) {
   const uint32_t v2_accepted[] = {IV_CAP_SHADER,
                                   IV_CAP_SHADER | IV_CAP_LAYER,
                                   IV_CAP_SHADER | IV_CAP_MESH,
+                                  IV_CAP_SHADER | IV_CAP_IMPORT,
                                   IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER,
                                   IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH,
                                   IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_GPU3D,
@@ -6626,6 +6630,1125 @@ static void test_v2_g3d_pixels_and_glass(ID3D11Texture2D *t) {
   CHECK(refs_of(ctx) == ctx_base && refs_of(t) == t_base);
 }
 
+static iv_op make_layer_import(uint32_t layer, uint32_t frame, uint32_t w, uint32_t h, uint32_t flags) {
+  iv_op op = {};
+  op.kind = IV_OP_LAYER_IMPORT;
+  op.u.layer_import.layer = layer;
+  op.u.layer_import.frame = frame;
+  op.u.layer_import.width = w;
+  op.u.layer_import.height = h;
+  op.u.layer_import.flags = flags;
+  return op;
+}
+
+static iv_result submit_v2_import_frame(iv_gpu *vg, ID3D11DeviceContext *c, ID3D11Texture2D *t,
+                                        ID3D11Texture2D *backdrop, uint32_t backdrop_id, uint32_t surface,
+                                        uint32_t slot, uint32_t caps, uint64_t *ser, uint64_t base_ser, uint32_t flags,
+                                        const float *insts, uint32_t n_insts, const iv_rect *dmg, uint32_t n_dmg,
+                                        uint64_t first_seq, const iv_op *ops, uint32_t n_ops,
+                                        const iv_gpu_import *imports, uint32_t import_count, iv_gpu_lease *lease,
+                                        uint32_t pass_struct_size = (uint32_t)sizeof(iv_gpu_pass)) {
+  iv_frame f = {};
+  f.struct_size = sizeof f;
+  f.abi_version = IV_WIRE_V2;
+  f.capabilities = caps;
+  f.flags = flags;
+  f.epoch = EPOCH;
+  f.generation = GEN;
+  f.serial = ++(*ser);
+  f.base_serial = base_ser;
+  f.surface = surface;
+  f.slot = slot;
+  f.backdrop = backdrop_id;
+  f.atlas_generation = 1;
+  f.width = W;
+  f.height = H;
+  f.scale = 1.0f;
+  f.logical_width = (float)W;
+  f.logical_height = (float)H;
+  f.clear[3] = 1.0f;
+  f.instance_count = n_insts;
+  f.damage_count = n_dmg;
+  for (uint32_t i = 0; i < n_dmg && i < IV_MAX_DAMAGE; ++i) f.damage[i] = dmg[i];
+  f.ops_first_seq = first_seq;
+  f.op_count = n_ops;
+  f.ops = ops;
+  size_t size = 0;
+  iv_result wire = iv_wire_encode(&f, insts, (size_t)n_insts * INST, packet, sizeof packet, &size);
+  CHECK(wire == IV_OK);
+  if (wire != IV_OK) return wire;
+  iv_gpu_pass pass = {};
+  pass.struct_size = pass_struct_size;
+  pass.backend = IV_GPU_D3D11;
+  pass.surface = surface;
+  pass.slot = slot;
+  pass.backdrop_id = backdrop_id;
+  pass.native.d3d11.context = c;
+  pass.native.d3d11.target = t;
+  pass.native.d3d11.backdrop = backdrop;
+  pass.import_count = import_count;
+  pass.imports = imports;
+  return iv_gpu_encode(vg, &pass, packet, size, lease);
+}
+
+static ID3D11Texture2D *make_bgra_tex(ID3D11Device *d, UINT w, UINT h, const uint8_t *bgra,
+                                      DXGI_FORMAT fmt = DXGI_FORMAT_B8G8R8A8_UNORM, UINT bind = D3D11_BIND_SHADER_RESOURCE,
+                                      UINT mips = 1, UINT array_size = 1, UINT samples = 1,
+                                      const D3D11_SUBRESOURCE_DATA *init_arr = NULL) {
+  D3D11_TEXTURE2D_DESC td = {};
+  td.Width = w;
+  td.Height = h;
+  td.MipLevels = mips;
+  td.ArraySize = array_size;
+  td.Format = fmt;
+  td.SampleDesc.Count = samples;
+  td.Usage = D3D11_USAGE_DEFAULT;
+  td.BindFlags = bind;
+  D3D11_SUBRESOURCE_DATA sr = {};
+  const D3D11_SUBRESOURCE_DATA *pinit = init_arr;
+  if (!pinit && bgra && mips == 1 && array_size == 1 && samples == 1) {
+    sr.pSysMem = bgra;
+    sr.SysMemPitch = w * 4u;
+    pinit = &sr;
+  }
+  ID3D11Texture2D *tex = NULL;
+  if (FAILED(d->CreateTexture2D(&td, pinit, &tex))) return NULL;
+  return tex;
+}
+
+static void bgra_to_rgba(const uint8_t *bgra, uint8_t *rgba, size_t pixels_n) {
+  for (size_t i = 0; i < pixels_n; ++i) {
+    rgba[i * 4 + 0] = bgra[i * 4 + 2];
+    rgba[i * 4 + 1] = bgra[i * 4 + 1];
+    rgba[i * 4 + 2] = bgra[i * 4 + 0];
+    rgba[i * 4 + 3] = bgra[i * 4 + 3];
+  }
+}
+
+static void test_v2_import(ID3D11Texture2D *t, ID3D11Texture2D *t2) {
+  const uint32_t caps = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_IMPORT;
+  iv_gpu_device d = {};
+  d.struct_size = sizeof d;
+  d.abi_version = IV_WIRE_V2;
+  d.capabilities = caps;
+  d.backend = IV_GPU_D3D11;
+  d.epoch = EPOCH;
+  d.native.d3d11.device = dev;
+  d.native.d3d11.context = ctx;
+
+  uint8_t pat_a_bgra[16 * 16 * 4], pat_b_bgra[16 * 16 * 4];
+  uint8_t pat_a_rgba[16 * 16 * 4], pat_b_rgba[16 * 16 * 4];
+  for (int y = 0; y < 16; ++y) {
+    for (int x = 0; x < 16; ++x) {
+      int o = (y * 16 + x) * 4;
+      pat_a_bgra[o + 0] = (uint8_t)(x * 16);
+      pat_a_bgra[o + 1] = (uint8_t)(y * 16);
+      pat_a_bgra[o + 2] = (uint8_t)((x + y) * 8);
+      pat_a_bgra[o + 3] = 255;
+      uint8_t a = (uint8_t)((x + y) * 8 + 15);
+      pat_b_bgra[o + 0] = (uint8_t)((200 * (int)a) / 255);
+      pat_b_bgra[o + 1] = (uint8_t)((x * 16 * (int)a) / 255);
+      pat_b_bgra[o + 2] = (uint8_t)((y * 16 * (int)a) / 255);
+      pat_b_bgra[o + 3] = a;
+    }
+  }
+  bgra_to_rgba(pat_a_bgra, pat_a_rgba, 16 * 16);
+  bgra_to_rgba(pat_b_bgra, pat_b_rgba, 16 * 16);
+
+  uint8_t pat8_bgra[8 * 8 * 4], pat8_rgba[8 * 8 * 4];
+  for (int y = 0; y < 8; ++y) {
+    for (int x = 0; x < 8; ++x) {
+      int o = (y * 8 + x) * 4;
+      pat8_bgra[o + 0] = (uint8_t)(240 - x * 24);
+      pat8_bgra[o + 1] = (uint8_t)(y * 30);
+      pat8_bgra[o + 2] = (uint8_t)(40 + x * 20);
+      pat8_bgra[o + 3] = 255;
+    }
+  }
+  bgra_to_rgba(pat8_bgra, pat8_rgba, 8 * 8);
+
+  uint8_t solid_blue_bgra[16 * 16 * 4], solid_red_bgra[16 * 16 * 4], solid_green_bgra[16 * 16 * 4];
+  for (int i = 0; i < 16 * 16; ++i) {
+    // BGRA for RGBA=(80, 160, 240, 255)
+    solid_blue_bgra[i * 4 + 0] = 240;
+    solid_blue_bgra[i * 4 + 1] = 160;
+    solid_blue_bgra[i * 4 + 2] = 80;
+    solid_blue_bgra[i * 4 + 3] = 255;
+    solid_red_bgra[i * 4 + 0] = 0;
+    solid_red_bgra[i * 4 + 1] = 0;
+    solid_red_bgra[i * 4 + 2] = 255;
+    solid_red_bgra[i * 4 + 3] = 255;
+    solid_green_bgra[i * 4 + 0] = 0;
+    solid_green_bgra[i * 4 + 1] = 255;
+    solid_green_bgra[i * 4 + 2] = 0;
+    solid_green_bgra[i * 4 + 3] = 255;
+  }
+  uint8_t px1_bgra[4] = {10, 20, 30, 255};
+  uint8_t px1_rgba[4] = {30, 20, 10, 255};
+
+  ID3D11Texture2D *tex_a = make_bgra_tex(dev, 16, 16, pat_a_bgra);
+  ID3D11Texture2D *tex_b = make_bgra_tex(dev, 16, 16, pat_b_bgra);
+  ID3D11Texture2D *tex_8 = make_bgra_tex(dev, 8, 8, pat8_bgra);
+  ID3D11Texture2D *tex_1 = make_bgra_tex(dev, 1, 1, px1_bgra);
+  ID3D11Texture2D *tex_solid_blue = make_bgra_tex(dev, 16, 16, solid_blue_bgra);
+  ID3D11Texture2D *tex_solid_red = make_bgra_tex(dev, 16, 16, solid_red_bgra);
+  ID3D11Texture2D *tex_solid_green = make_bgra_tex(dev, 16, 16, solid_green_bgra);
+  ID3D11Texture2D *tex_bg16 = make_bgra_tex(dev, 16, 16, solid_red_bgra);
+  ID3D11Texture2D *tex_srgb = make_bgra_tex(dev, 16, 16, pat_a_bgra, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
+  ID3D11Texture2D *tex_arr2 = make_bgra_tex(dev, 16, 16, NULL, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_SHADER_RESOURCE,
+                                            1, 2, 1);
+  ID3D11Texture2D *tex_msaa = make_bgra_tex(dev, 16, 16, NULL, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET,
+                                            1, 1, 4);
+  ID3D11Texture2D *tex_rt_only = make_bgra_tex(dev, 16, 16, pat_a_bgra, DXGI_FORMAT_B8G8R8A8_UNORM,
+                                               D3D11_BIND_RENDER_TARGET);
+  ID3D11Texture2D *tex_64 = make_bgra_tex(dev, 64, 64, NULL);
+
+  // 5-level mip texture: level 0 = pat_a, levels 1..4 = solid magenta.
+  uint8_t mag8[8 * 8 * 4], mag4[4 * 4 * 4], mag2[2 * 2 * 4], mag1[4];
+  for (int i = 0; i < 64; ++i) {
+    mag8[i * 4 + 0] = 255;
+    mag8[i * 4 + 1] = 0;
+    mag8[i * 4 + 2] = 255;
+    mag8[i * 4 + 3] = 255;
+  }
+  memcpy(mag4, mag8, sizeof mag4);
+  memcpy(mag2, mag8, sizeof mag2);
+  memcpy(mag1, mag8, sizeof mag1);
+  D3D11_SUBRESOURCE_DATA mip5_sr[5] = {
+      {pat_a_bgra, 16 * 4u, 0},
+      {mag8, 8 * 4u, 0},
+      {mag4, 4 * 4u, 0},
+      {mag2, 2 * 4u, 0},
+      {mag1, 4u, 0},
+  };
+  ID3D11Texture2D *tex_mip5 = make_bgra_tex(dev, 16, 16, NULL, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_SHADER_RESOURCE,
+                                            5, 1, 1, mip5_sr);
+
+  // Non-texture COM object (ID3D11Buffer).
+  ID3D11Buffer *buf_not_tex = NULL;
+  {
+    D3D11_BUFFER_DESC bd = {};
+    bd.ByteWidth = 64;
+    bd.Usage = D3D11_USAGE_DEFAULT;
+    bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    CHECK(SUCCEEDED(dev->CreateBuffer(&bd, NULL, &buf_not_tex)) && buf_not_tex != NULL);
+  }
+
+  // Texture on a second D3D11 device.
+  ID3D11Device *dev2 = NULL;
+  ID3D11DeviceContext *ctx2 = NULL;
+  ID3D11Texture2D *tex_other_dev = NULL;
+  if (make_device(&dev2, &ctx2)) {
+    tex_other_dev = make_bgra_tex(dev2, 16, 16, pat_a_bgra);
+  }
+  CHECK(tex_a && tex_b && tex_8 && tex_1 && tex_solid_blue && tex_solid_red && tex_solid_green && tex_bg16 &&
+        tex_srgb && tex_arr2 && tex_msaa && tex_rt_only && tex_64 && tex_mip5 && buf_not_tex && tex_other_dev);
+  if (!tex_a || !tex_b || !tex_8 || !tex_1 || !tex_solid_blue || !tex_solid_red || !tex_solid_green || !tex_bg16 ||
+      !tex_srgb || !tex_arr2 || !tex_msaa || !tex_rt_only || !tex_64 || !tex_mip5 || !buf_not_tex || !tex_other_dev) {
+    if (tex_a) tex_a->Release();
+    if (tex_b) tex_b->Release();
+    if (tex_8) tex_8->Release();
+    if (tex_1) tex_1->Release();
+    if (tex_solid_blue) tex_solid_blue->Release();
+    if (tex_solid_red) tex_solid_red->Release();
+    if (tex_solid_green) tex_solid_green->Release();
+    if (tex_bg16) tex_bg16->Release();
+    if (tex_srgb) tex_srgb->Release();
+    if (tex_arr2) tex_arr2->Release();
+    if (tex_msaa) tex_msaa->Release();
+    if (tex_rt_only) tex_rt_only->Release();
+    if (tex_64) tex_64->Release();
+    if (tex_mip5) tex_mip5->Release();
+    if (buf_not_tex) buf_not_tex->Release();
+    if (tex_other_dev) tex_other_dev->Release();
+    if (ctx2) ctx2->Release();
+    if (dev2) dev2->Release();
+    return;
+  }
+
+  // 1. Pass-level validation: service without IV_CAP_IMPORT rejects non-empty import list with IV_INVALID.
+  {
+    iv_gpu_device no_imp = d;
+    no_imp.capabilities = IV_CAP_SHADER | IV_CAP_LAYER;
+    iv_gpu *vg_no = NULL;
+    CHECK(iv_gpu_create(&no_imp, &vg_no) == IV_OK && vg_no != NULL);
+    if (vg_no) {
+      CHECK(iv_gpu_bind(vg_no, 1, GEN) == IV_OK);
+      uint64_t ser = 0;
+      iv_gpu_lease lease = {};
+      iv_gpu_import imp = {1, tex_a};
+      ULONG ra0 = refs_of(tex_a);
+      CHECK(submit_v2_import_frame(vg_no, ctx, t, NULL, 0, 1, 0, no_imp.capabilities, &ser, 0,
+                                   IV_FULL_FRAME | IV_FULL_RESOURCES, NULL, 0, NULL, 0, 0, NULL, 0, &imp, 1, &lease) ==
+            IV_INVALID);
+      CHECK(refs_of(tex_a) == ra0);
+      CHECK(iv_gpu_destroy(vg_no) == IV_OK);
+    }
+  }
+
+  // 2. Pass-level validation on IV_CAP_IMPORT service: 5 malformed lists, exact 8 entries, unknown surface -> IV_STALE,
+  //    lost service -> IV_DEVICE_LOST, and 3 struct_size tiers.
+  iv_gpu *vg = NULL;
+  CHECK(iv_gpu_create(&d, &vg) == IV_OK && vg != NULL);
+  if (vg) {
+    CHECK(iv_gpu_bind(vg, 1, GEN) == IV_OK);
+    CHECK(iv_gpu_bind(vg, 2, GEN) == IV_OK);
+    uint64_t ser1 = 0, ser2 = 0, seq = 1;
+    iv_gpu_lease lease = {};
+    uint8_t rep[IV_REPORT_MAX] = {};
+
+    // Seed baseline on surface 1 and surface 2.
+    CHECK(submit_v2_import_frame(vg, ctx, t, NULL, 0, 1, 0, caps, &ser1, 0, IV_FULL_FRAME | IV_FULL_RESOURCES, NULL, 0,
+                                 NULL, 0, 0, NULL, 0, NULL, 0, &lease) == IV_OK);
+    CHECK(iv_gpu_retire(vg, &lease) == IV_OK);
+    CHECK(submit_v2_import_frame(vg, ctx, t2, NULL, 0, 2, 0, caps, &ser2, 0, IV_FULL_FRAME | IV_FULL_RESOURCES, NULL, 0,
+                                 NULL, 0, 0, NULL, 0, NULL, 0, &lease) == IV_OK);
+    CHECK(iv_gpu_retire(vg, &lease) == IV_OK);
+
+    // Five malformed import lists: each returns IV_INVALID, then normal pass at same serial still succeeds.
+    iv_gpu_import nine[9];
+    for (uint32_t i = 0; i < 9; ++i) {
+      nine[i].frame = i + 1;
+      nine[i].texture = tex_a;
+    }
+    iv_gpu_import zero_f = {0, tex_a};
+    iv_gpu_import null_t = {1, NULL};
+    iv_gpu_import dup_f[2] = {{5, tex_a}, {5, tex_b}};
+    struct {
+      const iv_gpu_import *list;
+      uint32_t count;
+    } bad_lists[5] = {
+        {nine, 9},
+        {NULL, 1},
+        {&zero_f, 1},
+        {&null_t, 1},
+        {dup_f, 2},
+    };
+    for (int bi = 0; bi < 5; ++bi) {
+      uint64_t try_ser = ser1;
+      ULONG ra0 = refs_of(tex_a);
+      CHECK(submit_v2_import_frame(vg, ctx, t, NULL, 0, 1, 0, caps, &try_ser, 0, IV_FULL_FRAME, NULL, 0, NULL, 0, 0,
+                                   NULL, 0, bad_lists[bi].list, bad_lists[bi].count, &lease) == IV_INVALID);
+      CHECK(refs_of(tex_a) == ra0);
+    }
+    // Normal pass at the same next serial still succeeds.
+    CHECK(submit_v2_import_frame(vg, ctx, t, NULL, 0, 1, 0, caps, &ser1, 0, IV_FULL_FRAME, NULL, 0, NULL, 0, 0, NULL, 0,
+                                 NULL, 0, &lease) == IV_OK);
+    CHECK(iv_gpu_retire(vg, &lease) == IV_OK);
+
+    // Exactly IV_MAX_IMPORTS (8) distinct entries with no op referencing them -> IV_OK.
+    {
+      ULONG ra0 = refs_of(tex_a);
+      CHECK(submit_v2_import_frame(vg, ctx, t, NULL, 0, 1, 0, caps, &ser1, 0, IV_FULL_FRAME, NULL, 0, NULL, 0, 0, NULL,
+                                   0, nine, IV_MAX_IMPORTS, &lease) == IV_OK);
+      CHECK(iv_gpu_retire(vg, &lease) == IV_OK);
+      CHECK(refs_of(tex_a) == ra0);
+    }
+
+    // Unknown surface + malformed import list -> IV_STALE (find_surface runs before import list validation).
+    {
+      uint64_t s99 = 0;
+      CHECK(submit_v2_import_frame(vg, ctx, t, NULL, 0, 99, 0, caps, &s99, 0, IV_FULL_FRAME, NULL, 0, NULL, 0, 0, NULL,
+                                   0, NULL, 1, &lease) == IV_STALE);
+    }
+
+    // struct_size tiers:
+    // - smaller than offsetof(iv_gpu_pass, import_count) -> IV_INVALID
+    // - equal to offsetof(iv_gpu_pass, import_count) with bad fields (count=1, imports=NULL) -> IV_OK
+    // - between old and new (offsetof(iv_gpu_pass, imports)) with bad fields (count=1, imports=NULL) -> IV_OK
+    {
+      uint64_t try_ser = ser1;
+      CHECK(submit_v2_import_frame(vg, ctx, t, NULL, 0, 1, 0, caps, &try_ser, 0, IV_FULL_FRAME, NULL, 0, NULL, 0, 0,
+                                   NULL, 0, NULL, 0, &lease,
+                                   (uint32_t)offsetof(iv_gpu_pass, import_count) - 4u) == IV_INVALID);
+      CHECK(submit_v2_import_frame(vg, ctx, t, NULL, 0, 1, 0, caps, &ser1, 0, IV_FULL_FRAME, NULL, 0, NULL, 0, 0, NULL,
+                                   0, NULL, 1, &lease, (uint32_t)offsetof(iv_gpu_pass, import_count)) == IV_OK);
+      CHECK(iv_gpu_retire(vg, &lease) == IV_OK);
+      if (offsetof(iv_gpu_pass, imports) > offsetof(iv_gpu_pass, import_count) &&
+          offsetof(iv_gpu_pass, imports) < sizeof(iv_gpu_pass)) {
+        CHECK(submit_v2_import_frame(vg, ctx, t, NULL, 0, 1, 0, caps, &ser1, 0, IV_FULL_FRAME, NULL, 0, NULL, 0, 0, NULL,
+                                     0, NULL, 1, &lease, (uint32_t)offsetof(iv_gpu_pass, imports)) == IV_OK);
+        CHECK(iv_gpu_retire(vg, &lease) == IV_OK);
+      }
+    }
+
+    // Lost service + malformed import list -> IV_DEVICE_LOST (device_removed runs before import list validation).
+    {
+      iv_gpu *vg_lost = NULL;
+      CHECK(iv_gpu_create(&d, &vg_lost) == IV_OK && vg_lost != NULL);
+      if (vg_lost) {
+        CHECK(iv_gpu_bind(vg_lost, 1, GEN) == IV_OK);
+        uint64_t ls = 0;
+        iv_d3d11_test_fault(F_REMOVED, DXGI_ERROR_DEVICE_REMOVED);
+        CHECK(submit_v2_import_frame(vg_lost, ctx, t, NULL, 0, 1, 0, caps, &ls, 0, IV_FULL_FRAME | IV_FULL_RESOURCES,
+                                     NULL, 0, NULL, 0, 0, NULL, 0, NULL, 1, &lease) == IV_DEVICE_LOST);
+        iv_d3d11_test_fault(0, S_OK);
+        CHECK(iv_gpu_destroy(vg_lost) == IV_OK);
+      }
+    }
+
+    // 3. Main path: seed layer 601 with a known constant color via SHADER_RUN (defining programs 60/61/62 up front),
+    //    then import pat_a into 601 in place and verify byte-for-byte, desc, pending, ident, invariants, context clean,
+    //    and scene draw.
+    uint8_t got[16 * 16 * 4] = {};
+    {
+      const char *hlsl_copy = "float4 invar_frag(float2 uv) { return invar_tex0(uv); }";
+      const char *hlsl_lod2 = "float4 invar_frag(float2 uv) { return invar_tex0_lod(uv, 2.0); }";
+      const char *hlsl_const = "float4 invar_frag(float2 uv) { return float4(0.5, 0.25, 0.75, 1.0); }";
+      iv_op seed_ops[4] = {
+          make_prog_op(60, IV_SHADER_LANG_HLSL, hlsl_copy, (uint32_t)strlen(hlsl_copy)),
+          make_prog_op(61, IV_SHADER_LANG_HLSL, hlsl_lod2, (uint32_t)strlen(hlsl_lod2)),
+          make_prog_op(62, IV_SHADER_LANG_HLSL, hlsl_const, (uint32_t)strlen(hlsl_const)),
+          make_shader_run(62, 601, 16, 16, 0, 0, 0, 0, 0, 0, 1),
+      };
+      CHECK(submit_v2_import_frame(vg, ctx, t, NULL, 0, 1, 0, caps, &ser1, 0, IV_FULL_FRAME, NULL, 0, NULL, 0, seq,
+                                   seed_ops, 4, NULL, 0, &lease) == IV_OK);
+      seq += 4;
+      CHECK(iv_gpu_retire(vg, &lease) == IV_OK);
+      memset(rep, 0, sizeof rep);
+      CHECK(iv_gpu_take_report(vg, rep, sizeof rep) == IV_REPORT_HEADER_BYTES);
+      memset(got, 0, sizeof got);
+      size_t nb_seed = iv_d3d11_test_layer_read_rgba(vg, 601, got, sizeof got);
+      CHECK(nb_seed == 1024);
+      if (nb_seed == 1024) {
+        const uint8_t want_c[4] = {128, 64, 191, 255};
+        int bad_c = 0;
+        for (int p = 0; p < 256; ++p)
+          for (int ch = 0; ch < 4; ++ch)
+            if (abs((int)got[p * 4 + ch] - (int)want_c[ch]) > 1) ++bad_c;
+        CHECK(bad_c == 0);
+      }
+      uintptr_t id601_pre = iv_d3d11_test_layer_ident(vg, 601);
+      CHECK(id601_pre != 0);
+
+      iv_op op = make_layer_import(601, 10, 16, 16, 0);
+      iv_gpu_import imp = {10, tex_a};
+      ULONG ra0 = refs_of(tex_a);
+      uint64_t op_seq = seq++;
+      CHECK(submit_v2_import_frame(vg, ctx, t, NULL, 0, 1, 0, caps, &ser1, 0, IV_FULL_FRAME, NULL, 0, NULL, 0, op_seq,
+                                   &op, 1, &imp, 1, &lease) == IV_OK);
+      iv_d3d11_test_stats st = {};
+      iv_d3d11_test_stats_of(vg, &st);
+      CHECK(st.pending == 1024);
+      CHECK(iv_d3d11_test_check_invariants(vg) == 1);
+      CHECK(iv_d3d11_test_check_context_clean(vg) == 1);
+      CHECK(iv_gpu_retire(vg, &lease) == IV_OK);
+      CHECK(refs_of(tex_a) == ra0);
+      iv_d3d11_test_stats_of(vg, &st);
+      CHECK(st.pending == 0);
+      CHECK(iv_d3d11_test_layer_ident(vg, 601) == id601_pre);
+      memset(rep, 0, sizeof rep);
+      size_t rlen = iv_gpu_take_report(vg, rep, sizeof rep);
+      CHECK(rlen == IV_REPORT_HEADER_BYTES && rd32_le(rep + 4) == 0 && rd64_le(rep + 32) == op_seq);
+
+      memset(got, 0, sizeof got);
+      size_t nb = iv_d3d11_test_layer_read_rgba(vg, 601, got, sizeof got);
+      CHECK(nb == 1024);
+      if (nb == 1024) CHECK(memcmp(got, pat_a_rgba, 1024) == 0);
+      uint32_t lw = 0, lh = 0, lmips = 0, lfmt = 0;
+      CHECK(iv_d3d11_test_layer_desc(vg, 601, &lw, &lh, &lmips, &lfmt, NULL) == 1);
+      CHECK(lw == 16 && lh == 16 && lmips == 1 && lfmt == (uint32_t)DXGI_FORMAT_B8G8R8A8_UNORM);
+
+      // Draw layer 601 into pass target t and verify known points within +/-2.
+      float q[INST];
+      fill_layer_quad(q, 0.0f, 0.0f, 16.0f, 16.0f, 601);
+      CHECK(submit_v2_import_frame(vg, ctx, t, NULL, 0, 1, 0, caps, &ser1, 0, IV_FULL_FRAME, q, 1, NULL, 0, 0, NULL, 0,
+                                   NULL, 0, &lease) == IV_OK);
+      CHECK(iv_gpu_retire(vg, &lease) == IV_OK);
+      uint8_t *px = pixels(t);
+      CHECK(px != NULL);
+      if (px) {
+        const int pts[3][2] = {{2, 3}, {10, 5}, {14, 13}};
+        for (int pi = 0; pi < 3; ++pi) {
+          int x = pts[pi][0], y = pts[pi][1];
+          const uint8_t *p = at(px, x, y);
+          const uint8_t *e = pat_a_bgra + (y * 16 + x) * 4;
+          for (int ch = 0; ch < 4; ++ch) CHECK(abs((int)p[ch] - (int)e[ch]) <= 2);
+        }
+        free(px);
+      }
+
+      // Service releases its reference before iv_gpu_encode returns: a standalone source with refcount 1 drops to 0
+      // immediately upon Release() before iv_gpu_retire(), while the imported layer still holds the copied pixels.
+      ID3D11Texture2D *src_one = make_bgra_tex(dev, 16, 16, pat_b_bgra);
+      CHECK(src_one != NULL);
+      if (src_one) {
+        iv_op op_one = make_layer_import(626, 35, 16, 16, 0);
+        iv_gpu_import imp_one = {35, src_one};
+        CHECK(submit_v2_import_frame(vg, ctx, t, NULL, 0, 1, 0, caps, &ser1, 0, IV_FULL_FRAME, NULL, 0, NULL, 0, seq++,
+                                     &op_one, 1, &imp_one, 1, &lease) == IV_OK);
+        ULONG left = src_one->Release();
+        CHECK(left == 0);
+        CHECK(iv_gpu_retire(vg, &lease) == IV_OK);
+        memset(rep, 0, sizeof rep);
+        CHECK(iv_gpu_take_report(vg, rep, sizeof rep) == IV_REPORT_HEADER_BYTES);
+        memset(got, 0, sizeof got);
+        size_t nb_one = iv_d3d11_test_layer_read_rgba(vg, 626, got, sizeof got);
+        CHECK(nb_one == 1024);
+        if (nb_one == 1024) CHECK(memcmp(got, pat_b_rgba, 1024) == 0);
+      }
+    }
+
+    // 4. Ten soft-failure cases on layer 601 (already pat_a): each reports IV_OP_FAIL_LAYER_IMPORT with aux=frame,
+    //    advances ops_applied, leaves layer 601 ident/desc/pixels untouched, and leaks zero COM refs.
+    {
+      uintptr_t id601 = iv_d3d11_test_layer_ident(vg, 601);
+      CHECK(id601 != 0);
+      IUnknown *u601 = (IUnknown *)id601;
+      if (u601) u601->AddRef();
+      struct {
+        uint32_t frame, w, h;
+        void *tex;
+        int pass_imp;
+        ID3D11Texture2D *bg;
+        uint32_t bg_id;
+        IUnknown *ref_obj;
+      } softs[10] = {
+          {101, 32, 32, NULL, 0, NULL, 0, NULL},                    // (a) missing frame, op 32x32
+          {102, 16, 16, tex_8, 1, NULL, 0, tex_8},                  // (b) 8x8 source for 16x16 op
+          {103, 16, 16, tex_srgb, 1, NULL, 0, tex_srgb},            // (c) BGRA8_UNORM_SRGB
+          {104, 16, 16, tex_arr2, 1, NULL, 0, tex_arr2},            // (d) ArraySize == 2
+          {105, 16, 16, tex_msaa, 1, NULL, 0, tex_msaa},            // (e) 4x MSAA
+          {106, 16, 16, tex_other_dev, 1, NULL, 0, tex_other_dev},  // (f) second D3D11 device
+          {107, 16, 16, buf_not_tex, 1, NULL, 0, buf_not_tex},      // (g) ID3D11Buffer (not texture)
+          {108, W, H, t, 1, NULL, 0, t},                            // (h) alias pass target (matching WxH)
+          {109, 16, 16, tex_bg16, 1, tex_bg16, 50, tex_bg16},       // (i) alias pass backdrop (matching 16x16)
+          {110, 16, 16, (void *)u601, 1, NULL, 0, u601},            // (j) alias target layer 601 (matching 16x16)
+      };
+      for (int si = 0; si < 10; ++si) {
+        if (si == 9 && !u601) continue;
+        iv_op op = make_layer_import(601, softs[si].frame, softs[si].w, softs[si].h, 0);
+        iv_gpu_import imp = {softs[si].frame, softs[si].tex};
+        ULONG r0 = softs[si].ref_obj ? refs_of(softs[si].ref_obj) : 0;
+        uint64_t op_seq = seq++;
+        CHECK(submit_v2_import_frame(vg, ctx, t, softs[si].bg, softs[si].bg_id, 1, 0, caps, &ser1, 0, IV_FULL_FRAME,
+                                     NULL, 0, NULL, 0, op_seq, &op, 1, softs[si].pass_imp ? &imp : NULL,
+                                     softs[si].pass_imp ? 1u : 0u, &lease) == IV_OK);
+        CHECK(iv_gpu_retire(vg, &lease) == IV_OK);
+        if (softs[si].ref_obj) CHECK(refs_of(softs[si].ref_obj) == r0);
+        memset(rep, 0, sizeof rep);
+        size_t rlen = iv_gpu_take_report(vg, rep, sizeof rep);
+        CHECK(rlen == IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES && rd32_le(rep + 4) == 1 &&
+              rd64_le(rep + 32) == op_seq && rd32_le(rep + 56) == IV_OP_FAIL_LAYER_IMPORT &&
+              rd32_le(rep + 60) == (uint32_t)op_seq && rd32_le(rep + 64) == 601 &&
+              rd32_le(rep + 68) == softs[si].frame);
+        CHECK(iv_d3d11_test_layer_ident(vg, 601) == id601);
+        uint32_t lw = 0, lh = 0, lmips = 0, lfmt = 0;
+        CHECK(iv_d3d11_test_layer_desc(vg, 601, &lw, &lh, &lmips, &lfmt, NULL) == 1 && lw == 16 && lh == 16 &&
+              lmips == 1 && lfmt == (uint32_t)DXGI_FORMAT_B8G8R8A8_UNORM);
+        memset(got, 0, sizeof got);
+        size_t nb = iv_d3d11_test_layer_read_rgba(vg, 601, got, sizeof got);
+        CHECK(nb == 1024);
+        if (nb == 1024) CHECK(memcmp(got, pat_a_rgba, 1024) == 0);
+      }
+
+      // Four protected/guarded/tiled MiscFlags soft-failure cases (via one-shot test hook), each followed by a normal
+      // import of the same pat_b source succeeding.
+      const unsigned bad_misc[4] = {
+          (unsigned)D3D11_RESOURCE_MISC_GUARDED,
+          (unsigned)D3D11_RESOURCE_MISC_RESTRICTED_CONTENT,
+          (unsigned)D3D11_RESOURCE_MISC_HW_PROTECTED,
+          (unsigned)D3D11_RESOURCE_MISC_TILED,
+      };
+      for (int mi = 0; mi < 4; ++mi) {
+        uint32_t mframe = (uint32_t)(111 + mi);
+        iv_op op = make_layer_import(601, mframe, 16, 16, 0);
+        iv_gpu_import imp = {mframe, tex_b};
+        ULONG rb0 = refs_of(tex_b);
+        uint64_t op_seq = seq++;
+        iv_d3d11_test_lent_misc_next(bad_misc[mi]);
+        CHECK(submit_v2_import_frame(vg, ctx, t, NULL, 0, 1, 0, caps, &ser1, 0, IV_FULL_FRAME, NULL, 0, NULL, 0, op_seq,
+                                     &op, 1, &imp, 1, &lease) == IV_OK);
+        CHECK(iv_gpu_retire(vg, &lease) == IV_OK);
+        CHECK(refs_of(tex_b) == rb0);
+        memset(rep, 0, sizeof rep);
+        size_t rlen = iv_gpu_take_report(vg, rep, sizeof rep);
+        CHECK(rlen == IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES && rd32_le(rep + 4) == 1 &&
+              rd64_le(rep + 32) == op_seq && rd32_le(rep + 56) == IV_OP_FAIL_LAYER_IMPORT &&
+              rd32_le(rep + 60) == (uint32_t)op_seq && rd32_le(rep + 64) == 601 && rd32_le(rep + 68) == mframe);
+        CHECK(iv_d3d11_test_layer_ident(vg, 601) == id601);
+        memset(got, 0, sizeof got);
+        size_t nb = iv_d3d11_test_layer_read_rgba(vg, 601, got, sizeof got);
+        CHECK(nb == 1024);
+        if (nb == 1024) CHECK(memcmp(got, pat_a_rgba, 1024) == 0);
+
+        // Without setting the hook, the same source succeeds into a fresh layer and matches pat_b byte-for-byte.
+        iv_op ok_op = make_layer_import(625, mframe, 16, 16, 0);
+        rb0 = refs_of(tex_b);
+        uint64_t ok_seq = seq++;
+        CHECK(submit_v2_import_frame(vg, ctx, t, NULL, 0, 1, 0, caps, &ser1, 0, IV_FULL_FRAME, NULL, 0, NULL, 0, ok_seq,
+                                     &ok_op, 1, &imp, 1, &lease) == IV_OK);
+        CHECK(iv_gpu_retire(vg, &lease) == IV_OK);
+        CHECK(refs_of(tex_b) == rb0);
+        memset(rep, 0, sizeof rep);
+        CHECK(iv_gpu_take_report(vg, rep, sizeof rep) == IV_REPORT_HEADER_BYTES);
+        memset(got, 0, sizeof got);
+        nb = iv_d3d11_test_layer_read_rgba(vg, 625, got, sizeof got);
+        CHECK(nb == 1024);
+        if (nb == 1024) CHECK(memcmp(got, pat_b_rgba, 1024) == 0);
+      }
+      if (u601) u601->Release();
+    }
+
+    // 5. Usable sources: 5-level mip texture (mip 0 copied, lower mips ignored) and RT-only (no SRV bind flag).
+    {
+      iv_op ops[2] = {make_layer_import(620, 120, 16, 16, 0), make_layer_import(621, 121, 16, 16, 0)};
+      iv_gpu_import imps[2] = {{120, tex_mip5}, {121, tex_rt_only}};
+      ULONG rm0 = refs_of(tex_mip5), rr0 = refs_of(tex_rt_only);
+      uint64_t op_seq = seq;
+      seq += 2;
+      CHECK(submit_v2_import_frame(vg, ctx, t, NULL, 0, 1, 0, caps, &ser1, 0, IV_FULL_FRAME, NULL, 0, NULL, 0, op_seq,
+                                   ops, 2, imps, 2, &lease) == IV_OK);
+      CHECK(iv_gpu_retire(vg, &lease) == IV_OK);
+      CHECK(refs_of(tex_mip5) == rm0 && refs_of(tex_rt_only) == rr0);
+      memset(rep, 0, sizeof rep);
+      CHECK(iv_gpu_take_report(vg, rep, sizeof rep) == IV_REPORT_HEADER_BYTES);
+      const uint32_t lids_u[2] = {620u, 621u};
+      for (uint32_t lid : lids_u) {
+        memset(got, 0, sizeof got);
+        size_t nb = iv_d3d11_test_layer_read_rgba(vg, lid, got, sizeof got);
+        CHECK(nb == 1024);
+        if (nb == 1024) CHECK(memcmp(got, pat_a_rgba, 1024) == 0);
+      }
+    }
+
+    // 6. Multiple ops & rebuilds:
+    //    - 2 frames in one packet -> 602 (pat_a), 603 (pat_b)
+    //    - same frame into 2 layers -> 604, 605 (both pat_a)
+    //    - same-shape re-import onto 602 -> ident unchanged, content now pat_b
+    //    - shrink 602 from 16x16 to 8x8 -> ident changes, desc 8x8
+    //    - mipmaps toggle on 603 (off -> on -> off), 1x1 with MIPMAPS -> 1 level
+    //    - SHADER_RUN FLOAT16 layer 606 overwritten by import -> BGRA8 + pat_a
+    {
+      iv_op ops[4] = {
+          make_layer_import(602, 20, 16, 16, 0),
+          make_layer_import(603, 21, 16, 16, 0),
+          make_layer_import(604, 20, 16, 16, 0),
+          make_layer_import(605, 20, 16, 16, 0),
+      };
+      iv_gpu_import imps[2] = {{20, tex_a}, {21, tex_b}};
+      ULONG ra0 = refs_of(tex_a), rb0 = refs_of(tex_b);
+      uint64_t op_seq = seq;
+      seq += 4;
+      CHECK(submit_v2_import_frame(vg, ctx, t, NULL, 0, 1, 0, caps, &ser1, 0, IV_FULL_FRAME, NULL, 0, NULL, 0, op_seq,
+                                   ops, 4, imps, 2, &lease) == IV_OK);
+      CHECK(iv_gpu_retire(vg, &lease) == IV_OK);
+      CHECK(refs_of(tex_a) == ra0 && refs_of(tex_b) == rb0);
+      memset(rep, 0, sizeof rep);
+      CHECK(iv_gpu_take_report(vg, rep, sizeof rep) == IV_REPORT_HEADER_BYTES);
+      const uint32_t lids_m[3] = {602u, 604u, 605u};
+      for (uint32_t lid : lids_m) {
+        memset(got, 0, sizeof got);
+        size_t nb = iv_d3d11_test_layer_read_rgba(vg, lid, got, sizeof got);
+        CHECK(nb == 1024);
+        if (nb == 1024) CHECK(memcmp(got, pat_a_rgba, 1024) == 0);
+      }
+      memset(got, 0, sizeof got);
+      size_t nb603 = iv_d3d11_test_layer_read_rgba(vg, 603, got, sizeof got);
+      CHECK(nb603 == 1024);
+      if (nb603 == 1024) CHECK(memcmp(got, pat_b_rgba, 1024) == 0);
+
+      // Same-shape re-import on 602 -> ident unchanged, content = pat_b.
+      uintptr_t id602 = iv_d3d11_test_layer_ident(vg, 602);
+      iv_op re602 = make_layer_import(602, 22, 16, 16, 0);
+      iv_gpu_import imp_b = {22, tex_b};
+      rb0 = refs_of(tex_b);
+      CHECK(submit_v2_import_frame(vg, ctx, t, NULL, 0, 1, 0, caps, &ser1, 0, IV_FULL_FRAME, NULL, 0, NULL, 0, seq++,
+                                   &re602, 1, &imp_b, 1, &lease) == IV_OK);
+      CHECK(iv_gpu_retire(vg, &lease) == IV_OK);
+      CHECK(refs_of(tex_b) == rb0);
+      CHECK(iv_d3d11_test_layer_ident(vg, 602) == id602);
+      memset(got, 0, sizeof got);
+      size_t nb602 = iv_d3d11_test_layer_read_rgba(vg, 602, got, sizeof got);
+      CHECK(nb602 == 1024);
+      if (nb602 == 1024) CHECK(memcmp(got, pat_b_rgba, 1024) == 0);
+
+      // Shrink 602 from 16x16 to 8x8 -> ident changes, desc 8x8, content = pat8.
+      iv_op sh602 = make_layer_import(602, 23, 8, 8, 0);
+      iv_gpu_import imp_8 = {23, tex_8};
+      ULONG r8 = refs_of(tex_8);
+      CHECK(submit_v2_import_frame(vg, ctx, t, NULL, 0, 1, 0, caps, &ser1, 0, IV_FULL_FRAME, NULL, 0, NULL, 0, seq++,
+                                   &sh602, 1, &imp_8, 1, &lease) == IV_OK);
+      CHECK(iv_gpu_retire(vg, &lease) == IV_OK);
+      CHECK(refs_of(tex_8) == r8);
+      CHECK(iv_d3d11_test_layer_ident(vg, 602) != id602);
+      uint32_t lw = 0, lh = 0, lmips = 0, lfmt = 0;
+      CHECK(iv_d3d11_test_layer_desc(vg, 602, &lw, &lh, &lmips, &lfmt, NULL) == 1 && lw == 8 && lh == 8 && lmips == 1);
+      memset(got, 0, sizeof got);
+      nb602 = iv_d3d11_test_layer_read_rgba(vg, 602, got, 256);
+      CHECK(nb602 == 256);
+      if (nb602 == 256) CHECK(memcmp(got, pat8_rgba, 256) == 0);
+
+      // Mipmaps toggle on 603 (1 -> >1 -> 1) and 1x1 with MIPMAPS -> 1 level.
+      iv_op m_on = make_layer_import(603, 24, 16, 16, IV_IMPORT_FLAG_MIPMAPS);
+      iv_gpu_import imp_a24 = {24, tex_a};
+      CHECK(submit_v2_import_frame(vg, ctx, t, NULL, 0, 1, 0, caps, &ser1, 0, IV_FULL_FRAME, NULL, 0, NULL, 0, seq++,
+                                   &m_on, 1, &imp_a24, 1, &lease) == IV_OK);
+      CHECK(iv_gpu_retire(vg, &lease) == IV_OK);
+      CHECK(iv_d3d11_test_layer_desc(vg, 603, &lw, &lh, &lmips, &lfmt, NULL) == 1 && lmips > 1);
+
+      iv_op m_off = make_layer_import(603, 25, 16, 16, 0);
+      iv_gpu_import imp_a25 = {25, tex_a};
+      CHECK(submit_v2_import_frame(vg, ctx, t, NULL, 0, 1, 0, caps, &ser1, 0, IV_FULL_FRAME, NULL, 0, NULL, 0, seq++,
+                                   &m_off, 1, &imp_a25, 1, &lease) == IV_OK);
+      CHECK(iv_gpu_retire(vg, &lease) == IV_OK);
+      CHECK(iv_d3d11_test_layer_desc(vg, 603, &lw, &lh, &lmips, &lfmt, NULL) == 1 && lmips == 1);
+
+      iv_op m_1x1 = make_layer_import(622, 26, 1, 1, IV_IMPORT_FLAG_MIPMAPS);
+      iv_gpu_import imp_1 = {26, tex_1};
+      ULONG r1 = refs_of(tex_1);
+      CHECK(submit_v2_import_frame(vg, ctx, t, NULL, 0, 1, 0, caps, &ser1, 0, IV_FULL_FRAME, NULL, 0, NULL, 0, seq++,
+                                   &m_1x1, 1, &imp_1, 1, &lease) == IV_OK);
+      CHECK(iv_gpu_retire(vg, &lease) == IV_OK);
+      CHECK(refs_of(tex_1) == r1);
+      CHECK(iv_d3d11_test_layer_desc(vg, 622, &lw, &lh, &lmips, &lfmt, NULL) == 1 && lw == 1 && lh == 1 && lmips == 1);
+      memset(got, 0, sizeof got);
+      size_t nb1 = iv_d3d11_test_layer_read_rgba(vg, 622, got, 4);
+      CHECK(nb1 == 4);
+      if (nb1 == 4) CHECK(memcmp(got, px1_rgba, 4) == 0);
+
+      // SHADER_RUN FLOAT16 layer 606 -> overwritten by import -> BGRA8 + pat_a.
+      iv_op f16_op = make_shader_run(62, 606, 16, 16, IV_SHADER_FLAG_FLOAT16, 0, 0, 0, 0, 0, 1);
+      CHECK(submit_v2_import_frame(vg, ctx, t, NULL, 0, 1, 0, caps, &ser1, 0, IV_FULL_FRAME, NULL, 0, NULL, 0, seq++,
+                                   &f16_op, 1, NULL, 0, &lease) == IV_OK);
+      CHECK(iv_gpu_retire(vg, &lease) == IV_OK);
+      CHECK(iv_d3d11_test_layer_desc(vg, 606, &lw, &lh, &lmips, &lfmt, NULL) == 1 &&
+            lfmt == (uint32_t)DXGI_FORMAT_R16G16B16A16_FLOAT);
+
+      iv_op imp606 = make_layer_import(606, 27, 16, 16, 0);
+      iv_gpu_import i27 = {27, tex_a};
+      CHECK(submit_v2_import_frame(vg, ctx, t, NULL, 0, 1, 0, caps, &ser1, 0, IV_FULL_FRAME, NULL, 0, NULL, 0, seq++,
+                                   &imp606, 1, &i27, 1, &lease) == IV_OK);
+      CHECK(iv_gpu_retire(vg, &lease) == IV_OK);
+      CHECK(iv_d3d11_test_layer_desc(vg, 606, &lw, &lh, &lmips, &lfmt, NULL) == 1 &&
+            lfmt == (uint32_t)DXGI_FORMAT_B8G8R8A8_UNORM);
+      memset(got, 0, sizeof got);
+      size_t nb606 = iv_d3d11_test_layer_read_rgba(vg, 606, got, sizeof got);
+      CHECK(nb606 == 1024);
+      if (nb606 == 1024) CHECK(memcmp(got, pat_a_rgba, 1024) == 0);
+    }
+
+    // 7. Consumed in the same packet by SHADER_RUN, MESH_DRAW, and mip-level 2 sampling.
+    //    Seed layer 610 (16x16, mipmapped) with constant color first so skipping GenerateMips reads the old mip 2.
+    {
+      iv_op seed610 = make_shader_run(62, 610, 16, 16, IV_SHADER_FLAG_MIPMAPS, 0, 0, 0, 0, 0, 1);
+      CHECK(submit_v2_import_frame(vg, ctx, t, NULL, 0, 1, 0, caps, &ser1, 0, IV_FULL_FRAME, NULL, 0, NULL, 0, seq++,
+                                   &seed610, 1, NULL, 0, &lease) == IV_OK);
+      CHECK(iv_gpu_retire(vg, &lease) == IV_OK);
+      memset(rep, 0, sizeof rep);
+      CHECK(iv_gpu_take_report(vg, rep, sizeof rep) == IV_REPORT_HEADER_BYTES);
+      uintptr_t id610_pre = iv_d3d11_test_layer_ident(vg, 610);
+      CHECK(id610_pre != 0);
+
+      const float mverts[4 * 4] = {
+          0.0f, 0.0f, 0.0f, 0.0f, 16.0f, 0.0f, 1.0f, 0.0f, 16.0f, 16.0f, 1.0f, 1.0f, 0.0f, 16.0f, 0.0f, 1.0f,
+      };
+      const uint32_t mindices[6] = {0, 1, 2, 0, 2, 3};
+      float mcmd[IV_MESH_CMD_FLOATS];
+      mesh_scene_fill_cmd(mcmd, 0, 6, 0, IV_LAYER_TEX_BASE + 607, 0, 0, 0, 1.0f, 0, 0, 0, 0, 0, 0, 0, 0, 1.0f, 1.0f,
+                          1.0f);
+      iv_op cons[5] = {
+          make_layer_import(607, 30, 16, 16, 0),
+          make_shader_run(60, 608, 16, 16, 0, IV_LAYER_TEX_BASE + 607, 0, 0, 0, 0, 1),
+          make_mesh_draw(609, 16, 16, IV_MESH_FLAG_CLEAR, mverts, 4, mindices, 6, mcmd, 1),
+          make_layer_import(610, 31, 16, 16, IV_IMPORT_FLAG_MIPMAPS),
+          make_shader_run(61, 611, 16, 16, 0, IV_LAYER_TEX_BASE + 610, 0, 0, 0, 0, 1),
+      };
+      iv_gpu_import imps[2] = {{30, tex_a}, {31, tex_solid_blue}};
+      ULONG ra0 = refs_of(tex_a), rb0 = refs_of(tex_solid_blue);
+      CHECK(submit_v2_import_frame(vg, ctx, t, NULL, 0, 1, 0, caps, &ser1, 0, IV_FULL_FRAME, NULL, 0, NULL, 0, seq,
+                                   cons, 5, imps, 2, &lease) == IV_OK);
+      seq += 5;
+      CHECK(iv_gpu_retire(vg, &lease) == IV_OK);
+      CHECK(refs_of(tex_a) == ra0 && refs_of(tex_solid_blue) == rb0);
+      CHECK(iv_d3d11_test_layer_ident(vg, 610) == id610_pre);
+      memset(rep, 0, sizeof rep);
+      CHECK(iv_gpu_take_report(vg, rep, sizeof rep) == IV_REPORT_HEADER_BYTES);
+
+      // 608 (SHADER_RUN) within +/-1 of pat_a_rgba.
+      memset(got, 0, sizeof got);
+      size_t nb = iv_d3d11_test_layer_read_rgba(vg, 608, got, sizeof got);
+      CHECK(nb == 1024);
+      if (nb == 1024) {
+        int bad_px = 0;
+        for (int k = 0; k < 1024; ++k)
+          if (abs((int)got[k] - (int)pat_a_rgba[k]) > 1) ++bad_px;
+        CHECK(bad_px == 0);
+      }
+      // 609 (MESH_DRAW) within +/-2 of pat_a_rgba.
+      memset(got, 0, sizeof got);
+      nb = iv_d3d11_test_layer_read_rgba(vg, 609, got, sizeof got);
+      CHECK(nb == 1024);
+      if (nb == 1024) {
+        int bad_px = 0;
+        for (int k = 0; k < 1024; ++k)
+          if (abs((int)got[k] - (int)pat_a_rgba[k]) > 2) ++bad_px;
+        CHECK(bad_px == 0);
+      }
+      // 611 (SHADER_RUN sampling mip level 2 of 610) within +/-1 of (80, 160, 240, 255).
+      memset(got, 0, sizeof got);
+      nb = iv_d3d11_test_layer_read_rgba(vg, 611, got, sizeof got);
+      CHECK(nb == 1024);
+      if (nb == 1024) {
+        const uint8_t want[4] = {80, 160, 240, 255};
+        int bad_px = 0;
+        for (int p = 0; p < 256; ++p)
+          for (int ch = 0; ch < 4; ++ch)
+            if (abs((int)got[p * 4 + ch] - (int)want[ch]) > 1) ++bad_px;
+        CHECK(bad_px == 0);
+      }
+    }
+
+    // 8. Resend already-applied op (empty import list; and already-applied aliasing op A + new op B in same packet).
+    {
+      uint64_t applied_seq = seq - 5;  // op 607 from above
+      iv_op dup_op = make_layer_import(607, 30, 16, 16, 0);
+      CHECK(submit_v2_import_frame(vg, ctx, t, NULL, 0, 1, 0, caps, &ser1, 0, IV_FULL_FRAME, NULL, 0, NULL, 0,
+                                   applied_seq, &dup_op, 1, NULL, 0, &lease) == IV_OK);
+      CHECK(iv_gpu_retire(vg, &lease) == IV_OK);
+      memset(rep, 0, sizeof rep);
+      CHECK(iv_gpu_take_report(vg, rep, sizeof rep) == IV_REPORT_HEADER_BYTES);
+      memset(got, 0, sizeof got);
+      size_t nb = iv_d3d11_test_layer_read_rgba(vg, 607, got, sizeof got);
+      CHECK(nb == 1024);
+      if (nb == 1024) CHECK(memcmp(got, pat_a_rgba, 1024) == 0);
+
+      // True resend: first apply import A (layer 613, frame 32, 16x16, tex_a), then resend exact A at the same seq
+      // paired with new import B (layer 612, frame 33, 16x16, tex_b), lending pass target t for A's frame -> A is
+      // skipped as already applied, B succeeds, 0 failure records, 613 stays pat_a and 612 equals pat_b.
+      iv_op op_a = make_layer_import(613, 32, 16, 16, 0);
+      iv_gpu_import imp_a = {32, tex_a};
+      ULONG ra0 = refs_of(tex_a);
+      uint64_t seq_a = seq++;
+      CHECK(submit_v2_import_frame(vg, ctx, t, NULL, 0, 1, 0, caps, &ser1, 0, IV_FULL_FRAME, NULL, 0, NULL, 0, seq_a,
+                                   &op_a, 1, &imp_a, 1, &lease) == IV_OK);
+      CHECK(iv_gpu_retire(vg, &lease) == IV_OK);
+      CHECK(refs_of(tex_a) == ra0);
+      memset(rep, 0, sizeof rep);
+      CHECK(iv_gpu_take_report(vg, rep, sizeof rep) == IV_REPORT_HEADER_BYTES && rd64_le(rep + 32) == seq_a);
+
+      iv_op ab[2] = {op_a, make_layer_import(612, 33, 16, 16, 0)};
+      iv_gpu_import imps[2] = {{32, t}, {33, tex_b}};
+      ULONG rt0 = refs_of(t), rb0 = refs_of(tex_b);
+      uint64_t seq_b = seq++;
+      CHECK(submit_v2_import_frame(vg, ctx, t, NULL, 0, 1, 0, caps, &ser1, 0, IV_FULL_FRAME, NULL, 0, NULL, 0, seq_a,
+                                   ab, 2, imps, 2, &lease) == IV_OK);
+      CHECK(iv_gpu_retire(vg, &lease) == IV_OK);
+      CHECK(refs_of(t) == rt0 && refs_of(tex_b) == rb0);
+      memset(rep, 0, sizeof rep);
+      CHECK(iv_gpu_take_report(vg, rep, sizeof rep) == IV_REPORT_HEADER_BYTES && rd32_le(rep + 4) == 0 &&
+            rd64_le(rep + 32) == seq_b);
+      memset(got, 0, sizeof got);
+      nb = iv_d3d11_test_layer_read_rgba(vg, 613, got, sizeof got);
+      CHECK(nb == 1024);
+      if (nb == 1024) CHECK(memcmp(got, pat_a_rgba, 1024) == 0);
+      memset(got, 0, sizeof got);
+      nb = iv_d3d11_test_layer_read_rgba(vg, 612, got, sizeof got);
+      CHECK(nb == 1024);
+      if (nb == 1024) CHECK(memcmp(got, pat_b_rgba, 1024) == 0);
+    }
+
+    // 9. No rollback on carrying-frame failure in draw() (F_RTV) + redraw_gen forces full redraw on surface 1.
+    {
+      // Seed layer 615 with solid red and draw two quads on surface 1.
+      iv_op seed = make_layer_import(615, 40, 16, 16, 0);
+      iv_gpu_import imp_r = {40, tex_solid_red};
+      float quads[2 * INST];
+      fill_layer_quad(quads, 0.0f, 0.0f, 32.0f, 32.0f, 615);
+      fill_layer_quad(quads + INST, 64.0f, 0.0f, 32.0f, 32.0f, 615);
+      CHECK(submit_v2_import_frame(vg, ctx, t, NULL, 0, 1, 0, caps, &ser1, 0, IV_FULL_FRAME, quads, 2, NULL, 0, seq++,
+                                   &seed, 1, &imp_r, 1, &lease) == IV_OK);
+      CHECK(iv_gpu_retire(vg, &lease) == IV_OK);
+      (void)iv_gpu_take_report(vg, rep, sizeof rep);
+
+      // Carrying frame on surface 2 imports solid green into 615, then draw() fails with F_RTV.
+      iv_d3d11_test_ops_stats ost0 = {}, ost1 = {};
+      iv_d3d11_test_ops_stats_of(vg, &ost0);
+      iv_op upd = make_layer_import(615, 41, 16, 16, 0);
+      iv_gpu_import imp_g = {41, tex_solid_green};
+      ULONG rg0 = refs_of(tex_solid_green);
+      uint64_t upd_seq = seq++;
+      iv_d3d11_test_fault(F_RTV, E_OUTOFMEMORY);
+      CHECK(submit_v2_import_frame(vg, ctx, t2, NULL, 0, 2, 0, caps, &ser2, 0, IV_FULL_FRAME, NULL, 0, NULL, 0, upd_seq,
+                                   &upd, 1, &imp_g, 1, &lease) == IV_NO_SPACE);
+      iv_d3d11_test_fault(0, S_OK);
+      CHECK(iv_d3d11_test_fault_hits() == 1);
+      CHECK(refs_of(tex_solid_green) == rg0);
+      CHECK(iv_d3d11_test_check_context_clean(vg) == 1 && iv_d3d11_test_check_invariants(vg) == 1);
+      iv_d3d11_test_ops_stats_of(vg, &ost1);
+      CHECK(ost1.ops_applied == upd_seq && ost1.redraw_gen == ost0.redraw_gen + 1);
+      memset(rep, 0, sizeof rep);
+      size_t rlen = iv_gpu_take_report(vg, rep, sizeof rep);
+      CHECK(rlen == IV_REPORT_HEADER_BYTES && rd32_le(rep + 4) == 0 && rd64_le(rep + 32) == upd_seq);
+      // Surface 1 submits with partial damage only on left quad -> redraw_gen forces full redraw, both turn green.
+      iv_rect dmg_left = {0, 0, 32, 32};
+      CHECK(submit_v2_import_frame(vg, ctx, t, NULL, 0, 1, 0, caps, &ser1, ser1, 0, quads, 2, &dmg_left, 1, 0, NULL, 0,
+                                   NULL, 0, &lease) == IV_OK);
+      CHECK(iv_gpu_retire(vg, &lease) == IV_OK);
+      uint8_t *px = pixels(t);
+      CHECK(px != NULL);
+      if (px) {
+        // pixels() returns BGRA ([1] = G, [2] = R).
+        const uint8_t *left = at(px, 16, 16), *right = at(px, 72, 16);
+        CHECK(left[1] == 255 && left[2] == 0);
+        CHECK(right[1] == 255 && right[2] == 0);
+        free(px);
+      }
+    }
+
+    // 10. Glass capture slot invalidation on same-shape in-place import.
+    {
+      float insts[2 * INST];
+      fill_layer_quad(insts, 0.0f, 0.0f, (float)W, (float)H, 616);
+      fill_glass_inst(insts + INST, 16.0f, 16.0f, 96.0f, 96.0f, 6.0f, -1.0f);
+      iv_op op_r = make_layer_import(616, 45, 16, 16, 0);
+      iv_gpu_import imp_r = {45, tex_solid_red};
+      CHECK(submit_v2_import_frame(vg, ctx, t, NULL, 0, 1, 0, caps, &ser1, 0, IV_FULL_FRAME, insts, 2, NULL, 0, seq++,
+                                   &op_r, 1, &imp_r, 1, &lease) == IV_OK);
+      CHECK(iv_gpu_retire(vg, &lease) == IV_OK);
+      uintptr_t id616 = iv_d3d11_test_layer_ident(vg, 616);
+      CHECK(id616 != 0);
+      uint8_t *f1 = pixels(t);
+      CHECK(f1 != NULL);
+      if (f1) {
+        // pixels() returns BGRA ([1] = G, [2] = R).
+        const uint8_t *p = at(f1, 64, 64);
+        CHECK(p[2] > p[1] + 60 && p[3] == 255);
+        free(f1);
+      }
+      iv_op op_g = make_layer_import(616, 46, 16, 16, 0);
+      iv_gpu_import imp_g = {46, tex_solid_green};
+      CHECK(submit_v2_import_frame(vg, ctx, t, NULL, 0, 1, 0, caps, &ser1, 0, IV_FULL_FRAME, insts, 2, NULL, 0, seq++,
+                                   &op_g, 1, &imp_g, 1, &lease) == IV_OK);
+      CHECK(iv_gpu_retire(vg, &lease) == IV_OK);
+      CHECK(iv_d3d11_test_layer_ident(vg, 616) == id616);
+      uint8_t *f2 = pixels(t);
+      CHECK(f2 != NULL);
+      if (f2) {
+        // pixels() returns BGRA ([1] = G, [2] = R).
+        const uint8_t *p = at(f2, 64, 64);
+        CHECK(p[1] > p[2] + 60 && p[3] == 255);
+        free(f2);
+      }
+    }
+
+    // 11. Hard failures:
+    //     (a) Budget failure (existing 16x16 layer 612 -> shrink to 8x8 when live_bytes too small) -> LAYER_BUDGET & dropped.
+    {
+      CHECK(iv_d3d11_test_layer_ident(vg, 612) != 0);
+      iv_d3d11_test_set_live_bytes(vg, 64);
+      iv_op op_b = make_layer_import(612, 50, 8, 8, 0);
+      iv_gpu_import imp_8 = {50, tex_8};
+      ULONG r8 = refs_of(tex_8);
+      uint64_t bseq = seq++;
+      CHECK(submit_v2_import_frame(vg, ctx, t, NULL, 0, 1, 0, caps, &ser1, 0, IV_FULL_FRAME, NULL, 0, NULL, 0, bseq,
+                                   &op_b, 1, &imp_8, 1, &lease) == IV_OK);
+      CHECK(iv_gpu_retire(vg, &lease) == IV_OK);
+      CHECK(refs_of(tex_8) == r8);
+      memset(rep, 0, sizeof rep);
+      size_t rlen = iv_gpu_take_report(vg, rep, sizeof rep);
+      CHECK(rlen == IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES && rd32_le(rep + 4) == 1 &&
+            rd64_le(rep + 32) == bseq && rd32_le(rep + 56) == IV_OP_FAIL_LAYER_BUDGET &&
+            rd32_le(rep + 60) == (uint32_t)bseq && rd32_le(rep + 64) == 612 && rd32_le(rep + 68) == 0);
+      CHECK(iv_d3d11_test_layer_ident(vg, 612) == 0);
+      iv_d3d11_test_set_live_bytes(vg, IV_GPU_LIVE_BYTES);
+    }
+
+    //     (b) Allocation failure (F_LAYER_TEX E_OUTOFMEMORY, existing 16x16 layer 601 -> shrink to 8x8) -> LAYER_INTERNAL & dropped.
+    {
+      CHECK(iv_d3d11_test_layer_ident(vg, 601) != 0);
+      iv_op op_i = make_layer_import(601, 51, 8, 8, 0);
+      iv_gpu_import imp_8 = {51, tex_8};
+      ULONG r8 = refs_of(tex_8);
+      uint64_t iseq = seq++;
+      iv_d3d11_test_fault(F_LAYER_TEX, E_OUTOFMEMORY);
+      CHECK(submit_v2_import_frame(vg, ctx, t, NULL, 0, 1, 0, caps, &ser1, 0, IV_FULL_FRAME, NULL, 0, NULL, 0, iseq,
+                                   &op_i, 1, &imp_8, 1, &lease) == IV_OK);
+      iv_d3d11_test_fault(0, S_OK);
+      CHECK(iv_d3d11_test_fault_hits() == 1);
+      CHECK(iv_gpu_retire(vg, &lease) == IV_OK);
+      CHECK(refs_of(tex_8) == r8);
+      memset(rep, 0, sizeof rep);
+      size_t rlen = iv_gpu_take_report(vg, rep, sizeof rep);
+      CHECK(rlen == IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES && rd32_le(rep + 4) == 1 &&
+            rd64_le(rep + 32) == iseq && rd32_le(rep + 56) == IV_OP_FAIL_LAYER_INTERNAL &&
+            rd32_le(rep + 60) == (uint32_t)iseq && rd32_le(rep + 64) == 601 && rd32_le(rep + 68) == 0);
+      CHECK(iv_d3d11_test_layer_ident(vg, 601) == 0);
+    }
+
+    CHECK(iv_d3d11_test_check_invariants(vg) == 1 && iv_d3d11_test_check_context_clean(vg) == 1);
+    CHECK(iv_gpu_destroy(vg) == IV_OK);
+  }
+
+  //     (c) Layer table full -> new layer LAYER_LIMIT, existing 16x16 layer 1 rebuilds to 8x8 cleanly.
+  {
+    iv_gpu *vg_lim = NULL;
+    CHECK(iv_gpu_create(&d, &vg_lim) == IV_OK && vg_lim != NULL);
+    if (vg_lim) {
+      CHECK(iv_gpu_bind(vg_lim, 1, GEN) == IV_OK);
+      uint64_t ser = 0;
+      iv_gpu_lease lease = {};
+      uint8_t rep[IV_REPORT_MAX] = {};
+      iv_op seed1 = make_layer_import(1, 59, 16, 16, 0);
+      iv_gpu_import imp59 = {59, tex_a};
+      ULONG ra0 = refs_of(tex_a);
+      CHECK(submit_v2_import_frame(vg_lim, ctx, t, NULL, 0, 1, 0, caps, &ser, 0, IV_FULL_FRAME | IV_FULL_RESOURCES,
+                                   NULL, 0, NULL, 0, 1, &seed1, 1, &imp59, 1, &lease) == IV_OK);
+      CHECK(iv_gpu_retire(vg_lim, &lease) == IV_OK);
+      CHECK(refs_of(tex_a) == ra0);
+      (void)iv_gpu_take_report(vg_lim, rep, sizeof rep);
+
+      iv_d3d11_test_fill_layers(vg_lim, IV_MAX_LAYERS);
+      iv_op ops[2] = {make_layer_import(IV_MAX_LAYERS + 10, 60, 16, 16, 0), make_layer_import(1, 61, 8, 8, 0)};
+      iv_gpu_import imps[2] = {{60, tex_a}, {61, tex_8}};
+      ra0 = refs_of(tex_a);
+      ULONG r8 = refs_of(tex_8);
+      CHECK(submit_v2_import_frame(vg_lim, ctx, t, NULL, 0, 1, 0, caps, &ser, 0, IV_FULL_FRAME, NULL, 0, NULL, 0, 2,
+                                   ops, 2, imps, 2, &lease) == IV_OK);
+      CHECK(iv_gpu_retire(vg_lim, &lease) == IV_OK);
+      CHECK(refs_of(tex_a) == ra0 && refs_of(tex_8) == r8);
+      memset(rep, 0, sizeof rep);
+      size_t rlen = iv_gpu_take_report(vg_lim, rep, sizeof rep);
+      CHECK(rlen == IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES && rd32_le(rep + 4) == 1 &&
+            rd64_le(rep + 32) == 3 && rd32_le(rep + 56) == IV_OP_FAIL_LAYER_LIMIT && rd32_le(rep + 60) == 2 &&
+            rd32_le(rep + 64) == IV_MAX_LAYERS + 10 && rd32_le(rep + 68) == 0);
+      uint32_t lw = 0, lh = 0, lmips = 0, lfmt = 0;
+      CHECK(iv_d3d11_test_layer_desc(vg_lim, 1, &lw, &lh, &lmips, &lfmt, NULL) == 1 && lw == 8 && lh == 8 &&
+            lmips == 1 && lfmt == (uint32_t)DXGI_FORMAT_B8G8R8A8_UNORM);
+      uint8_t got8[8 * 8 * 4] = {};
+      size_t nb8 = iv_d3d11_test_layer_read_rgba(vg_lim, 1, got8, sizeof got8);
+      CHECK(nb8 == 256);
+      if (nb8 == 256) CHECK(memcmp(got8, pat8_rgba, 256) == 0);
+      CHECK(iv_gpu_destroy(vg_lim) == IV_OK);
+    }
+  }
+
+  //     (d) F_LAYER_TEX returns DXGI_ERROR_DEVICE_REMOVED -> IV_DEVICE_LOST, ops_applied stops at prior op, sticky.
+  {
+    iv_gpu *glost = NULL;
+    CHECK(iv_gpu_create(&d, &glost) == IV_OK && glost != NULL);
+    if (glost) {
+      CHECK(iv_gpu_bind(glost, 1, GEN) == IV_OK);
+      uint64_t lser = 0;
+      iv_gpu_lease lease = {};
+      iv_op lost_ops[2] = {make_layer_import(1, 70, 16, 16, 0), make_layer_import(2, 71, 16, 16, 0)};
+      iv_gpu_import imps[2] = {{70, tex_a}, {71, tex_b}};
+      ULONG ra0 = refs_of(tex_a), rb0 = refs_of(tex_b);
+      iv_d3d11_test_fault_after(F_LAYER_TEX, DXGI_ERROR_DEVICE_REMOVED, 1);
+      CHECK(submit_v2_import_frame(glost, ctx, t, NULL, 0, 1, 0, caps, &lser, 0, IV_FULL_FRAME | IV_FULL_RESOURCES,
+                                   NULL, 0, NULL, 0, 1, lost_ops, 2, imps, 2, &lease) == IV_DEVICE_LOST);
+      iv_d3d11_test_fault(0, S_OK);
+      CHECK(iv_d3d11_test_fault_hits() == 1);
+      CHECK(refs_of(tex_a) == ra0 && refs_of(tex_b) == rb0);
+      iv_d3d11_test_ops_stats ost = {};
+      iv_d3d11_test_ops_stats_of(glost, &ost);
+      CHECK(ost.ops_applied == 1 && ost.fail_total == 0);
+      CHECK(submit_v2_import_frame(glost, ctx, t, NULL, 0, 1, 0, caps, &lser, 0, IV_FULL_FRAME, NULL, 0, NULL, 0, 2,
+                                   &lost_ops[1], 1, &imps[1], 1, &lease) == IV_DEVICE_LOST);
+      CHECK(iv_gpu_destroy(glost) == IV_OK);
+    }
+  }
+
+  //     (e) Target lease exceeds pending budget (existing same-shape 64x64 layer, live_bytes=8192) -> LAYER_PENDING & dropped.
+  {
+    iv_gpu *vg_p = NULL;
+    CHECK(iv_gpu_create(&d, &vg_p) == IV_OK && vg_p != NULL);
+    if (vg_p) {
+      CHECK(iv_gpu_bind(vg_p, 1, GEN) == IV_OK);
+      uint64_t ser = 0;
+      iv_gpu_lease lease = {};
+      uint8_t rep[IV_REPORT_MAX] = {};
+      iv_op op1 = make_layer_import(640, 80, 64, 64, 0);
+      iv_gpu_import imp64 = {80, tex_64};
+      ULONG r64 = refs_of(tex_64);
+      CHECK(submit_v2_import_frame(vg_p, ctx, t, NULL, 0, 1, 0, caps, &ser, 0, IV_FULL_FRAME | IV_FULL_RESOURCES, NULL,
+                                   0, NULL, 0, 1, &op1, 1, &imp64, 1, &lease) == IV_OK);
+      CHECK(iv_gpu_retire(vg_p, &lease) == IV_OK);
+      (void)iv_gpu_take_report(vg_p, rep, sizeof rep);
+
+      iv_d3d11_test_set_live_bytes(vg_p, 8192);
+      CHECK(submit_v2_import_frame(vg_p, ctx, t, NULL, 0, 1, 0, caps, &ser, 0, IV_FULL_FRAME, NULL, 0, NULL, 0, 2,
+                                   &op1, 1, &imp64, 1, &lease) == IV_OK);
+      CHECK(iv_gpu_retire(vg_p, &lease) == IV_OK);
+      CHECK(refs_of(tex_64) == r64);
+      memset(rep, 0, sizeof rep);
+      size_t rlen = iv_gpu_take_report(vg_p, rep, sizeof rep);
+      CHECK(rlen == IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES && rd32_le(rep + 4) == 1 &&
+            rd32_le(rep + 56) == IV_OP_FAIL_LAYER_PENDING && rd32_le(rep + 60) == 2 && rd32_le(rep + 64) == 640 &&
+            rd32_le(rep + 68) == 0);
+      CHECK(iv_d3d11_test_layer_desc(vg_p, 640, NULL, NULL, NULL, NULL, NULL) == 0);
+      CHECK(iv_d3d11_test_check_invariants(vg_p) == 1 && iv_d3d11_test_check_context_clean(vg_p) == 1);
+      CHECK(iv_gpu_destroy(vg_p) == IV_OK);
+    }
+  }
+
+  //     (f) Post-copy device lost ([LAYER_DROP, LAYER_IMPORT], dry run rem_calls==3, inject skip=1 -> ops_applied==1).
+  {
+    iv_op ops[2] = {};
+    ops[0].kind = IV_OP_LAYER_DROP;
+    ops[0].u.layer_drop.layer = 649;
+    ops[1] = make_layer_import(650, 90, 16, 16, 0);
+    iv_gpu_import imp = {90, tex_a};
+
+    iv_gpu *vg_dry = NULL;
+    CHECK(iv_gpu_create(&d, &vg_dry) == IV_OK && vg_dry != NULL);
+    if (vg_dry) {
+      CHECK(iv_gpu_bind(vg_dry, 1, GEN) == IV_OK);
+      uint64_t ser = 0;
+      iv_gpu_lease lease = {};
+      (void)iv_d3d11_test_fault_calls(F_REMOVED);
+      CHECK(submit_v2_import_frame(vg_dry, ctx, t, NULL, 0, 1, 0, caps, &ser, 0, IV_FULL_FRAME | IV_FULL_RESOURCES,
+                                   NULL, 0, NULL, 0, 1, ops, 2, &imp, 1, &lease) == IV_OK);
+      int rem_calls = iv_d3d11_test_fault_calls(F_REMOVED);
+      CHECK(rem_calls == 3);
+      CHECK(iv_gpu_retire(vg_dry, &lease) == IV_OK);
+      CHECK(iv_gpu_destroy(vg_dry) == IV_OK);
+    }
+
+    iv_gpu *vg_lost = NULL;
+    CHECK(iv_gpu_create(&d, &vg_lost) == IV_OK && vg_lost != NULL);
+    if (vg_lost) {
+      CHECK(iv_gpu_bind(vg_lost, 1, GEN) == IV_OK);
+      uint64_t ser = 0;
+      iv_gpu_lease lease = {};
+      ULONG ra0 = refs_of(tex_a);
+      iv_d3d11_test_fault_after(F_REMOVED, DXGI_ERROR_DEVICE_REMOVED, 1);
+      iv_result rc = submit_v2_import_frame(vg_lost, ctx, t, NULL, 0, 1, 0, caps, &ser, 0,
+                                            IV_FULL_FRAME | IV_FULL_RESOURCES, NULL, 0, NULL, 0, 1, ops, 2, &imp, 1,
+                                            &lease);
+      iv_d3d11_test_fault(0, S_OK);
+      CHECK(rc == IV_DEVICE_LOST);
+      CHECK(iv_d3d11_test_fault_hits() == 1);
+      CHECK(refs_of(tex_a) == ra0);
+      iv_d3d11_test_ops_stats ost = {};
+      iv_d3d11_test_ops_stats_of(vg_lost, &ost);
+      CHECK(ost.ops_applied == 1 && ost.fail_total == 0);
+      CHECK(submit_v2_import_frame(vg_lost, ctx, t, NULL, 0, 1, 0, caps, &ser, 0, IV_FULL_FRAME | IV_FULL_RESOURCES,
+                                   NULL, 0, NULL, 0, 0, NULL, 0, NULL, 0, &lease) == IV_DEVICE_LOST);
+      CHECK(iv_gpu_destroy(vg_lost) == IV_OK);
+    }
+  }
+
+  if (tex_a) tex_a->Release();
+  if (tex_b) tex_b->Release();
+  if (tex_8) tex_8->Release();
+  if (tex_1) tex_1->Release();
+  if (tex_solid_blue) tex_solid_blue->Release();
+  if (tex_solid_red) tex_solid_red->Release();
+  if (tex_solid_green) tex_solid_green->Release();
+  if (tex_bg16) tex_bg16->Release();
+  if (tex_srgb) tex_srgb->Release();
+  if (tex_arr2) tex_arr2->Release();
+  if (tex_msaa) tex_msaa->Release();
+  if (tex_rt_only) tex_rt_only->Release();
+  if (tex_64) tex_64->Release();
+  if (tex_mip5) tex_mip5->Release();
+  if (buf_not_tex) buf_not_tex->Release();
+  if (tex_other_dev) tex_other_dev->Release();
+  if (ctx2) ctx2->Release();
+  if (dev2) dev2->Release();
+}
+
 int main(void) {
   if (!make_device(&dev, &ctx)) return 1;
   fixtures();
@@ -6686,6 +7809,7 @@ int main(void) {
   if (t) test_v2_g3d_mixed_and_rt_ledger(t);
   if (t && t2) test_v2_g3d_limits_and_failures(t, t2);
   if (t) test_v2_g3d_pixels_and_glass(t);
+  if (t && t2) test_v2_import(t, t2);
   if (t) t->Release();
   if (t2) t2->Release();
   ctx->ClearState();

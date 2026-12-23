@@ -2,8 +2,8 @@
 // Windows renderer's own core and passes (win_d3d_core.h, win_d3d_passes.h), nothing of a window. Each surface keeps
 // its replica of the guest's atlas and images, a lease holds what a frame drew from till the host retires it, and
 // every texture the service makes is counted against live_bytes. Granted: IV_CAP_BACKDROP on wire v1, plus
-// IV_CAP_SHADER (HLSL), IV_CAP_LAYER, IV_CAP_MESH and IV_CAP_GPU3D on wire v2 (IV_CAP_IMPORT returns
-// IV_UNSUPPORTED). A device removed or reset is IV_DEVICE_LOST, kept till the service is destroyed.
+// IV_CAP_SHADER (HLSL), IV_CAP_LAYER, IV_CAP_MESH, IV_CAP_GPU3D and IV_CAP_IMPORT on wire v2. A device removed or
+// reset is IV_DEVICE_LOST, kept till the service is destroyed.
 #include "iv_gpu.h"
 // The retained groups' entry points (groups.h, through the passes) under names of their own, so the service links
 // beside a producer that holds them (iv_host.c, remote_win.cpp); it never takes a group.
@@ -239,6 +239,8 @@ static int fault_at, fault_skip, fault_hits;
 static int fault_calls[32];
 static HRESULT fault_hr;
 static int poison_next_mesh_dst;
+static unsigned lent_misc_next;
+extern "C" void iv_d3d11_test_lent_misc_next(unsigned flags) { lent_misc_next = flags; }
 static HRESULT fault(int at) {
   if (at > 0 && at < 32) ++fault_calls[at];
   if (fault_at != at) return S_OK;
@@ -749,9 +751,10 @@ extern "C" iv_result iv_gpu_create(const iv_gpu_device *d, iv_gpu **out) {
   if (d->abi_version == IV_WIRE_V1) {
     if (d->capabilities & ~(uint32_t)IV_CAP_BACKDROP) return IV_UNSUPPORTED;
   } else {
-    uint32_t allowed = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D;
+    uint32_t allowed = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D | IV_CAP_IMPORT;
     if (d->capabilities & ~allowed) return IV_UNSUPPORTED;
-    if ((d->capabilities & (IV_CAP_LAYER | IV_CAP_MESH)) && !(d->capabilities & IV_CAP_SHADER)) return IV_UNSUPPORTED;
+    if ((d->capabilities & (IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_IMPORT)) && !(d->capabilities & IV_CAP_SHADER))
+      return IV_UNSUPPORTED;
     if ((d->capabilities & IV_CAP_GPU3D) &&
         ((d->capabilities & (IV_CAP_SHADER | IV_CAP_LAYER)) != (IV_CAP_SHADER | IV_CAP_LAYER)))
       return IV_UNSUPPORTED;
@@ -1496,8 +1499,81 @@ static int g3d_lookup_tex(void *ctx, int32_t tid, mb_gpu3d_host_texture *out) {
   return 1;
 }
 
-static iv_result exec_ops(iv_gpu *g, IvSurface *s, const iv_frame *f, size_t *reserve, int *quota_stopped,
-                          int *gap_seen, int *layer_mutated) {
+struct IvLent {
+  const iv_gpu_import *list;
+  uint32_t count;
+  IUnknown *target_id, *backdrop_id;
+};
+
+static ID3D11Texture2D *lent_source(iv_gpu *g, const IvLent *lent, uint32_t frame, uint32_t w, uint32_t h,
+                                    const IvRes *dst) {
+  if (!lent || !lent->count || !lent->list) return NULL;
+  void *raw = NULL;
+  for (uint32_t i = 0; i < lent->count; ++i) {
+    if (lent->list[i].frame == frame) {
+      raw = lent->list[i].texture;
+      break;
+    }
+  }
+  if (!raw) return NULL;
+  ID3D11Texture2D *t = texture_of(raw);
+  if (!t) return NULL;
+  if (!on_device(g, t)) {
+    t->Release();
+    return NULL;
+  }
+  D3D11_TEXTURE2D_DESC td;
+  t->GetDesc(&td);
+  UINT misc = td.MiscFlags;
+#ifdef IV_D3D11_TEST
+  if (lent_misc_next) {
+    misc |= (UINT)lent_misc_next;
+    lent_misc_next = 0;
+  }
+#endif
+  if (misc & (D3D11_RESOURCE_MISC_GUARDED | D3D11_RESOURCE_MISC_RESTRICTED_CONTENT |
+              D3D11_RESOURCE_MISC_HW_PROTECTED | D3D11_RESOURCE_MISC_TILED)) {
+    t->Release();
+    return NULL;
+  }
+  if (td.Format != DXGI_FORMAT_B8G8R8A8_UNORM) {
+    t->Release();
+    return NULL;
+  }
+  if (td.SampleDesc.Count != 1) {
+    t->Release();
+    return NULL;
+  }
+  if (td.ArraySize != 1) {
+    t->Release();
+    return NULL;
+  }
+  if (td.Width != w || td.Height != h) {
+    t->Release();
+    return NULL;
+  }
+  IUnknown *id = ident(t);
+  if (!id) {
+    t->Release();
+    return NULL;
+  }
+  if (id == lent->target_id) {
+    t->Release();
+    return NULL;
+  }
+  if (lent->backdrop_id && id == lent->backdrop_id) {
+    t->Release();
+    return NULL;
+  }
+  if (dst && dst->t && id == ident(dst->t)) {
+    t->Release();
+    return NULL;
+  }
+  return t;
+}
+
+static iv_result exec_ops(iv_gpu *g, IvSurface *s, const iv_frame *f, const IvLent *lent, size_t *reserve,
+                          int *quota_stopped, int *gap_seen, int *layer_mutated) {
   G3dCurGuard g3d_guard(g);
   if (!f->op_count) return IV_OK;
   if (f->ops_first_seq > g->ops_applied && f->ops_first_seq - g->ops_applied > 1) {
@@ -1595,6 +1671,74 @@ static iv_result exec_ops(iv_gpu *g, IvSurface *s, const iv_frame *f, size_t *re
       applied_any = 1;
     } else if (op.kind == IV_OP_LAYER_DROP) {
       if (layer_drop(g, op.u.layer_drop.layer)) *layer_mutated = 1;
+      g->ops_applied = seq;
+      applied_any = 1;
+    } else if (op.kind == IV_OP_LAYER_IMPORT) {
+      const auto *li = &op.u.layer_import;
+      uint32_t lat = 0;
+      IvLayer *existing = layer_find(g, li->layer, &lat);
+      int mips = (li->flags & IV_IMPORT_FLAG_MIPMAPS) && (li->width > 1 || li->height > 1) ? 1 : 0;
+      ID3D11Texture2D *src = lent_source(g, lent, li->frame, li->width, li->height, existing ? existing->r : NULL);
+      if (!src) {
+        record_op_failure(g, IV_OP_FAIL_LAYER_IMPORT, seq_lo, li->layer, li->frame);
+        g->ops_applied = seq;
+        applied_any = 1;
+        continue;
+      }
+      IvRes *target_res = NULL;
+      int target_new = 0;
+      if (existing && existing->r->w == li->width && existing->r->h == li->height && existing->r->f16 == 0 &&
+          existing->r->mips == mips) {
+        target_res = existing->r;
+      } else {
+        if (!existing && g->n_layers >= IV_MAX_LAYERS) {
+          src->Release();
+          record_op_failure(g, IV_OP_FAIL_LAYER_LIMIT, seq_lo, li->layer, 0);
+          g->ops_applied = seq;
+          applied_any = 1;
+          continue;
+        }
+        size_t need = layer_mip_bytes(li->width, li->height, 0, mips);
+        size_t old_bytes = existing ? existing->r->bytes : 0;
+        size_t live_after = g->bytes - old_bytes;
+        size_t pend_total = g->pending + *reserve;
+        size_t high = pend_total > live_after ? pend_total : live_after;
+        if (need > room(g->live_bytes, high)) {
+          src->Release();
+          if (existing && layer_drop(g, li->layer)) *layer_mutated = 1;
+          record_op_failure(g, IV_OP_FAIL_LAYER_BUDGET, seq_lo, li->layer, 0);
+          g->ops_applied = seq;
+          applied_any = 1;
+          continue;
+        }
+        target_res = layer_make(g, li->width, li->height, 0, mips);
+        if (!target_res) {
+          src->Release();
+          if (g->lost) return IV_DEVICE_LOST;
+          if (existing && layer_drop(g, li->layer)) *layer_mutated = 1;
+          record_op_failure(g, IV_OP_FAIL_LAYER_INTERNAL, seq_lo, li->layer, 0);
+          g->ops_applied = seq;
+          applied_any = 1;
+          continue;
+        }
+        target_new = 1;
+      }
+      if (!track_layer(g, target_res, *reserve)) {
+        src->Release();
+        if (target_new) res_maybe_free(target_res);
+        if (existing && layer_drop(g, li->layer)) *layer_mutated = 1;
+        record_op_failure(g, IV_OP_FAIL_LAYER_PENDING, seq_lo, li->layer, 0);
+        g->ops_applied = seq;
+        applied_any = 1;
+        continue;
+      }
+      if (target_new) layer_commit(g, li->layer, existing, lat, target_res);
+      win_d3d_passes_slots_invalidate_layer(&g->passes, (int32_t)li->layer);
+      *layer_mutated = 1;
+      g->ctx->CopySubresourceRegion(target_res->t, 0, 0, 0, 0, src, 0, NULL);
+      if (target_res->mips) g->ctx->GenerateMips(target_res->srv);
+      src->Release();
+      if (device_removed(g)) return IV_DEVICE_LOST;
       g->ops_applied = seq;
       applied_any = 1;
     } else if (op.kind == IV_OP_SHADER_RUN) {
@@ -2483,15 +2627,15 @@ static iv_result exec_ops(iv_gpu *g, IvSurface *s, const iv_frame *f, size_t *re
         applied_any = 1;
       }
     }
-    // Only IV_OP_LAYER_IMPORT cannot reach here: iv_wire_decode gates every op against
-    // the negotiated capabilities, and this device grants SHADER | LAYER | MESH | GPU3D.
+    // Every op kind that iv_wire_op_read can emit is handled above.
   }
   if (!applied_any) g->report_dirty = 1;
   return IV_OK;
 }
 
 static iv_result encode(iv_gpu *g, IvSurface *s, IvSlot *slot, const iv_gpu_pass *pass, const uint8_t *packet,
-                        size_t length, ID3D11Texture2D *target, ID3D11Texture2D *bg, iv_gpu_lease *out) {
+                        size_t length, ID3D11Texture2D *target, ID3D11Texture2D *bg, const iv_gpu_import *imports,
+                        uint32_t import_count, iv_gpu_lease *out) {
   if (!target) return IV_INVALID;
   D3D11_TEXTURE2D_DESC td, bd;
   target->GetDesc(&td);
@@ -2629,7 +2773,8 @@ static iv_result encode(iv_gpu *g, IvSurface *s, IvSlot *slot, const iv_gpu_pass
   }
   int quota_stopped = 0, gap_seen = 0, layer_mutated = 0;
   if ((g->capabilities & IV_CAP_SHADER) && f.op_count) {
-    result = exec_ops(g, s, &f, &reserve, &quota_stopped, &gap_seen, &layer_mutated);
+    IvLent lent = {imports, import_count, target_id, bg ? ident(bg) : NULL};
+    result = exec_ops(g, s, &f, &lent, &reserve, &quota_stopped, &gap_seen, &layer_mutated);
     if (result != IV_OK) {
       track_let_go(g);
       if (bsrv) bsrv->Release();
@@ -2691,10 +2836,25 @@ extern "C" iv_result iv_gpu_encode(iv_gpu *g, const iv_gpu_pass *pass, const uin
   if (pass->backend != IV_GPU_D3D11) return IV_UNSUPPORTED;
   // (lost: said before anything else of the pass is looked at, every time)
   if (device_removed(g)) return IV_DEVICE_LOST;
-  // (IV_CAP_IMPORT is never granted here)
-  if (pass->struct_size >= sizeof(*pass) && pass->import_count) return IV_INVALID;
   IvSurface *s = find_surface(g, pass->surface);
   if (!s) return IV_STALE;
+  uint32_t import_count = 0;
+  const iv_gpu_import *imports = NULL;
+  if (pass->struct_size >= sizeof(*pass)) {
+    import_count = pass->import_count;
+    imports = pass->imports;
+  }
+  if (import_count > 0) {
+    if (!(g->capabilities & IV_CAP_IMPORT)) return IV_INVALID;
+    if (import_count > IV_MAX_IMPORTS) return IV_INVALID;
+    if (!imports) return IV_INVALID;
+    for (uint32_t i = 0; i < import_count; ++i) {
+      if (imports[i].frame == 0) return IV_INVALID;
+      if (!imports[i].texture) return IV_INVALID;
+      for (uint32_t j = 0; j < i; ++j)
+        if (imports[j].frame == imports[i].frame) return IV_INVALID;
+    }
+  }
   if (length > IV_MAX_BYTES) return IV_LIMIT;
   IvSlot *slot = &s->slot[pass->slot];
   if (slot->busy) return IV_NO_SPACE;
@@ -2703,7 +2863,7 @@ extern "C" iv_result iv_gpu_encode(iv_gpu *g, const iv_gpu_pass *pass, const uin
   ID3D11Texture2D *bg = texture_of(pass->native.d3d11.backdrop);
   iv_result result = pass->native.d3d11.backdrop && !bg
                          ? IV_INVALID
-                         : encode(g, s, slot, pass, packet, length, target, bg, out);
+                         : encode(g, s, slot, pass, packet, length, target, bg, imports, import_count, out);
   if (bg) bg->Release();
   if (target) target->Release();
   return result;
