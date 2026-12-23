@@ -10138,7 +10138,7 @@ fn Tree::withins_settled(self : Tree) -> Unit {
   }
   // (what takes input changed with nothing else to lay out: which column's bar the pointer is along told now, at the
   // change's end)
-  if self.committing == 0 && !self.standing && !self.withins_passing && self.bars_due {
+  if self.committing == 0 && !self.standing && !self.withins_passing && self.bars_due && !self.after_pending() {
     self.pointer_still_holds()
     self.withins_passing = true
     self.bars_near_told()
@@ -10197,7 +10197,7 @@ fn Tree::withins_restored(self : Tree) -> Unit {
     })
     self.standing = was_standing
   }
-  if !self.withins_passing && self.bars_due {
+  if !self.withins_passing && self.bars_due && !self.after_pending() {
     self.pointer_still_holds()
     self.withins_passing = true
     self.bars_near_told()
@@ -18243,6 +18243,11 @@ fn Tree::event_said_once(self : Tree, at : Double, said : () -> Unit, f : () -> 
   if !self.defer_event_settle {
     self.withins_owed_now()
   }
+  // Finish a previous change before opening an input that will hit-test
+  // the tree. Its own bring_to runs inside the event and cannot do this.
+  if brings && self.observe is Some(book) && book.after is Some(_) && !book.running_after {
+    self.bring_to(at)
+  }
   self.settle(at)
   let was = self.cause_at
   if was < 0.0 {
@@ -19828,7 +19833,8 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
   // told marked done in this same pass, again till nothing it tells is told otherwise: what it marked all done, as one
   // change's whole)
   // (inside a pass that tells it as it ends: what this one placed or saw change left for that one, nothing told here)
-  if !self.withins_passing && self.pointer_tail != self.laid_depth {
+  if !self.withins_passing && (self.pointer_tail != self.laid_depth ||
+    (self.after_pending() && (!self.withins_at.is_empty() || !self.bar_cols.is_empty()))) {
     if placing {
       self.pointer_again = true
     }
@@ -26352,7 +26358,9 @@ fn Tree::follow_point_once(self : Tree, x : Double, y : Double, then : (Target) 
   // (the pointer moved: what it is over as this is first told told so after `then`, View::on_pointer_moved, whoever
   // follows it (Tree::point_at, what hosts the tree); what comes under it after as the layout or the order changes, or
   // the same point followed again, not)
-  let moved = x >= 0.0 && y >= 0.0 && (self.pointer_x != x || self.pointer_y != y || self.moves_are_held())
+  let owed = self.observe is Some(book) && book.move_owed
+  if owed && self.observe is Some(book) { book.move_owed = false }
+  let moved = x >= 0.0 && y >= 0.0 && (owed || self.pointer_x != x || self.pointer_y != y || self.moves_are_held())
   guard self.pointer_now(x, y) && !self.gone else { return }
   // (the point followed now followed again, the pointer not moved, nothing a point hits changed since it was found
   // (`hits`), what it was over as it was found, its finding asked no View::takes (what one says may change with what
@@ -27049,6 +27057,7 @@ fn Tree::point_kept_clean(self : Tree) -> Bool {
 ///|
 /// What follows the point let go (Tree::follow_point): told nothing more.
 fn Tree::point_stopped(self : Tree) -> Unit {
+  if self.observe is Some(book) { book.move_owed = false }
   // (what is being made to follow one no longer the one: Tree::follow_point)
   self.point_said = self.point_said + 1
   self.point_found_none()

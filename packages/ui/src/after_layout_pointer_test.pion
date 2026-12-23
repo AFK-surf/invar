@@ -1,0 +1,177 @@
+// Three rows 40 high under a block of 40, the pointer still on `a`. Its press takes the block away: laid out, the rows are 40
+// further up, `b` where the pointer is; `after_layout` puts them back where they stood before anything is drawn.
+fn hover_after_press(within : Bool, moving~ : Bool = false, cancel~ : Bool = false, nested~ : Bool = false) -> String {
+  let first = signals::signal(true)
+  let off = signals::signal(0.0)
+  let ran = signals::ref_new(false)
+  let told : Array[String] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(col) {
+      col.show(fn() { first.get() }, fn(b) { b.height(40.0) }, at_once=true)
+      for name in ["a", "b", "c"] {
+        col.box(fn(row) {
+          row.height(40.0)
+          if !within {
+            row.drawn_off(fn() { (0.0, off.get()) })
+          } else {
+            row.offset(fn() { (0.0, off.get()) })
+          }
+          row.says(Some(view::said(view::Role::Button, label=name))).on_press(fn() {
+            first.set(false)
+            let stop = root.after_layout(fn() {
+              ran.v = true
+              if nested {
+                off.set(10.0)
+                root.laid_window_now()
+                root.after_layout(fn() { off.set(40.0) })
+              } else {
+                off.set(40.0)
+              }
+            })
+            if cancel { stop() }
+          })
+          row.reacts(fn() { if within { row.pointer_within() } else { row.pointed() } }, fn(over) { if over { told.push(name) } }, at_start=false)
+        })
+      }
+    })
+  }, w=200.0, h=200.0)
+  t.frame()
+  t.move_to(50.0, 60.0)
+  t.frame()
+  t.touch(0, 50.0, 60.0)
+  t.touch(2, 50.0, 60.0)
+  if moving {
+    debug_assert(!ran.v, "still queued")
+    t.touch(1, 50.0, 100.0)
+    let moved = told.join(",")
+    debug_assert(moved == "a,b", "moved over \{moved}")
+  }
+  t.frame()
+  t.frame()
+  let result = told.join(",")
+  t.dispose()
+  result
+}
+
+test "after layout, still pointer: pointed is what is drawn under it" {
+  let s = hover_after_press(false)
+  debug_assert(s == "a", "over \{s}")
+}
+
+test "after layout, still pointer: pointer_within is what is drawn under it" {
+  let s = hover_after_press(true)
+  debug_assert(s == "a", "over \{s}")
+}
+
+test "after layout, still pointer: a cancelled callback leaves the new target under the pointer" {
+  for within in [true, false] {
+    let s = hover_after_press(within, cancel=true)
+    debug_assert(s == "a,b", "within=\{within} over \{s}")
+  }
+}
+
+test "after layout, still pointer: a nested measurement cannot publish an intermediate hit" {
+  for within in [true, false] {
+    let s = hover_after_press(within, nested=true)
+    debug_assert(s == "a", "within=\{within} over \{s}")
+  }
+}
+
+test "after layout, moving pointer: a real move reaches the drawn row before the next frame" {
+  for within in [true, false] {
+    let s = hover_after_press(within, moving=true)
+    debug_assert(s == "a,b", "within=\{within} over \{s}")
+  }
+}
+
+fn hover_during_drag(within : Bool, batched : Bool) -> String {
+  let height = signals::signal(40.0)
+  let off = signals::signal(0.0)
+  let told : Array[String] = []
+  let moved = signals::ref_new(false)
+  let t = Tester::tree(fn(root) {
+    let spacer = root.box(fn(b) { b.height(fn() { Some(height.get()) }) })
+    for name in ["a", "b", "c"] {
+      root.box(fn(row) {
+        row.height(40.0).offset(fn() { (0.0, off.get()) })
+        row.says(Some(view::said(view::Role::Button, label=name)))
+        row.on_drag(fn(d) {
+          if d.kind is view::DragIs::Moved && !moved.v {
+            moved.v = true
+            if batched { height.set(0.0) } else { spacer.height(0.0) }
+            root.after_layout(fn() { off.set(40.0) })
+          }
+        })
+        row.reacts(fn() { if within { row.pointer_within() } else { row.pointed() } }, fn(over) { if over { told.push(name) } }, at_start=false)
+      })
+    }
+  }, w=200.0, h=200.0)
+  t.frame()
+  t.move_to(50.0, 60.0)
+  t.touch(0, 50.0, 60.0)
+  if batched { pointer_in(1, 55.0, 60.0, 0, 0, more=true) }
+  t.touch(1, 60.0, 60.0)
+  t.frame()
+  debug_assert(moved.v && off.get() == 40.0, "drag settled")
+  let result = told.join(",")
+  t.touch(2, 60.0, 60.0)
+  t.dispose()
+  result
+}
+
+test "after layout, drag: a move changing layout waits for the offset" {
+  for within in [false, true] {
+    let s = hover_during_drag(within, false)
+    debug_assert(s == "a", "within=\{within} over \{s}")
+  }
+}
+
+test "after layout, drag: the last move sees the offset queued by the batch" {
+  for within in [false, true] {
+    let s = hover_during_drag(within, true)
+    debug_assert(s == "a", "within=\{within} over \{s}")
+  }
+}
+
+fn drag_across_rows(bar : Bool, batch : Int) -> Unit {
+  let first = signals::signal(true)
+  let told : Array[String] = []
+  let moves : Array[String] = []
+  let t = Tester::tree(fn(root) {
+    root.show(fn() { first.get() }, fn(b) { b.height(40.0) }, at_once=true)
+    for name in ["a", "b", "c", "d"] {
+      root.box(fn(row) {
+        row.size(100.0, 40.0)
+        row.on_pointer_moved(fn() { moves.push(name) })
+        row.on_drag(fn(d) {
+          if d.kind is view::DragIs::Moved && first.get() {
+            first.set(false)
+            root.after_layout(fn() { () })
+          }
+        })
+        row.reacts(fn() { if bar { row.bar_near(16.0) } else { row.pointer_within() } }, fn(on) { if on { told.push(name) } }, at_start=false)
+      })
+    }
+  }, w=200.0, h=200.0)
+  t.frame()
+  t.move_to(95.0, 60.0)
+  t.touch(0, 95.0, 60.0)
+  // A frame can also close a batch before its final sample arrives.
+  if batch != 0 { pointer_in(1, 95.0, if batch == 1 { 100.0 } else { 140.0 }, 0, 0, more=true) }
+  if batch != 2 { t.touch(1, 95.0, 140.0) }
+  t.frame()
+  t.frame()
+  let seen = told.join(",")
+  let moved = moves.join(",")
+  t.touch(2, 95.0, 140.0)
+  t.dispose()
+  debug_assert(seen == "a,d" && moved == "a,d", "batch=\{batch} over \{seen} moved \{moved}")
+}
+
+test "after layout, drag across rows: pointer_within and movement agree" {
+  for batch in 0..<3 { drag_across_rows(false, batch) }
+}
+
+test "after layout, drag across rows: bar_near and movement agree" {
+  for batch in 0..<3 { drag_across_rows(true, batch) }
+}

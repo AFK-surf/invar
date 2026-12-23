@@ -15093,6 +15093,12 @@ fn view_pointed(bring? : Bool) -> Unit {
 /// other side told it is over nothing of its: the old views' pointer nowhere (what they lit lit no longer), the tree's
 /// point gone. What it was worked out against kept (view_point_seen), for a still pointer.
 fn view_point_tell(tree : view::Tree, over? : Bool) -> Unit {
+  // A drag can queue placement work in the very move being reported.
+  // Keep the latest position and refresh hover and the cursor together.
+  if view_point.v is Some(_) && !tree.hand_ready(point=view_point.v) {
+    view_point_owed.v = true
+    return
+  }
   // (what the old views take a pointer at, where the tree has them now, before anything is found under it: whether one
   // takes it there (old_takes_own) and what of it is under it, as a press there is, old_hits_place; no pointer, none)
   if view_point.v is Some(_) {
@@ -17200,6 +17206,7 @@ fn view_hand_at(tree : view::Tree, at : Double) -> Unit {
       if at >= tree.brought_at() {
         tree.bring_to(at)
       }
+      guard tree.hand_ready() else { return }
       // (view_hand_at is a Tree::on_hand internal callback, also reachable via public Tree::at; never re-enter view_event)
       tree.event(at, fn() { view_point_tell(tree) })
     }
