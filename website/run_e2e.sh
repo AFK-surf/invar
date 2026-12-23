@@ -52,7 +52,8 @@ step "fmt"
 #                  and `slider_hand` (lg::Slider touch/mouse E2E in Studio, in parallel with `app_build`)
 #     on `app_build`: `menu_probe` (a small app of `ui`'s wasm32 CAS entries), then `menu_host` (the right click's menu)
 #     on `app_build,site_bundler,lg_web`: `bundle_page` (dist bundle + check_page.mjs)
-#     on `bundle_page`: balanced hero, players and opening checks (a and b on smaller pools)
+#     on `bundle_page`: balanced hero, players and opening checks (a and b on smaller pools); listed before `menu_host`
+#                       so they take browser slots ahead of the short right-click probe once ready (keeping `slider_hand` early)
 # - Off-critical-path unit tests & static audits (nice -n 5, two at a time on a four-core runner):
 #     `test_site`, `test_app`, `test_phone`, `audit_web` (single consolidated reactive audit for website/app + website/phone_demo)
 # (pionc's CAS takes writers at once: CI's jobs share one already; the whole repository's audit runs in linux-x86_64.)
@@ -117,6 +118,7 @@ together --pool browser="$browser_slots" --pool background=2 \
   ' sh "$TMPD" "$ROOT_DIR" :: \
   browser/slider_hand@lg_web node website/e2e/slider_hand.mjs "$TMPD/lg_web" :: \
   menu_probe@app_build sh -c 'PIONC="$1" python3 scripts/invar web build --pkg scripts/web_menu_probe --out "$2/menu_probe" --json >/dev/null' sh "$PIONC" "$TMPD" :: \
+  "$@" :: \
   browser/menu_host@menu_probe node website/e2e/menu_host.mjs "$TMPD/menu_probe" :: \
   bundle_page@app_build,site_bundler,lg_web sh -c '
     set -eu
@@ -125,7 +127,6 @@ together --pool browser="$browser_slots" --pool background=2 \
     (cd "$TMPD" && "$TMPD/invar_site" "$TMPD/dist" --app-dir "$TMPD/app" --studio-dir "$TMPD/lg_web" --pion-url https://pion.run --src "$ROOT_DIR/website") >/dev/null
     node website/check_page.mjs "$TMPD/dist" website
   ' sh "$TMPD" "$ROOT_DIR" :: \
-  "$@" :: \
   background/test_site nice -n 5 "$PIONC" test website :: \
   background/test_app nice -n 5 "$PIONC" test website/app :: \
   background/test_phone nice -n 5 "$PIONC" test website/phone_demo :: \
