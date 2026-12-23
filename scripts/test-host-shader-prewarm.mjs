@@ -374,7 +374,7 @@ function makeMockGl({ parallel, fenceSync = false, failLink = null, f16 = null, 
   };
 }
 
-function makeBrowser({ parallel = true, fenceSync = false, webdriver = false, search = '', failLink = null, onFrame = null, onBootStage = null, f16 = null, completionStatus = null, syncStatus = null, useIdle = true, nowRef = null, idleDeadline = null, fenceReturnsNull = null, ctx2d = null } = {}, hostSource = source) {
+function makeBrowser({ parallel = true, fenceSync = false, webdriver = false, search = '', failLink = null, onFrame = null, onBootStage = null, f16 = null, completionStatus = null, syncStatus = null, useIdle = true, nowRef = null, idleDeadline = null, fenceReturnsNull = null, ctx2d = null, besideParallel = parallel } = {}, hostSource = source) {
   const element = () => ({
     style: {},
     attributes: [],
@@ -467,7 +467,7 @@ function makeBrowser({ parallel = true, fenceSync = false, webdriver = false, se
     cancelAnimationFrame: cancelMainRaf,
     getComputedStyle: () => ({ backgroundColor: '' }),
     open() {
-      const pgl = makeMockGl({ parallel, fenceSync, failLink, completionStatus });
+      const pgl = makeMockGl({ parallel: besideParallel, fenceSync, failLink, completionStatus });
       const pcanvas = {
         ...element(),
         width: 0,
@@ -2482,14 +2482,12 @@ test('prewarm yields while frames are actively presenting and stops cleanly if C
   assert.equal(b2.pendingTasks().length, 0);
 });
 
-test('glyphs drawn ahead wait while a prewarm link is in flight and are drawn once it is done', () => {
-  const nowRef = { now: 100 };
-  let fills = 0;
-  const ctx2d = {
+function glyphInkCanvas(onFill) {
+  return {
     font: '', fillStyle: '', textBaseline: '',
     measureText: () => ({ width: 8, actualBoundingBoxLeft: 1, actualBoundingBoxRight: 7, actualBoundingBoxAscent: 10, actualBoundingBoxDescent: 3 }),
     clearRect() {},
-    fillText() { fills++; },
+    fillText() { onFill(); },
     getImageData(x, y, w, h) {
       // (ink a pixel in from every edge: already trimmed, glyphTrim keeps it as read)
       const data = new Uint8ClampedArray(w * h * 4);
@@ -2497,25 +2495,52 @@ test('glyphs drawn ahead wait while a prewarm link is in flight and are drawn on
       return { data, width: w, height: h };
     },
   };
-  let completeNow = true;
-  const b = makeBrowser({ parallel: true, completionStatus: () => completeNow, nowRef, ctx2d });
+}
+
+test('glyphs are drawn ahead while a prewarm link runs off the main thread (KHR)', () => {
+  const nowRef = { now: 100 };
+  let fills = 0, completeNow = true;
+  const b = makeBrowser({ parallel: true, completionStatus: () => completeNow, nowRef, ctx2d: glyphInkCanvas(() => fills++) });
   b.H.present(frameOf(makeInst(0)), 1, 1, 1, 1);
   const links = b.gl.count('linkProgram');
   completeNow = false;
   nowRef.now = 1000;
   b.runNextTask();
   assert.equal(b.gl.count('linkProgram'), links + 1, 'a prewarm link in flight');
-  const k = b.H.textKey('a', 16, 400, 0);
-  b.H.glyphsAhead(Int32Array.of(k), 1);
+  b.H.glyphsAhead(Int32Array.of(b.H.textKey('a', 16, 400, 0)), 1);
   assert.equal(b.H.glyphAheadStats().queued, 1);
   b.drainTasks(12);
+  assert.equal(b.gl.count('linkProgram'), links + 1, 'the link is still in flight');
+  assert.equal(fills, 1, 'drawn while the link is in flight');
+  assert.equal(b.H.glyphAheadStats().entries, 1);
+  assert.equal(b.mainRafs.length, 0, 'never asked for a frame');
+});
+
+test('glyphs drawn ahead wait while a prewarm link is in flight without KHR and are drawn once it is done', () => {
+  const nowRef = { now: 100 };
+  let fills = 0, ready = true;
+  const b = makeBrowser({
+    parallel: false, fenceSync: true, nowRef, syncStatus: () => ready, ctx2d: glyphInkCanvas(() => fills++),
+    idleDeadline: () => ({ didTimeout: false, timeRemaining: () => 20 }),
+  });
+  b.H.renderInfo = () => 'Apple M5 Max';
+  const { glass } = makeNonKhrGlassFrame();
+  assert.equal(b.H.present(frameOf(makeInst(0), glass), 2, 1, 1, 1), 'presented');
+  const links = b.gl.count('linkProgram');
+  ready = false;
+  nowRef.now = b.pendingTasks()[0].due;
+  for (let i = 0; i < 20 && b.gl.count('linkProgram') === links; i++) b.runNextTask();
+  assert.equal(b.gl.count('linkProgram'), links + 1, 'a prewarm link in flight');
+  fills = 0;
+  // (long after the frame shown: only the link holds them back)
+  nowRef.now += 500;
+  b.H.glyphsAhead(Int32Array.of(b.H.textKey('a', 16, 400, 0)), 1);
+  b.drainTasks(12);
   assert.equal(fills, 0, 'nothing drawn ahead while the link is in flight');
-  assert.equal(b.H.glyphAheadStats().entries, 0);
   assert.equal(b.H.glyphAheadStats().queued, 1, 'still waiting');
-  completeNow = true;
+  ready = true;
   b.drainTasks(600);
   assert.equal(fills, 1, 'drawn once the prewarm is done');
-  assert.equal(b.H.glyphAheadStats().entries, 1);
   assert.equal(b.mainRafs.length, 0, 'never asked for a frame');
 });
 
@@ -2560,6 +2585,39 @@ test('glyphs drawn ahead wait while a window beside the page has just presented'
   nowRef.now += 200;
   b.drainTasks(600);
   assert.equal(fills, 1, 'drawn once every window is quiet');
+});
+
+test("a link in flight holds glyphs drawn ahead back by its own window's extension, not the page's", async () => {
+  const nowRef = { now: 100 };
+  let fills = 0, popupWid = 0, done = true;
+  const b = makeBrowser({
+    parallel: false, besideParallel: true, fenceSync: true, nowRef, ctx2d: glyphInkCanvas(() => fills++),
+    completionStatus: () => done, syncStatus: () => done,
+    idleDeadline: () => ({ didTimeout: false, timeRemaining: () => 20 }),
+    onFrame(H) { if (popupWid && H.windows(4, 0, '') === popupWid) H.present(frameOf(makeInst(0)), 1, 1, 1, 1); },
+  });
+  b.H.renderInfo = () => 'Apple M5 Max';
+  await flushMicrotasks();
+  b.H.present(frameOf(makeInst(0)), 1, 1, 1, 1);
+  nowRef.now += 1000;
+  b.drainTasks(600);
+  popupWid = b.H.windows(1, 0, JSON.stringify({ title: 'aux', w: 200, h: 200 }));
+  assert.ok(popupWid > 0, 'a window opened beside the page');
+  const popup = b.popups[0];
+  const links = () => popup.gl.count('linkProgram');
+  b.H.requestFrame();
+  while (popup.rafs.length) popup.rafs.shift()(nowRef.now);
+  const before = links();
+  done = false;
+  nowRef.now += 1000;
+  for (let i = 0; i < 40 && links() === before; i++) b.runNextTask();
+  assert.equal(links(), before + 1, 'a link of the window beside in flight');
+  fills = 0;
+  nowRef.now += 500;
+  b.H.glyphsAhead(Int32Array.of(b.H.textKey('a', 16, 400, 0)), 1);
+  b.drainTasks(12);
+  assert.equal(links(), before + 1, 'the link is still in flight');
+  assert.equal(fills, 1, 'drawn while it is: the page itself has no extension, the window beside has');
 });
 
 // Get the actual vertex object attached to each instance program (including pending links).
@@ -4029,7 +4087,6 @@ test('non-KHR idle prewarm follows the glass cap with the full variant of each s
 
   // A later present schedules nothing more: every follow-up is done.
   ready = true;
-  nowRef.now += 1000;
   assert.equal(b.H.present(frameOf(card, glass, menu), 4, 1, 1, 1), 'presented');
   assert.equal(b.pendingTasks().length, 0, 'nothing left to warm: a present schedules no task');
   b.drainTasks(50);
