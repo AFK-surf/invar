@@ -320,9 +320,8 @@ static void racing(void) {
   printf("racing: ok\n");
 }
 
-// shape_line as it was before its fast paths (the reference: each cluster found by
-// rangeOfComposedCharacterSequenceAtIndex, each caret asked of CTLineGetOffsetForStringIndex, every key interned
-// from its string), which shape_line must match to within 1e-6 on every string, style and weight below.
+// The reference takes the next glyph position for simple ASCII pairs, Core Text carets
+// elsewhere. Ask NSString for every cluster and intern every key from its string.
 static double ref_offset_at(CTLineRef line, NSString *s, NSUInteger len, NSUInteger i) {
   while (i < len && takes_no_room([s characterAtIndex:i])) i++;
   return CTLineGetOffsetForStringIndex(line, (CFIndex)i, NULL);
@@ -335,6 +334,9 @@ static int32_t shape_line_ref(const unichar *text, int32_t len, double size, int
   CTLineRef line = make_line(s, f, style);
   uint8_t *from = calloc((size_t)len + 1, 1);
   int any_rtl = 0;
+  BOOL use_positions = !(style & 128);
+  for (int j = 0; j < len; j++) if (takes_no_room(text[j])) use_positions = NO;
+  uint8_t *pair = calloc((size_t)len + 1, 1);
   double *glyph_adv = calloc((size_t)len + 1, sizeof(double));
   double *glyph_x = malloc(sizeof(double) * ((size_t)len + 1));
   for (int32_t j = 0; j <= len; j++) glyph_x[j] = NAN;
@@ -347,6 +349,18 @@ static int32_t shape_line_ref(const unichar *text, int32_t len, double size, int
     CTRunGetStringIndices(run, CFRangeMake(0, 0), idx);
     CTRunGetPositions(run, CFRangeMake(0, 0), pos);
     if (CTRunGetStatus(run) & kCTRunStatusRightToLeft) any_rtl = 1;
+    CFRange span = CTRunGetStringRange(run);
+    BOOL simple = gc == span.length && span.location >= 0 && span.location + span.length <= len
+                  && !(CTRunGetStatus(run) & (kCTRunStatusNonMonotonic | kCTRunStatusHasNonIdentityMatrix));
+    for (CFIndex g = 0; g < gc; g++) {
+      if (idx[g] != span.location + g) simple = NO;
+      if (g && pos[g].x <= pos[g-1].x &&
+          !(pos[g].x == pos[g-1].x && idx[g-1] >= 0 && idx[g-1] < len && text[idx[g-1]] == '\n')) use_positions = NO;
+    }
+    if (simple) for (CFIndex g = 1; g < gc; g++) {
+      unichar a = text[idx[g-1]], b = text[idx[g]];
+      if (a >= ' ' && a <= '~' && b >= ' ' && b <= '~') pair[idx[g]] = 1;
+    }
     for (CFIndex g = 0; g < gc; g++) {
       if (idx[g] < 0 || idx[g] >= len) continue;
       from[idx[g]] = 1;
@@ -366,6 +380,9 @@ static int32_t shape_line_ref(const unichar *text, int32_t len, double size, int
     if (r.location != i) x0 = ref_offset_at(line, s, (NSUInteger)len, r.location);
     double start_x = x0;
     double x1 = ref_offset_at(line, s, (NSUInteger)len, r.location + r.length);
+    NSUInteger next = NSMaxRange(r);
+    if (use_positions && !any_rtl && r.length == 1 && pair[next] &&
+        [s rangeOfComposedCharacterSequenceAtIndex:next].length == 1) x1 = glyph_x[next];
     double adv = x1 - x0;
     x0 = x1;
     if (any_rtl) {
@@ -401,6 +418,7 @@ static int32_t shape_line_ref(const unichar *text, int32_t len, double size, int
     k++;
     i = r.location + r.length;
   }
+  free(pair);
   free(from);
   free(glyph_adv);
   free(glyph_x);
@@ -422,6 +440,12 @@ static NSArray<NSString *> *parity_corpus(void) {
     @"Hello, world!",
     @"AVATAR WAVE To The Office official offline difficult",
     @"fi fl ffi ffl ff fj",
+    @"Today Type AVATAR Av To Ty 7.5 F, P.",
+    @"「Today」", @"“Today”", @"中\u0301To",
+    @"中To かなTo 你是Owner",
+    @"To\u0301",
+    @"To אבג",
+    @"To fi To",
     @"0123456789 1111 8888 0:01 40:08",
     @"The quick brown fox jumps over the lazy dog.",
     @"const x = foo(bar, 123); // comment: a->b != c",
@@ -525,7 +549,7 @@ static void shape_parity(void) {
 }
 
 // Multi-font, autospace on/off, tabular/proportional/diagonal-fractions, CJK punctuation, and cross-run parity check
-// against shape_line_ref (verifies probed kern_mode, run_end_x, CJK trailing punctuation, diagonal fractions, and
+// against shape_line_ref (verifies kerned ASCII positions, run_end_x, CJK trailing punctuation, diagonal fractions, and
 // line-end fast paths across system and installed font families).
 static void shape_parity_fonts(void) {
   NSArray<NSString *> *corpus = @[
@@ -1433,7 +1457,7 @@ static void detached_edges(void) {
     shape_guard g = {mb_host_atlas_generation(), atomic_load(&face_epoch), atomic_load(&sweep_epoch)};
     c.guard = &g;
     c.aborted = 0;
-    int32_t k = shape_line_ctx(&c, buf, (int32_t)len, 15.0, 400, 7 << 8, out, 64);
+    int32_t k = shape_line_ctx(&c, buf, (int32_t)len, 15.0, 400, 7 << 8, out, 64, NULL);
     CHECK(k > 0 && !c.aborted, "(%d) under a guard that holds: %d", what, k);
     if (what == 0) mb_host_face_set_ligatures(7, 0);
     else if (what == 1) mb_text_set_scale(text_scale + 1.0);
@@ -1444,7 +1468,7 @@ static void detached_edges(void) {
     int n0 = entries_n();
     NSUInteger keys0 = keys.count;
     // (new words at a new size: every key made anew)
-    k = shape_line_ctx(&c, buf, (int32_t)len, 21.5 + what, 400, 7 << 8, out, 64);
+    k = shape_line_ctx(&c, buf, (int32_t)len, 21.5 + what, 400, 7 << 8, out, 64, NULL);
     CHECK(k == -1 && c.aborted, "(%d) a guard no longer holding shaped %d", what, k);
     CHECK(entries_n() == n0 && keys.count == keys0, "(%d) a guard no longer holding made keys (%d -> %d)", what, n0,
           entries_n());
@@ -2935,6 +2959,56 @@ static void han_cache(void) {
   if (failed == f0) printf("han_cache: ok\n");
 }
 
+// An ASCII letter is drawn at its cluster origin. Its ink there is the run glyph's own ink,
+// even when Core Text puts an insertion caret partway through the pair adjustment.
+static void kerned_ink(void) {
+  for (NSString *s in @[@"Today", @"Type", @"AVATAR", @"「To」", @"“Type”", @"中\u0301To"]) {
+    ink_case c = {0};
+    uint32_t *base;
+    c.text = mb_str(s, &base);
+    c.gen = mb_host_atlas_generation();
+    pthread_t thread;
+    pthread_create(&thread, NULL, ink_thread, &c);
+    pthread_join(thread, NULL);
+    CTFontRef f = font_for(24, 400, 0);
+    CTLineRef line = make_line(s, f, 0);
+    CFArrayRef runs = CTLineGetGlyphRuns(line);
+    CHECK(c.count > 0, "%s: no clusters", s.UTF8String);
+    double pen = 0;
+    int checked = 0;
+    for (int i = 0; i < c.count; i++) {
+      double *row = c.out + 7*i;
+      CFIndex j = (CFIndex)row[0];
+      // Compare ASCII pairs within a run. Leading punctuation can have its own offset and font.
+      if ([s characterAtIndex:j] < 128 && (j == 0 || [s characterAtIndex:j-1] < 128)) {
+        for (CFIndex r = 0; r < CFArrayGetCount(runs); r++) {
+          CTRunRef run = CFArrayGetValueAtIndex(runs, r);
+          CFRange span = CTRunGetStringRange(run);
+          if (j < span.location || j >= span.location + span.length) continue;
+          if (span.length != CTRunGetGlyphCount(run)) break;
+          CFRange range = CFRangeMake(j - span.location, 1);
+          CGGlyph glyph;
+          CGPoint pos;
+          CTRunGetGlyphs(run, range, &glyph);
+          CTRunGetPositions(run, range, &pos);
+          CTFontRef face = CFDictionaryGetValue(CTRunGetAttributes(run), kCTFontAttributeName);
+          CGRect ink = CTFontGetBoundingRectsForGlyphs(face, kCTFontOrientationHorizontal, &glyph, NULL, 1);
+          CHECK(fabs(row[3] - CGRectGetMinX(ink)) < 1e-5 && fabs(row[5] - CGRectGetMaxX(ink)) < 1e-5,
+                "%s[%d] ink offset %g", s.UTF8String, i, row[3] - CGRectGetMinX(ink));
+          CHECK(fabs(pen - pos.x) < 1e-5, "%s[%d] origin %g, glyph %g", s.UTF8String, i, pen, pos.x);
+          checked++;
+          break;
+        }
+      }
+      pen += row[2];
+    }
+    CHECK(checked > 0, "%s: no pair checked", s.UTF8String);
+    CHECK(fabs(pen - CTLineGetTypographicBounds(line, NULL, NULL, NULL)) < 1e-5, "%s width", s.UTF8String);
+    CFRelease(line);
+    free(base);
+  }
+}
+
 static void glyph_ink_boxes(void) {
   ink_case c = {0};
   uint32_t *base;
@@ -3091,6 +3165,7 @@ int main(void) {
     detached_local_keys();
     detached_cold_warm();
     detached_stress();
+    kerned_ink();
     glyph_ink_boxes();
     alloc_and_ref_guards();
   }

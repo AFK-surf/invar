@@ -1251,7 +1251,6 @@ struct bmp_keys {
   uint64_t used;  // when last asked (bmp_tick)
   int *pages[256];
   uint8_t ascii_nom_ready;
-  uint8_t kern_mode;         // 0: unprobed, 1: half-kern split, 2: next_x, 3: Core Text's own (probe_kern_mode)
   uint8_t mono_ascii_state;  // 0: unprobed, 1: verified uniform mono ASCII, 2: rejected
   double mono_adv;           // verified uniform advance for printable ASCII 0x20..0x7E
   uint8_t tab_num_state;     // 0: unprobed, 1: verified tabular numerics (probe_tab_num), 2: rejected
@@ -1283,7 +1282,6 @@ static void bmp_cache_free(void) { ctx_bmp_cache_free(&main_ctx); }
 // (what is learned of a font's shaping, forgotten)
 static void bmp_forget_learned(bmp_keys *b) {
   b->ascii_nom_ready = 0;
-  b->kern_mode = 0;
   b->mono_ascii_state = 0;
   b->mono_adv = 0.0;
   b->tab_num_state = 0;
@@ -1325,7 +1323,6 @@ static const double *bmp_ascii_nom(bmp_keys *bk, CTFontRef f) {
       }
     }
     bk->ascii_nom_ready = 1;
-    bk->kern_mode = 0;
   }
   return bk->ascii_nom;
 }
@@ -1705,54 +1702,6 @@ static int probe_tab_num(bmp_keys *bk, font_entry *fe, int style) {
   return 0;
 }
 
-// How Core Text puts the caret between two kerned ASCII letters of this font (kern_mode), proven once as the font is
-// first shaped in from a line of kerned pairs, never learned from the words that happen to come first: 1 halfway into
-// the kerning (the first letter's nominal advance split with the next's place), 2 at the next letter's glyph, 3 neither
-// (each such caret asked of Core Text). The first pair of the line whose two rules disagree by more than 1e-4 decides
-// it; a font that kerns none of them, or sets the line otherwise than one run of its own glyphs, takes 3.
-#define KERN_PROBE "AVATAR To Wa Yo Te Vo LT Ty P. F, fail hover wave"
-static void probe_kern_mode(bmp_keys *bk, font_entry *fe, int style) {
-  enum { KP_LEN = (int)sizeof(KERN_PROBE) - 1 };
-  unichar pu[KP_LEN];
-  for (int i = 0; i < KP_LEN; i++) pu[i] = (unichar)KERN_PROBE[i];
-  CTFontRef f = fe->font;
-  const double *nom = bk->ascii_nom;
-  uint8_t mode = 3;
-  CFStringRef pcf = CFStringCreateWithCharactersNoCopy(NULL, pu, KP_LEN, kCFAllocatorNull);
-  CTLineRef line = make_line_cached_entry(pcf, fe, style);
-  CFArrayRef runs = CTLineGetGlyphRuns(line);
-  if (CFArrayGetCount(runs) == 1) {
-    CTRunRef run = CFArrayGetValueAtIndex(runs, 0);
-    CTRunStatus st = CTRunGetStatus(run);
-    CFIndex gc = CTRunGetGlyphCount(run);
-    CTFontRef rf = (CTFontRef)CFDictionaryGetValue(CTRunGetAttributes(run), kCTFontAttributeName);
-    if (!(st & (kCTRunStatusRightToLeft | kCTRunStatusNonMonotonic | kCTRunStatusHasNonIdentityMatrix))
-        && gc == KP_LEN && (rf == f || (rf && CFEqual(rf, f)))) {
-      CFIndex pidx[KP_LEN];
-      CGPoint ppos[KP_LEN];
-      CGGlyph pgs[KP_LEN];
-      CTRunGetStringIndices(run, CFRangeMake(0, KP_LEN), pidx);
-      CTRunGetPositions(run, CFRangeMake(0, KP_LEN), ppos);
-      CTRunGetGlyphs(run, CFRangeMake(0, KP_LEN), pgs);
-      for (int g = 0; g + 1 < KP_LEN; g++) {
-        unichar c = pu[g];
-        if (pidx[g] != g || pidx[g + 1] != g + 1) break;
-        if (pgs[g] == 0 || pgs[g] != bk->ascii_glyph[c] || isnan(nom[c])) continue;
-        double step = ppos[g + 1].x - ppos[g].x;
-        if (fabs(step - nom[c]) < 1e-6 || !(step > 0)) continue;
-        double half = 0.5 * (ppos[g].x + ppos[g + 1].x + nom[c]);
-        if (fabs(half - ppos[g + 1].x) <= 1e-4) continue;
-        double x1 = CTLineGetOffsetForStringIndex(line, (CFIndex)(g + 1), NULL);
-        mode = fabs(x1 - half) < 1e-5 ? 1 : fabs(x1 - ppos[g + 1].x) < 1e-5 ? 2 : 3;
-        break;
-      }
-    }
-  }
-  CFRelease(line);
-  CFRelease(pcf);
-  bk->kern_mode = mode;
-}
-
 // Every proportional string is shaped by Core Text as a whole line. A fast path for printable ASCII in proportional
 // faces (each character's advance and each pair's kerning learned once) was given up: Core Text kerns a letter by what
 // is on both sides of it (macOS 27's system font: the "a" of "fail" 0.09 narrower than of "ail", the "v" of "hover"
@@ -1766,7 +1715,7 @@ static void probe_kern_mode(bmp_keys *bk, font_entry *fe, int style) {
 // tables learned the same of the font. -1 where the guard stopped holding as a font or key was made (nothing of it
 // kept).
 static int32_t shape_line_ctx(shape_ctx *cx, const unichar *u, int32_t len, double size, int32_t weight, int32_t style,
-                              double *out, int32_t cap) {
+                              double *out, int32_t cap, double **origins) {
   if (len <= 0 || cap <= 0) return 0;
   int flags = scan_line_flags(u, len);
   bmp_keys *bk = ctx_bmp_for(cx, size, weight, style);
@@ -1834,7 +1783,7 @@ static int32_t shape_line_ctx(shape_ctx *cx, const unichar *u, int32_t len, doub
   // - simple[j]: 0 = not 1-to-1 monotonic identity-matrix LTR, 1 = simple (non-ASCII/fallback/run>=254),
   //              2..255 = simple in primary-font run r = tag - 2
   // - glyph_ok[j]: whether character j's shaped glyph ID matches bk->ascii_glyph[u[j]]
-  // - glyph_adv[j]: visual glyph advance sum (used for RTL lines)
+  // - glyph_adv[j]: visual advances on RTL lines, cluster origins for ink boxes on simple LTR lines
   // - glyph_x[j]: leftmost glyph x position for character j (NAN: none)
   // - run_end_x[j]: exact pen x after the final glyph of a 1-to-1 or single-glyph LTR run ending at j (NAN: interior)
   size_t need_chars = (size_t)len + 1;
@@ -1863,17 +1812,16 @@ static int32_t shape_line_ctx(shape_ctx *cx, const unichar *u, int32_t len, doub
     glyph_x[j] = NAN;
     run_end_x[j] = NAN;
   }
-  // Only the system monospaced face (face_id == 0) is guaranteed fixed-width without kerning; a user-configured face
-  // slot with style & 2 may be proportional, so it goes through the nominal-advance + kern_mode path.
+  // A user-configured face with style & 2 may still be proportional.
   // Keep diagonal fractions (style & 128) off the ASCII nominal-advance path so fraction ligatures stay intact.
   int mono = (style & 2) != 0 && fe->face == 0;
   const double *nom = (!has_no_room && !mono && !(style & 128)) ? bmp_ascii_nom(bk, f) : NULL;
-  if (nom && bk->kern_mode == 0) probe_kern_mode(bk, fe, style);
   // TAB_NUM_CHARS in a font probe_tab_num proved: their shaped glyphs and advances are its, not the cmap's nominal ones
   // (the proportional digits' glyphs a tabular font does not draw)
   int tab_ok = (style & 32) && bk->tab_num_state == 1;
   int any_rtl = 0;
   int any_nonpos = 0;
+  int nonincreasing_run = 0;
   int seen_glyph_run = 0;
   int runs_contig = 1;
   CFIndex expect_loc = 0;
@@ -1918,6 +1866,7 @@ static int32_t shape_line_ctx(shape_ctx *cx, const unichar *u, int32_t len, doub
       if (!rtl && g > 0 && pos[g].x <= pos[g - 1].x) {
         if (!(pos[g].x == pos[g - 1].x && idx[g - 1] >= 0 && idx[g - 1] < len && u[idx[g - 1]] == '\n')) {
           any_nonpos = 1;
+          nonincreasing_run = 1;
         }
       }
       if (ci < 0 || ci >= len) continue;
@@ -1925,7 +1874,6 @@ static int32_t shape_line_ctx(shape_ctx *cx, const unichar *u, int32_t len, doub
       if (isnan(glyph_x[ci]) || pos[g].x < glyph_x[ci]) glyph_x[ci] = pos[g].x;
     }
     if (run_1to1 && rr.location >= 0 && rr.location + rr.length <= len) {
-      int run_shifted = (r > 0 && (!runs_contig || isnan(prev_run_end) || fabs(pos[0].x - prev_run_end) > 1e-5));
       if (r > 0 && !isnan(prev_run_end) && pos[0].x < prev_run_end - 1e-5) any_nonpos = 1;
       if (!has_no_room && !any_rtl) {
         CGSize last_adv;
@@ -1939,7 +1887,7 @@ static int32_t shape_line_ctx(shape_ctx *cx, const unichar *u, int32_t len, doub
         prev_run_end = NAN;
       }
       // Encode 1-to-1 LTR run membership in simple[j]: 1 = simple (non-ASCII, fallback font, or run >= 254),
-      // 2..255 = simple and shaped with primary font `f` in run r = tag - 2 (eligible for ASCII caret fast path).
+      // 2..255 = simple and shaped with primary font `f` in run r = tag - 2 (eligible for nominal-width checks).
       // Only query CTRunGetAttributes when the run can contain a printable ASCII pair (zero overhead on CJK runs).
       uint8_t tag = 1;
       if (r < 254 && rr.length >= 2 && (u[rr.location] == '\n' || (u[rr.location] >= 0x20 && u[rr.location] <= 0x7E))) {
@@ -1958,10 +1906,7 @@ static int32_t shape_line_ctx(shape_ctx *cx, const unichar *u, int32_t len, doub
               int ts = tab_ok ? tab_num_slot(uc) : -1;
               if (uc >= 0x20 && uc <= 0x7E && gs[g] != 0
                   && gs[g] == (ts >= 0 ? bk->tab_glyph[ts] : bk->ascii_glyph[uc])) {
-                // 2 = run-start glyph shifted by autospace (including right after leading '\n's at pos[0].x):
-                // unkerned fast path only; kerned falls back to Core Text.
-                int at_shifted_start = run_shifted && (g == 0 || (u[rr.location + g - 1] == '\n' && pos[g].x == pos[0].x));
-                glyph_ok[rr.location + g] = at_shifted_start ? 2 : 1;
+                glyph_ok[rr.location + g] = 1;
               }
             }
           }
@@ -1992,6 +1937,13 @@ static int32_t shape_line_ctx(shape_ctx *cx, const unichar *u, int32_t len, doub
   int32_t k = 0;
   NSUInteger i = 0;
   int fast_caret = !has_no_room && !any_rtl && !any_nonpos && n_runs > 0;
+  // Leading punctuation can start away from zero. A previous run can also end with
+  // zero advance. Both rule out fast_caret, but neither changes an ASCII pair's
+  // positions inside a one-to-one run.
+  int ascii_pairs = !has_no_room && !any_rtl && !nonincreasing_run && !(style & 128);
+  // Ink boxes need exactly the same origin as the drawing. On these LTR lines the scratch
+  // for RTL advances is free. Its lifetime extends to the next shape on this thread.
+  if (origins && (fast_caret || ascii_pairs)) *origins = glyph_adv;
   // a cluster starts where the one before it ended
   double x0 = fast_caret ? 0.0 : offset_at(line, u, (NSUInteger)len, 0);
   while (i < (NSUInteger)len && k < cap) {
@@ -2004,16 +1956,24 @@ static int32_t shape_line_ctx(shape_ctx *cx, const unichar *u, int32_t len, doub
     }
     unichar c = u[r.location];
     double start_x = x0;
+    if (origins && (fast_caret || ascii_pairs)) glyph_adv[k] = start_x;
     NSUInteger next_i = r.location + r.length;
     double x1;
     // Avoid CTLineGetOffsetForStringIndex on simple 1-to-1 LTR boundaries and single-glyph run ends (including
     // embedded emoji): even a single call forces Core Text to lazily construct the whole line's caret table. Run
     // boundaries use run_end_x (preserving macOS 27 autospace dx on the following run), line end uses run_end_x /
-    // CTLineGetTypographicBounds, CJK letters/trailing-punct/space, verified non-kerning UI symbols, and monospaced
-    // ASCII use glyph_x[next_i], and proportional primary-font ASCII pairs use unkerned glyph_x[next_i] or the font's
-    // probed kerning caret rule (half-kern split vs next_x).
-    if (fast_caret) {
-      NSUInteger last_i = next_i - 1;
+    // CTLineGetTypographicBounds, CJK letters/trailing-punct/space, verified non-kerning UI symbols, and simple
+    // ASCII pairs in one run use glyph_x[next_i].
+    NSUInteger last_i = next_i - 1;
+    if (ascii_pairs && r.length == 1 && c >= ' ' && c <= '~' && next_i < (NSUInteger)len
+        && u[next_i] >= ' ' && u[next_i] <= '~' && simple[r.location] && simple[next_i]
+        && isnan(run_end_x[last_i]) && !isnan(glyph_x[next_i])
+        && (units || next_i + 1 == (NSUInteger)len || is_unit_char(u[next_i + 1])
+            || [s rangeOfComposedCharacterSequenceAtIndex:next_i].length == 1)) {
+      // A caret may split the pair adjustment. Use the absolute glyph position
+      // so any leading autospace stays with its run.
+      x1 = glyph_x[next_i];
+    } else if (fast_caret) {
       if (next_i == (NSUInteger)len) {
         if (runs_contig && !isnan(run_end_x[last_i])) {
           x1 = run_end_x[last_i];
@@ -2055,34 +2015,6 @@ static int32_t shape_line_ctx(shape_ctx *cx, const unichar *u, int32_t len, doub
                     && !isnan(glyph_x[r.location]) && glyph_ok[r.location] && !isnan(nom_c)
                     && fabs((glyph_x[next_i] - glyph_x[r.location]) - nom_c) < 1e-6)))) {
           x1 = glyph_x[next_i];
-        } else if (c >= 0x20 && c <= 0x7E && cn >= 0x20 && cn <= 0x7E) {
-          if (mono) {
-            x1 = glyph_x[next_i];
-          } else if (nom && simple[r.location] >= 2 && simple[r.location] == simple[next_i]
-                     && !isnan(glyph_x[r.location])) {
-            if (glyph_ok[r.location] && !isnan(nom_c)) {
-              double step = glyph_x[next_i] - glyph_x[r.location];
-              if (fabs(step - nom_c) < 1e-6) {
-                x1 = glyph_x[next_i];
-              } else if (glyph_ok[r.location] == 1 && step > 0 && !((style & 32) && c >= '0' && c <= '9')) {
-                if (bk->kern_mode == 1) {
-                  x1 = 0.5 * (glyph_x[r.location] + glyph_x[next_i] + nom_c);
-                } else if (bk->kern_mode == 2) {
-                  x1 = glyph_x[next_i];
-                } else {
-                  x1 = CTLineGetOffsetForStringIndex(line, (CFIndex)next_i, NULL);
-                }
-              } else {
-                x1 = CTLineGetOffsetForStringIndex(line, (CFIndex)next_i, NULL);
-              }
-            } else if (bk->kern_mode == 2 && (style & 32) && c >= '0' && c <= '9') {
-              x1 = glyph_x[next_i];
-            } else {
-              x1 = CTLineGetOffsetForStringIndex(line, (CFIndex)next_i, NULL);
-            }
-          } else {
-            x1 = CTLineGetOffsetForStringIndex(line, (CFIndex)next_i, NULL);
-          }
         } else {
           x1 = CTLineGetOffsetForStringIndex(line, (CFIndex)next_i, NULL);
         }
@@ -2123,8 +2055,7 @@ static int32_t shape_line_ctx(shape_ctx *cx, const unichar *u, int32_t len, doub
       if (fabs(dx) < 0.01) dx = 0;
       // A Latin letter right after Han (or kana, a full-width sign): the room Core Text puts between them since iOS 26
       // and macOS 27 is the letter's cluster's, before it, so it is drawn where its glyph is (else the room shows
-      // after it: 你是O wner); elsewhere a letter is drawn where its cluster starts (a kerned pair's glyphs a hair
-      // off it, as they always were)
+      // after it: 你是O wner). Elsewhere ASCII draws at its cluster start.
       BOOL after_wide = r.location > 0 && u[r.location - 1] >= 0x2E80;
       if (!drawn && k > 0)
         key = -2;
@@ -2156,7 +2087,7 @@ static int32_t shape_line_ctx(shape_ctx *cx, const unichar *u, int32_t len, doub
 // (the frames' thread's)
 static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32_t weight, int32_t style, double *out,
                           int32_t cap) {
-  return shape_line_ctx(&main_ctx, (const unichar *)text, len, size, weight, style, out, cap);
+  return shape_line_ctx(&main_ctx, (const unichar *)text, len, size, weight, style, out, cap, NULL);
 }
 
 // The key of a piece of text drawn whole (a word of a joining script, a ligature): host_native.pion's text_key.
@@ -3212,8 +3143,8 @@ int32_t mb_host_shape_detached_able(void) { return 1; }
 // (at most out_cap / 4 clusters); 0 for no text; -1 where `out` holds no cluster, or the glyphs' generation is not
 // `expected_gen` as it begins, or the faces, the keys or the generation moved on before it ended (no key it made is in
 // a table the frames' thread made since).
-int32_t mb_host_shape_detached(moonbit_string_t text, double size, int32_t weight, int32_t style, double *out,
-                               int32_t out_cap, int32_t expected_gen) {
+static int32_t shape_detached(moonbit_string_t text, double size, int32_t weight, int32_t style, double *out,
+                              int32_t out_cap, int32_t expected_gen, double **origins) {
   if (!out || out_cap < 4) return -1;
   int32_t len = text ? Moonbit_array_length(text) : 0;
   if (len <= 0) return 0;
@@ -3233,7 +3164,7 @@ int32_t mb_host_shape_detached(moonbit_string_t text, double size, int32_t weigh
     }
     c->guard = &g;
     c->aborted = 0;
-    k = shape_line_ctx(c, (const unichar *)text, len, size, weight, style, out, out_cap / 4);
+    k = shape_line_ctx(c, (const unichar *)text, len, size, weight, style, out, out_cap / 4, origins);
     c->guard = NULL;
   }
   if (k < 0 || c->aborted) {
@@ -3241,6 +3172,11 @@ int32_t mb_host_shape_detached(moonbit_string_t text, double size, int32_t weigh
     return -1;
   }
   return guard_holds(&g) ? k : -1;
+}
+
+int32_t mb_host_shape_detached(moonbit_string_t text, double size, int32_t weight, int32_t style, double *out,
+                               int32_t out_cap, int32_t expected_gen) {
+  return shape_detached(text, size, weight, style, out, out_cap, expected_gen, NULL);
 }
 
 int32_t mb_host_glyph_ink_bbox_detached_able(void) { return 1; }
@@ -3255,7 +3191,8 @@ int32_t mb_host_glyph_ink_bbox_detached(moonbit_string_t text, double size, int3
   if (!guard_holds(&g)) return -1;
   int len = text ? Moonbit_array_length(text) : 0;
   if (!len) return guard_holds(&g) ? 0 : -1;
-  int n = mb_host_shape_detached(text, size, weight, style, out, out_cap / 7 * 4, expected_gen);
+  double *origins = NULL;
+  int n = shape_detached(text, size, weight, style, out, out_cap / 7 * 4, expected_gen, &origins);
   if (n <= 0 || out[4*(n-1)] + out[4*(n-1)+1] != len || !guard_holds(&g)) return -1;
   shape_ctx *c = shape_ctx_mine();
   if (!c) return -1;
@@ -3297,7 +3234,7 @@ int32_t mb_host_glyph_ink_bbox_detached(moonbit_string_t text, double size, int3
         CTRunGetPositions(run, range, &pos);
         CGRect ink = CTFontGetBoundingRectsForGlyphs(font, kCTFontOrientationHorizontal, &glyph, NULL, 1);
         if (CGRectIsEmpty(ink)) continue;
-        double origin = CTLineGetOffsetForStringIndex(line, (CFIndex)row[0], NULL);
+        double origin = origins ? origins[lo] : CTLineGetOffsetForStringIndex(line, (CFIndex)row[0], NULL);
         if (CTRunGetStatus(run) & kCTRunStatusRightToLeft)
           origin = CTLineGetOffsetForStringIndex(line, (CFIndex)(row[0]+row[1]), NULL);
         double x = pos.x - origin, y = -pos.y;
