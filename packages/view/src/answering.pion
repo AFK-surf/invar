@@ -96,6 +96,69 @@ pub fn answering(f : () -> Unit, within? : View) -> Unit {
 }
 
 ///|
+/// Runs `f` outside any answer, cause commit, or transition currently under way, restoring all of them on return
+/// (zero allocation when none is active, and no array allocation for fields that are already empty).
+fn outside_answer(f : () -> Unit) -> Unit {
+  guard answering_depth.v > 0 ||
+  answered.v ||
+  !answer_held.v.is_empty() ||
+  !answer_marked.v.is_empty() ||
+  cause_open.v > 0 ||
+  transition_depth.v > 0 ||
+  !transition_scopes.is_empty() ||
+  !transition_held.v.is_empty() else {
+    f()
+    return
+  }
+  let depth_was = answering_depth.v
+  let answered_was = answered.v
+  let held_was = answer_held.v
+  let marked_was = answer_marked.v
+  let spare_was = answer_marked_spare.v
+  let cause_open_was = cause_open.v
+  let tr_depth_was = transition_depth.v
+  let tr_held_was = transition_held.v
+  let tr_scopes_was = if transition_scopes.is_empty() {
+    empty_transition_scopes
+  } else {
+    let saved = transition_scopes.copy()
+    transition_scopes.clear()
+    saved
+  }
+  answering_depth.v = 0
+  answered.v = false
+  if !held_was.is_empty() {
+    answer_held.v = []
+  }
+  if !marked_was.is_empty() {
+    answer_marked.v = []
+  }
+  if !spare_was.is_empty() || physical_equal(marked_was, spare_was) {
+    answer_marked_spare.v = []
+  }
+  cause_open.v = 0
+  transition_depth.v = 0
+  if !tr_held_was.is_empty() {
+    transition_held.v = []
+  }
+  f()
+  answering_depth.v = depth_was
+  answered.v = answered_was
+  answer_held.v = held_was
+  answer_marked.v = marked_was
+  answer_marked_spare.v = spare_was
+  cause_open.v = cause_open_was
+  transition_depth.v = tr_depth_was
+  transition_held.v = tr_held_was
+  transition_scopes.clear()
+  if !tr_scopes_was.is_empty() {
+    for s in tr_scopes_was {
+      transition_scopes.push(s)
+    }
+  }
+}
+
+///|
 /// What `answering` does before what tells the answer: in a batch of its own, so what its writes mark is settled at
 /// answering_end before anything runs it as a change of its own, which then finds it as it is. Each begin is ended by
 /// one answering_end; what a list tells many rows at once in (list_uniform.pion) is one of them.

@@ -1,0 +1,307 @@
+// Unit tests for `isolate_turn`: runs `f` with an isolated queue and without holding open an outer batch, flush,
+// `after_flush` drain, or `batch_read_dirty` map, then restores all outer state intact on return.
+
+test "signals isolate_turn: flushes inner batch and after_flush inside an outer batch without disturbing outer queue, after_flush, or batch_read_dirty" {
+  let outer = signal(0)
+  let inner = signal(0)
+  let s = signal(false)
+  let log : Array[String] = []
+  let seen_s : Array[Int] = []
+  let c1 = next_cause()
+  let c2 = next_cause()
+  let stop = effect_scope(fn() {
+    let _ = effect(fn() {
+      let v = outer.get()
+      if v > 0 {
+        log.push("outer:" + v.to_string())
+      }
+    })
+    let _ = effect(fn() {
+      let v = inner.get()
+      if v > 0 {
+        log.push("inner:" + v.to_string())
+      }
+    })
+    let _ = effect(fn() {
+      let _ = s.get()
+      seen_s.push(current_cause())
+    })
+  })
+  iso_assert_log(log, [], "initial")
+  cause_assert_ints(seen_s, [0], "initial s cause")
+  batch(fn() {
+    outer.set(1)
+    with_cause(c1, fn() { s.set(true) })
+    iso_assert(s.untracked(), "untracked read clears flag_dirty and populates batch_read_dirty")
+    after_flush(fn() { log.push("outer-after") })
+    let ret = isolate_turn(fn() {
+      log.push("turn<")
+      batch(fn() {
+        inner.set(1)
+        after_flush(fn() { log.push("inner-after") })
+        log.push("inner-batch-end")
+      })
+      log.push("turn>")
+      42
+    })
+    iso_assert(ret == 42, "isolate_turn returns f's result")
+    log.push("after-turn")
+    // Outer batch_read_dirty must have survived the inner flush so a same-value write still propagates c2.
+    with_cause(c2, fn() { s.set(true) })
+  })
+  iso_assert_log(
+    log,
+    ["turn<", "inner-batch-end", "inner:1", "inner-after", "turn>", "after-turn", "outer:1", "outer-after"],
+    "inner batch and after_flush completed before outer batch flushed",
+  )
+  cause_assert_ints(seen_s, [0, c2], "outer batch_read_dirty survived inner flush")
+  iso_assert(isolate_flush_saved.length() == 0, "isolate_flush_saved balanced after batch isolate_turn")
+  stop()
+}
+
+test "signals isolate_turn: fast path and nested outer flush preserve outer sibling and cause" {
+  let fast = isolate_turn(fn() { 7 })
+  iso_assert(fast == 7, "fast path returns value")
+  let a = signal(0)
+  let b = signal(0)
+  let log : Array[String] = []
+  let seen_a2 : Array[Int] = []
+  let c1 = next_cause()
+  let stop = effect_scope(fn() {
+    let _ = effect(fn() {
+      let v = a.get()
+      if v > 0 {
+        log.push("a1<")
+        isolate_turn(fn() {
+          batch(fn() {
+            b.set(v)
+            after_flush(fn() { log.push("inner-after") })
+          })
+        })
+        log.push("a1>")
+      }
+    })
+    let _ = effect(fn() {
+      if a.get() > 0 {
+        log.push("a2")
+        seen_a2.push(current_cause())
+      }
+    })
+    let _ = effect(fn() {
+      if b.get() > 0 {
+        log.push("b")
+      }
+    })
+  })
+  with_cause(c1, fn() { a.set(1) })
+  iso_assert_log(log, ["a1<", "b", "inner-after", "a1>", "a2"], "inner turn finished inside outer flush before a2")
+  cause_assert_ints(seen_a2, [c1], "outer sibling kept c1 across isolate_turn")
+  iso_assert(isolate_flush_saved.length() == 0, "isolate_flush_saved balanced after flush isolate_turn")
+  stop()
+}
+
+test "signals isolate_turn: called from inside an outer after_flush drain isolates inner draining and afters" {
+  let outer = signal(0)
+  let inner = signal(0)
+  let log : Array[String] = []
+  let stop = effect_scope(fn() {
+    let _ = effect(fn() {
+      if outer.get() > 0 {
+        after_flush(fn() {
+          log.push("outer-after1<")
+          isolate_turn(fn() {
+            batch(fn() {
+              inner.set(1)
+              after_flush(fn() { log.push("inner-after") })
+            })
+          })
+          log.push("outer-after1>")
+        })
+        after_flush(fn() { log.push("outer-after2") })
+      }
+    })
+    let _ = effect(fn() {
+      if inner.get() > 0 {
+        log.push("inner")
+      }
+    })
+  })
+  outer.set(1)
+  iso_assert_log(
+    log,
+    ["outer-after1<", "inner", "inner-after", "outer-after1>", "outer-after2"],
+    "inner after_flush drained inside outer after_flush without disturbing remaining outer afters",
+  )
+  iso_assert(isolate_flush_saved.length() == 0, "isolate_flush_saved balanced after after_flush isolate_turn")
+  stop()
+}
+
+test "signals isolate_turn: outer dirty signal read first inside isolate_turn still propagates outer same-value cause" {
+  // Case 1: inner reads s directly without an inner batch.
+  let s1 = signal(false)
+  let seen1 : Array[Int] = []
+  let c1 = next_cause()
+  let c2 = next_cause()
+  let stop1 = effect_scope(fn() {
+    let _ = effect(fn() {
+      let _ = s1.get()
+      seen1.push(current_cause())
+    })
+  })
+  batch(fn() {
+    with_cause(c1, fn() { s1.set(true) })
+    isolate_turn(fn() { iso_assert(s1.untracked(), "inner unbatched read sees outer pending value") })
+    with_cause(c2, fn() { s1.set(true) })
+  })
+  cause_assert_ints(seen1, [0, c2], "unbatched inner read preserves outer same-value cause c2")
+  stop1()
+
+  // Case 2: inner reads s inside an inner batch that flushes before returning.
+  let s2 = signal(false)
+  let inner2 = signal(0)
+  let seen2 : Array[Int] = []
+  let stop2 = effect_scope(fn() {
+    let _ = effect(fn() {
+      let _ = s2.get()
+      seen2.push(current_cause())
+    })
+  })
+  batch(fn() {
+    with_cause(c1, fn() { s2.set(true) })
+    isolate_turn(fn() {
+      batch(fn() {
+        inner2.set(1)
+        iso_assert(s2.untracked(), "inner batched read sees outer pending value")
+      })
+    })
+    with_cause(c2, fn() { s2.set(true) })
+  })
+  cause_assert_ints(seen2, [0, c2], "batched inner read preserves outer same-value cause c2")
+  stop2()
+}
+
+test "signals isolate_turn: signal dirtied and read only inside isolate_turn does not pollute outer batch_read_dirty" {
+  let x = signal(0)
+  let y = signal(0)
+  let seen : Array[Int] = []
+  let c1 = next_cause()
+  let c2 = next_cause()
+  let stop = effect_scope(fn() {
+    let _ = effect(fn() {
+      let _ = x.get()
+      let _ = y.get()
+      seen.push(current_cause())
+    })
+  })
+  batch(fn() {
+    with_cause(c1, fn() { y.set(1) })
+    isolate_turn(fn() {
+      batch(fn() {
+        with_cause(c1, fn() { x.set(1) })
+        iso_assert(x.untracked() == 1, "inner read sees inner pending x")
+      })
+    })
+    with_cause(c2, fn() { x.set(1) })
+  })
+  cause_assert_ints(seen, [0, c1], "inner-only x must not let outer same-value write overwrite c1 with c2")
+  stop()
+
+  let x2 = signal(0)
+  let y2 = signal(0)
+  let seen2 : Array[Int] = []
+  let stop2 = effect_scope(fn() {
+    let _ = effect(fn() {
+      let _ = x2.get()
+      let _ = y2.get()
+      seen2.push(current_cause())
+    })
+  })
+  batch(fn() {
+    isolate_turn(fn() {
+      batch(fn() {
+        x2.set(1)
+        iso_assert(x2.untracked() == 1, "inner un-caused read sees inner pending x2")
+      })
+    })
+    with_cause(c1, fn() { y2.set(1) })
+    with_cause(c2, fn() { x2.set(1) })
+  })
+  // Inner flush ran effect once with cause 0 for x2; back in outer batch, same-value x2 with c2 must not overwrite c1.
+  cause_assert_ints(seen2, [0, 0, c1], "inner-only x2 must not pollute outer batch_read_dirty")
+  iso_assert(g.outer_batch_brds.is_empty(), "outer_batch_brds balanced after isolate_turn")
+  stop2()
+}
+
+test "signals isolate_turn: two consecutive isolate_turns do not let inner-only dirty signal pollute outer cause" {
+  let x = signal(0)
+  let y = signal(0)
+  let seen : Array[Int] = []
+  let c1 = next_cause()
+  let c2 = next_cause()
+  let stop = effect_scope(fn() {
+    let _ = effect(fn() {
+      let _ = x.get()
+      let _ = y.get()
+      seen.push(current_cause())
+    })
+  })
+  batch(fn() {
+    with_cause(c1, fn() { y.set(1) })
+    isolate_turn(fn() { with_cause(c1, fn() { x.set(1) }) })
+    isolate_turn(fn() { iso_assert(x.untracked() == 1, "second isolate_turn reads x written by first") })
+    with_cause(c2, fn() { x.set(1) })
+  })
+  cause_assert_ints(seen, [0, c1], "consecutive isolate_turns must not let inner-only x overwrite c1 with c2")
+  iso_assert(g.outer_batch_brds.is_empty(), "outer_batch_brds balanced")
+  iso_assert(!g.has_batch_inner_dirtied && g.batch_inner_dirtied.length() == 0, "batch_inner_dirtied cleared after batch")
+  stop()
+}
+
+test "signals isolate_turn: outer same-value write after an unread isolate_turn write does not overwrite outer cause" {
+  let x = signal(0)
+  let y = signal(0)
+  let seen : Array[Int] = []
+  let c1 = next_cause()
+  let c2 = next_cause()
+  let stop = effect_scope(fn() {
+    let _ = effect(fn() {
+      let _ = x.get()
+      let _ = y.get()
+      seen.push(current_cause())
+    })
+  })
+  batch(fn() {
+    with_cause(c1, fn() { y.set(1) })
+    isolate_turn(fn() { with_cause(c1, fn() { x.set(1) }) })
+    with_cause(c2, fn() { x.set(1) })
+  })
+  cause_assert_ints(seen, [0, c1], "unread inner-only x must not let outer same-value write overwrite c1 with c2")
+  iso_assert(!g.has_batch_inner_dirtied && g.batch_inner_dirtied.length() == 0, "batch_inner_dirtied cleared after batch")
+  stop()
+}
+
+test "signals isolate_turn: outer real write between two isolate_turns reclaims ownership for later same-value cause" {
+  let x = signal(0)
+  let y = signal(0)
+  let seen : Array[Int] = []
+  let c1 = next_cause()
+  let c_mid = next_cause()
+  let c2 = next_cause()
+  let stop = effect_scope(fn() {
+    let _ = effect(fn() {
+      let _ = x.get()
+      let _ = y.get()
+      seen.push(current_cause())
+    })
+  })
+  batch(fn() {
+    with_cause(c1, fn() { y.set(1) })
+    isolate_turn(fn() { with_cause(c1, fn() { x.set(1) }) })
+    with_cause(c_mid, fn() { x.set(2) })
+    isolate_turn(fn() { iso_assert(x.untracked() == 2, "second isolate_turn sees outer write 2") })
+    with_cause(c2, fn() { x.set(2) })
+  })
+  cause_assert_ints(seen, [0, c2], "outer real write reclaims x so later same-value c2 wins")
+  iso_assert(!g.has_batch_inner_dirtied && g.batch_inner_dirtied.length() == 0, "batch_inner_dirtied cleared after batch")
+  stop()
+}

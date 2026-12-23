@@ -353,6 +353,10 @@ fn flush_profiled_in(st : GraphState, now : () -> Double) -> FlushProfile {
     st.batch_read_dirty.clear()
     st.has_batch_read_dirty = false
   }
+  if st.has_batch_inner_dirtied && st.batch_depth == 0 {
+    st.batch_inner_dirtied.clear()
+    st.has_batch_inner_dirtied = false
+  }
   st.flushing -= 1
   if st.flushing == 0 && st.batch_depth == 0 && !st.draining {
     st.draining = true
