@@ -3,6 +3,7 @@
 
 import "signals"
 import "text"
+import "utf16"
 import "view"
 
 fn tct_want(what : String, got : String, want : String) -> Unit {
@@ -87,5 +88,131 @@ test "picked html: a node updated in place to other words of the same length cop
   tct_want("words after", picked_words_at(40.0, 32.0), "AAAA")
   tct_want("html after", picked_html(), want)
   tct_want("html at after", picked_html_at(40.0, 32.0), want)
+  t.dispose()
+}
+
+// A price of two nodes of words in one row, said one line, over a line of its own.
+fn tct_price_rig(joined : Bool) -> Tester {
+  let look = view::WordsLook::of(16.0, line=24.0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      words_picked(root)
+      root.box(fn(row) {
+        row.row(true).over_xy(20.0, 20.0)
+        if joined {
+          words_one_line(row) |> ignore
+        }
+        row.box(fn(p) { p.words_runs([text::plain("$96")], ink=0x222222FFL, look=look) |> ignore }) |> ignore
+        row.box(fn(p) { p.words_runs([text::plain(" a "), text::span("month", bold=true)], ink=0x222222FFL, look=look) |> ignore }) |> ignore
+        row
+      }) |> ignore
+      root.box(fn(p) {
+        p.over_xy(20.0, 60.0)
+        p.words_runs([text::plain("Paid yearly")], ink=0x222222FFL, look=look) |> ignore
+        p
+      }) |> ignore
+    },
+    w=400.0,
+    h=120.0,
+  )
+  t.draw()
+  t
+}
+
+test "picked: the pieces of one line copy as they stand, words and HTML; the lines round it on their own" {
+  let t = tct_price_rig(true)
+  t.drag(21.0, 32.0, 390.0, 32.0, steps=4)
+  tct_want("its words", t.ctx().selected_text(), "$96 a month")
+  tct_want("its html", picked_html(), "<p>$96 a <strong>month</strong></p>")
+  // (from its other end: a press where the last was would be a double click)
+  t.drag(107.0, 72.0, 21.0, 32.0, steps=4)
+  tct_want("with the next line", t.ctx().selected_text(), "$96 a month\nPaid yearly")
+  tct_want("with the next line, html", picked_html(), "<p>$96 a <strong>month</strong></p><p>Paid yearly</p>")
+  t.dispose()
+  // (nodes of words nobody says are one line: each on its own, as before)
+  let t = tct_price_rig(false)
+  t.drag(21.0, 32.0, 390.0, 32.0, steps=4)
+  tct_want("not said", t.ctx().selected_text(), "$96\n a month")
+  t.dispose()
+}
+
+test "words copied: two lines next to each other stay two; a piece picked in part gives its part" {
+  let one = view::NodeId::{ at: -1, gen: -1 }
+  let two = view::NodeId::{ at: -2, gen: -1 }
+  let piece = fn(id : view::NodeId, s : String) { WordsCopied::{ shape: Some(WordsShape::Line(id, Option::None)), runs: [text::plain(s)], text: s } }
+  let (words, html) = words_copied([piece(one, "$96"), piece(one, " a month"), piece(two, "12"), piece(two, "%")])
+  tct_want("two lines", words, "$96 a month\n12%")
+  tct_want("nothing shaped", html, "")
+  // (each piece gives what is picked of it alone, whichever ends are left out)
+  let part = copied_line([
+    CopiedPart::{ shape: Some(WordsShape::Line(one, Option::None)), runs: [], text: "你好96", a: 2, b: 4 },
+    CopiedPart::{
+      shape: Some(WordsShape::Line(one, Option::None)),
+      runs: [text::plain(" a "), text::span("month", bold=true)],
+      text: " a month",
+      a: 1,
+      b: 5,
+    },
+  ])
+  tct_want("a part of it", utf16::clamped_view(part.text, start=part.a, end=part.b), "96a mo")
+  tct_want("a part of it, html", copied_pieces(part).0, "96a <strong>mo</strong>")
+}
+
+test "words copied: a line in a table's cell is the cell's, its row still one row" {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let look = view::WordsLook::of(16.0, line=24.0)
+      words_picked(root)
+      root.box(fn(row) {
+        row.row(true).over_xy(20.0, 20.0)
+        for c, words in [["Plus"], ["$96", " a month"]] {
+          row.box(fn(cell) {
+            cell.row(true).width(120.0)
+            words_shaped(cell, fn() { WordsShape::Cell(1, 0, c, false) }) |> ignore
+            cell.box(fn(line) {
+              line.row(true)
+              words_one_line(line) |> ignore
+              for w in words {
+                // (a line in a line is a piece of it)
+                line.box(fn(p) { words_one_line(p).words_runs([text::plain(w)], ink=0x222222FFL, look=look) |> ignore }) |> ignore
+              }
+            }) |> ignore
+          }) |> ignore
+        }
+      }) |> ignore
+    },
+    w=400.0,
+    h=100.0,
+  )
+  t.draw()
+  t.drag(21.0, 32.0, 390.0, 32.0, steps=4)
+  tct_want("words", t.ctx().selected_text(), "Plus\t$96 a month")
+  tct_want("html", picked_html(), "<table><tr><td>Plus</td><td>$96 a month</td></tr></table>")
+  t.dispose()
+}
+
+test "words copied: pieces of one line said each by itself, what stands beside them in the same box on its own" {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let look = view::WordsLook::of(16.0, line=24.0)
+      words_picked(root)
+      root.box(fn(row) {
+        row.row(true).over_xy(20.0, 20.0)
+        for w in ["$96", " a month", "New"] {
+          row.box(fn(p) {
+            if w != "New" {
+              words_one_line(p, with=row) |> ignore
+            }
+            p.words_runs([text::plain(w)], ink=0x222222FFL, look=look) |> ignore
+          }) |> ignore
+        }
+      }) |> ignore
+    },
+    w=400.0,
+    h=100.0,
+  )
+  t.draw()
+  t.drag(21.0, 32.0, 390.0, 32.0, steps=4)
+  tct_want("words", t.ctx().selected_text(), "$96 a month\nNew")
   t.dispose()
 }

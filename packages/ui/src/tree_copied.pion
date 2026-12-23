@@ -13,7 +13,8 @@ import "view"
 ///|
 /// What a paragraph of words is, as it is copied (words_shaped): a heading of its level; a list's item (how deep, from
 /// 1; its number, 0 in a bulleted list; which item, so its paragraphs stay one); a code block's (which); a quote's
-/// (which); a table cell (table id, absolute row, column, whether header).
+/// (which); a table cell (table id, absolute row, column, whether header); a piece of one line made of several nodes of
+/// words (which line, and what the line itself is: words_one_line).
 
 #derive(Eq)
 pub enum WordsShape {
@@ -22,6 +23,7 @@ pub enum WordsShape {
   Code(view::NodeId)
   Quote(view::NodeId)
   Cell(Int, Int, Int, Bool)
+  Line(view::NodeId, Option[WordsShape])
 }
 
 ///|
@@ -35,6 +37,22 @@ pub enum WordsShape {
 /// (picked_html). `v`.
 pub fn words_shaped(v : view::View, shape : () -> WordsShape) -> view::View {
   v.lends(words_shapes, shape)
+}
+
+///|
+/// The words node `v` holds are one line, though several nodes say them (a figure and its unit, `$96` and ` a month`):
+/// picked with the pointer and copied, they stand one after another as they are, in the page's order, nothing put
+/// between them. What the line is (a table's cell, a list's item) is what `v` stands in says (words_shaped).
+/// `with`: another node round them both, whose line `v`'s words are a piece of, where not all it holds are. `v`.
+pub fn words_one_line(v : view::View, with? : view::View) -> view::View {
+  let line = with.unwrap_or(v).id()
+  words_shaped(v, fn() {
+    match collections::opt_map(collections::opt_bind(v.parent(), fn(p) { p.lent(words_shapes) }), fn(f) { f() }) {
+      // (a line in a line is a piece of it)
+      Some(WordsShape::Line(id, of)) => WordsShape::Line(id, of)
+      of => WordsShape::Line(line, of)
+    }
+  })
 }
 
 ///|
@@ -77,6 +95,11 @@ pub fn words_copied(parts : Array[WordsCopied]) -> (String, String) {
 /// cell's only between paragraphs with words picked of that same cell (a line of the cell's), an empty cell itself
 /// none (its row's tabs keep its column: copied_words). None where none has words picked.
 fn copied_between[T](parts : Array[T], picked : (T) -> Bool, words : (T) -> (Option[WordsShape], String)) -> Array[T] {
+  // (a line's piece is what its line is)
+  let words = fn(p : T) -> (Option[WordsShape], String) {
+    let (shape, text) = words(p)
+    (copied_line_is(shape), text)
+  }
   let out : Array[T] = []
   let n = parts.length()
   // (the shape of the nearest paragraph with words picked after each: a cell's blank line kept only inside it)
@@ -276,11 +299,91 @@ fn copied_pieces(p : CopiedPart) -> (String, Bool) {
 }
 
 ///|
+/// Paragraphs `parts` with the pieces of each line (WordsShape::Line) standing next to each other made one paragraph,
+/// `joined` one after another; `parts` as they are where none is a line's.
+fn copied_lines[T](parts : Array[T], line : (T) -> Option[view::NodeId], joined : (Array[T]) -> T) -> Array[T] {
+  let mut any = false
+  for p in parts {
+    any = any || line(p) is Some(_)
+  }
+  if !any {
+    return parts
+  }
+  let out : Array[T] = []
+  let mut i = 0
+  while i < parts.length() {
+    match line(parts[i]) {
+      Some(id) => {
+        let pieces : Array[T] = [parts[i]]
+        i = i + 1
+        while i < parts.length() && line(parts[i]) == Some(id) {
+          pieces.push(parts[i])
+          i = i + 1
+        }
+        out.push(joined(pieces))
+      }
+      Option::None => {
+        out.push(parts[i])
+        i = i + 1
+      }
+    }
+  }
+  out
+}
+
+///|
+/// The line a paragraph of `shape` is a piece of (WordsShape::Line), none where it is a paragraph of its own.
+fn copied_line_of(shape : Option[WordsShape]) -> Option[view::NodeId] {
+  match shape {
+    Some(WordsShape::Line(id, _)) => Some(id)
+    _ => Option::None
+  }
+}
+
+///|
+/// What a paragraph of `shape` is, a line's piece (WordsShape::Line) what its line is.
+fn copied_line_is(shape : Option[WordsShape]) -> Option[WordsShape] {
+  match shape {
+    Some(WordsShape::Line(_, of)) => of
+    _ => shape
+  }
+}
+
+///|
+/// The pieces `parts` of one line as one part, of what the line is: what is picked of each one after another, in its runs
+/// (a piece with none, or with other words than those laid out, plain), all of it picked.
+fn copied_line(parts : Array[CopiedPart]) -> CopiedPart {
+  let runs : Array[text::Run] = []
+  let words = StringBuilder()
+  for p in parts {
+    let said = utf16::clamped_view(p.text, start=p.a, end=p.b)
+    words.write_string(said)
+    if p.runs.is_empty() || runs_words(p.runs) != p.text {
+      runs.push(text::plain(said))
+      continue
+    }
+    let mut off = 0
+    for r in p.runs {
+      let len = utf16::len(r.text)
+      let from = if p.a > off { p.a } else { off }
+      let upto = if p.b < off + len { p.b } else { off + len }
+      if from < upto {
+        runs.push(text::Run::{ ..r, text: utf16::clamped_view(r.text, start=from - off, end=upto - off) })
+      }
+      off = off + len
+    }
+  }
+  let text = words.to_string()
+  CopiedPart::{ shape: copied_line_is(parts[0].shape), runs, text, a: 0, b: utf16::len(text) }
+}
+
+///|
 /// The parts picked as HTML, in their order: headings each of their level; a list's items in lists (nested by how deep
 /// each is, numbered or not as its number says), an item's paragraphs one item; a code block's lines one block of
-/// code (its words as they are); a quote's paragraphs one quote; the rest paragraphs. "" where none has a shape and
-/// none of their pieces a style: their words say all of it.
+/// code (its words as they are); a quote's paragraphs one quote; a line's pieces one of what the line is; the rest
+/// paragraphs. "" where none has a shape and none of their pieces a style: their words say all of it.
 fn copied_html(parts : Array[CopiedPart]) -> String {
+  let parts = copied_lines(parts, fn(p) { copied_line_of(p.shape) }, copied_line)
   let out = StringBuilder()
   let mut shaped = false
   // (the lists open, outermost first: whether numbered; the item open in the innermost, which one)
@@ -432,7 +535,8 @@ fn copied_html(parts : Array[CopiedPart]) -> String {
           }
         }
       }
-      Option::None => {
+      // (a line's pieces are one part of what the line is by now: copied_lines)
+      Some(WordsShape::Line(_, _)) | Option::None => {
         close_lists(0)
         close_code()
         close_quote()

@@ -1030,9 +1030,13 @@ fn picked_copied_in_order() -> Array[(SelKey, SelSpan)] {
 
 ///|
 /// Paragraphs' words (what each is, the words of it copied) in the page's order as they are copied, each on a line of
-/// its own: those of a table's cells as TSV (tabs between columns, skipped empty columns padded, cells holding tabs,
-/// line ends or quotes quoted; one cell's paragraphs one cell), one cell's alone as they are.
+/// its own, a line's pieces (words_one_line) on one: those of a table's cells as TSV (tabs between columns, skipped
+/// empty columns padded, cells holding tabs, line ends or quotes quoted; one cell's paragraphs one cell), one cell's
+/// alone as they are.
 fn copied_words(parts : Array[(Option[WordsShape], String)]) -> String {
+  let parts = copied_lines(parts, fn(p) { copied_line_of(p.0) }, fn(ps) {
+    (copied_line_is(ps[0].0), collections::arr_map(ps, fn(p) { p.1 }).join(""))
+  })
   if parts.length() == 1 {
     return parts[0].1
   }
