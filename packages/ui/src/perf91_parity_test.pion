@@ -52,6 +52,9 @@ test "perf91: ByNode at-based accessors and each match NodeId operations" {
   let visited = signals::ref_new(0)
   m.each(fn(_id, _v) { visited.v += 1 })
   u91_check(visited.v == 0, "each on empty must visit nothing")
+  m.put(view::NodeId::{ at: 1, gen: 0 }, 123)
+  m.remove_at(2, -1)
+  u91_check(m.length() == 1 && m.get_at(1, 0) == Some(123), "remove_at with negative gen on empty slot must not alter live entries")
 }
 
 fn perf91_ref_ride_put(

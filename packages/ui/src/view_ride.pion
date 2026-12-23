@@ -4388,25 +4388,29 @@ fn Ctx::list_cull_needs_whole(self : Ctx, tree : view::Tree, id : view::NodeId) 
     }
     return true
   }
-  if !tree_fields.is_empty() {
-    for eid in tree_fields.keys() {
-      if tree_fields.get(eid) is Some(tf) && tree.holds(id, eid) && !self.tree_field_rests(eid, tf) {
-        if scroll_fastpath_attrib_enabled.v {
-          scroll_attrib_set_blocker(scroll_attrib_cull_pending, id, tree_field_active_reason(self, eid, tf), Some(eid), Some(tree))
-        }
-        return true
+  if !tree_fields.is_empty() && tree_fields.any(fn(eid, tf) {
+    if tree.holds(id, eid) && !self.tree_field_rests(eid, tf) {
+      if scroll_fastpath_attrib_enabled.v {
+        scroll_attrib_set_blocker(scroll_attrib_cull_pending, id, tree_field_active_reason(self, eid, tf), Some(eid), Some(tree))
       }
+      true
+    } else {
+      false
     }
+  }) {
+    return true
   }
-  if !tree_doc_surfaces.is_empty() {
-    for eid in tree_doc_surfaces.keys() {
-      if tree.holds(id, eid) {
-        if scroll_fastpath_attrib_enabled.v {
-          scroll_attrib_set_blocker(scroll_attrib_cull_pending, id, "document surface", Some(eid), Some(tree))
-        }
-        return true
+  if !tree_doc_surfaces.is_empty() && tree_doc_surfaces.any(fn(eid, _) {
+    if tree.holds(id, eid) {
+      if scroll_fastpath_attrib_enabled.v {
+        scroll_attrib_set_blocker(scroll_attrib_cull_pending, id, "document surface", Some(eid), Some(tree))
       }
+      true
+    } else {
+      false
     }
+  }) {
+    return true
   }
   false
 }
@@ -4416,15 +4420,11 @@ fn Ctx::list_cull_needs_whole(self : Ctx, tree : view::Tree, id : view::NodeId) 
 /// selections and scrim ranges also need list coordinates.
 fn list_needs_coordinates(tree : view::Tree, id : view::NodeId) -> Bool {
   if !dr.tops.is_empty() || !tree_over_scrim.is_empty() { return true }
-  if !tree_fields.is_empty() {
-    for eid in tree_fields.keys() {
-      if tree.holds(id, eid) { return true }
-    }
+  if !tree_fields.is_empty() && tree_fields.any(fn(eid, _) { tree.holds(id, eid) }) {
+    return true
   }
-  if !tree_doc_surfaces.is_empty() {
-    for eid in tree_doc_surfaces.keys() {
-      if tree.holds(id, eid) { return true }
-    }
+  if !tree_doc_surfaces.is_empty() && tree_doc_surfaces.any(fn(eid, _) { tree.holds(id, eid) }) {
+    return true
   }
   false
 }

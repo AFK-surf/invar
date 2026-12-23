@@ -336,11 +336,26 @@ pub fn Tree::has_thumbs(self : Tree) -> Bool {
   !self.thumbs.is_empty()
 }
 
+fn Tree::set_thumb_entry(self : Tree, at : Int, thumb : BarThumb) -> Unit {
+  self.thumbs.set(at, thumb)
+  while self.thumb_gens.length() <= at {
+    self.thumb_gens.push(-1)
+  }
+  self.thumb_gens[at] = thumb.id.gen
+}
+
+///|
+fn Tree::clear_thumb_gen(self : Tree, at : Int, gen : Int) -> Unit {
+  if at >= 0 && at < self.thumb_gens.length() && self.thumb_gens[at] == gen {
+    self.thumb_gens[at] = -1
+  }
+}
+
 ///|
 /// Return the logical timestamp when scroll bar thumb `id` entered a rounded clip corner
 /// (`-1.0` if never) and whether it runs horizontally (`across`).
 pub fn Tree::thumb_corner_clamp(self : Tree, id : NodeId) -> (Double, Bool) {
-  if self.thumbs.is_empty() {
+  if self.thumbs.is_empty() || id.at < 0 || id.at >= self.thumb_gens.length() || self.thumb_gens[id.at] != id.gen {
     return (-1.0, false)
   }
   match collections::ordered_map_get_mapkey(self.thumbs, id.at) {
@@ -647,7 +662,13 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
         alpha: Option::None,
         alpha_path: Option::None,
       }))
-      thumb.owns(fn() { if collections::ordered_map_get_mapkey(self.tree.thumbs, me.at) is Some(t) && t.id == me { self.tree.thumbs.remove(me.at) } })
+      thumb.owns(fn() {
+        if me.at >= 0 && me.at < self.tree.thumb_gens.length() && self.tree.thumb_gens[me.at] == me.gen &&
+        collections::ordered_map_get_mapkey(self.tree.thumbs, me.at) is Some(t) && t.id == me {
+          self.tree.thumbs.remove(me.at)
+          self.tree.clear_thumb_gen(me.at, me.gen)
+        }
+      })
       let held_y = signals::ref_new(0.0)
       // (the hand along it toward its end: right to left, toward the left)
       let flip = fn() { if signals::untracked(fn() { self.dir_is_rtl() }) { -1.0 } else { 1.0 } }
@@ -835,7 +856,7 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
             self.tree.place_marked_at(ink_id.at, hits=true, said=true)
           }
         }
-        self.tree.thumbs.set(me.at, BarThumb::{ id: me, column: col_id, across, clear, apply, clamp_entered_at: -1.0 })
+        self.tree.set_thumb_entry(me.at, BarThumb::{ id: me, column: col_id, across, clear, apply, clamp_entered_at: -1.0 })
       }
     })
     |> ignore

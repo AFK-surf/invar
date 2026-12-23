@@ -171,15 +171,22 @@ fn ByNode::free_page[V](self : ByNode[V], page : Int) -> Unit {
 
 ///|
 fn ByNode::remove_at[V](self : ByNode[V], at : Int, gen : Int) -> Unit {
-  if self.count == 0 {
+  if self.count == 0 || at < 0 || gen < 0 {
     return
   }
-  let i = self.slot_at(at)
-  if i >= 0 && self.gens[i] == gen {
+  let pi = at >> by_node_page_shift
+  if pi >= self.page_of.length() {
+    return
+  }
+  let page = self.page_of[pi]
+  if page < 0 {
+    return
+  }
+  let i = (page << by_node_page_shift) | (at & by_node_page_mask)
+  if self.gens[i] == gen {
     self.gens[i] = -1
     self.vals[i] = Option::None
     self.count = self.count - 1
-    let page = i >> by_node_page_shift
     let left = self.page_count[page] - 1
     self.page_count[page] = left
     if left == 0 {
@@ -250,6 +257,31 @@ fn ByNode::each[V](self : ByNode[V], f : (view::NodeId, V) -> Unit) -> Unit {
       }
     }
   }
+}
+
+///|
+/// Whether any live `(id, value)` pair stored satisfies `f` (zero-allocation; `f` must not mutate `self`).
+fn ByNode::any[V](self : ByNode[V], f : (view::NodeId, V) -> Bool) -> Bool {
+  if self.count == 0 {
+    return false
+  }
+  let pages = self.page_of.length()
+  for pi in 0..<pages {
+    let page = self.page_of[pi]
+    if page >= 0 {
+      let base = page << by_node_page_shift
+      for off in 0..<by_node_page_size {
+        let gen = self.gens[base + off]
+        if gen >= 0 {
+          match self.vals[base + off] {
+            Some(v) if f(view::NodeId::{ at: (pi << by_node_page_shift) | off, gen: gen }, v) => return true
+            _ => ()
+          }
+        }
+      }
+    }
+  }
+  false
 }
 
 ///|

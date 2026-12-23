@@ -770,20 +770,22 @@ pub fn Tree::same_scroll_foot_split(self : Tree, a : NodeId, b : NodeId) -> Bool
   }
   let mut i = self.nodes[a.at].parent()
   while i >= 0 {
-    match collections::ordered_map_get_mapkey(self.scrolls_at, i) {
-      Some(sc) if !sc.across && sc.foot_at >= 0 && self.nodes[i].scroll_held() >= 0 => {
-        let held = self.nodes[i].scroll_held()
-        let a_foot = self.in_scroll_foot(a.at, sc)
-        let a_held = !a_foot && in_node(a.at, held)
-        if a_foot || a_held {
-          let b_foot = self.in_scroll_foot(b.at, sc)
-          let b_held = !b_foot && in_node(b.at, held)
-          if (a_foot && b_held) || (a_held && b_foot) {
-            return true
+    let held = self.nodes[i].scroll_held()
+    if held >= 0 {
+      match collections::ordered_map_get_mapkey(self.scrolls_at, i) {
+        Some(sc) if !sc.across && sc.foot_at >= 0 => {
+          let a_foot = self.in_scroll_foot(a.at, sc)
+          let a_held = !a_foot && in_node(a.at, held)
+          if a_foot || a_held {
+            let b_foot = self.in_scroll_foot(b.at, sc)
+            let b_held = !b_foot && in_node(b.at, held)
+            if (a_foot && b_held) || (a_held && b_foot) {
+              return true
+            }
           }
         }
+        _ => ()
       }
-      _ => ()
     }
     i = self.nodes[i].parent()
   }

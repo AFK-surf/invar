@@ -1315,3 +1315,41 @@ test "node_look_fold: offscreen snapshot paints leave the main window's folded l
   set_reduced_motion(None)
   t.dispose()
 }
+
+test "node_look_fold: reentrant visual_look_clear during fold does not register a look head" {
+  let calls = signals::ref_new(0)
+  let refs : Array[view::View] = []
+  let tree = view::Tree::new(fn(root : view::View) {
+    root.box(fn(v : view::View) {
+      refs.push(v)
+      v.width(24.0).height(24.0).ground(0x13579BFFL)
+    })
+  })
+  tree.frame(120.0, 120.0)
+  let v = refs[0]
+  let content = tree.paint_content_at(v.id().at)
+  v.visual_look(fn(_) {
+    calls.v += 1
+    v.visual_look_clear()
+    (1.0, 0.0, 0.0, -1.0)
+  }) |> ignore
+  let c = Ctx::new()
+  let cid = tree.root().id()
+  let l = ListRiding::{
+    id: cid, by: 0, rev: 0, k0: 0, clips0: 0, rings0: 0, x: 0.0, y: 0.0, a: 1.0, ux: 0.0, uy: 0.0, s: 1.0, dx: 0.0,
+    dy: 0.0, ax: 0.0, ay: 0.0, hc: FixedArray::make(0, 0.0), clip: FixedArray::make(0, 0.0), cycle_marks: false,
+    spoiled: false, anew: false, layers: false, fields: nav_page_no_fields, slide_deferred: false, nodes: 0, kept: [], pictures: [], cull: list_cull_none,
+  }
+  groups_host.v = 1
+  list_riding.v = Some(l)
+  dr.mode = 0
+  node_looks.clear()
+  c.view_drawn(tree, content, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, view::ground_as_laid) |> ignore
+  let count = node_looks.length()
+  let has = tree.has_node_look(v.id().at)
+  list_riding.v = None
+  groups_host.v = -1
+  node_looks.clear()
+  tree.dispose()
+  nl_check(calls.v == 1 && !has && count == 0 && !l.cycle_marks, "reentrant clear must not register head: calls=\{calls.v} has=\{has} heads=\{count} marks=\{l.cycle_marks}")
+}
