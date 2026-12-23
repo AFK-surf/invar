@@ -68,26 +68,116 @@ pub fn shapes_ink_in(shapes : Array[paint::Shape], w : Double) -> (Double, Doubl
 }
 
 ///|
-/// Content identity key for a single fill or stroke layer (independent of position, color, scale, and subpixel phase).
-#derive(Eq)
+/// Canonical 1/4096 px (`2^-12 px`) fixed-grid key for a coordinate relative to the shape's origin.
+/// Using `Int64` grid steps for `|v| < 1.0e12` (`|v * 4096.0| < 4.1e15 < 2^52`) preserves subpixel
+/// and 1 px edges on huge spans that exceed `Float`'s 24-bit mantissa while absorbing double-precision
+/// translation ULP jitter and collapsing `-0.0` to `0L`. `NaN` payloads collapse to a single quiet `NaN`,
+/// and `±Inf` or huge finite values fall back to exact `Double` bits under tag `false`.
+fn shape_rel_coord_key(v : Double) -> (Bool, Int64) {
+  if v.is_nan() {
+    (false, 0x7FF8000000000000L)
+  } else if v.abs() < 1.0e12 {
+    let q = (v * 4096.0).round().to_int64()
+    (true, q)
+  } else {
+    (false, v.to_bits())
+  }
+}
+
+fn shape_rel_coord_eq(a : Double, b : Double) -> Bool {
+  let (at, ab) = shape_rel_coord_key(a)
+  let (bt, bb) = shape_rel_coord_key(b)
+  at == bt && ab == bb
+}
+
+///|
+/// Canonical IEEE-754 double bits for stroke half-width (collapsing `-0.0` to `+0.0` and `NaN` payloads).
+fn shape_hw_bits(hw : Double) -> Int64 {
+  if hw == 0.0 {
+    0L
+  } else if hw.is_nan() {
+    0x7FF8000000000000L
+  } else {
+    hw.to_bits()
+  }
+}
+
+///|
+/// Translation-invariant content identity key for a single fill or stroke layer
+/// (points are compared and hashed relative to `(ox, oy)` on a 1/4096 px `Int64` grid,
+/// independent of world position, color, scale, and subpixel phase).
 struct ShapeContentKey {
   outlines : Array[(Array[Double], Bool)]
+  ox : Double
+  oy : Double
   fill : Bool
   hw : Double
   even_odd : Bool
 }
 
+impl Eq for ShapeContentKey {
+  fn equal(self : ShapeContentKey, other : ShapeContentKey) -> Bool {
+    if self.fill != other.fill || self.even_odd != other.even_odd || shape_hw_bits(self.hw) != shape_hw_bits(other.hw) {
+      return false
+    }
+    let n = self.outlines.length()
+    if n != other.outlines.length() {
+      return false
+    }
+    for i in 0..<n {
+      let a = self.outlines[i]
+      let b = other.outlines[i]
+      if a.1 != b.1 {
+        return false
+      }
+      let ap = a.0
+      let bp = b.0
+      let m = ap.length()
+      if m != bp.length() {
+        return false
+      }
+      let mut k = 0
+      while k + 1 < m {
+        if !shape_rel_coord_eq(ap[k] - self.ox, bp[k] - other.ox) ||
+        !shape_rel_coord_eq(ap[k + 1] - self.oy, bp[k + 1] - other.oy) {
+          return false
+        }
+        k += 2
+      }
+      if k < m && !shape_rel_coord_eq(ap[k] - self.ox, bp[k] - other.ox) {
+        return false
+      }
+    }
+    true
+  }
+}
+
 impl collections::Hash for ShapeContentKey {
   fn hash_combine(self : ShapeContentKey, hasher : collections::Hasher) -> Unit {
-    for __he0 in self.outlines {
-      let __ht1 = __he0
-      for __he2 in __ht1.0 {
-        hasher.combine_double(__he2)
+    hasher.combine_int(self.outlines.length())
+    for o in self.outlines {
+      let pts = o.0
+      let m = pts.length()
+      hasher.combine_int(m)
+      let mut k = 0
+      while k + 1 < m {
+        let (tx, bx) = shape_rel_coord_key(pts[k] - self.ox)
+        let (ty, by) = shape_rel_coord_key(pts[k + 1] - self.oy)
+        hasher.combine_bool(tx)
+        hasher.combine_int64(bx)
+        hasher.combine_bool(ty)
+        hasher.combine_int64(by)
+        k += 2
       }
-      hasher.combine_bool(__ht1.1)
+      if k < m {
+        let (tx, bx) = shape_rel_coord_key(pts[k] - self.ox)
+        hasher.combine_bool(tx)
+        hasher.combine_int64(bx)
+      }
+      hasher.combine_bool(o.1)
     }
     hasher.combine_bool(self.fill)
-    hasher.combine_double(self.hw)
+    hasher.combine_int64(shape_hw_bits(self.hw))
     hasher.combine_bool(self.even_odd)
   }
 }
@@ -107,16 +197,22 @@ impl collections::MapKey for ShapeContentKey {
 
 ///|
 /// Registered shape layer geometry with its tight local bounding box (already padded by `hw`, before the 1-device-px AA margin).
+/// `origin_x`/`origin_y` remain anchored to the cached `outlines` copy, while `bx0`/`by0`/`bx1`/`by1` reflect the caller's
+/// translated placement and `bw`/`bh` keep the cached extent stable across translations.
 struct ShapeContent {
   id : Int
   outlines : Array[(Array[Double], Bool)]
   fill : Bool
   hw : Double
   even_odd : Bool
+  origin_x : Double
+  origin_y : Double
   bx0 : Double
   by0 : Double
   bx1 : Double
   by1 : Double
+  bw : Double
+  bh : Double
   geom_hash : Int
   empty : Bool
 }
@@ -448,41 +544,54 @@ fn shape_outlines_bounds(outlines : Array[(Array[Double], Bool)], fill : Bool, h
 }
 
 ///|
-/// Register or look up a `ShapeContent` by geometry (outlines, fill/stroke, half-width, even-odd).
+/// Register or look up a `ShapeContent` by translation-normalized geometry (outlines relative to bounds origin, fill/stroke, half-width, even-odd).
 fn shape_content_intern(outlines : Array[(Array[Double], Bool)], fill : Bool, hw : Double, even_odd : Bool) -> ShapeContent {
-  let key = ShapeContentKey::{ outlines: outlines, fill: fill, hw: hw, even_odd: even_odd }
+  let (has, bx0, by0, bx1, by1) = shape_outlines_bounds(outlines, fill, if fill { 0.0 } else { hw })
+  let key = ShapeContentKey::{ outlines: outlines, ox: bx0, oy: by0, fill: fill, hw: hw, even_odd: even_odd }
   match shapes_cache.content_ids.get(key) {
     Some(id) =>
     match shapes_cache.contents.get(id) {
       Some(c) => {
-        // Touch LRU order using the owned outline copy in `c`.
-        let owned_key = ShapeContentKey::{ outlines: c.outlines, fill: c.fill, hw: c.hw, even_odd: c.even_odd }
+        // Touch LRU order using the owned outline copy and its cached origin in `c`.
+        let owned_key = ShapeContentKey::{ outlines: c.outlines, ox: c.origin_x, oy: c.origin_y, fill: c.fill, hw: c.hw, even_odd: c.even_odd }
         shapes_cache.content_ids.remove(owned_key)
         shapes_cache.content_ids.set(owned_key, id)
-        return c
+        if bx0 == c.bx0 && by0 == c.by0 {
+          return c
+        }
+        return ShapeContent::{
+          ..c,
+          bx0: bx0,
+          by0: by0,
+          bx1: bx0 + c.bw,
+          by1: by0 + c.bh,
+        }
       }
       Option::None => ()
     }
     Option::None => ()
   }
-  let (has, bx0, by0, bx1, by1) = shape_outlines_bounds(outlines, fill, if fill { 0.0 } else { hw })
   let id = shapes_cache.next_content_id
   shapes_cache.next_content_id = id + 1
   let outlines_copy : Array[(Array[Double], Bool)] = Array::with_capacity(outlines.length())
   for o in outlines {
     outlines_copy.push((o.0.copy(), o.1))
   }
-  let key_copy = ShapeContentKey::{ outlines: outlines_copy, fill: fill, hw: hw, even_odd: even_odd }
+  let key_copy = ShapeContentKey::{ outlines: outlines_copy, ox: bx0, oy: by0, fill: fill, hw: hw, even_odd: even_odd }
   let c = ShapeContent::{
     id: id,
     outlines: outlines_copy,
     fill: fill,
     hw: hw,
     even_odd: even_odd,
+    origin_x: bx0,
+    origin_y: by0,
     bx0: bx0,
     by0: by0,
     bx1: bx1,
     by1: by1,
+    bw: bx1 - bx0,
+    bh: by1 - by0,
     geom_hash: key_copy.hash(),
     empty: !has,
   }
@@ -535,7 +644,7 @@ fn shape_effective_fill_gradient(g : Option[paint::LinearGradient], c : ShapeCon
         return Option::None
       }
       let (dx, dy) = gr.direction()
-      let len = (c.bx1 - c.bx0) * dx.abs() + (c.by1 - c.by0) * dy.abs()
+      let len = c.bw * dx.abs() + c.bh * dy.abs()
       if len > 1.0e-6 {
         Some(gr)
       } else {
@@ -561,8 +670,8 @@ fn shape_fill_gradient_update_pad(
   rh : Double,
 ) -> Unit {
   let (dx, dy) = g.direction()
-  let bw = c.bx1 - c.bx0
-  let bh = c.by1 - c.by0
+  let bw = c.bw
+  let bh = c.bh
   let len = bw * dx.abs() + bh * dy.abs()
   if len <= 1.0e-6 || g.from == g.to {
     a[b + 20] = 0.0f
@@ -844,18 +953,30 @@ fn shape_raster_get(content : ShapeContent, sc : Double, px_q : Int, py_q : Int)
     }
     Option::None => ()
   }
-  let (tw, th, cover) = match shape_rasterize_pure(
+  if sc <= 0.0 {
+    return Option::None
+  }
+  let phx = px_q.to_double() * 0.25
+  let phy = py_q.to_double() * 0.25
+  let tw = (content.bw * sc + 2.0 + phx).ceil().to_int()
+  let th = (content.bh * sc + 2.0 + phy).ceil().to_int()
+  if tw <= 0 || th <= 0 {
+    return Option::None
+  }
+  let cover = match shape_rasterize_subtile_pure(
     content.outlines,
     content.fill,
     content.hw,
     content.even_odd,
-    content.bx0,
-    content.by0,
-    content.bx1,
-    content.by1,
+    content.origin_x,
+    content.origin_y,
     sc,
     px_q,
     py_q,
+    0,
+    0,
+    tw,
+    th,
   ) {
     Some(v) => v
     Option::None => return Option::None
@@ -911,8 +1032,8 @@ fn shape_subtile_raster_get(
     content.fill,
     content.hw,
     content.even_odd,
-    content.bx0,
-    content.by0,
+    content.origin_x,
+    content.origin_y,
     sc,
     px_q,
     py_q,
@@ -1210,10 +1331,10 @@ fn shape_sparse_regions(
   for o in content.outlines {
     let (has, ax, ay, bx, by) = shape_outlines_bounds([o], content.fill, if content.fill { 0.0 } else { content.hw })
     if !has { return [] }
-    let x = imax(0, ((ax - content.bx0) * sc + phx).floor().to_int() - 1)
-    let y = imax(0, ((ay - content.by0) * sc + phy).floor().to_int() - 1)
-    let w = imin(tw, ((bx - content.bx0) * sc + phx).ceil().to_int() + 3) - x
-    let h = imin(th, ((by - content.by0) * sc + phy).ceil().to_int() + 3) - y
+    let x = imax(0, ((ax - content.origin_x) * sc + phx).floor().to_int() - 1)
+    let y = imax(0, ((ay - content.origin_y) * sc + phy).floor().to_int() - 1)
+    let w = imin(tw, ((bx - content.origin_x) * sc + phx).ceil().to_int() + 3) - x
+    let h = imin(th, ((by - content.origin_y) * sc + phy).ceil().to_int() + 3) - y
     if w <= 0 || h <= 0 || w > lim || h > lim { return [] }
     for b in boxes {
       if x < b.0 + b.2 && b.0 < x + w && y < b.1 + b.3 && b.1 < y + h { return [] }
@@ -1274,8 +1395,8 @@ fn shape_resolve_tiles(
   }
   let gx = (ox + content.bx0) * sc - 1.0
   let gy = (oy + content.by0) * sc - 1.0
-  let raw_w = (content.bx1 - content.bx0) * sc
-  let raw_h = (content.by1 - content.by0) * sc
+  let raw_w = content.bw * sc
+  let raw_h = content.bh * sc
   let (ox_px, oy_px, px_q, py_q) = if snap_phase ||
   (!phase_free && shape_phase_size(raw_w, raw_h)) {
     let (ix, qx) = shape_quantize_phase(gx)
@@ -1419,7 +1540,7 @@ fn shape_should_use_gpu(cid : Option[view::NodeId], content : ShapeContent, sc :
   if content.empty || sc <= 0.0 {
     return false
   }
-  let area_px = (content.bx1 - content.bx0) * sc * (content.by1 - content.by0) * sc
+  let area_px = content.bw * sc * content.bh * sc
   if immediate && content.fill && area_px >= 65536.0 { return true }
   if area_px <= shape_gpu_area_threshold {
     return false
@@ -2502,8 +2623,8 @@ fn Ctx::emit_shape_or_defer(
       self.push_inst(
         ox + c.bx0,
         oy + c.by0,
-        c.bx1 - c.bx0,
-        c.by1 - c.by0,
+        c.bw,
+        c.bh,
         eff_hw,
         11.0,
         0.0,
@@ -2725,7 +2846,7 @@ fn Ctx::view_blit_shapes(
     // frame over it. Whole-pixel placements already match their resting mask.
     if sliding && !deferred && !us.snap_phase &&
     (ox_px != ox_px.floor() || oy_px != oy_px.floor()) &&
-    shape_phase_size((content.bx1 - content.bx0) * shape_sc, (content.by1 - content.by0) * shape_sc) {
+    shape_phase_size(content.bw * shape_sc, content.bh * shape_sc) {
       deferred = true
       ride_spoil()
       list_slide_deferred()
@@ -2935,8 +3056,8 @@ fn shape_tile_cover_at(a : FixedArray[Float], b : Int, x : Double, y : Double, _
           tile.content.fill,
           tile.content.hw,
           tile.content.even_odd,
-          tile.content.bx0,
-          tile.content.by0,
+          tile.content.origin_x,
+          tile.content.origin_y,
           tile.tile_sc,
           tile.rkey.px_q,
           tile.rkey.py_q,

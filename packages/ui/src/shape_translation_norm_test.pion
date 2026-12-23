@@ -1,0 +1,550 @@
+// Regression tests for translation-invariant ShapeContentKey deduplication,
+// origin_x/origin_y vs bx0/by0 separation, bw/bh stability, and GPU path outlines.
+
+import "paint"
+import "signals"
+import "view"
+
+fn stn_translate(outlines : Array[(Array[Double], Bool)], dx : Double, dy : Double) -> Array[(Array[Double], Bool)] {
+  let out : Array[(Array[Double], Bool)] = Array::with_capacity(outlines.length())
+  for o in outlines {
+    let src = o.0
+    let dst : Array[Double] = Array::with_capacity(src.length())
+    let mut k = 0
+    while k + 1 < src.length() {
+      dst.push(src[k] + dx)
+      dst.push(src[k + 1] + dy)
+      k += 2
+    }
+    if k < src.length() {
+      dst.push(src[k] + dx)
+    }
+    out.push((dst, o.1))
+  }
+  out
+}
+
+fn stn_rect(x : Double, y : Double, w : Double, h : Double) -> (Array[Double], Bool) {
+  ([x, y, x + w, y, x + w, y + h, x, y + h], true)
+}
+
+test "shape_translation: 120-frame non-integer translation keeps constant id, map size, and raster count" {
+  let t = Tester::tree(fn(_ : view::View) { () }, w=600.0, h=400.0, scale=1.0)
+  shapes_forget_all()
+  let base_poly : Array[(Array[Double], Bool)] = [
+    ([10.0, 12.0, 110.0, 12.0, 110.0, 52.0, 70.0, 92.0, 10.0, 92.0], true),
+  ]
+  let base_stroke : Array[(Array[Double], Bool)] = [
+    ([4.0, 6.0, 94.0, 6.0, 94.0, 76.0], false),
+  ]
+  let base_multi : Array[(Array[Double], Bool)] = [
+    stn_rect(0.0, 0.0, 80.0, 80.0),
+    stn_rect(20.0, 20.0, 40.0, 40.0),
+  ]
+  let base_dot : Array[(Array[Double], Bool)] = [([5.0, 7.0], false)]
+  let base_small : Array[(Array[Double], Bool)] = [stn_rect(0.0, 0.0, 20.0, 20.0)]
+
+  let c_poly0 = shape_content_intern(base_poly, true, 0.0, false)
+  let c_stroke0 = shape_content_intern(base_stroke, false, 3.0, false)
+  let c_multi0 = shape_content_intern(base_multi, true, 0.0, true)
+  let c_dot0 = shape_content_intern(base_dot, false, 4.0, false)
+  let c_small0 = shape_content_intern(base_small, true, 0.0, false)
+  let map_len0 = shapes_cache.content_ids.length()
+  let contents_len0 = shapes_cache.contents.length()
+
+  let (_, _, tiles_p0, short_p0) = shape_resolve_tiles(c_poly0, 0.0, 0.0, 1.0)
+  let (_, _, tiles_s0, short_s0) = shape_resolve_tiles(c_stroke0, 0.0, 0.0, 1.0)
+  let (_, _, tiles_m0, short_m0) = shape_resolve_tiles(c_multi0, 0.0, 0.0, 1.0)
+  debug_assert(!short_p0 && !tiles_p0.is_empty(), "initial poly tiles")
+  debug_assert(!short_s0 && !tiles_s0.is_empty(), "initial stroke tiles")
+  debug_assert(!short_m0 && !tiles_m0.is_empty(), "initial multi tiles")
+  let p0_u = tiles_p0[0].4.u
+  let p0_v = tiles_p0[0].4.v
+  let s0_u = tiles_s0[0].4.u
+  let s0_v = tiles_s0[0].4.v
+  let m0_u = tiles_m0[0].4.u
+  let m0_v = tiles_m0[0].4.v
+  let rast0 = shapes_cache.rasterized
+  let puts0 = shapes_cache.put_count
+
+  // Translate across 120 frames with integer and non-integer steps (123.456, 78.912).
+  for frame in 1..<121 {
+    let dx = if frame % 2 == 0 {
+      frame.to_double() * 123.456
+    } else {
+      frame.to_double() * 7.0
+    }
+    let dy = if frame % 2 == 0 {
+      frame.to_double() * 78.912
+    } else {
+      frame.to_double() * 5.0
+    }
+    let cp = shape_content_intern(stn_translate(base_poly, dx, dy), true, 0.0, false)
+    let cs = shape_content_intern(stn_translate(base_stroke, dx, dy), false, 3.0, false)
+    let cm = shape_content_intern(stn_translate(base_multi, dx, dy), true, 0.0, true)
+    let cd = shape_content_intern(stn_translate(base_dot, dx, dy), false, 4.0, false)
+    let csm = shape_content_intern(stn_translate(base_small, dx, dy), true, 0.0, false)
+    debug_assert(cp.id == c_poly0.id, "poly id stable at frame \{frame}")
+    debug_assert(cs.id == c_stroke0.id, "stroke id stable at frame \{frame}")
+    debug_assert(cm.id == c_multi0.id, "multi id stable at frame \{frame}")
+    debug_assert(cd.id == c_dot0.id, "dot id stable at frame \{frame}")
+    debug_assert(csm.id == c_small0.id, "small id stable at frame \{frame}")
+    debug_assert((cp.bx0 - (10.0 + dx)).abs() < 1.0e-9 && (cp.by0 - (12.0 + dy)).abs() < 1.0e-9, "poly shifted bx0/by0 at frame \{frame}")
+    debug_assert((cs.bx0 - (1.0 + dx)).abs() < 1.0e-9 && (cs.by0 - (3.0 + dy)).abs() < 1.0e-9, "stroke shifted bx0/by0 at frame \{frame}")
+    debug_assert((cd.bx0 - (1.0 + dx)).abs() < 1.0e-9 && (cd.by0 - (3.0 + dy)).abs() < 1.0e-9, "dot shifted bx0/by0 at frame \{frame}")
+    debug_assert(cp.bw == c_poly0.bw && cp.bh == c_poly0.bh, "poly bw/bh exact")
+    debug_assert(cp.bx1 == cp.bx0 + c_poly0.bw && cp.by1 == cp.by0 + c_poly0.bh, "poly bx1/by1 exact")
+
+    let (px, py, tp, sp) = shape_resolve_tiles(cp, 0.0, 0.0, 1.0)
+    let (_, _, ts, ss) = shape_resolve_tiles(cs, 0.0, 0.0, 1.0)
+    let (_, _, tm, sm) = shape_resolve_tiles(cm, 0.0, 0.0, 1.0)
+    let (_, _, tsm, ssm) = shape_resolve_tiles(csm, 0.0, 0.0, 1.0)
+    debug_assert(!sp && !ss && !sm && !ssm && !tp.is_empty() && !ts.is_empty() && !tm.is_empty() && !tsm.is_empty(), "tiles resolved at frame \{frame}")
+    debug_assert(tp[0].4.u == p0_u && tp[0].4.v == p0_v, "poly reuses L2 atlas tile at frame \{frame}")
+    debug_assert(ts[0].4.u == s0_u && ts[0].4.v == s0_v, "stroke reuses L2 atlas tile at frame \{frame}")
+    debug_assert(tm[0].4.u == m0_u && tm[0].4.v == m0_v, "multi reuses L2 atlas tile at frame \{frame}")
+    debug_assert((px - (10.0 + dx - 1.0)).abs() < 1.0e-6 && (py - (12.0 + dy - 1.0)).abs() < 1.0e-6, "poly origin tracks dx/dy at frame \{frame}")
+  }
+  debug_assert(shapes_cache.content_ids.length() == map_len0, "content_ids must not grow on translation")
+  debug_assert(shapes_cache.contents.length() == contents_len0, "contents must not grow on translation")
+  // Large shapes stay at 0 extra rasterizations/puts; small 20x20 shape uses at most 4x4 quarter-pixel phases.
+  debug_assert(shapes_cache.rasterized - rast0 <= 16, "rasterizations bounded by 16 phases across 120 frames (got \{shapes_cache.rasterized - rast0})")
+  debug_assert(shapes_cache.put_count - puts0 <= 16, "atlas puts bounded by 16 phases across 120 frames (got \{shapes_cache.put_count - puts0})")
+  // Verify large shapes alone produce zero extra rasterizations across 120 frames.
+  let rast_l0 = shapes_cache.rasterized
+  let puts_l0 = shapes_cache.put_count
+  for frame in 121..<241 {
+    let dx = frame.to_double() * 123.456
+    let dy = frame.to_double() * 78.912
+    let cp = shape_content_intern(stn_translate(base_poly, dx, dy), true, 0.0, false)
+    let cs = shape_content_intern(stn_translate(base_stroke, dx, dy), false, 3.0, false)
+    let cm = shape_content_intern(stn_translate(base_multi, dx, dy), true, 0.0, true)
+    let (_, _, _, _) = shape_resolve_tiles(cp, 0.0, 0.0, 1.0)
+    let (_, _, _, _) = shape_resolve_tiles(cs, 0.0, 0.0, 1.0)
+    let (_, _, _, _) = shape_resolve_tiles(cm, 0.0, 0.0, 1.0)
+  }
+  debug_assert(shapes_cache.rasterized == rast_l0, "zero extra large-shape rasterizations")
+  debug_assert(shapes_cache.put_count == puts_l0, "zero extra large-shape atlas puts")
+  t.dispose()
+}
+
+test "shape_translation: non-identical geometries and flags never merge; edge cases stay consistent" {
+  shapes_forget_all()
+  let tri = [([0.0, 0.0, 20.0, 0.0, 10.0, 20.0], true)]
+  let c_tri = shape_content_intern(tri, true, 0.0, false)
+  let c_wider = shape_content_intern([([0.0, 0.0, 20.5, 0.0, 10.0, 20.0], true)], true, 0.0, false)
+  let c_diff_shape = shape_content_intern([([0.0, 0.0, 20.0, 0.0, 20.0, 20.0], true)], true, 0.0, false)
+  let c_stroke = shape_content_intern(tri, false, 1.0, false)
+  let c_stroke_hw2 = shape_content_intern(tri, false, 2.0, false)
+  let c_eo = shape_content_intern(tri, true, 0.0, true)
+  let c_open = shape_content_intern([([0.0, 0.0, 20.0, 0.0, 10.0, 20.0], false)], false, 1.0, false)
+  debug_assert(c_wider.id != c_tri.id, "different width must not merge")
+  debug_assert(c_diff_shape.id != c_tri.id, "different shape must not merge")
+  debug_assert(c_stroke.id != c_tri.id, "fill vs stroke must not merge")
+  debug_assert(c_stroke_hw2.id != c_stroke.id, "different hw must not merge")
+  debug_assert(c_eo.id != c_tri.id, "different even_odd must not merge")
+  debug_assert(c_open.id != c_stroke.id, "open vs closed must not merge")
+
+  // Multi-contour relative shift must not merge.
+  let m0 = shape_content_intern([stn_rect(0.0, 0.0, 10.0, 10.0), stn_rect(20.0, 0.0, 10.0, 10.0)], true, 0.0, false)
+  let m1 = shape_content_intern([stn_rect(0.0, 0.0, 10.0, 10.0), stn_rect(22.0, 0.0, 10.0, 10.0)], true, 0.0, false)
+  debug_assert(m0.id != m1.id, "relative contour shift must not merge")
+
+  // Empty outlines & degenerate 1-point fills stay empty and distinct when coords differ.
+  let e0 = shape_content_intern([], true, 0.0, false)
+  let e1 = shape_content_intern([], true, 0.0, false)
+  let e_pts0 = shape_content_intern([([1.0, 2.0], true)], true, 0.0, false)
+  let e_pts1 = shape_content_intern([([5.0, 6.0], true)], true, 0.0, false)
+  debug_assert(e0.empty && e0.id == e1.id, "empty outlines dedup")
+  debug_assert(e_pts0.empty && e_pts1.empty && e_pts0.id != e_pts1.id, "distinct degenerate 1-point fills stay distinct")
+
+  // Negative zero and hw=-0.0 canonicalize with +0.0.
+  let z0 = shape_content_intern([([0.0, 0.0, 10.0, 0.0, 5.0, 10.0], true)], false, 0.0, false)
+  let z1 = shape_content_intern([([-0.0, -0.0, 10.0, -0.0, 5.0, 10.0], true)], false, -0.0, false)
+  debug_assert(z0.id == z1.id, "-0.0 and +0.0 canonicalize equally")
+
+  // Odd-length outline safety: distinct lengths stay distinct, translated odd-length matches.
+  let odd0 = shape_content_intern([([0.0, 0.0, 5.0], false)], false, 1.0, false)
+  let odd1 = shape_content_intern([([0.0, 0.0], false)], false, 1.0, false)
+  let odd2 = shape_content_intern([([0.0, 0.0, 6.0], false)], false, 1.0, false)
+  let odd_tr = shape_content_intern([([10.0, 20.0, 15.0], false)], false, 1.0, false)
+  debug_assert(odd0.id != odd1.id && odd0.id != odd2.id, "odd-length outlines stay distinct")
+  debug_assert(odd0.id == odd_tr.id, "translated odd-length outline matches")
+
+  // NaN canonicalization keeps OrderedMap lookups consistent.
+  let nan_v = 0.0 / 0.0
+  let nan0 = shape_content_intern([([0.0, 0.0, nan_v, 0.0, 10.0, 10.0], true)], true, 0.0, false)
+  let nan1 = shape_content_intern([([0.0, 0.0, nan_v, 0.0, 10.0, 10.0], true)], true, 0.0, false)
+  debug_assert(nan0.id == nan1.id, "NaN coordinate lookup matches itself")
+
+  shapes_forget_all()
+}
+
+test "shape_translation: pixel, gradient, subpixel phase, sparse contour, and L1-evicted cover parity" {
+  // 1) Normal fill + stroke + subpixel phase parity vs uncached direct draw at (dx, dy).
+  let dx = 60.25
+  let dy = 30.5
+  let base_fill = [([2.0, 2.0, 26.0, 2.0, 18.0, 26.0, 2.0, 20.0], true)]
+  let base_stroke = [([2.0, 2.0, 26.0, 2.0, 26.0, 22.0], false)]
+  let grad = paint::LinearGradient::{ angle: 0.0, from: 0xFF0000FFL, to: 0x0000FFFFL }
+  let grad_fill = [([0.0, 0.0, 80.0, 0.0, 80.0, 60.0, 0.0, 60.0], true)]
+
+  // Reference: uncached draw directly at translated coordinates.
+  let tr_fill = stn_translate(base_fill, dx, dy)
+  let tr_stroke = stn_translate(base_stroke, dx, dy)
+  let tr_grad = stn_translate(grad_fill, 50.5, 40.25)
+
+  let t_ref = Tester::tree(fn(root : view::View) {
+    root.box(fn(v : view::View) {
+      v.size(200.0, 160.0).shapes([
+        paint::shape_of(tr_fill, fill=0x228844FFL),
+        paint::shape_of(tr_stroke, stroke=0x112233FFL, width=4.0),
+        paint::shape_of(tr_grad, fill_gradient=Some(grad)),
+      ])
+    })
+  }, w=200.0, h=160.0, scale=2.0)
+  let ref_covs : Array[Double] = []
+  for sy in [33.0, 40.0, 45.0, 50.0, 55.0] {
+    for sx in [63.0, 70.0, 75.0, 80.0, 86.0] {
+      ref_covs.push(t_ref.shape_cover(sx, sy))
+    }
+  }
+  let sc_ref = t_ref.scene()
+  let mut ref_grad_idx = -1
+  for i in 0..<sc_ref.ninst {
+    if is_gradient_shape_inst(sc_ref.inst, i * inst_size) {
+      ref_grad_idx = i
+      break
+    }
+  }
+  debug_assert(ref_grad_idx >= 0, "reference gradient instance present")
+  let ref_g = (
+    sc_ref.inst[ref_grad_idx * inst_size + 0],
+    sc_ref.inst[ref_grad_idx * inst_size + 1],
+    sc_ref.inst[ref_grad_idx * inst_size + 2],
+    sc_ref.inst[ref_grad_idx * inst_size + 3],
+    sc_ref.inst[ref_grad_idx * inst_size + 20],
+    sc_ref.inst[ref_grad_idx * inst_size + 21],
+    sc_ref.inst[ref_grad_idx * inst_size + 22],
+  )
+  t_ref.dispose()
+
+  // Warm cache INSIDE the live Tester (frame 0 at base coords, frame 1 switches to translated coords).
+  let moved = signals::signal(false)
+  let t_hit = Tester::tree(fn(root : view::View) {
+    root.box(fn(v : view::View) {
+      v.size(200.0, 160.0).shapes(view::Live::By(fn() {
+        if !moved.get() {
+          [
+            paint::shape_of(base_fill, fill=0x228844FFL),
+            paint::shape_of(base_stroke, stroke=0x112233FFL, width=4.0),
+            paint::shape_of(grad_fill, fill_gradient=Some(grad)),
+          ]
+        } else {
+          [
+            paint::shape_of(tr_fill, fill=0x228844FFL),
+            paint::shape_of(tr_stroke, stroke=0x112233FFL, width=4.0),
+            paint::shape_of(tr_grad, fill_gradient=Some(grad)),
+          ]
+        }
+      }))
+    })
+  }, w=200.0, h=160.0, scale=2.0)
+  let warm_f = shape_content_intern(base_fill, true, 0.0, false)
+  let warm_s = shape_content_intern(base_stroke, false, 2.0, false)
+  let warm_g = shape_content_intern(grad_fill, true, 0.0, false)
+  let len_before = shapes_cache.content_ids.length()
+  moved.set(true)
+  t_hit.draw()
+  // Verify hit reused original ids, kept map size constant, and retained old cached outlines.
+  let hit_f = shape_content_intern(tr_fill, true, 0.0, false)
+  let hit_s = shape_content_intern(tr_stroke, false, 2.0, false)
+  let hit_g = shape_content_intern(tr_grad, true, 0.0, false)
+  debug_assert(hit_f.id == warm_f.id && hit_f.origin_x == warm_f.origin_x && hit_f.outlines[0].0[0] == 2.0, "fill hit")
+  debug_assert(hit_s.id == warm_s.id && hit_s.origin_x == warm_s.origin_x && hit_s.outlines[0].0[0] == 2.0, "stroke hit")
+  debug_assert(hit_g.id == warm_g.id && hit_g.origin_x == warm_g.origin_x && hit_g.outlines[0].0[0] == 0.0, "grad hit")
+  debug_assert(shapes_cache.content_ids.length() == len_before, "content_ids stayed constant on live hit")
+
+  let mut idx = 0
+  for sy in [33.0, 40.0, 45.0, 50.0, 55.0] {
+    for sx in [63.0, 70.0, 75.0, 80.0, 86.0] {
+      let got = t_hit.shape_cover(sx, sy)
+      let want = ref_covs[idx]
+      debug_assert((got - want).abs() < 1.0e-6, "cover mismatch at (\{sx},\{sy}): got \{got} want \{want}")
+      idx += 1
+    }
+  }
+  // Evict L1 rasters and verify shape_tile_cover_at fallback still uses origin_x/origin_y.
+  shapes_cache.rasters.clear()
+  shapes_cache.raster_bytes = 0
+  idx = 0
+  for sy in [33.0, 40.0, 45.0, 50.0, 55.0] {
+    for sx in [63.0, 70.0, 75.0, 80.0, 86.0] {
+      let got = t_hit.shape_cover(sx, sy)
+      let want = ref_covs[idx]
+      debug_assert((got - want).abs() < 1.0e-6, "L1-evicted cover mismatch at (\{sx},\{sy}): got \{got} want \{want}")
+      idx += 1
+    }
+  }
+  // Verify gradient instance rect & pad match reference identically.
+  let sc_hit = t_hit.scene()
+  let mut hit_grad_idx = -1
+  for i in 0..<sc_hit.ninst {
+    if is_gradient_shape_inst(sc_hit.inst, i * inst_size) {
+      hit_grad_idx = i
+      break
+    }
+  }
+  debug_assert(hit_grad_idx >= 0, "hit gradient instance present")
+  let hb = hit_grad_idx * inst_size
+  debug_assert(
+    (sc_hit.inst[hb + 0] - ref_g.0).abs() < 1.0e-5f &&
+    (sc_hit.inst[hb + 1] - ref_g.1).abs() < 1.0e-5f &&
+    (sc_hit.inst[hb + 2] - ref_g.2).abs() < 1.0e-5f &&
+    (sc_hit.inst[hb + 3] - ref_g.3).abs() < 1.0e-5f &&
+    (sc_hit.inst[hb + 20] - ref_g.4).abs() < 1.0e-5f &&
+    (sc_hit.inst[hb + 21] - ref_g.5).abs() < 1.0e-5f &&
+    (sc_hit.inst[hb + 22] - ref_g.6).abs() < 1.0e-5f,
+    "gradient rect and pad must match uncached reference",
+  )
+  // Old unshifted origin (10, 10) must stay empty.
+  debug_assert(t_hit.shape_cover(10.0, 10.0) < 0.01, "translated shape must not paint at old cached origin")
+  t_hit.dispose()
+
+  // 2) Non-ViewBlock emit_shape_content parity after translation hit.
+  let t_emit = Tester::tree(fn(_ : view::View) { () }, w=200.0, h=160.0, scale=2.0)
+  shapes_forget_all()
+  let c0 = shape_content_intern(base_fill, true, 0.0, false)
+  let c1 = shape_content_intern(tr_fill, true, 0.0, false)
+  debug_assert(c1.id == c0.id, "emit_shape_content translation hit")
+  let ctx = g()
+  ctx.ninst = 0
+  ctx.emit_shape_content(0.0, 0.0, c1, 0x228844FFL, 1.0)
+  debug_assert(ctx.ninst == 1, "emit_shape_content emitted 1 tile")
+  let rx_hit = ctx.inst[0]
+  let ry_hit = ctx.inst[1]
+  let rw_hit = ctx.inst[2]
+  let rh_hit = ctx.inst[3]
+  let tw_hit = ctx.inst[14]
+  let th_hit = ctx.inst[15]
+  let cov_hit = shape_tile_cover_at(ctx.inst, 0, dx + 10.0, dy + 10.0, 2.0)
+  // Compare against fresh uncached emit_shape_content at tr_fill (atlas UV slot may differ across resets).
+  shapes_forget_all()
+  let c_fresh = shape_content_intern(tr_fill, true, 0.0, false)
+  ctx.ninst = 0
+  ctx.emit_shape_content(0.0, 0.0, c_fresh, 0x228844FFL, 1.0)
+  debug_assert(ctx.ninst == 1, "fresh emit_shape_content emitted 1 tile")
+  let cov_fresh = shape_tile_cover_at(ctx.inst, 0, dx + 10.0, dy + 10.0, 2.0)
+  debug_assert(
+    (rx_hit - ctx.inst[0]).abs() < 1.0e-5f &&
+    (ry_hit - ctx.inst[1]).abs() < 1.0e-5f &&
+    (rw_hit - ctx.inst[2]).abs() < 1.0e-5f &&
+    (rh_hit - ctx.inst[3]).abs() < 1.0e-5f &&
+    (tw_hit - ctx.inst[14]).abs() < 1.0e-5f &&
+    (th_hit - ctx.inst[15]).abs() < 1.0e-5f &&
+    (cov_hit - cov_fresh).abs() < 1.0e-6,
+    "emit_shape_content translation hit must match fresh draw",
+  )
+  t_emit.dispose()
+
+  // 3) Sparse multi-contour shape (> 512px) translated hit must place both contours at new coordinates.
+  let t_sp = Tester::tree(fn(_ : view::View) { () }, w=1400.0, h=900.0, scale=1.0)
+  shapes_forget_all()
+  let sp_base : Array[(Array[Double], Bool)] = [
+    stn_rect(0.0, 0.0, 20.0, 20.0),
+    stn_rect(900.0, 600.0, 20.0, 20.0),
+  ]
+  let sp_tr = stn_translate(sp_base, 120.25, 80.5)
+  let cs0 = shape_content_intern(sp_base, true, 0.0, false)
+  let cs1 = shape_content_intern(sp_tr, true, 0.0, false)
+  debug_assert(cs1.id == cs0.id, "sparse multi-contour id hit")
+  let (spx, spy, sptiles, spshort) = shape_resolve_tiles(cs1, 0.0, 0.0, 1.0)
+  debug_assert(!spshort && sptiles.length() == 2, "sparse multi-contour resolves 2 disjoint tiles, got \{sptiles.length()}")
+  // Verify first contour sits near (120.25, 80.5) and second near (1020.25, 680.5).
+  let r0x = spx + sptiles[0].0.to_double()
+  let r0y = spy + sptiles[0].1.to_double()
+  let r1x = spx + sptiles[1].0.to_double()
+  let r1y = spy + sptiles[1].1.to_double()
+  debug_assert((r0x - 119.25).abs() < 2.0 && (r0y - 79.5).abs() < 2.0, "sparse contour 0 at new origin: (\{r0x}, \{r0y})")
+  debug_assert((r1x - 1019.25).abs() < 2.0 && (r1y - 679.5).abs() < 2.0, "sparse contour 1 at new origin: (\{r1x}, \{r1y})")
+  t_sp.dispose()
+}
+
+test "shape_translation: GPU fill, gradient-fallback fill, and GPU stroke draw at current outlines on cache hit" {
+  // 1) Immediate GPU fill (area >= 65536 physical px): frame 0 at (10, 10), frame 1 translated at (180, 140).
+  let big_base = [stn_rect(10.0, 10.0, 140.0, 140.0)]
+  let big_tr = stn_translate(big_base, 170.0, 130.0)
+  let same_grad = paint::LinearGradient::{ angle: 0.0, from: 0x3366CCFFL, to: 0x3366CCFFL }
+  let moved_big = signals::signal(false)
+  let t_gpu = Tester::tree(fn(root : view::View) {
+    root.box(fn(v : view::View) {
+      v.size(400.0, 400.0).shapes(view::Live::By(fn() {
+        [paint::shape_of(if moved_big.get() { big_tr } else { big_base }, fill=0x3366CCFFL)]
+      }))
+    })
+  }, w=400.0, h=400.0, scale=2.0)
+  let c_big0 = shape_content_intern(big_base, true, 0.0, false)
+  let big_len0 = shapes_cache.content_ids.length()
+  moved_big.set(true)
+  t_gpu.draw()
+  let c_big1 = shape_content_intern(big_tr, true, 0.0, false)
+  debug_assert(c_big1.id == c_big0.id && c_big1.outlines[0].0[0] == 10.0 && shapes_cache.content_ids.length() == big_len0, "big fill hit cached id with old outlines")
+  debug_assert(sr_count_kind(t_gpu.scene(), 18.0) > 0 && sr_count_kind(t_gpu.scene(), 11.0) == 0, "immediate GPU fill active")
+  debug_assert(t_gpu.shape_cover(240.0, 200.0) > 0.9, "GPU fill drawn at translated position")
+  debug_assert(t_gpu.shape_cover(50.0, 50.0) < 0.05, "GPU fill must NOT draw back at cached old position")
+  t_gpu.dispose()
+
+  // 2) Gradient fallback to solid GPU fill (equal stops, view_host gradient branch).
+  let moved_gfb = signals::signal(false)
+  let t_gfb = Tester::tree(fn(root : view::View) {
+    root.box(fn(v : view::View) {
+      v.size(400.0, 400.0).shapes(view::Live::By(fn() {
+        [paint::shape_of(if moved_gfb.get() { big_tr } else { big_base }, fill_gradient=Some(same_grad))]
+      }))
+    })
+  }, w=400.0, h=400.0, scale=2.0)
+  let c_gfb0 = shape_content_intern(big_base, true, 0.0, false)
+  let gfb_len0 = shapes_cache.content_ids.length()
+  moved_gfb.set(true)
+  t_gfb.draw()
+  let c_gfb1 = shape_content_intern(big_tr, true, 0.0, false)
+  debug_assert(c_gfb1.id == c_gfb0.id && c_gfb1.outlines[0].0[0] == 10.0 && shapes_cache.content_ids.length() == gfb_len0, "gradient-fallback hit cached id with old outlines")
+  debug_assert(sr_count_kind(t_gfb.scene(), 18.0) > 0 && sr_count_kind(t_gfb.scene(), 11.0) == 0, "gradient-fallback GPU fill active")
+  debug_assert(t_gfb.shape_cover(240.0, 200.0) > 0.9, "gradient-fallback GPU fill drawn at translated position")
+  debug_assert(t_gfb.shape_cover(50.0, 50.0) < 0.05, "gradient-fallback GPU fill must NOT draw back at old position")
+  t_gfb.dispose()
+
+  // 3) Dynamic GPU stroke (kind 10) hitting a previously cached ShapeContent at (10, 10).
+  // Trigger motion hysteresis (use_gpu = true) via two resizes, then switch back to the 100x100 geometry
+  // translated to (220, 40) so shape_content_intern hits frame 0's cached content whose `outlines` stay at (10, 10).
+  let st_base = [([10.0, 10.0, 110.0, 10.0, 110.0, 110.0, 10.0, 110.0], true)]
+  let step = signals::signal(0)
+  let t_st = Tester::tree(fn(root : view::View) {
+    root.box(fn(v : view::View) {
+      v.size(400.0, 220.0).shapes(view::Live::By(fn() {
+        let s = step.get()
+        let outlines = if s == 0 {
+          st_base
+        } else if s == 1 {
+          [([10.0, 10.0, 120.0, 10.0, 120.0, 120.0, 10.0, 120.0], true)]
+        } else if s == 2 {
+          [([10.0, 10.0, 130.0, 10.0, 130.0, 130.0, 10.0, 130.0], true)]
+        } else {
+          stn_translate(st_base, 210.0, 30.0)
+        }
+        [paint::shape_of(outlines, stroke=0x223344FFL, width=6.0)]
+      }))
+    })
+  }, w=400.0, h=220.0, scale=2.0)
+  let st_cached = shape_content_intern(st_base, false, 3.0, false)
+  step.set(1)
+  t_st.draw()
+  step.set(2)
+  t_st.draw()
+  let st_len_before = shapes_cache.content_ids.length()
+  // Frame 3 hits st_cached while use_gpu == true.
+  step.set(3)
+  t_st.draw()
+  let st_hit = shape_content_intern(stn_translate(st_base, 210.0, 30.0), false, 3.0, false)
+  debug_assert(st_hit.id == st_cached.id && st_hit.outlines[0].0[0] == 10.0 && shapes_cache.content_ids.length() == st_len_before, "stroke hit frame 0 cached id with old outlines")
+  let sc_st = t_st.scene()
+  debug_assert(sr_count_kind(sc_st, 10.0) == 4 && sr_count_kind(sc_st, 11.0) == 0, "dynamic GPU stroke active on hit frame")
+  // Top horizontal segment must be at y=40, x in [220, 320], NOT at old (10, 10)..(110, 10).
+  let mut line_count = 0
+  let mut has_top_edge = false
+  for i in 0..<sc_st.ninst {
+    let b = i * inst_size
+    if (sc_st.inst[b + 5].to_double() - 10.0).abs() < 0.01 {
+      let x0 = sc_st.inst[b + 0].to_double()
+      let y0 = sc_st.inst[b + 1].to_double()
+      let w = sc_st.inst[b + 2].to_double()
+      let h = sc_st.inst[b + 3].to_double()
+      let ax = x0 + sc_st.inst[b + 12].to_double() * w
+      let ay = y0 + sc_st.inst[b + 13].to_double() * h
+      let bx = x0 + sc_st.inst[b + 14].to_double() * w
+      let by = y0 + sc_st.inst[b + 15].to_double() * h
+      debug_assert(ax >= 219.9 && ax <= 320.1 && bx >= 219.9 && bx <= 320.1, "GPU stroke x at translated position: (\{ax}, \{bx})")
+      debug_assert(ay >= 39.9 && ay <= 140.1 && by >= 39.9 && by <= 140.1, "GPU stroke y at translated position: (\{ay}, \{by})")
+      if (ay - 40.0).abs() < 0.1 && (by - 40.0).abs() < 0.1 && (ax - 220.0).abs() < 0.1 && (bx - 320.0).abs() < 0.1 {
+        has_top_edge = true
+      }
+      line_count += 1
+    }
+  }
+  debug_assert(line_count == 4 && has_top_edge, "GPU stroke emitted translated top edge (count=\{line_count}, top=\{has_top_edge})")
+  t_st.dispose()
+}
+
+test "shape_translation: large origin offset preserves exact tile dimensions via bw/bh" {
+  let t = Tester::tree(fn(_ : view::View) { () }, w=200.0, h=200.0, scale=1.0)
+  shapes_forget_all()
+  // Prove that naive (bx1 - bx0) at offset 1048576.125 flips ceil(w + 2.0) from 63 to 62.
+  let w = 60.00000000001
+  let ox = 1048576.125
+  debug_assert(
+    (((ox + w) - ox) + 2.0).ceil().to_int() != (w + 2.0).ceil().to_int(),
+    "test fixture must trigger 1px ceil flip via naive bx1 - bx0",
+  )
+  let base = [stn_rect(0.0, 0.0, w, 40.0)]
+  let c0 = shape_content_intern(base, true, 0.0, false)
+  let (_, _, t0, s0) = shape_resolve_tiles(c0, 0.0, 0.0, 1.0)
+  debug_assert(!s0 && t0.length() == 1 && t0[0].2 == 63, "base tile width must be 63, got \{t0[0].2}")
+  let rast0 = shapes_cache.rasterized
+  let puts0 = shapes_cache.put_count
+  let shifted = stn_translate(base, ox, -524288.375)
+  let c1 = shape_content_intern(shifted, true, 0.0, false)
+  debug_assert(c1.id == c0.id, "large offset hit cached id")
+  debug_assert(c1.bw == c0.bw, "cached bw preserved exactly across large offset")
+  let (_, _, t1, s1) = shape_resolve_tiles(c1, -ox, 524288.375, 1.0)
+  debug_assert(!s1 && t1.length() == 1, "large offset resolved")
+  debug_assert(t1[0].2 == 63 && t1[0].3 == t0[0].3, "tile dimensions preserved at 63px, got \{t1[0].2}")
+  debug_assert(t1[0].4.u == t0[0].4.u && t1[0].4.v == t0[0].4.v, "tile reused from L2")
+  debug_assert(shapes_cache.rasterized == rast0 && shapes_cache.put_count == puts0, "zero extra rasterize/upload")
+  t.dispose()
+}
+
+test "shape_translation: large-span gradient fill keeps 1px edge shifts distinct" {
+  // Span 33,554,440 px exceeds Float's 24-bit mantissa (1 ULP = 2.0 px), while
+  // oversized subtile rasterization subtracts tile origin sx in Double first.
+  let grad = paint::LinearGradient::{ angle: 0.0, from: 0xFF0000FFL, to: 0x0000FFFFL }
+  let left8 : Array[(Array[Double], Bool)] = [
+    stn_rect(-33554432.0, 0.0, 1024.0, 20.0),
+    stn_rect(8.0, 0.0, 24.0, 20.0),
+  ]
+  let left9 : Array[(Array[Double], Bool)] = [
+    stn_rect(-33554432.0, 0.0, 1024.0, 20.0),
+    stn_rect(9.0, 0.0, 23.0, 20.0),
+  ]
+
+  // Cold draw of left=9 inside viewport [0,64) x [0,32) at scale=1.0.
+  let t_cold = Tester::tree(fn(root : view::View) {
+    root.box(fn(v : view::View) {
+      v.size(64.0, 32.0).shapes([paint::shape_of(left9, fill_gradient=Some(grad))])
+    })
+  }, w=64.0, h=32.0, scale=1.0)
+  let cold_cov = t_cold.shape_cover(8.5, 10.0)
+  t_cold.dispose()
+
+  // Warm cache with left=8, then switch to left=9 and compare coverage at (8.5, 10.0).
+  let switched = signals::signal(false)
+  let t_hot = Tester::tree(fn(root : view::View) {
+    root.box(fn(v : view::View) {
+      v.size(64.0, 32.0).shapes(view::Live::By(fn() {
+        [paint::shape_of(if switched.get() { left9 } else { left8 }, fill_gradient=Some(grad))]
+      }))
+    })
+  }, w=64.0, h=32.0, scale=1.0)
+  let warm_cov = t_hot.shape_cover(8.5, 10.0)
+  debug_assert(warm_cov > 0.9, "left=8 covers (8.5, 10.0): got \{warm_cov}")
+  let c8 = shape_content_intern(left8, true, 0.0, false)
+  switched.set(true)
+  t_hot.draw()
+  let hot_cov = t_hot.shape_cover(8.5, 10.0)
+  let c9 = shape_content_intern(left9, true, 0.0, false)
+  t_hot.dispose()
+  debug_assert(
+    (hot_cov - cold_cov).abs() < 1.0e-6,
+    "large-span left=9 hot coverage (\{hot_cov}) must match cold coverage (\{cold_cov}) at (8.5, 10.0)",
+  )
+  debug_assert(c8.id != c9.id, "large-span left=8 and left=9 must not share content id (\{c8.id} == \{c9.id})")
+}

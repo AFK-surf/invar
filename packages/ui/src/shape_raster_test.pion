@@ -1047,7 +1047,7 @@ test "shape_gpu_motion_ref_pass_parity" {
         let _ = v.size(260.0, 260.0).shapes(
           view::Live::By(fn() {
             let d = dx.get()
-            let pts = [10.0 + d, 10.0, 220.0 + d, 210.0]
+            let pts = [10.0 + d, 10.0, 220.0, 210.0]
             [paint::shape_of([(pts, false)], width=3.0, stroke=0x2266CCFFL)]
           }),
         )
