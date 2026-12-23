@@ -1,0 +1,586 @@
+import "hostapi"
+import "signals"
+import "text"
+import "view"
+
+fn fd_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("field_disabled_test: " + msg)
+  }
+}
+
+fn fd_wire(t : Tester, label : String) -> Option[(String, String)] {
+  match a11y_update_read(t.a11y_update()) {
+    Some((_, _, parsed)) => {
+      for n in parsed {
+        if n.label == label {
+          return Some((n.flags, n.actions))
+        }
+      }
+      None
+    }
+    None => None
+  }
+}
+
+fn fd_bounds(id : view::NodeId) -> (Double, Double, Double, Double) {
+  match view_tree() {
+    Some(tr) => tr.drawn_bounds(id, drawn=true).unwrap_or((0.0, 0.0, 0.0, 0.0))
+    None => (0.0, 0.0, 0.0, 0.0)
+  }
+}
+
+test "field_disabled: focused field becoming disabled keeps focus, disables a11y/cursor/IME/edits, allows Tab out, restores on re-enable" {
+  let off = signals::signal(false)
+  let fld = Field::new(text="hello")
+  let submitted : Array[String] = []
+  let edited : Array[String] = []
+  let pasted : Array[String] = []
+  let got_files : Array[Int] = []
+  let menus : signals::Ref[Int] = signals::ref_new(0)
+  let fid : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let next_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let drop_zone_ref : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(col : view::View) {
+        col.width(360.0).height(240.0)
+        let fv = field(
+          col,
+          fld,
+          label="Name",
+          leaves=[key_tab],
+          max_lines=3,
+          submitted=fn(s) { submitted.push(s) },
+          edited=fn(s) { edited.push(s) },
+          pasted=fn(s) { pasted.push(s) },
+          files=fn(fs) { got_files.push(fs.length()) },
+          disabled=fn() { off.get() },
+        )
+        on_field_menu(fv, fn(_, _, _, _) { menus.v = menus.v + 1 })
+        fv.width(240.0).height(40.0) |> ignore
+        fid.v = Some(fv.id())
+        col.box(fn(dz : view::View) {
+          dz.width(120.0).height(40.0).ground(0xEEEEEEFFL) |> ignore
+          words_into(dz, fld) |> ignore
+          paths_into(dz, fld, fn(ps) { got_files.push(ps.length()) }) |> ignore
+          drop_zone_ref.v = Some(dz.id())
+        })
+        |> ignore
+        col.box(fn(nxt : view::View) {
+          nxt.width(120.0).height(32.0).presses(true).focusable(true).says(Some(view::said(view::Role::Button, label="Next"))) |> ignore
+          next_ref.v = Some(nxt)
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=300.0,
+  )
+  t.set_a11y(true)
+  t.fake.wants = true
+  t.frame(ms=16.0)
+
+  let fnode = match fid.v {
+    Some(id) => id
+    None => panic("field_disabled_test: missing field node")
+  }
+  let dz_id = match drop_zone_ref.v {
+    Some(id) => id
+    None => panic("field_disabled_test: missing drop zone")
+  }
+  let nxt = match next_ref.v {
+    Some(v) => v
+    None => panic("field_disabled_test: missing next button")
+  }
+  let tree = match view_app.v {
+    Some(tr) => tr
+    None => panic("field_disabled_test: missing tree")
+  }
+  let (fx, fy, fw, fh) = fd_bounds(fnode)
+  let (dx, dy, dw, dh) = fd_bounds(dz_id)
+
+  // Enabled baseline: focus, cursor is IBeam, IME active, composing works, actions include SetText.
+  fld.focus()
+  t.frame(ms=16.0)
+  fd_assert(fld.focused(), "enabled field focused")
+  t.move_to(fx + fw * 0.5, fy + fh * 0.5)
+  t.frame(ms=16.0)
+  fd_assert(t.cursor() == view::Cursor::IBeam, "enabled field shows IBeam cursor")
+  fd_assert(t.ime().0, "enabled focused field activates IME")
+  t.compose("ni")
+  t.frame(ms=16.0)
+  fd_assert(fld.composing(), "composing active while enabled")
+  fld.st.menu = true
+  fld.st.handle = true
+  fld.st.sel_handles = true
+  match tree.said_of(fnode) {
+    Some(s) => {
+      fd_assert(s.disabled != Some(true), "enabled field not said disabled")
+      fd_assert(s.actions.length() == 1, "enabled field advertises SetText")
+    }
+    None => panic("field_disabled_test: missing said while enabled")
+  }
+
+  // Flip disabled while focused.
+  off.set(true)
+  t.frame(ms=16.0)
+  fd_assert(fld.focused(), "focused field retains focus when disabled")
+  fd_assert(t.cursor() != view::Cursor::IBeam, "disabled field removes IBeam cursor")
+  fd_assert(!t.ime().0, "disabled field cancels host IME")
+  fd_assert(!fld.composing(), "disabled field clears orphan composing text")
+  fd_assert(!fld.st.menu && !fld.st.handle && !fld.st.sel_handles, "disabled field clears menu and handles")
+  fd_assert(t.edit_can() == 0, "disabled field reports zero edit_can")
+  match tree.said_of(fnode) {
+    Some(s) => {
+      fd_assert(s.disabled == Some(true), "disabled field said disabled=true")
+      fd_assert(s.actions.length() == 0, "disabled field has empty actions")
+    }
+    None => panic("field_disabled_test: missing said while disabled")
+  }
+  match fd_wire(t, "Name") {
+    Some((flags, actions)) => {
+      fd_assert(flags.contains("d"), "wire flags carry d: \{flags}")
+      fd_assert(actions.contains("f") && !actions.contains("t") && !actions.contains("a"), "wire actions f only while focused+disabled: \{actions}")
+    }
+    None => panic("field_disabled_test: Name not on wire")
+  }
+
+  // Block all edits / input / paste / SetText / menu / drop paths.
+  let edits0 = edited.length()
+  let subs0 = submitted.length()
+  t.type_text("XYZ")
+  t.backspace()
+  t.key(key_enter)
+  t.clipboard_gives("PASTED")
+  t.key(key_of_char('v'), mods=mod_cmd)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  fd_assert(fld.text() == "hello", "key_in/on_text_now/paste blocked: \{fld.text()}")
+  fd_assert(edited.length() == edits0 && submitted.length() == subs0, "no edited/submitted callbacks while disabled")
+
+  fd_assert(!tree_field_asked(fnode, view::Action::SetText("REPLACED")), "SetText refused while disabled")
+  let said_id = tree_said_id(fnode)
+  field_edit_now(said_id, hostapi::text_menu_select_all)
+  field_edit_now(said_id, hostapi::text_menu_cut)
+  field_edit_now(said_id, hostapi::text_menu_paste)
+  g().field_edit(said_id, hostapi::text_menu_paste, paste="MENU")
+  t.frame(ms=16.0)
+  fd_assert(fld.text() == "hello", "field_edit_now/Ctx::field_edit blocked: \{fld.text()}")
+
+  // Pointer down, tap, right click, open_menu blocked.
+  t.right_click(fx + fw * 0.5, fy + fh * 0.5)
+  fld.open_menu(fx + fw * 0.5, fy + fh * 0.5)
+  t.press_at(fx + fw * 0.5, fy + fh * 0.5)
+  t.release(fx + fw * 0.5, fy + fh * 0.5)
+  t.frame(ms=16.0)
+  fd_assert(menus.v == 0, "right_click/open_menu blocked while disabled: \{menus.v}")
+  fd_assert(!fld.st.menu && !fld.st.handle, "tap/down did not open menu or handle")
+
+  // Drop words / files directly on field and onto words_into/paths_into zone blocked.
+  t.drop_words(fx + fw * 0.5, fy + fh * 0.5, "DROPPED")
+  t.drop_files(fx + fw * 0.5, fy + fh * 0.5, [("a.txt", "hi".to_bytes())], paths=["/tmp/a.txt"])
+  t.drop_words(dx + dw * 0.5, dy + dh * 0.5, "ZONE")
+  t.drop_files(dx + dw * 0.5, dy + dh * 0.5, [("b.txt", "hi".to_bytes())], paths=["/tmp/b.txt"])
+  t.frame(ms=16.0)
+  fd_assert(fld.text() == "hello", "drop words/files blocked: \{fld.text()}")
+  fd_assert(got_files.length() == 0, "drop files callback blocked: \{got_files.length()}")
+
+  // Tab leaves disabled field even with leaves=[key_tab], and cannot Tab or focus back.
+  t.tab()
+  t.frame(ms=16.0)
+  fd_assert(!fld.focused() && nxt.focused(), "Tab leaves disabled field even with leaves=[key_tab]")
+  t.tab(back=true)
+  t.frame(ms=16.0)
+  fd_assert(!fld.focused() && nxt.focused(), "Shift+Tab cannot return to disabled field")
+  fld.focus()
+  t.frame(ms=16.0)
+  fd_assert(!fld.focused(), "Field::focus cannot refocus disabled field")
+
+  // Re-enable restores focusability, cursor, IME, actions, and editing.
+  off.set(false)
+  t.frame(ms=16.0)
+  fld.focus()
+  t.frame(ms=16.0)
+  fd_assert(fld.focused(), "re-enabled field focuses again")
+  t.move_to(fx + fw * 0.5, fy + fh * 0.5)
+  t.frame(ms=16.0)
+  fd_assert(t.cursor() == view::Cursor::IBeam, "re-enabled field restores IBeam cursor")
+  fd_assert(t.ime().0, "re-enabled field reactivates IME")
+  t.type_text("!")
+  t.frame(ms=16.0)
+  fd_assert(fld.text() == "hello!", "re-enabled field accepts typing: \{fld.text()}")
+  match tree.said_of(fnode) {
+    Some(s) => {
+      fd_assert(s.disabled != Some(true), "re-enabled field no longer disabled")
+      fd_assert(s.actions.length() == 1, "re-enabled field restores SetText action")
+    }
+    None => panic("field_disabled_test: missing said after re-enable")
+  }
+  t.dispose()
+}
+
+test "field_disabled: disabled=None keeps standard behavior" {
+  let fld = Field::new(text="abc")
+  let t = Tester::tree(fn(root : view::View) {
+    field(root, fld, label="Plain") |> ignore
+  })
+  fld.focus()
+  t.frame(ms=16.0)
+  fd_assert(fld.focused() && t.ime().0, "plain field focuses and activates IME")
+  t.type_text("d")
+  t.frame(ms=16.0)
+  fd_assert(fld.text() == "abcd", "plain field edits normally: \{fld.text()}")
+  t.dispose()
+}
+
+fn fd_check_bidi_tab(leaves : Array[Int], tag : String) -> Unit {
+  let off = signals::signal(false)
+  let fld = Field::new(text="mid")
+  let menus : signals::Ref[Int] = signals::ref_new(0)
+  let got_files : Array[Int] = []
+  let fid : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let before_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let after_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(col : view::View) {
+        col.width(360.0).height(240.0)
+        col.box(fn(b : view::View) {
+          b.width(120.0).height(32.0).presses(true).focusable(true).says(Some(view::said(view::Role::Button, label="Before"))) |> ignore
+          before_ref.v = Some(b)
+        })
+        |> ignore
+        let fv = field(
+          col,
+          fld,
+          label="Middle",
+          leaves=leaves,
+          files=fn(fs) { got_files.push(fs.length()) },
+          disabled=fn() { off.get() },
+        )
+        on_field_menu(fv, fn(_, _, _, _) { menus.v = menus.v + 1 })
+        fv.width(240.0).height(40.0) |> ignore
+        fid.v = Some(fv.id())
+        col.box(fn(a : view::View) {
+          a.width(120.0).height(32.0).presses(true).focusable(true).says(Some(view::said(view::Role::Button, label="After"))) |> ignore
+          after_ref.v = Some(a)
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=300.0,
+  )
+  t.frame(ms=16.0)
+  let fnode = match fid.v {
+    Some(id) => id
+    None => panic("field_disabled_test: missing middle field node")
+  }
+  let before = match before_ref.v {
+    Some(v) => v
+    None => panic("field_disabled_test: missing Before button")
+  }
+  let after = match after_ref.v {
+    Some(v) => v
+    None => panic("field_disabled_test: missing After button")
+  }
+  let (fx, fy, fw, fh) = fd_bounds(fnode)
+
+  // Focus field, disable it while focused, verify retention and blocked channels.
+  fld.focus()
+  t.frame(ms=16.0)
+  fd_assert(fld.focused() && t.ime().0, "\{tag}: enabled field focused with IME")
+  off.set(true)
+  t.frame(ms=16.0)
+  fd_assert(fld.focused() && !t.ime().0, "\{tag}: disabled field retains focus and cancels IME")
+  t.type_text("Z")
+  t.clipboard_gives("PASTE")
+  t.key(key_of_char('v'), mods=mod_cmd)
+  t.drop_words(fx + fw * 0.5, fy + fh * 0.5, "DROP")
+  t.drop_files(fx + fw * 0.5, fy + fh * 0.5, [("a.txt", "hi".to_bytes())], paths=["/tmp/a.txt"])
+  t.right_click(fx + fw * 0.5, fy + fh * 0.5)
+  fld.open_menu(fx + fw * 0.5, fy + fh * 0.5)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  fd_assert(fld.text() == "mid" && got_files.length() == 0 && menus.v == 0, "\{tag}: input/paste/drop/menu blocked while disabled")
+
+  // Shift+Tab leaves disabled field backward to Before; Tab from Before skips directly to After.
+  t.tab(back=true)
+  t.frame(ms=16.0)
+  fd_assert(!fld.focused() && before.focused() && !after.focused(), "\{tag}: Shift+Tab leaves disabled field to Before")
+  t.tab()
+  t.frame(ms=16.0)
+  fd_assert(!fld.focused() && after.focused() && !before.focused(), "\{tag}: Tab from Before skips disabled field to After")
+  fld.focus()
+  t.frame(ms=16.0)
+  fd_assert(!fld.focused() && after.focused(), "\{tag}: cannot refocus disabled field after Shift+Tab")
+
+  // Re-enable, focus field, disable again; Tab leaves forward to After; Shift+Tab from After skips directly to Before.
+  off.set(false)
+  t.frame(ms=16.0)
+  fld.focus()
+  t.frame(ms=16.0)
+  fd_assert(fld.focused(), "\{tag}: re-enabled field focuses")
+  off.set(true)
+  t.frame(ms=16.0)
+  fd_assert(fld.focused(), "\{tag}: disabled field retains focus again")
+  t.tab()
+  t.frame(ms=16.0)
+  fd_assert(!fld.focused() && after.focused() && !before.focused(), "\{tag}: Tab leaves disabled field to After")
+  t.tab(back=true)
+  t.frame(ms=16.0)
+  fd_assert(!fld.focused() && before.focused() && !after.focused(), "\{tag}: Shift+Tab from After skips disabled field to Before")
+  fld.focus()
+  t.frame(ms=16.0)
+  fd_assert(!fld.focused() && before.focused(), "\{tag}: cannot refocus disabled field after Tab")
+  t.dispose()
+}
+
+test "field_disabled: Before -> disabled field -> After Tab and Shift+Tab (default and leaves=[key_tab])" {
+  fd_check_bidi_tab([], "default")
+  fd_check_bidi_tab([key_tab], "leaves=[key_tab]")
+}
+
+test "field_disabled: in_use(false) disabled field rejects Field::focus and pending text/key input" {
+  let active = signals::signal(false)
+  let off = signals::signal(true)
+  let fld = Field::new(text="init")
+  let other_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.width(360.0).height(240.0)
+    root.box(fn(o : view::View) {
+      o.width(100.0).height(32.0).presses(true).focusable(true).says(Some(view::said(view::Role::Button, label="Other"))) |> ignore
+      other_ref.v = Some(o)
+    })
+    |> ignore
+    root.box(fn(panel : view::View) {
+      panel.in_use(view::Live::By(fn() { active.get() })) |> ignore
+      field(panel, fld, label="Hidden", disabled=fn() { off.get() }).width(200.0).height(36.0) |> ignore
+    })
+    |> ignore
+  })
+  t.frame(ms=16.0)
+  let other = match other_ref.v {
+    Some(v) => v
+    None => panic("field_disabled_test: missing Other button")
+  }
+  fd_assert(other.ask_focus() && other.focused(), "Other focused")
+
+  // Case A: mounted + disabled under in_use(false) rejects Field::focus immediately.
+  fld.focus()
+  t.frame(ms=16.0)
+  fd_assert(!fld.focused() && other.focused(), "disabled in_use(false) field does not steal focus")
+  fd_assert(!fld.st.focus_asked && active_pending_focus_field() is Option::None, "no pending focus armed for disabled field")
+  view_text(0, "BAD")
+  view_key(key_of_char('x'), 0) |> ignore
+  t.frame(ms=16.0)
+  fd_assert(fld.text() == "init", "disabled in_use(false) field rejects view_text and direct key: \{fld.text()}")
+
+  // Case B: armed while enabled under in_use(false), then disabled before panel activates.
+  off.set(false)
+  t.frame(ms=16.0)
+  fld.focus()
+  fd_assert(fld.st.focus_asked && active_pending_focus_field() is Some(_), "enabled in_use(false) field arms pending focus")
+  off.set(true)
+  t.frame(ms=16.0)
+  fd_assert(!fld.st.focus_asked && active_pending_focus_field() is Option::None, "disabling clears focus_asked and pending_focus_field")
+  view_text(0, "BAD2")
+  t.frame(ms=16.0)
+  fd_assert(fld.text() == "init", "cleared pending focus rejects view_text: \{fld.text()}")
+  active.set(true)
+  t.frame(ms=16.0)
+  fd_assert(!fld.focused(), "activating panel does not focus previously pending disabled field")
+  t.dispose()
+}
+
+test "field_disabled: text_keyboard_gone keeps focus on disabled field and re-enable resumes IME and typing" {
+  let off = signals::signal(false)
+  let fld = Field::new(text="hi")
+  let t = Tester::tree(fn(root : view::View) {
+    field(root, fld, label="Mobile", disabled=fn() { off.get() }).width(240.0).height(40.0) |> ignore
+  })
+  t.fake.wants = true
+  fld.focus()
+  t.frame(ms=16.0)
+  fd_assert(fld.focused() && t.ime().0, "enabled field focused with IME")
+  off.set(true)
+  t.frame(ms=16.0)
+  on_text_now(text_keyboard_gone, "", 0, 0)
+  t.frame(ms=16.0)
+  fd_assert(fld.focused() && !t.ime().0, "text_keyboard_gone preserves focus on disabled field")
+  off.set(false)
+  t.frame(ms=16.0)
+  fd_assert(fld.focused() && t.ime().0, "re-enable restores IME without refocusing")
+  t.type_text("!")
+  t.frame(ms=16.0)
+  fd_assert(fld.text() == "hi!", "re-enable resumes typing directly: \{fld.text()}")
+  t.dispose()
+}
+
+test "field_disabled: cross-window sync_edit_can guard leaves edit_can_told untouched and owes a frame" {
+  let off = signals::signal(false)
+  let fld = Field::new(text="win")
+  let t = Tester::tree(fn(root : view::View) {
+    field(root, fld, label="Win", disabled=fn() { off.get() }).width(200.0).height(36.0) |> ignore
+  })
+  fld.focus()
+  t.frame(ms=16.0)
+  let c = g()
+  let prev_told = c.edit_can_told
+  let prev_in_frame = in_frame.v
+  let prev_win = window_now.now
+  in_frame.v = false
+  window_now.now = hostapi::window_current() + 1
+  off.set(true)
+  let prev_owed = frame_owed_count.v
+  c.sync_edit_can()
+  let kept_told = c.edit_can_told == prev_told
+  let owed = frame_owed_count.v > prev_owed
+  in_frame.v = prev_in_frame
+  window_now.now = prev_win
+  fd_assert(kept_told, "cross-window sync_edit_can did not overwrite edit_can_told")
+  fd_assert(owed, "cross-window sync_edit_can owed a frame for its window")
+  t.dispose()
+}
+
+test "field_disabled: async files_into drop disabled before pick answer releases handles and skips callback" {
+  let off = signals::signal(false)
+  let fld = Field::new()
+  let got : signals::Ref[Int] = signals::ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = files_into(
+        root.over_xy(0.0, 0.0).width(120.0).height(40.0),
+        fld,
+        fn(fs : Array[hostapi::Picked]) { got.v = got.v + fs.length() },
+      )
+      field(root, fld, label="Files", disabled=fn() { off.get() }).over_xy(0.0, 0.0).width(120.0).height(40.0) |> ignore
+    },
+    w=200.0,
+    h=200.0,
+    platform=4,
+  )
+  t.draw()
+  t.picks_by_hand()
+  t.drop_files(20.0, 20.0, [("big.mov", "x".to_bytes()), ("small.txt", "s".to_bytes())])
+  t.draw()
+  let id = t.fake.pick_asks.length()
+  t.picks_held([("big.mov", "bigbytes".to_bytes(), ""), ("small.txt", "s".to_bytes(), "")])
+  off.set(true)
+  t.draw()
+  t.pick_answer(id)
+  t.frame(ms=16.0)
+  t.draw()
+  fd_assert(got.v == 0, "disabled field async drop must not invoke callback, got \{got.v}")
+  let released = t.picked_release_calls()
+  fd_assert(released.length() == 2 && released.contains(1) && released.contains(2), "both held handles released: \{released.length()}")
+  t.dispose()
+}
+
+test "field_disabled: field_can, field_paste, sync_selected_text, and Cmd+C page copy" {
+  let off = signals::signal(false)
+  let fld = Field::new(text="secret")
+  let fid : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      words_picked(root)
+      root.box(fn(txt : view::View) {
+        txt
+        .over_xy(20.0, 20.0)
+        .width(240.0)
+        .words_runs([text::plain("Page copy text")], ink=0x222222FFL, look=view::WordsLook::of(16.0, line=24.0))
+        |> ignore
+      })
+      |> ignore
+      let fv = field(root, fld, label="Secret", disabled=fn() { off.get() })
+      fv.over_xy(20.0, 100.0).width(200.0).height(36.0) |> ignore
+      fid.v = Some(fv.id())
+    },
+    w=320.0,
+    h=200.0,
+  )
+  t.frame(ms=16.0)
+  let fnode = match fid.v {
+    Some(id) => id
+    None => panic("field_disabled_test: missing field node")
+  }
+  let said_id = tree_said_id(fnode)
+  fld.focus()
+  fld.st.anchor = 0
+  fld.st.caret = 6
+  t.frame(ms=16.0)
+  fd_assert(g().field_can(said_id) != 0, "enabled field_can non-zero")
+  fd_assert(t.selected_text_told() == "secret", "enabled sync_selected_text reports field selection")
+
+  off.set(true)
+  t.frame(ms=16.0)
+  fd_assert(g().field_can(said_id) == 0, "disabled field_can returns 0")
+  t.clipboard_gives("BLOCKED")
+  g().field_paste(said_id)
+  t.frame(ms=16.0)
+  fd_assert(fld.text() == "secret", "disabled field_paste blocked: \{fld.text()}")
+  fd_assert(t.selected_text_told() == "", "disabled sync_selected_text skips disabled field selection")
+
+  // Drag page text while field is disabled and verify Cmd+C copies page selection even though field retains internal anchor/caret.
+  t.drag(20.0, 32.0, 160.0, 32.0, steps=4)
+  t.draw()
+  let words = selected_words()
+  fd_assert(words != "", "page words selected")
+  fd_assert(fld.focused(), "disabled field still focused during page selection")
+  t.key(key_of_char('c'), mods=mod_cmd)
+  t.frame(ms=16.0)
+  fd_assert(t.clipboard() == words, "Cmd+C copied page selection while field disabled: \{t.clipboard()} vs \{words}")
+  t.clipboard_gives("")
+  t.key(key_copy, mods=0)
+  t.frame(ms=16.0)
+  fd_assert(t.clipboard() == words, "key_copy copied page selection while field disabled: \{t.clipboard()} vs \{words}")
+  t.dispose()
+}
+
+test "field_disabled: cross-window disabled field focus leaves window A focus intact and blocks pending text/keys" {
+  let b = Field::new(text="xyz")
+  let btn_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(btn : view::View) {
+        btn.width(120.0).height(32.0).presses(true).focusable(true).says(Some(view::said(view::Role::Button, label="A-btn"))) |> ignore
+        btn_ref.v = Some(btn)
+      })
+      |> ignore
+    },
+    windows_beside=true,
+  )
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      field(root, b, max_lines=1, label="B-off", disabled=fn() { true }).width(200.0).height(36.0) |> ignore
+    }
+  })
+  let wid = window_open_here("secondary")
+  fd_assert(wid > 0, "secondary window opens")
+  window_frame(wid, 400.0, 300.0, 2.0, 10.0)
+  t.frame()
+  let btn = match btn_ref.v {
+    Some(v) => v
+    None => panic("field_disabled_test: missing A-btn")
+  }
+  fd_assert(btn.ask_focus() && btn.focused(), "window A button focused")
+  fd_assert(b.st.tree_node is Some(_), "window B field is mounted")
+
+  // Calling b.focus() from window A (which has no fields in tree_fields) must not clear window A focus,
+  // register pending_focus_field, or mutate window B's disabled field via view_text / view_key.
+  b.focus()
+  view_text(0, "BAD")
+  view_key(key_code_backspace, 0) |> ignore
+  view_key(key_enter, 0) |> ignore
+  t.frame()
+  fd_assert(btn.focused(), "window A button kept focus")
+  fd_assert(b.text() == "xyz", "window B disabled field text unchanged: \{b.text()}")
+  fd_assert(pending_focus_field.v is Option::None, "pending_focus_field did not register window B field")
+  fd_assert(!b.st.focus_asked, "window B disabled field did not set focus_asked")
+  t.dispose()
+}

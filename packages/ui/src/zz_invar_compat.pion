@@ -1831,7 +1831,7 @@ fn no_modal_blocks_pending_focus() -> Bool {
 
 fn active_pending_focus_field() -> Option[EditorState] {
   match pending_focus_field.v {
-    Some(st) if st.focus_asked && no_modal_blocks_pending_focus() => Some(st)
+    Some(st) if st.focus_asked && no_modal_blocks_pending_focus() && !tree_field_disabled_st(st) => Some(st)
     Some(_) => {
       pending_focus_field.v = Option::None
       Option::None
