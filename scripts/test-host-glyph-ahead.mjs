@@ -355,6 +355,11 @@ test('busy pages draw nothing ahead, and the whole lifecycle never asks for a fr
   // a frame shown under 120 ms ago
   b.clock.now = 5000;
   b.H.present(new Float32Array(64), 1, 1, 1, 1);
+  // Drain the post-first-present idle prewarm micro-slices before asserting glyph-ahead's own idle slot.
+  while (b.idleQ.length > 1) {
+    const item = b.idleQ.pop();
+    noFrame('idle prewarm', () => item.fn({ timeRemaining: () => 16 }));
+  }
   b.clock.now += 60;
   busyRound('just presented');
   b.clock.now += 200;

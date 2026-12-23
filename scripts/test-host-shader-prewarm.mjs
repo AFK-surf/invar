@@ -374,7 +374,7 @@ function makeMockGl({ parallel, fenceSync = false, failLink = null, f16 = null, 
   };
 }
 
-function makeBrowser({ parallel = true, fenceSync = false, webdriver = false, search = '', failLink = null, onFrame = null, onBootStage = null, f16 = null, completionStatus = null, syncStatus = null, useIdle = true, nowRef = null, idleDeadline = null, fenceReturnsNull = null, ctx2d = null, besideParallel = parallel } = {}, hostSource = source) {
+function makeBrowser({ parallel = true, fenceSync = false, webdriver = false, search = '', failLink = null, onFrame = null, onBootStage = null, f16 = null, completionStatus = null, syncStatus = null, useIdle = true, nowRef = null, idleDeadline = null, fenceReturnsNull = null, ctx2d = null, besideParallel = parallel, separateIdlePrewarm = true } = {}, hostSource = source) {
   const element = () => ({
     style: {},
     attributes: [],
@@ -405,6 +405,8 @@ function makeBrowser({ parallel = true, fenceSync = false, webdriver = false, se
     getElementById: (id) => (id === 'c' ? canvas : ime),
   };
   let nextTimerId = 1;
+  let inPresentOrRaf = 0;
+  const idlePrewarmFns = new Set();
   const scheduled = [];
   const sched = (kind, fn, delay) => {
     const id = nextTimerId++;
@@ -438,7 +440,12 @@ function makeBrowser({ parallel = true, fenceSync = false, webdriver = false, se
     const r = mainRafs.find((x) => !x.cancelled && !x.ran);
     if (!r) return false;
     r.ran = true;
-    r.fn(nowRef ? nowRef.now : 16);
+    inPresentOrRaf++;
+    try {
+      r.fn(nowRef ? nowRef.now : 16);
+    } finally {
+      inPresentOrRaf--;
+    }
     return true;
   };
   const popups = [];
@@ -456,7 +463,14 @@ function makeBrowser({ parallel = true, fenceSync = false, webdriver = false, se
     setTimeout: (fn, ms = 0) => sched('timeout', fn, ms),
     clearTimeout: cancelSched,
     ...(useIdle ? {
-      requestIdleCallback: (fn, opts = {}) => sched('idle', fn, opts.timeout ?? 0),
+      // Keep post-first-present idlePrewarm (opts === undefined during present/rAF) separate from shader prewarm's task queue.
+      requestIdleCallback: (fn, opts) => {
+        if (separateIdlePrewarm && ((opts === undefined && inPresentOrRaf > 0) || idlePrewarmFns.has(fn))) {
+          idlePrewarmFns.add(fn);
+          return nextTimerId++;
+        }
+        return sched('idle', fn, opts?.timeout ?? 0);
+      },
       cancelIdleCallback: cancelSched,
     } : {}),
     requestAnimationFrame(fn) {
@@ -505,6 +519,15 @@ function makeBrowser({ parallel = true, fenceSync = false, webdriver = false, se
   win.window = win;
   vm.runInNewContext(hostSource, win, { filename: 'host.js' });
   const H = win.__mbhost;
+  const origPresent = H.present;
+  H.present = (...args) => {
+    inPresentOrRaf++;
+    try {
+      return origPresent(...args);
+    } finally {
+      inPresentOrRaf--;
+    }
+  };
   if (onBootStage) H.setBootStage(onBootStage);
   H.run('test', () => { if (onFrame) onFrame(H); }, () => {}, () => {}, () => {}, () => {});
   return { H, win, canvas, gl: main, popups, scheduled, pendingTasks, runNextTask, drainTasks, mainRafs, runNextRaf };
@@ -4584,4 +4607,24 @@ test('partial draws omit a disjoint opacity layer that holds words, not one that
   assert.ok(draws([open, box, glass, close], 90) > 0);
   // Past the lookahead the layer is drawn as before.
   assert.ok(draws([open, ...Array.from({ length: 70 }, () => glyph), close], 90) > 0);
+});
+
+test('shader prewarm and scroll idle prewarm coexist in an unfiltered requestIdleCallback queue', () => {
+  const b = makeBrowser({
+    parallel: true,
+    completionStatus: () => true,
+    separateIdlePrewarm: false,
+    idleDeadline: () => ({ didTimeout: false, timeRemaining: () => 20 }),
+  });
+  const steps = [];
+  b.H.setIdlePrewarm((step) => {
+    steps.push(step);
+    return step < 4 ? 1 : 0;
+  });
+  assert.equal(b.H.present(frameOf(makeInst(0)), 1, 1, 1, 1), 'presented');
+  assert.doesNotThrow(() => b.drainTasks(400));
+  assert.deepEqual(steps, [0, 1, 2, 3, 4], 'scroll idle prewarm completed all steps alongside shader prewarm');
+  assert.deepEqual(b.gl.oneKinds(), PREWARM_KINDS, 'shader prewarm linked all kinds alongside scroll idle prewarm');
+  assert.deepEqual(b.gl.postModes(), PREWARM_POST_MODES, 'shader prewarm linked all post modes alongside scroll idle prewarm');
+  b.H.stop();
 });

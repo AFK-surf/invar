@@ -526,7 +526,8 @@
     }
     if (shotAt < 0) {
       frames++;
-      glyphAheadAfterFrame(entered);
+      if (!inGestureTick) glyphAheadAfterFrame(entered);
+      resumeDeferredIdlePrewarm();
       return;
     }
     if (frameDeferredThisTick) return; // deferred (e.g. WebGPU init or pipeline compile): retry when ready
@@ -546,8 +547,18 @@
   // asked for after it (a window beside the page's too: H.requestFrame asks for theirs), and no wait still due draws
   // one. (The bridge enters the instance for none of them either.)
   let stopped = false;
+  let inGestureTick = false;
+  let idlePrewarmCb = null;
+  let idlePrewarmPhase = 0; // 0: cv2 prealloc, 1: JS scroll helpers, 2: Wasm steps, 3: done
+  let idlePrewarmWasmStep = 0;
+  let idlePrewarmHandle = 0;
+  let idlePrewarmIsIdle = false;
+  let idlePrewarmCancelled = false;
+  let idlePrewarmDeferred = false;
+  let idlePrewarmVisible = null;
   H.stop = () => {
     stopped = true;
+    stopIdlePrewarm();
     clearGlyphAhead();
     glyphWorkerEnd();
     blPyCache = null;
@@ -607,7 +618,13 @@
   function frameInGesture() {
     if (!pending || !pendingRaf || shotAt >= 0 || winActive !== 0) return;
     cancelPageFrame(pendingRaf);
-    tick();
+    const prevGesture = inGestureTick;
+    inGestureTick = true;
+    try {
+      tick();
+    } finally {
+      inGestureTick = prevGesture;
+    }
   }
   // A frame asked for what moves on by the clock that needs only `hz` a second (@hostapi.frames_paced: a slow fill, a
   // spinner): on high-refresh displays where 1000/hz exceeds 1.5 display frames, pace via H.wakeAfter instead of
@@ -4717,6 +4734,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (winActive === 0) {
       endColdTurn(coldDraws);
       coldDraws = undefined;
+      clearIdlePrewarmHandle();
     }
     vsAd = null;
     cancelPrewarm();
@@ -5623,6 +5641,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       : (f) => (wins[wid] && !wins[wid].closed && typeof wins[wid].win.requestAnimationFrame === 'function' ? wins[wid].win.requestAnimationFrame(f) : 0);
     if (!raf) return;
     const id = raf(() => {
+      let resumeIdle = false;
       inWin(wid, () => {
         // A delayed callback must not resume a stopped host, replacement context, or newer wait.
         if (stopped || glGen !== gen || shaderWaitRaf !== id) return;
@@ -5632,10 +5651,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           shaderWaitStart = 0;
           shaderWaitReadyCount = 0;
           shaderWaitHidden = false;
+          shaderDeferred = false;
+          resumeIdle = true;
           return;
         }
         if (presentCached(true)) schedulePrewarm();
+        if (!shaderWaitRaf && !shaderDeferred) resumeIdle = true;
       });
+      if (resumeIdle) resumeDeferredIdlePrewarm();
     });
     shaderWaitRaf = id;
   }
@@ -5673,6 +5696,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     prewarmInFlight = null;
     prewarmPolls = 0;
     dropPrewarmTarget(prewarmTarget, gl);
+    resumeDeferredIdlePrewarm(true);
   }
   // Past the glass cap, non-KHR prewarm warms the full variant of each short-clip kind the page already draws
   // (its short program is linked): an outer or smooth clip of a kind already on screen (a menu, popover or
@@ -5745,6 +5769,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         } else {
           finishNonKhrPrewarm();
         }
+        resumeDeferredIdlePrewarm(true);
         return;
       }
       const pend = prewarmInFlight.type === 'kind'
@@ -5796,6 +5821,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       } else if (nonKhr) {
         finishNonKhrPrewarm();
       }
+      resumeDeferredIdlePrewarm(true);
       return;
     }
     if (prewarmNeedIdle) {
@@ -5862,6 +5888,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         } else {
           finishNonKhrPrewarm();
         }
+        resumeDeferredIdlePrewarm(true);
         return;
       }
       try {
@@ -11017,6 +11044,7 @@ void main() {
       onFirstPresentedListeners.clear();
       for (const entry of list) invokeFirstPresented(entry.fn);
     }
+    scheduleIdlePrewarm();
   }
 
   function finishPresent() {
@@ -11176,6 +11204,182 @@ void main() {
     const entry = { fn };
     onFirstPresentedListeners.add(entry);
     return () => { onFirstPresentedListeners.delete(entry); };
+  };
+
+  function idlePrewarmAborted() {
+    return idlePrewarmCancelled || stopped || shotAt >= 0
+      || (typeof window !== 'undefined' && (window.__done !== undefined || window.__shot !== undefined));
+  }
+  function clearIdlePrewarmHandle() {
+    idlePrewarmDeferred = false;
+    if (idlePrewarmHandle) {
+      const id = idlePrewarmHandle;
+      const isIdle = idlePrewarmIsIdle;
+      idlePrewarmHandle = 0;
+      idlePrewarmIsIdle = false;
+      try {
+        if (isIdle && typeof cancelIdleCallback === 'function') cancelIdleCallback(id);
+        else if (typeof clearTimeout === 'function') clearTimeout(id);
+      } catch {}
+    }
+    if (idlePrewarmVisible) {
+      try { document.removeEventListener('visibilitychange', idlePrewarmVisible); } catch {}
+      idlePrewarmVisible = null;
+    }
+  }
+  function stopIdlePrewarm() {
+    idlePrewarmCancelled = true;
+    idlePrewarmPhase = 3;
+    idlePrewarmCb = null;
+    clearIdlePrewarmHandle();
+  }
+  function idlePrewarmWhenVisible() {
+    if (idlePrewarmVisible || typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
+    idlePrewarmVisible = () => {
+      if (document.hidden) return;
+      try { document.removeEventListener('visibilitychange', idlePrewarmVisible); } catch {}
+      idlePrewarmVisible = null;
+      scheduleIdlePrewarm();
+    };
+    document.addEventListener('visibilitychange', idlePrewarmVisible);
+  }
+  function anyWindowBusyForIdle(ignoreWinActive = false) {
+    if (inFrame || pending || (!ignoreWinActive && winActive !== 0) || activePointers.size > 0
+        || shaderWaitRaf || shaderDeferred || (prewarmInFlight && !hasParallelExt())) return true;
+    if (!winsOpen) return false;
+    for (let i = 0; i < MB_WINS; i++) {
+      const s = wins[i];
+      if (i === winActive || !s || s.closed) continue;
+      if ((s.activePointers && s.activePointers.size > 0) || s.shaderWaitRaf || s.shaderDeferred
+          || (s.prewarmInFlight && !isParallelExt(s.extParallel))) return true;
+    }
+    return false;
+  }
+  function resumeDeferredIdlePrewarm(ignoreWinActive = false) {
+    if (idlePrewarmDeferred && !anyWindowBusyForIdle(ignoreWinActive)) {
+      idlePrewarmDeferred = false;
+      scheduleIdlePrewarm();
+    }
+  }
+  function idlePrewarmBusy(deadline) {
+    if (anyWindowBusyForIdle(false)) return true;
+    if (deadline && typeof deadline.timeRemaining === 'function' && deadline.timeRemaining() < 4) return true;
+    return false;
+  }
+  function prewarmScrollJsHelpers() {
+    const scratch = new Float32Array(INST * 2);
+    // Instance 0: plain rect (kind 0), unclipped, tid 0.
+    scratch[2] = 8; scratch[3] = 8; scratch[11] = 1;
+    scratch[16] = 0; scratch[17] = 0; scratch[18] = 16; scratch[19] = 16;
+    // Instance 1: group header (kind 13) referencing nonexistent group id -1.
+    const g1 = INST;
+    scratch[g1 + 5] = 13;
+    scratch[g1 + 12] = -1;
+    scratch[g1 + 14] = 1;
+    const savedF32 = f32;
+    const savedCutOn = cutOn;
+    const savedExpanded = expanded;
+    const savedWritten = written;
+    const savedLensLeft = lensLeft;
+    const savedCaptureKeys = captureKeys.size > 0 ? Array.from(captureKeys.entries()) : null;
+    const savedDonorOfBuf = donorOfBuf;
+    const savedDonorDelegatedCount = donorDelegatedCount;
+    const savedDonorEligTids = donorEligTids.size > 0 ? Array.from(donorEligTids) : null;
+    try {
+      f32 = scratch;
+      expanded = new Float32Array(INST * 2);
+      donorOfBuf = new Int32Array(2);
+      expandGroups(scratch, 2);
+      trimStripParts([[0, 0, 10, 100], [0, 20, 100, 80]]);
+      closeGlassParts([[0, 0, 8, 8], [20, 0, 8, 8]], 1, null, null);
+      frameBoxes({ n: 1, box: new Float64Array(4), boxed: false });
+      computeDonorPlan(1, 16, 16, 1);
+    } finally {
+      f32 = savedF32;
+      cutOn = savedCutOn;
+      expanded = savedExpanded;
+      written = savedWritten;
+      lensLeft = savedLensLeft;
+      captureKeys.clear();
+      if (savedCaptureKeys) {
+        for (let i = 0; i < savedCaptureKeys.length; i++) captureKeys.set(savedCaptureKeys[i][0], savedCaptureKeys[i][1]);
+      }
+      donorOfBuf = savedDonorOfBuf;
+      donorDelegatedCount = savedDonorDelegatedCount;
+      donorEligTids.clear();
+      if (savedDonorEligTids) {
+        for (let i = 0; i < savedDonorEligTids.length; i++) donorEligTids.add(savedDonorEligTids[i]);
+      }
+    }
+  }
+  function scheduleIdlePrewarm() {
+    if (!mainPresentedOnce || idlePrewarmHandle || idlePrewarmVisible || idlePrewarmPhase >= 3) return;
+    if (idlePrewarmAborted()) { stopIdlePrewarm(); return; }
+    if (typeof requestIdleCallback === 'function') {
+      idlePrewarmIsIdle = true;
+      idlePrewarmHandle = requestIdleCallback(runIdlePrewarmSlice);
+    } else if (typeof setTimeout === 'function') {
+      idlePrewarmIsIdle = false;
+      idlePrewarmHandle = setTimeout(runIdlePrewarmSlice, 16);
+    }
+  }
+  function runIdlePrewarmSlice(deadline) {
+    idlePrewarmHandle = 0;
+    idlePrewarmIsIdle = false;
+    if (idlePrewarmAborted()) { stopIdlePrewarm(); return; }
+    if (typeof document !== 'undefined' && document.hidden) {
+      idlePrewarmWhenVisible();
+      return;
+    }
+    if (idlePrewarmBusy(deadline)) {
+      if (typeof requestIdleCallback === 'function') scheduleIdlePrewarm();
+      else idlePrewarmDeferred = true;
+      return;
+    }
+    if (idlePrewarmPhase === 0) {
+      idlePrewarmPhase = 1;
+      if (activeBackendKind === 'webgl2' && gl && !gl.isContextLost() && cv && !cv2
+          && canvas && canvas.width > 0 && canvas.height > 0 && canPrewarm()) {
+        try {
+          ensureCanvas2();
+        } finally {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          gl.bindTexture(gl.TEXTURE_2D, null);
+        }
+      }
+      scheduleIdlePrewarm();
+      return;
+    }
+    if (idlePrewarmPhase === 1) {
+      idlePrewarmPhase = 2;
+      prewarmScrollJsHelpers();
+      if (idlePrewarmCb) scheduleIdlePrewarm();
+      else idlePrewarmPhase = 3;
+      return;
+    }
+    if (idlePrewarmPhase === 2) {
+      const cbFn = idlePrewarmCb;
+      if (!cbFn) { idlePrewarmPhase = 3; return; }
+      let more = 0;
+      try {
+        more = cbFn(idlePrewarmWasmStep++);
+      } catch {
+        more = 0;
+      }
+      if (more && !idlePrewarmAborted()) scheduleIdlePrewarm();
+      else {
+        idlePrewarmPhase = 3;
+        idlePrewarmCb = null;
+      }
+    }
+  }
+  H.setIdlePrewarm = (fn) => {
+    idlePrewarmCb = typeof fn === 'function' ? fn : null;
+    if (idlePrewarmCb && !idlePrewarmAborted() && idlePrewarmPhase >= 3) {
+      idlePrewarmPhase = 2;
+      idlePrewarmWasmStep = 0;
+    }
+    if (idlePrewarmCb && mainPresentedOnce) scheduleIdlePrewarm();
   };
 
   // The frame last presented (in f32) drawn: whole, or where it was told changed (H.renderDirty) into cv and that shown.
@@ -17454,6 +17658,7 @@ void main() {
         const pid = e.pointerId | 0, was = activePointers.get(pid);
         activePointers.delete(pid);
         fingersTold();
+        resumeDeferredIdlePrewarm(true);
         if (wid === 0) fingers.delete(e.pointerId);
         if (menuLetGo === pid) { menuLetGo = null; return; }
         if (touch(e)) { ptr(12, e, e.pointerId); if (isIOS()) frameInGesture(); }
@@ -17471,6 +17676,7 @@ void main() {
       onInput(el, 'pointercancel', (e) => {
         activePointers.delete(e.pointerId | 0);
         fingersTold();
+        resumeDeferredIdlePrewarm(true);
         if (wid === 0) fingers.delete(e.pointerId);
         return touch(e) ? ptr(13, e, e.pointerId) : ptr(3, e, 0);
       }, withSignal(undefined, signal));
@@ -17630,6 +17836,7 @@ void main() {
       const held = ask.pid === null ? undefined : activePointers.get(ask.pid);
       if (held) {
         activePointers.delete(ask.pid);
+        resumeDeferredIdlePrewarm(true);
         menuLetGo = ask.pid;
         try { held.el.releasePointerCapture(ask.pid); } catch {}
         ptr(3, e, 0);
@@ -20859,6 +21066,7 @@ void main() {
       if (v.kind === 3 && v.port) { v.port.close(); v.port = null; }
     }
     // (the app's state told again, without it: what is shown or in front may have gone with it)
+    resumeDeferredIdlePrewarm();
     if (!tellApp) {
       if (wins[s.wid] === s) wins[s.wid] = null;
       if (H.tellState) H.tellState();

@@ -12565,6 +12565,9 @@ fn view_buttons_took(kind : Int, x : Double, y : Double, button : Int) -> Bool {
 
 ///|
 fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, button : Int, mods : Int, brings : Bool, more : Bool) -> Bool {
+  if kind < 0 {
+    return false
+  }
   view_press_cancelled.v = false
   // (the tree as of the event's moment, taken once as it began: what had ended by then settled, what is where then)
   let at = view_moment()
