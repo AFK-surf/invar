@@ -117,6 +117,10 @@ test "visual_selection_spans: selection crossing LTR/RTL boundary splits into tw
   debug_assert(spans_eq(visual_selection_spans(starts, adv, xs, lv, cu, 0, 6, 1, 5), [(5.0, 15.0), (20.0, 30.0)]), "mixed 1..5")
   debug_assert(spans_eq(visual_selection_spans(starts, adv, xs, lv, cu, 0, 6, 0, 6), [(0.0, 30.0)]), "mixed all")
   debug_assert(spans_eq(visual_selection_spans(starts, adv, xs, lv, cu, 0, 6, 3, 6), [(15.0, 30.0)]), "RTL word alone")
+  // (the offsets of the clusters from the third on alone: those before it are not looked at)
+  debug_assert(spans_eq(visual_selection_spans([2, 3, 4, 5], adv, xs, lv, cu, 2, 6, 1, 5, starts_from=2), visual_selection_spans(starts, adv, xs, lv, cu, 2, 6, 1, 5)), "offsets from the third on")
+  debug_assert(spans_eq(visual_selection_spans([2, 3, 4, 5], adv, xs, lv, cu, 0, 9, 0, 6, starts_from=2), visual_selection_spans(starts, adv, xs, lv, cu, 2, 6, 0, 6)), "clamped to them")
+  debug_assert(spans_eq(visual_selection_spans([-1, 0, 1, 2, 3, 4, 5], adv, xs, lv, cu, -1, 6, -1, 6, starts_from=-1), [(0.0, 30.0)]), "none before the first")
 }
 
 test "emergency_break_at: rightmost delimiter before overflow" {

@@ -223,26 +223,46 @@ pub fn runs_link_piece(v : view::View, first : Int, href : String) -> (Double, D
 /// The part of node `v`'s words in pieces (View::words_runs) from `from` until `to` (in their text's terms, as
 /// View::runs_marks says them), as a piece of `v` (View::beside's `piece`, View::sought's): the box round all
 /// its pieces of line, laid out as wide as `v` is laid out as it is asked, in its own terms. None where its words hold
-/// no such part now (none, or said again shorter). Its words laid out once each time it is asked.
+/// no such part now (none, or said again shorter). Its words looked up once each time it is asked: for many parts of
+/// the same words, runs_pieces.
 pub fn runs_piece(v : view::View, from : Int, to : Int) -> (Double, Double) -> Option[(Double, Double, Double, Double)] {
+  let all = runs_pieces(v, [(from, to)])
+  fn(w, h) { all(w, h)[0] }
+}
+
+///|
+/// Many parts of node `v`'s words in pieces at once: for each (from, to) of `parts`, in their order, the box runs_piece
+/// gives it. The words are looked up once for all of them and each part takes as long as it is itself, not as the words
+/// are: what lays a mark over each of a thousand places in one paragraph asks here.
+pub fn runs_pieces(v : view::View, parts : Array[(Int, Int)]) -> (Double, Double) -> Array[Option[(Double, Double, Double, Double)]] {
   fn(w, h) {
     let (rs, look, set) = v.runs_set_now()
-    guard !rs.is_empty() && from < to else { return None }
+    // (no words, or no part of any asked for: nothing laid out)
+    guard !rs.is_empty() && collections::arr_iter(parts).any(fn(p) { p.0 < p.1 }) else {
+      return collections::arr_makei(parts.length(), fn(_) { Option::None })
+    }
     // (set in its content box, in its middle where it says so: view_made's)
     let (tx, ty, tw, th, tmid) = words_box_of(v.tree, v.id(), w, h)
     let (_, lay, _) = view_runs_laid(rs, look, set, tw, v.tree.words_scale_of(v.id()), kept=v.words_breaks_now(), tabular=v.words_tabular_now(), rtl=v.words_rtl_now(), face=v.words_face_said())
-    guard to <= utf16::len(lay.prep.text) else { return None }
+    let long = utf16::len(lay.prep.text)
     let center = words_align_in(v.words_centered_now(), v.words_rtl_now(), tw)
     let oy = ty + words_mid(th, lay.h, tmid)
-    let mut box : Option[(Double, Double, Double, Double)] = Option::None
-    for r in lay.rects(from, to) {
-      let dx = rich_shift_at(lay, r.1 + r.3 / 2.0, center)
-      let (x0, y0, x1, y1) = (tx + r.0 + dx, oy + r.1, tx + r.0 + dx + r.2, oy + r.1 + r.3)
-      box = match box {
-        Option::None => Some((x0, y0, x1, y1))
-        Some((a, b, c, d)) => Some((dmin(a, x0), dmin(b, y0), dmax(c, x1), dmax(d, y1)))
+    let out : Array[Option[(Double, Double, Double, Double)]] = []
+    for part in parts {
+      let (from, to) = part
+      let mut box : Option[(Double, Double, Double, Double)] = Option::None
+      if from < to && to <= long {
+        for r in lay.rects(from, to) {
+          let dx = rich_shift_at(lay, r.1 + r.3 / 2.0, center)
+          let (x0, y0, x1, y1) = (tx + r.0 + dx, oy + r.1, tx + r.0 + dx + r.2, oy + r.1 + r.3)
+          box = match box {
+            Option::None => Some((x0, y0, x1, y1))
+            Some((a, b, c, d)) => Some((dmin(a, x0), dmin(b, y0), dmax(c, x1), dmax(d, y1)))
+          }
+        }
       }
+      out.push(collections::opt_map(box, fn(b) { (b.0, b.1, b.2 - b.0, b.3 - b.1) }))
     }
-    collections::opt_map(box, fn(b) { (b.0, b.1, b.2 - b.0, b.3 - b.1) })
+    out
   }
 }
