@@ -15766,7 +15766,7 @@ fn Ctx::semantics_spliced(self : Ctx, tree : view::Tree, reading~ : Bool = false
             if a is view::Action::Activate { has_activate = true }
             if a is view::Action::Focus { has_focus = true }
           }
-          if declared && tree.presses_do(sn.id) && !has_activate {
+          if declared && tree.presses_do(sn.id) && !tree.is_ground(sn.id) && !has_activate {
             actions.push(.Activate)
           }
         }
