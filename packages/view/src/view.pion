@@ -3324,7 +3324,8 @@ pub fn View::drawn_at(self : View) -> Double {
 ///|
 /// Where it is drawn, in the window (what holds it drawn off with it, its own offset with it), and how big (as big as
 /// it and what holds it are drawn: View::scale): where a press finds it as where it is drawn. Held by no node from the
-/// root (put by: View::park), nowhere, of no size.
+/// root (put by: View::park), nowhere, of no size. A live measurement such
+/// as laid_place_now does not change this box until the next placement.
 pub fn View::rect(self : View) -> (Double, Double, Double, Double) {
   guard self.live() is Some(n) && self.tree.held_from_root(self.at) else { return (0.0, 0.0, 0.0, 0.0) }
   // (one with no box of its own (View::contents, a slot): where what it holds stands, all of it; nowhere where none)
@@ -3332,7 +3333,7 @@ pub fn View::rect(self : View) -> (Double, Double, Double, Double) {
     return self.tree.held_span(self.at)
   }
   let (x, y, s) = self.tree.placed(self.at)
-  (x, y, n.flex.width * s, n.flex.height * s)
+  (x, y, n.lw * s, n.lh * s)
 }
 
 ///|
@@ -3357,7 +3358,7 @@ fn Tree::held_span(self : Tree, at : Int) -> (Double, Double, Double, Double) {
       self.held_span(k)
     } else {
       let (x, y, s) = self.placed(k)
-      (x, y, n.flex.width * s, n.flex.height * s)
+      (x, y, n.lw * s, n.lh * s)
     }
     // (of no size either way: nothing seen of it, as of a box of no size (seen_place))
     if w <= 0.0 || h <= 0.0 {
