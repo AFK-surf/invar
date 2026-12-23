@@ -10,6 +10,20 @@ import "view"
 // dump of the laid-out tree to compare against.
 
 ///|
+struct PictureFaults {
+  scrolls : Array[String]
+  corners : Array[String]
+  words : Array[String]
+}
+
+///|
+struct ScriptPicture {
+  nodes : Array[view::Drawn]
+  said : Array[Option[view::Said]]
+  faults : Option[PictureFaults]
+}
+
+///|
 pub struct Tester {
   fake : FakeHost
   mut w : Double
@@ -28,6 +42,8 @@ pub struct Tester {
   mut each : Option[() -> Unit]
   before : Option[() -> Unit]
   mut quiet_frames : Int
+  mut before_drive : Option[() -> Unit]
+  mut film_drawn : Option[ScriptPicture]
 }
 
 ///|
@@ -1041,7 +1057,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
   tester_rested.clear()
   tester_ways_rested.v = -1.0
   frames_at_one.v = (-1.0, 0)
-  let t = Tester::{ fake: f, w: w, h: h, frames: 0, seed: seed, origin: time, period: frame_period_default, times: [], between: between, on_way: false, shown: false, motion: test_motion_judged(loc.to_string()), host_frames: false, inputs_next: Double::from_bits(0x7ff0000000000000L), each: Option::None, before: before, quiet_frames: 0 }
+  let t = Tester::{ fake: f, w: w, h: h, frames: 0, seed: seed, origin: time, period: frame_period_default, times: [], between: between, on_way: false, shown: false, motion: test_motion_judged(loc.to_string()), host_frames: false, inputs_next: Double::from_bits(0x7ff0000000000000L), each: Option::None, before: before, quiet_frames: 0, before_drive: None, film_drawn: None }
   if fanout_limit > 0 {
     t.set_fanout_limit(fanout_limit)
     fanout_hold.v = true
@@ -1751,96 +1767,41 @@ pub fn Tester::frame_shown_at(self : Tester, now : Double, shown : Double) -> Un
 }
 
 ///|
-/// The first window's frame of frame_shown_at's, with every check the Tester holds it to.
-fn Tester::frame_shown_first(self : Tester, now : Double, shown : Double) -> Unit {
-  let at = now
-  // (a frame nothing asks for draws what the screen shows before it: tester_unasked.pion)
-  let unasked = self.unasked_before(now)
-  // (what was posted told at its moment, and what the fake host does at its own moments up to this frame's, before the
-  // clock comes there: posted_tell, FakeHost::due)
-  posted_tell()
-  fake_dues_to(self.fake, at)
-  self.fake.time = at
-  // decodes started last frame are done, the views opened are ready: the host's events for them (unless the test
-  // says when: Tester::finish)
-  if self.fake.auto_finish {
-    for p in self.pending() {
-      // (one said to take a while: done at its own moment, not before; a frame is drawn there: next_due)
-      match self.fake.decode_due.get(p.1) {
-        Option::Some(due) if p.0 == 1 && due > at + 1.0e-9 => continue
-        _ => ()
+/// A scripted input comes after presentation. Check the frame after its layout callbacks
+/// and before the input can lay out the next frame without its callbacks. Only a reader
+/// of this particular picture needs a copy of its drawn nodes.
+fn Tester::script_frame(self : Tester, keep : Bool, picture~ : Bool = false) -> Unit {
+  self.before_drive = Some(fn() {
+    self.hold_frame_motion()
+    if keep {
+      let nodes = self.drawn()
+      // A press can remove a node or change its name before the observer runs.
+      let said : Array[Option[view::Said]] = Array::with_capacity(nodes.length())
+      if view_tree() is Some(tree) {
+        for d in nodes { said.push(tree.said_of(d.id)) }
       }
-      self.finish(p.0, p.1)
+      // Only a stopped picture needs the film's final checks on this tree.
+      let faults = if picture {
+        Some(PictureFaults::{ scrolls: self.scroll_faults(), corners: self.corner_faults(), words: self.words_over_faults() })
+      } else {
+        None
+      }
+      self.film_drawn = Some(ScriptPicture::{ nodes, said, faults })
     }
+  })
+  self.frame()
+}
+
+///|
+fn Tester::frame_nodes(self : Tester, tree : view::Tree) -> Array[view::Drawn] {
+  match self.film_drawn {
+    Some(pic) => pic.nodes
+    None => tree.drawn()
   }
-  // what was posted since the frame before, told as a device's host tells it, between frames, before this one begins
-  // (messages.pion: messages_between takes what changes only signals now, what is left this frame's)
-  if fake_posted.length() > 0 {
-    on_outside(outside_posted, 0, 0)
-  }
-  self.fake.set_wanted(false)
-  self.fake.non_clock_requested = false
-  self.fake.clock_frame_wanted = false
-  // (the wake the app told before let go as a frame begins, as Apple's, Android's and the web's hosts let theirs go
-  // (mac_app.m, ios_wake.h, MBView.java, host.js): the frame's own end tells it again where it still waits; a moment
-  // called off since is waited for no more)
-  self.fake.wake = -1.0
-  // a scripted run's `resize`
-  match tester_size.v {
-    Some((w, h)) => {
-      self.w = w
-      self.h = h
-      tester_size.v = None
-    }
-    Option::None => ()
-  }
-  match self.before {
-    Some(f) => f()
-    Option::None => ()
-  }
-  self.fake_pages_run()
-  // (what was said to move since the frame before, between frames (an input's handler): seen before this frame lets
-  // go of what is over by its moment, tester_time.pion)
-  tester_rests_seen()
-  // Gallery reads complete on the next frame, including frames that reuse the view.
-  self.fake.gallery_frame += 1
-  let pb_st = pb_state
-  if !pb_st.in_idle_probe {
-    pb_st.hook_rf_last_frame = false
-  }
-  let saved_rf_probe = perf_budget_host_rf_probe.v
-  if !pb_st.in_idle_probe && !before_frame_hooks.is_empty() {
-    perf_budget_host_rf_probe.v = Some(fn() -> Int { self.fake.perf_rf_calls })
-  }
-  on_frame(self.w, self.h, self.fake.scale, if shown > at { shown } else { at })
-  perf_budget_host_rf_probe.v = saved_rf_probe
-  self.unasked_after(unasked, at)
-  // (a bench's measured frame ends here: what follows is the Tester's own checks of it, which a device runs not)
-  bench_frame_ends()
-  // Track consecutive quiet frames so Tester::frame only forces paint_watch_of().touch() on the first two frames
-  // after anything changed (resetting immediately whenever something did or remains owed). What only goes on by the
-  // clock (a motion, a wake, a frame asked for by a way under way) changes nothing of it: as on a host, its frames are
-  // painted for what their paint read, or of their looks alone, not painted again for the Tester's sake each frame.
-  if frame_quiet.v &&
-  built_why.v == "" &&
-  !paint_left() &&
-  !layout_left() &&
-  self.before is Option::None {
-    if self.quiet_frames < 2 {
-      self.quiet_frames = self.quiet_frames + 1
-    }
-  } else {
-    self.quiet_frames = 0
-  }
-  // (how many times it laid the window's tree out, and each event since the frame before: tester_passes.pion)
-  self.hold_passes()
-  self.hold_a11y_whole()
-  self.frames = self.frames + 1
-  self.fake.drawn = true
-  // (what the window's tree did in it, where a test asked: tester_tree_work.pion)
-  tree_frame_kept()
-  // (each box's presses said to be another's that one's to take, where the box is: presses.pion)
-  g().check_press_owners()
+}
+
+///|
+fn Tester::hold_frame_motion(self : Tester) -> Unit {
   words_over_record_list_motion_frame(g())
   words_over_record_layer_fade_frame(g())
   // (how what moves goes from frame to frame, judged on a display's own frames: Tester::judges_motion)
@@ -1901,6 +1862,103 @@ fn Tester::frame_shown_first(self : Tester, now : Double, shown : Double) -> Uni
     self.hold_seen_whole_now()
     self.hold_corners()
   }
+}
+
+///|
+/// The first window's frame of frame_shown_at's, with every check the Tester holds it to.
+fn Tester::frame_shown_first(self : Tester, now : Double, shown : Double) -> Unit {
+  self.film_drawn = None
+  let at = now
+  // (a frame nothing asks for draws what the screen shows before it: tester_unasked.pion)
+  let unasked = self.unasked_before(now)
+  // (what was posted told at its moment, and what the fake host does at its own moments up to this frame's, before the
+  // clock comes there: posted_tell, FakeHost::due)
+  posted_tell()
+  fake_dues_to(self.fake, at)
+  self.fake.time = at
+  // decodes started last frame are done, the views opened are ready: the host's events for them (unless the test
+  // says when: Tester::finish)
+  if self.fake.auto_finish {
+    for p in self.pending() {
+      // (one said to take a while: done at its own moment, not before; a frame is drawn there: next_due)
+      match self.fake.decode_due.get(p.1) {
+        Option::Some(due) if p.0 == 1 && due > at + 1.0e-9 => continue
+        _ => ()
+      }
+      self.finish(p.0, p.1)
+    }
+  }
+  // what was posted since the frame before, told as a device's host tells it, between frames, before this one begins
+  // (messages.pion: messages_between takes what changes only signals now, what is left this frame's)
+  if fake_posted.length() > 0 {
+    on_outside(outside_posted, 0, 0)
+  }
+  self.fake.set_wanted(false)
+  self.fake.non_clock_requested = false
+  self.fake.clock_frame_wanted = false
+  // (the wake the app told before let go as a frame begins, as Apple's, Android's and the web's hosts let theirs go
+  // (mac_app.m, ios_wake.h, MBView.java, host.js): the frame's own end tells it again where it still waits; a moment
+  // called off since is waited for no more)
+  self.fake.wake = -1.0
+  // a scripted run's `resize`
+  match tester_size.v {
+    Some((w, h)) => {
+      self.w = w
+      self.h = h
+      tester_size.v = None
+    }
+    Option::None => ()
+  }
+  match self.before {
+    Some(f) => f()
+    Option::None => ()
+  }
+  self.fake_pages_run()
+  // (what was said to move since the frame before, between frames (an input's handler): seen before this frame lets
+  // go of what is over by its moment, tester_time.pion)
+  tester_rests_seen()
+  // Gallery reads complete on the next frame, including frames that reuse the view.
+  self.fake.gallery_frame += 1
+  let pb_st = pb_state
+  if !pb_st.in_idle_probe {
+    pb_st.hook_rf_last_frame = false
+  }
+  let saved_rf_probe = perf_budget_host_rf_probe.v
+  if !pb_st.in_idle_probe && !before_frame_hooks.is_empty() {
+    perf_budget_host_rf_probe.v = Some(fn() -> Int { self.fake.perf_rf_calls })
+  }
+  let check = self.before_drive
+  self.before_drive = None
+  on_frame(self.w, self.h, self.fake.scale, if shown > at { shown } else { at }, before_drive=check)
+  perf_budget_host_rf_probe.v = saved_rf_probe
+  self.unasked_after(unasked, at)
+  // (a bench's measured frame ends here: what follows is the Tester's own checks of it, which a device runs not)
+  bench_frame_ends()
+  // Track consecutive quiet frames so Tester::frame only forces paint_watch_of().touch() on the first two frames
+  // after anything changed (resetting immediately whenever something did or remains owed). What only goes on by the
+  // clock (a motion, a wake, a frame asked for by a way under way) changes nothing of it: as on a host, its frames are
+  // painted for what their paint read, or of their looks alone, not painted again for the Tester's sake each frame.
+  if frame_quiet.v &&
+  built_why.v == "" &&
+  !paint_left() &&
+  !layout_left() &&
+  self.before is Option::None {
+    if self.quiet_frames < 2 {
+      self.quiet_frames = self.quiet_frames + 1
+    }
+  } else {
+    self.quiet_frames = 0
+  }
+  // (how many times it laid the window's tree out, and each event since the frame before: tester_passes.pion)
+  self.hold_passes()
+  self.hold_a11y_whole()
+  self.frames = self.frames + 1
+  self.fake.drawn = true
+  // (what the window's tree did in it, where a test asked: tester_tree_work.pion)
+  tree_frame_kept()
+  // (each box's presses said to be another's that one's to take, where the box is: presses.pion)
+  g().check_press_owners()
+  if check is None { self.hold_frame_motion() }
   self.hold_fanout()
   self.hold_unseen_press()
   self.hold_untracked_read()
@@ -4283,7 +4341,7 @@ pub fn Tester::drawn_of(self : Tester, s : String) -> Option[(Double, Double)] {
   // (or the words of a node of the window's tree, where it is drawn, as Tester::rect_of finds them)
   match view_tree() {
     Some(tree) =>
-    { for d in tree.drawn() {
+    { for d in self.frame_nodes(tree) {
       if d.bones == 0L && view_words_set(d.words, d.words_look, d.words_breaks).contains(s) && d.alpha > 0.0 {
         return Some((d.x, d.y))
       }
@@ -5428,7 +5486,7 @@ pub fn Tester::bones_drawn(self : Tester) -> Int {
   }
   match view_tree() {
     Some(tree) =>
-    { for d in tree.drawn() {
+    { for d in self.frame_nodes(tree) {
       if d.bones != 0L && d.alpha > 0.0 {
         n += 1
       }

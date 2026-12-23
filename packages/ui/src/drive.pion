@@ -2029,7 +2029,7 @@ fn drive_steps(c : Ctx) -> Unit {
 pub fn Tester::drive(self : Tester, script : String, max? : Int, each? : (Tester) -> Unit) -> Array[String] {
   let max = max.unwrap_or(3000)
 
-  self.drive_while(script, max=max, each=fn(t) {
+  self.drive_while(script, max=max, keep=each is Some(_), each=fn(t) {
     if each is Some(f) {
       f(t)
     }
@@ -2039,13 +2039,16 @@ pub fn Tester::drive(self : Tester, script : String, max? : Int, each? : (Tester
 
 ///|
 /// A driven run whose observer can stop it when its own work fails (a film's renderer or writer).
-fn Tester::drive_while(self : Tester, script : String, max~ : Int, each~ : (Tester) -> Bool) -> Array[String] {
+fn Tester::drive_while(self : Tester, script : String, max~ : Int, keep~ : Bool, each~ : (Tester) -> Bool) -> Array[String] {
+  self.film_drawn = None
   self.fake.clear_logs()
   drive_start(script, "")
   let mut n = 0
   while driver.v is Some(_) && n < max {
-    self.frame()
-    if !each(self) {
+    self.script_frame(keep)
+    let ok = each(self)
+    self.film_drawn = None
+    if !ok {
       if driver.v is Some(_) {
         drive_end(1)
       }

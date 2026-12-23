@@ -1,0 +1,152 @@
+import "signals"
+import "view"
+
+test "scripted frame: a press after drawing cannot move the row in that picture" {
+  let first = signals::signal(true)
+  let off = signals::signal(0.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(col) {
+      col.show(fn() { first.get() }, fn(b) { b.height(40.0) }, at_once=true)
+      col.box(fn(row) {
+        row.height(40.0).words("Second").drawn_off(fn() { (0.0, off.get()) })
+        row.says(Some(view::said(view::Role::Button, label="Second"))).on_press(fn() {
+          first.set(false)
+          root.after_layout(fn() { off.set(40.0) })
+        })
+      })
+    })
+  }, w=200.0, h=200.0)
+  t.set_frame_period(1000.0 / 240.0)
+  let (ok, logs) = t.film_frame("tap Second\nwait 50", 1)
+  t.drawn().clear()
+  let mut y = -1.0
+  for d in t.drawn() {
+    if d.words == "Second" { y = d.y }
+  }
+  t.frame()
+  let mut next = -1.0
+  for d in t.drawn() {
+    if d.words == "Second" { next = d.y }
+  }
+  let settled = off.get()
+  off.set(55.0)
+  t.frame()
+  let mut later = -1.0
+  for d in t.drawn() {
+    if d.words == "Second" { later = d.y }
+  }
+  t.dispose()
+  debug_assert(ok && !first.get() && settled == 40.0, logs.join(","))
+  debug_assert(later == 55.0, "retained a previous picture")
+  debug_assert(y == 40.0 && next == 40.0, "row at \{y} then \{next}")
+}
+
+test "scripted frame: the gap check samples the picture before the next input" {
+  if test_at_a_rate() { return }
+  let first = signals::signal(true)
+  let off = signals::signal(0.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(col) {
+      col.box(fn(row) { row.height(40.0).words("First") })
+      col.show(fn() { first.get() }, fn(b) { b.height(40.0) }, at_once=true)
+      col.box(fn(row) {
+        row.height(40.0).words("Second").drawn_off(fn() { (0.0, off.get()) })
+        row.says(Some(view::said(view::Role::Button, label="Second"))).on_press(fn() {
+          first.set(false)
+          root.after_layout(fn() { off.set(40.0) })
+        })
+      })
+    })
+  }, w=200.0, h=200.0, words_over_held=true)
+  t.frame()
+  let key = "First\u{1}Second"
+  guard gaps_steady.ways.get(key) is Some(w) else { panic("missing pair") }
+  let before = w.room
+  let mut seen = -1.0
+  let mut y = -1.0
+  let logs = t.drive("tap Second\nwait 50", each=fn(frame) {
+    if !first.get() && off.get() == 0.0 && gaps_steady.ways.get(key) is Some(pair) {
+      seen = pair.room
+      for d in frame.drawn() {
+        if d.words == "Second" { y = d.y }
+      }
+    }
+  })
+  t.dispose()
+  debug_assert(before == 40.0 && seen == before && y == 80.0, "gap \{before} became \{seen}: \{logs.join(",")}")
+}
+
+fn scripted_rows() -> Tester {
+  let first = signals::signal(true)
+  Tester::tree(fn(root : view::View) {
+    root.box(fn(col) {
+      col.show(fn() { first.get() }, fn(b) { b.height(40.0) }, at_once=true)
+      col.box(fn(row) {
+        row.height(40.0).words("Second")
+        row.says(Some(view::said(view::Role::Button, label="Action"))).on_press(fn() { first.set(false) })
+      })
+    })
+  }, w=200.0, h=200.0)
+}
+
+fn scripted_top(t : Tester) -> Double {
+  for d in t.drawn() {
+    if d.words == "Second" { return d.y }
+  }
+  -1.0
+}
+
+test "scripted frame: name and text see the same picture" {
+  let t = scripted_rows()
+  let (ok, _) = t.film_frame("tap Action", 1)
+  let text = t.drawn_of("Second")
+  let name = t.drawn_by_name("Action", role=view::Role::Button)
+  t.dispose()
+  debug_assert(ok && (text is Some(p) && p.1 == 40.0), "text moved")
+  debug_assert(name is Some(d) && d.y == 40.0, "button moved")
+}
+
+test "scripted frame: frame zero starts a new run" {
+  let t = scripted_rows()
+  let (ok, _) = t.film_frame("tap Action", 1)
+  let last = scripted_top(t)
+  let (start, _) = t.film_frame("wait 50", 0)
+  let now = scripted_top(t)
+  t.dispose()
+  debug_assert(ok && start && last == 40.0 && now == 0.0, "frame zero kept the previous picture")
+}
+
+test "scripted frame: a drive observer borrows only its frame" {
+  let t = scripted_rows()
+  let mut y = -1.0
+  let logs = t.drive("tap Action", max=1, each=fn(f) { y = scripted_top(f) })
+  let now = scripted_top(t)
+  t.dispose()
+  debug_assert(y == 40.0 && now == 0.0, logs.join(","))
+}
+
+test "scripted frame: a film draw sees the name and skeleton that the step removes" {
+  let shown = signals::signal(true)
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(fn() { shown.get() }, fn(col) {
+      col.box(fn(row) {
+        row.height(40.0).words("Second")
+        row.says(Some(view::said(view::Role::Button, label="Action"))).on_press(fn() { shown.set(false) })
+      })
+      col.box(fn(b) { b.size(60.0, 30.0).bones(0xCCCCCCFFL) })
+    }, at_once=true)
+  }, w=200.0, h=200.0)
+  let mut found = false
+  let mut bones = 0
+  let run = t.film("tap Action", max=1, draw=fn(f) {
+    if !shown.get() {
+      found = f.drawn_by_name("Action", role=view::Role::Button) is Some(_)
+      bones = f.bones_drawn()
+      return false
+    }
+    true
+  }, put=fn(_) { true })
+  let left = t.bones_drawn()
+  t.dispose()
+  debug_assert(run.failure is Some(Draw) && found && bones == 1 && left == 0, "missing frame or stale bones")
+}
