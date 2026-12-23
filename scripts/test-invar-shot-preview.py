@@ -5,6 +5,7 @@ import concurrent.futures
 import contextlib
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import platform
@@ -32,6 +33,19 @@ INVAR_MOD = _load_invar_module()
 
 
 UNIT_ONLY = False
+
+
+def _run_shot_inprocess(argv):
+    out_buf = io.StringIO()
+    err_buf = io.StringIO()
+    with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+        rc = INVAR_MOD.main(["shot", *argv])
+    return subprocess.CompletedProcess(
+        args=["shot", *argv],
+        returncode=0 if rc is None else int(rc),
+        stdout=out_buf.getvalue(),
+        stderr=err_buf.getvalue(),
+    )
 
 
 def _write_external_manifest(pkg_dir, manifest):
@@ -207,11 +221,7 @@ class TestInvarShotPreviewUnit(unittest.TestCase):
     def test_missing_at_drive_file_rejected(self):
         with tempfile.TemporaryDirectory(prefix="invar_shot_missing_drive_") as td:
             missing = os.path.join(td, "does_not_exist.drive")
-            res = subprocess.run(
-                [sys.executable, INVAR_CLI, "shot", "--drive", f"@{missing}", "--out", td, "--json"],
-                capture_output=True,
-                text=True,
-            )
+            res = _run_shot_inprocess(["--drive", f"@{missing}", "--out", td, "--json"])
             self.assertNotEqual(res.returncode, 0)
             data = json.loads(res.stdout)
             self.assertFalse(data["ok"])
@@ -220,53 +230,33 @@ class TestInvarShotPreviewUnit(unittest.TestCase):
     def test_missing_bare_drive_file_and_flag_conflicts_rejected(self):
         with tempfile.TemporaryDirectory(prefix="invar_shot_conflicts_") as td:
             missing = os.path.join(td, "missing_flow.drive")
-            r1 = subprocess.run(
-                [sys.executable, INVAR_CLI, "shot", "--drive", missing, "--out", td, "--json"],
-                capture_output=True,
-                text=True,
-            )
+            r1 = _run_shot_inprocess(["--drive", missing, "--out", td, "--json"])
             self.assertNotEqual(r1.returncode, 0)
             d1 = json.loads(r1.stdout)
             self.assertFalse(d1["ok"])
             self.assertIn("drive script file not found", d1["error"])
 
-            r2 = subprocess.run(
-                [sys.executable, INVAR_CLI, "shot", "--all", "--sizes", "320x200", "--out", td, "--json"],
-                capture_output=True,
-                text=True,
-            )
+            r2 = _run_shot_inprocess(["--all", "--sizes", "320x200", "--out", td, "--json"])
             self.assertNotEqual(r2.returncode, 0)
             d2 = json.loads(r2.stdout)
             self.assertFalse(d2["ok"])
             self.assertIn("--all cannot be combined", d2["error"])
 
-            r3 = subprocess.run(
-                [sys.executable, INVAR_CLI, "shot", "--sizes", "320x200", "--w", "400", "--out", td, "--json"],
-                capture_output=True,
-                text=True,
-            )
+            r3 = _run_shot_inprocess(["--sizes", "320x200", "--w", "400", "--out", td, "--json"])
             self.assertNotEqual(r3.returncode, 0)
             d3 = json.loads(r3.stdout)
             self.assertFalse(d3["ok"])
             self.assertIn("--sizes cannot be combined", d3["error"])
 
             # P1-1: --only / --list cannot combine with preview flags
-            r4 = subprocess.run(
-                [sys.executable, INVAR_CLI, "shot", "--only", "preset", "--sizes", "320x200", "--out", td, "--json"],
-                capture_output=True,
-                text=True,
-            )
+            r4 = _run_shot_inprocess(["--only", "preset", "--sizes", "320x200", "--out", td, "--json"])
             self.assertNotEqual(r4.returncode, 0)
             d4 = json.loads(r4.stdout)
             self.assertFalse(d4["ok"])
             self.assertIn("--only cannot be combined", d4["error"])
 
             # P2-6: --no-audit + --strict / --contrast rejected
-            r5 = subprocess.run(
-                [sys.executable, INVAR_CLI, "shot", "--no-audit", "--strict", "--out", td, "--json"],
-                capture_output=True,
-                text=True,
-            )
+            r5 = _run_shot_inprocess(["--no-audit", "--strict", "--out", td, "--json"])
             self.assertNotEqual(r5.returncode, 0)
             d5 = json.loads(r5.stdout)
             self.assertFalse(d5["ok"])
@@ -274,21 +264,13 @@ class TestInvarShotPreviewUnit(unittest.TestCase):
 
             # P2-5: missing .drive path with spaces rejected; non-UTF-8 byte in @path emits valid UTF-8 JSON
             missing_sp = os.path.join(td, "my flow.drive")
-            r6 = subprocess.run(
-                [sys.executable, INVAR_CLI, "shot", "--drive", missing_sp, "--out", td, "--json"],
-                capture_output=True,
-                text=True,
-            )
+            r6 = _run_shot_inprocess(["--drive", missing_sp, "--out", td, "--json"])
             self.assertNotEqual(r6.returncode, 0)
             d6 = json.loads(r6.stdout)
             self.assertFalse(d6["ok"])
             self.assertIn("drive script file not found", d6["error"])
 
-            r6b = subprocess.run(
-                [sys.executable, INVAR_CLI, "shot", "--drive", "wait 50.drive", "--out", td, "--json"],
-                capture_output=True,
-                text=True,
-            )
+            r6b = _run_shot_inprocess(["--drive", "wait 50.drive", "--out", td, "--json"])
             self.assertNotEqual(r6b.returncode, 0)
             d6b = json.loads(r6b.stdout)
             self.assertFalse(d6b["ok"])
@@ -503,6 +485,8 @@ pub fn main() -> Int {
                 ("list", ["--list"]),
                 ("all", ["--all"]),
                 ("only", ["--only", "abc"]),
+            ]
+            reuse_inprocess_cases = [
                 ("sheet_conflict", ["--sheet", "--no-sheet"]),
                 ("drive_empty", ["--drive", ""]),
                 ("drive_spaces", ["--drive", "   "]),
@@ -650,6 +634,22 @@ pub fn main() -> Int {
                 drive_suffix_results = [(d_name, f.result()) for d_name, f in fut_drive_suffix]
                 proc_sem = fut_sem.result()
                 proc_dot = fut_dot.result()
+
+            # Pure CLI validation reuse cases run in-process on the main thread (no redirect_stdout race).
+            if proc_seed.returncode == 0:
+                for cname, extra_flags in reuse_inprocess_cases:
+                    with open(os.path.join(out_reuse, "audit.json"), "w", encoding="utf-8") as af:
+                        json.dump({"ok": True}, af)
+                    proc_c = _run_shot_inprocess([
+                        "--prebuilt-bin", bin_cache,
+                        *extra_flags,
+                        "--out", out_reuse,
+                        "--json",
+                    ])
+                    with open(os.path.join(out_reuse, "audit.json"), "r", encoding="utf-8") as af:
+                        audit_ok = json.load(af)["ok"]
+                    pngs_after = sorted(fn for fn in os.listdir(out_reuse) if fn.endswith(".png"))
+                    reuse_results.append((cname, proc_c, audit_ok, pngs_after))
 
             # Negative run reusing prebuilt binary: out-of-range frame + --video must hard-fail,
             # write audit.json with video="", and leave no stale MP4 on disk.
