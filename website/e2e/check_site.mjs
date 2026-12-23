@@ -12,16 +12,17 @@
 // The steps can be split into independent processes that share nothing but the dist:
 //   - 2-way: `a` (desktop/language + phone) and `b` (shader wait + players/failures + reduced motion);
 //   - 3-way: desktop (language + reduced motion), lifecycle (shader wait + players/failures), phone;
-//   - balanced 3-way: hero (desktop/language), opening (shader wait + reduced motion), players (phone + players/failures);
+//   - balanced 3-way: hero_open (shader wait + desktop/language on one load), players (players/failures), phone_rm (phone + reduced motion);
+//     (`hero` and `opening` remain available for targeted runs);
 //   - 4-way: `p1` (desktop/language), `p2` (shader wait + phone), `p3` (players + load failures), and `p4` (reduced motion);
 //   - `all` (default): one browser runs every step in sequence.
-//   node website/e2e/check_site.mjs <dist dir> [a|b|desktop|lifecycle|phone|hero|opening|players|p1|p2|p3|p4|all]
+//   node website/e2e/check_site.mjs <dist dir> [a|b|desktop|lifecycle|phone|hero|opening|players|hero_open|phone_rm|p1|p2|p3|p4|all]
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { openBrowser, sleep } from './cdp.mjs';
 
-const VALID_PARTS = ['a', 'b', 'desktop', 'lifecycle', 'phone', 'hero', 'opening', 'players', 'p1', 'p2', 'p3', 'p4', 'all'];
+const VALID_PARTS = ['a', 'b', 'desktop', 'lifecycle', 'phone', 'hero', 'opening', 'players', 'hero_open', 'phone_rm', 'p1', 'p2', 'p3', 'p4', 'all'];
 const dist = process.argv[2] ? path.resolve(process.argv[2]) : '';
 if (!dist || !fs.existsSync(path.join(dist, 'index.html'))) {
   console.error(`usage: node website/e2e/check_site.mjs <site dist> [${VALID_PARTS.join('|')}]`);
@@ -35,7 +36,7 @@ if (!VALID_PARTS.includes(part)) {
 // (each step's time since the start, in the log: what a slow run spent where)
 const T0 = Date.now();
 const mark = (what) => console.log(`[site${part === 'all' ? '' : `-${part}`} +${((Date.now() - T0) / 1000).toFixed(1)}s] ${what}`);
-const defaultTimeoutMs = ['a', 'b', 'desktop', 'lifecycle', 'hero', 'opening', 'players', 'all'].includes(part) ? 110000 : 75000;
+const defaultTimeoutMs = ['a', 'b', 'desktop', 'lifecycle', 'hero', 'opening', 'players', 'hero_open', 'phone_rm', 'all'].includes(part) ? 110000 : 75000;
 const { origin, send, next, on, evaluate, fail, pass, waitAppSettled, progress } = await openBrowser({
   dist, name: part === 'all' ? 'site' : `site-${part}`, timeoutMs: Number(process.env.CHECK_SITE_TIMEOUT_MS || defaultTimeoutMs),
   chromeArgs: ['--use-gl=angle', ...(process.platform === 'darwin' ? ['--use-angle=metal'] : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader']),
@@ -137,9 +138,13 @@ async function start(query = '') {
   delete progress.openingTrace;
   return waitAppSettled(`${origin}/index.html${query}`, 40000);
 }
-async function firstScreen(w, h, mobile) {
-  await size(w, h, mobile);
-  const { backendInfo, navToFirstFrameMs } = await start();
+function checkEarlyMedia(w, h) {
+  const early = asked.filter((r) => BENTO.some((b) => r.startsWith(b)) || r.endsWith('.mp4'));
+  if (early.length) fail(`${w}x${h}: the first screen asked for the bento's media: ${early.join(', ')}`);
+}
+async function firstScreen(w, h, mobile, settled = null, settledAt = null) {
+  if (!settled) await size(w, h, mobile);
+  const { backendInfo, navToFirstFrameMs } = settled ?? await start();
   // A desktop URL without an override requests WebGPU. Software adapters may fall back.
   if (!mobile && (backendInfo.requested !== 'webgpu' ||
       !(backendInfo.backend === 'webgpu' ? backendInfo.fallbackReason === null :
@@ -149,7 +154,7 @@ async function firstScreen(w, h, mobile) {
   }
   // (waitAppSettled already waited two rAFs past shader readiness; poll immediately every 150 ms up to 6 s
   // until the scene fades in and meets the exact colour and lit-band thresholds, the bars themselves never lowered)
-  const t0 = Date.now();
+  const t0 = settledAt ?? Date.now();
   let shot, n, share;
   for (;;) {
     shot = (await send('Page.captureScreenshot', { format: 'png' })).data;
@@ -161,8 +166,7 @@ async function firstScreen(w, h, mobile) {
   }
   if (n < 40) fail(`${w}x${h}: the first frame is blank or flat (${n} colours)`);
   if (share < 0.25) fail(`${w}x${h}: the hero's field and drop are not drawn (${(share * 100).toFixed(0)}% of the band round them lit)`);
-  const early = asked.filter((r) => BENTO.some((b) => r.startsWith(b)) || r.endsWith('.mp4'));
-  if (early.length) fail(`${w}x${h}: the first screen asked for the bento's media: ${early.join(', ')}`);
+  checkEarlyMedia(w, h);
   return { shot, colours: n, perf: await evaluate('window.__perf') };
 }
 const click = async (x, y) => {
@@ -194,9 +198,10 @@ await send('Network.setCacheDisabled', { cacheDisabled: true });
 await send('Fetch.enable', { patterns: [{ urlPattern: '*.mp4' }, { urlPattern: '*.mjs' }] });
 
 // 1-2. desktop: first screen, the language, the bento near
-async function desktopAndLanguage() {
-  const desk = await firstScreen(1440, 900, false);
-  mark('1. the desktop\'s first screen');
+async function desktopAndLanguage(settled = null, preDesk = null) {
+  const desk = preDesk ?? await firstScreen(1440, 900, false, settled);
+  if (preDesk) checkEarlyMedia(1440, 900);
+  else mark('1. the desktop\'s first screen');
   await click(1190, 30); // "中文": its button's middle at 1440 wide, in the language island 8 points left of GitHub (site_test pins it)
   let zhChanged = false;
   for (let t = 0; t < 3000; t += 150) {
@@ -328,7 +333,7 @@ async function phoneScreen() {
 
 // Hold the first nonzero drop while the host compiles another shader. Like the
 // host, retain only the latest submission and replay it without a Wasm frame.
-async function openingAfterShaderWait() {
+async function openingAfterShaderWait(query = '?lang=en', onSettled = null) {
   await size(1440, 900, false);
   function install() {
     Object.defineProperty(window, '__mbhost', { configurable: true, set(H) {
@@ -378,40 +383,59 @@ async function openingAfterShaderWait() {
     } });
   }
   const hook = await send('Page.addScriptToEvaluateOnNewDocument', { source: '(' + install + ')()' });
-  await start('?lang=en');
+  const settled = await start(query);
+  const settledAt = Date.now();
   await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: hook.identifier });
   // Cold shader compilation, the simulated wait and the spring each get a fresh deadline.
-  const readTrace = async () => {
-    progress.openingTrace = await evaluate('window.openingTrace');
-    return progress.openingTrace;
+  const checkTrace = async () => {
+    const readTrace = async () => {
+      progress.openingTrace = await evaluate('window.openingTrace');
+      return progress.openingTrace;
+    };
+    let t = await readTrace();
+    const waitFor = async (match, message) => {
+      // Keep a matching snapshot: the next CDP read can see the drop bounce away from 168.
+      if (t && match(t)) return;
+      if (!await until(async () => {
+        t = await readTrace();
+        return t && match(t);
+      }, 20000)) fail(message + ': ' + JSON.stringify(t));
+    };
+    await waitFor(v => v.start !== undefined, 'first drop never entered shader defer');
+    await waitFor(v => v.elapsed !== undefined, 'deferred drop was not replayed after the simulated shader wait');
+    await waitFor(v => v.middle !== undefined, 'no intermediate drop after shader replay');
+    await waitFor(v => v.last === 168, 'drop did not reach its final width');
+    const paused = t.visibility.filter(v => v.during);
+    const resumed = t.visibility.find(v => v.after);
+    const duplicate = t.visibility.some((v, i) => i && v.visible === t.visibility[i - 1].visible);
+    if (!(t.deferred && !t.drift && t.replay === t.first && t.middle > t.first && t.middle < 168 && t.last === 168 &&
+          paused.length === 1 && !paused[0].visible && resumed?.visible && !duplicate)) {
+      fail('drop skipped its shader wait: ' + JSON.stringify(t));
+    }
+    mark('drop resumed after shader wait ' + JSON.stringify(t));
   };
-  let t = await readTrace();
-  const waitFor = async (match, message) => {
-    // Keep a matching snapshot: the next CDP read can see the drop bounce away from 168.
-    if (t && match(t)) return;
-    if (!await until(async () => {
-      t = await readTrace();
-      return t && match(t);
-    }, 20000)) fail(message + ': ' + JSON.stringify(t));
-  };
-  await waitFor(v => v.start !== undefined, 'first drop never entered shader defer');
-  await waitFor(v => v.elapsed !== undefined, 'deferred drop was not replayed after the simulated shader wait');
-  await waitFor(v => v.middle !== undefined, 'no intermediate drop after shader replay');
-  await waitFor(v => v.last === 168, 'drop did not reach its final width');
-  const paused = t.visibility.filter(v => v.during);
-  const resumed = t.visibility.find(v => v.after);
-  const duplicate = t.visibility.some((v, i) => i && v.visible === t.visibility[i - 1].visible);
-  if (!(t.deferred && !t.drift && t.replay === t.first && t.middle > t.first && t.middle < 168 && t.last === 168 &&
-        paused.length === 1 && !paused[0].visible && resumed?.visible && !duplicate)) {
-    fail('drop skipped its shader wait: ' + JSON.stringify(t));
+  if (onSettled) {
+    const [, side] = await Promise.all([checkTrace(), onSettled(settled, settledAt)]);
+    return side;
   }
-  mark('drop resumed after shader wait ' + JSON.stringify(t));
+  await checkTrace();
+  return settled;
 }
 
 const said = [];
 if (part === 'all' || part === 'lifecycle' || part === 'opening' || part === 'b' || part === 'p2') await openingAfterShaderWait();
-if (part === 'all' || part === 'desktop' || part === 'hero' || part === 'a' || part === 'p1') said.push(await desktopAndLanguage());
-if (part === 'all' || part === 'phone' || part === 'opening' || part === 'a' || part === 'p2') said.push(await phoneScreen());
+if (part === 'hero_open') {
+  // Start the 6s first-screen check immediately when start('') settles, in parallel with the trace waits.
+  const desk = await openingAfterShaderWait('', async (settled, settledAt) => {
+    const d = await firstScreen(1440, 900, false, settled, settledAt);
+    mark('1. the desktop\'s first screen');
+    return d;
+  });
+  said.push(await desktopAndLanguage(null, desk));
+} else if (part === 'all' || part === 'desktop' || part === 'hero' || part === 'a' || part === 'p1') {
+  said.push(await desktopAndLanguage());
+}
+if (part === 'all' || part === 'phone' || part === 'opening' || part === 'phone_rm' || part === 'a' || part === 'p2') said.push(await phoneScreen());
 if (part === 'all' || part === 'lifecycle' || part === 'players' || part === 'b' || part === 'p3') said.push(await playersAndLoadFailures());
-if (part === 'all' || part === 'desktop' || part === 'opening' || part === 'b' || part === 'p4') said.push(await reducedMotionCheck());
+if (part === 'all' || part === 'desktop' || part === 'opening' || part === 'phone_rm' || part === 'b' || part === 'p4') said.push(await reducedMotionCheck());
 pass(`site in a browser${part === 'all' ? '' : ` (part ${part})`}: ${said.join('; ')}`);
