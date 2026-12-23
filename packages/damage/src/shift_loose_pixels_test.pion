@@ -1,0 +1,379 @@
+// Columns made at random (boxes seen through, layers faded as one, gradients dithered by the window's pixels, rows cut
+// or nested) scrolled by whole pixels: what a host keeping its pixels shows, moved by the shift said and drawn again in
+// the parts said, is what the frame drawn whole shows, to the pixel, with nothing let by.
+
+let lp_w : Double = 90.0
+let lp_h : Double = 130.0
+
+/// A picture of what is drawn, a pixel's colour and opacity (premultiplied); the window's, opaque from its ground on.
+struct LpPic {
+  w : Int
+  h : Int
+  s : Double
+  c : FixedArray[Double]
+  a : FixedArray[Double]
+}
+
+fn LpPic::new(s : Double, tone : Double, alpha : Double) -> LpPic {
+  let w = (lp_w * s).ceil().to_int()
+  let h = (lp_h * s).ceil().to_int()
+  LpPic::{ w, h, s, c: FixedArray::make(w * h, tone), a: FixedArray::make(w * h, alpha) }
+}
+
+/// A group: its instances and what of each moves with it.
+struct LpGroup {
+  g : FixedArray[Float]
+  m : FixedArray[Int]
+}
+
+fn lp_meet(a : (Double, Double, Double, Double), b : (Double, Double, Double, Double)) -> (Double, Double, Double, Double) {
+  (dmax(a.0, b.0), dmax(a.1, b.1), dmin(a.2, b.2), dmin(a.3, b.3))
+}
+
+/// The box of the instance at `o` moved as groups.h moves it (Float32 sums), its sides brought in by `inset`, its top
+/// moved by `top` and its foot by `foot`, cut to its own clip and `cut`.
+fn lp_box(g : FixedArray[Float], o : Int, bits : Int, mx : Float, my : Float, cut : (Double, Double, Double, Double), inset : Double, top : Double, foot : Double) -> (Double, Double, Double, Double) {
+  let x = g[o] + mx
+  let y = g[o + 1] + my
+  let e = [mx, my, mx, my]
+  let c = FixedArray::makei(4, fn(j : Int) { (if (bits & (1 << j)) != 0 { g[o + 16 + j] + e[j] } else { g[o + 16 + j] }).to_double() })
+  let side = if g[o + 5].to_int() == 15 { top } else { inset }
+  let box = (x.to_double() + side, y.to_double() + top, x.to_double() + g[o + 2].to_double() - side, y.to_double() + g[o + 3].to_double() + foot)
+  lp_meet(lp_meet(box, (c[0], c[1], c[2], c[3])), cut)
+}
+
+/// A layer being drawn: what it is laid over, the pixels it keeps (x0 y0 x1 y1), its blur; `live` false where the hosts
+/// make none (neither faded nor blurred, or its box off the window) and what is in it is drawn as if it were not there.
+struct LpLayer {
+  under : LpPic
+  at : (Int, Int, Int, Int)
+  sigma : Double
+  live : Bool
+}
+
+/// The pixels a layer keeps, as the hosts' blurLayerBounds: its box and its blur's reach, on the window.
+fn lp_layer_px(to : LpPic, x : Double, y : Double, w : Double, h : Double, sigma : Double) -> (Int, Int, Int, Int) {
+  let m = if sigma > 0.0 { (3.0 * sigma).ceil() + 2.0 } else { 0.0 }
+  let x1 = ((x + w + m) * to.s).ceil().to_int()
+  let y1 = ((y + h + m) * to.s).ceil().to_int()
+  let x0 = ((x - m) * to.s).floor().to_int()
+  let y0 = ((y - m) * to.s).floor().to_int()
+  (if x0 < 0 { 0 } else { x0 }, if y0 < 0 { 0 } else { y0 }, if x1 > to.w { to.w } else { x1 }, if y1 > to.h { to.h } else { y1 })
+}
+
+/// `v` of `pic` averaged along one way over as far as a blur of `sigma` reaches, within the pixels `at`.
+fn lp_blur(pic : LpPic, v : FixedArray[Double], at : (Int, Int, Int, Int), sigma : Double, step : Int) -> FixedArray[Double] {
+  let out = v.copy()
+  let far = (3.0 * sigma * pic.s).floor().to_int()
+  let (x0, y0, x1, y1) = at
+  for y in y0..<y1 {
+    for x in x0..<x1 {
+      let (p, lo, hi) = if step == 1 { (x, x0, x1) } else { (y, y0, y1) }
+      let mut sum = 0.0
+      for d in (if p - far < lo { lo } else { p - far })..<(if p + far + 1 > hi { hi } else { p + far + 1 }) {
+        sum += v[y * pic.w + x + (d - p) * step]
+      }
+      out[y * pic.w + x] = sum / (2 * far + 1).to_double()
+    }
+  }
+  out
+}
+
+/// Group `id` drawn on `to` moved by `mx`, `my` and cut to `cut` and to the pixels `within`, where `mask` holds (all,
+/// where empty). A layer (14 to 15) is drawn apart from nothing, then laid over what is under it at its opacity.
+fn lp_draw(to : LpPic, groups : Map[Int, LpGroup], id : Int, mx : Float, my : Float, cut : (Double, Double, Double, Double), within : (Int, Int, Int, Int), mask : FixedArray[Bool]) -> Unit {
+  let gr = match groups.get(id) {
+    Some(gr) => gr
+    None => panic("no group \{id}")
+  }
+  let g = gr.g
+  let mut on = to
+  let mut px = within
+  let mut apart = 0
+  let open : Array[(LpLayer, (Int, Int, Int, Int))] = []
+  for k in 0..<(g.length() / inst_size) {
+    let o = k * inst_size
+    let kind = g[o + 5].to_int()
+    if kind == 13 {
+      let own = g[o + 18] != f0
+      let inner = if own { lp_meet(cut, (g[o + 16].to_double(), g[o + 17].to_double(), g[o + 18].to_double(), g[o + 19].to_double())) } else { cut }
+      lp_draw(on, groups, g[o + 12].to_int(), mx + g[o], my + g[o + 1], inner, px, if apart == 0 { mask } else { FixedArray::make(0, false) })
+      continue
+    }
+    if kind == 14 {
+      let sigma = g[o + 7].to_double()
+      let at = lp_layer_px(to, (g[o] + mx).to_double(), (g[o + 1] + my).to_double(), g[o + 2].to_double(), g[o + 3].to_double(), sigma)
+      let live = (sigma > 0.0 || g[o + 6].to_double() > 0.5) && at.2 > at.0 && at.3 > at.1
+      open.push((LpLayer::{ under: on, at, sigma, live }, px))
+      if live {
+        apart += 1
+        on = LpPic::new(to.s, 0.0, 0.0)
+        px = at
+      }
+      continue
+    }
+    let grow = if kind == 15 { 3.0 * g[o + 7].to_double() } else { 0.0 }
+    let boxes = [lp_box(g, o, gr.m[k], mx, my, cut, 0.0, -grow, grow)]
+    if kind == 0 && g[o + 23].to_double() <= -2.5 {
+      // (an arrow over a popover's top edge, its tip ten points above it)
+      boxes.push(lp_box(g, o, gr.m[k], mx, my, cut, g[o + 2].to_double() / 3.0, -10.0, -g[o + 3].to_double()))
+    }
+    let s = to.s
+    let alpha = g[o + 11].to_double()
+    let tone = g[o + 8].to_double()
+    let mut layer = on
+    if kind == 15 {
+      let (l, was) = open[open.length() - 1]
+      let _ = open.pop()
+      if !l.live { continue }
+      if l.sigma > 0.0 {
+        let c = lp_blur(layer, lp_blur(layer, layer.c, l.at, l.sigma, 1), l.at, l.sigma, layer.w)
+        let a = lp_blur(layer, lp_blur(layer, layer.a, l.at, l.sigma, 1), l.at, l.sigma, layer.w)
+        layer = LpPic::{ ..layer, c, a }
+      }
+      on = l.under
+      px = was
+      apart -= 1
+    }
+    let masked = apart == 0 && mask.length() > 0
+    for b in boxes {
+      let x0 = (dmax(b.0, 0.0) * s - 0.5).ceil().to_int()
+      let y0 = (dmax(b.1, 0.0) * s - 0.5).ceil().to_int()
+      let x1 = (dmin(b.2, lp_w + 1.0) * s - 0.5).ceil().to_int()
+      let y1 = (dmin(b.3, lp_h + 1.0) * s - 0.5).ceil().to_int()
+      for y in (if y0 < px.1 { px.1 } else { y0 })..<(if y1 > px.3 { px.3 } else { y1 }) {
+        for x in (if x0 < px.0 { px.0 } else { x0 })..<(if x1 > px.2 { px.2 } else { x1 }) {
+          let i = y * to.w + x
+          if masked && !mask[i] { continue }
+          let (c, a) = if kind == 15 {
+            (layer.c[i] * alpha, layer.a[i] * alpha)
+          } else if kind == 11 {
+            // (by the window's pixels, as the hosts dither a gradient)
+            ((tone + ((x * 7 + y * 3) % 16).to_double() / 64.0) * alpha, alpha)
+          } else {
+            (tone * alpha, alpha)
+          }
+          on.c[i] = c + on.c[i] * (1.0 - a)
+          on.a[i] = a + on.a[i] * (1.0 - a)
+        }
+      }
+    }
+  }
+}
+
+fn lp_int(rng : D93Rng, lo : Int, hi : Int) -> Int {
+  lo + rng.below(hi - lo + 1)
+}
+
+/// A number of eighths between `lo` and `hi`.
+fn lp_num(rng : D93Rng, lo : Int, hi : Int) -> Double {
+  lp_int(rng, lo * 8, hi * 8).to_double() / 8.0
+}
+
+/// A group of about `n` things from `top` on down, each some 14 high; `depth` how many more may be nested in it.
+fn lp_group(rng : D93Rng, groups : Map[Int, LpGroup], ids : Array[Int], n : Int, top : Double, depth : Int) -> Int {
+  let f = SpFrame::new()
+  let m : Array[Int] = []
+  let far = (-1.0e4, -1.0e4, 1.0e4, 1.0e4)
+  let one = fn(kind : Int, x : Double, y : Double, w : Double, h : Double) -> Int {
+    let k = f.put(kind, x, y, w, h, lp_int(rng, 1, 15).to_double() / 16.0, far)
+    f.set(k, 11, if rng.below(2) == 0 { 1.0 } else { 0.5 })
+    f.set(k, 10, 0.5)
+    m.push(15)
+    k
+  }
+  for i in 0..<n {
+    // (a sixteenth off, its sizes eighths: no edge on a pixel's middle, which Float32 sums could take to either side)
+    let y = top + 14.0 * i.to_double() + 0.0625
+    let x = lp_num(rng, 2, 50) + 0.0625
+    let w = lp_num(rng, 8, 30)
+    let h = lp_num(rng, 4, 14)
+    let what = rng.below(10)
+    if what == 0 {
+      // a control faded as one, seen through to what is under it
+      let _ = one(0, x - 4.0, y - 3.0, w, h)
+      // (faded, blurred, or neither: a layer the hosts make none of; its things reach past it as they may)
+      let how = rng.below(5)
+      let sigma = if how == 0 { 0.5 } else if how == 1 { 1.0 } else { 0.0 }
+      let faded = if how == 2 || how == 3 { 1.0 } else { 0.0 }
+      let pushed = one(14, x, y, w, h)
+      let _ = one(0, x + 1.5, y + 1.25, w, h)
+      if depth > 0 && rng.below(2) == 0 {
+        let id = lp_group(rng, groups, ids, 1, y - 0.0625, 0)
+        lp_head(f, m, id, groups, 0.0, None)
+      }
+      let _ = one(0, x - 5.0, y + 2.0, w + 8.0, 2.0)
+      let shut = one(15, x, y, w, h)
+      f.set(shut, 11, 0.375)
+      for one in [pushed, shut] {
+        f.set(one, 6, faded)
+        f.set(one, 7, sigma)
+        if depth == 0 && how == 3 {
+          // (cut where it is on the window as it moves)
+          f.set(one, 19, lp_num(rng, 40, 100))
+          m[one] = 0
+        }
+      }
+    } else if what == 1 {
+      let k = one(11, x, y, 8.0, 8.0)
+      f.set(k, 22, 1.0)
+    } else if what == 2 && depth > 0 {
+      // a row of its own, cut short of the list's clip (its clip left where it is)
+      let id = lp_group(rng, groups, ids, 2, y - 0.0625, depth - 1)
+      lp_head(f, m, id, groups, 0.0, Some((lp_num(rng, 0, 30), 0.0, 80.0, lp_num(rng, 60, 120))))
+    } else if what == 3 && depth > 0 {
+      let id = lp_group(rng, groups, ids, 2, 0.0, depth - 1)
+      lp_head(f, m, id, groups, y - 0.0625, None)
+    } else if what == 4 && depth == 0 {
+      // one cut where it is on the window as it moves
+      let k = one(0, x, y, w, h)
+      f.set(k, 19, lp_num(rng, 40, 100))
+      m[k] = 0
+    } else if what == 5 {
+      let k = one(0, x, y, w, h)
+      f.set(k, 23, -35.0)
+    } else {
+      let _ = one(0, x, y, w, h)
+    }
+  }
+  let id = 500 + ids.length()
+  ids.push(id)
+  groups.set(id, LpGroup::{ g: f.done(), m: FixedArray::makei(m.length(), fn(i : Int) { m[i] }) })
+  id
+}
+
+fn lp_whole_n(groups : Map[Int, LpGroup], id : Int) -> Int {
+  let g = groups[id].g
+  let mut n = 0
+  for k in 0..<(g.length() / inst_size) {
+    n += if g[k * inst_size + 5] == f13 { g[k * inst_size + 14].to_int() } else { 1 }
+  }
+  n
+}
+
+fn lp_head(f : SpFrame, m : Array[Int], id : Int, groups : Map[Int, LpGroup], y : Double, clip : Option[(Double, Double, Double, Double)]) -> Unit {
+  let k = f.put(13, 0.0, y, 0.0, 0.0, 0.0, match clip { Some(c) => c, None => (0.0, 0.0, 0.0, 0.0) })
+  f.set(k, 11, 0.0)
+  f.set(k, 12, id.to_double())
+  f.set(k, 14, lp_whole_n(groups, id).to_double())
+  m.push(0)
+}
+
+/// How many pixels a host keeping `was` shows wrong of `now`, told `parts` and `shift`; what it kept unknown is -1.
+fn lp_wrong(was : LpPic, now : LpPic, parts : Array[(Double, Double, Double, Double)], shift : Option[ScrollShift], draw : (LpPic, FixedArray[Bool]) -> Unit) -> Int {
+  let s = was.s
+  let kept = LpPic::{ ..was, c: was.c.copy() }
+  match shift {
+    Some(sh) => {
+      let x0 = (sh.clip_x * s - 1.0e-6).ceil().to_int()
+      let y0 = (sh.clip_y * s - 1.0e-6).ceil().to_int()
+      let x1 = ((sh.clip_x + sh.clip_w) * s + 1.0e-6).floor().to_int()
+      let y1 = ((sh.clip_y + sh.clip_h) * s + 1.0e-6).floor().to_int()
+      for y in y0..<y1 {
+        for x in x0..<x1 {
+          let fx = x - sh.dx_px
+          let fy = y - sh.dy_px
+          kept.c[y * was.w + x] = if fx >= x0 && fx < x1 && fy >= y0 && fy < y1 { was.c[fy * was.w + fx] } else { -1.0 }
+        }
+      }
+    }
+    None => ()
+  }
+  let mask = FixedArray::make(was.w * was.h, false)
+  for p in parts {
+    let x1 = ((p.0 + p.2) * s).ceil().to_int()
+    let y1 = ((p.1 + p.3) * s).ceil().to_int()
+    for y in (p.1 * s).floor().to_int()..<(if y1 > was.h { was.h } else { y1 }) {
+      for x in (p.0 * s).floor().to_int()..<(if x1 > was.w { was.w } else { x1 }) {
+        mask[y * was.w + x] = true
+        kept.c[y * was.w + x] = 0.95
+      }
+    }
+  }
+  draw(kept, mask)
+  let mut wrong = 0
+  for i in 0..<now.c.length() {
+    if kept.c[i] != now.c[i] { wrong += 1 }
+  }
+  wrong
+}
+
+/// Column `seed` at `scale` scrolled a few times: how many frames said a shift, and how many of those drew less than
+/// half the window again.
+fn lp_run(seed : Int, scale : Double) -> (Int, Int) {
+  let rng = D93Rng::{ s: (seed * 7919 + 17).to_int64() }
+  let groups : Map[Int, LpGroup] = Map::new()
+  let ids : Array[Int] = []
+  let id = lp_group(rng, groups, ids, 16, -20.0, 2)
+  let n = 1 + lp_whole_n(groups, id)
+  let a = Damage::new()
+  let b = Damage::new()
+  for d in [a, b] {
+    for i in ids {
+      let gr = groups[i]
+      d.group_set(i, gr.g, gr.g.length() / inst_size, moves=gr.m)
+    }
+  }
+  let frame = fn(px : Int) -> FixedArray[Float] {
+    let f = make_floats(n * inst_size, f0)
+    ssg_head(f, 0, id, n - 1, 0.0, px.to_double() / scale, 0.0, 0.0, lp_w, lp_h)
+    f
+  }
+  let all : (Double, Double, Double, Double) = (0.0, 0.0, lp_w, lp_h)
+  let none = FixedArray::make(0, false)
+  let show = fn(px : Int) -> LpPic {
+    let p = LpPic::new(scale, 0.95, 1.0)
+    lp_draw(p, groups, id, f0, (px.to_double() / scale).to_float(), all, (0, 0, p.w, p.h), none)
+    p
+  }
+  let mut px = 0
+  let first = frame(px)
+  for d in [a, b] {
+    let _ = d.next(first, n, lp_w, lp_h, scale, 0.95, 0.95, 0.95, groups=true, shift_ok=true)
+  }
+  let mut was = show(px)
+  let mut shifts = 0
+  let mut light = 0
+  for step in 0..<5 {
+    px += [-7, -31, 12, -1, -58][step]
+    let f = frame(px)
+    let now = show(px)
+    let pa = match a.moved(f, n, lp_w, lp_h, scale, 0.95, 0.95, 0.95, [0], shift_ok=true) {
+      Some(p) => p
+      None => a.next(f, n, lp_w, lp_h, scale, 0.95, 0.95, 0.95, groups=true, shift_ok=true)
+    }
+    let pb = b.next(f, n, lp_w, lp_h, scale, 0.95, 0.95, 0.95, groups=true, shift_ok=true)
+    for one in [(a, pa, "moved"), (b, pb, "next")] {
+      let (d, parts, name) = one
+      if sp_whole(parts) { continue }
+      let wrong = lp_wrong(was, now, parts, d.shift(), fn(to, mask) {
+        lp_draw(to, groups, id, f0, (px.to_double() / scale).to_float(), all, (0, 0, to.w, to.h), mask)
+      })
+      debug_assert(wrong == 0, "\{name}: \{wrong} pixels wrong, seed \{seed} at \{scale}x step \{step}: \{msx_show(parts)}")
+      if d.shift() is Some(_) {
+        shifts += 1
+        let mut area = 0.0
+        for p in parts { area += p.2 * p.3 }
+        if area < 0.5 * lp_w * lp_h { light += 1 }
+      }
+    }
+    was = now
+  }
+  (shifts, light)
+}
+
+test "shift loose pixels: columns of layers, dithered gradients and cut rows made at random, scrolled, to the pixel" {
+  let mut shifts = 0
+  let mut light = 0
+  for scale in [1.0, 2.0, 3.0, 3.25] {
+    for seed in 0..<16 {
+      let (s, l) = lp_run(seed, scale)
+      shifts += s
+      light += l
+    }
+  }
+  // (two that show an arrow past a cut row's box, and a row past a layer's, left out of what is drawn again)
+  for seed in [41, 67] { let _ = lp_run(seed, 1.0) }
+  // (what was asked of: enough of them shifted that the pixels were tried)
+  debug_assert(shifts > 150 && light > 100, "\{shifts} shifts, \{light} of them light")
+}

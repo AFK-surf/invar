@@ -948,6 +948,9 @@ pub fn Damage::moved(
     }
     if shifted && i == shift_slot {
       // (its rows carried by the shift: only what the shift cannot carry drawn again)
+      if layers_old {
+        self.header_layers(prev, u, layers_were, spans_were, true)
+      }
       blit_floats(inst, k * inst_size, prev, u * inst_size, inst_size)
       if u < self.prev_at.length() {
         self.prev_at[u] = -1
@@ -2188,13 +2191,26 @@ fn is_layer(kind : Int) -> Bool {
   kind == 8 || kind == 14 || kind == 15
 }
 
-fn glass_rim(a : FixedArray[Float], o : Int) -> Double {
-  let v = a[o + 23].to_double()
-  if v < -0.5 && v > -2.5 {
+/// How far past its box a bubble's tail (slot 23 of -1 or -2) or a popover's arrow (-3 on down) is drawn: the hosts'
+/// `grow` but for the pixel every box is grown by.
+fn tail_reach(s23 : Double) -> Double {
+  if s23 <= -2.5 {
+    13.0
+  } else if s23 < -0.5 {
     8.0
   } else {
-    dmax(v, 0.0)
+    0.0
   }
+}
+
+/// Whether the box or glass at `o` of `a` (kind 0 or 5) has a tail or an arrow of its own (the hosts' `tail_05`).
+fn has_tail(a : FixedArray[Float], o : Int) -> Bool {
+  a[o + 23].to_double() < -0.5 && a[o + 21] == f0 && a[o + 22] == f0
+}
+
+fn glass_rim(a : FixedArray[Float], o : Int) -> Double {
+  let v = a[o + 23].to_double()
+  dmax(v, tail_reach(v))
 }
 
 fn glass_margin(a : FixedArray[Float], k : Int) -> Double {
@@ -2222,8 +2238,8 @@ fn glass_box(a : FixedArray[Float], k : Int, into : Rect, cut~ : Bool = true) ->
   if kind == 6 {
     let e = glass_rim(a, o)
     into.add(x - e, y - e, x + w + e, y + h + e)
-  } else if kind == 5 && a[o + 21] == f0 && a[o + 22] == f0 && a[o + 23].to_double() < -0.5 && a[o + 23].to_double() > -2.5 {
-    let e = 8.0
+  } else if kind == 5 && has_tail(a, o) {
+    let e = tail_reach(a[o + 23].to_double())
     if !cut {
       into.add(x - e, y - e, x + w + e, y + h + e)
     } else {
@@ -2250,15 +2266,11 @@ fn reach_grow(a : FixedArray[Float], o : Int, kind : Int) -> Double {
   if kind == 1 {
     reach_pad
   } else if kind == 0 {
-    let s23 = a[o + 23].to_double()
-    if s23 < -0.5 && s23 > -2.5 && a[o + 21] == f0 && a[o + 22] == f0 {
-      reach_pad + 8.0
-    } else {
-      reach_pad
-    }
+    if has_tail(a, o) { reach_pad + tail_reach(a[o + 23].to_double()) } else { reach_pad }
   } else if kind == 2 {
     let b7 = a[o + 7].to_double()
-    reach_pad + 3.0 * (if b7 > 0.0 { b7 } else { 0.0 }) + 2.0
+    // (a popover's shadow, its arrow's with it: slot 20 as the box's slot 23)
+    reach_pad + 3.0 * (if b7 > 0.0 { b7 } else { 0.0 }) + 2.0 + (if a[o + 20].to_double() <= -2.5 { 12.0 } else { 0.0 })
   } else if kind == 14 || kind == 15 {
     reach_pad + 3.0 * a[o + 7].to_double().abs() + 2.0
   } else if kind == 8 {

@@ -1,0 +1,195 @@
+// What a pixel shift cannot carry of the group scrolled itself (a layer, a gradient dithered by the window's pixels) is
+// drawn again where it is, the rest of the group still carried.
+
+fn ssl_group(n : Int) -> FixedArray[Float] {
+  let g = make_floats(n * inst_size, f0)
+  for k in 0..<n {
+    ssg_rect(g, k, 20.0, 40.0 + 70.0 * k.to_double(), 360.0, 60.0, c=0.3)
+  }
+  g
+}
+
+fn ssl_layer(g : FixedArray[Float], k : Int, x : Double, y : Double, w : Double, h : Double) -> Unit {
+  ssg_rect(g, k, x, y, w, h, kind=14)
+  ssg_rect(g, k + 1, x + 4.5, y + 4.3, w - 9.0, h - 8.6, c=0.8)
+  ssg_rect(g, k + 2, x, y, w, h, kind=15)
+  // (faded, not blurred, as a node drawn as one alone at its opacity says it)
+  g[k * inst_size + 6] = 1.0
+  g[(k + 2) * inst_size + 6] = 1.0
+}
+
+/// Group `g` drawn at 0 then moved by `dy`: the parts said and whether as a shift; Damage::moved, asked first, as
+/// Damage::next has it.
+fn ssl_moved(g : FixedArray[Float], n : Int, dy : Double, from~ : Int = 0, drawn~ : Int = -1, still~ : Int = -1) -> (Array[(Double, Double, Double, Double)], Bool) {
+  let a = Damage::new()
+  let b = Damage::new()
+  let many = if drawn < 0 { n } else { drawn }
+  let moves = FixedArray::make(n, 15)
+  // (`still`: one whose clip, its foot at 300, stays where it is as the group moves)
+  if still >= 0 {
+    moves[still] = 0
+    g[still * inst_size + 19] = 300.0
+  }
+  for d in [a, b] {
+    d.group_set(300, g, n, moves=moves)
+    let f = ssg_frame(300, many, 0.0)
+    f[inst_size + 13] = Float::from_int(from)
+    let _ = d.next(f, 1 + many, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  }
+  let f = ssg_frame(300, many, dy)
+  f[inst_size + 13] = Float::from_int(from)
+  let pa = match a.moved(f, 1 + many, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, [1], shift_ok=true) {
+    Some(p) => p
+    None => a.next(f, 1 + many, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  }
+  let pb = b.next(f, 1 + many, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  debug_assert(msx_same_shift(a.shift(), b.shift()), "moved and next say the same shift")
+  if a.shift() is Some(_) {
+    debug_assert(msx_same_parts(pa, pb), "moved " + msx_show(pa) + " and next " + msx_show(pb) + " say the same parts")
+  }
+  (pa, a.shift() is Some(_))
+}
+
+fn ssl_area(parts : Array[(Double, Double, Double, Double)]) -> Double {
+  let mut a = 0.0
+  for p in parts { a += p.2 * p.3 }
+  a
+}
+
+fn ssl_covers(parts : Array[(Double, Double, Double, Double)], x : Double, y : Double) -> Bool {
+  for p in parts {
+    if x >= p.0 && y >= p.1 && x < p.0 + p.2 && y < p.1 + p.3 { return true }
+  }
+  false
+}
+
+test "scroll_shift: a layer of the group scrolled is drawn again, the rest shifted" {
+  for dy in [-20.0, 20.0] {
+    let g = ssl_group(5)
+    ssl_layer(g, 1, 100.0, 200.0, 120.0, 40.0)
+    let (parts, shift) = ssl_moved(g, 5, dy)
+    debug_assert(shift, "a layer in the group scrolled must not veto the shift")
+    for x in [100.5, 160.0, 219.5] {
+      for y in [200.5, 220.0, 239.5] {
+        debug_assert(ssl_covers(parts, x, y + dy), "the layer is drawn again where it is: " + msx_show(parts))
+      }
+    }
+    debug_assert(!ssl_covers(parts, 60.0, 70.0 + dy), "a row beside it is carried: " + msx_show(parts))
+    debug_assert(ssl_area(parts) < 0.15 * 400.0 * 600.0, "little is drawn again: " + msx_show(parts))
+  }
+}
+
+test "scroll_shift: what is in a layer is drawn again with it, past its box too, and a blurred one as far as it reaches" {
+  for sigma in [0.0, 6.0] {
+    let g = ssl_group(5)
+    ssl_layer(g, 1, 100.0, 200.0, 120.0, 40.0)
+    // (one in it reaching past its foot: shown there where the hosts make no layer)
+    g[2 * inst_size + 3] = 70.0
+    for k in [1, 3] {
+      g[k * inst_size + 6] = 0.0
+      g[k * inst_size + 7] = sigma.to_float()
+    }
+    let (parts, shift) = ssl_moved(g, 5, -20.0)
+    debug_assert(shift && ssl_covers(parts, 160.0, 253.0), "past its foot at \{sigma}: \{msx_show(parts)}")
+    debug_assert(ssl_covers(parts, 101.0 - 3.0 * sigma, 200.0), "its blur at \{sigma}: \{msx_show(parts)}")
+  }
+}
+
+test "scroll_shift: a row of its own in a layer is drawn again with it, past its box too" {
+  let row = make_floats(inst_size, f0)
+  ssg_rect(row, 0, 110.0, 205.0, 60.0, 80.0, c=0.8)
+  let g = ssl_group(5)
+  ssl_layer(g, 1, 100.0, 200.0, 120.0, 40.0)
+  ssg_head(g, 2, 301, 1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+  let d = Damage::new()
+  d.group_set(300, g, 5, moves=FixedArray::make(5, 15))
+  d.group_set(301, row, 1, moves=[15])
+  let _ = d.next(ssg_frame(300, 5, 0.0), 6, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  let parts = d.next(ssg_frame(300, 5, -20.0), 6, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  debug_assert(d.shift() is Some(_) && ssl_covers(parts, 140.0, 264.0), "the row past the layer's foot: \{msx_show(parts)}")
+}
+
+test "scroll_shift: a row cut where it is on the window is drawn again with its popover's arrow" {
+  // (side 0 to 3: over its top, under its foot, left and right of it)
+  for side in 0..<4 {
+    let a = Damage::new()
+    let b = Damage::new()
+    let row = make_floats(inst_size, f0)
+    ssg_rect(row, 0, 100.0, 200.0, 120.0, 40.0, c=0.8)
+    row[23] = Float::from_int(-3 - side * 4096 - 40)
+    let g = make_floats(6 * inst_size, f0)
+    let rows = ssl_group(5)
+    rows.blit_to(g, len=5 * inst_size)
+    ssg_head(g, 5, 301, 1, 0.0, 0.0, 50.0, 0.0, 350.0, 500.0)
+    let frame = fn(dy : Double) -> FixedArray[Float] {
+      let f = make_floats(7 * inst_size, f0)
+      ssg_head(f, 0, 300, 6, 0.0, dy, 0.0, 0.0, 400.0, 600.0)
+      f
+    }
+    for d in [a, b] {
+      d.group_set(300, g, 6, moves=FixedArray::make(6, 15))
+      d.group_set(301, row, 1, moves=[15])
+      let _ = d.next(frame(0.0), 7, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+    }
+    let f = frame(-20.0)
+    let pa = match a.moved(f, 7, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, [0], shift_ok=true) {
+      Some(p) => p
+      None => panic("moved says nothing")
+    }
+    let pb = b.next(f, 7, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+    let (x, y) = [(121.5, 171.0), (121.5, 229.0), (91.0, 201.5), (229.0, 201.5)][side]
+    for one in [(a, pa), (b, pb)] {
+      debug_assert(one.0.shift() is Some(_), "the rest is carried")
+      debug_assert(ssl_covers(one.1, x, y), "the arrow's tip, side \{side}: \{msx_show(one.1)}")
+    }
+  }
+}
+
+test "scroll_shift: a gradient dithered by the window's pixels is drawn again, the rest shifted" {
+  let g = ssl_group(5)
+  ssg_rect(g, 2, 100.0, 200.0, 24.0, 24.0, kind=11)
+  g[2 * inst_size + 22] = 1.0
+  let (parts, shift) = ssl_moved(g, 5, -20.0)
+  debug_assert(shift, "a gradient icon in the group scrolled must not veto the shift")
+  debug_assert(ssl_covers(parts, 100.5, 180.5) && ssl_covers(parts, 123.5, 203.5), "it is drawn again: " + msx_show(parts))
+  debug_assert(!ssl_covers(parts, 60.0, 50.0), "a row beside it is carried: " + msx_show(parts))
+}
+
+test "scroll_shift: what is out of the window adds nothing to draw" {
+  let plain = ssl_moved(ssl_group(5), 5, -20.0)
+  let g = ssl_group(5)
+  ssl_layer(g, 1, 100.0, 1200.0, 120.0, 40.0)
+  let (parts, shift) = ssl_moved(g, 5, -20.0)
+  debug_assert(plain.1 && shift && msx_same_parts(parts, plain.0), "nothing more drawn: " + msx_show(parts))
+}
+
+test "scroll_shift: one left cut where it is in a layer is drawn again with it, one of the group's own says no shift" {
+  let g = ssl_group(5)
+  ssl_layer(g, 1, 100.0, 200.0, 120.0, 40.0)
+  debug_assert(ssl_moved(g, 5, -20.0, still=2).1, "in the layer")
+  debug_assert(!ssl_moved(ssl_group(5), 5, -20.0, still=2).1, "of the group's own")
+}
+
+test "scroll_shift: a lens, a layer left open or cut, or too many to draw again say no shift" {
+  let lens = ssl_group(5)
+  ssg_rect(lens, 1, 100.0, 200.0, 120.0, 40.0, kind=8)
+  lens[inst_size + 12] = 1.0
+  debug_assert(!ssl_moved(lens, 5, -20.0).1, "a content lens")
+  for at in [1, 3] {
+    let g = ssl_group(5)
+    ssg_rect(g, at, 100.0, 200.0, 120.0, 40.0, kind=if at == 1 { 14 } else { 15 })
+    debug_assert(!ssl_moved(g, 5, -20.0).1, "a layer open or closed alone")
+  }
+  let g = ssl_group(5)
+  ssl_layer(g, 1, 100.0, 200.0, 120.0, 40.0)
+  debug_assert(!ssl_moved(g, 5, -20.0, drawn=3).1, "a group cut in its layer")
+  debug_assert(!ssl_moved(g, 5, -20.0, from=2, drawn=3).1, "a group begun in its layer")
+  for n in [64, 65] {
+    let many = make_floats(n * inst_size, f0)
+    for k in 0..<n {
+      ssg_rect(many, k, 100.0, 200.0, 8.0, 8.0, kind=11)
+      many[k * inst_size + 22] = 1.0
+    }
+    debug_assert(ssl_moved(many, n, -20.0).1 == (n == 64), "as many as may be: " + n.to_string())
+  }
+}

@@ -351,7 +351,7 @@ test "scroll_shift exact hard: a framed picture's edge flag is asked of both fra
 
 // A row (header 124) holding one still picture (kind 4) at `y` points in it, or with `reveal` a box cut by a rounded
 // exclusion revealed by a soft circle (`ors` its smoothness) whose clip moves with the row; its header moved from 0
-// to `to` points at `scale`.
+// to `to` points at `scale`: whether it is carried (a shift said, and it not drawn again).
 fn seh_group_pic_shift(scale : Double, y : Float, to : Double, reveal~ : Bool = false, ors~ : Float = -0.25f, fixed~ : Bool = false) -> Bool {
   let d = Damage::new()
   let row = FixedArray::make(inst_size, f0)
@@ -385,8 +385,10 @@ fn seh_group_pic_shift(scale : Double, y : Float, to : Double, reveal~ : Bool = 
   ss_head(f, 0, 124, 1, 0.0, 0.0, 0.0, 0.0, 400.0, 600.0)
   let _ = d.next(f, 1, 400.0, 600.0, scale, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
   f[1] = to.to_float()
-  let _ = d.next(f, 1, 400.0, 600.0, scale, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
-  d.shift() is Some(_)
+  let parts = d.next(f, 1, 400.0, 600.0, scale, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  let y0 = y.to_double() + to
+  let again = ss_covers(parts, 10.0, y0, 75.0, y0 + 60.0)
+  if d.shift() is Some(_) { !again } else { false }
 }
 
 // The same picture (or `reveal` box) as one loose unit of a span, moved from `y` by `to` points.
@@ -439,7 +441,7 @@ test "scroll_shift exact hard: a still picture's origin moves by the pixels in t
 }
 
 test "scroll_shift exact hard: a rounded exclusion revealed by a dithered soft circle is drawn again, in a group and loose" {
-  seh_check(!seh_group_pic_shift(3.25, 120.0f, 4.0, reveal=true), "group: its dithered band moved never shifts")
+  seh_check(!seh_group_pic_shift(3.25, 120.0f, 4.0, reveal=true), "group: its dithered band moved is never carried")
   seh_check(!seh_loose_pic_fits(3.25, 120.0f, 4.0, reveal=true), "loose: its dithered band moved never fits")
   seh_check(shift_reveal_dithered(FixedArray::make(inst_size, f0), 0) == false, "no exclusion: no dither")
   seh_check(seh_group_pic_shift(3.25, 120.0f, 4.0, reveal=true, ors=1.0f), "control: group, an exclusion of plain corners shifts")
@@ -450,7 +452,7 @@ test "scroll_shift exact hard: a rounded exclusion left where it is as what it c
   // the picture moved 1 px at 3.25 under an exclusion fixed on the window (soft and dithered, or plain)
   let px = 1.0 / 3.25
   for ors in [-0.25f, 1.0f] {
-    seh_check(!seh_group_pic_shift(3.25, 120.0f, px, fixed=true, ors~), "group: a fixed exclusion (ors \{ors.to_double()}) never shifts")
+    seh_check(!seh_group_pic_shift(3.25, 120.0f, px, fixed=true, ors~), "group: a fixed exclusion (ors \{ors.to_double()}) is never carried")
     seh_check(!seh_loose_pic_fits(3.25, 120.0f, px, fixed=true, ors~), "loose: a fixed exclusion (ors \{ors.to_double()}) never fits")
   }
   // (control: a plain exclusion moving with the picture still shifts)

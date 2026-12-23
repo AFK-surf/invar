@@ -715,7 +715,7 @@ fn glass_capture_box(a : FixedArray[Float], k : Int, into : Rect) -> Bool {
       3.0 * a7.abs() + 4.0 + reach_pad
     }
     let s23 = a[o + 23].to_double()
-    let e = if a[o + 21] == f0 && a[o + 22] == f0 && s23 < -0.5 && s23 > -2.5 { 8.0 } else { 0.0 }
+    let e = if has_tail(a, o) { tail_reach(s23) } else { 0.0 }
     let bx0 = dmax(x - e, a[o + 16].to_double())
     let by0 = dmax(y - e, a[o + 17].to_double())
     let bx1 = dmin(x + gw + e, a[o + 18].to_double())
@@ -737,7 +737,7 @@ fn glass_capture_box(a : FixedArray[Float], k : Int, into : Rect) -> Bool {
     let clear_rs = if a7.abs() < 0.01 && a11 > 0.005 && a11 < 0.31 { 2.2 } else { 1.0 }
     let s23 = a[o + 23].to_double()
     let refract = a[o + 21].to_double().abs() * clear_rs * (1.0 + a[o + 22].to_double().abs())
-    let rim = if s23 < -0.5 { 8.0 } else { dmax(s23, 0.0) }
+    let rim = glass_rim(a, o)
     let margin = 3.0 * blur + refract + dmax(s23, 0.0) + 4.0 + reach_pad
     if gw > 0.0 && gh > 0.0 {
       into.add(x - rim - margin, y - rim - margin, x + gw + rim + margin, y + gh + rim + margin)
