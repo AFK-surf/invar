@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "linux_place.h"
+#include "window_place.h"
 
 static void make_key(unsigned char out[32], const char *name) {
   mb_sha256_2(NULL, 0, (const unsigned char *)name, strlen(name), out);
@@ -139,11 +140,100 @@ static void test_frame_sizes_and_v1(void) {
   assert(mb_linux_places_parse(&old, sizeof old - 1, &b) == 0);
 }
 
+static void test_secondary_restore_screen(void) {
+  MbLinuxPlaces p;
+  memset(&p, 0, sizeof p);
+  unsigned char k_v2[32], k_v1[32], k_shrunk[32], k_gone[32];
+  make_key(k_v2, "viewer-v2");
+  make_key(k_v1, "viewer-v1");
+  make_key(k_shrunk, "viewer-shrunk");
+  make_key(k_gone, "viewer-gone");
+
+  MbPlaceRect bounds[3] = {
+      {0.0, 0.0, 1920.0, 1080.0},
+      {-1280.0, 100.0, 1280.0, 1024.0},
+      {1920.0, 0.0, 2560.0, 1440.0},
+  };
+  MbPlaceRect works[3] = {
+      {0.0, 0.0, 1920.0, 1040.0},
+      {-1280.0, 125.0, 1280.0, 999.0},
+      {1920.0, 0.0, 2560.0, 1400.0},
+  };
+
+  assert(mb_linux_places_keep_role_frame(&p, k_v2, 2200, 120, 816, 639) == 1);
+  assert(mb_linux_places_keep_role_frame(&p, k_v1, -900, 220, 0, 0) == 1);
+  assert(mb_linux_places_keep_role_frame(&p, k_shrunk, -1700, 200, 600, 400) == 1);
+  assert(mb_linux_places_keep_role_frame(&p, k_gone, 6000, 200, 800, 600) == 1);
+
+  int px = 0, py = 0, fw = 0, fh = 0, matched = 0;
+  MbPlaceRect at;
+
+  // v2 exact frame restores onto right screen [2].
+  assert(mb_linux_places_find_role_frame(&p, k_v2, &px, &py, &fw, &fh) && fw == 816 && fh == 639);
+  MbPlaceRect was_v2 = {(double)px, (double)py, (double)fw, (double)fh};
+  int idx = mb_place_pick_secondary_screen(0, 1, 0, 1, was_v2, bounds, works, 3, 0, &matched);
+  assert(idx == 2 && matched == 1);
+  MbPlaceIn in = {0};
+  in.bounds = bounds[idx];
+  in.work = works[idx];
+  in.want_w = was_v2.w;
+  in.want_h = was_v2.h;
+  in.has_saved = 1;
+  in.saved = was_v2;
+  in.saved_was = was_v2;
+  in.saved_matched = matched;
+  assert(mb_place_window(&in, &at) == MB_PLACE_SAVED && at.x == 2200.0 && at.y == 120.0);
+
+  // at_cursor overrides restore_screen.
+  idx = mb_place_pick_secondary_screen(1, 1, 0, 1, was_v2, bounds, works, 3, 0, &matched);
+  assert(idx == 0 && matched == 0);
+
+  // v1 (fw=0, fh=0) uses fallback/kept client size + margin.
+  assert(mb_linux_places_find_role_frame(&p, k_v1, &px, &py, &fw, &fh) && fw == 0 && fh == 0);
+  MbPlaceRect was_v1 = {(double)px, (double)py, 800.0 + 16.0, 600.0 + 39.0};
+  idx = mb_place_pick_secondary_screen(0, 1, 0, 1, was_v1, bounds, works, 3, 0, &matched);
+  assert(idx == 1 && matched == 1);
+
+  // Pass-2 shrunk overlap picks screen [1] and clamps inside work[1].
+  assert(mb_linux_places_find_role_frame(&p, k_shrunk, &px, &py, &fw, &fh));
+  MbPlaceRect was_shrunk = {(double)px, (double)py, (double)fw, (double)fh};
+  assert(!mb_place_on_target(bounds[1], was_shrunk));
+  idx = mb_place_pick_secondary_screen(0, 1, 0, 1, was_shrunk, bounds, works, 3, 0, &matched);
+  assert(idx == 1 && matched == 1);
+  memset(&in, 0, sizeof in);
+  in.bounds = bounds[idx];
+  in.work = works[idx];
+  in.want_w = was_shrunk.w;
+  in.want_h = was_shrunk.h;
+  in.has_saved = 1;
+  in.saved = was_shrunk;
+  in.saved_was = was_shrunk;
+  in.saved_matched = matched;
+  assert(mb_place_window(&in, &at) == MB_PLACE_SAVED && at.x == works[1].x && at.y == 200.0);
+
+  // Disconnected screen falls back to default screen [0].
+  assert(mb_linux_places_find_role_frame(&p, k_gone, &px, &py, &fw, &fh));
+  MbPlaceRect was_gone = {(double)px, (double)py, (double)fw, (double)fh};
+  idx = mb_place_pick_secondary_screen(0, 1, 0, 1, was_gone, bounds, works, 3, 0, &matched);
+  assert(idx == 0 && matched == 0);
+  memset(&in, 0, sizeof in);
+  in.bounds = bounds[idx];
+  in.work = works[idx];
+  in.want_w = was_gone.w;
+  in.want_h = was_gone.h;
+  in.has_saved = 1;
+  in.saved = was_gone;
+  in.saved_was = was_gone;
+  in.saved_matched = 0;
+  assert(mb_place_window(&in, &at) == MB_PLACE_CENTER);
+}
+
 int main(void) {
   test_seal_load_and_lru();
   test_frame_pos_conversion();
   test_monitor_matching();
   test_frame_sizes_and_v1();
+  test_secondary_restore_screen();
   fprintf(stderr, "linux_place_test: ok\n");
   return 0;
 }

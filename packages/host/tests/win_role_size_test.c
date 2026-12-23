@@ -209,6 +209,145 @@ static void check_places_file(void) {
   assert(!role_places_parse(&old, sizeof old - 1, &loaded));
 }
 
+static void check_restore_screen(void) {
+  memset(win_slots, 0, sizeof win_slots);
+  memset(&roles_kept, 0, sizeof roles_kept);
+  memset(role_places, 0, sizeof role_places);
+  normal_dpi = 96;
+
+  // Synthetic 3-monitor layout (top-left coordinates): main [0], left [1], right [2].
+  MbPlaceRect bounds[3] = {
+      {0, 0, 1920, 1080},
+      {-1280, 100, 1280, 1024},
+      {1920, 0, 2560, 1440},
+  };
+  MbPlaceRect works[3] = {
+      {0, 0, 1920, 1040},
+      {-1280, 125, 1280, 999},
+      {1920, 0, 2560, 1400},
+  };
+
+  WinSlot w = {0};
+  mb_role_init(&w.size_role, "viewer", 0, 0, 0);
+  w.size_role.w = 800;
+  w.size_role.h = 600;
+  int at = mb_role_keep(&roles_kept, &w.size_role);
+  assert(at == 15);
+  assert(mb_role_index(&roles_kept, &w.size_role) == 0);
+  // places-v2 exact frame on right monitor [2].
+  role_places[0].origin.x = 2200;
+  role_places[0].origin.y = 120;
+  {
+    RECT f = {2200, 120, 2200 + 816, 120 + 639};
+    role_places[0].frame = f;
+  }
+  role_places[0].valid = 1;
+
+  int matched = -1;
+  assert(role_pick_saved_screen_from(&w, 0, 0, bounds, works, 3, 0, &matched) == 0 && matched == 0);
+  assert(role_pick_saved_screen_from(&w, 0, 1, bounds, works, 3, 0, &matched) == 2 && matched == 1);
+  assert(role_pick_saved_screen_from(&w, 1, 1, bounds, works, 3, 1, &matched) == 1 && matched == 0);
+
+  // Frameless clear (WS_POPUP) window does not opt in to cross-screen restore.
+  w.clear = 1;
+  assert(role_pick_saved_screen_from(&w, 0, 1, bounds, works, 3, 0, &matched) == 0 && matched == 0);
+  w.clear = 0;
+
+  // Live sibling of the same role suppresses restore_screen.
+  open_window(1, "viewer", 800, 600);
+  assert(role_pick_saved_screen_from(&w, 0, 1, bounds, works, 3, 0, &matched) == 0 && matched == 0);
+  DestroyWindow(win_slots[1].h);
+  memset(&win_slots[1], 0, sizeof win_slots[1]);
+
+  // Pass-2 shrunk/reachable overlap on left monitor [1]: centre outside all bounds, overlap 180x400 with works[1].
+  role_places[0].origin.x = -1700;
+  role_places[0].origin.y = 200;
+  {
+    RECT f = {-1700, 200, -1700 + 600, 200 + 400};
+    role_places[0].frame = f;
+  }
+  role_places[0].valid = 1;
+  assert(role_pick_saved_screen_from(&w, 0, 1, bounds, works, 3, 0, &matched) == 1 && matched == 1);
+
+  // Disconnected saved monitor falls back to default_idx.
+  role_places[0].origin.x = 6000;
+  role_places[0].origin.y = 200;
+  {
+    RECT f = {6000, 200, 6800, 800};
+    role_places[0].frame = f;
+  }
+  role_places[0].valid = 1;
+  assert(role_pick_saved_screen_from(&w, 0, 1, bounds, works, 3, 0, &matched) == 0 && matched == 0);
+
+  // places-v1 record (origin only, frame size 0): estimated frame still picks the right monitor.
+  normal_dpi = 96;
+  role_places[0].origin.x = 2200;
+  role_places[0].origin.y = 120;
+  {
+    RECT f = {0, 0, 0, 0};
+    role_places[0].frame = f;
+  }
+  role_places[0].valid = 1;
+  assert(role_pick_saved_screen_from(&w, 0, 1, bounds, works, 3, 0, &matched) == 2 && matched == 1);
+  normal_dpi = 0;
+
+  // Smoke-check role_restore_monitor and role_kept_ex against live monitor(s).
+  open_window(0, "", 400, 300);
+  hwnd = win_slots[0].h;
+  HMONITOR live = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+  MONITORINFO mi = {0};
+  mi.cbSize = sizeof mi;
+  assert(GetMonitorInfoW(live, &mi));
+  role_places[0].origin.x = mi.rcWork.left + 40;
+  role_places[0].origin.y = mi.rcWork.top + 40;
+  {
+    RECT f = {mi.rcWork.left + 40, mi.rcWork.top + 40, mi.rcWork.left + 440, mi.rcWork.top + 340};
+    role_places[0].frame = f;
+  }
+  role_places[0].valid = 1;
+  assert(role_restore_monitor(&w, 0, 0) == NULL);
+  assert(role_restore_monitor(&w, 1, 1) == NULL);
+  w.clear = 1;
+  assert(role_restore_monitor(&w, 0, 1) == NULL);
+  w.clear = 0;
+  assert(role_restore_monitor(&w, 0, 1) == live);
+  int x = 0, y = 0, cx = 0, cy = 0;
+  assert(role_kept_ex(&w, live, NULL, 32.0, 1, &x, &y, &cx, &cy));
+  int exp_x = mi.rcWork.left + 40;
+  if (exp_x > mi.rcWork.right - cx) exp_x = mi.rcWork.right - cx;
+  if (exp_x < mi.rcWork.left) exp_x = mi.rcWork.left;
+  int exp_y = mi.rcWork.top + 40;
+  if (exp_y > mi.rcWork.bottom - cy) exp_y = mi.rcWork.bottom - cy;
+  if (exp_y < mi.rcWork.top) exp_y = mi.rcWork.top;
+  assert(x == exp_x && y == exp_y && cx > 0 && cy > 0);
+  assert(x >= mi.rcWork.left && y >= mi.rcWork.top && x + cx <= mi.rcWork.right && y + cy <= mi.rcWork.bottom);
+
+  // Guard saved_matched propagation in role_kept_ex: saved frame centre strictly left of mi.rcMonitor clamps to
+  // mi.rcWork.left when saved_matched == 1, rather than centring as saved_matched == 0 does.
+  roles_kept.sizes[0].w = 240;
+  roles_kept.sizes[0].h = 160;
+  {
+    LONG f_right = mi.rcWork.left + 160;
+    LONG f_left = mi.rcMonitor.left - (f_right - mi.rcMonitor.left) - 40;
+    RECT f = {f_left, mi.rcWork.top + 20, f_right, mi.rcWork.top + 220};
+    role_places[0].origin.x = f_left;
+    role_places[0].origin.y = mi.rcWork.top + 20;
+    role_places[0].frame = f;
+  }
+  role_places[0].valid = 1;
+  int ox = 0, oy = 0, ocx = 0, ocy = 0;
+  assert(role_kept_ex(&w, live, NULL, 32.0, 1, &ox, &oy, &ocx, &ocy));
+  assert(ox == mi.rcWork.left && ocx > 0 && ocy > 0);
+  assert(ox >= mi.rcWork.left && oy >= mi.rcWork.top && ox + ocx <= mi.rcWork.right && oy + ocy <= mi.rcWork.bottom);
+  int cx0 = 0, cy0 = 0, cw0 = 0, ch0 = 0;
+  assert(role_kept_ex(&w, live, NULL, 32.0, 0, &cx0, &cy0, &cw0, &ch0));
+  if (cw0 < mi.rcWork.right - mi.rcWork.left - 1) assert(cx0 > ox);
+  DestroyWindow(hwnd);
+  win_slots[0].h = NULL;
+  hwnd = NULL;
+  normal_dpi = 0;
+}
+
 static void check_inset_size(void) {
   WinSlot w = {0};
   w.inset = 1;
@@ -328,6 +467,7 @@ int wmain(int argc, WCHAR **argv) {
   }
   assert(DeleteFileW(role_path) && DeleteFileW(role_places_path) && RemoveDirectoryW(test_root));
   check_places_file();
+  check_restore_screen();
   check_inset_size();
   check_first_fit();
   puts("win_role_size_test: ok");

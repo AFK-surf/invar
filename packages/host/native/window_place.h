@@ -2,10 +2,11 @@
 // Linux hosts (and their tests). Every rectangle is in one screen space of the caller's: top-left (y down) by default,
 // Cocoa's bottom-left (y up) with `y_up`, which only turns the cascade's "down" around.
 //
-// The target screen is the caller's to pick (the screen of the window the app acts from, else the pointer's), and
+// The target screen is the caller's to pick (the screen of the window the app acts from, else the pointer's; or,
+// when a secondary window explicitly opts in via restoreScreen, an online screen matching its saved frame), and
 // nothing of another screen leaks in: a window of the same role cascades from only where it is on the target, a kept
-// place is taken again only where its centre is on the target (else only its size is), and whatever is chosen is held
-// inside the target's work area, never slid onto a neighbour.
+// place is taken again only where its centre is on the target (or where restoreScreen matched it via saved_matched;
+// else only its size is), and whatever is chosen is held inside the target's work area, never slid onto a neighbour.
 #ifndef MB_WINDOW_PLACE_H
 #define MB_WINDOW_PLACE_H
 
@@ -16,7 +17,7 @@ typedef struct {
 // What `mb_place_window` chose.
 enum {
   MB_PLACE_SAME = 1,    // cascaded from a live window of the same role on the target
-  MB_PLACE_SAVED = 2,   // the kept place, its centre on the target
+  MB_PLACE_SAVED = 2,   // the kept place, its centre on the target (or matched via saved_matched)
   MB_PLACE_ANCHOR = 3,  // cascaded from the window the app acts from, on the target
   MB_PLACE_CENTER = 4   // centred in the target's work area
 };
@@ -31,6 +32,7 @@ typedef struct {
   int has_saved;
   MbPlaceRect saved;   // the role's kept place: its top-left where it was, its size the one it opens at
   MbPlaceRect saved_was; // that kept frame as it was (its own size: on a screen of another scale, its own); empty: `saved`
+  int saved_matched;   // non-zero when the caller already matched `saved_was` to `bounds` via mb_place_pick_saved_screen
   int has_anchor;
   MbPlaceRect anchor;  // the visible window the app acts from, on the target
   double same_step;    // the cascade from `same` (28 points)
@@ -200,8 +202,9 @@ static inline int mb_place_window(const MbPlaceIn *in, MbPlaceRect *out) {
   if (in->has_same && mb_place_rect_ok(in->same)) {
     r = mb_place_cascade(in->same, w, h, in->same_step, in->y_up);
     how = MB_PLACE_SAME;
-  } else if (in->has_saved &&
-             mb_place_on_target(in->bounds, mb_place_rect_ok(in->saved_was) ? in->saved_was : in->saved)) {
+  } else if (in->has_saved && mb_place_rect_ok(in->saved) &&
+             (in->saved_matched ||
+              mb_place_on_target(in->bounds, mb_place_rect_ok(in->saved_was) ? in->saved_was : in->saved))) {
     r = in->saved;
     r.w = w, r.h = h;
     // (a different size than the kept one's keeps its top edge where it was)
@@ -226,9 +229,9 @@ static inline int mb_place_window(const MbPlaceIn *in, MbPlaceRect *out) {
   return how;
 }
 
-// Which online screen a saved primary-window frame belongs to: first any valid screen containing the frame's centre
-// (Pass 1), else the screen whose work area (falling back to bounds if invalid) has the largest overlap meeting the
-// reachability threshold min(120, saved.w/2) x min(80, saved.h/2) (Pass 2), else -1 (disconnected).
+// Which online screen a saved window frame belongs to: first any valid screen containing the frame's centre (Pass 1),
+// else the screen whose work area (falling back to bounds if invalid) has the largest overlap meeting the reachability
+// threshold min(120, saved.w/2) x min(80, saved.h/2) (Pass 2), else -1 (no matching online screen).
 static inline int mb_place_pick_saved_screen(MbPlaceRect saved, const MbPlaceRect *bounds, const MbPlaceRect *works,
                                              int n) {
   if (n <= 0 || !bounds || !mb_place_rect_ok_finite(saved)) return -1;
@@ -269,6 +272,24 @@ static inline int mb_place_pick_saved_screen(MbPlaceRect saved, const MbPlaceRec
     }
   }
   return best;
+}
+
+// Target screen index for a secondary window when no explicit x/y are given. When restore_screen is requested for an
+// ordinary window without a live sibling of the same role and without at_cursor, matches saved_was against online
+// screens via mb_place_pick_saved_screen (including Pass-2 overlap) and sets *out_saved_matched = 1 on hit.
+static inline int mb_place_pick_secondary_screen(int at_cursor, int restore_screen, int has_same, int has_saved,
+                                                 MbPlaceRect saved_was, const MbPlaceRect *bounds,
+                                                 const MbPlaceRect *works, int n, int default_idx,
+                                                 int *out_saved_matched) {
+  if (out_saved_matched) *out_saved_matched = 0;
+  if (!at_cursor && restore_screen && !has_same && has_saved && bounds && n > 0) {
+    int idx = mb_place_pick_saved_screen(saved_was, bounds, works, n);
+    if (idx >= 0 && idx < n) {
+      if (out_saved_matched) *out_saved_matched = 1;
+      return idx;
+    }
+  }
+  return default_idx;
 }
 
 // Restores the primary window across multiple screens without mapping an off-focus display's frame onto the fallback
@@ -348,6 +369,7 @@ static inline int mb_place_restore_primary(int has_normal, MbPlaceRect saved_nor
   in.has_saved = 0;
   in.saved = zero;
   in.saved_was = zero;
+  in.saved_matched = 0;
   in.has_anchor = 0;
   in.anchor = zero;
   in.same_step = 0.0;

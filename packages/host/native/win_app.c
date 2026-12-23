@@ -5696,18 +5696,28 @@ static int win_open(moonbit_string_t what) {
   title[255] = 0;
   UINT dpi = GetDpiForWindow(hwnd);
   UINT first_dpi = dpi ? dpi : 96;
-  // its monitor, where it gives no place: the window the app acts from's, else (in the background, asked for the
-  // pointer's, or none to act from) the pointer's (window_place.h)
+  // its monitor, where it gives no place: with restoreScreen (ordinary role window, no live sibling, not atCursor),
+  // the online monitor holding its saved frame; else the window the app acts from's, else the pointer's (window_place.h)
   const jv *at_cursor_v = jget(&spec, "atCursor");
   int at_cursor = at_cursor_v && at_cursor_v->kind == 't';
+  const jv *rs_v = jget(&spec, "restoreScreen");
+  int restore_screen = rs_v && rs_v->kind == 't';
   const jv *from_v = jget(&spec, "fromWindow");
   int from_wid = from_v && from_v->kind == 'n' ? mb_place_from_wid(jnum(&spec, "fromWindow", -1.0)) : -1;
   HWND anchor = NULL;
   HMONITOR target = NULL;
+  int saved_matched = 0;
   if (!has_x && !has_y) {
-    anchor = at_cursor ? NULL : win_place_anchor(from_wid);
-    target = anchor ? MonitorFromWindow(anchor, MONITOR_DEFAULTTONEAREST)
-                    : (at_cursor ? win_monitor_at_cursor() : win_place_fallback_monitor());
+    HMONITOR saved_mon = role_restore_monitor(w, at_cursor, restore_screen);
+    if (saved_mon) {
+      target = saved_mon;
+      saved_matched = 1;
+      anchor = NULL;
+    } else {
+      anchor = at_cursor ? NULL : win_place_anchor(from_wid);
+      target = anchor ? MonitorFromWindow(anchor, MONITOR_DEFAULTTONEAREST)
+                      : (at_cursor ? win_monitor_at_cursor() : win_place_fallback_monitor());
+    }
     if (target) dpi = (UINT)lround(monitor_scale(target) * 96);
   }
   double k = (has_x || has_y) ? panel_dip_scale(NULL, panel, spec_x, spec_y) : (dpi ? dpi / 96.0 : 1.0);
@@ -5726,7 +5736,7 @@ static int win_open(moonbit_string_t what) {
     cx = r.right - r.left, cy = r.bottom - r.top;
   }
   int used_role_kept = !has_x && !has_y &&
-      role_kept(w, target, anchor, mb_place_anchor_step(wid, k), &x, &y, &cx, &cy);
+      role_kept_ex(w, target, anchor, mb_place_anchor_step(wid, k), saved_matched, &x, &y, &cx, &cy);
   if (has_x || has_y) {
     if (has_x) x = (int)lround(spec_x * k);
     if (has_y) y = (int)lround(spec_y * k);

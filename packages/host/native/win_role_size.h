@@ -1,6 +1,8 @@
 // The secondary windows of a standalone Windows app. Included by win_app.c and the HWND regression.
 #ifndef MB_WIN_ROLE_SIZE_H
 #define MB_WIN_ROLE_SIZE_H
+#include <limits.h>
+#include <stdlib.h>
 #include "keep_stage.h"
 #include "role_size.h"
 #include "window_place.h"
@@ -367,11 +369,112 @@ static const WinSlot *role_same_on(const WinSlot *slot, HMONITOR mon) {
   return same;
 }
 
+// Loads a role's saved logical size (when present) and saved frame (places-v2 exact rect, or places-v1 estimated at
+// the monitor scale of the saved origin). Returns 1 when a valid saved origin/frame is available, 0 otherwise.
+static int role_saved_entry(const WinSlot *w, MbRoleSize *out_size, POINT *out_origin, RECT *out_was) {
+  if (!w || !mb_role_set(&w->size_role) || role_same(w)) return 0;
+  int at = mb_role_index(&roles_kept, &w->size_role);
+  if (at < 0) return 0;
+  MbRoleSize size = roles_kept.sizes[at];
+  if (out_size) *out_size = size;
+  if (!role_places[at].valid) return 0;
+  POINT origin = role_places[at].origin;
+  RECT was = role_places[at].frame;
+  if (was.right <= was.left || was.bottom <= was.top) {
+    // (kept by an earlier run, its origin alone: its frame as it was estimated at the scale of where it was)
+    HMONITOR pt_mon = MonitorFromPoint(origin, MONITOR_DEFAULTTONEAREST);
+    double est_scale = pt_mon ? monitor_scale(pt_mon) : 1.0;
+    if (est_scale < 1.0) est_scale = 1.0;
+    // (its client area at that scale, framed as the system frames it there)
+    RECT client = {0, 0, (LONG)lround(size.w * est_scale), (LONG)lround(size.h * est_scale)};
+    if (!w->clear) window_for_client_top(&client, (UINT)lround(est_scale * 96), w->inset, win_normal_top_inset(w));
+    RECT est = {origin.x, origin.y, origin.x + (client.right - client.left), origin.y + (client.bottom - client.top)};
+    was = est;
+  }
+  if (out_origin) *out_origin = origin;
+  if (out_was) *out_was = was;
+  return 1;
+}
+
+static inline int role_can_restore_screen(const WinSlot *w, int at_cursor, int restore_screen) {
+  return w && !w->clear && !at_cursor && restore_screen && mb_role_set(&w->size_role) && !role_same(w);
+}
+
+static inline int role_pick_saved_screen_from(const WinSlot *w, int at_cursor, int restore_screen,
+                                              const MbPlaceRect *bounds, const MbPlaceRect *works, int n,
+                                              int default_idx, int *out_saved_matched) {
+  if (out_saved_matched) *out_saved_matched = 0;
+  if (!role_can_restore_screen(w, at_cursor, restore_screen) || !bounds || n <= 0) return default_idx;
+  MbRoleSize size;
+  POINT origin;
+  RECT was;
+  if (!role_saved_entry(w, &size, &origin, &was)) return default_idx;
+  return mb_place_pick_secondary_screen(at_cursor, restore_screen, 0, 1, role_place_rect(was),
+                                        bounds, works, n, default_idx, out_saved_matched);
+}
+
+typedef struct {
+  HMONITOR *mons;
+  MbPlaceRect *bounds;
+  MbPlaceRect *works;
+  int count, cap, oom, failed;
+} MbWinMonList;
+
+static BOOL CALLBACK role_collect_mon_cb(HMONITOR mon, HDC hdc, LPRECT clip, LPARAM data) {
+  (void)hdc, (void)clip;
+  MbWinMonList *list = (MbWinMonList *)data;
+  MONITORINFO mi = {0};
+  mi.cbSize = sizeof mi;
+  if (!GetMonitorInfoW(mon, &mi)) {
+    list->failed = 1;
+    return FALSE;
+  }
+  if (list->count >= list->cap) {
+    if (list->cap > INT_MAX / 2) { list->oom = 1; return FALSE; }
+    int ncap = list->cap ? list->cap * 2 : 16;
+    HMONITOR *nm = (HMONITOR *)realloc(list->mons, (size_t)ncap * sizeof *nm);
+    if (!nm) { list->oom = 1; return FALSE; }
+    list->mons = nm;
+    MbPlaceRect *nb = (MbPlaceRect *)realloc(list->bounds, (size_t)ncap * sizeof *nb);
+    if (!nb) { list->oom = 1; return FALSE; }
+    list->bounds = nb;
+    MbPlaceRect *nw = (MbPlaceRect *)realloc(list->works, (size_t)ncap * sizeof *nw);
+    if (!nw) { list->oom = 1; return FALSE; }
+    list->works = nw;
+    list->cap = ncap;
+  }
+  list->mons[list->count] = mon;
+  list->bounds[list->count] = role_place_rect(mi.rcMonitor);
+  list->works[list->count] = role_place_rect(mi.rcWork);
+  list->count++;
+  return TRUE;
+}
+
+static HMONITOR role_restore_monitor(const WinSlot *w, int at_cursor, int restore_screen) {
+  if (!role_can_restore_screen(w, at_cursor, restore_screen)) return NULL;
+  if (!role_saved_entry(w, NULL, NULL, NULL)) return NULL;
+  MbWinMonList list = {0};
+  BOOL enum_ok = EnumDisplayMonitors(NULL, NULL, role_collect_mon_cb, (LPARAM)&list);
+  HMONITOR picked = NULL;
+  if (enum_ok && !list.oom && !list.failed && list.count > 0) {
+    int matched = 0;
+    int idx = role_pick_saved_screen_from(w, at_cursor, restore_screen, list.bounds, list.works, list.count, -1,
+                                          &matched);
+    if (matched && idx >= 0 && idx < list.count) picked = list.mons[idx];
+  }
+  free(list.mons);
+  free(list.bounds);
+  free(list.works);
+  return picked;
+}
+
 // Where a window of a role opens on `mon` (the monitor of `anchor`, the window the app acts from, else the pointer's):
 // the size of the newest of the role (wherever it is), else the role's kept size; the place cascaded from one of the
-// role on `mon`, else the kept place where its centre is on `mon`, else cascaded from `anchor` there, else centred in
-// `mon`'s work area (window_place.h). 0, nothing set, where the window has no role or none is kept.
-static int role_kept(WinSlot *w, HMONITOR mon, HWND anchor, double anchor_step, int *x, int *y, int *cx, int *cy) {
+// role on `mon`, else the kept place where its centre is on `mon` (or `saved_matched` is non-zero), else cascaded
+// from `anchor` there, else centred in `mon`'s work area (window_place.h). 0, nothing set, where the window has no
+// role or none is kept.
+static int role_kept_ex(WinSlot *w, HMONITOR mon, HWND anchor, double anchor_step, int saved_matched,
+                        int *x, int *y, int *cx, int *cy) {
   if (!mb_role_set(&w->size_role)) return 0;
   const WinSlot *same = role_same(w);
   MbRoleSize size;
@@ -384,22 +487,7 @@ static int role_kept(WinSlot *w, HMONITOR mon, HWND anchor, double anchor_step, 
     int at = mb_role_index(&roles_kept, &w->size_role);
     if (at < 0) return 0;
     size = roles_kept.sizes[at];
-    if (role_places[at].valid) {
-      origin = role_places[at].origin;
-      was = role_places[at].frame;
-      if (was.right <= was.left || was.bottom <= was.top) {
-        // (kept by an earlier run, its origin alone: its frame as it was estimated at the scale of where it was)
-        HMONITOR pt_mon = MonitorFromPoint(origin, MONITOR_DEFAULTTONEAREST);
-        double est_scale = pt_mon ? monitor_scale(pt_mon) : 1.0;
-        if (est_scale < 1.0) est_scale = 1.0;
-        // (its client area at that scale, framed as the system frames it there)
-        RECT client = {0, 0, (LONG)lround(size.w * est_scale), (LONG)lround(size.h * est_scale)};
-        if (!w->clear) window_for_client_top(&client, (UINT)lround(est_scale * 96), w->inset, win_normal_top_inset(w));
-        RECT est = {origin.x, origin.y, origin.x + (client.right - client.left), origin.y + (client.bottom - client.top)};
-        was = est;
-      }
-      has_saved = 1;
-    }
+    has_saved = role_saved_entry(w, &size, &origin, &was);
   }
   if (!mon) mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
   MONITORINFO mi = {0};
@@ -429,6 +517,7 @@ static int role_kept(WinSlot *w, HMONITOR mon, HWND anchor, double anchor_step, 
   in.saved = (MbPlaceRect){(double)origin.x, (double)origin.y, (double)*cx, (double)*cy};
   // (which monitor it was on by its own frame, at its own scale: the new size, at this monitor's, can reach another)
   in.saved_was = role_place_rect(was);
+  in.saved_matched = (saved_matched && has_saved) ? 1 : 0;
   RECT ar;
   if (anchor && MonitorFromWindow(anchor, MONITOR_DEFAULTTONEAREST) == mon && GetWindowRect(anchor, &ar)) {
     in.has_anchor = 1;
@@ -439,5 +528,10 @@ static int role_kept(WinSlot *w, HMONITOR mon, HWND anchor, double anchor_step, 
   *x = (int)lround(at.x), *y = (int)lround(at.y);
   *cx = (int)lround(at.w), *cy = (int)lround(at.h);
   return 1;
+}
+
+static inline int role_kept(WinSlot *w, HMONITOR mon, HWND anchor, double anchor_step, int *x, int *y, int *cx,
+                            int *cy) {
+  return role_kept_ex(w, mon, anchor, anchor_step, 0, x, y, cx, cy);
 }
 #endif

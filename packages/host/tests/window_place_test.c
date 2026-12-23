@@ -688,6 +688,141 @@ static void primary_invalid_inputs(void) {
   CHECK(mb_place_pick_saved_screen(huge_saved, huge_screens, huge_screens, 2) == 1);
 }
 
+static void secondary_restore_screen_top_left(void) {
+  MbPlaceRect bounds[3] = {main_b, left_b, right_b};
+  MbPlaceRect works[3] = {main_w, left_w, right_w};
+  int matched = -1;
+
+  // restore_screen=0 preserves default_idx.
+  MbPlaceRect on_right = {2200, 100, 800, 600};
+  CHECK(mb_place_pick_secondary_screen(0, 0, 0, 1, on_right, bounds, works, 3, 0, &matched) == 0 && matched == 0);
+  // restore_screen=1 selects the saved display (index 2) and places via MB_PLACE_SAVED.
+  CHECK(mb_place_pick_secondary_screen(0, 1, 0, 1, on_right, bounds, works, 3, 0, &matched) == 2 && matched == 1);
+  MbPlaceIn in = on(bounds[2], works[2], 800, 600);
+  in.has_saved = 1;
+  in.saved = on_right;
+  in.saved_was = on_right;
+  in.saved_matched = matched;
+  MbPlaceRect at;
+  CHECK(mb_place_window(&in, &at) == MB_PLACE_SAVED && same_rect(at, on_right));
+
+  // at_cursor=1 wins over restore_screen=1.
+  CHECK(mb_place_pick_secondary_screen(1, 1, 0, 1, on_right, bounds, works, 3, 1, &matched) == 1 && matched == 0);
+  // has_same=1 suppresses restore_screen=1.
+  CHECK(mb_place_pick_secondary_screen(0, 1, 1, 1, on_right, bounds, works, 3, 0, &matched) == 0 && matched == 0);
+  // has_saved=0 falls back to default_idx.
+  CHECK(mb_place_pick_secondary_screen(0, 1, 0, 0, on_right, bounds, works, 3, 1, &matched) == 1 && matched == 0);
+
+  // Pass-2 shrunk/reachable overlap: centre outside all screens, overlap 180x400 with left_w.
+  MbPlaceRect shrunk = {-1700, 200, 600, 400};
+  CHECK(!mb_place_on_target(left_b, shrunk));
+  CHECK(mb_place_pick_secondary_screen(0, 1, 0, 1, shrunk, bounds, works, 3, 0, &matched) == 1 && matched == 1);
+  in = on(bounds[1], works[1], 600, 400);
+  in.has_saved = 1;
+  in.saved = shrunk;
+  in.saved_was = shrunk;
+  in.saved_matched = 0;
+  in.has_anchor = 1;
+  in.anchor = rect(-1200, 200, 500, 400);
+  CHECK(mb_place_window(&in, &at) == MB_PLACE_ANCHOR);
+  in.saved_matched = matched;
+  CHECK(mb_place_window(&in, &at) == MB_PLACE_SAVED && inside(at, left_w) && at.x == left_w.x && at.y == 200);
+
+  // Disconnected screen -> default_idx, matched=0; fallback inherits saved size only.
+  MbPlaceRect gone = {6000, 500, 700, 500};
+  CHECK(mb_place_pick_secondary_screen(0, 1, 0, 1, gone, bounds, works, 3, 0, &matched) == 0 && matched == 0);
+  in = on(bounds[0], works[0], 700, 500);
+  in.has_saved = 1;
+  in.saved = gone;
+  in.saved_was = gone;
+  in.saved_matched = 0;
+  CHECK(mb_place_window(&in, &at) == MB_PLACE_CENTER && same_rect(at, rect(610, 270, 700, 500)));
+
+  // Mixed DPI saved_was: 100% left screen [0, 1920), 200% right screen [1920, 5760).
+  // Saved 800x600 at x=1500 has centre 1900 (left screen); new 1600x1200 at 200% would wrongly look like right screen.
+  MbPlaceRect dpi_b[2] = {{0, 0, 1920, 1080}, {1920, 0, 3840, 2160}};
+  MbPlaceRect dpi_w[2] = {{0, 0, 1920, 1040}, {1920, 0, 3840, 2100}};
+  MbPlaceRect dpi_was = {1500, 200, 800, 600};
+  CHECK(mb_place_pick_secondary_screen(0, 1, 0, 1, dpi_was, dpi_b, dpi_w, 2, 1, &matched) == 0 && matched == 1);
+  in = on(dpi_b[0], dpi_w[0], 1600, 1200);
+  in.has_saved = 1;
+  in.saved = rect(1500, 200, 1600, 1200);
+  in.saved_was = dpi_was;
+  in.saved_matched = matched;
+  CHECK(mb_place_window(&in, &at) == MB_PLACE_SAVED && inside(at, dpi_w[0]) && at.w == 1600 && at.h == 1040);
+
+  // Invalid / NaN / Inf / overflow saved_was and bad bounds/n/NULL out_saved_matched.
+  volatile double zero = 0.0;
+  volatile double one = 1.0;
+  double nan_v = zero / zero;
+  double pos_inf = one / zero;
+  MbPlaceRect bad_rects[4] = {
+      rect(nan_v, 100, 800, 600),
+      rect(pos_inf, 100, 800, 600),
+      rect(1.5e308, 0, 1e308, 100),
+      rect(100, 100, 0, 600),
+  };
+  for (int i = 0; i < 4; i++) {
+    matched = 1;
+    CHECK(mb_place_pick_secondary_screen(0, 1, 0, 1, bad_rects[i], bounds, works, 3, 2, &matched) == 2 &&
+          matched == 0);
+  }
+  CHECK(mb_place_pick_secondary_screen(0, 1, 0, 1, on_right, NULL, works, 3, 2, &matched) == 2 && matched == 0);
+  CHECK(mb_place_pick_secondary_screen(0, 1, 0, 1, on_right, bounds, works, 0, 2, &matched) == 2 && matched == 0);
+  CHECK(mb_place_pick_secondary_screen(0, 1, 0, 1, on_right, bounds, works, 3, 0, NULL) == 2);
+}
+
+static void secondary_restore_screen_cocoa(void) {
+  MbPlaceRect bounds[3] = {
+      {0, 0, 1920, 1080},
+      {-1312, 232, 1312, 848},
+      {-2392, -247, 1080, 1920},
+  };
+  MbPlaceRect works[3] = {
+      {0, 0, 1920, 1055},
+      {-1312, 232, 1312, 823},
+      {-2392, -247, 1080, 1895},
+  };
+  int matched = 0;
+
+  // Saved tall window on vertical screen 2.
+  MbPlaceRect s2 = {-2300, -100, 900, 1600};
+  CHECK(mb_place_pick_secondary_screen(0, 1, 0, 1, s2, bounds, works, 3, 0, &matched) == 2 && matched == 1);
+  MbPlaceIn in = on(bounds[2], works[2], 900, 1600);
+  in.y_up = 1;
+  in.has_saved = 1;
+  in.saved = s2;
+  in.saved_was = s2;
+  in.saved_matched = matched;
+  MbPlaceRect at;
+  CHECK(mb_place_window(&in, &at) == MB_PLACE_SAVED && same_rect(at, s2));
+
+  // Pass-2 above screen 1 (centre outside all screens, overlap 400x155 with work[1]).
+  MbPlaceRect above_s1 = {-1000, 900, 400, 400};
+  CHECK(!mb_place_on_target(bounds[1], above_s1));
+  CHECK(mb_place_pick_secondary_screen(0, 1, 0, 1, above_s1, bounds, works, 3, 0, &matched) == 1 && matched == 1);
+  in = on(bounds[1], works[1], 400, 400);
+  in.y_up = 1;
+  in.has_saved = 1;
+  in.saved = above_s1;
+  in.saved_was = above_s1;
+  in.saved_matched = matched;
+  CHECK(mb_place_window(&in, &at) == MB_PLACE_SAVED && inside(at, works[1]) && at.w == 400 && at.h == 400);
+
+  // saved_matched=1 with invalid saved rect must not take MB_PLACE_SAVED.
+  in = on(bounds[0], works[0], 800, 600);
+  in.y_up = 1;
+  in.has_saved = 1;
+  in.saved = rect(0, 0, 0, 0);
+  in.saved_matched = 1;
+  CHECK(mb_place_window(&in, &at) == MB_PLACE_CENTER && same_rect(at, rect(560, 227.5, 800, 600)));
+
+  // at_cursor=1 and disconnect fallback on Cocoa.
+  CHECK(mb_place_pick_secondary_screen(1, 1, 0, 1, s2, bounds, works, 3, 0, &matched) == 0 && matched == 0);
+  MbPlaceRect gone = {4000, 100, 800, 600};
+  CHECK(mb_place_pick_secondary_screen(0, 1, 0, 1, gone, bounds, works, 3, 0, &matched) == 0 && matched == 0);
+}
+
 int main(void) {
   single_screen();
   side_screens();
@@ -713,6 +848,8 @@ int main(void) {
   primary_multi_screen_cocoa();
   primary_multi_screen_top_left();
   primary_invalid_inputs();
+  secondary_restore_screen_top_left();
+  secondary_restore_screen_cocoa();
   if (fails) {
     fprintf(stderr, "window_place_test: %d failed\n", fails);
     return 1;

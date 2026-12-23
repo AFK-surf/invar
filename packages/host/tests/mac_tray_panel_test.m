@@ -9111,6 +9111,146 @@ static void test_primary_window_placement(void) {
   printf("mac_tray_panel: primary window placement, debounce/flush, zoom/FS guards, and round-trip ok\n");
 }
 
+static void test_secondary_window_restore_screen(void) {
+  // Strict JSON boolean parsing matches Windows/Linux kind == 't' (rejects numeric 1).
+  CHECK(mac_spec_strict_bool(@YES) == YES);
+  CHECK(mac_spec_strict_bool(@NO) == NO);
+  CHECK(mac_spec_strict_bool(@1) == NO);
+  CHECK(mac_spec_strict_bool(@0) == NO);
+  CHECK(mac_spec_strict_bool(@"true") == NO);
+  CHECK(mac_spec_strict_bool(NSNull.null) == NO);
+  CHECK(mac_spec_strict_bool(nil) == NO);
+
+  NSString *role = [@"RestoreScreenTest_" stringByAppendingString:NSUUID.UUID.UUIDString];
+  NSString *defaultsKey = [@"NSWindow Frame MBWindow_" stringByAppendingString:role];
+  NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
+  [ud removeObjectForKey:defaultsKey];
+
+  MbPlaceRect bounds[3] = {
+      {0, 0, 1920, 1080},
+      {-1312, 232, 1312, 848},
+      {-2392, -247, 1080, 1920},
+  };
+  MbPlaceRect works[3] = {
+      {0, 0, 1920, 1055},
+      {-1312, 232, 1312, 823},
+      {-2392, -247, 1080, 1895},
+  };
+
+  MockPrimaryWindow *w = [[MockPrimaryWindow alloc] initWithContentRect:NSMakeRect(0, 0, 600, 400)
+                                                              styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskResizable
+                                                                backing:NSBackingStoreBuffered
+                                                                  defer:NO];
+  w.releasedWhenClosed = NO;
+  w.alphaValue = 0.0;
+  w.ignoresMouseEvents = YES;
+
+  MockPrimaryWindow *sibWin = [[MockPrimaryWindow alloc] initWithContentRect:NSMakeRect(200, 200, 720, 520)
+                                                                   styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskResizable
+                                                                     backing:NSBackingStoreBuffered
+                                                                       defer:NO];
+  sibWin.releasedWhenClosed = NO;
+  sibWin.alphaValue = 0.0;
+  sibWin.ignoresMouseEvents = YES;
+  MBWinSlot *sib = [MBWinSlot new];
+  sib.win = sibWin;
+  sib.role = role;
+  sib.normalFrame = NSMakeRect(200, 200, 720, 520);
+  sib.normalContentSize = [sibWin contentRectForFrameRect:sib.normalFrame].size;
+
+  // Read saved frame via mac_role_saved_frame (on screen 2, tall).
+  [ud setObject:@"-2300 -100 900 1500 0 0 1920 1080 " forKey:defaultsKey];
+  NSRect saved = NSZeroRect;
+  CHECK(mac_role_saved_frame(role, &saved) == YES);
+  CHECK(NSEqualRects(saved, NSMakeRect(-2300, -100, 900, 1500)));
+
+  // Reject a saved frame matching a live screen's exact visibleFrame (legacy zoomed record).
+  NSScreen *firstScreen = NSScreen.screens.firstObject;
+  if (firstScreen) {
+    NSRect vf = firstScreen.visibleFrame;
+    NSString *zoomStr = [NSString stringWithFormat:@"%.17g %.17g %.17g %.17g 0 0 1920 1080 ",
+                                                   vf.origin.x, vf.origin.y, vf.size.width, vf.size.height];
+    [ud setObject:zoomStr forKey:defaultsKey];
+    NSRect ignored = NSZeroRect;
+    CHECK(mac_role_saved_frame(role, &ignored) == NO);
+  }
+  [ud removeObjectForKey:defaultsKey];
+
+  int screenIdx = -1;
+  BOOL matched = NO;
+
+  // (1) restoreScreen=NO stays on default_idx (screen 0), inherits size only (clamped to work[0]).
+  [w setFrame:NSMakeRect(0, 0, 600, 400) display:NO];
+  int how = mac_secondary_place_with_screens(w, role, NO, NO, NO, NO, nil, YES, saved, nil, nil, 1, 200, 150,
+                                             bounds, works, 3, 0, &screenIdx, &matched);
+  CHECK(how == MB_PLACE_CENTER && screenIdx == 0 && matched == NO);
+  CHECK(w.frame.size.width == 900 && w.frame.size.height == 1055);
+  CHECK(NSMinX(w.frame) >= works[0].x && NSMaxX(w.frame) <= works[0].x + works[0].w);
+  CHECK(NSMinY(w.frame) >= works[0].y && NSMaxY(w.frame) <= works[0].y + works[0].h);
+
+  // (2) restoreScreen=YES jumps back to screen 2 with exact frame.
+  how = mac_secondary_place_with_screens(w, role, NO, NO, NO, YES, nil, YES, saved, nil, nil, 1, 200, 150,
+                                         bounds, works, 3, 0, &screenIdx, &matched);
+  CHECK(how == MB_PLACE_SAVED && screenIdx == 2 && matched == YES);
+  CHECK(NSEqualRects(w.frame, saved));
+
+  // (3) atCursor=YES overrides restoreScreen=YES.
+  how = mac_secondary_place_with_screens(w, role, NO, NO, YES, YES, nil, YES, saved, nil, nil, 1, 200, 150,
+                                         bounds, works, 3, 1, &screenIdx, &matched);
+  CHECK(how == MB_PLACE_CENTER && screenIdx == 1 && matched == NO);
+  CHECK(NSMinX(w.frame) >= works[1].x && NSMaxX(w.frame) <= works[1].x + works[1].w);
+
+  // (4) Live sibling of same role suppresses restoreScreen=YES, inherits sibling size, and cascades on default_idx.
+  how = mac_secondary_place_with_screens(w, role, NO, NO, NO, YES, sib, YES, saved, sib, nil, 1, 200, 150,
+                                         bounds, works, 3, 0, &screenIdx, &matched);
+  CHECK(how == MB_PLACE_SAME && screenIdx == 0 && matched == NO);
+  CHECK(w.frame.origin.x == 228);
+  CHECK(NSEqualSizes(w.frame.size, sib.normalFrame.size));
+  // Even when the live sibling is on another screen (near_same == nil) and saved lies on screen 0, saved is ignored.
+  NSRect savedOn0 = NSMakeRect(100, 100, 900, 600);
+  how = mac_secondary_place_with_screens(w, role, NO, NO, NO, YES, sib, YES, savedOn0, nil, nil, 1, 200, 150,
+                                         bounds, works, 3, 0, &screenIdx, &matched);
+  CHECK(how == MB_PLACE_CENTER && screenIdx == 0 && matched == NO);
+  CHECK(NSEqualSizes(w.frame.size, sib.normalFrame.size));
+
+  // (5) Pass-2 shrunk screen (centre outside all screens, overlap 400x155 with works[1]).
+  NSRect shrunk = NSMakeRect(-1000, 900, 400, 400);
+  CHECK(!mb_place_on_target(bounds[1], mac_place_rect(shrunk)));
+  how = mac_secondary_place_with_screens(w, role, NO, NO, NO, YES, nil, YES, shrunk, nil, nil, 1, 200, 150,
+                                         bounds, works, 3, 0, &screenIdx, &matched);
+  CHECK(how == MB_PLACE_SAVED && screenIdx == 1 && matched == YES);
+  CHECK(NSMinX(w.frame) >= works[1].x && NSMaxX(w.frame) <= works[1].x + works[1].w);
+  CHECK(NSMinY(w.frame) >= works[1].y && NSMaxY(w.frame) <= works[1].y + works[1].h);
+  CHECK(NSEqualSizes(w.frame.size, NSMakeSize(400, 400)));
+
+  // (6) Disconnected screen falls back to default_idx, inheriting saved size only.
+  NSRect gone = NSMakeRect(4000, 100, 700, 500);
+  how = mac_secondary_place_with_screens(w, role, NO, NO, NO, YES, nil, YES, gone, nil, nil, 1, 200, 150,
+                                         bounds, works, 3, 0, &screenIdx, &matched);
+  CHECK(how == MB_PLACE_CENTER && screenIdx == 0 && matched == NO);
+  CHECK(NSEqualRects(w.frame, NSMakeRect(610, 278, 700, 500)));
+
+  // (7) panel and borderless never restore saved screen or saved frame.
+  [w setFrame:NSMakeRect(0, 0, 500, 300) display:NO];
+  how = mac_secondary_place_with_screens(w, role, YES, NO, NO, YES, nil, YES, saved, nil, nil, 1, 200, 150,
+                                         bounds, works, 3, 0, &screenIdx, &matched);
+  CHECK(how == MB_PLACE_CENTER && screenIdx == 0 && matched == NO);
+  CHECK(NSEqualSizes(w.frame.size, NSMakeSize(500, 300)));
+
+  [w setFrame:NSMakeRect(0, 0, 500, 300) display:NO];
+  how = mac_secondary_place_with_screens(w, role, NO, YES, NO, YES, nil, YES, saved, nil, nil, 1, 200, 150,
+                                         bounds, works, 3, 0, &screenIdx, &matched);
+  CHECK(how == MB_PLACE_CENTER && screenIdx == 0 && matched == NO);
+  CHECK(NSEqualSizes(w.frame.size, NSMakeSize(500, 300)));
+
+  [sibWin orderOut:nil];
+  [sibWin close];
+  [w orderOut:nil];
+  [w close];
+  [ud removeObjectForKey:defaultsKey];
+  printf("mac_tray_panel: secondary window restoreScreen ok\n");
+}
+
 // This test uses a private pasteboard even when run in a logged-in desktop session.
 static void test_clip_files(void) {
   NSPasteboard *pb = [NSPasteboard pasteboardWithUniqueName];
@@ -13392,6 +13532,7 @@ int main(int argc, char **argv) {
       test_backdrop_rect_material_and_sync();
       test_role_sizes();
       test_primary_window_placement();
+      test_secondary_window_restore_screen();
       test_mac_edit_can_and_fullscreen_level_restore(v0, s0);
       test_mac_host_settings_and_corner_caches(v0, s0);
       test_mac_wave5_caches_and_fast_paths(v0, s0);
