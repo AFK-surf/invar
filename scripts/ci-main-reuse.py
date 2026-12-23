@@ -237,6 +237,7 @@ JOB_INVALIDATE: dict[str, tuple[str, ...]] = {
         "packages/host/compat/**",
         "packages/host/pion.toml",
         "scripts/ci-win-relevant.py",
+        "scripts/ci-win-vcvars.py",
         "scripts/ci-win-build.ps1",
         "scripts/ci-win-run.ps1",
     ),
@@ -244,6 +245,7 @@ JOB_INVALIDATE: dict[str, tuple[str, ...]] = {
         "packages/host/compat/**",
         "packages/host/pion.toml",
         "scripts/ci-win-relevant.py",
+        "scripts/ci-win-vcvars.py",
         "scripts/ci-win-build.ps1",
         "scripts/ci-win-run.ps1",
     ),
@@ -254,6 +256,7 @@ JOB_INVALIDATE: dict[str, tuple[str, ...]] = {
         "packages/host/compat/**",
         "packages/host/pion.toml",
         "scripts/ci-win-relevant.py",
+        "scripts/ci-win-vcvars.py",
         "scripts/ci-win-pe-entry-check.ps1",
     ),
     "win-embed-smoke": (
@@ -263,6 +266,7 @@ JOB_INVALIDATE: dict[str, tuple[str, ...]] = {
         "packages/host/compat/**",
         "packages/host/pion.toml",
         "scripts/ci-win-relevant.py",
+        "scripts/ci-win-vcvars.py",
     ),
 }
 
@@ -1706,6 +1710,7 @@ def self_test() -> int:
         ("win-shaders.yml", "SCRIPTS/CI-WIN-PE-ENTRY-CHECK.PS1", ["win-host-tests"], True),
         ("win-shaders.yml", "scripts/ci-win-pe-entry-check.ps1", ["win-shaders-bake", "win-shaders", "win-embed-smoke"], False),
         ("win-shaders.yml", "scripts/ci-win-relevant.py", all_win_jobs, True),
+        ("win-shaders.yml", "scripts/ci-win-vcvars.py", all_win_jobs, True),
         ("win-shaders.yml", "SCRIPTS/CI-WIN-RELEVANT.PY", all_win_jobs, True),
         ("ci.yml", "packages/host/compat/pion_mb_compat.c", ["macos-arm64", "macos-smoke", "linux-x86_64", "linux-web-android", "linux-static-js-java"], True),
         ("win-shaders.yml", "packages/host/compat/pion_mb_compat.c", all_win_jobs, True),

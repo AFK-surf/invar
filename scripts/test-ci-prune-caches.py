@@ -94,6 +94,10 @@ class Retention(unittest.TestCase):
             rows = [item(i, prefix + ENV + "-" + f"{i:064x}") for i in range(4, 7)]
             other = item(7, prefix + ENV.replace("340", "335") + "-" + DIGEST)
             self.assertEqual(eligible(*rows, other), rows[:1])
+        for env_fp in (ENV, "win22-20261213.394.1"):
+            rows = [item(i, "invar-win-vcvars-v1-" + env_fp + "-" + f"{i:064x}") for i in range(4, 7)]
+            other = item(7, "invar-win-vcvars-v1-" + env_fp.replace("13", "12") + "-" + DIGEST)
+            self.assertEqual(eligible(*rows, other), rows[:1], env_fp)
 
     def test_other_rolling(self):
         linux = "linux-x86_64-ubuntu26-cc-Ubuntu-15.2.0-16ubuntu1-15.2.0--"

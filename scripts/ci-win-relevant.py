@@ -66,6 +66,7 @@ EMBED_EXCLUDED = (
 COMMON_ALL = (
     WORKFLOW,
     "scripts/ci-win-relevant.py",
+    "scripts/ci-win-vcvars.py",
     "scripts/ci-main-reuse.py",
     "packages/host/pion.toml",
     "packages/host/compat/**",
@@ -218,6 +219,7 @@ INPUTS = {
     "shaders-bake": (
         WORKFLOW,
         "scripts/ci-win-relevant.py",
+        "scripts/ci-win-vcvars.py",
         "scripts/ci-main-reuse.py",
     ) + TEST_SCRIPTS + (
         "packages/host/native/win_d3d_core.h",
@@ -545,7 +547,7 @@ def _self_test_bake_closure_negatives(workflow: str) -> list[str]:
 # Expected jobs for each path, including changes outside the cache keys.
 CASES = {
     ("shaders-bake", "shaders", "host", "embed"): (
-        WORKFLOW, "scripts/ci-win-relevant.py", "scripts/ci-main-reuse.py",
+        WORKFLOW, "scripts/ci-win-relevant.py", "scripts/ci-win-vcvars.py", "scripts/ci-main-reuse.py",
         "packages/host/native/corner_sl.h", "packages/host/native/contained.h",
         "packages/host/native/update_delta.h",
     ),
