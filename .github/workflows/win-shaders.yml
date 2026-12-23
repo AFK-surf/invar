@@ -1665,9 +1665,9 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "pionc build examples/backdrop_probe failed ($LASTEXITCODE)" }
             $buildMs = $t0.ElapsedMilliseconds
 
-            # Start exclude mode immediately after probe_build (overlapping updater, remote, no-dcomp, and host_win.exe):
+            # Start exclude mode immediately after probe_build (overlapping updater, remote, and host_win.exe):
             # its main window (776,532,240,96), W (776,64,240,200), and W2 (776,320,240,200) sit in the clear right
-            # band of the 1024x768 desktop; W/W2 are floating + noActivate, while updater/remote/no-dcomp do not sample
+            # band of the 1024x768 desktop; W/W2 are floating + noActivate, while updater/remote do not sample
             # the desktop and winC is a normal SW_SHOWNOACTIVATE window that does not sample the desktop.
             $env:BACKDROP_PROBE_MODE = "exclude"
             $env:BACKDROP_PROBE_EXPECT = "live"
@@ -1709,46 +1709,6 @@ jobs:
             & build_win_embed\remote_smoke_win.exe build_win_embed\remote_guest.dll
             if ($LASTEXITCODE -ne 0) { throw "remote_smoke_win.exe failed ($LASTEXITCODE)" }
             Write-Host "fg_preflight timing: probe_build=${buildMs}ms updater=${updaterMs}ms remote=$($tRemote.ElapsedMilliseconds)ms"
-
-            # Re-run the already-built probe with INVAR_NO_DCOMP=1 while host_win.exe finishes (process-local env,
-            # no screen sampling). Also set INVAR_LOG_CAPTURE_QUERY=1 to exercise the capture-support diagnostic line.
-            $tRun2 = [System.Diagnostics.Stopwatch]::StartNew()
-            $proc2 = $null
-            $finished2 = $false
-            $env:INVAR_NO_DCOMP = "1"
-            $env:INVAR_LOG_CAPTURE_QUERY = "1"
-            $env:BACKDROP_PROBE_EXPECT = "refused"
-            try {
-              $proc2 = Start-Process -FilePath $probeExe -NoNewWindow -PassThru -RedirectStandardOutput $outLog2 -RedirectStandardError $errLog2
-              $finished2 = $proc2.WaitForExit(15000)
-            } finally {
-              Remove-Item -Path "Env:INVAR_NO_DCOMP" -ErrorAction SilentlyContinue
-              Remove-Item -Path "Env:INVAR_LOG_CAPTURE_QUERY" -ErrorAction SilentlyContinue
-              Remove-Item -Path "Env:BACKDROP_PROBE_EXPECT" -ErrorAction SilentlyContinue
-            }
-            if (-not $finished2) {
-              try { $proc2.Kill($true) } catch {}
-              try { $proc2.WaitForExit(5000) | Out-Null } catch {}
-              if (Test-Path $outLog2) { Get-Content $outLog2 }
-              if (Test-Path $errLog2) { Get-Content $errLog2 }
-              throw "backdrop_probe.exe (INVAR_NO_DCOMP=1) timed out after 15000ms"
-            }
-            $runNoDcompMs = $tRun2.ElapsedMilliseconds
-            if (Test-Path $outLog2) { Get-Content $outLog2 }
-            if (Test-Path $errLog2) { Get-Content $errLog2 }
-            Write-Host "backdrop_probe no-dcomp timing: run=${runNoDcompMs}ms exit=$($proc2.ExitCode)"
-            if ($proc2.ExitCode -ne 0) {
-              throw "backdrop_probe.exe (INVAR_NO_DCOMP=1) exited with code $($proc2.ExitCode)"
-            }
-            $noDcompOut = if (Test-Path $outLog2) { Get-Content -Raw $outLog2 } else { "" }
-            $noDcompErr = if (Test-Path $errLog2) { Get-Content -Raw $errLog2 } else { "" }
-            $noDcompAll = "$noDcompOut`n$noDcompErr"
-            if ($noDcompAll -notmatch 'no composed render surface') {
-              throw "backdrop_probe.exe (INVAR_NO_DCOMP=1) did not log 'no composed render surface' from win_open_overlay"
-            }
-            if ($noDcompErr -notmatch 'window: the display capture support check took \d+ ms on the calling thread \(layer=\d+us os=\d+us ro_init=\d+us hr=0x[0-9a-fA-F]{8} factory=\d+us hr=0x[0-9a-fA-F]{8} is_supported=\d+us hr=0x[0-9a-fA-F]{8} release=\d+us ro_uninit=(\d+us|skipped)\)') {
-              throw "backdrop_probe.exe (INVAR_NO_DCOMP=1, INVAR_LOG_CAPTURE_QUERY=1) did not log the expected capture-support check diagnostic line to stderr"
-            }
 
           } finally {
             $smokeDone = $false
@@ -1881,6 +1841,47 @@ jobs:
           if ($exclExit -ne 0) { throw "backdrop_probe.exe (MODE=exclude) exited with code $exclExit" }
           if ($exclOut -notmatch 'backdrop probe: exclude ok') {
             throw "backdrop_probe.exe (MODE=exclude) exited 0 without 'backdrop probe: exclude ok'"
+          }
+
+          # Re-run the already-built probe with INVAR_NO_DCOMP=1 after host_win.exe, gate9-pump1, and exclude mode
+          # finish so its WinRT capture-support query does not contend with active WGC sessions (process-local env,
+          # no screen sampling). Also set INVAR_LOG_CAPTURE_QUERY=1 to exercise the capture-support diagnostic line.
+          $tRun2 = [System.Diagnostics.Stopwatch]::StartNew()
+          $proc2 = $null
+          $finished2 = $false
+          $env:INVAR_NO_DCOMP = "1"
+          $env:INVAR_LOG_CAPTURE_QUERY = "1"
+          $env:BACKDROP_PROBE_EXPECT = "refused"
+          try {
+            $proc2 = Start-Process -FilePath $probeExe -NoNewWindow -PassThru -RedirectStandardOutput $outLog2 -RedirectStandardError $errLog2
+            $finished2 = $proc2.WaitForExit(15000)
+          } finally {
+            Remove-Item -Path "Env:INVAR_NO_DCOMP" -ErrorAction SilentlyContinue
+            Remove-Item -Path "Env:INVAR_LOG_CAPTURE_QUERY" -ErrorAction SilentlyContinue
+            Remove-Item -Path "Env:BACKDROP_PROBE_EXPECT" -ErrorAction SilentlyContinue
+          }
+          if (-not $finished2) {
+            try { $proc2.Kill($true) } catch {}
+            try { $proc2.WaitForExit(5000) | Out-Null } catch {}
+            if (Test-Path $outLog2) { Get-Content $outLog2 }
+            if (Test-Path $errLog2) { Get-Content $errLog2 }
+            throw "backdrop_probe.exe (INVAR_NO_DCOMP=1) timed out after 15000ms"
+          }
+          $runNoDcompMs = $tRun2.ElapsedMilliseconds
+          if (Test-Path $outLog2) { Get-Content $outLog2 }
+          if (Test-Path $errLog2) { Get-Content $errLog2 }
+          Write-Host "backdrop_probe no-dcomp timing: run=${runNoDcompMs}ms exit=$($proc2.ExitCode)"
+          if ($proc2.ExitCode -ne 0) {
+            throw "backdrop_probe.exe (INVAR_NO_DCOMP=1) exited with code $($proc2.ExitCode)"
+          }
+          $noDcompOut = if (Test-Path $outLog2) { Get-Content -Raw $outLog2 } else { "" }
+          $noDcompErr = if (Test-Path $errLog2) { Get-Content -Raw $errLog2 } else { "" }
+          $noDcompAll = "$noDcompOut`n$noDcompErr"
+          if ($noDcompAll -notmatch 'no composed render surface') {
+            throw "backdrop_probe.exe (INVAR_NO_DCOMP=1) did not log 'no composed render surface' from win_open_overlay"
+          }
+          if ($noDcompErr -notmatch 'window: the display capture support check took \d+ ms on the calling thread \(layer=\d+us os=\d+us ro_init=\d+us hr=0x[0-9a-fA-F]{8} factory=\d+us hr=0x[0-9a-fA-F]{8} is_supported=\d+us hr=0x[0-9a-fA-F]{8} release=\d+us ro_uninit=(\d+us|skipped)\)') {
+            throw "backdrop_probe.exe (INVAR_NO_DCOMP=1, INVAR_LOG_CAPTURE_QUERY=1) did not log the expected capture-support check diagnostic line to stderr"
           }
 
           # Overlay windows apply WDA_EXCLUDEFROMCAPTURE before adding WS_EX_LAYERED | WS_EX_TRANSPARENT,
