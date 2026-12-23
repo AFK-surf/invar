@@ -42,6 +42,9 @@ static void gs_lost(void);
 #ifndef MB_LAYER_TEX
 #define MB_LAYER_TEX 12582912
 #endif
+#ifndef MB_GLES_WIDE_GAMUT
+#define MB_GLES_WIDE_GAMUT 0
+#endif
 // the glyphs' atlases, square, what goes where in them the app's (hostapi's atlas.pion): the words' (a byte a texel,
 // how much of it the glyph covers: drawn in the text's colour; as many bytes as one RGBA atlas half as wide) and colour
 // glyphs' (RGBA: an emoji's own). A colour glyph's place across is MB_ATLAS_COLOR_U past its place in its atlas (what
@@ -528,8 +531,10 @@ static const char *FS =
     "uniform vec2 u_origin;\n"
     "// where the pixels drawn into sit in the surface's (0 but for glass composed off it: the lookahead chain)\n"
     "uniform vec3 u_fc; // xy: framebuffer offset, z: blur layer\n"
+#if MB_GLES_WIDE_GAMUT
     "// 0 sRGB default, 1 Display P3 working space (GLES always passes 0 until wide-gamut surface is enabled)\n"
     "uniform float u_gamut;\n"
+#endif
     "// the glyphs' atlases: arrays of square pages (atlas_pages.h)\n"
     "uniform highp sampler2DArray u_atlas;\n"
     "uniform highp sampler2DArray u_catlas;\n"
@@ -556,6 +561,7 @@ static const char *FS =
     "out vec4 o;\n"
     "#define float2 vec2\n"
     "#define float4 vec4\n"
+#if MB_GLES_WIDE_GAMUT
     "vec3 mb_luma_weights(float gf) { return (int(gf + 0.5) & 1) != 0 ? vec3(0.2289746, 0.6917385, 0.0792869) : vec3(0.2126, 0.7152, 0.0722); }\n"
     "float mb_srgb_to_lin_1(float v) { return v <= 0.04045 ? v / 12.92 : pow(max((v + 0.055) / 1.055, 0.0), 2.4); }\n"
     "float mb_lin_to_srgb_1(float v) { float x = clamp(v, 0.0, 1.0); return x <= 0.0031308 ? x * 12.92 : 1.055 * pow(x, 1.0 / 2.4) - 0.055; }\n"
@@ -585,6 +591,7 @@ static const char *FS =
     "  if ((gf & 4) != 0) return mb_srgb_premul_to_p3(pic);\n"
     "  return pic;\n"
     "}\n"
+#endif
     MB_CORNER_SL
     "#if MB_HAS(4)\n"
     "float mb_cr(float x) {\n"
@@ -1025,7 +1032,9 @@ static const char *FS =
     "    vec2 uv = clamp(at + tex, at + 0.5, at + v_c2.zw - 0.5);\n"
     "    vec4 t = colour ? textureLod(u_catlas, vec3(uv / side, layer), 0.0)\n"
     "                    : vec4(textureLod(u_atlas, vec3(uv / side, layer), 0.0).r);\n"
+#if MB_GLES_WIDE_GAMUT
     "    if (colour && (int(u_gamut + 0.5) & 1) != 0) t = mb_srgb_premul_to_p3(t);\n"
+#endif
     "    // (kind 7/11: its ink worked out once an instance, by the vertex shader: MB_VS_ADAPTIVE)\n"
     "    if (kind == 1 && v_p.w > 0.5) {\n"
     "      float gt = clamp(local_glyph ? local_px.x / max(size_px.x, 1e-6) : (p.x - v_rect.x) / max(v_rect.z, 1e-6), 0.0, 1.0);\n"
@@ -1044,7 +1053,11 @@ static const char *FS =
     "      o = gf * t.a;\n"
     "      return;\n"
     "    }\n"
+#if MB_GLES_WIDE_GAMUT
     "    if (kind == 3 && v_p.w > 0.0) t.rgb = mix(t.rgb, vec3(dot(t.rgb, mb_luma_weights(u_gamut))), v_p.w);\n"
+#else
+    "    if (kind == 3 && v_p.w > 0.0) t.rgb = mix(t.rgb, vec3(dot(t.rgb, vec3(0.2126, 0.7152, 0.0722))), v_p.w);\n"
+#endif
     "    o = kind == 3 ? t * col.a : vec4(col.rgb, 1.0) * (t.a * col.a);\n"
     "    return;\n"
     "  }\n"
@@ -2095,7 +2108,9 @@ static const char *FS =
     "    vec2 dudx = (axis_aligned ? dFdx(vec2(gl_FragCoord.x + u_fc.x, u_top - (gl_FragCoord.y + u_fc.y))) / max(size_px, 1e-6) : dFdx(p) / max(v_rect.zw, 1e-6)) * v_c2.zw;\n"
     "    vec2 dudy = (axis_aligned ? dFdy(vec2(gl_FragCoord.x + u_fc.x, u_top - (gl_FragCoord.y + u_fc.y))) / max(size_px, 1e-6) : dFdy(p) / max(v_rect.zw, 1e-6)) * v_c2.zw;\n"
     "    vec4 pic = mb_sample_pic(clamp(uv, 0.0, 1.0), dudx, dudy);\n"
+#if MB_GLES_WIDE_GAMUT
     "    if (v_pad.z >= -0.5) pic = mb_convert_ext_tex(pic, u_gamut);\n"
+#endif
     "    float edge = clamp(0.5 - d * u_scale, 0.0, 1.0);\n"
     "    if (v_pad.z > 0.5) {\n"
     "      // Only picture edges inside the frame cut it; the frame's clip covers shared edges once.\n"
@@ -2126,7 +2141,11 @@ static const char *FS =
     "    } else {\n"
     "      pic.rgb *= col.rgb;\n"
     "    }\n"
+#if MB_GLES_WIDE_GAMUT
     "    if (v_p.w > 0.0) pic.rgb = mix(pic.rgb, vec3(dot(pic.rgb, mb_luma_weights(u_gamut))), v_p.w);\n"
+#else
+    "    if (v_p.w > 0.0) pic.rgb = mix(pic.rgb, vec3(dot(pic.rgb, vec3(0.2126, 0.7152, 0.0722))), v_p.w);\n"
+#endif
     "    o = pic * (col.a * edge);\n"
     "    return;\n"
     "  }\n"
@@ -2147,7 +2166,9 @@ static const char *FS =
     "    vec2 dudx = dFdx(uv_raw);\n"
     "    vec2 dudy = dFdy(uv_raw);\n"
     "    vec4 pic = textureGrad(u_img, clamp(uv, 0.0, 1.0), dudx, dudy);\n"
+#if MB_GLES_WIDE_GAMUT
     "    pic = mb_convert_ext_tex(pic, u_gamut);\n"
+#endif
     "    pic.rgb *= col.rgb;\n"
     "    o = pic * (col.a * edge);\n"
     "    return;\n"
@@ -2155,7 +2176,9 @@ static const char *FS =
     "#endif\n"
     "#if MB_HAS(2)\n"
     "  if (kind == 2) {\n"
+#if MB_GLES_WIDE_GAMUT
     "    bool p3_dither = (int(u_gamut + 0.5) & 1) != 0;\n"
+#endif
     "    // inside its box alone (c2.x below 0, CSS's inset box-shadow): what lies outside the hole its edge makes (moved\n"
     "    // by c2.yz, pulled in by c2.w, its corners less c2.w) inside the box, blurred by p.w (0: a sharp edge, the\n"
     "    // box's cover less the hole's, so an edge the hole shares with the box leaves nothing)\n"
@@ -2166,9 +2189,13 @@ static const char *FS =
     "      float inb = clamp(0.5 - d * u_scale, 0.0, 1.0);\n"
     "      float sa = v_p.w > 0.0 ? inb * (1.0 - mb_shadow(q, hh, hr, v_p.w))\n"
     "                             : max(inb - clamp(0.5 - mb_sd_box(q, hh, hr, band) * u_scale, 0.0, 1.0), 0.0);\n"
+#if MB_GLES_WIDE_GAMUT
     "      float eff_a = col.a * sa;\n"
     "      if (p3_dither && eff_a > 0.0 && eff_a < 1.0) eff_a = clamp(eff_a + mb_dither(p * u_scale) / 255.0, 0.0, 1.0);\n"
     "      o = vec4(col.rgb, 1.0) * eff_a;\n"
+#else
+    "      o = vec4(col.rgb, 1.0) * col.a * sa;\n"
+#endif
     "      return;\n"
     "    }\n"
     "    if (v_pad.x <= -2.5) {\n"
@@ -2179,9 +2206,13 @@ static const char *FS =
     "        float db = sd_bubble_shape(p + vec2(0.0, v_c2.y), v_rect, s_rr0, v_pad.x);\n"
     "        a *= clamp(0.5 + db * u_scale, 0.0, 1.0);\n"
     "      }\n"
+#if MB_GLES_WIDE_GAMUT
     "      float eff_a = col.a * a;\n"
     "      if (p3_dither && eff_a > 0.0 && eff_a < 1.0) eff_a = clamp(eff_a + mb_dither(p * u_scale) / 255.0, 0.0, 1.0);\n"
     "      o = vec4(col.rgb, 1.0) * eff_a;\n"
+#else
+    "      o = vec4(col.rgb, 1.0) * col.a * a;\n"
+#endif
     "      return;\n"
     "    }\n"
     "    // as Core Animation's: the shape blurred, sigma its radius (corner.sl mb_shadow)\n"
@@ -2192,9 +2223,13 @@ static const char *FS =
     "      float db = mb_sd_box(q, hs, mb_corner_of(q, v_rr), band);\n"
     "      a *= clamp(0.5 + db * u_scale, 0.0, 1.0);\n"
     "    }\n"
+#if MB_GLES_WIDE_GAMUT
     "    float eff_a = col.a * a;\n"
     "    if (p3_dither && eff_a > 0.0 && eff_a < 1.0) eff_a = clamp(eff_a + mb_dither(p * u_scale) / 255.0, 0.0, 1.0);\n"
     "    o = vec4(col.rgb, 1.0) * eff_a;\n"
+#else
+    "    o = vec4(col.rgb, 1.0) * col.a * a;\n"
+#endif
     "    return;\n"
     "  }\n"
     "#endif\n"
@@ -4080,7 +4115,9 @@ static kprog make_prog_impl(int slot, int cache_only) {
   if ((loc = glGetUniformLocation(k.p, "u_ad")) >= 0) glUniform1i(loc, 5);
   if ((loc = glGetUniformLocation(k.p, "u_veil")) >= 0) glUniform1i(loc, 6);
   if ((loc = glGetUniformLocation(k.p, "u_inst")) >= 0) glUniform1i(loc, 7);
+#if MB_GLES_WIDE_GAMUT
   if ((loc = glGetUniformLocation(k.p, "u_gamut")) >= 0) glUniform1f(loc, 0.0f);
+#endif
   if (k.img_mips >= 0) glUniform1i(k.img_mips, 1);
   return k;
 }
