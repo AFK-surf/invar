@@ -8644,6 +8644,31 @@ static void test_clip_files(void) {
   [pb releaseGlobally];
 }
 
+// A folder copied in Finder is said by its path, unread, beside the files read whole (a private pasteboard).
+static void test_clip_folders(void) {
+  NSPasteboard *pb = [NSPasteboard pasteboardWithUniqueName];
+  NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+  NSString *folder = [dir stringByAppendingPathComponent:@"项目 #1"], *file = [dir stringByAppendingPathComponent:@"a.txt"];
+  NSFileManager *fm = NSFileManager.defaultManager;
+  CHECK([fm createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil]);
+  CHECK([[@"a" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:file atomically:YES]);
+  [pb clearContents];
+  CHECK(([pb writeObjects:@[ [NSURL fileURLWithPath:folder isDirectory:YES], [NSURL fileURLWithPath:file] ]]));
+  int32_t id = clip_read_of(pb);
+  CHECK(wait_until(^BOOL { return mb_host_clip_state(id) == 1; }, MB_TEST_WAIT_MOST, "the clipboard's folder read",
+                   ^NSString * { return @""; }));
+  CHECK(mb_host_clip_files(id) == 1);
+  CHECK([clip_reads[@(id)][@"names"] isEqual:@[ @"a.txt" ]]);
+  NSString *said = mb_ns_from_string(mb_host_clip_folder(id, 0));
+  CHECK([said.stringByResolvingSymlinksInPath isEqualToString:folder.stringByResolvingSymlinksInPath]);
+  CHECK(mb_ns_from_string(mb_host_clip_folder(id, 1)).length == 0);
+  CHECK(mb_ns_from_string(mb_host_clip_folder(id, -1)).length == 0);
+  mb_host_clip_end(id);
+  CHECK(mb_ns_from_string(mb_host_clip_folder(id, 0)).length == 0);
+  CHECK([fm removeItemAtPath:dir error:nil]);
+  [pb releaseGlobally];
+}
+
 static void test_mac_edit_can_and_fullscreen_level_restore(MBView *v0, MBWinSlot *s0) {
   int saved_active = win_active;
   int32_t saved_can0 = s0.editCan;
@@ -11469,6 +11494,7 @@ int main(int argc, char **argv) {
       return failed;
     }
     test_clip_files();
+    test_clip_folders();
     if (argc == 2 && !strcmp(argv[1], "--clipboard-files-only")) return failed;
     crash_stage = 1;
     [NSApplication sharedApplication];

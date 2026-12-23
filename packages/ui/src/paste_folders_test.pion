@@ -1,0 +1,99 @@
+import "codec"
+import "signals"
+import "view"
+
+// Folders copied in the Finder and pasted into a field of the window's tree (field's `folders`): by their paths, the
+// files beside them as files, their names never put in as words where it takes them.
+
+fn paste_folders_tester(fld : Field, got : Array[DroppedPath], files : Array[String], by_path : Bool) -> Tester {
+  Tester::tree(
+    fn(root : view::View) {
+      if by_path {
+        field(root, fld, label="Message", files=fn(fs) { for f in fs { files.push(f.0) } }, folders=fn(fs) { for f in fs { got.push(f) } })
+      } else {
+        field(root, fld, label="Message", files=fn(fs) { for f in fs { files.push(f.0) } })
+      }
+    },
+    w=400.0,
+    h=300.0,
+  )
+}
+
+test "a folder pasted into a field that takes folders is told by its path, its name not put in" {
+  let fld = Field::new(text="look at ")
+  let got : Array[DroppedPath] = []
+  let files : Array[String] = []
+  let t = paste_folders_tester(fld, got, files, true)
+  fld.focus()
+  t.clipboard_gives_files([], text="project", folders=["/Users/lin/project"])
+  t.key(key_of_char('v'), mods=mod_cmd)
+  t.draw()
+  t.draw()
+  debug_assert(got == [DroppedPath::{ path: "/Users/lin/project", dir: true, size: 0.0 }], "the folder by its path")
+  debug_assert(files.is_empty(), "no files")
+  debug_assert(fld.text() == "look at ", "its words untouched")
+  t.dispose()
+}
+
+test "files and folders pasted together: each its own way" {
+  let fld = Field::new(text="")
+  let got : Array[DroppedPath] = []
+  let files : Array[String] = []
+  let t = paste_folders_tester(fld, got, files, true)
+  fld.focus()
+  t.clipboard_gives_files([("a.txt", "a".to_bytes())], text="a.txt\nproject", folders=["/Users/lin/project", "/Users/lin/other"])
+  t.key(key_of_char('v'), mods=mod_cmd)
+  t.draw()
+  t.draw()
+  debug_assert(got.length() == 2 && got[1].path == "/Users/lin/other", "both folders")
+  debug_assert(files == ["a.txt"], "the file as a file")
+  debug_assert(fld.text() == "", "no words")
+  t.dispose()
+}
+
+test "a field that takes no folders has their names as words, as before" {
+  let fld = Field::new(text="")
+  let got : Array[DroppedPath] = []
+  let files : Array[String] = []
+  let t = paste_folders_tester(fld, got, files, false)
+  fld.focus()
+  t.clipboard_gives_files([], text="project", folders=["/Users/lin/project"])
+  t.key(key_of_char('v'), mods=mod_cmd)
+  t.draw()
+  t.draw()
+  debug_assert(got.is_empty() && files.is_empty(), "nothing told")
+  debug_assert(fld.text() == "project", "the name the Finder says")
+  t.dispose()
+}
+
+test "a run's tape gives the folders again, a path holding another line's mark too" {
+  let path = "/Users/lin/INPUT data/ENV 1/project"
+  let run = fn(by_tape : Option[String]) -> (Array[DroppedPath], String) {
+    let fld = Field::new(text="")
+    let got : Array[DroppedPath] = []
+    let t = paste_folders_tester(fld, got, [], true)
+    fld.focus()
+    t.draw()
+    let tape = match by_tape {
+      Some(log) => {
+        t.replay_frames(log) |> ignore
+        ""
+      }
+      None => {
+        t.start_tape()
+        t.clipboard_gives_files([], text="project", folders=[path])
+        t.key(key_of_char('v'), mods=mod_cmd)
+        t.draw()
+        t.draw()
+        t.tape()
+      }
+    }
+    debug_assert(fld.text() == "", "no words")
+    t.dispose()
+    (got, tape)
+  }
+  let (told, tape) = run(None)
+  debug_assert(told.length() == 1 && told[0].path == path, "told as pasted")
+  let (again, _) = run(Some(tape))
+  debug_assert(again == told, "told again by the tape:\n\{tape}")
+}

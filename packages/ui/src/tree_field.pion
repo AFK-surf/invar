@@ -73,6 +73,7 @@ struct TreeField {
   submitted : Option[(String) -> Unit]
   pasted : (String) -> Unit
   files : Option[(Array[(String, Bytes)]) -> Unit]
+  folders : Option[(Array[DroppedPath]) -> Unit]
   mut down : Option[(Double, Double)]
   mut pressed_node : Option[view::NodeId]
   mut editing : Bool
@@ -226,7 +227,8 @@ fn view_content_dh(tree : view::Tree, c : view::Content, s : Double) -> Double {
 /// holds it draws one) set so (`placeholder` and its `shorter` ways, `font_size`, `line`, `max_lines`, `trim`, its
 /// colours, `enter_sends`, `leaves`, `ime_action`, `paste_limit`, `secret`, `words`, `mono`, `look`: each as Ctx::editor takes
 /// it; `files`: what it is told files pasted into it, where it takes them, as Ctx::editor's `files` and
-/// Ctx::field_files), as tall as
+/// Ctx::field_files; `folders`: what it is told folders pasted into it, by their paths, where it takes them, as
+/// paths_into's of those let go on it, their names then not put in as words; not said, they are left out), as tall as
 /// its words lay out between `min_lines` (one unless said) and `max_lines` (Field::laid), read out as a field of its words. `submitted`: what
 /// is told its words as they are given up (Enter, where it gives them up), once, at that key's moment (none said:
 /// that Enter presses the default of the layer it is in, View::default_press); `pasted`, a
@@ -243,7 +245,7 @@ fn view_content_dh(tree : view::Tree, c : view::Content, s : Double) -> Double {
 /// `placeholder_by`: its placeholder as it is now, followed (in place of `placeholder`). `label`: what a screen reader
 /// calls it (none: its placeholder). `label_by`: what a screen reader calls it as it is now, followed (a language
 /// said otherwise: read anew, its words kept; where it says nothing, `label`, else its placeholder). The node made.
-pub fn field(parent : view::View, field : Field, placeholder? : String, font_size? : Double, weight? : Int, line? : Double, min_lines? : Int, max_lines? : Int, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, enter_sends? : Bool, command_sends? : Bool, shorter? : Array[String], trim? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, max_length? : Int, secret? : Bool, words? : Bool, mono? : Bool, centered? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), submitted? : (String) -> Unit, pasted? : (String) -> Unit, edited? : (String) -> Unit, edit? : (FieldEdit) -> Unit, on_copy? : (String, Array[AtomicSpan]) -> String, max_lines_by? : () -> Int, paste_limit_by? : () -> Int, max_length_by? : () -> Int, files? : (Array[(String, Bytes)]) -> Unit, size_by? : () -> Double, weight_by? : () -> Int, line_by? : () -> Double, colors_by? : () -> (Int64, Int64, Int64), placeholder_by? : () -> String, label? : String, label_by? : () -> String, disabled? : () -> Bool) -> view::View {
+pub fn field(parent : view::View, field : Field, placeholder? : String, font_size? : Double, weight? : Int, line? : Double, min_lines? : Int, max_lines? : Int, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, enter_sends? : Bool, command_sends? : Bool, shorter? : Array[String], trim? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, max_length? : Int, secret? : Bool, words? : Bool, mono? : Bool, centered? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), submitted? : (String) -> Unit, pasted? : (String) -> Unit, edited? : (String) -> Unit, edit? : (FieldEdit) -> Unit, on_copy? : (String, Array[AtomicSpan]) -> String, max_lines_by? : () -> Int, paste_limit_by? : () -> Int, max_length_by? : () -> Int, files? : (Array[(String, Bytes)]) -> Unit, folders? : (Array[DroppedPath]) -> Unit, size_by? : () -> Double, weight_by? : () -> Int, line_by? : () -> Double, colors_by? : () -> (Int64, Int64, Int64), placeholder_by? : () -> String, label? : String, label_by? : () -> String, disabled? : () -> Bool) -> view::View {
   let placeholder = match placeholder { Some(v) => v, None => "" }
   let font_size = font_size.unwrap_or(15.0)
   let weight = weight.unwrap_or(weight_regular)
@@ -395,6 +397,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
       submitted: submitted,
       pasted: pasted,
       files: files,
+      folders: folders,
       down: Option::None,
       pressed_node: Option::None,
       editing: false,
@@ -1852,11 +1855,20 @@ fn tree_fields_pasting(now : Double) -> Unit {
           return
         }
         guard tree_said_ids.get(pid) is Some(id) && tree_fields.get(id) is Some(tf) && !tf.is_disabled() else { return }
+        // (folders copied in the Finder, where it takes them: by their paths; the files beside them as files, never the
+        // names the Finder puts there as words)
+        let by_path = match tf.folders {
+          Some(told) if got.folders.length() > 0 => {
+            told(collections::arr_map(got.folders, fn(path) { DroppedPath::{ path: path, dir: true, size: 0.0 } }))
+            true
+          }
+          _ => false
+        }
         match (tf.files, got.files, got.picture) {
           (Some(told), fs, _) if fs.length() >= 1 => told(fs)
           (Some(told), arr_1, Png(png)) if arr_1.length() == 0 => told([(pasted_picture_name, png)])
           _ =>
-          if got.text != "" {
+          if got.text != "" && !by_path {
             tf.st.ime_let_go_owed()
             tf.st.text_input(text_paste, got.text, 0, 0, now)
             tf.st.bump_app_edit()

@@ -356,12 +356,21 @@ pub fn Tester::replay_frames(self : Tester, log : String) -> Array[(Int, String,
     if drawhash_fields(v) is Some(_) {
       break
     }
-    if utf16::find(v, "ENV ") is Some(_) {
+    if utf16::find(v, "ENV ") is Some(_) && clip_of_line(v) is Option::None {
       replay_env(self.fake, v)
     }
   }
   for v in log.split("\n") {
     let line = v
+    // the clipboard as the app took it, given again at its place: the frame after it takes it (device.pion);
+    // before the others, whose marks its words and paths may hold
+    match clip_of_line(line) {
+      Some(clip) => {
+        fake_clip_give(self.fake, clip)
+        continue
+      }
+      Option::None => ()
+    }
     // what the host gave between two frames, handed on at its place (inputrec.pion)
     if utf16::find(line, "ENV ") is Some(_) {
       replay_env(self.fake, line)
@@ -389,14 +398,6 @@ pub fn Tester::replay_frames(self : Tester, log : String) -> Array[(Int, String,
         continue
       }
       None => ()
-    }
-    // the clipboard as the app took it, given again at its place: the frame after it takes it (device.pion)
-    match clip_of_line(line) {
-      Some(clip) => {
-        fake_clip_give(self.fake, clip)
-        continue
-      }
-      Option::None => ()
     }
     // a native call's answer as the app took it, given again at its place: told there, as the host's event that brought
     // it (native.pion's fake_native_due)
