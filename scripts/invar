@@ -6908,6 +6908,7 @@ def cmd_web(args):
     opt_minify_js = getattr(args, "minify_js", False)
     opt_no_minify_js = getattr(args, "no_minify_js", False)
     opt_precompress = bool(getattr(args, "precompress", False))
+    opt_no_size_report = bool(getattr(args, "no_size_report", False))
 
     if args.web_action == "build":
         out_dir = os.path.abspath(args.out) if args.out else os.path.join(INVAR_ROOT, "target", "web-dist")
@@ -6933,7 +6934,7 @@ def cmd_web(args):
             js_minify_skip_reason=js_skip_reason,
             boot_cfg=boot_cfg,
             precompress=opt_precompress,
-            report_sizes=not _web_report_discarded(),
+            report_sizes=(not opt_no_size_report and not _web_report_discarded()),
         )
         if res.get("ok") and out_wasm and os.path.isfile(res["wasm_file"]):
             forbidden_post = _web_managed_non_wasm_paths(pkg_dir, out_dir, pkg_name, extra_rels=extra_managed_rels, precompress=opt_precompress)
@@ -6945,7 +6946,8 @@ def cmd_web(args):
             emit_json(res)
         else:
             if res["ok"]:
-                print(f"Built {res['wasm_file']} ({res['raw_bytes']} B raw, {res['gzip_bytes']} B gzip, {res['imports_total']} imports, 0 missing)")
+                gz_note = f", {res['gzip_bytes']} B gzip" if res.get("gzip_bytes") is not None else ""
+                print(f"Built {res['wasm_file']} ({res['raw_bytes']} B raw{gz_note}, {res['imports_total']} imports, 0 missing)")
             else:
                 print(f"invar web build FAILED: {res.get('error') or res.get('imports_missing')}", file=sys.stderr)
         return 0 if res["ok"] else 1
@@ -6978,6 +6980,7 @@ def cmd_web(args):
                 minify_js=bool(opt_minify_js),
                 require_minify_js=bool(opt_minify_js),
                 boot_cfg=boot_cfg,
+                report_sizes=(not opt_no_size_report and not _web_report_discarded()),
             )
             if node and res.get("ok") and res.get("js_minify_ran"):
                 for wf in WEB_DIST_RUNTIME_FILES:
@@ -7004,8 +7007,8 @@ def cmd_web(args):
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
     # dev server
-    if prebuilt_wasm or out_wasm or opt_precompress:
-        err = {"ok": False, "error": "--prebuilt-wasm, --out-wasm, and --precompress are not supported with `invar web dev`"}
+    if prebuilt_wasm or out_wasm or opt_precompress or opt_no_size_report:
+        err = {"ok": False, "error": "--prebuilt-wasm, --out-wasm, --precompress, and --no-size-report are not supported with `invar web dev`"}
         emit_json(err) if args.json else print(err["error"], file=sys.stderr)
         return 1
     out_dir = os.path.abspath(args.out) if args.out else os.path.join(INVAR_ROOT, "target", "web-dev")
@@ -10269,10 +10272,16 @@ def build_parser():
         action="store_true",
         help="Only use wasm-opt and esbuild when set via PION_WASM_OPT and INVAR_ESBUILD. Skip Brotli.",
     )
-    sp.add_argument(
+    precomp_grp = sp.add_mutually_exclusive_group()
+    precomp_grp.add_argument(
         "--precompress",
         action="store_true",
         help="Emit .gz (level 9) and .br (brotli -q 11, when available) sidecars alongside compressible dist assets",
+    )
+    precomp_grp.add_argument(
+        "--no-size-report",
+        action="store_true",
+        help="Skip computing gzip/brotli wasm sizes (gzip_bytes and brotli_bytes are null in --json; incompatible with --precompress)",
     )
     sp.add_argument("--json", action="store_true", help="Output structured JSON")
     sp.set_defaults(func=cmd_web)

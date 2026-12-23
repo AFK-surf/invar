@@ -1615,11 +1615,12 @@ print('OK: a rewritten _headers is kept; untouched stale files are removed')
   "retryText": "Try again"
 }
 EOF
-    "$INVAR" web build --pkg "$BOOT_WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --json > "$TMP/boot_res.json"
+    "$INVAR" web build --pkg "$BOOT_WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --no-size-report --json > "$TMP/boot_res.json"
     assert_py "
 import json, os, sys
 res = json.load(open(sys.argv[1]))
 assert res['ok'] is True, res
+assert res['gzip_bytes'] is None and res['brotli_bytes'] is None, f'--no-size-report must leave sizes null: {res}'
 assert res.get('boot_icon') == 'boot-icon.svg', res
 out = sys.argv[2]
 assert os.path.isfile(os.path.join(out, 'boot-icon.svg')), 'boot-icon.svg copied'
@@ -1642,7 +1643,7 @@ assert '\"stoppedTitle\":\"Stopped <here>\"' in idx, 'custom stopped title in th
   "loadingText": "<img src=x onerror=alert(1)></script>"
 }
 EOF
-    "$INVAR" web build --pkg "$BOOT_WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --boot-config "$TMP/boot_xss.json" --json > "$TMP/boot_xss_res.json"
+    "$INVAR" web build --pkg "$BOOT_WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --boot-config "$TMP/boot_xss.json" --no-size-report --json > "$TMP/boot_xss_res.json"
     assert_py "
 import json, os, sys
 res = json.load(open(sys.argv[1]))
@@ -1669,7 +1670,7 @@ assert '</script>\"' not in idx, 'script breakout escaped in JSON config'
         exit 1
       fi
     done
-    "$INVAR" web build --pkg "$BOOT_WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --title "Override App" --boot-accent "var(--brand)" --boot-bg-light "transparent" --json > "$TMP/boot_override.json"
+    "$INVAR" web build --pkg "$BOOT_WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --title "Override App" --boot-accent "var(--brand)" --boot-bg-light "transparent" --no-size-report --json > "$TMP/boot_override.json"
     assert_py "
 import os, sys
 idx = open(os.path.join(sys.argv[1], 'index.html'), encoding='utf-8').read()
@@ -1677,20 +1678,20 @@ assert '<title>Override App</title>' in idx and '<div id=\"boot-t\">Override App
 assert '--ac:var(--brand)' in idx and '--b:transparent' in idx
 " "$BOOT_OUT"
     # Re-passing --boot-icon pointing at out_dir/boot-icon.svg must not crash with SameFileError.
-    "$INVAR" web build --pkg "$BOOT_WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --boot-icon "$BOOT_OUT/boot-icon.svg" --json > "$TMP/boot_same_icon.json"
+    "$INVAR" web build --pkg "$BOOT_WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --boot-icon "$BOOT_OUT/boot-icon.svg" --no-size-report --json > "$TMP/boot_same_icon.json"
     assert_py "import json,sys; r=json.load(open(sys.argv[1])); assert r['ok'] is True and r.get('boot_icon')=='boot-icon.svg', r" "$TMP/boot_same_icon.json"
     # External --boot-config outside pkg_dir referencing sibling ./ext-logo.svg must resolve cleanly.
     mkdir -p "$TMP/ext-boot"
     cp "$BOOT_WEB_DIR/web/icon.svg" "$TMP/ext-boot/ext-logo.svg"
     printf '{"title":"External Cfg","icon":"./ext-logo.svg"}\n' > "$TMP/ext-boot/boot.json"
-    "$INVAR" web build --pkg "$BOOT_WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --boot-config "$TMP/ext-boot/boot.json" --json > "$TMP/boot_ext_cfg.json"
+    "$INVAR" web build --pkg "$BOOT_WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --boot-config "$TMP/ext-boot/boot.json" --no-size-report --json > "$TMP/boot_ext_cfg.json"
     assert_py "import json,sys; r=json.load(open(sys.argv[1])); assert r['ok'] is True and r.get('boot_icon')=='boot-icon.svg', r" "$TMP/boot_ext_cfg.json"
 
     # Tier 2: custom <pkg>/web/index.html only substitutes explicit placeholders + wasm name, never clobbering bespoke SEO meta, nested #boot-t, or custom <noscript>.
     cat > "$BOOT_WEB_DIR/web/index.html" <<'EOF'
 <!doctype html><html><head><title>{{TITLE}}</title><meta name="description" content="My bespoke SEO"><link rel="icon" href="{{BOOT_ICON}}"></head><body><div id="boot-t"><div class="logo"></div><span>{{BOOT_TITLE}}</span></div><div data-wasm="{{WASM_URL}}"></div><noscript><p>Please <a href="/help">enable JS</a></p></noscript></body></html>
 EOF
-    "$INVAR" web build --pkg "$BOOT_WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --title 'Custom "Shell" & Co' --json > "$TMP/boot_custom_html.json"
+    "$INVAR" web build --pkg "$BOOT_WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --title 'Custom "Shell" & Co' --no-size-report --json > "$TMP/boot_custom_html.json"
     assert_py "
 import json, os, sys
 res = json.load(open(sys.argv[1]))
@@ -1726,7 +1727,7 @@ if shutil.which('brotli') and res.get('brotli_bytes') is not None:
         dec = subprocess.check_output(['brotli', '-dc', os.path.join(out, br)])
         assert dec == open(os.path.join(out, rel), 'rb').read(), f'br mismatch on {rel}'
 " "$TMP/boot_precompress.json" "$BOOT_OUT"
-    "$INVAR" web build --pkg "$BOOT_WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --json > "$TMP/boot_no_precompress.json"
+    "$INVAR" web build --pkg "$BOOT_WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --no-size-report --json > "$TMP/boot_no_precompress.json"
     assert_py "
 import json, os, sys
 res = json.load(open(sys.argv[1]))
@@ -2128,7 +2129,7 @@ open(out, 'w', encoding='utf-8').write('/*partial*/\\n')
     js_out = os.path.join(td, "js_min_out")
     e_esb = base_env.copy()
     e_esb["INVAR_ESBUILD"] = esb_spy
-    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", js_out, "--prebuilt-wasm", my_web_wasm, "--json"], e_esb)
+    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", js_out, "--prebuilt-wasm", my_web_wasm, "--no-size-report", "--json"], e_esb)
     assert rc == 0 and d["ok"] is True and d["js_minify_ran"] is True and "js_minify_skipped" not in d, f"esbuild minify failed: {d}"
     assert d["js_bytes"] < orig_js_total, f"expected smaller js_bytes ({d['js_bytes']} vs {orig_js_total})"
     for f in orig_js_files:
@@ -2156,20 +2157,20 @@ open(out, 'w', encoding='utf-8').write('/*partial*/\\n')
 
     # --no-minify-js & INVAR_WEB_JS_MINIFY=0 skip esbuild
     open(esb_log, "w").close()
-    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", js_out, "--prebuilt-wasm", my_web_wasm, "--no-minify-js", "--json"], e_esb)
+    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", js_out, "--prebuilt-wasm", my_web_wasm, "--no-minify-js", "--no-size-report", "--json"], e_esb)
     assert rc == 0 and d["ok"] is True and d["js_minify_ran"] is False and d.get("js_minify_skipped") == "--no-minify-js", f"--no-minify-js wrong: {d}"
     assert d["js_bytes"] == orig_js_total and open(esb_log, encoding="utf-8").read().splitlines() == []
 
     e_nojs = e_esb.copy()
     e_nojs["INVAR_WEB_JS_MINIFY"] = "0"
-    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", js_out, "--prebuilt-wasm", my_web_wasm, "--json"], e_nojs)
+    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", js_out, "--prebuilt-wasm", my_web_wasm, "--no-size-report", "--json"], e_nojs)
     assert rc == 0 and d["ok"] is True and d["js_minify_ran"] is False and d.get("js_minify_skipped") == "INVAR_WEB_JS_MINIFY=0", f"INVAR_WEB_JS_MINIFY=0 wrong: {d}"
     assert open(esb_log, encoding="utf-8").read().splitlines() == []
 
     # Missing esbuild degrades gracefully for default release build, but explicit --minify-js fails closed
     e_miss_esb = base_env.copy()
     e_miss_esb["PATH"] = node_only_bin
-    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", js_out, "--prebuilt-wasm", my_web_wasm, "--json"], e_miss_esb)
+    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", js_out, "--prebuilt-wasm", my_web_wasm, "--no-size-report", "--json"], e_miss_esb)
     assert rc == 0 and d["ok"] is True and d["js_minify_ran"] is False and d.get("js_minify_skipped") == "esbuild not found", f"missing esbuild wrong: {d}"
     host_before_req = hashlib.sha256(open(os.path.join(js_out, "host.js"), "rb").read()).hexdigest()
     rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", js_out, "--prebuilt-wasm", my_web_wasm, "--minify-js", "--json"], e_miss_esb)
@@ -2190,15 +2191,15 @@ open(out, 'w', encoding='utf-8').write('/*partial*/\\n')
 
     # --debug skips JS minification by default, --debug --minify-js enables it
     open(esb_log, "w").close()
-    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", js_out, "--prebuilt-wasm", my_web_wasm, "--debug", "--json"], e_esb)
+    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", js_out, "--prebuilt-wasm", my_web_wasm, "--debug", "--no-size-report", "--json"], e_esb)
     assert rc == 0 and d["ok"] is True and d["js_minify_ran"] is False and open(esb_log, encoding="utf-8").read().splitlines() == []
-    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", js_out, "--prebuilt-wasm", my_web_wasm, "--debug", "--minify-js", "--json"], e_esb)
+    rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", js_out, "--prebuilt-wasm", my_web_wasm, "--debug", "--minify-js", "--no-size-report", "--json"], e_esb)
     esb_lines2 = open(esb_log, encoding="utf-8").read().splitlines()
     assert rc == 0 and d["ok"] is True and d["js_minify_ran"] is True and len(esb_lines2) == len(orig_js_files)
     assert set(esb_lines2) == set(orig_js_files)
 
     # invar web check --minify-js validates minified JS with node --check
-    rc, d, _ = run_cli(["web", "check", "--pkg", tiny_pkg, "--prebuilt-wasm", my_web_wasm, "--minify-js", "--json"], e_esb)
+    rc, d, _ = run_cli(["web", "check", "--pkg", tiny_pkg, "--prebuilt-wasm", my_web_wasm, "--minify-js", "--no-size-report", "--json"], e_esb)
     assert rc == 0 and d["ok"] is True and d["js_minify_ran"] is True and d["js_errors"] == [], f"web check --minify-js failed: {d}"
 
     # invar doctor reports web.esbuild & web.wasm_opt and flags invalid overrides
