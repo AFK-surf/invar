@@ -26,7 +26,15 @@
 #include <dwmapi.h>
 #include <dxgi1_2.h>
 #include <roapi.h>
+#include <windows.ui.h>
 #include <windows.ui.viewmanagement.h>
+#include <windows.ui.composition.h>
+#include <windows.ui.composition.desktop.h>
+#include <windows.ui.composition.interop.h>
+#include <windows.graphics.effects.interop.h>
+#include <DispatcherQueue.h>
+#include <d2d1effects.h>
+#include <asyncinfo.h>
 #include <wrl.h>
 #include <wrl/wrappers/corewrappers.h>
 #include <math.h>
@@ -747,6 +755,362 @@ static void test_thread_exit(void) {
   mb_win_panel_backdrop_test_set_dtor_cb(NULL);
 }
 
+static COLORREF probe_bg_color = RGB(255, 255, 255);
+
+static LRESULT CALLBACK probe_bg_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+  switch (msg) {
+    case WM_ERASEBKGND: {
+      RECT r;
+      GetClientRect(h, &r);
+      HBRUSH b = CreateSolidBrush(probe_bg_color);
+      FillRect((HDC)wp, &r, b);
+      DeleteObject(b);
+      return 1;
+    }
+    case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+  }
+  return DefWindowProcW(h, msg, wp, lp);
+}
+
+static void test_backdrop_effect(int bx, int by) {
+  using namespace Microsoft::WRL;
+  using Microsoft::WRL::Wrappers::HStringReference;
+  namespace comp = ABI::Windows::UI::Composition;
+  namespace fx = ABI::Windows::Graphics::Effects;
+  namespace foundation = ABI::Windows::Foundation;
+  namespace system_api = ABI::Windows::System;
+
+  HRESULT ro_hr = RoInitialize(RO_INIT_SINGLETHREADED);
+  CHECK(SUCCEEDED(ro_hr), "RoInitialize for backdrop effect test");
+  if (FAILED(ro_hr)) return;
+
+  {
+    ComPtr<system_api::IDispatcherQueueStatics> queues;
+    ComPtr<system_api::IDispatcherQueue> queue;
+    CHECK(SUCCEEDED(RoGetActivationFactory(HStringReference(RuntimeClass_Windows_System_DispatcherQueue).Get(),
+                                           IID_PPV_ARGS(&queues))) &&
+              SUCCEEDED(queues->GetForCurrentThread(&queue)) && queue,
+          "dispatcher queue present for backdrop effect test");
+
+    ComPtr<IInspectable> comp_inst;
+    ComPtr<comp::ICompositor> compositor;
+    HRESULT hr = RoActivateInstance(HStringReference(RuntimeClass_Windows_UI_Composition_Compositor).Get(), &comp_inst);
+    CHECK(SUCCEEDED(hr) && SUCCEEDED(comp_inst.As(&compositor)), "compositor created for backdrop effect test");
+
+    ComPtr<comp::ICompositionEffectSourceParameterFactory> parameters;
+    ComPtr<comp::ICompositionEffectSourceParameter> parameter;
+    HStringReference key(L"Backdrop");
+    hr = RoGetActivationFactory(
+        HStringReference(RuntimeClass_Windows_UI_Composition_CompositionEffectSourceParameter).Get(),
+        IID_PPV_ARGS(&parameters));
+    CHECK(SUCCEEDED(hr) && SUCCEEDED(parameters->Create(key.Get(), &parameter)), "backdrop source parameter created");
+
+    ComPtr<IUnknown> raw_effect;
+    ComPtr<fx::IGraphicsEffect> root_effect;
+    ComPtr<fx::IGraphicsEffectD2D1Interop> sat_fx;
+    if (parameter) {
+      hr = mb_win_panel_backdrop_test_create_effect(parameter.Get(), &raw_effect);
+      CHECK(SUCCEEDED(hr) && raw_effect && SUCCEEDED(raw_effect.As(&root_effect)) &&
+                SUCCEEDED(raw_effect.As(&sat_fx)),
+            "backdrop effect graph created");
+    }
+
+    if (sat_fx) {
+      GUID id = {};
+      UINT count = 0;
+      fx::GRAPHICS_EFFECT_PROPERTY_MAPPING map = fx::GRAPHICS_EFFECT_PROPERTY_MAPPING_UNKNOWN;
+      CHECK(SUCCEEDED(sat_fx->GetEffectId(&id)) && IsEqualGUID(id, CLSID_D2D1Saturation),
+            "root effect is CLSID_D2D1Saturation");
+      CHECK(SUCCEEDED(sat_fx->GetPropertyCount(&count)) && count == 1, "saturation has 1 property");
+      CHECK(SUCCEEDED(sat_fx->GetNamedPropertyMapping(L"Saturation", &count, &map)) && count == 0 &&
+                map == fx::GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT,
+            "Saturation property maps directly to index 0");
+      ComPtr<foundation::IPropertyValue> prop;
+      foundation::PropertyType ptype = foundation::PropertyType_Empty;
+      FLOAT sat_val = -1.0f;
+      CHECK(SUCCEEDED(sat_fx->GetProperty(0, &prop)) && prop && SUCCEEDED(prop->get_Type(&ptype)) &&
+                ptype == foundation::PropertyType_Single && SUCCEEDED(prop->GetSingle(&sat_val)) && sat_val == 1.0f,
+            "saturation amount is Single 1.0f");
+      prop.Reset();
+      CHECK(sat_fx->GetProperty(1, &prop) == E_BOUNDS, "saturation property index 1 is E_BOUNDS");
+
+      CHECK(SUCCEEDED(sat_fx->GetSourceCount(&count)) && count == 1, "saturation has 1 source");
+      ComPtr<fx::IGraphicsEffectSource> blur_src;
+      ComPtr<fx::IGraphicsEffectD2D1Interop> blur_fx;
+      CHECK(SUCCEEDED(sat_fx->GetSource(0, &blur_src)) && blur_src && SUCCEEDED(blur_src.As(&blur_fx)),
+            "saturation source is GaussianBlur interop effect");
+      blur_src.Reset();
+      CHECK(sat_fx->GetSource(1, &blur_src) == E_BOUNDS, "saturation source index 1 is E_BOUNDS");
+
+      if (blur_fx) {
+        CHECK(SUCCEEDED(blur_fx->GetEffectId(&id)) && IsEqualGUID(id, CLSID_D2D1GaussianBlur),
+              "blur effect is CLSID_D2D1GaussianBlur");
+        CHECK(SUCCEEDED(blur_fx->GetPropertyCount(&count)) && count == 3, "blur has 3 properties");
+
+        CHECK(SUCCEEDED(blur_fx->GetNamedPropertyMapping(L"BlurAmount", &count, &map)) &&
+                  count == D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION &&
+                  map == fx::GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT,
+              "BlurAmount maps directly to STANDARD_DEVIATION");
+        CHECK(SUCCEEDED(blur_fx->GetNamedPropertyMapping(L"Optimization", &count, &map)) &&
+                  count == D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION &&
+                  map == fx::GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT,
+              "Optimization maps directly to OPTIMIZATION");
+        CHECK(SUCCEEDED(blur_fx->GetNamedPropertyMapping(L"BorderMode", &count, &map)) &&
+                  count == D2D1_GAUSSIANBLUR_PROP_BORDER_MODE &&
+                  map == fx::GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT,
+              "BorderMode maps directly to BORDER_MODE");
+        CHECK(blur_fx->GetNamedPropertyMapping(L"UnknownProp", &count, &map) == E_INVALIDARG,
+              "unknown blur property returns E_INVALIDARG");
+
+        FLOAT std_dev = -1.0f;
+        UINT32 opt_val = 999, border_val = 999;
+        CHECK(SUCCEEDED(blur_fx->GetProperty(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, &prop)) && prop &&
+                  SUCCEEDED(prop->get_Type(&ptype)) && ptype == foundation::PropertyType_Single &&
+                  SUCCEEDED(prop->GetSingle(&std_dev)) && std_dev == 30.0f,
+              "blur standard deviation is Single 30.0f");
+        prop.Reset();
+        CHECK(SUCCEEDED(blur_fx->GetProperty(D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION, &prop)) && prop &&
+                  SUCCEEDED(prop->get_Type(&ptype)) && ptype == foundation::PropertyType_UInt32 &&
+                  SUCCEEDED(prop->GetUInt32(&opt_val)) && opt_val == (UINT32)D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED,
+              "blur optimization is UInt32 BALANCED");
+        prop.Reset();
+        CHECK(SUCCEEDED(blur_fx->GetProperty(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, &prop)) && prop &&
+                  SUCCEEDED(prop->get_Type(&ptype)) && ptype == foundation::PropertyType_UInt32 &&
+                  SUCCEEDED(prop->GetUInt32(&border_val)) && border_val == (UINT32)D2D1_BORDER_MODE_HARD,
+              "blur border mode is UInt32 HARD");
+        prop.Reset();
+        CHECK(blur_fx->GetProperty(3, &prop) == E_BOUNDS, "blur property index 3 is E_BOUNDS");
+
+        CHECK(SUCCEEDED(blur_fx->GetSourceCount(&count)) && count == 1, "blur has 1 source");
+        ComPtr<fx::IGraphicsEffectSource> leaf_src;
+        ComPtr<IUnknown> leaf_id, param_id;
+        CHECK(SUCCEEDED(blur_fx->GetSource(0, &leaf_src)) && leaf_src && SUCCEEDED(leaf_src.As(&leaf_id)) &&
+                  SUCCEEDED(parameter.As(&param_id)) && leaf_id.Get() == param_id.Get(),
+              "blur source is the Backdrop parameter");
+        leaf_src.Reset();
+        CHECK(blur_fx->GetSource(1, &leaf_src) == E_BOUNDS, "blur source index 1 is E_BOUNDS");
+      }
+    }
+
+    ComPtr<comp::ICompositionEffectFactory> factory;
+    if (compositor && root_effect) {
+      hr = compositor->CreateEffectFactory(root_effect.Get(), &factory);
+      CHECK(SUCCEEDED(hr) && factory, "CreateEffectFactory compiles GaussianBlur -> Saturation");
+      if (factory) {
+        comp::CompositionEffectFactoryLoadStatus state = comp::CompositionEffectFactoryLoadStatus_Pending;
+        double start = now_ms();
+        while (SUCCEEDED(factory->get_LoadStatus(&state)) &&
+               state == comp::CompositionEffectFactoryLoadStatus_Pending && now_ms() - start < 3000.0) {
+          pump_for(10);
+        }
+        HRESULT ext_err = S_OK;
+        if (state != comp::CompositionEffectFactoryLoadStatus_Success) factory->get_ExtendedError(&ext_err);
+        printf("win_round_panel: effect factory load status %d (ext 0x%08lx) after %.0f ms\n", (int)state,
+               (unsigned long)ext_err, now_ms() - start);
+        CHECK(state == comp::CompositionEffectFactoryLoadStatus_Success,
+              "effect factory load status is Success");
+      }
+    }
+
+    // Pixel check: render a crisp 160x120 black|white vertical step inside a ContainerVisual and
+    // place a SpriteVisual using the exact effect graph (GaussianBlur -> Saturation) with a
+    // CreateBackdropBrush() source on top. Using in-tree ColorBrush visuals + BackdropBrush works
+    // on both hardware and software CI adapters (unlike HostBackdropBrush on the basic driver).
+    const int bw = 160, bh = 120;
+    WNDCLASSW bg_wc = {};
+    bg_wc.lpfnWndProc = probe_bg_proc;
+    bg_wc.hInstance = GetModuleHandleW(NULL);
+    bg_wc.lpszClassName = L"InvarBlurProbeBg";
+    RegisterClassW(&bg_wc);
+
+    WNDCLASSW wc = {};
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = L"InvarBlurProbe";
+    RegisterClassW(&wc);
+
+    // Own probe by bg (both WS_EX_TOPMOST) so Win32 keeps probe strictly above bg in Z-order.
+    // Start bg white so an uncommitted probe reads 255 instead of passing off as black.
+    probe_bg_color = RGB(255, 255, 255);
+    HWND bg = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, bg_wc.lpszClassName, L"", WS_POPUP,
+                              bx - 16, by - 16, bw + 32, bh + 32, NULL, NULL, bg_wc.hInstance, NULL);
+    CHECK(bg != NULL, "blur probe background window created");
+    if (bg) {
+      ShowWindow(bg, SW_SHOWNOACTIVATE);
+      SetWindowPos(bg, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+      UpdateWindow(bg);
+    }
+
+    HWND probe = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+                                 wc.lpszClassName, L"", WS_POPUP, bx, by, bw, bh, bg, NULL, wc.hInstance, NULL);
+    CHECK(probe != NULL, "blur probe window created");
+
+    auto wait_commit = [&](const char *tag) {
+      ComPtr<comp::ICompositor5> comp5;
+      if (compositor && SUCCEEDED(compositor.As(&comp5))) {
+        ComPtr<foundation::IAsyncAction> action;
+        HRESULT chr = comp5->RequestCommitAsync(&action);
+        if (SUCCEEDED(chr) && action) {
+          ComPtr<foundation::IAsyncInfo> info;
+          if (SUCCEEDED(action.As(&info))) {
+            foundation::AsyncStatus st = foundation::AsyncStatus::Started;
+            double start = now_ms();
+            while (SUCCEEDED(info->get_Status(&st)) && st == foundation::AsyncStatus::Started &&
+                   now_ms() - start < 1500.0) {
+              pump_for(10);
+            }
+            printf("win_round_panel: blur probe commit (%s) hr=0x%08lx status=%d after %.0f ms\n", tag,
+                   (unsigned long)chr, (int)st, now_ms() - start);
+          }
+        } else {
+          printf("win_round_panel: blur probe RequestCommitAsync (%s) hr=0x%08lx\n", tag, (unsigned long)chr);
+        }
+      }
+      for (int i = 0; i < 6; ++i) {
+        DwmFlush();
+        pump_for(40);
+      }
+    };
+
+    ComPtr<comp::Desktop::ICompositorDesktopInterop> desktop_interop;
+    ComPtr<comp::Desktop::IDesktopWindowTarget> desktop_target;
+    ComPtr<comp::ICompositionTarget> comp_target;
+    ComPtr<comp::IContainerVisual> root_container;
+    ComPtr<comp::IVisual> root_visual;
+    ComPtr<comp::IVisualCollection> children;
+    ComPtr<comp::ICompositionColorBrush> black_brush, white_brush;
+    ComPtr<comp::ICompositionBrush> black_in, white_in;
+    ComPtr<comp::ISpriteVisual> left_sprite, right_sprite, blur_sprite;
+    ComPtr<comp::IVisual> left_visual, right_visual, blur_visual;
+    ComPtr<comp::ICompositor2> comp2;
+    ComPtr<comp::ICompositionBackdropBrush> backdrop_brush;
+    ComPtr<comp::ICompositionBrush> input_brush, output_brush;
+    ComPtr<comp::ICompositionEffectBrush> effect_brush;
+
+    if (probe && compositor && factory) {
+      hr = compositor.As(&desktop_interop);
+      if (SUCCEEDED(hr)) hr = desktop_interop->CreateDesktopWindowTarget(probe, FALSE, &desktop_target);
+      if (SUCCEEDED(hr)) hr = desktop_target.As(&comp_target);
+      if (SUCCEEDED(hr)) hr = compositor->CreateContainerVisual(&root_container);
+      if (SUCCEEDED(hr)) hr = root_container.As(&root_visual);
+      if (SUCCEEDED(hr)) hr = root_visual->put_Size(foundation::Numerics::Vector2{(float)bw, (float)bh});
+      if (SUCCEEDED(hr)) hr = root_container->get_Children(&children);
+
+      const ABI::Windows::UI::Color black = {255, 0, 0, 0};
+      const ABI::Windows::UI::Color white = {255, 255, 255, 255};
+      if (SUCCEEDED(hr)) hr = compositor->CreateColorBrushWithColor(black, &black_brush);
+      if (SUCCEEDED(hr)) hr = compositor->CreateColorBrushWithColor(white, &white_brush);
+      if (SUCCEEDED(hr)) hr = black_brush.As(&black_in);
+      if (SUCCEEDED(hr)) hr = white_brush.As(&white_in);
+
+      if (SUCCEEDED(hr)) hr = compositor->CreateSpriteVisual(&left_sprite);
+      if (SUCCEEDED(hr)) hr = left_sprite.As(&left_visual);
+      if (SUCCEEDED(hr)) hr = left_visual->put_Size(foundation::Numerics::Vector2{(float)(bw / 2), (float)bh});
+      if (SUCCEEDED(hr)) hr = left_sprite->put_Brush(black_in.Get());
+
+      if (SUCCEEDED(hr)) hr = compositor->CreateSpriteVisual(&right_sprite);
+      if (SUCCEEDED(hr)) hr = right_sprite.As(&right_visual);
+      if (SUCCEEDED(hr)) hr = right_visual->put_Offset(foundation::Numerics::Vector3{(float)(bw / 2), 0.0f, 0.0f});
+      if (SUCCEEDED(hr)) hr = right_visual->put_Size(foundation::Numerics::Vector2{(float)(bw / 2), (float)bh});
+      if (SUCCEEDED(hr)) hr = right_sprite->put_Brush(white_in.Get());
+
+      if (SUCCEEDED(hr)) hr = children->InsertAtTop(left_visual.Get());
+      if (SUCCEEDED(hr)) hr = children->InsertAtTop(right_visual.Get());
+      if (SUCCEEDED(hr)) hr = comp_target->put_Root(root_visual.Get());
+      printf("win_round_panel: blur probe base attach hr 0x%08lx\n", (unsigned long)hr);
+      CHECK(SUCCEEDED(hr), "blur probe base step visual tree attached");
+
+      if (SUCCEEDED(hr)) {
+        ShowWindow(probe, SW_SHOWNOACTIVATE);
+        SetWindowPos(probe, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        wait_commit("base");
+
+        HWND prev = GetWindow(probe, GW_HWNDPREV);
+        wchar_t prev_cls[64] = {};
+        if (prev) GetClassNameW(prev, prev_cls, 63);
+        RECT wr = {};
+        GetWindowRect(probe, &wr);
+        printf("win_round_panel: blur probe rect=(%ld,%ld,%ld,%ld) vis=%d prev=%p(%ls)\n", wr.left, wr.top, wr.right,
+               wr.bottom, IsWindowVisible(probe), (void *)prev, prev_cls);
+
+        const int ry = by + bh / 2;
+        Shot base_shot = {};
+        if (shot_take(&base_shot, bx - 16, by, bw + 32, bh)) {
+          double u_out = shot_luma(&base_shot, bx - 8, ry);
+          double u_left = shot_luma(&base_shot, bx + bw / 2 - 4, ry);
+          double u_right = shot_luma(&base_shot, bx + bw / 2 + 4, ry);
+          printf("win_round_panel: blur probe unblurred step: outside=%.1f left=%.1f right=%.1f\n", u_out, u_left,
+                 u_right);
+          CHECK(u_out > 235.0, "blur probe background starts white");
+          CHECK(u_left < 20.0 && u_right > 235.0, "blur probe base step renders sharp black|white");
+          free(base_shot.px);
+        } else {
+          CHECK(0, "blur probe base screen captured");
+        }
+
+        // Now turn bg black so SOFT border bleed would visibly darken the white right edge.
+        probe_bg_color = RGB(0, 0, 0);
+        if (bg) {
+          InvalidateRect(bg, NULL, TRUE);
+          UpdateWindow(bg);
+        }
+        hr = compositor.As(&comp2);
+        if (SUCCEEDED(hr)) hr = comp2->CreateBackdropBrush(&backdrop_brush);
+        if (SUCCEEDED(hr)) hr = backdrop_brush.As(&input_brush);
+        if (SUCCEEDED(hr)) hr = factory->CreateBrush(&effect_brush);
+        if (SUCCEEDED(hr)) hr = effect_brush->SetSourceParameter(key.Get(), input_brush.Get());
+        if (SUCCEEDED(hr)) hr = effect_brush.As(&output_brush);
+        if (SUCCEEDED(hr)) hr = compositor->CreateSpriteVisual(&blur_sprite);
+        if (SUCCEEDED(hr)) hr = blur_sprite.As(&blur_visual);
+        if (SUCCEEDED(hr)) hr = blur_visual->put_Size(foundation::Numerics::Vector2{(float)bw, (float)bh});
+        if (SUCCEEDED(hr)) hr = blur_sprite->put_Brush(output_brush.Get());
+        if (SUCCEEDED(hr)) hr = children->InsertAtTop(blur_visual.Get());
+        printf("win_round_panel: blur probe overlay attach hr 0x%08lx\n", (unsigned long)hr);
+        CHECK(SUCCEEDED(hr), "blur probe effect overlay attached");
+
+        if (SUCCEEDED(hr)) {
+          wait_commit("overlay");
+          Shot shot = {};
+          int read_ok = shot_take(&shot, bx, by, bw, bh);
+          CHECK(read_ok, "blur probe screen captured");
+          if (read_ok) {
+            const int mid = bw / 2;
+            const int xs[] = {2, 20, 44, 64, 76, 80, 84, 96, 116, 140, 157};
+            printf("win_round_panel: blur probe luma row y=%d:", bh / 2);
+            for (int x : xs) printf(" x%d=%.1f", x, shot_luma(&shot, bx + x, ry));
+            printf("\n");
+            shot_say(&shot, bx + 2, ry, "blur probe left edge");
+            shot_say(&shot, bx + mid, ry, "blur probe step center");
+            shot_say(&shot, bx + bw - 3, ry, "blur probe right edge");
+
+            double left_edge = shot_luma(&shot, bx + 2, ry);
+            double left_mid = shot_luma(&shot, bx + mid - 4, ry);
+            double right_mid = shot_luma(&shot, bx + mid + 4, ry);
+            double right_edge = shot_luma(&shot, bx + bw - 3, ry);
+            CHECK(left_edge < 45.0, "blur probe left edge stays dark");
+            CHECK(left_mid > 60.0 && left_mid < 195.0, "blur mixes white into pixels left of step");
+            CHECK(right_mid > 60.0 && right_mid < 195.0, "blur mixes black into pixels right of step");
+            CHECK(right_mid > left_mid, "blur transitions upward across black|white step");
+            CHECK(right_edge > 210.0, "hard border mode keeps white right edge bright (no transparent bleed)");
+            free(shot.px);
+          }
+        }
+      }
+    }
+
+    if (comp_target) {
+      comp_target->put_Root(nullptr);
+      ComPtr<foundation::IClosable> close;
+      if (SUCCEEDED(comp_target.As(&close))) close->Close();
+    }
+    if (probe) DestroyWindow(probe);
+    if (bg) DestroyWindow(bg);
+    UnregisterClassW(wc.lpszClassName, wc.hInstance);
+    UnregisterClassW(bg_wc.lpszClassName, bg_wc.hInstance);
+  }
+  RoUninitialize();
+}
+
 int main(int argc, char **argv) {
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   if (argc == 7 && strcmp(argv[1], "--under") == 0) {
@@ -1010,6 +1374,7 @@ int main(int argc, char **argv) {
   CloseHandle(pi.hProcess);
   CloseHandle(ready);
   CloseHandle(click_evt);
+  test_backdrop_effect(px + (pw - 160) / 2, py + (ph - 120) / 2);
   if (!failed) printf("win_round_panel: ok\n");
   return failed;
 }
