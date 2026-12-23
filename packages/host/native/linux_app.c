@@ -5268,16 +5268,21 @@ double mb_host_thread_cpu_ms(void) {
   return -1.0;
 }
 
-// The calling thread's voluntary and involuntary context switches and major page faults so far into out[0..2]
-// (@hostapi.thread_rusage); 0: unsupported.
-int mb_host_thread_rusage(double *out) {
+// The calling thread's voluntary and involuntary context switches and major page faults so far into out[0..2], and
+// (when cap >= 4) minor page faults into out[3] (@hostapi.thread_rusage); 0: unsupported or invalid buffer.
+int mb_host_thread_rusage_n(double *out, int32_t cap) {
+  if (!out || cap < 3) return 0;
   struct rusage u;
   if (getrusage(RUSAGE_THREAD, &u) != 0) return 0;
   out[0] = (double)u.ru_nvcsw;
   out[1] = (double)u.ru_nivcsw;
   out[2] = (double)u.ru_majflt;
+  if (cap >= 4) out[3] = (double)u.ru_minflt;
   return 1;
 }
+
+// Legacy 3-slot C ABI wrapper (@hostapi.thread_rusage).
+int mb_host_thread_rusage(double *out) { return mb_host_thread_rusage_n(out, 3); }
 
 // The second field of /proc/<tid>/schedstat (Documentation/scheduler/sched-stats.rst: "<run_ns> <wait_ns>
 // <timeslices>"), the time the thread has waited on a runqueue, into *out_ms; 0 where buf[0..n) is not that.

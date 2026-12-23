@@ -569,8 +569,9 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double, before_driv
   // (the glyphs this host frame has the host draw, every paint of it added up, none for a frame of its looks alone:
   // its worst's, journal.pion)
   paint_glyph_drawn.v = 0
-  // (the thread's context switches and major faults as the frame begins and as its own work ends, where the host says
-  // them: the worst frame's, journal.pion)
+  // (the thread's context switches and page faults as the frame begins and as its own work ends, where the host says
+  // them: the worst frame's, journal.pion; slot 3 cleared to -1.0 so a 3-slot mock leaves it unsaid)
+  frame_rusage_began[3] = -1.0
   let rw = hostapi::thread_rusage(frame_rusage_began)
   // (and the time it has waited on a runqueue, where the host says it: asked again as its work ends only then)
   let rd0 = hostapi::thread_run_delay_ms()
@@ -660,7 +661,12 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double, before_driv
   }
   let t3 = work_now()
   let c3 = work_thread_cpu()
-  let r3 = rw && hostapi::thread_rusage(frame_rusage_ended)
+  let r3 = if rw {
+    frame_rusage_ended[3] = -1.0
+    hostapi::thread_rusage(frame_rusage_ended)
+  } else {
+    false
+  }
   // (asked again only where the frame may be its window's worst, the one frame whose wait the journal keeps: one not
   // away, as journal_frame keeps it, presented or not. The host asked once whether the frame is hidden, for both)
   let frame_hidden = frame_hidden_now()
