@@ -3322,7 +3322,7 @@ fn Ctx::paint_node(self : Ctx, i : Int, alpha_in : Double) -> Unit {
     return
   }
   if n.kind == kind_native {
-    self.paint_native(i, n)
+    self.paint_native(i, n, alpha)
     self.paint_node_line_over(n, own_faint, border_over, ground, border_c, alpha, bg)
     return
   }

@@ -4668,6 +4668,56 @@ static void test_hole_corner_cover(void) {
   if (failed == f0) printf("apple_render_batch_test: hole corner cover ok\n");
 }
 
+// A native view seen in part (slot 11: a fade on its way): its hole takes out as much of what is under it as the view is
+// opaque, half of it at 0.5, by its own pipeline and by the one for any kind; as the fade goes on, the hole's part alone
+// drawn again (the canvas kept) leaves the bytes a cold whole frame does.
+static void test_hole_fades(void) {
+  int f0 = failed;
+  const double W = 200, H = 160, sc = 2;
+  glass_free();
+  mb_render_adaptive_reset();
+  mb_render_init_offscreen(W, H, sc);
+  int tw = (int)off_target.width, th = (int)off_target.height;
+  at_w = W; at_h = H; at_scale = sc; at_through_n = 0;
+  ensure_canvas(rw, tw, th);
+  int saved_no_glass = at_frame_no_glass, saved_no_veil = at_frame_no_veil;
+  at_frame_no_glass = 1; at_frame_no_veil = 1;
+  MBDirty whole = {.told = 1, .whole = 1};
+  MBDirty part = {.told = 1, .n = 1, .r = {{30, 20, 131, 111}}};
+  Scene before = {.W = W, .H = H};
+  const float alphas[] = {1.0f, 0.75f, 0.5f, 0.25f, 0.0f};
+  for (int i = 0; i < 5; i++) {
+    Scene s = {.W = W, .H = H};
+    add(&s, 0, 0, W, H, 0, 1, 1, 1, 0);
+    float *d = add(&s, 30, 20, 130, 110, 9, 1, 1, 1, MB_VIEW_TEX + 3);
+    d[4] = d[36] = d[37] = d[38] = d[39] = 24;
+    d[11] = alphas[i];
+    // (a control over the view, as on a player's bar: drawn whole over the hole)
+    add(&s, 40, 100, 20, 10, 0, 0.2, 0.4, 0.8, 0);
+    int left = (int)lroundf(255.0f * (1.0f - alphas[i]));
+    for (int plain = 0; plain <= 1; plain++) {
+      id<MTLRenderPipelineState> own = kpipe[9];
+      if (plain) kpipe[9] = mpipe;
+      uint8_t *px = enc_frame(&s, off_target, 0, &whole, 0, NULL);
+      if (plain) kpipe[9] = own;
+      const uint8_t *mid = px + ((size_t)(70 * 2) * tw + 95 * 2) * 4, *far = px + ((size_t)(5 * 2) * tw + 5 * 2) * 4;
+      const uint8_t *over = px + ((size_t)(105 * 2) * tw + 50 * 2) * 4;
+      printf("apple_render_batch_test: hole at %.2f (%s): %d,%d,%d,%d left of white under it (expected %d)\n", alphas[i],
+             plain ? "any kind's pipeline" : "its own", mid[0], mid[1], mid[2], mid[3], left);
+      for (int c = 0; c < 4; c++) CHECK(abs((int)mid[c] - left) <= 1);
+      CHECK(far[0] == 255 && far[1] == 255 && far[2] == 255 && far[3] == 255);
+      CHECK(over[3] == 255);
+      free(px);
+    }
+    if (i) CHECK(enc_parity(&before, &s, &part, NULL, NULL, tw, th));
+    free(before.d);
+    before = s;
+  }
+  free(before.d);
+  at_frame_no_glass = saved_no_glass; at_frame_no_veil = saved_no_veil;
+  if (failed == f0) printf("apple_render_batch_test: hole fades ok\n");
+}
+
 static void test_liquid_single_specialization_parity(void) {
   int f0 = failed;
   // 1) liquid_single_kind routing across regular, transition, clear veil, droplet, exact endpoints, adjacent float32, tail, and mixed runs.
@@ -5389,6 +5439,7 @@ int main(void) {
     test_wave5b_dark_peak_and_clear_elision();
     test_rounded_clip_culling_parity();
     test_hole_corner_cover();
+    test_hole_fades();
     test_picture_takes_ring();
     test_next_room_oom();
     test_partial_check_current_frame(layer, 0);

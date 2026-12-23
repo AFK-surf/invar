@@ -41,8 +41,8 @@ fn ensure_tree_native_painter() -> Unit {
   if tree_native_painter.v is Some(_) {
     return
   }
-  tree_native_painter.v = Some(fn(c, id, tn, x, y, w, h, s, ground_corners) {
-    c.paint_tree_native(id, tn, x, y, w, h, s, ground_corners=ground_corners)
+  tree_native_painter.v = Some(fn(c, id, tn, x, y, w, h, s, a, ground_corners) {
+    c.paint_tree_native(id, tn, x, y, w, h, s, a, ground_corners=ground_corners)
   })
 }
 
@@ -114,9 +114,9 @@ fn tree_native_gone(id : view::NodeId) -> Unit {
 // moved to 00_init_order.pion: tree_hits_passed
 
 ///|
-/// Native node `id` drawn this frame at (`x`, `y`), `w` × `h` where it is drawn: its hole there (NativeView::paint_in),
-/// its corners (`ground_corners`, else its own) as `s` makes them, what is over it found from it (its covers: Tree::finger_areas, Tree::taken_over).
-fn Ctx::paint_tree_native(self : Ctx, id : view::NodeId, tn : TreeNative, x : Double, y : Double, w : Double, h : Double, s : Double, ground_corners? : Option[(Double, Double, Double, Double)]) -> Unit {
+/// Native node `id` drawn this frame at (`x`, `y`), `w` × `h` where it is drawn, as opaque as `a`: its hole there
+/// (NativeView::paint_in), its corners (`ground_corners`, else its own) as `s` makes them, what is over it found from it (its covers: Tree::finger_areas, Tree::taken_over).
+fn Ctx::paint_tree_native(self : Ctx, id : view::NodeId, tn : TreeNative, x : Double, y : Double, w : Double, h : Double, s : Double, a : Double, ground_corners? : Option[(Double, Double, Double, Double)]) -> Unit {
   let ground_corners = match ground_corners { Some(v) => v, None => Option::None }
 
   // (a shot shows no native view: it is the window's, where the page has it)
@@ -131,8 +131,26 @@ fn Ctx::paint_tree_native(self : Ctx, id : view::NodeId, tn : TreeNative, x : Do
   let radii = FixedArray::from_array([dmax(r0, 0.0) * s, dmax(r1, 0.0) * s, dmax(r2, 0.0) * s, dmax(r3, 0.0) * s])
   // (what is over it is what of the tree's is drawn after it and takes a finger (Tree::taken_over), and the old views'
   // targets after those of the old views the walk came to before it, found before the walk: tree_hits_passed)
-  if tn.view.paint_in(self, x, y, w, h, Option::None, radii) {
+  if tn.view.paint_in(self, x, y, w, h, Option::None, radii, a) && !looks_ref_pass.v {
     tn.view.island = Some(id)
     tn.view.hits_before = tree_hits_passed.v
   }
+}
+
+///|
+/// Whether node `id` holds a native view that is drawn: what fades as one (View::group_alpha) is then faded piece by
+/// piece, as where it holds glass: a hole cut in a layer of its own would show the page under it, not the view.
+fn tree_native_within(tree : view::Tree, id : view::NodeId) -> Bool {
+  if shooting.v || tree_natives.is_empty() {
+    return false
+  }
+  let iter = collections::ordered_map_iter_lazy(tree_natives)
+  while true {
+    match (iter.next)() {
+      // (one closed is painted no more: it cuts no hole)
+      Some((o, tn)) => if !tn.view.closed && tn.view.id != 0 && tree.holds_visible(id, o) { return true }
+      None => break
+    }
+  }
+  false
 }

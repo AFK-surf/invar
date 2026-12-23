@@ -636,8 +636,8 @@ pub fn View::saturation(self : View, into s : Live[Double], loc~ : String = "") 
 /// Offscreen group opacity in `[0.0, 1.0]` applied once to this node and its flattened subtree (CSS `opacity` /
 /// CoreAnimation `allowsGroupOpacity` semantics: overlapping opaque children do not bleed through each other).
 /// `1.0` (default) takes the zero-overhead fast path with no offscreen layer. Subtrees containing live
-/// backdrop-sampling `View::glass` / `View::content_lens` or exceeding the 4-layer GPU nesting budget
-/// automatically fall back to multiplicative opacity so backdrop refraction/frosting and opacity stay intact.
+/// backdrop-sampling `View::glass` / `View::content_lens` or a native view (`ui::native`), or exceeding the 4-layer GPU
+/// nesting budget, automatically fall back to multiplicative opacity so backdrop refraction/frosting and opacity stay intact.
 pub fn View::group_alpha(self : View, into alpha : Live[Double], loc~ : String = "") -> View {
   self.bind(loc=loc, .GroupAlpha, alpha, .Paint, fn(tree, at, a) {
     let clamped = if a <= 0.0 { 0.0 } else if a >= 1.0 { 1.0 } else { a }

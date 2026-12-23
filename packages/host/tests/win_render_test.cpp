@@ -862,7 +862,7 @@ static int run_v8_v9_2d_roi(void) {
       // translucent premultiplied output (rgb <= a, a in 132..156)
       np = 0;
       push_inst(inst, &np, 0.0, 0.0, 160.0, 120.0, 0.0, 9.0, 0.0, 0.0,
-                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 8388608.0 + 7.0, 0.0, 0.0, 0.0);
+                0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 8388608.0 + 7.0, 0.0, 0.0, 0.0);
       push_inst(inst, &np, 20.0, 20.0, 120.0, 80.0, 24.0, 6.0, 1.0, 14.0,
                 253.0/255.0, 252.0/255.0, 253.0/255.0, 128.0/255.0,
                 0.6, 20.0, 0.0, 1.0, -390.0, 16.0, 0.0, 0.0);
@@ -875,7 +875,7 @@ static int run_v8_v9_2d_roi(void) {
       // translucent premultiplied (a in 180..205, over-white <= 105)
       np = 0;
       push_inst(inst, &np, 0.0, 0.0, 160.0, 120.0, 0.0, 9.0, 0.0, 0.0,
-                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 8388608.0 + 7.0, 0.0, 0.0, 0.0);
+                0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 8388608.0 + 7.0, 0.0, 0.0, 0.0);
       push_inst(inst, &np, 20.0, 20.0, 120.0, 80.0, 24.0, 6.0, 1.0, 14.0,
                 32.0/255.0, 32.0/255.0, 32.0/255.0, 128.0/255.0,
                 0.6, 20.0, 0.0, 1.0, -391.0, 16.0, 0.0, 0.0);
@@ -938,7 +938,7 @@ static int run_v8_v9_2d_roi(void) {
         double rad = circ ? -24.0 : 24.0;
         int np = 0;
         push_inst(inst, &np, 30.3, 20.6, 130.0, 110.0, rad, 9.0, 0.0, 0.0,
-                  0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 8388608.0 + 7.0, 0.0, 0.0, 0.0);
+                  0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 8388608.0 + 7.0, 0.0, 0.0, 0.0);
         if (!render_rgba(inst, np, 1.0, 1.0, 1.0, 3.0, 600, 480, hbuf)) return 0;
         np = 0;
         push_inst(inst, &np, 30.3, 20.6, 130.0, 110.0, rad, 0.0, 0.0, 0.0,
@@ -975,7 +975,7 @@ static int run_v8_v9_2d_roi(void) {
       const int TW = 400, TH = 330, TPW = TW * 2, TPH = TH * 2;
       int nt = 0;
       push_inst(inst, &nt, 0.0, 0.0, TW, TH, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-      push_inst(inst, &nt, 0.0, 0.0, 200.0, TH, 0.0, 9.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 8388608.0 + 7.0, 0.0, 0.0, 0.0);
+      push_inst(inst, &nt, 0.0, 0.0, 200.0, TH, 0.0, 9.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 8388608.0 + 7.0, 0.0, 0.0, 0.0);
       auto capsule = [&](double x, double y, double w, double h, double tid) {
         push_inst(inst, &nt, x, y, w, h, h * 0.5, 6.0, -1.0, 2.0, 253.0/255.0, 252.0/255.0, 253.0/255.0, 103.0/255.0,
                   0.0, 14.0, -1.0, 1.0, tid, 0.0, 0.0, 0.0);
@@ -1227,6 +1227,41 @@ static int run_v18_glass_overlay_damage(void) {
                    part_px[4 * (64 * PW + 64)] == 0;
       printf("  [%s] analytic semicircle and caps\n", arc_ok ? "PASS" : "FAIL");
       v18_ok &= arc_ok;
+    }
+    // A native view seen in part (slot 11: a fade on its way): its hole takes out as much of what is under it as the
+    // view is opaque, half of it at 0.5; each step drawn again in the hole's part alone the bytes of a cold whole frame.
+    {
+      int fades_ok = 1;
+      for (int i = 0; i < 5; i++) {
+        const float al = 1.0f - 0.25f * (float)i;
+        float buf[3 * INST_SIZE];
+        int count = 0;
+        add_sc(buf, &count, 0, 0, W, H, 0, 1, 1, 1, 0);
+        float *hole = add_sc(buf, &count, 30, 20, 130, 110, 9, 1, 1, 1, (double)(MB_VIEW_TEX + 3));
+        hole[4] = hole[36] = hole[37] = hole[38] = hole[39] = 24.0f;
+        hole[11] = al;
+        add_sc(buf, &count, 40, 100, 20, 10, 0, 0.2, 0.4, 0.8, 0);
+        if (i) {
+          mb_host_render_dirty(30, 20, 130, 110);
+        } else {
+          invar_win_reset_canvas_kept();
+          mb_host_render_dirty(0, 0, -1, -1);
+        }
+        mb_render_present(buf, count, 1, 1, 1);
+        int ok = invar_win_offscreen_read_rgba(part_px, NBYTES);
+        invar_win_reset_canvas_kept();
+        mb_host_render_dirty(0, 0, -1, -1);
+        mb_render_present(buf, count, 1, 1, 1);
+        ok = ok && invar_win_offscreen_read_rgba(cold_px, NBYTES);
+        const uint8_t *mid = part_px + 4 * (140 * PW + 190), *out = part_px + 4 * (10 * PW + 10);
+        const int left = (int)(255.0f * (1.0f - al) + 0.5f);
+        ok = ok && abs((int)mid[0] - left) <= 1 && abs((int)mid[1] - left) <= 1 && abs((int)mid[2] - left) <= 1 &&
+             out[0] == 255 && out[1] == 255 && out[2] == 255 && memcmp(part_px, cold_px, (size_t)NBYTES) == 0;
+        printf("  [%s] V18-HoleFades at %.2f: %d,%d,%d left of white under it (expected %d)\n", ok ? "PASS" : "FAIL",
+               al, mid[0], mid[1], mid[2], left);
+        fades_ok &= ok;
+      }
+      v18_ok &= fades_ok;
     }
     auto build_page = [&](float *buf, int *n) {
       add_sc(buf, n, 0, 0, W, H, 0, 0.96, 0.96, 0.96, 0);

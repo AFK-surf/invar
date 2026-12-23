@@ -64,6 +64,7 @@ fn chs_followed(c : Ctx, v : NativeView, at0 : (Double, Double, Double, Double))
   v.hole[2] = 100.0
   v.hole[3] = 100.0
   // (painted at (0, 0), the whole view seen there; its hole drawn at (50, 50): moved by (50, 50))
+  v.followed = false
   v.at[0] = 0.0
   v.at[1] = 0.0
   v.at[2] = 100.0

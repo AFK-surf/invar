@@ -5723,7 +5723,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           Some(l) => if cblur > 0.0 { l.spoiled = true } else { l.layers = true }
           Option::None => ()
         }
-        let need_fallback = st.gpu_layers >= max_gpu_layers || (cblur <= 0.0 && tree.subtree_has_backdrop(cid))
+        let need_fallback = st.gpu_layers >= max_gpu_layers || (cblur <= 0.0 && (tree.subtree_has_backdrop(cid) || tree_native_within(tree, cid)))
         if need_fallback {
           let new_mul = dclamp(parent_mul * ga, 0.0, 1.0)
           if blurring.length() >= 1024 { st.oversized = true }
@@ -7225,7 +7225,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
         let ny = y + ground_drawn.dy * s
         let nw = dmax(0.0, cw + ground_drawn.dw) * s
         let nh = dmax(0.0, ch + ground_drawn.dh) * s
-        tree_native_hook_paint(self, cid, tn, nx, ny, nw, nh, s, ground_drawn.corners)
+        tree_native_hook_paint(self, cid, tn, nx, ny, nw, nh, s, a, ground_drawn.corners)
       }
       _ => ()
     }

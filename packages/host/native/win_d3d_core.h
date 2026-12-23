@@ -1018,7 +1018,7 @@ static const char *shader_src =
     "  // a native view's hole: covered as a box's own edge (mb_sd_box: its smooth or circular corners), erased by that\n"
     "  // cover (blend_hole: destination-out), so its edge meets the view under it without steps\n"
     "#if ALL_KINDS || ONE_KIND == 9\n"
-    "  if (kind == 9) { float2 hh = I.rect.zw * 0.5; float2 hq = p - I.rect.xy - hh; float a = clamp(0.5 - mb_sd_box(hq, hh, mb_corner_of(hq, I.rr), 1.0 + 2.0 / scale) * scale, 0.0, 1.0); if (a <= 0.0) discard; return float4(0.0, 0.0, 0.0, a) * cover; }\n"
+    "  if (kind == 9) { float2 hh = I.rect.zw * 0.5; float2 hq = p - I.rect.xy - hh; float a = clamp(0.5 - mb_sd_box(hq, hh, mb_corner_of(hq, I.rr), 1.0 + 2.0 / scale) * scale, 0.0, 1.0); if (a <= 0.0) discard; return float4(0.0, 0.0, 0.0, a * I.color.a) * cover; }\n"
     "#endif\n"
     "  float4 col = I.color;\n"
     "#if ALL_KINDS || ONE_KIND == 18\n"

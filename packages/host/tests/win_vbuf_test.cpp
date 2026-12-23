@@ -2236,7 +2236,7 @@ static void test_stream_hole_glass_blur(void) {
   glass_free();
 
   float lh[2 * MB_INST];
-  fill_p0_rect(lh, 0, 0, VW, VH, 9, 0, 0, 0, 0, (double)MB_VIEW_TEX + 7.0);
+  fill_p0_rect(lh, 0, 0, VW, VH, 9, 0, 0, 0, 1.0, (double)MB_VIEW_TEX + 7.0);
   lh[12] = 0.0; lh[13] = 0.0; lh[14] = 1.0; lh[15] = 1.0;
   // Light liquid panel glass (blur = 14.0)
   fill_p0_rect(lh + MB_INST, 40, 80, 320, 120, 6, 253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0, 128.0 / 255.0, -501.0);
@@ -2318,9 +2318,9 @@ static void test_stream_hole_glass_blur(void) {
   glass_free();
 
   float dual[3 * MB_INST];
-  fill_p0_rect(dual + 0 * MB_INST, 0, 0, VW, VH, 9, 0, 0, 0, 0, (double)MB_VIEW_TEX + 3.0);
+  fill_p0_rect(dual + 0 * MB_INST, 0, 0, VW, VH, 9, 0, 0, 0, 1.0, (double)MB_VIEW_TEX + 3.0);
   dual[12] = 0.0; dual[13] = 0.0; dual[14] = 1.0; dual[15] = 1.0;
-  fill_p0_rect(dual + 1 * MB_INST, 40, 80, 140, 120, 9, 0, 0, 0, 0, (double)MB_VIEW_TEX + 5.0);
+  fill_p0_rect(dual + 1 * MB_INST, 40, 80, 140, 120, 9, 0, 0, 0, 1.0, (double)MB_VIEW_TEX + 5.0);
   dual[MB_INST + 12] = 0.0; dual[MB_INST + 13] = 0.0; dual[MB_INST + 14] = 1.0; dual[MB_INST + 15] = 1.0;
   fill_p0_rect(dual + 2 * MB_INST, 40, 80, 320, 120, 6, 253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0, 128.0 / 255.0, -504.0);
   dual[2 * MB_INST + 4] = 26.0; dual[2 * MB_INST + 6] = 1.0; dual[2 * MB_INST + 7] = 14.0;
@@ -2340,7 +2340,7 @@ static void test_stream_hole_glass_blur(void) {
 
   // 4. Non-video hole (vid=99 -> sid=0) and NULL-SRV stream hole keep translucent through_hole output unchanged.
   float nv[2 * MB_INST];
-  fill_p0_rect(nv, 0, 0, VW, VH, 9, 0, 0, 0, 0, (double)MB_VIEW_TEX + 99.0);
+  fill_p0_rect(nv, 0, 0, VW, VH, 9, 0, 0, 0, 1.0, (double)MB_VIEW_TEX + 99.0);
   nv[12] = 0.0; nv[13] = 0.0; nv[14] = 1.0; nv[15] = 1.0;
   fill_p0_rect(nv + MB_INST, 40, 80, 320, 120, 6, 253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0, 128.0 / 255.0, -505.0);
   nv[MB_INST + 4] = 26.0; nv[MB_INST + 6] = 1.0; nv[MB_INST + 7] = 8.0;
@@ -2390,7 +2390,7 @@ static void test_stream_hole_glass_blur(void) {
   test_stream_hook_n = 1;
   glass_free();
   float uv_crop[2 * MB_INST];
-  fill_p0_rect(uv_crop, 0, 0, VW, VH, 9, 0, 0, 0, 0, (double)MB_VIEW_TEX + 7.0);
+  fill_p0_rect(uv_crop, 0, 0, VW, VH, 9, 0, 0, 0, 1.0, (double)MB_VIEW_TEX + 7.0);
   uv_crop[12] = 0.5; uv_crop[13] = 0.0; uv_crop[14] = 0.5; uv_crop[15] = 1.0;
   fill_p0_rect(uv_crop + MB_INST, 40, 80, 320, 120, 6, 253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0, 128.0 / 255.0, -506.0);
   uv_crop[MB_INST + 4] = 26.0; uv_crop[MB_INST + 6] = 1.0; uv_crop[MB_INST + 7] = 14.0;
@@ -2413,7 +2413,7 @@ static void test_stream_hole_glass_blur(void) {
   glass_free();
   {
     float rh[2 * MB_INST];
-    fill_p0_rect(rh + 0 * MB_INST, 60.0, 60.0, 280.0, 180.0, 9.0, 0.0, 0.0, 0.0, 0.0, (double)MB_VIEW_TEX + 7.0);
+    fill_p0_rect(rh + 0 * MB_INST, 60.0, 60.0, 280.0, 180.0, 9.0, 0.0, 0.0, 0.0, 1.0, (double)MB_VIEW_TEX + 7.0);
     rh[4] = 40.0;
     rh[12] = 0.0; rh[13] = 0.0; rh[14] = 1.0; rh[15] = 1.0;
     rh[36] = 40.0; rh[37] = 40.0; rh[38] = 40.0; rh[39] = 40.0;
@@ -2462,7 +2462,7 @@ static void test_stream_hole_glass_blur(void) {
   // 7. Per-glass-run tracking, dirty-rect extraction, rollback/commit, staleness, wildcard overflow, and MB_LAYER_TEX isolation.
   {
     float tr[3 * MB_INST];
-    fill_p0_rect(tr + 0 * MB_INST, 0, 0, VW, VH, 9, 0, 0, 0, 0, (double)MB_VIEW_TEX + 7.0);
+    fill_p0_rect(tr + 0 * MB_INST, 0, 0, VW, VH, 9, 0, 0, 0, 1.0, (double)MB_VIEW_TEX + 7.0);
     fill_p0_rect(tr + 1 * MB_INST, 40, 20, 320, 48, 6, 1.0, 1.0, 1.0, 0.5, -508.0);
     tr[1 * MB_INST + 7] = 14.0;
     fill_p0_rect(tr + 2 * MB_INST, 40, 220, 320, 48, 6, 1.0, 1.0, 1.0, 0.5, -509.0);
@@ -2536,7 +2536,7 @@ static void test_stream_hole_glass_blur(void) {
     float ov[34 * MB_INST];
     for (int k = 0; k < 17; k++) {
       double x = (double)(k * 16);
-      fill_p0_rect(ov + (size_t)(k * 2) * MB_INST, x, 0.0, 12.0, 12.0, 9, 0, 0, 0, 0, (double)MB_VIEW_TEX + (double)(100 + k));
+      fill_p0_rect(ov + (size_t)(k * 2) * MB_INST, x, 0.0, 12.0, 12.0, 9, 0, 0, 0, 1.0, (double)MB_VIEW_TEX + (double)(100 + k));
       fill_p0_rect(ov + (size_t)(k * 2 + 1) * MB_INST, x, 0.0, 12.0, 12.0, 6, 1.0, 1.0, 1.0, 0.5, (double)(-600 - k));
       ov[(size_t)(k * 2 + 1) * MB_INST + 7] = 2.0;
     }
@@ -5260,7 +5260,7 @@ int main(int argc, char **argv) {
     test_stream_hooks[0] = {7, 1, NULL, 1ULL};
     test_stream_hook_n = 1;
     static float vh_scene[3 * MB_INST];
-    fill_p0_rect(vh_scene + 0 * MB_INST, 0.0, 0.0, 128.0, 128.0, 9.0, 0.0, 0.0, 0.0, 0.0, (double)MB_VIEW_TEX + 7.0);
+    fill_p0_rect(vh_scene + 0 * MB_INST, 0.0, 0.0, 128.0, 128.0, 9.0, 0.0, 0.0, 0.0, 1.0, (double)MB_VIEW_TEX + 7.0);
     fill_p0_rect(vh_scene + 1 * MB_INST, 10.0, 10.0, 80.0, 40.0, 5.0, 1.0, 1.0, 1.0, 0.35, -520.0);
     vh_scene[1 * MB_INST + 6] = 1.0;
     vh_scene[1 * MB_INST + 7] = 4.0;
@@ -5424,7 +5424,7 @@ int main(int argc, char **argv) {
         test_stream_hook_n = 1;
         mb_render_adaptive_reset();
         static float ad_scene[2 * MB_INST];
-        fill_p0_rect(ad_scene + 0 * MB_INST, 0.0, 0.0, 128.0, 128.0, 9.0, 0.0, 0.0, 0.0, 0.0, (double)MB_VIEW_TEX + 7.0);
+        fill_p0_rect(ad_scene + 0 * MB_INST, 0.0, 0.0, 128.0, 128.0, 9.0, 0.0, 0.0, 0.0, 1.0, (double)MB_VIEW_TEX + 7.0);
         ad_scene[12] = 0.0; ad_scene[13] = 0.0; ad_scene[14] = 1.0; ad_scene[15] = 1.0;
         fill_p0_rect(ad_scene + 1 * MB_INST, 20.0, 20.0, 88.0, 60.0, 6.0,
                      32.0 / 255.0, 32.0 / 255.0, 32.0 / 255.0, 103.0 / 255.0, -530.0);
