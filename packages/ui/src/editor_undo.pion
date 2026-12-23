@@ -133,6 +133,9 @@ fn EditorState::forget_edits(self : EditorState) -> Unit {
 /// The field's last edit undone, as it was before it, what was picked then picked again (Undo); or the last undone
 /// done again (Redo). Nothing while the input method composes (its keys are its own then), nor when there is none.
 fn EditorState::step(self : EditorState, s : Step, now : Double) -> Unit {
+  if tree_field_read_only_st(self) {
+    return
+  }
   let (before, anchor, caret, before_spans) = (self.text, self.anchor, self.caret, self.spans.copy())
   self.step_edit(s, now)
   let removed = removed_spans_by_id(before_spans, self.spans)

@@ -121,6 +121,9 @@ fn Ctx::field_menu_compute(self : Ctx) -> (Option[FieldMenuNow], Bool) {
         }
         let (x, top, w, h) = st.drawn_box(x, top, w, bottom - top)
         let can = st.can()
+        if can == 0 {
+          return (Option::None, field_menu_bar_own(st))
+        }
         (Some(FieldMenuNow::{ field: self.focus, node: st.tree_node, x: x, y: top, w: w, h: h, can: can, selected: a != b }), field_menu_bar_own(st))
       }
       Option::None => (Option::None, false)

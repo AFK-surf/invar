@@ -1,0 +1,965 @@
+import "hostapi"
+import "signals"
+import "view"
+
+fn fro_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("field_read_only_test: " + msg)
+  }
+}
+
+fn fro_bounds(id : view::NodeId) -> (Double, Double, Double, Double) {
+  match view_tree() {
+    Some(tr) => tr.drawn_bounds(id, drawn=true).unwrap_or((0.0, 0.0, 0.0, 0.0))
+    None => (0.0, 0.0, 0.0, 0.0)
+  }
+}
+
+fn fro_rect_count(t : Tester, color : Int64) -> Int {
+  let mut count = 0
+  for r in t.drawn_rects() {
+    if r.4 == color {
+      count = count + 1
+    }
+  }
+  count
+}
+
+fn fro_blink_cycle_count() -> Int {
+  let count = signals::ref_new(0)
+  cycle_frame.each(fn(_, cy) {
+    if cy.blink_half > 0.0 {
+      count.v = count.v + 1
+    }
+  })
+  count.v
+}
+
+fn fro_wire(t : Tester, label : String) -> Option[(String, String)] {
+  match a11y_update_read(t.a11y_update()) {
+    Some((_, _, parsed)) => {
+      for n in parsed {
+        if n.label == label {
+          return Some((n.flags, n.actions))
+        }
+      }
+      None
+    }
+    None => None
+  }
+}
+
+fn fro_edit_by_name(by : FieldEditBy) -> String {
+  match by {
+    FieldEditBy::Typed => "Typed"
+    FieldEditBy::Pasted => "Pasted"
+    FieldEditBy::Undone => "Undone"
+    FieldEditBy::Pointed => "Pointed"
+    FieldEditBy::Moved => "Moved"
+  }
+}
+
+fn fro_assert_moved(edit : FieldEdit, label : String) -> Unit {
+  fro_assert(edit.by == FieldEditBy::Moved, "\{label}: expected Moved, got \{fro_edit_by_name(edit.by)}")
+}
+
+test "field_read_only: focus, scroll, keyboard/pointer selection, copy, on_copy, secret, and programmatic set" {
+  let fld = Field::new(text="alpha beta gamma\nline two\nline three\nline four\nline five\nline six")
+  let edits : Array[FieldEdit] = []
+  let edited : Array[String] = []
+  let copy_calls : signals::Ref[Int] = signals::ref_new(0)
+  let copy_spans : signals::Ref[Int] = signals::ref_new(0)
+  let fid : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let next_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(col : view::View) {
+        col.width(360.0).height(260.0)
+        let fv = field(
+          col,
+          fld,
+          label="ReadOnly",
+          max_lines=2,
+          read_only=true,
+          edited=fn(s) { edited.push(s) },
+          edit=fn(e) { edits.push(e) },
+          on_copy=fn(sel, spans) {
+            copy_calls.v = copy_calls.v + 1
+            copy_spans.v = spans.length()
+            "COPY:" + sel
+          },
+        )
+        fv.width(240.0).height(44.0) |> ignore
+        fid.v = Some(fv.id())
+        col.box(fn(nxt : view::View) {
+          nxt.width(120.0).height(32.0).presses(true).focusable(true).says(Some(view::said(view::Role::Button, label="Next"))) |> ignore
+          next_ref.v = Some(nxt)
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=300.0,
+  )
+  t.frame(ms=16.0)
+  let fnode = match fid.v {
+    Some(id) => id
+    None => panic("field_read_only_test: missing field node")
+  }
+  let nxt = match next_ref.v {
+    Some(v) => v
+    None => panic("field_read_only_test: missing next button")
+  }
+  let said_id = tree_said_id(fnode)
+  let (fx, fy, fw, fh) = fro_bounds(fnode)
+  fro_assert(tree_field_read_only_id(fnode) && tree_field_read_only_said(said_id) && tree_field_read_only_st(fld.st), "read_only helpers report true")
+
+  // Focus via Tab and Field::focus.
+  t.tab()
+  t.frame(ms=16.0)
+  fro_assert(fld.focused(), "Tab focuses read_only field")
+  t.tab()
+  t.frame(ms=16.0)
+  fro_assert(!fld.focused() && nxt.focused(), "Tab leaves read_only field")
+  fld.focus()
+  t.frame(ms=16.0)
+  fro_assert(fld.focused(), "Field::focus focuses read_only field")
+
+  // Hover cursor remains IBeam.
+  t.move_to(fx + fw * 0.5, fy + fh * 0.5)
+  t.frame(ms=16.0)
+  fro_assert(t.cursor() == view::Cursor::IBeam, "read_only field keeps IBeam cursor")
+
+  // Wheel scrolling still works on multi-line read_only field.
+  fld.set_selection(0, 0)
+  t.frame(ms=16.0)
+  let scroll0 = match sideways.get(said_id) {
+    Some(sw) => sw.x
+    None => 0.0
+  }
+  t.wheel(fx + fw * 0.5, fy + fh * 0.5, 40.0)
+  t.frame(ms=16.0)
+  let scroll1 = match sideways.get(said_id) {
+    Some(sw) => sw.x
+    None => 0.0
+  }
+  fro_assert(scroll1 > scroll0, "wheel scrolls multi-line read_only field: \{scroll0} -> \{scroll1}")
+
+  // Programmatic Field::set and Field::set_selection still work.
+  fld.set("alpha beta gamma")
+  fld.st.spans = [AtomicSpan::new(0, 5, 7)]
+  fld.set_selection(0, 5)
+  t.frame(ms=16.0)
+  fro_assert(fld.text() == "alpha beta gamma" && fld.selection() == (0, 5), "programmatic set and set_selection unaffected")
+
+  // Keyboard selection and navigation emit FieldEditBy::Moved.
+  edits.clear()
+  t.key(key_right)
+  fro_assert(fld.selection() == (5, 5), "Right collapses selection to 5")
+  fro_assert(edits.length() == 1, "Right emits one edit")
+  fro_assert_moved(edits[0], "Right")
+
+  edits.clear()
+  t.key(key_left)
+  fro_assert(fld.selection() == (0, 0), "Left jumps atomic span back to 0")
+  fro_assert(edits.length() == 1, "Left emits one edit")
+  fro_assert_moved(edits[0], "Left")
+
+  edits.clear()
+  t.key(key_right, mods=mod_shift)
+  fro_assert(fld.selection() == (0, 5), "Shift+Right extends selection")
+  fro_assert(edits.length() == 1, "Shift+Right emits one edit")
+  fro_assert_moved(edits[0], "Shift+Right")
+
+  // Copy via Cmd+C, key_copy, and field_edit_now(text_menu_copy) respect on_copy and pass spans.
+  t.clipboard_gives("")
+  t.key(key_of_char('c'), mods=mod_cmd)
+  t.frame(ms=16.0)
+  fro_assert(t.clipboard() == "COPY:alpha", "Cmd+C respects on_copy: \{t.clipboard()}")
+  fro_assert(copy_calls.v == 1 && copy_spans.v == 1, "on_copy received selection span")
+
+  t.clipboard_gives("")
+  t.key(key_copy)
+  t.frame(ms=16.0)
+  fro_assert(t.clipboard() == "COPY:alpha", "key_copy respects on_copy: \{t.clipboard()}")
+  fro_assert(copy_calls.v == 2, "key_copy invoked on_copy")
+
+  t.clipboard_gives("")
+  field_edit_now(said_id, hostapi::text_menu_copy)
+  t.frame(ms=16.0)
+  fro_assert(t.clipboard() == "COPY:alpha", "field_edit_now(copy) respects on_copy: \{t.clipboard()}")
+  fro_assert(copy_calls.v == 3, "field_edit_now(copy) invoked on_copy")
+
+  // Cmd+A selects all and emits Moved.
+  edits.clear()
+  t.key(key_of_char('a'), mods=mod_cmd)
+  fro_assert(fld.selection() == (0, 16), "Cmd+A selects all")
+  fro_assert(edits.length() == 1, "Cmd+A emits one edit")
+  fro_assert_moved(edits[0], "Cmd+A")
+  fro_assert(t.selected_text_told() == "alpha beta gamma", "sync_selected_text reports read_only selection")
+
+  // Mouse drag, double-click word, triple-click paragraph selection.
+  t.drag(fx + 2.0, fy + 10.0, fx + 55.0, fy + 10.0, steps=4)
+  let (da, db) = fld.selection()
+  fro_assert(da != db, "mouse drag selects text in read_only field")
+
+  // Wait past double_click_ms before testing double/triple click run.
+  t.frame(ms=800.0)
+  t.press_at(fx + 45.0, fy + 10.0)
+  t.release(fx + 45.0, fy + 10.0)
+  t.frame(ms=40.0)
+  t.press_at(fx + 45.0, fy + 10.0)
+  t.release(fx + 45.0, fy + 10.0)
+  t.frame(ms=16.0)
+  let (wa, wb) = fld.selection()
+  fro_assert(wb > wa, "double-click selects word in read_only field: (\{wa}, \{wb})")
+
+  t.frame(ms=40.0)
+  t.press_at(fx + 45.0, fy + 10.0)
+  t.release(fx + 45.0, fy + 10.0)
+  t.frame(ms=16.0)
+  fro_assert(fld.selection() == (0, 16), "triple-click selects paragraph in read_only field")
+
+  fro_assert(edited.is_empty(), "none of the navigation/copy actions fired edited callback")
+  t.dispose()
+
+  // Linux Ctrl+A / Ctrl+C on read_only field.
+  let lf = Field::new(text="linux copy")
+  let lt = Tester::tree(fn(root : view::View) {
+    field(root, lf, label="LinuxRO", read_only=true).width(200.0).height(36.0) |> ignore
+  }, platform=3)
+  lf.focus()
+  lt.frame(ms=16.0)
+  lt.key(key_of_char('a'), mods=mod_ctrl)
+  fro_assert(lf.selection() == (0, 10), "Ctrl+A selects all on Linux read_only field")
+  lt.clipboard_gives("")
+  lt.key(key_of_char('c'), mods=mod_ctrl)
+  lt.frame(ms=16.0)
+  fro_assert(lt.clipboard() == "linux copy", "Ctrl+C copies on Linux read_only field")
+  lt.dispose()
+
+  // secret + read_only blocks copy and on_copy.
+  let sf = Field::new(text="topsecret")
+  let secret_copy_calls : signals::Ref[Int] = signals::ref_new(0)
+  let sfid : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let st = Tester::tree(fn(root : view::View) {
+    let fv = field(
+      root,
+      sf,
+      label="SecretRO",
+      secret=true,
+      read_only=true,
+      on_copy=fn(sel, _) {
+        secret_copy_calls.v = secret_copy_calls.v + 1
+        sel
+      },
+    )
+    fv.width(200.0).height(36.0) |> ignore
+    sfid.v = Some(fv.id())
+  })
+  sf.focus()
+  st.frame(ms=16.0)
+  sf.set_selection(0, 9)
+  st.frame(ms=16.0)
+  let s_said = tree_said_id(match sfid.v { Some(id) => id; None => panic("missing secret field") })
+  h_clipboard_set("KEEP")
+  st.key(key_of_char('c'), mods=mod_cmd)
+  st.key(key_copy)
+  field_edit_now(s_said, hostapi::text_menu_copy)
+  st.frame(ms=16.0)
+  fro_assert(st.clipboard() == "KEEP", "secret read_only blocks clipboard copy: \{st.clipboard()}")
+  fro_assert(secret_copy_calls.v == 0, "secret read_only never invokes on_copy")
+  fro_assert(st.selected_text_told() == "", "secret read_only reports empty selected_text")
+  st.dispose()
+}
+
+test "field_read_only: blocks all edits, IME, paste, cut, undo/redo, enter, SetText, and drops while keeping leaves and pure selection" {
+  let ro = signals::signal(false)
+  let fld = Field::new()
+  let edited : Array[String] = []
+  let pasted : Array[String] = []
+  let submitted : Array[String] = []
+  let edits : Array[FieldEdit] = []
+  let got_files : Array[Int] = []
+  let got_folders : Array[Int] = []
+  let left_enter : signals::Ref[Int] = signals::ref_new(0)
+  let fid : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let dz_ref : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(col : view::View) {
+        col.width(360.0).height(260.0)
+        let fv = field(
+          col,
+          fld,
+          label="Blocked",
+          max_lines=3,
+          enter_sends=true,
+          paste_limit=10,
+          read_only_by=fn() { ro.get() },
+          edited=fn(s) { edited.push(s) },
+          pasted=fn(s) { pasted.push(s) },
+          submitted=fn(s) { submitted.push(s) },
+          edit=fn(e) { edits.push(e) },
+          files=fn(fs) { got_files.push(fs.length()) },
+          folders=fn(ds) { got_folders.push(ds.length()) },
+        )
+        fv.width(240.0).height(44.0) |> ignore
+        fid.v = Some(fv.id())
+        col.box(fn(dz : view::View) {
+          dz.width(120.0).height(40.0).ground(0xEEEEEEFFL) |> ignore
+          words_into(dz, fld) |> ignore
+          paths_into(dz, fld, fn(ps) { got_files.push(ps.length()) }) |> ignore
+          dz_ref.v = Some(dz.id())
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=300.0,
+  )
+  t.frame(ms=16.0)
+  let fnode = match fid.v { Some(id) => id; None => panic("missing field node") }
+  let dz_id = match dz_ref.v { Some(id) => id; None => panic("missing drop zone") }
+  let said_id = tree_said_id(fnode)
+  let (fx, fy, fw, fh) = fro_bounds(fnode)
+  let (dx, dy, dw, dh) = fro_bounds(dz_id)
+
+  // Build undo and redo history while writable.
+  fld.focus()
+  t.frame(ms=16.0)
+  t.type_text("alpha")
+  t.frame(ms=1200.0)
+  t.type_text(" beta")
+  t.frame(ms=1200.0)
+  t.key(key_of_char('z'), mods=mod_cmd)
+  t.frame(ms=16.0)
+  fro_assert(fld.text() == "alpha", "setup typed and undid to alpha: \{fld.text()}")
+  let undos0 = fld.st.undos.length()
+  let redos0 = fld.st.redos.length()
+  fro_assert(undos0 > 0 && redos0 > 0, "both undos and redos populated before read_only")
+  fld.st.spans = [AtomicSpan::new(0, 5, 42)]
+  fld.set_selection(0, 5)
+  t.frame(ms=16.0)
+
+  ro.set(true)
+  t.frame(ms=16.0)
+  edited.clear()
+  pasted.clear()
+  submitted.clear()
+  edits.clear()
+  t.clipboard_gives("KEEP_ME")
+  h_clipboard_set("KEEP_ME")
+
+  // Text input paths: kind 0, 1, 2, paste, edit_op, composing, delete_around, text_state mutation, and paired Android IME events.
+  let sel_before = fld.selection()
+  t.type_text("XYZ")
+  on_text(1, "ni", 0, 2)
+  on_text(2, "", 0, 0)
+  on_text(text_paste, "BIG_PASTE_TEXT", 0, 0)
+  on_text(text_delete_around, "", 1, 1)
+  on_text(text_state, "MUTATED", 7, 7)
+  on_text(text_state, "alphaXXXXXXXXXXXXXXXX", 21, 21)
+  t.ime_state("alpha", 0, 2, ca=0, cb=2)
+  t.ime_state_op("alpha", 0, 2, 0, 1, "a")
+  t.ime_state_ops("alpha", 1, 3, [(0, 1, "a"), (1, 2, "l")])
+  on_text(text_float_begin, "", 0, 0)
+  on_text(text_float_move, "", 10 * text_float_unit.to_int(), 0)
+  on_text(text_float_end, "", 0, 0)
+  t.frame(ms=16.0)
+
+  fro_assert(fld.text() == "alpha", "text_input variants blocked: \{fld.text()}")
+  fro_assert(fld.selection() == sel_before, "paired ime_state/ime_state_op did not move selection: (\{fld.selection().0}, \{fld.selection().1})")
+  fro_assert(fld.st.spans == [AtomicSpan::new(0, 5, 42)], "atomic spans untouched")
+  fro_assert(fld.st.marked == "" && !fld.composing(), "no composing entered while read_only")
+  fro_assert(fld.st.pending_edit_ops.is_empty() && fld.st.comp_a == -1 && fld.st.comp_b == -1, "pending edit ops and comp cleared")
+  fro_assert(fld.st.floating is Option::None, "float caret blocked while read_only")
+  fro_assert(fld.st.undos.length() == undos0 && fld.st.redos.length() == redos0, "undo/redo stacks untouched")
+  fro_assert(edited.is_empty() && pasted.is_empty() && submitted.is_empty() && edits.is_empty(), "zero callbacks fired for blocked text inputs")
+
+  // Keyboard Erase / Cut / Enter / Paste / Undo / Redo.
+  t.backspace()
+  t.key(key_delete)
+  t.key(key_backspace, mods=mod_alt)
+  t.key(key_of_char('x'), mods=mod_cmd)
+  t.key(key_cut)
+  t.key(key_enter)
+  t.key(key_enter, mods=mod_shift)
+  t.key(key_enter, mods=mod_cmd)
+  t.clipboard_gives("PASTED")
+  t.key(key_of_char('v'), mods=mod_cmd)
+  t.clipboard_gives_files([("a.txt", "hi".to_bytes())], text="file", folders=["/tmp/dir"])
+  t.key(key_of_char('v'), mods=mod_cmd)
+  match clipboard_read() {
+    Some(r) => desk_start_pasting(said_id, r)
+    None => ()
+  }
+  t.key(key_of_char('z'), mods=mod_cmd)
+  t.key(key_of_char('z'), mods=mod_cmd | mod_shift_key)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+
+  fro_assert(fld.text() == "alpha", "keyboard erase/cut/enter/paste/undo/redo blocked: \{fld.text()}")
+  fro_assert(t.clipboard() == "KEEP_ME", "cut did not overwrite clipboard: \{t.clipboard()}")
+  fro_assert(got_files.is_empty() && got_folders.is_empty(), "files/folders paste blocked")
+  fro_assert(desk.pasting is Option::None, "desk_start_pasting refused read_only field")
+
+  // Menu / programmatic edit APIs blocked for mutating verbs.
+  field_edit_now(said_id, hostapi::text_menu_cut)
+  field_edit_now(said_id, hostapi::text_menu_paste)
+  field_edit_now(said_id, hostapi::text_menu_undo)
+  field_edit_now(said_id, hostapi::text_menu_redo)
+  g().field_paste(said_id)
+  g().field_edit(said_id, hostapi::text_menu_cut)
+  g().field_edit(said_id, hostapi::text_menu_paste, paste="MENU")
+  g().field_edit(said_id, hostapi::text_menu_undo)
+  g().field_edit(said_id, hostapi::text_menu_redo)
+  fld.perform_edit_action(EditAction::Cut)
+  fld.perform_edit_action(EditAction::Paste)
+  fld.handle_key(key_of_char('v'), mod_cmd) |> ignore
+  t.frame(ms=16.0)
+  fro_assert(fld.text() == "alpha", "menu/Ctx/Field edit mutators blocked: \{fld.text()}")
+  fro_assert(t.clipboard() == "KEEP_ME", "menu cut did not overwrite clipboard")
+  fro_assert(fld.st.undos.length() == undos0 && fld.st.redos.length() == redos0, "undo/redo stacks still intact")
+
+  // Action::SetText refused.
+  fro_assert(!tree_field_asked(fnode, view::Action::SetText("REPLACED")), "Action::SetText refused")
+  fro_assert(fld.text() == "alpha", "text unchanged after SetText")
+
+  // Drops blocked.
+  t.drop_words(fx + fw * 0.5, fy + fh * 0.5, "DROP")
+  t.drop_files(fx + fw * 0.5, fy + fh * 0.5, [("a.txt", "hi".to_bytes())], paths=["/tmp/a.txt"])
+  t.drop_words(dx + dw * 0.5, dy + dh * 0.5, "ZONE")
+  t.drop_files(dx + dw * 0.5, dy + dh * 0.5, [("b.txt", "hi".to_bytes())], paths=["/tmp/b.txt"])
+  t.frame(ms=16.0)
+  fro_assert(fld.text() == "alpha" && got_files.is_empty(), "drops blocked on read_only field")
+
+  // text_keyboard_gone must not commit stale marked text.
+  fld.st.marked = "stale"
+  on_text_now(text_keyboard_gone, "", 0, 0)
+  t.frame(ms=16.0)
+  fro_assert(fld.text() == "alpha", "text_keyboard_gone did not commit marked text")
+  fld.st.marked = ""
+  fld.focus()
+  t.frame(ms=16.0)
+
+  // Pure selection text events ARE allowed and emit FieldEditBy::Moved without edited callback.
+  fld.st.spans = []
+  edits.clear()
+  on_text(3, "", 1, 4)
+  t.frame(ms=16.0)
+  fro_assert(fld.selection() == (1, 4), "kind=3 pure selection allowed: (\{fld.selection().0}, \{fld.selection().1})")
+  fro_assert(edits.length() == 1, "kind=3 emits one edit")
+  fro_assert_moved(edits[0], "kind=3")
+
+  edits.clear()
+  on_text(text_menu_select, "", 0, 3)
+  t.frame(ms=16.0)
+  fro_assert(fld.selection() == (0, 3), "text_menu_select allowed")
+  fro_assert(edits.length() == 1, "text_menu_select emits one edit")
+  fro_assert_moved(edits[0], "text_menu_select")
+
+  edits.clear()
+  on_text(text_state, "alpha", 2, 5)
+  t.frame(ms=16.0)
+  fro_assert(fld.selection() == (2, 5), "pure selection text_state allowed")
+  fro_assert(edits.length() == 1, "pure selection text_state emits one edit")
+  fro_assert_moved(edits[0], "pure selection text_state")
+
+  fro_assert(edited.is_empty() && pasted.is_empty() && submitted.is_empty(), "zero mutation callbacks during entire read_only phase")
+  t.dispose()
+
+  // Linux Ctrl+Z / Ctrl+Y blocked, and leaves=[key_enter] still bubbles out.
+  let lf = Field::new()
+  let lt = Tester::tree(fn(root : view::View) {
+    root.on_key(fn(k) {
+      if k.code == key_enter {
+        left_enter.v = left_enter.v + 1
+        true
+      } else {
+        false
+      }
+    })
+    field(root, lf, label="LeavesRO", enter_sends=false, leaves=[key_enter], read_only_by=fn() { ro.get() }).width(200.0).height(36.0) |> ignore
+  }, platform=3)
+  ro.set(false)
+  lt.frame(ms=16.0)
+  lf.focus()
+  lt.frame(ms=16.0)
+  lt.type_text("one")
+  lt.frame(ms=1200.0)
+  lt.type_text(" two")
+  lt.frame(ms=1200.0)
+  lt.key(key_of_char('z'), mods=mod_ctrl)
+  lt.frame(ms=16.0)
+  fro_assert(lf.text() == "one", "Linux undo setup")
+  ro.set(true)
+  lt.frame(ms=16.0)
+  lt.key(key_of_char('z'), mods=mod_ctrl)
+  lt.key(key_of_char('y'), mods=mod_ctrl)
+  lt.key(key_enter)
+  lt.frame(ms=16.0)
+  fro_assert(lf.text() == "one", "Linux Ctrl+Z/Ctrl+Y/Enter blocked on read_only field")
+  fro_assert(left_enter.v == 1, "leaves=[key_enter] still bubbles out on read_only field: \{left_enter.v}")
+  lt.dispose()
+
+  // Non-span plain-text read_only field (caret at 5,5): paired ime_state/ime_state_op/ime_state_ops
+  // must keep caret at (5,5) and emit zero callbacks (cannot be masked by atomic-span snapping).
+  let pf = Field::new(text="alpha")
+  let pedits : Array[FieldEdit] = []
+  let pedited : Array[String] = []
+  let pt = Tester::tree(fn(root : view::View) {
+    field(
+      root,
+      pf,
+      label="PlainPairedRO",
+      read_only=true,
+      edited=fn(s) { pedited.push(s) },
+      edit=fn(e) { pedits.push(e) },
+    ).width(200.0).height(36.0)
+    |> ignore
+  })
+  pf.focus()
+  pf.set_selection(5, 5)
+  pt.frame(ms=16.0)
+  pedits.clear()
+  pedited.clear()
+  pt.ime_state("alpha", 0, 2, ca=0, cb=2)
+  fro_assert(pf.selection() == (5, 5) && pedits.is_empty(), "plain read_only ime_state with composing blocked: (\{pf.selection().0}, \{pf.selection().1})")
+  pt.ime_state_op("alpha", 0, 2, 0, 1, "a")
+  fro_assert(pf.selection() == (5, 5) && pedits.is_empty(), "plain read_only ime_state_op blocked: (\{pf.selection().0}, \{pf.selection().1})")
+  pt.ime_state_ops("alpha", 1, 3, [(0, 1, "a"), (1, 2, "l")])
+  fro_assert(pf.selection() == (5, 5) && pedits.is_empty(), "plain read_only ime_state_ops blocked: (\{pf.selection().0}, \{pf.selection().1})")
+  fro_assert(pf.text() == "alpha" && pf.st.marked == "" && pf.st.pending_edit_ops.is_empty() && pf.st.comp_a == -1 && pf.st.comp_b == -1, "plain read_only state clean")
+  // Control: pure selection ime_state (no composing range, no edit ops) still moves caret and emits Moved.
+  pt.ime_state("alpha", 1, 3)
+  fro_assert(pf.selection() == (1, 3) && pedits.length() == 1, "plain read_only pure ime_state allowed: (\{pf.selection().0}, \{pf.selection().1})")
+  fro_assert_moved(pedits[0], "plain pure ime_state")
+  fro_assert(pedited.is_empty(), "plain read_only fired no edited callback")
+  pt.dispose()
+}
+
+test "field_read_only: edit menu can() bitmask, a11y semantics, combobox, and read_only_by precedence" {
+  // read_only=true overridden by read_only_by=false -> writable.
+  let ro_dyn = signals::signal(false)
+  let fld = Field::new()
+  let menu_cans : Array[Int] = []
+  let fid : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    field_menu_bar(root) |> ignore
+    let fv = field(
+      root,
+      fld,
+      label="PrecRO",
+      max_lines=2,
+      read_only=true,
+      read_only_by=fn() { ro_dyn.get() },
+      disabled=fn() { false },
+    )
+    on_field_menu(fv, fn(_, _, _, can) { menu_cans.push(can) })
+    fv.width(240.0).height(44.0) |> ignore
+    fid.v = Some(fv.id())
+  })
+  t.set_a11y(true)
+  t.frame(ms=16.0)
+  let fnode = match fid.v { Some(id) => id; None => panic("missing field node") }
+  let said_id = tree_said_id(fnode)
+  let tree = match view_app.v { Some(tr) => tr; None => panic("missing tree") }
+  let (fx, fy, fw, fh) = fro_bounds(fnode)
+
+  fld.focus()
+  t.frame(ms=16.0)
+  fro_assert(!tree_field_read_only_id(fnode), "read_only_by=false overrides read_only=true")
+  t.type_text("one")
+  t.frame(ms=1200.0)
+  t.type_text(" two")
+  t.frame(ms=1200.0)
+  t.key(key_of_char('z'), mods=mod_cmd)
+  t.frame(ms=16.0)
+  fro_assert(fld.text() == "one", "writable when read_only_by=false")
+  fro_assert((g().field_can(said_id) & (hostapi::text_menu_paste | hostapi::text_menu_undo | hostapi::text_menu_redo)) == (hostapi::text_menu_paste | hostapi::text_menu_undo | hostapi::text_menu_redo), "writable offers paste/undo/redo")
+
+  // Flip read_only_by=true while collapsed menu is open: collapsed menu is dismissed.
+  fld.set_selection(0, 0)
+  fld.st.menu = true
+  ro_dyn.set(true)
+  t.frame(ms=16.0)
+  fro_assert(!fld.st.menu, "collapsed caret menu dismissed on switch to read_only")
+  let forbidden = hostapi::text_menu_cut | hostapi::text_menu_paste | hostapi::text_menu_undo | hostapi::text_menu_redo
+
+  // Flip writable -> open menu over valid selection -> flip read_only_by=true: menu stays open with copy|select_all.
+  ro_dyn.set(false)
+  t.frame(ms=16.0)
+  fld.set_selection(0, 2)
+  fld.st.menu = true
+  t.frame(ms=16.0)
+  ro_dyn.set(true)
+  t.frame(ms=16.0)
+  fro_assert(fld.st.menu, "valid selection menu retained on switch to read_only")
+
+  // Non-empty, no selection -> SelectAll only.
+  fld.set_selection(0, 0)
+  t.frame(ms=16.0)
+  fro_assert(fld.st.can() == hostapi::text_menu_select_all, "unselected can() == select_all, got \{fld.st.can()}")
+  fro_assert(fld.st.can_edit() == hostapi::text_menu_select_all, "unselected can_edit() == select_all")
+  fro_assert((t.edit_can() & forbidden) == 0 && (t.edit_can() & hostapi::text_menu_select_all) != 0, "edit_can strips cut/paste/undo/redo")
+  t.right_click(fx + fw * 0.5, fy + fh * 0.5)
+  t.frame(ms=16.0)
+  fro_assert(menu_cans.length() == 1 && menu_cans[0] == hostapi::text_menu_select_all, "on_field_menu gets read_only can mask")
+
+  // Partial selection -> Copy | SelectAll only.
+  fld.set_selection(0, 2)
+  fld.st.menu = true
+  t.frame(ms=16.0)
+  let want_partial = hostapi::text_menu_copy | hostapi::text_menu_select_all
+  fro_assert(fld.st.can() == want_partial && fld.st.can_edit() == want_partial, "partial sel offers copy|select_all only")
+  fro_assert(g().field_can(said_id) == want_partial && t.edit_can() == want_partial, "field_can/edit_can match partial sel")
+  match field_menu_now() {
+    Some(fm) => fro_assert(fm.can == want_partial, "field_menu_now reflects read_only can mask: \{fm.can}")
+    None => panic("field_read_only_test: expected field_menu_now")
+  }
+  fro_assert(fld.edit_menu_actions() == [EditAction::Copy, EditAction::SelectAll], "edit_menu_actions omits Cut/Paste")
+
+  // Full selection -> Copy only.
+  fld.set_selection(0, 3)
+  t.frame(ms=16.0)
+  fro_assert(fld.st.can() == hostapi::text_menu_copy && fld.st.can_edit() == hostapi::text_menu_copy, "full sel offers copy only")
+
+  // A11y: no SetText action, disabled stays Some(false) (NOT Some(true)).
+  match tree.said_of(fnode) {
+    Some(s) => {
+      fro_assert(s.disabled == Some(false), "read_only keeps disabled=Some(false)")
+      fro_assert(s.actions.is_empty(), "read_only drops SetText action")
+    }
+    None => panic("field_read_only_test: missing said")
+  }
+  match fro_wire(t, "PrecRO") {
+    Some((flags, actions)) => {
+      fro_assert(!flags.contains("d"), "wire flags omit d: \{flags}")
+      fro_assert(!actions.contains("t"), "wire actions omit SetText t: \{actions}")
+    }
+    None => panic("field_read_only_test: PrecRO missing on wire")
+  }
+
+  // Empty text -> 0.
+  fld.set("")
+  t.frame(ms=16.0)
+  fro_assert(fld.st.can() == 0 && fld.st.can_edit() == 0 && t.edit_can() == 0, "empty read_only field offers 0")
+  t.dispose()
+
+  // secret + read_only bitmasks, zero-action menu dismissal on read_only transition, and read_only=false overridden by read_only_by=true.
+  let sec_ro = signals::signal(false)
+  let sf = Field::new(text="pw")
+  let sfid : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let st = Tester::tree(fn(root : view::View) {
+    let fv = field(root, sf, label="SecMask", secret=true, read_only=false, read_only_by=fn() { sec_ro.get() })
+    fv.width(200.0).height(36.0) |> ignore
+    sfid.v = Some(fv.id())
+  })
+  let sn = match sfid.v { Some(id) => id; None => panic("missing secret node") }
+  sf.focus()
+  st.frame(ms=16.0)
+  sf.set_selection(0, 2)
+  sf.st.menu = true
+  sec_ro.set(true)
+  st.frame(ms=16.0)
+  fro_assert(sf.st.can() == 0 && sf.st.can_edit() == 0, "secret full sel offers 0")
+  fro_assert(!sf.st.menu, "zero-action secret full-selection menu dismissed on switch to read_only")
+  sf.set_selection(0, 1)
+  st.frame(ms=16.0)
+  fro_assert(sf.st.can() == hostapi::text_menu_select_all && sf.st.can_edit() == hostapi::text_menu_select_all, "secret partial sel offers select_all only")
+  sf.set_selection(0, 2)
+  st.frame(ms=16.0)
+  fro_assert(sf.st.can() == 0 && sf.st.can_edit() == 0, "secret full sel still offers 0")
+  match view_app.v {
+    Some(tr) =>
+    match tr.said_of(sn) {
+      Some(s) => fro_assert(s.disabled is Option::None && s.actions.is_empty(), "read_only without disabled keeps disabled=None and empty actions")
+      None => panic("missing secret said")
+    }
+    None => panic("missing secret tree")
+  }
+  st.dispose()
+
+  // ComboboxScope also omits SetText when read_only=true and keeps disabled=None.
+  let cf = Field::new(text="item")
+  let cfid : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let ct = Tester::tree(fn(root : view::View) {
+    root.lends_combobox_scope(view::ComboboxScope::{
+      active: fn() { true },
+      expanded: fn() { false },
+      controls: fn() { None },
+      active_descendant: fn() { None },
+    })
+    let fv = field(root, cf, label="ComboRO", read_only=true)
+    fv.width(200.0).height(36.0) |> ignore
+    cfid.v = Some(fv.id())
+  })
+  ct.frame(ms=16.0)
+  let cn = match cfid.v { Some(id) => id; None => panic("missing combo node") }
+  match view_app.v {
+    Some(tr) =>
+    match tr.said_of(cn) {
+      Some(s) => fro_assert(s.role == view::Role::Combobox && s.disabled is Option::None && s.actions.is_empty(), "read_only combobox omits SetText and stays non-disabled")
+      None => panic("missing combo said")
+    }
+    None => panic("missing combo tree")
+  }
+  ct.dispose()
+}
+
+test "field_read_only: no caret or blink wake, keeps selection highlight and dual touch handles" {
+  let caret_c = 0x123456FFL
+  let sel_c = (caret_c & -256L) | 0x40L
+  let ro = signals::signal(false)
+  let fld = Field::new(text="select me please")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      field(root, fld, label="CaretRO", caret_color=caret_c, read_only_by=fn() { ro.get() }).width(240.0).height(40.0) |> ignore
+    },
+    w=320.0,
+    h=200.0,
+  )
+  fld.focus()
+  fld.set_selection(3, 3)
+  t.frame(ms=16.0)
+  fro_assert(fro_rect_count(t, caret_c) >= 1, "writable focused field draws caret")
+  fro_assert(g().wake_at >= 0.0, "writable focused field schedules blink wake")
+  fro_assert(fro_blink_cycle_count() >= 1, "writable focused field registers blink_look")
+
+  // Switch to read_only with collapsed caret: no caret rect, no blink wake, no blink_look.
+  ro.set(true)
+  t.frame(ms=16.0)
+  fro_assert(fld.focused(), "field remains focused")
+  fro_assert(fro_rect_count(t, caret_c) == 0, "read_only field draws no caret rect")
+  fro_assert(g().wake_at < 0.0, "read_only field schedules no blink wake")
+  fro_assert(fro_blink_cycle_count() == 0, "read_only field registers no blink_look")
+
+  // Selection highlight remains visible in read_only mode.
+  fld.set_selection(0, 6)
+  t.frame(ms=16.0)
+  fro_assert(fro_rect_count(t, sel_c) >= 1, "read_only field keeps selection highlight visible")
+  fro_assert(fro_rect_count(t, caret_c) == 0, "read_only field still draws no caret with selection")
+  t.dispose()
+
+  // Touch feel (Android, platform=2): no single-caret teardrop handle, dual selection handles remain visible and draggable.
+  let tf = Field::new(text="hello world")
+  let tfid : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let tt = Tester::tree(
+    fn(root : view::View) {
+      let fv = field(root, tf, label="TouchRO", caret_color=caret_c, read_only=true)
+      fv.width(240.0).height(40.0) |> ignore
+      tfid.v = Some(fv.id())
+    },
+    w=320.0,
+    h=200.0,
+    platform=2,
+    pointing=Pointing::Finger,
+  )
+  tt.frame(ms=16.0)
+  let tnode = match tfid.v { Some(id) => id; None => panic("missing touch field node") }
+  let (fx, fy, _, _) = fro_bounds(tnode)
+  tt.tap_once(fx + 20.0, fy + 16.0)
+  tt.frame(ms=16.0)
+  fro_assert(tf.focused(), "tap focuses touch read_only field")
+  fro_assert(!tf.st.handle && !tf.st.handle_on, "touch read_only field never shows single-caret teardrop handle")
+  fro_assert(fro_rect_count(tt, caret_c) == 0, "touch read_only field draws no caret or teardrop")
+
+  // Force single-caret handle flag and verify paint and hit-test still suppress it.
+  tf.st.handle = true
+  tt.frame(ms=16.0)
+  fro_assert(!tf.st.handle && !tf.st.handle_on, "paint clears forced single-caret handle on read_only field")
+
+  // Wait past double_tap_ms so the next press triggers a genuine long-press word selection.
+  tt.frame(ms=double_tap_ms + 100.0)
+  tt.press_at(fx + 18.0, fy + 16.0)
+  tt.frame(ms=long_press_ms + 80.0)
+  tt.release(fx + 18.0, fy + 16.0)
+  tt.frame(ms=16.0)
+  let (sa, sb) = tf.selection()
+  fro_assert(sb > sa, "touch long press selects word in read_only field")
+  fro_assert(tf.st.sel_handles && tf.st.sel_on, "dual selection handles visible on read_only field")
+  fro_assert(!tf.st.handle && !tf.st.handle_on, "single-caret handle remains hidden during selection")
+  fro_assert(fro_rect_count(tt, sel_c) >= 1, "selection highlight visible on touch read_only field")
+  match tree_field_handle_hit(tf.st.sel_bx + 4.0, tf.st.sel_by + 4.0) {
+    Some((_, _, which, _)) => fro_assert(which == 3, "end selection handle remains hit-testable: \{which}")
+    None => panic("field_read_only_test: expected dual end selection handle hit")
+  }
+  tt.dispose()
+
+  // Empty read_only field on Android touch feel never opens a zero-action floating menu via tap or long press.
+  let ef = Field::new(text="")
+  let efid : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let et = Tester::tree(
+    fn(root : view::View) {
+      let fv = field(root, ef, label="EmptyTouchRO", read_only=true)
+      fv.width(240.0).height(40.0) |> ignore
+      efid.v = Some(fv.id())
+    },
+    w=320.0,
+    h=200.0,
+    platform=2,
+    pointing=Pointing::Finger,
+  )
+  et.frame(ms=16.0)
+  let enode = match efid.v { Some(id) => id; None => panic("missing empty touch field node") }
+  let (ex, ey, _, _) = fro_bounds(enode)
+  et.tap_once(ex + 20.0, ey + 16.0)
+  et.frame(ms=double_tap_ms + 100.0)
+  et.tap_once(ex + 20.0, ey + 16.0)
+  et.frame(ms=16.0)
+  fro_assert(ef.focused() && ef.st.can() == 0 && !ef.st.menu, "empty read_only tap_caret_at never opens zero-action menu")
+  et.frame(ms=double_tap_ms + 100.0)
+  et.press_at(ex + 20.0, ey + 16.0)
+  et.frame(ms=long_press_ms + 80.0)
+  et.release(ex + 20.0, ey + 16.0)
+  et.frame(ms=16.0)
+  fro_assert(!ef.st.menu, "empty read_only pick_word never opens zero-action menu")
+  et.dispose()
+
+  // Static read_only secret field on Android touch feel: long-press offers SelectAll, then SelectAll selects all
+  // while keeping dual selection handles and suppressing any can==0 floating menu (both field_menu_now and host menu).
+  let sf = Field::new(text="secret")
+  let sfid : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let st = Tester::tree(
+    fn(root : view::View) {
+      field_menu_bar(root) |> ignore
+      let fv = field(root, sf, label="SecretTouchRO", secret=true, read_only=true)
+      fv.width(240.0).height(40.0) |> ignore
+      sfid.v = Some(fv.id())
+    },
+    w=320.0,
+    h=200.0,
+    platform=2,
+    pointing=Pointing::Finger,
+  )
+  st.frame(ms=16.0)
+  let snode = match sfid.v { Some(id) => id; None => panic("missing secret touch field node") }
+  let s_said = tree_said_id(snode)
+  let (sx, sy, _, _) = fro_bounds(snode)
+  st.press_at(sx + 20.0, sy + 16.0)
+  st.frame(ms=long_press_ms + 80.0)
+  st.release(sx + 20.0, sy + 16.0)
+  st.frame(ms=16.0)
+  fro_assert(sf.st.menu && sf.st.can() == hostapi::text_menu_select_all, "secret read_only long press offers SelectAll only")
+  match field_menu_now() {
+    Some(fm) => fro_assert(fm.can == hostapi::text_menu_select_all, "secret read_only field_menu_now offers SelectAll")
+    None => panic("field_read_only_test: expected SelectAll field_menu_now on secret read_only")
+  }
+  field_edit_now(s_said, hostapi::text_menu_select_all)
+  st.frame(ms=16.0)
+  fro_assert(sf.selection() == (0, 6), "secret read_only SelectAll selects entire value")
+  fro_assert(sf.st.sel_handles && sf.st.sel_on, "secret read_only SelectAll keeps dual selection handles")
+  fro_assert(sf.st.can() == 0 && !sf.st.menu, "secret read_only SelectAll closes zero-action menu")
+  fro_assert(field_menu_now() is Option::None, "secret read_only SelectAll publishes no field_menu_now")
+  // Defense-in-depth: forcing st.menu=true with can()==0 still suppresses both field_menu_now and host text_menu.
+  sf.st.menu = true
+  st.frame(ms=16.0)
+  fro_assert(field_menu_now() is Option::None && !st.text_menu().0, "can==0 menu filtered in field_menu_compute and sync_text_menu")
+  fro_assert(sf.st.sel_handles && sf.st.sel_on, "dual selection handles remain visible when can==0 menu filtered")
+  st.dispose()
+}
+
+test "field_read_only: read_only_by dynamic switch clears mid-IME composing, cancels in-flight paste, and restores editing" {
+  let ro = signals::signal(false)
+  let fld = Field::new()
+  let fid : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let fv = field(root, fld, label="DynRO", read_only_by=fn() { ro.get() })
+      fv.width(240.0).height(40.0) |> ignore
+      fid.v = Some(fv.id())
+    },
+    w=320.0,
+    h=200.0,
+  )
+  t.fake.wants = true
+  t.frame(ms=16.0)
+  let fnode = match fid.v { Some(id) => id; None => panic("missing dyn field node") }
+  let tree = match view_app.v { Some(tr) => tr; None => panic("missing tree") }
+
+  fld.focus()
+  t.frame(ms=16.0)
+  t.type_text("hello")
+  t.frame(ms=1200.0)
+  t.compose("ni")
+  t.frame(ms=16.0)
+  fro_assert(fld.focused() && t.ime().0, "writable focused field activates IME")
+  fro_assert(fld.composing() && fld.st.marked == "ni" && fld.composed_said() == "helloni", "mid-IME composing active")
+  fld.st.handle = true
+  fld.st.floating = Some(FloatCaret::new(0.0, 0.0, 0.0, 10.0))
+
+  // Queue an in-flight paste right before switching to read_only.
+  t.clipboard_gives("INFLIGHT")
+  on_key(key_of_char('v'), mod_cmd)
+
+  // Switch to read_only while composing.
+  ro.set(true)
+  t.frame(ms=16.0)
+  fro_assert(fld.focused(), "dynamic read_only preserves focus")
+  fro_assert(fld.text() == "hello", "dynamic read_only preserves committed text without committing marked: \{fld.text()}")
+  fro_assert(fld.st.marked == "" && !fld.composing() && fld.composed_said() == "hello", "dynamic read_only clears marked text and notifies composing")
+  fro_assert(!fld.st.handle && !fld.st.handle_on && fld.st.floating is Option::None, "dynamic read_only clears handle and floating caret")
+  fro_assert(!t.ime().0, "dynamic read_only cancels host IME")
+  fro_assert(g().wake_at < 0.0 && fro_blink_cycle_count() == 0, "dynamic read_only removes blink wake and blink_look")
+
+  // Verify sync_ime_resync keeps IME off and text untouched.
+  g().sync_ime_resync()
+  t.frame(ms=16.0)
+  fro_assert(!t.ime().0 && fld.text() == "hello", "sync_ime_resync keeps IME off and text intact")
+
+  match tree.said_of(fnode) {
+    Some(s) => fro_assert(s.disabled is Option::None && s.actions.is_empty(), "a11y updated to read_only")
+    None => panic("missing dyn said")
+  }
+
+  // Switching back to writable: focus retained, IME/caret/actions/typing/undo restored.
+  ro.set(false)
+  t.frame(ms=16.0)
+  fro_assert(fld.focused() && t.ime().0, "switching back to writable restores IME")
+  fro_assert(g().wake_at >= 0.0 && fro_blink_cycle_count() >= 1, "switching back to writable restores blink wake and blink_look")
+  match tree.said_of(fnode) {
+    Some(s) => fro_assert(s.disabled is Option::None && s.actions.length() == 1, "switching back restores SetText action")
+    None => panic("missing dyn said restored")
+  }
+  t.type_text("!")
+  t.frame(ms=16.0)
+  fro_assert(fld.text() == "hello!", "typing works after restoring writable: \{fld.text()}")
+  t.key(key_of_char('z'), mods=mod_cmd)
+  t.frame(ms=16.0)
+  fro_assert(fld.text() == "hello", "undo works after restoring writable: \{fld.text()}")
+
+  // Pending unfinished clipboard read canceled on false -> true must not deliver after switching back to writable,
+  // and its host handle must be drained cleanly via desk.stale_pasting once the reply arrives.
+  t.key(key_of_char('v'), mods=mod_cmd)
+  fro_assert(desk.pasting is Some(_), "unfinished clipboard read armed while writable")
+  ro.set(true)
+  t.frame(ms=16.0)
+  fro_assert(desk.pasting is Option::None && desk.stale_pasting.length() == 1, "pending read moved to stale_pasting on read_only transition")
+  // Also send an orphan text_edit_op/text_composing while read_only and verify recovery clears it.
+  on_text(text_edit_op, "X", 0, 1)
+  on_text(text_composing, "", 0, 1)
+  ro.set(false)
+  t.frame(ms=16.0)
+  fro_assert(fld.st.pending_edit_ops.is_empty() && fld.st.comp_a == -1 && fld.st.comp_b == -1, "recovery cleared orphan edit_op/composing")
+  fro_assert(fld.text() == "hello", "still hello before late clipboard reply")
+  t.clipboard_gives("LATE_PASTE")
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  fro_assert(fld.text() == "hello", "late clipboard reply discarded after read_only round-trip: \{fld.text()}")
+  fro_assert(desk.pasting is Option::None && desk.stale_pasting.is_empty(), "stale clipboard read drained cleanly without leak")
+  t.dispose()
+
+  // Mounting a pre-composing Field directly into read_only=true clears marked without modifying text.
+  let pre = Field::new(text="base")
+  pre.st.marked = "draft"
+  let pt = Tester::tree(fn(root : view::View) {
+    field(root, pre, label="PreRO", read_only=true).width(200.0).height(36.0) |> ignore
+  })
+  pt.frame(ms=16.0)
+  fro_assert(pre.text() == "base" && pre.st.marked == "" && !pre.composing(), "mounting pre-composing field into read_only clears marked cleanly")
+  pt.dispose()
+}
