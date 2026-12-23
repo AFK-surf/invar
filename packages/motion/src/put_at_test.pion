@@ -1,0 +1,48 @@
+import "ui"
+import "view"
+
+///| Start a new spring while a tween is moving at 80 units per second.
+/// The handoff time differs from the node's current time.
+fn put_at_check(speed : Option[Double], expected : Double) -> Unit {
+  ui::set_reduced_motion(Some(false))
+  let nodes : Array[view::View] = []
+  let t = ui::Tester::tree(fn(root) { nodes.push(root) }, w=200.0, h=100.0)
+  let n = nodes[0]
+  let way = NodeWay::new(0.0)
+  let kept = n.owned_count()
+  t.by_hand(fn() {
+    let now = n.cause_at()
+    let at = now + 25.0
+    way.go_from(n, 0.0, 80.0, tween(1000.0, ease=.Linear), at=now)
+    let spec = spring(ratio=0.9, stiffness=300.0)
+    way.put_at(n, 20.0, 100.0, spec, at, velocity?=speed)
+    debug_assert(way.starts_at() == at && way.value_at(at) == 20.0, "start at the requested time and place")
+    debug_assert(way.velocity_at(at) == expected, "expected \{expected}, got \{way.velocity_at(at)}")
+    let reference = Way::new(20.0)
+    reference.go(100.0, spec, at=at, velocity=expected)
+    for i in 0..<240 {
+      let tick = at + i.to_double() * 1000.0 / 240.0
+      debug_assert(way.value_at(tick) == reference.value_at(tick) && way.velocity_at(tick) == reference.velocity_at(tick), "sample \{i}")
+    }
+  })
+  t.run_for(2000.0)
+  debug_assert(way.end_count() == 1 && n.owned_count() == kept, "one end, no pending callback")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "put_at: start with a signed speed" {
+  put_at_check(Some(-320.0), -320.0)
+  put_at_check(Some(640.0), 640.0)
+}
+
+test "put_at: zero overrides the previous speed" {
+  put_at_check(Some(0.0), 0.0)
+}
+
+test "put_at: absent or nonfinite speed keeps the speed at the requested moment" {
+  put_at_check(None, 80.0)
+  for bad in [0.0 / 0.0, 1.0 / 0.0, -1.0 / 0.0] {
+    put_at_check(Some(bad), 80.0)
+  }
+}
