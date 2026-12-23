@@ -52,22 +52,22 @@ step "fmt"
 #                  and `slider_hand` (lg::Slider touch/mouse E2E in Studio, in parallel with `app_build`)
 #     on `app_build`: `menu_probe` (a small app of `ui`'s wasm32 CAS entries), then `menu_host` (the right click's menu)
 #     on `app_build,site_bundler,lg_web`: `bundle_page` (dist bundle + check_page.mjs)
-#     on `bundle_page`: balanced hero, players and opening checks (a and b on smaller pools); listed before `menu_host`
+#     on `bundle_page`: balanced hero_open, players and phone_rm checks (a and b on smaller pools); listed before `menu_host`
 #                       so they take browser slots ahead of the short right-click probe once ready (keeping `slider_hand` early)
 # - Off-critical-path unit tests & static audits (nice -n 5, two at a time on a four-core runner):
 #     `test_site`, `test_app`, `test_phone`, `audit_web` (single consolidated reactive audit for website/app + website/phone_demo)
 # (pionc's CAS takes writers at once: CI's jobs share one already; the whole repository's audit runs in linux-x86_64.)
-# Start the two longer checks alongside the slider on four-core Linux.
-# The independent phone check can take the first slot that opens up.
+# Run the shader-wait + desktop/language check on one load alongside players and phone/reduced-motion
+# on four-core Linux, dropping one full 1440x900 English load with the same assertions.
 browser_slots=2
 if [ "$(uname -s)" = Linux ] && command -v nproc >/dev/null; then
   if [ "$(nproc)" -ge 4 ]; then browser_slots=3; else browser_slots=1; fi
 fi
 if [ "$browser_slots" -eq 3 ]; then
   set -- \
-    browser/hero@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" hero :: \
+    browser/hero_open@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" hero_open :: \
     browser/players@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" players :: \
-    browser/opening@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" opening
+    browser/phone_rm@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" phone_rm
 else
   set -- \
     browser/site_a@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" a :: \
