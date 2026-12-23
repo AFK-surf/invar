@@ -9682,8 +9682,8 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
                     self.push_inst(
                       sc_content.bx0,
                       sc_content.by0,
-                      sc_content.bx1 - sc_content.bx0,
-                      sc_content.by1 - sc_content.by0,
+                      sc_content.bw,
+                      sc_content.bh,
                       0.0,
                       11.0,
                       0.0,
@@ -9704,8 +9704,8 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
                       sc_content,
                       sc_content.bx0,
                       sc_content.by0,
-                      sc_content.bx1 - sc_content.bx0,
-                      sc_content.by1 - sc_content.by0,
+                      sc_content.bw,
+                      sc_content.bh,
                       1.0,
                       p3=self.frame_p3,
                     )
@@ -9731,7 +9731,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
                       dynamic_shapes = true
                     }
                     let drew_gpu = if use_gpu {
-                      self.emit_shape_gpu_fill(0.0, 0.0, sc_content.outlines, sc_content.even_odd, g.from, 1.0, ink_center=ink_center, eff_alpha=alpha, no_split=no_split_shapes)
+                      self.emit_shape_gpu_fill(0.0, 0.0, s.outlines, sc_content.even_odd, g.from, 1.0, ink_center=ink_center, eff_alpha=alpha, no_split=no_split_shapes)
                     } else {
                       false
                     }
@@ -9743,8 +9743,8 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
                       self.push_inst(
                         sc_content.bx0,
                         sc_content.by0,
-                        sc_content.bx1 - sc_content.bx0,
-                        sc_content.by1 - sc_content.by0,
+                        sc_content.bw,
+                        sc_content.bh,
                         0.0,
                         11.0,
                         0.0,
@@ -9786,7 +9786,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
                     dynamic_shapes = true
                   }
                   let drew_gpu = if use_gpu {
-                    self.emit_shape_gpu_fill(0.0, 0.0, sc_content.outlines, sc_content.even_odd, fc, 1.0, ink_center=ink_center, eff_alpha=alpha, no_split=no_split_shapes)
+                    self.emit_shape_gpu_fill(0.0, 0.0, s.outlines, sc_content.even_odd, fc, 1.0, ink_center=ink_center, eff_alpha=alpha, no_split=no_split_shapes)
                   } else {
                     false
                   }
@@ -9798,8 +9798,8 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
                     self.push_inst(
                       sc_content.bx0,
                       sc_content.by0,
-                      sc_content.bx1 - sc_content.bx0,
-                      sc_content.by1 - sc_content.by0,
+                      sc_content.bw,
+                      sc_content.bh,
                       0.0,
                       11.0,
                       0.0,
@@ -9841,7 +9841,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
                   dynamic_shapes = true
                 }
                 let drew_gpu = if use_gpu {
-                  self.emit_shape_gpu_stroke(0.0, 0.0, sc_content.outlines, hw, sc_col, 1.0, eff_alpha=alpha, no_split=no_split_shapes)
+                  self.emit_shape_gpu_stroke(0.0, 0.0, s.outlines, hw, sc_col, 1.0, eff_alpha=alpha, no_split=no_split_shapes)
                 } else {
                   false
                 }
@@ -9853,8 +9853,8 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
                   self.push_inst(
                     sc_content.bx0,
                     sc_content.by0,
-                    sc_content.bx1 - sc_content.bx0,
-                    sc_content.by1 - sc_content.by0,
+                    sc_content.bw,
+                    sc_content.bh,
                     hw,
                     11.0,
                     0.0,
