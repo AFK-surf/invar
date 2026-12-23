@@ -1,0 +1,251 @@
+// View::words_trim of words in pieces (View::words_runs): measured, drawn, judged and picked as plain words trimmed the
+// same are, one line of them; more lines, or words that wrap, as ever. Words in pieces in a box said both ways, said
+// again, lay nothing out. A mouse's press a little beside words that are picked picks from their near edge.
+
+import "halt"
+import "text"
+import "view"
+
+///|
+fn rtr_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("runs_trim_test: " + msg, loc="runs_trim_test.pion")
+  }
+}
+
+/// `words` in a padded badge, plain or in pieces, trimmed as said: the box of the words' node and where each of its
+/// lines is drawn.
+fn rtr_badge(words : String, runs : Bool, trim : Bool, wrap : Bool, mid : Bool) -> (view::Drawn, Array[TextRun]) {
+  let t = Tester::tree(fn(root : view::View) {
+    ui_words_scope(root)
+    root.as_col().align_items(view::Along::Start) |> ignore
+    root.box(fn(b : view::View) {
+      b.padding((8.0, 5.0, 8.0, 5.0)) |> ignore
+      b.box(fn(c : view::View) {
+        let look = view::WordsLook::of(13.0, wrap=wrap)
+        if wrap { c.width(60.0) |> ignore }
+        if mid { c.height(30.0).words_middle(true) |> ignore }
+        if runs {
+          c.words_runs([text::span(words)], look=look).words_trim(trim) |> ignore
+        } else {
+          c.words(words, look=look).words_trim(trim) |> ignore
+        }
+      }) |> ignore
+    }) |> ignore
+  }, w=300.0, h=200.0, platform=0)
+  t.frame()
+  let mut d : Option[view::Drawn] = None
+  for x in t.drawn() {
+    if x.words == words { d = Some(x) }
+  }
+  let r = t.text_runs()
+  t.dispose()
+  match d {
+    Some(x) => (x, r)
+    None => halt::saying("runs_trim_test: not drawn: " + words, loc="runs_trim_test.pion")
+  }
+}
+
+/// The page's words picked with the pointer.
+fn ui_words_scope(root : view::View) -> Unit {
+  words_picked(root)
+}
+
+test "words_trim: one line in pieces is as tall, and stands where, plain words trimmed do, Latin and Han, in its middle or not" {
+  for words in ["Open", "+12.4%", "已完成"] {
+    for mid in [false, true] {
+      let (a, la) = rtr_badge(words, false, true, false, mid)
+      let (b, lb) = rtr_badge(words, true, true, false, mid)
+      rtr_check((a.w - b.w).abs() < 0.01 && (a.h - b.h).abs() < 0.01, "\{words}: plain \{a.w}×\{a.h}, in pieces \{b.w}×\{b.h}")
+      rtr_check(la.length() == 1 && lb.length() == 1, "\{words}: \{la.length()} and \{lb.length()} lines")
+      rtr_check((la[0].base - lb[0].base).abs() < 0.01 && (la[0].x0 - lb[0].x0).abs() < 0.01, "\{words}: baseline \{la[0].base}, in pieces \{lb[0].base}")
+    }
+  }
+  let (whole, _) = rtr_badge("Open", true, false, false, false)
+  let (cut, _) = rtr_badge("Open", true, true, false, false)
+  rtr_check(cut.h < whole.h - 2.0, "trimmed no lower than its line: \{cut.h} of \{whole.h}")
+}
+
+/// How far under its row's top a line of words 13 high stands, lined up with a padded badge of trimmed words, plain or in
+/// pieces: by their first lines' middles, or by their baselines.
+fn rtr_lined(runs : Bool, base : Bool) -> (Double, Double) {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(r : view::View) {
+      r.row(true).align_items(view::Along::Start).gap(8.0) |> ignore
+      if base { r.lines_up_baseline(true) |> ignore } else { r.lines_up_first_line(true) |> ignore }
+      r.box(fn(c : view::View) { c.words("Status", look=view::WordsLook::of(13.0, wrap=false)) |> ignore }) |> ignore
+      r.box(fn(b : view::View) {
+        b.padding((8.0, 9.0, 8.0, 9.0)) |> ignore
+        b.box(fn(c : view::View) {
+          let look = view::WordsLook::of(12.0, wrap=false)
+          if runs { c.words_runs([text::span("Shipped")], look=look).words_trim(true) |> ignore } else { c.words("Shipped", look=look).words_trim(true) |> ignore }
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=300.0, h=200.0, platform=0)
+  t.frame()
+  let mut a = 0.0
+  let mut b = 0.0
+  for d in t.drawn() {
+    if d.words == "Status" { a = d.y }
+    if d.words == "Shipped" { b = d.y }
+  }
+  t.dispose()
+  (a, b)
+}
+
+test "words_trim: a row lined up by its first lines, or by its baselines, has a trimmed badge in pieces where a plain one is" {
+  for base in [false, true] {
+    let (pa, pb) = rtr_lined(false, base)
+    let (ra, rb) = rtr_lined(true, base)
+    rtr_check((pa - ra).abs() < 0.01 && (pb - rb).abs() < 0.01, "by baselines \{base}: plain \{pa} and \{pb}, in pieces \{ra} and \{rb}")
+  }
+}
+
+test "words_trim: words in pieces that wrap are laid out by their lines, trimmed or not" {
+  let (a, la) = rtr_badge("Open the door now", true, false, true, false)
+  let (b, lb) = rtr_badge("Open the door now", true, true, true, false)
+  rtr_check(la.length() > 1 && la.length() == lb.length() && (a.h - b.h).abs() < 0.01, "\{la.length()} lines \{a.h}, trimmed \{lb.length()} lines \{b.h}")
+}
+
+test "words_trim: a trimmed badge's words in pieces are held by a box as tall as they are, and picked and copied whole" {
+  let t = Tester::tree(fn(root : view::View) {
+    words_picked(root)
+    root.as_col().align_items(view::Along::Start) |> ignore
+    root.box(fn(b : view::View) {
+      b.height(12.0).as_col().justify(view::Lies::Middle) |> ignore
+      b.box(fn(c : view::View) { c.words_runs([text::span("In review")], look=view::WordsLook::of(13.0, wrap=false)).words_trim(true) |> ignore }) |> ignore
+    }) |> ignore
+  }, w=300.0, h=200.0, platform=0)
+  t.frame()
+  rtr_check(t.fixed_outgrown().is_empty(), "said out of its box: \{t.fixed_outgrown().join(" | ")}")
+  for d in t.drawn() {
+    if d.words == "In review" {
+      t.drag(d.x + 1.0, d.y + d.h / 2.0, d.x + d.w - 1.0, d.y + d.h / 2.0)
+      break
+    }
+  }
+  t.frame()
+  rtr_check(picked_words() == "In review", "picked \"\{picked_words()}\"")
+  t.dispose()
+}
+
+/// A paragraph at (100, 100) picked with the pointer, a button 4 before it, dragged from (x, y) to its
+/// middle: what is picked.
+fn rtr_near(x : Double, y : Double) -> String {
+  let t = Tester::tree(fn(root : view::View) {
+    words_picked(root)
+    root.box(fn(p : view::View) {
+      p.over_at((Some(100.0), Some(100.0), None, None)) |> ignore
+      p.words_runs([text::span("Alpha beta")], look=view::WordsLook::of(16.0, wrap=false)) |> ignore
+    }) |> ignore
+    root.box(fn(b : view::View) {
+      b.over_at((Some(60.0), Some(100.0), None, None)).width(36.0).height(20.0).on_press(fn() { }).says(view::said(view::Role::Button, label="Do")) |> ignore
+    }) |> ignore
+  }, w=400.0, h=300.0, platform=0)
+  t.frame()
+  let mut end = 0.0
+  for d in t.drawn() {
+    if d.words == "Alpha beta" { end = d.x + d.w }
+  }
+  t.drag(x, y, end + 20.0, 110.0)
+  t.frame()
+  let out = picked_words()
+  t.dispose()
+  out
+}
+
+test "words_picked: a press a little beside words picks from their near edge; further off, or on a control beside them, nothing" {
+  rtr_check(rtr_near(98.0, 110.0) == "Alpha beta", "2 before the words picked \"\{rtr_near(98.0, 110.0)}\"")
+  rtr_check(rtr_near(101.0, 95.0) == "Alpha beta", "5 over the words picked \"\{rtr_near(101.0, 95.0)}\"")
+  rtr_check(rtr_near(100.0, 80.0) == "", "20 over the words picked \"\{rtr_near(100.0, 80.0)}\"")
+  rtr_check(rtr_near(94.0, 110.0) == "", "on the button before them picked \"\{rtr_near(94.0, 110.0)}\"")
+}
+
+/// Two panes 100 wide side by side, each picked on its own: "Left" ending 2 before their edge, "Right" beginning 5 after.
+fn rtr_panes() -> Tester {
+  let t = Tester::tree(fn(root : view::View) {
+    root.row(true) |> ignore
+    for left in [true, false] {
+      root.box(fn(pane : view::View) {
+        words_picked(pane)
+        pane.width(100.0).height(100.0).as_col().align_items(if left { view::Along::End } else { view::Along::Start }) |> ignore
+        pane.padding(if left { (0.0, 20.0, 2.0, 0.0) } else { (5.0, 20.0, 0.0, 0.0) }) |> ignore
+        pane.box(fn(p : view::View) { p.words_runs([text::span(if left { "Left" } else { "Right" })], look=view::WordsLook::of(16.0, wrap=false)) |> ignore }) |> ignore
+      }) |> ignore
+    }
+  }, w=200.0, h=100.0, platform=0)
+  t.frame()
+  t
+}
+
+test "words_picked: a press beside words of its own pane picks them, another pane's words nearer or not" {
+  let t = rtr_panes()
+  rtr_check(t.press_target_at(101.0, 28.0) is PressTarget::TextSelect, "at 101, 4 before Right and 3 after Left, no press of words")
+  t.drag(101.0, 28.0, 180.0, 28.0)
+  t.frame()
+  rtr_check(picked_words() == "Right", "from 101 picked \"\{picked_words()}\"")
+  t.dispose()
+  // (99 is Left's pane: 1 after Left; the words of the other pane never)
+  let t = rtr_panes()
+  t.drag(99.0, 28.0, 40.0, 28.0)
+  t.frame()
+  rtr_check(picked_words().length() > 0 && "Left".contains(picked_words()), "from 99 picked \"\{picked_words()}\"")
+  t.dispose()
+}
+
+/// An empty line at (100, 100), and where `beside`, "Alpha" at (104, 100), of one page picked with the pointer.
+fn rtr_empty(beside : Bool) -> Tester {
+  let t = Tester::tree(fn(root : view::View) {
+    words_picked(root)
+    let put = fn(x : Double, words : String) {
+      root.box(fn(p : view::View) {
+        p.over_at((Some(x), Some(100.0), None, None)) |> ignore
+        p.words_runs([text::span(words)], look=view::WordsLook::of(16.0, wrap=false)) |> ignore
+      }) |> ignore
+    }
+    put(100.0, "")
+    if beside { put(104.0, "Alpha") }
+  }, w=400.0, h=300.0, platform=0)
+  t.frame()
+  t
+}
+
+test "words_picked: a press beside an empty line picks the words near it; with none near, it is nobody's" {
+  let t = rtr_empty(true)
+  t.drag(100.0, 108.0, 200.0, 108.0)
+  t.frame()
+  rtr_check(picked_words() == "Alpha", "picked \"\{picked_words()}\"")
+  t.dispose()
+  let t = rtr_empty(false)
+  rtr_check(t.press_target_at(100.0, 108.0) is PressTarget::Nothing, "an empty line alone took the press")
+  t.dispose()
+}
+
+/// How far over the baseline they are drawn on the box of "view" in "In review", in pieces, trimmed or not, begins
+/// (runs_piece), and how tall it is.
+fn rtr_piece(trim : Bool) -> (Double, Double) {
+  let vs : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.as_col().align_items(view::Along::Start).padding((20.0, 20.0, 20.0, 20.0)) |> ignore
+    root.box(fn(c : view::View) {
+      vs.push(c)
+      c.words_runs([text::span("In review")], look=view::WordsLook::of(13.0, wrap=false)).words_trim(trim) |> ignore
+    }) |> ignore
+  }, w=300.0, h=200.0, platform=0)
+  t.frame()
+  let (_, y, w, h) = vs[0].rect()
+  let at = runs_piece(vs[0], 5, 9)(w, h)
+  let base = t.text_runs()[0].base
+  t.dispose()
+  match at {
+    Some((_, py, _, ph)) => (base - (y + py), ph)
+    None => halt::saying("runs_trim_test: no piece", loc="runs_trim_test.pion")
+  }
+}
+
+test "words_trim: a part of trimmed words in pieces is where it is drawn, round their baseline as untrimmed" {
+  let (a, ah) = rtr_piece(false)
+  let (b, bh) = rtr_piece(true)
+  rtr_check((a - b).abs() < 0.01 && (ah - bh).abs() < 0.01, "begins \{a} over its baseline, \{ah} tall; trimmed \{b}, \{bh}")
+}

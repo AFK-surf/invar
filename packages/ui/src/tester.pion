@@ -3809,7 +3809,7 @@ pub fn Tester::rich_of(self : Tester, s : String) -> Option[(RichLayout, Double,
         guard found.v is Option::None && !c.runs.is_empty() && a > 0.0 && c.bones == 0L else { return }
         // (set in its content box, in its middle where it says so: view_made's)
         let (tx, ty, tw, th, tmid) = words_box_of(tree, c.id, c.w, c.h)
-        let (_, lay, _) = view_runs_laid(c.runs, c.words_look, c.runs_look, tw, tree.words_scale_of(c.id), kept=c.words_breaks, tabular=c.words_tabular, rtl=c.words_rtl, face=c.words_face)
+        let (_, lay, _) = view_runs_laid(c.runs, c.words_look, c.runs_look, tw, tree.words_scale_of(c.id), kept=c.words_breaks, tabular=c.words_tabular, rtl=c.words_rtl, face=c.words_face, trim=c.words_trim)
         if lay.prep.text.contains(s) {
           let oy = ty + words_mid(th, lay.h, tmid)
           // (where it is drawn in the window, as Tree::drawn_of has it: a page's list's rows' too)
@@ -3875,7 +3875,7 @@ fn tree_run_rects(s : String) -> Array[(Double, Double, Double, Double)] {
     }
     // (set in its content box, in its middle where it says so: view_made's)
     let (tx, ty, tw, th, tmid) = words_box_of(tree, c.id, c.w, c.h)
-    let (_, lay, _) = view_runs_laid(c.runs, c.words_look, c.runs_look, tw, tree.words_scale_of(c.id), kept=c.words_breaks, tabular=c.words_tabular, rtl=c.words_rtl, face=c.words_face)
+    let (_, lay, _) = view_runs_laid(c.runs, c.words_look, c.runs_look, tw, tree.words_scale_of(c.id), kept=c.words_breaks, tabular=c.words_tabular, rtl=c.words_rtl, face=c.words_face, trim=c.words_trim)
     let oy = ty + words_mid(th, lay.h, tmid)
     match utf16::find(lay.prep.text, s) {
       Some(i) =>
@@ -4981,7 +4981,7 @@ pub fn Tester::press_target_at(self : Tester, x : Double, y : Double) -> PressTa
           .Dragged(id) => PressTarget::TreeDragged(id.at)
           .Hosted(island) => old_press_resolve(c, x, y, Some(island))
           .Nothing =>
-          if pointing() is Pointing::Mouse && tree_sel_at(x, y) is Some(_) {
+          if pointing() is Pointing::Mouse && (tree_sel_at(x, y) is Some(_) || tree_sel_near(x, y) is Some(_)) {
             PressTarget::TextSelect
           } else if old_whole.v && island_allows(old_whole_island()) {
             old_press_resolve(c, x, y, Option::None)

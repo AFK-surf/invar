@@ -10600,6 +10600,31 @@ fn Tree::fixed_words(self : Tree, at : Int, n : Node) -> Bool {
   (!n.look.words_middle() || (!n.look.words_look.wrap && !n.look.words_breaks()))
 }
 
+///|
+/// Whether its words in pieces said again `rs` lay nothing out, as plain words' (Tree::fixed_words): its box said in
+/// points both ways, whatever they say, words before and after, no drawing among either (one's node is placed by where
+/// its piece is laid), and nothing lined up by their first line (other words may stand on another baseline).
+fn Tree::fixed_runs(self : Tree, at : Int, n : Node, rs : Array[text::Run]) -> Bool {
+  let old = n.look.extra_part.runs
+  let st = n.flex.style
+  guard !old.is_empty() && !rs.is_empty() &&
+  st.width_kind() == flex::LEN_PT && st.height_kind() == flex::LEN_PT &&
+  st.width_value().is_finite() && st.height_value().is_finite() &&
+  n.interact.motion.shorter.is_empty() &&
+  (self.placed_words_n == 0 || self.placed_at(at, n.gen()) is None) &&
+  (!n.look.words_middle() || (!n.look.words_look.wrap && !n.look.words_breaks())) &&
+  !self.lined_up_by_first_line(at) else {
+    return false
+  }
+  for r in old {
+    if r.drawing is Some(_) { return false }
+  }
+  for r in rs {
+    if r.drawing is Some(_) { return false }
+  }
+  true
+}
+
 fn apply_words(tree : Tree, at : Int, s : String) -> Unit {
   let nd = tree.nodes[at]
   let fixed = nd.words != "" && s != "" && tree.fixed_words(at, nd)
@@ -11041,7 +11066,7 @@ fn runs_keep_size(old : Array[text::Run], next : Array[text::Run]) -> Bool {
 fn apply_runs(tree : Tree, at : Int, rs : Array[text::Run]) -> Unit {
   let nd = tree.nodes[at]
   let paint = !nd.interact.input.bit(input_cut_middle) && !nd.look.drawn_cut() &&
-  runs_keep_size(nd.look.extra_part.runs, rs)
+  (runs_keep_size(nd.look.extra_part.runs, rs) || tree.fixed_runs(at, nd, rs))
   let words = match rs.length() {
     0 => ""
     1 => rs[0].text

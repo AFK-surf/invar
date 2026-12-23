@@ -108,7 +108,8 @@ fn Ctx::fixed_outgrown(self : Ctx) -> Array[String] {
 /// How tall node `i`'s one line of words is laid out and drawn where it says it is trimmed to its cap height
 /// (View::words_trim): the words of a node of the window's tree (Ctx::with_tree_nodes `facts`), as words_trimmed has
 /// them where they are measured (view_words_measure_set) and drawn (text_runs). None where they are not: not the
-/// tree's, not trimmed, wrapping or on more lines than one, in pieces (kind_rich), or none laid out.
+/// tree's, not trimmed, wrapping or on more lines than one, in pieces (kind_rich: laid out trimmed already,
+/// view_runs_trimmed), or none laid out.
 fn Ctx::words_trim_h(self : Ctx, i : Int) -> Option[Double] {
   let from = tree_nodes_from.v
   guard from >= 0 && i >= from && i < self.count else { return Option::None }

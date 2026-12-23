@@ -777,7 +777,7 @@ fn sel_target_of(
   let (x0, y0, x1, y1, hx0, hy0, hx1, hy1) = boxes
   // (set in its content box, in its middle where it says so: view_made's)
   let (tx, ty, tw, th, tmid) = words_box_of(tree, cid, c.w, c.h)
-  let (r, lay, _) = view_runs_laid(c.runs, c.words_look, c.runs_look, tw, tree.words_scale_of(cid), kept=c.words_breaks, tabular=c.words_tabular, rtl=c.words_rtl, face=c.words_face)
+  let (r, lay, _) = view_runs_laid(c.runs, c.words_look, c.runs_look, tw, tree.words_scale_of(cid), kept=c.words_breaks, tabular=c.words_tabular, rtl=c.words_rtl, face=c.words_face, trim=c.words_trim)
   let of = v.lent(picked_ofs)
   let shape = collections::opt_map(v.lent(words_shapes), fn(f) { f() })
   ignore(r)
@@ -942,6 +942,34 @@ fn tree_sel_at(x : Double, y : Double, finger? : Bool) -> Option[SelTarget] {
     k = k - 1
   }
   Option::None
+}
+
+///|
+/// How far beside words a mouse's press still begins picking them (tree_sel_near), in points.
+let sel_near_most : Double = 8.0
+
+///|
+/// The paragraph of the window's tree a mouse's press at (x, y) beside words picks from, none being under it
+/// (tree_sel_at): of those in the scope that point is in (tree_in_scope: never another pane's, however near), the nearest
+/// within `sel_near_most` of where it is seen, the topmost of those as near; none where picking is held off
+/// (Ctx::selection_blocked), nor one nothing of which is seen (an empty line). A person aims at the edge of the first
+/// letter and comes down a little before it; a browser picks from there too.
+fn tree_sel_near(x : Double, y : Double) -> Option[SelTarget] {
+  guard pointing() is Pointing::Mouse && view_app.v is Some(tree) && !g().selection_blocked(x, y) else { return Option::None }
+  let mut best : Option[SelTarget] = Option::None
+  let mut best_d = sel_near_most * sel_near_most
+  for t in tree_sels() {
+    guard t.hx1 > t.hx0 && t.hy1 > t.hy0 else { continue }
+    let dx = dmax(dmax(t.hx0 - x, x - t.hx1), 0.0)
+    let dy = dmax(dmax(t.hy0 - y, y - t.hy1), 0.0)
+    let d = dx * dx + dy * dy
+    // (the scope asked last: it walks the tree, and few are this near)
+    if d <= best_d && t.layer is .TreeScope(_, within) && tree_in_scope(tree, within, x, y) {
+      best = Some(t)
+      best_d = d
+    }
+  }
+  best
 }
 
 ///|

@@ -192,7 +192,7 @@ fn runs_link_pieces(v : view::View, w : Double, h : Double) -> Array[(Int, Doubl
   guard !rs.is_empty() else { return [] }
   // (set in its content box, in its middle where it says so: view_made's)
   let (tx, ty, tw, th, tmid) = words_box_of(v.tree, v.id(), w, h)
-  let (r, lay, _) = view_runs_laid(rs, look, set, tw, v.tree.words_scale_of(v.id()), kept=v.words_breaks_now(), tabular=v.words_tabular_now(), rtl=v.words_rtl_now(), face=v.words_face_said())
+  let (r, lay, _) = view_runs_laid(rs, look, set, tw, v.tree.words_scale_of(v.id()), kept=v.words_breaks_now(), tabular=v.words_tabular_now(), rtl=v.words_rtl_now(), face=v.words_face_said(), trim=v.words_trim_now())
   rich_link_pieces(r, lay, tx, ty + words_mid(th, lay.h, tmid), center_in=words_align_in(v.words_centered_now(), v.words_rtl_now(), tw))
 }
 
@@ -243,7 +243,7 @@ pub fn runs_pieces(v : view::View, parts : Array[(Int, Int)]) -> (Double, Double
     }
     // (set in its content box, in its middle where it says so: view_made's)
     let (tx, ty, tw, th, tmid) = words_box_of(v.tree, v.id(), w, h)
-    let (_, lay, _) = view_runs_laid(rs, look, set, tw, v.tree.words_scale_of(v.id()), kept=v.words_breaks_now(), tabular=v.words_tabular_now(), rtl=v.words_rtl_now(), face=v.words_face_said())
+    let (_, lay, _) = view_runs_laid(rs, look, set, tw, v.tree.words_scale_of(v.id()), kept=v.words_breaks_now(), tabular=v.words_tabular_now(), rtl=v.words_rtl_now(), face=v.words_face_said(), trim=v.words_trim_now())
     let long = utf16::len(lay.prep.text)
     let center = words_align_in(v.words_centered_now(), v.words_rtl_now(), tw)
     let oy = ty + words_mid(th, lay.h, tmid)

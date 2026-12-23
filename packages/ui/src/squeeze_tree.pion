@@ -282,6 +282,10 @@ fn Ctx::tree_words_facts(_self : Ctx, w : Node, d : view::Drawn, cached_facts : 
         w.rl = Some(layout_rich(rich, if k.wrap { tw } else { 1.0e9 }))
       }
     }
+    // (one line trimmed to its cap height where it says so, as it is measured and drawn: view_runs_trimmed)
+    if c.words_trim && w.rl is Some(rl) {
+      w.rl = Some(view_runs_trimmed(rl, k, scale, c.words_tabular, c.words_face))
+    }
   }
 }
 

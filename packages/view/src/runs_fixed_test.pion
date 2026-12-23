@@ -1,0 +1,42 @@
+// Words in pieces said again in a box said in points both ways (Tree::fixed_runs): nothing laid out for it, drawn anew,
+// as plain words are (Tree::fixed_words); a box as wide as they are, or a row lined up by its first lines, is laid out.
+
+import "signals"
+import "text"
+
+///|
+/// Whether words in pieces in a box (`w` by 20 where `w` is above 0, else as wide as they are; in a row lined up by its
+/// baselines where `lined`) have anything laid out as they are said again (with a drawing in them then, where `drawn`), and
+/// what is drawn of them then.
+fn runs_fixed_said(w : Double, lined : Bool, drawn? : Bool) -> (Bool, String) {
+  let mark = if drawn.unwrap_or(false) { Some(text::InlineDrawing::{ width: 1.0, height: 0.9, baseline: 0.75, paths: [], words: [] }) } else { None }
+  let said = signals::signal("$68")
+  let vs : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    if lined { root.row(true).lines_up_baseline(true) } else { root.as_col().align_items(Along::Start) }
+    root.box(fn(b : View) {
+      vs.push(b)
+      if w > 0.0 { b.width(w).height(20.0) }
+      b.words_runs(Live::By(fn() { [text::span(said.get(), drawing=if said.get() == "$68" { None } else { mark })] }))
+    })
+  }, measure_runs=fn(rs, _, _, _, _) { (rs[0].text.length().to_double() * 8.0, 20.0) })
+  tree.frame(200.0, 200.0, now=0.0)
+  let was = tree.work.laid
+  said.set("$1,068")
+  tree.frame(200.0, 200.0, now=16.0)
+  let marked = tree.work.laid > was
+  let shown = tree.paint_content_at(vs[0].at).words
+  tree.dispose()
+  (marked, shown)
+}
+
+test "words_runs: said again in a box said both ways nothing is laid out and they are drawn anew; elsewhere it is" {
+  let (marked, shown) = runs_fixed_said(60.0, false)
+  debug_assert(!marked && shown == "$1,068", "in a box 60 by 20: laid out \{marked}, drawn \{shown}")
+  let (marked, shown) = runs_fixed_said(0.0, false)
+  debug_assert(marked && shown == "$1,068", "in a box as wide as they are: laid out \{marked}, drawn \{shown}")
+  let (marked, shown) = runs_fixed_said(60.0, true)
+  debug_assert(marked && shown == "$1,068", "in a row lined up by its baselines: laid out \{marked}, drawn \{shown}")
+  let (marked, shown) = runs_fixed_said(60.0, false, drawn=true)
+  debug_assert(marked && shown == "$1,068", "with a drawing in them: laid out \{marked}, drawn \{shown}")
+}
