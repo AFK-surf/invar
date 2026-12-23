@@ -531,14 +531,16 @@ test('partial redraw clears the scissored dirty rect with gl.clear rather than d
   const lastDisableScissor = gl.ops.findLastIndex((o) => o[0] === 'disable' && o[1] === gl.gl.SCISSOR_TEST);
   assert.ok(lastDisableScissor > lastEnableScissor && lastDisableScissor < emptyBlitIdx, 'empty partial redraw disables SCISSOR_TEST before blitting');
 
-  // Non-zero renderScrollShift uses ping-pong cv2 scroll-blit + scissored partial redraw of exposed strip (dpr=1)
+  // Non-zero renderScrollShift is shown straight from cv: one scroll-blit + scissored partial redraw of exposed strip (dpr=1)
   gl.reset();
   gl.recording(true);
   const shifted = await shiftGroup(H, f.buf, f.n, W, Hh, -32);
   H.renderDirty(0, Hh - 32, W, 32);
   H.present(shifted, f.n, 18 / 255, 24 / 255, 26 / 255);
   const shiftBlits = gl.ops.filter((o) => o[0] === 'blitFramebuffer');
-  assert.ok(shiftBlits.length >= 2, 'ping-pong renderScrollShift blits shifted interior into cv2 and presents cv2 to default FB');
+  assert.equal(shiftBlits.length, 1, 'a scrolled frame moves the window once, not into cv2 and then to the window');
+  assert.ok(gl.ops.findIndex((o) => o[0] === 'clear') < gl.ops.findIndex((o) => o[0] === 'blitFramebuffer'),
+    'the window is cleared before it is drawn to: Chromium clears it at the first draw otherwise');
   // Shifted interior blit: dy_px = -32 (upward scroll -> dy_gl = +32), trimmed against bottom exposed strip [0, 33)
   assert.ok(shiftBlits.some((o) => o[1] === 0 && o[2] === 1 && o[3] === W && o[4] === Hh - 32 &&
     o[5] === 0 && o[6] === 33 && o[7] === W && o[8] === Hh),
@@ -546,6 +548,31 @@ test('partial redraw clears the scissored dirty rect with gl.clear rather than d
   const shiftScissors = gl.ops.filter((o) => o[0] === 'scissor');
   assert.ok(shiftScissors.length > 0 && shiftScissors.every((s) => s[1] === 0 && s[2] === 0 && s[3] === W && s[4] === 33),
     'scroll-shift only scissor-redraws the exact newly exposed strip [0, 0, W, 33]');
+
+  // Scrolled on: still from cv, by how far it has gone in all, with all that has come in since drawn again
+  gl.reset();
+  gl.recording(true);
+  H.renderScrollShift(0, 0, W, Hh, 0, -20);
+  H.renderDirty(0, Hh - 20, W, 20);
+  H.present(shifted, f.n, 18 / 255, 24 / 255, 26 / 255);
+  const onBlits = gl.ops.filter((o) => o[0] === 'blitFramebuffer');
+  assert.equal(onBlits.length, 1);
+  assert.deepEqual(onBlits[0].slice(1, 9), [0, 1, W, Hh - 52, 0, 53, W, Hh], 'moved by both scrolls together');
+  assert.ok(gl.ops.filter((o) => o[0] === 'scissor').every((s) => s[2] === 0 && s[4] === 53), 'both strips drawn');
+
+  // A frame that scrolls nothing brings cv level: into cv2, then the whole of it shown
+  gl.reset();
+  gl.recording(true);
+  H.renderDirty(0, 0, W, 10);
+  H.present(shifted, f.n, 18 / 255, 24 / 255, 26 / 255);
+  const levelBlits = gl.ops.filter((o) => o[0] === 'blitFramebuffer');
+  assert.equal(levelBlits.length, 2);
+  assert.deepEqual(levelBlits[1].slice(1, 9), [0, 0, W, Hh, 0, 0, W, Hh]);
+  gl.reset();
+  gl.recording(true);
+  H.renderDirty(0, 0, W, 10);
+  H.present(shifted, f.n, 18 / 255, 24 / 255, 26 / 255);
+  assert.ok(gl.ops.filter((o) => o[0] === 'scissor').every((s) => s[4] <= 11), 'level: only the new part drawn');
 
   // Double renderScrollShift in one frame fails open to whole-frame redraw (keeping cv hot)
   gl.reset();

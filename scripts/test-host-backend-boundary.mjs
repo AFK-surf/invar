@@ -483,11 +483,14 @@ test('multi-window winSave/winLoad/windowOpen/slotGone isolate and release lensL
         H.renderDirty(0, 0, 200, 100);
         H.present(f1.buf, f1.n, 1, 1, 1);
       } else {
-        // Popup Frame 2: scrollShift + partial dirty allocates popup cv2 + eases its adaptive slot
+        // Popup Frame 2: a scrolled frame, shown straight from cv, then one that scrolls nothing, which brings cv level
+        // through popup cv2 + eases its adaptive slot
         setNow(320);
         const f2 = lensAndAdaptiveFrame(0.7);
         H.renderScrollShift(0, 0, 400, 300, 0, -16);
         H.renderDirty(0, 0, 300, 100);
+        H.present(f2.buf, f2.n, 1, 1, 1);
+        H.renderDirty(0, 0, 10, 10);
         H.present(f2.buf, f2.n, 1, 1, 1);
       }
     }
@@ -515,9 +518,13 @@ test('multi-window winSave/winLoad/windowOpen/slotGone isolate and release lensL
   assert.equal(popupFrameCount, 1);
   assert.equal(pop.gl.canvasTextures(800, 600).length, 1, 'popup Frame 1 allocated cv only (did not inherit main shiftHas)');
 
-  // Now present Window 0 Frame 2: pending shiftHas survived popup switch -> allocates main cv2 + eases its adaptive slot
+  // Now present Window 0 Frame 2: pending shiftHas survived popup switch -> scrolled frame shown straight
+  // from cv, and the next, which scrolls nothing, allocates main cv2 + eases its adaptive slot
   setNow(210);
   const mf2 = lensAndAdaptiveFrame(0.8);
+  H.present(mf2.buf, mf2.n, 1, 1, 1);
+  assert.equal(mainGl.canvasTextures(1280, 800).length, 1, 'a frame scrolled needs no second canvas');
+  H.renderDirty(0, 0, 10, 10);
   H.present(mf2.buf, mf2.n, 1, 1, 1);
   assert.equal(mainGl.canvasTextures(1280, 800).length, 2, 'main window preserved shiftHas and allocated cv2');
 

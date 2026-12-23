@@ -1859,7 +1859,9 @@ function buildHarnessHtml() {
       const d = diffPixels(pxG, pxL);
       const f0Direct = frameTargets[0] && frameTargets[0].length === 1 && frameTargets[0][0] === 'swap';
       const f1Direct = frameTargets[1] && frameTargets[1].length === 1 && frameTargets[1][0] === 'swap';
-      const pass = directSwapFrames === 2 && f0Direct && f1Direct && d.maxDiff <= 1 && d.diffPixels === 0 && liveBackend === 'webgpu';
+      // Frame 3 is shown straight from the kept canvas: drawn on the swap texture alone (E28: what it shows).
+      const f3Direct = frameTargets[3] && frameTargets[3].length > 0 && frameTargets[3].every((t) => t === 'swap');
+      const pass = directSwapFrames === 2 && f0Direct && f1Direct && f3Direct && d.maxDiff <= 1 && d.diffPixels === 0 && liveBackend === 'webgpu';
       report.extras.push({ name: 'E17_pr7_rounded_card_directswap_partial_shift', pass, diffPixels: d.diffPixels, totalPixels: d.totalPixels, maxDiff: d.maxDiff, backend: liveBackend });
       if (!pass) { report.ok = false; report.errors.push('E17 failed: ' + JSON.stringify({ directSwapFrames, frameTargets, ...d })); }
     }
@@ -2444,6 +2446,74 @@ function buildHarnessHtml() {
           rclipRebuilt, rotRebuilt, kindRebuilt, stepScanCounts, stepDiffs, b3bBackend, b3bUncap, ...d,
         }));
       }
+    }
+
+    // E28: what the canvas itself shows, on each backend, against a cold whole frame: scrolled frames shown straight from
+    //      the kept canvas, a frame that scrolls nothing after them, and one partly drawn at another scale with as many
+    //      pixels, for which what is kept is of no use.
+    for (const backend of ['webgl2', 'webgpu']) {
+      const f28 = await loadIframe('/iframe?INVAR_WEB_BACKEND=' + backend);
+      const w28 = f28.contentWindow, H28 = w28.__mbhost, c28 = w28.document.getElementById('c');
+      const d0 = w28.devicePixelRatio || 1, size0 = 128;
+      f28.style.width = f28.style.height = c28.style.width = c28.style.height = size0 + 'px';
+      const cardsAt = (size, dy, hue) => {
+        const items = [makeRect(0, 0, size, size, 0.95, 0.96, 0.98, 1)];
+        for (let i = 0; i < 6; i++) {
+          const it = makeRect(6.25, 4 + i * 24 + dy, size - 14.5, 18, 0.2 + 0.1 * i, i === 2 ? hue : 0.4, 0.9 - 0.1 * i, 0.9);
+          it[36] = it[37] = it[38] = it[39] = 7;
+          items.push(it);
+        }
+        return pack(...items);
+      };
+      // [size, scale, scene, what is told of it]
+      const px = (n) => Math.round(n * d0) / d0;
+      const frames28 = [
+        [size0, d0, cardsAt(size0, 0, 0.4), (H) => H.renderDirty(0, 0, -1, -1)],
+        [size0, d0, cardsAt(size0, px(-5), 0.4), (H) => { H.renderScrollShift(0, 0, size0, size0, 0, px(-5) * d0); H.renderDirty(0, size0 - 7, size0, 7); }],
+        [size0, d0, cardsAt(size0, px(-12), 0.4), (H) => { H.renderScrollShift(0, 0, size0, size0, 0, px(-7) * d0); H.renderDirty(0, size0 - 9, size0, 9); }],
+        [size0, d0, cardsAt(size0, px(-12), 0.8), (H) => H.renderDirty(0, 38, size0, 22)],
+        [size0, d0, cardsAt(size0, px(-4), 0.8), (H) => { H.renderScrollShift(0, 0, size0, size0, 0, px(8) * d0); H.renderDirty(0, 0, size0, 10); }],
+        [size0 / 2, d0 * 2, cardsAt(size0 / 2, 0, 0.8), (H) => H.renderDirty(0, 0, 8, 8)],
+      ];
+      const shown28 = [];
+      let at28 = 0, done28;
+      const all28 = new Promise((r) => { done28 = r; });
+      H28.run('e28-' + backend, () => {
+        if (at28 >= frames28.length) return;
+        const [, , scene, tell] = frames28[at28];
+        tell(H28);
+        if (H28.present(scene.buf, scene.n, 0.95, 0.96, 0.98) === 'deferred') { H28.requestFrame(); return; }
+        // Taken in the same task as the present: a canvas is cleared once shown.
+        const c2 = w28.document.createElement('canvas');
+        c2.width = c28.width; c2.height = c28.height;
+        const x2 = c2.getContext('2d');
+        x2.drawImage(c28, 0, 0);
+        shown28.push({ w: c2.width, h: c2.height, px: x2.getImageData(0, 0, c2.width, c2.height).data });
+        at28++;
+        if (at28 === frames28.length) { done28(); return; }
+        const [size, scale] = frames28[at28];
+        if (scale !== (w28.devicePixelRatio || 1)) {
+          Object.defineProperty(w28, 'devicePixelRatio', { get: () => scale, configurable: true });
+          c28.style.width = c28.style.height = size + 'px';
+        }
+        H28.requestFrame();
+      }, () => {}, () => {}, () => {}, () => {});
+      await H28.ready;
+      await Promise.race([all28, new Promise((_, rej) => setTimeout(() => rej(new Error('E28 timeout: ' + backend + ' at ' + at28)), 8000))]);
+      const kind28 = H28.backendKind();
+      H28.stop();
+      f28.remove();
+      const diffs28 = [];
+      for (let i = 0; i < frames28.length; i++) {
+        const [size, scale, scene] = frames28[i];
+        await Hgl.renderInitAsync(size, size, scale);
+        diffs28.push(diffPixels(shown28[i], presentGl(Hgl, scene.buf, scene.n, 0.95, 0.96, 0.98)));
+      }
+      // (a cold frame of the other backend's rounds an edge by 1 apart)
+      const pass = kind28 === backend && diffs28.every((d) => d.diffPixels >= 0 && d.maxDiff <= 1);
+      report.extras.push({ name: 'E28_scrolled_and_rescaled_frames_shown_' + backend, pass, diffPixels: Math.max(...diffs28.map((d) => d.diffPixels)),
+        totalPixels: diffs28[0].totalPixels, maxDiff: Math.max(...diffs28.map((d) => d.maxDiff)), backend: kind28 });
+      if (!pass) { report.ok = false; report.errors.push('E28 failed: ' + JSON.stringify({ backend, kind28, diffs28 })); }
     }
 
     // E27: the glass pipelines held, the first frame is shown at once, short of its glass, and told as waiting

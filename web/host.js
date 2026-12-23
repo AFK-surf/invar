@@ -918,6 +918,9 @@
       wgpuWin.cvOk = false;
       wgpuWin.swapOk = false;
       lastKept = false;
+    } else if (dprChanged || cssChanged || physChanged) {
+      // (another scale can come with as many pixels: what cv holds is drawn at the old one)
+      cvOk = false;
     }
     // (the system's bars as the page's size changes: a phone turned, a window moved)
     if (barsSetUp && winActive === 0) barsNow();
@@ -7138,18 +7141,70 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       gl.blitFramebuffer(dx0 + ox, dy0 + oy, dx1 + ox, dy1 + oy, dx0, dy0, dx1, dy1, gl.COLOR_BUFFER_BIT, gl.NEAREST);
     }
   }
+  // Frames scrolled are shown straight from cv, moved by how far they have gone since it was drawn, with what that does
+  // not hold drawn on the window itself: one pass over the window a frame, not one to move cv and another to show it.
+  // cv.ride: the box scrolled, how far (canvas pixels, y up), and the parts of the window cv does not hold. Those are
+  // drawn again each frame till cv is brought level, a pass over the window: once drawing them has cost as much (a pixel
+  // drawn RIDE_DRAWN times one moved; `spent`, in pixels moved), or a frame scrolls nothing.
+  const RIDE_DRAWN = 3, RIDE_PARTS = 8, RIDE_JOIN = 32;
+  function rideNext(was, doShift, parts) {
+    if (!doShift) return was && { ...was, parts: rideJoin(was.parts.concat(parts)) };
+    const W = canvas.width, Hh = canvas.height;
+    const bx0 = Math.max(0, Math.ceil(shiftCx * dpr - 1e-6)), bx1 = Math.min(W, Math.floor((shiftCx + shiftCw) * dpr + 1e-6));
+    const by1Gl = Hh - Math.max(0, Math.ceil(shiftCy * dpr - 1e-6));
+    const by0Gl = Hh - Math.min(Hh, Math.floor((shiftCy + shiftCh) * dpr + 1e-6));
+    const dx = shiftDxPx, dy = -shiftDyPx;
+    if (!was) return { bx0, by0Gl, bx1, by1Gl, dx, dy, parts, spent: 0 };
+    const own = partsArea(parts);
+    // (another box scrolled: what cv lacks cannot be told any more)
+    if (was.bx0 !== bx0 || was.bx1 !== bx1 || was.by0Gl !== by0Gl || was.by1Gl !== by1Gl) return null;
+    const out = [];
+    const put = (x0, y0, x1, y1) => { if (x1 > x0 && y1 > y0) out.push([x0, y0, x1 - x0, y1 - y0]); };
+    for (const [x, y, w, h] of was.parts) {
+      const x1 = x + w, y1 = y + h, ix0 = Math.max(x, bx0), iy0 = Math.max(y, by0Gl), ix1 = Math.min(x1, bx1), iy1 = Math.min(y1, by1Gl);
+      if (ix1 <= ix0 || iy1 <= iy0) { put(x, y, x1, y1); continue; }
+      put(Math.max(bx0, ix0 + dx), Math.max(by0Gl, iy0 + dy), Math.min(bx1, ix1 + dx), Math.min(by1Gl, iy1 + dy));
+      put(x, y, x1, iy0); put(x, iy1, x1, y1); put(x, iy0, ix0, iy1); put(ix1, iy0, x1, iy1);
+    }
+    const all = rideJoin(out.concat(parts));
+    return {
+      bx0, by0Gl, bx1, by1Gl, dx: was.dx + dx, dy: was.dy + dy, parts: all,
+      spent: was.spent + RIDE_DRAWN * Math.max(0, partsArea(all) - own),
+    };
+  }
+  // Parts whose joint box is no larger than they are apart (some pixels aside) made one. More than RIDE_JOIN are left
+  // as they are, not held against each other: too many to be shown from cv, which this frame brings level.
+  function rideJoin(parts) {
+    if (parts.length > RIDE_JOIN) return parts;
+    for (let i = 0; i < parts.length; i++) {
+      for (let j = i + 1; j < parts.length; j++) {
+        const a = parts[i], b = parts[j];
+        const x = Math.min(a[0], b[0]), y = Math.min(a[1], b[1]);
+        const w = Math.max(a[0] + a[2], b[0] + b[2]) - x, h = Math.max(a[1] + a[3], b[1] + b[3]) - y;
+        if (w * h > a[2] * a[3] + b[2] * b[3] + 4096) continue;
+        parts[i] = [x, y, w, h];
+        parts.splice(j, 1);
+        i = -1;
+        break;
+      }
+    }
+    return parts;
+  }
+  const partsArea = (parts) => parts.reduce((sum, p) => sum + p[2] * p[3], 0);
+  // Whether a frame scrolled is shown straight from cv: cv is not yet worth bringing level, and nothing reads it back.
+  function rideShown(ride, parts) {
+    return parts.length <= RIDE_PARTS && ride.spent <= canvas.width * canvas.height &&
+      refFrameName === null && !rendering && shotAt < 0;
+  }
+
   // Ping-pong scroll-blit matching gles_render.h canvas_shift_blit: copy unchanged outer margins plus shifted interior
   // from srcFb to dstFb, trimmed against parts that drawFrame redraws immediately after.
-  function canvasShiftBlit(srcFb, dstFb, parts) {
+  function canvasShiftBlit(srcFb, dstFb, parts, ride) {
     const W = canvas.width, Hh = canvas.height;
     if (!(W > 0 && Hh > 0) || shiftStretched()) return false;
-    const bx0 = Math.max(0, Math.ceil(shiftCx * dpr - 1e-6));
-    const by0 = Math.max(0, Math.ceil(shiftCy * dpr - 1e-6));
-    const bx1 = Math.min(W, Math.floor((shiftCx + shiftCw) * dpr + 1e-6));
-    const by1 = Math.min(Hh, Math.floor((shiftCy + shiftCh) * dpr + 1e-6));
-    const bw = bx1 - bx0, bh = by1 - by0;
-    const adx = Math.abs(shiftDxPx), ady = Math.abs(shiftDyPx);
-    if (bw <= 0 || bh <= 0 || (adx === 0 && ady === 0) || adx >= bw || ady >= bh) return false;
+    const { bx0, by0Gl, bx1, by1Gl, dx: dxGl, dy: dyGl } = ride;
+    const bw = bx1 - bx0, bh = by1Gl - by0Gl;
+    if (bw <= 0 || bh <= 0 || Math.abs(dxGl) >= bw || Math.abs(dyGl) >= bh) return false;
     const cov = [];
     for (let j = 0; j < parts.length; j++) {
       const p = parts[j];
@@ -7157,8 +7212,6 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       const rx1 = Math.min(W, p[0] + p[2]), ry1 = Math.min(Hh, p[1] + p[3]);
       if (rx1 > rx0 && ry1 > ry0) cov.push([rx0, ry0, rx1, ry1]);
     }
-    const by0Gl = Hh - by1, by1Gl = Hh - by0;
-    const dxGl = shiftDxPx, dyGl = -shiftDyPx;
     gl.disable(gl.SCISSOR_TEST);
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, srcFb);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, dstFb);
@@ -11090,7 +11143,13 @@ void main() {
       glassIdleTick();
       return finishPresent();
     }
-    const parts = takeParts(!wholeNow && cvOk, settleBoxes, settleStart);
+    let parts = takeParts(!wholeNow && cvOk, settleBoxes, settleStart);
+    let ride = null, direct = false;
+    if (parts && (doShift || cv.ride)) {
+      ride = rideNext(cv.ride, doShift, parts);
+      parts = ride && ride.parts;
+    }
+    cv.ride = null;
     damagePinnedSlots.clear();
     damageHits.clear();
     damageBounds.clear();
@@ -11098,19 +11157,25 @@ void main() {
     if (parts) closeGlassParts(parts, n, n > 0 ? donorOfBuf : null,
       [curW, curH, dpr, r, g, b], damageBounds, settleBoxes);
     let shifted = false;
-    if (doShift && cvOk && parts) {
-      ensureCanvas2();
-      if (cv2 && canvasShiftBlit(cv.fb, cv2.fb, parts)) {
-        shifted = true;
-        target = cv2.fb;
-      }
+    if (ride) {
+      direct = doShift && !(cold && cold.used) && rideShown(ride, parts);
+      if (direct) {
+        // (cleared first, as below)
+        gl.disable(gl.SCISSOR_TEST);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.clearColor(0, 0, 0, 0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+      } else ensureCanvas2();
+      shifted = (direct || !!cv2) && canvasShiftBlit(cv.fb, direct ? null : cv2.fb, parts, ride);
+      direct = direct && shifted;
     }
-    if (!shifted) target = cv.fb;
+    target = direct ? null : shifted ? cv2.fb : cv.fb;
+    const kept = shifted || !ride;
     // the frame's instances and its shapes' pieces uploaded once, whether drawn whole or a part at a time (each part
     // uploaded them all again: a list scrolled spent a fifth of its frames in bufferData)
     frameUpload(n);
     glassDrawn = false;
-    if (!parts || (doShift && !shifted)) {
+    if (!parts || !kept) {
       drawFrame(n, r, g, b, false);
       missing = drewMissing;
     } else if (parts.length) {
@@ -11122,7 +11187,8 @@ void main() {
       }
       missing = any;
     }
-    if (shifted) {
+    if (direct) cv.ride = ride;
+    else if (shifted) {
       const tmp = cv;
       cv = cv2;
       cv2 = tmp;
@@ -11131,10 +11197,15 @@ void main() {
     damagePinnedSlots.clear();
     damageHits.clear();
     damageBounds.clear();
-    adFinalizeFrame(!parts || (doShift && !shifted), adFrameSerial);
+    adFinalizeFrame(!parts || !kept, adFrameSerial);
     glassIdleTick();
     cvOk = !missing;
     target = null;
+    if (direct) {
+      gl.disable(gl.SCISSOR_TEST);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      return finishPresent();
+    }
     gl.disable(gl.SCISSOR_TEST);
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, cv.fb);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
@@ -19005,6 +19076,8 @@ void main() {
       slotsInvalidate,
       slotsInvalidateLayer,
       streams,
+      rideNext,
+      rideShown,
       takeParts,
       texSourceOf,
       underSame,

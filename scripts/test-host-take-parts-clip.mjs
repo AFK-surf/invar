@@ -20,9 +20,9 @@ function extractFn(name) {
 
 const takePartsSrc = extractFn('takeParts');
 const closeSrc = ['partsMergeable', 'trimStripParts', 'closeGlassParts'].map(extractFn).join('\n');
-const shiftBundleSrc = closeSrc + '\n' + ['takeParts', 'shiftStretched', 'shiftBlitTrimmed', 'canvasShiftBlit']
+const shiftBundleSrc = closeSrc + '\n' + ['takeParts', 'shiftStretched', 'shiftBlitTrimmed', 'canvasShiftBlit', 'rideNext', 'rideJoin', 'rideShown']
   .map(extractFn)
-  .join('\n');
+  .join('\n') + '\n' + /const RIDE_DRAWN[^\n]*|const partsArea = [^\n]*/g[Symbol.match](source).join('\n');
 
 function runTakeParts({ W, Hh, dpr, dirty }) {
   const ctx = {
@@ -66,7 +66,7 @@ function runShiftPipeline({ W, Hh, dpr, cssW, cssH, dirty, shift }) {
     resetsGlassBinding: () => false,
   };
   vm.runInNewContext(
-    `${shiftBundleSrc}\nvar parts = takeParts(true, null, 0);\ncloseGlassParts(parts, 1, null, null);\nvar ok = canvasShiftBlit(1, 2, parts);`,
+    `${shiftBundleSrc}\nvar parts = takeParts(true, null, 0);\ncloseGlassParts(parts, 1, null, null);\nvar ok = canvasShiftBlit(1, 2, parts, rideNext(null, true, parts));`,
     ctx
   );
   return { parts: JSON.parse(JSON.stringify(ctx.parts)), ok: ctx.ok, blits };
@@ -209,4 +209,129 @@ test('glass a part reaches is still drawn whole: the bar grows over its capture,
   }
   // (a strip alone across glass takes it all: a capture is never drawn cut)
   assert.deepEqual(runClose({ W: 300, Hh: 600, parts: [strip], glass: [[0, 200, 300, 260]] }), [[0, 0, 300, 600]]);
+});
+
+// A window scrolled for real, pixel by pixel: rows of a list under a bar and a badge that do not move, a dot of it that
+// changes by itself, a lamp beside it that seldom does; what each frame tells (the strip come in, the bar and badge where they are and where they were
+// carried to, the dot, the lamp as it changes) is all the host knows.
+function runRide({ seed, frames, W = 160, Hh = 240, box = [6, 10, 154, 232] }) {
+  let r = seed;
+  const rand = (n) => { r = (Math.imul(r, 1103515245) + 12345) >>> 0; return (r >>> 8) % n; };
+  const [bx0, by0, bx1, by1] = box, bar = [0, 0, W, 24], badge = [100, 160, 108, 168];
+  let off = 1000, dot = 0, lamp = 0;
+  const inR = (q, x, y) => x >= q[0] && x < q[2] && y >= q[1] && y < q[3];
+  const pixel = (x, y) => {
+    if (inR(bar, x, y)) return 1;
+    if (inR(badge, x, y)) return 2;
+    if (x === 1 && y === 90) return -10 - lamp;
+    if (!inR(box, x, y)) return 3;
+    const row = y - by0 + off;
+    return row === 1100 && x === 10 ? 1e9 + dot : 1000 + row * W + x;
+  };
+  const fresh = () => Array.from({ length: W * Hh }, (_, i) => pixel(i % W, Math.floor(i / W)));
+  const bufs = { cv: fresh(), cv2: fresh().fill(-1), screen: fresh() };
+  let read, drawn;
+  const ctx = {
+    canvas: { width: W, height: Hh }, dpr: 1, cssW: W, cssH: Hh, refFrameName: null, rendering: false, shotAt: -1,
+    dirty: [], dirtyWhole: false, dirtyTold: true, missing: false,
+    shiftCx: bx0, shiftCy: by0, shiftCw: bx1 - bx0, shiftCh: by1 - by0, shiftDxPx: 0, shiftDyPx: 0,
+    gl: {
+      disable() {}, READ_FRAMEBUFFER: 1, DRAW_FRAMEBUFFER: 2,
+      bindFramebuffer(t, fb) { if (t === 1) read = fb; else if (t === 2) drawn = fb; },
+      blitFramebuffer(sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1) {
+        for (let y = dy0; y < dy1; y++) for (let x = dx0; x < dx1; x++) {
+          const sx = x + sx0 - dx0, sy = y + sy0 - dy0;
+          assert.ok(sx >= 0 && sx < W && sy >= 0 && sy < Hh, 'moved from inside cv');
+          bufs[drawn][(Hh - 1 - y) * W + x] = bufs[read][(Hh - 1 - sy) * W + sx];
+        }
+      },
+    },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(`${shiftBundleSrc}
+    var ride = null;
+    function next(doShift) {
+      const parts = takeParts(true, null, 0);
+      const was = ride;
+      ride = doShift || was ? rideNext(was, doShift, parts) : null;
+      const all = ride ? ride.parts : parts, direct = !!ride && doShift && rideShown(ride, all);
+      return { ride, all, direct };
+    }`, ctx);
+  let straight = 0, level = 0;
+  for (let k = 0; k < frames; k++) {
+    const doShift = rand(8) !== 0;
+    let d = doShift ? rand(13) - 4 : 0;
+    if (doShift && d === 0) d = 1;
+    off += d;
+    dot++;
+    ctx.shiftDyPx = -d;
+    ctx.dirtyTold = true;
+    ctx.dirty = [[bar[0], bar[1], bar[2], bar[3]], [badge[0], badge[1], 8, 8], [10, by0 + 1100 - off, 1, 1]]
+      .filter(([, y]) => y < Hh && y >= 0);
+    if (rand(4) === 0) {
+      lamp++;
+      ctx.dirty.push([1, 90, 1, 1]);
+    }
+    if (doShift) {
+      ctx.dirty.push([badge[0], badge[1] - d, 8, 8], [0, bar[1] - d + 1, W, bar[3]]);
+      ctx.dirty.push(d > 0 ? [bx0, by1 - d, bx1 - bx0, d] : [bx0, by0, bx1 - bx0, -d]);
+    }
+    const { ride, all, direct } = ctx.next(doShift);
+    let to = 'cv';
+    if (ride) {
+      to = direct ? 'screen' : 'cv2';
+      bufs[to].fill(-1);
+      ctx.moved = null;
+      vm.runInContext(`moved = canvasShiftBlit('cv', ${JSON.stringify(to)}, ride.parts, ride)`, ctx);
+      assert.equal(ctx.moved, true);
+    }
+    for (const [x, y, w, h] of all) {
+      for (let j = y; j < y + h; j++) for (let i = x; i < x + w; i++) bufs[to][(Hh - 1 - j) * W + i] = pixel(i, Hh - 1 - j);
+    }
+    if (direct) straight++;
+    else {
+      level++;
+      if (ride) { [bufs.cv, bufs.cv2] = [bufs.cv2, bufs.cv]; ctx.ride = null; }
+      bufs.screen = bufs.cv.slice();
+    }
+    const want = fresh(), bad = bufs.screen.findIndex((v, i) => v !== want[i]);
+    assert.equal(bad, -1, `frame ${k} of seed ${seed}, at ${bad % W}, ${Math.floor(bad / W)}`);
+  }
+  return { straight, level };
+}
+
+test('frames scrolled straight from cv show what each frame drawn whole would, however they scroll and stop', () => {
+  let straight = 0, level = 0;
+  for (let seed = 1; seed <= 20; seed++) {
+    const n = runRide({ seed, frames: 40 });
+    straight += n.straight;
+    level += n.level;
+  }
+  assert.ok(straight > 100 && level > 100, `both ways of showing a frame taken: ${straight} straight, ${level} level`);
+});
+
+test('another box scrolled than the one cv lags behind in: all drawn again, not a part', () => {
+  const ctx = { canvas: { width: 100, height: 100 }, dpr: 1, shiftCx: 0, shiftCy: 0, shiftCw: 100, shiftCh: 100, shiftDxPx: 0, shiftDyPx: -5 };
+  vm.runInNewContext(`${shiftBundleSrc}
+    var a = rideNext(null, true, [[0, 0, 100, 5]]);
+    shiftCy = 10; shiftCh = 90;
+    var b = rideNext(a, true, [[0, 0, 100, 5]]);
+    var c = rideNext(a, false, [[0, 50, 10, 10]]);`, ctx);
+  assert.equal(ctx.b, null);
+  assert.equal(ctx.c.dy, 5);
+  assert.deepEqual(JSON.parse(JSON.stringify(ctx.c.parts)), [[0, 0, 100, 5], [0, 50, 10, 10]]);
+});
+
+test('many parts told after a scroll are not held against each other, and bring cv level', () => {
+  const ctx = {
+    canvas: { width: 400, height: 400 }, dpr: 1, shiftCx: 0, shiftCy: 0, shiftCw: 400, shiftCh: 400, shiftDxPx: 0, shiftDyPx: -5,
+    refFrameName: null, rendering: false, shotAt: -1, many: Array.from({ length: 200 }, (_, i) => [i % 20 * 20, Math.floor(i / 20) * 20, 4, 4]),
+  };
+  vm.runInNewContext(`${shiftBundleSrc}
+    var a = rideNext(null, true, [[0, 0, 400, 5]]);
+    var b = rideNext(a, true, many), few = rideNext(a, true, many.slice(0, 3));
+    var shown = [rideShown(a, a.parts), rideShown(b, b.parts), rideShown(few, few.parts)];`, ctx);
+  assert.ok(ctx.b.parts.length > 200, `left as they are: ${ctx.b.parts.length}`);
+  assert.equal(ctx.few.parts.length, 1);
+  assert.deepEqual([...ctx.shown], [true, false, true]);
 });
