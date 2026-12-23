@@ -862,6 +862,82 @@ pub fn isolate_flush[T](f : () -> T) -> T {
   out
 }
 
+/// Run `f` as a turn of its own: with an isolated effect queue (as `isolate_flush`), and with no outer batch, flush,
+/// `after_flush` drain, or `batch_read_dirty` held open, so work inside `f` flushes its own batches and drains its own
+/// `after_flush` callbacks before `f` returns. Outer batch, queue, `after_flush`, and `batch_read_dirty` state are
+/// restored intact on return. Free when none of those are active.
+pub fn isolate_turn[T](f : () -> T) -> T {
+  let st = g
+  if st.notify_index >= st.queued_length &&
+  st.batch_depth == 0 &&
+  st.flushing == 0 &&
+  !st.draining &&
+  st.afters.is_empty() &&
+  !st.has_batch_read_dirty &&
+  !st.has_batch_inner_dirtied {
+    return f()
+  }
+  isolate_flush_enter_in(st)
+  let batch_depth_was = st.batch_depth
+  let flushing_was = st.flushing
+  let draining_was = st.draining
+  let afters_was = if st.afters.is_empty() {
+    st.afters
+  } else {
+    let saved = st.afters
+    st.afters = []
+    saved
+  }
+  let has_brd_was = st.has_batch_read_dirty
+  let has_bid_was = st.has_batch_inner_dirtied
+  let swap_maps = has_brd_was || has_bid_was || batch_depth_was > 0
+  let brd_was = if swap_maps {
+    let saved = st.batch_read_dirty
+    st.batch_read_dirty = collections::ordered_map_new()
+    st.has_batch_read_dirty = false
+    saved
+  } else {
+    st.batch_read_dirty
+  }
+  let bid_was = if swap_maps {
+    let saved = st.batch_inner_dirtied
+    st.batch_inner_dirtied = collections::ordered_map_new()
+    st.has_batch_inner_dirtied = false
+    saved
+  } else {
+    st.batch_inner_dirtied
+  }
+  if batch_depth_was > 0 {
+    st.outer_batch_brds.push((brd_was, bid_was))
+  }
+  st.batch_depth = 0
+  st.flushing = 0
+  st.draining = false
+  let out = f()
+  st.batch_depth = batch_depth_was
+  st.flushing = flushing_was
+  st.draining = draining_was
+  st.afters = afters_was
+  if batch_depth_was > 0 {
+    match st.outer_batch_brds.pop() {
+      Some((outer_brd, outer_bid)) => {
+        st.batch_read_dirty = outer_brd
+        st.has_batch_read_dirty = outer_brd.length() > 0
+        st.batch_inner_dirtied = outer_bid
+        st.has_batch_inner_dirtied = outer_bid.length() > 0
+      }
+      None => ()
+    }
+  } else if swap_maps {
+    st.batch_read_dirty = brd_was
+    st.has_batch_read_dirty = has_brd_was
+    st.batch_inner_dirtied = bid_was
+    st.has_batch_inner_dirtied = has_bid_was
+  }
+  isolate_flush_leave_in(st)
+  out
+}
+
 /// What each `isolate_flush` under way took off the queue, innermost last, each run of entries followed by its length
 /// as `n` (kept here, not in the generic caller, so its free path holds nothing to let go).
 let isolate_flush_saved : Array[Int64] = []
@@ -1578,17 +1654,35 @@ fn computed_end_update_in(st : GraphState, c : Int, prev_sub : Int) -> Unit {
   finish_computed_read_in(st, c)
 }
 
-fn record_batch_read_dirty_in(st : GraphState, s : Int) -> Unit {
-  let ndata = st.node_data
-  st.batch_read_dirty.set(s, nd_gen(ndata, s))
-  st.has_batch_read_dirty = true
+fn finish_dirty_signal_read_in(st : GraphState, s : Int) -> Unit {
+  let gen = nd_gen(st.node_data, s)
+  if st.batch_depth > 0 {
+    if st.has_batch_inner_dirtied && st.batch_inner_dirtied.get(s) == Some(gen) {
+      st.batch_inner_dirtied.remove(s)
+      if st.batch_inner_dirtied.length() == 0 {
+        st.has_batch_inner_dirtied = false
+      }
+    } else {
+      st.batch_read_dirty.set(s, gen)
+      st.has_batch_read_dirty = true
+    }
+  }
+  if !st.outer_batch_brds.is_empty() {
+    for entry in st.outer_batch_brds {
+      if entry.1.get(s) == Some(gen) {
+        entry.1.remove(s)
+      } else {
+        entry.0.set(s, gen)
+      }
+    }
+  }
 }
 
 fn update_signal[T](s : Int, state : Signal[T]) -> Bool {
   let st = g
   nd_set_flags(st.node_data, s, flag_mutable)
-  if st.batch_depth > 0 {
-    record_batch_read_dirty_in(st, s)
+  if st.batch_depth > 0 || !st.outer_batch_brds.is_empty() {
+    finish_dirty_signal_read_in(st, s)
   }
   let was = state.current
   state.current = state.pending
@@ -1833,6 +1927,10 @@ fn flush_in(st : GraphState) -> Unit {
   if st.has_batch_read_dirty && st.batch_depth == 0 {
     st.batch_read_dirty.clear()
     st.has_batch_read_dirty = false
+  }
+  if st.has_batch_inner_dirtied && st.batch_depth == 0 {
+    st.batch_inner_dirtied.clear()
+    st.has_batch_inner_dirtied = false
   }
   st.flushing -= 1
   if st.flushing == 0 && st.batch_depth == 0 && !st.draining {
@@ -2380,8 +2478,11 @@ fn record_set_in(st : GraphState, loc : String) -> Unit {
 
 fn signal_set_same_cause_in(st : GraphState, node_id : Int) -> Unit {
   let ndata = st.node_data
-  if (nd_flags(ndata, node_id) & flag_dirty) != 0 ||
-  (st.has_batch_read_dirty && st.batch_read_dirty.get(node_id) == Some(nd_gen(ndata, node_id))) {
+  let gen = nd_gen(ndata, node_id)
+  let dirty_owned = (nd_flags(ndata, node_id) & flag_dirty) != 0 &&
+  !(st.has_batch_inner_dirtied && st.batch_inner_dirtied.get(node_id) == Some(gen))
+  if dirty_owned ||
+  (st.has_batch_read_dirty && st.batch_read_dirty.get(node_id) == Some(gen)) {
     let subs = nd_subs(ndata, node_id)
     if subs >= 0 {
       propagate_cause_in(st, subs)
@@ -2417,6 +2518,18 @@ pub fn Signal::update[T](self : Signal[T], f : (T) -> T, loc~ : String = "") -> 
 
 /// A signal set to a value not the same: marked dirty, its readers told (non-generic, for `Signal::set_at`).
 fn tell_changed_in(st : GraphState, node_id : Int, loc : String) -> Unit {
+  if st.has_batch_inner_dirtied {
+    st.batch_inner_dirtied.remove(node_id)
+    if st.batch_inner_dirtied.length() == 0 {
+      st.has_batch_inner_dirtied = false
+    }
+  }
+  if !st.outer_batch_brds.is_empty() && (nd_flags(st.node_data, node_id) & flag_dirty) == 0 {
+    let gen = nd_gen(st.node_data, node_id)
+    for entry in st.outer_batch_brds {
+      entry.1.set(node_id, gen)
+    }
+  }
   nd_set_flags(st.node_data, node_id, flag_mutable | flag_dirty)
   tell_set_in(st, node_id, loc)
 }

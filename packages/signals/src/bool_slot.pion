@@ -76,8 +76,8 @@ fn bool_slot_update_in(st : GraphState, id : Int) -> Bool {
   let was = (m & meta_bool_cur) != 0L
   let m2 = meta_with_flags(if pend { m | meta_bool_cur } else { m & bit_not64(meta_bool_cur) }, flag_mutable)
   ndata[id] = NodeVal::{ ..n, meta: m2 }
-  if st.batch_depth > 0 {
-    record_batch_read_dirty_in(st, id)
+  if st.batch_depth > 0 || !st.outer_batch_brds.is_empty() {
+    finish_dirty_signal_read_in(st, id)
   }
   was != pend
 }

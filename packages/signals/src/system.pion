@@ -629,7 +629,7 @@ struct GraphState {
   // (`pack_i32_pair(node, gen)`, `queued_empty` where taken)
   queued : Array[Int64]
   mut flushing : Int
-  afters : Array[Option[() -> Unit]]
+  mut afters : Array[Option[() -> Unit]]
   mut draining : Bool
   mut computing : Int
   computed_afters : Array[Option[() -> Unit]]
@@ -662,7 +662,11 @@ struct GraphState {
   mut isolating : Int
   queued_causes : collections::OrderedMap[Int, (Int, Int)]
   mut has_batch_read_dirty : Bool
-  batch_read_dirty : collections::OrderedMap[Int, Int]
+  mut batch_read_dirty : collections::OrderedMap[Int, Int]
+  mut has_batch_inner_dirtied : Bool
+  mut batch_inner_dirtied : collections::OrderedMap[Int, Int]
+  // (stack of (outer_brd, outer_inner_dirtied) while isolate_turn nests inside an outer batch)
+  outer_batch_brds : Array[(collections::OrderedMap[Int, Int], collections::OrderedMap[Int, Int])]
   mut marked_count : Int
   mut marked_first_id : Int
   mut marked_first_gen : Int
@@ -742,6 +746,9 @@ let g : GraphState = GraphState::{
   queued_causes: collections::ordered_map_new(),
   has_batch_read_dirty: false,
   batch_read_dirty: collections::ordered_map_new(),
+  has_batch_inner_dirtied: false,
+  batch_inner_dirtied: collections::ordered_map_new(),
+  outer_batch_brds: [],
   marked_count: 0,
   marked_first_id: -1,
   marked_first_gen: 0,

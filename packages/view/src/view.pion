@@ -4771,7 +4771,9 @@ fn Tree::at_cause(self : Tree, f : () -> Bool) -> Unit {
   // the change to read; but in a queue of its own, so a sibling of this change still queued by the flush it runs in
   // cannot run inside it: frame_field_test)
   if !already_in_cause && !already_in_flush {
-    signals::isolate_flush(fn() { self.advance_logic(at) })
+    // (due before the change, so no part of an answer or outer batch/transition under way: another window's tree is
+    // first brought here inside what the core tells, its moments come due since its last frame still on their way)
+    signals::isolate_turn(fn() { outside_answer(fn() { self.advance_logic(at) }) })
   }
   // What was due has finished. Advancing the drawing clock can notify bindings too: tell it with the structure's
   // change, so a child already queued by the new data cannot run before its parent has had the chance to let it go.

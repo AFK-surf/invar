@@ -348,3 +348,257 @@ test "waking parked branch with flips=true settles reordered list_window quietly
   let flip_more = tree.frame(260.0, 400.0, now=216.0)
   debug_assert(!flip_more, "no follow-up FLIP frame after quiet wake")
 }
+
+test "answer due: what was due in a tree before an answer reaches it goes its way, the answer's own change at once" {
+  let now = signals::ref_new(0.0)
+  let open = signals::signal(true)
+  let told = signals::signal(0)
+  let moment_goes : signals::Ref[Option[Bool]] = signals::ref_new(None)
+  let answer_goes : signals::Ref[Option[Bool]] = signals::ref_new(None)
+  let tree = Tree::new(
+    fn(root : View) {
+      root.transitions_only()
+      root.at_moment(300.0, fn() { transition(fn() { open.set(false) }) })
+      root.reacts(fn() { open.get() }, fn(_ : Bool) { moment_goes.v = Some(root.allows_transition()) }, at_start=false)
+      root.reacts(fn() { told.get() }, fn(_ : Int) { answer_goes.v = Some(root.allows_transition()) }, at_start=false)
+    },
+    time=fn() { now.v },
+  )
+  tree.at(0.0)
+  tree.frame(200.0, 100.0, now=0.0)
+  // The moment is due at 300. The core's answer reaches this tree at 308, before its next frame.
+  now.v = 308.0
+  answering(fn() { told.set(1) })
+  debug_assert(moment_goes.v == Some(true), "the moment due first makes its way")
+  debug_assert(answer_goes.v == Some(false), "what the answer tells is at once")
+  debug_assert(!answer_marks_left(), "no mark of the answer is left")
+}
+
+test "answer due: an answer told by what was due in a second tree settles its own marks alone, the first answer's in their order" {
+  let now = signals::ref_new(0.0)
+  let told = signals::signal(0)
+  let told_more = signals::signal(0)
+  let inner = signals::signal(0)
+  let inner_more = signals::signal(0)
+  let log : Array[String] = []
+  let hears = fn(root : View, s : signals::Signal[Int], what : String, then : () -> Unit) {
+    root.reacts(fn() { s.get() }, fn(_ : Int) {
+      log.push("\{what} \{if root.allows_transition() { "goes" } else { "at once" }}")
+      then()
+    }, at_start=false)
+  }
+  let first = Tree::new(
+    fn(root : View) {
+      root.transitions_only()
+      hears(root, told, "first", fn() { answering(fn() { told_more.set(1) }) })
+      hears(root, told_more, "first more", fn() { () })
+    },
+    time=fn() { now.v },
+  )
+  let second = Tree::new(
+    fn(root : View) {
+      root.transitions_only()
+      root.at_moment(300.0, fn() {
+        log.push("due")
+        answering(fn() { inner.set(1) })
+        log.push("due over")
+      })
+      hears(root, told, "second", fn() { () })
+      hears(root, inner, "inner", fn() { answering(fn() { inner_more.set(1) }) })
+      hears(root, inner_more, "inner more", fn() { () })
+    },
+    time=fn() { now.v },
+  )
+  for tree in [first, second] {
+    tree.at(0.0)
+    tree.frame(200.0, 100.0, now=0.0)
+  }
+  now.v = 308.0
+  answering(fn() { told.set(1) })
+  let got = log.join(", ")
+  debug_assert(
+    got == "first at once, due, inner at once, inner more at once, due over, second at once, first more at once",
+    "each answer's marks settled whole, in their order: \{got}",
+  )
+  debug_assert(!answer_marks_left(), "no mark of either answer is left")
+}
+
+test "answer due: a due moment's reaction runs before the answer at its own cause_at even if the answer stops it" {
+  let now = signals::ref_new(0.0)
+  let open = signals::signal(true)
+  let told = signals::signal(0)
+  let log : Array[String] = []
+  let stop_open : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let tree = Tree::new(
+    fn(root : View) {
+      root.at_moment(300.0, fn() { open.set(false) })
+      stop_open.v = root.reacts_while(
+        fn() { open.get() },
+        fn(_ : Bool) { log.push("moment@\{root.cause_at().to_int()}") },
+        at_start=false,
+      )
+      root.reacts(
+        fn() { told.get() },
+        fn(_ : Int) {
+          (stop_open.v)()
+          log.push("answer@\{root.cause_at().to_int()}")
+        },
+        at_start=false,
+      )
+    },
+    time=fn() { now.v },
+  )
+  tree.at(0.0)
+  tree.frame(200.0, 100.0, now=0.0)
+  now.v = 308.0
+  answering(fn() { told.set(1) })
+  let got = log.join(", ")
+  debug_assert(
+    got == "moment@300, answer@308",
+    "due moment reaction must finish at 300 before answer@308 can stop it: \{got}",
+  )
+  debug_assert(!answer_marks_left(), "no mark of the answer is left")
+}
+
+test "answer due: a transition in a due moment does not leak into an adjacent due moment" {
+  let now = signals::ref_new(0.0)
+  let open = signals::signal(true)
+  let plain = signals::signal(0)
+  let told = signals::signal(0)
+  let t300_goes : signals::Ref[Option[Bool]] = signals::ref_new(None)
+  let t305_goes : signals::Ref[Option[Bool]] = signals::ref_new(None)
+  let ans_goes : signals::Ref[Option[Bool]] = signals::ref_new(None)
+  let tree = Tree::new(
+    fn(root : View) {
+      root.transitions_only()
+      root.at_moment(300.0, fn() { transition(fn() { open.set(false) }) })
+      root.at_moment(305.0, fn() { plain.set(1) })
+      root.reacts(fn() { open.get() }, fn(_ : Bool) { t300_goes.v = Some(root.allows_transition()) }, at_start=false)
+      root.reacts(fn() { plain.get() }, fn(_ : Int) { t305_goes.v = Some(root.allows_transition()) }, at_start=false)
+      root.reacts(fn() { told.get() }, fn(_ : Int) { ans_goes.v = Some(root.allows_transition()) }, at_start=false)
+    },
+    time=fn() { now.v },
+  )
+  tree.at(0.0)
+  tree.frame(200.0, 100.0, now=0.0)
+  now.v = 308.0
+  answering(fn() { told.set(1) })
+  debug_assert(t300_goes.v == Some(true), "300ms transition moment allows transition")
+  debug_assert(t305_goes.v == Some(false), "305ms plain moment must not inherit 300ms transition hold")
+  debug_assert(ans_goes.v == Some(false), "answer@308 must not allow transition")
+  debug_assert(!answer_marks_left(), "no mark of the answer is left")
+}
+
+test "answer due: answering(within=v) and transition holds on the same node do not bleed between outer and due work" {
+  let now = signals::ref_new(0.0)
+  let va_ref : signals::Ref[Option[View]] = signals::ref_new(None)
+  let tree_a = Tree::new(
+    fn(root : View) {
+      let _ = root.box(fn(b : View) {
+        b.transitions_only()
+        va_ref.v = Some(b)
+      })
+    },
+    time=fn() { now.v },
+  )
+  let va = match va_ref.v {
+    Some(v) => v
+    None => { debug_assert(false, "tree_a box missing"); return }
+  }
+  let m300_before_hold = signals::ref_new(true)
+  let m300_before_cause_open = signals::ref_new(-1)
+  let m300_before_allows = signals::ref_new(true)
+  let m300_inner_hold = signals::ref_new(false)
+  let m305_after_hold = signals::ref_new(true)
+  let m305_after_allows = signals::ref_new(false)
+  let outer_after_inner_hold = signals::ref_new(false)
+  let outer_after_inner_allows = signals::ref_new(true)
+  let outer_tr_before_inner = signals::ref_new(false)
+  let outer_tr_after_inner = signals::ref_new(false)
+  let tree_b = Tree::new(
+    fn(root : View) {
+      root.at_moment(300.0, fn() {
+        m300_before_hold.v = tree_a.answer_holds(va.at)
+        m300_before_cause_open.v = cause_open.v
+        m300_before_allows.v = tree_a.allows_transition(va.at)
+        root.tree.at_cause(fn() {
+          answering(fn() { () }, within=va)
+          m300_inner_hold.v = tree_a.answer_holds(va.at)
+          true
+        })
+      })
+      root.at_moment(305.0, fn() {
+        m305_after_hold.v = tree_a.answer_holds(va.at)
+        transition(fn() { m305_after_allows.v = tree_a.allows_transition(va.at) })
+      })
+    },
+    time=fn() { now.v },
+  )
+  tree_a.at(0.0)
+  tree_a.frame(200.0, 100.0, now=0.0)
+  tree_b.at(0.0)
+  tree_b.frame(200.0, 100.0, now=0.0)
+  now.v = 308.0
+  tree_a.at_cause(fn() {
+    transition(fn() {
+      outer_tr_before_inner.v = tree_a.allows_transition(va.at)
+      answering(fn() { () }, within=va)
+      tree_b.at_cause(fn() { true })
+      outer_after_inner_hold.v = tree_a.answer_holds(va.at)
+      outer_after_inner_allows.v = tree_a.allows_transition(va.at)
+    })
+    outer_tr_after_inner.v = tree_a.answer_holds(va.at)
+    true
+  })
+  debug_assert(outer_tr_before_inner.v, "outer transition applies to va before inner hold")
+  debug_assert(!m300_before_hold.v, "300ms due moment must not see outer answer_held on va")
+  debug_assert(m300_before_cause_open.v == 0, "300ms due moment must not see outer cause_open")
+  debug_assert(!m300_before_allows.v, "300ms due moment must not see outer transition on va")
+  debug_assert(m300_inner_hold.v, "300ms inner answering(within=va) holds va inside its own due moment")
+  debug_assert(!m305_after_hold.v, "305ms due moment must not see 300ms inner hold on va")
+  debug_assert(m305_after_allows.v, "305ms due moment transition must allow transition on va")
+  debug_assert(outer_after_inner_hold.v, "outer answer_held on va must be restored after inner due work")
+  debug_assert(!outer_after_inner_allows.v, "outer answer_held on va still blocks transition after inner due work")
+  debug_assert(outer_tr_after_inner.v, "outer answer_held on va stays held until outer at_cause ends")
+  debug_assert(!tree_a.answer_holds(va.at), "outer answer_held cleared after outer at_cause")
+  debug_assert(!answer_marks_left(), "no mark left after nested answering(within=v)")
+}
+
+test "answer due: cascading mark during inner answering inside a due moment is not dropped by spare array aliasing" {
+  let now = signals::ref_new(0.0)
+  let told = signals::signal(0)
+  let inner_a = signals::signal(0)
+  let inner_b = signals::signal(0)
+  let log : Array[String] = []
+  let tree = Tree::new(
+    fn(root : View) {
+      root.at_moment(300.0, fn() {
+        log.push("due")
+        answering(fn() { inner_a.set(1) })
+        log.push("due over")
+      })
+      root.reacts(fn() { told.get() }, fn(_ : Int) { log.push("outer") }, at_start=false)
+      root.reacts(
+        fn() { inner_a.get() },
+        fn(_ : Int) {
+          log.push("inner_a")
+          // Trigger a second mark while inner answering_end settles inner_a (no nested answering wrapper).
+          inner_b.set(1)
+        },
+        at_start=false,
+      )
+      root.reacts(fn() { inner_b.get() }, fn(_ : Int) { log.push("inner_b") }, at_start=false)
+    },
+    time=fn() { now.v },
+  )
+  tree.at(0.0)
+  tree.frame(200.0, 100.0, now=0.0)
+  now.v = 308.0
+  answering(fn() { told.set(1) })
+  let got = log.join(", ")
+  debug_assert(
+    got == "due, inner_a, inner_b, due over, outer",
+    "cascading mark inside inner answering must settle before due ends: \{got}",
+  )
+  debug_assert(!answer_marks_left(), "no mark left after cascading inner answering")
+}
