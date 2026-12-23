@@ -258,3 +258,131 @@ test "bench: list_window prepend/append and each_change_k benchmarks" {
   debug_assert(ek.initial_created == 300, "each_change_k creates 300 initial rows")
   debug_assert(ek.final_created > 300 && ek.final_created < 340, "each_change_k reuses staying rows")
 }
+
+fn find_nonneg_counter_f(res : BenchResult, key : String) -> Double {
+  for c in res.counters {
+    if c.key == key {
+      let s = c.val_json
+      let n = s.length()
+      if n == 0 {
+        return -1.0
+      }
+      let mut i = 0
+      let mut saw_digit = false
+      let mut saw_dot = false
+      let mut acc = 0.0
+      let mut frac_scale = 0.1
+      while i < n {
+        let cu = s.code_unit_at(i)
+        if cu >= 48 && cu <= 57 {
+          saw_digit = true
+          let d = (cu - 48).to_double()
+          if saw_dot {
+            acc = acc + d * frac_scale
+            frac_scale = frac_scale * 0.1
+          } else {
+            acc = acc * 10.0 + d
+          }
+        } else if cu == 46 && !saw_dot {
+          saw_dot = true
+        } else {
+          return -1.0
+        }
+        i += 1
+      }
+      return if saw_digit { acc } else { -1.0 }
+    }
+  }
+  -1.0
+}
+
+test "bench: CPU benchmarks keep ui work_clock detached and checksums deterministic" {
+  // Benches that do not report frame_perf timings must leave ui work_clock untouched;
+  // bench_tree_update_10pct_1k attaches now_ms only for layout_p50_ms/paint_p50_ms and
+  // clears it to None on exit; run_all_cpu clears it to None at entry.
+  let sentinel_ticks = ui::ref_new(0)
+  let sentinel = fn() -> Double {
+    sentinel_ticks.v = sentinel_ticks.v + 1
+    sentinel_ticks.v.to_double() * 100.0
+  }
+  ui::set_work_clock(Some(sentinel))
+  let fw1 = bench_fixed_words_60()
+  let ticks_after_fw = sentinel_ticks.v
+  debug_assert(ticks_after_fw > 0, "bench_fixed_words_60 must not overwrite work_clock")
+  let tf1 = bench_tester_frames_checked(warmup=0, iters=1)
+  let ticks_after_tf = sentinel_ticks.v
+  debug_assert(ticks_after_tf > ticks_after_fw, "bench_tester_frames_checked must not overwrite work_clock")
+  let se = bench_scene_encode_2k_and_damage_1(warmup=0, iters=1)
+  let ticks_after_se = sentinel_ticks.v
+  debug_assert(ticks_after_se > ticks_after_tf, "bench_scene_encode_2k_and_damage_1 must not overwrite work_clock")
+
+  let tu = bench_tree_update_10pct_1k(warmup=0, iters=3)
+  let tu_layout = find_nonneg_counter_f(tu, "layout_p50_ms")
+  let tu_paint = find_nonneg_counter_f(tu, "paint_p50_ms")
+  debug_assert(tu.checksum != 0L, "tree_update_10pct_1k checksum must be non-zero")
+  debug_assert(tu.p50_ms > 0.0, "tree_update_10pct_1k p50_ms must be positive")
+  debug_assert(
+    tu_layout > 0.0 && tu_layout <= tu.max_ms + 0.001,
+    "tree_update_10pct_1k layout_p50_ms must be measured and bounded by max_ms, got " + tu_layout.to_string() + " vs " + tu.max_ms.to_string(),
+  )
+  debug_assert(
+    tu_paint > 0.0 && tu_paint <= tu.max_ms + 0.001,
+    "tree_update_10pct_1k paint_p50_ms must be measured and bounded by max_ms, got " + tu_paint.to_string() + " vs " + tu.max_ms.to_string(),
+  )
+  // After bench_tree_update_10pct_1k returns, work_clock must already be cleared to None.
+  let ticks_after_tu = sentinel_ticks.v
+  debug_assert(ticks_after_tu == ticks_after_se, "bench_tree_update_10pct_1k must not invoke sentinel after attaching now_ms")
+  let fw_after_tu = bench_fixed_words_60()
+  let tf_after_tu = bench_tester_frames_checked(warmup=0, iters=1)
+  debug_assert(sentinel_ticks.v == ticks_after_tu, "work_clock must remain None after bench_tree_update_10pct_1k")
+
+  let label_tu = signals::signal("0")
+  let t_tu = ui::Tester::tree(fn(root : view::View) {
+    root.box(fn(v : view::View) { v.size(120.0, 32.0).words(label_tu) })
+  }, w=160.0, h=80.0)
+  t_tu.frame()
+  label_tu.set("1")
+  t_tu.frame()
+  let fp_tu = t_tu.frame_perf()
+  t_tu.dispose()
+  debug_assert(
+    fp_tu.tree_ms == 0.0 && fp_tu.build_ms == 0.0 && fp_tu.layout_ms == 0.0 && fp_tu.paint_ms == 0.0,
+    "Tester frame timings must stay 0.0 after bench_tree_update_10pct_1k",
+  )
+
+  ui::set_work_clock(Some(sentinel))
+  let via_runner = run_all_cpu("fixed_words_60")
+  debug_assert(via_runner.length() == 1, "expected 1 result for fixed_words_60 filter")
+  let ticks_after_runner = sentinel_ticks.v
+  debug_assert(ticks_after_runner == ticks_after_tu, "run_all_cpu must clear work_clock to None")
+
+  let fw2 = bench_fixed_words_60()
+  let tf2 = bench_tester_frames_checked(warmup=0, iters=1)
+  debug_assert(sentinel_ticks.v == ticks_after_runner, "work_clock must remain None after run_all_cpu")
+
+  debug_assert(
+    fw1.checksum != 0L && fw1.checksum == fw_after_tu.checksum && fw1.checksum == via_runner[0].checksum && fw1.checksum == fw2.checksum,
+    "fixed_words_60 checksum must be non-zero and deterministic",
+  )
+  debug_assert(
+    tf1.checksum != 0L && tf1.checksum == tf_after_tu.checksum && tf1.checksum == tf2.checksum,
+    "tester_frames_checked checksum must be non-zero and deterministic",
+  )
+  debug_assert(se.result.checksum != 0L, "scene_encode checksum must be non-zero")
+
+  let label = signals::signal("0")
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.box(fn(v : view::View) { v.size(120.0, 32.0).words(label) })
+  }, w=160.0, h=80.0)
+  t.frame()
+  label.set("1")
+  t.frame()
+  let fp = t.frame_perf()
+  t.dispose()
+  debug_assert(
+    fp.tree_ms == 0.0 && fp.build_ms == 0.0 && fp.layout_ms == 0.0 && fp.paint_ms == 0.0,
+    "Tester frame timings must stay 0.0 with detached work_clock",
+  )
+  debug_assert(sentinel_ticks.v == ticks_after_runner, "Tester frame must not invoke cleared sentinel clock")
+  ui::set_work_clock(None)
+}
