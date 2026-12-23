@@ -408,11 +408,17 @@ fn idle_prewarm_scroll_math() -> Unit {
   idle_prewarm_ride_put()
 }
 
-fn idle_prewarm_scratch_field(v : view::View, text : String, max_lines : Int) -> TreeField {
+fn idle_prewarm_scratch_field(
+  v : view::View,
+  text : String,
+  max_lines : Int,
+  hint~ : String = "",
+  ph_color~ : Int64 = 0x8E8E93FFL,
+) -> TreeField {
   let st = EditorState::fresh(text, 0.0)
   st.tree_node = Some(v.id())
   st.color = 0x1D1D1FFFL
-  st.ph_color = 0x8E8E93FFL
+  st.ph_color = ph_color
   st.caret_color = 0x0A84FFFFL
   st.sel_color = 0x0A84FF40L
   TreeField::{
@@ -421,7 +427,7 @@ fn idle_prewarm_scratch_field(v : view::View, text : String, max_lines : Int) ->
     weight: fn() { weight_regular },
     line: fn() { 20.0 },
     max_lines: fn() { max_lines },
-    hint: fn() { "" },
+    hint: fn() { hint },
     shorter: no_words,
     trim: false,
     submitted: Option::None,
@@ -452,6 +458,10 @@ fn idle_prewarm_scratch_field(v : view::View, text : String, max_lines : Int) ->
     off: Option::None,
     ro: Option::None,
     has_dynamic_style: false,
+    measured_font_size: 14.0,
+    measured_weight: weight_regular,
+    measured_line: 20.0,
+    measured_max_lines: max_lines,
   }
 }
 
@@ -517,14 +527,17 @@ fn idle_prewarm_field_image_paths() -> Unit {
 
     let v1_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
     let v2_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let v3_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
     let img_id_ref : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
     let scratch_tree = view::Tree::new(
       fn(root : view::View) {
         let b1 = root.box(fn(b : view::View) { b.width(120.0).height(40.0) })
         let b2 = root.box(fn(b : view::View) { b.width(80.0).height(40.0) })
+        let b3 = root.box(fn(b : view::View) { b.width(120.0).height(40.0) })
         let im = root.box(fn(b : view::View) { b.width(16.0).height(16.0).image(Some(("", "", 0))) })
         v1_ref.v = Some(b1)
         v2_ref.v = Some(b2)
+        v3_ref.v = Some(b3)
         img_id_ref.v = Some(im.id())
       },
       time=fn() { 0.0 },
@@ -547,25 +560,32 @@ fn idle_prewarm_field_image_paths() -> Unit {
     measuring_origin_known.v = false
 
     let created_saids : Array[Int] = []
-    match (v1_ref.v, v2_ref.v) {
-      (Some(v1), Some(v2)) => {
+    match (v1_ref.v, v2_ref.v, v3_ref.v) {
+      (Some(v1), Some(v2), Some(v3)) => {
         let id1 = v1.id()
         let id2 = v2.id()
+        let id3 = v3.id()
         let tf1 = idle_prewarm_scratch_field(v1, "hello world", 1)
         let tf2 = idle_prewarm_scratch_field(v2, "line one\nline two\nline three", 4)
+        let tf3 = idle_prewarm_scratch_field(v3, "", 1, hint="placeholder", ph_color=0x888888FFL)
         let said1 = tree_said_id(id1)
         let said2 = tree_said_id(id2)
+        let said3 = tree_said_id(id3)
         created_saids.push(said1)
         created_saids.push(said2)
+        created_saids.push(said3)
         tree_fields.put(id1, tf1)
         tree_fields.put(id2, tf2)
+        tree_fields.put(id3, tf3)
         scratch_ctx.editors.set(said1, tf1.st)
         scratch_ctx.editors.set(said2, tf2.st)
+        scratch_ctx.editors.set(said3, tf3.st)
 
         // Height -1.0 produces an empty clip inside paint_field so emit_text compiles without rasterizing glyphs.
         push_clip_raw(0.0, 0.0, 120.0, 40.0, 4.0, 4.0, 4.0, 4.0, 0.0, 0.0, 0.0, 0.0)
         scratch_ctx.paint_tree_field_held(id1, tf1, 100.0, 100.0, 120.0, -1.0, 1.0, 1.0, laid=(100.0, 100.0))
         scratch_ctx.paint_tree_field_held(id1, tf1, 100.0, 100.0, 120.0, -1.0, 1.0, 1.0, laid=(100.0, 100.0))
+        scratch_ctx.paint_tree_field_held(id3, tf3, 100.0, 100.0, 120.0, -1.0, 1.0, 1.0, laid=(100.0, 100.0))
         pop_clip()
 
         // Warm the non-empty instance loop inside paint_tree_field_clip on scratch_ctx.inst alone.
@@ -725,9 +745,11 @@ fn idle_prewarm_field_image_paths() -> Unit {
   })
 }
 
-fn idle_prewarm_push_key(key : Int, pen_x : Double, ox : Double, sc : Double, at_zoom : Double) -> Int {
+fn idle_prewarm_push_key(key : Int, pen_x : Double, ox : Double, sc : Double, at_zoom : Double, draw_sc : Double) -> Int {
   let pk = glyph_sub_at(key, ox + pen_x, sc, at_zoom)
-  if !text_cache.glyphs.contains(pk) {
+  let slot = glyph_scale_slot_peek(draw_sc)
+  let cached = slot >= 0 && text_cache.glyphs.contains(if pk < 0 { pk } else { (pk & glyph_key_mask) | (slot << 28) })
+  if !cached {
     glyphs_laid.push(pk)
     1
   } else {
@@ -741,6 +763,7 @@ fn idle_prewarm_queue_layout(
   center : Double,
   sc : Double,
   at_zoom : Double,
+  draw_sc : Double,
   keys_override : Option[Array[Int]],
   glyph_limit : Int,
   glyphs_queued : Int,
@@ -767,7 +790,7 @@ fn idle_prewarm_queue_layout(
     let dx = if l < tl.line_count() { words_line_dx(center, tl.line_w_of(l)) } else { 0.0 }
     let key = if has_keys && i < keys.length() { keys[i] } else { -1 }
     if key >= 0 {
-      queued = queued + idle_prewarm_push_key(key, pen, ox + dx, sc, at_zoom)
+      queued = queued + idle_prewarm_push_key(key, pen, ox + dx, sc, at_zoom, draw_sc)
     }
   }
   (queued, sc_n)
@@ -820,6 +843,7 @@ fn idle_prewarm_queue_content(
     words_zoom.v = z * bucket
     let zoomed = rich_zoomed_keys(r, lay)
     words_zoom.v = z
+    let draw_sc = glyph_draw_scale()
     for i in 0..<lay.keys.length() {
       if sc_n >= scanned_limit || queued >= glyph_limit || glyphs_laid.length() >= glyphs_ahead_most {
         break
@@ -835,7 +859,7 @@ fn idle_prewarm_queue_content(
       let l = if lay.line_of.is_empty() { 0 } else { lay.line_of[i] }
       let dx = if l < lay.lines.length() { words_line_dx(center, lay.lines[l].w) } else { 0.0 }
       let pen = lay.xs[i] + (if lay.pre.is_empty() { 0.0 } else { lay.pre[i] })
-      queued = queued + idle_prewarm_push_key(key, pen, ox + dx, sc, at_zoom)
+      queued = queued + idle_prewarm_push_key(key, pen, ox + dx, sc, at_zoom, draw_sc)
     }
     return (true, queued, sc_n)
   }
@@ -847,8 +871,9 @@ fn idle_prewarm_queue_content(
   words_zoom.v = z * bucket
   let keys = zoomed_keys(tl.shaped.text, tl.shaped, view_sp(scale, k.size), k.weight, view_words_style_for(c.words_tabular, k, face=c.words_face), view_spacing(scale, k))
   words_zoom.v = z
+  let draw_sc = glyph_draw_scale()
   let at_zoom = if keys is Some(_) { z * bucket } else { 1.0 }
-  let (next_q, next_sc) = idle_prewarm_queue_layout(tl, ox, center, sc, at_zoom, keys, glyph_limit, queued, scanned_limit, sc_n)
+  let (next_q, next_sc) = idle_prewarm_queue_layout(tl, ox, center, sc, at_zoom, draw_sc, keys, glyph_limit, queued, scanned_limit, sc_n)
   (true, next_q, next_sc)
 }
 
@@ -877,7 +902,7 @@ fn idle_prewarm_queue_tree_field(
     match st.tl {
       Some(existing) => existing
       Option::None => {
-        if tf.has_dynamic_style || st.look is Some(_) || st.sets_fn is Some(_) || st.inlines_fn is Some(_) {
+        if (tf.measured_rev == 0 && tf.has_dynamic_style) || st.look is Some(_) || st.sets_fn is Some(_) || st.inlines_fn is Some(_) {
           return (false, glyphs_queued, scanned)
         }
         if st.text.length() + st.marked.length() > view_ahead_most * 3 || view_ahead_too_long(st.text) || view_ahead_too_long(st.marked) {
@@ -896,10 +921,10 @@ fn idle_prewarm_queue_tree_field(
         } else {
           raw
         }
-        let font_size = g().sp((tf.font_size)())
-        let weight = (tf.weight)()
-        let raw_line = (tf.line)()
-        let max_lines = (tf.max_lines)()
+        let font_size = g().sp(tf.measured_font_size)
+        let weight = tf.measured_weight
+        let raw_line = tf.measured_line
+        let max_lines = tf.measured_max_lines
         let line_h = if raw_line > 0.0 { g().sp(raw_line) } else { tree_theme().text_line * font_size }
         let wrap = max_lines > 1
         let style = st.face_style()
@@ -907,7 +932,7 @@ fn idle_prewarm_queue_tree_field(
       }
     }
   } else {
-    if tf.has_dynamic_style || (st.ph_color & 0xFFL) == 0L {
+    if (tf.measured_rev == 0 && tf.has_dynamic_style) || (st.ph_color & 0xFFL) == 0L {
       return (false, glyphs_queued, scanned)
     }
     let hint = (tf.hint)()
@@ -922,9 +947,9 @@ fn idle_prewarm_queue_tree_field(
         return (false, glyphs_queued, scanned)
       }
     }
-    let font_size = g().sp((tf.font_size)())
-    let weight = (tf.weight)()
-    let raw_line = (tf.line)()
+    let font_size = g().sp(tf.measured_font_size)
+    let weight = tf.measured_weight
+    let raw_line = tf.measured_line
     let line_h = if raw_line > 0.0 { g().sp(raw_line) } else { tree_theme().text_line * font_size }
     let style = if st.mono { hostapi::style_mono } else { words_face_style(st.words_face) }
     let lay = fn(str : String) -> TextLayout {
@@ -939,7 +964,7 @@ fn idle_prewarm_queue_tree_field(
   let center = words_align_in(tf.view.words_centered_now(), st.rtl, iw)
   // `paint_field` does not pass `font=` to `emit_text`, so fields never use `zoomed_keys` and paint at `g().scale`.
   let sc = g().scale
-  let (queued, next_sc) = idle_prewarm_queue_layout(tl, ox, center, sc, 1.0, Option::None, glyph_limit, glyphs_queued, scanned_limit, scanned)
+  let (queued, next_sc) = idle_prewarm_queue_layout(tl, ox, center, sc, 1.0, sc, Option::None, glyph_limit, glyphs_queued, scanned_limit, scanned)
   (true, queued, next_sc)
 }
 

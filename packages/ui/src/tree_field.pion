@@ -98,6 +98,10 @@ struct TreeField {
   off : Option[() -> Bool]
   ro : Option[() -> Bool]
   has_dynamic_style : Bool
+  mut measured_font_size : Double
+  mut measured_weight : Int
+  mut measured_line : Double
+  mut measured_max_lines : Int
 }
 
 fn TreeField::is_disabled(self : TreeField) -> Bool {
@@ -482,6 +486,10 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
       off: disabled,
       ro: ro,
       has_dynamic_style: size_by is Some(_) || weight_by is Some(_) || line_by is Some(_) || max_lines_by is Some(_),
+      measured_font_size: font_size,
+      measured_weight: weight,
+      measured_line: line,
+      measured_max_lines: max_lines,
     }
     // (its words a paragraph right to left where its node's direction says so (view::View::dir), at the end of each
     // line where not centred, followed: laid out and drawn again in it as that is said otherwise, its caret, what is
@@ -540,6 +548,10 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
         }
         entry.measured_rev = entry.measured_rev + 1
         let laid = field.laid(font_size=size(), weight=weight_fn(), line=line_fn(), min_lines=min_lines, max_lines=most(), trim=trim)
+        entry.measured_font_size = laid.font_size
+        entry.measured_weight = laid.weight
+        entry.measured_line = laid.line
+        entry.measured_max_lines = laid.max_lines
         // (its words as written followed as well as with what is composed: what is composed put in as written shows
         // the same, its look's not, EditorState::look_shown)
         field.text()

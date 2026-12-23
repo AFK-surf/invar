@@ -157,8 +157,10 @@ test "idle prewarm step 6 dispatches offscreen y in [2.2*h, 3.5*h] text and Tree
   debug_assert(has_base_style("Q", 0), "TreeField initial text glyph dispatched")
   debug_assert(has_base_style("H", 0), "TreeField placeholder glyph dispatched")
 
-  // Re-check Step 5 also keeps images/fields/waits/glyphs completely clean while a TreeField app is live.
+  // Re-check Step 5 also keeps images/fields/saids/sideways/waits/glyphs completely clean while a TreeField app is live.
   let fields_before = tree_fields.length()
+  let saids_before = tree_said_ids.length()
+  let sideways_before = sideways.length()
   let failed_before = frame_failed_images.copy()
   let cache_before = image_cache.length()
   let waits_before = view::tree_moment_waits_kept().v.length()
@@ -169,6 +171,8 @@ test "idle prewarm step 6 dispatches offscreen y in [2.2*h, 3.5*h] text and Tree
   let fresh_empty_5 = text_cache.fresh.is_empty()
   debug_assert(ui_idle_prewarm_step(5) == 1, "step 5 returns 1 with live TreeField app")
   debug_assert(tree_fields.length() == fields_before, "step 5 preserves live tree_fields")
+  debug_assert(tree_said_ids.length() == saids_before, "step 5 preserves live tree_said_ids")
+  debug_assert(sideways.length() == sideways_before, "step 5 preserves live sideways")
   debug_assert(frame_failed_images == failed_before, "step 5 preserves frame_failed_images")
   debug_assert(image_cache.length() == cache_before, "step 5 preserves image_cache")
   debug_assert(view::tree_moment_waits_kept().v.length() == waits_before, "step 5 preserves waits")
@@ -416,65 +420,62 @@ test "each_drawn_laid_until stops immediately after callback returns true" {
   t.dispose()
 }
 
-test "idle prewarm step 6 skips cold dynamic-style TreeFields and caps scanned cached clusters at 1024" {
+test "idle prewarm step 6 prewarms measured dynamic-style TreeFields without callbacks, skips unmeasured, and caps scanned clusters" {
   let size_calls = signals::ref_new(0)
   let weight_calls = signals::ref_new(0)
   let line_calls = signals::ref_new(0)
   let max_lines_calls = signals::ref_new(0)
   let dyn_text_f = Field::new(text="DynText")
   let dyn_ph_f = Field::new()
-  let sb = StringBuilder()
-  for _ in 0..<3000 {
-    sb.write_char('a')
-  }
-  let cached_f = Field::new(text=sb.to_string())
+  let dyn_text_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let dyn_ph_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
   let t = Tester::tree(
     fn(root : view::View) {
       scroll_box(root, fn(col : view::View) {
-        col.box(fn(v : view::View) { v.height(24.0).shrink(0.0).words("aaaa") })
         col.box(fn(sp : view::View) { sp.height(300.0).shrink(0.0) })
-        let _ = field(
+        let v_text = field(
           col,
           dyn_text_f,
           size_by=fn() {
             size_calls.v += 1
-            14.0
+            13.0
           },
           weight_by=fn() {
             weight_calls.v += 1
-            weight_regular
+            500
           },
           line_by=fn() {
             line_calls.v += 1
-            20.0
+            18.0
           },
           max_lines_by=fn() {
             max_lines_calls.v += 1
             1
           },
         )
-        let _ = field(
+        dyn_text_id.v = Some(v_text.id())
+        let v_ph = field(
           col,
           dyn_ph_f,
-          placeholder="DynHint",
+          placeholder="HintDyn",
           size_by=fn() {
             size_calls.v += 1
-            14.0
+            16.0
           },
           weight_by=fn() {
             weight_calls.v += 1
-            weight_regular
+            700
           },
           line_by=fn() {
             line_calls.v += 1
-            20.0
+            22.0
           },
           max_lines_by=fn() {
             max_lines_calls.v += 1
-            1
+            2
           },
         )
-        let _ = field(col, cached_f, font_size=14.0, max_lines=1)
+        dyn_ph_id.v = Some(v_ph.id())
       })
     },
     w=320.0,
@@ -484,6 +485,124 @@ test "idle prewarm step 6 skips cold dynamic-style TreeFields and caps scanned c
   t.draw()
   dyn_text_f.st.tl = Option::None
   dyn_ph_f.st.tl = Option::None
+  if view_app.v is Some(tree) {
+    tree.perf.words_pending.clear()
+    tree.perf.words_shaped.clear()
+    tree.perf.words_far.clear()
+  }
+  match (dyn_text_id.v, dyn_ph_id.v) {
+    (Some(tid), Some(pid)) => match (tree_fields.get(tid), tree_fields.get(pid)) {
+      (Some(ttf), Some(ptf)) => {
+        debug_assert(ttf.measured_rev > 0, "dyn_text_f measured after frame")
+        debug_assert(ptf.measured_rev > 0, "dyn_ph_f measured after frame")
+        debug_assert(ttf.measured_font_size == 13.0, "dyn_text_f cached font_size")
+        debug_assert(ttf.measured_weight == 500, "dyn_text_f cached weight")
+        debug_assert(ttf.measured_line == 18.0, "dyn_text_f cached line")
+        debug_assert(ttf.measured_max_lines == 1, "dyn_text_f cached max_lines")
+        debug_assert(ptf.measured_font_size == 16.0, "dyn_ph_f cached font_size")
+        debug_assert(ptf.measured_weight == 700, "dyn_ph_f cached weight")
+        debug_assert(ptf.measured_line == 22.0, "dyn_ph_f cached line")
+        debug_assert(ptf.measured_max_lines == 2, "dyn_ph_f cached max_lines")
+      }
+      _ => debug_assert(false, "expected dyn TreeFields in tree_fields")
+    }
+    _ => debug_assert(false, "expected dyn node ids")
+  }
+
+  // 1. Measured dynamic-style fields (measured_rev > 0) queue glyphs using cached params with zero callbacks.
+  size_calls.v = 0
+  weight_calls.v = 0
+  line_calls.v = 0
+  max_lines_calls.v = 0
+  let asked_measured : Array[Int] = []
+  fake_ahead.v = Some(asked_measured)
+  let (_vm, _nsm, queued_m, _scm) = idle_prewarm_offscreen_glyphs_run()
+  debug_assert(size_calls.v == 0, "size_by must not run for measured field, got \{size_calls.v}")
+  debug_assert(weight_calls.v == 0, "weight_by must not run for measured field, got \{weight_calls.v}")
+  debug_assert(line_calls.v == 0, "line_by must not run for measured field, got \{line_calls.v}")
+  debug_assert(max_lines_calls.v == 0, "max_lines_by must not run for measured field, got \{max_lines_calls.v}")
+  debug_assert(queued_m > 0, "measured dynamic fields must queue glyphs")
+  let has_key = fn(arr : Array[Int], ch : String, size : Double, weight : Int) -> Bool {
+    let k = h_text_key(ch, size, weight, 0)
+    for raw in arr {
+      if (raw & 0x03FFFFFF) == k {
+        return true
+      }
+    }
+    false
+  }
+  debug_assert(has_key(asked_measured, "D", 13.0, 500), "measured dynamic text glyph dispatched at cached 13pt medium")
+  debug_assert(has_key(asked_measured, "H", 16.0, 700), "measured dynamic placeholder glyph dispatched at cached 16pt bold")
+
+  // 2. Unmeasured dynamic-style fields (measured_rev == 0) are skipped with zero callbacks.
+  match (dyn_text_id.v, dyn_ph_id.v) {
+    (Some(tid), Some(pid)) => match (tree_fields.get(tid), tree_fields.get(pid)) {
+      (Some(ttf), Some(ptf)) => {
+        ttf.measured_rev = 0
+        ptf.measured_rev = 0
+      }
+      _ => debug_assert(false, "expected dyn TreeFields for unmeasured check")
+    }
+    _ => debug_assert(false, "expected dyn node ids for unmeasured check")
+  }
+  dyn_text_f.st.tl = Option::None
+  dyn_ph_f.st.tl = Option::None
+  size_calls.v = 0
+  weight_calls.v = 0
+  line_calls.v = 0
+  max_lines_calls.v = 0
+  let asked_unmeasured : Array[Int] = []
+  fake_ahead.v = Some(asked_unmeasured)
+  let (_vu, _nsu, queued_u, _scu) = idle_prewarm_offscreen_glyphs_run()
+  debug_assert(size_calls.v == 0, "size_by must not run for unmeasured field, got \{size_calls.v}")
+  debug_assert(weight_calls.v == 0, "weight_by must not run for unmeasured field, got \{weight_calls.v}")
+  debug_assert(line_calls.v == 0, "line_by must not run for unmeasured field, got \{line_calls.v}")
+  debug_assert(max_lines_calls.v == 0, "max_lines_by must not run for unmeasured field, got \{max_lines_calls.v}")
+  debug_assert(queued_u == 0, "unmeasured dynamic fields must queue 0 glyphs, got \{queued_u}")
+  debug_assert(asked_unmeasured.is_empty(), "unmeasured dynamic fields must dispatch nothing")
+
+  // 2b. Unmeasured dynamic-style field (measured_rev == 0) with existing st.tl reuses st.tl with zero callbacks;
+  // only cold-text and placeholder paths skip unmeasured dynamic fields.
+  dyn_text_f.st.tl = Some(layout_text("WarmDyn", 13.0, 500, 1.0e9, false, line=18.0, style=0))
+  dyn_ph_f.st.tl = Option::None
+  glyphs_laid.clear()
+  text_cache.fresh.clear()
+  size_calls.v = 0
+  weight_calls.v = 0
+  line_calls.v = 0
+  max_lines_calls.v = 0
+  let asked_warm : Array[Int] = []
+  fake_ahead.v = Some(asked_warm)
+  let (_vw, _nsw, queued_w, _scw) = idle_prewarm_offscreen_glyphs_run()
+  debug_assert(size_calls.v == 0, "size_by must not run when reusing st.tl on unmeasured field, got \{size_calls.v}")
+  debug_assert(weight_calls.v == 0, "weight_by must not run when reusing st.tl on unmeasured field, got \{weight_calls.v}")
+  debug_assert(line_calls.v == 0, "line_by must not run when reusing st.tl on unmeasured field, got \{line_calls.v}")
+  debug_assert(max_lines_calls.v == 0, "max_lines_by must not run when reusing st.tl on unmeasured field, got \{max_lines_calls.v}")
+  debug_assert(queued_w > 0, "unmeasured dynamic field with st.tl must reuse st.tl and queue glyphs")
+  debug_assert(has_key(asked_warm, "W", 13.0, 500), "unmeasured dynamic field must dispatch cached st.tl glyph")
+  debug_assert(!has_key(asked_warm, "H", 16.0, 700), "unmeasured cold placeholder must remain skipped")
+  fake_ahead.v = Option::None
+  t.dispose()
+
+  // 3. Cached repeated clusters still hit the 1024 scanned cap.
+  let sb = StringBuilder()
+  for _ in 0..<3000 {
+    sb.write_char('a')
+  }
+  let cached_f = Field::new(text=sb.to_string())
+  let t2 = Tester::tree(
+    fn(root : view::View) {
+      scroll_box(root, fn(col : view::View) {
+        col.box(fn(v : view::View) { v.height(24.0).shrink(0.0).words("aaaa") })
+        col.box(fn(sp : view::View) { sp.height(300.0).shrink(0.0) })
+        let _ = field(col, cached_f, font_size=14.0, max_lines=1)
+      })
+    },
+    w=320.0,
+    h=200.0,
+    scale=2.0,
+  )
+  t2.draw()
   let ctl = layout_text(sb.to_string(), 14.0, weight_regular, 1.0e9, false, line=20.0, style=0)
   cached_f.st.tl = Some(ctl)
   let base_a = ctl.shaped.keys[0] & 0x03FFFFFF
@@ -491,25 +610,147 @@ test "idle prewarm step 6 skips cold dynamic-style TreeFields and caps scanned c
   for ph in 0..<4 {
     text_cache.glyphs.set(base_a | (ph << 26), dummy_g)
   }
-  size_calls.v = 0
-  weight_calls.v = 0
-  line_calls.v = 0
-  max_lines_calls.v = 0
   if view_app.v is Some(tree) {
     tree.perf.words_pending.clear()
     tree.perf.words_shaped.clear()
     tree.perf.words_far.clear()
   }
-  let asked : Array[Int] = []
-  fake_ahead.v = Some(asked)
+  let asked_cap : Array[Int] = []
+  fake_ahead.v = Some(asked_cap)
   let (_visited, _nodes_seen, glyphs_queued, scanned) = idle_prewarm_offscreen_glyphs_run()
-  debug_assert(size_calls.v == 0, "size_by must not run in Step 6, got \{size_calls.v}")
-  debug_assert(weight_calls.v == 0, "weight_by must not run in Step 6, got \{weight_calls.v}")
-  debug_assert(line_calls.v == 0, "line_by must not run in Step 6, got \{line_calls.v}")
-  debug_assert(max_lines_calls.v == 0, "max_lines_by must not run in Step 6, got \{max_lines_calls.v}")
   debug_assert(glyphs_queued == 0, "all repeated 'a' glyphs should hit cache, got \{glyphs_queued}")
   debug_assert(scanned == 1024, "scanned cached clusters must be hard-capped at 1024, got \{scanned}")
-  debug_assert(asked.is_empty(), "cached repeated field should dispatch 0 glyphs")
+  debug_assert(asked_cap.is_empty(), "cached repeated field should dispatch 0 glyphs")
   fake_ahead.v = Option::None
+  t2.dispose()
+}
+
+test "idle prewarm push key checks active non-zero scale slot including zoomed keys" {
+  let t = Tester::tree(fn(_root : view::View) { () }, w=200.0, h=200.0, scale=2.0)
+  let slot0 = glyph_scale_slot_try(2.0)
+  let slot1 = glyph_scale_slot_try(3.0)
+  debug_assert(slot0 == 0 && slot1 == 1, "expected distinct scale slots 0 and 1, got \{slot0} and \{slot1}")
+  let base_k = h_text_key("M", 14.0, weight_regular, 0) & 0x03FFFFFF
+  let pk3 = glyph_sub_at(base_k, 0.0, 3.0, 1.0)
+  let ck3_slot1 = (pk3 & glyph_key_mask) | (slot1 << 28)
+  let dummy_g = Glyph::{ u: 0.0, v: 0.0, gw: 8.0, gh: 10.0, ox: 0.0, oy: 8.0, color: false, plot: 0, in_colour: false, sc: 3.0 }
+  text_cache.glyphs.set(ck3_slot1, dummy_g)
+  glyphs_laid.clear()
+  // Unzoomed sc=3.0 must hit slot 1 (even though slot 0 does not have pk3).
+  debug_assert(idle_prewarm_push_key(base_k, 0.0, 0.0, 3.0, 1.0, 3.0) == 0, "slot 1 cached glyph must not re-queue")
+  debug_assert(glyphs_laid.is_empty(), "glyphs_laid stays empty on slot 1 hit")
+  // Zoomed sc=6.0, at_zoom=2.0, draw_sc=3.0 -> slot 1.
+  let pk_zoom = glyph_sub_at(base_k, 0.0, 6.0, 2.0)
+  let ck_zoom_slot1 = (pk_zoom & glyph_key_mask) | (slot1 << 28)
+  text_cache.glyphs.set(ck_zoom_slot1, dummy_g)
+  debug_assert(idle_prewarm_push_key(base_k, 0.0, 0.0, 6.0, 2.0, 3.0) == 0, "zoomed sc=6.0/at_zoom=2.0 with draw_sc=3.0 must hit slot 1")
+  debug_assert(glyphs_laid.is_empty(), "glyphs_laid stays empty on zoomed slot 1 hit")
+  // Slot 0 miss at sc=2.0, draw_sc=2.0 must still queue even when slot 1 has the glyph.
+  debug_assert(idle_prewarm_push_key(base_k, 0.0, 0.0, 2.0, 1.0, 2.0) == 1, "slot 0 miss must still queue")
+  debug_assert(glyphs_laid.length() == 1, "glyphs_laid records slot 0 miss")
+  glyphs_laid.clear()
+  t.dispose()
+}
+
+test "idle prewarm plain and rich zoom fallback checks glyph_draw_scale slot rather than zoomed bucket slot" {
+  let look = view::WordsLook::of(14.0, weight=400, wrap=false)
+  let plain_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let rich_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(col : view::View) {
+        let p = col.box(fn(b : view::View) { b.width(120.0).height(40.0).shrink(0.0).words("Z", look=look) })
+        let r = col.box(fn(b : view::View) { b.width(120.0).height(40.0).shrink(0.0).words_runs([text::plain("Z")], ink=0x222222FFL, look=look) })
+        plain_id.v = Some(p.id())
+        rich_id.v = Some(r.id())
+      })
+    },
+    w=320.0,
+    h=200.0,
+    scale=2.0,
+  )
+  guard view_app.v is Some(tree) else {
+    debug_assert(false, "expected live view_app")
+    t.dispose()
+    return
+  }
+  let node_s = 2.0
+  let bucket = glyph_zoom_bucket(node_s)
+  debug_assert(bucket > 1.0, "expected bucket > 1.0 for node_s=2.0")
+  let draw_sc = glyph_draw_scale()
+  let sc = g().scale * bucket
+  let wrong_sc = draw_sc * bucket
+  let slot_right = glyph_scale_slot_try(draw_sc)
+  let slot_wrong = glyph_scale_slot_try(wrong_sc)
+  debug_assert(slot_right >= 0 && slot_wrong >= 0 && slot_right != slot_wrong, "distinct slots for draw_sc vs wrong_sc")
+
+  // Force zoomed_keys("Z", ...) to return None (and rich_zoomed_keys to fall back to -1) via mismatched cluster count.
+  let plain_style = view_words_style_for(Option::None, look)
+  let eff_style = shape_style(plain_style, 0.0)
+  let mismatch = shape("XY", 14.0 * bucket, 400, style=plain_style)
+  debug_assert(mismatch.count() == 2, "expected mismatch shape count 2")
+  let z_shapes = font_shapes(14.0 * bucket, 400, eff_style, 0.0, 0, 100, 0, false)
+  let prev_z_entry = z_shapes.get("Z")
+  z_shapes.set("Z", mismatch)
+
+  let base_z_shape = shape("Z", 14.0, 400, style=plain_style)
+  let saved_zoom_probe = words_zoom.v
+  words_zoom.v = bucket
+  debug_assert(zoomed_keys("Z", base_z_shape, 14.0, 400, plain_style, 0.0) is Option::None, "expected zoomed_keys fallback to None")
+  words_zoom.v = saved_zoom_probe
+  let base_k = base_z_shape.keys[0]
+  let ux = 0.125
+  let pk_want = glyph_sub_at(base_k, ux - glyphs_carried[0], sc, 1.0)
+  debug_assert(((pk_want >> 26) & 3) != 0, "expected non-zero subpixel phase for ux=0.125 at sc=4.0, got \{(pk_want >> 26) & 3}")
+  let ck_right = (pk_want & glyph_key_mask) | (slot_right << 28)
+  let ck_wrong = (pk_want & glyph_key_mask) | (slot_wrong << 28)
+  let dummy_right = Glyph::{ u: 0.0, v: 0.0, gw: 8.0, gh: 10.0, ox: 0.0, oy: 8.0, color: false, plot: 0, in_colour: false, sc: draw_sc }
+  let dummy_wrong = Glyph::{ u: 0.0, v: 0.0, gw: 8.0, gh: 10.0, ox: 0.0, oy: 8.0, color: false, plot: 0, in_colour: false, sc: wrong_sc }
+
+  let check_fallback = fn(label : String, cid : view::NodeId) {
+    match tree.drawn_one(cid) {
+      Some((c, _, _, _, _, _, _, _)) => {
+        // 1. Populating only wrong slot (draw_sc * bucket) must NOT suppress enqueueing.
+        text_cache.glyphs.clear()
+        text_cache.glyphs.set(ck_wrong, dummy_wrong)
+        glyphs_laid.clear()
+        let (did_w, q_w, _sc_w) = idle_prewarm_queue_content(
+          tree, c, 0.0, 0.0, 1.0, node_s, ux, 320.0, 200.0, -600.0, 800.0, -960.0, 1280.0, 1024, 0, 1024, 0,
+        )
+        debug_assert(did_w, "\{label}: expected queue attempt with wrong slot only")
+        debug_assert(q_w == 1, "\{label}: wrong slot must still enqueue 1 glyph, got \{q_w}")
+        debug_assert(glyphs_laid.length() == 1 && glyphs_laid[0] == pk_want, "\{label}: expected exact fallback key \{pk_want} (base=\{pk_want & 0x03FFFFFF}, ph=\{(pk_want >> 26) & 3}), got len=\{glyphs_laid.length()} key=\{if glyphs_laid.is_empty() { -1 } else { glyphs_laid[0] }} (base=\{if glyphs_laid.is_empty() { -1 } else { glyphs_laid[0] & 0x03FFFFFF }}, ph=\{if glyphs_laid.is_empty() { -1 } else { (glyphs_laid[0] >> 26) & 3 }})")
+
+        // 2. Populating only right slot (glyph_draw_scale()) MUST hit cache and enqueue 0.
+        text_cache.glyphs.clear()
+        text_cache.glyphs.set(ck_right, dummy_right)
+        glyphs_laid.clear()
+        let (did_r, q_r, _sc_r) = idle_prewarm_queue_content(
+          tree, c, 0.0, 0.0, 1.0, node_s, ux, 320.0, 200.0, -600.0, 800.0, -960.0, 1280.0, 1024, 0, 1024, 0,
+        )
+        debug_assert(did_r, "\{label}: expected queue attempt with right slot only")
+        debug_assert(q_r == 0, "\{label}: right slot must hit cache and enqueue 0, got \{q_r}")
+        debug_assert(glyphs_laid.is_empty(), "\{label}: glyphs_laid must stay empty on right slot hit")
+      }
+      Option::None => debug_assert(false, "\{label}: expected node in drawn_one")
+    }
+  }
+
+  let saved_defer = text_cache.defer_glyphs
+  text_cache.defer_glyphs = true
+  match (plain_id.v, rich_id.v) {
+    (Some(pid), Some(rid)) => {
+      check_fallback("plain", pid)
+      check_fallback("rich", rid)
+    }
+    _ => debug_assert(false, "expected plain and rich node ids")
+  }
+  text_cache.defer_glyphs = saved_defer
+  glyphs_laid.clear()
+  text_cache.glyphs.clear()
+  match prev_z_entry {
+    Some(orig) => z_shapes.set("Z", orig)
+    Option::None => z_shapes.remove("Z")
+  }
   t.dispose()
 }
