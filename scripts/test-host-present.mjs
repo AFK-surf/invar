@@ -1501,3 +1501,210 @@ test('ensureLevels 512px minimum floor avoids 256 -> 512 pyramid reallocation wh
   const rgb10Allocs = gl.ops.filter(([op, , , format]) => op === 'texStorage2D' && format === gl.gl.RGB10_A2);
   assert.equal(rgb10Allocs.length, 0, `expected 0 pyramid RGB10_A2 reallocations on lift, got ${rgb10Allocs.length}`);
 });
+
+test('groupSet lazily computes and caches allCullable and copy, and converts masks identically', () => {
+  const replaceOnce = (src, from, to) => {
+    assert.ok(src.includes(from), `missing instrumentation anchor: ${from}`);
+    return src.replace(from, to);
+  };
+  const { H } = makeHost({
+    instrument: src => {
+      src = replaceOnce(src, 'const status = renderBackend.present(buf, n, r, g, b);',
+        'H.flat = buf; H.count = n; const status = "presented";');
+      src = replaceOnce(src, 'const groups = new Map();',
+        'const groups = new Map(); H.allCullCalls = 0; H.copyCalls = 0; H.emitCalls = 0; H.groupGet = (id) => groups.get(id);');
+      src = replaceOnce(src, 'function groupCalcAllCullable(g) {',
+        'function groupCalcAllCullable(g) { H.allCullCalls++;');
+      src = replaceOnce(src, 'function groupCalcCopy(g) {',
+        'function groupCalcCopy(g) { H.copyCalls++;');
+      src = replaceOnce(src, 'function groupEmit(a, b, mask, h, p, cut) {',
+        'function groupEmit(a, b, mask, h, p, cut) { H.emitCalls++;');
+      return src;
+    },
+  });
+  const reset = () => { H.allCullCalls = 0; H.copyCalls = 0; H.emitCalls = 0; };
+  const head = (id, n = 1, dx = 0, dy = 0, fade = 0, cut = null) => {
+    const h = new Float32Array(INST);
+    h[0] = dx; h[1] = dy; h[5] = 13; h[11] = fade; h[12] = id; h[13] = 0; h[14] = n;
+    if (cut) h.set(cut, 16);
+    return h;
+  };
+  const show = (h, n = h.length / INST) => {
+    const frame = new Float32Array(n * INST);
+    frame.set(h);
+    H.present(frame, n, 1, 1, 1);
+    return H.flat;
+  };
+  const quad = (x = 10, y = 20, w = 30, h = 40, kind = 0) => {
+    const r = Float32Array.from(inst(x, y, w, h, kind));
+    r.set([0, 0, 100, 100], 16);
+    return r;
+  };
+  const pack = (rows) => {
+    const a = new Float32Array(rows.length * INST);
+    rows.forEach((r, i) => a.set(r, i * INST));
+    return a;
+  };
+
+  // 1. Scroll / clipped groups never trigger allCullable or copy scans.
+  const scrollRows = pack([quad(0, 0, 10, 10, 0), quad(10, 10, 20, 20, 16)]);
+  H.groupSet(10, scrollRows, new Float64Array([1, 2]), 2);
+  assert.equal(H.groupGet(10).allCullable, -1);
+  assert.equal(H.groupGet(10).copy, -1);
+  reset();
+  show(head(10, 2, 0, 3.5, 0), 2);
+  show(head(10, 2, 0, 0, 0.5, [0, 0, 50, 50]), 2);
+  show(head(10, 2, -1, 0, 0, [0, 0, 50, 50]), 2);
+  assert.equal(H.allCullCalls, 0);
+  assert.equal(H.copyCalls, 0);
+  assert.equal(H.emitCalls, 6);
+  assert.equal(H.groupGet(10).allCullable, -1);
+  assert.equal(H.groupGet(10).copy, -1);
+
+  // 2. Lazy allCullable: fade >= 1 culls finite cullable groups and caches 1.
+  reset();
+  show(head(10, 2, 0, 0, 1), 2);
+  assert.equal(H.count, 0);
+  assert.equal(H.allCullCalls, 1);
+  assert.equal(H.copyCalls, 0);
+  assert.equal(H.emitCalls, 0);
+  assert.equal(H.groupGet(10).allCullable, 1);
+  assert.equal(H.groupGet(10).copy, -1);
+  reset();
+  show(head(10, 2, 0, 0, 1), 2);
+  assert.equal(H.count, 0);
+  assert.equal(H.allCullCalls, 0, 'cached allCullable must not rescan');
+
+  // Uncullable (rotated / lens) and non-finite (coord / clip / grow) stay visible and cache 0.
+  const rot = quad(); rot[32] = 0.5;
+  const lens = quad(0, 0, 10, 10, 8); lens[12] = 1;
+  const nanX = quad(); nanX[0] = NaN;
+  const infClip = quad(); infClip[18] = Infinity;
+  const infShadow = quad(0, 0, 10, 10, 2); infShadow[7] = Infinity;
+  for (const [id, row] of [[11, rot], [12, lens], [13, nanX], [14, infClip], [15, infShadow]]) {
+    H.groupSet(id, row, [0], 1);
+    reset();
+    show(head(id, 1, 0, 0, 1), 1);
+    assert.equal(H.count, 1, `group ${id} must not be culled`);
+    assert.equal(H.allCullCalls, 1);
+    assert.equal(H.groupGet(id).allCullable, 0);
+    reset();
+    show(head(id, 1, 0, 0, 1), 1);
+    assert.equal(H.count, 1);
+    assert.equal(H.allCullCalls, 0, `group ${id} cached 0 must not rescan`);
+  }
+
+  // depth > 0 and lensLeft > 0 must not trigger allCullable evaluation.
+  H.groupSet(16, quad(), [0], 1);
+  const outer = head(16, 1, 0, 0, 1);
+  H.groupSet(17, outer, [0], 1);
+  reset();
+  show(head(17, 1, 0, 0, 1), 1);
+  assert.equal(H.count, 1);
+  assert.equal(H.groupGet(16).allCullable, -1, 'nested group at depth > 0 stays lazy');
+  const underLens = new Float32Array(2 * INST);
+  underLens[5] = 8; underLens[12] = 1; underLens.set(head(16, 1, 0, 0, 1), INST);
+  reset();
+  show(underLens, 2);
+  assert.equal(H.groupGet(16).allCullable, -1, 'group under lensLeft > 0 stays lazy');
+
+  // 3. Lazy copy: clean stationary group uses expanded.set fast path and caches 1.
+  const clean = pack([quad(1, 2, 30, 40, 0), quad(5, 6, 10, 10, 16)]);
+  clean[10] = Infinity; // +Infinity is allowed by Object.is(x, -0) || Number.isNaN(x) === false
+  H.groupSet(20, clean, [0, 0], 2);
+  reset();
+  const cleanOut = show(head(20, 2, 0, 0, 0), 2);
+  assert.equal(H.count, 2);
+  assert.equal(H.copyCalls, 1);
+  assert.equal(H.emitCalls, 0, 'clean stationary group must take fast copy');
+  assert.equal(H.allCullCalls, 0);
+  assert.equal(H.groupGet(20).copy, 1);
+  assert.deepEqual(
+    Array.from(new Uint32Array(cleanOut.buffer, cleanOut.byteOffset, 2 * INST)),
+    Array.from(new Uint32Array(clean.buffer)),
+  );
+  reset();
+  show(head(20, 2, 0, 0, 0), 2);
+  assert.equal(H.copyCalls, 0, 'cached copy must not rescan');
+  assert.equal(H.emitCalls, 0);
+
+  // -0.0 in moved slot clears to +0.0 via groupEmit.
+  const negZero = quad(0, 2, 10, 10, 0); negZero[0] = -0;
+  H.groupSet(21, negZero, [0], 1);
+  reset();
+  const nzOut = show(head(21, 1, 0, 0, 0), 1);
+  assert.equal(H.copyCalls, 1);
+  assert.equal(H.emitCalls, 1);
+  assert.equal(H.groupGet(21).copy, 0);
+  assert.ok(Object.is(nzOut[0], 0));
+
+  // -0.0 and NaN payloads (positive quiet/signaling and negative NaN) fall back to groupEmit preserving bits.
+  for (const [id, bits] of [[22, 0x80000000], [23, 0x7fa12345], [24, 0xffc00001]]) {
+    const row = quad(1, 2, 10, 10, 0);
+    new Uint32Array(row.buffer)[48] = bits;
+    H.groupSet(id, row, [0], 1);
+    reset();
+    const out = show(head(id, 1, 0, 0, 0), 1);
+    assert.equal(H.copyCalls, 1);
+    assert.equal(H.emitCalls, 1, `group ${id} payload bits 0x${bits.toString(16)} must use groupEmit`);
+    assert.equal(H.groupGet(id).copy, 0);
+    assert.equal(new Uint32Array(out.buffer, out.byteOffset, INST)[48], bits);
+  }
+
+  // Lens kind (8 and 7.6 rounding to 8) must use groupEmit so lensLeft updates.
+  for (const [id, k] of [[25, 8], [26, 7.6]]) {
+    const row = quad(0, 0, 10, 10, k); row[12] = 2;
+    H.groupSet(id, row, [0], 1);
+    const frame = new Float32Array(3 * INST);
+    frame.set(head(id, 1, 0, 0, 0), 0);
+    frame.set(head(999, 2, 0, 0, 0), INST);
+    reset();
+    show(frame, 3);
+    assert.equal(H.copyCalls, 1);
+    assert.equal(H.emitCalls, 1, `lens kind ${k} must use groupEmit`);
+    assert.equal(H.groupGet(id).copy, 0);
+    assert.equal(H.count, 3, 'lensLeft must pad the 2 missing child slots');
+    assert.ok(H.flat.subarray(INST, 3 * INST).every(x => x === 0));
+  }
+
+  // groupOutside must use groupEmit and cull the outside instance.
+  const outside = quad(200, 200, 10, 10, 0);
+  outside.set([0, 0, 20, 20], 16);
+  H.groupSet(27, outside, [0], 1);
+  reset();
+  show(head(27, 1, 0, 0, 0), 1);
+  assert.equal(H.copyCalls, 1);
+  assert.equal(H.emitCalls, 1);
+  assert.equal(H.groupGet(27).copy, 0);
+  assert.equal(H.count, 0);
+
+  // 4. masks conversion equivalence across Float64Array / Int32Array / Array (exact and oversized).
+  const vals = [0, -0, NaN, Infinity, -Infinity, 1.9, -1.9, 2147483647, 2147483648, -2147483648, -2147483649,
+    4294967296 + 5, -(4294967296 + 5), 1e20, -1e20, 0x3dfff];
+  const n = vals.length;
+  const rows = pack(Array.from({ length: n }, () => quad()));
+  const ref = new Int32Array(n);
+  for (let i = 0; i < n; i++) ref[i] = vals[i];
+  const sparse = new Array(n + 4);
+  for (let i = 0; i < n; i += 2) sparse[i] = vals[i];
+  const refSparse = new Int32Array(n);
+  for (let i = 0; i < n; i++) refSparse[i] = sparse[i];
+  const cases = [
+    ['f64-exact', new Float64Array(vals), ref],
+    ['f64-over', new Float64Array([...vals, 99, 100]), ref],
+    ['i32-exact', Int32Array.from(ref), ref],
+    ['i32-over', Int32Array.from([...ref, 77, 88]), ref],
+    ['arr-exact', [...vals], ref],
+    ['arr-over', [...vals, 55, 66], ref],
+    ['arr-sparse-over', sparse, refSparse],
+  ];
+  for (const [label, moves, expected] of cases) {
+    H.groupSet(30, rows, moves, n);
+    assert.deepEqual(Array.from(H.groupGet(30).masks), Array.from(expected), `masks mismatch for ${label}`);
+  }
+  const shifted = quad(10, 20, 30, 40, 0);
+  shifted.set([10, 20, 50, 60], 16);
+  H.groupSet(31, shifted, new Float64Array([1, 0]), 1);
+  const movedOut = show(head(31, 1, 5, 0, 0), 1);
+  assert.equal(movedOut[16], 15, 'oversized Float64Array moves mask must shift clip x0');
+});

@@ -11561,6 +11561,37 @@ void main() {
   }
   const groupCuts = [16, 60, 40];
 
+  function groupCalcAllCullable(g) {
+    const a = g.a, n = g.n;
+    for (let i = 0; i < n; i++) {
+      const b = i * INST;
+      const grow = groupGrow(a, b);
+      if (grow < 0 || !Number.isFinite(grow)) return 0;
+      for (let j = 0; j < 4; j++) {
+        if (!Number.isFinite(a[b + j]) || !Number.isFinite(a[b + 16 + j])) return 0;
+      }
+    }
+    return 1;
+  }
+
+  function groupCalcCopy(g) {
+    const a = g.a, n = g.n;
+    // Conservative stationary leaf proof. A lens changes child accounting,
+    // and adding +0 can change the bits of a negative zero or NaN.
+    const u = new Uint32Array(a.buffer, a.byteOffset, n * INST);
+    for (let i = 0; i < n; i++) {
+      const b = i * INST;
+      if (Math.round(a[b + 5]) === 8) return 0;
+      const grow = groupGrow(a, b);
+      if (grow >= 0 && groupOutside(a, b, grow)) return 0;
+      for (let j = b, end = b + INST; j < end; j++) {
+        const w = u[j];
+        if (w === 0x80000000 || (w & 0x7fffffff) > 0x7f800000) return 0;
+      }
+    }
+    return 1;
+  }
+
   H.groupSet = (id, inst, moves, n) => {
     if (id <= 0) return;
     if (!(n > 0) || inst.length < n * INST || moves.length < n) {
@@ -11570,24 +11601,14 @@ void main() {
     // Own both arrays before Wasm can grow its memory or reuse its scratch.
     const a = new Float32Array(n * INST), masks = new Int32Array(n);
     a.set(inst.length === a.length ? inst : inst.subarray(0, a.length));
-    let heads = false, allCullable = true, copy = true;
+    // Direct loop beats Int32Array.set(Float64Array) in V8 across N=10..1024
+    // (bridge always passes f64View) and guarantees exact ToInt32 semantics.
+    for (let i = 0; i < n; i++) masks[i] = moves[i];
+    let heads = false;
     for (let i = 0; i < n; i++) {
-      const b = i * INST, kind = a[b + 5];
-      masks[i] = moves[i];
-      if (kind === 13) heads = true;
-      const grow = groupGrow(a, b);
-      if (grow < 0 || !Number.isFinite(grow)) allCullable = false;
-      for (let j = 0; allCullable && j < 4; j++) {
-        if (!Number.isFinite(a[b + j]) || !Number.isFinite(a[b + 16 + j])) allCullable = false;
-      }
-      // Conservative stationary leaf proof. A lens changes child accounting,
-      // and adding +0 can change the bits of a negative zero or NaN.
-      if (Math.round(kind) === 8 || (grow >= 0 && groupOutside(a, b, grow))) copy = false;
-      for (let j = b; copy && j < b + INST; j++) {
-        if (Object.is(a[j], -0) || Number.isNaN(a[j])) copy = false;
-      }
+      if (a[i * INST + 5] === 13) { heads = true; break; }
     }
-    groups.set(id, { owner: winActive, a, masks, n, heads, allCullable, copy });
+    groups.set(id, { owner: winActive, a, masks, n, heads, allCullable: -1, copy: -1 });
   };
 
   function groupCut(a, b, h, p) {
@@ -11641,11 +11662,17 @@ void main() {
     let used = 0;
     if (g && g.owner === winActive && (g.heads || (first >= 0 && first <= g.n - n))) {
       const cut = !!(h[p + 16] || h[p + 17] || h[p + 18] || h[p + 19]);
-      if (!depth && !lensLeft && h[p + 11] >= 1 && g.allCullable) return n;
-      if (!g.heads && g.copy && !lensLeft && !cut && h[p] === 0 && h[p + 1] === 0) {
-        expanded.set(first === 0 && n === g.n ? g.a : g.a.subarray(first * INST, (first + n) * INST), written * INST);
-        written += n;
-        return n;
+      if (!depth && !lensLeft && h[p + 11] >= 1) {
+        if (g.allCullable < 0) g.allCullable = groupCalcAllCullable(g);
+        if (g.allCullable) return n;
+      }
+      if (!g.heads && !lensLeft && !cut && h[p] === 0 && h[p + 1] === 0) {
+        if (g.copy < 0) g.copy = groupCalcCopy(g);
+        if (g.copy) {
+          expanded.set(first === 0 && n === g.n ? g.a : g.a.subarray(first * INST, (first + n) * INST), written * INST);
+          written += n;
+          return n;
+        }
       }
       for (let i = g.heads ? 0 : first; i < g.n && used < n; i++) {
         const b = i * INST;
