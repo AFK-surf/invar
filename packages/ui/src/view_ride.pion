@@ -1142,8 +1142,681 @@ fn ride_let_go_all() -> Unit {
 }
 
 ///|
+/// Which fast-path or walk mode a scrolling list took during a frame.
+#derive(Eq)
+pub enum ScrollFastpathMode {
+  Shift
+  Ride
+  CullWalk
+  WholeWalk
+}
+
+///|
+pub fn ScrollFastpathMode::to_string(self : ScrollFastpathMode) -> String {
+  match self {
+    Shift => "shift"
+    Ride => "ride"
+    CullWalk => "cull_walk"
+    WholeWalk => "whole_walk"
+  }
+}
+
+///|
+/// One scrolling list's per-frame fast-path attribution record.
+/// Captured only when `set_scroll_fastpath_attrib(true)` (or `Tester::scroll_fastpath_trace`) is active.
+#derive(Eq)
+pub struct ScrollFastpathRecord {
+  pub frame : Int
+  pub list_id : view::NodeId
+  pub mode : ScrollFastpathMode
+  pub reason : String
+  pub blocker_id : Option[view::NodeId]
+  pub blocker_desc : String
+  pub rows_drawn : Int
+  pub instances_emitted : Int
+}
+
+///|
+pub fn ScrollFastpathRecord::to_string(self : ScrollFastpathRecord) -> String {
+  let blocker = if self.blocker_desc.length() > 0 {
+    " blocker=\{self.blocker_desc}"
+  } else {
+    ""
+  }
+  let why = if self.reason.length() > 0 { " reason=\{self.reason}" } else { "" }
+  "f\{self.frame} list#\{self.list_id.at} \{self.mode.to_string()}\{why}\{blocker} rows=\{self.rows_drawn} inst=\{self.instances_emitted}"
+}
+
+struct ScrollAttribFlat {
+  seq : Int
+  frame : Int
+  list_id : view::NodeId
+  reason : String
+  blocker_id : Option[view::NodeId]
+  blocker_desc : String
+  n0 : Int
+  rows0 : Int
+  mut child_rows : Int
+  mut child_inst : Int
+}
+
+struct ScrollAttribHead {
+  id : view::NodeId
+  ord : Int
+  loose_moves : Int
+  px : Double
+  py : Double
+}
+
+struct ScrollAttribBlocker {
+  list_id : view::NodeId
+  reason : String
+  blocker_id : Option[view::NodeId]
+  blocker_desc : String
+}
+
+struct ScrollAttribActive {
+  seq : Int
+  frame : Int
+  list_id : view::NodeId
+  mut mode : ScrollFastpathMode
+  mut reason : String
+  mut blocker_id : Option[view::NodeId]
+  mut blocker_desc : String
+  rows0 : Int
+  mut child_rows : Int
+  mut child_inst : Int
+}
+
+///|
+// invar-process-global: opt-in per-frame scroll fast-path attribution switch (default false; reset in Tester::reset_globals)
+let scroll_fastpath_attrib_enabled : signals::Ref[Bool] = signals::ref_new(false)
+// invar-process-global: opt-in per-frame scroll attribution log (empty when disabled)
+let scroll_attrib_log : Array[ScrollFastpathRecord] = []
+// invar-process-global: per-frame pending finalized records awaiting presented.shift() in ride_groups_told
+let scroll_attrib_frame_pending : Array[ScrollFastpathRecord] = []
+// invar-process-global: per-frame flattened list entries opened at list_draw_flat or non-grouped fallback
+let scroll_attrib_flat_pending : Array[ScrollAttribFlat] = []
+// invar-process-global: per-frame cull veto blocker recorded at list_cull_needs_whole
+let scroll_attrib_cull_pending : Array[ScrollAttribBlocker] = []
+// invar-process-global: per-frame replay miss blocker recorded at list_kept_for_at
+let scroll_attrib_miss_pending : Array[ScrollAttribBlocker] = []
+// invar-process-global: active ListRiding attribution stack (empty when disabled)
+let scroll_attrib_active : Array[ScrollAttribActive] = []
+// invar-process-global: row walk counter incremented only when scroll_fastpath_attrib_enabled is true
+let scroll_attrib_rows : signals::Ref[Int] = signals::ref_new(0)
+// invar-process-global: monotonic nesting order counter for open scroll attribution scopes (reset in scroll_attrib_clear_pending)
+let scroll_attrib_seq : signals::Ref[Int] = signals::ref_new(0)
+// invar-process-global: last frame's list_heads applied positions keyed by (id, ord, loose_moves) (empty when disabled)
+let scroll_attrib_last_heads : Array[ScrollAttribHead] = []
+
+///|
+fn scroll_attrib_next_seq() -> Int {
+  let s = scroll_attrib_seq.v + 1
+  scroll_attrib_seq.v = s
+  s
+}
+
+///|
+/// Enable or disable per-frame scroll fast-path attribution for real apps and tests.
+/// Default is `false` (zero allocations and minimal branch overhead on hot paths).
+pub fn set_scroll_fastpath_attrib(on : Bool) -> Unit {
+  scroll_fastpath_attrib_enabled.v = on
+  if on {
+    scroll_attrib_seed_heads()
+  } else {
+    scroll_attrib_last_heads.clear()
+    scroll_attrib_clear_pending()
+  }
+}
+
+///|
+fn scroll_attrib_head_pos(h : ListHead) -> (Double, Double) {
+  let c = g()
+  if h.loose_moves < 0 && h.at >= 0 && h.at < c.ninst {
+    let b = h.at * inst_size
+    (c.inst[b].to_double(), c.inst[b + 1].to_double())
+  } else {
+    (h.applied_x, h.applied_y)
+  }
+}
+
+///|
+fn scroll_attrib_head_ord(idx : Int, id : view::NodeId) -> Int {
+  let mut ord = 0
+  for j in 0..<idx {
+    if list_heads[j].id == id {
+      ord = ord + 1
+    }
+  }
+  ord
+}
+
+///|
+fn scroll_attrib_seed_heads() -> Unit {
+  scroll_attrib_last_heads.clear()
+  for i in 0..<list_heads.length() {
+    let h = list_heads[i]
+    let (px, py) = scroll_attrib_head_pos(h)
+    scroll_attrib_last_heads.push(ScrollAttribHead::{
+      id: h.id,
+      ord: scroll_attrib_head_ord(i, h.id),
+      loose_moves: h.loose_moves,
+      px,
+      py,
+    })
+  }
+}
+
+///|
+/// Whether per-frame scroll fast-path attribution is currently enabled.
+pub fn scroll_fastpath_attrib_on() -> Bool {
+  scroll_fastpath_attrib_enabled.v
+}
+
+///|
+fn scroll_attrib_clear_pending() -> Unit {
+  scroll_attrib_frame_pending.clear()
+  scroll_attrib_flat_pending.clear()
+  scroll_attrib_cull_pending.clear()
+  scroll_attrib_miss_pending.clear()
+  scroll_attrib_active.clear()
+  scroll_attrib_rows.v = 0
+  scroll_attrib_seq.v = 0
+}
+
+///|
+/// Clear recorded scroll fast-path attribution entries and pending per-frame state.
+/// When attribution is active, re-seeds `list_heads` so the next `looks_alone` frame keeps its baseline.
+pub fn clear_scroll_fastpath_attrib() -> Unit {
+  scroll_attrib_log.clear()
+  scroll_attrib_clear_pending()
+  if scroll_fastpath_attrib_enabled.v {
+    scroll_attrib_seed_heads()
+  } else {
+    scroll_attrib_last_heads.clear()
+  }
+}
+
+///|
+fn scroll_fastpath_attrib_reset() -> Unit {
+  scroll_fastpath_attrib_enabled.v = false
+  clear_scroll_fastpath_attrib()
+}
+
+///|
+/// Return a snapshot of captured per-frame scroll fast-path attribution records.
+pub fn scroll_fastpath_records() -> Array[ScrollFastpathRecord] {
+  scroll_attrib_log.copy()
+}
+
+///|
+fn scroll_attrib_describe_node(tree : view::Tree, id : view::NodeId) -> String {
+  match tree.said_of(id) {
+    Some(s) => {
+      let role = (s.role).to_string()
+      if s.label.length() > 0 {
+        "#\{id.at} \{role} \"\{s.label}\""
+      } else {
+        "#\{id.at} \{role}"
+      }
+    }
+    None => {
+      let sl = tree.said_label(id)
+      if sl.length() > 0 {
+        "#\{id.at} \"\{sl}\""
+      } else {
+        "#\{id.at}"
+      }
+    }
+  }
+}
+
+///|
+fn scroll_attrib_desc_opt(tree_opt : Option[view::Tree], id : Option[view::NodeId]) -> String {
+  match id {
+    Some(nid) =>
+    match tree_opt {
+      Some(tree) => scroll_attrib_describe_node(tree, nid)
+      None => "#\{nid.at}"
+    }
+    None => ""
+  }
+}
+
+///|
+fn scroll_attrib_take_blocker(list : Array[ScrollAttribBlocker], id : view::NodeId) -> Option[ScrollAttribBlocker] {
+  let mut i = list.length() - 1
+  while i >= 0 {
+    if list[i].list_id == id {
+      return Some(list.remove(i))
+    }
+    i = i - 1
+  }
+  None
+}
+
+///|
+fn scroll_attrib_drop_flat(id : view::NodeId) -> Unit {
+  let mut i = scroll_attrib_flat_pending.length() - 1
+  while i >= 0 {
+    if scroll_attrib_flat_pending[i].list_id == id {
+      scroll_attrib_flat_pending.remove(i) |> ignore
+    }
+    i = i - 1
+  }
+}
+
+///|
+fn scroll_attrib_set_blocker(list : Array[ScrollAttribBlocker], id : view::NodeId, reason : String, blocker_id : Option[view::NodeId], tree_opt : Option[view::Tree]) -> Unit {
+  let mut i = list.length() - 1
+  while i >= 0 {
+    if list[i].list_id == id {
+      list.remove(i) |> ignore
+    }
+    i = i - 1
+  }
+  list.push(ScrollAttribBlocker::{
+    list_id: id,
+    reason,
+    blocker_id,
+    blocker_desc: scroll_attrib_desc_opt(tree_opt, blocker_id),
+  })
+}
+
+///|
+fn scroll_attrib_open_flat_if_absent(id : view::NodeId, reason : String, n0 : Int) -> Unit {
+  for f in scroll_attrib_flat_pending {
+    if f.list_id == id {
+      return
+    }
+  }
+  scroll_attrib_flat_pending.push(ScrollAttribFlat::{
+    seq: scroll_attrib_next_seq(),
+    frame: g().frame_no,
+    list_id: id,
+    reason,
+    blocker_id: None,
+    blocker_desc: "",
+    n0,
+    rows0: scroll_attrib_rows.v,
+    child_rows: 0,
+    child_inst: 0,
+  })
+}
+
+///|
+fn scroll_attrib_active_note_blocker(reason : String, blocker_id : Option[view::NodeId], tree_opt : Option[view::Tree]) -> Unit {
+  let n = scroll_attrib_active.length()
+  if n == 0 {
+    return
+  }
+  let cur = scroll_attrib_active[n - 1]
+  if cur.blocker_id is None {
+    cur.reason = reason
+    if blocker_id is Some(_) {
+      cur.blocker_id = blocker_id
+      cur.blocker_desc = scroll_attrib_desc_opt(tree_opt, blocker_id)
+    }
+  }
+}
+
+///|
+fn scroll_attrib_find_prev_head(h : ListHead, ord : Int) -> Option[ScrollAttribHead] {
+  for prev in scroll_attrib_last_heads {
+    if prev.id == h.id && prev.ord == ord && prev.loose_moves == h.loose_moves {
+      return Some(prev)
+    }
+  }
+  None
+}
+
+///|
+fn scroll_attrib_head_moved_state(h : ListHead, ord : Int) -> (Bool, Bool) {
+  let (px, py) = scroll_attrib_head_pos(h)
+  match scroll_attrib_find_prev_head(h, ord) {
+    Some(prev) => (true, prev.px != px || prev.py != py)
+    None => (false, false)
+  }
+}
+
+///|
+fn scroll_attrib_head_clip_holds(h : ListHead, sh : damage::ScrollShift) -> Bool {
+  let c = g()
+  let (c0, c1, c2, c3) = if h.loose_moves < 0 && h.at >= 0 && h.at < c.ninst {
+    let b = h.at * inst_size
+    (c.inst[b + 16].to_double(), c.inst[b + 17].to_double(), c.inst[b + 18].to_double(), c.inst[b + 19].to_double())
+  } else if h.loose_clip.length() >= 4 {
+    (h.loose_clip[0], h.loose_clip[1], h.loose_clip[2], h.loose_clip[3])
+  } else {
+    (0.0, 0.0, 0.0, 0.0)
+  }
+  if c0 == 0.0 && c1 == 0.0 && c2 == 0.0 && c3 == 0.0 {
+    return true
+  }
+  sh.clip_x >= c0 - 0.5 &&
+  sh.clip_y >= c1 - 0.5 &&
+  sh.clip_x + sh.clip_w <= c2 + 0.5 &&
+  sh.clip_y + sh.clip_h <= c3 + 0.5
+}
+
+///|
+fn scroll_attrib_head_matches_shift(h : ListHead, ord : Int, sh : damage::ScrollShift, scale : Double) -> Bool {
+  if !scroll_attrib_head_clip_holds(h, sh) {
+    return false
+  }
+  match scroll_attrib_find_prev_head(h, ord) {
+    Some(prev) => {
+      let (px, py) = scroll_attrib_head_pos(h)
+      let dx_px = ((px - prev.px) * scale).round().to_int()
+      let dy_px = ((py - prev.py) * scale).round().to_int()
+      dx_px == sh.dx_px && dy_px == sh.dy_px
+    }
+    None => false
+  }
+}
+
+///|
+fn scroll_attrib_id_matches_shift(id : view::NodeId, sh : damage::ScrollShift, scale : Double, allow_unseeded_single : Bool) -> Bool {
+  let mut found_prev = false
+  let mut clip_ok = false
+  for i in 0..<list_heads.length() {
+    let h = list_heads[i]
+    if h.id != id {
+      continue
+    }
+    let ord = scroll_attrib_head_ord(i, id)
+    if scroll_attrib_head_matches_shift(h, ord, sh, scale) {
+      return true
+    }
+    if scroll_attrib_find_prev_head(h, ord) is Some(_) {
+      found_prev = true
+    }
+    if scroll_attrib_head_clip_holds(h, sh) {
+      clip_ok = true
+    }
+  }
+  allow_unseeded_single && !found_prev && clip_ok
+}
+
+///|
+fn scroll_attrib_unique_head_id_count() -> Int {
+  let seen : Array[view::NodeId] = []
+  for h in list_heads {
+    if !seen.contains(h.id) {
+      seen.push(h.id)
+    }
+  }
+  seen.length()
+}
+
+///|
+fn scroll_attrib_emit_flat(f : ScrollAttribFlat, ninst : Int, rows_now : Int) -> (ScrollFastpathRecord, Int, Int) {
+  let span_inst = if ninst >= f.n0 { ninst - f.n0 } else { 0 }
+  let span_rows = if rows_now >= f.rows0 { rows_now - f.rows0 } else { 0 }
+  let own_inst = if span_inst >= f.child_inst { span_inst - f.child_inst } else { 0 }
+  let own_rows = if span_rows >= f.child_rows { span_rows - f.child_rows } else { 0 }
+  (
+    ScrollFastpathRecord::{
+      frame: f.frame,
+      list_id: f.list_id,
+      mode: WholeWalk,
+      reason: f.reason,
+      blocker_id: f.blocker_id,
+      blocker_desc: f.blocker_desc,
+      rows_drawn: own_rows,
+      instances_emitted: own_inst,
+    },
+    span_rows,
+    span_inst,
+  )
+}
+
+///|
+fn scroll_attrib_charge_parent(span_rows : Int, span_inst : Int) -> Unit {
+  let nf = scroll_attrib_flat_pending.length()
+  let na = scroll_attrib_active.length()
+  if nf == 0 && na == 0 {
+    return
+  }
+  if nf > 0 && na == 0 {
+    let parent = scroll_attrib_flat_pending[nf - 1]
+    parent.child_rows = parent.child_rows + span_rows
+    parent.child_inst = parent.child_inst + span_inst
+    return
+  }
+  if na > 0 && nf == 0 {
+    let parent = scroll_attrib_active[na - 1]
+    parent.child_rows = parent.child_rows + span_rows
+    parent.child_inst = parent.child_inst + span_inst
+    return
+  }
+  let pf = scroll_attrib_flat_pending[nf - 1]
+  let pa = scroll_attrib_active[na - 1]
+  if pf.seq > pa.seq {
+    pf.child_rows = pf.child_rows + span_rows
+    pf.child_inst = pf.child_inst + span_inst
+  } else {
+    pa.child_rows = pa.child_rows + span_rows
+    pa.child_inst = pa.child_inst + span_inst
+  }
+}
+
+///|
+fn scroll_attrib_flat_top() -> Option[view::NodeId] {
+  let n = scroll_attrib_flat_pending.length()
+  if n > 0 { Some(scroll_attrib_flat_pending[n - 1].list_id) } else { None }
+}
+
+///|
+fn Ctx::scroll_attrib_close_flat_top(self : Ctx) -> Unit {
+  let n = scroll_attrib_flat_pending.length()
+  if n == 0 {
+    return
+  }
+  let f = scroll_attrib_flat_pending.remove(n - 1)
+  let (rec, span_rows, span_inst) = scroll_attrib_emit_flat(f, self.ninst, scroll_attrib_rows.v)
+  scroll_attrib_charge_parent(span_rows, span_inst)
+  scroll_attrib_frame_pending.push(rec)
+}
+
+///|
+fn scroll_attrib_finish_frame() -> Unit {
+  let now_ninst = g().ninst
+  let now_rows = scroll_attrib_rows.v
+  let scale = g().scale
+  let sh_opt = presented.shift()
+  let mut shift_claimed = false
+  let allow_unseeded_single = scroll_attrib_unique_head_id_count() == 1
+  let recorded_ids : Array[view::NodeId] = []
+  while !scroll_attrib_flat_pending.is_empty() {
+    let last = scroll_attrib_flat_pending.length() - 1
+    let f = scroll_attrib_flat_pending.remove(last)
+    if !recorded_ids.contains(f.list_id) {
+      recorded_ids.push(f.list_id)
+    }
+    let (rec, span_rows, span_inst) = scroll_attrib_emit_flat(f, now_ninst, now_rows)
+    scroll_attrib_charge_parent(span_rows, span_inst)
+    scroll_attrib_log.push(rec)
+  }
+  for rec in scroll_attrib_frame_pending {
+    if !recorded_ids.contains(rec.list_id) {
+      recorded_ids.push(rec.list_id)
+    }
+    let is_shift = match sh_opt {
+      Some(sh) =>
+      rec.mode == Ride && !shift_claimed && scroll_attrib_id_matches_shift(rec.list_id, sh, scale, allow_unseeded_single)
+      None => false
+    }
+    if is_shift {
+      shift_claimed = true
+      let why = if rec.reason == "kept header" { "scroll shift" } else { rec.reason }
+      scroll_attrib_log.push(ScrollFastpathRecord::{ ..rec, mode: Shift, reason: why })
+    } else {
+      scroll_attrib_log.push(rec)
+    }
+  }
+  if !list_heads.is_empty() {
+    let frame = g().frame_no
+    for i in 0..<list_heads.length() {
+      let h = list_heads[i]
+      if recorded_ids.contains(h.id) {
+        continue
+      }
+      let ord = scroll_attrib_head_ord(i, h.id)
+      if scroll_attrib_head_moved_state(h, ord).1 {
+        recorded_ids.push(h.id)
+        let is_shift = match sh_opt {
+          Some(sh) => !shift_claimed && scroll_attrib_head_matches_shift(h, ord, sh, scale)
+          None => false
+        }
+        let (mode, reason) = if is_shift {
+          shift_claimed = true
+          (Shift, "scroll shift")
+        } else if presented.why() == 5 {
+          (Ride, "kept header (looks_alone, damage whole=\{presented.whole_reason()})")
+        } else {
+          (Ride, "kept header (looks_alone)")
+        }
+        scroll_attrib_log.push(ScrollFastpathRecord::{
+          frame,
+          list_id: h.id,
+          mode,
+          reason,
+          blocker_id: None,
+          blocker_desc: "",
+          rows_drawn: 0,
+          instances_emitted: 0,
+        })
+      }
+    }
+  }
+  scroll_attrib_seed_heads()
+  scroll_attrib_clear_pending()
+}
+
+///|
+fn tree_field_active_reason(ctx : Ctx, id : view::NodeId, tf : TreeField) -> String {
+  let st = tf.st
+  guard tree_said_of.get(id) is Some(said) else { return "field unregistered" }
+  if tf.editing { return "field editing" }
+  if tf.down is Some(_) { return "field pressed" }
+  if tf.word_drag { return "field word drag" }
+  if tf.scrolling { return "field scrolling" }
+  if tf.bar { return "field scrollbar active" }
+  if tf.strayed { return "field dragged out" }
+  if st.marked != "" { return "field IME marked text" }
+  if st.floating is Some(_) { return "field floating overlay" }
+  if st.menu { return "field menu open" }
+  if st.handle || st.sel_handles { return "field selection handle" }
+  if st.scroll != 0.0 || st.scroll_x != 0.0 { return "field scrolled" }
+  if st.inlines_fn is Some(_) && st.text != "" && !st.secret { return "field custom inlines" }
+  match sideways.get(said) {
+    Some(sw) => if sw.max > 1.0 || sw.rest >= 0.0 || sw.x != 0.0 { return "field sideways scroll" }
+    None => ()
+  }
+  if ctx.has_focus(said) { return "field focused" }
+  if ctx.focus_parked(said) { return "field focus parked" }
+  "field active"
+}
+
+///|
+fn list_first_flat_blocker(tree : view::Tree, id : view::NodeId, backdrop_only : Bool) -> (Option[view::NodeId], String) {
+  for entry in tree.drawn_held() {
+    let d = entry.0
+    if !(d.id == id || tree.holds_visible(id, d.id)) {
+      continue
+    }
+    if backdrop_only {
+      match d.glass {
+        Some(g) if !g.ground_only && g.strength > 0.001 => {
+          if !g.liquid && g.progressive {
+            if !paint_glass_edge_solid() {
+              return (Some(d.id), "progressive scroll edge")
+            }
+          } else if !paint_glass_solid() {
+            return (Some(d.id), "glass backdrop")
+          }
+        }
+        _ => ()
+      }
+      let lens = tree.content_lens_of(d.id)
+      if lens.blur > 0.05 && !paint_glass_solid() {
+        return (Some(d.id), "content lens blur")
+      }
+      if lens.refraction > 0.05 && !paint_glass_solid() && paint_glass_material() != Frosted {
+        return (Some(d.id), "content lens refraction")
+      }
+    } else {
+      if d.blur > 0.0 {
+        return (Some(d.id), "blur")
+      }
+      if tree.saturation_of(d.id) < 1.0 {
+        return (Some(d.id), "saturation")
+      }
+      if d.hosted {
+        return (Some(d.id), "hosted view")
+      }
+      if d.bones != 0L {
+        return (Some(d.id), "skeleton bones")
+      }
+      if tree.clip_out_of(d.id) is Some((_, _, w, h, _)) && w > 0.0 && h > 0.0 {
+        return (Some(d.id), "clip_out")
+      }
+    }
+  }
+  (None, "")
+}
+
+///|
+fn list_first_source(tree : view::Tree, id : view::NodeId) -> Option[(view::NodeId, String)] {
+  if !tree_natives.is_empty() {
+    for nid in tree_natives.keys() {
+      if tree_natives.get(nid) is Some(tn) && !tn.view.closed && tn.view.id != 0 && tree.holds_visible(id, nid) {
+        return Some((nid, "native view"))
+      }
+    }
+  }
+  if !tree_streams.is_empty() {
+    for sid in tree_streams.keys() {
+      if tree_streams.get(sid) is Some(ts) && !ts.stream.closed && tree.holds_visible(id, sid) {
+        return Some((sid, "stream"))
+      }
+    }
+  }
+  if !tree_terminals.is_empty() {
+    for tid in tree_terminals.keys() {
+      if tree.holds_visible(id, tid) {
+        return Some((tid, "terminal"))
+      }
+    }
+  }
+  None
+}
+
+///|
+fn list_draw_flat_blocker(tree : view::Tree, id : view::NodeId, backdrop : Bool, why : String) -> (Option[view::NodeId], String) {
+  if backdrop {
+    let (bid, detail) = list_first_flat_blocker(tree, id, true)
+    return (bid, if detail.length() > 0 { detail } else { why })
+  }
+  // Match list_draw_flat's real precedence: flags & 2 (blur/saturation/hosted/bones/clip_out) before list_has_source.
+  let (bid, detail) = list_first_flat_blocker(tree, id, false)
+  if bid is Some(_) || detail.length() > 0 {
+    return (bid, if detail.length() > 0 { detail } else { why })
+  }
+  match list_first_source(tree, id) {
+    Some((sid, swhy)) => (Some(sid), swhy)
+    None => (None, why)
+  }
+}
+
+///|
 /// The frame presented: the groups let go before it told to the host, and to what compares frames.
 fn ride_groups_told() -> Unit {
+  if scroll_fastpath_attrib_enabled.v {
+    scroll_attrib_finish_frame()
+  }
   if ride_groups_gone.is_empty() {
     return
   }
@@ -1672,6 +2345,9 @@ fn ride_scan_range(
 fn Ctx::ride_begin_at(self : Ctx, id : view::NodeId, w : Double, h : Double, rev : Int, x : Double, y : Double, a : Double, ux : Double, uy : Double, clips : Int, rings : Int, island~ : Bool = false, holder~ : Bool = false) -> Unit {
   if !holder {
     ridings_rows.v = ridings_rows.v + 1
+    if scroll_fastpath_attrib_enabled.v && (list_riding.v is Some(_) || !scroll_attrib_flat_pending.is_empty()) {
+      scroll_attrib_rows.v = scroll_attrib_rows.v + 1
+    }
   }
   ridings.push(Riding::{
     id: id,
@@ -3367,7 +4043,19 @@ fn list_drawn_anew() -> Unit {
 /// drawn again as kept only while the field would draw the same (Ctx::list_fields_same). False where it may not be.
 fn Ctx::list_field(self : Ctx, id : view::NodeId, tf : TreeField) -> Bool {
   guard list_riding.v is Some(l) else { return true }
-  guard self.nav_page_field_idle(id, tf) && tf.paint_cache is Some(c) else { return false }
+  guard self.nav_page_field_idle(id, tf) && tf.paint_cache is Some(c) else {
+    if scroll_fastpath_attrib_enabled.v {
+      let why = if !self.tree_field_rests(id, tf) {
+        tree_field_active_reason(self, id, tf)
+      } else if tf.measured_rev <= 0 {
+        "field unmeasured"
+      } else {
+        "field uncached"
+      }
+      scroll_attrib_active_note_blocker(why, Some(id), view_app.v)
+    }
+    return false
+  }
   if !c.kept.is_empty() {
     list_append_kept(l, [c.kept])
   }
@@ -3380,12 +4068,32 @@ fn Ctx::list_field(self : Ctx, id : view::NodeId, tf : TreeField) -> Bool {
 
 ///|
 /// Whether each field list kept `k` drew (its `fields`) is at rest still and would draw what it drew.
-fn Ctx::list_fields_same(self : Ctx, tree : view::Tree, k : RideKept) -> Bool {
+fn Ctx::list_fields_same(self : Ctx, tree : view::Tree, k : RideKept, list_id : view::NodeId) -> Bool {
   for f in k.fields() {
     guard tree_fields.get(f.id) is Some(tf) &&
-    physical_equal(tf.view.tree, tree) &&
-    self.nav_page_field_idle(f.id, tf) &&
-    nav_page_field_now(f.id, tf) == f else { return false }
+    physical_equal(tf.view.tree, tree) else {
+      if scroll_fastpath_attrib_enabled.v {
+        scroll_attrib_set_blocker(scroll_attrib_miss_pending, list_id, "field detached", Some(f.id), Some(tree))
+      }
+      return false
+    }
+    guard self.nav_page_field_idle(f.id, tf) else {
+      if scroll_fastpath_attrib_enabled.v {
+        let why = if !self.tree_field_rests(f.id, tf) {
+          tree_field_active_reason(self, f.id, tf)
+        } else {
+          "field unmeasured"
+        }
+        scroll_attrib_set_blocker(scroll_attrib_miss_pending, list_id, why, Some(f.id), Some(tree))
+      }
+      return false
+    }
+    guard nav_page_field_now(f.id, tf) == f else {
+      if scroll_fastpath_attrib_enabled.v {
+        scroll_attrib_set_blocker(scroll_attrib_miss_pending, list_id, "field content changed", Some(f.id), Some(tree))
+      }
+      return false
+    }
   }
   true
 }
@@ -3498,6 +4206,52 @@ fn Ctx::list_ride_begin_at(self : Ctx, id : view::NodeId, by : Int, rev : Int, x
     pictures: empty_ride_spots,
     cull: if cull { list_cull_new(hc, dx, dy, ww, wh, across, heading~) } else { list_cull_none },
   }))
+  if scroll_fastpath_attrib_enabled.v {
+    scroll_attrib_drop_flat(id)
+    let cull_b = scroll_attrib_take_blocker(scroll_attrib_cull_pending, id)
+    let miss_b = scroll_attrib_take_blocker(scroll_attrib_miss_pending, id)
+    let (reason, blocker_id, blocker_desc) = if !cull {
+      match cull_b {
+        Some(b) => (b.reason, b.blocker_id, b.blocker_desc)
+        None =>
+        match view_app.v {
+          Some(tree) => {
+            let (bid, detail) = list_first_flat_blocker(tree, id, false)
+            if bid is Some(_) || detail.length() > 0 {
+              (detail, bid, scroll_attrib_desc_opt(Some(tree), bid))
+            } else {
+              match list_first_source(tree, id) {
+                Some((sid, swhy)) => (swhy, Some(sid), scroll_attrib_describe_node(tree, sid))
+                None =>
+                match miss_b {
+                  Some(m) => (m.reason, m.blocker_id, m.blocker_desc)
+                  None => ("whole walk (cull ineligible)", None, "")
+                }
+              }
+            }
+          }
+          None => ("whole walk (cull ineligible)", None, "")
+        }
+      }
+    } else {
+      match miss_b {
+        Some(m) => (m.reason, m.blocker_id, m.blocker_desc)
+        None => ("cull walk", None, "")
+      }
+    }
+    scroll_attrib_active.push(ScrollAttribActive::{
+      seq: scroll_attrib_next_seq(),
+      frame: self.frame_no,
+      list_id: id,
+      mode: if cull { CullWalk } else { WholeWalk },
+      reason,
+      blocker_id,
+      blocker_desc,
+      rows0: scroll_attrib_rows.v,
+      child_rows: 0,
+      child_inst: 0,
+    })
+  }
 }
 
 ///|
@@ -3536,7 +4290,29 @@ fn list_stays_flat(tree : view::Tree, id : view::NodeId) -> Bool {
     list_flat_notes.remove(id.at)
     return false
   }
-  if flat_why_on.v { list_flat_why(id, note.why) }
+  if flat_why_on.v || scroll_fastpath_attrib_enabled.v {
+    let (bid, detail) = list_draw_flat_blocker(tree, id, note.backdrop, note.why)
+    let desc = scroll_attrib_desc_opt(Some(tree), bid)
+    if flat_why_on.v {
+      let msg = note.why + (if detail != note.why && detail.length() > 0 { " (\{detail})" } else { "" })
+      list_flat_why_at(id, msg, desc)
+    }
+    if scroll_fastpath_attrib_enabled.v {
+      scroll_attrib_drop_flat(id)
+      scroll_attrib_flat_pending.push(ScrollAttribFlat::{
+        seq: scroll_attrib_next_seq(),
+        frame: g().frame_no,
+        list_id: id,
+        reason: detail,
+        blocker_id: bid,
+        blocker_desc: desc,
+        n0: g().ninst,
+        rows0: scroll_attrib_rows.v,
+        child_rows: 0,
+        child_inst: 0,
+      })
+    }
+  }
   true
 }
 
@@ -3546,15 +4322,31 @@ fn list_stays_flat(tree : view::Tree, id : view::NodeId) -> Bool {
 /// as it is drawn). A field at rest (Ctx::tree_field_rests) draws nothing by the clock: left out there as anything is,
 /// and the list walked anew once one of its fields rests no more.
 fn Ctx::list_cull_needs_whole(self : Ctx, tree : view::Tree, id : view::NodeId) -> Bool {
-  if !dr.tops.is_empty() || !tree_over_scrim.is_empty() { return true }
+  if !dr.tops.is_empty() || !tree_over_scrim.is_empty() {
+    if scroll_fastpath_attrib_enabled.v {
+      let why = if !dr.tops.is_empty() { "raised overlay active" } else { "over scrim active" }
+      scroll_attrib_set_blocker(scroll_attrib_cull_pending, id, why, None, Some(tree))
+    }
+    return true
+  }
   if !tree_fields.is_empty() {
     for eid in tree_fields.keys() {
-      if tree_fields.get(eid) is Some(tf) && tree.holds(id, eid) && !self.tree_field_rests(eid, tf) { return true }
+      if tree_fields.get(eid) is Some(tf) && tree.holds(id, eid) && !self.tree_field_rests(eid, tf) {
+        if scroll_fastpath_attrib_enabled.v {
+          scroll_attrib_set_blocker(scroll_attrib_cull_pending, id, tree_field_active_reason(self, eid, tf), Some(eid), Some(tree))
+        }
+        return true
+      }
     }
   }
   if !tree_doc_surfaces.is_empty() {
     for eid in tree_doc_surfaces.keys() {
-      if tree.holds(id, eid) { return true }
+      if tree.holds(id, eid) {
+        if scroll_fastpath_attrib_enabled.v {
+          scroll_attrib_set_blocker(scroll_attrib_cull_pending, id, "document surface", Some(eid), Some(tree))
+        }
+        return true
+      }
     }
   }
   false
@@ -3624,7 +4416,26 @@ fn list_draw_flat(tree : view::Tree, id : view::NodeId, rev : Int) -> Bool {
   } else {
     return false
   }
-  if flat_why_on.v { list_flat_why(id, why) }
+  if flat_why_on.v || scroll_fastpath_attrib_enabled.v {
+    let (bid, detail) = list_draw_flat_blocker(tree, id, backdrop, why)
+    let desc = scroll_attrib_desc_opt(Some(tree), bid)
+    if flat_why_on.v { list_flat_why_at(id, why + (if detail != why && detail.length() > 0 { " (\{detail})" } else { "" }), desc) }
+    if scroll_fastpath_attrib_enabled.v {
+      scroll_attrib_drop_flat(id)
+      scroll_attrib_flat_pending.push(ScrollAttribFlat::{
+        seq: scroll_attrib_next_seq(),
+        frame: g().frame_no,
+        list_id: id,
+        reason: if detail.length() > 0 { detail } else { why },
+        blocker_id: bid,
+        blocker_desc: desc,
+        n0: g().ninst,
+        rows0: scroll_attrib_rows.v,
+        child_rows: 0,
+        child_inst: 0,
+      })
+    }
+  }
   ride_let_go(id)
   if !tree.flies_now() && !tree.reveals_any() {
     list_flat_notes.set(id.at, ListFlatNote::{
@@ -3748,12 +4559,52 @@ fn Ctx::list_ride_flat(self : Ctx, l : ListRiding, layered : Bool, n : Int, e : 
 /// While Tester::scroll_shift_count asks (flat_why_on): why list `id` is painted anew as its column scrolls rather than
 /// kept as one, said once.
 fn list_flat_why(id : view::NodeId, why : String) -> Unit {
+  list_flat_why_at(id, why, "")
+}
+
+///|
+fn list_flat_why_at(id : view::NodeId, why : String, blocker_desc : String) -> Unit {
   if dr.mode == 0 && !shooting.v {
-    let line = "column \{id.at} flattened at list_ride_end: " + why
+    let tail = if blocker_desc.length() > 0 { "; blocker: " + blocker_desc } else { "" }
+    let line = "column \{id.at} flattened at list_ride_end: " + why + tail
     if !flat_why.contains(line) {
       flat_why.push(line)
     }
   }
+}
+
+///|
+fn scroll_attrib_finish_active(id : view::NodeId, force_whole : Bool, why : String, blocker_id : Option[view::NodeId], blocker_desc : String, instances_emitted : Int) -> Unit {
+  let n = scroll_attrib_active.length()
+  if n == 0 || scroll_attrib_active[n - 1].list_id != id {
+    return
+  }
+  let w = scroll_attrib_active.remove(n - 1)
+  let (bid, bdesc, reason) = if w.blocker_id is Some(_) {
+    (w.blocker_id, w.blocker_desc, w.reason)
+  } else {
+    match blocker_id {
+      Some(_) =>
+      (blocker_id, if blocker_desc.length() > 0 { blocker_desc } else { w.blocker_desc }, if why.length() > 0 { why } else { w.reason })
+      None =>
+      (None, if blocker_desc.length() > 0 { blocker_desc } else { w.blocker_desc }, if why.length() > 0 { why } else { w.reason })
+    }
+  }
+  let span_rows = if scroll_attrib_rows.v >= w.rows0 { scroll_attrib_rows.v - w.rows0 } else { 0 }
+  let own_rows = if span_rows >= w.child_rows { span_rows - w.child_rows } else { 0 }
+  let raw_inst = if instances_emitted >= 0 { instances_emitted } else { 0 }
+  let own_inst = if raw_inst >= w.child_inst { raw_inst - w.child_inst } else { 0 }
+  scroll_attrib_charge_parent(span_rows, raw_inst)
+  scroll_attrib_frame_pending.push(ScrollFastpathRecord::{
+    frame: w.frame,
+    list_id: w.list_id,
+    mode: if force_whole { WholeWalk } else { w.mode },
+    reason,
+    blocker_id: bid,
+    blocker_desc: bdesc,
+    rows_drawn: own_rows,
+    instances_emitted: own_inst,
+  })
 }
 
 ///|
@@ -3774,6 +4625,9 @@ fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
   }
   let n = self.ninst - l.k0
   if n <= 0 {
+    if scroll_fastpath_attrib_enabled.v {
+      scroll_attrib_finish_active(l.id, false, "empty list", None, "", 0)
+    }
     nav_page_layer_page_done(l.id)
     ride_let_go(l.id)
     return
@@ -3788,8 +4642,33 @@ fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
     if !l.fields.is_empty() { l.anew = true }
   }
   if l.spoiled || !groups_on() || dr.mode != 0 || shooting.v {
-    let why = if l.spoiled { "it holds an old view, bones or what is worked on as the frame ends" } else { "host groups off" }
-    if flat_why_on.v { list_flat_why(l.id, why) }
+    if flat_why_on.v || scroll_fastpath_attrib_enabled.v {
+      let why = if l.spoiled { "it holds an old view, bones or what is worked on as the frame ends" } else { "host groups off" }
+      let mut bid : Option[view::NodeId] = None
+      let mut detail = ""
+      let mut bdesc = ""
+      if l.spoiled {
+        match view_app.v {
+          Some(tree) => {
+            let (b, d) = list_first_flat_blocker(tree, l.id, false)
+            bid = b
+            detail = d
+            bdesc = scroll_attrib_desc_opt(Some(tree), b)
+          }
+          None => ()
+        }
+      }
+      if flat_why_on.v {
+        let full_why = if detail.length() > 0 { "\{why} (\{detail})" } else { why }
+        list_flat_why_at(l.id, full_why, bdesc)
+      }
+      nav_page_layer_page_done(l.id)
+      self.list_ride_flat(l, layered, n, e, h0, h1, h2, h3)
+      if scroll_fastpath_attrib_enabled.v {
+        scroll_attrib_finish_active(l.id, true, if detail.length() > 0 { detail } else { why }, bid, bdesc, self.ninst - l.k0)
+      }
+      return
+    }
     nav_page_layer_page_done(l.id)
     self.list_ride_flat(l, layered, n, e, h0, h1, h2, h3)
     return
@@ -3806,7 +4685,26 @@ fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
   let baked = scroll_looks && !moving_gif && self.nav_page_bake(l, layered)
   nav_page_layer_page_done(l.id)
   if forced && !baked {
-    if flat_why_on.v { list_flat_why(l.id, "it holds a backdrop or content lens") }
+    if flat_why_on.v || scroll_fastpath_attrib_enabled.v {
+      let mut bid : Option[view::NodeId] = None
+      let mut detail = ""
+      let mut bdesc = ""
+      match view_app.v {
+        Some(tree) => {
+          let (b, d) = list_first_flat_blocker(tree, l.id, true)
+          bid = b
+          detail = d
+          bdesc = scroll_attrib_desc_opt(Some(tree), b)
+        }
+        None => ()
+      }
+      if flat_why_on.v { list_flat_why_at(l.id, "it holds a backdrop or content lens", bdesc) }
+      self.list_ride_flat(l, layered, n, e, h0, h1, h2, h3)
+      if scroll_fastpath_attrib_enabled.v {
+        scroll_attrib_finish_active(l.id, true, if detail.length() > 0 { detail } else { "it holds a backdrop or content lens" }, bid, bdesc, self.ninst - l.k0)
+      }
+      return
+    }
     self.list_ride_flat(l, layered, n, e, h0, h1, h2, h3)
     return
   }
@@ -3866,13 +4764,22 @@ fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
       // far it may scroll before any of that may show, by one of its own headers (a loose one first, as
       // view_drop_off_window_insts keeps the band its loose ones are left out by); else painted anew as it scrolls;
       // ListCull)
-      if l.cull.any && !self.list_cull_band_of_heads(l) {
+      let unheld = l.cull.any && !self.list_cull_band_of_heads(l)
+      if unheld {
         offsets_flat.push(l.by)
+      }
+      if scroll_fastpath_attrib_enabled.v {
+        let why = if unheld { "cycle mark row groups (cull band unheld)" } else { "cycle mark row groups" }
+        scroll_attrib_finish_active(l.id, false, why, None, "", n)
       }
       return
     }
+    let why = if moving_gif { "it holds a moving picture" } else { "it holds a cycle mark and is laid out anew" }
     if flat_why_on.v {
-      list_flat_why(l.id, if moving_gif { "it holds a moving picture" } else { "it holds a cycle mark and is laid out anew" })
+      list_flat_why(l.id, why)
+    }
+    if scroll_fastpath_attrib_enabled.v {
+      scroll_attrib_finish_active(l.id, true, why, None, "", n)
     }
     offsets_flat.push(l.by)
     match view_app.v {
@@ -3974,8 +4881,30 @@ fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
         }
       }
       if !groupable {
-        let why = "it holds a stream, a native view or a texture not kept"
-        if flat_why_on.v { list_flat_why(l.id, why) }
+        if flat_why_on.v || scroll_fastpath_attrib_enabled.v {
+          let why = "it holds a stream, a native view or a texture not kept"
+          let mut bid : Option[view::NodeId] = None
+          let mut detail = ""
+          let mut bdesc = ""
+          match view_app.v {
+            Some(tree) =>
+            match list_first_source(tree, l.id) {
+              Some((sid, swhy)) => {
+                bid = Some(sid)
+                detail = swhy
+                bdesc = scroll_attrib_describe_node(tree, sid)
+              }
+              None => ()
+            }
+            None => ()
+          }
+          if flat_why_on.v { list_flat_why_at(l.id, why, bdesc) }
+          self.list_ride_flat(l, layered, n, e, h0, h1, h2, h3)
+          if scroll_fastpath_attrib_enabled.v {
+            scroll_attrib_finish_active(l.id, true, if detail.length() > 0 { detail } else { why }, bid, bdesc, self.ninst - l.k0)
+          }
+          return
+        }
         self.list_ride_flat(l, layered, n, e, h0, h1, h2, h3)
         return
       }
@@ -4028,6 +4957,9 @@ fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
       list_flat_why(l.id, "the host keeps no group for it")
     }
     self.list_ride_flat(l, layered, n, e, h0, h1, h2, h3)
+    if scroll_fastpath_attrib_enabled.v {
+      scroll_attrib_finish_active(l.id, true, "the host keeps no group for it", None, "", self.ninst - l.k0)
+    }
     return
   }
   let kept : RideKept = ride_kept_new(
@@ -4096,8 +5028,13 @@ fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
   self.list_head_put(l.k0, group, 0, n, 0.0, -l.ax, -l.ay, l.id, l.s, l.dx + l.ax, l.dy + l.ay, l.hc)
   // (what it left out as it was walked: its column told how far it may scroll on its header alone before any of it may
   // show, else painted anew as it scrolls; ListCull)
-  if l.cull.any && !self.list_cull_band_of_heads(l) {
+  let unheld = l.cull.any && !self.list_cull_band_of_heads(l)
+  if unheld {
     offsets_flat.push(l.by)
+  }
+  if scroll_fastpath_attrib_enabled.v {
+    let extra_why = if unheld { "cull band unheld" } else { "" }
+    scroll_attrib_finish_active(l.id, false, extra_why, None, "", n)
   }
 }
 
@@ -4385,7 +5322,12 @@ fn Ctx::island_in_list(self : Ctx, k0 : Int) -> Unit {
 /// One that left out what lay far from what its column showed as it was walked (RideKept's `cull_out`): only where it may
 /// leave out so now (`cull_ok`) and none of that may show where it is drawn now (list_cull_clear).
 fn Ctx::list_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, x : Double, y : Double, a : Double, ux : Double, uy : Double, s : Double, sdx : Double, sdy : Double, cull_ok~ : Bool = false) -> Option[RideKept] {
-  guard ride_kept.get(id) is Option::Some(k) else { return Option::None }
+  guard ride_kept.get(id) is Option::Some(k) else {
+    if scroll_fastpath_attrib_enabled.v {
+      scroll_attrib_set_blocker(scroll_attrib_miss_pending, id, "cold (no kept group)", None, Some(tree))
+    }
+    return Option::None
+  }
   let fits = k.group() >= 0 &&
   !k.anew() &&
   a == k.a() &&
@@ -4403,16 +5345,52 @@ fn Ctx::list_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, x : D
   (sdx - k.ax()).abs() <= 1024.0 &&
   (sdy - k.ay()).abs() <= 1024.0 &&
   ride_heads_live(k)
-  guard fits else { return Option::None }
+  guard fits else {
+    if scroll_fastpath_attrib_enabled.v {
+      let why = if k.group() < 0 {
+        "no kept group id"
+      } else if k.anew() {
+        "previous walk marked anew"
+      } else if tree.drawn_rev(id) > k.rev() {
+        "tree mutated (drawn_rev)"
+      } else if (sdx - k.ax()).abs() > 1024.0 || (sdy - k.ay()).abs() > 1024.0 {
+        "anchor exceeded 1024px"
+      } else if self.scale * s != k.scale {
+        "scale changed"
+      } else if words_zoom.v != k.zoom() {
+        "words zoom changed"
+      } else if a != k.a() {
+        "alpha changed"
+      } else if ride_glyphs_gone.v != k.glyphs() || (glyphs_lost.v && !ride_kept_glyphs_still(k.kept, self.scale / words_zoom.v)) {
+        "glyph atlas evicted"
+      } else if inst_owners_kept() != k.owned() {
+        "owner tracking changed"
+      } else if ride_scrims() != k.scrims() {
+        "scrims changed"
+      } else if !ride_whole(x - k.x, self.scale) || !ride_whole(y - k.y, self.scale) || !ride_whole(ux - k.ux, self.scale) || !ride_whole(uy - k.uy, self.scale) {
+        "subpixel origin shift"
+      } else {
+        "child row head evicted"
+      }
+      scroll_attrib_set_blocker(scroll_attrib_miss_pending, id, why, None, Some(tree))
+    }
+    return Option::None
+  }
   // (in the clip it was kept in: square still, or rounded by the same shape of its own where the window has it, kept
   // apart in what it holds (push_unclipped_with_round); never one moved, grown, rounded otherwise, nor square for round)
   let at = clip_top()
   let round = clip_has_round(at)
   let had_round = k.clip[16] > 0.0 || k.clip[17] > 0.0 || k.clip[18] > 0.0 || k.clip[19] > 0.0
   if round != had_round || clip_has_outer(at) || clip_is_apart(at) || clip_out_top() >= 0 {
+    if scroll_fastpath_attrib_enabled.v {
+      scroll_attrib_set_blocker(scroll_attrib_miss_pending, id, "clip shape changed", None, Some(tree))
+    }
     return Option::None
   }
   if round && !clip_shape_at(at + 24, at + 4, at + 8, k.clip, 12, 16, 20) {
+    if scroll_fastpath_attrib_enabled.v {
+      scroll_attrib_set_blocker(scroll_attrib_miss_pending, id, "rounded clip changed", None, Some(tree))
+    }
     return Option::None
   }
   // (what it left out as it was walked unseen still, moved where it is drawn now in its column's clip now: ListCull)
@@ -4421,6 +5399,11 @@ fn Ctx::list_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, x : D
     let cs = clip_stack
     if !cull_ok ||
     !list_cull_clear(out, x - k.x - k.ax() + sdx, y - k.y - k.ay() + sdy, cs[at], cs[at + 1], cs[at + 2], cs[at + 3], list_cull_win[0], list_cull_win[1]) {
+      if scroll_fastpath_attrib_enabled.v {
+        if cull_ok {
+          scroll_attrib_set_blocker(scroll_attrib_miss_pending, id, "scrolled out of cull band", None, Some(tree))
+        }
+      }
       return Option::None
     }
   }
@@ -4428,16 +5411,22 @@ fn Ctx::list_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, x : D
   // anew, ListCull)
   if cull_ok &&
   list_cull_list_narrowed(k, x - k.x - k.ax() + sdx, y - k.y - k.ay() + sdy, clip_stack, at, list_cull_win[0], list_cull_win[1]) {
+    if scroll_fastpath_attrib_enabled.v {
+      scroll_attrib_set_blocker(scroll_attrib_miss_pending, id, "cull clip narrowed", None, Some(tree))
+    }
     return Option::None
   }
   // (its fields at rest, as they were drawn)
-  if !k.fields().is_empty() && !self.list_fields_same(tree, k) {
+  if !k.fields().is_empty() && !self.list_fields_same(tree, k, id) {
     return Option::None
   }
   // (its pictures drawing what they drew: Ctx::list_pictures_same)
   if k.pictures().is_empty() || self.list_pictures_same(k) {
     Some(k)
   } else {
+    if scroll_fastpath_attrib_enabled.v {
+      scroll_attrib_set_blocker(scroll_attrib_miss_pending, id, "picture changed", None, Some(tree))
+    }
     Option::None
   }
 }
@@ -4456,9 +5445,10 @@ fn Ctx::list_again(self : Ctx, k : RideKept, id : view::NodeId, bx : Double, by 
   self.ride_copy(k, 0, n, 0.0, 0.0, seg_by)
   self.list_head_put(at, k.group(), 0, n, seg_by, bx, by, id, s, dx, dy, hc)
   let out = k.cull_out()
+  let mut held = true
   if !out.is_empty() {
     let lh = list_heads[list_heads.length() - 1]
-    let held = if across {
+    held = if across {
       list_cull_band_hold(lh, true, out, bx + dx, dx, hc, list_cull_win[0], list_cull_win[1])
     } else {
       list_cull_band_hold(lh, false, out, by + dy, dy, hc, list_cull_win[0], list_cull_win[1])
@@ -4466,5 +5456,21 @@ fn Ctx::list_again(self : Ctx, k : RideKept, id : view::NodeId, bx : Double, by 
     if !held && col >= 0 {
       offsets_flat.push(col)
     }
+  }
+  if scroll_fastpath_attrib_enabled.v {
+    let added = if self.ninst >= at { self.ninst - at } else { 0 }
+    scroll_attrib_charge_parent(0, added)
+    scroll_attrib_take_blocker(scroll_attrib_cull_pending, id) |> ignore
+    scroll_attrib_take_blocker(scroll_attrib_miss_pending, id) |> ignore
+    scroll_attrib_frame_pending.push(ScrollFastpathRecord::{
+      frame: self.frame_no,
+      list_id: id,
+      mode: Ride,
+      reason: if held { "kept header" } else { "kept header (cull band unheld)" },
+      blocker_id: None,
+      blocker_desc: "",
+      rows_drawn: 0,
+      instances_emitted: 1,
+    })
   }
 }

@@ -1,0 +1,1137 @@
+// Regression gate for per-frame scroll fast-path attribution (`ScrollFastpathRecord`) and
+// `#2332` non-integer DPR (`3.25x`) list fast-path preservation with a resting `TreeField`,
+// a `group_alpha` disabled button, and a negative-start gradient shape.
+
+import "paint"
+import "signals"
+import "view"
+
+fn sfa_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    halt::saying(msg, loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+}
+
+fn sfa_recs_str(recs : Array[ScrollFastpathRecord]) -> String {
+  let mut out = ""
+  for r in recs {
+    out = out + "\n  - " + r.to_string()
+  }
+  out
+}
+
+fn sfa_is_fast(m : ScrollFastpathMode) -> Bool {
+  match m {
+    Shift | Ride => true
+    _ => false
+  }
+}
+
+// Negative-start linear gradient shape matching the `#2332` pattern (`t < 0` on slot 20).
+fn sfa_neg_gradient() -> paint::LinearGradient {
+  paint::linear_gradient(from=0xFF3B30FFL, to=0x0A84FFFFL, angle=180.0)
+}
+
+struct SfaScene {
+  scroll : view::Scroll
+  field : Field
+  list_id : signals::Ref[Option[view::NodeId]]
+  field_id : signals::Ref[Option[view::NodeId]]
+  blur_id : signals::Ref[Option[view::NodeId]]
+  native_id : signals::Ref[Option[view::NodeId]]
+  page : Option[NativeView]
+  btn_alpha : signals::Signal[Double]
+}
+
+fn sfa_mount(
+  scale : Double,
+  with_field~ : Bool = true,
+  with_faint_btn~ : Bool = true,
+  with_neg_grad~ : Bool = true,
+  with_blur~ : Bool = false,
+  with_native~ : Bool = false,
+) -> (Tester, SfaScene) {
+  let scroll = view::Scroll::list()
+  let fld = Field::new(text="draft")
+  let list_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let field_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let blur_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let native_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = Tester::new(fn(_) { () }, platform=1, w=ltc_w, h=ltc_h, scale=scale, time=0.0)
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  t.check_looks(true)
+  let page = if with_native { Some(NativeView::page("https://example.com")) } else { None }
+  let btn_alpha = signals::signal(0.45)
+  let grad = sfa_neg_gradient()
+  let pts = [([0.0, 0.0, 28.0, 0.0, 28.0, 28.0, 0.0, 28.0], true)]
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.scrolls(scroll, fn(held : view::View) {
+      list_id.v = Some(held.id())
+      held.as_col().pad(8.0).gap(6.0)
+      for i in 0..<80 {
+        held.box(fn(row : view::View) {
+          row.height(44.0).shrink(0.0).as_row().gap(6.0)
+          if with_blur && i == 6 {
+            row.blur(2.0)
+            blur_id.v = Some(row.id())
+          }
+          if with_faint_btn && i == 8 {
+            row.box(fn(btn : view::View) {
+              btn.group_alpha(fn() { btn_alpha.get() })
+              .ground(0xE5E5EAFFL)
+              .radius(10.0)
+              .pad_xy(10.0, 6.0)
+              .presses(false)
+              .says(view::said(.Button, label="Disabled"))
+              .words("Disabled")
+            })
+          }
+          row.box(fn(m : view::View) {
+            m.ground(if i % 2 == 0 { 0xF2F2F7FFL } else { 0x0A84FFFFL })
+            .radius(14.0)
+            .pad(10.0)
+            .words("Message \{i} of the list")
+          })
+          if with_field && i == 9 {
+            let fv = field(row, fld, label="Note", max_lines=1)
+            field_id.v = Some(fv.id())
+          }
+          if with_neg_grad && i == 10 {
+            row.box(fn(v : view::View) {
+              v.size(28.0, 28.0)
+              .shapes([paint::shape_of(pts, fill_gradient=Some(grad))])
+            })
+          }
+          if i == 7 {
+            match page {
+              Some(p) => {
+                let nv = native(row, p).size(32.0, 32.0)
+                native_id.v = Some(nv.id())
+              }
+              None => ()
+            }
+          }
+        })
+      }
+    })
+  })
+  t.draw()
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+  (t, SfaScene::{ scroll, field: fld, list_id, field_id, blur_id, native_id, page, btn_alpha })
+}
+
+fn sfa_close(t : Tester, sc : SfaScene) -> Unit {
+  match sc.page {
+    Some(p) => p.close()
+    None => ()
+  }
+  t.dispose()
+}
+
+fn sfa_shown_at(scale : Double, y : Double) -> Array[String] {
+  let (t, sc) = sfa_mount(scale)
+  sc.scroll.put(y)
+  t.frame_at(48.0)
+  let shown = ltc_drawn(ltc_w, ltc_h).shown
+  sfa_close(t, sc)
+  shown
+}
+
+test "scroll_fastpath: default off allocates nothing and reset_globals clears flag" {
+  sfa_check(!scroll_fastpath_attrib_on(), "must default to false")
+  let (t, sc) = sfa_mount(3.25)
+  sc.scroll.put(100.0)
+  t.frame_at(48.0)
+  sc.scroll.put(112.0)
+  t.frame_at(64.0)
+  sfa_check(scroll_fastpath_records().is_empty(), "default off must record nothing")
+  set_scroll_fastpath_attrib(true)
+  sc.scroll.put(124.0)
+  t.frame_at(80.0)
+  sfa_check(!scroll_fastpath_records().is_empty(), "enabled must record frame")
+  sfa_close(t, sc)
+  // Creating a fresh Tester runs reset_globals() and clears both flag and records.
+  let (t2, sc2) = sfa_mount(3.25)
+  sfa_check(!scroll_fastpath_attrib_on(), "reset_globals must reset attrib flag to false")
+  sfa_check(scroll_fastpath_records().is_empty(), "reset_globals must clear attrib records")
+  sfa_close(t2, sc2)
+}
+
+test "scroll_fastpath: 3.25x DPR with resting field, group_alpha disabled button and gradient stays Ride/Shift with laid==0 and zero drift" {
+  let steps : Array[Double] = [100.0, 108.0, 120.0, 136.0, 152.0, 140.0]
+  let (t, sc) = sfa_mount(3.25)
+  // Ensure the negative-start gradient shape is actually present on the list.
+  sc.scroll.put(steps[0])
+  t.frame_at(48.0)
+  let mut at = 64.0
+  let mut found_neg_grad = false
+  let c = g()
+  let scan = fn(s : FixedArray[Float], n : Int) {
+    for i in 0..<n {
+      let b = i * inst_size
+      if is_gradient_shape_inst(s, b) && s[b + 20] < 0.0f {
+        found_neg_grad = true
+      }
+    }
+  }
+  scan(c.inst, c.ninst)
+  if !found_neg_grad {
+    for gid in ride_groups.keys() {
+      match ride_groups.get(gid) {
+        Some(rk) => scan(rk.inst, rk.inst.length() / inst_size)
+        None => ()
+      }
+    }
+  }
+  sfa_check(found_neg_grad, "expected at least one negative-start gradient shape (slot 20 < 0.0)")
+  let got_frames : Array[(Int, Double, Array[String])] = []
+  let mut i = 1
+  while i < steps.length() {
+    let target = steps[i]
+    let recs = t.scroll_fastpath_trace(fn() {
+      sc.scroll.put(target)
+      t.frame_at(at)
+    })
+    let perf = t.frame_perf()
+    sfa_check(perf.tree_laid == 0, "step \{i}: expected laid==0, got \{perf.tree_laid}")
+    sfa_check(!recs.is_empty(), "step \{i}: expected attribution record")
+    let r = recs[recs.length() - 1]
+    sfa_check(Some(r.list_id) == sc.list_id.v, "step \{i}: list_id mismatch: \{r.to_string()}")
+    sfa_check(sfa_is_fast(r.mode), "step \{i}: expected Shift/Ride at 3.25x, got:\{sfa_recs_str(recs)}")
+    sfa_check(r.rows_drawn == 0, "step \{i}: expected rows_drawn==0 on fast path, got \{r.to_string()}")
+    got_frames.push((i, target, ltc_drawn(ltc_w, ltc_h).shown))
+    at = at + 16.0
+    i = i + 1
+  }
+  sfa_close(t, sc)
+  for entry in got_frames {
+    let (step_i, target, got_shown) = entry
+    let fresh_shown = sfa_shown_at(3.25, target)
+    sfa_check(got_shown == fresh_shown, "step \{step_i}: pixel drift at 3.25x (\{got_shown.length()} vs \{fresh_shown.length()})")
+  }
+}
+
+test "scroll_fastpath: focusing TreeField blames exact field NodeId and recovers fast path on blur" {
+  let (t, sc) = sfa_mount(3.25)
+  let fid = match sc.field_id.v {
+    Some(id) => id
+    None => halt::saying("missing field_id", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  // Warm into fast path.
+  sc.scroll.put(100.0)
+  t.frame_at(48.0)
+  let warm = t.scroll_fastpath_trace(fn() {
+    sc.scroll.put(112.0)
+    t.frame_at(64.0)
+  })
+  sfa_check(!warm.is_empty() && sfa_is_fast(warm[warm.length() - 1].mode), "expected fast path before focus:\{sfa_recs_str(warm)}")
+
+  // Focus field: must exit cull/fast path and pinpoint the field NodeId and reason.
+  let focused = t.scroll_fastpath_trace(fn() {
+    sc.field.focus()
+    sc.scroll.put(124.0)
+    t.frame_at(80.0)
+  })
+  sfa_check(!focused.is_empty(), "expected record while field focused")
+  let fr = focused[focused.length() - 1]
+  sfa_check(fr.mode == WholeWalk, "expected WholeWalk while field focused, got:\{sfa_recs_str(focused)}")
+  sfa_check(fr.blocker_id == Some(fid), "expected blocker_id #\{fid.at}, got:\{fr.to_string()}")
+  sfa_check(fr.blocker_desc.contains("#\{fid.at}"), "expected blocker_desc to contain #\{fid.at}: \{fr.blocker_desc}")
+  sfa_check(fr.reason.contains("field"), "expected field reason, got: \{fr.to_string()}")
+  sfa_check(fr.rows_drawn > 0 && fr.instances_emitted > 0, "expected rows/instances on WholeWalk: \{fr.to_string()}")
+
+  // Unfocus field and let one frame re-cache; subsequent scroll must hit Ride/Shift again.
+  sc.field.let_go()
+  sc.scroll.put(128.0)
+  t.frame_at(96.0)
+  t.frame_at(112.0)
+  let recovered = t.scroll_fastpath_trace(fn() {
+    sc.scroll.put(140.0)
+    t.frame_at(128.0)
+  })
+  sfa_check(!recovered.is_empty() && sfa_is_fast(recovered[recovered.length() - 1].mode), "expected fast path recovery after blur:\{sfa_recs_str(recovered)}")
+  sfa_close(t, sc)
+}
+
+test "scroll_fastpath: blurred row and native view pinpoint exact blocker NodeId" {
+  // 1. Blurred row.
+  let (t1, sc1) = sfa_mount(3.25, with_blur=true)
+  let bid = match sc1.blur_id.v {
+    Some(id) => id
+    None => halt::saying("missing blur_id", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  let blur_recs = t1.scroll_fastpath_trace(fn() {
+    sc1.scroll.put(100.0)
+    t1.frame_at(48.0)
+  })
+  let blur_blocks = t1.scroll_shift_blocks().join(" | ")
+  sfa_check(!blur_recs.is_empty(), "expected blur record")
+  let br = blur_recs[blur_recs.length() - 1]
+  sfa_check(br.mode == WholeWalk, "expected WholeWalk for blur row, got:\{sfa_recs_str(blur_recs)}")
+  sfa_check(br.blocker_id == Some(bid), "expected blur blocker_id #\{bid.at}, got: \{br.to_string()} blocks=\{blur_blocks}")
+  sfa_check(br.reason.contains("blur"), "expected blur reason, got: \{br.to_string()}")
+  sfa_check(blur_blocks.contains("#\{bid.at}"), "expected scroll_shift_blocks to contain #\{bid.at}: \{blur_blocks}")
+  sfa_close(t1, sc1)
+
+  // 2. Native view.
+  let (t2, sc2) = sfa_mount(3.25, with_native=true)
+  let nid = match sc2.native_id.v {
+    Some(id) => id
+    None => halt::saying("missing native_id", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  let nat_recs = t2.scroll_fastpath_trace(fn() {
+    sc2.scroll.put(100.0)
+    t2.frame_at(48.0)
+  })
+  let nat_blocks = t2.scroll_shift_blocks().join(" | ")
+  sfa_check(!nat_recs.is_empty(), "expected native record")
+  let nr = nat_recs[nat_recs.length() - 1]
+  sfa_check(nr.mode == WholeWalk, "expected WholeWalk for native view, got:\{sfa_recs_str(nat_recs)}")
+  sfa_check(nr.blocker_id == Some(nid), "expected native blocker_id #\{nid.at}, got: \{nr.to_string()} blocks=\{nat_blocks}")
+  sfa_check(nr.reason.contains("native view"), "expected native view reason, got: \{nr.to_string()}")
+  sfa_check(nat_blocks.contains("#\{nid.at}"), "expected scroll_shift_blocks to contain #\{nid.at}: \{nat_blocks}")
+  sfa_close(t2, sc2)
+}
+
+fn sfa_find_rec(recs : Array[ScrollFastpathRecord], id : view::NodeId) -> Option[ScrollFastpathRecord] {
+  for r in recs {
+    if r.list_id == id {
+      return Some(r)
+    }
+  }
+  None
+}
+
+test "scroll_fastpath: multi-list attribution isolates flat counts, keeps looks_alone, and skips stationary lists" {
+  let scroll_a = view::Scroll::list()
+  let scroll_b = view::Scroll::list()
+  let scroll_c = view::Scroll::list()
+  let id_a : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let id_b : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let id_c : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let blur_c : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = Tester::new(fn(_) { () }, platform=1, w=ltc_w, h=ltc_h, scale=2.0, time=0.0)
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  t.check_looks(true)
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL).as_row()
+    // List A (left): fast-path list moved via looks_alone / Shift.
+    root.box(fn(col : view::View) {
+      col.width(120.0).height(ltc_h)
+      col.scrolls(scroll_a, fn(held : view::View) {
+        id_a.v = Some(held.id())
+        held.as_col().pad(4.0).gap(4.0)
+        for i in 0..<40 {
+          held.box(fn(row : view::View) {
+            row.height(40.0).shrink(0.0).ground(0xF2F2F7FFL).words("A\{i}")
+          })
+        }
+      })
+    })
+    // List B (middle): stationary fast-path list that must NOT be blamed when A scrolls.
+    root.box(fn(col : view::View) {
+      col.width(120.0).height(ltc_h)
+      col.scrolls(scroll_b, fn(held : view::View) {
+        id_b.v = Some(held.id())
+        held.as_col().pad(4.0).gap(4.0)
+        for i in 0..<40 {
+          held.box(fn(row : view::View) {
+            row.height(40.0).shrink(0.0).ground(0xE5E5EAFFL).words("B\{i}")
+          })
+        }
+      })
+    })
+    // List C (right): flattened list with a blurred row whose rows/instances must stay isolated.
+    root.box(fn(col : view::View) {
+      col.width(120.0).height(ltc_h)
+      col.scrolls(scroll_c, fn(held : view::View) {
+        id_c.v = Some(held.id())
+        held.as_col().pad(4.0).gap(4.0)
+        for i in 0..<24 {
+          held.box(fn(row : view::View) {
+            row.height(40.0).shrink(0.0).as_row().ground(0xD1D1D6FFL)
+            row.box(fn(m : view::View) { m.words("C\{i}") })
+            if i == 2 {
+              row.blur(2.0)
+              blur_c.v = Some(row.id())
+            }
+          })
+        }
+      })
+    })
+  })
+  t.draw()
+  t.frame_at(16.0)
+  scroll_a.put(24.0)
+  t.frame_at(32.0)
+  let a = match id_a.v {
+    Some(id) => id
+    None => halt::saying("missing id_a", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  let b = match id_b.v {
+    Some(id) => id
+    None => halt::saying("missing id_b", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  let c = match id_c.v {
+    Some(id) => id
+    None => halt::saying("missing id_c", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  let bc = match blur_c.v {
+    Some(id) => id
+    None => halt::saying("missing blur_c", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  // Scroll A (looks_alone / Shift) while B stays stationary and C stays flat.
+  let recs = t.scroll_fastpath_trace(fn() {
+    scroll_a.put(36.0)
+    t.frame_at(48.0)
+  })
+  let ra = match sfa_find_rec(recs, a) {
+    Some(r) => r
+    None => halt::saying("List A dropped when List C flattened:\{sfa_recs_str(recs)}", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  sfa_check(sfa_is_fast(ra.mode), "List A expected Shift/Ride, got:\{sfa_recs_str(recs)}")
+  match sfa_find_rec(recs, b) {
+    Some(rb) => {
+      // During a full view_paint walk (forced by blurred List C), stationary List B may legitimately
+      // replay its kept header (`list_again`: Ride, rows=0, inst=1), but must NEVER be blamed as Shift.
+      sfa_check(rb.mode == Ride && rb.rows_drawn == 0 && rb.instances_emitted <= 1, "stationary List B falsely attributed:\{rb.to_string()} | all:\{sfa_recs_str(recs)}")
+    }
+    None => ()
+  }
+  let rc = match sfa_find_rec(recs, c) {
+    Some(r) => r
+    None => halt::saying("List C missing:\{sfa_recs_str(recs)}", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  sfa_check(rc.mode == WholeWalk && rc.blocker_id == Some(bc), "List C expected WholeWalk on blur #\{bc.at}, got:\{rc.to_string()}")
+  sfa_check(rc.instances_emitted > 0 && rc.rows_drawn == 0, "List C cached replay mismatch: \{rc.to_string()}")
+  t.dispose()
+
+  // Two clean fast-path lists (looks_alone / Shift): scrolling A must record A and skip stationary B.
+  let sa = view::Scroll::list()
+  let sb = view::Scroll::list()
+  let ida : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let idb : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t1 = Tester::new(fn(_) { () }, platform=1, w=ltc_w, h=ltc_h, scale=2.0, time=0.0)
+  t1.set_groups(true)
+  t1.set_rows_on_pixels(true)
+  t1.check_looks(true)
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL).as_row()
+    root.box(fn(col : view::View) {
+      col.width(160.0).height(ltc_h)
+      col.scrolls(sa, fn(held : view::View) {
+        ida.v = Some(held.id())
+        held.as_col().pad(4.0).gap(4.0)
+        for i in 0..<40 {
+          held.box(fn(row : view::View) {
+            row.height(40.0).shrink(0.0).ground(0xF2F2F7FFL).words("LA-\{i}")
+          })
+        }
+      })
+    })
+    root.box(fn(col : view::View) {
+      col.width(160.0).height(ltc_h)
+      col.scrolls(sb, fn(held : view::View) {
+        idb.v = Some(held.id())
+        held.as_col().pad(4.0).gap(4.0)
+        for i in 0..<40 {
+          held.box(fn(row : view::View) {
+            row.height(40.0).shrink(0.0).ground(0xE5E5EAFFL).words("LB-\{i}")
+          })
+        }
+      })
+    })
+  })
+  t1.draw()
+  t1.frame_at(16.0)
+  sa.put(24.0)
+  t1.frame_at(32.0)
+  let na = match ida.v {
+    Some(id) => id
+    None => halt::saying("missing ida", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  let nb = match idb.v {
+    Some(id) => id
+    None => halt::saying("missing idb", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  let pair_recs = t1.scroll_fastpath_trace(fn() {
+    sa.put(36.0)
+    t1.frame_at(48.0)
+  })
+  let pra = match sfa_find_rec(pair_recs, na) {
+    Some(r) => r
+    None => halt::saying("moving List A missing:\{sfa_recs_str(pair_recs)}", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  sfa_check(sfa_is_fast(pra.mode), "moving List A expected Shift/Ride, got:\{pra.to_string()}")
+  match sfa_find_rec(pair_recs, nb) {
+    Some(prb) => {
+      sfa_check(prb.mode == Ride && prb.rows_drawn == 0 && prb.instances_emitted <= 1, "stationary List B falsely promoted:\{prb.to_string()} | all:\{sfa_recs_str(pair_recs)}")
+      sfa_check(!prb.reason.contains("looks_alone"), "stationary List B falsely marked looks_alone:\{prb.to_string()}")
+    }
+    None => ()
+  }
+  t1.dispose()
+
+  // Two sibling flat lists: the first flat list must NOT absorb the second list's rows/instances.
+  let s1 = view::Scroll::list()
+  let s2 = view::Scroll::list()
+  let id1 : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let id2 : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t2 = Tester::new(fn(_) { () }, platform=1, w=ltc_w, h=ltc_h, scale=2.0, time=0.0)
+  t2.set_groups(true)
+  t2.set_rows_on_pixels(true)
+  t2.check_looks(true)
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL).as_row()
+    root.box(fn(col : view::View) {
+      col.width(160.0).height(ltc_h)
+      col.scrolls(s1, fn(held : view::View) {
+        id1.v = Some(held.id())
+        held.as_col().pad(4.0).gap(4.0)
+        for i in 0..<5 {
+          held.box(fn(row : view::View) {
+            row.height(40.0).shrink(0.0).as_row().ground(0xF2F2F7FFL)
+            row.box(fn(m : view::View) { m.words("L1-\{i}") })
+            if i == 1 { row.blur(2.0) }
+          })
+        }
+      })
+    })
+    root.box(fn(col : view::View) {
+      col.width(160.0).height(ltc_h)
+      col.scrolls(s2, fn(held : view::View) {
+        id2.v = Some(held.id())
+        held.as_col().pad(4.0).gap(4.0)
+        for i in 0..<19 {
+          held.box(fn(row : view::View) {
+            row.height(40.0).shrink(0.0).as_row().ground(0xE5E5EAFFL)
+            row.box(fn(m : view::View) { m.words("L2-\{i}") })
+            if i == 1 { row.blur(2.0) }
+          })
+        }
+      })
+    })
+  })
+  let flat_recs = t2.scroll_fastpath_trace(fn() {
+    t2.draw()
+    t2.frame_at(16.0)
+  })
+  let n1 = match id1.v {
+    Some(id) => id
+    None => halt::saying("missing id1", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  let n2 = match id2.v {
+    Some(id) => id
+    None => halt::saying("missing id2", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  let r1 = match sfa_find_rec(flat_recs, n1) {
+    Some(r) => r
+    None => halt::saying("flat list 1 missing:\{sfa_recs_str(flat_recs)}", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  let r2 = match sfa_find_rec(flat_recs, n2) {
+    Some(r) => r
+    None => halt::saying("flat list 2 missing:\{sfa_recs_str(flat_recs)}", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  sfa_check(r1.rows_drawn == 4, "flat list 1 absorbed list 2 rows: \{r1.to_string()} | \{r2.to_string()}")
+  sfa_check(r2.rows_drawn == 18, "flat list 2 rows mismatch: \{r2.to_string()}")
+  sfa_check(r1.instances_emitted > 0 && r2.instances_emitted > r1.instances_emitted, "flat list instances contaminated: \{r1.to_string()} | \{r2.to_string()}")
+  sfa_check(r1.instances_emitted < r2.instances_emitted / 2, "flat list 1 absorbed list 2 instances: \{r1.to_string()} | \{r2.to_string()}")
+  sfa_check_unique_ids(flat_recs)
+  t2.dispose()
+}
+
+fn sfa_check_unique_ids(recs : Array[ScrollFastpathRecord]) -> Unit {
+  let seen : Array[(Int, view::NodeId)] = []
+  for r in recs {
+    let key = (r.frame, r.list_id)
+    for k in seen {
+      if k == key {
+        halt::saying("duplicate attribution for frame \{r.frame} list#\{r.list_id.at}:\{sfa_recs_str(recs)}", loc="zz_scroll_fastpath_attrib_test.pion")
+      }
+    }
+    seen.push(key)
+  }
+}
+
+test "scroll_fastpath: dual scrolling lists never double-claim Shift" {
+  let sa = view::Scroll::list()
+  let sb = view::Scroll::list()
+  let tick = signals::signal(0)
+  let ida : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let idb : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = Tester::new(fn(_) { () }, platform=1, w=800.0, h=600.0, scale=2.0, time=0.0)
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  t.check_looks(true)
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL).as_row()
+    // Large list A (left): wins hardware Shift when both scroll.
+    root.box(fn(col : view::View) {
+      col.width(560.0).height(600.0)
+      col.scrolls(sa, fn(held : view::View) {
+        ida.v = Some(held.id())
+        held.as_col().pad(6.0).gap(6.0)
+        for i in 0..<40 {
+          held.box(fn(row : view::View) {
+            row.height(40.0).shrink(0.0).ground(0xF2F2F7FFL).words("Big-\{i}")
+          })
+        }
+      })
+    })
+    // Narrow list B (right): scrolls a different amount on the same frame and must stay Ride.
+    root.box(fn(col : view::View) {
+      col.width(200.0).height(600.0)
+      col.scrolls(sb, fn(held : view::View) {
+        idb.v = Some(held.id())
+        held.as_col().pad(4.0).gap(4.0)
+        for i in 0..<40 {
+          held.box(fn(row : view::View) {
+            row.height(36.0).shrink(0.0).ground(0xE5E5EAFFL).words("Sm-\{i}")
+          })
+        }
+      })
+    })
+    // Unrelated corner label clear of both lists so this frame runs full view_paint
+    // (fresh kind-13 list headers) while keeping Tester::check_looks(true) enabled.
+    root.box(fn(tag : view::View) {
+      tag.width(40.0).height(20.0).words(fn() { "\{tick.get()}" })
+    })
+  })
+  t.draw()
+  t.frame_at(16.0)
+  sa.put(24.0)
+  sb.put(12.0)
+  tick.set(1)
+  t.frame_at(32.0)
+  let na = match ida.v {
+    Some(id) => id
+    None => halt::saying("missing ida", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  let nb = match idb.v {
+    Some(id) => id
+    None => halt::saying("missing idb", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  let recs = t.scroll_fastpath_trace(fn() {
+    sa.put(36.0)
+    sb.put(16.0)
+    tick.set(2)
+    t.frame_at(48.0)
+  })
+  sfa_check_unique_ids(recs)
+  let ra = match sfa_find_rec(recs, na) {
+    Some(r) => r
+    None => halt::saying("List A missing:\{sfa_recs_str(recs)}", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  let rb = match sfa_find_rec(recs, nb) {
+    Some(r) => r
+    None => halt::saying("List B missing:\{sfa_recs_str(recs)}", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  let mut shifts = 0
+  for r in recs {
+    if r.mode == Shift {
+      shifts = shifts + 1
+    }
+  }
+  sfa_check(shifts == 1, "expected exactly 1 Shift across dual scrolling lists, got \{shifts}:\{sfa_recs_str(recs)}")
+  sfa_check(ra.mode == Shift, "expected large List A to claim Shift, got:\{sfa_recs_str(recs)}")
+  sfa_check(rb.mode == Ride, "expected narrow List B to stay Ride, got:\{sfa_recs_str(recs)}")
+  t.dispose()
+}
+
+test "scroll_fastpath: groups-off WholeWalk, nested list isolation, and outer ListRiding with inner scroll" {
+  // 1. set_groups(false) must still emit a WholeWalk record.
+  let sg = view::Scroll::list()
+  let idg : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let tg = Tester::new(fn(_) { () }, platform=1, w=ltc_w, h=ltc_h, scale=2.0, time=0.0)
+  tg.set_groups(false)
+  tg.set_rows_on_pixels(true)
+  tg.check_looks(true)
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.scrolls(sg, fn(held : view::View) {
+      idg.v = Some(held.id())
+      held.as_col().pad(4.0).gap(4.0)
+      for i in 0..<12 {
+        held.box(fn(row : view::View) {
+          row.height(40.0).shrink(0.0).as_row().ground(0xF2F2F7FFL)
+          row.box(fn(m : view::View) { m.words("G-\{i}") })
+        })
+      }
+    })
+  })
+  tg.draw()
+  tg.frame_at(16.0)
+  let ng = match idg.v {
+    Some(id) => id
+    None => halt::saying("missing idg", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  let grecs = tg.scroll_fastpath_trace(fn() {
+    sg.put(24.0)
+    tg.frame_at(32.0)
+  })
+  sfa_check_unique_ids(grecs)
+  let rg = match sfa_find_rec(grecs, ng) {
+    Some(r) => r
+    None => halt::saying("groups-off list missing:\{sfa_recs_str(grecs)}", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  sfa_check(rg.mode == WholeWalk && rg.reason.contains("host groups off"), "expected groups-off WholeWalk, got:\{rg.to_string()}")
+  sfa_check(rg.instances_emitted > 0, "expected instances_emitted > 0 for groups-off list: \{rg.to_string()}")
+  tg.dispose()
+
+  // 2. Nested flat lists with blur: inner rows/instances must be deducted from outer.
+  let so = view::Scroll::list()
+  let si = view::Scroll::new()
+  let ido : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let idi : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let tn = Tester::new(fn(_) { () }, platform=1, w=ltc_w, h=ltc_h, scale=2.0, time=0.0)
+  tn.set_groups(true)
+  tn.set_rows_on_pixels(true)
+  tn.check_looks(true)
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.scrolls(so, fn(outer : view::View) {
+      ido.v = Some(outer.id())
+      outer.as_col().pad(4.0).gap(4.0)
+      for i in 0..<4 {
+        outer.box(fn(row : view::View) {
+          row.height(32.0).shrink(0.0).as_row().ground(0xF2F2F7FFL)
+          row.box(fn(m : view::View) { m.words("O-\{i}") })
+          if i == 0 { row.blur(2.0) }
+        })
+      }
+      outer.box(fn(inner_box : view::View) {
+        inner_box.height(220.0).shrink(0.0)
+        inner_box.scrolls(si, fn(inner : view::View) {
+          idi.v = Some(inner.id())
+          inner.as_col().pad(4.0).gap(4.0)
+          for j in 0..<11 {
+            inner.box(fn(row : view::View) {
+              row.height(32.0).shrink(0.0).as_row().ground(0xE5E5EAFFL)
+              row.box(fn(m : view::View) { m.words("I-\{j}") })
+              if j == 0 { row.blur(2.0) }
+            })
+          }
+        }, fades=false)
+      })
+    })
+  })
+  let nrecs = tn.scroll_fastpath_trace(fn() {
+    tn.draw()
+    tn.frame_at(16.0)
+  })
+  sfa_check_unique_ids(nrecs)
+  let no = match ido.v {
+    Some(id) => id
+    None => halt::saying("missing ido", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  let ni = match idi.v {
+    Some(id) => id
+    None => halt::saying("missing idi", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  let ro = match sfa_find_rec(nrecs, no) {
+    Some(r) => r
+    None => halt::saying("outer flat list missing:\{sfa_recs_str(nrecs)}", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  let ri = match sfa_find_rec(nrecs, ni) {
+    Some(r) => r
+    None => halt::saying("inner flat list missing:\{sfa_recs_str(nrecs)}", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  sfa_check(ro.mode == WholeWalk && ri.mode == WholeWalk, "expected WholeWalk for nested blur lists:\{sfa_recs_str(nrecs)}")
+  sfa_check(ri.rows_drawn == 0 && ri.instances_emitted > 0, "inner list expected rows=0 (inside riding container) and inst>0, got:\{ri.to_string()}")
+  sfa_check(ro.rows_drawn == 4, "outer list double-counted inner rows (expected 4: 3 non-blur + inner_box), got:\{ro.to_string()} | inner:\{ri.to_string()}")
+  sfa_check(ro.instances_emitted > 0 && ro.instances_emitted < ri.instances_emitted, "outer list double-counted inner instances:\{ro.to_string()} | inner:\{ri.to_string()}")
+  tn.dispose()
+
+  // 3. Outer ListRiding + inner scrolling list: neither is dropped and counts stay isolated.
+  let s_out = view::Scroll::list()
+  let s_in = view::Scroll::new()
+  let id_out : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let id_in : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let tr = Tester::new(fn(_) { () }, platform=1, w=ltc_w, h=ltc_h, scale=2.0, time=0.0)
+  tr.set_groups(true)
+  tr.set_rows_on_pixels(true)
+  tr.check_looks(true)
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.scrolls(s_out, fn(outer : view::View) {
+      id_out.v = Some(outer.id())
+      outer.as_col().pad(4.0).gap(4.0)
+      for i in 0..<3 {
+        outer.box(fn(row : view::View) {
+          row.height(32.0).shrink(0.0).as_row().ground(0xF2F2F7FFL)
+          row.box(fn(m : view::View) { m.words("RO-\{i}") })
+        })
+      }
+      outer.box(fn(inner_box : view::View) {
+        inner_box.height(220.0).shrink(0.0)
+        inner_box.scrolls(s_in, fn(inner : view::View) {
+          id_in.v = Some(inner.id())
+          inner.as_col().pad(4.0).gap(4.0)
+          for j in 0..<10 {
+            inner.box(fn(row : view::View) {
+              row.height(32.0).shrink(0.0).as_row().ground(0xE5E5EAFFL)
+              row.box(fn(m : view::View) { m.words("RI-\{j}") })
+            })
+          }
+        }, fades=false)
+      })
+    })
+  })
+  let rrecs = tr.scroll_fastpath_trace(fn() {
+    tr.draw()
+    tr.frame_at(16.0)
+  })
+  sfa_check_unique_ids(rrecs)
+  let n_out = match id_out.v {
+    Some(id) => id
+    None => halt::saying("missing id_out", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  let n_in = match id_in.v {
+    Some(id) => id
+    None => halt::saying("missing id_in", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  let rout = match sfa_find_rec(rrecs, n_out) {
+    Some(r) => r
+    None => halt::saying("outer ListRiding missing:\{sfa_recs_str(rrecs)}", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  let rin = match sfa_find_rec(rrecs, n_in) {
+    Some(r) => r
+    None => halt::saying("inner scrolling list dropped under outer ListRiding:\{sfa_recs_str(rrecs)}", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  sfa_check(rin.mode == WholeWalk && rin.reason.contains("inside a row or a list already drawn whole"), "inner list reason mismatch:\{rin.to_string()}")
+  sfa_check(rin.rows_drawn == 0 && rin.instances_emitted > 0 && rout.rows_drawn == 4 && rout.instances_emitted < rin.instances_emitted, "outer ListRiding absorbed inner counts:\{rout.to_string()} | inner:\{rin.to_string()}")
+  tr.dispose()
+}
+
+test "scroll_fastpath: blocker precedence (blur before native), content lens blur, first-blocker preservation, clear keeps baseline, and CullWalk" {
+  // 1. Blur + native in same list: real path checks flags & 2 before list_has_source, so blame blur first.
+  let (t1, sc1) = sfa_mount(3.25, with_blur=true, with_native=true)
+  let bid = match sc1.blur_id.v {
+    Some(id) => id
+    None => halt::saying("missing blur_id", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  let prec_recs = t1.scroll_fastpath_trace(fn() {
+    sc1.scroll.put(100.0)
+    t1.frame_at(48.0)
+  })
+  sfa_check_unique_ids(prec_recs)
+  let pr = prec_recs[prec_recs.length() - 1]
+  sfa_check(pr.mode == WholeWalk && pr.blocker_id == Some(bid) && pr.reason.contains("blur"), "expected blur to win over native:\{pr.to_string()}")
+  sfa_close(t1, sc1)
+
+  // 2. Content lens blur > 0.05 (non-solid glass) pinpoints lens node.
+  let sl = view::Scroll::list()
+  let id_list : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let id_lens : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let tl = Tester::new(fn(_) { () }, platform=1, w=ltc_w, h=ltc_h, scale=2.0, time=0.0)
+  tl.set_groups(true)
+  tl.set_rows_on_pixels(true)
+  tl.check_looks(true)
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.scrolls(sl, fn(held : view::View) {
+      id_list.v = Some(held.id())
+      held.as_col().pad(4.0).gap(4.0)
+      for i in 0..<20 {
+        held.box(fn(row : view::View) {
+          row.height(40.0).shrink(0.0).ground(0xF2F2F7FFL).words("L-\{i}")
+          if i == 3 {
+            row.content_lens(view::Live::Is(paint::ContentLens::{ blur: 4.0, refraction: 0.0, bezel: 2.0, alpha: 1.0 }))
+            id_lens.v = Some(row.id())
+          }
+        })
+      }
+    })
+  })
+  let lrecs = tl.scroll_fastpath_trace(fn() {
+    tl.draw()
+    tl.frame_at(16.0)
+  })
+  sfa_check_unique_ids(lrecs)
+  let nl = match id_lens.v {
+    Some(id) => id
+    None => halt::saying("missing id_lens", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  let nid_list = match id_list.v {
+    Some(id) => id
+    None => halt::saying("missing id_list", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  let lr = match sfa_find_rec(lrecs, nid_list) {
+    Some(r) => r
+    None => halt::saying("content lens list missing:\{sfa_recs_str(lrecs)}", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  sfa_check(lr.mode == WholeWalk && lr.blocker_id == Some(nl) && lr.reason.contains("content lens blur"), "expected content lens blur #\{nl.at}, got:\{lr.to_string()}")
+  tl.dispose()
+
+  // 3. First blocker preservation across two active/uncached fields in the same list.
+  let sf = view::Scroll::list()
+  let f1 = Field::new(text="first")
+  let f2 = Field::new(text="second")
+  let id_f1 : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let tf = Tester::new(fn(_) { () }, platform=1, w=ltc_w, h=ltc_h, scale=2.0, time=0.0)
+  tf.set_groups(true)
+  tf.set_rows_on_pixels(true)
+  tf.check_looks(true)
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.scrolls(sf, fn(held : view::View) {
+      held.as_col().pad(4.0).gap(4.0)
+      for i in 0..<20 {
+        held.box(fn(row : view::View) {
+          row.height(44.0).shrink(0.0).as_row()
+          if i == 1 {
+            let fv1 = field(row, f1, label="First", max_lines=1)
+            id_f1.v = Some(fv1.id())
+          } else if i == 2 {
+            let _ = field(row, f2, label="Second", max_lines=1)
+          } else {
+            row.box(fn(m : view::View) { m.words("Row \{i}") })
+          }
+        })
+      }
+    })
+  })
+  tf.draw()
+  tf.frame_at(16.0)
+  let nf1 = match id_f1.v {
+    Some(id) => id
+    None => halt::saying("missing id_f1", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  f1.focus()
+  let frecs = tf.scroll_fastpath_trace(fn() {
+    sf.put(12.0)
+    tf.frame_at(32.0)
+  })
+  let f_first = frecs[frecs.length() - 1]
+  sfa_check(f_first.blocker_id == Some(nf1), "expected first field #\{nf1.at} preserved, got:\{f_first.to_string()}")
+  // Verify scroll_attrib_active_note_blocker never overwrites an existing Some(id).
+  scroll_attrib_active.push(ScrollAttribActive::{
+    seq: 0,
+    frame: 99,
+    list_id: nf1,
+    mode: WholeWalk,
+    reason: "first blocker",
+    blocker_id: Some(nf1),
+    blocker_desc: "#\{nf1.at}",
+    rows0: 0,
+    child_rows: 0,
+    child_inst: 0,
+  })
+  scroll_attrib_active_note_blocker("later blocker", Some(view::NodeId::{ at: 999, gen: 0 }), None)
+  let kept = scroll_attrib_active.remove(scroll_attrib_active.length() - 1)
+  sfa_check(kept.blocker_id == Some(nf1) && kept.reason == "first blocker", "later blocker overwrote first blocker: \{kept.reason}")
+  tf.dispose()
+
+  // 4. clear_scroll_fastpath_attrib() while enabled preserves list_heads baseline, plus CullWalk positive case.
+  let sc = view::Scroll::list()
+  let id_c : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let tc = Tester::new(fn(_) { () }, platform=1, w=1280.0, h=800.0, scale=2.0, time=0.0)
+  tc.set_groups(true)
+  tc.set_rows_on_pixels(true)
+  tc.check_looks(true)
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.scrolls(sc, fn(held : view::View) {
+      id_c.v = Some(held.id())
+      held.as_col().pad(8.0).gap(6.0)
+      for i in 0..<120 {
+        held.box(fn(row : view::View) {
+          row.height(44.0).shrink(0.0).as_row().ground(0xF2F2F7FFL)
+          row.box(fn(m : view::View) { m.words("Item \{i} scroll text") })
+        })
+      }
+    })
+  })
+  tc.draw()
+  tc.frame_at(16.0)
+  sc.put(32.0)
+  tc.frame_at(32.0)
+  set_scroll_fastpath_attrib(true)
+  clear_scroll_fastpath_attrib()
+  sfa_check(scroll_fastpath_attrib_on() && scroll_fastpath_records().is_empty(), "clear must keep flag on and empty log")
+  sc.put(64.0)
+  tc.frame_at(48.0)
+  let after_clear = scroll_fastpath_records()
+  let nc = match id_c.v {
+    Some(id) => id
+    None => halt::saying("missing id_c", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  sfa_check(sfa_find_rec(after_clear, nc) is Some(_), "looks_alone frame dropped after clear_scroll_fastpath_attrib()")
+  // Jump past cull band to assert a positive CullWalk record.
+  clear_scroll_fastpath_attrib()
+  sc.put(640.0)
+  tc.frame_at(64.0)
+  let cull_recs = scroll_fastpath_records()
+  sfa_check_unique_ids(cull_recs)
+  let cr = match sfa_find_rec(cull_recs, nc) {
+    Some(r) => r
+    None => halt::saying("CullWalk record missing:\{sfa_recs_str(cull_recs)}", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  sfa_check(cr.mode == CullWalk && cr.reason.contains("cull band") && cr.rows_drawn > 0, "expected CullWalk positive record, got:\{cr.to_string()}")
+  set_scroll_fastpath_attrib(false)
+  tc.dispose()
+}
+
+///|
+fn sfa_run_reverse_nest_warm(inner_rows : Int) -> (ScrollFastpathRecord, ScrollFastpathRecord) {
+  let s_outer = view::Scroll::list()
+  let s_inner = view::Scroll::new()
+  let label = signals::signal("Alpha")
+  let id_outer : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let id_inner : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = Tester::new(fn(_) { () }, platform=1, w=800.0, h=600.0, scale=2.0, time=0.0)
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  t.check_looks(true)
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.scrolls(s_outer, fn(outer : view::View) {
+      id_outer.v = Some(outer.id())
+      outer.as_col()
+      // Inner scroll sits at top edge, full width, no fades, no blur (ride_may_wh false).
+      outer.box(fn(inner_box : view::View) {
+        inner_box.width(800.0).height(160.0).shrink(0.0)
+        inner_box.scrolls(s_inner, fn(inner : view::View) {
+          id_inner.v = Some(inner.id())
+          inner.as_col().ground(0xF5F5F7FFL)
+          for i in 0..<inner_rows {
+            inner.box(fn(row : view::View) {
+              row.height(32.0).shrink(0.0).as_row().ground(0xFFFFFFFFL)
+              row.box(fn(m : view::View) { m.words("Inner \{i}") })
+            })
+          }
+        }, fades=false)
+      })
+      // Outer sibling text edited after warmup.
+      outer.box(fn(sib : view::View) {
+        sib.height(36.0).shrink(0.0).as_row().ground(0xEEEEEEFFL)
+        sib.box(fn(m : view::View) { m.words(fn() { label.get() }) })
+      })
+      // Sibling blur forces outer list flat (WholeWalk).
+      outer.box(fn(b : view::View) {
+        b.height(40.0).shrink(0.0).ground(0xE0E0E5FFL).blur(8.0)
+        b.box(fn(m : view::View) { m.words("Blur row") })
+      })
+    })
+  })
+  // Warm up so inner list builds its kept group.
+  t.draw()
+  t.frame_at(16.0)
+  let recs = t.scroll_fastpath_trace(fn() {
+    label.set("Beta")
+    t.frame_at(32.0)
+  })
+  sfa_check_unique_ids(recs)
+  let no = match id_outer.v {
+    Some(id) => id
+    None => halt::saying("missing id_outer", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  let ni = match id_inner.v {
+    Some(id) => id
+    None => halt::saying("missing id_inner", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  let ro = match sfa_find_rec(recs, no) {
+    Some(r) => r
+    None => halt::saying("missing outer record:\{sfa_recs_str(recs)}", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  let ri = match sfa_find_rec(recs, ni) {
+    Some(r) => r
+    None => halt::saying("missing inner record:\{sfa_recs_str(recs)}", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  t.dispose()
+  (ro, ri)
+}
+
+///|
+fn sfa_run_reverse_nest_cold_bottom(inner_rows : Int) -> (ScrollFastpathRecord, ScrollFastpathRecord) {
+  let s_outer = view::Scroll::list()
+  let s_inner = view::Scroll::new()
+  let id_outer : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let id_inner : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = Tester::new(fn(_) { () }, platform=1, w=800.0, h=600.0, scale=2.0, time=0.0)
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  t.check_looks(true)
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.scrolls(s_outer, fn(outer : view::View) {
+      id_outer.v = Some(outer.id())
+      outer.as_col()
+      // Sibling blur before inner forces outer list flat (WholeWalk).
+      outer.box(fn(b : view::View) {
+        b.height(40.0).shrink(0.0).ground(0xE0E0E5FFL).blur(8.0)
+        b.box(fn(m : view::View) { m.words("Blur row") })
+      })
+      outer.box(fn(sib : view::View) {
+        sib.height(36.0).shrink(0.0).as_row().ground(0xEEEEEEFFL)
+        sib.box(fn(m : view::View) { m.words("Top sibling") })
+      })
+      // Inner scroll sits last at the bottom so both lists exit together on cold first frame.
+      outer.box(fn(inner_box : view::View) {
+        inner_box.width(800.0).height(524.0).shrink(0.0)
+        inner_box.scrolls(s_inner, fn(inner : view::View) {
+          id_inner.v = Some(inner.id())
+          inner.as_col().ground(0xF5F5F7FFL)
+          for i in 0..<inner_rows {
+            inner.box(fn(row : view::View) {
+              row.height(32.0).shrink(0.0).as_row().ground(0xFFFFFFFFL)
+              row.box(fn(m : view::View) { m.words("Cold inner \{i}") })
+            })
+          }
+        }, fades=false)
+      })
+    })
+  })
+  let recs = t.scroll_fastpath_trace(fn() {
+    t.draw()
+    t.frame_at(16.0)
+  })
+  sfa_check_unique_ids(recs)
+  let no = match id_outer.v {
+    Some(id) => id
+    None => halt::saying("missing id_outer", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  let ni = match id_inner.v {
+    Some(id) => id
+    None => halt::saying("missing id_inner", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  let ro = match sfa_find_rec(recs, no) {
+    Some(r) => r
+    None => halt::saying("missing outer cold record:\{sfa_recs_str(recs)}", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  let ri = match sfa_find_rec(recs, ni) {
+    Some(r) => r
+    None => halt::saying("missing inner cold record:\{sfa_recs_str(recs)}", loc="zz_scroll_fastpath_attrib_test.pion")
+  }
+  t.dispose()
+  (ro, ri)
+}
+
+///|
+test "scroll_fastpath: reverse nesting (outer flat + inner Ride) excludes inner list_again instances from outer" {
+  let (ro_s, ri_s) = sfa_run_reverse_nest_warm(4)
+  let (ro_l, ri_l) = sfa_run_reverse_nest_warm(12)
+  sfa_check(ro_s.mode == WholeWalk && ro_s.reason.contains("blur"), "expected outer WholeWalk blur (4), got:\{ro_s.to_string()}")
+  sfa_check(ro_l.mode == WholeWalk && ro_l.reason.contains("blur"), "expected outer WholeWalk blur (12), got:\{ro_l.to_string()}")
+  sfa_check(ri_s.mode == Ride && ri_s.reason.contains("kept header"), "expected inner Ride (4), got:\{ri_s.to_string()}")
+  sfa_check(ri_l.mode == Ride && ri_l.reason.contains("kept header"), "expected inner Ride (12), got:\{ri_l.to_string()}")
+  sfa_check(ro_s.instances_emitted > 0 && ro_s.instances_emitted == ro_l.instances_emitted, "outer instances grew with inner list_again: small=\{ro_s.to_string()} large=\{ro_l.to_string()}")
+}
+
+///|
+test "scroll_fastpath: reverse nesting cold walk exiting both lists at bottom preserves inner and outer counts" {
+  let (ro_s, ri_s) = sfa_run_reverse_nest_cold_bottom(4)
+  let (ro_l, ri_l) = sfa_run_reverse_nest_cold_bottom(12)
+  sfa_check(ro_s.mode == WholeWalk && ro_s.reason.contains("blur"), "expected outer cold WholeWalk blur (4), got:\{ro_s.to_string()}")
+  sfa_check(ro_l.mode == WholeWalk && ro_l.reason.contains("blur"), "expected outer cold WholeWalk blur (12), got:\{ro_l.to_string()}")
+  sfa_check(ri_s.mode == CullWalk && ri_s.reason.contains("cold"), "expected inner cold CullWalk (4), got:\{ri_s.to_string()}")
+  sfa_check(ri_l.mode == CullWalk && ri_l.reason.contains("cold"), "expected inner cold CullWalk (12), got:\{ri_l.to_string()}")
+  sfa_check(ri_s.rows_drawn == 4 && ri_l.rows_drawn == 12, "inner cold rows inverted or wrong: small=\{ri_s.to_string()} large=\{ri_l.to_string()}")
+  sfa_check(ri_s.instances_emitted > 0 && ri_l.instances_emitted > ri_s.instances_emitted, "inner cold counts inverted or zeroed: small=\{ri_s.to_string()} large=\{ri_l.to_string()}")
+  sfa_check(ro_s.rows_drawn > 0 && ro_s.rows_drawn == ro_l.rows_drawn, "outer cold rows absorbed inner: small=\{ro_s.to_string()} large=\{ro_l.to_string()}")
+  sfa_check(ro_s.instances_emitted > 0 && ro_s.instances_emitted == ro_l.instances_emitted, "outer cold instances absorbed inner: small=\{ro_s.to_string()} large=\{ro_l.to_string()}")
+}

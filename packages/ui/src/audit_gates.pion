@@ -1173,6 +1173,33 @@ pub fn Tester::scroll_shift_count(self : Tester, action : () -> Unit) -> Int {
   self.fake.scroll_shifts().length()
 }
 
+/// Enable per-frame scroll fast-path attribution and `flat_why` collection around `action`,
+/// returning the captured `ScrollFastpathRecord` entries while leaving `scroll_shift_blocks()`
+/// populated for follow-up inspection.
+pub fn Tester::scroll_fastpath_trace(self : Tester, action : () -> Unit) -> Array[ScrollFastpathRecord] {
+  let _ = self
+  let prev_why = flat_why_on.v
+  let prev_attrib = scroll_fastpath_attrib_enabled.v
+  flat_why.clear()
+  clear_scroll_fastpath_attrib()
+  scroll_attrib_seed_heads()
+  flat_why_on.v = true
+  scroll_fastpath_attrib_enabled.v = true
+  action()
+  flat_why_on.v = prev_why
+  scroll_fastpath_attrib_enabled.v = prev_attrib
+  if !prev_attrib {
+    scroll_attrib_clear_pending()
+  }
+  scroll_fastpath_records()
+}
+
+/// Snapshot of captured per-frame scroll fast-path attribution records.
+pub fn Tester::scroll_fastpath_records(self : Tester) -> Array[ScrollFastpathRecord] {
+  let _ = self
+  scroll_fastpath_records()
+}
+
 /// Why each column scrolled by its offset that the frames of the last `scroll_shift_count` / `assert_scroll_shift`
 /// drew was painted anew rather than moved by the host (one line per column, scrolled in them or not; bars' thumbs
 /// left out: an edge fade, a non-square clip, a scale, a clip off the window, ...).

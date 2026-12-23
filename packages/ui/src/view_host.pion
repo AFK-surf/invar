@@ -3777,6 +3777,63 @@ fn paint_walk_close_list_riding(self : Ctx, st : ViewPaintScratch, tree : view::
 }
 
 ///|
+/// Close leaving flat and riding list scopes from inner to outer using tree containment order.
+fn paint_walk_close_lists_before(self : Ctx, st : ViewPaintScratch, tree : view::Tree, cid : view::NodeId) -> Unit {
+  while true {
+    let mut close_flat = false
+    let mut close_ride = false
+    match (scroll_attrib_flat_top(), list_riding.v) {
+      (Some(fid), Some(l)) => {
+        let f_leave = !tree.holds_in_order(fid, cid)
+        let l_leave = !tree.holds_in_order(l.id, cid)
+        if f_leave && l_leave {
+          if tree.holds_in_order(l.id, fid) {
+            close_flat = true
+          } else {
+            close_ride = true
+          }
+        } else if f_leave {
+          close_flat = true
+        } else if l_leave {
+          close_ride = true
+        }
+      }
+      (Some(fid), Option::None) => if !tree.holds_in_order(fid, cid) { close_flat = true }
+      (Option::None, Some(l)) => if !tree.holds_in_order(l.id, cid) { close_ride = true }
+      (Option::None, Option::None) => ()
+    }
+    if close_flat {
+      self.scroll_attrib_close_flat_top()
+    } else if close_ride {
+      match list_riding.v {
+        Some(l) => paint_walk_close_list_riding(self, st, tree, l, Some(cid))
+        Option::None => ()
+      }
+    } else {
+      break
+    }
+  }
+}
+
+///|
+/// Close all remaining flat and riding list scopes from inner to outer at walk end.
+fn paint_walk_close_lists_all(self : Ctx, st : ViewPaintScratch, tree : view::Tree) -> Unit {
+  while true {
+    match (scroll_attrib_flat_top(), list_riding.v) {
+      (Some(fid), Some(l)) =>
+      if tree.holds_in_order(l.id, fid) {
+        self.scroll_attrib_close_flat_top()
+      } else {
+        paint_walk_close_list_riding(self, st, tree, l, Option::None)
+      }
+      (Some(_), Option::None) => self.scroll_attrib_close_flat_top()
+      (Option::None, Some(l)) => paint_walk_close_list_riding(self, st, tree, l, Option::None)
+      (Option::None, Option::None) => break
+    }
+  }
+}
+
+///|
 /// The walk visits descendants before the exclusive end of their owner. Zero forces a full close.
 fn paint_scope_end(limit : Int, ord : Int, end : Int) -> Int {
   if end <= ord { 0 } else if end < limit { end } else { limit }
@@ -4009,9 +4066,13 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       self.ride_end(win_w=ride_win[0], win_h=ride_win[1])
     }
     // (the list being drawn whole as one, all of it drawn: ended after its last row, before what is round it closes)
-    match list_riding.v {
-      Some(l) if !tree.holds_in_order(l.id, cid) => paint_walk_close_list_riding(self, st, tree, l, Some(cid))
-      _ => ()
+    if scroll_fastpath_attrib_enabled.v {
+      paint_walk_close_lists_before(self, st, tree, cid)
+    } else {
+      match list_riding.v {
+        Some(l) if !tree.holds_in_order(l.id, cid) => paint_walk_close_list_riding(self, st, tree, l, Some(cid))
+        _ => ()
+      }
     }
     if (st.rare_open & (rm_fast_fade | rm_nested_effects | rm_raising)) != 0 {
       if (st.rare_open & rm_fast_fade) != 0 {
@@ -4151,7 +4212,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       st.grouping = Some(c.id)
       false
     } else {
-      if flat_why_on.v && dr.mode == 0 && !shooting.v && !tree.is_thumb(c.id) {
+      if (flat_why_on.v || scroll_fastpath_attrib_enabled.v) && dr.mode == 0 && !shooting.v && !tree.is_thumb(c.id) {
         let why : Array[String] = []
         if !ridings.is_empty() || list_riding.v is Some(_) || st.grouping is Some(_) {
           why.push("inside a row or a list already drawn whole")
@@ -4191,11 +4252,18 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         if (st.rare_open & rm_window_cull_block) == 0 && clip_off_window(k, self.width, self.height) {
           why.push("its clip empty or off the window")
         }
-        if why.length() > 0 {
+        if flat_why_on.v && why.length() > 0 {
           let line = "column \{c.id.at} painted anew as it scrolls: " + why.join("; ")
           if !flat_why.contains(line) {
             flat_why.push(line)
           }
+        }
+        if scroll_fastpath_attrib_enabled.v {
+          scroll_attrib_open_flat_if_absent(
+            c.id,
+            if why.length() > 0 { why.join("; ") } else { "painted anew" },
+            self.ninst,
+          )
         }
       }
       let by = tree.scroll_off_by(c.id)
@@ -4431,6 +4499,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         }
         if !clipping_out.is_empty() {
           limit = paint_scope_end(limit, walk_ord, tree.order_end_of_id(clipping_out[clipping_out.length() - 1]))
+        }
+        if scroll_fastpath_attrib_enabled.v && !scroll_attrib_flat_pending.is_empty() {
+          limit = paint_scope_end(limit, walk_ord, tree.order_end_of_id(scroll_attrib_flat_pending[scroll_attrib_flat_pending.length() - 1].list_id))
         }
       }
       st.close_min_end = limit
@@ -6350,9 +6421,13 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     paint_walk_close_down(self, st, tree, r.id, r.clips0, r.rings0)
     self.ride_end(win_w~, win_h~)
   }
-  match list_riding.v {
-    Some(l) => paint_walk_close_list_riding(self, st, tree, l, Option::None)
-    Option::None => ()
+  if scroll_fastpath_attrib_enabled.v {
+    paint_walk_close_lists_all(self, st, tree)
+  } else {
+    match list_riding.v {
+      Some(l) => paint_walk_close_list_riding(self, st, tree, l, Option::None)
+      Option::None => ()
+    }
   }
   // (the sliding pages this walk did not draw as their pictures let go of them)
   if npl_walk >= 0 && !nav_page_layers.is_empty() {

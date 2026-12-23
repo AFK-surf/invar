@@ -387,6 +387,7 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   words_over.list_motion_allowed = false
   words_over.list_motion_pairs.clear()
   words_over.list_motion_last_frame = -1
+  scroll_fastpath_attrib_reset()
   if left.length() > 0 {
     halt::saying("state kept from an earlier test: " + left.join(", "), loc="tester.pion:293:5")
   }
