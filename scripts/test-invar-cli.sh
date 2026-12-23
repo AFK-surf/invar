@@ -17,6 +17,7 @@
 # caller can run the suite alongside its own workspace test run and validate that run's JSON afterwards
 # with --only-ws-test-json (default 0: step 5b validates it as before).
 set -euo pipefail
+unset PYTHONOPTIMIZE
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 INVAR="$ROOT/scripts/invar"
@@ -1467,339 +1468,342 @@ S8B_MAIN_FAIL=0
   export PATH="$NO_BROTLI_BIN:$PATH"
   MY_WEB_WASM="$WEB_OUT/my_web_app.wasm"
 
-  # 1/3: SHARED_OUT negative guards + stale-file reconciliation
-  (
-    set -euo pipefail
-    SHARED_OUT="$TMP/shared_web_out"
+  # Load scripts/invar once; keep real subprocess CLI smoke checks (1 negative + 1 positive)
+  # and keep the 4-worker dist-state concurrency guard across 4 real OS child processes (fork when available).
+  python3 -B - "$INVAR" "$ROOT" "$TMP" "$WEB_DIR" "$MY_WEB_WASM" "$LG_WASM_OUT" <<'PY'
+import concurrent.futures, contextlib, gzip, hashlib, io, json, multiprocessing, os, runpy, shutil, subprocess, sys
+from unittest.mock import patch
 
-    if "$INVAR" web build --pkg "$WEB_DIR" --out "$SHARED_OUT" --prebuilt-wasm "$TMP/missing_prebuilt.wasm" --json >/dev/null 2>&1; then
-      echo "FAIL: invar web build should reject missing --prebuilt-wasm" >&2
-      exit 1
-    fi
-    if "$INVAR" web dev --pkg "$WEB_DIR" --prebuilt-wasm "$MY_WEB_WASM" --json >/dev/null 2>&1; then
-      echo "FAIL: invar web dev should reject --prebuilt-wasm" >&2
-      exit 1
-    fi
+invar_cli, invar_root, tmp, web_dir, my_web_wasm, lg_wasm_out = sys.argv[1:7]
+cli = runpy.run_path(invar_cli)
+main = cli["main"]
 
-    "$INVAR" web build --pkg "$ROOT/packages/lg_web" --out "$SHARED_OUT" --prebuilt-wasm "$LG_WASM_OUT" --json >/dev/null
-    assert_py "
-import os, sys
-out = sys.argv[1]
-assert os.path.isfile(os.path.join(out, '_headers')), 'lg_web must emit _headers'
-assert os.path.isfile(os.path.join(out, '_redirects')), 'lg_web must emit _redirects'
-assert os.path.isfile(os.path.join(out, 'lg_web.wasm')), 'lg_web must emit lg_web.wasm'
-" "$SHARED_OUT"
-    # Truncated prebuilt wasm must fail before touching existing files in SHARED_OUT.
-    printf '\0asm\1\0\0\0\2\x10' > "$TMP/truncated.wasm"
-    IDX_BEFORE="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$SHARED_OUT/index.html")"
-    if "$INVAR" web build --pkg "$WEB_DIR" --out "$SHARED_OUT" --prebuilt-wasm "$TMP/truncated.wasm" --json >/dev/null 2>&1; then
-      echo "FAIL: invar web build should reject truncated --prebuilt-wasm" >&2
-      exit 1
-    fi
-    IDX_AFTER="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$SHARED_OUT/index.html")"
-    if [ "$IDX_BEFORE" != "$IDX_AFTER" ] || [ ! -f "$SHARED_OUT/lg_web.wasm" ]; then
-      echo "FAIL: truncated --prebuilt-wasm modified existing output dir" >&2
-      exit 1
-    fi
-    # Valid WASM structure with unknown host import (env.f) must fail before touching SHARED_OUT.
-    python3 -c '
-import sys
-# Valid WASM module: type ()->(), import env.f : func 0
-wasm = b"\x00asm\x01\x00\x00\x00" + b"\x01\x04\x01\x60\x00\x00" + b"\x02\x09\x01\x03env\x01f\x00\x00"
-open(sys.argv[1], "wb").write(wasm)
-' "$TMP/bad_import.wasm"
-    LG_BEFORE="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$SHARED_OUT/lg_web.wasm")"
-    if "$INVAR" web build --pkg "$WEB_DIR" --out "$SHARED_OUT" --prebuilt-wasm "$TMP/bad_import.wasm" --json >/dev/null 2>&1; then
-      echo "FAIL: invar web build should reject prebuilt wasm with unknown host imports" >&2
-      exit 1
-    fi
-    LG_AFTER="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$SHARED_OUT/lg_web.wasm")"
-    if [ "$LG_BEFORE" != "$LG_AFTER" ]; then
-      echo "FAIL: prebuilt wasm with unknown host imports modified existing lg_web.wasm" >&2
-      exit 1
-    fi
-    # --out-wasm pointing at a managed output file (index.html or nested LICENSES/*) must fail without clobbering it.
-    if "$INVAR" web build --pkg "$WEB_DIR" --out "$SHARED_OUT" --prebuilt-wasm "$MY_WEB_WASM" --out-wasm "$SHARED_OUT/index.html" --json >/dev/null 2>&1; then
-      echo "FAIL: invar web build should reject --out-wasm conflicting with index.html" >&2
-      exit 1
-    fi
-    IDX_AFTER2="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$SHARED_OUT/index.html")"
-    if [ "$IDX_BEFORE" != "$IDX_AFTER2" ]; then
-      echo "FAIL: conflicting --out-wasm modified index.html" >&2
-      exit 1
-    fi
-    LIC_BEFORE="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$SHARED_OUT/LICENSES/Apache-2.0.txt")"
-    if "$INVAR" web build --pkg "$WEB_DIR" --out "$SHARED_OUT" --prebuilt-wasm "$MY_WEB_WASM" --out-wasm "$SHARED_OUT/LICENSES/Apache-2.0.txt" --json >/dev/null 2>&1; then
-      echo "FAIL: invar web build should reject --out-wasm conflicting with LICENSES/Apache-2.0.txt" >&2
-      exit 1
-    fi
-    LIC_AFTER="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$SHARED_OUT/LICENSES/Apache-2.0.txt")"
-    if [ "$LIC_BEFORE" != "$LIC_AFTER" ]; then
-      echo "FAIL: conflicting --out-wasm modified LICENSES/Apache-2.0.txt" >&2
-      exit 1
-    fi
-    echo "OK: web build rejects missing/truncated/bad-import --prebuilt-wasm, conflicting --out-wasm (incl. LICENSES/*), and web dev --prebuilt-wasm"
+def run_subproc(args, discard_stdout=False):
+    p = subprocess.run(
+        [sys.executable, invar_cli, *args],
+        stdout=subprocess.DEVNULL if discard_stdout else subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    return p.returncode, ("" if discard_stdout else p.stdout), p.stderr
 
-    # A file of the caller's own in the output dir: never invar's to remove.
-    printf '\0asm\1\0\0\0' > "$SHARED_OUT/decoder.wasm"
-    "$INVAR" web build --pkg "$WEB_DIR" --out "$SHARED_OUT" --prebuilt-wasm "$MY_WEB_WASM" --json >/dev/null
-    assert_py "
-import os, sys
-out = sys.argv[1]
-assert not os.path.exists(os.path.join(out, '_headers')), 'stale _headers must be removed for custom pkg'
-assert not os.path.exists(os.path.join(out, '_redirects')), 'stale _redirects must be removed for custom pkg'
-assert not os.path.exists(os.path.join(out, 'lg_web.wasm')), 'stale lg_web.wasm must be removed for custom pkg'
-assert os.path.isfile(os.path.join(out, 'my_web_app.wasm')), 'custom wasm must exist'
-assert os.path.isfile(os.path.join(out, 'decoder.wasm')), 'caller-owned decoder.wasm must be kept'
-assert open(os.path.join(out, 'decoder.wasm'), 'rb').read() == b'\\0asm\\1\\0\\0\\0', 'decoder.wasm untouched'
-assert not any(n.startswith('.invar') for n in os.listdir(out)), 'no build record inside the output dir'
-print('OK: shared web out dir cleaned of stale _headers, _redirects, and lg_web.wasm; decoder.wasm kept')
-" "$SHARED_OUT"
-    "$INVAR" web build --pkg "$ROOT/packages/lg_web" --out "$SHARED_OUT" --prebuilt-wasm "$LG_WASM_OUT" --json >/dev/null
-    assert_py "
-import os, sys
-out = sys.argv[1]
-assert not os.path.exists(os.path.join(out, 'my_web_app.wasm')), 'stale my_web_app.wasm must be removed when lg_web is built again'
-assert os.path.isfile(os.path.join(out, 'lg_web.wasm')), 'lg_web.wasm rebuilt'
-assert os.path.isfile(os.path.join(out, 'decoder.wasm')), 'decoder.wasm still kept'
-print('OK: rebuilding lg_web removes my_web_app.wasm and still keeps decoder.wasm')
-" "$SHARED_OUT"
-    # The caller makes the output dir again and puts their own _headers there: a file under a name an
-    # earlier build wrote, but not its bytes, is the caller's and stays.
-    rm -rf "$SHARED_OUT"
-    mkdir -p "$SHARED_OUT"
-    printf '/*\n  X-Mine: 1\n' > "$SHARED_OUT/_headers"
-    "$INVAR" web build --pkg "$WEB_DIR" --out "$SHARED_OUT" --prebuilt-wasm "$MY_WEB_WASM" --json >/dev/null
-    assert_py "
-import os, sys
-out = sys.argv[1]
-assert open(os.path.join(out, '_headers'), 'rb').read() == b'/*\\n  X-Mine: 1\\n', 'caller _headers in a remade dir kept byte for byte'
-assert os.path.isfile(os.path.join(out, 'my_web_app.wasm')), 'custom wasm built'
-print('OK: a caller _headers in a remade output dir is kept')
-" "$SHARED_OUT"
-    # The same when the caller only rewrites a file invar wrote there.
-    "$INVAR" web build --pkg "$ROOT/packages/lg_web" --out "$SHARED_OUT" --prebuilt-wasm "$LG_WASM_OUT" --json >/dev/null
-    printf '/*\n  X-Mine: 2\n' > "$SHARED_OUT/_headers"
-    "$INVAR" web build --pkg "$WEB_DIR" --out "$SHARED_OUT" --prebuilt-wasm "$MY_WEB_WASM" --json >/dev/null
-    assert_py "
-import os, sys
-out = sys.argv[1]
-assert open(os.path.join(out, '_headers'), 'rb').read() == b'/*\\n  X-Mine: 2\\n', 'rewritten _headers kept'
-assert not os.path.exists(os.path.join(out, '_redirects')), 'untouched stale _redirects still removed'
-assert not os.path.exists(os.path.join(out, 'lg_web.wasm')), 'untouched stale lg_web.wasm still removed'
-print('OK: a rewritten _headers is kept; untouched stale files are removed')
-" "$SHARED_OUT"
-  ) > "$TMP/log_step8b_shared.txt" 2>&1 &
-  PID_8B_SHARED=$!
+def run_inproc(args, discard_stdout=False):
+    err_buf = io.StringIO()
+    if discard_stdout:
+        with open(os.devnull, "w", encoding="utf-8") as devnull, \
+                contextlib.redirect_stdout(devnull), contextlib.redirect_stderr(err_buf):
+            try:
+                rc = main(args)
+            except SystemExit as e:
+                rc = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+        return rc, "", err_buf.getvalue()
+    out_buf = io.StringIO()
+    with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+        try:
+            rc = main(args)
+        except SystemExit as e:
+            rc = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+    return rc, out_buf.getvalue(), err_buf.getvalue()
 
-  # 2/3: BOOT_OUT customization + XSS/CSS guards (isolated copy of WEB_DIR so creating web/ never races with sibling blocks)
-  (
-    set -euo pipefail
-    BOOT_WEB_DIR="$TMP/boot_web_app"
-    cp -R "$WEB_DIR" "$BOOT_WEB_DIR"
-    BOOT_OUT="$TMP/boot-custom-out"
-    mkdir -p "$BOOT_WEB_DIR/web"
-    printf '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#2563EB"/></svg>' > "$BOOT_WEB_DIR/web/icon.svg"
-    cat > "$BOOT_WEB_DIR/web/boot.json" <<'EOF'
-{
-  "title": "Acme <Studio> & Co",
-  "subtitle": "Workspace",
-  "icon": "./icon.svg",
-  "accent": "#2563EB",
-  "bgLight": "#FFFFFF",
-  "bgDark": "#0B0D12",
-  "loadingText": "Fetching",
-  "startingText": "Warming GPU…",
-  "errorTitle": "Launch failed",
-  "stoppedTitle": "Stopped <here>",
-  "retryText": "Try again"
-}
-EOF
-    "$INVAR" web build --pkg "$BOOT_WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --no-size-report --json > "$TMP/boot_res.json"
-    assert_py "
-import json, os, sys
-res = json.load(open(sys.argv[1]))
-assert res['ok'] is True, res
-assert res['gzip_bytes'] is None and res['brotli_bytes'] is None, f'--no-size-report must leave sizes null: {res}'
-assert res.get('boot_icon') == 'boot-icon.svg', res
-out = sys.argv[2]
-assert os.path.isfile(os.path.join(out, 'boot-icon.svg')), 'boot-icon.svg copied'
-idx = open(os.path.join(out, 'index.html'), encoding='utf-8').read()
-assert '<title>Acme &lt;Studio&gt; &amp; Co</title>' in idx, 'escaped <title>'
-assert '<div id=\"boot-t\">Acme &lt;Studio&gt; &amp; Co</div>' in idx, 'escaped #boot-t'
-assert '<div id=\"boot-sub\">Workspace</div>' in idx, '#boot-sub injected'
-assert '<div id=\"boot-m\"><img src=\"./boot-icon.svg\"' in idx, '#boot-m icon img'
-assert '<link rel=\"icon\" href=\"./boot-icon.svg\">' in idx, 'favicon updated'
-assert '--ac:#2563EB' in idx and '--b:#FFFFFF' in idx and '--b:#0B0D12' in idx, 'CSS theme vars injected'
-assert '<div id=\"boot-s\">Fetching</div>' in idx and 'Warming GPU…' in idx, 'custom stage labels'
-assert '<button id=\"boot-r\" type=\"button\">Try again</button>' in idx, 'custom retry label'
-assert '\"stoppedTitle\":\"Stopped <here>\"' in idx, 'custom stopped title in the boot config'
-" "$TMP/boot_res.json" "$BOOT_OUT"
+def sha256_file(path):
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
 
-    # Secondary template injection guard: user title containing internal markers + XSS loadingText must stay escaped (single-pass).
-    cat > "$TMP/boot_xss.json" <<'EOF'
-{
-  "title": "/*__INVAR_BOOT_CONFIG__*/{}",
-  "loadingText": "<img src=x onerror=alert(1)></script>"
-}
-EOF
-    "$INVAR" web build --pkg "$BOOT_WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --boot-config "$TMP/boot_xss.json" --no-size-report --json > "$TMP/boot_xss_res.json"
-    assert_py "
-import json, os, sys
-res = json.load(open(sys.argv[1]))
-assert res['ok'] is True, res
-idx = open(os.path.join(sys.argv[2], 'index.html'), encoding='utf-8').read()
-assert '<div id=\"boot-t\">/*__INVAR_BOOT_CONFIG__*/{}</div>' in idx, 'literal marker in title kept intact without re-expansion'
-assert '<div id=\"boot-s\">&lt;img src=x onerror=alert(1)&gt;&lt;/script&gt;</div>' in idx, 'XSS escaped in HTML slot'
-assert '<img src=x onerror=' not in idx.split('<script type=\"module\">')[0], 'no raw HTML injection before script'
-assert '</script>\"' not in idx, 'script breakout escaped in JSON config'
-" "$TMP/boot_xss_res.json" "$BOOT_OUT"
+# 1/3: SHARED_OUT negative guards + stale-file reconciliation
+shared_out = os.path.join(tmp, "shared_web_out")
 
-    # CLI --title / --boot-accent override boot.json; invalid CSS colors (injection or 5-digit hex) must fail closed; valid CSS colors (transparent, var(--brand)) accepted; same-file --boot-icon & external --boot-config sibling icon both succeed.
-    if "$INVAR" web build --pkg "$BOOT_WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --boot-accent "red;body{display:none}" --json >/dev/null 2>&1; then
-      echo "FAIL: invar web build should reject invalid --boot-accent CSS injection" >&2
-      exit 1
-    fi
-    if "$INVAR" web build --pkg "$BOOT_WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --boot-accent "#12345" --json >/dev/null 2>&1; then
-      echo "FAIL: invar web build should reject 5-digit hex #12345" >&2
-      exit 1
-    fi
-    for bad_color in inherit unset initial revert notacolor; do
-      if "$INVAR" web build --pkg "$BOOT_WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --boot-bg-dark "$bad_color" --json >/dev/null 2>&1; then
-        echo "FAIL: invar web build should reject CSS-wide/unknown color $bad_color" >&2
-        exit 1
-      fi
-    done
-    "$INVAR" web build --pkg "$BOOT_WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --title "Override App" --boot-accent "var(--brand)" --boot-bg-light "transparent" --no-size-report --json > "$TMP/boot_override.json"
-    assert_py "
-import os, sys
-idx = open(os.path.join(sys.argv[1], 'index.html'), encoding='utf-8').read()
-assert '<title>Override App</title>' in idx and '<div id=\"boot-t\">Override App</div>' in idx
-assert '--ac:var(--brand)' in idx and '--b:transparent' in idx
-" "$BOOT_OUT"
-    # Re-passing --boot-icon pointing at out_dir/boot-icon.svg must not crash with SameFileError.
-    "$INVAR" web build --pkg "$BOOT_WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --boot-icon "$BOOT_OUT/boot-icon.svg" --no-size-report --json > "$TMP/boot_same_icon.json"
-    assert_py "import json,sys; r=json.load(open(sys.argv[1])); assert r['ok'] is True and r.get('boot_icon')=='boot-icon.svg', r" "$TMP/boot_same_icon.json"
-    # External --boot-config outside pkg_dir referencing sibling ./ext-logo.svg must resolve cleanly.
-    mkdir -p "$TMP/ext-boot"
-    cp "$BOOT_WEB_DIR/web/icon.svg" "$TMP/ext-boot/ext-logo.svg"
-    printf '{"title":"External Cfg","icon":"./ext-logo.svg"}\n' > "$TMP/ext-boot/boot.json"
-    "$INVAR" web build --pkg "$BOOT_WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --boot-config "$TMP/ext-boot/boot.json" --no-size-report --json > "$TMP/boot_ext_cfg.json"
-    assert_py "import json,sys; r=json.load(open(sys.argv[1])); assert r['ok'] is True and r.get('boot_icon')=='boot-icon.svg', r" "$TMP/boot_ext_cfg.json"
+# Real subprocess CLI smoke (negative exit code)
+rc, _, _ = run_subproc(["web", "build", "--pkg", web_dir, "--out", shared_out, "--prebuilt-wasm", os.path.join(tmp, "missing_prebuilt.wasm"), "--json"], discard_stdout=True)
+assert rc != 0, "FAIL: invar web build should reject missing --prebuilt-wasm"
+rc, _, _ = run_inproc(["web", "dev", "--pkg", web_dir, "--prebuilt-wasm", my_web_wasm, "--json"], discard_stdout=True)
+assert rc != 0, "FAIL: invar web dev should reject --prebuilt-wasm"
 
-    # Tier 2: custom <pkg>/web/index.html only substitutes explicit placeholders + wasm name, never clobbering bespoke SEO meta, nested #boot-t, or custom <noscript>.
-    cat > "$BOOT_WEB_DIR/web/index.html" <<'EOF'
-<!doctype html><html><head><title>{{TITLE}}</title><meta name="description" content="My bespoke SEO"><link rel="icon" href="{{BOOT_ICON}}"></head><body><div id="boot-t"><div class="logo"></div><span>{{BOOT_TITLE}}</span></div><div data-wasm="{{WASM_URL}}"></div><noscript><p>Please <a href="/help">enable JS</a></p></noscript></body></html>
-EOF
-    "$INVAR" web build --pkg "$BOOT_WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --title 'Custom "Shell" & Co' --no-size-report --json > "$TMP/boot_custom_html.json"
-    assert_py "
-import json, os, sys
-res = json.load(open(sys.argv[1]))
-assert res['ok'] is True and res.get('boot_html', '').endswith('web/index.html'), res
-idx = open(os.path.join(sys.argv[2], 'index.html'), encoding='utf-8').read()
-assert '<title>Custom &quot;Shell&quot; &amp; Co</title>' in idx
-assert '<meta name=\"description\" content=\"My bespoke SEO\">' in idx, 'Tier 2 bespoke meta preserved'
-assert '<div id=\"boot-t\"><div class=\"logo\"></div><span>Custom &quot;Shell&quot; &amp; Co</span></div>' in idx, 'Tier 2 nested #boot-t preserved'
-assert '<noscript><p>Please <a href=\"/help\">enable JS</a></p></noscript>' in idx, 'Tier 2 bespoke noscript preserved'
-assert 'href=\"./boot-icon.svg\"' in idx and 'data-wasm=\"./my_web_app.wasm\"' in idx
-" "$TMP/boot_custom_html.json" "$BOOT_OUT"
-    rm -rf "$BOOT_WEB_DIR/web"
+# Real subprocess CLI smoke (positive web build)
+rc, _, err = run_subproc(["web", "build", "--pkg", os.path.join(invar_root, "packages", "lg_web"), "--out", shared_out, "--prebuilt-wasm", lg_wasm_out, "--json"], discard_stdout=True)
+assert rc == 0, f"FAIL: lg_web build failed: {err}"
+assert os.path.isfile(os.path.join(shared_out, "_headers")), "lg_web must emit _headers"
+assert os.path.isfile(os.path.join(shared_out, "_redirects")), "lg_web must emit _redirects"
+assert os.path.isfile(os.path.join(shared_out, "lg_web.wasm")), "lg_web must emit lg_web.wasm"
 
-    # --precompress emits .gz (and .br when brotli is available) sidecars matching raw assets, and a rebuild without --precompress reconciles them away.
-    "$INVAR" web build --pkg "$BOOT_WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --precompress --json > "$TMP/boot_precompress.json"
-    assert_py "
-import gzip, json, os, shutil, subprocess, sys
-res = json.load(open(sys.argv[1]))
-out = sys.argv[2]
-assert res['ok'] is True, res
-pf = res.get('precompress_files')
+# Truncated prebuilt wasm must fail before touching existing files in SHARED_OUT.
+truncated = os.path.join(tmp, "truncated.wasm")
+open(truncated, "wb").write(b"\x00asm\x01\x00\x00\x00\x02\x10")
+idx_before = sha256_file(os.path.join(shared_out, "index.html"))
+rc, _, _ = run_inproc(["web", "build", "--pkg", web_dir, "--out", shared_out, "--prebuilt-wasm", truncated, "--json"], discard_stdout=True)
+assert rc != 0, "FAIL: invar web build should reject truncated --prebuilt-wasm"
+assert sha256_file(os.path.join(shared_out, "index.html")) == idx_before and os.path.isfile(os.path.join(shared_out, "lg_web.wasm")), \
+    "FAIL: truncated --prebuilt-wasm modified existing output dir"
+
+# Valid WASM structure with unknown host import (env.f) must fail before touching SHARED_OUT.
+bad_import = os.path.join(tmp, "bad_import.wasm")
+open(bad_import, "wb").write(b"\x00asm\x01\x00\x00\x00" + b"\x01\x04\x01\x60\x00\x00" + b"\x02\x09\x01\x03env\x01f\x00\x00")
+lg_before = sha256_file(os.path.join(shared_out, "lg_web.wasm"))
+rc, _, _ = run_inproc(["web", "build", "--pkg", web_dir, "--out", shared_out, "--prebuilt-wasm", bad_import, "--json"], discard_stdout=True)
+assert rc != 0, "FAIL: invar web build should reject prebuilt wasm with unknown host imports"
+assert sha256_file(os.path.join(shared_out, "lg_web.wasm")) == lg_before, \
+    "FAIL: prebuilt wasm with unknown host imports modified existing lg_web.wasm"
+
+# --out-wasm pointing at a managed output file (index.html or nested LICENSES/*) must fail without clobbering it.
+rc, _, _ = run_inproc(["web", "build", "--pkg", web_dir, "--out", shared_out, "--prebuilt-wasm", my_web_wasm, "--out-wasm", os.path.join(shared_out, "index.html"), "--json"], discard_stdout=True)
+assert rc != 0, "FAIL: invar web build should reject --out-wasm conflicting with index.html"
+assert sha256_file(os.path.join(shared_out, "index.html")) == idx_before, "FAIL: conflicting --out-wasm modified index.html"
+lic_path = os.path.join(shared_out, "LICENSES", "Apache-2.0.txt")
+lic_before = sha256_file(lic_path)
+rc, _, _ = run_inproc(["web", "build", "--pkg", web_dir, "--out", shared_out, "--prebuilt-wasm", my_web_wasm, "--out-wasm", lic_path, "--json"], discard_stdout=True)
+assert rc != 0, "FAIL: invar web build should reject --out-wasm conflicting with LICENSES/Apache-2.0.txt"
+assert sha256_file(lic_path) == lic_before, "FAIL: conflicting --out-wasm modified LICENSES/Apache-2.0.txt"
+print("OK: web build rejects missing/truncated/bad-import --prebuilt-wasm, conflicting --out-wasm (incl. LICENSES/*), and web dev --prebuilt-wasm")
+
+# A file of the caller's own in the output dir: never invar's to remove.
+open(os.path.join(shared_out, "decoder.wasm"), "wb").write(b"\x00asm\x01\x00\x00\x00")
+rc, _, err = run_inproc(["web", "build", "--pkg", web_dir, "--out", shared_out, "--prebuilt-wasm", my_web_wasm, "--json"], discard_stdout=True)
+assert rc == 0, err
+assert not os.path.exists(os.path.join(shared_out, "_headers")), "stale _headers must be removed for custom pkg"
+assert not os.path.exists(os.path.join(shared_out, "_redirects")), "stale _redirects must be removed for custom pkg"
+assert not os.path.exists(os.path.join(shared_out, "lg_web.wasm")), "stale lg_web.wasm must be removed for custom pkg"
+assert os.path.isfile(os.path.join(shared_out, "my_web_app.wasm")), "custom wasm must exist"
+assert os.path.isfile(os.path.join(shared_out, "decoder.wasm")), "caller-owned decoder.wasm must be kept"
+assert open(os.path.join(shared_out, "decoder.wasm"), "rb").read() == b"\x00asm\x01\x00\x00\x00", "decoder.wasm untouched"
+assert not any(n.startswith(".invar") for n in os.listdir(shared_out)), "no build record inside the output dir"
+print("OK: shared web out dir cleaned of stale _headers, _redirects, and lg_web.wasm; decoder.wasm kept")
+
+rc, _, err = run_inproc(["web", "build", "--pkg", os.path.join(invar_root, "packages", "lg_web"), "--out", shared_out, "--prebuilt-wasm", lg_wasm_out, "--json"], discard_stdout=True)
+assert rc == 0, err
+assert not os.path.exists(os.path.join(shared_out, "my_web_app.wasm")), "stale my_web_app.wasm must be removed when lg_web is built again"
+assert os.path.isfile(os.path.join(shared_out, "lg_web.wasm")), "lg_web.wasm rebuilt"
+assert os.path.isfile(os.path.join(shared_out, "decoder.wasm")), "decoder.wasm still kept"
+print("OK: rebuilding lg_web removes my_web_app.wasm and still keeps decoder.wasm")
+
+# The caller makes the output dir again and puts their own _headers there: a file under a name an
+# earlier build wrote, but not its bytes, is the caller's and stays.
+shutil.rmtree(shared_out)
+os.makedirs(shared_out)
+open(os.path.join(shared_out, "_headers"), "wb").write(b"/*\n  X-Mine: 1\n")
+rc, _, err = run_inproc(["web", "build", "--pkg", web_dir, "--out", shared_out, "--prebuilt-wasm", my_web_wasm, "--json"], discard_stdout=True)
+assert rc == 0, err
+assert open(os.path.join(shared_out, "_headers"), "rb").read() == b"/*\n  X-Mine: 1\n", "caller _headers in a remade dir kept byte for byte"
+assert os.path.isfile(os.path.join(shared_out, "my_web_app.wasm")), "custom wasm built"
+print("OK: a caller _headers in a remade output dir is kept")
+
+# The same when the caller only rewrites a file invar wrote there.
+rc, _, err = run_inproc(["web", "build", "--pkg", os.path.join(invar_root, "packages", "lg_web"), "--out", shared_out, "--prebuilt-wasm", lg_wasm_out, "--json"], discard_stdout=True)
+assert rc == 0, err
+open(os.path.join(shared_out, "_headers"), "wb").write(b"/*\n  X-Mine: 2\n")
+rc, _, err = run_inproc(["web", "build", "--pkg", web_dir, "--out", shared_out, "--prebuilt-wasm", my_web_wasm, "--json"], discard_stdout=True)
+assert rc == 0, err
+assert open(os.path.join(shared_out, "_headers"), "rb").read() == b"/*\n  X-Mine: 2\n", "rewritten _headers kept"
+assert not os.path.exists(os.path.join(shared_out, "_redirects")), "untouched stale _redirects still removed"
+assert not os.path.exists(os.path.join(shared_out, "lg_web.wasm")), "untouched stale lg_web.wasm still removed"
+print("OK: a rewritten _headers is kept; untouched stale files are removed")
+
+# 2/3: BOOT_OUT customization + XSS/CSS guards (isolated copy of WEB_DIR so creating web/ never races with sibling blocks)
+boot_web_dir = os.path.join(tmp, "boot_web_app")
+shutil.copytree(web_dir, boot_web_dir)
+boot_out = os.path.join(tmp, "boot-custom-out")
+os.makedirs(os.path.join(boot_web_dir, "web"))
+open(os.path.join(boot_web_dir, "web", "icon.svg"), "w", encoding="utf-8").write(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#2563EB"/></svg>'
+)
+open(os.path.join(boot_web_dir, "web", "boot.json"), "w", encoding="utf-8").write(json.dumps({
+    "title": "Acme <Studio> & Co",
+    "subtitle": "Workspace",
+    "icon": "./icon.svg",
+    "accent": "#2563EB",
+    "bgLight": "#FFFFFF",
+    "bgDark": "#0B0D12",
+    "loadingText": "Fetching",
+    "startingText": "Warming GPU\u2026",
+    "errorTitle": "Launch failed",
+    "stoppedTitle": "Stopped <here>",
+    "retryText": "Try again",
+}, indent=2) + "\n")
+rc, out, err = run_inproc(["web", "build", "--pkg", boot_web_dir, "--out", boot_out, "--prebuilt-wasm", my_web_wasm, "--no-size-report", "--json"])
+assert rc == 0, err
+res = json.loads(out)
+assert res["ok"] is True, res
+assert res["gzip_bytes"] is None and res["brotli_bytes"] is None, f"--no-size-report must leave sizes null: {res}"
+assert res.get("boot_icon") == "boot-icon.svg", res
+assert os.path.isfile(os.path.join(boot_out, "boot-icon.svg")), "boot-icon.svg copied"
+idx = open(os.path.join(boot_out, "index.html"), encoding="utf-8").read()
+assert "<title>Acme &lt;Studio&gt; &amp; Co</title>" in idx, "escaped <title>"
+assert '<div id="boot-t">Acme &lt;Studio&gt; &amp; Co</div>' in idx, "escaped #boot-t"
+assert '<div id="boot-sub">Workspace</div>' in idx, "#boot-sub injected"
+assert '<div id="boot-m"><img src="./boot-icon.svg"' in idx, "#boot-m icon img"
+assert '<link rel="icon" href="./boot-icon.svg">' in idx, "favicon updated"
+assert "--ac:#2563EB" in idx and "--b:#FFFFFF" in idx and "--b:#0B0D12" in idx, "CSS theme vars injected"
+assert '<div id="boot-s">Fetching</div>' in idx and "Warming GPU\u2026" in idx, "custom stage labels"
+assert '<button id="boot-r" type="button">Try again</button>' in idx, "custom retry label"
+assert '"stoppedTitle":"Stopped <here>"' in idx, "custom stopped title in the boot config"
+
+# Secondary template injection guard: user title containing internal markers + XSS loadingText must stay escaped (single-pass).
+boot_xss = os.path.join(tmp, "boot_xss.json")
+open(boot_xss, "w", encoding="utf-8").write(json.dumps({
+    "title": "/*__INVAR_BOOT_CONFIG__*/{}",
+    "loadingText": "<img src=x onerror=alert(1)></script>",
+}, indent=2) + "\n")
+rc, out, err = run_inproc(["web", "build", "--pkg", boot_web_dir, "--out", boot_out, "--prebuilt-wasm", my_web_wasm, "--boot-config", boot_xss, "--no-size-report", "--json"])
+assert rc == 0, err
+res = json.loads(out)
+assert res["ok"] is True, res
+idx = open(os.path.join(boot_out, "index.html"), encoding="utf-8").read()
+assert '<div id="boot-t">/*__INVAR_BOOT_CONFIG__*/{}</div>' in idx, "literal marker in title kept intact without re-expansion"
+assert '<div id="boot-s">&lt;img src=x onerror=alert(1)&gt;&lt;/script&gt;</div>' in idx, "XSS escaped in HTML slot"
+assert "<img src=x onerror=" not in idx.split('<script type="module">')[0], "no raw HTML injection before script"
+assert '</script>"' not in idx, "script breakout escaped in JSON config"
+
+# CLI --title / --boot-accent override boot.json; invalid CSS colors (injection or 5-digit hex) must fail closed; valid CSS colors (transparent, var(--brand)) accepted; same-file --boot-icon & external --boot-config sibling icon both succeed.
+rc, _, _ = run_inproc(["web", "build", "--pkg", boot_web_dir, "--out", boot_out, "--prebuilt-wasm", my_web_wasm, "--boot-accent", "red;body{display:none}", "--json"], discard_stdout=True)
+assert rc != 0, "FAIL: invar web build should reject invalid --boot-accent CSS injection"
+rc, _, _ = run_inproc(["web", "build", "--pkg", boot_web_dir, "--out", boot_out, "--prebuilt-wasm", my_web_wasm, "--boot-accent", "#12345", "--json"], discard_stdout=True)
+assert rc != 0, "FAIL: invar web build should reject 5-digit hex #12345"
+for bad_color in ("inherit", "unset", "initial", "revert", "notacolor"):
+    rc, _, _ = run_inproc(["web", "build", "--pkg", boot_web_dir, "--out", boot_out, "--prebuilt-wasm", my_web_wasm, "--boot-bg-dark", bad_color, "--json"], discard_stdout=True)
+    assert rc != 0, f"FAIL: invar web build should reject CSS-wide/unknown color {bad_color}"
+rc, _, err = run_inproc(["web", "build", "--pkg", boot_web_dir, "--out", boot_out, "--prebuilt-wasm", my_web_wasm, "--title", "Override App", "--boot-accent", "var(--brand)", "--boot-bg-light", "transparent", "--no-size-report", "--json"])
+assert rc == 0, err
+idx = open(os.path.join(boot_out, "index.html"), encoding="utf-8").read()
+assert "<title>Override App</title>" in idx and '<div id="boot-t">Override App</div>' in idx
+assert "--ac:var(--brand)" in idx and "--b:transparent" in idx
+# Re-passing --boot-icon pointing at out_dir/boot-icon.svg must not crash with SameFileError.
+rc, out, err = run_inproc(["web", "build", "--pkg", boot_web_dir, "--out", boot_out, "--prebuilt-wasm", my_web_wasm, "--boot-icon", os.path.join(boot_out, "boot-icon.svg"), "--no-size-report", "--json"])
+assert rc == 0, err
+r = json.loads(out)
+assert r["ok"] is True and r.get("boot_icon") == "boot-icon.svg", r
+# External --boot-config outside pkg_dir referencing sibling ./ext-logo.svg must resolve cleanly.
+ext_boot = os.path.join(tmp, "ext-boot")
+os.makedirs(ext_boot)
+shutil.copy2(os.path.join(boot_web_dir, "web", "icon.svg"), os.path.join(ext_boot, "ext-logo.svg"))
+open(os.path.join(ext_boot, "boot.json"), "w", encoding="utf-8").write('{"title":"External Cfg","icon":"./ext-logo.svg"}\n')
+rc, out, err = run_inproc(["web", "build", "--pkg", boot_web_dir, "--out", boot_out, "--prebuilt-wasm", my_web_wasm, "--boot-config", os.path.join(ext_boot, "boot.json"), "--no-size-report", "--json"])
+assert rc == 0, err
+r = json.loads(out)
+assert r["ok"] is True and r.get("boot_icon") == "boot-icon.svg", r
+
+# Tier 2: custom <pkg>/web/index.html only substitutes explicit placeholders + wasm name, never clobbering bespoke SEO meta, nested #boot-t, or custom <noscript>.
+open(os.path.join(boot_web_dir, "web", "index.html"), "w", encoding="utf-8").write(
+    '<!doctype html><html><head><title>{{TITLE}}</title><meta name="description" content="My bespoke SEO"><link rel="icon" href="{{BOOT_ICON}}"></head><body><div id="boot-t"><div class="logo"></div><span>{{BOOT_TITLE}}</span></div><div data-wasm="{{WASM_URL}}"></div><noscript><p>Please <a href="/help">enable JS</a></p></noscript></body></html>\n'
+)
+rc, out, err = run_inproc(["web", "build", "--pkg", boot_web_dir, "--out", boot_out, "--prebuilt-wasm", my_web_wasm, "--title", 'Custom "Shell" & Co', "--no-size-report", "--json"])
+assert rc == 0, err
+res = json.loads(out)
+assert res["ok"] is True and res.get("boot_html", "").endswith("web/index.html"), res
+idx = open(os.path.join(boot_out, "index.html"), encoding="utf-8").read()
+assert "<title>Custom &quot;Shell&quot; &amp; Co</title>" in idx
+assert '<meta name="description" content="My bespoke SEO">' in idx, "Tier 2 bespoke meta preserved"
+assert '<div id="boot-t"><div class="logo"></div><span>Custom &quot;Shell&quot; &amp; Co</span></div>' in idx, "Tier 2 nested #boot-t preserved"
+assert '<noscript><p>Please <a href="/help">enable JS</a></p></noscript>' in idx, "Tier 2 bespoke noscript preserved"
+assert 'href="./boot-icon.svg"' in idx and 'data-wasm="./my_web_app.wasm"' in idx
+shutil.rmtree(os.path.join(boot_web_dir, "web"))
+
+# --precompress emits .gz (and .br when brotli is available) sidecars matching raw assets, and a rebuild without --precompress reconciles them away.
+rc, out, err = run_inproc(["web", "build", "--pkg", boot_web_dir, "--out", boot_out, "--prebuilt-wasm", my_web_wasm, "--precompress", "--json"])
+assert rc == 0, err
+res = json.loads(out)
+assert res["ok"] is True, res
+pf = res.get("precompress_files")
 assert isinstance(pf, list) and len(pf) > 0, res
-for rel in ('my_web_app.wasm', 'index.html', 'host.js', 'pion_host_bridge.mjs', 'pion_wasm_rt_web.min.mjs'):
-    gz = rel + '.gz'
-    assert gz in pf and os.path.isfile(os.path.join(out, gz)), f'missing {gz}: {pf}'
-    payload = open(os.path.join(out, gz), 'rb').read()
-    assert payload[4:8] == bytes(4) and payload[9] == 255, f'non-portable gzip header on {rel}'
-    assert gzip.decompress(payload) == open(os.path.join(out, rel), 'rb').read(), f'gz mismatch on {rel}'
-if shutil.which('brotli') and res.get('brotli_bytes') is not None:
-    for rel in ('my_web_app.wasm', 'index.html', 'host.js'):
-        br = rel + '.br'
-        assert br in pf and os.path.isfile(os.path.join(out, br)), f'missing {br}: {pf}'
-        dec = subprocess.check_output(['brotli', '-dc', os.path.join(out, br)])
-        assert dec == open(os.path.join(out, rel), 'rb').read(), f'br mismatch on {rel}'
-" "$TMP/boot_precompress.json" "$BOOT_OUT"
-    "$INVAR" web build --pkg "$BOOT_WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --no-size-report --json > "$TMP/boot_no_precompress.json"
-    assert_py "
-import json, os, sys
-res = json.load(open(sys.argv[1]))
-out = sys.argv[2]
-assert res['ok'] is True and 'precompress_files' not in res, res
-assert 'my_web_app.wasm.gz' in res.get('stale_removed', []), res
-assert not os.path.exists(os.path.join(out, 'my_web_app.wasm.gz'))
-assert not os.path.exists(os.path.join(out, 'index.html.gz'))
-assert not os.path.exists(os.path.join(out, 'my_web_app.wasm.br'))
-" "$TMP/boot_no_precompress.json" "$BOOT_OUT"
+for rel in ("my_web_app.wasm", "index.html", "host.js", "pion_host_bridge.mjs", "pion_wasm_rt_web.min.mjs"):
+    gz = rel + ".gz"
+    assert gz in pf and os.path.isfile(os.path.join(boot_out, gz)), f"missing {gz}: {pf}"
+    payload = open(os.path.join(boot_out, gz), "rb").read()
+    assert payload[4:8] == bytes(4) and payload[9] == 255, f"non-portable gzip header on {rel}"
+    assert gzip.decompress(payload) == open(os.path.join(boot_out, rel), "rb").read(), f"gz mismatch on {rel}"
+if shutil.which("brotli") and res.get("brotli_bytes") is not None:
+    for rel in ("my_web_app.wasm", "index.html", "host.js"):
+        br = rel + ".br"
+        assert br in pf and os.path.isfile(os.path.join(boot_out, br)), f"missing {br}: {pf}"
+        dec = subprocess.check_output(["brotli", "-dc", os.path.join(boot_out, br)])
+        assert dec == open(os.path.join(boot_out, rel), "rb").read(), f"br mismatch on {rel}"
+rc, out, err = run_inproc(["web", "build", "--pkg", boot_web_dir, "--out", boot_out, "--prebuilt-wasm", my_web_wasm, "--no-size-report", "--json"])
+assert rc == 0, err
+res = json.loads(out)
+assert res["ok"] is True and "precompress_files" not in res, res
+assert "my_web_app.wasm.gz" in res.get("stale_removed", []), res
+assert not os.path.exists(os.path.join(boot_out, "my_web_app.wasm.gz"))
+assert not os.path.exists(os.path.join(boot_out, "index.html.gz"))
+assert not os.path.exists(os.path.join(boot_out, "my_web_app.wasm.br"))
 
-    # Security: invalid multi-segment pkg_name and existing output symlinks must be rejected cleanly.
-    BAD_PKG_DIR="$TMP/bad_pkg"
-    mkdir -p "$BAD_PKG_DIR/src"
-    printf 'name = "../escape"\n' > "$BAD_PKG_DIR/pion.toml"
-    if "$INVAR" web build --pkg "$BAD_PKG_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --precompress --json >/dev/null 2>&1; then
-      echo "FAIL: invar web build should reject traversal pkg_name ../escape" >&2
-      exit 1
-    fi
-    SYM_TARGET="$TMP/sym_target.txt"
-    printf 'DO_NOT_TOUCH\n' > "$SYM_TARGET"
-    ln -sf "$SYM_TARGET" "$BOOT_OUT/my_web_app.wasm.gz"
-    if "$INVAR" web build --pkg "$BOOT_WEB_DIR" --out "$BOOT_OUT" --prebuilt-wasm "$MY_WEB_WASM" --precompress --json >/dev/null 2>&1; then
-      echo "FAIL: invar web build --precompress should refuse writing to existing symlink sidecar" >&2
-      exit 1
-    fi
-    test "$(cat "$SYM_TARGET")" = "DO_NOT_TOUCH"
-    rm -f "$BOOT_OUT/my_web_app.wasm.gz"
-    echo "OK: web boot customization & --precompress (--title escaping, XSS guard, Tier 1/2, .gz/.br sidecars + reconciliation + traversal/symlink guard)"
-  ) > "$TMP/log_step8b_boot.txt" 2>&1 &
-  PID_8B_BOOT=$!
+# Security: invalid multi-segment pkg_name and existing output symlinks must be rejected cleanly.
+bad_pkg_dir = os.path.join(tmp, "bad_pkg")
+os.makedirs(os.path.join(bad_pkg_dir, "src"))
+open(os.path.join(bad_pkg_dir, "pion.toml"), "w", encoding="utf-8").write('name = "../escape"\n')
+rc, _, _ = run_inproc(["web", "build", "--pkg", bad_pkg_dir, "--out", boot_out, "--prebuilt-wasm", my_web_wasm, "--precompress", "--json"], discard_stdout=True)
+assert rc != 0, "FAIL: invar web build should reject traversal pkg_name ../escape"
+sym_target = os.path.join(tmp, "sym_target.txt")
+open(sym_target, "w", encoding="utf-8").write("DO_NOT_TOUCH\n")
+os.symlink(sym_target, os.path.join(boot_out, "my_web_app.wasm.gz"))
+rc, _, _ = run_inproc(["web", "build", "--pkg", boot_web_dir, "--out", boot_out, "--prebuilt-wasm", my_web_wasm, "--precompress", "--json"], discard_stdout=True)
+assert rc != 0, "FAIL: invar web build --precompress should refuse writing to existing symlink sidecar"
+assert open(sym_target, "r", encoding="utf-8").read() == "DO_NOT_TOUCH\n"
+os.unlink(os.path.join(boot_out, "my_web_app.wasm.gz"))
+print("OK: web boot customization & --precompress (--title escaping, XSS guard, Tier 1/2, .gz/.br sidecars + reconciliation + traversal/symlink guard)")
 
-  # 3/3: Parallel invar web build processes targeting distinct output dirs must never clobber each
-  # other's dist-state records (regression guard for per-dir state files).
-  (
-    set -euo pipefail
-    CONC_BASE="$TMP/concurrent-dist-out"
-    mkdir -p "$CONC_BASE"
-    CONC_PIDS=()
-    for i in 1 2 3 4; do
-      (
-        set -euo pipefail
-        d="$CONC_BASE/out_$i"
-        "$INVAR" web build --pkg "$ROOT/packages/lg_web" --out "$d" --prebuilt-wasm "$LG_WASM_OUT" --json >/dev/null
-        "$INVAR" web build --pkg "$WEB_DIR" --out "$d" --prebuilt-wasm "$MY_WEB_WASM" --json >/dev/null
-        test ! -e "$d/lg_web.wasm"
-        test ! -e "$d/_headers"
-        test -f "$d/my_web_app.wasm"
-        "$INVAR" web build --pkg "$ROOT/packages/lg_web" --out "$d" --prebuilt-wasm "$LG_WASM_OUT" --json >/dev/null
-        test ! -e "$d/my_web_app.wasm"
-        test -f "$d/lg_web.wasm"
-      ) &
-      CONC_PIDS+=($!)
-    done
-    for p in "${CONC_PIDS[@]}"; do
-      wait "$p"
-    done
-    echo "OK: concurrent per-dir web dist state (4 parallel workers)"
-  ) > "$TMP/log_step8b_conc.txt" 2>&1 &
-  PID_8B_CONC=$!
+# 3/3: Parallel invar web build processes targeting distinct output dirs must never clobber each
+# other's dist-state records (regression guard for per-dir state files).
+conc_base = os.path.join(tmp, "concurrent-dist-out")
+os.makedirs(conc_base)
+lg_web_pkg = os.path.join(invar_root, "packages", "lg_web")
 
-  S8B_FAIL=0
-  wait "$PID_8B_SHARED" || S8B_FAIL=1
-  wait "$PID_8B_BOOT" || S8B_FAIL=1
-  wait "$PID_8B_CONC" || S8B_FAIL=1
-  cat "$TMP/log_step8b_shared.txt" "$TMP/log_step8b_boot.txt" "$TMP/log_step8b_conc.txt"
-  exit "$S8B_FAIL"
-) || S8B_MAIN_FAIL=1
+def _conc_worker(i, err_q=None):
+    try:
+        d = os.path.join(conc_base, f"out_{i}")
+        for args in (
+            ["web", "build", "--pkg", lg_web_pkg, "--out", d, "--prebuilt-wasm", lg_wasm_out, "--json"],
+            ["web", "build", "--pkg", web_dir, "--out", d, "--prebuilt-wasm", my_web_wasm, "--json"],
+        ):
+            rc, _, err = run_inproc(args, discard_stdout=True)
+            assert rc == 0, f"worker {i} failed {args}: {err}"
+        assert not os.path.exists(os.path.join(d, "lg_web.wasm"))
+        assert not os.path.exists(os.path.join(d, "_headers"))
+        assert os.path.isfile(os.path.join(d, "my_web_app.wasm"))
+        rc, _, err = run_inproc(["web", "build", "--pkg", lg_web_pkg, "--out", d, "--prebuilt-wasm", lg_wasm_out, "--json"], discard_stdout=True)
+        assert rc == 0, f"worker {i} rebuild failed: {err}"
+        assert not os.path.exists(os.path.join(d, "my_web_app.wasm"))
+        assert os.path.isfile(os.path.join(d, "lg_web.wasm"))
+    except BaseException as exc:
+        if err_q is not None:
+            err_q.put((i, repr(exc)))
+        raise
+
+if "fork" in multiprocessing.get_all_start_methods():
+    ctx = multiprocessing.get_context("fork")
+    err_q = ctx.Queue()
+    procs = [ctx.Process(target=_conc_worker, args=(i, err_q)) for i in (1, 2, 3, 4)]
+    sys.stdout.flush()
+    sys.stderr.flush()
+    for p in procs:
+        p.start()
+    for p in procs:
+        p.join()
+    errs = []
+    while not err_q.empty():
+        errs.append(err_q.get())
+    assert not errs and all(p.exitcode == 0 for p in procs), f"concurrent workers failed: {errs} {[p.exitcode for p in procs]}"
+else:
+    def _conc_subproc(i):
+        d = os.path.join(conc_base, f"out_{i}")
+        for args in (
+            ["web", "build", "--pkg", lg_web_pkg, "--out", d, "--prebuilt-wasm", lg_wasm_out, "--json"],
+            ["web", "build", "--pkg", web_dir, "--out", d, "--prebuilt-wasm", my_web_wasm, "--json"],
+        ):
+            rc, _, err = run_subproc(args, discard_stdout=True)
+            assert rc == 0, f"worker {i} failed {args}: {err}"
+        assert not os.path.exists(os.path.join(d, "lg_web.wasm"))
+        assert not os.path.exists(os.path.join(d, "_headers"))
+        assert os.path.isfile(os.path.join(d, "my_web_app.wasm"))
+        rc, _, err = run_subproc(["web", "build", "--pkg", lg_web_pkg, "--out", d, "--prebuilt-wasm", lg_wasm_out, "--json"], discard_stdout=True)
+        assert rc == 0, f"worker {i} rebuild failed: {err}"
+        assert not os.path.exists(os.path.join(d, "my_web_app.wasm"))
+        assert os.path.isfile(os.path.join(d, "lg_web.wasm"))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(_conc_subproc, (1, 2, 3, 4)))
+print("OK: concurrent per-dir web dist state (4 parallel workers)")
+PY
+) > "$TMP/log_step8b.txt" 2>&1 || S8B_MAIN_FAIL=1
 
 wait "$PID_8B_SITE_PARITY" || S8B_MAIN_FAIL=1
 wait "$PID_8B_PYUNIT" || S8B_MAIN_FAIL=1
-cat "$TMP/log_step8b_site_parity.txt" "$TMP/log_step8b_pyunit.txt"
+cat "$TMP/log_step8b.txt" "$TMP/log_step8b_site_parity.txt" "$TMP/log_step8b_pyunit.txt"
 exit "$S8B_MAIN_FAIL"
 ) > "$TMP/log_step7_8b.txt" 2>&1 &
 PID_STEP7_8B=$!
@@ -1811,7 +1815,7 @@ PID_STEP7_8B=$!
   SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-step8c ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
   echo "=== 8c. invar web build --opt (no double wasm-opt, fallback, accurate status) & optional esbuild JS minification ==="
   python3 -B - "$INVAR" "$ROOT" <<'PY'
-import concurrent.futures, hashlib, json, os, runpy, shutil, stat, subprocess, sys, tempfile
+import contextlib, hashlib, io, json, os, runpy, shutil, stat, subprocess, sys, tempfile
 
 invar_cli, invar_root = sys.argv[1], sys.argv[2]
 orig_js_files = ("host.js", "host_webgpu.js", "pion_host_bridge.mjs", "pion_wasm_rt_web.min.mjs")
@@ -1823,14 +1827,24 @@ def write_exec(path, body):
         f.write(body)
     os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
-def run_cli(args, env):
-    p = subprocess.run([sys.executable, invar_cli, *args], capture_output=True, text=True, env=env)
-    return p.returncode, json.loads(p.stdout), p.stderr
-
 # Exercise the dev-only imports and MIME setup without opening a listening socket.
 from unittest.mock import patch
 cli = runpy.run_path(invar_cli)
 main = cli["main"]
+
+def run_cli(args, env, subprocess_mode=False):
+    if subprocess_mode:
+        p = subprocess.run([sys.executable, invar_cli, *args], capture_output=True, text=True, env=env)
+        return p.returncode, json.loads(p.stdout), p.stderr
+    out_buf = io.StringIO()
+    err_buf = io.StringIO()
+    with patch.dict(os.environ, env, clear=True), \
+            contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+        try:
+            rc = main(args)
+        except SystemExit as e:
+            rc = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+    return rc, json.loads(out_buf.getvalue()), err_buf.getvalue()
 with patch.dict(main.__globals__, _web_build_impl=lambda *a, **kw: {"ok": True}), \
         patch("http.server.ThreadingHTTPServer") as server:
     assert main(["web", "dev", "--port", "8172"]) == 0
@@ -1935,7 +1949,8 @@ shutil.copy2(args[out_i - 1], args[out_i + 1])
         e1["PION_WASM_OPT"] = wopt_spy
         e1["WOPT_SPY_LOG"] = log1
         e1["PION_CACHE_DIR"] = os.path.join(td, "cas_rel_opt")
-        rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", os.path.join(td, "out_rel_opt"), "--opt", "--no-minify-js", "--json"], e1)
+        # Real subprocess CLI smoke (entrypoint, env propagation, JSON stdout, exit code 0)
+        rc, d, _ = run_cli(["web", "build", "--pkg", tiny_pkg, "--out", os.path.join(td, "out_rel_opt"), "--opt", "--no-minify-js", "--json"], e1, subprocess_mode=True)
         assert rc == 0 and d["ok"] is True, f"release --opt failed: {d}"
         assert d["wasm_opt_ran"] is True and d["wasm_opt_by"] == "pionc" and "wasm_opt_skipped" not in d, f"bad release --opt status: {d}"
         calls = open(log1, encoding="utf-8").read().splitlines()
@@ -2023,53 +2038,44 @@ shutil.copy2(args[out_i - 1], args[out_i + 1])
         old_calls = open(wopt_old_log, encoding="utf-8").read().splitlines()
         assert len(old_calls) == 2 and "one-caller-inline-max-function-size" not in old_calls[1] and "--skip-pass" not in old_calls[1], f"unexpected old fallback calls: {old_calls}"
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-        f5a = pool.submit(case5a_dbg_plain)
-        f1 = pool.submit(case1_rel_opt)
-        f2 = pool.submit(case2_rel_def)
-        f3 = pool.submit(case3_no_opt)
-        f4 = pool.submit(case4_missing_opt)
+    # Run sequentially in-process so os.environ / stdout / stderr redirection is race-free
+    # (all pionc calls on tiny_wasm total ~0.3s).
+    case5a_dbg_plain()
+    case1_rel_opt()
+    my_web_wasm = case2_rel_def()
+    case3_no_opt()
+    case4_missing_opt()
 
-        # A SIMD input can require explicit validation features even without a target_features section.
-        optimize = cli["_run_wasm_opt"]
-        simd = os.path.join(td, "simd.wasm")
-        # () -> v128, returning i32x4.splat(0)
-        module = bytes.fromhex("0061736d01000000 0105016000017b 03020100 0a080106004100fd110b")
-        open(simd, "wb").write(module)
-        simd_opt = os.path.join(td, "wasm-opt-simd")
-        write_exec(simd_opt, f"""#!{sys.executable}
+    # A SIMD input can require explicit validation features even without a target_features section.
+    optimize = cli["_run_wasm_opt"]
+    simd = os.path.join(td, "simd.wasm")
+    # () -> v128, returning i32x4.splat(0)
+    module = bytes.fromhex("0061736d01000000 0105016000017b 03020100 0a080106004100fd110b")
+    open(simd, "wb").write(module)
+    simd_opt = os.path.join(td, "wasm-opt-simd")
+    write_exec(simd_opt, f"""#!{sys.executable}
 import sys, shutil
 if '--enable-simd' not in sys.argv:
     sys.exit('[wasm-validator error in function 0] all used features should be allowed')
 i = sys.argv.index('-o')
 shutil.copyfile(sys.argv[i - 1], sys.argv[i + 1])
 """)
-        ok, err = optimize(simd_opt, simd)
-        assert ok and open(simd, "rb").read() == module, err
-        write_exec(simd_opt, f"""#!{sys.executable}
+    ok, err = optimize(simd_opt, simd)
+    assert ok and open(simd, "rb").read() == module, err
+    write_exec(simd_opt, f"""#!{sys.executable}
 import sys
 sys.exit('[wasm-validator error in function 0] invalid module')
 """)
-        ok, err = optimize(simd_opt, simd)
-        assert not ok and "invalid module" in err and open(simd, "rb").read() == module
-        real_opt = shutil.which("wasm-opt") or shutil.which("moon-wasm-opt")
-        if real_opt:
-            ok, err = optimize(real_opt, simd)
-            assert ok, err
+    ok, err = optimize(simd_opt, simd)
+    assert not ok and "invalid module" in err and open(simd, "rb").read() == module
+    real_opt = shutil.which("wasm-opt") or shutil.which("moon-wasm-opt")
+    if real_opt:
+        ok, err = optimize(real_opt, simd)
+        assert ok, err
 
-        # Once cas_dbg is warmed by 5a, fan out 5b, 6a, 6b concurrently on the same pool.
-        f5a.result()
-        f5b = pool.submit(case5b_dbg_opt)
-        f6a = pool.submit(case6a_dbg_mid)
-        f6b = pool.submit(case6b_dbg_old)
-
-        f1.result()
-        my_web_wasm = f2.result()
-        f3.result()
-        f4.result()
-        f5b.result()
-        f6a.result()
-        f6b.result()
+    case5b_dbg_opt()
+    case6a_dbg_mid()
+    case6b_dbg_old()
 
     # 7. Fail-closed invalid PION_WASM_OPT on --debug --opt leaves existing out_dir untouched
     e7 = base_env.copy()
@@ -2208,7 +2214,8 @@ open(out, 'w', encoding='utf-8').write('/*partial*/\\n')
     e_doc["INVAR_ESBUILD"] = esb_spy
     rc, d, _ = run_cli(["doctor", "--json"], e_doc)
     assert rc == 0 and d["ok"] is True and d["web"]["wasm_opt"] == wopt_spy and d["web"]["esbuild"] == esb_spy, f"doctor valid overrides failed: {d}"
-    rc, d, _ = run_cli(["doctor", "--json"], e_bad_esb)
+    # Real subprocess CLI smoke (non-zero exit code + JSON error report)
+    rc, d, _ = run_cli(["doctor", "--json"], e_bad_esb, subprocess_mode=True)
     assert rc != 0 and d["ok"] is False and any("INVAR_ESBUILD" in x for x in d["issues"]), f"doctor invalid INVAR_ESBUILD failed: {d}"
 
     # Verify INVAR_ROOT/web/* sources were never modified
