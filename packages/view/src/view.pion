@@ -11191,8 +11191,8 @@ fn Tree::menu_at_handed(
 /// The keyboard asking for a context menu on node `id` at `at` (ContextMenu / Shift+F10): walks from `id` outward to
 /// the first node that asks for one (View::on_menu), stopping at an old-view host, a modal boundary, or the root (never
 /// firing on a dead, disabled, leaving, or modal-obscured node). When `anchor_pt` is given with finite window
-/// coordinates (e.g. a focused text field's caret), anchors there clamped to the anchor node's laid-out box; otherwise
-/// anchors at `id`'s laid-out center (falling back to the handling node's box if `id` has zero size), converting into
+/// coordinates (e.g. a focused text field's caret), anchors there clamped to the anchor node's drawn box; otherwise
+/// anchors at `id`'s drawn center (falling back to the handling node's box if `id` has zero size), converting into
 /// the handler's local coordinates as one event at `at`; returns true when a handler ran. `by`: the keyboard's
 /// (MenuBy::Keys) unless said; MenuBy::Asked where code or an assistive technology asks for that node's menu.
 pub fn Tree::menu_for(self : Tree, id : NodeId, at : Double, anchor_pt? : Option[(Double, Double)], by? : MenuBy) -> Bool {
@@ -11220,7 +11220,7 @@ pub fn Tree::menu_for(self : Tree, id : NodeId, at : Double, anchor_pt? : Option
             } else {
               i
             }
-            let (ax, ay, as_) = self.placed(anchor)
+            let (ax, ay, as_) = self.placed(anchor, drawn=true)
             let aw = self.nodes[anchor].flex.width * as_
             let ah = self.nodes[anchor].flex.height * as_
             let (wx, wy) = match anchor_pt {
@@ -11234,7 +11234,7 @@ pub fn Tree::menu_for(self : Tree, id : NodeId, at : Double, anchor_pt? : Option
               }
               _ => (ax + aw * 0.5, ay + ah * 0.5)
             }
-            let (nx, ny, ns) = self.placed(i)
+            let (nx, ny, ns) = self.placed(i, drawn=true)
             let lx = if ns > 0.0 { (wx - nx) / ns } else { 0.0 }
             let ly = if ns > 0.0 { (wy - ny) / ns } else { 0.0 }
             let menu = Menu::{ x: lx, y: ly, wx: wx, wy: wy, at: t, by }
@@ -11581,7 +11581,7 @@ fn Tree::wheel_at_body(self : Tree, x : Double, y : Double, dx : Double, dy : Do
       // (what declined this wheel already, asked first: Tree::wheel_hit_fast)
       if n.interact.input.extra.wheel_said == said && n.interact.input.extra.on_wheel is Some(f) && id != declined {
         theirs = true
-        let (nx, ny, ns) = self.placed(id.at)
+        let (nx, ny, ns) = self.placed(id.at, drawn=true)
         if wheel_asked(f, Wheel::{ x: (x - nx) / ns, y: (y - ny) / ns, wx: x, wy: y, dx: dx, dy: dy, mods: mods, at: t, w: n.flex.width, h: n.flex.height }) {
           wheel_last.took_at = id.at
           wheel_last.took_gen = id.gen
@@ -11670,7 +11670,7 @@ fn Tree::wheel_hit_fast(self : Tree, x : Double, y : Double, dx : Double, dy : D
   }
   // (where it is drawn now as when kept: what holds it scrolled by its offset alone, a fling going on in what holds it,
   // moves it with no pass made, Tree::projected)
-  let (nx, ny, ns) = self.placed(took.at)
+  let (nx, ny, ns) = self.placed(took.at, drawn=true)
   guard nx == self.wheel_hit_took_x && ny == self.wheel_hit_took_y && ns == self.wheel_hit_took_s else {
     self.wheel_hit_valid = false
     return WheelFast::Walk
@@ -11713,7 +11713,7 @@ fn Tree::wheel_hit_keep(self : Tree, x : Double, y : Double, hits : Array[NodeId
   self.wheel_hit_found = found
   self.wheel_hit_took = took
   self.wheel_hit_took_said = n.interact.input.extra.wheel_said
-  let (tx, ty, ts) = self.placed(took.at)
+  let (tx, ty, ts) = self.placed(took.at, drawn=true)
   self.wheel_hit_took_x = tx
   self.wheel_hit_took_y = ty
   self.wheel_hit_took_s = ts
@@ -12020,7 +12020,7 @@ fn Tree::asked_at(self : Tree, x : Double, y : Double, at : Double, takes : (Nod
       if takes(i) && !self.pressless_at(i) {
         asked.v = true
         took.v = i
-        let (nx, ny, ns) = self.placed(i)
+        let (nx, ny, ns) = self.placed(i, drawn=true)
         then(n, (x - nx) / ns, (y - ny) / ns, t)
         break
       }
@@ -12150,6 +12150,8 @@ pub struct Drag {
   /// Consecutive primary presses (1, 2, 3, ...), fixed from Down through Moved and Up.
   /// Zero for Off and for other fingers.
   pub clicks : Int
+  /// Local to the placed box, excluding drawn_off. Use wx and wy to track
+  /// the hand or measure motion while the node itself moves.
   pub x : Double
   pub y : Double
   pub at : Double

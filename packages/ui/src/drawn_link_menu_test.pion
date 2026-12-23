@@ -1,0 +1,77 @@
+import "signals"
+import "text"
+import "view"
+
+test "drawn event: a link menu stays at the hand on the shifted line" {
+  let off = signals::signal((0.0, 0.0))
+  let spans = [text::link("Open", "docs"), text::plain(" the guide")]
+  let shown : Array[(String, Double, Double, Double)] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(v) {
+      v.size(160.0, 30.0).drawn_off(off)
+      v.words_runs(spans, look=view::WordsLook::of(16.0, wrap=false))
+      runs_links(v, fn() { spans }, fn(_) { }, hold=fn(href, r) { shown.push((href, r.0, r.1, r.3)) })
+    })
+  }, w=300.0, h=100.0, platform=0, pointing=Pointing::Mouse)
+  t.frame()
+  t.right_click(8.0, 8.0)
+  t.frame()
+  debug_assert(shown.length() == 1, "original link")
+  off.set((80.0, 20.0))
+  t.frame()
+  t.right_click(88.0, 28.0)
+  t.frame()
+  debug_assert(shown.length() == 2 && shown[1].0 == "docs", "shifted link")
+  debug_assert(shown[1].1 == 88.0 && shown[1].2 == shown[0].2 + 20.0 && shown[1].3 == shown[0].3, "shifted line in window")
+  t.dispose()
+}
+
+fn shifted_link_press(mouse : Bool, hold : Bool) -> Unit {
+  let off = signals::signal((0.0, 0.0))
+  let spans = [text::link("Open", "docs"), text::plain(" the guide")]
+  let opened : Array[String] = []
+  let shown : Array[(String, Double, Double, Double)] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(parent) {
+      parent.size(160.0, 30.0).drawn_off(off)
+      parent.box(fn(v) {
+        v.size(160.0, 30.0).words_runs(spans, look=view::WordsLook::of(16.0, wrap=false))
+        runs_links(v, fn() { spans }, fn(href) { opened.push(href) }, hold=fn(href, r) { shown.push((href, r.0, r.1, r.3)) })
+      })
+    })
+  }, w=300.0, h=100.0, platform=0, pointing=if mouse { Pointing::Mouse } else { Pointing::Finger })
+  let press = fn(x : Double, y : Double) {
+    if mouse {
+      t.tap(x, y)
+    } else {
+      t.touch(0, x, y)
+      t.run_for(if hold { long_press_ms + 50.0 } else { 50.0 })
+      t.touch(2, x, y)
+    }
+    t.frame()
+  }
+  t.frame()
+  press(8.0, 8.0)
+  off.set((80.0, 20.0))
+  t.frame()
+  press(88.0, 28.0)
+  t.dispose()
+  if hold {
+    debug_assert(opened.is_empty() && shown.length() == 2 && shown[1].0 == "docs", "hold without a tap")
+    debug_assert(shown[1].1 == 88.0 && shown[1].2 == shown[0].2 + 20.0 && shown[1].3 == shown[0].3, "line follows its holder")
+  } else {
+    debug_assert(shown.is_empty() && opened.length() == 2 && opened[0] == "docs" && opened[1] == "docs", "both presses open the link")
+  }
+}
+
+test "drawn event: tap a link in a shifted paragraph" {
+  shifted_link_press(false, false)
+}
+
+test "drawn event: hold a link in a shifted paragraph" {
+  shifted_link_press(false, true)
+}
+
+test "drawn event: click a link in a shifted paragraph" {
+  shifted_link_press(true, false)
+}

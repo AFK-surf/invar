@@ -48,13 +48,17 @@ pub fn runs_links(v : view::View, runs : () -> Array[text::Run], tap : (String) 
       ""
     }
   }
-  // (the piece's line at `at` across it, in the window: where it is drawn, as tall as it is drawn there, 0 wide, so
-  // what is opened of it stands under the words the hand is on, not at the start of a piece that runs a line long)
-  let in_window = fn(p : (Int, Double, Double, Double, Double), at : Double) {
-    let (x, y, w, _) = v.rect()
+  // Drag tracks movement relative to layout. Find the link under the window point
+  // in the drawn box, even if a holder has moved since the press.
+  let under_hand = fn(d : view::Drag) -> Option[(Int, Double, Double)] {
+    guard v.tree.drawn_bounds(v.id(), drawn=true) is Some((x, y, w, _)) else { return None }
     let lw = v.placed_now().2
-    let s = if lw > 0.0 { w / lw } else { 1.0 }
-    (x + at * s, y + p.2 * s, 0.0, (p.4 - p.2) * s)
+    guard lw > 0.0 && w > 0.0 else { return None }
+    let s = w / lw
+    match piece_at((d.wx - x) / s, (d.wy - y) / s) {
+      Some(p) => Some((p.0, y + p.2 * s, (p.4 - p.2) * s))
+      Option::None => None
+    }
   }
   // (a finger taken where its links' pieces are alone)
   v.takes(fn(_, _, _) { collections::arr_map(pieces(), fn(p) { (p.1, p.2, p.3, p.4) }) })
@@ -68,8 +72,8 @@ pub fn runs_links(v : view::View, runs : () -> Array[text::Run], tap : (String) 
   // (held: no tap of it as it is let go)
   let was_held = signals::ref_new(false)
   let told = fn(d : view::Drag, f : (Int, (Double, Double, Double, Double)) -> Unit) {
-    match piece_at(d.x, d.y) {
-      Some(p) => f(p.0, in_window(p, d.x))
+    match under_hand(d) {
+      Some((k, top, height)) => f(k, (d.wx, top, 0.0, height))
       Option::None => ()
     }
   }
@@ -93,7 +97,7 @@ pub fn runs_links(v : view::View, runs : () -> Array[text::Run], tap : (String) 
   }
   v.gesture(touch_slop(), press=fn(d) {
     was_held.v = false
-    match piece_at(d.x, d.y) {
+    match under_hand(d) {
       Some(p) => held.set(p.0)
       Option::None => ()
     }
@@ -107,7 +111,7 @@ pub fn runs_links(v : view::View, runs : () -> Array[text::Run], tap : (String) 
       view::DragIs::Up => {
         // (a mouse's click let go on the link it went down on, however long held: as a tap)
         if pointing() is Pointing::Mouse && !was_held.v {
-          match piece_at(d.x, d.y) {
+          match under_hand(d) {
             Some(p) if p.0 == held.untracked() => tap(href(p.0))
             _ => ()
           }
@@ -123,7 +127,10 @@ pub fn runs_links(v : view::View, runs : () -> Array[text::Run], tap : (String) 
     Some(f) =>
     v.on_menu(fn(m) {
       match piece_at(m.x, m.y) {
-        Some(p) => f(href(p.0), in_window(p, m.x))
+        Some(p) => {
+          let s = v.drawn_scale()
+          f(href(p.0), (m.wx, m.wy + (p.2 - m.y) * s, 0.0, (p.4 - p.2) * s))
+        }
         Option::None => leave_menu_to_host()
       }
     })

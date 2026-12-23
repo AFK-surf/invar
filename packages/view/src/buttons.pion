@@ -286,7 +286,7 @@ fn Tree::buttons_tell(self : Tree, id : NodeId, went : ButtonWent, button : Int,
     guard self.alive_id(id) else { return }
     match self.buttons_of(id.at) {
       Some(f) => {
-        let (nx, ny, ns) = self.placed(id.at)
+        let (nx, ny, ns) = self.placed(id.at, drawn=true)
         f(Buttons::{ went: went, button: button, held: held, x: (x - nx) / ns, y: (y - ny) / ns, wx: x, wy: y, at: t })
       }
       Option::None => ()

@@ -1,0 +1,165 @@
+import "signals"
+
+test "drawn event: pointer menu lands on the drawn point" {
+  let t = Tree::new(fn(_) { () })
+  let seen : Array[Menu] = []
+  t.root().box(fn(v) {
+    v.size(40.0, 40.0).drawn_off((60.0, 10.0)).on_menu(fn(m) { seen.push(m) })
+  })
+  t.frame(200.0, 100.0, now=0.0)
+  debug_assert(t.menu_at(75.0, 30.0, 1.0), "menu")
+  let m = seen[0]
+  debug_assert(m.x == 15.0 && m.y == 20.0 && m.wx == 75.0 && m.wy == 30.0, "local and window")
+  t.dispose()
+}
+
+test "drawn event: a parent opens a keyboard menu at the drawn child or caret" {
+  let t = Tree::new(fn(_) { () })
+  let seen : Array[Menu] = []
+  let parent = t.root().box(fn(v) {
+    v.size(120.0, 80.0).drawn_off((20.0, 10.0)).on_menu(fn(m) { seen.push(m) })
+  })
+  let child = parent.box(fn(v) { v.size(40.0, 40.0).drawn_off((40.0, 10.0)) })
+  t.frame(200.0, 100.0, now=0.0)
+  debug_assert(t.menu_for(child.id(), 1.0), "keyboard")
+  let m = seen[0]
+  debug_assert(m.wx == 80.0 && m.wy == 40.0 && m.x == 60.0 && m.y == 30.0, "child centre")
+  debug_assert(t.menu_for(child.id(), 2.0, anchor_pt=Some((110.0, 25.0))), "caret")
+  let caret = seen[1]
+  debug_assert(caret.wx == 100.0 && caret.wy == 25.0 && caret.x == 80.0 && caret.y == 15.0, "clamped inside child")
+  t.dispose()
+}
+
+test "drawn event: a wheel burst follows a shifted target" {
+  let t = Tree::new(fn(_) { () })
+  let off = signals::signal((60.0, 10.0))
+  let seen : Array[Wheel] = []
+  t.root().box(fn(v) {
+    v.size(40.0, 40.0).drawn_off(off).on_wheel(fn(w) { seen.push(w) })
+  })
+  t.frame(200.0, 100.0, now=0.0)
+  debug_assert(t.wheel_at(75.0, 30.0, 1.0, -2.0, 0, 1.0), "walk")
+  debug_assert(t.wheel_at_unlaid(75.0, 30.0, 1.0, -2.0, 0, 2.0), "burst")
+  off.set((65.0, 20.0))
+  debug_assert(t.wheel_at_unlaid(75.0, 30.0, 1.0, -2.0, 0, 3.0), "shifted")
+  debug_assert(seen.length() == 3, "once per sample")
+  for i, w in seen {
+    let xy = if i == 2 { (10.0, 10.0) } else { (15.0, 20.0) }
+    debug_assert((w.x, w.y) == xy, "wheel sample \{i} at \{w.x}, \{w.y}")
+    debug_assert(w.wx == 75.0 && w.wy == 30.0 && w.dx == 1.0 && w.dy == -2.0, "window and deltas")
+  }
+  t.dispose()
+}
+
+test "drawn event: secondary and middle buttons use the same coordinates while held" {
+  let t = Tree::new(fn(_) { () })
+  let seen : Array[Buttons] = []
+  t.root().box(fn(v) {
+    v.size(40.0, 40.0).drawn_off((60.0, 10.0)).on_buttons(fn(b) { seen.push(b) })
+  })
+  t.frame(200.0, 100.0, now=0.0)
+  debug_assert(t.buttons_down(75.0, 30.0, 1.0, 2), "secondary")
+  debug_assert(t.buttons_down(75.0, 30.0, 2.0, 3), "middle")
+  debug_assert(t.buttons_moved(80.0, 25.0, 3.0), "move")
+  debug_assert(t.buttons_up(80.0, 25.0, 4.0, 2), "secondary up")
+  debug_assert(t.buttons_up(80.0, 25.0, 5.0, 3), "middle up")
+  debug_assert(seen.length() == 5, "all button events")
+  for b in seen {
+    debug_assert(b.x == b.wx - 60.0 && b.y == b.wy - 10.0, "button local point")
+  }
+  t.dispose()
+}
+
+test "drawn event: a pinch stays in the drawn box across samples" {
+  let t = Tree::new(fn(_) { () })
+  let seen : Array[Pinch] = []
+  t.root().box(fn(v) {
+    v.size(40.0, 40.0).drawn_off((60.0, 10.0)).on_pinch(fn(p) {
+      seen.push(p)
+      true
+    })
+  })
+  t.frame(200.0, 100.0, now=0.0)
+  debug_assert(t.pinch_at(.Began, 75.0, 30.0, 0.0, 0, 1.0), "begin")
+  let p = seen[0]
+  debug_assert(p.x == 15.0 && p.y == 20.0 && p.wx == 75.0 && p.wy == 30.0, "pinch centre")
+  debug_assert(t.pinch_at(.Changed, 78.0, 32.0, 0.1, 0, 2.0), "change")
+  let moved = seen[1]
+  debug_assert(moved.dx == 3.0 && moved.dy == 2.0 && moved.x == 18.0 && moved.y == 22.0, "captured motion")
+  t.pinch_at(.Ended, 78.0, 32.0, 0.0, 0, 3.0) |> ignore
+  t.dispose()
+}
+
+test "drawn event: a pan during a pinch follows the drawn box and keeps window deltas" {
+  let t = Tree::new(fn(_) { () })
+  let off = signals::signal((60.0, 10.0))
+  let seen : Array[Pinch] = []
+  t.root().box(fn(v) {
+    v.size(40.0, 40.0).drawn_off(off).scale(2.0, about=Pivot::At(0.0, 0.0)).on_pinch(fn(p) {
+      seen.push(p)
+      true
+    })
+  })
+  t.frame(200.0, 100.0, now=0.0)
+  debug_assert(t.pinch_at(.Began, 75.0, 30.0, 0.0, 0, 1.0), "begin")
+  debug_assert(seen[0].x == 7.5 && seen[0].y == 10.0, "scaled box")
+  off.set((65.0, 15.0))
+  debug_assert(t.wheel_at(75.0, 30.0, -3.0, -2.0, wheel_fingers, 2.0), "pan")
+  let pan = seen[1]
+  debug_assert(pan.phase == .Changed && pan.dx == 3.0 && pan.dy == 2.0, "pan in window")
+  debug_assert(pan.wx == 78.0 && pan.wy == 32.0 && pan.x == 6.5 && pan.y == 8.5, "pan in moved box")
+  t.pinch_at(.Ended, 75.0, 30.0, 0.0, 0, 3.0) |> ignore
+  debug_assert(seen[2].x == pan.x && seen[2].y == pan.y, "pan retained")
+  t.dispose()
+}
+
+fn drawn_pinch_terminal(phase : PinchIs, interrupt : Bool) -> Unit {
+  let t = Tree::new(fn(_) { () })
+  let seen : Array[Pinch] = []
+  t.root().box(fn(v) {
+    v.size(40.0, 40.0).drawn_off((60.0, 10.0)).on_pinch(fn(p) {
+      seen.push(p)
+      if interrupt && p.phase == .Began {
+        t.pinch_lost()
+      }
+      true
+    })
+  })
+  t.frame(200.0, 100.0, now=0.0)
+  debug_assert(t.pinch_at(.Began, 75.0, 30.0, 0.0, 0, 1.0), "begin")
+  if !interrupt {
+    t.pinch_at(phase, 75.0, 30.0, 0.0, 0, 2.0) |> ignore
+  }
+  debug_assert(seen.length() == 2 && seen[1].phase == phase, "one terminal sample")
+  let p = seen[1]
+  debug_assert(p.x == 15.0 && p.y == 20.0 && p.wx == 75.0 && p.wy == 30.0, "terminal centre")
+  t.dispose()
+}
+
+test "drawn event: a pinch ends in the drawn box" {
+  drawn_pinch_terminal(.Ended, false)
+}
+
+test "drawn event: a pinch is cancelled in the drawn box" {
+  drawn_pinch_terminal(.Cancelled, false)
+}
+
+test "drawn event: a pinch interrupted while claiming is cancelled in the drawn box" {
+  drawn_pinch_terminal(.Cancelled, true)
+}
+
+test "drawn event: a drag keeps its delta when its own drawing follows the hand" {
+  let t = Tree::new(fn(_) { () })
+  let off = signals::signal((60.0, 10.0))
+  let seen : Array[Drag] = []
+  let v = t.root().box(fn(b) {
+    b.size(40.0, 40.0).drawn_off(off).on_drag(fn(d) { seen.push(d) })
+  })
+  t.frame(200.0, 100.0, now=0.0)
+  t.drag_at(v.id(), .Down, 75.0, 30.0, 1.0) |> ignore
+  off.set((65.0, 20.0))
+  t.drag_at(v.id(), .Moved, 80.0, 40.0, 2.0) |> ignore
+  debug_assert(seen[1].x - seen[0].x == 5.0 && seen[1].y - seen[0].y == 10.0, "motion preserved")
+  t.drag_at(v.id(), .Up, 80.0, 40.0, 3.0) |> ignore
+  t.dispose()
+}

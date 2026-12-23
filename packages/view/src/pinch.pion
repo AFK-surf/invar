@@ -27,7 +27,9 @@ pub fn PinchIs::to_string(self : PinchIs) -> String {
 }
 
 ///|
-/// Payload delivered to a `View::on_pinch` handler.
+/// Payload delivered to a `View::on_pinch` handler. In every phase, x and y
+/// locate the centre in the target's current drawn box. The centre wx and wy
+/// and movement dx and dy are in window coordinates.
 pub struct Pinch {
   pub phase : PinchIs
   pub scale : Double
@@ -251,7 +253,7 @@ fn Tree::pinch_cancel_now(
       target.at < self.nodes.length() &&
       self.nodes[target.at].is_live() &&
       self.nodes[target.at].gen() == target.gen {
-        let (px, py, ps) = self.placed(target.at)
+        let (px, py, ps) = self.placed(target.at, drawn=true)
         let n = self.nodes[target.at]
         (px, py, if ps == 0.0 { 1.0 } else { ps }, n.flex.width, n.flex.height)
       } else {
@@ -295,7 +297,7 @@ fn Tree::pinch_deliver_cancel_alone(
   id.at < self.nodes.length() &&
   self.nodes[id.at].is_live() &&
   self.nodes[id.at].gen() == id.gen {
-    let (px, py, ps) = self.placed(id.at)
+    let (px, py, ps) = self.placed(id.at, drawn=true)
     let cn = self.nodes[id.at]
     (px, py, if ps == 0.0 { 1.0 } else { ps }, cn.flex.width, cn.flex.height)
   } else {
@@ -650,7 +652,7 @@ fn Tree::pinch_begin_body(
       guard self.pinch_eligible(id) else { continue }
       guard self.pinch_reg(p, id) is Some(r) else { continue }
       let n = self.nodes[id.at]
-      let (nx, ny, ps) = self.placed(id.at)
+      let (nx, ny, ps) = self.placed(id.at, drawn=true)
       let ns = if ps == 0.0 { 1.0 } else { ps }
       let scale0 = pinch_clamp_scale(pinch_step_factor(mag))
       let ev = Pinch::{
@@ -806,7 +808,7 @@ fn Tree::pinch_at_body(
         let eff_wx = cur_raw_wx + p.pan_x
         let eff_wy = cur_raw_wy + p.pan_y
         let n = self.nodes[target.at]
-        let (nx, ny, ps) = self.placed(target.at)
+        let (nx, ny, ps) = self.placed(target.at, drawn=true)
         let ns = if ps == 0.0 { 1.0 } else { ps }
         let ev = Pinch::{
           phase: .Changed,
@@ -867,7 +869,7 @@ fn Tree::pinch_at_body(
           target.at < self.nodes.length() &&
           self.nodes[target.at].is_live() &&
           self.nodes[target.at].gen() == target.gen {
-            let (px, py, ps) = self.placed(target.at)
+            let (px, py, ps) = self.placed(target.at, drawn=true)
             let n = self.nodes[target.at]
             (px, py, if ps == 0.0 { 1.0 } else { ps }, n.flex.width, n.flex.height)
           } else {
@@ -958,7 +960,7 @@ fn Tree::pinch_on_wheel(self : Tree, p : Pinches, dx : Double, dy : Double, mods
       let eff_wx = p.raw_wx + p.pan_x
       let eff_wy = p.raw_wy + p.pan_y
       let n = self.nodes[target.at]
-      let (nx, ny, ps) = self.placed(target.at)
+      let (nx, ny, ps) = self.placed(target.at, drawn=true)
       let ns = if ps == 0.0 { 1.0 } else { ps }
       let ev = Pinch::{
         phase: .Changed,
