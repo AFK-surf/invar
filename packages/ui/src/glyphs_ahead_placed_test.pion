@@ -1,0 +1,228 @@
+import "collections"
+import "text"
+import "view"
+
+// The glyphs of words made out of sight (a list's rows before they come in) are asked ahead at the very phase they are
+// drawn at once seen, wherever they stand: centred, in pieces, wrapped, drawn smaller or larger (view_exact_ahead).
+
+///|
+fn gap_keys() -> collections::OrderedMap[Int, Bool] {
+  let at : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  text_cache.glyphs.each(fn(key, _) { at.set(key, true) })
+  at
+}
+
+///|
+fn gap_case(name : String, put : (view::View) -> Unit) -> Unit {
+  let t = Tester::new(fn(_c) { () }, w=351.0, h=200.0, scale=3.25)
+  clear_shapes()
+  glyphs_forget()
+  let asked : Array[Int] = []
+  fake_ahead.v = Some(asked)
+  set_view_app(fn(root) {
+    scroll_box(root, fn(col) {
+      col.box(fn(v) { v.height(260.0).shrink(0.0) })
+      col.box(fn(v) {
+        v.as_col().pad(13.3).height(150.0).shrink(0.0)
+        put(v)
+      })
+      col.box(fn(v) { v.height(400.0).shrink(0.0) })
+    })
+    ()
+  })
+  t.draw()
+  let before = gap_keys()
+  let told = asked.length()
+  if told == 0 { panic("\{name}: nothing asked ahead") }
+  t.wheel(100.0, 100.0, 200.0)
+  for _i in 0..<40 { t.frame(ms=16.0) }
+  let mut drawn = 0
+  for k in gap_keys().keys() {
+    if !before.contains(k) {
+      drawn = drawn + 1
+      let mut there = false
+      for i in 0..<told { if (asked[i] & 0x0FFFFFFF) == k { there = true } }
+      if !there { panic("\{name}: glyph \{k & 0x03FFFFFF} drawn at phase \{(k >> 26) & 3}, not asked so") }
+    }
+  }
+  if drawn < 4 { panic("\{name}: \{drawn} glyphs came in") }
+  fake_ahead.v = None
+  t.dispose()
+}
+
+///|
+test "words made out of sight are asked ahead at the phase they are drawn at once scrolled in" {
+  let look = view::WordsLook::of(17.0, weight=400, wrap=false)
+  let wraps = view::WordsLook::of(13.0, weight=400, wrap=true)
+  gap_case("start", fn(v) { v.box(fn(w) { w.words("Hamburg", look=look) }) })
+  gap_case("centred", fn(v) { v.box(fn(w) { w.words("Hamburg", look=look).words_centered(true) }) })
+  gap_case("centred by its holder", fn(v) { v.lines_up(view::Along::Middle).box(fn(w) { w.words("Hamburg", look=look) }) })
+  gap_case("wrapped, centred", fn(v) { v.box(fn(w) { w.words("Hamburg to Bremen and on to Kiel, then back by the sea to Hamburg", look=wraps).words_centered(true) }) })
+  gap_case("breaks kept", fn(v) { v.box(fn(w) { w.words("Hamburg\nBremen", look=wraps).words_breaks(true).words_centered(true) }) })
+  gap_case("in pieces", fn(v) { v.box(fn(w) { w.words_runs([text::span("Ham"), text::span("burg", weight=600)], look=look).words_centered(true) }) })
+  gap_case("in pieces, wrapped", fn(v) { v.box(fn(w) { w.words_runs([text::span("Hamburg to Bremen and on "), text::span("to Kiel, then back by the sea", weight=600)], look=wraps).words_centered(true) }) })
+  gap_case("smaller", fn(v) { v.box(fn(w) { w.scale(0.85).words("Hamburg", look=look).words_centered(true) }) })
+  gap_case("smaller, in pieces", fn(v) { v.box(fn(w) { w.scale(0.85).words_runs([text::span("Hamburg")], look=look).words_centered(true) }) })
+  gap_case("larger", fn(v) { v.box(fn(w) { w.scale(1.5).words("Hamburg", look=look).words_centered(true) }) })
+  gap_case("larger, in pieces", fn(v) { v.box(fn(w) { w.scale(1.5).words_runs([text::span("Hamburg")], look=look).words_centered(true) }) })
+}
+
+///|
+/// The glyphs gone through and the nodes left waiting after each view_exact_ahead, till none waits, of a column put by
+/// `put`, all its words newly measured, in a window 100 high.
+fn ahead_turns(put : (view::View) -> Unit) -> Array[(Int, Int)] {
+  clear_shapes()
+  glyphs_forget()
+  fake_ahead.v = Some([])
+  let tree = view::Tree::new(fn(root) {
+    root.as_col()
+    put(root)
+  }, measure=fn(words, look, width, scale) { view_words_measure(words, look, width, scale) })
+  view_window.v = (320.0, 100.0)
+  tree.frame(320.0, 100.0, now=0.0)
+  // (as they are measured: the tree's own hook asks the window's tree, not this one)
+  tree.each_drawn_laid(fn(c, _, _, _, _, _, _) { if c.words != "" { tree.perf.words_shaped.set(c.id.at, c.id) } })
+  let turns : Array[(Int, Int)] = []
+  while (!tree.perf.words_shaped.is_empty() || !tree.perf.words_far.is_empty()) && turns.length() < 400 {
+    view_ahead_spent.v = (0, 0)
+    let n = view_exact_ahead(tree)
+    turns.push((n, tree.perf.words_shaped.length()))
+    // (asked again in the same frame: what is left of its allowance, no new one)
+    let again = view_exact_ahead(tree)
+    if n >= view_ahead_most && again != 0 || tree.perf.words_shaped.length() != turns[turns.length() - 1].1 {
+      panic("asked again in one frame: \{again} glyphs more, \{tree.perf.words_shaped.length()} nodes left")
+    }
+  }
+  tree.dispose()
+  turns
+}
+
+///|
+test "a long column's words are placed and gone through a bounded many at a time" {
+  let t = Tester::new(fn(_c) { () }, w=320.0, h=100.0, scale=2.0)
+  let look = view::WordsLook::of(13.0, weight=400, wrap=true)
+  let rows = fn(n : Int) -> Array[(Int, Int)] {
+    ahead_turns(fn(root) {
+      for i in 0..<n { root.box(fn(v) { v.shrink(0.0).words("Row \{i} of a column with no window of its own, wrapped", look=look) }) }
+    })
+  }
+  let few = rows(10)
+  if few.length() != 1 || few[0].0 < 400 || few[0].0 > 700 { panic("ten rows: \{few[0].0} glyphs, \{few.length()} turns") }
+  let many = rows(2500)
+  if many.length() < 3 || many[0].1 != 2500 - view_ahead_most || many[1].1 != 2500 - view_ahead_most * 2 + view_ahead_most / 4 || many[2].1 != 0 {
+    panic("2,500 rows: \{many.length()} turns, \{many[0].1} left by the first")
+  }
+  for turn in many { if turn.0 > view_ahead_most + 400 { panic("2,500 rows: \{turn.0} glyphs in a turn") } }
+  // (what one frame has no room for is asked for in the next ones, none of it dropped)
+  let mut all = 0
+  for turn in many { all = all + turn.0 }
+  if all < few[0].0 * 250 { panic("2,500 rows: \{all} glyphs gone through in all, ten rows have \{few[0].0}") }
+  fake_ahead.v = None
+  t.dispose()
+}
+
+///|
+test "a frame drawn again, an image come in it, places no more of a long column's words than the frame may" {
+  let t = Tester::new(fn(_c) { () }, w=320.0, h=100.0, scale=2.0)
+  let look = view::WordsLook::of(13.0, weight=400, wrap=true)
+  fake_ahead.v = Some([])
+  set_view_app(fn(root) {
+    root.as_col()
+    root.box(fn(v) { v.shrink(0.0).words("Alone", look=look) })
+  })
+  t.draw()
+  guard view_app.v is Some(tree) else { panic("no tree") }
+  let mut id : Option[view::NodeId] = None
+  tree.each_drawn_laid(fn(c, _, _, _, _, _, _) { if c.words != "" { id = Some(c.id) } })
+  guard id is Some(id) else { panic("no words") }
+  // (2,500 waiting, each the one node: what is counted is those taken)
+  for i in 0..<2500 { tree.perf.words_shaped.set(1000000 + i, id) }
+  t.draw()
+  let left = tree.perf.words_shaped.length()
+  frame_redraw_settled(g(), 320.0, 100.0, 2.0, h_now())
+  let after = tree.perf.words_shaped.length()
+  if left != 2500 - view_ahead_most || after != left { panic("\{left} left by the frame, \{after} by it drawn again") }
+  t.draw()
+  if tree.perf.words_shaped.length() != 2500 - view_ahead_most * 2 { panic("the next frame left \{tree.perf.words_shaped.length()}") }
+  tree.perf.words_shaped.clear()
+  fake_ahead.v = None
+  t.dispose()
+}
+
+///|
+test "each of the words that wait has its share of a frame, however many come in the others, and all count for its bound" {
+  let t = Tester::new(fn(_c) { () }, w=320.0, h=100.0, scale=2.0)
+  let look = view::WordsLook::of(13.0, weight=400, wrap=true)
+  fake_ahead.v = Some([])
+  set_view_app(fn(root) {
+    root.as_col()
+    root.box(fn(v) { v.shrink(0.0).words("A", look=look) })
+  })
+  t.draw()
+  guard view_app.v is Some(tree) else { panic("no tree") }
+  let mut id : Option[view::NodeId] = None
+  tree.each_drawn_laid(fn(c, _, _, _, _, _, _) { if c.words != "" { id = Some(c.id) } })
+  guard id is Some(id) else { panic("no words") }
+  let p = tree.perf
+  // (each the one node, of one glyph; 0: the unshaped, 1: the shaped, 2: those out of sight left by a frame before)
+  let put = fn(which : Int, n : Int, from : Int) {
+    for i in 0..<n {
+      let k = 1000000 * (which + 1) + from + i
+      if which == 0 { p.words_pending.set(k, id) } else if which == 1 { p.words_shaped.set(k, id) } else { p.words_far.set(k, (id, -1.0)) }
+    }
+  }
+  let left = fn() { [p.words_pending.length(), p.words_shaped.length(), p.words_far.length()] }
+  // (600 wait in one, and as many new ones as a frame places come in each of the others at every frame)
+  for waits in 0..<3 {
+    p.words_pending.clear()
+    p.words_shaped.clear()
+    p.words_far.clear()
+    put(waits, 600, 0)
+    let mut turns = 0
+    while left()[waits] > 0 {
+      for other in 0..<3 { if other != waits { put(other, view_ahead_most, 1000 + turns * view_ahead_most) } }
+      let had = left()
+      view_ahead_spent.v = (0, 0)
+      let _ = view_exact_ahead(tree)
+      let has = left()
+      let placed = had[0] + had[1] + had[2] - has[0] - has[1] - has[2]
+      if placed > view_ahead_most || placed < view_ahead_most - 1 { panic("\{waits} waiting: \{placed} nodes placed in a frame") }
+      turns += 1
+      if turns > 3 { panic("\{waits} waiting: \{has[waits]} of 600 left after \{turns} frames") }
+    }
+  }
+  p.words_pending.clear()
+  p.words_shaped.clear()
+  p.words_far.clear()
+  fake_ahead.v = None
+  t.dispose()
+}
+
+///|
+test "one text out of sight longer than the host keeps waiting is not laid out to be asked ahead" {
+  let t = Tester::new(fn(_c) { () }, w=320.0, h=100.0, scale=2.0)
+  let look = view::WordsLook::of(13.0, weight=400, wrap=true)
+  let of = fn(part : String, times : Int, pieces : Bool) -> Int {
+    let sb = StringBuilder::new()
+    for _i in 0..<times { sb.write_string(part) }
+    let words = sb.to_string()
+    ahead_turns(fn(root) {
+      root.box(fn(v) { v.height(300.0).shrink(0.0) })
+      root.box(fn(v) {
+        v.shrink(0.0)
+        if pieces { v.words_runs([text::span(words)], look=look) } else { v.words(words, look=look) }
+        ()
+      })
+    })[0].0
+  }
+  for pieces in [false, true] {
+    let near = of("word ", 200, pieces)
+    if near < 900 { panic("1,000 letters, pieces \{pieces}: \{near} glyphs") }
+    let wide = of("\u{6F22}", 1000, pieces)
+    if wide < 900 { panic("1,000 letters of three bytes, pieces \{pieces}: \{wide} glyphs") }
+    let long = of("word ", 4000, pieces)
+    if long > 1 { panic("20,000 letters, pieces \{pieces}: \{long} glyphs") }
+  }
+  fake_ahead.v = None
+  t.dispose()
+}

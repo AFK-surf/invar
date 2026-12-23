@@ -79,7 +79,15 @@ struct PerfAux {
   // Only set inside an exact-width plain single-line measure. The host drains
   // the per-tree list after placement, before handing glyphs to the renderer.
   mut exact_words : NodeId
+  // The node whose own words are now measured, plain or in pieces, however wide they may be (none where one of the
+  // tree's has its words placed for it, View::words_placed): the host asks its glyphs ahead once placed.
+  mut own_words : NodeId
   words_pending : collections::OrderedMap[Int, NodeId]
+  // Those of the others measured (own_words), shaped as they were: drained with words_pending.
+  words_shaped : collections::OrderedMap[Int, NodeId]
+  // Those of both found out of sight and not asked for yet, and how far out of it each still is asked for
+  // (view_exact_ahead_one's `past`).
+  words_far : collections::OrderedMap[Int, (NodeId, Double)]
   mut measuring_at : Int
   mut measuring_ox_ready : Bool
   mut ox_rev : Int
@@ -200,7 +208,10 @@ fn perf_aux_new() -> PerfAux {
     kids_seek_list: [],
     capped_words: false,
     exact_words: NodeId::{ at: -1, gen: 0 },
+    own_words: NodeId::{ at: -1, gen: 0 },
     words_pending: collections::ordered_map_new(),
+    words_shaped: collections::ordered_map_new(),
+    words_far: collections::ordered_map_new(),
     measuring_at: -1,
     measuring_ox_ready: false,
     ox_rev: 1,
@@ -290,6 +301,8 @@ fn PerfAux::reset(self : PerfAux) -> Unit {
   self.drawn_pivots = 0
   self.kids_seek_list = []
   self.words_pending.clear()
+  self.words_shaped.clear()
+  self.words_far.clear()
   self.measuring_at = -1
   self.measuring_ox_ready = false
   self.ox_rev = 1

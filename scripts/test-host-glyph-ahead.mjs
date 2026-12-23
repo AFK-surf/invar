@@ -315,7 +315,8 @@ test('busy pages draw nothing ahead, and the whole lifecycle never asks for a fr
   busyRound('wheel');
   b.clock.now += 100;
   // idle time given while a frame is drawn
-  b.setOnFrame(() => { noFrame('in a frame', () => b.runIdle()); });
+  // (a frame that took half a display frame leaves none of it to them)
+  b.setOnFrame(() => { noFrame('in a frame', () => b.runIdle()); b.clock.now += 10; });
   b.H.requestFrame();
   b.runRaf();
   b.setOnFrame(null);
@@ -338,6 +339,86 @@ test('busy pages draw nothing ahead, and the whole lifecycle never asks for a fr
   // taken, the last one too: still no frame asked
   noFrame('taken', () => { for (const k of keys) b.H.glyph(k, new Float64Array(8)); });
   assert.equal(b.counts.fillText, 40, 'all taken');
+});
+
+test('scrolling, a light frame draws what waits in what is left of half a display frame, a heavy one none', async () => {
+  const b = await makeHost({ fillMs: 1 });
+  const chars = Array.from({ length: 40 }, (_, i) => String.fromCodePoint(0x4e00 + i)).join('');
+  const keys = Int32Array.from(keysOf(b.H, chars));
+  b.H.glyphsAhead(keys, keys.length);
+  b.resetCounts();
+  // each glyph takes a millisecond, each frame `ms` of its own, sixty frames a second, a finger down all along
+  b.canvas.dispatch('pointerdown', { pointerId: 7, pointerType: 'touch', button: 0, clientX: 4, clientY: 4,
+    preventDefault() {}, stopPropagation() {} });
+  while (b.rafQ.length) b.runRaf();
+  b.resetCounts();
+  const frame = (ms) => {
+    const was = b.counts.fillText, asked = b.counts.requestFrame;
+    b.setOnFrame(() => { b.clock.now += ms; });
+    b.H.requestFrame();
+    const at = b.clock.now;
+    b.runRaf();
+    assert.equal(b.counts.requestFrame, asked + 1, 'no frame asked for by what it draws');
+    assert.equal(b.rafQ.length, 0);
+    b.clock.now = at + 1000 / 60;
+    return b.counts.fillText - was;
+  };
+  assert.equal(frame(9), 0, 'a frame over half its time: none');
+  assert.equal(frame(2), 7, 'a light one: till half of it is gone');
+  assert.equal(frame(6), 3);
+  for (let i = 0; i < 10; i++) frame(1);
+  assert.equal(b.counts.fillText, 40, 'all drawn, once each');
+  for (const k of keys) b.H.glyph(k, new Float64Array(8));
+  assert.equal(b.counts.fillText, 40, 'each taken as drawn ahead');
+});
+
+// Forty glyphs waiting, a millisecond each, and a finger down; `drawn(f)`: how many `f` drew.
+async function scrolling() {
+  const b = await makeHost({ fillMs: 1 });
+  const keys = Int32Array.from(keysOf(b.H, Array.from({ length: 40 }, (_, i) => String.fromCodePoint(0x4e00 + i)).join('')));
+  b.canvas.dispatch('pointerdown', { pointerId: 7, pointerType: 'touch', button: 0, clientX: 4, clientY: 4,
+    preventDefault() {}, stopPropagation() {} });
+  while (b.rafQ.length) b.runRaf();
+  const turn = (after, ms) => {
+    b.clock.now += after;
+    b.setOnFrame(() => { b.clock.now += ms; });
+    const at = b.clock.now, was = b.counts.fillText;
+    b.runRaf();
+    b.clock.now = at;
+    return b.counts.fillText - was;
+  };
+  return { b, turn, ask: () => b.H.glyphsAhead(keys, keys.length) };
+}
+
+test('a wake come late gives the frame it draws no longer to draw ahead in', async () => {
+  const { b, turn, ask } = await scrolling();
+  ask();
+  b.H.wakeAfter(100);
+  b.runTimers();
+  assert.equal(turn(20, 2), 0, 'not due yet');
+  // (the page stalled between two of the display's frames: 80 ms apart)
+  assert.equal(turn(80, 2), 7, 'what is left of half a frame, not of half the stall');
+});
+
+test('at 120 frames a second half a frame is 4 ms, turns missed or not', async () => {
+  const { b, turn, ask } = await scrolling();
+  for (let i = 0; i < 90; i++) {
+    b.H.requestFrame();
+    turn(i % 3 === 2 ? 1000 / 60 : 1000 / 120, 1);
+  }
+  ask();
+  b.H.requestFrame();
+  assert.equal(turn(1000 / 120, 1), 4, 'a third of its turns missed: no longer for that');
+});
+
+test('what the host does before the app draws counts as the frame\'s', async () => {
+  const { b, turn, ask } = await scrolling();
+  ask();
+  b.H.requestFrame();
+  b.canvas.getBoundingClientRect = () => { b.clock.now += 9; return { left: 0, top: 0, width: 100, height: 100 }; };
+  b.win.dispatch?.('resize', {});
+  const n = turn(16, 1);
+  assert.equal(n, 0, `${n} drawn`);
 });
 
 test('bounded: 1024 glyphs and 8 MB at most, the oldest let go of first, none drawn twice', async () => {
