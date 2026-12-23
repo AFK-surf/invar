@@ -1,0 +1,53 @@
+test "room marks: recheck every ancestor after a same-generation measurement" {
+  let t = Tree::new(fn(_) { () })
+  let room = t.root().box(fn(_) { () })
+  let parent = room.box(fn(_) { () })
+  let leaf = parent.box(fn(v) { v.width(40.0).height(20.0) })
+  t.frame(100.0, 100.0, now=0.0)
+  let p = t.nodes[parent.at].flex
+  let c = t.nodes[leaf.at].flex
+  t.in_room(room.at, fn() {
+    t.room_marked_at(leaf.at)
+    debug_assert(t.room_mark_limit(leaf.at) == leaf.at, "nothing to rewrite")
+    c.set_cache_gen(7)
+    debug_assert(t.room_mark_limit(leaf.at) == parent.at, "only the leaf")
+    t.room_marked_at(leaf.at)
+    for k in 0..<4 {
+      match k {
+        0 => p.set_dirty(false)
+        1 => p.set_cache_gen(7)
+        2 => p.set_pre_gen(7)
+        _ => p.set_m_out_gen(7)
+      }
+      debug_assert(t.room_mark_limit(leaf.at) == room.at, "holder needs clearing")
+      t.room_marked_at(leaf.at)
+      debug_assert(p.dirty() && p.cache_gen() == -1 && p.pre_gen() == -1 && p.m_out_gen() == -1, "cleared")
+    }
+    debug_assert(t.room_marks == 6, "every change counted")
+  })
+  t.dispose()
+}
+
+test "room marks: the inner boundary and an outside sibling stay untouched" {
+  let t = Tree::new(fn(_) { () })
+  let outer = t.root().box(fn(_) { () })
+  let inner = outer.box(fn(_) { () })
+  let leaf = inner.box(fn(v) { v.width(40.0).height(20.0) })
+  let other = outer.box(fn(v) { v.width(20.0).height(10.0) })
+  t.frame(100.0, 100.0, now=0.0)
+  let holder = t.nodes[inner.at].flex
+  let outside = t.nodes[other.at].flex
+  t.in_room(outer.at, fn() {
+    holder.set_m_out_gen(7)
+    outside.set_m_out_gen(9)
+    t.in_room(inner.at, fn() {
+      t.room_marked_at(leaf.at)
+      t.room_marked_at(other.at)
+      debug_assert(holder.m_out_gen() == 7 && outside.m_out_gen() == 9, "only descendants")
+      debug_assert(t.room_spill.length() == 1 && t.room_spill[0] == other.id(), "defer the sibling")
+    })
+    t.room_marked_at(leaf.at)
+    debug_assert(holder.m_out_gen() == -1, "outer room includes the inner holder")
+  })
+  t.dispose()
+}
