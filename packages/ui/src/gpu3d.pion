@@ -1221,8 +1221,8 @@ pub fn ShaderTarget::draw_3d(self : ShaderTarget, pass : Gpu3dPassDesc) -> Bool 
   if ok {
     self.rendered_w = self.pw
     self.rendered_h = self.ph
-    self.mark_updated_and_notify()
-    hostapi::request_frame()
+    let owner_wid = self.mark_updated_and_notify()
+    shader_target_request_frame_if_needed(owner_wid)
   }
   ok
 }

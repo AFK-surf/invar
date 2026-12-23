@@ -149,6 +149,10 @@ pub fn scroll_row(
 let before_frame_hooks : Array[(Int, () -> Unit)] = []
 // invar-process-global: process-wide hook/diagnostic/compat state
 let before_frame_next_id : signals::Ref[Int] = signals::ref_new(1)
+// invar-process-global: process-wide hook/diagnostic/compat state
+let before_frame_depth : signals::Ref[Int] = signals::ref_new(0)
+// invar-process-global: process-wide hook/diagnostic/compat state
+let before_frame_wid : signals::Ref[Int] = signals::ref_new(-1)
 
 pub fn on_before_frame(cb : () -> Unit) -> Int {
   let id = before_frame_next_id.v
@@ -173,12 +177,17 @@ fn run_before_frame_hooks() -> Unit {
     return
   }
   let snap = before_frame_hooks.copy()
+  let prev_wid = before_frame_wid.v
+  before_frame_wid.v = current_window_id()
+  before_frame_depth.v = before_frame_depth.v + 1
   // Frame hooks are event handlers, not builds: their reads never subscribe or report `on_untracked_read`.
   // Each runs untracked inside its own batch (as Tree::event_said): what its writes rebuild is flushed once the
   // untracked scope has closed, so boxes made then stay under the strict read check.
   for entry in snap {
     signals::batch(fn() -> Unit { signals::untracked(entry.1) })
   }
+  before_frame_depth.v = before_frame_depth.v - 1
+  before_frame_wid.v = prev_wid
 }
 
 // --- Over-scrim floor stack ---
