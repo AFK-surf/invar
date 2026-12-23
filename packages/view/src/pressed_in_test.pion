@@ -1,0 +1,106 @@
+import "signals"
+
+test "pressed_in: a hold moving between children stays inside, leaving it clears the parent" {
+  let kids : Array[View] = []
+  let seen : Array[Bool] = []
+  let tree = Tree::new(fn(root) {
+    root.box(fn(wrap) {
+      for i in 0..<2 {
+        wrap.box(fn(b) {
+          b.size(40.0, 24.0).on_press(fn() { })
+          kids.push(b)
+        })
+      }
+      kids.push(wrap)
+      wrap.reacts(fn() { wrap.pressed_in() }, fn(on) { seen.push(on) })
+    })
+    root.box(fn(other) {
+      kids.push(other)
+      other.size(40.0, 24.0).on_press(fn() { })
+    })
+  })
+  tree.frame(100.0, 100.0, now=0.0)
+  tree.held_to(Some(kids[0].id()))
+  debug_assert(kids[0].pressed_in() && kids[2].pressed_in() && !kids[2].pressed(), "held child")
+  tree.held_to(Some(kids[1].id()))
+  debug_assert(!kids[0].pressed_in() && kids[1].pressed_in(), "next child")
+  tree.held_to(Some(kids[3].id()))
+  tree.held_to(None)
+  debug_assert(seen == [false, true, false], "only entry and exit")
+  tree.lit_all(true)
+  tree.lit_all(false)
+  debug_assert(seen == [false, true, false, true, false], "restore actual press state")
+  tree.dispose()
+  debug_assert(!kids[2].pressed_in(), "disposed view")
+}
+
+test "pointed_by_move: a new hit waits for motion without replacing the target's handler" {
+  let hits = signals::ref_new(0)
+  let seen : Array[Bool] = []
+  let kids : Array[View] = []
+  let tree = Tree::new(fn(root) {
+    root.box(fn(wrap) {
+      wrap.size(80.0, 24.0)
+      wrap.box(fn(b) {
+        kids.push(b)
+        b.size(80.0, 24.0).on_press(fn() { }).on_pointer_moved(fn() { hits.v += 1 })
+      })
+      wrap.reacts(fn() { wrap.pointed_by_move(within=true) }, fn(on) { seen.push(on) })
+    })
+  })
+  tree.frame(200.0, 100.0, now=0.0)
+  tree.pointed_to(Some(kids[0].id()))
+  debug_assert(seen == [false], "uncovered")
+  tree.point_at(20.0, 10.0)
+  tree.point_at(22.0, 10.0)
+  tree.point_at(22.0, 10.0)
+  tree.point_at(-1.0, -1.0)
+  debug_assert(seen == [false, true, false] && hits.v == 2, "move, stay, leave")
+  tree.dispose()
+}
+
+test "pressed_in: removing the held button clears its ancestors before detaching" {
+  for contents in [false, true] {
+    let show = signals::signal(true)
+    let kids : Array[View] = []
+    let seen : Array[Bool] = []
+    let tree = Tree::new(fn(root) {
+      root.box(fn(wrap) {
+        wrap.show(fn() { show.get() }, fn(slot) {
+          kids.push(slot.box(fn(b) { b.size(40.0, 24.0).on_press(fn() { }) }))
+        }, at_once=!contents, contents=contents)
+        wrap.reacts(fn() { wrap.pressed_in() }, fn(on) { seen.push(on) })
+      })
+    })
+    tree.frame(100.0, 100.0, now=0.0)
+    tree.hold_press(kids[0].id())
+    show.set(false)
+    tree.frame(100.0, 100.0, now=16.0)
+    debug_assert(tree.held is None && tree.pressing is None && seen == [false, true, false], "press ended once")
+    tree.dispose()
+  }
+}
+
+test "pointed_by_move: stationary changes keep only the shared ancestors" {
+  let nodes : Array[View] = []
+  let tree = Tree::new(fn(root) {
+    nodes.push(root.box(fn(wrap) {
+      wrap.size(80.0, 48.0).points(true)
+      for i in 0..<2 {
+        nodes.push(wrap.box(fn(b) { b.size(80.0, 24.0).on_press(fn() { }) }))
+      }
+    }))
+  })
+  tree.frame(100.0, 100.0, now=0.0)
+  let wrap = nodes[2]
+  debug_assert(!wrap.pointed_by_move(within=true), "outside")
+  tree.point_at(20.0, 10.0)
+  debug_assert(nodes[0].pointed_by_move(), "direct hit")
+  tree.pointed_to(Some(nodes[1].id()))
+  debug_assert(wrap.pointed_by_move(within=true) && !nodes[1].pointed_by_move(within=true), "new child waits")
+  tree.pointed_to(Some(wrap.id()))
+  debug_assert(wrap.pointed_by_move(within=true) && !wrap.pointed_by_move(), "exposed parent waits as a direct target")
+  tree.pointed_to(Some(nodes[0].id()))
+  debug_assert(wrap.pointed_by_move(within=true) && !nodes[0].pointed_by_move(), "original child waits on return")
+  tree.dispose()
+}

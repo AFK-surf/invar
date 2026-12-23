@@ -61,6 +61,9 @@ struct ObserveBook {
   mut pointer_again : Bool
   mut pointer_gen : Int
   mut move_owed : Bool
+  mut focus_visible : Option[signals::Signal[FocusDisplay]]
+  mut moved_over : Option[signals::Signal[PointerMotion]]
+  mut pressed_in : Option[collections::OrderedMap[Int, (Int, signals::Signal[Bool])]]
 }
 
 ///|
@@ -86,6 +89,9 @@ fn Tree::observe_book(self : Tree) -> ObserveBook {
         pointer_again: false,
         pointer_gen: 0,
         move_owed: false,
+        focus_visible: None,
+        moved_over: None,
+        pressed_in: None,
       }
       self.observe = Some(b)
       b
@@ -466,4 +472,103 @@ fn Tree::observed_tell_once(self : Tree, book : ObserveBook) -> Bool {
     }
   }
   told
+}
+
+///|
+/// Like pressed(), including a hold on any descendant. Only nodes that read it have a cell.
+pub fn View::pressed_in(self : View) -> Bool {
+  guard self.live() is Some(_) else { return false }
+  self.tree.ground_reads(ground_read_hand)
+  let book = self.tree.observe_book()
+  let cells = match book.pressed_in {
+    Some(c) => c
+    None => {
+      let c : collections::OrderedMap[Int, (Int, signals::Signal[Bool])] = collections::ordered_map_new()
+      book.pressed_in = Some(c)
+      c
+    }
+  }
+  let at = self.at
+  let gen = self.gen
+  match collections::ordered_map_get_mapkey(cells, at) {
+    Some((g, s)) if g == gen => s.get()
+    _ => {
+      let s = signals::signal_by(self.tree.lit_every || self.tree.pointed_within_of(self.tree.pressing, at), same=view_eq_same)
+      cells.set(at, (gen, s))
+      self.owns(fn() {
+        if collections::ordered_map_get_mapkey(cells, at) is Some((g, _)) && g == gen {
+          cells.remove(at)
+          if cells.is_empty() { book.pressed_in = None }
+        }
+      })
+      s.get()
+    }
+  }
+}
+
+fn Tree::pressed_in_told(self : Tree, cells : collections::OrderedMap[Int, (Int, signals::Signal[Bool])], id : Option[NodeId]) -> Unit {
+  guard id is Some(i) && self.alive_id(i) else { return }
+  let mut at = i.at
+  while at >= 0 {
+    if collections::ordered_map_get_mapkey(cells, at) is Some((gen, s)) && self.nodes[at].gen() == gen {
+      s.set(self.lit_every || self.pointed_within_of(self.pressing, at))
+    }
+    at = self.nodes[at].parent()
+  }
+}
+
+///|
+#derive(Eq)
+enum PointerMotion {
+  Still
+  Direct(NodeId)
+  Within(NodeId)
+}
+
+///|
+/// A stationary hit change keeps motion only for the ancestors that still
+/// contain the pointer. A newly exposed target must wait for its own move.
+fn Tree::motion_kept(self : Tree, motion : PointerMotion, now : Option[NodeId]) -> PointerMotion {
+  guard now is Some(hit) && self.alive_id(hit) else { return .Still }
+  let last = match motion {
+    Still => return .Still
+    Direct(id) => id
+    Within(id) => id
+  }
+  guard self.alive_id(last) else { return .Still }
+  // Walk both parent chains, switching starts at the top. Each walk
+  // covers both lengths, so they meet at the lowest common ancestor.
+  let mut a = last.at
+  let mut b = hit.at
+  while a != b {
+    a = if a < 0 { hit.at } else { self.nodes[a].parent() }
+    b = if b < 0 { last.at } else { self.nodes[b].parent() }
+  }
+  if a < 0 { .Still } else { .Within(NodeId::{ at: a, gen: self.nodes[a].gen() }) }
+}
+
+///|
+/// Whether the pointer has moved over this target since entering it.
+/// With within=true, switching children stays inside the same trigger.
+pub fn View::pointed_by_move(self : View, within~ : Bool = false) -> Bool {
+  guard self.live() is Some(_) else { return false }
+  let book = self.tree.observe_book()
+  let moved = match book.moved_over {
+    Some(s) => s
+    None => {
+      let s = signals::signal_by(PointerMotion::Still, same=view_eq_same)
+      book.moved_over = Some(s)
+      s
+    }
+  }
+  if within {
+    if !self.pointed_in() { return false }
+    match moved.get() {
+      Still => false
+      Direct(_) => true
+      Within(id) => self.tree.pointed_within_of(Some(id), self.at)
+    }
+  } else {
+    self.pointed() && moved.get() == .Direct(self.id())
+  }
 }

@@ -1,0 +1,130 @@
+// A tooltip's trigger said `within` that only holds the control pressed (what a tooltip component makes round whatever it
+// is given): a press on that control is a press on the trigger, and calls its tip off as one on the trigger itself does.
+
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+fn th_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("tip held: " + msg)
+  }
+}
+
+/// A box, the trigger, holding an 80x24 button "Go" at the root's top left, its tip waited for 100 ms; while `menu`, a
+/// button "Copy" over it that goes as it is pressed (a menu's row). `shown` is the group's open key.
+fn th_tree(shown : signals::Signal[Option[Int]], menu : signals::Signal[Bool]) -> ui::Tester {
+  ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(400.0)
+    let g = headless::TooltipGroup::new(fn() { shown.get() }, fn(k) { shown.set(k) }, open_delay_ms=100.0)
+    let held = root.box(fn(b : view::View) {
+      b.width(80.0)
+      headless::button(b, fn() { "Go" }, fn(_) { () }, fn(v, _) { v.width(80.0).height(24.0) })
+    })
+    g.trigger(held, 1, within=true)
+    root.show(fn() { menu.get() }, fn(p : view::View) {
+      headless::button(p, fn() { "Copy" }, fn(_) { menu.set(false) }, fn(v, _) {
+        v.over_at((Some(0.0), Some(0.0), None, None)).width(200.0).height(80.0)
+      })
+    })
+  })
+}
+
+test "tooltip trigger holding the button pressed: pressed before its tip has come, none comes while the pointer stays" {
+  let shown : signals::Signal[Option[Int]] = signals::signal(None)
+  let t = th_tree(shown, signals::signal(false))
+  t.move_to(40.0, 12.0)
+  t.run_for(50.0)
+  t.tap(40.0, 12.0)
+  t.run_for(500.0)
+  th_assert(shown.get() is None, "pressed 50 ms in, its tip came all the same")
+  t.dispose()
+}
+
+test "tooltip trigger holding the button pressed: pressed while its tip shows, the tip goes, and comes again once the pointer has left and come back" {
+  let shown : signals::Signal[Option[Int]] = signals::signal(None)
+  let t = th_tree(shown, signals::signal(false))
+  t.move_to(40.0, 12.0)
+  t.run_for(150.0)
+  th_assert(shown.get() == Some(1), "the pointer resting on it brought no tip")
+  t.tap(40.0, 12.0)
+  th_assert(shown.get() is None, "pressed, its tip still shows")
+  t.run_for(500.0)
+  th_assert(shown.get() is None, "pressed, its tip came back under a pointer that never left")
+  t.move_to(300.0, 300.0)
+  t.run_for(500.0)
+  t.move_to(40.0, 12.0)
+  t.run_for(150.0)
+  th_assert(shown.get() == Some(1), "left and come back to, no tip")
+  t.dispose()
+}
+
+test "tooltip trigger under a menu: the menu closed by a press, the pointer staying still, no tip comes; moved, it does" {
+  let shown : signals::Signal[Option[Int]] = signals::signal(None)
+  let menu = signals::signal(true)
+  let t = th_tree(shown, menu)
+  t.move_to(40.0, 12.0)
+  t.run_for(500.0)
+  th_assert(shown.get() is None, "covered, its tip came")
+  t.tap(40.0, 12.0)
+  th_assert(!menu.get(), "pressed, the menu is still there")
+  t.run_for(500.0)
+  th_assert(shown.get() is None, "uncovered under a pointer that stays still, its tip came")
+  t.move_to(44.0, 12.0)
+  t.run_for(500.0)
+  th_assert(shown.get() == Some(1), "moved over it, no tip")
+  t.dispose()
+}
+
+fn tip_cross_children(direct : Bool) -> Unit {
+  let shown : signals::Signal[Option[Int]] = signals::signal(None)
+  let changes : Array[Option[Int]] = []
+  let hovers : Array[Bool] = []
+  let kids : Array[view::View] = []
+  let t = ui::Tester::tree(fn(root) {
+    root.width(400.0).height(400.0)
+    let group = headless::TooltipGroup::new(fn() { shown.get() }, fn(k) {
+      changes.push(k)
+      shown.set(k)
+    }, open_delay_ms=200.0)
+    let wrap = root.box(fn(w) {
+      w.width(80.0)
+      for name in ["One", "Two"] {
+        kids.push(headless::button(w, fn() { name }, fn(_) {}, fn(v, _) { v.width(80.0).height(24.0) }))
+      }
+    })
+    wrap.reacts(fn() { wrap.pointed_by_move(within=true) }, at_start=false, fn(over) { hovers.push(over) })
+    group.trigger(wrap, 1, within=true)
+  })
+  let point = fn(y : Double) {
+    if direct { kids[0].tree.point_at(40.0, y) } else { t.move_to(40.0, y) }
+  }
+  let wait_ms = fn(ms : Double) {
+    if direct { kids[0].tree.advance(kids[0].cause_at() + ms) } else { t.run_for(ms) }
+  }
+  point(12.0)
+  wait_ms(130.0)
+  debug_assert(kids[0].pointed() && shown.get() is None, "waiting on One")
+  point(36.0)
+  debug_assert(kids[1].pointed(), "pointer reached Two")
+  debug_assert(hovers != [true, false, true], "hover flickered off and on between children")
+  debug_assert(hovers == [true], "crossing to Two keeps the hover")
+  wait_ms(100.0)
+  debug_assert(changes == [Some(1)], "the original deadline still opens the tip")
+  point(12.0)
+  point(36.0)
+  wait_ms(300.0)
+  debug_assert(hovers == [true] && changes == [Some(1)], "no close and reopen across children")
+  point(100.0)
+  debug_assert(hovers == [true, false] && changes == [Some(1), None], "one close on exit")
+  t.dispose()
+}
+
+test "tooltip within focus: Tree point_at crosses children without interrupting hover" {
+  tip_cross_children(true)
+}
+
+test "tooltip within focus: host pointer crosses children without interrupting hover" {
+  tip_cross_children(false)
+}

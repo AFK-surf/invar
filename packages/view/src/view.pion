@@ -14057,8 +14057,9 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
       Option::None => ()
     }
   }
-  // Give a drag its last event while its handler and the subtree it uses are still live.
-  if !in_subtree && self.held is Some(_) && !self.downs.is_empty() {
+  // Clear pressed_in along the live parent chain, even for a press without a drag.
+  // A drag also gets its last event while its handler is still live.
+  if !in_subtree && self.held is Some(_) {
     self.hold_lost_in(at)
     guard n.is_live() && n.gen() == gen else { return }
   }
@@ -26225,6 +26226,10 @@ fn Tree::held_to(self : Tree, h : Option[NodeId], immediate? : Bool) -> Unit {
     self.pressing = h
     self.hand_told(was, node_pressed_slot, false, true)
     self.hand_told(h, node_pressed_slot, true, self.lit_every)
+    if self.observe is Some(book) && book.pressed_in is Some(cells) {
+      self.pressed_in_told(cells, was)
+      self.pressed_in_told(cells, h)
+    }
     self.press_shown_update(h, immediate)
     // (what a still pointer is over worked out again: held by what captures it, nothing else is pointed at; let go, what
     // is under it is again: Tree::pointed_of)
@@ -26503,17 +26508,24 @@ struct PointFollow {
 fn Tree::point_tell(self : Tree, f : PointFollow, t : Target) -> Unit {
   let moved = f.moved
   f.moved = false
+  // A move between children changes the target but never leaves their
+  // shared trigger. Publish the hit and the motion as one change.
+  let together = moved && self.observe is Some(b) && b.moved_over is Some(_)
+  if together { signals::start_batch() }
   (f.then)(t)
   if moved {
     // (to what is pointed at there, the one way it is said: what is pointed at alone over all else there, else what
     // takes a press or a hold there, Tree::pointed_of)
-    match self.pointed_of(t) {
-      Some(id) if self.alive_id(id) =>
-      match self.nodes[id.at].interact.input.extra.on_pointer_moved {
-        Some(g) => signals::untracked(g)
-        Option::None => ()
+    let target = self.pointed_of(t)
+    if target is Some(id) && self.pointed == target && self.alive_id(id) && self.observe is Some(book) && book.moved_over is Some(over) {
+      match over.untracked() {
+        Direct(prev) if prev == id => ()
+        _ => over.set(.Direct(id))
       }
-      _ => ()
+    }
+    if together { signals::end_batch() }
+    if target is Some(id) && self.alive_id(id) && self.nodes[id.at].interact.input.extra.on_pointer_moved is Some(g) {
+      signals::untracked(g)
     }
   }
 }
@@ -27253,6 +27265,9 @@ pub fn Tree::pointed_to(self : Tree, now : Option[NodeId]) -> Unit {
   let was = self.pointed
   if was != now {
     self.pointed = now
+    if self.observe is Some(book) && book.moved_over is Some(over) {
+      over.set(self.motion_kept(over.untracked(), now))
+    }
     self.hand_told(was, node_pointed_slot, false, true)
     self.hand_told(now, node_pointed_slot, true, self.lit_every)
     // (and what holds either, as what it is over comes into it or leaves it: View::pointed_in)

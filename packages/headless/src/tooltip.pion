@@ -137,7 +137,8 @@ fn TooltipGroup::close[K : Eq](self : TooltipGroup[K], key : K, now : Double) ->
 
 ///|
 /// `node` made a trigger of the group, its tip `key`'s; `disabled` while it opens none (one showing closed as that
-/// comes); `within`: read `node.pointed_in()` instead of `node.pointed()`; `repeats`: only open when
+/// comes); `within`: include descendants for hover, presses and visible keyboard focus. Unless `hovered` is given, wait for
+/// actual pointer motion over the trigger. A press dismisses the tip until the pointer leaves. `repeats`: only open when
 /// `node.words_cut_now()` is true; `says`: the words its tip says, which repeat what it shows wherever `node` shows
 /// them itself (View::shows_words_now), opened then only as `repeats` is; `touch_hold`: long-press opens the tip and keeps it for `tooltip_lifted_ms` after
 /// release (or until the next press anywhere). Nothing is said of the node that is drawn, laid out or read out (its
@@ -216,15 +217,18 @@ fn tooltip_trigger_core(node : view::View, disabled : Option[() -> Bool], within
   }
   let hover_sig = match hovered {
     Some(h) => h
-    None => fn() { if within { node.pointed_in() } else { node.pointed() } }
+    None => fn() { node.pointed_by_move(within=within) }
   }
+  let down = fn() { if within { node.pressed_in() } else { node.pressed() } }
+  let hushed = signals::ref_new(false)
+  let inside = fn() { if within { node.pointed_in() } else { node.pointed() } }
   node.reacts(hover_sig, at_start=false, fn(over) {
     if !over {
       match touch {
         Some(t) if t.held || t.lifted.untracked() => ()
         _ => close()
       }
-    } else if enabled() {
+    } else if !hushed.v && !signals::untracked(down) && enabled() {
       let now = node.cause_at()
       if warm(now) {
         open_now()
@@ -240,8 +244,16 @@ fn tooltip_trigger_core(node : view::View, disabled : Option[() -> Bool], within
       }
     }
   })
-  node.reacts(fn() { node.pressed() }, at_start=false, fn(down) { if down { close() } })
-  node.reacts(fn() { node.focus_shown() }, at_start=false, fn(on) {
+  node.reacts(down, at_start=false, fn(pressed) {
+    if pressed {
+      hushed.v = hovered is None && signals::untracked(inside)
+      close()
+    }
+  })
+  if hovered is None {
+    node.reacts(inside, at_start=false, fn(over) { if !over { hushed.v = false } })
+  }
+  node.reacts(fn() { if within { node.focus_shown_within(include_first=false) } else { node.focus_shown(include_first=false) } }, at_start=false, fn(on) {
     if on {
       open_now()
     } else {

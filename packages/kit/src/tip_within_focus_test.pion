@@ -1,0 +1,207 @@
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+test "tooltip within focus: Tab opens a wrapped button's tip and Escape leaves focus on it" {
+  let clicks = signals::ref_new(0)
+  let t = ui::Tester::tree(fn(root) {
+    tooltip(root, "Save the file", fn(wrap) {
+      button(wrap, "Save", fn() { clicks.v += 1 }) |> ignore
+    })
+  })
+  let shown = fn() { t.drawn_by_name("Save the file", role=view::Role::Tooltip).is_some() }
+  debug_assert(!shown(), "closed initially")
+  t.key(ui::key_tab)
+  t.frame(ms=16.0)
+  debug_assert(shown(), "Tab alone opens the tip")
+  t.key(ui::key_escape)
+  t.run_for(3000.0)
+  debug_assert(!shown(), "Escape keeps the tip closed while the button still has focus")
+  t.key(ui::key_enter)
+  debug_assert(clicks.v == 1, "Escape left focus on the button")
+  t.dispose()
+}
+
+test "tooltip within focus: the group's keyboard trigger includes descendants only with within" {
+  for within in [false, true] {
+    let shown : signals::Signal[Option[Int]] = signals::signal(None)
+    let t = ui::Tester::tree(fn(root) {
+      root.keymap(view::Keymap::new(headless::tooltip_keys))
+      let group = headless::TooltipGroup::new(fn() { shown.get() }, fn(k) { shown.set(k) })
+      let wrap = root.box(fn(v) {
+        button(v, "Go", fn() {}) |> ignore
+      })
+      group.trigger(wrap, 1, within=within)
+      button(root, "Outside", fn() {}) |> ignore
+    })
+    t.key(ui::key_tab)
+    t.run_for(3000.0)
+    debug_assert((shown.get() == Some(1)) == within, "only a within trigger opens on its child's focus")
+    t.key(ui::key_escape)
+    debug_assert(shown.get() is None, "Escape closes the group's tip")
+    t.key(ui::key_tab)
+    t.tab(back=true)
+    debug_assert((shown.get() == Some(1)) == within, "Shift Tab returns to the child")
+    t.key(ui::key_tab)
+    debug_assert(shown.get() is None, "Tab out closes the tip")
+    t.dispose()
+  }
+}
+
+test "tooltip within focus: a hidden focus moving inside a wrapper can become visible" {
+  let shown : signals::Signal[Option[Int]] = signals::signal(None)
+  let kids : Array[view::View] = []
+  let t = ui::Tester::tree(fn(root) {
+    let group = headless::TooltipGroup::new(fn() { shown.get() }, fn(k) { shown.set(k) })
+    let wrap = root.box(fn(v) {
+      kids.push(button(v, "One", fn() {}))
+      kids.push(button(v, "Two", fn() {}))
+    })
+    group.trigger(wrap, 1, within=true)
+  })
+  for kid in kids {
+    debug_assert(kid.ask_focus(visible=false), "focus moved")
+    t.frame()
+    debug_assert(shown.get() is None, "hidden focus does not open a tip")
+  }
+  debug_assert(kids[1].ask_focus(visible=true), "show the same focus")
+  t.frame()
+  debug_assert(shown.get() == Some(1), "the newly visible focus opens the tip")
+  debug_assert(kids[0].ask_focus(visible=false), "move without showing focus")
+  t.frame()
+  debug_assert(shown.get() is None, "hidden focus on a sibling closes it")
+  t.dispose()
+}
+
+test "tooltip within focus: tip_node wraps the Tab stop and dismisses on Escape" {
+  let tips = TipLayer::new()
+  let t = ui::Tester::tree(fn(root) {
+    let wrap = root.box(fn(v) { button(v, "Copy", fn() {}) |> ignore })
+    tip_node(tips, wrap, fn() { "Copy selection" }, within=true) |> ignore
+    tips.mount(root) |> ignore
+  })
+  t.tab()
+  t.frame(ms=16.0)
+  debug_assert(tip_shown(t, "Copy selection"), "the wrapped Tab stop opens its tip")
+  t.key(ui::key_escape)
+  t.run_shown(250.0)
+  debug_assert(!tip_shown(t, "Copy selection"), "Escape closes the tip")
+  t.dispose()
+}
+
+test "tooltip within focus: a layer's first stop keeps its ring without taking Escape" {
+  let open = signals::signal(false)
+  let stops : Array[view::View] = []
+  let t = ui::Tester::tree(fn(root) {
+    button(root, "Open", fn() { open.set(true) })
+    headless::overlay(root, fn(_) { open.set(false) }, fn(v, _) {
+      v.width(200.0).height(160.0)
+      tooltip(v, "Play the video", fn(w) { stops.push(button(w, "Play", fn() {})) })
+      button(v, "Next", fn() {})
+    }, modal=true, inert=fn() { !open.get() })
+  })
+  let shown = fn() { t.drawn_by_name("Play the video", role=view::Role::Tooltip).is_some() }
+  t.tab()
+  for visit in [false, true] {
+    t.key(ui::key_enter)
+    t.run_for(800.0)
+    debug_assert(open.get() && stops[0].focus_shown(), "first button keeps its visible focus")
+    debug_assert(!shown(), "the layer put focus there without asking for a tip")
+    if visit {
+      t.tab()
+      t.tab(back=true)
+      t.frame()
+      debug_assert(shown(), "Tab back explicitly visits the first button")
+      t.key(ui::key_escape)
+      t.run_for(500.0)
+      debug_assert(open.get() && !shown() && stops[0].focus_shown(), "Escape closes just the requested tip")
+    }
+    t.key(ui::key_escape)
+    t.frame()
+    debug_assert(!open.get() && t.focused() is Some(n) && n.label == "Open", "Escape returns to the opener")
+  }
+  t.dispose()
+}
+
+fn tip_single_stop(tab : Bool) -> Unit {
+  let open = signals::signal(false)
+  let stops : Array[view::View] = []
+  let t = ui::Tester::tree(fn(root) {
+    button(root, "Open", fn() { open.set(true) })
+    headless::overlay(root, fn(_) { open.set(false) }, fn(v, _) {
+      v.width(200.0).height(160.0)
+      tooltip(v, "Play the video", fn(w) { stops.push(button(w, "Play", fn() {})) })
+    }, modal=true, inert=fn() { !open.get() })
+  })
+  let shown = fn() { t.drawn_by_name("Play the video", role=view::Role::Tooltip).is_some() }
+  t.tab()
+  t.key(ui::key_enter)
+  t.run_for(500.0)
+  let play = stops[0]
+  debug_assert(play.focus_shown() && !shown(), "automatic focus shows only the ring")
+  if tab {
+    t.tab()
+  } else {
+    debug_assert(play.ask_focus(visible=true), "focus accepted")
+  }
+  t.frame()
+  debug_assert(play.focus_shown() && shown(), "an explicit visit to the same stop shows its tip")
+  t.key(ui::key_escape)
+  t.run_for(500.0)
+  debug_assert(open.get() && play.focus_shown() && !shown(), "first Escape closes only the tip")
+  t.key(ui::key_escape)
+  debug_assert(!open.get(), "second Escape closes the layer")
+  t.dispose()
+}
+
+test "tooltip within focus: Tab visits the only stop after automatic focus" {
+  tip_single_stop(true)
+}
+
+test "tooltip within focus: asking the same stop for visible focus opens its tip" {
+  tip_single_stop(false)
+}
+
+test "tooltip within focus: a direct trigger skips automatic focus and leaves Escape to the layer" {
+  for modal in [false, true] {
+    for kit in [false, true] {
+      let open = signals::signal(false)
+      let tips = TipLayer::new()
+      let active : signals::Signal[Option[Int]] = signals::signal(None)
+      let stops : Array[view::View] = []
+      let t = ui::Tester::tree(fn(root) {
+        button(root, "Open", fn() { open.set(true) })
+        headless::overlay(root, fn(_) { open.set(false) }, fn(v, _) {
+          v.width(200.0).height(160.0)
+          let play = button(v, "Play", fn() { })
+          stops.push(play)
+          if kit {
+            tip_node(tips, play, fn() { "Play tip" })
+          } else {
+            let group = headless::TooltipGroup::new(fn() { active.get() }, fn(k) { active.set(k) })
+            group.trigger(play, 1)
+          }
+        }, modal=modal, auto_focus=true, inert=fn() { !open.get() })
+        tips.mount(root)
+      })
+      let shown = fn() { if kit { tip_shown(t, "Play tip") } else { active.get() == Some(1) } }
+      t.tab()
+      t.key(ui::key_enter)
+      t.run_for(500.0)
+      debug_assert(open.get() && stops[0].focus_shown() && !shown(), "automatic focus shows only the ring")
+      t.key(ui::key_escape)
+      t.frame()
+      debug_assert(!open.get(), "first Escape closes the layer")
+      if modal {
+        t.key(ui::key_enter)
+        t.run_for(500.0)
+        debug_assert(open.get() && !shown(), "automatic focus on reopening")
+        t.tab()
+        t.frame()
+        debug_assert(shown(), "explicit Tab to the same button opens its tip")
+      }
+      t.dispose()
+    }
+  }
+}

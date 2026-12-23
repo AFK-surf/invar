@@ -315,8 +315,8 @@ fn tip_fade_shown(way : signals::Signal[TipWay], moving : signals::Signal[Bool],
 /// `along` it, `gap` from it, kept `edge_pad` inside the window), drawn in `tips` as `look` says (as that changes).
 /// `delay`: how long the mouse rests before it shows cold (warm, at once as any of the layer's); `skip`: shown at once
 /// where another of the layer went a moment before (and glided from it), else always after `delay`; `at_pointer`:
-/// beside the pointer as it moves along the control; `within`: shown by the mouse anywhere on `anchor` or what it
-/// holds (View::pointed_in), not only on `anchor` itself; `repeats`: its words are the control's own, shown only where
+/// beside the pointer as it moves along the control; `within`: include descendants of `anchor` for mouse hover,
+/// visible keyboard focus and presses; `repeats`: its words are the control's own, shown only where
 /// they are cut short there (View::words_cut_now); `shortcut`: keys said after the words, a cap each (key_caps), as
 /// they change; `disabled`: while it shows none (one shown goes); `pressed`: what counts as a press on it (default:
 /// `anchor` pressed), which shuts it till the pointer and the focus leave. Only a mouse's pointer shows it by resting
@@ -377,16 +377,18 @@ pub fn tip_node(
       Mouse => true
       _ => false
     }
-    mouse && (if within { anchor.pointed_in() } else { anchor.pointed() })
+    mouse && anchor.pointed_by_move(within=within)
   }
   let pressed_now = fn() -> Bool {
     match pressed {
       Some(p) => p()
-      None => anchor.pressed()
+      None => if within { anchor.pressed_in() } else { anchor.pressed() }
     }
   }
-  // (a press shuts it till the pointer and the focus have left)
-  anchor.reacts(fn() { (pressed_now(), over_now(), anchor.focus_shown()) }, at_start=false, fn(st : (Bool, Bool, Bool)) {
+  let focus_now = fn() { if within { anchor.focus_shown_within(include_first=false) } else { anchor.focus_shown(include_first=false) } }
+  // A press shuts it until both pointer and focus leave the trigger.
+  let inside = fn() { if within { anchor.pointed_in() } else { anchor.pointed() } }
+  anchor.reacts(fn() { (pressed_now(), inside(), focus_now()) }, at_start=false, fn(st : (Bool, Bool, Bool)) {
     let (down, over, focused) = st
     if down {
       shut.set(true)
@@ -564,7 +566,7 @@ pub fn tip_node(
     },
   )
   // (a new cause on a still-open control reclaims the layer's slot)
-  anchor.reacts(fn() { (over_now(), anchor.focus_shown()) }, at_start=false, fn(st : (Bool, Bool)) {
+  anchor.reacts(fn() { (over_now(), focus_now()) }, at_start=false, fn(st : (Bool, Bool)) {
     let (over, focused) = st
     let still = fn() -> Bool {
       anchor.takes_input() && label() != "" && !disabled() && !pressed_now() && !shut.get()
@@ -576,7 +578,7 @@ pub fn tip_node(
   // (input taken again (a modal layer gone) while the keyboard's focus still shows on it: shown again)
   anchor.reacts(fn() -> Bool { anchor.takes_input() }, at_start=false, fn(takes : Bool) {
     let shows = fn() -> Bool {
-      anchor.focus_shown() &&
+      focus_now() &&
       label() != "" &&
       !disabled() &&
       hand.get() == TipHeld::Free &&
@@ -589,7 +591,7 @@ pub fn tip_node(
     }
   })
   // (made for a control the keyboard's focus already shows on: shown at once)
-  if signals::untracked(fn() { anchor.focus_shown() && anchor.takes_input() && label() != "" && !disabled() }) {
+  if signals::untracked(fn() { focus_now() && anchor.takes_input() && label() != "" && !disabled() }) {
     group_slot.set(Some(owner))
     set_open(true)
   }
