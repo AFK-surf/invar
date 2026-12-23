@@ -90,6 +90,8 @@
       slotsInvalidate,
       slotsInvalidateLayer,
       streams,
+      rideNext,
+      rideShown,
       takeParts,
       texSourceOf,
       underSame,
@@ -6901,15 +6903,12 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       }
     }
 
-    function wgpuCanvasShiftCopy(enc, state, srcView, dstView, W, Hh, partsTopLeft) {
+    function wgpuCanvasShiftCopy(enc, state, srcView, dstView, W, Hh, partsTopLeft, ride) {
       if (!(W > 0 && Hh > 0) || shiftStretched()) return false;
-      const bx0 = Math.max(0, Math.ceil(B.shiftCx * B.dpr - 1e-6));
-      const by0 = Math.max(0, Math.ceil(B.shiftCy * B.dpr - 1e-6));
-      const bx1 = Math.min(W, Math.floor((B.shiftCx + B.shiftCw) * B.dpr + 1e-6));
-      const by1 = Math.min(Hh, Math.floor((B.shiftCy + B.shiftCh) * B.dpr + 1e-6));
+      const { bx0, bx1, dx } = ride;
+      const by0 = Hh - ride.by1Gl, by1 = Hh - ride.by0Gl, dy = -ride.dy;
       const bw = bx1 - bx0, bh = by1 - by0;
-      const adx = Math.abs(B.shiftDxPx), ady = Math.abs(B.shiftDyPx);
-      if (bw <= 0 || bh <= 0 || (adx === 0 && ady === 0) || adx >= bw || ady >= bh) return false;
+      if (bw <= 0 || bh <= 0 || Math.abs(dx) >= bw || Math.abs(dy) >= bh) return false;
       const cov = [];
       for (let j = 0; j < partsTopLeft.length; j++) {
         const p = partsTopLeft[j];
@@ -6922,10 +6921,10 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       if (by1 < Hh) wgpuShiftCollectTrimmed(rects, 0, by1, W, Hh, 0, 0, cov);
       if (bx0 > 0) wgpuShiftCollectTrimmed(rects, 0, by0, bx0, by1, 0, 0, cov);
       if (bx1 < W) wgpuShiftCollectTrimmed(rects, bx1, by0, W, by1, 0, 0, cov);
-      const dx0 = Math.max(bx0, bx0 + B.shiftDxPx), dx1 = Math.min(bx1, bx1 + B.shiftDxPx);
-      const dy0 = Math.max(by0, by0 + B.shiftDyPx), dy1 = Math.min(by1, by1 + B.shiftDyPx);
+      const dx0 = Math.max(bx0, bx0 + dx), dx1 = Math.min(bx1, bx1 + dx);
+      const dy0 = Math.max(by0, by0 + dy), dy1 = Math.min(by1, by1 + dy);
       if (dx1 > dx0 && dy1 > dy0) {
-        wgpuShiftCollectTrimmed(rects, dx0, dy0, dx1, dy1, -B.shiftDxPx, -B.shiftDyPx, cov);
+        wgpuShiftCollectTrimmed(rects, dx0, dy0, dx1, dy1, -dx, -dy, cov);
       }
       if (rects.length === 0) return true;
       const capRes = ensureBlitUboCapacity(state.blitCursor + rects.length);
@@ -10442,7 +10441,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
           swapTex = curWin.ctx.getCurrentTexture();
           swapView = swapTex.createView();
         } else {
-          if (!ensureWgpuCanvasTex(curWin, W, Hh, doShift)) {
+          if (!ensureWgpuCanvasTex(curWin, W, Hh, doShift || !!(curWin.cv && curWin.cv.ride))) {
             throw new Error('canvas texture allocation failed');
           }
         }
@@ -10453,7 +10452,17 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         damagePinnedSlots.clear();
         damageHits.clear();
         damageBounds.clear();
-        const partsGl = directSwap ? null : takeParts(!wholeNow && curWin.cvOk, settleBoxes, settleStart);
+        let partsGl = directSwap ? null : takeParts(!wholeNow && curWin.cvOk, settleBoxes, settleStart);
+        // (scrolled straight onto the window from cv, as host.js presentCached; glass reads what it is drawn into, which
+        // the window's texture is not made for)
+        let ride = null;
+        if (partsGl && (doShift || curWin.cv.ride)) {
+          ride = rideNext(curWin.cv.ride, doShift, partsGl);
+          partsGl = ride && ride.parts;
+        }
+        if (!directSwap) curWin.cv.ride = null;
+        let direct = !!ride && doShift && !scan.hasGlass && !scan.hasBlurLayer && !scan.hasLens && !scan.hasVeil &&
+          !forceCv && shotAt < 0 && rideShown(ride, partsGl);
         if (partsGl && partsGl.length > 0 && scan.hasGlass) {
           closeGlassParts(partsGl, n, n > 0 ? B.donorOfBuf : null,
             [B.curW, B.curH, B.dpr, r, g, b, 1, 1], damageBounds, settleBoxes,
@@ -10522,14 +10531,17 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
             grew: false, compInsts: [], deferDestroy: [],
           };
           shifted = false;
-          if (!directSwap && doShift && curWin.cvOk && partsTopLeft && curWin.cv2) {
-            if (wgpuCanvasShiftCopy(enc, state, curWin.cv.view, curWin.cv2.view, W, Hh, partsTopLeft)) {
+          if (ride && curWin.cvOk && partsTopLeft && curWin.cv2) {
+            if (direct && !swapTex) { swapTex = curWin.ctx.getCurrentTexture(); swapView = swapTex.createView(); }
+            if (wgpuCanvasShiftCopy(enc, state, curWin.cv.view, direct ? swapView : curWin.cv2.view, W, Hh, partsTopLeft, ride)) {
               shifted = true;
             }
           }
-          const targetTex = directSwap ? swapTex : (shifted ? curWin.cv2.tex : curWin.cv.tex);
-          const targetView = directSwap ? swapView : (shifted ? curWin.cv2.view : curWin.cv.view);
-          const effectiveParts = (!partsTopLeft || (doShift && !shifted)) ? null : partsTopLeft;
+          direct = direct && shifted;
+          const onSwap = directSwap || direct;
+          const targetTex = onSwap ? swapTex : (shifted ? curWin.cv2.tex : curWin.cv.tex);
+          const targetView = onSwap ? swapView : (shifted ? curWin.cv2.view : curWin.cv.view);
+          const effectiveParts = (!partsTopLeft || (ride && !shifted)) ? null : partsTopLeft;
           submittedWhole = !effectiveParts;
           if (!effectiveParts) {
             damagePinnedSlots.clear();
@@ -10540,7 +10552,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
             enc, state, curWin, targetTex, targetView, surfFmt,
             W, Hh, B.dpr, B.f32, n, r, g, b,
             effectiveParts,
-            1, false, scan.hasGlass, mipEncodedSet, scan.hasBlurLayer, scan.hasLens, doShift, scan.hasVeil,
+            1, false, scan.hasGlass, mipEncodedSet, scan.hasBlurLayer, scan.hasLens, !!ride, scan.hasVeil,
             scan.runs, scan.runsMeta, true
           );
           if (encRes !== 1) {
@@ -10569,7 +10581,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
             flushDeferDestroy(state, false);
             throw new Error('UBO buffer limit exceeded');
           }
-          if (!directSwap) {
+          if (!onSwap) {
             if (!swapTex) swapTex = curWin.ctx.getCurrentTexture();
             if (wgpuBlitPass(enc, state, (shifted ? curWin.cv2 : curWin.cv).view, swapTex.createView(), surfFmt, W, Hh, 0, 0) < 0) {
               restoreAdSnap();
@@ -10603,7 +10615,8 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
           }
           break;
         }
-        if (shifted) {
+        if (direct) curWin.cv.ride = ride;
+        else if (shifted) {
           const tmp = curWin.cv;
           curWin.cv = curWin.cv2;
           curWin.cv2 = tmp;
@@ -11600,11 +11613,11 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
         const wid = B.winActive;
         if (!ww) return null;
         const curW = B.canvas.width | 0, curH = B.canvas.height | 0;
-        const cvMatches = !!(ww.cv && ww.cvOk && ww.cv.w === curW && ww.cv.h === curH && ww.cvDpr === B.dpr);
+        const cvMatches = !!(ww.cv && ww.cvOk && !ww.cv.ride && ww.cv.w === curW && ww.cv.h === curH && ww.cvDpr === B.dpr);
         if (!cvMatches && B.lastKept) {
           wgpuPresentInternal(true, null, B.lastN, B.lastR, B.lastG, B.lastB, true);
         }
-        if (!ww.cv || !ww.cvOk || ww.cv.w !== curW || ww.cv.h !== curH || ww.cvDpr !== B.dpr) return null;
+        if (!ww.cv || !ww.cvOk || ww.cv.ride || ww.cv.w !== curW || ww.cv.h !== curH || ww.cvDpr !== B.dpr) return null;
         const res = await wgpuReadTextureRgbaAsync(ww.cv.tex, ww.cv.w, ww.cv.h, surfFmt === 'bgra8unorm', false, ww.cv.view, surfFmt);
         if (!res) return null;
         if (wid !== 0 && (!wins[wid] || wins[wid].closed || wins[wid].wgpuWin !== ww)) return null;
