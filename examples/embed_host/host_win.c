@@ -759,93 +759,90 @@ int main(int argc, const char **argv) {
       if (rc_n != 1 || rc_count(widR, t3b) != 1 || t2 == 0 || t3a == 0)
         R_FAIL("FAIL: Gate 9(2) %s — withdrawn / asked again: told %d, new ticket told %d\n", clock, rc_n,
                rc_count(widR, t3b));
-      // (3)
-      rc_n = 0;
-      ShowWindow(winR, SW_MINIMIZE);
-      R_PUMP(150);
-      int fm0 = guest_frames(widR);
-      uint64_t tm = request_presented(widR);
-      // (the asked frame and what the app's frame asks after it, done by 300 ms; then 600 ms, two or three of the
-      // receipt's 250 ms retries, in which nothing may be drawn: the retry only asks)
-      R_PUMP(300);
-      int fm1 = guest_frames(widR);
-      R_PUMP(600);
-      int drawn_min = guest_frames(widR) - fm1;
-      printf("Gate 9(3) %s: root minimized, %d frame(s) in the first 300 ms, %d in the 600 ms after\n", clock,
-             fm1 - fm0, drawn_min);
-      int told_min = rc_n;
-      ShowWindow(winR, SW_RESTORE);
-      R_UNTIL(rc_n > 0, 3000);
-      R_PUMP(150);
-      if (told_min != 0 || drawn_min != 0 || rc_n != 1 || rc_count(widR, tm) != 1)
-        R_FAIL("FAIL: Gate 9(3) %s — root minimized: told %d while minimized (want 0), %d frame(s) drawn in its retries' "
-               "600 ms (want 0: the retry only asks), after restore told %d, its ticket %d (want 1, 1)\n", clock, told_min,
-               drawn_min, rc_n, rc_count(widR, tm));
-      // (3b)
-      rc_n = 0;
-      HWND childR = (HWND)guest_view(widR);
-      ShowWindow(childR, SW_HIDE);
-      R_PUMP(150);
-      int fh0 = guest_frames(widR);
-      uint64_t th = request_presented(widR);
-      R_PUMP(300);
-      int fh1 = guest_frames(widR);
-      R_PUMP(600);
-      int told_hid = rc_n, drawn_hid = guest_frames(widR) - fh1;
-      printf("Gate 9(3b) %s: child hidden, %d frame(s) in the first 300 ms, %d in the 600 ms after\n", clock,
-             fh1 - fh0, drawn_hid);
-      ShowWindow(childR, SW_SHOW);
-      R_UNTIL(rc_n > 0, 3000);
-      R_PUMP(150);
-      if (!childR || told_hid != 0 || drawn_hid != 0 || rc_n != 1 || rc_count(widR, th) != 1)
-        R_FAIL("FAIL: Gate 9(3b) %s — child hidden: told %d while hidden (want 0), %d frame(s) built in its retries' "
-               "600 ms (want 0), after shown told %d, its ticket %d (want 1, 1)\n", clock, told_hid, drawn_hid, rc_n,
-               rc_count(widR, th));
-      // (3c) an ancestor of the surface hidden (the host's own container, a sibling placeholder over it), shown again
-      // with ShowWindow; and the surface's own child hidden and shown by SetWindowPos (SWP_HIDEWINDOW / SWP_SHOWWINDOW):
-      // never told while hidden, at most one frame built then, told once shown, with nothing else asked
+      // (3), (3b), (3c): run all four hidden-state observations concurrently across winR (minimized) and
+      // three non-overlapping child containers in a separate visible host window (winH), preserving each
+      // case's full 150 ms settle + 300 ms ask window + 600 ms retry-quiet window (two or three 250 ms
+      // retries where nothing may be drawn) in one 1200 ms wait instead of four sequential ones.
       {
-        HWND box = CreateWindowExW(0, wc.lpszClassName, L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, 0, 0, 300, 260,
-                                   winR, NULL, wc.hInstance, NULL);
-        int widK = box ? guest_attach((void *)box, "Receipt-K", 0) : -1;
-        R_UNTIL(widK > 0 && guest_frames(widK) > 0, 3000);
-        if (widK <= 0 || guest_frames(widK) <= 0)
-          R_FAIL("FAIL: Gate 9(3c) %s — surface K in a host container not attached or drew nothing\n", clock);
+        HWND winH = CreateWindowExW(0, wc.lpszClassName, L"Host H", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 380, 60, 340,
+                                    260, NULL, NULL, wc.hInstance, NULL);
+        HWND boxB = winH ? CreateWindowExW(0, wc.lpszClassName, L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, 0, 0,
+                                           100, 200, winH, NULL, wc.hInstance, NULL)
+                         : NULL;
+        HWND boxC = winH ? CreateWindowExW(0, wc.lpszClassName, L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, 100, 0,
+                                           100, 200, winH, NULL, wc.hInstance, NULL)
+                         : NULL;
+        HWND boxK = winH ? CreateWindowExW(0, wc.lpszClassName, L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, 200, 0,
+                                           100, 200, winH, NULL, wc.hInstance, NULL)
+                         : NULL;
+        int widB9 = boxB ? guest_attach((void *)boxB, "Receipt-B", 0) : -1;
+        int widC9 = boxC ? guest_attach((void *)boxC, "Receipt-C", 0) : -1;
+        int widK = boxK ? guest_attach((void *)boxK, "Receipt-K", 0) : -1;
+        R_UNTIL(widB9 > 0 && guest_frames(widB9) > 0 && widC9 > 0 && guest_frames(widC9) > 0 && widK > 0 &&
+                    guest_frames(widK) > 0,
+                3000);
+        if (widB9 <= 0 || guest_frames(widB9) <= 0 || widC9 <= 0 || guest_frames(widC9) <= 0 || widK <= 0 ||
+            guest_frames(widK) <= 0)
+          R_FAIL("FAIL: Gate 9(3b/3c) %s — hidden-state surfaces not attached or drew nothing (B=%d C=%d K=%d)\n",
+                 clock, widB9, widC9, widK);
+        HWND childB9 = (HWND)guest_view(widB9);
         HWND childK = (HWND)guest_view(widK);
-        for (int way = 0; way < 2; way++) {
-          rc_n = 0;
-          HWND cover = NULL;
-          if (way == 0) {
-            ShowWindow(box, SW_HIDE);
-            cover = CreateWindowExW(0, wc.lpszClassName, L"", WS_CHILD | WS_VISIBLE, 0, 0, 300, 260, winR, NULL,
-                                    wc.hInstance, NULL);
-          } else {
-            SetWindowPos(childK, NULL, 0, 0, 0, 0, SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-          }
-          R_PUMP(150);
-          int fk0 = guest_frames(widK);
-          uint64_t tk = request_presented(widK);
-          R_PUMP(300);
-          int fk1 = guest_frames(widK);
-          R_PUMP(600);
-          int told_k = rc_n, drawn_k = guest_frames(widK) - fk1;
-          printf("Gate 9(3c) %s: %s, %d frame(s) in the first 300 ms, %d in the 600 ms after\n", clock,
-                 way ? "SetWindowPos hidden" : "container hidden", fk1 - fk0, drawn_k);
-          if (way == 0) {
-            DestroyWindow(cover);
-            ShowWindow(box, SW_SHOW);
-          } else {
-            SetWindowPos(childK, NULL, 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-          }
-          R_UNTIL(rc_n > 0, 3000);
-          R_PUMP(150);
-          if (tk == 0 || told_k != 0 || drawn_k != 0 || rc_n != 1 || rc_count(widK, tk) != 1)
-            R_FAIL("FAIL: Gate 9(3c) %s — %s: told %d while hidden (want 0), %d frame(s) in its retries' 600 ms (want 0), after "
-                   "shown told %d, its ticket %d (want 1, 1)\n", clock, way ? "SetWindowPos hidden" : "container hidden",
-                   told_k, drawn_k, rc_n, rc_count(widK, tk));
-        }
+        if (!childB9 || !childK)
+          R_FAIL("FAIL: Gate 9(3b/3c) %s — missing child HWND (childB9=%p childK=%p)\n", clock, (void *)childB9,
+                 (void *)childK);
+
+        rc_n = 0;
+        ShowWindow(winR, SW_MINIMIZE);
+        ShowWindow(childB9, SW_HIDE);
+        ShowWindow(boxC, SW_HIDE);
+        HWND coverC = CreateWindowExW(0, wc.lpszClassName, L"", WS_CHILD | WS_VISIBLE, 100, 0, 100, 200, winH, NULL,
+                                      wc.hInstance, NULL);
+        if (!coverC) R_FAIL("FAIL: Gate 9(3c) %s — coverC CreateWindowExW failed\n", clock);
+        SetWindowPos(childK, NULL, 0, 0, 0, 0,
+                     SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        R_PUMP(150);
+        int fm0 = guest_frames(widR), fb0 = guest_frames(widB9), fc0 = guest_frames(widC9), fk0 = guest_frames(widK);
+        uint64_t tm = request_presented(widR);
+        uint64_t th = request_presented(widB9);
+        uint64_t tc = request_presented(widC9);
+        uint64_t tk = request_presented(widK);
+        // (the asked frame and what the app's frame asks after it, done by 300 ms; then 600 ms, two or three of the
+        // receipt's 250 ms retries, in which nothing may be drawn: the retry only asks)
+        R_PUMP(300);
+        int fm1 = guest_frames(widR), fb1 = guest_frames(widB9), fc1 = guest_frames(widC9), fk1 = guest_frames(widK);
+        R_PUMP(600);
+        int drawn_min = guest_frames(widR) - fm1;
+        int drawn_hid = guest_frames(widB9) - fb1;
+        int drawn_c = guest_frames(widC9) - fc1;
+        int drawn_k = guest_frames(widK) - fk1;
+        int told_while_hidden = rc_n;
+        printf("Gate 9(3) %s: root minimized, %d frame(s) in the first 300 ms, %d in the 600 ms after\n", clock,
+               fm1 - fm0, drawn_min);
+        printf("Gate 9(3b) %s: child hidden, %d frame(s) in the first 300 ms, %d in the 600 ms after\n", clock,
+               fb1 - fb0, drawn_hid);
+        printf("Gate 9(3c) %s: container hidden, %d frame(s) in the first 300 ms, %d in the 600 ms after\n", clock,
+               fc1 - fc0, drawn_c);
+        printf("Gate 9(3c) %s: SetWindowPos hidden, %d frame(s) in the first 300 ms, %d in the 600 ms after\n", clock,
+               fk1 - fk0, drawn_k);
+        ShowWindow(winR, SW_RESTORE);
+        ShowWindow(childB9, SW_SHOW);
+        DestroyWindow(coverC);
+        ShowWindow(boxC, SW_SHOW);
+        SetWindowPos(childK, NULL, 0, 0, 0, 0,
+                     SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        R_UNTIL(rc_n >= 4, 3000);
+        R_PUMP(150);
+        if (tm == 0 || th == 0 || tc == 0 || tk == 0 || told_while_hidden != 0 || drawn_min != 0 || drawn_hid != 0 ||
+            drawn_c != 0 || drawn_k != 0 || rc_n != 4 || rc_count(widR, tm) != 1 || rc_count(widB9, th) != 1 ||
+            rc_count(widC9, tc) != 1 || rc_count(widK, tk) != 1)
+          R_FAIL("FAIL: Gate 9(3/3b/3c) %s — told while hidden %d (want 0), drawn min=%d hid=%d cont=%d swp=%d "
+                 "(want 0), after restore told %d (want 4), tickets R=%d B=%d C=%d K=%d (want 1 each)\n",
+                 clock, told_while_hidden, drawn_min, drawn_hid, drawn_c, drawn_k, rc_n, rc_count(widR, tm),
+                 rc_count(widB9, th), rc_count(widC9, tc), rc_count(widK, tk));
         guest_detach(widK);
-        DestroyWindow(box);
+        guest_detach(widC9);
+        guest_detach(widB9);
+        DestroyWindow(winH);
       }
       // (4)
       rc_n = 0;
@@ -3017,8 +3014,11 @@ int main(int argc, const char **argv) {
       fprintf(stderr, "FAIL: Gate 20 attach/initial frame failed (A=%d B=%d)\n", widSA, widSB);
       return 1;
     }
-    pump_until_frame(guest_frames, widSB, guest_frames(widSB), 2000);
     int st20 = guest_cross_status(widSB);
+    if (st20 != 0xf) {
+      pump_until_frame(guest_frames, widSB, guest_frames(widSB), 2000);
+      st20 = guest_cross_status(widSB);
+    }
     int lr = guest_warp_read_px(widSB, 32, 32, 0), lg = guest_warp_read_px(widSB, 32, 32, 1), lb = guest_warp_read_px(widSB, 32, 32, 2);
     int rr = guest_warp_read_px(widSB, 96, 32, 0), rg = guest_warp_read_px(widSB, 96, 32, 1), rb = guest_warp_read_px(widSB, 96, 32, 2);
     guest_detach(widSB);
