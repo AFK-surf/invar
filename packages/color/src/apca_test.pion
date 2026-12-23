@@ -511,3 +511,140 @@ test "oklab_apart: perceptual distance for sRGB and Display P3" {
   apca_assert(d_p3 > 0.03, "P3 red must differ perceptually from sRGB red, got \{d_p3}")
   apca_assert(oklab_apart(p3_red, p3_red) == 0.0, "identical P3 -> 0")
 }
+
+test "apca_min and ensure_lc both_gamuts=true on untagged sRGB counterexamples" {
+  // Counterexample 1: 0x0D1E03FF on 0x00CC00FF passes sRGB (> 60) but fails Display P3 (< 60)
+  let w1 = 0x0D1E03FFL
+  let g1 = 0x00CC00FFL
+  apca_assert(apca_signed_for(w1, g1, false).abs() > 60.0, "c1 sRGB Lc must exceed 60")
+  apca_assert(apca_signed_for(w1, g1, true).abs() < 60.0, "c1 Display P3 Lc must be below 60")
+  apca_assert(apca_min(w1, g1) < 60.0, "c1 apca_min must be below 60")
+  apca_assert(ensure_lc(w1, g1, 60.0) == w1, "default ensure_lc stays backward compatible for untagged sRGB")
+  let res1 = ensure_lc(w1, g1, 60.0, both_gamuts=true)
+  apca_assert(!is_p3(res1), "both_gamuts=true on untagged sRGB must return untagged sRGB")
+  apca_assert(
+    apca_signed_for(res1, g1, false).abs() >= 60.0 &&
+    apca_signed_for(res1, g1, true).abs() >= 60.0 &&
+    apca_min(res1, g1) >= 60.0,
+    "c1 both_gamuts=true must satisfy >= 60 in both sRGB and Display P3",
+  )
+
+  // Counterexample 2: 0xC800C8FF on 0x000000FF passes sRGB (> 30) but fails Display P3 (< 30)
+  let w2 = 0xC800C8FFL
+  let g2 = 0x000000FFL
+  apca_assert(apca_signed_for(w2, g2, false).abs() > 30.0, "c2 sRGB Lc must exceed 30")
+  apca_assert(apca_signed_for(w2, g2, true).abs() < 30.0, "c2 Display P3 Lc must be below 30")
+  apca_assert(apca_min(w2, g2) < 30.0, "c2 apca_min must be below 30")
+  let res2 = ensure_lc(w2, g2, 30.0, both_gamuts=true)
+  apca_assert(!is_p3(res2), "c2 both_gamuts=true on untagged sRGB must return untagged sRGB")
+  apca_assert(
+    apca_signed_for(res2, g2, false).abs() >= 30.0 &&
+    apca_signed_for(res2, g2, true).abs() >= 30.0 &&
+    apca_min(res2, g2) >= 30.0,
+    "c2 both_gamuts=true must satisfy >= 30 in both sRGB and Display P3",
+  )
+}
+
+test "ensure_lc through < 1.0 on opposite-polarity ground and boundary conditions" {
+  // Opposite-polarity ground (P3 black + sRGB white) with through = 0.9
+  let ground = pack_p3(P3a::new(0.0, 0.0, 0.0, alpha=1.0), fallback=Srgba::new(1.0, 1.0, 1.0, alpha=1.0))
+  let words = 0x202020FFL
+  apca_assert(
+    apca_min(lerp_rgba(ground, 0x000000FFL, 0.9), ground) == 0.0 &&
+    apca_min(lerp_rgba(ground, 0xFFFFFFFFL, 0.9), ground) == 0.0,
+    "both endpoints through=0.9 on opposite-polarity ground must have apca_min == 0",
+  )
+  // Reachable target least = 30.0 via interior balance anchor L*
+  let res = ensure_lc(words, ground, 30.0, through=0.9)
+  let seen_res = lerp_rgba(ground, res, 0.9)
+  apca_assert(
+    is_p3(res) &&
+    apca_signed_for(seen_res, ground, false).abs() >= 30.0 &&
+    apca_signed_for(seen_res, ground, true).abs() >= 30.0,
+    "through=0.9 reachable least=30 must pass in both sRGB and Display P3",
+  )
+  // Unreachable target least = 110.0 falls back to interior balance anchor L*
+  let best = ensure_lc(0x000000FFL, ground, 110.0, through=0.9, both_gamuts=true)
+  let best_min = apca_min(lerp_rgba(ground, best, 0.9), ground)
+  let ref_99 = apca_min(lerp_rgba(ground, 0x999999FFL, 0.9), ground)
+  apca_assert(
+    is_p3(best) && best_min >= 39.0 && best_min >= ref_99,
+    "through=0.9 unreachable least=110 must reach interior optimum >= 39 and >= #999999: got \{best_min} vs \{ref_99}",
+  )
+
+  // Boundary: through = 1.0 / 1.5 / NaN match omitted through bit-for-bit
+  let sample_w = 0x6A8FD0FFL
+  let base = ensure_lc(sample_w, 0xFFFFFFFFL, lc_text)
+  apca_assert(ensure_lc(sample_w, 0xFFFFFFFFL, lc_text, through=1.0) == base, "through=1.0 must match omitted")
+  apca_assert(ensure_lc(sample_w, 0xFFFFFFFFL, lc_text, through=1.5) == base, "through=1.5 must match omitted")
+  apca_assert(ensure_lc(sample_w, 0xFFFFFFFFL, lc_text, through=0.0 / 0.0) == base, "through=NaN must match omitted")
+
+  // Boundary: through = 0.0 / -0.5 preserve original color verbatim
+  let semi_w = 0x6A8FD080L
+  let t_zero = ensure_lc(semi_w, 0xFFFFFFFFL, lc_text, through=0.0)
+  let t_neg = ensure_lc(semi_w, 0xFFFFFFFFL, lc_text, through=-0.5)
+  apca_assert(t_zero == semi_w && t_neg == semi_w, "through<=0 must preserve original color verbatim")
+
+  // Boundary: zero-gain transparent words under through = 0.5 preserve original color
+  let zero_a = 0x6A8FD000L
+  apca_assert(
+    ensure_lc(zero_a, 0xFFFFFFFFL, lc_text, through=0.5) == zero_a,
+    "zero-gain transparent words must remain unchanged",
+  )
+
+  // Boundary: translucent words with through = 0.5 preserves alpha
+  let t_half = ensure_lc(semi_w, 0xFFFFFFFFL, 30.0, through=0.5)
+  apca_assert(!is_p3(t_half) && (t_half & 0xFFL) == 0x80L, "through=0.5 must preserve translucent alpha")
+
+  // Boundary: non-monotonic gamut kink with through = 0.42 (0x000FF0FF) stays within |ΔL| < 0.02
+  let res_kink = ensure_lc(0x000FF0FFL, 0x00FF00FFL, 45.0, through=0.42)
+  apca_assert(
+    !is_p3(res_kink) &&
+    apca_signed_for(lerp_rgba(0x00FF00FFL, res_kink, 0.42), 0x00FF00FFL, false).abs() >= 45.0 &&
+    (to_oklch(res_kink).l - to_oklch(0x000FF0FFL).l).abs() < 0.02,
+    "non-monotonic gamut kink with through=0.42 must not overshoot |ΔL|: got \{to_hex(res_kink)}",
+  )
+
+  // Boundary: pure-blue non-convex gamut island cases still strictly satisfy >= least
+  let island_cases : Array[(Int64, Double, Double)] = [
+    (0x0010F0FFL, 45.0, 0.42),
+    (0x0000F5FFL, 60.0, 0.57),
+  ]
+  for ic in island_cases {
+    let (iw, il, it) = ic
+    let res_i = ensure_lc(iw, 0x00FF00FFL, il, through=it)
+    apca_assert(
+      !is_p3(res_i) &&
+      apca_signed_for(lerp_rgba(0x00FF00FFL, res_i, it), 0x00FF00FFL, false).abs() >= il,
+      "pure-blue gamut island case must satisfy >= \{il} for \{to_hex(iw)} through=\{it}: got \{to_hex(res_i)}",
+    )
+  }
+
+  // Boundary: default 3-arg unreachable fallback preserves Display P3 tag on P3 ground;
+  // transparent words with through < 1.0 on opaque P3 ground stay verbatim unchanged
+  let p3_w = pack_p3(P3a::new(1.0, 1.0, 1.0, alpha=1.0))
+  let res_3arg = ensure_lc(0x000000FFL, p3_w, 110.0)
+  apca_assert(
+    is_p3(res_3arg) && res_3arg == pack_oklch_p3(Oklch::new(0.0, 0.0, 0.0)),
+    "default 3-arg unreachable fallback on P3 ground must preserve Display P3 tag",
+  )
+  apca_assert(
+    ensure_lc(zero_a, p3_w, lc_text, through=0.5) == zero_a,
+    "transparent words with through=0.5 on P3 ground must remain unchanged",
+  )
+
+  // Boundary: dual-transparent (both words and ground alpha == 0) still adjusts consistently with lerp_rgba
+  let res_both0 = ensure_lc(0xFFFFFF00L, 0xFFFFFF00L, 60.0, through=0.8)
+  apca_assert(
+    !is_p3(res_both0) &&
+    (res_both0 & 0xFFL) == 0L &&
+    apca_signed_for(lerp_rgba(0xFFFFFF00L, res_both0, 0.8), 0xFFFFFF00L, false).abs() >= 60.0,
+    "dual-transparent through=0.8 must preserve alpha=0 and satisfy >= 60: got \{to_hex(res_both0)}",
+  )
+
+  // Boundary: unreachable through = 0.38 on white and black grounds returns highest-contrast endpoint
+  let unreach_white = ensure_lc(0x6A8FD0FFL, 0xFFFFFFFFL, 90.0, through=0.38)
+  apca_assert(unreach_white == 0x000000FFL, "through=0.38 unreachable on white must return black, got \{to_hex(unreach_white)}")
+  let unreach_black = ensure_lc(0x6A8FD0FFL, 0x000000FFL, 90.0, through=0.38)
+  apca_assert(unreach_black == 0xFFFFFFFFL, "through=0.38 unreachable on black must return white, got \{to_hex(unreach_black)}")
+}
