@@ -942,15 +942,20 @@ fn EditorState::erase(self : EditorState, r : Reach, by : CaretBy, removed : Arr
 fn EditorState::key(self : EditorState, code : Int, mods : Int, now : Double) -> Unit {
   let (before, anchor, caret, before_spans) = (self.text, self.anchor, self.caret, clone_spans(self.spans))
   let removed : Array[AtomicSpan] = []
-  self.key_edit(code, mods, now, removed)
-  self.words_told()
-  self.typed_told(before, anchor, caret, before_spans, removed, FieldEditBy::Typed)
+  match self.key_edit(code, mods, now, removed) {
+    Some(edit_by) => {
+      self.words_told()
+      self.typed_told(before, anchor, caret, before_spans, removed, edit_by)
+    }
+    Option::None => ()
+  }
 }
 
 ///|
 /// The person's edit just made, from words `before` and the selection from `anchor` to `caret` (`by`: typed, pasted,
-/// undone, the pointer's): told what its last build said that does, at once, outside any build: its words where they
-/// changed (Ctx::editor's `on_change`), its words or its selection where either did (`on_edit`).
+/// undone, the pointer's, or a pure selection move): told what its last build said that does, at once, outside any
+/// build: its words where they changed (Ctx::editor's `on_change`), its words or its selection where either did
+/// (`on_edit`).
 fn EditorState::typed_told(
   self : EditorState,
   before : String,
@@ -1004,7 +1009,9 @@ pub struct FieldEdit {
 
 ///|
 /// What made an edit of a field: keys typed (a key, the input method's text), a paste (and words let go on it), an undo
-/// or a redo, the pointer (its caret put or words picked with it).
+/// or a redo, the pointer (its caret put or words picked with it), or a pure cursor or selection move (keyboard
+/// navigation, select-all, a finger menu copy collapsing selection, or IME/menu selection sync with unchanged text and
+/// spans).
 
 #derive(Eq)
 pub enum FieldEditBy {
@@ -1012,6 +1019,7 @@ pub enum FieldEditBy {
   Pasted
   Undone
   Pointed
+  Moved
 }
 
 ///|
@@ -1071,11 +1079,12 @@ fn Ctx::ime_orphans_told(self : Ctx) -> Unit {
 }
 
 ///|
-/// A key on it (EditorState::key's), what it does done.
-fn EditorState::key_edit(self : EditorState, code : Int, mods : Int, now : Double, removed : Array[AtomicSpan]) -> Unit {
+/// A key on it (EditorState::key's), what it does done. Returns `None` when the key is left to the app, or the
+/// `FieldEditBy` describing whether it moved the selection or edited the text.
+fn EditorState::key_edit(self : EditorState, code : Int, mods : Int, now : Double, removed : Array[AtomicSpan]) -> Option[FieldEditBy] {
   // (one the app takes for itself: not the field's)
   if mods == 0 && self.leaves.contains(code) {
-    return
+    return Option::None
   }
   let shift = (mods & mod_shift) != 0
   self.blink0 = now
@@ -1113,8 +1122,12 @@ fn EditorState::key_edit(self : EditorState, code : Int, mods : Int, now : Doubl
   if by is Before {
     self.stand_by(by)
   }
+  let mut edit_by = FieldEditBy::Typed
   match edit_of(code, mods, h_keys()) {
-    Some(Edit::Move(r)) => self.move_by(r, shift, by)
+    Some(Edit::Move(r)) => {
+      self.move_by(r, shift, by)
+      edit_by = FieldEditBy::Moved
+    }
     Some(.Erase(r)) => {
       self.erase(r, by, removed)
       self.stand_by(if r.dir() < 0 { Before } else { Next })
@@ -1123,12 +1136,16 @@ fn EditorState::key_edit(self : EditorState, code : Int, mods : Int, now : Doubl
     if code == key_select_all {
       self.anchor = 0
       self.caret = utf16::len(t)
+      edit_by = FieldEditBy::Moved
       // (from the floating menu, over words picked or the caret: picked, both handles and the menu over all of it)
       if picked || menu_was {
         self.sel_handles = utf16::len(t) > 0
         self.menu = utf16::len(t) > 0
       }
     } else if code == key_copy || code == key_cut {
+      if code == key_copy {
+        edit_by = FieldEditBy::Moved
+      }
       let (a, b) = self.sel()
       // (a secret is not copied or cut out)
       if a != b && !self.secret {
@@ -1179,6 +1196,7 @@ fn EditorState::key_edit(self : EditorState, code : Int, mods : Int, now : Doubl
   }
   // kept to undo (editor_undo.pion): a cut a step of its own
   self.edited(t, anchor, caret, before_spans, code != key_cut, now)
+  Some(edit_by)
 }
 
 ///|
@@ -1210,6 +1228,7 @@ fn EditorState::text_input(self : EditorState, kind : Int, s : String, a : Int, 
   let (text, anchor, caret, before_spans) = (self.text, self.anchor, self.caret, clone_spans(self.spans))
   let removed : Array[AtomicSpan] = []
   let was_marked = self.marked != ""
+  let had_pending_ops = !self.pending_edit_ops.is_empty()
   self.put_text(kind, s, a, b, now, removed=removed)
   let starts_composing = !was_marked && self.marked != ""
   if starts_composing {
@@ -1220,7 +1239,20 @@ fn EditorState::text_input(self : EditorState, kind : Int, s : String, a : Int, 
     self.typed = Option::None
   }
   self.words_told()
-  self.typed_told(text, anchor, caret, before_spans, removed, if kind == text_paste { FieldEditBy::Pasted } else { FieldEditBy::Typed })
+  let edit_by = if kind == text_paste {
+    FieldEditBy::Pasted
+  } else if kind == 3 || kind == text_menu_select {
+    FieldEditBy::Moved
+  } else if kind == text_state {
+    if was_marked || self.marked != "" || had_pending_ops || self.text != text || !spans_eq(self.spans, before_spans) {
+      FieldEditBy::Typed
+    } else {
+      FieldEditBy::Moved
+    }
+  } else {
+    FieldEditBy::Typed
+  }
+  self.typed_told(text, anchor, caret, before_spans, removed, edit_by)
 }
 
 ///|

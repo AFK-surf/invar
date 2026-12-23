@@ -1,0 +1,343 @@
+import "hostapi"
+import "view"
+
+fn edit_by_name(by : FieldEditBy) -> String {
+  match by {
+    FieldEditBy::Typed => "Typed"
+    FieldEditBy::Pasted => "Pasted"
+    FieldEditBy::Undone => "Undone"
+    FieldEditBy::Pointed => "Pointed"
+    FieldEditBy::Moved => "Moved"
+  }
+}
+
+fn assert_edit_by(edit : FieldEdit, want : FieldEditBy, label : String) -> Unit {
+  debug_assert(
+    edit.by == want,
+    "\{label}: expected \{edit_by_name(want)}, got \{edit_by_name(edit.by)} (was=\"\{edit.was}\" \{edit.was_selection.0},\{edit.was_selection.1} -> now=\"\{edit.now}\" \{edit.selection.0},\{edit.selection.1})",
+  )
+}
+
+test "field_edit_by_moved 01: keyboard navigation, select-all, shift-expand, and finger menu copy report Moved" {
+  let fld = Field::new(text="@")
+  let edits : Array[FieldEdit] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = field(root, fld, max_lines=1, edit=fn(e) { edits.push(e) }, label="Trigger")
+  })
+  fld.focus()
+  t.frame(ms=16.0)
+
+  // "@" selected forward (0, 1): Right collapses to (1, 1) with Moved.
+  fld.pick(0, 1)
+  edits.clear()
+  t.key(key_right)
+  debug_assert(fld.selection() == (1, 1), "Right collapses (0,1) to (1,1)")
+  debug_assert(edits.length() == 1, "Right emitted one edit, got \{edits.length()}")
+  assert_edit_by(edits[0], FieldEditBy::Moved, "Right on selected @")
+
+  // Left moves from (1, 1) to (0, 0) with Moved.
+  edits.clear()
+  t.key(key_left)
+  debug_assert(fld.selection() == (0, 0), "Left moves to (0,0)")
+  debug_assert(edits.length() == 1, "Left emitted one edit")
+  assert_edit_by(edits[0], FieldEditBy::Moved, "Left on @")
+
+  // Shift+Right widens selection from (0, 0) to (0, 1) with Moved.
+  edits.clear()
+  t.key(key_right, mods=mod_shift)
+  debug_assert(fld.selection() == (0, 1), "Shift+Right widens to (0,1)")
+  debug_assert(edits.length() == 1, "Shift+Right emitted one edit")
+  assert_edit_by(edits[0], FieldEditBy::Moved, "Shift+Right on @")
+
+  // Reverse selection (1, 0): Right collapses to (1, 1), Left collapses to (0, 0).
+  fld.pick(1, 0)
+  edits.clear()
+  t.key(key_right)
+  debug_assert(fld.selection() == (1, 1), "Right collapses reverse (1,0) to (1,1)")
+  debug_assert(edits.length() == 1, "Right reverse emitted one edit")
+  assert_edit_by(edits[0], FieldEditBy::Moved, "Right on reverse-selected @")
+
+  fld.pick(1, 0)
+  edits.clear()
+  t.key(key_left)
+  debug_assert(fld.selection() == (0, 0), "Left collapses reverse (1,0) to (0,0)")
+  debug_assert(edits.length() == 1, "Left reverse emitted one edit")
+  assert_edit_by(edits[0], FieldEditBy::Moved, "Left on reverse-selected @")
+
+  // Cmd+A selects all with Moved.
+  edits.clear()
+  t.key(key_of_char('a'), mods=mod_cmd)
+  debug_assert(fld.selection() == (0, 1), "Cmd+A selects all @")
+  debug_assert(edits.length() == 1, "Cmd+A emitted one edit")
+  assert_edit_by(edits[0], FieldEditBy::Moved, "Cmd+A on @")
+
+  // Finger menu Copy collapses selection to its end with Moved.
+  fld.st.sel_handles = true
+  edits.clear()
+  field_edit_now(g().focus, hostapi::text_menu_copy)
+  t.frame(ms=16.0)
+  debug_assert(fld.selection() == (1, 1), "finger menu Copy collapses (0,1) to (1,1)")
+  debug_assert(t.clipboard() == "@", "finger menu Copy copies @")
+  debug_assert(edits.length() == 1, "finger menu Copy emitted one edit")
+  assert_edit_by(edits[0], FieldEditBy::Moved, "finger menu Copy on @")
+
+  // Reverse selection (1, 0) finger menu Copy collapses to (1, 1) with Moved.
+  fld.pick(1, 0)
+  fld.st.sel_handles = true
+  edits.clear()
+  field_edit_now(g().focus, hostapi::text_menu_copy)
+  t.frame(ms=16.0)
+  debug_assert(fld.selection() == (1, 1), "finger menu Copy collapses reverse (1,0) to (1,1)")
+  debug_assert(edits.length() == 1, "reverse finger menu Copy emitted one edit")
+  assert_edit_by(edits[0], FieldEditBy::Moved, "finger menu Copy on reverse @")
+
+  // Plain Cmd+C without selection handles leaves selection unchanged and fires no edit.
+  fld.pick(0, 1)
+  fld.st.sel_handles = false
+  edits.clear()
+  t.key(key_of_char('c'), mods=mod_cmd)
+  debug_assert(fld.selection() == (0, 1), "Cmd+C keeps selection")
+  debug_assert(edits.is_empty(), "Cmd+C without selection change fires no on_edit")
+
+  // Multi-character "@foo" selected forward (0, 4) and reverse (4, 0).
+  fld.set("@foo")
+  fld.pick(0, 4)
+  edits.clear()
+  t.key(key_right)
+  debug_assert(fld.selection() == (4, 4), "Right collapses (0,4) to (4,4)")
+  debug_assert(edits.length() == 1, "Right on @foo emitted one edit")
+  assert_edit_by(edits[0], FieldEditBy::Moved, "Right on @foo")
+
+  edits.clear()
+  t.key(key_left)
+  debug_assert(fld.selection() == (3, 3), "Left moves (4,4) to (3,3)")
+  debug_assert(edits.length() == 1, "Left on @foo emitted one edit")
+  assert_edit_by(edits[0], FieldEditBy::Moved, "Left on @foo")
+
+  edits.clear()
+  t.key(key_of_char('a'), mods=mod_cmd)
+  debug_assert(fld.selection() == (0, 4), "Cmd+A selects all @foo")
+  debug_assert(edits.length() == 1, "Cmd+A on @foo emitted one edit")
+  assert_edit_by(edits[0], FieldEditBy::Moved, "Cmd+A on @foo")
+
+  fld.st.sel_handles = true
+  edits.clear()
+  field_edit_now(g().focus, hostapi::text_menu_copy)
+  t.frame(ms=16.0)
+  debug_assert(fld.selection() == (4, 4), "finger menu Copy collapses @foo to (4,4)")
+  debug_assert(t.clipboard() == "@foo", "finger menu Copy copies @foo")
+  debug_assert(edits.length() == 1, "finger menu Copy on @foo emitted one edit")
+  assert_edit_by(edits[0], FieldEditBy::Moved, "finger menu Copy on @foo")
+
+  fld.pick(4, 0)
+  edits.clear()
+  t.key(key_left)
+  debug_assert(fld.selection() == (0, 0), "Left collapses reverse @foo (4,0) to (0,0)")
+  debug_assert(edits.length() == 1, "Left reverse @foo emitted one edit")
+  assert_edit_by(edits[0], FieldEditBy::Moved, "Left on reverse @foo")
+
+  edits.clear()
+  t.key(key_right, mods=mod_shift)
+  debug_assert(fld.selection() == (0, 1), "Shift+Right widens @foo to (0,1)")
+  debug_assert(edits.length() == 1, "Shift+Right on @foo emitted one edit")
+  assert_edit_by(edits[0], FieldEditBy::Moved, "Shift+Right on @foo")
+
+  t.dispose()
+}
+
+test "field_edit_by_moved 02: leaves key does not fire on_edit" {
+  let fld = Field::new(text="@")
+  let edits : Array[FieldEdit] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = field(root, fld, max_lines=1, leaves=[key_right], edit=fn(e) { edits.push(e) }, label="Trigger")
+  })
+  fld.focus()
+  t.frame(ms=16.0)
+
+  fld.pick(0, 1)
+  edits.clear()
+  t.key(key_right)
+  debug_assert(fld.selection() == (0, 1), "leaved key did not move selection")
+  debug_assert(edits.is_empty(), "leaved key did not fire on_edit")
+  t.dispose()
+}
+
+test "field_edit_by_moved 03: same-text type, paste, and real edits preserve Typed, Pasted, Undone" {
+  let fld = Field::new(text="@")
+  let edits : Array[FieldEdit] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = field(root, fld, max_lines=3, enter_sends=false, edit=fn(e) { edits.push(e) }, label="Trigger")
+  })
+  fld.focus()
+  t.frame(ms=16.0)
+
+  // Selecting "@" and typing "@" replaces it with the same text -> Typed.
+  fld.pick(0, 1)
+  edits.clear()
+  t.type_text("@")
+  debug_assert(fld.text() == "@" && fld.selection() == (1, 1), "type_text @ kept text and moved caret")
+  debug_assert(edits.length() == 1, "type_text @ emitted one edit")
+  assert_edit_by(edits[0], FieldEditBy::Typed, "type_text same @")
+
+  // Selecting "@" and pasting "@" -> Pasted.
+  fld.pick(0, 1)
+  edits.clear()
+  t.paste("@")
+  debug_assert(fld.text() == "@" && fld.selection() == (1, 1), "paste @ kept text and moved caret")
+  debug_assert(edits.length() == 1, "paste @ emitted one edit")
+  assert_edit_by(edits[0], FieldEditBy::Pasted, "paste same @")
+
+  // Real edits remain Typed: Backspace, Cut, Enter newline.
+  fld.pick(0, 1)
+  edits.clear()
+  t.key(key_backspace)
+  debug_assert(fld.text() == "", "Backspace cleared @")
+  debug_assert(edits.length() == 1, "Backspace emitted one edit")
+  assert_edit_by(edits[0], FieldEditBy::Typed, "Backspace")
+
+  fld.set("@")
+  fld.pick(0, 1)
+  edits.clear()
+  t.key(key_of_char('x'), mods=mod_cmd)
+  debug_assert(fld.text() == "", "Cmd+X cut @")
+  debug_assert(edits.length() == 1, "Cmd+X emitted one edit")
+  assert_edit_by(edits[0], FieldEditBy::Typed, "Cmd+X")
+
+  fld.set("@")
+  fld.pick(1, 1)
+  edits.clear()
+  t.key(key_enter)
+  debug_assert(fld.text() == "@\n", "Enter inserted newline")
+  debug_assert(edits.length() == 1, "Enter emitted one edit")
+  assert_edit_by(edits[0], FieldEditBy::Typed, "Enter newline")
+
+  // Undo remains Undone.
+  edits.clear()
+  t.key(key_of_char('z'), mods=mod_cmd)
+  debug_assert(fld.text() == "@", "Undo reverted newline")
+  debug_assert(edits.length() == 1, "Undo emitted one edit")
+  assert_edit_by(edits[0], FieldEditBy::Undone, "Undo")
+
+  t.dispose()
+}
+
+test "field_edit_by_moved 04: IME compose/commit and text_state with was_marked or pending_edit_ops report Typed" {
+  let fld = Field::new(text="@")
+  let edits : Array[FieldEdit] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = field(root, fld, max_lines=1, edit=fn(e) { edits.push(e) }, label="Trigger")
+  })
+  fld.focus()
+  t.frame(ms=16.0)
+
+  // Path A: kind=1 composing -> kind=2 commit over selected "@".
+  fld.pick(0, 1)
+  edits.clear()
+  t.compose("@")
+  debug_assert(fld.st.marked == "@", "compose started marked @")
+  debug_assert(edits.length() == 1, "compose emitted one edit")
+  assert_edit_by(edits[0], FieldEditBy::Typed, "IME kind=1 compose @")
+
+  edits.clear()
+  on_text(2, "", 0, 0)
+  t.frame(ms=16.0)
+  debug_assert(fld.text() == "@" && fld.st.marked == "" && fld.selection() == (1, 1), "kind=2 committed @")
+  debug_assert(edits.length() == 1, "kind=2 commit emitted one edit")
+  assert_edit_by(edits[0], FieldEditBy::Typed, "IME kind=2 commit @")
+
+  // Path B1: text_state entering composition on same text (self.marked != "") -> Typed.
+  fld.set("@")
+  fld.pick(0, 1)
+  edits.clear()
+  t.ime_state("@", 0, 0, ca=0, cb=1)
+  debug_assert(fld.st.marked == "@", "text_state entered composing")
+  debug_assert(edits.length() == 1, "text_state compose emitted one edit")
+  assert_edit_by(edits[0], FieldEditBy::Typed, "text_state compose @")
+
+  // Ending composition via text_state (was_marked == true) -> Typed.
+  edits.clear()
+  t.ime_state("@", 1, 1)
+  debug_assert(fld.text() == "@" && fld.st.marked == "" && fld.selection() == (1, 1), "text_state committed @")
+  debug_assert(edits.length() == 1, "text_state commit emitted one edit")
+  assert_edit_by(edits[0], FieldEditBy::Typed, "text_state commit @")
+
+  // Path B2: text_state with identical committed text before/after and was_marked == true -> Typed.
+  fld.set("@")
+  fld.pick(0, 1)
+  fld.st.marked = "x"
+  edits.clear()
+  t.ime_state("@", 1, 1)
+  debug_assert(fld.text() == "@" && fld.st.marked == "" && fld.selection() == (1, 1), "was_marked commit moved to (1,1)")
+  debug_assert(edits.length() == 1, "was_marked same-text text_state emitted one edit")
+  assert_edit_by(edits[0], FieldEditBy::Typed, "text_state was_marked same text")
+
+  // Path B3: text_state with pending_edit_ops replacing selected "@" with "@" (no spans) -> Typed.
+  fld.set("@")
+  fld.pick(0, 1)
+  edits.clear()
+  t.ime_state_op("@", 1, 1, 0, 1, "@")
+  debug_assert(fld.text() == "@" && fld.selection() == (1, 1), "ime_state_op replaced @")
+  debug_assert(edits.length() == 1, "ime_state_op emitted one edit")
+  assert_edit_by(edits[0], FieldEditBy::Typed, "text_state pending_edit_ops same @")
+
+  // Path B4: text_state with pending_edit_ops replacing an atomic span with identical text -> Typed.
+  fld.set("@", spans=[AtomicSpan::new(0, 1, 7)])
+  fld.pick(0, 1)
+  edits.clear()
+  t.ime_state_op("@", 1, 1, 0, 1, "@")
+  debug_assert(fld.text() == "@" && fld.spans().is_empty() && fld.selection() == (1, 1), "ime_state_op broke atomic span")
+  debug_assert(edits.length() == 1, "ime_state_op on span emitted one edit")
+  assert_edit_by(edits[0], FieldEditBy::Typed, "text_state pending_edit_ops span @")
+
+  // After pending_edit_ops was consumed, a subsequent pure selection sync reports Moved.
+  edits.clear()
+  t.ime_state("@", 0, 0)
+  debug_assert(fld.selection() == (0, 0), "pure text_state moved caret to (0,0)")
+  debug_assert(edits.length() == 1, "pure text_state after op emitted one edit")
+  assert_edit_by(edits[0], FieldEditBy::Moved, "text_state after consumed pending op")
+
+  t.dispose()
+}
+
+test "field_edit_by_moved 05: ime_select, menu select, and pure selection text_state report Moved" {
+  let fld = Field::new(text="@")
+  let edits : Array[FieldEdit] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = field(root, fld, max_lines=1, edit=fn(e) { edits.push(e) }, label="Trigger")
+  })
+  fld.focus()
+  t.frame(ms=16.0)
+
+  // ime_select (kind=3).
+  fld.pick(0, 1)
+  edits.clear()
+  t.ime_select(1, 1)
+  debug_assert(fld.selection() == (1, 1), "ime_select moved caret to (1,1)")
+  debug_assert(edits.length() == 1, "ime_select emitted one edit")
+  assert_edit_by(edits[0], FieldEditBy::Moved, "ime_select kind=3")
+
+  // ime_select with from_menu=true (kind=text_menu_select).
+  edits.clear()
+  t.ime_select(0, 1, from_menu=true)
+  debug_assert(fld.selection() == (0, 1), "menu ime_select selected (0,1)")
+  debug_assert(edits.length() == 1, "menu ime_select emitted one edit")
+  assert_edit_by(edits[0], FieldEditBy::Moved, "ime_select text_menu_select")
+
+  // Pure selection text_state without composing or edit ops.
+  edits.clear()
+  t.ime_state("@", 1, 1)
+  debug_assert(fld.text() == "@" && fld.selection() == (1, 1), "pure text_state moved to (1,1)")
+  debug_assert(edits.length() == 1, "pure text_state emitted one edit")
+  assert_edit_by(edits[0], FieldEditBy::Moved, "pure text_state")
+
+  // Pure selection text_state with intact atomic span.
+  fld.set("@", spans=[AtomicSpan::new(0, 1, 9)])
+  fld.pick(1, 1)
+  edits.clear()
+  t.ime_state("@", 0, 1)
+  debug_assert(fld.text() == "@" && fld.spans() == [AtomicSpan::new(0, 1, 9)] && fld.selection() == (0, 1), "pure text_state kept span")
+  debug_assert(edits.length() == 1, "pure text_state with span emitted one edit")
+  assert_edit_by(edits[0], FieldEditBy::Moved, "pure text_state with intact span")
+
+  t.dispose()
+}
