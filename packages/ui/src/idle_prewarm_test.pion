@@ -1,14 +1,16 @@
 import "damage"
 
-test "idle prewarm steps return 1,1,1,1,0, handle out-of-range, and are idempotent" {
+test "idle prewarm steps return 1,1,1,1,1,1,0, handle out-of-range, and are idempotent" {
   debug_assert(ui_idle_prewarm_step(-1) == 0, "negative step returns 0")
   for _ in 0..<2 {
     debug_assert(ui_idle_prewarm_step(0) == 1, "step 0 returns 1")
     debug_assert(ui_idle_prewarm_step(1) == 1, "step 1 returns 1")
     debug_assert(ui_idle_prewarm_step(2) == 1, "step 2 returns 1")
     debug_assert(ui_idle_prewarm_step(3) == 1, "step 3 returns 1")
-    debug_assert(ui_idle_prewarm_step(4) == 0, "step 4 returns 0")
-    debug_assert(ui_idle_prewarm_step(5) == 0, "step 5 returns 0")
+    debug_assert(ui_idle_prewarm_step(4) == 1, "step 4 returns 1")
+    debug_assert(ui_idle_prewarm_step(5) == 1, "step 5 returns 1")
+    debug_assert(ui_idle_prewarm_step(6) == 0, "step 6 returns 0")
+    debug_assert(ui_idle_prewarm_step(7) == 0, "step 7 returns 0")
     debug_assert(ui_idle_prewarm_step(99) == 0, "step 99 returns 0")
   }
 }
@@ -37,20 +39,43 @@ test "idle prewarm leaves zero leaked state and does not disturb Tester tree or 
   let hash_before = t.frame_hash()
   let count_before = t.instances()
   let leaked_before = leaked_state()
-  for step in 0..<5 {
-    let want = if step < 4 { 1 } else { 0 }
+  let failed_before = frame_failed_images.copy()
+  let images_before = image_cache.length()
+  let images_said_before = images_said.length()
+  let fields_before = tree_fields.length()
+  let waits_before = view::tree_moment_waits_kept().v.length()
+  let puts_before = t.fake.glyphs_put
+  let glyphs_before = text_cache.glyphs.length()
+  let laid_was_empty = glyphs_laid.is_empty()
+  let fresh_was_empty = text_cache.fresh.is_empty()
+  t.fake.glyph_ms = 1.0
+  let time_before = t.fake.time
+  for step in 0..<7 {
+    let want = if step < 6 { 1 } else { 0 }
     debug_assert(ui_idle_prewarm_step(step) == want, "step \{step} return value")
+    if step == 5 {
+      debug_assert(glyphs_laid.is_empty() == laid_was_empty, "step 5 must not pollute glyphs_laid")
+      debug_assert(text_cache.fresh.is_empty() == fresh_was_empty, "step 5 must not pollute text_cache.fresh")
+    }
   }
   let leaked_after = leaked_state()
   debug_assert(leaked_after == leaked_before, "no new leaked state while tree is live")
   debug_assert(t.instances() == count_before, "instance count unchanged")
   debug_assert(t.frame_hash() == hash_before, "frame hash unchanged")
+  debug_assert(frame_failed_images == failed_before, "frame_failed_images unchanged")
+  debug_assert(image_cache.length() == images_before, "image_cache unchanged")
+  debug_assert(images_said.length() == images_said_before, "images_said unchanged")
+  debug_assert(tree_fields.length() == fields_before, "tree_fields unchanged")
+  debug_assert(view::tree_moment_waits_kept().v.length() == waits_before, "tree_moment_waits_kept unchanged")
+  debug_assert(t.fake.glyphs_put == puts_before, "no glyph uploads during idle prewarm")
+  debug_assert(text_cache.glyphs.length() == glyphs_before, "no glyphs cached synchronously")
+  debug_assert(t.fake.time == time_before, "no synchronous h.glyph calls during idle prewarm")
   t.draw()
   debug_assert(t.frame_hash() == hash_before, "frame hash unchanged after redraw")
   debug_assert(leaked_state() == leaked_before, "no new leaked state after redraw")
   t.dispose()
-  for step in 0..<5 {
-    let want = if step < 4 { 1 } else { 0 }
+  for step in 0..<7 {
+    let want = if step < 6 { 1 } else { 0 }
     debug_assert(ui_idle_prewarm_step(step) == want, "post-dispose step \{step}")
   }
   // Creating a fresh Tester runs tester_make's leaked_state() check before resetting.
@@ -63,8 +88,8 @@ test "idle prewarm preserves pending tree_moment_waits callbacks" {
   let prev = waits.v.copy()
   let fired = signals::ref_new(0)
   waits.v.push(fn() { fired.v += 1 })
-  for step in 0..<5 {
-    let want = if step < 4 { 1 } else { 0 }
+  for step in 0..<7 {
+    let want = if step < 6 { 1 } else { 0 }
     debug_assert(ui_idle_prewarm_step(step) == want, "step \{step} return value")
   }
   debug_assert(waits.v.length() == prev.length() + 1, "tree_moment_waits callback preserved")
@@ -75,4 +100,416 @@ test "idle prewarm preserves pending tree_moment_waits callbacks" {
   for f in prev {
     waits.v.push(f)
   }
+}
+
+test "idle prewarm step 6 dispatches offscreen y in [2.2*h, 3.5*h] text and TreeField glyphs without sync h.glyph" {
+  // Without view_app.v, step 6 is a clean no-op returning 0.
+  let saved_app = view_app.v
+  view_app.v = Option::None
+  let asked_none : Array[Int] = []
+  fake_ahead.v = Some(asked_none)
+  debug_assert(ui_idle_prewarm_step(6) == 0, "step 6 with no view_app returns 0")
+  debug_assert(asked_none.is_empty(), "step 6 with no view_app sends nothing")
+  fake_ahead.v = Option::None
+  view_app.v = saved_app
+
+  let look = view::WordsLook::of(14.0, weight=400, wrap=false)
+  let init_field = Field::new(text="QxInitial")
+  let hint_field = Field::new()
+  let t = Tester::tree(
+    fn(root : view::View) {
+      scroll_box(root, fn(col : view::View) {
+        // Spacer pushing the offscreen text and TreeFields into [2.2*h, 3.5*h] (h = 200 -> y = 500..580).
+        col.box(fn(b : view::View) { b.height(500.0).shrink(0.0) })
+        col.box(fn(b : view::View) { b.height(40.0).shrink(0.0).words("ZebraOffscreen", look=look) })
+        let _ = field(col, init_field, font_size=14.0, max_lines=1)
+        let _ = field(col, hint_field, placeholder="HintToken", font_size=14.0, max_lines=1)
+      })
+    },
+    w=320.0,
+    h=200.0,
+    scale=2.0,
+  )
+  let glyphs_before = text_cache.glyphs.length()
+  let puts_before = t.fake.glyphs_put
+  t.fake.glyph_ms = 1.0
+  let time_before = t.fake.time
+  let asked : Array[Int] = []
+  fake_ahead.v = Some(asked)
+
+  debug_assert(ui_idle_prewarm_step(6) == 0, "step 6 returns 0")
+  debug_assert(t.fake.time == time_before, "step 6 must not trigger synchronous h.glyph")
+  debug_assert(t.fake.glyphs_put == puts_before, "step 6 must not upload glyphs synchronously")
+  debug_assert(text_cache.glyphs.length() == glyphs_before, "step 6 must not mutate text_cache.glyphs")
+  debug_assert(!asked.is_empty(), "step 6 should dispatch offscreen glyph keys")
+
+  let has_base_style = fn(ch : String, style : Int) -> Bool {
+    let k = h_text_key(ch, 14.0, 400, style)
+    for raw in asked {
+      if (raw & 0x03FFFFFF) == k {
+        return true
+      }
+    }
+    false
+  }
+  let words_style = view_words_style_for(Option::None, look)
+  debug_assert(has_base_style("Z", words_style), "offscreen text glyph dispatched")
+  debug_assert(has_base_style("Q", 0), "TreeField initial text glyph dispatched")
+  debug_assert(has_base_style("H", 0), "TreeField placeholder glyph dispatched")
+
+  // Re-check Step 5 also keeps images/fields/waits/glyphs completely clean while a TreeField app is live.
+  let fields_before = tree_fields.length()
+  let failed_before = frame_failed_images.copy()
+  let cache_before = image_cache.length()
+  let waits_before = view::tree_moment_waits_kept().v.length()
+  let time_before_5 = t.fake.time
+  let puts_before_5 = t.fake.glyphs_put
+  let hash_before_5 = t.frame_hash()
+  let laid_empty_5 = glyphs_laid.is_empty()
+  let fresh_empty_5 = text_cache.fresh.is_empty()
+  debug_assert(ui_idle_prewarm_step(5) == 1, "step 5 returns 1 with live TreeField app")
+  debug_assert(tree_fields.length() == fields_before, "step 5 preserves live tree_fields")
+  debug_assert(frame_failed_images == failed_before, "step 5 preserves frame_failed_images")
+  debug_assert(image_cache.length() == cache_before, "step 5 preserves image_cache")
+  debug_assert(view::tree_moment_waits_kept().v.length() == waits_before, "step 5 preserves waits")
+  debug_assert(t.fake.time == time_before_5, "step 5 must not call sync h.glyph")
+  debug_assert(t.fake.glyphs_put == puts_before_5, "step 5 must not upload glyphs")
+  debug_assert(t.frame_hash() == hash_before_5, "step 5 preserves frame_hash")
+  debug_assert(glyphs_laid.is_empty() == laid_empty_5, "step 5 leaves glyphs_laid empty")
+  debug_assert(text_cache.fresh.is_empty() == fresh_empty_5, "step 5 leaves text_cache.fresh empty")
+
+  fake_ahead.v = Option::None
+  t.dispose()
+}
+
+test "idle prewarm step 6 enforces visited cap across >1000 out-of-range siblings and stops early" {
+  let look = view::WordsLook::of(14.0, weight=400, wrap=false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      scroll_box(root, fn(col : view::View) {
+        // Push all 1100 text nodes past y = 4*h (h = 200 -> y >= 1000).
+        col.box(fn(b : view::View) { b.height(1000.0).shrink(0.0) })
+        for _ in 0..<1100 {
+          col.box(fn(b : view::View) { b.height(20.0).shrink(0.0).words("OutOfRange", look=look) })
+        }
+      })
+    },
+    w=320.0,
+    h=200.0,
+    scale=2.0,
+  )
+  let asked : Array[Int] = []
+  fake_ahead.v = Some(asked)
+  let (visited, nodes_seen, glyphs_queued, _scanned) = idle_prewarm_offscreen_glyphs_run()
+  debug_assert(visited == 512, "visited capped at 512, got \{visited}")
+  debug_assert(nodes_seen == 0, "out-of-range siblings should not queue")
+  debug_assert(glyphs_queued == 0, "out-of-range siblings should queue 0 glyphs")
+  debug_assert(asked.is_empty(), "no glyphs dispatched for out-of-range siblings")
+  fake_ahead.v = Option::None
+  t.dispose()
+}
+
+test "idle prewarm step 6 scans words_pending, words_shaped, and words_far read-only" {
+  let b = StringBuilder()
+  for _ in 0..<20 {
+    b.write_string("ABCDEFGHIJKLMNOPQRSTUVWXY")
+  }
+  let long_word = b.to_string()
+  let look = view::WordsLook::of(14.0, weight=400, wrap=true)
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      scroll_box(root, fn(col : view::View) {
+        col.box(fn(sp : view::View) { sp.height(220.0).shrink(0.0) })
+        for _ in 0..<3 {
+          let n = col.box(fn(bx : view::View) { bx.height(120.0).shrink(0.0).words(long_word, look=look) })
+          ids.push(n.id())
+        }
+      })
+    },
+    w=320.0,
+    h=200.0,
+    scale=2.0,
+  )
+  guard view_app.v is Some(tree) else {
+    debug_assert(false, "expected live view_app")
+    t.dispose()
+    return
+  }
+  tree.perf.words_pending.clear()
+  tree.perf.words_shaped.clear()
+  tree.perf.words_far.clear()
+  tree.perf.words_pending.set(ids[0].at, ids[0])
+  tree.perf.words_shaped.set(ids[1].at, ids[1])
+  tree.perf.words_far.set(ids[2].at, (ids[2], 1.0))
+
+  let asked : Array[Int] = []
+  fake_ahead.v = Some(asked)
+  let (_visited, _nodes_seen, glyphs_queued, _scanned) = idle_prewarm_offscreen_glyphs_run()
+  debug_assert(glyphs_queued == 1024, "glyph_limit caps queued glyphs at 1024, got \{glyphs_queued}")
+  debug_assert(!asked.is_empty(), "read-only scan still dispatches glyphs")
+  debug_assert(tree.perf.words_pending.length() == 1, "words_pending length preserved")
+  debug_assert(tree.perf.words_pending.get(ids[0].at) == Some(ids[0]), "words_pending entry preserved")
+  debug_assert(tree.perf.words_shaped.length() == 1, "words_shaped length preserved")
+  debug_assert(tree.perf.words_shaped.get(ids[1].at) == Some(ids[1]), "words_shaped entry preserved")
+  debug_assert(tree.perf.words_far.length() == 1, "words_far length preserved")
+  debug_assert(tree.perf.words_far.get(ids[2].at) == Some((ids[2], 1.0)), "words_far entry preserved")
+  fake_ahead.v = Option::None
+  t.dispose()
+}
+
+test "idle prewarm step 6 skips cold callback TreeFields, caps secret text, aligns phase/zoom, and avoids flushing pending batches" {
+  let look_calls = signals::ref_new(0)
+  let sets_calls = signals::ref_new(0)
+  let inl_calls = signals::ref_new(0)
+  let look_f = Field::new(text="LookCold")
+  let sets_f = Field::new(text="SetsCold")
+  sets_f.sets(fn(_) {
+    sets_calls.v += 1
+    []
+  })
+  let inl_f = Field::new(text="InlCold")
+  inl_f.inlines(fn(_) {
+    inl_calls.v += 1
+    []
+  })
+  let sb = StringBuilder()
+  for _ in 0..<1200 {
+    sb.write_char('x')
+  }
+  let secret_f = Field::new(text=sb.to_string())
+  let phase_f = Field::new(text="Z9Phase")
+  let ph_f = Field::new()
+  let phase_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      scroll_box(root, fn(col : view::View) {
+        col.box(fn(b : view::View) { b.height(440.0).shrink(0.0) })
+        let _ = field(col, look_f, font_size=14.0, max_lines=1, look=fn(s) {
+          look_calls.v += 1
+          (s, [])
+        })
+        let _ = field(col, sets_f, font_size=14.0, max_lines=1)
+        let _ = field(col, inl_f, font_size=14.0, max_lines=1)
+        let _ = field(col, secret_f, font_size=14.0, max_lines=1, secret=true)
+        let pv = field(col, phase_f, font_size=14.0, max_lines=1).scale(1.5)
+        phase_id.v = Some(pv.id())
+        let _ = field(col, ph_f, placeholder="Unwrapped Placeholder Token", font_size=14.0, max_lines=4).width(80.0)
+      })
+    },
+    w=320.0,
+    h=200.0,
+    scale=2.0,
+  )
+  // Ensure callback fields are genuinely cold (st.tl is None) before Step 6.
+  look_f.st.tl = Option::None
+  look_f.st.looked = Option::None
+  sets_f.st.tl = Option::None
+  inl_f.st.tl = Option::None
+  secret_f.st.tl = Option::None
+  // Pre-seed a layout on phase_f with non-zero fractional scroll_x shifting quarter-pixel phase by 2 (0.25 * 2.0 = 0.5 px).
+  let ptl = layout_text("Z9Phase", 14.0, weight_regular, 320.0, false, line=20.0, style=0)
+  phase_f.st.tl = Some(ptl)
+  phase_f.st.scroll_x = 0.25
+
+  // 1. Existing glyphs_laid / text_cache.fresh must not be flushed by Step 6.
+  let asked_skip : Array[Int] = []
+  fake_ahead.v = Some(asked_skip)
+  glyphs_laid.push(99999)
+  debug_assert(ui_idle_prewarm_step(6) == 0, "step 6 skips when glyphs_laid non-empty")
+  debug_assert(glyphs_laid.length() == 1 && glyphs_laid[0] == 99999, "existing glyphs_laid untouched")
+  debug_assert(asked_skip.is_empty(), "step 6 must not flush existing glyphs_laid")
+  glyphs_laid.clear()
+
+  text_cache.fresh.push(88888)
+  debug_assert(ui_idle_prewarm_step(6) == 0, "step 6 skips when text_cache.fresh non-empty")
+  debug_assert(text_cache.fresh.length() == 1 && text_cache.fresh[0] == 88888, "existing text_cache.fresh untouched")
+  debug_assert(asked_skip.is_empty(), "step 6 must not flush existing text_cache.fresh")
+  text_cache.fresh.clear()
+
+  // 2. Run Step 6 with empty prefetch buffers and reset counters after tree mount/measure.
+  look_calls.v = 0
+  sets_calls.v = 0
+  inl_calls.v = 0
+  debug_assert(look_f.st.tl is Option::None, "look_f must be cold before Step 6")
+  debug_assert(sets_f.st.tl is Option::None, "sets_f must be cold before Step 6")
+  debug_assert(inl_f.st.tl is Option::None, "inl_f must be cold before Step 6")
+  let asked : Array[Int] = []
+  fake_ahead.v = Some(asked)
+  debug_assert(ui_idle_prewarm_step(6) == 0, "step 6 returns 0")
+  debug_assert(look_calls.v == 0, "look callback must not run")
+  debug_assert(sets_calls.v == 0, "sets_fn callback must not run")
+  debug_assert(inl_calls.v == 0, "inlines_fn callback must not run")
+  debug_assert(look_f.st.looked is Option::None, "st.looked must remain None")
+
+  let bullet_base = h_text_key("\u{2022}", 14.0, weight_regular, 0)
+  for raw in asked {
+    debug_assert((raw & 0x03FFFFFF) != bullet_base, "overlong secret field must be skipped before masking")
+  }
+
+  // Verify full phase-encoded key (including bits 26..27) matches scroll_x = 0.25 at g().scale (no zoomed_keys).
+  match (view_app.v, phase_id.v) {
+    (Some(tree), Some(pid)) => match (tree.drawn_one(pid), tree_fields.get(pid)) {
+      (Some((c, _, _, _, _, ux, _, _)), Some(tf)) => {
+        let base_k = ptl.shaped.keys[0]
+        let pen0 = ptl.pen_x_at(0, if ptl.xs_raw.is_empty() { 0.0 } else { ptl.xs_raw[0] })
+        let center = words_align_in(tf.view.words_centered_now(), phase_f.st.rtl, dmax(c.w, 0.0))
+        let dx0 = words_line_dx(center, ptl.line_w_of(0))
+        let want_full = glyph_sub_at(base_k, ux - glyphs_carried[0] - 0.25 + dx0 + pen0, g().scale, 1.0)
+        let wrong_no_scroll = glyph_sub_at(base_k, ux - glyphs_carried[0] + dx0 + pen0, g().scale, 1.0)
+        debug_assert(want_full != wrong_no_scroll, "test setup must shift phase bits 26..27")
+        let mut found_exact = false
+        for raw in asked {
+          if raw == want_full {
+            found_exact = true
+          }
+          debug_assert(raw != wrong_no_scroll, "must not dispatch unshifted scroll_x=0 phase key")
+        }
+        debug_assert(found_exact, "dispatched full phase-encoded key must match scroll_x=0.25 at g().scale")
+      }
+      _ => debug_assert(false, "expected phase_f in tree_fields and drawn_one")
+    }
+    _ => debug_assert(false, "expected live view_app and phase_id")
+  }
+
+  // Confirm narrow placeholder path used wrap=false (matching FieldBox::hint_lay) by checking ellipsis glyph is dispatched.
+  let ell_base = h_text_key("…", 14.0, weight_regular, 0)
+  let mut found_ell = false
+  for raw in asked {
+    if (raw & 0x03FFFFFF) == ell_base {
+      found_ell = true
+    }
+  }
+  debug_assert(found_ell, "narrow placeholder must lay out unwrapped (producing ellipsis)")
+
+  fake_ahead.v = Option::None
+  t.dispose()
+}
+
+test "each_drawn_laid_until stops immediately after callback returns true" {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      scroll_box(root, fn(col : view::View) {
+        for _ in 0..<1100 {
+          col.box(fn(b : view::View) { b.height(20.0).shrink(0.0).words("Row") })
+        }
+      })
+    },
+    w=320.0,
+    h=200.0,
+    scale=2.0,
+  )
+  guard view_app.v is Some(tree) else {
+    debug_assert(false, "expected live view_app")
+    t.dispose()
+    return
+  }
+  tree.perf.words_pending.clear()
+  tree.perf.words_shaped.clear()
+  tree.perf.words_far.clear()
+  let cb_calls = signals::ref_new(0)
+  tree.each_drawn_laid_until(fn(_c, _x, _y, _a, _s, _ux, _uy) {
+    cb_calls.v += 1
+    cb_calls.v == 10
+  })
+  debug_assert(cb_calls.v == 10, "each_drawn_laid_until must stop at 10 calls, got \{cb_calls.v}")
+  t.dispose()
+}
+
+test "idle prewarm step 6 skips cold dynamic-style TreeFields and caps scanned cached clusters at 1024" {
+  let size_calls = signals::ref_new(0)
+  let weight_calls = signals::ref_new(0)
+  let line_calls = signals::ref_new(0)
+  let max_lines_calls = signals::ref_new(0)
+  let dyn_text_f = Field::new(text="DynText")
+  let dyn_ph_f = Field::new()
+  let sb = StringBuilder()
+  for _ in 0..<3000 {
+    sb.write_char('a')
+  }
+  let cached_f = Field::new(text=sb.to_string())
+  let t = Tester::tree(
+    fn(root : view::View) {
+      scroll_box(root, fn(col : view::View) {
+        col.box(fn(v : view::View) { v.height(24.0).shrink(0.0).words("aaaa") })
+        col.box(fn(sp : view::View) { sp.height(300.0).shrink(0.0) })
+        let _ = field(
+          col,
+          dyn_text_f,
+          size_by=fn() {
+            size_calls.v += 1
+            14.0
+          },
+          weight_by=fn() {
+            weight_calls.v += 1
+            weight_regular
+          },
+          line_by=fn() {
+            line_calls.v += 1
+            20.0
+          },
+          max_lines_by=fn() {
+            max_lines_calls.v += 1
+            1
+          },
+        )
+        let _ = field(
+          col,
+          dyn_ph_f,
+          placeholder="DynHint",
+          size_by=fn() {
+            size_calls.v += 1
+            14.0
+          },
+          weight_by=fn() {
+            weight_calls.v += 1
+            weight_regular
+          },
+          line_by=fn() {
+            line_calls.v += 1
+            20.0
+          },
+          max_lines_by=fn() {
+            max_lines_calls.v += 1
+            1
+          },
+        )
+        let _ = field(col, cached_f, font_size=14.0, max_lines=1)
+      })
+    },
+    w=320.0,
+    h=200.0,
+    scale=2.0,
+  )
+  t.draw()
+  dyn_text_f.st.tl = Option::None
+  dyn_ph_f.st.tl = Option::None
+  let ctl = layout_text(sb.to_string(), 14.0, weight_regular, 1.0e9, false, line=20.0, style=0)
+  cached_f.st.tl = Some(ctl)
+  let base_a = ctl.shaped.keys[0] & 0x03FFFFFF
+  let dummy_g = Glyph::{ u: 0.0, v: 0.0, gw: 8.0, gh: 10.0, ox: 0.0, oy: 8.0, color: false, plot: 0, in_colour: false, sc: 2.0 }
+  for ph in 0..<4 {
+    text_cache.glyphs.set(base_a | (ph << 26), dummy_g)
+  }
+  size_calls.v = 0
+  weight_calls.v = 0
+  line_calls.v = 0
+  max_lines_calls.v = 0
+  if view_app.v is Some(tree) {
+    tree.perf.words_pending.clear()
+    tree.perf.words_shaped.clear()
+    tree.perf.words_far.clear()
+  }
+  let asked : Array[Int] = []
+  fake_ahead.v = Some(asked)
+  let (_visited, _nodes_seen, glyphs_queued, scanned) = idle_prewarm_offscreen_glyphs_run()
+  debug_assert(size_calls.v == 0, "size_by must not run in Step 6, got \{size_calls.v}")
+  debug_assert(weight_calls.v == 0, "weight_by must not run in Step 6, got \{weight_calls.v}")
+  debug_assert(line_calls.v == 0, "line_by must not run in Step 6, got \{line_calls.v}")
+  debug_assert(max_lines_calls.v == 0, "max_lines_by must not run in Step 6, got \{max_lines_calls.v}")
+  debug_assert(glyphs_queued == 0, "all repeated 'a' glyphs should hit cache, got \{glyphs_queued}")
+  debug_assert(scanned == 1024, "scanned cached clusters must be hard-capped at 1024, got \{scanned}")
+  debug_assert(asked.is_empty(), "cached repeated field should dispatch 0 glyphs")
+  fake_ahead.v = Option::None
+  t.dispose()
 }

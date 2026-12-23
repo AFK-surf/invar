@@ -1,4 +1,6 @@
+import "collections"
 import "damage"
+import "hostapi"
 import "signals"
 import "view"
 
@@ -406,6 +408,730 @@ fn idle_prewarm_scroll_math() -> Unit {
   idle_prewarm_ride_put()
 }
 
+fn idle_prewarm_scratch_field(v : view::View, text : String, max_lines : Int) -> TreeField {
+  let st = EditorState::fresh(text, 0.0)
+  st.tree_node = Some(v.id())
+  st.color = 0x1D1D1FFFL
+  st.ph_color = 0x8E8E93FFL
+  st.caret_color = 0x0A84FFFFL
+  st.sel_color = 0x0A84FF40L
+  TreeField::{
+    st: st,
+    font_size: fn() { 14.0 },
+    weight: fn() { weight_regular },
+    line: fn() { 20.0 },
+    max_lines: fn() { max_lines },
+    hint: fn() { "" },
+    shorter: no_words,
+    trim: false,
+    submitted: Option::None,
+    pasted: fn(_) { },
+    files: Option::None,
+    folders: Option::None,
+    down: Option::None,
+    pressed_node: Option::None,
+    editing: false,
+    strayed: false,
+    view: v,
+    hold_off: fn() { },
+    clicks: 0,
+    shifted: false,
+    run: (0, -1.0e9, 0.0, 0.0),
+    word_drag: false,
+    scrolling: false,
+    bar: false,
+    last_y: (0.0, 0.0),
+    track: view::Tracker::new(),
+    handle: 0,
+    last_tap: (-1.0e9, 0.0, 0.0),
+    drawn: signals::signal(0),
+    drawn_rev: 0,
+    measured_rev: 1,
+    paint_cache: Option::None,
+    enter_sends_auto: false,
+    off: Option::None,
+    ro: Option::None,
+    has_dynamic_style: false,
+  }
+}
+
+/// Prewarms field painting, clipping, image lookup, and list-field checks in a scratch context with `text_cache.defer_glyphs = true`.
+/// Intentionally warms the shared `text_cache` font/metric/shape caches and advances `clip_stack_ver` (plus `view`'s monotonic
+/// node/phys counters as in Step 3), with zero synchronous glyph rasterization, zero `glyphs_laid`/`text_cache.fresh` pollution,
+/// and no leaked app tree/image/field state (`tree_said_next`, `tree_fields`, `tree_said_of`, `frame_failed_images`, `picture_last`,
+/// `images_said`, and `tree_moment_waits_kept` are saved and restored).
+fn idle_prewarm_field_image_paths() -> Unit {
+  signals::untracked(fn() {
+    let waits = view::tree_moment_waits_kept()
+    let saved_waits = waits.v.copy()
+    let saved_ctx = the_ctx.v
+    let saved_view_app = view_app.v
+    let saved_rooms = field_rooms.v.copy()
+    let saved_failed = frame_failed_images.copy()
+    let saved_pic_last = picture_last.copy()
+    let saved_said_next = tree_said_next.v
+    let saved_fields_rev = tree_fields_rev.v
+    let saved_defer = text_cache.defer_glyphs
+    let saved_short = text_cache.short
+    let saved_kept = glyphs_kept.v
+    let saved_cut_held = glyphs_cut_held.v
+    let saved_list_riding = list_riding.v
+    let saved_list_gif = list_riding_moving_gif.v
+    let saved_view_blocks = view_blocks_enabled.v
+    let saved_text_runs_on = text_runs.on
+    let saved_owners_on = inst_owners.on
+    let saved_owners_track = inst_owners.track
+    let saved_owners_painting = inst_owners.painting
+    let saved_owners_tree_at = inst_owners.tree_painting_at
+    let saved_owners_tree_gen = inst_owners.tree_painting_gen
+    let saved_nav_page = nav_page_layer_page.v
+    let saved_nav_forced = nav_page_layer_forced.v
+    let saved_nav_unsettled = nav_page_layer_unsettled.v
+    let saved_nav_replaying = nav_page_layer_replaying.v
+    let saved_nav_walks = nav_page_layer_walks.v
+    let saved_nav_renders = nav_page_layer_renders.v
+    let saved_nav_why_on = nav_page_why_on.v
+    let saved_origin_x = measuring_origin_x.v
+    let saved_origin_known = measuring_origin_known.v
+    let saved_paint_phase = paint_phase.v
+    let saved_glyph_look = glyph_look.v
+    let saved_words_zoom = words_zoom.v
+    let saved_ink_r = glass_paint.ink_r
+    let saved_ink_line = glass_paint.ink_line
+    let had_empty_said = images_said.contains("")
+    let saved_clip_len = clip_stack.length()
+
+    let scratch_said_of : ByNode[Int] = ByNode::new()
+    let scratch_fields : ByNode[TreeField] = ByNode::new()
+    tree_said_of.swap(scratch_said_of)
+    tree_fields.swap(scratch_fields)
+
+    let scratch_ctx = Ctx::new()
+    scratch_ctx.scale = if saved_ctx.scale > 0.0 { saved_ctx.scale } else { 2.0 }
+    scratch_ctx.width = 400.0
+    scratch_ctx.height = 400.0
+    scratch_ctx.window_w = 400.0
+    scratch_ctx.window_h = 400.0
+    scratch_ctx.frame_no = saved_ctx.frame_no
+    scratch_ctx.theme = saved_ctx.theme
+
+    let v1_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let v2_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let img_id_ref : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+    let scratch_tree = view::Tree::new(
+      fn(root : view::View) {
+        let b1 = root.box(fn(b : view::View) { b.width(120.0).height(40.0) })
+        let b2 = root.box(fn(b : view::View) { b.width(80.0).height(40.0) })
+        let im = root.box(fn(b : view::View) { b.width(16.0).height(16.0).image(Some(("", "", 0))) })
+        v1_ref.v = Some(b1)
+        v2_ref.v = Some(b2)
+        img_id_ref.v = Some(im.id())
+      },
+      time=fn() { 0.0 },
+    )
+    scratch_tree.frame(200.0, 200.0, now=0.0)
+
+    view_app.v = Some(scratch_tree)
+    the_ctx.v = scratch_ctx
+    text_cache.defer_glyphs = true
+    text_runs.on = false
+    inst_owners.on = false
+    inst_owners.track = false
+    view_blocks_enabled.v = true
+    nav_page_layer_page.v = Option::None
+    paint_phase.v = 0
+    glyph_look.v = Option::None
+    words_zoom.v = 1.0
+    glass_paint.ink_r = 0.0
+    glass_paint.ink_line = false
+    measuring_origin_known.v = false
+
+    let created_saids : Array[Int] = []
+    match (v1_ref.v, v2_ref.v) {
+      (Some(v1), Some(v2)) => {
+        let id1 = v1.id()
+        let id2 = v2.id()
+        let tf1 = idle_prewarm_scratch_field(v1, "hello world", 1)
+        let tf2 = idle_prewarm_scratch_field(v2, "line one\nline two\nline three", 4)
+        let said1 = tree_said_id(id1)
+        let said2 = tree_said_id(id2)
+        created_saids.push(said1)
+        created_saids.push(said2)
+        tree_fields.put(id1, tf1)
+        tree_fields.put(id2, tf2)
+        scratch_ctx.editors.set(said1, tf1.st)
+        scratch_ctx.editors.set(said2, tf2.st)
+
+        // Height -1.0 produces an empty clip inside paint_field so emit_text compiles without rasterizing glyphs.
+        push_clip_raw(0.0, 0.0, 120.0, 40.0, 4.0, 4.0, 4.0, 4.0, 0.0, 0.0, 0.0, 0.0)
+        scratch_ctx.paint_tree_field_held(id1, tf1, 100.0, 100.0, 120.0, -1.0, 1.0, 1.0, laid=(100.0, 100.0))
+        scratch_ctx.paint_tree_field_held(id1, tf1, 100.0, 100.0, 120.0, -1.0, 1.0, 1.0, laid=(100.0, 100.0))
+        pop_clip()
+
+        // Warm the non-empty instance loop inside paint_tree_field_clip on scratch_ctx.inst alone.
+        scratch_ctx.ninst = 0
+        scratch_ctx.emit_rect(0.0, 0.0, 8.0, 8.0, 0.0, 0x000000FFL, 0.0, 0L, 1.0)
+        push_clip_raw(0.0, 0.0, 10.0, 10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        scratch_ctx.paint_tree_field_clip(0, scratch_ctx.ninst, 0.0, 0.0, 0.0, 0.0, 20.0, 20.0, 1.0, clip_top())
+        pop_clip()
+        scratch_ctx.ninst = 0
+
+        let scratch_riding = ListRiding::{
+          id: scratch_tree.root().id(),
+          by: 0,
+          rev: 0,
+          k0: 0,
+          clips0: 0,
+          rings0: 0,
+          x: 0.0,
+          y: 0.0,
+          a: 1.0,
+          ux: 0.0,
+          uy: 0.0,
+          s: 1.0,
+          dx: 0.0,
+          dy: 0.0,
+          ax: 0.0,
+          ay: 0.0,
+          hc: FixedArray::make(0, 0.0),
+          clip: FixedArray::make(0, 0.0),
+          cycle_marks: false,
+          spoiled: false,
+          anew: false,
+          layers: false,
+          fields: nav_page_no_fields,
+          slide_deferred: false,
+          nodes: 0,
+          kept: [],
+          pictures: [],
+          cull: list_cull_none,
+        }
+        list_riding.v = Some(scratch_riding)
+        let _ = scratch_ctx.list_field(id1, tf1)
+        let _ = nav_page_field_now(id1, tf1)
+        list_riding.v = Option::None
+
+        // Multi-line wrapped TreeField path (scroll_state, wrapped lay_out_field, field_scroll_for, caret_side).
+        scratch_ctx.paint_tree_field_held(id2, tf2, 100.0, 100.0, 80.0, -1.0, 1.0, 1.0, laid=(100.0, 100.0))
+
+        match tf1.st.tl {
+          Some(tl) => {
+            let _ = said_in(
+              "long words for prewarm",
+              tl,
+              ["short"],
+              1.0,
+              fn(s : String) { layout_text(s, 14.0, 400, 1.0e9, false, line=20.0) },
+            )
+          }
+          Option::None => ()
+        }
+      }
+      _ => ()
+    }
+
+    // Empty src short-circuits image_entry_for_opts immediately without decoding or mutating image_cache.
+    if !moving_images.contains("") {
+      let img_content : signals::Ref[Option[view::Content]] = signals::ref_new(Option::None)
+      match img_id_ref.v {
+        Some(target_id) => {
+          scratch_tree.each_drawn_laid(fn(c, _x, _y, _a, _s, _ux, _uy) {
+            if c.id == target_id && c.image is Some(_) {
+              img_content.v = Some(c)
+            }
+          })
+        }
+        Option::None => ()
+      }
+      match img_content.v {
+        Some(c) => scratch_ctx.view_picture(c, 0.0, 0.0, 1.0, 1.0)
+        Option::None => ()
+      }
+    }
+    scratch_ctx.draw_image("", 0.0, 0.0, 16.0, 16.0, Fit::FitCover, 0.0, 1.0, cached_only=true)
+    let dummy_entry = ImageEntry::{
+      id: -1,
+      px: 64,
+      state: 1,
+      w: 64.0,
+      h: 64.0,
+      ow: 64.0,
+      oh: 64.0,
+      used: 0,
+      ready_at: 0.0,
+      follows: Option::None,
+      mover: Mover::new(),
+      fade_told: false,
+    }
+    let _ = image_entry_serves("", dummy_entry, 64)
+    let _ = image_entry_serves("", dummy_entry, 128)
+
+    while clip_stack.length() > saved_clip_len {
+      pop_clip()
+    }
+    scratch_tree.dispose()
+    for said in created_saids {
+      tree_said_ids.remove(said)
+      sideways.remove(said)
+    }
+    tree_fields.swap(scratch_fields)
+    tree_said_of.swap(scratch_said_of)
+    tree_fields_rev.v = saved_fields_rev
+    tree_said_next.v = saved_said_next
+    view_app.v = saved_view_app
+    the_ctx.v = saved_ctx
+    if !had_empty_said {
+      images_said.remove("")
+    }
+    field_rooms.v = saved_rooms
+    frame_failed_images.clear()
+    for id in saved_failed {
+      frame_failed_images.push(id)
+    }
+    for i in 0..<saved_pic_last.length() {
+      picture_last[i] = saved_pic_last[i]
+    }
+    text_cache.defer_glyphs = saved_defer
+    text_cache.short = saved_short
+    glyphs_kept.v = saved_kept
+    glyphs_cut_held.v = saved_cut_held
+    list_riding.v = saved_list_riding
+    list_riding_moving_gif.v = saved_list_gif
+    view_blocks_enabled.v = saved_view_blocks
+    text_runs.on = saved_text_runs_on
+    inst_owners.on = saved_owners_on
+    inst_owners.track = saved_owners_track
+    inst_owners.painting = saved_owners_painting
+    inst_owners.tree_painting_at = saved_owners_tree_at
+    inst_owners.tree_painting_gen = saved_owners_tree_gen
+    nav_page_layer_page.v = saved_nav_page
+    nav_page_layer_forced.v = saved_nav_forced
+    nav_page_layer_unsettled.v = saved_nav_unsettled
+    nav_page_layer_replaying.v = saved_nav_replaying
+    nav_page_layer_walks.v = saved_nav_walks
+    nav_page_layer_renders.v = saved_nav_renders
+    nav_page_why_on.v = saved_nav_why_on
+    measuring_origin_x.v = saved_origin_x
+    measuring_origin_known.v = saved_origin_known
+    paint_phase.v = saved_paint_phase
+    glyph_look.v = saved_glyph_look
+    words_zoom.v = saved_words_zoom
+    glass_paint.ink_r = saved_ink_r
+    glass_paint.ink_line = saved_ink_line
+    waits.v.clear()
+    for f in saved_waits {
+      waits.v.push(f)
+    }
+  })
+}
+
+fn idle_prewarm_push_key(key : Int, pen_x : Double, ox : Double, sc : Double, at_zoom : Double) -> Int {
+  let pk = glyph_sub_at(key, ox + pen_x, sc, at_zoom)
+  if !text_cache.glyphs.contains(pk) {
+    glyphs_laid.push(pk)
+    1
+  } else {
+    0
+  }
+}
+
+fn idle_prewarm_queue_layout(
+  tl : TextLayout,
+  ox : Double,
+  center : Double,
+  sc : Double,
+  at_zoom : Double,
+  keys_override : Option[Array[Int]],
+  glyph_limit : Int,
+  glyphs_queued : Int,
+  scanned_limit : Int,
+  scanned : Int,
+) -> (Int, Int) {
+  let n = tl.shaped.count()
+  let mut queued = glyphs_queued
+  let mut sc_n = scanned
+  let mut xc = 0.0
+  let keys = match keys_override {
+    Some(ks) => ks
+    Option::None => tl.shaped.keys
+  }
+  let has_keys = !keys.is_empty()
+  for i in 0..<n {
+    if sc_n >= scanned_limit || queued >= glyph_limit || glyphs_laid.length() >= glyphs_ahead_most {
+      break
+    }
+    sc_n = sc_n + 1
+    let pen = tl.pen_x_at(i, if tl.xs_raw.is_empty() { xc } else { tl.xs_raw[i] })
+    xc = xc + tl.shaped.adv[i]
+    let l = tl.line_of_at(i)
+    let dx = if l < tl.line_count() { words_line_dx(center, tl.line_w_of(l)) } else { 0.0 }
+    let key = if has_keys && i < keys.length() { keys[i] } else { -1 }
+    if key >= 0 {
+      queued = queued + idle_prewarm_push_key(key, pen, ox + dx, sc, at_zoom)
+    }
+  }
+  (queued, sc_n)
+}
+
+fn idle_prewarm_queue_content(
+  tree : view::Tree,
+  c : view::Content,
+  x : Double,
+  y : Double,
+  a : Double,
+  s : Double,
+  ux : Double,
+  w : Double,
+  h : Double,
+  min_y : Double,
+  max_y : Double,
+  min_x : Double,
+  max_x : Double,
+  glyph_limit : Int,
+  glyphs_queued : Int,
+  scanned_limit : Int,
+  scanned : Int,
+) -> (Bool, Int, Int) {
+  if !(s > 0.0 && a > 0.0) {
+    return (false, glyphs_queued, scanned)
+  }
+  let (tx, ty, tw, th, _) = words_box_of(tree, c.id, c.w, c.h)
+  if !(tw > 0.0 && th > 0.0) {
+    return (false, glyphs_queued, scanned)
+  }
+  if !(x < max_x && x + c.w * s > min_x && y < max_y && y + c.h * s > min_y) {
+    return (false, glyphs_queued, scanned)
+  }
+  let _ = (w, h, ty, th)
+  let scale = tree.words_scale_of(c.id)
+  let k = c.words_look
+  let center = words_align_in(c.words_center, c.words_rtl, tw)
+  let ox = ux - glyphs_carried[0] + tx
+  let bucket = if s <= 1.0 { 1.0 } else { glyph_zoom_bucket(s) }
+  let sc = g().scale * bucket
+  let z = words_zoom.v
+  let mut queued = glyphs_queued
+  let mut sc_n = scanned
+  if !c.runs.is_empty() {
+    if c.words == "" || view_ahead_too_long(c.words) {
+      return (false, queued, sc_n)
+    }
+    let (r, lay, _) = view_runs_laid(c.runs, k, c.runs_look, tw, scale, kept=c.words_breaks, tabular=c.words_tabular, rtl=c.words_rtl, face=c.words_face)
+    words_zoom.v = z * bucket
+    let zoomed = rich_zoomed_keys(r, lay)
+    words_zoom.v = z
+    for i in 0..<lay.keys.length() {
+      if sc_n >= scanned_limit || queued >= glyph_limit || glyphs_laid.length() >= glyphs_ahead_most {
+        break
+      }
+      sc_n = sc_n + 1
+      if lay.keys[i] < 0 {
+        continue
+      }
+      let (key, at_zoom) = match zoomed {
+        Some(big) if big[i] >= 0 => (big[i], z * bucket)
+        _ => (lay.keys[i], 1.0)
+      }
+      let l = if lay.line_of.is_empty() { 0 } else { lay.line_of[i] }
+      let dx = if l < lay.lines.length() { words_line_dx(center, lay.lines[l].w) } else { 0.0 }
+      let pen = lay.xs[i] + (if lay.pre.is_empty() { 0.0 } else { lay.pre[i] })
+      queued = queued + idle_prewarm_push_key(key, pen, ox + dx, sc, at_zoom)
+    }
+    return (true, queued, sc_n)
+  }
+  let shown = c.words_drawn.unwrap_or(c.words)
+  if shown == "" || view_ahead_too_long(shown) {
+    return (false, queued, sc_n)
+  }
+  let tl = view_words_drawn_layout(shown, k, scale, tw, c.words_breaks, c.words_tabular, rtl=c.words_rtl, face=c.words_face)
+  words_zoom.v = z * bucket
+  let keys = zoomed_keys(tl.shaped.text, tl.shaped, view_sp(scale, k.size), k.weight, view_words_style_for(c.words_tabular, k, face=c.words_face), view_spacing(scale, k))
+  words_zoom.v = z
+  let at_zoom = if keys is Some(_) { z * bucket } else { 1.0 }
+  let (next_q, next_sc) = idle_prewarm_queue_layout(tl, ox, center, sc, at_zoom, keys, glyph_limit, queued, scanned_limit, sc_n)
+  (true, next_q, next_sc)
+}
+
+fn idle_prewarm_queue_tree_field(
+  tf : TreeField,
+  c : view::Content,
+  x : Double,
+  y : Double,
+  a : Double,
+  s : Double,
+  ux : Double,
+  w : Double,
+  h : Double,
+  glyph_limit : Int,
+  glyphs_queued : Int,
+  scanned_limit : Int,
+  scanned : Int,
+) -> (Bool, Int, Int) {
+  if !(s > 0.0 && a > 0.0 && x < w && x + c.w * s > 0.0 && y < h * 4.0 && y + c.h * s > 0.0) {
+    return (false, glyphs_queued, scanned)
+  }
+  let st = tf.st
+  let iw = dmax(c.w, 0.0)
+  let has_text = st.text != "" || st.marked != ""
+  let tl = if has_text {
+    match st.tl {
+      Some(existing) => existing
+      Option::None => {
+        if tf.has_dynamic_style || st.look is Some(_) || st.sets_fn is Some(_) || st.inlines_fn is Some(_) {
+          return (false, glyphs_queued, scanned)
+        }
+        if st.text.length() + st.marked.length() > view_ahead_most * 3 || view_ahead_too_long(st.text) || view_ahead_too_long(st.marked) {
+          return (false, glyphs_queued, scanned)
+        }
+        let raw = st.display()
+        if raw == "" || view_ahead_too_long(raw) {
+          return (false, glyphs_queued, scanned)
+        }
+        let shown = if st.secret {
+          let b = StringBuilder()
+          for _ in 0..<utf16::len(raw) {
+            b.write_char('\u{2022}')
+          }
+          b.to_string()
+        } else {
+          raw
+        }
+        let font_size = g().sp((tf.font_size)())
+        let weight = (tf.weight)()
+        let raw_line = (tf.line)()
+        let max_lines = (tf.max_lines)()
+        let line_h = if raw_line > 0.0 { g().sp(raw_line) } else { tree_theme().text_line * font_size }
+        let wrap = max_lines > 1
+        let style = st.face_style()
+        layout_text(shown, font_size, weight, iw, wrap, line=line_h, trim=tf.trim, style=style, rtl=st.rtl)
+      }
+    }
+  } else {
+    if tf.has_dynamic_style || (st.ph_color & 0xFFL) == 0L {
+      return (false, glyphs_queued, scanned)
+    }
+    let hint = (tf.hint)()
+    if hint == "" || view_ahead_too_long(hint) {
+      return (false, glyphs_queued, scanned)
+    }
+    if tf.shorter.length() > 8 {
+      return (false, glyphs_queued, scanned)
+    }
+    for sh in tf.shorter {
+      if view_ahead_too_long(sh) {
+        return (false, glyphs_queued, scanned)
+      }
+    }
+    let font_size = g().sp((tf.font_size)())
+    let weight = (tf.weight)()
+    let raw_line = (tf.line)()
+    let line_h = if raw_line > 0.0 { g().sp(raw_line) } else { tree_theme().text_line * font_size }
+    let style = if st.mono { hostapi::style_mono } else { words_face_style(st.words_face) }
+    let lay = fn(str : String) -> TextLayout {
+      layout_text(str, font_size, weight, 1.0e9, false, line=line_h, trim=tf.trim, style=style, rtl=st.rtl)
+    }
+    said_in(hint, lay(hint), tf.shorter, iw, lay)
+  }
+  if tl.shaped.count() == 0 {
+    return (false, glyphs_queued, scanned)
+  }
+  let ox = ux - glyphs_carried[0] - st.scroll_x
+  let center = words_align_in(tf.view.words_centered_now(), st.rtl, iw)
+  // `paint_field` does not pass `font=` to `emit_text`, so fields never use `zoomed_keys` and paint at `g().scale`.
+  let sc = g().scale
+  let (queued, next_sc) = idle_prewarm_queue_layout(tl, ox, center, sc, 1.0, Option::None, glyph_limit, glyphs_queued, scanned_limit, scanned)
+  (true, queued, next_sc)
+}
+
+fn idle_prewarm_resolve_node(
+  tree : view::Tree,
+  id : view::NodeId,
+  h : Double,
+) -> Option[(view::Content, Double, Double, Double, Double, Double)] {
+  match tree.drawn_one(id) {
+    Some((c, x, y, a, s, ux, _, _)) => Some((c, x, y, a, s, ux))
+    None => match tree.kept_one(id) {
+      Some((c, ux, s)) => Some((c, 0.0, h, 1.0, s, ux))
+      None => Option::None
+    }
+  }
+}
+
+fn idle_prewarm_scan_id_map(
+  tree : view::Tree,
+  src : collections::OrderedMap[Int, view::NodeId],
+  seen_ids : collections::OrderedMap[Int, Bool],
+  w : Double,
+  h : Double,
+  visited_limit : Int,
+  node_limit : Int,
+  glyph_limit : Int,
+  scanned_limit : Int,
+  visited : Int,
+  nodes_seen : Int,
+  glyphs_queued : Int,
+  scanned : Int,
+) -> (Int, Int, Int, Int) {
+  let mut v = visited
+  let mut ns = nodes_seen
+  let mut gq = glyphs_queued
+  let mut sc_n = scanned
+  for i in 0..<src.slot_len() {
+    if v >= visited_limit || ns >= node_limit || gq >= glyph_limit || sc_n >= scanned_limit || glyphs_laid.length() >= glyphs_ahead_most {
+      break
+    }
+    v = v + 1
+    if !src.slot_live(i) {
+      continue
+    }
+    let id = src.slot_val(i)
+    if seen_ids.contains(id.at) {
+      continue
+    }
+    match idle_prewarm_resolve_node(tree, id, h) {
+      Some((c, x, y, a, s, ux)) => {
+        let (did, next_q, next_sc) = idle_prewarm_queue_content(
+          tree, c, x, y, a, s, ux, w, h, -h * 3.0, h * 4.0, -w * 3.0, w * 4.0, glyph_limit, gq, scanned_limit, sc_n,
+        )
+        sc_n = next_sc
+        if did {
+          seen_ids.set(id.at, true)
+          ns = ns + 1
+          gq = next_q
+        }
+      }
+      Option::None => ()
+    }
+  }
+  (v, ns, gq, sc_n)
+}
+
+/// Scans pending/shaped/far text queues read-only and walks laid-out below-viewport text (`y < 4*h`) plus `TreeField`s
+/// (`y in [0, 4*h]`) into `glyphs_ahead` without mutating normal-frame queues, flushing an existing prefetch batch,
+/// triggering synchronous `H.glyph` rasterization, or altering `view_exact_ahead`.
+/// Returns `(visited, nodes_seen, glyphs_queued, scanned)`.
+fn idle_prewarm_offscreen_glyphs_run() -> (Int, Int, Int, Int) {
+  let counts = signals::ref_new((0, 0, 0, 0))
+  signals::untracked(fn() {
+    guard view_app.v is Some(tree) else { return }
+    if !laid_ahead_enabled() || paint_ahead_able() { return }
+    if !glyphs_laid.is_empty() || !text_cache.fresh.is_empty() { return }
+    let (w, h) = view_window.v
+    if !(w > 0.0 && h > 0.0) { return }
+    let visited_limit = 512
+    let node_limit = 256
+    let glyph_limit = 1024
+    let scanned_limit = 1024
+    let mut visited = 0
+    let mut nodes_seen = 0
+    let mut glyphs_queued = 0
+    let mut scanned = 0
+    let seen_ids : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+    let prev_defer = text_cache.defer_glyphs
+    let prev_x = measuring_origin_x.v
+    let prev_known = measuring_origin_known.v
+    let prev_zoom = words_zoom.v
+    let prev_spent = view_ahead_spent.v
+    text_cache.defer_glyphs = true
+    measuring_origin_known.v = false
+
+    // 1. Read-only scan of pending/shaped/far queues within the idle window band without removing or clearing entries.
+    let (v1, ns1, gq1, sc1) = idle_prewarm_scan_id_map(
+      tree, tree.perf.words_pending, seen_ids, w, h, visited_limit, node_limit, glyph_limit, scanned_limit, visited, nodes_seen, glyphs_queued, scanned,
+    )
+    visited = v1
+    nodes_seen = ns1
+    glyphs_queued = gq1
+    scanned = sc1
+    let (v2, ns2, gq2, sc2) = idle_prewarm_scan_id_map(
+      tree, tree.perf.words_shaped, seen_ids, w, h, visited_limit, node_limit, glyph_limit, scanned_limit, visited, nodes_seen, glyphs_queued, scanned,
+    )
+    visited = v2
+    nodes_seen = ns2
+    glyphs_queued = gq2
+    scanned = sc2
+    let far = tree.perf.words_far
+    for i in 0..<far.slot_len() {
+      if visited >= visited_limit || nodes_seen >= node_limit || glyphs_queued >= glyph_limit || scanned >= scanned_limit || glyphs_laid.length() >= glyphs_ahead_most {
+        break
+      }
+      visited = visited + 1
+      if !far.slot_live(i) {
+        continue
+      }
+      let (id, _) = far.slot_val(i)
+      if seen_ids.contains(id.at) {
+        continue
+      }
+      match idle_prewarm_resolve_node(tree, id, h) {
+        Some((c, x, y, a, s, ux)) => {
+          let (did, next_q, next_sc) = idle_prewarm_queue_content(
+            tree, c, x, y, a, s, ux, w, h, -h * 3.0, h * 4.0, -w * 3.0, w * 4.0, glyph_limit, glyphs_queued, scanned_limit, scanned,
+          )
+          scanned = next_sc
+          if did {
+            seen_ids.set(id.at, true)
+            nodes_seen = nodes_seen + 1
+            glyphs_queued = next_q
+          }
+        }
+        Option::None => ()
+      }
+    }
+
+    // 2. Interruptible walk over already-laid-out offscreen text below the viewport (`y in [h, 4*h]`) and `TreeField`s in `[0, 4*h]`.
+    if visited < visited_limit && nodes_seen < node_limit && glyphs_queued < glyph_limit && scanned < scanned_limit && glyphs_laid.length() < glyphs_ahead_most {
+      tree.each_drawn_laid_until(fn(c, x, y, a, s, ux, _uy) {
+        if visited >= visited_limit || nodes_seen >= node_limit || glyphs_queued >= glyph_limit || scanned >= scanned_limit || glyphs_laid.length() >= glyphs_ahead_most {
+          return true
+        }
+        visited = visited + 1
+        if !seen_ids.contains(c.id.at) {
+          match tree_fields.get(c.id) {
+            Some(tf) => {
+              let (did, next_q, next_sc) = idle_prewarm_queue_tree_field(tf, c, x, y, a, s, ux, w, h, glyph_limit, glyphs_queued, scanned_limit, scanned)
+              scanned = next_sc
+              if did {
+                seen_ids.set(c.id.at, true)
+                nodes_seen = nodes_seen + 1
+                glyphs_queued = next_q
+              }
+            }
+            Option::None =>
+            if c.words != "" || !c.runs.is_empty() {
+              let (did, next_q, next_sc) = idle_prewarm_queue_content(
+                tree, c, x, y, a, s, ux, w, h, h, h * 4.0, 0.0, w, glyph_limit, glyphs_queued, scanned_limit, scanned,
+              )
+              scanned = next_sc
+              if did {
+                seen_ids.set(c.id.at, true)
+                nodes_seen = nodes_seen + 1
+                glyphs_queued = next_q
+              }
+            }
+          }
+        }
+        visited >= visited_limit || nodes_seen >= node_limit || glyphs_queued >= glyph_limit || scanned >= scanned_limit || glyphs_laid.length() >= glyphs_ahead_most
+      })
+    }
+
+    words_zoom.v = prev_zoom
+    measuring_origin_known.v = prev_known
+    measuring_origin_x.v = prev_x
+    text_cache.defer_glyphs = prev_defer
+    view_ahead_spent.v = prev_spent
+    if glyphs_queued > 0 && !glyphs_laid.is_empty() {
+      glyphs_ahead()
+    }
+    counts.v = (visited, nodes_seen, glyphs_queued, scanned)
+  })
+  counts.v
+}
+
+fn idle_prewarm_offscreen_glyphs() -> Unit {
+  let _ = idle_prewarm_offscreen_glyphs_run()
+}
+
 /// Runs one isolated idle prewarm step. Returns `1` if another step remains, `0` when finished or out of range.
 fn ui_idle_prewarm_step(step : Int) -> Int {
   match step {
@@ -427,6 +1153,14 @@ fn ui_idle_prewarm_step(step : Int) -> Int {
     }
     4 => {
       idle_prewarm_scroll_math()
+      1
+    }
+    5 => {
+      idle_prewarm_field_image_paths()
+      1
+    }
+    6 => {
+      idle_prewarm_offscreen_glyphs()
       0
     }
     _ => 0
