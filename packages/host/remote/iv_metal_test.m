@@ -27,6 +27,11 @@ static float scene[20 * MB_INST];
 static iv_gpu *gpu;
 static id<MTLCommandQueue> injected;
 static iv_frame f;
+static const char k_msl_const[] = "float4 invar_frag(float2 uv) { return invar_u(0); }";
+static const char k_msl_lod[] =
+    "float4 invar_frag(float2 uv) {\n"
+    "  return invar_tex0_lod(uv, 2.0);\n"
+    "}";
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
@@ -617,10 +622,6 @@ static void test_shaders_v2(void) {
       "  float c = ((cx + cy) & 1) ? 1.0 : 0.0;\n"
       "  return float4(c, 1.0 - c, 0.5, 1.0);\n"
       "}";
-  static const char msl_lod[] =
-      "float4 invar_frag(float2 uv) {\n"
-      "  return invar_tex0_lod(uv, 2.0);\n"
-      "}";
   static const char msl_bad[] = "float4 invar_frag(float2 uv) { return THIS_DOES_NOT_COMPILE; }";
 
   for (int i = 0; i < (int)sizeof(image); ++i) image[i] = (i % 4 == 3) ? 255 : (uint8_t)(i * 19 + 7);
@@ -694,7 +695,7 @@ static void test_shaders_v2(void) {
 
   // 3) Mipmaps target sampled at LOD 2.0 vs standalone (first create without mipmaps to verify mipmap-mismatch rebuild).
   assert(mb_host_shader_create(4, msl_checker, "", "") == 1);
-  assert(mb_host_shader_create(5, msl_lod, "", "") == 1);
+  assert(mb_host_shader_create(5, k_msl_lod, "", "") == 1);
   assert(mb_host_shader_run(4, 4000004, 64, 64, NULL, 0, NULL, 0, 2) == 1);
   const int32_t in_mip[1] = {MB_LAYER_TEX + 4000004};
   assert(mb_host_shader_run(5, 4000005, 64, 64, NULL, 0, in_mip, 1, 0) == 1);
@@ -703,7 +704,7 @@ static void test_shaders_v2(void) {
       {.kind = IV_OP_PROGRAM,
        .u.program = {.id = 4, .lang = IV_SHADER_LANG_MSL, .length = (uint32_t)(sizeof(msl_checker) - 1), .source = msl_checker}},
       {.kind = IV_OP_PROGRAM,
-       .u.program = {.id = 5, .lang = IV_SHADER_LANG_MSL, .length = (uint32_t)(sizeof(msl_lod) - 1), .source = msl_lod}},
+       .u.program = {.id = 5, .lang = IV_SHADER_LANG_MSL, .length = (uint32_t)(sizeof(k_msl_lod) - 1), .source = k_msl_lod}},
       {.kind = IV_OP_SHADER_RUN,
        .u.shader_run = {.program = 4, .layer = 4000004, .width = 64, .height = 64, .flags = 0}},
   };
@@ -872,16 +873,12 @@ static void test_shaders_v2(void) {
 
   // 8) Per-packet compile quota (IV_MAX_COMPILE_PER_PACKET = 4): flow-control stop at 5th new program
   //    (0 failures, ops_applied stops after 4th); resending the same batch resumes at 5th cleanly.
-  static const char msl_q1[] = "float4 invar_frag(float2 uv) { return float4(0.1, 0.0, 0.0, 1.0); }";
-  static const char msl_q2[] = "float4 invar_frag(float2 uv) { return float4(0.2, 0.0, 0.0, 1.0); }";
-  static const char msl_q3[] = "float4 invar_frag(float2 uv) { return float4(0.3, 0.0, 0.0, 1.0); }";
-  static const char msl_q4[] = "float4 invar_frag(float2 uv) { return float4(0.4, 0.0, 0.0, 1.0); }";
   static const char msl_q5[] = "float4 invar_frag(float2 uv) { return float4(0.5, 0.0, 0.0, 1.0); }";
   iv_op ops_quota[5] = {
-      {.kind = IV_OP_PROGRAM, .u.program = {.id = 61, .lang = IV_SHADER_LANG_MSL, .length = sizeof(msl_q1) - 1, .source = msl_q1}},
-      {.kind = IV_OP_PROGRAM, .u.program = {.id = 62, .lang = IV_SHADER_LANG_MSL, .length = sizeof(msl_q2) - 1, .source = msl_q2}},
-      {.kind = IV_OP_PROGRAM, .u.program = {.id = 63, .lang = IV_SHADER_LANG_MSL, .length = sizeof(msl_q3) - 1, .source = msl_q3}},
-      {.kind = IV_OP_PROGRAM, .u.program = {.id = 64, .lang = IV_SHADER_LANG_MSL, .length = sizeof(msl_q4) - 1, .source = msl_q4}},
+      {.kind = IV_OP_PROGRAM, .u.program = {.id = 61, .lang = IV_SHADER_LANG_MSL, .length = sizeof(k_msl_const) - 1, .source = k_msl_const}},
+      {.kind = IV_OP_PROGRAM, .u.program = {.id = 62, .lang = IV_SHADER_LANG_MSL, .length = sizeof(k_msl_const) - 1, .source = k_msl_const}},
+      {.kind = IV_OP_PROGRAM, .u.program = {.id = 63, .lang = IV_SHADER_LANG_MSL, .length = sizeof(k_msl_const) - 1, .source = k_msl_const}},
+      {.kind = IV_OP_PROGRAM, .u.program = {.id = 64, .lang = IV_SHADER_LANG_MSL, .length = sizeof(k_msl_const) - 1, .source = k_msl_const}},
       {.kind = IV_OP_PROGRAM, .u.program = {.id = 65, .lang = IV_SHADER_LANG_MSL, .length = sizeof(msl_q5) - 1, .source = msl_q5}},
   };
   uint64_t quota_base = next_seq;
@@ -941,9 +938,10 @@ static void test_shaders_v2(void) {
     size_t before_bytes = iv_gpu_test_total_bytes(gpu);
     iv_op cancel_ops[2] = {
         {.kind = IV_OP_PROGRAM,
-         .u.program = {.id = 51, .lang = IV_SHADER_LANG_MSL, .length = sizeof(msl_q1) - 1, .source = msl_q1}},
+         .u.program = {.id = 51, .lang = IV_SHADER_LANG_MSL, .length = sizeof(k_msl_const) - 1, .source = k_msl_const}},
         {.kind = IV_OP_SHADER_RUN,
-         .u.shader_run = {.program = 51, .layer = 4000019, .width = 64, .height = 64}},
+         .u.shader_run = {.program = 51, .layer = 4000019, .width = 64, .height = 64,
+                          .uniform_count = 4, .uniforms = {0.1f, 0.0f, 0.0f, 1.0f}}},
     };
     ++f.serial;
     f.op_count = 2;
@@ -1028,7 +1026,9 @@ static void test_shaders_v2(void) {
   // 8c) (L) probe_v4 pending isolation: lease A holds ~96 MiB pending; packet B drops 11, runs 20 (~29.7 MiB),
   //     and draws existing layer 4 (~8 MiB) -> iv_gpu_encode == IV_OK, report has PENDING_BUDGET for layer 20!
   {
-    iv_op mk4 = {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 61, .layer = 4000070, .width = 1448, .height = 1448}};
+    iv_op mk4 = {.kind = IV_OP_SHADER_RUN,
+                 .u.shader_run = {.program = 61, .layer = 4000070, .width = 1448, .height = 1448,
+                                  .uniform_count = 4, .uniforms = {0.1f, 0.0f, 0.0f, 1.0f}}};
     ++f.serial;
     f.op_count = 1;
     f.ops_first_seq = next_seq++;
@@ -1045,7 +1045,8 @@ static void test_shaders_v2(void) {
     for (int i = 0; i < 3; ++i)
       big3[i] = (iv_op){.kind = IV_OP_SHADER_RUN,
                         .u.shader_run = {.program = 61, .layer = (uint32_t)(4000071 + i),
-                                         .width = 2048, .height = 2048, .flags = IV_SHADER_FLAG_FLOAT16}};
+                                         .width = 2048, .height = 2048, .flags = IV_SHADER_FLAG_FLOAT16,
+                                         .uniform_count = 4, .uniforms = {0.1f, 0.0f, 0.0f, 1.0f}}};
     ++f.serial;
     f.slot = 0;
     f.op_count = 3;
@@ -1060,7 +1061,9 @@ static void test_shaders_v2(void) {
 
     iv_op b_ops[2] = {
         {.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = 4000071}},
-        {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 61, .layer = 4000075, .width = 2048, .height = 3800}},
+        {.kind = IV_OP_SHADER_RUN,
+         .u.shader_run = {.program = 61, .layer = 4000075, .width = 2048, .height = 3800,
+                          .uniform_count = 4, .uniforms = {0.1f, 0.0f, 0.0f, 1.0f}}},
     };
     id<MTLTexture> tB = texture(W, H, NULL);
     ++f.serial;
@@ -1109,8 +1112,10 @@ static void test_shaders_v2(void) {
   //          forced full redraw shows the new color!
   {
     id<MTLTexture> dtgt = texture(W, H, NULL);
-    // Initial full frame on surface 1 drawing layer 4000080 (msl_q1: R~0.1) at (10,10,32,32) and a red rect at (100,10,20,20).
-    iv_op init80 = {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 61, .layer = 4000080, .width = 32, .height = 32}};
+    // Initial full frame on surface 1 drawing layer 4000080 (R~0.1) at (10,10,32,32) and a red rect at (100,10,20,20).
+    iv_op init80 = {.kind = IV_OP_SHADER_RUN,
+                    .u.shader_run = {.program = 61, .layer = 4000080, .width = 32, .height = 32,
+                                     .uniform_count = 4, .uniforms = {0.1f, 0.0f, 0.0f, 1.0f}}};
     ++f.serial;
     f.flags = IV_FULL_FRAME;
     f.damage_count = 0;
@@ -1162,10 +1167,10 @@ static void test_shaders_v2(void) {
     //      Forced full redraw must show BLUE at (40,40)!
     static const char msl_blue[] = "float4 invar_frag(float2 uv) { return float4(0.0, 0.0, 0.9, 1.0); }";
     iv_op qops[6] = {
-        {.kind = IV_OP_PROGRAM, .u.program = {.id = 71, .lang = IV_SHADER_LANG_MSL, .length = sizeof(msl_q1) - 1, .source = msl_q1}},
-        {.kind = IV_OP_PROGRAM, .u.program = {.id = 72, .lang = IV_SHADER_LANG_MSL, .length = sizeof(msl_q2) - 1, .source = msl_q2}},
-        {.kind = IV_OP_PROGRAM, .u.program = {.id = 73, .lang = IV_SHADER_LANG_MSL, .length = sizeof(msl_q3) - 1, .source = msl_q3}},
-        {.kind = IV_OP_PROGRAM, .u.program = {.id = 74, .lang = IV_SHADER_LANG_MSL, .length = sizeof(msl_q4) - 1, .source = msl_q4}},
+        {.kind = IV_OP_PROGRAM, .u.program = {.id = 71, .lang = IV_SHADER_LANG_MSL, .length = sizeof(k_msl_const) - 1, .source = k_msl_const}},
+        {.kind = IV_OP_PROGRAM, .u.program = {.id = 72, .lang = IV_SHADER_LANG_MSL, .length = sizeof(k_msl_const) - 1, .source = k_msl_const}},
+        {.kind = IV_OP_PROGRAM, .u.program = {.id = 73, .lang = IV_SHADER_LANG_MSL, .length = sizeof(k_msl_const) - 1, .source = k_msl_const}},
+        {.kind = IV_OP_PROGRAM, .u.program = {.id = 74, .lang = IV_SHADER_LANG_MSL, .length = sizeof(k_msl_const) - 1, .source = k_msl_const}},
         {.kind = IV_OP_PROGRAM, .u.program = {.id = 75, .lang = IV_SHADER_LANG_MSL, .length = sizeof(msl_blue) - 1, .source = msl_blue}},
         {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 75, .layer = 4000080, .width = 32, .height = 32}},
     };
@@ -1269,16 +1274,16 @@ static void test_shaders_v2(void) {
     //      send the same RUN twice on surface 1 and once on surface 2 with the same seq ->
     //      pixel R must be incremented ONCE (~10), not 20 or 30 (kills O1 in check_metal.sh)!
     {
-      static const char msl_zero[] = "float4 invar_frag(float2 uv) { return float4(0.0, 0.0, 0.0, 1.0); }";
       static const char msl_inc[] =
           "float4 invar_frag(float2 uv) {\n"
           "  float4 s = invar_tex0(uv);\n"
           "  return float4(s.r + 10.0 / 255.0, 0.0, 0.0, 1.0);\n"
           "}";
       iv_op setup_acc[4] = {
-          {.kind = IV_OP_PROGRAM, .u.program = {.id = 81, .lang = IV_SHADER_LANG_MSL, .length = sizeof(msl_zero) - 1, .source = msl_zero}},
+          {.kind = IV_OP_PROGRAM, .u.program = {.id = 81, .lang = IV_SHADER_LANG_MSL, .length = sizeof(k_msl_const) - 1, .source = k_msl_const}},
           {.kind = IV_OP_PROGRAM, .u.program = {.id = 82, .lang = IV_SHADER_LANG_MSL, .length = sizeof(msl_inc) - 1, .source = msl_inc}},
-          {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 81, .layer = 4000081, .width = 32, .height = 32}},
+          {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 81, .layer = 4000081, .width = 32, .height = 32,
+                                                      .uniform_count = 4, .uniforms = {0.0f, 0.0f, 0.0f, 1.0f}}},
           {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 82, .layer = 4000082, .width = 32, .height = 32,
                                                       .inputs = {MB_LAYER_TEX + 4000081, 0, 0, 0}}},
       };
@@ -1413,7 +1418,8 @@ static void test_shaders_v2(void) {
     for (int i = 0; i < 6; ++i) {
       iv_op big = {.kind = IV_OP_SHADER_RUN,
                    .u.shader_run = {.program = 61, .layer = (uint32_t)(4000020 + i),
-                                    .width = 2048, .height = 2048, .flags = IV_SHADER_FLAG_FLOAT16}};
+                                    .width = 2048, .height = 2048, .flags = IV_SHADER_FLAG_FLOAT16,
+                                    .uniform_count = 4, .uniforms = {0.1f, 0.0f, 0.0f, 1.0f}}};
       ++f.serial;
       f.op_count = 1;
       f.ops_first_seq = next_seq++;
@@ -1451,8 +1457,14 @@ static void test_shaders_v2(void) {
   //      keeps their allocatedSize in pending bytes even after IV_OP_LAYER_DROP until the lease retires.
   {
     iv_op mk[2] = {
-        {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 61, .layer = 4000040, .width = 2048, .height = 2048, .flags = IV_SHADER_FLAG_FLOAT16}},
-        {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 61, .layer = 4000041, .width = 2048, .height = 2048, .flags = IV_SHADER_FLAG_FLOAT16}},
+        {.kind = IV_OP_SHADER_RUN,
+         .u.shader_run = {.program = 61, .layer = 4000040, .width = 2048, .height = 2048,
+                          .flags = IV_SHADER_FLAG_FLOAT16,
+                          .uniform_count = 4, .uniforms = {0.1f, 0.0f, 0.0f, 1.0f}}},
+        {.kind = IV_OP_SHADER_RUN,
+         .u.shader_run = {.program = 61, .layer = 4000041, .width = 2048, .height = 2048,
+                          .flags = IV_SHADER_FLAG_FLOAT16,
+                          .uniform_count = 4, .uniforms = {0.1f, 0.0f, 0.0f, 1.0f}}},
     };
     ++f.serial;
     f.op_count = 2;
@@ -1485,8 +1497,14 @@ static void test_shaders_v2(void) {
     take_report(gpu, &rep);
 
     iv_op more[2] = {
-        {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 61, .layer = 4000043, .width = 2048, .height = 2048, .flags = IV_SHADER_FLAG_FLOAT16}},
-        {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 61, .layer = 4000044, .width = 2048, .height = 2048, .flags = IV_SHADER_FLAG_FLOAT16}},
+        {.kind = IV_OP_SHADER_RUN,
+         .u.shader_run = {.program = 61, .layer = 4000043, .width = 2048, .height = 2048,
+                          .flags = IV_SHADER_FLAG_FLOAT16,
+                          .uniform_count = 4, .uniforms = {0.1f, 0.0f, 0.0f, 1.0f}}},
+        {.kind = IV_OP_SHADER_RUN,
+         .u.shader_run = {.program = 61, .layer = 4000044, .width = 2048, .height = 2048,
+                          .flags = IV_SHADER_FLAG_FLOAT16,
+                          .uniform_count = 4, .uniforms = {0.1f, 0.0f, 0.0f, 1.0f}}},
     };
     id<MTLTexture> target2 = texture(W, H, NULL);
     ++f.serial;
@@ -1533,7 +1551,8 @@ static void test_shaders_v2(void) {
       for (int j = 0; j < cnt; ++j) {
         runs[j] = (iv_op){.kind = IV_OP_SHADER_RUN,
                           .u.shader_run = {.program = 61, .layer = (uint32_t)(4001000 + batch * 64 + j),
-                                           .width = 4, .height = 4}};
+                                           .width = 4, .height = 4,
+                                           .uniform_count = 4, .uniforms = {0.1f, 0.0f, 0.0f, 1.0f}}};
       }
       ++f.serial;
       f.op_count = (uint32_t)cnt;
@@ -1579,8 +1598,8 @@ static void test_shaders_v2(void) {
         progs[j] = (iv_op){.kind = IV_OP_PROGRAM,
                            .u.program = {.id = (uint32_t)(1000 + batch * IV_MAX_COMPILE_PER_PACKET + j),
                                          .lang = IV_SHADER_LANG_MSL,
-                                         .length = sizeof(msl_q1) - 1,
-                                         .source = msl_q1}};
+                                         .length = sizeof(k_msl_const) - 1,
+                                         .source = k_msl_const}};
       }
       ++f.serial;
       f.op_count = IV_MAX_COMPILE_PER_PACKET;
@@ -1634,8 +1653,10 @@ static void test_shaders_v2(void) {
   //     glass over layer A stays valid when unrelated layer B updates, and invalidates when layer A updates.
   {
     iv_op init_ab[2] = {
-        {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 61, .layer = 4000030, .width = 64, .height = 64}},
-        {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 62, .layer = 4000031, .width = 64, .height = 64}},
+        {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 61, .layer = 4000030, .width = 64, .height = 64,
+                                                    .uniform_count = 4, .uniforms = {0.1f, 0.0f, 0.0f, 1.0f}}},
+        {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 62, .layer = 4000031, .width = 64, .height = 64,
+                                                    .uniform_count = 4, .uniforms = {0.2f, 0.0f, 0.0f, 1.0f}}},
     };
     ++f.serial;
     f.flags = IV_FULL_FRAME;
@@ -1659,7 +1680,9 @@ static void test_shaders_v2(void) {
     // Verify glass slot over layer A (4000030) is cached.
     assert(iv_gpu_test_glass_valid_for_layer(4000030) >= 1);
     // Update unrelated layer B (4000031) with NO glass drawn in this frame -> glass slot over A must STAY valid (kills D9b)!
-    iv_op upd_b = {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 63, .layer = 4000031, .width = 64, .height = 64}};
+    iv_op upd_b = {.kind = IV_OP_SHADER_RUN,
+                   .u.shader_run = {.program = 63, .layer = 4000031, .width = 64, .height = 64,
+                                    .uniform_count = 4, .uniforms = {0.3f, 0.0f, 0.0f, 1.0f}}};
     ++f.serial;
     f.op_count = 1;
     f.ops_first_seq = next_seq++;
@@ -2528,7 +2551,6 @@ static void test_mesh_draw_v2(void) {
 
   // (4) SHADER_RUN(MIPMAPS) then MESH_DRAW(clear=0) on same layer -> rebuilt as BGRA8, 1 mip, cleared!
   {
-    const char *red_src = "float4 invar_frag(float2 uv) { return float4(1.0f, 0.0f, 0.0f, 1.0f); }";
     const float small_verts[4 * 4] = {
         0.0f, 0.0f, 0.0f, 0.0f,
         4.0f, 0.0f, 1.0f, 0.0f,
@@ -2539,10 +2561,11 @@ static void test_mesh_draw_v2(void) {
     mesh_fill_cmd(cmd_small, 0, 6, 0, 0, 0, 0, 0, 1.0f, 0,0,0,0, 0,0,0,0, 0.0f, 1.0f, 0.0f);
     iv_op seq_rebuild[3] = {
         {.kind = IV_OP_PROGRAM,
-         .u.program = {.id = 903, .lang = IV_SHADER_LANG_MSL, .length = (uint32_t)strlen(red_src), .source = red_src}},
+         .u.program = {.id = 903, .lang = IV_SHADER_LANG_MSL, .length = (uint32_t)(sizeof(k_msl_const) - 1), .source = k_msl_const}},
         {.kind = IV_OP_SHADER_RUN,
          .u.shader_run = {.program = 903, .layer = 4000350, .width = 16, .height = 16,
-                          .flags = IV_SHADER_FLAG_MIPMAPS}},
+                          .flags = IV_SHADER_FLAG_MIPMAPS,
+                          .uniform_count = 4, .uniforms = {1.0f, 0.0f, 0.0f, 1.0f}}},
         {.kind = IV_OP_MESH_DRAW,
          .u.mesh_draw = {.layer = 4000350, .width = 16, .height = 16, .flags = 0 /* clear=0 */,
                          .vertex_count = 4, .index_count = 6, .command_count = 1,
@@ -2610,7 +2633,8 @@ static void test_mesh_draw_v2(void) {
     for (int i = 0; i < 3; ++i) {
       fill_ops[n_fill++] = (iv_op){.kind = IV_OP_SHADER_RUN,
                                    .u.shader_run = {.program = 903, .layer = (uint32_t)(4000360 + i),
-                                                    .width = 2048, .height = 2048, .flags = IV_SHADER_FLAG_FLOAT16}};
+                                                    .width = 2048, .height = 2048, .flags = IV_SHADER_FLAG_FLOAT16,
+                                                    .uniform_count = 4, .uniforms = {1.0f, 0.0f, 0.0f, 1.0f}}};
     }
     f.serial = serial++;
     f.flags = IV_FULL_FRAME;
@@ -2627,7 +2651,8 @@ static void test_mesh_draw_v2(void) {
     while (IV_GPU_LIVE_BYTES - iv_gpu_test_total_bytes(gpu) > 1500000U && top_n < 40) {
       iv_op step = {.kind = IV_OP_SHADER_RUN,
                     .u.shader_run = {.program = 903, .layer = (uint32_t)(4000370 + top_n),
-                                     .width = 512, .height = 256, .flags = IV_SHADER_FLAG_FLOAT16}};
+                                     .width = 512, .height = 256, .flags = IV_SHADER_FLAG_FLOAT16,
+                                     .uniform_count = 4, .uniforms = {1.0f, 0.0f, 0.0f, 1.0f}}};
       f.serial = serial++;
       f.slot = 1;
       f.op_count = 1; f.ops_first_seq = next_seq++; f.ops = &step;
@@ -2662,11 +2687,13 @@ static void test_mesh_draw_v2(void) {
     for (int i = 0; i < 3; ++i)
       pin_all[i] = (iv_op){.kind = IV_OP_SHADER_RUN,
                            .u.shader_run = {.program = 903, .layer = (uint32_t)(4000360 + i),
-                                            .width = 2048, .height = 2048, .flags = IV_SHADER_FLAG_FLOAT16}};
+                                            .width = 2048, .height = 2048, .flags = IV_SHADER_FLAG_FLOAT16,
+                                            .uniform_count = 4, .uniforms = {1.0f, 0.0f, 0.0f, 1.0f}}};
     for (int i = 0; i < top_n; ++i)
       pin_all[3 + i] = (iv_op){.kind = IV_OP_SHADER_RUN,
                                .u.shader_run = {.program = 903, .layer = (uint32_t)(4000370 + i),
-                                                .width = 512, .height = 256, .flags = IV_SHADER_FLAG_FLOAT16}};
+                                                .width = 512, .height = 256, .flags = IV_SHADER_FLAG_FLOAT16,
+                                                .uniform_count = 4, .uniforms = {1.0f, 0.0f, 0.0f, 1.0f}}};
     f.serial = serial++; f.slot = 0;
     f.op_count = (uint32_t)(3 + top_n); f.ops_first_seq = next_seq; next_seq += (uint64_t)(3 + top_n); f.ops = pin_all;
     cb = [injected commandBuffer];
@@ -4709,7 +4736,6 @@ static void test_gpu3d_v2(void) {
 }
 
 static void test_configurable_live_bytes(void) {
-  static const char msl_solid[] = "float4 invar_frag(float2 uv) { return float4(0.2, 0.4, 0.8, 1.0); }";
   const uint32_t caps = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH;
   id<MTLTexture> target = texture(W, H, NULL);
 
@@ -4755,8 +4781,11 @@ static void test_configurable_live_bytes(void) {
       // guest mismatch) exceeds the 128 MiB cap on its own and is rejected with IV_OP_FAIL_LAYER_BUDGET.
       iv_op single_ops[2] = {
           {.kind = IV_OP_PROGRAM,
-           .u.program = {.id = 1, .lang = IV_SHADER_LANG_MSL, .length = (uint32_t)(sizeof(msl_solid) - 1), .source = msl_solid}},
-          {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 1, .layer = 4000903, .width = 6016, .height = 3384, .flags = IV_SHADER_FLAG_FLOAT16}},
+           .u.program = {.id = 1, .lang = IV_SHADER_LANG_MSL, .length = (uint32_t)(sizeof(k_msl_const) - 1), .source = k_msl_const}},
+          {.kind = IV_OP_SHADER_RUN,
+           .u.shader_run = {.program = 1, .layer = 4000903, .width = 6016, .height = 3384,
+                            .flags = IV_SHADER_FLAG_FLOAT16,
+                            .uniform_count = 4, .uniforms = {0.2f, 0.4f, 0.8f, 1.0f}}},
       };
       f = (iv_frame){.struct_size = sizeof(f), .abi_version = IV_WIRE_V2, .capabilities = caps, .flags = FULL,
                      .epoch = 610 + si, .surface = 1, .generation = 1, .serial = 1, .atlas_generation = 1,
@@ -4831,8 +4860,10 @@ static void test_configurable_live_bytes(void) {
     //           (~233 MiB, pins MESH_DRAW room) -> 4th 6K layer (~311 MiB > 256 MiB) rejected BUDGET.
     iv_op ops[5] = {
         {.kind = IV_OP_PROGRAM,
-         .u.program = {.id = 1, .lang = IV_SHADER_LANG_MSL, .length = (uint32_t)(sizeof(msl_solid) - 1), .source = msl_solid}},
-        {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 1, .layer = 4000911, .width = 6016, .height = 3384, .flags = 0}},
+         .u.program = {.id = 1, .lang = IV_SHADER_LANG_MSL, .length = (uint32_t)(sizeof(k_msl_const) - 1), .source = k_msl_const}},
+        {.kind = IV_OP_SHADER_RUN,
+         .u.shader_run = {.program = 1, .layer = 4000911, .width = 6016, .height = 3384, .flags = 0,
+                          .uniform_count = 4, .uniforms = {0.2f, 0.4f, 0.8f, 1.0f}}},
         {.kind = IV_OP_LAYER_RENDER, .u.layer_render = {.layer = 4000912, .width = 6016, .height = 3384, .atlas_generation = 1, .scale = 2.0f}},
         {.kind = IV_OP_MESH_DRAW,
          .u.mesh_draw = {.layer = 4000913, .width = 6016, .height = 3384, .flags = IV_MESH_FLAG_CLEAR,
@@ -4875,7 +4906,8 @@ static void test_configurable_live_bytes(void) {
 
     iv_op f16_sh = {.kind = IV_OP_SHADER_RUN,
                     .u.shader_run = {.program = 1, .layer = 4000915, .width = 6016, .height = 3384,
-                                     .flags = IV_SHADER_FLAG_FLOAT16}};
+                                     .flags = IV_SHADER_FLAG_FLOAT16,
+                                     .uniform_count = 4, .uniforms = {0.2f, 0.4f, 0.8f, 1.0f}}};
     f.serial = 3; f.op_count = 1; f.ops_first_seq = 9; f.ops = &f16_sh;
     cb = [injected commandBuffer];
     assert(submit(cb, target, nil, &lease) == IV_OK);
@@ -5155,7 +5187,6 @@ static void test_layer_import_v2(void) {
     }
     id<MTLTexture> tex_solid = texture(16, 16, solid_px);
     const char *sh_src = "float4 invar_frag(float2 uv) { return invar_tex0(uv); }";
-    const char *lod_src = "float4 invar_frag(float2 uv) { return invar_tex0_lod(uv, 2.0); }";
     const float verts[4 * 4] = {0, 0, 0, 0, 16, 0, 1, 0, 16, 16, 1, 1, 0, 16, 0, 1};
     const uint32_t indices[6] = {0, 1, 2, 0, 2, 3};
     float cmd[24];
@@ -5164,7 +5195,7 @@ static void test_layer_import_v2(void) {
         {.kind = IV_OP_PROGRAM,
          .u.program = {.id = 610, .lang = IV_SHADER_LANG_MSL, .length = (uint32_t)strlen(sh_src), .source = sh_src}},
         {.kind = IV_OP_PROGRAM,
-         .u.program = {.id = 611, .lang = IV_SHADER_LANG_MSL, .length = (uint32_t)strlen(lod_src), .source = lod_src}},
+         .u.program = {.id = 611, .lang = IV_SHADER_LANG_MSL, .length = (uint32_t)(sizeof(k_msl_lod) - 1), .source = k_msl_lod}},
         {.kind = IV_OP_SHADER_RUN,
          .u.shader_run = {.program = 610, .layer = 604, .width = 16, .height = 16,
                           .inputs = {MB_LAYER_TEX + 603, 0, 0, 0}}},
@@ -5384,8 +5415,6 @@ static void test_non_msl_program_rejected_v2(void) {
   assert(iv_gpu_bind(gpu, 1, 1) == IV_OK);
   check_invariants(gpu);
 
-  static const char msl_red[] = "float4 invar_frag(float2 uv) { return float4(1.0, 0.0, 0.0, 1.0); }";
-  static const char msl_green[] = "float4 invar_frag(float2 uv) { return float4(0.0, 1.0, 0.0, 1.0); }";
   id<MTLTexture> target = texture(W, H, NULL);
   uint64_t next_seq = 1;
   uint64_t serial = 1;
@@ -5394,9 +5423,10 @@ static void test_non_msl_program_rejected_v2(void) {
   // 1) Install MSL program 500 and run it: succeeds cleanly.
   iv_op ops1[2] = {
       {.kind = IV_OP_PROGRAM,
-       .u.program = {.id = 500, .lang = IV_SHADER_LANG_MSL, .length = (uint32_t)(sizeof(msl_red) - 1), .source = msl_red}},
+       .u.program = {.id = 500, .lang = IV_SHADER_LANG_MSL, .length = (uint32_t)(sizeof(k_msl_const) - 1), .source = k_msl_const}},
       {.kind = IV_OP_SHADER_RUN,
-       .u.shader_run = {.program = 500, .layer = 10, .width = 16, .height = 16}},
+       .u.shader_run = {.program = 500, .layer = 10, .width = 16, .height = 16,
+                        .uniform_count = 4, .uniforms = {1.0f, 0.0f, 0.0f, 1.0f}}},
   };
   f = (iv_frame){.struct_size = sizeof(f), .abi_version = IV_WIRE_V2,
                  .capabilities = IV_CAP_SHADER, .flags = FULL,
@@ -5418,13 +5448,14 @@ static void test_non_msl_program_rejected_v2(void) {
   uint32_t n2 = 0;
   ops2[n2++] = (iv_op){.kind = IV_OP_PROGRAM,
                        .u.program = {.id = 500, .lang = IV_SHADER_LANG_HLSL,
-                                     .length = (uint32_t)(sizeof(msl_red) - 1), .source = msl_red}};
+                                     .length = (uint32_t)(sizeof(k_msl_const) - 1), .source = k_msl_const}};
   for (uint32_t k = 0; k < IV_MAX_COMPILE_PER_PACKET; ++k) {
     ops2[n2++] = (iv_op){.kind = IV_OP_PROGRAM,
                          .u.program = {.id = 501U + k, .lang = IV_SHADER_LANG_MSL,
-                                       .length = (uint32_t)(sizeof(msl_green) - 1), .source = msl_green}};
+                                       .length = (uint32_t)(sizeof(k_msl_const) - 1), .source = k_msl_const}};
     ops2[n2++] = (iv_op){.kind = IV_OP_SHADER_RUN,
-                         .u.shader_run = {.program = 501U + k, .layer = 11U + k, .width = 16, .height = 16}};
+                         .u.shader_run = {.program = 501U + k, .layer = 11U + k, .width = 16, .height = 16,
+                                          .uniform_count = 4, .uniforms = {0.0f, 1.0f, 0.0f, 1.0f}}};
   }
   f.serial = serial++;
   f.flags = IV_FULL_FRAME;
@@ -5460,7 +5491,8 @@ static void test_non_msl_program_rejected_v2(void) {
   // 4) Subsequent MSL-only frame continues to run normally with zero failures.
   iv_op ops4[1] = {
       {.kind = IV_OP_SHADER_RUN,
-       .u.shader_run = {.program = 501, .layer = 21, .width = 16, .height = 16}},
+       .u.shader_run = {.program = 501, .layer = 21, .width = 16, .height = 16,
+                        .uniform_count = 4, .uniforms = {0.0f, 1.0f, 0.0f, 1.0f}}},
   };
   f.serial = serial++;
   f.op_count = 1;

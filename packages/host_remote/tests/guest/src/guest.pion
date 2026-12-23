@@ -20,6 +20,7 @@ let warp_handle : signals::Ref[Option[ui::BackdropWarp]] = signals::ref_new(None
 let warp_invalid_none : signals::Ref[Bool] = signals::ref_new(false)
 let shader_on : signals::Signal[Bool] = signals::signal(false)
 let shader_pass : ui::GpuPass = ui::GpuPass::portable("vec4 invar_frag(vec2 uv) { return vec4(0.25, 0.85, 0.65, 1.0); }")
+let solid_src : ui::ShaderSource = ui::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return invar_u(0); }")
 let extra_sh_a : signals::Ref[Option[ui::CustomShader]] = signals::ref_new(None)
 let extra_sh_b : signals::Ref[Option[ui::CustomShader]] = signals::ref_new(None)
 let precompile_sh : signals::Ref[Option[ui::CustomShader]] = signals::ref_new(None)
@@ -372,10 +373,10 @@ pub extern "C" fn guest_change(which : Int) -> Unit {
     }
     if which == 12 {
       // One-shot manual shader target (magenta: B=204, G=51, R=230, A=255).
-      match ui::CustomShader::compile(ui::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(0.9, 0.2, 0.8, 1.0); }")) {
+      match ui::CustomShader::compile(solid_src) {
         Some(sh) => {
           let t = ui::ShaderTarget::new(40, 40)
-          let _ = sh.run(t)
+          let _ = sh.run(t, uniforms=[0.9, 0.2, 0.8, 1.0])
           sh.destroy()
           oneshot_tgt.v = Some(t)
           oneshot_on.set(true)
@@ -410,13 +411,13 @@ pub extern "C" fn guest_change(which : Int) -> Unit {
     if which == 14 {
       // Order B: same-frame create temp target T (yellow: B=26, G=230, R=230), read T into box3_tgt, then destroy T.
       match (
-        ui::CustomShader::compile(ui::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(0.9, 0.9, 0.1, 1.0); }")),
+        ui::CustomShader::compile(solid_src),
         copy_sh.v,
       ) {
         (Some(fill_sh), Some(sh)) => {
           let tmp = ui::ShaderTarget::new(40, 40)
           let dst = ui::ShaderTarget::new(40, 40)
-          let _ = fill_sh.run(tmp)
+          let _ = fill_sh.run(tmp, uniforms=[0.9, 0.9, 0.1, 1.0])
           let _ = sh.run(dst, inputs=[tmp.texture_id()])
           tmp.destroy()
           fill_sh.destroy()
@@ -475,10 +476,10 @@ pub extern "C" fn guest_change(which : Int) -> Unit {
     }
     if which == 18 {
       // Canceled-packet op replay: render orange (B=26, G=128, R=242) into box3_tgt.
-      match ui::CustomShader::compile(ui::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(0.95, 0.5, 0.1, 1.0); }")) {
+      match ui::CustomShader::compile(solid_src) {
         Some(sh) => {
           let dst = ui::ShaderTarget::new(40, 40)
-          let _ = sh.run(dst)
+          let _ = sh.run(dst, uniforms=[0.95, 0.5, 0.1, 1.0])
           sh.destroy()
           match box3_tgt.v { Some(old) => old.destroy(); None => () }
           box3_tgt.v = Some(dst)
@@ -518,18 +519,18 @@ pub extern "C" fn guest_change(which : Int) -> Unit {
       }
     }
     if which == 22 || which == 23 || which == 24 || which == 25 || which == 26 {
-      let src = if which == 22 {
-        "vec4 invar_frag(vec2 uv) { return vec4(1.0, 0.0, 0.0, 1.0); }"
+      let color : Array[Double] = if which == 22 {
+        [1.0, 0.0, 0.0, 1.0]
       } else if which == 23 {
-        "vec4 invar_frag(vec2 uv) { return vec4(0.0, 0.0, 1.0, 1.0); }"
+        [0.0, 0.0, 1.0, 1.0]
       } else if which == 24 {
-        "vec4 invar_frag(vec2 uv) { return vec4(0.0, 1.0, 0.0, 1.0); }"
+        [0.0, 1.0, 0.0, 1.0]
       } else if which == 25 {
-        "vec4 invar_frag(vec2 uv) { return vec4(1.0, 1.0, 0.0, 1.0); }"
+        [1.0, 1.0, 0.0, 1.0]
       } else {
-        "vec4 invar_frag(vec2 uv) { return vec4(0.0, 0.9, 0.9, 1.0); }"
+        [0.0, 0.9, 0.9, 1.0]
       }
-      match ui::CustomShader::compile(ui::ShaderSource::portable(src)) {
+      match ui::CustomShader::compile(solid_src) {
         Some(sh) => {
           order_shs.push(sh)
           let dst = match box3_tgt.v {
@@ -541,7 +542,7 @@ pub extern "C" fn guest_change(which : Int) -> Unit {
               t
             }
           }
-          let _ = sh.run(dst)
+          let _ = sh.run(dst, uniforms=color)
         }
         None => ()
       }
@@ -559,29 +560,29 @@ pub extern "C" fn guest_change(which : Int) -> Unit {
     if which == 28 {
       // Re-run precompile_sh after iv_remote_op_failed cleared sent_programs.
       match (precompile_sh.v, precompile_tgt.v) {
-        (Some(sh), Some(t)) => { let _ = sh.run(t) }
+        (Some(sh), Some(t)) => { let _ = sh.run(t, uniforms=[0.1, 0.2, 0.3, 1.0]) }
         _ => ()
       }
     }
     if which == 29 {
       // Fill unacked_ops to MaxUnackedOps (1024), confirm next run returns false, then destroy all 3 targets & 3 programs while full.
       queue_full_ok.v = 0
-      let s0 = ui::CustomShader::compile(ui::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(0.1, 0.0, 0.0, 1.0); }"))
-      let s1 = ui::CustomShader::compile(ui::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(0.0, 0.1, 0.0, 1.0); }"))
-      let s2 = ui::CustomShader::compile(ui::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(0.0, 0.0, 0.1, 1.0); }"))
+      let s0 = ui::CustomShader::compile(solid_src)
+      let s1 = ui::CustomShader::compile(solid_src)
+      let s2 = ui::CustomShader::compile(solid_src)
       match (s0, s1, s2) {
         (Some(p0), Some(p1), Some(p2)) => {
           let t0 = ui::ShaderTarget::new(16, 16)
           let t1 = ui::ShaderTarget::new(16, 16)
           let t2 = ui::ShaderTarget::new(16, 16)
-          let mut ok = p0.run(t0) && p1.run(t1) && p2.run(t2)
+          let mut ok = p0.run(t0, uniforms=[0.1, 0.0, 0.0, 1.0]) && p1.run(t1, uniforms=[0.0, 0.1, 0.0, 1.0]) && p2.run(t2, uniforms=[0.0, 0.0, 0.1, 1.0])
           let mut i = 0
           while i < 1018 {
-            ok = ok && p0.run(t0)
+            ok = ok && p0.run(t0, uniforms=[0.1, 0.0, 0.0, 1.0])
             i += 1
           }
           // Window now has 3 PROGRAM + 1021 SHADER_RUN = 1024 ops; 1025th run must fail.
-          let extra = p0.run(t0)
+          let extra = p0.run(t0, uniforms=[0.1, 0.0, 0.0, 1.0])
           if ok && !extra { queue_full_ok.v = 1 }
           t0.destroy()
           t1.destroy()
@@ -595,12 +596,12 @@ pub extern "C" fn guest_change(which : Int) -> Unit {
     }
     if which == 34 {
       // Init ping-pong accumulator shaders (each step adds 1/255 to R) and targets.
-      acc_zero_sh.v = ui::CustomShader::compile(ui::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(0.0, 0.0, 0.0, 1.0); }"))
+      acc_zero_sh.v = ui::CustomShader::compile(solid_src)
       acc_step_sh.v = ui::CustomShader::compile(ui::ShaderSource::portable("vec4 invar_frag(vec2 uv) { vec4 p = invar_tex0(uv); return vec4(p.r + 1.0 / 255.0, 0.0, 0.0, 1.0); }"))
       let ta = ui::ShaderTarget::new(40, 40)
       let tb = ui::ShaderTarget::new(40, 40)
       match acc_zero_sh.v {
-        Some(z) => { let _ = z.run(ta) }
+        Some(z) => { let _ = z.run(ta, uniforms=[0.0, 0.0, 0.0, 1.0]) }
         None => ()
       }
       acc_a.v = Some(ta)
@@ -679,14 +680,14 @@ pub extern "C" fn guest_change(which : Int) -> Unit {
     }
     if which == 10 {
       // Precompile without running yet.
-      precompile_sh.v = ui::CustomShader::compile(ui::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(0.1, 0.2, 0.3, 1.0); }"))
+      precompile_sh.v = ui::CustomShader::compile(solid_src)
     }
     if which == 11 {
       // First run of precompiled shader (should emit only SHADER_RUN, no PROGRAM).
       match precompile_sh.v {
         Some(sh) => {
           let t = ui::ShaderTarget::new(16, 16)
-          let _ = sh.run(t)
+          let _ = sh.run(t, uniforms=[0.1, 0.2, 0.3, 1.0])
           precompile_tgt.v = Some(t)
         }
         None => ()
@@ -694,8 +695,8 @@ pub extern "C" fn guest_change(which : Int) -> Unit {
     }
     if which == 8 {
       // Compile 2 extra unused shaders + trigger real atlas reset (full replay).
-      extra_sh_a.v = ui::CustomShader::compile(ui::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(1.0, 0.0, 0.0, 1.0); }"))
-      extra_sh_b.v = ui::CustomShader::compile(ui::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(0.0, 1.0, 0.0, 1.0); }"))
+      extra_sh_a.v = ui::CustomShader::compile(solid_src)
+      extra_sh_b.v = ui::CustomShader::compile(solid_src)
       let _ = hostapi::face_add_family(1, "Helvetica")
       hostapi::face_clear(1)
     }
