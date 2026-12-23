@@ -197,6 +197,7 @@ JOB_INVALIDATE: dict[str, tuple[str, ...]] = {
         "scripts/ci-linux-mesa-env.sh",
         "scripts/ci-bootstrap-pion-linux.sh",
         "scripts/ci-linux-pkgs.py",
+        "scripts/ci-macos-pkgs.py",
         "scripts/ci-linux-seed.sh",
         "scripts/ci-linux-relevant.py",
         "packages/host/compat/**",
@@ -205,6 +206,10 @@ JOB_INVALIDATE: dict[str, tuple[str, ...]] = {
     "linux-web-android": (
         "scripts/ci-bootstrap-pion-linux.sh",
         "scripts/ci-linux-relevant.py",
+        "scripts/ci-macos-pkgs.py",
+        "scripts/check-ios-host.sh",
+        ".github/workflows/win-shaders.yml",
+        ".github/workflows/macos-ready.yml",
         "packages/host/compat/**",
         "packages/host/pion.toml",
     ),
@@ -230,6 +235,7 @@ JOB_INVALIDATE: dict[str, tuple[str, ...]] = {
         "scripts/ci-install-linux-deps.sh",
         "scripts/ci-linux-relevant.py",
         "scripts/ci-linux-pkgs.py",
+        "scripts/ci-macos-pkgs.py",
     ),
     "win-shaders-bake": (
         "packages/host/tools/win_bake_pass1.cpp",
@@ -496,14 +502,40 @@ def unrelated_linux_source(job: str, path: str) -> bool:
     if job not in LINUX_BASELINE_JOBS:
         return False
     # main-gate repeats the repository static audit. Only implementation
-    # files of other hosts qualify. Never exempt headers or shader inputs.
-    # The web job also scans win_* sources for first-window checks.
+    # files and workflows/scripts exclusively for other hosts qualify.
+    # Never exempt headers, compiler inputs, or scripts loaded by Linux jobs:
+    # - scripts/ci-macos-pkgs.py is loaded by scripts/ci-linux-pkgs.py and
+    #   tested by scripts/ci-check-placement.py --self-test;
+    # - scripts/check-ios-host.sh is read by scripts/test-native-incremental.sh
+    #   in linux-web-android, so only linux-x86_64 may exempt it;
+    # - .github/workflows/win-shaders.yml and .github/workflows/macos-ready.yml are
+    #   read by scripts/ci-check-placement.py --self-test (glob *.yml) in
+    #   linux-web-android on push:main, so only linux-x86_64 may exempt them;
+    # - linux-web-android also scans win_* sources for first-window checks.
     if re.fullmatch(r"packages/host/native/(?:apple|mac|ios)_[A-Za-z0-9_]+\.m", path):
         return True
     if path == "packages/host/native/android_host.c":
         return True
-    return (job == "linux-x86_64" and path != "packages/host/native/win_render.cpp"
-            and bool(re.fullmatch(r"packages/host/native/win_[A-Za-z0-9_]+\.(?:c|cpp)", path)))
+    if path in {
+        "scripts/ci-macos-relevant.py",
+        "scripts/test-ios-edit-menu.sh",
+        "packages/host/tools/bake_win_shaders.c",
+        "packages/host/tools/fetch-webview2.sh",
+    }:
+        return True
+    if re.fullmatch(r"scripts/ci-win-[A-Za-z0-9_-]+\.(?:ps1|cmd|cs|py)", path):
+        return True
+    if job == "linux-x86_64":
+        if path in {
+            "scripts/check-ios-host.sh",
+            ".github/workflows/win-shaders.yml",
+            ".github/workflows/macos-ready.yml",
+        }:
+            return True
+        if (path != "packages/host/native/win_render.cpp"
+                and re.fullmatch(r"packages/host/native/win_[A-Za-z0-9_]+\.(?:c|cpp)", path)):
+            return True
+    return False
 
 
 def is_strictly_non_macos_path(path: str) -> bool:
@@ -1665,11 +1697,13 @@ def self_test() -> int:
         ("ci.yml", "scripts/native-fingerprint.py", ["macos-arm64", "linux-x86_64"], True),
         ("ci.yml", "scripts/native-build-one.sh", ["macos-arm64", "linux-x86_64"], True),
         # Job-specific scripts and shared host manifests/compat.
-        ("ci.yml", "scripts/ci-macos-pkgs.py", ["macos-arm64"], True),
-        ("ci.yml", "scripts/ci-macos-pkgs.py", ["macos-native", "linux-x86_64"], False),
+        ("ci.yml", "scripts/ci-macos-pkgs.py", ["macos-arm64", "linux-x86_64", "linux-web-android", "linux-static-js-java"], True),
+        ("ci.yml", "scripts/ci-macos-pkgs.py", ["macos-native"], False),
         ("ci.yml", "scripts/ci-macos-relevant.py", ["macos-arm64", "macos-smoke", "macos-native"], True),
-        ("ci.yml", "scripts/check-ios-host.sh", ["macos-native"], True),
-        ("ci.yml", "scripts/check-ios-host.sh", ["macos-arm64", "linux-x86_64", "linux-web-android", "linux-static-js-java"], False),
+        ("ci.yml", "scripts/check-ios-host.sh", ["macos-native", "linux-web-android"], True),
+        ("ci.yml", "scripts/check-ios-host.sh", ["macos-arm64", "linux-x86_64", "linux-static-js-java"], False),
+        ("ci.yml", ".github/workflows/win-shaders.yml", ["linux-web-android"], True),
+        ("ci.yml", ".github/workflows/win-shaders.yml", ["macos-arm64", "macos-smoke", "macos-native", "linux-native", "linux-x86_64", "linux-static-js-java"], False),
         ("ci.yml", "scripts/check-web-shaders.mjs", ["macos-native", "linux-static-js-java"], True),
         ("ci.yml", "packages/film/native/film_bridge.c", ["macos-native", "linux-static-js-java"], True),
         ("ci.yml", "packages/view/src/view.pion", ["macos-native", "linux-static-js-java"], False),
@@ -2217,6 +2251,39 @@ def self_test() -> int:
                     502: {"jobs": [native_main_job(j) for j in linux_jobs]},
                 }, compare_by_base={base_sha: payload}))
         expect("linux-baseline-" + name, got, {"linux-x86_64": want, "linux-web-android": want or name == "windows"})
+
+    for name, path, want_x64, want_wa in (
+        ("win-shaders-yml", ".github/workflows/win-shaders.yml", False, True),
+        ("macos-ready-yml", ".github/workflows/macos-ready.yml", False, True),
+        ("ci-win-relevant", "scripts/ci-win-relevant.py", False, False),
+        ("ci-win-build", "scripts/ci-win-build.ps1", False, False),
+        ("ci-win-embed", "scripts/ci-win-embed.cmd", False, False),
+        ("ci-win-live-launch", "scripts/ci-win-live-launch.cs", False, False),
+        ("ci-macos-relevant", "scripts/ci-macos-relevant.py", False, False),
+        ("test-ios-edit-menu", "scripts/test-ios-edit-menu.sh", False, False),
+        ("bake-win-shaders", "packages/host/tools/bake_win_shaders.c", False, False),
+        ("fetch-webview2", "packages/host/tools/fetch-webview2.sh", False, False),
+        ("check-ios-host", "scripts/check-ios-host.sh", False, True),
+        ("ci-macos-pkgs", "scripts/ci-macos-pkgs.py", True, True),
+        ("ci-win-pion-guard", "scripts/ci-win-foo.pion", True, True),
+        ("ci-win-toml-guard", "scripts/ci-win-foo.toml", True, True),
+        ("ci-win-lock-guard", "scripts/ci-win-foo.lock", True, True),
+        ("ci-win-nested-guard", "scripts/ci-win-sub/foo.py", True, True),
+        ("tools-toml-guard", "packages/host/tools/pion.toml", True, True),
+        ("win-header-guard", "packages/host/tools/win_shared.h", True, True),
+    ):
+        got = evaluate_reuse(
+            repo=repo, workflow="ci.yml", before=before, head=head, head_tree="b" * 40,
+            jobs=linux_jobs, now_epoch=now, fetcher=make_mock(
+                main_runs={"workflow_runs": [native_main_run(503)]},
+                main_jobs_by_id={503: {"jobs": [native_main_job(j) for j in linux_jobs]}},
+                compare_by_base={base_sha: {"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": path}]}}))
+        expect("linux-baseline-" + name, got, {"linux-x86_64": want_x64, "linux-web-android": want_wa})
+    for path in (".github/workflows/win-shaders.yml", ".github/workflows/macos-ready.yml"):
+        if path_invalidates_job("linux-x86_64", "ci.yml", path):
+            errors.append(f"wrong JOB_INVALIDATE linux-x86_64 scope for {path}")
+        if not path_invalidates_job("linux-web-android", "ci.yml", path):
+            errors.append(f"wrong JOB_INVALIDATE linux-web-android scope for {path}")
 
     # 10a. Rebase merge (no PR tree match) + zero native changes since fresh full-coverage main baseline
     # => macos-native=False, linux-native=False, non-native jobs stay True; compare is deduplicated.
