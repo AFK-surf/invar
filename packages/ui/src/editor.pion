@@ -364,6 +364,7 @@ fn EditorState::insert_into(self : EditorState, s : String, removed : Array[Atom
   }
   self.caret = ea + utf16::len(ins)
   self.anchor = self.caret
+  self.stand_by(Before)
   self.marked = ""
   self.marked_ins_ranges = []
 }
@@ -720,10 +721,25 @@ fn paragraph_end(t : String, off : Int, d : Int) -> Int {
 }
 
 ///|
-/// Whether the caret shows at the end of the line before where a line wraps into the next at it (EditorState's
-/// `upstream`): its own place, words being composed none.
-fn EditorState::caret_up(self : EditorState) -> Bool {
-  self.upstream == self.caret && self.marked == ""
+/// The letter the caret stands beside where the two at it are drawn apart (EditorState's `upstream`): the one it came
+/// past; in words being composed the one before it there, at their start the one after.
+fn EditorState::caret_by(self : EditorState) -> CaretBy {
+  if self.marked != "" {
+    if self.marked_caret > 0 { Before } else { Next }
+  } else if self.upstream != self.caret {
+    Next
+  } else if self.upstream_wraps {
+    LineEnd
+  } else {
+    Before
+  }
+}
+
+///|
+/// The caret where it is now stands beside the letter `by` says, till it is moved.
+fn EditorState::stand_by(self : EditorState, by : CaretBy) -> Unit {
+  self.upstream = if by is Next { -1 } else { self.caret }
+  self.upstream_wraps = by is LineEnd
 }
 
 ///|
@@ -738,11 +754,28 @@ fn EditorState::line_dx(self : EditorState, tl : TextLayout, line : Int) -> Doub
 }
 
 ///|
-/// Where offset `off` shows in `tl` (x, line), as the caret there would: at the end of the line before, where it is
-/// the caret's and the caret shows so (EditorState's `upstream`).
+/// Where offset `off` shows in `tl` (x, line), as the caret there would: beside the letter the caret stands beside, where
+/// it is the caret's (caret_by).
 fn EditorState::place_of(self : EditorState, tl : TextLayout, off : Int) -> (Double, Int) {
-  let (x, line) = tl.caret_side(off, off == self.caret && self.caret_up())
+  let (x, line) = tl.caret_side(off, if off == self.display_caret() { self.caret_by() } else { Next })
   (x + self.line_dx(tl, line), line)
+}
+
+///|
+/// Where a stretch of the words starts or ends at `off` in `tl` (x, line): as place_of, but the caret's own place there
+/// where words of the two ways meet none of it.
+fn EditorState::edge_of(self : EditorState, tl : TextLayout, off : Int) -> (Double, Int) {
+  let (x, line) = tl.caret_side(off, if off == self.caret && self.caret_by() is LineEnd { LineEnd } else { Next })
+  (x + self.line_dx(tl, line), line)
+}
+
+///|
+/// Where its caret shows as it was last laid out (x, line), `None` before it was.
+fn EditorState::caret_place(self : EditorState) -> Option[(Double, Int)] {
+  match self.tl {
+    Some(tl) => Some(self.place_of(tl, self.display_caret()))
+    Option::None => None
+  }
 }
 
 ///|
@@ -758,20 +791,20 @@ fn EditorState::float_x0(self : EditorState, tl : TextLayout) -> Double {
 
 ///|
 /// The offset nearest to (`x`, `y`) in the window, laid out as `tl`, its line moved across as it is drawn (line_dx: in
-/// the middle where centred, at its end right to left), short of the text's end; and whether a caret there shows on
-/// that line where it wraps into the next (TextLayout::offset_on's). What a press, a widening drag and a handle read.
-fn EditorState::offset_at_point(self : EditorState, tl : TextLayout, x : Double, y : Double) -> (Int, Bool) {
+/// the middle where centred, at its end right to left), short of the text's end; and the letter a caret there
+/// stands beside (TextLayout::offset_on's). What a press, a widening drag and a handle read.
+fn EditorState::offset_at_point(self : EditorState, tl : TextLayout, x : Double, y : Double) -> (Int, CaretBy) {
   let line = imin(imax(((y - self.oy) / tl.line_h).to_int(), 0), imax(tl.line_count() - 1, 0))
-  let (off, up) = tl.offset_on(x - self.ox - self.line_dx(tl, line), line)
-  (imin(off, utf16::len(self.text)), up)
+  let (off, by) = tl.offset_on(x - self.ox - self.line_dx(tl, line), line)
+  (imin(off, utf16::len(self.text)), by)
 }
 
 ///|
-/// The caret put nearest to (`x`, `y`) in the window, laid out as `tl` (the anchor left where it is): shown on the line
-/// the point is on, at its end where the point is past it and the line wraps into the next there.
+/// The caret put nearest to (`x`, `y`) in the window, laid out as `tl` (the anchor left where it is), beside the letter
+/// the point is on: shown on its line, at its end where the point is past it and the line wraps into the next there.
 fn EditorState::caret_to_point(self : EditorState, tl : TextLayout, x : Double, y : Double, widen? : Bool) -> Unit {
   let widen = widen.unwrap_or(false)
-  let (raw, up) = self.offset_at_point(tl, x, y)
+  let (raw, by) = self.offset_at_point(tl, x, y)
   self.last_raw_off = raw
   let snapped = if widen {
     if raw >= self.anchor {
@@ -783,64 +816,66 @@ fn EditorState::caret_to_point(self : EditorState, tl : TextLayout, x : Double, 
     self.snap_caret_nearest(raw)
   }
   self.caret = snapped
-  self.upstream = if up && snapped == raw { self.caret } else { -1 }
+  self.stand_by(if snapped == raw { by } else { Next })
 }
 
 ///|
-/// Where `r` reaches from `off` (`up`: the caret is there, shown at the end of the line before), and whether the caret
-/// there shows so too.
-fn EditorState::reach(self : EditorState, off : Int, r : Reach, up : Bool) -> (Int, Bool) {
+/// Where `r` reaches from `off` (`by`: the letter the caret there stands beside), and the letter a caret there stands
+/// beside: the last one it came past.
+fn EditorState::reach(self : EditorState, off : Int, r : Reach, by : CaretBy) -> (Int, CaretBy) {
   let t = self.text
   let n = utf16::len(t)
-  let (raw, raw_up) = match r {
-    .Grapheme(d) => (if d < 0 { prev_boundary(t, off) } else { next_boundary(t, off) }, false)
+  let passed : CaretBy = if r.dir() < 0 { Next } else { Before }
+  let (raw, raw_by) = match r {
+    .Grapheme(d) => (if d < 0 { prev_boundary(t, off) } else { next_boundary(t, off) }, passed)
     Reach::Line(d) =>
     match self.tl {
       Some(tl) => {
-        let (x, line) = tl.caret_side(off, up)
+        let (x, line) = tl.caret_side(off, by)
         if self.pref_x < 0.0 {
           self.pref_x = x + self.line_dx(tl, line)
         }
         let target = line + d
         if target < 0 {
-          (0, false)
+          (0, passed)
         } else if target >= tl.line_count() {
-          (n, false)
+          (n, passed)
         } else {
           tl.offset_on(self.pref_x - self.line_dx(tl, target), target)
         }
       }
-      Option::None => (off, false)
+      Option::None => (off, by)
     }
     // (a secret's words are all one, as a password field's: where it has words is not given away)
-    .Word(_) | .NextWord if self.secret => (if r.dir() < 0 { 0 } else { n }, false)
-    .Word(d) => (if d < 0 { word_start_before(t, off) } else { word_end_after(t, off) }, false)
-    .NextWord => (next_word_start(t, off), false)
+    .Word(_) | .NextWord if self.secret => (if r.dir() < 0 { 0 } else { n }, passed)
+    .Word(d) => (if d < 0 { word_start_before(t, off) } else { word_end_after(t, off) }, passed)
+    .NextWord => (next_word_start(t, off), passed)
     .LineEnd(d) =>
     match self.tl {
-      Some(tl) => tl.line_end_at(off, up, d)
-      Option::None => (paragraph_end(t, off, d), false)
+      Some(tl) => tl.line_end_at(off, by, d)
+      Option::None => (paragraph_end(t, off, d), passed)
     }
-    Reach::Para(d) => (paragraph_end(t, off, d), false)
-    .ParaOver(d) => (paragraph_end(t, if d < 0 { prev_boundary(t, off) } else { next_boundary(t, off) }, d), false)
-    Reach::All(d) => (if d < 0 { 0 } else { n }, false)
+    Reach::Para(d) => (paragraph_end(t, off, d), passed)
+    .ParaOver(d) => (paragraph_end(t, if d < 0 { prev_boundary(t, off) } else { next_boundary(t, off) }, d), passed)
+    Reach::All(d) => (if d < 0 { 0 } else { n }, passed)
   }
   if self.spans.is_empty() || r is Reach::Line(_) {
-    return (raw, raw_up)
+    return (raw, raw_by)
   }
   let snapped = self.snap_caret_dir(raw, r.dir())
-  (snapped, raw_up && snapped == raw)
+  (snapped, if snapped == raw { raw_by } else { passed })
 }
 
 ///|
-/// The caret moved by `r` (`widen`: what is picked widened to where it goes; `up`: it showed at a line's end, as
-/// `upstream` said before the key). Not widening, a move goes from the end of what is picked it goes towards, a
+/// The caret moved by `r` (`widen`: what is picked widened to where it goes; `by`: the letter it stood beside before the
+/// key). Not widening, a move goes from the end of what is picked it goes towards, a
 /// character's only to there.
-fn EditorState::move_by(self : EditorState, r : Reach, widen : Bool, up : Bool) -> Unit {
+fn EditorState::move_by(self : EditorState, r : Reach, widen : Bool, by : CaretBy) -> Unit {
   let (a, b) = self.sel()
   let back = r.dir() < 0
   if !widen && a != b && r is .Grapheme(_) {
     self.move_to(if back { a } else { b }, false)
+    self.stand_by(if back { Next } else { Before })
   } else {
     let from = if widen || a == b {
       self.caret
@@ -849,8 +884,8 @@ fn EditorState::move_by(self : EditorState, r : Reach, widen : Bool, up : Bool) 
     } else {
       b
     }
-    let (to, to_up) = self.reach(from, r, up && from == self.caret)
-    let (to, to_up) = if r is Reach::Line(_) && !self.spans.is_empty() {
+    let (to, to_by) = self.reach(from, r, if from == self.caret { by } else { Next })
+    let (to, to_by) = if r is Reach::Line(_) && !self.spans.is_empty() {
       let snapped = if widen {
         if to >= self.anchor {
           self.snap_caret_dir(to, 1)
@@ -860,14 +895,12 @@ fn EditorState::move_by(self : EditorState, r : Reach, widen : Bool, up : Bool) 
       } else {
         self.snap_caret_nearest(to)
       }
-      (snapped, to_up && snapped == to)
+      (snapped, if snapped == to { to_by } else { Next })
     } else {
-      (to, to_up)
+      (to, to_by)
     }
     self.move_to(to, widen)
-    if to_up {
-      self.upstream = to
-    }
+    self.stand_by(to_by)
   }
   if !(r is Reach::Line(_)) {
     self.pref_x = -1.0
@@ -877,7 +910,7 @@ fn EditorState::move_by(self : EditorState, r : Reach, widen : Bool, up : Bool) 
 ///|
 /// What lies between the caret and where `r` reaches from it deleted (what is picked instead, when anything is); a
 /// reach that comes to the caret itself (⌘⌫ at a line's start) takes the character that way, as a Mac's fields do.
-fn EditorState::erase(self : EditorState, r : Reach, up : Bool, removed : Array[AtomicSpan]) -> Unit {
+fn EditorState::erase(self : EditorState, r : Reach, by : CaretBy, removed : Array[AtomicSpan]) -> Unit {
   self.pref_x = -1.0
   // (something still shown as composed that the key comes to: an input method composing takes its own Backspace and
   // Delete, so none composes it any more. What is composed goes, as an input method's Backspace takes it, never the
@@ -889,9 +922,9 @@ fn EditorState::erase(self : EditorState, r : Reach, up : Bool, removed : Array[
   if self.delete_selection_into(removed) {
     return
   }
-  let to = match self.reach(self.caret, r, up) {
+  let to = match self.reach(self.caret, r, by) {
     (to, _) if to != self.caret => to
-    _ => self.reach(self.caret, Reach::Grapheme(r.dir()), false).0
+    _ => self.reach(self.caret, Reach::Grapheme(r.dir()), Next).0
   }
   let a = imin(to, self.caret)
   let b = imax(to, self.caret)
@@ -1053,8 +1086,8 @@ fn EditorState::key_edit(self : EditorState, code : Int, mods : Int, now : Doubl
   let menu_was = self.menu
   self.menu = false
   self.sel_handles = false
-  // the caret at a line's end shows there until a key moves it (a move to one says so again)
-  let up = self.caret_up()
+  // the caret stands beside the letter it did until a key moves it (each move says so again)
+  let by = self.caret_by()
   self.upstream = -1
   let t = self.text
   let (anchor, caret) = (self.anchor, self.caret)
@@ -1076,9 +1109,16 @@ fn EditorState::key_edit(self : EditorState, code : Int, mods : Int, now : Doubl
   } else {
     code
   }
+  // (a key that moves nothing, a copy, leaves it there)
+  if by is Before {
+    self.stand_by(by)
+  }
   match edit_of(code, mods, h_keys()) {
-    Some(Edit::Move(r)) => self.move_by(r, shift, up)
-    Some(.Erase(r)) => self.erase(r, up, removed)
+    Some(Edit::Move(r)) => self.move_by(r, shift, by)
+    Some(.Erase(r)) => {
+      self.erase(r, by, removed)
+      self.stand_by(if r.dir() < 0 { Before } else { Next })
+    }
     Option::None =>
     if code == key_select_all {
       self.anchor = 0
@@ -1191,7 +1231,8 @@ fn EditorState::put_text(self : EditorState, kind : Int, s : String, a : Int, b 
   self.blink0 = now
   self.pref_x = -1.0
   // what is typed lets the handle go (Compose: shown again by the next tap), and the menu and a pick's handles, and
-  // the caret's place at a line's end
+  // the letter the caret stands beside
+  let by = self.caret_by()
   if kind != text_composing && kind != text_edit_op {
     self.handle = false
     self.menu = false
@@ -1229,6 +1270,10 @@ fn EditorState::put_text(self : EditorState, kind : Int, s : String, a : Int, b 
     let raw_a = imin(imax(a, 0), n)
     let raw_b = imin(imax(b, 0), n)
     let (sn_a, sn_b) = self.snap_selection(raw_a, raw_b)
+    // (the host saying again where it is leaves it beside the letter it is)
+    if by is Before && sn_a == self.anchor && sn_b == self.caret {
+      self.stand_by(by)
+    }
     self.anchor = sn_a
     self.caret = sn_b
     // UIKit may have dismissed the menu without telling the field. Only an explicit Select
@@ -1247,7 +1292,11 @@ fn EditorState::put_text(self : EditorState, kind : Int, s : String, a : Int, b 
   } else if kind == text_edit_op {
     self.pending_edit_ops.push((a, b, s))
   } else if kind == text_state {
+    let (was, was_at) = (self.text, self.caret)
     self.text_set(s, a, b, removed)
+    // (told whole, not what was done: a shorter text with the caret where it was lost what stood after it)
+    let cut_on = self.caret == was_at && utf16::len(self.text) < utf16::len(was)
+    self.stand_by(if self.anchor != self.caret || cut_on { Next } else if self.text != was { Before } else if self.caret == was_at { by } else { Next })
   }
 }
 
@@ -2740,8 +2789,8 @@ fn Ctx::paint_field(
       if s.ground == 0L || s.to <= s.from {
         continue
       }
-      let (x0, l0) = st.place_of(tl, s.from)
-      let (x1, l1) = st.place_of(tl, s.to)
+      let (x0, l0) = st.edge_of(tl, s.from)
+      let (x1, l1) = st.edge_of(tl, s.to)
       let inset = dmax(0.0, (tl.line_h - fb.font_size * 1.35) / 2.0)
       for l in l0..=l1 {
         let dx = st.line_dx(tl, l)
@@ -2784,8 +2833,8 @@ fn Ctx::paint_field(
       let under_down = if underline && words_cjk(utf16::clamped_view(tl.text(), start=s.from, end=s.to)) { fb.font_size * 0.18 } else { fb.font_size * 0.12 }
       let sc = self.scale
       let t = dmax(1.0, (fb.font_size / 15.0 * sc).round() / sc)
-      let (x0, l0) = st.place_of(tl, s.from)
-      let (x1, l1) = st.place_of(tl, s.to)
+      let (x0, l0) = st.edge_of(tl, s.from)
+      let (x1, l1) = st.edge_of(tl, s.to)
       for l in l0..=l1 {
         let dx = st.line_dx(tl, l)
         // (a line after its first from where its words start: hung in where a mark leads the line)
@@ -3311,6 +3360,7 @@ fn EditorState::fresh(text : String, now : Double) -> EditorState {
     field_on_copy: Option::None,
     pref_x: -1.0,
     upstream: -1,
+    upstream_wraps: false,
     floating: Option::None,
     scroll: 0.0,
     scroll_x: 0.0,
@@ -4109,11 +4159,11 @@ fn EditorState::tap_caret_at(self : EditorState, was_focused : Bool, x : Double,
   let was_menu = self.menu
   let (was_a, was_b) = self.sel()
   let was_caret = self.caret
-  let was_up = self.caret_up()
+  let was_at = self.caret_place()
   let was_marked = self.marked != ""
   place_caret_at(self, x, y, t)
   self.handle = utf16::len(self.text) > 0
-  if was_focused && !was_marked && was_a == was_b && self.caret == was_caret && self.caret_up() == was_up {
+  if was_focused && !was_marked && was_a == was_b && self.caret == was_caret && self.caret_place() == was_at {
     self.menu = !was_menu
   }
 }

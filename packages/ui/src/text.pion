@@ -4373,8 +4373,9 @@ fn caret_after_x(x : Double, adv : Array[Double], lv : Array[Int], c : Int) -> D
 }
 
 ///|
-/// The offset nearest x on a line of clusters [a, b) in visual order (some right to left).
-fn bidi_offset_at(starts : Array[Int], lens : Array[Int], adv : Array[Double], xs : Array[Double], lv : Array[Int], cu : Array[Int], a : Int, b : Int, x : Double) -> Int {
+/// The offset nearest x on a line of clusters [a, b) in visual order (some right to left), and whether it is the end of
+/// the cluster x is on, or of the one at the end of the line it is past.
+fn bidi_offset_at(starts : Array[Int], lens : Array[Int], adv : Array[Double], xs : Array[Double], lv : Array[Int], cu : Array[Int], a : Int, b : Int, x : Double) -> (Int, Bool) {
   let mut left = -1
   let mut right = -1
   for c in a..<b {
@@ -4384,7 +4385,7 @@ fn bidi_offset_at(starts : Array[Int], lens : Array[Int], adv : Array[Double], x
     let rtl = lv[c] % 2 == 1
     if x >= xs[c] && x < xs[c] + adv[c] {
       let first_half = x < xs[c] + adv[c] / 2.0
-      return if first_half != rtl { starts[c] } else { starts[c] + lens[c] }
+      return if first_half != rtl { (starts[c], false) } else { (starts[c] + lens[c], true) }
     }
     if left < 0 || xs[c] < xs[left] {
       left = c
@@ -4394,18 +4395,18 @@ fn bidi_offset_at(starts : Array[Int], lens : Array[Int], adv : Array[Double], x
     }
   }
   if left < 0 {
-    return if a < starts.length() { starts[a] } else { 0 }
+    return (if a < starts.length() { starts[a] } else { 0 }, false)
   }
   if x < xs[left] {
     if lv[left] % 2 == 1 {
-      starts[left] + lens[left]
+      (starts[left] + lens[left], true)
     } else {
-      starts[left]
+      (starts[left], false)
     }
   } else if lv[right] % 2 == 1 {
-    starts[right]
+    (starts[right], false)
   } else {
-    starts[right] + lens[right]
+    (starts[right] + lens[right], true)
   }
 }
 
@@ -6607,7 +6608,7 @@ fn TextLayout::offset_at(self : TextLayout, x : Double, y : Double) -> Int {
   let b = self.line_end_of(line)
   let lv = self.lines.lv
   if lv.length() > 0 {
-    return bidi_offset_at(s.starts_all(), s.lens_all(), s.adv, self.xs_raw, lv, s.cu_all(), a, b, x)
+    return self.bidi_offset_on(x, line).0
   }
   // (a field's inline replacement one cell, its clusters together: before it on its left half, after it on its
   // right, ShapedInl)
@@ -6670,11 +6671,47 @@ fn TextLayout::wrapped_into(self : TextLayout, off : Int) -> Int {
 }
 
 ///|
-/// The caret's place (x, line) at offset `off`, as TextLayout::caret; with `up`, where a line wraps into the next
-/// there, at the end of the line before instead of the next one's start (where a move to that line's end, or the
-/// pointer past it, put the caret).
-fn TextLayout::caret_side(self : TextLayout, off : Int, up : Bool) -> (Double, Int) {
-  let l = if up { self.wrapped_into(off) } else { -1 }
+/// The offset nearest to `x` on line `line` of words some of which run right to left, and whether that is the end of the
+/// letter `x` is on (bidi_offset_at).
+fn TextLayout::bidi_offset_on(self : TextLayout, x : Double, line : Int) -> (Int, Bool) {
+  let s = self.shaped
+  bidi_offset_at(s.starts_all(), s.lens_all(), s.adv, self.xs_raw, self.lines.lv, s.cu_all(), self.line_start_of(line), self.line_end_of(line), x)
+}
+
+///|
+/// Which of the two letters at an offset a caret there stands beside. They are drawn apart where words of the two ways
+/// meet, and where a line wraps into the next.
+enum CaretBy {
+  ///| The one after it.
+  Next
+  ///| The one before it; where a line wraps, at the start of the next line all the same.
+  Before
+  ///| The one before it, at the end of its line where that wraps (where a move to a line's end, or the pointer past it,
+  ///| put the caret).
+  LineEnd
+}
+
+///|
+/// The caret's place (x, line) at offset `off`, beside the letter `by` says: TextLayout::caret, the letter after it,
+/// but where the one before is asked, or a line break is after it, and it stands elsewhere.
+fn TextLayout::caret_side(self : TextLayout, off : Int, by : CaretBy) -> (Double, Int) {
+  let lv = self.lines.lv
+  if lv.length() > 0 {
+    let s = self.shaped
+    let n = s.count()
+    let mut c = 0
+    while c < n && s.start_at(c) < off {
+      c = c + 1
+    }
+    // (a line break has no place of its own: before it is the end of its line, as at the words' end)
+    if c > 0 && c < n && s.start_at(c) == off && lv[c - 1] != lv[c] && (!(by is Next) || is_nl(s.cu_at(c))) {
+      let l = self.line_of_at(c - 1)
+      if l == self.line_of_at(c) {
+        return (caret_after_x(self.x_at(c - 1), s.adv, lv, c - 1) - sparse_at(self.lines.lead, c - 1), l)
+      }
+    }
+  }
+  let l = if by is LineEnd { self.wrapped_into(off) } else { -1 }
   if l > 0 {
     let s = self.shaped
     let c = self.line_end_of(l - 1) - 1
@@ -6684,30 +6721,39 @@ fn TextLayout::caret_side(self : TextLayout, off : Int, up : Bool) -> (Double, I
 }
 
 ///|
-/// The offset nearest to `x` on line `line`, and whether a caret there shows on that line where the line wraps into
-/// the next at it (caret_side's `up`): past the line's end, where its words go on on the next.
-fn TextLayout::offset_on(self : TextLayout, x : Double, line : Int) -> (Int, Bool) {
-  let off = self.offset_at(x, (line.to_double() + 0.5) * self.line_h)
-  (off, line + 1 < self.line_count() && self.wrapped_into(off) == line + 1)
+/// The offset nearest to `x` on line `line`, and which letter a caret there stands beside: the one `x` is on where words
+/// of the two ways meet, and the line's last where the line wraps into the next at it (past the line's end, where its
+/// words go on on the next).
+fn TextLayout::offset_on(self : TextLayout, x : Double, line : Int) -> (Int, CaretBy) {
+  let (off, after) = if self.lines.lv.length() > 0 && line >= 0 && line < self.line_count() {
+    self.bidi_offset_on(x, line)
+  } else {
+    (self.offset_at(x, (line.to_double() + 0.5) * self.line_h), false)
+  }
+  if line + 1 < self.line_count() && self.wrapped_into(off) == line + 1 {
+    (off, LineEnd)
+  } else {
+    (off, if after { Before } else { Next })
+  }
 }
 
 ///|
-/// The start (`d` -1) or the end (1) of the line the caret at `off` shows on (`up`: caret_side's), and whether the
-/// caret there shows on it as caret_side's `up` says: its end before its line break, or where it wraps into the next,
-/// the next one's start shown at its own end.
-fn TextLayout::line_end_at(self : TextLayout, off : Int, up : Bool, d : Int) -> (Int, Bool) {
-  let (_, line) = self.caret_side(off, up)
+/// The start (`d` -1) or the end (1) of the line the caret at `off` shows on (`by`: caret_side's), and the letter a caret
+/// there stands beside, on that line: its end before its line break, or where it wraps into the next, the next one's
+/// start shown at its own end.
+fn TextLayout::line_end_at(self : TextLayout, off : Int, by : CaretBy, d : Int) -> (Int, CaretBy) {
+  let (_, line) = self.caret_side(off, by)
   let (a, b) = self.line_range(line)
   let s = self.shaped
   let e = self.line_end_of(line)
   if d < 0 {
-    (a, false)
+    (a, Next)
   } else if line + 1 >= self.line_count() {
-    (b, false)
+    (b, Before)
   } else if e > 0 && s.hard_end(e - 1) {
-    (s.start_at(e - 1), false)
+    (s.start_at(e - 1), Before)
   } else {
-    (b, true)
+    (b, LineEnd)
   }
 }
 

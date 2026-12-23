@@ -481,8 +481,8 @@ pub fn Field::edit_menu_rect(self : Field) -> EditMenuRect {
   let selected = a != b
   match st.tl {
     Some(tl) => {
-      let (x0, line0) = tl.caret_side(a, false)
-      let (x1, line1) = tl.caret_side(b, false)
+      let (x0, line0) = tl.caret_side(a, Next)
+      let (x1, line1) = tl.caret_side(b, Next)
       let rx = st.ox + (if line0 == line1 { dmin(x0, x1) } else { x0 })
       let ry = st.oy + line0.to_double() * tl.line_h
       let rw = if line0 == line1 { dmax(2.0, (x1 - x0).abs()) } else { dmax(2.0, dmax(x0, x1)) }

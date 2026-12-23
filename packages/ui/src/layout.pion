@@ -1488,7 +1488,7 @@ fn field_scroll_for(
   let iw = dmax(fb.w - fb.pad_l - fb.pad_r, 0.0)
   let ih = dmax(fb.h - fb.pad_t - fb.pad_b, 0.0)
   let caret = st.display_caret()
-  let (cx, cl) = tl.caret_side(caret, st.caret_up())
+  let (cx, cl) = tl.caret_side(caret, st.caret_by())
   let sx = if fb.wrap {
     0.0
   } else {

@@ -142,6 +142,8 @@ pub struct EditorState {
   priv mut field_on_copy : Option[(String, Array[AtomicSpan]) -> String]
   priv mut pref_x : Double
   priv mut upstream : Int
+  ///| Whether, the caret beside the letter before it (`upstream`), it shows so where a line wraps into the next too.
+  priv mut upstream_wraps : Bool
   priv mut floating : Option[FloatCaret]
   priv mut scroll : Double
   priv mut scroll_x : Double

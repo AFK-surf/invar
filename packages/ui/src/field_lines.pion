@@ -174,19 +174,23 @@ pub fn Field::caret_lines(self : Field) -> (Bool, Bool) {
 /// before its line break where one ends it. By the line breaks alone where it has not been laid out.
 pub fn Field::first_line_end(self : Field, text : String) -> (Int, Bool) {
   match self.st.laid_as_now(text) {
-    Some(tl) if tl.line_count() > 0 => tl.line_end_at(0, false, 1)
+    Some(tl) if tl.line_count() > 0 => {
+      let (at, by) = tl.line_end_at(0, Next, 1)
+      (at, by is LineEnd)
+    }
     _ => (paragraph_end(text, 0, 1), false)
   }
 }
 
 ///|
 /// What a field holds, kept whole (Field::kept), to be put back as it was (Field::put_kept): its words, what is picked,
-/// its caret's side of a wrap, its atomic spans, and its edits to undo and to do again.
+/// the letter its caret stands beside, its atomic spans, and its edits to undo and to do again.
 pub struct FieldKept {
   text : String
   anchor : Int
   caret : Int
   upstream : Int
+  upstream_wraps : Bool
   spans : Array[AtomicSpan]
   undos : Array[UndoEntry]
   redos : Array[UndoEntry]
@@ -201,6 +205,7 @@ pub fn Field::kept(self : Field) -> FieldKept {
     anchor: st.anchor,
     caret: st.caret,
     upstream: st.upstream,
+    upstream_wraps: st.upstream_wraps,
     spans: st.spans.copy(),
     undos: st.undos.copy(),
     redos: st.redos.copy(),
@@ -208,7 +213,7 @@ pub fn Field::kept(self : Field) -> FieldKept {
 }
 
 ///|
-/// `k` put back in it as it was kept (Field::kept): its words, what was picked, its caret's side of a wrap, its
+/// `k` put back in it as it was kept (Field::kept): its words, what was picked, the letter its caret stands beside, its
 /// atomic spans, and its edits to undo and to do again in place of what it had. What the input method was composing is
 /// let go.
 pub fn Field::put_kept(self : Field, k : FieldKept) -> Unit {
@@ -220,6 +225,7 @@ pub fn Field::put_kept(self : Field, k : FieldKept) -> Unit {
   st.anchor = sn_a
   st.caret = sn_b
   st.upstream = if k.upstream == k.caret && sn_b == at { sn_b } else { -1 }
+  st.upstream_wraps = k.upstream_wraps
   st.undos.clear()
   st.undos.extend(k.undos)
   st.redos.clear()
@@ -271,7 +277,7 @@ pub fn Field::put(
   let (sn_a, sn_b) = st.snap_selection(raw_anchor, at)
   st.anchor = sn_a
   st.caret = sn_b
-  st.upstream = if upstream && sn_b == at { sn_b } else { -1 }
+  st.stand_by(if upstream && sn_b == at { LineEnd } else { Next })
   st.undos.clear()
   for u in undos {
     st.undos.push(UndoEntry::{ text: u.0, anchor: u.1, caret: u.2, spans: [] })

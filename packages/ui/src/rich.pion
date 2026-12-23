@@ -2621,7 +2621,7 @@ pub fn RichLayout::offset_at(self : RichLayout, x : Double, y : Double) -> Int {
   let a = self.lines[line].start
   let b = self.lines[line].end
   if self.lv.length() > 0 {
-    return bidi_offset_at(self.prep.starts, self.prep.lens, self.adv, self.xs, self.lv, self.prep.cu, a, b, x)
+    return bidi_offset_at(self.prep.starts, self.prep.lens, self.adv, self.xs, self.lv, self.prep.cu, a, b, x).0
   }
   for c in a..<b {
     if is_nl(self.prep.cu[c]) {
