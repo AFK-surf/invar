@@ -226,6 +226,7 @@ API_AVAILABLE(ios(26.0))
 @property(nonatomic, copy) NSArray<NSDictionary *> *primaryItems;
 @property(nonatomic, copy) NSArray<NSDictionary *> *overflow;
 @property(nonatomic, copy) NSString *selectedID;
+@property(nonatomic, copy) BOOL (^shouldCommitPick)(void);
 @property(nonatomic, strong) UIColor *ink;
 @property(nonatomic, strong) UIColor *accent;
 // The tab row as the system's bar draws it at rest, into a picture the platter's size in the canvas (`slots` there, in
@@ -896,7 +897,8 @@ static UIColor *mbo_native_pill_fill(void) {
 - (void)pickRow:(int)index {
   if (index < 0 || index >= (int)self.overflow.count) return;
   NSString *ident = self.overflow[index][@"id"];
-  mbo_pick(&_m, index);
+  BOOL commit = self.shouldCommitPick ? self.shouldCommitPick() : YES;
+  mbo_pick_row(&_m, index, commit);
   // (the owner first: its overflow slot shows the place chosen before the closing picture of the tab row is drawn)
   if (self.onPick && [ident isKindOfClass:NSString.class]) self.onPick(ident);
   [self close];

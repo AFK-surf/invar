@@ -418,6 +418,7 @@ static void test_ios_nav_state(void) {
   CHECK(!mb_ios_nav_wash_rect_matches(CGRectZero, tabR));
   CHECK(!mb_ios_nav_wash_rect_matches(tabR, CGRectZero));
   CHECK(!mb_ios_nav_wash_rect_matches(CGRectNull, tabR));
+
   CHECK(!mb_ios_nav_wash_rect_matches(tabR, CGRectNull));
   CHECK(!mb_ios_nav_wash_rect_matches(CGRectInfinite, tabR));
   CHECK(!mb_ios_nav_wash_rect_matches(tabR, CGRectInfinite));
@@ -560,6 +561,88 @@ static void test_ios_nav_state(void) {
   CHECK(!mb_ios_nav_is_more_item(@{@"id" : @"settings"}));
   CHECK(!mb_ios_nav_is_more_item(@{@"id" : @"act/attention", @"menu" : @[ @{@"id" : @"place/files"} ]}));
   CHECK(!mb_ios_nav_is_more_item(@{@"id" : @"new", @"menu" : @[ @{@"id" : @"place/files"} ]}));
+
+  // 15. Nav item classification: act/ and lead/ items are always bar buttons (never steal the action tab
+  // slot even when marked prominent); regular prominent items without act/ or lead/ are the action tab.
+  NSDictionary *leadBell = @{@"id" : @"lead/inbox", @"title" : @"Inbox", @"prominent" : @YES};
+  NSDictionary *actBell = @{@"id" : @"act/inbox", @"title" : @"Inbox", @"prominent" : @YES};
+  NSDictionary *actPlain = @{@"id" : @"act/inbox", @"title" : @"Inbox", @"prominent" : @NO};
+  NSDictionary *composeTab = @{@"id" : @"new", @"title" : @"New", @"prominent" : @YES};
+  NSDictionary *placeTab = @{@"id" : @"place/home", @"title" : @"Home", @"prominent" : @NO};
+  NSDictionary *moreTab = @{@"id" : @"place/extra", @"title" : @"Extra", @"menu" : @[@{@"id" : @"place/extra"}]};
+  CHECK(mb_ios_nav_classify_item(leadBell, NO) == MBIosNavItemKindBarButton);
+  CHECK(mb_ios_nav_classify_item(actBell, NO) == MBIosNavItemKindBarButton);
+  CHECK(mb_ios_nav_classify_item(actPlain, NO) == MBIosNavItemKindBarButton);
+  CHECK(mb_ios_nav_classify_item(composeTab, NO) == MBIosNavItemKindActionTab);
+  CHECK(mb_ios_nav_classify_item(placeTab, NO) == MBIosNavItemKindPlace);
+  CHECK(mb_ios_nav_classify_item(moreTab, NO) == MBIosNavItemKindMore);
+  CHECK(mb_ios_nav_classify_item(moreTab, YES) == MBIosNavItemKindPlace);
+  NSArray<NSDictionary *> *mixedGroup = @[ placeTab, moreTab, leadBell, actBell, composeTab ];
+  NSMutableArray<NSDictionary *> *partPlaces = [NSMutableArray array];
+  NSMutableArray<NSDictionary *> *partButtons = [NSMutableArray array];
+  NSDictionary *partAct = nil, *partMore = nil;
+  for (NSDictionary *it in mixedGroup) {
+    switch (mb_ios_nav_classify_item(it, partMore != nil)) {
+      case MBIosNavItemKindBarButton: [partButtons addObject:it]; break;
+      case MBIosNavItemKindActionTab: partAct = it; break;
+      case MBIosNavItemKindMore: partMore = it; break;
+      case MBIosNavItemKindPlace: [partPlaces addObject:it]; break;
+    }
+  }
+  CHECK(partPlaces.count == 1 && [partPlaces[0][@"id"] isEqualToString:@"place/home"]);
+  CHECK(partMore == moreTab);
+  CHECK(partAct == composeTab);
+  CHECK(partButtons.count == 2 && [partButtons[0][@"id"] isEqualToString:@"lead/inbox"] &&
+        [partButtons[1][@"id"] isEqualToString:@"act/inbox"]);
+
+  // 16. Tab bar accent dimming & shared matched-place gate: regular tabs and the More slot use accent tint
+  // and commit overflow picks immediately; empty, action-tab, and unmatched out-of-bar ids all resolve to
+  // `tabBarHasMatchedPlace == NO` (dimmed ink tint and deferred overflow pick).
+  CHECK(mb_ios_nav_tab_bar_uses_accent(@"place/home", @"new"));
+  CHECK(mb_ios_nav_tab_bar_uses_accent(@"__invar_more__", @"new"));
+  CHECK(!mb_ios_nav_tab_bar_uses_accent(nil, @"new"));
+  CHECK(!mb_ios_nav_tab_bar_uses_accent(@"", @"new"));
+  CHECK(!mb_ios_nav_tab_bar_uses_accent(@"new", @"new"));
+  {
+    NSArray<NSString *> *tabs = @[ @"place/home", @"place/tasks", @"__invar_more__", @"new" ];
+    NSString *actionId = @"new";
+    NSString *cases[5] = { @"place/home", @"__invar_more__", @"", @"new", @"side/inbox" };
+    BOOL expectMatched[5] = { YES, YES, NO, NO, NO };
+    for (int i = 0; i < 5; i++) {
+      NSString *sel = cases[i];
+      NSString *wantId = [tabs containsObject:sel] ? sel : nil;
+      BOOL matched = mb_ios_nav_tab_bar_uses_accent(wantId, actionId);
+      CHECK(matched == expectMatched[i]);
+    }
+  }
+
+  // 17. Re-tap emission state sequence: programmatic choosing suppresses events; retapping the already-
+  // selected tab while active destination is out-of-bar emits once and leaves UIKit selection alone; once
+  // the app applies the tab back into `selectedPlaceId`, subsequent retaps on the same tab are suppressed.
+  CHECK(!mb_ios_nav_should_emit_retap(@"place/home", @"place/home"));
+  CHECK(mb_ios_nav_should_emit_retap(@"place/home", @""));
+  CHECK(mb_ios_nav_should_emit_retap(@"place/home", nil));
+  CHECK(mb_ios_nav_should_emit_retap(@"place/home", @"place/other"));
+  CHECK(mb_ios_nav_should_emit_retap(@"place/home", @"new"));
+  CHECK(mb_ios_nav_should_emit_retap(@"place/home", @"side/inbox"));
+  CHECK(!mb_ios_nav_should_emit_retap(@"", @""));
+  CHECK(!mb_ios_nav_should_emit_retap(nil, @""));
+  {
+    NSString *selectedPlace = @"";
+    BOOL choosing = NO;
+    CHECK(!choosing && mb_ios_nav_should_emit_retap(@"place/home", selectedPlace));
+    choosing = YES;
+    CHECK(choosing);
+    choosing = NO;
+    selectedPlace = @"place/home";
+    CHECK(!choosing && !mb_ios_nav_should_emit_retap(@"place/home", selectedPlace));
+  }
+
+  // 18. Overflow handoff lens-vs-slot predicate shared by handoffGlyphAtLens and overflowGlyphImage:.
+  CHECK(mb_ios_nav_use_live_overflow_glyph(1, 56.0));
+  CHECK(!mb_ios_nav_use_live_overflow_glyph(0, 56.0));
+  CHECK(!mb_ios_nav_use_live_overflow_glyph(2, 1.0));
+  CHECK(!mb_ios_nav_use_live_overflow_glyph(0, 0.0));
 }
 
 // ---- the overflow menu's state (ios_nav_overflow_state.h), stepped frame by frame ----
@@ -1040,6 +1123,95 @@ static void test_ios_nav_overflow(void) {
     CHECK(mbo_menu_frame(&m).size.width == 212);
     m.maxMenuLength = 0;
     CHECK(mbo_menu_frame(&m).size.width == 6 * 48 + 16);
+  }
+
+  // 15. Deferred overflow pick while the active destination is outside the tab bar (empty, action tab, or
+  // unmatched id): picking the last row of a scrollable 6-row menu with commit == false does not mutate
+  // activeRow or anchor selection, so an ignored pick reopens at scroll 0 rather than 92 pt; once the app
+  // confirms the destination (updating activeRow), reopening scrolls to row 5 (92 pt) just like an in-bar pick.
+  {
+    // (a) Out-of-bar ignored pick -> reopen stays at scroll 0.
+    MBOverflow m = overflow_bar(true, true, false);
+    m.barFrame = CGRectMake(200, 600, 212, 48);
+    m.maxMenuLength = 212;
+    m.overflowCount = 6;
+    m.activeRow = -1;
+    double now = 12;
+    mbo_open(&m, false, false, CGPointZero, false, CGRectZero, 0, 0, now);
+    CHECK(mbo_rows_room(&m) == 196 && mbo_max_scroll(&m) == 6 * 48 - 196 && m.scroll == 0);
+    overflow_run(&m, &now, 120);
+    m.scroll = mbo_max_scroll(&m);
+    CHECK(m.scroll == 92);
+    mbo_pick_row(&m, 5, false);
+    CHECK(m.activeRow == -1 && m.lastPickedRow == -1 && !m.anchorOverflowSelected && m.anchorSelectedSlot == 0);
+    mbo_close(&m, now);
+    OverflowRun shut = overflow_run(&m, &now, 120);
+    CHECK(shut.landedShut == 1 && m.activeRow == -1 && !m.anchorOverflowSelected);
+    mbo_open(&m, false, false, CGPointZero, false, CGRectZero, 0, 0, now);
+    CHECK(m.scroll == 0 && m.activeRow == -1);
+    overflow_run(&m, &now, 120);
+    mbo_close(&m, now);
+    overflow_run(&m, &now, 120);
+
+    // (b) App confirms row 5 via apply: (syncOverflowMenu updates selectedID -> activeRow = 5): reopen scrolls to 92.
+    m.activeRow = 5;
+    m.anchorOverflowSelected = true;
+    m.anchorSelectedSlot = m.primaryCount;
+    mbo_open(&m, false, false, CGPointZero, false, CGRectZero, 0, 0, now);
+    CHECK(m.scroll == 92 && m.activeRow == 5);
+    overflow_run(&m, &now, 120);
+    mbo_close(&m, now);
+    overflow_run(&m, &now, 120);
+
+    // (c) Control: in-bar pick (`commit == true`) updates activeRow & anchor immediately and reopens at 92.
+    MBOverflow inbar = overflow_bar(true, true, false);
+    inbar.barFrame = CGRectMake(200, 600, 212, 48);
+    inbar.maxMenuLength = 212;
+    inbar.overflowCount = 6;
+    inbar.activeRow = -1;
+    now = 20;
+    mbo_open(&inbar, false, false, CGPointZero, false, CGRectZero, 0, 0, now);
+    overflow_run(&inbar, &now, 120);
+    mbo_pick_row(&inbar, 5, true);
+    CHECK(inbar.activeRow == 5 && inbar.lastPickedRow == 5 && inbar.anchorOverflowSelected &&
+          inbar.anchorSelectedSlot == inbar.primaryCount);
+    mbo_close(&inbar, now);
+    overflow_run(&inbar, &now, 120);
+    mbo_open(&inbar, false, false, CGPointZero, false, CGRectZero, 0, 0, now);
+    CHECK(inbar.scroll == 92 && inbar.activeRow == 5);
+
+    // (d) Mid-open selection change: menu opens while in-bar (`tabBarHasMatchedPlace == YES`), then an
+    // async apply: changes only `selected` to "" / "new" / "side/inbox" (tabs unchanged, menu stays open).
+    // Querying live `shouldCommitPick()` at pick time reads the updated `tabBarHasMatchedPlace == NO` so
+    // an ignored pick still leaves activeRow == -1 and reopens at scroll 0.
+    NSArray<NSString *> *barTabs = @[ @"place/home", @"place/tasks", @"__invar_more__", @"new" ];
+    NSString *outOfBarIds[3] = { @"", @"new", @"side/inbox" };
+    for (int k = 0; k < 3; k++) {
+      __block BOOL hostTabBarHasMatchedPlace = mb_ios_nav_tab_bar_uses_accent(@"place/home", @"new");
+      CHECK(hostTabBarHasMatchedPlace == YES);
+      BOOL (^shouldCommitPick)(void) = ^BOOL { return hostTabBarHasMatchedPlace; };
+      MBOverflow live = overflow_bar(true, true, false);
+      live.barFrame = CGRectMake(200, 600, 212, 48);
+      live.maxMenuLength = 212;
+      live.overflowCount = 6;
+      live.activeRow = -1;
+      now = 30 + k * 5;
+      mbo_open(&live, false, false, CGPointZero, false, CGRectZero, 0, 0, now);
+      overflow_run(&live, &now, 120);
+      // Async apply: changes only selected while menu remains open; selectWantedTab updates host flag.
+      NSString *sel = outOfBarIds[k];
+      NSString *wantId = [barTabs containsObject:sel] ? sel : nil;
+      hostTabBarHasMatchedPlace = mb_ios_nav_tab_bar_uses_accent(wantId, @"new");
+      CHECK(hostTabBarHasMatchedPlace == NO);
+      live.scroll = mbo_max_scroll(&live);
+      mbo_pick_row(&live, 5, shouldCommitPick());
+      CHECK(live.activeRow == -1 && live.lastPickedRow == -1 && !live.anchorOverflowSelected);
+      mbo_close(&live, now);
+      OverflowRun liveShut = overflow_run(&live, &now, 120);
+      CHECK(liveShut.landedShut == 1 && live.activeRow == -1);
+      mbo_open(&live, false, false, CGPointZero, false, CGRectZero, 0, 0, now);
+      CHECK(live.scroll == 0 && live.activeRow == -1);
+    }
   }
 }
 

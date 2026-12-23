@@ -39,6 +39,7 @@ static BOOL mbo_rect_ok(CGRect r) {
   MBOverflowMenu *menu = [[MBOverflowMenu alloc] initWithFrame:self.view.bounds];
   menu.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
   __weak MBTabs *weakSelf = self;
+  menu.shouldCommitPick = ^BOOL { return weakSelf ? weakSelf.tabBarHasMatchedPlace : NO; };
   menu.onPick = ^(NSString *ident) { [weakSelf handleOverflowPick:ident]; };
   menu.onOpenChange = ^(BOOL open) {
     if (open) [weakSelf setNativeChromeHiddenWhileOpen:YES];
@@ -850,6 +851,18 @@ static const CGFloat mbo_chevron_gap = 3.0;
   return YES;
 }
 
+- (NSArray<NSDictionary *> *)liveOverflowAccentElements {
+  if (!self.liveArt.count || self.liveLens.size.width <= 1) return @[];
+  NSMutableArray<NSDictionary *> *matched = [NSMutableArray array];
+  for (NSDictionary *e in self.liveArt) {
+    if (![e[@"accent"] boolValue]) continue;
+    CGRect r = [e[@"rect"] CGRectValue];
+    CGPoint c = CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r));
+    if (!CGRectContainsPoint(self.liveMoreSlot, c)) continue;
+    [matched addObject:e];
+  }
+  return matched;
+}
 - (void)openOverflowMenuTracking:(BOOL)tracking hasPoint:(BOOL)hasPoint point:(CGPoint)point hasLens:(BOOL)hasLens
                             lens:(CGRect)lens lift:(CGFloat)lift livePlatter:(CGRect)livePlatter API_AVAILABLE(ios(26.0)) {
   MBOverflowMenu *menu = self.menu;
@@ -901,7 +914,8 @@ static const CGFloat mbo_chevron_gap = 3.0;
   if (!live) self.liveBadges = nil;
   if (!live) self.liveArt = nil;
   self.liveLens = live ? lens : CGRectZero;
-  menu.handoffGlyphAtLens = live && self.liveArt.count > 0;
+  menu.handoffGlyphAtLens =
+      live && mb_ios_nav_use_live_overflow_glyph([self liveOverflowAccentElements].count, self.liveLens.size.width);
   self.liveSlots = nil;
   [self cancelMoreSlotTransition];
   [self syncOverflowMenu];
@@ -931,6 +945,13 @@ static const CGFloat mbo_chevron_gap = 3.0;
 // bars said again with the place chosen, finds it so).
 - (void)handleOverflowPick:(NSString *)ident {
   if (!ident.length) return;
+  if (!self.tabBarHasMatchedPlace) {
+    // Active destination is outside the tab bar (empty, action tab, or unmatched id): let the app decide via
+    // `apply:` so an ignored pick never mutates selection, overflow artwork, or dimmed tab bar tint.
+    self.spec = nil;
+    say_system(@{@"nav" : ident});
+    return;
+  }
   BOOL wasInMenu = [self isOverflowPlaceId:self.selectedPlaceId];
   self.selectedPlaceId = ident;
   self.overflowShownId = ident;
@@ -1418,10 +1439,11 @@ static BOOL mbo_same_color(UIColor *a, UIColor *b, UITraitCollection *t) {
   NSArray<NSDictionary *> *arts = live && self.liveSlotArt.count ? self.liveSlotArt : self.restingSlotArt;
   NSDictionary *art = index < arts.count ? arts[index] : nil;
   UITraitCollection *traits = self.traitCollection;
-  UIColor *accent = [(self.barAccent ?: UIColor.tintColor) resolvedColorWithTraitCollection:traits];
+  // Follow the tab bar's actual selected tint so dimmed out-of-bar states do not flash accent during overflow motion.
+  UIColor *chosenInk = [(self.tabBar.tintColor ?: self.barAccent ?: UIColor.tintColor) resolvedColorWithTraitCollection:traits];
   UIColor *resting = self.barInk ?: UIColor.labelColor;
-  UIColor *ink = chosen ? accent : [(art[@"ink"] ?: resting) resolvedColorWithTraitCollection:traits];
-  UIColor *labelInk = chosen ? accent : [(art[@"labelInk"] ?: resting) resolvedColorWithTraitCollection:traits];
+  UIColor *ink = chosen ? chosenInk : [(art[@"ink"] ?: resting) resolvedColorWithTraitCollection:traits];
+  UIColor *labelInk = chosen ? chosenInk : [(art[@"labelInk"] ?: resting) resolvedColorWithTraitCollection:traits];
   UIImage *image = tab.image;
   if (tab == [self moreTab]) {
     BOOL useSelected = chosen && !self.pendingMoreTransitionPlace;
@@ -1514,8 +1536,8 @@ static BOOL mbo_same_color(UIColor *a, UIColor *b, UITraitCollection *t) {
 // the lens that carries it across the takeover: as the system's lifted lens shows it, in the accent, the pressed bar's
 // slot.
 - (UIImage *)overflowGlyphImage:(CGFloat)zoom angle:(CGFloat)angle {
-  if (self.liveArt.count && self.liveLens.size.width > 1) {
-    // What the system's lifted lens showed (its accent copy, already enlarged), about the lens's middle.
+  NSArray<NSDictionary *> *matchedLive = [self liveOverflowAccentElements];
+  if (mb_ios_nav_use_live_overflow_glyph(matchedLive.count, self.liveLens.size.width)) {
     CGRect lens = self.liveLens;
     CGFloat side = ceil(MAX(lens.size.width, lens.size.height) + 24);
     CGPoint mid = CGPointMake(CGRectGetMidX(lens), CGRectGetMidY(lens));
@@ -1524,12 +1546,9 @@ static BOOL mbo_same_color(UIColor *a, UIColor *b, UITraitCollection *t) {
       CGContextRef cg = ctx.CGContext;
       CGContextTranslateCTM(cg, side / 2, side / 2);
       CGContextRotateCTM(cg, -angle);
-      for (NSDictionary *e in self.liveArt) {
-        // (the overflow slot's own only: a neighbour's words that reach under the lens stay the row's)
-        if (![e[@"accent"] boolValue]) continue;
+      for (NSDictionary *e in matchedLive) {
         CGRect r = [e[@"rect"] CGRectValue];
         CGPoint c = CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r));
-        if (!CGRectContainsPoint(self.liveMoreSlot, c)) continue;
         CGContextSaveGState(cg);
         CGContextTranslateCTM(cg, c.x - mid.x, c.y - mid.y);
         [self drawLiveElement:e];
