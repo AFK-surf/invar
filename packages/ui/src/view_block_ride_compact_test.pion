@@ -187,6 +187,7 @@ test "view block ride compact: 13 words in ViewBlock, 17 in RideKept, every one 
     moves_union: 0,
     cull_out: empty_ride_doubles,
     cut_across: empty_ride_doubles,
+    fields: nav_page_no_fields,
   }
   vbr_check(r.out == no_ride_kept_extra.out, "twenty-one in a row kept's extra part")
   vbr_check(vbr_sentinels_intact(), "the shared parts hold their defaults")

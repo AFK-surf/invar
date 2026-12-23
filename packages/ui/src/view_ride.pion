@@ -99,6 +99,8 @@ struct RideKeptExtra {
   // (a row's: the cut across of the list it was drawn in that left out what of it lay off it (Riding's `cut`), drawn
   // again only where that list's cut across lies within it; empty: none left out so)
   cut_across : Array[Double]
+  // (a list's: the fields at rest it drew, as they were drawn: Ctx::list_fields_same)
+  fields : Array[NavPageField]
 }
 
 ///|
@@ -274,6 +276,12 @@ fn RideKept::cut_across(self : RideKept) -> Array[Double] {
 }
 
 ///|
+/// A list's: the fields at rest it drew, as they were drawn.
+fn RideKept::fields(self : RideKept) -> Array[NavPageField] {
+  self.extra.fields
+}
+
+///|
 fn RideKept::reach(self : RideKept) -> (Double, Double, Double, Double) {
   (self.reach_x0, self.reach_y0, self.reach_x1, self.reach_y1)
 }
@@ -340,6 +348,7 @@ fn ride_kept_new(
   clips_match_e~ : Bool = true,
   cull_out~ : Array[Double] = empty_ride_doubles,
   cut_across~ : Array[Double] = empty_ride_doubles,
+  fields~ : Array[NavPageField] = nav_page_no_fields,
 ) -> RideKept {
   let mut bits = 0L
   if owned {
@@ -390,6 +399,7 @@ fn ride_kept_new(
   ax.to_bits() != 0L ||
   ay.to_bits() != 0L ||
   !cull_out.is_empty() ||
+  !fields.is_empty() ||
   !cut_across.is_empty() ||
   !spots.is_empty() ||
   !pictures.is_empty() ||
@@ -423,6 +433,7 @@ fn ride_kept_new(
       moves_union,
       cull_out: if cull_out.is_empty() { empty_ride_doubles } else { cull_out },
       cut_across: if cut_across.is_empty() { empty_ride_doubles } else { cut_across },
+      fields: if fields.is_empty() { nav_page_no_fields } else { fields },
     }
   } else {
     no_ride_kept_extra
@@ -541,6 +552,7 @@ let no_ride_kept_extra : RideKeptExtra = RideKeptExtra::{
   moves_union: 0,
   cull_out: empty_ride_doubles,
   cut_across: empty_ride_doubles,
+  fields: nav_page_no_fields,
 }
 // (1.0's bits: RideKept's `a` and `zoom` where they are the usual)
 let rk_one_bits : Int64 = 0x3FF0000000000000L
@@ -582,6 +594,10 @@ struct ListRiding {
   mut cycle_marks : Bool
   mut spoiled : Bool
   mut anew : Bool
+  // (holding what is faded as one in a layer of its own, View::group_alpha)
+  mut layers : Bool
+  // (the fields at rest drawn in it, as drawn: Ctx::list_field)
+  mut fields : Array[NavPageField]
   mut slide_deferred : Bool
   mut nodes : Int
   mut kept : Array[KeptGlyphs]
@@ -1626,7 +1642,9 @@ fn ride_scan_range(
       moves[i] = mv
       moves_union = moves_union | mv
     }
+    // (a gradient's piece: where along it the piece begins, no texture; a plain one's below 0 is its cycle's tag)
     let t = inst[b + 20]
+    let t = if t < 0.0f && is_gradient_shape_inst(inst, b) { 0.0f } else { t }
     if t < 0.0f {
       groupable = false
       if kind == 5.0f || kind == 6.0f {
@@ -1925,6 +1943,7 @@ fn Ctx::ride_end(self : Ctx, win_w~ : Double = 0.0, win_h~ : Double = 0.0) -> Un
       moves_union,
       cull_out: empty_ride_doubles,
       cut_across,
+      fields: nav_page_no_fields,
     }
   } else {
     no_ride_kept_extra
@@ -2016,7 +2035,7 @@ fn ride_group_set_host(group : Int, inst : FixedArray[Float], moves : FixedArray
 
 ///|
 /// Node `c` of the row being drawn, drawn at (x, y) `s` times as big: how far the row reaches, and whether it draws
-/// what moving it would not draw again (`moved_not`: turned, grown, faded or stretched, in a layer, glass, bones, an
+/// what moving it would not draw again (`moved_not`: turned, faded or stretched, in a layer, glass, bones, an
 /// old view, a field).
 fn ride_node_at(id : view::NodeId, w : Double, h : Double, hosted : Bool, bones : Int64, has_glass : Bool, x : Double, y : Double, s : Double, moved_not : Bool) -> Unit {
   // (of a list drawn whole as one: an old view, or bones, drawn otherwise than as its instances say, ListRiding)
@@ -2032,8 +2051,9 @@ fn ride_node_at(id : view::NodeId, w : Double, h : Double, hosted : Bool, bones 
   // (the innermost alone: what holds it takes what it holds as it ends, ride_into_outer)
   guard riding_now() is Some(r) && !r.spoiled else { return }
   r.nodes = r.nodes + 1
+  // (what is drawn grown or shrunk in it is kept, as in a list drawn whole as one: as big each time, moved by whole
+  // pixels as all a row is, it is drawn the same)
   if moved_not ||
-  s != 1.0 ||
   (hosted && !(r.island && r.id == id)) ||
   bones != 0L ||
   has_glass {
@@ -3342,6 +3362,35 @@ fn list_drawn_anew() -> Unit {
 }
 
 ///|
+/// Field `tf` (node `id`), drawn now, kept with the list drawn whole as one it is in (ListRiding) as anything else there:
+/// at rest (Ctx::nav_page_field_idle), its words drawn as its paint_cache keeps them, nothing by the clock. The list is
+/// drawn again as kept only while the field would draw the same (Ctx::list_fields_same). False where it may not be.
+fn Ctx::list_field(self : Ctx, id : view::NodeId, tf : TreeField) -> Bool {
+  guard list_riding.v is Some(l) else { return true }
+  guard self.nav_page_field_idle(id, tf) && tf.paint_cache is Some(c) else { return false }
+  if !c.kept.is_empty() {
+    list_append_kept(l, [c.kept])
+  }
+  if physical_equal(l.fields, nav_page_no_fields) {
+    l.fields = []
+  }
+  l.fields.push(nav_page_field_now(id, tf))
+  true
+}
+
+///|
+/// Whether each field list kept `k` drew (its `fields`) is at rest still and would draw what it drew.
+fn Ctx::list_fields_same(self : Ctx, tree : view::Tree, k : RideKept) -> Bool {
+  for f in k.fields() {
+    guard tree_fields.get(f.id) is Some(tf) &&
+    physical_equal(tf.view.tree, tree) &&
+    self.nav_page_field_idle(f.id, tf) &&
+    nav_page_field_now(f.id, tf) == f else { return false }
+  }
+  true
+}
+
+///|
 /// A text or shape block inside the current ListRiding deferred its subpixel phase while sliding
 /// (view_slide_owe / shape_resolve_tiles): prevents baking the list into a static nav page snapshot
 /// or reusing a collapsed whole-list RideKept, without disqualifying per-row `scroll_looks` headers
@@ -3441,6 +3490,8 @@ fn Ctx::list_ride_begin_at(self : Ctx, id : view::NodeId, by : Int, rev : Int, x
     clip: ride_clip_at(clip_top()),
     spoiled: false,
     anew: false,
+    layers: false,
+    fields: nav_page_no_fields,
     slide_deferred: false,
     nodes: 0,
     kept: empty_ride_kept,
@@ -3487,6 +3538,26 @@ fn list_stays_flat(tree : view::Tree, id : view::NodeId) -> Bool {
   }
   if flat_why_on.v { list_flat_why(id, note.why) }
   true
+}
+
+///|
+/// Whether list `id` is walked whole, nothing far from what it shows left out (ListCull): something drawn over the page
+/// from where the list has it, a document's surface in it, or a field in it being worked on (its caret's next turn asked
+/// as it is drawn). A field at rest (Ctx::tree_field_rests) draws nothing by the clock: left out there as anything is,
+/// and the list walked anew once one of its fields rests no more.
+fn Ctx::list_cull_needs_whole(self : Ctx, tree : view::Tree, id : view::NodeId) -> Bool {
+  if !dr.tops.is_empty() || !tree_over_scrim.is_empty() { return true }
+  if !tree_fields.is_empty() {
+    for eid in tree_fields.keys() {
+      if tree_fields.get(eid) is Some(tf) && tree.holds(id, eid) && !self.tree_field_rests(eid, tf) { return true }
+    }
+  }
+  if !tree_doc_surfaces.is_empty() {
+    for eid in tree_doc_surfaces.keys() {
+      if tree.holds(id, eid) { return true }
+    }
+  }
+  false
 }
 
 ///|
@@ -3711,6 +3782,11 @@ fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
   let (h0, h1, h2, h3) = (l.hc[0], l.hc[1], l.hc[2], l.hc[3])
   // (what is never kept as one group, known before its instances are gathered for it: drawn out at once, none of them
   // copied nor their moves worked out for a group it is not, each frame a list holds an old view)
+  // (a sliding page's: what is faded as one in it never held in its picture, nor a field but as nav_page_field_held has it)
+  if l.cycle_marks {
+    if l.layers { l.spoiled = true }
+    if !l.fields.is_empty() { l.anew = true }
+  }
   if l.spoiled || !groups_on() || dr.mode != 0 || shooting.v {
     let why = if l.spoiled { "it holds an old view, bones or what is worked on as the frame ends" } else { "host groups off" }
     if flat_why_on.v { list_flat_why(l.id, why) }
@@ -3995,6 +4071,7 @@ fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
     cull_out=if l.cull.any { l.cull.out } else { empty_ride_doubles },
     // (the cut across it was walked with, and which way that is: list_cull_list_narrowed)
     cut_across=list_cull_kept_across(l.cull),
+    fields=l.fields,
   )
   list_flat_notes.remove(l.id.at)
   if was is Some(_) {
@@ -4351,6 +4428,10 @@ fn Ctx::list_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, x : D
   // anew, ListCull)
   if cull_ok &&
   list_cull_list_narrowed(k, x - k.x - k.ax() + sdx, y - k.y - k.ay() + sdy, clip_stack, at, list_cull_win[0], list_cull_win[1]) {
+    return Option::None
+  }
+  // (its fields at rest, as they were drawn)
+  if !k.fields().is_empty() && !self.list_fields_same(tree, k) {
     return Option::None
   }
   // (its pictures drawing what they drew: Ctx::list_pictures_same)

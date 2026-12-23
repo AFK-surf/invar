@@ -755,7 +755,7 @@ pub fn Tree::holds_visible(self : Tree, parent : NodeId, child : NodeId) -> Bool
 
 ///|
 /// Every bit subtree_list_flat_detail reports: nothing more to find.
-let list_flat_all : Int = 15
+let list_flat_all : Int = 31
 
 ///|
 fn Tree::list_flags_at(self : Tree, cur : Int, n : Node, cuts : Bool, flags : Int) -> Int {
@@ -775,7 +775,8 @@ fn Tree::list_flags_at(self : Tree, cur : Int, n : Node, cuts : Bool, flags : In
     } else if lens.refraction > 0.05 {
       found = found | 8
     }
-    if ext.rare.blur > 0.0 || ext.rare.saturation < 1.0 || ext.group_alpha < 0.9999 { found = found | 2 }
+    if ext.rare.blur > 0.0 || ext.rare.saturation < 1.0 { found = found | 2 }
+    if ext.group_alpha < 0.9999 { found = found | 16 }
   }
   if (found & 2) == 0 {
     if n.hosted() || n.interact.input.extra.bones != 0L {
@@ -810,7 +811,7 @@ fn Tree::list_candidate_flags(self : Tree, i : Int, at : Int) -> Int {
 /// (subtree_list_flat_detail tells the backdrop's kinds apart).
 pub fn Tree::subtree_list_flat_flags(self : Tree, id : NodeId) -> Int {
   let d = self.subtree_list_flat_detail(id)
-  (d & 2) | (if (d & 13) != 0 { 1 } else { 0 })
+  (if (d & 18) != 0 { 2 } else { 0 }) | (if (d & 13) != 0 { 1 } else { 0 })
 }
 
 ///|
@@ -819,7 +820,8 @@ pub fn Tree::subtree_list_flat_flags(self : Tree, id : NodeId) -> Int {
 /// drawn solid. Bit 4: a progressive scroll edge (`!liquid && progressive`),
 /// sampling it unless such edges are drawn solid. Bit 8: a content lens that
 /// only bends, sampling it unless glass is drawn solid or frosted. Bit 2: hosted content, bones
-/// or deferred effects. Glass drawn as its ground alone or at no strength sets
+/// or deferred effects. Bit 16: what is faded as one (View::group_alpha), moved whole
+/// with what holds it. Glass drawn as its ground alone or at no strength sets
 /// none.
 pub fn Tree::subtree_list_flat_detail(self : Tree, id : NodeId) -> Int {
   guard self.alive_id(id) else { return 0 }

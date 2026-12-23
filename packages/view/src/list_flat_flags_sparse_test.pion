@@ -40,7 +40,8 @@ fn flat_reference(t : Tree, at : Int) -> Int {
   }
   if lens.blur > 0.05 { result = result | 1 }
   if lens.blur <= 0.05 && lens.refraction > 0.05 { result = result | 8 }
-  if extra.rare.blur > 0.0 || extra.group_alpha < 0.9999 || n.hosted() || n.interact.input.extra.bones != 0L {
+  if extra.group_alpha < 0.9999 { result = result | 16 }
+  if extra.rare.blur > 0.0 || n.hosted() || n.interact.input.extra.bones != 0L {
     result = result | 2
   }
   if t.clip_out_of(t.handle(at).id()) is Some((_, _, w, h, _)) && w > 0.0 && h > 0.0 {
@@ -53,12 +54,12 @@ fn flat_reference(t : Tree, at : Int) -> Int {
 }
 
 // Checks the detail and its two-bit fold (subtree_list_flat_flags) against
-// the walk. `expected` is in the old two bits where it has neither 4 nor 8.
+// the walk. `expected` is in the old two bits where it has none of 4, 8 and 16.
 fn flat_check(list : View, expected : Int, label : String) -> Unit {
   let t = list.tree
   let actual = t.subtree_list_flat_detail(list.id())
   let reference = flat_reference(t, list.at)
-  let folded = (reference & 2) | (if (reference & 13) != 0 { 1 } else { 0 })
+  let folded = (if (reference & 18) != 0 { 2 } else { 0 }) | (if (reference & 13) != 0 { 1 } else { 0 })
   if reference != expected || actual != reference || t.subtree_list_flat_flags(list.id()) != folded {
     panic("\{label}: sparse \{actual}, walk \{reference}, expected \{expected}, two bits \{t.subtree_list_flat_flags(list.id())}")
   }
@@ -115,7 +116,7 @@ test "list flat sparse matches full walk across writes, visibility and slot reus
   v.content_lens(default_look_rare.content_lens)
   flat_check(list, 0, "no lens")
   v.group_alpha(0.7)
-  flat_check(list, 2, "alpha")
+  flat_check(list, 16, "alpha")
   v.group_alpha(1.0)
   flat_check(list, 0, "opaque")
   t.hosted_set(v.at, true)

@@ -4531,7 +4531,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       tree.scroll_off_slides(cid) == Some(false) &&
       !(has_nav_clips && nav_clips.get(cid) is Some(_)) &&
       !(has_nav_veils && nav_veil_looks.contains(cid)) &&
-      !list_needs_coordinates(tree, cid) &&
+      !self.list_cull_needs_whole(tree, cid) &&
       !list_has_source(tree, cid) &&
       // (nothing held at a top in it: moved by its offset as it is drawn)
       !(tree_sticks && tree.has_sticky_in(cid))
@@ -4697,8 +4697,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     let mut lb3 = 0.0
     let mut lc_glyphs = false
     match list_now {
+      // (one not to be kept, `spoiled`, too: gone through again each frame, it leaves the same out)
       Some(l) if l.cull.on &&
-      !l.spoiled &&
       cid != l.id &&
       !cycle_mark &&
       !hosted &&
@@ -4710,7 +4710,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       !(has_perspective_strips && perspective_strip_has(tree_phys_id, cid)) &&
       (st.rare_open & (rm_window_cull_block | rm_cull_block)) == 0 &&
       lens_open.is_empty() &&
-      !view_off_window_held(tree, cid, p.has_words_or_runs || p.has_words_drawn) => {
+      // (a field is, at rest as each in this list is: list_cull_needs_whole; what else of view_off_window_held it has
+      // asked still)
+      (!view_off_window_held(tree, cid, p.has_words_or_runs || p.has_words_drawn) || list_cull_field_only(tree, cid)) => {
         // (its own plain glyphs left out by the cut even while a glass may yet take what is drawn next as its own: one
         // drawing nothing where the window has it gives no glass anything, Ctx::list_cull_own_glyphs)
         lc_glyphs = true
@@ -4905,7 +4907,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       let holder = !row &&
       (!no_rides || list_now is Option::None) &&
       ride_holder_at(tree, p, paint_rev, x, y, a)
-      if row || holder {
+      // (what is drawn grown or shrunk is none by itself: kept with what holds it)
+      if (row || holder) && s == 1.0 {
         match self.ride_kept_for_at(tree, cid, hosted, x, y, a, s, ux, uy) {
           Some(k) => {
             // (a row kept lying wholly outside its list's cut where it would be drawn again, and not near enough to what
@@ -5565,8 +5568,11 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         }
         list_cull_left.v = list_cull_left.v + 1
       }
-      if p.has_runs && (s - 1.0).abs() <= 1.0e-4 && words_ahead_able() && list_near {
-        view_words_ahead_at(tree, node_at, cid, cw, ch, x, s, false)
+      // (left out by its list's cut: its plain words too, a few a frame, where it is drawn (its phase, which its layout
+      // could only guess), so that they are drawn before the column brings them in: view_words_ahead_at)
+      let list_left = list_off >= 0 && (st.rare_open & rm_window_cull_block) == 0
+      if (p.has_runs || (list_left && p.has_words_or_runs)) && (s - 1.0).abs() <= 1.0e-4 && words_ahead_able() && list_near {
+        view_words_ahead_at(tree, node_at, cid, cw, ch, x, s, list_left)
       }
       // only prefetch culled images within adaptive near-clip margin of the active clip. (Kept for a page wholly off the
       // window too, as are its words shaped ahead above: a page slid off is one a push is about to bring in, its
@@ -5590,8 +5596,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     } else {
       if (cblur > 0.0 || ga < 0.9999) && !is_hits {
         ride_spoil()
+        // (faded as one alone, its layer moves with the list as any instance of it does: kept with it, list_ride_end)
         match list_now {
-          Some(l) => l.spoiled = true
+          Some(l) => if cblur > 0.0 { l.spoiled = true } else { l.layers = true }
           Option::None => ()
         }
         let need_fallback = st.gpu_layers >= max_gpu_layers || (cblur <= 0.0 && tree.subtree_has_backdrop(cid))
@@ -7050,10 +7057,14 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
         ride_spoil()
         // (one at rest in a sliding page's list, which may be held as its picture: compared as that ends, its redraws
         // and words compared before it is drawn again from it, nav_page_layer.pion)
-        if !self.nav_page_field_held(cid, tf) {
+        // (one at rest in any other list: kept with it, compared before the list is drawn again as kept,
+        // Ctx::list_fields_same)
+        let held = self.nav_page_field_held(cid, tf)
+        let tops0 = dr.tops.length()
+        self.paint_tree_field(cid, tf, x, y, cw, ch, s, a, laid=(ux, uy))
+        if !held && (dr.tops.length() != tops0 || !self.list_field(cid, tf)) {
           list_drawn_anew()
         }
-        self.paint_tree_field(cid, tf, x, y, cw, ch, s, a, laid=(ux, uy))
       }
       _ => ()
     }
