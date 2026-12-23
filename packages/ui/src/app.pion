@@ -2111,12 +2111,16 @@ fn pointer_event_now(kind : Int, x : Double, y : Double, button : Int, mods : In
       input_taped("pointer", h_event_time(), pointer_args(kind, x, y, button, mods, by, more))
     }
     // (a press the window's tree took is outside every layer of the old frame's: what it dismisses so, at its moment,
-    // as one the old frame takes is: overlay.pion)
+    // as one the old frame takes is: overlay.pion; skip when the press was cancelled/consumed before stack refresh)
     if kind == 0 {
-      let c = g()
-      c.press_down = Some((x, y))
-      c.press_down_tree = true
-      c.layer_keys_now()
+      let cancelled = view_press_cancelled.v
+      view_press_cancelled.v = false
+      if !cancelled {
+        let c = g()
+        c.press_down = Some((x, y))
+        c.press_down_tree = true
+        c.layer_keys_now()
+      }
     }
   } else {
     took_input("pointer", h_event_time(), pointer_args(kind, x, y, button, mods, by, more))

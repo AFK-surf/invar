@@ -1431,6 +1431,7 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   view_down_slot0.v = false
   view_down2.v = None
   view_down_extra.clear()
+  view_press_cancelled.v = false
   tree_finger_off()
   old_focus_shown.v = 0
   tab_before.v = []
@@ -12010,6 +12011,7 @@ fn view_buttons_took(kind : Int, x : Double, y : Double, button : Int) -> Bool {
 
 ///|
 fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, button : Int, mods : Int, brings : Bool, more : Bool) -> Bool {
+  view_press_cancelled.v = false
   // (the tree as of the event's moment, taken once as it began: what had ended by then settled, what is where then)
   let at = view_moment()
   if brings {
@@ -12025,6 +12027,24 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
         // (an Off callback may synchronously start a new hold via view_pointer(0, ...);
         // keep that new hold and consume the stale outer press event)
         if view_held.v is Some(_) {
+          if button == 2 {
+            menu_taken()
+          }
+          view_press_cancelled.v = true
+          return true
+        }
+        // (consume the secondary press that interrupted the drag or node hold so it cannot
+        // fall through to on_menu, field right-click, overlay hit-testing, or select-all)
+        if button == 2 {
+          menu_taken()
+          view_down.v = None
+          view_down_slot0.v = false
+          view_down2.v = None
+          view_down_extra.clear()
+          view_press_origin.v = Option::None
+          view_press_moved.v = false
+          view_held.v = Some(Nowhere)
+          view_press_cancelled.v = true
           return true
         }
       }

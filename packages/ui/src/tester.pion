@@ -186,6 +186,7 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   pace_none()
   notices_reset()
   hand_reset()
+  view_press_cancelled.v = false
   frame_end_sets.v = -1
   frame_quiet.v = false
   corners_hold.v = true
