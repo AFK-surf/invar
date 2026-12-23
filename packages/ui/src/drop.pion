@@ -119,6 +119,9 @@ enum TreeDropped {
 fn tree_words_at(c : Ctx, x : Double, y : Double, words : String) -> TreeDropped {
   match tree_drop_at(x, y) {
     Some((Some(st), _)) => {
+      if tree_field_disabled_st(st) {
+        return TreeDropped::Shut
+      }
       place_caret_at(st, x, y, h_now())
       tree_words_into(c, st, words)
       .Took
@@ -126,6 +129,9 @@ fn tree_words_at(c : Ctx, x : Double, y : Double, words : String) -> TreeDropped
     Some((None, Some(at))) =>
     match tree_drops_on(at, fn(d) { d.words is Some(_) }) {
       Option::Some(payload_1) if (match payload_1.words { Some(f) => true, _ => false }) => match payload_1.words { Some(f) => {
+        if tree_field_disabled_st(f.st) {
+          return TreeDropped::Shut
+        }
         tree_words_into(c, f.st, words)
         .Took
       }, _ => panic("unreachable") }
@@ -154,7 +160,7 @@ fn tree_paths_at(c : Ctx, x : Double, y : Double, paths : Array[DroppedPath], pi
     Some((on, Some(at))) => {
       let on_field = fn(f : Field) { match on { Some(st) => physical_equal(st, f.st); None => true } }
       if !paths.is_empty() {
-        match tree_drops_on(at, fn(d) { d.paths is Some((f, _, takes)) && on_field(f) && takes() }) {
+        match tree_drops_on(at, fn(d) { d.paths is Some((f, _, takes)) && on_field(f) && !tree_field_disabled_st(f.st) && takes() }) {
           Option::Some(payload_2) if (match payload_2.paths { Some((_, take, _)) => true, _ => false }) => match payload_2.paths { Some((_, take, _)) => {
             take(paths)
             forget_drop(pick)
@@ -163,17 +169,17 @@ fn tree_paths_at(c : Ctx, x : Double, y : Double, paths : Array[DroppedPath], pi
           _ => ()
         }
       }
-      let picked_drop = match tree_drops_on(at, fn(d) { d.picked is Some((f, _, takes)) && on_field(f) && takes() }) {
+      let picked_drop = match tree_drops_on(at, fn(d) { d.picked is Some((f, _, takes)) && on_field(f) && !tree_field_disabled_st(f.st) && takes() }) {
         Option::Some(d) => Option::Some(d)
         Option::None =>
         if paths.is_empty() {
-          tree_drops_on(at, fn(d) { d.picked is Some((_, _, takes)) && takes() })
+          tree_drops_on(at, fn(d) { d.picked is Some((f, _, takes)) && !tree_field_disabled_st(f.st) && takes() })
         } else {
           Option::None
         }
       }
       match picked_drop {
-        Option::Some(payload_3) if (match payload_3.picked { Some((_, take, _)) => true, _ => false }) => match payload_3.picked { Some((_, take, _)) => {
+        Option::Some(payload_3) if (match payload_3.picked { Some((_, _, _)) => true, _ => false }) => match payload_3.picked { Some((target_field, take, _)) => {
           let wid_at = current_window_id()
           let expected_tree = view_app.v
           let safe_take = fn(fs : Array[hostapi::Picked]) -> Unit {
@@ -181,11 +187,22 @@ fn tree_paths_at(c : Ctx, x : Double, y : Double, paths : Array[DroppedPath], pi
               (Some(et), Some(ct)) => physical_equal(et, ct) && ct.holds(at, at)
               _ => false
             }
+            let deliver = fn() {
+              if tree_field_disabled_st(target_field.st) {
+                for f in fs {
+                  if f.held > 0 {
+                    hostapi::picked_release(f.held)
+                  }
+                }
+                return
+              }
+              take(fs)
+            }
             if alive {
               if wid_at == current_window_id() {
-                take(fs)
+                deliver()
               } else {
-                as_window(wid_at, fn() { take(fs) })
+                as_window(wid_at, deliver)
               }
             } else {
               // (its box gone as they were read: nothing takes them, and what the host held of them was handed over
@@ -211,6 +228,10 @@ fn tree_paths_at(c : Ctx, x : Double, y : Double, paths : Array[DroppedPath], pi
       guard !paths.is_empty() else { return TreeDropped::Not }
       match on {
         Some(st) => {
+          if tree_field_disabled_st(st) {
+            forget_drop(pick)
+            return TreeDropped::Shut
+          }
           place_caret_at(st, x, y, h_now())
           tree_words_into(c, st, paths_words(paths))
           forget_drop(pick)
@@ -219,6 +240,10 @@ fn tree_paths_at(c : Ctx, x : Double, y : Double, paths : Array[DroppedPath], pi
         None =>
         match tree_drops_on(at, fn(d) { d.words is Some(_) }) {
           Option::Some(payload_5) if (match payload_5.words { Some(f) => true, _ => false }) => match payload_5.words { Some(f) => {
+            if tree_field_disabled_st(f.st) {
+              forget_drop(pick)
+              return TreeDropped::Shut
+            }
             tree_words_into(c, f.st, paths_words(paths))
             forget_drop(pick)
             .Took
@@ -451,6 +476,9 @@ fn tree_drops_on(at : view::NodeId, takes : (TreeDrops) -> Bool) -> Option[TreeD
 /// Words let go in the field of the window's tree `st` holds (beside it, on what takes them for it: at its caret; on it,
 /// where they were let go): put in there as a paste's, the field taking the focus (Ctx::words_into's).
 fn tree_words_into(c : Ctx, st : EditorState, words : String) -> Unit {
+  if tree_field_disabled_st(st) {
+    return
+  }
   st.text_input(text_paste, words, 0, 0, h_now())
   c.focus_visible = false
   c.focus_field(Field::{ st, })
@@ -647,7 +675,7 @@ fn drop_let_go_untaken(c : Ctx, d : PathsLetGo) -> Unit {
   }
   forget_drop(d.pick)
   match c.editors.get(d.target) {
-    Some(st) if !d.paths.is_empty() => {
+    Some(st) if !d.paths.is_empty() && !tree_field_disabled_st(st) => {
       c.focus_visible = false
       c.focus_moved(d.target)
       place_caret_at(st, d.x, d.y, c.clock)

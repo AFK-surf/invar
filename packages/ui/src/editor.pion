@@ -2643,14 +2643,15 @@ fn Ctx::paint_field(
       _ => Option::None
     }
   }
-  let focused = self.has_focus(fb.id)
+  let disabled = tree_field_disabled_said(fb.id)
+  let focused = self.has_focus(fb.id) && !disabled
   let ml = utf16::len(st.marked)
   let avail_w = dmax(fb.w - fb.pad_l - fb.pad_r, 0.0)
   let center_in = words_align_in(fb.centered, fb.rtl, avail_w)
   // selection (kept visible while a menu or modal parks the field's focus)
   let a = if st.anchor < st.caret { st.anchor } else { st.caret }
   let b = if st.anchor < st.caret { st.caret } else { st.anchor }
-  if (focused || self.focus_parked(fb.id)) && a != b && ml == 0 {
+  if (focused || (!disabled && self.focus_parked(fb.id))) && a != b && ml == 0 {
     let (x0, l0) = st.place_of(tl, a)
     let (x1, l1) = st.place_of(tl, b)
     let s = tl.shaped
@@ -2958,7 +2959,9 @@ fn Ctx::paint_field(
 /// Commits any visible composing text first so the new InputConnection starts from clean committed state,
 /// and guarantees a terminal `h_set_ime` emission even when the focused editor is not yet laid out.
 fn Ctx::sync_ime_resync(self : Ctx) -> Unit {
-  match self.editors.get(self.typing_allowed()) {
+  let typing = self.typing_allowed()
+  let typing = if tree_field_disabled_said(typing) { 0 } else { typing }
+  match self.editors.get(typing) {
     Some(st) if utf16::len(st.marked) > 0 => {
       let old_text = st.text
       let old_a = st.anchor
@@ -2977,10 +2980,10 @@ fn Ctx::sync_ime_resync(self : Ctx) -> Unit {
       signals::end_batch()
       st.typed_told(old_text, old_a, old_b, old_spans, removed, FieldEditBy::Typed)
     }
-    _ => doc_surface_hook_ime_resync(self, self.typing_allowed())
+    _ => doc_surface_hook_ime_resync(self, typing)
   }
   self.ime_sig = "-"
-  match self.editors.get(self.typing_allowed()) {
+  match self.editors.get(typing) {
     Some(st) => st.retell = true
     Option::None => ()
   }
@@ -3083,6 +3086,7 @@ fn Ctx::sync_ime_now(self : Ctx) -> Unit {
   // its input method put away while the layer is over it, its focus kept for it (Ctx::typing_allowed); while a sheet
   // sinks away over it, its input method stays put away until the sheet has gone: Ctx::ime_held_by_sheet)
   let raw = self.typing_allowed()
+  let raw = if tree_field_disabled_said(raw) { 0 } else { raw }
   let held = self.ime_held_by_sheet(raw)
   if raw != 0 && !held {
     self.focus_returned = false
@@ -3963,6 +3967,9 @@ fn Ctx::put_editor_text(self : Ctx, key : String, text : String) -> Unit {
 /// on it does: read first, then its files or its picture where the field takes files (Ctx::field_files), else its
 /// words.
 pub fn Ctx::field_paste(self : Ctx, id : Int) -> Unit {
+  if tree_field_disabled_said(id) {
+    return
+  }
   match clipboard_read() {
     Some(r) => {
       desk_start_pasting(id, r)
@@ -4305,6 +4312,9 @@ pub fn Ctx::field_right_clicked(self : Ctx) -> Option[(Int, Double, Double)] {
 /// What can be done to field `id`'s words now (hostapi text_menu_*: cut, copy, paste, select all, undo, redo); 0 for
 /// no field.
 pub fn Ctx::field_can(self : Ctx, id : Int) -> Int {
+  if tree_field_disabled_said(id) {
+    return 0
+  }
   match self.editors.get(id) {
     Some(st) => st.can_edit()
     Option::None => 0
@@ -4317,6 +4327,9 @@ pub fn Ctx::field_can(self : Ctx, id : Int) -> Int {
 /// or while the input method composes), or `paste` put in for what is picked (text_menu_paste: as ⌘V puts the
 /// clipboard's in); the focus its again (an edit menu's choice, the menu having had it).
 pub fn Ctx::field_edit(self : Ctx, id : Int, what : Int, paste? : String) -> Unit {
+  if tree_field_disabled_said(id) {
+    return
+  }
   let paste = match paste { Some(v) => v, None => "" }
 
   match self.editors.get(id) {
@@ -4376,21 +4389,29 @@ pub fn Ctx::field_edit(self : Ctx, id : Int, what : Int, paste? : String) -> Uni
 /// picked with the pointer (the field focused or not).
 fn Ctx::sync_edit_can(self : Ctx) -> Unit {
   let pointer = if selected_words() != "" { hostapi::text_menu_copy } else { 0 }
-  let can = match self.editors.get(self.focus) {
-    Some(st) => st.can_edit() | pointer
-    Option::None =>
-    match doc_surface_hook_can_for_said(self.focus) {
-      Some(ds_can) => ds_can | pointer
+  let can = if tree_field_disabled_said(self.focus) {
+    pointer
+  } else {
+    match self.editors.get(self.focus) {
+      Some(st) => st.can_edit() | pointer
       Option::None =>
-      pointer |
-      (if self.dev.catchers.contains(self.typing_allowed()) {
-        hostapi::text_menu_paste
-      } else if tree_select_all_can() {
-        hostapi::text_menu_select_all
-      } else {
-        0
-      })
+      match doc_surface_hook_can_for_said(self.focus) {
+        Some(ds_can) => ds_can | pointer
+        Option::None =>
+        pointer |
+        (if self.dev.catchers.contains(self.typing_allowed()) {
+          hostapi::text_menu_paste
+        } else if tree_select_all_can() {
+          hostapi::text_menu_select_all
+        } else {
+          0
+        })
+      }
     }
+  }
+  if !in_frame.v && hostapi::window_current() != window_now.now {
+    h_frame_owed()
+    return
   }
   if can == self.edit_can_told {
     return
@@ -4407,11 +4428,11 @@ fn Ctx::sync_edit_can(self : Ctx) -> Unit {
 fn Ctx::sync_selected_text(self : Ctx) -> Unit {
   let words = selected_words()
   let text = match self.editors.get(self.focus_allowed()) {
-    Some(st) => {
+    Some(st) if !tree_field_disabled_st(st) => {
       let (a, b) = st.sel()
       if a == b { words } else if st.secret { "" } else { utf16::clamped_view(st.text, start=a, end=b) }
     }
-    Option::None => words
+    _ => words
   }
   if text == self.selected_text_told {
     return

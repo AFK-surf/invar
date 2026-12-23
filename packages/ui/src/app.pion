@@ -3663,15 +3663,20 @@ fn key_in(code : Int, mods : Int) -> Unit {
     h_request_frame()
     return
   }
-  // (a field with the focus under a layer the keys go to, modal, a menu with the focus in it, Ctx::keys_reach: its keys
-  // not its; that layer's to read as the frame takes them, Ctx::key_pressed)
-  let under = c.editors.contains(focus) && !c.keys_reach(focus)
+  // (a field with the focus under a layer the keys go to, modal, a menu with the focus in it, Ctx::keys_reach, or
+  // disabled: its keys not its; that layer's to read as the frame takes them, Ctx::key_pressed)
+  let field_off = c.editors.contains(focus) && tree_field_disabled_said(focus)
+  let under = c.editors.contains(focus) && (!c.keys_reach(focus) || field_off)
   let focus = if under { 0 } else { focus }
   // normalize raw platform copy/cut/select-all chords for headless Tester key input
   let is_apple_keys = h_keys() == 0 || h_keys() == 1
   let primary_mod = if is_apple_keys { mod_cmd } else { mod_ctrl }
   let forbid_mod = if is_apple_keys { mod_ctrl | mod_alt } else { mod_cmd | mod_alt }
-  let code = if c.editors.contains(focus) && (mods & primary_mod) != 0 && (mods & forbid_mod) == 0 {
+  let raw_copy = code == key_copy || (code == key_of_char('c') && (mods & primary_mod) != 0 && (mods & forbid_mod) == 0)
+  let page_copy = field_off && c.keys_reach(c.focus) && raw_copy && selected_words() != ""
+  let code = if page_copy {
+    key_copy
+  } else if c.editors.contains(focus) && (mods & primary_mod) != 0 && (mods & forbid_mod) == 0 {
     if code == key_of_char('c') {
       key_copy
     } else if code == key_of_char('x') {
@@ -3688,7 +3693,7 @@ fn key_in(code : Int, mods : Int) -> Unit {
   let step = if c.editors.contains(focus) { step_of(code, mods, h_keys()) } else { None }
   // every key the app may read (Ctx::key_pressed), and whether the focused field takes it (the editor's own keys)
   desk_key(code, mods, c.editors.contains(focus) && (field_key(code) || step is Some(_)))
-  if under {
+  if under && !page_copy {
     h_request_frame()
     return
   }
@@ -3702,7 +3707,7 @@ fn key_in(code : Int, mods : Int) -> Unit {
   }
   // ⌘C: the words picked with the pointer, unless the focused field has words of its own picked (a field keeps the
   // focus through a press on the page's words, which lets go of what it had picked: the press above)
-  if code == key_copy && selected_words() != "" && !field_picks(c) {
+  if code == key_copy && selected_words() != "" && (field_off || !field_picks(c)) {
     // (with their shape where they have one: lists, headings, code, as HTML beside them, tree_copied.pion)
     let html = picked_html()
     if html == "" {
@@ -3848,6 +3853,9 @@ fn on_text_now(kind : Int, s : String, a : Int, b : Int) -> Unit {
   // (words for a focus a modal layer of the window's tree keeps from input: none's, island_allows; but a field it
   // leaves what is typed to, its: Ctx::typing_allowed)
   if c.focus != 0 && c.typing_allowed() == 0 {
+    return
+  }
+  if tree_field_disabled_said(c.focus) {
     return
   }
   // the keyboard put away by the person: what has the focus lets go of it (what is composed stays, as words)

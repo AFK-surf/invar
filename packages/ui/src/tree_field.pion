@@ -94,6 +94,39 @@ struct TreeField {
   mut measured_rev : Int
   mut paint_cache : Option[FieldPaintCache]
   mut enter_sends_auto : Bool
+  off : Option[() -> Bool]
+}
+
+fn TreeField::is_disabled(self : TreeField) -> Bool {
+  match self.off {
+    Some(f) => signals::untracked(f)
+    Option::None => false
+  }
+}
+
+fn tree_field_disabled_id(id : view::NodeId) -> Bool {
+  match tree_fields.get(id) {
+    Some(tf) => tf.is_disabled()
+    Option::None => false
+  }
+}
+
+fn tree_field_disabled_said(said : Int) -> Bool {
+  match tree_said_ids.get(said) {
+    Some(id) => tree_field_disabled_id(id)
+    Option::None => false
+  }
+}
+
+fn tree_field_disabled_st(st : EditorState) -> Bool {
+  match st.tree_node {
+    Some(id) =>
+    match tree_fields.get(id) {
+      Some(tf) if physical_equal(tf.st, st) => tf.is_disabled()
+      _ => false
+    }
+    Option::None => false
+  }
 }
 
 ///|
@@ -123,7 +156,7 @@ fn tree_field_ask_drop(id : view::NodeId) -> Unit {
 /// editor's): held from the root and taking presses under no modal layer, in a part not in use (View::in_use), to be
 /// given the focus once its part comes into use (tree_fields_asked_told).
 fn tree_field_kept_asked(tree : view::Tree, id : view::NodeId) -> Bool {
-  tree.holds(tree.root().id(), id) && tree.takes_presses(id) && !tree.in_use(id)
+  tree.holds(tree.root().id(), id) && tree.takes_presses(id) && !tree.in_use(id) && !tree_field_disabled_id(id)
 }
 
 ///|
@@ -210,7 +243,7 @@ fn view_content_dh(tree : view::Tree, c : view::Content, s : Double) -> Double {
 /// `placeholder_by`: its placeholder as it is now, followed (in place of `placeholder`). `label`: what a screen reader
 /// calls it (none: its placeholder). `label_by`: what a screen reader calls it as it is now, followed (a language
 /// said otherwise: read anew, its words kept; where it says nothing, `label`, else its placeholder). The node made.
-pub fn field(parent : view::View, field : Field, placeholder? : String, font_size? : Double, weight? : Int, line? : Double, min_lines? : Int, max_lines? : Int, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, enter_sends? : Bool, command_sends? : Bool, shorter? : Array[String], trim? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, max_length? : Int, secret? : Bool, words? : Bool, mono? : Bool, centered? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), submitted? : (String) -> Unit, pasted? : (String) -> Unit, edited? : (String) -> Unit, edit? : (FieldEdit) -> Unit, on_copy? : (String, Array[AtomicSpan]) -> String, max_lines_by? : () -> Int, paste_limit_by? : () -> Int, max_length_by? : () -> Int, files? : (Array[(String, Bytes)]) -> Unit, size_by? : () -> Double, weight_by? : () -> Int, line_by? : () -> Double, colors_by? : () -> (Int64, Int64, Int64), placeholder_by? : () -> String, label? : String, label_by? : () -> String) -> view::View {
+pub fn field(parent : view::View, field : Field, placeholder? : String, font_size? : Double, weight? : Int, line? : Double, min_lines? : Int, max_lines? : Int, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, enter_sends? : Bool, command_sends? : Bool, shorter? : Array[String], trim? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, max_length? : Int, secret? : Bool, words? : Bool, mono? : Bool, centered? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), submitted? : (String) -> Unit, pasted? : (String) -> Unit, edited? : (String) -> Unit, edit? : (FieldEdit) -> Unit, on_copy? : (String, Array[AtomicSpan]) -> String, max_lines_by? : () -> Int, paste_limit_by? : () -> Int, max_length_by? : () -> Int, files? : (Array[(String, Bytes)]) -> Unit, size_by? : () -> Double, weight_by? : () -> Int, line_by? : () -> Double, colors_by? : () -> (Int64, Int64, Int64), placeholder_by? : () -> String, label? : String, label_by? : () -> String, disabled? : () -> Bool) -> view::View {
   let placeholder = match placeholder { Some(v) => v, None => "" }
   let font_size = font_size.unwrap_or(15.0)
   let weight = weight.unwrap_or(weight_regular)
@@ -383,6 +416,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
       measured_rev: 0,
       paint_cache: Option::None,
       enter_sends_auto: enter_sends_auto,
+      off: disabled,
     }
     // (its words a paragraph right to left where its node's direction says so (view::View::dir), at the end of each
     // line where not centred, followed: laid out and drawn again in it as that is said otherwise, its caret, what is
@@ -465,7 +499,46 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
       }),
       fn(k, w) { k.0.size_set(w, k.2, style=k.3, inl=k.5) },
     )
-    .focusable(view::Live::Is(true), keys=0)
+    match disabled {
+      Some(off) => {
+        f.focusable(view::Live::By(fn() { !off() || f.focused() }), keys=0) |> ignore
+        f.cursor(view::Live::By(fn() { if off() { Option::None } else { Some(view::Cursor::IBeam) } })) |> ignore
+        f.reacts(off, fn(is_off) {
+          in_tree_window(f.tree, fn() {
+            guard st.tree_node == Some(id) && tree_fields.get(id) is Some(tf) else { return }
+            let c = g()
+            let said = tree_said_id(id)
+            if is_off {
+              tree_field_let_go(id, 0.0, 0.0, false)
+              st.focus_asked = false
+              clear_pending_focus_field(st)
+              st.menu = false
+              st.handle = false
+              st.sel_handles = false
+              st.floating = Option::None
+              if c.focus == said {
+                c.sync_ime()
+                c.sync_edit_can()
+              }
+              tf.redraw()
+            } else {
+              if c.focus == said {
+                st.blink0 = view_moment()
+                c.sync_ime()
+                c.sync_edit_can()
+              }
+              tf.redraw()
+            }
+          })
+        }, at_start=false)
+      }
+      Option::None => {
+        f.focusable(view::Live::Is(true), keys=0) |> ignore
+        // (the pointer an I-beam over it, as over an old view's editor: Ctx's pointer shape, desktop.pion)
+        f.cursor(view::Live::Is(Some(view::Cursor::IBeam))) |> ignore
+      }
+    }
+    f
     .ink(view::Live::By(fn() {
       let (ink, hint, _) = match colors_by {
         Some(cf) => cf()
@@ -473,8 +546,6 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
       }
       if field.text() == "" { hint } else { ink }
     }))
-    // (the pointer an I-beam over it, as over an old view's editor: Ctx's pointer shape, desktop.pion)
-    .cursor(view::Live::Is(Some(view::Cursor::IBeam)))
     // (its words read out, a secret's none: as an old view's editor says them; inside an active
     // ComboboxScope, exposes Role::Combobox + expanded/controls/active_descendant on the focused input)
     .says(view::Live::By(fn() {
@@ -488,6 +559,11 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
       let lbl = if name == "" { prompt } else { name }
       let description = if prompt == lbl { "" } else { prompt }
       let said_val = if secret { "" } else { value }
+      let is_off : Option[Bool] = match disabled {
+        Some(off) => Some(off())
+        Option::None => Option::None
+      }
+      let acts : Array[view::Action] = if is_off is Some(true) { [] } else { [.SetText("")] }
       if f.combobox_scope() is Some(cb) && (cb.active)() {
         return Some(view::said(
           .Combobox,
@@ -495,12 +571,13 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
           description=description,
           value=said_val,
           expanded=(cb.expanded)(),
-          actions=[.SetText("")],
+          actions=acts,
           controls?=(cb.controls)(),
           active_descendant?=(cb.active_descendant)(),
+          disabled?=is_off,
         ))
       }
-      Some(view::said(.TextField, label=lbl, description=description, value=said_val, actions=[.SetText("")]))
+      Some(view::said(.TextField, label=lbl, description=description, value=said_val, actions=acts, disabled?=is_off))
     }))
     // (a press on it: taken as it goes down where the field takes it so, else a tap's as it is let go: tree_field_down)
     .on_press(fn() { tree_field_tapped(id) })
@@ -530,6 +607,11 @@ pub fn Field::focus(self : Field) -> Unit {
     Some(id) =>
     match tree_fields.get(id) {
       Some(tf) if physical_equal(tf.st, self.st) => {
+        if tf.is_disabled() {
+          tf.st.focus_asked = false
+          clear_pending_focus_field(tf.st)
+          return
+        }
         let in_current = match view_app.v {
           Some(t) => physical_equal(tf.view.tree, t)
           Option::None => false
@@ -545,16 +627,8 @@ pub fn Field::focus(self : Field) -> Unit {
           self.st.focus_asked = true
         }
       }
-      // Mounted in another window's tree: do not move this window's focus
-      Some(_) => self.st.focus_asked = true
-      Option::None => {
-        self.st.focus_asked = true
-        if no_modal_blocks_pending_focus() {
-          g().focus_moved(0)
-          pending_focus_field.v = Some(self.st)
-        }
-        g().focus_field(self)
-      }
+      // Mounted in another window's tree: do not move this window's focus or arm pending focus.
+      _ => ()
     }
     Option::None => {
       self.st.focus_asked = true
@@ -694,6 +768,11 @@ pub fn Ctx::focus_field(self : Ctx, field : Field) -> Unit {
 fn tree_field_focus(id : view::NodeId) -> Unit {
   guard view_app.v is Some(tree) && tree_fields.get(id) is Some(tf) else { return }
   tree_field_ask_drop(id)
+  if tf.is_disabled() {
+    tf.st.focus_asked = false
+    clear_pending_focus_field(tf.st)
+    return
+  }
   if tree_focus_kept_for(id, tree_said_id(id)) {
     tf.st.focus_asked = false
     clear_pending_focus_field(tf.st)
@@ -841,7 +920,7 @@ fn tree_field_target_of(id : view::NodeId) -> Option[view::NodeId] {
   match tree_field_menu_areas.get(id) {
     Some((field, enabled)) if signals::untracked(enabled) =>
     match field.st.tree_node {
-      Some(fid) if tree_fields.contains(fid) && collections::opt_map_or(view_app.v, false, fn(t) { t.can_focus(fid) }) => Some(fid)
+      Some(fid) if tree_fields.contains(fid) && !tree_field_disabled_id(fid) && collections::opt_map_or(view_app.v, false, fn(t) { t.can_focus(fid) }) => Some(fid)
       _ => Option::None
     }
     _ => Option::None
@@ -946,7 +1025,7 @@ fn notify_field_menu(id : Int, x : Double, y : Double, can : Int) -> Unit {
 /// A secondary press on field node `id` at (`x`, `y`): the focus given it where it is not focused yet, recorded for old
 /// callers (Ctx::field_right_clicked) and told at once to the window's field-menu listeners (on_field_menu).
 fn tree_field_right_clicked(id : view::NodeId, x : Double, y : Double) -> Unit {
-  guard tree_fields.get(id) is Some(tf) else { return }
+  guard tree_fields.get(id) is Some(tf) && !tf.is_disabled() else { return }
   let said = tree_said_id(id)
   let c = g()
   if c.focus != said {
@@ -962,7 +1041,7 @@ fn tree_field_right_clicked(id : view::NodeId, x : Double, y : Double) -> Unit {
 pub fn Field::open_menu(self : Field, x : Double, y : Double) -> Unit {
   match self.st.tree_node {
     Some(id) if tree_fields.contains(id) => {
-      guard view_app.v is Some(tree) && tree.can_focus(id) else {
+      guard !tree_field_disabled_id(id) && view_app.v is Some(tree) && tree.can_focus(id) else {
         leave_menu_to_host()
         return
       }
@@ -989,6 +1068,9 @@ pub fn Field::open_menu(self : Field, x : Double, y : Double) -> Unit {
 /// reads the clipboard as ⌘V does (files, picture, or text); Cut, Copy, Select All, Undo and Redo act on the editor and
 /// repaint it (Ctx::field_edit: Undo, Redo as ⌘Z, ⇧⌘Z do; nothing with none to step, or while composing).
 pub fn field_edit_now(id : Int, what : Int) -> Unit {
+  if tree_field_disabled_said(id) {
+    return
+  }
   if doc_surface_hook_edit_now(id, what) {
     return
   }
@@ -1068,7 +1150,7 @@ fn tree_field_gone(id : view::NodeId) -> Unit {
 /// double click's second the word there, a triple's third the paragraph), what is picked dragged on from there, the
 /// press its own (what holds it takes nothing over). Whether it took it so. Nothing for what is no field.
 fn tree_field_down(id : view::NodeId, x : Double, y : Double, at : Double, pressed_node? : view::NodeId) -> Bool {
-  guard tree_fields.get(id) is Some(tf) else { return false }
+  guard tree_fields.get(id) is Some(tf) && !tf.is_disabled() else { return false }
   // (a point its caret was to be put at as it is laid out (Field::pick_at): this press after it)
   tf.st.pick_wait = Option::None
   (tf.hold_off)()
@@ -1164,6 +1246,10 @@ fn caret_at_end(st : EditorState, t : Double) -> Unit {
 /// it by words, the press its own from here (what holds it takes nothing over).
 fn tree_field_held(id : view::NodeId) -> Unit {
   guard tree_fields.get(id) is Some(tf) else { return }
+  if tf.is_disabled() {
+    tree_field_let_go(id, 0.0, 0.0, false)
+    return
+  }
   // (the press still its: the tree's hold on its node, none called off since however it was (the window behind, a
   // second finger, taken over, its node taking no press); else nothing of it kept)
   let still_pressed = match tf.pressed_node {
@@ -1200,7 +1286,7 @@ fn tree_field_held(id : view::NodeId) -> Unit {
 fn tree_field_handle_hit(x : Double, y : Double) -> Option[(view::NodeId, TreeField, Int, Double)] {
   let c = g()
   guard tree_said_ids.get(c.focus_allowed()) is Some(id) else { return Option::None }
-  guard tree_fields.get(id) is Some(tf) else { return Option::None }
+  guard tree_fields.get(id) is Some(tf) && !tf.is_disabled() else { return Option::None }
   let st = tf.st
   guard st.local_point(x, y) is Some((lx, ly)) else { return Option::None }
   let which = st.on_sel_handle(lx, ly)
@@ -1322,7 +1408,7 @@ fn tree_field_moved(id : view::NodeId, x : Double, y : Double, at : Double, more
 /// again); a second tap soon after the first and near it, the word there picked (Compose's double tap); else the caret
 /// where it went down, its handle under it where it holds words. Nothing where it took the press otherwise.
 fn tree_field_tapped(id : view::NodeId) -> Unit {
-  guard tree_fields.get(id) is Some(tf) else { return }
+  guard tree_fields.get(id) is Some(tf) && !tf.is_disabled() else { return }
   guard !tf.editing && !tf.strayed && tf.down is Some((x, y)) else { return }
   (tf.hold_off)()
   let c = g()
@@ -1577,7 +1663,7 @@ fn tree_fields_pointed(over : Option[view::NodeId]) -> Unit {
 /// thumb as drawn (scroll_bar_grab round it), that thumb held as an old view's is (Ctx::bar_press), the press its own
 /// from here. Whether it was.
 fn tree_field_bar_down(id : view::NodeId, x : Double, y : Double, at : Double) -> Bool {
-  guard pointing() is Pointing::Mouse && tree_fields.get(id) is Some(tf) else { return false }
+  guard pointing() is Pointing::Mouse && tree_fields.get(id) is Some(tf) && !tf.is_disabled() else { return false }
   let c = g()
   guard c.bar_drawn(tree_said_id(id)) is Some(b) else { return false }
   // (its thumb a target only as it is drawn at all, as an old view's is only where it shows: Ctx::paint_bar's)
@@ -1664,6 +1750,9 @@ fn tree_field_asked(id : view::NodeId, action : view::Action) -> Bool {
   guard tree_fields.get(id) is Some(tf) else { return false }
   match action {
     .SetText(t) => {
+      if tf.is_disabled() {
+        return false
+      }
       let st = tf.st
       st.ime_let_go_owed()
       st.anchor = 0
@@ -1753,7 +1842,7 @@ fn tree_fields_pasting(now : Double) -> Unit {
         if doc_surface_hook_apply_clipboard(pid, got) {
           return
         }
-        guard tree_said_ids.get(pid) is Some(id) && tree_fields.get(id) is Some(tf) else { return }
+        guard tree_said_ids.get(pid) is Some(id) && tree_fields.get(id) is Some(tf) && !tf.is_disabled() else { return }
         match (tf.files, got.files, got.picture) {
           (Some(told), fs, _) if fs.length() >= 1 => told(fs)
           (Some(told), arr_1, Png(png)) if arr_1.length() == 0 => told([(pasted_picture_name, png)])

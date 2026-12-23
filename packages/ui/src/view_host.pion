@@ -14182,6 +14182,9 @@ fn Ctx::island_said(self : Ctx) -> Option[view::NodeId] {
 /// The facts of a key with the focus on `focus` (view_key's, as the keymap matches it): in a field, `Field`, and
 /// `FieldEmpty` where nothing is written in it.
 fn view_key_editor(c : Ctx, focus : Int) -> (Option[EditorState], Bool) {
+  if tree_field_disabled_said(focus) {
+    return (Option::None, false)
+  }
   match tree_said_ids.get(focus) {
     Some(nid) =>
     match tree_fields.get(nid) {
@@ -16378,7 +16381,7 @@ fn view_tab_ours(c : Ctx, mods : Int) -> Bool {
     return false
   }
   match c.editors.get(focus) {
-    Some(st) => !(mods == 0 && st.leaves.contains(key_tab))
+    Some(st) => tree_field_disabled_said(focus) || !(mods == 0 && st.leaves.contains(key_tab))
     Option::None => true
   }
 }
