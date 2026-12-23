@@ -301,6 +301,84 @@ test "gate 3: words_over_faults catches sibling text overlap and unclipped overf
   t_bad.dispose()
 }
 
+test "gate 3: words moved from where they are laid in a box that draws nothing overflow nothing; past a box that is seen, or laid past their own, they do" {
+  // A figure's marks moved up to its start and the line in them moved back: drawn where it is to be, laid in its room.
+  let faults = fn(seen : (view::View) -> Unit, laid : Double) -> Array[String] {
+    let t = Tester::tree(w=300.0, h=100.0, fn(root : view::View) {
+      let _ = root.box(fn(marks : view::View) {
+        let _ = marks.width(120.0).height(30.0)
+        seen(marks)
+        let _ = marks.moved_by(fn(_w : Double, _h : Double, _t : Double) { (-12.0, 0.0) }, fn(_w : Double, _h : Double) { -1.0 })
+        let _ = marks.box(fn(line : view::View) {
+          let _ = line.words("18,420", look=view::words_plain).width(laid).height(20.0)
+          let _ = line.moved_by(fn(_w : Double, _h : Double, _t : Double) { (12.0, 0.0) }, fn(_w : Double, _h : Double) { -1.0 })
+        })
+      })
+    })
+    let out = t.words_over_faults()
+    t.dispose()
+    out
+  }
+  let bare = fn(_v : view::View) { () }
+  let moved = faults(bare, 120.0)
+  debug_assert(moved.length() == 0, "words laid in their box and moved in it are said: \{moved.join(" | ")}")
+  debug_assert(any_fault_prefix(faults(bare, 160.0), "words_over:"), "words laid past their box are not said")
+  // Each way a box may be seen, one at a time.
+  let grey = rgba(230, 230, 230, 255)
+  let seen : Array[(String, (view::View) -> Unit)] = [
+    ("a ground", fn(v) { let _ = v.ground(grey) }),
+    ("a ground laid over", fn(v) { let _ = v.ground_over(grey) }),
+    ("a gradient", fn(v) { let _ = v.gradient(view::Live::Is(Some(paint::linear_gradient(from=grey, to=rgba(0, 0, 0, 0))))) }),
+    ("an edge", fn(v) { let _ = v.edge((1.0, grey)) }),
+    ("a ring", fn(v) { let _ = v.ring((2.0, 1.0, grey)) }),
+    ("a shadow", fn(v) { let _ = v.shadow((8.0, 2.0, grey)) }),
+    ("shadows", fn(v) { let _ = v.shadows([paint::drop_shadow(color=grey, dy=2.0, blur=4.0)]) }),
+    ("inset shadows", fn(v) { let _ = v.inset_shadows([paint::inset_shadow(color=grey, dy=1.0, blur=2.0)]) }),
+    ("a blur", fn(v) { let _ = v.blur(6.0) }),
+    ("rects", fn(v) { let _ = v.rects([paint::rect(0.0, 0.0, 120.0, 30.0, color=grey)]) }),
+    ("lines", fn(v) { let _ = v.lines([paint::line([(0.0, 0.0), (120.0, 0.0)], width=1.0, color=grey)]) }),
+  ]
+  for one in seen {
+    debug_assert(any_fault_prefix(faults(one.1, 120.0), "words_over:"), "words drawn past a box seen by \{one.0} are not said")
+  }
+}
+
+test "gate 3: words moved in a box that draws nothing are held to the box round it that is seen; words made larger are not only moved" {
+  let grey = rgba(230, 230, 230, 255)
+  // A card, a box in it that draws nothing, words in that moved by `dx`; the card seen or not, cut or not.
+  let faults = fn(dx : Double, scale : Double, card : (view::View) -> Unit) -> Array[String] {
+    let t = Tester::tree(w=300.0, h=100.0, fn(root : view::View) {
+      let _ = root.box(fn(c : view::View) {
+        let _ = c.width(120.0).height(30.0).margin((40.0, 20.0, 0.0, 0.0))
+        card(c)
+        c.box(fn(bare : view::View) {
+          let _ = bare.width(60.0).height(30.0)
+          let _ = bare.box(fn(line : view::View) {
+            let _ = line.words("18,420", look=view::words_plain).width(60.0).height(20.0)
+            if dx != 0.0 {
+              let _ = line.moved_by(fn(_w : Double, _h : Double, _t : Double) { (dx, 0.0) }, fn(_w : Double, _h : Double) { -1.0 })
+            }
+            if scale != 1.0 {
+              let _ = line.scale(scale)
+            }
+          })
+        })
+      })
+    })
+    let out = t.words_over_faults()
+    t.dispose()
+    out
+  }
+  let seen = fn(v : view::View) { let _ = v.ground(grey) }
+  let within = faults(40.0, 1.0, seen)
+  debug_assert(within.length() == 0, "words moved within the card are said: \{within.join(" | ")}")
+  debug_assert(any_fault_prefix(faults(90.0, 1.0, seen), "words_over:"), "words moved out of the card are not said")
+  debug_assert(any_fault_prefix(faults(-30.0, 1.0, seen), "words_over:"), "words moved out over the card's start are not said")
+  debug_assert(faults(90.0, 1.0, fn(_v) { () }).length() == 0, "words past a card nobody sees are said")
+  debug_assert(faults(90.0, 1.0, fn(v) { let _ = v.ground(grey).clips(true) }).length() == 0, "words the card cuts are said")
+  debug_assert(any_fault_prefix(faults(0.0, 1.5, fn(_v) { () }), "words_over:"), "words made larger than their box are not said")
+}
+
 test "gate 7: first_line_faults catches centered icon beside multi-line text and passes first-line aligned icon" {
   // Positive: icon aligned to top/first line beside a 2-line column
   let t_ok = Tester::tree(fn(root : view::View) {
