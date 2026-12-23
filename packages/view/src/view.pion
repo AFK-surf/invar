@@ -5521,8 +5521,9 @@ fn View::bind_is_begin(self : View, prop : Prop, loc : String) -> Int {
   if prop_replacing_now.v.length() != 0 && self.prop_replacing(prop.ord()) {
     return 0
   }
-  // (a direction is said of what it holds, as a context is: a node of no box takes it, and it makes no box its own)
-  if !(prop is Prop::Dir) && !self.mark_structure_own() {
+  // (a direction is said of what it holds, as a context is: a node of no box takes it, and it makes no box its own.
+  // Nor does the box following the direction it reads in, which nobody said of it: a structure's bare box stays bare)
+  if !(prop is Prop::Dir) && !(prop is Prop::BoxDir) && !self.mark_structure_own() {
     self.slot_said(prop.to_string(), loc)
     return 0
   }
@@ -5790,7 +5791,7 @@ fn View::bind_by_enter(self : View, n : Node, prop : Prop, loc : String) -> Bool
   if prop_replacing_now.v.length() != 0 && self.prop_replacing(prop.ord()) {
     return false
   }
-  if !(prop is Prop::Dir) && !self.mark_structure_own() {
+  if !(prop is Prop::Dir) && !(prop is Prop::BoxDir) && !self.mark_structure_own() {
     self.slot_said(prop.to_string(), loc)
     return false
   }
