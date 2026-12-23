@@ -1,0 +1,25 @@
+test "first strong: digits, punctuation, combining marks and emoji have no default" {
+  for s in ["", "123", "١٢٣", "…\u{301}😀", "\r\n\u{2029}", "\u{202B}1\u{202C}"] {
+    debug_assert(first_strong_rtl(s) is None, "no strong character in \{s}")
+  }
+}
+
+test "first strong: the first L, R or AL wins" {
+  for s in ["123Aאב", "?!z", "🙂中א", "\u{200E}س", "\u{10400}א"] {
+    debug_assert(first_strong_rtl(s) == Some(false), "LTR \{s}")
+  }
+  for s in ["123אבA", "١٢سA", "\u{200F}a", "\u{61C}a", "\u{1E900}a"] {
+    debug_assert(first_strong_rtl(s) == Some(true), "RTL \{s}")
+  }
+}
+
+test "first strong: skip nested isolates and reset them at each paragraph" {
+  debug_assert(first_strong_rtl("\u{2067}א\u{2066}A\u{2069}س\u{2069}B") == Some(false), "nested")
+  debug_assert(first_strong_rtl("\u{2069}\u{2068}A\u{2069}א") == Some(true), "stray PDI and FSI")
+  debug_assert(first_strong_rtl("\u{2066}Aא") is None, "unclosed")
+  debug_assert(first_strong_rtl("123\n\nא") == Some(true), "skip neutral paragraphs")
+  for sep in ["\r", "\n", "\u{85}", "\u{2029}"] {
+    debug_assert(first_strong_rtl("\u{2068}A\u{2066}x" + sep + "א") == Some(true), "reset both isolates")
+  }
+  debug_assert(first_strong_rtl("\u{2066}A\u{2028}א") is None, "line separator keeps the isolate")
+}

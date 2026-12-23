@@ -8,9 +8,8 @@ import "collections"
 // moved to 00_init_order.pion: bidi_data, bidi_table_once
 
 ///|
-/// The Bidi_Class table, decoded from bidi_data the first time it is asked for and kept: only a text with a
-/// character that may read right to left (bidi_mixed's may_be_bidi) or a Bidi made outright asks for it, so a program
-/// showing none never decodes it.
+/// The shared Bidi_Class table, decoded once on demand. An ASCII prefix that
+/// settles first_strong_rtl never needs the table.
 fn bidi_table() -> RangeTable {
   let slot = bidi_table_once.lock()
   let t = match slot {
@@ -131,6 +130,47 @@ fn first_strong(cls : FixedArray[Int], a : Int, b : Int) -> Int {
     }
   }
   -1
+}
+
+///|
+/// The first strong character outside isolates in the whole string. Returns
+/// Some(true) for R or AL, Some(false) for L, and None if none is found.
+/// Neutral paragraphs are skipped. Each paragraph starts outside any isolate.
+pub fn first_strong_rtl(s : String) -> Option[Bool] {
+  let n = s.length()
+  let mut i = 0
+  // Only letters are strong in ASCII. No isolate can start in this prefix.
+  while i < n {
+    let b = s.code_unit_at(i)
+    if b >= 0x80 { break }
+    if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) { return Some(false) }
+    i += 1
+  }
+  if i == n { return None }
+  let table = bidi_table()
+  let mut depth = 0
+  while i < n {
+    let b = s.code_unit_at(i)
+    let t = if b < 0x80 {
+      i += 1
+      table.low[b]
+    } else {
+      let packed = utf8_decode_nonascii(s, i, n, b)
+      i += packed & 7
+      table.get(packed >> 3)
+    }
+    if t == B_B {
+      depth = 0
+    } else if is_isolate_initiator(t) {
+      depth += 1
+    } else if t == B_PDI && depth > 0 {
+      depth -= 1
+    } else if depth == 0 {
+      if t == B_L { return Some(false) }
+      if t == B_R || t == B_AL { return Some(true) }
+    }
+  }
+  None
 }
 
 ///|
