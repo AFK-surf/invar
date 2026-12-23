@@ -333,10 +333,15 @@ test "apply-win happy path: file-level swap preserves unrelated user files and c
   let zip_sha = updater_sys::file_sha256(zip_path).unwrap_or("")
   debug_assert(zip_sha.length() == 64, "zip sha256 computed")
 
+  let stop_file = join_path(root, "mock_launcher.stop")
+  let done_file = join_path(root, "mock_launcher.done")
   let launcher = join_path(root, "mock_launcher.sh")
   let script = "#!/bin/sh\n" +
+  "stop='" + stop_file + "'\n" +
+  "done_f='" + done_file + "'\n" +
+  "trap ': > \"$done_f\"' EXIT\n" +
   "printf '{\"build\":%s,\"pid\":%s,\"nonce\":\"%s\",\"recordedAt\":1000}\\n' \"$INVAR_UPDATER_BUILD\" \"$$\" \"$INVAR_UPDATER_NONCE\" > \"$INVAR_UPDATER_STATE_DIR/health.json\"\n" +
-  "sleep 0.3\n"
+  "i=0; while [ ! -f \"$stop\" ] && [ \"$i\" -lt 200 ]; do sleep 0.01; i=$((i + 1)); done\n"
   debug_assert(updater_sys::write_text_atomic(launcher, script), "write launcher")
   debug_assert(updater_sys::set_exec(launcher), "chmod launcher")
 
@@ -371,7 +376,15 @@ test "apply-win happy path: file-level swap preserves unrelated user files and c
     }
     _ => debug_assert(false, "state.json should load cleanly")
   }
-  let _ = updater_sys::sleep_ms(350L)
+  let _ = updater_sys::write_text_atomic(stop_file, "1")
+  if rc == 0 || updater_sys::exists(join_path(state_dir, "health.json")) {
+    for _ in 0..<400 {
+      if updater_sys::exists(done_file) {
+        break
+      }
+      updater_sys::sleep_ms(5L)
+    }
+  }
   let _ = updater_sys::rm_rf(root)
 }
 
@@ -661,10 +674,15 @@ test "apply-mac happy path with --skip-bundle-check" {
   let _ = updater_sys::write_text_atomic(join_path(target_app, "ver.txt"), "500")
   let _ = updater_sys::write_text_atomic(join_path(staged_app, "ver.txt"), "501")
 
+  let stop_file = join_path(root, "mac_launch.stop")
+  let done_file = join_path(root, "mac_launch.done")
   let launcher = join_path(root, "mac_launch.sh")
   let script = "#!/bin/sh\n" +
+  "stop='" + stop_file + "'\n" +
+  "done_f='" + done_file + "'\n" +
+  "trap ': > \"$done_f\"' EXIT\n" +
   "printf '{\"build\":%s,\"pid\":%s,\"nonce\":\"%s\",\"recordedAt\":2000}\\n' \"$INVAR_UPDATER_BUILD\" \"$$\" \"$INVAR_UPDATER_NONCE\" > \"$INVAR_UPDATER_STATE_DIR/health.json\"\n" +
-  "sleep 0.3\n"
+  "i=0; while [ ! -f \"$stop\" ] && [ \"$i\" -lt 200 ]; do sleep 0.01; i=$((i + 1)); done\n"
   let _ = updater_sys::write_text_atomic(launcher, script)
   let _ = updater_sys::set_exec(launcher)
 
@@ -681,7 +699,15 @@ test "apply-mac happy path with --skip-bundle-check" {
   ])
   debug_assert(rc == 0, "apply-mac happy path exited 0")
   debug_assert(updater_sys::read_file_text(join_path(target_app, "ver.txt")).unwrap_or("") == "501", "target_app swapped to 501")
-  let _ = updater_sys::sleep_ms(350L)
+  let _ = updater_sys::write_text_atomic(stop_file, "1")
+  if rc == 0 || updater_sys::exists(join_path(state_dir, "health.json")) {
+    for _ in 0..<400 {
+      if updater_sys::exists(done_file) {
+        break
+      }
+      updater_sys::sleep_ms(5L)
+    }
+  }
   let _ = updater_sys::rm_rf(root)
 }
 
