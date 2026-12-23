@@ -380,6 +380,7 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   unseen_press_hold.v = false
   untracked_read_hold.v = false
   unnamed_press_hold.v = false
+  unnamed_press_looked.v = false
   scroll_each_hold_limit.v = 0
   effect_in_view_hold.v = false
   words_beside_hold.v = false
@@ -1043,6 +1044,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
   unseen_press_hold.v = unseen_press_held
   untracked_read_hold.v = untracked_read_held
   unnamed_press_hold.v = unnamed_press_held
+  unnamed_press_looked.v = false
   scroll_each_hold_limit.v = scroll_each_limit
   effect_in_view_hold.v = effect_in_view_held
   words_beside_hold.v = words_beside_held

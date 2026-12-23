@@ -292,12 +292,31 @@ fn Tester::hold_untracked_read(self : Tester) -> Unit {
 }
 
 ///|
+/// Looked at once as the screen comes to rest, and again only after something of it may have changed: a frame that was
+/// not quiet (Tester::quiet_frames: something came, was built or is left to paint), not at rest, or drawn by a cycle;
+/// or what a point hits was said to change (Tree::hits_said: a press put on or let in again asks for no paint), or the
+/// tree is another.
 fn Tester::hold_unnamed_press_said(self : Tester) -> Option[String] {
-  if !unnamed_press_hold.v || !g().frame_rest || self.fake.wanted() || posted_left() != "" {
+  let c = g()
+  let rests = c.frame_rest && !self.fake.wanted() && posted_left() == ""
+  let at = match view_tree() {
+    Some(tree) => (tree.phys_id(), tree.hits_said())
+    Option::None => (-1, -1)
+  }
+  if self.quiet_frames == 0 || !rests || c.cycling || looks_own.cycling || at != unnamed_press_at.v {
+    unnamed_press_looked.v = false
+  }
+  if !unnamed_press_hold.v || !rests {
+    return Option::None
+  }
+  if unnamed_press_looked.v {
+    shadow_skipped("hold_unnamed_press", self.fake.time, [], fn() { self.unnamed_press_faults() })
     return Option::None
   }
   let faults = self.unnamed_press_faults()
   if faults.is_empty() {
+    unnamed_press_looked.v = true
+    unnamed_press_at.v = at
     Option::None
   } else {
     Some("unnamed interactive node found at rest on a frame drawn at \{self.fake.time.to_string()}, the Tester made at \{looks_made_at.v}:\n" +

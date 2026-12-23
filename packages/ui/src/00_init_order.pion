@@ -3121,6 +3121,14 @@ let untracked_read_hold : signals::Ref[Bool] = signals::ref_new(false)
 // invar-process-global: process-wide shared runtime state
 let unnamed_press_hold : signals::Ref[Bool] = signals::ref_new(false)
 
+// (whether what a press lands on was looked at since anything changed, and all of it named: hold_unnamed_press_said)
+// invar-process-global: FakeHost / Tester / benchmark harness state
+let unnamed_press_looked : signals::Ref[Bool] = signals::ref_new(false)
+
+// (the tree it was looked at in, and how many times what a point hits there was said to change by then)
+// invar-process-global: FakeHost / Tester / benchmark harness state
+let unnamed_press_at : signals::Ref[(Int, Int)] = signals::ref_new((-1, -1))
+
 // invar-process-global: process-wide shared runtime state
 let scroll_each_hold_limit : signals::Ref[Int] = signals::ref_new(0)
 

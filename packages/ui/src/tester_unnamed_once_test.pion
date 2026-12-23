@@ -1,0 +1,111 @@
+import "view"
+import "signals"
+
+// hold_unnamed_press_said: a screen at rest is looked at once for what is pressed and has no name, and again as soon as
+// anything of it may have changed, by a signal or by the clock alone.
+
+///|
+/// A button that says `name`, its words fading out for 100 ms from `from` on (never, below 0). What it finds is asked
+/// for here, not left to stop the test.
+fn unnamed_once_tree(name : signals::Signal[String], from : signals::Signal[Double]) -> Tester {
+  Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.width(80.0).height(40.0).on_press(fn() { () }) |> ignore
+      b.box(fn(w : view::View) {
+        w.words(fn() { name.get() }).alpha(fn() {
+          let at = from.get()
+          let now = w.drawn_while(fn(now) { at >= 0.0 && now < at + 100.0 })
+          if at < 0.0 { 1.0 } else { 1.0 - dclamp((now - at) / 100.0, 0.0, 1.0) }
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, unnamed_press_held=false)
+}
+
+///|
+fn unnamed_once_asked(t : Tester) -> Option[String] {
+  unnamed_press_hold.v = true
+  let said = t.hold_unnamed_press_said()
+  unnamed_press_hold.v = false
+  said
+}
+
+///|
+/// Whether the next `n` frames, each asked, say nothing: how many of them were looked at.
+fn unnamed_once_quiet(t : Tester, n : Int) -> Int {
+  let mut looks = 0
+  for _ in 0..<n {
+    t.frame(ms=16.0)
+    let kept = unnamed_press_looked.v
+    debug_assert(unnamed_once_asked(t) is None, "all named at \{t.time()}")
+    if unnamed_press_looked.v && !kept { looks += 1 }
+  }
+  looks
+}
+
+test "unnamed press: a screen at rest is looked at once, and again as what it says changes" {
+  let name = signals::signal("Save")
+  let t = unnamed_once_tree(name, signals::signal(-1.0))
+  unnamed_once_quiet(t, 3) |> ignore
+  debug_assert(unnamed_press_looked.v && unnamed_once_quiet(t, 6) == 0, "looked at as it came to rest, not again")
+  // (a shadow run looks all the same, and finds what was kept)
+  let was = shadow_on.v
+  shadow_on.v = 1
+  unnamed_once_quiet(t, 2) |> ignore
+  shadow_on.v = was
+  name.set("")
+  t.frame(ms=16.0)
+  debug_assert(unnamed_once_asked(t) is Some(_), "its name gone, though all was named as last looked at")
+  t.frame(ms=16.0)
+  debug_assert(unnamed_once_asked(t) is Some(_), "and still: what is found is never kept as looked at")
+  t.dispose()
+}
+
+test "unnamed press: words the clock alone fades out are found gone as they come to rest" {
+  let from = signals::signal(-1.0)
+  let t = unnamed_once_tree(signals::signal("Save"), from)
+  unnamed_once_quiet(t, 4) |> ignore
+  debug_assert(unnamed_press_looked.v, "at rest, looked at")
+  from.set(t.time())
+  let mut quiet = 0
+  for _ in 0..<5 {
+    t.frame(ms=16.0)
+    if t.quiet_frames > 0 { quiet += 1 }
+    debug_assert(unnamed_once_asked(t) is None && !unnamed_press_looked.v, "on its way: not judged, nothing kept, at \{t.time()}")
+  }
+  debug_assert(quiet > 0, "its frames are quiet: only the clock moves it")
+  let _ = t.frames(4, ms=16.0)
+  debug_assert(t.at_rest() && unnamed_once_asked(t) is Some(_), "faded out: found")
+  t.dispose()
+}
+
+test "unnamed press: a press put on, or let in again, with nothing told to draw is found on the next frame" {
+  // (0 a press put on a box, 1 one's presses let in again, 2 those of what holds one)
+  for how in 0..<3 {
+    let kept : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.width(80.0).height(40.0)
+        if how == 1 {
+          b.on_press(fn() { () }).presses(false)
+        }
+        if how == 2 {
+          b.presses(false)
+          b.box(fn(k : view::View) { k.width(40.0).height(20.0).on_press(fn() { () }) |> ignore })
+        }
+        kept.v = Some(b)
+      })
+    }, unnamed_press_held=false)
+    unnamed_once_quiet(t, 5) |> ignore
+    debug_assert(unnamed_press_looked.v, "way \{how}: at rest, looked at")
+    guard kept.v is Some(b) else { panic("the box") }
+    if how == 0 {
+      b.on_press(fn() { () }) |> ignore
+    } else {
+      b.presses(true) |> ignore
+    }
+    t.frame(ms=16.0)
+    debug_assert(unnamed_once_asked(t) is Some(_), "way \{how}: found, the frame quiet \{t.quiet_frames}")
+    t.dispose()
+  }
+}
