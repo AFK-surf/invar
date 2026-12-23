@@ -700,6 +700,17 @@ pub fn Bidi::line_levels(self : Bidi, start : Int, end : Int) -> FixedArray[Int]
 }
 
 ///|
+/// The code units `from` until `to` are shown as something that is not their text (a field's inline replacement): left to
+/// right where the text round them puts it, on every line, whatever they are themselves (a space at its line's end, a tab:
+/// line_levels would give them their paragraph's level).
+pub fn Bidi::keep_ltr(self : Bidi, from : Int, to : Int) -> Unit {
+  for k in from..<to {
+    self.levels[k] = self.levels[k] + self.levels[k] % 2
+    self.classes[k] = B_L
+  }
+}
+
+///|
 /// Whether any level is above 0 (else every line reads left to right, in logical order).
 pub fn Bidi::is_mixed(self : Bidi) -> Bool {
   self.mixed
