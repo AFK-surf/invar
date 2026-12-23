@@ -291,8 +291,16 @@ export function attachHostBridge(rt, perfHooks = {}) {
   const a11yKeyPassthrough = new WeakSet();
   let a11ySyncingFocus = false;
   let lastA11yFocusId = "0";
+  const A11Y_GEOM_DEBOUNCE_MS = 250;
+  const A11Y_GEOM_MAX_WAIT_MS = 1000;
+  const a11yNow = () =>
+    typeof performance !== "undefined" && typeof performance.now === "function"
+      ? performance.now()
+      : Date.now();
   const pendingA11yGeom = new Set();
   let a11yGeomTimer = null;
+  let a11yGeomFirstAt = null;
+  let a11yGeomDueAt = 0;
 
   function ensureA11yRoot() {
     if (a11yEl && a11yEl.isConnected) return a11yEl;
@@ -301,7 +309,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
     a11yEl.id = "a11y";
     a11yEl.setAttribute("role", "application");
     a11yEl.setAttribute("aria-label", "Invar Application");
-    a11yEl.style.cssText = "position:fixed;inset:0;pointer-events:none;overflow:hidden;opacity:0;z-index:1;";
+    a11yEl.style.cssText = "position:fixed;inset:0;pointer-events:none;overflow:hidden;opacity:0;z-index:1;contain:strict;";
     if (!a11yEl.isConnected) document.body.appendChild(a11yEl);
     return a11yEl;
   }
@@ -322,12 +330,28 @@ export function attachHostBridge(rt, perfHooks = {}) {
   }
 
   function absA11yCoords(node) {
+    if (!node || node.id === "0") return { x: 0, y: 0 };
     let x = node.x;
     let y = node.y;
-    const seen = new Set([node.id]);
     let pid = node.parent;
-    while (pid && pid !== "0" && !seen.has(pid)) {
-      seen.add(pid);
+    let steps = 0;
+    while (pid && pid !== "0") {
+      if (steps >= 64 || pid === node.id) {
+        let sx = node.x;
+        let sy = node.y;
+        const seen = new Set([node.id]);
+        let spid = node.parent;
+        while (spid && spid !== "0" && !seen.has(spid)) {
+          seen.add(spid);
+          const sp = a11yNodes.get(spid);
+          if (!sp) break;
+          sx += sp.x;
+          sy += sp.y;
+          spid = sp.parent;
+        }
+        return { x: sx, y: sy };
+      }
+      steps++;
       const p = a11yNodes.get(pid);
       if (!p) break;
       x += p.x;
@@ -337,54 +361,102 @@ export function attachHostBridge(rt, perfHooks = {}) {
     return { x, y };
   }
 
-  function applyA11yGeometry(el, node) {
-    const abs = absA11yCoords(node);
+  function cancelA11yGeomTimer() {
+    if (a11yGeomTimer !== null) {
+      clearTimeout(a11yGeomTimer);
+      a11yGeomTimer = null;
+    }
+    a11yGeomFirstAt = null;
+    a11yGeomDueAt = 0;
+  }
+
+  function applyA11yGeometry(el, node, absX, absY) {
+    const last = node._last;
+    if (
+      last &&
+      last.appliedEl === el &&
+      last.absX === absX &&
+      last.absY === absY &&
+      last.w === node.w &&
+      last.h === node.h
+    ) {
+      last.x = node.x;
+      last.y = node.y;
+      return;
+    }
     el.style.cssText =
-      `position:fixed;left:${abs.x}px;top:${abs.y}px;width:${node.w}px;height:${node.h}px;` +
+      `position:fixed;left:${absX}px;top:${absY}px;width:${node.w}px;height:${node.h}px;` +
       "margin:0;padding:0;border:0;background:transparent;pointer-events:none;";
-    if (node._last) {
-      node._last.x = node.x;
-      node._last.y = node.y;
-      node._last.w = node.w;
-      node._last.h = node.h;
-      node._last.absX = abs.x;
-      node._last.absY = abs.y;
+    if (last) {
+      last.x = node.x;
+      last.y = node.y;
+      last.w = node.w;
+      last.h = node.h;
+      last.absX = absX;
+      last.absY = absY;
+      last.appliedEl = el;
+    }
+  }
+
+  function applyA11yGeometrySubtree(rootNode, seen, clearPending) {
+    if (!rootNode || seen.has(rootNode.id)) return;
+    const rootAbs = absA11yCoords(rootNode);
+    const stack = [rootNode, rootAbs.x, rootAbs.y];
+    while (stack.length) {
+      const absY = stack.pop();
+      const absX = stack.pop();
+      const n = stack.pop();
+      if (!n || seen.has(n.id)) continue;
+      seen.add(n.id);
+      if (clearPending) pendingA11yGeom.delete(n.id);
+      if (n.el) applyA11yGeometry(n.el, n, absX, absY);
+      if (n.kids) {
+        for (let i = n.kids.length - 1; i >= 0; i--) {
+          const c = a11yNodes.get(n.kids[i]);
+          if (c && !seen.has(c.id)) {
+            stack.push(c, absX + c.x, absY + c.y);
+          }
+        }
+      }
     }
   }
 
   // Place `node` and every mirrored descendant now: children are positioned
   // relative to their parent, so moving a parent moves its whole subtree.
   function applyA11yGeometryDeep(node) {
-    const stack = [node];
-    const seen = new Set();
-    while (stack.length) {
-      const n = stack.pop();
-      if (!n || seen.has(n.id)) continue;
-      seen.add(n.id);
-      pendingA11yGeom.delete(n.id);
-      if (n.el) applyA11yGeometry(n.el, n);
-      if (n.kids) for (const k of n.kids) stack.push(a11yNodes.get(k));
-    }
+    applyA11yGeometrySubtree(node, new Set(), true);
+    if (pendingA11yGeom.size === 0) cancelA11yGeomTimer();
   }
 
   function flushA11yGeom() {
     a11yGeomTimer = null;
-    for (const id of pendingA11yGeom) {
-      const n = a11yNodes.get(id);
-      if (n && n.el) applyA11yGeometry(n.el, n);
-    }
+    a11yGeomFirstAt = null;
+    a11yGeomDueAt = 0;
+    if (!pendingA11yGeom.size) return;
+    const roots = Array.from(pendingA11yGeom);
     pendingA11yGeom.clear();
+    const seen = new Set();
+    for (let i = 0; i < roots.length; i++) {
+      const n = a11yNodes.get(roots[i]);
+      if (n) applyA11yGeometrySubtree(n, seen, false);
+    }
   }
 
   function scheduleA11yGeom(id) {
     pendingA11yGeom.add(id);
-    const n = a11yNodes.get(id);
-    if (n && n.kids && n.kids.length) {
-      for (const k of n.kids) scheduleA11yGeom(k);
+    const now = a11yNow();
+    if (a11yGeomFirstAt === null || now < a11yGeomFirstAt) {
+      a11yGeomFirstAt = now;
     }
-    if (a11yGeomTimer === null) {
-      a11yGeomTimer = setTimeout(flushA11yGeom, 200);
+    const remain = Math.max(0, A11Y_GEOM_MAX_WAIT_MS - (now - a11yGeomFirstAt));
+    const delay = Math.min(A11Y_GEOM_DEBOUNCE_MS, remain);
+    const targetAt = now + delay;
+    if (a11yGeomTimer !== null) {
+      if (targetAt === a11yGeomDueAt || a11yGeomDueAt <= now) return;
+      clearTimeout(a11yGeomTimer);
     }
+    a11yGeomDueAt = targetAt;
+    a11yGeomTimer = setTimeout(flushA11yGeom, delay);
   }
 
   function syncA11yElement(node, root, structuralChanged) {
@@ -666,6 +738,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
       h: last ? last.h : node.h,
       absX: last ? last.absX : abs.x,
       absY: last ? last.absY : abs.y,
+      appliedEl: last ? last.appliedEl : null,
     };
 
     if (geomChanged) {
@@ -834,10 +907,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
 
     let structuralChanged = full;
     if (full) {
-      if (a11yGeomTimer !== null) {
-        clearTimeout(a11yGeomTimer);
-        a11yGeomTimer = null;
-      }
+      cancelA11yGeomTimer();
       pendingA11yGeom.clear();
       for (const n of a11yNodes.values()) {
         if (n.el && n.el.parentNode) n.el.parentNode.removeChild(n.el);
@@ -873,11 +943,15 @@ export function attachHostBridge(rt, perfHooks = {}) {
       a11yNodes.set(n.id, n);
     }
 
+    const reparented = [];
     for (let i = 0; i < batch.length; i++) {
       const n = batch[i];
       for (const k of n.kids) {
         const c = a11yNodes.get(k);
-        if (c) c.parent = n.id;
+        if (c && c.parent !== n.id) {
+          c.parent = n.id;
+          if (!full) reparented.push(k);
+        }
       }
     }
 
@@ -893,6 +967,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
         for (const c of gone.kids) letGo.push(c);
       }
     }
+    if (pendingA11yGeom.size === 0) cancelA11yGeomTimer();
 
     let anySemanticOrStruct = structuralChanged;
     // Parents whose children must be mounted again: all of the batch on a
@@ -927,6 +1002,15 @@ export function attachHostBridge(rt, perfHooks = {}) {
         if (at !== c.el) parentEl.insertBefore(c.el, at);
         pos++;
       }
+    }
+
+    if (reparented.length) {
+      const seen = new Set();
+      for (let i = 0; i < reparented.length; i++) {
+        const c = a11yNodes.get(reparented[i]);
+        if (c) applyA11yGeometrySubtree(c, seen, true);
+      }
+      if (pendingA11yGeom.size === 0) cancelA11yGeomTimer();
     }
 
     if (anySemanticOrStruct) {
