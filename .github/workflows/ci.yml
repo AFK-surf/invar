@@ -1608,7 +1608,8 @@ jobs:
             else
               IOS_HOST_ARGS+=(--incremental)
             fi
-            INVAR_NATIVE_RECORD=0 INVAR_IOS_CC_JOBS=2 bash scripts/check-ios-host.sh "${IOS_HOST_ARGS[@]}"
+            # Run 1s of the fixed-seed gpu3d executor fuzz on 10x macOS; linux-native and local runs keep the 10s default.
+            INVAR_NATIVE_RECORD=0 INVAR_IOS_CC_JOBS=2 GPU3D_FUZZ_SECS=1 bash scripts/check-ios-host.sh "${IOS_HOST_ARGS[@]}"
           ) > "${{ runner.temp }}/ci-logs/apple-native.log" 2>&1 &
           PID_APPLE=$!
 

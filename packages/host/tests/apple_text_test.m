@@ -584,7 +584,17 @@ static void shape_parity_fonts(void) {
   ];
   int styles[] = {0, 1, 2, 4, 8, 32, 64, 128, 32 | 128};
   int checked = 0;
-  double got[4 * 512], want[4 * 512];
+  double got[4 * 512];
+  // Cache shape_line_ref per corpus entry across cold/warm pass=0..1 (no face change or keys_sweep between passes).
+  NSUInteger n_corpus = corpus.count;
+  double *ref_want = malloc(n_corpus * 4 * 512 * sizeof(double));
+  int32_t *ref_k = calloc(n_corpus, sizeof(int32_t));
+  CHECK(ref_want != NULL && ref_k != NULL, "shape_parity_fonts: ref cache alloc failed");
+  if (!ref_want || !ref_k) {
+    free(ref_want);
+    free(ref_k);
+    return;
+  }
   for (int as = 1; as >= 0; as--) {
     mb_host_set_host_autospace(as);
     for (int fi = -1; fi < (int)families.count; fi++) {
@@ -598,24 +608,32 @@ static void shape_parity_fonts(void) {
       for (int si = 0; si < (int)(sizeof(styles) / sizeof(styles[0])); si++) {
         int st = styles[si] | face_bits;
         for (int pass = 0; pass < 2; pass++) {
-          for (NSString *s in corpus) {
+          for (NSUInteger ci = 0; ci < n_corpus; ci++) {
+            NSString *s = corpus[ci];
             unichar buf[512];
             NSUInteger n = s.length < 512 ? s.length : 512;
             [s getCharacters:buf range:NSMakeRange(0, n)];
-            int32_t k_ref = shape_line_ref(buf, (int32_t)n, 15.0, 400, st, want, 512);
+            double *w = ref_want + ci * 4 * 512;
+            int32_t k_ref;
+            if (pass == 0) {
+              k_ref = shape_line_ref(buf, (int32_t)n, 15.0, 400, st, w, 512);
+              ref_k[ci] = k_ref;
+            } else {
+              k_ref = ref_k[ci];
+            }
             int32_t k_got = shape_line((moonbit_string_t)buf, (int32_t)n, 15.0, 400, st, got, 512);
             CHECK(k_got == k_ref, "fonts parity count mismatch (%d != %d) face=%s as=%d st=%d pass=%d in \"%s\"",
                   k_got, k_ref, fname, as, styles[si], pass, s.UTF8String);
             if (k_got != k_ref) continue;
             for (int32_t c = 0; c < k_ref; c++) {
-              CHECK(got[c * 4] == want[c * 4] && got[c * 4 + 1] == want[c * 4 + 1],
+              CHECK(got[c * 4] == w[c * 4] && got[c * 4 + 1] == w[c * 4 + 1],
                     "fonts parity range mismatch at %d face=%s as=%d st=%d pass=%d in \"%s\"", c, fname, as, styles[si],
                     pass, s.UTF8String);
-              double derr = fabs(got[c * 4 + 2] - want[c * 4 + 2]);
+              double derr = fabs(got[c * 4 + 2] - w[c * 4 + 2]);
               CHECK(derr < 1e-5,
                     "fonts parity adv mismatch at %d (%.6f != %.6f, err=%.6f) face=%s as=%d st=%d pass=%d in \"%s\"",
-                    c, got[c * 4 + 2], want[c * 4 + 2], derr, fname, as, styles[si], pass, s.UTF8String);
-              int gk = (int)got[c * 4 + 3], wk = (int)want[c * 4 + 3];
+                    c, got[c * 4 + 2], w[c * 4 + 2], derr, fname, as, styles[si], pass, s.UTF8String);
+              int gk = (int)got[c * 4 + 3], wk = (int)w[c * 4 + 3];
               if (gk != wk) {
                 BOOL same_entry = gk >= 0 && wk >= 0 && [text_at(gk) isEqualToString:text_at(wk)]
                                   && fabs(entry_at(gk)->dx - entry_at(wk)->dx) < 1e-5;
@@ -649,19 +667,27 @@ static void shape_parity_fonts(void) {
     for (int szi = 0; szi < 2; szi++) {
       for (int wi = 0; wi < 2; wi++) {
         for (int pass = 0; pass < 2; pass++) {
-          for (NSString *s in corpus) {
+          for (NSUInteger ci = 0; ci < n_corpus; ci++) {
+            NSString *s = corpus[ci];
             unichar buf[512];
             NSUInteger n = s.length < 512 ? s.length : 512;
             [s getCharacters:buf range:NSMakeRange(0, n)];
-            int32_t k_ref = shape_line_ref(buf, (int32_t)n, sizes[szi], weights[wi], 2, want, 512);
+            double *w = ref_want + ci * 4 * 512;
+            int32_t k_ref;
+            if (pass == 0) {
+              k_ref = shape_line_ref(buf, (int32_t)n, sizes[szi], weights[wi], 2, w, 512);
+              ref_k[ci] = k_ref;
+            } else {
+              k_ref = ref_k[ci];
+            }
             int32_t k_got = shape_line((moonbit_string_t)buf, (int32_t)n, sizes[szi], weights[wi], 2, got, 512);
             CHECK(k_got == k_ref, "code-slot parity count mismatch (%d != %d) sz=%g wt=%d in \"%s\"",
                   k_got, k_ref, sizes[szi], weights[wi], s.UTF8String);
             if (k_got != k_ref) continue;
             for (int32_t c = 0; c < k_ref; c++) {
-              double derr = fabs(got[c * 4 + 2] - want[c * 4 + 2]);
+              double derr = fabs(got[c * 4 + 2] - w[c * 4 + 2]);
               CHECK(derr < 1e-5, "code-slot parity adv mismatch at %d (%.6f != %.6f) sz=%g wt=%d in \"%s\"",
-                    c, got[c * 4 + 2], want[c * 4 + 2], sizes[szi], weights[wi], s.UTF8String);
+                    c, got[c * 4 + 2], w[c * 4 + 2], sizes[szi], weights[wi], s.UTF8String);
             }
             checked++;
           }
@@ -676,6 +702,8 @@ static void shape_parity_fonts(void) {
     CHECK(bk_cleared->mono_ascii_state == 0, "mb_host_face_clear(3) must reset mono_ascii_state (got %d)",
           bk_cleared->mono_ascii_state);
   }
+  free(ref_want);
+  free(ref_k);
   printf("shape_parity_fonts: %d cases matched reference (< 1e-5)\n", checked);
 }
 
