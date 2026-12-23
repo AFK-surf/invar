@@ -57,9 +57,11 @@ fn cd_run(fs : Array[FixedArray[Float]], scale : Double, dy : Double, label : St
   let d = Damage::new()
   let _ = sp_next(d, fs[0], scale)
   let mut shifts = 0
+  let mut prev : Option[SpRaster] = None
   for s in 1..<fs.length() {
     let parts = sp_next(d, fs[s], scale)
-    let differ = sp_kept_differs(fs[s - 1], fs[s], parts, d.shift(), scale, groups)
+    let (differ, next_prev) = sp_kept_differs_from(prev, fs[s - 1], fs[s], parts, d.shift(), scale, groups)
+    prev = next_prev
     debug_assert(differ == 0, "\{label}: \{differ} pixels differ at \{scale}x step \{s}")
     match d.shift() {
       Some(sh) =>
@@ -216,12 +218,15 @@ test "span shift cards: the bounds drawing more again than the window, the one c
     let fs = [frame(0.0), frame(-10.0), frame(-20.0), frame(-30.0)]
     let d = Damage::new()
     let _ = sp_next(d, fs[0], scale)
+    let groups : Map[Int, FixedArray[Float]] = Map::new()
+    let mut prev : Option[SpRaster] = None
     for s in 1..<fs.length() {
       let parts = sp_next(d, fs[s], scale)
       guard d.shift() is Some(sh) else { panic("no shift at \{scale}x step \{s}: \{d.whole_reason()}") }
       debug_assert(sh.dy_px.to_double() == -10.0 * scale && sh.clip_y == 60.0 && sh.clip_y + sh.clip_h <= 340.0, "the ten's cut at \{scale}x: \{sh.clip_y} + \{sh.clip_h}")
       debug_assert(!sp_whole(parts) && sp_share(parts) < 0.2, "not drawn whole at \{scale}x: \{sp_share(parts)}")
-      let differ = sp_kept_differs(fs[s - 1], fs[s], parts, d.shift(), scale, Map::new())
+      let (differ, next_prev) = sp_kept_differs_from(prev, fs[s - 1], fs[s], parts, d.shift(), scale, groups)
+      prev = next_prev
       debug_assert(differ == 0, "\{differ} pixels differ at \{scale}x step \{s}")
     }
   }
@@ -324,9 +329,11 @@ fn cd_run_groups(fs : Array[FixedArray[Float]], scale : Double, groups : Map[Int
   cd_set(d, groups, ids)
   let _ = sp_next(d, fs[0], scale)
   let mut shifts = 0
+  let mut prev : Option[SpRaster] = None
   for s in 1..<fs.length() {
     let parts = sp_next(d, fs[s], scale)
-    let differ = sp_kept_differs(fs[s - 1], fs[s], parts, d.shift(), scale, groups)
+    let (differ, next_prev) = sp_kept_differs_from(prev, fs[s - 1], fs[s], parts, d.shift(), scale, groups)
+    prev = next_prev
     debug_assert(differ == 0, "\{label}: \{differ} pixels differ at \{scale}x step \{s}")
     if d.shift() is Some(_) && !sp_whole(parts) {
       shifts += 1
@@ -430,9 +437,11 @@ test "scroll shift: a list's header drawing a unit not finite is never moved, it
       debug_assert(d.row_untold(group_at(fs[0], 1), -1, false), "\{name}: untold")
       debug_assert(!d.shift_reach(fs[0], 1, Rect::none(), scale), "\{name}: no reach at \{scale}x")
       let _ = sp_next(d, fs[0], scale)
+      let mut prev : Option[SpRaster] = None
       for s in 1..<fs.length() {
         let parts = sp_next(d, fs[s], scale)
-        let differ = sp_kept_differs(fs[s - 1], fs[s], parts, d.shift(), scale, groups)
+        let (differ, next_prev) = sp_kept_differs_from(prev, fs[s - 1], fs[s], parts, d.shift(), scale, groups)
+        prev = next_prev
         debug_assert(d.shift() is None, "\{name}: no shift at \{scale}x step \{s}")
         debug_assert(differ == 0, "\{name}: \{differ} pixels differ at \{scale}x step \{s}")
       }
@@ -447,11 +456,13 @@ test "scroll shift: a list's header drawing a unit not finite is never moved, it
     cd_set(d, groups, [601])
     cd_set(d, groups, [600], m=15)
     let _ = sp_next(d, fs[0], scale)
+    let mut prev : Option[SpRaster] = None
     for s in 1..<fs.length() {
       let parts = sp_next(d, fs[s], scale)
       guard d.shift() is Some(sh) else { panic("told: no shift at \{scale}x step \{s}: \{d.whole_reason()}") }
       debug_assert(sh.dy_px.to_double() == -20.0 * scale, "told: moved by the list at \{scale}x: \{sh.dy_px}")
-      let differ = sp_kept_differs(fs[s - 1], fs[s], parts, d.shift(), scale, groups)
+      let (differ, next_prev) = sp_kept_differs_from(prev, fs[s - 1], fs[s], parts, d.shift(), scale, groups)
+      prev = next_prev
       debug_assert(differ == 0, "told: \{differ} pixels differ at \{scale}x step \{s}")
     }
   }

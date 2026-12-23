@@ -166,14 +166,17 @@ fn ts_gap_jitter(fs : Array[TsFrame], pick : (TsFrame) -> Array[(Double, Double)
 
 ///|
 /// The card (`grow`n by its look, with a `halo` under its label) slid and left to rest, each frame written to `name`'s
-/// directory, and checked: one piece while it slides, drawn fresh at rest.
+/// directory when `INVAR_TEXT_SLIDE_OUT` is set, and checked: one piece while it slides, drawn fresh at rest.
 fn ts_case(name : String, grow : Double, halo : Bool) -> Unit {
   if !is_supported() {
     return
   }
   let out = hostapi::process_env("INVAR_TEXT_SLIDE_OUT")
-  let dir = (if out != "" { out } else { film_test_tmp("text_slide_\{process_id()}") }) + "/" + name
-  ts_check(ensure_parent_dir(dir + "/f000.png"), "expected \{dir} made")
+  let save = out != ""
+  let dir = if save { out + "/" + name } else { "" }
+  if save {
+    ts_check(ensure_parent_dir(dir + "/f000.png"), "expected \{dir} made")
+  }
   let prev_init = hostapi::host()
   hostapi::set_host(offscreen_native_host(prev_init))
   let ok_init = init_offscreen(ts_w, ts_h, ts_scale)
@@ -191,14 +194,18 @@ fn ts_case(name : String, grow : Double, halo : Bool) -> Unit {
     t.frame(ms=16.0)
   }
   let frames : Array[TsFrame] = [ts_frame(t)]
-  ts_save(t, dir + "/f000.png")
+  if save {
+    ts_save(t, dir + "/f000.png")
+  }
   go_at.set(t.time())
   for i in 1..=(ts_frames + ts_rest) {
     t.frame(ms=1000.0 / 60.0)
     frames.push(ts_frame(t))
-    let k = i.to_string()
-    let name = if k.length() == 1 { "00" + k } else if k.length() == 2 { "0" + k } else { k }
-    ts_save(t, dir + "/f" + name + ".png")
+    if save {
+      let k = i.to_string()
+      let name = if k.length() == 1 { "00" + k } else if k.length() == 2 { "0" + k } else { k }
+      ts_save(t, dir + "/f" + name + ".png")
+    }
   }
   let last = frames[frames.length() - 1]
   let at_rest = t.frame_requested()
@@ -208,9 +215,13 @@ fn ts_case(name : String, grow : Double, halo : Bool) -> Unit {
   let t2 = native_tester(ts_tree(still, Some(ts_at(1.0)), grow=grow, halo=halo), ts_w, ts_h, ts_scale, None, false, 0, false, false, 0.0)
   t2.frame(ms=16.0)
   let fresh = ts_frame(t2)
-  ts_save(t2, dir + "/fresh.png")
+  if save {
+    ts_save(t2, dir + "/fresh.png")
+  }
   dispose_keeping_atlas(t2, ts_scale)
-  ts_check(flush_snapshots(), "expected every PNG written")
+  if save {
+    ts_check(flush_snapshots(), "expected every PNG written")
+  }
   // (the frames it moves in: those after the first that moved it, before it rests)
   let moving : Array[TsFrame] = []
   for i in 1..<ts_frames {

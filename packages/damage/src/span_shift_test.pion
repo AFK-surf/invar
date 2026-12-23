@@ -242,11 +242,20 @@ fn SpRaster::inst(self : SpRaster, a : FixedArray[Float], o : Int, mx : Double, 
     let (left, right) = sp_centres(bx0, bx1, self.s, x0, x1, c0, c2)
     let (top, bottom) = sp_centres(by0, by1, self.s, y0, y1, c1, c3)
     let px = self.px
-    for y in top..<bottom {
-      let base = y * self.w
-      for i in (base + left)..<(base + right) {
-        if all || mask[i] {
+    if all {
+      for y in top..<bottom {
+        let base = y * self.w
+        for i in (base + left)..<(base + right) {
           px[i] = over + px[i] * remain
+        }
+      }
+    } else {
+      for y in top..<bottom {
+        let base = y * self.w
+        for i in (base + left)..<(base + right) {
+          if mask[i] {
+            px[i] = over + px[i] * remain
+          }
         }
       }
     }
@@ -375,15 +384,35 @@ fn sp_group_map(rows : Int) -> Map[Int, FixedArray[Float]] {
   m
 }
 
-/// What a host keeping its pixels shows of frame `b` after `a`, told `parts` and the shift said: `a` drawn whole, its
-/// clip's pixels moved, what the move bares left unknown (-1), then `parts` drawn of `b`; how many pixels differ from
-/// `b` drawn whole.
-fn sp_kept_differs(a : FixedArray[Float], b : FixedArray[Float], parts : Array[(Double, Double, Double, Double)], sh : Option[ScrollShift], scale : Double, groups : Map[Int, FixedArray[Float]]) -> Int {
+/// What a host keeping its pixels shows of frame `b` after `a`, told `parts` and the shift said: `a` drawn whole (or
+/// copied from `prev_whole`, drawn whole for `a` with the same `scale` and `groups`), its clip's pixels moved, what the
+/// move bares left unknown (-1), then `parts` drawn of `b`; returns how many pixels differ from `b` drawn whole and `b`
+/// drawn whole for reuse by the next step.
+fn sp_kept_differs_from(prev_whole : Option[SpRaster], a : FixedArray[Float], b : FixedArray[Float], parts : Array[(Double, Double, Double, Double)], sh : Option[ScrollShift], scale : Double, groups : Map[Int, FixedArray[Float]]) -> (Int, Option[SpRaster]) {
   let whole = SpRaster::new(scale)
   let full = FixedArray::make(0, false)
   whole.frame(b, groups, 0.95, full)
-  let kept = SpRaster::new(scale)
-  kept.frame(a, groups, 0.95, full)
+  if sp_whole(parts) {
+    // A full-frame redraw resets every pixel to ground and rasterizes `b` identically; only NaN pixels disagree (`NaN != NaN`).
+    let mut differ = 0
+    for i in 0..<(whole.w * whole.h) {
+      if whole.px[i].is_nan() {
+        differ += 1
+      }
+    }
+    return (differ, Some(whole))
+  }
+  let kept = match prev_whole {
+    Some(pw) => {
+      debug_assert(pw.s == scale, "prev_whole scale")
+      SpRaster::{ w: pw.w, h: pw.h, s: pw.s, px: pw.px.copy() }
+    }
+    None => {
+      let r = SpRaster::new(scale)
+      r.frame(a, groups, 0.95, full)
+      r
+    }
+  }
   match sh {
     Some(s) => {
       let x0 = (s.clip_x * scale - 1.0e-6).ceil().to_int()
@@ -401,17 +430,15 @@ fn sp_kept_differs(a : FixedArray[Float], b : FixedArray[Float], parts : Array[(
     }
     None => ()
   }
-  let mask = sp_mask(kept, sp_whole(parts))
-  if !sp_whole(parts) {
-    for p in parts {
-      let x0 = (p.0 * scale).floor().to_int()
-      let y0 = (p.1 * scale).floor().to_int()
-      let x1 = ((p.0 + p.2) * scale).ceil().to_int()
-      let y1 = ((p.1 + p.3) * scale).ceil().to_int()
-      for py in (if y0 < 0 { 0 } else { y0 })..<(if y1 > kept.h { kept.h } else { y1 }) {
-        for qx in (if x0 < 0 { 0 } else { x0 })..<(if x1 > kept.w { kept.w } else { x1 }) {
-          mask[py * kept.w + qx] = true
-        }
+  let mask = sp_mask(kept, false)
+  for p in parts {
+    let x0 = (p.0 * scale).floor().to_int()
+    let y0 = (p.1 * scale).floor().to_int()
+    let x1 = ((p.0 + p.2) * scale).ceil().to_int()
+    let y1 = ((p.1 + p.3) * scale).ceil().to_int()
+    for py in (if y0 < 0 { 0 } else { y0 })..<(if y1 > kept.h { kept.h } else { y1 }) {
+      for qx in (if x0 < 0 { 0 } else { x0 })..<(if x1 > kept.w { kept.w } else { x1 }) {
+        mask[py * kept.w + qx] = true
       }
     }
   }
@@ -422,7 +449,14 @@ fn sp_kept_differs(a : FixedArray[Float], b : FixedArray[Float], parts : Array[(
       differ += 1
     }
   }
-  differ
+  (differ, Some(whole))
+}
+
+/// What a host keeping its pixels shows of frame `b` after `a`, told `parts` and the shift said: `a` drawn whole, its
+/// clip's pixels moved, what the move bares left unknown (-1), then `parts` drawn of `b`; how many pixels differ from
+/// `b` drawn whole.
+fn sp_kept_differs(a : FixedArray[Float], b : FixedArray[Float], parts : Array[(Double, Double, Double, Double)], sh : Option[ScrollShift], scale : Double, groups : Map[Int, FixedArray[Float]]) -> Int {
+  sp_kept_differs_from(None, a, b, parts, sh, scale, groups).0
 }
 
 test "span shift: a list drawn unit by unit, scrolled, is one shift at 1x, 2x and 3x" {
@@ -697,6 +731,7 @@ fn sp_run(fs : Array[FixedArray[Float]], scale : Double, dy_px : Int, rows~ : In
   let _ = sp_next(d, fs[0], scale)
   let mut shifts = 0
   let mut differ = 0
+  let mut prev : Option[SpRaster] = None
   for i in 1..<fs.length() {
     d.tell(true)
     let parts = sp_next(d, fs[i], scale)
@@ -704,7 +739,9 @@ fn sp_run(fs : Array[FixedArray[Float]], scale : Double, dy_px : Int, rows~ : In
       Some(sh) => if sp_said(d) && sh.dx_px == 0 && sh.dy_px == dy_px { shifts += 1 }
       None => ()
     }
-    differ += sp_kept_differs(fs[i - 1], fs[i], parts, d.shift(), scale, groups)
+    let (step_differ, next_prev) = sp_kept_differs_from(prev, fs[i - 1], fs[i], parts, d.shift(), scale, groups)
+    differ += step_differ
+    prev = next_prev
   }
   (shifts, differ)
 }
@@ -1066,4 +1103,14 @@ test "span shift: a one-ulp residue cannot be hidden by a large move" {
   debug_assert(span_px_shift_exact(a, 0, a, 1, 0.0, 22.0, 3.0), "unquantized, rounded before subtraction")
   a[1] = 70000.34375f
   debug_assert(!span_px_shift_exact(a, 0, a, 1, 0.0, 22.0, 3.0), "unquantized residual")
+}
+
+test "span shift: full-frame redraw still counts NaN pixels" {
+  let f = SpFrame::new()
+  let _ = f.put(0, 0.0, 0.0, 1.0, 1.0, 0.0 / 0.0, (0.0, 0.0, sp_w, sp_h))
+  let b = f.done()
+  let parts = [(0.0, 0.0, -1.0, -1.0)]
+  let empty : Map[Int, FixedArray[Float]] = Map::new()
+  debug_assert(sp_whole(parts), "full-frame redraw")
+  debug_assert(sp_kept_differs(FixedArray::make(0, f0), b, parts, None, 1.0, empty) == 1, "one NaN pixel differs")
 }
