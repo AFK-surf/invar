@@ -287,6 +287,17 @@ static inline int mb_win0_reveal_step(void *h, int *held, int *win0_reveal, int 
   return 1;
 }
 
+// Once the first window is actually uncloaked (whether via mb_host_window_show or mb_app_reveal_after_frame),
+// clear any startup window_hold() still pending so win_slot_hidden() no longer keeps the visible window
+// click-through (WS_EX_LAYERED | WS_EX_TRANSPARENT) or ineligible as an anchor.
+static inline void mb_win0_clear_hold_on_uncloak(int uncloaked, int window_held, int *window_to_show,
+                                                 int *window_shown) {
+  if (uncloaked && window_held && window_shown && !*window_shown) {
+    if (window_to_show) *window_to_show = 0;
+    *window_shown = 1;
+  }
+}
+
 // Deferred front request for a cloaked (`held != 0`) top-level window (mb_host_windows op 2, bring_back,
 // held_shown_now):
 // - While `held != 0`, records `*front_on_uncloak = 1` and returns 1 so the caller skips `win_take_foreground`
