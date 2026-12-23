@@ -1641,11 +1641,6 @@ jobs:
           $gate9Ms = 0
           $gate9OutText = ""
           $gate9ErrText = ""
-          $procExcl = $null
-          $tExcl = $null
-          $exclTimedOut = $false
-          $exclExit = -1
-          $exclOut = ""
           $tSmoke = [System.Diagnostics.Stopwatch]::StartNew()
           $smokeTimedOut = $false
           $smoke = Start-Process -FilePath $env:ComSpec -ArgumentList '/d /c scripts\ci-win-embed.cmd --skip-gate9-pump1' -NoNewWindow -PassThru -RedirectStandardOutput $hostOut -RedirectStandardError $hostErr
@@ -1664,20 +1659,6 @@ jobs:
             & $env:PIONC build examples/backdrop_probe -o $probeExe
             if ($LASTEXITCODE -ne 0) { throw "pionc build examples/backdrop_probe failed ($LASTEXITCODE)" }
             $buildMs = $t0.ElapsedMilliseconds
-
-            # Start exclude mode immediately after probe_build (overlapping updater, remote, and host_win.exe):
-            # its main window (776,532,240,96), W (776,64,240,200), and W2 (776,320,240,200) sit in the clear right
-            # band of the 1024x768 desktop; W/W2 are floating + noActivate, while updater/remote do not sample
-            # the desktop and winC is a normal SW_SHOWNOACTIVATE window that does not sample the desktop.
-            $env:BACKDROP_PROBE_MODE = "exclude"
-            $env:BACKDROP_PROBE_EXPECT = "live"
-            try {
-              $tExcl = [System.Diagnostics.Stopwatch]::StartNew()
-              $procExcl = Start-Process -FilePath $probeExe -NoNewWindow -PassThru -RedirectStandardOutput $outExcl -RedirectStandardError $errExcl
-            } finally {
-              Remove-Item -Path "Env:BACKDROP_PROBE_MODE" -ErrorAction SilentlyContinue
-              Remove-Item -Path "Env:BACKDROP_PROBE_EXPECT" -ErrorAction SilentlyContinue
-            }
 
             $tUpd = [System.Diagnostics.Stopwatch]::StartNew()
             & .\scripts\ci-win-updater.ps1
@@ -1721,12 +1702,7 @@ jobs:
             $gate9Ms = 0
             $gate9OutText = ""
             $gate9ErrText = ""
-            $exclDone = ($null -eq $procExcl)
-            $exclTimedOut = $false
-            $exclExit = $null
-            $exclMs = 0
-            $exclOut = ""
-            while ((-not $smokeDone) -or (-not $gate9Done) -or (-not $exclDone)) {
+            while ((-not $smokeDone) -or (-not $gate9Done)) {
               if (-not $smokeDone) {
                 if ($smoke.HasExited) {
                   try { $smoke.WaitForExit(5000) | Out-Null } catch {}
@@ -1757,22 +1733,7 @@ jobs:
                   $gate9Ms = $tGate9.ElapsedMilliseconds
                 }
               }
-              if (-not $exclDone) {
-                if ($procExcl.HasExited) {
-                  try { $procExcl.WaitForExit(5000) | Out-Null } catch {}
-                  $exclDone = $true
-                  $exclMs = try { [int][Math]::Round(($procExcl.ExitTime - $procExcl.StartTime).TotalMilliseconds) } catch { $tExcl.ElapsedMilliseconds }
-                  $exclExit = $procExcl.ExitCode
-                  if ($exclMs -ge 40000) { $exclTimedOut = $true }
-                } elseif ($tExcl.ElapsedMilliseconds -ge 40000) {
-                  $exclTimedOut = $true
-                  $exclDone = $true
-                  try { $procExcl.Kill($true) } catch {}
-                  try { $procExcl.WaitForExit(5000) | Out-Null } catch {}
-                  $exclMs = $tExcl.ElapsedMilliseconds
-                }
-              }
-              if ((-not $smokeDone) -or (-not $gate9Done) -or (-not $exclDone)) {
+              if ((-not $smokeDone) -or (-not $gate9Done)) {
                 Start-Sleep -Milliseconds 100
               }
             }
@@ -1811,17 +1772,6 @@ jobs:
                 Write-Error "Gate 9 (host pump) exited $gate9Exit" -ErrorAction Continue
               }
             }
-            if ($null -ne $procExcl) {
-              try { if (Test-Path $outExcl) { Get-Content $outExcl } } catch { Write-Warning "Failed to read ${outExcl}: $($_.Exception.Message)" }
-              try { if (Test-Path $errExcl) { Get-Content $errExcl } } catch { Write-Warning "Failed to read ${errExcl}: $($_.Exception.Message)" }
-              Write-Host "backdrop_probe exclude timing: run=${exclMs}ms cap=40000ms timed_out=$exclTimedOut exit=$(if ($exclTimedOut) { 'timeout' } else { $exclExit })"
-              try { $exclOut = if (Test-Path $outExcl) { Get-Content -Raw $outExcl } else { "" } } catch { Write-Warning "Failed to read raw ${outExcl}: $($_.Exception.Message)"; $exclOut = "" }
-              if ($exclTimedOut) {
-                Write-Error "backdrop_probe.exe (MODE=exclude) timed out after ${exclMs}ms (cap 40000ms)" -ErrorAction Continue
-              } elseif ($exclExit -ne 0) {
-                Write-Error "backdrop_probe.exe (MODE=exclude) exited with code $exclExit" -ErrorAction Continue
-              }
-            }
           }
           if ($smokeTimedOut) { throw "Host E2E timed out after ${smokeMs}ms" }
           if ($smokeExit -ne 0) { throw "Host E2E exited $smokeExit" }
@@ -1837,7 +1787,41 @@ jobs:
           if ($gate9ErrText -match 'thermal_throttled=1') {
             throw "Gate 9 (host pump) glass drawn solid though INVAR_GLASS=liquid"
           }
-          if ($exclTimedOut) { throw "backdrop_probe.exe (MODE=exclude) timed out after ${exclMs}ms" }
+
+          # Run exclude mode sequentially after host_win.exe and gate9-pump1 exit so it does not contend
+          # with host_win.exe Gate 17/19 WGC desktop capture sessions on the software WARP DWM compositor
+          # (overlapping exclude stalled Gate 19 readback on rgb=(255,255,255) past 3s and doubled Gate 17).
+          $procExcl = $null
+          $exclFinished = $false
+          $exclTimedOut = $false
+          $exclExit = $null
+          $exclOut = ""
+          $tExcl = [System.Diagnostics.Stopwatch]::StartNew()
+          $env:BACKDROP_PROBE_MODE = "exclude"
+          $env:BACKDROP_PROBE_EXPECT = "live"
+          try {
+            $procExcl = Start-Process -FilePath $probeExe -NoNewWindow -PassThru -RedirectStandardOutput $outExcl -RedirectStandardError $errExcl
+            $exclFinished = $procExcl.WaitForExit(40000)
+          } finally {
+            Remove-Item -Path "Env:BACKDROP_PROBE_MODE" -ErrorAction SilentlyContinue
+            Remove-Item -Path "Env:BACKDROP_PROBE_EXPECT" -ErrorAction SilentlyContinue
+          }
+          if (-not $exclFinished) {
+            $exclTimedOut = $true
+            try { $procExcl.Kill($true) } catch {}
+            try { $procExcl.WaitForExit(5000) | Out-Null } catch {}
+            $exclMs = $tExcl.ElapsedMilliseconds
+          } else {
+            try { $procExcl.WaitForExit(5000) | Out-Null } catch {}
+            $exclMs = try { [int][Math]::Round(($procExcl.ExitTime - $procExcl.StartTime).TotalMilliseconds) } catch { $tExcl.ElapsedMilliseconds }
+            $exclExit = $procExcl.ExitCode
+            if ($exclMs -ge 40000) { $exclTimedOut = $true }
+          }
+          try { if (Test-Path $outExcl) { Get-Content $outExcl } } catch { Write-Warning "Failed to read ${outExcl}: $($_.Exception.Message)" }
+          try { if (Test-Path $errExcl) { Get-Content $errExcl } } catch { Write-Warning "Failed to read ${errExcl}: $($_.Exception.Message)" }
+          Write-Host "backdrop_probe exclude timing: run=${exclMs}ms cap=40000ms timed_out=$exclTimedOut exit=$(if ($exclTimedOut) { 'timeout' } else { $exclExit })"
+          try { $exclOut = if (Test-Path $outExcl) { Get-Content -Raw $outExcl } else { "" } } catch { Write-Warning "Failed to read raw ${outExcl}: $($_.Exception.Message)"; $exclOut = "" }
+          if ($exclTimedOut) { throw "backdrop_probe.exe (MODE=exclude) timed out after ${exclMs}ms (cap 40000ms)" }
           if ($exclExit -ne 0) { throw "backdrop_probe.exe (MODE=exclude) exited with code $exclExit" }
           if ($exclOut -notmatch 'backdrop probe: exclude ok') {
             throw "backdrop_probe.exe (MODE=exclude) exited 0 without 'backdrop probe: exclude ok'"
