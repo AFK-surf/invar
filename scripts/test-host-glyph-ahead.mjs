@@ -340,11 +340,11 @@ test('busy pages draw nothing ahead, and the whole lifecycle never asks for a fr
   assert.equal(b.counts.fillText, 40, 'all taken');
 });
 
-test('bounded: 512 glyphs and 4 MB at most, the oldest let go of first, none drawn twice', async () => {
+test('bounded: 1024 glyphs and 8 MB at most, the oldest let go of first, none drawn twice', async () => {
   const b = await makeHost();
-  const chars = Array.from({ length: 560 }, (_, i) => String.fromCodePoint(0x4e00 + i)).join('');
+  const chars = Array.from({ length: 1072 }, (_, i) => String.fromCodePoint(0x4e00 + i)).join('');
   const keys = keysOf(b.H, chars);
-  // (asked in two goes: the queue holds 512 at most)
+  // (asked in two goes: the queue holds 1024 at most)
   b.clock.now += 1000;
   b.resetCounts();
   b.H.glyphsAhead(Int32Array.from(keys.slice(0, 300)), 300);
@@ -352,9 +352,9 @@ test('bounded: 512 glyphs and 4 MB at most, the oldest let go of first, none dra
   b.H.glyphsAhead(Int32Array.from(keys.slice(300)), keys.length - 300);
   while (b.runIdle()) {}
   let s = stats(b.H);
-  assert.equal(b.counts.fillText, 560, 'never stalls: every glyph asked is drawn');
+  assert.equal(b.counts.fillText, 1072, 'never stalls: every glyph asked is drawn');
   assert.equal(b.counts.requestFrame + b.counts.rafs, 0, 'no frame asked');
-  assert.equal(s.entries, 512, 'at most 512 kept');
+  assert.equal(s.entries, 1024, 'at most 1024 kept');
   assert.equal(s.queued, 0);
   assert.equal(s.idle || s.timer, false, 'nothing more asked once all are drawn');
   // the oldest 48 let go of: drawn again when asked; the newest taken with no drawing
@@ -362,18 +362,18 @@ test('bounded: 512 glyphs and 4 MB at most, the oldest let go of first, none dra
   b.resetCounts();
   for (let i = 0; i < 48; i++) b.H.glyph(keys[i], out);
   assert.equal(b.counts.fillText, 48, 'the oldest were let go of');
-  for (let i = 48; i < 560; i++) b.H.glyph(keys[i], out);
-  assert.equal(b.counts.fillText, 48, 'the newest 512 kept');
+  for (let i = 48; i < 1072; i++) b.H.glyph(keys[i], out);
+  assert.equal(b.counts.fillText, 48, 'the newest 1024 kept');
   assert.equal(stats(b.H).entries, 0);
   assert.equal(b.idleQ.length + b.timers.length, 0, 'let go of, not asked again: none drawn twice');
 
-  // the queue: at most 512 waiting
+  // the queue: at most 1024 waiting
   const q = await makeHost();
-  const many = Array.from({ length: 700 }, (_, i) => q.H.textKey(String.fromCodePoint(0x5000 + i), 16, 400, 0));
+  const many = Array.from({ length: 1200 }, (_, i) => q.H.textKey(String.fromCodePoint(0x5000 + i), 16, 400, 0));
   q.H.glyphsAhead(Int32Array.from(many), many.length);
-  assert.equal(stats(q.H).queued, 512);
+  assert.equal(stats(q.H).queued, 1024);
 
-  // bytes: never over 4 MB, the oldest let go of as large glyphs come
+  // bytes: never over 8 MB, the oldest let go of as large glyphs come
   const big = await makeHost({ big: true });
   const bigKeys = keysOf(big.H, chars.slice(0, 64));
   big.H.glyphsAhead(Int32Array.from(bigKeys), bigKeys.length);
@@ -383,7 +383,7 @@ test('bounded: 512 glyphs and 4 MB at most, the oldest let go of first, none dra
   while (big.runIdle()) most = Math.max(most, stats(big.H).bytes);
   const bs = stats(big.H);
   assert.equal(big.counts.fillText, 64, 'all drawn');
-  assert.ok(most <= 4 * 1024 * 1024, `never over 4 MB: ${most}`);
+  assert.ok(most <= 8 * 1024 * 1024, `never over 8 MB: ${most}`);
   assert.ok(bs.entries < 64 && bs.entries > 0, 'kept by bytes, below the count');
   big.resetCounts();
   big.H.glyph(bigKeys[0], out);

@@ -5081,7 +5081,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return needed;
   }
 
-  const hasParallelExt = () => !!(extParallel && typeof extParallel.COMPLETION_STATUS_KHR === 'number');
+  const isParallelExt = (ext) => !!(ext && typeof ext.COMPLETION_STATUS_KHR === 'number');
+  const hasParallelExt = () => isParallelExt(extParallel);
   const hasFenceSync = () => !!(gl && typeof gl.fenceSync === 'function' && typeof gl.getSyncParameter === 'function' &&
     gl.SYNC_GPU_COMMANDS_COMPLETE === 0x9117 && gl.SYNC_STATUS === 0x9114 &&
     gl.UNSIGNALED === 0x9118 && gl.SIGNALED === 0x9119);
@@ -14431,9 +14432,9 @@ void main() {
   // Glyphs the app asked to have drawn ahead (H.glyphsAhead, hostapi's glyphs_ahead): drawn in the page's idle time,
   // between frames, never in one, and kept here till H.glyph takes them (each taken once) or text changes. Bounded in
   // count and bytes: once full the oldest drawn is let go of for the next (not asked again: none drawn twice).
-  const GLYPH_AHEAD_MAX_ENTRIES = 512;
-  const GLYPH_AHEAD_MAX_BYTES = 4 * 1024 * 1024;
-  const GLYPH_AHEAD_QUEUE_MAX = 512;
+  const GLYPH_AHEAD_MAX_ENTRIES = 1024;
+  const GLYPH_AHEAD_MAX_BYTES = 8 * 1024 * 1024;
+  const GLYPH_AHEAD_QUEUE_MAX = 1024;
   // (a slice begins no glyph once 32 are drawn or 5 ms have gone since it started; the one being drawn may run past)
   const GLYPH_AHEAD_SLICE = 32;
   const GLYPH_AHEAD_SLICE_MS = 5;
@@ -15858,7 +15859,7 @@ void main() {
     }
     scheduleGlyphAhead(0);
   };
-  // One drawn ahead kept, the oldest let go of first as far as it needs room (one over 4 MB alone not kept at all).
+  // One drawn ahead kept, the oldest let go of first as far as it needs room (one over 8 MB alone not kept at all).
   const keepGlyphAhead = (key, e, r) => {
     if (r.bytes > GLYPH_AHEAD_MAX_BYTES) return;
     while (aheadCache.size !== 0
@@ -15923,19 +15924,21 @@ void main() {
     aheadIdle = requestIdleCallback(glyphAheadSlice);
   }
   // The page busy with what glyphs drawn ahead must not slow: a frame, a finger or button down, a wheel turned or a
-  // frame shown in the last moments (a scroll, an animation), or the shaders being made ready.
+  // frame shown in the last moments (a scroll, an animation), or the shaders being made ready. (A link made ahead in the
+  // background is none of these where the browser links off this thread: it takes seconds to do them all, and the
+  // glyphs waiting for each were still being drawn as the page was first scrolled.)
   // Every open window's (the one in place in these variables, the others' kept in their slots: winSave), and one not
   // in place outside a frame of its own is busy too.
   const glyphAheadBusy = (now) => {
     if (stopped || inFrame || winActive !== 0 || now < glyphAheadWheelUntil) return true;
-    if (activePointers.size > 0 || now - lastPresentAt < GLYPH_AHEAD_QUIET_MS || prewarmInFlight || shaderWaitRaf
+    if (activePointers.size > 0 || now - lastPresentAt < GLYPH_AHEAD_QUIET_MS || (prewarmInFlight && !hasParallelExt()) || shaderWaitRaf
       || shaderDeferred) return true;
     if (!winsOpen) return false;
     for (let i = 0; i < MB_WINS; i++) {
       const s = wins[i];
       if (i === winActive || !s || s.closed) continue;
       if ((s.activePointers && s.activePointers.size > 0) || now - (s.lastPresentAt || 0) < GLYPH_AHEAD_QUIET_MS
-        || s.prewarmInFlight || s.shaderWaitRaf || s.shaderDeferred) return true;
+        || (s.prewarmInFlight && !isParallelExt(s.extParallel)) || s.shaderWaitRaf || s.shaderDeferred) return true;
     }
     return false;
   };
