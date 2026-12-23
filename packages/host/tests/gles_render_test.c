@@ -9583,6 +9583,106 @@ int main(int argc, char **argv) {
           CHECK(memcmp(px_bypass, px_full, (size_t)fb_w * (size_t)fb_h * 4u) == 0);
           free(px_bypass); free(px_full);
 
+          // (6) Scroll-shift + same-frame offscreen layer write (paired with scrolled-column pixel shift):
+          // (6a) covering dirty keeps canvas_ok and executes ping-pong canvas_shift_blit (bit-exact vs cold frame),
+          // (6b) disjoint dirty falls back to full redraw without shifting stale pixels (bit-exact vs cold frame),
+          // (6c) partially clipped layer scrolling into view with same-frame mutation + covering dirty stays bit-exact.
+          {
+            float s0[5 * MB_INST], s1[5 * MB_INST];
+            const double cx = 10.0, cy = 20.0, cw = 100.0, ch = 120.0;
+            // Fixed header outside scroll clip.
+            rect_at(s0 + 0 * MB_INST, 10, 4, 40, 10, 0, 0.2, 0.2, 0.25, 0.0, cur_w, cur_h);
+            // Solid scrolled background inside clip + static rows above/below layer.
+            rect_at(s0 + 1 * MB_INST, cx, cy, cw, ch, 0, 0.96, 0.96, 0.98, 0.0, cur_w, cur_h);
+            s0[1 * MB_INST + 16] = cx; s0[1 * MB_INST + 17] = cy; s0[1 * MB_INST + 18] = cx + cw; s0[1 * MB_INST + 19] = cy + ch;
+            rect_at(s0 + 2 * MB_INST, 20, 40, 40, 16, 0, 0.15, 0.45, 0.85, 0.0, cur_w, cur_h);
+            s0[2 * MB_INST + 16] = cx; s0[2 * MB_INST + 17] = cy; s0[2 * MB_INST + 18] = cx + cw; s0[2 * MB_INST + 19] = cy + ch;
+            rect_at(s0 + 3 * MB_INST, 20, 70, 30, 20, 4, 1.0, 1.0, 1.0, (double)(MB_LAYER_TEX + L_SHOW), cur_w, cur_h);
+            s0[3 * MB_INST + 12] = 0.0; s0[3 * MB_INST + 13] = 0.0; s0[3 * MB_INST + 14] = 1.0; s0[3 * MB_INST + 15] = 1.0;
+            s0[3 * MB_INST + 16] = cx; s0[3 * MB_INST + 17] = cy; s0[3 * MB_INST + 18] = cx + cw; s0[3 * MB_INST + 19] = cy + ch;
+            rect_at(s0 + 4 * MB_INST, 20, 105, 40, 16, 0, 0.85, 0.55, 0.15, 0.0, cur_w, cur_h);
+            s0[4 * MB_INST + 16] = cx; s0[4 * MB_INST + 17] = cy; s0[4 * MB_INST + 18] = cx + cw; s0[4 * MB_INST + 19] = cy + ch;
+            memcpy(s1, s0, sizeof s0);
+            // Scroll content up by 10 pt (-20 px at 2x).
+            s1[2 * MB_INST + 1] -= 10.0f;
+            s1[3 * MB_INST + 1] -= 10.0f;
+            s1[4 * MB_INST + 1] -= 10.0f;
+
+            // (6a) Scroll-shift + layer write + covering dirty.
+            CHECK(gl_layer_upload_rgba(L_SHOW, 40, 40, red_px, (int32_t)sizeof red_px) == 1);
+            glass_forget();
+            canvas_ok = 0;
+            gl_dirty_add(0, 0, 1, 1);
+            gl_present(s0, 5, 1.0, 1.0, 1.0);
+            CHECK(canvas_ok == 1 && canvas_tex != 0);
+            GLuint prev_ctex = canvas_tex;
+            CHECK(gl_shader_run(SID, L_SHOW, 40, 40, green_u, 4, NULL, 0, 0) == 1);
+            gl_shift_set(cx, cy, cw, ch, 0, -20);
+            gl_dirty_add(cx, cy + ch - 10.0, cw, 10.0);
+            gl_dirty_add(20, 60, 30, 20);
+            gl_present(s1, 5, 1.0, 1.0, 1.0);
+            int shifted_6a = (canvas_tex != prev_ctex);
+            int cok_6a = canvas_ok;
+            px_partial = pixels_of_fb(test_fb);
+            glass_forget();
+            canvas_ok = 0;
+            gl_present(s1, 5, 1.0, 1.0, 1.0);
+            px_full = pixels_of_fb(test_fb);
+            int diff_6a = (memcmp(px_partial, px_full, (size_t)fb_w * (size_t)fb_h * 4u) != 0);
+            printf("gles_render: scroll_shift_layer_6a shifted=%d canvas_ok=%d diff=%d\n", shifted_6a, cok_6a, diff_6a);
+            CHECK(shifted_6a == 1 && cok_6a == 1 && diff_6a == 0);
+            free(px_partial); free(px_full);
+
+            // (6b) Scroll-shift + layer write + disjoint dirty only (revealed strip only).
+            CHECK(gl_layer_upload_rgba(L_SHOW, 40, 40, red_px, (int32_t)sizeof red_px) == 1);
+            glass_forget();
+            canvas_ok = 0;
+            gl_dirty_add(0, 0, 1, 1);
+            gl_present(s0, 5, 1.0, 1.0, 1.0);
+            CHECK(canvas_ok == 1 && canvas_tex != 0);
+            prev_ctex = canvas_tex;
+            CHECK(gl_shader_run(SID, L_SHOW, 40, 40, blue_u, 4, NULL, 0, 0) == 1);
+            gl_shift_set(cx, cy, cw, ch, 0, -20);
+            gl_dirty_add(cx, cy + ch - 10.0, cw, 10.0);
+            gl_present(s1, 5, 1.0, 1.0, 1.0);
+            int fallback_6b = (canvas_tex == prev_ctex);
+            px_bypass = pixels_of_fb(test_fb);
+            glass_forget();
+            canvas_ok = 0;
+            gl_present(s1, 5, 1.0, 1.0, 1.0);
+            px_full = pixels_of_fb(test_fb);
+            int diff_6b = (memcmp(px_bypass, px_full, (size_t)fb_w * (size_t)fb_h * 4u) != 0);
+            printf("gles_render: scroll_shift_layer_6b fallback=%d diff=%d\n", fallback_6b, diff_6b);
+            CHECK(fallback_6b == 1 && diff_6b == 0);
+            free(px_bypass); free(px_full);
+
+            // (6c) Partially clipped layer at bottom edge scrolling up into view + same-frame mutation + covering dirty.
+            s0[3 * MB_INST + 1] = 130.0f;
+            s1[3 * MB_INST + 1] = 120.0f;
+            CHECK(gl_layer_upload_rgba(L_SHOW, 40, 40, red_px, (int32_t)sizeof red_px) == 1);
+            glass_forget();
+            canvas_ok = 0;
+            gl_dirty_add(0, 0, 1, 1);
+            gl_present(s0, 5, 1.0, 1.0, 1.0);
+            CHECK(canvas_ok == 1 && canvas_tex != 0);
+            prev_ctex = canvas_tex;
+            CHECK(gl_shader_run(SID, L_SHOW, 40, 40, green_u, 4, NULL, 0, 0) == 1);
+            gl_shift_set(cx, cy, cw, ch, 0, -20);
+            gl_dirty_add(cx, cy + ch - 10.0, cw, 10.0);
+            gl_dirty_add(20, 120, 30, 20);
+            gl_present(s1, 5, 1.0, 1.0, 1.0);
+            int shifted_6c = (canvas_tex != prev_ctex);
+            px_partial = pixels_of_fb(test_fb);
+            glass_forget();
+            canvas_ok = 0;
+            gl_present(s1, 5, 1.0, 1.0, 1.0);
+            px_full = pixels_of_fb(test_fb);
+            int diff_6c = (memcmp(px_partial, px_full, (size_t)fb_w * (size_t)fb_h * 4u) != 0);
+            printf("gles_render: scroll_shift_layer_6c shifted=%d diff=%d\n", shifted_6c, diff_6c);
+            CHECK(shifted_6c == 1 && diff_6c == 0);
+            free(px_partial); free(px_full);
+          }
+
           gl_layer_destroy(L_OFF);
           gl_layer_destroy(L_SHOW);
           gl_shader_destroy(SID);
