@@ -589,107 +589,136 @@ jobs:
             $env:LOCALAPPDATA, 'C:\Program Files\LLVM', 'C:\Program Files\Microsoft Visual Studio',
             'C:\Program Files (x86)\Windows Kits') | Where-Object { $_ }
           $excluded = 0
+          $tAdd = [System.Diagnostics.Stopwatch]::StartNew()
           try { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop; $excluded = $paths.Count } catch { Write-Host "Defender exclusions failed: $($_.Exception.Message)" }
+          $addMs = $tAdd.ElapsedMilliseconds
+          $tSet = [System.Diagnostics.Stopwatch]::StartNew()
           try { Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop } catch { Write-Host "Defender real-time off failed: $($_.Exception.Message)" }
+          $setMs = $tSet.ElapsedMilliseconds
+          $tStat = [System.Diagnostics.Stopwatch]::StartNew()
           $rtp = try { if ((Get-MpComputerStatus -ErrorAction Stop).RealTimeProtectionEnabled) { 'enabled' } else { 'disabled' } } catch { "unknown ($($_.Exception.Message))" }
-          Write-Host "Defender rtp=$rtp; excluded $excluded dirs; configured in $($sw.ElapsedMilliseconds) ms"
+          $statMs = $tStat.ElapsedMilliseconds
+          Write-Host "Defender rtp=$rtp; excluded $excluded dirs; configured in $($sw.ElapsedMilliseconds) ms (add_ms=$addMs set_ms=$setMs status_ms=$statMs)"
 
       - name: Checkout invar
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /*
-            !/android/
-            !/website/
-            !/docs/
-            !/scripts/
-            !/examples/
-            !/packages/
-            /scripts/ci-prune-caches.sh
-            /scripts/ci-prune-caches.py
-            /scripts/ci-trim-cas.py
-            /scripts/ci-win-*
-            /scripts/web_fail_stop_probe/pion.lock
-            /examples/embed_host/**
-            /examples/backdrop_probe/**
-            /packages/**/pion.toml
-            /packages/host/native/**
-            !/packages/host/native/webview2/**
-            !/packages/host/native/apple.h
-            !/packages/host/native/linux.h
-            !/packages/host/native/android/**
-            !/packages/host/native/apple_*
-            !/packages/host/native/mac_*
-            !/packages/host/native/ios_*
-            !/packages/host/native/linux_*
-            !/packages/host/native/android_*
-            !/packages/host/native/gles_*
-            !/packages/host/native/audio_session_plan.h
-            !/packages/host/native/avc.h
-            !/packages/host/native/egl_age.h
-            !/packages/host/native/frame_mail.h
-            !/packages/host/native/gpu_tier.h
-            !/packages/host/native/groups_test.c
-            !/packages/host/native/layer_op_queue.h
-            !/packages/host/native/present_settle.h
-            !/packages/host/native/scroll_phase.h
-            /packages/host/compat/**
-            /packages/host/tools/fetch-webview2.sh
-            /packages/host/remote/iv_host.c
-            /packages/host/remote/iv_host.h
-            /packages/host/remote/iv_gpu.h
-            /packages/host/remote/iv_layout.h
-            /packages/host/wire/iv_wire.c
-            /packages/host/wire/iv_wire.h
-            /packages/host/tests/win_import_fixture.cpp
-            /packages/host/tests/win_import_fixture.h
-            /packages/hostapi/native/**
-            /packages/host_remote/native/iv_remote.h
-            /packages/host_remote/native/remote_common.*
-            /packages/host_remote/native/remote_ops.*
-            /packages/host_remote/native/remote_win.cpp
-            /packages/host_remote/tests/guest/pion.lock
-            /packages/host_web/pion.lock
-            /packages/lg_web/pion.lock
-            /packages/updater_sys/native/updater_sys.h
-            /packages/updater_sys/native/updater_sys.c
-            /packages/updater_sys/native/updater_sys_win.c
-            /website/app/pion.lock
-            /packages/causal/**/*.pion
-            /packages/codec/**/*.pion
-            /packages/collections/**/*.pion
-            /packages/color/**/*.pion
-            /packages/damage/**/*.pion
-            /packages/flex/**/*.pion
-            /packages/halt/**/*.pion
-            /packages/headless/**/*.pion
-            /packages/headless_core/**/*.pion
-            /packages/host/**/*.pion
-            /packages/host_gpu3d/**/*.pion
-            /packages/host_remote/**/*.pion
-            /packages/hostapi/**/*.pion
-            /packages/icons/**/*.pion
-            /packages/lg/**/*.pion
-            /packages/motion/**/*.pion
-            /packages/paint/**/*.pion
-            /packages/pixels/**/*.pion
-            /packages/redacted/**/*.pion
-            /packages/shader_source/**/*.pion
-            /packages/signals/**/*.pion
-            /packages/skia/**/*.pion
-            /packages/text/**/*.pion
-            /packages/ui/**/*.pion
-            /packages/ui_context/**/*.pion
-            /packages/ui_effect/**/*.pion
-            /packages/updater_cli/**/*.pion
-            /packages/updater_sys/**/*.pion
-            /packages/view/**/*.pion
-            !/packages/**/*_test.pion
-            !/packages/**/*_wbtest.pion
-            /packages/host_remote/src/remote_test.pion
-            /packages/host_remote/src/unsupported_test.pion
+        env:
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          GIT_TERMINAL_PROMPT: "0"
+        shell: bash
+        run: |
+          set -euo pipefail
+          t0=$SECONDS
+          url="https://github.com/${REPO}.git"
+          git init -q
+          git remote set-url origin "$url" 2>/dev/null || git remote add origin "$url"
+          git config core.sparseCheckout true
+          git config core.sparseCheckoutCone false
+          git config gc.auto 0
+          cat <<'EOF' > .git/info/sparse-checkout
+          /*
+          !/android/
+          !/website/
+          !/docs/
+          !/scripts/
+          !/examples/
+          !/packages/
+          /scripts/ci-prune-caches.sh
+          /scripts/ci-prune-caches.py
+          /scripts/ci-trim-cas.py
+          /scripts/ci-win-*
+          /scripts/web_fail_stop_probe/pion.lock
+          /examples/embed_host/**
+          /examples/backdrop_probe/**
+          /packages/**/pion.toml
+          /packages/host/native/**
+          !/packages/host/native/webview2/**
+          !/packages/host/native/apple.h
+          !/packages/host/native/linux.h
+          !/packages/host/native/android/**
+          !/packages/host/native/apple_*
+          !/packages/host/native/mac_*
+          !/packages/host/native/ios_*
+          !/packages/host/native/linux_*
+          !/packages/host/native/android_*
+          !/packages/host/native/gles_*
+          !/packages/host/native/audio_session_plan.h
+          !/packages/host/native/avc.h
+          !/packages/host/native/egl_age.h
+          !/packages/host/native/frame_mail.h
+          !/packages/host/native/gpu_tier.h
+          !/packages/host/native/groups_test.c
+          !/packages/host/native/layer_op_queue.h
+          !/packages/host/native/present_settle.h
+          !/packages/host/native/scroll_phase.h
+          /packages/host/compat/**
+          /packages/host/tools/fetch-webview2.sh
+          /packages/host/remote/iv_host.c
+          /packages/host/remote/iv_host.h
+          /packages/host/remote/iv_gpu.h
+          /packages/host/remote/iv_layout.h
+          /packages/host/wire/iv_wire.c
+          /packages/host/wire/iv_wire.h
+          /packages/host/tests/win_import_fixture.cpp
+          /packages/host/tests/win_import_fixture.h
+          /packages/hostapi/native/**
+          /packages/host_remote/native/iv_remote.h
+          /packages/host_remote/native/remote_common.*
+          /packages/host_remote/native/remote_ops.*
+          /packages/host_remote/native/remote_win.cpp
+          /packages/host_remote/tests/guest/pion.lock
+          /packages/host_web/pion.lock
+          /packages/lg_web/pion.lock
+          /packages/updater_sys/native/updater_sys.h
+          /packages/updater_sys/native/updater_sys.c
+          /packages/updater_sys/native/updater_sys_win.c
+          /website/app/pion.lock
+          /packages/causal/**/*.pion
+          /packages/codec/**/*.pion
+          /packages/collections/**/*.pion
+          /packages/color/**/*.pion
+          /packages/damage/**/*.pion
+          /packages/flex/**/*.pion
+          /packages/halt/**/*.pion
+          /packages/headless/**/*.pion
+          /packages/headless_core/**/*.pion
+          /packages/host/**/*.pion
+          /packages/host_gpu3d/**/*.pion
+          /packages/host_remote/**/*.pion
+          /packages/hostapi/**/*.pion
+          /packages/icons/**/*.pion
+          /packages/lg/**/*.pion
+          /packages/motion/**/*.pion
+          /packages/paint/**/*.pion
+          /packages/pixels/**/*.pion
+          /packages/redacted/**/*.pion
+          /packages/shader_source/**/*.pion
+          /packages/signals/**/*.pion
+          /packages/skia/**/*.pion
+          /packages/text/**/*.pion
+          /packages/ui/**/*.pion
+          /packages/ui_context/**/*.pion
+          /packages/ui_effect/**/*.pion
+          /packages/updater_cli/**/*.pion
+          /packages/updater_sys/**/*.pion
+          /packages/view/**/*.pion
+          !/packages/**/*_test.pion
+          !/packages/**/*_wbtest.pion
+          /packages/host_remote/src/remote_test.pion
+          /packages/host_remote/src/unsupported_test.pion
+          EOF
+          if ! git fetch -q --no-tags --depth=1 --filter=blob:none origin "$REF" || [ "$(git rev-parse FETCH_HEAD 2>/dev/null || true)" != "$SHA" ]; then
+            echo "::notice::Fetching exact commit $SHA"
+            git fetch -q --no-tags --depth=1 --filter=blob:none origin "$SHA"
+          fi
+          git checkout -q --detach FETCH_HEAD
+          got="$(git rev-parse HEAD)"
+          if [ "$got" != "$SHA" ]; then
+            echo "ERROR: checked out $got, expected $SHA" >&2
+            exit 1
+          fi
+          echo "Checked out $got in $((SECONDS - t0))s"
 
       - name: Restore WebView2 SDK cache
         # The SDK is pinned (V= in fetch-webview2.sh, hashed into the key): an immutable NuGet download, kept per pin.
@@ -938,18 +967,23 @@ jobs:
           $env:PION_CACHE_DIR = "$env:RUNNER_TEMP\pion-cas"
           $env:PION_CACHE_MAX_MB = '1024'
           New-Item -ItemType Directory -Force build_win_embed | Out-Null
+          $tWall = [System.Diagnostics.Stopwatch]::StartNew()
           $hostBuild = Start-Process cl.exe -NoNewWindow -PassThru -ArgumentList @(
             '/nologo', '/Od', '/Zi', '/EHsc', '/W3', '/WX', '/utf-8', '/DWIN32_LEAN_AND_MEAN', '/D_CRT_SECURE_NO_WARNINGS',
             'examples\embed_host\host_win.c', 'packages\host\tests\win_import_fixture.cpp',
             '/Fo:build_win_embed\', '/Fe:build_win_embed\host_win.exe',
             '/link', '/STACK:16777216', 'user32.lib', 'gdi32.lib', 'd3d11.lib', 'dxgi.lib'
           )
+          $tGuest = [System.Diagnostics.Stopwatch]::StartNew()
           try {
             & $env:PIONC build --no-main --emit-cdylib build_win_embed\embed_guest.dll examples\embed_host\guest
             $guestRC = $LASTEXITCODE
           } finally {
+            $guestMs = $tGuest.ElapsedMilliseconds
             $hostBuild.WaitForExit()
           }
+          $hostMs = try { [int][Math]::Round(($hostBuild.ExitTime - $hostBuild.StartTime).TotalMilliseconds) } catch { -1 }
+          Write-Host "embed_build timing: guest=${guestMs}ms host=${hostMs}ms wall=$($tWall.ElapsedMilliseconds)ms"
           if ($guestRC -ne 0 -or $hostBuild.ExitCode -ne 0) {
             throw "Guest build exited $guestRC, host build exited $($hostBuild.ExitCode)"
           }
@@ -969,10 +1003,25 @@ jobs:
           $env:PION_CACHE_DIR = "$env:RUNNER_TEMP\pion-cas"
           $env:PION_CACHE_MAX_MB = "1024"
           $probeExe = "$root\build_win_embed\backdrop_probe.exe"
-          # Only the host uses the desktop during these sequential builds and headless smoke checks.
+          # Ensure looked_at_run() is false for all probe invocations.
+          foreach ($k in @('INVAR_SCRIPT','INVAR_DRIVE','INVAR_DRIVE_B64','INVAR_BENCH','INVAR_SHOT_DIR','INVAR_WIN','INVAR_RECORD')) {
+            Remove-Item -Path "Env:$k" -ErrorAction SilentlyContinue
+          }
+          # Only the host uses the left desktop band (all BitBlt windows in Gates 8..22 are HWND_TOPMOST).
           # Keep the host's liquid glass settings in its own process.
           $hostOut = "$root\build_win_embed\host.out"
           $hostErr = "$root\build_win_embed\host.err"
+          $smokeOut = "$root\build_win_embed\smoke.out"
+          $smokeErr = "$root\build_win_embed\smoke.err"
+          $outLog2 = "$root\build_win_embed\backdrop_probe_nodcomp.out"
+          $errLog2 = "$root\build_win_embed\backdrop_probe_nodcomp.err"
+          $outExcl = "$root\build_win_embed\backdrop_probe_exclude.out"
+          $errExcl = "$root\build_win_embed\backdrop_probe_exclude.err"
+          $procExcl = $null
+          $tExcl = $null
+          $exclTimedOut = $false
+          $exclExit = -1
+          $exclOut = ""
           $tSmoke = [System.Diagnostics.Stopwatch]::StartNew()
           $smokeTimedOut = $false
           $smoke = Start-Process -FilePath $env:ComSpec -ArgumentList '/d /c scripts\ci-win-embed.cmd' -NoNewWindow -PassThru -RedirectStandardOutput $hostOut -RedirectStandardError $hostErr
@@ -981,8 +1030,10 @@ jobs:
             & $env:PIONC build examples/backdrop_probe -o $probeExe
             if ($LASTEXITCODE -ne 0) { throw "pionc build examples/backdrop_probe failed ($LASTEXITCODE)" }
             $buildMs = $t0.ElapsedMilliseconds
+            $tUpd = [System.Diagnostics.Stopwatch]::StartNew()
             & .\scripts\ci-win-updater.ps1
             if ($LASTEXITCODE -ne 0) { throw "Updater E2E exited $LASTEXITCODE" }
+            $updaterMs = $tUpd.ElapsedMilliseconds
             $tRemote = [System.Diagnostics.Stopwatch]::StartNew()
             $remoteHostBuild = Start-Process cl.exe -NoNewWindow -PassThru -ArgumentList @(
               '/nologo', '/O2', '/std:c11', '/W4', '/WX', '/utf-8', '/D_CRT_SECURE_NO_WARNINGS',
@@ -1008,31 +1059,135 @@ jobs:
             }
             & build_win_embed\remote_smoke_win.exe build_win_embed\remote_guest.dll
             if ($LASTEXITCODE -ne 0) { throw "remote_smoke_win.exe failed ($LASTEXITCODE)" }
-            Write-Host "remote-guest-smoke timing: elapsed=$($tRemote.ElapsedMilliseconds)ms"
-          } finally {
-            $waitMs = [Math]::Max(15000, 120000 - [int]$tSmoke.ElapsedMilliseconds)
-            $smokeFinished = $smoke.WaitForExit($waitMs)
-            if (-not $smokeFinished) {
-              $smokeTimedOut = $true
-              try { $smoke.Kill($true) } catch {}
-              try { $smoke.WaitForExit(5000) | Out-Null } catch {}
-            }
-            if (Test-Path $hostOut) { Get-Content $hostOut }
-            if (Test-Path $hostErr) { Get-Content $hostErr }
-            Write-Host "host-e2e timing: elapsed=$($tSmoke.ElapsedMilliseconds)ms wait_cap=${waitMs}ms timed_out=$smokeTimedOut exit=$(if ($smokeTimedOut) { 'timeout' } else { $smoke.ExitCode })"
-            if ($smokeTimedOut) {
-              Write-Error "Host E2E timed out after $($tSmoke.ElapsedMilliseconds)ms (wait cap ${waitMs}ms)" -ErrorAction Continue
-            } elseif ($smoke.ExitCode -ne 0) {
-              Write-Error "Host E2E exited $($smoke.ExitCode)" -ErrorAction Continue
-            }
-          }
-          if ($smokeTimedOut) { throw "Host E2E timed out after $($tSmoke.ElapsedMilliseconds)ms" }
-          if ($smoke.ExitCode -ne 0) { throw "Host E2E exited $($smoke.ExitCode)" }
+            Write-Host "fg_preflight timing: probe_build=${buildMs}ms updater=${updaterMs}ms remote=$($tRemote.ElapsedMilliseconds)ms"
 
-          # Ensure looked_at_run() is false.
-          foreach ($k in @('INVAR_SCRIPT','INVAR_DRIVE','INVAR_DRIVE_B64','INVAR_BENCH','INVAR_SHOT_DIR','INVAR_WIN','INVAR_RECORD')) {
-            Remove-Item -Path "Env:$k" -ErrorAction SilentlyContinue
+            # Re-run the already-built probe with INVAR_NO_DCOMP=1 while host_win.exe finishes (process-local env,
+            # no screen sampling). Also set INVAR_LOG_CAPTURE_QUERY=1 to exercise the capture-support diagnostic line.
+            $tRun2 = [System.Diagnostics.Stopwatch]::StartNew()
+            $proc2 = $null
+            $finished2 = $false
+            $env:INVAR_NO_DCOMP = "1"
+            $env:INVAR_LOG_CAPTURE_QUERY = "1"
+            $env:BACKDROP_PROBE_EXPECT = "refused"
+            try {
+              $proc2 = Start-Process -FilePath $probeExe -NoNewWindow -PassThru -RedirectStandardOutput $outLog2 -RedirectStandardError $errLog2
+              $finished2 = $proc2.WaitForExit(15000)
+            } finally {
+              Remove-Item -Path "Env:INVAR_NO_DCOMP" -ErrorAction SilentlyContinue
+              Remove-Item -Path "Env:INVAR_LOG_CAPTURE_QUERY" -ErrorAction SilentlyContinue
+              Remove-Item -Path "Env:BACKDROP_PROBE_EXPECT" -ErrorAction SilentlyContinue
+            }
+            if (-not $finished2) {
+              try { $proc2.Kill($true) } catch {}
+              try { $proc2.WaitForExit(5000) | Out-Null } catch {}
+              if (Test-Path $outLog2) { Get-Content $outLog2 }
+              if (Test-Path $errLog2) { Get-Content $errLog2 }
+              throw "backdrop_probe.exe (INVAR_NO_DCOMP=1) timed out after 15000ms"
+            }
+            $runNoDcompMs = $tRun2.ElapsedMilliseconds
+            if (Test-Path $outLog2) { Get-Content $outLog2 }
+            if (Test-Path $errLog2) { Get-Content $errLog2 }
+            Write-Host "backdrop_probe no-dcomp timing: run=${runNoDcompMs}ms exit=$($proc2.ExitCode)"
+            if ($proc2.ExitCode -ne 0) {
+              throw "backdrop_probe.exe (INVAR_NO_DCOMP=1) exited with code $($proc2.ExitCode)"
+            }
+            $noDcompOut = if (Test-Path $outLog2) { Get-Content -Raw $outLog2 } else { "" }
+            $noDcompErr = if (Test-Path $errLog2) { Get-Content -Raw $errLog2 } else { "" }
+            $noDcompAll = "$noDcompOut`n$noDcompErr"
+            if ($noDcompAll -notmatch 'no composed render surface') {
+              throw "backdrop_probe.exe (INVAR_NO_DCOMP=1) did not log 'no composed render surface' from win_open_overlay"
+            }
+            if ($noDcompErr -notmatch 'window: the display capture support check took \d+ ms on the calling thread \(layer=\d+us os=\d+us ro_init=\d+us hr=0x[0-9a-fA-F]{8} factory=\d+us hr=0x[0-9a-fA-F]{8} is_supported=\d+us hr=0x[0-9a-fA-F]{8} release=\d+us ro_uninit=(\d+us|skipped)\)') {
+              throw "backdrop_probe.exe (INVAR_NO_DCOMP=1, INVAR_LOG_CAPTURE_QUERY=1) did not log the expected capture-support check diagnostic line to stderr"
+            }
+
+            # Start exclude mode concurrently with host_win.exe: its main window (776,532,240,96), W (776,64,240,200),
+            # and W2 (776,320,240,200) sit in the clear right band of the 1024x768 desktop; W/W2 are floating +
+            # noActivate, while winC is a normal SW_SHOWNOACTIVATE window that does not sample the desktop.
+            $env:BACKDROP_PROBE_MODE = "exclude"
+            $env:BACKDROP_PROBE_EXPECT = "live"
+            try {
+              $tExcl = [System.Diagnostics.Stopwatch]::StartNew()
+              $procExcl = Start-Process -FilePath $probeExe -NoNewWindow -PassThru -RedirectStandardOutput $outExcl -RedirectStandardError $errExcl
+            } finally {
+              Remove-Item -Path "Env:BACKDROP_PROBE_MODE" -ErrorAction SilentlyContinue
+              Remove-Item -Path "Env:BACKDROP_PROBE_EXPECT" -ErrorAction SilentlyContinue
+            }
+          } finally {
+            $smokeDone = $false
+            $smokeTimedOut = $false
+            $smokeExit = $null
+            $smokeMs = 0
+            $exclDone = ($null -eq $procExcl)
+            $exclTimedOut = $false
+            $exclExit = $null
+            $exclMs = 0
+            $exclOut = ""
+            while ((-not $smokeDone) -or (-not $exclDone)) {
+              if (-not $smokeDone) {
+                if ($smoke.HasExited) {
+                  try { $smoke.WaitForExit(5000) | Out-Null } catch {}
+                  $smokeDone = $true
+                  $smokeMs = try { [int][Math]::Round(($smoke.ExitTime - $smoke.StartTime).TotalMilliseconds) } catch { $tSmoke.ElapsedMilliseconds }
+                  $smokeExit = $smoke.ExitCode
+                  if ($smokeMs -ge 120000) { $smokeTimedOut = $true }
+                } elseif ($tSmoke.ElapsedMilliseconds -ge 120000) {
+                  $smokeTimedOut = $true
+                  $smokeDone = $true
+                  try { $smoke.Kill($true) } catch {}
+                  try { $smoke.WaitForExit(5000) | Out-Null } catch {}
+                  $smokeMs = $tSmoke.ElapsedMilliseconds
+                }
+              }
+              if (-not $exclDone) {
+                if ($procExcl.HasExited) {
+                  try { $procExcl.WaitForExit(5000) | Out-Null } catch {}
+                  $exclDone = $true
+                  $exclMs = try { [int][Math]::Round(($procExcl.ExitTime - $procExcl.StartTime).TotalMilliseconds) } catch { $tExcl.ElapsedMilliseconds }
+                  $exclExit = $procExcl.ExitCode
+                  if ($exclMs -ge 40000) { $exclTimedOut = $true }
+                } elseif ($tExcl.ElapsedMilliseconds -ge 40000) {
+                  $exclTimedOut = $true
+                  $exclDone = $true
+                  try { $procExcl.Kill($true) } catch {}
+                  try { $procExcl.WaitForExit(5000) | Out-Null } catch {}
+                  $exclMs = $tExcl.ElapsedMilliseconds
+                }
+              }
+              if ((-not $smokeDone) -or (-not $exclDone)) {
+                Start-Sleep -Milliseconds 100
+              }
+            }
+            try { if (Test-Path $hostOut) { Get-Content $hostOut } } catch { Write-Warning "Failed to read ${hostOut}: $($_.Exception.Message)" }
+            try { if (Test-Path $hostErr) { Get-Content $hostErr } } catch { Write-Warning "Failed to read ${hostErr}: $($_.Exception.Message)" }
+            Write-Host "host-e2e timing: elapsed=${smokeMs}ms cap=120000ms timed_out=$smokeTimedOut exit=$(if ($smokeTimedOut) { 'timeout' } else { $smokeExit })"
+            if ($smokeTimedOut) {
+              try { if (Test-Path $smokeOut) { Write-Host "--- smoke.out (on timeout) ---"; Get-Content $smokeOut } } catch { Write-Warning "Failed to read ${smokeOut}: $($_.Exception.Message)" }
+              try { if (Test-Path $smokeErr) { Write-Host "--- smoke.err (on timeout) ---"; Get-Content $smokeErr } } catch { Write-Warning "Failed to read ${smokeErr}: $($_.Exception.Message)" }
+              Write-Error "Host E2E timed out after ${smokeMs}ms (cap 120000ms)" -ErrorAction Continue
+            } elseif ($smokeExit -ne 0) {
+              Write-Error "Host E2E exited $smokeExit" -ErrorAction Continue
+            }
+            if ($null -ne $procExcl) {
+              try { if (Test-Path $outExcl) { Get-Content $outExcl } } catch { Write-Warning "Failed to read ${outExcl}: $($_.Exception.Message)" }
+              try { if (Test-Path $errExcl) { Get-Content $errExcl } } catch { Write-Warning "Failed to read ${errExcl}: $($_.Exception.Message)" }
+              Write-Host "backdrop_probe exclude timing: run=${exclMs}ms cap=40000ms timed_out=$exclTimedOut exit=$(if ($exclTimedOut) { 'timeout' } else { $exclExit })"
+              try { $exclOut = if (Test-Path $outExcl) { Get-Content -Raw $outExcl } else { "" } } catch { Write-Warning "Failed to read raw ${outExcl}: $($_.Exception.Message)"; $exclOut = "" }
+              if ($exclTimedOut) {
+                Write-Error "backdrop_probe.exe (MODE=exclude) timed out after ${exclMs}ms (cap 40000ms)" -ErrorAction Continue
+              } elseif ($exclExit -ne 0) {
+                Write-Error "backdrop_probe.exe (MODE=exclude) exited with code $exclExit" -ErrorAction Continue
+              }
+            }
           }
+          if ($smokeTimedOut) { throw "Host E2E timed out after ${smokeMs}ms" }
+          if ($smokeExit -ne 0) { throw "Host E2E exited $smokeExit" }
+          if ($exclTimedOut) { throw "backdrop_probe.exe (MODE=exclude) timed out after ${exclMs}ms" }
+          if ($exclExit -ne 0) { throw "backdrop_probe.exe (MODE=exclude) exited with code $exclExit" }
+          if ($exclOut -notmatch 'backdrop probe: exclude ok') {
+            throw "backdrop_probe.exe (MODE=exclude) exited 0 without 'backdrop probe: exclude ok'"
+          }
+
           # Overlay windows apply WDA_EXCLUDEFROMCAPTURE before adding WS_EX_LAYERED | WS_EX_TRANSPARENT,
           # so this job (pinned to windows-2022, build 20348) exercises the full live standalone BackdropWarp probe.
           # Build 20348 coverage for the standalone overlay open sequence depends on this runner pin.
@@ -1044,6 +1199,7 @@ jobs:
           $tRun = [System.Diagnostics.Stopwatch]::StartNew()
           $proc = Start-Process -FilePath $probeExe -NoNewWindow -PassThru -RedirectStandardOutput $outLog -RedirectStandardError $errLog
           $finished = $proc.WaitForExit(25000)
+          Remove-Item -Path "Env:BACKDROP_PROBE_EXPECT" -ErrorAction SilentlyContinue
           if (-not $finished) {
             try { $proc.Kill($true) } catch {}
             if (Test-Path $outLog) { Get-Content $outLog }
@@ -1056,69 +1212,6 @@ jobs:
           Write-Host "backdrop_probe timing: build=${buildMs}ms run=${runMs}ms exit=$($proc.ExitCode)"
           if ($proc.ExitCode -ne 0) {
             throw "backdrop_probe.exe exited with code $($proc.ExitCode)"
-          }
-          # Re-run the already-built probe with INVAR_NO_DCOMP=1 to verify overlay/BackdropWarp queries
-          # report false and fullscreen() returns None when DirectComposition is unavailable.
-          # Also set INVAR_LOG_CAPTURE_QUERY=1 to exercise the slow capture-support query diagnostic line.
-          $env:INVAR_NO_DCOMP = "1"
-          $env:INVAR_LOG_CAPTURE_QUERY = "1"
-          $env:BACKDROP_PROBE_EXPECT = "refused"
-          $outLog2 = "$root\build_win_embed\backdrop_probe_nodcomp.out"
-          $errLog2 = "$root\build_win_embed\backdrop_probe_nodcomp.err"
-          $tRun2 = [System.Diagnostics.Stopwatch]::StartNew()
-          $proc2 = Start-Process -FilePath $probeExe -NoNewWindow -PassThru -RedirectStandardOutput $outLog2 -RedirectStandardError $errLog2
-          $finished2 = $proc2.WaitForExit(15000)
-          Remove-Item -Path "Env:INVAR_NO_DCOMP" -ErrorAction SilentlyContinue
-          Remove-Item -Path "Env:INVAR_LOG_CAPTURE_QUERY" -ErrorAction SilentlyContinue
-          if (-not $finished2) {
-            try { $proc2.Kill($true) } catch {}
-            if (Test-Path $outLog2) { Get-Content $outLog2 }
-            if (Test-Path $errLog2) { Get-Content $errLog2 }
-            throw "backdrop_probe.exe (INVAR_NO_DCOMP=1) timed out after 15000ms"
-          }
-          $runNoDcompMs = $tRun2.ElapsedMilliseconds
-          if (Test-Path $outLog2) { Get-Content $outLog2 }
-          if (Test-Path $errLog2) { Get-Content $errLog2 }
-          Write-Host "backdrop_probe no-dcomp timing: run=${runNoDcompMs}ms exit=$($proc2.ExitCode)"
-          if ($proc2.ExitCode -ne 0) {
-            throw "backdrop_probe.exe (INVAR_NO_DCOMP=1) exited with code $($proc2.ExitCode)"
-          }
-          $noDcompOut = if (Test-Path $outLog2) { Get-Content -Raw $outLog2 } else { "" }
-          $noDcompErr = if (Test-Path $errLog2) { Get-Content -Raw $errLog2 } else { "" }
-          $noDcompAll = "$noDcompOut`n$noDcompErr"
-          if ($noDcompAll -notmatch 'no composed render surface') {
-            throw "backdrop_probe.exe (INVAR_NO_DCOMP=1) did not log 'no composed render surface' from win_open_overlay"
-          }
-          if ($noDcompErr -notmatch 'window: the display capture support check took \d+ ms on the calling thread \(layer=\d+us os=\d+us ro_init=\d+us hr=0x[0-9a-fA-F]{8} factory=\d+us hr=0x[0-9a-fA-F]{8} is_supported=\d+us hr=0x[0-9a-fA-F]{8} release=\d+us ro_uninit=(\d+us|skipped)\)') {
-            throw "backdrop_probe.exe (INVAR_NO_DCOMP=1, INVAR_LOG_CAPTURE_QUERY=1) did not log the expected capture-support check diagnostic line to stderr"
-          }
-          # Re-run the already-built probe in exclude mode to verify pixel-level capture exclusion
-          # of a regular no_redir click-through window across ignoresMouse / excludeFromCapture toggles.
-          $env:BACKDROP_PROBE_MODE = "exclude"
-          $env:BACKDROP_PROBE_EXPECT = "live"
-          $outExcl = "$root\build_win_embed\backdrop_probe_exclude.out"
-          $errExcl = "$root\build_win_embed\backdrop_probe_exclude.err"
-          $tExcl = [System.Diagnostics.Stopwatch]::StartNew()
-          $procExcl = Start-Process -FilePath $probeExe -NoNewWindow -PassThru -RedirectStandardOutput $outExcl -RedirectStandardError $errExcl
-          $finExcl = $procExcl.WaitForExit(40000)
-          Remove-Item -Path "Env:BACKDROP_PROBE_MODE" -ErrorAction SilentlyContinue
-          Remove-Item -Path "Env:BACKDROP_PROBE_EXPECT" -ErrorAction SilentlyContinue
-          if (-not $finExcl) {
-            try { $procExcl.Kill($true) } catch {}
-            if (Test-Path $outExcl) { Get-Content $outExcl }
-            if (Test-Path $errExcl) { Get-Content $errExcl }
-            throw "backdrop_probe.exe (MODE=exclude) timed out after 40000ms"
-          }
-          $runExclMs = $tExcl.ElapsedMilliseconds
-          if (Test-Path $outExcl) { Get-Content $outExcl }
-          if (Test-Path $errExcl) { Get-Content $errExcl }
-          Write-Host "backdrop_probe exclude timing: run=${runExclMs}ms exit=$($procExcl.ExitCode)"
-          if ($procExcl.ExitCode -ne 0) {
-            throw "backdrop_probe.exe (MODE=exclude) exited with code $($procExcl.ExitCode)"
-          }
-          $exclOut = if (Test-Path $outExcl) { Get-Content -Raw $outExcl } else { "" }
-          if ($exclOut -notmatch 'backdrop probe: exclude ok') {
-            throw "backdrop_probe.exe (MODE=exclude) exited 0 without 'backdrop probe: exclude ok'"
           }
 
       - name: Trim Windows Pion CAS
