@@ -281,7 +281,7 @@ LINUX_X86_64_IRRELEVANT = (
     "packages/host/tests/ios_*",
     "examples/embed_host/host.m",
     ".github/workflows/macos-ready.yml",
-    "scripts/ci-macos-*",
+    "scripts/ci-macos-relevant.py",  # ci-macos-pkgs.py is loaded by scripts/ci-linux-pkgs.py.
     "scripts/check-ios-host.sh",
     "scripts/test-ios-edit-menu.sh",
     # Pure Android Java/native host sources, tests, and scripts.
@@ -338,7 +338,7 @@ LINUX_WEB_ANDROID_IRRELEVANT = (
     ".github/workflows/win-shaders.yml",
     ".github/workflows/macos-ready.yml",
     "scripts/ci-win-*",
-    "scripts/ci-macos-*",
+    "scripts/ci-macos-relevant.py",  # ci-macos-pkgs.py --self-test runs in ci-check-placement.py.
     "scripts/check-linux-host.sh",
     "scripts/check-android-host.sh",
     "scripts/ci-install-linux-deps.sh",
@@ -962,6 +962,7 @@ SELF_TEST = {
     "examples/embed_host/host_win.c": (False, False, False, False, False, False, False),
     "scripts/check-ios-host.sh": (False, False, False, False, False, False, True),
     "scripts/ci-macos-relevant.py": (False, False, False, False, False, False, False),
+    "scripts/ci-macos-pkgs.py": (False, False, False, False, False, True, True),
     ".github/workflows/win-shaders.yml": (False, False, False, False, False, False, False),
 }
 
