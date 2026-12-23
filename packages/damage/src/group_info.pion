@@ -251,7 +251,9 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
   let mut pieces_here = false
   let mut unhideable_here = false
   let mut local_rot_here = false
+  let mut layers_here = false
   let mut layer_depth = 0
+  let layer_box = Rect::none()
   let mut lens_end = 0
   let mut covers = empty_group_covers
   let mut glass = empty_group_glass
@@ -278,6 +280,7 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
     let kind = inst[o + 5].to_int()
     let m = if k < ms_len { ms[k] } else { 0 }
     let rotated = inst[o + 32] != f0
+    let layered = layers_here && (layer_depth > 0 || k < lens_end)
     let fast_0 = (m == 0 || m == 15) &&
     inst[o + 24] == f0 && inst[o + 25] == f0 && inst[o + 26] == f0 && inst[o + 27] == f0
     let fast_r = !fast_0 && m == 0x3C00F &&
@@ -286,7 +289,7 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
     inst[o + 20] < f_stream_tex_base && inst[o + 21] == f0 && inst[o + 22] == f0 &&
     inst[o + 40] == f0 && inst[o + 41] == f0 && inst[o + 42] == f0 && inst[o + 43] == f0 &&
     inst[o + 44] == f0 && inst[o + 45] == f0 && inst[o + 46] == f0 && inst[o + 47] == f0 &&
-    inst[o + 53] == f0 && inst[o + 55] == f0 && inst[o + 57] == f0 && inst[o + 59] == f0 {
+    inst[o + 53] == f0 && inst[o + 55] == f0 && inst[o + 57] == f0 && inst[o + 59] == f0 && !layered {
       let x = inst[o]
       let y = inst[o + 1]
       if fixed.px.is_empty() {
@@ -379,7 +382,9 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
       } else if inst[o] > px_max {
         px_max = inst[o]
       }
-      fixed.note(inst, o, kind, m)
+      fixed.note(inst, o, kind, m, layered=layered || is_layer(kind))
+      // (cut by its own clip where that moves with it; a header's, not told here: Damage::shift_find_walk)
+      if layered && kind != 13 { reach(inst, k, layer_box, cut=(m & 15) == 15 && ((m / 16384) & 15) == 15) }
     }
     if !inked_here && (kind != 1 || inst[o + 23] != f0) && inst_inked(inst, o, kind) {
       inked_here = true
@@ -466,15 +471,7 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
           }
         }
       }
-      let s23 = inst[o + 23].to_double()
-      let grow = if s23 < -0.5 &&
-      s23 > -2.5 &&
-      inst[o + 21] == f0 &&
-      inst[o + 22] == f0 {
-        reach_pad + 8.0
-      } else {
-        reach_pad
-      }
+      let grow = if inst[o + 23] < f0 { reach_grow(inst, o, 0) } else { reach_pad }
       let ax = inst[o].to_double()
       let ay = inst[o + 1].to_double()
       let mut x0 = ax - grow
@@ -568,11 +565,19 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
         glass.push(GroupGlass::{ at: k, glass: b })
       }
     } else if is_layer(kind) {
+      layers_here = true
       if kind == 14 {
+        // (one box for all a layer holds, those in it with it: what it draws shows within its own box, or where the
+        // hosts draw it with no layer, its box off the window, where it is)
+        if layer_depth == 0 { layer_box.clear() }
+        reach(inst, k, layer_box, cut=false)
         layer_depth += 1
       } else if kind == 15 {
-        if layer_depth > 0 { layer_depth -= 1 }
+        if layer_depth > 0 { layer_depth -= 1 } else { fixed.loose_untold = true }
+        if layer_depth == 0 { fixed.loosen(layer_box) }
       } else if kind == 8 {
+        // (a content lens reads what is drawn after it)
+        fixed.loose_untold = true
         let end = k + 1 + dmax(inst[o + 12].to_double(), 0.0).to_int()
         if end > lens_end { lens_end = end }
       }
@@ -599,6 +604,7 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
     }
     o = o + inst_size
   }
+  if layer_depth > 0 { fixed.loose_untold = true }
   own.x0 = rx0
   own.y0 = ry0
   own.x1 = rx1

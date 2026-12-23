@@ -796,7 +796,7 @@ test "scroll_shift: a capture touching only an edge strip gets its own part" {
   debug_assert(d.seen.length() == 1, "report the new capture only once")
 }
 
-test "scroll_shift: reject nested cancellation that moves a rounded edge by an extra 0.0078px" {
+test "scroll_shift: nested cancellation that moves a rounded edge by an extra 0.0078px is drawn again" {
   let d = Damage::new()
   let leaf = FixedArray::make(64, Float::from_int(0))
   ss_rect(leaf, 0, 16.0, -130972.0 + 0.1, 368.0, 60.0)
@@ -809,8 +809,11 @@ test "scroll_shift: reject nested cancellation that moves a rounded edge by an e
   ss_head(f, 0, 2, 1, 0.0, 0.0, 0.0, 0.0, 400.0, 600.0)
   let _ = d.next(f, 1, 400.0, 600.0, 3.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
   f[1] = (-31.0 / 3.0).to_float()
-  let _ = d.next(f, 1, 400.0, 600.0, 3.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
-  debug_assert(d.shift() is None, "large nested offsets lose too much precision for antialiasing")
+  let parts = d.next(f, 1, 400.0, 600.0, 3.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  debug_assert(
+    d.shift() is None || ss_covers(parts, 16.0, 90.0, 384.0, 149.0),
+    "large nested offsets lose too much precision for antialiasing: drawn again, not carried",
+  )
 }
 
 test "scroll_shift: reject repeated 31.0009px steps near the origin" {

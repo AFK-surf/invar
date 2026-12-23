@@ -1,5 +1,6 @@
 // Nested glass and adaptive-ink child groups inside a retained scrolling group repaint their old/new reach
-// instead of vetoing ScrollShift, while unsafe_reach, layers, has_rot, and root-level glass still veto.
+// instead of vetoing ScrollShift, while unsafe_reach, has_rot, root-level glass and layers in such a child still veto
+// (a layer of what else is shifted is drawn again: scroll_shift_loose_test.pion).
 
 fn ssg_rect(a : FixedArray[Float], k : Int, x : Double, y : Double, w : Double, h : Double, kind~ : Int = 0, c~ : Double = 0.7) -> Unit {
   let o = k * inst_size

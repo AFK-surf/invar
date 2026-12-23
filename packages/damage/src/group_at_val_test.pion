@@ -87,7 +87,7 @@ fn ga_rows(n : Int, start : Int) -> FixedArray[Float] {
   rows
 }
 
-test "shift walk rejects a clipped first, middle or last row and missing or cyclic groups" {
+test "shift walk draws a clipped first, middle or last row again and rejects missing or cyclic groups" {
   let n = 3000
   let d = Damage::new()
   let rows = ga_rows(n, 10)
@@ -104,7 +104,14 @@ test "shift walk rejects a clipped first, middle or last row and missing or cycl
   for i in [0, n / 2, n - 1] {
     rows[i * 64 + 18] = 1.0f
     d.group_set(1, rows, n)
-    debug_assert(!d.shift_try(a, 1, b, 1, 0, 2.0, w, [], [], []), "clipped")
+    // (the clip left where it is as the row moves: the row drawn again where it shows)
+    let more : Array[Rect] = []
+    debug_assert(d.shift_try(a, 1, b, 1, 0, 2.0, w, more, [], []), "clipped")
+    let mut again = false
+    for r in more {
+      if r.x0 <= 16.0 && r.x1 >= 384.0 && r.y0 <= 98.0 && r.y1 >= 238.0 { again = true }
+    }
+    debug_assert(again == (i == 0), "the one row clipped drawn again, where it is in the window")
     rows[i * 64 + 18] = 0.0f
   }
   for id in [1, 9999] {

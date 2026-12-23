@@ -10,8 +10,9 @@
 //   of the clip (a picture, a gradient or rows of their own under it would move with the rows); where unturned boxes,
 //   glyphs or groups without glass or layers share the clip (a table's head, a sidebar), the shift is said of the
 //   largest part of the clip clear of them in both frames and the strips left out drawn again whole;
-// - nothing of its groups reading what is under it (glass, a blur layer), nor drawn from a picture that changes as its
-//   numbers stay (a stream, a native view, a layer);
+// - nothing of its own reading what is under it (glass, a content lens); what else of its groups the pixels moved do not
+//   carry (a picture that changes as its numbers stay, a gradient dithered by the window's pixels, a layer drawn apart,
+//   a nested group with glass or that does not fit) drawn again where its pixels were moved to and where it is;
 // - what of its rows does not move with them (a clip, a fade or a turn's pivot left where it is: the host's bits,
 //   Damage::group_set) not cutting into the clip along the way it moves; a fade's ramps are drawn again;
 // - what is drawn after it over its clip (a bar, a button, a scroll bar) drawn again where it is and where its pixels
@@ -39,6 +40,11 @@ struct ShiftNote {
   /// One drawn from a picture that changes as its numbers stay (a stream, a native view's hole, a layer), or one whose
   /// pixels depend on where it is on the window (ink read from what is under it).
   mut live : Bool
+  /// Where those a pixel shift cannot carry but can have drawn again there reach, uncut: each of `live`, and each layer
+  /// that reads nothing under it (14 to 15) with what it draws. None of their places and edges is noted below.
+  mut loose : Array[Rect]
+  /// One of those cannot be told so (a content lens, a layer not closed here, more than loose_most): no shift.
+  mut loose_untold : Bool
   /// Whether any instance in the group has a non-zero rotation angle (slot 32, excluding kind 17).
   mut has_rot : Bool
   /// A projected quad or rotated glass, whose reach cannot certify a pixel copy.
@@ -76,6 +82,12 @@ struct ShiftNote {
 
 // Never write to this shared array. The first coordinate owns its storage.
 let empty_shift_floats : Array[Float] = []
+
+// Never write to this shared array: ShiftNote::loosen.
+let empty_shift_rects : Array[Rect] = []
+
+/// How many boxes a group's `loose` holds at most.
+let loose_most : Int = 64
 
 fn shift_push_coord(a : Array[Float], v : Float) -> Array[Float] {
   if physical_equal(a, empty_shift_floats) { return [v] }
@@ -166,6 +178,8 @@ fn ShiftNote::new() -> ShiftNote {
   ShiftNote::{
     round: 0.0,
     live: false,
+    loose: empty_shift_rects,
+    loose_untold: false,
     has_rot: false,
     unsafe_reach: false,
     fx0: -1.0e18,
@@ -189,10 +203,58 @@ fn ShiftNote::new() -> ShiftNote {
   }
 }
 
-/// Instance at `o` of `a` (its kind `kind`, `m` its bits: groups.h mb_group_inst_moved) noted.
-fn ShiftNote::note(self : ShiftNote, a : FixedArray[Float], o : Int, kind : Int, m : Int) -> Unit {
+/// The box `r` of what a pixel shift cannot carry put in `loose`.
+fn ShiftNote::loosen(self : ShiftNote, r : Rect) -> Unit {
+  if self.loose_untold || r.empty() { return }
+  if self.loose.length() >= loose_most {
+    self.loose_untold = true
+    return
+  }
+  if physical_equal(self.loose, empty_shift_rects) { self.loose = [] }
+  self.loose.push(Rect::{ x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 })
+}
+
+/// Whether the instance at `o` of `a` is drawn from a picture that changes as its numbers stay, or by where it is on the
+/// window (ShiftNote's `live`).
+fn shift_live(a : FixedArray[Float], o : Int, kind : Int, m : Int) -> Bool {
+  // (a picture not framed (pad.z <= 0: tinted as a template, or the edge it took in, picture_take_ring) draws from its
+  // own box alone, as it does wherever it is; a framed one (pad.z > 0) is cut by where its clip falls on the pixels:
+  // mb_pic_holds_clip, span_pic_inside)
+  // (a rounded exclusion revealed by a soft circle: the hosts dither its band by the window's own pixels, so the pixels
+  // moved keep the dither of where they were; and one left where it is as what it cuts moves: the hole it cuts stays,
+  // the pixels moved carry it along. Either drawn again)
+  a[o + 20] >= f_stream_tex_base ||
+  (kind != 5 && kind != 6 && kind != 7 && !(kind == 4 && a[o + 22] <= f0) && (a[o + 21] != f0 || a[o + 22] != f0)) ||
+  shift_reveal_dithered(a, o) ||
+  (((m / 16) & 15) == 0 && shift_outer_excludes(a, o))
+}
+
+/// Instance at `o` of `a` (its kind `kind`, `m` its bits: groups.h mb_group_inst_moved) noted. `layered`: a layer's, or
+/// drawn in one: drawn again with it (`loose`).
+fn ShiftNote::note(self : ShiftNote, a : FixedArray[Float], o : Int, kind : Int, m : Int, layered~ : Bool = false) -> Unit {
   // (pieces are read by what draws them; a header in it is asked as the group it draws is: Damage::shift_try)
   if kind == 12 || kind == 13 {
+    return
+  }
+  if kind != 17 && a[o + 32] != f0 {
+    self.has_rot = true
+  }
+  // (a place or clip not finite: where it reaches cannot be told, nor where it cuts (ShiftNote::edges), as of a unit
+  // left alone: Damage::shift_reach)
+  if kind == 17 || (is_glass(kind) && a[o + 32] != f0) || !place_told(a, o) {
+    self.unsafe_reach = true
+  }
+  let live = shift_live(a, o, kind, m)
+  if live {
+    self.live = true
+  }
+  if live || layered {
+    // (what a layer draws shows within it, and it is put in as it opens: group_info)
+    if !layered {
+      let r = Rect::none()
+      reach(a, o / inst_size, r, cut=false)
+      self.loosen(r)
+    }
     return
   }
   // Both position arrays start together on the first leaf.
@@ -205,32 +267,9 @@ fn ShiftNote::note(self : ShiftNote, a : FixedArray[Float], o : Int, kind : Int,
       shift_append_coord(self.py, a[o + 1])
     }
   }
-  if a[o + 20] >= f_stream_tex_base {
-    self.live = true
-  }
-  // (a picture not framed (pad.z <= 0: tinted as a template, or the edge it took in, picture_take_ring) draws from its
-  // own box alone, as it does wherever it is; a framed one (pad.z > 0) is cut by where its clip falls on the pixels:
-  // mb_pic_holds_clip, span_pic_inside)
-  if kind != 5 && kind != 6 && kind != 7 && !(kind == 4 && a[o + 22] <= f0) && (a[o + 21] != f0 || a[o + 22] != f0) {
-    self.live = true
-  }
-  if kind != 17 && a[o + 32] != f0 {
-    self.has_rot = true
-  }
   if kind == 4 {
     self.qx = shift_push_coord(self.qx, a[o])
     self.qy = shift_push_coord(self.qy, a[o + 1])
-  }
-  // (a rounded exclusion revealed by a soft circle: the hosts dither its band by the window's own pixels, so the pixels
-  // moved keep the dither of where they were; and one left where it is as what it cuts moves: the hole it cuts stays,
-  // the pixels moved carry it along. Either drawn again)
-  if shift_reveal_dithered(a, o) || (((m / 16) & 15) == 0 && shift_outer_excludes(a, o)) {
-    self.live = true
-  }
-  // (a place or clip not finite: where it reaches cannot be told, nor where it cuts (ShiftNote::edges), as of a unit
-  // left alone: Damage::shift_reach)
-  if kind == 17 || (is_glass(kind) && a[o + 32] != f0) || !place_told(a, o) {
-    self.unsafe_reach = true
   }
   // Match corner_sl.h mb_sd_clip max curve reach: circular (s < 0) => 1.0x, s >= 1 => 1.25x, 0 <= s < 1 => 1.75x.
   let inner = a[o + 24] != f0 || a[o + 25] != f0 || a[o + 26] != f0 || a[o + 27] != f0
@@ -1086,9 +1125,12 @@ fn shift_fits_scalars(
   scale : Double,
   exact_scale : Bool,
   keep : ShiftKeep,
+  loose~ : Bool = false,
 ) -> Bool {
   let mut fit = true
-  if g.is_glass || g.glass.length() > 0 || g.layers.length() > 0 || g.fixed.live || g.fixed.has_rot || g.fixed.unsafe_reach {
+  // (`loose`: who asks has what is in the group's `loose` drawn again)
+  if g.is_glass || g.glass.length() > 0 || g.fixed.has_rot || g.fixed.unsafe_reach ||
+  (if loose { g.fixed.loose_untold } else { g.layers.length() > 0 || g.fixed.live }) {
     fit = false
   }
   // (a header in it cutting what it draws short of the list's clip: what it cuts stays as the rows move)
@@ -1734,6 +1776,15 @@ fn Damage::shift_find(
   })
 }
 
+/// How many instances group `g` draws, those of its headers in their place.
+fn group_whole_n(g : GroupInfo) -> Int {
+  let mut n = g.n
+  for h in g.heads {
+    n += h.n - 1
+  }
+  n
+}
+
 let shift_path_arr : FixedArray[Int] = FixedArray::make(group_depth, 0)
 
 /// Whether nested subtree `(id, n)` at `depth` is safe to repaint as dirty parts (no cycle, missing group, unsafe_reach,
@@ -1764,6 +1815,76 @@ fn Damage::shift_child_repaintable(self : Damage, id : Int, first : Int, n : Int
       return false
     }
     extra += hn - 1
+  }
+  true
+}
+
+/// Nested subtree `(id, n)` at `depth`, which a shift does not carry, drawn again where the pixels moved leave it and
+/// where it is: put in `more`, its glass as it was in `glass_out`. False where that cannot be (Damage::shift_child_repaintable).
+fn Damage::shift_child_again(
+  self : Damage,
+  id : Int,
+  first : Int,
+  n : Int,
+  x : Float,
+  y : Float,
+  old_x : Float,
+  old_y : Float,
+  clip : Rect,
+  clean : Rect,
+  window : Rect,
+  dx : Double,
+  dy : Double,
+  k : Int,
+  more : Array[Rect],
+  more_at : Array[Int],
+  glass_out : Array[GlassBox],
+  depth : Int,
+) -> Bool {
+  if !self.shift_child_repaintable(id, first, n, depth) { return false }
+  let at_old = GroupAt::{
+    id,
+    first,
+    n,
+    dx: old_x.to_double(),
+    dy: old_y.to_double(),
+    has_shift_from: true,
+    shift_from_x: old_x,
+    shift_from_y: old_y,
+    seg_by: 0.0,
+    cut: true,
+    clip_x0: clip.x0,
+    clip_y0: clip.y0,
+    clip_x1: clip.x1,
+    clip_y1: clip.y1,
+  }
+  self.group_glass_at(at_old, k, glass_out, true)
+  let r = overlay_reach
+  r.clear()
+  self.reach_of_at(at_old, r, true)
+  if !r.empty() {
+    list_moved_from(r, clean, dx, dy, window, more, more_at, k)
+  }
+  let at_new = GroupAt::{
+    id,
+    first,
+    n,
+    dx: x.to_double(),
+    dy: y.to_double(),
+    has_shift_from: true,
+    shift_from_x: x,
+    shift_from_y: y,
+    seg_by: 0.0,
+    cut: true,
+    clip_x0: clip.x0,
+    clip_y0: clip.y0,
+    clip_x1: clip.x1,
+    clip_y1: clip.y1,
+  }
+  r.clear()
+  self.reach_of_at(at_new, r, false)
+  if !r.empty() {
+    list_now_at(r, window, more, more_at, k)
   }
   true
 }
@@ -1803,76 +1924,47 @@ fn Damage::shift_find_walk(
     Some(g) => g
     None => return false
   }
-  if !shift_fits_scalars(g, x, y, old_x, old_y, true, clean, dx, dy, dx_px, dy_px, scale, exact_scale, keep) {
-    if depth >= 1 &&
-    !g.fixed.unsafe_reach &&
-    g.layers.is_empty() &&
-    !g.fixed.has_rot &&
-    (g.is_glass || !g.glass.is_empty() || g.fixed.live) &&
-    self.shift_child_repaintable(id, first, n, depth) {
-      let at_old = GroupAt::{
-        id,
-        first,
-        n,
-        dx: old_x.to_double(),
-        dy: old_y.to_double(),
-        has_shift_from: true,
-        shift_from_x: old_x,
-        shift_from_y: old_y,
-        seg_by: 0.0,
-        cut: true,
-        clip_x0: clip.x0,
-        clip_y0: clip.y0,
-        clip_x1: clip.x1,
-        clip_y1: clip.y1,
-      }
-      self.group_glass_at(at_old, k, glass_out, true)
-      let r = overlay_reach
-      r.clear()
-      self.reach_of_at(at_old, r, true)
-      if !r.empty() {
-        list_moved_from(r, clean, dx, dy, window, more, more_at, k)
-      }
-      let at_new = GroupAt::{
-        id,
-        first,
-        n,
-        dx: x.to_double(),
-        dy: y.to_double(),
-        has_shift_from: true,
-        shift_from_x: x,
-        shift_from_y: y,
-        seg_by: 0.0,
-        cut: true,
-        clip_x0: clip.x0,
-        clip_y0: clip.y0,
-        clip_x1: clip.x1,
-        clip_y1: clip.y1,
-      }
-      r.clear()
-      self.reach_of_at(at_new, r, false)
-      if !r.empty() {
-        list_now_at(r, window, more, more_at, k)
-      }
-      return true
+  // (a part of a group: which of its `loose` it draws is not told)
+  let whole = g.fixed.loose.is_empty() || (first == 0 && n >= group_whole_n(g))
+  if !shift_fits_scalars(g, x, y, old_x, old_y, true, clean, dx, dy, dx_px, dy_px, scale, exact_scale, keep, loose=whole) {
+    return depth >= 1 && self.shift_child_again(id, first, n, x, y, old_x, old_y, clip, clean, window, dx, dy, k, more, more_at, glass_out, depth)
+  }
+  // (what the shift cannot carry of its own: drawn again where the pixels moved leave it and where it is)
+  if !g.fixed.loose.is_empty() {
+    let x0 = old_x.to_double()
+    let y0 = old_y.to_double()
+    let x1 = x.to_double()
+    let y1 = y.to_double()
+    for b in g.fixed.loose {
+      list_moved_from(Rect::{ x0: b.x0 + x0, y0: b.y0 + y0, x1: b.x1 + x0, y1: b.y1 + y0 }, clean, dx, dy, window, more, more_at, k)
+      list_now_at(Rect::{ x0: b.x0 + x1, y0: b.y0 + y1, x1: b.x1 + x1, y1: b.y1 + y1 }, window, more, more_at, k)
     }
-    return false
   }
   if g.heads.is_empty() { return true }
   shift_path_arr[depth] = id
   let mut extra = 0
+  let mut layers = 0
   for it in g.items {
-    if it.kind != 13 { continue }
+    if it.kind != 13 {
+      if it.kind == 14 { layers += 1 } else if it.kind == 15 { layers -= 1 }
+      continue
+    }
     let room = n - it.at - extra
     if room <= 0 { break }
     let h = g.heads[it.more]
     // Compare in the same direction as dmax(child, parent) / dmin(child, parent).
-    if h.cut && (h.clip_x0 > clean.x0 || h.clip_y0 > clean.y0 || h.clip_x1 < clean.x1 || h.clip_y1 < clean.y1) {
-      return false
-    }
     let hn = if h.n > room { room } else { h.n }
     let hx = h.dx.to_float()
     let hy = h.dy.to_float()
+    if layers > 0 ||
+    (h.cut && (h.clip_x0 > clean.x0 || h.clip_y0 > clean.y0 || h.clip_x1 < clean.x1 || h.clip_y1 < clean.y1)) {
+      // (one cut short of the list's clip: what cuts it stays as the rows move; one in a layer: drawn again with it)
+      if !self.shift_child_again(h.id, h.first, hn, x + hx, y + hy, old_x + hx, old_y + hy, clip, clean, window, dx, dy, k, more, more_at, glass_out, depth + 1) {
+        return false
+      }
+      extra += hn - 1
+      continue
+    }
     if !self.shift_find_walk(h.id, h.first, hn, x + hx, y + hy, old_x + hx, old_y + hy, clip, clean, window, dx, dy, dx_px, dy_px, scale, exact_scale, keep, k, more, more_at, glass_out, depth + 1) {
       return false
     }
