@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "win_d3d_passes.h"
+#include "win_d3d_mesh.h"
 
 static int failed;
 static int checks;
@@ -437,6 +438,176 @@ static void test_release(Host *h) {
   CHECK(h->passes.lv[0].t != NULL);
 }
 
+struct MeshResolveLog {
+  ID3D11ShaderResourceView *expect_stand;
+  int calls;
+  int32_t cmd[4];
+  int32_t t0[4];
+  int32_t t1[4];
+  int stand_ok[4];
+};
+
+static void test_mesh_resolve_cb(void *user, int32_t cmd, int32_t t0, int32_t t1,
+                                 ID3D11ShaderResourceView *srvs[2]) {
+  MeshResolveLog *log = (MeshResolveLog *)user;
+  if (log->calls < 4) {
+    int k = log->calls;
+    log->cmd[k] = cmd;
+    log->t0[k] = t0;
+    log->t1[k] = t1;
+    log->stand_ok[k] = (srvs[0] == log->expect_stand && srvs[1] == log->expect_stand) ? 1 : 0;
+  }
+  log->calls++;
+}
+
+static void fill_mesh_cmd(float *c, int32_t io, int32_t ic, int32_t bv, int32_t t0, int32_t t1,
+                          float alpha, float tr, float tg, float tb) {
+  memset(c, 0, 24 * sizeof(float));
+  c[0] = (float)io;
+  c[1] = (float)ic;
+  c[2] = (float)bv;
+  c[3] = (float)t0;
+  c[4] = (float)t1;
+  c[5] = 0.0f;
+  c[6] = 0.0f;
+  c[7] = alpha;
+  c[8] = 8.0f;
+  c[9] = 8.0f;
+  c[10] = 1.0f / 8.0f;
+  c[11] = 1.0f / 8.0f;
+  c[20] = tr;
+  c[21] = tg;
+  c[22] = tb;
+}
+
+static int read_tex_bgra(Host *h, ID3D11Texture2D *src, int w, int hh, uint8_t *out) {
+  D3D11_TEXTURE2D_DESC td;
+  src->GetDesc(&td);
+  td.Usage = D3D11_USAGE_STAGING;
+  td.BindFlags = 0;
+  td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ID3D11Texture2D *st = NULL;
+  if (FAILED(h->dev->CreateTexture2D(&td, NULL, &st)) || !st) return 0;
+  h->ctx->CopyResource(st, src);
+  D3D11_MAPPED_SUBRESOURCE m;
+  int ok = 0;
+  if (SUCCEEDED(h->ctx->Map(st, 0, D3D11_MAP_READ, 0, &m))) {
+    for (int y = 0; y < hh; y++) {
+      memcpy(out + (size_t)y * (size_t)w * 4, (const uint8_t *)m.pData + (size_t)y * m.RowPitch, (size_t)w * 4);
+    }
+    h->ctx->Unmap(st, 0);
+    ok = 1;
+  }
+  st->Release();
+  return ok;
+}
+
+static int bgra_close(const uint8_t *p, int eb, int eg, int er, int ea) {
+  return abs((int)p[0] - eb) <= 2 && abs((int)p[1] - eg) <= 2 &&
+         abs((int)p[2] - er) <= 2 && abs((int)p[3] - ea) <= 2;
+}
+
+static void test_mesh_pass(Host *h) {
+  // 1. Pipeline lifecycle: zeroed -> create -> ready -> release -> zeroed + idempotent release.
+  WinD3DMeshPipe pipe;
+  memset(&pipe, 0, sizeof(pipe));
+  CHECK(!win_d3d_mesh_pipe_ready(&pipe));
+  CHECK(SUCCEEDED(win_d3d_mesh_pipe_create(h->dev, &pipe)));
+  CHECK(win_d3d_mesh_pipe_ready(&pipe));
+  win_d3d_mesh_pipe_release(&pipe);
+  CHECK(!win_d3d_mesh_pipe_ready(&pipe));
+  CHECK(!pipe.vs && !pipe.ps && !pipe.il && !pipe.cb && !pipe.rs);
+  for (int i = 0; i < 7; i++) CHECK(!pipe.blend[i]);
+  win_d3d_mesh_pipe_release(&pipe);
+  win_d3d_mesh_pipe_release(NULL);
+  CHECK(SUCCEEDED(win_d3d_mesh_pipe_create(h->dev, &pipe)));
+  CHECK(win_d3d_mesh_pipe_ready(&pipe));
+
+  // 2. Buffer reserve (initial, grow, reuse) and write.
+  ID3D11Buffer *vb = NULL, *ib = NULL;
+  size_t vb_cap = 0, ib_cap = 0;
+  CHECK(SUCCEEDED(win_d3d_mesh_buf_reserve(h->dev, &vb, &vb_cap, 65536, D3D11_BIND_VERTEX_BUFFER, 100)));
+  CHECK(vb != NULL && vb_cap == 65536);
+  if (vb) {
+    D3D11_BUFFER_DESC bd;
+    vb->GetDesc(&bd);
+    CHECK(bd.ByteWidth == 65536 && bd.Usage == D3D11_USAGE_DYNAMIC &&
+          bd.BindFlags == D3D11_BIND_VERTEX_BUFFER && bd.CPUAccessFlags == D3D11_CPU_ACCESS_WRITE);
+  }
+  CHECK(SUCCEEDED(win_d3d_mesh_buf_reserve(h->dev, &vb, &vb_cap, 65536, D3D11_BIND_VERTEX_BUFFER, 70000)));
+  CHECK(vb != NULL && vb_cap == 131072);
+  ID3D11Buffer *vb_kept = vb;
+  CHECK(SUCCEEDED(win_d3d_mesh_buf_reserve(h->dev, &vb, &vb_cap, 65536, D3D11_BIND_VERTEX_BUFFER, 10)));
+  CHECK(vb == vb_kept && vb_cap == 131072);
+
+  const float verts[8 * 4] = {
+      0.0f,  0.0f,  0.0f, 0.0f,
+      16.0f, 0.0f,  1.0f, 0.0f,
+      16.0f, 16.0f, 1.0f, 1.0f,
+      0.0f,  16.0f, 0.0f, 1.0f,
+      0.0f,  0.0f,  0.0f, 0.0f,
+      8.0f,  0.0f,  0.5f, 0.0f,
+      8.0f,  16.0f, 0.5f, 1.0f,
+      0.0f,  16.0f, 0.0f, 1.0f,
+  };
+  const int32_t indices[6] = {0, 1, 2, 0, 2, 3};
+  CHECK(SUCCEEDED(win_d3d_mesh_buf_reserve(h->dev, &ib, &ib_cap, 32768, D3D11_BIND_INDEX_BUFFER, sizeof(indices))));
+  CHECK(ib != NULL && ib_cap == 32768);
+  CHECK(SUCCEEDED(win_d3d_mesh_buf_write(h->ctx, vb, verts, sizeof(verts))));
+  CHECK(SUCCEEDED(win_d3d_mesh_buf_write(h->ctx, ib, indices, sizeof(indices))));
+
+  // 3. Draw + resolve callback contract (cmd 0 flat fill, cmd 1 stand_srv no-op, cmd 2 bad ic=0 skipped).
+  ID3D11Texture2D *dst = texture(h, 16, 16, 1, D3D11_BIND_RENDER_TARGET, NULL);
+  ID3D11RenderTargetView *dst_rtv = NULL;
+  CHECK(dst != NULL && SUCCEEDED(h->dev->CreateRenderTargetView(dst, NULL, &dst_rtv)) && dst_rtv != NULL);
+  if (dst && dst_rtv) {
+    float cmds[3 * 24];
+    fill_mesh_cmd(cmds + 0 * 24, 0, 6, 0, 0, 0, 0.5f, 0.4f, 0.5f, 0.6f);
+    fill_mesh_cmd(cmds + 1 * 24, 0, 6, 0, 101, 202, 1.0f, 1.0f, 1.0f, 1.0f);
+    fill_mesh_cmd(cmds + 2 * 24, 0, 0, 0, 303, 404, 1.0f, 1.0f, 1.0f, 1.0f);
+    MeshResolveLog log;
+    memset(&log, 0, sizeof(log));
+    log.expect_stand = h->core.stand_srv;
+    win_d3d_mesh_draw(h->ctx, &pipe, h->core.sampler, h->core.stand_srv, vb, ib, dst_rtv,
+                      16, 16, 1, cmds, 3, 8, 6, test_mesh_resolve_cb, &log);
+    CHECK(log.calls == 2);
+    CHECK(log.cmd[0] == 0 && log.t0[0] == 0 && log.t1[0] == 0 && log.stand_ok[0] == 1);
+    CHECK(log.cmd[1] == 1 && log.t0[1] == 101 && log.t1[1] == 202 && log.stand_ok[1] == 1);
+
+    uint8_t px[16 * 16 * 4];
+    memset(px, 0, sizeof(px));
+    CHECK(read_tex_bgra(h, dst, 16, 16, px));
+    CHECK(bgra_close(px + (8 * 16 + 2) * 4, 77, 64, 51, 128));
+    CHECK(bgra_close(px + (8 * 16 + 12) * 4, 77, 64, 51, 128));
+
+    // 4. clear == 0 preserves uncovered pixels; clear == 1 zeros uncovered pixels.
+    float left_cmd[24];
+    fill_mesh_cmd(left_cmd, 0, 6, 4, 0, 0, 1.0f, 0.8f, 0.4f, 0.2f);
+    win_d3d_mesh_draw(h->ctx, &pipe, h->core.sampler, h->core.stand_srv, vb, ib, dst_rtv,
+                      16, 16, 0, left_cmd, 1, 8, 6, NULL, NULL);
+    CHECK(read_tex_bgra(h, dst, 16, 16, px));
+    CHECK(bgra_close(px + (8 * 16 + 2) * 4, 51, 102, 204, 255));
+    CHECK(bgra_close(px + (8 * 16 + 12) * 4, 77, 64, 51, 128));
+
+    win_d3d_mesh_draw(h->ctx, &pipe, h->core.sampler, h->core.stand_srv, vb, ib, dst_rtv,
+                      16, 16, 1, left_cmd, 1, 8, 6, NULL, NULL);
+    CHECK(read_tex_bgra(h, dst, 16, 16, px));
+    CHECK(bgra_close(px + (8 * 16 + 2) * 4, 51, 102, 204, 255));
+    CHECK(bgra_close(px + (8 * 16 + 12) * 4, 0, 0, 0, 0));
+  }
+
+  ID3D11ShaderResourceView *nulls[2] = {NULL, NULL};
+  h->ctx->PSSetShaderResources(0, 2, nulls);
+  h->ctx->OMSetRenderTargets(0, NULL, NULL);
+  h->ctx->OMSetBlendState(NULL, NULL, 0xffffffff);
+  h->ctx->RSSetState(h->core.raster);
+  if (dst_rtv) dst_rtv->Release();
+  if (dst) dst->Release();
+  if (ib) ib->Release();
+  if (vb) vb->Release();
+  win_d3d_mesh_pipe_release(&pipe);
+}
+
 int main(void) {
   Host h;
   if (!host_open(&h)) return 1;
@@ -449,6 +620,7 @@ int main(void) {
     test_blur_layer(&h);
     test_refused(&h);
     test_release(&h);
+    test_mesh_pass(&h);
   }
   host_close(&h);
   ULONG after = refs_of(h.dev);
