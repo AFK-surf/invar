@@ -14,7 +14,7 @@
 // 2. mb_host_atlas_pages_now: four pages of the RGBA atlas, none of a colour atlas (no division by zero).
 // 3. mb_host_atlas_put's one-byte cover is put as four equal bytes in the same IV_ATLAS_MASK tiles.
 // 4. A new epoch (iv_host_bind) counts an atlas loss: the next mb_host_atlas_generation answers a new generation and
-//    drops the tiles (mb_render_atlas_reset); so does a change of scale (mb_text_set_scale).
+//    drops the tiles (mb_render_atlas_reset); a change of scale (mb_text_set_scale) keeps both intact.
 // 5. mb_atlas_fits refuses places past a page or the pages; an upload outside a frame is refused, said by
 //    iv_host_atlas_refused, and mb_host_glyph_put then moves the text generation on and asks for a frame.
 // 6. An RGBA upload across four tiles (127, 127) keeps every pixel's four channels in its own tile.
@@ -251,11 +251,11 @@ int main(void) {
   w = encode(f);
   CHECK(w.flags == (IV_FULL_FRAME | IV_FULL_RESOURCES) && w.update_count == 0);
   gen = w.atlas_generation;
-  // ... and so does a change of scale
+  // ... while a change of scale keeps the generation and tiles intact (multi-scale glyph coexistence)
   int32_t text_gen = mb_text_generation_now();
   f = begin(2);
-  CHECK(mb_text_generation_now() > text_gen);
-  CHECK(f.atlas_generation != gen && iv_host_atlas_reset_count_for_test() == resets + 2);
+  CHECK(mb_text_generation_now() == text_gen);
+  CHECK(f.atlas_generation == gen && iv_host_atlas_reset_count_for_test() == resets + 1);
   Drawn big = draw_put(L"g", 15, 2, 0, 0);
   w = encode(f);
   check_glyph(w, big, 0, 0, "latin at 2x");

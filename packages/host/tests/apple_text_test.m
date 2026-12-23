@@ -259,7 +259,7 @@ static void scale_change(void) {
   mb_host_glyphs_ahead(many, n2);  // (also flushes what is pending)
   int gen = generation;
   mb_text_set_scale(3.0);
-  CHECK(generation == gen + 1, "generation not moved on");
+  CHECK(generation == gen, "scale change must not move generation on");
   CHECK(n_fg_pending == 0 && ahead_of.count == 0 && ahead_order.count == 0, "not forgotten (pending %d, asked %lu)",
         n_fg_pending, (unsigned long)ahead_of.count);
   for (int i = 0; i < n_entries; i++) {
@@ -1460,7 +1460,7 @@ static void detached_edges(void) {
     int32_t k = shape_line_ctx(&c, buf, (int32_t)len, 15.0, 400, 7 << 8, out, 64, NULL);
     CHECK(k > 0 && !c.aborted, "(%d) under a guard that holds: %d", what, k);
     if (what == 0) mb_host_face_set_ligatures(7, 0);
-    else if (what == 1) mb_text_set_scale(text_scale + 1.0);
+    else if (what == 1) put_refused();
     else {
       keys_stale = 1;
       keys_sweep();
@@ -1472,7 +1472,10 @@ static void detached_edges(void) {
     CHECK(k == -1 && c.aborted, "(%d) a guard no longer holding shaped %d", what, k);
     CHECK(entries_n() == n0 && keys.count == keys0, "(%d) a guard no longer holding made keys (%d -> %d)", what, n0,
           entries_n());
-    if (what == 1) mb_text_set_scale(text_scale - 1.0);
+    if (what == 1) {
+      mb_text_set_scale(text_scale);
+      mb_text_set_scale(text_scale);
+    }
     shape_ctx_clear(&c);
   }
   c.guard = NULL;
@@ -1825,14 +1828,20 @@ static void atlas_reset_on_generation_change(void) {
   // Repeated call without generation change must not trigger another reset.
   CHECK(mb_host_atlas_generation() == g0, "generation unchanged on steady read");
   CHECK(atlas_reset_calls == c0, "steady mb_host_atlas_generation must not reset atlas");
-  // Scale change bumps generation and resets atlas occupancy once.
+  // Scale change keeps generation and atlas occupancy intact (multi-scale glyph coexistence).
   double prev_scale = text_scale;
   mb_text_set_scale(prev_scale + 1.0);
+  CHECK(mb_host_atlas_generation() == g0, "mb_text_set_scale must not advance generation");
+  CHECK(atlas_reset_calls == c0, "mb_text_set_scale must not trigger mb_render_atlas_reset");
+  // Real generation bump (refused glyph upload) advances generation and resets atlas occupancy once.
+  put_refused();
   int32_t g1 = mb_host_atlas_generation();
-  CHECK(g1 == g0 + 1, "mb_text_set_scale must advance generation");
-  CHECK(atlas_reset_calls == c0 + 1, "mb_text_set_scale must trigger mb_render_atlas_reset once");
+  CHECK(g1 == g0 + 1, "put_refused must advance generation");
+  CHECK(atlas_reset_calls == c0 + 1, "put_refused must trigger mb_render_atlas_reset once");
   CHECK(mb_host_atlas_generation() == g1 && atlas_reset_calls == c0 + 1,
-        "second read after scale change must not reset again");
+        "second read after generation bump must not reset again");
+  mb_text_set_scale(prev_scale);
+  mb_text_set_scale(prev_scale);
   // Lost-pages bump also advances generation and resets atlas occupancy once.
   fake_atlas_lost_bumps++;
   int32_t g2 = mb_host_atlas_generation();

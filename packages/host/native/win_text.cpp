@@ -2580,12 +2580,13 @@ static void frame_begins(void) {
   refusals->in_frame = 0;
 }
 
+// Drawn at this many pixels a point (the screen the window is on): the app keys glyphs by quantized scale, so a
+// change drops only pending prewarmed rasters from the old scale without resetting the atlas generation.
 extern "C" void mb_text_set_scale(double scale) {
   frame_begins();
   if (scale == text_scale) return;
   text_scale = scale;
   ahead_forget();
-  reset_atlas();
 }
 
 // Windows text tuning (experimental, off by default; ui::set_win_text_tuning): on, gray text is drawn the 4x unhinted

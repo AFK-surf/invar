@@ -76,6 +76,7 @@ extern void mb_render_atlas_reset(void);
 extern uint64_t mb_text_atlas_gen_calls_for_test(void);
 extern uint64_t iv_host_atlas_reset_count_for_test(void);
 extern void mb_text_set_scale(double);
+extern void mb_host_face_set_ligatures(int32_t, int32_t);
 static int glyphs, notify_calls, in_tick_reschedule, key_reschedule;
 static int outside_resets;
 static int shader_sync_val = -1;
@@ -201,7 +202,7 @@ void ivr_frame(int wid, double w, double h, double scale, double ms) {
     if (lr_frame_mode == 2) {
       // Simulate glyph upload refusal + text generation bump during frame build.
       assert(mb_atlas_upload(0, -1, 0, 1, 1, &mask) == 0);
-      mb_text_set_scale(scale + 1.0);
+      mb_host_face_set_ligatures(1, 0);
     }
     uint64_t r0 = iv_host_atlas_reset_count_for_test();
     uint64_t g0 = mb_text_atlas_gen_calls_for_test();
@@ -209,7 +210,7 @@ void ivr_frame(int wid, double w, double h, double scale, double ms) {
     lr_frame_rc = ivr_layer_render(wid, 55, 16, 16, 1.0, rect, 1);
     lr_frame_resets_delta = iv_host_atlas_reset_count_for_test() - r0;
     lr_frame_gen_calls_delta = mb_text_atlas_gen_calls_for_test() - g0;
-    if (lr_frame_mode == 2) mb_text_set_scale(scale);
+    if (lr_frame_mode == 2) mb_host_face_set_ligatures(1, 1);
     lr_frame_mode = 0;
   }
   if (frame_pre_present_hook) frame_pre_present_hook(wid);
@@ -603,17 +604,18 @@ static void layer_render_atlas_and_reasons(NSView *parent) {
   assert(iv_host_atlas_reset_count_for_test() == r0);
   assert(mb_text_atlas_gen_calls_for_test() == g0);
 
-  // Also test out-of-frame text generation bump alone (refused == 0 after clean frame, generation++ via scale change).
+  // Also test out-of-frame text generation bump alone (refused == 0 after clean frame, generation++ via face change).
   iv_remote_invalidate(1);
   assert(iv_remote_tick(ivr_now()) == IV_OK);
   iv_remote_retire(&last[1], IV_RELEASED);
   assert(iv_host_atlas_refused() == 0);
-  mb_text_set_scale(3.0);
+  mb_host_face_set_ligatures(1, 0);
   r0 = iv_host_atlas_reset_count_for_test();
   g0 = mb_text_atlas_gen_calls_for_test();
   assert(ivr_layer_render(1, 58, 16, 16, 1.0, rect, 1) == 0);
   assert(iv_host_atlas_reset_count_for_test() == r0);
   assert(mb_text_atlas_gen_calls_for_test() == g0);
+  mb_host_face_set_ligatures(1, 1);
 
   // (5) K9: atlas lost bumped without refused or text generation change (via iv_remote_restart):
   //     hook MUST return 0 without calling mb_host_atlas_generation() or resetting atlas.

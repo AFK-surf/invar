@@ -1175,11 +1175,12 @@ static void frame_begins(void) {
   refusals->in_frame = 0;
 }
 
+// Drawn at this many pixels a point (the screen the window is on): the app keys glyphs by quantized scale, so a
+// change leaves the atlas generation intact.
 void mb_text_set_scale(double scale) {
   frame_begins();
   if (scale == text_scale) return;
   text_scale = scale;
-  gen_moved();
 }
 
 // ---- a cluster drawn: in white, a pixel round its ink, its picture held for mb_host_glyph_put ----

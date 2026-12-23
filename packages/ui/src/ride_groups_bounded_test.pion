@@ -69,7 +69,7 @@ test "ride groups: two windows at different scales leave no group behind" {
   debug_assert(wid > 0, "the window beside opened")
   t.draw()
   // (the first window at the Tester's scale, 2; the one beside, as a monitor of another density puts it, at 1.5:
-  // each frame of either finds the other's glyphs placed at the other scale)
+  // multi-scale glyph slots keep both windows' glyphs live with zero glyph moves)
   let mut moves_at = glyph_moves.v
   let mut reserved_most = 0
   for round in 0..<200 {
@@ -87,14 +87,54 @@ test "ride groups: two windows at different scales leave no group behind" {
       moves_at = glyph_moves.v
     }
   }
-  // (the glyphs did move every frame: what this run is about)
-  debug_assert(glyph_moves.v > moves_at + 100, "glyphs moved \{glyph_moves.v - moves_at} times in 190 rounds")
+  debug_assert(glyph_moves.v == moves_at, "different scales moved glyphs \{glyph_moves.v - moves_at} times in 190 rounds")
   debug_assert(
     ride_groups_reserved.length() <= reserved_most,
     "group ids held process-wide grew from \{reserved_most} to \{ride_groups_reserved.length()}",
   )
   // (the host holds the groups both windows' rows own, 13 each, and none let go)
   debug_assert(live.length() <= 2 * 13, "the host holds \{live.length()} groups for 26 rows")
+  // (now genuinely evict live glyphs across both scale slots each round to keep covering orphan-group cleanup)
+  let moves_evict = glyph_moves.v
+  for round in 200..<320 {
+    let mut victim0 = 0
+    let mut found0 = false
+    let mut victim1 = 0
+    let mut found1 = false
+    text_cache.glyphs.each(fn(k, gl) {
+      if gl.plot >= 0 && k >= 0 {
+        let slot = (k >> 28) & 7
+        if slot == 0 && !found0 {
+          victim0 = k
+          found0 = true
+        } else if slot == 1 && !found1 {
+          victim1 = k
+          found1 = true
+        }
+      }
+    })
+    if found0 {
+      glyph_gone(victim0)
+    }
+    if found1 {
+      glyph_gone(victim1)
+    }
+    tick.set(round)
+    t.draw()
+    debug_assert(window_frame(wid, 480.0, 720.0, 1.5, t.time() + 1.0), "the window beside drew")
+    let (owned, exact) = rgb_owned_exactly()
+    debug_assert(exact, "round \{round}: the first window's ride_groups holds \{ride_groups.length()} groups, its rows own \{owned}")
+    as_window(wid, fn() {
+      let (owned1, exact1) = rgb_owned_exactly()
+      debug_assert(exact1, "round \{round}: the window beside's ride_groups holds \{ride_groups.length()} groups, its rows own \{owned1}")
+    })
+  }
+  debug_assert(glyph_moves.v > moves_evict + 100, "glyphs moved \{glyph_moves.v - moves_evict} times in 120 eviction rounds")
+  debug_assert(
+    ride_groups_reserved.length() <= reserved_most,
+    "group ids held process-wide grew from \{reserved_most} to \{ride_groups_reserved.length()} after evictions",
+  )
+  debug_assert(live.length() <= 2 * 13, "the host holds \{live.length()} groups for 26 rows after evictions")
   window_close_here(wid)
   t.draw()
   t.dispose()

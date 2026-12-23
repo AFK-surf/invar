@@ -1690,7 +1690,12 @@ fn rec_glyph_early(key : Int, sc : Double, x0 : Double, y0 : Double, x1 : Double
   if x1 >= rx0 && x0 <= rx1 && y1 >= ry0 && y0 <= ry1 {
     return false
   }
-  match text_cache.glyphs.get(key) {
+  let sl = glyph_scale_slot_peek(sc)
+  if sl < 0 {
+    return true
+  }
+  let ck = if key < 0 { key } else { (key & glyph_key_mask) | (sl << 28) }
+  match text_cache.glyphs.get(ck) {
     Some(g) => glyph_other_scale(g, sc)
     Option::None => true
   }
@@ -2663,6 +2668,26 @@ fn Ctx::emit_text_line_core(
   let has_shift = !shift.is_empty()
   let has_lead = !lead.is_empty()
   let glyphs = text_cache.glyphs
+  let sl = glyph_scale_slot_try(sc_z)
+  if sl < 0 {
+    if glyph_scale_valid(sc_z) && !dry_run_glyphs.v {
+      let mut marked = false
+      for c in 0..<n {
+        let base_key = keys[c]
+        if base_key < 0 {
+          continue
+        }
+        if !marked {
+          view::meter_add(view::WorkCount::GlyphAtlasFull, 1)
+          atlas_ran_short(base_key, 0, 0)
+          marked = true
+        }
+        glyph_kept(base_key, { let base_1 : Glyph = no_glyph; Glyph::{ u: -1.0, v: -1.0, gw: base_1.gw, gh: base_1.gh, ox: base_1.ox, oy: base_1.oy, color: base_1.color, plot: base_1.plot, in_colour: base_1.in_colour, sc: base_1.sc } })
+      }
+    }
+    return
+  }
+  let scale_bits = sl << 28
   let kept = glyphs_kept.v
   let carried_y = glyphs_carried[1]
   let row_t = (oy - carried_y) * sc
@@ -2699,9 +2724,9 @@ fn Ctx::emit_text_line_core(
     let key = if same_x_assoc {
       let qf = glyph_qf((pen - m_x) * sc)
       col_px = glyph_col_of(qf)
-      (base_key & 0x03FFFFFF) | (glyph_sub_of_col(qf, col_px) << 26)
+      (base_key & 0x03FFFFFF) | (glyph_sub_of_col(qf, col_px) << 26) | scale_bits
     } else {
-      glyph_sub(base_key, pen, sc, 1.0)
+      glyph_sub(base_key, pen, sc, 1.0) | scale_bits
     }
     let slot = glyphs.find_slot(key)
     let cached = if slot >= 0 { glyphs.val_at(slot) } else { no_glyph }

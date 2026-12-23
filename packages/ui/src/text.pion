@@ -1051,6 +1051,12 @@ struct TextCache {
   mut seg_thinned : Int
   metrics : collections::OrderedMap[Int64, FontMetrics]
   glyphs : GlyphMap
+  scale_sq : FixedArray[Int]
+  scale_last_frame : FixedArray[Int]
+  mut cur_scale : Double
+  mut cur_scale_sq : Int
+  mut cur_scale_slot : Int
+  mut scale_overflow : Bool
   mut atlas : Option[hostapi::PagedAtlas]
   mut colour_atlas : Option[hostapi::PagedAtlas]
   fresh : Array[Int]
@@ -1082,6 +1088,9 @@ struct TextCache {
 /// A frame begins: what it shapes and draws from the atlas is kept through it.
 fn text_frame_step() -> Unit {
   text_cache.frame = text_cache.frame + 1
+  if text_cache.cur_scale_sq >= 0 {
+    text_cache.scale_last_frame[text_cache.cur_scale_slot] = text_cache.frame
+  }
   // (each of the two atlases on its own: no array of them made a frame)
   match text_cache.atlas {
     Some(a) => a.next_frame()
@@ -1105,7 +1114,8 @@ fn text_frame() -> Unit {
 ///|
 /// As a frame begins, before the window's tree is brought (on_frame; frame_offscreen): what the host drew and measured
 /// before, forgotten where it is gone (@hostapi.atlas_generation moved on), what measured words told (words_shaped_in).
-fn text_arrive() -> Unit {
+fn text_arrive(scale~ : Double = -1.0) -> Unit {
+  let sc_base = if scale >= 0.0 || scale != scale { scale } else { g().scale }
   local_font_info_arrive()
   let g = atlas_now()
   if g != text_cache.generation {
@@ -1139,6 +1149,20 @@ fn text_arrive() -> Unit {
       words_shaped_in.set(words_shaped_in.untracked() + 1)
       view_words_rescaled()
     }
+  }
+  // Reserve the active scale slot before any shape, halo, or glyph emits an instance into the shared atlas.
+  // If a prior frame deferred a scale-slot overflow or all 8 slots are occupied by other scales, reset here.
+  let z = words_zoom.v
+  let sc_now = if z == 1.0 || z <= 0.0 { sc_base } else { sc_base / z }
+  let has_sc = glyph_scale_valid(sc_now)
+  if text_cache.scale_overflow || (has_sc && glyph_scale_slot_peek(sc_now) < 0 && glyph_scale_slots_full()) {
+    text_short_reset()
+    glyphs_forget(told=false, reason=Other)
+    halos_forget()
+    presented.forget()
+  }
+  if has_sc {
+    let _ = glyph_scale_slot_try(sc_now)
   }
 }
 
@@ -1320,6 +1344,7 @@ fn glyphs_forget(told~ : Bool = true, reason~ : AtlasResetReason = Other) -> Uni
   glyphs_lost.v = true
   glyph_moves.v += 1
   text_cache.glyphs.clear()
+  glyph_scales_reset()
   text_cache.fresh.clear()
   glyphs_laid.clear()
   // (unseen words asked ahead into an atlas let go: asked again, view_words_ahead_at)
@@ -4517,10 +4542,18 @@ fn bidi_offset_at(starts : Array[Int], lens : Array[Int], adv : Array[Double], x
 /// Whether base glyph `k` has already been placed in the atlas at any horizontal subpixel phase (glyph_sub_at).
 /// Used only for phase-less `shape` (`text_cache.fresh`) prewarming, never for exact-phase `laid_ahead` deduplication.
 fn glyph_drawn_any_sub(k : Int) -> Bool {
-  text_cache.glyphs.contains(k) ||
-  text_cache.glyphs.contains(k | (1 << 26)) ||
-  text_cache.glyphs.contains(k | (2 << 26)) ||
-  text_cache.glyphs.contains(k | (3 << 26))
+  if k < 0 {
+    return text_cache.glyphs.contains(k)
+  }
+  let sl = glyph_scale_slot_peek(glyph_draw_scale())
+  if sl < 0 {
+    return false
+  }
+  let ck = (k & 0x03FFFFFF) | (sl << 28)
+  text_cache.glyphs.contains(ck) ||
+  text_cache.glyphs.contains(ck | (1 << 26)) ||
+  text_cache.glyphs.contains(ck | (2 << 26)) ||
+  text_cache.glyphs.contains(ck | (3 << 26))
 }
 
 ///|
@@ -4543,7 +4576,9 @@ fn laid_ahead_enabled() -> Bool {
 ///|
 fn laid_ahead_enqueue(k : Int, pen_x : Double, ox : Double, sc : Double, z : Double) -> Unit {
   let pk = glyph_sub_at(k, ox + pen_x, sc, z)
-  if !text_cache.glyphs.contains(pk) {
+  let gsc = if z == 1.0 || z <= 0.0 { sc } else { sc / z }
+  let sl = glyph_scale_slot_peek(gsc)
+  if sl < 0 || !text_cache.glyphs.contains(if pk < 0 { pk } else { (pk & glyph_key_mask) | (sl << 28) }) {
     glyphs_laid.push(pk)
   }
 }
@@ -4731,9 +4766,13 @@ fn paint_ahead_reset_scan() -> Unit {
 
 ///|
 fn paint_ahead_push(key : Int) -> Unit {
-  if key >= 0 && !text_cache.glyphs.contains(key) && !paint_ahead_asked.contains(key) {
-    paint_ahead_asked.set(key, true)
-    paint_ahead_buf.push(key)
+  let raw = glyph_raw_key(key)
+  if raw >= 0 && !paint_ahead_asked.contains(raw) {
+    let sl = glyph_scale_slot_peek(glyph_draw_scale())
+    if sl < 0 || !text_cache.glyphs.contains(raw | (sl << 28)) {
+      paint_ahead_asked.set(raw, true)
+      paint_ahead_buf.push(raw)
+    }
   }
 }
 
@@ -4771,9 +4810,13 @@ fn glyphs_laid_flush() -> Unit {
   }
   let keys = ahead_keys_take(laid.length())
   let mut n = 0
+  let sl = glyph_scale_slot_peek(glyph_draw_scale())
+  let has_scale = sl >= 0
+  let scale_bits = if has_scale { sl << 28 } else { 0 }
   for k in laid {
     let base = k & 0x03FFFFFF
-    if !glyphs_ahead_laid_keys.contains(k) && !text_cache.glyphs.contains(k) {
+    let ck = if k < 0 { k } else { (k & glyph_key_mask) | scale_bits }
+    if !glyphs_ahead_laid_keys.contains(k) && (!has_scale || !text_cache.glyphs.contains(ck)) {
       glyphs_ahead_laid_keys.set(k, true)
       glyphs_ahead_laid_bases.set(base, true)
       keys[n] = k
@@ -4827,9 +4870,13 @@ fn glyphs_ahead() -> Unit {
   let mut n = 0
   // (each key once; a glyph laid out at a phase not asked again at phase 0 for having been shaped)
   let asked = ahead_asked.v
+  let sl = glyph_scale_slot_peek(glyph_draw_scale())
+  let has_scale = sl >= 0
+  let scale_bits = if has_scale { sl << 28 } else { 0 }
   for k in laid {
     let base = k & 0x03FFFFFF
-    if !glyphs_ahead_laid_keys.contains(k) && !asked.contains(k) && !text_cache.glyphs.contains(k) {
+    let ck = if k < 0 { k } else { (k & glyph_key_mask) | scale_bits }
+    if !glyphs_ahead_laid_keys.contains(k) && !asked.contains(k) && (!has_scale || !text_cache.glyphs.contains(ck)) {
       asked.set(k, true)
       asked.set(base | (1 << 30), true)
       keys[n] = k
@@ -5163,12 +5210,164 @@ fn paint_glyph_flush() -> Unit {
 // invar-process-global: process-wide text/glyph/theme/layout cache or scratch buffer
 let dry_run_glyphs : signals::Ref[Bool] = signals::ref_new(false)
 
+let glyph_scale_slots : Int = 8
+let glyph_key_mask : Int = 0x0FFFFFFF
+
+fn glyph_draw_scale() -> Double {
+  let sc = g().scale
+  let z = words_zoom.v
+  if z == 1.0 || z <= 0.0 { sc } else { sc / z }
+}
+
+fn glyph_raw_key(key : Int) -> Int {
+  if key < 0 { key } else { key & glyph_key_mask }
+}
+
+fn glyph_scale_quant(sc : Double) -> Int {
+  if sc > 0.0 { (sc * 1000.0).round().to_int() } else { 0 }
+}
+
+fn glyph_scale_valid(sc : Double) -> Bool {
+  sc > 0.0 && sc == sc
+}
+
+fn glyph_scale_slots_full() -> Bool {
+  let tc = text_cache
+  for i in 0..<glyph_scale_slots {
+    if tc.scale_sq[i] < 0 {
+      return false
+    }
+  }
+  true
+}
+
+fn glyph_scales_reset() -> Unit {
+  let tc = text_cache
+  tc.scale_sq.fill(-1)
+  tc.scale_last_frame.fill(0)
+  tc.cur_scale = -1.0
+  tc.cur_scale_sq = -1
+  tc.cur_scale_slot = 0
+  tc.scale_overflow = false
+}
+
+fn glyph_scale_slot_peek(sc : Double) -> Int {
+  let tc = text_cache
+  if sc == tc.cur_scale && tc.cur_scale_sq >= 0 {
+    return tc.cur_scale_slot
+  }
+  if !glyph_scale_valid(sc) {
+    return -1
+  }
+  glyph_scale_slot_peek_slow(sc)
+}
+
+fn glyph_scale_slot_peek_slow(sc : Double) -> Int {
+  let tc = text_cache
+  if tc.cur_scale_sq < 0 {
+    return -1
+  }
+  let sq = glyph_scale_quant(sc)
+  if tc.cur_scale_sq == sq {
+    return tc.cur_scale_slot
+  }
+  for i in 0..<glyph_scale_slots {
+    if tc.scale_sq[i] == sq {
+      return i
+    }
+  }
+  -1
+}
+
+fn glyph_scale_slot_try(sc : Double) -> Int {
+  let tc = text_cache
+  if sc == tc.cur_scale && tc.cur_scale_sq >= 0 {
+    return tc.cur_scale_slot
+  }
+  if !glyph_scale_valid(sc) {
+    return -1
+  }
+  glyph_scale_slot_try_slow(sc)
+}
+
+fn glyph_scale_slot_try_slow(sc : Double) -> Int {
+  let tc = text_cache
+  let sq = glyph_scale_quant(sc)
+  if tc.cur_scale_sq == sq {
+    tc.cur_scale = sc
+    tc.scale_last_frame[tc.cur_scale_slot] = tc.frame
+    return tc.cur_scale_slot
+  }
+  for i in 0..<glyph_scale_slots {
+    if tc.scale_sq[i] == sq {
+      tc.scale_last_frame[i] = tc.frame
+      tc.cur_scale = sc
+      tc.cur_scale_sq = sq
+      tc.cur_scale_slot = i
+      return i
+    }
+  }
+  for i in 0..<glyph_scale_slots {
+    if tc.scale_sq[i] < 0 {
+      tc.scale_sq[i] = sq
+      tc.scale_last_frame[i] = tc.frame
+      tc.cur_scale = sc
+      tc.cur_scale_sq = sq
+      tc.cur_scale_slot = i
+      return i
+    }
+  }
+  // Never clear the shared atlas mid-frame while earlier shapes or glyphs may hold UVs.
+  // Defer the reset to the next frame's text_arrive() and let callers mark the frame short.
+  if paint_phase.v == 1 || g().ninst > 0 {
+    tc.scale_overflow = true
+    return -1
+  }
+  // Outside painting with zero emitted instances, reset once before reusing slot 0 so no
+  // stale PagedAtlas eviction callback can delete an entry for the new scale in that slot.
+  glyphs_forget(told=false, reason=Other)
+  tc.scale_sq[0] = sq
+  tc.scale_last_frame[0] = tc.frame
+  tc.cur_scale = sc
+  tc.cur_scale_sq = sq
+  tc.cur_scale_slot = 0
+  0
+}
+
+fn glyph_scale_slot(sc : Double) -> Int {
+  let tc = text_cache
+  if sc == tc.cur_scale && tc.cur_scale_sq >= 0 {
+    return tc.cur_scale_slot
+  }
+  let sl = glyph_scale_slot_try(sc)
+  if sl >= 0 { sl } else { 0 }
+}
+
+fn glyph_cache_key(key : Int, sc : Double) -> Int {
+  if key < 0 { key } else { (key & glyph_key_mask) | (glyph_scale_slot(sc) << 28) }
+}
+
 fn glyph_miss(key : Int, sc : Double) -> Glyph {
   if dry_run_glyphs.v {
     return no_glyph
   }
+  let raw_key = glyph_raw_key(key)
+  let ck = if raw_key < 0 {
+    raw_key
+  } else {
+    let sl = glyph_scale_slot_try(sc)
+    if sl < 0 {
+      if glyph_scale_valid(sc) {
+        view::meter_add(view::WorkCount::GlyphAtlasFull, 1)
+        atlas_ran_short(raw_key, 0, 0)
+        glyph_kept(raw_key, { let base_1 : Glyph = no_glyph; Glyph::{ u: -1.0, v: -1.0, gw: base_1.gw, gh: base_1.gh, ox: base_1.ox, oy: base_1.oy, color: base_1.color, plot: base_1.plot, in_colour: base_1.in_colour, sc: base_1.sc } })
+      }
+      return no_glyph
+    }
+    (raw_key & glyph_key_mask) | (sl << 28)
+  }
   let o = text_cache.gbuf
-  h_glyph(key, o)
+  h_glyph(raw_key, o)
   let color = o[6] > 0.5
   let (a, across) = atlas_for(color)
   let w = (o[2] * sc).round().to_int()
@@ -5183,12 +5382,12 @@ fn glyph_miss(key : Int, sc : Double) -> Glyph {
       glyph_big_told.v = true
       h_log("GLYPHBIG \{w}x\{h} px at \{sc.to_string()} px/pt: larger than an atlas plot (\{hostapi::atlas_plot}), not drawn")
     }
-    text_cache.glyphs.set(key, no_glyph)
+    text_cache.glyphs.set(ck, no_glyph)
     return no_glyph
   }
-  match a.place(key, w, h, glyph_gone) {
+  match a.place(ck, w, h, glyph_gone) {
     Some((plot, x, y)) => {
-      h_glyph_put(key, x + across, y)
+      h_glyph_put(raw_key, x + across, y)
       view::meter_add(view::WorkCount::GlyphUploads, 1)
       view::meter_add(view::WorkCount::GlyphUploadPx, w * h)
       let g = Glyph::{
@@ -5203,16 +5402,15 @@ fn glyph_miss(key : Int, sc : Double) -> Glyph {
         in_colour: across > 0,
         sc: sc,
       }
-      text_cache.glyphs.set(key, g)
-      glyph_kept(key, g)
+      text_cache.glyphs.set(ck, g)
+      glyph_kept(ck, g)
       g
     }
     // (no room while this frame is drawn: what is made to be kept made again once there is, glyphs_still)
-    // (no room while this frame is drawn: what is made to be kept made again once there is, glyphs_still)
     Option::None => {
       view::meter_add(view::WorkCount::GlyphAtlasFull, 1)
-      atlas_ran_short(key, w, h)
-      glyph_kept(key, { let base_1 : Glyph = no_glyph; Glyph::{ u: -1.0, v: -1.0, gw: base_1.gw, gh: base_1.gh, ox: base_1.ox, oy: base_1.oy, color: base_1.color, plot: base_1.plot, in_colour: base_1.in_colour, sc: base_1.sc } })
+      atlas_ran_short(ck, w, h)
+      glyph_kept(ck, { let base_1 : Glyph = no_glyph; Glyph::{ u: -1.0, v: -1.0, gw: base_1.gw, gh: base_1.gh, ox: base_1.ox, oy: base_1.oy, color: base_1.color, plot: base_1.plot, in_colour: base_1.in_colour, sc: base_1.sc } })
       no_glyph
     }
   }
@@ -5224,27 +5422,34 @@ fn glyph_miss(key : Int, sc : Double) -> Glyph {
 /// it is full (@hostapi.Atlas); with no room while this frame is drawn, it is not drawn in it (none_short, for the
 /// next). One put there at another scale is drawn and put again: its cell at this one would take in what lies beside it.
 fn glyph(key : Int, sc : Double) -> Glyph {
-  let glyphs = text_cache.glyphs
-  let slot = glyphs.find_slot(key)
-  if slot >= 0 {
-    let g = glyphs.val_at(slot)
-    if glyph_other_scale(g, sc) {
-      if !glyph_scale_told.v {
-        glyph_scale_told.v = true
-        h_log("GLYPHSCALE placed at \{g.sc.to_string()}, drawn at \{sc.to_string()}, generation \{h_atlas_generation()}")
+  if !glyph_scale_valid(sc) {
+    return no_glyph
+  }
+  let sl = glyph_scale_slot_peek(sc)
+  if sl >= 0 {
+    let ck = if key < 0 { key } else { (key & glyph_key_mask) | (sl << 28) }
+    let glyphs = text_cache.glyphs
+    let slot = glyphs.find_slot(ck)
+    if slot >= 0 {
+      let g = glyphs.val_at(slot)
+      if glyph_other_scale(g, sc) {
+        if !glyph_scale_told.v {
+          glyph_scale_told.v = true
+          h_log("GLYPHSCALE placed at \{g.sc.to_string()}, drawn at \{sc.to_string()}, generation \{h_atlas_generation()}")
+        }
+        glyphs.remove(ck)
+        glyph_moves.v += 1
+        return glyph(key, sc)
       }
-      glyphs.remove(key)
-      glyph_moves.v += 1
-      return glyph(key, sc)
+      if g.plot >= 0 {
+        atlas_of(g.in_colour).drawn(g.plot)
+        view::meter_add(view::WorkCount::GlyphReadyHit, 1)
+      } else {
+        view::meter_add(view::WorkCount::GlyphNoGlyph, 1)
+      }
+      glyph_kept(ck, g)
+      return g
     }
-    if g.plot >= 0 {
-      atlas_of(g.in_colour).drawn(g.plot)
-      view::meter_add(view::WorkCount::GlyphReadyHit, 1)
-    } else {
-      view::meter_add(view::WorkCount::GlyphNoGlyph, 1)
-    }
-    glyph_kept(key, g)
-    return g
   }
   let t0 = if paint_phase.v == 1 { hostapi::work_began() } else { -1.0 }
   if paint_phase.v == 1 && !dry_run_glyphs.v {
