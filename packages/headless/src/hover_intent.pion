@@ -199,7 +199,7 @@ pub fn HoverIntent::trigger[K : Eq](self : HoverIntent[K], node : view::View, ke
   if within {
     node.points(view::Live::Is(true)) |> ignore
   }
-  let hover_sig = fn() { if within { node.pointed_in() } else { node.pointed() } }
+  let hover_sig = fn() { node.pointed_by_move(within=within) }
   node.reacts(hover_sig, at_start=false, fn(on) {
     if on != over.v {
       over.v = on

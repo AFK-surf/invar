@@ -281,7 +281,7 @@ fn HoverCard::hovered(self : HoverCard) -> Bool {
         Some(y) if y.alive() => y.pointed() || y.pointed_in()
         _ => false
       }
-      (n.pointed() || n.pointed_in()) && !yielded
+      (n.pointed_by_move() || n.pointed_by_move(within=true)) && !yielded
     }
     Option::None => false
   }

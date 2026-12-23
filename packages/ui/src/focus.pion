@@ -724,7 +724,7 @@ fn Ctx::focus_keeps(self : Ctx, code : Int, mods : Int) -> Bool {
 /// opening or closing, a screen reader), the window's tree told at once of what of its own has it (its node's, Tree::
 /// focus_to: one focus, read on either side); a node's no longer able to take it (let go, another tree's, leaving,
 /// taking no press, under a modal layer), the focus to none.
-fn Ctx::focus_moved(self : Ctx, id : Int, visible? : Bool, returned? : Bool) -> Unit {
+fn Ctx::focus_moved(self : Ctx, id : Int, visible? : Bool, returned? : Bool, layer_first~ : Bool = false) -> Unit {
   let returned = returned.unwrap_or(false)
 
   let was = self.focus
@@ -738,7 +738,7 @@ fn Ctx::focus_moved(self : Ctx, id : Int, visible? : Bool, returned? : Bool) -> 
   }
   // (both sides told as one change)
   signals::start_batch()
-  focus_told_tree(self)
+  focus_told_tree(self, layer_first~)
   if self.focus == 0 {
     self.focus_returned = false
   }

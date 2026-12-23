@@ -38,6 +38,13 @@ pub fn Tree::lit_all(self : Tree, on : Bool) -> Unit {
       signals::bool_slot_set(pointed_in, on || within, lit_was || within)
     }
   }
+  if self.observe is Some(book) && book.pressed_in is Some(cells) {
+    for at in cells.keys() {
+      if collections::ordered_map_get_mapkey(cells, at) is Some((gen, s)) && self.nodes[at].gen() == gen {
+        s.set(on || self.pointed_within_of(self.pressing, at))
+      }
+    }
+  }
   self.press_shown_lit_all(on)
   signals::end_batch()
   if !on && !self.eager_settle() && self.moves_causes > 0 {

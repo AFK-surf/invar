@@ -188,7 +188,12 @@ pub fn View::has_focus_within(self : View) -> Bool {
 ///|
 /// Whether it has the focus and it shows (it came by the keyboard: where a focus ring is drawn, as a browser's
 /// :focus-visible). Its cell made as first read, let go with it.
-pub fn View::focus_shown(self : View) -> Bool {
+/// With include_first=false, ignore the automatic first stop of a layer.
+pub fn View::focus_shown(self : View, include_first~ : Bool = true) -> Bool {
+  self.focus_shown_here() && (include_first || self.tree.focus_display() == .Visible)
+}
+
+fn View::focus_shown_here(self : View) -> Bool {
   guard self.live() is Some(n) else { return false }
   if n.draw_flag(node_no_box) && self.no_box_refused("View::focus_shown") {
     return false
@@ -207,6 +212,38 @@ pub fn View::focus_shown(self : View) -> Bool {
     n.input_mut().focus_shown_slot = h
   }
   signals::bool_slot_read(h, initial)
+}
+
+///|
+#derive(Eq)
+enum FocusDisplay {
+  Hidden
+  LayerFirst
+  Visible
+}
+
+///|
+/// Whether visible keyboard focus is on this view or one of its descendants.
+/// With include_first=false, skip the automatic first stop of an opening layer
+/// so its tooltip does not take the Escape that closes the layer.
+/// Only the focused branch needs to follow visibility. It can change while
+/// focus stays on the same node or moves between siblings.
+pub fn View::focus_shown_within(self : View, include_first~ : Bool = true) -> Bool {
+  if !self.focus_within() { return false }
+  let display = self.tree.focus_display()
+  display == .Visible || (include_first && display == .LayerFirst)
+}
+
+fn Tree::focus_display(self : Tree) -> FocusDisplay {
+  let book = self.observe_book()
+  match book.focus_visible {
+    Some(shown) => shown.get()
+    None => {
+      let shown : signals::Signal[FocusDisplay] = signals::signal_by(if self.focus_visible { .Visible } else { .Hidden }, same=view_eq_same)
+      book.focus_visible = Some(shown)
+      shown.get()
+    }
+  }
 }
 
 ///|
@@ -243,8 +280,9 @@ pub fn Tree::focus_order(self : Tree, within? : NodeId) -> Array[FocusAt] {
 /// what the changes committed so far said (whether it takes the focus, or presses, or a modal layer is over it: each
 /// said as the change saying it is committed, View::focusable, View::presses), whatever frame comes: in an event, what
 /// that event set and has not committed yet is not seen. The one that had it and the one that has it told, nothing
-/// else. Set `show_in_sight=false` to move focus without scrolling its ancestors. Whether `id` has it now.
-pub fn Tree::focus_to(self : Tree, id : Option[NodeId], visible? : Bool, within? : () -> Option[(Double, Double)], show_in_sight~ : Bool = true) -> Bool {
+/// else. Set `show_in_sight=false` to move focus without scrolling its ancestors. The host marks the automatic
+/// first Tab stop on opening a layer with `layer_first`. Whether `id` has it now.
+pub fn Tree::focus_to(self : Tree, id : Option[NodeId], visible? : Bool, within? : () -> Option[(Double, Double)], show_in_sight~ : Bool = true, layer_first~ : Bool = false) -> Bool {
   let visible = visible.unwrap_or(false)
 
   let ok = match id {
@@ -257,7 +295,7 @@ pub fn Tree::focus_to(self : Tree, id : Option[NodeId], visible? : Bool, within?
     return false
   }
   let was = self.focused
-  self.focus_set(id, visible && id is Some(_), within?=within, show_in_sight=show_in_sight)
+  self.focus_set(id, visible && id is Some(_), within?=within, show_in_sight=show_in_sight, layer_first~)
   if was != id {
     (self.by_host.on_focus_set)()
   }
@@ -342,7 +380,7 @@ pub fn View::ask_focus(self : View, visible? : Bool) -> Bool {
 }
 
 ///|
-fn Tree::focus_set(self : Tree, id : Option[NodeId], visible : Bool, within? : () -> Option[(Double, Double)], show_in_sight~ : Bool = true) -> Unit {
+fn Tree::focus_set(self : Tree, id : Option[NodeId], visible : Bool, within? : () -> Option[(Double, Double)], show_in_sight~ : Bool = true, layer_first~ : Bool = false) -> Unit {
   // (come to another: what waited for its node no longer does)
   if id is Some(_) {
     self.focus_parked = Option::None
@@ -420,7 +458,21 @@ fn Tree::focus_set(self : Tree, id : Option[NodeId], visible : Bool, within? : (
       }
     }
   }
+  // Tab can wrap to the only stop. An explicit request for the same visible
+  // focus also ends the automatic handoff, without moving the focus ring.
+  if was == id && shown_was && visible && !layer_first && self.observe is Some(book) && book.focus_visible is Some(shown) && shown.untracked() == .LayerFirst {
+    shown.set(.Visible)
+  }
   if was != id || shown_was != visible {
+    if visible && layer_first {
+      let book = self.observe_book()
+      match book.focus_visible {
+        Some(shown) => shown.set(.LayerFirst)
+        None => book.focus_visible = Some(signals::signal_by(FocusDisplay::LayerFirst, same=view_eq_same))
+      }
+    } else if self.observe is Some(book) && book.focus_visible is Some(shown) {
+      shown.set(if visible { .Visible } else { .Hidden })
+    }
     // (what each held before: the one it was on showed it as it was shown; the one it comes to, none (the one it was on
     // told first, where they are one))
     self.focus_told(was, node_focus_shown_slot, false, shown_was)

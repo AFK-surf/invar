@@ -1,0 +1,170 @@
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+test "hover trigger uncovered: a card and a navigation item wait for movement" {
+  for card in [true, false] {
+    let menu = signals::signal(true)
+    let open = signals::signal(false)
+    let t = ui::Tester::tree(fn(root : view::View) {
+      root.width(400.0).height(400.0)
+      let held = root.box(fn(b : view::View) {
+        b.width(80.0)
+        headless::button(b, fn() { "Go" }, fn(_) { }, fn(v, _) { v.width(80.0).height(24.0) })
+      })
+      if card {
+        let c = headless::HoverCard::new(fn() { open.get() }, fn(on) { open.set(on) }, open_delay_ms=100.0)
+        c.trigger(held)
+      } else {
+        let g = headless::HoverIntent::new(fn() { if open.get() { Some(1) } else { None } }, fn(k) { open.set(k is Some(_)) }, open_delay_ms=100.0)
+        g.trigger(held, 1, within=true)
+        g.watch(root)
+      }
+      root.show(fn() { menu.get() }, fn(p : view::View) {
+        headless::button(p, fn() { "Copy" }, fn(_) { menu.set(false) }, fn(v, _) {
+          v.over_at((Some(0.0), Some(0.0), None, None)).width(200.0).height(80.0)
+        })
+      })
+    })
+    t.move_to(40.0, 12.0)
+    t.tap(40.0, 12.0)
+    t.run_for(200.0)
+    th_assert(!menu.get() && !open.get(), "uncovered under a still pointer, card=\{card}")
+    t.move_to(44.0, 12.0)
+    t.run_for(50.0)
+    th_assert(!open.get(), "opened before the delay")
+    t.run_for(100.0)
+    th_assert(open.get(), "did not open after movement")
+    t.dispose()
+  }
+}
+
+test "tooltip trigger holding a pressed button: moving inside does not restart the delay" {
+  let shown : signals::Signal[Option[Int]] = signals::signal(None)
+  let t = th_tree(shown, signals::signal(false))
+  t.move_to(40.0, 12.0)
+  t.run_for(50.0)
+  t.tap(40.0, 12.0)
+  t.move_to(42.0, 12.0)
+  t.run_for(500.0)
+  th_assert(shown.get() is None, "moved on the same trigger after pressing it")
+  t.move_to(140.0, 12.0)
+  t.move_to(42.0, 12.0)
+  t.run_for(150.0)
+  th_assert(shown.get() == Some(1), "a new visit did not open the tip")
+  t.dispose()
+}
+
+fn swap_trigger(root : view::View, playing : signals::Signal[Bool], immediate : Bool) -> view::View {
+  root.width(400.0).height(400.0)
+  root.box(fn(w) {
+    w.width(80.0).height(24.0)
+    for pause in [false, true] {
+      w.show(fn() { playing.get() == pause }, fn(slot) {
+        headless::button(slot, fn() { if pause { "Pause" } else { "Play" } }, fn(_) { playing.toggle() }, fn(v, _) {
+          v.width(80.0).height(24.0)
+        })
+      }, at_once=immediate)
+    }
+  })
+}
+
+test "tooltip trigger: a held button removed before release does not block the next visit" {
+  let playing = signals::signal(false)
+  let shown : signals::Signal[Option[Int]] = signals::signal(None)
+  let t = ui::Tester::tree(fn(root) {
+    let group = headless::TooltipGroup::new(fn() { shown.get() }, fn(k) { shown.set(k) }, open_delay_ms=100.0)
+    group.trigger(swap_trigger(root, playing, true), 1, within=true)
+  })
+  t.press_at(40.0, 12.0)
+  playing.set(true)
+  t.frame()
+  t.release(40.0, 12.0)
+  t.move_to(300.0, 300.0)
+  t.move_to(40.0, 12.0)
+  t.run_for(200.0)
+  th_assert(shown.get() == Some(1), "replacement can show the tip")
+  t.dispose()
+}
+
+test "tooltip trigger: clicking Play keeps the tip shut over Pause until exit" {
+  for immediate in [false, true] {
+    let playing = signals::signal(false)
+    let tips = TipLayer::new()
+    let t = ui::Tester::tree(fn(root) {
+      tip_node(tips, swap_trigger(root, playing, immediate), fn() { "Toggle play" }, delay=100.0, within=true)
+      tips.mount(root)
+    })
+    t.move_to(40.0, 12.0)
+    t.run_for(150.0)
+    th_assert(tip_shown(t, "Toggle play"), "open over Play")
+    t.tap(40.0, 12.0)
+    t.run_for(250.0)
+    th_assert(playing.get() && !tip_shown(t, "Toggle play"), "closed on click")
+    t.move_to(42.0, 12.0)
+    t.run_for(300.0)
+    th_assert(!tip_shown(t, "Toggle play"), "still inside")
+    t.move_to(300.0, 300.0)
+    t.move_to(40.0, 12.0)
+    t.run_for(200.0)
+    th_assert(tip_shown(t, "Toggle play"), "reopened after exit")
+    t.dispose()
+  }
+}
+
+test "hover trigger uncovered: replacing a child preserves an open trigger" {
+  for kind in ["card", "intent", "tip"] {
+    let playing = signals::signal(false)
+    let open = signals::signal(false)
+    let t = ui::Tester::tree(fn(root) {
+      let wrap = swap_trigger(root, playing, true)
+      let read = fn() { if open.get() { Some(1) } else { None } }
+      let write = fn(k : Option[Int]) { open.set(k is Some(_)) }
+      if kind == "card" {
+        let card = headless::HoverCard::new(fn() { open.get() }, fn(on) { open.set(on) }, open_delay_ms=100.0, close_delay_ms=100.0)
+        card.trigger(wrap)
+      } else if kind == "intent" {
+        let intent = headless::HoverIntent::new(read, write, open_delay_ms=100.0, close_delay_ms=100.0)
+        intent.trigger(wrap, 1, within=true)
+        intent.watch(root)
+      } else {
+        let group = headless::TooltipGroup::new(read, write, open_delay_ms=100.0)
+        group.trigger(wrap, 1, within=true)
+      }
+    })
+    t.move_to(40.0, 12.0)
+    t.run_for(150.0)
+    th_assert(open.get(), kind + " opened")
+    playing.set(true)
+    t.run_for(200.0)
+    th_assert(open.get(), kind + " stayed open")
+    t.move_to(300.0, 300.0)
+    t.run_for(200.0)
+    th_assert(!open.get(), kind + " closed on exit")
+    t.dispose()
+  }
+}
+
+test "hover trigger uncovered: a card stays open when its own trigger gains a button" {
+  let open = signals::signal(false)
+  let child = signals::signal(false)
+  let t = ui::Tester::tree(fn(root) {
+    root.width(400.0).height(400.0)
+    let wrap = root.box(fn(w) {
+      w.width(80.0).height(24.0)
+      w.show(fn() { child.get() }, fn(slot) {
+        headless::button(slot, fn() { "Play" }, fn(_) { }, fn(v, _) { v.width(80.0).height(24.0) })
+      })
+    })
+    let card = headless::HoverCard::new(fn() { open.get() }, fn(on) { open.set(on) }, open_delay_ms=100.0, close_delay_ms=100.0)
+    card.trigger(wrap)
+  })
+  t.move_to(40.0, 12.0)
+  t.run_for(150.0)
+  th_assert(open.get(), "open over the empty trigger")
+  child.set(true)
+  t.run_for(200.0)
+  th_assert(open.get(), "still over the trigger")
+  t.dispose()
+}
