@@ -1,6 +1,7 @@
 #import <Metal/Metal.h>
 #include <CommonCrypto/CommonDigest.h>
 #include <assert.h>
+#include <time.h>
 #include "../../host/remote/iv_gpu.h"
 #include "pion_gpu_host.h"
 #ifdef IV_METAL_TEST_STATS
@@ -8,7 +9,16 @@ extern void iv_gpu_test_shader_stats(iv_gpu *gpu, uint32_t *programs, uint32_t *
 extern uint64_t iv_gpu_test_ops_applied(iv_gpu *gpu);
 extern void iv_gpu_test_force_next_retire_error(void);
 extern uint32_t iv_gpu_test_quota_stops(void);
+extern void iv_gpu_test_cache_stats(uint32_t *kpipe_hits, uint32_t *kpipe_misses,
+                                     uint32_t *mesh_hits, uint32_t *mesh_misses,
+                                     uint32_t *custom_hits, uint32_t *custom_misses);
 #endif
+
+static double mono_ms(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec * 1e-6;
+}
 
 enum { W = 384, H = 256 };
 #define IV_TEST_RESET_MAGIC 0x7fffffffU
@@ -143,6 +153,8 @@ int main(int argc, char **argv) {
     uint32_t n;
     int after_drop = 0;
     int ev_idx = 0;
+    int frame_count = 0;
+    double encode_ms = 0.0, wait_ms = 0.0, readback_ms = 0.0;
     while (fread(&n, sizeof(n), 1, stdin)) @autoreleasepool {
       if (n == IV_TEST_RESET_MAGIC) {
         uint64_t new_epoch = 0, new_gen = 0;
@@ -204,7 +216,9 @@ int main(int argc, char **argv) {
                           .native.metal = {(__bridge void *)cb, (__bridge void *)target, NULL},
                           .import_count = imp_count, .imports = imp_count ? imp_list : NULL};
       iv_gpu_lease lease;
+      double t_enc0 = mono_ms();
       iv_result rc = iv_gpu_encode(gpu, &pass, packet, n, &lease);
+      encode_ms += mono_ms() - t_enc0;
       if (v2 && rc == IV_NEED_FULL) {
         uint8_t status = 0;
         assert(fwrite(&status, 1, 1, stdout) == 1);
@@ -214,8 +228,11 @@ int main(int argc, char **argv) {
       if (rc != IV_OK) fprintf(stderr, "GPU encode rc=%d\n", rc);
       assert(rc == IV_OK);
       sync_managed_target(cb, target);
+      double t_wait0 = mono_ms();
       complete(cb);
+      wait_ms += mono_ms() - t_wait0;
       assert(pw <= W && ph <= H);
+      double t_rb0 = mono_ms();
       memset(pixels, 0, sizeof(pixels));
       read_synced_region(target, pixels, W * 4, MTLRegionMake2D(0, 0, pw, ph));
 #ifdef IV_METAL_TEST_STATS
@@ -244,6 +261,8 @@ int main(int argc, char **argv) {
       }
       uint8_t reply[45];
       CC_SHA256(pixels, sizeof(pixels), reply);
+      readback_ms += mono_ms() - t_rb0;
+      ++frame_count;
       reply[32] = pixels[46][290][2];
       memcpy(reply + 33, pixels[36][356], 4);
       memcpy(reply + 37, pixels[112][356], 4);
@@ -291,5 +310,14 @@ int main(int argc, char **argv) {
       fflush(stdout);
     }
     assert(feof(stdin) && iv_gpu_destroy(gpu) == IV_OK);
+    uint32_t kh = 0, km = 0, mh = 0, mm = 0, ch = 0, cm = 0;
+#ifdef IV_METAL_TEST_STATS
+    iv_gpu_test_cache_stats(&kh, &km, &mh, &mm, &ch, &cm);
+#endif
+    fprintf(stderr,
+            "consumer summary: frames=%d encode=%.1fms wait=%.1fms readback=%.1fms "
+            "kpipe=%u/%u mesh=%u/%u custom=%u/%u\n",
+            frame_count, encode_ms, wait_ms, readback_ms, kh, km, mh, mm, ch, cm);
+    fflush(stderr);
   }
 }

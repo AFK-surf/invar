@@ -2267,6 +2267,16 @@ int iv_gpu_test_layer_info(iv_gpu *gpu, uint32_t layer_id, uint32_t *fmt_is_bgra
   return 1;
 }
 int iv_gpu_test_mesh_ready(void) { return apple_mesh_ready; }
+void iv_gpu_test_cache_stats(uint32_t *kpipe_hits, uint32_t *kpipe_misses,
+                             uint32_t *mesh_hits, uint32_t *mesh_misses,
+                             uint32_t *custom_hits, uint32_t *custom_misses) {
+  if (kpipe_hits) *kpipe_hits = atomic_load_explicit(&mb_stat_kpipe_hits, memory_order_relaxed);
+  if (kpipe_misses) *kpipe_misses = atomic_load_explicit(&mb_stat_kpipe_misses, memory_order_relaxed);
+  if (mesh_hits) *mesh_hits = atomic_load_explicit(&mb_stat_mesh_hits, memory_order_relaxed);
+  if (mesh_misses) *mesh_misses = atomic_load_explicit(&mb_stat_mesh_misses, memory_order_relaxed);
+  if (custom_hits) *custom_hits = atomic_load_explicit(&mb_stat_custom_hits, memory_order_relaxed);
+  if (custom_misses) *custom_misses = atomic_load_explicit(&mb_stat_custom_misses, memory_order_relaxed);
+}
 int iv_gpu_test_glass_valid_for_layer(uint32_t layer_id) {
   int count = 0;
   int32_t tid = (int32_t)(MB_LAYER_TEX + layer_id);
