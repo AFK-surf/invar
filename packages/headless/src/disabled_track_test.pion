@@ -1,0 +1,81 @@
+import "signals"
+import "view"
+
+test "disabled track: release the drag while keeping keyboard focus on the thumb" {
+  for multi in [true, false] {
+    let off = signals::signal(false)
+    let outer = signals::signal(true)
+    let disabled = fn() { off.get() }
+    let roots : Array[view::View] = []
+    let thumbs : Array[view::View] = []
+    let others : Array[view::View] = []
+    let look = fn(v : view::View) {
+      roots.push(v)
+      v.fixed(200.0, 40.0).takes(fn(_, h, _) { [(0.0, 0.0, 100.0, h)] })
+      for keeps in [false, true] {
+        others.push(v.box(fn(child) {
+          child.focusable(true, keeps=keeps) |> ignore
+        }))
+      }
+    }
+    let changes = signals::ref_new(0)
+    let tree = view::Tree::new(fn(parent) {
+      parent.presses(outer)
+      if multi {
+        multi_slider(parent, fn() { "Volume" }, thumb_label=fn(_, _) { "Level" }, fn() { [10.0, 90.0] },
+          min=0.0, max=100.0, step=1.0, fn(_) { changes.v += 1 },
+          fn(v, _) { look(v) },
+          fn(v, _) { thumbs.push(v); v.fixed(16.0, 16.0) |> ignore }, disabled~) |> ignore
+      } else {
+        range_slider(parent, fn() { "Price" }, fn() { (10.0, 90.0) },
+          min=0.0, max=100.0, step=1.0, fn(_, _) { changes.v += 1 },
+          fn(v, r) {
+            look(v)
+            for side in [RangeThumb::Low, RangeThumb::High] {
+              thumbs.push(r.thumb(v, side, fn() { "Price" }, fn(node, _) { node.fixed(16.0, 16.0) |> ignore }))
+            }
+          }, disabled~) |> ignore
+      }
+    })
+    tree.frame(240.0, 100.0, now=0.0)
+    let track = roots[0].id()
+    assert(roots[0].takes_input() && thumbs[0].takes_input(), "enabled")
+    assert(tree.drag_at(track, .Down, 20.0, 10.0, 1.0), "drag")
+    assert(thumbs[0].ask_focus(visible=true), "focus")
+    off.set(true)
+    tree.frame(240.0, 100.0, now=2.0)
+    assert(thumbs[0].focused() && thumbs[0].focus_shown(), "keep the active thumb")
+    assert(!roots[0].takes_input() && !tree.takes_presses(track), "track rejects input")
+    assert(!thumbs[0].takes_input() && !thumbs[1].takes_input(), "thumbs reject input")
+    assert(!tree.can_focus(thumbs[0].id()) && !tree.can_focus(thumbs[1].id()), "disabled")
+    assert(tree.said_of(track) is Some(group) && group.disabled == Some(true), "track disabled")
+    assert(tree.target_at(160.0, 8.0) is .Nothing, "track passes through")
+    let before = changes.v
+    off.set(false)
+    tree.frame(240.0, 100.0, now=3.0)
+    assert(!tree.drag_at(track, .Moved, 160.0, 8.0, 4.0) && changes.v == before, "cannot resume")
+    assert(roots[0].takes_input() && thumbs[0].takes_input(), "enabled again")
+    assert(thumbs[1].ask_focus(visible=true), "focus the other thumb")
+    off.set(true)
+    tree.frame(240.0, 100.0, now=5.0)
+    assert(thumbs[1].focused(), "keep the other thumb")
+    outer.set(false)
+    tree.frame(240.0, 100.0, now=6.0)
+    assert(!thumbs[1].focused(), "disabling the container releases focus")
+    outer.set(true)
+    off.set(false)
+    tree.frame(240.0, 100.0, now=7.0)
+    assert(tree.target_at(160.0, 8.0) is .Nothing, "keep the track's own hit area")
+    assert(others[0].ask_focus(), "focus another control in the track")
+    off.set(true)
+    tree.frame(240.0, 100.0, now=8.0)
+    assert(!others[0].focused(), "a child that did not opt in loses focus")
+    off.set(false)
+    tree.frame(240.0, 100.0, now=9.0)
+    assert(others[1].ask_focus(), "focus a child that opted in")
+    off.set(true)
+    tree.frame(240.0, 100.0, now=10.0)
+    assert(others[1].focused() && !others[1].takes_input(), "keep focus on an opted-in child")
+    tree.dispose()
+  }
+}

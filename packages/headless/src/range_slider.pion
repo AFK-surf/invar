@@ -274,7 +274,6 @@ pub fn range_slider(parent : view::View, label : () -> String, values : () -> (D
     high_node: signals::ref_new(Option::None),
   }
   parent.box(loc=loc, made_for=made_for.unwrap_or(loc), fn(v) {
-    let able = negated(disabled)
     look(v, rs)
     let value_at = fn(d : view::Drag) -> Double {
       if d.w <= 0.0 {
@@ -285,9 +284,8 @@ pub fn range_slider(parent : view::View, label : () -> String, values : () -> (D
         lo_bound + frac * span
       }
     }
-    v
-    .presses(.By(able))
-    .says(.By(fn() { Some(view::said(.Group, label=label())) }))
+    v.presses(negated(disabled), keeps=true)
+    .says(.By(fn() { Some(view::said(.Group, label=label(), disabled=disabled())) }))
     .on_drag(fn(d) {
       if disabled() {
         rs.dragging_.set(Option::None)
@@ -349,9 +347,7 @@ pub fn RangeSlider::thumb(self : RangeSlider, parent : view::View, which : Range
     })
     |> ignore
     look(v, RangeThumbState::{ slider: self, which_: which, node: v })
-    v
-    .presses(.By(able))
-    .focusable(.By(able))
+    control_input(v, able)
     .says(.By(fn() {
       let (lo, hi) = self.values()
       let (r_min, val_, r_max) = match which {

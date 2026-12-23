@@ -1,0 +1,296 @@
+import "headless_core"
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+///| One control of `kind` between two buttons, turned off as `off` says, what it is told counted in `told`.
+fn disabled_focus(kind : String, off : signals::Signal[Bool], told : signals::Ref[Int]) -> ui::Tester {
+  let disabled = fn() { off.get() }
+  let name = fn() { "It" }
+  let end = fn(p : view::View, s : String) { let _ = headless::button(p, fn() { s }, fn(_v) { () }, fn(v, _b) { let _ = v.fixed(100.0, 30.0) }) }
+  let t = ui::Tester::tree(fn(p : view::View) {
+    end(p, "Before")
+    match kind {
+      "choice" => {
+        headless::choice(p, .Radio, name, fn() { false }, fn(_) { told.v += 1 }, fn(v, _) { v.fixed(100.0, 30.0) |> ignore }, disabled~) |> ignore
+      }
+      "disclosure" => {
+        headless::disclosure(p, name, fn() { false }, fn(_) { told.v += 1 }, fn(v, _) { v.fixed(100.0, 30.0) |> ignore }, disabled~) |> ignore
+      }
+      "accordion" => {
+        headless::accordion(p, fn(_i : Int) { false }, fn(_) { told.v += 1 }, fn(row, a) {
+          a.trigger(row, 1, name, fn(v, _) { v.fixed(100.0, 30.0) |> ignore }) |> ignore
+        }, disabled~) |> ignore
+      }
+      "calendar" => {
+        let date = headless_core::CalDate::new(2026, 6, 15)
+        let core = headless_core::CalendarCore::new(date, selected=fn() { None }, on_selected=fn(_) { told.v += 1 })
+        headless::calendar(p, core, name, fn(row, cal) {
+          cal.grid(row, 0, fn(g, grid) {
+            grid.day(g, fn() { date }, fn(v, _) { v.fixed(100.0, 30.0) |> ignore }) |> ignore
+          }) |> ignore
+        }, day_label=fn(_, _) { "It" }, disabled~) |> ignore
+      }
+      "button" => { let _ = headless::button(p, name, fn(_v) { told.v = told.v + 1 }, fn(v, _b) { let _ = v.fixed(100.0, 30.0) }, disabled~) }
+      "toggle" => { let _ = headless::toggle(p, headless::ToggleKind::Switch, name, fn() { false }, fn(_on) { told.v = told.v + 1 }, fn(v, _t) { let _ = v.fixed(100.0, 30.0) }, disabled~) }
+      "slider" => { let _ = headless::slider(p, name, fn() { 5.0 }, min=0.0, max=10.0, step=1.0, fn(_x) { told.v = told.v + 1 }, fn(v, _s) { let _ = v.fixed(100.0, 30.0) }, disabled~) }
+      "number" => {
+        let n = headless::NumberInput::new(fn() { 5.0 }, fn(_x) { told.v = told.v + 1 }, disabled~)
+        let _ = p.box(fn(v) { let _ = v.fixed(100.0, 30.0); n.field(v, name) })
+      }
+      _ => {
+        let _ = headless::radio_group(p, fn() { "Group" }, fn() { 1 }, fn(_k : Int) { told.v = told.v + 1 }, fn(row, g) {
+          for i in 0..<3 {
+            let _ = g.item(row, fn() { i }, fn() { if i == 1 { "It" } else { "Other \{i}" } }, fn(v, _i) { let _ = v.fixed(100.0, 30.0) })
+          }
+        }, disabled~)
+      }
+    }
+    end(p, "After")
+  }, w=400.0, h=400.0)
+  let _ = t.frames(4, ms=8.0)
+  t
+}
+
+fn disabled_focus_at(t : ui::Tester) -> String {
+  match t.focused() { Some(n) => "\{n.label}" + (if n.disabled { " off" } else { "" }); None => "none" }
+}
+
+test "disabled focus: keep the current stop without activation until Tab moves away" {
+  let wrong : Array[String] = []
+  for kind in ["button", "toggle", "slider", "number", "radio group", "choice", "disclosure", "accordion", "calendar"] {
+    let off = signals::signal(false)
+    let told = signals::ref_new(0)
+    let t = disabled_focus(kind, off, told)
+    t.tab()
+    t.tab()
+    if disabled_focus_at(t) != "It" { wrong.push("\{kind}: never reached: \{disabled_focus_at(t)}") }
+    off.set(true)
+    let _ = t.frames(4, ms=8.0)
+    if disabled_focus_at(t) != "It off" { wrong.push("\{kind}: turned off, the keys are on \{disabled_focus_at(t)}") }
+    for k in [ui::key_enter, ui::key_space, ui::key_code_right, ui::key_code_up, ui::key_code_home] { t.key(k) }
+    if told.v != 0 { wrong.push("\{kind}: off, told \{told.v} times") }
+    off.set(false)
+    let _ = t.frames(4, ms=8.0)
+    if disabled_focus_at(t) != "It" { wrong.push("\{kind}: on again, the keys are on \{disabled_focus_at(t)}") }
+    if kind == "button" {
+      t.key(ui::key_enter)
+      debug_assert(told.v == 1, "Enter works again")
+    }
+    off.set(true)
+    t.frames(4, ms=8.0)
+    t.tab(back=true)
+    debug_assert(disabled_focus_at(t) == "Before", kind + " reverse Tab")
+    off.set(false)
+    t.frame()
+    t.tab()
+    off.set(true)
+    t.frame()
+    t.tab()
+    if disabled_focus_at(t) != "After" { wrong.push("\{kind}: Tab from it off goes to \{disabled_focus_at(t)}") }
+    t.tab(back=true)
+    if disabled_focus_at(t) != "Before" { wrong.push("\{kind}: left, Tab back goes to \{disabled_focus_at(t)}") }
+    t.dispose()
+  }
+  debug_assert(wrong.length() == 0, wrong.join("; "))
+}
+
+test "disabled focus: removal, a disabled ancestor or a modal wins in the same update" {
+  for cause in ["remove", "ancestor", "modal"] {
+    let off = signals::signal(false)
+    let t = ui::Tester::tree(fn(root) {
+      root.box(fn(container) {
+        container.presses(fn() { cause != "ancestor" || !off.get() })
+        container.show(fn() { cause != "remove" || !off.get() }, fn(row) {
+          headless::button(row, fn() { "Save" }, fn(_) { () }, fn(v, _) {
+            v.fixed(90.0, 34.0) |> ignore
+          }, disabled=fn() { off.get() }) |> ignore
+        })
+      }) |> ignore
+      root.box(fn(v) {
+        v.modal(fn() { cause == "modal" && off.get() }) |> ignore
+      }) |> ignore
+    })
+    t.frame()
+    t.tab()
+    debug_assert(disabled_focus_at(t) == "Save", cause + " reached")
+    off.set(true)
+    t.frame()
+    debug_assert(t.focused() is None, cause + " releases focus")
+    t.dispose()
+  }
+}
+
+test "disabled form: Tab leaves the sole disabled stop in either direction" {
+  for back in [false, true] {
+    let off = signals::signal(false)
+    let t = ui::Tester::tree(fn(root) {
+      headless::form(root, fn() { "Form" }, fn(_) { () }, fn(row, _) {
+        headless::button(row, fn() { "Save" }, fn(_) { () }, fn(v, _) { v.fixed(100.0, 30.0) }) |> ignore
+      }, disabled=fn() { off.get() }) |> ignore
+    })
+    t.frame()
+    t.tab()
+    t.tab(back~)
+    debug_assert(disabled_focus_at(t) == "Save", "an enabled stop still wraps")
+    off.set(true)
+    t.frame()
+    debug_assert(disabled_focus_at(t) == "Save off", "disabled but still focused")
+    t.tab(back~)
+    debug_assert(t.focused() is None, "a disabled stop cannot take focus again")
+    t.dispose()
+  }
+}
+
+test "disabled form: keep the focused button or switch until Tab leaves the group" {
+  for kind in ["button", "fixed label", "switch"] {
+    for whole in [true, false] {
+      let off = signals::signal(false)
+      let calls = signals::ref_new(0)
+      let controls : Array[view::View] = []
+      let t = ui::Tester::tree(fn(root) {
+        headless::button(root, fn() { "Before" }, fn(_) { () }, fn(v, _) { v.fixed(100.0, 30.0) }) |> ignore
+        headless::form(root, fn() { "Settings" }, fn(_) { () }, fn(form, _) {
+          headless::fieldset(form, fn() { "Actions" }, fn(row, _) {
+            if kind == "switch" {
+              controls.push(headless::toggle(row, .Switch, fn() { "It" }, fn() { false }, fn(_) { calls.v += 1 },
+                fn(v, _) { v.fixed(100.0, 30.0) }))
+            } else {
+              let fixed = if kind == "fixed label" { Some("It") } else { None }
+              controls.push(headless::button(row, fn() { "It" }, fn(_) { calls.v += 1 },
+                fn(v, _) { v.fixed(100.0, 30.0) }, label_is?=fixed))
+            }
+            headless::button(row, fn() { "Next" }, fn(_) { () }, fn(v, _) { v.fixed(100.0, 30.0) }) |> ignore
+          }, disabled=fn() { !whole && off.get() }) |> ignore
+        }, disabled=fn() { whole && off.get() }) |> ignore
+        headless::button(root, fn() { "After" }, fn(_) { () }, fn(v, _) { v.fixed(100.0, 30.0) }) |> ignore
+      })
+      t.frame()
+      t.tab()
+      t.tab()
+      let v = controls[0]
+      debug_assert(v.focus_shown(), kind + " reached")
+      off.set(true)
+      t.frame()
+      debug_assert(v.focus_shown() && !v.takes_input() && disabled_focus_at(t) == "It off", kind + " retains visible focus")
+      t.key(ui::key_enter)
+      t.key(ui::key_space)
+      debug_assert(calls.v == 0, kind + " disabled")
+      off.set(false)
+      t.frame()
+      t.key(ui::key_enter)
+      debug_assert(calls.v == 1, kind + " enabled again")
+      off.set(true)
+      t.frame()
+      t.tab()
+      debug_assert(disabled_focus_at(t) == "After", kind + " Tab leaves the disabled group")
+      t.dispose()
+    }
+  }
+}
+
+test "disabled text field: finish editing and discard preedit on the field or its group" {
+  for kind in ["field", "fieldset", "form"] {
+    let off = signals::signal(false)
+    let fld = Field::new(text="hi")
+    let t = ui::Tester::tree(fn(root) {
+      headless::form(root, fn() { "Settings" }, fn(_) { () }, fn(form, _) {
+        headless::fieldset(form, fn() { "Account" }, fn(row, _) {
+          text_field(row, fld, label="Name", disabled=fn() { kind == "field" && off.get() }) |> ignore
+        }, disabled=fn() { kind == "fieldset" && off.get() }) |> ignore
+      }, disabled=fn() { kind == "form" && off.get() }) |> ignore
+    })
+    t.frames(2)
+    fld.focus()
+    t.frames(2)
+    t.compose("ni")
+    t.frame()
+    debug_assert(fld.inner.composing() && t.ime().0, "composing")
+    off.set(true)
+    t.frame()
+    debug_assert(!fld.focused() && !fld.inner.composing() && !t.ime().0 && t.edit_can() == 0, kind)
+    t.clipboard_gives("paste")
+    t.key(ui::key_of_char('v'), mods=ui::mod_cmd)
+    t.frame()
+    debug_assert(fld.text() == "hi", "no paste")
+    t.dispose()
+  }
+}
+
+test "disabled focus: an enabled calendar moves its only Tab stop when the date changes" {
+  let first = headless_core::CalDate::new(2026, 6, 15)
+  let next = headless_core::CalDate::new(2026, 6, 16)
+  let core = headless_core::CalendarCore::new(first, selected=fn() { None }, on_selected=fn(_) { () })
+  let t = ui::Tester::tree(fn(root) {
+    headless::button(root, fn() { "Before" }, fn(_) { () }, fn(v, _) { v.fixed(80.0, 30.0) |> ignore }) |> ignore
+    headless::calendar(root, core, fn() { "Calendar" }, fn(row, cal) {
+      cal.grid(row, 0, fn(g, grid) {
+        for date in [first, next] {
+          grid.day(g, fn() { date }, fn(v, _) { v.fixed(30.0, 30.0) |> ignore }) |> ignore
+        }
+      }) |> ignore
+    }, day_label=fn(d, _) { "Day \{d.day}" }) |> ignore
+    headless::button(root, fn() { "After" }, fn(_) { () }, fn(v, _) { v.fixed(80.0, 30.0) |> ignore }) |> ignore
+  })
+  t.frames(2)
+  t.tab()
+  t.tab()
+  debug_assert(disabled_focus_at(t) == "Day 15", "initial day")
+  core.focus_date(next)
+  t.frames(2)
+  debug_assert(disabled_focus_at(t) == "none" && ui::view_tree() is Some(tr) && tr.focus_order().length() == 3, "old stop released")
+  t.tab()
+  debug_assert(disabled_focus_at(t) == "Day 16", "next day")
+  t.tab()
+  debug_assert(disabled_focus_at(t) == "After", "leave the calendar")
+  t.dispose()
+}
+
+test "disabled focus: Space is still reserved while the button keeps focus" {
+  let off = signals::signal(false)
+  let fired = signals::ref_new(0)
+  let others : Array[view::View] = []
+  let t = ui::Tester::tree(fn(root) {
+    root.keymap(view::Keymap::new([
+      view::Binding::{ keys: [view::Stroke::{ code: ui::key_space, mods: 0 }], action: "play", when: view::KeyWhen::Always },
+    ]))
+    headless::button(root, fn() { "Save" }, fn(_) { fired.v += 1 }, fn(v, _) { v.fixed(80.0, 30.0) |> ignore }, disabled=fn() { off.get() }) |> ignore
+    others.push(root.box(fn(v) {
+      v.fixed(80.0, 30.0).on_action("play", fn(_) { fired.v += 1; true }) |> ignore
+    }))
+  })
+  t.frames(2)
+  t.tab()
+  off.set(true)
+  t.frame()
+  debug_assert(!ui::key_reaches_node(others[0], ui::key_space, 0), "shortcut blocked")
+  t.key(ui::key_space)
+  t.frame()
+  debug_assert(fired.v == 0, "neither press nor shortcut")
+  t.dispose()
+}
+
+test "a breadcrumb becoming current keeps its place but cannot be followed again" {
+  let count = signals::signal(2)
+  let pressed = signals::ref_new(0)
+  let t = ui::Tester::tree(fn(root) {
+    headless::breadcrumbs(root, fn() { count.get() }, fn(row, path) {
+      path.item(row, 0, fn() { "Home" }, fn(_) { pressed.v += 1 }, fn(v, _) { v.fixed(60.0, 24.0) |> ignore }) |> ignore
+    }) |> ignore
+    headless::button(root, fn() { "After" }, fn(_) { () }, fn(v, _) { v.fixed(80.0, 30.0) |> ignore }) |> ignore
+  })
+  t.frames(2)
+  t.tab()
+  count.set(1)
+  t.frame()
+  debug_assert(t.focused() is Some(n) && n.label == "Home" && !n.disabled && n.description == "current page" && n.actions.is_empty(), "current page")
+  t.key(ui::key_enter)
+  t.frame()
+  debug_assert(pressed.v == 0, "no longer a link target")
+  t.tab()
+  debug_assert(disabled_focus_at(t) == "After", "leave the path")
+  t.tab()
+  debug_assert(disabled_focus_at(t) == "After", "skip the current page")
+  t.dispose()
+}

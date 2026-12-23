@@ -4,8 +4,8 @@ import "view"
 // pressed as the button is (a tap or a click on it, Enter or Space while it has the keyboard's focus, a screen
 // reader's Activate: the framework's, all of them its on_press), but a checkbox by Space alone (WAI-ARIA's: Enter is
 // what holds it's). The component's: that it says it is its kind, called
-// by its label, on or off as its caller says; that it takes a press and the focus only while it is not disabled (the
-// focus let go of at the cause that disables it, Tab passing it by, read out disabled then); that a press, however it
+// by its label, on or off as its caller says. A disabled toggle keeps existing focus until the user moves away.
+// It takes no new focus and is read out as disabled. A press, however it
 // came, tells its caller what it is to be (the other of what it is then), once, and never while it is disabled; and
 // what its look reads of it. Its look's: everything else (a knob's slide, a tick, a felt tap).
 //
@@ -115,8 +115,7 @@ pub fn toggle(parent : view::View, kind : ToggleKind, label : () -> String, on :
       ToggleKind::Checkbox => view::focus_space
       ToggleKind::Switch | ToggleKind::Button => view::focus_enter | view::focus_space
     }
-    v
-    .presses(.By(able))
+    control_input(v, able, focusable=focusable, keys=keys)
     .says(.By(fn() {
       let now = on()
       Some(match kind {
@@ -134,8 +133,5 @@ pub fn toggle(parent : view::View, kind : ToggleKind, label : () -> String, on :
       }
     })
     |> ignore
-    if focusable {
-      v.focusable(.By(able), keys=keys) |> ignore
-    }
   })
 }

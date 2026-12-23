@@ -401,6 +401,16 @@ pub fn controllable[T : Eq](
 
 fn default_false() -> Bool { false }
 
+// Links and text editors release focus on disable.
+// Disable activation and new focus together without dropping the current focus.
+fn control_input(v : view::View, able : () -> Bool, keys? : Int, tab? : Bool, focusable~ : Bool = true, stop? : () -> Bool, keeps~ : Bool = true) -> view::View {
+  v.presses(.By(able))
+  if focusable {
+    v.focusable(.By(stop.unwrap_or(able)), keys?=keys, tab?=tab, keeps=keeps)
+  }
+  v
+}
+
 fn negated(read : () -> Bool) -> () -> Bool {
   fn() { !read() }
 }

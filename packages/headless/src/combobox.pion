@@ -383,7 +383,7 @@ fn combobox_wire_listbox(v : view::View, node : view::View, list_at : signals::S
   v.says(.By(fn() { Some(view::said(.Listbox, label=label())) })) |> ignore
   if !field {
     let able = negated(off)
-    v.presses(.By(able)).focusable(.By(able), keys=0) |> ignore
+    control_input(v, able, keys=0) |> ignore
   }
 }
 

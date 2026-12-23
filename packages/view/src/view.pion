@@ -9663,7 +9663,9 @@ pub fn View::scale(self : View, into s : Live[Double], about? : Pivot, max_shift
 ///|
 /// Whether it, and what it holds, take presses (false: drawn only, as a page going back or one covered as another comes
 /// in): what the tree finds at a point passes over it, as of the moment of the press.
-pub fn View::presses(self : View, into on : Live[Bool]) -> View {
+/// With `keeps`, disabling a group leaves focus on a child that opted in with `focusable(keeps=true)`.
+/// The whole group still rejects input.
+pub fn View::presses(self : View, into on : Live[Bool], keeps~ : Bool = false) -> View {
   // (whether it takes input is the logic's: said at the moment it changes, as a structure's change is, a finger held on
   // it or in it let go of then; said anew, what was said before let go of, as any property's binding is)
   guard self.live() is Some(n) else { return self }
@@ -9675,6 +9677,10 @@ pub fn View::presses(self : View, into on : Live[Bool]) -> View {
   let set = fn(on : Bool) {
     guard self.live() is Some(n) else { return }
     if n.inert() == !on {
+      // Rebinding an already disabled group can revoke its permission to keep focus.
+      if !on && !keeps && !node_id_is(self.tree.focused, self.at, self.gen) {
+        self.tree.focus_lost_in(self.at)
+      }
       return
     }
     // counted (zz_invar_hit_hot.pion)
@@ -9683,7 +9689,8 @@ pub fn View::presses(self : View, into on : Live[Bool]) -> View {
     self.tree.hits_bump()
     if !on {
       self.tree.hold_lost_in(self.at)
-      self.tree.focus_lost_in(self.at)
+      // The control itself opts in with focusable. A group must also opt in to retain a child's focus.
+      self.tree.focus_lost_in(self.at, keeps=keeps || node_id_is(self.tree.focused, self.at, self.gen))
       self.tree.back_lost_in(self.at)
       self.tree.forward_lost_in(self.at)
       self.tree.wheel_sweep_lost_in(self.at)

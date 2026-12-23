@@ -145,9 +145,7 @@ pub fn split(parent : view::View, label : () -> String, value : () -> Double, mi
         SplitAxis::Vertical => d.wy
       }
     }
-    v
-    .presses(.By(able))
-    .focusable(.By(able))
+    control_input(v, able)
     .says(.By(fn() {
       let now = split_clamp(value(), lo, hi)
       let actions : Array[view::Action] = if disabled() { [] } else { [.Increment, .Decrement] }

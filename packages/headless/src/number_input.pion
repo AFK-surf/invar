@@ -341,9 +341,7 @@ pub fn NumberInput::commit_text(self : NumberInput, text : String) -> Bool {
 /// screen-reader actions, and keyboard stepping (`↑`/`↓`, `PageUp`/`PageDown`, `Home`/`End`).
 pub fn NumberInput::field(self : NumberInput, v : view::View, label : () -> String) -> Unit {
   let able = fn() { !(self.disabled_)() }
-  v
-  .presses(.By(able))
-  .focusable(.By(able), keys=0)
+  control_input(v, able, keys=0)
   .says(.By(fn() {
     let val_ = self.value()
     let acts : Array[view::Action] = if (self.disabled_)() || (self.read_only_)() {

@@ -301,9 +301,7 @@ pub fn Listbox::option[K](self : Listbox[K], parent : view::View, key : K, label
 
 fn bind_list_option(v : view::View, label : () -> String, on : () -> Bool, off : () -> Bool, able : () -> Bool, look : (view::View, ListOption) -> Unit) -> Unit {
   look(v, ListOption::{ node: v, on: on, off: off })
-  v
-  .presses(.By(able))
-  .focusable(.By(able), tab=false)
+  control_input(v, able, tab=false)
   .says(.By(fn() { Some(view::said(view::Role::Option, label=label(), selected=on())) }))
   |> ignore
 }

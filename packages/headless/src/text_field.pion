@@ -159,9 +159,8 @@ pub fn TextField::control(self : TextField, parent : view::View, look : (view::V
     self.control_node(v)
     look(v, self)
     let able = fn() { !(self.disabled_)() }
-    v
-    .presses(.By(able))
-    .focusable(.By(able), keys=0)
+    // Let the editor end its input session and discard any marked text.
+    control_input(v, able, keys=0, keeps=false)
     .says(.By(fn() {
       Some(view::said(.TextField, label=self.label_text(), description=self.said_description(), value=value()))
     }))

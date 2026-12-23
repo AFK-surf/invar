@@ -385,6 +385,12 @@ fn Ctx::tab(self : Ctx, back : Bool) -> Unit {
   if stops.is_empty() {
     return
   }
+  // A disabled stop retained for navigation is a starting point only. Do not wrap back to it.
+  if stops.length() == 1 && stops[0].id == self.focus && view_app.v is Some(tree) &&
+  tree_said_ids.get(self.focus) is Some(id) && !tree.can_focus(id) {
+    self.focus_moved(0)
+    return
+  }
   // where the focus is among them (in a group: the group's stop)
   let mut at = -1
   let mut group = 0

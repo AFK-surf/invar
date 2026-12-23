@@ -470,9 +470,7 @@ fn radio_item_bind_close_key(v : view::View, off : () -> Bool, closes : () -> Bo
 
 fn radio_item_bind_a11y(v : view::View, kind : GroupKind, selected : Bool, label : () -> String, on : () -> Bool, able : () -> Bool, space_only : Bool) -> Unit {
   let keys = if space_only { view::focus_space } else { view::focus_enter | view::focus_space }
-  v
-  .presses(.By(able))
-  .focusable(.By(able), keys=keys)
+  control_input(v, able, keys=keys)
   .says(.By(fn() {
     let now = on()
     Some(match kind {

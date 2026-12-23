@@ -1,0 +1,105 @@
+import "signals"
+
+test "keeping focus never allows activation or acquiring it again" {
+  for reverse in [false, true] {
+    let enabled = signals::signal(true)
+    let nodes : Array[View] = []
+    let t = Tree::new(fn(root) {
+      nodes.push(root.box(fn(v) {
+        if reverse { v.presses(enabled) }
+        v.focusable(enabled, keeps=true).on_press(fn() { panic("disabled") })
+        if !reverse { v.presses(enabled) }
+      }))
+    })
+    let v = nodes[0]
+    t.frame(200.0, 100.0, now=0.0)
+    debug_assert(v.ask_focus(visible=true), "initial focus")
+    enabled.set(false)
+    debug_assert(v.focused() && v.focus_shown(), "focus stays visible")
+    debug_assert(!t.can_focus(v.id()) && !t.takes_presses(v.id()), "no new input")
+    debug_assert(!t.press_focused_at(v.id(), 1.0) && !t.activate_at(v.id(), 2.0), "no press")
+    debug_assert(t.focus_to(Some(v.id()), visible=true), "host synchronization")
+    debug_assert(t.focus_order().length() == 1, "only stop")
+    t.focus_to(None)
+    debug_assert(!v.ask_focus() && t.focus_order().is_empty(), "no re-entry")
+    t.dispose()
+  }
+}
+
+test "focus retention is opt-in and follows the last binding" {
+  let nodes : Array[View] = []
+  let t = Tree::new(fn(root) {
+    nodes.push(root.box(fn(v) { v.focusable(true, keeps=true) |> ignore }))
+  })
+  let v = nodes[0]
+  t.frame(200.0, 100.0, now=0.0)
+  debug_assert(v.ask_focus(), "initial focus")
+  v.focusable(false)
+  debug_assert(!v.focused(), "default binding releases focus")
+  v.focusable(true, keeps=true)
+  debug_assert(v.ask_focus(), "reacquire")
+  v.focusable(false, keeps=true)
+  debug_assert(v.focused(), "focusability alone can change")
+  v.in_use(false)
+  debug_assert(!v.focused(), "out of use")
+  t.dispose()
+}
+
+test "a programmatic stop only anchors Tab while it retains disabled focus" {
+  let enabled = signals::signal(true)
+  let nodes : Array[View] = []
+  let t = Tree::new(fn(root) {
+    nodes.push(root.box(fn(v) { v.presses(enabled).focusable(enabled, tab=false, keeps=true) |> ignore }))
+  })
+  let v = nodes[0]
+  t.frame(200.0, 100.0, now=0.0)
+  debug_assert(v.ask_focus() && t.focus_order().is_empty(), "programmatic only")
+  enabled.set(false)
+  debug_assert(t.focus_order().length() == 1 && v.focused(), "anchor")
+  t.focus_to(None)
+  debug_assert(t.focus_order().is_empty(), "no new stop")
+  t.dispose()
+}
+
+test "a disabled composite only retains a part that opted in" {
+  for keeps in [false, true] {
+    let enabled = signals::signal(true)
+    let nodes : Array[View] = []
+    let t = Tree::new(fn(root) {
+      root.box(fn(group) {
+        group.presses(enabled, keeps=true)
+        nodes.push(group.box(fn(part) { part.focusable(true, keeps=keeps) |> ignore }))
+      }) |> ignore
+    })
+    let part = nodes[0]
+    t.frame(200.0, 100.0, now=0.0)
+    debug_assert(part.ask_focus(), "focus part")
+    enabled.set(false)
+    t.frame(200.0, 100.0, now=1.0)
+    debug_assert(!part.takes_input() && part.focused() == keeps, "input stays disabled")
+    debug_assert(t.focus_order().length() == (if keeps { 1 } else { 0 }), "only a retained part anchors Tab")
+    t.focus_to(None)
+    debug_assert(!part.ask_focus() && t.focus_order().is_empty(), "no re-entry")
+    t.dispose()
+  }
+}
+
+test "revoking retention on the group or the stop releases focus even if input stays disabled" {
+  for on_group in [false, true] {
+    let nodes : Array[View] = []
+    let t = Tree::new(fn(root) {
+      nodes.push(root.box(fn(group) {
+        nodes.push(group.box(fn(v) { v.focusable(true, keeps=true) |> ignore }))
+      }))
+    })
+    let part = nodes[0]
+    let group = nodes[1]
+    t.frame(200.0, 100.0, now=0.0)
+    debug_assert(part.ask_focus(), "focus part")
+    group.presses(false, keeps=true)
+    debug_assert(part.focused() && t.focus_order().length() == 1, "retained")
+    if on_group { group.presses(false) } else { part.focusable(true) }
+    debug_assert(!part.focused() && t.focus_order().is_empty(), "released")
+    t.dispose()
+  }
+}
