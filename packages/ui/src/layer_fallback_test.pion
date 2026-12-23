@@ -1,0 +1,168 @@
+import "signals"
+import "view"
+
+test "layer fallback: blur drops the field parked beneath a plain modal" {
+  let open = signals::signal(false)
+  let f = Field::new(text="draft")
+  let t = Tester::tree(fn(root) {
+    field(root, f, max_lines=1)
+    root.show(fn() { open.get() }, fn(v) { v.over(true).modal(true) })
+  })
+  f.focus()
+  t.frame()
+  open.set(true)
+  t.frame()
+  debug_assert(!f.focused() && modal_parked_field.v is Some(_), "field was not parked")
+  g().blur()
+  open.set(false)
+  t.frame()
+  debug_assert(!f.focused(), "modal restored a blurred field")
+  t.dispose()
+}
+
+test "layer fallback: a nonreturning middle layer does not cancel the outer return" {
+  let depth = signals::signal(0)
+  let buttons : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    buttons.push(layer_button(root))
+    root.show(fn() { depth.get() >= 1 }, fn(a) {
+      a.focus_opens(layer_button(a))
+      a.show(fn() { depth.get() >= 2 }, fn(b) {
+        b.focus_opens(layer_button(b), return_focus=false)
+        b.show(fn() { depth.get() == 3 }, fn(c) {
+          let last = layer_button(c)
+          buttons.push(last)
+          c.focus_opens(last)
+        })
+      })
+    })
+  })
+  t.frame()
+  buttons[0].ask_focus()
+  for i in 1..<4 { depth.set(i); t.frame() }
+  debug_assert(buttons[1].focused(), "innermost layer")
+  depth.set(0)
+  t.frame()
+  debug_assert(buttons[0].focused(), "outer opener lost")
+  t.dispose()
+}
+
+test "layer fallback: an empty owner yields to the next open layer" {
+  let depth = signals::signal(0)
+  let enabled = signals::signal(true)
+  let buttons : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    root.show(fn() { depth.get() >= 1 }, fn(a) {
+      let first = layer_button(a).focusable(enabled)
+      buttons.push(first)
+      a.focus_opens(first)
+    })
+    root.show(fn() { depth.get() >= 2 }, fn(b) {
+      let second = layer_button(b).focusable(enabled)
+      buttons.push(layer_button(b))
+      b.focus_opens(second)
+    })
+    root.show(fn() { depth.get() == 3 }, fn(c) {
+      let last = layer_button(c)
+      buttons.push(last)
+      c.opened_by(.ByNode(buttons[0].id())).focus_opens(last)
+    })
+  })
+  for i in 1..<4 { depth.set(i); t.frame() }
+  debug_assert(buttons[2].focused(), "top layer")
+  enabled.set(false)
+  t.frame()
+  depth.set(2)
+  t.frame()
+  debug_assert(buttons[1].focused(), "missed second owner")
+  t.dispose()
+}
+
+test "layer fallback: a nonmodal layer does not swallow a covered editor request" {
+  let state = signals::signal(0)
+  let id = signals::ref_new(0)
+  let t = Tester::tree(fn(root) {
+    root.box(fn(menu) { menu.focus_returns() })
+    root.show(fn() { state.get() > 0 }, fn(v) {
+      old(v, fn(c) {
+        c.editor("draft", max_lines=1) |> ignore
+        if id.v == 0 {
+          id.v = c.id("draft")
+          c.focus_editor("draft")
+        }
+      }).width(200.0).height(60.0)
+    })
+    root.show(fn() { state.get() == 1 }, fn(v) { v.over(true).modal(true).focus_opens(layer_button(v)) })
+  })
+  t.frame()
+  state.set(1)
+  t.frame()
+  debug_assert(id.v != 0 && g().focus != id.v, "editor blocked")
+  state.set(2)
+  t.frame()
+  debug_assert(g().focus == id.v, "editor request lost")
+  t.dispose()
+}
+
+test "layer fallback: a keyboard opener precedes a covered editor request" {
+  let state = signals::signal(0)
+  let buttons : Array[view::View] = []
+  let asked = signals::ref_new(false)
+  let t = Tester::tree(fn(root) {
+    buttons.push(layer_button(root).says(Some(view::said(.Button, label="Open"))).on_press(fn() { state.set(1) }))
+    root.show(fn() { state.get() > 0 }, fn(v) {
+      old(v, fn(c) {
+        c.editor("draft", max_lines=1) |> ignore
+        if !asked.v { asked.v = true; c.focus_editor("draft") }
+      }).width(200.0).height(60.0)
+    })
+    root.show(fn() { state.get() == 1 }, fn(v) { v.over(true).modal(true).focus_opens(layer_button(v)) })
+  })
+  t.frame()
+  let b = buttons[0]
+  t.tab()
+  debug_assert(b.focused(), "key")
+  t.key(key_code_enter)
+  t.frame()
+  debug_assert(asked.v && !b.focused(), "modal opened")
+  debug_assert(b.tree.acted_opener_of(layer_focus_open[0].layer) == Some(b.id()), "no implicit opener")
+  state.set(2)
+  t.frame()
+  debug_assert(b.focused(), "opener should win")
+  t.dispose()
+}
+
+fn layer_anchor_and_opener(disable : Bool) -> Unit {
+  let off = signals::signal(false)
+  let state = signals::signal(0)
+  let buttons : Array[view::View] = []
+  let asked = signals::ref_new(false)
+  let t = Tester::tree(fn(root) {
+    let anchor = layer_button(root).focusable(fn() { !off.get() })
+    buttons.push(anchor)
+    buttons.push(layer_button(root).says(Some(view::said(.Button, label="Open"))).on_press(fn() { state.set(1) }))
+    root.show(fn() { state.get() > 0 }, fn(v) {
+      old(v, fn(c) {
+        c.editor("draft", max_lines=1) |> ignore
+        if !asked.v { asked.v = true; c.focus_editor("draft") }
+      }).width(200.0).height(60.0)
+    })
+    root.show(fn() { state.get() == 1 }, fn(v) { v.over(true).modal(true).opened_by(.ByNode(anchor.id())).focus_opens(layer_button(v)) })
+  })
+  t.frame()
+  let b = buttons[1]
+  t.click(.Button, label="Open")
+  t.frame()
+  debug_assert(asked.v && !b.focused(), "modal opened")
+  debug_assert(b.tree.acted_opener_of(layer_focus_open[0].layer) == Some(b.id()), "no implicit opener")
+  if disable { off.set(true); t.frame() }
+  state.set(2)
+  t.frame()
+  debug_assert(buttons[if disable { 1 } else { 0 }].focused(), "expected opener should win")
+  t.dispose()
+}
+
+test "layer fallback: a covered editor follows both the explicit anchor and the button pressed" {
+  layer_anchor_and_opener(false)
+  layer_anchor_and_opener(true)
+}

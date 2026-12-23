@@ -255,3 +255,59 @@ test "one focus rule: an active and a mount declaration close together" {
   debug_assert(rf_focus(t) == "Show", "return: " + rf_focus(t))
   t.dispose()
 }
+
+fn overlay_anchor_return(wrapped : Bool, keyboard : Bool, disable~ : Bool = false) -> Unit {
+  let open = signals::signal(false)
+  let disabled = signals::signal(false)
+  let t = ui::Tester::tree(fn(root) {
+    let other = headless::button(root, fn() { "Other" }, fn(_) { open.set(true) }, fn(b, _) {
+      b.size(80.0, 32.0)
+    }, disabled=fn() { disabled.get() })
+    let box = root.box(fn(group) {
+      group.row(true).height(32.0).rigid()
+      retained_button(group, "First", open)
+      retained_button(group, "Trigger", open)
+    })
+    headless::overlay(root, fn(_) { open.set(false) }, fn(v, _) {
+      v.size(160.0, 100.0)
+      retained_button(v, "Inside", open)
+    }, modal=true, anchor=if wrapped { box } else { other }, inert=fn() { !open.get() })
+  })
+  if keyboard {
+    t.tab()
+    t.tab()
+    t.tab()
+    debug_assert(rf_focus(t) == "Trigger", "tab to the second button in the wrapper")
+    t.key(ui::key_code_enter)
+  } else {
+    t.click(.Button, label="Trigger")
+  }
+  debug_assert(open.get() && rf_focus(t) == "Inside", "entered the overlay: " + rf_focus(t))
+  if disable {
+    disabled.set(true)
+    t.frame()
+    debug_assert(rf_focus(t) == "Inside", "disabling the anchor leaves the overlay focused")
+  }
+  t.key(ui::key_escape)
+  let expected = if wrapped || disable { "Trigger" } else { "Other" }
+  debug_assert(!open.get(), "Escape dismissed the overlay")
+  debug_assert(rf_focus(t) == expected, "expected " + expected + ", got " + rf_focus(t))
+  t.dispose()
+}
+
+test "overlay anchor: a click returns to the button inside a nonfocusable wrapper" {
+  overlay_anchor_return(true, false)
+}
+
+test "overlay anchor: Enter returns to the button inside a nonfocusable wrapper" {
+  overlay_anchor_return(true, true)
+}
+
+test "overlay anchor: a focusable explicit target still wins" {
+  overlay_anchor_return(false, false)
+  overlay_anchor_return(false, true)
+}
+
+test "overlay anchor: disabling the anchor after opening falls back to the pressed button" {
+  overlay_anchor_return(false, false, disable=true)
+}

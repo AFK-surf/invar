@@ -16061,7 +16061,7 @@ fn focus_told_tree(c : Ctx, layer_first~ : Bool = false) -> Unit {
         Some(ds) => Some(fn() { doc_surface_hook_focus_within(ds) })
         Option::None => Option::None
       }
-      if !tree.focus_to(Some(nid), visible=c.focus_visible, within?=within, show_in_sight=show_in_sight, layer_first~) {
+      if !tree.focus_to(Some(nid), visible=c.focus_visible, within?=within, show_in_sight=show_in_sight, layer_first~, returned=c.focus_returned) {
         c.focus = 0
         c.focus_returned = false
         tree.focus_to(Option::None) |> ignore
@@ -16276,11 +16276,11 @@ fn old_part_within(c : Ctx, island : view::NodeId, id : Int) -> Option[(Double, 
 }
 
 ///|
-/// Return stops in priority order, each with its containing open layer, if any.
+/// Return stops in priority order, with the containing layer and whether the stop lent its focus.
 struct LayerFocus {
   layer : view::NodeId
   returns : Bool
-  mut stops : Array[(Int, Option[view::NodeId])]
+  mut stops : Array[(Int, Option[view::NodeId], Bool)]
   mut fresh : Bool
   mut pending : Option[view::NodeId]
   mut first_seen : Int
@@ -16305,7 +16305,7 @@ fn layer_focus_holding(t : view::Tree, node : Option[view::NodeId]) -> Option[La
 
 ///|
 /// A field covered by a modal cannot take focus. On the opening frame its
-/// request belongs after the opener but before the previous focus.
+/// request belongs after the openers but before the previous focus.
 fn tree_focus_kept_for(node : view::NodeId, id : Int) -> Bool {
   guard view_app.v is Some(t) else { return false }
   if signals::untracked(fn() { t.allows_as_its_own(node) }) {
@@ -16316,11 +16316,16 @@ fn tree_focus_kept_for(node : view::NodeId, id : Int) -> Bool {
   }
   let under = collections::opt_map(layer_focus_holding(t, Some(node)), fn(l) { l.layer })
   for l in layer_focus_open {
-    if t.holds(l.layer, node) { continue }
+    if !t.takes_focus_under(l.layer) || t.holds(l.layer, node) { continue }
     if under is Some(_) && !arr_any(l.stops, fn(s) { s.1 == under }) { continue }
     if l.fresh && l.returns {
-      let by = layer_opener(t, l.layer, true)
-      let front = if !l.stops.is_empty() && l.stops[0].0 == by { [l.stops[0], (id, under)] } else { [(id, under)] }
+      let openers = layer_openers(t, l.layer, true)
+      let front : Array[(Int, Option[view::NodeId], Bool)] = []
+      for stop in l.stops {
+        if !openers.contains(stop.0) { break }
+        front.push(stop)
+      }
+      front.push((id, under, false))
       l.stops = stops_join(t, l.layer, front, l.stops)
     }
     return true
@@ -16337,11 +16342,11 @@ fn view_focus_kept_for(c : Ctx, id : Int) -> Bool {
 ///|
 /// A handoff can wait for layout, but cannot take focus through a modal.
 /// Only tracing a parked field's return path looks through the covering layers.
-fn layer_stop(t : view::Tree, id : Int, through~ : Bool = false) -> Bool {
+fn layer_stop(t : view::Tree, id : Int, through~ : Bool = false, lent~ : Bool = false) -> Bool {
   if id == 0 { return false }
   let hosted = !tree_said_ids.contains(id)
   if focus_node_of(id) is Some(n) {
-    if !t.focus_back_takes(n, hosted=hosted) || (!through && !t.allows(n)) { return false }
+    if !t.focus_back_takes(n, hosted=hosted, lent~) || (!through && !t.allows(n)) { return false }
     if !hosted || t.laid_out_nowhere(n) { return true }
   }
   find_focusable(g().last_focusables, id) is Some(_)
@@ -16583,12 +16588,16 @@ fn Ctx::focus_parked(self : Ctx, target : Int) -> Bool {
 
 ///|
 /// Append the second list, or splice it at references to a closing layer.
-fn stops_join(t : view::Tree, layer : view::NodeId, front : Array[(Int, Option[view::NodeId])],
-  back : Array[(Int, Option[view::NodeId])], replace? : view::NodeId) -> Array[(Int, Option[view::NodeId])] {
-  let out : Array[(Int, Option[view::NodeId])] = []
-  let add = fn(stop : (Int, Option[view::NodeId])) -> Unit {
-    let (id, owner) = stop
-    if id == 0 || owner == Some(layer) || arr_any(out, fn(s) { s.0 == id }) { return }
+fn stops_join(t : view::Tree, layer : view::NodeId, front : Array[(Int, Option[view::NodeId], Bool)],
+  back : Array[(Int, Option[view::NodeId], Bool)], replace? : view::NodeId) -> Array[(Int, Option[view::NodeId], Bool)] {
+  let out : Array[(Int, Option[view::NodeId], Bool)] = []
+  let add = fn(stop : (Int, Option[view::NodeId], Bool)) -> Unit {
+    let (id, owner, lent) = stop
+    if id == 0 || owner == Some(layer) { return }
+    if arr_search_by(out, fn(s) { s.0 == id }) is Some(i) {
+      if lent { out[i] = stop }
+      return
+    }
     if is_tree_said_id(id) {
       guard tree_said_ids.get(id) is Some(n) && t.lives(n) else { return }
     }
@@ -16602,13 +16611,16 @@ fn stops_join(t : view::Tree, layer : view::NodeId, front : Array[(Int, Option[v
 }
 
 ///|
-fn layer_opener(t : view::Tree, layer : view::NodeId, implicit : Bool) -> Int {
+/// Keep both candidates until close. An explicit anchor can become disabled while the layer is open.
+fn layer_openers(t : view::Tree, layer : view::NodeId, implicit : Bool) -> Array[Int] {
+  let ids : Array[Int] = []
   match t.opener_of(layer) {
-    Some(.ByNode(n)) => tree_said_id(n)
-    Some(.ByOld(k)) => k
-    None if implicit && t.acted_opener_of(layer) is Some(n) => tree_said_id(n)
-    None => 0
+    Some(.ByNode(n)) => ids.push(tree_said_id(n))
+    Some(.ByOld(k)) => ids.push(k)
+    None => ()
   }
+  if implicit && t.acted_opener_of(layer) is Some(n) { ids.push(tree_said_id(n)) }
+  ids
 }
 
 ///|
@@ -16639,8 +16651,14 @@ fn LayerFocus::return_to(self : LayerFocus, t : view::Tree, through~ : Bool = fa
   }
   for s in self.stops {
     if s.1 is Some(owner) && arr_find_first(layer_focus_open, fn(l) { l.layer == owner }) is Some(l) {
-      return l.claim(t, through~)
+      let back = l.claim(t, through~)
+      if back != 0 { return back }
     }
+  }
+  // Keep an available stop in the containing layer ahead of a disabled
+  // opener. Only give back the focus it lent if it would otherwise be lost.
+  for s in self.stops {
+    if s.2 && layer_stop(t, s.0, through~, lent=true) { return s.0 }
   }
   0
 }
@@ -16700,6 +16718,10 @@ fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[
     if !gone.contains(l.layer) { i += 1; continue }
     layer_take(t, i)
     if l.returns && (c.focus == 0 || (focus is Some(n) && (t.holds(l.layer, n) || !t.lives(n)))) {
+      // A layer opting out breaks its own chain, not the outer layer's return.
+      if returning is Some(outer) {
+        l.stops = stops_join(t, l.layer, l.stops, outer.stops)
+      }
       returning = Some(l)
     }
   }
@@ -16731,15 +16753,19 @@ fn view_layers_focus(t : view::Tree, gone : Array[view::NodeId], opened : Array[
   let mut top = 0
   for o in opened {
     let (layer, to) = o
-    let by = layer_opener(t, layer, had == 0)
-    let mut back = if had == 0 && !given_back && returning is Some(l) { l.stops } else { [(had, owner(had))] }
+    let openers = layer_openers(t, layer, had == 0)
+    // A key press can open a dialog without an anchor, or a menu anchored
+    // to a wrapper. The focused button lent its focus only if it opened the layer.
+    let lent = if had == c.focus { had } else { 0 }
+    let acted = lent != 0 && focus_n is Some(n) && t.acted_opener_of(layer) == Some(n)
+    let mut back = if had == 0 && !given_back && returning is Some(l) { l.stops } else { [(had, owner(had), acted)] }
     if arr_search_by(layer_focus_open, fn(l) { l.layer == layer }) is Some(i) {
       let old = layer_take(t, i)
       if had == 0 || (focus_node_of(had) is Some(n) && t.holds(layer, n)) { back = old.stops }
     }
     let current = LayerFocus::{
       layer, returns: t.returns_focus(layer), pending: to, fresh: true, first_seen: -1,
-      stops: stops_join(t, layer, [(by, owner(by))], back),
+      stops: stops_join(t, layer, collections::arr_map(openers, fn(id) { (id, owner(id), id == lent) }), back),
     }
     layer_focus_open.push(current)
     if t.opens_first(layer) { layer_first_waiting.push(current) }

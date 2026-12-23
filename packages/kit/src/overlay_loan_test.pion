@@ -1,0 +1,108 @@
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+fn overlay_loan_case(block : String) -> Unit {
+  let open = signals::signal(false)
+  let on = signals::signal(true)
+  let t = ui::Tester::tree(fn(root) {
+    headless::button(root, fn() { "Before" }, fn(_) { () }, fn(v, _) { v.size(80.0, 24.0) })
+    let parent = root.box(fn(p) {
+      if block == "inert" { p.presses(on) }
+      if block == "group" { p.presses(on, keeps=true) }
+      if block == "behind" { p.in_use(on) }
+    })
+    let a = parent.box(fn(v) {
+      v.size(80.0, 24.0).presses(on, keeps=block != "presses").focusable(on, keeps=block != "focusable")
+      v.says(fn() { Some(view::said(view::Role::Button, label="Anchor", disabled=!on.get())) })
+    })
+    headless::button(root, fn() { "Next" }, fn(_) { () }, fn(v, _) { v.size(80.0, 24.0) })
+    root.show(fn() { open.get() }, fn(slot) {
+      headless::overlay(slot, fn(_) { open.set(false) }, fn(v, _) {
+        v.over(true).size(120.0, 60.0)
+        headless::button(v, fn() { "Item" }, fn(_) { () }, fn(r, _) { r.size(80.0, 24.0) })
+      }, modal=true, anchor=a, auto_focus=true)
+    })
+  }, w=400.0, h=300.0)
+  t.frame()
+  t.tab()
+  if block != "other" { t.tab() }
+  let at = fn() { overlay_focus_off_at(t) }
+  debug_assert(at() == (if block == "other" { "Before" } else { "Anchor" }), "start: \{at()}")
+  open.set(true)
+  t.frames(4)
+  debug_assert(at() == "Item", "in: \{at()}")
+  on.set(false)
+  t.frames(2)
+  open.set(false)
+  t.frames(4)
+  if block == "none" || block == "presses" {
+    debug_assert(at() == "Anchor", "restored: \{at()}")
+    t.tab(back=true)
+    debug_assert(at() == "Before", "steps back: \{at()}")
+    t.tab()
+    debug_assert(at() == "Next", "skips on fresh Tab: \{at()}")
+  } else {
+    debug_assert(at() != "Anchor", "ineligible: \{block}")
+    if block == "other" { debug_assert(at() == "Before", "still on prior: \{at()}") }
+  }
+  t.dispose()
+}
+
+test "overlay loan: a modal restores the disabled stop for reverse Tab" { overlay_loan_case("none") }
+test "overlay loan: an explicit anchor that never had focus cannot keep it" { overlay_loan_case("other") }
+test "overlay loan: a disabled ancestor still blocks a return" { overlay_loan_case("inert") }
+test "overlay loan: a group keeping existing focus still blocks return while disabled" { overlay_loan_case("group") }
+test "overlay loan: a region out of use still blocks a return" { overlay_loan_case("behind") }
+test "overlay loan: a control retains its own focus without keeping focus on descendants" { overlay_loan_case("presses") }
+test "overlay loan: a control without focusable opt in" { overlay_loan_case("focusable") }
+
+fn overlay_loan_keyboard(wrapped : Bool, by_key : Bool) -> Unit {
+  let open = signals::signal(false)
+  let on = signals::signal(true)
+  let t = ui::Tester::tree(fn(root) {
+    let wrap = root.box(fn(p) {
+      headless::button(p, fn() { "Opener" }, fn(_) { open.set(true) }, fn(b, _) { b.size(80.0, 24.0) }, disabled=fn() { !on.get() })
+    })
+    headless::button(root, fn() { "Next" }, fn(_) { () }, fn(v, _) { v.size(80.0, 24.0) })
+    let row = fn(v : view::View) -> Unit {
+      v.over(true).size(120.0, 60.0)
+      headless::button(v, fn() { "Row" }, fn(_) { () }, fn(r, _) { r.size(80.0, 24.0) })
+    }
+    root.show(fn() { open.get() }, fn(slot) {
+      if wrapped {
+        headless::overlay(slot, fn(_) { open.set(false) }, fn(v, _) { row(v) }, anchor=wrap, auto_focus=true)
+      } else {
+        headless::dialog(slot, fn() { "Dialog" }, fn() { open.get() }, fn() { open.set(false) }, fn(v, _) { row(v) })
+      }
+    })
+  }, w=400.0, h=300.0)
+  let at = fn() { overlay_focus_off_at(t) }
+  t.frame()
+  t.tab()
+  debug_assert(at() == "Opener", "start: \{at()}")
+  if by_key { t.key(ui::key_code_enter) } else { open.set(true) }
+  t.frames(4)
+  debug_assert(at() == "Row", "in: \{at()}")
+  on.set(false)
+  t.frames(2)
+  t.key(ui::key_escape)
+  t.frames(4)
+  debug_assert(!open.get(), "Escape closes the layer")
+  if by_key {
+    debug_assert(at() == "Opener" && t.focused() is Some(n) && n.disabled, "return: \{at()}")
+    t.key(ui::key_code_enter)
+    t.key(ui::key_space)
+    debug_assert(!open.get(), "disabled opener cannot press")
+    t.tab()
+    debug_assert(at() == "Next", "next: \{at()}")
+  } else {
+    debug_assert(at() != "Opener", "previous focus alone cannot bring back a disabled control")
+  }
+  t.dispose()
+}
+
+test "overlay loan: a dialog opened with Enter returns to the disabled button" { overlay_loan_keyboard(false, true) }
+test "overlay loan: a wrapper anchor keeps the keyboard opener as a fallback" { overlay_loan_keyboard(true, true) }
+test "overlay loan: a dialog opened by code did not borrow from the disabled button" { overlay_loan_keyboard(false, false) }
