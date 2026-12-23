@@ -7009,6 +7009,7 @@ pub fn View::holds_whole(self : View) -> View {
 /// Whether what it holds is found by a finger or the pointer within it alone, as it changes (a column that scrolls in
 /// it: what is scrolled out of it takes nothing there, as an old view's clip; an old view hosted in what it holds found
 /// so too, what it takes asked only there: Tree::input_bounds). Where they are found only: how it is drawn is View::clips'.
+/// Hits and drops use the last placed size. A live laid_size() measurement only changes the bounds once placed.
 
 pub fn View::bounds_input(self : View, into on : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .BoundsInput, on, .Paint, fn(tree, at, on) {
@@ -7433,8 +7434,8 @@ fn Tree::point_in_input_bounds(self : Tree, id : NodeId, px : Double, py : Doubl
       let (x, y, sc) = self.placed(i, drawn=true)
       bx0 = dmax(bx0, x)
       by0 = dmax(by0, y)
-      bx1 = dmin(bx1, x + n.flex.width * sc)
-      by1 = dmin(by1, y + n.flex.height * sc)
+      bx1 = dmin(bx1, x + n.lw * sc)
+      by1 = dmin(by1, y + n.lh * sc)
     }
     if n.interact.motion.lift is Some(_) {
       break
@@ -28627,7 +28628,7 @@ fn Tree::bounds_with_ancestors(self : Tree, id : NodeId, drawing : Bool) -> (Dou
       }
     } else if !drawing && n.interact.input.bit(input_bounds_input) {
       let (x, y, sc) = self.placed(i, drawn=true)
-      let (x1, y1) = (x + n.flex.width * sc, y + n.flex.height * sc)
+      let (x1, y1) = (x + n.lw * sc, y + n.lh * sc)
       b = (dmax(b.0, x), dmax(b.1, y), dmin(b.2, x1), dmin(b.3, y1))
     }
     if n.interact.motion.lift is Some(_) {
