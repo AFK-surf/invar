@@ -799,6 +799,110 @@ test "shader_target_draw_mesh_batch_bumps_rev_and_forwards" {
   hostapi::set_host_ext(prev)
 }
 
+test "shader_target_draw_mesh_batch_empty_guard_and_gpu_reset" {
+  shader_clear_all()
+  let prev = hostapi::host_ext()
+  let prev_req = hostapi::host().request_frame
+  let mesh_calls = [0]
+  let mesh_ret = [true]
+  let req_frames = [0]
+  let ext = hostapi::HostExt::noop()
+  ext.layer_supported = fn() -> Bool { true }
+  hostapi::set_host_ext(ext)
+  hostapi::set_layer_upload_hook(fn(_id : Int, _w : Int, _h : Int, _rgba : Bytes) -> Bool { true })
+  hostapi::set_shader_hooks(
+    fn(_id : Int, _m : String, _g : String, _h : String) -> Bool { true },
+    fn(_id : Int) -> Unit { () },
+    fn(_sid : Int, _lid : Int, _pw : Int, _ph : Int, _u : FixedArray[Double], _nu : Int, _tids : FixedArray[Int], _nt : Int, _flags : Int) -> Bool { true },
+  )
+  hostapi::set_mesh_hook(fn(_lid, _pw, _ph, _clear, _v, _nv, _i, _ni, _c, _nc) -> Bool {
+    mesh_calls[0] = mesh_calls[0] + 1
+    mesh_ret[0]
+  })
+  hostapi::host().request_frame = fn() { req_frames[0] = req_frames[0] + 1 }
+
+  let empty_f : FixedArray[Float] = FixedArray::make(0, 0.0f)
+  let empty_i : FixedArray[Int] = FixedArray::make(0, 0)
+  let verts = FixedArray::make(4 * 4, 0.0f)
+  let idx : FixedArray[Int] = [0, 1, 2, 0, 2, 3]
+  let cmds = FixedArray::make(24, 0.0f)
+  cmds[1] = 6.0f
+
+  // 1. Fresh empty target: empty clear and empty no-clear both skip host, notify, and request_frame.
+  let tgt = ShaderTarget::new(64, 64)
+  sh_check(tgt.draw_mesh_batch(true, empty_f, 0, empty_i, 0, empty_f, 0), "fresh empty clear returns true")
+  sh_check(tgt.draw_mesh_batch(false, empty_f, 0, empty_i, 0, empty_f, 0), "fresh empty no-clear returns true")
+  sh_check(mesh_calls[0] == 0 && tgt.rev() == 0 && req_frames[0] == 0, "fresh empty batches do zero submit/notify/request_frame")
+
+  // Invalid negative count with n_cmds == 0 still returns false.
+  sh_check(!tgt.draw_mesh_batch(true, empty_f, -1, empty_i, 0, empty_f, 0), "negative n_verts with n_cmds==0 rejected")
+  sh_check(mesh_calls[0] == 0 && tgt.rev() == 0 && req_frames[0] == 0, "invalid empty batch does zero submit/notify/request_frame")
+
+  // 2. Non-empty draw marks target non-empty and notifies once.
+  sh_check(tgt.draw_mesh_batch(true, verts, 4, idx, 6, cmds, 1), "non-empty draw ok")
+  sh_check(mesh_calls[0] == 1 && tgt.rev() == 1 && req_frames[0] == 1, "non-empty draw submits and notifies once")
+
+  // clear=false with n_cmds==0 on non-empty target is a no-op and preserves non-empty state.
+  sh_check(tgt.draw_mesh_batch(false, empty_f, 0, empty_i, 0, empty_f, 0), "non-empty no-clear empty batch returns true")
+  sh_check(mesh_calls[0] == 1 && tgt.rev() == 1 && req_frames[0] == 1, "no-clear empty batch does zero submit/notify/request_frame")
+
+  // 3. Failed empty clear leaves target non-empty so a retry still reaches the host.
+  mesh_ret[0] = false
+  sh_check(!tgt.draw_mesh_batch(true, empty_f, 0, empty_i, 0, empty_f, 0), "failed clear returns false")
+  sh_check(mesh_calls[0] == 2 && tgt.rev() == 1 && req_frames[0] == 1, "failed clear does not notify or advance rev")
+  mesh_ret[0] = true
+
+  // 4. First successful non-empty -> empty clear runs once; repeated empty clears do zero work.
+  sh_check(tgt.draw_mesh_batch(true, empty_f, 0, empty_i, 0, empty_f, 0), "first empty clear ok")
+  sh_check(mesh_calls[0] == 3 && tgt.rev() == 2 && req_frames[0] == 2, "first empty clear submits and notifies once")
+  sh_check(tgt.draw_mesh_batch(true, empty_f, 0, empty_i, 0, empty_f, 0), "second empty clear ok")
+  sh_check(tgt.draw_mesh_batch(true, empty_f, 0, empty_i, 0, empty_f, 0), "third empty clear ok")
+  sh_check(mesh_calls[0] == 3 && tgt.rev() == 2 && req_frames[0] == 2, "repeated empty clears do zero submit/notify/request_frame")
+
+  // 5. CustomShader::run makes target non-empty again -> next empty clear fires once.
+  guard CustomShader::compile_portable("vec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }\n") is Ok(sh) else {
+    panic("compile_portable failed")
+  }
+  sh_check(sh.run(tgt), "shader run ok")
+  sh_check(tgt.draw_mesh_batch(true, empty_f, 0, empty_i, 0, empty_f, 0), "clear after shader run ok")
+  sh_check(mesh_calls[0] == 4, "clear after shader run submits once")
+  sh_check(tgt.draw_mesh_batch(true, empty_f, 0, empty_i, 0, empty_f, 0), "repeat clear after shader run ok")
+  sh_check(mesh_calls[0] == 4, "repeat clear after shader run skips submit")
+
+  // 6. upload_rgba makes target non-empty again -> next empty clear fires once.
+  sh_check(tgt.upload_rgba(Bytes::new(64 * 64 * 4), 64, 64), "upload_rgba ok")
+  sh_check(tgt.draw_mesh_batch(true, empty_f, 0, empty_i, 0, empty_f, 0), "clear after upload_rgba ok")
+  sh_check(mesh_calls[0] == 5, "clear after upload_rgba submits once")
+  sh_check(tgt.draw_mesh_batch(true, empty_f, 0, empty_i, 0, empty_f, 0), "repeat clear after upload_rgba ok")
+  sh_check(mesh_calls[0] == 5, "repeat clear after upload_rgba skips submit")
+
+  // 7. apply_capture makes target non-empty again -> next empty clear fires once.
+  tgt.apply_capture(hostapi::DisplayCaptureResult::{ id: 1, layer_id: tgt.layer_id(), ok: true, width: 64, height: 64 })
+  sh_check(tgt.draw_mesh_batch(true, empty_f, 0, empty_i, 0, empty_f, 0), "clear after apply_capture ok")
+  sh_check(mesh_calls[0] == 6, "clear after apply_capture submits once")
+  sh_check(tgt.draw_mesh_batch(true, empty_f, 0, empty_i, 0, empty_f, 0), "repeat clear after apply_capture ok")
+  sh_check(mesh_calls[0] == 6, "repeat clear after apply_capture skips submit")
+
+  // 8. GPU surface reset marks live targets empty so subsequent empty clear is a no-op.
+  sh_check(tgt.draw_mesh_batch(true, verts, 4, idx, 6, cmds, 1), "re-dirty target ok")
+  let calls_before_reset = mesh_calls[0]
+  let rev_before_reset = tgt.rev()
+  let req_before_reset = req_frames[0]
+  gpu_surface_reset()
+  sh_check(tgt.draw_mesh_batch(true, empty_f, 0, empty_i, 0, empty_f, 0), "clear after gpu_surface_reset ok")
+  sh_check(
+    mesh_calls[0] == calls_before_reset && tgt.rev() == rev_before_reset && req_frames[0] == req_before_reset,
+    "clear after gpu_surface_reset skips submit/notify/request_frame",
+  )
+
+  sh.destroy()
+  tgt.destroy()
+  shader_clear_all()
+  hostapi::reset_shader_hooks()
+  hostapi::host().request_frame = prev_req
+  hostapi::set_host_ext(prev)
+}
+
 test "shader_target_upload_rgba_bumps_rev_resizes_and_guards" {
   shader_clear_all()
   let t0 = Tester::tree(fn(_r : view::View) { () }, w=64.0, h=64.0)

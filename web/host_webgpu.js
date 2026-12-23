@@ -68,6 +68,10 @@
       images,
       inWin,
       invalidateWgpuSurfaces,
+      layerMutCheck,
+      layerMutPending,
+      layerMutReset,
+      layerMutated,
       isSimpleRect,
       isWgpuActive,
       layers,
@@ -10284,7 +10288,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     }
 
     function canPresentQuiet() {
-      if (!B.wgpuWin || !B.dirtyTold || B.dirtyWhole || B.shiftHas || B.dirty.length || B.missing || glassCameSince(B.wgpuWin)) return false;
+      if (!B.wgpuWin || !B.dirtyTold || B.dirtyWhole || B.shiftHas || B.dirty.length || B.missing || glassCameSince(B.wgpuWin) || layerMutPending(B.winActive)) return false;
       const W = B.canvas.width | 0, Hh = B.canvas.height | 0;
       const maxDim = (st.device.limits && st.device.limits.maxTextureDimension2D) || 8192;
       return W <= maxDim && Hh <= maxDim && wgpuQuiet(wgpuHasSurface(W, Hh));
@@ -10301,17 +10305,18 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       }
       const haveSurface = wgpuHasSurface(W, Hh);
       const glassCame = glassCameSince(B.wgpuWin);
+      const hasLayerMut = layerMutPending(B.winActive);
       let preDiff = null;
       if (!fromCache) {
-        B.adToldSame = B.dirtyTold && !B.dirtyWhole && !B.shiftHas && B.dirty.length === 0 && !B.missing && haveSurface;
-        if (!glassCame && wgpuQuiet(B.adToldSame)) {
+        B.adToldSame = B.dirtyTold && !B.dirtyWhole && !B.shiftHas && B.dirty.length === 0 && !B.missing && haveSurface && !hasLayerMut;
+        if (!glassCame && !hasLayerMut && wgpuQuiet(B.adToldSame)) {
           B.adToldSame = false;
           B.dirtyTold = false;
           adNextDt();
           glassIdleTick();
           return 'quiet';
         }
-        const fastRes = glassCame ? null : tryZeroRescanSolidFastPath(buf, n, r, g, b, forceCv, W, Hh);
+        const fastRes = (glassCame || hasLayerMut) ? null : tryZeroRescanSolidFastPath(buf, n, r, g, b, forceCv, W, Hh);
         if (fastRes && fastRes.status !== null) {
           return fastRes.status;
         }
@@ -10384,6 +10389,11 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
 
       let doShift = B.shiftHas;
       B.shiftHas = false;
+      if (!layerMutCheck(B.winActive, B.f32, n, B.dpr > 0 ? W / B.dpr : 0, B.dpr > 0 ? Hh / B.dpr : 0, haveSurface, B.dirtyTold, B.dirtyWhole, B.dirty)) {
+        B.wgpuWin.cvOk = false;
+        B.wgpuWin.swapOk = false;
+        B.dirtyWhole = true;
+      }
       const haveCv = !!(B.wgpuWin.cv && B.wgpuWin.cvOk && B.wgpuWin.cv.w === W && B.wgpuWin.cv.h === Hh && B.wgpuWin.cvDpr === B.dpr);
       const requestedWhole = !B.dirtyTold || B.dirtyWhole || B.missing;
       const whole = requestedWhole || !haveCv;
@@ -11065,7 +11075,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       L.gamutP3 = (B.surfaceGamutP3 && B.surfaceGamutP3()) ? 1 : 0;
       slotsForget(LAYER_TEX + id);
       slotsInvalidateLayer(LAYER_TEX + id);
-      invalidateWgpuSurfaces(true);
+      layerMutated(id);
       return 1;
     }
 
@@ -11228,7 +11238,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       L.gamutP3 = undefined;
       slotsForget(LAYER_TEX + targetLayerId);
       slotsInvalidateLayer(LAYER_TEX + targetLayerId);
-      invalidateWgpuSurfaces(true);
+      layerMutated(targetLayerId);
       return 1;
     }
 
@@ -11290,7 +11300,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       L.gamutP3 = (B.surfaceGamutP3 && B.surfaceGamutP3()) ? 1 : 0;
       slotsForget(LAYER_TEX + id);
       slotsInvalidateLayer(LAYER_TEX + id);
-      invalidateWgpuSurfaces(true);
+      layerMutated(id);
       return 1;
     }
 
@@ -11573,7 +11583,7 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
       L.gamutP3 = undefined;
       slotsForget(targetTid);
       slotsInvalidateLayer(targetTid);
-      invalidateWgpuSurfaces(true);
+      layerMutated(targetLayerId);
       return 1;
     }
 

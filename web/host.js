@@ -6952,6 +6952,122 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       }
     }
   }
+  // Deduplicated global log of offscreen layers mutated since each window's last present.
+  // Mirrors gles_render.h so partial redraws stay alive when `dirty` already covers referencing quads,
+  // while bypass or cross-window updates still fall back to full redraw.
+  const LAYER_MUT_CAP = 64;
+  let layerMut = [];
+  let layerMutSeq = 0;
+  let layerMutFloor = 0;
+  const winLayerMutSeen = new Map();
+  function layerMutReset() {
+    layerMut = [];
+    layerMutFloor = layerMutSeq;
+  }
+  function layerMutated(id) {
+    const seq = ++layerMutSeq;
+    let slot = -1;
+    let oldest = 0;
+    for (let i = 0; i < layerMut.length; i++) {
+      if (layerMut[i].id === id) { slot = i; break; }
+      if (layerMut[i].seq < layerMut[oldest].seq) oldest = i;
+    }
+    if (slot >= 0) {
+      layerMut[slot].seq = seq;
+    } else if (layerMut.length < LAYER_MUT_CAP) {
+      layerMut.push({ id, seq });
+    } else {
+      if (layerMut[oldest].seq > layerMutFloor) layerMutFloor = layerMut[oldest].seq;
+      layerMut[oldest].id = id;
+      layerMut[oldest].seq = seq;
+    }
+  }
+  function layerMutPending(wid) {
+    return layerMutSeq > (winLayerMutSeen.get(wid) || 0);
+  }
+  function layerMutHas(id, seen) {
+    for (let i = 0; i < layerMut.length; i++) {
+      if (layerMut[i].seq > seen && layerMut[i].id === id) return true;
+    }
+    return false;
+  }
+  function instLayerCovered(buf, o, viewW, viewH, dirtyArr) {
+    const k = Math.round(buf[o + 5]);
+    let x0, y0, x1, y1;
+    if (k === 17) {
+      x0 = Math.min(buf[o + 32], buf[o + 34], buf[o + 36], buf[o + 38]);
+      x1 = Math.max(buf[o + 32], buf[o + 34], buf[o + 36], buf[o + 38]);
+      y0 = Math.min(buf[o + 33], buf[o + 35], buf[o + 37], buf[o + 39]);
+      y1 = Math.max(buf[o + 33], buf[o + 35], buf[o + 37], buf[o + 39]);
+      if (buf[o + 16] > x0) x0 = buf[o + 16];
+      if (buf[o + 17] > y0) y0 = buf[o + 17];
+      if (buf[o + 18] < x1) x1 = buf[o + 18];
+      if (buf[o + 19] < y1) y1 = buf[o + 19];
+    } else if (buf[o + 32] === 0) {
+      x0 = buf[o]; y0 = buf[o + 1]; x1 = x0 + buf[o + 2]; y1 = y0 + buf[o + 3];
+      if (buf[o + 16] > x0) x0 = buf[o + 16];
+      if (buf[o + 17] > y0) y0 = buf[o + 17];
+      if (buf[o + 18] < x1) x1 = buf[o + 18];
+      if (buf[o + 19] < y1) y1 = buf[o + 19];
+    } else {
+      const c = Math.cos(buf[o + 32]), s = Math.sin(buf[o + 32]);
+      const px = buf[o + 33], py = buf[o + 34];
+      const lx0 = buf[o], lx1 = buf[o] + buf[o + 2];
+      const ly0 = buf[o + 1], ly1 = buf[o + 1] + buf[o + 3];
+      x0 = Infinity; y0 = Infinity; x1 = -Infinity; y1 = -Infinity;
+      for (const lx of [lx0, lx1]) {
+        for (const ly of [ly0, ly1]) {
+          const dx = lx - px, dy = ly - py;
+          const rx = px + c * dx - s * dy;
+          const ry = py + s * dx + c * dy;
+          if (rx < x0) x0 = rx; if (rx > x1) x1 = rx;
+          if (ry < y0) y0 = ry; if (ry > y1) y1 = ry;
+        }
+      }
+      if (buf[o + 35] > 0.5) {
+        if (buf[o + 40] > x0) x0 = buf[o + 40];
+        if (buf[o + 41] > y0) y0 = buf[o + 41];
+        if (buf[o + 42] < x1) x1 = buf[o + 42];
+        if (buf[o + 43] < y1) y1 = buf[o + 43];
+      }
+    }
+    if (viewW > 0 && viewH > 0) {
+      if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0;
+      if (x1 > viewW) x1 = viewW; if (y1 > viewH) y1 = viewH;
+    }
+    if (!Number.isFinite(x0) || !Number.isFinite(y0) || !Number.isFinite(x1) || !Number.isFinite(y1)) return false;
+    if (x1 <= x0 || y1 <= y0) return true;
+    for (let d = 0; d < dirtyArr.length; d++) {
+      const dr = dirtyArr[d];
+      const dx0 = dr[0], dy0 = dr[1], dx1 = dx0 + dr[2], dy1 = dy0 + dr[3];
+      if (dx0 <= x0 + 1e-3 && dy0 <= y0 + 1e-3 && dx1 >= x1 - 1e-3 && dy1 >= y1 - 1e-3) return true;
+    }
+    return false;
+  }
+  function layerMutCheck(wid, buf, count, viewW, viewH, hasRetained, isDirtyTold, isDirtyWhole, dirtyArr) {
+    const seen = winLayerMutSeen.get(wid) || 0;
+    if (seen >= layerMutSeq) return true;
+    if (!isDirtyTold || isDirtyWhole || !hasRetained) {
+      winLayerMutSeen.set(wid, layerMutSeq);
+      return true;
+    }
+    let ok = true;
+    if (layerMutFloor > seen) {
+      ok = false;
+    } else {
+      for (let i = 0; i < count; i++) {
+        const o = i * INST;
+        const k = Math.round(buf[o + 5]);
+        if (k !== 4 && k !== 17) continue;
+        const tid = buf[o + 20] | 0;
+        if (tid <= LAYER_TEX) continue;
+        if (!layerMutHas(tid - LAYER_TEX, seen)) continue;
+        if (!instLayerCovered(buf, o, viewW, viewH, dirtyArr)) { ok = false; break; }
+      }
+    }
+    winLayerMutSeen.set(wid, layerMutSeq);
+    return ok;
+  }
   function webglGlassLightAngle(rad) {
     const next = (Number.isFinite(rad) && rad !== 0) ? rad : 0;
     if (next === glassLightAngle) return;
@@ -9085,7 +9201,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         L.gamutP3 = surfaceGamutP3 ? 1 : 0;
         slotsForget(LAYER_TEX + id);
         slotsInvalidateLayer(LAYER_TEX + id);
-        cvOk = false;
+        layerMutated(id);
         return 1;
       } finally {
         if (angleChanged) {
@@ -9262,7 +9378,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     L.gamutP3 = surfaceGamutP3 ? 1 : 0;
     slotsForget(LAYER_TEX + (id | 0));
     slotsInvalidateLayer(LAYER_TEX + (id | 0));
-    cvOk = false;
+    layerMutated(id | 0);
     return 1;
   }) || 0;
   const layerReadReqs = new Map();
@@ -9638,7 +9754,7 @@ void main() {
     L.gamutP3 = undefined;
     slotsForget(LAYER_TEX + targetLayerId);
     slotsInvalidateLayer(LAYER_TEX + targetLayerId);
-    cvOk = false;
+    layerMutated(targetLayerId);
     return 1;
   }) || 0;
 
@@ -9895,7 +10011,7 @@ void main() {
     L.gamutP3 = undefined;
     slotsForget(LAYER_TEX + targetLayerId);
     slotsInvalidateLayer(LAYER_TEX + targetLayerId);
-    cvOk = false;
+    layerMutated(targetLayerId);
     return 1;
   }) || 0;
 
@@ -11029,6 +11145,10 @@ void main() {
     if (reportMainBoot) reportBootStage('draw');
     computeDonorPlan(n, canvas.width / dpr, canvas.height / dpr, dpr);
     donorPlanReady = true;
+    if (!layerMutCheck(winActive, f32, n, dpr > 0 ? canvas.width / dpr : 0, dpr > 0 ? canvas.height / dpr : 0, cvOk, dirtyTold, dirtyWhole, dirty)) {
+      cvOk = false;
+      dirtyWhole = true;
+    }
     let doShift = shiftHas;
     shiftHas = false;
     const whole = !dirtyTold || dirtyWhole || missing || shaderDeferred;
@@ -11413,7 +11533,7 @@ void main() {
   // Whether the frame being presented was told to draw nothing again over the picture kept whole in cv.
   function toldUnchanged() {
     return dirtyTold && !dirtyWhole && !shiftHas && dirty.length === 0 && !missing && !!cv && cvOk &&
-      cv.w === canvas.width && cv.h === canvas.height;
+      cv.w === canvas.width && cv.h === canvas.height && !layerMutPending(winActive);
   }
   function canPresentQuiet() {
     return toldUnchanged() && !adSettling && !videoPending() && shotAt < 0 && !rendering && refFrameName === null;
@@ -17720,6 +17840,7 @@ void main() {
     setupGL();
     glassLost();
     layers.clear();
+    layerMutReset();
     for (const sh of customShaders.values()) sh.prog = null;
     shaderVao = null;
     shaderF16Ok = null;
@@ -18955,6 +19076,10 @@ void main() {
       images,
       inWin,
       invalidateWgpuSurfaces,
+      layerMutCheck,
+      layerMutPending,
+      layerMutReset,
+      layerMutated,
       isRedundantClearRect,
       isSimpleRect,
       isWgpuActive,
@@ -19269,6 +19394,7 @@ void main() {
     if (wasRuntimeActive) {
       glassLost();
       layers.clear();
+      layerMutReset();
       for (const sh of customShaders.values()) { sh.prog = null; sh.wgpu = null; }
       shaderVao = null;
       shaderF16Ok = null;

@@ -425,6 +425,7 @@ struct RenderWin : WinD3DSurfaceState {
   uint64_t last_image_free_seq;
   int last_has_images;
   int resizing;
+  uint64_t layer_mut_seen;
 };
 static RenderWin render_wins[MB_WINS];
 static RenderWin *rw = &render_wins[0];
@@ -470,6 +471,152 @@ static inline int rw_any_resizing(void) {
 static inline void render_win_invalidate_layer(RenderWin *w) {
   w->shown_ok = 0;
   w->canvas_ok = 0;
+}
+// Deduplicated global log of offscreen layers mutated since each window's last present.
+// Lets windows keep canvas_ok when every referencing instance is covered by dirty, while
+// falling back to full redraw on bypass updates or cross-window shared targets.
+#define MB_WIN_LAYER_MUT_CAP 64
+static struct {
+  uint64_t seq;
+  int32_t id;
+} win_layer_mut[MB_WIN_LAYER_MUT_CAP];
+static uint64_t win_layer_mut_seq;
+static uint64_t win_layer_mut_floor;
+
+static void win_layer_mutated(int32_t id) {
+  uint64_t seq = ++win_layer_mut_seq;
+  int slot = -1;
+  int oldest = 0;
+  for (int i = 0; i < MB_WIN_LAYER_MUT_CAP; i++) {
+    if (win_layer_mut[i].id == id && win_layer_mut[i].seq > 0) {
+      slot = i;
+      break;
+    }
+    if (win_layer_mut[i].seq < win_layer_mut[oldest].seq) oldest = i;
+  }
+  if (slot < 0) {
+    slot = oldest;
+    if (win_layer_mut[slot].seq > win_layer_mut_floor) {
+      win_layer_mut_floor = win_layer_mut[slot].seq;
+    }
+  }
+  win_layer_mut[slot].seq = seq;
+  win_layer_mut[slot].id = id;
+}
+
+static int win_layer_mut_has(int32_t id, uint64_t seen) {
+  for (int i = 0; i < MB_WIN_LAYER_MUT_CAP; i++) {
+    if (win_layer_mut[i].seq > seen && win_layer_mut[i].id == id) return 1;
+  }
+  return 0;
+}
+
+static int win_layer_mut_affects(const RenderWin *w, const float *buf, int32_t count) {
+  if (w->layer_mut_seen >= win_layer_mut_seq || count <= 0 || !buf) return 0;
+  if (win_layer_mut_floor > w->layer_mut_seen) return 1;
+  for (int32_t i = 0; i < count; i++) {
+    const float *b = buf + (size_t)i * 64;
+    int k = (int)(b[5] + 0.5f);
+    if (k != 4 && k != 17) continue;
+    if (!isfinite(b[20]) || b[20] <= 12582912.0f || b[20] >= 16777216.0f) continue;
+    int32_t lid = (int32_t)b[20] - 12582912;
+    if (win_layer_mut_has(lid, w->layer_mut_seen)) return 1;
+  }
+  return 0;
+}
+
+static int win_inst_layer_covered(const RenderWin *w, const float *b) {
+  int k = (int)(b[5] + 0.5f);
+  double x0, y0, x1, y1;
+  if (k == 17) {
+    double xs[4] = {(double)b[32], (double)b[34], (double)b[36], (double)b[38]};
+    double ys[4] = {(double)b[33], (double)b[35], (double)b[37], (double)b[39]};
+    x0 = x1 = xs[0];
+    y0 = y1 = ys[0];
+    for (int j = 1; j < 4; j++) {
+      if (xs[j] < x0) x0 = xs[j];
+      if (xs[j] > x1) x1 = xs[j];
+      if (ys[j] < y0) y0 = ys[j];
+      if (ys[j] > y1) y1 = ys[j];
+    }
+    if (b[16] > x0) x0 = b[16];
+    if (b[17] > y0) y0 = b[17];
+    if (b[18] < x1) x1 = b[18];
+    if (b[19] < y1) y1 = b[19];
+  } else if (b[32] == 0.0f) {
+    x0 = (double)b[0];
+    y0 = (double)b[1];
+    x1 = x0 + (double)b[2];
+    y1 = y0 + (double)b[3];
+    if (b[16] > x0) x0 = b[16];
+    if (b[17] > y0) y0 = b[17];
+    if (b[18] < x1) x1 = b[18];
+    if (b[19] < y1) y1 = b[19];
+  } else {
+    double c = cos((double)b[32]), s = sin((double)b[32]);
+    double px = (double)b[33], py = (double)b[34];
+    double lx[2] = {(double)b[0], (double)b[0] + (double)b[2]};
+    double ly[2] = {(double)b[1], (double)b[1] + (double)b[3]};
+    x0 = 1e300; y0 = 1e300; x1 = -1e300; y1 = -1e300;
+    for (int xi = 0; xi < 2; xi++) {
+      for (int yi = 0; yi < 2; yi++) {
+        double dx = lx[xi] - px, dy = ly[yi] - py;
+        double rx = px + c * dx - s * dy;
+        double ry = py + s * dx + c * dy;
+        if (rx < x0) x0 = rx;
+        if (rx > x1) x1 = rx;
+        if (ry < y0) y0 = ry;
+        if (ry > y1) y1 = ry;
+      }
+    }
+    if (b[35] > 0.5f) {
+      if (b[40] > x0) x0 = b[40];
+      if (b[41] > y0) y0 = b[41];
+      if (b[42] < x1) x1 = b[42];
+      if (b[43] < y1) y1 = b[43];
+    }
+  }
+  if (w->vw > 0.0 && w->vh > 0.0) {
+    if (x0 < 0.0) x0 = 0.0;
+    if (y0 < 0.0) y0 = 0.0;
+    if (x1 > w->vw) x1 = w->vw;
+    if (y1 > w->vh) y1 = w->vh;
+  }
+  if (!isfinite(x0) || !isfinite(y0) || !isfinite(x1) || !isfinite(y1)) return 0;
+  if (x1 <= x0 || y1 <= y0) return 1;
+  for (int d = 0; d < w->dirty_n; d++) {
+    double dx0 = w->dirty[d][0], dy0 = w->dirty[d][1];
+    double dx1 = dx0 + w->dirty[d][2], dy1 = dy0 + w->dirty[d][3];
+    if (dx0 <= x0 + 1e-3 && dy0 <= y0 + 1e-3 && dx1 >= x1 - 1e-3 && dy1 >= y1 - 1e-3) return 1;
+  }
+  return 0;
+}
+
+static int win_check_layer_mut(RenderWin *w, const float *buf, int32_t count) {
+  if (w->layer_mut_seen >= win_layer_mut_seq) return 1;
+  if (!w->dirty_told || w->dirty_whole || !w->canvas_ok) {
+    w->layer_mut_seen = win_layer_mut_seq;
+    return 1;
+  }
+  if (win_layer_mut_floor > w->layer_mut_seen) {
+    w->layer_mut_seen = win_layer_mut_seq;
+    return 0;
+  }
+  int ok = 1;
+  for (int32_t i = 0; i < count; i++) {
+    const float *b = buf + (size_t)i * 64;
+    int k = (int)(b[5] + 0.5f);
+    if (k != 4 && k != 17) continue;
+    if (!isfinite(b[20]) || b[20] <= 12582912.0f || b[20] >= 16777216.0f) continue;
+    int32_t lid = (int32_t)b[20] - 12582912;
+    if (!win_layer_mut_has(lid, w->layer_mut_seen)) continue;
+    if (!win_inst_layer_covered(w, b)) {
+      ok = 0;
+      break;
+    }
+  }
+  w->layer_mut_seen = win_layer_mut_seq;
+  return ok;
 }
 static inline void win_present_retry_reset(RenderWin *w) {
   if (!w) return;
@@ -3057,6 +3204,8 @@ static void win_layers_release(void) {
   free(win_layers);
   win_layers = NULL;
   win_layers_n = win_layers_cap = 0;
+  memset(win_layer_mut, 0, sizeof win_layer_mut);
+  win_layer_mut_floor = win_layer_mut_seq;
   for (int i = 0; i < win_shaders_n; i++) {
     if (win_shaders[i].ps) {
       win_shaders[i].ps->Release();
@@ -3952,6 +4101,10 @@ static int submit(const float *inst, int32_t count, double r, double g, double b
                      (float)(vh > 0 ? vh : (double)fb_h / (vscale > 0.0 ? vscale : 1.0)), (float)vscale);
   d3d_passes.donor_plan_ready = 1;
   d3d_passes.damage_pins.mask = 0;
+  if ((chain || rw->external_tex) && !win_check_layer_mut(rw, last_inst, count)) {
+    render_win_invalidate_layer(rw);
+    dirty_whole = 1;
+  }
   if (dirty_told && !dirty_whole && dirty_n) atlas_flush();
   double key[7] = {(double)fb_w, (double)fb_h, vscale, last_bg[0], last_bg[1], last_bg[2], (double)rw->clear};
   if (dirty_told && !dirty_whole && *kept && dirty_n &&
@@ -4454,6 +4607,7 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
     }
     // (the frame shown asked to be presented again, a receipt's: drawn as any other, never one held back as a retry)
     if (same && unskipped && !retry_ok) same = 0;
+    if (same && win_layer_mut_affects(rw, last_inst, last_count)) same = 0;
     if (same) {
       dirty_told = dirty_whole = dirty_n = 0;
       if (!retry_ok) {
@@ -6529,7 +6683,7 @@ extern "C" int32_t mb_render_layer_upload_bgra(int32_t id, int32_t pw, int32_t p
   if (!L || !L->t) return 0;
   ctx->UpdateSubresource(L->t, 0, NULL, bgra, (UINT)row_bytes, 0);
   win_d3d_passes_slots_invalidate_layer(&d3d_passes, id);
-  for (int k = 0; k < MB_WINS; k++) render_win_invalidate_layer(&render_wins[k]);
+  win_layer_mutated(id);
   off_ok = 0;
   return 1;
 }
@@ -6633,7 +6787,7 @@ extern "C" int32_t mb_host_layer_upload_rgba(int32_t id, int32_t pw, int32_t ph,
     L->is_f16 = L->mipmaps = 0;
   }
   win_d3d_passes_slots_invalidate_layer(&d3d_passes, id);
-  for (int k = 0; k < MB_WINS; k++) render_win_invalidate_layer(&render_wins[k]);
+  win_layer_mutated(id);
   off_ok = 0;
   return 1;
 }
@@ -7006,7 +7160,7 @@ extern "C" int32_t mb_render_layer_import(uint32_t frame, int32_t layer_id, int3
     test_import_cand_live -= 3;
 #endif
     win_d3d_passes_slots_invalidate_layer(&d3d_passes, layer_id);
-    for (int k = 0; k < MB_WINS; k++) render_win_invalidate_layer(&render_wins[k]);
+    win_layer_mutated(layer_id);
     off_ok = 0;
   }
 
@@ -7131,7 +7285,7 @@ extern "C" int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, doub
   }
   if (ok) {
     win_d3d_passes_slots_invalidate_layer(&d3d_passes, id);
-    for (int k = 0; k < MB_WINS; k++) render_win_invalidate_layer(&render_wins[k]);
+    win_layer_mutated(id);
     off_ok = 0;
   }
   return ok ? 1 : 0;
@@ -7325,7 +7479,7 @@ static int win_custom_draw(MBWinCustomShader *sh, int32_t target_layer_id, int32
   else ctx->OMSetRenderTargets(0, NULL, NULL);
   if (mips) ctx->GenerateMips(L->srv);
   win_d3d_passes_slots_invalidate_layer(&d3d_passes, target_layer_id);
-  for (int k = 0; k < MB_WINS; k++) render_win_invalidate_layer(&render_wins[k]);
+  win_layer_mutated(target_layer_id);
   off_ok = 0;
   return 1;
 }
@@ -7494,7 +7648,7 @@ extern "C" int32_t mb_host_mesh_draw_batch(int32_t target_layer_id, int32_t pw, 
   if (rtv) ctx->OMSetRenderTargets(1, &rtv, NULL);
   else ctx->OMSetRenderTargets(0, NULL, NULL);
   win_d3d_passes_slots_invalidate_layer(&d3d_passes, target_layer_id);
-  for (int k = 0; k < MB_WINS; k++) render_win_invalidate_layer(&render_wins[k]);
+  win_layer_mutated(target_layer_id);
   off_ok = 0;
   return 1;
 }
@@ -7986,7 +8140,7 @@ int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t 
     }
   }
   win_d3d_passes_slots_invalidate_layer(&d3d_passes, target_layer_id);
-  for (int k = 0; k < MB_WINS; k++) render_win_invalidate_layer(&render_wins[k]);
+  win_layer_mutated(target_layer_id);
   off_ok = 0;
   return 1;
 }

@@ -353,6 +353,9 @@ fn sh_is_single_scalar_literal_arg(bytes : Bytes, lparen : Int) -> Bool {
 }
 
 fn sh_glsl_reserved_reason(tok : String) -> Option[String] {
+  if tok.starts_with("gl_") {
+    return Some("GLSL ES 3.00 reserved prefix 'gl_' on identifier '\{tok}' fails on Linux/Android GLES3 & WebGL2; rename identifier")
+  }
   match tok {
     "cast" | "common" | "partition" | "active" | "asm" | "class" | "union" | "enum" | "typedef" |
     "template" | "this" | "resource" | "goto" | "inline" | "noinline" | "public" | "static" |

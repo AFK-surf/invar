@@ -9470,6 +9470,126 @@ int main(int argc, char **argv) {
           gl_layer_destroy(99);
         }
 
+        // Safety I: offscreen layer writes (gl_shader_run / gl_mesh_draw_batch / gl_layer_upload_rgba)
+        // preserve canvas_ok for unshown layers and dirty-covered partial redraws, re-blur only overlapping
+        // glass, match full-frame redraw bit-for-bit, and fall back to full redraw on bypass updates.
+        {
+          int saved_off = offscreen;
+          int saved_pw = gl_parts_whole;
+          offscreen = 0;
+          gl_parts_whole = 0;
+          cur_scale = 2.0; cur_w = (double)fb_w / 2.0; cur_h = (double)fb_h / 2.0;
+          const int L_SHOW = 101, L_OFF = 102, SID = 101;
+          const char *solid_fs = "vec4 invar_frag(vec2 uv) { return vec4(invar_u(0).rgb, 1.0); }\n";
+          CHECK(gl_shader_create(SID, solid_fs) == 1);
+          unsigned char red_px[40 * 40 * 4];
+          for (int i = 0; i < 40 * 40; i++) {
+            red_px[i * 4 + 0] = 255; red_px[i * 4 + 1] = 0; red_px[i * 4 + 2] = 0; red_px[i * 4 + 3] = 255;
+          }
+          CHECK(gl_layer_upload_rgba(L_SHOW, 40, 40, red_px, (int32_t)sizeof red_px) == 1);
+          float a[4 * MB_INST];
+          rect_at(a + 0 * MB_INST, 10, 10, 20, 20, 4, 1, 1, 1, (double)(MB_LAYER_TEX + L_SHOW), cur_w, cur_h);
+          a[12] = 0.0; a[13] = 0.0; a[14] = 1.0; a[15] = 1.0;
+          float *g1 = a + 1 * MB_INST;
+          rect_at(g1, 16, 16, 20, 20, 5, 1, 1, 1, -1.0, cur_w, cur_h);
+          g1[6] = 1.0; g1[7] = 1.0; g1[11] = 0.2; g1[15] = 1.0;
+          g1[16] = 0.0; g1[18] = 56.0;
+          float *g2 = a + 2 * MB_INST;
+          rect_at(g2, 110, 16, 28, 24, 5, 1, 1, 1, -2.0, cur_w, cur_h);
+          g2[6] = 1.0; g2[7] = 1.0; g2[11] = 0.2; g2[15] = 1.0;
+          g2[16] = 100.0; g2[18] = cur_w;
+          rect_at(a + 3 * MB_INST, 60, 60, 20, 20, 0, 0.2, 0.6, 0.9, 0.0, cur_w, cur_h);
+
+          // Establish canvas_ok == 1 with a partial-dirty baseline frame.
+          glass_forget();
+          canvas_ok = 0;
+          gl_dirty_add(0, 0, 1, 1);
+          gl_present(a, 4, 1.0, 1.0, 1.0);
+          CHECK(canvas_ok == 1);
+
+          // (1) Unshown offscreen layer write without dirty preserves canvas_ok.
+          double green_u[4] = {0.0, 1.0, 0.0, 1.0};
+          CHECK(gl_shader_run(SID, L_OFF, 16, 16, green_u, 4, NULL, 0, 0) == 1);
+          CHECK(canvas_ok == 1);
+          gl_dirty_add(0, 0, 0, 0);
+          int bc_off = blurs_made;
+          gl_present(a, 4, 1.0, 1.0, 1.0);
+          CHECK(canvas_ok == 1 && blurs_made - bc_off == 0);
+
+          // (2) Shown small layer updated by gl_shader_run with covering dirty keeps canvas_ok,
+          // re-blurs only overlapping g1, and matches full-frame redraw bit-for-bit.
+          double blue_u[4] = {0.0, 0.0, 1.0, 1.0};
+          CHECK(gl_shader_run(SID, L_SHOW, 40, 40, blue_u, 4, NULL, 0, 0) == 1);
+          CHECK(canvas_ok == 1);
+          gl_dirty_add(10, 10, 20, 20);
+          int bc_hit = blurs_made;
+          gl_present(a, 4, 1.0, 1.0, 1.0);
+          CHECK(canvas_ok == 1 && blurs_made - bc_hit == 1);
+          unsigned char *px_partial = pixels_of_fb(test_fb);
+          glass_forget();
+          canvas_ok = 0;
+          gl_present(a, 4, 1.0, 1.0, 1.0);
+          unsigned char *px_full = pixels_of_fb(test_fb);
+          CHECK(memcmp(px_partial, px_full, (size_t)fb_w * (size_t)fb_h * 4u) == 0);
+          free(px_partial); free(px_full);
+
+          // (3) Shown small layer cleared by gl_mesh_draw_batch with covering dirty keeps canvas_ok
+          // and matches full-frame redraw bit-for-bit.
+          gl_dirty_add(0, 0, 1, 1);
+          gl_present(a, 4, 1.0, 1.0, 1.0);
+          CHECK(canvas_ok == 1);
+          CHECK(gl_mesh_draw_batch(L_SHOW, 40, 40, 1, NULL, 0, NULL, 0, NULL, 0) == 1);
+          CHECK(canvas_ok == 1);
+          gl_dirty_add(10, 10, 20, 20);
+          int bc_mesh = blurs_made;
+          gl_present(a, 4, 1.0, 1.0, 1.0);
+          CHECK(canvas_ok == 1 && blurs_made - bc_mesh == 1);
+          px_partial = pixels_of_fb(test_fb);
+          glass_forget();
+          canvas_ok = 0;
+          gl_present(a, 4, 1.0, 1.0, 1.0);
+          px_full = pixels_of_fb(test_fb);
+          CHECK(memcmp(px_partial, px_full, (size_t)fb_w * (size_t)fb_h * 4u) == 0);
+          free(px_partial); free(px_full);
+
+          // (4) Bypass safety: direct gl_shader_run with unrelated dirty rect falls back and matches full redraw.
+          CHECK(gl_layer_upload_rgba(L_SHOW, 40, 40, red_px, (int32_t)sizeof red_px) == 1);
+          gl_dirty_add(0, 0, 1, 1);
+          gl_present(a, 4, 1.0, 1.0, 1.0);
+          CHECK(canvas_ok == 1);
+          CHECK(gl_shader_run(SID, L_SHOW, 40, 40, green_u, 4, NULL, 0, 0) == 1);
+          gl_dirty_add(60, 60, 20, 20); // unrelated rect only
+          gl_present(a, 4, 1.0, 1.0, 1.0);
+          unsigned char *px_bypass = pixels_of_fb(test_fb);
+          glass_forget();
+          canvas_ok = 0;
+          gl_present(a, 4, 1.0, 1.0, 1.0);
+          px_full = pixels_of_fb(test_fb);
+          CHECK(memcmp(px_bypass, px_full, (size_t)fb_w * (size_t)fb_h * 4u) == 0);
+          free(px_bypass); free(px_full);
+
+          // (5) Bypass safety: direct gl_shader_run followed by quiet dirty (0,0,0,0) still updates pixels.
+          gl_dirty_add(0, 0, 1, 1);
+          gl_present(a, 4, 1.0, 1.0, 1.0);
+          CHECK(canvas_ok == 1);
+          CHECK(gl_shader_run(SID, L_SHOW, 40, 40, blue_u, 4, NULL, 0, 0) == 1);
+          gl_dirty_add(0, 0, 0, 0);
+          gl_present(a, 4, 1.0, 1.0, 1.0);
+          px_bypass = pixels_of_fb(test_fb);
+          glass_forget();
+          canvas_ok = 0;
+          gl_present(a, 4, 1.0, 1.0, 1.0);
+          px_full = pixels_of_fb(test_fb);
+          CHECK(memcmp(px_bypass, px_full, (size_t)fb_w * (size_t)fb_h * 4u) == 0);
+          free(px_bypass); free(px_full);
+
+          gl_layer_destroy(L_OFF);
+          gl_layer_destroy(L_SHOW);
+          gl_shader_destroy(SID);
+          offscreen = saved_off;
+          gl_parts_whole = saved_pw;
+        }
+
         cur_w = saved_w; cur_h = saved_h; cur_scale = saved_sc;
         CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
         if (failed == f0) {

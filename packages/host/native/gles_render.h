@@ -9879,10 +9879,54 @@ static GLuint mb_layer_gl_tex(int id) {
   return 0;
 }
 
+// Deduplicated global log of offscreen layers mutated since each window's last present.
+// Per-window `layer_mut_seen` lets `gl_present_surface` keep `canvas_ok` when every referencing
+// instance is already covered by `dirty`, while falling back to full redraw on bypass updates
+// or cross-window shared targets that did not receive `mark_window_tex_dirty`.
+#define MB_LAYER_MUT_CAP 64
+static struct {
+  uint64_t seq;
+  int32_t id;
+} gl_layer_mut[MB_LAYER_MUT_CAP];
+static uint64_t gl_layer_mut_seq;
+static uint64_t gl_layer_mut_floor;
+static uint64_t layer_mut_seen;
+
+static void gl_layer_mutated(int32_t id) {
+  slots_invalidate_layer(id);
+  uint64_t seq = ++gl_layer_mut_seq;
+  int slot = -1;
+  int oldest = 0;
+  for (int i = 0; i < MB_LAYER_MUT_CAP; i++) {
+    if (gl_layer_mut[i].id == id && gl_layer_mut[i].seq > 0) {
+      slot = i;
+      break;
+    }
+    if (gl_layer_mut[i].seq < gl_layer_mut[oldest].seq) oldest = i;
+  }
+  if (slot < 0) {
+    slot = oldest;
+    if (gl_layer_mut[slot].seq > gl_layer_mut_floor) {
+      gl_layer_mut_floor = gl_layer_mut[slot].seq;
+    }
+  }
+  gl_layer_mut[slot].seq = seq;
+  gl_layer_mut[slot].id = id;
+}
+
+static int gl_layer_mut_has(int32_t id, uint64_t seen) {
+  for (int i = 0; i < MB_LAYER_MUT_CAP; i++) {
+    if (gl_layer_mut[i].seq > seen && gl_layer_mut[i].id == id) return 1;
+  }
+  return 0;
+}
+
 static void gl_layers_lost(void) {
   free(gl_layers);
   gl_layers = NULL;
   gl_layers_n = gl_layers_cap = 0;
+  memset(gl_layer_mut, 0, sizeof gl_layer_mut);
+  gl_layer_mut_floor = gl_layer_mut_seq;
   for (int i = 0; i < gl_shaders_n; i++) {
     gl_shaders[i].prog = 0;
   }
@@ -10094,8 +10138,7 @@ static int32_t gl_layer_upload_rgba(int32_t id, int32_t pw, int32_t ph, const ui
   }
   glBindTexture(GL_TEXTURE_2D, (GLuint)prev_tex);
   if (!ok) return 0;
-  slots_invalidate_layer(id);
-  canvas_invalidate();
+  gl_layer_mutated(id);
   return 1;
 }
 
@@ -10246,8 +10289,7 @@ static int32_t gl_layer_render(int32_t id, int32_t pw, int32_t ph, double scale,
   cur_scale = ks;
   free(lf);
   gl_bind_fb(GL_FRAMEBUFFER, (GLuint)prev_fb);
-  slots_invalidate_layer(id);
-  canvas_invalidate();
+  gl_layer_mutated(id);
   return 1;
 }
 
@@ -10576,8 +10618,7 @@ static int32_t gl_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t
   gl_bind_fb(GL_FRAMEBUFFER, (GLuint)prev_fb);
   prog_now = 0;
   prog_cur = NULL;
-  slots_invalidate_layer(target_layer_id);
-  canvas_invalidate();
+  gl_layer_mutated(target_layer_id);
   return 1;
 }
 
@@ -10854,8 +10895,7 @@ static int32_t gl_mesh_draw_batch(int32_t target_layer_id, int32_t pw, int32_t p
   gl_bind_fb(GL_FRAMEBUFFER, (GLuint)prev_fb);
   prog_now = 0;
   prog_cur = NULL;
-  slots_invalidate_layer(target_layer_id);
-  canvas_invalidate();
+  gl_layer_mutated(target_layer_id);
   return 1;
 }
 
@@ -11822,6 +11862,125 @@ static void frame_donor_plan(int32_t count) {
                      (float)(cur_h > 0.0 ? cur_h : fb_h / (cur_scale > 0.0 ? cur_scale : 1.0)), (float)cur_scale);
 }
 
+static int gl_inst_layer_covered(const float *b) {
+  int k = (int)(b[5] + 0.5f);
+  double x0, y0, x1, y1;
+  if (k == 17) {
+    double xs[4] = {(double)b[32], (double)b[34], (double)b[36], (double)b[38]};
+    double ys[4] = {(double)b[33], (double)b[35], (double)b[37], (double)b[39]};
+    x0 = x1 = xs[0];
+    y0 = y1 = ys[0];
+    for (int j = 1; j < 4; j++) {
+      if (xs[j] < x0) x0 = xs[j];
+      if (xs[j] > x1) x1 = xs[j];
+      if (ys[j] < y0) y0 = ys[j];
+      if (ys[j] > y1) y1 = ys[j];
+    }
+    if (b[16] > x0) x0 = b[16];
+    if (b[17] > y0) y0 = b[17];
+    if (b[18] < x1) x1 = b[18];
+    if (b[19] < y1) y1 = b[19];
+  } else if (b[32] == 0.0f) {
+    x0 = (double)b[0];
+    y0 = (double)b[1];
+    x1 = x0 + (double)b[2];
+    y1 = y0 + (double)b[3];
+    if (b[16] > x0) x0 = b[16];
+    if (b[17] > y0) y0 = b[17];
+    if (b[18] < x1) x1 = b[18];
+    if (b[19] < y1) y1 = b[19];
+  } else {
+    double c = cos((double)b[32]), s = sin((double)b[32]);
+    double px = (double)b[33], py = (double)b[34];
+    double lx[2] = {(double)b[0], (double)b[0] + (double)b[2]};
+    double ly[2] = {(double)b[1], (double)b[1] + (double)b[3]};
+    x0 = 1e300; y0 = 1e300; x1 = -1e300; y1 = -1e300;
+    for (int xi = 0; xi < 2; xi++) {
+      for (int yi = 0; yi < 2; yi++) {
+        double dx = lx[xi] - px, dy = ly[yi] - py;
+        double rx = px + c * dx - s * dy;
+        double ry = py + s * dx + c * dy;
+        if (rx < x0) x0 = rx;
+        if (rx > x1) x1 = rx;
+        if (ry < y0) y0 = ry;
+        if (ry > y1) y1 = ry;
+      }
+    }
+    if (b[35] > 0.5f) {
+      if (b[40] > x0) x0 = b[40];
+      if (b[41] > y0) y0 = b[41];
+      if (b[42] < x1) x1 = b[42];
+      if (b[43] < y1) y1 = b[43];
+    }
+  }
+  if (cur_w > 0.0 && cur_h > 0.0) {
+    if (x0 < 0.0) x0 = 0.0;
+    if (y0 < 0.0) y0 = 0.0;
+    if (x1 > cur_w) x1 = cur_w;
+    if (y1 > cur_h) y1 = cur_h;
+  }
+  if (!isfinite(x0) || !isfinite(y0) || !isfinite(x1) || !isfinite(y1)) return 0;
+  if (x1 <= x0 || y1 <= y0) return 1;
+  for (int d = 0; d < dirty_n; d++) {
+    double dx0 = dirty[d][0], dy0 = dirty[d][1];
+    double dx1 = dx0 + dirty[d][2], dy1 = dy0 + dirty[d][3];
+    if (dx0 <= x0 + 1e-3 && dy0 <= y0 + 1e-3 && dx1 >= x1 - 1e-3 && dy1 >= y1 - 1e-3) return 1;
+  }
+  return 0;
+}
+
+static void gl_check_layer_mut(int32_t count) {
+  if (layer_mut_seen >= gl_layer_mut_seq) return;
+  if (!dirty_told || dirty_whole || !(canvas_ok || surface_run.shown > 0)) {
+    layer_mut_seen = gl_layer_mut_seq;
+    return;
+  }
+  if (gl_layer_mut_floor > layer_mut_seen) {
+    canvas_invalidate();
+    dirty_whole = 1;
+    layer_mut_seen = gl_layer_mut_seq;
+    return;
+  }
+  for (int32_t i = 0; i < count; i++) {
+    const float *b = fbuf + (size_t)i * MB_INST;
+    int k = (int)(b[5] + 0.5f);
+    if (k != 4 && k != 17) continue;
+    if (!isfinite(b[20]) || b[20] <= (float)MB_LAYER_TEX || b[20] >= 16777216.0f) continue;
+    int32_t lid = (int32_t)b[20] - MB_LAYER_TEX;
+    if (!gl_layer_mut_has(lid, layer_mut_seen)) continue;
+    if (!gl_inst_layer_covered(b)) {
+      canvas_invalidate();
+      dirty_whole = 1;
+      break;
+    }
+  }
+  layer_mut_seen = gl_layer_mut_seq;
+}
+
+static void gl_check_layer_mut_for_reuse(int32_t count) {
+  if (layer_mut_seen >= gl_layer_mut_seq) return;
+  if (!canvas_ok) {
+    layer_mut_seen = gl_layer_mut_seq;
+    return;
+  }
+  if (gl_layer_mut_floor > layer_mut_seen) {
+    canvas_invalidate();
+    layer_mut_seen = gl_layer_mut_seq;
+    return;
+  }
+  for (int32_t i = 0; i < count; i++) {
+    const float *b = fbuf + (size_t)i * MB_INST;
+    int k = (int)(b[5] + 0.5f);
+    if (k != 4 && k != 17) continue;
+    if (!isfinite(b[20]) || b[20] <= (float)MB_LAYER_TEX || b[20] >= 16777216.0f) continue;
+    int32_t lid = (int32_t)b[20] - MB_LAYER_TEX;
+    if (!gl_layer_mut_has(lid, layer_mut_seen)) continue;
+    canvas_invalidate();
+    break;
+  }
+  layer_mut_seen = gl_layer_mut_seq;
+}
+
 // `age` (NULL: no buffer of the surface's is known) as surface_part asks it; `set_damage` (NULL: none) told the parts a
 // frame drawn in part repairs before anything is drawn onto the surface (EGL_KHR_partial_update), never for one whole.
 static void gl_present_surface(int32_t count, double r, double g, double b, int (*age)(void),
@@ -11848,6 +12007,7 @@ static void gl_present_surface(int32_t count, double r, double g, double b, int 
   if (active_scan_flags & MB_SCAN_VEIL) veil_assign(fbuf, count, ad_frame_serial);
   frame_donor_plan(count);
   donor_plan_ready = 1;
+  gl_check_layer_mut(count);
   // A tiler keeps no canvas to shift. Redraw the entire scroll clip along with any other damage.
   int stretched = shift_stretched();
   int parts_whole_now = gl_parts_whole;
@@ -12003,6 +12163,7 @@ static int gl_adaptive_step_window_damage(int view_gen, int (*age)(void),
     gl_present_kept(kept_count, kept_r, kept_g, kept_b);
   } else if (!offscreen) {
     surface_forget();
+    gl_check_layer_mut_for_reuse(kept_count);
     if (canvas_ok && canvas_fb) canvas_shown();
     else draw_kept();
   }

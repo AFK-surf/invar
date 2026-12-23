@@ -145,6 +145,7 @@ typedef struct {
   gl_win_glass glass;
   // (its instance: made anew as a window of its number is let go, mb_render_forget; what its read backs are said of)
   uint64_t gen;
+  uint64_t layer_mut_seen;
 } RenderWin;
 static RenderWin render_wins[MB_WINS];
 static int render_at;  // the window whose frame gles_render.h holds now
@@ -182,6 +183,7 @@ static void render_take(RenderWin *w) {
   memcpy(w->ad_slots, ad_slots, sizeof ad_slots);
   w->ad_last_time = ad_last_time, w->ad_frame_serial = ad_frame_serial;
   gl_win_glass_take(&w->glass);
+  w->layer_mut_seen = layer_mut_seen;
 }
 
 static void render_put(const RenderWin *w) {
@@ -203,6 +205,7 @@ static void render_put(const RenderWin *w) {
   memcpy(ad_slots, w->ad_slots, sizeof ad_slots);
   ad_last_time = w->ad_last_time, ad_frame_serial = w->ad_frame_serial;
   gl_win_glass_put(&w->glass);
+  layer_mut_seen = w->layer_mut_seen;
 }
 
 // A read back of window `wid`'s frame found its adaptive slot `slot` settled while another window's is held: kept as
