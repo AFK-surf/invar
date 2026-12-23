@@ -265,6 +265,8 @@ pub fn bench_tree_mount(name : String, rows : Int, warmup~ : Int = 2, iters~ : I
 // ── 4. tree_update_10pct_1k ────────────────────────────────────────────
 
 pub fn bench_tree_update_10pct_1k(warmup~ : Int = 3, iters~ : Int = 25) -> BenchResult {
+  // Attach wall clock only while measuring layout_p50_ms/paint_p50_ms from view_scene_last().perf;
+  // cleared right after tester.dispose() so it never leaks into later benchmarks.
   ui::set_work_clock(Some(now_ms))
   let texts : Array[signals::Signal[String]] = []
   let colors : Array[signals::Signal[Int64]] = []
@@ -335,6 +337,7 @@ pub fn bench_tree_update_10pct_1k(warmup~ : Int = 3, iters~ : Int = 25) -> Bench
   }
 
   tester.dispose()
+  ui::set_work_clock(None)
 
   sort_doubles(layout_s)
   sort_doubles(paint_s)
@@ -519,7 +522,6 @@ pub struct DamageMetrics {
 }
 
 pub fn bench_scene_encode_2k_and_damage_1(warmup~ : Int = 3, iters~ : Int = 25) -> DamageMetrics {
-  ui::set_work_clock(Some(now_ms))
   let btn_color = signals::signal(0x3B82F6FFL)
   let bench_tester = ui::Tester::tree(fn(root : view::View) {
     let _ = root.width(view::Live::Is(Some(1280.0))).height(view::Live::Is(Some(800.0)))
@@ -990,7 +992,9 @@ pub fn bench_texture_warp(
 }
 
 pub fn run_all_cpu(filter : String) -> Array[BenchResult] {
-  ui::set_work_clock(Some(now_ms))
+  // Keep Tester's work_now() still within a frame so host jitter under Callgrind does not
+  // cross journal/work-part/frame-budget thresholds; outer latencies still use now_ms().
+  ui::set_work_clock(None)
   let out : Array[BenchResult] = []
   let want = fn(name : String) -> Bool {
     filter == "" || ui::str_contains(name, filter)
