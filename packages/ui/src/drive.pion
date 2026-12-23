@@ -460,7 +460,7 @@ fn tree_words_box(tree : view::Tree, id : view::NodeId, what : String) -> Option
     }
     // (set in its content box, in its middle where it says so: view_made's)
     let (tx, ty, tw, th, tmid) = words_box_of(tree, c.id, c.w, c.h)
-    let (_, lay, _) = view_runs_laid(c.runs, c.words_look, c.runs_look, tw, tree.words_scale_of(c.id), kept=c.words_breaks, tabular=c.words_tabular, rtl=c.words_rtl, face=c.words_face)
+    let (_, lay, _) = view_runs_laid(c.runs, c.words_look, c.runs_look, tw, tree.words_scale_of(c.id), kept=c.words_breaks, tabular=c.words_tabular, rtl=c.words_rtl, face=c.words_face, trim=c.words_trim)
     let x = x + tx * sc
     let y = y + (ty + words_mid(th, lay.h, tmid)) * sc
     let (from, to) = if what.starts_with("=") {

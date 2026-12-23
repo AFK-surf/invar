@@ -1855,7 +1855,12 @@ fn Ctx::select_press(self : Ctx, x : Double, y : Double, clicks : Int, mods? : I
   if pointing() is Pointing::Finger {
     return
   }
-  match self.sel_at(x, y) {
+  // (beside words of the window's tree, none under it: from the nearest, tree_sel_near)
+  let at = match self.sel_at(x, y) {
+    Some(t) => Some(t)
+    Option::None => tree_sel_near(x, y)
+  }
+  match at {
     Some(target) => {
       let text = target.text
       let off = target.offset_at_clamped(x, y)
