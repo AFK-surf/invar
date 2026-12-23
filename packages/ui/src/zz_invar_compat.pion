@@ -856,27 +856,26 @@ pub fn Tester::set_time(self : Tester, ms : Double) -> Unit {
 }
 
 pub fn Tester::drawn_by_name(self : Tester, name : String, role? : view::Role) -> Option[view::Drawn] {
-  let _ = self
-  match view_tree() {
-    Some(tr) => {
-      for d in tr.drawn() {
-        let lbl = tr.said_label(d.id)
-        let ok_name = lbl == name || d.words == name
-        if ok_name {
-          match role {
-            Some(r) =>
-            match tr.said_of(d.id) {
-              Some(s) if s.role == r => return Some(d)
-              _ => ()
-            }
-            None => return Some(d)
-          }
-        }
-      }
-      None
+  self.reads_own()
+  guard view_tree() is Some(tr) else { return None }
+  let ds = self.frame_nodes(tr)
+  for i in 0..<ds.length() {
+    let d = ds[i]
+    let said = match self.film_drawn {
+      Some(pic) => pic.said[i]
+      None => tr.said_of(d.id)
     }
-    None => None
+    let label = match said {
+      Some(s) => s.label
+      None => ""
+    }
+    if label != name && d.words != name { continue }
+    if role is Some(r) {
+      guard said is Some(s) && s.role == r else { continue }
+    }
+    return Some(d)
   }
+  None
 }
 
 pub fn Tester::tap_by_name(self : Tester, name : String) -> Unit {
@@ -1186,6 +1185,7 @@ fn tester_restore_outer_host() -> Unit {
 }
 
 pub fn Tester::dispose(self : Tester, keep_glyph_atlas~ : Bool = false) -> Unit {
+  self.film_drawn = None
   tester_diag_buf.v = []
   tester_diag_sink.v = Option::None
   boxes_change_track.v = false
@@ -1210,6 +1210,10 @@ pub fn Tester::dispose(self : Tester, keep_glyph_atlas~ : Bool = false) -> Unit 
 }
 
 pub fn Tester::drawn(self : Tester) -> Array[view::Drawn] {
+  if self.film_drawn is Some(pic) {
+    self.reads_own()
+    return pic.nodes.copy()
+  }
   match view_tree() {
     Some(tr) => {
       let ds = tr.drawn()
@@ -1256,6 +1260,10 @@ pub fn Tester::drawn(self : Tester) -> Array[view::Drawn] {
 }
 
 pub fn Tester::scroll_faults(self : Tester) -> Array[String] {
+  if self.film_drawn is Some(pic) && pic.faults is Some(faults) {
+    self.reads_own()
+    return faults.scrolls.copy()
+  }
   let _ = self
   match view_tree() {
     Some(tr) => tr.scroll_faults()

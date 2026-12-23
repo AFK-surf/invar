@@ -34,6 +34,7 @@ pub fn Tester::film(self : Tester, script : String, fps? : Double, max? : Int, d
   let fps = fps.unwrap_or(60.0)
   let max = max.unwrap_or(3000)
 
+  self.film_drawn = None
   let t0 = self.fake.time
   let first = self.fake.logs_copy()
   // the film's frame the picture drawn last is
@@ -42,7 +43,7 @@ pub fn Tester::film(self : Tester, script : String, fps? : Double, max? : Int, d
   if !draw(self) {
     return FilmRun::{ logs: first, failure: Some(FilmFailure::Draw) }
   }
-  let logs = self.drive_while(script, max=max, each=fn(t) {
+  let logs = self.drive_while(script, max=max, keep=true, each=fn(t) {
     let k = ((t.fake.time - t0) * fps / 1000.0).round().to_int()
     while shown.v < k {
       if !put(shown.v) {
@@ -67,9 +68,11 @@ pub fn Tester::film(self : Tester, script : String, fps? : Double, max? : Int, d
 /// Stop a scripted run at film frame `frame`, where frame 0 is the picture before its first step. A frame is reached
 /// only if the run has not failed or ended before it. The tester's display period must be set to the film's rate.
 /// The returned log explains a failed step; stopping at a requested frame is not a failed drive.
+/// For a reached step, drawn nodes and the picture checks describe the presented frame until the next frame or run.
 pub fn Tester::film_frame(self : Tester, script : String, frame : Int, max? : Int) -> (Bool, Array[String]) {
   let max = max.unwrap_or(3000)
 
+  self.film_drawn = None
   self.fake.clear_logs()
   if frame < 0 || frame > max {
     return (false, self.fake.logs_copy())
@@ -77,13 +80,14 @@ pub fn Tester::film_frame(self : Tester, script : String, frame : Int, max? : In
   drive_start(script, "")
   let mut n = 0
   while n < frame && driver.v is Some(_) {
-    self.frame()
+    self.script_frame(n + 1 == frame, picture=true)
     n = n + 1
   }
   let logs = self.fake.logs_copy()
   let failed = collections::arr_iter(logs).any(fn(line) { line.starts_with("DRIVE FAIL") || line == "DRIVE END 1" })
   // This is a requested prefix, not a failure of the script and not an instruction to quit the app.
   driver.v = None
+  if failed { self.film_drawn = None }
   (n == frame && !failed, logs)
 }
 

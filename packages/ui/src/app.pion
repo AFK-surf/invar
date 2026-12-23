@@ -436,10 +436,10 @@ fn frame_drawing_any() -> Bool {
 
 ///|
 /// A frame the host asks for: one segment of the window tree's meter, from the host's call to its return (frame_meter.pion).
-fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
+fn on_frame(w : Double, h : Double, scale : Double, t : Double, before_drive~ : Option[() -> Unit] = Option::None) -> Unit {
   let metered = frame_work_begun()
   frame_depth.v += 1
-  on_frame_body(w, h, scale, t)
+  on_frame_body(w, h, scale, t, before_drive)
   frame_depth.v -= 1
   frame_work_ended(metered)
   // (what after_frame_app was told in it: run now the outermost frame is over, never in a frame drawn inside it)
@@ -449,7 +449,7 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
 }
 
 ///|
-fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
+fn on_frame_body(w : Double, h : Double, scale : Double, t : Double, before_drive : Option[() -> Unit]) -> Unit {
   // A frame arriving mid-batch closes the batch and marks pointer+words owed so view_pointed_again
   // flushes both hover and I-Beam cursor after this frame's zoom rescaling and layout (view_brought) at frame moment `t`.
   let was_batched = moves_batched.v
@@ -753,6 +753,9 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   // meets it is as this frame left it, as for the next input). What a step gives the app asks for the frames after it
   // as an input does (input_came); what it waits for in time, a wake at that time, before what the frame asks for next
   // is said
+  // A scripted Tester checks the finished picture here. This work belongs to its frame meter,
+  // outside the next input timer. A host has no such observer.
+  if before_drive is Some(check) { check() }
   let td = work_now()
   match drive_frame_hook.v {
     Some(f) => f(c)

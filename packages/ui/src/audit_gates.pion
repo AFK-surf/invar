@@ -553,6 +553,10 @@ fn words_past_what(tree : view::Tree, held : Array[(view::Drawn, Int, Bool)], sc
 ///|
 /// Text overflow and overlap faults from upstream `words_over_now` plus geometric text-box overlap/overflow check.
 pub fn Tester::words_over_faults(self : Tester) -> Array[String] {
+  if self.film_drawn is Some(pic) && pic.faults is Some(faults) {
+    self.reads_own()
+    return faults.words.copy()
+  }
   let raw = self.words_over_now()
   let out : Array[String] = []
   for f in raw {
