@@ -1044,11 +1044,26 @@ static void test_win_triple_buffer_headroom(void) {
     mb_render_set_size(W, H, (double)W, (double)H, 1.0);
     float sc[MB_INST];
     fill_p0_rect(sc, 8.0, 8.0, 24.0, 24.0, 0.0, 0.25, 0.25, 0.30, 1.0, 0.0);
+    // Use must_present == 2 (flags 0) so back-to-back WARP presents wait for VSync retirement instead of racing
+    // DXGI_PRESENT_DO_NOT_WAIT's 4 ms retry window against MaxFrameLatency == 1; Present1(DirtyRects) still fails
+    // with DXGI_ERROR_INVALID_CALL on FLIP_DISCARD regardless of pflags.
     dirty_told = dirty_whole = dirty_n = 0;
-    CHECK(mb_render_present_opts(sc, 1, 0.10, 0.12, 0.18, 1) == 1);
+    int first_ok = mb_render_present_opts(sc, 1, 0.10, 0.12, 0.18, 2);
+    if (first_ok != 1 || !present_told.valid || present_told.pflags != 0 || FAILED(present_told.hr))
+      printf("win_vbuf: FLIP_DISCARD first present ok=%d valid=%d pflags=%u hr=0x%08lx\n",
+             first_ok, present_told.valid, (unsigned)present_told.pflags, (unsigned long)present_told.hr);
+    CHECK(first_ok == 1);
+    CHECK(present_told.valid && present_told.pflags == 0 &&
+          present_told.hr != DXGI_ERROR_INVALID_CALL && SUCCEEDED(present_told.hr));
     fill_p0_rect(sc, 8.0, 8.0, 24.0, 24.0, 0.0, 0.90, 0.85, 0.10, 1.0, 0.0);
     mb_host_render_dirty(8.0, 8.0, 24.0, 24.0);
-    CHECK(mb_render_present_opts(sc, 1, 0.10, 0.12, 0.18, 1) == 1);
+    int second_ok = mb_render_present_opts(sc, 1, 0.10, 0.12, 0.18, 2);
+    if (second_ok != 1 || !present_told.valid || present_told.pflags != 0 || FAILED(present_told.hr))
+      printf("win_vbuf: FLIP_DISCARD partial present ok=%d valid=%d pflags=%u hr=0x%08lx\n",
+             second_ok, present_told.valid, (unsigned)present_told.pflags, (unsigned long)present_told.hr);
+    CHECK(second_ok == 1);
+    CHECK(present_told.valid && present_told.pflags == 0 &&
+          present_told.hr != DXGI_ERROR_INVALID_CALL && SUCCEEDED(present_told.hr));
     CHECK(last_submit_parts == 1);
 
     win_device_teardown();
