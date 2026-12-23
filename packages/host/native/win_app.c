@@ -7908,6 +7908,14 @@ int32_t mb_host_set_window_backdrop_rect(double x, double y, double w, double h,
   }
   return 1;
 }
+int32_t mb_host_set_window_backdrop_appearance(int32_t code) {
+  (void)code;
+  return 0;
+}
+int32_t mb_host_set_window_backdrop_opacity(double opacity) {
+  (void)opacity;
+  return 0;
+}
 
 // Whether the app's top row is the window's title bar (an inset window, maximized too, not filling its monitor), the
 // window's buttons in it the app's: the window in place's.

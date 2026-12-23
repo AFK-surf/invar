@@ -283,6 +283,24 @@ static NSView *the_box;
 @property(nonatomic) BOOL visualCleared;
 @property(nonatomic) int backdrop;
 @property(nonatomic, strong) NSVisualEffectView *backdropView;
+// desired backdrop rect state (recorded by setters; applied on the window's next presented frame)
+@property(nonatomic) BOOL backdropRectOn;
+@property(nonatomic) double backdropRectX;
+@property(nonatomic) double backdropRectY;
+@property(nonatomic) double backdropRectW;
+@property(nonatomic) double backdropRectH;
+@property(nonatomic) double backdropRectWantRadius;
+@property(nonatomic) double backdropRectOpacity;
+@property(nonatomic) int backdropRectAppearance;
+// applied backdrop rect view state
+@property(nonatomic, strong) NSView *backdropRectView;
+@property(nonatomic) BOOL backdropRectIsGlass;
+@property(nonatomic) BOOL backdropRectHasFrame;
+@property(nonatomic) NSRect backdropRectFrame;
+@property(nonatomic) double backdropRectRadius;
+@property(nonatomic) double backdropRectMaskRadius;
+@property(nonatomic) double backdropRectAppliedOpacity;
+@property(nonatomic) int backdropRectAppliedAppearance;
 @property(nonatomic, strong) NSColor *savedBgColor;
 // Hardware keyCode -> exact framework key code dispatched to mb_cb.key on keyDown (paired for MB_OUTSIDE_KEY_UP).
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *heldKeys;
@@ -306,6 +324,11 @@ static uint64_t a11y_next_gen = 1;
     _a11ySel = -1;
     _editCan = -1;
     _cachedOccVisible = -1;
+    _backdropRectMaskRadius = -1.0;
+    _backdropRectOpacity = 1.0;
+    _backdropRectAppearance = -1;
+    _backdropRectAppliedOpacity = 1.0;
+    _backdropRectAppliedAppearance = -1;
   }
   return self;
 }
@@ -1070,6 +1093,11 @@ static double settle_clock;        // ms, the frames' clock
 static double settle_wake = -1;    // when the app asked to be woken, on that clock (-1: not)
 static BOOL app_wants;             // the app (or the host for it) asked for a frame since the last one began
 static BOOL in_app_frame;          // the app's frame is being built (what it asks for there, its frame's end says)
+static MBView *frame_view;         // the view whose frame is currently being built (nil outside a frame)
+static BOOL frame_presented;       // whether the current frame asked the renderer to present
+static BOOL frame_tx;              // whether the current frame has an explicit CATransaction open
+static BOOL mac_backdrop_rect_owed(MBWinSlot *slot);
+static void mac_backdrop_rect_apply(MBWinSlot *slot);
 // (a present under way (mb_embed_present_now_ex): one asked inside it, from what its frame tells or calls, draws
 // nothing, nor does a frame change inside it (drawWithWindow): the present's own frame is the one drawn)
 static int present_now_depth;
@@ -1859,14 +1887,20 @@ static double record_t0 = -1;
   // (a frame drawn inside another's (a link's tick run in it): the outer frame still under way as this one ends, its
   // state put back, not cleared)
   BOOL outer_in_app_frame = in_app_frame;
+  MBView *outer_frame_view = frame_view;
+  BOOL outer_frame_presented = frame_presented;
+  BOOL outer_frame_tx = frame_tx;
   in_app_frame = YES;
+  frame_view = self;
+  frame_presented = NO;
   // one Core Animation transaction: the native views' moves (apple_views.m) and the drawable that shows their holes,
   // presented in it where a view moved (apple_render.m), committed together as the frame ends. Only where something
   // goes in it: native views, a drawable presented with the transaction (a held window's first frame, presentNow), or
   // the run's first frame; else the drawable is presented by itself and the implicit transaction is the frame's.
-  // Spinner changes open their own transaction lazily inside the callback, through its present.
+  // Spinner and backdrop-rect changes open their own transaction lazily inside mb_host_present.
   BOOL wrap_tx = (mb_views_count() > 0 || ml.presentsWithTransaction || frames_drawn == 0);
-  if (wrap_tx) [CATransaction begin];
+  frame_tx = wrap_tx;
+  if (frame_tx) [CATransaction begin];
   // (what it waits for said again by the frame, if it still does: this window's own wake, the others' kept, so a
   // window beside the first drawing never takes back a wake the first asked for, an at_moment of its tree's)
   // (a frame of a window that asked for no wake leaves the run's as it is: the earliest of the others', kept so by every
@@ -1890,8 +1924,11 @@ static double record_t0 = -1;
   // (a wake of another window's now the run's, this one's let go of by its frame: armed, it was not yet; none left,
   // the timer stopped now rather than coming for nothing; a paced window's wake kept a backstop: wake_rearm)
   if (!settle) wake_rearm();
-  if (wrap_tx) [CATransaction commit];
+  if (frame_tx) [CATransaction commit];
   in_app_frame = outer_in_app_frame;
+  frame_view = outer_frame_view;
+  frame_presented = outer_frame_presented;
+  frame_tx = outer_frame_tx;
   if (receipt_slot) receipt_slot->receipt.armed = outer_armed;
   // (a receipt presented while the frame was built, in a loop run inside it: told once the outermost frame ends)
   if (presented_deferred && !in_app_frame) {
@@ -3490,6 +3527,8 @@ static int mac_apply_backdrop(int wid, int kind) {
     vev.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     vev.blendingMode = NSVisualEffectBlendingModeBehindWindow;
     vev.state = NSVisualEffectStateFollowsWindowActiveState;
+    // (a clipped backdrop rect already shown supersedes the whole-window material: start hidden so it never flashes)
+    vev.hidden = (slot.backdropRectView != nil);
     [slot.box addSubview:vev positioned:NSWindowBelow relativeTo:nil];
     slot.backdropView = vev;
   }
@@ -3507,11 +3546,278 @@ static int mac_apply_backdrop(int wid, int kind) {
   return 1;
 }
 
+@interface MBBackdropRectEffectView : NSVisualEffectView
+@end
+@implementation MBBackdropRectEffectView
+- (NSView *)hitTest:(NSPoint)point {
+  (void)point;
+  return nil;
+}
+@end
+
+static NSView *mac_backdrop_glass_hit_test(id self, SEL _cmd, NSPoint point) {
+  (void)self;
+  (void)_cmd;
+  (void)point;
+  return nil;
+}
+
+static Class mac_backdrop_glass_class(void) {
+  static Class cls = Nil;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    Class base = NSClassFromString(@"NSGlassEffectView");
+    if (!base) return;
+    Class sub = objc_allocateClassPair(base, "MBBackdropGlassEffectView", 0);
+    if (!sub) {
+      cls = NSClassFromString(@"MBBackdropGlassEffectView") ?: base;
+      return;
+    }
+    Method m = class_getInstanceMethod([NSView class], @selector(hitTest:));
+    const char *types = m ? method_getTypeEncoding(m) : "@@:{CGPoint=dd}";
+    class_addMethod(sub, @selector(hitTest:), (IMP)mac_backdrop_glass_hit_test, types);
+    objc_registerClassPair(sub);
+    cls = sub;
+  });
+  return cls;
+}
+
+static NSImage *mac_backdrop_rect_mask_image(CGFloat radius) {
+  if (radius <= 0.0) return nil;
+  CGFloat side = radius * 2.0 + 1.0;
+  NSSize sz = NSMakeSize(side, side);
+  NSImage *img = [NSImage imageWithSize:sz flipped:NO drawingHandler:^BOOL(NSRect dstRect) {
+    [NSColor.blackColor setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:dstRect xRadius:radius yRadius:radius] fill];
+    return YES;
+  }];
+  img.capInsets = NSEdgeInsetsMake(radius, radius, radius, radius);
+  img.resizingMode = NSImageResizingModeStretch;
+  return img;
+}
+
+static NSAppearance *mac_backdrop_rect_appearance_for(int code) {
+  if (code == 0) return [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+  if (code == 1) return [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+  return nil;
+}
+
+static BOOL mac_backdrop_rect_slot_eligible(MBWinSlot *slot) {
+  return slot && slot.box && slot.view && slot.clearWindow && !slot.overlay && !slot.closing;
+}
+
+static void mac_backdrop_rect_clear_slot(MBWinSlot *slot) {
+  if (!slot) return;
+  if (slot.backdropRectView) {
+    [slot.backdropRectView removeFromSuperview];
+    slot.backdropRectView = nil;
+  }
+  slot.backdropRectIsGlass = NO;
+  slot.backdropRectHasFrame = NO;
+  slot.backdropRectFrame = NSZeroRect;
+  slot.backdropRectRadius = 0.0;
+  slot.backdropRectMaskRadius = -1.0;
+}
+
+static void mac_backdrop_rect_reset_slot(MBWinSlot *slot) {
+  if (!slot) return;
+  mac_backdrop_rect_clear_slot(slot);
+  if (slot.backdropView) slot.backdropView.hidden = NO;
+  slot.backdropRectOn = NO;
+  slot.backdropRectX = 0.0;
+  slot.backdropRectY = 0.0;
+  slot.backdropRectW = 0.0;
+  slot.backdropRectH = 0.0;
+  slot.backdropRectWantRadius = 0.0;
+  slot.backdropRectOpacity = 1.0;
+  slot.backdropRectAppearance = -1;
+  slot.backdropRectAppliedOpacity = 1.0;
+  slot.backdropRectAppliedAppearance = -1;
+}
+
+static double mac_backdrop_rect_slot_zoom(MBWinSlot *slot) {
+  double z = (slot && slot.wid == win_active) ? window_content_zoom : (slot ? slot.zoom : 1.0);
+  return (isfinite(z) && z > 0.0) ? z : 1.0;
+}
+
+static BOOL mac_backdrop_rect_compute(MBWinSlot *slot, double x, double y, double w, double h, double radius,
+                                      NSRect *outFrame, double *outRadius) {
+  if (!slot || !slot.box) return NO;
+  double z = mac_backdrop_rect_slot_zoom(slot);
+  double vx = x * z;
+  double vy_top = y * z;
+  double vw = w * z;
+  double vh = h * z;
+  if (!isfinite(vx) || !isfinite(vy_top) || !isfinite(vw) || !isfinite(vh) || !(vw > 0.0 && vh > 0.0)) return NO;
+  if (!isfinite(vx + vw) || !isfinite(vy_top + vh)) return NO;
+  double boxH = slot.box.bounds.size.height;
+  double vy = slot.box.isFlipped ? vy_top : (boxH - vy_top - vh);
+  if (!isfinite(vy) || !isfinite(vy + vh)) return NO;
+  double r_norm = (isfinite(radius) && radius > 0.0) ? radius : 0.0;
+  double max_r = fmin(vw, vh) * 0.5;
+  double vr = r_norm * z;
+  if (!isfinite(vr) || vr > max_r) vr = max_r;
+  if (outFrame) *outFrame = NSMakeRect((CGFloat)vx, (CGFloat)vy, (CGFloat)vw, (CGFloat)vh);
+  if (outRadius) *outRadius = vr;
+  return YES;
+}
+
+// Whether what the window shows of its backdrop rect differs from what it wants: what the next frame presented for it
+// takes with its drawable (mac_backdrop_rect_apply). Worked out from the two, nothing kept beside them.
+static BOOL mac_backdrop_rect_owed(MBWinSlot *slot) {
+  if (!slot) return NO;
+  if (!slot.backdropRectOn || !mac_backdrop_rect_slot_eligible(slot)) {
+    return slot.backdropRectView != nil || (slot.backdropView != nil && slot.backdropView.hidden);
+  }
+  NSRect frame;
+  double vr = 0.0;
+  if (!mac_backdrop_rect_compute(slot, slot.backdropRectX, slot.backdropRectY, slot.backdropRectW, slot.backdropRectH,
+                                 slot.backdropRectWantRadius, &frame, &vr)) {
+    return NO;
+  }
+  return !slot.backdropRectView || !slot.backdropRectHasFrame || !NSEqualRects(slot.backdropRectFrame, frame) ||
+         slot.backdropRectRadius != vr || slot.backdropRectAppliedOpacity != slot.backdropRectOpacity ||
+         slot.backdropRectAppliedAppearance != slot.backdropRectAppearance ||
+         (slot.backdropView != nil && !slot.backdropView.hidden);
+}
+
+static void mac_backdrop_rect_apply(MBWinSlot *slot) {
+  if (!slot) return;
+  if (!slot.backdropRectOn || !mac_backdrop_rect_slot_eligible(slot)) {
+    if (slot.backdropRectView != nil || (slot.backdropView != nil && slot.backdropView.hidden)) {
+      [CATransaction begin];
+      [CATransaction setDisableActions:YES];
+      mac_backdrop_rect_clear_slot(slot);
+      if (slot.backdropView) slot.backdropView.hidden = NO;
+      [CATransaction commit];
+    }
+    return;
+  }
+  NSRect frame;
+  double vr = 0.0;
+  if (!mac_backdrop_rect_compute(slot, slot.backdropRectX, slot.backdropRectY, slot.backdropRectW, slot.backdropRectH,
+                                 slot.backdropRectWantRadius, &frame, &vr)) {
+    return;
+  }
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  BOOL created = (slot.backdropRectView == nil);
+  if (created) {
+    Class glassCls = mac_backdrop_glass_class();
+    NSView *v = nil;
+    BOOL isGlass = NO;
+    if (glassCls) {
+      v = [[glassCls alloc] initWithFrame:frame];
+      if ([v respondsToSelector:NSSelectorFromString(@"setStyle:")]) [v setValue:@(0) forKey:@"style"];
+      isGlass = YES;
+    } else {
+      MBBackdropRectEffectView *vev = [[MBBackdropRectEffectView alloc] initWithFrame:frame];
+      vev.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+      vev.material = NSVisualEffectMaterialMenu;
+      vev.state = NSVisualEffectStateActive;
+      v = vev;
+    }
+    v.autoresizingMask = NSViewNotSizable;
+    v.alphaValue = (CGFloat)slot.backdropRectOpacity;
+    v.appearance = mac_backdrop_rect_appearance_for(slot.backdropRectAppearance);
+    [slot.box addSubview:v positioned:NSWindowBelow relativeTo:nil];
+    slot.backdropRectView = v;
+    slot.backdropRectIsGlass = isGlass;
+    slot.backdropRectMaskRadius = -1.0;
+  } else {
+    if (!slot.backdropRectHasFrame || !NSEqualRects(slot.backdropRectFrame, frame)) {
+      slot.backdropRectView.frame = frame;
+    }
+    if (slot.backdropRectAppliedOpacity != slot.backdropRectOpacity) {
+      slot.backdropRectView.alphaValue = (CGFloat)slot.backdropRectOpacity;
+    }
+    if (slot.backdropRectAppliedAppearance != slot.backdropRectAppearance) {
+      slot.backdropRectView.appearance = mac_backdrop_rect_appearance_for(slot.backdropRectAppearance);
+    }
+  }
+  if (slot.backdropRectIsGlass) {
+    if (created || slot.backdropRectRadius != vr) {
+      if ([slot.backdropRectView respondsToSelector:NSSelectorFromString(@"setCornerRadius:")]) {
+        [slot.backdropRectView setValue:@(vr) forKey:@"cornerRadius"];
+      }
+    }
+  } else {
+    if (slot.backdropRectMaskRadius != vr) {
+      ((NSVisualEffectView *)slot.backdropRectView).maskImage = mac_backdrop_rect_mask_image((CGFloat)vr);
+      slot.backdropRectMaskRadius = vr;
+    }
+  }
+  if (slot.backdropView && !slot.backdropView.hidden) slot.backdropView.hidden = YES;
+  slot.backdropRectHasFrame = YES;
+  slot.backdropRectFrame = frame;
+  slot.backdropRectRadius = vr;
+  slot.backdropRectAppliedOpacity = slot.backdropRectOpacity;
+  slot.backdropRectAppliedAppearance = slot.backdropRectAppearance;
+  [CATransaction commit];
+}
+
+// The sole place the host requests a frame for backdrop rect material: called only when a setter leaves an update
+// owed and this window's own present is not still ahead in the current frame (outside a frame, inside another
+// window's frame, or after this frame has already presented). Nowhere else does the host schedule frames for material:
+// a frame that does not present leaves the update owed to the next frame that presents, just as canvas work is, so
+// whatever brings the next canvas frame back (becoming visible, renderer retry, or the app's next change) brings the
+// material with it. Apps that drive their own frame callback must present after updating the rect.
+static void mac_backdrop_rect_request_frame(MBWinSlot *slot) {
+  if (!slot || !slot.view) return;
+  if (!(frame_view && frame_view == slot.view && !frame_presented)) [slot.view requestFrame];
+}
+
 int32_t mb_host_window_backdrop_supported(void) { return 1; }
 int32_t mb_host_set_window_backdrop_rect(double x, double y, double w, double h, double radius) {
-  (void)radius;
-  if (x - x != 0.0 || y - y != 0.0 || w - w != 0.0 || h - h != 0.0) return 0;
-  return !(w > 0.0 && h > 0.0) ? 1 : 0;
+  if (!isfinite(x) || !isfinite(y) || !isfinite(w) || !isfinite(h)) return 0;
+  MBWinSlot *slot = slot_now();
+  if (!(w > 0.0 && h > 0.0)) {
+    if (slot) {
+      slot.backdropRectOn = NO;
+      slot.backdropRectX = 0.0;
+      slot.backdropRectY = 0.0;
+      slot.backdropRectW = 0.0;
+      slot.backdropRectH = 0.0;
+      slot.backdropRectWantRadius = 0.0;
+      if (mac_backdrop_rect_owed(slot)) mac_backdrop_rect_request_frame(slot);
+    }
+    return 1;
+  }
+  if (!mac_backdrop_rect_slot_eligible(slot)) return 0;
+  double norm_r = (isfinite(radius) && radius > 0.0) ? radius : 0.0;
+  if (!mac_backdrop_rect_compute(slot, x, y, w, h, norm_r, NULL, NULL)) return 0;
+  slot.backdropRectOn = YES;
+  slot.backdropRectX = x;
+  slot.backdropRectY = y;
+  slot.backdropRectW = w;
+  slot.backdropRectH = h;
+  slot.backdropRectWantRadius = norm_r;
+  if (mac_backdrop_rect_owed(slot)) mac_backdrop_rect_request_frame(slot);
+  return 1;
+}
+
+int32_t mb_host_set_window_backdrop_appearance(int32_t code) {
+  if (code < -1 || code > 1) return 0;
+  MBWinSlot *slot = slot_now();
+  if (!mac_backdrop_rect_slot_eligible(slot)) return 0;
+  if (slot.backdropRectAppearance != code) {
+    slot.backdropRectAppearance = code;
+    if (mac_backdrop_rect_owed(slot)) mac_backdrop_rect_request_frame(slot);
+  }
+  return 1;
+}
+
+int32_t mb_host_set_window_backdrop_opacity(double opacity) {
+  if (!isfinite(opacity)) return 0;
+  if (opacity < 0.0) opacity = 0.0;
+  else if (opacity > 1.0) opacity = 1.0;
+  MBWinSlot *slot = slot_now();
+  if (!mac_backdrop_rect_slot_eligible(slot)) return 0;
+  if (slot.backdropRectOpacity != opacity) {
+    slot.backdropRectOpacity = opacity;
+    if (mac_backdrop_rect_owed(slot)) mac_backdrop_rect_request_frame(slot);
+  }
+  return 1;
 }
 
 int32_t mb_host_set_window_backdrop(int32_t kind) {
@@ -6114,6 +6420,7 @@ static void win_closed(int wid) {
   slot.hasOccObserver = NO;
   slot.cachedOccVisible = -1;
   if (!mac_quitting) role_keep(slot, NO);
+  mac_backdrop_rect_reset_slot(slot);
   mb_render_set_clear(wid, 0);
   mb_hit_rects_free(&slot->hitRects);
   slot.hitDragActive = NO;
@@ -9025,6 +9332,7 @@ MB_EMBED_RECEIPT_API int32_t mb_embed_clear_visual(int32_t wid) {
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
   v.layer.hidden = YES;
+  mac_backdrop_rect_clear_slot(slot);
   [CATransaction commit];
   BOOL swap_layer = [v.layer isKindOfClass:[CAMetalLayer class]] &&
                     !CGSizeEqualToSize(((CAMetalLayer *)v.layer).drawableSize, CGSizeMake(1, 1));
@@ -9299,6 +9607,7 @@ void mb_embed_detach(int32_t wid) {
   slot.a11yElements = nil;
   slot.a11ySel = -1;
   slot.a11ySelWords = nil;
+  mac_backdrop_rect_reset_slot(slot);
   [slot.box removeFromSuperview];
   mb_hit_rects_free(&slot->hitRects);
   slot.hitDragActive = NO;
@@ -10098,7 +10407,19 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
   uint64_t receipt = embed_mode && win_active > 0 && slot && in_app_frame && !v.hiddenOrHasHiddenAncestor
                          ? mb_receipt_frame_ticket(&slot->receipt)
                          : 0;
-  int presented = mb_render_present_frame(buf, count, r, g, b, receipt, mb_spin_tx_dirty(win_active));
+  // (a backdrop rect change owed for this window is applied in the same Core Animation transaction as the drawable
+  // that replaces the canvas; if the renderer could not present a drawable, it stays owed to the next frame that
+  // presents)
+  BOOL owed = slot && slot.view == v && mac_backdrop_rect_owed(slot);
+  BOOL own_tx = NO;
+  if (owed && !(frame_view == v && frame_tx)) {
+    [CATransaction begin];
+    if (frame_view == v) frame_tx = YES;
+    else own_tx = YES;
+  }
+  if (frame_view == v) frame_presented = YES;
+  int presented = mb_render_present_frame(buf, count, r, g, b, receipt, mb_spin_tx_dirty(win_active) || owed);
+  if (owed && presented) mac_backdrop_rect_apply(slot);
   if (win_active == 0 && main_starting) {
     main_presented = presented != 0;
     if (!presented) [v requestFrame];
@@ -10113,6 +10434,7 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
     [CATransaction commit];
     slot.visualCleared = NO;
   }
+  if (own_tx) [CATransaction commit];
 }
 
 // Spinners turned by the compositor (apple_spin.h): over the view of the window in place, on the main thread (else

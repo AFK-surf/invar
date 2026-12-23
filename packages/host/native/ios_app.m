@@ -4417,6 +4417,14 @@ int32_t mb_host_set_window_backdrop_rect(double x, double y, double w, double h,
   if (x - x != 0.0 || y - y != 0.0 || w - w != 0.0 || h - h != 0.0) return 0;
   return !(w > 0.0 && h > 0.0) ? 1 : 0;
 }
+int32_t mb_host_set_window_backdrop_appearance(int32_t code) {
+  (void)code;
+  return 0;
+}
+int32_t mb_host_set_window_backdrop_opacity(double opacity) {
+  (void)opacity;
+  return 0;
+}
 int32_t mb_host_window_inset(void) { return 0; }
 // A window filling the screen (@hostapi.full_screen): not one of this host's.
 int32_t mb_host_full_screen(void) { return 0; }

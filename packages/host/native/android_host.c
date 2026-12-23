@@ -3963,6 +3963,14 @@ int32_t mb_host_set_window_backdrop_rect(double x, double y, double w, double h,
   if (x - x != 0.0 || y - y != 0.0 || w - w != 0.0 || h - h != 0.0) return 0;
   return !(w > 0.0 && h > 0.0) ? 1 : 0;
 }
+int32_t mb_host_set_window_backdrop_appearance(int32_t code) {
+  (void)code;
+  return 0;
+}
+int32_t mb_host_set_window_backdrop_opacity(double opacity) {
+  (void)opacity;
+  return 0;
+}
 void mb_host_window_drag(void) {}
 int32_t mb_host_start_file_drag(const uint8_t *paths_nul, int32_t paths_len, int32_t count,
                                 const uint8_t *icon_png, int32_t icon_len) {

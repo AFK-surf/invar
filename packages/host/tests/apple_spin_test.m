@@ -393,6 +393,34 @@ static void handoff(SpinMetalLayer *host, const float *inst) {
   mb_spin_drop(9);
 }
 
+static void sync_no_drawable_retry(SpinMetalLayer *host, const float *inst) {
+  // A synchronous host-layer present (last arg == 1) returns 0 when nextDrawable fails, consumes
+  // mb_test_no_drawable, restores presentsWithTransaction to NO, and succeeds on the next identical
+  // synchronous present.
+  @autoreleasepool {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    atomic_store(&mb_test_no_drawable, 1);
+    CHECK(mb_render_present_frame(inst, 1, 0, 0, 0, 0, 1) == 0);
+    CHECK(atomic_load(&mb_test_no_drawable) == 0);
+    CHECK(!host.presentsWithTransaction);
+    [CATransaction commit];
+    [CATransaction flush];
+  }
+  @autoreleasepool {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    CHECK(mb_render_present_frame(inst, 1, 0, 0, 0, 0, 1) == 1);
+    CHECK(!host.presentsWithTransaction);
+    [CATransaction commit];
+    [CATransaction flush];
+  }
+  CFTimeInterval end = CACurrentMediaTime() + 5.0;
+  while (gpu_retry_state[0].due_us != 0 && CACurrentMediaTime() < end)
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, false);
+  CHECK(gpu_retry_state[0].due_us == 0);
+}
+
 // Regression tests for moving/scrolling fallback to async Metal and settle-delay re-promotion.
 static void scroll_fallback(SpinMetalLayer *host, const float *inst) {
   double geo[12] = {10, 10, 20, 20, 20, 20, 0, 0, 400, 300, 800, 2};
@@ -567,6 +595,7 @@ int main(void) {
     fake_spin_now = 10.0;
     mb_spin_now_fn = test_spin_now;
     handoff(layer, inst);
+    sync_no_drawable_retry(layer, inst);
     layer_order(inst);
     scroll_fallback(layer, inst);
     uint8_t bgra[40 * 40 * 4];

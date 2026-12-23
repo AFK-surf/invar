@@ -33,6 +33,7 @@ pub struct Host {
   pub mut set_window_backdrop : Option[(Int) -> Bool]
   pub mut set_window_backdrop_rect : Option[(Double, Double, Double, Double, Double) -> Bool]
   pub mut set_window_backdrop_appearance : Option[(Int) -> Bool]
+  pub mut set_window_backdrop_opacity : Option[(Double) -> Bool]
   pub mut window_backdrop_supported : Option[() -> Bool]
   pub mut set_color_gamut : Option[(Int) -> Bool]
   pub mut surface_gamut : Option[() -> Int]
@@ -478,6 +479,7 @@ pub fn Host::noop() -> Host {
     set_window_backdrop: Option::None,
     set_window_backdrop_rect: Option::None,
     set_window_backdrop_appearance: Option::None,
+    set_window_backdrop_opacity: Option::None,
     window_backdrop_supported: Option::None,
     set_color_gamut: Option::None,
     surface_gamut: Option::None,
@@ -964,6 +966,27 @@ pub fn Host::set_window_backdrop_appearance(
 }
 
 ///|
+pub fn Host::set_window_backdrop_opacity(
+  self : Host,
+  opacity : Double,
+) -> Bool {
+  if opacity - opacity != 0.0 {
+    return false
+  }
+  let clamped = if opacity < 0.0 {
+    0.0
+  } else if opacity > 1.0 {
+    1.0
+  } else {
+    opacity
+  }
+  match self.set_window_backdrop_opacity {
+    Some(f) => f(clamped)
+    Option::None => false
+  }
+}
+
+///|
 pub fn Host::window_backdrop_supported(self : Host) -> Bool {
   match self.window_backdrop_supported {
     Some(f) => f()
@@ -1366,8 +1389,18 @@ pub fn window_backdrop_forget(wid : Int) -> Unit {
 }
 
 ///|
-/// Clip the active window's native host backdrop material (e.g. Windows 11 DirectComposition
+/// Clip the active window's native host backdrop material (macOS `NSGlassEffectView` on 26+ or
+/// behind-window `NSVisualEffectView` on transparent non-overlay windows; Windows 11 DirectComposition
 /// HostBackdropBrush Acrylic) to a rounded rectangle `(x, y, w, h, radius)` in logical points.
+/// On macOS, updates apply together with the window's next presented frame in the same Core Animation
+/// transaction (changes made before present land with that frame; if a frame does not present, they
+/// stay owed to the next frame that presents) and the logical rect recomputes automatically when
+/// window content zoom changes. The host requests a frame only when the rect is updated outside the
+/// window's own pre-present frame; apps driving their own frame callback (outside `ui::run`) must
+/// present after updating the rect. When a window also has a whole-window backdrop, an active backdrop
+/// rect supersedes it until the rect is cleared on a presented frame; when an embedded surface is
+/// cleared by `mb_embed_clear_visual`, the backdrop rect material is removed with the canvas and
+/// restored on the next frame that shows the canvas again.
 /// Passing non-positive `w` or `h` clears the custom clipped backdrop region and returns `true`.
 /// Any non-finite coordinate or size returns `false` and leaves an active rect as it was.
 /// On unsupported platforms or when transparency/hardware composition is unavailable, setting a
@@ -1377,10 +1410,22 @@ pub fn set_window_backdrop_rect(x : Double, y : Double, w : Double, h : Double, 
 }
 
 ///|
-/// Set the appearance of the active window's clipped native backdrop material. Returns `false`
-/// when the host does not install this hook.
+/// Set the appearance of the active window's clipped native backdrop material. On macOS, changes
+/// apply together with the window's next presented frame. Returns `false` when the value is invalid,
+/// the host does not install this hook, or the host rejects it (for example, a window that does not
+/// accept a clipped backdrop rect; native hosts other than macOS currently return `false`).
 pub fn set_window_backdrop_appearance(appearance : WindowBackdropAppearance) -> Bool {
   current.v.set_window_backdrop_appearance(appearance)
+}
+
+///|
+/// Set the opacity of the active window's clipped native backdrop material (clamped to `0.0..=1.0`),
+/// without affecting the canvas. On macOS, changes apply together with the window's next presented
+/// frame. Returns `false` when the value is non-finite, the host does not install this hook, or the
+/// host rejects it (for example, a window that does not accept a clipped backdrop rect; native hosts
+/// other than macOS currently return `false`).
+pub fn set_window_backdrop_opacity(opacity : Double) -> Bool {
+  current.v.set_window_backdrop_opacity(opacity)
 }
 
 ///|
