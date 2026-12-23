@@ -71,7 +71,8 @@ fn shader_target_notify_changed(key : String) -> Unit {
 /// Advance all `ShaderTarget` revision and dirty-window state before firing synchronous
 /// notifications (`rev_sig` and `shader_target_notify_changed`), so subscribers observe
 /// the updated `layer_tex_rev` and dirty marking immediately.
-fn ShaderTarget::mark_updated_and_notify(self : ShaderTarget) -> Unit {
+/// Returns the owning window id.
+fn ShaderTarget::mark_updated_and_notify(self : ShaderTarget) -> Int {
   let key = shader_target_src_prefix + self.lid.to_string()
   let tid = hostapi::layer_tex_base + self.lid
   self.rev_n = self.rev_n + 1
@@ -83,6 +84,13 @@ fn ShaderTarget::mark_updated_and_notify(self : ShaderTarget) -> Unit {
   mark_window_tex_dirty(owner_wid, tid)
   self.rev_sig.set(self.rev_n)
   shader_target_notify_changed(key)
+  owner_wid
+}
+
+fn shader_target_request_frame_if_needed(owner_wid : Int) -> Unit {
+  if !(before_frame_depth.v > 0 && before_frame_wid.v == owner_wid) {
+    h_request_frame_for(owner_wid)
+  }
 }
 
 fn shader_target_entry(src : String) -> Option[ImageEntry] {
@@ -366,8 +374,8 @@ pub fn ShaderTarget::draw_mesh_batch(
   if ok {
     self.rendered_w = self.pw
     self.rendered_h = self.ph
-    self.mark_updated_and_notify()
-    hostapi::request_frame()
+    let owner_wid = self.mark_updated_and_notify()
+    shader_target_request_frame_if_needed(owner_wid)
   }
   ok
 }
@@ -400,8 +408,8 @@ pub fn ShaderTarget::upload_rgba(self : ShaderTarget, rgba : Bytes, width : Int,
   self.resize(width, height)
   self.rendered_w = width
   self.rendered_h = height
-  self.mark_updated_and_notify()
-  hostapi::request_frame()
+  let owner_wid = self.mark_updated_and_notify()
+  shader_target_request_frame_if_needed(owner_wid)
   true
 }
 
@@ -791,7 +799,7 @@ fn ShaderTarget::apply_dimensions(self : ShaderTarget, w : Int, h : Int) -> Unit
   self.resize(w, h)
   self.rendered_w = w
   self.rendered_h = h
-  self.mark_updated_and_notify()
+  self.mark_updated_and_notify() |> ignore
 }
 
 fn ShaderTarget::apply_capture(target : ShaderTarget, res : hostapi::DisplayCaptureResult) -> Unit {
@@ -902,7 +910,7 @@ pub fn CustomShader::run(
   if ok {
     target.rendered_w = target.pw
     target.rendered_h = target.ph
-    target.mark_updated_and_notify()
+    target.mark_updated_and_notify() |> ignore
   }
   ok
 }

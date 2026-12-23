@@ -1,0 +1,375 @@
+// Regression tests for eliminating 120Hz self-pump when ShaderTarget producers run inside
+// `on_before_frame`, and verifying outside/cross-window updates route through `h_request_frame_for`.
+
+fn bf_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("shader_before_frame_pump_test failed: " + msg)
+  }
+}
+
+fn bf_install_gpu_mocks() -> (Gpu3dBuffer, Gpu3dPipeline) {
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() -> Bool { true }
+  ext.layer_destroy = fn(_id : Int) -> Unit { () }
+  hostapi::set_layer_upload_hook(fn(_id : Int, _w : Int, _h : Int, _rgba : Bytes) -> Bool { true })
+  hostapi::set_mesh_hook(fn(_lid : Int, _w : Int, _h : Int, _clr : Bool, _v : FixedArray[Float], _nv : Int, _idx : FixedArray[Int], _ni : Int, _cmds : FixedArray[Float], _nc : Int) -> Bool { true })
+  hostapi::set_gpu3d_hooks(
+    fn() -> Int { hostapi::gpu3d_cap_supported },
+    fn(_id : Int, _usage : Int, _data : Bytes) -> Bool { true },
+    fn(_id : Int, _off : Int, _data : Bytes) -> Bool { true },
+    fn(_id : Int) -> Unit { () },
+    fn(_id : Int, _ws : Int, _wt : Int, _mag : Int, _min : Int, _cmp : Int) -> Bool { true },
+    fn(_id : Int) -> Unit { () },
+    fn(_id : Int, _desc : Bytes) -> Bool { true },
+    fn(_id : Int) -> Unit { () },
+    fn(_lid : Int, _pw : Int, _ph : Int, _flags : Int, _pass : Bytes) -> Bool { true },
+    fn() -> Unit { () },
+  )
+  let vb = match Gpu3dBuffer::new(Gpu3dBufferUsage::Vertex, Bytes::new(36)) {
+    Some(b) => b
+    None => panic("vb create failed")
+  }
+  let pipe = match Gpu3dPipeline::new(
+    Gpu3dPipelineDesc::{
+      ..Gpu3dPipelineDesc::default(),
+      shader: Gpu3dShaderSource::per_backend(
+        msl="vertex void v() {} fragment float4 f() { return float4(1); }",
+        msl_vertex_entry="v",
+        msl_fragment_entry="f",
+      ),
+      vertex_layout: Gpu3dVertexLayout::{ stride: 12, attrs: [Gpu3dVertexAttr::{ location: 0, format: Gpu3dVertexFormat::Float32x3, offset: 0 }] },
+    },
+  ) {
+    Some(p) => p
+    None => panic("pipeline create failed")
+  }
+  (vb, pipe)
+}
+
+fn bf_run_producer(kind : Int, tgt : ShaderTarget, vb : Gpu3dBuffer, pipe : Gpu3dPipeline) -> Bool {
+  if kind == 0 {
+    tgt.upload_rgba(Bytes::new(16 * 16 * 4), 16, 16)
+  } else if kind == 1 {
+    let verts = FixedArray::make(16, 0.0f)
+    let idx = FixedArray::make(6, 0)
+    let cmds = FixedArray::make(24, 0.0f)
+    cmds[1] = 6.0f
+    tgt.draw_mesh_batch(true, verts, 4, idx, 6, cmds, 1)
+  } else {
+    tgt.draw_3d(Gpu3dPassDesc::{
+      ..Gpu3dPassDesc::default(),
+      clear_color: Some((0.1, 0.2, 0.3, 1.0)),
+      draws: [Gpu3dDrawCall::{
+        ..Gpu3dDrawCall::default(),
+        pipeline: pipe,
+        vertex_buffers: [vb],
+        count: 3,
+      }],
+    })
+  }
+}
+
+fn bf_fmt_ints(arr : Array[Int]) -> String {
+  let parts : Array[String] = []
+  for x in arr {
+    parts.push(x.to_string())
+  }
+  "[" + parts.join(",") + "]"
+}
+
+fn bf_producer_name(kind : Int) -> String {
+  if kind == 0 {
+    "upload_rgba"
+  } else if kind == 1 {
+    "draw_mesh_batch"
+  } else {
+    "draw_3d"
+  }
+}
+
+test "shader_before_frame_pump: producers in on_before_frame render without self-pumping" {
+  let tgt_ref : Array[Option[ShaderTarget]] = [None]
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.width(200.0).height(160.0).box(fn(card : view::View) {
+        let tgt = ShaderTarget::new(16, 16)
+        tgt.bind(card)
+        tgt_ref[0] = Some(tgt)
+        let _ = shader_view(card.width(64.0).height(64.0), tgt)
+      })
+    },
+    w=200.0,
+    h=160.0,
+  )
+  let (vb, pipe) = bf_install_gpu_mocks()
+  let tgt = match tgt_ref[0] { Some(x) => x, None => panic("missing target") }
+  t.frame()
+  t.frame()
+  t.frame()
+
+  let req_all = [0]
+  let req_for : Array[Int] = []
+  let h = hostapi::host()
+  let prev_req = h.request_frame
+  let prev_req_for = h.request_frame_for
+  h.request_frame = fn() {
+    req_all[0] = req_all[0] + 1
+    prev_req()
+  }
+  h.request_frame_for = Some(fn(wid : Int) { req_for.push(wid) })
+
+  let next_kind = [-1]
+  let hook_ok = [false]
+  let hook_id = on_before_frame(fn() {
+    if next_kind[0] >= 0 {
+      hook_ok[0] = bf_run_producer(next_kind[0], tgt, vb, pipe)
+    }
+  })
+
+  let errs : Array[String] = []
+  for kind in [0, 1, 2] {
+    let rev_before = tgt.rev()
+    let lrev_before = layer_tex_rev(tgt.texture_id())
+    req_all[0] = 0
+    req_for.clear()
+    t.set_frame_requested(false)
+    hook_ok[0] = false
+    next_kind[0] = kind
+    t.frame()
+    next_kind[0] = -1
+    let name = bf_producer_name(kind)
+    if !hook_ok[0] {
+      errs.push("\{name}: producer returned false")
+    }
+    if tgt.rev() != rev_before + 1 {
+      errs.push("\{name}: rev expected \{rev_before + 1}, got \{tgt.rev()}")
+    }
+    if layer_tex_rev(tgt.texture_id()) != lrev_before + 1 {
+      errs.push("\{name}: layer_tex_rev expected \{lrev_before + 1}, got \{layer_tex_rev(tgt.texture_id())}")
+    }
+    if presented_share.v <= 0.0 {
+      errs.push("\{name}: expected non-zero presented damage share in same frame, got \{presented_share.v}")
+    }
+    if t.frame_requested() {
+      errs.push("\{name}: Tester.frame_requested() must stay false after on_before_frame update")
+    }
+    if req_all[0] != 0 || !req_for.is_empty() {
+      errs.push("\{name}: expected 0 frame requests, got req_all=\{req_all[0]} req_for=\{req_for.length()}")
+    }
+  }
+
+  remove_before_frame(hook_id)
+  h.request_frame = prev_req
+  h.request_frame_for = prev_req_for
+  pipe.release()
+  vb.release()
+  hostapi::reset_gpu3d_hooks()
+  t.dispose()
+  bf_check(errs.is_empty(), errs.join("; "))
+}
+
+test "shader_before_frame_pump: producers outside on_before_frame route via h_request_frame_for" {
+  let t = Tester::tree(fn(_r : view::View) { () }, w=200.0, h=160.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) { root.width(120.0).height(80.0) |> ignore }
+  })
+  let wid_b = window_open_here("secondary")
+  bf_check(wid_b > 0, "secondary window must open")
+  let (vb, pipe) = bf_install_gpu_mocks()
+  let tgt_a = ShaderTarget::new(16, 16)
+  let tgt_b_ref : Array[Option[ShaderTarget]] = [None]
+  as_window(wid_b, fn() {
+    tgt_b_ref[0] = Some(ShaderTarget::new(16, 16))
+  })
+  let tgt_b = match tgt_b_ref[0] { Some(x) => x, None => panic("missing tgt_b") }
+  t.frame()
+
+  let req_all = [0]
+  let req_for : Array[Int] = []
+  let h = hostapi::host()
+  let prev_req = h.request_frame
+  let prev_req_for = h.request_frame_for
+  h.request_frame = fn() {
+    req_all[0] = req_all[0] + 1
+    prev_req()
+  }
+  h.request_frame_for = Some(fn(wid : Int) { req_for.push(wid) })
+
+  let errs : Array[String] = []
+  for kind in [0, 1, 2] {
+    let name = bf_producer_name(kind)
+    // Primary window target (wid 0)
+    req_all[0] = 0
+    req_for.clear()
+    t.set_frame_requested(false)
+    outside_event_woke.v = -1
+    let out_a_before = outside_said.untracked()
+    if !bf_run_producer(kind, tgt_a, vb, pipe) {
+      errs.push("primary \{name}: returned false")
+    }
+    // Note: on the first outside_counted_for(0) after a clean frame, outside_said fires window frame
+    // watches (including secondary windows subscribed to outside_said) before host_request_frame_target(0).
+    if req_all[0] < 1 || !t.frame_requested() {
+      errs.push("primary \{name}: expected broadcast frame request via h_request_frame_for(0), got req_all=\{req_all[0]} req_for=\{bf_fmt_ints(req_for)} wants=\{t.frame_requested()}")
+    }
+    if outside_said.untracked() != out_a_before + 1 {
+      errs.push("primary \{name}: expected outside_said to increment via h_request_frame_for(0)")
+    }
+
+    // Secondary window target (wid_b > 0)
+    req_all[0] = 0
+    req_for.clear()
+    t.set_frame_requested(false)
+    outside_event_woke.v = -1
+    let out_b_before = window_outside_signal(wid_b).untracked()
+    if !bf_run_producer(kind, tgt_b, vb, pipe) {
+      errs.push("secondary \{name}: returned false")
+    }
+    if req_all[0] != 0 || req_for.length() != 1 || req_for[0] != wid_b {
+      errs.push("secondary \{name}: expected targeted request_frame_for(\{wid_b}), got req_all=\{req_all[0]} req_for=\{bf_fmt_ints(req_for)}")
+    }
+    if window_outside_signal(wid_b).untracked() != out_b_before + 1 {
+      errs.push("secondary \{name}: expected window_outside_signal(\{wid_b}) to increment via h_request_frame_for")
+    }
+  }
+
+  h.request_frame = prev_req
+  h.request_frame_for = prev_req_for
+  tgt_b.destroy()
+  tgt_a.destroy()
+  pipe.release()
+  vb.release()
+  hostapi::reset_gpu3d_hooks()
+  t.dispose()
+  bf_check(errs.is_empty(), errs.join("; "))
+}
+
+test "shader_before_frame_pump: cross-window update in on_before_frame still requests owner window" {
+  let t = Tester::tree(fn(root : view::View) { root.width(200.0).height(160.0) |> ignore }, w=200.0, h=160.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) { root.width(120.0).height(80.0) |> ignore }
+  })
+  let wid_b = window_open_here("secondary")
+  bf_check(wid_b > 0, "secondary window must open")
+  let (vb, pipe) = bf_install_gpu_mocks()
+  let tgt_a = ShaderTarget::new(16, 16)
+  let tgt_b_ref : Array[Option[ShaderTarget]] = [None]
+  as_window(wid_b, fn() {
+    tgt_b_ref[0] = Some(ShaderTarget::new(16, 16))
+  })
+  let tgt_b = match tgt_b_ref[0] { Some(x) => x, None => panic("missing tgt_b") }
+  t.frame()
+  t.frame()
+  t.frame()
+  let _ = window_frame(wid_b, 120.0, 80.0, 1.0, 20.0)
+
+  let req_all = [0]
+  let req_for : Array[Int] = []
+  let h = hostapi::host()
+  let prev_req = h.request_frame
+  let prev_req_for = h.request_frame_for
+  h.request_frame = fn() {
+    req_all[0] = req_all[0] + 1
+    prev_req()
+  }
+  h.request_frame_for = Some(fn(wid : Int) { req_for.push(wid) })
+
+  let mode = [0] // 1: update tgt_b, 2: update tgt_a
+  let hook_ok = [false]
+  let hook_id = on_before_frame(fn() {
+    if mode[0] == 1 {
+      hook_ok[0] = tgt_b.upload_rgba(Bytes::new(16 * 16 * 4), 16, 16)
+    } else if mode[0] == 2 {
+      hook_ok[0] = tgt_a.upload_rgba(Bytes::new(16 * 16 * 4), 16, 16)
+    }
+  })
+
+  let errs : Array[String] = []
+  // Window A (0) on_before_frame updating target owned by window B (wid_b) -> must target wid_b
+  req_all[0] = 0
+  req_for.clear()
+  t.set_frame_requested(false)
+  hook_ok[0] = false
+  mode[0] = 1
+  t.frame()
+  mode[0] = 0
+  if !hook_ok[0] || req_all[0] != 0 || req_for.length() != 1 || req_for[0] != wid_b {
+    errs.push("A->B: expected targeted request_frame_for(\{wid_b}), got ok=\{hook_ok[0]} req_all=\{req_all[0]} req_for=\{bf_fmt_ints(req_for)}")
+  }
+
+  // Window B (wid_b) on_before_frame updating target owned by window A (0) -> must target wid 0
+  req_all[0] = 0
+  req_for.clear()
+  t.set_frame_requested(false)
+  hook_ok[0] = false
+  mode[0] = 2
+  let ran_b1 = window_frame(wid_b, 120.0, 80.0, 1.0, 40.0)
+  mode[0] = 0
+  if !ran_b1 || !hook_ok[0] || req_all[0] != 1 || !req_for.is_empty() {
+    errs.push("B->A: expected request_frame for window 0, got ran=\{ran_b1} ok=\{hook_ok[0]} req_all=\{req_all[0]} req_for=\{bf_fmt_ints(req_for)}")
+  }
+
+  // Window B (wid_b) on_before_frame updating target owned by window B (wid_b) -> must NOT request
+  req_all[0] = 0
+  req_for.clear()
+  t.set_frame_requested(false)
+  hook_ok[0] = false
+  mode[0] = 1
+  let ran_b2 = window_frame(wid_b, 120.0, 80.0, 1.0, 60.0)
+  mode[0] = 0
+  if !ran_b2 || !hook_ok[0] || req_all[0] != 0 || !req_for.is_empty() || t.frame_requested() {
+    errs.push("B->B: expected 0 requests, got ran=\{ran_b2} ok=\{hook_ok[0]} req_all=\{req_all[0]} req_for=\{bf_fmt_ints(req_for)} wants=\{t.frame_requested()}")
+  }
+
+  remove_before_frame(hook_id)
+  h.request_frame = prev_req
+  h.request_frame_for = prev_req_for
+  tgt_b.destroy()
+  tgt_a.destroy()
+  pipe.release()
+  vb.release()
+  hostapi::reset_gpu3d_hooks()
+  t.dispose()
+  bf_check(errs.is_empty(), errs.join("; "))
+}
+
+test "shader_before_frame_pump: nested hooks, empty hooks, and reset_globals keep tracking balanced" {
+  let t = Tester::tree(fn(_r : view::View) { () }, w=200.0, h=160.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) { root.width(120.0).height(80.0) |> ignore }
+  })
+  let wid_b = window_open_here("secondary")
+  bf_check(wid_b > 0, "secondary window must open")
+
+  // Empty hook list returns early without leaving depth/wid modified
+  before_frame_hooks.clear()
+  bf_check(before_frame_depth.v == 0 && before_frame_wid.v == -1, "initial tracking state")
+  run_before_frame_hooks()
+  bf_check(before_frame_depth.v == 0 && before_frame_wid.v == -1, "empty run_before_frame_hooks keeps state clean")
+
+  // Nested run_before_frame_hooks across windows saves and restores depth and wid
+  let trace : Array[String] = []
+  let nested = [false]
+  let id_ref = [0]
+  id_ref[0] = on_before_frame(fn() {
+    trace.push("enter:\{before_frame_depth.v}:\{before_frame_wid.v}")
+    if !nested[0] {
+      nested[0] = true
+      as_window(wid_b, fn() { run_before_frame_hooks() })
+      trace.push("after_nested:\{before_frame_depth.v}:\{before_frame_wid.v}")
+    }
+  })
+  run_before_frame_hooks()
+  remove_before_frame(id_ref[0])
+  bf_check(before_frame_depth.v == 0 && before_frame_wid.v == -1, "post-nested tracking restored")
+  let got_trace = trace.join(",")
+  let exp_trace = "enter:1:0,enter:2:\{wid_b},after_nested:1:0"
+  bf_check(got_trace == exp_trace, "unexpected nesting trace: got \{got_trace}, expected \{exp_trace}")
+
+  // reset_globals clears both tracking globals
+  before_frame_depth.v = 3
+  before_frame_wid.v = 42
+  t.dispose()
+  reset_globals()
+  bf_check(before_frame_depth.v == 0 && before_frame_wid.v == -1, "reset_globals must clear before_frame_depth and before_frame_wid")
+}
