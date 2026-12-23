@@ -146,17 +146,68 @@ jobs:
           $epoch = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
           "JOB_START_EPOCH=$epoch" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           # Throwaway runner: Defender's real-time scan sits in every file the checkout, cache restore/save and
-          # compilers write and in every test .exe start. Exclude the build, cache and toolchain trees and turn the
-          # scan off; best effort, logged, never fails the job.
+          # compilers write and in every test .exe start. Call native CimCmdlets directly to avoid loading the
+          # Defender CDXML/WinCompat module on pwsh, turn real-time monitoring off first, and only add path
+          # exclusions if it is still not disabled. Best effort, logged, never fails the job.
           $sw = [System.Diagnostics.Stopwatch]::StartNew()
-          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, (Join-Path $env:USERPROFILE '.cache'),
-            $env:LOCALAPPDATA, 'C:\Program Files\LLVM', 'C:\Program Files\Microsoft Visual Studio',
-            'C:\Program Files (x86)\Windows Kits') | Where-Object { $_ }
+          $ns = 'root/Microsoft/Windows/Defender'
+          $tSet = [System.Diagnostics.Stopwatch]::StartNew()
+          $setVia = 'cim'
+          try {
+            $r = Invoke-CimMethod -Namespace $ns -ClassName MSFT_MpPreference -MethodName Set -Arguments @{ DisableRealtimeMonitoring = $true } -ErrorAction Stop
+            if ($null -ne $r -and $null -ne $r.ReturnValue -and $r.ReturnValue -ne 0) { throw "ReturnValue=$($r.ReturnValue)" }
+          } catch {
+            Write-Host "Defender real-time off cim failed (fallback): $($_.Exception.Message)"
+            $setVia = 'cmdlet'
+            try { Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop } catch { $setVia = 'failed'; Write-Host "Defender real-time off failed: $($_.Exception.Message)" }
+          }
+          $setMs = $tSet.ElapsedMilliseconds
+          $tStat = [System.Diagnostics.Stopwatch]::StartNew()
+          $statVia = 'cim'
+          $rtp = try {
+            $st = Get-CimInstance -Namespace $ns -ClassName MSFT_MpComputerStatus -ErrorAction Stop
+            if ($null -eq $st -or $null -eq $st.RealTimeProtectionEnabled) { throw 'missing RealTimeProtectionEnabled' }
+            if ($st.RealTimeProtectionEnabled) { 'enabled' } else { 'disabled' }
+          } catch {
+            Write-Host "Defender status cim failed (fallback): $($_.Exception.Message)"
+            $statVia = 'cmdlet'
+            try {
+              $st = Get-MpComputerStatus -ErrorAction Stop
+              if ($null -eq $st -or $null -eq $st.RealTimeProtectionEnabled) { throw 'missing RealTimeProtectionEnabled' }
+              if ($st.RealTimeProtectionEnabled) { 'enabled' } else { 'disabled' }
+            } catch {
+              $statVia = 'failed'
+              "unknown ($($_.Exception.Message))"
+            }
+          }
+          $statMs = $tStat.ElapsedMilliseconds
           $excluded = 0
-          try { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop; $excluded = $paths.Count } catch { Write-Host "Defender exclusions failed: $($_.Exception.Message)" }
-          try { Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop } catch { Write-Host "Defender real-time off failed: $($_.Exception.Message)" }
-          $rtp = try { if ((Get-MpComputerStatus -ErrorAction Stop).RealTimeProtectionEnabled) { 'enabled' } else { 'disabled' } } catch { "unknown ($($_.Exception.Message))" }
-          Write-Host "Defender rtp=$rtp; excluded $excluded dirs; configured in $($sw.ElapsedMilliseconds) ms"
+          $addMs = 0
+          $addVia = 'skipped'
+          if ($rtp -ne 'disabled') {
+            $paths = [string[]]@(@($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, (Join-Path $env:USERPROFILE '.cache'),
+              $env:LOCALAPPDATA, 'C:\Program Files\LLVM', 'C:\Program Files\Microsoft Visual Studio',
+              'C:\Program Files (x86)\Windows Kits') | Where-Object { $_ })
+            $tAdd = [System.Diagnostics.Stopwatch]::StartNew()
+            $addVia = 'cim'
+            try {
+              $r = Invoke-CimMethod -Namespace $ns -ClassName MSFT_MpPreference -MethodName Add -Arguments @{ ExclusionPath = $paths } -ErrorAction Stop
+              if ($null -ne $r -and $null -ne $r.ReturnValue -and $r.ReturnValue -ne 0) { throw "ReturnValue=$($r.ReturnValue)" }
+              $excluded = $paths.Count
+            } catch {
+              Write-Host "Defender exclusions cim failed (fallback): $($_.Exception.Message)"
+              $addVia = 'cmdlet'
+              try {
+                Add-MpPreference -ExclusionPath $paths -ErrorAction Stop
+                $excluded = $paths.Count
+              } catch {
+                $addVia = 'failed'
+                Write-Host "Defender exclusions failed: $($_.Exception.Message)"
+              }
+            }
+            $addMs = $tAdd.ElapsedMilliseconds
+          }
+          Write-Host "Defender rtp=$rtp; excluded $excluded dirs; configured in $($sw.ElapsedMilliseconds) ms (set=$setVia/${setMs}ms status=$statVia/${statMs}ms add=$addVia/${addMs}ms)"
           $os = if ($env:ImageOS) { $env:ImageOS } else { 'windows' }
           $ver = if ($env:ImageVersion) { $env:ImageVersion } else { 'unknown' }
           $fp = ("$os-$ver" -replace '[^A-Za-z0-9._-]', '-')
@@ -340,17 +391,68 @@ jobs:
           $epoch = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
           "JOB_START_EPOCH=$epoch" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           # Throwaway runner: Defender's real-time scan sits in every file the checkout, cache restore/save and
-          # compilers write and in every test .exe start. Exclude the build, cache and toolchain trees and turn the
-          # scan off; best effort, logged, never fails the job.
+          # compilers write and in every test .exe start. Call native CimCmdlets directly to avoid loading the
+          # Defender CDXML/WinCompat module on pwsh, turn real-time monitoring off first, and only add path
+          # exclusions if it is still not disabled. Best effort, logged, never fails the job.
           $sw = [System.Diagnostics.Stopwatch]::StartNew()
-          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, (Join-Path $env:USERPROFILE '.cache'),
-            $env:LOCALAPPDATA, 'C:\Program Files\LLVM', 'C:\Program Files\Microsoft Visual Studio',
-            'C:\Program Files (x86)\Windows Kits') | Where-Object { $_ }
+          $ns = 'root/Microsoft/Windows/Defender'
+          $tSet = [System.Diagnostics.Stopwatch]::StartNew()
+          $setVia = 'cim'
+          try {
+            $r = Invoke-CimMethod -Namespace $ns -ClassName MSFT_MpPreference -MethodName Set -Arguments @{ DisableRealtimeMonitoring = $true } -ErrorAction Stop
+            if ($null -ne $r -and $null -ne $r.ReturnValue -and $r.ReturnValue -ne 0) { throw "ReturnValue=$($r.ReturnValue)" }
+          } catch {
+            Write-Host "Defender real-time off cim failed (fallback): $($_.Exception.Message)"
+            $setVia = 'cmdlet'
+            try { Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop } catch { $setVia = 'failed'; Write-Host "Defender real-time off failed: $($_.Exception.Message)" }
+          }
+          $setMs = $tSet.ElapsedMilliseconds
+          $tStat = [System.Diagnostics.Stopwatch]::StartNew()
+          $statVia = 'cim'
+          $rtp = try {
+            $st = Get-CimInstance -Namespace $ns -ClassName MSFT_MpComputerStatus -ErrorAction Stop
+            if ($null -eq $st -or $null -eq $st.RealTimeProtectionEnabled) { throw 'missing RealTimeProtectionEnabled' }
+            if ($st.RealTimeProtectionEnabled) { 'enabled' } else { 'disabled' }
+          } catch {
+            Write-Host "Defender status cim failed (fallback): $($_.Exception.Message)"
+            $statVia = 'cmdlet'
+            try {
+              $st = Get-MpComputerStatus -ErrorAction Stop
+              if ($null -eq $st -or $null -eq $st.RealTimeProtectionEnabled) { throw 'missing RealTimeProtectionEnabled' }
+              if ($st.RealTimeProtectionEnabled) { 'enabled' } else { 'disabled' }
+            } catch {
+              $statVia = 'failed'
+              "unknown ($($_.Exception.Message))"
+            }
+          }
+          $statMs = $tStat.ElapsedMilliseconds
           $excluded = 0
-          try { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop; $excluded = $paths.Count } catch { Write-Host "Defender exclusions failed: $($_.Exception.Message)" }
-          try { Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop } catch { Write-Host "Defender real-time off failed: $($_.Exception.Message)" }
-          $rtp = try { if ((Get-MpComputerStatus -ErrorAction Stop).RealTimeProtectionEnabled) { 'enabled' } else { 'disabled' } } catch { "unknown ($($_.Exception.Message))" }
-          Write-Host "Defender rtp=$rtp; excluded $excluded dirs; configured in $($sw.ElapsedMilliseconds) ms"
+          $addMs = 0
+          $addVia = 'skipped'
+          if ($rtp -ne 'disabled') {
+            $paths = [string[]]@(@($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, (Join-Path $env:USERPROFILE '.cache'),
+              $env:LOCALAPPDATA, 'C:\Program Files\LLVM', 'C:\Program Files\Microsoft Visual Studio',
+              'C:\Program Files (x86)\Windows Kits') | Where-Object { $_ })
+            $tAdd = [System.Diagnostics.Stopwatch]::StartNew()
+            $addVia = 'cim'
+            try {
+              $r = Invoke-CimMethod -Namespace $ns -ClassName MSFT_MpPreference -MethodName Add -Arguments @{ ExclusionPath = $paths } -ErrorAction Stop
+              if ($null -ne $r -and $null -ne $r.ReturnValue -and $r.ReturnValue -ne 0) { throw "ReturnValue=$($r.ReturnValue)" }
+              $excluded = $paths.Count
+            } catch {
+              Write-Host "Defender exclusions cim failed (fallback): $($_.Exception.Message)"
+              $addVia = 'cmdlet'
+              try {
+                Add-MpPreference -ExclusionPath $paths -ErrorAction Stop
+                $excluded = $paths.Count
+              } catch {
+                $addVia = 'failed'
+                Write-Host "Defender exclusions failed: $($_.Exception.Message)"
+              }
+            }
+            $addMs = $tAdd.ElapsedMilliseconds
+          }
+          Write-Host "Defender rtp=$rtp; excluded $excluded dirs; configured in $($sw.ElapsedMilliseconds) ms (set=$setVia/${setMs}ms status=$statVia/${statMs}ms add=$addVia/${addMs}ms)"
           $os = if ($env:ImageOS) { $env:ImageOS } else { 'windows' }
           $ver = if ($env:ImageVersion) { $env:ImageVersion } else { 'unknown' }
           $fp = ("$os-$ver" -replace '[^A-Za-z0-9._-]', '-')
@@ -469,17 +571,68 @@ jobs:
           $epoch = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
           "JOB_START_EPOCH=$epoch" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           # Throwaway runner: Defender's real-time scan sits in every file the checkout, cache restore/save and
-          # compilers write and in every test .exe start. Exclude the build, cache and toolchain trees and turn the
-          # scan off; best effort, logged, never fails the job.
+          # compilers write and in every test .exe start. Call native CimCmdlets directly to avoid loading the
+          # Defender CDXML/WinCompat module on pwsh, turn real-time monitoring off first, and only add path
+          # exclusions if it is still not disabled. Best effort, logged, never fails the job.
           $sw = [System.Diagnostics.Stopwatch]::StartNew()
-          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, (Join-Path $env:USERPROFILE '.cache'),
-            $env:LOCALAPPDATA, 'C:\Program Files\LLVM', 'C:\Program Files\Microsoft Visual Studio',
-            'C:\Program Files (x86)\Windows Kits') | Where-Object { $_ }
+          $ns = 'root/Microsoft/Windows/Defender'
+          $tSet = [System.Diagnostics.Stopwatch]::StartNew()
+          $setVia = 'cim'
+          try {
+            $r = Invoke-CimMethod -Namespace $ns -ClassName MSFT_MpPreference -MethodName Set -Arguments @{ DisableRealtimeMonitoring = $true } -ErrorAction Stop
+            if ($null -ne $r -and $null -ne $r.ReturnValue -and $r.ReturnValue -ne 0) { throw "ReturnValue=$($r.ReturnValue)" }
+          } catch {
+            Write-Host "Defender real-time off cim failed (fallback): $($_.Exception.Message)"
+            $setVia = 'cmdlet'
+            try { Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop } catch { $setVia = 'failed'; Write-Host "Defender real-time off failed: $($_.Exception.Message)" }
+          }
+          $setMs = $tSet.ElapsedMilliseconds
+          $tStat = [System.Diagnostics.Stopwatch]::StartNew()
+          $statVia = 'cim'
+          $rtp = try {
+            $st = Get-CimInstance -Namespace $ns -ClassName MSFT_MpComputerStatus -ErrorAction Stop
+            if ($null -eq $st -or $null -eq $st.RealTimeProtectionEnabled) { throw 'missing RealTimeProtectionEnabled' }
+            if ($st.RealTimeProtectionEnabled) { 'enabled' } else { 'disabled' }
+          } catch {
+            Write-Host "Defender status cim failed (fallback): $($_.Exception.Message)"
+            $statVia = 'cmdlet'
+            try {
+              $st = Get-MpComputerStatus -ErrorAction Stop
+              if ($null -eq $st -or $null -eq $st.RealTimeProtectionEnabled) { throw 'missing RealTimeProtectionEnabled' }
+              if ($st.RealTimeProtectionEnabled) { 'enabled' } else { 'disabled' }
+            } catch {
+              $statVia = 'failed'
+              "unknown ($($_.Exception.Message))"
+            }
+          }
+          $statMs = $tStat.ElapsedMilliseconds
           $excluded = 0
-          try { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop; $excluded = $paths.Count } catch { Write-Host "Defender exclusions failed: $($_.Exception.Message)" }
-          try { Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop } catch { Write-Host "Defender real-time off failed: $($_.Exception.Message)" }
-          $rtp = try { if ((Get-MpComputerStatus -ErrorAction Stop).RealTimeProtectionEnabled) { 'enabled' } else { 'disabled' } } catch { "unknown ($($_.Exception.Message))" }
-          Write-Host "Defender rtp=$rtp; excluded $excluded dirs; configured in $($sw.ElapsedMilliseconds) ms"
+          $addMs = 0
+          $addVia = 'skipped'
+          if ($rtp -ne 'disabled') {
+            $paths = [string[]]@(@($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, (Join-Path $env:USERPROFILE '.cache'),
+              $env:LOCALAPPDATA, 'C:\Program Files\LLVM', 'C:\Program Files\Microsoft Visual Studio',
+              'C:\Program Files (x86)\Windows Kits') | Where-Object { $_ })
+            $tAdd = [System.Diagnostics.Stopwatch]::StartNew()
+            $addVia = 'cim'
+            try {
+              $r = Invoke-CimMethod -Namespace $ns -ClassName MSFT_MpPreference -MethodName Add -Arguments @{ ExclusionPath = $paths } -ErrorAction Stop
+              if ($null -ne $r -and $null -ne $r.ReturnValue -and $r.ReturnValue -ne 0) { throw "ReturnValue=$($r.ReturnValue)" }
+              $excluded = $paths.Count
+            } catch {
+              Write-Host "Defender exclusions cim failed (fallback): $($_.Exception.Message)"
+              $addVia = 'cmdlet'
+              try {
+                Add-MpPreference -ExclusionPath $paths -ErrorAction Stop
+                $excluded = $paths.Count
+              } catch {
+                $addVia = 'failed'
+                Write-Host "Defender exclusions failed: $($_.Exception.Message)"
+              }
+            }
+            $addMs = $tAdd.ElapsedMilliseconds
+          }
+          Write-Host "Defender rtp=$rtp; excluded $excluded dirs; configured in $($sw.ElapsedMilliseconds) ms (set=$setVia/${setMs}ms status=$statVia/${statMs}ms add=$addVia/${addMs}ms)"
           $os = if ($env:ImageOS) { $env:ImageOS } else { 'windows' }
           $ver = if ($env:ImageVersion) { $env:ImageVersion } else { 'unknown' }
           $fp = ("$os-$ver" -replace '[^A-Za-z0-9._-]', '-')
@@ -582,23 +735,68 @@ jobs:
           $epoch = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
           "JOB_START_EPOCH=$epoch" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           # Throwaway runner: Defender's real-time scan sits in every file the checkout, cache restore/save and
-          # compilers write and in every test .exe start. Exclude the build, cache and toolchain trees and turn the
-          # scan off; best effort, logged, never fails the job.
+          # compilers write and in every test .exe start. Call native CimCmdlets directly to avoid loading the
+          # Defender CDXML/WinCompat module on pwsh, turn real-time monitoring off first, and only add path
+          # exclusions if it is still not disabled. Best effort, logged, never fails the job.
           $sw = [System.Diagnostics.Stopwatch]::StartNew()
-          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, (Join-Path $env:USERPROFILE '.cache'),
-            $env:LOCALAPPDATA, 'C:\Program Files\LLVM', 'C:\Program Files\Microsoft Visual Studio',
-            'C:\Program Files (x86)\Windows Kits') | Where-Object { $_ }
-          $excluded = 0
-          $tAdd = [System.Diagnostics.Stopwatch]::StartNew()
-          try { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop; $excluded = $paths.Count } catch { Write-Host "Defender exclusions failed: $($_.Exception.Message)" }
-          $addMs = $tAdd.ElapsedMilliseconds
+          $ns = 'root/Microsoft/Windows/Defender'
           $tSet = [System.Diagnostics.Stopwatch]::StartNew()
-          try { Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop } catch { Write-Host "Defender real-time off failed: $($_.Exception.Message)" }
+          $setVia = 'cim'
+          try {
+            $r = Invoke-CimMethod -Namespace $ns -ClassName MSFT_MpPreference -MethodName Set -Arguments @{ DisableRealtimeMonitoring = $true } -ErrorAction Stop
+            if ($null -ne $r -and $null -ne $r.ReturnValue -and $r.ReturnValue -ne 0) { throw "ReturnValue=$($r.ReturnValue)" }
+          } catch {
+            Write-Host "Defender real-time off cim failed (fallback): $($_.Exception.Message)"
+            $setVia = 'cmdlet'
+            try { Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop } catch { $setVia = 'failed'; Write-Host "Defender real-time off failed: $($_.Exception.Message)" }
+          }
           $setMs = $tSet.ElapsedMilliseconds
           $tStat = [System.Diagnostics.Stopwatch]::StartNew()
-          $rtp = try { if ((Get-MpComputerStatus -ErrorAction Stop).RealTimeProtectionEnabled) { 'enabled' } else { 'disabled' } } catch { "unknown ($($_.Exception.Message))" }
+          $statVia = 'cim'
+          $rtp = try {
+            $st = Get-CimInstance -Namespace $ns -ClassName MSFT_MpComputerStatus -ErrorAction Stop
+            if ($null -eq $st -or $null -eq $st.RealTimeProtectionEnabled) { throw 'missing RealTimeProtectionEnabled' }
+            if ($st.RealTimeProtectionEnabled) { 'enabled' } else { 'disabled' }
+          } catch {
+            Write-Host "Defender status cim failed (fallback): $($_.Exception.Message)"
+            $statVia = 'cmdlet'
+            try {
+              $st = Get-MpComputerStatus -ErrorAction Stop
+              if ($null -eq $st -or $null -eq $st.RealTimeProtectionEnabled) { throw 'missing RealTimeProtectionEnabled' }
+              if ($st.RealTimeProtectionEnabled) { 'enabled' } else { 'disabled' }
+            } catch {
+              $statVia = 'failed'
+              "unknown ($($_.Exception.Message))"
+            }
+          }
           $statMs = $tStat.ElapsedMilliseconds
-          Write-Host "Defender rtp=$rtp; excluded $excluded dirs; configured in $($sw.ElapsedMilliseconds) ms (add_ms=$addMs set_ms=$setMs status_ms=$statMs)"
+          $excluded = 0
+          $addMs = 0
+          $addVia = 'skipped'
+          if ($rtp -ne 'disabled') {
+            $paths = [string[]]@(@($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, (Join-Path $env:USERPROFILE '.cache'),
+              $env:LOCALAPPDATA, 'C:\Program Files\LLVM', 'C:\Program Files\Microsoft Visual Studio',
+              'C:\Program Files (x86)\Windows Kits') | Where-Object { $_ })
+            $tAdd = [System.Diagnostics.Stopwatch]::StartNew()
+            $addVia = 'cim'
+            try {
+              $r = Invoke-CimMethod -Namespace $ns -ClassName MSFT_MpPreference -MethodName Add -Arguments @{ ExclusionPath = $paths } -ErrorAction Stop
+              if ($null -ne $r -and $null -ne $r.ReturnValue -and $r.ReturnValue -ne 0) { throw "ReturnValue=$($r.ReturnValue)" }
+              $excluded = $paths.Count
+            } catch {
+              Write-Host "Defender exclusions cim failed (fallback): $($_.Exception.Message)"
+              $addVia = 'cmdlet'
+              try {
+                Add-MpPreference -ExclusionPath $paths -ErrorAction Stop
+                $excluded = $paths.Count
+              } catch {
+                $addVia = 'failed'
+                Write-Host "Defender exclusions failed: $($_.Exception.Message)"
+              }
+            }
+            $addMs = $tAdd.ElapsedMilliseconds
+          }
+          Write-Host "Defender rtp=$rtp; excluded $excluded dirs; configured in $($sw.ElapsedMilliseconds) ms (set=$setVia/${setMs}ms status=$statVia/${statMs}ms add=$addVia/${addMs}ms)"
 
       - name: Checkout invar
         env:
