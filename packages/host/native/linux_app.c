@@ -2442,9 +2442,12 @@ static void primary_place_keep(int quitting);
 typedef struct {
   MbPlaceRect bounds, work, anchor;
   int has_anchor;
+  int saved_matched;
   double margin_w, margin_h;
 } LinuxPlaceTarget;
 static int linux_place_target(int back, int at_cursor, int from_wid, LinuxPlaceTarget *t);
+static int linux_place_target_saved(const WinSlot *o, int at_cursor, int restore_screen, int fallback_w,
+                                    int fallback_h, LinuxPlaceTarget *t);
 static void linux_hold_least(WinSlot *o, const MbPlaceRect *area);
 static void linux_place_track_frame(WinSlot *o);
 // The host's check of a window it placed (linux_place_verify) called off: the app places the window itself.
@@ -3079,9 +3082,82 @@ static int linux_place_target(int back, int at_cursor, int from_wid, LinuxPlaceT
   linux_place_margin_any(anchor >= 0 ? anchor : 0, &t->margin_w, &t->margin_h);
   return 1;
 }
+
+static int linux_place_target_saved(const WinSlot *o, int at_cursor, int restore_screen, int fallback_w,
+                                    int fallback_h, LinuxPlaceTarget *t) {
+  memset(t, 0, sizeof *t);
+  if (!o || at_cursor || !restore_screen || !mb_role_set(&o->size_role) || role_same(o)) return 0;
+  GdkDisplay *disp = gdk_display_get_default();
+  if (!disp || !GDK_IS_X11_DISPLAY(disp)) return 0;
+  int px = 0, py = 0, fw = 0, fh = 0;
+  if (!mb_linux_places_find_role_frame(&places_kept, o->size_role.key, &px, &py, &fw, &fh)) return 0;
+  double margin_w = 0.0, margin_h = 0.0;
+  linux_place_margin_any(0, &margin_w, &margin_h);
+  int decorated = !o->panel && !o->borderless;
+  double mw = decorated ? margin_w : 0.0, mh = decorated ? margin_h : 0.0;
+  MbPlaceRect saved_was;
+  if (fw > 0 && fh > 0) {
+    saved_was = (MbPlaceRect){(double)px, (double)py, (double)fw, (double)fh};
+  } else {
+    int cw = fallback_w, ch = fallback_h;
+    int at = mb_role_index(&roles_kept, &o->size_role);
+    if (at >= 0 && mb_role_valid(roles_kept.sizes[at].w, roles_kept.sizes[at].h)) {
+      cw = roles_kept.sizes[at].w;
+      ch = roles_kept.sizes[at].h;
+    }
+    if (cw <= 0 || ch <= 0) return 0;
+    saved_was = (MbPlaceRect){(double)px, (double)py, (double)cw + mw, (double)ch + mh};
+  }
+  GListModel *ms = gdk_display_get_monitors(disp);
+  if (!ms) return 0;
+  guint n_items = g_list_model_get_n_items(ms);
+  if (n_items == 0 || n_items > (guint)G_MAXINT) return 0;
+  MbPlaceRect stack_b[16], stack_w[16];
+  MbPlaceRect *bounds = n_items <= 16 ? stack_b : (MbPlaceRect *)g_try_malloc_n(n_items, sizeof *bounds);
+  MbPlaceRect *works = n_items <= 16 ? stack_w : (MbPlaceRect *)g_try_malloc_n(n_items, sizeof *works);
+  if (!bounds || !works) {
+    if (bounds && bounds != stack_b) g_free(bounds);
+    if (works && works != stack_w) g_free(works);
+    return 0;
+  }
+  int count = 0;
+  for (guint i = 0; i < n_items; i++) {
+    GdkMonitor *mon = GDK_MONITOR(g_list_model_get_item(ms, i));
+    if (!mon) continue;
+    GdkRectangle b, wk;
+    if (mb_linux_monitor_rect(mon, 0, &b) && mb_linux_monitor_rect(mon, 1, &wk)) {
+      bounds[count] = (MbPlaceRect){b.x, b.y, b.width, b.height};
+      works[count] = (MbPlaceRect){wk.x, wk.y, wk.width, wk.height};
+      count++;
+    }
+    g_object_unref(mon);
+  }
+  int matched = 0;
+  int idx = mb_place_pick_secondary_screen(at_cursor, restore_screen, 0, 1, saved_was, bounds, works, count, -1,
+                                           &matched);
+  int ok = 0;
+  if (matched && idx >= 0 && idx < count) {
+    t->bounds = bounds[idx];
+    t->work = works[idx];
+    t->has_anchor = 0;
+    t->saved_matched = 1;
+    t->margin_w = margin_w;
+    t->margin_h = margin_h;
+    ok = 1;
+  }
+  if (bounds != stack_b) g_free(bounds);
+  if (works != stack_w) g_free(works);
+  return ok;
+}
 #else
 static int linux_place_target(int back, int at_cursor, int from_wid, LinuxPlaceTarget *t) {
   (void)back, (void)at_cursor, (void)from_wid;
+  memset(t, 0, sizeof *t);
+  return 0;
+}
+static int linux_place_target_saved(const WinSlot *o, int at_cursor, int restore_screen, int fallback_w,
+                                    int fallback_h, LinuxPlaceTarget *t) {
+  (void)o, (void)at_cursor, (void)restore_screen, (void)fallback_w, (void)fallback_h;
   memset(t, 0, sizeof *t);
   return 0;
 }
@@ -3454,6 +3530,7 @@ static void role_place_on(WinSlot *o, int wid, const LinuxPlaceTarget *t, int be
     in.saved_was = saved_was && mb_place_rect_ok(*saved_was)
                        ? *saved_was
                        : (MbPlaceRect){saved->x, saved->y, saved->w + margin_w, saved->h + margin_h};
+    in.saved_matched = t->saved_matched;
   }
   if (beside_ok && t->has_anchor) in.has_anchor = 1, in.anchor = t->anchor;
   MbPlaceRect at;
@@ -3615,6 +3692,8 @@ static int win_open(moonbit_string_t what) {
   int place_given = isfinite(spec_x) || isfinite(spec_y);
   const jv *at_cursor_v = jget(&spec, "atCursor");
   int at_cursor = at_cursor_v && at_cursor_v->kind == 't';
+  const jv *rs_v = jget(&spec, "restoreScreen");
+  int restore_screen = rs_v && rs_v->kind == 't';
   const jv *from_v = jget(&spec, "fromWindow");
   int from_wid = from_v && from_v->kind == 'n' ? mb_place_from_wid(jnum(&spec, "fromWindow", -1.0)) : -1;
   mb_role_init(&o->size_role, jtext(&spec, "role"), panel, borderless, isfinite(spec_x) || isfinite(spec_y));
@@ -3644,7 +3723,9 @@ static int win_open(moonbit_string_t what) {
   win_parts();
   // (where it opens, X11: the target monitor first, its size held to that monitor, then its place: window_place.h)
   LinuxPlaceTarget target;
-  int placing = !place_given && linux_place_target(back, at_cursor, from_wid, &target);
+  int placing = !place_given &&
+                (linux_place_target_saved(o, at_cursor, restore_screen, w, h, &target) ||
+                 linux_place_target(back, at_cursor, from_wid, &target));
   MbPlaceRect inner = {0, 0, 0, 0}, saved = {0, 0, 0, 0}, saved_was = {0, 0, 0, 0};
   if (placing) {
     inner = target.work;

@@ -6611,6 +6611,75 @@ static int win_open_overlay(NSDictionary *spec) {
   return wid;
 }
 
+static BOOL mac_spec_strict_bool(id val) {
+  return [val isKindOfClass:NSNumber.class] &&
+         CFGetTypeID((__bridge CFTypeRef)val) == CFBooleanGetTypeID() &&
+         [val boolValue];
+}
+
+static int mac_secondary_pick_target_with_screens(BOOL at_cursor, BOOL restore_screen, BOOL has_same,
+                                                  BOOL has_saved, NSRect saved,
+                                                  const MbPlaceRect *bounds, const MbPlaceRect *works, int n,
+                                                  int default_idx, BOOL *out_saved_matched) {
+  int matched = 0;
+  int idx = mb_place_pick_secondary_screen(at_cursor ? 1 : 0, restore_screen ? 1 : 0, has_same ? 1 : 0,
+                                           has_saved ? 1 : 0, mac_place_rect(saved), bounds, works, n,
+                                           default_idx, &matched);
+  if (out_saved_matched) *out_saved_matched = matched != 0;
+  return idx;
+}
+
+static int mac_secondary_place_with_screens(NSWindow *w, NSString *role, BOOL panel, BOOL borderless,
+                                            BOOL at_cursor, BOOL restore_screen, MBWinSlot *same,
+                                            BOOL has_saved, NSRect saved, MBWinSlot *near_same, NSWindow *anchor,
+                                            int wid, double min_w, double min_h,
+                                            const MbPlaceRect *bounds, const MbPlaceRect *works, int n,
+                                            int default_idx, int *out_screen, BOOL *out_saved_matched) {
+  BOOL allow_saved = !panel && !borderless;
+  BOOL eff_restore = allow_saved && restore_screen;
+  BOOL eff_has_saved = allow_saved && role.length > 0 && !same && has_saved;
+  BOOL saved_matched = NO;
+  int idx = mac_secondary_pick_target_with_screens(at_cursor, eff_restore, same != nil, eff_has_saved, saved,
+                                                   bounds, works, n, default_idx, &saved_matched);
+  if (out_saved_matched) *out_saved_matched = saved_matched;
+  if (out_screen) *out_screen = idx;
+  if (idx < 0 || idx >= n || !bounds) return 0;
+  MbPlaceRect target_bounds = bounds[idx];
+  MbPlaceRect target_work = (works && mb_place_rect_ok_finite(works[idx])) ? works[idx] : target_bounds;
+  BOOL has_work = mb_place_rect_ok_finite(target_work);
+  NSRect work_ns = NSMakeRect(target_work.x, target_work.y, target_work.w, target_work.h);
+  if (saved_matched) anchor = nil;
+  if (role.length && allow_saved) role_least_in_work(w, NSMakeSize(min_w, min_h), work_ns, has_work);
+  MbPlaceIn in = {0};
+  in.bounds = target_bounds;
+  in.work = target_work;
+  in.y_up = 1;
+  in.same_step = 28;
+  in.anchor_step = mb_place_anchor_step(wid, 1.0);
+  if (same && !NSIsEmptyRect(same.normalFrame)) [w setContentSize:same.normalContentSize];
+  mb_place_pick_size(0, 0, 0, eff_has_saved, saved.size.width, saved.size.height, w.frame.size.width,
+                     w.frame.size.height, &in.want_w, &in.want_h);
+  in.least_w = w.minSize.width;
+  in.least_h = w.minSize.height;
+  if (near_same && allow_saved) {
+    in.has_same = 1;
+    in.same = mac_place_rect(NSIsEmptyRect(near_same.normalFrame) ? near_same.win.frame : near_same.normalFrame);
+  }
+  in.has_saved = eff_has_saved ? 1 : 0;
+  in.saved = mac_place_rect(saved);
+  in.saved_matched = (eff_has_saved && saved_matched) ? 1 : 0;
+  // (a panel or a borderless window: centred on the screen, as ever, now the target's)
+  if (anchor && allow_saved && !saved_matched && !at_cursor) {
+    in.has_anchor = 1;
+    in.anchor = mac_place_rect(anchor.frame);
+  }
+  MbPlaceRect at;
+  int how = mb_place_window(&in, &at);
+  [w setFrame:NSMakeRect(round(at.x), round(at.y), at.w, at.h) display:NO];
+  if (role.length && allow_saved) role_fit_in_work(w, NSMakeSize(min_w, min_h), work_ns, has_work);
+  return how;
+}
+
 static int win_open(NSString *what) {
   if (!win_slots || win_slots.count >= MB_WINS) return 0;
   NSDictionary *spec = nil;
@@ -6641,6 +6710,7 @@ static int win_open(NSString *what) {
   BOOL keep_warm = [spec[@"keepWarm"] isEqual:@YES];
   BOOL want_visible = ![spec[@"visible"] isEqual:@NO];
   BOOL at_cursor = [spec[@"atCursor"] isEqual:@YES];
+  BOOL restore_screen = mac_spec_strict_bool(spec[@"restoreScreen"]);
   int from_wid = [spec[@"fromWindow"] isKindOfClass:NSNumber.class] && ![spec[@"fromWindow"] isKindOfClass:[@YES class]]
                      ? mb_place_from_wid([spec[@"fromWindow"] doubleValue])
                      : -1;
@@ -6761,39 +6831,71 @@ static int win_open(NSString *what) {
   } else if (!(mac_screen_at_cursor() ?: NSScreen.screens.firstObject)) {
     [w center];
   } else {
-    // The screen it opens on: the window the app acts from's, else (in the background, asked for the pointer's, or
-    // none to act from) the pointer's. Nothing of another screen's but a size: mac_place_anchor, window_place.h.
-    NSWindow *anchor = at_cursor ? nil : mac_place_anchor(from_wid);
-    NSScreen *target = anchor ? anchor.screen : (at_cursor ? mac_screen_at_cursor() : mac_place_fallback_screen());
-    if (role.length) role_least(w, NSMakeSize(min_w, min_h), target);
-    MbPlaceIn in = {0};
-    in.bounds = mac_place_rect(target.frame);
-    in.work = mac_place_rect(target.visibleFrame);
-    in.y_up = 1;
-    in.same_step = 28;
-    in.anchor_step = mb_place_anchor_step(wid, 1.0);
+    // The screen it opens on: with restoreScreen (ordinary role window, no live sibling, not atCursor), the online
+    // screen holding its saved frame; else the window the app acts from's, else the pointer's. Nothing of another
+    // screen's but a size: mac_place_anchor, window_place.h.
     NSRect saved = NSZeroRect;
     BOOL has_saved = role.length && !same && role_persistent() && mac_role_saved_frame(role, &saved);
-    if (same && !NSIsEmptyRect(same.normalFrame)) [w setContentSize:same.normalContentSize];
-    mb_place_pick_size(0, 0, 0, has_saved, saved.size.width, saved.size.height, w.frame.size.width,
-                       w.frame.size.height, &in.want_w, &in.want_h);
-    in.least_w = w.minSize.width, in.least_h = w.minSize.height;
-    MBWinSlot *near_same = (panel || borderless) ? nil : role_same_on(role, target, slot);
-    if (near_same) {
-      in.has_same = 1;
-      in.same = mac_place_rect(NSIsEmptyRect(near_same.normalFrame) ? near_same.win.frame : near_same.normalFrame);
+    NSArray<NSScreen *> *screens = NSScreen.screens;
+    NSUInteger sn = screens.count;
+    int count = sn <= (NSUInteger)INT_MAX ? (int)sn : 0;
+    MbPlaceRect stack_b[16];
+    MbPlaceRect stack_w[16];
+    MbPlaceRect *bounds = NULL;
+    MbPlaceRect *works = NULL;
+    if (count > 0) {
+      bounds = count <= 16 ? stack_b : (MbPlaceRect *)malloc((size_t)count * sizeof(MbPlaceRect));
+      works = count <= 16 ? stack_w : (MbPlaceRect *)malloc((size_t)count * sizeof(MbPlaceRect));
+      if (!bounds || !works) {
+        if (bounds && bounds != stack_b) free(bounds);
+        if (works && works != stack_w) free(works);
+        bounds = NULL;
+        works = NULL;
+        count = 0;
+      } else {
+        for (int i = 0; i < count; i++) {
+          bounds[i] = mac_place_rect(screens[(NSUInteger)i].frame);
+          works[i] = mac_place_rect(screens[(NSUInteger)i].visibleFrame);
+        }
+      }
     }
-    in.has_saved = has_saved;
-    in.saved = mac_place_rect(saved);
-    // (a panel or a borderless window: centred on the screen, as ever, now the target's)
-    if (anchor && !panel && !borderless && anchor.screen == target) {
-      in.has_anchor = 1;
-      in.anchor = mac_place_rect(anchor.frame);
+    BOOL saved_matched = NO;
+    int picked = count > 0 ? mac_secondary_pick_target_with_screens(at_cursor, restore_screen, same != nil, has_saved,
+                                                                    saved, bounds, works, count, -1, &saved_matched)
+                           : -1;
+    NSWindow *anchor = nil;
+    NSScreen *target = nil;
+    int target_idx = -1;
+    if (saved_matched && picked >= 0 && picked < count) {
+      target = screens[(NSUInteger)picked];
+      target_idx = picked;
+    } else {
+      anchor = at_cursor ? nil : mac_place_anchor(from_wid);
+      target = anchor ? anchor.screen : (at_cursor ? mac_screen_at_cursor() : mac_place_fallback_screen());
+      if (target && count > 0) {
+        NSUInteger idx = [screens indexOfObjectIdenticalTo:target];
+        if (idx != NSNotFound && idx < (NSUInteger)count) target_idx = (int)idx;
+      }
     }
-    MbPlaceRect at;
-    mb_place_window(&in, &at);
-    [w setFrame:NSMakeRect(round(at.x), round(at.y), at.w, at.h) display:NO];
-    if (role.length) role_fit(w, NSMakeSize(min_w, min_h), target);
+    if (!target) {
+      [w center];
+    } else {
+      MBWinSlot *near_same = (panel || borderless || saved_matched) ? nil : role_same_on(role, target, slot);
+      NSWindow *anchor_for_place = (!saved_matched && anchor && anchor.screen == target) ? anchor : nil;
+      if (target_idx >= 0 && target_idx < count) {
+        mac_secondary_place_with_screens(w, role, panel, borderless, at_cursor, restore_screen, same, has_saved,
+                                         saved, near_same, anchor_for_place, wid, min_w, min_h, bounds, works, count,
+                                         target_idx, NULL, NULL);
+      } else {
+        MbPlaceRect one_b = mac_place_rect(target.frame);
+        MbPlaceRect one_w = mac_place_rect(target.visibleFrame);
+        mac_secondary_place_with_screens(w, role, panel, borderless, at_cursor, NO, same, has_saved, saved,
+                                         near_same, anchor_for_place, wid, min_w, min_h, &one_b, &one_w, 1, 0,
+                                         NULL, NULL);
+      }
+    }
+    if (bounds && bounds != stack_b) free(bounds);
+    if (works && works != stack_w) free(works);
   }
   slot.observers = [NSMutableArray new];
   if (role.length) {

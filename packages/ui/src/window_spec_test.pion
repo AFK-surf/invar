@@ -53,3 +53,17 @@ test "WindowSpec says fromWindow only when it names a window" {
   let both = WindowSpec::new(at_cursor=true, from_window=1).to_json_string()
   debug_assert(both == "{\"atCursor\":true,\"fromWindow\":1}", "atCursor and fromWindow: " + both)
 }
+
+test "WindowSpec says restoreScreen only when true" {
+  debug_assert(!WindowSpec::new().restore_screen, "restore_screen defaults to false")
+  debug_assert(WindowSpec::new(restore_screen=false).to_json_string() == "{}", "omit restoreScreen false")
+  debug_assert(!WindowSpec::new(role="viewer").to_json_string().contains("restoreScreen"), "no restoreScreen by default")
+  let only = WindowSpec::new(restore_screen=true)
+  debug_assert(only.restore_screen, "restore_screen kept")
+  debug_assert(only.to_json_string() == "{\"restoreScreen\":true}", "restoreScreen alone: " + only.to_json_string())
+  let combo = WindowSpec::new(role="viewer", at_cursor=true, from_window=2, restore_screen=true).to_json_string()
+  debug_assert(
+    combo == "{\"role\":\"viewer\",\"atCursor\":true,\"fromWindow\":2,\"restoreScreen\":true}",
+    "restoreScreen with role/atCursor/fromWindow: " + combo,
+  )
+}
