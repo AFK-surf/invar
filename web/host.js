@@ -251,6 +251,242 @@
   // The display's frame as the quickest of the run's frames tell it: a missed turn or a late wake, which displayFrame
   // follows, hardly moves it (glyphAheadAfterFrame's allowance: no longer for the page running late).
   let framePeriod = 1000 / 60;
+  // Chrome on Android gives a page's main thread 60 frames a second at most, whatever the display's (its
+  // kThrottleMainFrameTo60Hz), but while a finger moves. A page the browser scrolls does not feel it; this one draws its
+  // own scrolling, so all that moves by itself, a flick gliding on first, went at half a 120 Hz display's frames.
+  // A worker's frames are not held back, nor is a canvas whose control was handed over, which gives the display its
+  // pictures itself rather than with the page's next frame: so there the frames are asked of a worker (pageFrame) and
+  // the canvas drawn is the one handed over (surfaceOf).
+  // A finger's moves are told the page once a frame of its own, so there they are taken as they happen instead and
+  // placed at each frame's own time (fingersDue).
+  // Every browser built on Chromium there is taken so (Edge, Opera, Samsung Internet); a WebView is not held back.
+  // INVAR_FRAME_WORKER: 0 for never, 1 for wherever it can be had.
+  const FRAME_WORKER = (() => {
+    const said = H.env('INVAR_FRAME_WORKER');
+    if (said === '0' || shotAt !== -1 || typeof Worker !== 'function' || typeof Blob !== 'function' ||
+        typeof HTMLCanvasElement !== 'function' || !HTMLCanvasElement.prototype.transferControlToOffscreen) return false;
+    if (said === '1') return true;
+    const ua = String((typeof navigator !== 'undefined' && navigator.userAgent) || '');
+    return /android/i.test(ua) && /chrome\/\d/i.test(ua) && !/; wv\)/.test(ua);
+  })();
+  // (its frames run on a little after the last one asked for: one asked for late in a frame is had at the next, not a
+  // turn after)
+  function frameWorkerMain() {
+    let want = 0, on = false, left = 0;
+    const turn = (ts) => {
+      if (want) {
+        const ask = want;
+        want = 0;
+        left = 12;
+        postMessage([ask, performance.timeOrigin + ts]);
+      } else if (--left <= 0) {
+        on = false;
+        return;
+      }
+      requestAnimationFrame(turn);
+    };
+    onmessage = ({ data }) => {
+      want = data;
+      if (on) return;
+      on = true;
+      left = 12;
+      requestAnimationFrame(turn);
+    };
+  }
+  let frameWorker = null;       // (false: none to be had, or given up)
+  let frameWorkerTold = false;  // it has answered since the page was last shown: until then the page's frames are asked too
+  let frameAsks = [], frameAskNext = 1, frameAskRaf = 0;
+  let frameAsked = 0, frameAskCount = 0;  // the ask out, by its number (0: none)
+  // A worker gone quiet stops nothing: an ask still out after FRAME_ASK_MS is asked of the page too, as every one is
+  // from then until the worker answers again. (One timer looks now and then: none is set for each frame.)
+  const FRAME_ASK_MS = 150;
+  let frameAskTimer = 0, frameAskedAt = 0;
+  function frameAskWatched(ms = FRAME_ASK_MS) {
+    if (frameAskTimer) return;
+    frameAskTimer = setTimeout(() => {
+      frameAskTimer = 0;
+      if (!frameAsked || !frameWorker) return;
+      const left = frameAskedAt + FRAME_ASK_MS - performance.now();
+      if (left > 0) return frameAskWatched(left);
+      frameWorkerTold = false;
+      frameAsksByPage();
+    }, ms);
+  }
+  function frameAsksDue(ts) {
+    if (frameAskRaf) { cancelAnimationFrame(frameAskRaf); frameAskRaf = 0; }
+    frameAsked = 0;
+    fingersDue(ts);
+    // (what the moves asked for just now too: drawn with them)
+    const due = frameAsks;
+    frameAsks = [];
+    for (const a of due) if (a.f && !stopped) a.f(ts);
+  }
+  function frameAsksByPage() {
+    if (!frameAskRaf) frameAskRaf = requestAnimationFrame((ts) => { frameAskRaf = 0; frameAsksDue(ts); });
+  }
+  function frameAsk() {
+    if (frameAsked || !frameWorker) return;
+    frameAsked = ++frameAskCount;
+    frameAskedAt = performance.now();
+    try {
+      frameWorker.postMessage(frameAsked);
+    } catch {
+      frameWorkerFailed();
+      return;
+    }
+    if (!frameWorkerTold) frameAsksByPage();
+    else frameAskWatched();
+  }
+  function frameWorkerEnd() {
+    fingers.clear();
+    frameAsked = 0;  // (none is out: the page shown or hidden after asks nothing anew)
+    if (frameAskTimer) { clearTimeout(frameAskTimer); frameAskTimer = 0; }
+    if (frameWorker) frameWorker.terminate();
+    frameWorker = false;
+  }
+  function frameWorkerFailed() {
+    fingersTold(true);
+    frameWorkerEnd();
+    if (frameAsks.length && !stopped) frameAsksByPage();
+  }
+  function frameWorkerReady() {
+    if (frameWorker !== null) return !!frameWorker;
+    frameWorker = false;
+    try {
+      const url = URL.createObjectURL(new Blob([`(${frameWorkerMain})()`], { type: 'text/javascript' }));
+      try { frameWorker = new Worker(url); } finally { URL.revokeObjectURL(url); }
+      frameWorker.onerror = (e) => {
+        if (e.preventDefault) e.preventDefault();
+        frameWorkerFailed();
+      };
+      frameWorker.onmessage = ({ data }) => {
+        // (its answer to an ask the page's own frame has met, or from before the page was shown again, says nothing of
+        // the one out now, nor that it answers still)
+        if (data[0] !== frameAsked) return;
+        frameWorkerTold = true;
+        frameAsksDue(data[1] - performance.timeOrigin);
+      };
+      document.addEventListener('visibilitychange', () => {
+        frameWorkerTold = false;
+        // (a finger lifted while it is hidden may never be told of; one still down is taken up again as it moves)
+        if (document.visibilityState === 'hidden') { fingersTold(true); fingers.clear(); }
+        if (frameAsked) { frameAsked = 0; frameAsk(); }
+      });
+    } catch {
+      frameWorker = false;
+    }
+    return !!frameWorker;
+  }
+  // requestAnimationFrame for the page's window, at the display's own rate; cancelPageFrame takes it back.
+  function pageFrame(f) {
+    if (!FRAME_WORKER || !frameWorkerReady()) return requestAnimationFrame(f);
+    const id = -frameAskNext++;
+    frameAsks.push({ id, f });
+    frameAsk();
+    return id;
+  }
+  function cancelPageFrame(id) {
+    if (id > 0) cancelAnimationFrame(id);
+    else for (const a of frameAsks) if (a.id === id) a.f = null;
+  }
+  // The fingers whose moves are taken as they happen (pointerrawupdate): by pointer id, `last` and `before` the newest
+  // two samples passed, `next` those since, `said` the time the app was last told a place for. Samples come at the
+  // screen's own rate, not a frame's: told as they are, some frames move by one and some by two. So each frame is told
+  // the place at one same moment before it, between the samples either side of it, or a little past the newest, as
+  // Android's own views and the browser's pointermove have it (their 5 ms before the frame, at most 8 past a sample).
+  const fingers = new Map();
+  const FINGER_BEFORE_MS = 5, FINGER_PAST_MS = 8;
+  let fingersSaidAt = -1;  // the latest time told of any finger: nothing told after is told as before it (ptr)
+  function fingerSample(e) {
+    const f = fingers.get(e.pointerId);
+    if (!f) return;
+    const list = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : null;
+    const view = evWin(e);
+    for (const c of list && list.length > 0 ? list : [e]) {
+      // (each after the one before, whatever it says)
+      const t = Math.max(c.timeStamp > 0 ? c.timeStamp : e.timeStamp, f.newest + 0.01);
+      f.newest = t;
+      f.next.push({ clientX: c.clientX, clientY: c.clientY, timeStamp: t, view });
+    }
+    frameAsk();
+  }
+  function fingersDue(ts) {
+    const at = ts - FINGER_BEFORE_MS, tell = [];
+    let more = false;
+    for (const [id, f] of fingers) {
+      const had = tell.length, fresh = f.next.length > 0;
+      while (f.next.length > 0 && f.next[0].timeStamp <= at) {
+        f.before = f.last;
+        f.last = f.next.shift();
+        if (f.last.timeStamp > f.said) tell.push({ id, f, e: f.last });
+      }
+      const a = f.next.length > 0 ? f.last : f.before, b = f.next.length > 0 ? f.next[0] : f.last;
+      const span = a && b ? b.timeStamp - a.timeStamp : 0;
+      let to = null;
+      if (span >= 2 && span <= 20 && (f.next.length > 0 || fresh)) {
+        const t = Math.min(at, b.timeStamp + Math.min(span / 2, FINGER_PAST_MS)), k = (t - a.timeStamp) / span;
+        to = { clientX: a.clientX + (b.clientX - a.clientX) * k, clientY: a.clientY + (b.clientY - a.clientY) * k,
+          timeStamp: t, view: b.view };
+      } else if (f.past) {
+        // (no sample since the one it was placed past: it rests where that was)
+        to = { ...f.last, timeStamp: at };
+      }
+      if (to && to.timeStamp > (tell.length > had ? f.last.timeStamp : f.said)) tell.push({ id, f, e: to });
+      f.past = !!to && fresh && f.next.length === 0 && to.timeStamp > f.last.timeStamp;
+      more = more || f.next.length > 0 || f.past;
+    }
+    fingersTell(tell);
+    if (more) frameAsk();
+  }
+  // Tells the app of `tell`, the moves of one finger or more, in the order they were made. (The app may end itself, or
+  // the fingers be called off, by any of them.)
+  function fingersTell(tell) {
+    const last = new Map();
+    for (const m of tell) last.set(m.id, m);
+    tell.sort((a, b) => a.e.timeStamp - b.e.timeStamp);
+    for (const m of tell) {
+      if (fingers.get(m.id) !== m.f) continue;
+      m.f.said = m.e.timeStamp;
+      // 14 records a move with more samples to come. Only the last (11) settles layout.
+      ptr(last.get(m.id) === m ? 11 : 14, m.e, m.id);
+    }
+  }
+  // What is still to be told of them, before what comes after it (a finger down, up or called off), and with `rest`
+  // those placed past their newest sample brought back to it. They are the page's window's: nothing in one beside it
+  // tells them.
+  function fingersTold(rest = false) {
+    if (winActive !== 0) return;
+    const tell = [];
+    for (const [id, f] of fingers) {
+      const had = tell.length;
+      for (const e of f.next) if (e.timeStamp > f.said) tell.push({ id, f, e });
+      if (f.next.length > 0) { f.before = null; f.last = f.next[f.next.length - 1]; f.next = []; }
+      // (one placed past its newest sample, and none since: its next frame still brings it back)
+      if (tell.length > had) f.past = false;
+      else if (rest && f.past) tell.push({ id, f, e: { ...f.last, timeStamp: f.said } });
+    }
+    fingersTell(tell);
+  }
+  // What the canvas `el` is drawn through: itself, or its control handed over (above). The page goes on reading and
+  // setting the size on the element, whose own no longer says or sets anything.
+  const surfaces = new WeakMap();
+  function surfaceOf(el) {
+    let s = surfaces.get(el);
+    if (s) return s;
+    s = el;
+    // (handed over for good: only where its size can be made to say the other's)
+    const sides = ['width', 'height'];
+    if (FRAME_WORKER && winActive === 0 && Object.isExtensible(el) &&
+        sides.every((side) => (Object.getOwnPropertyDescriptor(el, side) || { configurable: true }).configurable)) {
+      try { s = el.transferControlToOffscreen(); } catch { s = el; }
+      const to = s;
+      if (to !== el) for (const side of sides) {
+        Object.defineProperty(el, side, { configurable: true, get: () => to[side], set: (v) => { to[side] = v; } });
+      }
+    }
+    surfaces.set(el, s);
+    return s;
+  }
   function tick(rafTs) {
     const entered = performance.now();
     pending = false;
@@ -330,7 +566,8 @@
     for (const v of views.values()) if (v.kind === 6) { v.camGen++; camStop(v); }
     if (typeof destroyWgpuDevice === 'function') destroyWgpuDevice();
     if (!readySettled) markBackendReady('none', 'stopped');
-    if (pendingRaf) cancelAnimationFrame(pendingRaf);
+    if (pendingRaf) cancelPageFrame(pendingRaf);
+    frameWorkerEnd();
     pending = false;
     pendingRaf = 0;
     for (let i = 1; i < MB_WINS; i++) {
@@ -359,7 +596,7 @@
     if (stopped || !cb || !known || window.__done !== undefined || window.__shot !== undefined) return;
     if (!pending) {
       pending = true;
-      pendingRaf = requestAnimationFrame(tick);
+      pendingRaf = pageFrame(tick);
     }
     if (winsOpen) slotFrames();
   };
@@ -369,7 +606,7 @@
   // a second tap (its pointerdown's focus, setupInput). The display's frame asked for is called off: drawn once.
   function frameInGesture() {
     if (!pending || !pendingRaf || shotAt >= 0 || winActive !== 0) return;
-    cancelAnimationFrame(pendingRaf);
+    cancelPageFrame(pendingRaf);
     tick();
   }
   // A frame asked for what moves on by the clock that needs only `hz` a second (@hostapi.frames_paced: a slow fill, a
@@ -393,7 +630,7 @@
     if (stopped || shotAt >= 0) return;
     const wid = winActive, slot = wid === 0 ? null : wins[wid];
     const wake = slot ? slot.wake : wakes0;
-    const raf = slot ? (f) => { if (!slot.closed) slot.win.requestAnimationFrame(f); } : requestAnimationFrame;
+    const raf = slot ? (f) => { if (!slot.closed) slot.win.requestAnimationFrame(f); } : pageFrame;
     const at = (buildingFor >= 0 ? buildingFor : performance.now()) + ms;
     if (wake.at >= 0 && wake.at <= at) return;
     wake.at = at;
@@ -5821,7 +6058,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
 
   function setupGL() {
     // with alpha: native views (below) show through the holes the app paints (kind 9), and default-FB glass blits to RGBA8
-    gl = canvas.getContext('webgl2', { premultipliedAlpha: true, antialias: false, alpha: true });
+    gl = surfaceOf(canvas).getContext('webgl2', { premultipliedAlpha: true, antialias: false, alpha: true });
     if (!gl) {
       throw new Error('WebGL2 is required to run this application.');
     }
@@ -16957,9 +17194,12 @@ void main() {
   // while the app handles it; `src`, the window it came in (its coalesced samples' own, their event's)
   let evT = -1;
   function ptr(kind, e, button, fallbackTs, src) {
+    // (ended by what was told just before, a press's own moves say: fingersTold)
+    if (stopped) return;
     const [x, y] = pos(e);
     const t = e.timeStamp > 0 ? e.timeStamp : (fallbackTs !== undefined ? fallbackTs : e.timeStamp);
     evT = t > 0 ? evClock(t, src !== undefined ? src : evWin(e)) : t;
+    if (FRAME_WORKER && kind >= 10 && winActive === 0) evT = fingersSaidAt = Math.max(evT, fingersSaidAt);
     try { cb.pointer(kind, x, y, button); } finally { evT = -1; }
   }
 
@@ -17025,6 +17265,8 @@ void main() {
         const pid = e.pointerId | 0;
         const btn = btnOf(e);
         activePointers.set(pid, { isTouch: touch(e), el: cap, btn });
+        fingersTold();
+        if (wid === 0) fingers.delete(e.pointerId);
         menuAsk = { kept: true, pid };
         if (cap && typeof cap.setPointerCapture === 'function') {
           try { cap.setPointerCapture(e.pointerId); } catch {}
@@ -17037,6 +17279,8 @@ void main() {
       }, withSignal(undefined, signal));
       onInput(el, 'pointermove', (e) => {
         if (touch(e)) {
+          // (told already, or with the next frame: fingersDue)
+          if (wid === 0 && fingers.has(e.pointerId)) return;
           const list = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : null;
           if (list && list.length > 0) {
             // 14 records a move with more samples to come. Only the last (11) settles layout.
@@ -17050,9 +17294,20 @@ void main() {
           ptr(1, e, 0);
         }
       }, withSignal(undefined, signal));
+      if (FRAME_WORKER && wid === 0) {
+        onInput(el, 'pointerrawupdate', (e) => {
+          if (!frameWorker || !touch(e) || !activePointers.has(e.pointerId | 0)) return;
+          if (!fingers.has(e.pointerId)) {
+            fingers.set(e.pointerId, { before: null, last: null, next: [], newest: -1, said: -1, past: false });
+          }
+          fingerSample(e);
+        }, withSignal(undefined, signal));
+      }
       onInput(el, 'pointerup', (e) => {
         const pid = e.pointerId | 0, was = activePointers.get(pid);
         activePointers.delete(pid);
+        fingersTold();
+        if (wid === 0) fingers.delete(e.pointerId);
         if (menuLetGo === pid) { menuLetGo = null; return; }
         if (touch(e)) { ptr(12, e, e.pointerId); if (isIOS()) frameInGesture(); }
         // (the button it went down as, Control let go before it or not)
@@ -17068,6 +17323,8 @@ void main() {
       }, withSignal({ passive: false }, signal));
       onInput(el, 'pointercancel', (e) => {
         activePointers.delete(e.pointerId | 0);
+        fingersTold();
+        if (wid === 0) fingers.delete(e.pointerId);
         return touch(e) ? ptr(13, e, e.pointerId) : ptr(3, e, 0);
       }, withSignal(undefined, signal));
       // A move or a capture transfer between the app's own input layers is not leaving the window. Leaving them for
@@ -17495,8 +17752,9 @@ void main() {
       if (sizeObserver) { try { sizeObserver.disconnect(); } catch {} sizeObserver = null; }
       presses(el, sig);
       if (wid === 0) {
-        el.addEventListener('webglcontextlost', contextLost, withSignal(undefined, sig));
-        el.addEventListener('webglcontextrestored', () => inWin(0, contextRestored), withSignal(undefined, sig));
+        const drawn = surfaces.get(el) || el;
+        drawn.addEventListener('webglcontextlost', contextLost, withSignal(undefined, sig));
+        drawn.addEventListener('webglcontextrestored', () => inWin(0, contextRestored), withSignal(undefined, sig));
       } else {
         el.addEventListener('webglcontextlost', (e) => {
           e.preventDefault();
@@ -19540,7 +19798,7 @@ void main() {
   }
 
   function freezeAllWindowAsync() {
-    if (pendingRaf) { cancelAnimationFrame(pendingRaf); pendingRaf = 0; }
+    if (pendingRaf) { cancelPageFrame(pendingRaf); pendingRaf = 0; }
     pending = false;
     cancelPrewarm();
     cancelShaderWait();
@@ -19564,6 +19822,7 @@ void main() {
     if (activePointers && activePointers.size > 0) {
       const entries = [...activePointers.entries()];
       activePointers.clear();
+      fingers.clear();
       const pendingCalls = [];
       for (const [pid, info] of entries) {
         if (info && info.el && typeof info.el.releasePointerCapture === 'function') {
@@ -19666,7 +19925,8 @@ void main() {
     markBackendReady('webgl2', reason);
     applyCurrentWinColorGamut();
 
-    if (replaceCanvas && typeof rebindCanvasEl === 'function') {
+    // (one handed over since its input was bound is where a lost context is heard of now)
+    if ((replaceCanvas || surfaces.get(canvas) !== canvas) && typeof rebindCanvasEl === 'function') {
       rebindCanvasEl(canvas);
     }
 
@@ -19858,7 +20118,7 @@ void main() {
       const { device, surfFmt } = probe;
       let ctx = null;
       try {
-        ctx = canvas.getContext('webgpu');
+        ctx = surfaceOf(canvas).getContext('webgpu');
       } catch {
         ctx = null;
       }
