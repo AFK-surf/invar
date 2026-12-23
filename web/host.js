@@ -554,7 +554,6 @@
     for (const s of wins) if (s) s.blPyCache = null;
     groups.clear();
     expanded = new Float32Array(0);
-    expandedU64 = null;
     bootStageCb = null;
     if (typeof cancelWgpuPreprobe === 'function') cancelWgpuPreprobe();
     stopPrewarmAndPending();
@@ -7044,10 +7043,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       });
     }
     // (and the frame's buffers grown for a long list let go back to their first size)
-    if (expanded.length > INST * 8192) {
-      expanded = new Float32Array(0);
-      expandedU64 = null;
-    }
+    if (expanded.length > INST * 8192) expanded = new Float32Array(0);
     if (underIdx.length > 4096) underIdx = new Int32Array(256);
     if (fix.kind.length > 16384) frameIndexFree();
     if (f32.length > INST * 8192 && !(winActive === 0 && coldDraws && shaderDeferred)) f32 = new Float32Array(INST * 4096);
@@ -11530,12 +11526,9 @@ void main() {
   // Group ids are reserved across windows by view_ride until group_drop (which
   // may arrive in another window). Only the owning window can draw a group.
   const groups = new Map();
-  let expanded = new Float32Array(0), expandedU64 = null, written = 0, lensLeft = 0;
+  let expanded = new Float32Array(0), written = 0, lensLeft = 0;
   const groupDepth = 8;
   const headers = new Float32Array(20 * groupDepth);
-  const headersU64 = typeof BigUint64Array === 'function'
-    ? new BigUint64Array(headers.buffer, headers.byteOffset, headers.length / 2)
-    : null;
 
   // Native groups.h: an unrotated quad with no side effects may be discarded.
   function groupGrow(a, b) {
@@ -11660,7 +11653,7 @@ void main() {
       if (a[i * INST + 5] === 13) { heads = true; break; }
     }
     groups.set(id, {
-      owner: winActive, a, u64: null, masks, n, heads,
+      owner: winActive, a, masks, n, heads,
       allCullable: -1, allUnclipped: 0, minX: 0, minY: 0, maxX: 0, maxY: 0, copy: -1,
     });
   };
@@ -11672,7 +11665,7 @@ void main() {
     if (a[b + 19] > h3) a[b + 19] = h3;
   }
 
-  function groupEmit(a, aU64, b, mask, dx, dy, h0, h1, h2, h3, hasH, cut) {
+  function groupEmit(a, b, mask, dx, dy, h0, h1, h2, h3, hasH, cut) {
     const grow = lensLeft ? -1 : groupGrow(a, b);
     if (grow >= 0 && cut) {
       const x = a[b], y = a[b + 1], w = a[b + 2], ht = a[b + 3];
@@ -11681,21 +11674,7 @@ void main() {
           Math.max(y, y + ht) + dy + grow < h1 - 2 || Math.min(y, y + ht) + dy - grow > h3 + 2) return;
     }
     const o = written * INST, f = expanded;
-    // Unrolled 64-bit integer copy preserves all payload bits (including sNaN/qNaN/-0)
-    // and avoids per-instance subarray allocations.
-    if (aU64) {
-      const fU64 = expandedU64, o64 = o >>> 1, b64 = b >>> 1;
-      fU64[o64] = aU64[b64]; fU64[o64 + 1] = aU64[b64 + 1]; fU64[o64 + 2] = aU64[b64 + 2]; fU64[o64 + 3] = aU64[b64 + 3];
-      fU64[o64 + 4] = aU64[b64 + 4]; fU64[o64 + 5] = aU64[b64 + 5]; fU64[o64 + 6] = aU64[b64 + 6]; fU64[o64 + 7] = aU64[b64 + 7];
-      fU64[o64 + 8] = aU64[b64 + 8]; fU64[o64 + 9] = aU64[b64 + 9]; fU64[o64 + 10] = aU64[b64 + 10]; fU64[o64 + 11] = aU64[b64 + 11];
-      fU64[o64 + 12] = aU64[b64 + 12]; fU64[o64 + 13] = aU64[b64 + 13]; fU64[o64 + 14] = aU64[b64 + 14]; fU64[o64 + 15] = aU64[b64 + 15];
-      fU64[o64 + 16] = aU64[b64 + 16]; fU64[o64 + 17] = aU64[b64 + 17]; fU64[o64 + 18] = aU64[b64 + 18]; fU64[o64 + 19] = aU64[b64 + 19];
-      fU64[o64 + 20] = aU64[b64 + 20]; fU64[o64 + 21] = aU64[b64 + 21]; fU64[o64 + 22] = aU64[b64 + 22]; fU64[o64 + 23] = aU64[b64 + 23];
-      fU64[o64 + 24] = aU64[b64 + 24]; fU64[o64 + 25] = aU64[b64 + 25]; fU64[o64 + 26] = aU64[b64 + 26]; fU64[o64 + 27] = aU64[b64 + 27];
-      fU64[o64 + 28] = aU64[b64 + 28]; fU64[o64 + 29] = aU64[b64 + 29]; fU64[o64 + 30] = aU64[b64 + 30]; fU64[o64 + 31] = aU64[b64 + 31];
-    } else {
-      f.set(a.subarray(b, b + INST), o);
-    }
+    f.set(a.subarray(b, b + INST), o);
     if (hasH) {
       // Each assignment rounds to float32, including the addition of signed zero.
       f[o] += dx; f[o + 1] += dy;
@@ -11739,7 +11718,7 @@ void main() {
     else if (Math.round(f[o + 5]) === 8) lensLeft = Math.max(0, Math.trunc(Math.fround(f[o + 12] + 0.5)));
   }
 
-  function groupOut(h, hU64, p, room, depth) {
+  function groupOut(h, p, room, depth) {
     const n = Math.min(room, Math.max(1, h[p + 14] | 0));
     const g = depth < groupDepth && groups.get(h[p + 12] | 0);
     const first = h[p + 13] | 0;
@@ -11813,39 +11792,26 @@ void main() {
         }
       }
       const ga = g.a, masks = g.masks;
-      const gu64 = expandedU64 ? (g.u64 || (g.u64 = new BigUint64Array(ga.buffer, ga.byteOffset, ga.length / 2))) : null;
       for (let i = g.heads ? 0 : first; i < g.n && used < n; i++) {
         const b = i * INST;
         if (ga[b + 5] !== 13) {
-          groupEmit(ga, gu64, b, masks[i], dx, dy, h0, h1, h2, h3, true, cut);
+          groupEmit(ga, b, masks[i], dx, dy, h0, h1, h2, h3, true, cut);
           used++;
           continue;
         }
         const q = depth * 20;
-        if (headersU64 && gu64) {
-          const q64 = q >>> 1, b64 = b >>> 1;
-          headersU64[q64] = gu64[b64]; headersU64[q64 + 1] = gu64[b64 + 1];
-          headersU64[q64 + 2] = gu64[b64 + 2]; headersU64[q64 + 3] = gu64[b64 + 3];
-          headersU64[q64 + 4] = gu64[b64 + 4]; headersU64[q64 + 5] = gu64[b64 + 5];
-          headersU64[q64 + 6] = gu64[b64 + 6]; headersU64[q64 + 7] = gu64[b64 + 7];
-          headersU64[q64 + 8] = gu64[b64 + 8]; headersU64[q64 + 9] = gu64[b64 + 9];
-        } else {
-          headers.set(ga.subarray(b, b + 20), q);
-        }
+        headers.set(ga.subarray(b, b + 20), q);
         headers[q] += dx; headers[q + 1] += dy;
         // Propagate the pieces offset through headers only. As in groups.h,
         // kind 11 samples the atlas and its leaf index stays unchanged.
         headers[q + 15] += h[p + 15];
         if (cut) {
           if (headers[q + 16] || headers[q + 17] || headers[q + 18] || headers[q + 19]) groupCut(headers, q, h0, h1, h2, h3);
-          else if (hU64 && headersU64) {
-            const p64 = p >>> 1, q64 = q >>> 1;
-            headersU64[q64 + 8] = hU64[p64 + 8]; headersU64[q64 + 9] = hU64[p64 + 9];
-          } else {
+          else {
             headers[q + 16] = h0; headers[q + 17] = h1; headers[q + 18] = h2; headers[q + 19] = h3;
           }
         }
-        used += groupOut(headers, headersU64, q, n - used, depth + 1);
+        used += groupOut(headers, q, n - used, depth + 1);
       }
     }
     const pad = Math.min(n - used, lensLeft);
@@ -11878,25 +11844,16 @@ void main() {
     let first = 0;
     while (first < n && buf[first * INST + 5] !== 13) first++;
     if (first >= n) return false;
-    if (expanded.length < n * INST) {
-      expanded = new Float32Array(2 * n * INST);
-      expandedU64 = typeof BigUint64Array === 'function'
-        ? new BigUint64Array(expanded.buffer, expanded.byteOffset, expanded.length / 2)
-        : null;
-    }
-    const isF32 = buf.BYTES_PER_ELEMENT === 4 && Object.prototype.toString.call(buf) === '[object Float32Array]';
-    const bufU64 = (expandedU64 && isF32 && (buf.byteOffset & 7) === 0)
-      ? new BigUint64Array(buf.buffer, buf.byteOffset, (n * INST) / 2)
-      : null;
+    if (expanded.length < n * INST) expanded = new Float32Array(2 * n * INST);
     written = lensLeft = 0;
     for (let i = 0; i < n;) {
       const b = i * INST;
       if (buf[b + 5] !== 13) {
-        groupEmit(buf, bufU64, b, 0, 0, 0, 0, 0, 0, 0, false, false);
+        groupEmit(buf, b, 0, 0, 0, 0, 0, 0, 0, false, false);
         i++;
       } else {
         const start = written;
-        i += groupOut(buf, bufU64, b, n - i, 0);
+        i += groupOut(buf, b, n - i, 0);
         if (buf[b + 11]) groupFade(start, buf[b + 11]);
       }
     }
