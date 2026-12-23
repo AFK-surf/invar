@@ -4954,6 +4954,7 @@ let input_focus_keys_far : Int64 = 1L << 49
 // a node's own, never one of the marks above)
 let input_within_asked : Int64 = 1L << 50
 let input_piece_asked : Int64 = 1L << 51
+let input_keeps_focus : Int64 = 1L << 52
 // (where the two are, shifted down to bits 0 and 1, as the pointer's hot pass reads them: Tree::withins_told)
 let input_asks_shift : Int = 50
 // (what of its bits says what it holds beside them, never a mark a shared part says: NodeInput::holds_marks_alone)

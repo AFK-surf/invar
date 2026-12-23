@@ -291,8 +291,8 @@ pub fn multi_slider(
       held: signals::signal(-1), thumbs: Map::new(),
     }
     look(root, s)
-    root.presses(.By(able))
-    .says(.By(fn() { Some(view::said(.Group, label=label())) }))
+    root.presses(able, keeps=true)
+    .says(.By(fn() { Some(view::said(.Group, label=label(), disabled=disabled())) }))
     .on_drag(fn(d) { s.drag(d) }, captures=true)
     // One key handler for the group, regardless of the number of focus stops.
     .on_focused_key(fn(k) {
@@ -317,8 +317,7 @@ pub fn multi_slider(
         v.owns(fn() { s.thumbs.remove(i) })
         let state = MultiThumb::{ owner: s, node: v, index: i }
         thumb(v, state)
-        v.presses(.By(able))
-        .focusable(.By(able))
+        control_input(v, able)
         .says(.By(fn() {
           let now = state.value()
           let actions : Array[view::Action] = if disabled() { [] } else { [.Increment, .Decrement] }

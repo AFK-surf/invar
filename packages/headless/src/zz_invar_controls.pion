@@ -221,9 +221,7 @@ pub fn Breadcrumbs::item(
     let not_disabled = fn() -> Bool { !disabled() }
     let interactive = fn() -> Bool { !disabled() && !is_current() }
     look(v, is_current)
-    let _ = v
-    .presses(view::Live::By(not_disabled))
-    .focusable(view::Live::By(interactive), keys=view::focus_enter)
+    let _ = control_input(v, not_disabled, keys=view::focus_enter, stop=interactive)
     .says(view::Live::By(fn() -> Option[view::Said] {
       let cur = is_current()
       Some(view::said(
@@ -398,9 +396,7 @@ pub fn Pagination::page_button(
     let active = fn() -> Bool { (self.current_)() == page }
     let able = fn() -> Bool { !(self.off)() }
     look(v, active)
-    let _ = v
-    .presses(view::Live::By(able))
-    .focusable(view::Live::By(able), keys=view::focus_enter | view::focus_space, tab=false)
+    let _ = control_input(v, able, keys=view::focus_enter | view::focus_space, tab=false)
     .says(view::Live::By(fn() -> Option[view::Said] {
       let is_cur = active()
       Some(view::said(
@@ -532,8 +528,7 @@ pub fn link(
   let setup = fn(v : view::View) {
     let able = fn() -> Bool { !disabled() }
     look(v, Link::{ node: v, off: disabled, href_: href })
-    let _ = v
-    .presses(view::Live::By(able))
+    let _ = control_input(v, able, focusable=focusable, keys=view::focus_enter, keeps=false)
     .says(view::Live::By(fn() -> Option[view::Said] {
       let h = href()
       let desc = if current() {
@@ -553,10 +548,6 @@ pub fn link(
         on_press(v)
       }
     })
-    if focusable {
-      // ARIA Link: focusable with Enter-only keyboard activation routes cleanly through on_press once.
-      let _ = v.focusable(view::Live::By(able), keys=view::focus_enter)
-    }
   }
   if in_node {
     setup(parent)
@@ -797,9 +788,7 @@ pub fn InputOtp::root(
     look(v, self)
     if owns_focus {
       let able = fn() -> Bool { !(self.disabled_)() }
-      let _ = v
-      .presses(view::Live::By(able))
-      .focusable(view::Live::By(able), keys=0)
+      let _ = control_input(v, able, keys=0)
       .says(view::Live::By(fn() -> Option[view::Said] {
         Some(view::said(
           view::Role::TextField,
@@ -1095,9 +1084,7 @@ pub fn TagGroup::tag[K](
 
 fn bind_tag_option(v : view::View, label : () -> String, sel : () -> Bool, off : () -> Bool, able : () -> Bool, look : (view::View, () -> Bool, () -> Bool) -> Unit) -> Unit {
   look(v, sel, off)
-  v
-  .presses(view::Live::By(able))
-  .focusable(view::Live::By(able), keys=view::focus_enter | view::focus_space, tab=false)
+  control_input(v, able, keys=view::focus_enter | view::focus_space, tab=false)
   .says(view::Live::By(fn() -> Option[view::Said] {
     Some(view::said(view::Role::Option, label=label(), selected=sel()))
   }))

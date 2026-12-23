@@ -3,8 +3,8 @@ import "view"
 
 // The button: what is pressed to do one thing. Pressed by a tap or a click on it, by Enter or Space while it has the
 // keyboard's focus, by a screen reader's Activate: the framework's, all of them its on_press. The component's: that it
-// says it is a button called by its label; that it takes a press and the focus only while it is not disabled, the
-// focus on it let go of at the cause that disables it and Tab passing it by, read out disabled then; that its press is
+// says it is a button called by its label. A disabled button keeps existing focus until the user moves away.
+// It takes no new focus and is read out as disabled. Its press is
 // done once a press, however it came, and never while it is disabled; and what its look reads of it. Its look's:
 // everything else, a state only the eye is told among it (at work: headless.pion, State).
 //
@@ -173,13 +173,12 @@ pub fn button(parent : view::View, label : () -> String, press : (view::View) ->
       (Some(name), None, None, None) => {
         v.presses(view::Live::Is(true)).says(view::Live::Is(Some(view::said(view::Role::Button, label=name)))) |> ignore
         if focusable {
-          v.focusable(view::Live::Is(true)) |> ignore
+          v.focusable(view::Live::Is(true), keeps=true) |> ignore
         }
       }
       _ => {
         let able = negated(off)
-        v
-        .presses(view::Live::By(able))
+        control_input(v, able, focusable=focusable)
         .says(view::Live::By(fn() {
           let words = match value {
             Some(f) => f()
@@ -195,9 +194,6 @@ pub fn button(parent : view::View, label : () -> String, press : (view::View) ->
           }
         }))
         |> ignore
-        if focusable {
-          v.focusable(view::Live::By(able)) |> ignore
-        }
       }
     }
     // (the tree's to run, however the press came (View::on_press: outside any tracking, as one change); never while

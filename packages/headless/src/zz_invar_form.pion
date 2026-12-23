@@ -446,7 +446,7 @@ pub fn fieldset(
     let _ = v.lends(form_disabled_key, eff_off)
     look(v, Fieldset::{ node: v, off: eff_off })
     let _ = v
-      .presses(view::Live::By(fn() -> Bool { !eff_off() }))
+      .presses(view::Live::By(fn() -> Bool { !eff_off() }), keeps=true)
       .says(view::Live::By(fn() -> Option[view::Said] {
         Some(view::said(view::Role::Group, label=label()))
       }))
@@ -496,7 +496,7 @@ pub fn form(
     }
     look(v, f)
     let _ = v
-      .presses(view::Live::By(fn() -> Bool { !eff_off() }))
+      .presses(view::Live::By(fn() -> Bool { !eff_off() }), keeps=true)
       .says(view::Live::By(fn() -> Option[view::Said] {
         Some(view::said(view::Role::Form, label=label()))
       }))

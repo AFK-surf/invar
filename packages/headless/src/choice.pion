@@ -84,8 +84,7 @@ pub fn choice(parent : view::View, kind : ChoiceKind, label : () -> String, chos
       ChoiceKind::Button => view::Role::Button
       ChoiceKind::Radio => view::Role::Radio
     }
-    v
-    .presses(.By(able))
+    control_input(v, able, focusable=focusable)
     .says(.By(fn() { Some(view::said(role, label=label(), selected=chosen())) }))
     .on_press(fn() {
       if !disabled() {
@@ -93,8 +92,5 @@ pub fn choice(parent : view::View, kind : ChoiceKind, label : () -> String, chos
       }
     })
     |> ignore
-    if focusable {
-      v.focusable(.By(able)) |> ignore
-    }
   })
 }

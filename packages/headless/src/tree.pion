@@ -630,9 +630,7 @@ fn tree_item_off(tree_off : () -> Bool, disabled : () -> Bool) -> () -> Bool {
 /// `TreeItem` at `level`, `on_press` told as it is pressed.
 fn tree_wire_item(v : view::View, off : () -> Bool, has_children : () -> Bool, exp : () -> Bool, chk : () -> Option[TreeCheckState], level : Int, label : () -> String, on : () -> Bool, on_press : () -> Unit) -> Unit {
   let able = negated(off)
-  v
-  .presses(.By(able))
-  .focusable(.By(able), tab=false)
+  control_input(v, able, tab=false)
   .says(.By(fn() {
     let expanded : Option[Bool] = if has_children() { Some(exp()) } else { Option::None }
     let check_said = tree_check_to_said(chk())

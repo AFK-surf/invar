@@ -14650,7 +14650,8 @@ fn key_reaches_node_here(v : view::View, code : Int, mods : Int, in_field : Bool
   if old_keys > -3 && signals::untracked(fn() { v.tree.stack_of(v.id()) }) <= old_keys {
     return false
   }
-  if focus_press_node(v.tree, focus, code, mods) is Some(_) {
+  // Match dispatch: a retained control still consumes its activation keys.
+  if focus_press_node(v.tree, c.focus, code, mods) is Some(_) {
     return false
   }
   if mods == 0 && code == key_space {

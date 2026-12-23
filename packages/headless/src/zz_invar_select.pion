@@ -1080,9 +1080,7 @@ fn SelectorCore::wire_trigger(
   set_open : (Bool) -> Unit,
 ) -> Unit {
   let able = self.able
-  let _ = v
-  .presses(view::Live::By(able))
-  .focusable(view::Live::By(able), keys=0)
+  let _ = control_input(v, able, keys=0)
   .says(view::Live::By(fn() -> Option[view::Said] {
     Some(view::said(
       view::Role::Combobox,

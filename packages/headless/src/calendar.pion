@@ -576,9 +576,15 @@ pub fn CalendarGrid::day(self : CalendarGrid, parent : view::View, date : () -> 
     }, at_start=false)
     let day = CalendarDay::{ node: v, cal, date, own, off }
     look(v, day)
+    // A change of the roving stop releases the old cell. Only disabling it keeps focus.
+    v.reacts(fn() {
+      let on = able()
+      (on, on && cal.k_focus.has(key()) && (own() || !cal.k_own_any.has(key())))
+    }, fn(state) {
+      let (on, stop) = state
+      v.focusable(stop, keeps=!on || stop).presses(on)
+    })
     v
-    .presses(.By(able))
-    .focusable(.By(fn() { able() && cal.k_focus.has(key()) && (own() || !cal.k_own_any.has(key())) }))
     .says(
       .By(fn() {
         let k = key()

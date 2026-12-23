@@ -576,9 +576,7 @@ fn Menu::part(self : Menu, parent : view::View, role : view::Role, label : () ->
     })
     |> ignore
     look(v, MenuItem::{ node: v, on: on, off: off, open: expanded.unwrap_or(fn() { false }) })
-    v
-    .presses(.By(able))
-    .focusable(.By(able), tab=false)
+    control_input(v, able, tab=false)
     .says(.By(fn() {
       match (check, expanded) {
         (Some(f), _) => Some(view::said(role, label=label(), check=if f() { .On } else { .Off }))

@@ -67,9 +67,7 @@ pub fn disclosure(parent : view::View, label : () -> String, open : () -> Bool, 
   let made = fn(v : view::View) {
     let able = negated(disabled)
     look(v, Disclosure::{ node: v, now: open, off: disabled })
-    v
-    .presses(.By(able))
-    .focusable(.By(able))
+    control_input(v, able)
     .says(
       .By(fn() {
         match controls {
