@@ -1,5 +1,5 @@
 // Words in pieces said again in a box said in points both ways (Tree::fixed_runs): nothing laid out for it, drawn anew,
-// as plain words are (Tree::fixed_words); a box as wide as they are, or a row lined up by its first lines, is laid out.
+// as plain words are (Tree::fixed_words). A box as wide as its words still needs layout.
 
 import "signals"
 import "text"
@@ -36,7 +36,7 @@ test "words_runs: said again in a box said both ways nothing is laid out and the
   let (marked, shown) = runs_fixed_said(0.0, false)
   debug_assert(marked && shown == "$1,068", "in a box as wide as they are: laid out \{marked}, drawn \{shown}")
   let (marked, shown) = runs_fixed_said(60.0, true)
-  debug_assert(marked && shown == "$1,068", "in a row lined up by its baselines: laid out \{marked}, drawn \{shown}")
+  debug_assert(!marked && shown == "$1,068", "same baseline in a fixed box: laid out \{marked}, drawn \{shown}")
   let (marked, shown) = runs_fixed_said(60.0, false, drawn=true)
   debug_assert(marked && shown == "$1,068", "with a drawing in them: laid out \{marked}, drawn \{shown}")
 }
