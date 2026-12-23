@@ -5280,8 +5280,8 @@ int main(int argc, char **argv) {
     test_stream_hooks_reset();
   }
 
-  // 18c. Retained offscreen layer in-place re-render and destroy invalidate shown_ok/canvas_ok/off_ok
-  //      so identical kind==4 + MB_LAYER_TEX instances never hit stale same_as_shown skip.
+  // 18c. Retained offscreen layer in-place re-render records mutation (keeps shown_ok/canvas_ok, clears off_ok)
+  //      and blocks stale same_as_shown skip via win_layer_mut_affects; destroy still invalidates all three.
   {
     float lrect[MB_INST];
     fill_p0_rect(lrect, 0.0, 0.0, 16.0, 16.0, 0.0, 0.95, 0.05, 0.05, 1.0, 0.0);
@@ -5295,12 +5295,14 @@ int main(int argc, char **argv) {
     CHECK(read_tex_bgra(off_target, 32, 32, px_la) == 1);
     CHECK(px_la[2] > 200 && px_la[0] < 30);
 
-    // Re-render same layer id=42 with solid blue -> must invalidate shown_ok/canvas_ok/off_ok.
+    // Re-render same layer id=42 with solid blue -> records layer mutation without eagerly wiping
+    // shown_ok/canvas_ok (clears off_ok); win_layer_mut_affects blocks stale same_as_shown skip.
     fill_p0_rect(lrect, 0.0, 0.0, 16.0, 16.0, 0.0, 0.05, 0.10, 0.95, 1.0, 0.0);
     canvas_ok = 1;
     off_ok = 1;
     CHECK(mb_host_layer_render(42, 16, 16, 1.0, lrect, 1) == 1);
-    CHECK(rw->shown_ok == 0 && canvas_ok == 0 && off_ok == 0);
+    CHECK(rw->shown_ok == 1 && canvas_ok == 1 && off_ok == 0);
+    CHECK(win_layer_mut_affects(rw, layer_scene, 1) == 1);
     // Identical scene with must_present=0 must present (not skip) and draw blue.
     CHECK(mb_render_present_opts(layer_scene, 1, 0.0, 0.0, 0.0, 0) == 1);
     CHECK(read_tex_bgra(off_target, 32, 32, px_lb) == 1);
