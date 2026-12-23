@@ -480,6 +480,77 @@ fn audit_intersect_clip(
 }
 
 ///|
+/// Whether anything of box `d`'s own is seen, so that its edge is one to be past: a ground (a colour, a gradient), an edge, a
+/// ring, a shadow or a halo of any kind, glass or a blur, a picture, rects, shapes, lines, words of its own, bones, or
+/// what it hosts.
+fn box_seen(tree : view::Tree, d : view::Drawn) -> Bool {
+  (d.ground & 0xFFL) != 0L ||
+  (d.edge.0 > 0.0 && (d.edge.1 & 0xFFL) != 0L) ||
+  (d.ring.0 != 0.0 && (d.ring.2 & 0xFFL) != 0L) ||
+  (d.shadow.2 & 0xFFL) != 0L ||
+  (d.halo.1 & 0xFFL) != 0L ||
+  d.glass is Some(_) ||
+  d.blur > 0.0 ||
+  d.image is Some(_) ||
+  d.picture is Some(_) ||
+  !d.rects.is_empty() ||
+  !d.shapes.is_empty() ||
+  !d.lines.is_empty() ||
+  d.words != "" ||
+  !d.runs.is_empty() ||
+  d.bones != 0L ||
+  d.hosted ||
+  tree.gradient_of(d.id) is Some(_) ||
+  !tree.inset_shadows_of(d.id).is_empty() ||
+  !tree.shadows_of(d.id).is_empty()
+}
+
+///|
+/// Whether words `d` are drawn past box `par`, by more than what rounding makes.
+fn words_drawn_past(d : view::Drawn, par : view::Drawn) -> Bool {
+  par.w > 0.5 && par.h > 0.5 && (d.x < par.x - 2.0 || d.y < par.y - 2.0 || d.x + d.w > par.x + par.w + 2.0 || d.y + d.h > par.y + par.h + 2.0)
+}
+
+///|
+/// Whether words `d` are laid out within `par`, what holds them, and only moved from there (View::moved_by,
+/// View::drawn_off, `par` moved under them alike): their room is as they need. Drawn at one size with it (`same_scale`):
+/// words made larger are not only moved.
+fn words_moved_from(tree : view::Tree, d : view::Drawn, par : view::Drawn, same_scale : Bool) -> Bool {
+  match (tree.laid_origin(d.id), tree.laid_origin(par.id), tree.placed_against_laid(d.id), tree.placed_against_laid(par.id)) {
+    (Some((x, y)), Some((px, py)), Some((_, _, _, w, h)), Some((_, _, _, pw, ph))) if same_scale =>
+    x >= px - 2.0 && y >= py - 2.0 && x + w <= px + pw + 2.0 && y + h <= py + ph + 2.0
+    _ => false
+  }
+}
+
+///|
+/// The box words `held[i]` are drawn past, if they are: what holds them; or, where they are only moved from their place in
+/// it (words_moved_from) and nothing of its own is seen (box_seen), so that no edge is there to be past, the first box
+/// over it that is seen. What clips cuts them: nothing over it is asked.
+fn words_past_what(tree : view::Tree, held : Array[(view::Drawn, Int, Bool)], scales : Array[Double], i : Int) -> Option[view::Drawn] {
+  let d = held[i].0
+  let par_idx = held[i].1
+  if par_idx < 0 {
+    return None
+  }
+  let par = held[par_idx].0
+  if par.clips || par.clips_self || !words_drawn_past(d, par) {
+    return None
+  }
+  if box_seen(tree, par) || !words_moved_from(tree, d, par, (scales[i] - scales[par_idx]).abs() <= 1.0e-6) {
+    return Some(par)
+  }
+  let mut over = held[par_idx].1
+  while over >= 0 && !held[over].0.clips && !held[over].0.clips_self {
+    if words_drawn_past(d, held[over].0) && box_seen(tree, held[over].0) {
+      return Some(held[over].0)
+    }
+    over = held[over].1
+  }
+  None
+}
+
+///|
 /// Text overflow and overlap faults from upstream `words_over_now` plus geometric text-box overlap/overflow check.
 pub fn Tester::words_over_faults(self : Tester) -> Array[String] {
   let raw = self.words_over_now()
@@ -521,14 +592,9 @@ pub fn Tester::words_over_faults(self : Tester) -> Array[String] {
             vx1 = dmin(vx1, self.w)
             vy1 = dmin(vy1, self.h)
             if vx1 - vx0 > 0.5 && vy1 - vy0 > 0.5 {
-              let par_idx = held[i].1
-              if par_idx >= 0 {
-                let par = held[par_idx].0
-                if !par.clips && !par.clips_self && par.w > 0.5 && par.h > 0.5 {
-                  if d.x < par.x - 2.0 || d.y < par.y - 2.0 || d.x + d.w > par.x + par.w + 2.0 || d.y + d.h > par.y + par.h + 2.0 {
-                    out.push("words_over: \"\{d.words}\" overflows parent \{gate_label(tree, par)}")
-                  }
-                }
+              match words_past_what(tree, held, scales, i) {
+                Some(par) => out.push("words_over: \"\{d.words}\" overflows parent \{gate_label(tree, par)}")
+                None => ()
               }
               boxes.push((d.id, d.words, vx0, vy0, vx1, vy1, eff[i]))
             }
