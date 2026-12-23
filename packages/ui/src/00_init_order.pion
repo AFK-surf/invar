@@ -3057,6 +3057,18 @@ let host_hash_last : signals::Ref[Int64] = signals::ref_new(0L)
 // invar-process-global: FakeHost / Tester / benchmark harness state
 let looks_check : signals::Ref[Bool] = signals::ref_new(false)
 
+// (one in how many of them is compared: test_looks_every)
+// invar-process-global: FakeHost / Tester / benchmark harness state
+let looks_every : signals::Ref[Int] = signals::ref_new(1)
+
+// (how many frames painted alone the window drew since one that was not: looks_due)
+let looks_painted_run : signals::Ref[Int] = signals::ref_new(0)
+
+// (the rows and lists kept since a frame was last compared, and how many of them by the frames before the one drawn: looks_unlooked_let_go)
+let looks_unlooked : Array[view::NodeId] = []
+
+let looks_unlooked_passed : signals::Ref[Int] = signals::ref_new(0)
+
 let looks_nodes : Array[(Double, Double, Double, Double, String, Int, Double, Double, Double)] = []
 
 // invar-process-global: FakeHost / Tester / benchmark harness state

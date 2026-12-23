@@ -651,6 +651,7 @@ fn frame_watches_let_go() -> Unit {
 ///|
 /// Put back as a run begins (reset_globals): the run's watches let go, the first frame built whole.
 fn looks_reset() -> Unit {
+  looks_every_over()
   nodes_forget()
   list_hand_forget()
   layout_said.v = ""

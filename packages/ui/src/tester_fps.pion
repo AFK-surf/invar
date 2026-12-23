@@ -1,4 +1,4 @@
-// Run-wide tester switches for frame rate, motion and corners, given when the tests are built:
+// Run-wide tester switches for frame rate, motion, corners and looks, given when the tests are built:
 // `pionc test -D INVAR_TEST_FPS=120 packages/ui` (or `invar test ... -D ...`). Not read from the process environment:
 // what a test does then follows from its build alone, the same on every platform (a test reading the environment
 // would be one whose result can differ by machine). Only this package's cache keys carry the values, and only these
@@ -25,6 +25,8 @@ let test_bars_old : Option[String] = build_define("MBUI_TEST_BARS")
 let corners_look_new : Option[String] = build_define("INVAR_CORNERS_LOOK")
 
 let corners_look_old : Option[String] = build_define("MBUI_CORNERS_LOOK")
+
+let looks_every_defined : Option[String] = build_define("INVAR_LOOKS_EVERY")
 
 let test_fps_defined : Option[String] = define_or_old(test_fps_new, test_fps_old)
 
@@ -101,6 +103,22 @@ fn is_corners_looked_env(v : String) -> Bool {
 /// `-D INVAR_CORNERS_LOOK=0` disables it; otherwise (the default) it is enabled.
 fn test_corners_looked() -> Bool {
   is_corners_looked_env(corners_look_defined.unwrap_or(""))
+}
+
+fn parse_looks_every(v : String) -> Int {
+  match codec::parse_json(v) {
+    Ok(codec::Json::Number(n, _)) => if n >= 1.0 && n <= 1000.0 && n == n.floor() { n.to_int() } else { 1 }
+    _ => 1
+  }
+}
+
+///|
+/// Of the frames a motion paints alone, one in how many is built whole after it and compared (`tester_looks.pion`'s
+/// looks_due): `-D INVAR_LOOKS_EVERY=<n>`, a whole number from 1 to 1000. Every one by default, and for any other value.
+/// A frame passed over ends as it was painted: `frame_perf()` says it was painted alone, where one compared says what the
+/// whole build did.
+fn test_looks_every() -> Int {
+  parse_looks_every(looks_every_defined.unwrap_or(""))
 }
 
 fn is_motion_run_env(motion : String, bars : String) -> Bool {

@@ -123,6 +123,8 @@ fn end_active_tester_run(restore : hostapi::Host) -> Unit {
   if had_faces {
     words_forgotten()
   }
+  looks_every.v = 1
+  looks_every_over()
   fake.v = None
   shot_watch.v = None
   pass_look.v = None
@@ -965,6 +967,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
   presses_hold.v = presses_held
   // (each frame of the looks by the clock alone drawn whole after it as well, and the two compared: frame_watch.pion)
   looks_check.v = true
+  looks_every.v = test_looks_every()
   looks_made_at.v = loc.to_string()
   passes_begin()
   focus_off_begun()

@@ -1,5 +1,5 @@
 // Tests for the build-time switches in `tester_fps.pion` (`-D INVAR_TEST_FPS`,
-// `INVAR_TEST_MOTION`, `INVAR_TEST_BARS`, `INVAR_CORNERS_LOOK`).
+// `INVAR_TEST_MOTION`, `INVAR_TEST_BARS`, `INVAR_CORNERS_LOOK`, `INVAR_LOOKS_EVERY`).
 
 test "tester_fps: parse_fps_between parses positive finite JSON numbers only" {
   let eps = 1.0e-9
@@ -127,7 +127,7 @@ test "tester_fps: motion_runs and corners_looked env predicates" {
   }
 }
 
-test "tester_fps: live Tester follows the INVAR_TEST_FPS, INVAR_TEST_MOTION and INVAR_CORNERS_LOOK defines" {
+test "tester_fps: live Tester follows the defines it was built with" {
   let loc = "tester_fps_test.pion:1:1"
   let t = Tester::new(fn(_c : Ctx) { () }, w=200.0, h=100.0, loc=loc)
   let fps_env = test_fps_defined.unwrap_or("")
@@ -151,5 +151,20 @@ test "tester_fps: live Tester follows the INVAR_TEST_FPS, INVAR_TEST_MOTION and 
   }
   if actual_corners != expected_corners {
     panic("corners_look mismatch")
+  }
+  if looks_every.v != parse_looks_every(looks_every_defined.unwrap_or("")) {
+    panic("looks_every mismatch")
+  }
+}
+
+test "tester_fps: every frame compared but for a whole number of 2 to 1000" {
+  for v in ["", "0", "1", "-4", "2.5", "1001", "abc", "4x", "[4]"] {
+    let n = parse_looks_every(v)
+    if n != 1 {
+      panic("INVAR_LOOKS_EVERY=`" + v + "` must be every frame, got " + n.to_string())
+    }
+  }
+  if parse_looks_every("4") != 4 || parse_looks_every("1000") != 1000 {
+    panic("INVAR_LOOKS_EVERY=4 and 1000 must be one in 4 and one in 1000")
   }
 }
