@@ -1,0 +1,165 @@
+// A field right to left whose words are set in stretches (Field::sets: a heading's weight, a bold word) or show some as
+// something else (Field::inlines) is a paragraph right to left as one with none is: what ends left to right words at
+// their left, brackets the way they read there, the caret, a press and what is picked where they are drawn, its lines
+// broken alike; what a stretch shows in its own order.
+
+import "signals"
+import "text"
+import "view"
+
+fn frs_check(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("field_rtl_sets_test: " + msg) }
+}
+
+///|
+fn frs_bold(from : Int, to : Int, weight~ : Int = 700) -> WordsSet {
+  WordsSet::{ from, to, weight, style: 0, color: 0L, ground: 0L, strike: false, leads: false }
+}
+
+///|
+/// `words` in a field `w` wide, right to left or not, `sets` of it in a weight of their own.
+fn frs_field(words : String, sets : Array[WordsSet], rtl~ : Bool = true, w~ : Double = 300.0, inlines~ : Array[WordsInline] = []) -> (Tester, Field) {
+  let f = Field::new(text=words)
+  if !sets.is_empty() { f.sets(fn(_s) { sets }) }
+  if !inlines.is_empty() { f.inlines(fn(_s) { inlines }) }
+  let t = Tester::tree(fn(root : view::View) {
+    root.dir(fn() { Some(if rtl { view::Direction::Rtl } else { view::Direction::Ltr }) })
+    root.box(fn(b : view::View) {
+      b.width(w)
+      field(b, f, max_lines=6, font_size=14.0, line=20.0)
+    })
+  }, w~, h=140.0)
+  t.draw()
+  (t, f)
+}
+
+///|
+/// What is drawn of a field's layout: each cluster's place, level, line and glyph.
+fn frs_laid(f : Field) -> Array[(Double, Int, Int, Int)] {
+  let out = []
+  guard f.st.tl is Some(tl) else { return out }
+  for c in 0..<tl.shaped.count() {
+    out.push((tl.xs_all()[c], if c < tl.lv().length() { tl.lv()[c] } else { 0 }, tl.line_of_at(c), tl.shaped.keys[c]))
+  }
+  out
+}
+
+///|
+test "field rtl sets: a stretch in the field's own weight changes nothing, whatever it reads, wrapped or not" {
+  for words in ["Hi.", "say (one) two!", "one\ntwo, three.", "مرحبا (one) كم 12.", "a 集群 (b)."] {
+    for rtl in [true, false] {
+      for w in [60.0, 300.0] {
+        let (t0, f0) = frs_field(words, [], rtl~, w~)
+        // (said as a stretch: shaped in pieces, each as the field is)
+        let (t1, f1) = frs_field(words, [frs_bold(1, 3, weight=400)], rtl~, w~)
+        frs_check(frs_laid(f0) == frs_laid(f1), "\"\{words}\" rtl=\{rtl} in \{w}")
+        t0.dispose()
+        t1.dispose()
+      }
+    }
+  }
+}
+
+///|
+test "field rtl sets: words all bold, or one of them bold, end at their left, their brackets as they read" {
+  // (a heading, all of it; a bold word in a line of others; at its start; at its end with the stop)
+  for sets in [[frs_bold(0, 15)], [frs_bold(4, 9)], [frs_bold(0, 3)], [frs_bold(10, 15)], [frs_bold(5, 8), frs_bold(9, 15)]] {
+    let (t, f) = frs_field("say (one) more.", sets)
+    let laid = frs_laid(f)
+    let stop = laid[14].0
+    for c in 0..<14 {
+      frs_check(stop < laid[c].0, "the stop left of all: \{stop}, \{c} at \{laid[c].0}")
+      frs_check(c == 0 || laid[c].0 > laid[c - 1].0, "the words in their order")
+    }
+    t.dispose()
+  }
+  // (an opening bracket the paragraph reads right to left is drawn as its mirror, in its own stretch's face)
+  let (t, f) = frs_field("(a", [frs_bold(0, 1)])
+  let (u, g) = frs_field(")a", [frs_bold(0, 1)], rtl=false)
+  frs_check(frs_laid(f)[0].3 == frs_laid(g)[0].3 && frs_laid(f)[0].0 > frs_laid(f)[1].0, "'(' before left to right words: at their right, drawn as ')'")
+  t.dispose()
+  u.dispose()
+}
+
+///|
+test "field rtl sets: right to left words with a bold one among them read as with none, the stop at their left" {
+  // (left to right words first: read by its own letters it would be a paragraph left to right)
+  let words = "Step يغادر معظم الناس."
+  let (t0, f0) = frs_field(words, [])
+  let (t1, f1) = frs_field(words, [frs_bold(11, 15)])
+  let laid = frs_laid(f1)
+  let plain = frs_laid(f0)
+  frs_check(laid.length() == plain.length(), "as many clusters")
+  for c in 0..<laid.length() { frs_check(laid[c].1 == plain[c].1 && laid[c].2 == plain[c].2, "the same level, on the same line: \{c}") }
+  for c in 0..<(laid.length() - 1) { frs_check(laid[laid.length() - 1].0 <= laid[c].0, "the stop left of all") }
+  t0.dispose()
+  t1.dispose()
+}
+
+///|
+test "field rtl sets: turned while it shows, the same words and stretches are laid out anew" {
+  let rtl = signals::signal(false)
+  let f = Field::new(text="Hi.")
+  let sets = [frs_bold(0, 3)]
+  f.sets(fn(_s) { sets })
+  let t = Tester::tree(fn(root : view::View) {
+    root.dir(fn() { Some(if rtl.get() { view::Direction::Rtl } else { view::Direction::Ltr }) })
+    root.box(fn(b : view::View) {
+      b.width(300.0)
+      field(b, f, max_lines=1, font_size=14.0, line=20.0)
+    })
+  }, w=300.0, h=60.0)
+  for on in [false, true, false, true] {
+    rtl.set(on)
+    t.draw()
+    let laid = frs_laid(f)
+    frs_check((laid[2].0 < laid[0].0) == on, "rtl=\{on}: the stop at \{laid[2].0}, 'H' at \{laid[0].0}")
+  }
+  t.dispose()
+}
+
+///|
+test "field rtl sets: what a stretch shows keeps its own order, wherever the paragraph puts it" {
+  // ("@": read right to left on its own; what it shows is not its words)
+  let (t, f) = frs_field("(@ hi.", [], inlines=[WordsInline::{ from: 1, to: 2, runs: [text::plain("(Lin)")], hold_after: false }])
+  let laid = frs_laid(f)
+  frs_check(laid.length() == 10, "ten clusters: \{laid.length()}")
+  for c in 2..<6 { frs_check(laid[c].0 > laid[c - 1].0, "\"(Lin)\" in its order: \{c} at \{laid[c].0} after \{laid[c - 1].0}") }
+  let (u, g) = frs_field("(Lin)", [], rtl=false)
+  let own = frs_laid(g)
+  for c in 0..<5 { frs_check(laid[c + 1].3 == own[c].3, "its glyphs its own: \{c}") }
+  frs_check(laid[9].0 < laid[7].0 && laid[0].0 > laid[5].0, "the stop at the left, the bracket at the right")
+  t.dispose()
+  u.dispose()
+}
+
+///|
+test "field rtl sets: what a stretch shows, and the ground under it, stay whole whatever words it stands for, at a line's end or not" {
+  // (a space, a tab or an isolate has no way of its own where a line ends in it; nor is a space shown the line's own)
+  for one in [
+    ("hi ", 2), ("hi\tthere", 2), ("hi \nbye", 2), ("hi\nbye", 2), ("hi\u{2066}", 2), ("hi @", 3), ("hi @ there", 3),
+  ] {
+    for shown in ["(Lin)", "a b ", " ", " a"] {
+      let run = text::Run::{ ..text::plain(shown), bg: 0x224488FFL }
+      let (t, f) = frs_field(one.0, [], inlines=[WordsInline::{ from: one.1, to: one.1 + 1, runs: [run], hold_after: false }])
+      let what = "\"\{shown}\" at \{one.1} of \"\{one.0}\""
+      guard f.st.tl is Some(tl) && tl.shaped.extra.inl.grounds.length() == 1 else { panic("field_rtl_sets_test: no ground: \{what}") }
+      let g = tl.shaped.extra.inl.grounds[0]
+      frs_check(g.end - g.first == shown.length(), "all of it: \{what}")
+      let mut wide = tl.adv_at(g.first)
+      for c in (g.first + 1)..<g.end {
+        frs_check((tl.x_at(c) - tl.x_at(c - 1) - tl.adv_at(c - 1)).abs() < 0.01, "side by side: \{c} of \{what}")
+        wide = wide + tl.adv_at(c)
+      }
+      let last = g.end - 1
+      frs_check((tl.x_at(last) + tl.adv_at(last) - tl.x_at(g.first) - wide).abs() < 0.01, "its ground as wide: \{what}")
+      // (none of the field's own words on its line under it)
+      for c in 0..<tl.shaped.count() {
+        if (c < g.first || c >= g.end) && tl.line_of_at(c) == tl.line_of_at(last) && !is_nl(tl.shaped.cu_at(c)) {
+          frs_check(tl.x_at(c) + tl.adv_at(c) <= tl.x_at(g.first) + 0.01 || tl.x_at(c) >= tl.x_at(g.first) + wide - 0.01, "\{c} apart from it: \{what}")
+        }
+      }
+      t.dispose()
+    }
+  }
+}

@@ -5390,6 +5390,7 @@ struct SetShaped {
   size : Double
   weight : Int
   style : Int
+  rtl : Bool
   shaped : Shaped
 }
 
@@ -5431,6 +5432,7 @@ struct SetClusters {
   inl_draw : Array[Int]
   inl_ink : Array[Int64]
   inl_hold : Array[Bool]
+  rtl : Bool
   mut simple : Bool
   mut has_cjk : Bool
   mut has_nl : Bool
@@ -5498,8 +5500,10 @@ fn SetClusters::put(self : SetClusters, s : Shaped, a : Int, at_inl : Int, first
     } else {
       self.starts.push(at_inl)
       self.lens.push(0)
-      // (a line terminator in what it shows ends no line: the field's words have none there)
-      self.cu.push(if is_nl(s.cu_at(k)) { 0xFFFC } else { s.cu_at(k) })
+      // (a line terminator in what it shows ends no line: the field's words have none there; nor is a space of it one the
+      // line ends in, left out as a right to left line is put in order)
+      let c = s.cu_at(k)
+      self.cu.push(if is_nl(c) || (self.rtl && c == 32) { 0xFFFC } else { c })
     }
     self.adv.push(s.adv[k])
     self.keys.push(s.keys[k])
@@ -5556,6 +5560,27 @@ fn same_set_shape(a : Array[WordsSet], b : Array[WordsSet]) -> Bool {
 }
 
 ///|
+/// `text`, shaped in `pieces` (each its stretch, weight and style, in order, over all of it) none of them right to left,
+/// as a paragraph right to left: its levels, and each bracket it reads right to left drawn as its mirror (L4) in its
+/// piece's own face. What a stretch of `inl` shows is not its words: read left to right where they stand, no mirror.
+fn set_bidi(text : String, size : Double, pieces : Array[(Int, Int, Int, Int)], inl : Array[WordsInline], parts : SetClusters) -> text::Bidi {
+  let bd = text::Bidi::new(text, dir=1)
+  for it in inl {
+    if inline_runs_show(it.runs) { bd.keep_ltr(it.from, it.to) }
+  }
+  let mut p = 0
+  bidi_mirror_keys(text, bd, parts.starts, parts.lens, parts.keys, fn(k, c) {
+    let at = parts.starts[k]
+    // (its own character: none of the pieces was mirrored)
+    if c == utf16::code_unit_at(text, at).to_int() { return -1 }
+    while pieces[p].1 <= at { p = p + 1 }
+    let one = shape(c.unsafe_to_char().to_string(), size, pieces[p].2, style=pieces[p].3)
+    if one.count() == 1 { one.keys[0] } else { -1 }
+  })
+  bd
+}
+
+///|
 /// `text` shaped with stretches of it (`set`: in order, apart) in a weight or a style of their own, the rest as
 /// `shape` shapes it: each stretch shaped by itself in its font and put where it stands, as `shape` puts a companion
 /// face's (its clusters, advances and glyphs; line breaks worked out of the whole text on demand). Words written right
@@ -5566,9 +5591,12 @@ fn same_set_shape(a : Array[WordsSet], b : Array[WordsSet]) -> Bool {
 /// rest none long (so a caret before it is before its first and one after it after its last); a drawing a cluster of
 /// key -2 as wide as it is (ShapedInl's `draw`), words shaped in their own size, weight and style; no line broken
 /// within one (nor right after one held to what follows: ShapedInl's `hold`).
-fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Array[WordsSet], inl~ : Array[WordsInline] = empty_words_inlines) -> Shaped {
+///
+/// `rtl`: read as a paragraph right to left (View::dir), as `shape`'s: the levels of the whole text over its pieces, what
+/// a stretch shows as something else kept in its own order.
+fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Array[WordsSet], inl~ : Array[WordsInline] = empty_words_inlines, rtl~ : Bool = false) -> Shaped {
   for i, k in set_shapes.v {
-    if k.text == text && k.size == size && k.weight == weight && k.style == style && same_set_shape(k.set, set) && k.inl == inl {
+    if k.text == text && k.size == size && k.weight == weight && k.style == style && k.rtl == rtl && same_set_shape(k.set, set) && k.inl == inl {
       if i + 1 < set_shapes.v.length() {
         collections::arr_remove(set_shapes.v, i)
         set_shapes.v.push(k)
@@ -5601,7 +5629,7 @@ fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Arra
       for part in set {
         if part.leads { leads = true; break }
       }
-      if !leads { return shape(text, size, weight, style=style) }
+      if !leads { return shape(text, size, weight, style=style, rtl=rtl) }
     }
     pieces.push((0, n, weight, style))
     at = n
@@ -5625,6 +5653,7 @@ fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Arra
     inl_draw: if has_inl { Array::with_capacity(reserve) } else { no_shaped_inl.draw },
     inl_ink: if has_inl { Array::with_capacity(reserve) } else { no_shaped_inl.ink },
     inl_hold: if has_inl { Array::with_capacity(reserve) } else { no_shaped_inl.hold },
+    rtl: rtl,
     simple: true,
     has_cjk: false,
     has_nl: false,
@@ -5649,7 +5678,7 @@ fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Arra
       if next_from > x {
         let e = imin(next_from, b)
         if parts.put(shape(utf16::substr(text, start=x, end=e), size, w, style=st), x, -1, -1, 0L) {
-          return shape(text, size, weight, style=style)
+          return shape(text, size, weight, style=style, rtl=rtl)
         }
         x = e
         continue
@@ -5738,14 +5767,15 @@ fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Arra
   } else {
     no_shaped_inl
   }
-  let shaped = shaped_make(text, parts.starts, parts.lens, parts.adv, parts.keys, parts.cu, empty_shape_ints, n, Option::None, parts.simple, 0.0, parts.has_cjk, parts.shift, parts.trail, parts.lead, parts.has_nl, inl=sinl)
+  let bd = if rtl { Some(set_bidi(text, size, pieces, inl, parts)) } else { None }
+  let shaped = shaped_make(text, parts.starts, parts.lens, parts.adv, parts.keys, parts.cu, empty_shape_ints, n, bd, parts.simple, 0.0, parts.has_cjk, parts.shift, parts.trail, parts.lead, parts.has_nl, inl=sinl)
   if !parts.mono_clamped.is_empty() {
     shaped.set_mono_clamped(parts.mono_clamped)
   }
   if set_shapes.v.length() >= set_shapes_most {
     collections::arr_remove(set_shapes.v, 0).shaped.clear_lays()
   }
-  set_shapes.v.push(SetShaped::{ text: text, set: set, inl: words_inlines_kept(inl), size: size, weight: weight, style: style, shaped: shaped })
+  set_shapes.v.push(SetShaped::{ text: text, set: set, inl: words_inlines_kept(inl), size: size, weight: weight, style: style, rtl: rtl, shaped: shaped })
   shaped
 }
 
@@ -5945,8 +5975,7 @@ fn count_text_lines(s : Shaped, text : String, max_w : Double, indent : Double, 
 }
 
 ///|
-/// `rtl`: read as a paragraph right to left (View::dir), for words of one set of faces; words in sets of their own
-/// (`set`: a document's or an editor's, shape_set) are read left to right, their levels their own.
+/// `rtl`: read as a paragraph right to left (View::dir), words in sets of their own (`set`: an editor's, shape_set) alike.
 fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap : Bool, indent~ : Double = 0.0, line~ : Double = 0.0, trim~ : Bool = false, spacing~ : Double = 0.0, style~ : Int = 0, cjk_override~ : Option[view::CjkOverride] = Option::None, set~ : Array[WordsSet] = empty_words_set, rtl~ : Bool = false, inl~ : Array[WordsInline] = empty_words_inlines, widths~ : Int = 0) -> TextLayout {
 
   // (`inl`: stretches shown as something else, words_inlines_fit's, shape_set)
@@ -5954,7 +5983,7 @@ fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap 
   let s = if plain {
     shape(text, size, weight, style=style, spacing=spacing, cjk_override=cjk_override, rtl=rtl, widths=widths)
   } else {
-    shape_set(text, size, weight, style, set, inl=inl)
+    shape_set(text, size, weight, style, set, inl=inl, rtl=rtl)
   }
   // greedy wrapping gives the same lines in any width from the widest
   // line up to the one they were made in (as Node::text_layout)
