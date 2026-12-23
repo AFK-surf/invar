@@ -55,9 +55,13 @@ On macOS the application owns the main loop. The UI runs on the main thread.
    `IV_CAP_SHADER` alone does not advertise which shader language the playback
    side supports, so an embedder granting `IV_CAP_SHADER` to a Windows producer
    must pair it with a playback device that can execute HLSL programs (the
-   in-tree D3D11 playback device accepts wire v2 `IV_CAP_SHADER` with HLSL and
-   `IV_CAP_LAYER` (`IV_CAP_LAYER` requires `IV_CAP_SHADER`); `IV_CAP_MESH`,
-   `IV_CAP_GPU3D` and `IV_CAP_IMPORT` still return `IV_UNSUPPORTED`, and when a
+   in-tree D3D11 playback device accepts wire v2 `IV_CAP_SHADER` with HLSL,
+   `IV_CAP_LAYER`, and `IV_CAP_MESH` (`IV_CAP_LAYER` and `IV_CAP_MESH` each
+   require `IV_CAP_SHADER`; `IV_CAP_GPU3D` and `IV_CAP_IMPORT` still return
+   `IV_UNSUPPORTED`; on D3D11, mesh dynamic buffers are outside `live_bytes`,
+   target bytes are estimated, mesh draws do not soft-fail with `IV_NEED_FULL`,
+   and mesh pipeline readiness is per-service with first-use shader compile and
+   persistent failure within an epoch (see `iv_gpu.h`); when a
    lens child references an offscreen layer, Windows passes skip that child
    (matching standalone Windows), whereas Metal draws it when the referenced
    layer is present). Windows shader producers require

@@ -20,6 +20,7 @@
 #include <objbase.h>
 #include <wincodec.h>
 #include <d3d11.h>
+#include <dxgi.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -43,11 +44,16 @@ void ivr_image_free(int id);
 int ivr_shader_supported(void);
 int ivr_layer_supported(void);
 int ivr_layer_render_supported(void);
+int ivr_mesh_supported(void);
 int ivr_shader_create(int wid, int id, const char *src, int src_len);
 void ivr_shader_destroy(int id);
 int ivr_shader_run(int wid, int prog_id, int layer_id, int w, int h, const double *uniforms, int n_uniforms,
                    const int *tex_ids, int n_tex, int flags);
 int ivr_layer_render(int wid, int layer_id, int pw, int ph, double scale, const float *inst, int count);
+int ivr_mesh_draw_batch(int wid, int target_layer_id, int phys_w, int phys_h, int clear,
+                        const float *verts, int n_verts,
+                        const int32_t *indices, int n_indices,
+                        const float *cmds, int n_cmds);
 void ivr_layer_destroy(int wid, int layer_id);
 // win_text.cpp's.
 int32_t mb_host_text_key(moonbit_string_t text, double size, int32_t weight, int32_t style);
@@ -66,6 +72,7 @@ int iv_d3d11_test_fault_hits(void);
 void iv_d3d11_test_set_live_bytes(iv_gpu *g, size_t bytes);
 int iv_d3d11_test_check_context_clean(iv_gpu *g);
 int iv_d3d11_test_check_invariants(iv_gpu *g);
+size_t iv_d3d11_test_layer_read_rgba(iv_gpu *g, uint32_t layer, uint8_t *dst, size_t cap);
 // remote_win.cpp's (IV_REMOTE_WIN_TEST_HOOKS).
 void iv_remote_win_set_layer_cooldown_for_test(double base_ms, double max_ms, double now_ms);
 void iv_remote_win_set_clock_for_test(double now_ms);
@@ -95,6 +102,7 @@ static const int BLUE_AT[2] = {116, 100};
 
 static int put_gen = -1, image_id, image_state, with_damage;
 static int v2_mode, v2_show_layer2, v2_dirty_layer1, v2_dirty_layer2;
+static int v2_mesh_mode, v2_mesh_show_layer;
 static int outside_gpu_reset_count, outside_layer_lost_count;
 static double glyph_m[7];  // mb_host_glyph: _, _, w, h, ox, oy, colour
 
@@ -118,6 +126,16 @@ static float *row(float (*rows)[INST], int *n, double x, double y, double w, dou
 }
 
 extern "C" void ivr_frame(int, double, double, double, double) {
+  if (v2_mesh_mode) {
+    float rows[MOST][INST];
+    int n = 0;
+    if (v2_mesh_show_layer > 0) {
+      float *q = row(rows, &n, 0, 0, 16, 16, 4, 1, 1, 1, 1, (double)(IV_LAYER_TEX_BASE + v2_mesh_show_layer));
+      q[14] = q[15] = 1.0f;
+    }
+    ivr_present(&rows[0][0], n, 0, 0, 0);
+    return;
+  }
   if (v2_mode) {
     float rows[MOST][INST];
     int n = 0;
@@ -1089,6 +1107,357 @@ static void run_v2(D3D_DRIVER_TYPE type, const char *label, uint64_t epoch) {
   consumer_close(b);
 }
 
+static void e2e_mesh_fill_cmd(float *c, int io, int ic, int bv, int t0, int t1, int bm, int sm, float alpha,
+                              float s1r, float s1g, float s1b, float s1a, float s2r, float s2g, float s2b, float s2a,
+                              float tr, float tg, float tb) {
+  memset(c, 0, IV_MESH_CMD_FLOATS * sizeof(float));
+  c[0] = (float)io;
+  c[1] = (float)ic;
+  c[2] = (float)bv;
+  c[3] = (float)t0;
+  c[4] = (float)t1;
+  c[5] = (float)bm;
+  c[6] = (float)sm;
+  c[7] = alpha;
+  c[8] = 8.0f;
+  c[9] = 8.0f;
+  c[10] = 1.0f / 8.0f;
+  c[11] = 1.0f / 8.0f;
+  c[12] = s1r;
+  c[13] = s1g;
+  c[14] = s1b;
+  c[15] = s1a;
+  c[16] = s2r;
+  c[17] = s2g;
+  c[18] = s2b;
+  c[19] = s2a;
+  c[20] = tr;
+  c[21] = tg;
+  c[22] = tb;
+  c[23] = 0.0f;
+}
+
+static void print_e2e_mesh_scene_line(const char *label, int idx, const char *name, const uint8_t px[1024]) {
+  uint64_t h = 0xcbf29ce484222325ULL;
+  for (int k = 0; k < 1024; ++k) {
+    h ^= (uint64_t)px[k];
+    h *= 0x100000001b3ULL;
+  }
+  printf("iv_d3d11_e2e_test: e2e-%s-mesh-scene %d %s fnv1a64=%016llx rgba=", label, idx, name, (unsigned long long)h);
+  for (int k = 0; k < 1024; ++k) printf("%02x", px[k]);
+  printf("\n");
+}
+
+static void print_adapter_line(ID3D11Device *dev, const char *label) {
+  char name[128] = "unknown";
+  unsigned vendor = 0, device = 0;
+  IDXGIDevice *ddev = NULL;
+  if (dev && SUCCEEDED(dev->QueryInterface(__uuidof(IDXGIDevice), (void **)&ddev)) && ddev) {
+    IDXGIAdapter *ad = NULL;
+    if (SUCCEEDED(ddev->GetAdapter(&ad)) && ad) {
+      DXGI_ADAPTER_DESC desc = {};
+      if (SUCCEEDED(ad->GetDesc(&desc))) {
+        size_t o = 0;
+        for (size_t i = 0; i < 127 && desc.Description[i]; ++i) {
+          WCHAR ch = desc.Description[i];
+          name[o++] = (ch >= 32 && ch < 127) ? (char)ch : '?';
+        }
+        name[o] = '\0';
+        vendor = (unsigned)desc.VendorId;
+        device = (unsigned)desc.DeviceId;
+      }
+      ad->Release();
+    }
+    ddev->Release();
+  }
+  printf("iv_d3d11_e2e_test: [%s mesh] adapter \"%s\" vendor=0x%04x device=0x%04x\n", label, name, vendor, device);
+}
+
+static void run_v2_mesh(D3D_DRIVER_TYPE type, const char *label, uint64_t epoch) {
+  const uint32_t mesh_caps = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH;
+  auto rd32_le = [](const uint8_t *p) -> uint32_t {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+  };
+  auto open_mesh = [&](Consumer &c, uint64_t ep, uint32_t caps) -> int {
+    memset(&c, 0, sizeof c);
+    HRESULT hr = make_device(type, &c.dev, &c.ctx);
+    CHECK(SUCCEEDED(hr) && c.dev && c.ctx);
+    if (FAILED(hr) || !c.dev || !c.ctx) return 0;
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = W;
+    td.Height = H;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    hr = c.dev->CreateTexture2D(&td, NULL, &c.target);
+    CHECK(SUCCEEDED(hr) && c.target);
+    if (FAILED(hr) || !c.target) return 0;
+    c.dev_base = settled(c, c.dev);
+    c.ctx_base = refs_of(c.ctx);
+    c.target_base = refs_of(c.target);
+    iv_gpu_device gd = {};
+    gd.struct_size = sizeof gd;
+    gd.abi_version = IV_WIRE_V2;
+    gd.capabilities = caps;
+    gd.backend = IV_GPU_D3D11;
+    gd.epoch = ep;
+    gd.native.d3d11.device = c.dev;
+    gd.native.d3d11.context = c.ctx;
+    CHECK(iv_gpu_create(&gd, &c.gpu) == IV_OK && c.gpu != NULL);
+    return c.gpu != NULL;
+  };
+
+  iv_remote_win_set_layer_cooldown_for_test(2000.0, 64000.0, 1000.0);
+
+  iv_remote_sink sink = {};
+  sink.struct_size = sizeof sink;
+  sink.abi_version = IV_WIRE_V2;
+  sink.capabilities = mesh_caps;
+  sink.wake = on_wake;
+  sink.packet = on_packet;
+  sink.hit = on_hit;
+  CHECK(iv_remote_configure(&sink, epoch) == IV_OK);
+  CHECK(ivr_mesh_supported() == 1);
+
+  Consumer a = {};
+  int id = 0;
+  v2_mesh_mode = 1;
+  v2_mesh_show_layer = 0;
+  outside_gpu_reset_count = 0;
+  outside_layer_lost_count = 0;
+  packets.clear();
+
+  static const float verts[8 * 4] = {
+      0.0f,  0.0f,  0.0f,  0.0f,
+      16.0f, 0.0f,  1.0f,  0.0f,
+      16.0f, 16.0f, 1.0f,  1.0f,
+      0.0f,  16.0f, 0.0f,  1.0f,
+      1.0f,  2.0f,  0.05f, 0.1f,
+      15.0f, 1.0f,  0.95f, 0.05f,
+      14.0f, 15.0f, 0.9f,  0.95f,
+      2.0f,  14.0f, 0.1f,  0.9f,
+  };
+  static const int32_t indices[12] = {0, 1, 2, 0, 2, 3, 0, 1, 2, 0, 2, 3};
+  constexpr int sh0 = 11, sh1 = 12;
+  constexpr int src_l0 = 51, src_l1 = 52, dst_base = 60, miss_l = 99, budget_l = 75, ok_after_miss_l = 76;
+  const char *src0 = "float4 invar_frag(float2 uv) { return float4(uv.x * 0.8f, uv.y * 0.8f, (1.0f - uv.x) * 0.6f, 0.8f); }";
+  const char *src1 = "float4 invar_frag(float2 uv) { return float4(uv.x, 1.0f - uv.y, 0.5f, 0.25f + 0.75f * uv.y); }";
+  const int s0 = IV_LAYER_TEX_BASE + src_l0;
+  const int s1 = IV_LAYER_TEX_BASE + src_l1;
+  const int smiss = IV_LAYER_TEX_BASE + miss_l;
+  const struct {
+    const char *name;
+    int t0, t1, bm, sm;
+    float alpha;
+    float s1[4], s2[4], tint[3];
+  } cases[10] = {
+      {"bm0_sm0_tex0",        s0,    0,  0, 0, 0.85f, {0,0,0,0}, {0,0,0,0}, {0.9f, 0.8f, 1.0f}},
+      {"bm0_sm0_dual",        s0,    s1, 0, 0, 0.9f,  {1,0,0,0}, {0,1,0,0}, {1.0f, 0.95f, 0.85f}},
+      {"bm1_sm1_mul",         s0,    s1, 1, 1, 0.8f,  {0,0,1,0}, {0,0,0,0}, {0.9f, 0.85f, 0.8f}},
+      {"bm2_sm0_add",         s0,    0,  2, 0, 0.7f,  {0,0,0,0}, {0,0,0,0}, {0.6f, 0.7f, 0.8f}},
+      {"bm3_sm2_mask_r",      s0,    0,  3, 2, 0.9f,  {0,0,0,0}, {0,0,0,0}, {1.0f, 1.0f, 1.0f}},
+      {"bm4_sm2_mask_g",      s0,    0,  4, 2, 0.8f,  {0,0,0,0}, {0,0,0,0}, {1.0f, 1.0f, 1.0f}},
+      {"bm5_sm2_mask_b",      s0,    0,  5, 2, 0.7f,  {0,0,0,0}, {0,0,0,0}, {1.0f, 1.0f, 1.0f}},
+      {"bm6_sm2_mask_a",      s0,    0,  6, 2, 0.95f, {0,0,0,0}, {0,0,0,0}, {1.0f, 1.0f, 1.0f}},
+      {"bm0_sm1_notex",       0,     0,  0, 1, 0.5f,  {0,0,0,0}, {0,0,0,0}, {0.8f, 0.4f, 0.2f}},
+      {"bm0_sm1_missing_src", smiss, 0,  0, 1, 0.9f,  {0,0,0,0}, {0,0,0,0}, {1.0f, 1.0f, 1.0f}},
+  };
+  static const int corners[4][2] = {{0, 0}, {15, 0}, {0, 15}, {15, 15}};
+  static const int want_center[10][4] = {
+      {100, 94,  84,  214},
+      {67,  75,  75,  151},
+      {43,  53,  58,  128},
+      {97,  116, 116, 255},
+      {184, 64,  76,  128},
+      {51,  163, 76,  128},
+      {51,  64,  143, 128},
+      {51,  64,  76,  194},
+      {230, 178, 153, 255},
+      {255, 255, 255, 255},
+  };
+
+  uint8_t rep[IV_REPORT_MAX];
+  uint8_t px[16 * 16 * 4];
+
+  if (open_mesh(a, epoch, mesh_caps)) {
+    print_adapter_line(a.dev, label);
+    id = ivr_attach(NULL, 0, 0);
+    CHECK(id > 0 && iv_remote_resize(id, W, H, 1) == IV_OK);
+    if (id > 0) {
+      // 1. Run 2 source shaders + 10 mesh scenes through the real Windows producer, replay, read back, and print.
+      CHECK(ivr_shader_create(id, sh0, src0, (int)strlen(src0)) == 1);
+      CHECK(ivr_shader_create(id, sh1, src1, (int)strlen(src1)) == 1);
+      CHECK(ivr_shader_run(id, sh0, src_l0, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+      CHECK(ivr_shader_run(id, sh1, src_l1, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+      for (int ci = 0; ci < 10; ++ci) {
+        float cmds[2 * IV_MESH_CMD_FLOATS];
+        e2e_mesh_fill_cmd(cmds, 0, 6, 0, 0, 0, 0, 0, 0.5f, 0, 0, 0, 0, 0, 0, 0, 0, 0.4f, 0.5f, 0.6f);
+        e2e_mesh_fill_cmd(cmds + IV_MESH_CMD_FLOATS, 6, 6, 4, cases[ci].t0, cases[ci].t1, cases[ci].bm, cases[ci].sm,
+                          cases[ci].alpha, cases[ci].s1[0], cases[ci].s1[1], cases[ci].s1[2], cases[ci].s1[3],
+                          cases[ci].s2[0], cases[ci].s2[1], cases[ci].s2[2], cases[ci].s2[3], cases[ci].tint[0],
+                          cases[ci].tint[1], cases[ci].tint[2]);
+        CHECK(ivr_mesh_draw_batch(id, dst_base + ci, 16, 16, 1, verts, 8, indices, 12, cmds, 2) == 1);
+      }
+      // Also reference scene 1's mesh target in this frame and verify frame pixels.
+      v2_mesh_show_layer = dst_base + 1;
+      iv_remote_invalidate(id);
+      CHECK(tick() == 1);
+      if (!packets.empty()) {
+        CHECK(play_retired(a, packets.back()));
+        size_t rlen = iv_gpu_take_report(a.gpu, rep, sizeof rep);
+        CHECK(rlen == IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES && rd32_le(rep + 4) == 1 &&
+              rd32_le(rep + 56) == IV_OP_FAIL_LAYER_INPUT_MISSING && rd32_le(rep + 64) == (uint32_t)(dst_base + 9));
+        if (rlen) iv_remote_ops_report(rep, rlen);
+
+        for (int ci = 0; ci < 10; ++ci) {
+          memset(px, 0, sizeof px);
+          size_t nb = iv_d3d11_test_layer_read_rgba(a.gpu, (uint32_t)(dst_base + ci), px, sizeof px);
+          CHECK(nb == 1024);
+          if (nb == 1024) {
+            print_e2e_mesh_scene_line(label, ci, cases[ci].name, px);
+            for (int c = 0; c < 4; ++c) {
+              const uint8_t *p = px + (corners[c][1] * 16 + corners[c][0]) * 4;
+              CHECK(close_to(p[0], 51, 2) && close_to(p[1], 64, 2) && close_to(p[2], 77, 2) && close_to(p[3], 128, 2));
+            }
+            const uint8_t *cm = px + (8 * 16 + 8) * 4;
+            CHECK(close_to(cm[0], want_center[ci][0], 2) && close_to(cm[1], want_center[ci][1], 2) &&
+                  close_to(cm[2], want_center[ci][2], 2) && close_to(cm[3], want_center[ci][3], 2));
+          }
+        }
+        uint8_t *fpx = pixels(a);
+        if (fpx) {
+          const uint8_t *c0 = at(fpx, 0, 0);
+          CHECK(close_to(c0[2], 51, 2) && close_to(c0[1], 64, 2) && close_to(c0[0], 77, 2) && c0[3] == 255);
+          const uint8_t *cm = at(fpx, 8, 8);
+          CHECK(close_to(cm[2], 67, 2) && close_to(cm[1], 75, 2) && close_to(cm[0], 75, 2) && cm[3] == 255);
+          free(fpx);
+        }
+      }
+
+      // 2. After missing-input soft failure report was delivered to producer, producer still emits valid mesh ops.
+      {
+        float cmd_ok[IV_MESH_CMD_FLOATS];
+        e2e_mesh_fill_cmd(cmd_ok, 0, 6, 0, 0, 0, 0, 0, 1.0f, 0, 0, 0, 0, 0, 0, 0, 0, 0.2f, 0.8f, 0.4f);
+        CHECK(ivr_mesh_draw_batch(id, ok_after_miss_l, 16, 16, 1, verts, 4, indices, 6, cmd_ok, 1) == 1);
+        iv_remote_invalidate(id);
+        CHECK(tick() == 1);
+        if (!packets.empty()) {
+          CHECK(play_retired(a, packets.back()));
+          size_t rlen = iv_gpu_take_report(a.gpu, rep, sizeof rep);
+          CHECK(rlen == IV_REPORT_HEADER_BYTES && rd32_le(rep + 4) == 0);
+          if (rlen) iv_remote_ops_report(rep, rlen);
+          memset(px, 0, sizeof px);
+          CHECK(iv_d3d11_test_layer_read_rgba(a.gpu, ok_after_miss_l, px, sizeof px) == 1024);
+          CHECK(close_to(px[0], 51, 2) && close_to(px[1], 204, 2) && close_to(px[2], 102, 2) && px[3] == 255);
+        }
+      }
+
+      // 3. Budget shortage -> IV_OP_FAIL_LAYER_BUDGET -> blocked during cooldown -> advance clock & restore budget ->
+      //    batch with CLEAR recovers.
+      {
+        int lost_b = outside_layer_lost_count;
+        int resets_b = outside_gpu_reset_count;
+        float cmd_b[IV_MESH_CMD_FLOATS];
+        e2e_mesh_fill_cmd(cmd_b, 0, 6, 0, 0, 0, 0, 0, 1.0f, 0, 0, 0, 0, 0, 0, 0, 0, 0.8f, 0.4f, 0.2f);
+        iv_d3d11_test_set_live_bytes(a.gpu, 4096);
+        CHECK(ivr_mesh_draw_batch(id, budget_l, 64, 64, 1, verts, 4, indices, 6, cmd_b, 1) == 1);
+        iv_remote_invalidate(id);
+        CHECK(tick() == 1);
+        if (!packets.empty()) {
+          CHECK(play_retired(a, packets.back()));
+          size_t rlen = iv_gpu_take_report(a.gpu, rep, sizeof rep);
+          CHECK(rlen == IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES && rd32_le(rep + 4) == 1 &&
+                rd32_le(rep + 56) == IV_OP_FAIL_LAYER_BUDGET && rd32_le(rep + 64) == (uint32_t)budget_l);
+          if (rlen) iv_remote_ops_report(rep, rlen);
+        }
+        CHECK(outside_layer_lost_count == lost_b + 1 && outside_gpu_reset_count == resets_b);
+        // Blocked while inside cooldown -> returns 0.
+        CHECK(ivr_mesh_draw_batch(id, budget_l, 64, 64, 1, verts, 4, indices, 6, cmd_b, 1) == 0);
+        // Advance virtual clock past cooldown and restore device live_bytes -> delayed reset fires, then CLEAR batch recovers.
+        iv_remote_win_set_clock_for_test(3100.0);
+        CHECK(tick() == 0);
+        CHECK(outside_gpu_reset_count == resets_b + 1);
+        iv_d3d11_test_set_live_bytes(a.gpu, IV_GPU_LIVE_BYTES);
+        CHECK(ivr_mesh_draw_batch(id, budget_l, 16, 16, 1, verts, 4, indices, 6, cmd_b, 1) == 1);
+        iv_remote_invalidate(id);
+        CHECK(tick() == 1);
+        if (!packets.empty()) {
+          CHECK(play_retired(a, packets.back()));
+          size_t rlen = iv_gpu_take_report(a.gpu, rep, sizeof rep);
+          CHECK(rlen == IV_REPORT_HEADER_BYTES && rd32_le(rep + 4) == 0);
+          if (rlen) iv_remote_ops_report(rep, rlen);
+          memset(px, 0, sizeof px);
+          CHECK(iv_d3d11_test_layer_read_rgba(a.gpu, budget_l, px, sizeof px) == 1024);
+          CHECK(close_to(px[0], 204, 2) && close_to(px[1], 102, 2) && close_to(px[2], 51, 2) && px[3] == 255);
+        }
+      }
+
+      CHECK(iv_d3d11_test_check_context_clean(a.gpu) == 1 && iv_d3d11_test_check_invariants(a.gpu) == 1);
+      CHECK(iv_gpu_destroy(a.gpu) == IV_OK);
+      a.gpu = NULL;
+      CHECK(refs_of(a.ctx) == a.ctx_base && refs_of(a.target) == a.target_base);
+      CHECK(settled(a, a.dev) == a.dev_base);
+    }
+  }
+
+  // Clean up layers/shaders before reconfiguring without IV_CAP_MESH.
+  if (id > 0) {
+    for (int ci = 0; ci < 10; ++ci) ivr_layer_destroy(id, dst_base + ci);
+    ivr_layer_destroy(id, src_l0);
+    ivr_layer_destroy(id, src_l1);
+    ivr_layer_destroy(id, budget_l);
+    ivr_layer_destroy(id, ok_after_miss_l);
+    ivr_shader_destroy(sh0);
+    ivr_shader_destroy(sh1);
+    ivr_detach(id);
+    id = 0;
+  }
+  consumer_close(a);
+  packets.clear();
+
+  // 4. Without IV_CAP_MESH: ivr_mesh_supported() == 0, ivr_mesh_draw_batch() == 0, no op emitted.
+  {
+    const uint32_t nomesh_caps = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER;
+    iv_remote_sink nsink = {};
+    nsink.struct_size = sizeof nsink;
+    nsink.abi_version = IV_WIRE_V2;
+    nsink.capabilities = nomesh_caps;
+    nsink.wake = on_wake;
+    nsink.packet = on_packet;
+    nsink.hit = on_hit;
+    CHECK(iv_remote_configure(&nsink, epoch + 1) == IV_OK);
+    CHECK(ivr_mesh_supported() == 0);
+    id = ivr_attach(NULL, 0, 0);
+    CHECK(id > 0 && iv_remote_resize(id, W, H, 1) == IV_OK);
+    if (id > 0) {
+      float cmd_no[IV_MESH_CMD_FLOATS];
+      e2e_mesh_fill_cmd(cmd_no, 0, 6, 0, 0, 0, 0, 0, 1.0f, 0, 0, 0, 0, 0, 0, 0, 0, 1.0f, 1.0f, 1.0f);
+      CHECK(ivr_mesh_draw_batch(id, dst_base, 16, 16, 1, verts, 4, indices, 6, cmd_no, 1) == 0);
+      v2_mesh_show_layer = 0;
+      iv_remote_invalidate(id);
+      CHECK(tick() == 1);
+      if (!packets.empty()) {
+        iv_frame f = {};
+        f.struct_size = sizeof f;
+        CHECK(iv_wire_inspect(packets.back().bytes.data(), packets.back().bytes.size(), &f) == IV_OK);
+        CHECK(f.op_count == 0);
+        iv_remote_retire(&packets.back().lease, IV_CANCELED);
+      }
+      ivr_detach(id);
+      id = 0;
+    }
+  }
+
+  iv_remote_win_set_layer_cooldown_for_test(2000.0, 64000.0, 0.0);
+  v2_mesh_mode = 0;
+  v2_mesh_show_layer = 0;
+  packets.clear();
+  printf("iv_d3d11_e2e_test: [%s mesh] e2e ok\n", label);
+}
+
 // What D3D11CreateDevice answers when there is no hardware adapter (or none at the feature levels asked): skipped.
 // Anything else (out of memory, an invalid call, a driver failing) is a failure.
 static int no_hardware(HRESULT hr) {
@@ -1102,6 +1471,7 @@ int main(void) {
   // Producer rejects epochs smaller than the current one (IV_STALE), so keep epochs strictly increasing across runs.
   run(D3D_DRIVER_TYPE_WARP, "warp", 10);
   run_v2(D3D_DRIVER_TYPE_WARP, "warp", 14);
+  run_v2_mesh(D3D_DRIVER_TYPE_WARP, "warp", 17);
   int warp_failed = failed;
   ID3D11Device *hw = NULL;
   ID3D11DeviceContext *hw_ctx = NULL;
@@ -1111,6 +1481,7 @@ int main(void) {
   if (SUCCEEDED(hr)) {
     run(D3D_DRIVER_TYPE_HARDWARE, "hardware", 20);
     run_v2(D3D_DRIVER_TYPE_HARDWARE, "hardware", 24);
+    run_v2_mesh(D3D_DRIVER_TYPE_HARDWARE, "hardware", 27);
   } else if (no_hardware(hr)) {
     printf("iv_d3d11_e2e_test: hardware D3D11 adapter unavailable (hr=0x%08lx), WARP e2e %s\n", (unsigned long)hr,
            warp_failed ? "FAILED" : "verified");

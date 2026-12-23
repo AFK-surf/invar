@@ -43,7 +43,8 @@ static inline void win_d3d_mesh_pipe_release(WinD3DMeshPipe *p) {
 // Compiles the inline mesh vertex/pixel shaders and creates all 12 pipeline objects
 // on dev. All-or-nothing: on failure, releases any partial objects, leaves *out
 // zeroed, and returns the failing HRESULT (or E_FAIL if a call succeeded with a
-// NULL output). *out must be zeroed on entry.
+// NULL output). *out must not hold live pipeline objects on entry: it is zeroed
+// directly without releasing.
 static inline HRESULT win_d3d_mesh_pipe_create(ID3D11Device *dev, WinD3DMeshPipe *out) {
   if (out) memset(out, 0, sizeof(*out));
   if (!dev || !out) return E_INVALIDARG;
@@ -210,6 +211,9 @@ static inline HRESULT win_d3d_mesh_pipe_create(ID3D11Device *dev, WinD3DMeshPipe
   return S_OK;
 }
 
+// Ensures *buf holds at least `bytes` bytes, growing by doubling from `*cap ? *cap : first_cap`.
+// Caller must pass a positive `first_cap` (0 with positive `bytes` would not terminate the doubling
+// loop) and enforce the upper bound on `bytes`; the buffer is created with ByteWidth = (UINT)ncap.
 static inline HRESULT win_d3d_mesh_buf_reserve(ID3D11Device *dev, ID3D11Buffer **buf, size_t *cap,
                                                size_t first_cap, UINT bind, size_t bytes) {
   if (!dev || !buf || !cap) return E_INVALIDARG;
@@ -251,6 +255,10 @@ static inline HRESULT win_d3d_mesh_buf_write(ID3D11DeviceContext *ctx, ID3D11Buf
   return hr;
 }
 
+// Executes a 2D indexed mesh batch into `rtv`. Caller guarantees `pipe` is ready, `rtv` is
+// non-NULL, and every referenced index value is in bounds for `vb` (`idx + bv < n_verts`); the
+// loop only defensively re-checks each command's index slice (`io`/`ic` vs `n_indices`) and
+// base-vertex (`bv` vs `n_verts`), not individual index values.
 static inline void win_d3d_mesh_draw(ID3D11DeviceContext *ctx, const WinD3DMeshPipe *pipe,
                                      ID3D11SamplerState *sampler, ID3D11ShaderResourceView *stand_srv,
                                      ID3D11Buffer *vb, ID3D11Buffer *ib, ID3D11RenderTargetView *rtv,
