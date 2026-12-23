@@ -440,6 +440,147 @@ test "p4 journal: the worst frame's context switches and major faults, from a ho
 }
 
 ///|
+test "p4 journal: worst frame minor page faults track 4-slot rusage, stay -1 for 3-slot mocks, and reset on roll" {
+  let summaries : Array[HangSummary] = []
+  let words = signals::signal("one")
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) { b.words(fn() { words.get() }) |> ignore }) |> ignore
+  })
+  t.draw()
+  // 1. 4-slot host: out[3] rises by 17 over the frame.
+  let reads = signals::ref_new(0)
+  let h = hostapi::host()
+  h.thread_rusage = fn(out) {
+    reads.v = reads.v + 1
+    out[0] = 100.0 + 4.0 * reads.v.to_double()
+    out[1] = 50.0 + 2.0 * reads.v.to_double()
+    out[2] = 7.0 + reads.v.to_double()
+    if out.length() >= 4 {
+      out[3] = 300.0 + 17.0 * reads.v.to_double()
+    }
+    true
+  }
+  journal_worst_minor_faults.v = 42
+  journal_reset()
+  p4_assert(journal_worst_minor_faults.v == -1, "journal_reset: minor faults -1")
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  words.set("two")
+  t.frame()
+  p4_assert(reads.v == 2, "4-slot read twice, got \{reads.v}")
+  journal_said_shown(work_now())
+  p4_assert(summaries.length() == 1, "expected 1 HangSummary")
+  p4_assert(summaries[0].worst_minor_faults() == 17, "expected minor faults delta 17, got \{summaries[0].worst_minor_faults()}")
+  match summaries[0].json() {
+    codec::Json::Object(o) => {
+      p4_assert(o.get("worst_vol_switches") == Some(codec::Json::number(4.0)), "json worst_vol_switches")
+      p4_assert(o.get("worst_invol_switches") == Some(codec::Json::number(2.0)), "json worst_invol_switches")
+      p4_assert(o.get("worst_major_faults") == Some(codec::Json::number(1.0)), "json worst_major_faults")
+      p4_assert(o.get("worst_minor_faults") == Some(codec::Json::number(17.0)), "json worst_minor_faults 17")
+    }
+    _ => p4_assert(false, "HangSummary::json must be Object")
+  }
+  p4_assert(journal_worst_minor_faults.v == -1, "summary rolled: minor faults -1 again")
+
+  // 2. 3-slot mock (writes only 0..2, leaves out[3] untouched): sentinel prevents stale 4-slot or 0 readings.
+  reads.v = 0
+  h.thread_rusage = fn(out) {
+    reads.v = reads.v + 1
+    out[0] = 200.0 + 4.0 * reads.v.to_double()
+    out[1] = 60.0 + 2.0 * reads.v.to_double()
+    out[2] = 9.0 + reads.v.to_double()
+    true
+  }
+  journal_reset()
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  words.set("three")
+  t.frame()
+  journal_said_shown(work_now())
+  match summaries[1].worst_frame_why() {
+    Some(w) => p4_assert(w.vol_switches == 4 && w.invol_switches == 2 && w.major_faults == 1, "3-slot mock keeps 0..2 deltas")
+    None => p4_assert(false, "worst_frame_why must be Some")
+  }
+  p4_assert(summaries[1].worst_minor_faults() == -1, "3-slot mock must yield -1 minor faults, got \{summaries[1].worst_minor_faults()}")
+  match summaries[1].json() {
+    codec::Json::Object(o) => p4_assert(o.get("worst_minor_faults") == Some(codec::Json::number(-1.0)), "json worst_minor_faults -1 for 3-slot mock")
+    _ => p4_assert(false, "HangSummary::json must be Object")
+  }
+
+  // 3a. Begin writes out[3]=500.0, end leaves out[3] untouched while pre-seeded with 600.0: sentinel clear yields -1.
+  reads.v = 0
+  h.thread_rusage = fn(out) {
+    reads.v = reads.v + 1
+    out[0] = 300.0 + reads.v.to_double()
+    out[1] = 70.0 + reads.v.to_double()
+    out[2] = 10.0 + reads.v.to_double()
+    if reads.v == 1 && out.length() >= 4 {
+      out[3] = 500.0
+    }
+    true
+  }
+  frame_rusage_ended[3] = 600.0
+  journal_reset()
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  words.set("four")
+  t.frame()
+  journal_said_shown(work_now())
+  p4_assert(summaries[2].worst_minor_faults() == -1, "end missing out[3] must yield -1 even with pre-seeded 600.0, got \{summaries[2].worst_minor_faults()}")
+
+  // 3b. Begin leaves out[3] untouched while pre-seeded with 500.0, end writes out[3]=600.0: sentinel clear yields -1.
+  reads.v = 0
+  h.thread_rusage = fn(out) {
+    reads.v = reads.v + 1
+    out[0] = 320.0 + reads.v.to_double()
+    out[1] = 72.0 + reads.v.to_double()
+    out[2] = 12.0 + reads.v.to_double()
+    if reads.v == 2 && out.length() >= 4 {
+      out[3] = 600.0
+    }
+    true
+  }
+  frame_rusage_began[3] = 500.0
+  journal_reset()
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  words.set("four-b")
+  t.frame()
+  journal_said_shown(work_now())
+  p4_assert(summaries[3].worst_minor_faults() == -1, "begin missing out[3] must yield -1 even with pre-seeded 500.0, got \{summaries[3].worst_minor_faults()}")
+
+  // 4. Lighter frame must not overwrite worst frame's minor faults.
+  reads.v = 0
+  h.thread_rusage = fn(out) {
+    reads.v = reads.v + 1
+    out[0] = 1.0
+    out[1] = 1.0
+    out[2] = 1.0
+    if out.length() >= 4 {
+      out[3] = 50.0 * reads.v.to_double()
+    }
+    true
+  }
+  journal_reset()
+  journal_worst_frame.v = Some(WorstFrame::{ total_ms: 59000.0, tree_ms: 0.0, msgs_ms: 0.0, paint_ms: 0.0 })
+  journal_worst_minor_faults.v = 9
+  words.set("five")
+  t.frame()
+  p4_assert(journal_worst_minor_faults.v == 9, "lighter frame must keep worst minor faults 9, got \{journal_worst_minor_faults.v}")
+
+  // 5. journal_count_delta rejects +Inf, NaN, and Int overflow, and accepts exact 0 and Int max.
+  let pos_inf = 1.0 / 0.0
+  let nan_val = 0.0 / 0.0
+  p4_assert(journal_count_delta(0.0, pos_inf) == -1, "delta +Inf must be -1")
+  p4_assert(journal_count_delta(pos_inf, pos_inf) == -1, "delta +Inf - +Inf must be -1")
+  p4_assert(journal_count_delta(nan_val, 10.0) == -1, "delta NaN start must be -1")
+  p4_assert(journal_count_delta(10.0, nan_val) == -1, "delta NaN end must be -1")
+  p4_assert(journal_count_delta(0.0, 2147483648.0) == -1, "delta above Int max must be -1")
+  p4_assert(journal_count_delta(0.0, 2147483647.0) == 2147483647, "delta at Int max must succeed")
+  p4_assert(journal_count_delta(5.0, 5.0) == 0, "exact zero delta must be 0")
+
+  h.thread_rusage = fn(_) { false }
+  hang_summary_told(None)
+  t.dispose()
+}
+
+///|
 test "p4 journal: what a message's writes set going is told as msgs effects, apart from its handler, summed per frame" {
   let t = Tester::tree(fn(root : view::View) {
     root.box(fn(b) { b.words(view::Live::Is("effects")) |> ignore }) |> ignore

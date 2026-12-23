@@ -1719,6 +1719,10 @@ let journal_worst_stages : signals::Ref[Option[WorstFrameStages]] = signals::ref
 // (hostapi::thread_run_delay_ms's rise over its own work; -1: not said), put back with journal_worst_stages
 let journal_worst_run_delay_ms : signals::Ref[Double] = signals::ref_new(-1.0)
 
+// invar-process-global: process-wide performance/telemetry/journal state: the worst frame's minor page faults
+// (hostapi::thread_rusage slot 3 `ru_minflt` rise over its own work; -1: not said), put back with journal_worst_stages
+let journal_worst_minor_faults : signals::Ref[Int] = signals::ref_new(-1)
+
 // a window's (window_kept.pion, beside journal_tree_work): blocks made (its view_paint_work.made) as its last frame
 // was kept
 let journal_blocks_made : signals::Ref[Int] = signals::ref_new(0)
@@ -2422,10 +2426,10 @@ let fx : signals::Ref[ui_effect::Runtime] = signals::ref_new(fx_runtime(Option::
 let thread_cpu_clock : signals::Ref[Option[() -> Double]] = signals::ref_new(None)
 
 // invar-process-global: process-wide shared runtime state
-let frame_rusage_began : FixedArray[Double] = FixedArray::make(3, 0.0)
+let frame_rusage_began : FixedArray[Double] = FixedArray::make(4, 0.0)
 
 // invar-process-global: process-wide shared runtime state
-let frame_rusage_ended : FixedArray[Double] = FixedArray::make(3, 0.0)
+let frame_rusage_ended : FixedArray[Double] = FixedArray::make(4, 0.0)
 
 // invar-process-global: process-wide performance/telemetry/journal state
 let perf_touch_at : signals::Ref[Double] = signals::ref_new(-1.0)

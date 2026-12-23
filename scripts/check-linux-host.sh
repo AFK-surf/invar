@@ -128,6 +128,7 @@ if [ "$REUSE_ARCHIVE" = "1" ] \
   && [ -x "$OUT_DIR/linux_role_size_test" ] \
   && [ -x "$OUT_DIR/linux_away_test" ] \
   && [ -x "$OUT_DIR/linux_before_quit_test" ] \
+  && [ -x "$OUT_DIR/linux_rusage_test" ] \
   && [ -x "$OUT_DIR/linux_glyph_heal_test" ] \
   && [ -x "$OUT_DIR/linux_wayland_layer_test" ] \
   && [ -x "$OUT_DIR/gles_render_test" ] \
@@ -438,6 +439,7 @@ REQUIRED_SYMS=(
   mb_host_frames_paced
   mb_host_display_hz
   mb_host_thread_rusage
+  mb_host_thread_rusage_n
   mb_host_thread_run_delay_ms
   mb_host_present_sample
   mb_host_present_stages
@@ -749,6 +751,15 @@ linux_away_test() {
       exit 1
     fi
   fi
+  echo "==> Linux thread rusage (mb_host_thread_rusage / mb_host_thread_rusage_n) cap=3/cap=4 test"
+  if [ "$REUSE_OK" -ne 1 ]; then
+    # shellcheck disable=SC2046,SC2086
+    cc_link "$CC" packages/host/tests/linux_rusage_test.c "$OUT_DIR/linux_rusage_test" \
+      -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
+      -Ipackages/host/compat -Ipackages/host/native $PKG_CFLAGS \
+      -- "$OBJ_DIR"/linux_*.o "$OBJ_DIR/wake_bridge.o" $(pkg-config --libs $PKG_LIBS) -lm -ldl -lpthread
+  fi
+  run_t "$OUT_DIR/linux_rusage_test"
   echo "==> Linux standing words, a glyph refused by the atlas queue: drawn whole again by the host's own frame (linux_text.c put_refused) test"
   if [ "$REUSE_OK" -ne 1 ]; then
     # shellcheck disable=SC2046,SC2086

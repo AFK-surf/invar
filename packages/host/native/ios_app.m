@@ -3013,11 +3013,15 @@ double mb_host_thread_cpu_ms(void) {
   return -1.0;
 }
 
-// The calling thread's context switches and major page faults (@hostapi.thread_rusage): not said here (0).
-int mb_host_thread_rusage(double *out) {
+// The calling thread's context switches and page faults (@hostapi.thread_rusage): not said here (0).
+int mb_host_thread_rusage_n(double *out, int32_t cap) {
   (void)out;
+  (void)cap;
   return 0;
 }
+
+// Legacy 3-slot C ABI wrapper (@hostapi.thread_rusage).
+int mb_host_thread_rusage(double *out) { return mb_host_thread_rusage_n(out, 3); }
 
 // (the thread's runqueue wait, @hostapi.thread_run_delay_ms: Linux and Android's schedstat alone say it)
 double mb_host_thread_run_delay_ms(void) { return -1.0; }
