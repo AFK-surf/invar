@@ -218,6 +218,7 @@ fn tw_run_shader_silent(prog : CustomShader, dst : ShaderTarget, src_tid : Int, 
   if ok {
     dst.rendered_w = dst.pw
     dst.rendered_h = dst.ph
+    dst.cleared_empty = false
   }
   ok
 }
@@ -1204,6 +1205,7 @@ fn TextureWarp::set_silent_status(self : TextureWarp, source : TextureSource, fr
 
   self.out.rendered_w = out_w
   self.out.rendered_h = out_h
+  self.out.cleared_empty = n_cmds == 0
   if !use_blur {
     if is_transparent {
       self.release_blur_aux()

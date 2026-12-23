@@ -251,6 +251,9 @@ pub struct ShaderTarget {
   mut ph : Int
   mut rendered_w : Int
   mut rendered_h : Int
+  /// Tracks whether the target has no drawn content (freshly created or cleared with `n_cmds == 0`).
+  /// Empty clears on a target with `cleared_empty == true` skip texture allocation and leave `rendered_w/h` unchanged.
+  mut cleared_empty : Bool
   f16 : Bool
   mipmaps : Bool
   mut stream : Int
@@ -299,6 +302,7 @@ pub fn ShaderTarget::new(phys_w : Int, phys_h : Int, float16~ : Bool = false, mi
     ph: h,
     rendered_w: 0,
     rendered_h: 0,
+    cleared_empty: true,
     f16: float16,
     mipmaps,
     stream: 0,
@@ -346,6 +350,9 @@ pub fn ShaderTarget::rev(self : ShaderTarget) -> Int {
 /// Renders a batch of indexed 2D textured triangle meshes into this 8-bit `ShaderTarget` via
 /// `hostapi::mesh_draw_batch` and bumps its reactive revision + window texture damage so bound
 /// `ui::shader_view` nodes repaint with the fresh GPU texture. Rejects float16 targets cleanly.
+/// When `n_cmds == 0` with valid bounds/counts and `(!clear || self.cleared_empty)`, returns `true`
+/// immediately without invoking `hostapi::mesh_draw_batch`, notifying listeners, or requesting a frame;
+/// an empty clear on a fresh target therefore neither allocates a backing texture nor updates `rendered_w/h`.
 pub fn ShaderTarget::draw_mesh_batch(
   self : ShaderTarget,
   clear : Bool,
@@ -358,6 +365,14 @@ pub fn ShaderTarget::draw_mesh_batch(
 ) -> Bool {
   if !self.alive || self.lid <= 0 || self.f16 {
     return false
+  }
+  if n_cmds == 0 &&
+  n_verts >= 0 &&
+  n_indices >= 0 &&
+  n_verts <= verts.length() / hostapi::mesh_vert_stride &&
+  n_indices <= indices.length() &&
+  (!clear || self.cleared_empty) {
+    return true
   }
   let ok = hostapi::mesh_draw_batch(
     self.lid,
@@ -374,6 +389,7 @@ pub fn ShaderTarget::draw_mesh_batch(
   if ok {
     self.rendered_w = self.pw
     self.rendered_h = self.ph
+    self.cleared_empty = n_cmds == 0 && clear
     let owner_wid = self.mark_updated_and_notify()
     shader_target_request_frame_if_needed(owner_wid)
   }
@@ -408,6 +424,7 @@ pub fn ShaderTarget::upload_rgba(self : ShaderTarget, rgba : Bytes, width : Int,
   self.resize(width, height)
   self.rendered_w = width
   self.rendered_h = height
+  self.cleared_empty = false
   let owner_wid = self.mark_updated_and_notify()
   shader_target_request_frame_if_needed(owner_wid)
   true
@@ -642,6 +659,7 @@ pub fn texture_import_to_target(
   if req_id <= 0 {
     return false
   }
+  target.cleared_empty = false
   let wid = current_window_id()
   let win_gen = snapshot_win_gen(wid)
   texture_import_waiters.set(req_id, (target, target.lid, width, height, target.rev_n, wid, win_gen, on_done))
@@ -677,6 +695,7 @@ fn start_target_stream(wid : Int, target : ShaderTarget, fps : Int, dim : Int, m
   if handle > 0 {
     capture_streams.set(handle, (wid, target))
     target.stream = handle
+    target.cleared_empty = false
   }
   handle
 }
@@ -706,6 +725,7 @@ pub fn display_capture_stream_stop(handle : Int) -> Unit {
     Some((_, t)) => {
       capture_streams.remove(handle)
       t.stream = 0
+      t.cleared_empty = false
       hostapi::display_capture_stream_stop(handle)
     }
     None => ()
@@ -746,6 +766,7 @@ pub fn display_capture_to_target(wid : Int, target : ShaderTarget, max_dim~ : In
   }
   let req_id = hostapi::display_capture_to_layer(wid, target.lid, max_dim=max_dim)
   if req_id > 0 {
+    target.cleared_empty = false
     shader_target_capture_reqs.set(req_id, target.lid)
   }
   req_id
@@ -760,6 +781,7 @@ pub fn display_capture_at_cursor_to_target(target : ShaderTarget, max_dim~ : Int
   }
   let req_id = hostapi::display_capture_at_cursor_to_layer(target.lid, max_dim=max_dim)
   if req_id > 0 {
+    target.cleared_empty = false
     shader_target_capture_reqs.set(req_id, target.lid)
   }
   req_id
@@ -799,6 +821,7 @@ fn ShaderTarget::apply_dimensions(self : ShaderTarget, w : Int, h : Int) -> Unit
   self.resize(w, h)
   self.rendered_w = w
   self.rendered_h = h
+  self.cleared_empty = false
   self.mark_updated_and_notify() |> ignore
 }
 
@@ -910,6 +933,7 @@ pub fn CustomShader::run(
   if ok {
     target.rendered_w = target.pw
     target.rendered_h = target.ph
+    target.cleared_empty = false
     target.mark_updated_and_notify() |> ignore
   }
   ok
@@ -1107,6 +1131,13 @@ fn owe_repaint_windows(wids : Array[Int]) -> Unit {
 }
 
 fn gpu_surface_reset() -> Unit {
+  if !shader_targets_by_lid.is_empty() {
+    for i in 0..<shader_targets_by_lid.slot_len() {
+      if shader_targets_by_lid.slot_live(i) {
+        shader_targets_by_lid.slot_val(i).cleared_empty = true
+      }
+    }
+  }
   images_on_gpu_reset()
   nav_page_layer_on_gpu_reset()
   snapshot_on_gpu_reset()
