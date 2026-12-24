@@ -2,6 +2,8 @@
 // While the catcher owns the foreground canvas, keep those keys from the shell and post their codes to our queue.
 // Never call the app from the low-level hook: its work must finish before LowLevelHooksTimeout.
 
+#include "win_altgr.h"
+
 #ifndef KEYS_CATCHING
 static int key_catching;
 #define KEYS_CATCHING(h) ((void)(h), key_catching)
@@ -19,9 +21,12 @@ static int mods_now(void) {
          ((catch_win_held || GetKeyState(VK_LWIN) < 0 || GetKeyState(VK_RWIN) < 0) ? 8 : 0);
 }
 
+// The modifiers held now, as the app is told of them without a key (win_altgr.h).
+static int mods_told(void) { return mb_win_mods_told_now(mods_now()); }
+
 // A named key, or a character with Ctrl, Alt or Win (1000 + it, lower case).
-// Only Right Alt + Ctrl (AltGr on European layouts) falls through to WM_CHAR; Left Ctrl + Left Alt stays a shortcut.
-static int catch_code(WPARAM vk, int mods, int altgr) {
+// One AltGr types a character with (`typed`, win_altgr.h) falls through to WM_CHAR.
+static int catch_code(WPARAM vk, int mods, int typed) {
   int code = 0;
   switch (vk) {
     case VK_BACK: code = 1; break;
@@ -45,7 +50,7 @@ static int catch_code(WPARAM vk, int mods, int altgr) {
       if (vk >= VK_F1 && vk <= VK_F12) code = 42 + (int)(vk - VK_F1);
       break;
   }
-  if (!code && (mods & (2 | 4 | 8)) && ((mods & 8) || !altgr)) {
+  if (!code && (mods & (2 | 4 | 8)) && ((mods & 8) || !typed)) {
     UINT ch = MapVirtualKeyW((UINT)vk, MAPVK_VK_TO_CHAR) & 0x7FFF;
     if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
     if (ch >= 32) code = 1000 + (int)ch;
@@ -56,8 +61,7 @@ static int catch_code(WPARAM vk, int mods, int altgr) {
 static int catch_vk_code(WPARAM vk, int *out_mods) {
   int mods = mods_now();
   if (out_mods) *out_mods = mods;
-  int altgr = (mods & (2 | 4)) == (2 | 4) && GetKeyState(VK_RMENU) < 0;
-  return catch_code(vk, mods, altgr);
+  return catch_code(vk, mods, mb_win_altgr_char((UINT)vk, mods) != 0);
 }
 
 // Which windows are the run's (KEYS_OURS: win_app.c's windows of one run; else the one, hwnd) and whether one's canvas

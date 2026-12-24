@@ -1967,6 +1967,8 @@ static void key_down(WPARAM vk) {
     }
   }
   int mods = mods_now(), code = 0;
+  UINT base = MapVirtualKeyW((UINT)vk, MAPVK_VK_TO_CHAR) & 0x7FFF;
+  if (base >= 'A' && base <= 'Z') base += 'a' - 'A';
   // Shift+Insert: the system's other key for a paste, what a clipboard manager may press for one (Raycast does): as
   // Ctrl+V
   if (vk == VK_INSERT && mods == 1) {
@@ -1975,28 +1977,15 @@ static void key_down(WPARAM vk) {
     ws->cur_down_active = prev_active;
     return;
   }
-  if (mods & 2) {
-    switch (vk) {
-      case 'A': code = 12; break;
-      case 'C': code = 13; break;
-      case 'X': code = 14; break;
-      case 'V':
-        paste_key(mods);
-        ws->cur_down_vk = prev_vk;
-        ws->cur_down_active = prev_active;
-        return;
-    }
-    // any other Ctrl key with a character: the app's shortcut (1000 + the character, lower case)
-    if (!code) {
-      UINT ch = MapVirtualKeyW((UINT)vk, MAPVK_VK_TO_CHAR) & 0x7FFF;
-      if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
-      if (ch >= 32) {
-        win_emit_key(1000 + (int)ch, mods);
-        ws->cur_down_vk = prev_vk;
-        ws->cur_down_active = prev_active;
-        return;
-      }
-    }
+  // a shortcut of Ctrl's, or a character typed with AltGr (win_altgr.h): with a field its WM_CHAR comes by itself
+  uint32_t typed = mb_win_altgr_char((UINT)vk, mods);
+  MbWinKeySay say = mb_win_key_say((uint32_t)vk, mods, typed, base, ws->ime_active);
+  if (say.paste || say.code || typed) {
+    if (say.paste) paste_key(say.mods);
+    else if (say.code) win_emit_key(say.code, say.mods);
+    ws->cur_down_vk = prev_vk;
+    ws->cur_down_active = prev_active;
+    return;
   }
   switch (vk) {
     case VK_ESCAPE: code = 17; break;
@@ -2023,11 +2012,7 @@ static void key_down(WPARAM vk) {
     return;
   }
   // a character with no field to take it (Space, a letter): the app's, as 1000 + it
-  if (!ws->ime_active) {
-    UINT ch = MapVirtualKeyW((UINT)vk, MAPVK_VK_TO_CHAR) & 0x7FFF;
-    if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
-    if (ch >= 32) win_emit_key(1000 + (int)ch, mods);
-  }
+  if (!ws->ime_active && base >= 32) win_emit_key(1000 + (int)base, mods);
   ws->cur_down_vk = prev_vk;
   ws->cur_down_active = prev_active;
 }
@@ -2052,7 +2037,7 @@ static int win_dispatch_vk_down(HWND h, WPARAM wp, LPARAM lp, int is_sys) {
   }
   if (!is_sys && outside_cb && wp == VK_SPACE && !(lp & (1L << 30)) && !ws->ime_active)
     outside_cb(MB_OUTSIDE_SPACE, 0, 1);
-  if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) mb_cb.key(win_active, 0, mods_now());
+  if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) mb_cb.key(win_active, 0, mods_told());
   if (!is_sys) {
     if (embed_mode && embed_unhandled_key_handler_cb) {
       int unhandled_res = mb_win_embed_try_unhandled_key(
@@ -2093,11 +2078,15 @@ static int win_dispatch_vk_up(WPARAM wp, LPARAM lp, int is_sys) {
   mb_non_mod_keys_up(&ws->phys_non_mod_keys, mb_win_phys_key((uint16_t)wp, (uint32_t)lp));
   if (outside_cb && wp == VK_SPACE) outside_cb(MB_OUTSIDE_SPACE, 0, 0);
   if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) {
-    mb_cb.key(win_active, 0, mods_now());
+    mb_cb.key(win_active, 0, mods_told());
     return !is_sys;
   }
   int32_t code = win_held_take((uint16_t)wp);
-  if (code && outside_cb) outside_cb(MB_OUTSIDE_KEY_UP, code, mods_now());
+  if (code && outside_cb) {
+    int mods;
+    if (mb_win_key_types((uint32_t)wp, &mods)) mods &= ~(2 | 4);
+    outside_cb(MB_OUTSIDE_KEY_UP, code, mods);
+  }
   return 0;
 }
 
@@ -3463,7 +3452,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       // (embedded, the app's window takes no top-level broadcast nor WM_ACTIVATEAPP: what pointing devices the machine
       // has is read again as its surface takes the focus)
       if (embed_mode) win_pointer_kinds_reread();
-      if (render_ready) mb_cb.key(win_active, 0, mods_now());
+      if (render_ready) mb_cb.key(win_active, 0, mods_told());
       catch_keys_focus(1);
       ime_sync();
       ws->caret_px = 0;  // (whatever caret the thread had was another window's: ime_place makes this one's)
@@ -4936,7 +4925,7 @@ void mb_embed_inject_focus(int32_t wid, int32_t focused) {
   int focus_changed = (ws->ext_focused != next_focus);
   ws->ext_focused = next_focus;
   if (focused) {
-    mb_cb.key(wid, 0, mods_now());
+    mb_cb.key(wid, 0, mods_told());
   } else {
     win_embed_release_input(wid, 1);
   }
@@ -8262,7 +8251,12 @@ void mb_host_set_badge(int32_t n) {
   }
 }
 // The keys held now (@hostapi.mods_held), as a key's are told.
-int32_t mb_host_mods_held(void) { return mods_now(); }
+int32_t mb_host_mods_held(void) { return mods_told(); }
+
+int mb_win_key_types(uint32_t vk, int32_t *mods) {
+  *mods = mods_now();
+  return mb_win_altgr_char(vk, *mods) != 0;
+}
 
 // Physical non-modifier keys currently held down (@hostapi.non_mod_keys_held), independent of IME text consumption.
 int32_t mb_host_non_mod_keys_held(void) {

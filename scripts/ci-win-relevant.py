@@ -91,6 +91,7 @@ SHADERS_EXCLUDED = (
     "packages/host/native/web_audio_hook.h",
     "packages/host/native/film_none.c",
     "packages/host/native/win_a11y.cpp",
+    "packages/host/native/win_altgr.h",
     "packages/host/native/win_app.c",
     "packages/host/native/win_badge_sched.h",
     "packages/host/native/win_browser_download.h",

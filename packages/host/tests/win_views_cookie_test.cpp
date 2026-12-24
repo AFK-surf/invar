@@ -45,6 +45,10 @@ void mb_host_request_frame(void) {}
 void mb_app_sync_canvas_hover(int) {}
 int32_t mb_host_window_key(int32_t, int32_t) { return 0; }
 int32_t mb_host_mods_held(void) { return 0; }
+int mb_win_key_types(uint32_t, int32_t *mods) {
+  *mods = 0;
+  return 0;
+}
 void mb_win_log_utf8(const char *, size_t) {}
 const wchar_t *mb_win_app_id(void) { return L"invar.win.cookie.test"; }
 // (the app's data folder as the host finds it without INVAR_DATA_DIR: win_life.h data_root)
