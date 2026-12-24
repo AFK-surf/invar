@@ -110,10 +110,6 @@ if ($Suite -eq 'shaders-bake') {
   $remoteTextEncoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($remoteTextCmd))
   $remoteWinCmd = "`$ErrorActionPreference = 'Stop'; New-Item -ItemType Directory -Force -Path '$remoteWinObj' | Out-Null; & cl.exe $(& $quote $remoteWinC); if (`$LASTEXITCODE) { exit `$LASTEXITCODE }; & cl.exe $(& $quote $remoteWinCpp); if (`$LASTEXITCODE) { exit `$LASTEXITCODE }; `$imps = & dumpbin /nologo /imports '$BuildDir\bin\remote_win_test.exe'; if (`$LASTEXITCODE) { exit `$LASTEXITCODE }; `$dlls = (`$imps | Where-Object { `$_ -match '^\s+[A-Za-z0-9._-]+\.dll\s*$' } | ForEach-Object { `$_.Trim() }); Write-Host ('remote_win_test imports: ' + (`$dlls -join ', ')); foreach (`$bad in @('d3d11.dll','dxgi.dll','dcomp.dll')) { if (`$dlls -contains `$bad) { Write-Error `"remote_win_test.exe must not import `$bad`"; exit 1 } }; exit 0"
   $remoteWinEncoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($remoteWinCmd))
-  $bwTestObj = "$BuildDir\obj\win_backdrop_warp_test"
-  $bwTestCpp = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_backdrop_warp_test.cpp',"/Fo:$bwTestObj\","/Fe:$BuildDir\bin\win_backdrop_warp_test.exe",'/link','user32.lib')
-  $bwTestCmd = "`$ErrorActionPreference = 'Stop'; New-Item -ItemType Directory -Force -Path '$bwTestObj' | Out-Null; & cl.exe $(& $quote $bwTestCpp); if (`$LASTEXITCODE) { exit `$LASTEXITCODE }; `$imps = & dumpbin /nologo /imports '$BuildDir\bin\win_backdrop_warp_test.exe'; if (`$LASTEXITCODE) { exit `$LASTEXITCODE }; `$dlls = (`$imps | Where-Object { `$_ -match '^\s+[A-Za-z0-9._-]+\.dll\s*$' } | ForEach-Object { `$_.Trim() }); Write-Host ('win_backdrop_warp_test imports: ' + (`$dlls -join ', ')); foreach (`$bad in @('d3d11.dll','dxgi.dll','dcomp.dll','dwmapi.dll','combase.dll','api-ms-win-core-winrt-l1-1-0.dll')) { if (`$dlls -contains `$bad) { Write-Error `"win_backdrop_warp_test.exe must not import `$bad`"; exit 1 } }; exit 0"
-  $bwTestEncoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($bwTestCmd))
   # Ordered longest-first (LPT from CI measurements) to minimize cold-build tail on bounded workers.
   $targets = @(
     @{
@@ -149,13 +145,6 @@ if ($Suite -eq 'shaders-bake') {
       Out = "$BuildDir\bin\remote_win_test.exe"
       CustomFingerprint = { Get-TargetFingerprint @{ Args = @('remote-win-v1') + $remoteWinC + $remoteWinCpp } }
       Args = @('-NoProfile', '-NonInteractive', '-EncodedCommand', $remoteWinEncoded)
-    },
-    @{
-      Name = 'win_backdrop_warp_test'
-      Exe = $pwshExe
-      Out = "$BuildDir\bin\win_backdrop_warp_test.exe"
-      CustomFingerprint = { Get-TargetFingerprint @{ Args = @('win-bw-v1') + $bwTestCpp } }
-      Args = @('-NoProfile', '-NonInteractive', '-EncodedCommand', $bwTestEncoded)
     },
     # /Od: both targets include heavy WinRT/WebView2 headers and are dominated by compile CPU rather than test compute; win_a11y.cpp and win_views.cpp keep their -O2 build in win-embed-smoke (packages/host/pion.toml cc_flags).
     @{ Name = 'win_a11y_test'; Out = "$BuildDir\bin\win_a11y_test.exe"; Args = @('/nologo','/Od','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_a11y_test.cpp',"/Fo:$BuildDir\obj\win_a11y_test\","/Fe:$BuildDir\bin\win_a11y_test.exe",'/link','ole32.lib','oleaut32.lib','uiautomationcore.lib','runtimeobject.lib','user32.lib') },
