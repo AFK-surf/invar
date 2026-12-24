@@ -113,14 +113,14 @@ APPLE_HASH_INPUTS = (
     "packages/host/tests/**",
     "packages/hostapi/native/**",
     "packages/host_gpu3d/pion.toml",
+    "packages/film/native/**",
+    "packages/film/pion.toml",
+    "packages/film/src/film_native.pion",
     "scripts/check-ios-host.sh",
     "scripts/native-fingerprint.py",
     "scripts/native-build-one.sh",
 )
 APPLE_NATIVE = APPLE_HASH_INPUTS + (
-    "packages/film/native/**",
-    "packages/film/pion.toml",
-    "packages/film/src/film_native.pion",
     "scripts/test-native-incremental.sh",
     "scripts/test-ios-edit-menu.sh",
     "scripts/ci-macos-relevant.py",

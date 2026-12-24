@@ -101,12 +101,20 @@ class Retention(unittest.TestCase):
 
     def test_other_rolling(self):
         linux = "linux-x86_64-ubuntu26-cc-Ubuntu-15.2.0-16ubuntu1-15.2.0--"
+        mac = "macos-arm64-macos15-Apple-clang-version-17.0.0-clang-170-ios18.5--mac15.5--"
         for key in ("ccache-v1-" + linux + DIGEST, "native-host-v5-" + linux + DIGEST,
+                    "native-host-v4-" + mac + DIGEST,
+                    "native-host-v4-" + mac + "tc0123456789abcdef-" + DIGEST,
                     "pion-cstub-v1-" + linux + DIGEST, "invar-win-embed-cas-v2-" + PIN + "-" + DIGEST,
                     "invar-win-cstub-v1-clang-version-20.1.8-vc14.44.35207-sdk10.0.26100.0-" + DIGEST,
                     "pion-cas-v6-" + linux + DIGEST + "-" + DIGEST + "-full-run-1-1"):
             rows = [item(i, key) for i in range(4, 7)]
             self.assertEqual(eligible(*rows), rows[:1], key)
+        # Legacy and -tc<16hex>- macOS native-host-v4 entries share one rolling restore namespace.
+        mixed = [item(4, "native-host-v4-" + mac + f"{4:064x}"),
+                 item(5, "native-host-v4-" + mac + "tc0123456789abcdef-" + f"{5:064x}"),
+                 item(6, "native-host-v4-" + mac + "tc1111222233334444-" + f"{6:064x}")]
+        self.assertEqual(eligible(*mixed), mixed[:1])
 
     def test_limits_and_order(self):
         rows = [item(i) for i in range(4, 130)]

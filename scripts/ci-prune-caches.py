@@ -47,6 +47,7 @@ ROLLING = (
     rf"(invar-win-cstub-v1-clang-version-[0-9.]+-vc[0-9.]+-sdk[0-9.]+)-{HASH}",
     rf"(invar-win-vcvars-v1-win[0-9]+-(?:vs[0-9]+-)?[0-9]{{8}}\.[0-9]+\.[0-9]+)-{HASH}",
     rf"(native-host-v4-{MAC}{SDK}|native-host-v5-{LINUX}|ccache-v1-{LINUX})-{HASH}",
+    rf"(native-host-v4-{MAC}{SDK})-tc[0-9a-f]{{16}}-{HASH}",
     rf"(pion-cstub-v1-{LINUX}|pion-cstub-(?:cdylib-)?v1-{MAC}-mac[0-9.]+-)-{HASH}",
     rf"(pion-cas-v6-(?:{LINUX}|{WEB}|{MAC})-{HASH})-{HASH}-(?:full|partial)(?:-run|-seed(?:-preseed)?)?{RUN}",
 )

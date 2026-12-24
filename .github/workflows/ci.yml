@@ -1954,6 +1954,86 @@ jobs:
           # Mark temp files immediately and let the best-effort Spotlight update overlap checkout.
           touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
           nohup sudo -n mdutil -a -i off </dev/null >/dev/null 2>&1 &
+          # Overlap compiler and SDK fingerprint probes (5x xcrun + cc --version) with CPU sampler and checkout.
+          cat > "$RUNNER_TEMP/early-fp.sh" << 'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          write_atomic() {
+            local dst="$1" val="$2" tmp="${1}.tmp"
+            printf '%s\n' "$val" > "$tmp" && mv -f "$tmp" "$dst"
+          }
+          rc=0
+          trap 'rc=$?; write_atomic "$RUNNER_TEMP/early-fp.rc" "$rc" || true' EXIT
+          (cc --version 2>&1 | head -n 1 > "$RUNNER_TEMP/fp_cc_ver.txt.tmp" && mv -f "$RUNNER_TEMP/fp_cc_ver.txt.tmp" "$RUNNER_TEMP/fp_cc_ver.txt") &
+          p1=$!
+          (xcrun --sdk iphonesimulator --show-sdk-version > "$RUNNER_TEMP/fp_ios_ver.txt.tmp" && mv -f "$RUNNER_TEMP/fp_ios_ver.txt.tmp" "$RUNNER_TEMP/fp_ios_ver.txt") &
+          p2=$!
+          (xcrun --sdk iphonesimulator --show-sdk-path > "$RUNNER_TEMP/fp_ios_path.txt.tmp" && mv -f "$RUNNER_TEMP/fp_ios_path.txt.tmp" "$RUNNER_TEMP/fp_ios_path.txt") &
+          p3=$!
+          (
+            ios_clang="$(xcrun --sdk iphonesimulator -f clang)"
+            printf '%s\n' "$ios_clang" > "$RUNNER_TEMP/fp_ios_clang.txt.tmp" && mv -f "$RUNNER_TEMP/fp_ios_clang.txt.tmp" "$RUNNER_TEMP/fp_ios_clang.txt"
+            "$ios_clang" --version 2>&1 | head -n 1 > "$RUNNER_TEMP/fp_ios_clang_ver.txt.tmp" && mv -f "$RUNNER_TEMP/fp_ios_clang_ver.txt.tmp" "$RUNNER_TEMP/fp_ios_clang_ver.txt"
+          ) &
+          p4=$!
+          (xcrun --sdk macosx --show-sdk-version > "$RUNNER_TEMP/fp_mac_ver.txt.tmp" && mv -f "$RUNNER_TEMP/fp_mac_ver.txt.tmp" "$RUNNER_TEMP/fp_mac_ver.txt") &
+          p5=$!
+          fp_rc=0
+          for fp_entry in "cc_ver:$p1" "ios_ver:$p2" "ios_path:$p3" "ios_clang:$p4" "mac_ver:$p5"; do
+            fp_name="${fp_entry%%:*}"
+            fp_pid="${fp_entry#*:}"
+            if ! wait "$fp_pid"; then
+              echo "early-fp probe failed: $fp_name" >&2
+              fp_rc=1
+            fi
+          done
+          if [ "$fp_rc" -eq 0 ]; then
+            for fp_file in fp_cc_ver.txt fp_ios_ver.txt fp_ios_path.txt fp_ios_clang.txt fp_ios_clang_ver.txt fp_mac_ver.txt; do
+              if ! [ -s "$RUNNER_TEMP/$fp_file" ] || ! grep -q '[^[:space:]]' "$RUNNER_TEMP/$fp_file"; then
+                echo "early-fp probe produced empty output: $fp_file" >&2
+                fp_rc=1
+              fi
+            done
+          fi
+          exit "$fp_rc"
+          EOF
+          chmod +x "$RUNNER_TEMP/early-fp.sh"
+          python3 - << 'PY'
+          import os, signal, subprocess, sys
+          rt = os.environ["RUNNER_TEMP"]
+          script = os.path.join(rt, "early-fp.sh")
+          launched = os.path.join(rt, "early-fp.launched")
+          with open(launched + ".tmp", "w", encoding="utf-8") as f:
+              f.write("launched\n")
+          os.replace(launched + ".tmp", launched)
+          env = os.environ.copy()
+          for k in ("RUNNER_TRACKING_ID", "GITHUB_ENV", "GITHUB_OUTPUT", "GH_TOKEN", "PION_TOKEN"):
+              env.pop(k, None)
+          with open(os.devnull, "rb") as devnull, open(os.path.join(rt, "early-fp.log"), "wb") as log:
+              proc = subprocess.Popen(
+                  ["bash", script],
+                  stdin=devnull, stdout=log, stderr=subprocess.STDOUT,
+                  env=env, close_fds=True, start_new_session=True,
+              )
+          try:
+              pid_path = os.path.join(rt, "early-fp.pid")
+              with open(pid_path + ".tmp", "w", encoding="utf-8") as f:
+                  f.write(f"{proc.pid}\n")
+              os.replace(pid_path + ".tmp", pid_path)
+          except Exception:
+              try:
+                  os.killpg(proc.pid, signal.SIGTERM)
+              except ProcessLookupError:
+                  pass
+              try:
+                  proc.wait(timeout=3)
+              except subprocess.TimeoutExpired:
+                  try:
+                      os.killpg(proc.pid, signal.SIGKILL)
+                  except ProcessLookupError:
+                      pass
+              raise
+          PY
 
       - name: Sample CPU use for the timing report
         # The busy-cores table of the timing report, as on Linux (top's first sample covers no interval: dropped),
@@ -1985,35 +2065,231 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Start web-shaders-metal (background)
+        # web-shaders-metal reads only web/host.js and web/host_webgpu.js (zero dependency on native-env,
+        # native-probe, or native-host-cache). Start it immediately after checkout so Chrome/Metal setup
+        # overlaps cache key computation and native host restore.
+        if: github.event_name != 'pull_request' || needs.macos-gate.outputs.run_web_shaders != 'false'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ci-logs"
+          cat > "$RUNNER_TEMP/early-web-shaders.sh" << 'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          write_atomic() {
+            local dst="$1" val="$2" tmp="${1}.tmp"
+            printf '%s\n' "$val" > "$tmp" && mv -f "$tmp" "$dst"
+          }
+          cpu_s() {
+            local f
+            f=$(mktemp "$RUNNER_TEMP/ws-times.XXXXXX") || return 0
+            times > "$f"
+            CPU_S=$(awk 'NR == 2 { t = 0; for (i = 1; i <= 2; i++) { split($i, a, "m"); t += a[1] * 60 + a[2] } printf "%.1f", t }' "$f" || true)
+            rm -f "$f"
+          }
+          WS_TMPDIR="$RUNNER_TEMP/ws-tmp"
+          mkdir -p "$WS_TMPDIR"
+          SECONDS=0
+          CPU_S="0.0"
+          rc=0
+          trap 'rc=$?; cpu_s; write_atomic "$RUNNER_TEMP/early-web-shaders.t1" "$(date +%s)" || true; write_atomic "$RUNNER_TEMP/early-web-shaders.timing" "web-shaders-metal ${SECONDS}s rc=$rc cpu=${CPU_S}s" || true; write_atomic "$RUNNER_TEMP/early-web-shaders.rc" "$rc" || true' EXIT
+          WEB_SHADER_TIMEOUT_MS=140000 TMPDIR="$WS_TMPDIR" node scripts/check-web-shaders.mjs
+          EOF
+          chmod +x "$RUNNER_TEMP/early-web-shaders.sh"
+          python3 - << 'PY'
+          import os, signal, subprocess, time
+          rt = os.environ["RUNNER_TEMP"]
+          script = os.path.join(rt, "early-web-shaders.sh")
+          def write_atomic(path, val):
+              with open(path + ".tmp", "w", encoding="utf-8") as f:
+                  f.write(val)
+              os.replace(path + ".tmp", path)
+          write_atomic(os.path.join(rt, "early-web-shaders.launched"), "launched\n")
+          write_atomic(os.path.join(rt, "early-web-shaders.t0"), f"{int(time.time())}\n")
+          env = os.environ.copy()
+          for k in ("RUNNER_TRACKING_ID", "GITHUB_ENV", "GITHUB_OUTPUT", "GH_TOKEN", "PION_TOKEN"):
+              env.pop(k, None)
+          log_path = os.path.join(rt, "ci-logs", "web-shaders.log")
+          with open(os.devnull, "rb") as devnull, open(log_path, "wb") as log:
+              proc = subprocess.Popen(
+                  ["bash", script],
+                  stdin=devnull, stdout=log, stderr=subprocess.STDOUT,
+                  env=env, close_fds=True, start_new_session=True,
+              )
+          try:
+              write_atomic(os.path.join(rt, "early-web-shaders.pid"), f"{proc.pid}\n")
+          except Exception:
+              try:
+                  os.killpg(proc.pid, signal.SIGTERM)
+              except ProcessLookupError:
+                  pass
+              try:
+                  proc.wait(timeout=3)
+              except subprocess.TimeoutExpired:
+                  try:
+                      os.killpg(proc.pid, signal.SIGKILL)
+                  except ProcessLookupError:
+                      pass
+              raise
+          PY
+
       - name: Compute native host cache key
         id: native-env
         env:
-          NATIVE_HASH: ${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/tests/**', 'packages/hostapi/native/**', 'packages/host_gpu3d/pion.toml', 'scripts/check-ios-host.sh', 'scripts/native-fingerprint.py', 'scripts/native-build-one.sh', '!packages/host/native/linux.h', '!packages/host/native/linux_*', '!packages/host/native/gles_*', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**', '!packages/host/tests/linux_*', '!packages/host/tests/gles_*', '!packages/host/tests/win_*', '!packages/host/tests/iv_d3d11_test.cpp', '!packages/host/tests/iv_d3d11_e2e_test.cpp', '!packages/host/tests/iv_win_text_remote_test.cpp') }}
+          NATIVE_HASH: ${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/tests/**', 'packages/hostapi/native/**', 'packages/host_gpu3d/pion.toml', 'packages/film/native/**', 'packages/film/pion.toml', 'packages/film/src/film_native.pion', 'scripts/check-ios-host.sh', 'scripts/native-fingerprint.py', 'scripts/native-build-one.sh', '!packages/host/native/linux.h', '!packages/host/native/linux_*', '!packages/host/native/gles_*', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**', '!packages/host/tests/linux_*', '!packages/host/tests/gles_*', '!packages/host/tests/win_*', '!packages/host/tests/iv_d3d11_test.cpp', '!packages/host/tests/iv_d3d11_e2e_test.cpp', '!packages/host/tests/iv_win_text_remote_test.cpp') }}
         run: |
-          cc --version 2>&1 | head -n 1 | tr -cs 'A-Za-z0-9._' '-' | cut -c1-36 > "${{ runner.temp }}/cc_fp.txt" &
-          PID_CC_FP=$!
-          (xcrun --sdk iphonesimulator --show-sdk-version 2>/dev/null | tr -cs 'A-Za-z0-9._' '-' || echo unknown) > "${{ runner.temp }}/ios_sdk_fp.txt" &
-          PID_IOS_FP=$!
-          (xcrun --sdk macosx --show-sdk-version 2>/dev/null | tr -cs 'A-Za-z0-9._' '-' || echo unknown) > "${{ runner.temp }}/mac_sdk_fp.txt" &
-          PID_MAC_FP=$!
-          wait "$PID_CC_FP" "$PID_IOS_FP" "$PID_MAC_FP"
-          CC_FP="$(cat "${{ runner.temp }}/cc_fp.txt")"
-          IOS_SDK_FP="$(cat "${{ runner.temp }}/ios_sdk_fp.txt")"
-          MAC_SDK_FP="$(cat "${{ runner.temp }}/mac_sdk_fp.txt")"
-          rm -f "${{ runner.temp }}/cc_fp.txt" "${{ runner.temp }}/ios_sdk_fp.txt" "${{ runner.temp }}/mac_sdk_fp.txt"
-          # check-ios-host.sh owns native test cc flags (hashed via NATIVE_HASH); bump v4 when cache layout changes.
-          # An exact hit reuses every output; otherwise the newest entry under the prefix comes back and
-          # check-ios-host.sh --incremental rebuilds only the targets whose fingerprinted inputs changed.
-          NATIVE_HOST_PREFIX="native-host-v4-macos-arm64-${ImageOS:-macos}-${CC_FP}-ios${IOS_SDK_FP}-mac${MAC_SDK_FP}"
-          echo "native_host_prefix=${NATIVE_HOST_PREFIX}" >> "$GITHUB_OUTPUT"
-          echo "native_host_key=${NATIVE_HOST_PREFIX}-${NATIVE_HASH}" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          kill_owned_pg() {
+            local pid="$1" primary="$2" secondary="$3" owned=0
+            [[ "$pid" =~ ^[1-9][0-9]*$ ]] && [ "$pid" -gt 1 ] || return 0
+            if ps -p "$pid" -o args= 2>/dev/null | grep -Fq "$primary"; then
+              owned=1
+            elif [ -n "$secondary" ] && ps -axo pgid=,args= 2>/dev/null \
+              | CLEAN_PG="$pid" CLEAN_MATCH="$secondary" awk 'BEGIN { pg = ENVIRON["CLEAN_PG"]; m = ENVIRON["CLEAN_MATCH"]; if (pg == "" || m == "") exit 1 } $1 == pg && index($0, m) { found=1 } END { exit !found }'; then
+              owned=1
+            fi
+            [ "$owned" -eq 1 ] || return 0
+            kill -TERM "-$pid" 2>/dev/null || true
+            for _ in 1 2 3 4 5; do
+              pgrep -g "$pid" >/dev/null 2>&1 || break
+              sleep 0.1
+            done
+            if pgrep -g "$pid" >/dev/null 2>&1; then
+              kill -KILL "-$pid" 2>/dev/null || true
+            fi
+          }
+          fp_ok=0
+          FP_PREFIX="fp"
+          if [ -f "$RUNNER_TEMP/early-fp.launched" ]; then
+            FP_DEADLINE=$(( $(date +%s) + 30 ))
+            FP_PID="$(tr -d '[:space:]' < "$RUNNER_TEMP/early-fp.pid" 2>/dev/null || true)"
+            while [ ! -f "$RUNNER_TEMP/early-fp.rc" ]; do
+              if [ "$(date +%s)" -ge "$FP_DEADLINE" ]; then
+                echo "::warning::early-fp timed out; terminating background probe and falling back"
+                kill_owned_pg "$FP_PID" "$RUNNER_TEMP/early-fp.sh" "$RUNNER_TEMP/early-fp.sh"
+                break
+              fi
+              if [[ "$FP_PID" =~ ^[1-9][0-9]*$ ]] && [ "$FP_PID" -gt 1 ] && ! pgrep -g "$FP_PID" >/dev/null 2>&1; then
+                sleep 0.05
+                break
+              fi
+              sleep 0.05
+            done
+            if [ -f "$RUNNER_TEMP/early-fp.rc" ]; then
+              FP_RC="$(tr -d '[:space:]' < "$RUNNER_TEMP/early-fp.rc" 2>/dev/null || true)"
+              if [ "$FP_RC" = "0" ]; then
+                fp_ok=1
+              else
+                echo "::warning::early-fp failed (rc=${FP_RC:-missing}); falling back to inline probe"
+              fi
+            else
+              echo "::warning::early-fp exited without writing rc; falling back to inline probe"
+            fi
+          fi
+          if [ "$fp_ok" != "1" ]; then
+            if [ -s "$RUNNER_TEMP/early-fp.log" ]; then
+              echo "=== early-fp.log ===" >&2
+              cat "$RUNNER_TEMP/early-fp.log" >&2 || true
+            fi
+            # Use separate output files so a slow background early-fp.sh can never clobber fallback results.
+            FP_PREFIX="fp_fb"
+            (cc --version 2>&1 | head -n 1 > "$RUNNER_TEMP/${FP_PREFIX}_cc_ver.txt") &
+            p1=$!
+            (xcrun --sdk iphonesimulator --show-sdk-version > "$RUNNER_TEMP/${FP_PREFIX}_ios_ver.txt") &
+            p2=$!
+            (xcrun --sdk iphonesimulator --show-sdk-path > "$RUNNER_TEMP/${FP_PREFIX}_ios_path.txt") &
+            p3=$!
+            (
+              ios_clang="$(xcrun --sdk iphonesimulator -f clang)"
+              printf '%s\n' "$ios_clang" > "$RUNNER_TEMP/${FP_PREFIX}_ios_clang.txt"
+              "$ios_clang" --version 2>&1 | head -n 1 > "$RUNNER_TEMP/${FP_PREFIX}_ios_clang_ver.txt"
+            ) &
+            p4=$!
+            (xcrun --sdk macosx --show-sdk-version > "$RUNNER_TEMP/${FP_PREFIX}_mac_ver.txt") &
+            p5=$!
+            fb_rc=0
+            for fp_entry in "cc_ver:$p1" "ios_ver:$p2" "ios_path:$p3" "ios_clang:$p4" "mac_ver:$p5"; do
+              fp_name="${fp_entry%%:*}"
+              fp_pid="${fp_entry#*:}"
+              if ! wait "$fp_pid"; then
+                echo "::warning::inline fingerprint probe failed: $fp_name"
+                fb_rc=1
+              fi
+            done
+          else
+            fb_rc=0
+          fi
+          CC_VER="$(tr -d '\r\n' < "$RUNNER_TEMP/${FP_PREFIX}_cc_ver.txt" 2>/dev/null || true)"
+          IOS_SDK_VER="$(tr -d '\r\n' < "$RUNNER_TEMP/${FP_PREFIX}_ios_ver.txt" 2>/dev/null || true)"
+          IOS_SDK_PATH="$(tr -d '\r\n' < "$RUNNER_TEMP/${FP_PREFIX}_ios_path.txt" 2>/dev/null || true)"
+          IOS_CLANG="$(tr -d '\r\n' < "$RUNNER_TEMP/${FP_PREFIX}_ios_clang.txt" 2>/dev/null || true)"
+          IOS_CLANG_VER="$(tr -d '\r\n' < "$RUNNER_TEMP/${FP_PREFIX}_ios_clang_ver.txt" 2>/dev/null || true)"
+          MAC_SDK_VER="$(tr -d '\r\n' < "$RUNNER_TEMP/${FP_PREFIX}_mac_ver.txt" 2>/dev/null || true)"
+          rm -f "$RUNNER_TEMP"/fp_fb_*.txt
+          # Export individually valid SDK/clang values so check-ios-host.sh avoids redundant serial xcrun calls.
+          if [ -n "$IOS_SDK_PATH" ] && [ -d "$IOS_SDK_PATH" ]; then
+            echo "INVAR_IOS_SDK_PATH=$IOS_SDK_PATH" >> "$GITHUB_ENV"
+          fi
+          if [ -n "$IOS_SDK_VER" ] && [ "$IOS_SDK_VER" != "unknown" ]; then
+            echo "INVAR_IOS_SDK_VER=$IOS_SDK_VER" >> "$GITHUB_ENV"
+          fi
+          if [ -n "$IOS_CLANG" ] && [ -x "$IOS_CLANG" ]; then
+            echo "INVAR_IOS_CLANG=$IOS_CLANG" >> "$GITHUB_ENV"
+          fi
+          if [ -n "$IOS_CLANG_VER" ]; then
+            echo "INVAR_IOS_CLANG_VER=$IOS_CLANG_VER" >> "$GITHUB_ENV"
+          fi
+          if [ -n "$CC_VER" ]; then
+            echo "INVAR_CC_VER=$CC_VER" >> "$GITHUB_ENV"
+          fi
+          if [ -n "$MAC_SDK_VER" ] && [ "$MAC_SDK_VER" != "unknown" ]; then
+            echo "INVAR_MAC_SDK_VER=$MAC_SDK_VER" >> "$GITHUB_ENV"
+          fi
+          CACHE_KEY_OK=true
+          MISSING_FP=""
+          [ "$fb_rc" -eq 0 ] || MISSING_FP="${MISSING_FP} probe-rc"
+          [ -n "$CC_VER" ] || MISSING_FP="${MISSING_FP} cc_ver"
+          [ -n "$IOS_SDK_VER" ] && [ "$IOS_SDK_VER" != "unknown" ] || MISSING_FP="${MISSING_FP} ios_sdk_ver"
+          [ -n "$IOS_SDK_PATH" ] && [ -d "$IOS_SDK_PATH" ] || MISSING_FP="${MISSING_FP} ios_sdk_path"
+          [ -n "$IOS_CLANG" ] && [ -x "$IOS_CLANG" ] || MISSING_FP="${MISSING_FP} ios_clang"
+          [ -n "$IOS_CLANG_VER" ] || MISSING_FP="${MISSING_FP} ios_clang_ver"
+          [ -n "$MAC_SDK_VER" ] && [ "$MAC_SDK_VER" != "unknown" ] || MISSING_FP="${MISSING_FP} mac_sdk_ver"
+          if [ -n "$MISSING_FP" ]; then
+            CACHE_KEY_OK=false
+            echo "::warning::incomplete toolchain/SDK fingerprint (${MISSING_FP# }); disabling native host cache hit and save"
+            echo "cache_key_ok=false" >> "$GITHUB_OUTPUT"
+            echo "native_host_prefix=" >> "$GITHUB_OUTPUT"
+            echo "native_host_key=" >> "$GITHUB_OUTPUT"
+          else
+            TC_HASH="$(printf 'cc=%s\nios_clang=%s\nios_clang_ver=%s\nios_sdk_ver=%s\nios_sdk_path=%s\nmac_sdk_ver=%s\n' \
+              "$CC_VER" "$IOS_CLANG" "$IOS_CLANG_VER" "$IOS_SDK_VER" "$IOS_SDK_PATH" "$MAC_SDK_VER" \
+              | python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:16])')"
+            if ! [[ "$TC_HASH" =~ ^[0-9a-f]{16}$ ]]; then
+              CACHE_KEY_OK=false
+              echo "::warning::invalid toolchain fingerprint hash; disabling native host cache hit and save"
+              echo "cache_key_ok=false" >> "$GITHUB_OUTPUT"
+              echo "native_host_prefix=" >> "$GITHUB_OUTPUT"
+              echo "native_host_key=" >> "$GITHUB_OUTPUT"
+            else
+              CC_FP="$(printf '%s' "$CC_VER" | tr -cs 'A-Za-z0-9._' '-' | cut -c1-36)"
+              IOS_SDK_FP="$(printf '%s' "$IOS_SDK_VER" | tr -cs 'A-Za-z0-9._' '-')"
+              MAC_SDK_FP="$(printf '%s' "$MAC_SDK_VER" | tr -cs 'A-Za-z0-9._' '-')"
+              # Keep the existing restore namespace (ios<ver>--mac<ver>-) so restore-keys reuse main's entry while
+              # the exact key embeds tc<16-hex> over full cc, iOS clang, sysroot path and SDK versions.
+              # check-ios-host.sh owns native test cc flags (hashed via NATIVE_HASH); bump v4 when cache layout changes.
+              NATIVE_HOST_PREFIX="native-host-v4-macos-arm64-${ImageOS:-macos}-${CC_FP}-ios${IOS_SDK_FP}--mac${MAC_SDK_FP}-"
+              echo "cache_key_ok=${CACHE_KEY_OK}" >> "$GITHUB_OUTPUT"
+              echo "native_host_prefix=${NATIVE_HOST_PREFIX}" >> "$GITHUB_OUTPUT"
+              echo "native_host_key=${NATIVE_HOST_PREFIX}-tc${TC_HASH}-${NATIVE_HASH}" >> "$GITHUB_OUTPUT"
+            fi
+          fi
 
       - name: Probe main's native host cache (pull request touching no apple-native input)
         # Lookup only (nothing is downloaded): an exact hit means main built this very NATIVE_HASH on this compiler and
         # these SDKs, so apple-native has nothing new to judge. A miss (a new Xcode or SDK image, or main not yet
         # built) runs apple-native as before.
         id: native-probe
-        if: github.event_name == 'pull_request' && needs.macos-gate.outputs.run_apple_native == 'false'
+        if: github.event_name == 'pull_request' && needs.macos-gate.outputs.run_apple_native == 'false' && steps.native-env.outputs.cache_key_ok == 'true'
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: target/ios-host
@@ -2045,7 +2321,7 @@ jobs:
 
       - name: Restore native host cache (iOS archive + Apple native test binaries)
         id: native-host-cache
-        if: steps.scope.outputs.apple_native != 'skip'
+        if: steps.scope.outputs.apple_native != 'skip' && steps.native-env.outputs.cache_key_ok == 'true'
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           # The whole directory: the archive, its objects, every test program and each target's fingerprint stamp
@@ -2074,19 +2350,6 @@ jobs:
 
           (
             set -euo pipefail
-            if [ "${{ steps.scope.outputs.web_shaders }}" = skip ]; then
-              echo "web-shaders-metal: skipped (PR touches no web shader files)"
-              echo "web-shaders-metal 0s skipped" >> "$RUNNER_TEMP/timings.txt" || true
-              progress "skipped web-shaders-metal (PR touches no web shader files)"
-              exit 0
-            fi
-            SECONDS=0; trap 'rc=$?; cpu_s; echo "web-shaders-metal ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done web-shaders-metal (${SECONDS}s, rc=$rc)"' EXIT
-            WEB_SHADER_TIMEOUT_MS=140000 node scripts/check-web-shaders.mjs
-          ) > "${{ runner.temp }}/ci-logs/web-shaders.log" 2>&1 &
-          PID_WEB_SHADERS=$!
-
-          (
-            set -euo pipefail
             if [ "${{ steps.scope.outputs.apple_native }}" = skip ]; then
               echo "apple-native: skipped (PR touches no Apple native input; main's native host cache holds this NATIVE_HASH)"
               echo "apple-native 0s skipped" >> "$RUNNER_TEMP/timings.txt" || true
@@ -2111,15 +2374,139 @@ jobs:
             else
               IOS_HOST_ARGS+=(--incremental)
             fi
-            INVAR_NATIVE_RECORD=0 INVAR_IOS_CC_JOBS=2 bash scripts/check-ios-host.sh "${IOS_HOST_ARGS[@]}"
+            INVAR_NATIVE_RECORD=0 INVAR_IOS_CC_JOBS=2 INVAR_IOS_RUN_JOBS=4 bash scripts/check-ios-host.sh "${IOS_HOST_ARGS[@]}"
           ) > "${{ runner.temp }}/ci-logs/apple-native.log" 2>&1 &
           PID_APPLE=$!
 
           FAIL=0
-          wait "$PID_WEB_SHADERS" || { echo "::error::macOS Metal WebGL shader checks failed"; FAIL=1; }
+          if [ "${{ steps.scope.outputs.web_shaders }}" = skip ]; then
+            echo "web-shaders-metal: skipped (PR touches no web shader files)" > "${{ runner.temp }}/ci-logs/web-shaders.log"
+            echo "web-shaders-metal 0s skipped" >> "$RUNNER_TEMP/timings.txt" || true
+            progress "skipped web-shaders-metal (PR touches no web shader files)"
+          else
+            WS_RC_FILE="$RUNNER_TEMP/early-web-shaders.rc"
+            WS_PID_FILE="$RUNNER_TEMP/early-web-shaders.pid"
+            WS_T0_FILE="$RUNNER_TEMP/early-web-shaders.t0"
+            WS_T1_FILE="$RUNNER_TEMP/early-web-shaders.t1"
+            WS_TIMING_FILE="$RUNNER_TEMP/early-web-shaders.timing"
+            WS_TMPDIR="$RUNNER_TEMP/ws-tmp"
+            WS_CAP_S=150
+            WS_STATUS=""
+            WS_SCRIPT_NAME="check-web-shaders"
+            kill_ws_tree() {
+              local pid="$1" owned=0 my_pgid ws_match ws_marker
+              ws_match="scripts/${WS_SCRIPT_NAME}.mjs"
+              if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && [ "$pid" -gt 1 ]; then
+                if ps -p "$pid" -o args= 2>/dev/null | grep -Fq "$RUNNER_TEMP/early-web-shaders.sh"; then
+                  owned=1
+                elif [ -n "$ws_match" ] && ps -axo pgid=,args= 2>/dev/null \
+                  | CLEAN_PG="$pid" CLEAN_MATCH="$ws_match" awk 'BEGIN { pg = ENVIRON["CLEAN_PG"]; m = ENVIRON["CLEAN_MATCH"]; if (pg == "" || m == "") exit 1 } $1 == pg && index($0, m) { found=1 } END { exit !found }'; then
+                  owned=1
+                fi
+                if [ "$owned" -eq 1 ]; then
+                  kill -TERM "-$pid" 2>/dev/null || true
+                  for _ in 1 2 3 4 5 6 7 8 9 10; do
+                    pgrep -g "$pid" >/dev/null 2>&1 || break
+                    sleep 0.1
+                  done
+                  if pgrep -g "$pid" >/dev/null 2>&1; then
+                    kill -KILL "-$pid" 2>/dev/null || true
+                  fi
+                fi
+              fi
+              if [ -n "${RUNNER_TEMP:-}" ] && [ -d "$WS_TMPDIR" ]; then
+                ws_marker="--user-data-dir=${WS_TMPDIR%/}/invar-shader-check-"
+                my_pgid="$(ps -o pgid= -p "$$" 2>/dev/null | tr -d '[:space:]' || true)"
+                while read -r cpid cpgid; do
+                  [[ "$cpid" =~ ^[1-9][0-9]*$ ]] && [ "$cpid" -gt 1 ] || continue
+                  [ "$cpid" != "$$" ] || continue
+                  if [[ "$cpgid" =~ ^[1-9][0-9]*$ ]] && [ "$cpgid" -gt 1 ] && [ "$cpgid" != "$my_pgid" ]; then
+                    kill -KILL "-$cpgid" 2>/dev/null || true
+                  else
+                    kill -KILL "$cpid" 2>/dev/null || true
+                  fi
+                done < <(ps -axo pid=,pgid=,args= 2>/dev/null \
+                  | WS_CHROME_MARKER="$ws_marker" awk 'BEGIN { m = ENVIRON["WS_CHROME_MARKER"]; if (m == "") exit 0 } index($0, m) { print $1, $2 }')
+              fi
+            }
+            WS_T0=""
+            if [ ! -f "$WS_T0_FILE" ]; then
+              WS_STATUS="missing-t0"
+            else
+              WS_T0="$(tr -d '[:space:]' < "$WS_T0_FILE" 2>/dev/null || true)"
+              if ! [[ "$WS_T0" =~ ^[0-9]+$ ]]; then
+                WS_STATUS="invalid-t0"
+              else
+                WS_DEADLINE=$(( WS_T0 + WS_CAP_S ))
+                WS_PID="$(tr -d '[:space:]' < "$WS_PID_FILE" 2>/dev/null || true)"
+                if [ ! -f "$WS_RC_FILE" ] && ! [[ "$WS_PID" =~ ^[1-9][0-9]*$ ]]; then
+                  WS_STATUS="missing-pid"
+                else
+                  while [ ! -f "$WS_RC_FILE" ]; do
+                    if [ "$(date +%s)" -ge "$WS_DEADLINE" ]; then
+                      WS_STATUS="timeout"
+                      kill_ws_tree "$WS_PID"
+                      break
+                    fi
+                    if [[ "$WS_PID" =~ ^[1-9][0-9]*$ ]] && [ "$WS_PID" -gt 1 ] && ! pgrep -g "$WS_PID" >/dev/null 2>&1; then
+                      sleep 0.1
+                      break
+                    fi
+                    sleep 0.1
+                  done
+                fi
+              fi
+            fi
+            if [ -z "$WS_STATUS" ] && [ -f "$WS_RC_FILE" ]; then
+              WS_RC="$(tr -d '[:space:]' < "$WS_RC_FILE" 2>/dev/null || true)"
+              if [[ "$WS_RC" =~ ^[0-9]+$ ]]; then
+                if [ "$WS_RC" -ne 0 ]; then
+                  WS_STATUS="rc=$WS_RC"
+                fi
+              else
+                WS_STATUS="invalid-rc($WS_RC)"
+              fi
+            elif [ -z "$WS_STATUS" ]; then
+              WS_STATUS="missing-rc"
+            fi
+            if [ -z "$WS_STATUS" ]; then
+              if [ ! -f "$WS_T1_FILE" ]; then
+                WS_STATUS="missing-t1"
+              else
+                WS_T1="$(tr -d '[:space:]' < "$WS_T1_FILE" 2>/dev/null || true)"
+                if ! [[ "$WS_T1" =~ ^[0-9]+$ ]] || [ "$WS_T1" -lt "$WS_T0" ]; then
+                  WS_STATUS="invalid-t1"
+                else
+                  WS_WALL=$(( WS_T1 - WS_T0 ))
+                  if [ "$WS_WALL" -gt "$WS_CAP_S" ]; then
+                    WS_STATUS="timeout(${WS_WALL}s>${WS_CAP_S}s)"
+                  fi
+                fi
+              fi
+            fi
+            if [ -z "$WS_STATUS" ] && [ -f "$WS_TIMING_FILE" ]; then
+              WS_SCRIPT_S="$(awk '{ sub(/s$/, "", $2); print $2 }' "$WS_TIMING_FILE" 2>/dev/null || true)"
+              if [[ "$WS_SCRIPT_S" =~ ^[0-9]+$ ]] && [ "$WS_SCRIPT_S" -gt "$WS_CAP_S" ]; then
+                WS_STATUS="timeout(${WS_SCRIPT_S}s>${WS_CAP_S}s)"
+              fi
+            fi
+            if [ -f "$WS_TIMING_FILE" ]; then
+              cat "$WS_TIMING_FILE" >> "$RUNNER_TEMP/timings.txt" || true
+            else
+              echo "web-shaders-metal 0s rc=1 cpu=0.0s" >> "$RUNNER_TEMP/timings.txt" || true
+            fi
+            if [ -n "$WS_STATUS" ]; then
+              echo "::error::macOS Metal WebGL shader checks failed ($WS_STATUS)"
+              FAIL=1
+            fi
+            progress "done web-shaders-metal (${WS_STATUS:-ok})"
+          fi
           wait "$PID_APPLE" || { echo "::error::iOS/Apple native checks failed"; FAIL=1; }
           echo "=== macOS Metal WebGL shaders ==="
-          cat "${{ runner.temp }}/ci-logs/web-shaders.log"
+          if ! cat "${{ runner.temp }}/ci-logs/web-shaders.log"; then
+            echo "::error::missing web-shaders.log"
+            FAIL=1
+          fi
           echo "=== iOS & Apple native checks ==="
           cat "${{ runner.temp }}/ci-logs/apple-native.log"
           exec 3>&-
@@ -2139,7 +2526,7 @@ jobs:
 
       - name: Check if Apple native build artifacts are ready
         id: native-ready
-        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.native-host-cache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.native-env.outputs.cache_key_ok == 'true' && steps.native-host-cache.outputs.cache-hit != 'true' }}
         run: |
           ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
           if [ ! -f "${{ runner.temp }}/apple-native.build-ok" ]; then
@@ -2155,7 +2542,7 @@ jobs:
         # main only (PRs restore main's, so a prefix restore never picks up a pull request's build), once the pipelined
         # step's --build-only wrote apple-native.build-ok (a test that fails after it does not keep the build unsaved).
         id: native-save
-        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.native-host-cache.outputs.cache-hit != 'true' && steps.native-ready.outputs.ready == 'true' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.native-env.outputs.cache_key_ok == 'true' && steps.native-host-cache.outputs.cache-hit != 'true' && steps.native-ready.outputs.ready == 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           # The whole directory: the archive, its objects, every test program and each target's fingerprint stamp
@@ -2178,6 +2565,56 @@ jobs:
       - name: Timing report
         if: always()
         run: |
+          WS_SCRIPT_NAME="check-web-shaders"
+          for base in early-fp early-web-shaders; do
+            pf="$RUNNER_TEMP/${base}.pid"
+            rcf="$RUNNER_TEMP/${base}.rc"
+            scr="$RUNNER_TEMP/${base}.sh"
+            match="$scr"
+            if [ "$base" = "early-web-shaders" ]; then match="scripts/${WS_SCRIPT_NAME}.mjs"; fi
+            if [ ! -f "$rcf" ] && [ -f "$pf" ]; then
+              PID="$(tr -d '[:space:]' < "$pf" 2>/dev/null || true)"
+              owned=0
+              if [[ "$PID" =~ ^[1-9][0-9]*$ ]] && [ "$PID" -gt 1 ]; then
+                if ps -p "$PID" -o args= 2>/dev/null | grep -Fq "$scr"; then
+                  owned=1
+                elif [ -n "$match" ] && ps -axo pgid=,args= 2>/dev/null \
+                  | CLEAN_PG="$PID" CLEAN_MATCH="$match" awk 'BEGIN { pg = ENVIRON["CLEAN_PG"]; m = ENVIRON["CLEAN_MATCH"]; if (pg == "" || m == "") exit 1 } $1 == pg && index($0, m) { found=1 } END { exit !found }'; then
+                  owned=1
+                fi
+                if [ "$owned" -eq 1 ]; then
+                  kill -TERM "-$PID" 2>/dev/null || true
+                  for _ in 1 2 3 4 5 6 7 8 9 10; do
+                    pgrep -g "$PID" >/dev/null 2>&1 || break
+                    sleep 0.05
+                  done
+                  if pgrep -g "$PID" >/dev/null 2>&1; then
+                    kill -KILL "-$PID" 2>/dev/null || true
+                  fi
+                fi
+              fi
+            fi
+            rm -f "$scr" "$RUNNER_TEMP/${base}.launched" "$RUNNER_TEMP/${base}.launched.tmp" \
+              "$pf" "$pf.tmp" "$rcf" "$rcf.tmp" "$RUNNER_TEMP/${base}.t0" "$RUNNER_TEMP/${base}.t0.tmp" \
+              "$RUNNER_TEMP/${base}.t1" "$RUNNER_TEMP/${base}.t1.tmp" \
+              "$RUNNER_TEMP/${base}.timing" "$RUNNER_TEMP/${base}.timing.tmp" "$RUNNER_TEMP/${base}.log"
+          done
+          if [ -n "${RUNNER_TEMP:-}" ] && [ -d "$RUNNER_TEMP/ws-tmp" ]; then
+            ws_marker="--user-data-dir=${RUNNER_TEMP%/}/ws-tmp/invar-shader-check-"
+            MY_PGID="$(ps -o pgid= -p "$$" 2>/dev/null | tr -d '[:space:]' || true)"
+            while read -r cpid cpgid; do
+              [[ "$cpid" =~ ^[1-9][0-9]*$ ]] && [ "$cpid" -gt 1 ] || continue
+              [ "$cpid" != "$$" ] || continue
+              if [[ "$cpgid" =~ ^[1-9][0-9]*$ ]] && [ "$cpgid" -gt 1 ] && [ "$cpgid" != "$MY_PGID" ]; then
+                kill -KILL "-$cpgid" 2>/dev/null || true
+              else
+                kill -KILL "$cpid" 2>/dev/null || true
+              fi
+            done < <(ps -axo pid=,pgid=,args= 2>/dev/null \
+              | WS_CHROME_MARKER="$ws_marker" awk 'BEGIN { m = ENVIRON["WS_CHROME_MARKER"]; if (m == "") exit 0 } index($0, m) { print $1, $2 }')
+            rm -rf "$RUNNER_TEMP/ws-tmp"
+          fi
+          rm -f "$RUNNER_TEMP"/fp_*.txt "$RUNNER_TEMP"/fp_*.txt.tmp
           for pf in "$RUNNER_TEMP/cpu-sampler.pid" "$RUNNER_TEMP/cpu-sampler-awk.pid"; do
             [ -f "$pf" ] || continue
             PID="$(cat "$pf" 2>/dev/null || true)"

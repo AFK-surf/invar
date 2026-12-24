@@ -52,11 +52,51 @@ else
   MIN_FLAG="-mios-simulator-version-min=$MIN_VER"
 fi
 
-IOS_SDK_PATH="$(xcrun --sdk "$SDK" --show-sdk-path)"
-IOS_SDK_VER="$(xcrun --sdk "$SDK" --show-sdk-version)"
-IOS_CLANG="$(xcrun --sdk "$SDK" -f clang)"
-IOS_AR="$(xcrun --sdk "$SDK" -f ar)"
-IOS_RANLIB="$(xcrun --sdk "$SDK" -f ranlib)"
+SLOT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ios-host-slots.XXXXXX")"
+trap 'rm -rf "$SLOT_DIR" 7<&- 8<&-' EXIT
+
+if [ "$SDK" = "iphonesimulator" ] && [ -n "${INVAR_IOS_SDK_PATH:-}" ] && [ -d "$INVAR_IOS_SDK_PATH" ]; then
+  IOS_SDK_PATH="$INVAR_IOS_SDK_PATH"
+else
+  IOS_SDK_PATH=""
+fi
+if [ "$SDK" = "iphonesimulator" ] && [ -n "${INVAR_IOS_SDK_VER:-}" ] && [ "$INVAR_IOS_SDK_VER" != "unknown" ]; then
+  IOS_SDK_VER="$INVAR_IOS_SDK_VER"
+else
+  IOS_SDK_VER=""
+fi
+if [ "$SDK" = "iphonesimulator" ] && [ -n "${INVAR_IOS_CLANG:-}" ] && [ -x "$INVAR_IOS_CLANG" ]; then
+  IOS_CLANG="$INVAR_IOS_CLANG"
+else
+  IOS_CLANG=""
+fi
+if [ -z "$IOS_SDK_PATH" ] || [ -z "$IOS_SDK_VER" ] || [ -z "$IOS_CLANG" ]; then
+  XCRUN_DIR="$SLOT_DIR/xcrun"
+  mkdir -p "$XCRUN_DIR"
+  XPIDS=()
+  if [ -z "$IOS_SDK_PATH" ]; then (xcrun --sdk "$SDK" --show-sdk-path > "$XCRUN_DIR/path") & XPIDS+=("ios_sdk_path:$!"); fi
+  if [ -z "$IOS_SDK_VER" ]; then (xcrun --sdk "$SDK" --show-sdk-version > "$XCRUN_DIR/ver") & XPIDS+=("ios_sdk_ver:$!"); fi
+  if [ -z "$IOS_CLANG" ]; then (xcrun --sdk "$SDK" -f clang > "$XCRUN_DIR/clang") & XPIDS+=("ios_clang:$!"); fi
+  XP_FAIL=0
+  for xp_entry in "${XPIDS[@]}"; do
+    xp_name="${xp_entry%%:*}"
+    xp_pid="${xp_entry#*:}"
+    if ! wait "$xp_pid"; then
+      echo "ERROR: xcrun probe failed for $xp_name" >&2
+      XP_FAIL=1
+    fi
+  done
+  [ -n "$IOS_SDK_PATH" ] || IOS_SDK_PATH="$(cat "$XCRUN_DIR/path" 2>/dev/null || true)"
+  [ -n "$IOS_SDK_VER" ] || IOS_SDK_VER="$(cat "$XCRUN_DIR/ver" 2>/dev/null || true)"
+  [ -n "$IOS_CLANG" ] || IOS_CLANG="$(cat "$XCRUN_DIR/clang" 2>/dev/null || true)"
+  rm -rf "$XCRUN_DIR"
+  if [ "$XP_FAIL" -ne 0 ] || [ -z "$IOS_SDK_PATH" ] || [ ! -d "$IOS_SDK_PATH" ] || [ -z "$IOS_SDK_VER" ] || [ -z "$IOS_CLANG" ] || [ ! -x "$IOS_CLANG" ]; then
+    echo "ERROR: invalid iOS SDK/clang probe result (path='$IOS_SDK_PATH' ver='$IOS_SDK_VER' clang='$IOS_CLANG')" >&2
+    exit 1
+  fi
+fi
+IOS_AR=""
+IOS_RANLIB=""
 
 COMMON_FLAGS=(
   -isysroot "$IOS_SDK_PATH"
@@ -77,15 +117,14 @@ RUN_JOBS="${INVAR_IOS_RUN_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 3)}"
 if [ "$RUN_JOBS" -lt 2 ]; then RUN_JOBS=2; fi
 
 # What the fingerprints take as the compiler: both clangs and both SDKs (system headers are not hashed).
+# Also computed under --reuse-archive because film_bridge.o / film_none.o always verify their incremental stamp.
 COMPILER_ID=""
-if [ "$INCREMENTAL" = "1" ]; then
-  COMPILER_ID="$("$IOS_CLANG" --version | head -n 1)|$(cc --version | head -n 1)|$SDK $IOS_SDK_VER|macosx $(xcrun --sdk macosx --show-sdk-version 2>/dev/null || echo unknown)"
+if [ "$INCREMENTAL" = "1" ] || [ "$REUSE_ARCHIVE" = "1" ]; then
+  COMPILER_ID="$(printf '%s|%s|%s %s|macosx %s' "${INVAR_IOS_CLANG_VER:-$("$IOS_CLANG" --version | head -n 1)}" "${INVAR_CC_VER:-$(cc --version | head -n 1)}" "$SDK" "$IOS_SDK_VER" "${INVAR_MAC_SDK_VER:-$(xcrun --sdk macosx --show-sdk-version 2>/dev/null || echo unknown)}")"
 fi
 
 # build_one: scripts/native-build-one.sh (scripts/test-native-incremental.sh holds it to its rebuild rules).
 source scripts/native-build-one.sh
-SLOT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ios-host-slots.XXXXXX")"
-trap 'rm -rf "$SLOT_DIR" 7<&- 8<&-' EXIT
 native_slots "$SLOT_DIR" "$CC_JOBS" "$RUN_JOBS"
 
 C_SOURCES=(
@@ -111,18 +150,81 @@ OBJC_SOURCES=(
 # in the background beside the macOS tests (it writes only $OBJ_DIR, $LIB and $OUT_DIR/cc-logs; no test reads
 # them), so the slowest test no longer starts after it. (Body not indented: it holds a column-0 heredoc.)
 ios_archive() {
+CC_LOG_DIR="$OUT_DIR/cc-logs"
+mkdir -p "$CC_LOG_DIR" 7<&- 8<&-
+# Clean stale objects before launching film_bridge.o / film_none.o so non-incremental builds never race.
+if { [ "$REUSE_ARCHIVE" != "1" ] || [ ! -s "$LIB" ]; } && [ "$INCREMENTAL" != "1" ]; then
+  rm -f "${OBJ_DIR:?}"/*.o "$LIB" 7<&- 8<&-
+fi
+FILM_OBJ="$OBJ_DIR/film_bridge.o"
+FILM_NONE_OBJ="$OBJ_DIR/film_none.o"
+FILM_PIDS=()
+(
+  REUSE_ARCHIVE=0
+  INCREMENTAL=1
+  build_one "ios-film_bridge" "$FILM_OBJ" "$IOS_CLANG" "${COMMON_FLAGS[@]}" -Wall -Wextra -Werror -Ipackages/film/native \
+    -c packages/film/native/film_bridge.c -o "$FILM_OBJ"
+) > "$CC_LOG_DIR/ios-film_bridge.log" 2>&1 &
+FILM_PIDS+=($!)
+(
+  REUSE_ARCHIVE=0
+  INCREMENTAL=1
+  build_one "ios-film_none" "$FILM_NONE_OBJ" "$IOS_CLANG" "${COMMON_FLAGS[@]}" -Wall -Wextra -Werror \
+    -c packages/host/native/film_none.c -o "$FILM_NONE_OBJ"
+) > "$CC_LOG_DIR/ios-film_none.log" 2>&1 &
+FILM_PIDS+=($!)
+
 if [ "$REUSE_ARCHIVE" = "1" ] && [ -s "$LIB" ]; then
   echo "==> Reusing cached iOS host archive $LIB (skipping C/ObjC compile)"
+  FILM_FAIL=0
+  for pid in "${FILM_PIDS[@]}"; do
+    wait "$pid" || FILM_FAIL=1
+  done
   exec 7<&- 8<&-
+  cat "$CC_LOG_DIR"/ios-film_*.log
+  if [ "$FILM_FAIL" -ne 0 ]; then
+    echo "ERROR: packages/film iOS bridge compilation failed!" >&2
+    exit 1
+  fi
   OBJS_LABEL="cached archive"
 else
-  if [ "$INCREMENTAL" != "1" ]; then
-    rm -f "${OBJ_DIR:?}"/*.o "$LIB" 7<&- 8<&-
+  # Resolve ar/ranlib only when rebuilding the archive (skipped on exact --reuse-archive hits).
+  AR_TOOL_FAIL=0
+  if [ -z "$IOS_AR" ] || [ -z "$IOS_RANLIB" ]; then
+    AR_DIR="$SLOT_DIR/ar"
+    mkdir -p "$AR_DIR" 7<&- 8<&-
+    (xcrun --sdk "$SDK" -f ar > "$AR_DIR/ar") & PID_AR=$!
+    (xcrun --sdk "$SDK" -f ranlib > "$AR_DIR/ranlib") & PID_RANLIB=$!
+    if ! wait "$PID_AR"; then
+      echo "ERROR: xcrun --sdk $SDK -f ar failed" >&2
+      AR_TOOL_FAIL=1
+    fi
+    if ! wait "$PID_RANLIB"; then
+      echo "ERROR: xcrun --sdk $SDK -f ranlib failed" >&2
+      AR_TOOL_FAIL=1
+    fi
+    IOS_AR="$(cat "$AR_DIR/ar" 2>/dev/null || true)"
+    IOS_RANLIB="$(cat "$AR_DIR/ranlib" 2>/dev/null || true)"
+    rm -rf "$AR_DIR" 7<&- 8<&-
+    if [ -z "$IOS_AR" ] || [ ! -x "$IOS_AR" ]; then
+      echo "ERROR: resolved iOS ar is missing or not executable: '$IOS_AR'" >&2
+      AR_TOOL_FAIL=1
+    fi
+    if [ -z "$IOS_RANLIB" ] || [ ! -x "$IOS_RANLIB" ]; then
+      echo "ERROR: resolved iOS ranlib is missing or not executable: '$IOS_RANLIB'" >&2
+      AR_TOOL_FAIL=1
+    fi
+  fi
+  if [ "$AR_TOOL_FAIL" -ne 0 ]; then
+    for pid in "${FILM_PIDS[@]}"; do
+      wait "$pid" || true
+    done
+    exec 7<&- 8<&-
+    cat "$CC_LOG_DIR"/ios-film_*.log
+    exit 1
   fi
   OBJS=()
   CC_PIDS=()
-  CC_LOG_DIR="$OUT_DIR/cc-logs"
-  mkdir -p "$CC_LOG_DIR" 7<&- 8<&-
   echo "==> iOS SDK: $SDK ($IOS_SDK_VER) (parallel -j$CC_JOBS)"
   for src in "${C_SOURCES[@]}" "${OBJC_SOURCES[@]}"; do
     base="${src##*/}"
@@ -138,7 +240,7 @@ else
     OBJS+=("$obj")
   done
   CC_FAIL=0
-  for pid in "${CC_PIDS[@]}"; do
+  for pid in "${CC_PIDS[@]}" "${FILM_PIDS[@]}"; do
     if ! wait "$pid"; then
       CC_FAIL=1
     fi
@@ -157,8 +259,7 @@ else
   OBJS_LABEL="${#OBJS[@]} objects"
 fi
 
-echo "==> Verifying exported core symbols in $LIB"
-NM_OUT="$(nm -gU "$LIB")"
+echo "==> Verifying exported core symbols and packages/film iOS bridge in $LIB"
 REQUIRED_SYMS=(
   _mb_host_run
   _mb_host_present
@@ -256,44 +357,9 @@ REQUIRED_SYMS=(
   _pion_host_close_tab
 )
 
-MISSING=0
-for sym in "${REQUIRED_SYMS[@]}"; do
-  if grep -q " T ${sym}$" <<< "$NM_OUT"; then
-    echo "  OK   $sym"
-  else
-    echo "  MISS $sym" >&2
-    MISSING=1
-  fi
-done
-
-if [ "$MISSING" -ne 0 ]; then
-  echo "ERROR: Missing required iOS host symbols!" >&2
-  exit 1
-fi
-
-NM_M_OUT="$(nm -m "$LIB")"
-for sym in _mb_core_pushed _mb_core_pushed_info; do
-  if ! grep -q "weak external ${sym}$" <<< "$NM_M_OUT"; then
-    echo "ERROR: ${sym} must have weak external linkage in $LIB!" >&2
-    exit 1
-  fi
-done
-NM_ALL_OUT="$(nm "$LIB")"
-if ! grep -q "MBAppDelegate application:didReceiveRemoteNotification:fetchCompletionHandler:" <<< "$NM_ALL_OUT"; then
-  echo "ERROR: MBAppDelegate missing application:didReceiveRemoteNotification:fetchCompletionHandler: in $LIB!" >&2
-  exit 1
-fi
-echo "  OK   weak external _mb_core_pushed + _mb_core_pushed_info + MBAppDelegate didReceiveRemoteNotification"
-
+REQUIRED_SYMS_JOINED="$(printf '%s\n' "${REQUIRED_SYMS[@]}")"
 ls -lh "$LIB"
-echo "==> Verifying packages/film iOS bridge compile & symbol resolution against $LIB"
-FILM_OBJ="$OBJ_DIR/film_bridge.o"
-FILM_NONE_OBJ="$OBJ_DIR/film_none.o"
-"$IOS_CLANG" "${COMMON_FLAGS[@]}" -Wall -Wextra -Werror -Ipackages/film/native \
-  -c packages/film/native/film_bridge.c -o "$FILM_OBJ"
-"$IOS_CLANG" "${COMMON_FLAGS[@]}" -Wall -Wextra -Werror \
-  -c packages/host/native/film_none.c -o "$FILM_NONE_OBJ"
-FILM_OBJ="$FILM_OBJ" FILM_NONE_OBJ="$FILM_NONE_OBJ" HOST_LIB="$LIB" python3 - <<'PY'
+REQUIRED_SYMS="$REQUIRED_SYMS_JOINED" FILM_OBJ="$FILM_OBJ" FILM_NONE_OBJ="$FILM_NONE_OBJ" HOST_LIB="$LIB" python3 - <<'PY'
 import os, re, subprocess, sys
 
 def read_toml_section(path, header):
@@ -312,6 +378,47 @@ def toml_array_strings(section_text, key):
     m = re.search(rf'\b{re.escape(key)}\s*=\s*\[(.*?)\]', section_text, re.S)
     return re.findall(r'"([^"]+)"', m.group(1)) if m else []
 
+def defined_syms(path):
+    out = subprocess.check_output(["nm", "-gU", path], text=True)
+    syms = set()
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and parts[-2] == "T":
+            syms.add(parts[-1])
+    return syms
+
+def undef_syms(path):
+    out = subprocess.check_output(["nm", "-u", path], text=True)
+    return {line.strip().split()[-1] for line in out.splitlines() if line.strip()}
+
+host_lib = os.environ["HOST_LIB"]
+host_def = defined_syms(host_lib)
+
+required = [s for s in os.environ["REQUIRED_SYMS"].splitlines() if s]
+missing = 0
+for sym in required:
+    if sym in host_def:
+        print(f"  OK   {sym}")
+    else:
+        print(f"  MISS {sym}", file=sys.stderr)
+        missing = 1
+if missing:
+    print("ERROR: Missing required iOS host symbols!", file=sys.stderr)
+    sys.exit(1)
+
+nm_m_out = subprocess.check_output(["nm", "-m", host_lib], text=True)
+for sym in ("_mb_core_pushed", "_mb_core_pushed_info"):
+    if not re.search(rf"weak external {re.escape(sym)}$", nm_m_out, re.M):
+        print(f"ERROR: {sym} must have weak external linkage in {host_lib}!", file=sys.stderr)
+        sys.exit(1)
+
+nm_all_out = subprocess.check_output(["nm", host_lib], text=True)
+if "MBAppDelegate application:didReceiveRemoteNotification:fetchCompletionHandler:" not in nm_all_out:
+    print(f"ERROR: MBAppDelegate missing application:didReceiveRemoteNotification:fetchCompletionHandler: in {host_lib}!", file=sys.stderr)
+    sys.exit(1)
+print("  OK   weak external _mb_core_pushed + _mb_core_pushed_info + MBAppDelegate didReceiveRemoteNotification")
+
+print(f"==> Verifying packages/film iOS bridge compile & symbol resolution against {host_lib}")
 link_ios = read_toml_section("packages/film/pion.toml", "link.ios")
 if "native/film_bridge.c" not in toml_array_strings(link_ios, "c_sources"):
     print("ERROR: packages/film/pion.toml [link.ios] must list native/film_bridge.c", file=sys.stderr)
@@ -326,26 +433,12 @@ if not want_film:
     print("ERROR: no pion_film_* externs found in packages/film/src/film_native.pion", file=sys.stderr)
     sys.exit(1)
 
-def defined_syms(path):
-    out = subprocess.check_output(["nm", "-gU", path], text=True)
-    syms = set()
-    for line in out.splitlines():
-        parts = line.split()
-        if len(parts) >= 3 and parts[-2] == "T":
-            syms.add(parts[-1])
-    return syms
-
-def undef_syms(path):
-    out = subprocess.check_output(["nm", "-u", path], text=True)
-    return {line.strip().split()[-1] for line in out.splitlines() if line.strip()}
-
 film_def = defined_syms(os.environ["FILM_OBJ"])
 missing_exports = [s for s in want_film if "_" + s not in film_def]
 if missing_exports:
     print(f"ERROR: film_bridge.o missing pion_film_* exports: {missing_exports}", file=sys.stderr)
     sys.exit(1)
 
-host_def = defined_syms(os.environ["HOST_LIB"])
 film_none_def = defined_syms(os.environ["FILM_NONE_OBJ"])
 film_undef = undef_syms(os.environ["FILM_OBJ"])
 host_refs = sorted(s for s in film_undef if s.startswith(("_mbf_", "_mb_", "_pion_mb_", "_moonbit_")))
@@ -408,12 +501,23 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   (
     set -euo pipefail
     build_one apple_text_test "$OUT_DIR/apple_text_test" \
-      cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_text_test.m \
+      cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_text_test.m \
       -framework Foundation -framework AppKit -framework CoreText -framework CoreGraphics -framework ImageIO \
       -o "$OUT_DIR/apple_text_test"
     run_t "$OUT_DIR/apple_text_test"
   ) > "$TEST_LOG_DIR/text.log" 2>&1 &
   PID_TEXT=$!
+
+  (
+    set -euo pipefail
+    build_one apple_stream_ack_test "$OUT_DIR/apple_stream_ack_test" \
+      cc -Wall -Werror -Wno-deprecated-declarations -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_stream_ack_test.m \
+      -framework Foundation -framework AppKit -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO \
+      -framework CoreVideo -framework AVFoundation -framework CoreMedia -framework AudioToolbox -framework VideoToolbox \
+      -o "$OUT_DIR/apple_stream_ack_test"
+    run_t "$OUT_DIR/apple_stream_ack_test"
+  ) > "$TEST_LOG_DIR/apple-stream-ack.log" 2>&1 &
+  PID_STREAM_ACK=$!
 
   (
     set -euo pipefail
@@ -530,17 +634,6 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     run_t "$OUT_DIR/apple_image_test"
   ) > "$TEST_LOG_DIR/apple-image.log" 2>&1 &
   PID_APPLE_IMAGE=$!
-
-  (
-    set -euo pipefail
-    build_one apple_stream_ack_test "$OUT_DIR/apple_stream_ack_test" \
-      cc -Wall -Werror -Wno-deprecated-declarations -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_stream_ack_test.m \
-      -framework Foundation -framework AppKit -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO \
-      -framework CoreVideo -framework AVFoundation -framework CoreMedia -framework AudioToolbox -framework VideoToolbox \
-      -o "$OUT_DIR/apple_stream_ack_test"
-    run_t "$OUT_DIR/apple_stream_ack_test"
-  ) > "$TEST_LOG_DIR/apple-stream-ack.log" 2>&1 &
-  PID_STREAM_ACK=$!
 
   (
     set -euo pipefail
