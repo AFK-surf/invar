@@ -101,8 +101,12 @@ class Retention(unittest.TestCase):
 
     def test_other_rolling(self):
         linux = "linux-x86_64-ubuntu26-cc-Ubuntu-15.2.0-16ubuntu1-15.2.0--"
+        mac = "macos-arm64-macos15-Apple-clang-version-17.0.0-clang-170-"
         for key in ("ccache-v1-" + linux + DIGEST, "native-host-v5-" + linux + DIGEST,
-                    "pion-cstub-v1-" + linux + DIGEST, "invar-win-embed-cas-v2-" + PIN + "-" + DIGEST,
+                    "pion-cstub-v1-" + linux + DIGEST,
+                    "pion-cstub-v1-" + mac + "mac15.5--" + DIGEST,
+                    "pion-cstub-cdylib-v2-" + mac + "mac15.5--" + DIGEST,
+                    "invar-win-embed-cas-v2-" + PIN + "-" + DIGEST,
                     "invar-win-cstub-v1-clang-version-20.1.8-vc14.44.35207-sdk10.0.26100.0-" + DIGEST,
                     "pion-cas-v6-" + linux + DIGEST + "-" + DIGEST + "-full-run-1-1"):
             rows = [item(i, key) for i in range(4, 7)]
@@ -177,7 +181,8 @@ class Retention(unittest.TestCase):
                     "linux-apt-debs-v3-" + apt, "linux-apt-debs-v4-" + apt + "-ccache",
                     "native-host-v4-" + linux + DIGEST, "native-host-v3-" + mac + "ios18.5--mac15.5--" + DIGEST,
                     "pion-v6-linux-x86_64-" + HEAD, "pion-v6-macos-arm64-" + HEAD,
-                    "pion-tree-v2-" + linux + DIGEST, "pion-tree-v2-" + mac + DIGEST, RETIRED):
+                    "pion-tree-v2-" + linux + DIGEST, "pion-tree-v2-" + mac + DIGEST,
+                    "pion-cstub-cdylib-v1-" + mac + "mac15.5--" + DIGEST, RETIRED):
             self.assertTrue(eligible(item(4, key)), key)
             self.assertFalse(eligible(item(4, key + "-extra")))
             self.assertFalse(eligible(item(4, key, last_accessed_at=EDGE)))
