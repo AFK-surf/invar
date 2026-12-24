@@ -1653,53 +1653,42 @@ jobs:
           echo "cas_prefix=${CAS_PREFIX}" >> "$GITHUB_OUTPUT"
           echo "cas_base=${CAS_PREFIX}-${CAS_HASH}" >> "$GITHUB_OUTPUT"
 
-      - name: Restore pion CAS cache
-        id: cas-cache
-        timeout-minutes: 1
-        continue-on-error: true
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      # Together, and 20 s at most: a cache that is not there by then is compiled instead (scripts/ci-restore-caches).
+      - name: Restore pion CAS and native C/Obj-C .o caches
+        id: caches
+        uses: ./scripts/ci-restore-caches
         with:
-          path: ${{ runner.temp }}/pion-cas
-          key: ${{ steps.pion-env.outputs.cas_base }}-full-run
-          restore-keys: |
-            ${{ steps.pion-env.outputs.cas_base }}-full-run-
-            ${{ steps.pion-env.outputs.cas_base }}-full-
-            ${{ steps.pion-env.outputs.cas_base }}
-            ${{ steps.pion-env.outputs.cas_prefix }}-
-
-      - name: Discard incomplete pion CAS
-        id: cas-cleanup
-        if: steps.cas-cache.outcome != 'success' && steps.cas-cache.outcome != 'skipped'
-        run: |
-          rm -rf "${{ runner.temp }}/pion-cas"
-          echo "::notice::Pion CAS restore failed or timed out. Rebuilding from a clean cache."
-
-      - name: Restore pion cstub cache (reuse native C/Obj-C .o across PION_ID bumps)
-        id: cstub-cache
-        if: ${{ !(contains(steps.cas-cache.outputs.cache-matched-key, '-full-') && !contains(steps.cas-cache.outputs.cache-matched-key, '-seed-')) }}
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            ${{ runner.temp }}/pion-cas/obj/cstub_*.o
-            ${{ runner.temp }}/pion-cas/obj/cstub_dep_*.deps
-          key: ${{ steps.pion-env.outputs.cstub_key }}
-          restore-keys: |
-            ${{ steps.pion-env.outputs.cstub_prefix }}-
-
-      - name: Restore pion cdylib cstub cache (reuse -fPIC native C/Obj-C .o for embed-host)
-        id: cstub-cdylib-cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            ${{ runner.temp }}/pion-cas/obj/cstub_*.o
-            ${{ runner.temp }}/pion-cas/obj/cstub_dep_*.deps
-          key: ${{ steps.pion-env.outputs.cstub_cdylib_key }}
-          restore-keys: |
-            ${{ steps.pion-env.outputs.cstub_cdylib_prefix }}-
+          seconds: 20
+          caches: |
+            [
+              {
+                "id": "cas",
+                "path": ["${{ runner.temp }}/pion-cas"],
+                "key": "${{ steps.pion-env.outputs.cas_base }}-full-run",
+                "restore-keys": [
+                  "${{ steps.pion-env.outputs.cas_base }}-full-run-",
+                  "${{ steps.pion-env.outputs.cas_base }}-full-",
+                  "${{ steps.pion-env.outputs.cas_base }}",
+                  "${{ steps.pion-env.outputs.cas_prefix }}-"
+                ]
+              },
+              {
+                "id": "cstub",
+                "path": ["${{ runner.temp }}/pion-cas/obj/cstub_*.o", "${{ runner.temp }}/pion-cas/obj/cstub_dep_*.deps"],
+                "key": "${{ steps.pion-env.outputs.cstub_key }}",
+                "restore-keys": ["${{ steps.pion-env.outputs.cstub_prefix }}-"]
+              },
+              {
+                "id": "cstub-cdylib",
+                "path": ["${{ runner.temp }}/pion-cas/obj/cstub_*.o", "${{ runner.temp }}/pion-cas/obj/cstub_dep_*.deps"],
+                "key": "${{ steps.pion-env.outputs.cstub_cdylib_key }}",
+                "restore-keys": ["${{ steps.pion-env.outputs.cstub_cdylib_prefix }}-"]
+              }
+            ]
 
       - name: Run Metal CLI, MT stress, JSX build & embed host (pipelined)
         env:
-          CAS_EXACT_HIT: ${{ steps.cas-cache.outputs.cache-hit == 'true' || startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
+          CAS_EXACT_HIT: ${{ startsWith(fromJSON(steps.caches.outputs.matched).cas, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
         run: |
           set -euo pipefail
           exec 3>&1
@@ -1755,6 +1744,9 @@ jobs:
             INVAR_MT_SKIP_RELEASE=1 INVAR_MT_WAIT_DEBUG_CAS_FILE="$CI_JSON_DIR/build_cas.ready" RUNS=3 nice -n 15 bash examples/worker_app/scripts/verify-mt.sh
           ) > "${{ runner.temp }}/ci-logs/mt-stress.log" 2>&1 &
           PID_MT=$!
+
+          node scripts/test-ci-restore-caches.mjs > "${{ runner.temp }}/ci-logs/restore-caches.log" 2>&1 &
+          PID_RESTORE_CACHES=$!
 
           (
             set -euo pipefail
@@ -1908,6 +1900,7 @@ jobs:
           exec 4>&-
           wait "$PID_MT" || { echo "::error::MT stress failed"; FAIL=1; }
           wait "$PID_CLI_MAC" || { echo "::error::macOS-native CLI E2E failed"; FAIL=1; }
+          wait "$PID_RESTORE_CACHES" || { echo "::error::scripts/ci-restore-caches test failed"; FAIL=1; }
           wait "$PID_JSX" || { echo "::error::JSX example build failed"; FAIL=1; }
           wait "$PID_EMBED" || { echo "::error::Embedded host smoke test failed"; FAIL=1; }
 
@@ -1922,6 +1915,8 @@ jobs:
           cat "${{ runner.temp }}/ci-logs/mt-stress.log"
           echo "=== macOS-native CLI E2E (scaffold templates + Metal invar shot) ==="
           cat "${{ runner.temp }}/ci-logs/cli-macos-native.log"
+          echo "=== Cache restore test ==="
+          cat "${{ runner.temp }}/ci-logs/restore-caches.log"
           echo "=== JSX example build ==="
           cat "${{ runner.temp }}/ci-logs/jsx-build.log"
           echo "=== Embedded host smoke ==="
@@ -1936,7 +1931,7 @@ jobs:
 
       - name: Check pion cdylib cstub cache save budget
         id: cstub-cdylib-save-budget
-        if: ${{ success() && github.ref == 'refs/heads/main' && needs.macos-gate.outputs.run_host_remote == 'true' && steps.cstub-cdylib-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && github.ref == 'refs/heads/main' && needs.macos-gate.outputs.run_host_remote == 'true' && !fromJSON(steps.caches.outputs.exact).cstub-cdylib }}
         run: |
           ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
           if [ "$ELAPSED" -gt 165 ]; then
@@ -2010,7 +2005,7 @@ jobs:
 
       - name: Save pion cdylib cstub cache
         id: cstub-cdylib-save
-        if: ${{ success() && github.ref == 'refs/heads/main' && needs.macos-gate.outputs.run_host_remote == 'true' && steps.cstub-cdylib-cache.outputs.cache-hit != 'true' && steps.cstub-cdylib-save-budget.outputs.allow == 'true' }}
+        if: ${{ success() && github.ref == 'refs/heads/main' && needs.macos-gate.outputs.run_host_remote == 'true' && !fromJSON(steps.caches.outputs.exact).cstub-cdylib && steps.cstub-cdylib-save-budget.outputs.allow == 'true' }}
         continue-on-error: true
         timeout-minutes: 1
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
