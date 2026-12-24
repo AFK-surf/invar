@@ -2,7 +2,7 @@
 // Delegates directly to `ui::Tester::drive` / `ui::Tester::film` / `ui::Tester::film_frame`
 // (`packages/ui/src/drive.pion` and `packages/ui/src/film.pion`) so all upstream `.drive`
 // directives (UTF-8 labels/text, `timeout`, `until`, `untiln`, `gone`, `field`, `empty`,
-// `exit`, `back`, `tap =<exact>`, `tap icon:<name>`, `tap img:<name>`, `tap switch:<label>`,
+// `exit`, `back`, `tap =<exact>`, `tap icon:<name>`, `tap img:<name>`, `tap switch:<label>`, `tap_unique`,
 // negative coordinates in `tapxy`/`drag`/`move`, `hold`, `holdon`, `dragon`, `wheel`,
 // `swipe`, `backswipe`, `key` with modifiers, `type`, `resize`, `linger`, etc.) work
 // identically across offscreen snapshots, MP4 recordings, and interactive Tester runs.
@@ -36,6 +36,33 @@ fn log_drive_failures(logs : Array[String]) -> Unit {
       say(l)
     }
   }
+}
+
+/// Told each note as it is said (a test's).
+let drive_note_heard : signals::Ref[Option[(String) -> Unit]] = signals::ref_new(None)
+
+/// Says what a run that passed noted of itself: each step whose words were on several things, and which it took. A
+/// picture of the wrong one looks as good as any.
+fn say_drive_notes(logs : Array[String]) -> Unit {
+  for l in logs {
+    if has_prefix(l, "DRIVE note:") {
+      say(l)
+      match drive_note_heard.v {
+        Some(f) => f(l)
+        None => ()
+      }
+    }
+  }
+}
+
+/// Whether a run passed, said as it ended: its notes where it did, else its whole log.
+fn drive_passed_said(logs : Array[String]) -> Bool {
+  if !drive_passed(logs) {
+    log_drive_failures(logs)
+    return false
+  }
+  say_drive_notes(logs)
+  true
 }
 
 /// Run a multi-line drive script on `t`, invoking `on_frame(frame_index)` after each driven frame.
@@ -80,13 +107,15 @@ pub fn run_drive_script(
   )
   let ok = match run.failure {
     Some(_) => false
-    None => drive_passed(run.logs)
+    None => drive_passed_said(run.logs)
   }
   if !ok {
     // Clear any driver left active when `max_frames` was hit before script completion
     // (0 frames stepped; resets `driver.v = None` and `drive_acting.v = false`).
     let _ = t.film_frame("", 0)
-    log_drive_failures(run.logs)
+    if run.failure is Some(_) {
+      log_drive_failures(run.logs)
+    }
   }
   ok
 }

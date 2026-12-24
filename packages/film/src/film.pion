@@ -680,8 +680,7 @@ pub fn picture(
   let mut ok_drive = true
   if prepare != "" {
     let logs = t.drive(prepare, max=max)
-    if !drive_passed(logs) {
-      log_drive_failures(logs)
+    if !drive_passed_said(logs) {
       say("picture: preparation did not pass")
       ok_drive = false
     }
@@ -694,12 +693,13 @@ pub fn picture(
           log_drive_failures(logs)
           say("picture: film_frame(\{target_k}) did not pass")
           ok_drive = false
+        } else {
+          say_drive_notes(logs)
         }
       }
       None => {
         let logs = t.drive(script, max=max)
-        if !drive_passed(logs) {
-          log_drive_failures(logs)
+        if !drive_passed_said(logs) {
           ok_drive = false
         }
       }
@@ -969,8 +969,7 @@ pub fn film(
   t.set_frame_period(1000.0 / fps.to_double())
   if prepare != "" {
     let setup = t.drive(prepare, max=max)
-    if !drive_passed(setup) {
-      log_drive_failures(setup)
+    if !drive_passed_said(setup) {
       say("film: preparation did not pass")
       host::set_offscreen_gamut(None)
       dispose_keeping_atlas(t, scale)
@@ -1053,13 +1052,7 @@ pub fn film(
       log_drive_failures(run.logs)
       false
     }
-    None =>
-    if drive_passed(run.logs) {
-      true
-    } else {
-      log_drive_failures(run.logs)
-      false
-    }
+    None => drive_passed_said(run.logs)
   }
   let ok_scrolls = ok_run && (!scrolls_held || scrolls_ok(t, "film"))
   let ok_corners = if ok_scrolls && corners_held {

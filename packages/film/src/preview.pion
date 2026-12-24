@@ -1057,10 +1057,9 @@ fn preview_run_viewport(
           false
         }
         None =>
-        if drive_passed(run.logs) {
+        if drive_passed_said(run.logs) {
           true
         } else {
-          log_drive_failures(run.logs)
           vp_error = preview_first_drive_error(run.logs)
           false
         }
