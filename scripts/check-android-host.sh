@@ -34,6 +34,13 @@ if [ "$STATIC_ONLY" -eq 1 ] && [ "$REQUIRE_AARS" -eq 1 ]; then
   exit 2
 fi
 
+# (asked for with a directory of jars that is not whole: said before anything is compiled)
+if [ "$REQUIRE_AARS" -eq 1 ] && [ -n "${INVAR_ANDROID_JARS_DIR:-}" ] \
+  && ! python3 scripts/fetch-android-compile-jars.py --check --out "$INVAR_ANDROID_JARS_DIR" >&2; then
+  echo "ERROR: --require-aars specified, but the compile jars in $INVAR_ANDROID_JARS_DIR are missing or not the pinned ones (run: python3 scripts/fetch-android-compile-jars.py)" >&2
+  exit 1
+fi
+
 TMP_DIRS=()
 cleanup() {
   for d in "${TMP_DIRS[@]:-}"; do
@@ -61,10 +68,13 @@ elif [ -x /usr/libexec/java_home ]; then
   fi
 fi
 
+# javac and javap live for a second or two: the first compiler alone costs a quarter of the CPU, for the same classes.
+JAVAC=("$JAVAC_BIN" -J-XX:TieredStopAtLevel=1)
+
 if [ "$STATIC_ONLY" -eq 0 ] && [ -n "$JAVAC_BIN" ]; then
   DENSITY_TEST_OUT="$(mktemp -d /tmp/invar-android-density.XXXXXX)"
   TMP_DIRS+=("$DENSITY_TEST_OUT")
-  "$JAVAC_BIN" -d "$DENSITY_TEST_OUT" \
+  "${JAVAC[@]}" -d "$DENSITY_TEST_OUT" \
     android/app/src/main/java/dev/invar/CameraLuma.java \
     android/app/src/main/java/dev/invar/CameraPreview.java \
     android/camera/CameraLumaTest.java \
@@ -96,7 +106,7 @@ echo "==> [1/5] Checking JDK & running pure-JDK Android host unit tests"
 if [ -n "$JAVAC_BIN" ]; then
   TEST_OUT="$(mktemp -d /tmp/invar-android-tests.XXXXXX)"
   TMP_DIRS+=("$TEST_OUT")
-  "$JAVAC_BIN" -d "$TEST_OUT" \
+  "${JAVAC[@]}" -d "$TEST_OUT" \
     android/app/src/main/java/dev/invar/FramePacer.java \
     android/app/src/main/java/dev/invar/FrameScheduler.java \
     android/app/src/main/java/dev/invar/RateVoter.java \
@@ -216,7 +226,7 @@ if [ -n "$JAVAC_BIN" ]; then
 
   API_TEST_OUT="$(mktemp -d /tmp/invar-android-api-tests.XXXXXX)"
   TMP_DIRS+=("$API_TEST_OUT")
-  "$JAVAC_BIN" -d "$API_TEST_OUT" \
+  "${JAVAC[@]}" -d "$API_TEST_OUT" \
     android/app/src/main/java/dev/invar/Natives.java \
     android/app/src/main/java/dev/invar/Loopback.java \
     android/api/stubs/dev/invar/Host.java \
@@ -718,12 +728,17 @@ if [ -n "$HOST_CC" ]; then
       Darwin) JNI_OS=darwin; UNRESOLVED=-Wl,-undefined,dynamic_lookup ;;
       *) JNI_OS=linux; UNRESOLVED=-Wl,--unresolved-symbols=ignore-all ;;
     esac
-    for t in android_image_test android_gpu3d_status_test android_glsync_wait_test android_layer_writes_test; do
+    # (each compiles all of android_host.c: built side by side, run one by one)
+    HOST_TESTS=(android_image_test android_gpu3d_status_test android_glsync_wait_test android_layer_writes_test)
+    HOST_PIDS=()
+    for t in "${HOST_TESTS[@]}"; do
       "$HOST_CC" -O1 -w -Wno-incompatible-pointer-types -D_GNU_SOURCE -DANDROID -D__ANDROID__ -Ipackages/host/tests/android_stubs -I"$EGL_AGE_TMP/gl" \
         -I"$JNI_INC" -I"$JNI_INC/$JNI_OS" -Ipackages/host/compat -Ipackages/host/native \
-        packages/host/tests/$t.c "$UNRESOLVED" -lm -lpthread -o "$EGL_AGE_TMP/$t"
-      "$EGL_AGE_TMP/$t"
+        packages/host/tests/$t.c "$UNRESOLVED" -lm -lpthread -o "$EGL_AGE_TMP/$t" &
+      HOST_PIDS+=($!)
     done
+    for p in "${HOST_PIDS[@]}"; do wait "$p"; done
+    for t in "${HOST_TESTS[@]}"; do "$EGL_AGE_TMP/$t"; done
   elif [ "$CI_FAST" -eq 1 ] && [ "$REQUIRE_AARS" -eq 1 ]; then
     echo "ERROR: android_image_test and android_gpu3d_status_test need jni.h (JDK: ${JNI_INC:-none}) and EGL/GLES3 headers ($GL_INC)" >&2
     exit 1
@@ -792,9 +807,8 @@ EOF
   JAVAP_BIN="$(dirname "$JAVAC_BIN")/javap"
   HAS_AARS=0
   if [ "$EXTRA_COUNT" -gt 0 ] && [ -x "$JAVAP_BIN" ] \
-    && "$JAVAP_BIN" -cp "$CP" androidx.media3.exoplayer.ExoPlayer >/dev/null 2>&1 \
-    && "$JAVAP_BIN" -cp "$CP" androidx.window.layout.WindowInfoTracker >/dev/null 2>&1 \
-    && "$JAVAP_BIN" -cp "$CP" androidx.webkit.WebViewCompat >/dev/null 2>&1; then
+    && "$JAVAP_BIN" -J-XX:TieredStopAtLevel=1 -cp "$CP" androidx.media3.exoplayer.ExoPlayer \
+      androidx.window.layout.WindowInfoTracker androidx.webkit.WebViewCompat >/dev/null 2>&1; then
     HAS_AARS=1
   fi
 
@@ -851,10 +865,10 @@ final class NativeViews {
 }
 EOF
     sdk_files+=("$sdk_gen/dev/invar/Folds.java" "$sdk_gen/dev/invar/NativeViews.java")
-    "$JAVAC_BIN" -proc:none -XDshould-stop.ifError=FLOW -Xlint:none \
+    "${JAVAC[@]}" -proc:none -XDshould-stop.ifError=FLOW -Xlint:none \
       -cp "$sdk_cp" -d "$sdk_classes" "${sdk_files[@]}"
     echo "  OK   javac compiled ${#sdk_files[@]} pure-SDK + jzlib Java files (Folds/NativeViews stubbed: no Media3/Window AARs)"
-    "$JAVAC_BIN" -proc:none -XDshould-stop.ifError=FLOW -Xlint:none \
+    "${JAVAC[@]}" -proc:none -XDshould-stop.ifError=FLOW -Xlint:none \
       -cp "$sdk_cp:$sdk_classes" -d "$sdk_ext_classes" \
       android/api/ExternalHostApiCompileTest.java
     echo "  OK   external-package (com.example.app) compiled against 8 pure-SDK dev.invar.* extension APIs"
@@ -862,10 +876,10 @@ EOF
 
   mkdir -p "$JAVAC_TMP/ext-classes"
   if [ "$HAS_AARS" -eq 1 ]; then
-    "$JAVAC_BIN" -proc:none -XDshould-stop.ifError=FLOW -Xlint:none \
+    "${JAVAC[@]}" -proc:none -XDshould-stop.ifError=FLOW -Xlint:none \
       -cp "$CP" -d "$JAVAC_TMP/classes" "${JAVA_FILES[@]}"
     echo "  OK   javac compiled all ${#JAVA_FILES[@]} Java files (android.jar + $EXTRA_COUNT cached jars)"
-    "$JAVAC_BIN" -proc:none -XDshould-stop.ifError=FLOW -Xlint:none \
+    "${JAVAC[@]}" -proc:none -XDshould-stop.ifError=FLOW -Xlint:none \
       -cp "$CP:$JAVAC_TMP/classes" -d "$JAVAC_TMP/ext-classes" \
       android/api/ExternalHostApiCompileTest.java \
       android/api/ExternalNativeViewsApiCompileTest.java
@@ -879,7 +893,7 @@ EOF
   # The keyboard asked for each hostapi ime_action (ImeKinds), against android.jar's own constants: compiled with them,
   # run on this JVM (constants alone, no Android class loaded).
   mkdir -p "$JAVAC_TMP/ime-kinds"
-  "$JAVAC_BIN" -proc:none -Xlint:none -cp "$ANDROID_JAR" -d "$JAVAC_TMP/ime-kinds" \
+  "${JAVAC[@]}" -proc:none -Xlint:none -cp "$ANDROID_JAR" -d "$JAVAC_TMP/ime-kinds" \
     android/app/src/main/java/dev/invar/ImeKinds.java android/ime/ImeKindsTest.java
   JAVA_RUN="${JAVA_BIN:-$(dirname "$JAVAC_BIN")/java}"
   "$JAVA_RUN" -cp "$JAVAC_TMP/ime-kinds" dev.invar.ImeKindsTest
@@ -888,7 +902,7 @@ EOF
   # A page's icons all in the first frame that asks for them (Images.loadNow): Images over the real FrameMail and
   # ImageUploadQueue, GLES30 and the rest of the host stubs ahead of android.jar.
   mkdir -p "$JAVAC_TMP/images-now"
-  "$JAVAC_BIN" -proc:none -Xlint:none -cp "$ANDROID_JAR" -d "$JAVAC_TMP/images-now" \
+  "${JAVAC[@]}" -proc:none -Xlint:none -cp "$ANDROID_JAR" -d "$JAVAC_TMP/images-now" \
     android/images/stubs/android/opengl/GLES30.java android/images/stubs/dev/invar/*.java \
     android/app/src/main/java/dev/invar/{Images,ImageMips,ImageUploadQueue,FrameMail,RawPremul}.java \
     android/images/ImagesNowTest.java
@@ -916,10 +930,17 @@ for st, kind, cv, name, sig in re.findall(r'Get(Static)?(Method|Field)ID\(env,\s
     if c and c.startswith("dev/invar/") and c not in stubbed:
         need[c].add((bool(st), kind, name, sig))
 missing = []
+# (one javap for all of them; what it says of each starts with that class's own line)
+said, of = collections.defaultdict(list), None
+for line in subprocess.run([javap, "-J-XX:TieredStopAtLevel=1", "-s", "-p", "-cp", classes, *(c.replace("/", ".") for c in sorted(need))], capture_output=True, text=True).stdout.split("\n"):
+    head = re.match(r"\S.*?\b(?:class|interface) ([\w.$]+).*\{$", line)
+    if head:
+        of = head.group(1).replace(".", "/")
+    elif of:
+        said[of].append(line)
 for c, items in sorted(need.items()):
-    out = subprocess.run([javap, "-s", "-p", "-cp", classes, c.replace("/", ".")], capture_output=True, text=True).stdout
     have, cur = set(), None
-    for line in out.split("\n"):
+    for line in said[c]:
         l = line.strip()
         if l.startswith("descriptor:") and cur:
             have.add((*cur, l.split(":", 1)[1].strip()))
@@ -1016,10 +1037,18 @@ if has_aars:
         "public static dev.invar.NativeViews$Direct direct();",
     }
 
+# (one javap for all of them, failing where a class is not there; what it says of each starts with that class's own line)
+said, of = {}, None
+for line in subprocess.check_output([javap, "-J-XX:TieredStopAtLevel=1", "-public", "-cp", cls_dir, *(f"dev.invar.{c}" for c in sorted(allowlist))], text=True).splitlines():
+    head = re.match(r"\S.*?\b(?:class|interface) dev\.invar\.([\w$]+).*\{$", line)
+    if head:
+        of = head.group(1)
+        said[of] = []
+    elif of:
+        said[of].append(line)
 for cls, expected in sorted(allowlist.items()):
-    out = subprocess.check_output([javap, "-public", "-cp", cls_dir, f"dev.invar.{cls}"], text=True)
     actual = set()
-    for line in out.splitlines():
+    for line in said[cls]:
         s = line.strip()
         if not s or s.startswith("Compiled from ") or s.startswith("public ") and (s.endswith("{") or " class " in s or " interface " in s) or s == "}":
             continue
