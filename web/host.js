@@ -9453,6 +9453,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   const GPU3D_CAP_DEPTH_SAMPLE = 16;
   const GPU3D_CAP_DEPTH_RESOLVE_4X = 32;
   const GPU3D_CAP_BGRA8_TARGETS = 64;
+  const GPU3D_PASS_WAITS = -1;  // a pass's answer: nothing against it but a pipeline still compiled
   const GPU3D_TARGET_FLOAT16 = 1;
   const GPU3D_TARGET_DEPTH = 2;
   const GPU3D_TARGET_MSAA_4X = 4;
@@ -10877,6 +10878,7 @@ void main() {
   const glGpu3dBuffers = new Map();
   const glGpu3dSamplers = new Map();
   const glGpu3dPipelines = new Map();
+  const glGpu3dJobs = [];  // batches still compiled, the oldest first
   const glGpu3dTextures = new Map();
 
   function glGpu3dDebug() {
@@ -10887,6 +10889,7 @@ void main() {
   const glFlipLayers = new Set();
 
   function glGpu3dResetStateOnly() {
+    glGpu3dJobs.length = 0;
     glGpu3dBuffers.clear();
     glGpu3dSamplers.clear();
     glGpu3dPipelines.clear();
@@ -10938,7 +10941,10 @@ void main() {
     if (live) {
       for (const b of glGpu3dBuffers.values()) { if (b.buf) gl.deleteBuffer(b.buf); }
       for (const s of glGpu3dSamplers.values()) { if (s.samp) gl.deleteSampler(s.samp); }
-      for (const p of glGpu3dPipelines.values()) { if (p.prog) gl.deleteProgram(p.prog); }
+      for (const p of glGpu3dPipelines.values()) {
+        glGpu3dFree(p);
+        if (p.was) glGpu3dFree(p.was);
+      }
       for (const tx of glGpu3dTextures.values()) { if (tx.tex) gl.deleteTexture(tx.tex); }
       if (glGpu3dVao) gl.deleteVertexArray(glGpu3dVao);
     }
@@ -11463,7 +11469,8 @@ void main() {
     );
   }
 
-  function glGpu3dCompilePipeline(desc) {
+  // What can be said against a pipeline without its compile, or a new one: `prog` null until it is asked for.
+  function glGpu3dNewPipeline(desc) {
     if (!desc.glslVs || !desc.glslFs) return null;
     if (desc.colorFormat === 3 && !shaderF16Ok) return null;
     if (desc.sampleCount === 4 && glGpu3dMaxSamples < 4) return null;
@@ -11472,52 +11479,60 @@ void main() {
     if (!vsSrc) return null;
     const fsSrc = glGpu3dWrapFragment(desc.glslFs);
     if (!fsSrc) return null;
-    const vs = gl.createShader(gl.VERTEX_SHADER);
-    gl.shaderSource(vs, vsSrc);
-    gl.compileShader(vs);
-    if (!gl.getShaderParameter(vs, gl.COMPILE_STATUS)) {
-      console.error('invar gpu3d GLSL VS compile failed:', gl.getShaderInfoLog(vs));
-      gl.deleteShader(vs);
-      return null;
-    }
-    const fs = gl.createShader(gl.FRAGMENT_SHADER);
-    gl.shaderSource(fs, fsSrc);
-    gl.compileShader(fs);
-    if (!gl.getShaderParameter(fs, gl.COMPILE_STATUS)) {
-      console.error('invar gpu3d GLSL FS compile failed:', gl.getShaderInfoLog(fs));
-      gl.deleteShader(vs);
-      gl.deleteShader(fs);
-      return null;
-    }
-    const prog = gl.createProgram();
-    gl.attachShader(prog, vs);
-    gl.attachShader(prog, fs);
-    gl.linkProgram(prog);
-    gl.deleteShader(vs);
-    gl.deleteShader(fs);
+    return { prog: null, desc, job: null, was: null, src: [vsSrc, fsSrc], shaders: null, fence: null, since: 0, step: GL3_ASK };
+  }
+
+  // Has the driver compile and link it, and asks nothing: any answer before the end would wait for it.
+  function glGpu3dAsk(p) {
+    p.shaders = [gl.VERTEX_SHADER, gl.FRAGMENT_SHADER].map((kind, i) => {
+      const sh = gl.createShader(kind);
+      gl.shaderSource(sh, p.src[i]);
+      gl.compileShader(sh);
+      return sh;
+    });
+    p.src = null;
+    p.prog = gl.createProgram();
+    for (const sh of p.shaders) gl.attachShader(p.prog, sh);
+    gl.linkProgram(p.prog);
+  }
+
+  function glGpu3dFree(p) {
+    if (p.shaders) for (const sh of p.shaders) gl.deleteShader(sh);
+    if (p.prog) gl.deleteProgram(p.prog);
+    if (p.fence) releaseFence(p.fence, true);
+    p.shaders = p.prog = p.fence = null;
+    p.step = GL3_DONE;
+  }
+
+  // Takes what the driver made of it. false: it could not, and the console says why.
+  function glGpu3dTake(p) {
+    const { prog, desc, shaders } = p;
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-      console.error('invar gpu3d GLSL link failed:', gl.getProgramInfoLog(prog));
-      gl.deleteProgram(prog);
-      return null;
+      const at = shaders.findIndex((sh) => !gl.getShaderParameter(sh, gl.COMPILE_STATUS));
+      if (at >= 0) console.error('invar gpu3d GLSL ' + (at ? 'FS' : 'VS') + ' compile failed:', gl.getShaderInfoLog(shaders[at]));
+      else console.error('invar gpu3d GLSL link failed:', gl.getProgramInfoLog(prog));
+      glGpu3dFree(p);
+      return false;
     }
+    for (const sh of shaders) gl.deleteShader(sh);
+    p.shaders = null;
     for (let i = 0; i < desc.uniformBlocks.length; i++) {
       const ub = desc.uniformBlocks[i];
       if (!ub.name) continue;
       const idx = gl.getUniformBlockIndex(prog, ub.name);
       if (idx !== gl.INVALID_INDEX) gl.uniformBlockBinding(prog, idx, ub.slot);
     }
-    const prevProg = gl.getParameter(gl.CURRENT_PROGRAM);
-    gl.useProgram(prog);
+    useGl(prog);
     for (let i = 0; i < desc.textureBindings.length; i++) {
       const tb = desc.textureBindings[i];
       if (!tb.name) continue;
       const loc = gl.getUniformLocation(prog, tb.name);
       if (loc) gl.uniform1i(loc, tb.texSlot);
     }
-    gl.useProgram(prevProg);
     progNow = null;
     progGen++;
-    return { prog, desc };
+    glGpu3dInitPipeMeta(p);
+    return true;
   }
 
   function glGpu3dAttribSlots(type) {
@@ -11571,54 +11586,239 @@ void main() {
       }
       streamChecks.push({ stride: st.stride, stepMode: st.stepMode, activeMaxEnd });
     }
+    p.samplers = [];
+    // (with a sampler of a kind the host has no texture for, no draw is right: its first says so)
+    p.warms = !/\b([iu]sampler|sampler(?!2D\b|2DShadow\b))/.test(desc.glslVs + desc.glslFs);
+    const nUniforms = desc.textureBindings.length ? gl.getProgramParameter(p.prog, gl.ACTIVE_UNIFORMS) | 0 : 0;
+    for (let i = 0; i < nUniforms; i++) {
+      const { name, type } = gl.getActiveUniform(p.prog, i);
+      const tb = desc.textureBindings.find((t) => t.name === name);
+      if (tb) p.samplers.push({ texSlot: tb.texSlot, shadow: type === gl.SAMPLER_2D_SHADOW });
+    }
     p.uboMinSizes = uboMinSizes;
     p.streamChecks = streamChecks;
     p.drawSigs = new Set();
     p.loggedSigFails = new Set();
   }
 
+  // ---- Pipelines compiled aside ----
+  // Each takes these steps, a frame apart at least where one has to wait for the driver. A batch is ready, or fails, as
+  // a whole.
+  const GL3_ASK = 0;   // to be compiled and linked
+  const GL3_TAKE = 1;  // the driver compiles it: with KHR_parallel_shader_compile it says when it is through, else a fence does
+  const GL3_DRAWN = 2; // drawn with once, out of sight: many drivers finish a program only then. A fence says when
+  const GL3_DONE = 3;
+  const GL3_STEP_MS = 4;  // of a frame, beside what one pipeline takes
+  const GL3_FRAME_MS = 100;  // the next step comes without a frame after this: a busy GPU holds frames back, a hidden page has none
+  let glGpu3dStepNext = null;
+
+  // (a shot's frames are drawn with what is there: the call that asks compiles)
+  const glGpu3dAside = () => shotAt < 0 && !globalThis.__mbrender && hasFenceSync();
+
+  function glGpu3dPipelinesStart(ids, descs) {
+    for (const id of ids) if (glGpu3dPipelineStatus(id | 0) === 0) return 0;  // (still compiled: not replaced meanwhile)
+    const pipes = [];
+    for (const desc of descs) {
+      const p = glGpu3dNewPipeline(desc);
+      if (!p) return 0;
+      pipes.push(p);
+    }
+    const aside = glGpu3dAside();
+    if (!aside) {
+      for (let i = 0; i < pipes.length; i++) {
+        glGpu3dAsk(pipes[i]);
+        if (glGpu3dTake(pipes[i])) continue;
+        for (let j = 0; j < i; j++) glGpu3dFree(pipes[j]);
+        return 0;
+      }
+    }
+    const job = { ids: Array.from(ids, (id) => id | 0), pipes };
+    for (let i = 0; i < pipes.length; i++) {
+      pipes[i].job = job;
+      pipes[i].was = glGpu3dPipelines.get(job.ids[i]) || null;
+      glGpu3dPipelines.set(job.ids[i], pipes[i]);
+    }
+    if (aside) {
+      glGpu3dJobs.push(job);
+      if (!glGpu3dStepNext) glGpu3dStep();  // (else in the next frame: this one has had its step)
+    } else {
+      glGpu3dEnd(job, false);
+    }
+    return 1;
+  }
+
+  // A batch is over: what each of its pipelines replaced goes, or is there again where the batch failed.
+  function glGpu3dEnd(job, failed) {
+    job.pipes.forEach((p, i) => {
+      const { was } = p;
+      p.job = p.was = null;
+      if (!failed) {
+        if (was) glGpu3dFree(was);
+        return;
+      }
+      glGpu3dFree(p);
+      if (glGpu3dPipelines.get(job.ids[i]) !== p) return;
+      if (was) glGpu3dPipelines.set(job.ids[i], was);
+      else glGpu3dPipelines.delete(job.ids[i]);
+    });
+  }
+
+  // Moves the batches on, once a frame until none is left: one pipeline at least, more within GL3_STEP_MS. What the driver
+  // made is asked for only with nothing under way that the answer would wait behind: no draw ahead (one at a time, all
+  // batches together), and no compile either where the driver does not say when each is through (one asked for a frame,
+  // one batch after the other).
+  function glGpu3dStep() {
+    if (!glGpu3dJobs.length) return;
+    if (!glGpu3dEnsureCtx()) return;
+    const t0 = performance.now();
+    const parallel = hasParallelExt();
+    let moved = false, asked = false, over = false;
+    const room = () => !moved || performance.now() - t0 < GL3_STEP_MS;
+    const jobs = parallel ? glGpu3dJobs.slice() : glGpu3dJobs.slice(0, 1);
+    // (what the driver never says is not waited for without end: asked for all the same, which waits as long as it takes)
+    const late = (p) => t0 - p.since > SHADER_WAIT_MAX_MS;
+    const among = (step) => jobs.some((job) => job.pipes.some((p) => p.step === step && (step === GL3_ASK || !fenceReady(p.fence) && !late(p))));
+    let busy = among(GL3_DRAWN) || !parallel && (among(GL3_ASK) || among(GL3_TAKE));
+    for (const job of jobs) {
+      let left = 0, failed = false;
+      for (const p of job.pipes) {
+        if (p.step === GL3_ASK && room() && (parallel || !asked)) {
+          glGpu3dAsk(p);
+          if (!parallel) p.fence = issueFence();
+          p.since = t0;
+          p.step = GL3_TAKE;
+          moved = asked = true;
+        } else if (p.step === GL3_TAKE && !busy && room() &&
+                   (!parallel || gl.getProgramParameter(p.prog, extParallel.COMPLETION_STATUS_KHR) || late(p))) {
+          if (p.fence) releaseFence(p.fence, true);
+          p.fence = null;
+          moved = true;
+          if (!glGpu3dTake(p)) {
+            failed = true;
+            break;
+          }
+          busy = true;
+          if (p.warms) glGpu3dWarm(p);
+          p.fence = issueFence();
+          p.since = t0;
+          p.step = GL3_DRAWN;
+        } else if (p.step === GL3_DRAWN && (fenceReady(p.fence) || late(p))) {
+          releaseFence(p.fence, true);
+          p.fence = null;
+          p.step = GL3_DONE;
+        }
+        if (p.step !== GL3_DONE) left++;
+      }
+      if (left && !failed) continue;
+      glGpu3dJobs.splice(glGpu3dJobs.indexOf(job), 1);
+      glGpu3dEnd(job, failed);
+      over = true;
+    }
+    if (over) H.requestFrame();
+    if (glGpu3dJobs.length && !glGpu3dStepNext) {
+      const go = () => {
+        cancelAnimationFrame(next.raf);
+        clearTimeout(next.timer);
+        glGpu3dStepNext = null;
+        inWin(0, glGpu3dStep);
+      };
+      const next = glGpu3dStepNext = { raf: requestAnimationFrame(go), timer: setTimeout(go, GL3_FRAME_MS) };
+    }
+  }
+
+  // Draws one degenerate primitive with it into a target of its kind, from zeros. What goes wrong is only said.
+  function glGpu3dWarm(p) {
+    const pd = p.desc;
+    const slots = new Set(p.uboMinSizes.keys());
+    const units = new Set([0]);
+    const made = { fb: null, rbs: [], bufs: [], texs: [], samps: [] };
+    const zeros = (target, n) => {
+      const b = gl.createBuffer();
+      made.bufs.push(b);
+      gl.bindBuffer(target, b);
+      gl.bufferData(target, n, gl.STATIC_DRAW);
+      return b;
+    };
+    const attach = (at, fmt) => {
+      const rb = gl.createRenderbuffer();
+      made.rbs.push(rb);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
+      if (pd.sampleCount === 4) gl.renderbufferStorageMultisample(gl.RENDERBUFFER, 4, fmt, 1, 1);
+      else gl.renderbufferStorage(gl.RENDERBUFFER, fmt, 1, 1);
+      gl.framebufferRenderbuffer(gl.DRAW_FRAMEBUFFER, at, gl.RENDERBUFFER, rb);
+    };
+    try {
+      if (!glGpu3dVao) glGpu3dVao = gl.createVertexArray();
+      gl.bindVertexArray(null);
+      made.fb = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, made.fb);
+      attach(gl.COLOR_ATTACHMENT0, pd.colorFormat === 3 ? gl.RGBA16F : gl.RGBA8);
+      if (pd.hasDepth) attach(gl.DEPTH_ATTACHMENT, glGpu3dDepthFmt);
+      gl.viewport(0, 0, 1, 1);
+      gl.disable(gl.SCISSOR_TEST);
+      useGl(p.prog);
+      gl.bindVertexArray(glGpu3dVao);
+      glGpu3dPipeState(pd, pd.hasDepth);
+      glGpu3dStreams(pd, pd.streams.map((st) => ({ buf: zeros(gl.ARRAY_BUFFER, Math.max(4, st.stride * 3)) })));
+      if (slots.size) {
+        const ub = zeros(gl.UNIFORM_BUFFER, Math.max(16, ...p.uboMinSizes.values()));
+        for (const slot of slots) gl.bindBufferBase(gl.UNIFORM_BUFFER, slot, ub);
+      }
+      for (const { texSlot, shadow } of p.samplers) {
+        units.add(texSlot);
+        gl.activeTexture(gl.TEXTURE0 + texSlot);
+        gl.bindSampler(texSlot, null);
+        if (!shadow) {
+          gl.bindTexture(gl.TEXTURE_2D, standTex);
+          continue;
+        }
+        const tex = glGpu3dMakeDepthTex(1, 1);
+        made.texs.push(tex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
+      }
+      gl.drawArraysInstanced(glGpu3dTopology(pd), 0, 3, 1);
+    } catch (err) {
+      H.log('invar webgl2 gpu3d first draw ahead: ' + err);
+    } finally {
+      glGpu3dBaseline(slots, units);
+      progNow = null;
+      progGen++;
+      gl.deleteFramebuffer(made.fb);
+      for (const rb of made.rbs) gl.deleteRenderbuffer(rb);
+      for (const b of made.bufs) gl.deleteBuffer(b);
+      for (const t of made.texs) gl.deleteTexture(t);
+    }
+  }
+
   function glGpu3dPipelineCreate(id, bytes) {
     if (!glGpu3dEnsureCtx() || id <= 0) return 0;
     const desc = parseGpu3dPipelineDesc(bytes);
-    if (!desc) return 0;
-    const p = glGpu3dCompilePipeline(desc);
-    if (!p) return 0;
-    glGpu3dInitPipeMeta(p);
-    const old = glGpu3dPipelines.get(id);
-    if (old && old.prog) gl.deleteProgram(old.prog);
-    glGpu3dPipelines.set(id, p);
-    return 1;
+    return desc ? glGpu3dPipelinesStart([id], [desc]) : 0;
   }
 
   function glGpu3dPipelinesCreate(ids, frameBytes) {
     if (!glGpu3dEnsureCtx()) return 0;
     const descs = parseGpu3dBatchFrame(ids, frameBytes);
     if (!descs) return 0;
-    if (descs.length === 0) return 1;
-    const created = [];
-    for (let i = 0; i < descs.length; i++) {
-      const p = glGpu3dCompilePipeline(descs[i]);
-      if (!p) {
-        for (let j = 0; j < created.length; j++) gl.deleteProgram(created[j].prog);
-        return 0;
-      }
-      glGpu3dInitPipeMeta(p);
-      created.push(p);
-    }
-    for (let i = 0; i < created.length; i++) {
-      const id = ids[i] | 0;
-      const old = glGpu3dPipelines.get(id);
-      glGpu3dPipelines.set(id, created[i]);
-      if (old && old.prog) gl.deleteProgram(old.prog);
-    }
-    return 1;
+    return descs.length === 0 ? 1 : glGpu3dPipelinesStart(ids, descs);
+  }
+
+  // 1: can be drawn with. 0: it, or another of its batch, is still compiled. -1: failed, released, or never made.
+  function glGpu3dPipelineStatus(id) {
+    const p = glGpu3dPipelines.get(id);
+    return !p ? -1 : p.job ? 0 : p.prog ? 1 : -1;
   }
 
   function glGpu3dPipelineDestroy(id) {
     const p = glGpu3dPipelines.get(id);
     if (!p) return;
     glGpu3dPipelines.delete(id);
-    if (gl && gl === glGpu3dCtx && !(gl.isContextLost && gl.isContextLost()) && p.prog) gl.deleteProgram(p.prog);
+    // (its batch goes on without it)
+    if (gl && gl === glGpu3dCtx && !(gl.isContextLost && gl.isContextLost())) {
+      glGpu3dFree(p);
+      if (p.was) glGpu3dFree(p.was);
+    }
+    p.was = null;
   }
 
   function glGpu3dMakeDepthTex(w, h) {
@@ -11806,6 +12006,94 @@ void main() {
     return true;
   }
 
+  // ---- What a pass and a pipeline's first draw ahead share ----
+  const glGpu3dTopology = (pd) => pd.topology === 1 ? gl.LINES : pd.topology === 2 ? gl.POINTS : gl.TRIANGLES;
+
+  function glGpu3dPipeState(pd, hasDepth) {
+    if (pd.cullMode === 0) {
+      gl.disable(gl.CULL_FACE);
+    } else {
+      gl.enable(gl.CULL_FACE);
+      gl.cullFace(pd.cullMode === 1 ? gl.FRONT : gl.BACK);
+    }
+    // Clip-space y is negated (top-left origin), which mirrors winding.
+    gl.frontFace(pd.frontFace === 1 ? gl.CCW : gl.CW);
+    if (hasDepth && (pd.depthTest || pd.depthWrite)) {
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(!pd.depthTest || pd.depthCompare === 0 ? gl.ALWAYS : glGpu3dCompareMode(pd.depthCompare));
+    } else {
+      gl.disable(gl.DEPTH_TEST);
+    }
+    gl.depthMask(hasDepth && pd.depthWrite);
+    if (pd.polygonOffsetEnabled) {
+      gl.enable(gl.POLYGON_OFFSET_FILL);
+      gl.polygonOffset(pd.polygonOffsetFactor, pd.polygonOffsetUnits);
+    } else {
+      gl.disable(gl.POLYGON_OFFSET_FILL);
+    }
+    if (pd.blendEnabled) {
+      gl.enable(gl.BLEND);
+      gl.blendEquationSeparate(glGpu3dBlendOp(pd.opRgb), glGpu3dBlendOp(pd.opAlpha));
+      gl.blendFuncSeparate(glGpu3dBlendFactor(pd.srcRgb), glGpu3dBlendFactor(pd.dstRgb), glGpu3dBlendFactor(pd.srcAlpha), glGpu3dBlendFactor(pd.dstAlpha));
+    } else {
+      gl.disable(gl.BLEND);
+    }
+  }
+
+  function glGpu3dStreams(pd, vbs) {
+    for (let a = 0; a < 16; a++) gl.disableVertexAttribArray(a);
+    for (let s = 0; s < pd.streams.length; s++) {
+      const st = pd.streams[s];
+      gl.bindBuffer(gl.ARRAY_BUFFER, vbs[s].buf);
+      const div = st.stepMode === 1 ? 1 : 0;
+      for (let a = 0; a < st.attrs.length; a++) {
+        const at = st.attrs[a];
+        gl.enableVertexAttribArray(at.location);
+        if (at.format === 4) {
+          gl.vertexAttribIPointer(at.location, 1, gl.UNSIGNED_INT, st.stride, at.offset);
+        } else {
+          gl.vertexAttribPointer(at.location, at.format + 1, gl.FLOAT, false, st.stride, at.offset);
+        }
+        gl.vertexAttribDivisor(at.location, div);
+      }
+    }
+  }
+
+  // The host's known 2D state again, without asking WebGL for any.
+  function glGpu3dBaseline(usedUboSlots, usedTexUnits) {
+    gl.disable(gl.SCISSOR_TEST);
+    gl.disable(gl.DEPTH_TEST);
+    gl.depthMask(false);
+    gl.depthFunc(gl.LESS);
+    gl.disable(gl.POLYGON_OFFSET_FILL);
+    gl.polygonOffset(0, 0);
+    gl.disable(gl.CULL_FACE);
+    gl.cullFace(gl.BACK);
+    gl.frontFace(gl.CCW);
+    gl.colorMask(true, true, true, true);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clearDepth(1);
+    gl.enable(gl.BLEND);
+    gl.blendEquationSeparate(gl.FUNC_ADD, gl.FUNC_ADD);
+    gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    for (const slot of usedUboSlots) {
+      gl.bindBufferBase(gl.UNIFORM_BUFFER, slot, null);
+    }
+    gl.bindBuffer(gl.UNIFORM_BUFFER, null);
+    for (const unit of usedTexUnits) {
+      gl.activeTexture(gl.TEXTURE0 + unit);
+      gl.bindSampler(unit, null);
+      gl.bindTexture(gl.TEXTURE_2D, standTex);
+    }
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindVertexArray(null);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    useGl(null);
+  }
+
   function glGpu3dPassRun(targetLayerId, physW, physH, targetFlags, passBytes) {
     if (targetLayerId <= 0 || targetLayerId >= (LAYER_DEPTH_TEX - LAYER_TEX)) return 0;
     const invalidateTarget = () => {
@@ -11833,10 +12121,13 @@ void main() {
     const needNew = !L || !L.tex || !L.fb || L.w !== physW || L.h !== physH || !!L.isF16 !== wantF16 || !!L.mipmaps !== mipmaps || (L.mips || 1) !== levels;
 
     const resolvedDraws = [];
+    let waits = false;
     for (let d = 0; d < pass.draws.length; d++) {
       const dr = pass.draws[d];
       const pipe = glGpu3dPipelines.get(dr.pipeId);
-      if (!pipe || !pipe.prog) return fail();
+      const status = glGpu3dPipelineStatus(dr.pipeId);
+      if (status < 0) return fail();
+      if (status === 0) waits = true;
       const pd = pipe.desc;
       if ((pd.colorFormat === 3) !== wantF16 || pd.hasDepth !== hasDepth || pd.sampleCount !== sampleCount) return fail();
       if (dr.vbIds.length < pd.streams.length) return fail();
@@ -11998,6 +12289,9 @@ void main() {
       resolvedDraws.push({ dr, pipe, vbs, ib, ubs, texs, sigKey });
     }
 
+    // Nothing against it but a pipeline still compiled: the target stays as it is.
+    if (waits) return GPU3D_PASS_WAITS;
+
     const dbg = glGpu3dDebug();
     const usedTexUnits = new Set();
     const usedUboSlots = new Set();
@@ -12131,34 +12425,7 @@ void main() {
         const needSigProbe = !pipe.drawSigs || !pipe.drawSigs.has(sigKey);
         const pd = pipe.desc;
         useGl(pipe.prog);
-        if (pd.cullMode === 0) {
-          gl.disable(gl.CULL_FACE);
-        } else {
-          gl.enable(gl.CULL_FACE);
-          gl.cullFace(pd.cullMode === 1 ? gl.FRONT : gl.BACK);
-        }
-        // Clip-space y is negated (top-left origin), which mirrors winding.
-        gl.frontFace(pd.frontFace === 1 ? gl.CCW : gl.CW);
-        if (hasDepth && (pd.depthTest || pd.depthWrite)) {
-          gl.enable(gl.DEPTH_TEST);
-          gl.depthFunc(!pd.depthTest || pd.depthCompare === 0 ? gl.ALWAYS : glGpu3dCompareMode(pd.depthCompare));
-        } else {
-          gl.disable(gl.DEPTH_TEST);
-        }
-        gl.depthMask(hasDepth && pd.depthWrite);
-        if (pd.polygonOffsetEnabled) {
-          gl.enable(gl.POLYGON_OFFSET_FILL);
-          gl.polygonOffset(pd.polygonOffsetFactor, pd.polygonOffsetUnits);
-        } else {
-          gl.disable(gl.POLYGON_OFFSET_FILL);
-        }
-        if (pd.blendEnabled) {
-          gl.enable(gl.BLEND);
-          gl.blendEquationSeparate(glGpu3dBlendOp(pd.opRgb), glGpu3dBlendOp(pd.opAlpha));
-          gl.blendFuncSeparate(glGpu3dBlendFactor(pd.srcRgb), glGpu3dBlendFactor(pd.dstRgb), glGpu3dBlendFactor(pd.srcAlpha), glGpu3dBlendFactor(pd.dstAlpha));
-        } else {
-          gl.disable(gl.BLEND);
-        }
+        glGpu3dPipeState(pd, hasDepth);
         if (dr.hasSc) {
           gl.enable(gl.SCISSOR_TEST);
           gl.scissor(dr.sx, dr.sy, dr.sw, dr.sh);
@@ -12167,22 +12434,7 @@ void main() {
         }
 
         if (needSigProbe) glDrainError(gl);
-        for (let a = 0; a < 16; a++) gl.disableVertexAttribArray(a);
-        for (let s = 0; s < pd.streams.length; s++) {
-          const st = pd.streams[s];
-          gl.bindBuffer(gl.ARRAY_BUFFER, vbs[s].buf);
-          const div = st.stepMode === 1 ? 1 : 0;
-          for (let a = 0; a < st.attrs.length; a++) {
-            const at = st.attrs[a];
-            gl.enableVertexAttribArray(at.location);
-            if (at.format === 4) {
-              gl.vertexAttribIPointer(at.location, 1, gl.UNSIGNED_INT, st.stride, at.offset);
-            } else {
-              gl.vertexAttribPointer(at.location, at.format + 1, gl.FLOAT, false, st.stride, at.offset);
-            }
-            gl.vertexAttribDivisor(at.location, div);
-          }
-        }
+        glGpu3dStreams(pd, vbs);
         for (let u = 0; u < ubs.length; u++) {
           usedUboSlots.add(ubs[u].slot);
           gl.bindBufferBase(gl.UNIFORM_BUFFER, ubs[u].slot, ubs[u].buf);
@@ -12193,7 +12445,7 @@ void main() {
           gl.bindTexture(gl.TEXTURE_2D, texs[t].tex);
           gl.bindSampler(texs[t].tslot, texs[t].samp);
         }
-        const mode = pd.topology === 1 ? gl.LINES : pd.topology === 2 ? gl.POINTS : gl.TRIANGLES;
+        const mode = glGpu3dTopology(pd);
         if (ib) {
           gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib.buf);
           const idxType = dr.ibU32 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT;
@@ -12276,38 +12528,7 @@ void main() {
       ok = false;
     } finally {
       if (!(gl.isContextLost && gl.isContextLost())) {
-        // Restore the host's known 2D baseline without querying WebGL state.
-        gl.disable(gl.SCISSOR_TEST);
-        gl.disable(gl.DEPTH_TEST);
-        gl.depthMask(false);
-        gl.depthFunc(gl.LESS);
-        gl.disable(gl.POLYGON_OFFSET_FILL);
-        gl.polygonOffset(0, 0);
-        gl.disable(gl.CULL_FACE);
-        gl.cullFace(gl.BACK);
-        gl.frontFace(gl.CCW);
-        gl.colorMask(true, true, true, true);
-        gl.clearColor(0, 0, 0, 0);
-        gl.clearDepth(1);
-        gl.enable(gl.BLEND);
-        gl.blendEquationSeparate(gl.FUNC_ADD, gl.FUNC_ADD);
-        gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-        for (const slot of usedUboSlots) {
-          gl.bindBufferBase(gl.UNIFORM_BUFFER, slot, null);
-        }
-        gl.bindBuffer(gl.UNIFORM_BUFFER, null);
-        for (const unit of usedTexUnits) {
-          gl.activeTexture(gl.TEXTURE0 + unit);
-          gl.bindSampler(unit, null);
-          gl.bindTexture(gl.TEXTURE_2D, standTex);
-        }
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindVertexArray(null);
-        gl.bindBuffer(gl.ARRAY_BUFFER, null);
-        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
-        gl.bindRenderbuffer(gl.RENDERBUFFER, null);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        useGl(null);
+        glGpu3dBaseline(usedUboSlots, usedTexUnits);
       }
       progNow = null;
       progGen++;
@@ -12429,14 +12650,28 @@ void main() {
       glGpu3dPipelineDestroy(id | 0);
     });
   };
-  H.gpu3dPassRun = (targetLayerId, physW, physH, targetFlags, passBytes) => inWin(0, () => {
+  H.gpu3dPipelineStatus = (id) => inWin(0, () => {
     if (activeBackendKind === 'webgpu') {
       const b = wgpuGpu3dBackend();
-      return b ? (b.gpu3dPassRun(targetLayerId | 0, physW | 0, physH | 0, targetFlags | 0, passBytes) ? 1 : 0) : 0;
+      return b ? b.gpu3dPipelineStatus(id | 0) : -1;
     }
-    if (activeBackendKind === 'pending') return 0;
-    return glGpu3dPassRun(targetLayerId | 0, physW | 0, physH | 0, targetFlags | 0, passBytes) ? 1 : 0;
-  }) || 0;
+    return activeBackendKind === 'pending' ? -1 : glGpu3dPipelineStatus(id | 0);
+  }) ?? -1;
+  // Of the last pass: none (0) for one that only waits for its pipelines, else what refuses it is `invalid` (2).
+  let gpu3dLastErr = 0;
+  H.gpu3dLastError = () => gpu3dLastErr;
+  H.gpu3dPassRun = (targetLayerId, physW, physH, targetFlags, passBytes) => {
+    const ran = inWin(0, () => {
+      if (activeBackendKind === 'webgpu') {
+        const b = wgpuGpu3dBackend();
+        return b ? b.gpu3dPassRun(targetLayerId | 0, physW | 0, physH | 0, targetFlags | 0, passBytes) : 0;
+      }
+      if (activeBackendKind === 'pending') return 0;
+      return glGpu3dPassRun(targetLayerId | 0, physW | 0, physH | 0, targetFlags | 0, passBytes);
+    });
+    gpu3dLastErr = ran ? 0 : 2;
+    return ran && ran !== GPU3D_PASS_WAITS ? 1 : 0;
+  };
   H.gpu3dReset = () => {
     inWin(0, () => {
       const b = wgpuGpu3dBackend();
@@ -22328,6 +22563,7 @@ void main() {
       GPU3D_TARGET_DEPTH,
       GPU3D_TARGET_MSAA_4X,
       GPU3D_TARGET_MIPMAPS,
+      GPU3D_PASS_WAITS,
       GPU3D_MAX_BATCH_BYTES,
       parseGpu3dPipelineDesc,
       parseGpu3dBatchFrame,

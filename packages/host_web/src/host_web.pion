@@ -357,6 +357,8 @@ extern "C" fn web_gpu3d_pass_run(
   pass : Ptr,
   len : Int,
 ) -> Int = "mb_web_gpu3d_pass_run"
+extern "C" fn web_gpu3d_pipeline_status(id : Int) -> Int = "mb_web_gpu3d_pipeline_status"
+extern "C" fn web_gpu3d_last_error() -> Int = "mb_web_gpu3d_last_error"
 extern "C" fn web_gpu3d_reset() -> Unit = "mb_web_gpu3d_reset"
 extern "C" fn web_mic_start(bands : Int) -> Int = "mb_web_mic_start"
 extern "C" fn web_mic_stop() -> Unit = "mb_web_mic_stop"
@@ -1553,6 +1555,8 @@ pub fn install() -> Unit {
       ok
     }),
     batch_group_set=Some(fn(group_id : Int) -> Unit { unsafe { web_gpu3d_batch_group_set(group_id) } }),
+    pipeline_status=Some(fn(id : Int) -> Int { unsafe { web_gpu3d_pipeline_status(id) } }),
+    last_error=Some(fn() -> Int { unsafe { web_gpu3d_last_error() } }),
     texture_create=Some(fn(id : Int, w : Int, h : Int, fmt : Int, mipmaps : Bool, data : Bytes) -> Bool {
       let ok = unsafe { web_gpu3d_texture_create(
         id,

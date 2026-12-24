@@ -30,6 +30,7 @@
       GPU3D_TARGET_DEPTH,
       GPU3D_TARGET_MSAA_4X,
       GPU3D_TARGET_MIPMAPS,
+      GPU3D_PASS_WAITS,
       GPU3D_MAX_BATCH_BYTES,
       parseGpu3dPipelineDesc,
       parseGpu3dBatchFrame,
@@ -12525,15 +12526,7 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
       }
       wgpuGpu3dActiveBatchGroup = gid;
       if (!wgpuGpu3dBatchGroups.has(gid)) {
-        wgpuGpu3dBatchGroups.set(gid, {
-          failed: false,
-          settled: false,
-          sealed: false,
-          pendingChecks: 0,
-          entries: [],
-          gen: B.deviceGen,
-          resetGen: wgpuGpu3dResetGen,
-        });
+        wgpuGpu3dBatchGroups.set(gid, wgpuGpu3dNewBatch(false));
       }
     }
 
@@ -12559,14 +12552,15 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
         }
       }
       H.log('invar webgpu gpu3d pipeline batch rolled back: ' + reason);
+      H.requestFrame();
     }
 
     function wgpuGpu3dFinishBatchCheck(batch) {
-      if (!batch) return;
       batch.pendingChecks--;
       if (batch.sealed && batch.pendingChecks <= 0) {
         batch.settled = true;
         if (!batch.failed) batch.entries = null;
+        H.requestFrame();
       }
     }
 
@@ -12692,16 +12686,10 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
         pipeDesc.depthStencil = ds;
       }
 
-      const rec = { id: idForLabel, gen: B.deviceGen, resetGen: wgpuGpu3dResetGen, desc, bgl: null, pipe: null, mod: null, pipeDescBase: null, failed: false, texSlots, sampSlots, uniformMinSizes, unverifiedUniform, batch: batch || null, variants: null };
+      const rec = { id: idForLabel, gen: B.deviceGen, resetGen: wgpuGpu3dResetGen, desc, bgl: null, pipe: null, mod: null, pipeDescBase: null, failed: false, texSlots, sampSlots, uniformMinSizes, unverifiedUniform, batch, variants: null };
       const onCompileFailure = (kind, msg) => {
         if (B.deviceGen !== rec.gen || wgpuGpu3dResetGen !== rec.resetGen) return;
-        if (rec.batch) {
-          wgpuGpu3dFailBatch(rec.batch, 'pipe ' + rec.id + ' ' + kind + ': ' + msg);
-        } else if (wgpuGpu3dPipelines.get(rec.id) === rec) {
-          rec.failed = true;
-          rec.pipe = null;
-          H.log('invar webgpu gpu3d ' + kind + ' pipe ' + rec.id + ': ' + msg);
-        }
+        wgpuGpu3dFailBatch(batch, 'pipe ' + rec.id + ' ' + kind + ': ' + msg);
       };
       let scopesPushed = false;
       try {
@@ -12716,10 +12704,10 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
         rec.bgl = bgl;
         rec.mod = mod;
         rec.pipeDescBase = pipeDesc;
-        rec.pipe = device.createRenderPipeline(pipeDesc);
+        let shaderSaid = Promise.resolve();
         if (typeof mod.getCompilationInfo === 'function') {
-          if (batch) batch.pendingChecks++;
-          mod.getCompilationInfo().then((info) => {
+          batch.pendingChecks++;
+          shaderSaid = mod.getCompilationInfo().then((info) => {
             const errs = info && Array.isArray(info.messages) ? info.messages.filter((m) => m && m.type === 'error') : [];
             if (errs.length > 0) {
               onCompileFailure('WGSL error', errs.map((m) => `${m.lineNum}:${m.linePos} ${m.message}`).join('; '));
@@ -12730,13 +12718,27 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
             wgpuGpu3dFinishBatchCheck(batch);
           });
         }
+        // (a shot's frames are drawn with what is there: the call that asks makes it, checked after)
+        if (shotAt >= 0 || globalThis.__mbrender || typeof device.createRenderPipelineAsync !== 'function') {
+          rec.pipe = device.createRenderPipeline(pipeDesc);
+        } else {
+          batch.pendingChecks++;
+          batch.compiling = true;
+          device.createRenderPipelineAsync(pipeDesc).then((pipe) => {
+            rec.pipe = pipe;
+            wgpuGpu3dFinishBatchCheck(batch);
+          }, (err) => shaderSaid.then(() => {  // (what is wrong with the shader said first: this only says that it is)
+            onCompileFailure('pipeline error', (err && err.message) || err);
+            wgpuGpu3dFinishBatchCheck(batch);
+          }));
+        }
       } catch (err) {
         H.log('invar webgpu gpu3d pipeline create error: ' + err);
         rec.failed = true;
         rec.pipe = null;
       }
       if (scopesPushed) {
-        if (batch) batch.pendingChecks++;
+        batch.pendingChecks++;
         popScopesAll().then((errs) => {
           const hit = errs.find(Boolean);
           if (hit) {
@@ -12748,17 +12750,35 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
           wgpuGpu3dFinishBatchCheck(batch);
         });
       }
-      return rec.pipe ? rec : null;
+      return rec.failed ? null : rec;
+    }
+
+    // 1: can be drawn with. 0: it, or another of its batch, is still compiled. -1: failed, released, or never made.
+    function wgpuGpu3dPipelineStatus(id) {
+      const rec = wgpuGpu3dPipelines.get(id);
+      if (!rec || rec.failed || rec.gen !== B.deviceGen || rec.resetGen !== wgpuGpu3dResetGen) return -1;
+      if (rec.batch.compiling && !rec.batch.settled) return 0;
+      return rec.pipe ? 1 : -1;
     }
 
     function wgpuGpu3dPipelineCreate(id, bytes) {
       if (st.lost || id <= 0) return false;
       const desc = parseGpu3dPipelineDesc(bytes);
       if (!desc) return false;
-      const rec = wgpuGpu3dCompilePipeline(desc, id, null);
-      if (!rec) return false;
-      wgpuGpu3dPipelines.set(id, rec);
-      return true;
+      return wgpuGpu3dBatchStart([id], [desc], wgpuGpu3dNewBatch(true));
+    }
+
+    function wgpuGpu3dNewBatch(sealed) {
+      return {
+        failed: false,
+        settled: false,
+        sealed,
+        compiling: false,  // asked for with createRenderPipelineAsync: not to be drawn with before it is settled
+        pendingChecks: 0,
+        entries: [],
+        gen: B.deviceGen,
+        resetGen: wgpuGpu3dResetGen,
+      };
     }
 
     function wgpuGpu3dPipelinesCreate(ids, frameBytes) {
@@ -12774,15 +12794,11 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
         return false;
       }
       if (descs.length === 0) return true;
-      const batch = groupBatch || {
-        failed: false,
-        settled: false,
-        sealed: true,
-        pendingChecks: 0,
-        entries: [],
-        gen: B.deviceGen,
-        resetGen: wgpuGpu3dResetGen,
-      };
+      return wgpuGpu3dBatchStart(ids, descs, groupBatch || wgpuGpu3dNewBatch(true));
+    }
+
+    function wgpuGpu3dBatchStart(ids, descs, batch) {
+      const groupBatch = batch.sealed ? null : batch;
       // Reject overlapping IDs while an earlier batch for that ID is still validating asynchronously.
       for (let i = 0; i < descs.length; i++) {
         const id = ids[i] | 0;
@@ -12906,10 +12922,13 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
 
       // Pre-validate every draw, binding, index bounds, and sampled depth texture before touching target layer.
       const resolvedDraws = [];
+      let waits = false;
       for (let d = 0; d < pass.draws.length; d++) {
         const dr = pass.draws[d];
         const rec = wgpuGpu3dPipelines.get(dr.pipeId);
-        if (!rec || rec.failed || !rec.pipe) return fail();
+        const status = wgpuGpu3dPipelineStatus(dr.pipeId);
+        if (status < 0) return fail();
+        if (status === 0) waits = true;
         const pd = rec.desc;
         if ((pd.colorFormat === 3) !== wantF16 || pd.hasDepth !== hasDepth || pd.sampleCount !== sampleCount) return fail();
         if (dr.vbIds.length < pd.streams.length) return fail();
@@ -13026,7 +13045,7 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
         }
         rd.bgl = rd.rec.bgl;
         rd.pipe = rd.rec.pipe;
-        if (unfiltMask !== 0) {
+        if (unfiltMask !== 0 && !waits) {
           for (const tb of rd.rec.desc.textureBindings) {
             if ((nfSampMask & (1 << tb.sampSlot)) !== 0) {
               const samp = sMap.get(tb.sampSlot);
@@ -13090,6 +13109,9 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
           rd.pipe = v.pipe;
         }
       }
+
+      // Nothing against it but a pipeline still compiled: the target stays as it is.
+      if (waits) return GPU3D_PASS_WAITS;
 
       let myDepthSeq = 0;
       const submitGen = B.deviceGen;
@@ -13327,6 +13349,7 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
       gpu3dSamplerDestroy: wgpuGpu3dSamplerDestroy,
       gpu3dPipelineCreate: wgpuGpu3dPipelineCreate,
       gpu3dPipelinesCreate: wgpuGpu3dPipelinesCreate,
+      gpu3dPipelineStatus: wgpuGpu3dPipelineStatus,
       gpu3dBatchGroupSet: wgpuGpu3dBatchGroupSet,
       gpu3dPipelineDestroy: wgpuGpu3dPipelineDestroy,
       gpu3dPassRun: wgpuGpu3dPassRun,
