@@ -146,6 +146,8 @@ static void checked_buffer_data(GLenum target, GLsizeiptr size, const void *data
   epoxy_glBufferData(target, size, data, usage);
 }
 
+static GLenum sim_gl_err;
+static int fail_sub_image; // (the next that many out of memory: the error found after)
 static void checked_tex_sub_image_2d(GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum format,
                                      GLenum type, const void *data) {
   if (target == GL_TEXTURE_2D && format == GL_RGBA && type == GL_FLOAT) {
@@ -168,6 +170,10 @@ static void checked_tex_sub_image_2d(GLenum target, GLint level, GLint x, GLint 
     }
   }
   epoxy_glTexSubImage2D(target, level, x, y, w, h, format, type, data);
+  if (fail_sub_image > 0) {
+    fail_sub_image--;
+    sim_gl_err = GL_OUT_OF_MEMORY;
+  }
 }
 
 // (each glBindFramebuffer as it was called, target and framebuffer, while bind_log_on: gpu_stages)
@@ -462,10 +468,14 @@ static void checked_tex_level(GLenum target, GLint level, GLenum pname, GLint *v
   epoxy_glGetTexLevelParameteriv(target, level, pname, value);
 }
 
-static int fb_status_checks;
+static int fb_status_checks, fail_fb_status; // (`fail_fb_status`: the next that many said unsupported)
 static GLenum checked_check_fb_status(GLenum target) {
   fb_status_checks++;
   GLenum status = epoxy_glCheckFramebufferStatus(target);
+  if (fail_fb_status > 0) {
+    fail_fb_status--;
+    return GL_FRAMEBUFFER_UNSUPPORTED;
+  }
   if (storage_at && lost_tex && status != GL_FRAMEBUFFER_COMPLETE) {
     incomplete++;
     lost_fb = current_draw_fb;
@@ -3574,6 +3584,357 @@ static void surface_part_gate_fixes_test(const GLuint *fb) {
   printf("gles_render_test: surface_part_gate_fixes ok\n");
 }
 
+// A frame showing an offscreen layer is drawn in part while that layer is unchanged, its pixels those of the whole
+// frame, on surfaces of 1, 2 and 3 buffers (each buffer's age that many). `scene`: 0 the layer alone, 1 under liquid
+// glass, 2 under a progressive blur. A change of the layer is made at frame LAYER_AT:
+enum {
+  LT_STILL,    // none
+  LT_MOVED,    // the quad alone moves, a point a frame, both its places told
+  LT_FADED,    // the quad alone changes opacity each frame, told
+  LT_APPEARS,  // the quad shown from then on, told
+  LT_LEAVES,   // the quad shown until then, told
+  LT_DRAWN,    // drawn again, as large
+  LT_RESIZED,  // drawn again, of another size
+  LT_REMADE,   // destroyed, then made again before the frame
+  LT_GONE,     // destroyed, made again three frames later
+  LT_CONTEXT,  // every layer and the canvas lost with the GL context, then made again before the frame
+  LT_KEPT_RUN, // drawn again and told, the run kept as if nothing had forgotten it: what was told must cover it
+  LT_UNTOLD,   // the same and not told: stale pixels, which this test must see
+  LT_COUNT
+};
+#define LAYER_AT 5
+#define LAYER_FRAMES 12
+#define LAYER_ID 4242
+
+static void layer_test_draw(int look, int large) {
+  const double w = large ? 60 : 40, h = large ? 45 : 30;
+  float q[2 * MB_INST];
+  rect_at(q, 0, 0, w, h, 0, look ? 0.1 : 0.9, 0.5, look ? 0.9 : 0.2, 0, w, h);
+  rect_at(q + MB_INST, 4, 4, w / 2, h / 3, 0, 1.0, look ? 0.9 : 0.1, 0.3, 0, w, h);
+  CHECK(gl_layer_render(LAYER_ID, large ? 120 : 80, large ? 90 : 60, 2.0, q, 2) == 1);
+}
+
+static int layer_write_render(void) {
+  layer_test_draw(1, 0);
+  return 1;
+}
+static int layer_write_shader(void) { return gl_shader_run(LAYER_ID, LAYER_ID, 80, 60, NULL, 0, NULL, 0, 0); }
+static int layer_test_mesh(int w, int h) {
+  const float verts[] = {0, 0, 0, 0, 40, 0, 1, 0, 40, 40, 1, 1, 0, 40, 0, 1};
+  const int32_t idx[] = {0, 1, 2, 0, 2, 3};
+  float cmd[24] = {0, 6, 0, 0, 0, 0, 0, 1, 16, 16, 1.0f / 16, 1.0f / 16};
+  cmd[21] = 1;
+  return gl_mesh_draw_batch(LAYER_ID, w, h, 1, verts, 4, idx, 6, cmd, 1);
+}
+static int layer_write_mesh(void) { return layer_test_mesh(80, 60); }
+static int layer_write_upload(void) {
+  static uint8_t px[80 * 60 * 4];
+  memset(px, 0x7f, sizeof px);
+  return gl_layer_upload_rgba(LAYER_ID, 80, 60, px, sizeof px);
+}
+static int layer_write_destroy(void) {
+  gl_layer_destroy(LAYER_ID);
+  return 0;
+}
+// (another size: the old texture gone before the new one's framebuffer is refused)
+static int layer_write_render_refused(void) {
+  float q[MB_INST];
+  rect_at(q, 0, 0, 20, 20, 0, 1, 1, 1, 0, 20, 20);
+  fail_fb_status = 1;
+  return gl_layer_render(LAYER_ID, 40, 40, 2.0, q, 1);
+}
+static int layer_write_shader_refused(void) {
+  fail_fb_status = 1;
+  return gl_shader_run(LAYER_ID, LAYER_ID, 40, 40, NULL, 0, NULL, 0, 0);
+}
+static int layer_write_mesh_refused(void) {
+  fail_fb_status = 1;
+  return layer_test_mesh(40, 40);
+}
+static int layer_write_upload_refused(void) {
+  fail_sub_image = 1;
+  int seen = gl_oom_seen, wrote = layer_write_upload();
+  gl_oom_seen = seen;
+  return wrote;
+}
+
+// `write` changes layer LAYER_ID between two frames of a run drawn in part. Where it says so (`ok`), the next frame is
+// whole, counted as one for a layer written, and the one after in part again; where it fails, nothing drawn of the
+// layer is kept (the run, and a canvas, which a host asking no buffer age draws into).
+static void layer_write_test(const char *what, int (*write)(void), int ok) {
+  int saved_whole = gl_parts_whole, saved_age = test_age, f0 = failed;
+  uint32_t saved_scan = active_scan_flags;
+  const double w = cur_w, h = cur_h;
+  if (!mb_layer_gl_tex(LAYER_ID)) layer_test_draw(0, 0);
+  gl_parts_whole = 1;
+  active_scan_flags = ~0u;
+  glass_forget();
+  canvas_invalidate();
+  pictures_missing = 0;
+  for (int i = 0; i < 5; i++) {
+    if (i == 3) {
+      if (!ok) {
+        CHECK(surface_run.shown == 3);
+        canvas_ok = 1;
+        CHECK(!write());
+        CHECK(!canvas_ok && !surface_run.shown && !surface_run.pending);
+        CHECK(!fail_fb_status && !fail_sub_image);
+        break;
+      }
+      CHECK(write());
+    }
+    float sc[3 * MB_INST];
+    rect_at(sc, 0, 0, w, h, 0, 1, 1, 1, 0, w, h);
+    rect_at(sc + MB_INST, 0, 0, w / 2, h / 2, 4, 1, 1, 1, MB_LAYER_TEX + LAYER_ID, w, h);
+    rect_at(sc + 2 * MB_INST, 0, h - 4, 4, 4, 0, i * 0.2, 0, 0, 0, w, h);
+    test_age = i ? 1 : 0;
+    gl_surface_part_diag_reset();
+    if (i) gl_dirty_add(0, h - 4, 4, 4);
+    else gl_dirty_add(0, 0, -1, -1);
+    tiler_present(sc, 3, 1, 1, 1);
+    MBGlSurfacePartDiag d;
+    gl_surface_part_diag_take(&d);
+    int hit = i && i != 3;
+    CHECK(d.hits == (uint32_t)hit && d.hits_with_layer == (uint32_t)hit && dmg_calls == hit);
+    CHECK(d.miss_layer_written == (uint32_t)(i == 3));
+  }
+  if (failed && !f0) fprintf(stderr, "surface_part_layers: %s\n", what);
+  canvas_invalidate();
+  gl_parts_whole = saved_whole;
+  active_scan_flags = saved_scan;
+  test_age = saved_age;
+}
+
+// miss_layer_written counts the frames after a write refused at the run or at vhp alone, whatever else would have had
+// them drawn whole; one more precondition failed, and the frame is not counted. Each is one miss, of one reason.
+static void layer_miss_mixed_test(void) {
+  const int saved_whole = gl_parts_whole, saved_age = test_age;
+  const uint32_t saved_scan = active_scan_flags;
+  const double w = cur_w, h = cur_h;
+  const struct {
+    int (*write)(void);
+    double part, ground; // of the window told, the ground's blue
+    int missing, reason, counted;
+  } cases[] = {
+      {layer_write_render, 0.6, 1, 0, MB_SP_PRECOND, 1},
+      {layer_write_upload, 0.6, 1, 0, MB_SP_CUR_AREA, 0},
+      {layer_write_upload, 0.05, 0.5, 0, MB_SP_RUN_KEY, 1},
+      {NULL, 0.05, 0.5, 0, MB_SP_RUN_KEY, 0},
+      {layer_write_render, 0.05, 1, 1, MB_SP_PRECOND, 0},
+  };
+  gl_parts_whole = 1;
+  active_scan_flags = ~0u;
+  for (int c = 0; c < (int)(sizeof cases / sizeof *cases); c++) {
+    if (!mb_layer_gl_tex(LAYER_ID)) layer_test_draw(0, 0);
+    glass_forget();
+    canvas_invalidate();
+    pictures_missing = 0;
+    for (int i = 0; i < 3; i++) {
+      float sc[2 * MB_INST];
+      rect_at(sc, 0, 0, w, h, 0, 1, 1, 1, 0, w, h);
+      rect_at(sc + MB_INST, 0, 0, w / 2, h / 2, 4, 1, 1, 1, MB_LAYER_TEX + LAYER_ID, w, h);
+      if (i == 2 && cases[c].write) CHECK(cases[c].write());
+      if (i == 2) pictures_missing = cases[c].missing;
+      test_age = i ? 1 : 0;
+      gl_surface_part_diag_reset();
+      if (i) gl_dirty_add(0, 0, w, h * (i == 2 ? cases[c].part : 0.05));
+      else gl_dirty_add(0, 0, -1, -1);
+      tiler_present(sc, 2, 1, 1, i == 2 ? cases[c].ground : 1);
+      MBGlSurfacePartDiag d;
+      gl_surface_part_diag_take(&d);
+      if (i == 1) CHECK(d.hits == 1);
+      if (i < 2) continue;
+      CHECK(!d.hits && d.misses == 1 && d.last_reason == cases[c].reason);
+      CHECK(d.miss_by_reason[cases[c].reason] == 1);
+      CHECK(d.miss_layer_written == (uint32_t)cases[c].counted);
+    }
+  }
+  pictures_missing = 0;
+  canvas_invalidate();
+  gl_parts_whole = saved_whole;
+  active_scan_flags = saved_scan;
+  test_age = saved_age;
+}
+
+static void surface_part_layers_test(const GLuint *fb) {
+  const double W = 150.0, H = 300.0, scale = 2.0, LX = 20, LY = 12, LW = 40, LH = 30;
+  int saved_age = test_age, stale_seen = 0;
+  for (int buffers = 1; buffers <= 3; buffers++)
+  for (int scene = 0; scene < 3; scene++)
+  for (int change = 0; change < LT_COUNT; change++)
+  for (int inside = 0; inside < 2; inside++) {
+    unsigned char *cold[LAYER_FRAMES] = {0};
+    int differ = 0;
+    for (int pass = 0; pass < 2; pass++) {
+      glass_forget();
+      canvas_invalidate();
+      surface_forget();
+      pictures_missing = 0;
+      fm_shown(0);
+      age_queries = 0;
+      layer_test_draw(0, 0);
+      int since = 0; // the first frame of the run
+      for (int i = 0; i < LAYER_FRAMES; i++) {
+        int changed = i == LAYER_AT && change >= LT_DRAWN, gone = 0;
+        // (made before frame 0)
+        int written = !i || (changed && change < LT_KEPT_RUN);
+        int shown = change == LT_APPEARS ? i >= LAYER_AT : change == LT_LEAVES ? i < LAYER_AT : 1;
+        if (changed) {
+          __typeof__(surface_run) run = surface_run;
+          const int run_vhp = vhp, run_vy0 = vy0;
+          if (change == LT_REMADE || change == LT_GONE) gl_layer_destroy(LAYER_ID);
+          if (change == LT_CONTEXT) {
+            gl_layers_lost();
+            canvas_lost();
+            surface_forget();
+          }
+          if (change != LT_GONE) layer_test_draw(1, change == LT_RESIZED);
+          if (change >= LT_KEPT_RUN) surface_run = run, vhp = run_vhp, vy0 = run_vy0;
+          else since = i;
+        }
+        if (change == LT_GONE && i >= LAYER_AT) {
+          gone = i < LAYER_AT + 3;
+          if (i == LAYER_AT + 3) {
+            layer_test_draw(1, 0);
+            changed = written = 1;
+            since = i;
+          }
+        }
+        target_fb = fb[i % buffers];
+        test_age = i < buffers ? 0 : buffers;
+        float sc[16 * MB_INST];
+        int n = 0;
+        double lx = LX + (change == LT_MOVED ? i : 0);
+        rect_at(sc + n++ * MB_INST, 0, 0, W, H, 0, 0.94, 0.95, 0.97, 0, W, H);
+        rect_at(sc + n++ * MB_INST, 10, 30, 60, 6, 0, 0.1, 0.2, 0.3, 0, W, H);
+        if (shown) {
+          rect_at(sc + n * MB_INST, lx, LY, LW, LH, 4, 1, 1, 1, (double)(MB_LAYER_TEX + LAYER_ID), W, H);
+          if (change == LT_FADED) sc[n * MB_INST + 11] = 1.0f - 0.07f * (float)i;
+          n++;
+        }
+        // this frame's own change, over the layer or far from it
+        double dx = inside ? 34 : 90, dy = inside ? 22 : 220;
+        rect_at(sc + n++ * MB_INST, dx, dy, 10, 8, 0, (i % 5) * 0.2, 0.4, 0.8, 0, W, H);
+        if (scene == 1) liquid_at(sc + n++ * MB_INST, 28, 18, 52, 30, 15, -21, W, H, 0);
+        if (scene == 2) chain_progressive_at(sc + n++ * MB_INST, 0, 50, 1, -20, 0);
+        if (!pass) {
+          glass_forget();
+          cur_w = W; cur_h = H; cur_scale = scale;
+          gl_dirty_add(0, 0, -1, -1);
+          gl_present(sc, n, 0.97, 0.97, 0.98);
+          cold[i] = pixels_of_fb(target_fb);
+          continue;
+        }
+        fm_said(dx - 2, dy - 2, 14, 12);
+        if ((changed && change != LT_UNTOLD) || change == LT_FADED ||
+            (i == LAYER_AT && (change == LT_APPEARS || change == LT_LEAVES))) fm_said(lx, LY, LW, LH);
+        if (change == LT_MOVED && i) fm_said(lx - 1, LY, LW + 1, LH);
+        handed_frame got;
+        float *f = fm_present(gl_frame_floats(n), n, 0.97, 0.97, 0.98, W, H, scale);
+        fm_made.count = mb_groups_floats_scan(f, sc, n, 1, &fm_made.scan_flags);
+        CHECK(fm_publish());
+        CHECK(fm_take(&got));
+        fm_keep(&got, 1);
+
+        chat_stats_begin(target_fb);
+        current_draw_fb = (GLuint)-1;
+        age_target = target_fb;
+        age_ground = 0;
+        age_target_ops = 0;
+        age_grounds_n = 0;
+        dmg_calls = dmg_bad = dmg_n = 0;
+        dmg_q0 = age_queries;
+        int before = blurs_made;
+        gl_surface_part_diag_reset();
+        gl_present_window_damage(40, query_age, spy_set_damage);
+        fm_shown(!encode_missing);
+        surface_swapped();
+        chat_stats st;
+        chat_stats_end(&st, 1, before, 0);
+        age_target = 0;
+
+        MBGlSurfacePartDiag diag;
+        gl_surface_part_diag_take(&diag);
+        int hit = age_ground > 0 && !st.ops[PC_TARGET][PO_CLEAR_FULL];
+        int want = !gone && i - since >= buffers;
+        unsigned char *pix = pixels_of_fb(target_fb);
+        int same = memcmp(pix, cold[i], (size_t)fb_w * fb_h * 4) == 0;
+        free(pix);
+        if (hit != want || (!same && change != LT_UNTOLD))
+          fprintf(stderr, "surface_part_layers buffers=%d scene=%d change=%d inside=%d frame=%d hit=%d want=%d same=%d "
+                  "reason=%d sub=0x%x\n", buffers, scene, change, inside, i, hit, want, same, diag.last_reason,
+                  diag.last_sub);
+        CHECK(hit == want);
+        CHECK(dmg_calls == want && !dmg_bad);
+        if (want) CHECK(diag.last_reason == MB_SP_HIT && dmg_n >= 1);
+        // (what the frame counts: for a layer written this frame alone, or showing one)
+        CHECK(diag.miss_layer_written == (uint32_t)(written && !gone));
+        CHECK(diag.miss_layer_written <= diag.misses);
+        CHECK(diag.hits_with_layer == (uint32_t)(hit && shown));
+        if (change == LT_UNTOLD) differ += !same;
+        else CHECK(same);
+        CHECK(glGetError() == GL_NO_ERROR);
+      }
+    }
+    if (change == LT_UNTOLD) {
+      // (this frame's own change under the glass or the blur has all of it drawn again, the layer beneath with it)
+      if (!scene || !inside) CHECK(differ > 0);
+      stale_seen += differ;
+    }
+    for (int i = 0; i < LAYER_FRAMES; i++) free(cold[i]);
+  }
+  gl_layer_destroy(LAYER_ID);
+
+  // Every path that writes a layer: the frame after is drawn whole and counted so, the one after that in part.
+  CHECK(gl_shader_create(LAYER_ID, "vec4 invar_frag(vec2 uv) { return vec4(uv, 0.5, 1.0); }") == 1);
+  layer_test_draw(0, 0);
+  layer_write_test("layer_render", layer_write_render, 1);
+  layer_write_test("shader_run", layer_write_shader, 1);
+  layer_write_test("mesh_draw_batch", layer_write_mesh, 1);
+  layer_write_test("layer_upload_rgba", layer_write_upload, 1);
+  layer_miss_mixed_test();
+  // One failing once the layer is no longer what it was forgets what was drawn of it too, as its end does.
+  layer_write_test("layer_destroy", layer_write_destroy, 0);
+  layer_write_test("layer_render refused", layer_write_render_refused, 0);
+  layer_write_test("shader_run refused", layer_write_shader_refused, 0);
+  layer_write_test("mesh_draw_batch refused", layer_write_mesh_refused, 0);
+  layer_write_test("layer_upload_rgba refused", layer_write_upload_refused, 0);
+  gl_shader_destroy(LAYER_ID);
+  gl_layer_destroy(LAYER_ID);
+
+  // What stays refused: a layer not there (its id kept), a video stream's picture.
+  const int refused[] = {MB_LAYER_TEX + LAYER_ID, MB_STREAM_TEX + 1};
+  for (int c = 0; c < 2; c++) {
+    glass_forget();
+    canvas_invalidate();
+    surface_forget();
+    cur_w = W; cur_h = H; cur_scale = scale;
+    target_fb = fb[0];
+    float sc[2 * MB_INST];
+    rect_at(sc, 0, 0, W, H, 0, 0.94, 0.95, 0.97, 0, W, H);
+    rect_at(sc + MB_INST, LX, LY, LW, LH, 4, 1, 1, 1, refused[c], W, H);
+    test_age = 0;
+    pictures_missing = 0;
+    gl_dirty_add(0, 0, -1, -1);
+    tiler_present(sc, 2, 1, 1, 1);
+    test_age = 1;
+    pictures_missing = 0; // (as if the frame before had missed none: the gate's own answer)
+    gl_surface_part_diag_reset();
+    gl_dirty_add(90, 220, 10, 8);
+    tiler_present(sc, 2, 1, 1, 1);
+    MBGlSurfacePartDiag diag;
+    gl_surface_part_diag_take(&diag);
+    CHECK(dmg_calls == 0 && diag.last_reason == MB_SP_INST_KIND &&
+          diag.last_sub == (4u | ((uint32_t)(refused[c] & 0xffffff) << 8)));
+  }
+  pictures_missing = 0;
+  test_age = saved_age;
+  glass_forget();
+  canvas_invalidate();
+  surface_forget();
+  printf("gles_render_test: surface_part_layers ok (stale frames seen untold: %d)\n", stale_seen);
+}
+
 static void surface_part_diag_test(const GLuint *fb) {
   int saved_age = test_age;
   CHECK(MB_SP_AB_DEFAULT == 6u && gl_surface_part_ab_mask() == MB_SP_AB_DEFAULT);
@@ -4028,6 +4389,7 @@ static void surface_age_test(void) {
     // None of age 0, a new surface, over another app, excessive damage or a shift ever tells the surface of damage.
     age_sequence(fb, "000000000000000000", "...0..C..O..W..F..", ".++.++.++..+.++.++", 0, 'c');
     surface_part_gate_fixes_test(fb);
+    surface_part_layers_test(fb);
     surface_part_diag_test(fb);
     tiler_damage_test(fb);
     tiler_redraw_test(fb);

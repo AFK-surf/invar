@@ -133,6 +133,7 @@ if [ "$REUSE_ARCHIVE" = "1" ] \
   && [ -x "$OUT_DIR/linux_before_quit_test" ] \
   && [ -x "$OUT_DIR/linux_rusage_test" ] \
   && [ -x "$OUT_DIR/linux_glyph_heal_test" ] \
+  && [ -x "$OUT_DIR/linux_windows_layer_test" ] \
   && [ -x "$OUT_DIR/linux_wayland_layer_test" ] \
   && [ -x "$OUT_DIR/gles_render_test" ] \
   && [ -x "$OUT_DIR/app_calls_post_utf8_test" ] \
@@ -812,6 +813,15 @@ linux_away_test() {
       -- "$OBJ_DIR"/linux_*.o "$OBJ_DIR/wake_bridge.o" $(pkg-config --libs $PKG_LIBS) -lm -ldl -lpthread
   fi
   run_t "$OUT_DIR/linux_rusage_test"
+  echo "==> Linux windows sharing an offscreen layer, written while another's frame is held (linux_render.c RenderWin) test"
+  if [ "$REUSE_OK" -ne 1 ]; then
+    # shellcheck disable=SC2046,SC2086
+    cc_link "$CC" packages/host/tests/linux_windows_layer_test.c "$OUT_DIR/linux_windows_layer_test" \
+      -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
+      -Ipackages/host/compat -Ipackages/host/native $PKG_CFLAGS \
+      -- "$OBJ_DIR"/linux_*.o "$OBJ_DIR/wake_bridge.o" $(pkg-config --libs $PKG_LIBS) -lm -ldl -lpthread
+  fi
+  run_t env LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe "$OUT_DIR/linux_windows_layer_test"
   echo "==> Linux standing words, a glyph refused by the atlas queue: drawn whole again by the host's own frame (linux_text.c put_refused) test"
   if [ "$REUSE_OK" -ne 1 ]; then
     # shellcheck disable=SC2046,SC2086
