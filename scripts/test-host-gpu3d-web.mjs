@@ -864,12 +864,15 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
       passTexOk === 1 && near(texL, [255, 0, 0, 255]) && near(texR, [0, 255, 0, 255]),
       { passTexOk, texL, texR }
     );
+    const expDepthByte = (z) => Math.round((isWgpu ? z : z * 0.5 + 0.5) * 255);
+    const expD025 = expDepthByte(0.25);
+    const expD075 = expDepthByte(0.75);
     const dsCanvas = batchB.get(4);
     const dsL = pxAt(dsCanvas, W, 16, 32);
     const dsR = pxAt(dsCanvas, W, 48, 32);
     record('depth_sample_1x',
-      passDsOk === 1 && Math.abs(dsL[0] - 64) <= 6 && Math.abs(dsR[0] - 191) <= 6 && dsL[0] < dsR[0],
-      { passDsOk, dsL, dsR }
+      passDsOk === 1 && Math.abs(dsL[0] - expD025) <= 6 && Math.abs(dsR[0] - expD075) <= 6 && dsL[0] < dsR[0],
+      { passDsOk, dsL, dsR, expD025, expD075 }
     );
 
     // ---- Test 4: Depth texture guardrails & fail-closed invalidation ----
@@ -969,8 +972,8 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
       record('maxdim_fail_invalidates_depth_and_recovers',
         beforeMaxDimSample === 1 && maxDimFail === 0 && afterMaxDimFail === 0 &&
         rewriteAfterMaxDim === 1 && recoverAfterMaxDim === 1 &&
-        Math.abs(pxAt(recoverCanvas, W, 16, 32)[0] - 64) <= 6 &&
-        Math.abs(pxAt(recoverCanvas, W, 48, 32)[0] - 191) <= 6,
+        Math.abs(pxAt(recoverCanvas, W, 16, 32)[0] - expD025) <= 6 &&
+        Math.abs(pxAt(recoverCanvas, W, 48, 32)[0] - expD075) <= 6,
         { realMaxDim, beforeMaxDimSample, maxDimFail, afterMaxDimFail, rewriteAfterMaxDim, recoverAfterMaxDim, recL: pxAt(recoverCanvas, W, 16, 32), recR: pxAt(recoverCanvas, W, 48, 32) }
       );
     });
@@ -1451,8 +1454,8 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) col: vec4<f32> };
           const d4L = pxAt(d4Canvas, W, 16, 32);
           const d4R = pxAt(d4Canvas, W, 48, 32);
           record('depth_resolve_4x_sample',
-            sample4x === 1 && Math.abs(d4L[0] - 64) <= 6 && Math.abs(d4R[0] - 191) <= 6,
-            { sample4x, d4L, d4R }
+            sample4x === 1 && Math.abs(d4L[0] - expD025) <= 6 && Math.abs(d4R[0] - expD075) <= 6,
+            { sample4x, d4L, d4R, expD025, expD075 }
           );
         });
       } else {
@@ -1628,12 +1631,13 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) col: vec4<f32> };
       draws: [{ pipe: 4, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_DEPTH_TEX + 17, 1]] }],
     }));
     batchCLids.push(18);
+    const expD04 = expDepthByte(0.4);
     afterBatchC.push((bc) => {
       const dwCanvas = bc.get(18);
       const dwPx = pxAt(dwCanvas, W, 32, 32);
       record('depth_write_without_test',
-        dwPipeOk === 1 && dwPassOk === 1 && dwSampleOk === 1 && Math.abs(dwPx[0] - 102) <= 6,
-        { dwPipeOk, dwPassOk, dwSampleOk, dwPx }
+        dwPipeOk === 1 && dwPassOk === 1 && dwSampleOk === 1 && Math.abs(dwPx[0] - expD04) <= 6,
+        { dwPipeOk, dwPassOk, dwSampleOk, dwPx, expD04 }
       );
     });
 
@@ -2085,16 +2089,467 @@ void main() { gl_Position = vec4(a_pos, 1.0); v_col = a_col + b; }\`;
       );
     }
 
-    // WebGL2 fallback without EXT_clip_control (verifies vertex depth remap)
+    // WebGL2 standard GL [-1, 1] depth, top-left origin, winding, point/frag coords, 2D/readback/shader/mesh topDown contract
     if (!isWgpu) {
       const cv = w.document.getElementById('c');
       const gl = cv.getContext('webgl2');
-      // Already tested with real driver caps; also verify invalid buffer usage is rejected (Vertex buffer as Index).
+      // 1) Invalid buffer usage rejected (Vertex buffer as Index).
       const badUsage = H.gpu3dPassRun(15, W, Hpx, TGT_DEPTH, encPass({
         clearColor: [0, 0, 0, 1], clearDepth: 1.0,
         draws: [{ pipe: 1, vbs: [1, 4], ib: 1, ibU32: false, count: 6, inst: 1, uniforms: [[0, 5]] }],
       }));
       record('reject_bad_buffer_usage', badUsage === 0, { badUsage });
+
+      // 2) Wrapper rejects shaders missing #version 300 es; accepts inline comment on #version line, block comment on next line, and no trailing newline.
+      const noVerRejected = H.gpu3dPipelineCreate(120, encPipeline({
+        glslVs: 'layout(location=0) in vec3 a_pos;\\nvoid main() { gl_Position = vec4(a_pos, 1.0); }',
+        glslFs: glslFsFlat,
+      }));
+      const commentVsOk = H.gpu3dPipelineCreate(121, encPipeline({
+        glslVs: '#version 300 es /* hdr */\\n/* multi\\nline */ layout(location=0) in vec3 a_pos;\\nlayout(location=1) in vec4 a_col;\\nout vec4 v_col;\\nvoid main() { gl_Position = vec4(a_pos, 1.0); v_col = a_col; }',
+        glslFs: glslFsFlat,
+        streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
+        hasDepth: true, depthTest: true, depthWrite: true, depthCompare: 2,
+      }));
+
+      // 3) Standard OpenGL [-1, 1] depth test (negative z in [-1, 0) unclipped and ordered correctly, z < -1 clipped).
+      const negZBaseVerts = new Float32Array([
+        // Left half: z = -0.5 red -> GL depth 0.25 (~64/255)
+        -1,  1, -0.5, 1, 0, 0, 1,  -1, -1, -0.5, 1, 0, 0, 1,   0, -1, -0.5, 1, 0, 0, 1,
+        -1,  1, -0.5, 1, 0, 0, 1,   0, -1, -0.5, 1, 0, 0, 1,   0,  1, -0.5, 1, 0, 0, 1,
+        // Right half: z = +0.5 green -> GL depth 0.75 (~191/255)
+         0,  1,  0.5, 0, 1, 0, 1,   0, -1,  0.5, 0, 1, 0, 1,   1, -1,  0.5, 0, 1, 0, 1,
+         0,  1,  0.5, 0, 1, 0, 1,   1, -1,  0.5, 0, 1, 0, 1,   1,  1,  0.5, 0, 1, 0, 1,
+        // Top-left patch: z = -0.9 yellow -> GL depth 0.05 (~13/255)
+        -1,  1, -0.9, 1, 1, 0, 1,  -1,  0.5, -0.9, 1, 1, 0, 1,  -0.5,  0.5, -0.9, 1, 1, 0, 1,
+        -1,  1, -0.9, 1, 1, 0, 1,  -0.5,  0.5, -0.9, 1, 1, 0, 1,  -0.5,  1, -0.9, 1, 1, 0, 1,
+        // Bottom-left patch: z = -1.2 white -> MUST be clipped outside [-1, 1]
+        -1, -0.5, -1.2, 1, 1, 1, 1,  -1, -1, -1.2, 1, 1, 1, 1,  -0.5, -1, -1.2, 1, 1, 1, 1,
+        -1, -0.5, -1.2, 1, 1, 1, 1,  -0.5, -1, -1.2, 1, 1, 1, 1,  -0.5, -0.5, -1.2, 1, 1, 1, 1,
+        // Full-screen mid plane drawn last: z = +0.2 cyan -> depth 0.60 (~153/255); occludes +0.5, NOT -0.5 / -0.9
+        -1,  1,  0.2, 0, 1, 1, 1,  -1, -1,  0.2, 0, 1, 1, 1,   1, -1,  0.2, 0, 1, 1, 1,
+        -1,  1,  0.2, 0, 1, 1, 1,   1, -1,  0.2, 0, 1, 1, 1,   1,  1,  0.2, 0, 1, 1, 1,
+      ]);
+      H.gpu3dBufferCreate(120, 0, new Uint8Array(negZBaseVerts.buffer));
+      const negZOk = H.gpu3dPassRun(120, W, Hpx, TGT_DEPTH, encPass({
+        clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+        draws: [{ pipe: 121, vbs: [120], count: 30, inst: 1 }],
+      }));
+      const negZDepthOk = H.gpu3dPassRun(121, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1],
+        draws: [{ pipe: 4, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_DEPTH_TEX + 120, 1]] }],
+      }));
+      const negZRead = new Uint8Array(W * Hpx * 4);
+      const negZReadN = H.layerReadRgba(120, negZRead);
+      const negZDepthRead = new Uint8Array(W * Hpx * 4);
+      const negZDepthReadN = H.layerReadRgba(121, negZDepthRead);
+      record('webgl2_gl_depth_neg1_to_1',
+        noVerRejected === 0 && commentVsOk === 1 && negZOk === 1 && negZDepthOk === 1 &&
+        negZReadN === W * Hpx * 4 && negZDepthReadN === W * Hpx * 4 &&
+        near(pxAt(negZRead, W, 16, 40), [255, 0, 0, 255]) &&
+        near(pxAt(negZRead, W, 48, 32), [0, 255, 255, 255]) &&
+        near(pxAt(negZRead, W, 8, 8), [255, 255, 0, 255]) &&
+        near(pxAt(negZRead, W, 8, 56), [255, 0, 0, 255]) &&
+        Math.abs(pxAt(negZDepthRead, W, 16, 40)[0] - 64) <= 6 &&
+        Math.abs(pxAt(negZDepthRead, W, 8, 8)[0] - 13) <= 6 &&
+        Math.abs(pxAt(negZDepthRead, W, 48, 32)[0] - 153) <= 6,
+        {
+          noVerRejected, commentVsOk, negZOk, negZDepthOk,
+          left: pxAt(negZRead, W, 16, 40), right: pxAt(negZRead, W, 48, 32),
+          tl: pxAt(negZRead, W, 8, 8), bl: pxAt(negZRead, W, 8, 56),
+          dLeft: pxAt(negZDepthRead, W, 16, 40)[0], dTl: pxAt(negZDepthRead, W, 8, 8)[0], dRight: pxAt(negZDepthRead, W, 48, 32)[0],
+        }
+      );
+
+      // 4) Top-left origin parity suite: color/depth UV, Gpu3dTexture, viewport, scissor, gl_FragCoord.y, gl_PointCoord.y,
+      //    CCW/CW winding, 2D present(), layerReadRgba (RGBA8 + RGBA16F), shaderRun/meshDrawBatch sampling, and topDown reset.
+      const tbRBVerts = new Float32Array([
+        // Top half: red, z = -0.5 -> GL depth 0.25 (~64)
+        -1,  1, -0.5, 1, 0, 0, 1,  -1,  0, -0.5, 1, 0, 0, 1,   1,  0, -0.5, 1, 0, 0, 1,
+        -1,  1, -0.5, 1, 0, 0, 1,   1,  0, -0.5, 1, 0, 0, 1,   1,  1, -0.5, 1, 0, 0, 1,
+        // Bottom half: blue, z = +0.5 -> GL depth 0.75 (~191)
+        -1,  0,  0.5, 0, 0, 1, 1,  -1, -1,  0.5, 0, 0, 1, 1,   1, -1,  0.5, 0, 0, 1, 1,
+        -1,  0,  0.5, 0, 0, 1, 1,   1, -1,  0.5, 0, 0, 1, 1,   1,  0,  0.5, 0, 0, 1, 1,
+      ]);
+      const fsqSolidRed = new Float32Array([
+        -1, 1, 0, 1, 0, 0, 1,  -1, -1, 0, 1, 0, 0, 1,   1, -1, 0, 1, 0, 0, 1,
+        -1, 1, 0, 1, 0, 0, 1,   1, -1, 0, 1, 0, 0, 1,   1,  1, 0, 1, 0, 0, 1,
+      ]);
+      const fsqSolidGreen = new Float32Array([
+        -1, 1, 0, 0, 1, 0, 1,  -1, -1, 0, 0, 1, 0, 1,   1, -1, 0, 0, 1, 0, 1,
+        -1, 1, 0, 0, 1, 0, 1,   1, -1, 0, 0, 1, 0, 1,   1,  1, 0, 0, 1, 0, 1,
+      ]);
+      // Winding test: triangle 0 is CCW (TL->BL->BR, red), triangle 1 is CW (TL->TR->BR, green) in clip-space y-up.
+      const windVerts = new Float32Array([
+        -0.8,  0.8, 0, 1, 0, 0, 1,  -0.8, -0.8, 0, 1, 0, 0, 1,   0.8, -0.8, 0, 1, 0, 0, 1,
+        -0.8,  0.8, 0, 0, 1, 0, 1,   0.8,  0.8, 0, 0, 1, 0, 1,   0.8, -0.8, 0, 0, 1, 0, 1,
+      ]);
+      const ptVert = new Float32Array([0, 0, 0]);
+      H.gpu3dBufferCreate(122, 0, new Uint8Array(tbRBVerts.buffer));
+      H.gpu3dBufferCreate(123, 0, new Uint8Array(fsqSolidRed.buffer));
+      H.gpu3dBufferCreate(124, 0, new Uint8Array(fsqSolidGreen.buffer));
+      H.gpu3dBufferCreate(125, 0, new Uint8Array(windVerts.buffer));
+      H.gpu3dBufferCreate(126, 0, new Uint8Array(ptVert.buffer));
+      const pFragCoord = encPipeline({
+        glslVs: glslVsFlat,
+        glslFs: '#version 300 es\\nprecision highp float;\\nout vec4 o;\\nvoid main() { o = vec4(0.0, gl_FragCoord.y / 64.0, 0.0, 1.0); }',
+        streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
+      });
+      const ptSize = Math.min(32, (gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE) || [1, 32])[1]);
+      const pPoint = encPipeline({
+        glslVs: '#version 300 es\\nlayout(location=0) in vec3 a_pos;\\nvoid main() { gl_Position = vec4(a_pos, 1.0); gl_PointSize = ' + ptSize.toFixed(1) + '; }',
+        glslFs: '#version 300 es\\nprecision highp float;\\nout vec4 o;\\nvoid main() { o = gl_PointCoord.y < 0.5 ? vec4(1.0, 0.0, 0.0, 1.0) : vec4(0.0, 0.0, 1.0, 1.0); }',
+        streams: [{ stride: 12, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }] }],
+        topology: 2,
+      });
+      const pCullCcw = encPipeline({
+        glslVs: glslVsFlat, glslFs: glslFsFlat,
+        streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
+        cullMode: 2, frontFace: 0,
+      });
+      const pCullCw = encPipeline({
+        glslVs: glslVsFlat, glslFs: glslFsFlat,
+        streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
+        cullMode: 2, frontFace: 1,
+      });
+      const pNoDepthFlat = encPipeline({
+        glslVs: glslVsFlat, glslFs: glslFsFlat,
+        streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
+      });
+      const pF16TopDown = encPipeline({
+        glslVs: glslVsFlat, glslFs: glslFsFlat,
+        streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
+        colorFormat: 3,
+      });
+      const tlPipesOk = H.gpu3dPipelinesCreate(
+        new Int32Array([122, 123, 124, 125, 126]),
+        encBatch([pFragCoord, pPoint, pCullCcw, pCullCw, pNoDepthFlat])
+      );
+      const tlF16PipeOk = hasF16 ? H.gpu3dPipelineCreate(127, pF16TopDown) : 1;
+
+      const tlBaseOk = H.gpu3dPassRun(122, W, Hpx, TGT_DEPTH, encPass({
+        clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+        draws: [{ pipe: 2, vbs: [122], count: 12, inst: 1 }],
+      }));
+      const tlColorSampleOk = H.gpu3dPassRun(123, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1],
+        draws: [{ pipe: 3, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_TEX + 122, 1]] }],
+      }));
+      const tlDepthSampleOk = H.gpu3dPassRun(124, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1],
+        draws: [{ pipe: 4, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_DEPTH_TEX + 122, 1]] }],
+      }));
+      const tlTexOk = H.gpu3dTextureCreate(122, 2, 2, 0, false, new Uint8Array([
+        255, 0, 0, 255,  255, 0, 0, 255,
+        0, 0, 255, 255,  0, 0, 255, 255,
+      ]));
+      const tlTexSampleOk = H.gpu3dPassRun(125, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1],
+        draws: [{ pipe: 3, vbs: [6], count: 6, inst: 1, textures: [[0, 0, 20971520 + 122, 1]] }],
+      }));
+      const tlVpOk = H.gpu3dPassRun(126, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1], viewport: [0, 0, W / 2, Hpx / 2],
+        draws: [{ pipe: 126, vbs: [123], count: 6, inst: 1 }],
+      }));
+      const tlScOk = H.gpu3dPassRun(127, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1], viewport: [0, 0, W, Hpx],
+        draws: [{ pipe: 126, vbs: [124], count: 6, inst: 1, scissor: [W / 2, 0, W / 2, Hpx / 2] }],
+      }));
+      const tlFcOk = H.gpu3dPassRun(128, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1],
+        draws: [{ pipe: 122, vbs: [123], count: 6, inst: 1 }],
+      }));
+      const tlPtOk = H.gpu3dPassRun(129, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1],
+        draws: [{ pipe: 123, vbs: [126], count: 1, inst: 1 }],
+      }));
+      const tlCcwOk = H.gpu3dPassRun(130, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1],
+        draws: [{ pipe: 124, vbs: [125], count: 6, inst: 1 }],
+      }));
+      const tlCwOk = H.gpu3dPassRun(131, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1],
+        draws: [{ pipe: 125, vbs: [125], count: 6, inst: 1 }],
+      }));
+      const tlF16Ok = hasF16 ? H.gpu3dPassRun(132, W, Hpx, TGT_F16, encPass({
+        clearColor: [0, 0, 0, 1],
+        draws: [{ pipe: 127, vbs: [122], count: 12, inst: 1 }],
+      })) : 1;
+      const tlF16Read = new Uint8Array(W * Hpx * 4);
+      const tlF16ReadOk = !hasF16 || (
+        H.layerReadRgba(132, tlF16Read) === W * Hpx * 4 &&
+        near(pxAt(tlF16Read, W, 32, 12), [255, 0, 0, 255]) &&
+        near(pxAt(tlF16Read, W, 32, 52), [0, 0, 255, 255])
+      );
+      const tlBaseRead = new Uint8Array(W * Hpx * 4);
+      const tlBaseReadN = H.layerReadRgba(122, tlBaseRead);
+
+      // Sample topDown=true layer 122 from shaderRun & meshDrawBatch (both t0 color & t1 mask).
+      const shSampleCreated = H.shaderCreate(120, 'vec4 invar_frag(vec2 uv) { return invar_tex0(uv); }', '');
+      const shSampleOk = H.shaderRun(120, 133, W, Hpx, new Float64Array(0), 0, new Int32Array([LAYER_TEX + 122]), 1, 0);
+      H.shaderDestroy(120);
+      const meshVerts = new Float32Array([0, 0, 0, 0,  0, Hpx, 0, 1,  W, Hpx, 1, 1,  W, 0, 1, 0]);
+      const meshIdx = new Int32Array([0, 1, 2, 0, 2, 3]);
+      const mkMeshCmd = (t0, t1, sel1r, tr, tg, tb) => {
+        const c = new Float32Array(24);
+        c[0] = 0; c[1] = 6; c[2] = 0; c[3] = t0; c[4] = t1; c[5] = 0; c[6] = 0; c[7] = 1;
+        c[8] = W / 2; c[9] = Hpx / 2; c[10] = 2 / W; c[11] = 2 / Hpx;
+        c[12] = sel1r; c[20] = tr; c[21] = tg; c[22] = tb;
+        return c;
+      };
+      const meshSampleOk = H.meshDrawBatch(134, W, Hpx, 1, meshVerts, 4, meshIdx, 6, mkMeshCmd(LAYER_TEX + 122, 0, 0, 1, 1, 1), 1);
+      const meshMaskOk = H.meshDrawBatch(135, W, Hpx, 1, meshVerts, 4, meshIdx, 6, mkMeshCmd(0, LAYER_TEX + 122, 1, 0, 1, 0), 1);
+
+      const tlBatch1 = await presentBatch([122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 133, 134, 135]);
+      H.gpu3dTextureDestroy(122);
+
+      // Non-3D overwrite resets L.topDown = false on layer 122 across layerUploadRgba, shaderRun, layerRender, meshDrawBatch.
+      const upBytes = new Uint8Array(W * Hpx * 4);
+      for (let y = 0; y < Hpx; y++) {
+        const c = y < Hpx / 2 ? [0, 255, 0, 255] : [255, 255, 0, 255];
+        for (let x = 0; x < W; x++) {
+          const i = (y * W + x) * 4;
+          upBytes[i] = c[0]; upBytes[i + 1] = c[1]; upBytes[i + 2] = c[2]; upBytes[i + 3] = c[3];
+        }
+      }
+      const ovUpOk = H.layerUploadRgba(122, W, Hpx, upBytes);
+      const ovUpRead = new Uint8Array(W * Hpx * 4);
+      const ovUpReadN = H.layerReadRgba(122, ovUpRead);
+      const ovUpPres = await presentLayer(122);
+
+      H.gpu3dPassRun(122, W, Hpx, TGT_DEPTH, encPass({ clearColor: [0, 0, 0, 1], clearDepth: 1.0, draws: [{ pipe: 2, vbs: [122], count: 12, inst: 1 }] }));
+      H.shaderCreate(121, 'vec4 invar_frag(vec2 uv) { return uv.y < 0.5 ? vec4(0.0, 1.0, 1.0, 1.0) : vec4(1.0, 0.0, 1.0, 1.0); }', '');
+      const ovShOk = H.shaderRun(121, 122, W, Hpx, new Float64Array(0), 0, new Int32Array(0), 0, 0);
+      H.shaderDestroy(121);
+      const ovShRead = new Uint8Array(W * Hpx * 4);
+      const ovShReadN = H.layerReadRgba(122, ovShRead);
+      const ovShPres = await presentLayer(122);
+
+      const lrTopYellow = new Float64Array(INST);
+      lrTopYellow[0] = 0; lrTopYellow[1] = 0; lrTopYellow[2] = W; lrTopYellow[3] = Hpx / 2;
+      lrTopYellow[8] = 1; lrTopYellow[9] = 1; lrTopYellow[10] = 0; lrTopYellow[11] = 1;
+      lrTopYellow[16] = 0; lrTopYellow[17] = 0; lrTopYellow[18] = 1e9; lrTopYellow[19] = 1e9;
+      H.gpu3dPassRun(122, W, Hpx, TGT_DEPTH, encPass({ clearColor: [0, 0, 0, 1], clearDepth: 1.0, draws: [{ pipe: 2, vbs: [122], count: 12, inst: 1 }] }));
+      const ovLrOk = H.layerRender(122, W, Hpx, 1.0, lrTopYellow, 1);
+      const ovLrRead = new Uint8Array(W * Hpx * 4);
+      const ovLrReadN = H.layerReadRgba(122, ovLrRead);
+      const ovLrPres = await presentLayer(122);
+
+      H.gpu3dPassRun(122, W, Hpx, TGT_DEPTH, encPass({ clearColor: [0, 0, 0, 1], clearDepth: 1.0, draws: [{ pipe: 2, vbs: [122], count: 12, inst: 1 }] }));
+      const meshTopVerts = new Float32Array([0, 0, 0, 0,  0, Hpx / 2, 0, 1,  W, Hpx / 2, 1, 1,  W, 0, 1, 0]);
+      const ovMeshOk = H.meshDrawBatch(122, W, Hpx, 1, meshTopVerts, 4, meshIdx, 6, mkMeshCmd(0, 0, 0, 0, 1, 0), 1);
+      const ovMeshRead = new Uint8Array(W * Hpx * 4);
+      const ovMeshReadN = H.layerReadRgba(122, ovMeshRead);
+      const ovMeshPres = await presentLayer(122);
+
+      const bBase = tlBatch1.get(122), bCol = tlBatch1.get(123), bDep = tlBatch1.get(124), bTex = tlBatch1.get(125);
+      const bVp = tlBatch1.get(126), bSc = tlBatch1.get(127), bFc = tlBatch1.get(128), bPt = tlBatch1.get(129);
+      const bCcw = tlBatch1.get(130), bCw = tlBatch1.get(131), bSh = tlBatch1.get(133), bMesh = tlBatch1.get(134), bMask = tlBatch1.get(135);
+      const ptOff = Math.max(2, Math.floor(ptSize * 0.25));
+      const topLeftOk =
+        tlPipesOk === 1 && tlF16PipeOk === 1 && tlBaseOk === 1 && tlColorSampleOk === 1 && tlDepthSampleOk === 1 &&
+        tlTexOk === 1 && tlTexSampleOk === 1 && tlVpOk === 1 && tlScOk === 1 && tlFcOk === 1 && tlPtOk === 1 &&
+        tlCcwOk === 1 && tlCwOk === 1 && tlF16Ok === 1 && tlF16ReadOk && tlBaseReadN === W * Hpx * 4 &&
+        shSampleCreated === 1 && shSampleOk === 1 && meshSampleOk === 1 && meshMaskOk === 1 &&
+        near(pxAt(bBase, W, 32, 12), [255, 0, 0, 255]) && near(pxAt(bBase, W, 32, 52), [0, 0, 255, 255]) &&
+        near(pxAt(tlBaseRead, W, 32, 12), [255, 0, 0, 255]) && near(pxAt(tlBaseRead, W, 32, 52), [0, 0, 255, 255]) &&
+        near(pxAt(bCol, W, 32, 12), [255, 0, 0, 255]) && near(pxAt(bCol, W, 32, 52), [0, 0, 255, 255]) &&
+        Math.abs(pxAt(bDep, W, 32, 12)[0] - 64) <= 6 && Math.abs(pxAt(bDep, W, 32, 52)[0] - 191) <= 6 &&
+        near(pxAt(bTex, W, 32, 12), [255, 0, 0, 255]) && near(pxAt(bTex, W, 32, 52), [0, 0, 255, 255]) &&
+        near(pxAt(bVp, W, 16, 16), [255, 0, 0, 255]) && near(pxAt(bVp, W, 48, 16), [0, 0, 0, 255]) &&
+        near(pxAt(bVp, W, 16, 48), [0, 0, 0, 255]) && near(pxAt(bVp, W, 48, 48), [0, 0, 0, 255]) &&
+        near(pxAt(bSc, W, 48, 16), [0, 255, 0, 255]) && near(pxAt(bSc, W, 16, 16), [0, 0, 0, 255]) &&
+        near(pxAt(bSc, W, 16, 48), [0, 0, 0, 255]) && near(pxAt(bSc, W, 48, 48), [0, 0, 0, 255]) &&
+        pxAt(bFc, W, 32, 4)[1] < 40 && pxAt(bFc, W, 32, 59)[1] > 210 &&
+        near(pxAt(bPt, W, 32, 32 - ptOff), [255, 0, 0, 255]) && near(pxAt(bPt, W, 32, 32 + ptOff), [0, 0, 255, 255]) &&
+        near(pxAt(bCcw, W, 16, 48), [255, 0, 0, 255]) && near(pxAt(bCcw, W, 48, 16), [0, 0, 0, 255]) &&
+        near(pxAt(bCw, W, 48, 16), [0, 255, 0, 255]) && near(pxAt(bCw, W, 16, 48), [0, 0, 0, 255]) &&
+        near(pxAt(bSh, W, 32, 12), [255, 0, 0, 255]) && near(pxAt(bSh, W, 32, 52), [0, 0, 255, 255]) &&
+        near(pxAt(bMesh, W, 32, 12), [255, 0, 0, 255]) && near(pxAt(bMesh, W, 32, 52), [0, 0, 255, 255]) &&
+        near(pxAt(bMask, W, 32, 12), [0, 255, 0, 255]) && near(pxAt(bMask, W, 32, 52), [0, 0, 0, 255]) &&
+        ovUpOk === 1 && ovUpReadN === W * Hpx * 4 &&
+        near(pxAt(ovUpRead, W, 32, 12), [0, 255, 0, 255]) && near(pxAt(ovUpRead, W, 32, 52), [255, 255, 0, 255]) &&
+        near(pxAt(ovUpPres, W, 32, 12), [0, 255, 0, 255]) && near(pxAt(ovUpPres, W, 32, 52), [255, 255, 0, 255]) &&
+        ovShOk === 1 && ovShReadN === W * Hpx * 4 &&
+        near(pxAt(ovShRead, W, 32, 12), [0, 255, 255, 255]) && near(pxAt(ovShRead, W, 32, 52), [255, 0, 255, 255]) &&
+        near(pxAt(ovShPres, W, 32, 12), [0, 255, 255, 255]) && near(pxAt(ovShPres, W, 32, 52), [255, 0, 255, 255]) &&
+        ovLrOk === 1 && ovLrReadN === W * Hpx * 4 &&
+        near(pxAt(ovLrRead, W, 32, 12), [255, 255, 0, 255]) && pxAt(ovLrRead, W, 32, 52)[3] === 0 &&
+        near(pxAt(ovLrPres, W, 32, 12), [255, 255, 0, 255]) && near(pxAt(ovLrPres, W, 32, 52), [0, 0, 0, 255]) &&
+        ovMeshOk === 1 && ovMeshReadN === W * Hpx * 4 &&
+        near(pxAt(ovMeshRead, W, 32, 12), [0, 255, 0, 255]) && pxAt(ovMeshRead, W, 32, 52)[3] === 0 &&
+        near(pxAt(ovMeshPres, W, 32, 12), [0, 255, 0, 255]) && near(pxAt(ovMeshPres, W, 32, 52), [0, 0, 0, 255]);
+      record('webgl2_top_left_color_and_depth_uv', topLeftOk, {
+        tlPipesOk, tlF16PipeOk, tlBaseOk, tlColorSampleOk, tlDepthSampleOk, tlTexOk, tlTexSampleOk,
+        tlVpOk, tlScOk, tlFcOk, tlPtOk, tlCcwOk, tlCwOk, tlF16Ok, tlF16ReadOk,
+        shSampleCreated, shSampleOk, meshSampleOk, meshMaskOk,
+        baseTop: pxAt(bBase, W, 32, 12), baseBot: pxAt(bBase, W, 32, 52),
+        readTop: pxAt(tlBaseRead, W, 32, 12), readBot: pxAt(tlBaseRead, W, 32, 52),
+        colTop: pxAt(bCol, W, 32, 12), colBot: pxAt(bCol, W, 32, 52),
+        depTop: pxAt(bDep, W, 32, 12)[0], depBot: pxAt(bDep, W, 32, 52)[0],
+        texTop: pxAt(bTex, W, 32, 12), texBot: pxAt(bTex, W, 32, 52),
+        vpTl: pxAt(bVp, W, 16, 16), vpTr: pxAt(bVp, W, 48, 16), vpBl: pxAt(bVp, W, 16, 48), vpBr: pxAt(bVp, W, 48, 48),
+        scTr: pxAt(bSc, W, 48, 16), scTl: pxAt(bSc, W, 16, 16), scBl: pxAt(bSc, W, 16, 48), scBr: pxAt(bSc, W, 48, 48),
+        fcTopG: pxAt(bFc, W, 32, 4)[1], fcBotG: pxAt(bFc, W, 32, 59)[1],
+        ptSize, ptTop: pxAt(bPt, W, 32, 32 - ptOff), ptBot: pxAt(bPt, W, 32, 32 + ptOff),
+        ccwBl: pxAt(bCcw, W, 16, 48), ccwTr: pxAt(bCcw, W, 48, 16),
+        cwTr: pxAt(bCw, W, 48, 16), cwBl: pxAt(bCw, W, 16, 48),
+        shTop: pxAt(bSh, W, 32, 12), shBot: pxAt(bSh, W, 32, 52),
+        meshTop: pxAt(bMesh, W, 32, 12), meshBot: pxAt(bMesh, W, 32, 52),
+        maskTop: pxAt(bMask, W, 32, 12), maskBot: pxAt(bMask, W, 32, 52),
+        ovUpOk, ovUpReadTop: pxAt(ovUpRead, W, 32, 12), ovUpPresTop: pxAt(ovUpPres, W, 32, 12),
+        ovShOk, ovShReadTop: pxAt(ovShRead, W, 32, 12), ovShPresTop: pxAt(ovShPres, W, 32, 12),
+        ovLrOk, ovLrReadTop: pxAt(ovLrRead, W, 32, 12), ovLrReadBot: pxAt(ovLrRead, W, 32, 52), ovLrPresBot: pxAt(ovLrPres, W, 32, 52),
+        ovMeshOk, ovMeshReadTop: pxAt(ovMeshRead, W, 32, 12), ovMeshReadBot: pxAt(ovMeshRead, W, 32, 52), ovMeshPresBot: pxAt(ovMeshPres, W, 32, 52),
+      });
+
+      // 5) P1 regressions: non-3D bottom-up layer sampled by 3D pass, and 1x hasCc=false 3D scissor preserve over bottom-up layer.
+      const rbBytes = new Uint8Array(W * Hpx * 4);
+      for (let y = 0; y < Hpx; y++) {
+        const c = y < Hpx / 2 ? [255, 0, 0, 255] : [0, 0, 255, 255];
+        for (let x = 0; x < W; x++) {
+          const i = (y * W + x) * 4;
+          rbBytes[i] = c[0]; rbBytes[i + 1] = c[1]; rbBytes[i + 2] = c[2]; rbBytes[i + 3] = c[3];
+        }
+      }
+      // 5a) shaderRun bottom-up source -> 3D sample v=0.2 (red) / v=0.8 (blue), source stays upright in 2D & readback.
+      const shSrcCreated = H.shaderCreate(122, 'vec4 invar_frag(vec2 uv) { return uv.y < 0.5 ? vec4(1.0, 0.0, 0.0, 1.0) : vec4(0.0, 0.0, 1.0, 1.0); }', '');
+      const shSrcOk = H.shaderRun(122, 136, W, Hpx, new Float64Array(0), 0, new Int32Array(0), 0, 0);
+      const sampleShOk = H.gpu3dPassRun(137, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1],
+        draws: [{ pipe: 3, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_TEX + 136, 1]] }],
+      }));
+      const src136Read = new Uint8Array(W * Hpx * 4);
+      const src136ReadN = H.layerReadRgba(136, src136Read);
+      const out137Read = new Uint8Array(W * Hpx * 4);
+      const out137ReadN = H.layerReadRgba(137, out137Read);
+      // 5b) layerUploadRgba bottom-up source -> 3D sample (also under masked colorMask + scissor to prove blit ignores caller mask/scissor).
+      const upSrcOk = H.layerUploadRgba(138, W, Hpx, rbBytes);
+      const prevCm = gl.getParameter(gl.COLOR_WRITEMASK);
+      const prevScEn = gl.isEnabled(gl.SCISSOR_TEST);
+      const prevScBox = gl.getParameter(gl.SCISSOR_BOX);
+      gl.colorMask(true, false, true, false);
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(0, 0, 4, 4);
+      const sampleUpOk = H.gpu3dPassRun(139, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1],
+        draws: [{ pipe: 3, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_TEX + 138, 1]] }],
+      }));
+      const postCm = gl.getParameter(gl.COLOR_WRITEMASK);
+      const postScEn = gl.isEnabled(gl.SCISSOR_TEST);
+      const postScBox = gl.getParameter(gl.SCISSOR_BOX);
+      const dirtyStateRestored =
+        postCm[0] === true && postCm[1] === false && postCm[2] === true && postCm[3] === false &&
+        postScEn === true &&
+        postScBox[0] === 0 && postScBox[1] === 0 && postScBox[2] === 4 && postScBox[3] === 4;
+      gl.colorMask(prevCm[0], prevCm[1], prevCm[2], prevCm[3]);
+      if (prevScEn) gl.enable(gl.SCISSOR_TEST);
+      else gl.disable(gl.SCISSOR_TEST);
+      gl.scissor(prevScBox[0], prevScBox[1], prevScBox[2], prevScBox[3]);
+      const src138Read = new Uint8Array(W * Hpx * 4);
+      const src138ReadN = H.layerReadRgba(138, src138Read);
+      const out139Read = new Uint8Array(W * Hpx * 4);
+      const out139ReadN = H.layerReadRgba(139, out139Read);
+
+      const buSampleBatch = await presentBatch([136, 137, 138, 139]);
+      const p136 = buSampleBatch.get(136), p137 = buSampleBatch.get(137);
+      const p138 = buSampleBatch.get(138), p139 = buSampleBatch.get(139);
+      // v=0.2 -> y=13, v=0.8 -> y=51
+      record('webgl2_non3d_bottom_up_sampled_by_3d',
+        shSrcCreated === 1 && shSrcOk === 1 && sampleShOk === 1 && upSrcOk === 1 && sampleUpOk === 1 &&
+        dirtyStateRestored &&
+        src136ReadN === W * Hpx * 4 && out137ReadN === W * Hpx * 4 &&
+        src138ReadN === W * Hpx * 4 && out139ReadN === W * Hpx * 4 &&
+        near(pxAt(out137Read, W, 32, 13), [255, 0, 0, 255]) && near(pxAt(out137Read, W, 32, 51), [0, 0, 255, 255]) &&
+        near(pxAt(p137, W, 32, 13), [255, 0, 0, 255]) && near(pxAt(p137, W, 32, 51), [0, 0, 255, 255]) &&
+        near(pxAt(src136Read, W, 32, 12), [255, 0, 0, 255]) && near(pxAt(src136Read, W, 32, 52), [0, 0, 255, 255]) &&
+        near(pxAt(p136, W, 32, 12), [255, 0, 0, 255]) && near(pxAt(p136, W, 32, 52), [0, 0, 255, 255]) &&
+        near(pxAt(out139Read, W, 32, 13), [255, 0, 0, 255]) && near(pxAt(out139Read, W, 32, 51), [0, 0, 255, 255]) &&
+        near(pxAt(p139, W, 32, 13), [255, 0, 0, 255]) && near(pxAt(p139, W, 32, 51), [0, 0, 255, 255]) &&
+        near(pxAt(src138Read, W, 32, 12), [255, 0, 0, 255]) && near(pxAt(src138Read, W, 32, 52), [0, 0, 255, 255]) &&
+        near(pxAt(p138, W, 32, 12), [255, 0, 0, 255]) && near(pxAt(p138, W, 32, 52), [0, 0, 255, 255]),
+        {
+          shSrcOk, sampleShOk, upSrcOk, sampleUpOk, dirtyStateRestored,
+          postCm: Array.from(postCm), postScEn, postScBox: Array.from(postScBox),
+          s136ReadTop: pxAt(src136Read, W, 32, 12), s136PresTop: pxAt(p136, W, 32, 12),
+          o137ReadTop: pxAt(out137Read, W, 32, 13), o137ReadBot: pxAt(out137Read, W, 32, 51),
+          o137PresTop: pxAt(p137, W, 32, 13), o137PresBot: pxAt(p137, W, 32, 51),
+          s138ReadTop: pxAt(src138Read, W, 32, 12), s138PresTop: pxAt(p138, W, 32, 12),
+          o139ReadTop: pxAt(out139Read, W, 32, 13), o139ReadBot: pxAt(out139Read, W, 32, 51),
+          o139PresTop: pxAt(p139, W, 32, 13), o139PresBot: pxAt(p139, W, 32, 51),
+        }
+      );
+
+      // 5c) layerUploadRgba bottom-up target -> 1x hasCc=false 3D pass with left-half scissor green & zero-draw preserve pass.
+      const presUpOk = H.layerUploadRgba(140, W, Hpx, rbBytes);
+      const presPassOk = H.gpu3dPassRun(140, W, Hpx, 0, encPass({
+        clearColor: null,
+        viewport: [0, 0, W, Hpx],
+        draws: [{ pipe: 126, vbs: [124], count: 6, inst: 1, scissor: [0, 0, W / 2, Hpx] }],
+      }));
+      const pres140Read = new Uint8Array(W * Hpx * 4);
+      const pres140ReadN = H.layerReadRgba(140, pres140Read);
+
+      const noopUpOk = H.layerUploadRgba(141, W, Hpx, rbBytes);
+      const noopPassOk = H.gpu3dPassRun(141, W, Hpx, 0, encPass({ clearColor: null, draws: [] }));
+      const noop141Read = new Uint8Array(W * Hpx * 4);
+      const noop141ReadN = H.layerReadRgba(141, noop141Read);
+
+      const presBatch = await presentBatch([140, 141]);
+      const p140 = presBatch.get(140), p141 = presBatch.get(141);
+      record('webgl2_non3d_bottom_up_3d_preserve_scissor',
+        presUpOk === 1 && presPassOk === 1 && pres140ReadN === W * Hpx * 4 &&
+        noopUpOk === 1 && noopPassOk === 1 && noop141ReadN === W * Hpx * 4 &&
+        near(pxAt(pres140Read, W, 16, 16), [0, 255, 0, 255]) && near(pxAt(pres140Read, W, 16, 48), [0, 255, 0, 255]) &&
+        near(pxAt(pres140Read, W, 48, 12), [255, 0, 0, 255]) && near(pxAt(pres140Read, W, 48, 52), [0, 0, 255, 255]) &&
+        near(pxAt(p140, W, 16, 16), [0, 255, 0, 255]) && near(pxAt(p140, W, 16, 48), [0, 255, 0, 255]) &&
+        near(pxAt(p140, W, 48, 12), [255, 0, 0, 255]) && near(pxAt(p140, W, 48, 52), [0, 0, 255, 255]) &&
+        near(pxAt(noop141Read, W, 32, 12), [255, 0, 0, 255]) && near(pxAt(noop141Read, W, 32, 52), [0, 0, 255, 255]) &&
+        near(pxAt(p141, W, 32, 12), [255, 0, 0, 255]) && near(pxAt(p141, W, 32, 52), [0, 0, 255, 255]),
+        {
+          presUpOk, presPassOk, noopUpOk, noopPassOk,
+          r140L: pxAt(pres140Read, W, 16, 16), r140RT: pxAt(pres140Read, W, 48, 12), r140RB: pxAt(pres140Read, W, 48, 52),
+          p140L: pxAt(p140, W, 16, 16), p140RT: pxAt(p140, W, 48, 12), p140RB: pxAt(p140, W, 48, 52),
+          r141T: pxAt(noop141Read, W, 32, 12), r141B: pxAt(noop141Read, W, 32, 52),
+          p141T: pxAt(p141, W, 32, 12), p141B: pxAt(p141, W, 32, 52),
+        }
+      );
+
+      // 5d) Fresh shaderRun(mipmaps=true) targets (never sampled as 3D input first) -> 1x TGT_MIPMAPS hasCc=false preserve.
+      const mipShOk = H.shaderRun(122, 142, W, Hpx, new Float64Array(0), 0, new Int32Array(0), 0, 2);
+      const mipPassOk = H.gpu3dPassRun(142, W, Hpx, TGT_MIPMAPS, encPass({
+        clearColor: null,
+        viewport: [0, 0, W, Hpx],
+        draws: [{ pipe: 126, vbs: [124], count: 6, inst: 1, scissor: [0, 0, W / 2, Hpx] }],
+      }));
+      const mip142Read = new Uint8Array(W * Hpx * 4);
+      const mip142ReadN = H.layerReadRgba(142, mip142Read);
+
+      const mipNoopShOk = H.shaderRun(122, 143, W, Hpx, new Float64Array(0), 0, new Int32Array(0), 0, 2);
+      H.shaderDestroy(122);
+      const mipNoopPassOk = H.gpu3dPassRun(143, W, Hpx, TGT_MIPMAPS, encPass({ clearColor: null, draws: [] }));
+      const mip143Read = new Uint8Array(W * Hpx * 4);
+      const mip143ReadN = H.layerReadRgba(143, mip143Read);
+
+      const mipBatch = await presentBatch([142, 143]);
+      const p142 = mipBatch.get(142), p143 = mipBatch.get(143);
+      record('webgl2_shader_mipmap_preserve_scissor',
+        mipShOk === 1 && mipPassOk === 1 && mip142ReadN === W * Hpx * 4 &&
+        mipNoopShOk === 1 && mipNoopPassOk === 1 && mip143ReadN === W * Hpx * 4 &&
+        near(pxAt(mip142Read, W, 16, 16), [0, 255, 0, 255]) && near(pxAt(mip142Read, W, 16, 48), [0, 255, 0, 255]) &&
+        near(pxAt(mip142Read, W, 48, 12), [255, 0, 0, 255]) && near(pxAt(mip142Read, W, 48, 52), [0, 0, 255, 255]) &&
+        near(pxAt(p142, W, 16, 16), [0, 255, 0, 255]) && near(pxAt(p142, W, 16, 48), [0, 255, 0, 255]) &&
+        near(pxAt(p142, W, 48, 12), [255, 0, 0, 255]) && near(pxAt(p142, W, 48, 52), [0, 0, 255, 255]) &&
+        near(pxAt(mip143Read, W, 32, 12), [255, 0, 0, 255]) && near(pxAt(mip143Read, W, 32, 52), [0, 0, 255, 255]) &&
+        near(pxAt(p143, W, 32, 12), [255, 0, 0, 255]) && near(pxAt(p143, W, 32, 52), [0, 0, 255, 255]),
+        {
+          mipShOk, mipPassOk, mipNoopShOk, mipNoopPassOk,
+          r142L: pxAt(mip142Read, W, 16, 16), r142RT: pxAt(mip142Read, W, 48, 12), r142RB: pxAt(mip142Read, W, 48, 52),
+          p142L: pxAt(p142, W, 16, 16), p142RT: pxAt(p142, W, 48, 12), p142RB: pxAt(p142, W, 48, 52),
+          r143T: pxAt(mip143Read, W, 32, 12), r143B: pxAt(mip143Read, W, 32, 52),
+          p143T: pxAt(p143, W, 32, 12), p143B: pxAt(p143, W, 32, 52),
+        }
+      );
     } else {
       const badUsage = H.gpu3dPassRun(15, W, Hpx, TGT_DEPTH, encPass({
         clearColor: [0, 0, 0, 1], clearDepth: 1.0,
