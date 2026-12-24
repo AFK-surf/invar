@@ -4082,9 +4082,4 @@ let rm_window_cull_block : Int = rm_raising | rm_lifting | rm_sticky_room | rm_e
 let flat_why_on : signals::Ref[Bool] = signals::ref_new(false)
 // invar-process-global: test-only, see flat_why_on
 let flat_why : Array[String] = []
-// invar-process-global: the clip at clip_stack's top as clip_off_window last found it (its place there, -2 for none;
-// clip_off_forget), so a paint asks once per clip rather than once per node
-let clip_off_k : signals::Ref[Int] = signals::ref_new(-2)
-// invar-process-global: see clip_off_k
-let clip_off_v : signals::Ref[Bool] = signals::ref_new(false)
 let rm_nested_effects : Int = rm_blurring | rm_perspectiving | rm_particling | rm_saturating | rm_effecting

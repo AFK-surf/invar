@@ -4167,7 +4167,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // (read: told as the tree has something to do, this paint is done again; told as the frame was built, brought first:
   // what the frame took is what it paints)
   view_due.v.get()
-  clip_off_forget()
+  clip_changed()
   view_due_at.v = ""
   // (what waited for the old views to be built done by now, whatever this frame built: Tree::old_views_settled)
   tree.old_views_settled()
@@ -4711,6 +4711,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // (the paint order as the walk starts: one put anew while it goes (a callback laying the tree out, Tree::order_again)
   // or the tree let go leaves the ends taken in it no measure of the rest, each node then closed as asked)
   let walk_orders = tree.work.orders
+  // (the place in the order of the node skip_at last asked view_skip_try_at of and did not pass over: held by all that
+  // is open, it is asked so in the same clip by the visitor, which has then its answer)
+  let skip_asked : FixedArray[Int] = FixedArray::make(1, -1)
   // a measured skip can bypass Content only when the visitor has no draw scopes to close.
   // Measurements themselves close in paint order before the skipped extent is added to its ancestor.
   let skip_at : Option[(Int, Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool] =
@@ -4753,6 +4756,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       if view_skip_try_at(tree, at, gen, x, y, s, k) {
         return true
       }
+      skip_asked[0] = ord
       // A plain leaf beyond the prefetch margin would emit nothing. Check
       // the exact cull as well, since an empty clip has no prefetch region.
       let sw = w * s
@@ -4868,10 +4872,14 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // viewport subtree skip (zz_invar_view_skip.pion): passed over whole where all it holds would be
     // culled, as measured the last time it was gone through and unchanged since; else measured as it is gone through.
     if view_skip_active.v {
-      view_skip_close_to_at(tree, cat, cgen)
+      let asked = skip_asked[0] == walk_ord
+      if !asked {
+        view_skip_close_to_at(tree, cat, cgen)
+      }
       let sk = cs.length() - clip_n
       let node_unsteady = cycle_mark || (has_unsteady && paint_walk_unsteady(self, tree, sticks, reveals, cid))
-      if !node_unsteady &&
+      if !asked &&
+      !node_unsteady &&
       st.grouping is Option::None &&
       no_rides &&
       list_now is Option::None &&
@@ -5058,7 +5066,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // (in a clip wholly off the window, where nothing it is drawn in is moved after it is drawn (a page slid off before
     // its push brings it in): neither kept as a row nor drawn, the cull leaving it out below; never within what is drawn
     // to be kept and moved, a list drawn whole as one, or what is lifted or raised, the node's own lift and section clip taken first. zz_offscreen_list_group_test.pion)
-    // (the clip asked first, once for all it holds: clip_top_off_window; the node's own box only where that clip is empty)
+    // (the clip asked first, the node's own box only where that clip is empty: node_off_window)
     // (how far it reaches across: its box, or as far as a line it places ahead of time hangs past it, View::words_placed)
     // (asked only in a tree where some node places one: the walk of any other reads one word for it)
     let mut placed_here = false
@@ -5156,11 +5164,11 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
       _ => ()
     }
-    let off_window = node_off_window(px0, y, pw, ch * s, self.width, self.height) &&
-    view_cull_enabled.v &&
-    list_now is Option::None &&
+    let off_window = list_now is Option::None &&
     st.grouping is Option::None &&
     (st.rare_open & rm_window_cull_block) == 0 &&
+    node_off_window(cs.length() - clip_n, px0, y, pw, ch * s, self.width, self.height) &&
+    view_cull_enabled.v &&
     !shooting.v &&
     revealing is Option::None
     // (its own box (its shadow's halo, a glass's edge with it) wholly off the window, in a clip reaching past the
@@ -5172,8 +5180,10 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     list_now is Option::None &&
     st.grouping is Option::None &&
     (st.rare_open & rm_window_cull_block) == 0
+    // (its box itself off the window first of all: what grows round it only ever makes it reach nearer)
     let off_view_geom = !off_window &&
     win_here &&
+    (px0 >= win_w || y >= win_h || px0 + pw <= 0.0 || y + ch * s <= 0.0) &&
     !cycle_mark &&
     // (never glass: a glass off the window may yet share its capture or merge with one in it, glass_layer.pion; one
     // wholly off it, with all it shares, is left out once the frame is drawn, view_drop_off_window_insts)
@@ -5295,7 +5305,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         _ => false
       }
       let row = ridings_rows.v == 0 &&
-      ((ride_may_wh(cw, ch, x, y) && (pflags & view::PAINT_RIDES_SCROLL) != 0) || island_rides_at(cid, hosted, bones))
+      (((pflags & view::PAINT_RIDES_SCROLL) != 0 && ride_may_wh(cw, ch, x, y)) || island_rides_at(cid, hosted, bones))
       if row && !lc_off_along {
         ride_holder_out()
       }
@@ -5875,6 +5885,18 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     let mut ring_count = 0
     // (where its block began, its edge ring's first if it drew nothing under it: ring_fold_mode)
     let mut ring_block_at = -1
+    // (whether the cull below may leave it out at all: its box itself outside its clip, that clip empty, or off the
+    // window or its list's cut as found above. Asked first, as most of what is drawn is in its clip: what grows round
+    // its box only ever makes it reach further)
+    let cut_maybe = if off_window || off_view || list_off >= 0 || k < 0 || !(s >= 0.0) {
+      true
+    } else {
+      let c0 = cs[k]
+      let c1 = cs[k + 1]
+      let c2 = cs[k + 2]
+      let c3 = cs[k + 3]
+      c2 <= c0 || c3 <= c1 || x > c2 || y > c3 || x + cw * s < c0 || y + ch * s < c1
+    }
     // Invariant C: open `st.saturating` once the node passes visibility/culling checks, before any
     // branch that emits instances (including `hosted` legacy views and `!view_draws_at` strips).
     let csat = if (pflags & view::PAINT_SATURATION) != 0 { tree.saturation_of(cid) } else { 1.0 }
@@ -5942,14 +5964,14 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           glyphs_cut_held.v = glyphs_cut_held.v - 1
         }
       }
-    } else if view_cull_enabled.v && !cycle_mark &&
+    } else if cut_maybe && view_cull_enabled.v && !cycle_mark &&
     // when adding effects before this cull, keep skip_at eligibility in sync.
     // cull shadowed nodes too once their full shadow halo (`3 * max(blur, 0) * s + 2`) lies outside clip.
     (
       (if placed_here { view_box_outside_clip_across(p, x, y, s, k, px0, px0 + pw) } else { view_box_outside_clip_at(p, x, y, s, k) }) ||
       // (asked again of the clip it is drawn in now: its own lift, scrim or root stack may have opened since
       // off_window was found, letting it out of that clip or raising it over the window)
-      (off_window && (st.rare_open & rm_window_cull_block) == 0 && node_off_window(px0, y, pw, ch * s, self.width, self.height)) ||
+      (off_window && (st.rare_open & rm_window_cull_block) == 0 && node_off_window(k, px0, y, pw, ch * s, self.width, self.height)) ||
       // (wholly off the window though its clip reaches into it, asked again so: view_box_off_window)
       (off_view && (st.rare_open & rm_window_cull_block) == 0 && view_box_off_window(p, x, y, s, px0, px0 + pw, win_w, win_h)) ||
       // (wholly outside the cut of the list it is in, nothing raising, lifting or holding it at a top opened since: ListCull)
@@ -6014,7 +6036,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       if has_image && bones == 0L && list_near && view_near_clip(x, y, cw * s, ch * s, k, s) {
         self.ride_spot(tree.paint_content_at(node_at), x, y, s, a, false)
       }
-    } else if !view_draws_at(draws_any, cat, cgen) {
+    } else if !draws_any && !tree_draws_overlay_at(cat, cgen) {
       if view_blocks.count != 0 {
         view_blocks.remove_at(cat, cgen)
       }
@@ -14292,9 +14314,9 @@ fn island_clips(f : () -> Unit) -> Unit {
   }
   clip_window.push(true)
   clip_apart.push(false)
-  clip_off_forget()
+  clip_changed()
   f()
-  clip_off_forget()
+  clip_changed()
   clip_stack.clear()
   clip_stack.extend(stack)
   clip_window.clear()

@@ -22,7 +22,8 @@ fn view_near_clip(x : Double, y : Double, w : Double, h : Double, k : Int, s : D
   if k < 0 {
     return true
   }
-  view_near_box(x, y, w, h, clip_stack[k], clip_stack[k + 1], clip_stack[k + 2], clip_stack[k + 3], s)
+  let cs = clip_stack
+  view_near_box(x, y, w, h, cs[k], cs[k + 1], cs[k + 2], cs[k + 3], s)
 }
 
 ///|
@@ -31,6 +32,10 @@ fn view_near_clip(x : Double, y : Double, w : Double, h : Double, k : Int, s : D
 fn view_near_box(x : Double, y : Double, w : Double, h : Double, cx0 : Double, cy0 : Double, cx1 : Double, cy1 : Double, s : Double) -> Bool {
   if cx1 <= cx0 || cy1 <= cy0 {
     return false
+  }
+  // (in the box itself, as most of what is asked of is: within any margin round it, none below 0)
+  if x <= cx1 && y <= cy1 && x + w >= cx0 && y + h >= cy0 {
+    return true
   }
   let sc = dmax(s, 0.0)
   let min_m = view_unseen_prefetch_min * sc
@@ -143,7 +148,8 @@ fn view_box_outside_clip_at(p : view::PaintNode, x : Double, y : Double, s : Dou
     y0 = y0 - pad
     y1 = y1 + pad
   }
-  x0 > clip_stack[k + 2] || y0 > clip_stack[k + 3] || x1 < clip_stack[k] || y1 < clip_stack[k + 1]
+  let cs = clip_stack
+  x0 > cs[k + 2] || y0 > cs[k + 3] || x1 < cs[k] || y1 < cs[k + 1]
 }
 
 ///|
@@ -170,7 +176,8 @@ fn view_box_outside_clip_across(p : view::PaintNode, x : Double, y : Double, s :
     y0 = y0 - pad
     y1 = y1 + pad
   }
-  x0 > clip_stack[k + 2] || y0 > clip_stack[k + 3] || x1 < clip_stack[k] || y1 < clip_stack[k + 1]
+  let cs = clip_stack
+  x0 > cs[k + 2] || y0 > cs[k + 3] || x1 < cs[k] || y1 < cs[k + 1]
 }
 
 /// Returns whether the clip at `k` lies wholly outside the window `(0, 0, w, h)` or is empty (never for no clip nor a
@@ -187,40 +194,25 @@ fn clip_off_window(k : Int, w : Double, h : Double) -> Bool {
 }
 
 ///|
-/// Whether a node drawn at `(x, y)`, `w` by `h`, in the clip at the top of clip_stack lies off the window `(0, 0, ww,
-/// wh)` (clip_top_off_window): its clip wholly outside the window; or empty, the node's own box wholly outside it. An
+/// Whether a node drawn at `(x, y)`, `w` by `h`, in the clip at `k` (below 0: none) lies off the window `(0, 0, ww,
+/// wh)`: its clip wholly outside the window; or empty, the node's own box wholly outside it. An
 /// empty clip says nothing of where it is (the window's own clip cut it to `(0, 0, -1, -1)` as it cut a page slid off
 /// to the left, or the box holding it is of no size yet: a band about to open, its picture asked for and drawn as
 /// before), so the node's box is asked then.
-fn node_off_window(x : Double, y : Double, w : Double, h : Double, ww : Double, wh : Double) -> Bool {
-  if !clip_top_off_window(ww, wh) {
+fn node_off_window(k : Int, x : Double, y : Double, w : Double, h : Double, ww : Double, wh : Double) -> Bool {
+  if k < 0 || !(ww > 0.0 && wh > 0.0) {
     return false
   }
-  let k = clip_top()
-  if !(clip_stack[k + 2] <= clip_stack[k] || clip_stack[k + 3] <= clip_stack[k + 1]) {
-    return true
+  let cs = clip_stack
+  let x0 = cs[k]
+  let y0 = cs[k + 1]
+  let x1 = cs[k + 2]
+  let y1 = cs[k + 3]
+  if x1 <= x0 || y1 <= y0 {
+    x >= ww || y >= wh || x + w <= 0.0 || y + h <= 0.0
+  } else {
+    x0 >= ww || y0 >= wh || x1 <= 0.0 || y1 <= 0.0
   }
-  x >= ww || y >= wh || x + w <= 0.0 || y + h <= 0.0
-}
-
-///|
-/// clip_off_window for the clip at the top of clip_stack, found once till that clip is gone or changed where it is
-/// (clip_off_forget).
-fn clip_top_off_window(w : Double, h : Double) -> Bool {
-  let k = clip_top()
-  if k != clip_off_k.v {
-    clip_off_v.v = clip_off_window(k, w, h)
-    clip_off_k.v = k
-  }
-  clip_off_v.v
-}
-
-///|
-/// Forgets what clip_top_off_window found: as a clip is popped, changed where it is, or the window's size may differ
-/// (each paint begins so).
-fn clip_off_forget() -> Unit {
-  clip_changed()
-  clip_off_k.v = -2
 }
 
 ///|
@@ -407,15 +399,19 @@ fn view_inst_meets_cut_window(s : FixedArray[Float], b : Int, w : Double, h : Do
   let y = s[b + 1].to_double()
   let x1 = x + s[b + 2].to_double()
   let y1 = y + s[b + 3].to_double()
-  let lx = dmin(x, x1)
-  let hx = dmax(x, x1)
-  let ly = dmin(y, y1)
-  let hy = dmax(y, y1)
-  let c0 = dmax(s[b + 16].to_double(), 0.0)
-  let c1 = dmax(s[b + 17].to_double(), 0.0)
-  let c2 = dmin(s[b + 18].to_double(), w)
-  let c3 = dmin(s[b + 19].to_double(), h)
-  c2 >= c0 && c3 >= c1 && hx >= c0 && lx <= c2 && hy >= c1 && ly <= c3
+  // (one edge at a time, told as soon as one says no)
+  let c0 = s[b + 16].to_double()
+  let c1 = s[b + 17].to_double()
+  let c2 = s[b + 18].to_double()
+  let c3 = s[b + 19].to_double()
+  let c0 = if c0 > 0.0 { c0 } else { 0.0 }
+  let c2 = if c2 < w { c2 } else { w }
+  if !(c2 >= c0 && (if x > x1 { x } else { x1 }) >= c0 && (if x < x1 { x } else { x1 }) <= c2) {
+    return false
+  }
+  let c1 = if c1 > 0.0 { c1 } else { 0.0 }
+  let c3 = if c3 < h { c3 } else { h }
+  c3 >= c1 && (if y > y1 { y } else { y1 }) >= c1 && (if y < y1 { y } else { y1 }) <= c3
 }
 
 ///|
@@ -710,7 +706,7 @@ fn Ctx::view_drop_off_window_insts(self : Ctx, n0 : Int, w : Double, h : Double)
     if kind == 5.0f || kind == 6.0f {
       glassy = true
     }
-    let span = view_inst_span(s, b, q, n)
+    let span = if kind == 13.0f { view_inst_span(s, b, q, n) } else { 1 }
     if first < 0 && span == 1 && view_plain_inst_off_window(s, b, w, h, self.scale) {
       first = q
     }

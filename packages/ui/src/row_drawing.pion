@@ -594,7 +594,7 @@ fn Ctx::paint_list_row(self : Ctx, i : Int, alpha : Double) -> Unit {
     for q in 0..<4 {
       clip_stack[k + q] = d.band[q]
     }
-    clip_off_forget()
+    clip_changed()
     rec_node_at.clear()
     rec_line_at.clear()
     rec_node_now.v = -1
@@ -613,7 +613,7 @@ fn Ctx::paint_list_row(self : Ctx, i : Int, alpha : Double) -> Unit {
   for q in 0..<4 {
     clip_stack[k + q] = d.clip[q]
   }
-  clip_off_forget()
+  clip_changed()
   glyphs_kept.v = was_glyphs
   match was_glyphs {
     Some(glyphs) => glyphs.extend(d.glyphs)
@@ -773,13 +773,13 @@ fn Ctx::row_targets(self : Ctx, i : Int, alpha : Double) -> Unit {
   for q in 0..<4 {
     clip_stack[k + q] = d.hits_band[q]
   }
-  clip_off_forget()
+  clip_changed()
   self.paint(i, alpha)
   clip_stack[k] = real.0
   clip_stack[k + 1] = real.1
   clip_stack[k + 2] = real.2
   clip_stack[k + 3] = real.3
-  clip_off_forget()
+  clip_changed()
   self.paint_take(marks, d.hits_said)
   self.paint_cut(marks)
   // (what is found across a list's rows of its own: not said again, so not kept)

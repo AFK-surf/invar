@@ -131,8 +131,8 @@ fn Ctx::grow(self : Ctx) -> Unit {
 // moved to 00_init_order.pion: clip_apart
 
 // invar-process-global: generation of the shared clip stack. Every push ends
-// in clip_say_apart. Pops, in-place edits, island swaps and paint boundaries
-// already invalidate the window clip through clip_off_forget.
+// in clip_say_apart; a pop, an edit in place, an island's swap or a paint's edge
+// says so itself (clip_changed).
 let clip_stack_ver : signals::Ref[Int] = signals::ref_new(0)
 
 fn clip_changed() -> Unit {
@@ -587,8 +587,10 @@ fn clip_settle(x0 : Double, y0 : Double, x1 : Double, y1 : Double, room~ : Int =
 ///|
 /// The level settled (clip_settle) pushed, said apart and the window's as it is.
 fn clip_push_res(window : Bool) -> Unit {
+  let s = clip_stack
+  let r = clip_res
   for j in 0..<28 {
-    clip_stack.push(clip_res[j])
+    s.push(r[j])
   }
   clip_say_apart(clip_res_apart.v)
   clip_say_window(window)
@@ -1396,7 +1398,7 @@ fn pop_clip() -> Unit {
   // (cut, not popped: a Double or Bool popped comes boxed in its Option, an allocation each)
   let len = clip_stack.length() - clip_n
   clip_stack.truncate(if len < 0 { 0 } else { len })
-  clip_off_forget()
+  clip_changed()
   let depth = clip_stack.length() / clip_n
   if clip_window.length() > depth {
     clip_window.truncate(depth)

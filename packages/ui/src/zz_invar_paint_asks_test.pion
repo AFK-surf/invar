@@ -1,0 +1,254 @@
+// What a paint asks of a node's place (its clip's reach, the window's, an instance's box) is answered as soon as one
+// edge says so, and asked once: each answer held here to what the whole question says, written out plainly, and each
+// reason a node is left out for told apart.
+
+import "paint"
+import "signals"
+import "view"
+
+fn pask_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    halt::saying(msg, loc="zz_invar_paint_asks_test.pion")
+  }
+}
+
+// (edges on, just past and far past those of the boxes asked of; none of them, a box of no size and one turned over)
+let pask_at : Array[Double] = [-1.0e9, -961.0, -960.0, -170.0, -161.0, -160.0, -40.0, 0.0, 0.5, 60.0, 100.0, 100.5, 180.0, 260.0, 261.0, 420.0, 901.0, 1.0e9]
+
+test "paint asks: near a box is in it or within the margin round it, near no empty one" {
+  let clips : Array[(Double, Double, Double, Double)] = [
+    (0.0, 0.0, 100.0, 100.0),
+    (-40.0, 60.0, 900.0, 1700.0),
+    (0.0, 0.0, 0.0, 100.0),
+    (0.0, 0.0, 100.0, 0.0),
+    (0.0, 0.0, -1.0, -1.0),
+  ]
+  let mut near = 0
+  let mut far = 0
+  for c in clips {
+    let (cx0, cy0, cx1, cy1) = c
+    for s in [1.0, 0.25, 0.0, -1.0] {
+      let sc = dmax(s, 0.0)
+      let mx = dclamp((cx1 - cx0) * 0.5, 160.0 * sc, 360.0 * sc)
+      let my = dclamp(cy1 - cy0, 160.0 * sc, 800.0 * sc)
+      for x in pask_at {
+        for y in pask_at {
+          for w in [-20.0, 0.0, 30.0] {
+            let h = 24.0
+            let want = cx1 > cx0 && cy1 > cy0 && !(x > cx1 + mx || y > cy1 + my || x + w < cx0 - mx || y + h < cy0 - my)
+            let got = view_near_box(x, y, w, h, cx0, cy0, cx1, cy1, s)
+            pask_check(got == want, "near (\{x}, \{y}) \{w} wide, to \{cx0}, \{cy0}, \{cx1}, \{cy1} at \{s}: \{got}")
+            if got { near = near + 1 } else { far = far + 1 }
+          }
+        }
+      }
+    }
+  }
+  pask_check(near > 500 && far > 500, "both answers met: \{near} near, \{far} far")
+}
+
+test "paint asks: an instance meets the window where its box, its clip and the window share a place" {
+  let s = FixedArray::make(inst_size, 0.0f)
+  let edges = [-300.0, -0.5, 0.0, 40.0, 100.0, 100.5, 300.0]
+  let mut met = 0
+  let mut missed = 0
+  let one = fn(a : Double, d : Double, lo : Double, hi : Double) -> Bool {
+    let e = a + d
+    let c0 = dmax(lo, 0.0)
+    let c1 = dmin(hi, 100.0)
+    c1 >= c0 && dmax(a, e) >= c0 && dmin(a, e) <= c1
+  }
+  for a in edges {
+    for d in [-60.0, 0.0, 60.0] {
+      for lo in edges {
+        for hi in edges {
+          for across in [true, false] {
+            let i = if across { 0 } else { 1 }
+            // (the other way always in)
+            s[1 - i] = 10.0f
+            s[3 - i] = 10.0f
+            s[17 - i] = 0.0f
+            s[19 - i] = 100.0f
+            s[i] = Float::from_double(a)
+            s[2 + i] = Float::from_double(d)
+            s[16 + i] = Float::from_double(lo)
+            s[18 + i] = Float::from_double(hi)
+            let got = view_inst_meets_cut_window(s, 0, 100.0, 100.0)
+            pask_check(got == one(a, d, lo, hi), "at \{a}, \{d} long, clip \{lo} to \{hi}, across \{across}: \{got}")
+            if got { met = met + 1 } else { missed = missed + 1 }
+          }
+        }
+      }
+    }
+  }
+  pask_check(met > 100 && missed > 100, "both answers met: \{met}, \{missed}")
+}
+
+test "paint asks: a node is off the window with its clip, or by its own box where that clip is empty" {
+  let was = clip_stack.copy()
+  let off = fn(c0 : Double, c1 : Double, c2 : Double, c3 : Double, x : Double, y : Double) -> Bool {
+    clip_stack.clear()
+    for v in [c0, c1, c2, c3] {
+      clip_stack.push(v)
+    }
+    for _ in 4..<clip_n {
+      clip_stack.push(0.0)
+    }
+    node_off_window(0, x, y, 20.0, 20.0, 200.0, 100.0)
+  }
+  // (its clip reaching into the window: never, wherever its own box lies)
+  let within = off(0.0, 0.0, 200.0, 100.0, 500.0, 500.0) || off(-50.0, -50.0, 1.0, 1.0, -400.0, 0.0)
+  // (its clip past each edge: ever, wherever its own box lies)
+  let past = off(200.0, 0.0, 300.0, 100.0, 5.0, 5.0) &&
+  off(-90.0, 0.0, 0.0, 100.0, 5.0, 5.0) &&
+  off(0.0, 100.0, 200.0, 150.0, 5.0, 5.0) &&
+  off(0.0, -50.0, 200.0, 0.0, 5.0, 5.0)
+  // (its clip empty, in the window or not: as its own box lies)
+  let empty = !off(0.0, 0.0, -1.0, -1.0, 5.0, 5.0) &&
+  !off(500.0, 0.0, 500.0, 0.0, 5.0, 5.0) &&
+  off(0.0, 0.0, -1.0, -1.0, 200.0, 5.0) &&
+  off(0.0, 0.0, -1.0, -1.0, -20.0, 5.0) &&
+  off(0.0, 0.0, -1.0, -1.0, 5.0, 100.0) &&
+  off(50.0, 50.0, 50.0, 90.0, 5.0, -20.0)
+  // (no clip, or a window of no size: never)
+  let none = node_off_window(-1, 900.0, 900.0, 20.0, 20.0, 200.0, 100.0) ||
+  node_off_window(0, 900.0, 900.0, 20.0, 20.0, 0.0, 100.0)
+  clip_stack.clear()
+  clip_stack.extend(was)
+  clip_changed()
+  pask_check(!within, "a clip in the window holds what may show")
+  pask_check(past, "a clip past an edge holds nothing that shows")
+  pask_check(empty, "an empty clip says nothing of where it is")
+  pask_check(!none, "no clip and no window: nothing off it")
+}
+
+/// `root` with a card in sight, and (`more`) six cards each left out for one reason alone: in a clip wholly off the
+/// window, in that clip itself; in two clips that share no place (an empty one, put at the window's corner), reaching
+/// across that corner; past each edge of the window, in no clip.
+fn pask_cuts(root : view::View, more : Bool) -> Unit {
+  let at = fn(v : view::View, x : Double, y : Double, w : Double, h : Double) -> view::View {
+    v.over(true, edges=(Some(x), Some(y), Option::None, Option::None)).width(w).height(h)
+  }
+  root.fill()
+  root.box(fn(b : view::View) { at(b, 10.0, 10.0, 40.0, 20.0).ground(0xFF0000FFL) })
+  if more {
+    root.box(fn(page : view::View) {
+      at(page, 300.0, 0.0, 200.0, 100.0).clips(true)
+      page.box(fn(b : view::View) { at(b, 20.0, 20.0, 40.0, 20.0).ground(0x00FF00FFL) })
+    })
+    root.box(fn(outer : view::View) {
+      at(outer, 60.0, 40.0, 50.0, 20.0).clips(true)
+      outer.box(fn(inner : view::View) {
+        at(inner, 60.0, 0.0, 40.0, 20.0).clips(true)
+        inner.box(fn(b : view::View) { at(b, -140.0, -60.0, 60.0, 60.0).ground(0x0000FFFFL) })
+      })
+    })
+    // (past each edge of the window, then of a clip in it)
+    for p in [(-40.0, 40.0), (240.0, 40.0), (40.0, -20.0), (40.0, 100.0)] {
+      root.box(fn(b : view::View) { at(b, p.0, p.1, 40.0, 20.0).ground(0x00FFFFFFL) })
+    }
+    root.box(fn(cut : view::View) {
+      at(cut, 100.0, 30.0, 60.0, 40.0).clips(true)
+      for p in [(-50.0, 10.0), (70.0, 10.0), (10.0, -30.0), (10.0, 50.0)] {
+        cut.box(fn(b : view::View) { at(b, p.0, p.1, 40.0, 20.0).ground(0xFFFF00FFL) })
+      }
+    })
+  }
+}
+
+test "paint asks: what is off the window or in an empty clip is left out as it is walked, not made" {
+  let made = fn(more : Bool, cull : Bool) -> Int {
+    set_view_cull_enabled(cull)
+    view_paint_work_reset()
+    let t = Tester::tree(fn(root : view::View) { pask_cuts(root, more) }, w=240.0, h=100.0, scale=1.0, time=0.0)
+    t.check_looks(false)
+    t.draw()
+    let n = view_paint_work_now().made
+    t.dispose()
+    set_view_cull_enabled(true)
+    n
+  }
+  let alone = made(false, true)
+  pask_check(made(true, false) == alone + 10, "made where nothing is left out: \{made(true, false)}, \{alone} without them")
+  pask_check(made(true, true) == alone, "none of them made: \{made(true, true)}, \{alone} without them")
+}
+
+test "paint asks: what comes after a clip or a fade ends is asked for once that is closed, and passed over" {
+  set_view_cull_enabled(true)
+  let c = signals::signal(0x335577FFL)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.fill().clips(true)
+      for g in 0..<12 {
+        // (each in a clip or a fade of its own, closed as the next begins: what is open then holds none of the next)
+        root.box(fn(group : view::View) {
+          group.over(true, edges=(Some(0.0), Some(g.to_double() * 300.0), Option::None, Option::None)).width(100.0).height(200.0)
+          if g % 2 == 0 { group.clips(true) } else { group.alpha(0.5) }
+          for _ in 0..<4 {
+            group.box(fn(row : view::View) { row.width(50.0).height(40.0).ground(view::Live::By(fn() { if g == 0 { c.get() } else { 0x335577FFL } })) })
+          }
+        })
+      }
+    },
+    w=200.0,
+    h=200.0,
+    scale=1.0,
+    time=0.0,
+  )
+  t.check_looks(false)
+  for i in 0..<4 {
+    c.set(0x335577FFL - (i + 1).to_int64())
+    let before = view_skip_passed.v
+    t.draw()
+    // (the first shows, the second within the margin of what shows; the rest measured as the window was made)
+    pask_check(view_skip_passed.v - before == 10, "paint \{i}: \{view_skip_passed.v - before} of the ten far below passed over")
+  }
+  t.dispose()
+}
+
+test "paint asks: what holds a mark that goes round is not kept as it was drawn, a box or a row of a list" {
+  let kept = fn(turns : Bool, list : Bool) -> Int {
+    let still = signals::signal(1.0)
+    let row = fn(row : view::View) {
+      row.width(100.0).height(40.0).shrink(0.0).ground(0x335577FFL)
+      row.box(fn(mark : view::View) {
+        mark.width(10.0).height(10.0)
+        mark.box(fn(dot : view::View) { dot.width(6.0).height(6.0).ground(0xFFFFFFFFL) }) |> ignore
+        if turns { mark.alpha(fn() { still.get() * (if mark.cycle(700.0) < 2.0 { 0.8 } else { 0.9 }) }) |> ignore }
+      })
+      row.box(fn(b : view::View) { b.width(10.0).height(10.0).ground(0xFF00FFFFL) }) |> ignore
+    }
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.fill()
+        if list {
+          root.box(fn(c : view::View) {
+            c.width(120.0).height(90.0).scrolls(view::Scroll::list(), fn(held : view::View) {
+              held.as_col()
+              for _ in 0..<6 { held.box(row) }
+            })
+          })
+        } else {
+          root.box(row)
+        }
+      },
+      w=240.0,
+      h=120.0,
+      scale=1.0,
+      time=0.0,
+    )
+    t.check_looks(false)
+    let mut n = 0
+    for _ in 0..<8 {
+      t.fake.wants = true
+      t.draw()
+      if ride_kept.count > n { n = ride_kept.count }
+    }
+    t.dispose()
+    n
+  }
+  for list in [false, true] {
+    pask_check(kept(false, list) > 0, "a still mark, in a list \{list}: nothing kept")
+    pask_check(kept(true, list) == 0, "a mark going round, in a list \{list}: \{kept(true, list)} kept")
+  }
+}
