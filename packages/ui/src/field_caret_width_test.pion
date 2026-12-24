@@ -1,0 +1,380 @@
+// Unit tests for optional per-field `caret_width` on `ui::field` and `Ctx::editor`.
+
+import "collections"
+import "signals"
+import "utf16"
+import "view"
+
+fn fcw_near(a : Double, b : Double, eps~ : Double = 1.0e-4) -> Bool {
+  (a - b).abs() <= eps
+}
+
+fn fcw_caret_rects(t : Tester, color : Int64) -> Array[(Double, Double, Double, Double, Int64)] {
+  collections::arr_filter(t.drawn_rects(), fn(r) { r.4 == color })
+}
+
+fn fcw_drawn_matches(a : Array[Array[Double]], b : Array[Array[Double]]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i].length() != b[i].length() {
+      return false
+    }
+    for j in 0..<a[i].length() {
+      if a[i][j] != b[i][j] {
+        return false
+      }
+    }
+  }
+  true
+}
+
+test "caret_width: default is 2pt and non-finite or non-positive values fall back to 2pt" {
+  let color = 0x0A84FFFFL
+  let invalid = [0.0, -0.0, -1.5, 0.0 / 0.0, 1.0 / 0.0, -1.0 / 0.0]
+  let make = fn(cw : Option[Double]) -> (Array[Array[Double]], Double) {
+    let f = Field::new(text="Hello")
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.over_at((Some(20.0), Some(20.0), None, None)).width(200.0).height(36.0)
+        match cw {
+          Some(w) => field(b, f, font_size=15.0, line=20.0, max_lines=1, caret_color=color, caret_width=w, label="Input")
+          Option::None => field(b, f, font_size=15.0, line=20.0, max_lines=1, caret_color=color, label="Input")
+        }
+      })
+    }, w=260.0, h=80.0, scale=2.0)
+    f.focus()
+    f.pick(5, 5)
+    t.frame(ms=16.0)
+    let got_w = f.caret_width()
+    let rects = fcw_caret_rects(t, color)
+    debug_assert(rects.length() == 1, "expected 1 caret rect, got \{rects.length()}")
+    debug_assert(fcw_near(rects[0].2, 2.0), "expected default caret width 2.0, got \{rects[0].2}")
+    let insts = t.drawn_instances()
+    t.dispose()
+    (insts, got_w)
+  }
+  let (base_insts, base_w) = make(Option::None)
+  debug_assert(base_w == 2.0, "default Field::caret_width must be 2.0, got \{base_w}")
+  let (explicit_insts, explicit_w) = make(Some(2.0))
+  debug_assert(explicit_w == 2.0, "explicit 2.0 Field::caret_width must be 2.0, got \{explicit_w}")
+  debug_assert(fcw_drawn_matches(base_insts, explicit_insts), "explicit caret_width=2.0 must match omitted default bit-for-bit")
+  for bad in invalid {
+    let (bad_insts, bad_w) = make(Some(bad))
+    debug_assert(bad_w == 2.0, "invalid caret_width \{bad} must fall back to 2.0, got \{bad_w}")
+    debug_assert(fcw_drawn_matches(base_insts, bad_insts), "invalid caret_width \{bad} must match default bit-for-bit")
+  }
+  // Field::set_caret_width also normalizes invalid values back to 2.0.
+  let f2 = Field::new()
+  f2.set_caret_width(1.0)
+  debug_assert(f2.caret_width() == 1.0, "set_caret_width(1.0) must store 1.0")
+  for bad in invalid {
+    f2.set_caret_width(1.0)
+    f2.set_caret_width(bad)
+    debug_assert(f2.caret_width() == 2.0, "set_caret_width(\{bad}) must reset to 2.0, got \{f2.caret_width()}")
+  }
+}
+
+test "caret_width: 1pt draws 1pt wide, stays inside right edge, and scrolls single-line long text accurately" {
+  let color = 0x1155EEFFL
+  let long_text = "abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz"
+  let end_off = utf16::len(long_text)
+  let run = fn(cw : Double) -> (Double, Double, Double, Double, Double) {
+    let f = Field::new(text=long_text)
+    let box_x = 20.0
+    let box_w = 120.0
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.over_at((Some(box_x), Some(20.0), None, None)).width(box_w).height(36.0)
+        field(b, f, font_size=15.0, line=20.0, max_lines=1, caret_color=color, caret_width=cw, label="Long")
+      })
+    }, w=200.0, h=80.0, scale=2.0)
+    f.focus()
+    f.pick(end_off, end_off)
+    t.frame(ms=16.0)
+    let rects = fcw_caret_rects(t, color)
+    debug_assert(rects.length() == 1, "expected 1 caret rect at line end, got \{rects.length()}")
+    let (rx, _ry, rw, _rh, _) = rects[0]
+    let room_right = f.st.room_x + f.st.room_w
+    let sx = f.st.scroll_x
+    let tl_w = match f.st.tl {
+      Some(tl) => tl.w
+      Option::None => 0.0
+    }
+    let avail = f.st.room_w - (f.st.ox - f.st.room_x + sx) * 2.0
+    t.dispose()
+    (rx, rw, room_right, sx, tl_w - avail)
+  }
+  let (x2, w2, r2, sx2, overflow2) = run(2.0)
+  let (x1, w1, r1, sx1, overflow1) = run(1.0)
+  debug_assert(fcw_near(w2, 2.0), "2pt caret width expected 2.0, got \{w2}")
+  debug_assert(fcw_near(w1, 1.0), "1pt caret width expected 1.0, got \{w1}")
+  debug_assert(x2 + w2 <= r2 + 1.0e-4, "2pt caret clipped past right edge: \{x2} + \{w2} > \{r2}")
+  debug_assert(x1 + w1 <= r1 + 1.0e-4, "1pt caret clipped past right edge: \{x1} + \{w1} > \{r1}")
+  debug_assert(sx2 > 10.0 && sx1 > 10.0, "long single-line text must scroll horizontally")
+  debug_assert(fcw_near(sx2, overflow2 + 2.0, eps=0.05), "2pt scroll_x must reserve 2pt: sx=\{sx2}, overflow=\{overflow2}")
+  debug_assert(fcw_near(sx1, overflow1 + 1.0, eps=0.05), "1pt scroll_x must reserve 1pt: sx=\{sx1}, overflow=\{overflow1}")
+  debug_assert(fcw_near(sx2 - sx1, 1.0, eps=0.05), "scroll_x difference (2pt - 1pt) must be 1.0pt, got \{sx2 - sx1}")
+}
+
+test "caret_width: runtime switch from 2pt to 1pt takes effect immediately on the same ui::field and Ctx::editor" {
+  let color = 0x2277FFFFL
+  let f = Field::new(text="Hello world")
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.over_at((Some(16.0), Some(16.0), None, None)).width(200.0).height(36.0)
+      field(b, f, font_size=15.0, line=20.0, max_lines=1, caret_color=color, caret_width=2.0, label="Switch")
+    })
+  }, w=260.0, h=80.0, scale=2.0)
+  f.focus()
+  f.pick(5, 5)
+  t.frame(ms=16.0)
+  let r0 = fcw_caret_rects(t, color)
+  debug_assert(r0.length() == 1 && fcw_near(r0[0].2, 2.0), "initial ui::field caret width must be 2.0")
+  f.set_caret_width(1.0)
+  t.frame(ms=16.0)
+  let r1 = fcw_caret_rects(t, color)
+  debug_assert(r1.length() == 1 && fcw_near(r1[0].2, 1.0), "ui::field caret width must update immediately to 1.0, got \{r1[0].2}")
+  t.dispose()
+
+  // Same switch on immediate-mode Ctx::editor.
+  let cw = signals::signal(2.0)
+  let ef = Field::new(text="Editor text")
+  let t2 = Tester::new(fn(c : Ctx) {
+    c.editor("ed", field=ef, w=Size::Px(200.0), font_size=15.0, line=20.0, max_lines=1, plain=true, caret_color=color, caret_width=cw.get()) |> ignore
+  }, w=260.0, h=80.0, scale=2.0)
+  t2.draw()
+  ef.focus()
+  ef.pick(4, 4)
+  t2.draw()
+  let e0 = fcw_caret_rects(t2, color)
+  debug_assert(e0.length() == 1 && fcw_near(e0[0].2, 2.0), "initial Ctx::editor caret width must be 2.0")
+  cw.set(1.0)
+  t2.draw()
+  let e1 = fcw_caret_rects(t2, color)
+  debug_assert(e1.length() == 1 && fcw_near(e1[0].2, 1.0), "Ctx::editor caret width must update immediately to 1.0, got \{e1[0].2}")
+  // Invalid Ctx::editor width falls back to 2.0.
+  cw.set(0.0 / 0.0)
+  t2.draw()
+  let e2 = fcw_caret_rects(t2, color)
+  debug_assert(e2.length() == 1 && fcw_near(e2[0].2, 2.0), "NaN Ctx::editor caret width must fall back to 2.0, got \{e2[0].2}")
+  t2.dispose()
+}
+
+test "caret_width: FieldPaintCache records caret_width and invalidates when it changes" {
+  let f = Field::new(text="Cached")
+  let nid : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let t = Tester::tree(fn(root : view::View) {
+    let v = field(root, f, font_size=15.0, line=20.0, max_lines=1, caret_width=2.0, label="Cache")
+    nid.v = Some(v.id())
+  }, w=240.0, h=80.0, scale=2.0)
+  t.draw()
+  let id = match nid.v {
+    Some(x) => x
+    Option::None => panic("missing field node id")
+  }
+  let cached_w = fn() -> Double {
+    match tree_fields.get(id) {
+      Some(tf) =>
+      match tf.paint_cache {
+        Some(c) => c.caret_width
+        Option::None => -1.0
+      }
+      Option::None => -2.0
+    }
+  }
+  debug_assert(cached_w() == 2.0, "expected cached caret_width 2.0, got \{cached_w()}")
+  f.set_caret_width(1.0)
+  t.draw()
+  debug_assert(cached_w() == 1.0, "expected cache rebuilt with caret_width 1.0, got \{cached_w()}")
+  t.dispose()
+}
+
+test "caret_width: whole-pixel alignment at 1x, 2x, 3x and caret_box end clamp" {
+  let color = 0x000000FFL
+  let scales = [1.0, 2.0, 3.0]
+  for sc in scales {
+    let f = Field::new(text="Hello world")
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.over_at((Some(20.3), Some(20.0), None, None)).width(160.0).height(36.0)
+        field(b, f, font_size=15.0, line=20.0, max_lines=1, caret_color=color, caret_width=1.0, label="Snap")
+      })
+    }, w=220.0, h=80.0, scale=sc)
+    f.focus()
+    f.pick(3, 3)
+    t.frame(ms=16.0)
+    let rects = fcw_caret_rects(t, color)
+    debug_assert(rects.length() == 1, "expected 1 caret rect at scale \{sc}")
+    let (rx, _ry, rw, _rh, _) = rects[0]
+    let px_x = rx * sc
+    let px_w = rw * sc
+    debug_assert(fcw_near(px_x, px_x.round(), eps=1.0e-3), "caret x must snap to whole px at \{sc}x: px_x=\{px_x}")
+    debug_assert(fcw_near(px_w, sc, eps=1.0e-3), "1pt caret width must equal \{sc}px at \{sc}x: px_w=\{px_w}")
+    // Start of line stays >= snapped field left edge (caret_box clamps to room_x before paint_field's on_pixels).
+    f.pick(0, 0)
+    t.frame(ms=16.0)
+    let start_rects = fcw_caret_rects(t, color)
+    let snapped_left = on_pixels(f.st.room_x, sc)
+    debug_assert(start_rects.length() == 1 && start_rects[0].0 >= snapped_left - 1.0e-4, "line-start caret must not escape snapped left edge: got \{start_rects[0].0}, snapped=\{snapped_left}")
+    let start_px = start_rects[0].0 * sc
+    debug_assert(fcw_near(start_px, start_px.round(), eps=1.0e-3), "line-start caret x must snap to whole px at \{sc}x: \{start_px}")
+    match f.st.tl {
+      Some(tl) => {
+        let fb = FieldBox::{ id: 0, x: 20.3, y: 20.0, w: 160.0, h: 36.0, pad_l: 0.0, pad_t: 0.0, pad_r: 0.0, pad_b: 0.0, font_size: 15.0, weight: weight_regular, line_h: 20.0, wrap: false, trim: false, mono: false, centered: false, rtl: false, halo: (0.0, 0L), hint: "", shorter: no_words }
+        let (bx0, _, bw0, _) = f.st.caret_box(tl, fb, 0)
+        debug_assert(fcw_near(bx0, 20.3) && fcw_near(bw0, 1.0), "caret_box at start must clamp to fb.x=20.3 with w=1.0, got x=\{bx0}, w=\{bw0}")
+        let fb_tight = FieldBox::{ id: 0, x: f.st.ox, y: 20.0, w: tl.w, h: 36.0, pad_l: 0.0, pad_t: 0.0, pad_r: 0.0, pad_b: 0.0, font_size: 15.0, weight: weight_regular, line_h: 20.0, wrap: false, trim: false, mono: false, centered: false, rtl: false, halo: (0.0, 0L), hint: "", shorter: no_words }
+        let end_off = utf16::len("Hello world")
+        let (bx1, _, bw1, _) = f.st.caret_box(tl, fb_tight, end_off)
+        debug_assert(fcw_near(bx1 + bw1, fb_tight.x + fb_tight.w) && fcw_near(bw1, 1.0), "caret_box at end must clamp flush to right edge with w=1.0, got x=\{bx1}, w=\{bw1}")
+      }
+      Option::None => debug_assert(false, "expected text layout")
+    }
+    t.dispose()
+  }
+}
+
+test "caret_width: blink frame keeps 1pt width after switching from 2pt to 1pt" {
+  let color = 0x3366EEFFL
+  let f = Field::new(text="Blink")
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.over_at((Some(16.0), Some(16.0), None, None)).width(160.0).height(36.0)
+      field(b, f, font_size=15.0, line=20.0, max_lines=1, caret_color=color, caret_width=2.0, label="Blink")
+    })
+  }, w=220.0, h=80.0, scale=2.0)
+  f.focus()
+  f.pick(5, 5)
+  t.frame(ms=16.0)
+  f.set_caret_width(1.0)
+  t.frame(ms=16.0)
+  let r_on = fcw_caret_rects(t, color)
+  debug_assert(r_on.length() == 1 && fcw_near(r_on[0].2, 1.0), "1pt caret visible after switch")
+  // Check scene instance width directly for opacity=1 then hidden half.
+  let c = g()
+  let mut alpha_on = -1.0
+  let mut w_on = -1.0
+  for q in 0..<c.ninst {
+    let b = q * inst_size
+    if c.inst[b + 5] == 0.0f && c.inst[b + 2] <= 2.5f && c.inst[b + 3] >= 10.0f {
+      alpha_on = c.inst[b + 11].to_double()
+      w_on = c.inst[b + 2].to_double()
+    }
+  }
+  debug_assert(fcw_near(alpha_on, 1.0) && fcw_near(w_on, 1.0), "visible blink rect must be 1pt opaque, got w=\{w_on}, a=\{alpha_on}")
+  t.frame(ms=caret_blink())
+  let mut alpha_off = -1.0
+  for q in 0..<c.ninst {
+    let b = q * inst_size
+    if c.inst[b + 5] == 0.0f && c.inst[b + 2] <= 2.5f && c.inst[b + 3] >= 10.0f {
+      alpha_off = c.inst[b + 11].to_double()
+    }
+  }
+  debug_assert(fcw_near(alpha_off, 0.0), "hidden blink half must hide 1pt caret, got a=\{alpha_off}")
+  t.dispose()
+}
+
+test "caret_width: selection handles and menu anchor keep global caret_w while caret uses per-field width" {
+  let color = 0x0A84FFFFL
+  let f = Field::new(text="Hello world")
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.over_at((Some(20.0), Some(20.0), None, None)).width(200.0).height(36.0)
+      field(b, f, font_size=15.0, line=20.0, max_lines=1, caret_color=color, caret_width=1.0, label="Menu")
+    })
+  }, w=260.0, h=80.0, scale=2.0, platform=2)
+  f.focus()
+  f.pick(3, 3)
+  f.set_menu_open(true)
+  t.frame(ms=16.0)
+  let rects = fcw_caret_rects(t, color)
+  debug_assert(rects.length() == 1 && fcw_near(rects[0].2, 1.0), "drawn caret must be 1.0pt")
+  let menu_r = f.edit_menu_rect()
+  debug_assert(fcw_near(menu_r.w, caret_w), "collapsed menu anchor width stays global caret_w (\{caret_w}), got \{menu_r.w}")
+  match field_menu_now() {
+    Some(fm) => debug_assert(fcw_near(fm.w, caret_w), "field_menu_now collapsed width stays global caret_w (\{caret_w}), got \{fm.w}")
+    Option::None => debug_assert(false, "expected field_menu_now() to be Some when menu is open")
+  }
+  // Android selection handles keep global caret_w = 2.0pt anchor bars.
+  f.pick(0, 5)
+  f.set_handles_shown(true)
+  t.frame(ms=16.0)
+  let handle_bars = collections::arr_filter(fcw_caret_rects(t, color), fn(r) { r.3 >= 16.0 && r.2 <= 4.0 })
+  debug_assert(handle_bars.length() == 2, "expected 2 Android selection handle bars, got \{handle_bars.length()}")
+  for bar in handle_bars {
+    debug_assert(fcw_near(bar.2, caret_w), "Android selection handle bar width must stay global caret_w (\{caret_w}), got \{bar.2}")
+  }
+  t.dispose()
+}
+
+test "caret_width: input method rect is as wide as the caret and is told again when the width changes" {
+  let run = fn(cw : Option[Double]) -> ((Double, Double, Double, Double), String) {
+    let f = Field::new(text="Hello")
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.over_at((Some(20.0), Some(20.0), None, None)).width(200.0).height(36.0)
+        match cw {
+          Some(w) => field(b, f, font_size=15.0, line=20.0, max_lines=1, caret_width=w, label="Ime")
+          Option::None => field(b, f, font_size=15.0, line=20.0, max_lines=1, label="Ime")
+        }
+      })
+    }, w=260.0, h=80.0, scale=2.0)
+    f.focus()
+    f.pick(3, 3)
+    t.frame(ms=16.0)
+    let r = t.ime_rect()
+    let sig = g().ime_sig
+    if cw is Some(w) && w == 1.0 {
+      // The width alone changing reaches the host, and only once.
+      let told = t.fake.ime_told
+      f.set_caret_width(3.0)
+      t.frame(ms=16.0)
+      debug_assert(t.ime_rect().2 == 3.0, "runtime caret_width change must reach the input method, got \{t.ime_rect().2}")
+      debug_assert(t.fake.ime_told == told + 1, "width change must tell the host once, got \{t.fake.ime_told - told}")
+      t.frame(ms=16.0)
+      debug_assert(t.fake.ime_told == told + 1, "an unchanged width must not be told again")
+    }
+    t.dispose()
+    (r, sig)
+  }
+  let (r0, sig0) = run(Option::None)
+  let (r2, sig2) = run(Some(2.0))
+  let (r1, sig1) = run(Some(1.0))
+  debug_assert(r0.2 == 2.0, "default input method rect must stay 2.0 wide, got \{r0.2}")
+  debug_assert(r0 == r2 && sig0 == sig2, "explicit 2.0 must tell the host exactly what the default does")
+  debug_assert(r1.2 == 1.0, "1pt caret must give a 1.0 wide input method rect, got \{r1.2}")
+  debug_assert(r1.0 == r0.0 && r1.1 == r0.1 && r1.3 == r0.3, "caret_width must change only the rect's width")
+  debug_assert(sig1 != sig0, "ime_sig must follow the caret width")
+}
+
+test "caret_width: a caret thinner than a pixel draws one whole pixel inside the field" {
+  let color = 0x0A84FFFFL
+  // (words, caret offset, field width): mid-line, then at the end of words filling the field to its right edge
+  let long_text = "abcdefghijklmnopqrstuvwxyz0123456789"
+  for sc in [1.0, 1.5, 2.0, 3.0] {
+    for thin in [0.01, 0.1, 0.3] {
+      for q in [("Hello", 3, 160.0), (long_text, utf16::len(long_text), 100.0), (long_text, utf16::len(long_text), 100.4)] {
+        let (words, off, box_w) = q
+        let f = Field::new(text=words)
+        let t = Tester::tree(fn(root : view::View) {
+          root.box(fn(b : view::View) {
+            b.over_at((Some(20.0), Some(20.0), None, None)).width(box_w).height(36.0)
+            field(b, f, font_size=15.0, line=20.0, max_lines=1, caret_color=color, caret_width=thin, label="Thin")
+          })
+        }, w=220.0, h=80.0, scale=sc)
+        f.focus()
+        f.pick(off, off)
+        t.frame(ms=16.0)
+        let rects = fcw_caret_rects(t, color)
+        debug_assert(rects.length() == 1, "expected 1 caret rect for \{thin}pt at \{sc}x, got \{rects.length()}")
+        let (rx, _, rw, _, _) = rects[0]
+        debug_assert(fcw_near(rw * sc, 1.0, eps=1.0e-3), "\{thin}pt at \{sc}x must draw 1 physical px, got \{rw * sc}")
+        debug_assert(fcw_near(rx * sc, (rx * sc).round(), eps=1.0e-3), "\{thin}pt at \{sc}x must start on a whole px, got \{rx * sc}")
+        debug_assert(rx >= 20.0 - 1.0e-4 && rx + rw <= 20.0 + box_w + 1.0e-4, "\{thin}pt at \{sc}x must stay inside the field, got \{rx} + \{rw} of \{20.0 + box_w}")
+        t.dispose()
+      }
+    }
+  }
+}
