@@ -974,6 +974,7 @@ pub fn frame_offscreen(view : (Ctx) -> Unit, w : Double, h : Double, scale : Dou
   frame_moment.v = t
   frame_serial.v += 1
   frame_body(g(), w, h, scale, t)
+  native_view_hook_sites_after_frame()
   // (drawn out where a header stands for what a host keeps: as a host that keeps no groups draws it)
   g().flat_from(0)
   frame_moment.v = -1.0

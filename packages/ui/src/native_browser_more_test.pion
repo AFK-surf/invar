@@ -602,3 +602,64 @@ test "browser more: media_ask's main_frame is told only where its host says true
   debug_assert(seen.length() == 8 && seen[6] == (a, Some(true)) && seen[7] == (b, None), "tester asks")
   vs[0].close()
 }
+
+///|
+/// A page opened in a frame painted alone, by what another page asked as the frame began (a link in a new window),
+/// says where it is once that frame is over. The words that follow it stand in the frame as it was drawn, the same
+/// built whole (the Tester holds each frame so), and the next frame, asked for by what it said, draws them anew.
+test "browser more: a page opened as a frame is painted alone says where it is to the next frame" {
+  let next = signals::signal("")
+  let made : signals::Ref[Option[NativeView]] = signals::ref_new(Option::None)
+  let first = signals::ref_new(0)
+  let t = Tester::tree(fn(root : view::View) {
+    let v = NativeView::browser("https://example.com/", open_tab=fn(u, _) { next.set(u) })
+    first.v = v.id()
+    native(root, v).width(200.0).height(120.0)
+    root.show(at_once=true, fn() { next.get() != "" }, fn(b) {
+      let v = NativeView::browser(signals::untracked(fn() { next.get() }))
+      made.v = Some(v)
+      b.box(fn(w) { w.words(view::Live::By(fn() { "at " + v.page_at().0 })) })
+      native(b, v).width(200.0).height(120.0)
+    })
+  })
+  for _ in 0..<4 {
+    t.frame()
+  }
+  t.browser_follows(first.v, "https://example.com/new", new_window=true, user_gesture=true)
+  t.frame()
+  debug_assert(made.v is Some(_) && t.painted_why() != "", "opened as the frame began, painted alone: \{t.built_why()}")
+  debug_assert(t.frame_as_host(), "what it said asks for the next frame")
+  debug_assert(collections::arr_iter(t.words()).any(fn(w) { w.0 == "at https://example.com/new" }), "drawn by the next frame")
+  t.dispose()
+}
+
+///|
+/// The same in a frame drawn with no window (frame_offscreen), which no Tester's own frame goes through: what the page
+/// opened in it says is not drawn by it, is taken once it is over by what the views told the frame to call
+/// (native_view_hooks), and is drawn by the next.
+test "browser more: a page opened in a frame drawn with no window says where it is to the next frame" {
+  let next = signals::signal("")
+  let made : signals::Ref[Option[NativeView]] = signals::ref_new(Option::None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(at_once=true, fn() { next.get() != "" }, fn(b) {
+      let v = NativeView::browser(signals::untracked(fn() { next.get() }))
+      made.v = Some(v)
+      b.box(fn(w) { w.words(view::Live::By(fn() { "at " + v.page_at().0 })) })
+      native(b, v).width(200.0).height(120.0)
+    })
+  })
+  t.frame()
+  let url = "https://example.com/new"
+  let drawn = fn() {
+    frame_offscreen(g_view.v, 390.0, 844.0, 2.0, t.time()) |> ignore
+    collections::arr_iter(t.words()).any(fn(w) { w.0 == "at " + url })
+  }
+  next.set(url)
+  let first = drawn()
+  let v = match made.v { Some(v) => v; Option::None => panic("not opened") }
+  debug_assert(native_view_hooks.v is Some(_), "the views' hooks are in")
+  debug_assert(!first, "the frame it opened in was drawn without what it said")
+  debug_assert(v.page_at().0 == url, "taken once that frame was over: '\{v.page_at().0}'")
+  debug_assert(drawn(), "drawn by the next frame")
+  t.dispose()
+}
