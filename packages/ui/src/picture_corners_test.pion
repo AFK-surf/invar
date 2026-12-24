@@ -1,0 +1,160 @@
+import "paint"
+import "signals"
+import "view"
+
+// A picture's corners each its own (View::corners) are the picture's, as they are any ground's, and a tinted picture in
+// a matte (View::image_in, View::tint) is cut by its box's corners as that box's ground is, within what cuts the box.
+
+/// The pictures the last frame drew.
+fn pc_pictures(t : Tester) -> Array[Array[Double]] {
+  let out = []
+  for i in t.drawn_instances() {
+    if i[5] == 4.0 { out.push(i) }
+  }
+  out
+}
+
+/// A box holding one picture, laid in it as `build` says: its corners in every frame `want`.
+fn pc_held(label : String, checked : Bool, circular : Bool, build : (view::View) -> Unit, want : (Double, Double, Double, Double)) -> Unit {
+  let key = ck_picture()
+  let alpha = signals::signal(1.0)
+  let beside = signals::signal(10.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.circular_corners(circular).pad_all(16.0).gap(8.0)
+    root.box(fn(card : view::View) {
+      card.alpha(fn() { alpha.get() })
+      card.box(fn(shell : view::View) {
+        shell.box(fn(face : view::View) {
+          face.size(80.0, 60.0).image(Some((key, "", 0))).image_fades(false).corners(want)
+          build(face)
+        })
+      })
+    })
+    root.box(fn(b : view::View) { b.width(fn() { Some(beside.get()) }).height(10.0).ground(0x112233FFL) })
+  }, w=200.0, h=160.0)
+  t.check_looks(checked)
+  let sign = if circular { -1.0 } else { 1.0 }
+  for k in 0..<12 {
+    // (made, kept and drawn again as kept, faded, and beside a box resized)
+    if k == 6 { alpha.set(0.9) }
+    if k == 9 { beside.set(30.0) }
+    t.frame(ms=16.0)
+    let drawn = pc_pictures(t)
+    debug_assert(drawn.length() == 1, "\{label}, frame \{k}: \{drawn.length()} pictures")
+    for i in drawn {
+      let most = dmax(dmax(want.0, want.1), dmax(want.2, want.3))
+      debug_assert(i[36] == sign * want.0 && i[37] == sign * want.1 && i[38] == sign * want.2 && i[39] == sign * want.3, "\{label}, circular \{circular}, frame \{k}: its corners drawn (\{i[36]}, \{i[37]}, \{i[38]}, \{i[39]})")
+      debug_assert(i[4] == sign * most, "\{label}, circular \{circular}, frame \{k}: its roundest \{i[4]}")
+    }
+  }
+  t.dispose()
+}
+
+test "picture corners: each corner its own is a picture's, however it lies in its box" {
+  let each : (Double, Double, Double, Double) = (12.0, 0.0, 4.0, 8.0)
+  let ways : Array[(String, (view::View) -> Unit)] = [
+    ("filling it", fn(_) { }),
+    ("covering it", fn(v) { v.image_covers(true) |> ignore }),
+    ("covering it from the top", fn(v) { v.image_covers_at(Some((0.0, 0.0))) |> ignore }),
+    ("whole in it", fn(v) { v.image_contains(true) |> ignore }),
+    ("tinted", fn(v) { v.tint(0x3366AAFFL) |> ignore }),
+    ("its radius said too", fn(v) { v.radius(20.0) |> ignore }),
+    ("over a ground", fn(v) { v.ground(0xEEEEEEFFL) |> ignore }),
+    ("in a matte", fn(v) { v.image_in(Some(((8.0, 8.0, 64.0, 44.0), 0xFFFFFFFFL))) |> ignore }),
+  ]
+  for checked in [false, true] {
+    for circular in [false, true] {
+      for way in ways {
+        pc_held(way.0, checked, circular, way.1, each)
+      }
+    }
+  }
+}
+
+test "picture corners: they follow what is said, and its radius where none each is" {
+  let key = ck_picture()
+  let said : signals::Signal[Option[(Double, Double, Double, Double)]] = signals::signal(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(v : view::View) { v.size(80.0, 60.0).radius(6.0).corners(fn() { said.get() }).image(Some((key, "", 0))).image_fades(false) })
+  }, w=200.0, h=160.0)
+  for now in [None, Some((10.0, 10.0, 0.0, 0.0)), Some((0.0, 0.0, 0.0, 0.0)), None] {
+    said.set(now)
+    t.frame(ms=16.0)
+    let i = pc_pictures(t)[0]
+    let want = now.unwrap_or((6.0, 6.0, 6.0, 6.0))
+    debug_assert((i[36], i[37], i[38], i[39]) == want, "(\{want.0}, \{want.2}) said: drawn (\{i[36]}, \{i[37]}, \{i[38]}, \{i[39]})")
+  }
+  t.dispose()
+}
+
+test "picture corners: its box's edge, as round, is taken in by the picture" {
+  let key = ck_picture()
+  let t = Tester::tree(fn(root : view::View) {
+    root.pad_all(20.0)
+    root.box(fn(v : view::View) { v.size(80.0, 60.0).corners((12.0, 0.0, 4.0, 8.0)).image(Some((key, "", 0))).image_fades(false).edge((2.0, 0xDFE0E2FFL)) })
+  }, w=200.0, h=160.0, scale=2.0)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let seen = pc_pictures(t)
+  debug_assert(seen.length() == 1 && seen[0][6] == 2.0 && seen[0][36] == 12.0 && seen[0][37] == 0.0, "its edge in it: \{seen.length()}, \{seen[0][6]} wide, round \{seen[0][36]}, \{seen[0][37]}")
+  t.dispose()
+}
+
+/// A tinted picture in a matte, 40 by 40, its corners as `corners` says or `r`: every frame's rounded cut of it.
+fn pc_tinted(circular : Bool, corners : Option[(Double, Double, Double, Double)], r : Double) -> Unit {
+  let key = ck_picture()
+  let want = corners.unwrap_or((r, r, r, r))
+  let alpha = signals::signal(1.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.circular_corners(circular).pad_all(16.0)
+    root.box(fn(card : view::View) {
+      card.alpha(fn() { alpha.get() })
+      card.box(fn(shell : view::View) {
+        shell.box(fn(v : view::View) {
+          v.size(40.0, 40.0).radius(r).corners(corners).image(Some((key, "", 0))).image_fades(false).tint(0x3366AAFFL)
+          v.image_in(Some(((2.0, 2.0, 36.0, 36.0), 0xEEEEEEFFL)))
+        })
+      })
+    })
+  }, w=200.0, h=160.0)
+  let smooth = fn(c : Double) { if c <= 0.0 { 0.0 } else if circular { -1.0 } else { paint::smoothness(c, 20.0) } }
+  for k in 0..<8 {
+    if k == 5 { alpha.set(0.9) }
+    t.frame(ms=16.0)
+    let drawn = pc_pictures(t)
+    debug_assert(drawn.length() == 1, "frame \{k}: \{drawn.length()} pictures")
+    let i = drawn[0]
+    debug_assert((i[24], i[25], i[26], i[27]) == want, "circular \{circular}, frame \{k}: cut round (\{i[24]}, \{i[25]}, \{i[26]}, \{i[27]})")
+    for j, c in [want.0, want.1, want.2, want.3] {
+      debug_assert((i[28 + j] - smooth(c)).abs() < 1.0e-4, "circular \{circular}, frame \{k}, corner \{j}: cut as smooth as \{i[28 + j]}, its ground \{smooth(c)}")
+    }
+  }
+  t.dispose()
+}
+
+test "picture corners: a tinted picture in a matte is cut as smooth as its box's corners are" {
+  for circular in [false, true] {
+    pc_tinted(circular, None, 10.0)
+    pc_tinted(circular, Some((12.0, 0.0, 4.0, 8.0)), 0.0)
+  }
+}
+
+test "picture corners: a tinted picture in a matte is cut by the box it is scrolled in" {
+  for r in [0.0, 10.0] {
+    let key = ck_picture()
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(port : view::View) {
+        port.over_xy(20.0, 20.0).size(100.0, 50.0).clips(true)
+        port.box(fn(v : view::View) {
+          v.over_xy(10.0, 30.0).size(40.0, 40.0).radius(r).image(Some((key, "", 0))).image_fades(false).tint(0x3366AAFFL)
+          v.image_in(Some(((2.0, 2.0, 36.0, 36.0), 0xEEEEEEFFL)))
+        })
+      })
+    }, w=200.0, h=160.0)
+    t.frame(ms=16.0)
+    let i = pc_pictures(t)[0]
+    // (the box ends at 70, the picture at 88)
+    debug_assert(i[19] == 70.0, "round \{r}: cut at \{i[19]}, the box it is in ends at 70")
+    t.dispose()
+  }
+}
