@@ -1,0 +1,216 @@
+import "hostapi"
+import "utf16"
+import "view"
+
+// The Tester's terminal as its rows change (fake_terminal.pion), held to what libghostty-vt does.
+
+///|
+fn ft_with(rows : Int, run : (hostapi::Terminal) -> Unit) -> Unit {
+  let t = Tester::tree(fn(_r : view::View) { () })
+  guard hostapi::Terminal::open(20, rows) is Some(term) else { panic("no terminal opened") }
+  run(term)
+  term.close()
+  t.dispose()
+}
+
+///|
+fn ft_write(term : hostapi::Terminal, s : String) -> Unit {
+  term.write(utf16::encode_utf8(s))
+}
+
+///|
+/// `n` lines, `1` to `n`, then a prompt the cursor is left on.
+fn ft_lines(term : hostapi::Terminal, n : Int) -> Unit {
+  for i in 1..=n {
+    ft_write(term, i.to_string() + "\r\n")
+  }
+  ft_write(term, "$ ask")
+}
+
+///|
+/// The cursor is seen on the line reading `line`, on row `row`, under `top`, the first line shown.
+fn ft_at(term : hostapi::Terminal, what : String, line : String, row : Int, top : String) -> Unit {
+  let b = term.frame(full=true)
+  let shown = (b[11].to_int() & 1) != 0
+  let cy = b[8].to_int() + b[9].to_int() * 256
+  let lines = term.text().split("\n")
+  let on = if cy < lines.length() { lines[cy] } else { "" }
+  if !shown || on != line || cy != row || lines[0] != top {
+    panic("\{what}: cursor shown=\{shown} on row \{cy}, \"\{on}\", under \"\{lines[0]}\"; expected row \{row}, \"\{line}\", under \"\{top}\"")
+  }
+}
+
+///|
+test "a terminal made shorter: blank rows under the cursor go before a line scrolls off" {
+  ft_with(10, fn(term) {
+    ft_lines(term, 6)
+    ft_at(term, "ten rows", "$ ask", 6, "1")
+    term.resize(20, 8)
+    ft_at(term, "eight rows", "$ ask", 6, "1")
+    // (and at once, the row after it taking what is left to give)
+    term.resize(20, 4)
+    ft_at(term, "four rows", "$ ask", 3, "4")
+  })
+}
+
+///|
+test "a terminal full to its foot made shorter keeps the cursor on its line" {
+  ft_with(6, fn(term) {
+    ft_lines(term, 9)
+    ft_at(term, "six rows", "$ ask", 5, "5")
+    term.resize(20, 4)
+    ft_at(term, "four rows", "$ ask", 3, "7")
+    term.resize(20, 3)
+    ft_at(term, "three rows", "$ ask", 2, "8")
+  })
+}
+
+///|
+test "a terminal made taller: lines scrolled off come back only while the cursor is on the last row" {
+  ft_with(4, fn(term) {
+    ft_lines(term, 9)
+    term.resize(20, 6)
+    ft_at(term, "cursor on the last row", "$ ask", 5, "5")
+    term.resize(20, 12)
+    ft_at(term, "more rows than lines", "$ ask", 9, "1")
+  })
+  ft_with(4, fn(term) {
+    ft_lines(term, 9)
+    ft_write(term, "\u{1b}[2;1H")
+    ft_at(term, "cursor moved up", "8", 1, "7")
+    term.resize(20, 6)
+    ft_at(term, "cursor over the last row", "8", 1, "7")
+  })
+}
+
+///|
+test "a terminal's other screen made shorter keeps its cursor's line, and the main screen's for when it ends" {
+  ft_with(6, fn(term) {
+    ft_lines(term, 9)
+    ft_write(term, "\u{1b}[?1049h\u{1b}[Ha\r\nb\r\nc\r\nd\r\ne\r\nf")
+    ft_at(term, "the other screen", "f", 5, "a")
+    term.resize(20, 4)
+    ft_at(term, "the other screen, four rows", "f", 3, "c")
+    term.resize(20, 5)
+    ft_at(term, "the other screen, five rows", "f", 3, "c")
+    ft_write(term, "\u{1b}[?1049l")
+    ft_at(term, "the main screen again", "$ ask", 4, "6")
+  })
+}
+
+///|
+test "a terminal scrolled up keeps the lines it shows as its rows change" {
+  ft_with(4, fn(term) {
+    ft_lines(term, 9)
+    term.scroll(0, -5)
+    let top = fn() -> String { term.text().split("\n")[0] }
+    let was = top()
+    if was != "2" { panic("scrolled up to \{was}, expected 2") }
+    for rows in [3, 5, 4] {
+      term.resize(20, rows)
+      if top() != was { panic("\{rows} rows: \{top()} at the top, expected \{was}") }
+    }
+  })
+}
+
+///|
+test "a terminal's other screen made shorter keeps the text selected" {
+  // (the kind and rows of the selection, then what it reads once the top two of six rows are gone)
+  let cases = [
+    ("a line", 3, 4, 4, "e5"),
+    ("a drag from a line gone", 1, 1, 3, "c3\nd4"),
+    ("a line gone, its ends at the top left", 3, 0, 0, "c"),
+  ]
+  for c in cases {
+    let (what, kind, from, to, want) = c
+    ft_with(6, fn(term) {
+      ft_write(term, "\u{1b}[?1049ha1\r\nb2\r\nc3\r\nd4\r\ne5\r\nf6")
+      term.select(kind, 0, from, 19, to) |> ignore
+      term.resize(20, 4)
+      let got = term.text(selection_only=true)
+      if got != want { panic("\{what}: selected \"\{got}\", expected \"\{want}\"") }
+    })
+  }
+}
+
+///|
+/// The number at `at` of a frame's header, two bytes.
+fn ft_u16(frame : Bytes, at : Int) -> Int {
+  frame[at].to_int() + frame[at + 1].to_int() * 256
+}
+
+///|
+test "a terminal's other screen draws what is written after a resize in the next partial frame" {
+  ft_with(4, fn(term) {
+    ft_lines(term, 9)
+    ft_write(term, "\u{1b}[?1049h")
+    term.resize(20, 3)
+    term.frame(full=true) |> ignore
+    ft_write(term, "X")
+    let b = term.frame(full=false)
+    let (dirty, rows) = (b[1].to_int(), ft_u16(b, 36))
+    if dirty != 1 || rows != 1 { panic("dirty \{dirty} with \{rows} rows, expected 1 with 1") }
+    let y = ft_u16(b, 42)
+    if y != 0 { panic("row \{y} drawn, expected 0") }
+  })
+}
+
+///|
+test "a terminal resized over and over keeps its history's limit, and the lines shown and selected" {
+  ft_with(4, fn(term) {
+    ft_lines(term, 4010)
+    term.scroll(0, -5)
+    term.select(3, 0, 1, 0, 1) |> ignore
+    let shown = term.text()
+    let selected = term.text(selection_only=true)
+    for _ in 0..<5 {
+      // (text on the last row, the cursor over it: a row scrolls off, then a blank one is added)
+      ft_write(term, "\u{1b}[4;1Hx\u{1b}[1;1H")
+      term.resize(20, 3)
+      term.resize(20, 4)
+    }
+    let total = ft_u16(term.frame(full=true), 24)
+    if total != 4000 { panic("\{total} rows kept, expected 4000") }
+    if term.text() != shown { panic("shows \"\{term.text()}\", expected \"\{shown}\"") }
+    let now = term.text(selection_only=true)
+    if now != selected { panic("selected \"\{now}\", expected \"\{selected}\"") }
+  })
+}
+
+///|
+test "a terminal made narrower drops a wide character cut in two" {
+  ft_with(4, fn(term) {
+    ft_write(term, "top\u{1b}[4;3H中\u{1b}[H")
+    term.resize(3, 3)
+    ft_at(term, "three columns", "top", 0, "top")
+  })
+}
+
+///|
+test "a terminal made narrower brings the columns kept within it" {
+  // (made as wide again after: a column past the narrow edge would show)
+  let narrowed = fn(term : hostapi::Terminal) {
+    term.resize(4, 4)
+    term.resize(20, 4)
+  }
+  ft_with(4, fn(term) {
+    ft_write(term, "abcdefgh\u{1b}[?1049h")
+    narrowed(term)
+    ft_write(term, "\u{1b}[?1049l")
+    let x = ft_u16(term.frame(full=true), 6)
+    if x != 3 { panic("the main screen's cursor on column \{x}, expected 3") }
+  })
+  let selects = fn(what : String, from : (hostapi::Terminal) -> Unit, then : (hostapi::Terminal) -> Unit, want : String) {
+    ft_with(4, fn(term) {
+      ft_write(term, "abcdefgh")
+      from(term)
+      narrowed(term)
+      ft_write(term, "\u{1b}[Habcdefgh")
+      then(term)
+      let got = term.text(selection_only=true)
+      if got != want { panic("\{what}: selected \"\{got}\", expected \"\{want}\"") }
+    })
+  }
+  selects("a line", fn(term) { term.select(3, 0, 0, 0, 0) |> ignore }, fn(_) { }, "abcd")
+  selects("a drag going on", fn(term) { term.select(1, 8, 0, 8, 0) |> ignore }, fn(term) { term.select(1, 8, 0, 1, 0) |> ignore }, "bcd")
+}
