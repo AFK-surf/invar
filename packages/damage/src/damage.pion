@@ -909,7 +909,7 @@ pub fn Damage::moved(
     p.cut_to(window)
     let _ = add_part(parts, p, orders=orders, limit=most_area)
   }
-  let whole_from_known = parts_area(parts) > most_area
+  let whole_from_known = parts_over(parts, most_area)
   let mut whole_sub = if whole_from_known { 3 } else { 0 }
   let was = dmg_was
   let now = dmg_now
@@ -955,9 +955,9 @@ pub fn Damage::moved(
       if u < self.prev_at.length() {
         self.prev_at[u] = -1
       }
-      if whole_sub == 0 && parts_area(parts) > most_area { whole_sub = 4 }
+      if whole_sub == 0 && parts_over(parts, most_area) { whole_sub = 4 }
       add_parts_batch(parts, more, orders, more_at, limit=most_area)
-      if whole_sub == 0 && parts_area(parts) > most_area { whole_sub = 5 }
+      if whole_sub == 0 && parts_over(parts, most_area) { whole_sub = 5 }
       self.shift_now = shift_val
       continue
     }
@@ -984,9 +984,9 @@ pub fn Damage::moved(
   }
   match was_bound {
     Some(wb) => {
-      if whole_sub == 0 && parts_area(parts) > most_area { whole_sub = 4 }
+      if whole_sub == 0 && parts_over(parts, most_area) { whole_sub = 4 }
       if self.rebound(wb, self.binds_of(prev, self.kept_seg, false), parts, orders, window, -1) {
-        if whole_sub == 0 && parts_area(parts) > most_area { whole_sub = 6 }
+        if whole_sub == 0 && parts_over(parts, most_area) { whole_sub = 6 }
         self.step_known = false
       }
     }
@@ -1005,7 +1005,7 @@ pub fn Damage::moved(
   !self.has_group_glass(false) &&
   !self.has_group_layers(false) &&
   layers_were.is_empty() {
-    if parts_area(parts) > most_area {
+    if parts_over(parts, most_area) {
       self.whole_sub = if whole_sub != 0 { whole_sub } else { 4 }
       self.why = 5
       self.step_known = false
@@ -1036,9 +1036,9 @@ pub fn Damage::moved(
     groups.push(br)
     spans.push(spans_were[i])
   }
-  let whole_before_capture = parts_area(parts) > most_area
+  let whole_before_capture = parts_over(parts, most_area)
   self.close_captures(parts, orders, groups, spans, window)
-  if parts_area(parts) > most_area {
+  if parts_over(parts, most_area) {
     self.whole_sub = if whole_sub != 0 { whole_sub } else if whole_before_capture { 4 } else { 8 }
     self.why = 5
     self.step_known = false
@@ -2622,7 +2622,7 @@ fn Damage::next_changed(self : Damage, inst : FixedArray[Float], count : Int, se
     let a = add_part(parts, was, orders=orders, order=order, limit=most_area)
     add_part(parts, now, orders=orders, order=order, limit=most_area) || a
   }
-  if grew && parts_area(parts) > most_area {
+  if grew && parts_over(parts, most_area) {
     self.scratch_whole = true
     if self.whole_sub == 0 { self.whole_sub = 4 }
   }
@@ -2721,7 +2721,7 @@ fn Damage::try_expanded_diff(
     if !r.empty() {
       self.step_known = false
       let grew = add_part(parts, r, orders=orders, order=emit_order, limit=most_area)
-      if grew && parts_area(parts) > most_area {
+      if grew && parts_over(parts, most_area) {
         self.scratch_whole = true
         if self.whole_sub == 0 { self.whole_sub = 4 }
       }
@@ -2880,7 +2880,7 @@ fn Damage::changed(
     let (x0, y0, x1, y1) = r
     let p = Rect::{ x0, y0, x1, y1 }
     p.cut_to(window)
-    if add_part(parts, p, orders=orders, limit=most_area) && parts_area(parts) > most_area {
+    if add_part(parts, p, orders=orders, limit=most_area) && parts_over(parts, most_area) {
       self.whole_sub = 3
       self.why = 5
       self.step_known = false
@@ -3070,7 +3070,7 @@ fn Damage::changed(
       // (a list whose rows came, went or changed, said by its rows: Damage::list_diff_try)
       self.note_rebind(prev, head, inst, head)
       self.step_known = false
-      if parts_area(parts) > most_area {
+      if parts_over(parts, most_area) {
         self.scratch_whole = true
         if self.whole_sub == 0 { self.whole_sub = 5 }
       }
@@ -3220,7 +3220,7 @@ fn Damage::changed(
       if self.step_known && !step_skipped(step_skip, shift_k) {
         self.pair_step_from(prev, shift_k, inst, shift_k, shift_diff)
       }
-      if parts_area(parts) > most_area {
+      if parts_over(parts, most_area) {
         self.scratch_whole = true
         if self.whole_sub == 0 { self.whole_sub = 5 }
       }
@@ -3229,7 +3229,7 @@ fn Damage::changed(
       // (a list moved whole as rows of it came, went or changed: said by its rows)
       self.note_rebind(prev, shift_k, inst, shift_k)
       self.step_known = false
-      if parts_area(parts) > most_area {
+      if parts_over(parts, most_area) {
         self.scratch_whole = true
         if self.whole_sub == 0 { self.whole_sub = 5 }
       }
@@ -3246,7 +3246,7 @@ fn Damage::changed(
     if self.list_diff_try(prev, seg_old, n_old, inst, seg, count, k, scale, window, parts, orders, old_changed, k, shift_ok && self.shift_now is None) {
       self.note_rebind(prev, k, inst, k)
       self.step_known = false
-      if parts_area(parts) > most_area {
+      if parts_over(parts, most_area) {
         self.scratch_whole = true
         if self.whole_sub == 0 { self.whole_sub = 5 }
       }
@@ -3279,7 +3279,7 @@ fn Damage::changed(
     let now_bound = self.binds_of(inst, seg, false)
     if self.rebound(was_bound, now_bound, parts, orders, window, if seg == seg_old { -1 } else { new_prefix }) {
       self.step_known = false
-      if parts_area(parts) > most_area {
+      if parts_over(parts, most_area) {
         self.scratch_whole = true
         if self.whole_sub == 0 { self.whole_sub = 6 }
       }
@@ -3302,7 +3302,7 @@ fn Damage::changed(
       lit.push(gr)
     }
     for gr in lit {
-      if add_part(parts, gr.within(window), orders=orders, limit=most_area) && parts_area(parts) > most_area {
+      if add_part(parts, gr.within(window), orders=orders, limit=most_area) && parts_over(parts, most_area) {
         self.scratch_whole = true
         if self.whole_sub == 0 { self.whole_sub = 7 }
         break
@@ -3408,7 +3408,7 @@ fn Damage::changed(
     }
     if groups.length() > 0 {
       self.close_captures(parts, orders, groups, spans, window)
-      if parts_area(parts) > most_area {
+      if parts_over(parts, most_area) {
         self.whole_sub = 8
         self.why = 5
         self.step_known = false
@@ -3543,6 +3543,16 @@ fn parts_area(parts : Array[Rect]) -> Double {
     area += (right - left) * length
   }
   area
+}
+
+/// Whether `parts` cover more than `most`. Their areas added up tell most of the time that they do not: they cover no
+/// more than that, however they overlap.
+fn parts_over(parts : Array[Rect], most : Double) -> Bool {
+  let mut sum = 0.0
+  for p in parts { sum += p.area() }
+  // (a sum so near `most` that the rounding of either could tell otherwise is worked out)
+  if sum < most * 0.999999 { return false }
+  parts_area(parts) > most
 }
 
 fn append_part(parts : Array[Rect], r : Rect, orders~ : Array[Int] = [], order~ : Int = 0) -> Bool {

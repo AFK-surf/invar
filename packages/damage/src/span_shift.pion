@@ -1034,7 +1034,7 @@ fn Damage::span_find_cut(
     let orders = span_more_orders
     orders.clear()
     add_parts_batch(merged, more, orders, more_at, limit=most_area)
-    if parts_area(merged) > most_area {
+    if parts_over(merged, most_area) {
       return miss
     }
   }
@@ -1072,7 +1072,7 @@ fn Damage::span_find_cut(
     self.note_rebind(prev, -1, inst, j)
   }
   add_parts_batch(parts, more, orders, more_at, limit=most_area)
-  if !self.scratch_whole && parts_area(parts) > most_area {
+  if !self.scratch_whole && parts_over(parts, most_area) {
     self.scratch_whole = true
     self.whole_sub = 5
   }

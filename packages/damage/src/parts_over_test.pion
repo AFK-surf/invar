@@ -1,0 +1,19 @@
+test "parts_over: as the area worked out says, at the limit itself too" {
+  let mut seed = 11L
+  let roll = fn(n : Int) -> Int {
+    seed = (seed * 6364136223846793005L + 1442695040888963407L)
+    (((seed >> 33) & 0x3FFFFFFFL).to_int()) % n
+  }
+  for _ in 0..<2000 {
+    let parts : Array[Rect] = []
+    for _ in 0..<(1 + roll(most_parts)) {
+      let x = roll(100).to_double() / 3.0
+      let y = roll(100).to_double() / 7.0
+      parts.push(Rect::{ x0: x, y0: y, x1: x + roll(60).to_double() / 3.0, y1: y + roll(60).to_double() / 7.0 })
+    }
+    let area = parts_area(parts)
+    for most in [area, area * 0.9999999999, area * 1.0000000001, area * 0.5, area * 1.5, 0.0] {
+      debug_assert(parts_over(parts, most) == (area > most), "\{area} over \{most}")
+    }
+  }
+}
