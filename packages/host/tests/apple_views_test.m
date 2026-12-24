@@ -3312,6 +3312,30 @@ static double page_number(MBNative *v, NSString *js) {
   for (int i = 0; i < 250 && !done; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
   return got;
 }
+static void pump_for(double s) {
+  for (double t0 = CFAbsoluteTimeGetCurrent(); CFAbsoluteTimeGetCurrent() - t0 < s;)
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+}
+// How far a page's audio clock goes from here: asked until it is 0.2 s on, 8 s at most (one just started, or started
+// again, stands a while first, longer on a slow machine). Its first reading is behind whatever the host told the page
+// before it.
+static double page_clock_goes(MBNative *v) {
+  double from = page_number(v, @"c.currentTime"), on = 0;
+  for (double t0 = CFAbsoluteTimeGetCurrent(); !(on >= 0.2) && CFAbsoluteTimeGetCurrent() - t0 < 8; pump_for(0.05))
+    on = page_number(v, @"c.currentTime") - from;
+  return on;
+}
+// How far it goes in half a second once it has stopped (two readings 0.1 s apart the same, 8 s at most for that).
+static double page_clock_rests(MBNative *v) {
+  double last = NAN, now = page_number(v, @"c.currentTime");
+  for (double t0 = CFAbsoluteTimeGetCurrent(); now != last && CFAbsoluteTimeGetCurrent() - t0 < 8;) {
+    last = now;
+    pump_for(0.1);
+    now = page_number(v, @"c.currentTime");
+  }
+  pump_for(0.5);
+  return page_number(v, @"c.currentTime") - now;
+}
 // A page's sound: out of sight with its window (minimized, hidden, the app hidden) it plays on, nothing muted, paused or
 // suspended; put away by the app, it is. (Its audio clock read, at no volume.)
 static void run_page_sound_out_of_sight(void) {
@@ -3349,16 +3373,14 @@ static void run_page_sound_out_of_sight(void) {
     if (c == APP_HIDDEN) mb_views_set_app_hidden(1);
     for (int k = 0; k < 2 && c >= PUT_AWAY; k++)
       mb_host_view_place(v[k].vid, 160 * k, 0, 160, 240, 160 * k, 0, 160 * k + 160, 240, 0, 0, 0, 0, c == BACK);
-    // (how far each page's audio clock goes in as long of the machine's)
-    double at[2], t0[2];
-    for (int k = 0; k < 2; k++) at[k] = page_number(v[k], @"c.currentTime"), t0[k] = CFAbsoluteTimeGetCurrent();
-    while (CFAbsoluteTimeGetCurrent() - t0[1] < 0.5) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    CHECK(win_visible(9) == (c != MINIMIZED && c != HIDDEN && c != APP_HIDDEN));
+    BOOL quiet = c == PUT_AWAY;
     for (int k = 0; k < 2; k++) {
-      double rate = (page_number(v[k], @"c.currentTime") - at[k]) / (CFAbsoluteTimeGetCurrent() - t0[k]);
-      fprintf(stderr, "page sound: %s, %s: clock %.2f, muted %d, suspended %d\n", kinds[k], said[c], rate,
-              v[k].effectiveMuted, v[k].mediaSuspended);
-      BOOL quiet = c == PUT_AWAY;
-      CHECK(quiet ? rate < 0.1 : rate > 0.5);
+      CHECK(v[k].effectiveMuted == quiet && v[k].mediaSuspended == quiet);
+      double t0 = CFAbsoluteTimeGetCurrent(), on = quiet ? page_clock_rests(v[k]) : page_clock_goes(v[k]);
+      fprintf(stderr, "page sound: %s, %s: clock %.2f s on in %.2f s, muted %d, suspended %d\n", kinds[k], said[c], on,
+              CFAbsoluteTimeGetCurrent() - t0, v[k].effectiveMuted, v[k].mediaSuspended);
+      CHECK(quiet ? on == 0 : on >= 0.2);
       CHECK(v[k].effectiveMuted == quiet && v[k].mediaSuspended == quiet);
     }
     if (c == MINIMIZED) [w deminiaturize:nil];
