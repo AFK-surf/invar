@@ -3700,6 +3700,11 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // (`leaves_room`). Taken first by a block come at its foot, which sets out from as tall as it is (each_by's
   // `from_of`); no more than still shows of it, going as it is scrolled off. At its foot is at its foot)
   let foot_room : signals::Signal[Double] = signals::signal_by(0.0, same=view_eq_same)
+  // (how much of it is for what was pressed: a list as tall as what it holds is never that much taller, as a plain
+  // column (View::scrolls' `press_room`), or it would show all of it with no room left to be scrolled by, and be asked
+  // for as much again each time it is laid out)
+  let foot_pressed : signals::Signal[Double] = signals::signal_by(0.0, same=view_eq_same)
+  let pressed_room = fn() { dmin(foot_pressed.get(), foot_room.get()) }
   sec_under_of.v = fn() {
     let prev = signals::start_untracked()
     let under = room_under() + s.tuck_room.get() + foot_room.get()
@@ -4065,6 +4070,12 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       tell()
     }
   }
+  // (the room under its last block for its top to be `want` down its blocks, `vh` of them showing)
+  let room_pressed = fn(all : Places[Int], want : Double, vh : Double) {
+    let room = if !from_end && want <= 0.0 { 0.0 } else { dmax(0.0, want + vh - blocks_foot(all)) }
+    foot_pressed.set(room)
+    foot_room.set(room, loc="ui/src/view/list_window.pion:4705:9")
+  }
   // Wait for layout to measure the change above the held view. Until then
   // another hold must still see the previous frame's column and anchor.
   let pin_room = fn(all : Places[Int], i : Int, off : Double, vh : Double) {
@@ -4073,7 +4084,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       keep_above(all.key(i), room_above() - want)
       want = all.top(i) + off
     }
-    foot_room.set(if !from_end && want <= 0.0 { 0.0 } else { dmax(0.0, want + vh - blocks_foot(all)) }, loc="ui/src/view/list_window.pion:4705:9")
+    room_pressed(all, want, vh)
   }
   s.pressed_said = fn(v, explicit) {
     // (the block it is in, made here, and what lies over it there: none, nothing held)
@@ -7025,7 +7036,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     let shows = fn() {
       match h {
         Some((Some(exact), _)) => Some(exact)
-        Some((None, most)) => Some(dmin(whole_now(), most))
+        Some((None, most)) => Some(dmin(whole_now() - signals::untracked(pressed_room), most))
         Option::None => Option::None
       }
     }
@@ -7590,7 +7601,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         if keeps_foot_room {
           clear_foot_hold()
         }
-        foot_room.set(if !from_end && target_x <= 0.0 { 0.0 } else { dmax(0.0, target_x + vh - blocks_foot(all)) }, loc="ui/src/view/list_window.pion:4692:9")
+        room_pressed(all, target_x, vh)
       } else if !asked &&
       pin.v is Some((k, below, over, was)) &&
       !(pin_foot.v && pin_opens.v) &&
@@ -8191,6 +8202,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       if left < foot_room.untracked() {
         foot_room.set(left, loc="ui/src/view/list_window.pion:4952:9")
       }
+      foot_pressed.set(signals::untracked(pressed_room))
       if keeps_foot_room && foot_hold_whole.v > 0.0 && top + vh < foot_hold_whole.v - 0.5 {
         let trimmed = dmax(0.0, top + vh)
         if trimmed <= bf + 0.000001 {
@@ -8547,7 +8559,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         pressed_holds = true
         section_pin_top = Some(target_x)
         pin_x.v = target_x
-        foot_room.set(if !from_end && target_x <= 0.0 { 0.0 } else { dmax(0.0, target_x + vh - blocks_foot(all)) }, loc="ui/src/view/list_window.pion:4692:9")
+        room_pressed(all, target_x, vh)
       } else if !asked &&
       pin.v is Some((k, below, over, was)) &&
       !(pin_foot.v && pin_opens.v) &&
@@ -8939,7 +8951,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
     }
   }
-  s.whole = Some(whole_now)
+  s.whole = Some((whole_now, pressed_room))
   let start_foot_release = fn(imm : Bool) {
     guard keeps_foot_room else { return }
     guard !(pin.v is Some(_)) && !section_pin_active.v else { return }
