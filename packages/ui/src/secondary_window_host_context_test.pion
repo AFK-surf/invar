@@ -1,0 +1,210 @@
+// App-wide state notifications (WM_SHOWWINDOW / WM_ACTIVATE / WM_ACTIVATEAPP on Windows, or
+// set_window_title_of before the first frame) run while the host still has window 0 active.
+// Visiting secondary windows whose trees have not been built yet must not eagerly build them
+// under window 0's host context, or host-active-window calls in the secondary builder (such as
+// hostapi::set_window_backdrop) land on window 0 instead of the secondary window.
+
+import "hostapi"
+import "signals"
+import "view"
+
+test "secondary window tree waits for its own host frame across app_state and title updates" {
+  let built_count = signals::ref_new(0)
+  let built_host_wid = signals::ref_new(-1)
+  let backdrop_ok = signals::ref_new(false)
+  let t = Tester::tree(
+    fn(root : view::View) { root.fill().words("main", look=view::words_plain) },
+    w=400.0,
+    h=300.0,
+    windows_beside=true,
+  )
+  t.set_window_backdrop_supported(true)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      built_count.v = built_count.v + 1
+      built_host_wid.v = hostapi::window_current()
+      backdrop_ok.v = hostapi::set_window_backdrop(hostapi::WindowBackdrop::Acrylic)
+      root.fill().words("settings", look=view::words_plain)
+    }
+  })
+  t.draw()
+
+  // Open secondary window while host is still on window 0.
+  t.fake.window_at = 0
+  let wid = window_open_here("settings")
+  debug_assert(wid > 0, "secondary window opens")
+  debug_assert(built_count.v == 0, "opening does not build before first frame")
+
+  // Simulate WM_SHOWWINDOW / WM_ACTIVATE / WM_ACTIVATEAPP state churn + early title set while host is on window 0.
+  set_window_title_of(wid, "Settings")
+  on_app_state(1)
+  on_app_state(3)
+  debug_assert(built_count.v == 0, "on_app_state and set_window_title_of must not eagerly build secondary tree under window 0")
+  debug_assert(!hostapi::window_backdrop_active(0), "window 0 must not receive secondary window's backdrop")
+  debug_assert(t.window_title(wid=wid) == "Settings", "early title update still reaches the host")
+
+  // First real frame on the secondary window builds the tree with hostapi::window_current() == wid.
+  t.draw()
+  debug_assert(built_count.v == 1, "secondary tree builds on its first frame")
+  debug_assert(built_host_wid.v == wid, "secondary tree builder sees hostapi::window_current() == wid (\{built_host_wid.v} != \{wid})")
+  debug_assert(backdrop_ok.v, "set_window_backdrop succeeds on secondary window")
+  debug_assert(!hostapi::window_backdrop_active(0), "window 0 backdrop stays inactive")
+  debug_assert(hostapi::window_backdrop_active(wid), "secondary window backdrop is active")
+
+  // Clearing an early-set title back to "" after tree creation must not be deduplicated away.
+  set_window_title_of(wid, "")
+  debug_assert(t.window_title(wid=wid) == "", "early-set title clears back to empty string after tree creation")
+
+  // Once built, subsequent app_state notifications still visit the secondary window normally.
+  on_app_state(1)
+  debug_assert(built_count.v == 1, "subsequent app_state does not rebuild tree")
+
+  window_close_here(wid)
+  t.dispose()
+}
+
+test "tree_fields_pasting skips sibling closed re-entrantly without recreating a stale slot" {
+  let wid_b_ref = signals::ref_new(0)
+  let pasted_a = signals::ref_new(0)
+  let field_a_node : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let t = Tester::tree(
+    fn(root : view::View) { root.fill().words("main", look=view::words_plain) },
+    w=400.0,
+    h=300.0,
+    windows_beside=true,
+  )
+  set_window_tree(fn(_wid : Int, what : String) {
+    fn(root : view::View) {
+      if what == "win_a" {
+        let f = Field::new(text="a")
+        root.fill().box(fn(b) {
+          let fv = field(b, f, label="WinA", files=fn(_fs) {
+            pasted_a.v = pasted_a.v + 1
+            if wid_b_ref.v > 0 {
+              window_close_here(wid_b_ref.v)
+            }
+          })
+          fv.width(200.0).height(36.0) |> ignore
+          field_a_node.v = Some(fv.id())
+        })
+        |> ignore
+      } else {
+        root.fill().words("win_b", look=view::words_plain)
+      }
+    }
+  })
+  t.draw()
+
+  let wid_a = window_open_here("win_a")
+  let wid_b = window_open_here("win_b")
+  wid_b_ref.v = wid_b
+  t.draw()
+  debug_assert(window_trees.get(wid_a) is Some(_) && window_trees.get(wid_b) is Some(_), "both windows built")
+
+  // Arm a pending clipboard file paste inside window A.
+  as_window(wid_a, fn() {
+    let fnode = match field_a_node.v { Some(id) => id; Option::None => panic("window A has field node") }
+    let target_pid = tree_said_id(fnode)
+    debug_assert(tree_said_ids.get(target_pid) is Some(_), "window A has registered tree_field")
+    match clipboard_read() {
+      Some(r) => desk_start_pasting(target_pid, r)
+      Option::None => debug_assert(false, "clipboard_read returned None")
+    }
+  })
+  t.clipboard_gives_files([("clip.txt", "hello".to_bytes())])
+  as_window(wid_a, fn() { g().frame_no = g().frame_no + 10 })
+
+  // Running tree_fields_pasting from window 0 delivers paste to A, which synchronously closes B.
+  tree_fields_pasting(view_moment())
+  debug_assert(pasted_a.v == 1, "window A received paste callback")
+  debug_assert(!windows_beside.contains(wid_b), "window B closed")
+  debug_assert(!window_slots.contains(wid_b), "closing window B re-entrantly must not recreate a gen=0 slot in window_slots")
+  debug_assert(window_trees.get(wid_b) is Option::None, "window B tree stays removed")
+
+  window_close_here(wid_a)
+  t.dispose()
+}
+
+test "tree_fields_pasting skips sibling reopened under the same wid without building gen2 early" {
+  let b_builds = signals::ref_new(0)
+  let g2_built_host = signals::ref_new(-1)
+  let g2_gen_ref = signals::ref_new(0)
+  let pasted_a = signals::ref_new(0)
+  let field_a_node : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let t = Tester::tree(
+    fn(root : view::View) { root.fill().words("main", look=view::words_plain) },
+    w=400.0,
+    h=300.0,
+    windows_beside=true,
+  )
+  hostapi::host().embed_attach = Some(fn(_p, _clear) { 41 })
+  set_window_tree(fn(_wid : Int, what : String) {
+    fn(root : view::View) {
+      if what == "win_a" {
+        let f = Field::new(text="a")
+        root.fill().box(fn(b) {
+          let fv = field(b, f, label="WinA", files=fn(_fs) {
+            pasted_a.v = pasted_a.v + 1
+            embed_detach(41)
+            let reopened = embed_attach(ptr_null(), "win_b_g2")
+            debug_assert(reopened == 41, "reopened reused wid 41")
+            g2_gen_ref.v = match window_live_gen.get(41) {
+              Some(g) => g
+              Option::None => 0
+            }
+          })
+          fv.width(200.0).height(36.0) |> ignore
+          field_a_node.v = Some(fv.id())
+        })
+        |> ignore
+      } else {
+        b_builds.v = b_builds.v + 1
+        if what == "win_b_g2" {
+          g2_built_host.v = hostapi::window_current()
+        }
+        root.fill().words(what, look=view::words_plain)
+      }
+    }
+  })
+  t.draw()
+
+  let wid_a = window_open_here("win_a")
+  let wid_b = embed_attach(ptr_null(), "win_b_g1")
+  debug_assert(wid_b == 41, "embedded wid 41 opened")
+  let g1_gen = match window_live_gen.get(41) {
+    Some(g) => g
+    Option::None => 0
+  }
+  t.draw()
+  debug_assert(window_frame(41, 320.0, 240.0, 2.0, 10.0), "gen1 drew")
+  debug_assert(b_builds.v == 1 && window_trees.get(41) is Some(_), "gen1 built")
+
+  as_window(wid_a, fn() {
+    let fnode = match field_a_node.v { Some(id) => id; Option::None => panic("window A has field node") }
+    let target_pid = tree_said_id(fnode)
+    debug_assert(tree_said_ids.get(target_pid) is Some(_), "window A has registered tree_field")
+    match clipboard_read() {
+      Some(r) => desk_start_pasting(target_pid, r)
+      Option::None => debug_assert(false, "clipboard_read returned None")
+    }
+  })
+  t.clipboard_gives_files([("clip.txt", "hello".to_bytes())])
+  as_window(wid_a, fn() { g().frame_no = g().frame_no + 10 })
+
+  // Deliver paste from window 0: A detaches wid 41 (gen1) and reopens wid 41 (gen2) unbuilt.
+  t.fake.window_at = 0
+  tree_fields_pasting(view_moment())
+  debug_assert(pasted_a.v == 1, "window A paste fired")
+  debug_assert(g2_gen_ref.v > g1_gen, "gen2 has a newer generation")
+  debug_assert(b_builds.v == 1, "reopened gen2 must not be eagerly built during stale paste loop")
+  debug_assert(window_trees.get(41) is Option::None, "gen2 tree remains unbuilt until its own frame")
+
+  // Gen2 builds under its own host context on its own frame.
+  t.fake.window_at = 41
+  debug_assert(window_frame(41, 320.0, 240.0, 2.0, 20.0), "gen2 drew on its own frame")
+  debug_assert(b_builds.v == 2 && g2_built_host.v == 41, "gen2 built with hostapi::window_current() == 41")
+
+  embed_detach(41)
+  window_close_here(wid_a)
+  t.dispose()
+}

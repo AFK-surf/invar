@@ -2028,16 +2028,7 @@ fn tree_fields_pasting(now : Double) -> Unit {
   }
   check_here()
   let cur_wid = current_window_id()
-  if windows_beside.is_empty() { return }
-  let wids : Array[Int] = Array::with_capacity(windows_beside.length())
-  for i in 0..<windows_beside.slot_len() {
-    if !windows_beside.slot_live(i) { continue }
-    let wid = windows_beside.slot_key(i)
-    if wid != cur_wid { wids.push(wid) }
-  }
-  for wid in wids {
-    as_window(wid, check_here)
-  }
+  for_each_built_beside_window(cur_wid, fn(_wid) { check_here() })
 }
 
 ///|
