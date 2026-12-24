@@ -1113,6 +1113,8 @@ struct LookHeld {
   corners_said : Option[(Double, Double, Double, Double)]
   // (the lines it draws between what it lays out, View::between: drawn after its own rects, `rects` the two of them)
   between_rects : Array[paint::Rect]
+  // (what each of those lines is drawn before)
+  between_before : Array[NodeId]
   // (its own rects, View::rects: `rects` less the lines it draws between what it lays out)
   rects_said : Array[paint::Rect]
   // (the start and end of the line before it, View::line_before_inset: none, its holder's)
@@ -1122,7 +1124,7 @@ struct LookHeld {
 }
 
 ///|
-let no_look_held : LookHeld = LookHeld::{ corners: Option::None, corners_said: Option::None, between_rects: [], rects_said: [], between_inset: Option::None, joined_out: false }
+let no_look_held : LookHeld = LookHeld::{ corners: Option::None, corners_said: Option::None, between_rects: [], between_before: [], rects_said: [], between_inset: Option::None, joined_out: false }
 
 ///|
 /// What it holds of where it stands, its own corners and rects (as said) as they are where it held nothing yet.
@@ -1146,6 +1148,14 @@ fn LookExtra::between_rects(self : LookExtra) -> Array[paint::Rect] {
   match self.held {
     Some(h) => h.between_rects
     Option::None => no_look_held.between_rects
+  }
+}
+
+///|
+fn LookExtra::between_before(self : LookExtra) -> Array[NodeId] {
+  match self.held {
+    Some(h) => h.between_before
+    Option::None => no_look_held.between_before
   }
 }
 
@@ -4346,12 +4356,12 @@ fn Node::set_look_held_corners(self : Node, t : Tree, at : Int, v : Option[(Doub
 }
 
 ///|
-fn Node::set_look_between_rects(self : Node, t : Tree, at : Int, v : Array[paint::Rect]) -> Unit {
+fn Node::set_look_between_rects(self : Node, t : Tree, at : Int, v : Array[paint::Rect], before : Array[NodeId]) -> Unit {
   if !physical_equal(self.look.extra_part, default_look_extra) || v.length() > 0 {
     self.preserve_content(t, at)
     let ext = self.look_mut().extra_mut()
     let h = ext.held_of()
-    ext.held = Some(LookHeld::{ ..h, between_rects: v })
+    ext.held = Some(LookHeld::{ ..h, between_rects: v, between_before: before })
     ext.rects = if v.is_empty() { h.rects_said } else { rects_with(h.rects_said, v) }
   }
 }

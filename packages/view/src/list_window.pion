@@ -2300,7 +2300,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       Option::None => false
     })
     let raw_gap = gap_now()
-    let cur_gap = if raw_gap > 0.0 { rows_slot_on(raw_gap, g) } else { 0.0 }
+    let cur_gap = if raw_gap > 0.0 { rows_slot_on(self.tree.line_room(raw_gap), g) } else { 0.0 }
     let gap_changed = column.refills > 0 && cur_gap != column.gap
     if physical_equal(ks, column.keys) && g == column.grid && column.refills > 0 {
       let est_moved = est_redo && est_recount(column, eo, est_now, column.length(), g, cur_est)

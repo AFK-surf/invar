@@ -98,6 +98,7 @@ fn obc_ground_stats(
   r : Double,
   inner_lo : Double,
   inner_hi : Double,
+  squircle : Bool,
 ) -> (Int, Int, Int, Int) {
   let cx = x0 + w * 0.5
   let cy = y0 + h * 0.5
@@ -113,7 +114,9 @@ fn obc_ground_stats(
   let mut outer_min = 255
   for y in iy0..<iy1 {
     for x in ix0..<ix1 {
-      let sd = obc_sd_rrect(x.to_double() + 0.5 - cx, y.to_double() + 0.5 - cy, hx, hy, r)
+      let (dx, dy) = (x.to_double() + 0.5 - cx, y.to_double() + 0.5 - cy)
+      // (a corner with room about it is a squircle: from the shape drawn, half a pixel off a circle's at a radius of 36)
+      let sd = if squircle { prf_sd_rrect(dx, dy, hx, hy, r) } else { obc_sd_rrect(dx, dy, hx, hy, r) }
       let o = (y * pw + x) * 4
       let lum_w = (px_on_white[o].to_int() + px_on_white[o + 1].to_int() + px_on_white[o + 2].to_int()) / 3
       let lum_b = (px_on_black[o].to_int() + px_on_black[o + 1].to_int() + px_on_black[o + 2].to_int()) / 3
@@ -256,7 +259,8 @@ test "opaque_border_clip_inset_matrix_black_white_ground_gpu_offscreen" {
   let mut faults = ""
   for tier in tiers {
     let (sc, bw) = tier
-    let w_px = bw * sc
+    // (as wide as it is drawn: as many whole pixels as it has, one at least, ui's edge_set.pion)
+    let w_px = obc_dmax((bw * sc + 1.0e-6).floor(), 1.0)
     for ring in rings {
       let (ring_name, ring_c) = ring
       let render = fn(path : String, ground : Int64) -> Bool {
@@ -304,7 +308,7 @@ test "opaque_border_clip_inset_matrix_black_white_ground_gpu_offscreen" {
       for shape in shapes {
         let (name, x_pt, w_pt, r_pt) = shape
         // (the ring's inner edge at sd = -W and 2.5px further in)
-        let (see, see_max, bleed, bleed_min) = obc_ground_stats(px_w, px_b, pw, ph, x_pt * sc, 32.0 * sc, w_pt * sc, 48.0 * sc, r_pt * sc, -w_px - 2.5, -w_px)
+        let (see, see_max, bleed, bleed_min) = obc_ground_stats(px_w, px_b, pw, ph, x_pt * sc, 32.0 * sc, w_pt * sc, 48.0 * sc, r_pt * sc, -w_px - 2.5, -w_px, name == "card")
         let inset_on = w_px >= 1.0
         report = report + "\n  \{sc}x \{bw}pt (W=\{w_px}px) ring=\{ring_name} \{name}: see_through=\{see} (max_diff=\{see_max})" + (if ring_name == "E5E5E5" { " outer_bleed=\{bleed} (min=\{bleed_min})" } else { "" }) + (if inset_on { " [inset]" } else { "" })
         // (below 1.25px two passes of one edge cannot both be clean: what is left split between them, at most

@@ -402,7 +402,7 @@ test "image_vector_px: View::scale animation is C0-continuous at s == 1.0 with z
   t.dispose()
 }
 
-test "image_vector_px: non-square FitContain snaps odd-pixel centering while raster and ground/edge nodes stay untouched" {
+test "image_vector_px: non-square FitContain snaps odd-pixel centering; raster and ground/edge nodes are drawn on whole pixels too" {
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
       let _ = root.box(fn(col : view::View) -> Unit {
@@ -471,15 +471,15 @@ test "image_vector_px: non-square FitContain snaps odd-pixel centering while ras
   let ns_x = inst[k4[0] * inst_size].to_double() * 3.0
   let ns_y = inst[k4[0] * inst_size + 1].to_double() * 3.0
   debug_assert((ns_x - 32.0).abs() < 1.0e-3 && (ns_y - 41.0).abs() < 1.0e-3, "nonsq FitContain must snap to (32, 41)px, got (\{ns_x}, \{ns_y})")
-  // 2) Raster image untouched at 10.5pt.
+  // 2) Raster image at 10.5pt (31.5px at 3x), its box's edges set on whole pixels (edge_set.pion): 32px.
   let ras_x = inst[k4[1] * inst_size].to_double()
-  debug_assert((ras_x - 10.5).abs() < 1.0e-3, "raster image must stay unsnapped at 10.5pt, got \{ras_x}")
-  // 3) Grounded SVG untouched at 10.5pt.
+  debug_assert((ras_x - 32.0 / 3.0).abs() < 1.0e-3, "raster image at 10.5pt must be drawn at 32px, got \{ras_x}")
+  // 3) Grounded SVG at 10.5pt: with its ground, at 32px.
   let gr_x = inst[k4[2] * inst_size].to_double()
-  debug_assert((gr_x - 10.5).abs() < 1.0e-3, "SVG node with ground must stay unsnapped at 10.5pt, got \{gr_x}")
-  // 4) Bordered SVG untouched at 10.5pt.
+  debug_assert((gr_x - 32.0 / 3.0).abs() < 1.0e-3, "SVG node with ground at 10.5pt must be drawn at 32px, got \{gr_x}")
+  // 4) Bordered SVG at 10.5pt: with its edge, at 32px.
   let ed_x = inst[k4[3] * inst_size].to_double()
-  debug_assert((ed_x - 10.5).abs() < 1.0e-3, "SVG node with edge must stay unsnapped at 10.5pt, got \{ed_x}")
+  debug_assert((ed_x - 32.0 / 3.0).abs() < 1.0e-3, "SVG node with edge at 10.5pt must be drawn at 32px, got \{ed_x}")
 
   clear_vector_pictures()
   t.dispose()

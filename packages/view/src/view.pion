@@ -897,6 +897,10 @@ pub struct Tree {
   priv said_sticky_dy : collections::OrderedMap[Int, Double]
   reveals : collections::OrderedMap[Int, (Int, SpatialReveal)]
   mut rows_grid : Double
+  // (the pixels a point its lines are laid out on, and each as said, by its index and what of it: line_sizes.pion)
+  mut line_grid : Double
+  line_grid_said : signals::Signal[Double]
+  line_sizes : collections::OrderedMap[Int, (Int, Double)]
   rows_lists : Array[Int]
   thumbs : collections::OrderedMap[Int, BarThumb]
   priv mut thumb_gens : Array[Int]
@@ -1638,6 +1642,9 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     said_sticky_dy: collections::ordered_map_new(),
     reveals: collections::ordered_map_new(),
     rows_grid: 0.0,
+    line_grid: 0.0,
+    line_grid_said: signals::signal(0.0),
+    line_sizes: collections::ordered_map_new(),
     rows_lists: [],
     thumbs: collections::ordered_map_new(),
     thumb_gens: [],
@@ -3012,6 +3019,7 @@ pub fn Tree::alive(self : Tree) -> Int {
 //   kept: words_redone — a signal of the tree's own: held by what reads it, the tree's nodes' bindings let go of with them
 //   kept: face_redone — a signal of the tree's own: held by what reads it, the tree's nodes' bindings let go of with them
 //   kept: outs_said — a signal of the tree's own: held by what reads it, the tree's nodes' bindings let go of with them
+//   kept: line_grid_said — as rows_grid_said
 //   kept: rows_grid_said — a signal of the tree's own: held by what reads it, the tree's nodes' bindings let go of with them
 //   kept: hands — a signal of the tree's own: held by what reads it, the tree's nodes' bindings let go of with them
 //   kept: time — the clock it was made with (Tree::new), of whoever made it
@@ -6185,7 +6193,7 @@ pub fn Tree::repaint_node(self : Tree, id : NodeId) -> Unit {
 
 fn apply_width(tree : Tree, at : Int, w : Option[Double]) -> Unit {
   match w {
-    Some(x) => tree.nodes[at].flex.set_style_width_pt(x)
+    Some(x) => tree.nodes[at].flex.set_style_width_pt(tree.line_sized(at, x, line_of_w))
     Option::None => tree.nodes[at].flex.set_style_width_auto()
   }
   // (words as wide as said: not held to their column's width)
@@ -6211,7 +6219,7 @@ pub fn View::width(self : View, into w : Live[Option[Double]], loc~ : String = "
 
 fn apply_height(tree : Tree, at : Int, h : Option[Double]) -> Unit {
   match h {
-    Some(x) => tree.nodes[at].flex.set_style_height_pt(x)
+    Some(x) => tree.nodes[at].flex.set_style_height_pt(tree.line_sized(at, x, line_of_h))
     Option::None => tree.nodes[at].flex.set_style_height_auto()
   }
 }
@@ -6238,7 +6246,7 @@ fn apply_width_edge(tree : Tree, at : Int, w : Edge) -> Unit {
     Edge::Auto => tree.nodes[at].flex.set_style_width_auto()
     Edge::Pt(p) =>
     if p.is_finite() {
-      tree.nodes[at].flex.set_style_width_pt(p)
+      tree.nodes[at].flex.set_style_width_pt(tree.line_sized(at, p, line_of_w))
     } else {
       tree.nodes[at].flex.set_style_width_auto()
     }
@@ -6278,7 +6286,7 @@ fn apply_height_edge(tree : Tree, at : Int, h : Edge) -> Unit {
     Edge::Auto => tree.nodes[at].flex.set_style_height_auto()
     Edge::Pt(p) =>
     if p.is_finite() {
-      tree.nodes[at].flex.set_style_height_pt(p)
+      tree.nodes[at].flex.set_style_height_pt(tree.line_sized(at, p, line_of_h))
     } else {
       tree.nodes[at].flex.set_style_height_auto()
     }
@@ -6575,7 +6583,7 @@ pub fn View::keeps_held(self : View, into on : Live[Bool], loc~ : String = "") -
 
 fn apply_basis(tree : Tree, at : Int, b : Option[Double]) -> Unit {
   match b {
-    Some(x) => tree.nodes[at].flex.set_style_basis_pt(x)
+    Some(x) => tree.nodes[at].flex.set_style_basis_pt(tree.line_sized(at, x, line_of_basis))
     Option::None => tree.nodes[at].flex.set_style_basis_auto()
   }
 }
@@ -9427,6 +9435,17 @@ pub fn Tree::thumbs_now(self : Tree) -> Array[NodeId] {
 /// Whether node `id` is the thumb of one of its columns' bars (View::scroll_bar's), living.
 pub fn Tree::is_thumb(self : Tree, id : NodeId) -> Bool {
   collections::ordered_map_get_mapkey(self.thumbs, id.at) is Some(thumb) && thumb.id == id && self.nodes[id.at].is_live()
+}
+
+///|
+/// Whether node `at` (`gen` its making) is a bar's thumb or what is drawn of one, which it holds.
+pub fn Tree::draws_thumb_at(self : Tree, at : Int, gen : Int) -> Bool {
+  if self.thumbs.is_empty() || at < 0 || at >= self.nodes.length() || self.nodes[at].gen() != gen {
+    return false
+  }
+  let up = self.nodes[at].parent()
+  (at < self.thumb_gens.length() && self.thumb_gens[at] == gen) ||
+  (up >= 0 && up < self.thumb_gens.length() && self.thumb_gens[up] == self.nodes[up].gen())
 }
 
 ///|
@@ -21064,7 +21083,7 @@ fn Tree::give_way_applied(self : Tree, at : Int) -> Unit {
   match n.min_w_said() {
     Some(Some(w)) => {
       min_k = if n.interact.motion.min_w_within() { flex::LEN_WITHIN } else { flex::LEN_PT }
-      min_v = w
+      min_v = if min_k == flex::LEN_PT { self.line_sized(at, w, line_of_min_w) } else { w }
     }
     Some(Option::None) => ()
     // (along a row alone, as an old view's least of one-line words is: in a column, cut to the column's width)
