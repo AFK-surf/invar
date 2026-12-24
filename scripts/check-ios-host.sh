@@ -780,6 +780,10 @@ PY
       cc -Wall -Werror -fobjc-arc -Ipackages/host/native packages/host/tests/ios_ime_test.m \
       -framework Foundation -framework CoreGraphics -o "$OUT_DIR/ios_ime_test"
     run_t "$OUT_DIR/ios_ime_test"
+    build_one ios_pasteboard_test "$OUT_DIR/ios_pasteboard_test" \
+      cc -Wall -Wextra -Werror -fobjc-arc -Ipackages/host/native packages/host/tests/ios_pasteboard_test.m \
+      -framework Foundation -framework ImageIO -framework CoreGraphics -o "$OUT_DIR/ios_pasteboard_test"
+    run_t "$OUT_DIR/ios_pasteboard_test"
     # The weak mb_core_pushed_info default alone, then under a strong override from another translation unit.
     build_one ios_push_hook_test "$OUT_DIR/ios_push_hook_test" \
       cc -Wall -Werror -fobjc-arc -Ipackages/host/native packages/host/tests/ios_push_hook_test.m \

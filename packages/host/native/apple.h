@@ -281,6 +281,7 @@ enum {
   MB_OUTSIDE_TILT = 21,
   MB_OUTSIDE_NOTICE = 24,
   MB_OUTSIDE_MIDI = 25,
+  MB_OUTSIDE_CLIP_WRITE = 26,
 };
 void mb_host_outside(int32_t kind, int32_t id, int32_t state);
 // A frame asked for by what came from outside the app (a native view's page said something or asks its site, a
