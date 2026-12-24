@@ -1379,6 +1379,8 @@ void mb_host_window_show(void) {
 void mb_host_set_window_close(mb_window_close_fn f) { window_close_cb = f; }
 void mb_host_set_before_quit(mb_before_quit_fn f) { before_quit_cb = f; }
 
+static void win_occlusion_schedule_check(void);
+
 // After a round of frames, the compositor's beat waited for (mb_render_pace: what they presented taken by it): a window
 // held whose frame is there uncloaked, the first window once the app has shown it.
 static void held_shown_now(void) {
@@ -1392,6 +1394,7 @@ static void held_shown_now(void) {
                                            &w->paced_margin, cloak_v);
     // (uncloaked, or let go of: its clicks taken again where it takes them)
     if (uncloaked || was_through != win_slot_click_through(w)) win_hit_rects_refresh_slot(w);
+    if (uncloaked) win_occlusion_schedule_check();
     if (!w->is_overlay && mb_win_front_take_on_uncloak(uncloaked, w->closing, w->hidden_by_app, &w->front_on_uncloak)) {
       win_front_top_level(w->h);
       tell_state();
@@ -1407,6 +1410,7 @@ static void held_shown_now(void) {
                                          &w0->paced_margin, cloak_v);
   mb_win0_clear_hold_on_uncloak(w0_uncloaked, window_held, &window_to_show, &window_shown);
   if (w0_uncloaked || w0_was_through != win_slot_click_through(w0)) win_hit_rects_refresh_slot(w0);
+  if (w0_uncloaked) win_occlusion_schedule_check();
   if (w0_uncloaked && win0_held_restore_max) {
     win0_held_restore_max = 0;
     if (!w0->closing && !window_hidden && !tray_hidden) ShowWindow(hwnd, SW_SHOWMAXIMIZED);
@@ -1726,11 +1730,10 @@ static void win_sync_resign_levels(int active);
 static void win_sync_fg_event_hook(void);
 static void win_unhook_fg_event_hook(void);
 static void win_sync_occ_event_hook(void);
-static void win_unhook_occ_event_hooks(void);
+static void win_occlusion_follow(void);
 static void embed_sync_host_window_hooks(void);
 static void embed_unhook_host_windows(void);
 static void embed_owed_told(int k);
-static void win_occlusion_schedule_check(void);
 static void win_occlusion_refresh_all(void);
 static void win_occlusion_clear_immediate(WinSlot *w);
 static void secret_off(int quitting);
@@ -1820,9 +1823,10 @@ static int win_take_foreground(HWND h) {
 }
 
 static void roles_on_quit(void);
-#include "win_life.h"
 #define MB_WIN_OCCLUSION_WIN32
 #include "win_occlusion.h"
+#include "win_occlusion_watch.h"
+#include "win_life.h"
 static int post_same(UINT msg) {
   return msg == WM_APP || msg == WM_MB_POSTED || msg == WM_MB_STATE || msg == WM_MB_NETWORK || msg == WM_MB_PICKED ||
          msg == WM_MB_QUIT;
@@ -3490,7 +3494,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       }
       mb_capture_surface_closed(-1);
       win_unhook_fg_event_hook();
-      win_unhook_occ_event_hooks();
+      mb_win_occ_stop();
       win_slots[0].top_inset_px = win_slots[0].normal_top_inset_px = 0;
       win_bg_free(&win_slots[0]);
       mb_hit_rects_free(&win_slots[0].hit_rects);
@@ -5307,16 +5311,6 @@ static void win_sync_fg_event_hook(void) {
   }
 }
 
-#ifndef EVENT_OBJECT_CLOAKED
-#define EVENT_OBJECT_CLOAKED 0x8017
-#endif
-#ifndef EVENT_OBJECT_UNCLOAKED
-#define EVENT_OBJECT_UNCLOAKED 0x8018
-#endif
-
-static HWINEVENTHOOK win_occ_event_hooks[6];
-static int win_occ_check_pending = 0;
-
 static int win_slot_can_occlude(const WinSlot *w) {
   if (!w || !w->h || w->closing) return 0;
   if (looked_at_run() || w->is_embedded_texture || w->is_embedded_child || w->held) return 0;
@@ -5326,21 +5320,44 @@ static int win_slot_can_occlude(const WinSlot *w) {
   return 1;
 }
 
-static void win_occlusion_schedule_check(void) {
-  if (looked_at_run() || embed_mode || win_occ_check_pending) return;
-  HWND target = hwnd;
-  if (!target) {
-    for (int k = 0; k < MB_WINS; k++) {
-      WinSlot *s = &win_slots[k];
-      if (s->h && !s->closing && !s->is_embedded_child && !s->is_embedded_texture) {
-        target = s->h;
-        break;
-      }
-    }
+// The first, else any ordinary window: whose messages bring a look.
+static HWND win_occlusion_target(void) {
+  if (hwnd) return hwnd;
+  for (int k = 0; k < MB_WINS; k++) {
+    WinSlot *s = &win_slots[k];
+    if (s->h && !s->closing && !s->is_embedded_child && !s->is_embedded_texture) return s->h;
   }
-  if (!target) return;
-  win_occ_check_pending = 1;
-  if (!PostMessageW(target, WM_MB_OCC_CHECK, 0, 0)) win_occ_check_pending = 0;
+  return NULL;
+}
+
+// The windows the probe passes by as covers: ours that are seen through.
+static int win_occlusion_skips(HWND *skip) {
+  int n = 0;
+  for (int j = 0; j < MB_WINS; j++) {
+    if (win_slots[j].h && !win_slots[j].closing && (win_slots[j].clear || win_slots[j].backdrop != 0))
+      skip[n++] = win_slots[j].h;
+  }
+  return n;
+}
+
+// What a look saw kept for the next ones, and what brings them (win_occlusion_watch.h).
+static void win_occlusion_follow(void) {
+  MbWinOccSeenAll now = {0};
+  if (!looked_at_run() && !embed_mode) {
+    now.target = win_occlusion_target();
+    now.msg = WM_MB_OCC_CHECK;
+    for (int k = 0; k < MB_WINS; k++) {
+      const WinSlot *w = &win_slots[k];
+      if (win_slot_live(w) && win_slot_can_occlude(w)) now.wins[now.n++] = (MbWinOccSeen){w->h, w->occluded};
+    }
+    now.skip_n = win_occlusion_skips(now.skip);
+  }
+  if (mb_win_occ_follow(&now, win_render_suspended())) win_occlusion_schedule_check();
+}
+
+static void win_occlusion_schedule_check(void) {
+  if (looked_at_run() || embed_mode) return;
+  mb_win_occ_ask(win_occlusion_target(), WM_MB_OCC_CHECK);
 }
 
 static void win_occlusion_clear_immediate(WinSlot *w) {
@@ -5360,12 +5377,7 @@ static int win_occlusion_refresh_slot(int wid) {
   int next = 0;
   if (win_slot_can_occlude(w)) {
     HWND skip[MB_WINS];
-    int skip_n = 0;
-    for (int j = 0; j < MB_WINS; j++) {
-      if (win_slots[j].h && !win_slots[j].closing && (win_slots[j].clear || win_slots[j].backdrop != 0)) {
-        skip[skip_n++] = win_slots[j].h;
-      }
-    }
+    int skip_n = win_occlusion_skips(skip);
     next = mb_win_probe_hwnd_occluded_ex(w->h, skip, skip_n);
   }
   if (next == w->occluded) return 0;
@@ -5381,45 +5393,16 @@ static int win_occlusion_refresh_slot(int wid) {
 }
 
 static void win_occlusion_refresh_all(void) {
-  win_occ_check_pending = 0;
+  mb_win_occ_taken();
   int changed = 0;
   for (int k = 0; k < MB_WINS; k++) {
     if (win_occlusion_refresh_slot(k)) changed = 1;
   }
+  win_occlusion_follow();
   if (changed) tell_state();
 }
 
-static void CALLBACK win_occ_event_proc(
-    HWINEVENTHOOK hook, DWORD event, HWND hwnd_ev, LONG id_obj, LONG id_child,
-    DWORD event_thread, DWORD event_time) {
-  (void)hook;
-  (void)event;
-  (void)event_thread;
-  (void)event_time;
-  if (id_obj != OBJID_WINDOW || id_child != CHILDID_SELF || hwnd_ev == NULL) return;
-  if ((GetWindowLongW(hwnd_ev, GWL_STYLE) & WS_CHILD) != 0) return;
-  win_occlusion_schedule_check();
-}
-
-static void win_unhook_occ_event_hooks(void) {
-  for (int i = 0; i < 6; i++) {
-    if (win_occ_event_hooks[i]) {
-      UnhookWinEvent(win_occ_event_hooks[i]);
-      win_occ_event_hooks[i] = NULL;
-    }
-  }
-  win_occ_check_pending = 0;
-}
-
 static void win_sync_occ_event_hook(void) {
-  static const DWORD ranges[6][2] = {
-      {EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND},
-      {EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND},
-      {EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND},
-      {EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE},
-      {EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE},
-      {EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED},
-  };
   int need = 0;
   if (!looked_at_run() && !embed_mode) {
     for (int i = 0; i < MB_WINS; i++) {
@@ -5431,14 +5414,12 @@ static void win_sync_occ_event_hook(void) {
     }
   }
   if (need) {
-    for (int i = 0; i < 6; i++) {
-      if (!win_occ_event_hooks[i]) {
-        win_occ_event_hooks[i] = SetWinEventHook(
-            ranges[i][0], ranges[i][1], NULL, win_occ_event_proc, 0, 0, WINEVENT_OUTOFCONTEXT);
-      }
-    }
+    mb_win_occ_listen(win_occlusion_schedule_check);
+    // (a look asked of a window closed since never came)
+    mb_win_occ_taken();
+    win_occlusion_schedule_check();
   } else {
-    win_unhook_occ_event_hooks();
+    mb_win_occ_stop();
   }
 }
 

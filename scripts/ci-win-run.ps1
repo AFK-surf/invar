@@ -252,7 +252,7 @@ function Get-InvarWinTestSpecs($suite, $root, $buildDir, [switch]$SkipPass1) {
       @{ Name = 'win_logs_test'; Deps = @('small_tests_a'); EstSec = 0.1; Exe = "$binDir\small_tests_a.exe"; Args = @('win_logs_test'); Env = @{} }
       @{ Name = 'win_stepdown_test'; Deps = @('small_tests_a'); EstSec = 0.2; Exe = "$binDir\small_tests_a.exe"; Args = @('win_stepdown_test'); Env = @{}; Desktop = $true }
       @{ Name = 'win_handover_test'; Deps = @('small_tests_a'); EstSec = 0.1; Exe = "$binDir\small_tests_a.exe"; Args = @('win_handover_test'); Env = @{}; Desktop = $true }
-      @{ Name = 'win_occlusion_test'; Deps = @('small_tests_a'); EstSec = 0.1; Exe = "$binDir\small_tests_a.exe"; Args = @('win_occlusion_test'); Env = @{}; Desktop = $true }
+      @{ Name = 'win_occlusion_test'; Deps = @('small_tests_a'); EstSec = 3.0; Exe = "$binDir\small_tests_a.exe"; Args = @('win_occlusion_test'); Env = @{}; Desktop = $true }
       @{ Name = 'win_overlay_test'; Deps = @('small_tests_a'); EstSec = 0.1; Exe = "$binDir\small_tests_a.exe"; Args = @('win_overlay_test'); Env = @{}; Desktop = $true }
       @{ Name = 'win_capture_owner_test'; Deps = @('small_tests_a'); EstSec = 0.1; Exe = "$binDir\small_tests_a.exe"; Args = @('win_capture_owner_test'); Env = @{}; Desktop = $true }
       @{ Name = 'win_round_panel_test'; Deps = @('win_round_panel_test'); EstSec = 0.2; Exe = "$binDir\win_round_panel_test.exe"; Args = @(); Env = @{ INVAR_REQUIRE_ROUND_PANEL = '1' }; Desktop = $true }
