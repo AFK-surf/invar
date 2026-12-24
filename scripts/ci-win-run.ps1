@@ -256,6 +256,7 @@ function Get-InvarWinTestSpecs($suite, $root, $buildDir, [switch]$SkipPass1) {
       @{ Name = 'win_round_panel_test'; Deps = @('win_round_panel_test'); EstSec = 0.2; Exe = "$binDir\win_round_panel_test.exe"; Args = @(); Env = @{ INVAR_REQUIRE_ROUND_PANEL = '1' }; Desktop = $true }
       @{ Name = 'remote_common_test'; Deps = @('remote_common_test'); EstSec = 0.1; Exe = "$binDir\remote_common_test.exe"; Args = @(); Env = @{} }
       @{ Name = 'remote_ops_test'; Deps = @('remote_ops_test'); EstSec = 0.1; Exe = "$binDir\remote_ops_test.exe"; Args = @(); Env = @{} }
+      @{ Name = 'iv_ax_test'; Deps = @('iv_ax_test'); EstSec = 0.1; Exe = "$binDir\iv_ax_test.exe"; Args = @(); Env = @{} }
       @{ Name = 'win_film_bridge_test'; Deps = @('win_film_bridge_test'); EstSec = 0.1; Exe = "$binDir\win_film_bridge_test.exe"; Args = @(); Env = @{} }
       @{ Name = 'win_embed_sched_test'; Deps = @('win_embed_sched_test'); EstSec = 0.1; Exe = "$binDir\win_embed_sched_test.exe"; Args = @(); Env = @{} }
       @{ Name = 'win_capture_support_test'; Deps = @('win_capture_support_test'); EstSec = 0.1; Exe = "$binDir\win_capture_support_test.exe"; Args = @(); Env = @{} }

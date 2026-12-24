@@ -1,6 +1,7 @@
 // Minimal Windows smoke host for the compiled host_remote Pion guest DLL (remote_guest.dll).
 // Verifies configure->install, V2->V1 hook teardown, install->configure, HLSL source selection
-// (and empty-HLSL rejection with no MSL fallback), gpu3d_caps propagation, and the first import callback.
+// (and empty-HLSL rejection with no MSL fallback), gpu3d_caps propagation, the first import callback, and the widgets
+// read out (iv_remote_set_ax_active, iv_ax.h) as an embedder does, with what each frame costs either way.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdint.h>
@@ -8,6 +9,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <psapi.h>
+
+#include "iv_ax.h"
 #include "iv_remote.h"
 #include "iv_wire.h"
 
@@ -23,6 +27,11 @@ typedef iv_result (*fn_resize)(int, double, double, double);
 typedef iv_result (*fn_tick)(double);
 typedef void (*fn_retire)(const iv_gpu_lease *, int);
 typedef void (*fn_ops_report)(const uint8_t *, size_t);
+typedef void (*fn_rename)(int);
+typedef iv_result (*fn_set_input)(const iv_remote_input_v1 *);
+typedef void (*fn_ax_action)(int, const char *, size_t);
+typedef iv_result (*fn_ax_active)(int);
+typedef void (*fn_ax_counts)(iv_remote_ax_counts *);
 
 static int failed;
 #define CHECK(c)                                             \
@@ -86,6 +95,156 @@ static double now_ms(void) {
   if (!hz.QuadPart) QueryPerformanceFrequency(&hz);
   QueryPerformanceCounter(&t);
   return (double)t.QuadPart * 1000.0 / (double)hz.QuadPart;
+}
+
+static iv_ax_tree *ax_tree;
+static int ax_calls, ax_full;
+static fn_set_input ax_swap;                 // another reader takes over as this one is told
+static const iv_remote_input_v1 *ax_swap_to;
+static void on_ax_tree(void *ctx, int id, const uint8_t *bytes, size_t len) {
+  (void)ctx, (void)id;
+  ax_calls++;
+  if (ax_swap) {
+    fn_set_input swap = ax_swap;
+    ax_swap = NULL;
+    CHECK(swap(ax_swap_to) == IV_OK);
+    iv_ax_tree_clear(ax_tree);
+    return;
+  }
+  CHECK(iv_ax_tree_apply(ax_tree, bytes, len) == IV_AX_OK);
+  iv_ax_tree_changes(ax_tree, &ax_full, NULL, NULL, NULL, NULL);
+}
+
+// The first element: the button whose name changes.
+static const iv_ax_node *first_button(void) {
+  int32_t id = 0;
+  return iv_ax_tree_children(ax_tree, 0, &id, 1) ? iv_ax_tree_find(ax_tree, id) : NULL;
+}
+
+static int named(const char *want) {
+  const iv_ax_node *n = first_button();
+  return n && n->role == IV_AX_ROLE_BUTTON && !strcmp(n->label.p, want);
+}
+
+static size_t private_bytes(void) {
+  PROCESS_MEMORY_COUNTERS_EX m;
+  memset(&m, 0, sizeof(m));
+  GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&m, sizeof(m));
+  return m.PrivateUsage;
+}
+
+static int smoke_reader(HMODULE mod, fn_attach attach, fn_detach detach, fn_resize resize, fn_tick tick,
+                        fn_retire retire) {
+  fn_rename rename_button = (fn_rename)GetProcAddress(mod, "remote_smoke_reader_rename");
+  fn_int_void presses = (fn_int_void)GetProcAddress(mod, "remote_smoke_reader_presses");
+  fn_set_input set_input = (fn_set_input)GetProcAddress(mod, "iv_remote_set_input_callbacks");
+  fn_ax_action ax_action = (fn_ax_action)GetProcAddress(mod, "iv_remote_input_ax_action");
+  fn_ax_active set_active = (fn_ax_active)GetProcAddress(mod, "iv_remote_set_ax_active");
+  fn_ax_counts get_counts = (fn_ax_counts)GetProcAddress(mod, "iv_remote_get_ax_counts");
+  CHECK(rename_button && presses && set_input && ax_action && set_active && get_counts);
+  if (failed) return 0;
+  iv_remote_input_v1 in = {0};
+  in.struct_size = sizeof(in);
+  in.abi_version = IV_REMOTE_INPUT_ABI_V1;
+  in.set_ax_tree = on_ax_tree;
+  CHECK(set_input(&in) == IV_OK);
+  ax_tree = iv_ax_tree_new();
+  int wid = attach(NULL, "reader", 0);
+  CHECK(wid > 0 && resize(wid, 640.0, 420.0, 1.0) == IV_OK);
+#define FRAME() (tick(now_ms()) == IV_OK ? (retire(&last_lease, IV_RELEASED), 1) : 0)
+
+  // An embedder that never says is told with the frames.
+  CHECK(FRAME() && ax_calls >= 1 && iv_ax_tree_size(ax_tree) == 302 && named("Start"));
+  double x = 0, y = 0;
+  int off = 1;
+  const iv_ax_node *button = first_button();
+  CHECK(button && iv_ax_tree_bounds(ax_tree, button->id, &x, &y, NULL, NULL, &off) && x == 10 && y == 10 && !off);
+  rename_button(1);
+  CHECK(FRAME() && named("Name 1"));
+
+  // Inactive: frames tell nothing and look for nothing, an action still presses.
+  int32_t widget = button ? first_button()->widget : 0;
+  iv_remote_ax_counts had, now;
+  CHECK(set_active(0) == IV_OK);
+  get_counts(&had);
+  ax_calls = 0;
+  iv_ax_tree_clear(ax_tree);
+  rename_button(2);
+  CHECK(FRAME());
+  char press[96];
+  size_t press_len = iv_ax_action_json(press, sizeof(press), wid, widget, IV_AX_ACTIVATE, NULL, 0);
+  ax_action(wid, press, press_len);
+  CHECK(FRAME() && presses() == 1);
+  get_counts(&now);
+  CHECK(ax_calls == 0 && now.active == 0 && !memcmp(&had, &now, sizeof(now)));
+
+  // Active: all of it before the call returns, as the last frame left it.
+  CHECK(set_active(1) == IV_OK && ax_calls == 1 && ax_full && iv_ax_tree_size(ax_tree) == 302 && named("Name 2"));
+  // On and off with no frame between, or one: told whole each time, and nothing piles up.
+  size_t before = 0;
+  for (int i = 0; i < 600; i++) {
+    if (i == 100) before = private_bytes();
+    CHECK(set_active(0) == IV_OK);
+    iv_ax_tree_clear(ax_tree);
+    ax_calls = 0;
+    CHECK(set_active(1) == IV_OK && ax_calls == 1 && ax_full && iv_ax_tree_size(ax_tree) == 302);
+    if (i % 3 == 0) {
+      rename_button(i);
+      CHECK(FRAME());
+    }
+    if (failed) break;
+  }
+  size_t after = private_bytes();
+  printf("remote_smoke_win: 500 more times on and off, private bytes %zu -> %zu KB\n", before / 1024, after / 1024);
+  CHECK(after < before + 4 * 1024 * 1024);
+
+  // A reader that goes and another that comes, in any order with the switch and with no frame between, or from within
+  // one: it starts from nothing, and is told all of it.
+#define TOLD_WHOLE(want) (ax_calls == 1 && ax_full && iv_ax_tree_size(ax_tree) == 302 && named(want))
+#define FRESH() (iv_ax_tree_clear(ax_tree), ax_calls = 0, ax_full = 0)
+  rename_button(5000);
+  CHECK(FRAME() && FRAME() && named("Name 5000"));
+  CHECK(set_input(NULL) == IV_OK && set_active(0) == IV_OK);
+  FRESH();
+  CHECK(set_input(&in) == IV_OK && ax_calls == 0 && set_active(1) == IV_OK && TOLD_WHOLE("Name 5000"));
+  CHECK(set_input(NULL) == IV_OK && set_active(0) == IV_OK && set_active(1) == IV_OK);
+  FRESH();
+  CHECK(set_input(&in) == IV_OK && TOLD_WHOLE("Name 5000"));
+  CHECK(FRAME() && FRAME() && set_input(NULL) == IV_OK);
+  FRESH();
+  CHECK(set_input(&in) == IV_OK && TOLD_WHOLE("Name 5000"));
+  iv_remote_input_v1 other = in;
+  other.context = &other;
+  CHECK(FRAME() && FRAME());
+  ax_swap = set_input;
+  ax_swap_to = &other;
+  rename_button(5001);
+  CHECK(FRAME() && !ax_swap);
+  FRESH();
+  CHECK(FRAME() && TOLD_WHOLE("Name 5001"));
+#undef TOLD_WHOLE
+#undef FRESH
+
+  // What a frame that changes one name costs, read out or not (the best of five hundreds each).
+  double best[2] = {1e9, 1e9};
+  for (int round = 0; round < 10; round++) {
+    int active = round % 2;
+    CHECK(set_active(active) == IV_OK && FRAME());
+    double t0 = now_ms();
+    for (int i = 0; i < 100; i++) {
+      rename_button(1000 + i);
+      CHECK(FRAME());
+    }
+    double each = (now_ms() - t0) / 100;
+    if (each < best[active]) best[active] = each;
+  }
+  printf("remote_smoke_win: a frame of 301 widgets, one renamed: %.4f ms read by nothing, %.4f ms read out\n", best[0],
+         best[1]);
+#undef FRAME
+  detach(wid);
+  CHECK(set_input(NULL) == IV_OK);
+  iv_ax_tree_free(ax_tree);
+  return 1;
 }
 
 int main(int argc, char **argv) {
@@ -247,6 +406,9 @@ int main(int argc, char **argv) {
   retire(&last_lease, IV_RELEASED);
 
   detach(wid);
+
+  // 7. The widgets read out
+  smoke_reader(mod, attach, detach, resize, tick, retire);
   if (failed) {
     printf("remote_smoke_win: FAILED\n");
     return 1;

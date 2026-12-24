@@ -212,6 +212,8 @@ REMOTE_COMMON = (
     "packages/host_remote/tests/remote_ops_test.c",
     "packages/host_remote/native/remote_win.cpp",
     "packages/host_remote/tests/remote_win_test.cpp",
+    "packages/host_remote/native/iv_ax.*",
+    "packages/host_remote/tests/iv_ax_test.c",
 )
 HOST_AND_EMBED = (
     "packages/host/tools/fetch-webview2.sh",
@@ -618,7 +620,7 @@ CASES = {
         "packages/film/native/film_bridge.c", "packages/film/native/film_bridge.h",
         "packages/film/tests/win_film_bridge_test.c",
         "packages/host_remote/tests/remote_common_test.c",
-        "packages/host_remote/tests/remote_ops_test.c",
+        "packages/host_remote/tests/remote_ops_test.c", "packages/host_remote/tests/iv_ax_test.c",
         "packages/host/tests/iv_win_text_remote_test.cpp",
         "packages/host_remote/tests/remote_win_test.cpp",
     ),
@@ -731,6 +733,8 @@ def self_test():
             "packages/host_remote/tests/remote_common_test.c",
             "packages/host_remote/native/remote_ops.c",
             "packages/host_remote/tests/remote_ops_test.c",
+            "packages/host_remote/native/iv_ax.c",
+            "packages/host_remote/tests/iv_ax_test.c",
             "packages/host/tests/iv_win_text_remote_test.cpp",
             "packages/host_remote/native/remote_win.cpp",
             "packages/host_remote/tests/remote_win_test.cpp",
