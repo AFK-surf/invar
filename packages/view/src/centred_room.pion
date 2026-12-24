@@ -57,21 +57,49 @@ pub fn Tree::centred_line(self : Tree, at : Int, gen : Int, out : FixedArray[Dou
   let st = n.flex.style
   guard st.justify() is .Center && st.wrap() is .NoWrap && !n.slot() else { return -1 }
   let down = lays_down(st)
-  let kids = self.laid_box_children(at)
-  guard kids.length() > 0 else { return -1 }
-  let mut lo = 0.0
-  let mut hi = 0.0
-  for i, k in kids {
-    let f = self.nodes[k].flex
-    let (a, b, auto) = margins_along(f.style, down)
-    guard auto == 0 && a == a && b == b else { return -1 }
+  // (from where the first starts to where the last ends, in `out` meanwhile: NaN with none yet)
+  out[centred_lead] = Double::from_bits(0x7ff8000000000000L)
+  guard self.centred_span(at, down, out) else { return -1 }
+  let lo = out[centred_lead]
+  guard lo == lo else { return -1 }
+  self.centred_put(at, down, lo, out[centred_long] - lo, out)
+  if down { 1 } else { 0 }
+}
+
+///|
+/// What node `at` holds in its flow, a slot's in its place, taken into where they start (`out[centred_lead]`, NaN: none
+/// yet) and end (`out[centred_long]`), their margins with them; false where a side of one is no length of its own.
+fn Tree::centred_span(self : Tree, at : Int, down : Bool, out : FixedArray[Double]) -> Bool {
+  let only = self.kid0(at)
+  let kids = self.nodes[at].kids_arr()
+  for i in 0..<(if only >= 0 { 1 } else { kids.length() }) {
+    let k = if only >= 0 { only } else { kids[i] }
+    guard k >= 0 && k < self.nodes.length() else { continue }
+    let n = self.nodes[k]
+    guard n.is_live() && !n.out() else { continue }
+    if n.slot() {
+      guard self.centred_span(k, down, out) else { return false }
+      continue
+    }
+    let f = n.flex
+    guard flex_takes_room(f) else { continue }
+    let st = f.style
+    guard (if down { st.margin_top_kind() } else { st.margin_left_kind() }) == flex::LEN_PT &&
+    (if down { st.margin_bottom_kind() } else { st.margin_right_kind() }) == flex::LEN_PT else { return false }
+    let a = if down { st.margin_top_value() } else { st.margin_left_value() }
+    let b = if down { st.margin_bottom_value() } else { st.margin_right_value() }
+    guard a == a && b == b else { return false }
     let from = (if down { f.top } else { f.left }) - a
     let to = from + a + (if down { f.height } else { f.width }) + b
-    lo = if i == 0 { from } else { dmin(lo, from) }
-    hi = if i == 0 { to } else { dmax(hi, to) }
+    if out[centred_lead] == out[centred_lead] {
+      out[centred_lead] = dmin(out[centred_lead], from)
+      out[centred_long] = dmax(out[centred_long], to)
+    } else {
+      out[centred_lead] = from
+      out[centred_long] = to
+    }
   }
-  self.centred_put(at, down, lo, hi - lo, out)
-  if down { 1 } else { 0 }
+  true
 }
 
 ///|
@@ -126,10 +154,12 @@ fn margins_along(st : flex::Style, down : Bool) -> (Double, Double, Int) {
   } else {
     (st.margin_left_kind(), st.margin_left_value(), st.margin_right_kind(), st.margin_right_value())
   }
-  let of = fn(kind : Int, v : Double) {
-    if kind == flex::LEN_PT { v } else if kind == flex::LEN_AUTO { 0.0 } else { Double::from_bits(0x7ff8000000000000L) }
-  }
-  (of(ka, a), of(kb, b), (if ka == flex::LEN_AUTO { 1 } else { 0 }) + (if kb == flex::LEN_AUTO { 1 } else { 0 }))
+  (margin_said(ka, a), margin_said(kb, b), (if ka == flex::LEN_AUTO { 1 } else { 0 }) + (if kb == flex::LEN_AUTO { 1 } else { 0 }))
+}
+
+///|
+fn margin_said(kind : Int, v : Double) -> Double {
+  if kind == flex::LEN_PT { v } else if kind == flex::LEN_AUTO { 0.0 } else { Double::from_bits(0x7ff8000000000000L) }
 }
 
 ///|
