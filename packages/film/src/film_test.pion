@@ -4643,3 +4643,14 @@ test "picture_writes_perf_sidecar_and_picture_bytes_omits_it" {
   film_check(read_back is Some(_), "written file must be readable")
   let _ = remove_file(esc_path)
 }
+
+test "film refuses a count its instances do not hold" {
+  let inst = FixedArray::make(64, 0.0f)
+  for n in [2, -1, 67108864] {
+    debug_assert(!film_draw(inst, n, 0.0, 0.0, 0.0), "film_draw refuses \{n}")
+    debug_assert(!draw_offscreen(inst, n, 0.0, 0.0, 0.0), "draw_offscreen refuses \{n}")
+    let path = film_test_tmp("count_refused.png")
+    debug_assert(!save_snapshot_inst(inst, n, 0.0, 0.0, 0.0, path), "save_snapshot_inst refuses \{n}")
+    debug_assert(read_file_bytes(path) is Option::None, "nothing written")
+  }
+}

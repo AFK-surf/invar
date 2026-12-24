@@ -81,7 +81,7 @@ pub fn film_open(path : String, w : Int, h : Int, fps : Int) -> Bool {
 }
 
 pub fn film_draw(inst : FixedArray[Float], count : Int, r : Double, g : Double, b : Double) -> Bool {
-  c_film_draw(array_data_ptr(inst), count, r, g, b) != 0
+  count >= 0 && count <= inst.length() / 64 && c_film_draw(array_data_ptr(inst), count, r, g, b) != 0
 }
 
 pub fn film_put_frame(k : Int) -> Bool {
@@ -129,6 +129,9 @@ pub fn save_snapshot_inst(
   transparent~ : Bool = false,
   async_write~ : Bool = false,
 ) -> Bool {
+  if count < 0 || count > inst.length() / 64 {
+    return false
+  }
   c_film_snapshot_inst(
     array_data_ptr(inst),
     count,

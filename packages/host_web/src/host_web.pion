@@ -778,7 +778,9 @@ pub fn web_host() -> hostapi::Host {
 
   // Text shaping & glyph atlas
   h.font_metrics = fn(size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Unit {
-    mb_web_font_metrics(size, weight, style, array_data_ptr(out))
+    if out.length() >= 6 {
+      mb_web_font_metrics(size, weight, style, array_data_ptr(out))
+    }
   }
   h.font_cap_height = Some(fn(size : Double, weight : Int, style : Int) -> Double { mb_web_font_cap_height(size, weight, style) })
   h.shape = fn(text : String, size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Int {
@@ -796,7 +798,10 @@ pub fn web_host() -> hostapi::Host {
     mb_web_text_key(str_data_ptr(text), text.length().to_int64(), size, weight, style)
   }
   h.glyph = fn(key : Int, out : FixedArray[Double]) -> Unit {
-    mb_web_glyph(key, array_data_ptr(out))
+    // (the page writes eight slots, one more than the native hosts)
+    if out.length() >= 8 {
+      mb_web_glyph(key, array_data_ptr(out))
+    }
   }
   h.glyph_put = fn(key : Int, x : Int, y : Int) -> Unit {
     mb_web_glyph_put(key, x, y)
@@ -839,11 +844,15 @@ pub fn web_host() -> hostapi::Host {
   // Presentation & WebGL2 glass
   h.groups_here = fn() { mb_web_groups_here() != 0 }
   h.group_set = fn(id : Int, inst : FixedArray[Float], moves : FixedArray[Double], n : Int) -> Unit {
-    mb_web_group_set(id, array_data_ptr(inst), array_data_ptr(moves), n)
+    if n >= 0 && n <= moves.length() && n <= inst.length() / 64 {
+      mb_web_group_set(id, array_data_ptr(inst), array_data_ptr(moves), n)
+    }
   }
   h.group_drop = fn(id : Int) -> Unit { mb_web_group_drop(id) }
   h.present = fn(buf : FixedArray[Float], count : Int, r : Double, g : Double, b : Double) -> Unit {
-    mb_web_present(array_data_ptr(buf), count, r, g, b)
+    if count >= 0 && count <= buf.length() / 64 {
+      mb_web_present(array_data_ptr(buf), count, r, g, b)
+    }
   }
   h.rn_dirty = fn(x : Double, y : Double, w : Double, h_px : Double) -> Unit {
     mb_web_dirty(x, y, w, h_px)
@@ -1066,7 +1075,9 @@ pub fn web_host() -> hostapi::Host {
     }
     mb_web_view_info(id, array_data_ptr(out))
   }
-  h.view_read_next = fn(id : Int, out : FixedArray[Double]) -> Int { mb_web_view_read_next(id, array_data_ptr(out)) }
+  h.view_read_next = fn(id : Int, out : FixedArray[Double]) -> Int {
+    if out.length() < 2 { 0 } else { mb_web_view_read_next(id, array_data_ptr(out)) }
+  }
   h.view_read_answer = fn(id : Int, req : Int, data : Bytes, total : Double, more : Bool) -> Unit {
     mb_web_view_read_answer(id, req, bytes_data_ptr(data), data.length().to_int64(), total, if more { 1 } else { 0 })
   }
@@ -1190,7 +1201,11 @@ pub fn web_host() -> hostapi::Host {
   // Pointer lock & gamepads
   h.pointer_lock = fn(on : Bool) -> Unit { mb_web_pointer_lock(if on { 1 } else { 0 }) }
   h.pointer_locked = fn() -> Bool { mb_web_pointer_locked() != 0 }
-  h.pointer_delta = fn(out : FixedArray[Double]) -> Unit { mb_web_pointer_delta(array_data_ptr(out)) }
+  h.pointer_delta = fn(out : FixedArray[Double]) -> Unit {
+    if out.length() >= 2 {
+      mb_web_pointer_delta(array_data_ptr(out))
+    }
+  }
   h.gamepads = fn(out : FixedArray[Double]) -> Int { mb_web_gamepads(array_data_ptr(out), out.length()) }
 
   // Environment, accessibility preferences, callbacks (log dispatches via invar_hostapi_call_native_log)
@@ -1236,7 +1251,7 @@ pub fn web_host() -> hostapi::Host {
     mb_web_image_load_bytes(bytes_data_ptr(data), data.length().to_int64(), max_px)
   }
   h.image_info = fn(id : Int, out : FixedArray[Double]) -> Int {
-    mb_web_image_info(id, array_data_ptr(out))
+    if out.length() < 4 { -1 } else { mb_web_image_info(id, array_data_ptr(out)) }
   }
   h.image_free = fn(id : Int) -> Unit { mb_web_image_free(id) }
   h.image_pixels = fn(id : Int, out : FixedArray[Byte]) -> Bool {
@@ -1247,7 +1262,9 @@ pub fn web_host() -> hostapi::Host {
   }
   h.pdf_pages = fn(doc : Int) -> Int { mb_web_pdf_pages(doc) }
   h.pdf_page_size = fn(doc : Int, page : Int, out : FixedArray[Double]) -> Unit {
-    mb_web_pdf_page_size(doc, page, array_data_ptr(out))
+    if out.length() >= 2 {
+      mb_web_pdf_page_size(doc, page, array_data_ptr(out))
+    }
   }
   h.pdf_page_load = fn(doc : Int, page : Int, max_px : Int) -> Int {
     mb_web_pdf_page_load(doc, page, max_px)
@@ -1308,7 +1325,7 @@ pub fn web_host_ext() -> hostapi::HostExt {
   ext.back_enabled_for = fn(wid : Int, on : Bool) -> Unit { mb_web_back_enabled_for(wid, if on { 1 } else { 0 }) }
   ext.layer_supported = fn() -> Bool { web_layer_supported() != 0 }
   ext.layer_render = fn(id : Int, phys_w : Int, phys_h : Int, scale : Double, inst : FixedArray[Float], count : Int) -> Bool {
-    if count < 0 || (count > 0 && inst.length() < count * 64) {
+    if count < 0 || count > inst.length() / 64 {
       return false
     }
     let ptr = if count == 0 { ptr_null() } else { array_data_ptr(inst) }

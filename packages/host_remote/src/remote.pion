@@ -348,7 +348,7 @@ pub fn install() -> Unit {
   ext.layer_supported = fn() { layer_supported() != 0 }
   ext.layer_render_supported = Some(fn() { layer_render_supported() != 0 })
   ext.layer_render = fn(id, pw, ph, sc, inst, count) {
-    if count < 0 || (count > 0 && inst.length() < count * 64) {
+    if count < 0 || count > inst.length() / 64 {
       false
     } else {
       layer_render(
