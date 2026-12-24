@@ -1,0 +1,82 @@
+// Most frames that move anything move it by parts of a pixel (a spring, a page sliding in, a sheet settling): nothing
+// moved by whole pixels, so there is no shift to say. Pairing every unit with what it was to find that out was most of
+// what comparing such a frame cost. So each unit's place and size alone are asked first: where none can have moved by
+// whole pixels, none is paired (Damage::span_find_cut).
+
+/// How far off a whole pixel, as a share of one, a move may be and still be told as whole: twice what shift_delta_fits
+/// allows at most.
+let span_phase_slack : Double = 2.0e-3
+
+/// Which sixteenth of a pixel `x` (pixels) lies nearest: two places whole pixels apart lie by the same one, or, where
+/// they lie between two, by the one either side of `span_phase_slack`. A place on a pixel's edge or middle lies well
+/// within its own.
+fn span_phase(x : Double) -> Int {
+  ((x - x.floor()) * 16.0 + 0.5).to_int() & 15
+}
+
+/// A unit's size and where within a pixel it lies (`px`, `py`: span_phase), as one key.
+fn span_phase_key(w : Float, h : Float, px : Int, py : Int) -> Int {
+  // (0.0 added: a size of -0.0 is one of 0.0 to span_alike)
+  let a = (w + f0).reinterpret_as_int().to_int64()
+  let b = (h + f0).reinterpret_as_int().to_int64()
+  span_hash_mix(((a ^ (b << 24)) * 0x9E3779B97F4A7C15L ^ (px * 16 + py).to_int64()) * 0xC2B2AE3D27D4EB4FL)
+}
+
+/// Whether the unit at `o` of `a` is of a kind that may move with others as one (span_can_pair's first question).
+fn span_kind_moves(a : FixedArray[Float], o : Int) -> Bool {
+  let kind = a[o + 5]
+  kind == f13 || (kind >= f0 && kind < f4_5 && a[o + 32] == f0)
+}
+
+/// Whether units of `inst` from `head` to `end_new` may be some of the kept frame's (`prev`, from `head` to `end_old`)
+/// moved by whole pixels at `scale`. False only where Damage::span_pairs finds no move at all:
+/// - a unit moved by whole pixels is as large as it was and lies as it did within a pixel, so the kept frame holds one of
+///   its size and phase (span_phase_key) somewhere else than where it now is; one it holds none for votes for nothing,
+///   nor does any three in a row it is one of (all three must have moved alike: Damage::span_gram_votes);
+/// - one alike to the bit with the kept frame's in the same place of the list votes for nothing by itself, nor do three
+///   in a row that all are.
+fn span_may_move(prev : FixedArray[Float], inst : FixedArray[Float], head : Int, end_old : Int, end_new : Int, scale : Double) -> Bool {
+  let (keys, vals, gen, stamp, mask) = own_ht_begin(end_old - head)
+  for i in head..<end_old {
+    let o = i * inst_size
+    if !span_kind_moves(prev, o) { continue }
+    let x = prev[o].to_double() * scale
+    let y = prev[o + 1].to_double() * scale
+    // (too far off to tell its phase, or nowhere: the pairs asked)
+    if !(x.abs() + y.abs() < 1.0e9) { return true }
+    let key = span_phase_key(prev[o + 2], prev[o + 3], span_phase(x), span_phase(y))
+    let at = own_ht_find(keys, gen, stamp, mask, key)
+    if gen[at] == stamp {
+      vals[at] = -1
+    } else {
+      gen[at] = stamp
+      keys[at] = key
+      vals[at] = i
+    }
+  }
+  for j in head..<end_new {
+    let o = j * inst_size
+    if !span_kind_moves(inst, o) { continue }
+    let x = inst[o].to_double() * scale
+    let y = inst[o + 1].to_double() * scale
+    if !(x.abs() + y.abs() < 1.0e9) { return true }
+    let x0 = span_phase(x - span_phase_slack)
+    let x1 = span_phase(x + span_phase_slack)
+    let y0 = span_phase(y - span_phase_slack)
+    let y1 = span_phase(y + span_phase_slack)
+    let mut met = false
+    for q in 0..<4 {
+      if met || ((q & 1) != 0 && x1 == x0) || (q >= 2 && y1 == y0) { continue }
+      let key = span_phase_key(inst[o + 2], inst[o + 3], if (q & 1) != 0 { x1 } else { x0 }, if q >= 2 { y1 } else { y0 })
+      let at = own_ht_find(keys, gen, stamp, mask, key)
+      if gen[at] == stamp {
+        // (the only one of the kept frame so sized and so placed, where it was: not moved)
+        let i = vals[at]
+        met = i < 0 || prev[i * inst_size] != inst[o] || prev[i * inst_size + 1] != inst[o + 1]
+      }
+    }
+    if !met { continue }
+    if j >= end_old || pair_diff(prev, j, inst, j) != -1 { return true }
+  }
+  false
+}

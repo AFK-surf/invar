@@ -1,7 +1,8 @@
 // Scroll benchmarks (`pionc bench packages/damage`): one `bench_loop` iteration is one frame of a phone-sized list
 // scrolled 6 points and back compared (`Damage::next` with `shift_ok`): drawn unit by unit (30 rows' headers, their
 // words loose, a turning mark in every fourth row, then a thumb and glass over its ends: Damage::span_shift_try), and
-// kept whole by one header (Damage::shift_try).
+// kept whole by one header (Damage::shift_try). And the first moved by part of a pixel, as a spring or a page sliding in
+// moves what it holds: no shift to say (span_may_move).
 
 let zs_w : Double = 390.0
 let zs_h : Double = 844.0
@@ -101,17 +102,28 @@ fn zs_frame(off : Double, turn : Double, one : Bool) -> FixedArray[Float] {
   zs_fixed(a)
 }
 
-fn zs_bench_frames(one : Bool) -> (Damage, FixedArray[Float], FixedArray[Float]) {
+/// `by`: how far the second frame is scrolled from the first, in points.
+fn zs_bench_frames(one : Bool, by~ : Double = -6.0) -> (Damage, FixedArray[Float], FixedArray[Float]) {
   let d = Damage::new()
   zs_groups(d, one)
   let a = zs_frame(-200.0, 0.0, one)
-  let b = zs_frame(-206.0, 0.5, one)
+  let b = zs_frame(-200.0 + by, 0.5, one)
   let _ = d.next(a, a.length() / inst_size, zs_w, zs_h, 3.0, 0.95, 0.95, 0.95, groups=true, shift_ok=true)
   (d, a, b)
 }
 
 bench "damage span scroll looks list" {
   let (d, a, b) = zs_bench_frames(false)
+  let mut flip = false
+  bench_loop {
+    flip = !flip
+    let f = if flip { b } else { a }
+    black_box(d.next(black_box(f), f.length() / inst_size, zs_w, zs_h, 3.0, 0.95, 0.95, 0.95, groups=true, shift_ok=true).length()) |> ignore
+  }
+}
+
+bench "damage span sprung looks list" {
+  let (d, a, b) = zs_bench_frames(false, by=-0.79)
   let mut flip = false
   bench_loop {
     flip = !flip

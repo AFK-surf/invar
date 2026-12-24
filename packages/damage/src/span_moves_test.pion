@@ -1,0 +1,169 @@
+// span_may_move asked before any pair: where it says that nothing can have moved by whole pixels, Damage::span_pairs
+// says the same; where something may have, it lets them be asked, for each reason there is; and a frame moved by parts
+// of a pixel alone is told without them.
+
+let sm_cut : (Double, Double, Double, Double) = (0.0, 0.0, 351.0, 640.0)
+
+/// Units drawn as said: (kind, x, y, w, tone), 10 high.
+fn sm_frame(us : Array[(Int, Double, Double, Double, Double)]) -> FixedArray[Float] {
+  let f = SpFrame::new()
+  for u in us {
+    let k = f.put(u.0, u.1, u.2, u.3, 10.0, u.4, sm_cut)
+    // (a header of nothing kept but itself)
+    if u.0 == 13 {
+      f.set(k, 12, 100.0 + u.4)
+      f.set(k, 14, 1.0)
+    }
+  }
+  f.done()
+}
+
+fn sm_may(a : FixedArray[Float], b : FixedArray[Float], scale : Double) -> Bool {
+  span_may_move(a, b, 0, a.length() / inst_size, b.length() / inst_size, scale)
+}
+
+/// The move the pairs say, asked as Damage::span_find_cut asks them, what they noted let go after each.
+fn sm_pairs(a : FixedArray[Float], b : FixedArray[Float], scale : Double) -> Option[(Int, Int)] {
+  let d = Damage::new()
+  let na = a.length() / inst_size
+  let nb = b.length() / inst_size
+  let exact = (1.0 / scale).to_float().to_double() * scale == 1.0
+  let ask = fn(moved : Bool) -> Option[(Int, Int)] {
+    let win = d.span_pairs(a, b, 0, na, nb, scale, exact, moved)
+    list_scratch.reset()
+    win
+  }
+  if na == nb {
+    let win = ask(false)
+    if win is Some(_) { return win }
+  }
+  ask(true)
+}
+
+test "span moves: a frame of parts of a pixel pairs nothing, one of whole pixels is asked" {
+  for scale in [1.0, 2.0, 3.0] {
+    let a = kg_frame(0.0)
+    // (a page sprung: each frame a part of a pixel further)
+    for off in [0.37, -1.21, 12.7] {
+      let b = kg_frame(off / scale)
+      debug_assert(!sm_may(a, b, scale), "\{off} pixels at \{scale}x: asked")
+      debug_assert(sm_pairs(a, b, scale) is None, "\{off} pixels at \{scale}x: moved")
+    }
+    let b = kg_frame(-9.0 / scale)
+    debug_assert(sm_may(a, b, scale), "9 pixels at \{scale}x: not asked")
+    debug_assert(sm_pairs(a, b, scale) == Some((0, -9)), "9 pixels at \{scale}x: not moved")
+  }
+  // (nothing moved)
+  debug_assert(!sm_may(kg_frame(0.0), kg_frame(0.0), 2.0), "the same frame asked")
+}
+
+test "span moves: each unit that may have moved is asked about" {
+  let asked = fn(a : Array[(Int, Double, Double, Double, Double)], b : Array[(Int, Double, Double, Double, Double)], scale : Double, what : String) {
+    let (a, b) = (sm_frame(a), sm_frame(b))
+    debug_assert(sm_pairs(a, b, scale) is Some(_), "\{what}: the pairs say no move")
+    debug_assert(sm_may(a, b, scale), "\{what}: not asked")
+  }
+  // (two alike one above the other, moved to where the next one was)
+  asked([(0, 10.0, 0.0, 30.0, 0.2), (0, 10.0, 10.0, 30.0, 0.2)], [(0, 10.0, 10.0, 30.0, 0.2), (0, 10.0, 20.0, 30.0, 0.2)], 1.0, "onto its neighbour's place")
+  // (one of its size and place in the pixel left where it was, another moved)
+  asked([(0, 10.0, 0.0, 30.0, 0.2), (1, 10.0, 40.0, 30.0, 0.7)], [(0, 10.0, 0.0, 30.0, 0.2), (1, 10.0, 45.0, 30.0, 0.7)], 1.0, "one of two")
+  // (across alone, as a pager's)
+  asked([(1, 10.0, 0.0, 30.0, 0.2), (1, 10.0, 40.0, 31.0, 0.7)], [(1, 17.0, 0.0, 30.0, 0.2), (1, 17.0, 40.0, 31.0, 0.7)], 1.0, "across alone")
+  // (a width of -0.0 is one of 0.0)
+  asked([(1, 10.0, 0.0, -0.0, 0.2)], [(1, 10.0, 7.0, 0.0, 0.2)], 1.0, "no width")
+  // (halfway between two sixteenths of a pixel, rounded as Float32 either side)
+  for i in 0..<32 {
+    let y = (i.to_double() * 2.0 + 1.0) / 32.0
+    asked([(1, 10.0, (200.0 + y) / 3.0, 30.0, 0.2)], [(1, 10.0, (200.0 + y - 91.0) / 3.0, 30.0, 0.2)], 3.0, "\{y} of a pixel")
+  }
+  // (three alike in a row now drawn where two of them were still and the third was elsewhere: what lay between the
+  // first and the second is gone, and the same three are drawn below, once)
+  let (p, q, r) = ((1, 0.0, 0.0, 20.0, 0.2), (1, 30.0, 0.0, 20.0, 0.3), (1, 60.0, 0.0, 20.0, 0.4))
+  let below = [(1, 0.0, 50.0, 20.0, 0.2), (1, 30.0, 50.0, 20.0, 0.3), (1, 60.0, 50.0, 20.0, 0.4)]
+  asked([p, (0, 5.3, 80.0, 33.0, 0.9), q, r, below[0], below[1], below[2]], [p, q, r, below[0], below[1], below[2]], 1.0, "neighbours that were apart")
+}
+
+test "span moves: headers alone moved are asked, what is the same but for its bits too, and a height of -0.0" {
+  let asked = fn(put : (SpFrame, Bool) -> Unit, by : Int, what : String) {
+    let (a, b) = (SpFrame::new(), SpFrame::new())
+    put(a, false)
+    put(b, true)
+    let (a, b) = (a.done(), b.done())
+    debug_assert(sm_pairs(a, b, 1.0) == Some((0, by)), "\{what}: the pairs say no move")
+    debug_assert(sm_may(a, b, 1.0), "\{what}: not asked")
+  }
+  asked(fn(f, moved) {
+    for i in 0..<3 {
+      let k = f.put(13, 0.0, i.to_double() * 40.0 - (if moved { 9.0 } else { 0.0 }), 0.0, 0.0, 0.0, sm_cut)
+      f.set(k, 12, (100 + i).to_double())
+      f.set(k, 14, 1.0)
+    }
+  }, -9, "headers")
+  // (the first is where it was, but for a 0.0 that is a -0.0: the pairs tell the three by their bits)
+  asked(fn(f, moved) {
+    for u in (if moved { [(0.0, -0.0), (80.3, 0.5)] } else { [(0.0, 0.0), (40.0, -0.0), (80.3, 0.5)] }) {
+      let k = f.put(1, 10.0, u.0, 30.0, 10.0, 0.2, sm_cut)
+      f.set(k, 9, u.1)
+    }
+  }, -40, "other bits")
+  asked(fn(f, moved) {
+    let _ = f.put(1, 10.0, if moved { 7.0 } else { 0.0 }, 30.0, if moved { 0.0 } else { -0.0 }, 0.2, sm_cut)
+  }, 7, "no height")
+}
+
+test "span moves: a place too far off to tell, or none, is left to the pairs" {
+  for x in [1.0e10, 1.0 / 0.0, 0.0 / 0.0] {
+    let a = [(1, 10.0, 0.0, 30.0, 0.2), (1, x, 20.0, 30.0, 0.3)]
+    debug_assert(sm_may(sm_frame(a), sm_frame([(1, 10.0, 0.3, 30.0, 0.2)]), 1.0), "\{x} in the frame kept")
+    debug_assert(sm_may(sm_frame([(1, 10.0, 0.3, 30.0, 0.2)]), sm_frame(a), 1.0), "\{x} in the next")
+  }
+}
+
+test "span moves: over frames of every kind of change, told no move only where the pairs tell none" {
+  let mut seed = 20261224L
+  let roll = fn(n : Int) -> Int {
+    seed = (seed * 6364136223846793005L + 1442695040888963407L)
+    (((seed >> 33) & 0x3FFFFFFFL).to_int()) % n
+  }
+  let phases = [0.0, 0.0, 0.5, 1.0 / 3.0, 1.0 / 32.0, 3.0 / 32.0, 0.7]
+  let unit = fn() -> (Int, Double, Double, Double, Double) {
+    ([0, 1, 1, 2, 11, 13][roll(6)], roll(4).to_double() * 16.0 + phases[roll(7)], roll(8).to_double() * 10.0 + phases[roll(7)], 8.0 + roll(2).to_double(), 0.2 + 0.1 * roll(3).to_double())
+  }
+  let mut told = 0
+  let mut moved = 0
+  for round in 0..<12000 {
+    let scale = [1.0, 2.0, 3.0, 1.5][roll(4)]
+    let was : Array[(Int, Double, Double, Double, Double)] = []
+    for _ in 0..<(3 + roll(8)) {
+      let u = unit()
+      was.push((u.0, u.1 / scale, u.2 / scale, u.3, u.4))
+    }
+    // (each left, moved with most, moved by part of a pixel, made another, let go, or one come before it)
+    let by = (roll(5) - 2).to_double() * 10.0 / scale
+    let (by_x, by_y) = if roll(3) == 0 { (by, 0.0) } else { (0.0, by) }
+    let now : Array[(Int, Double, Double, Double, Double)] = []
+    let most = roll(3)
+    for u in was {
+      let what = if roll(4) > 0 { most } else { roll(6) }
+      if what == 5 {
+        let v = unit()
+        now.push((v.0, v.1 / scale, v.2 / scale, v.3, v.4))
+      }
+      match what {
+        1 => now.push((u.0, u.1 + by_x, u.2 + by_y, u.3, u.4))
+        2 => now.push((u.0, u.1, u.2 + 0.41 / scale, u.3, u.4))
+        3 => now.push(unit())
+        4 => ()
+        _ => now.push(u)
+      }
+    }
+    let (a, b) = (sm_frame(was), sm_frame(now))
+    let win = sm_pairs(a, b, scale)
+    if win is Some(_) { moved += 1 }
+    if !sm_may(a, b, scale) {
+      told += 1
+      debug_assert(win is None, "frame \{round} at \{scale}x: moved, not asked")
+    }
+  }
+  debug_assert(told > 1500 && moved > 1500, "enough of both: \{told} told, \{moved} moved")
+}

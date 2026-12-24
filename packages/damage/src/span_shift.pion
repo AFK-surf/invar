@@ -109,22 +109,27 @@ fn quads_same(a : FixedArray[Float], oa : Int, b : FixedArray[Float], ob : Int, 
 
 /// Hash the fields compared by span_alike, omitting the position and, for loose units, its clips' places and its fades.
 fn span_base_hash(a : FixedArray[Float], k : Int) -> Int64 {
-  let o = k * inst_size
-  let mut h = fnv_offset_val
-  if a[o + 5] == f13 {
-    for j in 2..<inst_size {
-      h = (h ^ a[o + j].reinterpret_as_int().to_int64()) * fnv_prime_val
-    }
-    return h
+  guard k >= 0 && k < a.length() / inst_size else {
+    halt::saying("damage: an instance past its frame", loc="span_shift.pion:span_base_hash")
   }
-  for j in 2..<16 {
-    h = (h ^ a[o + j].reinterpret_as_int().to_int64()) * fnv_prime_val
+  let p = fixed_array_data_ptr(a)
+  let at = k.to_int64() * 256L
+  if a[k * inst_size + 5] == f13 {
+    return span_hash_from(p, at + 8L, at + 256L, fnv_offset_val)
   }
-  for j in 20..<40 {
-    h = (h ^ a[o + j].reinterpret_as_int().to_int64()) * fnv_prime_val
-  }
-  for j in 44..<52 {
-    h = (h ^ a[o + j].reinterpret_as_int().to_int64()) * fnv_prime_val
+  // (its numbers 2 to 15, 20 to 39 and 44 to 51)
+  span_hash_from(p, at + 176L, at + 208L, span_hash_from(p, at + 80L, at + 160L, span_hash_from(p, at + 8L, at + 64L, fnv_offset_val)))
+}
+
+/// The numbers of `p` between bytes `from` and `to`, one by one, put in hash `h`.
+fn span_hash_from(p : Ptr, from : Int64, to : Int64, h : Int64) -> Int64 {
+  let prime = fnv_prime_val
+  let mut h = h
+  let mut i = from
+  while i < to {
+    h = (h ^ ptr_read_i32(p, i).to_int64()) * prime
+    h = (h ^ ptr_read_i32(p, i + 4L).to_int64()) * prime
+    i += 8L
   }
   h
 }
@@ -692,6 +697,11 @@ fn Damage::span_find_cut(
   if end_old - head < 2 || end_new - head < 2 {
     return 0
   }
+  // (most frames move nothing by whole pixels: told by where each unit lies within one, nothing paired. Asked once: the
+  // cut that holds most is asked of units known to have moved)
+  if bounds && !span_may_move(prev, inst, head, end_old, end_new, scale) {
+    return 0
+  }
   let exact = (1.0 / scale).to_float().to_double() * scale == 1.0
   // (each pair alike but for where it is: how far it moved, by whole pixels of the window, the move most of them share
   // taken; of as many units in both, those in the same place first, unless too few of them so move (rows come and gone
@@ -1248,7 +1258,7 @@ fn Damage::span_pairs(
         let at = own_ht_find(keys, gen, stamp, mask, span_placed_key(bh, px0 - (win_x + ex), py0 - (win_y + ey)))
         if gen[at] == stamp && vals[at] >= 0 {
           let i = vals[at]
-          if span_alike(prev, i, inst, j, exact, dirty_tids, has_dirty_tids) && self.span_delta(prev, i, inst, j, scale, exact) == (win_x, win_y) {
+          if self.span_delta(prev, i, inst, j, scale, exact) == (win_x, win_y) && span_alike(prev, i, inst, j, exact, dirty_tids, has_dirty_tids) {
             pair_old.push(i)
             pair_new.push(j)
             break
@@ -1419,11 +1429,12 @@ fn Damage::span_delta(self : Damage, prev : FixedArray[Float], ka : Int, inst : 
 fn Damage::span_vote(self : Damage, prev : FixedArray[Float], ka : Int, inst : FixedArray[Float], kb : Int, scale : Double, exact : Bool) -> Unit {
   let oa = ka * inst_size
   let ob = kb * inst_size
-  if (prev[oa] == inst[ob] && prev[oa + 1] == inst[ob + 1]) || !span_alike(prev, ka, inst, kb, exact, self.dirty_tids, !self.dirty_tids.is_empty()) {
+  if prev[oa] == inst[ob] && prev[oa + 1] == inst[ob + 1] {
     return
   }
+  // (how far first: two numbers, where whether alike is sixty)
   let (x, y) = self.span_delta(prev, ka, inst, kb, scale, exact)
-  if x == 0 && y == 0 {
+  if (x == 0 && y == 0) || !span_alike(prev, ka, inst, kb, exact, self.dirty_tids, !self.dirty_tids.is_empty()) {
     return
   }
   let keys_x = list_scratch.keys_x
