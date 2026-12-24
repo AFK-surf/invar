@@ -294,6 +294,25 @@ FULL_COVERAGE_STEPS: dict[str, str] = {
 
 PARTIAL_WEB_SHADERS_STEP = "Web shaders Metal coverage (web-shaders-metal ran)"
 
+# Unconditional ubuntu-latest gate jobs emit this step only on same-repo PRs targeting main.
+# GitHub clears workflow_runs[].pull_requests to [] after merge, so push:main checks this marker
+# on every reused PR run to prove the run targeted main at execution time.
+PR_MAIN_TARGET_GATE_JOB: dict[str, str] = {
+    "ci.yml": "macos-gate",
+    "win-shaders.yml": "win-gate",
+}
+PR_MAIN_TARGET_CHECK_STEP = "Check exact PR target branch for main reuse"
+PR_MAIN_TARGET_CHECK_SCRIPT = (
+    'if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$GITHUB_BASE_REF" = "main" ] '
+    '&& [ "$HEAD_REPO" = "$GITHUB_REPOSITORY" ]; then\n'
+    '  echo "ok=true" >> "$GITHUB_OUTPUT"\n'
+    'else\n'
+    '  echo "ok=false" >> "$GITHUB_OUTPUT"\n'
+    'fi\n'
+)
+PR_MAIN_TARGET_STEP = "PR target branch is main (reusable by main)"
+PR_MAIN_TARGET_MARKER_IF = "steps.main-target.outputs.ok == 'true'"
+
 # Pure JS bridge/runtime files never read or imported by scripts/check-web-shaders.mjs.
 # The rest of web/** remains fail-open for macos-native.
 WEB_SHADERS_EXEMPT = frozenset({
@@ -757,58 +776,119 @@ def pr_run_matches_main_pr(
     repo: str,
     pr_head_sha: str,
 ) -> bool:
-    """Verify pr_run itself binds to exactly one same-repo main-base PR matching commits/<sha>/pulls."""
+    """Verify commits/<sha>/pulls has a same-repo main-base PR and bind non-empty pr_run.pull_requests.
+
+    GitHub clears workflow_runs[].pull_requests to [] once a PR closes/merges. When pull_requests
+    is None or [], execution-time main-target proof is completed in the jobs phase via
+    PR_MAIN_TARGET_STEP on the workflow's gate job.
+    """
     if not isinstance(pr_run, dict) or not is_valid_sha(pr_head_sha):
-        return False
-    rprs = pr_run.get("pull_requests")
-    if not isinstance(rprs, list) or len(rprs) != 1:
-        return False
-    rpr = rprs[0]
-    if not isinstance(rpr, dict):
-        return False
-    number = rpr.get("number")
-    if type(number) is not int or number <= 0:
-        return False
-    repo_lc = repo.lower()
-    sha_lc = pr_head_sha.lower()
-    if rpr.get("url") is not None and not _pr_url_matches(rpr.get("url"), repo_lc, number):
-        return False
-    rbase = rpr.get("base")
-    if not isinstance(rbase, dict) or rbase.get("ref") != "main":
-        return False
-    if not _repo_obj_matches(rbase.get("repo"), repo_lc):
-        return False
-    rhead = rpr.get("head")
-    if not isinstance(rhead, dict):
-        return False
-    rhead_sha = rhead.get("sha")
-    if not is_valid_sha(rhead_sha) or rhead_sha.lower() != sha_lc:
-        return False
-    if not _repo_obj_matches(rhead.get("repo"), repo_lc):
         return False
     if not isinstance(pr_pulls_payload, list):
         return False
+    repo_lc = repo.lower()
+    sha_lc = pr_head_sha.lower()
+    rprs = pr_run.get("pull_requests")
+    bound_number: int | None = None
+    if rprs is not None and not isinstance(rprs, list):
+        return False
+    if isinstance(rprs, list) and len(rprs) > 0:
+        if len(rprs) != 1:
+            return False
+        rpr = rprs[0]
+        if not isinstance(rpr, dict):
+            return False
+        number = rpr.get("number")
+        if type(number) is not int or number <= 0:
+            return False
+        if rpr.get("url") is not None and not _pr_url_matches(rpr.get("url"), repo_lc, number):
+            return False
+        rbase = rpr.get("base")
+        if not isinstance(rbase, dict) or rbase.get("ref") != "main":
+            return False
+        if not _repo_obj_matches(rbase.get("repo"), repo_lc):
+            return False
+        rhead = rpr.get("head")
+        if not isinstance(rhead, dict):
+            return False
+        rhead_sha = rhead.get("sha")
+        if not is_valid_sha(rhead_sha) or rhead_sha.lower() != sha_lc:
+            return False
+        if not _repo_obj_matches(rhead.get("repo"), repo_lc):
+            return False
+        bound_number = number
     for pr in pr_pulls_payload:
         if not isinstance(pr, dict):
             continue
-        if "number" in pr and (type(pr["number"]) is not int or pr["number"] != number):
-            continue
-        if pr.get("url") is not None and not _pr_url_matches(pr.get("url"), repo_lc, number):
-            continue
+        if bound_number is not None:
+            if type(pr.get("number")) is not int or pr["number"] != bound_number:
+                continue
+            if pr.get("url") is not None and not _pr_url_matches(pr.get("url"), repo_lc, bound_number):
+                continue
+        else:
+            pr_num = pr.get("number")
+            if "number" in pr and (type(pr_num) is not int or pr_num <= 0):
+                continue
+            if pr.get("url") is not None:
+                if type(pr_num) is not int or pr_num <= 0 or not _pr_url_matches(pr.get("url"), repo_lc, pr_num):
+                    continue
         base = pr.get("base")
         if not isinstance(base, dict) or base.get("ref") != "main":
             continue
-        if "repo" in base and not _repo_obj_matches(base.get("repo"), repo_lc):
+        if not _repo_obj_matches(base.get("repo"), repo_lc):
             continue
         head = pr.get("head")
         if not isinstance(head, dict):
             continue
-        if "sha" in head and (not is_valid_sha(head["sha"]) or head["sha"].lower() != sha_lc):
+        head_sha = head.get("sha")
+        if not is_valid_sha(head_sha) or head_sha.lower() != sha_lc:
             continue
         if not _repo_obj_matches(head.get("repo"), repo_lc):
             continue
         return True
     return False
+
+
+def pr_jobs_prove_main_target(workflow: str, pr_jobs_payload: object, pr_run: dict) -> bool:
+    """Verify the workflow's unique gate job succeeded for pr_run with the immutable main-target marker."""
+    gate_job_name = PR_MAIN_TARGET_GATE_JOB.get(workflow)
+    if gate_job_name is None or not isinstance(pr_run, dict) or not isinstance(pr_jobs_payload, dict):
+        return False
+    run_id = pr_run.get("id")
+    run_head_sha = pr_run.get("head_sha")
+    run_attempt = pr_run.get("run_attempt")
+    if (
+        type(run_id) is not int
+        or run_id <= 0
+        or not is_valid_sha(run_head_sha)
+        or type(run_attempt) is not int
+        or run_attempt < 1
+    ):
+        return False
+    jobs = pr_jobs_payload.get("jobs")
+    if not isinstance(jobs, list):
+        return False
+    if "total_count" in pr_jobs_payload:
+        total_count = pr_jobs_payload["total_count"]
+        if type(total_count) is not int or len(jobs) != total_count:
+            return False
+    gates = [j for j in jobs if isinstance(j, dict) and j.get("name") == gate_job_name]
+    if len(gates) != 1:
+        return False
+    gate = gates[0]
+    if (
+        gate.get("status") != "completed"
+        or gate.get("conclusion") != "success"
+        or type(gate.get("run_id")) is not int
+        or gate["run_id"] != run_id
+        or not is_valid_sha(gate.get("head_sha"))
+        or gate["head_sha"].lower() != run_head_sha.lower()
+    ):
+        return False
+    gate_attempt = gate.get("run_attempt")
+    if type(gate_attempt) is not int or not 1 <= gate_attempt <= run_attempt:
+        return False
+    return has_step(gate, PR_MAIN_TARGET_STEP)
 
 
 def extract_completed_jobs(jobs_payload: object) -> dict[str, dict] | None:
@@ -862,11 +942,23 @@ def extract_compare_paths(compare_payload: object, *, allow_identical: bool = Fa
     if compare_payload.get("truncated") not in (None, False):
         return None
     allowed = ("ahead", "identical") if allow_identical else ("ahead",)
-    if compare_payload.get("status") not in allowed:
+    status = compare_payload.get("status")
+    if status not in allowed:
         return None
     files = compare_payload.get("files")
     if not isinstance(files, list) or len(files) >= 300:
         return None
+    if status == "identical":
+        commits = compare_payload.get("commits")
+        if (
+            type(compare_payload.get("total_commits")) is not int
+            or compare_payload["total_commits"] != 0
+            or not isinstance(commits, list)
+            or len(commits) != 0
+            or len(files) != 0
+        ):
+            return None
+        return []
     paths: list[str] = []
     for entry in files:
         if not isinstance(entry, dict):
@@ -911,7 +1003,12 @@ def verified_smoke_run(run: dict, pulls: list, payload: dict, repo: str, base: s
     jobs = payload["jobs"]
     if not isinstance(jobs, list) or len(jobs) != payload["total_count"]:
         return False
-    smoke, = [j for j in jobs if j["name"] == "macos-smoke"]
+    if not pr_jobs_prove_main_target("ci.yml", payload, run):
+        return False
+    smokes = [j for j in jobs if isinstance(j, dict) and j.get("name") == "macos-smoke"]
+    if len(smokes) != 1:
+        return False
+    smoke = smokes[0]
     if (smoke["run_id"] != run["id"] or type(smoke["run_attempt"]) is not int
             or smoke["run_attempt"] != attempt
             or smoke["head_sha"] != run["head_sha"] or smoke["status"] != "completed"
@@ -1156,6 +1253,15 @@ def evaluate_reuse(
                 decisions[j] = Decision(True, "PR jobs payload malformed")
             return
 
+        if not pr_jobs_prove_main_target(workflow, pr_jobs_payload, pr_run):
+            gate_name = PR_MAIN_TARGET_GATE_JOB.get(workflow, workflow)
+            for j in candidates:
+                decisions[j] = Decision(
+                    True,
+                    f"PR run {pr_run_id} lacks main-target gate marker ({gate_name})",
+                )
+            return
+
         after_pr: list[str] = []
         for job in candidates:
             if job not in pr_succeeded:
@@ -1355,14 +1461,7 @@ def evaluate_reuse(
                             f"compare since green main run {rid} not ahead/identical or >=300 files or malformed",
                         )
                         continue
-                    identical_ok = (
-                        cmp_payload.get("status") == "identical"
-                        and type(cmp_payload.get("total_commits")) is int
-                        and cmp_payload["total_commits"] == 0
-                        and isinstance(cmp_payload.get("commits"), list)
-                        and len(cmp_payload["commits"]) == 0
-                        and not cmp_paths
-                    )
+                    identical_ok = cmp_payload.get("status") == "identical"
                     forward_ok = complete_forward_paths(cmp_payload) is not None
                     if job == "macos-native" and partial_web_shaders_pr is not None and not (identical_ok or forward_ok):
                         decisions[job] = Decision(
@@ -1436,6 +1535,41 @@ def self_test() -> int:
             steps.append({"name": FULL_COVERAGE_STEPS[job], "status": "completed", "conclusion": conclusion})
         return steps
 
+    def make_gate_job(
+        workflow_name: str = "ci.yml",
+        *,
+        status: str = "completed",
+        conclusion: str = "success",
+        step_conclusion: str | None = "success",
+        step_status: str = "completed",
+        with_steps: bool = True,
+        run_id: object = 101,
+        head_sha: object = pr_head,
+        run_attempt: object = 1,
+    ) -> dict:
+        job_obj: dict = {
+            "name": PR_MAIN_TARGET_GATE_JOB[workflow_name],
+            "status": status,
+            "conclusion": conclusion,
+            "completed_at": iso_recent,
+        }
+        if run_id is not ...:
+            job_obj["run_id"] = run_id
+        if head_sha is not ...:
+            job_obj["head_sha"] = head_sha
+        if run_attempt is not ...:
+            job_obj["run_attempt"] = run_attempt
+        if with_steps:
+            steps = [{"name": "Checkout invar", "status": "completed", "conclusion": "success"}]
+            if step_conclusion is not None:
+                steps.append({
+                    "name": PR_MAIN_TARGET_STEP,
+                    "status": step_status,
+                    "conclusion": step_conclusion,
+                })
+            job_obj["steps"] = steps
+        return job_obj
+
     def make_mock(
         *,
         workflow: str = "ci.yml",
@@ -1460,6 +1594,7 @@ def self_test() -> int:
                         "conclusion": "success",
                         "created_at": iso_recent,
                         "updated_at": iso_recent,
+                        "run_attempt": 1,
                         "head_sha": pr_head,
                         "head_repository": {"full_name": repo},
                         "head_commit": {"tree_id": tree},
@@ -1492,18 +1627,19 @@ def self_test() -> int:
         if pr_ancestry is None:
             pr_ancestry = {"status": "ahead", "files": []}
         if pr_jobs is None:
-            pr_jobs = {
-                "jobs": [
-                    {
-                        "name": j,
-                        "status": "completed",
-                        "conclusion": "success",
-                        "completed_at": iso_recent,
-                        "steps": full_steps(j),
-                    }
-                    for j in JOB_INVALIDATE
-                ]
-            }
+            jobs_list = [
+                {
+                    "name": j,
+                    "status": "completed",
+                    "conclusion": "success",
+                    "completed_at": iso_recent,
+                    "steps": full_steps(j),
+                }
+                for j in JOB_INVALIDATE
+            ]
+            if workflow in PR_MAIN_TARGET_GATE_JOB:
+                jobs_list.insert(0, make_gate_job(workflow))
+            pr_jobs = {"jobs": jobs_list}
         if compare is None:
             compare = {
                 "status": "ahead",
@@ -1611,7 +1747,7 @@ def self_test() -> int:
             f"pr-macos-smoke-{label}",
             evaluate_reuse(
                 repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree,
-                jobs=["macos-smoke"], fetcher=make_mock(pr_jobs={"jobs": [smoke]}), now_epoch=now,
+                jobs=["macos-smoke"], fetcher=make_mock(pr_jobs={"jobs": [make_gate_job("ci.yml"), smoke]}), now_epoch=now,
             ),
             {"macos-smoke": rerun},
         )
@@ -1638,6 +1774,7 @@ def self_test() -> int:
                 fetcher=make_mock(
                     pr_jobs={
                         "jobs": [
+                            make_gate_job("ci.yml"),
                             mac_job,
                             {
                                 "name": "linux-x86_64",
@@ -1675,6 +1812,7 @@ def self_test() -> int:
                 fetcher=make_mock(
                     pr_jobs={
                         "jobs": [
+                            make_gate_job("ci.yml"),
                             lx_job,
                             {
                                 "name": "linux-x86_64",
@@ -1689,9 +1827,9 @@ def self_test() -> int:
             ),
             {"linux-x86_64": False, "linux-native": True},
         )
+    here = os.path.dirname(os.path.abspath(__file__))
     workflow_text = ""
     try:
-        here = os.path.dirname(os.path.abspath(__file__))
         with open(os.path.join(here, "..", ".github", "workflows", "ci.yml"), encoding="utf-8") as f:
             workflow_text = f.read()
     except OSError:
@@ -1704,6 +1842,79 @@ def self_test() -> int:
         mac_native_body = re.search(r"^  macos-native:\n(.*?)(?=^  [\w-]+:|\Z)", workflow_text, re.M | re.S)
         if not mac_native_body or f"- name: {PARTIAL_WEB_SHADERS_STEP}\n" not in mac_native_body.group(1):
             errors.append(f"ci.yml has no step named {PARTIAL_WEB_SHADERS_STEP!r} for macos-native")
+    expected_gate_block = (
+        f"      - name: {PR_MAIN_TARGET_CHECK_STEP}\n"
+        "        id: main-target\n"
+        "        if: github.event_name == 'pull_request'\n"
+        "        env:\n"
+        "          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}\n"
+        "        shell: bash\n"
+        "        run: |\n"
+        + "".join(f"          {line}\n" for line in PR_MAIN_TARGET_CHECK_SCRIPT.splitlines())
+        + "\n"
+        f"      - name: {PR_MAIN_TARGET_STEP}\n"
+        f"        if: {PR_MAIN_TARGET_MARKER_IF}\n"
+        '        run: "true"\n'
+    )
+    import tempfile
+    for wf_name, gate_name in PR_MAIN_TARGET_GATE_JOB.items():
+        wf_path = os.path.join(here, "..", ".github", "workflows", wf_name)
+        if not os.path.isfile(wf_path):
+            continue
+        with open(wf_path, encoding="utf-8") as f:
+            wf_text = f.read()
+        gate_body = re.search(rf"^  {re.escape(gate_name)}:\n(.*?)(?=^  [\w-]+:|\Z)", wf_text, re.M | re.S)
+        if not gate_body:
+            errors.append(f"{wf_name} has no job named {gate_name!r}")
+        elif gate_body.group(1).count(expected_gate_block) != 1:
+            errors.append(f"{wf_name} job {gate_name!r} missing exact two-step main-target gate marker block")
+        else:
+            step_pos = gate_body.group(1).find(expected_gate_block)
+            check_pos = gate_body.group(1).find("      - name: Check 60s duration target\n")
+            if check_pos < 0 or step_pos > check_pos:
+                errors.append(f"{wf_name} job {gate_name!r} must place {PR_MAIN_TARGET_CHECK_STEP!r} before duration check")
+            script_match = re.search(
+                rf"      - name: {re.escape(PR_MAIN_TARGET_CHECK_STEP)}\n.*?        run: \|\n((?:          [^\n]*\n)+)",
+                gate_body.group(1),
+                re.S,
+            )
+            if not script_match:
+                errors.append(f"{wf_name} job {gate_name!r} could not extract {PR_MAIN_TARGET_CHECK_STEP!r} script")
+            else:
+                extracted = "\n".join(line[10:] for line in script_match.group(1).splitlines()) + "\n"
+                for ev_name, base_ref, head_repo, gh_repo, want_out in (
+                    ("pull_request", "main", repo, repo, "ok=true\n"),
+                    ("pull_request", "Main", repo, repo, "ok=false\n"),
+                    ("pull_request", "MAIN", repo, repo, "ok=false\n"),
+                    ("pull_request", "release", repo, repo, "ok=false\n"),
+                    ("push", "main", repo, repo, "ok=false\n"),
+                    ("pull_request", "main", "external/invar", repo, "ok=false\n"),
+                    ("pull_request", "main", repo.lower(), repo, "ok=false\n"),
+                    ("pull_request", "main", "", repo, "ok=false\n"),
+                ):
+                    with tempfile.NamedTemporaryFile("r", encoding="utf-8") as gh_out:
+                        proc = subprocess.run(
+                            ["bash", "-euo", "pipefail", "-c", extracted],
+                            env={
+                                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                                "GITHUB_EVENT_NAME": ev_name,
+                                "GITHUB_BASE_REF": base_ref,
+                                "HEAD_REPO": head_repo,
+                                "GITHUB_REPOSITORY": gh_repo,
+                                "GITHUB_OUTPUT": gh_out.name,
+                            },
+                            capture_output=True,
+                            text=True,
+                            timeout=5,
+                            check=False,
+                        )
+                        gh_out.seek(0)
+                        got_out = gh_out.read()
+                        if proc.returncode != 0 or got_out != want_out:
+                            errors.append(
+                                f"{wf_name} main-target shell check ({ev_name}, {base_ref}, {head_repo}): "
+                                f"rc={proc.returncode} out={got_out!r} want={want_out!r} err={proc.stderr!r}"
+                            )
 
     # 2. Skipped job in PR run must NOT qualify
     expect(
@@ -1718,6 +1929,7 @@ def self_test() -> int:
             fetcher=make_mock(
                 pr_jobs={
                     "jobs": [
+                        make_gate_job("ci.yml"),
                         {"name": "macos-arm64", "status": "completed", "conclusion": "success"},
                         {"name": "macos-smoke", "status": "completed", "conclusion": "skipped"},
                         {"name": "linux-x86_64", "status": "completed", "conclusion": "success",
@@ -2553,6 +2765,7 @@ def self_test() -> int:
             fetcher=make_mock(
                 pr_jobs={
                     "jobs": [
+                        make_gate_job("ci.yml"),
                         {"name": "macos-arm64", "status": "completed", "conclusion": "success", "completed_at": iso_recent},
                         {"name": "macos-native", "status": "completed", "conclusion": "skipped", "completed_at": iso_recent},
                         {"name": "linux-x86_64", "status": "completed", "conclusion": "success", "completed_at": iso_recent},
@@ -2611,6 +2824,10 @@ def self_test() -> int:
         ("native-diff-identical", [], False, False),
     ):
         status = "identical" if not files else "ahead"
+        cmp_body: dict = {"status": status, "files": files}
+        if status == "identical":
+            cmp_body["total_commits"] = 0
+            cmp_body["commits"] = []
         expect(
             label,
             evaluate_reuse(
@@ -2625,11 +2842,40 @@ def self_test() -> int:
                     main_jobs_by_id={
                         503: {"jobs": [native_main_job("macos-native"), native_main_job("linux-native")]}
                     },
-                    compare_by_base={base_sha: {"status": status, "files": files}},
+                    compare_by_base={base_sha: cmp_body},
                 ),
                 now_epoch=now,
             ),
             {"macos-native": want_mac, "linux-native": want_linux},
+        )
+    # Malformed identical compares without web marker must also fail open via extract_compare_paths.
+    for bad_label, bad_cmp in (
+        ("nonempty-commits", {"status": "identical", "total_commits": 0, "commits": [{}], "files": []}),
+        ("missing-commits", {"status": "identical", "total_commits": 0, "files": []}),
+        ("nonzero-total-commits", {"status": "identical", "total_commits": 1, "commits": [], "files": []}),
+        ("bool-total-commits", {"status": "identical", "total_commits": False, "commits": [], "files": []}),
+        ("nonempty-files", {"status": "identical", "total_commits": 0, "commits": [], "files": [{"filename": "README.md"}]}),
+        ("truncated-true", {"status": "identical", "truncated": True, "total_commits": 0, "commits": [], "files": []}),
+    ):
+        expect(
+            f"native-diff-identical-bad-{bad_label}",
+            evaluate_reuse(
+                repo=repo,
+                workflow="ci.yml",
+                before=before,
+                head=head,
+                head_tree="b" * 40,
+                jobs=["macos-native", "linux-native"],
+                fetcher=make_mock(
+                    main_runs={"workflow_runs": [native_main_run(503, base_sha)]},
+                    main_jobs_by_id={
+                        503: {"jobs": [native_main_job("macos-native"), native_main_job("linux-native")]}
+                    },
+                    compare_by_base={base_sha: bad_cmp},
+                ),
+                now_epoch=now,
+            ),
+            {"macos-native": True, "linux-native": True},
         )
 
     # 10d. Multiple skipped push:main runs in between are traversed up to MAX_NATIVE_MAIN_RUNS_TO_INSPECT (12).
@@ -2926,7 +3172,7 @@ def self_test() -> int:
             repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree if partial else "b" * 40,
             jobs=names, now_epoch=now,
             fetcher=make_mock(
-                pr_jobs={"jobs": [native_main_job("macos-smoke", step_conclusion="skipped")]},
+                pr_jobs={"jobs": [make_gate_job("ci.yml"), native_main_job("macos-smoke", step_conclusion="skipped")]},
                 compare={**compare, **(step3 or {})},
                 main_runs={"workflow_runs": [native_main_run(901), native_main_run(902, ts=ts),
                                              native_main_run(903, base_sha_older, ts=ts)]},
@@ -3023,11 +3269,13 @@ def self_test() -> int:
             job = native_main_job(smoke, step_conclusion=marker)
             job.update(run_id=rid, head_sha=sha, run_attempt=2)
             job["steps"][-1]["completed_at"] = iso_recent
-            return run, pull, job
+            gate = make_gate_job("ci.yml", run_id=rid, head_sha=sha, run_attempt=1)
+            return run, pull, job, gate
 
-        current, pull, job = evidence(101, pr_head, tree, before, "skipped")
-        parent, prior_pull, prior_job = evidence(102, parent_pr, parent_tree, base_sha, "success")
+        current, pull, job, cur_gate = evidence(101, pr_head, tree, before, "skipped")
+        parent, prior_pull, prior_job, prior_gate = evidence(102, parent_pr, parent_tree, base_sha, "success")
         runs = [current, parent]
+        prior_jobs_list = [prior_gate, prior_job]
         tip = dict(sha=head, parents=[dict(sha=before)], commit=dict(tree=dict(sha=tree)))
         base = dict(sha=before, parents=[dict(sha=base_sha)], commit=dict(tree=dict(sha=parent_tree)))
         diff = dict(status="ahead", total_commits=1, commits=[tip], base_commit=base,
@@ -3038,6 +3286,9 @@ def self_test() -> int:
         marker = prior_job["steps"][-1]
         mutations = {
             "valid": lambda: None,
+            "post-merge empty pull_requests": lambda: (current.update(pull_requests=[]), parent.update(pull_requests=[])),
+            "gate attempt equals run": lambda: prior_gate.update(run_attempt=2),
+            "gate attempt absent": lambda: prior_gate.pop("run_attempt"),
             "timeout": lambda: None,
             "old PR": lambda: parent.update(created_at=iso_pr_expired),
             "future PR": lambda: parent.update(created_at=future),
@@ -3082,10 +3333,30 @@ def self_test() -> int:
             "rename out": lambda: diff.update(files=[dict(filename=WINDOWS_DEVICE, status="renamed", previous_filename=shared)]),
             "missing previous": lambda: diff["files"][0].update(status="renamed"),
             "mixed": lambda: diff["files"].append(dict(filename=shared, status="modified")),
+            "missing prior gate": lambda: prior_jobs_list.remove(prior_gate),
+            "skipped prior gate": lambda: prior_gate.update(conclusion="skipped"),
+            "failed prior gate": lambda: prior_gate.update(conclusion="failure"),
+            "unfinished prior gate": lambda: prior_gate.update(status="in_progress"),
+            "missing prior gate marker": lambda: prior_gate.update(steps=[]),
+            "skipped prior gate marker": lambda: prior_gate["steps"][-1].update(conclusion="skipped"),
+            "failed prior gate marker": lambda: prior_gate["steps"][-1].update(conclusion="failure"),
+            "unfinished prior gate marker": lambda: prior_gate["steps"][-1].update(status="in_progress"),
+            "wrong prior gate run_id": lambda: prior_gate.update(run_id=999),
+            "wrong prior gate head_sha": lambda: prior_gate.update(head_sha=head),
+            "prior gate attempt too high": lambda: prior_gate.update(run_attempt=3),
+            "prior gate attempt zero": lambda: prior_gate.update(run_attempt=0),
+            "prior gate attempt bool": lambda: prior_gate.update(run_attempt=True),
+            "prior gate attempt none": lambda: prior_gate.update(run_attempt=None),
+            "missing current gate marker": lambda: cur_gate.update(steps=[]),
+            "post-merge missing prior gate marker": lambda: (
+                current.update(pull_requests=[]),
+                parent.update(pull_requests=[]),
+                prior_gate["steps"][-1].update(conclusion="skipped"),
+            ),
         }
         mutations[case]()
         mock = make_mock(
-            pr_runs={"workflow_runs": runs}, pr_pulls=[pull], pr_jobs=dict(jobs=[job], total_count=1),
+            pr_runs={"workflow_runs": runs}, pr_pulls=[pull], pr_jobs=dict(jobs=[cur_gate, job], total_count=2),
             compare=diff, compare_by_base={base_sha: older},
             main_runs={"workflow_runs": [parent_push, native_main_run(902)]},
             main_jobs_by_id={901: {"jobs": [native_main_job(smoke, conclusion="skipped")]},
@@ -3100,7 +3371,7 @@ def self_test() -> int:
             if "runs/102/jobs" in path:
                 if case == "timeout":
                     raise ApiError("timeout")
-                return dict(jobs=[prior_job], total_count=2 if case == "truncated jobs" else 1)
+                return dict(jobs=prior_jobs_list, total_count=len(prior_jobs_list) + (1 if case == "truncated jobs" else 0))
             return mock(path)
 
         got = evaluate_reuse(repo=repo, workflow="ci.yml", before=before, head=head,
@@ -3110,9 +3381,10 @@ def self_test() -> int:
             errors.append(f"missing parent PR provenance: {got}")
         return mutations.keys()
 
+    parent_allow = {"valid", "post-merge empty pull_requests", "gate attempt equals run"}
     for case in check_parent("valid", False):
         if case != "valid":
-            check_parent(case)
+            check_parent(case, case not in parent_allow)
 
     # 10f2. Symmetric partial macos-native PR reuse: an exact-tree PR that passed web-shaders-metal
     # covers push:main macos-native when apple-native inputs are unchanged since a fresh (<2h)
@@ -3148,11 +3420,13 @@ def self_test() -> int:
 
     def make_pr_run_entry(
         *,
+        run_id: int = 101,
+        run_attempt: object = 1,
         pr_repo: str = repo,
         pull_requests: object = ...,
     ) -> dict:
         entry: dict = {
-            "id": 101,
+            "id": run_id,
             "event": "pull_request",
             "status": "completed",
             "conclusion": "success",
@@ -3162,6 +3436,8 @@ def self_test() -> int:
             "head_repository": {"full_name": pr_repo},
             "head_commit": {"tree_id": tree},
         }
+        if run_attempt is not ...:
+            entry["run_attempt"] = run_attempt
         if pull_requests is ...:
             entry["pull_requests"] = [
                 {
@@ -3185,6 +3461,7 @@ def self_test() -> int:
         files: list[dict],
         *,
         pr_job: dict | None = None,
+        pr_gate_job: dict | None = ...,
         pr_repo: str = repo,
         pr_pull_requests: object = ...,
         pr_pulls_override: object = None,
@@ -3198,6 +3475,11 @@ def self_test() -> int:
     ) -> dict[str, Decision]:
         if pr_job is None:
             pr_job = web_shaders_pr_job()
+        pr_jobs_list = [pr_job]
+        if pr_gate_job is ...:
+            pr_jobs_list.insert(0, make_gate_job("ci.yml"))
+        elif pr_gate_job is not None:
+            pr_jobs_list.insert(0, pr_gate_job)
         main_job = native_main_job("macos-native", conclusion=main_conclusion, completed_at=main_ts, with_full_step=main_full_step)
         if main_web_only:
             main_job["steps"] = [
@@ -3223,7 +3505,7 @@ def self_test() -> int:
                     "workflow_runs": [make_pr_run_entry(pr_repo=pr_repo, pull_requests=pr_pull_requests)]
                 },
                 pr_pulls=pr_pulls_override,
-                pr_jobs={"jobs": [pr_job]},
+                pr_jobs={"jobs": pr_jobs_list},
                 compare=cmp_payload,
                 main_runs={"workflow_runs": main_runs_override if main_runs_override is not None else [native_main_run(951, base_sha, ts=main_ts)]},
                 main_jobs_by_id=main_jobs_override if main_jobs_override is not None else {951: {"jobs": [main_job]}},
@@ -3346,8 +3628,14 @@ def self_test() -> int:
             False,
         ),
         ("dual-pr-run-bound-to-release", [release_pr_entry], dual_pr_pulls, True),
-        ("pull-requests-missing", None, None, True),
-        ("pull-requests-empty", [], None, True),
+        ("pull-requests-missing-with-gate-marker", None, None, False),
+        ("pull-requests-empty-with-gate-marker", [], None, False),
+        ("pull-requests-nonlist", {"number": 51}, None, True),
+        ("pull-requests-empty-release-only-pulls", [], [{"number": 50, "url": f"https://api.github.com/repos/{repo}/pulls/50", "base": {"ref": "release", "repo": {"full_name": repo}}, "head": {"sha": pr_head, "repo": {"full_name": repo}}}], True),
+        ("pull-requests-empty-missing-base-repo", [], [{"number": 51, "base": {"ref": "main"}, "head": {"sha": pr_head, "repo": {"full_name": repo}}}], True),
+        ("pull-requests-empty-missing-head-sha", [], [{"number": 51, "base": {"ref": "main", "repo": {"full_name": repo}}, "head": {"repo": {"full_name": repo}}}], True),
+        ("pull-requests-empty-fork-head-repo", [], [{"number": 51, "base": {"ref": "main", "repo": {"full_name": repo}}, "head": {"sha": pr_head, "repo": {"full_name": "external/invar"}}}], True),
+        ("pull-requests-empty-empty-pulls", [], [], True),
         ("pull-requests-ambiguous-multiple", [release_pr_entry, main_pr_entry], dual_pr_pulls, True),
         (
             "pull-requests-fork-head-url",
@@ -3394,6 +3682,25 @@ def self_test() -> int:
             None,
             True,
         ),
+        (
+            "pull-requests-bound-missing-pulls-number",
+            [main_pr_entry],
+            [{
+                "url": f"https://api.github.com/repos/{repo}/pulls/51",
+                "base": {"ref": "main", "repo": {"full_name": repo}},
+                "head": {"sha": pr_head, "repo": {"full_name": repo}},
+            }],
+            True,
+        ),
+        (
+            "pull-requests-bound-missing-pulls-number-no-url",
+            [main_pr_entry],
+            [{
+                "base": {"ref": "main", "repo": {"full_name": repo}},
+                "head": {"sha": pr_head, "repo": {"full_name": repo}},
+            }],
+            True,
+        ),
         ("pull-requests-bool-number", [{**main_pr_entry, "number": True, "url": None}], None, True),
         ("pull-requests-zero-number", [{**main_pr_entry, "number": 0, "url": None}], None, True),
     ):
@@ -3418,6 +3725,124 @@ def self_test() -> int:
                 ),
             ),
             {"macos-arm64": want_run, "linux-x86_64": want_run},
+        )
+    # 10f4. Execution-time main-target gate marker enforcement (post-merge pull_requests: [] and open PRs alike).
+    if pr_jobs_prove_main_target("unknown.yml", {"jobs": []}, {"id": 101, "head_sha": pr_head, "run_attempt": 1}):
+        errors.append("pr_jobs_prove_main_target must reject unknown workflow")
+    for wf_name, gate_name, wf_jobs in (
+        ("ci.yml", "macos-gate", ["macos-arm64", "linux-x86_64"]),
+        ("win-shaders.yml", "win-gate", ["win-shaders-bake", "win-shaders", "win-host-tests", "win-embed-smoke"]),
+    ):
+        expect(
+            f"post-merge-empty-prs-{wf_name}-valid-marker",
+            evaluate_reuse(
+                repo=repo,
+                workflow=wf_name,
+                before=before,
+                head=head,
+                head_tree=tree,
+                jobs=wf_jobs,
+                now_epoch=now,
+                fetcher=make_mock(
+                    workflow=wf_name,
+                    pr_runs={"workflow_runs": [make_pr_run_entry(pull_requests=[])]},
+                ),
+            ),
+            {j: False for j in wf_jobs},
+        )
+        # Compatible --failed rerun: gate ran on attempt 1, workflow run is on attempt 2.
+        expect(
+            f"post-merge-empty-prs-{wf_name}-gate-attempt-1-of-2",
+            evaluate_reuse(
+                repo=repo,
+                workflow=wf_name,
+                before=before,
+                head=head,
+                head_tree=tree,
+                jobs=wf_jobs,
+                now_epoch=now,
+                fetcher=make_mock(
+                    workflow=wf_name,
+                    pr_runs={"workflow_runs": [make_pr_run_entry(run_attempt=2, pull_requests=[])]},
+                ),
+            ),
+            {j: False for j in wf_jobs},
+        )
+        for gate_label, gate_overrides, run_attempt, total_count in (
+            ("missing-gate-job", [], 1, ...),
+            ("duplicate-gate-job", [make_gate_job(wf_name), make_gate_job(wf_name)], 1, ...),
+            ("gate-job-skipped", [make_gate_job(wf_name, conclusion="skipped")], 1, ...),
+            ("gate-job-failure", [make_gate_job(wf_name, conclusion="failure")], 1, ...),
+            ("gate-job-in-progress", [make_gate_job(wf_name, status="in_progress", conclusion="success")], 1, ...),
+            ("gate-wrong-run-id", [make_gate_job(wf_name, run_id=999)], 1, ...),
+            ("gate-bool-run-id", [make_gate_job(wf_name, run_id=True)], 1, ...),
+            ("gate-missing-run-id", [make_gate_job(wf_name, run_id=...)], 1, ...),
+            ("gate-wrong-head-sha", [make_gate_job(wf_name, head_sha="f" * 40)], 1, ...),
+            ("gate-missing-head-sha", [make_gate_job(wf_name, head_sha=...)], 1, ...),
+            ("gate-attempt-too-high", [make_gate_job(wf_name, run_attempt=2)], 1, ...),
+            ("gate-attempt-zero", [make_gate_job(wf_name, run_attempt=0)], 1, ...),
+            ("gate-attempt-bool", [make_gate_job(wf_name, run_attempt=True)], 1, ...),
+            ("gate-attempt-none", [make_gate_job(wf_name, run_attempt=None)], 1, ...),
+            ("gate-attempt-absent", [make_gate_job(wf_name, run_attempt=...)], 1, ...),
+            ("run-attempt-zero", [make_gate_job(wf_name)], 0, ...),
+            ("run-attempt-bool", [make_gate_job(wf_name)], True, ...),
+            ("run-attempt-none", [make_gate_job(wf_name)], None, ...),
+            ("run-attempt-absent", [make_gate_job(wf_name)], ..., ...),
+            ("jobs-total-count-mismatch", [make_gate_job(wf_name)], 1, 99),
+            ("jobs-total-count-bool", [make_gate_job(wf_name)], 1, True),
+            ("jobs-total-count-none", [make_gate_job(wf_name)], 1, None),
+            ("marker-missing", [make_gate_job(wf_name, step_conclusion=None)], 1, ...),
+            ("marker-skipped", [make_gate_job(wf_name, step_conclusion="skipped")], 1, ...),
+            ("marker-failure", [make_gate_job(wf_name, step_conclusion="failure")], 1, ...),
+            ("marker-in-progress", [make_gate_job(wf_name, step_status="in_progress", step_conclusion="success")], 1, ...),
+            ("marker-no-steps-field", [make_gate_job(wf_name, with_steps=False)], 1, ...),
+        ):
+            base_pr_jobs = [
+                {
+                    "name": j,
+                    "status": "completed",
+                    "conclusion": "success",
+                    "completed_at": iso_recent,
+                    "steps": full_steps(j),
+                }
+                for j in JOB_INVALIDATE
+            ]
+            pr_jobs_obj: dict = {"jobs": gate_overrides + base_pr_jobs}
+            if total_count is not ...:
+                pr_jobs_obj["total_count"] = total_count
+            for pr_mode, rprs in (("empty-prs", []), ("open-main-pr", [main_pr_entry])):
+                got = evaluate_reuse(
+                    repo=repo,
+                    workflow=wf_name,
+                    before=before,
+                    head=head,
+                    head_tree=tree,
+                    jobs=wf_jobs,
+                    now_epoch=now,
+                    fetcher=make_mock(
+                        workflow=wf_name,
+                        pr_runs={"workflow_runs": [make_pr_run_entry(run_attempt=run_attempt, pull_requests=rprs)]},
+                        pr_jobs=pr_jobs_obj,
+                        main_runs={"workflow_runs": []},
+                    ),
+                )
+                expect(f"gate-marker-{wf_name}-{pr_mode}-{gate_label}", got, {j: True for j in wf_jobs})
+                for j in wf_jobs:
+                    if f"lacks main-target gate marker ({gate_name})" not in got[j].reason:
+                        errors.append(f"unexpected gate-marker reason for {wf_name}/{pr_mode}/{gate_label}/{j}: {got[j].reason}")
+    for gate_label, gate_override in (
+        ("missing-gate-job", None),
+        ("marker-skipped", make_gate_job("ci.yml", step_conclusion="skipped")),
+        ("marker-failure", make_gate_job("ci.yml", step_conclusion="failure")),
+    ):
+        expect(
+            f"partial-web-shaders-empty-prs-{gate_label}",
+            web_shaders_reuse(
+                [{"filename": "web/host.js"}],
+                pr_pull_requests=[],
+                pr_gate_job=gate_override,
+            ),
+            {"macos-native": True},
         )
     expect(
         "exact-tree-cmp-truncated-rejected",

@@ -126,6 +126,23 @@ jobs:
           echo "host=$host" | tee -a "$GITHUB_OUTPUT"
           echo "embed=$embed" | tee -a "$GITHUB_OUTPUT"
 
+      - name: Check exact PR target branch for main reuse
+        id: main-target
+        if: github.event_name == 'pull_request'
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        shell: bash
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$GITHUB_BASE_REF" = "main" ] && [ "$HEAD_REPO" = "$GITHUB_REPOSITORY" ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: PR target branch is main (reusable by main)
+        if: steps.main-target.outputs.ok == 'true'
+        run: "true"
+
       - name: Check 60s duration target
         if: always()
         run: |
