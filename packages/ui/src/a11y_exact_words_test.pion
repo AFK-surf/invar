@@ -1,0 +1,51 @@
+// What a widget says goes to the host word for word: line ends, a backslash and the field separator escaped, a field's
+// value in step with where its caret is.
+
+import "utf16"
+import "view"
+
+test "a11y exact words: a field's value is told as typed, in step with its caret" {
+  let f = Field::new()
+  let t = Tester::tree(fn(root : view::View) { field(root, f, max_lines=4, label="Note") |> ignore }, w=300.0, h=200.0)
+  t.set_a11y(true)
+  f.focus()
+  t.draw()
+  for words in ["", "a\\nb", "a\\\\", "one\ntwo", "x\u{1F}y", "文😀e\u{301}", "\\u001f"] {
+    f.set(words)
+    f.set_selection(utf16::len(f.text()), utf16::len(f.text()))
+    t.draw()
+    let mut seen = 0
+    for n in t.fake.a11y_told.nodes.to_array() {
+      if n.1.role == "TextField" {
+        seen = seen + 1
+        debug_assert(n.1.value == f.text(), "told \{utf16::escape(n.1.value)}, typed \{utf16::escape(f.text())}")
+        debug_assert(n.1.sel == Some((utf16::len(f.text()), 0, "")), "caret after \{utf16::escape(f.text())}")
+      }
+    }
+    debug_assert(seen == 1, "one field")
+  }
+  t.dispose()
+}
+
+test "a11y exact words: a label, a description and a role's own name keep their line ends" {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b) {
+        b.over_xy(0.0, 0.0).width(50.0).height(20.0).says(view::said(.Button, label="C:\\new\nline", description="d\\e\nf", role_description="r\ns"))
+      })
+    },
+    w=100.0,
+    h=50.0,
+  )
+  t.set_a11y(true)
+  t.draw()
+  let mut seen = 0
+  for n in t.fake.a11y_told.nodes.to_array() {
+    if n.1.role == "Button" {
+      seen = seen + 1
+      debug_assert(n.1.label == "C:\\new\nline" && n.1.description == "d\\e\nf" && n.1.role_description == "r\ns", "told otherwise")
+    }
+  }
+  debug_assert(seen == 1, "one button")
+  t.dispose()
+}

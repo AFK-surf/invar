@@ -43,6 +43,10 @@ extern void ivr_import_sync(int);
   iv_bounds target_bounds;
   iv_remote_slot_state frames;
   double ax_last_query_ms;
+  // painted: a frame was laid out. ax_fresh: the elements are as the last one left them.
+  // ax_telling: its changes are being posted.
+  BOOL painted, ax_fresh, ax_refreshing, ax_telling;
+  NSNumber *ax_selected;
   NSMutableDictionary<NSNumber *, NSNumber *> *bound_images;
   uint64_t image_frame_seq;
   uint64_t committed_scene_seq;
@@ -1458,6 +1462,7 @@ iv_result iv_remote_tick(double ms) {
       last_frame_lost = frame_lost;
       last_frame_text_gen = frame_text_gen;
       ivr_frame(s->wid, s->layout_w, s->layout_h, frame.scale, ms);
+      s->painted = YES;
       iv_remote_abort(s->wid);
       current = nil;
       if (s->host && mb_render_atlas_lost_bumps() != frame_lost) {

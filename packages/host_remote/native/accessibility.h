@@ -1,7 +1,33 @@
+// The tree is made on the first query, at once, from what the surface last laid out. It then follows each frame while
+// something reads it: a query in the last 10 s, VoiceOver, or the keyboard focus in a surface that was asked. Otherwise
+// frames tell nothing, the elements stay as they were, and the next query brings them up to date before it is answered.
 static const double kAxIdleMs = 10000;
-static IVSurface *queried(IVSurface *s) {
-  if (s) s->ax_last_query_ms = ivr_now();
-  return s;
+extern int ivr_ax_now(int);
+
+static void ask(IVSurface *s) {
+  // AppKit reads the elements it is told of: a surface's own, as it tells them, are not a client's reads.
+  if (!s || !s->host || s->ax_telling) return;
+  s->ax_last_query_ms = ivr_now();
+  if (!s->nodes) {
+    s->nodes = [NSMutableDictionary new];
+    s->elements = [NSMutableDictionary new];
+  }
+  if (s->ax_fresh) return;
+  if (s->painted && !current && !ticking) {
+    current = s;
+    s->ax_refreshing = YES;
+    s->ax_fresh = ivr_ax_now(s->wid) != 0;
+    s->ax_refreshing = NO;
+    current = nil;
+  }
+  if (!s->ax_fresh) schedule(s);
+}
+
+// AppKit passes the host's view over for its children, so their parent, and what has the focus when none of them does,
+// is what holds the view.
+static id ax_holder(IVSurface *s) {
+  NSView *v = (__bridge NSView *)s->view;
+  return v.window ? NSAccessibilityUnignoredAncestor(v) ?: v : v;
 }
 
 @interface IVElement : NSAccessibilityElement
@@ -12,33 +38,78 @@ static IVSurface *queried(IVSurface *s) {
 @property(nonatomic) NSRect local;
 @property(nonatomic, copy) NSString *flags, *roleKey, *storedLabel, *storedValue;
 @property(nonatomic, strong) NSNumber *rangeValue;
+@property(nonatomic) BOOL staticText;
+// What is selected, where it is told with this element. The location is NSNotFound where it is not known.
+@property(nonatomic, copy) NSString *selectedWords;
+@property(nonatomic) NSRange selectedRange;
 @end
 
+// The refresh a query causes can remove the element it is asked of.
+static IVSurface *queried(IVElement *e) {
+  ask(e.surface);
+  return e.surface;
+}
+
 @implementation IVElement
+- (NSAccessibilityRole)accessibilityRole {
+  queried(self);
+  return super.accessibilityRole;
+}
+- (NSString *)accessibilityLabel {
+  queried(self);
+  return super.accessibilityLabel;
+}
+- (NSArray *)accessibilityChildren {
+  return queried(self) ? super.accessibilityChildren : @[];
+}
+- (id)accessibilityParent {
+  IVSurface *s = queried(self);
+  if (!s) return nil;
+  id parent = super.accessibilityParent;
+  return parent == (__bridge id)s->view ? ax_holder(s) : parent;
+}
 - (NSRect)accessibilityFrame {
-  IVSurface *s = queried(self.surface);
+  IVSurface *s = queried(self);
   if (!s || !s->view) return NSZeroRect;
   NSView *v = (__bridge NSView *)s->view;
   return v.window ? [v.window convertRectToScreen:[v convertRect:self.local toView:nil]] : self.local;
 }
 - (BOOL)isAccessibilityFocused {
-  IVSurface *s = queried(self.surface);
-  return s != nil && s->focus == self;
+  IVSurface *s = queried(self);
+  return s != nil && s->focused && s->focus == self;
 }
-- (BOOL)isAccessibilitySelected { return queried(self.surface) && [self.flags containsString:@"s"]; }
-- (BOOL)isAccessibilityExpanded { return queried(self.surface) && [self.flags containsString:@"E"]; }
+- (BOOL)isAccessibilitySelected { return queried(self) && [self.flags containsString:@"s"]; }
+- (BOOL)isAccessibilityExpanded { return queried(self) && [self.flags containsString:@"E"]; }
 - (id)accessibilityValue {
-  if (!queried(self.surface)) return nil;
+  if (!queried(self)) return nil;
   if ([self.flags containsString:@"c"])
     return @([self.flags containsString:@"C"] ? 1 : [self.flags containsString:@"M"] ? 2 : 0);
   if ([self.roleKey isEqual:@"Radio"] || [self.roleKey isEqual:@"Tab"]) return @(self.isAccessibilitySelected ? 1 : 0);
   if (self.rangeValue) return self.rangeValue;
-  if ([self.accessibilityRole isEqual:NSAccessibilityStaticTextRole])
+  if (self.staticText)
     return self.storedLabel.length ? self.storedLabel : self.storedValue;
   return self.storedValue.length ? self.storedValue : nil;
 }
+// Its words, as its value has them: a field's are what is typed in it, none where it is empty, never its label.
+- (NSInteger)wordCount {
+  NSString *words = self.staticText ? (self.storedLabel.length ? self.storedLabel : self.storedValue) : self.storedValue;
+  // A secret field tells where in it, not its words.
+  NSRange at = self.selectedRange;
+  return (NSInteger)MAX(words.length, at.location == NSNotFound ? self.selectedWords.length : NSMaxRange(at));
+}
+- (NSString *)accessibilitySelectedText { return queried(self) ? self.selectedWords : nil; }
+- (NSRange)accessibilitySelectedTextRange {
+  return queried(self) && self.selectedWords ? self.selectedRange : NSMakeRange(NSNotFound, 0);
+}
+- (NSArray<NSValue *> *)accessibilitySelectedTextRanges {
+  return queried(self) && self.selectedWords && self.selectedRange.location != NSNotFound
+             ? @[ [NSValue valueWithRange:self.selectedRange] ] : nil;
+}
+- (NSInteger)accessibilityNumberOfCharacters {
+  return queried(self) && self.selectedWords ? self.wordCount : 0;
+}
 - (BOOL)isAccessibilitySelectorAllowed:(SEL)sel {
-  IVSurface *s = queried(self.surface);
+  IVSurface *s = queried(self);
   if (!s || !s->host) return NO;
   if (sel == @selector(accessibilityPerformPress)) return [self.verbs containsString:@"a"];
   if (sel == @selector(accessibilityPerformIncrement)) return [self.verbs containsString:@"i"];
@@ -48,10 +119,17 @@ static IVSurface *queried(IVSurface *s) {
   if (sel == @selector(setAccessibilityFocused:)) return [self.verbs containsString:@"f"];
   if (sel == @selector(setAccessibilityExpanded:))
     return [self.verbs containsString:@"e"] || [self.verbs containsString:@"c"];
+  if (sel == @selector(accessibilitySelectedText) || sel == @selector(accessibilityNumberOfCharacters))
+    return self.selectedWords != nil;
+  // How far a field is scrolled is not told: which of its words show is not known.
+  if (sel == @selector(accessibilityVisibleCharacterRange)) return NO;
+  // An unknown place is no range, never an empty one.
+  if (sel == @selector(accessibilitySelectedTextRange) || sel == @selector(accessibilitySelectedTextRanges))
+    return self.selectedWords && self.selectedRange.location != NSNotFound;
   return [super isAccessibilitySelectorAllowed:sel];
 }
 - (BOOL)send:(NSString *)verb code:(NSString *)code text:(NSString *)text {
-  IVSurface *s = queried(self.surface);
+  IVSurface *s = queried(self);
   if (!s || !s->host || !self.widget || ![self.verbs containsString:code] || !self.accessibilityEnabled) return NO;
   NSMutableDictionary *m = [@{@"id": @(self.widget), @"action": verb} mutableCopy];
   if (s->wid > 0) m[@"wid"] = @(s->wid);
@@ -71,7 +149,11 @@ static IVSurface *queried(IVSurface *s) {
   if ([v isKindOfClass:NSString.class]) [self send:@"set_text" code:@"t" text:v];
 }
 - (void)setAccessibilityFocused:(BOOL)f {
-  if (f) [self send:@"focus" code:@"f" text:nil];
+  if (!f || ![self send:@"focus" code:@"f" text:nil]) return;
+  // Asked for by the client: a widget holds the keyboard only while its surface does.
+  IVSurface *s = self.surface;
+  NSView *v = s ? (__bridge NSView *)s->view : nil;
+  if (!s->focused) [v.window makeFirstResponder:v];
 }
 - (void)setAccessibilityExpanded:(BOOL)e {
   if (e == self.isAccessibilityExpanded) return;
@@ -81,14 +163,6 @@ static IVSurface *queried(IVSurface *s) {
 }
 @end
 
-static void ask(IVSurface *s) {
-  queried(s);
-  if (!s->nodes) {
-    s->nodes = [NSMutableDictionary new];
-    s->elements = [NSMutableDictionary new];
-    schedule(s);
-  }
-}
 static void *ax_children(void *ctx) {
   IVSurface *s = (__bridge IVSurface *)ctx;
   ask(s);
@@ -97,28 +171,32 @@ static void *ax_children(void *ctx) {
 static void *ax_focus(void *ctx) {
   IVSurface *s = (__bridge IVSurface *)ctx;
   ask(s);
-  return (__bridge void *)s->focus;
+  // Words selected outside the focused widget are read from the element told with them.
+  IVElement *selected = s->ax_selected ? s->elements[s->ax_selected] : nil;
+  id e = selected.selectedWords.length ? selected : s->focus;
+  return (__bridge void *)(e ?: ax_holder(s));
 }
+// Later children are drawn in front, and a child can reach outside its parent. Frames are clipped already.
 static id find_element(NSArray *children, NSPoint p) {
-  for (IVElement *e in children.reverseObjectEnumerator)
-    if (NSPointInRect(p, e.accessibilityFrame)) return find_element(e.accessibilityChildren, p) ?: e;
+  for (IVElement *e in children.reverseObjectEnumerator) {
+    id found = find_element(e.accessibilityChildren, p);
+    if (found) return found;
+    if (NSPointInRect(p, e.accessibilityFrame)) return e;
+  }
   return nil;
 }
 static void *ax_hit(void *ctx, double x, double y) {
   IVSurface *s = (__bridge IVSurface *)ctx;
   ask(s);
-  return (__bridge void *)find_element(s->children, NSMakePoint(x, y));
+  return (__bridge void *)(find_element(s->children, NSMakePoint(x, y)) ?: ax_holder(s));
 }
 
 int ivr_ax_enabled(void) {
   IVSurface *s = current;
   if (!s || !s->nodes) return 0;
-  if (s->actions.count || ivr_now() - s->ax_last_query_ms <= kAxIdleMs) return 1;
-  for (IVElement *e in s->elements.objectEnumerator) e.surface = nil;
-  s->nodes = nil;
-  s->elements = nil;
-  s->children = nil;
-  s->focus = nil;
+  if (s->actions.count || s->focused || ivr_now() - s->ax_last_query_ms <= kAxIdleMs ||
+      NSWorkspace.sharedWorkspace.isVoiceOverEnabled) return 1;
+  s->ax_fresh = NO;
   return 0;
 }
 int ivr_ax_count(void) { return current ? (int)current->actions.count : 0; }
@@ -167,7 +245,7 @@ static void update_fields(IVElement *e, NSArray<NSString *> *a, NSArray<NSString
   }
   if (![prev[8] isEqual:a[8]] || ![prev[2] isEqual:a[2]]) {
     e.storedLabel = ax_unescape(a[8]);
-    e.accessibilityLabel = [e.accessibilityRole isEqual:NSAccessibilityStaticTextRole] ? nil : e.storedLabel;
+    e.accessibilityLabel = e.staticText ? nil : e.storedLabel;
   }
   // The public value setter queues a guest edit.
   if (![prev[9] isEqual:a[9]]) e.storedValue = ax_unescape(a[9]);
@@ -181,11 +259,22 @@ static void update_fields(IVElement *e, NSArray<NSString *> *a, NSArray<NSString
     e.accessibilityValueDescription = e.rangeValue && e.storedValue.length ? e.storedValue : nil;
   if (![prev[14] isEqual:a[14]]) e.verbs = a[14];
   if (![prev[15] isEqual:a[15]]) e.widget = a[15].intValue;
+  if (a.count > 24) {
+    NSArray<NSString *> *at = [a[23] componentsSeparatedByString:@","];
+    e.selectedRange = at.count == 2 ? NSMakeRange(MAX(0, at[0].intValue), MAX(0, at[1].intValue))
+                                    : NSMakeRange(NSNotFound, 0);
+    e.selectedWords = ax_unescape(a[24]);
+  } else e.selectedWords = nil;
   e.fields = a;
 }
 
+static BOOL same_field(NSArray<NSString *> *a, NSArray<NSString *> *b, NSUInteger i) {
+  return [a.count > i ? a[i] : @"" isEqual:b.count > i ? b[i] : @""];
+}
+
+// `moved`: an element that was already there shows elsewhere.
 static NSArray *elements(IVSurface *s, NSNumber *key, id parent, NSPoint origin, NSRect clip,
-                         NSMutableSet *live) {
+                         NSMutableSet *live, BOOL *moved) {
   NSArray<NSString *> *a = s->nodes[key];
   if (!a || [live containsObject:key]) return @[];
   [live addObject:key];
@@ -224,12 +313,17 @@ static NSArray *elements(IVSurface *s, NSNumber *key, id parent, NSPoint origin,
       @"Dialog": NSAccessibilityDialogSubrole, @"AlertDialog": NSAccessibilityDialogSubrole,
       @"Alert": @"AXApplicationAlert", @"TreeItem": NSAccessibilityOutlineRowSubrole,
     };
-    e = s->elements[key] ?: [IVElement new];
+    NSRect shown = NSIntersectionRect(clip, r);
+    e = s->elements[key];
+    if (e && !NSEqualRects(e.local, shown)) *moved = YES;
+    if (!e) e = [IVElement new];
     s->elements[key] = e;
     e.surface = s;
-    e.local = NSIntersectionRect(clip, r);
+    e.local = shown;
     e.accessibilityParent = parent;
-    e.accessibilityRole = roles[a[2]] ?: NSAccessibilityGroupRole;
+    NSAccessibilityRole role = roles[a[2]] ?: NSAccessibilityGroupRole;
+    e.accessibilityRole = role;
+    e.staticText = [role isEqual:NSAccessibilityStaticTextRole];
     e.accessibilitySubrole = subroles[a[2]];
     e.roleKey = a[2];
     if (e.fields != a) update_fields(e, a, e.fields);
@@ -241,10 +335,20 @@ static NSArray *elements(IVSurface *s, NSNumber *key, id parent, NSPoint origin,
   } else if ([a[2] isEqual:@"ScrollArea"]) clip = NSIntersectionRect(clip, r);
   NSMutableArray *kids = [NSMutableArray new];
   for (NSString *child in [a[16] componentsSeparatedByString:@","]) if (child.length)
-    [kids addObjectsFromArray:elements(s, @(child.intValue), e ?: parent, r.origin, clip, live)];
+    [kids addObjectsFromArray:elements(s, @(child.intValue), e ?: parent, r.origin, clip, live, moved)];
   if (!e) return kids;
   e.accessibilityChildren = kids;
   return @[e];
+}
+
+// What a client reads of an element that is told as it changes: its title, and its value with its words for it.
+static NSArray *exposed(IVElement *e) {
+  id none = NSNull.null;
+  return @[e.accessibilityLabel ?: none, e.accessibilityValue ?: none, e.accessibilityValueDescription ?: none];
+}
+
+static void post(id e, NSAccessibilityNotificationName what) {
+  if (e) NSAccessibilityPostNotification(e, what);
 }
 
 void ivr_ax_tree(const char *p, int n) {
@@ -253,29 +357,49 @@ void ivr_ax_tree(const char *p, int n) {
   NSString *update = [[NSString alloc] initWithBytes:p length:n encoding:NSUTF8StringEncoding];
   int focused = 0;
   NSView *v = (__bridge NSView *)s->view;
-  BOOL rebuild = !s->children || !NSEqualRects(s->ax_bounds, v.bounds);
+  BOOL first = !s->children, moved = NO;
+  BOOL rebuild = first || !NSEqualRects(s->ax_bounds, v.bounds);
+  NSMutableDictionary<NSNumber *, NSArray *> *was = [NSMutableDictionary new];
+  NSMutableArray<NSNumber *> *told = [NSMutableArray new], *stated = [NSMutableArray new], *selected = [NSMutableArray new];
+  NSDictionary<NSNumber *, NSArray<NSString *> *> *before = s->nodes;
+  id was_focus = s->focus;
+  s->ax_telling = YES;
   for (NSString *line in [update componentsSeparatedByString:@"\n"]) {
     NSArray<NSString *> *a = [line componentsSeparatedByString:@"\x1f"];
     if (a.count >= 3 && [a[0] isEqual:@"T"]) {
       if (a[1].intValue) {
+        // Told whole again: what is new is still told by what each node was.
         rebuild = YES;
-        [s->nodes removeAllObjects];
+        s->nodes = [NSMutableDictionary new];
+        s->ax_selected = nil;
       }
       focused = a[2].intValue;
     } else if (a.count >= 17 && [a[0] isEqual:@"N"]) {
       NSNumber *key = @(a[1].intValue);
-      NSArray *prev = s->nodes[key];
-      if ([prev isEqual:a]) continue;
+      NSArray<NSString *> *prev = before[key];
+      if (a.count > 24) s->ax_selected = key;
+      else if ([s->ax_selected isEqual:key]) s->ax_selected = nil;
+      if ([prev isEqual:a]) {
+        s->nodes[key] = prev;
+        continue;
+      }
       if (!same_layout(prev, a)) rebuild = YES;
-      s->nodes[key] = a;
+      if (!prev || ![prev[16] isEqual:a[16]] || [prev[3] containsString:@"v"] != [a[3] containsString:@"v"]) moved = YES;
       IVElement *e = s->elements[key];
+      if (prev && e && !was[key]) {
+        was[key] = exposed(e);
+        [told addObject:key];
+      }
+      if (prev && (![prev[3] isEqual:a[3]] || !same_field(prev, a, 18))) [stated addObject:key];
+      if (!same_field(prev, a, 23) || !same_field(prev, a, 24)) [selected addObject:key];
+      s->nodes[key] = a;
       if (!rebuild && e) update_fields(e, a, prev);
     }
   }
   if (rebuild) {
     NSMutableSet *live = [NSMutableSet new];
     s->ax_bounds = v.bounds;
-    s->children = elements(s, @0, v, NSZeroPoint, s->ax_bounds, live);
+    s->children = elements(s, @0, v, NSZeroPoint, s->ax_bounds, live, &moved);
     for (NSNumber *key in s->nodes.allKeys) if (![live containsObject:key]) [s->nodes removeObjectForKey:key];
     for (NSNumber *key in s->elements.allKeys) {
       if (![live containsObject:key] || [s->nodes[key][3] containsString:@"v"]) {
@@ -291,4 +415,26 @@ void ivr_ax_tree(const char *p, int n) {
     int ad = a.count > 18 ? a[18].intValue : 0;
     s->focus = (ad > 0 ? s->elements[@(ad)] : nil) ?: s->elements[@(focused)];
   }
+  s->ax_fresh = YES;
+  // The query that made or refreshed the tree is answered from it. What changed with nothing reading it is one change
+  // of layout, not one of each element.
+  if (!first) {
+    if (!s->ax_refreshing) {
+      for (NSNumber *key in told) {
+        IVElement *e = s->elements[key];
+        if (!e) continue;
+        NSArray *old = was[key], *new = exposed(e);
+        if (![old[0] isEqual:new[0]]) post(e, NSAccessibilityTitleChangedNotification);
+        if (![old[1] isEqual:new[1]] || ![old[2] isEqual:new[2]] || [stated containsObject:key])
+          post(e, NSAccessibilityValueChangedNotification);
+      }
+    }
+    // The element that lost the selection first, then the one that has it.
+    for (NSNumber *key in selected) if (s->nodes[key].count <= 24) post(s->elements[key], NSAccessibilitySelectedTextChangedNotification);
+    for (NSNumber *key in selected) if (s->nodes[key].count > 24) post(s->elements[key], NSAccessibilitySelectedTextChangedNotification);
+  }
+  // An ignored view posts nothing. A first tree told by a frame follows a query that was answered without it.
+  if (first ? !s->ax_refreshing : moved) post(ax_holder(s), NSAccessibilityLayoutChangedNotification);
+  if (s->focused && s->focus != was_focus) post(s->focus ?: ax_holder(s), NSAccessibilityFocusedUIElementChangedNotification);
+  s->ax_telling = NO;
 }

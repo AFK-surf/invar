@@ -14,6 +14,7 @@ let paste_releases : signals::Ref[Int] = signals::ref_new(0)
 let groups : signals::Ref[Int] = signals::ref_new(0)
 let field : ui::Field = ui::Field::new()
 let title : signals::Signal[String] = signals::signal("Remote")
+let action_label : signals::Signal[String] = signals::signal("Remote action")
 let scroll : view::Scroll = view::Scroll::list()
 let picture : signals::Signal[Bool] = signals::signal(true)
 let warp_handle : signals::Ref[Option[ui::BackdropWarp]] = signals::ref_new(None)
@@ -113,7 +114,7 @@ pub extern "C" fn guest_start(p : Ptr, n : Int) -> Unit {
       root.box(fn(b) {
         b.over_xy(8.0, 8.0).width(112.0).height(36.0)
         .words(title, ink=0xffffffffL)
-        .says(view::said(.Button, label="Remote action"))
+        .says(fn() { Some(view::said(.Button, label=action_label.get())) })
         .on_press(fn() { presses.v += 1 })
         b.reacts(fn() { b.pointed() }, fn(over) { pointed.v = over })
       })
@@ -328,6 +329,8 @@ pub extern "C" fn guest_change(which : Int) -> Unit {
     if which == 2 { field.focus() }
     probe.v = which == 5
     if which == 4 { scroll.put(18.0) }
+    if which == 110 { action_label.set("Renamed action") }
+    if which == 111 { action_label.set("Remote action") }
     if which == 3 {
       picture.set(false)
       ui::forget_image("mem:red")
