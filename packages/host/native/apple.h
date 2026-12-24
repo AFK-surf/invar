@@ -183,8 +183,13 @@ void mb_host_gpu3d_sampler_destroy(int32_t id);
 int32_t mb_host_gpu3d_pipeline_create(int32_t id, const uint8_t *desc, int64_t len);
 int32_t mb_host_gpu3d_pipelines_create(const int32_t *ids, int32_t count, const uint8_t *descs_frame,
                                        int64_t frame_len);
-void mb_host_gpu3d_pipeline_destroy(int32_t id);
+// The same, compiled off the calling thread where the host can: `mb_host_gpu3d_pipeline_status` then says when it can be
+// drawn with (1), is still being compiled (0), or failed (-1), and a frame of every window comes as that changes.
+int32_t mb_host_gpu3d_pipeline_start(int32_t id, const uint8_t *desc, int64_t len);
+int32_t mb_host_gpu3d_pipelines_start(const int32_t *ids, int32_t count, const uint8_t *descs_frame,
+                                      int64_t frame_len);
 int32_t mb_host_gpu3d_pipeline_status(int32_t id);
+void mb_host_gpu3d_pipeline_destroy(int32_t id);
 int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t phys_h, int32_t target_flags,
                                const uint8_t *pass_bytes, int64_t pass_len);
 void mb_host_gpu3d_reset(void);

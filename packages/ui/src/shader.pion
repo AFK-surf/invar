@@ -40,8 +40,22 @@ let shader_target_windows : collections::OrderedMap[String, Int] = collections::
 let shader_targets_by_lid : collections::OrderedMap[Int, ShaderTarget] = collections::ordered_map_new()
 // invar-process-global: process-wide GPU layer/shader/snapshot/perspective registry keyed by id/wid
 let shader_target_capture_reqs : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+/// An embedder's texture on its way into a target.
+struct TextureImport {
+  target : ShaderTarget
+  lid : Int
+  w : Int
+  h : Int
+  // the target's revision, and the last draw kept (`gpu_owed_last`), when it was asked for: what is later stays
+  rev : Int
+  owed : Int
+  wid : Int
+  win_gen : Int
+  on_done : (Bool) -> Unit
+}
+
 // invar-process-global: pending async embedder texture import callbacks keyed by request id
-let texture_import_waiters : collections::OrderedMap[Int, (ShaderTarget, Int, Int, Int, Int, Int, Int, (Bool) -> Unit)] = collections::ordered_map_new()
+let texture_import_waiters : collections::OrderedMap[Int, TextureImport] = collections::ordered_map_new()
 
 fn is_shader_target_src(src : String) -> Bool {
   src.starts_with(shader_target_src_prefix)
@@ -139,7 +153,7 @@ pub fn shader_clear_all() -> Unit {
     let it = collections::ordered_map_iter_lazy(texture_import_waiters)
     while true {
       match (it.next)() {
-        Some((_, (_, _, _, _, _, wid, win_gen, on_done))) => pending_imports.push((wid, win_gen, on_done))
+        Some((_, r)) => pending_imports.push((r.wid, r.win_gen, r.on_done))
         None => break
       }
     }
@@ -223,9 +237,13 @@ fn shader_clear_window(wid : Int) -> Unit {
     shader_target_windows.remove(k)
   }
   for id in ids {
+    let size = match shader_targets_by_lid.get(id) {
+      Some(t) => t.bytes()
+      None => 0L
+    }
     retire_shader_target(id)
     clear_layer_tex_rev(hostapi::layer_tex_base + id)
-    hostapi::layer_destroy(id)
+    gpu_layer_let_go(id, size)
   }
   for k in keys {
     snapshot_notify_gone(k)
@@ -257,6 +275,8 @@ pub struct ShaderTarget {
   /// Set when an accepted async pass fails (`outside_layer_lost`, never context loss) so the next
   /// `draw_3d` on this target returns `false` (`Invalid`) instead of looping silently forever.
   mut pass_failed : Bool
+  /// Set when a draw accepted while it had to wait for a 3D pipeline could not be made: the next draw says so (gpu_owed.pion).
+  mut owed_failed : Bool
   f16 : Bool
   mipmaps : Bool
   mut stream : Int
@@ -307,6 +327,7 @@ pub fn ShaderTarget::new(phys_w : Int, phys_h : Int, float16~ : Bool = false, mi
     rendered_h: 0,
     cleared_empty: true,
     pass_failed: false,
+    owed_failed: false,
     f16: float16,
     mipmaps,
     stream: 0,
@@ -365,6 +386,9 @@ pub fn ShaderTarget::rev(self : ShaderTarget) -> Int {
 /// When `n_cmds == 0` with valid bounds/counts and `(!clear || self.cleared_empty)`, returns `true`
 /// immediately without invoking `hostapi::mesh_draw_batch`, notifying listeners, or requesting a frame;
 /// an empty clear on a fresh target therefore neither allocates a backing texture nor updates `rendered_w/h`.
+///
+/// `true` and `false` mean what they do for `draw_3d`, which has the table: a batch that needs what a 3D pass waiting for
+/// its pipeline is to draw is accepted, and drawn after it.
 pub fn ShaderTarget::draw_mesh_batch(
   self : ShaderTarget,
   clear : Bool,
@@ -375,36 +399,78 @@ pub fn ShaderTarget::draw_mesh_batch(
   cmds : FixedArray[Float],
   n_cmds : Int,
 ) -> Bool {
+  gpu3d_clear_error()
   if !self.alive || self.lid <= 0 || self.f16 {
+    gpu3d_fail_invalid()
     return false
   }
-  if n_cmds == 0 &&
+  let empty = n_cmds == 0 &&
   n_verts >= 0 &&
   n_indices >= 0 &&
   n_verts <= verts.length() / hostapi::mesh_vert_stride &&
-  n_indices <= indices.length() &&
-  (!clear || self.cleared_empty) {
+  n_indices <= indices.length()
+  if empty && !clear {
     return true
   }
-  let ok = hostapi::mesh_draw_batch(
-    self.lid,
-    self.pw,
-    self.ph,
-    clear,
-    verts,
-    n_verts,
-    indices,
-    n_indices,
-    cmds,
-    n_cmds,
-  )
-  if ok {
-    self.rendered_w = self.pw
-    self.rendered_h = self.ph
+  if gpu_owed_failed(self) {
+    return false
+  }
+  let (lid, pw, ph) = (self.lid, self.pw, self.ph)
+  if gpu_owed.v.is_empty() || n_cmds < 0 || n_cmds > cmds.length() / hostapi::mesh_cmd_stride {
+    return (empty && self.cleared_empty) ||
+    self.run_mesh_batch(lid, pw, ph, clear, verts, n_verts, indices, n_indices, cmds, n_cmds)
+  }
+  // (it may have to come after a draw that waits: gpu_owed.pion)
+  let reads : Array[Int] = []
+  let uses : Array[(Gpu3dResKind, Int)] = []
+  for i in 0..<n_cmds {
+    for at in [3, 4] {
+      let tid = cmds[i * hostapi::mesh_cmd_stride + at].to_double().to_int()
+      reads.push(gpu_owed_layer(tid))
+      gpu_owed_use_texture(uses, tid)
+    }
+  }
+  let (vs, ixs, cs) = (verts.copy(), indices.copy(), cmds.copy())
+  gpu_draw_or_owe(GpuOwedDraw::{
+    target: Some(self),
+    lid,
+    whole: clear,
+    bytes: (0, 0),
+    reads,
+    uses,
+    pipes: [],
+    size: 4L * (vs.length() + ixs.length() + cs.length()).to_int64(),
+    n: 0,
+    draw: fn() {
+      (empty && self.cleared_empty) ||
+      self.run_mesh_batch(lid, pw, ph, clear, vs, n_verts, ixs, n_indices, cs, n_cmds)
+    },
+  })
+}
+
+fn ShaderTarget::run_mesh_batch(
+  self : ShaderTarget,
+  lid : Int,
+  pw : Int,
+  ph : Int,
+  clear : Bool,
+  verts : FixedArray[Float],
+  n_verts : Int,
+  indices : FixedArray[Int],
+  n_indices : Int,
+  cmds : FixedArray[Float],
+  n_cmds : Int,
+) -> Bool {
+  let ok = hostapi::mesh_draw_batch(lid, pw, ph, clear, verts, n_verts, indices, n_indices, cmds, n_cmds)
+  if ok && self.alive {
+    self.rendered_w = pw
+    self.rendered_h = ph
     self.cleared_empty = n_cmds == 0 && clear
-    perf_budget_record_mesh_batch(area_px=self.pw.to_double() * self.ph.to_double())
+    perf_budget_record_mesh_batch(area_px=pw.to_double() * ph.to_double())
     let owner_wid = self.mark_updated_and_notify()
     shader_target_request_frame_if_needed(owner_wid)
+  } else if !ok {
+    gpu3d_fail_invalid()
   }
   ok
 }
@@ -427,19 +493,63 @@ pub fn ShaderTarget::draw_mesh_batch(
 /// a failure the host detects synchronously leaves the target's previous pixels and size (a GPU error
 /// reported later, asynchronously, is not covered by the returned `Bool`). A target of the same size with
 /// `mipmaps=true` that already has a mip chain keeps it, rebuilt from the new pixels.
+///
+/// `gpu3d_last_error()` says why. Where a draw that waits for a 3D pipeline still needs what the target holds, the pixels
+/// are kept (`true`, no error) and uploaded after it: see `draw_3d`.
 pub fn ShaderTarget::upload_rgba(self : ShaderTarget, rgba : Bytes, width : Int, height : Int) -> Bool {
-  if !self.alive || self.lid <= 0 || self.f16 {
+  gpu3d_clear_error()
+  let edge = hostapi::layer_upload_max_edge
+  if !self.alive ||
+  self.lid <= 0 ||
+  self.f16 ||
+  width <= 0 ||
+  height <= 0 ||
+  width > edge ||
+  height > edge ||
+  rgba.length().to_int64() < width.to_int64() * height.to_int64() * 4L {
+    gpu3d_fail_invalid()
     return false
   }
-  if !hostapi::layer_upload_rgba(self.lid, width, height, rgba) {
+  let lid = self.lid
+  // (it may have to come after a draw that waits: gpu_owed.pion)
+  let owes = !gpu_owed.v.is_empty()
+  let px = if owes { Bytes::new(width * height * 4) } else { rgba }
+  if owes {
+    rgba.blit_to(px, 0, 0, px.length())
+  }
+  signals::batch(fn() {
+    let ok = gpu_draw_or_owe(GpuOwedDraw::{
+      target: Some(self),
+      lid,
+      whole: true,
+      bytes: (0, 0),
+      reads: [],
+      uses: [],
+      pipes: [],
+      size: px.length().to_int64(),
+      n: 0,
+      draw: fn() { self.run_upload(lid, px, width, height) },
+    })
+    if ok {
+      self.resize(width, height)
+      self.owed_failed = false
+    }
+    ok
+  })
+}
+
+fn ShaderTarget::run_upload(self : ShaderTarget, lid : Int, rgba : Bytes, width : Int, height : Int) -> Bool {
+  if !hostapi::layer_upload_rgba(lid, width, height, rgba) {
+    gpu3d_fail_invalid()
     return false
   }
-  self.resize(width, height)
-  self.rendered_w = width
-  self.rendered_h = height
-  self.cleared_empty = false
-  let owner_wid = self.mark_updated_and_notify()
-  shader_target_request_frame_if_needed(owner_wid)
+  if self.alive {
+    self.rendered_w = width
+    self.rendered_h = height
+    self.cleared_empty = false
+    let owner_wid = self.mark_updated_and_notify()
+    shader_target_request_frame_if_needed(owner_wid)
+  }
   true
 }
 
@@ -463,6 +573,7 @@ pub fn ShaderTarget::resize(self : ShaderTarget, phys_w : Int, phys_h : Int) -> 
   self.pw = w
   self.ph = h
   self.pass_failed = false
+  self.owed_failed = false
   if self.alive && self.lid > 0 {
     let key = shader_target_src_prefix + self.lid.to_string()
     match shader_target_entries.get(key) {
@@ -544,12 +655,18 @@ pub fn ShaderTarget::encode_png_async(
   })
 }
 
+/// The bytes of the picture it holds.
+fn ShaderTarget::bytes(self : ShaderTarget) -> Int64 {
+  gpu_picture_bytes(self.rendered_w, self.rendered_h, if self.f16 { 8 } else { 4 }, self.mipmaps)
+}
+
 /// Release the underlying GPU offscreen texture immediately (idempotent).
 pub fn ShaderTarget::destroy(self : ShaderTarget) -> Unit {
   if !self.alive {
     return
   }
   let id = self.lid
+  let size = self.bytes()
   self.alive = false
   self.lid = 0
   self.rendered_w = 0
@@ -562,7 +679,7 @@ pub fn ShaderTarget::destroy(self : ShaderTarget) -> Unit {
     shader_target_windows.remove(key)
     retire_shader_target(id)
     clear_layer_tex_rev(hostapi::layer_tex_base + id)
-    hostapi::layer_destroy(id)
+    gpu_layer_let_go(id, size)
     snapshot_notify_gone(key)
   }
 }
@@ -596,9 +713,9 @@ fn shader_cancel_layer_imports_for(layer_id : Int) -> Unit {
   let it = collections::ordered_map_iter_lazy(texture_import_waiters)
   while true {
     match (it.next)() {
-      Some((req_id, (_, lid, _, _, _, w, wgen, on_done))) =>
-      if lid == layer_id {
-        reqs.push((req_id, w, wgen, on_done))
+      Some((req_id, r)) =>
+      if r.lid == layer_id {
+        reqs.push((req_id, r.wid, r.win_gen, r.on_done))
       }
       None => break
     }
@@ -609,6 +726,10 @@ fn shader_cancel_layer_imports_for(layer_id : Int) -> Unit {
   }
   for item in reqs {
     let (_, w, wgen, on_done) = item
+    if !gpu_owed.v.is_empty() {
+      // (a draw may have waited for this alone, for one that samples it)
+      h_request_frame_for(w)
+    }
     defer_or_run_close_cb(fn() {
       dispatch_layer_import_in_window(w, wgen, fn() { on_done(false) })
     })
@@ -639,7 +760,8 @@ pub fn texture_import_supported() -> Bool {
 /// - `true`: the device applied and submitted the copy in order. Before `on_done(true)` runs,
 ///   `target` is resized to `width x height` and its revision is incremented (unless another write
 ///   to `target` occurred while the import was in flight, in which case the later write's size
-///   and revision are preserved). A subsequent GPU reset still invalidates the target as usual.
+///   and revision are preserved; one accepted by then that waits for a 3D pipeline keeps its size and comes over the
+///   texture once it can be drawn). A subsequent GPU reset still invalidates the target as usual.
 /// - `false`: the import did not take effect. This may mean nothing was written (e.g. the frame
 ///   was not lent or dimensions mismatched, leaving `target` unchanged), or `target` was removed
 ///   by a hard device failure (handled as layer loss), or the outcome is unknown (a report
@@ -659,17 +781,8 @@ pub fn texture_import_to_target(
   if !target.alive || target.lid <= 0 || target.f16 || target.stream > 0 || frame <= 0 || width <= 0 || height <= 0 {
     return false
   }
-  if !texture_import_waiters.is_empty() {
-    let it = collections::ordered_map_iter_lazy(texture_import_waiters)
-    while true {
-      match (it.next)() {
-        Some((_, (_, lid, _, _, _, _, _, _))) =>
-        if lid == target.lid {
-          return false
-        }
-        None => break
-      }
-    }
+  if texture_import_on(target.lid) is Some(_) {
+    return false
   }
   let req_id = hostapi::layer_import(frame, target.lid, width, height, mipmaps=mipmaps || target.mipmaps)
   if req_id <= 0 {
@@ -678,8 +791,43 @@ pub fn texture_import_to_target(
   target.cleared_empty = false
   let wid = current_window_id()
   let win_gen = snapshot_win_gen(wid)
-  texture_import_waiters.set(req_id, (target, target.lid, width, height, target.rev_n, wid, win_gen, on_done))
+  texture_import_waiters.set(
+    req_id,
+    TextureImport::{
+      target,
+      lid: target.lid,
+      w: width,
+      h: height,
+      rev: target.rev_n,
+      owed: gpu_owed_last.v,
+      wid,
+      win_gen,
+      on_done,
+    },
+  )
   true
+}
+
+/// The import in flight for layer `lid`.
+fn texture_import_on(lid : Int) -> Option[TextureImport] {
+  if texture_import_waiters.is_empty() {
+    return None
+  }
+  let it = collections::ordered_map_iter_lazy(texture_import_waiters)
+  while (it.next)() is Some((_, r)) {
+    if r.lid == lid {
+      return Some(r)
+    }
+  }
+  None
+}
+
+/// Whether an import in flight for layer `lid` was asked for after the draw `n` was kept (gpu_owed.pion).
+fn texture_import_after(lid : Int, n : Int) -> Bool {
+  match texture_import_on(lid) {
+    Some(r) => n <= r.owed
+    None => false
+  }
 }
 
 fn shader_on_layer_import(req_id : Int, state : Int) -> Unit {
@@ -690,15 +838,21 @@ fn shader_on_layer_import(req_id : Int, state : Int) -> Unit {
     }
     Option::None => return
   }
-  let (target, lid, w, h, rev_at_req, wid, win_gen, on_done) = waiter
+  let target = waiter.target
   let ok = state == 1
-  let deliver = fn() {
-    if ok && target.alive && target.lid == lid && target.rev_n == rev_at_req {
-      target.apply_dimensions(w, h)
-    }
-    on_done(ok)
+  if !gpu_owed.v.is_empty() {
+    // (a draw asked for before may have waited for this alone)
+    h_request_frame_for(waiter.wid)
   }
-  dispatch_layer_import_in_window(wid, win_gen, deliver)
+  let deliver = fn() {
+    if ok && target.alive && target.lid == waiter.lid && target.rev_n == waiter.rev {
+      // (a draw accepted since that still waits is a later write too, and comes over this)
+      let later = gpu_owed_forget(waiter.lid, waiter.owed)
+      target.apply_dimensions(waiter.w, waiter.h, resize=!later)
+    }
+    (waiter.on_done)(ok)
+  }
+  dispatch_layer_import_in_window(waiter.wid, waiter.win_gen, deliver)
 }
 
 fn start_target_stream(wid : Int, target : ShaderTarget, fps : Int, dim : Int, mips : Bool) -> Int {
@@ -833,8 +987,10 @@ fn shader_target_apply_display_capture(res : hostapi::DisplayCaptureResult) -> U
   }
 }
 
-fn ShaderTarget::apply_dimensions(self : ShaderTarget, w : Int, h : Int) -> Unit {
-  self.resize(w, h)
+fn ShaderTarget::apply_dimensions(self : ShaderTarget, w : Int, h : Int, resize~ : Bool = true) -> Unit {
+  if resize {
+    self.resize(w, h)
+  }
   self.rendered_w = w
   self.rendered_h = h
   self.cleared_empty = false
@@ -842,6 +998,7 @@ fn ShaderTarget::apply_dimensions(self : ShaderTarget, w : Int, h : Int) -> Unit
 }
 
 fn ShaderTarget::apply_capture(target : ShaderTarget, res : hostapi::DisplayCaptureResult) -> Unit {
+  gpu_owed_forget(target.lid, gpu_owed_last.v) |> ignore
   target.apply_dimensions(res.width, res.height)
 }
 
@@ -912,21 +1069,65 @@ pub fn CustomShader::destroy(self : CustomShader) -> Unit {
   self.pid = 0
   if id > 0 {
     shader_live_progs.remove(id)
-    hostapi::shader_destroy(id)
+    gpu_let_go(Gpu3dResKind::Shader, id, 0L)
   }
 }
 
 /// Execute this shader into `target` with up to 64 scalar `uniforms` (16 `vec4`s) and up to 4 input
 /// GPU texture IDs (`invar_tex0`..`invar_tex3`). Rejects destroyed handles and self-aliasing.
+///
+/// `true` and `false` mean what they do for `ShaderTarget::draw_3d`, which has the table: with an input that a 3D pass
+/// waiting for its pipeline is to draw, this is accepted, and runs once, after the pass.
 pub fn CustomShader::run(
   self : CustomShader,
   target : ShaderTarget,
   uniforms~ : Array[Double] = [],
   inputs~ : Array[Int] = [],
 ) -> Bool {
+  gpu3d_clear_error()
   if !self.alive || self.pid <= 0 || !target.alive || target.lid <= 0 {
+    gpu3d_fail_invalid()
     return false
   }
+  if gpu_owed_failed(target) {
+    return false
+  }
+  let (pid, lid, pw, ph) = (self.pid, target.lid, target.pw, target.ph)
+  if gpu_owed.v.is_empty() {
+    return self.run_into(pid, target, lid, pw, ph, uniforms, inputs)
+  }
+  // (it may have to come after a draw that waits: gpu_owed.pion)
+  let (us, ins) = (uniforms.copy(), inputs.copy())
+  let reads : Array[Int] = []
+  let uses = [(Gpu3dResKind::Shader, pid)]
+  for tid in ins {
+    reads.push(gpu_owed_layer(tid))
+    gpu_owed_use_texture(uses, tid)
+  }
+  gpu_draw_or_owe(GpuOwedDraw::{
+    target: Some(target),
+    lid,
+    whole: true,
+    bytes: (0, 0),
+    reads,
+    uses,
+    pipes: [],
+    size: 8L * (us.length() + ins.length()).to_int64(),
+    n: 0,
+    draw: fn() { self.run_into(pid, target, lid, pw, ph, us, ins) },
+  })
+}
+
+fn CustomShader::run_into(
+  self : CustomShader,
+  pid : Int,
+  target : ShaderTarget,
+  lid : Int,
+  pw : Int,
+  ph : Int,
+  uniforms : Array[Double],
+  inputs : Array[Int],
+) -> Bool {
   let nu = if uniforms.length() > hostapi::shader_max_uniforms {
     hostapi::shader_max_uniforms
   } else {
@@ -945,13 +1146,15 @@ pub fn CustomShader::run(
   }
   let format = if target.f16 { hostapi::shader_flag_float16 } else { 0 }
   let flags = if target.mipmaps { format + hostapi::shader_flag_mipmaps } else { format }
-  let ok = hostapi::shader_run(self.pid, target.lid, target.pw, target.ph, self.ubuf, nu, self.tbuf, nt, flags)
-  if ok {
-    target.rendered_w = target.pw
-    target.rendered_h = target.ph
+  let ok = hostapi::shader_run(pid, lid, pw, ph, self.ubuf, nu, self.tbuf, nt, flags)
+  if ok && target.alive {
+    target.rendered_w = pw
+    target.rendered_h = ph
     target.cleared_empty = false
-    perf_budget_record_shader_run(area_px=target.pw.to_double() * target.ph.to_double())
+    perf_budget_record_shader_run(area_px=pw.to_double() * ph.to_double())
     target.mark_updated_and_notify() |> ignore
+  } else if !ok {
+    gpu3d_fail_invalid()
   }
   ok
 }
@@ -1000,6 +1203,9 @@ pub fn PingPongTarget::swap(self : PingPongTarget) -> Unit {
 
 /// Run one feedback pass: binds `invar_tex0 = self.read().texture_id()` and `invar_tex1..3 = extra_inputs[0..2]`,
 /// renders into `self.write()`, and atomically swaps buffers if and only if the pass succeeds.
+/// `true` and `false` mean what they do for `ShaderTarget::draw_3d`: every step that returned `true` is made once, in
+/// order. Stepped every frame from a 3D scene whose pipeline takes long, it goes on for as many steps as the framework
+/// keeps, then returns `false` with `TooManyWaiting` until the scene is drawn.
 pub fn PingPongTarget::step(
   self : PingPongTarget,
   shader : CustomShader,
@@ -1007,6 +1213,7 @@ pub fn PingPongTarget::step(
   extra_inputs~ : Array[Int] = [],
 ) -> Bool {
   if !self.is_alive() {
+    gpu3d_fail_invalid()
     return false
   }
   let ins : Array[Int] = [self.read().texture_id()]
@@ -1154,6 +1361,7 @@ fn gpu_surface_reset() -> Unit {
         let t = shader_targets_by_lid.slot_val(i)
         t.cleared_empty = true
         t.pass_failed = false
+        t.owed_failed = false
       }
     }
   }

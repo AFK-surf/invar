@@ -64,6 +64,10 @@ ABI_CHECK_FIELD(mb_gpu3d_host_api, pipeline_new, pion_gpu_host_api, pipeline_new
 ABI_CHECK_FIELD(mb_gpu3d_host_api, pipelines_new, pion_gpu_host_api, pipelines_new);
 ABI_CHECK_FIELD(mb_gpu3d_host_api, pipeline_destroy, pion_gpu_host_api, pipeline_destroy);
 ABI_CHECK_FIELD(mb_gpu3d_host_api, render_pass_host, pion_gpu_host_api, render_pass_host);
+ABI_CHECK_FIELD(mb_gpu3d_host_api, pipeline_job_new, pion_gpu_host_api, pipeline_job_new);
+ABI_CHECK_FIELD(mb_gpu3d_host_api, pipeline_job_run, pion_gpu_host_api, pipeline_job_run);
+ABI_CHECK_FIELD(mb_gpu3d_host_api, pipeline_job_finish, pion_gpu_host_api, pipeline_job_finish);
+ABI_CHECK_FIELD(mb_gpu3d_host_api, pipeline_job_drop, pion_gpu_host_api, pipeline_job_drop);
 #undef ABI_CHECK_FIELD
 
 static id<MTLTexture> g_temp_in_tex = nil;
@@ -138,6 +142,27 @@ static int lookup_ds_tex(void *c, int32_t tid, mb_gpu3d_host_texture *out) {
   out->fmt = MB_GPU3D_FMT_BGRA8_UNORM;
   out->levels = (int)t.mipmapLevelCount;
   return 1;
+}
+
+// Pipelines compiled aside: every worker waits at `aside_go` before it runs its job, and `aside_ended` counts the
+// workers that let go of theirs, `aside_woken` the frames they asked for.
+static dispatch_semaphore_t aside_go, aside_ended, aside_woken;
+static char aside_said[1024];
+
+static int aside_spawn(void (*fn)(void *arg), void *arg) {
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    dispatch_semaphore_wait(aside_go, DISPATCH_TIME_FOREVER);
+    fn(arg);
+    dispatch_semaphore_signal(aside_ended);
+  });
+  return 1;
+}
+static void aside_wake(void) { dispatch_semaphore_signal(aside_woken); }
+static void aside_say(const char *line) { snprintf(aside_said, sizeof(aside_said), "%s", line); }
+
+static void aside_wait(dispatch_semaphore_t s) {
+  long late = dispatch_semaphore_wait(s, dispatch_time(DISPATCH_TIME_NOW, 60 * (int64_t)NSEC_PER_SEC));
+  assert(late == 0);
 }
 
 int main(void) {
@@ -255,8 +280,13 @@ int main(void) {
     mb_gpu3d_exec_reset(&ex);
 
     // ---- End-to-end Metal depth sampling (1x + 4x MSAA), invalidation, and batch pipelines ----
-    {
+    // (twice: with pipelines made here, then with pipelines compiled aside)
+    aside_go = dispatch_semaphore_create(0);
+    aside_ended = dispatch_semaphore_create(0);
+    aside_woken = dispatch_semaphore_create(0);
+    for (int aside = 0; aside < 2; aside++) {
       memset(&ex, 0, sizeof(ex));
+      if (aside) ex.ways = (mb_gpu3d_ways){aside_spawn, aside_wake, aside_say};
       assert(mb_gpu3d_exec_init(&ex, api, MB_GPU3D_HOST_METAL, (__bridge void *)dev, NULL,
                                 MB_GPU3D_FMT_BGRA8_UNORM, 12582912) == 1);
       int32_t caps = mb_gpu3d_exec_caps_bits(&ex);
@@ -295,7 +325,40 @@ int main(void) {
       put_i32(bframe, &bf, (int32_t)n2); memcpy(bframe + bf, d2, n2); bf += n2;
       put_i32(bframe, &bf, (int32_t)n3); memcpy(bframe + bf, d3, n3); bf += n3;
       int32_t bids[3] = {10, 11, 12};
-      assert(mb_gpu3d_exec_pipelines_create_batch(&ex, bids, 3, bframe, (int64_t)bf) == 1);
+      if (!aside) {
+        assert(mb_gpu3d_exec_pipelines_create_batch(&ex, bids, 3, bframe, (int64_t)bf) == 1);
+      } else {
+        // Released, or their device closed, before the compile began or while it may run: the worker ends by itself,
+        // and what it made comes to nobody.
+        assert(mb_gpu3d_exec_pipelines_start(&ex, bids, 3, bframe, (int64_t)bf) == 1);
+        for (int i = 0; i < 3; i++) mb_gpu3d_exec_pipeline_destroy(&ex, bids[i]);
+        for (int i = 0; i < 2; i++) {
+          assert(mb_gpu3d_exec_pipelines_start(&ex, bids, 3, bframe, (int64_t)bf) == 1);
+          if (i) {
+            dispatch_semaphore_signal(aside_go);
+            dispatch_semaphore_signal(aside_go);
+            dispatch_semaphore_signal(aside_go);
+          }
+          mb_gpu3d_exec_reset(&ex);
+          assert(mb_gpu3d_exec_pipeline_status(&ex, 10) == -1);
+          assert(mb_gpu3d_exec_init(&ex, api, MB_GPU3D_HOST_METAL, (__bridge void *)dev, NULL,
+                                    MB_GPU3D_FMT_BGRA8_UNORM, 12582912) == 1);
+        }
+        for (int i = 0; i < 3; i++) aside_wait(aside_ended);
+        for (int i = 0; i < 3; i++) assert(mb_gpu3d_exec_pipeline_status(&ex, bids[i]) == -1);
+        assert(ex.pipelines.count == 0 && ex.waiting.count == 0);
+        // (the last may have ended before the reset)
+        while (dispatch_semaphore_wait(aside_woken, DISPATCH_TIME_NOW) == 0) {
+        }
+
+        assert(mb_gpu3d_exec_pipelines_start(&ex, bids, 3, bframe, (int64_t)bf) == 1);
+        for (int i = 0; i < 3; i++) assert(mb_gpu3d_exec_pipeline_status(&ex, bids[i]) == 0);
+        dispatch_semaphore_signal(aside_go);
+        aside_wait(aside_woken);
+        aside_wait(aside_ended);
+        for (int i = 0; i < 3; i++) assert(mb_gpu3d_exec_pipeline_status(&ex, bids[i]) == 1);
+        assert(aside_said[0] == 0);
+      }
       assert(ex.pipelines.count == 3);
 
       // Batch with a broken shader must fail cleanly with zero leaked pipelines.
@@ -307,7 +370,18 @@ int main(void) {
       put_i32(bad_frame, &bff, (int32_t)n1); memcpy(bad_frame + bff, d1, n1); bff += n1;
       put_i32(bad_frame, &bff, (int32_t)nbad); memcpy(bad_frame + bff, dbad, nbad); bff += nbad;
       int32_t bad_ids[2] = {20, 21};
-      assert(mb_gpu3d_exec_pipelines_create_batch(&ex, bad_ids, 2, bad_frame, (int64_t)bff) == 0);
+      if (!aside) {
+        assert(mb_gpu3d_exec_pipelines_create_batch(&ex, bad_ids, 2, bad_frame, (int64_t)bff) == 0);
+      } else {
+        // (a failure asks for a frame too, and says what the compiler said)
+        assert(mb_gpu3d_exec_pipelines_start(&ex, bad_ids, 2, bad_frame, (int64_t)bff) == 1);
+        assert(mb_gpu3d_exec_pipeline_status(&ex, 20) == 0);
+        dispatch_semaphore_signal(aside_go);
+        aside_wait(aside_woken);
+        aside_wait(aside_ended);
+        assert(mb_gpu3d_exec_pipeline_status(&ex, 20) == -1 && mb_gpu3d_exec_pipeline_status(&ex, 21) == -1);
+        assert(strstr(aside_said, "3D pipeline 20: failed: ") == aside_said && strstr(aside_said, "nope"));
+      }
       assert(ex.pipelines.count == 3);
 
       // Left half at z=0.25 (near), right half at z=0.75 (far).

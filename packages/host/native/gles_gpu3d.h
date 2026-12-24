@@ -589,6 +589,13 @@ int32_t mb_host_gpu3d_pipeline_create(int32_t id, const uint8_t *desc, int64_t l
 int32_t mb_host_gpu3d_pipelines_create(const int32_t *ids, int32_t n, const uint8_t *frame, int64_t len) {
   return gl3d_call((GL3DRequest){.op=G3_BATCH, .ids=ids, .w=n, .data=frame, .len=len});
 }
+// (no thread of its own yet: made before these return, or by the GL thread before the passes queued after it)
+int32_t mb_host_gpu3d_pipeline_start(int32_t id, const uint8_t *desc, int64_t len) {
+  return mb_host_gpu3d_pipeline_create(id, desc, len);
+}
+int32_t mb_host_gpu3d_pipelines_start(const int32_t *ids, int32_t n, const uint8_t *frame, int64_t len) {
+  return mb_host_gpu3d_pipelines_create(ids, n, frame, len);
+}
 int32_t mb_host_gpu3d_pass_run(int32_t id, int32_t w, int32_t h, int32_t flags, const uint8_t *pass, int64_t len) {
   return gl3d_call((GL3DRequest){.op=G3_PASS, .id=id, .w=w, .h=h, .flags=flags, .data=pass, .len=len});
 }
