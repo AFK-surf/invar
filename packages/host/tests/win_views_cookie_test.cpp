@@ -907,6 +907,7 @@ static void test_live_downloads(View *v) {
           }).Get(), &request)));
   const char *want[] = {"attach", "blob", "data", "cancel"};
   const wchar_t *scheme[] = {L"https", L"blob", L"data", L"https"};
+  ULONGLONG t_dl_start = GetTickCount64();
   for (int i = 0; i < 4; ++i) {
     v->said.clear();
     int id = v->download_seq + 1;
@@ -947,7 +948,56 @@ static void test_live_downloads(View *v) {
   v->web->remove_NavigationStarting(nav);
   // Wait for the detached worker and reject any hidden staging directory.
   CHECK(download_wait([&] { return stopping_downloads.empty() && RemoveDirectoryW(dir.c_str()); }));
-  printf("  WebView2 download cleanup (failed=%d)\n", g_failed);
+  printf("  WebView2 download cleanup (failed=%d, total %llu ms)\n", g_failed, GetTickCount64() - t_dl_start);
+}
+
+static int g_cookie_test_env_args_reads = 0;
+
+class CookieTestEnvOptions
+    : public Microsoft::WRL::RuntimeClass<Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,
+                                          ICoreWebView2EnvironmentOptions> {
+ public:
+  explicit CookieTestEnvOptions(const std::wstring &target_ver) : target_ver_(target_ver) {}
+  HRESULT STDMETHODCALLTYPE get_AdditionalBrowserArguments(LPWSTR *value) override {
+    g_cookie_test_env_args_reads++;
+    return dup(L"--disable-component-update", value);
+  }
+  HRESULT STDMETHODCALLTYPE put_AdditionalBrowserArguments(LPCWSTR) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE get_Language(LPWSTR *value) override { return dup(L"", value); }
+  HRESULT STDMETHODCALLTYPE put_Language(LPCWSTR) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE get_TargetCompatibleBrowserVersion(LPWSTR *value) override {
+    return dup(target_ver_.c_str(), value);
+  }
+  HRESULT STDMETHODCALLTYPE put_TargetCompatibleBrowserVersion(LPCWSTR) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE get_AllowSingleSignOnUsingOSPrimaryAccount(BOOL *allow) override {
+    if (!allow) return E_POINTER;
+    *allow = FALSE;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE put_AllowSingleSignOnUsingOSPrimaryAccount(BOOL) override { return E_NOTIMPL; }
+
+ private:
+  std::wstring target_ver_;
+  static HRESULT dup(const wchar_t *s, LPWSTR *value) {
+    if (!value) return E_POINTER;
+    size_t n = (wcslen(s) + 1) * sizeof(wchar_t);
+    *value = (LPWSTR)CoTaskMemAlloc(n);
+    if (!*value) return E_OUTOFMEMORY;
+    memcpy(*value, s, n);
+    return S_OK;
+  }
+};
+
+static ComPtr<ICoreWebView2EnvironmentOptions> make_cookie_test_env_options(void) {
+  std::wstring target_ver = L"109.0.1518.46";
+  LPWSTR ver = NULL;
+  if (SUCCEEDED(GetAvailableCoreWebView2BrowserVersionString(runtime_dir(), &ver)) && ver && *ver) {
+    target_ver = ver;
+    size_t sp = target_ver.find(L' ');
+    if (sp != std::wstring::npos) target_ver.resize(sp);
+  }
+  CoTaskMemFree(ver);
+  return Microsoft::WRL::Make<CookieTestEnvOptions>(target_ver);
 }
 
 static void test_live_webview2_e2e(void) {
@@ -966,6 +1016,15 @@ static void test_live_webview2_e2e(void) {
   }
   wprintf(L"win_views_cookie_test: live WebView2 runtime %ls\n", ver);
   CoTaskMemFree(ver);
+
+  // Disable WebView2's background component updater on the test-only default/persistent environments
+  // so the 16 fresh browser launches below avoid intermittent ~5s startup stalls in
+  // ProfileNetworkContextService::ConfigureNetworkContextParamsInternal (production win_views.cpp
+  // keeps NULL options). Cleared before ensure_unbridged_env() so OfflineEnvOptions stays untouched.
+  struct TestEnvOptsGuard {
+    TestEnvOptsGuard() { win_test_env_options = make_cookie_test_env_options; }
+    ~TestEnvOptsGuard() { win_test_env_options = NULL; }
+  } test_env_opts_guard;
 
   // Overlap default WebView2 environment creation (used by ephemeral, unbridged, and secondary-window
   // checks below) with the first persistent partition write, instead of spinning up and tearing down a
@@ -991,7 +1050,8 @@ static void test_live_webview2_e2e(void) {
   std::string m_set1;
   ULONGLONG t_set1 = GetTickCount64();
   bool got_set1 = wait_for_msg("\"id\":" + std::to_string(set1), 120000, m_set1);
-  printf("  live set1 (%llu ms): %s\n", GetTickCount64() - t_set1, m_set1.c_str());
+  printf("  live set1 (%llu ms, env_args_reads=%d): %s\n", GetTickCount64() - t_set1,
+         g_cookie_test_env_args_reads, m_set1.c_str());
   CHECK(got_set1 && m_set1.find("\"ok\":true") != std::string::npos &&
         m_set1.find("\"written\":2") != std::string::npos && m_set1.find("\"failed\":0") != std::string::npos &&
         m_set1.find("SECRET_HOST") == std::string::npos);
@@ -1040,10 +1100,12 @@ static void test_live_webview2_e2e(void) {
   ULONGLONG t_serial = GetTickCount64();
   for (int round = 0; round < 6; round++) {
     g_posted_system.clear();
+    ULONGLONG t_rs = GetTickCount64();
     int32_t sreq = mb_host_browser_set_cookies_async(ppu.ptr(), 1, 1, race_u.ptr());
     CHECK(sreq > 0);
     std::string ms;
     bool got_s = wait_for_msg("\"id\":" + std::to_string(sreq), 20000, ms);
+    ULONGLONG d_rs = GetTickCount64() - t_rs;
     if (!got_s || ms.find("\"ok\":true") == std::string::npos ||
         ms.find("\"written\":0") == std::string::npos || ms.find("\"skipped\":2") == std::string::npos) {
       printf("  live serial round %d set FAILED: %s\n", round, ms.c_str());
@@ -1052,10 +1114,13 @@ static void test_live_webview2_e2e(void) {
           ms.find("\"written\":0") != std::string::npos && ms.find("\"skipped\":2") != std::string::npos);
 
     g_posted_system.clear();
+    ULONGLONG t_rg = GetTickCount64();
     int32_t greq = mb_host_browser_get_cookies(ppu.ptr(), 1);
     CHECK(greq > 0);
     std::string mg;
     bool got_g = wait_for_msg("\"id\":" + std::to_string(greq), 20000, mg);
+    ULONGLONG d_rg = GetTickCount64() - t_rg;
+    printf("  live serial round %d: set=%llu ms get=%llu ms\n", round, d_rs, d_rg);
     if (!got_g || mg.find("\"ok\":true") == std::string::npos ||
         mg.find("\"sess\"") == std::string::npos || mg.find("\"pref\"") == std::string::npos) {
       printf("  live serial round %d get FAILED: %s\n", round, mg.c_str());
@@ -1240,13 +1305,15 @@ static void test_live_webview2_e2e(void) {
     HWND site_hwnd = win_cookie_create_hidden_hwnd();
     CHECK(site_hwnd != NULL);
     // (an unbridged site's web view is of the production offline environment: OfflineEnvOptions, a folder of its own)
+    win_test_env_options = NULL;
+    ULONGLONG t_uenv = GetTickCount64();
     ensure_unbridged_env();
     ULONGLONG env_dl = GetTickCount64() + 30000;
     while (unbridged_env_state == 1 && GetTickCount64() < env_dl) {
       drain_calls_and_messages();
       wait_for_ui_event(10);
     }
-    printf("  live unbridged environment: state %d\n", unbridged_env_state);
+    printf("  live unbridged environment: state %d (%llu ms)\n", unbridged_env_state, GetTickCount64() - t_uenv);
     CHECK(unbridged_env_state == 2 && unbridged_env != NULL);
     ComPtr<ICoreWebView2Controller> site_ctrl;
     ComPtr<ICoreWebView2> site_web;

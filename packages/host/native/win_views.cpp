@@ -428,6 +428,7 @@ class OfflineEnvOptions
     return S_OK;
   }
 };
+static ComPtr<ICoreWebView2EnvironmentOptions> (*win_test_env_options)(void) = NULL;  // test-only; NULL in prod
 static int runtime;    // what a test says of the runtime (1 installed, -1 not); 0, as the program has it: looked for
 static std::deque<std::pair<int, int>> told;  // (id, state) for the app (mb_views_tell)
 static std::deque<std::pair<int, int>> grabs;  // (id, state) of pages grabbed, for the app (mb_views_tell)
@@ -2814,8 +2815,9 @@ static void ensure_kept_env(const std::string &partition) {
     return;
   }
   unsigned req = k.req;
+  ComPtr<ICoreWebView2EnvironmentOptions> env_opts = win_test_env_options ? win_test_env_options() : nullptr;
   HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
-      runtime_dir(), dir.c_str(), NULL,
+      runtime_dir(), dir.c_str(), env_opts.Get(),
       Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
           [partition, req, dir](HRESULT r, ICoreWebView2Environment *e) -> HRESULT {
             auto it = kept_envs.find(partition);
@@ -2915,8 +2917,9 @@ static void make_env(void) {
     fail_env(HRESULT_FROM_WIN32(ERROR_BAD_PATHNAME));
     return;
   }
+  ComPtr<ICoreWebView2EnvironmentOptions> env_opts = win_test_env_options ? win_test_env_options() : nullptr;
   HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
-      runtime_dir(), dir.c_str(), NULL,
+      runtime_dir(), dir.c_str(), env_opts.Get(),
       Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
           [](HRESULT r, ICoreWebView2Environment *e) -> HRESULT {
             if (FAILED(r) || !e) {
@@ -3735,13 +3738,14 @@ struct WinCookieDrain {
   ComPtr<ICoreWebView2Environment> env;
   EventRegistrationToken tok{};
   UINT_PTR timer_id = 0;
+  ULONGLONG started_ms = 0;
   std::vector<std::string> waiter_qkeys;
 };
 
 static std::map<std::string, WinCookieDrain> kept_cookie_draining;
 static std::map<UINT_PTR, std::string> kept_cookie_drain_timers;
 
-static void win_cookie_finish_drain(const std::string &hex) {
+static void win_cookie_finish_drain_why(const std::string &hex, const char *why, int exit_kind) {
   auto it = kept_cookie_draining.find(hex);
   if (it == kept_cookie_draining.end()) return;
   WinCookieDrain st = std::move(it->second);
@@ -3749,6 +3753,13 @@ static void win_cookie_finish_drain(const std::string &hex) {
   if (st.timer_id) {
     KillTimer(NULL, st.timer_id);
     kept_cookie_drain_timers.erase(st.timer_id);
+  }
+  if (st.started_ms) {
+    ULONGLONG elapsed_ms = GetTickCount64() - st.started_ms;
+    if (exit_kind != 0 || elapsed_ms >= 1000 || win_test_env_options != NULL) {
+      vlog("views: cookie drain done (%s) in %llu ms (kind=%d waiters=%zu)", why ? why : "other",
+           (unsigned long long)elapsed_ms, exit_kind, st.waiter_qkeys.size());
+    }
   }
   ComPtr<ICoreWebView2Environment5> e5;
   if (st.env && SUCCEEDED(st.env.As(&e5)) && e5) {
@@ -3759,8 +3770,12 @@ static void win_cookie_finish_drain(const std::string &hex) {
   }
 }
 
+static void win_cookie_finish_drain(const std::string &hex) {
+  win_cookie_finish_drain_why(hex, "manual", -1);
+}
+
 static void win_cookie_finish_drain_partition(const std::string &partition) {
-  if (!partition.empty()) win_cookie_finish_drain(kept_hex(partition));
+  if (!partition.empty()) win_cookie_finish_drain_why(kept_hex(partition), "live_view", -1);
 }
 
 static VOID CALLBACK win_cookie_drain_timer_proc(HWND, UINT, UINT_PTR id, DWORD) {
@@ -3770,7 +3785,7 @@ static VOID CALLBACK win_cookie_drain_timer_proc(HWND, UINT, UINT_PTR id, DWORD)
     return;
   }
   std::string hex = it->second;
-  win_cookie_finish_drain(hex);
+  win_cookie_finish_drain_why(hex, "5s_timer", -1);
 }
 
 static void win_cookie_begin_drain(const std::string &hex) {
@@ -3787,10 +3802,16 @@ static void win_cookie_begin_drain(const std::string &hex) {
   if (FAILED(kenv.As(&e5)) || !e5) return;
   WinCookieDrain &st = kept_cookie_draining[hex];
   st.env = kenv;
+  st.started_ms = GetTickCount64();
   HRESULT hr = e5->add_BrowserProcessExited(
       Callback<ICoreWebView2BrowserProcessExitedEventHandler>(
-          [hex](ICoreWebView2Environment *, ICoreWebView2BrowserProcessExitedEventArgs *) -> HRESULT {
-            win_cookie_finish_drain(hex);
+          [hex](ICoreWebView2Environment *, ICoreWebView2BrowserProcessExitedEventArgs *args) -> HRESULT {
+            int kind = -1;
+            if (args) {
+              COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND ek = COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND_NORMAL;
+              if (SUCCEEDED(args->get_BrowserProcessExitKind(&ek))) kind = (int)ek;
+            }
+            win_cookie_finish_drain_why(hex, "BrowserProcessExited", kind);
             return S_OK;
           }).Get(),
       &st.tok);
@@ -4169,11 +4190,15 @@ static void win_cookie_open_headless_persistent(const std::shared_ptr<WinCookieJ
   job->hex = kept_hex(job->partition);
   kept_cookie_ops_active[job->hex]++;
   job->held_kept_op = true;
+  ULONGLONG t_open = GetTickCount64();
   HRESULT hr = e10->CreateCoreWebView2ControllerWithOptions(
       msg_hwnd, opts.Get(),
       Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-          [job](HRESULT r, ICoreWebView2Controller *ctrl) -> HRESULT {
+          [job, t_open](HRESULT r, ICoreWebView2Controller *ctrl) -> HRESULT {
+            ULONGLONG open_ms = GetTickCount64() - t_open;
             if (FAILED(r) || !ctrl) {
+              vlog("views: cookie open req=%d failed hr=0x%08lx (%llu ms)", job->req_id, (unsigned long)r,
+                   (unsigned long long)open_ms);
               win_cookie_finish_err(job, "headless WebView2 controller creation failed");
               return S_OK;
             }
@@ -4192,6 +4217,10 @@ static void win_cookie_open_headless_persistent(const std::shared_ptr<WinCookieJ
                 FAILED(w2->get_CookieManager(&cm)) || !cm) {
               win_cookie_finish_err(job, "WebView2 CookieManager unavailable");
               return S_OK;
+            }
+            if (open_ms >= 1000) {
+              vlog("views: cookie open req=%d (%s) slow open_ms=%llu", job->req_id, job->is_set ? "set" : "get",
+                   (unsigned long long)open_ms);
             }
             win_cookie_run_on_cm(job, cm);
             return S_OK;
