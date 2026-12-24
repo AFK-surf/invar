@@ -979,7 +979,7 @@ fn rich_balanced(r : Rich, p : RichPrep, lay : RichLayout) -> RichLayout {
     }
     let mid = (lo + hi) / 2.0
     let at = rich_lines(r, p, mid)
-    if at.lines.length() == lines {
+    if at.lines.length() == lines && !rich_cuts_word(p, at) {
       hi = mid
       out = at
     } else {
@@ -987,6 +987,19 @@ fn rich_balanced(r : Rich, p : RichPrep, lay : RichLayout) -> RichLayout {
     }
   }
   out
+}
+
+///|
+/// Whether a line of `lay` starts within a word: one with less room than its line is wide, a mark leading it (Run::leads).
+fn rich_cuts_word(p : RichPrep, lay : RichLayout) -> Bool {
+  let brk = p.breaks()
+  for l in 1..<lay.lines.length() {
+    let c = lay.lines[l].start
+    if c < brk.length() && brk[c] == 0 {
+      return true
+    }
+  }
+  false
 }
 
 ///|

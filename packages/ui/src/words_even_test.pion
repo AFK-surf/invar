@@ -138,6 +138,24 @@ test "balance: words in pieces stand on the lines the same words whole do" {
 }
 
 ///|
+test "balance: a mark leading its lines leaves a word less room than they are wide, and none is cut for it" {
+  let _t = Tester::new(fn(_) {}, w=300.0, h=120.0)
+  let runs = [text::span("Step 1: ", ground=Some(text::leads)), text::plain("Keep internationalization files ready across devices")]
+  let mut drawn_in = 0
+  for step in 0..<29 {
+    let w = 100.0 + step.to_double() * 10.0
+    let (as_filled, filled_w) = even_runs(runs, w, false)
+    let (evened, evened_w) = even_runs(runs, w, true)
+    even_check(even_lines(evened) == even_lines(as_filled), "as many lines in \{w}: \{as_filled} -> \{evened}")
+    even_check(!even_whole(as_filled) || even_whole(evened), "a word cut in \{w}: \{as_filled} -> \{evened}")
+    if evened_w < filled_w - 1.0 {
+      drawn_in = drawn_in + 1
+    }
+  }
+  even_check(drawn_in >= 5, "lines are evened at all: \{drawn_in}")
+}
+
+///|
 /// Whether cluster `from` and all up to `to` stand on one line.
 fn even_on_one(lay : RichLayout, from : Int, to : Int) -> Bool {
   for at in lay.lines {
