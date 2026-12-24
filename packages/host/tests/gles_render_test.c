@@ -921,89 +921,90 @@ static double now_ms(void) {
 // --part=k/N: the test in named segments (main()'s blocks, surface_age_test's runs), each run by exactly one of N
 // processes, which CI runs side by side on a runner's cores. Every process sets up its context and test framebuffer as
 // main() does, runs its segments in main()'s order and ends with the same checks. A segment's weight is what it took
-// on llvmpipe (LP_NUM_THREADS=1, GALLIVM_PERF=nopt, its shader cache warm) in ms, the median of three runs: it only
-// balances the parts. Each segment passes alone (--part=k/SEG_COUNT runs the k-th by itself). No argument runs every
-// segment, as before.
+// on x86_64 Linux llvmpipe (LP_NUM_THREADS=0, GALLIVM_PERF=nopt, shader cache warm) in ms; program_recovery adds a
+// CI partial-cache shader-rebuild allowance (measured 3360 ms warm, 75 total compiles in its shard vs 13-31 in others).
+// It only balances the parts. Each segment passes alone (--part=k/SEG_COUNT runs the k-th by itself). No argument runs
+// every segment, as before.
 #define GLES_SEGS(X) \
   X(surface_thread, 0) \
   X(lazy_setup, 0) \
-  X(five_capture, 289) \
-  X(two_capture, 13) \
-  X(block_merged, 389) \
-  X(block_lens, 34) \
-  X(block_rotated, 12) \
-  X(lookahead_chain, 1745) \
-  X(plain_chain, 2457) \
-  X(cut_chain, 908) \
-  X(parts_chain, 704) \
-  X(lens_parts, 402) \
-  X(unseen_glass, 164) \
-  X(parts_whole, 124) \
-  X(age_rotations, 2938) \
-  X(age_many_buffers, 6308) \
-  X(age_events, 1797) \
-  X(age_typing, 6552) \
-  X(age_unasked, 3163) \
-  X(age_large_change, 3442) \
-  X(surface_uncached, 180) \
-  X(block_native_view, 167) \
-  X(direct_slot_blur, 7) \
-  X(slot_pinning, 95) \
-  X(partial_redraw, 32) \
-  X(adaptive_polarity, 148) \
+  X(five_capture, 488) \
+  X(two_capture, 230) \
+  X(block_merged, 1146) \
+  X(block_lens, 861) \
+  X(block_rotated, 13) \
+  X(lookahead_chain, 2023) \
+  X(plain_chain, 3113) \
+  X(cut_chain, 1282) \
+  X(parts_chain, 684) \
+  X(lens_parts, 403) \
+  X(unseen_glass, 161) \
+  X(parts_whole, 110) \
+  X(age_rotations, 2919) \
+  X(age_many_buffers, 6664) \
+  X(age_events, 1748) \
+  X(age_typing, 6531) \
+  X(age_unasked, 3989) \
+  X(age_large_change, 3514) \
+  X(surface_uncached, 1070) \
+  X(block_native_view, 731) \
+  X(direct_slot_blur, 220) \
+  X(slot_pinning, 116) \
+  X(partial_redraw, 30) \
+  X(adaptive_polarity, 146) \
   X(ad_rb_windows, 1) \
-  X(atlas_pages, 33) \
-  X(tab_wide_dispersion, 68) \
-  X(content_lens, 6) \
-  X(android_sleep_trim, 18) \
-  X(atlas_size_fallback, 7) \
-  X(lazy_first_frame, 153) \
-  X(bare_text_veil, 510) \
-  X(wave_h5, 3499) \
-  X(trim_gpu_error, 0) \
-  X(rounded_clip_bands, 39) \
-  X(bands_border, 211) \
-  X(bands_shadow, 277) \
-  X(lens_cull, 31) \
-  X(gpu_stages, 478) \
-  X(chat_scroll_profile, 1003) \
-  X(under_floor, 143) \
-  X(main_floor, 1382) \
-  X(main_floor_shown_a, 4937) \
-  X(main_floor_shown_b, 4926) \
-  X(main_floor_shown_c, 3597) \
-  X(main_floor_order, 6922) \
-  X(shift_settling, 453) \
-  X(shift_rest_guard, 13) \
-  X(shift_adversarial, 76) \
-  X(blur_fused, 86) \
-  X(soft_edge_cut_round, 38) \
-  X(prog_half, 333) \
-  X(shift_ground, 103) \
+  X(atlas_pages, 24) \
+  X(tab_wide_dispersion, 771) \
+  X(content_lens, 8) \
+  X(android_sleep_trim, 20) \
+  X(atlas_size_fallback, 12) \
+  X(lazy_first_frame, 370) \
+  X(bare_text_veil, 835) \
+  X(wave_h5, 4419) \
+  X(trim_gpu_error, 3) \
+  X(rounded_clip_bands, 37) \
+  X(bands_border, 252) \
+  X(bands_shadow, 274) \
+  X(lens_cull, 642) \
+  X(gpu_stages, 528) \
+  X(chat_scroll_profile, 1194) \
+  X(under_floor, 742) \
+  X(main_floor, 1979) \
+  X(main_floor_shown_a, 5894) \
+  X(main_floor_shown_b, 5979) \
+  X(main_floor_shown_c, 4424) \
+  X(main_floor_order, 7318) \
+  X(shift_settling, 626) \
+  X(shift_rest_guard, 19) \
+  X(shift_adversarial, 99) \
+  X(blur_fused, 109) \
+  X(soft_edge_cut_round, 50) \
+  X(prog_half, 1508) \
+  X(shift_ground, 125) \
   X(shift_ground_reach, 21) \
   X(floor_reads, 0) \
-  X(nav_exit_slide, 2363) \
-  X(glass_overlay_damage, 286) \
+  X(nav_exit_slide, 2478) \
+  X(glass_overlay_damage, 291) \
   X(shape_atlas_quad, 1) \
   X(shape_kind11_gradient, 0) \
-  X(plain_predicates, 20) \
-  X(tiler_scroll_direct, 176) \
-  X(scroll_shift_review, 92) \
-  X(glass_topdown_height, 189) \
-  X(shift_trim, 336) \
-  X(fractional_floor, 88) \
-  X(scroll_density_1_0, 201) \
-  X(scroll_density_2_0, 462) \
-  X(scroll_density_3_0, 859) \
-  X(scroll_density_3_6_0, 1225) \
-  X(scroll_density_2_1, 67) \
-  X(scroll_density_3_1, 92) \
-  X(scroll_density_3_6_1, 134) \
-  X(vertex_attrib_budget, 48) \
-  X(inst_ring, 20) \
-  X(program_recovery, 1975) \
+  X(plain_predicates, 3) \
+  X(tiler_scroll_direct, 225) \
+  X(scroll_shift_review, 115) \
+  X(glass_topdown_height, 183) \
+  X(shift_trim, 490) \
+  X(fractional_floor, 113) \
+  X(scroll_density_1_0, 239) \
+  X(scroll_density_2_0, 617) \
+  X(scroll_density_3_0, 1018) \
+  X(scroll_density_3_6_0, 1581) \
+  X(scroll_density_2_1, 220) \
+  X(scroll_density_3_1, 138) \
+  X(scroll_density_3_6_1, 157) \
+  X(vertex_attrib_budget, 80) \
+  X(inst_ring, 9) \
+  X(program_recovery, 5200) \
   X(frame_mail_quiet, 0) \
-  X(progs_ahead_gate, 168)
+  X(progs_ahead_gate, 231)
 
 enum {
 #define SEG_ID(name, ms) SEG_##name,
