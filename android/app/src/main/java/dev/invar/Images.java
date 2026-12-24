@@ -56,12 +56,21 @@ final class Images {
         final int maxPx;
         /** How to make it again if not by decoding (a PDF's page, Pdfs.java). */
         final Runnable redo;
+        /** Said ready to the app as it was loaded, its texture made before the next frame is drawn (loadNow). */
+        final boolean now;
+        /** The GL context (Native.imagesContext) a `now` one was last uploaded in, or failed to be; GL thread. */
+        int triedIn = -1;
 
         Req(String src, byte[] data, int maxPx) {
             this(src, data, maxPx, null);
         }
 
         Req(String src, byte[] data, int maxPx, Runnable redo) {
+            this(src, data, maxPx, redo, false);
+        }
+
+        private Req(String src, byte[] data, int maxPx, Runnable redo, boolean now) {
+            this.now = now;
             this.src = src;
             this.data = data;
             this.maxPx = maxPx;
@@ -89,6 +98,32 @@ final class Images {
         Req r = new Req(src, data, maxPx);
         live.put(id, r);
         submit(id, r);
+    }
+
+    /**
+     * A small MBRAWPRE image as it is (android_host.c image_ready_now: parsed there, no downscale), said ready to the
+     * app already: its texture made before the frame that asked for it is drawn, not on the budgeted queue, whose few a
+     * frame would leave a page's icons coming in one after another (the app's thread).
+     */
+    static void loadNow(int id, byte[] data, int maxPx) {
+        Req r = new Req("(bytes)", data, maxPx, null, true);
+        live.put(id, r);
+        submitNow(id, r);
+    }
+
+    private static void submitNow(int id, Req r) {
+        Native.imageQueued(id);
+        int[] dims = RawPremul.parseRawPremulHeader(r.data);
+        MBView.beforeNextFrame(() -> {
+            // (once a context: one queued before the context was lost and reload's again are the same upload, and the
+            // app is told how it went once)
+            int context = Native.imagesContext();
+            if (r.triedIn == context) return;
+            r.triedIn = context;
+            // (made though the app freed it meanwhile: a frame handed over before that draws it still, and its texture is
+            // let go after one made since is shown, Native.imageGone through free's toRetire)
+            uploadPixels(id, r.data, RawPremul.HEADER_BYTES, dims[0], dims[1], dims[0], dims[1], true);
+        });
     }
 
     // an offscreen render (android_host.c mb_render_init_offscreen): its main holds the GL thread while it waits for its
@@ -127,6 +162,7 @@ final class Images {
             int id = e.getKey();
             Req r = e.getValue();
             if (r.redo != null) r.redo.run();
+            else if (r.now) submitNow(id, r);
             else submit(id, r);
         }
     }
@@ -184,11 +220,13 @@ final class Images {
                 orig[0] = w;
                 orig[1] = h;
                 if (Math.max(w, h) <= maxPx) {
+                    Native.imageQueued(id);
                     toRender(() -> uploadRawPremul(id, rawData, RawPremul.HEADER_BYTES, w, h, w, h));
                     return;
                 }
                 int[] sz = RawPremul.targetSize(w, h, maxPx);
                 final byte[] scaled = RawPremul.downscale(rawData, RawPremul.HEADER_BYTES, w, h, sz[0], sz[1]);
+                Native.imageQueued(id);
                 toRender(() -> uploadRawPremul(id, scaled, 0, sz[0], sz[1], w, h));
                 return;
             }
@@ -243,6 +281,7 @@ final class Images {
                     + " in " + (System.nanoTime() - t0) / 1000000 + " ms: " + r.src);
         }
         Bitmap bmp = b;
+        Native.imageQueued(id);
         toRender(() -> upload(id, bmp, orig[0], orig[1]));
     }
 
@@ -301,11 +340,18 @@ final class Images {
     // ---- GL thread ----
 
     static void finishUpload(int id, int tex, int mips, int w, int h, int ow, int oh) {
+        finishUpload(id, tex, mips, w, h, ow, oh, false);
+    }
+
+    /** {@code now}: said ready to the app before it was uploaded (loadNow). */
+    private static void finishUpload(int id, int tex, int mips, int w, int h, int ow, int oh, boolean now) {
         // the app told on its thread (with both on this one, at once: offscreen render waits here for its images)
         int done = Native.imageDone(id, tex, tex != 0 ? mips : 0);
         if (!ImageMips.tells(done)) return;  // freed meanwhile
         // (not kept, ImageMips.DONE_FAILED: its texture let go, told as failed, so it never waits as decoding)
         boolean ok = ImageMips.ready(done, tex);
+        // (said ready before it was uploaded: nothing to tell, and no frame to ask for, unless it failed)
+        if (ok && now) return;
         int tw = ok ? w : 0, th = ok ? h : 0;
         if (MBView.ONE) Native.imageTold(id, ok, tw, th, ow, oh);
         else MBView.onApp(() -> Native.imageTold(id, ok, tw, th, ow, oh));
@@ -355,6 +401,11 @@ final class Images {
             }
             return;
         }
+        uploadPixels(id, data, offset, w, h, ow, oh, false);
+    }
+
+    /** Premultiplied RGBA pixels, no larger than the context takes, made image `id`'s texture. */
+    private static void uploadPixels(int id, byte[] data, int offset, int w, int h, int ow, int oh, boolean now) {
         int[] t = {0};
         int mips = 1;
         try {
@@ -387,7 +438,7 @@ final class Images {
                 t[0] = 0;
             }
         } finally {
-            finishUpload(id, t[0], mips, t[0] != 0 ? w : 0, t[0] != 0 ? h : 0, ow, oh);
+            finishUpload(id, t[0], mips, t[0] != 0 ? w : 0, t[0] != 0 ? h : 0, ow, oh, now);
         }
     }
 

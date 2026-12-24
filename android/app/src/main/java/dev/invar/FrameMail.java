@@ -132,10 +132,13 @@ final class FrameMail<G> {
     private static final class Task {
         final long seq;
         final Runnable r;
+        /** Only makes a texture no frame before it draws (texture): may be done early. */
+        final boolean texture;
 
-        Task(long seq, Runnable r) {
+        Task(long seq, Runnable r, boolean texture) {
             this.seq = seq;
             this.r = r;
+            this.texture = texture;
         }
     }
 
@@ -183,7 +186,15 @@ final class FrameMail<G> {
 
     /** {@code r} on the GL thread's queue, after the frames handed over before it, before those handed over after. */
     synchronized void task(Runnable r) {
-        tasks.add(new Task(++seq, r));
+        tasks.add(new Task(++seq, r, false));
+    }
+
+    /**
+     * As {@link #task}, of what only makes a texture that no frame handed over before it draws (an icon's): done before
+     * the frame that draws it, and for a read back that waits on it (runForRead).
+     */
+    synchronized void texture(Runnable r) {
+        tasks.add(new Task(++seq, r, true));
     }
 
     /** {@code r} done on the GL thread once a frame handed over after it is drawn on the screen (retire, above). */
@@ -481,6 +492,23 @@ final class FrameMail<G> {
             }
             run(t.r);
         }
+    }
+
+    /**
+     * What a read back needs done first (GL thread, {@code t} takeForSync's): the tasks before the frame taken, and of
+     * those after it the textures alone (the app may read back one it just asked for). A later stream's frame is not
+     * latched: the frame taken is read, and drawn again, with what it was made with.
+     */
+    void runForRead(Taken<G> t) {
+        if (t.took) runTasks(t.seq);
+        ArrayList<Runnable> textures = new ArrayList<>();
+        synchronized (this) {
+            tasks.removeIf(k -> {
+                if (k.texture) textures.add(k.r);
+                return k.texture;
+            });
+        }
+        runAll(textures);
     }
 
     /** {@code rs} done in their order (GL thread); each one's failure said, not thrown. */

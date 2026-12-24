@@ -130,6 +130,10 @@ public final class Native {
      * DONE_GONE (freed meanwhile: not told) or DONE_FAILED (no room to keep it, `tex` let go: told as failed).
      */
     static native int imageDone(int id, int tex, int mips);
+    /** Image `id` decoded, its upload queued for the GL thread: on the log with INVAR_IMAGE_LOG=1 (any thread). */
+    static native void imageQueued(int id);
+    /** How many GL contexts lost the images' textures so far (GL thread). */
+    static native int imagesContext();
     /** Image `id`'s upload told to the app (its thread). */
     static native void imageTold(int id, boolean ok, int w, int h, int ow, int oh);
     /** Every image's upload to be told again (the app's thread: a new context). */

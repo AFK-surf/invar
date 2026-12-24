@@ -429,6 +429,22 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     }
 
     /**
+     * {@code r}, which makes a texture the frame being made draws, done on the GL thread before that frame is drawn (the
+     * app's thread: FrameMail.texture). With ONE, at once: the app's frame is the GL thread's, its context current, and what is
+     * queued there runs only after the frame.
+     */
+    static void beforeNextFrame(Runnable r) {
+        MBView v = Host.view;
+        if (ONE) {
+            if (glCurrent()) r.run();
+            else if (v != null) v.queueEvent(r);
+            return;
+        }
+        mail.texture(r);
+        if (v != null) v.queueEvent(MBView::glTasksDue);
+    }
+
+    /**
      * The glyphs put since the last frame handed over, handed to the GL thread with no frame after them (an atlas's
      * pages given back as the app rests: MBText.atlasPages), in order with what was handed over before. With ONE, put in
      * at once: the app's frame is the GL thread's, its context current.
@@ -1357,9 +1373,9 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 FrameMail.Taken<MBText.Placed> t = mail.takeForSync();
                 if (t.took) {
                     Latency.frameEnds(t.lat);
-                    mail.runTasks(t.seq);
-                    MBText.upload(t.glyphs);
                 }
+                mail.runForRead(t);
+                if (t.took) MBText.upload(t.glyphs);
                 imageUploads.drainAll(MBView::logGlTaskError);
                 Native.glSync();
                 state[0] = true;
