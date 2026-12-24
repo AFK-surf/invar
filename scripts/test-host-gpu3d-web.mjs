@@ -6,6 +6,8 @@
  * Usage:
  *   node scripts/test-host-gpu3d-web.mjs [--json]
  *   CHROME_BIN=/path/to/chrome-headless-shell node scripts/test-host-gpu3d-web.mjs
+ *   GPU3D_WARM_FILE=/path/to/file: written once the first WebGPU frame is read back (or the run ends without one), so
+ *     a caller can keep other work off the CPU until the pipelines that frame needs are compiled.
  */
 
 import fs from 'node:fs';
@@ -21,6 +23,29 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const HOST_JS_PATH = path.join(REPO_ROOT, 'web', 'host.js');
 const HOST_WEBGPU_JS_PATH = path.join(REPO_ROOT, 'web', 'host_webgpu.js');
 const JSON_MODE = process.argv.includes('--json');
+const WARM_FILE = process.env.GPU3D_WARM_FILE || '';
+const FIRST_FRAME_STEP = 'webgpu:first-frame';
+
+// Renamed into place: whoever waits for the file never reads half of it.
+function writeWarmFile(text) {
+  if (!WARM_FILE) return;
+  try {
+    const part = `${WARM_FILE}.${process.pid}.part`;
+    fs.writeFileSync(part, text + '\n');
+    fs.renameSync(part, WARM_FILE);
+  } catch (e) {
+    console.error(`GPU3D_WARM_FILE not written: ${e && e.message || e}`);
+  }
+}
+
+// MB the machine has read from its disks since boot, -1 where that is not known (only Linux says it).
+function diskReadMB() {
+  try {
+    const disks = new Set(fs.readdirSync('/sys/block').filter((d) => !/^(loop|ram|zram|dm-|sr)/.test(d)));
+    const rows = fs.readFileSync('/proc/diskstats', 'utf8').split('\n').map((ln) => ln.trim().split(/\s+/));
+    return rows.reduce((sum, f) => sum + (disks.has(f[2]) ? Number(f[5]) * 512 / 1e6 : 0), 0);
+  } catch { return -1; }
+}
 
 function isExecutable(p) {
   if (!p) return false;
@@ -368,6 +393,14 @@ const MAIN_HTML = `<!doctype html>
     return f;
   }
 
+  // Why the host left WebGPU (e.g. 'wgpu-pipeline-timeout:<pipeline>'), with what it logged about its pipelines.
+  const fallbackSaid = (H, logs) => {
+    let reason = '';
+    try { reason = String(H.backendInfo().fallbackReason || ''); } catch {}
+    const said = logs.filter((l) => /wgpu-pipeline-|pipeline.*(timeout|timed out|overdue)/i.test(l)).slice(-4);
+    return (reason ? ' fallbackReason=' + reason : '') + (said.length ? ' logs=' + JSON.stringify(said) : '');
+  };
+
   async function readCanvas(H, isWgpu, cw = 256, ch = 256) {
     if (isWgpu) {
       const res = await H.renderPixelsAsync();
@@ -380,7 +413,7 @@ const MAIN_HTML = `<!doctype html>
     return px;
   }
 
-  async function runBackendSuite(mode, onInitDone) {
+  async function runBackendSuite(mode, onFirstFrame) {
     const W = 64, Hpx = 64;
     const GRID = 4, CW = W * GRID, CH = Hpx * GRID;
     const isWgpu = mode === 'webgpu';
@@ -413,17 +446,14 @@ const MAIN_HTML = `<!doctype html>
       });
     }
     mark(mode + ':renderInit');
-    try {
-      if (isWgpu) {
-        await H.renderInitAsync(CW, CH, 1, { warmPipelines: 'none' });
-        if (H.backendKind() === 'webgpu') {
-          await waitUntil(() => (H.gpu3dCaps() & CAP_DEPTH_RESOLVE_4X) !== 0, 15000, 10);
-        }
-      } else {
-        H.renderInit(CW, CH, 1);
+    if (isWgpu) {
+      await H.renderInitAsync(CW, CH, 1, { warmPipelines: 'none' });
+      mark(mode + ':renderInitDone');
+      if (H.backendKind() === 'webgpu') {
+        await waitUntil(() => (H.gpu3dCaps() & CAP_DEPTH_RESOLVE_4X) !== 0, 15000, 10);
       }
-    } finally {
-      if (typeof onInitDone === 'function') onInitDone();
+    } else {
+      H.renderInit(CW, CH, 1);
     }
     const actualBackend = H.backendKind();
     if (isWgpu && actualBackend === 'webgpu') {
@@ -511,7 +541,7 @@ const MAIN_HTML = `<!doctype html>
       if (isWgpu) {
         // Only 'deferred' (2D pipelines still compiling on first use) is submitted again; a submitted frame is read once.
         const status = await presentCompiled(w, H, () => H.present(inst, lids.length, 0, 0, 0));
-        const at = 'layers [' + lids.join(',') + '] present=' + status + ' backend=' + H.backendKind() + ' ' + pipesSaid(w);
+        const at = 'layers [' + lids.join(',') + '] present=' + status + ' backend=' + H.backendKind() + ' ' + pipesSaid(w) + fallbackSaid(H, logs);
         if (!wgpuShown(H, status)) throw new Error('not presented: ' + at);
         full = await readCanvas(H, true, CW, CH);
         if (!full) throw new Error('empty readback: ' + at);
@@ -728,6 +758,11 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
       }],
     }));
     const instCanvas = await presentLayer(1, true);
+    if (onFirstFrame) {
+      // From the first of the pipelines compiled for it to the last, those still compiling for later left out.
+      const done = w.__pipes.filter((j) => j.ms >= 0);
+      onFirstFrame(Math.round(Math.max(...done.map((j) => j.t0 + j.ms)) - Math.min(...done.map((j) => j.t0))));
+    }
     const pxInst0 = pxAt(instCanvas, W, 16, 16); // instance 0 top-left: red
     const pxInst1 = pxAt(instCanvas, W, 44, 16); // instance 1 top-right: blue
     const pxBgBot = pxAt(instCanvas, W, 32, 56); // bottom: clear black
@@ -3851,13 +3886,16 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
       try { return await fn(); }
       catch (e) { return { mode, fatal: String(e && e.stack || e), checks: [], capChecks: [], logs: [], errors: [String(e)] }; }
     };
-    let resolveWgpuInit;
-    const wgpuInitDone = new Promise((r) => { resolveWgpuInit = r; });
+    let resolveWgpuFirstFrame;
+    const wgpuFirstFrame = new Promise((r) => { resolveWgpuFirstFrame = r; });
     const [wgpuLane, glLane] = await Promise.all([
       (async () => {
-        const res = await safeRun('webgpu', () => runBackendSuite('webgpu', resolveWgpuInit)).finally(resolveWgpuInit);
+        const res = await safeRun('webgpu', () => runBackendSuite('webgpu', (compileMs) => {
+          mark('${FIRST_FRAME_STEP} compile=' + compileMs + 'ms');
+          resolveWgpuFirstFrame();
+        })).finally(resolveWgpuFirstFrame); // (a suite that ends without a frame lets WebGL2 go too)
         // Run the 2nd WebGPU iframe (probe-reject + masked float32-filterable) right after the
-        // main WebGPU suite finishes so both lanes stay balanced after wgpuInitDone.
+        // main WebGPU suite finishes so both lanes stay balanced after wgpuFirstFrame.
         let rejCheck, nf32Check;
         try { ({ rejCheck, nf32Check } = await runWgpuRejectProbeGate()); }
         catch (e) {
@@ -3868,9 +3906,9 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         return { res, rejCheck, nf32Check };
       })(),
       (async () => {
-        // Wait for the WebGPU iframe to finish cold renderInitAsync before spawning WebGL2 so
-        // the two iframes do not race each other for SwiftShader during startup.
-        await wgpuInitDone;
+        // Spawn WebGL2 only after the first WebGPU frame: that frame needs two 2D pipelines the software renderer
+        // compiles on the CPU, within INVAR_WEBGPU_TIMEOUT_MS, and WebGL2 runs in the same Chrome GPU process.
+        await wgpuFirstFrame;
         const res = await safeRun('webgl2', () => runBackendSuite('webgl2'));
         let hfCheck;
         try { hfCheck = await runWebgl2HalfFloatGate(); }
@@ -3901,7 +3939,19 @@ async function main() {
   const resultPromise = new Promise((res, rej) => { resolveResult = res; rejectResult = rej; });
   const tStart = Date.now();
   let lastStep = 'starting-server';
+  let firstFrameMs = -1; // from the start of this script to the first WebGPU frame read back
   const stepLog = [];
+  // Where the time to the first WebGPU frame went, on one line: Chrome read cold from the disk is most of it, and shows
+  // in the MB read.
+  const readMB0 = diskReadMB();
+  let readMB = -1, pageMs = -1, initMs = -1, compileMs = -1;
+  const firstFrameSaid = () => {
+    const ms = (v) => (v < 0 ? 'not reached' : v + 'ms');
+    if (firstFrameMs < 0) readMB = diskReadMB();
+    return 'First WebGPU frame: ' + (firstFrameMs < 0 ? `none in ${Date.now() - tStart}ms` : `${firstFrameMs}ms`)
+      + ` (page requested at ${ms(pageMs)}, WebGPU ready at ${ms(initMs)}, compiling ${ms(compileMs)}`
+      + (readMB0 < 0 || readMB < 0 ? '' : `, ${Math.round(readMB - readMB0)}MB read from disk`) + ')';
+  };
 
   const server = http.createServer((req, res) => {
     const rawUrl = req.url || '/';
@@ -3912,6 +3962,13 @@ async function main() {
       const s = qs && qs.get('s');
       if (s) {
         lastStep = s;
+        if (firstFrameMs < 0 && s.startsWith(FIRST_FRAME_STEP + ' ')) {
+          firstFrameMs = Date.now() - tStart;
+          compileMs = Number((/compile=(\d+)ms/.exec(s) || [])[1] ?? -1);
+          readMB = diskReadMB();
+          writeWarmFile(`first-frame ${firstFrameMs}ms`);
+        }
+        if (initMs < 0 && s.startsWith('webgpu:renderInitDone ')) initMs = Date.now() - tStart;
         const line = `+${Date.now() - tStart}ms ${s}`;
         stepLog.push(line);
         if (process.env.GPU3D_TRACE === '1') console.error('TRACE ' + line);
@@ -3922,6 +3979,7 @@ async function main() {
       return;
     }
     if (u === '/') {
+      if (pageMs < 0) pageMs = Date.now() - tStart;
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       res.end(MAIN_HTML);
       return;
@@ -4002,6 +4060,9 @@ async function main() {
     report = await resultPromise;
   } finally {
     clearTimeout(timer);
+    if (firstFrameMs < 0) writeWarmFile('no-first-frame');
+    // (stderr with --json, whose stdout is the report alone)
+    (JSON_MODE ? console.error : console.log)(firstFrameSaid());
     try { child.kill('SIGTERM'); } catch {}
     server.close();
     try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch {}
@@ -4009,7 +4070,7 @@ async function main() {
   const elapsedMs = Date.now() - tStart;
 
   if (JSON_MODE) {
-    console.log(JSON.stringify({ ...report, elapsedMs }, null, 2));
+    console.log(JSON.stringify({ ...report, firstFrameMs, elapsedMs }, null, 2));
   } else {
     for (const r of report.results) {
       console.log(`\n[${r.mode}] actualBackend=${r.actualBackend || 'error'} caps=0x${(r.caps || 0).toString(16)}`);
