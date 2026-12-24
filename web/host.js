@@ -7135,6 +7135,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       glassFree();
     }
     glassDrawn = false;
+    // Reclaim spare opposite-orientation layer targets after ORIENT_FLIP_IDLE presented main-window frames without reuse.
+    if (winActive === 0 && glFlipLayers.size > 0 && gl && !(gl.isContextLost && gl.isContextLost())) {
+      for (const L of glFlipLayers) {
+        if (!L.flip || glassFrameSeq - L.flip.lastFrame >= ORIENT_FLIP_IDLE) {
+          glLayerDropFlip(L);
+        }
+      }
+    }
   }
   // every open window's glass and partial-redraw canvas given back (the page hidden), the one in place as it was after
   function trimRender() {
@@ -9449,6 +9457,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         if (!L || L.w !== physW || L.h !== physH || L.isF16 || L.mipmaps) {
           if (L) {
             glGpu3dDestroyAttachments(L);
+            glLayerDropFlip(L);
             if (L.fb) gl.deleteFramebuffer(L.fb);
             if (L.tex) gl.deleteTexture(L.tex);
           }
@@ -9544,6 +9553,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         wgpuState.backend.gpu3dDestroyLayer(L);
       }
       glGpu3dDestroyAttachments(L);
+      glLayerDropFlip(L);
       if (L.wgpuTex) {
         destroyWgpuTex(L.wgpuTex);
       }
@@ -9705,6 +9715,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       } else {
         if (L) {
           glGpu3dDestroyAttachments(L);
+          glLayerDropFlip(L);
           if (rebind === L.tex) rebind = null;
           if (L.fb) gl.deleteFramebuffer(L.fb);
           if (L.tex) gl.deleteTexture(L.tex);
@@ -9988,6 +9999,7 @@ void main() {
       const levels = mipmaps ? 32 - Math.clz32(Math.max(physW, physH)) : 1;
       if (L) {
         glGpu3dDestroyAttachments(L);
+        glLayerDropFlip(L);
         if (L.fb) gl.deleteFramebuffer(L.fb);
         if (L.tex) gl.deleteTexture(L.tex);
       }
@@ -10241,6 +10253,7 @@ void main() {
       fresh = true;
       if (L) {
         glGpu3dDestroyAttachments(L);
+        glLayerDropFlip(L);
         if (L.fb) gl.deleteFramebuffer(L.fb);
         if (L.tex) gl.deleteTexture(L.tex);
       }
@@ -10805,6 +10818,9 @@ void main() {
     return H.env('INVAR_GPU3D_DEBUG') === '1';
   }
 
+  const ORIENT_FLIP_IDLE = 60;
+  const glFlipLayers = new Set();
+
   function glGpu3dResetStateOnly() {
     glGpu3dBuffers.clear();
     glGpu3dSamplers.clear();
@@ -10837,10 +10853,22 @@ void main() {
     }
   }
 
+  function glLayerDropFlip(L) {
+    glFlipLayers.delete(L);
+    if (!L || !L.flip) return;
+    const f = L.flip;
+    L.flip = null;
+    if (gl && !(gl.isContextLost && gl.isContextLost())) {
+      if (f.fb) gl.deleteFramebuffer(f.fb);
+      if (f.tex) gl.deleteTexture(f.tex);
+    }
+  }
+
   function glGpu3dReset() {
     const live = gl && gl === glGpu3dCtx && !(gl.isContextLost && gl.isContextLost());
     for (const L of layers.values()) {
       glGpu3dDestroyAttachments(L);
+      glLayerDropFlip(L);
     }
     if (live) {
       for (const b of glGpu3dBuffers.values()) { if (b.buf) gl.deleteBuffer(b.buf); }
@@ -11605,6 +11633,7 @@ void main() {
   }
 
   // Preserve old pixels when switching between 3D (top-down) and 2D (bottom-up) destinations.
+  // Reuse the previous opposite-orientation texture/framebuffer when dimensions, format, and mips match.
   function glOrientLayer(L, layerId, topDown) {
     if (!L || !L.tex || !L.fb || !!L.topDown === topDown) return true;
     const w = L.w | 0, h = L.h | 0;
@@ -11612,6 +11641,40 @@ void main() {
     const levels = L.mipmaps ? mipCount(w, h) : 1;
     const isF16 = !!L.isF16;
     const oldTex = L.tex;
+    const oldFb = L.fb;
+    const spare = L.flip;
+    if (spare && spare.tex && spare.fb &&
+        spare.w === w && spare.h === h &&
+        !!spare.isF16 === isF16 &&
+        !!spare.mipmaps === !!L.mipmaps &&
+        (spare.mips || 1) === levels) {
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, oldFb);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, spare.fb);
+      gl.disable(gl.SCISSOR_TEST);
+      gl.colorMask(true, true, true, true);
+      gl.blitFramebuffer(0, 0, w, h, 0, h, w, 0, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+      if (L.mipmaps) {
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, spare.tex);
+        gl.generateMipmap(gl.TEXTURE_2D);
+        gl.bindTexture(gl.TEXTURE_2D, standTex);
+      }
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+      glGpu3dDestroyAttachments(L);
+      L.tex = spare.tex;
+      L.fb = spare.fb;
+      L.mips = levels;
+      L.topDown = topDown;
+      L.flip = { tex: oldTex, fb: oldFb, w, h, isF16, mipmaps: !!L.mipmaps, mips: levels, lastFrame: glassFrameSeq };
+      glFlipLayers.add(L);
+      const normTid = LAYER_TEX + layerId;
+      if (winsOpen) invalidatePopupImage(normTid);
+      else slotsInvalidateLayer(normTid);
+      cvOk = false;
+      return true;
+    }
+    glLayerDropFlip(L);
     const prevReadFb = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
     const prevDrawFb = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING);
     const prevActive = gl.getParameter(gl.ACTIVE_TEXTURE);
@@ -11631,7 +11694,7 @@ void main() {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       newFb = gl.createFramebuffer();
-      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, L.fb);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, oldFb);
       gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, newFb);
       gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, newTex, 0);
       if (newTex && newFb &&
@@ -11665,12 +11728,12 @@ void main() {
       return false;
     }
     glGpu3dDestroyAttachments(L);
-    if (L.fb) gl.deleteFramebuffer(L.fb);
-    if (L.tex) gl.deleteTexture(L.tex);
     L.tex = newTex;
     L.fb = newFb;
     L.mips = levels;
     L.topDown = topDown;
+    L.flip = { tex: oldTex, fb: oldFb, w, h, isF16, mipmaps: !!L.mipmaps, mips: levels, lastFrame: glassFrameSeq };
+    glFlipLayers.add(L);
     const normTid = LAYER_TEX + layerId;
     if (winsOpen) invalidatePopupImage(normTid);
     else slotsInvalidateLayer(normTid);
@@ -11937,6 +12000,7 @@ void main() {
         }
         if (L) {
           glGpu3dDestroyAttachments(L);
+          glLayerDropFlip(L);
           if (L.fb) gl.deleteFramebuffer(L.fb);
           if (L.tex) gl.deleteTexture(L.tex);
           slotsForget(LAYER_TEX + targetLayerId);
@@ -20904,6 +20968,7 @@ void main() {
     e.preventDefault();
     clearLayerReadReqs(true);
     glGpu3dResetStateOnly();
+    glFlipLayers.clear();
     inWin(0, resetPendingState);
     // (one lost by H.drive gives itself back; not within this event: allowed only once preventDefault has been seen)
     if (contextLoser) requestAnimationFrame(() => contextLoser.restoreContext());
@@ -20926,6 +20991,7 @@ void main() {
     glassLost();
     glGpu3dResetStateOnly();
     layers.clear();
+    glFlipLayers.clear();
     for (const sh of customShaders.values()) sh.prog = null;
     shaderVao = null;
     shaderF16Ok = null;
@@ -22506,6 +22572,7 @@ void main() {
       glassLost();
       glGpu3dResetStateOnly();
       layers.clear();
+      glFlipLayers.clear();
       for (const sh of customShaders.values()) { sh.prog = null; sh.wgpu = null; }
       shaderVao = null;
       shaderF16Ok = null;
