@@ -3473,6 +3473,88 @@ fn Ctx::run_pressed(self : Ctx, r : Rich, k : Int, held : Int, targets : Bool) -
 }
 
 ///|
+/// The line round a run's ground as it is drawn: none where it has no width or no ink.
+fn ground_edge_of(run : text::Run) -> Option[text::GroundEdge] {
+  match run.ground_edge {
+    Some(e) if e.width > 0.0 && (e.color & 0xFFL) != 0L => Some(e)
+    _ => Option::None
+  }
+}
+
+///|
+/// The lines along a ground torn at its start (`from`) or its end (`on`), one at least: torn_outline's sides but the torn
+/// ones, their middles `half` inside it.
+fn torn_edges(w : Double, h : Double, corner : Double, from : Bool, on : Bool, half : Double) -> Array[(Array[Double], Bool)] {
+  if from && on {
+    return [([half, half, w - half, half], false), ([half, h - half, w - half, h - half], false)]
+  }
+  let r = dmax(corner - half, 0.0)
+  let out : Array[Double] = []
+  // (its whole end's two corners, clockwise from the angle `a0`)
+  let quarter = Double::from_bits(0x400921fb54442d18L) / 2.0
+  let arc = fn(cx : Double, cy : Double, a0 : Double) {
+    let steps = 6
+    for i in 0..=steps {
+      let a = a0 + quarter * i.to_double() / steps.to_double()
+      out.push(cx + r * dmath::cos(a))
+      out.push(cy + r * dmath::sin(a))
+    }
+  }
+  if on {
+    out.push(w - half)
+    out.push(h - half)
+    arc(half + r, h - half - r, quarter)
+    arc(half + r, half + r, quarter * 2.0)
+    out.push(w - half)
+    out.push(half)
+  } else {
+    out.push(half)
+    out.push(half)
+    arc(w - half - r, half + r, -quarter)
+    arc(w - half - r, h - half - r, 0.0)
+    out.push(half)
+    out.push(h - half)
+  }
+  [(out, false)]
+}
+
+///|
+/// A run's ground on one line, from `x0` to `x1`, `h` high under `y`: `bg`, the line `edge` round it, torn where it comes
+/// from the line before (`from`) or goes on to the next (`on`), its teeth past its words. One with a line stands on whole
+/// pixels, so the line is as sharp and as thick on each side.
+fn Ctx::emit_run_ground(self : Ctx, x0 : Double, y : Double, x1 : Double, h : Double, corner : Double, bg : Int64, edge : Option[text::GroundEdge], from : Bool, on : Bool, alpha : Double, unplaced_shapes : Option[Array[UnplacedShape]], block_start : Int, scale_mult : Option[Double]) -> Unit {
+  let (x0, y, x1, h) = match edge {
+    Some(_) => {
+      let y0 = glyph_y(y, self.scale)
+      (ground_x(x0, self.scale), y0, ground_x(x1, self.scale), glyph_y(y + h, self.scale) - y0)
+    }
+    Option::None => (x0, y, x1, h)
+  }
+  let (bw, bc) = match edge {
+    Some(e) => (dmin(view::line_len(e.width, self.scale), h / 2.0), e.color)
+    Option::None => (0.0, 0L)
+  }
+  if !from && !on {
+    self.emit_rect(x0, y, x1 - x0, h, corner, bg, bw, bc, alpha)
+    return
+  }
+  let tooth = torn_tooth(h)
+  let gx0 = if from { x0 - tooth } else { x0 }
+  let gx1 = if on { x1 + tooth } else { x1 }
+  self.emit_shape_or_defer(gx0, y, [(torn_outline(gx1 - gx0, h, corner, from, on), true)], true, 0.0, false, bg, alpha, unplaced_shapes, block_start, scale_mult?=scale_mult, snap_phase=true)
+  if bw > 0.0 {
+    self.emit_shape_or_defer(gx0, y, torn_edges(gx1 - gx0, h, corner, from, on, bw / 2.0), false, bw / 2.0, false, bc, alpha, unplaced_shapes, block_start, scale_mult?=scale_mult, snap_phase=true)
+  }
+}
+
+///|
+/// Where a side of a run's ground goes across, `x` as painted: on the pixels where it is laid out (glyph_x's way).
+fn ground_x(x : Double, sc : Double) -> Double {
+  let m = glyphs_carried[0] - glyph_origin_x.v
+  on_pixels(x - m, sc) + m
+}
+
+///|
 /// Paint run grounds under the words, tearing wrapped edges and centering capsules on their ink.
 fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, oy : Double, alpha : Double, held : Int, clip : Option[(Double, Double, Double, Double)], mids : Array[Double], center_in? : Double, unplaced_shapes? : Array[UnplacedShape], block_start? : Int, shape_scale_mult? : Double, ink_dy? : Double) -> Unit {
   let center_in = center_in.unwrap_or(-1.0)
@@ -3496,9 +3578,10 @@ fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, 
         }
       }
       let bg = if is_pressed { r.pressed_bg } else { r.run_bg(run) }
+      let edge = ground_edge_of(run)
       let c_start = lay.prep.runs[k].c0
       let c_end = lay.prep.runs[k_end].c1
-      if bg != 0L && c_start < c_end {
+      if (bg != 0L || edge is Some(_)) && c_start < c_end {
         let mut ref_a = lay.prep.runs[k].a
         let mut ref_d = lay.prep.runs[k].d
         let mut ref_size = lay.prep.runs[k].size
@@ -3536,14 +3619,7 @@ fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, 
             // (centred on its words' ink middle, Rich::pill_mid, not on their face's ascent and descent; within its line)
             Some(g) => pill_ground_rect(g, ref_size, base + ink_dy - pill_mid, base - rule_mid, top, lay.lines[l].h)
           }
-          if from || on {
-            let tooth = torn_tooth(bh)
-            let gx0 = if from { bx0 - tooth } else { bx0 }
-            let gx1 = if on { bx1 + tooth } else { bx1 }
-            self.emit_shape_or_defer(gx0, by, [(torn_outline(gx1 - gx0, bh, corner, from, on), true)], true, 0.0, false, bg, alpha, unplaced_shapes, bstart, scale_mult?=shape_scale_mult, snap_phase=true)
-          } else {
-            self.emit_rect(bx0, by, bx1 - bx0, bh, corner, bg, 0.0, 0L, alpha)
-          }
+          self.emit_run_ground(bx0, by, bx1, bh, corner, bg, edge, from, on, alpha, unplaced_shapes, bstart, shape_scale_mult)
           c = ce
         }
       }
@@ -3567,13 +3643,17 @@ fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, 
     let link = run.link != ""
     let pressed = link && self.run_pressed(r, k, held, targets)
     let bg = if pressed { r.pressed_bg } else { r.run_bg(run) }
-    if bg == 0L && (!link || !targets) {
+    let edge = ground_edge_of(run)
+    let grounded = bg != 0L || edge is Some(_)
+    // (a pressed link's own ground, where it has nothing of its own to press: a little past its words, never torn)
+    let held_ground = pressed && r.run_bg(run) == 0L && edge is Option::None
+    if !grounded && (!link || !targets) {
       k = k + 1
       continue
     }
     // (its middle over each line's baseline, once for all its lines)
-    let pill_mid = if bg != 0L && run.ground is Some(_) { r.pill_mid(lay.prep.runs, k, k, mids) } else { 0.0 }
-    let rule_mid = if bg != 0L && run.ground is Some(_) { r.pill_mid(lay.prep.runs, k, k, no_ink_mids) } else { 0.0 }
+    let pill_mid = if grounded && run.ground is Some(_) { r.pill_mid(lay.prep.runs, k, k, mids) } else { 0.0 }
+    let rule_mid = if grounded && run.ground is Some(_) { r.pill_mid(lay.prep.runs, k, k, no_ink_mids) } else { 0.0 }
     for p in lay.pieces(k) {
       let (l, c0, c1) = p
       let ox = rich_line_x(lay, l, ox0, center_in)
@@ -3581,7 +3661,7 @@ fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, 
       let (sx0, sx1) = lay.span_x(c0, c1)
       let x0 = ox + sx0
       let x1 = ox + sx1
-      if bg != 0L {
+      if grounded {
         let base = top + lay.lines[l].base
         let a = lay.prep.runs[k].a
         let d = lay.prep.runs[k].d
@@ -3589,7 +3669,7 @@ fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, 
         // words, so its pieces read as one broken across lines
         let from = lay.line_of_at(lay.prep.runs[k].c0) != l
         let on = lay.line_of_at(lay.prep.runs[k].c1 - 1) != l
-        let (bx0, bx1) = if pressed && r.run_bg(run) == 0L {
+        let (bx0, bx1) = if held_ground {
           (x0 - 2.0, x1 + 2.0)
         } else if c1 == lay.prep.runs[k].c1 {
           (x0, x1 - r.run_room(run, lay.prep.runs[k].size).1)
@@ -3602,14 +3682,7 @@ fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, 
           Option::None => (base - a - 1.0, a + d + 2.0, dmin(3.0, (a + d) / 2.0))
           Some(g) => pill_ground_rect(g, lay.prep.runs[k].size, base + ink_dy - pill_mid, base - rule_mid, top, lay.lines[l].h)
         }
-        if (from || on) && !(pressed && r.run_bg(run) == 0L) {
-          let tooth = torn_tooth(bh)
-          let gx0 = if from { bx0 - tooth } else { bx0 }
-          let gx1 = if on { bx1 + tooth } else { bx1 }
-          self.emit_shape_or_defer(gx0, by, [(torn_outline(gx1 - gx0, bh, corner, from, on), true)], true, 0.0, false, bg, alpha, unplaced_shapes, bstart, scale_mult?=shape_scale_mult, snap_phase=true)
-        } else {
-          self.emit_rect(bx0, by, bx1 - bx0, bh, corner, bg, 0.0, 0L, alpha)
-        }
+        self.emit_run_ground(bx0, by, bx1, bh, corner, bg, edge, from && !held_ground, on && !held_ground, alpha, unplaced_shapes, bstart, shape_scale_mult)
       }
       match clip {
         Some((cx0, cy0, cx1, cy1)) if link => self.rich_link_target(link_id(r.base, r.runs, k), x0, top, x1, top + lay.lines[l].h, cx0, cy0, cx1, cy1)

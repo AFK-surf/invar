@@ -9620,7 +9620,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
           let mut paint_grounds = held >= 0
           if !paint_grounds || (!rich_may_shape && lay.lines.length() > 1) {
             for run in r.runs {
-              if r.run_bg(run) != 0L {
+              if r.run_bg(run) != 0L || run.ground_edge is Some(_) {
                 paint_grounds = true
                 rich_may_shape = rich_may_shape || lay.lines.length() > 1
                 break

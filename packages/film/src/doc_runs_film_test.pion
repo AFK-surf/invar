@@ -16,11 +16,13 @@ fn drf_paragraphs() -> Array[Array[text::Run]] {
   let code = fn(s : String) {
     text::Run::{ ..text::plain(s), mono: true, bg: 0xE4E7ECFFL, scale: 0.9, ground: Some(text::Ground::{ room: 0.32, height: 1.35, corner: 0.32, after: 0.0 }) }
   }
+  let edged = fn(r : text::Run, color : Int64) { text::Run::{ ..r, ground_edge: Some(text::GroundEdge::{ width: 1.0, color }) } }
   let box = text::InlineDrawing::{ width: 1.0, height: 1.0, baseline: 0.8, paths: [[([0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0], true)]], words: [] }
   [
     [text::plain("Call "), code("layout_rich"), text::plain(" 之后再画。")],
     [text::plain("A piece of code that wraps: "), code("a long piece of code, cut where its line ends"), text::plain(" and on.")],
     [text::plain("see "), text::link("the page", "https://example.com"), text::plain(" or "), text::Run::{ ..text::plain("\u{FFFC}"), drawing: Some(box), color: 0x2266CCFFL }, text::Run::{ ..text::plain(" here"), underline: true }],
+    [text::plain("edged "), edged(code("let x"), 0x0000004DL), text::plain(" or "), edged(text::plain("words"), 0xCC2244FFL), text::plain(" and "), edged(code("a long piece of code, cut where its line ends"), 0x0000004DL), text::plain(" on.")],
     // (last: its line is not a whole number of pixels high, and a node's strike and underline are not brought to whole
     // pixels where what is above them is not, a block's are)
     [text::plain("small "), text::Run::{ ..text::plain("Big gy"), scale: 1.8 }, text::plain(" and "), text::Run::{ ..text::bold("tiny"), scale: 0.7 }, text::Run::{ ..text::plain(" struck"), strike: true, color: 0xCC2244FFL }],
@@ -31,11 +33,11 @@ fn drf_picture(path : String, scale : Double, as_doc : Bool) -> (Int, Int, Fixed
   let paragraphs = drf_paragraphs()
   let look = view::WordsLook::{ ..view::words_plain, size: 14.0, line: 22.0 }
   let ok = picture(fn(root : view::View) -> Unit {
-    root.size(280.0, 220.0).bg(0xFFFFFFFFL).pad_all(12.0) |> ignore
+    root.size(280.0, 280.0).bg(0xFFFFFFFFL).pad_all(12.0) |> ignore
     root.box(fn(doc : view::View) -> Unit {
       if as_doc {
         let ds = ui::DocSurface::new(ui::DocModel::new(
-          block_keys=fn() { ["0", "1", "2", "3"] },
+          block_keys=fn() { ["0", "1", "2", "3", "4"] },
           block_text=fn(_k) { "" },
           selection=fn() { None },
           on_select=fn(_s) { () },
@@ -61,7 +63,7 @@ fn drf_picture(path : String, scale : Double, as_doc : Bool) -> (Int, Int, Fixed
         }
       }
     }) |> ignore
-  }, path~, w=280.0, h=220.0, scale~)
+  }, path~, w=280.0, h=280.0, scale~)
   drf_check(ok, "picture of " + path)
   woi_load(path)
 }

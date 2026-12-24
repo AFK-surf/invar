@@ -87,6 +87,8 @@ fn doc_runs_drawn() -> Array[Array[Double]] {
     let one : Array[Double] = []
     for i in 0..<12 { one.push(c.inst[b + i].to_double()) }
     for i in 36..<40 { one.push(c.inst[b + i].to_double()) }
+    // (a box's line's ink; a picture's place in the atlas there)
+    if c.inst[b + 5] == 0.0f { for i in 12..<16 { one.push(c.inst[b + i].to_double()) } }
     out.push(one)
   }
   out
@@ -107,6 +109,24 @@ fn doc_runs_alike(a : Array[Double], b : Array[Double]) -> Bool {
 
 fn doc_code(s : String) -> text::Run {
   text::Run::{ ..text::plain(s), mono: true, bg: 0xEEEEEEFFL, scale: 0.9, ground: Some(text::Ground::{ room: 4.0 / 12.6, height: 1.35, corner: 4.0 / 12.6, after: 0.0 }) }
+}
+
+let doc_edge : Option[text::GroundEdge] = Some(text::GroundEdge::{ width: 1.0, color: 0xCC0000FFL })
+
+///|
+/// Boxes and shapes drawn in doc_edge's red: (kind, x, y, w, h, the box's line's width).
+fn doc_edges_drawn() -> Array[(Int, Double, Double, Double, Double, Double)] {
+  let c = g()
+  let out : Array[(Int, Double, Double, Double, Double, Double)] = []
+  for k in 0..<c.ninst {
+    let b = k * inst_size
+    let kind = c.inst[b + 5].to_double().to_int()
+    let at = if kind == 0 { 12 } else { 8 }
+    if (kind == 0 && c.inst[b + 6] > 0.0f || kind != 0) && (c.inst[b + at] - 0.8f).to_double().abs() < 0.01 && c.inst[b + at + 1] == 0.0f {
+      out.push((kind, c.inst[b].to_double(), c.inst[b + 1].to_double(), c.inst[b + 2].to_double(), c.inst[b + 3].to_double(), if kind == 0 { c.inst[b + 6].to_double() } else { 0.0 }))
+    }
+  }
+  out
 }
 
 fn doc_drawing(s : String) -> text::Run {
@@ -145,6 +165,20 @@ test "doc_block draws its runs as a node's words in pieces" {
         text::plain("see "),
         text::Run::{ ..doc_drawing(""), link: "https://example.com", bg: 0xDDEEFFFFL, ground: pill },
         text::Run::{ ..text::plain(" page"), link: "https://example.com", bg: 0xDDEEFFFFL, ground: pill },
+        text::plain(" now"),
+      ],
+    ),
+    ("edge", 420.0, [text::plain("use "), text::Run::{ ..doc_code("code"), ground_edge: doc_edge }, text::plain(" now")]),
+    ("edge wrapped", 130.0, [text::plain("use "), text::Run::{ ..doc_code("a long piece of code here"), ground_edge: doc_edge }, text::plain(" now and then")]),
+    ("edge alone", 420.0, [text::plain("use "), text::span("words", ground_edge=doc_edge), text::plain(" now")]),
+    ("edge alone wrapped", 130.0, [text::plain("use "), text::span("a long piece of words here", ground_edge=doc_edge), text::plain(" now")]),
+    (
+      "edge capsule",
+      420.0,
+      [
+        text::plain("see "),
+        text::Run::{ ..doc_drawing(""), link: "https://example.com", bg: 0xDDEEFFFFL, ground: pill, ground_edge: doc_edge },
+        text::Run::{ ..text::plain(" page"), link: "https://example.com", bg: 0xDDEEFFFFL, ground: pill, ground_edge: doc_edge },
         text::plain(" now"),
       ],
     ),
@@ -355,4 +389,98 @@ test "doc_block keeps its runs laid out as they are, not as they were a letter a
   let after = rich_kept.length()
   k.t.dispose()
   debug_assert(after == before, "20 letters on, \{after} paragraphs kept, \{before} before")
+}
+
+test "a run's ground_edge is one line round its ground, or round its words with no ground" {
+  let line_of = fn(run : text::Run) {
+    let k = doc_runs_case([text::plain("use "), run, text::plain(" now")])
+    let grounds = k.t.drawn_rects().length()
+    let edges = doc_edges_drawn()
+    k.sel.set(Some(DocSelection::caret("b0", 8)))
+    k.t.draw()
+    let (x, _, _, _) = collections::opt_unwrap(k.ds.caret_rect())
+    k.t.dispose()
+    (edges, x, grounds)
+  }
+  let sc = g().scale
+  let whole = fn(v : Double) { ((v * sc).round() - v * sc).abs() < 0.001 }
+  let (none, bare_x, _) = line_of(doc_code("code"))
+  let (one, x, _) = line_of(text::Run::{ ..doc_code("code"), ground_edge: doc_edge })
+  debug_assert(none.is_empty() && one.length() == 1 && one[0].0 == 0 && one[0].5 == 1.0, "one box with a line a point thick: \{one.length()}")
+  debug_assert((one[0].3 - 38.24).abs() <= 1.0 / sc && whole(one[0].1) && whole(one[0].2) && whole(one[0].3) && whole(one[0].4), "on whole pixels, as big as its ground: \{one[0].1}, \{one[0].2}, \{one[0].3}, \{one[0].4}")
+  debug_assert(x == bare_x, "it takes no room: \{bare_x} to \{x}")
+  let (_, bare_x, _) = line_of(text::plain("word"))
+  let (alone, x, _) = line_of(text::span("word", ground_edge=doc_edge))
+  debug_assert(alone.length() == 1 && (alone[0].3 - 4.0 * 8.4).abs() <= 1.0 / sc && x == bare_x, "round its words alone: \{alone.length()}, \{bare_x} to \{x}")
+  // (thin: a pixel; none: no line; a pressed link's own ground and one run's line are not both)
+  let (thin, _, _) = line_of(text::span("word", ground_edge=Some(text::GroundEdge::{ width: 0.01, color: 0xCC0000FFL })))
+  let (off, _, _) = line_of(text::span("word", ground_edge=Some(text::GroundEdge::{ width: 0.0, color: 0xCC0000FFL })))
+  debug_assert(thin.length() == 1 && (thin[0].5 - 1.0 / sc).abs() < 0.001 && off.is_empty(), "a pixel at least, none where it has no width")
+}
+
+test "a run's ground_edge is open where its ground is torn" {
+  let k = doc_runs_case([text::plain("use "), text::Run::{ ..doc_code("a long piece of code here"), ground_edge: doc_edge }, text::plain(" now")], w=130.0)
+  let edges = doc_edges_drawn()
+  k.t.dispose()
+  debug_assert(edges.length() >= 2, "a line on each of its lines: \{edges.length()}")
+  for e in edges { debug_assert(e.0 == 11, "drawn as a shape, not a whole box: \{e.0}") }
+  // its lines themselves: none down a torn side
+  let first = torn_edges(60.0, 18.0, 4.0, false, true, 0.5)
+  let mid = torn_edges(60.0, 18.0, 4.0, true, true, 0.5)
+  let last = torn_edges(60.0, 18.0, 4.0, true, false, 0.5)
+  debug_assert(first.length() == 1 && mid.length() == 2 && last.length() == 1, "one round a whole end, two between two torn")
+  for lines in [first, mid, last] {
+    for l in lines {
+      debug_assert(!l.1, "open")
+      for i in 0..<(l.0.length() / 2) {
+        let (x, y) = (l.0[i * 2], l.0[i * 2 + 1])
+        debug_assert(x >= 0.499 && x <= 59.501 && y >= 0.499 && y <= 17.501, "inside its ground: \{x}, \{y}")
+      }
+    }
+  }
+  let ends = fn(l : Array[Double]) { (l[0], l[l.length() - 2]) }
+  debug_assert(ends(first[0].0) == (59.5, 59.5) && ends(last[0].0) == (0.5, 0.5), "its two ends at the torn side")
+}
+
+test "only a run's ground_edge changing draws it again, laid out as it was" {
+  let runs_of = fn(e : Option[text::GroundEdge]) { [text::plain("use "), text::Run::{ ..doc_code("code"), ground_edge: e }, text::plain(" now")] }
+  let blue = Some(text::GroundEdge::{ width: 2.0, color: 0x0000CCFFL })
+  let k = doc_runs_case(runs_of(Option::None))
+  let preps = fn() {
+    let out = []
+    for key in rich_kept.keys() {
+      if rich_kept.get(key) is Some(one) && one.r.runs.length() == 3 && one.r.runs[1].text == "code" { out.push(one) }
+    }
+    out
+  }
+  let before = preps()
+  k.runs.set(runs_of(doc_edge))
+  k.t.draw()
+  let red = doc_edges_drawn().length()
+  k.runs.set(runs_of(blue))
+  k.t.draw()
+  let still_red = doc_edges_drawn().length()
+  let after = preps()
+  k.t.dispose()
+  debug_assert(red == 1 && still_red == 0, "a block's line in, then in another ink: \{red}, \{still_red}")
+  debug_assert(before.length() == 1 && after.length() == 1 && physical_equal(before[0], after[0]) && after[0].lays.length() == 1, "and laid out once")
+  // a node's
+  let rs = signals::signal(runs_of(Option::None))
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(b : view::View) -> Unit { b.words_runs(view::Live::By(fn() { rs.get() }), look=view::WordsLook::{ ..view::words_plain, size: 14.0, line: 22.0 }) |> ignore })
+    },
+    w=300.0,
+    h=100.0,
+  )
+  t.draw()
+  t.tree_frames_from_now()
+  rs.set(runs_of(doc_edge))
+  t.draw()
+  let frames = t.tree_frames()
+  let red = doc_edges_drawn().length()
+  t.dispose()
+  let mut laid = 0
+  for f in frames { laid = laid + f.laid }
+  debug_assert(red == 1 && laid == 0, "a node's line in, nothing laid out: \{red}, \{laid}")
 }

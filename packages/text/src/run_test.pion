@@ -2,10 +2,11 @@
 test "a run keeps its layout when only its ink, link or copy style changes" {
   let r = Run::{
     text: "x", weight: 0, italic: false, emph: true, code: false, mono: false, serif: false,
-    face: None, scale: 1.0, color: 0x123456FFL, bg: 0x89ABCDEFL, ground: None,
+    face: None, scale: 1.0, color: 0x123456FFL, bg: 0x89ABCDEFL, ground: None, ground_edge: None,
     strike: true, underline: true, link: "doc", drawing: None, drawing_image: Some(1),
     drawing_strokes: [], tabular: None, diagonal_fractions: false,
   }
   debug_assert(r.lays_alike(span("x")), "paint, grouping and copying are separate")
+  debug_assert(r.lays_alike(span("x", ground_edge=Some(GroundEdge::{ width: 1.0, color: 0x000000FFL }))), "a line round its ground is only painted")
   debug_assert(!r.lays_alike(span("x", italic=true)), "a slanted font changes the measure")
 }

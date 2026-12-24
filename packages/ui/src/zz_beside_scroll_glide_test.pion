@@ -368,6 +368,7 @@ fn glide_runs(s : String) -> Array[text::Run] {
       color: 0x222222FFL,
       bg: 0L,
       ground: None,
+      ground_edge: None,
       strike: false,
       underline: false,
       link: "",

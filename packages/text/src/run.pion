@@ -20,6 +20,9 @@ pub struct Run {
   pub color : Int64
   pub bg : Int64
   pub ground : Option[Ground]
+  /// a line round its ground, drawn on it (none: no line). It takes no room and changes nothing laid out: without a
+  /// ground of its own (`bg` 0L, not code) it goes round its words as they stand.
+  pub ground_edge : Option[GroundEdge]
   pub strike : Bool
   pub underline : Bool
   pub link : String
@@ -37,7 +40,7 @@ pub struct Run {
 ///|
 /// When adding a Run field, decide here whether it changes layout. Callers check
 /// effective backgrounds and joins between adjacent links in their own context.
-/// `emph` records emphasis for copying. Only `italic` changes the slant here.
+/// `emph` records emphasis for copying. Only `italic` changes the slant here. `ground_edge` is only painted.
 pub fn Run::lays_alike(self : Run, other : Run) -> Bool {
   physical_equal(self, other) ||
   (self.text == other.text && self.weight == other.weight && self.italic == other.italic &&
@@ -59,6 +62,18 @@ pub struct Ground {
   pub height : Double
   pub corner : Double
   pub after : Double
+}
+///|
+/// The line round a run's ground: `width` points thick, inside the ground's own edge (whole pixels, one at least, as a
+/// box's edge is), in `color` (RRGGBBAA). Where the ground wraps, the sides it is torn at have none: the line is open
+/// there, as the run goes on. Drawn alike by a node's words in pieces and a document's block. Runs of a link that share
+/// one ground have the first one's; other runs next to each other have each its own. A run with no colour behind it that
+/// should have a ground's room says a clear one (`bg` 0xFFFFFF00L). Words shown in place of a field's own do not draw it.
+
+#derive(Eq)
+pub struct GroundEdge {
+  pub width : Double
+  pub color : Int64
 }
 ///|
 /// A drawing within text, measured in em. Its paths are already laid out, from its top left, y down. Words outside
@@ -90,7 +105,7 @@ pub fn inline_stroke(outlines : Array[(Array[Double], Bool)], width : Double, co
   InlineStroke::{ outlines: outlines, width: width, color: color }
 }
 ///|
-pub fn span(text : String, weight? : Int, bold? : Bool, italic? : Bool, emph? : Bool, code? : Bool, mono? : Bool, serif? : Bool, face? : Option[Int], scale? : Double, color? : Int64, bg? : Int64, ground? : Option[Ground], strike? : Bool, underline? : Bool, link? : String, drawing? : Option[InlineDrawing], drawing_image? : Option[Int], drawing_strokes? : Array[InlineStroke], tabular? : Option[Bool], diagonal_fractions? : Bool) -> Run {
+pub fn span(text : String, weight? : Int, bold? : Bool, italic? : Bool, emph? : Bool, code? : Bool, mono? : Bool, serif? : Bool, face? : Option[Int], scale? : Double, color? : Int64, bg? : Int64, ground? : Option[Ground], ground_edge? : Option[GroundEdge], strike? : Bool, underline? : Bool, link? : String, drawing? : Option[InlineDrawing], drawing_image? : Option[Int], drawing_strokes? : Array[InlineStroke], tabular? : Option[Bool], diagonal_fractions? : Bool) -> Run {
   let weight = weight.unwrap_or(0)
   let bold = bold.unwrap_or(false)
   let italic = italic.unwrap_or(false)
@@ -103,6 +118,7 @@ pub fn span(text : String, weight? : Int, bold? : Bool, italic? : Bool, emph? : 
   let color = color.unwrap_or(0L)
   let bg = bg.unwrap_or(0L)
   let ground = match ground { Some(v) => v, None => Option::None }
+  let ground_edge = match ground_edge { Some(v) => v, None => Option::None }
   let strike = strike.unwrap_or(false)
   let underline = underline.unwrap_or(false)
   let link = match link { Some(v) => v, None => "" }
@@ -124,6 +140,7 @@ pub fn span(text : String, weight? : Int, bold? : Bool, italic? : Bool, emph? : 
     color: color,
     bg: bg,
     ground: ground,
+    ground_edge: ground_edge,
     strike: strike,
     underline: underline,
     link: link,
