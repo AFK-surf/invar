@@ -1486,7 +1486,7 @@ fn shape_tile_put(
       Some(g)
     }
     Option::None => {
-      atlas_ran_short(short_key, sw, sh)
+      atlas_ran_short(short_key, sw, sh, room=true)
       glyph_kept(short_key, Glyph::{ ..no_glyph, u: -1.0, v: -1.0 })
       Option::None
     }

@@ -1,0 +1,1258 @@
+// Tests for same-frame atlas-short retry and related invariants.
+
+import "hostapi"
+import "signals"
+import "view"
+
+fn asf_count_kind11(a : FixedArray[Float], n : Int) -> (Int, Int) {
+  let mut visible = 0
+  let mut vanished = 0
+  for i in 0..<n {
+    let b = i * inst_size
+    if (a[b + 5] - 11.0f).abs() < 0.01f {
+      if a[b + 11] > 0.0f {
+        visible += 1
+      } else {
+        vanished += 1
+      }
+    }
+  }
+  (visible, vanished)
+}
+
+fn asf_poly(idx : Int, w_pt : Double, h_pt : Double) -> Array[(Array[Double], Bool)] {
+  let rw = w_pt
+  let rh = h_pt
+  let k = idx.to_double()
+  let notch_y = 0.25 + (idx % 7).to_double() * 0.08
+  let notch_x = 0.55 + (idx % 5).to_double() * 0.07
+  let slant = ((idx % 4).to_double() - 1.5) * 0.06
+  let ox = 0.0
+  let oy = 0.0
+  let pts = [
+    ox, oy + rh * (0.04 + (idx % 3).to_double() * 0.03),
+    ox + rw * (0.92 - slant), oy,
+    ox + rw, oy + rh * notch_y,
+    ox + rw * notch_x, oy + rh * (notch_y + 0.1),
+    ox + rw * (0.96 - (k * 0.001)), oy + rh * (0.95 - (idx % 3).to_double() * 0.02),
+    ox + rw * (0.08 + slant * 0.5), oy + rh,
+  ]
+  [(pts, true)]
+}
+
+test "shape-only too_much unlocks when navigating to fragmented screen failing the same shape" {
+  hostapi::set_atlas_page_use(1024)
+  // Screen 0 (overflow, 0 text glyphs):
+  //   16 shapes of ~250x218px (p0..p3 at indices 0, 4, 8, 12 + d0..d11 at remaining slots)
+  //   fill all 4 512x512 plots (2 shelves x 2 tiles per plot, free_y ~ 438px).
+  //   Then X (~298x298px) fails atlas.place -> locks too_much=true with 0 kind 1/3/7 glyphs.
+  // Screen 1 (fragmented but fittable, 0 text glyphs):
+  //   Drop d0..d11, keep p0..p3 + X. Each p_i pins its own plot (remaining ~293px < 298px)
+  //   so X fails on the fragmented atlas, even though on a fresh atlas p0..p3 share plot 0
+  //   and X fits in plot 1.
+  let mode = signals::signal(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(canvas : view::View) {
+        let _ = canvas.size(800.0, 600.0)
+        for i in 0..<16 {
+          let idx = i
+          let is_pin = idx % 4 == 0
+          let _ = canvas.box(fn(sbox : view::View) {
+            let _ = sbox.over(true).offset((0.0, 0.0)).size(800.0, 600.0).shapes(
+              if is_pin {
+                view::Live::Is([paint::shape_of(asf_poly(idx, 124.0, 108.0), fill=0x2266CCFFL)])
+              } else {
+                view::Live::By(fn() {
+                  if mode.get() == 0 {
+                    [paint::shape_of(asf_poly(idx, 124.0, 108.0), fill=0x44AA22FFL)]
+                  } else {
+                    []
+                  }
+                })
+              },
+            )
+          })
+        }
+        let _ = canvas.box(fn(xbox : view::View) {
+          let _ = xbox.over(true).offset((0.0, 0.0)).size(800.0, 600.0).shapes(
+            view::Live::Is([paint::shape_of(asf_poly(99, 146.0, 146.0), width=1.5, stroke=0xCC442280L)]),
+          )
+        })
+      })
+    },
+    w=800.0,
+    h=600.0,
+    scale=2.0,
+  )
+  t.check_looks(false)
+  t.atlas_pages_most(1)
+  t.run_as_host(16.0, skip_unasked=true)
+  t.run_as_host(16.0, skip_unasked=true)
+  let (v0, van0) = asf_count_kind11(t.scene().inst, t.scene().ninst)
+  let tm0 = text_cache.too_much
+  let sig0 = text_cache.too_much_sig
+  let shlv0 = atlas_of(false).shelf_count()
+  let fp0 = atlas_of(false).free_plots()
+  debug_assert(tm0, "screen 0 overflow must lock too_much (v0=\{v0}, van0=\{van0}, shlv0=\{shlv0}, fp0=\{fp0})")
+  debug_assert(v0 == 16 && van0 == 1, "screen 0 expected 16 visible + 1 vanished (X), got \{v0}/\{van0}")
+
+  // Navigate directly to screen 1 (p0..p3 + X, all 5 fit fresh).
+  mode.set(1)
+  t.run_as_host(16.0, skip_unasked=true)
+  let (v1, van1) = asf_count_kind11(t.scene().inst, t.scene().ninst)
+  let tm1 = text_cache.too_much
+  let sig1 = text_cache.frame_short_sig
+  let rest1 = t.at_rest()
+  for _i in 0..<4 {
+    t.run_as_host(16.0, skip_unasked=true)
+  }
+  let (v2, van2) = asf_count_kind11(t.scene().inst, t.scene().ninst)
+  let tm2 = text_cache.too_much
+  let rest2 = t.at_rest()
+  hostapi::set_atlas_page_use(0)
+  reset_glyph_atlas()
+  t.dispose()
+  debug_assert(
+    van2 == 0 && v2 == 5 && !tm2,
+    "screen 1 must unlock too_much and render all 5 shapes: v0=\{v0}/\{van0} tm0=\{tm0} sig0=\{sig0} | after1: v1=\{v1}/\{van1} tm1=\{tm1} sig1=\{sig1} rest1=\{rest1} | after5: v2=\{v2}/\{van2} tm2=\{tm2} rest2=\{rest2}",
+  )
+}
+
+fn asf_count_glyph_quads(a : FixedArray[Float], n : Int) -> Int {
+  let mut cnt = 0
+  let mut i = 0
+  while i < n {
+    let b = i * inst_size
+    let k = a[b + 5]
+    if (k - 13.0f).abs() < 0.01f {
+      let gid = a[b + 12].to_double().to_int()
+      let first = a[b + 13].to_double().to_int()
+      let span_n = a[b + 14].to_double().to_int()
+      match ride_groups.get(gid) {
+        Some(rk) => {
+          let m = if rk.heads() { rk.inst.length() / inst_size } else { span_n }
+          let off = if rk.heads() { 0 } else { first }
+          for j in 0..<m {
+            let jb = (off + j) * inst_size
+            let jk = rk.inst[jb + 5]
+            if (jk - 1.0f).abs() < 0.01f || (jk - 3.0f).abs() < 0.01f {
+              cnt += 1
+            }
+          }
+        }
+        Option::None => ()
+      }
+      i += (if span_n > 1 { span_n } else { 1 })
+    } else {
+      if (k - 1.0f).abs() < 0.01f || (k - 3.0f).abs() < 0.01f {
+        cnt += 1
+      }
+      i += 1
+    }
+  }
+  cnt
+}
+
+fn asf_zoom_poly(idx : Int, zoom : Double, w_pt : Double, h_pt : Double) -> Array[(Array[Double], Bool)] {
+  let col = idx % 10
+  let row = idx / 10
+  let cx = 20.0 + col.to_double() * (w_pt + 2.0) * zoom
+  let cy = 20.0 + row.to_double() * (h_pt + 2.0) * zoom
+  let rw = w_pt * zoom
+  let rh = h_pt * zoom
+  let k = idx.to_double()
+  let notch_y = 0.25 + (idx % 7).to_double() * 0.08
+  let notch_x = 0.55 + (idx % 5).to_double() * 0.07
+  let slant = ((idx % 4).to_double() - 1.5) * 0.06
+  let pts = [
+    cx, cy + rh * (0.04 + (idx % 3).to_double() * 0.03),
+    cx + rw * (0.92 - slant), cy,
+    cx + rw, cy + rh * notch_y,
+    cx + rw * notch_x, cy + rh * (notch_y + 0.1),
+    cx + rw * (0.96 - (k * 0.001)), cy + rh * (0.95 - (idx % 3).to_double() * 0.02),
+    cx + rw * (0.08 + slant * 0.5), cy + rh,
+  ]
+  [(pts, true)]
+}
+
+test "fragmented text atlas retries in same frame and presents all glyphs with zero gaps" {
+  let small_words = signals::signal("")
+  let tall_words = signals::signal("")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b1 : view::View) {
+        let _ = b1.width(view::Live::Is(Some(1600.0))).words(view::Live::By(fn() { small_words.get() }), look=view::words_plain)
+      })
+      let _ = root.box(fn(b2 : view::View) {
+        let _ = b2.width(view::Live::Is(Some(1600.0))).words(view::Live::By(fn() { tall_words.get() }), look=view::words_plain)
+      })
+    },
+    w=1800.0,
+    h=1800.0,
+    scale=2.0,
+  )
+  t.check_looks(false)
+  t.atlas_pages_most(1)
+  t.glyph_box(160.0, 80.0)
+  small_words.set(atlas_run(0x4E00, 48))
+  t.frame()
+  let mut pinned = ""
+  for p in 0..<16 {
+    pinned = pinned + (0x4E00 + p * 3).unsafe_to_char().to_string()
+  }
+  small_words.set(pinned)
+  t.frame()
+  let h = hostapi::host()
+  let prev_present = h.present
+  let pres_glyphs = signals::ref_new(0)
+  let pres_calls = signals::ref_new(0)
+  h.present = fn(buf : FixedArray[Float], n : Int, r : Double, g : Double, b : Double) {
+    pres_glyphs.v = asf_count_glyph_quads(buf, n)
+    pres_calls.v += 1
+    prev_present(buf, n, r, g, b)
+  }
+  let fg0 = text_cache.forget_gen
+  t.glyph_box(120.0, 120.0)
+  tall_words.set(atlas_run(0x5200, 4))
+  t.record_host()
+  t.run_as_host(16.0, skip_unasked=true)
+  h.present = prev_present
+  debug_assert(pres_calls.v == 1, "expected 1 present call, got \{pres_calls.v}")
+  debug_assert(pres_glyphs.v == 20, "h.present must receive all 20 glyphs with zero gaps, got \{pres_glyphs.v}")
+  debug_assert(text_cache.forget_gen - fg0 == 1, "expected 1 atlas reset, got \{text_cache.forget_gen - fg0}")
+  debug_assert(t.at_rest(), "must rest immediately after same-frame retry")
+  debug_assert(t.host_frames().length() == 1, "expected 1 host frame, got \{t.host_frames().length()}")
+  t.dispose()
+}
+
+test "fragmented zooming vector shapes retry in same frame and present zero vanished placeholders" {
+  hostapi::set_atlas_page_use(1024)
+  let fz = signals::signal(0.0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(canvas : view::View) {
+        let _ = canvas.size(1600.0, 1000.0)
+        for i in 0..<4 {
+          let idx = i
+          let _ = canvas.box(fn(cell : view::View) {
+            let _ = cell.over(true).offset((0.0, 0.0)).size(1600.0, 1000.0).shapes(
+              view::Live::Is([paint::shape_of(asf_zoom_poly(idx, 1.0, 200.0, 58.0), width=1.5, stroke=0x2266CC80L)]),
+            )
+          })
+        }
+        for i in 4..<50 {
+          let idx = i
+          let _ = canvas.box(fn(cell : view::View) {
+            let _ = cell.over(true).offset((0.0, 0.0)).size(1600.0, 1000.0).shapes(
+              view::Live::By(fn() {
+                let z = 1.0 + fz.get()
+                [paint::shape_of(asf_zoom_poly(idx, z, 54.0, 48.0), fill=0x2266CCFFL)]
+              }),
+            )
+          })
+        }
+      })
+    },
+    w=1600.0,
+    h=1000.0,
+    scale=2.0,
+  )
+  t.check_looks(true)
+  t.atlas_pages_most(1)
+  let h = hostapi::host()
+  let prev_present = h.present
+  let pres_vis = signals::ref_new(0)
+  let pres_van = signals::ref_new(0)
+  let pres_calls = signals::ref_new(0)
+  h.present = fn(buf : FixedArray[Float], n : Int, r : Double, g : Double, b : Double) {
+    let (v, van) = asf_count_kind11(buf, n)
+    pres_vis.v = v
+    pres_van.v = van
+    pres_calls.v += 1
+    prev_present(buf, n, r, g, b)
+  }
+  let mut retries = 0
+  // Steps 1..6 (z=1.025..1.15): all 50 shapes fit on a fresh 1024x1024 atlas, though zooming fragments shelves.
+  for step in 1..<7 {
+    fz.set(step.to_double() * 0.025)
+    let fg0 = text_cache.forget_gen
+    let pc0 = pres_calls.v
+    t.run_as_host(16.0, skip_unasked=true)
+    if text_cache.forget_gen > fg0 {
+      retries += 1
+    }
+    debug_assert(pres_calls.v - pc0 == 1, "step \{step}: expected 1 present call")
+    debug_assert(
+      pres_vis.v == 50 && pres_van.v == 0,
+      "step \{step}: h.present must receive 50 visible shapes and 0 vanished placeholders, got \{pres_vis.v}/\{pres_van.v}",
+    )
+    debug_assert(t.at_rest(), "step \{step}: zooming frame must settle immediately at rest")
+  }
+  debug_assert(retries >= 1, "expected at least one same-frame atlas retry during continuous zoom")
+  // Step 7 (z=1.175): genuine capacity overflow -> retries once, locks too_much, does not thrash.
+  let fg_over = text_cache.forget_gen
+  fz.set(7.0 * 0.025)
+  t.run_as_host(16.0, skip_unasked=true)
+  let over_resets = text_cache.forget_gen - fg_over
+  debug_assert(over_resets == 1, "over-capacity zoom step must retry exactly once, got \{over_resets}")
+  debug_assert(text_cache.too_much, "over-capacity zoom step must lock too_much")
+  debug_assert(t.at_rest(), "over-capacity zoom step must settle immediately without retry spin")
+  let st_over = text_cache.started_over
+  for _i in 0..<4 {
+    t.run_as_host(16.0, skip_unasked=true)
+  }
+  debug_assert(text_cache.started_over == st_over, "settled over-capacity shapes must not restart again")
+  h.present = prev_present
+  hostapi::set_atlas_page_use(0)
+  reset_glyph_atlas()
+  t.dispose()
+}
+
+test "over-capacity text retries once in same frame, locks too_much, and does not thrash" {
+  let words = signals::signal("")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(b : view::View) {
+        let _ = b.width(view::Live::Is(Some(1600.0))).words(view::Live::By(fn() { words.get() }), look=view::words_plain)
+      })
+    },
+    w=1800.0,
+    h=1800.0,
+    scale=2.0,
+  )
+  t.check_looks(false)
+  t.atlas_pages_most(1)
+  t.glyph_box(100.0, 100.0)
+  let fg0 = text_cache.forget_gen
+  words.set(atlas_run(0x4E00, 100))
+  t.record_host()
+  t.run_as_host(16.0, skip_unasked=true)
+  debug_assert(text_cache.forget_gen - fg0 == 1, "over-capacity text must retry exactly once, got \{text_cache.forget_gen - fg0}")
+  debug_assert(text_cache.too_much, "over-capacity text must lock too_much on the same frame")
+  debug_assert(t.at_rest(), "over-capacity text must rest immediately after single retry")
+  let frames1 = t.host_frames().length()
+  debug_assert(frames1 == 1, "expected 1 host frame, got \{frames1}")
+  let st0 = text_cache.started_over
+  let fg1 = text_cache.forget_gen
+  for _i in 0..<5 {
+    t.run_as_host(16.0, skip_unasked=true)
+  }
+  debug_assert(text_cache.started_over == st0 && text_cache.forget_gen == fg1, "static over-capacity text must not thrash restarts")
+  debug_assert(t.host_frames().length() == 0, "settled over-capacity text must emit 0 extra host frames")
+  t.dispose()
+}
+
+test "multi-window shared atlas retry leaves sibling window clean without stale UVs" {
+  let small_words = signals::signal("")
+  let tall_words = signals::signal("")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b1 : view::View) {
+        let _ = b1.width(view::Live::Is(Some(1600.0))).words(view::Live::By(fn() { small_words.get() }), look=view::words_plain)
+      })
+      let _ = root.box(fn(b2 : view::View) {
+        let _ = b2.width(view::Live::Is(Some(1600.0))).words(view::Live::By(fn() { tall_words.get() }), look=view::words_plain)
+      })
+    },
+    w=1800.0,
+    h=1800.0,
+    scale=2.0,
+    windows_beside=true,
+  )
+  set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit {
+    fn(root : view::View) {
+      root.box(fn(wb : view::View) {
+        let _ = wb.width(view::Live::Is(Some(320.0))).words(atlas_run(0x5600, 4), look=view::words_plain)
+      })
+      let _ = root.box(fn(ws : view::View) {
+        let _ = ws.size(80.0, 80.0).shapes([paint::shape_of(asf_poly(7, 40.0, 40.0), fill=0x2266CCFFL)])
+      })
+    }
+  })
+  t.check_looks(false)
+  t.atlas_pages_most(1)
+  t.glyph_box(160.0, 80.0)
+  small_words.set(atlas_run(0x4E00, 48))
+  t.draw()
+  let wid = window_open_here("sibling")
+  debug_assert(wid > 0, "sibling window must open")
+  let sib_init_glyphs = signals::ref_new(0)
+  let h0 = hostapi::host()
+  let prev_pres0 = h0.present
+  h0.present = fn(buf : FixedArray[Float], n : Int, r : Double, g : Double, b : Double) {
+    sib_init_glyphs.v = asf_count_glyph_quads(buf, n)
+    prev_pres0(buf, n, r, g, b)
+  }
+  t.glyph_box(20.0, 20.0)
+  debug_assert(window_frame(wid, 400.0, 400.0, 2.0, t.time() + 1.0), "sibling window initial frame must draw")
+  h0.present = prev_pres0
+  // Keep 1 glyph pinned per plot (all 16 plots) so window 0 triggers a fragmentation retry clearing the shared atlas.
+  let mut pinned = ""
+  for p in 0..<16 {
+    pinned = pinned + (0x4E00 + p * 3).unsafe_to_char().to_string()
+  }
+  t.glyph_box(160.0, 80.0)
+  small_words.set(pinned)
+  t.run_as_host(16.0, skip_unasked=true)
+  let fg0 = text_cache.forget_gen
+  t.glyph_box(120.0, 120.0)
+  tall_words.set(atlas_run(0x5200, 4))
+  t.run_as_host(16.0, skip_unasked=true)
+  debug_assert(text_cache.forget_gen - fg0 == 1, "window 0 must retry once in the same frame")
+  debug_assert(asf_count_glyph_quads(t.scene().inst, t.scene().ninst) == 20, "window 0 must render all 20 glyphs on the retry frame")
+  // Now draw window 1 again: it must invalidate its cached blocks cleanly and emit valid live UVs.
+  t.glyph_box(20.0, 20.0)
+  let h = hostapi::host()
+  let prev_present = h.present
+  let sib_glyphs = signals::ref_new(0)
+  let sib_shapes_vis = signals::ref_new(0)
+  let sib_shapes_van = signals::ref_new(0)
+  let sib_bad_uv = signals::ref_new(0)
+  h.present = fn(buf : FixedArray[Float], n : Int, r : Double, g : Double, b : Double) {
+    sib_glyphs.v = asf_count_glyph_quads(buf, n)
+    let (sv, svan) = asf_count_kind11(buf, n)
+    sib_shapes_vis.v = sv
+    sib_shapes_van.v = svan
+    for i in 0..<n {
+      let base = i * inst_size
+      let k = buf[base + 5]
+      if (k - 11.0f).abs() < 0.01f && buf[base + 11] > 0.0f {
+        let uvk = shape_uv_key(buf[base + 12].to_double().to_int(), buf[base + 13].to_double().to_int())
+        if !shapes_cache.uv_to_glyph.contains(uvk) {
+          sib_bad_uv.v += 1
+        }
+      }
+    }
+    prev_present(buf, n, r, g, b)
+  }
+  debug_assert(window_frame(wid, 400.0, 400.0, 2.0, t.time() + 17.0), "sibling window post-retry frame must draw")
+  h.present = prev_present
+  debug_assert(sib_glyphs.v == 4, "sibling window must render all 4 glyphs cleanly, got \{sib_glyphs.v} (init=\{sib_init_glyphs.v})")
+  debug_assert(sib_shapes_vis.v >= 1 && sib_shapes_van.v == 0, "sibling window shape must render cleanly, got \{sib_shapes_vis.v}/\{sib_shapes_van.v}")
+  debug_assert(sib_bad_uv.v == 0, "sibling window emitted \{sib_bad_uv.v} stale shape UV(s)")
+  window_close_here(wid)
+  t.draw()
+  t.dispose()
+}
+
+test "ride_groups do not leak across repeated same-frame atlas retries" {
+  let small_words = signals::signal("")
+  let tall_words = signals::signal("")
+  let tick = signals::signal(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b1 : view::View) {
+        let _ = b1.width(view::Live::Is(Some(1600.0))).words(view::Live::By(fn() { small_words.get() }), look=view::words_plain)
+      })
+      root.box(fn(b2 : view::View) {
+        let _ = b2.width(view::Live::Is(Some(1600.0))).words(view::Live::By(fn() { tall_words.get() }), look=view::words_plain)
+      })
+      rgb_tree(root, tick, "ride")
+    },
+    w=1800.0,
+    h=1800.0,
+    scale=2.0,
+  )
+  let live = rgb_host_groups()
+  t.check_looks(false)
+  t.atlas_pages_most(1)
+  t.glyph_box(16.0, 16.0)
+  t.draw()
+  t.draw()
+  let base_live = live.length()
+  let base_groups = ride_groups.length()
+  let mut retries = 0
+  for round in 0..<5 {
+    // Fragment all 16 plots with 48 short glyphs (320x160px, 3 shelves per plot; rgb_tree's tiny 32x32px
+    // glyphs share the 191px right margin of those shelves), pin 1 per plot, then add 4 fresh tall glyphs
+    // (240x240px) so every round triggers a genuine same-frame retry.
+    let base_cp = 0x4E00 + round * 0x100
+    let tall_cp = 0x6000 + round * 0x10
+    tall_words.set("")
+    t.glyph_box(160.0, 80.0)
+    small_words.set(atlas_run(base_cp, 48))
+    t.run_as_host(16.0, skip_unasked=true)
+    let mut pinned = ""
+    for p in 0..<16 {
+      pinned = pinned + (base_cp + p * 3).unsafe_to_char().to_string()
+    }
+    small_words.set(pinned)
+    t.run_as_host(16.0, skip_unasked=true)
+    let fg0 = text_cache.forget_gen
+    t.glyph_box(120.0, 120.0)
+    tall_words.set(atlas_run(tall_cp, 4))
+    tick.set(round + 1)
+    t.run_as_host(16.0, skip_unasked=true)
+    if text_cache.forget_gen > fg0 {
+      retries += 1
+    }
+    let (owned, exact) = rgb_owned_exactly()
+    debug_assert(exact, "round \{round}: ride_groups holds \{ride_groups.length()} groups, rows own \{owned}")
+  }
+  debug_assert(retries >= 4, "expected at least 4 same-frame retries, got \{retries}")
+  debug_assert(ride_groups.length() <= base_groups, "ride_groups leaked: \{ride_groups.length()} > \{base_groups}")
+  debug_assert(live.length() <= base_live, "host ride groups leaked: \{live.length()} > \{base_live}")
+  t.dispose()
+}
+
+test "same-frame retry runs once-per-frame side effects strictly once" {
+  let small_words = signals::signal("")
+  let tall_words = signals::signal("")
+  let tail_tall = signals::signal("")
+  let txt = Field::new(text="a")
+  let fld_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let msg_runs = signals::ref_new(0)
+  let underlay_runs = signals::ref_new(0)
+  let looks_hook_runs = signals::ref_new(0)
+  let frame_hook_runs = signals::ref_new(0)
+  let drive_hook_runs = signals::ref_new(0)
+  let after_build_runs = signals::ref_new(0)
+  let ime_calls = signals::ref_new(0)
+  let fx_fires = signals::ref_new(0)
+  let tell_sig = signals::signal(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = g().after_build("asf-once", fn() {
+        tell_sig.get() |> ignore
+        after_build_runs.v += 1
+      })
+      root.box(fn(b1 : view::View) {
+        let _ = b1.width(view::Live::Is(Some(1600.0))).words(view::Live::By(fn() { small_words.get() }), look=view::words_plain)
+      })
+      root.box(fn(b2 : view::View) {
+        let _ = b2.width(view::Live::Is(Some(1600.0))).words(view::Live::By(fn() { tall_words.get() }), look=view::words_plain)
+      })
+      let f = field(root, txt)
+      fld_id.v = Some(f.id())
+      // Tail-layer overlay node painted after `view_paint` + `in_frame_looks_hook`.
+      let _ = root.box(fn(ov : view::View) {
+        let _ = ov.over_at((Some(0.0), Some(0.0), None, None)).over_all(true).width(view::Live::Is(Some(1600.0))).words(view::Live::By(fn() { tail_tall.get() }), look=view::words_plain)
+      })
+    },
+    w=1800.0,
+    h=1800.0,
+    scale=2.0,
+  )
+  t.check_looks(false)
+  t.atlas_pages_most(1)
+  t.frame()
+  match fld_id.v {
+    Some(id) => match view_app.v { Some(tree) => tree.focus_to(Some(id)) |> ignore, None => () }
+    None => ()
+  }
+  t.frame()
+  // Warm up fragmentation across 16 plots.
+  t.glyph_box(160.0, 80.0)
+  small_words.set(atlas_run(0x4E00, 48))
+  t.frame()
+  let mut pinned = ""
+  for p in 0..<16 {
+    pinned = pinned + (0x4E00 + p * 3).unsafe_to_char().to_string()
+  }
+  small_words.set(pinned)
+  t.frame()
+  let steady_hits = g().hit_ids.length()
+
+  let saved_underlay = underlay_painter_hook.v
+  let saved_looks = in_frame_looks_hook.v
+  let saved_frame = frame_hook.v
+  let saved_drive = drive_frame_hook.v
+  let h = hostapi::host()
+  let prev_ime = h.set_ime
+  on_message("asf.once", fn(_j, _b) { msg_runs.v += 1 })
+  underlay_painter_hook.v = Some(fn(_sc, _w, _h, _s, _clk) { underlay_runs.v += 1 })
+  set_in_frame_looks_hook(Some(fn(_p, _r, _rep, _w, _h, _s, _br, _bg, _bb) { looks_hook_runs.v += 1 }))
+  frame_hook.v = Some(fn() { frame_hook_runs.v += 1 })
+  drive_frame_hook.v = Some(fn(_c) { drive_hook_runs.v += 1 })
+  h.set_ime = fn(a0, a1, a2, a3, a4, a5, a6, a7) {
+    ime_calls.v += 1
+    prev_ime(a0, a1, a2, a3, a4, a5, a6, a7)
+  }
+  let clock_at_start = t.time()
+  after_frame(fn() { fx_fires.v += 1 })
+  after_drawn_frame(fn() { fx_fires.v += 1 })
+  after_build_runs.v = 0
+  let fg0 = text_cache.forget_gen
+  // Trigger a view_paint fragmentation retry, a field edit (IME sync), a message, and an after_build tell together.
+  // Note: `txt.set("ab")` calls `sync_ime_if_focused_outside_build` synchronously before the frame begins,
+  // so reset `ime_calls` after `txt.set` and mark `retell`/clear `ime_sig` via focus change? Actually just
+  // measure `ime_calls` across `run_as_host` with `st.retell = true` so `frame_paint`'s `sync_ime()` emits once!
+  txt.set("ab")
+  match fld_id.v {
+    Some(id) => match g().editors.get(id.at) { Some(st) => st.retell = true, None => () }
+    None => ()
+  }
+  ime_calls.v = 0
+  hand_on_message("asf.once", "{}")
+  tell_sig.set(1)
+  t.glyph_box(120.0, 120.0)
+  tall_words.set(atlas_run(0x5200, 4))
+  t.run_as_host(16.0, skip_unasked=true)
+  debug_assert(text_cache.forget_gen - fg0 == 1, "view_paint retry frame must reset atlas once")
+  debug_assert(underlay_runs.v == 1, "underlay_painter_hook must run once, got \{underlay_runs.v}")
+  debug_assert(looks_hook_runs.v == 1, "in_frame_looks_hook must run once, got \{looks_hook_runs.v}")
+  debug_assert(frame_hook_runs.v == 1, "frame_hook must run once, got \{frame_hook_runs.v}")
+  debug_assert(drive_hook_runs.v == 1, "drive_frame_hook must run once, got \{drive_hook_runs.v}")
+  debug_assert(msg_runs.v == 1, "on_message must run once, got \{msg_runs.v}")
+  debug_assert(after_build_runs.v <= 1, "after_build must run at most once, got \{after_build_runs.v}")
+  debug_assert(ime_calls.v == 1, "h.set_ime must run once on retry frame with text change, got \{ime_calls.v}")
+  debug_assert(fx_fires.v == 2, "after_frame and after_drawn_frame must each fire once on retry frame, got \{fx_fires.v}")
+  debug_assert(t.time() - clock_at_start <= 17.0, "animation clock must advance once, delta=\{t.time() - clock_at_start}")
+  debug_assert(g().hit_ids.length() == steady_hits, "hit_ids must not duplicate on retry: \{g().hit_ids.length()} vs \{steady_hits}")
+
+  // Now verify tail-layer overflow (`over_all`) also calls `in_frame_looks_hook` strictly once.
+  tall_words.set("")
+  t.glyph_box(160.0, 80.0)
+  small_words.set(atlas_run(0x5400, 48))
+  t.run_as_host(16.0, skip_unasked=true)
+  let mut pinned2 = ""
+  for p in 0..<16 {
+    pinned2 = pinned2 + (0x5400 + p * 3).unsafe_to_char().to_string()
+  }
+  small_words.set(pinned2)
+  t.run_as_host(16.0, skip_unasked=true)
+  looks_hook_runs.v = 0
+  let fg1 = text_cache.forget_gen
+  t.glyph_box(120.0, 120.0)
+  tail_tall.set(atlas_run(0x5600, 4))
+  t.run_as_host(16.0, skip_unasked=true)
+  debug_assert(text_cache.forget_gen - fg1 == 1, "tail-layer retry must reset atlas once")
+  debug_assert(looks_hook_runs.v == 1, "in_frame_looks_hook must run once on tail-layer retry, got \{looks_hook_runs.v}")
+
+  h.set_ime = prev_ime
+  underlay_painter_hook.v = saved_underlay
+  in_frame_looks_hook.v = saved_looks
+  frame_hook.v = saved_frame
+  drive_frame_hook.v = saved_drive
+  t.dispose()
+}
+
+test "non-room atlas_ran_short reasons do not retry same-frame" {
+  // 1. Shape host refusal (h.atlas_put_cover returns false) keeps next-frame semantics.
+  let t1 = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.size(64.0, 64.0).shapes([paint::shape_of(asf_poly(3, 40.0, 40.0), width=1.5, stroke=0x2266CC80L)])
+      })
+    },
+    w=120.0,
+    h=120.0,
+    scale=2.0,
+  )
+  t1.check_looks(false)
+  let h1 = hostapi::host()
+  let prev_put1 = h1.atlas_put_cover
+  h1.atlas_put_cover = fn(_x, _y, _w, _hh, _px) -> Bool { false }
+  let fg1 = text_cache.forget_gen
+  t1.run_as_host(16.0, skip_unasked=true)
+  h1.atlas_put_cover = prev_put1
+  debug_assert(text_cache.forget_gen == fg1, "shape host refusal must not reset atlas in same frame")
+  debug_assert(text_cache.started_over != text_cache.frame, "shape host refusal must not mark same-frame retry")
+  debug_assert(!text_cache.short_room, "shape host refusal must not set short_room")
+  t1.dispose()
+
+  // 2. Halo host refusal keeps next-frame semantics.
+  let t2 = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.words("A", look=view::words_plain).words_halo((2.0, 0x000000FFL))
+      })
+    },
+    w=120.0,
+    h=120.0,
+    scale=2.0,
+  )
+  t2.check_looks(false)
+  let h2 = hostapi::host()
+  let prev_put2 = h2.atlas_put_cover
+  h2.atlas_put_cover = fn(_x, _y, _w, _hh, _px) -> Bool { false }
+  let fg2 = text_cache.forget_gen
+  t2.run_as_host(16.0, skip_unasked=true)
+  h2.atlas_put_cover = prev_put2
+  debug_assert(text_cache.forget_gen == fg2, "halo host refusal must not reset atlas in same frame")
+  debug_assert(text_cache.started_over != text_cache.frame, "halo host refusal must not mark same-frame retry")
+  debug_assert(!text_cache.short_room, "halo host refusal must not set short_room")
+  t2.dispose()
+
+  // 3. Shape glyph key exhaustion (KeyWrap) hit mid-frame keeps next-frame semantics.
+  // Use `-0x7FFFFFFE` with 2 shapes so `text_frame()` does not fire at frame start; shape 1 consumes
+  // `-0x7FFFFFFE` leaving `-0x7FFFFFFF`, and shape 2 triggers `KeyWrap` inside `shape_tile_put`.
+  let show_wrap = signals::signal(false)
+  let t3 = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.size(160.0, 80.0).shapes(
+          view::Live::By(fn() {
+            if show_wrap.get() {
+              [
+                paint::shape_of(asf_poly(5, 40.0, 40.0), width=1.5, stroke=0x2266CC80L),
+                paint::shape_of(asf_poly(6, 40.0, 40.0), width=1.5, stroke=0xCC442280L),
+              ]
+            } else {
+              []
+            }
+          }),
+        )
+      })
+    },
+    w=200.0,
+    h=120.0,
+    scale=2.0,
+  )
+  t3.check_looks(false)
+  t3.frame()
+  shapes_cache.next_glyph_key = -0x7FFFFFFE
+  let fg3 = text_cache.forget_gen
+  show_wrap.set(true)
+  t3.run_as_host(16.0, skip_unasked=true)
+  debug_assert(text_cache.forget_gen == fg3, "KeyWrap must not reset atlas in same frame")
+  debug_assert(text_cache.started_over != text_cache.frame, "KeyWrap must not mark same-frame retry")
+  debug_assert(!text_cache.short_room, "KeyWrap must not set short_room")
+  t3.dispose()
+}
+
+struct AsfFrameSnap {
+  n : Int
+  inst : FixedArray[Float]
+  hit_ids : Array[Int]
+  hit_rects : Array[Double]
+  hit_clips : Array[Double]
+  hit_ends : Array[Int]
+  hit_marks : Array[Int]
+}
+
+fn asf_capture_strata_frame(pages : Int, tail_overflow : Bool, with_looks_hook~ : Bool = false, trigger_overflow~ : Bool = true) -> (AsfFrameSnap, Int, Int, Int) {
+  let small_words = signals::signal("")
+  let tall_words = signals::signal("")
+  let tail_tall = signals::signal("")
+  let show_new_btn = signals::signal(false)
+  let t = Tester::new(
+    fn(c : Ctx) {
+      let _ = c.box(w=Size::Px(1800.0), h=Size::Px(1800.0), fn() {
+        let _ = c.box(w=Size::Px(1600.0), fn() {
+          c.text(small_words.get()) |> ignore
+        })
+        let _ = c.box(w=Size::Px(1600.0), fn() {
+          c.text(tall_words.get()) |> ignore
+        })
+        if show_new_btn.get() {
+          let _ = c.box(w=Size::Px(120.0), h=Size::Px(40.0), bg=0x336699FFL, id=c.id("asf-new-btn"), taps=true, fn() { () })
+        }
+        let cov = c.box(w=Size::Px(100.0), h=Size::Px(24.0), bg=0x44332240L, fn() { () })
+        c.stratum(cov, Stratum::Cover)
+      })
+      let _ = c.overlay("asf-scrim", modal=true, scrim=0x00000030L, fn() { () })
+      // Place `Flying` last among portal layers so `scene.pion`'s layer-entry `land_flying()` does
+      // not drain `dr.overlay` before `view_paint` returns; all 4 queues stay populated simultaneously.
+      let os = c.layer(fn() {
+        let _ = c.box(w=Size::Px(140.0), h=Size::Px(34.0), bg=0x22BB4480L, id=c.id("asf-over-scrim"), taps=true, fn() { () })
+      })
+      c.stratum(os, Stratum::OverScrim)
+      let oc = c.layer(fn() {
+        let _ = c.box(w=Size::Px(160.0), h=Size::Px(38.0), bg=0x2255EE80L, id=c.id("asf-over-cover"), taps=true, fn() { () })
+      })
+      c.stratum(oc, Stratum::OverCover)
+      let ol = c.layer(fn() {
+        let _ = c.box(w=Size::Px(300.0), h=Size::Px(60.0), bg=0x11111180L, id=c.id("asf-over-layers"), taps=true, fn() {
+          c.text(tail_tall.get()) |> ignore
+        })
+      })
+      c.stratum(ol, Stratum::OverLayers)
+      let fl = c.layer(fn() {
+        let _ = c.box(w=Size::Px(120.0), h=Size::Px(30.0), bg=0xEE332280L, id=c.id("asf-flying"), taps=true, fn() { () })
+      })
+      c.stratum(fl, Stratum::Flying)
+    },
+    w=1800.0,
+    h=1800.0,
+    scale=2.0,
+  )
+  t.check_looks(false)
+  t.atlas_pages_most(pages)
+  let mut pinned = ""
+  for p in 0..<16 {
+    pinned = pinned + (0x4E00 + p * 3).unsafe_to_char().to_string()
+  }
+  if pages == 1 && trigger_overflow {
+    t.glyph_box(160.0, 80.0)
+    small_words.set(atlas_run(0x4E00, 48))
+    t.frame()
+    small_words.set(pinned)
+    t.frame()
+  } else {
+    t.glyph_box(120.0, 120.0)
+    small_words.set(pinned)
+    t.frame()
+    t.frame()
+  }
+  let saved_looks = in_frame_looks_hook.v
+  let looks_runs = signals::ref_new(0)
+  if with_looks_hook {
+    set_in_frame_looks_hook(Some(fn(_p, _r, _rep, _w, _h, _s, _br, _bg, _bb) { looks_runs.v += 1 }))
+  }
+  let h = hostapi::host()
+  let prev_present = h.present
+  let pres_calls = signals::ref_new(0)
+  let snap_n = signals::ref_new(0)
+  let snap_inst : signals::Ref[FixedArray[Float]] = signals::ref_new(FixedArray::make(0, 0.0f))
+  h.present = fn(buf : FixedArray[Float], n : Int, r : Double, g : Double, b : Double) {
+    let copy = FixedArray::make(n * inst_size, 0.0f)
+    if n > 0 {
+      buf.blit_to(copy, len=n * inst_size)
+    }
+    snap_n.v = n
+    snap_inst.v = copy
+    pres_calls.v += 1
+    prev_present(buf, n, r, g, b)
+  }
+  let fg0 = text_cache.forget_gen
+  t.glyph_box(120.0, 120.0)
+  show_new_btn.set(true)
+  if trigger_overflow {
+    if tail_overflow {
+      tail_tall.set(atlas_run(0x5200, 4))
+    } else {
+      tall_words.set(atlas_run(0x5200, 4))
+    }
+  }
+  t.run_as_host(16.0, skip_unasked=true)
+  h.present = prev_present
+  in_frame_looks_hook.v = saved_looks
+  debug_assert(
+    dr.overlay.is_empty() && dr.raised.is_empty() && dr.over_cover.is_empty() && dr.over_layers.is_empty(),
+    "stratum queues must be empty after frame_paint",
+  )
+  let resets = text_cache.forget_gen - fg0
+  let c = g()
+  let snap = AsfFrameSnap::{
+    n: snap_n.v,
+    inst: snap_inst.v,
+    hit_ids: c.hit_ids.copy(),
+    hit_rects: c.hit_rects.copy(),
+    hit_clips: c.hit_clips.copy(),
+    hit_ends: c.hit_ends.copy(),
+    hit_marks: c.hit_marks.copy(),
+  }
+  t.dispose()
+  (snap, pres_calls.v, resets, looks_runs.v)
+}
+
+fn asf_assert_snaps_equal(label : String, got : AsfFrameSnap, want : AsfFrameSnap) -> Unit {
+  debug_assert(got.n == want.n, "\{label}: instance count mismatch: got \{got.n}, want \{want.n}")
+  for i in 0..<got.n {
+    let b = i * inst_size
+    let k = got.inst[b + 5]
+    let wk = want.inst[b + 5]
+    debug_assert((k - wk).abs() < 0.001f, "\{label}: inst \{i} kind mismatch: got \{k}, want \{wk}")
+    let is_atlas = (k - 1.0f).abs() < 0.01f || (k - 3.0f).abs() < 0.01f || (k - 7.0f).abs() < 0.01f || (k - 11.0f).abs() < 0.01f
+    for s in 0..<inst_size {
+      if is_atlas && (s == 12 || s == 13) {
+        continue
+      }
+      let gv = got.inst[b + s]
+      let wv = want.inst[b + s]
+      debug_assert(
+        (gv - wv).abs() <= 1.0e-5f,
+        "\{label}: inst \{i} (kind \{k}) slot \{s} mismatch: got \{gv}, want \{wv}",
+      )
+    }
+  }
+  debug_assert(got.hit_ids == want.hit_ids, "\{label}: hit_ids mismatch: got len=\{got.hit_ids.length()}, want len=\{want.hit_ids.length()}")
+  debug_assert(got.hit_rects == want.hit_rects, "\{label}: hit_rects mismatch")
+  debug_assert(got.hit_clips == want.hit_clips, "\{label}: hit_clips mismatch")
+  debug_assert(got.hit_ends == want.hit_ends, "\{label}: hit_ends mismatch")
+  debug_assert(got.hit_marks == want.hit_marks, "\{label}: hit_marks mismatch")
+}
+
+test "same-frame retry with all four strata matches fresh large-atlas frame on body and tail overflow" {
+  // Body overflow: all 4 strata (flying, over_scrim, over_cover, over_layers) must each appear exactly once.
+  let (got_body, pres_body, reset_body, _) = asf_capture_strata_frame(1, false)
+  let (want_body, want_pres_body, want_reset_body, _) = asf_capture_strata_frame(4, false)
+  debug_assert(pres_body == 1 && reset_body == 1, "body overflow must present once and retry once, got pres=\{pres_body} resets=\{reset_body}")
+  debug_assert(want_pres_body == 1 && want_reset_body == 0, "body reference must present once without retry, got pres=\{want_pres_body} resets=\{want_reset_body}")
+  asf_assert_snaps_equal("body overflow", got_body, want_body)
+
+  // Tail overflow (`Stratum::OverLayers`): retry after tail must also match the non-retry frame identically.
+  let (got_tail, pres_tail, reset_tail, _) = asf_capture_strata_frame(1, true)
+  let (want_tail, want_pres_tail, want_reset_tail, _) = asf_capture_strata_frame(4, true)
+  debug_assert(pres_tail == 1 && reset_tail == 1, "tail overflow must present once and retry once, got pres=\{pres_tail} resets=\{reset_tail}")
+  debug_assert(want_pres_tail == 1 && want_reset_tail == 0, "tail reference must present once without retry, got pres=\{want_pres_tail} resets=\{want_reset_tail}")
+  asf_assert_snaps_equal("tail overflow", got_tail, want_tail)
+}
+
+test "in_frame_looks_hook reference paint does not leave or duplicate translucent strata" {
+  let (got_norm, pres_norm, reset_norm, runs_norm) = asf_capture_strata_frame(4, false, with_looks_hook=true, trigger_overflow=false)
+  let (want_norm, _, _, _) = asf_capture_strata_frame(4, false, with_looks_hook=false, trigger_overflow=false)
+  debug_assert(pres_norm == 1 && reset_norm == 0 && runs_norm == 1, "normal looks_hook frame: pres=\{pres_norm} resets=\{reset_norm} runs=\{runs_norm}")
+  asf_assert_snaps_equal("looks_hook normal frame", got_norm, want_norm)
+
+  let (got_retry, pres_retry, reset_retry, runs_retry) = asf_capture_strata_frame(1, false, with_looks_hook=true, trigger_overflow=true)
+  let (want_retry, _, _, _) = asf_capture_strata_frame(4, false, with_looks_hook=false, trigger_overflow=true)
+  debug_assert(pres_retry == 1 && reset_retry == 1 && runs_retry == 1, "retry looks_hook frame: pres=\{pres_retry} resets=\{reset_retry} runs=\{runs_retry}")
+  asf_assert_snaps_equal("looks_hook retry frame", got_retry, want_retry)
+}
+
+fn asf_run_pass2_shape_refusal(persistent : Bool) -> Unit {
+  let small_words = signals::signal("")
+  let tall_words = signals::signal("")
+  let show_shapes = signals::signal(false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b1 : view::View) {
+        let _ = b1.width(view::Live::Is(Some(1600.0))).words(view::Live::By(fn() { small_words.get() }), look=view::words_plain)
+      })
+      root.box(fn(b2 : view::View) {
+        let _ = b2.width(view::Live::Is(Some(1600.0))).words(view::Live::By(fn() { tall_words.get() }), look=view::words_plain)
+      })
+      let _ = root.box(fn(sbox : view::View) {
+        let _ = sbox.size(160.0, 80.0).shapes(
+          view::Live::By(fn() {
+            if show_shapes.get() {
+              [paint::shape_of(asf_poly(11, 40.0, 40.0), width=1.5, stroke=0x2266CC80L)]
+            } else {
+              []
+            }
+          }),
+        )
+      })
+    },
+    w=1800.0,
+    h=1800.0,
+    scale=2.0,
+  )
+  t.check_looks(false)
+  t.atlas_pages_most(1)
+  t.glyph_box(160.0, 80.0)
+  small_words.set(atlas_run(0x4E00, 48))
+  t.frame()
+  let mut pinned = ""
+  for p in 0..<16 {
+    pinned = pinned + (0x4E00 + p * 3).unsafe_to_char().to_string()
+  }
+  small_words.set(pinned)
+  t.frame()
+  let fg0 = text_cache.forget_gen
+  let refuse_frame = signals::ref_new(-1)
+  let h = hostapi::host()
+  let prev_put = h.atlas_put_cover
+  h.atlas_put_cover = fn(x, y, w, hh, px) -> Bool {
+    if text_cache.forget_gen > fg0 {
+      if refuse_frame.v < 0 {
+        refuse_frame.v = text_cache.frame
+      }
+      if persistent || text_cache.frame == refuse_frame.v {
+        return false
+      }
+    }
+    prev_put(x, y, w, hh, px)
+  }
+  t.glyph_box(120.0, 120.0)
+  tall_words.set(atlas_run(0x5200, 4))
+  show_shapes.set(true)
+  t.run_as_host(16.0, skip_unasked=true)
+  let resets_after_f1 = text_cache.forget_gen - fg0
+  let locked_f1 = text_cache.too_much
+  let owed_f1 = glyphs_short_owed()
+  let (v1, van1) = asf_count_kind11(t.scene().inst, t.scene().ninst)
+  debug_assert(resets_after_f1 == 1, "shape pass2 refusal: frame 1 must retry once, got \{resets_after_f1}")
+  debug_assert(!locked_f1 && owed_f1, "shape pass2 refusal: frame 1 must not lock too_much and must owe recovery")
+  debug_assert(v1 == 0 && van1 == 1, "shape pass2 refusal: frame 1 must show refusal placeholder, got \{v1}/\{van1}")
+
+  t.run_as_host(16.0, skip_unasked=true)
+  let resets_after_f2 = text_cache.forget_gen - fg0
+  let (v2, van2) = asf_count_kind11(t.scene().inst, t.scene().ninst)
+  debug_assert(resets_after_f2 == 2, "shape pass2 refusal: frame 2 must reset once to recover, got \{resets_after_f2}")
+  if persistent {
+    debug_assert(text_cache.too_much && t.at_rest(), "persistent shape refusal must lock too_much and rest after 1 recovery frame")
+    debug_assert(v2 == 0 && van2 == 1, "persistent shape refusal keeps 0/1")
+    for _i in 0..<4 {
+      t.run_as_host(16.0, skip_unasked=true)
+    }
+    debug_assert(text_cache.forget_gen - fg0 == 2, "persistent shape refusal must not reset again, got \{text_cache.forget_gen - fg0}")
+  } else {
+    debug_assert(!text_cache.too_much && t.at_rest(), "transient shape refusal must clear too_much and rest")
+    debug_assert(v2 == 1 && van2 == 0, "transient shape refusal must recover shape on frame 2, got \{v2}/\{van2}")
+  }
+  h.atlas_put_cover = prev_put
+  t.dispose()
+}
+
+fn asf_run_pass2_halo_refusal(persistent : Bool) -> Unit {
+  let small_words = signals::signal("")
+  let tall_words = signals::signal("")
+  let halo_words = signals::signal("")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b1 : view::View) {
+        let _ = b1.width(view::Live::Is(Some(1600.0))).words(view::Live::By(fn() { small_words.get() }), look=view::words_plain)
+      })
+      root.box(fn(b2 : view::View) {
+        let _ = b2.width(view::Live::Is(Some(1600.0))).words(view::Live::By(fn() { tall_words.get() }), look=view::words_plain)
+      })
+      let _ = root.box(fn(hb : view::View) {
+        let _ = hb.width(view::Live::Is(Some(400.0))).words(view::Live::By(fn() { halo_words.get() }), look=view::words_plain).words_halo((2.0, 0x000000FFL))
+      })
+    },
+    w=1800.0,
+    h=1800.0,
+    scale=2.0,
+  )
+  t.check_looks(false)
+  t.atlas_pages_most(1)
+  t.glyph_box(160.0, 80.0)
+  small_words.set(atlas_run(0x4E00, 48))
+  t.frame()
+  let mut pinned = ""
+  for p in 0..<16 {
+    pinned = pinned + (0x4E00 + p * 3).unsafe_to_char().to_string()
+  }
+  small_words.set(pinned)
+  t.frame()
+  let fg0 = text_cache.forget_gen
+  let refuse_frame = signals::ref_new(-1)
+  let h = hostapi::host()
+  let prev_put = h.atlas_put_cover
+  h.atlas_put_cover = fn(x, y, w, hh, px) -> Bool {
+    if text_cache.forget_gen > fg0 {
+      if refuse_frame.v < 0 {
+        refuse_frame.v = text_cache.frame
+      }
+      if persistent || text_cache.frame == refuse_frame.v {
+        return false
+      }
+    }
+    prev_put(x, y, w, hh, px)
+  }
+  t.glyph_box(120.0, 120.0)
+  tall_words.set(atlas_run(0x5200, 4))
+  halo_words.set("H")
+  t.run_as_host(16.0, skip_unasked=true)
+  let resets_f1 = text_cache.forget_gen - fg0
+  debug_assert(resets_f1 == 1, "halo pass2 refusal: frame 1 must retry once, got \{resets_f1}")
+  debug_assert(!text_cache.too_much && glyphs_short_owed(), "halo pass2 refusal: frame 1 must not lock too_much and must owe recovery")
+
+  t.run_as_host(16.0, skip_unasked=true)
+  let resets_f2 = text_cache.forget_gen - fg0
+  debug_assert(resets_f2 == 2, "halo pass2 refusal: frame 2 must reset once to recover, got \{resets_f2}")
+  if persistent {
+    debug_assert(text_cache.too_much && t.at_rest(), "persistent halo refusal must lock too_much and rest after 1 recovery frame")
+    for _i in 0..<4 {
+      t.run_as_host(16.0, skip_unasked=true)
+    }
+    debug_assert(text_cache.forget_gen - fg0 == 2, "persistent halo refusal must not reset again, got \{text_cache.forget_gen - fg0}")
+  } else {
+    debug_assert(!text_cache.too_much && t.at_rest(), "transient halo refusal must clear too_much and rest")
+    debug_assert(halos.refused_frame != text_cache.frame, "transient halo refusal must succeed on frame 2")
+  }
+  h.atlas_put_cover = prev_put
+  t.dispose()
+}
+
+test "same-frame retry second-pass non-room failures remain recoverable and lock after one recovery frame" {
+  // 1. Shape host refusal (transient + persistent)
+  asf_run_pass2_shape_refusal(false)
+  asf_run_pass2_shape_refusal(true)
+
+  // 2. Halo host refusal (transient + persistent)
+  asf_run_pass2_halo_refusal(false)
+  asf_run_pass2_halo_refusal(true)
+
+  // 3. KeyWrap on pass 2 (transient -> recovers next frame with 2 resets total)
+  let small_words = signals::signal("")
+  let tall_words = signals::signal("")
+  let show_shapes = signals::signal(false)
+  let t3 = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b1 : view::View) {
+        let _ = b1.width(view::Live::Is(Some(1600.0))).words(view::Live::By(fn() { small_words.get() }), look=view::words_plain)
+      })
+      root.box(fn(b2 : view::View) {
+        let _ = b2.width(view::Live::Is(Some(1600.0))).words(view::Live::By(fn() { tall_words.get() }), look=view::words_plain)
+      })
+      let _ = root.box(fn(sbox : view::View) {
+        let _ = sbox.size(200.0, 100.0).shapes(
+          view::Live::By(fn() {
+            if show_shapes.get() {
+              [
+                paint::shape_of(asf_poly(12, 40.0, 40.0), width=1.5, stroke=0x2266CC80L),
+                paint::shape_of(asf_poly(13, 40.0, 40.0), width=1.5, stroke=0xCC442280L),
+              ]
+            } else {
+              []
+            }
+          }),
+        )
+      })
+    },
+    w=1800.0,
+    h=1800.0,
+    scale=2.0,
+  )
+  t3.check_looks(false)
+  t3.atlas_pages_most(1)
+  t3.glyph_box(160.0, 80.0)
+  small_words.set(atlas_run(0x4E00, 48))
+  t3.frame()
+  let mut pinned3 = ""
+  for p in 0..<16 {
+    pinned3 = pinned3 + (0x4E00 + p * 3).unsafe_to_char().to_string()
+  }
+  small_words.set(pinned3)
+  t3.frame()
+  let fg3 = text_cache.forget_gen
+  let injected_wrap = signals::ref_new(false)
+  let h3 = hostapi::host()
+  let prev_put3 = h3.atlas_put_cover
+  h3.atlas_put_cover = fn(x, y, w, hh, px) -> Bool {
+    if !injected_wrap.v && text_cache.forget_gen > fg3 {
+      injected_wrap.v = true
+      shapes_cache.next_glyph_key = -0x7FFFFFFF
+    }
+    prev_put3(x, y, w, hh, px)
+  }
+  t3.glyph_box(120.0, 120.0)
+  tall_words.set(atlas_run(0x5200, 4))
+  show_shapes.set(true)
+  t3.run_as_host(16.0, skip_unasked=true)
+  h3.atlas_put_cover = prev_put3
+  debug_assert(injected_wrap.v, "KeyWrap must be injected during pass 2")
+  debug_assert(text_cache.forget_gen - fg3 == 1, "KeyWrap pass 2: frame 1 resets once, got \{text_cache.forget_gen - fg3}")
+  debug_assert(!text_cache.too_much && glyphs_short_owed(), "KeyWrap pass 2: frame 1 must not lock too_much and must owe recovery")
+  t3.run_as_host(16.0, skip_unasked=true)
+  let (kv, kvan) = asf_count_kind11(t3.scene().inst, t3.scene().ninst)
+  debug_assert(text_cache.forget_gen - fg3 == 2, "KeyWrap pass 2: frame 2 resets once to recover, got \{text_cache.forget_gen - fg3}")
+  debug_assert(kv == 2 && kvan == 0 && !text_cache.too_much && t3.at_rest(), "KeyWrap pass 2 must recover both shapes on frame 2, got \{kv}/\{kvan}")
+  t3.dispose()
+
+  // 4. scale_overflow on pass 2 (transient -> text_arrive clears and recovers next frame with 2 resets total)
+  let sw4 = signals::signal("")
+  let tw4 = signals::signal("")
+  let t4 = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b1 : view::View) {
+        let _ = b1.width(view::Live::Is(Some(1600.0))).words(view::Live::By(fn() { sw4.get() }), look=view::words_plain)
+      })
+      let _ = root.box(fn(b2 : view::View) {
+        let _ = b2.width(view::Live::Is(Some(1600.0))).words(view::Live::By(fn() { tw4.get() }), look=view::words_plain)
+      })
+    },
+    w=1800.0,
+    h=1800.0,
+    scale=2.0,
+  )
+  t4.check_looks(false)
+  t4.atlas_pages_most(1)
+  t4.glyph_box(160.0, 80.0)
+  sw4.set(atlas_run(0x4E00, 48))
+  t4.frame()
+  let mut pinned4 = ""
+  for p in 0..<16 {
+    pinned4 = pinned4 + (0x4E00 + p * 3).unsafe_to_char().to_string()
+  }
+  sw4.set(pinned4)
+  t4.frame()
+  let fg4 = text_cache.forget_gen
+  let injected_scale = signals::ref_new(false)
+  let h4 = hostapi::host()
+  let prev_g4 = h4.atlas_put_cover
+  let prev_gp4 = h4.glyph_put
+  h4.glyph_put = fn(k, x, y) {
+    if !injected_scale.v && text_cache.forget_gen > fg4 {
+      injected_scale.v = true
+      // Fill all 8 scale slots with distinct synthetic scales and invalidate cur_scale so the next glyph
+      // hits scale_overflow inside pass 2.
+      for si in 0..<glyph_scale_slots {
+        text_cache.scale_sq[si] = 10000 + si * 100
+        text_cache.scale_last_frame[si] = text_cache.frame
+      }
+      text_cache.cur_scale = -1.0
+      text_cache.cur_scale_sq = -1
+    }
+    prev_gp4(k, x, y)
+  }
+  t4.glyph_box(120.0, 120.0)
+  tw4.set(atlas_run(0x5200, 4))
+  t4.run_as_host(16.0, skip_unasked=true)
+  h4.glyph_put = prev_gp4
+  h4.atlas_put_cover = prev_g4
+  debug_assert(injected_scale.v, "scale_overflow must be injected during pass 2")
+  debug_assert(text_cache.scale_overflow, "scale_overflow flag must be set on pass 2")
+  debug_assert(text_cache.forget_gen - fg4 == 1, "scale_overflow pass 2: frame 1 resets once, got \{text_cache.forget_gen - fg4}")
+  debug_assert(!text_cache.too_much && glyphs_short_owed(), "scale_overflow pass 2: frame 1 must not lock too_much and must owe recovery")
+  t4.run_as_host(16.0, skip_unasked=true)
+  debug_assert(text_cache.forget_gen - fg4 == 2, "scale_overflow pass 2: frame 2 resets once via text_arrive, got \{text_cache.forget_gen - fg4}")
+  let sc4_cnt = asf_count_glyph_quads(t4.scene().inst, t4.scene().ninst)
+  let sc4_tm = text_cache.too_much
+  let sc4_rest = t4.at_rest()
+  let sc4_short = text_cache.short
+  let sc4_ov = text_cache.scale_overflow
+  debug_assert(
+    sc4_cnt == 20 && !sc4_tm && sc4_rest,
+    "scale_overflow pass 2 must recover all 20 glyphs on frame 2 (cnt=\{sc4_cnt} tm=\{sc4_tm} rest=\{sc4_rest} short=\{sc4_short} ov=\{sc4_ov})",
+  )
+  t4.dispose()
+}
+
+test "same-frame retry compares record_frame_damage against previous frame, not discarded pass 1" {
+  let small_words = signals::signal("")
+  let tall_words = signals::signal("")
+  let badge_color = signals::signal(0xAA2211FFL)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b1 : view::View) {
+        let _ = b1.width(view::Live::Is(Some(1600.0))).words(view::Live::By(fn() { small_words.get() }), look=view::words_plain)
+      })
+      root.box(fn(b2 : view::View) {
+        let _ = b2.width(view::Live::Is(Some(1600.0))).words(view::Live::By(fn() { tall_words.get() }), look=view::words_plain)
+      })
+      let _ = root.box(fn(badge : view::View) {
+        let _ = badge
+        .over_at((Some(1500.0), Some(1500.0), None, None))
+        .width(view::Live::Is(Some(40.0)))
+        .height(view::Live::Is(Some(40.0)))
+        .ground(view::Live::By(fn() { badge_color.get() }))
+      })
+    },
+    w=1800.0,
+    h=1800.0,
+    scale=2.0,
+  )
+  t.check_looks(true)
+  t.atlas_pages_most(1)
+  t.glyph_box(160.0, 80.0)
+  small_words.set(atlas_run(0x4E00, 48))
+  t.frame()
+  let mut pinned = ""
+  for p in 0..<16 {
+    pinned = pinned + (0x4E00 + p * 3).unsafe_to_char().to_string()
+  }
+  small_words.set(pinned)
+  t.frame()
+  // Poison covers only y < 1450 (all glyphs), omitting the badge at (1500, 1500, 40, 40).
+  // Recording `text_cache.forget_gen` on each halt proves ONLY final pass 2 (forget_gen == fg0 + 1)
+  // calls record_frame_damage_of and compares against the previous frame (badge A -> B).
+  // If discarded pass 1 ran record_frame_damage_of, it would halt at forget_gen == fg0 and commit
+  // badge B into prev_damage_*, causing pass 2 to miss the badge change.
+  set_damage_report_poison(Some(DamageReport::Rects([(0.0, 0.0, 1800.0, 1450.0)])))
+  let fg0 = text_cache.forget_gen
+  let halt_gens : Array[Int] = []
+  let halt_msgs : Array[String] = []
+  let prev_intercept = tester_halt_intercept.v
+  tester_halt_intercept.v = Some(fn(msg : String) {
+    halt_gens.push(text_cache.forget_gen)
+    halt_msgs.push(msg)
+  })
+  t.glyph_box(120.0, 120.0)
+  tall_words.set(atlas_run(0x5200, 4))
+  badge_color.set(0x22AA44FFL)
+  t.run_as_host(16.0, skip_unasked=true)
+  tester_halt_intercept.v = prev_intercept
+  set_damage_report_poison(None)
+  debug_assert(text_cache.forget_gen - fg0 == 1, "damage retry test must trigger 1 same-frame retry")
+  debug_assert(
+    halt_gens.length() == 1 && halt_gens[0] == fg0 + 1 && halt_msgs[0].contains("missed expected damage rect"),
+    "only final pass 2 must compare damage against previous frame (fg0=\{fg0}, halt_gens=\{halt_gens.length()}, g0=\{if halt_gens.length() > 0 { halt_gens[0] } else { -1 }})",
+  )
+  t.dispose()
+}

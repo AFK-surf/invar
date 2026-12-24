@@ -2082,6 +2082,12 @@ let last_damage_report : signals::Ref[DamageReport] = signals::ref_new(DamageRep
 let prev_damage_ninst : signals::Ref[Int] = signals::ref_new(-1)
 // invar-process-global: process-wide hook/diagnostic/compat state
 let prev_damage_inst : signals::Ref[FixedArray[Float]] = signals::ref_new(FixedArray::make(1, 0.0f))
+
+// invar-process-global: process-wide hook/diagnostic/compat state
+let pending_damage_ninst : signals::Ref[Int] = signals::ref_new(-1)
+
+// invar-process-global: process-wide hook/diagnostic/compat state
+let pending_damage_inst : signals::Ref[FixedArray[Float]] = signals::ref_new(FixedArray::make(1, 0.0f))
 // invar-process-global: process-wide hook/diagnostic/compat state
 let prev_damage_light : signals::Ref[Double] = signals::ref_new(-999.0)
 // invar-process-global: process-wide hook/diagnostic/compat state
@@ -2124,11 +2130,30 @@ fn rects_cover_bbox(rects : Array[(Double, Double, Double, Double)], bx0 : Doubl
   true
 }
 
-fn record_frame_damage(c : Ctx) -> Unit {
+fn stash_frame_damage(cur : FixedArray[Float], n : Int) -> Unit {
   if looks_ref_pass.v {
     return
   }
-  let n = c.ninst
+  let len = if n > 0 { n * inst_size } else { 1 }
+  let snap = if pending_damage_inst.v.length() >= len {
+    pending_damage_inst.v
+  } else {
+    let grown = FixedArray::make(len, 0.0f)
+    pending_damage_inst.v = grown
+    grown
+  }
+  if n > 0 {
+    cur.blit_to(snap, len=n * inst_size)
+  }
+  pending_damage_ninst.v = n
+}
+
+fn record_frame_damage_commit() -> Unit {
+  if looks_ref_pass.v || pending_damage_ninst.v < 0 {
+    return
+  }
+  let cur = pending_damage_inst.v
+  let n = pending_damage_ninst.v
   let cur_light = glass_light_angle()
   let cur_atlas = hostapi::atlas_generation()
   let cur_bg = tree_theme().bg
@@ -2146,7 +2171,6 @@ fn record_frame_damage(c : Ctx) -> Unit {
   let mut by0 = 1.0e9
   let mut bx1 = -1.0e9
   let mut by1 = -1.0e9
-  let cur = c.inst
   if prev_damage_ninst.v >= 0 && (same || need_bbox) {
     let prev = prev_damage_inst.v
     let pn = prev_damage_ninst.v
@@ -2234,26 +2258,20 @@ fn record_frame_damage(c : Ctx) -> Unit {
       _ => ()
     }
   }
+  let prev_buf = prev_damage_inst.v
+  prev_damage_inst.v = cur
+  pending_damage_inst.v = prev_buf
   prev_damage_ninst.v = n
+  pending_damage_ninst.v = -1
   prev_damage_light.v = cur_light
   prev_damage_atlas.v = cur_atlas
   prev_damage_bg.v = cur_bg
-  let len = if n > 0 { n * inst_size } else { 1 }
-  let snap = if prev_damage_inst.v.length() >= len {
-    prev_damage_inst.v
-  } else {
-    let grown = FixedArray::make(len, 0.0f)
-    prev_damage_inst.v = grown
-    grown
-  }
-  if n > 0 {
-    cur.blit_to(snap, len=n * inst_size)
-  }
 }
 
 fn reset_frame_damage() -> Unit {
   last_damage_report.v = DamageReport::Full
   prev_damage_ninst.v = -1
+  pending_damage_ninst.v = -1
   prev_damage_light.v = -999.0
   prev_damage_atlas.v = -1
   prev_damage_bg.v = -1L

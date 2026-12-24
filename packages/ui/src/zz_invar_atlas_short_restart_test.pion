@@ -25,7 +25,7 @@ fn count_glyph_quads(t : Tester) -> Int {
   n
 }
 
-test "atlas short on paint_frame restarts via frame_drawn without paint_watch touch and settles at rest" {
+test "atlas short on paint_frame retries in same frame and settles at rest" {
   let small_words = signals::signal("")
   let tall_words = signals::signal("")
   let t = Tester::tree(
@@ -64,24 +64,39 @@ test "atlas short on paint_frame restarts via frame_drawn without paint_watch to
   debug_assert(count_glyph_quads(t) == 16, "16 pinned glyphs drawn on paint_frame")
   t.glyph_box(120.0, 120.0)
   tall_words.set(atlas_run(0x5200, 4))
-  // Advance via run_as_host (does NOT artificially touch paint_watch_of like Tester::frame does):
-  // frame 1 runs paint_frame (signal change) and drops the 4 tall glyphs;
-  // frame 2 has a clean paint_watch and MUST enter frame_body via frame_drawn's glyphs_short_owed() branch,
-  // rather than falling through to looks_frame.
+  let h = hostapi::host()
+  let prev_present = h.present
+  let presented_glyphs = signals::ref_new(0)
+  let present_calls = signals::ref_new(0)
+  h.present = fn(buf : FixedArray[Float], n : Int, r : Double, g : Double, b : Double) {
+    let mut cnt = 0
+    for i in 0..<n {
+      let base = i * inst_size
+      let k = buf[base + 5]
+      if (k - 1.0f).abs() < 0.01f || (k - 3.0f).abs() < 0.01f {
+        cnt += 1
+      }
+    }
+    presented_glyphs.v = cnt
+    present_calls.v += 1
+    prev_present(buf, n, r, g, b)
+  }
+  let fg0 = text_cache.forget_gen
+  let short_resets0 = journal_atlas_resets_short.v
+  // Advance via run_as_host: frame_paint retries once in the same frame before h.present,
+  // presenting all 20 glyphs with zero gaps and settling immediately at rest.
   t.record_host()
   t.run_as_host(16.0, skip_unasked=true)
-  debug_assert(count_glyph_quads(t) == 16, "fragmented paint_frame drops the 4 tall glyphs before restart")
-  debug_assert(!t.at_rest(), "dropped glyphs must keep frame un-rested until restart runs")
-  t.run_as_host(16.0, skip_unasked=true)
+  h.present = prev_present
+  debug_assert(present_calls.v == 1, "expected 1 present call on retry frame, got \{present_calls.v}")
+  debug_assert(presented_glyphs.v == 20, "presented frame must contain all 20 glyphs with zero gaps, got \{presented_glyphs.v}")
   let drawn_after = count_glyph_quads(t)
-  debug_assert(drawn_after == 20, "after atlas restart all 20 glyphs (16 pinned + 4 tall) must render, got \{drawn_after}")
-  debug_assert(
-    built_why.v == "the glyph atlas ran short of room",
-    "restart frame must run frame_body via glyphs_short_owed, got built_why='\{built_why.v}'",
-  )
-  debug_assert(t.at_rest(), "page must rest after atlas restart resolves missing glyphs")
+  debug_assert(drawn_after == 20, "same-frame atlas retry must render all 20 glyphs (16 pinned + 4 tall), got \{drawn_after}")
+  debug_assert(text_cache.forget_gen - fg0 == 1, "expected exactly 1 atlas reset on retry frame, got \{text_cache.forget_gen - fg0}")
+  debug_assert(journal_atlas_resets_short.v - short_resets0 == 1, "retry must record 1 Short atlas reset")
+  debug_assert(t.at_rest(), "page must rest immediately after same-frame atlas retry resolves missing glyphs")
   let frames_for_recovery = t.host_frames().length()
-  debug_assert(frames_for_recovery == 2, "expected 2 host frames (paint + restart), got \{frames_for_recovery}")
+  debug_assert(frames_for_recovery == 1, "expected 1 host frame for same-frame recovery, got \{frames_for_recovery}")
   t.run_as_host(16.0, skip_unasked=true)
   t.run_as_host(16.0, skip_unasked=true)
   let extra_frames = t.host_frames().length()
@@ -113,7 +128,7 @@ test "atlas short on paint_frame recovers cleanly with Tester check_looks(true)"
     scale=2.0,
   )
   // Keep default check_looks(true): synthetic reference pass must skip text_frame()/text_frame_end()
-  // so it does not consume text_cache.short or diverge from the alone paint pass.
+  // and same-frame retry so it does not consume text_cache.short or diverge from the alone paint pass.
   t.check_looks(true)
   t.atlas_pages_most(1)
   t.glyph_box(160.0, 80.0)
@@ -128,12 +143,9 @@ test "atlas short on paint_frame recovers cleanly with Tester check_looks(true)"
   t.glyph_box(120.0, 120.0)
   tall_words.set(atlas_run(0x5200, 4))
   t.run_as_host(16.0, skip_unasked=true)
-  debug_assert(count_glyph_quads(t) == 16, "fragmented paint_frame drops 4 tall glyphs under check_looks(true)")
-  debug_assert(!t.at_rest(), "dropped glyphs still owe restart under check_looks(true)")
-  t.run_as_host(16.0, skip_unasked=true)
   let drawn_after = count_glyph_quads(t)
-  debug_assert(drawn_after == 20, "check_looks(true) recovery must render all 20 glyphs, got \{drawn_after}")
-  debug_assert(t.at_rest(), "check_looks(true) recovery must settle at rest")
+  debug_assert(drawn_after == 20, "check_looks(true) same-frame retry must render all 20 glyphs, got \{drawn_after}")
+  debug_assert(t.at_rest(), "check_looks(true) recovery must settle immediately at rest")
   t.dispose()
 }
 
@@ -331,15 +343,18 @@ test "single-shelf atlas overflow sets too_much and settles without infinite fra
 
 test "glyphs_held_drawn protects ride_kept hosted island in standalone subtree from same-frame eviction" {
   let fill_words = signals::signal("")
+  let dead_words = signals::signal("")
   let t = Tester::tree(
     fn(root : view::View) {
-      // Place `extra` FIRST, then the hosted old-view island inside its own wrapper `box` AFTER `extra`.
-      // Because that wrapper subtree contains zero `view_blocks` entries (only `ride_kept`), `each_drawn_laid_or_past`
-      // would prune the entire wrapper subtree unless `draws` includes `ride_kept.contains(c.id)`.
       root.box(fn(extra : view::View) {
         let _ = extra
         .width(view::Live::Is(Some(1600.0)))
         .words(view::Live::By(fn() { fill_words.get() }), look=view::words_plain)
+      })
+      root.box(fn(dead : view::View) {
+        let _ = dead
+        .width(view::Live::Is(Some(1600.0)))
+        .words(view::Live::By(fn() { dead_words.get() }), look=view::words_plain)
       })
       let _ = root.box(fn(wrap : view::View) {
         let _ = old(wrap, fn(c : Ctx) {
@@ -355,42 +370,59 @@ test "glyphs_held_drawn protects ride_kept hosted island in standalone subtree f
   )
   t.check_looks(false)
   t.atlas_pages_most(1)
-  // 1. Place the hosted island's 4 glyphs (200x200px each) into the atlas and paint enough unchanged frames
-  //    (varying only `fill_words`) so `ride_kept` caches the hosted island.
+  // 1. Place the hosted island's 4 glyphs (200x200px each) FIRST (oldest shelf / plot 0),
+  //    then place 16 discardable filler glyphs on newer shelves and drop them on subsequent
+  //    warm-up frames so the fill frame triggers `before_full` shelf eviction that challenges
+  //    plot 0 first if `glyphs_held_drawn()` does not protect it, while fitting inside the
+  //    64-tile page without triggering a whole-atlas same-frame retry.
   t.glyph_box(100.0, 100.0)
+  fill_words.set("")
+  dead_words.set("")
+  t.frame()
+  dead_words.set(atlas_run(0x5800, 16))
   fill_words.set("a")
   t.frame()
+  dead_words.set("")
   fill_words.set("b")
   t.frame()
   fill_words.set("c")
   t.frame()
   fill_words.set("d")
   t.frame()
-  // Capture the atlas keys of the 4 hosted glyphs from `ride_kept`.
-  let island_keys : Array[Int] = []
+  // Capture the atlas keys and original UVs of the 4 hosted glyphs from `ride_kept`.
+  let island_uvs : Array[(Int, Double, Double)] = []
   for id in ride_kept.keys() {
     match ride_kept.get(id) {
       Option::Some(k) => {
         for g in k.kept {
           for gi in 0..<g.length() {
             let key = g.key[gi]
-            island_keys.push(key)
+            match text_cache.glyphs.get(key) {
+              Some(gl) => island_uvs.push((key, gl.u, gl.v))
+              None => ()
+            }
           }
         }
       }
       Option::None => ()
     }
   }
-  debug_assert(island_keys.length() >= 4, "hosted island must populate ride_kept with >= 4 glyphs, got \{island_keys.length()}")
-  // 2. On a paint_frame, fill all 64 slots of the single 2048x2048 page + overflow to trigger `before_full` ->
-  //    `glyphs_held_drawn()` and shelf eviction. Because the hosted island is drawn on this frame via `ride_kept`,
-  //    its glyphs MUST remain in `text_cache.glyphs` after this frame (never evicted same-frame!).
-  fill_words.set(atlas_run(0x5000, 70))
+  debug_assert(island_uvs.length() >= 4, "hosted island must populate ride_kept with >= 4 live glyphs, got \{island_uvs.length()}")
+  // 2. On a paint_frame, draw 54 new glyphs (> 43 free slots so `before_full` -> `glyphs_held_drawn()`
+  //    and stale shelf eviction fire, while 54 + 4 island + 1 live-shelf "d" = 59 <= 64 fits without retry).
+  let fg0 = text_cache.forget_gen
+  fill_words.set(atlas_run(0x5000, 54))
   t.frame()
-  for key in island_keys {
+  debug_assert(text_cache.forget_gen == fg0, "fill frame must test shelf eviction without resetting the whole atlas")
+  for item in island_uvs {
+    let (key, u0, v0) = item
+    let pinned = match text_cache.glyphs.get(key) {
+      Some(gl) => gl.u == u0 && gl.v == v0
+      None => false
+    }
     debug_assert(
-      text_cache.glyphs.contains(key),
-      "ride_kept hosted island glyph key \{key} must not be evicted in the same frame it is drawn",
+      pinned,
+      "ride_kept hosted island glyph key \{key} must keep its original UV (\{u0}, \{v0}) in the same frame it is drawn",
     )
   }
   t.dispose()
@@ -398,6 +430,7 @@ test "glyphs_held_drawn protects ride_kept hosted island in standalone subtree f
 
 test "list_ride_kept preserves child ride_again glyphs against same-frame atlas eviction" {
   let fill_words = signals::signal("")
+  let dead_words = signals::signal("")
   let heading_words = signals::signal("")
   let list_sibling = signals::signal("v0")
   let heading_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
@@ -408,6 +441,11 @@ test "list_ride_kept preserves child ride_again glyphs against same-frame atlas 
         let _ = sidebar
         .width(view::Live::Is(Some(1600.0)))
         .words(view::Live::By(fn() { fill_words.get() }), look=view::words_plain)
+      })
+      root.box(fn(dead : view::View) {
+        let _ = dead
+        .width(view::Live::Is(Some(1600.0)))
+        .words(view::Live::By(fn() { dead_words.get() }), look=view::words_plain)
       })
       let _ = root.box(fn(main_pane : view::View) {
         main_pane.width(view::Live::Is(Some(600.0))).height(view::Live::Is(Some(400.0)))
@@ -435,17 +473,24 @@ test "list_ride_kept preserves child ride_again glyphs against same-frame atlas 
   t.check_looks(false)
   t.atlas_pages_most(1)
   t.set_groups(true)
-  // Frame 1: place heading glyphs at tall height (240x240px) so they occupy dedicated tall shelves,
-  // caching Child 1 (row in ride_kept) and the Scroll::list held container.
+  // Frame 1: place heading glyphs FIRST at tall height (240x240px) so they occupy plot 0 (oldest shelf).
   t.glyph_box(120.0, 120.0)
   heading_words.set(atlas_run(0x4E00, 4))
-  fill_words.set("a")
+  dead_words.set("")
+  fill_words.set("")
   t.frame()
   // Frame 2: update sibling inside the list at a smaller glyph height so `list_ride_begin`
   // rebuilds the list while Child 1 replays via `ride_kept_for` -> `ride_again`.
   t.glyph_box(60.0, 60.0)
   let r0 = ride_drawn.v
   list_sibling.set("v1")
+  t.frame()
+  // Frame 3: place 16 discardable filler glyphs on newer shelves after heading, then drop them so the
+  // fill frame challenges heading's oldest shelf first while still fitting inside the 64-tile page.
+  t.glyph_box(120.0, 120.0)
+  dead_words.set(atlas_run(0x5800, 16))
+  t.frame()
+  dead_words.set("")
   t.frame()
   let r1 = ride_drawn.v
   debug_assert(r1 - r0 >= 1, "Child 1 must replay via ride_again during list rebuild")
@@ -490,11 +535,14 @@ test "list_ride_kept preserves child ride_again glyphs against same-frame atlas 
     }
   }
   debug_assert(heading_uvs.length() == 4, "all 4 heading glyphs must be in atlas before Frame 3")
-  // Frame 3: sidebar draws new glyphs that fill the 1-page atlas and trigger `before_full` ->
-  // `glyphs_held_drawn()` + shelf eviction. Visible heading glyphs must stay pinned.
+  // Frame 3: sidebar draws 50 new glyphs (48 > 42 free slots so `before_full` -> `glyphs_held_drawn()`
+  // and stale shelf eviction fire, while 50 + 4 heading + 1 sibling slot + 1 live-shelf "a" = 56 <= 64
+  // still fits without an atlas-short restart). Visible heading glyphs must stay pinned.
+  let fg0 = text_cache.forget_gen
   t.glyph_box(120.0, 120.0)
-  fill_words.set(atlas_run(0x5000, 66))
+  fill_words.set(atlas_run(0x5000, 50))
   t.frame()
+  debug_assert(text_cache.forget_gen == fg0, "Frame 3 must test shelf eviction without resetting the whole atlas")
   let mut evicted = 0
   for item in heading_uvs {
     let (key, u0, v0) = item
@@ -575,6 +623,7 @@ test "glyphs_mark_drawn protects later live glyphs when an earlier glyph is miss
 
 test "glyphs_held_drawn descends into list_ride_kept with anew=true" {
   let fill_words = signals::signal("")
+  let dead_words = signals::signal("")
   let heading_words = signals::signal("")
   let heading_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
   let list_held_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
@@ -584,6 +633,11 @@ test "glyphs_held_drawn descends into list_ride_kept with anew=true" {
         let _ = sidebar
         .width(view::Live::Is(Some(1600.0)))
         .words(view::Live::By(fn() { fill_words.get() }), look=view::words_plain)
+      })
+      root.box(fn(dead : view::View) {
+        let _ = dead
+        .width(view::Live::Is(Some(1600.0)))
+        .words(view::Live::By(fn() { dead_words.get() }), look=view::words_plain)
       })
       let _ = root.box(fn(main_pane : view::View) {
         main_pane.width(view::Live::Is(Some(600.0))).height(view::Live::Is(Some(400.0)))
@@ -609,6 +663,9 @@ test "glyphs_held_drawn descends into list_ride_kept with anew=true" {
   heading_words.set(atlas_run(0x6200, 4))
   fill_words.set("a")
   t.frame()
+  dead_words.set(atlas_run(0x6800, 16))
+  t.frame()
+  dead_words.set("")
   // Mark the cached ListRiding entry as `anew: true` with empty `kept` (matching a list whose cached
   // group cannot be replayed whole so painting will descend into children).
   let lid = match list_held_id.v {
@@ -638,8 +695,10 @@ test "glyphs_held_drawn descends into list_ride_kept with anew=true" {
     None => ()
   }
   debug_assert(heading_uvs.length() == 4, "expected 4 heading glyphs before fill")
-  fill_words.set(atlas_run(0x6400, 66))
+  let fg0 = text_cache.forget_gen
+  fill_words.set(atlas_run(0x6400, 54))
   t.frame()
+  debug_assert(text_cache.forget_gen == fg0, "fill frame must test shelf eviction without resetting the whole atlas")
   let mut evicted = 0
   for item in heading_uvs {
     let (key, u0, v0) = item
@@ -755,6 +814,7 @@ test "mid-frame glyph eviction invalidates ride_kept_for on the same frame" {
 
 test "glyphs_held_drawn uses glyphs_mark_drawn end-to-end when an earlier glyph in block is missing" {
   let fill_words = signals::signal("a")
+  let dead_words = signals::signal("")
   let heading_words = signals::signal("")
   let box_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
   let t = Tester::tree(
@@ -763,6 +823,11 @@ test "glyphs_held_drawn uses glyphs_mark_drawn end-to-end when an earlier glyph 
         let _ = sidebar
         .width(view::Live::Is(Some(1600.0)))
         .words(view::Live::By(fn() { fill_words.get() }), look=view::words_plain)
+      })
+      root.box(fn(dead : view::View) {
+        let _ = dead
+        .width(view::Live::Is(Some(1600.0)))
+        .words(view::Live::By(fn() { dead_words.get() }), look=view::words_plain)
       })
       let b = root.box(fn(v : view::View) {
         let _ = v.words(view::Live::By(fn() { heading_words.get() }), look=view::words_plain)
@@ -778,6 +843,9 @@ test "glyphs_held_drawn uses glyphs_mark_drawn end-to-end when an earlier glyph 
   t.glyph_box(120.0, 120.0)
   heading_words.set(atlas_run(0x6C00, 4))
   t.frame()
+  dead_words.set(atlas_run(0x6E00, 16))
+  t.frame()
+  dead_words.set("")
   let (missing_key, live_key, live_u, live_v) = match box_id.v {
     Some(id) =>
     match view_blocks.get(id) {
@@ -796,9 +864,12 @@ test "glyphs_held_drawn uses glyphs_mark_drawn end-to-end when an earlier glyph 
   // Remove only glyph 0 without setting glyphs_lost.v so Frame 2 enters before_full -> glyphs_held_drawn()
   // with b.kept[0] missing and b.kept[3] still live. glyphs_still would early-return on index 0 and leave
   // glyph 3 unprotected; glyphs_mark_drawn must keep glyph 3 pinned at (live_u, live_v).
+  // Draw 58 new glyphs (58 + 4 heading slots = 62 <= 64, > 43 free) to trigger shelf eviction without retry.
+  let fg0 = text_cache.forget_gen
   text_cache.glyphs.remove(missing_key)
-  fill_words.set(atlas_run(0x6D00, 62))
+  fill_words.set(atlas_run(0x6D00, 58))
   t.frame()
+  debug_assert(text_cache.forget_gen == fg0, "fill frame must test shelf eviction without resetting the whole atlas")
   let still_pinned = match text_cache.glyphs.get(live_key) {
     Some(g) => g.u == live_u && g.v == live_v
     None => false
@@ -1009,6 +1080,7 @@ test "mid-frame glyph eviction invalidates list_kept_for on the same frame" {
 
 test "glyphs_held_drawn uses glyphs_mark_drawn for ride_kept rows when an earlier glyph is missing" {
   let fill_words = signals::signal("a")
+  let dead_words = signals::signal("")
   let heading_words = signals::signal("")
   let row_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
   let heading_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
@@ -1018,6 +1090,11 @@ test "glyphs_held_drawn uses glyphs_mark_drawn for ride_kept rows when an earlie
         let _ = sidebar
         .width(view::Live::Is(Some(1600.0)))
         .words(view::Live::By(fn() { fill_words.get() }), look=view::words_plain)
+      })
+      root.box(fn(dead : view::View) {
+        let _ = dead
+        .width(view::Live::Is(Some(1600.0)))
+        .words(view::Live::By(fn() { dead_words.get() }), look=view::words_plain)
       })
       let _ = root.box(fn(main_pane : view::View) {
         main_pane.width(view::Live::Is(Some(600.0))).height(view::Live::Is(Some(400.0)))
@@ -1042,6 +1119,9 @@ test "glyphs_held_drawn uses glyphs_mark_drawn for ride_kept rows when an earlie
   t.glyph_box(120.0, 120.0)
   heading_words.set(atlas_run(0x7600, 4))
   t.frame()
+  dead_words.set(atlas_run(0x7800, 16))
+  t.frame()
+  dead_words.set("")
   let rid = match row_id.v {
     Some(id) => id
     None => panic("missing row_id")
@@ -1065,9 +1145,12 @@ test "glyphs_held_drawn uses glyphs_mark_drawn for ride_kept rows when an earlie
   // Remove glyph 0 without setting glyphs_lost.v so Frame 2 enters before_full -> glyphs_held_drawn()
   // through the `ride_kept` early-return branch (`for g in k.kept { glyphs_mark_drawn(g, sc) }`).
   // With `glyphs_still`, index 0 missing would early-return and leave glyph 3 unprotected from eviction.
+  // Draw 58 new glyphs (58 + 4 heading slots = 62 <= 64, > 43 free) to trigger shelf eviction without retry.
+  let fg0 = text_cache.forget_gen
   text_cache.glyphs.remove(missing_key)
-  fill_words.set(atlas_run(0x7700, 62))
+  fill_words.set(atlas_run(0x7700, 58))
   t.frame()
+  debug_assert(text_cache.forget_gen == fg0, "fill frame must test shelf eviction without resetting the whole atlas")
   let still_pinned = match text_cache.glyphs.get(live_key) {
     Some(g) => g.u == live_u && g.v == live_v
     None => false

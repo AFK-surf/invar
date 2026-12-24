@@ -1324,6 +1324,59 @@ fn frame_body(c : Ctx, w : Double, h : Double, scale : Double, t : Double, tell?
 }
 
 ///|
+/// Reset per-pass paint buffers and queues before painting the frame (`ninst_start = 0` at frame
+/// start before the underlay hook, `ninst_start = underlay_n` before a same-frame atlas-short
+/// retry).
+///
+/// Build- and layout-time state is intentionally NOT cleared here because a same-frame retry does
+/// not rebuild or re-lay out the tree:
+/// - `dr.scrims` (populated during build in `overlay.pion`),
+/// - `dr.covers` (populated during build in `strata.pion`),
+/// - `dr.entries` / `dr.any` / `dr.framing` (populated during build and `drawing_after_layout`),
+/// - `dr.carry` (populated during `drawing_after_layout`),
+/// - `dr.rows_soft` (populated during layout and drained by `rows_soft_after_layout` before paint).
+/// Scoped save/restore flags and stacks (`dr.mode`, `dr.bypass`, `dr.moves`, `dr.overlaying`,
+/// `dr.raising`, `dr.covering`, `dr.over_all`, `dr.cycling`) restore themselves around each call;
+/// `dr.targets_said` is cleared at the end of `view_paint`.
+fn frame_paint_pass_begin(c : Ctx, ninst_start : Int) -> Unit {
+  c.ninst = ninst_start
+  // (whether this frame draws the window as it was again, under a reveal: reveal.pion reveal_from)
+  c.reveal.replayed = false
+  // (and whether it draws the picture kept of it: Ctx::reveal_snapshot_paint says so as it does)
+  c.reveal.snap_painted_serial = -1
+  c.shape_tile_spans.clear()
+  c.spans_cut()
+  frame_failed_images.clear()
+  cycle_looks_begin()
+  dr.overlay.clear()
+  dr.raised.clear()
+  dr.over_cover.clear()
+  dr.over_layers.clear()
+  dr.tops.clear()
+  dr.raised_tops.clear()
+  text_runs.runs.clear()
+  words_alpha.v = 1.0
+  look_surface.v = (1.0, -1)
+  c.next_hit_ids.clear()
+  c.next_hit_rects.clear()
+  c.next_hit_clips.clear()
+  c.next_hit_ends.clear()
+  c.next_hit_marks.clear()
+  c.next_points.clear()
+  c.next_passes.clear()
+  c.passing = 0
+  c.next_point_hits.clear()
+  c.next_scroll_ids.clear()
+  c.next_scroll_rects.clear()
+  c.next_bars.clear()
+  c.across_seen.clear()
+  next_old_hits.clear()
+  next_layer_hits.clear()
+  c.glass_frame()
+  finger_ends_done.v = false
+}
+
+///|
 /// The frame's tree from `root`, as it is laid out, painted: its instances, what is tapped and scrolled where, what is
 /// read out, the native views placed, what the host is told of the field with the keys. `alone`: painted again, its
 /// build the last one's (frame_watch.pion): what that build made for the frames after it (its layers, what takes the
@@ -1346,34 +1399,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
   paint_clock_at.v = ""
   // what is placed by the clock placed where it is now (Ctx::moved_by: a page sliding), read as it is painted
   c.moved_place()
-  c.ninst = 0
-  // (whether this frame draws the window as it was again, under a reveal: reveal.pion reveal_from)
-  c.reveal.replayed = false
-  // (and whether it draws the picture kept of it: Ctx::reveal_snapshot_paint says so as it does)
-  c.reveal.snap_painted_serial = -1
-  c.shape_tile_spans.clear()
-  c.spans_cut()
-  frame_failed_images.clear()
-  cycle_looks_begin()
-  dr.tops.clear()
-  dr.raised_tops.clear()
-  text_runs.runs.clear()
-  words_alpha.v = 1.0
-  look_surface.v = (1.0, -1)
-  c.next_hit_ids.clear()
-  c.next_hit_rects.clear()
-  c.next_hit_clips.clear()
-  c.next_hit_ends.clear()
-  c.next_hit_marks.clear()
-  c.next_points.clear()
-  c.next_passes.clear()
-  c.passing = 0
-  c.next_point_hits.clear()
-  c.next_scroll_ids.clear()
-  c.next_scroll_rects.clear()
-  c.next_bars.clear()
-  c.across_seen.clear()
-  c.glass_frame()
+  frame_paint_pass_begin(c, 0)
   // (what the old views' builds shaped since the window's tree was laid out (on_frame), handed to the host to draw
   // ahead before the painting asks for any of it: glyphs_ahead)
   hostapi::work_part(fn() { "paint/ahead" }, fn() { glyphs_ahead() })
@@ -1395,102 +1421,190 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
   }
   // (the window's tree in its order, the old frame or its old views in their places in it: view_host.pion)
   let underlay_n = c.ninst
-  finger_ends_done.v = false
-  hostapi::work_part(fn() { "paint/view" }, fn() {
-    c.view_paint(root)
-    if fake.v is Some(_) {
-      record_frame_damage(c)
+  let mut atlas_retried = false
+  let mut pending_looks_hook : Option[(Scene, Scene)] = Option::None
+  while true {
+    if atlas_retried {
+      frame_paint_pass_begin(c, underlay_n)
+      pending_looks_hook = Option::None
+      pending_damage_ninst.v = -1
     }
-  })
-  perf_budget_mark_paint_measured()
-  hostapi::work_part(fn() { "paint/ahead" }, fn() { glyphs_ahead() })
-  // (optional in-frame looks comparison hook: reference paint with view_blocks bypassed and view_paint_work preserved)
-  match in_frame_looks_hook.v {
-    Some(hook) => {
-      let prod_sc = view_scene_last()
-      let saved_ninst = c.ninst
-      let saved_inst = FixedArray::make(if saved_ninst > 0 { saved_ninst * inst_size } else { inst_size }, 0.0f)
-      if saved_ninst > 0 {
-        c.inst.blit_to(saved_inst, len=saved_ninst * inst_size)
-      }
-      let saved_made = view_paint_work.made
-      let saved_copied = view_paint_work.copied
-      let saved_handed = view_paint_work.handed
-      let saved_blocks = view_blocks_enabled.v
-      let saved_spans = ride_spans.copy()
-      let saved_shape_tile_spans = c.shape_tile_spans.copy()
-      let saved_list_heads = list_heads_lend()
-      let saved_node_looks = node_looks.copy()
-      let saved_node_turns = node_turns.copy()
-      let saved_offsets_flat = offsets_flat.copy()
-      let saved_tops = dr.tops.copy()
-      let saved_raised_tops = dr.raised_tops.copy()
-      ride_spans.clear()
-      c.shape_tile_spans.clear()
-      list_heads.clear()
-      node_looks.clear()
-      node_turns.clear()
-      offsets_flat.clear()
-      dr.tops.clear()
-      dr.raised_tops.clear()
-      in_frame_looks_hook.v = Option::None
-      view_blocks_enabled.v = false
-      let saved_dry = dry_run_glyphs.v
-      dry_run_glyphs.v = true
-      c.ninst = underlay_n
-      finger_ends_done.v = false
+    hostapi::work_part(fn() { "paint/view" }, fn() {
       c.view_paint(root)
-      let ref_sc = view_scene_last()
-      dry_run_glyphs.v = saved_dry
-      ride_spans.clear()
-      for sp in saved_spans { ride_spans.push(sp) }
-      c.shape_tile_spans.clear()
-      c.shape_tile_spans.extend(saved_shape_tile_spans)
-      list_heads.clear()
-      for h in saved_list_heads { list_heads.push(h) }
-      node_looks.clear()
-      for h in saved_node_looks { node_looks.push(h) }
-      node_turns.clear()
-      for h in saved_node_turns { node_turns.push(h) }
-      offsets_flat.clear()
-      for ob in saved_offsets_flat { offsets_flat.push(ob) }
-      dr.tops.clear()
-      for tp in saved_tops { dr.tops.push(tp) }
-      dr.raised_tops.clear()
-      for rt in saved_raised_tops { dr.raised_tops.push(rt) }
-      view_blocks_enabled.v = saved_blocks
-      in_frame_looks_hook.v = Some(hook)
-      view_paint_work.made = saved_made
-      view_paint_work.copied = saved_copied
-      view_paint_work.handed = saved_handed
-      if saved_ninst > 0 {
-        let len = saved_ninst * inst_size
-        c.ensure_inst(len)
-        saved_inst.blit_to(c.inst, len=len)
+      if fake.v is Some(_) {
+        stash_frame_damage(c.inst, c.ninst)
       }
-      c.ninst = saved_ninst
+    })
+    hostapi::work_part(fn() { "paint/ahead" }, fn() { glyphs_ahead() })
+    // (optional in-frame looks comparison hook: reference paint with view_blocks bypassed and view_paint_work preserved)
+    match in_frame_looks_hook.v {
+      Some(hook) => {
+        let prod_sc = view_scene_last()
+        let saved_ninst = c.ninst
+        let saved_inst = FixedArray::make(if saved_ninst > 0 { saved_ninst * inst_size } else { inst_size }, 0.0f)
+        if saved_ninst > 0 {
+          c.inst.blit_to(saved_inst, len=saved_ninst * inst_size)
+        }
+        let saved_made = view_paint_work.made
+        let saved_copied = view_paint_work.copied
+        let saved_handed = view_paint_work.handed
+        let saved_blocks = view_blocks_enabled.v
+        let saved_spans = ride_spans.copy()
+        let saved_shape_tile_spans = c.shape_tile_spans.copy()
+        let saved_list_heads = list_heads_lend()
+        let saved_node_looks = node_looks.copy()
+        let saved_node_turns = node_turns.copy()
+        let saved_offsets_flat = offsets_flat.copy()
+        let saved_tops = dr.tops.copy()
+        let saved_raised_tops = dr.raised_tops.copy()
+        let saved_overlay = dr.overlay.copy()
+        let saved_raised = dr.raised.copy()
+        let saved_over_cover = dr.over_cover.copy()
+        let saved_over_layers = dr.over_layers.copy()
+        let saved_finger_ends_done = finger_ends_done.v
+        let saved_hit_ids = c.next_hit_ids
+        let saved_hit_rects = c.next_hit_rects
+        let saved_hit_clips = c.next_hit_clips
+        let saved_hit_ends = c.next_hit_ends
+        let saved_hit_marks = c.next_hit_marks
+        let saved_points = c.next_points
+        let saved_passes = c.next_passes
+        let saved_passing = c.passing
+        let saved_point_hits = c.next_point_hits
+        let saved_scroll_ids = c.next_scroll_ids
+        let saved_scroll_rects = c.next_scroll_rects
+        let saved_bars = c.next_bars
+        let saved_across_seen = c.across_seen
+        let saved_old_hits = next_old_hits.copy()
+        let saved_layer_hits = next_layer_hits.copy()
+        ride_spans.clear()
+        c.shape_tile_spans.clear()
+        list_heads.clear()
+        node_looks.clear()
+        node_turns.clear()
+        offsets_flat.clear()
+        dr.tops.clear()
+        dr.raised_tops.clear()
+        dr.overlay.clear()
+        dr.raised.clear()
+        dr.over_cover.clear()
+        dr.over_layers.clear()
+        c.next_hit_ids = []
+        c.next_hit_rects = []
+        c.next_hit_clips = []
+        c.next_hit_ends = []
+        c.next_hit_marks = []
+        c.next_points = collections::ordered_map_new()
+        c.next_passes = collections::ordered_map_new()
+        c.passing = 0
+        c.next_point_hits = []
+        c.next_scroll_ids = []
+        c.next_scroll_rects = []
+        c.next_bars = []
+        c.across_seen = []
+        next_old_hits.clear()
+        next_layer_hits.clear()
+        in_frame_looks_hook.v = Option::None
+        view_blocks_enabled.v = false
+        let saved_dry = dry_run_glyphs.v
+        dry_run_glyphs.v = true
+        c.ninst = underlay_n
+        finger_ends_done.v = false
+        c.view_paint(root)
+        let ref_sc = view_scene_last()
+        dry_run_glyphs.v = saved_dry
+        ride_spans.clear()
+        for sp in saved_spans { ride_spans.push(sp) }
+        c.shape_tile_spans.clear()
+        c.shape_tile_spans.extend(saved_shape_tile_spans)
+        list_heads.clear()
+        for h in saved_list_heads { list_heads.push(h) }
+        node_looks.clear()
+        for h in saved_node_looks { node_looks.push(h) }
+        node_turns.clear()
+        for h in saved_node_turns { node_turns.push(h) }
+        offsets_flat.clear()
+        for ob in saved_offsets_flat { offsets_flat.push(ob) }
+        dr.tops.clear()
+        for tp in saved_tops { dr.tops.push(tp) }
+        dr.raised_tops.clear()
+        for rt in saved_raised_tops { dr.raised_tops.push(rt) }
+        dr.overlay.clear()
+        dr.overlay.extend(saved_overlay)
+        dr.raised.clear()
+        dr.raised.extend(saved_raised)
+        dr.over_cover.clear()
+        dr.over_cover.extend(saved_over_cover)
+        dr.over_layers.clear()
+        dr.over_layers.extend(saved_over_layers)
+        finger_ends_done.v = saved_finger_ends_done
+        c.next_hit_ids = saved_hit_ids
+        c.next_hit_rects = saved_hit_rects
+        c.next_hit_clips = saved_hit_clips
+        c.next_hit_ends = saved_hit_ends
+        c.next_hit_marks = saved_hit_marks
+        c.next_points = saved_points
+        c.next_passes = saved_passes
+        c.passing = saved_passing
+        c.next_point_hits = saved_point_hits
+        c.next_scroll_ids = saved_scroll_ids
+        c.next_scroll_rects = saved_scroll_rects
+        c.next_bars = saved_bars
+        c.across_seen = saved_across_seen
+        next_old_hits.clear()
+        next_old_hits.extend(saved_old_hits)
+        next_layer_hits.clear()
+        next_layer_hits.extend(saved_layer_hits)
+        view_blocks_enabled.v = saved_blocks
+        in_frame_looks_hook.v = Some(hook)
+        view_paint_work.made = saved_made
+        view_paint_work.copied = saved_copied
+        view_paint_work.handed = saved_handed
+        if saved_ninst > 0 {
+          let len = saved_ninst * inst_size
+          c.ensure_inst(len)
+          saved_inst.blit_to(c.inst, len=len)
+        }
+        c.ninst = saved_ninst
+        pending_looks_hook = Some((prod_sc, ref_sc))
+      }
+      Option::None => ()
+    }
+    // what flies that no stratum over it took (strata.pion), then what is over everything of the page wherever it was
+    // painted (an editor's handles), after the rest of it (a layer's after the rest of the layer: Ctx::paint)
+    hostapi::work_part(fn() { "paint/view" }, fn() {
+      c.land_flying()
+      c.raise_tops()
+      // (what is over a scrim or a cover none painted after it took: over everything)
+      c.paint_raised()
+      c.paint_over_cover()
+      c.raise_tops()
+      // (fallback for selections whose stack had no higher tree layer: paint handles strictly below over_all overlays)
+      if !finger_ends_done.v {
+        c.paint_finger_ends()
+      }
+      // (what is over everything, the layers over the page too)
+      c.paint_over_layers()
+      // (and over all of it, the window as it was kept as a picture while a change of theme spreads: reveal.pion)
+      c.reveal_snapshot_paint()
+    })
+    if !atlas_retried && can_retry_atlas_short_same_frame() {
+      atlas_retried = true
+      atlas_short_retry_begin()
+      continue
+    }
+    break
+  }
+  if fake.v is Some(_) {
+    record_frame_damage_commit()
+  }
+  perf_budget_mark_paint_measured()
+  match (in_frame_looks_hook.v, pending_looks_hook) {
+    (Some(hook), Some((prod_sc, ref_sc))) => {
       hook(prod_sc, ref_sc, view_last_damage_report(), c.width, c.height, c.scale, 0.0, 0.0, 0.0)
     }
-    Option::None => ()
+    _ => ()
   }
-  // what flies that no stratum over it took (strata.pion), then what is over everything of the page wherever it was
-  // painted (an editor's handles), after the rest of it (a layer's after the rest of the layer: Ctx::paint)
-  hostapi::work_part(fn() { "paint/view" }, fn() {
-    c.land_flying()
-    c.raise_tops()
-    // (what is over a scrim or a cover none painted after it took: over everything)
-    c.paint_raised()
-    c.paint_over_cover()
-    c.raise_tops()
-    // (fallback for selections whose stack had no higher tree layer: paint handles strictly below over_all overlays)
-    if !finger_ends_done.v {
-      c.paint_finger_ends()
-    }
-    // (what is over everything, the layers over the page too)
-    c.paint_over_layers()
-    // (and over all of it, the window as it was kept as a picture while a change of theme spreads: reveal.pion)
-    c.reveal_snapshot_paint()
-  })
   // what was shaped as it was painted and not drawn, for the host to draw ahead while it presents this frame (text.pion)
   hostapi::work_part(fn() { "paint/ahead" }, fn() { glyphs_ahead() })
   // what is drawn by the clock, as its cycle is now (cycle_look.pion), what it is drawn over kept for a frame of it alone

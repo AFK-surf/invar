@@ -1065,7 +1065,9 @@ struct TextCache {
   mut frame : Int
   mut thinned : Int
   mut short : Bool
+  mut short_room : Bool
   mut started_over : Int
+  mut same_frame_retried : Int
   mut too_much : Bool
   mut short_sig : Int64
   mut short_count : Int
@@ -1160,6 +1162,9 @@ fn text_arrive(scale~ : Double = -1.0) -> Unit {
     glyphs_forget(told=false, reason=Other)
     halos_forget()
     presented.forget()
+    if paint_said.v == "" {
+      paint_said.v = "glyph scale slots filled"
+    }
   }
   if has_sc {
     let _ = glyph_scale_slot_try(sc_now)
@@ -1168,7 +1173,9 @@ fn text_arrive(scale~ : Double = -1.0) -> Unit {
 
 fn text_short_reset() -> Unit {
   text_cache.short = false
+  text_cache.short_room = false
   text_cache.started_over = -1
+  text_cache.same_frame_retried = -1
   text_cache.too_much = false
   text_cache.short_sig = -3750763034362895579L
   text_cache.short_count = 0
@@ -1178,8 +1185,11 @@ fn text_short_reset() -> Unit {
   text_cache.sig_stable = false
 }
 
-fn atlas_ran_short(key : Int, w : Int, h : Int) -> Unit {
+fn atlas_ran_short(key : Int, w : Int, h : Int, room~ : Bool = false) -> Unit {
   text_cache.short = true
+  if room {
+    text_cache.short_room = true
+  }
   glyphs_lost.v = true
   glyph_moves.v += 1
   if !looks_ref_pass.v {
@@ -1203,7 +1213,8 @@ fn hash_glyph_insts(a : FixedArray[Float], first : Int, n : Int, h0 : Int64, cnt
   while i < end {
     let b = i * inst_size
     let kind = a[b + 5].to_double()
-    if kind == 1.0 || kind == 3.0 || kind == 7.0 {
+    // Include kind 11 (atlas shape tiles) so shape-only screens failing the same shape produce distinct signatures.
+    if kind == 1.0 || kind == 3.0 || kind == 7.0 || kind == 11.0 {
       cnt = cnt + 1
       h = hash_mix(h, a[b + 12].to_double().reinterpret_as_int64())
       h = hash_mix(h, a[b + 13].to_double().reinterpret_as_int64())
@@ -1254,10 +1265,22 @@ fn text_frame_end(c : Ctx) -> Unit {
   text_cache.frame_short_sig = sig
   text_cache.sig_stable = sig == text_cache.last_sig
   text_cache.last_sig = sig
-  if text_cache.started_over == text_cache.frame {
+  if atlas_short_should_lock(text_cache.frame) {
     text_cache.too_much = true
     text_cache.too_much_sig = sig
   }
+}
+
+///|
+/// Whether the shortage on `frame_now` should lock `too_much` instead of scheduling a next-frame
+/// atlas restart: true when `frame_now` reset the atlas and either that reset was a next-frame
+/// `none_short()` restart (`same_frame_retried != frame_now`) or the retry pass itself ran out of
+/// shelf room (`short_room`).
+/// Non-room failures on the retry pass (host refusal, `KeyWrap`, `scale_overflow`) stay
+/// recoverable on the next frame instead of locking `too_much`.
+fn atlas_short_should_lock(frame_now : Int) -> Bool {
+  text_cache.started_over == frame_now &&
+  (text_cache.same_frame_retried != frame_now || text_cache.short_room)
 }
 
 ///|
@@ -1268,11 +1291,56 @@ fn text_frame_end(c : Ctx) -> Unit {
 /// than is on the screen: not started over again until a frame is not or the drawn/dropped glyph signature stabilizes
 /// at a different value (so navigating from an overflow screen to a fragmented-but-fittable screen recovers once
 /// without thrashing restarts while scrolling an overflowing screen).
+fn atlas_has_multiple_shelves() -> Bool {
+  let ms = match text_cache.atlas { Some(a) => a.shelf_count(); Option::None => 0 }
+  let cs = match text_cache.colour_atlas { Some(a) => a.shelf_count(); Option::None => 0 }
+  ms > 1 || cs > 1
+}
+
+///|
+/// Whether the current paint pass ran out of shelf space (`atlas.place` returned `None`) and may
+/// clear the atlas and redraw once within the same frame before presenting.
+/// Host refusals, key-space exhaustion, scale-slot overflows, reference passes, single-shelf
+/// overflows, and screens already locked in `too_much` stay on next-frame semantics.
+fn can_retry_atlas_short_same_frame() -> Bool {
+  text_cache.short_room &&
+  !looks_ref_pass.v &&
+  !text_cache.too_much &&
+  text_cache.started_over != text_cache.frame &&
+  shapes_cache.refused_frame != text_cache.frame &&
+  halos.refused_frame != text_cache.frame &&
+  shapes_cache.next_glyph_key > -0x7FFFFFFF &&
+  !text_cache.scale_overflow &&
+  atlas_has_multiple_shelves()
+}
+
+///|
+/// Reset short-frame tracking and clear the shared atlases before the single same-frame retry.
+fn atlas_short_retry_begin() -> Unit {
+  text_cache.short = false
+  text_cache.short_room = false
+  text_cache.short_sig = -3750763034362895579L
+  text_cache.short_count = 0
+  text_cache.frame_short_sig = 0L
+  text_cache.too_much = false
+  text_cache.too_much_sig = 0L
+  text_cache.last_sig = 0L
+  text_cache.sig_stable = false
+  text_cache.started_over = text_cache.frame
+  text_cache.same_frame_retried = text_cache.frame
+  glyphs_forget(reason=Short)
+  presented.forget()
+  targets_forget()
+  view_slide_lost.clear()
+}
+
 fn none_short() -> Unit {
   let short = text_cache.short
   let sig = text_cache.frame_short_sig
   let stable = text_cache.sig_stable
+  let should_lock = atlas_short_should_lock(text_cache.frame - 1)
   text_cache.short = false
+  text_cache.short_room = false
   text_cache.short_sig = -3750763034362895579L
   text_cache.short_count = 0
   text_cache.frame_short_sig = 0L
@@ -1281,13 +1349,11 @@ fn none_short() -> Unit {
     text_cache.too_much = false
     text_cache.too_much_sig = 0L
     text_cache.last_sig = 0L
-  } else if text_cache.started_over == text_cache.frame - 1 {
+  } else if should_lock {
     text_cache.too_much = true
     text_cache.too_much_sig = sig
   } else if !text_cache.too_much || (sig != text_cache.too_much_sig && stable) {
-    let ms = match text_cache.atlas { Some(a) => a.shelf_count(); Option::None => 0 }
-    let cs = match text_cache.colour_atlas { Some(a) => a.shelf_count(); Option::None => 0 }
-    if ms <= 1 && cs <= 1 {
+    if !atlas_has_multiple_shelves() {
       text_cache.too_much = true
       text_cache.too_much_sig = sig
       return
@@ -1306,7 +1372,7 @@ fn none_short() -> Unit {
 /// though nothing else changes.
 fn glyphs_short_owed() -> Bool {
   text_cache.short &&
-  text_cache.started_over != text_cache.frame &&
+  !atlas_short_should_lock(text_cache.frame) &&
   (!text_cache.too_much || text_cache.frame_short_sig != text_cache.too_much_sig)
 }
 
@@ -5415,7 +5481,7 @@ fn glyph_miss(key : Int, sc : Double) -> Glyph {
     // (no room while this frame is drawn: what is made to be kept made again once there is, glyphs_still)
     Option::None => {
       view::meter_add(view::WorkCount::GlyphAtlasFull, 1)
-      atlas_ran_short(ck, w, h)
+      atlas_ran_short(ck, w, h, room=true)
       glyph_kept(ck, { let base_1 : Glyph = no_glyph; Glyph::{ u: -1.0, v: -1.0, gw: base_1.gw, gh: base_1.gh, ox: base_1.ox, oy: base_1.oy, color: base_1.color, plot: base_1.plot, in_colour: base_1.in_colour, sc: base_1.sc } })
       no_glyph
     }
