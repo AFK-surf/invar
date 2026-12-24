@@ -40,7 +40,7 @@ test "idle prewarm leaves zero leaked state and does not disturb Tester tree or 
   let hash_before = t.frame_hash()
   let count_before = t.instances()
   let leaked_before = leaked_state()
-  let failed_before = frame_failed_images.copy()
+  let failed_before = paint_faults.v.failed_images.copy()
   let images_before = image_cache.length()
   let images_said_before = images_said.length()
   let fields_before = tree_fields.length()
@@ -63,7 +63,7 @@ test "idle prewarm leaves zero leaked state and does not disturb Tester tree or 
   debug_assert(leaked_after == leaked_before, "no new leaked state while tree is live")
   debug_assert(t.instances() == count_before, "instance count unchanged")
   debug_assert(t.frame_hash() == hash_before, "frame hash unchanged")
-  debug_assert(frame_failed_images == failed_before, "frame_failed_images unchanged")
+  debug_assert(paint_faults.v.failed_images == failed_before, "frame_failed_images unchanged")
   debug_assert(image_cache.length() == images_before, "image_cache unchanged")
   debug_assert(images_said.length() == images_said_before, "images_said unchanged")
   debug_assert(tree_fields.length() == fields_before, "tree_fields unchanged")
@@ -163,7 +163,7 @@ test "idle prewarm step 6 dispatches offscreen y in [2.2*h, 3.5*h] text and Tree
   let fields_before = tree_fields.length()
   let saids_before = tree_said_ids.length()
   let sideways_before = sideways.length()
-  let failed_before = frame_failed_images.copy()
+  let failed_before = paint_faults.v.failed_images.copy()
   let cache_before = image_cache.length()
   let waits_before = view::tree_moment_waits_kept().v.length()
   let time_before_5 = t.fake.time
@@ -175,7 +175,7 @@ test "idle prewarm step 6 dispatches offscreen y in [2.2*h, 3.5*h] text and Tree
   debug_assert(tree_fields.length() == fields_before, "step 5 preserves live tree_fields")
   debug_assert(tree_said_ids.length() == saids_before, "step 5 preserves live tree_said_ids")
   debug_assert(sideways.length() == sideways_before, "step 5 preserves live sideways")
-  debug_assert(frame_failed_images == failed_before, "step 5 preserves frame_failed_images")
+  debug_assert(paint_faults.v.failed_images == failed_before, "step 5 preserves frame_failed_images")
   debug_assert(image_cache.length() == cache_before, "step 5 preserves image_cache")
   debug_assert(view::tree_moment_waits_kept().v.length() == waits_before, "step 5 preserves waits")
   debug_assert(t.fake.time == time_before_5, "step 5 must not call sync h.glyph")
@@ -803,12 +803,12 @@ test "idle prewarm step 6 records unique offscreen glyphs and step 7+ uploads in
   let saved_kept = glyphs_kept.v
   let saved_phase = paint_phase.v
   let saved_drawn = paint_glyph_drawn.v
-  let saved_short = text_cache.short
+  let saved_short = paint_faults.v.short
   let saved_defer = text_cache.defer_glyphs
   glyphs_kept.v = Some(kept_sentinel)
   paint_phase.v = 1
   paint_glyph_drawn.v = 7
-  text_cache.short = false
+  paint_faults.v.short = false
   text_cache.defer_glyphs = true
 
   // Step 7 uploads exactly 32 glyphs and returns 1.
@@ -822,7 +822,7 @@ test "idle prewarm step 6 records unique offscreen glyphs and step 7+ uploads in
   debug_assert(glyphs_kept.v is Some(k) && physical_equal(k, kept_sentinel), "glyphs_kept restored")
   debug_assert(paint_phase.v == 1, "paint_phase restored")
   debug_assert(paint_glyph_drawn.v == 7, "paint_glyph_drawn unpolluted")
-  debug_assert(!text_cache.short, "text_cache.short unpolluted")
+  debug_assert(!paint_faults.v.short, "text_cache.short unpolluted")
   debug_assert(text_cache.defer_glyphs, "text_cache.defer_glyphs restored")
 
   // Step 8 uploads remaining 8 glyphs, clears queue, and returns 0.
@@ -847,7 +847,7 @@ test "idle prewarm step 6 records unique offscreen glyphs and step 7+ uploads in
   glyphs_kept.v = saved_kept
   paint_phase.v = saved_phase
   paint_glyph_drawn.v = saved_drawn
-  text_cache.short = saved_short
+  paint_faults.v.short = saved_short
   text_cache.defer_glyphs = saved_defer
   h.glyph = prev_glyph
   h.glyph_put = prev_glyph_put
@@ -882,18 +882,18 @@ test "glyph cache-only miss (out[0] < 0 or gw < 0) does not cache no_glyph or se
   let ck1 = (k1 & glyph_key_mask) | (sl << 28)
   let ck2 = (k2 & glyph_key_mask) | (sl << 28)
 
-  text_cache.short = false
+  paint_faults.v.short = false
   mode.v = 1
   let r1 = glyph(k1, sc)
   debug_assert(r1.plot < 0, "out[0] < 0 returns no_glyph")
   debug_assert(!text_cache.glyphs.contains(ck1), "out[0] < 0 must not cache no_glyph")
-  debug_assert(!text_cache.short, "out[0] < 0 must not set text_cache.short")
+  debug_assert(!paint_faults.v.short, "out[0] < 0 must not set text_cache.short")
 
   mode.v = 2
   let r2 = glyph(k2, sc)
   debug_assert(r2.plot < 0, "gw < 0 returns no_glyph")
   debug_assert(!text_cache.glyphs.contains(ck2), "gw < 0 must not cache no_glyph")
-  debug_assert(!text_cache.short, "gw < 0 must not set text_cache.short")
+  debug_assert(!paint_faults.v.short, "gw < 0 must not set text_cache.short")
 
   // Subsequent real draw rasterizes and caches both normally.
   mode.v = 0
@@ -928,7 +928,7 @@ test "idle prewarm step 7 skips new scale when slots are full and aborts above 7
   debug_assert(ui_idle_prewarm_step(7) == 0, "step 7 drains skipped 9th scale and returns 0")
   debug_assert(glyph_calls.v == 0, "step 7 must not call h_glyph for 9th scale when slots full")
   debug_assert(text_cache.forget_gen == forget_before, "0 atlas resets when slots full")
-  debug_assert(!text_cache.scale_overflow, "scale_overflow remains false")
+  debug_assert(!paint_faults.v.scale_overflow, "scale_overflow remains false")
 
   // 2. High atlas watermark (> 75% of page 0 height reserved) aborts Step 7 immediately with 0 uploads and 0 resets.
   let saved_atlas = text_cache.atlas
@@ -974,7 +974,7 @@ test "idle upload never evicts or grows page 0, clamps full fraction, and skips 
     put_calls.v += 1
   }
   let saved_atlas = text_cache.atlas
-  let saved_short = text_cache.short
+  let saved_short = paint_faults.v.short
   let saved_lost = glyphs_lost.v
   let saved_moves = glyph_moves.v
 
@@ -992,7 +992,7 @@ test "idle upload never evicts or grows page 0, clamps full fraction, and skips 
   }
   debug_assert(small_atlas.first_page_used_fraction() <= 0.75, "40/64 must sit below 0.75 watermark")
   text_cache.atlas = Some(small_atlas)
-  text_cache.short = false
+  paint_faults.v.short = false
   let _ = glyph_scale_slot_try(2.0)
   let k = h_text_key("Y", 14.0, weight_regular, 0)
   idle_prewarm_upload_clear()
@@ -1002,7 +1002,7 @@ test "idle upload never evicts or grows page 0, clamps full fraction, and skips 
   debug_assert(evicted.v == 0, "place_without_evict must never evict existing glyph 9001")
   debug_assert(small_atlas.pages() == 1, "place_without_evict must never grow past page 0")
   debug_assert(put_calls.v == 0, "failed idle placement must not call h_glyph_put")
-  debug_assert(!text_cache.short, "failed idle placement must not set text_cache.short")
+  debug_assert(!paint_faults.v.short, "failed idle placement must not set text_cache.short")
   debug_assert(glyphs_lost.v == saved_lost, "failed idle placement must not alter glyphs_lost")
   debug_assert(glyph_moves.v == saved_moves, "failed idle placement must not alter glyph_moves")
   debug_assert(idle_prewarm_upload_keys.is_empty(), "upload queue cleared on page-0 full abort")
@@ -1042,7 +1042,7 @@ test "idle upload never evicts or grows page 0, clamps full fraction, and skips 
   debug_assert(put_calls.v == 0, "0 glyph uploads for unregistered scale")
 
   text_cache.atlas = saved_atlas
-  text_cache.short = saved_short
+  paint_faults.v.short = saved_short
   glyphs_lost.v = saved_lost
   glyph_moves.v = saved_moves
   h.glyph = prev_glyph

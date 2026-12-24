@@ -1357,7 +1357,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
   c.reveal.snap_painted_serial = -1
   c.shape_tile_spans.clear()
   c.spans_cut()
-  frame_failed_images.clear()
+  paint_faults.v.failed_images.clear()
   cycle_looks_begin()
   dr.tops.clear()
   dr.raised_tops.clear()
@@ -1382,6 +1382,9 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
   // ahead before the painting asks for any of it: glyphs_ahead)
   hostapi::work_part(fn() { "paint/ahead" }, fn() { glyphs_ahead() })
   // (optional underlay painter before tree paint)
+  if !looks_ref_pass.v {
+    hostapi::work_part(fn() { "paint/shots" }, fn() { c.take_pending_shots() })
+  }
   match underlay_painter_hook.v {
     Some(paint_underlay) => {
       let usc = Scene::new()
@@ -1503,10 +1506,6 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
     looks_keep(c)
     looks_apply(c) |> ignore
   })
-  // the shots being taken, each into instances of its own (shot.pion)
-  if !looks_ref_pass.v {
-    hostapi::work_part(fn() { "paint/shots" }, fn() { c.paint_shots() })
-  }
   hostapi::work_part(fn() { "paint/sync" }, fn() {
     if !looks_ref_pass.v {
       text_frame_end(c)
@@ -1733,6 +1732,7 @@ fn frame_build(c : Ctx, w : Double, h : Double) -> Int {
   c.nodes[root].w = Size::Px(w)
   c.nodes[root].h = Size::Px(h)
   // (under a change of theme spreading from where it was asked, while it does: reveal.pion)
+  c.shots_begin_build()
   c.with_parent(root, fn() {
     c.revealed(w, h, fn() { (g_view.v)(c) })
     // (and the pictures made as nodes apart, laid out at this frame: shot.pion take_picture)

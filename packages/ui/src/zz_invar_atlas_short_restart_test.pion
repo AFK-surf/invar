@@ -158,19 +158,19 @@ test "paint_frame clears too_much when leaving an overflow screen" {
   words.set(atlas_run(0x4E00, 100))
   t.run_as_host(16.0, skip_unasked=true)
   t.run_as_host(16.0, skip_unasked=true)
-  debug_assert(text_cache.too_much, "overflow screen must lock too_much after failed restart")
+  debug_assert(paint_faults.v.too_much, "overflow screen must lock too_much after failed restart")
   debug_assert(t.at_rest(), "overflow screen must settle without infinite restart spin")
   // Repeated frames on the same overflow screen must not restart again.
-  let restarts_before = text_cache.started_over
+  let restarts_before = paint_faults.v.started_over
   t.frame()
   t.frame()
-  debug_assert(text_cache.started_over == restarts_before, "static overflow screen must not thrash restarts")
+  debug_assert(paint_faults.v.started_over == restarts_before, "static overflow screen must not thrash restarts")
   debug_assert(t.at_rest(), "static overflow screen stays at rest")
   // Navigate via paint_frame to a small screen -> clean paint_frame clears too_much.
   words.set(atlas_run(0x4E00, 8))
   t.run_as_host(16.0, skip_unasked=true)
   debug_assert(count_glyph_quads(t) == 8, "all 8 glyphs drawn after leaving overflow screen")
-  debug_assert(!text_cache.too_much, "clean paint_frame must clear text_cache.too_much")
+  debug_assert(!paint_faults.v.too_much, "clean paint_frame must clear text_cache.too_much")
   debug_assert(t.at_rest(), "small screen must rest")
   t.dispose()
 }
@@ -203,7 +203,7 @@ test "overflow screen locked in too_much still recovers when navigating directly
   t.run_as_host(16.0, skip_unasked=true)
   t.run_as_host(16.0, skip_unasked=true)
   t.frame()
-  debug_assert(text_cache.too_much, "overflow screen must set too_much=true")
+  debug_assert(paint_faults.v.too_much, "overflow screen must set too_much=true")
   debug_assert(t.at_rest(), "overflow screen must settle")
   // 2. Navigate directly via paint_frame to 16 pinned glyphs (1 per plot: indices 0, 4, 8, ..., 60) + 4 tall
   //    glyphs (240x240px > 200px shelf height and > 110px free_y). All 20 easily fit in a fresh atlas!
@@ -223,7 +223,7 @@ test "overflow screen locked in too_much still recovers when navigating directly
   t.run_as_host(16.0, skip_unasked=true)
   let drawn = count_glyph_quads(t)
   debug_assert(drawn == 20, "after unlocking too_much all 20 glyphs must render, got \{drawn}")
-  debug_assert(!text_cache.too_much, "recovered clean screen must clear too_much")
+  debug_assert(!paint_faults.v.too_much, "recovered clean screen must clear too_much")
   debug_assert(t.at_rest(), "recovered screen must rest cleanly")
   // 4. Immediate-navigation variant: trigger overflow again, settle after the single restart (no extra frame),
   //    then navigate directly to 16 pinned + 4 tall and verify recovery still succeeds.
@@ -232,7 +232,7 @@ test "overflow screen locked in too_much still recovers when navigating directly
   small_words.set(atlas_run(0x4F00, 100))
   t.run_as_host(16.0, skip_unasked=true)
   t.run_as_host(16.0, skip_unasked=true)
-  debug_assert(text_cache.too_much, "second overflow screen must lock too_much immediately on restarted frame")
+  debug_assert(paint_faults.v.too_much, "second overflow screen must lock too_much immediately on restarted frame")
   debug_assert(t.at_rest(), "second overflow screen must settle immediately")
   let mut pinned2 = ""
   for p in 0..<16 {
@@ -247,7 +247,7 @@ test "overflow screen locked in too_much still recovers when navigating directly
   t.run_as_host(16.0, skip_unasked=true)
   let drawn2 = count_glyph_quads(t)
   debug_assert(drawn2 == 20, "immediate navigation recovery must render all 20 glyphs, got \{drawn2}")
-  debug_assert(!text_cache.too_much, "immediate navigation recovery must clear too_much")
+  debug_assert(!paint_faults.v.too_much, "immediate navigation recovery must clear too_much")
   debug_assert(t.at_rest(), "immediate navigation recovery must rest cleanly")
   t.dispose()
 }
@@ -273,17 +273,17 @@ test "scrolling overflow screen with per-frame content changes does not thrash a
   words.set(atlas_run(0x4E00, 100))
   t.run_as_host(16.0, skip_unasked=true)
   t.run_as_host(16.0, skip_unasked=true)
-  debug_assert(text_cache.too_much, "initial overflow must lock too_much")
-  let mut last_started = text_cache.started_over
+  debug_assert(paint_faults.v.too_much, "initial overflow must lock too_much")
+  let mut last_started = paint_faults.v.started_over
   let mut restarts = 0
   // Shift the 100-glyph window by 1 glyph per frame for 20 frames (simulating scrolling an overflowing list).
   // Because the short signature changes every frame, sig_stable stays false and zero atlas restarts occur.
   for step in 1..<21 {
     words.set(atlas_run(0x4E00 + step, 100))
     t.run_as_host(16.0, skip_unasked=true)
-    if text_cache.started_over != last_started {
+    if paint_faults.v.started_over != last_started {
       restarts = restarts + 1
-      last_started = text_cache.started_over
+      last_started = paint_faults.v.started_over
     }
   }
   debug_assert(restarts == 0, "scrolling overflow screen must not thrash atlas restarts, got \{restarts}")
@@ -317,7 +317,7 @@ test "single-shelf atlas overflow sets too_much and settles without infinite fra
   words.set(atlas_run(0x4E00, 2))
   t.run_as_host(16.0, skip_unasked=true)
   t.run_as_host(16.0, skip_unasked=true)
-  debug_assert(text_cache.too_much, "single-shelf overflow must set too_much=true")
+  debug_assert(paint_faults.v.too_much, "single-shelf overflow must set too_much=true")
   debug_assert(t.at_rest(), "single-shelf overflow must settle without infinite frame_body spin")
   t.record_host()
   for _i in 0..<4 {

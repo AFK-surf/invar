@@ -532,12 +532,12 @@ fn idle_prewarm_field_image_paths() -> Unit {
     let saved_ctx = the_ctx.v
     let saved_view_app = view_app.v
     let saved_rooms = field_rooms.v.copy()
-    let saved_failed = frame_failed_images.copy()
+    let saved_failed = paint_faults.v.failed_images.copy()
     let saved_pic_last = picture_last.copy()
     let saved_said_next = tree_said_next.v
     let saved_fields_rev = tree_fields_rev.v
     let saved_defer = text_cache.defer_glyphs
-    let saved_short = text_cache.short
+    let saved_short = paint_faults.v.short
     let saved_kept = glyphs_kept.v
     let saved_cut_held = glyphs_cut_held.v
     let saved_list_riding = list_riding.v
@@ -766,15 +766,15 @@ fn idle_prewarm_field_image_paths() -> Unit {
       images_said.remove("")
     }
     field_rooms.v = saved_rooms
-    frame_failed_images.clear()
+    paint_faults.v.failed_images.clear()
     for id in saved_failed {
-      frame_failed_images.push(id)
+      paint_faults.v.failed_images.push(id)
     }
     for i in 0..<saved_pic_last.length() {
       picture_last[i] = saved_pic_last[i]
     }
     text_cache.defer_glyphs = saved_defer
-    text_cache.short = saved_short
+    paint_faults.v.short = saved_short
     glyphs_kept.v = saved_kept
     glyphs_cut_held.v = saved_cut_held
     list_riding.v = saved_list_riding
@@ -1234,7 +1234,7 @@ fn idle_prewarm_upload_glyphs_step(step : Int) -> Int {
         return
       }
       let gen = text_cache.generation
-      if text_cache.short || gen != h_atlas_generation() || idle_prewarm_atlas_over_watermark() {
+      if paint_faults.v.short || gen != h_atlas_generation() || idle_prewarm_atlas_over_watermark() {
         idle_prewarm_upload_clear()
         return
       }

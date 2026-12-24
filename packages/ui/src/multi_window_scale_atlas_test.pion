@@ -438,7 +438,7 @@ test "multi_window_scale_atlas: 9th scale resets at frame start so shape and gly
 
   debug_assert(text_cache.forget_gen == fgen0 + 1, "9th-scale frame must reset once at frame start")
   debug_assert(journal_atlas_resets.v == resets0, "frame-start scale overflow reset is told=false")
-  debug_assert(!text_cache.scale_overflow, "scale_overflow cleared after frame-start reset")
+  debug_assert(!paint_faults.v.scale_overflow, "scale_overflow cleared after frame-start reset")
   debug_assert(shape_puts.length() > 0 && glyph_puts.length() > 0, "both shape and glyphs uploaded in 9th-scale frame")
   for sp in shape_puts {
     debug_assert(sp.4 == fgen0 + 1, "shape uploaded after frame-start reset, not before")
@@ -546,7 +546,7 @@ test "multi_window_scale_atlas: mid-frame 9th scale defers reset and invalid sca
   let gl_ninst = glyph(base_k, 3.0)
   debug_assert(gl_ninst.plot < 0, "mid-frame (ninst > 0) 9th scale returns no_glyph")
   debug_assert(text_cache.forget_gen == fgen_mid, "ninst > 0 must not reset atlas mid-frame")
-  debug_assert(text_cache.scale_overflow, "scale_overflow marked when ninst > 0")
+  debug_assert(paint_faults.v.scale_overflow, "scale_overflow marked when ninst > 0")
   debug_assert(glyphs_short_owed(), "short-frame redraw owed after mid-frame overflow")
   debug_assert(ninth_calls.v == 0, "rejected 9th scale must not call h_glyph")
   debug_assert(text_cache.glyphs.get(shape_key) is Some(sg1) && sg1.u == 17.0 && sg1.v == 31.0, "shape entry intact after ninst > 0 overflow")
@@ -555,13 +555,13 @@ test "multi_window_scale_atlas: mid-frame 9th scale defers reset and invalid sca
   let saved_ninst = g().ninst
   g().ninst = 0
   paint_phase.v = 1
-  text_cache.scale_overflow = false
+  paint_faults.v.scale_overflow = false
   let gl_pp = glyph(base_k, 3.25)
   g().ninst = saved_ninst
   paint_phase.v = prev_pp
   debug_assert(gl_pp.plot < 0, "paint_phase == 1 9th scale returns no_glyph")
   debug_assert(text_cache.forget_gen == fgen_mid, "paint_phase == 1 must not reset atlas mid-frame")
-  debug_assert(text_cache.scale_overflow, "scale_overflow marked when paint_phase == 1")
+  debug_assert(paint_faults.v.scale_overflow, "scale_overflow marked when paint_phase == 1")
   debug_assert(ninth_calls.v == 0, "rejected paint_phase == 1 9th scale must not call h_glyph")
   debug_assert(text_cache.glyphs.get(shape_key) is Some(sg2) && sg2.u == 17.0 && sg2.v == 31.0, "shape entry intact after paint_phase == 1 overflow")
 
@@ -571,7 +571,7 @@ test "multi_window_scale_atlas: mid-frame 9th scale defers reset and invalid sca
   t.draw()
   debug_assert(text_cache.forget_gen == fgen_mid + 1, "next frame text_arrive resets exactly once")
   debug_assert(journal_atlas_resets.v == resets0, "deferred overflow reset is told=false")
-  debug_assert(!text_cache.scale_overflow, "scale_overflow cleared on next frame")
+  debug_assert(!paint_faults.v.scale_overflow, "scale_overflow cleared on next frame")
   debug_assert(!glyphs_short_owed(), "no stale short-frame redraw owed after recovery")
   let gl_rec = glyph(base_k, 3.0)
   debug_assert(gl_rec.plot >= 0 && (gl_rec.sc - 3.0).abs() < 0.001, "9th scale draws normally after recovery")

@@ -2403,10 +2403,10 @@ fn Ctx::paint_tree_field_held(self : Ctx, id : view::NodeId, tf : TreeField, x :
   let runs0 = if keep_runs { text_runs.runs.length() } else { 0 }
   let was_kept = glyphs_kept.v
   let kept = if cache_eligible { KeptGlyphs::with_capacity(16) } else { empty_kept_glyphs }
-  let short_before = text_cache.short
+  let short_before = paint_faults.v.short
   if cache_eligible {
     glyphs_kept.v = Some(kept)
-    text_cache.short = false
+    paint_faults.v.short = false
   }
   push_unclipped()
   // (its bar, where its words scroll in it, found where it is drawn as an old view's field's is (Ctx::bar_at): kept for
@@ -2429,9 +2429,9 @@ fn Ctx::paint_tree_field_held(self : Ctx, id : view::NodeId, tf : TreeField, x :
     sets=Some(sets),
   )
   pop_clip()
-  let dropped_glyph = if cache_eligible { text_cache.short } else { false }
+  let dropped_glyph = if cache_eligible { paint_faults.v.short } else { false }
   if cache_eligible {
-    text_cache.short = short_before || dropped_glyph
+    paint_faults.v.short = short_before || dropped_glyph
     glyphs_kept.v = was_kept
   }
   let body_end = if dr.tops.length() > tops0 { dr.tops[tops0].0 } else { self.ninst }

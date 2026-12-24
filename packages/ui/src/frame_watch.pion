@@ -1621,6 +1621,8 @@ fn frame_draw_pass(
     "a list scrolled past the loose instances kept for it"
   } else if paint_told != "" {
     paint_told
+  } else if !c.shots.is_empty() && c.shots_need_paint(t) {
+    "a shot needs atlas room"
   } else if paint.is_stale() {
     if paint_clock_at.v != "" {
       "the clock read as it was painted at \{said_clock(paint_clock_at.v, paint_clock_who.v)}"

@@ -351,12 +351,12 @@ fn reset_globals(keep_glyph_atlas? : Bool, keep_shape_cache? : Bool, keep_app_fo
   } else {
     shapes_forget_all()
   }
-  halos.none = false
+  paint_faults.v.halo_none = false
   halos.blurred = 0
   halos.put = 0
-  halos.refused = 0
-  halos.refused_frame = -1
-  halos.ever_put = false
+  paint_faults.v.halo_refused = 0
+  paint_faults.v.halo_refused_frame = -1
+  paint_faults.v.halo_ever_put = false
   text_cache.generation = -1
   if fake_detached_shaper.v {
     fake_detached_shaper.v = false
@@ -1099,12 +1099,10 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
   // (each frame painted alone or of its looks alone built whole after it and the two compared: tester_looks.pion)
   frame_look.v = Some(looks_looked)
   // (each shot taken kept, what it says, how big a picture it makes and what it drew: Tester::shot_drawn)
-  shot_watch.v = Some(fn(words, s) {
-    let (x, y, w, h) = s.rect
+  shot_watch.v = Some(fn(words, size, drawn) {
     f.shots.push(words)
-    let sc = if s.scale > 0.0 { s.scale } else { g().scale }
-    f.shot_sizes.push(((w * sc).round().to_int(), (h * sc).round().to_int()))
-    f.shot_drawn.push(shot_drawn_of(s.inst, s.ninst, x, y))
+    f.shot_sizes.push(size)
+    f.shot_drawn.push(drawn)
   })
   corners_hold.v = corners_held
   corners_known_now.v = match corners_known {
@@ -1252,7 +1250,7 @@ pub fn Tester::failed_images(self : Tester) -> Array[Int] {
 pub fn Tester::failed_images_drawn(self : Tester) -> Array[Int] {
   self.reads_own()
   ignore(self)
-  frame_failed_images.copy()
+  paint_faults.v.failed_images.copy()
 }
 
 ///|

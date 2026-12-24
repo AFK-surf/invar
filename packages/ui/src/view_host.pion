@@ -7304,15 +7304,15 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
         let saved_ink_line = glass_paint.ink_line
         glass_paint.ink_r = 0.0
         glass_paint.ink_line = saved_ink_r > 0.0
-        let short_before = text_cache.short
-        text_cache.short = false
+        let short_before = paint_faults.v.short
+        paint_faults.v.short = false
         let needs_content = content_cache is Some(_) || bones != 0L || has_glass || p.shadow_blur > 0.0 || p.has_shadow || p.has_runs || has_picture || p.has_extra_draw || halo_w > 0.0
         if needs_content && content_cache is Option::None {
           content_cache = Some(tree.paint_content_at(node_at))
         }
         let b = self.view_made(tree, p, content_cache, edge_after=edge_after, edge_dashed=edge_dashed, glyph_scale=glyph_scale, glyph_zoom=glyph_zoom, alpha=a, no_split_shapes=no_split_shapes, base_scale=prev_scale, ring_seam=ring_seam)
-        let dropped_glyph = text_cache.short
-        text_cache.short = short_before || dropped_glyph
+        let dropped_glyph = paint_faults.v.short
+        paint_faults.v.short = short_before || dropped_glyph
         glass_paint.ink_r = saved_ink_r
         glass_paint.ink_line = saved_ink_line
         glyph_origin_x.v = prev_origin_x
