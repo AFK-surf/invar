@@ -2361,7 +2361,7 @@ test "present_sample: the surface's part from slot 53 (Android's); a 53-slot buf
 }
 
 test "present_sample: rate diagnostics require all six slots after the first 93 and decode optional surface/display tail" {
-  debug_assert(present_sample_slots == 117, "host sample size")
+  debug_assert(present_sample_slots == 119, "host sample size")
   let read = fn(a : FixedArray[Double]) -> RateDiag {
     match PresentSample::of_slots(a) {
       Some(s) => s.rate_diag
@@ -2610,6 +2610,24 @@ test "present_sample: surface diagnostics extend the 69 slots as one block" {
   for i in 0..<6 {
     debug_assert(split[i] == 2 * (i + 18) && old.cur_area_split()[i] == -1, "area order")
   }
+}
+
+test "present_sample: the surface's part's layer counts are the last two slots" {
+  let read = fn(a : FixedArray[Double]) -> SurfacePart {
+    match PresentSample::of_slots(a) {
+      Some(s) => s.surface_part
+      None => SurfacePart::unknown()
+    }
+  }
+  let old = read(FixedArray::make(117, 1.0))
+  debug_assert(old.hits == 1 && old.miss_layer_written == -1 && old.hits_with_layer == -1, "an older host's 117")
+  let a = FixedArray::make(present_sample_slots, 1.0)
+  a[117] = 3.0
+  a[118] = 4.0
+  let now = read(a)
+  debug_assert(now.miss_layer_written == 3 && now.hits_with_layer == 4 && now.ab_mask == old.ab_mask, "119 slots")
+  let sum = now.add(old).add(now)
+  debug_assert(sum.miss_layer_written == 6 && sum.hits_with_layer == 8, "summed, unknown skipped")
 }
 
 test "present_sample: the misses by reason from slot 59 (Android's); an older host's 59 slots or -1 there leave them unknown" {

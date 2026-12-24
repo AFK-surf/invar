@@ -1553,7 +1553,7 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_gpuStagesTimedLast(JNIEnv *env,
   return gl_gpu_stages_timed_last() ? JNI_TRUE : JNI_FALSE;
 }
 
-// surface_part's frames for @hostapi.present_sample (slots 53..92: android_sp_present.h),
+// surface_part's frames for @hostapi.present_sample (slots 53..92, 117, 118: android_sp_present.h),
 // noted by the GL thread after each frame drawn and taken whole by mb_host_present_sample, under sp_present_mu; sp_diag's own counts are left as
 // they are (INVAR_PROBE's surface_part line, mb_render_gpu_diag_take), read and reset under the same lock here.
 static pthread_mutex_t sp_present_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -1581,6 +1581,7 @@ static int sp_present_note(int64_t now_ns, double *log_out, MBResumeSpSnap *snap
                             sp.cur_area_buckets[1], sp.cur_area_buckets[2], sp.cur_area_buckets[3]};
   mb_sp_present_note_ex(&sp_present, sp.hits, sp.misses, sp.last_reason, sp.last_sub, sp.last_age, sp.last_shown,
                         hit.sub, hit.age, hit.shown, sp.miss_by_reason, sp.pre_bits, area, gl_surface_part_ab_mask());
+  mb_sp_present_note_layers(&sp_present, sp.miss_layer_written, sp.hits_with_layer);
   mb_sp_present_note(&sp_log.span, sp.hits, sp.misses, sp.last_reason, sp.last_sub, sp.last_age, sp.last_shown,
                      hit.sub, hit.age, hit.shown, sp.miss_by_reason);
   int due = mb_sp_log_due(&sp_log, now_ns, sp.main_floor_skipped, sp.red_start, log_out);
@@ -1601,6 +1602,7 @@ static void sp_present_diag_reset(void) {
 static int sp_present_take(double *out) {
   pthread_mutex_lock(&sp_present_mu);
   int had = mb_sp_present_take_diag(&sp_present, out + 53, out + 59, out + 69);
+  if (had) mb_sp_present_take_layers(&sp_present, out + 117);
   pthread_mutex_unlock(&sp_present_mu);
   return had;
 }
@@ -3752,10 +3754,11 @@ JNIEXPORT void JNICALL Java_dev_invar_MBView_glPresentDelta(JNIEnv *env, jclass 
 // GPU time summed, of the frames timed by stage summed and how many, left alone where none settled; then from 53
 // surface_part's hits and misses since and its kept frame's reason, sub, age and shown (the span's last miss, else
 // its last hit), slots 53..58, then from 59 its misses by reason (gles_render.h's MB_SP_PRECOND..
-// MB_SP_UNION_AREA, 10), from 69 its precondition bits, from 86 its area split and at 92 its A/B mask
-// (left alone where it drew none), put back to none: 1, else 0 (nothing settled, timed or drawn
-// since). `out` holds @hostapi.present_sample_slots (117). Only a tracker delta fills rate diagnostics (93..107: the
-// measured period's fewest and most ms -1 where no active frame was shown) and the active jank's causes (108..116).
+// MB_SP_UNION_AREA, 10), from 69 its precondition bits, from 86 its area split and at 92 its A/B mask,
+// at 117 its misses for a layer written and at 118 its hits showing a layer (left alone where it drew none), put
+// back to none: 1, else 0 (nothing settled, timed or drawn since). `out` holds @hostapi.present_sample_slots (119).
+// Only a tracker delta fills rate diagnostics (93..107: the measured period's fewest and most ms -1 where no active
+// frame was shown) and the active jank's causes (108..116).
 int32_t mb_host_present_sample(double *out) {
   if (!out) return 0;
   pthread_mutex_lock(&gl_drawn_mu);

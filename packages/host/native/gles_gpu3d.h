@@ -142,8 +142,7 @@ static void gl3d_commit(MBOffLayer *l, MBOffLayer next) {
   gl3d_rows(l, next.top_down);
   gl3d_dispose(l);
   *l = next;
-  slots_invalidate_layer(l->id);
-  canvas_invalidate();
+  layer_changed(l->id);
 }
 
 static int gl3d_orient(MBOffLayer *l, int top) {
@@ -222,6 +221,7 @@ static int gl3d_pass(int id, int w, int h, int flags, const uint8_t *data, int64
   if (!ok) {
     mb_gpu3d_exec_invalidate_layer(&gl3d, id);
     if (fresh) gl3d_dispose(&next);
+    else layer_changed(id); // (drawn into in part perhaps)
     return 0;
   }
   if (fresh) {
@@ -232,8 +232,7 @@ static int gl3d_pass(int id, int w, int h, int flags, const uint8_t *data, int64
     gl3d_commit(l, next);
   } else {
     gl3d_rows(l, 1);
-    slots_invalidate_layer(id);
-    canvas_invalidate();
+    layer_changed(id);
   }
   return 1;
 }

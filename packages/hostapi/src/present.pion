@@ -402,6 +402,12 @@ pub struct SurfacePart {
   pub cur_area_gt_90 : Int
   /// Last known switches (bits 0..2: 45% limit, adaptive damage and shifts, redraw history).
   pub ab_mask : Int
+  /// Of `misses`, the frames after an offscreen layer was written that were refused at `miss_run_key`, or at
+  /// `miss_precond` for the layer's height alone. Not that the write was the only cause: another (a new ground, too
+  /// large a change) may have had the same frame drawn whole without it.
+  pub miss_layer_written : Int
+  /// Of `hits`, the frames showing an offscreen layer.
+  pub hits_with_layer : Int
 }
 
 ///|
@@ -448,6 +454,8 @@ pub fn SurfacePart::unknown() -> SurfacePart {
     cur_area_70_90: -1,
     cur_area_gt_90: -1,
     ab_mask: -1,
+    miss_layer_written: -1,
+    hits_with_layer: -1,
   }
 }
 
@@ -523,6 +531,8 @@ fn part_reasons_added(p : SurfacePart, a : SurfacePart, b : SurfacePart) -> Surf
     cur_area_70_90: part_count_add(a.cur_area_70_90, b.cur_area_70_90),
     cur_area_gt_90: part_count_add(a.cur_area_gt_90, b.cur_area_gt_90),
     ab_mask: if b.ab_mask >= 0 { b.ab_mask } else { a.ab_mask },
+    miss_layer_written: part_count_add(a.miss_layer_written, b.miss_layer_written),
+    hits_with_layer: part_count_add(a.hits_with_layer, b.hits_with_layer),
   }
 }
 
@@ -553,8 +563,9 @@ pub fn SurfacePart::add(self : SurfacePart, b : SurfacePart) -> SurfacePart {
 
 ///|
 /// The surface's part of a host's doubles from `at` (SurfacePart's order, 6 of them, then the misses by reason's 10;
-/// unknown where `a` is shorter or they are -1, the reasons alone where only they are: an older host's 6).
-fn surface_part_of_slots(a : FixedArray[Double], at : Int) -> SurfacePart {
+/// unknown where `a` is shorter or they are -1, the reasons alone where only they are: an older host's 6),
+/// its two layer counts from `layers_at`, unknown likewise.
+fn surface_part_of_slots(a : FixedArray[Double], at : Int, layers_at : Int) -> SurfacePart {
   if a.length() < at + 6 || a[at] < 0.0 {
     return SurfacePart::unknown()
   }
@@ -568,6 +579,9 @@ fn surface_part_of_slots(a : FixedArray[Double], at : Int) -> SurfacePart {
   }
   let diag = fn(i : Int) -> Int {
     if a.length() >= at + 40 { a[at + 16 + i].to_int() } else { -1 }
+  }
+  let layers = fn(i : Int) -> Int {
+    if a.length() >= layers_at + 2 { a[layers_at + i].to_int() } else { -1 }
   }
   SurfacePart::{
     hits: a[at].to_int(),
@@ -610,6 +624,8 @@ fn surface_part_of_slots(a : FixedArray[Double], at : Int) -> SurfacePart {
     cur_area_70_90: diag(21),
     cur_area_gt_90: diag(22),
     ab_mask: diag(23),
+    miss_layer_written: layers(0),
+    hits_with_layer: layers(1),
   }
 }
 
@@ -879,10 +895,10 @@ fn gpu_stages_of_slots(a : FixedArray[Double], at : Int) -> GpuStages {
 /// sixteen (PresentStages' order), then the GPU's stages' twenty-two (GpuStages' order), then the true GPU times
 /// summed (true_gpu_ms, timed_true_gpu_ms, timed_true_gpu_frames), then the surface's part's six (SurfacePart's
 /// order), ten miss reasons, seventeen precondition counts, six area counts and the A/B mask, then fifteen RateDiag
-/// slots, then the active jank's nine causes (JankCauses' order, 108..116). Older hosts may stop after 12, 28, 50, 53,
-/// 59, 69, 93, 99, 103 or 108 slots. Missing groups and slots left at -1
-/// are unknown.
-pub let present_sample_slots : Int = 117
+/// slots, then the active jank's nine causes (JankCauses' order, 108..116), then the surface's part's two layer counts.
+/// Older hosts may stop after 12, 28, 50, 53, 59, 69, 93, 99, 103, 108 or 117 slots. Missing groups and slots left at
+/// -1 are unknown.
+pub let present_sample_slots : Int = 119
 
 ///|
 /// The slots a host must fill at least (the twelve before the stages).
@@ -935,7 +951,7 @@ pub fn PresentSample::of_slots(a : FixedArray[Double]) -> Option[PresentSample] 
     true_gpu_ms: if a.length() >= 53 && a[50] >= 0.0 { a[50] } else { -1.0 },
     timed_true_gpu_ms: if a.length() >= 53 && a[50] >= 0.0 { a[51] } else { -1.0 },
     timed_true_gpu_frames: if a.length() >= 53 && a[50] >= 0.0 { a[52].to_int() } else { -1 },
-    surface_part: surface_part_of_slots(a, 53),
+    surface_part: surface_part_of_slots(a, 53, 117),
     rate_diag: if a.length() >= 99 && a[93] >= 0.0 {
       let has_ext = a.length() >= 103
       let has_period = a.length() >= 108

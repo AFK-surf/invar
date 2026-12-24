@@ -3351,6 +3351,7 @@ static _Thread_local struct {
   int pend_valid, pend_reset, pend_n;
   double pend_rects[MB_PARTS][4];
   double pend_key[9];
+  int layer_written; // an offscreen layer written since the window's last frame (layer_changed)
 } surface_run;
 
 static void surface_forget(void) {
@@ -9902,6 +9903,18 @@ static int flip_layer_instances(float *buf, int32_t count, int only_tid);
 #ifdef MB_GL3D_SYNC
 static int kept_layer_uvs_flipped;
 #endif
+// Offscreen layer `id`'s pixels changed (or may have, where a write failed midway): every path that writes one ends
+// here. What was drawn from it is of no use any more, the kept canvas and the run of surface_part, which draws in part
+// over a layer only while this is so.
+static void layer_changed(int32_t id) {
+  slots_invalidate_layer(id);
+  canvas_invalidate();
+  surface_run.layer_written = 1;
+#ifdef MB_LAYER_CHANGED_OTHER_WINDOWS
+  MB_LAYER_CHANGED_OTHER_WINDOWS();
+#endif
+}
+
 #include "gles_gpu3d.h"
 
 static void gl_layers_lost(void) {
@@ -9928,8 +9941,7 @@ static void gl_layer_destroy(int32_t id) {
     if (gl_layers[i].fb) glDeleteFramebuffers(1, &gl_layers[i].fb);
     if (gl_layers[i].tex) glDeleteTextures(1, &gl_layers[i].tex);
     gl_layers[i] = gl_layers[--gl_layers_n];
-    slots_invalidate_layer(id);
-    canvas_invalidate();
+    layer_changed(id);
     return;
   }
 }
@@ -10124,10 +10136,12 @@ static int32_t gl_layer_upload_rgba(int32_t id, int32_t pw, int32_t ph, const ui
     }
   }
   glBindTexture(GL_TEXTURE_2D, (GLuint)prev_tex);
-  if (!ok) return 0;
+  if (!ok) {
+    if (same) layer_changed(id); // (its own texture, taken in part perhaps)
+    return 0;
+  }
   gl3d_layer_written_2d(L);
-  slots_invalidate_layer(id);
-  canvas_invalidate();
+  layer_changed(id);
   return 1;
 }
 
@@ -10202,6 +10216,10 @@ static int32_t gl_layer_render(int32_t id, int32_t pw, int32_t ph, double scale,
     memset(L, 0, sizeof *L);
     L->id = id;
   }
+  // (before the layer is touched: refused, it stays as it was)
+  size_t need = gl_frame_floats(count);
+  float *lf = (float *)malloc(need * sizeof(float));
+  if (!lf) return 0;
   GLint prev_fb = 0;
   glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fb);
   if (!L->fb || L->pw != pw || L->ph != ph || L->is_f16 != 0 || L->mipmaps) {
@@ -10229,16 +10247,12 @@ static int32_t gl_layer_render(int32_t id, int32_t pw, int32_t ph, double scale,
       L->fb = L->tex = 0;
       gl_bind_fb(GL_FRAMEBUFFER, (GLuint)prev_fb);
       gl_drain_errors();
+      free(lf);
+      layer_changed(id);
       return 0;
     }
     L->pw = pw;
     L->ph = ph;
-  }
-  size_t need = gl_frame_floats(count);
-  float *lf = (float *)malloc(need * sizeof(float));
-  if (!lf) {
-    gl_bind_fb(GL_FRAMEBUFFER, (GLuint)prev_fb);
-    return 0;
   }
   uint32_t layer_sf = 0;
   if (count > 0) {
@@ -10293,8 +10307,7 @@ static int32_t gl_layer_render(int32_t id, int32_t pw, int32_t ph, double scale,
   cur_scale = ks;
   free(lf);
   gl_bind_fb(GL_FRAMEBUFFER, (GLuint)prev_fb);
-  slots_invalidate_layer(id);
-  canvas_invalidate();
+  layer_changed(id);
   return 1;
 }
 
@@ -10571,6 +10584,7 @@ static int32_t gl_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t
         L->fb = L->tex = 0;
         gl_bind_fb(GL_FRAMEBUFFER, (GLuint)prev_fb);
         gl_drain_errors();
+        layer_changed(target_layer_id);
         return 0;
       }
       L->is_f16 = 0;
@@ -10628,8 +10642,7 @@ static int32_t gl_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t
   gl_bind_fb(GL_FRAMEBUFFER, (GLuint)prev_fb);
   prog_now = 0;
   prog_cur = NULL;
-  slots_invalidate_layer(target_layer_id);
-  canvas_invalidate();
+  layer_changed(target_layer_id);
   return 1;
 }
 
@@ -10806,6 +10819,7 @@ static int32_t gl_mesh_draw_batch(int32_t target_layer_id, int32_t pw, int32_t p
       glDeleteTextures(1, &L->tex);
       L->fb = L->tex = 0;
       gl_bind_fb(GL_FRAMEBUFFER, (GLuint)prev_fb);
+      layer_changed(target_layer_id);
       return 0;
     }
     L->pw = pw; L->ph = ph; L->is_f16 = 0;
@@ -10909,8 +10923,7 @@ static int32_t gl_mesh_draw_batch(int32_t target_layer_id, int32_t pw, int32_t p
   gl_bind_fb(GL_FRAMEBUFFER, (GLuint)prev_fb);
   prog_now = 0;
   prog_cur = NULL;
-  slots_invalidate_layer(target_layer_id);
-  canvas_invalidate();
+  layer_changed(target_layer_id);
   return 1;
 }
 
@@ -11489,6 +11502,10 @@ typedef struct {
   uint32_t red_start, main_floor_skipped;
   uint32_t cur_area_shift, cur_area_non_shift;
   uint32_t cur_area_buckets[4]; // Misses up to 45%, 70%, 90%, then the rest. Bucket 0 is (25%, 45%] by default.
+  // Of the frames after an offscreen layer was written (layer_changed): the misses seen at the run (MB_SP_RUN_KEY), or
+  // at vhp alone (MB_SP_PRECOND). Not that the write was the only cause: another (a new ground, too large a change) may
+  // have had the frame drawn whole without it. Of the hits: those showing an offscreen layer.
+  uint32_t miss_layer_written, hits_with_layer;
 } MBGlSurfacePartDiag;
 
 // Set once when Android loads the host, before drawing. Tests switch between frames.
@@ -11687,6 +11704,8 @@ static int surface_part(int (*age)(void), int32_t count, double r, double g, dou
     if (fb_w <= 0 || fb_h <= 0 || !isfinite(cur_scale) || !(cur_scale > 0.0) || !(cur_w > 0.0) || !(cur_h > 0.0))
       pre |= MB_SP_PRE_SIZE;
     if (vhp != gl_view_height() || vy0 != fb_h - vhp) pre |= MB_SP_PRE_VHP;
+    // (a layer rendered leaves its own height in vhp until the frame is drawn; what else would refuse it is not asked)
+    if (pre == MB_SP_PRE_VHP && surface_run.layer_written) sp_diag.miss_layer_written++;
     sp_diag_record(MB_SP_PRECOND, pre, -1, surface_run.shown);
     return 0;
   }
@@ -11720,16 +11739,20 @@ static int surface_part(int (*age)(void), int32_t count, double r, double g, dou
     sp_diag_record(MB_SP_BAD_RECT, 0x100u | (uint32_t)dirty_n, -1, surface_run.shown);
     return 0;
   }
+  int layer_shown = 0;
   if (active_scan_flags & (MB_SCAN_BLUR_LAYER | MB_SCAN_HOLE | MB_SCAN_POS_TEX)) {
     for (int32_t i = 0; i < count; i++) {
       const float *a = fbuf + (size_t)i * MB_INST;
       int k = (int)(a[5] + 0.5f), tid = (int)a[20];
       if (k == 12) continue;
-      if (k == 14 || k == 15 || k == 9 || tid > MB_STREAM_TEX || (tid > 0 && !image_tex(tid))) {
+      // (an offscreen layer there, above MB_LAYER_TEX, is a picture as any: this rests on every write to one having
+      // called canvas_invalidate, layer_changed, so the run holds only frames that showed it as it is now)
+      if (k == 14 || k == 15 || k == 9 || (tid > MB_STREAM_TEX && tid <= MB_LAYER_TEX) || (tid > 0 && !image_tex(tid))) {
         uint32_t sub = ((uint32_t)(k & 0xff)) | (((uint32_t)(tid & 0xffffff)) << 8);
         sp_diag_record(MB_SP_INST_KIND, sub, -1, surface_run.shown);
         return 0;
       }
+      if (tid > MB_LAYER_TEX) layer_shown = 1;
     }
   }
   const double limit = (gl_surface_part_ab_mask() & MB_SP_AB_AREA_45) ? SURFACE_PART_MAX_AREA : 0.25;
@@ -11762,6 +11785,7 @@ static int surface_part(int (*age)(void), int32_t count, double r, double g, dou
   if (scan_count && !surface_area_ok(cur, cur_n, most, shift_folded)) return 0;
   int shown = surface_run.shown;
   if (shown <= 0 || memcmp(state, surface_run.key, sizeof surface_run.key)) {
+    if (surface_run.layer_written) sp_diag.miss_layer_written++;
     sp_diag_record(MB_SP_RUN_KEY, shown <= 0 ? 0u : 1u, -1, shown);
     return 0;
   }
@@ -11863,6 +11887,7 @@ static int surface_part(int (*age)(void), int32_t count, double r, double g, dou
     sp_diag_record(MB_SP_UNION_AREA, 3u, a, shown);
     return 0;
   }
+  sp_diag.hits_with_layer += layer_shown;
   sp_diag_record(MB_SP_HIT, (uint32_t)n, a, shown);
   return n;
 }
@@ -11980,6 +12005,7 @@ static void gl_present_surface(int32_t count, double r, double g, double b, int 
   ad_finalize_frame(whole, ad_frame_serial);
   veil_finalize_frame(whole, ad_frame_serial);
   int drew_glass = glass_drawn;
+  if (!offscreen) surface_run.layer_written = 0;
   glass_idle_tick();
   // A validated increment includes easing boxes even if the buffer was too old to repair.
   // Without it (e.g. a capture changed), restart the run from the complete buffer.

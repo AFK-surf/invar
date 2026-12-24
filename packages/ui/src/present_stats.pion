@@ -294,6 +294,12 @@ pub fn PresentStats::json(self : PresentStats) -> codec::Json {
     if p.ab_mask >= 0 {
       sp.set("ab_mask", n(p.ab_mask))
     }
+    if p.miss_layer_written > 0 {
+      sp.set("miss_layer_written", n(p.miss_layer_written))
+    }
+    if p.hits_with_layer > 0 {
+      sp.set("hits_with_layer", n(p.hits_with_layer))
+    }
     o.set("surface_part", codec::Json::object(sp))
   }
   let r = self.rate_diag

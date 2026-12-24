@@ -67,6 +67,8 @@ static int render_current(void) {
 
 static void render_flip_other_windows(int tid);
 #define MB_FLIP_OTHER_WINDOWS render_flip_other_windows
+static void render_layer_changed_other_windows(void);
+#define MB_LAYER_CHANGED_OTHER_WINDOWS render_layer_changed_other_windows
 #define MB_GL3D_IMAGES 1
 #include "gles_render.h"
 
@@ -169,6 +171,13 @@ static void render_flip_other_windows(int tid) {
     if (i != render_at && w->fbuf && (w->kept_scan_flags & MB_SCAN_POS_TEX) &&
         flip_layer_instances(w->fbuf, w->kept_count, tid)) w->canvas_ok = 0;
   }
+}
+
+// An offscreen layer was written (layer_changed): its texture is every window's, and so may be a kept canvas showing
+// it as it was. Each window's next frame is drawn whole, as win_render.cpp has it.
+static void render_layer_changed_other_windows(void) {
+  for (int i = 0; i < MB_WINS; i++)
+    if (i != render_at) render_wins[i].canvas_ok = 0;
 }
 
 // Only on the drawing thread. A context's programs and captures are shared, its windows' canvases are not.

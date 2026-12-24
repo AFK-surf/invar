@@ -607,6 +607,10 @@ test "present_stats: surface diagnostics are sparse and the old sample is unchan
   }
   check(old, "{\"hits\":1,\"misses\":4,\"last_reason\":4,\"last_sub\":0,\"last_age\":1,\"last_shown\":1,\"miss_by_reason\":{\"precond\":1,\"cur_area\":3}}")
   check(diag, "{\"hits\":1,\"misses\":4,\"last_reason\":4,\"last_sub\":0,\"last_age\":1,\"last_shown\":1,\"miss_by_reason\":{\"precond\":1,\"cur_area\":3},\"precond_bits\":{\"dirty_whole\":1,\"dirty_n\":1,\"parts_whole\":1},\"cur_area_split\":{\"shift\":0,\"non_shift\":3,\"45_70\":1,\"gt_90\":2},\"ab_mask\":0}")
+  check(
+    { ..old, miss_layer_written: 2, hits_with_layer: 1 },
+    "{\"hits\":1,\"misses\":4,\"last_reason\":4,\"last_sub\":0,\"last_age\":1,\"last_shown\":1,\"miss_by_reason\":{\"precond\":1,\"cur_area\":3},\"miss_layer_written\":2,\"hits_with_layer\":1}",
+  )
   hang_summary_told(None)
   t.dispose()
 }

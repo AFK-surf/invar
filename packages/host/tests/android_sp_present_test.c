@@ -32,6 +32,23 @@ static void test_diag(void) {
   assert(diag[23] == 5 && !mb_sp_present_take_diag(&p, out, reasons, diag));
 }
 
+// the misses for a layer written and the hits showing one: what each gained since last taken, seen from 0 after a reset
+static void test_layers(void) {
+  MBSpPresent p = {0};
+  double out[2];
+  mb_sp_present_note_layers(&p, 2, 5);
+  mb_sp_present_note_layers(&p, 3, 9);
+  mb_sp_present_take_layers(&p, out);
+  assert(out[0] == 3 && out[1] == 9);
+  mb_sp_present_note_layers(&p, 4, 9);
+  mb_sp_present_reset_seen(&p);
+  mb_sp_present_note_layers(&p, 1, 2);
+  mb_sp_present_take_layers(&p, out);
+  assert(out[0] == 2 && out[1] == 2);
+  mb_sp_present_take_layers(&p, out);
+  assert(out[0] == 0 && out[1] == 0);
+}
+
 // the first frames after the surface came back: 3 lines once armed, causes said together, an arm mid-way starting anew
 static void test_resume_log(void) {
   MBResumeLog r = {0};
@@ -97,6 +114,7 @@ static void test_resume_log_two_views(void) {
 }
 
 int main(void) {
+  test_layers();
   test_diag();
   test_resume_log();
   test_resume_log_two_views();
