@@ -1037,7 +1037,10 @@ fn unlink_edge_in(st : GraphState, link_id : Int, sub : Int) -> Int {
         let nl = ldata[next_dep]
         debug_assert(gv_alive(nl.gen_ver), "unlink_edge: next_dep link must be alive")
         ldata[next_dep] = LinkVal::{ ..nl, dep_links: pack_set_lo(nl.dep_links, prev_dep) }
-      } else {
+      }
+      // (the tail is how far `sub` has read, not always its last link: one it read just now let go of, a child made and
+      // stopped as it runs again with links of its last run after it, goes back to the one before; one past it leaves it)
+      if unpack_hi(deps_pair) == link_id {
         deps_pair = pack_set_hi(deps_pair, prev_dep)
       }
       if prev_dep >= 0 {
