@@ -992,6 +992,18 @@ pub fn Tree::lift_cut_corners(self : Tree, id : NodeId) -> Option[(Double, Doubl
 }
 
 ///|
+/// Whether the corners Tree::lift_cut_corners gives are drawn as circular arcs (View::circular_corners), as the node
+/// they are of draws its own: the one said View::flights_within where the flight is cut to it, else the flight's.
+pub fn Tree::lift_cut_circular(self : Tree, id : NodeId) -> Bool {
+  guard self.alive_id(id) && self.nodes[id.at].interact.motion.lift is Some(l) else { return false }
+  let of = match l.within {
+    Some(w) if !l.box && l.stays is Option::None && l.from_cut is Option::None => w
+    _ => id
+  }
+  self.corners_circular_at(of.at, of.gen)
+}
+
+///|
 /// It says that what flies between two places both within it (View::shared: one let go of in it, the other made in it
 /// in the same change; View::flies_in: made in it, setting out from a place within it) is drawn within it as it goes, as
 /// what holds it cuts it, never over what is round it: a board, its cards going from one column to another, never over

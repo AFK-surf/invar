@@ -31,6 +31,9 @@ struct RideSpot {
   clip : Option[FixedArray[Double]]
   apart : Bool
   window : Bool
+  /// Whether its node draws its corners as circular arcs (Ctx's `corners_round` as it was drawn): drawn again so,
+  /// Ctx::spot_picture.
+  round : Bool
   /// The edge its picture took in, drawn again with it (picture_fuse_apply; ride_no_fuse: none), and the clip it was
   /// then cut by (the ring's: ride_no_fuse_clip none), that clip's outer apart and whether it is the window's.
   fuse : FixedArray[Float]
@@ -2831,6 +2834,7 @@ fn Ctx::ride_spot(self : Ctx, c : view::Content, x : Double, y : Double, s : Dou
     clip: if seen { Some(ride_clip_at(k)) } else { Option::None },
     apart: clip_is_apart(k),
     window: clip_is_window(k),
+    round: self.corners_round,
     fuse: ride_no_fuse,
     fuse_clip: ride_no_fuse_clip,
     fuse_apart: false,
@@ -2859,6 +2863,17 @@ fn Ctx::ride_draw(self : Ctx, c : view::Content, x : Double, y : Double, s : Dou
   } else {
     self.view_unseen(c, s)
   }
+}
+
+///|
+/// The picture kept as `sp` drawn again as its node drew it, moved by (`dx`, `dy`), in the clip now open: its corners
+/// circular arcs where that node's are, which nothing of the walk says here. The one way a kept picture is drawn again
+/// (a row's, Ctx::ride_again; a list's, Ctx::list_pictures_same; a page layer's, Ctx::nav_page_pictures_same).
+fn Ctx::spot_picture(self : Ctx, sp : RideSpot, dx : Double, dy : Double) -> Unit {
+  let prev_round = self.corners_round
+  self.corners_round = sp.round
+  self.view_picture(sp.c, sp.x + dx, sp.y + dy, sp.s, sp.a, ux=sp.ux + dx, uy=sp.uy + dy, allow_snap=true)
+  self.corners_round = prev_round
 }
 
 ///|
@@ -2981,7 +2996,7 @@ fn Ctx::ride_again(self : Ctx, k : RideKept, dx : Double, dy : Double) -> Unit {
     match sp.clip {
       Option::None => {
         self.view_unseen(sp.c, sp.s)
-        let drawn = { let base_2 : RideSpot = sp; RideSpot::{ at: at, end: self.ninst, c: base_2.c, x: sp.x + dx, y: sp.y + dy, ux: sp.ux + dx, uy: sp.uy + dy, s: base_2.s, a: base_2.a, clip: base_2.clip, apart: base_2.apart, window: base_2.window, fuse: base_2.fuse, fuse_clip: base_2.fuse_clip, fuse_apart: base_2.fuse_apart, fuse_window: base_2.fuse_window } }
+        let drawn = { let base_2 : RideSpot = sp; RideSpot::{ at: at, end: self.ninst, c: base_2.c, x: sp.x + dx, y: sp.y + dy, ux: sp.ux + dx, uy: sp.uy + dy, s: base_2.s, a: base_2.a, clip: base_2.clip, apart: base_2.apart, window: base_2.window, round: base_2.round, fuse: base_2.fuse, fuse_clip: base_2.fuse_clip, fuse_apart: base_2.fuse_apart, fuse_window: base_2.fuse_window } }
         match outer {
           Some(r) => ride_push_spot(r, drawn)
           None => ()
@@ -2994,7 +3009,7 @@ fn Ctx::ride_again(self : Ctx, k : RideKept, dx : Double, dy : Double) -> Unit {
         let e = k.clip
         ride_push_moved_clip(cl, e, dx, dy, sp.apart, sp.window)
         // Invariant: `rm_ride_block` excludes `rm_lifting | rm_perspectiving`, so every RideKept spot runs with `allow_snap=true`.
-        self.view_picture(sp.c, sp.x + dx, sp.y + dy, sp.s, sp.a, ux=sp.ux + dx, uy=sp.uy + dy, allow_snap=true)
+        self.spot_picture(sp, dx, dy)
         let pic_end = self.ninst
         let drawn_clip = ride_clip_at(clip_top())
         pop_clip()
@@ -3019,7 +3034,7 @@ fn Ctx::ride_again(self : Ctx, k : RideKept, dx : Double, dy : Double) -> Unit {
           pop_clip()
         }
         if outer is Some(_) || list_riding.v is Some(_) {
-          let drawn = { let base_3 : RideSpot = sp; RideSpot::{ at: at, end: pic_end, c: base_3.c, x: sp.x + dx, y: sp.y + dy, ux: sp.ux + dx, uy: sp.uy + dy, s: base_3.s, a: base_3.a, clip: Some(drawn_clip), apart: base_3.apart, window: base_3.window, fuse, fuse_clip, fuse_apart: base_3.fuse_apart, fuse_window: base_3.fuse_window } }
+          let drawn = { let base_3 : RideSpot = sp; RideSpot::{ at: at, end: pic_end, c: base_3.c, x: sp.x + dx, y: sp.y + dy, ux: sp.ux + dx, uy: sp.uy + dy, s: base_3.s, a: base_3.a, clip: Some(drawn_clip), apart: base_3.apart, window: base_3.window, round: base_3.round, fuse, fuse_clip, fuse_apart: base_3.fuse_apart, fuse_window: base_3.fuse_window } }
           match outer {
             Some(r) => ride_push_spot(r, drawn)
             None => ()
@@ -5212,7 +5227,7 @@ fn list_pictures_gathered(pictures : Array[RideSpot], at : Array[Int]) -> Option
         return Option::None
       }
     }
-    out.push({ let base_4 : RideSpot = sp; RideSpot::{ at: lo, end: lo + n, c: base_4.c, x: base_4.x, y: base_4.y, ux: base_4.ux, uy: base_4.uy, s: base_4.s, a: base_4.a, clip: base_4.clip, apart: base_4.apart, window: base_4.window, fuse: base_4.fuse, fuse_clip: base_4.fuse_clip, fuse_apart: base_4.fuse_apart, fuse_window: base_4.fuse_window } })
+    out.push({ let base_4 : RideSpot = sp; RideSpot::{ at: lo, end: lo + n, c: base_4.c, x: base_4.x, y: base_4.y, ux: base_4.ux, uy: base_4.uy, s: base_4.s, a: base_4.a, clip: base_4.clip, apart: base_4.apart, window: base_4.window, round: base_4.round, fuse: base_4.fuse, fuse_clip: base_4.fuse_clip, fuse_apart: base_4.fuse_apart, fuse_window: base_4.fuse_window } })
   }
   Some(out)
 }
@@ -5237,7 +5252,7 @@ fn Ctx::list_pictures_same(self : Ctx, k : RideKept) -> Bool {
         clip_say_window(sp.window)
         let at = self.ninst
         // Invariant: `view_paint` spoils `list_riding` inside `rm_lifting | rm_perspectiving`, so cached list spots always have `allow_snap=true`.
-        self.view_picture(sp.c, sp.x, sp.y, sp.s, sp.a, ux=sp.ux, uy=sp.uy, allow_snap=true)
+        self.spot_picture(sp, 0.0, 0.0)
         let n = self.ninst - at
         pop_clip()
         // (the edge it took in as it was kept, taken in again under the ring's clip: else not as it was, compared below)

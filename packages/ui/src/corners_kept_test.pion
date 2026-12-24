@@ -1,0 +1,361 @@
+import "paint"
+import "pixels"
+import "signals"
+import "view"
+
+// Corners drawn as circular arcs (View::circular_corners) go to the renderers as radii below 0 (Ctx::push_inst) and
+// clips as smooth as -1. What draws a node's corners apart from its own turn in the walk (its picture drawn again in a
+// part kept, a loupe's cut, a flight's cut, a flight in particles) says them so too.
+
+/// What the box looked at is: a picture, a plain ground, a picture whose box says circular_corners(false), or each
+/// corner its own.
+enum CkWhat {
+  Picture
+  Plain
+  PictureSmooth
+  PictureCorners
+}
+
+struct CkScene {
+  t : Tester
+  alpha : signals::Signal[Double]
+  x : signals::Signal[Double]
+  beside : signals::Signal[Double]
+  round : signals::Ref[Option[view::View]]
+}
+
+let ck_side : Double = 28.0
+
+fn ck_picture() -> String {
+  let key = "mem:corners-kept"
+  if !has_image(key) {
+    add_image(key, pixels::png(28, 28, FixedArray::make(28 * 28 * 4, 200.to_byte())))
+  }
+  key
+}
+
+/// A root whose corners are circular arcs, a box in it fading and moving by a signal, a plain box in that, and in that
+/// one the box looked at, of radius `r`; beside them a box resized by a signal.
+fn ck_scene(what : CkWhat, r : Double, checked : Bool) -> CkScene {
+  let key = ck_picture()
+  let alpha = signals::signal(1.0)
+  let x = signals::signal(0.0)
+  let beside = signals::signal(10.0)
+  let round : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.circular_corners(true).padding((16.0, 16.0, 16.0, 16.0)).gap(8.0)
+    root.box(fn(card : view::View) {
+      card.alpha(fn() { alpha.get() }).offset(fn() { (x.get(), 0.0) })
+      card.box(fn(shell : view::View) {
+        shell.size(ck_side, ck_side)
+        shell.box(fn(face : view::View) {
+          round.v = Some(face)
+          face.over(true).size(ck_side, ck_side).radius(r)
+          match what {
+            CkWhat::Plain => face.ground(0x3366AAFFL) |> ignore
+            CkWhat::Picture => face.image(Some((key, "", 28))).image_covers(true).image_fades(false) |> ignore
+            CkWhat::PictureSmooth => face.circular_corners(false).image(Some((key, "", 28))).image_covers(true).image_fades(false) |> ignore
+            CkWhat::PictureCorners => face.corners((r, 0.0, r / 2.0, r)).image(Some((key, "", 28))).image_fades(false).image_in(Some(((2.0, 2.0, 24.0, 24.0), 0xFFFFFFFFL))) |> ignore
+          }
+        })
+      })
+    })
+    root.box(fn(b : view::View) { b.width(fn() { Some(beside.get()) }).height(10.0).ground(0x112233FFL) })
+  }, w=200.0, h=120.0)
+  t.check_looks(checked)
+  CkScene::{ t, alpha, x, beside, round }
+}
+
+/// The box looked at as the last frame drew it: once, its corners `want` (top left, then round it).
+fn ck_corners(s : CkScene, want : (Double, Double, Double, Double), label : String) -> Unit {
+  let mut n = 0
+  for i in s.t.drawn_instances() {
+    if i[2] == ck_side && i[3] == ck_side {
+      n += 1
+      debug_assert((i[36], i[37], i[38], i[39]) == want, "\{label}: its corners (\{want.0}, \{want.1}, \{want.2}, \{want.3}), drawn (\{i[36]}, \{i[37]}, \{i[38]}, \{i[39]})")
+      debug_assert(i[4].abs() == dmax(want.0.abs(), want.2.abs()) && (i[4] < 0.0) == (want.0 < 0.0), "\{label}: its roundest \{i[4]}")
+    }
+  }
+  debug_assert(n == 1, "\{label}: drawn once, not \{n} times")
+}
+
+/// Drawn at rest (kept, then drawn again as kept), faded, moved, and with a box beside it resized.
+fn ck_frames(s : CkScene, want : (Double, Double, Double, Double), label : String) -> Unit {
+  for k in 0..<12 {
+    s.t.frame(ms=16.0)
+    ck_corners(s, want, "\{label}, at rest \{k}")
+  }
+  s.alpha.set(0.96)
+  for k in 0..<4 {
+    s.t.frame(ms=16.0)
+    ck_corners(s, want, "\{label}, faded \{k}")
+  }
+  s.x.set(5.0)
+  for k in 0..<4 {
+    s.t.frame(ms=16.0)
+    ck_corners(s, want, "\{label}, moved \{k}")
+  }
+  s.beside.set(30.0)
+  for k in 0..<4 {
+    s.t.frame(ms=16.0)
+    ck_corners(s, want, "\{label}, beside a box resized \{k}")
+  }
+}
+
+test "corners kept: a picture's corners stay circular arcs in a part drawn again as kept, as a plain box's do" {
+  // (as a host runs it, each frame as it is seen; and each frame alone held to the same one built whole)
+  for checked in [false, true] {
+    let cases : Array[(CkWhat, Double, (Double, Double, Double, Double), String)] = [
+      (CkWhat::Picture, 14.0, (-14.0, -14.0, -14.0, -14.0), "a picture, half its side round"),
+      (CkWhat::Picture, 8.0, (-8.0, -8.0, -8.0, -8.0), "a picture"),
+      (CkWhat::PictureCorners, 8.0, (-8.0, 0.0, -4.0, -8.0), "a picture, each corner its own"),
+      (CkWhat::Plain, 8.0, (-8.0, -8.0, -8.0, -8.0), "a plain box"),
+      (CkWhat::PictureSmooth, 8.0, (8.0, 8.0, 8.0, 8.0), "a picture said smooth"),
+      (CkWhat::Picture, 0.0, (0.0, 0.0, 0.0, 0.0), "a square picture"),
+    ]
+    for c in cases {
+      let s = ck_scene(c.0, c.1, checked)
+      ck_frames(s, c.2, c.3)
+      s.t.dispose()
+    }
+  }
+}
+
+test "corners kept: a kept picture follows its node said circular or smooth later" {
+  let s = ck_scene(CkWhat::Picture, 8.0, false)
+  ck_frames(s, (-8.0, -8.0, -8.0, -8.0), "circular")
+  let face = collections::opt_unwrap(s.round.v)
+  for on in [false, true] {
+    face.circular_corners(on)
+    let r = if on { -8.0 } else { 8.0 }
+    for k in 0..<4 {
+      s.t.frame(ms=16.0)
+      ck_corners(s, (r, r, r, r), "said \{on} \{k}")
+    }
+  }
+  s.t.dispose()
+}
+
+test "corners kept: a list's pictures drawn again as kept keep their circular arcs, and the list is kept for them" {
+  let key = ck_picture()
+  let scroll = view::Scroll::list()
+  let t = Tester::new(fn(_) { () }, platform=2, w=400.0, h=700.0, scale=1.0, time=0.0)
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  t.check_looks(false)
+  t.motion_unjudged(true)
+  set_view_app(fn(root : view::View) {
+    root.circular_corners(true).as_col().size(400.0, 700.0)
+    root.box(fn(body : view::View) {
+      body.fill()
+      body.list_uniform(fn() { 400 }, 60.0, fn(row : view::View, _i : () -> Int) {
+        row.height(60.0)
+        row.box(fn(p : view::View) { p.over_xy(8.0, 6.0).size(ck_side, ck_side).radius(8.0).image(Some((key, "", 28))).image_fades(false) }) |> ignore
+      }, scroll~) |> ignore
+    }) |> ignore
+  })
+  t.draw()
+  for step in 1..<6 {
+    scroll.put(step.to_double() * 37.0)
+    t.frame_at(step.to_double() * 16.0)
+    let (a, n) = rcr_frame()
+    let mut seen = 0
+    for i in 0..<n {
+      let b = i * inst_size
+      if a[b + 5] == 4.0f {
+        seen += 1
+        debug_assert(a[b + 4] == -8.0f && a[b + 36] == -8.0f, "step \{step}: a row's picture drawn \{a[b + 4]}")
+      }
+    }
+    debug_assert(seen >= 8, "step \{step}: \{seen} pictures")
+    let k = collections::opt_unwrap(rcr_list())
+    debug_assert(!k.pictures().is_empty() && g().list_pictures_same(k), "step \{step}: the list's pictures draw what they drew")
+  }
+  t.dispose()
+}
+
+test "corners kept: a sliding page holding a round picture is drawn again from its layer" {
+  set_reduced_motion(Some(false))
+  let nav = Nav::new("root", from_left=fn(_, _) { false })
+  let bar = signals::signal("bar")
+  let t = npl_tree(nav, bar, fn(_, m) {
+    m.box(fn(b) { b.size(40.0, 40.0).shrink(0.0).circular_corners(true).radius(8.0).image(Some(("ck/a.png", "", 0))) }) |> ignore
+  }, images=[("ck/a.png", 40, 40)])
+  t.finish_all()
+  t.check_looks(false)
+  t.frames(5, ms=16.0)
+  let h = npl_host()
+  nav.push("detail")
+  debug_assert(t.frame_as_host() && t.frame_as_host(), "the slide began")
+  debug_assert(h.renders.length() == 2, "both pages baked: \{h.renders.length()}")
+  for k, buf in h.bufs {
+    let mut seen = 0
+    for i in 0..<h.renders[k].1 {
+      let b = i * inst_size
+      if buf[b + 5] == 4.0f {
+        seen += 1
+        debug_assert(buf[b + 4] == -8.0f, "layer \{k}: its picture round \{buf[b + 4]}")
+      }
+    }
+    debug_assert(seen == 1, "layer \{k}: \{seen} pictures")
+  }
+  for i in 0..<3 {
+    bar.set("bar \{i}")
+    let walked = paint_nodes_walked.v
+    debug_assert(t.frame_as_host(), "the bar asks for a frame")
+    let (_, quads, _) = npl_counts(t)
+    debug_assert(quads == 2 && h.renders.length() == 2, "drawn from its layer: \{quads} quads, \{h.renders.length()} renders")
+    debug_assert(paint_nodes_walked.v - walked < 12, "the pages not gone through: \{paint_nodes_walked.v - walked}")
+  }
+  npl_run(t, nav, fn(_) { }) |> ignore
+  t.dispose()
+  set_reduced_motion(None)
+}
+
+/// The smoothness of the corners cutting what the last frame drew within the rect (`x`, `y`, `w`, `h`): each clip
+/// rounded there `want`; how many were.
+fn ck_cuts(t : Tester, at : (Double, Double, Double, Double), want : (Double) -> Bool, label : String) -> Int {
+  let (x, y, w, h) = at
+  let mut n = 0
+  for i in t.drawn_instances() {
+    if i[24] > 0.0 && i[60] >= x && i[61] >= y && i[62] <= x + w && i[63] <= y + h {
+      n += 1
+      debug_assert(want(i[28]), "\{label}: cut as smooth as \{i[28]}")
+    }
+  }
+  n
+}
+
+test "corners kept: a loupe cuts what it shows by corners drawn as its own" {
+  for circular in [false, true] {
+    for each_own in [false, true] {
+      let t = Tester::tree(fn(root : view::View) {
+        root.circular_corners(circular).ground(0xEEEEEEFFL)
+        root.box(fn(card : view::View) { card.over_xy(16.0, 90.0).size(300.0, 72.0).ground(0x3366AAFFL) })
+        root.box(fn(loupe : view::View) {
+          loupe.over_xy(20.0, 10.0).size(120.0, 70.0).radius(12.0).ground(0xFFFFFFFFL).magnifies(Some((60.0, 120.0, 1.25)))
+          if each_own {
+            loupe.corners((12.0, 12.0, 12.0, 12.0))
+          }
+        })
+      }, w=390.0, h=300.0)
+      t.frame(ms=16.0)
+      let n = ck_cuts(t, (19.0, 9.0, 122.0, 72.0), fn(s) { if circular { s == -1.0 } else { s >= 0.0 } }, "circular \{circular}")
+      debug_assert(n >= 1, "what it shows cut to it: \{n}")
+      t.dispose()
+    }
+  }
+}
+
+fn ck_linear() -> view::Flight {
+  view::Flight::{ way: fn(_) { (300.0, fn(ms : Double) { dclamp(ms / 300.0, 0.0, 1.0) }) } }
+}
+
+test "corners kept: what flies from an end that stays is cut by corners drawn as its own" {
+  for circular in [false, true] {
+    let open = signals::signal(false)
+    let flight = ck_linear()
+    let t = Tester::tree(fn(root : view::View) {
+      root.circular_corners(circular)
+      root.box(fn(page : view::View) {
+        page.size(400.0, 300.0)
+        page.box(fn(th : view::View) {
+          th.over(true).offset((20.0, 30.0)).size(60.0, 40.0).radius(8.0).ground(0x3366CCFFL).shared("ck", flight, stays=true)
+        })
+      })
+      root.box(fn(layer : view::View) {
+        layer.over(true).stacked(1).size(400.0, 300.0)
+        layer.show(fn() { open.get() }, fn(p : view::View) {
+          p.over(true).offset((80.0, 40.0)).size(240.0, 200.0).radius(16.0).ground(0x3366CCFFL).shared("ck", flight, with_stays=true)
+          // (past its corners, which cut it)
+          p.box(fn(held : view::View) { held.width_share(1.0).height_share(1.0).ground(0xCC6633FFL) })
+        })
+      })
+    }, w=400.0, h=300.0)
+    t.frame(ms=16.0)
+    open.set(true)
+    t.frame(ms=16.0)
+    let mut n = 0
+    for k in 0..<8 {
+      t.frame(ms=16.0)
+      n += ck_cuts(t, (0.0, 0.0, 400.0, 300.0), fn(s) { if circular { s == -1.0 } else { s >= 0.0 } }, "circular \{circular}, frame \{k}")
+    }
+    debug_assert(n >= 8, "cut on its way: \{n}")
+    t.dispose()
+  }
+}
+
+test "corners kept: what flies within a node is cut by corners drawn as that node's" {
+  for circular in [false, true] {
+    let shown = signals::signal(false)
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(board : view::View) {
+        board.circular_corners(circular).over_xy(20.0, 20.0).size(300.0, 200.0).radius(16.0).clips(true).ground(0xEEEEEEFFL).flights_within()
+        board.show(fn() { shown.get() }, fn(card : view::View) {
+          // (its own corners the other way: the cut is the board's)
+          card.circular_corners(!circular).over_xy(180.0, 20.0).size(80.0, 40.0).radius(6.0).ground(0x3366CCFFL)
+          card.flies_in(ck_linear(), fn(to) { Some((to.0 - 150.0, to.1, to.2, to.3)) })
+        })
+      })
+    }, w=400.0, h=300.0)
+    t.frame(ms=16.0)
+    shown.set(true)
+    t.frame(ms=16.0)
+    let mut n = 0
+    for k in 0..<8 {
+      t.frame(ms=16.0)
+      n += ck_cuts(t, (0.0, 0.0, 400.0, 300.0), fn(s) { if circular { s == -1.0 } else { s >= 0.0 } }, "circular \{circular}, frame \{k}")
+    }
+    debug_assert(n >= 8, "cut on its way: \{n}")
+    t.dispose()
+  }
+}
+
+/// A box of radius 12 flying in in particles, a picture or a card, every frame of its way: its corners where it is
+/// drawn whole, and how far its dust set out from its corners.
+fn ck_particles(picture : Bool, circular : Bool) -> Array[String] {
+  let key = ck_picture()
+  let shown = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) {
+    root.circular_corners(circular)
+    root.show(fn() { shown.get() }, fn(slot : view::View) {
+      slot.box(fn(b : view::View) {
+        b.over_xy(200.0, 60.0).size(90.0, 60.0).radius(12.0)
+        if picture {
+          b.image(Some((key, "", 0))).image_fades(false)
+        } else {
+          b.ground(0x3366CCFFL)
+        }
+        b.flies_in(ck_linear(), fn(_) { Some((40.0, 200.0, 90.0, 60.0)) }, particle=true)
+      })
+    })
+  }, w=400.0, h=300.0)
+  t.frame(ms=16.0)
+  shown.set(true)
+  let out = []
+  for k in 0..<22 {
+    t.frame(ms=16.0)
+    for i in t.drawn_instances() {
+      // (the picture or card whole; the grains of either as many, wherever the corners leave them)
+      let whole = i[2] > 20.0
+      out.push("\{k} \{i[0]} \{i[1]} \{i[2]} \{i[3]} \{i[11]} \{i[36].abs()}")
+      if whole {
+        debug_assert(i[4].abs() >= 11.0 && (i[4] < 0.0) == circular && (i[36] < 0.0) == circular, "picture \{picture}, circular \{circular}, frame \{k}: \{i[2]} by \{i[3]} round \{i[4]}, \{i[36]}")
+      }
+    }
+  }
+  t.dispose()
+  out
+}
+
+test "corners kept: what flies in particles is as round, its corners drawn as its own" {
+  set_reduced_motion(Some(false))
+  for picture in [true, false] {
+    let smooth = ck_particles(picture, false)
+    let arcs = ck_particles(picture, true)
+    debug_assert(smooth.length() > 200, "picture \{picture}: \{smooth.length()} drawn")
+    // (each grain where it is with smooth corners: none left past a corner)
+    debug_assert(arcs == smooth, "picture \{picture}: \{arcs.length()} drawn, not as the \{smooth.length()} with smooth corners")
+  }
+  set_reduced_motion(None)
+}
