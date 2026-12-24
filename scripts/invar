@@ -15,15 +15,18 @@ import json
 import math
 import os
 import platform
+import plistlib
 import posixpath
 import re
 import shutil
+import stat
 import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import xml.parsers.expat
 import zlib
 
 INVAR_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
@@ -4670,6 +4673,400 @@ def retired_name_audit(root, rel_files):
     return out
 
 
+# INVAR_E026: retired framework config keys in downstream apps (the fallback reads were removed on 2026-12-24).
+# Reuses _RETIRED_NAME so this file does not trigger INVAR_E025 on itself.
+_RETIRED_APP_KEY_SKIP_DIRS = _DOWNSTREAM_SKIP_DIRS | {"third_party", "vendor", "DerivedData"}
+# Closed set of Info.plist keys read by invar_info before 529ddcff8 (incl. ios_share.m's Share* words).
+_RETIRED_PLIST_KEYS = {
+    _RETIRED_NAME.upper() + s: "Invar" + s
+    for s in (
+        "AppGroup", "Edge", "Ground", "ShareDone", "ShareFailed",
+        "ShareTaken", "ShareTaking", "ShellThread", "UpdaterHelper", "WebBrowserPasskeys",
+    )
+}
+_ANDROID_NS = "http://schemas.android.com/apk/res/android"
+_RETIRED_APP_KEY_RC_DECL_RE = re.compile(
+    r"^[ \t]*(?P<res>INVAR_ENV|" + _RETIRED_NAME.upper() + r"_ENV)\s+(?:RCDATA|10)\b"
+    r"(?:\s+(?:PRELOAD|LOADONCALL|FIXED|MOVEABLE|DISCARDABLE|PURE|IMPURE)\b)*\s*",
+    re.M | re.I,
+)
+_RETIRED_APP_KEY_RC_FILE_RE = re.compile(r'(?:"(?P<qpath>[^"]+)"|(?P<upath>[^\s{},;]+))')
+_RETIRED_APP_KEY_RC_WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _retired_app_key_fixit(old_name, new_name):
+    return (
+        f"Replace `{old_name}` with `{new_name}`. "
+        "If the pinned Invar is older than 2026-12-16, it only reads the old name, "
+        "so rename and bump the pin in the same PR."
+    )
+
+
+def _has_nested_invar_ancestor(scan_root, path):
+    cur = os.path.dirname(path)
+    while cur != scan_root and cur.startswith(scan_root + os.sep):
+        if _is_invar_checkout(cur):
+            return True
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    return False
+
+
+def _retired_app_key_keep_file(scan_root, rel, fp):
+    if any(part in _RETIRED_APP_KEY_SKIP_DIRS for part in rel.split("/")[:-1]):
+        return False
+    if _has_nested_invar_ancestor(scan_root, fp):
+        return False
+    real = os.path.realpath(fp)
+    if not real.startswith(scan_root + os.sep):
+        return False
+    if any(part in _RETIRED_APP_KEY_SKIP_DIRS for part in os.path.relpath(real, scan_root).split(os.sep)[:-1]):
+        return False
+    if _has_nested_invar_ancestor(scan_root, real):
+        return False
+    try:
+        return stat.S_ISREG(os.stat(real).st_mode)
+    except OSError:
+        return False
+
+
+def _git_bytes(args, cwd):
+    try:
+        p = subprocess.run(["git", *args], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        return p.returncode, p.stdout or b""
+    except FileNotFoundError:
+        return 127, b""
+
+
+def _retired_app_key_files(target_dir):
+    """Return (scan_root, [(abs_path, rel_posix), ...]) for a downstream app.
+
+    Uses `git ls-files -z` (decoded via os.fsdecode) from the enclosing non-Invar git root, or walks `target_dir`
+    outside git. Both paths apply `_retired_app_key_keep_file`."""
+    target_real = os.path.realpath(target_dir)
+    rc_top, out_top = _git_bytes(["rev-parse", "--show-toplevel"], target_real)
+    scan_root = target_real
+    candidates = None
+    if rc_top == 0 and out_top.strip():
+        top_real = os.path.realpath(os.fsdecode(out_top.rstrip(b"\r\n")))
+        if not _is_invar_checkout(top_real):
+            rc_ls, out_ls = _git_bytes(["ls-files", "-z"], top_real)
+            if rc_ls == 0:
+                scan_root = top_real
+                rels = sorted({os.fsdecode(p).replace(os.sep, "/") for p in out_ls.split(b"\0") if p})
+                candidates = ((os.path.join(scan_root, *r.split("/")), r) for r in rels)
+
+    if candidates is None:
+        walked = []
+        for r_d, ds, fs in os.walk(scan_root):
+            ds[:] = sorted(
+                d for d in ds
+                if d not in _RETIRED_APP_KEY_SKIP_DIRS and not _is_invar_checkout(os.path.join(r_d, d))
+            )
+            for fn in sorted(fs):
+                fp = os.path.join(r_d, fn)
+                walked.append((fp, os.path.relpath(fp, scan_root).replace(os.sep, "/")))
+        candidates = walked
+
+    return scan_root, [(fp, rel) for fp, rel in candidates if _retired_app_key_keep_file(scan_root, rel, fp)]
+
+
+def _decode_config_bytes(raw, allow_utf16=False):
+    if allow_utf16 and raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text = raw.decode("utf-16", errors="replace")
+    elif b"\x00" in raw[:_RETIRED_NAME_BINARY_SNIFF]:
+        return None
+    else:
+        text = raw.decode("utf-8-sig", errors="replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _retired_env_key_of_entry(entry, old_prefix):
+    eq = entry.find("=")
+    if eq <= 0:
+        return None
+    key = entry[:eq]
+    if key.startswith(old_prefix) and len(key) > len(old_prefix):
+        return key
+    return None
+
+
+def _rc_block_env_lines(src, start, starts):
+    """Extract (line_text, line_no) entries from an inline RC `BEGIN ... END` or `{ ... }` RCDATA block."""
+    n = len(src)
+    if start >= n:
+        return []
+    if src[start] == "{":
+        end_is_brace = True
+        pos = start + 1
+    else:
+        m = _RETIRED_APP_KEY_RC_WORD_RE.match(src, start)
+        if not m or m.group(0).upper() != "BEGIN":
+            return []
+        end_is_brace = False
+        pos = m.end()
+
+    depth = 1
+    chars = []  # (decoded_char, source_line)
+    escapes = {"r": "\r", "n": "\n", "0": "\0", "t": "\t", "\\": "\\", '"': '"'}
+    while pos < n and depth > 0:
+        ch = src[pos]
+        if ch == '"':
+            cur_ln = bisect.bisect_right(starts, pos)
+            pos += 1
+            while pos < n:
+                sc = src[pos]
+                if sc == '"':
+                    if pos + 1 < n and src[pos + 1] == '"':
+                        chars.append(('"', cur_ln))
+                        pos += 2
+                        continue
+                    pos += 1
+                    break
+                if sc == "\\" and pos + 1 < n:
+                    nxt = src[pos + 1]
+                    if nxt in escapes:
+                        chars.append((escapes[nxt], cur_ln))
+                    else:
+                        chars.append(("\\", cur_ln))
+                        chars.append((nxt, cur_ln))
+                    pos += 2
+                    continue
+                chars.append((sc, cur_ln))
+                if sc == "\n":
+                    cur_ln += 1
+                pos += 1
+        elif end_is_brace:
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+            pos += 1
+        elif ch.isalpha() or ch == "_":
+            wm = _RETIRED_APP_KEY_RC_WORD_RE.match(src, pos)
+            word = wm.group(0).upper()
+            if word == "BEGIN":
+                depth += 1
+            elif word == "END":
+                depth -= 1
+            pos = wm.end()
+        else:
+            pos += 1
+
+    lines = []
+    cur = []
+    cur_ln = 0
+    for ch, ln in chars:
+        if ch in ("\r", "\n", "\0"):
+            if cur:
+                lines.append(("".join(cur), cur_ln))
+                cur = []
+        else:
+            if not cur:
+                cur_ln = ln
+            cur.append(ch)
+    if cur:
+        lines.append(("".join(cur), cur_ln))
+    return lines
+
+
+def _parse_manifest_env_entries(raw_bytes):
+    """Return [(key, elem_line)] for direct `<application>/<meta-data>` entries named `dev.invar.env`."""
+    old_prefix = _RETIRED_NAME.upper() + "_"
+    name_attr = _ANDROID_NS + " name"
+    val_attr = _ANDROID_NS + " value"
+    parser = xml.parsers.expat.ParserCreate(namespace_separator=" ")
+    stack = []
+    hits = []
+
+    def start(tag, attrs):
+        if stack == ["manifest", "application"] and tag == "meta-data":
+            if attrs.get(name_attr) == "dev.invar.env":
+                val = attrs.get(val_attr)
+                if val is not None:
+                    ln = parser.CurrentLineNumber
+                    for entry in val.split(";"):
+                        key = _retired_env_key_of_entry(entry, old_prefix)
+                        if key is not None:
+                            hits.append((key, ln))
+        stack.append(tag)
+
+    def end(_tag):
+        stack.pop()
+
+    parser.StartElementHandler = start
+    parser.EndElementHandler = end
+    parser.Parse(raw_bytes, True)
+    return hits
+
+
+def _run_retired_app_key_audit(target_dir, add_diag):
+    """INVAR_E026: flag retired framework config keys that Invar no longer reads in downstream apps."""
+    _scan_root, files = _retired_app_key_files(target_dir)
+    file_map = {rel: fp for fp, rel in files}
+    file_map_ci = {rel.lower(): rel for rel in file_map}
+    old_up = _RETIRED_NAME.upper()
+    old_prefix = old_up + "_"
+    old_env_res = old_up + "_ENV"
+    env_refs = {}  # env_rel -> first rc_rel referencing it
+
+    def line_starts(text):
+        return [0] + [m.end() for m in re.finditer("\n", text)]
+
+    for fp, rel in files:
+        lower = rel.lower()
+        if lower.endswith(".plist"):
+            try:
+                with open(fp, "rb") as fb:
+                    raw_bytes = fb.read()
+            except OSError:
+                continue
+            try:
+                data = plistlib.loads(raw_bytes)
+            except (plistlib.InvalidFileException, xml.parsers.expat.ExpatError, ValueError, OverflowError) as ex:
+                add_diag(
+                    "INVAR_E026_RETIRED_APP_KEY",
+                    "warning",
+                    rel,
+                    getattr(ex, "lineno", 1) or 1,
+                    f"Could not parse plist `{rel}`: {ex}",
+                    f"Fix `{rel}` so `invar audit` can check it for retired Info.plist keys.",
+                )
+                continue
+            if not isinstance(data, dict):
+                continue
+            is_bin = raw_bytes.startswith(b"bplist")
+            uncommented = None
+            for old_key in sorted(_RETIRED_PLIST_KEYS):
+                if old_key not in data:
+                    continue
+                new_key = _RETIRED_PLIST_KEYS[old_key]
+                ln = 1
+                if not is_bin:
+                    if uncommented is None:
+                        decoded = _decode_config_bytes(raw_bytes, allow_utf16=True)
+                        uncommented = _blank_source(decoded, ".html", keep_strings=True) if decoded is not None else ""
+                        plist_starts = line_starts(uncommented)
+                    km = re.search(r"<key>\s*" + re.escape(old_key) + r"\s*</key>", uncommented)
+                    if km:
+                        ln = bisect.bisect_right(plist_starts, km.start())
+                add_diag(
+                    "INVAR_E026_RETIRED_APP_KEY",
+                    "error",
+                    rel,
+                    ln,
+                    f"Retired Info.plist key `{old_key}` is no longer read by Invar (use `{new_key}`)",
+                    _retired_app_key_fixit(old_key, new_key),
+                )
+        elif lower.endswith(".rc"):
+            try:
+                with open(fp, "rb") as fb:
+                    raw = _decode_config_bytes(fb.read(), allow_utf16=True)
+            except OSError:
+                continue
+            if raw is None or (old_env_res not in raw.upper() and "INVAR_ENV" not in raw.upper()):
+                continue
+            uncommented = _blank_source(raw, ".rc", keep_strings=True)
+            starts = line_starts(uncommented)
+            rc_dir = posixpath.dirname(rel)
+            for m in _RETIRED_APP_KEY_RC_DECL_RE.finditer(uncommented):
+                res_name = m.group("res")
+                if res_name.upper() == old_env_res:
+                    ln = bisect.bisect_right(starts, m.start("res"))
+                    add_diag(
+                        "INVAR_E026_RETIRED_APP_KEY",
+                        "error",
+                        rel,
+                        ln,
+                        f"Retired Windows RCDATA resource `{res_name}` is no longer read by Invar (use `INVAR_ENV`)",
+                        _retired_app_key_fixit(res_name, "INVAR_ENV"),
+                    )
+                block_lines = _rc_block_env_lines(uncommented, m.end(), starts)
+                if block_lines:
+                    for entry, ln in block_lines:
+                        old_key = _retired_env_key_of_entry(entry, old_prefix)
+                        if old_key is not None:
+                            new_key = "INVAR_" + old_key[len(old_prefix):]
+                            add_diag(
+                                "INVAR_E026_RETIRED_APP_KEY",
+                                "error",
+                                rel,
+                                ln,
+                                f"Retired env key `{old_key}` in inline RCDATA block is no longer read by Invar (use `{new_key}`)",
+                                _retired_app_key_fixit(old_key, new_key),
+                            )
+                    continue
+                fm = _RETIRED_APP_KEY_RC_FILE_RE.match(uncommented, m.end())
+                if not fm:
+                    continue
+                ref_raw = fm.group("qpath")
+                if ref_raw is None:
+                    ref_raw = fm.group("upath")
+                    if ref_raw.upper() in ("BEGIN", "END"):
+                        continue
+                ref_posix = ref_raw.replace("\\\\", "/").replace("\\", "/")
+                if not ref_posix or ref_posix.startswith("/") or re.match(r"^[A-Za-z]:", ref_posix):
+                    continue
+                env_rel = posixpath.normpath(posixpath.join(rc_dir, ref_posix))
+                if env_rel == ".." or env_rel.startswith("../"):
+                    continue
+                matched = env_rel if env_rel in file_map else file_map_ci.get(env_rel.lower())
+                if matched is not None and matched not in env_refs:
+                    env_refs[matched] = rel
+        elif posixpath.basename(rel) == "AndroidManifest.xml":
+            try:
+                with open(fp, "rb") as fb:
+                    raw_bytes = fb.read()
+            except OSError:
+                continue
+            try:
+                manifest_hits = _parse_manifest_env_entries(raw_bytes)
+            except xml.parsers.expat.ExpatError as ex:
+                add_diag(
+                    "INVAR_E026_RETIRED_APP_KEY",
+                    "warning",
+                    rel,
+                    ex.lineno or 1,
+                    f"Could not parse `{rel}`: {ex}",
+                    f"Fix `{rel}` so `invar audit` can check `dev.invar.env` for retired env keys.",
+                )
+                continue
+            for old_key, ln in manifest_hits:
+                new_key = "INVAR_" + old_key[len(old_prefix):]
+                add_diag(
+                    "INVAR_E026_RETIRED_APP_KEY",
+                    "error",
+                    rel,
+                    ln,
+                    f"Retired env key `{old_key}` in `dev.invar.env` manifest meta-data is no longer read by Invar (use `{new_key}`)",
+                    _retired_app_key_fixit(old_key, new_key),
+                )
+
+    for env_rel in sorted(env_refs):
+        rc_rel = env_refs[env_rel]
+        try:
+            with open(file_map[env_rel], "rb") as fb:
+                raw = _decode_config_bytes(fb.read())
+        except OSError:
+            continue
+        if raw is None or old_prefix not in raw:
+            continue
+        for ln, entry in enumerate(raw.split("\n"), 1):
+            old_key = _retired_env_key_of_entry(entry, old_prefix)
+            if old_key is not None:
+                new_key = "INVAR_" + old_key[len(old_prefix):]
+                add_diag(
+                    "INVAR_E026_RETIRED_APP_KEY",
+                    "error",
+                    env_rel,
+                    ln,
+                    f"Retired env key `{old_key}` in `{rc_rel}` RCDATA file is no longer read by Invar (use `{new_key}`)",
+                    _retired_app_key_fixit(old_key, new_key),
+                )
+
+
 def w005_allowlist_hits(content, skip_files, pat):
     """W005 over the retired-name allowlist, read as JSON: every key and string value is checked (duplicate keys
     included), except the `text` of a member of the top-level `entries` whose `file` is one W005 skips (its verbatim
@@ -5447,9 +5844,11 @@ def _cmd_audit_body(
                 "Assert `t.scroll_faults().length() == 0` in `src/*_test.pion`.",
             )
 
-    # E019-E022 + W007: a downstream app's red lines (never a copy of the Invar repository, however it is named)
+    # E019-E022 + W007 + E026: a downstream app's red lines and retired config keys
+    # (never a copy of the Invar repository, however it is named)
     if is_external_app and not _is_invar_checkout(os.path.realpath(target_dir)):
         _run_downstream_redline_audit(target_dir, add_diag)
+        _run_retired_app_key_audit(target_dir, add_diag)
 
     # Collect overlapped E007-E010 (reactive static audit) and E011 (legacy m2p artifact guard)
     # results and append diagnostics in deterministic order.
