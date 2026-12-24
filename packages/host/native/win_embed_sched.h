@@ -206,6 +206,28 @@ static inline int mb_win_embed_plan_timer(MbWinEmbedSched *s, int any_want_frame
                                        16u, out_delay_ms);
 }
 
+// A frame an embedded child owes (put off while it was not on the screen) is drawn once it is on it again, and what
+// brings it back may tell its window nothing (its root window restored, an ancestor shown, a new parent). Looked at
+// again at each tick, and by itself every MB_WIN_EMBED_OWED_LOOK_MS (`*look_at`: its deadline, 0 none): only looked at,
+// nothing drawn while it is `away`, and with nothing owed, or the display off (`suspended`, whose end is told), no
+// deadline at all. MB_EMBED_OWED_DRAW: on the screen, the frame it owes to be asked now.
+#define MB_WIN_EMBED_OWED_LOOK_MS 1000.0
+// (its root window told as being restored, which may come just before it is: looked at once more so soon after)
+#define MB_WIN_EMBED_OWED_SOON_MS 50.0
+enum { MB_EMBED_OWED_NONE, MB_EMBED_OWED_WAIT, MB_EMBED_OWED_DRAW };
+static inline int mb_win_embed_owed_look(int owed, int suspended, int away, double now_ms, double *look_at) {
+  if (!owed || suspended) {
+    *look_at = 0.0;
+    return MB_EMBED_OWED_NONE;
+  }
+  if (!away) {
+    *look_at = 0.0;
+    return MB_EMBED_OWED_DRAW;
+  }
+  if (*look_at <= 0.0 || now_ms >= *look_at) *look_at = now_ms + MB_WIN_EMBED_OWED_LOOK_MS;
+  return MB_EMBED_OWED_WAIT;
+}
+
 // Transient child-HWND hide (sidebar collapse, hover flyout retract, overlay
 // close) must keep the embedded swapchain & GPU buffers warm while the host
 // top-level window is still active; trim standalone or non-embedded top-level

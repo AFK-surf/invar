@@ -75,6 +75,8 @@ int32_t mb_embed_attach(void *parent_hwnd, int32_t clear_bg);
 // dropped): non-activating, a press neither activates the root window (WM_MOUSEACTIVATE: MA_NOACTIVATE) nor gives the
 // child the focus (no SetFocus); click-through, the child's WM_NCHITTEST HTTRANSPARENT, the press the window's under it
 // in the same thread (a window of another thread, and a web view's own child window, are not reached through it).
+// A surface whose root window is minimized is off the screen as one hidden is: no frame of it is drawn, what it was asked
+// is drawn once it is back, at the clock's moment then (mb_embed_present_now draws it at once all the same).
 int32_t mb_embed_attach_ex(void *parent_hwnd, int32_t clear_bg, int32_t flags);
 // Surface `wid`'s flags now (mb_embed_attach_ex's), on the UI thread; nothing for a wid not an embedded surface (a
 // texture surface keeps them, its input the host's to inject). Non-activating turned on while the child has the
