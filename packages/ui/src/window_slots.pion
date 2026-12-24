@@ -494,11 +494,44 @@ pub fn window_move_to_cursor_screen(wid : Int) -> Bool {
 // moved to 00_init_order.pion: window_title_said
 
 ///|
+/// Snapshot secondary windows (excluding `skip_wid`) whose trees are already built, paired with
+/// their live generation, and visit each only if the exact same generation and tree are still live
+/// right before entering `as_window`. Prevents re-entrant closes from recreating a `gen=0` slot and
+/// prevents same-id reopens from eagerly building the new generation's tree under the caller's host context.
+fn for_each_built_beside_window(skip_wid : Int, body : (Int) -> Unit) -> Unit {
+  if windows_beside.is_empty() { return }
+  let snap : Array[(Int, Option[Int])] = Array::with_capacity(windows_beside.length())
+  for i in 0..<windows_beside.slot_len() {
+    if !windows_beside.slot_live(i) { continue }
+    let wid = windows_beside.slot_key(i)
+    if wid != skip_wid && window_trees.get(wid) is Some(_) {
+      snap.push((wid, window_live_gen.get(wid)))
+    }
+  }
+  for pair in snap {
+    let (wid, snap_gen) = pair
+    if !windows_beside.contains(wid) || window_trees.get(wid) is Option::None {
+      continue
+    }
+    let same_gen = match snap_gen {
+      Some(g) => window_gen_is(wid, g)
+      Option::None => window_live_gen.get(wid) is Option::None
+    }
+    if same_gen {
+      as_window(wid, fn() { body(wid) })
+    }
+  }
+}
+
+///|
 /// The system's title of the window in place (current_window_id: its title bar, the Dock's and the switcher's list),
 /// told the host only as it changes.
 pub fn set_window_title(title : String) -> Unit {
-  guard window_title_said.v != title else { return }
-  window_title_said.v = title
+  match window_title_said.v {
+    Some(prev) if prev == title => return
+    _ => ()
+  }
+  window_title_said.v = Some(title)
   hostapi::window_set_title(current_window_id(), title)
 }
 
@@ -509,7 +542,11 @@ pub fn set_window_title_of(wid : Int, title : String) -> Unit {
   if wid == current_window_id() {
     set_window_title(title)
   } else if wid == 0 || windows_beside.contains(wid) {
-    as_window(wid, fn() { set_window_title(title) })
+    if wid > 0 && window_trees.get(wid) is Option::None {
+      hostapi::window_set_title(wid, title)
+    } else {
+      as_window(wid, fn() { set_window_title(title) })
+    }
   }
 }
 

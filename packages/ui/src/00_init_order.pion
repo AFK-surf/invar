@@ -3937,7 +3937,7 @@ let window_tree_around : signals::Ref[Option[(Ctx) -> Unit]] = signals::ref_new(
 // invar-process-global: process-wide window registry and switcher state
 let window_closed_tell : Array[(Int) -> Unit] = []
 
-let window_title_said : signals::Ref[String] = signals::ref_new("")
+let window_title_said : signals::Ref[Option[String]] = signals::ref_new(Option::None)
 
 // invar-process-global: process-wide window registry and switcher state
 let window_zero_tree : signals::Ref[Option[view::Tree]] = signals::ref_new(None)

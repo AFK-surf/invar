@@ -236,7 +236,7 @@ fn window_kept_ui() -> Array[WindowKept] {
 
 ///|
 fn window_kept_ui_0() -> Array[WindowKept] {
-  [kept_ref(the_ctx, fn() { Ctx::new() }), kept_sig_int(modifiers_said, 0), kept_ref(g_view, fn() { fn(_c) { () } }), kept_ref(frame_afters, fn() { [] }), kept_ref(drawn_frame_afters, fn() { [] }), kept_str(window_title_said, ""), kept_bool(building, false), kept_int(wheel_went, 0), kept_int(wheel_old_target, 0), kept_ref(wheel_back, wheel_back_fresh), kept_set(bone_insts), kept_map(code_fields), kept_array(code_clears), kept_sig_int(code_clears_said, 0), kept_sig_double(tree_window_corner, 0.0), kept_sig_double(tree_window_zoom, 1.0), kept_ref(tree_theme_said, fn() { signals::signal_by(Option::None, same=fn(a, b) {
+  [kept_ref(the_ctx, fn() { Ctx::new() }), kept_sig_int(modifiers_said, 0), kept_ref(g_view, fn() { fn(_c) { () } }), kept_ref(frame_afters, fn() { [] }), kept_ref(drawn_frame_afters, fn() { [] }), kept_ref(window_title_said, fn() { Option::None }), kept_bool(building, false), kept_int(wheel_went, 0), kept_int(wheel_old_target, 0), kept_ref(wheel_back, wheel_back_fresh), kept_set(bone_insts), kept_map(code_fields), kept_array(code_clears), kept_sig_int(code_clears_said, 0), kept_sig_double(tree_window_corner, 0.0), kept_sig_double(tree_window_zoom, 1.0), kept_ref(tree_theme_said, fn() { signals::signal_by(Option::None, same=fn(a, b) {
     match (a, b) {
       (Some(x), Some(y)) => physical_equal(x, y) || x == y
       (None, None) => true

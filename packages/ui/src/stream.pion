@@ -480,15 +480,7 @@ pub fn Stream::close(self : Stream) -> Unit {
   if window_now.now != 0 {
     as_window(0, fn() { list_source_closed() })
   }
-  let beside : Array[Int] = []
-  windows_beside.each(fn(wid, _what) {
-    if wid != window_now.now {
-      beside.push(wid)
-    }
-  })
-  for wid in beside {
-    as_window(wid, fn() { list_source_closed() })
-  }
+  for_each_built_beside_window(window_now.now, fn(_wid) { list_source_closed() })
   let mut kept = 0
   for i in 0..<open_streams.length() {
     let item = open_streams[i]

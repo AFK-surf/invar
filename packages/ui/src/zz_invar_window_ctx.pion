@@ -1530,7 +1530,7 @@ fn windows_reset_checked() -> Bool {
     })
     window_switching.v = false
   }
-  window_title_said.v = ""
+  window_title_said.v = Option::None
   tree_window_size_sig.v.set((0.0, 0.0))
   for cb in fw_gone_cbs {
     cb()
