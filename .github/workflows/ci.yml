@@ -5504,7 +5504,7 @@ jobs:
               set -euo pipefail
               SECONDS=0; trap 'rc=$?; echo "android-java ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done android-java (${SECONDS}s, rc=$rc)"' EXIT
               mkdir -p target/android_java target/android_api_java
-              javac -d target/android_java \
+              javac -J-XX:TieredStopAtLevel=1 -d target/android_java \
                 android/app/src/main/java/dev/invar/RawPremul.java android/mail/RawPremulTest.java \
                 android/app/src/main/java/dev/invar/ImageMips.java android/mail/ImageMipsTest.java \
                 android/app/src/main/java/dev/invar/Hvcc.java android/stream/HvccTest.java \
@@ -5523,7 +5523,7 @@ jobs:
                 android/app/src/main/java/dev/invar/NoticesQueue.java android/notices/NoticesQueueTest.java \
                 android/app/src/main/java/dev/invar/ThemePrefs.java android/theme/ThemePrefsTest.java \
                 android/app/src/main/java/dev/invar/ShareStore.java android/app/src/main/java/dev/invar/WebFileChooser.java android/shares/ShareStoreTest.java
-              javac -d target/android_api_java \
+              javac -J-XX:TieredStopAtLevel=1 -d target/android_api_java \
                 android/app/src/main/java/dev/invar/Natives.java \
                 android/app/src/main/java/dev/invar/Loopback.java \
                 android/api/stubs/dev/invar/Host.java \
