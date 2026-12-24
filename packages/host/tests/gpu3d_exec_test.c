@@ -2440,6 +2440,222 @@ static void test_depth_sample_and_batch_pipelines(void) {
   printf("gpu3d_exec_test: depth_sample_and_batch_pipelines OK\n");
 }
 
+static uint8_t g_cap_pipe_buf[4][2048];
+static size_t g_cap_pipe_len[4];
+static int g_cap_pipe_n = 0;
+
+static int64_t mock_pipe_capture(int64_t dev, const void *d, int64_t l, char **err) {
+  (void)dev;
+  (void)err;
+  CHECK(d && l > 0 && (size_t)l <= sizeof(g_cap_pipe_buf[0]));
+  if (g_cap_pipe_n < 4) {
+    memcpy(g_cap_pipe_buf[g_cap_pipe_n], d, (size_t)l);
+    g_cap_pipe_len[g_cap_pipe_n] = (size_t)l;
+  }
+  g_cap_pipe_n++;
+  return mock_mk(3);
+}
+
+static int mock_pipelines_capture(int64_t dev, const void *descs, int64_t len, int64_t *out, int64_t cap,
+                                  int32_t *failed_index, char **err) {
+  (void)dev;
+  (void)failed_index;
+  (void)err;
+  const uint8_t *p = (const uint8_t *)descs;
+  size_t pos = 0;
+  int32_t cnt = 0;
+  CHECK(mb_gpu3d_read_i32(p, (size_t)len, &pos, &cnt));
+  CHECK(cap >= cnt);
+  for (int32_t i = 0; i < cnt; i++) {
+    int32_t dlen = 0;
+    CHECK(mb_gpu3d_read_i32(p, (size_t)len, &pos, &dlen));
+    CHECK(dlen > 0 && (size_t)dlen <= (size_t)len - pos);
+    if (g_cap_pipe_n < 4) {
+      CHECK((size_t)dlen <= sizeof(g_cap_pipe_buf[0]));
+      memcpy(g_cap_pipe_buf[g_cap_pipe_n], p + pos, (size_t)dlen);
+      g_cap_pipe_len[g_cap_pipe_n] = (size_t)dlen;
+    }
+    g_cap_pipe_n++;
+    pos += (size_t)dlen;
+    out[i] = mock_mk(3);
+  }
+  CHECK(pos == (size_t)len);
+  return cnt;
+}
+
+static void w_full_pipe_v01(wbuf_t *pd, int32_t color_fmt, int32_t n_attrs) {
+  pd->n = 0;
+  w_str(pd, "vs_glsl");
+  w_str(pd, "fs_glsl");
+  w_str(pd, "msl_src");
+  w_str(pd, "vs_m");
+  w_str(pd, "fs_m");
+  w_i32(pd, 0); // n_ub
+  w_i32(pd, 0); // n_tb
+  w_i32(pd, 12); // stride
+  w_i32(pd, n_attrs);
+  for (int32_t a = 0; a < n_attrs; a++) {
+    w_i32(pd, a);
+    w_i32(pd, 2); // Float32x3
+    w_i32(pd, a * 12);
+  }
+  w_i32(pd, color_fmt);
+  for (int i = 0; i < 15; i++) w_i32(pd, 0); // remaining 15 v0.1 ints (64 bytes total from color_format)
+}
+
+static void w_pipe_v02(wbuf_t *pd, int32_t poly_on, int32_t n_streams, int32_t step_mode, int32_t n_attrs,
+                       int32_t stream_idx) {
+  w_i32(pd, poly_on);
+  w_f32(pd, 0.0f);
+  w_f32(pd, 0.0f);
+  w_i32(pd, n_streams);
+  for (int32_t s = 0; s < n_streams; s++) {
+    w_i32(pd, 12);
+    w_i32(pd, step_mode);
+  }
+  for (int32_t a = 0; a < n_attrs; a++) w_i32(pd, stream_idx);
+}
+
+static void w_pipe_v04(wbuf_t *pd, const char *src, const char *vs, const char *fs) {
+  w_str(pd, src);
+  w_str(pd, vs);
+  w_str(pd, fs);
+}
+
+static void w_pipe_v05(wbuf_t *pd, const char *src, const char *vs, const char *fs) {
+  w_str(pd, src);
+  w_str(pd, vs);
+  w_str(pd, fs);
+}
+
+static void test_pipeline_v05_wgsl_strip(void) {
+  mock_reset_state();
+  int dummy_dev = 1;
+  int32_t base = 12582912;
+
+  mb_gpu3d_host_api api = MOCK_API;
+  api.pipeline_new = mock_pipe_capture;
+  api.pipelines_new = mock_pipelines_capture;
+
+  mb_gpu3d_exec ex = {0};
+  CHECK(mb_gpu3d_exec_init(&ex, &api, MB_GPU3D_HOST_METAL, &dummy_dev, NULL, MB_GPU3D_FMT_BGRA8_UNORM, base));
+
+  // Build v0.1+v0.2+v0.4+v0.5 (with non-empty HLSL)
+  wbuf_t p_v04 = {0};
+  w_full_pipe_v01(&p_v04, MB_GPU3D_FMT_RGBA8_UNORM, 1);
+  w_pipe_v02(&p_v04, 0, 1, 0, 1, 0);
+  w_pipe_v04(&p_v04, "hlsl_code", "vs_h", "ps_h");
+
+  wbuf_t p_v05 = p_v04;
+  w_pipe_v05(&p_v05, "wgsl_code", "vs_w", "fs_w");
+
+  // Single create strips v0.5 cleanly and patches RGBA8 -> BGRA8.
+  g_cap_pipe_n = 0;
+  CHECK(mb_gpu3d_exec_pipeline_create(&ex, 1, p_v05.b, (int64_t)p_v05.n));
+  CHECK(g_cap_pipe_n == 1 && g_cap_pipe_len[0] == p_v04.n);
+  size_t cf_off = 0;
+  CHECK(mb_gpu3d_find_pipeline_color_fmt_offset(g_cap_pipe_buf[0], g_cap_pipe_len[0], &cf_off));
+  int32_t got_fmt = -1;
+  memcpy(&got_fmt, g_cap_pipe_buf[0] + cf_off, 4);
+  CHECK(got_fmt == MB_GPU3D_FMT_BGRA8_UNORM);
+  // Every byte except patched color_format must match p_v04 verbatim.
+  for (size_t i = 0; i < p_v04.n; i++) {
+    if (i >= cf_off && i < cf_off + 4) continue;
+    CHECK(g_cap_pipe_buf[0][i] == p_v04.b[i]);
+  }
+
+  // Empty v0.4 + v0.5 also strips cleanly to exact v0.4 boundary.
+  wbuf_t p_empty_v04 = {0};
+  w_full_pipe_v01(&p_empty_v04, MB_GPU3D_FMT_RGBA16_FLOAT, 1);
+  w_pipe_v02(&p_empty_v04, 1, 1, 0, 1, 0);
+  w_pipe_v04(&p_empty_v04, "", "", "");
+  wbuf_t p_wgsl_only = p_empty_v04;
+  w_pipe_v05(&p_wgsl_only, "@vertex fn vs_w(){}", "vs_w", "fs_w");
+  g_cap_pipe_n = 0;
+  CHECK(mb_gpu3d_exec_pipeline_create(&ex, 2, p_wgsl_only.b, (int64_t)p_wgsl_only.n));
+  CHECK(g_cap_pipe_n == 1 && g_cap_pipe_len[0] == p_empty_v04.n);
+  CHECK(memcmp(g_cap_pipe_buf[0], p_empty_v04.b, p_empty_v04.n) == 0);
+
+  // Truncated v0.5, missing string, negative length, trailing byte after v0.5 -> rejected BEFORE pipeline_new.
+  g_cap_pipe_n = 0;
+  CHECK(!mb_gpu3d_exec_pipeline_create(&ex, 3, p_v05.b, (int64_t)p_v05.n - 1));
+  CHECK(!mb_gpu3d_exec_pipeline_create(&ex, 3, p_v05.b, (int64_t)(p_v04.n + 4)));
+  {
+    wbuf_t p_trail = p_v05;
+    p_trail.b[p_trail.n++] = 0xAB;
+    CHECK(!mb_gpu3d_exec_pipeline_create(&ex, 3, p_trail.b, (int64_t)p_trail.n));
+  }
+  {
+    wbuf_t p_neg = p_v04;
+    w_i32(&p_neg, -1);
+    w_str(&p_neg, "vs_w");
+    w_str(&p_neg, "fs_w");
+    CHECK(!mb_gpu3d_exec_pipeline_create(&ex, 3, p_neg.b, (int64_t)p_neg.n));
+  }
+  // Truncated v0.4 and invalid v0.2 -> rejected BEFORE pipeline_new.
+  CHECK(!mb_gpu3d_exec_pipeline_create(&ex, 3, p_v04.b, (int64_t)p_v04.n - 1));
+  {
+    wbuf_t p_bad_v02 = {0};
+    w_full_pipe_v01(&p_bad_v02, MB_GPU3D_FMT_RGBA8_UNORM, 1);
+    w_pipe_v02(&p_bad_v02, 2, 1, 0, 1, 0); // poly_on = 2 invalid
+    CHECK(!mb_gpu3d_exec_pipeline_create(&ex, 3, p_bad_v02.b, (int64_t)p_bad_v02.n));
+  }
+  {
+    wbuf_t p_bad_st = {0};
+    w_full_pipe_v01(&p_bad_st, MB_GPU3D_FMT_RGBA8_UNORM, 1);
+    w_pipe_v02(&p_bad_st, 0, 0, 0, 1, 0); // n_streams = 0 invalid
+    CHECK(!mb_gpu3d_exec_pipeline_create(&ex, 3, p_bad_st.b, (int64_t)p_bad_st.n));
+  }
+  {
+    wbuf_t p_bad_idx = {0};
+    w_full_pipe_v01(&p_bad_idx, MB_GPU3D_FMT_RGBA8_UNORM, 1);
+    w_pipe_v02(&p_bad_idx, 0, 1, 0, 1, 1); // stream_idx out of range
+    CHECK(!mb_gpu3d_exec_pipeline_create(&ex, 3, p_bad_idx.b, (int64_t)p_bad_idx.n));
+  }
+  CHECK(g_cap_pipe_n == 0);
+
+  // Batch create: mixed v0.4 + v0.5 entries (pipelines_new path) strips only v0.5 and patches BGRA8.
+  wbuf_t descs[2] = {p_v04, p_v05};
+  wbuf_t frame = {0};
+  w_pipe_batch_frame(&frame, descs, 2);
+  int32_t ids[2] = {10, 11};
+  g_cap_pipe_n = 0;
+  CHECK(mb_gpu3d_exec_pipelines_create_batch(&ex, ids, 2, frame.b, (int64_t)frame.n));
+  CHECK(g_cap_pipe_n == 2 && g_cap_pipe_len[0] == p_v04.n && g_cap_pipe_len[1] == p_v04.n);
+  CHECK(memcmp(g_cap_pipe_buf[0], g_cap_pipe_buf[1], p_v04.n) == 0);
+  int32_t bfmt = -1;
+  memcpy(&bfmt, g_cap_pipe_buf[1] + cf_off, 4);
+  CHECK(bfmt == MB_GPU3D_FMT_BGRA8_UNORM);
+
+  // Batch with one truncated v0.5 rejects entire batch before calling backend.
+  wbuf_t bad_v05 = p_v05;
+  bad_v05.n -= 1;
+  wbuf_t bad_descs[2] = {p_v04, bad_v05};
+  w_pipe_batch_frame(&frame, bad_descs, 2);
+  int32_t bad_ids[2] = {10, 12};
+  int64_t keep_p10 = mb_gpu3d_map_get(&ex.pipelines, 10);
+  g_cap_pipe_n = 0;
+  CHECK(!mb_gpu3d_exec_pipelines_create_batch(&ex, bad_ids, 2, frame.b, (int64_t)frame.n));
+  CHECK(g_cap_pipe_n == 0 && mb_gpu3d_map_get(&ex.pipelines, 10) == keep_p10 &&
+        mb_gpu3d_map_get(&ex.pipelines, 12) == 0);
+
+  // Batch fallback path (`pipelines_new == NULL`) also strips v0.5 cleanly.
+  mb_gpu3d_exec_reset(&ex);
+  api.pipelines_new = NULL;
+  CHECK(mb_gpu3d_exec_init(&ex, &api, MB_GPU3D_HOST_METAL, &dummy_dev, NULL, MB_GPU3D_FMT_BGRA8_UNORM, base));
+  w_pipe_batch_frame(&frame, descs, 2);
+  g_cap_pipe_n = 0;
+  CHECK(mb_gpu3d_exec_pipelines_create_batch(&ex, ids, 2, frame.b, (int64_t)frame.n));
+  CHECK(g_cap_pipe_n == 2 && g_cap_pipe_len[0] == p_v04.n && g_cap_pipe_len[1] == p_v04.n);
+  CHECK(memcmp(g_cap_pipe_buf[0], g_cap_pipe_buf[1], p_v04.n) == 0);
+
+  mb_gpu3d_exec_reset(&ex);
+  for (int k = 1; k <= 5; k++) {
+    CHECK(g_live[k] == 0 && g_created[k] == g_destroyed[k]);
+  }
+  printf("gpu3d_exec_test: pipeline_v05_wgsl_strip OK\n");
+}
+
 int main(void) {
   test_hashmap_tombstones();
   test_pipeline_rgba8_bgra8_patch();
@@ -2452,6 +2668,7 @@ int main(void) {
   test_snapshot_deferred_restore();
   test_pass_scan_limit_edges();
   test_depth_sample_and_batch_pipelines();
+  test_pipeline_v05_wgsl_strip();
   double fuzz_secs = 10.0;
   const char *env = getenv("GPU3D_FUZZ_SECS");
   if (env && env[0]) fuzz_secs = atof(env);

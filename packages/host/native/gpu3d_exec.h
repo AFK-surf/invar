@@ -568,9 +568,10 @@ static inline void mb_gpu3d_exec_sampler_destroy(mb_gpu3d_exec *ex, int32_t id) 
   if (h > 0) ex->api->sampler_destroy(ex->dev, h);
 }
 
-// Finds the byte offset of `color_format` in a serialized `PipelineDesc` (`pion_gpu_host.h` §1).
-// Returns 1 on success and writes the offset into `*out_off`, or 0 if malformed.
-static inline int mb_gpu3d_find_pipeline_color_fmt_offset(const uint8_t *p, size_t len, size_t *out_off) {
+// Finds the byte offset of `color_format` and attribute count in a serialized `PipelineDesc` (`pion_gpu_host.h` §1).
+// Returns 1 on success and writes into `*out_off` / `*out_n_attrs` (if non-NULL), or 0 if malformed.
+static inline int mb_gpu3d_find_pipeline_color_fmt_and_attrs(const uint8_t *p, size_t len, size_t *out_off,
+                                                             int32_t *out_n_attrs) {
   size_t pos = 0;
   // 5 strings: glsl_vertex, glsl_fragment, msl_source, msl_vertex_entry, msl_fragment_entry
   for (int i = 0; i < 5; i++) {
@@ -598,24 +599,79 @@ static inline int mb_gpu3d_find_pipeline_color_fmt_offset(const uint8_t *p, size
   pos += attr_bytes;
   if (pos + 4u > len) return 0;
   *out_off = pos;
+  if (out_n_attrs) *out_n_attrs = n_attrs;
+  return 1;
+}
+
+static inline int mb_gpu3d_find_pipeline_color_fmt_offset(const uint8_t *p, size_t len, size_t *out_off) {
+  return mb_gpu3d_find_pipeline_color_fmt_and_attrs(p, len, out_off, NULL);
+}
+
+// Validates and strips an optional v0.5 WGSL tail (`wgsl_src`, `wgsl_vs`, `wgsl_fs`) appended
+// after the v0.2 and v0.4 HLSL tails in a serialized `PipelineDesc`.
+// Native `pion_gpu.c` strictly requires `r.pos == r.len` right after v0.4.
+// Returns 1 and writes the stripped byte length (`<= len`) to `*out_len`, or 0 on malformed /
+// truncated v0.2/v0.4/v0.5 tails or unexpected trailing bytes after v0.5.
+static inline int mb_gpu3d_strip_pipeline_v05(const uint8_t *p, size_t len, size_t *out_len) {
+  size_t cf_off = 0;
+  int32_t n_attrs = 0;
+  *out_len = len;
+  if (!mb_gpu3d_find_pipeline_color_fmt_and_attrs(p, len, &cf_off, &n_attrs)) return 1;
+  // v0.1 ends 64 bytes (16 i32s) after `color_format`.
+  if (len - cf_off <= 64u) return 1;
+  size_t pos = cf_off + 64u;
+  // v0.2 extension: polygon_offset_enabled, factor, units, n_streams, streams, attr_stream_idx
+  int32_t poly_on = 0, factor_bits = 0, units_bits = 0, n_streams = 0;
+  if (!mb_gpu3d_read_i32(p, len, &pos, &poly_on) || !mb_gpu3d_read_i32(p, len, &pos, &factor_bits) ||
+      !mb_gpu3d_read_i32(p, len, &pos, &units_bits) || !mb_gpu3d_read_i32(p, len, &pos, &n_streams)) {
+    return 0;
+  }
+  if (poly_on != 0 && poly_on != 1) return 0;
+  if (n_streams < 1 || n_streams > MB_GPU3D_MAX_VERTEX_BUFFERS) return 0;
+  for (int32_t s = 0; s < n_streams; s++) {
+    int32_t st_stride = 0, step_mode = 0;
+    if (!mb_gpu3d_read_i32(p, len, &pos, &st_stride) || !mb_gpu3d_read_i32(p, len, &pos, &step_mode)) return 0;
+    if (st_stride < 0 || (step_mode != 0 && step_mode != 1)) return 0;
+  }
+  for (int32_t a = 0; a < n_attrs; a++) {
+    int32_t st_idx = 0;
+    if (!mb_gpu3d_read_i32(p, len, &pos, &st_idx)) return 0;
+    if (st_idx < 0 || st_idx >= n_streams) return 0;
+  }
+  if (pos == len) return 1;
+  // v0.4 HLSL tail: hlsl_src, hlsl_vs, hlsl_fs
+  for (int i = 0; i < 3; i++) {
+    if (!mb_gpu3d_skip_str(p, len, &pos)) return 0;
+  }
+  size_t v04_end = pos;
+  if (v04_end == len) return 1;
+  // v0.5 WGSL tail: wgsl_src, wgsl_vs, wgsl_fs (must end cleanly at `len`).
+  for (int i = 0; i < 3; i++) {
+    if (!mb_gpu3d_skip_str(p, len, &pos)) return 0;
+  }
+  if (pos != len) return 0;
+  *out_len = v04_end;
   return 1;
 }
 
 static inline int mb_gpu3d_exec_pipeline_create(mb_gpu3d_exec *ex, int32_t id, const void *desc, int64_t len) {
   if (!ex || !ex->api || ex->dev <= 0 || id <= 0 || !desc || len <= 0) return 0;
   const uint8_t *src = (const uint8_t *)desc;
+  size_t pass_len = (size_t)len;
+  if (!mb_gpu3d_strip_pipeline_v05(src, (size_t)len, &pass_len)) return 0;
+
   uint8_t *patched = NULL;
   const void *to_pass = desc;
 
   if (ex->target_8bit_fmt == MB_GPU3D_FMT_BGRA8_UNORM) {
     size_t off = 0;
-    if (mb_gpu3d_find_pipeline_color_fmt_offset(src, (size_t)len, &off)) {
+    if (mb_gpu3d_find_pipeline_color_fmt_offset(src, pass_len, &off)) {
       size_t tmp_pos = off;
       int32_t fmt = -1;
-      if (mb_gpu3d_read_i32(src, (size_t)len, &tmp_pos, &fmt) && fmt == MB_GPU3D_FMT_RGBA8_UNORM) {
-        patched = (uint8_t *)malloc((size_t)len);
+      if (mb_gpu3d_read_i32(src, pass_len, &tmp_pos, &fmt) && fmt == MB_GPU3D_FMT_RGBA8_UNORM) {
+        patched = (uint8_t *)malloc(pass_len);
         if (!patched) return 0;
-        memcpy(patched, src, (size_t)len);
+        memcpy(patched, src, pass_len);
         uint32_t bgra = (uint32_t)MB_GPU3D_FMT_BGRA8_UNORM;
         patched[off + 0u] = (uint8_t)(bgra & 0xFFu);
         patched[off + 1u] = (uint8_t)((bgra >> 8) & 0xFFu);
@@ -627,7 +683,7 @@ static inline int mb_gpu3d_exec_pipeline_create(mb_gpu3d_exec *ex, int32_t id, c
   }
 
   char *err = NULL;
-  int64_t h = ex->api->pipeline_new(ex->dev, to_pass, len, &err);
+  int64_t h = ex->api->pipeline_new(ex->dev, to_pass, (int64_t)pass_len, &err);
   free(patched);
   if (err && ex->api->free_fn) ex->api->free_fn(err);
   if (h <= 0) return 0;
@@ -663,39 +719,95 @@ static inline int mb_gpu3d_exec_pipelines_create_batch(mb_gpu3d_exec *ex, const 
 
   size_t offs[MB_GPU3D_MAX_BATCH_PIPELINES];
   size_t dlens[MB_GPU3D_MAX_BATCH_PIPELINES];
+  size_t stripped_dlens[MB_GPU3D_MAX_BATCH_PIPELINES];
+  int any_stripped = 0;
+  size_t new_flen = 4u;
   for (int32_t i = 0; i < count; i++) {
     int32_t dlen = 0;
     if (!mb_gpu3d_read_i32(in, flen, &pos, &dlen) || dlen <= 0 || (size_t)dlen > flen - pos) return 0;
     offs[i] = pos;
     dlens[i] = (size_t)dlen;
     pos += (size_t)dlen;
+    size_t slen = dlens[i];
+    if (!mb_gpu3d_strip_pipeline_v05(in + offs[i], dlens[i], &slen)) return 0;
+    stripped_dlens[i] = slen;
+    if (slen != dlens[i]) any_stripped = 1;
+    new_flen += 4u + slen;
   }
   if (pos != flen) return 0;
 
+  size_t use_offs[MB_GPU3D_MAX_BATCH_PIPELINES];
+  size_t use_dlens[MB_GPU3D_MAX_BATCH_PIPELINES];
   uint8_t *patched = NULL;
   const void *to_pass = descs_frame;
-  if (ex->target_8bit_fmt == MB_GPU3D_FMT_BGRA8_UNORM) {
+  size_t pass_flen = flen;
+  if (any_stripped) {
+    patched = (uint8_t *)malloc(new_flen);
+    if (!patched) return 0;
+    uint32_t cnt_u = (uint32_t)count;
+    patched[0] = (uint8_t)(cnt_u & 0xFFu);
+    patched[1] = (uint8_t)((cnt_u >> 8) & 0xFFu);
+    patched[2] = (uint8_t)((cnt_u >> 16) & 0xFFu);
+    patched[3] = (uint8_t)((cnt_u >> 24) & 0xFFu);
+    size_t wpos = 4u;
     for (int32_t i = 0; i < count; i++) {
-      size_t off = 0;
-      if (mb_gpu3d_find_pipeline_color_fmt_offset(in + offs[i], dlens[i], &off)) {
-        size_t tmp_pos = off;
-        int32_t fmt = -1;
-        if (mb_gpu3d_read_i32(in + offs[i], dlens[i], &tmp_pos, &fmt) && fmt == MB_GPU3D_FMT_RGBA8_UNORM) {
-          if (!patched) {
-            patched = (uint8_t *)malloc(flen);
-            if (!patched) return 0;
-            memcpy(patched, in, flen);
+      uint32_t sl_u = (uint32_t)stripped_dlens[i];
+      patched[wpos + 0u] = (uint8_t)(sl_u & 0xFFu);
+      patched[wpos + 1u] = (uint8_t)((sl_u >> 8) & 0xFFu);
+      patched[wpos + 2u] = (uint8_t)((sl_u >> 16) & 0xFFu);
+      patched[wpos + 3u] = (uint8_t)((sl_u >> 24) & 0xFFu);
+      wpos += 4u;
+      memcpy(patched + wpos, in + offs[i], stripped_dlens[i]);
+      use_offs[i] = wpos;
+      use_dlens[i] = stripped_dlens[i];
+      if (ex->target_8bit_fmt == MB_GPU3D_FMT_BGRA8_UNORM) {
+        size_t off = 0;
+        if (mb_gpu3d_find_pipeline_color_fmt_offset(patched + wpos, stripped_dlens[i], &off)) {
+          size_t tmp_pos = off;
+          int32_t fmt = -1;
+          if (mb_gpu3d_read_i32(patched + wpos, stripped_dlens[i], &tmp_pos, &fmt) &&
+              fmt == MB_GPU3D_FMT_RGBA8_UNORM) {
+            uint32_t bgra = (uint32_t)MB_GPU3D_FMT_BGRA8_UNORM;
+            size_t abs_off = wpos + off;
+            patched[abs_off + 0u] = (uint8_t)(bgra & 0xFFu);
+            patched[abs_off + 1u] = (uint8_t)((bgra >> 8) & 0xFFu);
+            patched[abs_off + 2u] = (uint8_t)((bgra >> 16) & 0xFFu);
+            patched[abs_off + 3u] = (uint8_t)((bgra >> 24) & 0xFFu);
           }
-          uint32_t bgra = (uint32_t)MB_GPU3D_FMT_BGRA8_UNORM;
-          size_t abs_off = offs[i] + off;
-          patched[abs_off + 0u] = (uint8_t)(bgra & 0xFFu);
-          patched[abs_off + 1u] = (uint8_t)((bgra >> 8) & 0xFFu);
-          patched[abs_off + 2u] = (uint8_t)((bgra >> 16) & 0xFFu);
-          patched[abs_off + 3u] = (uint8_t)((bgra >> 24) & 0xFFu);
         }
       }
+      wpos += stripped_dlens[i];
     }
-    if (patched) to_pass = patched;
+    to_pass = patched;
+    pass_flen = new_flen;
+  } else {
+    for (int32_t i = 0; i < count; i++) {
+      use_offs[i] = offs[i];
+      use_dlens[i] = dlens[i];
+    }
+    if (ex->target_8bit_fmt == MB_GPU3D_FMT_BGRA8_UNORM) {
+      for (int32_t i = 0; i < count; i++) {
+        size_t off = 0;
+        if (mb_gpu3d_find_pipeline_color_fmt_offset(in + offs[i], dlens[i], &off)) {
+          size_t tmp_pos = off;
+          int32_t fmt = -1;
+          if (mb_gpu3d_read_i32(in + offs[i], dlens[i], &tmp_pos, &fmt) && fmt == MB_GPU3D_FMT_RGBA8_UNORM) {
+            if (!patched) {
+              patched = (uint8_t *)malloc(flen);
+              if (!patched) return 0;
+              memcpy(patched, in, flen);
+            }
+            uint32_t bgra = (uint32_t)MB_GPU3D_FMT_BGRA8_UNORM;
+            size_t abs_off = offs[i] + off;
+            patched[abs_off + 0u] = (uint8_t)(bgra & 0xFFu);
+            patched[abs_off + 1u] = (uint8_t)((bgra >> 8) & 0xFFu);
+            patched[abs_off + 2u] = (uint8_t)((bgra >> 16) & 0xFFu);
+            patched[abs_off + 3u] = (uint8_t)((bgra >> 24) & 0xFFu);
+          }
+        }
+      }
+      if (patched) to_pass = patched;
+    }
   }
 
   int64_t out_handles[MB_GPU3D_MAX_BATCH_PIPELINES];
@@ -704,7 +816,8 @@ static inline int mb_gpu3d_exec_pipelines_create_batch(mb_gpu3d_exec *ex, const 
   if (ex->api->pipelines_new != NULL) {
     int32_t failed_idx = -1;
     char *err = NULL;
-    int rc = ex->api->pipelines_new(ex->dev, to_pass, frame_len, out_handles, (int64_t)count, &failed_idx, &err);
+    int rc = ex->api->pipelines_new(ex->dev, to_pass, (int64_t)pass_flen, out_handles, (int64_t)count, &failed_idx,
+                                    &err);
     free(patched);
     patched = NULL;
     if (err && ex->api->free_fn) ex->api->free_fn(err);
@@ -721,7 +834,7 @@ static inline int mb_gpu3d_exec_pipelines_create_batch(mb_gpu3d_exec *ex, const 
     const uint8_t *base = (const uint8_t *)to_pass;
     for (int32_t i = 0; i < count; i++) {
       char *err = NULL;
-      int64_t h = ex->api->pipeline_new(ex->dev, base + offs[i], (int64_t)dlens[i], &err);
+      int64_t h = ex->api->pipeline_new(ex->dev, base + use_offs[i], (int64_t)use_dlens[i], &err);
       if (err && ex->api->free_fn) ex->api->free_fn(err);
       if (h <= 0) {
         for (int32_t j = 0; j < i; j++) ex->api->pipeline_destroy(ex->dev, out_handles[j]);

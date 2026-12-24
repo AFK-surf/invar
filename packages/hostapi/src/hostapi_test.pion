@@ -3349,6 +3349,7 @@ test "gpu3d_depth_constants_and_batch_pipeline_hooks" {
   ha_assert(!gpu3d_pipelines_create([], empty_frame), "missing batch hook returns false")
 
   let batch_calls : Array[(Int, Int)] = []
+  let group_calls : Array[Int] = []
   set_gpu3d_hooks(
     fn() { gpu3d_cap_supported | gpu3d_cap_depth_sample },
     fn(_, _, _) { true },
@@ -3364,6 +3365,7 @@ test "gpu3d_depth_constants_and_batch_pipeline_hooks" {
       batch_calls.push((ids.length(), blob.length()))
       true
     }),
+    batch_group_set=Some(fn(gid) { group_calls.push(gid) }),
   )
   ha_assert(gpu3d_has_pipelines_create(), "installed pipelines_create must report present")
   let frame1 = Bytes::new(9)
@@ -3373,17 +3375,26 @@ test "gpu3d_depth_constants_and_batch_pipeline_hooks" {
   ha_assert(!gpu3d_pipelines_create([1, 2], frame1), "header count mismatch rejected")
   ha_assert(!gpu3d_pipelines_create([1], Bytes::new(2)), "short frame rejected")
   ha_assert(batch_calls.length() == 0, "invalid calls never invoke batch hook")
+  gpu3d_batch_group_set(42)
   ha_assert(gpu3d_pipelines_create([1], frame1), "valid framed batch forwarded")
+  gpu3d_batch_group_set(0)
   ha_assert(batch_calls.length() == 1 && batch_calls[0] == (1, 9), "batch args match")
+  ha_assert(group_calls.length() == 2 && group_calls[0] == 42 && group_calls[1] == 0, "batch group calls forwarded")
 
   save_gpu3d_hooks()
   set_host_ext(HostExt::noop())
   ha_assert(!gpu3d_has_pipelines_create(), "set_host_ext resets batch hook")
+  gpu3d_batch_group_set(99)
+  ha_assert(group_calls.length() == 2, "set_host_ext resets batch_group_set hook")
   restore_gpu3d_hooks()
   ha_assert(gpu3d_has_pipelines_create(), "restore_gpu3d_hooks restores batch hook")
   ha_assert(gpu3d_pipelines_create([2], frame1), "restored batch hook works")
+  gpu3d_batch_group_set(7)
+  ha_assert(group_calls.length() == 3 && group_calls[2] == 7, "restored batch_group_set works")
   reset_gpu3d_hooks()
   ha_assert(!gpu3d_has_pipelines_create(), "reset_gpu3d_hooks clears batch hook")
+  gpu3d_batch_group_set(8)
+  ha_assert(group_calls.length() == 3, "reset_gpu3d_hooks clears batch_group_set hook")
 
   restore_gpu3d_hooks()
   set_host_ext(prev)
