@@ -10,8 +10,8 @@ kinds, none silent:
 An entry that reaches the first window and is not in the table, or one in the table that no longer does, fails the
 check: a new entry is classed before it lands. A `refuse` entry must reach first_refused. --table prints the table
 (Markdown); --self-test checks the scan itself sees a window slot asked by id or taken by its address, a head over several
-lines, the handle asked of the host, a body with a brace in a string, and keeps a static function of one file apart
-from another file's of the same name.
+lines, the handle asked of the host, a body with a brace in a string, and keeps a static function of one file, or of the
+files compiled as one with it, apart from another file's of the same name.
 
 Not seen: an entry that reaches the window only through a function pointer it is handed or a thread it starts (the
 call graph is read from the source by name). Such an entry is classed by hand.
@@ -209,9 +209,32 @@ def functions(paths=None):
     return funcs
 
 
+def units(rels):
+    """For each file, the files compiled as one with it: a source and what it includes, a header with every source that
+    includes it (and what those include)."""
+    names = {os.path.basename(r): r for r in rels}
+    includes = {}
+    for r in rels:
+        s = open(os.path.join(ROOT, r), encoding="utf-8", errors="replace").read()
+        includes[r] = {names[n] for n in re.findall(r'^\s*#\s*include\s+"(?:[^"\n]*/)?([^"/\n]+)"', s, re.M) if n in names}
+    out = {r: {r} for r in rels}
+    for r in rels:
+        if r.endswith(".h"):
+            continue
+        unit, todo = {r}, [r]
+        while todo:
+            for i in includes[todo.pop()] - unit:
+                unit.add(i)
+                todo.append(i)
+        for i in unit:
+            out[i] |= unit
+    return out
+
+
 def resolve(funcs):
-    """Each function's callees: a name called resolved to its own file's function of that name where there is one,
-    else to every function of that name (one not static, shared by the files included together)."""
+    """Each function's callees: a name called resolved to its own file's function of that name where there is one, else
+    to those of the files compiled as one with it, else to every function of that name."""
+    unit = units({rel for rel, _ in funcs})
     by_name = {}
     for key in funcs:
         by_name.setdefault(key[1], []).append(key)
@@ -221,7 +244,8 @@ def resolve(funcs):
         for c in set(re.findall(r"\b([A-Za-z_]\w*)\s*\(", body)):
             keys = by_name.get(c, [])
             same = [k for k in keys if k[0] == rel]
-            for k in (same or keys):
+            near = [k for k in keys if k[0] in unit[rel]]
+            for k in (same or near or keys):
                 if k != key:
                     out.add(k)
         calls[key] = out
@@ -267,7 +291,11 @@ def self_test():
         "asked of the host": "void mb_host_asked(void) {\n  void *h = mb_app_hwnd_of(0);\n  (void)h;\n}\n",
         "a static of its own": "static int helper(void) { return 0; }\nvoid mb_host_own(void) { helper(); }\n",
     }
-    other = "static int helper(void) { return hwnd != 0; }\n"
+    other = "static int helper(void) { return hwnd != 0; }\nstatic int shared(void) { return hwnd != 0; }\n"
+    # (a source with two headers: one calls the other's function, no other source's of that name, and what it reaches)
+    split = {"win_c.c": '#include "win_c1.h"\n#include "win_c2.h"\nstatic void main_c(void) { }\n',
+             "win_c1.h": "static int shared(void) { return 0; }\nstatic int shows(void) { return hwnd != 0; }\n",
+             "win_c2.h": "void mb_host_apart(void) { shared(); }\nvoid mb_host_across(void) { shows(); }\n"}
     with tempfile.TemporaryDirectory() as d:
         a = os.path.join(d, "win_a.c")
         b = os.path.join(d, "win_b.c")
@@ -275,9 +303,13 @@ def self_test():
             f.write("".join(cases.values()))
         with open(b, "w") as f:
             f.write(other)
-        found = scan([a, b])
-    want = ("mb_host_by_id", "mb_host_wrapped", "mb_host_asked", "mb_host_alias", "mb_host_braced")
-    ok = all(n in found for n in want) and "mb_host_own" not in found
+        for n, text in split.items():
+            with open(os.path.join(d, n), "w") as f:
+                f.write(text)
+        found = scan([a, b] + [os.path.join(d, n) for n in split])
+    want = ("mb_host_by_id", "mb_host_wrapped", "mb_host_asked", "mb_host_alias", "mb_host_braced",
+            "mb_host_across")
+    ok = all(n in found for n in want) and "mb_host_own" not in found and "mb_host_apart" not in found
     print("self-test: " + ("ok" if ok else "FAILED: " + ", ".join(sorted(found))), file=sys.stderr)
     return 0 if ok else 1
 

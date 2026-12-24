@@ -77,12 +77,12 @@
       "why": "default site name for apps that never call set_site_name: the web views' origin (page./preview.<name>.invalid, <name>-preview:) keys their stored cookies, localStorage and IndexedDB"
     },
     {
-      "file": "packages/host/native/win_views.cpp",
+      "file": "packages/host/native/win_web_base.h",
       "text": "// A site's own host (Android's Site.HOST) and a page's: of the app's site name (@hostapi.set_site_name, \"mbui\" till it",
       "why": "default site name for apps that never call set_site_name: the web views' origin (page./preview.<name>.invalid, <name>-preview:) keys their stored cookies, localStorage and IndexedDB"
     },
     {
-      "file": "packages/host/native/win_views.cpp",
+      "file": "packages/host/native/win_web_base.h",
       "text": "static std::wstring site_host = L\"https://preview.mbui.invalid\", page_host = L\"https://page.mbui.invalid\";",
       "why": "default site name for apps that never call set_site_name: the web views' origin (page./preview.<name>.invalid, <name>-preview:) keys their stored cookies, localStorage and IndexedDB"
     },
