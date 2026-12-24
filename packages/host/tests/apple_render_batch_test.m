@@ -5139,6 +5139,8 @@ static void test_gpu3d_set_api_and_slot_invalidation(void) {
   GlassSlot saved_slot = slots[0];
   int saved_kept = kept_ok;
   int saved_shown = shown_ok;
+  int saved_shown1 = render_wins[1].win_shown_ok;
+  render_wins[1].win_shown_ok = 1;
   slots[0].valid = 1;
   slots[0].under = under_inst;
   slots[0].picked = 1;
@@ -5160,9 +5162,12 @@ static void test_gpu3d_set_api_and_slot_invalidation(void) {
             slots[0].valid, kept_ok, shown_ok, (void *)rw);
     failed++;
   }
+  // (the windows share the layers: another one's frame of the same numbers is not the one it shows either)
+  CHECK(render_wins[1].win_shown_ok == 0);
   slots[0] = saved_slot;
   kept_ok = saved_kept;
   shown_ok = saved_shown;
+  render_wins[1].win_shown_ok = saved_shown1;
   mb_host_layer_destroy(test_lid);
 
   // NULL uninstall clears native tables and allows installing api_b cleanly.
@@ -5340,6 +5345,108 @@ static void test_present_busy_of(CAMetalLayer *layer, CAMetalLayer *layer2) {
   if (failed == f0) printf("apple_render_batch_test: present_busy_of ok\n");
 }
 
+// A layer two windows show, written while window 0 is the one drawn: window 1's next frame, its numbers the same as
+// before and only the layer's box said to differ, is drawn, not let go of as the one shown, and what its canvas then
+// holds is the same bytes as the frame drawn whole. With nothing written, that frame is still let go of.
+static void layer_two_frame(Scene *s, int lid, double y) {
+  s->n = 0;
+  add(s, 0, 0, s->W, s->H, 0, 0.95, 0.95, 0.96, 0);
+  for (int i = 0; i < 12; i++) add(s, 10, 6 + i * 24, 160, 18, 0, 0.2 + 0.05 * i, 0.5, 0.8, 0)[4] = 6;
+  enc_image(s, 200, y, 60, 40, MB_LAYER_TEX + lid);
+}
+
+static int layer_two_show(int wid, const Scene *s, double y) {
+  mb_render_use(wid);
+  mb_host_render_dirty(200, y, 60, 40);
+  return mb_render_present_receipt(s->d, s->n, 1, 1, 1, 0);
+}
+
+static void test_layer_write_two_windows(CAMetalLayer *layer, CAMetalLayer *layer2) {
+  int f0 = failed;
+  enum { LID = 4000101, PW = 120, PH = 80 };
+  static uint8_t rgba[PW * PH * 4];
+  static const char *const name[] = {"upload", "render", "shader", "mesh", "destroy"};
+  CHECK(mb_host_shader_create(4000101, "float4 invar_frag(float2 uv) { return float4(uv.x, 0.1, uv.y, 1.0); }", NULL,
+                              NULL) == 1);
+  Scene s[2] = {{.W = 400, .H = 300}, {.W = 400, .H = 300}};
+  for (int i = 0; i < 2; i++) {
+    mb_render_use(i);
+    mb_render_init(i ? layer2 : layer);
+    mb_render_set_size(400, 300, 2);
+    mlayer.drawableSize = CGSizeMake(800, 600);
+    layer_two_frame(&s[i], LID, i ? 150 : 40);
+  }
+  for (int k = 0; k < 5; k++) {
+    mb_render_use(0);
+    for (int i = 0; i < PW * PH; i++) {
+      rgba[i * 4] = 230; rgba[i * 4 + 1] = (uint8_t)(i % PW); rgba[i * 4 + 2] = 20; rgba[i * 4 + 3] = 255;
+    }
+    CHECK(mb_host_layer_upload_rgba(LID, PW, PH, rgba, sizeof rgba) == 1);
+    for (int i = 0; i < 2; i++) {
+      // (the first said whole; the second in part, so the canvas holds it)
+      mb_render_use(i);
+      mb_host_render_dirty(0, 0, -1, -1);
+      mb_render_present(s[i].d, s[i].n, 1, 1, 1);
+      present_drain();
+      add(&s[i], 300, 10, 8, 8, 0, 0.1 * k, 0.9, 0.3, 0);
+      mb_host_render_dirty(300, 10, 8, 8);
+      CHECK(mb_render_present_receipt(s[i].d, s[i].n, 1, 1, 1, 0) == 1);
+      present_drain();
+      CHECK(rw->cv_ok && shown_ok);
+      CHECK(layer_two_show(i, &s[i], i ? 150 : 40) == 0);
+    }
+    int w = 0, h = 0;
+    uint8_t *before = read_texture(render_wins[1].cv, &w, &h);
+    mb_render_use(0);
+    float one[MB_INST] = {0};
+    one[2] = 60; one[3] = 40; one[9] = 0.8f; one[11] = 1; one[18] = 60; one[19] = 40;
+    if (k == 0) {
+      for (int i = 0; i < PW * PH; i++) { rgba[i * 4] = 10; rgba[i * 4 + 2] = 240; }
+      CHECK(mb_host_layer_upload_rgba(LID, PW, PH, rgba, sizeof rgba) == 1);
+    } else if (k == 1) {
+      CHECK(mb_host_layer_render(LID, PW, PH, 2, one, 1) == 1);
+    } else if (k == 2) {
+      CHECK(mb_host_shader_run(4000101, LID, PW, PH, NULL, 0, NULL, 0, 0) == 1);
+    } else if (k == 3) {
+      CHECK(mb_host_mesh_draw_batch(LID, PW, PH, 1, NULL, 0, NULL, 0, NULL, 0) == 1);
+    } else {
+      mb_host_layer_destroy(LID);
+    }
+    CHECK(render_wins[0].win_shown_ok == 0 && render_wins[1].win_shown_ok == 0);
+    for (int i = 0; i < 2; i++) {
+      int shown = layer_two_show(i, &s[i], i ? 150 : 40);
+      present_drain();
+      if (!shown) fprintf(stderr, "layer_write_two_windows: %s: window %d's frame let go of\n", name[k], i);
+      CHECK(shown == 1);
+    }
+    if (k < 4) {
+      uint8_t *part = read_texture(render_wins[1].cv, &w, &h);
+      mb_render_use(1);
+      MBDirty whole = {.told = 1, .whole = 1};
+      uint8_t *ref = enc_frame(&s[1], render_wins[1].cv, 0, &whole, 0, NULL);
+      size_t bytes = (size_t)w * h * 4;
+      CHECK(before && part && ref && w == 800 && h == 600);
+      if (before && part && ref) {
+        CHECK(memcmp(before, part, bytes) != 0);
+        long apart = 0;
+        for (size_t i = 0; i < bytes; i++) apart += part[i] != ref[i];
+        if (apart) fprintf(stderr, "layer_write_two_windows: %s: %ld bytes apart\n", name[k], apart);
+        CHECK(apart == 0);
+      }
+      free(part);
+      free(ref);
+    }
+    free(before);
+    for (int i = 0; i < 2; i++) layer_two_frame(&s[i], LID, i ? 150 : 40);
+  }
+  mb_host_shader_destroy(4000101);
+  mb_render_forget(1);
+  mb_render_use(0);
+  free(s[0].d);
+  free(s[1].d);
+  if (failed == f0) printf("apple_render_batch_test: layer_write_two_windows ok\n");
+}
+
 static void test_low_power_effective_max_hz(CAMetalLayer *layer) {
   int f0 = failed;
   // 1. Boundary matrix for mb_apple_effective_max_hz: {0, -1, 48, 60, 120, 144} x {low_power=0, 1}.
@@ -5430,6 +5537,7 @@ int main(void) {
       test_forget_stale_job(layer, layer2);
       test_stale_gpu_record(layer, layer2);
       test_present_busy_of(layer, layer2);
+      test_layer_write_two_windows(layer, layer2);
     }
     test_ad_rb_stale_completion();
     test_ad_converge();

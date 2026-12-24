@@ -198,6 +198,12 @@ void mb_render_use(int wid) {
   if (wid >= 0 && wid < MB_WINS) rw = &render_wins[wid];
 }
 
+// A layer's pixels changed: no window's next frame is the one it shows, whatever its numbers. Windows share the layers,
+// and the one that wrote need not be the only one showing it.
+static void shown_forget_all(void) {
+  for (int i = 0; i < MB_WINS; i++) render_wins[i].win_shown_ok = 0;
+}
+
 // Window `wid` drawn on transparent ground (its layer not opaque): drawn whole each frame.
 void mb_render_set_clear(int wid, int on) {
   if (wid >= 0 && wid < MB_WINS) {
@@ -3684,7 +3690,7 @@ BOOL mb_render_capture_surface(int32_t layer, IOSurfaceRef surface, int w, int h
   mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, layer);
   [cb commit];
   slots_invalidate_layer(layer);
-  if (rw) shown_ok = 0;
+  shown_forget_all();
   return YES;
 }
 #endif
@@ -3737,7 +3743,7 @@ int32_t mb_host_layer_render(int32_t layer_id, int32_t phys_w, int32_t phys_h, d
     at_gamut_p3 = saved_gamut_p3;
     at_texs = saved_texs;
     slots_invalidate_layer(layer_id);
-    if (rw) shown_ok = 0;
+    shown_forget_all();
   }
   return 1;
 }
@@ -3947,7 +3953,7 @@ static int32_t layer_upload_px(int32_t layer_id, int32_t phys_w, int32_t phys_h,
     mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, layer_id);
     [cb commit];
     slots_invalidate_layer(layer_id);
-    if (rw) shown_ok = 0;
+    shown_forget_all();
   }
   return 1;
 }
@@ -3976,7 +3982,7 @@ void mb_host_layer_destroy(int32_t layer_id) {
   mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, layer_id);
   tex_set(&layer_texs, layer_id, nil);
   slots_invalidate_layer(layer_id);
-  if (rw) shown_ok = 0;
+  shown_forget_all();
 }
 
 int32_t mb_host_layer_read_rgba(int32_t layer_id, uint8_t *out, int32_t max_len) {
@@ -4156,7 +4162,7 @@ int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t p
     mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, target_layer_id);
     [cb commit];
     slots_invalidate_layer(target_layer_id);
-    if (rw) shown_ok = 0;
+    shown_forget_all();
   }
   return 1;
 }
@@ -4269,7 +4275,7 @@ int32_t mb_host_mesh_draw_batch(int32_t target_layer_id, int32_t phys_w, int32_t
     mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, target_layer_id);
     [cb commit];
     slots_invalidate_layer(target_layer_id);
-    if (rw) shown_ok = 0;
+    shown_forget_all();
   }
   return 1;
 }
@@ -4615,7 +4621,7 @@ int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t 
       gpu3d_last_gpu_ms = (ge > gs && gs > 0.0) ? (ge - gs) * 1000.0 : 0.0;
     }
     slots_invalidate_layer(target_layer_id);
-    if (rw) shown_ok = 0;
+    shown_forget_all();
   }
   return ok;
 }

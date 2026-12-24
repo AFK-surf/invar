@@ -625,6 +625,34 @@ fn mark_window_tex_dirty(wid : Int, tid : Int) -> Unit {
   }
 }
 
+/// A texture any window may show (a `ShaderTarget`'s) written: dirty in every open window, whose instances of it are
+/// the same as before. A window not showing it finds nothing to draw again.
+fn mark_all_windows_tex_dirty(owner_wid : Int, tid : Int) -> Unit {
+  mark_window_tex_dirty(owner_wid, tid)
+  if windows_beside.is_empty() {
+    return
+  }
+  mark_window_tex_dirty(0, tid)
+  for i in 0..<windows_beside.slot_len() {
+    if windows_beside.slot_live(i) {
+      mark_window_tex_dirty(windows_beside.slot_key(i), tid)
+    }
+  }
+}
+
+/// Texture `tid` is gone: no window put back later (one hidden, drawing no frame) is told of it.
+fn forget_pending_tex_dirty(tid : Int) -> Unit {
+  for i in 0..<pending_window_dirty_tids.slot_len() {
+    if pending_window_dirty_tids.slot_live(i) {
+      let arr = pending_window_dirty_tids.slot_val(i)
+      match collections::arr_search_by(arr, fn(t) { t == tid }) {
+        Some(at) => arr.remove(at) |> ignore
+        Option::None => ()
+      }
+    }
+  }
+}
+
 fn drain_window_dirty_tids(wid : Int) -> Unit {
   match pending_window_dirty_tids.get(wid) {
     Some(arr) => {

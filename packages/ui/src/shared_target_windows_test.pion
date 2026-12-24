@@ -1,0 +1,133 @@
+// One ShaderTarget shown in two windows (shader_view): a write into it, whichever window made it, is drawn again where
+// each window shows it, and nowhere else; and a frame asked of each.
+import "signals"
+import "view"
+import "hostapi"
+import "shader_source"
+
+/// Shows one target in the first window (`in_first`), the one beside (`in_side`) or both, owned by the one beside where
+/// `owner_beside`; writes it once. What each window drew again idle, then after the write, and the frames the write
+/// asked of each (of the owner always).
+fn twt_run(
+  owner_beside : Bool,
+  in_first~ : Bool = true,
+  in_side~ : Bool = true,
+) -> (Double, Double, Double, Double, Int, Int) {
+  shader_clear_all()
+  let ready = signals::signal(false)
+  let tgt_ref : Array[Option[ShaderTarget]] = [None]
+  let show = fn(root : view::View, shows : Bool) {
+    let _ = root.width(view::Live::Is(Some(800.0))).height(view::Live::Is(Some(600.0))).show(
+      fn() { shows && ready.get() },
+      fn(p : view::View) {
+        let _ = p.box(fn(card : view::View) {
+          match tgt_ref[0] {
+            Some(tg) => {
+              let _ = shader_view(card.width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(80.0))), tg)
+            }
+            None => ()
+          }
+        })
+      },
+    )
+  }
+  let t = Tester::tree(fn(root : view::View) { show(root, in_first) }, w=800.0, h=600.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit { fn(root : view::View) { show(root, in_side) } })
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() -> Bool { true }
+  hostapi::set_shader_hooks(
+    fn(_id : Int, _m : String, _g : String, _h : String) -> Bool { true },
+    fn(_id : Int) -> Unit { () },
+    fn(_sid : Int, _lid : Int, _pw : Int, _ph : Int, _u : FixedArray[Double], _nu : Int, _tids : FixedArray[Int], _nt : Int, _flags : Int) -> Bool { true },
+  )
+  t.frame()
+  let wid = window_open_here("side")
+  debug_assert(wid > 0, "side window opened")
+  let sh = match CustomShader::compile(shader_source::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }")) {
+    Some(s) => s
+    None => panic("compile failed")
+  }
+  if owner_beside {
+    as_window(wid, fn() { tgt_ref[0] = Some(ShaderTarget::new(100, 80)) })
+  } else {
+    tgt_ref[0] = Some(ShaderTarget::new(100, 80))
+  }
+  ready.set(true)
+  let share = [0.0, 0.0]
+  let both = fn() {
+    presented_share.v = -1.0
+    as_window(wid, fn() { presented_share.v = -1.0 })
+    t.frame()
+    share[0] = presented_share.v
+    as_window(wid, fn() {
+      share[1] = presented_share.v
+    })
+  }
+  both()
+  debug_assert(share[1] > 0.0, "the window beside drew its first frame")
+  for _ in 0..<4 { both() }
+  let idle0 = share[0]
+  let idle1 = share[1]
+  let tg = match tgt_ref[0] { Some(x) => x, None => panic("no target") }
+  let asked = [0, 0]
+  let h = hostapi::host()
+  let prev_req = h.request_frame
+  let prev_req_for = h.request_frame_for
+  h.request_frame = fn() { asked[0] = asked[0] + 1 }
+  h.request_frame_for = Some(fn(w : Int) { if w == wid { asked[1] = asked[1] + 1 } })
+  debug_assert(sh.run(tg), "the write went through")
+  h.request_frame = prev_req
+  h.request_frame_for = prev_req_for
+  both()
+  let out = (idle0, idle1, share[0], share[1], asked[0], asked[1])
+  window_close_here(wid)
+  tg.destroy()
+  sh.destroy()
+  t.dispose()
+  out
+}
+
+test "two windows one target: owned by the first window" {
+  let (i0, i1, a, b, ask0, ask1) = twt_run(false)
+  debug_assert(i0 <= 0.0 && i1 <= 0.0, "idle \{i0} \{i1}")
+  debug_assert(a > 0.0 && a < 0.1 && b > 0.0 && b < 0.1, "after a write: first window redrew \{a}, side window redrew \{b}")
+  debug_assert(ask0 > 0 && ask1 > 0, "a frame asked of each window: \{ask0} \{ask1}")
+}
+
+test "two windows one target: owned by the side window" {
+  let (i0, i1, a, b, ask0, ask1) = twt_run(true)
+  debug_assert(i0 <= 0.0 && i1 <= 0.0, "idle \{i0} \{i1}")
+  debug_assert(a > 0.0 && a < 0.1 && b > 0.0 && b < 0.1, "after a write: first window redrew \{a}, side window redrew \{b}")
+  debug_assert(ask0 > 0 && ask1 > 0, "a frame asked of each window: \{ask0} \{ask1}")
+}
+
+test "two windows one target: a window not showing it draws nothing again and is asked for no frame" {
+  let (_, _, a, b, ask0, ask1) = twt_run(true, in_first=false)
+  debug_assert(a <= 0.0 && ask0 == 0, "first window, not showing it: redrew \{a}, asked \{ask0}")
+  debug_assert(b > 0.0 && b < 0.1 && ask1 > 0, "side window, showing it: redrew \{b}, asked \{ask1}")
+  let (_, _, a, b, ask0, ask1) = twt_run(false, in_side=false)
+  debug_assert(a > 0.0 && a < 0.1 && ask0 > 0, "first window, showing it: redrew \{a}, asked \{ask0}")
+  debug_assert(b <= 0.0 && ask1 == 0, "side window, not showing it: redrew \{b}, asked \{ask1}")
+}
+
+test "a target destroyed is not kept among what a window not drawing was told" {
+  shader_clear_all()
+  let t = Tester::tree(fn(_ : view::View) { () }, w=100.0, h=100.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit { fn(_ : view::View) { () } })
+  hostapi::set_layer_upload_hook(fn(_id : Int, _w : Int, _h : Int, _rgba : Bytes) -> Bool { true })
+  t.frame()
+  let wid = window_open_here("side")
+  debug_assert(wid > 0, "side window opened")
+  t.frame()
+  for _ in 0..<3 {
+    let tg = ShaderTarget::new(2, 2)
+    debug_assert(tg.upload_rgba(Bytes::new(16), 2, 2), "the write went through")
+    let told = match pending_window_dirty_tids.get(wid) { Some(a) => a.length(), None => 0 }
+    debug_assert(told == 1, "told of one, not \{told}")
+    tg.destroy()
+    let left = match pending_window_dirty_tids.get(wid) { Some(a) => a.length(), None => 0 }
+    debug_assert(left == 0, "\{left} left")
+  }
+  window_close_here(wid)
+  t.dispose()
+}
