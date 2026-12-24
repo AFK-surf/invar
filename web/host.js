@@ -405,12 +405,17 @@
     else for (const a of frameAsks) if (a.id === id) a.f = null;
   }
   // The fingers whose moves are taken as they happen (pointerrawupdate): by pointer id, `last` and `before` the newest
-  // two samples passed, `next` those since, `said` the time the app was last told a place for. Samples come at the
-  // screen's own rate, not a frame's: told as they are, some frames move by one and some by two. So each frame is told
-  // the place at one same moment before it, between the samples either side of it, or a little past the newest, as
-  // Android's own views and the browser's pointermove have it (their 5 ms before the frame, at most 8 past a sample).
+  // two samples passed, `next` those since, `at` the place the app was last told and `said` its time. Samples come at
+  // the screen's own rate, not a frame's: told as they are, some frames move by one and some by two. So each frame is
+  // told the place at one same moment before it, between the samples either side of it, or a little past the newest, as
+  // Android's own views and the browser's pointermove have it (their 5 ms before the frame, at most 8 past a sample). A
+  // frame with no sample since is no sign that the finger stopped: a screen read 60 or 90 times a second has none for
+  // every other frame of a 120 Hz display's, or one comes late. It goes on as far as that and waits there; only a
+  // finger unheard of for two samples' time and more is at rest, and brought back to where it was last. Across or down,
+  // each by itself, it only waits while still near where it came down: a press is not to turn into a drag, nor a drag
+  // across into one down, by where the finger may have gone.
   const fingers = new Map();
-  const FINGER_BEFORE_MS = 5, FINGER_PAST_MS = 8;
+  const FINGER_BEFORE_MS = 5, FINGER_PAST_MS = 8, FINGER_REST_MS = 24, FINGER_SLOP = 12;
   let fingersSaidAt = -1;  // the latest time told of any finger: nothing told after is told as before it (ptr)
   function fingerSample(e) {
     const f = fingers.get(e.pointerId);
@@ -429,25 +434,43 @@
     const at = ts - FINGER_BEFORE_MS, tell = [];
     let more = false;
     for (const [id, f] of fingers) {
-      const had = tell.length, fresh = f.next.length > 0;
+      const had = tell.length;
+      let came = false;
       while (f.next.length > 0 && f.next[0].timeStamp <= at) {
         f.before = f.last;
         f.last = f.next.shift();
+        came = true;
         if (f.last.timeStamp > f.said) tell.push({ id, f, e: f.last });
       }
       const a = f.next.length > 0 ? f.last : f.before, b = f.next.length > 0 ? f.next[0] : f.last;
       const span = a && b ? b.timeStamp - a.timeStamp : 0;
-      let to = null;
-      if (span >= 2 && span <= 20 && (f.next.length > 0 || fresh)) {
+      const heard = f.next.length > 0 || came;
+      const waits = !heard && f.past && at - f.last.timeStamp < Math.max(2 * span, FINGER_REST_MS);
+      // (brought to rest, and a sample from before that come only now: where it was then, not on from there)
+      const owed = came && !f.past && f.last.timeStamp <= f.said;
+      let to = null, past = false;
+      if (owed && f.next.length === 0) {
+        to = { ...f.last, timeStamp: at };
+      } else if (span >= 2 && span <= 20 && (heard || waits)) {
         const t = Math.min(at, b.timeStamp + Math.min(span / 2, FINGER_PAST_MS)), k = (t - a.timeStamp) / span;
         to = { clientX: a.clientX + (b.clientX - a.clientX) * k, clientY: a.clientY + (b.clientY - a.clientY) * k,
           timeStamp: t, view: b.view };
-      } else if (f.past) {
-        // (no sample since the one it was placed past: it rests where that was)
+        past = f.next.length === 0 && t > b.timeStamp;
+        if (waits) {
+          for (const c of ['clientX', 'clientY']) if (Math.abs(b[c] - f.down[c]) < FINGER_SLOP) to[c] = f.at[c];
+          if (to.clientX === f.at.clientX && to.clientY === f.at.clientY) to = null;
+        }
+      } else if (tell.length > had) {
+        // (told of its newest sample just now, and its samples too near each other, or too far, to go on by)
+      } else if (f.past && (f.next.length > 0 || at - f.last.timeStamp < FINGER_REST_MS)) {
+        // (as much, but placed past that sample: it waits where it is, not at rest yet)
+        past = true;
+      } else if (f.past || owed) {
+        // (at rest: where its newest sample was)
         to = { ...f.last, timeStamp: at };
       }
       if (to && to.timeStamp > (tell.length > had ? f.last.timeStamp : f.said)) tell.push({ id, f, e: to });
-      f.past = !!to && fresh && f.next.length === 0 && to.timeStamp > f.last.timeStamp;
+      f.past = past;
       more = more || f.next.length > 0 || f.past;
     }
     fingersTell(tell);
@@ -462,6 +485,7 @@
     for (const m of tell) {
       if (fingers.get(m.id) !== m.f) continue;
       m.f.said = m.e.timeStamp;
+      m.f.at = m.e;
       // 14 records a move with more samples to come. Only the last (11) settles layout.
       ptr(last.get(m.id) === m ? 11 : 14, m.e, m.id);
     }
@@ -475,10 +499,17 @@
     for (const [id, f] of fingers) {
       const had = tell.length;
       for (const e of f.next) if (e.timeStamp > f.said) tell.push({ id, f, e });
-      if (f.next.length > 0) { f.before = null; f.last = f.next[f.next.length - 1]; f.next = []; }
+      let owed = false;
+      if (f.next.length > 0) {
+        f.before = null;
+        f.last = f.next[f.next.length - 1];
+        f.next = [];
+        // (at rest, and all of them from before that: where it was then, as in fingersDue)
+        owed = !f.past && tell.length === had;
+      }
       // (one placed past its newest sample, and none since: its next frame still brings it back)
       if (tell.length > had) f.past = false;
-      else if (rest && f.past) tell.push({ id, f, e: { ...f.last, timeStamp: f.said } });
+      else if (owed || (rest && f.past)) tell.push({ id, f, e: { ...f.last, timeStamp: f.said } });
     }
     fingersTell(tell);
   }
@@ -17763,7 +17794,7 @@ void main() {
         const cap = el === canvas ? canvas : under || el;
         const pid = e.pointerId | 0;
         const btn = btnOf(e);
-        activePointers.set(pid, { isTouch: touch(e), el: cap, btn });
+        activePointers.set(pid, { isTouch: touch(e), el: cap, btn, clientX: e.clientX, clientY: e.clientY });
         fingersTold();
         if (wid === 0) fingers.delete(e.pointerId);
         menuAsk = { kept: true, pid };
@@ -17797,7 +17828,8 @@ void main() {
         onInput(el, 'pointerrawupdate', (e) => {
           if (!frameWorker || !touch(e) || !activePointers.has(e.pointerId | 0)) return;
           if (!fingers.has(e.pointerId)) {
-            fingers.set(e.pointerId, { before: null, last: null, next: [], newest: -1, said: -1, past: false });
+            fingers.set(e.pointerId, { down: activePointers.get(e.pointerId | 0), before: null, last: null, next: [], at: null,
+              newest: -1, said: -1, past: false });
           }
           fingerSample(e);
         }, withSignal(undefined, signal));
