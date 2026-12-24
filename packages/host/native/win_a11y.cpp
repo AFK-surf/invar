@@ -5,9 +5,11 @@
 // type by the node's role, its name, its state and its rectangle on the screen, and the patterns its node can take:
 // Invoke, Toggle, ExpandCollapse, SelectionItem, Value, RangeValue. What the reader asks (Invoke, Toggle, a slider's
 // value, a field's words) goes to the app on @hostapi.a11y_channel for its next frame, as on Android. The app tells its widgets once a
-// reader asked for the window, while one listens (@hostapi.a11y_on); that first ask asks for a frame, so that they are
-// told. As they change the readers are told: the window's children anew, the focus moved, a node's
-// name, check, expansion, selection or value. All of it on the window's thread (COM's threading: the UI thread is a
+// reader asked for the window, while one listens or pulled from it recently (@hostapi.a11y_on); that first ask (or a
+// query after idling out) asks for a frame, so that they are told. UIA event broadcasts are gated solely on
+// UiaClientsAreListening(); pull-only clients still read the live tree without subscribing to events. As they change
+// while a listener is connected, the readers are told: the window's children anew, the focus moved, a node's name,
+// check, expansion, selection or value. All of it on the window's thread (COM's threading: the UI thread is a
 // single-threaded apartment), the app's and the readers' calls alike.
 //
 // And the size of words the person set for reading (Settings, Accessibility, Text size: UISettings' TextScaleFactor,
@@ -48,6 +50,12 @@ extern "C" void mb_post(const char *channel, const char *json, size_t len, const
 
 #ifndef MB_A11Y_CLIENTS_LISTENING
 #define MB_A11Y_CLIENTS_LISTENING() UiaClientsAreListening()
+#endif
+#ifndef MB_A11Y_NOW_MS
+#define MB_A11Y_NOW_MS() ((uint64_t)GetTickCount64())
+#endif
+#ifndef MB_A11Y_RETURN_RAW_PROVIDER
+#define MB_A11Y_RETURN_RAW_PROVIDER(hwnd, wp, lp, root) UiaReturnRawElementProvider((hwnd), (wp), (lp), (root))
 #endif
 #ifndef MB_A11Y_RAISE_PROP
 #define MB_A11Y_RAISE_PROP(prov, prop, was, now) UiaRaiseAutomationPropertyChangedEvent((prov), (prop), (was), (now))
@@ -126,6 +134,10 @@ struct A11ySlot {
   std::unordered_map<int, Node> nodes;
   int focused = 0;
   bool asked = false;
+  bool has_query_ms = false;
+  uint64_t last_query_ms = 0;
+  bool tree_active = false;
+  bool wake_pending = false;
   bool host_enabled = false;
   bool forgetting = false;
   std::unordered_set<int> exported_ids;
@@ -143,6 +155,39 @@ struct A11ySlot {
 A11ySlot g_a11y[MB_WINS];
 mb_embed_a11y_tree_fn g_embed_a11y_cb = NULL;
 uint64_t g_embed_a11y_cb_gen = 0;
+
+// Keep the tree alive briefly after a pull-only UIA query (WM_GETOBJECT or a
+// provider method call) even when UiaClientsAreListening() is false, then let
+// tree generation sleep again once the client goes idle.
+static constexpr uint64_t kA11yPullIdleMs = 30000ULL;
+
+static bool pull_window_active(const A11ySlot &slot, uint64_t now_ms) {
+  return slot.has_query_ms && now_ms >= slot.last_query_ms && (now_ms - slot.last_query_ms) < kA11yPullIdleMs;
+}
+
+static void touch_a11y_query(A11ySlot &slot) {
+  uint64_t now_ms = MB_A11Y_NOW_MS();
+  bool was_pull_active = pull_window_active(slot, now_ms);
+  // Wake when the app last observed a11y_on()==0 (including when a listener
+  // connects after pull TTL expiry), or when a pull window expired before the
+  // next frame checked a11y_on(). Coalesce repeat queries until that frame runs.
+  bool needs_wake =
+      !slot.host_enabled && !slot.wake_pending &&
+      (!slot.tree_active || (!MB_A11Y_CLIENTS_LISTENING() && !was_pull_active));
+  slot.has_query_ms = true;
+  slot.last_query_ms = now_ms;
+  if (needs_wake) {
+    slot.wake_pending = true;
+    mb_app_wake();
+  }
+}
+
+static void note_a11y_query(int wid) {
+  if (wid < 0 || wid >= MB_WINS) return;
+  A11ySlot &slot = g_a11y[wid];
+  if (!slot.asked || slot.forgetting) return;
+  touch_a11y_query(slot);
+}
 
 A11ySlot &slot_of(int wid) {
   if (wid < 0 || wid >= MB_WINS) wid = 0;
@@ -596,6 +641,7 @@ class Item : public IRawElementProviderSimple,
     *out = NULL;
     const Node *n = node();
     if (!n) return UIA_E_ELEMENTNOTAVAILABLE;
+    note_a11y_query(wid);
     if (!takes(p, n)) return S_OK;
     switch (p) {
       case UIA_InvokePatternId: *out = static_cast<IInvokeProvider *>(this); break;
@@ -612,6 +658,7 @@ class Item : public IRawElementProviderSimple,
     v->vt = VT_EMPTY;
     const Node *n = node();
     if (!n) return UIA_E_ELEMENTNOTAVAILABLE;
+    note_a11y_query(wid);
     switch (p) {
       case UIA_ControlTypePropertyId: put_i4(v, control_type(n->role)); break;
       case UIA_NamePropertyId:
@@ -682,6 +729,7 @@ class Item : public IRawElementProviderSimple,
   HRESULT STDMETHODCALLTYPE GetRuntimeId(SAFEARRAY **out) override {
     *out = NULL;
     if (!alive()) return UIA_E_ELEMENTNOTAVAILABLE;
+    note_a11y_query(wid);
     int rid[] = {UiaAppendRuntimeId, wid, (int)(gen & 0x7fffffffULL), id};
     *out = SafeArrayCreateVector(VT_I4, 0, 4);
     if (!*out) return E_OUTOFMEMORY;
@@ -691,17 +739,20 @@ class Item : public IRawElementProviderSimple,
   HRESULT STDMETHODCALLTYPE get_BoundingRectangle(UiaRect *r) override {
     const Node *n = node();
     if (!n) return UIA_E_ELEMENTNOTAVAILABLE;
+    note_a11y_query(wid);
     *r = screen_rect(wid, n);
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE GetEmbeddedFragmentRoots(SAFEARRAY **out) override {
     *out = NULL;
     if (!alive()) return UIA_E_ELEMENTNOTAVAILABLE;
+    note_a11y_query(wid);
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE SetFocus() override {
     const Node *n = node();
     if (!n) return UIA_E_ELEMENTNOTAVAILABLE;
+    note_a11y_query(wid);
     if (n->can(L'f')) ask(wid, n, "focus");
     return S_OK;
   }
@@ -711,6 +762,7 @@ class Item : public IRawElementProviderSimple,
   HRESULT STDMETHODCALLTYPE Invoke() override {
     const Node *n = node();
     if (!n) return UIA_E_ELEMENTNOTAVAILABLE;
+    note_a11y_query(wid);
     if (n->has(L'd')) return UIA_E_ELEMENTNOTENABLED;
     ask(wid, n, "activate");
     return S_OK;
@@ -720,6 +772,7 @@ class Item : public IRawElementProviderSimple,
   HRESULT STDMETHODCALLTYPE get_ToggleState(ToggleState *s) override {
     const Node *n = node();
     if (!n) return UIA_E_ELEMENTNOTAVAILABLE;
+    note_a11y_query(wid);
     *s = n->has(L'C') ? ToggleState_On : n->has(L'M') ? ToggleState_Indeterminate : ToggleState_Off;
     return S_OK;
   }
@@ -727,18 +780,21 @@ class Item : public IRawElementProviderSimple,
   HRESULT STDMETHODCALLTYPE Expand() override {
     const Node *n = node();
     if (!n) return UIA_E_ELEMENTNOTAVAILABLE;
+    note_a11y_query(wid);
     if (!n->has(L'E')) ask(wid, n, n->can(L'e') ? "expand" : "activate");
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE Collapse() override {
     const Node *n = node();
     if (!n) return UIA_E_ELEMENTNOTAVAILABLE;
+    note_a11y_query(wid);
     if (n->has(L'E')) ask(wid, n, n->can(L'c') ? "collapse" : "activate");
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE get_ExpandCollapseState(ExpandCollapseState *s) override {
     const Node *n = node();
     if (!n) return UIA_E_ELEMENTNOTAVAILABLE;
+    note_a11y_query(wid);
     *s = n->has(L'E') ? ExpandCollapseState_Expanded : ExpandCollapseState_Collapsed;
     return S_OK;
   }
@@ -746,14 +802,20 @@ class Item : public IRawElementProviderSimple,
   HRESULT STDMETHODCALLTYPE Select() override {
     const Node *n = node();
     if (!n) return UIA_E_ELEMENTNOTAVAILABLE;
+    note_a11y_query(wid);
     if (!n->has(L's')) ask(wid, n, "activate");
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE AddToSelection() override { return Select(); }
-  HRESULT STDMETHODCALLTYPE RemoveFromSelection() override { return node() ? S_OK : UIA_E_ELEMENTNOTAVAILABLE; }
+  HRESULT STDMETHODCALLTYPE RemoveFromSelection() override {
+    if (!node()) return UIA_E_ELEMENTNOTAVAILABLE;
+    note_a11y_query(wid);
+    return S_OK;
+  }
   HRESULT STDMETHODCALLTYPE get_IsSelected(BOOL *s) override {
     const Node *n = node();
     if (!n) return UIA_E_ELEMENTNOTAVAILABLE;
+    note_a11y_query(wid);
     *s = n->has(L's');
     return S_OK;
   }
@@ -761,6 +823,7 @@ class Item : public IRawElementProviderSimple,
     *out = NULL;
     const Node *n = node();
     if (!n) return UIA_E_ELEMENTNOTAVAILABLE;
+    note_a11y_query(wid);
     int h = shown_holder(wid, n);
     if (h) {
       IRawElementProviderFragment *p = fragment_of(h, wid);
@@ -775,6 +838,7 @@ class Item : public IRawElementProviderSimple,
   HRESULT STDMETHODCALLTYPE SetValue(LPCWSTR text) override {
     const Node *n = node();
     if (!n) return UIA_E_ELEMENTNOTAVAILABLE;
+    note_a11y_query(wid);
     if (!n->can(L't')) return UIA_E_NOTSUPPORTED;
     if (n->has(L'd')) return UIA_E_ELEMENTNOTENABLED;
     ask_text(wid, n, text);
@@ -783,12 +847,14 @@ class Item : public IRawElementProviderSimple,
   HRESULT STDMETHODCALLTYPE get_Value(BSTR *out) override {
     const Node *n = node();
     if (!n) return UIA_E_ELEMENTNOTAVAILABLE;
+    note_a11y_query(wid);
     *out = SysAllocStringLen(n->value.data(), (UINT)n->value.size());
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE get_IsReadOnly(BOOL *ro) override {
     const Node *n = node();
     if (!n) return UIA_E_ELEMENTNOTAVAILABLE;
+    note_a11y_query(wid);
     *ro = n->range ? !(n->can(L'i') || n->can(L'd')) : !n->can(L't');
     return S_OK;
   }
@@ -796,6 +862,7 @@ class Item : public IRawElementProviderSimple,
   HRESULT STDMETHODCALLTYPE SetValue(double v) override {
     const Node *n = node();
     if (!n) return UIA_E_ELEMENTNOTAVAILABLE;
+    note_a11y_query(wid);
     if (n->has(L'd')) return UIA_E_ELEMENTNOTENABLED;
     if (!(n->can(L'i') || n->can(L'd'))) return UIA_E_INVALIDOPERATION;
     if (v < n->low || v > n->high) return E_INVALIDARG;
@@ -811,30 +878,35 @@ class Item : public IRawElementProviderSimple,
   HRESULT STDMETHODCALLTYPE get_Value(double *v) override {
     const Node *n = node();
     if (!n) return UIA_E_ELEMENTNOTAVAILABLE;
+    note_a11y_query(wid);
     *v = n->at;
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE get_Maximum(double *v) override {
     const Node *n = node();
     if (!n) return UIA_E_ELEMENTNOTAVAILABLE;
+    note_a11y_query(wid);
     *v = n->high;
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE get_Minimum(double *v) override {
     const Node *n = node();
     if (!n) return UIA_E_ELEMENTNOTAVAILABLE;
+    note_a11y_query(wid);
     *v = n->low;
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE get_LargeChange(double *v) override {
     const Node *n = node();
     if (!n) return UIA_E_ELEMENTNOTAVAILABLE;
+    note_a11y_query(wid);
     *v = (n->high - n->low) / 10;
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE get_SmallChange(double *v) override {
     const Node *n = node();
     if (!n) return UIA_E_ELEMENTNOTAVAILABLE;
+    note_a11y_query(wid);
     *v = (n->high - n->low) / 100;
     return S_OK;
   }
@@ -875,23 +947,27 @@ class Root : public IRawElementProviderSimple, public IRawElementProviderFragmen
   HRESULT STDMETHODCALLTYPE GetPatternProvider(PATTERNID, IUnknown **out) override {
     *out = NULL;
     if (!alive()) return UIA_E_ELEMENTNOTAVAILABLE;
+    note_a11y_query(wid);
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE GetPropertyValue(PROPERTYID p, VARIANT *v) override {
     v->vt = VT_EMPTY;
     if (!alive()) return UIA_E_ELEMENTNOTAVAILABLE;
+    note_a11y_query(wid);
     if (p == UIA_FrameworkIdPropertyId) put_bstr(v, L"mbui");
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE get_HostRawElementProvider(IRawElementProviderSimple **out) override {
     *out = NULL;
     if (!alive()) return UIA_E_ELEMENTNOTAVAILABLE;
+    note_a11y_query(wid);
     return UiaHostProviderFromHwnd(slot_of(wid).win, out);
   }
   // IRawElementProviderFragment
   HRESULT STDMETHODCALLTYPE Navigate(NavigateDirection d, IRawElementProviderFragment **out) override {
     *out = NULL;
     if (!alive()) return UIA_E_ELEMENTNOTAVAILABLE;
+    note_a11y_query(wid);
     std::vector<int> tops = shown_kids(wid, 0);
     if (tops.empty()) return S_OK;
     if (d == NavigateDirection_FirstChild) *out = fragment_of(tops.front(), wid);
@@ -901,25 +977,30 @@ class Root : public IRawElementProviderSimple, public IRawElementProviderFragmen
   HRESULT STDMETHODCALLTYPE GetRuntimeId(SAFEARRAY **out) override {
     *out = NULL;
     if (!alive()) return UIA_E_ELEMENTNOTAVAILABLE;
+    note_a11y_query(wid);
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE get_BoundingRectangle(UiaRect *r) override {
     *r = {0, 0, 0, 0};
     if (!alive()) return UIA_E_ELEMENTNOTAVAILABLE;
+    note_a11y_query(wid);
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE GetEmbeddedFragmentRoots(SAFEARRAY **out) override {
     *out = NULL;
     if (!alive()) return UIA_E_ELEMENTNOTAVAILABLE;
+    note_a11y_query(wid);
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE SetFocus() override {
     if (!alive()) return UIA_E_ELEMENTNOTAVAILABLE;
+    note_a11y_query(wid);
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE get_FragmentRoot(IRawElementProviderFragmentRoot **out) override {
     *out = NULL;
     if (!alive()) return UIA_E_ELEMENTNOTAVAILABLE;
+    note_a11y_query(wid);
     *out = this;
     AddRef();
     return S_OK;
@@ -928,6 +1009,7 @@ class Root : public IRawElementProviderSimple, public IRawElementProviderFragmen
   HRESULT STDMETHODCALLTYPE ElementProviderFromPoint(double sx, double sy, IRawElementProviderFragment **out) override {
     *out = NULL;
     if (!alive()) return UIA_E_ELEMENTNOTAVAILABLE;
+    note_a11y_query(wid);
     A11ySlot &slot = slot_of(wid);
     POINT o = {0, 0};
     if (slot.win) ClientToScreen(slot.win, &o);
@@ -940,6 +1022,7 @@ class Root : public IRawElementProviderSimple, public IRawElementProviderFragmen
   HRESULT STDMETHODCALLTYPE GetFocus(IRawElementProviderFragment **out) override {
     *out = NULL;
     if (!alive()) return UIA_E_ELEMENTNOTAVAILABLE;
+    note_a11y_query(wid);
     int ef = effective_focus_id(wid);
     *out = ef ? fragment_of(ef, wid) : NULL;
     return S_OK;
@@ -965,6 +1048,7 @@ HRESULT STDMETHODCALLTYPE Item::Navigate(NavigateDirection d, IRawElementProvide
   *out = NULL;
   const Node *n = node();
   if (!n) return UIA_E_ELEMENTNOTAVAILABLE;
+  note_a11y_query(wid);
   if (d == NavigateDirection_Parent) {
     *out = fragment_of(shown_holder(wid, n), wid);
     return S_OK;
@@ -987,6 +1071,7 @@ HRESULT STDMETHODCALLTYPE Item::Navigate(NavigateDirection d, IRawElementProvide
 HRESULT STDMETHODCALLTYPE Item::get_FragmentRoot(IRawElementProviderFragmentRoot **out) {
   *out = NULL;
   if (!alive()) return UIA_E_ELEMENTNOTAVAILABLE;
+  note_a11y_query(wid);
   A11ySlot &slot = slot_of(wid);
   if (!slot.root) return UIA_E_ELEMENTNOTAVAILABLE;
   return slot.root->QueryInterface(IID_PPV_ARGS(out));
@@ -1199,13 +1284,24 @@ static std::wstring a11y_unescape(const std::wstring &s) {
 
 extern "C" {
 
-// Whether something reads the widgets out through UI Automation (@hostapi.a11y_on): a reader that asked for this
-// window, while one listens (not merely one listening somewhere: the app makes its tree each frame only then)
-// (the run's first window's: a window beside it makes no tree for them, its widgets not read out yet, as on the Mac)
+// Whether something reads the widgets out through UI Automation (@hostapi.a11y_on):
+// - embed host requested the tree (`host_enabled`),
+// - an event listener is connected after this window was queried (`asked && UiaClientsAreListening()`), or
+// - a pull-only UIA client queried this window within `kA11yPullIdleMs` (`asked && now - last_query_ms < kA11yPullIdleMs`).
+// `UiaClientsAreListening()` only gates UIA event broadcasts, never tree generation for active pull-only clients.
 int32_t mb_host_a11y_on(void) {
   int wid = mb_app_wid();
   if (wid < 0 || wid >= MB_WINS) return 0;
-  return ((g_a11y[wid].asked && MB_A11Y_CLIENTS_LISTENING()) || g_a11y[wid].host_enabled) ? 1 : 0;
+  A11ySlot &slot = g_a11y[wid];
+  bool active = false;
+  if (slot.host_enabled) {
+    active = true;
+  } else if (slot.asked) {
+    active = MB_A11Y_CLIENTS_LISTENING() || pull_window_active(slot, MB_A11Y_NOW_MS());
+  }
+  slot.tree_active = active;
+  slot.wake_pending = false;
+  return active ? 1 : 0;
 }
 
 // What the widgets are now (@hostapi.a11y_tree: an update of them, a11y.pion's head: the nodes that changed, each whole,
@@ -1485,20 +1581,19 @@ double mb_host_font_scale(void) {
   return text_scale;
 }
 
-// WM_GETOBJECT (win_app.c): the window's fragment root for UI Automation's ask; 1 answered (its answer in *r). The
-// first ask a frame's, for the app to tell its widgets now that something reads them.
+// WM_GETOBJECT (win_app.c): the window's fragment root for UI Automation's ask; 1 answered (its answer in *r).
+// Marks the slot queried, refreshes its pull-idle timestamp, and wakes the app when transitioning from inactive to active.
 int mb_a11y_object(void *hwnd, uintptr_t wp, intptr_t lp, intptr_t *r) {
   if ((long)lp != UiaRootObjectId) return 0;
   int wid = mb_app_wid();
   if (wid < 0 || wid >= MB_WINS) return 0;
   A11ySlot &slot = g_a11y[wid];
+  if (slot.forgetting) return 0;
   slot.win = (HWND)hwnd;
   if (!slot.root) slot.root = new Root(wid, slot.generation);
-  if (!slot.asked) {
-    slot.asked = true;
-    mb_app_wake();
-  }
-  *r = UiaReturnRawElementProvider(slot.win, (WPARAM)wp, (LPARAM)lp, slot.root);
+  slot.asked = true;
+  touch_a11y_query(slot);
+  *r = (intptr_t)MB_A11Y_RETURN_RAW_PROVIDER(slot.win, (WPARAM)wp, (LPARAM)lp, slot.root);
   return 1;
 }
 
@@ -1628,6 +1723,10 @@ void mb_a11y_forget(int wid) {
   slot.flush_posted = false;
   slot.focused = 0;
   slot.asked = false;
+  slot.has_query_ms = false;
+  slot.last_query_ms = 0;
+  slot.tree_active = false;
+  slot.wake_pending = false;
   slot.host_enabled = false;
   if (slot.root) {
     slot.root->Release();
