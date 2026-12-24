@@ -668,6 +668,8 @@ pub fn Tester::frames_unjudged(self : Tester, on : Bool) -> Unit {
 /// This Tester's frames not judged for how what moves goes (motion_unjudged): `on` for its run.
 pub fn Tester::motion_unjudged(self : Tester, on : Bool) -> Unit {
   ignore(self)
+  // (what a frame judged before it left to be said by the next, not judged now)
+  if on { sizes_steady_over() }
   motion_unjudged.v = on
   // (its file's bars not set beside what it found, none of it looked for: motion_runs, `MOTION unjudged <file>`)
   if on && motion_runs() {

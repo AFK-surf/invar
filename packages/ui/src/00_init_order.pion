@@ -2879,6 +2879,8 @@ let sizes_steady : SizesSteady = SizesSteady::{
   steady_skipped: 0,
   unheld_skipped: 0,
   scratch: SizesScratch::new(),
+  centres: CentreBook::new(),
+  counts: false,
 }
 
 let MEASURE_HEIGHT : Int = 0
