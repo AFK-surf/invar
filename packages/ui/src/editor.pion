@@ -3235,6 +3235,23 @@ fn ime_sig_coord(v : Double) -> Int64 {
 }
 
 ///|
+/// Where the input method of key catcher `st` is told it types (x, y, h): where the app said (key_catcher_place), else
+/// the window's bottom, out of the way. In a browser on Android, the catcher's own top left as it is drawn now, kept in
+/// the window: that browser pushes the whole page up by the keyboard's height to show the field it types into where
+/// the keyboard covers it, the window's bottom always, and presses then land that far off. `self.height` is the room
+/// above the keyboard, so a catcher that fills the window, scrolls or is laid out anew has its field above it too.
+fn Ctx::catcher_ime_place(self : Ctx, st : Catcher) -> (Double, Double, Double) {
+  if st.place is Some(place) {
+    return place
+  }
+  if h_platform() == 4 && h_keys() == 2 && st.node is Some(id) && view_app.v is Some(tree) &&
+  tree.drawn_place(id) is Some((x, y, _, _)) {
+    return (x.min(self.width - 1.0).max(0.0), y.min(self.height - 1.0).max(0.0), 1.0)
+  }
+  (0.0, self.height, 1.0)
+}
+
+///|
 /// Ctx::sync_ime's work, what a session's end let go of not told yet (Ctx::ime_orphans_told).
 fn Ctx::sync_ime_now(self : Ctx) -> Unit {
   if standalone_encode.v {
@@ -3316,7 +3333,7 @@ fn Ctx::sync_ime_now(self : Ctx) -> Unit {
       self.ime_session_was_secret = false
       h_ime_field_session(next_sess)
     }
-    let (x, y, h) = collections::opt_unwrap(self.dev.catchers.get(focus)).place.unwrap_or((0.0, self.height, 1.0))
+    let (x, y, h) = self.catcher_ime_place(collections::opt_unwrap(self.dev.catchers.get(focus)))
     let tag = if catch_mode == 2 { "catch2" } else { "catch" }
     let sig = "\{tag} \{focus} \{x.to_string()} \{y.to_string()} \{h.to_string()} \{window_zoom_drawn.v.to_string()}"
     if sig != self.ime_sig || need_new_epoch || action_changed {

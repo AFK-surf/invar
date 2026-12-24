@@ -1,0 +1,111 @@
+// Where the input method of a key catcher that said no place of its own (key_catcher_place) is told it types: in a
+// browser on Android where the catcher is drawn, as that browser pushes the page up for a field under its keyboard;
+// everywhere else the window's bottom.
+
+import "signals"
+import "view"
+
+///|
+/// A window 400 x 600 with a catcher 100 down (`room`: how much further, `scroll`: in a list with room below it,
+/// `fills`: over all the window instead), focused.
+fn kcip_rig(platform : Int, keys : Int, fills~ : Bool = false, scroll? : view::Scroll, room? : signals::Signal[Double], place? : (Double, Double, Double)) -> Tester {
+  let made : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let catcher = fn(b : view::View) -> view::View {
+    let v = key_catcher_node(b, "terminal", fn(_) { () }, fn(_) { () })
+    if place is Some((x, y, h)) {
+      key_catcher_place(v, x, y, h)
+    }
+    made.v = Some(v)
+    v
+  }
+  let above = fn() { Some(100.0 + (match room { Some(s) => s.get(), Option::None => 0.0 })) }
+  let t = Tester::tree(
+    fn(root : view::View) {
+      if fills {
+        catcher(root).fill() |> ignore
+        return
+      }
+      let body = fn(b : view::View) {
+        b.box(fn(gap) { gap.height(view::Live::By(above)).shrink(0.0) |> ignore }) |> ignore
+        b.box(fn(row) {
+          row.padding((30.0, 0.0, 0.0, 0.0)).shrink(0.0) |> ignore
+          catcher(row).width(200.0).height(80.0) |> ignore
+        }) |> ignore
+        b.box(fn(gap) { gap.height(1000.0).shrink(0.0) |> ignore }) |> ignore
+      }
+      match scroll {
+        Some(s) => scroll_box(root, body, scroll=s) |> ignore
+        Option::None => body(root)
+      }
+    },
+    w=400.0,
+    h=600.0,
+    platform=platform,
+    keys=keys,
+  )
+  t.draw()
+  match made.v { Some(v) => key_catcher_focus_set(v, true), Option::None => panic("no catcher made") }
+  t.draw()
+  t
+}
+
+///|
+fn kcip_at(t : Tester, x : Double, y : Double, what : String) -> Unit {
+  let (ix, iy, _, ih) = t.ime_rect()
+  debug_assert((ix, iy, ih) == (x, y, 1.0), "\{what}: the input method at \{ix},\{iy} \{ih} tall, not \{x},\{y}")
+}
+
+///|
+test "a key catcher's input method in a browser on Android is where the catcher is, not under the keyboard" {
+  let room = signals::signal(0.0)
+  let t = kcip_rig(4, 2, room=room)
+  kcip_at(t, 30.0, 100.0, "as it took the focus")
+  room.set(60.0)
+  t.draw()
+  kcip_at(t, 30.0, 160.0, "moved by what is above it")
+}
+
+///|
+test "a key catcher that fills the window has its input method at the window's top, the keyboard up or not" {
+  let t = kcip_rig(4, 2, fills=true)
+  kcip_at(t, 0.0, 0.0, "the keyboard down")
+  t.resize(400.0, 300.0)
+  kcip_at(t, 0.0, 0.0, "the keyboard up")
+}
+
+///|
+test "a key catcher's input method follows it as it is scrolled, never out of the room above the keyboard" {
+  let scroll = view::Scroll::new()
+  let t = kcip_rig(4, 2, scroll=scroll)
+  kcip_at(t, 30.0, 100.0, "not scrolled")
+  scroll.put(40.0)
+  t.draw()
+  kcip_at(t, 30.0, 60.0, "scrolled")
+  scroll.put(500.0)
+  t.draw()
+  kcip_at(t, 30.0, 0.0, "scrolled out above")
+  scroll.put(0.0)
+  t.resize(400.0, 90.0)
+  kcip_at(t, 30.0, 10.0, "scrolled into the room above the keyboard as that came up")
+  let still = kcip_rig(4, 2)
+  still.resize(400.0, 90.0)
+  kcip_at(still, 30.0, 89.0, "under the keyboard, nothing to scroll it")
+}
+
+///|
+test "a key catcher that says where its input method is has it there on Android's browser too" {
+  let t = kcip_rig(4, 2, place=(4.0, 130.0, 18.0))
+  let (x, y, _, h) = t.ime_rect()
+  debug_assert((x, y, h) == (4.0, 130.0, 18.0), "where it said, not \{x},\{y} \{h} tall")
+}
+
+///|
+test "a key catcher's input method stays at the window's bottom everywhere else" {
+  // (a browser on iOS, macOS, Windows, Linux and one that does not say; then the systems' own hosts)
+  for keys in [1, 0, 3, 5, -1] {
+    kcip_at(kcip_rig(4, keys), 0.0, 600.0, "a browser on \{keys}")
+  }
+  for platform in [0, 1, 2, 3, 5] {
+    kcip_at(kcip_rig(platform, platform), 0.0, 600.0, "the host \{platform}")
+  }
+}

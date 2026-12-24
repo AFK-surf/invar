@@ -62,6 +62,7 @@ pub fn key_catcher_composing(v : view::View) -> String {
 
 ///|
 /// Place the input method's candidate window at `(x, y)` (`h` points tall) in window coordinates for key catcher `v`.
+/// Not said, it is at the window's bottom; in a browser on Android, where `v` is drawn.
 pub fn key_catcher_place(v : view::View, x : Double, y : Double, h : Double) -> Unit {
   g().catcher_of(tree_said_id(v.id())).place = Some((x, y, h))
 }
