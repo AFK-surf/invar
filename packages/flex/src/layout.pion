@@ -3139,7 +3139,8 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       let mut space = inner_main
       if !known(space) {
         let lo = if row { b.min_w - pbw } else { b.min_h - pbh }
-        let hi = if row { b.max_w - pbw } else { b.max_h - pbh }
+        // (down it its most is in `avail_main` already, no less than its least)
+        let hi = if row { b.max_w - pbw } else { undef }
         if known(avail_main) && sum_hyp > avail_main {
           space = avail_main
         } else if known(hi) && sum_hyp > hi {
