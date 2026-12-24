@@ -1586,6 +1586,7 @@ static void test_pass_scan_differential(void) {
   DIFF_BCASE(bs.nt = 2; bs.tslot0 = 2; bs.tslot1 = 2);
   DIFF_BCASE(bs.nt = 2; bs.tslot0 = 0; bs.tslot1 = 1);
   DIFF_BCASE(bs.nt = 1; bs.tid = 0x40000001);
+  DIFF_BCASE(bs.nt = 1; bs.tid = 0x40400001);
   DIFF_BCASE(bs.nt = 1; bs.tid = 1005);
   DIFF_BCASE(bs.nt = 1; bs.tid = 1004);
   DIFF_BCASE(bs.nu = 16);
@@ -1637,7 +1638,7 @@ static void test_pass_scan_differential(void) {
   diff_bound_check("[doc] samples=4 no msaa cap", &bs, &ex, &devobj, 1);
   n_boundary++;
   ex.caps.msaa_4x = 1;
-  CHECK(n_boundary == 56);
+  CHECK(n_boundary == 57);
 
   int ok_n = 0, rej_n = 0;
   for (int s = 0; s < n_samples; s++) {
@@ -2023,6 +2024,422 @@ static void test_pass_scan_limit_edges(void) {
   printf("gpu3d_exec_test: pass_scan_limit_edges OK\n");
 }
 
+// ---- Depth texture sampling & batch pipeline creation tests ----
+
+static int g_depth_view_calls = 0;
+static int64_t g_depth_view_handle = 0;
+static int g_depth_view_fail = 0;
+static int g_batch_calls = 0;
+static int g_batch_fail = 0;
+static int g_batch_bad_handle_at = -1;
+static int g_batch_saw_bgra8_all = 0;
+static int g_single_pipe_fail_at = -1;
+static int g_single_pipe_calls = 0;
+
+static int64_t mock_rt_depth_tex(int64_t dev, int64_t rt, char **err) {
+  (void)dev;
+  (void)err;
+  mock_need(rt, 4);
+  g_depth_view_calls++;
+  if (g_depth_view_fail) return -1;
+  if (g_depth_view_handle <= 0) g_depth_view_handle = 777777;
+  return g_depth_view_handle;
+}
+
+static int mock_render_pass_depth(int64_t dev, int64_t rt, const void *pass, int64_t len, void *cmd, char **err) {
+  (void)dev;
+  (void)cmd;
+  (void)err;
+  mock_need(rt, 4);
+  g_pass_calls++;
+  const uint8_t *p = (const uint8_t *)pass;
+  int64_t pos = 0;
+  (void)m_rd32(p, len, &pos);
+  for (int i = 0; i < 4; i++) (void)m_rd32(p, len, &pos);
+  (void)m_rd32(p, len, &pos);
+  (void)m_rd32(p, len, &pos);
+  for (int i = 0; i < 4; i++) (void)m_rd32(p, len, &pos);
+  int32_t nd = m_rd32(p, len, &pos);
+  for (int d = 0; d < nd; d++) {
+    mock_need(m_rd64(p, len, &pos), 3);
+    mock_need(m_rd64(p, len, &pos), 1);
+    int64_t ib = m_rd64(p, len, &pos);
+    if (ib) mock_need(ib, 1);
+    (void)m_rd32(p, len, &pos);
+    (void)m_rd32(p, len, &pos);
+    (void)m_rd32(p, len, &pos);
+    int32_t nu = m_rd32(p, len, &pos);
+    for (int u = 0; u < nu; u++) { (void)m_rd32(p, len, &pos); mock_need(m_rd64(p, len, &pos), 1); }
+    int32_t nt = m_rd32(p, len, &pos);
+    for (int t = 0; t < nt; t++) {
+      (void)m_rd32(p, len, &pos);
+      (void)m_rd32(p, len, &pos);
+      int64_t th = m_rd64(p, len, &pos);
+      if (th != g_depth_view_handle) mock_need(th, 5);
+      mock_need(m_rd64(p, len, &pos), 2);
+    }
+    for (int i = 0; i < 5; i++) (void)m_rd32(p, len, &pos);
+  }
+  if (g_fail_next_pass) {
+    g_fail_next_pass = 0;
+    return -1;
+  }
+  return 0;
+}
+
+static int mock_pipelines_new(int64_t dev, const void *descs, int64_t len, int64_t *out, int64_t cap,
+                              int32_t *failed_index, char **err) {
+  (void)dev;
+  (void)err;
+  g_batch_calls++;
+  if (g_batch_fail) {
+    if (failed_index) *failed_index = 0;
+    return -1;
+  }
+  const uint8_t *p = (const uint8_t *)descs;
+  size_t pos = 0;
+  int32_t cnt = 0;
+  CHECK(mb_gpu3d_read_i32(p, (size_t)len, &pos, &cnt));
+  CHECK(cap >= cnt);
+  int all_bgra = 1;
+  for (int32_t i = 0; i < cnt; i++) {
+    int32_t dlen = 0;
+    CHECK(mb_gpu3d_read_i32(p, (size_t)len, &pos, &dlen));
+    size_t fmt_off = 0;
+    if (mb_gpu3d_find_pipeline_color_fmt_offset(p + pos, (size_t)dlen, &fmt_off)) {
+      int32_t fmt = -1;
+      memcpy(&fmt, p + pos + fmt_off, 4);
+      if (fmt != MB_GPU3D_FMT_BGRA8_UNORM) all_bgra = 0;
+    } else {
+      all_bgra = 0;
+    }
+    pos += (size_t)dlen;
+    out[i] = (i == g_batch_bad_handle_at) ? -1 : mock_mk(3);
+  }
+  CHECK(pos == (size_t)len);
+  g_batch_saw_bgra8_all = all_bgra;
+  return cnt;
+}
+
+static int64_t mock_pipe_new_counting(int64_t dev, const void *d, int64_t l, char **err) {
+  g_single_pipe_calls++;
+  if (g_single_pipe_calls == g_single_pipe_fail_at) return -1;
+  return mock_pipe_new(dev, d, l, err);
+}
+
+static void w_minimal_pipe(wbuf_t *pd, int32_t color_fmt) {
+  pd->n = 0;
+  w_str(pd, "");
+  w_str(pd, "");
+  w_str(pd, "vertex void v() {}");
+  w_str(pd, "v");
+  w_str(pd, "f");
+  w_i32(pd, 0);
+  w_i32(pd, 0);
+  w_i32(pd, 0);
+  w_i32(pd, 0);
+  w_i32(pd, color_fmt);
+  for (int i = 0; i < 14; i++) w_i32(pd, 0);
+}
+
+static void w_pipe_batch_frame(wbuf_t *frame, const wbuf_t *descs, int32_t count) {
+  frame->n = 0;
+  w_i32(frame, count);
+  for (int32_t i = 0; i < count; i++) {
+    w_i32(frame, (int32_t)descs[i].n);
+    CHECK(frame->n + descs[i].n <= sizeof(frame->b));
+    memcpy(frame->b + frame->n, descs[i].b, descs[i].n);
+    frame->n += descs[i].n;
+  }
+}
+
+static mb_gpu3d_host_texture g_ds_tex_a;
+static mb_gpu3d_host_texture g_ds_tex_b;
+static int g_ds_obj_a = 1, g_ds_obj_b = 2, g_ds_obj_c = 3;
+
+static int ds_lookup_tex(void *ctx, int32_t tid, mb_gpu3d_host_texture *out) {
+  int32_t base = *(int32_t *)ctx;
+  if (tid == base + 1 && g_ds_tex_a.texture) { *out = g_ds_tex_a; return 1; }
+  if (tid == base + 2 && g_ds_tex_b.texture) { *out = g_ds_tex_b; return 1; }
+  return 0;
+}
+
+static void test_depth_sample_and_batch_pipelines(void) {
+  mock_reset_state();
+  g_depth_view_calls = 0;
+  g_depth_view_handle = 0;
+  g_depth_view_fail = 0;
+  g_batch_calls = 0;
+  g_batch_fail = 0;
+  g_batch_bad_handle_at = -1;
+  g_batch_saw_bgra8_all = 0;
+  g_single_pipe_fail_at = -1;
+  g_single_pipe_calls = 0;
+
+  int dummy_dev = 1, dummy_cmd = 1;
+  int32_t base = 12582912;
+
+  // 1. Caps bits gate on `rt_depth_texture != NULL`.
+  {
+    mb_gpu3d_exec ex0 = {0};
+    CHECK(mb_gpu3d_exec_init(&ex0, &MOCK_API, MB_GPU3D_HOST_METAL, &dummy_dev, NULL, MB_GPU3D_FMT_BGRA8_UNORM, base));
+    int32_t bits0 = mb_gpu3d_exec_caps_bits(&ex0);
+    CHECK((bits0 & MB_GPU3D_CAP_DEPTH_SAMPLE) == 0);
+    CHECK((bits0 & MB_GPU3D_CAP_DEPTH_RESOLVE_4X) == 0);
+    mb_gpu3d_exec_reset(&ex0);
+  }
+
+  mb_gpu3d_host_api api = MOCK_API;
+  api.rt_depth_texture = mock_rt_depth_tex;
+  api.pipelines_new = mock_pipelines_new;
+  api.render_pass_host = mock_render_pass_depth;
+
+  mb_gpu3d_exec ex = {0};
+  CHECK(mb_gpu3d_exec_init(&ex, &api, MB_GPU3D_HOST_METAL, &dummy_dev, NULL, MB_GPU3D_FMT_BGRA8_UNORM, base));
+  CHECK(ex.layer_depth_tex_base == MB_LAYER_DEPTH_TEX);
+  int32_t bits = mb_gpu3d_exec_caps_bits(&ex);
+  CHECK((bits & MB_GPU3D_CAP_DEPTH_SAMPLE) != 0);
+  CHECK((bits & MB_GPU3D_CAP_DEPTH_RESOLVE_4X) != 0);
+
+  uint8_t data[16] = {1};
+  CHECK(mb_gpu3d_exec_buffer_create(&ex, 1, 0, data, sizeof(data)));
+  CHECK(mb_gpu3d_exec_sampler_create(&ex, 1, 0, 0, 0, 0, 0));
+  CHECK(mb_gpu3d_exec_pipeline_create(&ex, 1, data, sizeof(data)));
+
+  g_ds_tex_a = (mb_gpu3d_host_texture){sizeof(mb_gpu3d_host_texture), &g_ds_obj_a, 32, 32, MB_GPU3D_FMT_BGRA8_UNORM, 1};
+  g_ds_tex_b = (mb_gpu3d_host_texture){sizeof(mb_gpu3d_host_texture), &g_ds_obj_b, 32, 32, MB_GPU3D_FMT_BGRA8_UNORM, 1};
+  mb_gpu3d_host_texture tex_c = {sizeof(mb_gpu3d_host_texture), &g_ds_obj_c, 32, 32, MB_GPU3D_FMT_BGRA8_UNORM, 1};
+
+  wbuf_t wp = {0};
+  w_pass_hdr(&wp, 1, 0, 0, 0, 1, 1, 1.0f, 0, 0, 32, 32, 0);
+  CHECK(mb_gpu3d_exec_pass(&ex, 1, &g_ds_tex_a, 1, MB_GPU3D_FMT_DEPTH32_FLOAT, 1, wp.b, (int64_t)wp.n,
+                           ds_lookup_tex, &base, &dummy_cmd));
+  CHECK(mb_gpu3d_exec_pass(&ex, 2, &g_ds_tex_b, 1, MB_GPU3D_FMT_DEPTH32_FLOAT, 4, wp.b, (int64_t)wp.n,
+                           ds_lookup_tex, &base, &dummy_cmd));
+
+  // Pass 2 samples 1x depth (A) and 4x resolved depth (B) without calling texture_destroy on borrowed handle.
+  int32_t vb1[1] = {1}, ts2[2] = {0, 1}, ss2[2] = {0, 0};
+  int32_t tids_ab[2] = {MB_LAYER_DEPTH_TEX + 1, MB_LAYER_DEPTH_TEX + 2}, sids2[2] = {1, 1};
+  w_pass_hdr(&wp, 1, 0, 0, 0, 1, 0, 1.0f, 0, 0, 32, 32, 1);
+  w_draw_simple(&wp, 1, 1, vb1, 0, 0, 3, 0, 1, 0, NULL, NULL, 2, ts2, ss2, tids_ab, sids2, 0, 0, 0, 0, 0);
+  int64_t tex_created_before = g_created[5], tex_destroyed_before = g_destroyed[5];
+  CHECK(mb_gpu3d_exec_pass(&ex, 3, &tex_c, 1, MB_GPU3D_FMT_NONE, 1, wp.b, (int64_t)wp.n,
+                           ds_lookup_tex, &base, &dummy_cmd));
+  CHECK(g_depth_view_calls == 2);
+  CHECK(g_created[5] == tex_created_before && g_destroyed[5] == tex_destroyed_before);
+
+  // Negative depth cases
+  int32_t t0[1] = {0}, s0[1] = {0}, sid1[1] = {1};
+  // Self depth sample
+  {
+    int32_t self_d[1] = {MB_LAYER_DEPTH_TEX + 1};
+    w_pass_hdr(&wp, 1, 0, 0, 0, 1, 1, 1.0f, 0, 0, 32, 32, 1);
+    w_draw_simple(&wp, 1, 1, vb1, 0, 0, 3, 0, 1, 0, NULL, NULL, 1, t0, s0, self_d, sid1, 0, 0, 0, 0, 0);
+    CHECK(!mb_gpu3d_exec_pass(&ex, 1, &g_ds_tex_a, 0, MB_GPU3D_FMT_DEPTH32_FLOAT, 1, wp.b, (int64_t)wp.n,
+                              ds_lookup_tex, &base, &dummy_cmd));
+    CHECK(!mb_gpu3d_pass_scan(wp.b, (int64_t)wp.n, 32, 32, MB_GPU3D_FMT_DEPTH32_FLOAT, 1, base + 1,
+                              NULL, NULL, NULL));
+  }
+  // Base sentinel (lid 0)
+  {
+    int32_t d0[1] = {MB_LAYER_DEPTH_TEX};
+    w_pass_hdr(&wp, 1, 0, 0, 0, 1, 0, 1.0f, 0, 0, 32, 32, 1);
+    w_draw_simple(&wp, 1, 1, vb1, 0, 0, 3, 0, 1, 0, NULL, NULL, 1, t0, s0, d0, sid1, 0, 0, 0, 0, 0);
+    CHECK(!mb_gpu3d_exec_pass(&ex, 3, &tex_c, 0, MB_GPU3D_FMT_NONE, 1, wp.b, (int64_t)wp.n,
+                              ds_lookup_tex, &base, &dummy_cmd));
+  }
+  // 4x depth rejected when depth_resolve_4x == 0
+  {
+    int32_t d2[1] = {MB_LAYER_DEPTH_TEX + 2};
+    w_pass_hdr(&wp, 1, 0, 0, 0, 1, 0, 1.0f, 0, 0, 32, 32, 1);
+    w_draw_simple(&wp, 1, 1, vb1, 0, 0, 3, 0, 1, 0, NULL, NULL, 1, t0, s0, d2, sid1, 0, 0, 0, 0, 0);
+    ex.caps.depth_resolve_4x = 0;
+    CHECK(!mb_gpu3d_exec_pass(&ex, 3, &tex_c, 0, MB_GPU3D_FMT_NONE, 1, wp.b, (int64_t)wp.n,
+                              ds_lookup_tex, &base, &dummy_cmd));
+    ex.caps.depth_resolve_4x = 1;
+  }
+  // rt_depth_texture returning <= 0 rejects pass
+  {
+    int32_t d1[1] = {MB_LAYER_DEPTH_TEX + 1};
+    w_pass_hdr(&wp, 1, 0, 0, 0, 1, 0, 1.0f, 0, 0, 32, 32, 1);
+    w_draw_simple(&wp, 1, 1, vb1, 0, 0, 3, 0, 1, 0, NULL, NULL, 1, t0, s0, d1, sid1, 0, 0, 0, 0, 0);
+    g_depth_view_fail = 1;
+    CHECK(!mb_gpu3d_exec_pass(&ex, 3, &tex_c, 0, MB_GPU3D_FMT_NONE, 1, wp.b, (int64_t)wp.n,
+                              ds_lookup_tex, &base, &dummy_cmd));
+    g_depth_view_fail = 0;
+  }
+  // Layer without depth (target C) rejected
+  {
+    int32_t d3[1] = {MB_LAYER_DEPTH_TEX + 3};
+    w_pass_hdr(&wp, 1, 0, 0, 0, 1, 0, 1.0f, 0, 0, 32, 32, 1);
+    w_draw_simple(&wp, 1, 1, vb1, 0, 0, 3, 0, 1, 0, NULL, NULL, 1, t0, s0, d3, sid1, 0, 0, 0, 0, 0);
+    CHECK(!mb_gpu3d_exec_pass(&ex, 4, &tex_c, 0, MB_GPU3D_FMT_NONE, 1, wp.b, (int64_t)wp.n,
+                              ds_lookup_tex, &base, &dummy_cmd));
+  }
+  // Stale color texture metadata evicts RT entry and rejects pass
+  {
+    int32_t d1[1] = {MB_LAYER_DEPTH_TEX + 1};
+    w_pass_hdr(&wp, 1, 0, 0, 0, 1, 0, 1.0f, 0, 0, 32, 32, 1);
+    w_draw_simple(&wp, 1, 1, vb1, 0, 0, 3, 0, 1, 0, NULL, NULL, 1, t0, s0, d1, sid1, 0, 0, 0, 0, 0);
+    size_t rt_before = ex.rt_len;
+    int64_t rt_del_before = g_destroyed[4];
+    g_ds_tex_a.w = 16; // resized behind executor's back
+    CHECK(!mb_gpu3d_exec_pass(&ex, 3, &tex_c, 0, MB_GPU3D_FMT_NONE, 1, wp.b, (int64_t)wp.n,
+                              ds_lookup_tex, &base, &dummy_cmd));
+    CHECK(ex.rt_len == rt_before - 1 && g_destroyed[4] == rt_del_before + 1);
+  }
+  // Aliasing src color texture == target->texture rejects pass
+  {
+    int32_t d2[1] = {MB_LAYER_DEPTH_TEX + 2};
+    w_pass_hdr(&wp, 1, 0, 0, 0, 1, 0, 1.0f, 0, 0, 32, 32, 1);
+    w_draw_simple(&wp, 1, 1, vb1, 0, 0, 3, 0, 1, 0, NULL, NULL, 1, t0, s0, d2, sid1, 0, 0, 0, 0, 0);
+    mb_gpu3d_host_texture alias_tgt = g_ds_tex_b;
+    CHECK(!mb_gpu3d_exec_pass(&ex, 3, &alias_tgt, 0, MB_GPU3D_FMT_NONE, 1, wp.b, (int64_t)wp.n,
+                              ds_lookup_tex, &base, &dummy_cmd));
+  }
+
+  // P1 regression: failed depth write must not leave a borrowable depth RT.
+  {
+    g_ds_tex_a.w = 32; // restore A metadata
+    wbuf_t wp_clr = {0};
+    wbuf_t wp_smp = {0};
+    int32_t d1[1] = {MB_LAYER_DEPTH_TEX + 1};
+    // 1) Existing same-size color-only layer A fails on first has_depth=true pass -> depth sample rejected.
+    w_pass_hdr(&wp_clr, 1, 0, 0, 0, 1, 0, 1.0f, 0, 0, 32, 32, 0);
+    CHECK(mb_gpu3d_exec_pass(&ex, 1, &g_ds_tex_a, 0, MB_GPU3D_FMT_NONE, 1, wp_clr.b, (int64_t)wp_clr.n,
+                             ds_lookup_tex, &base, &dummy_cmd));
+    w_pass_hdr(&wp_clr, 1, 0, 0, 0, 1, 1, 1.0f, 0, 0, 32, 32, 0);
+    g_fail_next_pass = 1;
+    CHECK(!mb_gpu3d_exec_pass(&ex, 1, &g_ds_tex_a, 0, MB_GPU3D_FMT_DEPTH32_FLOAT, 1, wp_clr.b, (int64_t)wp_clr.n,
+                              ds_lookup_tex, &base, &dummy_cmd));
+    w_pass_hdr(&wp_smp, 1, 0, 0, 0, 1, 0, 1.0f, 0, 0, 32, 32, 1);
+    w_draw_simple(&wp_smp, 1, 1, vb1, 0, 0, 3, 0, 1, 0, NULL, NULL, 1, t0, s0, d1, sid1, 0, 0, 0, 0, 0);
+    CHECK(!mb_gpu3d_exec_pass(&ex, 3, &tex_c, 0, MB_GPU3D_FMT_NONE, 1, wp_smp.b, (int64_t)wp_smp.n,
+                              ds_lookup_tex, &base, &dummy_cmd));
+
+    // 2) Existing 4x depth layer B fails while switching 4x -> 1x -> depth sample rejected.
+    w_pass_hdr(&wp_clr, 1, 0, 0, 0, 1, 1, 1.0f, 0, 0, 32, 32, 0);
+    CHECK(mb_gpu3d_exec_pass(&ex, 2, &g_ds_tex_b, 0, MB_GPU3D_FMT_DEPTH32_FLOAT, 4, wp_clr.b, (int64_t)wp_clr.n,
+                             ds_lookup_tex, &base, &dummy_cmd));
+    g_fail_next_pass = 1;
+    CHECK(!mb_gpu3d_exec_pass(&ex, 2, &g_ds_tex_b, 0, MB_GPU3D_FMT_DEPTH32_FLOAT, 1, wp_clr.b, (int64_t)wp_clr.n,
+                              ds_lookup_tex, &base, &dummy_cmd));
+    int32_t d2[1] = {MB_LAYER_DEPTH_TEX + 2};
+    w_pass_hdr(&wp_smp, 1, 0, 0, 0, 1, 0, 1.0f, 0, 0, 32, 32, 1);
+    w_draw_simple(&wp_smp, 1, 1, vb1, 0, 0, 3, 0, 1, 0, NULL, NULL, 1, t0, s0, d2, sid1, 0, 0, 0, 0, 0);
+    CHECK(!mb_gpu3d_exec_pass(&ex, 3, &tex_c, 0, MB_GPU3D_FMT_NONE, 1, wp_smp.b, (int64_t)wp_smp.n,
+                              ds_lookup_tex, &base, &dummy_cmd));
+
+    // 3) Subsequent successful depth pass restores depth sampling.
+    CHECK(mb_gpu3d_exec_pass(&ex, 1, &g_ds_tex_a, 0, MB_GPU3D_FMT_DEPTH32_FLOAT, 1, wp_clr.b, (int64_t)wp_clr.n,
+                             ds_lookup_tex, &base, &dummy_cmd));
+    CHECK(mb_gpu3d_exec_pass(&ex, 2, &g_ds_tex_b, 0, MB_GPU3D_FMT_DEPTH32_FLOAT, 1, wp_clr.b, (int64_t)wp_clr.n,
+                             ds_lookup_tex, &base, &dummy_cmd));
+    w_pass_hdr(&wp_smp, 1, 0, 0, 0, 1, 0, 1.0f, 0, 0, 32, 32, 1);
+    w_draw_simple(&wp_smp, 1, 1, vb1, 0, 0, 3, 0, 1, 0, NULL, NULL, 1, t0, s0, d1, sid1, 0, 0, 0, 0, 0);
+    CHECK(mb_gpu3d_exec_pass(&ex, 3, &tex_c, 0, MB_GPU3D_FMT_NONE, 1, wp_smp.b, (int64_t)wp_smp.n,
+                             ds_lookup_tex, &base, &dummy_cmd));
+    w_pass_hdr(&wp_smp, 1, 0, 0, 0, 1, 0, 1.0f, 0, 0, 32, 32, 1);
+    w_draw_simple(&wp_smp, 1, 1, vb1, 0, 0, 3, 0, 1, 0, NULL, NULL, 1, t0, s0, d2, sid1, 0, 0, 0, 0, 0);
+    CHECK(mb_gpu3d_exec_pass(&ex, 3, &tex_c, 0, MB_GPU3D_FMT_NONE, 1, wp_smp.b, (int64_t)wp_smp.n,
+                             ds_lookup_tex, &base, &dummy_cmd));
+  }
+
+  // 2. `mb_gpu3d_exec_pipelines_create_batch` tests
+  wbuf_t pd[2];
+  memset(pd, 0, sizeof(pd));
+  w_minimal_pipe(&pd[0], MB_GPU3D_FMT_RGBA8_UNORM);
+  w_minimal_pipe(&pd[1], MB_GPU3D_FMT_RGBA8_UNORM);
+  wbuf_t frame;
+  memset(&frame, 0, sizeof(frame));
+  w_pipe_batch_frame(&frame, pd, 2);
+
+  int32_t ids0[1] = {1};
+  int32_t empty_frame = 0;
+  CHECK(mb_gpu3d_exec_pipelines_create_batch(&ex, NULL, 0, &empty_frame, 4));
+  uint8_t empty_trail[5] = {0};
+  CHECK(!mb_gpu3d_exec_pipelines_create_batch(&ex, NULL, 0, empty_trail, 5));
+  CHECK(!mb_gpu3d_exec_pipelines_create_batch(&ex, ids0, -1, &empty_frame, 4));
+  CHECK(!mb_gpu3d_exec_pipelines_create_batch(&ex, ids0, 257, &empty_frame, 4));
+  int32_t dup_ids[2] = {10, 10};
+  CHECK(!mb_gpu3d_exec_pipelines_create_batch(&ex, dup_ids, 2, frame.b, (int64_t)frame.n));
+  int32_t bad_ids[2] = {0, 10};
+  CHECK(!mb_gpu3d_exec_pipelines_create_batch(&ex, bad_ids, 2, frame.b, (int64_t)frame.n));
+  CHECK(!mb_gpu3d_exec_pipelines_create_batch(&ex, dup_ids, 2, frame.b, (int64_t)frame.n - 1));
+
+  // Valid batch patches RGBA8 -> BGRA8 for all entries and replaces old id=1 atomically.
+  int64_t old_p1 = mb_gpu3d_map_get(&ex.pipelines, 1);
+  int32_t ok_ids[2] = {1, 20};
+  int64_t p_del_before = g_destroyed[3];
+  CHECK(mb_gpu3d_exec_pipelines_create_batch(&ex, ok_ids, 2, frame.b, (int64_t)frame.n));
+  CHECK(g_batch_calls == 1 && g_batch_saw_bgra8_all == 1);
+  CHECK(mb_gpu3d_map_get(&ex.pipelines, 1) != old_p1 && mb_gpu3d_map_get(&ex.pipelines, 20) > 0);
+  CHECK(g_destroyed[3] == p_del_before + 1);
+
+  // Batch failure leaves existing id=1 untouched.
+  int64_t cur_p1 = mb_gpu3d_map_get(&ex.pipelines, 1);
+  g_batch_fail = 1;
+  CHECK(!mb_gpu3d_exec_pipelines_create_batch(&ex, ok_ids, 2, frame.b, (int64_t)frame.n));
+  g_batch_fail = 0;
+  CHECK(mb_gpu3d_map_get(&ex.pipelines, 1) == cur_p1);
+
+  // Backend returning partial invalid handle destroys valid sibling handles and fails.
+  g_batch_bad_handle_at = 1;
+  int p_live_before = g_live[3];
+  CHECK(!mb_gpu3d_exec_pipelines_create_batch(&ex, ok_ids, 2, frame.b, (int64_t)frame.n));
+  g_batch_bad_handle_at = -1;
+  CHECK(g_live[3] == p_live_before);
+
+  // OOM during patch malloc fails cleanly without mutating existing map entries.
+  {
+    int64_t pre_p1 = mb_gpu3d_map_get(&ex.pipelines, 1);
+    int pre_live = g_live[3];
+    g_test_malloc_fail_at = 1;
+    CHECK(!mb_gpu3d_exec_pipelines_create_batch(&ex, ok_ids, 2, frame.b, (int64_t)frame.n));
+    g_test_malloc_fail_at = 0;
+    CHECK(mb_gpu3d_map_get(&ex.pipelines, 1) == pre_p1 && g_live[3] == pre_live);
+  }
+
+  // Larger batch (20 pipelines) exercises pre-reserved map growth before insertion.
+  {
+    int32_t many_ids[20];
+    wbuf_t many_pd[20];
+    static wbuf_t many_frame;
+    for (int i = 0; i < 20; i++) {
+      many_ids[i] = 100 + i;
+      w_minimal_pipe(&many_pd[i], MB_GPU3D_FMT_RGBA8_UNORM);
+    }
+    w_pipe_batch_frame(&many_frame, many_pd, 20);
+    CHECK(mb_gpu3d_exec_pipelines_create_batch(&ex, many_ids, 20, many_frame.b, (int64_t)many_frame.n));
+    for (int i = 0; i < 20; i++) CHECK(mb_gpu3d_map_get(&ex.pipelines, 100 + i) > 0);
+  }
+
+  // `pipelines_new == NULL` fallback rollback and success.
+  mb_gpu3d_exec_reset(&ex);
+  api.pipelines_new = NULL;
+  api.pipeline_new = mock_pipe_new_counting;
+  CHECK(mb_gpu3d_exec_init(&ex, &api, MB_GPU3D_HOST_METAL, &dummy_dev, NULL, MB_GPU3D_FMT_BGRA8_UNORM, base));
+  CHECK(mb_gpu3d_exec_pipeline_create(&ex, 1, data, sizeof(data)));
+  int64_t fb_p1 = mb_gpu3d_map_get(&ex.pipelines, 1);
+  g_single_pipe_calls = 0;
+  g_single_pipe_fail_at = 2;
+  int live_fb = g_live[3];
+  CHECK(!mb_gpu3d_exec_pipelines_create_batch(&ex, ok_ids, 2, frame.b, (int64_t)frame.n));
+  CHECK(g_single_pipe_calls == 2 && g_live[3] == live_fb && mb_gpu3d_map_get(&ex.pipelines, 1) == fb_p1);
+
+  g_single_pipe_calls = 0;
+  g_single_pipe_fail_at = -1;
+  CHECK(mb_gpu3d_exec_pipelines_create_batch(&ex, ok_ids, 2, frame.b, (int64_t)frame.n));
+  CHECK(g_single_pipe_calls == 2 && mb_gpu3d_map_get(&ex.pipelines, 1) != fb_p1 &&
+        mb_gpu3d_map_get(&ex.pipelines, 20) > 0);
+
+  mb_gpu3d_exec_reset(&ex);
+  for (int k = 1; k <= 5; k++) {
+    CHECK(g_live[k] == 0 && g_created[k] == g_destroyed[k]);
+  }
+  printf("gpu3d_exec_test: depth_sample_and_batch_pipelines OK\n");
+}
+
 int main(void) {
   test_hashmap_tombstones();
   test_pipeline_rgba8_bgra8_patch();
@@ -2034,6 +2451,7 @@ int main(void) {
   test_snapshot_edges();
   test_snapshot_deferred_restore();
   test_pass_scan_limit_edges();
+  test_depth_sample_and_batch_pipelines();
   double fuzz_secs = 10.0;
   const char *env = getenv("GPU3D_FUZZ_SECS");
   if (env && env[0]) fuzz_secs = atof(env);

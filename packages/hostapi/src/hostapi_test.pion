@@ -3321,3 +3321,70 @@ test "layer_import_hooks_validation_save_restore_and_reset" {
   ha_assert(!layer_import_supported() && layer_import(9, 44, 16, 16) == 0, "reset_layer_import_hooks resets")
   set_host_ext(prev)
 }
+
+test "gpu3d_depth_constants_and_batch_pipeline_hooks" {
+  let prev = host_ext()
+  save_gpu3d_hooks()
+  ha_assert(layer_depth_tex_base == 16777216, "layer_depth_tex_base == 4 << 22")
+  ha_assert(layer_depth_tex_base != layer_tex_base, "depth base must be disjoint from layer_tex_base")
+  ha_assert(gpu3d_cap_depth_sample == 16, "gpu3d_cap_depth_sample == 16")
+  ha_assert(gpu3d_cap_depth_resolve_4x == 32, "gpu3d_cap_depth_resolve_4x == 32")
+  ha_assert(gpu3d_cap_bgra8_targets == 64, "gpu3d_cap_bgra8_targets == 64")
+
+  // Backward-compatible call without pipelines_create keeps batch hook absent.
+  set_gpu3d_hooks(
+    fn() { gpu3d_cap_supported },
+    fn(_, _, _) { true },
+    fn(_, _, _) { true },
+    fn(_) { () },
+    fn(_, _, _, _, _, _) { true },
+    fn(_) { () },
+    fn(_, _) { true },
+    fn(_) { () },
+    fn(_, _, _, _, _) { true },
+    fn() { () },
+  )
+  ha_assert(!gpu3d_has_pipelines_create(), "omitted pipelines_create must report absent")
+  let empty_frame = Bytes::new(4)
+  ha_assert(!gpu3d_pipelines_create([], empty_frame), "missing batch hook returns false")
+
+  let batch_calls : Array[(Int, Int)] = []
+  set_gpu3d_hooks(
+    fn() { gpu3d_cap_supported | gpu3d_cap_depth_sample },
+    fn(_, _, _) { true },
+    fn(_, _, _) { true },
+    fn(_) { () },
+    fn(_, _, _, _, _, _) { true },
+    fn(_) { () },
+    fn(_, _) { true },
+    fn(_) { () },
+    fn(_, _, _, _, _) { true },
+    fn() { () },
+    pipelines_create=Some(fn(ids, blob) {
+      batch_calls.push((ids.length(), blob.length()))
+      true
+    }),
+  )
+  ha_assert(gpu3d_has_pipelines_create(), "installed pipelines_create must report present")
+  let frame1 = Bytes::new(9)
+  frame1.write_i32_le(0, 1)
+  frame1.write_i32_le(4, 1)
+  ha_assert(!gpu3d_pipelines_create([0], frame1), "id <= 0 rejected")
+  ha_assert(!gpu3d_pipelines_create([1, 2], frame1), "header count mismatch rejected")
+  ha_assert(!gpu3d_pipelines_create([1], Bytes::new(2)), "short frame rejected")
+  ha_assert(batch_calls.length() == 0, "invalid calls never invoke batch hook")
+  ha_assert(gpu3d_pipelines_create([1], frame1), "valid framed batch forwarded")
+  ha_assert(batch_calls.length() == 1 && batch_calls[0] == (1, 9), "batch args match")
+
+  save_gpu3d_hooks()
+  set_host_ext(HostExt::noop())
+  ha_assert(!gpu3d_has_pipelines_create(), "set_host_ext resets batch hook")
+  restore_gpu3d_hooks()
+  ha_assert(gpu3d_has_pipelines_create(), "restore_gpu3d_hooks restores batch hook")
+  ha_assert(gpu3d_pipelines_create([2], frame1), "restored batch hook works")
+  reset_gpu3d_hooks()
+  ha_assert(!gpu3d_has_pipelines_create(), "reset_gpu3d_hooks clears batch hook")
+
+  restore_gpu3d_hooks()
+  set_host_ext(prev)
+}

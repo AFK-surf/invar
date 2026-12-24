@@ -286,6 +286,7 @@ extern "C" fn c_gpu3d_buffer_destroy(id : Int) -> Unit = "mb_host_gpu3d_buffer_d
 extern "C" fn c_gpu3d_sampler_create(id : Int, ws : Int, wt : Int, mag : Int, min : Int, cmp : Int) -> Int = "mb_host_gpu3d_sampler_create"
 extern "C" fn c_gpu3d_sampler_destroy(id : Int) -> Unit = "mb_host_gpu3d_sampler_destroy"
 extern "C" fn c_gpu3d_pipeline_create(id : Int, desc : Ptr, len : Int64) -> Int = "mb_host_gpu3d_pipeline_create"
+extern "C" fn c_gpu3d_pipelines_create(ids : Ptr, count : Int, frame : Ptr, len : Int64) -> Int = "mb_host_gpu3d_pipelines_create"
 extern "C" fn c_gpu3d_pipeline_destroy(id : Int) -> Unit = "mb_host_gpu3d_pipeline_destroy"
 extern "C" fn c_gpu3d_pass_run(lid : Int, pw : Int, ph : Int, flags : Int, pass : Ptr, len : Int64) -> Int = "mb_host_gpu3d_pass_run"
 extern "C" fn c_gpu3d_reset() -> Unit = "mb_host_gpu3d_reset"
@@ -1329,6 +1330,37 @@ pub fn gpu3d_sampler_destroy(id : Int) -> Unit {
 pub fn gpu3d_pipeline_create(id : Int, desc : Bytes) -> Bool {
   let ok = c_gpu3d_pipeline_create(id, bytes_data_ptr(desc), desc.length().to_int64()) != 0
   let _ = desc.length()
+  ok
+}
+
+/// Framework-internal entry point (`hostapi` / `film` hook); applications must use `ui::Gpu3dPipeline::new_batch`.
+pub fn gpu3d_pipelines_create(ids : Array[Int], batch_blob : Bytes) -> Bool {
+  let n = ids.length()
+  if n == 0 {
+    return batch_blob.length() == 4 &&
+    batch_blob[0].to_int() == 0 &&
+    batch_blob[1].to_int() == 0 &&
+    batch_blob[2].to_int() == 0 &&
+    batch_blob[3].to_int() == 0
+  }
+  if n < 0 || n > 256 || batch_blob.length() < 4 {
+    return false
+  }
+  let raw_ids = FixedArray::make(n, 0)
+  for i in 0..<n {
+    if ids[i] <= 0 {
+      return false
+    }
+    raw_ids[i] = ids[i]
+  }
+  let ok = c_gpu3d_pipelines_create(
+    array_data_ptr(raw_ids),
+    n,
+    bytes_data_ptr(batch_blob),
+    batch_blob.length().to_int64(),
+  ) != 0
+  let _ = raw_ids.length()
+  let _ = batch_blob.length()
   ok
 }
 

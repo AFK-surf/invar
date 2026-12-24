@@ -2285,6 +2285,11 @@ int32_t mb_host_gpu3d_pipeline_create(int32_t id, const uint8_t *desc, int64_t l
   (void)id; (void)desc; (void)len;
   return 0;
 }
+int32_t mb_host_gpu3d_pipelines_create(const int32_t *ids, int32_t count, const uint8_t *descs_frame,
+                                       int64_t frame_len) {
+  (void)ids; (void)count; (void)descs_frame; (void)frame_len;
+  return 0;
+}
 void mb_host_gpu3d_pipeline_destroy(int32_t id) { (void)id; }
 int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t phys_h, int32_t target_flags,
                                const uint8_t *pass_bytes, int64_t pass_len) {

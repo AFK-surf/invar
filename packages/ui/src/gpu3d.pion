@@ -74,6 +74,8 @@ pub struct Gpu3dCaps {
   pub msaa_4x : Bool
   pub float_targets : Bool
   pub float_msaa : Bool
+  pub depth_sample : Bool
+  pub depth_resolve_4x : Bool
 }
 
 /// Whether the active host backend supports 3D render passes into `ShaderTarget`.
@@ -90,6 +92,8 @@ pub fn gpu3d_caps() -> Gpu3dCaps {
     msaa_4x: sup && (c & hostapi::gpu3d_cap_msaa_4x) != 0,
     float_targets: sup && (c & hostapi::gpu3d_cap_float_targets) != 0,
     float_msaa: sup && (c & hostapi::gpu3d_cap_float_msaa) != 0,
+    depth_sample: sup && (c & hostapi::gpu3d_cap_depth_sample) != 0,
+    depth_resolve_4x: sup && (c & hostapi::gpu3d_cap_depth_resolve_4x) != 0,
   }
 }
 
@@ -954,6 +958,140 @@ pub fn Gpu3dPipeline::new(
   Some(p)
 }
 
+fn gpu3d_bytes_append(enc : Gpu3dEnc, b : Bytes) -> Unit {
+  let n = b.length()
+  enc.i32(n)
+  enc.reserve(n)
+  if n > 0 {
+    b.blit_to(enc.buf, 0, enc.len, n)
+    enc.len = enc.len + n
+  }
+}
+
+let gpu3d_max_batch_pipelines : Int = 256
+let gpu3d_max_batch_bytes : Int = 268435456
+
+fn rollback_created_pipelines(created_ids : Array[Int]) -> Unit {
+  for cid in created_ids {
+    hostapi::gpu3d_pipeline_destroy(cid)
+  }
+}
+
+fn gpu3d_new_batch_with_limits(
+  descs : Array[Gpu3dPipelineDesc],
+  options : Array[Option[Gpu3dPipelineOptions]],
+  max_batch : Int,
+  max_batch_bytes : Int,
+) -> Option[Array[Gpu3dPipeline]] {
+  if !gpu3d_supported() || max_batch <= 0 || max_batch_bytes < 8 {
+    return Option::None
+  }
+  let total = descs.length()
+  if options.length() != 0 && options.length() != total {
+    return Option::None
+  }
+  if total == 0 {
+    return Some([])
+  }
+  let has_batch_hook = hostapi::gpu3d_has_pipelines_create()
+  let seen_ids : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  let created_ids : Array[Int] = Array::with_capacity(total)
+  let mut pending_blob : Option[Bytes] = Option::None
+  let mut start = 0
+  while start < total {
+    let chunk_ids : Array[Int] = []
+    let chunk_blobs : Array[Bytes] = []
+    let mut frame_bytes = 4
+    let mut i = start
+    while i < total && chunk_ids.length() < max_batch {
+      let opt = if options.length() == 0 { Option::None } else { options[i] }
+      let blob = match pending_blob {
+        Some(b) => {
+          pending_blob = Option::None
+          b
+        }
+        None => encode_gpu3d_pipeline(descs[i], opt)
+      }
+      let blen = blob.length()
+      // Overflow-safe check: framed batch needs 4 (count) + 4 (entry len) + blen bytes.
+      if blen > max_batch_bytes - 8 {
+        rollback_created_pipelines(created_ids)
+        return Option::None
+      }
+      let entry_bytes = 4 + blen
+      if chunk_ids.length() > 0 && entry_bytes > max_batch_bytes - frame_bytes {
+        pending_blob = Some(blob)
+        break
+      }
+      let id = alloc_gpu3d_id()
+      if id <= 0 || seen_ids.contains(id) {
+        rollback_created_pipelines(created_ids)
+        return Option::None
+      }
+      seen_ids.set(id, true)
+      chunk_ids.push(id)
+      chunk_blobs.push(blob)
+      frame_bytes = frame_bytes + entry_bytes
+      i = i + 1
+    }
+    let count = chunk_ids.length()
+    if has_batch_hook {
+      let enc = Gpu3dEnc::new(frame_bytes)
+      enc.i32(count)
+      for blob in chunk_blobs {
+        gpu3d_bytes_append(enc, blob)
+      }
+      let frame = enc.finish()
+      if !hostapi::gpu3d_pipelines_create(chunk_ids, frame) {
+        rollback_created_pipelines(created_ids)
+        return Option::None
+      }
+      for cid in chunk_ids {
+        created_ids.push(cid)
+      }
+    } else {
+      for k in 0..<count {
+        let cid = chunk_ids[k]
+        if !hostapi::gpu3d_pipeline_create(cid, chunk_blobs[k]) {
+          rollback_created_pipelines(created_ids)
+          return Option::None
+        }
+        created_ids.push(cid)
+      }
+    }
+    start = i
+  }
+  let out : Array[Gpu3dPipeline] = Array::with_capacity(total)
+  let wid = window_now.now
+  for id in created_ids {
+    let p = Gpu3dPipeline::{ rid: id, alive: true }
+    gpu3d_live.set(
+      id,
+      Gpu3dLiveEntry::{
+        kind: Gpu3dResKind::Pipeline,
+        owner_wid: wid,
+        mark_dead: fn() {
+          p.alive = false
+          p.rid = 0
+        },
+      },
+    )
+    out.push(p)
+  }
+  Some(out)
+}
+
+/// Compile and create a batch of 3D GPU pipelines atomically (all succeed or all roll back).
+/// Uses `hostapi::gpu3d_pipelines_create` with framed `pion_gpu_host.h` §2 bytes in chunks of up
+/// to 256 pipelines and 256 MiB per frame, or transparently falls back to individual
+/// `hostapi::gpu3d_pipeline_create` calls when the active host does not install a batch hook.
+pub fn Gpu3dPipeline::new_batch(
+  descs : Array[Gpu3dPipelineDesc],
+  options~ : Array[Option[Gpu3dPipelineOptions]] = [],
+) -> Option[Array[Gpu3dPipeline]] {
+  gpu3d_new_batch_with_limits(descs, options, gpu3d_max_batch_pipelines, gpu3d_max_batch_bytes)
+}
+
 pub fn Gpu3dPipeline::id(self : Gpu3dPipeline) -> Int {
   if self.alive { self.rid } else { 0 }
 }
@@ -1041,7 +1179,14 @@ pub fn Gpu3dPassDesc::default() -> Gpu3dPassDesc {
   }
 }
 
-fn encode_gpu3d_pass(pass : Gpu3dPassDesc, pw : Int, ph : Int, target_tid : Int) -> Option[Bytes] {
+fn encode_gpu3d_pass(
+  pass : Gpu3dPassDesc,
+  pw : Int,
+  ph : Int,
+  target_tid : Int,
+  target_depth_tid : Int,
+  depth_sample_ok : Bool,
+) -> Option[Bytes] {
   let (vx, vy, vw, vh) = match pass.viewport {
     Some(v) => v
     None => (0, 0, pw, ph)
@@ -1133,7 +1278,19 @@ fn encode_gpu3d_pass(pass : Gpu3dPassDesc, pw : Int, ph : Int, target_tid : Int)
     e.i32(d.textures.length())
     for t in d.textures {
       let (tslot, sslot, tid, samp) = t
-      if tslot < 0 || tslot > 15 || sslot < 0 || sslot > 15 || tid <= 0 || tid == target_tid || !samp.alive || samp.rid <= 0 {
+      if tslot < 0 ||
+      tslot > 15 ||
+      sslot < 0 ||
+      sslot > 15 ||
+      tid <= 0 ||
+      tid == target_tid ||
+      tid == target_depth_tid ||
+      tid == hostapi::layer_depth_tex_base ||
+      !samp.alive ||
+      samp.rid <= 0 {
+        return Option::None
+      }
+      if tid > hostapi::layer_depth_tex_base && !depth_sample_ok {
         return Option::None
       }
       e.i32(tslot)
@@ -1200,7 +1357,8 @@ pub fn ShaderTarget::draw_3d(self : ShaderTarget, pass : Gpu3dPassDesc) -> Bool 
     return false
   }
   let tid = hostapi::layer_tex_base + self.lid
-  let blob = match encode_gpu3d_pass(pass, self.pw, self.ph, tid) {
+  let depth_tid = hostapi::layer_depth_tex_base + self.lid
+  let blob = match encode_gpu3d_pass(pass, self.pw, self.ph, tid, depth_tid, caps.depth_sample) {
     Some(b) => b
     None => return false
   }
