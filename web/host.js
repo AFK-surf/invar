@@ -556,6 +556,10 @@
   let idlePrewarmCancelled = false;
   let idlePrewarmDeferred = false;
   let idlePrewarmVisible = null;
+  const IDLE_PREWARM_AHEAD_WAIT_MAX_MS = 5000;
+  let idlePrewarmWaitAhead = false;
+  let idlePrewarmWaitTimer = 0;
+  let idleGlyphCacheOnly = false;
   H.stop = () => {
     stopped = true;
     stopIdlePrewarm();
@@ -11227,11 +11231,38 @@ void main() {
       idlePrewarmVisible = null;
     }
   }
+  function clearIdlePrewarmWaitTimer() {
+    if (idlePrewarmWaitTimer) {
+      const id = idlePrewarmWaitTimer;
+      idlePrewarmWaitTimer = 0;
+      try { if (typeof clearTimeout === 'function') clearTimeout(id); } catch {}
+    }
+  }
+  function armIdlePrewarmWaitTimer() {
+    if (idlePrewarmWaitTimer || typeof setTimeout !== 'function') return;
+    idlePrewarmWaitTimer = setTimeout(() => {
+      idlePrewarmWaitTimer = 0;
+      if (!idlePrewarmWaitAhead) return;
+      idlePrewarmWaitAhead = false;
+      idlePrewarmPhase = 3;
+      idlePrewarmCb = null;
+      clearIdlePrewarmHandle();
+    }, IDLE_PREWARM_AHEAD_WAIT_MAX_MS);
+  }
   function stopIdlePrewarm() {
     idlePrewarmCancelled = true;
     idlePrewarmPhase = 3;
     idlePrewarmCb = null;
+    idlePrewarmWaitAhead = false;
+    clearIdlePrewarmWaitTimer();
     clearIdlePrewarmHandle();
+  }
+  function resumeIdlePrewarmAfterAhead() {
+    if (idlePrewarmWaitAhead && aheadQueue.size === 0 && aheadSent.size === 0) {
+      idlePrewarmWaitAhead = false;
+      clearIdlePrewarmWaitTimer();
+      scheduleIdlePrewarm();
+    }
   }
   function idlePrewarmWhenVisible() {
     if (idlePrewarmVisible || typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
@@ -11360,11 +11391,32 @@ void main() {
     if (idlePrewarmPhase === 2) {
       const cbFn = idlePrewarmCb;
       if (!cbFn) { idlePrewarmPhase = 3; return; }
+      const isUploadStep = idlePrewarmWasmStep >= 7;
+      if (isUploadStep) {
+        if (aheadQueue.size > 0 || aheadSent.size > 0) {
+          idlePrewarmWaitAhead = true;
+          armIdlePrewarmWaitTimer();
+          return;
+        }
+        if (aheadCache.size === 0) {
+          idlePrewarmPhase = 3;
+          idlePrewarmCb = null;
+          return;
+        }
+      }
       let more = 0;
+      if (isUploadStep) idleGlyphCacheOnly = true;
       try {
         more = cbFn(idlePrewarmWasmStep++);
       } catch {
         more = 0;
+      } finally {
+        if (isUploadStep) {
+          idleGlyphCacheOnly = false;
+          if (activeBackendKind === 'webgl2' && gl && !gl.isContextLost()) {
+            gl.bindTexture(gl.TEXTURE_2D, null);
+          }
+        }
       }
       if (more && !idlePrewarmAborted()) scheduleIdlePrewarm();
       else {
@@ -11374,10 +11426,15 @@ void main() {
     }
   }
   H.setIdlePrewarm = (fn) => {
+    idlePrewarmWaitAhead = false;
+    clearIdlePrewarmWaitTimer();
+    clearIdlePrewarmHandle();
+    idlePrewarmWasmStep = 0;
     idlePrewarmCb = typeof fn === 'function' ? fn : null;
     if (idlePrewarmCb && !idlePrewarmAborted() && idlePrewarmPhase >= 3) {
       idlePrewarmPhase = 2;
-      idlePrewarmWasmStep = 0;
+    } else if (!idlePrewarmCb && idlePrewarmPhase === 2) {
+      idlePrewarmPhase = 3;
     }
     if (idlePrewarmCb && mainPresentedOnce) scheduleIdlePrewarm();
   };
@@ -16547,7 +16604,16 @@ void main() {
 
   H.glyph = (key, out) => {
     const e = key >= 0 ? entries[key & 0x03FFFFFF] : undefined;
-    if (!e) { for (let i = 0; i < 8; i++) out[i] = 0; return; }
+    if (!e) {
+      if (idleGlyphCacheOnly) {
+        held = null;
+        out[0] = -1;
+        for (let i = 1; i < 8; i++) out[i] = 0;
+        return;
+      }
+      for (let i = 0; i < 8; i++) out[i] = 0;
+      return;
+    }
     // (drawn ahead: taken, once, where what it was drawn under still holds; else drawn now, and not again ahead)
     let r = null;
     if (aheadCache.size !== 0) {
@@ -16569,8 +16635,15 @@ void main() {
       }
     }
     if (r === null) {
+      if (idleGlyphCacheOnly) {
+        held = null;
+        out[0] = -1;
+        for (let i = 1; i < 8; i++) out[i] = 0;
+        return;
+      }
       if (aheadQueue.size !== 0) aheadQueue.delete(key);
       if (aheadSent.size !== 0) aheadSent.delete(key);
+      if (idlePrewarmWaitAhead && aheadQueue.size === 0 && aheadSent.size === 0) resumeIdlePrewarmAfterAhead();
       r = rasterizeGlyph(e, key);
     }
     applyGlyph(e, r);
@@ -16627,6 +16700,7 @@ void main() {
       document.removeEventListener('visibilitychange', aheadVisible);
       aheadVisible = null;
     }
+    resumeIdlePrewarmAfterAhead();
   }
   // A hidden page draws nothing ahead: it waits to be seen again (one listener, gone as it is or as all is let go of).
   function glyphAheadWhenVisible() {
@@ -16820,6 +16894,7 @@ void main() {
     if (!glyphWorker) return;
     glyphWorkerEnd(!stopped);
     scheduleGlyphAhead(0);
+    resumeIdlePrewarmAfterAhead();
   }
   function glyphWorkerReady() {
     if (glyphWorker === false) return false;
@@ -16918,6 +16993,7 @@ void main() {
     const batch = glyphBatches.get(id);
     if (!batch) {
       glyphWorkerAsk();
+      resumeIdlePrewarmAfterAhead();
       return;
     }
     if (batch.gen === boundsGen && batch.sc === dpr && batch.under === generation && glyphFacesNow()) {
@@ -16947,6 +17023,7 @@ void main() {
     glyphBatchEnd(id, true);
     glyphWorkerAsk();
     scheduleGlyphAhead(0);
+    resumeIdlePrewarmAfterAhead();
   }
   const glyphSame = (a, b) => {
     if (a.empty !== b.empty || a.scanned !== b.scanned) return false;
@@ -16970,6 +17047,7 @@ void main() {
       || (prewarmInFlight && !hasParallelExt())) return;
     const until = began + framePeriod * GLYPH_AHEAD_FRAME_SHARE;
     while (aheadQueue.size !== 0 && performance.now() < until) glyphAheadOne();
+    resumeIdlePrewarmAfterAhead();
   }
   function glyphAheadSlice(deadline) {
     aheadIdle = 0;
@@ -16991,6 +17069,7 @@ void main() {
     }
     // (idle time too short to draw any: asked again after a wait, not at every frame's idle moment)
     scheduleGlyphAhead(drawn === 0 ? GLYPH_AHEAD_RETRY_MS : 0);
+    resumeIdlePrewarmAfterAhead();
   }
   // (what is drawn ahead and waits, for tests and the page's tools)
   H.glyphAheadStats = () => ({

@@ -174,6 +174,7 @@ fn reset_globals(keep_glyph_atlas? : Bool, keep_shape_cache? : Bool) -> Unit {
   // (the run before's idle work let go: when_idle.pion)
   idle_works.clear()
   idle_next.v = 0
+  idle_prewarm_upload_clear()
   outside_event_woke.v = -1
   outside_event_woke_all.v = false
   outside_event_woke_wids.clear()

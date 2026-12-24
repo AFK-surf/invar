@@ -5368,6 +5368,9 @@ fn glyph_miss(key : Int, sc : Double) -> Glyph {
   }
   let o = text_cache.gbuf
   h_glyph(raw_key, o)
+  if o[0] < 0.0 || o[2] < 0.0 {
+    return no_glyph
+  }
   let color = o[6] > 0.5
   let (a, across) = atlas_for(color)
   let w = (o[2] * sc).round().to_int()
@@ -5413,6 +5416,60 @@ fn glyph_miss(key : Int, sc : Double) -> Glyph {
       glyph_kept(ck, { let base_1 : Glyph = no_glyph; Glyph::{ u: -1.0, v: -1.0, gw: base_1.gw, gh: base_1.gh, ox: base_1.ox, oy: base_1.oy, color: base_1.color, plot: base_1.plot, in_colour: base_1.in_colour, sc: base_1.sc } })
       no_glyph
     }
+  }
+}
+
+///|
+/// Idle-only glyph upload: uses only existing scale slots and page-0 free space without evicting, growing, or marking short.
+/// Returns `1` if already cached or uploaded, `0` if skipped (cache-only miss / no scale slot / empty or oversized), `-1` if page 0 cannot fit.
+fn glyph_idle_upload(key : Int, sc : Double) -> Int {
+  if dry_run_glyphs.v || !glyph_scale_valid(sc) {
+    return 0
+  }
+  let raw_key = glyph_raw_key(key)
+  let ck = if raw_key < 0 {
+    raw_key
+  } else {
+    let sl = glyph_scale_slot_peek(sc)
+    if sl < 0 {
+      return 0
+    }
+    (raw_key & glyph_key_mask) | (sl << 28)
+  }
+  if text_cache.glyphs.contains(ck) {
+    return 1
+  }
+  let o = text_cache.gbuf
+  h_glyph(raw_key, o)
+  if o[0] < 0.0 || o[2] < 0.0 {
+    return 0
+  }
+  let color = o[6] > 0.5
+  let (a, across) = atlas_for(color)
+  let w = (o[2] * sc).round().to_int()
+  let h = (o[3] * sc).round().to_int()
+  if w <= 0 || h <= 0 || !a.holds(w, h) {
+    return 0
+  }
+  match a.place_without_evict(ck, w, h) {
+    Some((plot, x, y)) => {
+      h_glyph_put(raw_key, x + across, y)
+      let g = Glyph::{
+        u: (x + across).to_double(),
+        v: y.to_double(),
+        gw: o[2],
+        gh: o[3],
+        ox: o[4],
+        oy: o[5],
+        color: color,
+        plot: plot,
+        in_colour: across > 0,
+        sc: sc,
+      }
+      text_cache.glyphs.set(ck, g)
+      1
+    }
+    Option::None => -1
   }
 }
 

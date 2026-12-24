@@ -10,6 +10,50 @@ import "view"
 // Note: constructing scratch `view::Tree` / `view::Scroll` instances intentionally advances monotonic ID
 // counters (`scrolls_made`, `phys_id`), while `tree_moment_waits_kept` is saved and restored across the step.
 
+let idle_prewarm_upload_cap : Int = 256
+
+let idle_prewarm_upload_batch : Int = 32
+
+// invar-process-global: bounded idle prewarm glyph upload queue, cleared in reset_globals() and on completion/abort
+let idle_prewarm_upload_keys : Array[Int] = []
+
+// invar-process-global: parallel draw scales for idle_prewarm_upload_keys, cleared in reset_globals() and on completion/abort
+let idle_prewarm_upload_scales : Array[Double] = []
+
+// invar-process-global: read cursor into idle_prewarm_upload_keys, reset in reset_globals() and on completion/abort
+let idle_prewarm_upload_cursor : signals::Ref[Int] = signals::ref_new(0)
+
+fn idle_prewarm_upload_clear() -> Unit {
+  idle_prewarm_upload_keys.clear()
+  idle_prewarm_upload_scales.clear()
+  idle_prewarm_upload_cursor.v = 0
+}
+
+fn idle_prewarm_upload_record(pk : Int, draw_sc : Double) -> Unit {
+  if pk < 0 || idle_prewarm_upload_keys.length() >= idle_prewarm_upload_cap || !glyph_scale_valid(draw_sc) {
+    return
+  }
+  for i in 0..<idle_prewarm_upload_keys.length() {
+    if idle_prewarm_upload_keys[i] == pk && idle_prewarm_upload_scales[i] == draw_sc {
+      return
+    }
+  }
+  idle_prewarm_upload_keys.push(pk)
+  idle_prewarm_upload_scales.push(draw_sc)
+}
+
+fn idle_prewarm_atlas_over_watermark() -> Bool {
+  match text_cache.atlas {
+    Some(a) if a.sized() && (a.pages() > 1 || a.first_page_used_fraction() > 0.75) => return true
+    _ => ()
+  }
+  match text_cache.colour_atlas {
+    Some(ca) if ca.sized() && (ca.pages() > 1 || ca.first_page_used_fraction() > 0.75) => return true
+    _ => ()
+  }
+  false
+}
+
 fn idle_prewarm_leaf_list_group(d : damage::Damage, id : Int, y : Double) -> Int {
   let n = 5
   let g = FixedArray::make(n * inst_size, 0.0f)
@@ -85,6 +129,16 @@ fn idle_prewarm_damage_leaf_list() -> damage::Damage {
     groups=true,
     shift_ok=true,
   )
+  // Warm ShiftNote::note -> damage::shift_push_coord via a non-fast-path image instance (kind 4).
+  let d_img = damage::Damage::new()
+  let g_img = FixedArray::make(inst_size, 0.0f)
+  g_img[2] = 24.0
+  g_img[3] = 24.0
+  g_img[5] = 4.0
+  g_img[11] = 1.0
+  g_img[18] = 400.0
+  g_img[19] = 600.0
+  d_img.group_set(103, g_img, 1, moves=FixedArray::make(1, 15), frozen=true)
   d
 }
 
@@ -588,13 +642,20 @@ fn idle_prewarm_field_image_paths() -> Unit {
         scratch_ctx.paint_tree_field_held(id3, tf3, 100.0, 100.0, 120.0, -1.0, 1.0, 1.0, laid=(100.0, 100.0))
         pop_clip()
 
-        // Warm the non-empty instance loop inside paint_tree_field_clip on scratch_ctx.inst alone.
+        // Warm the non-empty instance loop inside paint_tree_field_clip and Ctx::corners_last_each on scratch_ctx.inst alone.
         scratch_ctx.ninst = 0
         scratch_ctx.emit_rect(0.0, 0.0, 8.0, 8.0, 0.0, 0x000000FFL, 0.0, 0L, 1.0)
+        scratch_ctx.corners_last_each(4.0, 4.0, 4.0, 4.0)
+        scratch_ctx.corners_round = true
+        scratch_ctx.corners_last_each(4.0, 4.0, 4.0, 4.0)
+        scratch_ctx.corners_round = false
         push_clip_raw(0.0, 0.0, 10.0, 10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
         scratch_ctx.paint_tree_field_clip(0, scratch_ctx.ninst, 0.0, 0.0, 0.0, 0.0, 20.0, 20.0, 1.0, clip_top())
         pop_clip()
         scratch_ctx.ninst = 0
+        let scratch_bool_map : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+        scratch_bool_map.set(1, true)
+        scratch_bool_map.remove(1)
 
         let scratch_riding = ListRiding::{
           id: scratch_tree.root().id(),
@@ -751,6 +812,7 @@ fn idle_prewarm_push_key(key : Int, pen_x : Double, ox : Double, sc : Double, at
   let cached = slot >= 0 && text_cache.glyphs.contains(if pk < 0 { pk } else { (pk & glyph_key_mask) | (slot << 28) })
   if !cached {
     glyphs_laid.push(pk)
+    idle_prewarm_upload_record(pk, draw_sc)
     1
   } else {
     0
@@ -1036,6 +1098,7 @@ fn idle_prewarm_scan_id_map(
 /// triggering synchronous `H.glyph` rasterization, or altering `view_exact_ahead`.
 /// Returns `(visited, nodes_seen, glyphs_queued, scanned)`.
 fn idle_prewarm_offscreen_glyphs_run() -> (Int, Int, Int, Int) {
+  idle_prewarm_upload_clear()
   let counts = signals::ref_new((0, 0, 0, 0))
   signals::untracked(fn() {
     guard view_app.v is Some(tree) else { return }
@@ -1157,6 +1220,60 @@ fn idle_prewarm_offscreen_glyphs() -> Unit {
   let _ = idle_prewarm_offscreen_glyphs_run()
 }
 
+fn idle_prewarm_upload_glyphs_step(step : Int) -> Int {
+  if step < 7 || step > 14 || idle_prewarm_upload_cursor.v >= idle_prewarm_upload_keys.length() {
+    idle_prewarm_upload_clear()
+    return 0
+  }
+  let more = signals::ref_new(0)
+  in_window(0, fn() {
+    signals::untracked(fn() {
+      guard view_app.v is Some(_) else {
+        idle_prewarm_upload_clear()
+        return
+      }
+      let gen = text_cache.generation
+      if text_cache.short || gen != h_atlas_generation() || idle_prewarm_atlas_over_watermark() {
+        idle_prewarm_upload_clear()
+        return
+      }
+      let mut done = 0
+      let mut aborted = false
+      let n = idle_prewarm_upload_keys.length()
+      while idle_prewarm_upload_cursor.v < n && done < idle_prewarm_upload_batch {
+        let idx = idle_prewarm_upload_cursor.v
+        idle_prewarm_upload_cursor.v = idx + 1
+        let pk = idle_prewarm_upload_keys[idx]
+        let draw_sc = idle_prewarm_upload_scales[idx]
+        if pk < 0 || !glyph_scale_valid(draw_sc) {
+          continue
+        }
+        let slot = glyph_scale_slot_peek(draw_sc)
+        if slot < 0 || text_cache.glyphs.contains((pk & glyph_key_mask) | (slot << 28)) {
+          continue
+        }
+        if h_atlas_generation() != gen || idle_prewarm_atlas_over_watermark() {
+          aborted = true
+          break
+        }
+        let res = glyph_idle_upload(pk, draw_sc)
+        if res < 0 || h_atlas_generation() != gen {
+          aborted = true
+          break
+        }
+        done = done + 1
+      }
+      if aborted || idle_prewarm_upload_cursor.v >= n || step >= 14 {
+        idle_prewarm_upload_clear()
+        more.v = 0
+      } else {
+        more.v = 1
+      }
+    })
+  })
+  more.v
+}
+
 /// Runs one isolated idle prewarm step. Returns `1` if another step remains, `0` when finished or out of range.
 fn ui_idle_prewarm_step(step : Int) -> Int {
   match step {
@@ -1186,8 +1303,9 @@ fn ui_idle_prewarm_step(step : Int) -> Int {
     }
     6 => {
       idle_prewarm_offscreen_glyphs()
-      0
+      1
     }
+    s if s >= 7 && s <= 14 => idle_prewarm_upload_glyphs_step(s)
     _ => 0
   }
 }

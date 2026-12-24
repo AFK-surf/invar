@@ -2116,7 +2116,7 @@ test('expandGroups bounds culling, allUnclipped bulk path, short-buffer guard an
 
 async function makeIdleHost({ ua = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)', platform = 'MacIntel',
   search = '', webdriver = false, fenceSync = true, shadow = false, dpr = 2, w = 390, h = 844,
-  useIdle = true, allowPopups = false, getSyncStatus = null } = {}) {
+  useIdle = true, allowPopups = false, getSyncStatus = null, workerCtor = null } = {}) {
   const { readFileSync } = await import('node:fs');
   const vm = await import('node:vm');
   const { makeGl } = await import('./test-host-present-lib.mjs');
@@ -2203,6 +2203,11 @@ async function makeIdleHost({ ua = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)
     navigator: { platform, userAgent: ua, webdriver },
     location: { search },
     URLSearchParams, Intl, Blob, devicePixelRatio: dpr,
+    ...(workerCtor ? {
+      Worker: workerCtor,
+      OffscreenCanvas: class {},
+      URL: { createObjectURL: () => 'blob:mock-glyph-worker', revokeObjectURL() {} },
+    } : {}),
     ImageData: class {
       constructor(a, cw, ch) {
         if (typeof a === 'number') { this.width = a; this.height = cw; this.data = new Uint8ClampedArray(a * cw * 4); }
@@ -2788,4 +2793,339 @@ test('contextmenu releasing activePointers resumes deferred idle prewarm without
     if (auxWid) { H.windows(3, auxWid, ''); await Promise.resolve(); }
     H.stop();
   }
+});
+
+test('idle prewarm step 7 waits for aheadQueue and aheadSent drain before invoking wasm', async () => {
+  // Part A: aheadQueue non-empty (main-thread idle drain).
+  {
+    const host = await makeIdleHost();
+    const { H, idles } = host;
+    const frame = small();
+    const steps = [];
+    H.setIdlePrewarm((step) => {
+      steps.push(step);
+      return step < 7 ? 1 : 0;
+    });
+    H.run('test', () => {}, () => {}, () => {}, () => {}, () => {});
+    presentDamaged(H, frame);
+    const shapeOut = new Float64Array(16);
+    assert.ok(H.shape('A', 16, 400, 0, shapeOut) >= 1);
+    const kA = shapeOut[0] | 0;
+
+    // Advance JS-1, JS-2, and Wasm steps 0..6.
+    for (let i = 0; i < 9; i++) {
+      idles.shift().f({ timeRemaining: () => 16 });
+    }
+    assert.deepEqual(steps, [0, 1, 2, 3, 4, 5, 6]);
+    const step7Idle = idles.shift();
+    assert.ok(step7Idle, 'step 7 idle slice scheduled');
+
+    // Enqueue glyph ahead so aheadQueue is non-empty; advance clock past GLYPH_AHEAD_QUIET_MS.
+    H.glyphsAhead(new Int32Array([kA]), 1);
+    assert.equal(H.glyphAheadStats().queued, 1);
+    const aheadIdle = idles.shift();
+    host.advanceNow(200);
+
+    // Step 7 must pause without calling cbFn(7) while aheadQueue is non-empty.
+    step7Idle.f({ timeRemaining: () => 16 });
+    assert.deepEqual(steps, [0, 1, 2, 3, 4, 5, 6], 'step 7 must wait for aheadQueue');
+
+    // Draining aheadQueue via glyphAheadSlice resumes step 7 automatically.
+    aheadIdle.f({ timeRemaining: () => 16 });
+    assert.equal(H.glyphAheadStats().queued, 0);
+    assert.equal(H.glyphAheadStats().entries, 1);
+    assert.equal(idles.length, 1, 'draining aheadQueue re-scheduled idle prewarm');
+    idles.shift().f({ timeRemaining: () => 16 });
+    assert.deepEqual(steps, [0, 1, 2, 3, 4, 5, 6, 7], 'step 7 runs once aheadQueue drained');
+    H.stop();
+  }
+
+  // Part B: aheadSent non-empty (mock Worker drain).
+  {
+    const workers = [];
+    class MockWorker {
+      constructor() {
+        this.messages = [];
+        this.onmessage = null;
+        this.onerror = null;
+        this.onmessageerror = null;
+        workers.push(this);
+      }
+      postMessage(msg) { this.messages.push(msg); }
+      terminate() { this.terminated = true; }
+    }
+    const host = await makeIdleHost({ workerCtor: MockWorker });
+    const { H, idles } = host;
+    const frame = small();
+    const steps = [];
+    H.setIdlePrewarm((step) => {
+      steps.push(step);
+      return step < 7 ? 1 : 0;
+    });
+    H.run('test', () => {}, () => {}, () => {}, () => {}, () => {});
+    presentDamaged(H, frame);
+    const shapeOut = new Float64Array(16);
+    assert.ok(H.shape('A', 16, 400, 0, shapeOut) >= 1);
+    const kA = shapeOut[0] | 0;
+
+    for (let i = 0; i < 9; i++) {
+      idles.shift().f({ timeRemaining: () => 16 });
+    }
+    assert.deepEqual(steps, [0, 1, 2, 3, 4, 5, 6]);
+    const step7Idle = idles.shift();
+
+    H.glyphsAhead(new Int32Array([kA]), 1);
+    assert.equal(workers.length, 1, 'mock worker created');
+    assert.equal(H.glyphAheadStats().queued, 0, 'worker took the ASCII glyph out of aheadQueue into aheadSent');
+    const drawMsg = workers[0].messages.find((m) => Array.isArray(m.glyphs));
+    assert.ok(drawMsg, 'worker received draw batch');
+
+    // Step 7 must pause while aheadSent is non-empty.
+    step7Idle.f({ timeRemaining: () => 16 });
+    assert.deepEqual(steps, [0, 1, 2, 3, 4, 5, 6], 'step 7 must wait for aheadSent');
+
+    // Worker replies with mismatched bounds so probe returns false and falls back to aheadQueue,
+    // which must STILL keep step 7 paused until glyphAheadSlice drains aheadQueue into aheadCache.
+    const meta = drawMsg.glyphs.flatMap(() => [0, 0, 0, 0, -1, -1, -1, -1, -1]);
+    const px = new Uint8ClampedArray(0);
+    workers[0].onmessage({ data: { id: drawMsg.id, meta, px } });
+    assert.equal(H.glyphAheadStats().queued, 1, 'unmatched probe returns key to aheadQueue');
+    assert.deepEqual(steps, [0, 1, 2, 3, 4, 5, 6], 'step 7 still paused until aheadQueue drains');
+
+    host.advanceNow(200);
+    const drainIdle = idles.shift();
+    drainIdle.f({ timeRemaining: () => 16 });
+    assert.equal(H.glyphAheadStats().queued, 0);
+    assert.equal(H.glyphAheadStats().entries, 1);
+    assert.equal(idles.length, 1, 'step 7 resumed after worker+fallback drain');
+    idles.shift().f({ timeRemaining: () => 16 });
+    assert.deepEqual(steps, [0, 1, 2, 3, 4, 5, 6, 7], 'step 7 runs only after worker and aheadQueue are drained');
+    H.stop();
+  }
+});
+
+test('idle prewarm step 7 stops without calling wasm when aheadCache is empty', async () => {
+  const host = await makeIdleHost();
+  const { H, idles } = host;
+  const frame = small();
+  const steps = [];
+  H.setIdlePrewarm((step) => {
+    steps.push(step);
+    return step < 7 ? 1 : 0;
+  });
+  H.run('test', () => {}, () => {}, () => {}, () => {}, () => {});
+  presentDamaged(H, frame);
+  for (let i = 0; i < 9; i++) {
+    idles.shift().f({ timeRemaining: () => 16 });
+  }
+  assert.deepEqual(steps, [0, 1, 2, 3, 4, 5, 6]);
+  assert.equal(H.glyphAheadStats().entries, 0);
+  idles.shift().f({ timeRemaining: () => 16 });
+  assert.deepEqual(steps, [0, 1, 2, 3, 4, 5, 6], 'step 7 skipped when aheadCache is empty');
+  assert.equal(idles.length, 0, 'idle prewarm stopped cleanly');
+  H.stop();
+});
+
+test('idleGlyphCacheOnly returns out[0] = -1 with zero rasterization on miss and restores TEXTURE_2D null', async () => {
+  const host = await makeIdleHost();
+  const { H, idles, counts, gl } = host;
+  const frame = small();
+  const shapeOut = new Float64Array(16);
+  const outHit = new Float64Array(8);
+  const outMiss = new Float64Array(8);
+  let kHit = 0;
+  let kMiss = 0;
+  let fillDuringStep7 = -1;
+  let imgDuringStep7 = -1;
+  let hitResult = null;
+  let missResult = null;
+  const dummyTex = { mockTex: true };
+
+  H.setIdlePrewarm((step) => {
+    if (step === 7) {
+      const f0 = counts.fillText;
+      const g0 = counts.getImageData;
+      gl.gl.bindTexture(gl.gl.TEXTURE_2D, dummyTex);
+      H.glyph(kHit, outHit);
+      H.glyph(kMiss, outMiss);
+      fillDuringStep7 = counts.fillText - f0;
+      imgDuringStep7 = counts.getImageData - g0;
+      hitResult = Array.from(outHit);
+      missResult = Array.from(outMiss);
+      return 0;
+    }
+    return 1;
+  });
+  H.run('test', () => {}, () => {}, () => {}, () => {}, () => {});
+  presentDamaged(H, frame);
+  assert.ok(H.shape('AB', 16, 400, 0, shapeOut) >= 2);
+  kHit = shapeOut[0] | 0;
+  kMiss = shapeOut[2] | 0;
+  assert.notEqual(kHit, kMiss);
+
+  // Pre-populate aheadCache with kHit only; kMiss stays absent.
+  H.glyphsAhead(new Int32Array([kHit]), 1);
+  host.advanceNow(200);
+  // Drain aheadQueue on the idle slice created by H.glyphsAhead (after the step-0 prewarm idle slice).
+  while (H.glyphAheadStats().queued > 0) {
+    idles.shift().f({ timeRemaining: () => 16 });
+  }
+  assert.equal(H.glyphAheadStats().entries, 1);
+
+  let guard = 0;
+  while (idles.length > 0 && guard++ < 20) {
+    idles.shift().f({ timeRemaining: () => 16 });
+  }
+  assert.equal(fillDuringStep7, 0, 'step 7 must call fillText 0 times');
+  assert.equal(imgDuringStep7, 0, 'step 7 must call getImageData 0 times');
+  assert.equal(hitResult[0], 0, 'cached aheadCache key returns out[0] === 0');
+  assert.ok(hitResult[2] > 0, 'cached aheadCache key returns positive glyph width');
+  assert.equal(missResult[0], -1, 'uncached key under idleGlyphCacheOnly returns out[0] === -1');
+  assert.deepEqual(missResult.slice(1), [0, 0, 0, 0, 0, 0, 0], 'uncached key clears out[1..7]');
+  assert.equal(host.getBoundTex(), null, 'WebGL2 TEXTURE_2D binding restored to null after step 7');
+  H.stop();
+});
+
+test('idleGlyphCacheOnly restores TEXTURE_2D null even when step 7 throws', async () => {
+  const host = await makeIdleHost();
+  const { H, idles, gl } = host;
+  const frame = small();
+  const shapeOut = new Float64Array(16);
+  let threw = false;
+  H.setIdlePrewarm((step) => {
+    if (step === 7) {
+      gl.gl.bindTexture(gl.gl.TEXTURE_2D, { dirty: true });
+      threw = true;
+      throw new Error('boom');
+    }
+    return 1;
+  });
+  H.run('test', () => {}, () => {}, () => {}, () => {}, () => {});
+  presentDamaged(H, frame);
+  assert.ok(H.shape('A', 16, 400, 0, shapeOut) >= 1);
+  H.glyphsAhead(new Int32Array([shapeOut[0] | 0]), 1);
+  host.advanceNow(200);
+  while (H.glyphAheadStats().queued > 0) {
+    idles.shift().f({ timeRemaining: () => 16 });
+  }
+  let guard = 0;
+  while (idles.length > 0 && guard++ < 20) {
+    idles.shift().f({ timeRemaining: () => 16 });
+  }
+  assert.equal(threw, true);
+  assert.equal(host.getBoundTex(), null, 'WebGL2 TEXTURE_2D binding restored to null after step 7 throws');
+  H.stop();
+});
+
+test('idle prewarm step 7 worker wait times out cleanly after 5000ms without hanging', async () => {
+  const workers = [];
+  class HangingWorker {
+    constructor() {
+      this.messages = [];
+      this.onmessage = null;
+      this.onerror = null;
+      this.onmessageerror = null;
+      workers.push(this);
+    }
+    postMessage(msg) { this.messages.push(msg); }
+    terminate() { this.terminated = true; }
+  }
+  const host = await makeIdleHost({ workerCtor: HangingWorker });
+  const { H, idles, timers } = host;
+  const frame = small();
+  const steps = [];
+  H.setIdlePrewarm((step) => {
+    steps.push(step);
+    return step < 7 ? 1 : 0;
+  });
+  H.run('test', () => {}, () => {}, () => {}, () => {}, () => {});
+  presentDamaged(H, frame);
+  const shapeOut = new Float64Array(16);
+  assert.ok(H.shape('A', 16, 400, 0, shapeOut) >= 1);
+  const kA = shapeOut[0] | 0;
+
+  for (let i = 0; i < 9; i++) {
+    idles.shift().f({ timeRemaining: () => 16 });
+  }
+  assert.deepEqual(steps, [0, 1, 2, 3, 4, 5, 6]);
+  const step7Idle = idles.shift();
+
+  H.glyphsAhead(new Int32Array([kA]), 1);
+  const drawMsg = workers[0].messages.find((m) => Array.isArray(m.glyphs));
+  assert.ok(drawMsg, 'worker received draw batch');
+
+  // Step 7 enters waitAhead and arms the 5000ms fallback timer.
+  step7Idle.f({ timeRemaining: () => 16 });
+  const waitTimers = timers.filter((t) => t.ms === 5000);
+  assert.equal(waitTimers.length, 1, '5000ms wait timeout timer armed');
+  assert.deepEqual(steps, [0, 1, 2, 3, 4, 5, 6]);
+
+  // Fire timeout: prewarm terminates cleanly and clears the timer.
+  const wt = waitTimers[0];
+  timers.splice(timers.indexOf(wt), 1);
+  wt.f();
+  assert.equal(timers.filter((t) => t.ms === 5000).length, 0, 'wait timer cleared');
+  assert.equal(idles.length, 0, 'no idle slice left scheduled');
+
+  // A late worker response may schedule glyphAheadSlice to drain the fallback queue,
+  // but must not revive the timed-out idle prewarm pass.
+  const meta = drawMsg.glyphs.flatMap(() => [0, 0, 0, 0, -1, -1, -1, -1, -1]);
+  workers[0].onmessage({ data: { id: drawMsg.id, meta, px: new Uint8ClampedArray(0) } });
+  host.advanceNow(200);
+  let guard = 0;
+  while (idles.length > 0 && guard++ < 10) {
+    idles.shift().f({ timeRemaining: () => 16 });
+  }
+  assert.equal(H.glyphAheadStats().queued, 0, 'fallback aheadQueue drained');
+  assert.equal(idles.length, 0, 'no prewarm idle slice left after late reply');
+  assert.deepEqual(steps, [0, 1, 2, 3, 4, 5, 6], 'step 7 never ran after timeout');
+  H.stop();
+});
+
+test('setIdlePrewarm during waitAhead clears old wait timer and starts replacement callback at step 0', async () => {
+  const host = await makeIdleHost();
+  const { H, idles, timers } = host;
+  const frame = small();
+  const oldSteps = [];
+  H.setIdlePrewarm((step) => {
+    oldSteps.push(step);
+    return step < 7 ? 1 : 0;
+  });
+  H.run('test', () => {}, () => {}, () => {}, () => {}, () => {});
+  presentDamaged(H, frame);
+  const shapeOut = new Float64Array(16);
+  assert.ok(H.shape('A', 16, 400, 0, shapeOut) >= 1);
+  const kA = shapeOut[0] | 0;
+
+  for (let i = 0; i < 9; i++) {
+    idles.shift().f({ timeRemaining: () => 16 });
+  }
+  assert.deepEqual(oldSteps, [0, 1, 2, 3, 4, 5, 6]);
+  const step7Idle = idles.shift();
+
+  H.glyphsAhead(new Int32Array([kA]), 1);
+  const aheadIdle = idles.shift();
+  step7Idle.f({ timeRemaining: () => 16 });
+  assert.equal(timers.filter((t) => t.ms === 5000).length, 1, 'wait timer active during waitAhead');
+
+  // Clear with null, then register a new callback: must clear wait timer and start at step 0 (not 7).
+  H.setIdlePrewarm(null);
+  assert.equal(timers.filter((t) => t.ms === 5000).length, 0, 'setIdlePrewarm(null) clears wait timer');
+  assert.equal(idles.length, 0, 'setIdlePrewarm(null) clears pending idle handle');
+
+  const newSteps = [];
+  H.setIdlePrewarm((step) => {
+    newSteps.push(step);
+    return step < 2 ? 1 : 0;
+  });
+  // Draining the old aheadQueue must not interfere with the new callback starting at step 0.
+  host.advanceNow(200);
+  aheadIdle.f({ timeRemaining: () => 16 });
+  let guard = 0;
+  while (idles.length > 0 && guard++ < 10) {
+    idles.shift().f({ timeRemaining: () => 16 });
+  }
+  assert.deepEqual(oldSteps, [0, 1, 2, 3, 4, 5, 6], 'old callback never resumed at step 7');
+  assert.deepEqual(newSteps, [0, 1, 2], 'replacement callback started cleanly at step 0');
+  H.stop();
 });
