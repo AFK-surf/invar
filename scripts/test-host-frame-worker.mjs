@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Web host frames past Chrome on Android's 60 a second (pageFrame, surfaceOf): the frames asked of a worker and the
 // canvas's control handed over there and nowhere else; the page's own frames wherever the worker does not answer; each
-// frame drawn once; a finger's moves placed at each frame's own time.
+// frame drawn once and told its display frame's time; a finger's moves placed at each frame's own time.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -36,8 +36,8 @@ async function makeHost({ ua = PHONE, search = '', refused = false, noHandover =
     createElement: () => ({ ...element(), getContext: () => ({ measureText: () => ({ width: 8 }) }) }),
     getElementById: (id) => (id === 'c' ? canvas : element()) };
   const clock = { now: 1000 };
-  let rafs = [], next = 1, timers = [];
-  const workers = [], blobs = [], freed = [];
+  let rafs = [], next = 1, timers = [], beside = [];
+  const workers = [], blobs = [], freed = [], hooks = {};
   const win = { ...element(), document, HTMLCanvasElement, navigator: { platform: 'Linux armv81', userAgent: ua, maxTouchPoints: 5, ...(gpu && { gpu }) },
     location: { search }, URLSearchParams, Intl, queueMicrotask, devicePixelRatio: 2,
     setTimeout(fn, ms) { timers.push({ id: next, fn, at: clock.now + ms }); return next++; }, clearTimeout(id) { timers = timers.filter((t) => t.id !== id); },
@@ -53,7 +53,7 @@ async function makeHost({ ua = PHONE, search = '', refused = false, noHandover =
         this.src = blobs[Number(url.slice(5))]; this.asked = 0; this.ended = false;
         workers.push(this);
       }
-      postMessage(n) { if (this.broken) throw new Error('DataCloneError'); this.asked++; this.ask = n; }
+      postMessage(n) { if (this.broken) throw new Error('DataCloneError'); this.asked++; this.ask = n[0]; if (hooks.onAsk) hooks.onAsk(n); }
       terminate() { this.ended = true; }
     } };
   // (a window beside the page)
@@ -61,20 +61,22 @@ async function makeHost({ ua = PHONE, search = '', refused = false, noHandover =
   win.open = () => {
     const doc = { ...element(), title: '', body: element(), head: element(), documentElement: element(), fonts: new Set(), visibilityState: 'visible', hasFocus: () => false,
       createElement: (tag) => (tag === 'canvas' ? popup : element()) };
-    return { ...element(), document: doc, devicePixelRatio: 2, navigator: win.navigator, performance: win.performance, closed: false, screenX: 0, screenY: 0,
-      innerWidth: 200, innerHeight: 200, setTimeout: () => 0, clearTimeout() {}, requestAnimationFrame: () => 1, cancelAnimationFrame() {}, getComputedStyle: win.getComputedStyle, focus() {}, close() {} };
+    return { ...element(), document: doc, devicePixelRatio: 2, navigator: win.navigator, performance: { now: () => clock.now - 300, timeOrigin: 5300 }, closed: false, screenX: 0, screenY: 0,
+      innerWidth: 200, innerHeight: 200, setTimeout: () => 0, clearTimeout() {}, requestAnimationFrame: (f) => beside.push(f), cancelAnimationFrame() {}, getComputedStyle: win.getComputedStyle, focus() {}, close() {} };
   };
   win.window = win;
   vm.runInNewContext(source, win, { filename: 'host.js' });
   const H = win.__mbhost;
-  const drawn = [], told = [], hooks = {};
-  H.run('test', (...a) => drawn.push(a), (...a) => { told.push(a); if (hooks.onTold) hooks.onTold(); }, () => {}, () => {}, () => {});
+  const drawn = [], told = [];
+  H.run('test', (...a) => { drawn.push(a); if (hooks.onDrawn) hooks.onDrawn(); }, (...a) => { told.push(a); if (hooks.onTold) hooks.onTold(); }, () => {}, () => {}, () => {});
   for (let i = 0; i < 20; i++) await Promise.resolve();
   await new Promise((r) => setImmediate(r));
   return Object.assign(hooks, { H, canvas, popup, surface, document, clock, drawn, told, workers, freed,
     rafs: () => rafs.length,
     wait(ms) { clock.now += ms; const due = timers.filter((t) => t.at <= clock.now); timers = timers.filter((t) => t.at > clock.now); for (const t of due) t.fn(); },
-    turn() { const due = rafs; rafs = []; for (const r of due) r.fn(clock.now); },
+    turn(ts = clock.now) { const due = rafs; rafs = []; for (const r of due) r.fn(ts); },
+    // (the window beside the page's own display frame, on its own clock: 300 ms behind the page's)
+    turnBeside(ts) { const due = beside; beside = []; for (const f of due) f(ts - 300); },
     answer(ts = clock.now, ask = workers[0].ask) { const w = workers[0]; w.asked = 0; w.onmessage({ data: [ask, 5000 + ts] }); } });
 }
 
@@ -123,6 +125,69 @@ test('Chrome on Android: the canvas handed over, and frames from a worker once i
   assert.equal(b.drawn.length, 6);
   b.answer();
   assert.equal(b.drawn.length, 6);
+});
+
+test('a frame\'s time is its display frame\'s, however late in it it is built', async () => {
+  for (const ua of [PHONE, DESKTOP]) {
+    const b = await makeHost({ ua });
+    // the display's next frame at `ts`, built `late` ms into it
+    const frame = (ts, late) => {
+      b.H.requestFrame();
+      b.clock.now = ts + late;
+      if (b.workers.length) b.answer(ts); else b.turn(ts);
+      return b.drawn.at(-1)[3];
+    };
+    assert.deepEqual([[1100, 1], [1108, 6], [1116, 0], [1124, 7.5], [1132, 2]].map((f) => frame(...f)),
+      [1100, 1108, 1116, 1124, 1132], 'even steps for even frames');
+    // read off the clock between frames (a motion set out): no frame's time is before it
+    b.clock.now = 1141;
+    assert.equal(b.H.now(), 1141);
+    assert.equal(frame(1140, 4), 1141);
+    assert.equal(frame(1148, 4), 1148, 'and the next is its own again');
+    // a time no later than the last frame's, one of long ago or one to come: the clock's own
+    assert.equal(frame(1148, 5), 1153);
+    assert.equal(frame(1160, 90), 1250);
+    assert.equal(frame(1260, -4), 1256);
+  }
+});
+
+test('a frame waited for (a spinner\'s) is its display frame\'s too, the first at or past its time, in the page and beside it', async () => {
+  for (const beside of [false, true]) {
+    const b = await makeHost({ ua: DESKTOP });
+    b.turn();
+    const turn = (ts, late) => { b.clock.now = ts + late; if (beside) b.turnBeside(ts); else b.turn(ts); };
+    if (beside) assert.ok(b.H.windows(1, 0, JSON.stringify({ w: 200, h: 200 })) > 0, 'opened');
+    else b.H.requestFrame();
+    b.onDrawn = () => b.H.wakeAfter(20);
+    b.drawn.length = 0;
+    turn(1100, 5);
+    const at = () => b.drawn.map((d) => d[3]);
+    assert.deepEqual(at(), [1100]);
+    b.wait(0);
+    b.wait(5);
+    turn(1112, 6);
+    // (come to past the time waited for, drawn for one before it)
+    turn(1116, 6);
+    assert.deepEqual(at(), [1100], 'not a frame before what is waited for, however late');
+    turn(1124, 6);
+    assert.deepEqual(at(), [1100, 1124]);
+    b.wait(5);
+    turn(1144, 3);
+    assert.deepEqual(at(), [1100, 1124, 1144]);
+  }
+});
+
+test('a finger let go is never told as after the frame that glides on from it', async () => {
+  const b = await finger();
+  b.H.requestFrame();
+  b.say('pointerup', 1010, 110);
+  b.clock.now = 1013;
+  b.answer(1008);
+  assert.equal(b.drawn.at(-1)[3], 1010);
+  b.H.requestFrame();
+  b.clock.now = 1022;
+  b.answer(1016);
+  assert.equal(b.drawn.at(-1)[3], 1016);
 });
 
 // A finger on the canvas of a host drawing by the worker's frames, and what the app is told of it.
@@ -431,14 +496,14 @@ for (const [what, opts] of [['a desktop', { ua: DESKTOP }], ['a WebView', { ua: 
 
 test('the worker answers one frame an ask, the next of the display\'s, and rests when asked for no more', async () => {
   const b = await makeHost();
-  let turns = [], said = [];
-  const self = { performance: { timeOrigin: 7000 }, postMessage: (m) => said.push(m), requestAnimationFrame: (f) => turns.push(f) };
+  let turns = [], said = [], now = 0;
+  const self = { performance: { timeOrigin: 7000, now: () => now }, postMessage: (m) => said.push(m), requestAnimationFrame: (f) => turns.push(f) };
   vm.runInNewContext(b.workers[0].src, self);
-  const turn = (ts) => { const due = turns; turns = []; for (const f of due) f(ts); };
-  self.onmessage({ data: 1 });
+  const turn = (ts) => { now = ts; const due = turns; turns = []; for (const f of due) f(ts); };
+  self.onmessage({ data: [1, 0] });
   turn(8);
   assert.equal(JSON.stringify(said), JSON.stringify([[1, 7008]]));
-  self.onmessage({ data: 2 });
+  self.onmessage({ data: [2, 7008] });
   assert.equal(turns.length, 1, 'its turns run on: none asked for twice');
   turn(16);
   assert.equal(JSON.stringify(said), JSON.stringify([[1, 7008], [2, 7016]]));
@@ -446,7 +511,74 @@ test('the worker answers one frame an ask, the next of the display\'s, and rests
   while (turns.length && ran < 100) { ran++; turn(24); }
   assert.equal(said.length, 2);
   assert.ok(ran > 1 && ran < 30, `rests after ${ran} turns`);
-  self.onmessage({ data: 3 });
+  now = 390;
+  self.onmessage({ data: [3, 7016] });
   turn(400);
   assert.equal(JSON.stringify(said.at(-1)), "[3,7400]");
+});
+
+test('a frame asked for just after a turn nobody asked for takes that turn, late, and none twice', async () => {
+  const b = await makeHost();
+  let turns = [], said = [], now = 0;
+  const self = { performance: { timeOrigin: 0, now: () => now }, postMessage: (m) => said.push(m[1]), requestAnimationFrame: (f) => turns.push(f) };
+  vm.runInNewContext(b.workers[0].src, self);
+  // a display of 8 ms a turn; a page that takes 9 ms a frame and asks for the next as it ends
+  let ask = 0, built = 0;
+  self.onmessage({ data: [++ask, said.at(-1) ?? -1] });
+  for (; now < 400; now++) {
+    if (now % 8 === 0) { const due = turns; turns = []; for (const f of due) f(now); }
+    if (said.length > built && ask === said.length) { built++; self.end = now + 9; }
+    if (self.end === now) self.onmessage({ data: [++ask, said.at(-1) ?? -1] });
+  }
+  assert.equal(new Set(said).size, said.length, 'a turn answers one ask');
+  assert.deepEqual([...said].sort((p, q) => p - q), said);
+  assert.ok(said.length >= 40, `${said.length} of 50 turns drawn, not every other`);
+  // one long gone is no turn to take: the next is waited for
+  now = 1000;
+  const n = said.length;
+  self.onmessage({ data: [++ask, said.at(-1) ?? -1] });
+  if (said.length === n) { const due = turns; turns = []; now = 1008; for (const f of due) f(now); }
+  assert.equal(said.at(-1) >= 1000, true);
+});
+
+test('a display frame the page drew itself is not drawn again by the worker, whichever is told of it first', async () => {
+  // the host and the worker's own source, each on its thread: what one says reaches the other when `deliver` says so
+  const run = async (pageFirst) => {
+    const b = await makeHost();
+    const w = b.workers[0], times = [], asks = [], answers = [];
+    let turns = [];
+    const self = { performance: { timeOrigin: 5000, now: () => b.clock.now }, postMessage: (m) => answers.push(m), requestAnimationFrame: (f) => turns.push(f) };
+    vm.runInNewContext(w.src, self);
+    const workerTurn = (ts) => { const due = turns; turns = []; for (const f of due) f(ts); };
+    const toWorker = () => { while (asks.length) self.onmessage({ data: asks.shift() }); };
+    const toPage = () => { while (answers.length) w.onmessage({ data: answers.shift() }); };
+    b.onAsk = (m) => asks.push(m);
+    b.onDrawn = () => { times.push(b.drawn.at(-1)[3]); b.H.requestFrame(); };
+    // the first ask answered at 1008, the answer still on its way as the page's own frame comes at 1016
+    self.onmessage({ data: [w.ask, 4999] });
+    b.clock.now = 1008;
+    workerTurn(1008);
+    b.clock.now = 1016;
+    if (!pageFirst) workerTurn(1016);
+    b.turn(1016);
+    b.clock.now = 1017;
+    toWorker();
+    if (pageFirst) workerTurn(1016);
+    toPage();
+    assert.equal(b.drawn.length, 1, 'one display frame, drawn once');
+    // and the next is drawn as it comes, by the worker alone, with nothing waited for
+    for (const ts of [1024, 1032, 1040]) {
+      b.clock.now = ts;
+      workerTurn(ts);
+      toPage();
+      b.clock.now = ts + 1;
+      toWorker();
+    }
+    return [b.drawn.length, times];
+  };
+  for (const pageFirst of [false, true]) {
+    const [n, times] = await run(pageFirst);
+    assert.equal(n, 4, 'each of the next three drawn');
+    assert.deepEqual(times, [1016, 1024, 1032, 1040]);
+  }
 });
