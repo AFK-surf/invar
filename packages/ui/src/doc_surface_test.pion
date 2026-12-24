@@ -1509,8 +1509,8 @@ test "doc_surface_phase2_long_press_inside_selection_and_on_whitespace" {
   // Find exact screen X of space at offset 6 in "Hello   world".
   let blk0 = collections::opt_unwrap(ds.mounted_blocks.get("b0"))
   let tl0 = doc_block_ensure_tl(blk0, 320.0)
-  let (sx_sp, _) = tl0.caret(6)
-  let (sx_sp_end, _) = tl0.caret(7)
+  let sx_sp = tl0.caret(6).x
+  let sx_sp_end = tl0.caret(7).x
   let sp_x = x0 + (sx_sp + sx_sp_end) / 2.0
   on_pointer(0, sp_x, y0 + h0 / 2.0, 0)
   for _ in 0..<35 {

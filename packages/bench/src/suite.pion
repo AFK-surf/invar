@@ -1023,6 +1023,15 @@ pub fn run_all_cpu(filter : String) -> Array[BenchResult] {
   if want("fixed_words_60") {
     out.push(bench_fixed_words_60())
   }
+  if want("doc_typing_sets") {
+    out.push(bench_doc_typing("doc_typing_sets", DocTyping::DocTypingSets))
+  }
+  if want("doc_typing_runs") {
+    out.push(bench_doc_typing("doc_typing_runs", DocTyping::DocTypingRuns))
+  }
+  if want("doc_typing_runs_long") {
+    out.push(bench_doc_typing("doc_typing_runs_long", DocTyping::DocTypingRunsLong))
+  }
   if want("tree_update_10pct_1k") {
     out.push(bench_tree_update_10pct_1k())
   }
