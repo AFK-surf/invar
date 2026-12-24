@@ -699,6 +699,11 @@ test "apply-mac happy path with --skip-bundle-check" {
   ])
   debug_assert(rc == 0, "apply-mac happy path exited 0")
   debug_assert(updater_sys::read_file_text(join_path(target_app, "ver.txt")).unwrap_or("") == "501", "target_app swapped to 501")
+  // The swap leaves one app behind, the target: the build it replaced went to a backup that is no `*.app` and is gone
+  // once the new build committed, and the staged path is gone with it.
+  debug_assert(!updater_sys::exists(staged_app), "staged path consumed by the swap")
+  debug_assert(app_bundles_under(state_dir).length() == 0, "no *.app left under the state directory")
+  debug_assert(app_bundles_under(root) == ["Sample.app"], "the target is the only *.app left")
   let _ = updater_sys::write_text_atomic(stop_file, "1")
   if rc == 0 || updater_sys::exists(join_path(state_dir, "health.json")) {
     for _ in 0..<400 {
@@ -707,6 +712,418 @@ test "apply-mac happy path with --skip-bundle-check" {
       }
       updater_sys::sleep_ms(5L)
     }
+  }
+  let _ = updater_sys::rm_rf(root)
+}
+
+/// The `*.app` directories under `dir` (relative paths, not descending into them).
+fn app_bundles_under(dir : String) -> Array[String] {
+  let out : Array[String] = []
+  collect_app_bundles(dir, "", out)
+  out
+}
+
+fn collect_app_bundles(dir : String, rel : String, out : Array[String]) -> Unit {
+  for name in updater_sys::list_dir(dir) {
+    let path = join_path(dir, name)
+    let r = if rel.length() == 0 { name } else { rel + "/" + name }
+    if !updater_sys::is_dir(path) {
+      continue
+    }
+    if name.ends_with(".app") {
+      out.push(r)
+    } else {
+      collect_app_bundles(path, r, out)
+    }
+  }
+}
+
+/// A bundle of `dev.example.sample` at `path` holding `build` as macOS knows it (`CFBundleVersion`), with an
+/// executable in `Contents/MacOS/Sample` and `ver.txt` for the test to read: no build marker beside it, as a real
+/// release has none.
+fn write_sample_bundle(path : String, build : Int64, non_app_bundles : Bool = true) -> Unit {
+  let _ = updater_sys::mkdir_p(join_path(path, "Contents/MacOS"))
+  let plist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>" +
+  "<key>CFBundleIdentifier</key><string>dev.example.sample</string>" +
+  "<key>CFBundleExecutable</key><string>Sample</string>" +
+  "<key>CFBundlePackageType</key><string>APPL</string>" +
+  "<key>InvarUpdaterHelper</key><string>Contents/Helpers/invar-updater</string>" +
+  "<key>CFBundleVersion</key><string>" + build.to_string() + "</string></dict></plist>\n"
+  debug_assert(updater_sys::write_text_atomic(join_path(path, "Contents/Info.plist"), plist), "write Info.plist")
+  let exe = join_path(path, "Contents/MacOS/Sample")
+  debug_assert(updater_sys::write_text_atomic(exe, "#!/bin/sh\nexit 0\n"), "write placeholder exe")
+  debug_assert(updater_sys::set_exec(exe), "chmod placeholder exe")
+  let helper = join_path(path, "Contents/Helpers/invar-updater")
+  let helper_body = if non_app_bundles {
+    "#!/bin/sh\necho \"invar-updater 0.1.0 caps:non-app-bundles\"\n"
+  } else {
+    "#!/bin/sh\necho \"invar-updater 0.1.0\"\n"
+  }
+  debug_assert(updater_sys::write_text_atomic(helper, helper_body), "write placeholder helper")
+  debug_assert(updater_sys::set_exec(helper), "chmod placeholder helper")
+  debug_assert(updater_sys::write_text_atomic(join_path(path, "ver.txt"), build.to_string()), "write ver.txt")
+}
+
+fn sample_build(path : String) -> String {
+  updater_sys::read_file_text(join_path(path, "ver.txt")).unwrap_or("")
+}
+
+test "an update of marker-free bundles interrupted right after the swap is recovered from the staged name" {
+  if updater_sys::os_name() != "darwin" {
+    return
+  }
+  let root = make_temp_root("mac-swap-crash")
+  let state_dir = join_path(root, "state")
+  let target = join_path(root, "Sample.app")
+  let staged = join_path(root, "stage-1-1/next.bundle")
+  let backup = join_path(state_dir, "backup-800-1/prev.bundle")
+  let _ = updater_sys::mkdir_p(state_dir)
+  write_sample_bundle(target, 800L)
+  write_sample_bundle(staged, 801L)
+  // apply-mac's steps up to the swap, then a crash before it renamed the old build to the backup: the old build waits
+  // under the staged name, the new one is at the target, and the journal says Swapping.
+  let m0 = fresh_machine(800L, now_unix=100L)
+  let m1 = updater_pkg::mark_staged(m0, 801L, staged, 101L, staged_version="0.1.801", staged_sha256="abababababababababababababababababababababababababababababababab").unwrap_or(m0)
+  let m2 = updater_pkg::begin_swap(m1, target, backup, 102L).unwrap_or(m1)
+  debug_assert(m2.phase == updater_pkg::UpdatePhase::Swapping, "fixture is Swapping")
+  debug_assert(save_state(state_dir, m2), "save Swapping")
+  match updater_sys::atomic_swap(target, staged) {
+    Ok(_) => ()
+    Err(e) => debug_assert(false, "the swap: " + e)
+  }
+  debug_assert(sample_build(target) == "801" && sample_build(staged) == "800", "crashed right after the swap")
+
+  debug_assert(cmd_recover(["--state-dir", state_dir]) == 0, "recover exited 0")
+  debug_assert(sample_build(target) == "800", "the old build is back at the target")
+  debug_assert(!updater_sys::exists(staged), "nothing left under the staged name")
+  match load_state_strict(state_dir) {
+    StateLoad::Loaded(st) => {
+      debug_assert(!updater_pkg::is_in_flight(st.phase), "no update left in flight")
+      debug_assert(st.current_build == 800L, "current build is 800")
+    }
+    _ => debug_assert(false, "state.json loads after recover")
+  }
+  debug_assert(cmd_recover(["--state-dir", state_dir]) == 0, "a second recover is idempotent")
+  debug_assert(sample_build(target) == "800", "still the old build")
+  let _ = updater_sys::rm_rf(root)
+}
+
+test "an update of marker-free bundles whose new build fails its trial rolls back from the backup name" {
+  if updater_sys::os_name() != "darwin" {
+    return
+  }
+  let root = make_temp_root("mac-trial-fail")
+  let state_dir = join_path(root, "state")
+  let target = join_path(root, "Sample.app")
+  let staged = join_path(root, "stage-1-1/next.bundle")
+  let _ = updater_sys::mkdir_p(state_dir)
+  write_sample_bundle(target, 900L)
+  write_sample_bundle(staged, 901L)
+  // The new build quits at once without reporting its health; the old one, reopened, stays up a moment.
+  let launcher = join_path(root, "launch.sh")
+  let script = "#!/bin/sh\n[ \"$2\" = 901 ] && exit 3\nsleep 1\n"
+  debug_assert(updater_sys::write_text_atomic(launcher, script), "write launcher")
+  let _ = updater_sys::set_exec(launcher)
+  let rc = cmd_apply_mac([
+    "--target", target,
+    "--staged", staged,
+    "--state-dir", state_dir,
+    "--build", "901",
+    "--prev-build", "900",
+    "--reopen", "1",
+    "--health-timeout-ms", "5000",
+    "--require-signed", "0",
+    "--launch-cmd", launcher,
+  ])
+  debug_assert(rc != 0, "the failed trial is reported")
+  debug_assert(sample_build(target) == "900", "the old build is back at the target")
+  debug_assert(!updater_sys::exists(join_path(target, BUILD_ID_FILE)), "no marker was written into the bundles")
+  match load_state_strict(state_dir) {
+    StateLoad::Loaded(st) => {
+      debug_assert(!updater_pkg::is_in_flight(st.phase), "no update left in flight")
+      debug_assert(st.current_build == 900L, "current build is 900")
+      debug_assert(updater_pkg::is_bad_build(st, 901L), "build 901 quarantined")
+    }
+    _ => debug_assert(false, "state.json loads after the rollback")
+  }
+  debug_assert(app_bundles_under(state_dir).length() == 0, "no *.app left under the state directory")
+  let _ = updater_sys::rm_rf(root)
+}
+
+/// A process running from the bundle at `path` (its executable replaced by one that sleeps), past its start: its image
+/// is still being loaded by path for a moment after `exec`, and a bundle moved then would end it. Its PID.
+fn run_from_bundle(path : String, root : String) -> Int64 {
+  let exe = join_path(path, "Contents/MacOS/Sample")
+  let src = join_path(root, "sleep.c")
+  debug_assert(
+    updater_sys::write_text_atomic(src, "#include <fcntl.h>\n#include <unistd.h>\nint main(int c, char **v) { close(open(v[1], O_CREAT | O_WRONLY, 0644)); sleep(30); return 0; }\n"),
+    "write sleep.c",
+  )
+  debug_assert(
+    updater_sys::spawn_wait("/usr/bin/cc", ["/usr/bin/cc", "-o", exe, src]).unwrap_or(1) == 0,
+    "compile in-bundle sleeper",
+  )
+  let up = join_path(root, "sleeper-up")
+  let _ = updater_sys::rm_rf(up)
+  let pid = updater_sys::spawn_detached(exe, [exe, up]).unwrap_or(0L)
+  debug_assert(pid > 0L, "spawned in-bundle process")
+  for _ in 0..<2000 {
+    if updater_sys::exists(up) {
+      break
+    }
+    updater_sys::sleep_ms(5L)
+  }
+  debug_assert(updater_sys::exists(up), "in-bundle process reached its main")
+  pid
+}
+
+/// An update of `target` from 800 to 801, saved in `state_dir`, cut off in its swap or (`trial`) in the trial of 801
+/// by process `trial_pid`.
+fn save_cut_update(
+  state_dir : String,
+  target : String,
+  staged : String,
+  backup : String,
+  trial : Bool = false,
+  trial_pid : Int64 = 999998L,
+) -> Unit {
+  let m0 = fresh_machine(800L, now_unix=100L)
+  let m1 = updater_pkg::mark_staged(m0, 801L, staged, 101L, staged_version="0.1.801", staged_sha256="abababababababababababababababababababababababababababababababab").unwrap_or(m0)
+  let m2 = updater_pkg::begin_swap(m1, target, backup, 102L).unwrap_or(m1)
+  let m = if trial {
+    updater_pkg::set_trial_pid(updater_pkg::enter_trial(m2, "trial-nonce", 103L).unwrap_or(m2), trial_pid)
+  } else {
+    m2
+  }
+  debug_assert(save_state(state_dir, m), "save the cut update")
+}
+
+/// The build a launcher wrote down that it opened, waited for a moment; "" if none.
+fn opened_builds(log : String, wait : Bool = true) -> String {
+  if wait {
+    for _ in 0..<400 {
+      if updater_sys::exists(log) {
+        break
+      }
+      updater_sys::sleep_ms(5L)
+    }
+  }
+  updater_sys::read_file_text(log).unwrap_or("")
+}
+
+fn write_logging_launcher(path : String, log : String) -> Unit {
+  debug_assert(updater_sys::write_text_atomic(path, "#!/bin/sh\necho \"$2\" >> \"" + log + "\"\n"), "write launcher")
+  let _ = updater_sys::set_exec(path)
+}
+
+fn saved_phase_and_build(state_dir : String) -> (updater_pkg::UpdatePhase, Int64) {
+  match load_state_strict(state_dir) {
+    StateLoad::Loaded(st) => (st.phase, st.current_build)
+    _ => {
+      debug_assert(false, "state.json readable")
+      (updater_pkg::UpdatePhase::Failed, 0L)
+    }
+  }
+}
+
+test "recover moves the good build back under the running app, then tells it to quit and never opens a second one" {
+  if updater_sys::os_name() != "darwin" {
+    return
+  }
+  // The names this updater keeps bundles under, and those of an older one: `*.app`, taken for a second app.
+  for legacy in [false, true] {
+    let root = make_temp_root("mac-recover-under-running")
+    let state_dir = join_path(root, "state")
+    let target = join_path(root, "Sample.app")
+    let backup_dir = join_path(state_dir, "backup-800-1")
+    let backup = join_path(backup_dir, if legacy { "prev.app" } else { "prev.bundle" })
+    let accept = join_path(root, "accept.txt")
+    let log = join_path(root, "opened.txt")
+    let launcher = join_path(root, "launch.sh")
+    let _ = updater_sys::mkdir_p(state_dir)
+    write_logging_launcher(launcher, log)
+    write_sample_bundle(target, 801L)
+    write_sample_bundle(backup, 800L)
+    let caller = run_from_bundle(target, root)
+    save_cut_update(state_dir, target, join_path(root, "stage-1-1/next.bundle"), backup, trial=true)
+
+    let args = [
+      "--state-dir", state_dir,
+      "--caller-pid", caller.to_string(),
+      "--caller-wait-ms", "200",
+      "--accept-file", accept,
+      "--reopen", "1",
+      "--launch-cmd", launcher,
+    ]
+    debug_assert(cmd_recover(args) == 2, "recover returns 2 when the app does not quit in time")
+    debug_assert(updater_sys::exists(accept), "the app was told to quit")
+    debug_assert(sample_build(target) == "800", "good build back at the target")
+    debug_assert(updater_sys::pid_alive(caller), "the app went on running")
+    let replaced = join_path(backup_dir, "prev.bundle")
+    debug_assert(sample_build(replaced) == "801", "the bundle the app runs from is kept, under a name of no app")
+    debug_assert(updater_sys::mac_pid_image_in_bundle(caller, replaced), "the app runs from there")
+    let apps : Array[String] = []
+    collect_app_bundles(root, "", apps)
+    debug_assert(apps.length() == 1, "no app but the target on disk")
+    debug_assert(opened_builds(log, wait=false).length() == 0, "no second process while the app runs")
+    let (phase, build) = saved_phase_and_build(state_dir)
+    debug_assert(phase == updater_pkg::UpdatePhase::Idle && build == 800L, "journal settled on 800")
+
+    let _ = updater_sys::rm_rf(accept)
+    debug_assert(cmd_recover(args) == 0, "nothing left to recover")
+    debug_assert(!updater_sys::exists(accept), "not asked to quit again")
+    let _ = updater_sys::terminate_pid(caller, 500L)
+    let _ = updater_sys::rm_rf(root)
+  }
+}
+
+test "recover reopens the good build and removes the replaced one once the app has quit" {
+  if updater_sys::os_name() != "darwin" {
+    return
+  }
+  let root = make_temp_root("mac-recover-after-quit")
+  let state_dir = join_path(root, "state")
+  let target = join_path(root, "Sample.app")
+  let staged = join_path(root, "stage-1-1/next.app")
+  let log = join_path(root, "opened.txt")
+  let launcher = join_path(root, "launch.sh")
+  let _ = updater_sys::mkdir_p(state_dir)
+  write_logging_launcher(launcher, log)
+  // Cut off right after the swap: the good build is where the staged one was.
+  write_sample_bundle(target, 801L)
+  write_sample_bundle(staged, 800L)
+  save_cut_update(state_dir, target, staged, join_path(state_dir, "backup-800-1/prev.app"))
+  let caller = updater_sys::spawn_detached("/bin/sleep", ["/bin/sleep", "1"]).unwrap_or(0L)
+  let rc = cmd_recover([
+    "--state-dir", state_dir,
+    "--caller-pid", caller.to_string(),
+    "--accept-file", join_path(root, "accept.txt"),
+    "--reopen", "1",
+    "--launch-cmd", launcher,
+  ])
+  debug_assert(rc == 0, "recovered")
+  debug_assert(!updater_sys::pid_alive(caller), "waited for the app to quit")
+  debug_assert(sample_build(target) == "800", "good build back at the target")
+  debug_assert(opened_builds(log) == "800\n", "good build opened, once")
+  debug_assert(!updater_sys::exists(staged), "replaced build removed")
+  debug_assert(!updater_sys::exists(join_path(root, "stage-1-1/next.bundle")), "replaced build removed under either name")
+  let _ = updater_sys::rm_rf(root)
+}
+
+/// A macOS bundle trial of build 701 for `target`, nonce `nonce-701`, its process `trial_pid`, saved in `state_dir`.
+fn save_mac_trial(state_dir : String, target : String, backup : String, trial_pid : Int64) -> Unit {
+  let m0 = fresh_machine(700L, now_unix=100L)
+  let m1 = match updater_pkg::mark_staged(m0, 701L, join_path(state_dir, "stage"), 101L, staged_version="0.1.701", staged_sha256="abababababababababababababababababababababababababababababababab") {
+    Ok(s) => s
+    Err(_) => m0
+  }
+  let m2 = match updater_pkg::begin_swap(m1, target, backup, 102L) {
+    Ok(s) => s
+    Err(_) => m1
+  }
+  let m3 = match updater_pkg::enter_trial(m2, "nonce-701", 103L) {
+    Ok(s) => updater_pkg::set_trial_pid(s, trial_pid)
+    Err(_) => m2
+  }
+  debug_assert(m3.phase == updater_pkg::UpdatePhase::Trial, "fixture is a Trial")
+  debug_assert(save_state(state_dir, m3), "save Trial")
+}
+
+test "commit-health without a nonce adopts the trial only for the new build's process inside the target" {
+  let root = make_temp_root("mac-adopt")
+  let state_dir = join_path(root, "state")
+  let target = join_path(root, "Sample.app")
+  let backup = join_path(state_dir, "backup-700-1/prev.bundle")
+  let _ = updater_sys::mkdir_p(state_dir)
+  write_sample_bundle(target, 701L)
+  let _ = updater_sys::mkdir_p(join_path(target, "Contents/MacOS"))
+  let me = updater_sys::pid()
+  let me_s = me.to_string()
+  let ask = fn(build : String, pid_s : String) -> Int {
+    cmd_commit_health(["--state-dir", state_dir, "--build", build, "--pid", pid_s, "--bundle-path", target])
+  }
+
+  // A process outside the target (as a process of the replaced build is once the swap moved its bytes to the backup)
+  // is never taken for the trial, not even when it is the trial's recorded process.
+  save_mac_trial(state_dir, target, backup, me)
+  debug_assert(ask("701", me_s) == 2, "process outside the target not adopted")
+  save_mac_trial(state_dir, target, backup, 0L)
+  debug_assert(ask("701", me_s) == 2, "process outside the target not adopted with no trial pid")
+  debug_assert(!updater_sys::exists(join_path(state_dir, "health.json")), "no receipt written")
+
+  if updater_sys::os_name() == "darwin" {
+    // A real Cocoa process inside the target bundle (so LaunchServices records `NSRunningApplication.bundleURL`
+    // pointing at `target`, and keeps that stale URL even after a swap moves the bundle's bytes to `backup`).
+    let exe = join_path(target, "Contents/MacOS/Sample")
+    let src = join_path(root, "sample.m")
+    let ready = join_path(root, "sample.ready")
+    let objc = "#import <Cocoa/Cocoa.h>\nint main(int argc, char **argv) {\n  @autoreleasepool {\n    [NSApplication sharedApplication];\n    [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];\n    NSString *readyPath = argc > 1 ? @(argv[1]) : nil;\n    dispatch_async(dispatch_get_main_queue(), ^{\n      if (readyPath.length) [@\"ok\" writeToFile:readyPath atomically:YES encoding:NSUTF8StringEncoding error:NULL];\n    });\n    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });\n    [NSApp run];\n  }\n  return 0;\n}\n"
+    debug_assert(updater_sys::write_text_atomic(src, objc), "write the sample's source")
+    debug_assert(
+      updater_sys::spawn_wait("/usr/bin/clang", ["/usr/bin/clang", "-fobjc-arc", "-framework", "Cocoa", "-o", exe, src]).unwrap_or(1) == 0,
+      "build the sample",
+    )
+    let child = updater_sys::spawn_detached(exe, [exe, ready]).unwrap_or(0L)
+    debug_assert(child > 0L, "spawned a process inside the target")
+    for _ in 0..<400 {
+      if updater_sys::exists(ready) && updater_sys::mac_pid_image_in_bundle(child, target) {
+        break
+      }
+      updater_sys::sleep_ms(5L)
+    }
+    debug_assert(updater_sys::mac_pid_image_in_bundle(child, target), "the sample runs from inside the target")
+    let child_s = child.to_string()
+
+    save_mac_trial(state_dir, target, backup, 999999L)
+    debug_assert(ask("701", child_s) == 2, "another pid than the trial's not adopted")
+    save_mac_trial(state_dir, target, backup, child)
+    debug_assert(ask("702", child_s) == 2, "another build than the trial's not adopted")
+    debug_assert(
+      cmd_commit_health(["--state-dir", state_dir, "--build", "701", "--pid", child_s, "--bundle-path", backup]) == 2,
+      "a bundle path other than the target not adopted",
+    )
+    debug_assert(!updater_sys::exists(join_path(state_dir, "health.json")), "still no receipt")
+
+    // If the target on disk still holds an older build (CFBundleVersion 700), even a process running inside it cannot
+    // be adopted as trial build 701.
+    let plist_700 = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>" +
+    "<key>CFBundleIdentifier</key><string>dev.example.sample</string>" +
+    "<key>CFBundleExecutable</key><string>Sample</string>" +
+    "<key>CFBundlePackageType</key><string>APPL</string>" +
+    "<key>CFBundleVersion</key><string>700</string></dict></plist>\n"
+    let plist_701 = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>" +
+    "<key>CFBundleIdentifier</key><string>dev.example.sample</string>" +
+    "<key>CFBundleExecutable</key><string>Sample</string>" +
+    "<key>CFBundlePackageType</key><string>APPL</string>" +
+    "<key>CFBundleVersion</key><string>701</string></dict></plist>\n"
+    debug_assert(updater_sys::write_text_atomic(join_path(target, "Contents/Info.plist"), plist_700), "write old plist")
+    save_mac_trial(state_dir, target, backup, 0L)
+    debug_assert(ask("701", child_s) == 2, "target holding old CFBundleVersion not adopted as trial 701")
+    debug_assert(!updater_sys::exists(join_path(state_dir, "health.json")), "no receipt on target build mismatch")
+    debug_assert(updater_sys::write_text_atomic(join_path(target, "Contents/Info.plist"), plist_701), "restore 701 plist")
+
+    save_mac_trial(state_dir, target, backup, child)
+    debug_assert(ask("701", child_s) == 0, "the trial's process inside the target adopted")
+    save_mac_trial(state_dir, target, backup, 0L)
+    debug_assert(ask("701", child_s) == 0, "a process inside the target adopted before the trial pid is known")
+    let receipt = updater_sys::read_file_text(join_path(state_dir, "health.json")).unwrap_or("")
+    debug_assert(receipt.contains("nonce-701"), "receipt carries the trial's nonce")
+
+    // A process of the build the swap replaced: it ran from the target before the swap, which moved its bytes to the
+    // backup and put the new build at the target. Even though `NSRunningApplication.bundleURL` still reports `target`
+    // (so `mac_pid_in_bundle` would still return true), its running executable image moved to `backup`, so it is never
+    // adopted for the trial with the trial's PID unknown or even recorded as its own.
+    let _ = updater_sys::rm_rf(join_path(state_dir, "health.json"))
+    let _ = updater_sys::mkdir_p(parent_dir(backup))
+    debug_assert(updater_sys::rename(target, backup), "the swap moves the running build to the backup")
+    write_sample_bundle(target, 701L)
+    debug_assert(!updater_sys::mac_pid_image_in_bundle(child, target), "running image moved out of target after swap")
+    save_mac_trial(state_dir, target, backup, 0L)
+    debug_assert(ask("701", child_s) == 2, "a process of the replaced build not adopted with no trial pid")
+    save_mac_trial(state_dir, target, backup, child)
+    debug_assert(ask("701", child_s) == 2, "a process of the replaced build not adopted as the trial pid")
+    debug_assert(!updater_sys::exists(join_path(state_dir, "health.json")), "no receipt for the replaced build")
+    let _ = updater_sys::terminate_pid(child, 500L)
   }
   let _ = updater_sys::rm_rf(root)
 }
@@ -869,5 +1286,670 @@ test "apply-win backup-phase failure restores backed-up files and preserves unba
     }
     _ => debug_assert(false, "state.json should load cleanly")
   }
+  let _ = updater_sys::rm_rf(root)
+}
+
+test "apply-mac keeps .app backup and staged names when target build does not declare non-app support" {
+  if updater_sys::os_name() != "darwin" {
+    return
+  }
+  let root = make_temp_root("mac-legacy-compat")
+  let state_dir = join_path(root, "state")
+  let target = join_path(root, "Sample.app")
+  let staged = join_path(root, "stage-1-1/next.bundle")
+  let _ = updater_sys::mkdir_p(state_dir)
+  write_sample_bundle(target, 800L, non_app_bundles=true)
+  // The staged build's helper does not advertise non-`.app` names, modelling an older
+  // Invar helper that only reads CFBundleVersion from `.app`-suffixed directories.
+  write_sample_bundle(staged, 801L, non_app_bundles=false)
+
+  let rc = cmd_apply_mac([
+    "--target", target,
+    "--staged", staged,
+    "--state-dir", state_dir,
+    "--build", "801",
+    "--prev-build", "800",
+    "--reopen", "0",
+    "--require-signed", "0",
+  ])
+  debug_assert(rc == 0, "apply-mac --reopen 0 succeeds")
+  match load_state_strict(state_dir) {
+    StateLoad::Loaded(st) => {
+      debug_assert(st.phase == updater_pkg::UpdatePhase::Trial, "journal is in Trial")
+      debug_assert(st.staged_path.ends_with(".app"), "legacy-compat staged_path ends with .app")
+      debug_assert(st.backup_path.ends_with(".app"), "legacy-compat backup_path ends with .app")
+      debug_assert(updater_sys::is_dir(st.backup_path), "backup exists at .app path")
+      debug_assert(updater_sys::mac_bundle_build(st.backup_path) == Some(800L), "backup holds old build 800")
+    }
+    _ => debug_assert(false, "state.json readable")
+  }
+  let _ = updater_sys::rm_rf(root)
+}
+
+test "apply-mac rebases stale journal onto actual replaced build so rollback succeeds" {
+  if updater_sys::os_name() != "darwin" {
+    return
+  }
+  let root = make_temp_root("mac-rebase-prev")
+  let state_dir = join_path(root, "state")
+  let target = join_path(root, "Sample.app")
+  let staged = join_path(root, "stage-1-2/next.bundle")
+  let _ = updater_sys::mkdir_p(state_dir)
+  // Journal still remembers build 800, but the user manually installed build 805 at target before updating to 810.
+  debug_assert(save_state(state_dir, fresh_machine(800L, now_unix=100L)), "save stale journal 800")
+  write_sample_bundle(target, 805L)
+  write_sample_bundle(staged, 810L)
+
+  let launcher = join_path(root, "launch.sh")
+  debug_assert(
+    updater_sys::write_text_atomic(launcher, "#!/bin/sh\n[ \"$2\" = 810 ] && exit 3\nsleep 1\n"),
+    "write failing trial launcher",
+  )
+  let _ = updater_sys::set_exec(launcher)
+
+  let rc = cmd_apply_mac([
+    "--target", target,
+    "--staged", staged,
+    "--state-dir", state_dir,
+    "--build", "810",
+    "--prev-build", "805",
+    "--reopen", "1",
+    "--health-timeout-ms", "5000",
+    "--require-signed", "0",
+    "--launch-cmd", launcher,
+  ])
+  debug_assert(rc != 0, "failed trial rolls back")
+  debug_assert(sample_build(target) == "805", "rollback restored actual replaced build 805")
+  match load_state_strict(state_dir) {
+    StateLoad::Loaded(st) => {
+      debug_assert(st.phase == updater_pkg::UpdatePhase::Idle, "journal returned to Idle")
+      debug_assert(st.current_build == 805L, "current_build matches restored 805")
+    }
+    _ => debug_assert(false, "state.json readable")
+  }
+  let _ = updater_sys::rm_rf(root)
+}
+
+/// What a start of the app finds after an update of 800 to 801 was cut off in its trial: the builds at the target and
+/// in the backup (0: none there; -1: one whose build cannot be read), then recovered. Whether the app was told to quit,
+/// the builds opened, the one at the target, and the one left in the backup ("" for none).
+fn recover_cut_trial(
+  target_build : Int64,
+  backup_build : Int64,
+  want_current : Int64,
+  trial_pid : Int64 = 999998L,
+  trial_build : Int64 = 801L,
+) -> (Bool, String, String, String) {
+  let root = make_temp_root("mac-cut-trial")
+  let state_dir = join_path(root, "state")
+  let target = join_path(root, "Sample.app")
+  let backup = join_path(state_dir, "backup-800-1/prev.bundle")
+  let accept = join_path(root, "accept.txt")
+  let log = join_path(root, "opened.txt")
+  let launcher = join_path(root, "launch.sh")
+  let _ = updater_sys::mkdir_p(state_dir)
+  write_logging_launcher(launcher, log)
+  for item in [(target, target_build), (backup, backup_build)] {
+    let (path, build) = item
+    if build != 0L {
+      write_sample_bundle(path, build)
+    }
+    if build < 0L {
+      let plist = join_path(path, "Contents/Info.plist")
+      debug_assert(updater_sys::write_text_atomic(plist, "<plist version=\"1.0\"><dict></dict></plist>\n"), "no version")
+    }
+  }
+  save_cut_update(state_dir, target, join_path(root, "stage-1-1/next.bundle"), backup, trial=true, trial_pid=trial_pid)
+  if trial_build != 801L {
+    let text = updater_sys::read_file_text(state_path(state_dir)).unwrap_or("")
+    let named = text.replace("\"trialBuild\":801", "\"trialBuild\":" + trial_build.to_string())
+    debug_assert(named != text && updater_sys::write_text_atomic(state_path(state_dir), named), "another trial build")
+  }
+  let args = [
+    "--state-dir", state_dir,
+    "--accept-file", accept,
+    "--caller-pid", "999997",
+    "--reopen", "1",
+    "--launch-cmd", launcher,
+  ]
+  debug_assert(cmd_recover(args) == 0, "recovered")
+  let told = updater_sys::exists(accept)
+  let opened = opened_builds(log, wait=told)
+  let (phase, build) = saved_phase_and_build(state_dir)
+  debug_assert(phase == updater_pkg::UpdatePhase::Idle, "journal free for the next update")
+  debug_assert(build == want_current, "journal names the build at the target, not " + build.to_string())
+  match load_state_strict(state_dir) {
+    StateLoad::Loaded(st) => debug_assert(
+      !updater_pkg::is_bad_build(st, build) && !updater_pkg::is_quarantined_version(st, "0.1." + build.to_string()),
+      "the build in use is no bad one",
+    )
+    _ => ()
+  }
+  // The next start has nothing left to do.
+  let _ = updater_sys::rm_rf(accept)
+  debug_assert(cmd_recover(args) == 0 && !updater_sys::exists(accept), "not told to quit again")
+  let found = (told, opened, sample_build(target), sample_build(backup))
+  let _ = updater_sys::rm_rf(root)
+  found
+}
+
+test "recover takes any build but the one on trial for the good one, whatever the journal says was replaced" {
+  if updater_sys::os_name() != "darwin" {
+    return
+  }
+  // The journal says 800 was replaced; it was 799 (installed by hand, and an older updater did not write it down).
+  debug_assert(recover_cut_trial(801L, 799L, 799L) == (true, "799\n", "799", ""), "the backup is moved back")
+  debug_assert(recover_cut_trial(0L, 799L, 799L) == (true, "799\n", "799", ""), "and where the target is missing")
+  // A build the person put there since is theirs: no older one takes its place, and the app is not told to quit.
+  debug_assert(recover_cut_trial(820L, 800L, 820L) == (false, "", "820", ""), "a newer build stays")
+  debug_assert(recover_cut_trial(790L, 800L, 790L) == (false, "", "790", ""), "an older one too")
+  debug_assert(recover_cut_trial(820L, 800L, 820L, trial_pid=0L) == (false, "", "820", ""), "cut off before the trial's PID")
+  // Nothing to roll back to: the app stays open, and later updates are not refused.
+  debug_assert(recover_cut_trial(801L, 0L, 801L) == (false, "", "801", ""), "no other copy")
+}
+
+test "recover removes no bundle it cannot tell, and ends in one quit at most" {
+  if updater_sys::os_name() != "darwin" {
+    return
+  }
+  // (`write_sample_bundle` writes -1 in the unreadable bundle's `ver.txt`)
+  debug_assert(recover_cut_trial(-1L, 800L, 800L) == (true, "800\n", "800", "-1"), "a damaged target is replaced, and kept")
+  debug_assert(recover_cut_trial(801L, -1L, 801L) == (false, "", "801", "-1"), "a damaged backup is no good copy, and kept")
+  debug_assert(
+    recover_cut_trial(801L, 800L, 801L, trial_build=0L) == (false, "", "801", "800"),
+    "a journal that names no trial: nothing moved, nothing removed",
+  )
+}
+
+test "a trial whose PID the launch never told is given one start, then rolled back" {
+  if updater_sys::os_name() != "darwin" {
+    return
+  }
+  let root = make_temp_root("mac-trial-no-pid")
+  let state_dir = join_path(root, "state")
+  let target = join_path(root, "Sample.app")
+  let backup = join_path(state_dir, "backup-800-1/prev.bundle")
+  let accept = join_path(root, "accept.txt")
+  let _ = updater_sys::mkdir_p(state_dir)
+  write_sample_bundle(target, 801L)
+  write_sample_bundle(backup, 800L)
+  save_cut_update(state_dir, target, join_path(root, "stage-1-1/next.bundle"), backup, trial=true, trial_pid=0L)
+  let start = fn(caller : Int64) -> Int {
+    cmd_recover(["--state-dir", state_dir, "--accept-file", accept, "--caller-pid", caller.to_string(), "--caller-wait-ms", "200"])
+  }
+  let first = run_from_bundle(target, root)
+  debug_assert(start(first) == 0 && !updater_sys::exists(accept), "the first start goes on")
+  debug_assert(sample_build(target) == "801", "still on trial")
+  // It ends before it is healthy.
+  let _ = updater_sys::terminate_pid(first, 500L)
+  let second = run_from_bundle(target, root)
+  let _ = start(second)
+  debug_assert(updater_sys::exists(accept), "the second is told to quit")
+  debug_assert(sample_build(target) == "800", "the good build is back")
+  let _ = updater_sys::terminate_pid(second, 500L)
+  let _ = updater_sys::rm_rf(root)
+}
+
+test "a trial whose PID the launch never told is not rolled back for another copy of the app while it runs" {
+  if updater_sys::os_name() != "darwin" {
+    return
+  }
+  let root = make_temp_root("mac-trial-other-copy")
+  let state_dir = join_path(root, "state")
+  let target = join_path(root, "Sample.app")
+  let backup = join_path(state_dir, "backup-800-1/prev.bundle")
+  let accept = join_path(root, "accept.txt")
+  let _ = updater_sys::mkdir_p(state_dir)
+  write_sample_bundle(target, 801L)
+  write_sample_bundle(backup, 800L)
+  save_cut_update(state_dir, target, join_path(root, "stage-1-1/next.bundle"), backup, trial=true, trial_pid=0L)
+  let trial = run_from_bundle(target, root)
+  // The other copy of the app: this process, not in the target.
+  let ask = fn() {
+    cmd_recover([
+      "--state-dir", state_dir,
+      "--accept-file", accept,
+      "--caller-pid", updater_sys::pid().to_string(),
+      "--caller-wait-ms", "200",
+    ])
+  }
+  let rc = ask()
+  let kept = updater_sys::pid_alive(trial) && sample_build(target) == "801"
+  let told = updater_sys::exists(accept)
+  let _ = updater_sys::terminate_pid(trial, 500L)
+  debug_assert(rc == 2 && kept && !told, "left to go on")
+  let _ = ask()
+  debug_assert(updater_sys::exists(accept) && sample_build(target) == "800", "rolled back once it is gone")
+  let _ = updater_sys::rm_rf(root)
+}
+
+/// `apply-mac` of 801 over 800, the new build opened by `launch_801` (shell; `$1` the target): its exit code, and what
+/// was opened after it. The bundles and the state stay under `root`. Without `can_launch`, no launch succeeds.
+fn apply_801(root : String, launch_801 : String, can_launch : Bool = true) -> (Int, String) {
+  let state_dir = join_path(root, "state")
+  let target = join_path(root, "Sample.app")
+  let staged = join_path(root, "stage-1-1/next.bundle")
+  let log = join_path(root, "opened.txt")
+  let launcher = join_path(root, "launch.sh")
+  let _ = updater_sys::mkdir_p(state_dir)
+  write_sample_bundle(target, 800L)
+  write_sample_bundle(staged, 801L)
+  let src = join_path(root, "up.c")
+  debug_assert(
+    updater_sys::write_text_atomic(src, "#include <unistd.h>\nint main(void) { sleep(20); return 0; }\n"),
+    "write up.c",
+  )
+  debug_assert(
+    updater_sys::spawn_wait("/usr/bin/cc", ["/usr/bin/cc", "-o", join_path(staged, "Contents/MacOS/Sample"), src]).unwrap_or(1) == 0,
+    "compile the new build",
+  )
+  debug_assert(
+    updater_sys::write_text_atomic(
+      launcher,
+      "#!/bin/sh\nif [ \"$2\" != 801 ]; then echo \"$2\" >> \"" + log + "\"; exit 0; fi\n" + launch_801 + "\n",
+    ),
+    "write launcher",
+  )
+  let _ = updater_sys::set_exec(launcher)
+  let rc = cmd_apply_mac([
+    "--target", target,
+    "--staged", staged,
+    "--state-dir", state_dir,
+    "--build", "801",
+    "--prev-build", "800",
+    "--reopen", "1",
+    "--health-timeout-ms", "3000",
+    "--require-signed", "0",
+    "--launch-cmd", if can_launch { launcher } else { join_path(root, "no-such-launcher") },
+  ])
+  (rc, log)
+}
+
+/// For `launch_801`: each opening of 801 writes a line, whether the updater's lock was free then; only the first goes on
+/// to what follows this.
+let FIRST_OPENING : String = "root=\"$1/..\"\n/usr/bin/lockf -k -t 0 \"$root/state/updater.lock\" /usr/bin/true 2>/dev/null && l=free || l=held\n" +
+"[ -e \"$root/801.txt\" ] && { echo \"$l\" >> \"$root/801.txt\"; exit 0; }\necho first >> \"$root/801.txt\"\n"
+
+/// What the openings of 801 wrote, once there were two, and none more came in a while.
+fn openings_of_801(root : String) -> String {
+  let path = join_path(root, "801.txt")
+  for _ in 0..<400 {
+    if updater_sys::read_file_text(path).unwrap_or("").length() > "first\n".length() {
+      break
+    }
+    updater_sys::sleep_ms(5L)
+  }
+  updater_sys::sleep_ms(300L)
+  updater_sys::read_file_text(path).unwrap_or("")
+}
+
+/// A start of the app after `apply_801`: whether it was told to quit.
+fn start_tells_quit(root : String) -> Bool {
+  let accept = join_path(root, "accept.txt")
+  let _ = updater_sys::rm_rf(accept)
+  let _ = cmd_recover([
+    "--state-dir", join_path(root, "state"),
+    "--accept-file", accept,
+    "--caller-pid", "999997",
+    "--reopen", "1",
+    "--launch-cmd", join_path(root, "launch.sh"),
+  ])
+  updater_sys::exists(accept)
+}
+
+test "a failed trial that cannot be moved back is opened once more, and rolled back at a start that can" {
+  if updater_sys::os_name() != "darwin" {
+    return
+  }
+  // Never healthy, or ended as soon as it opened: either way not opened again and again.
+  for after in ["exec sleep 20", "exit 3"] {
+    let root = make_temp_root("mac-rollback-locked")
+    let target = join_path(root, "Sample.app")
+    let (rc, log) = apply_801(root, FIRST_OPENING + "/usr/bin/chflags uchg \"$1\"\n" + after)
+    debug_assert(rc == 1, "the failed trial is reported")
+    debug_assert(openings_of_801(root) == "first\nfree\n", "opened once more, the lock let go before: " + openings_of_801(root))
+    debug_assert(!start_tells_quit(root) && sample_build(target) == "801", "still locked: the app stays open")
+    debug_assert(saved_phase_and_build(join_path(root, "state")).0 == updater_pkg::UpdatePhase::RollingBack, "left for the next start")
+    let _ = updater_sys::spawn_wait("/usr/bin/chflags", ["/usr/bin/chflags", "nouchg", target])
+    debug_assert(start_tells_quit(root), "told to quit once the good build is back")
+    debug_assert(sample_build(target) == "800" && opened_builds(log) == "800\n", "the good build opened")
+    debug_assert(!start_tells_quit(root), "and not again")
+    let _ = updater_sys::rm_rf(root)
+  }
+}
+
+test "a failed trial with no good copy left is opened again, and later updates go on" {
+  if updater_sys::os_name() != "darwin" {
+    return
+  }
+  let root = make_temp_root("mac-rollback-no-copy")
+  let state_dir = join_path(root, "state")
+  let target = join_path(root, "Sample.app")
+  let (rc, _) = apply_801(root, FIRST_OPENING + "rm -rf \"$root\"/state/backup-*/prev.bundle\nexec sleep 20")
+  debug_assert(rc == 1, "the failed trial is reported")
+  debug_assert(openings_of_801(root) == "first\nfree\n", "opened again: " + openings_of_801(root))
+  debug_assert(saved_phase_and_build(state_dir) == (updater_pkg::UpdatePhase::Idle, 801L), "the journal is settled")
+  debug_assert(!start_tells_quit(root), "nothing left to do")
+  let staged = join_path(root, "stage-1-2/next.bundle")
+  write_sample_bundle(staged, 802L)
+  let next = cmd_apply_mac([
+    "--target", target,
+    "--staged", staged,
+    "--state-dir", state_dir,
+    "--build", "802",
+    "--prev-build", "801",
+    "--reopen", "0",
+    "--require-signed", "0",
+  ])
+  debug_assert(next == 0 && sample_build(target) == "802", "the next update is applied")
+  let _ = updater_sys::rm_rf(root)
+}
+
+test "a new build that cannot be opened nor moved back is tried once more" {
+  if updater_sys::os_name() != "darwin" {
+    return
+  }
+  let root = make_temp_root("mac-rollback-no-launch")
+  let state_dir = join_path(root, "state")
+  let _ = updater_sys::mkdir_p(state_dir)
+  // The backup directory made under it takes this over: the good build can be put in there, and not taken out.
+  let chmod = fn(args : Array[String]) { updater_sys::spawn_wait("/bin/chmod", args).unwrap_or(1) }
+  debug_assert(
+    chmod(["/bin/chmod", "+a", "everyone deny delete_child,directory_inherit,only_inherit", state_dir]) == 0,
+    "a backup that cannot be moved",
+  )
+  let (rc, _) = apply_801(root, "exit 0", can_launch=false)
+  debug_assert(rc == 1, "the failed launch is reported")
+  debug_assert(sample_build(join_path(root, "Sample.app")) == "801", "not moved back")
+  let log = updater_sys::read_file_text(join_path(state_dir, "updater.log")).unwrap_or("")
+  debug_assert(log.split("could not open build=801").length() == 2, "one more try: " + log)
+  let _ = chmod(["/bin/chmod", "-R", "-N", state_dir])
+  debug_assert(start_tells_quit(root) && sample_build(join_path(root, "Sample.app")) == "800", "rolled back at the next start")
+  let _ = updater_sys::rm_rf(root)
+}
+
+test "a failed trial ends every process of the new build before the good one opens" {
+  if updater_sys::os_name() != "darwin" {
+    return
+  }
+  let root = make_temp_root("mac-trial-unknown-process")
+  // The new build runs in a process the helper is not told of; the one it knows is gone.
+  let (rc, log) = apply_801(root, "\"$1/Contents/MacOS/Sample\" >/dev/null 2>&1 &\nprintf %s $! > \"$1/../new.pid\"\nsleep 1")
+  debug_assert(rc == 1, "the failed trial is reported")
+  let new_pid = parse_nonneg_i64(updater_sys::read_file_text(join_path(root, "new.pid")).unwrap_or("")).unwrap_or(0L)
+  debug_assert(new_pid > 0L, "the new build was started")
+  let still = updater_sys::pid_alive(new_pid)
+  let _ = updater_sys::terminate_pid(new_pid, 500L)
+  debug_assert(!still, "no process of the new build runs on")
+  debug_assert(sample_build(join_path(root, "Sample.app")) == "800" && opened_builds(log) == "800\n", "the good build opened")
+  let _ = updater_sys::rm_rf(root)
+}
+
+test "a failed trial that could not be written down is rolled back" {
+  if updater_sys::os_name() != "darwin" {
+    return
+  }
+  let root = make_temp_root("mac-trial-not-saved")
+  // The journal as the swap left it, once `apply-mac` has let the lock go.
+  let (rc, log) = apply_801(
+    root,
+    "sleep 1\nj=\"$1/../state/state.json\"\n" +
+    "sed -e 's/\"phase\":\"trial\"/\"phase\":\"swapping\"/' -e 's/\"trialNonce\":\"[^\"]*\"/\"trialNonce\":\"\"/' \"$j\" > \"$j.2\"\n" +
+    "grep -c '\"phase\":\"swapping\"' \"$j.2\" > \"$1/../rewritten.txt\"\nmv \"$j.2\" \"$j\"\nexit 3",
+  )
+  debug_assert(updater_sys::read_file_text(join_path(root, "rewritten.txt")).unwrap_or("") == "1\n", "the journal says swapping")
+  debug_assert(rc == 1, "the failed trial is reported")
+  debug_assert(sample_build(join_path(root, "Sample.app")) == "800" && opened_builds(log) == "800\n", "the good build opened")
+  debug_assert(saved_phase_and_build(join_path(root, "state")) == (updater_pkg::UpdatePhase::Idle, 800L), "the journal is settled")
+  let _ = updater_sys::rm_rf(root)
+}
+
+test "a health receipt written after the last look, before the lock is had, counts" {
+  if updater_sys::os_name() != "darwin" {
+    return
+  }
+  let root = make_temp_root("mac-trial-late-receipt")
+  // The lock is kept from `apply-mac` over the end of its 3 s wait, and the receipt written under it.
+  let (rc, log) = apply_801(
+    root,
+    "export pid=$$ state=\"$1/../state\"\nsleep 1\n/usr/bin/lockf -k \"$state/updater.lock\" /bin/sh -c 'sleep 3; " +
+    "printf \"{\\\"build\\\":801,\\\"pid\\\":$pid,\\\"nonce\\\":\\\"$INVAR_UPDATER_NONCE\\\",\\\"recordedAt\\\":1}\" > \"$state/health.json\"'\n" +
+    "exec sleep 5",
+  )
+  debug_assert(rc == 0, "the update is reported healthy")
+  debug_assert(sample_build(join_path(root, "Sample.app")) == "801" && opened_builds(log, wait=false) == "", "not rolled back")
+  let (phase, build) = saved_phase_and_build(join_path(root, "state"))
+  debug_assert(phase == updater_pkg::UpdatePhase::Committed && build == 801L, "committed")
+  let _ = updater_sys::rm_rf(root)
+}
+
+test "apply-mac leaves an update settled by another meanwhile alone" {
+  if updater_sys::os_name() != "darwin" {
+    return
+  }
+  let root = make_temp_root("mac-trial-settled-meanwhile")
+  let settled = join_path(root, "settled.json")
+  debug_assert(updater_sys::mkdir_p(join_path(root, "state")), "state directory")
+  debug_assert(save_state(join_path(root, "state"), fresh_machine(801L, now_unix=200L)), "a settled journal")
+  debug_assert(updater_sys::rename(state_path(join_path(root, "state")), settled), "kept aside")
+  let (rc, log) = apply_801(root, "sleep 1\nmv \"$1/../settled.json\" \"$1/../state/state.json\"\nexit 3")
+  debug_assert(rc == 1, "not this helper's to report healthy")
+  debug_assert(sample_build(join_path(root, "Sample.app")) == "801", "the target is not touched")
+  debug_assert(opened_builds(log, wait=false) == "", "nothing opened")
+  let (phase, build) = saved_phase_and_build(join_path(root, "state"))
+  debug_assert(phase == updater_pkg::UpdatePhase::Idle && build == 801L, "the journal stays as it was settled")
+  let _ = updater_sys::rm_rf(root)
+}
+
+test "apply-mac probes only InvarUpdaterHelper without running other programs in Contents/Helpers" {
+  if updater_sys::os_name() != "darwin" {
+    return
+  }
+  let root = make_temp_root("mac-helper-probe-exact")
+  let state_dir = join_path(root, "state")
+  let target = join_path(root, "Sample.app")
+  let staged = join_path(root, "stage-1-1/next.bundle")
+  let daemon_touched = join_path(root, "daemon-ran.txt")
+  let _ = updater_sys::mkdir_p(state_dir)
+  write_sample_bundle(target, 800L, non_app_bundles=true)
+  write_sample_bundle(staged, 801L, non_app_bundles=false)
+
+  // Configure InvarUpdaterHelper to an old helper while placing both a newer helper and a sentinel daemon beside it.
+  let plist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>" +
+  "<key>CFBundleIdentifier</key><string>dev.example.sample</string>" +
+  "<key>CFBundleExecutable</key><string>Sample</string>" +
+  "<key>CFBundlePackageType</key><string>APPL</string>" +
+  "<key>InvarUpdaterHelper</key><string>Contents/Helpers/custom-old</string>" +
+  "<key>CFBundleVersion</key><string>801</string></dict></plist>\n"
+  debug_assert(updater_sys::write_text_atomic(join_path(staged, "Contents/Info.plist"), plist), "write custom plist")
+  let old_h = join_path(staged, "Contents/Helpers/custom-old")
+  debug_assert(updater_sys::write_text_atomic(old_h, "#!/bin/sh\necho \"invar-updater 0.1.0\"\n"), "write old helper")
+  debug_assert(updater_sys::set_exec(old_h), "chmod old helper")
+  let other_new = join_path(staged, "Contents/Helpers/other-new")
+  debug_assert(
+    updater_sys::write_text_atomic(other_new, "#!/bin/sh\necho \"invar-updater 0.1.0 caps:non-app-bundles\"\n"),
+    "write unrelated new helper",
+  )
+  debug_assert(updater_sys::set_exec(other_new), "chmod other-new")
+  let daemon = join_path(staged, "Contents/Helpers/background-daemon")
+  debug_assert(
+    updater_sys::write_text_atomic(daemon, "#!/bin/sh\necho ran > \"" + daemon_touched + "\"\n"),
+    "write daemon sentinel",
+  )
+  debug_assert(updater_sys::set_exec(daemon), "chmod daemon")
+
+  let rc = cmd_apply_mac([
+    "--target", target,
+    "--staged", staged,
+    "--state-dir", state_dir,
+    "--build", "801",
+    "--prev-build", "800",
+    "--reopen", "0",
+    "--require-signed", "0",
+  ])
+  debug_assert(rc == 0, "apply-mac succeeds")
+  debug_assert(!updater_sys::exists(daemon_touched), "unrelated helper in Contents/Helpers was never executed")
+  match load_state_strict(state_dir) {
+    StateLoad::Loaded(st) => {
+      debug_assert(st.backup_path.ends_with(".app"), "old configured helper falls back to .app even when another helper is new")
+    }
+    _ => debug_assert(false, "state.json readable")
+  }
+
+  // Also verify a configured helper outside Contents/Helpers is probed and recognized.
+  let staged2 = join_path(root, "stage-1-2/next.bundle")
+  write_sample_bundle(staged2, 802L, non_app_bundles=false)
+  let plist2 = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>" +
+  "<key>CFBundleIdentifier</key><string>dev.example.sample</string>" +
+  "<key>CFBundleExecutable</key><string>Sample</string>" +
+  "<key>CFBundlePackageType</key><string>APPL</string>" +
+  "<key>InvarUpdaterHelper</key><string>Contents/Custom/my-updater</string>" +
+  "<key>CFBundleVersion</key><string>802</string></dict></plist>\n"
+  debug_assert(updater_sys::write_text_atomic(join_path(staged2, "Contents/Info.plist"), plist2), "write custom path plist")
+  let custom_h = join_path(staged2, "Contents/Custom/my-updater")
+  let _ = updater_sys::mkdir_p(join_path(staged2, "Contents/Custom"))
+  debug_assert(
+    updater_sys::write_text_atomic(custom_h, "#!/bin/sh\necho \"my-updater 0.1.0 caps:non-app-bundles\"\n"),
+    "write custom helper",
+  )
+  debug_assert(updater_sys::set_exec(custom_h), "chmod custom helper")
+  debug_assert(updater_sys::mac_bundle_supports_non_app_names(staged2), "custom InvarUpdaterHelper outside Contents/Helpers is detected")
+  let _ = updater_sys::rm_rf(root)
+}
+
+/// The app opened three times over an update cut off in its trial, while `lock_args` holds: how many of those starts
+/// were told to quit, the builds reopened and the build at the target after them, and whether the third one's recovery
+/// still found work once `unlock_args` undid it.
+fn three_starts(name : String, tool : String, on : String, off : String, what : String) -> (Int, String, String, Bool) {
+  let root = make_temp_root(name)
+  let state_dir = join_path(root, "state")
+  let apps_dir = join_path(root, "apps")
+  let target = join_path(apps_dir, "Sample.app")
+  // Not in the state directory: a read-only one must not be what stops the move itself.
+  let backup = join_path(root, "kept/prev.bundle")
+  let log = join_path(root, "opened.txt")
+  let launcher = join_path(root, "launch.sh")
+  let _ = updater_sys::mkdir_p(state_dir)
+  write_logging_launcher(launcher, log)
+  write_sample_bundle(target, 801L)
+  write_sample_bundle(backup, 800L)
+  save_cut_update(state_dir, target, join_path(root, "stage-1-1/next.bundle"), backup, trial=true)
+  debug_assert(updater_sys::write_text_atomic(lock_path(state_dir), ""), "the lock an earlier run left")
+  let locked = if what == "target" {
+    target
+  } else if what == "apps" {
+    apps_dir
+  } else if what == "state" {
+    state_dir
+  } else {
+    state_path(state_dir)
+  }
+  let _ = updater_sys::spawn_wait(tool, [tool, on, locked], root, 5000L)
+  let mut quits = 0
+  for i in 0..<3 {
+    // Where the host puts it: in the state directory.
+    let accept = join_path(state_dir, ".recover-accept-" + i.to_string())
+    let _ = cmd_recover([
+      "--state-dir", state_dir,
+      "--accept-file", accept,
+      "--caller-pid", "999997",
+      "--reopen", "1",
+      "--launch-cmd", launcher,
+    ])
+    if updater_sys::exists(accept) {
+      quits = quits + 1
+      let _ = opened_builds(log)
+    }
+  }
+  let opened = opened_builds(log, wait=false)
+  let build = sample_build(target)
+  let _ = updater_sys::spawn_wait(tool, [tool, off, locked], root, 5000L)
+  let _ = cmd_recover(["--state-dir", state_dir, "--caller-pid", "999997"])
+  let (phase, _) = saved_phase_and_build(state_dir)
+  let healed = phase == updater_pkg::UpdatePhase::Idle && sample_build(target) == "800"
+  let _ = updater_sys::rm_rf(root)
+  (quits, opened, build, healed)
+}
+
+test "a restore that cannot be done or recorded asks the app to quit at most once, and heals when it can" {
+  if updater_sys::os_name() != "darwin" {
+    return
+  }
+  let chflags = "/usr/bin/chflags"
+  let (q1, o1, b1, h1) = three_starts("mac-locked-target", chflags, "uchg", "nouchg", "target")
+  debug_assert(q1 == 0 && o1 == "" && b1 == "801" && h1, "locked target: the app stays open")
+  let (q2, o2, b2, h2) = three_starts("mac-ro-apps", "/bin/chmod", "0555", "0755", "apps")
+  debug_assert(q2 == 0 && o2 == "" && b2 == "801" && h2, "read-only parent: the app stays open")
+  let (q3, o3, b3, h3) = three_starts("mac-locked-journal", chflags, "uchg", "nouchg", "journal")
+  debug_assert(q3 == 1 && o3 == "800\n" && b3 == "800" && h3, "locked state.json: one quit, the good build opened")
+  let (q4, o4, b4, h4) = three_starts("mac-ro-state", "/bin/chmod", "0555", "0755", "state")
+  debug_assert(q4 == 0 && o4 == "" && b4 == "801" && h4, "read-only state directory: nothing moved, the app stays open")
+}
+
+test "recover killed between the move and the word to quit settles at the next start without a quit" {
+  if updater_sys::os_name() != "darwin" {
+    return
+  }
+  let root = make_temp_root("mac-recover-killed-midway")
+  let state_dir = join_path(root, "state")
+  let target = join_path(root, "Sample.app")
+  let backup = join_path(state_dir, "backup-800-1/prev.app")
+  let accept = join_path(root, "accept.txt")
+  let _ = updater_sys::mkdir_p(state_dir)
+  write_sample_bundle(target, 800L)
+  write_sample_bundle(backup, 801L)
+  // The app the killed helper left open still runs from the bundle moved away.
+  let old_app = run_from_bundle(backup, root)
+  save_cut_update(state_dir, target, join_path(root, "stage-1-1/next.bundle"), backup, trial=true)
+  debug_assert(
+    cmd_recover(["--state-dir", state_dir, "--accept-file", accept, "--caller-pid", "999997", "--reopen", "1"]) == 0,
+    "settled",
+  )
+  debug_assert(!updater_sys::exists(accept), "not told to quit")
+  debug_assert(sample_build(target) == "800", "good build kept")
+  debug_assert(sample_build(join_path(state_dir, "backup-800-1/prev.bundle")) == "801", "a bundle in use is not removed")
+  debug_assert(updater_sys::pid_alive(old_app), "its process goes on")
+  let (phase, build) = saved_phase_and_build(state_dir)
+  debug_assert(phase == updater_pkg::UpdatePhase::Idle && build == 800L, "journal settled")
+  let _ = updater_sys::terminate_pid(old_app, 500L)
+  let _ = updater_sys::rm_rf(root)
+}
+
+test "recover skips rollback when caller-pid is already the adopted live trial process inside target" {
+  if updater_sys::os_name() != "darwin" {
+    return
+  }
+  let root = make_temp_root("mac-recover-adopted-self")
+  let state_dir = join_path(root, "state")
+  let target = join_path(root, "Sample.app")
+  let backup = join_path(state_dir, "backup-700-1/prev.bundle")
+  let accept_file = join_path(root, "accept.txt")
+  let _ = updater_sys::mkdir_p(state_dir)
+  write_sample_bundle(target, 701L)
+  write_sample_bundle(backup, 700L)
+  let exe = join_path(target, "Contents/MacOS/Sample")
+  let src = join_path(root, "sleep.c")
+  debug_assert(
+    updater_sys::write_text_atomic(src, "#include <unistd.h>\nint main(void) { sleep(30); return 0; }\n"),
+    "write sleep.c",
+  )
+  debug_assert(
+    updater_sys::spawn_wait("/usr/bin/cc", ["/usr/bin/cc", "-o", exe, src]).unwrap_or(1) == 0,
+    "compile in-bundle sleeper",
+  )
+  let child = updater_sys::spawn_detached(exe, [exe]).unwrap_or(0L)
+  debug_assert(child > 0L, "spawned in-bundle trial process")
+  save_mac_trial(state_dir, target, backup, child)
+
+  let rc = cmd_recover([
+    "--state-dir", state_dir,
+    "--caller-pid", child.to_string(),
+    "--accept-file", accept_file,
+    "--reopen", "1",
+  ])
+  let _ = updater_sys::terminate_pid(child, 500L)
+  debug_assert(rc == 0, "recover returns 0 without rolling back live adopted trial")
+  debug_assert(!updater_sys::exists(accept_file), "recover must not tell live adopted trial to quit")
+  debug_assert(sample_build(target) == "701", "trial target left untouched")
   let _ = updater_sys::rm_rf(root)
 }

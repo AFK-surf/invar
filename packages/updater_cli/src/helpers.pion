@@ -11,7 +11,7 @@ pub let ENV_RELEASE_KEYS : String = "INVAR_RELEASE_KEYS"
 pub let BUILD_ID_FILE : String = ".invar-build-id"
 
 pub fn version_line() -> String {
-  "invar-updater 0.1.0 commands:verify-manifest,stage,stage-slot,apply-mac,apply-win,launch-slot,commit-health,recover,make-delta,sign-manifest"
+  "invar-updater 0.1.0 commands:verify-manifest,stage,stage-slot,apply-mac,apply-win,launch-slot,commit-health,recover,make-delta,sign-manifest caps:non-app-bundles"
 }
 
 pub fn usage_line() -> String {
@@ -338,8 +338,11 @@ pub fn read_build_id_marker(dir : String) -> Option[Int64] {
   parse_nonneg_i64(text)
 }
 
+/// The build a directory holds: a macOS bundle's `CFBundleVersion` (`Contents/Info.plist`, whatever the directory is
+/// named: the updater keeps bundles as `next.bundle` and `prev.bundle`, and older ones as `*.app`), else its
+/// `BUILD_ID_FILE` marker.
 pub fn read_dir_build_identity(dir : String) -> Option[Int64] {
-  if dir.ends_with(".app") {
+  if updater_sys::exists(join_path(dir, "Contents/Info.plist")) {
     match updater_sys::mac_bundle_build(dir) {
       Some(b) => return Some(b)
       None => ()
