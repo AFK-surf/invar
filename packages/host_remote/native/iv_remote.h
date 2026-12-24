@@ -232,12 +232,6 @@ IV_REMOTE_API void iv_remote_input_text_utf16(int id, int kind, const uint16_t *
 IV_REMOTE_API void iv_remote_input_ax_action(int id, const char *utf8, size_t length);
 // Whether (x, y) takes the pointer: the hit rects and the sink's hit callback.
 IV_REMOTE_API int iv_remote_hit_test(int id, double x, double y);
-#ifdef _WIN32
-// Associate a logical surface with the embedder's top-level host HWND (used for monitor selection,
-// DPI, and z-order by compositor overlays such as BackdropWarp). Pass NULL to clear. Returns 1 on
-// success and 0 if `id` is unknown or `hwnd` is not a live top-level window in this process.
-IV_REMOTE_API int iv_remote_set_window_hwnd(int id, void *hwnd);
-#endif
 #endif
 
 #if (defined(__GNUC__) || defined(__clang__)) && !defined(_WIN32)

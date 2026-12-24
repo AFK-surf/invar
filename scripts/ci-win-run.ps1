@@ -182,7 +182,6 @@ function Get-InvarWinTestSpecs($suite, $root, $buildDir, [switch]$SkipPass1) {
       @{ Name = 'win_text_test'; Deps = @('win_text_test'); EstSec = 14.3; Exe = "$binDir\win_text_test.exe"; Args = @(); Env = @{} }
       @{ Name = 'iv_win_text_remote_test'; Deps = @('iv_win_text_remote_test'); EstSec = 0.5; Exe = "$binDir\iv_win_text_remote_test.exe"; Args = @(); Env = @{} }
       @{ Name = 'remote_win_test'; Deps = @('remote_win_test'); EstSec = 4.9; Exe = "$binDir\remote_win_test.exe"; Args = @(); Env = @{} }
-      @{ Name = 'win_backdrop_warp_test'; Deps = @('win_backdrop_warp_test'); EstSec = 1.5; Exe = "$binDir\win_backdrop_warp_test.exe"; Args = @(); Env = @{}; Desktop = $true }
       @{ Name = 'win_image_test'; Deps = @('win_image_test'); EstSec = 3.2; Exe = "$binDir\win_image_test.exe"; Args = @(); Env = @{} }
       @{ Name = 'win_updater_test'; Deps = @('win_updater_test'); EstSec = 1.0; Exe = "$binDir\win_updater_test.exe"; Args = @(); Env = @{} }
       @{ Name = 'updater_sys_test'; Deps = @('updater_sys_test'); EstSec = 1.9; Exe = "$binDir\updater_sys_test.exe"; Args = @(); Env = @{} }

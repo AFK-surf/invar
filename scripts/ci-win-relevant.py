@@ -227,14 +227,11 @@ INPUTS = {
     ) + TEST_SCRIPTS + (
         "packages/host/native/win_d3d_core.h",
         "packages/host/native/win_shaders_baked.h",
-        "packages/host/native/win_backdrop_warp_shaders.hlsl",
-        "packages/host/native/win_backdrop_warp_shaders_baked.h",
         "packages/host/native/corner_sl.h",
         "packages/host/native/contained.h",
         "packages/host/native/update_delta.h",
         "packages/host/tools/win_bake_pass1.cpp",
         "packages/host/tools/bake_win_shaders.c",
-        "packages/host/tools/bake_win_backdrop_warp_shaders.py",
     ),
     "shaders": COMMON_ALL + TEST_SCRIPTS + SHADER_TESTS + IMPORT_FIXTURE + REMOTE_D3D11 + REMOTE_E2E + (
         "packages/host_gpu3d/pion.toml",
@@ -557,8 +554,6 @@ CASES = {
         WORKFLOW, "scripts/ci-win-relevant.py", "scripts/ci-win-vcvars.py", "scripts/ci-main-reuse.py",
         "packages/host/native/corner_sl.h", "packages/host/native/contained.h",
         "packages/host/native/update_delta.h",
-        "packages/host/native/win_backdrop_warp_shaders.hlsl",
-        "packages/host/native/win_backdrop_warp_shaders_baked.h",
     ),
     ("shaders", "host", "embed"): (
         "packages/host/pion.toml",
@@ -605,7 +600,6 @@ CASES = {
     ("shaders-bake",): (
         "packages/host/tools/win_bake_pass1.cpp",
         "packages/host/tools/bake_win_shaders.c",
-        "packages/host/tools/bake_win_backdrop_warp_shaders.py",
     ),
     ("shaders",): (
         "packages/host/tests/win_render_test.cpp", "packages/host/tests/WIN_VBUF_TEST.CPP",
@@ -617,7 +611,6 @@ CASES = {
     ("host",): (
         "scripts/ci-win-live-launch.cs", "scripts/ci-win-pe-entry-check.ps1",
         "packages/host/tests/win_text_test.cpp",
-        "packages/host/tests/win_backdrop_warp_test.cpp",
         "packages/host/tests/win_capture_support_test.cpp",
         "packages/host/tests/win_idle_test.c", "packages/host/tests/win_clipboard_files_test.h",
         "packages/host/tests/fixtures/playcheck-hold.mp4", "packages/host/tests/first_window_test.c",
