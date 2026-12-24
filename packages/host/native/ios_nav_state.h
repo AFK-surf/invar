@@ -171,6 +171,14 @@ static inline BOOL mb_ios_nav_wash_async_needed(BOOL tabsChanged, BOOL hiddenCha
   return tabsChanged || hiddenChanged || !washInWindow;
 }
 
+// Whether the tabs' dots must be placed again: they were last placed for the dots `placed` with the bar up or away
+// (`placedUp`), and now `said` are said and the bar is `up`. The same dots with the bar come up since are placed again:
+// said while it was away, none could be.
+static inline BOOL mb_ios_nav_dots_stale(NSSet<NSString *> *placed, BOOL placedUp, NSSet<NSString *> *said, BOOL up) {
+  if (placedUp != up) return YES;
+  return placed.count != said.count || (said.count && ![placed isEqualToSet:said]);
+}
+
 // Whether a tab slot needs its navigation bar items synchronized to the latest `actsKey`.
 static inline BOOL mb_ios_nav_slot_needs_bar_items(NSString *appliedActsKey, NSString *actsKey, BOOL hasLastItems) {
   if (!hasLastItems || !actsKey.length) return NO;

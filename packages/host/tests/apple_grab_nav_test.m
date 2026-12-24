@@ -495,6 +495,26 @@ static void test_ios_nav_state(void) {
   CHECK(mb_ios_nav_wash_needed(NO, YES, YES, YES, YES, YES));
   CHECK(!mb_ios_nav_wash_async_needed(NO, YES, YES, YES, YES));
 
+  // The tabs' dots are placed by what is said and whether the bar is up now, whichever came first.
+  {
+    NSSet *none = [NSSet set], *b = [NSSet setWithObject:@"place/b"], *bToo = [NSSet setWithObject:@"place/b"];
+    NSSet *c = [NSSet setWithObject:@"place/c"];
+    // (said while the bar is away, as the first bars are; the bar up with the same dots after)
+    CHECK(mb_ios_nav_dots_stale(nil, NO, b, NO));
+    CHECK(mb_ios_nav_dots_stale(b, NO, bToo, YES));
+    CHECK(!mb_ios_nav_dots_stale(b, YES, bToo, YES));
+    // (away and back, the dots the same)
+    CHECK(mb_ios_nav_dots_stale(b, YES, bToo, NO));
+    CHECK(mb_ios_nav_dots_stale(b, NO, bToo, YES));
+    // (the bar up, the dots changed; let go)
+    CHECK(mb_ios_nav_dots_stale(b, YES, c, YES));
+    CHECK(mb_ios_nav_dots_stale(b, YES, none, YES));
+    CHECK(mb_ios_nav_dots_stale(b, YES, nil, YES));
+    // (none ever said: nothing to place)
+    CHECK(!mb_ios_nav_dots_stale(nil, NO, none, NO));
+    CHECK(!mb_ios_nav_dots_stale(nil, YES, none, YES));
+  }
+
   // 12. Avatar cache key: short specs use direct 'a' key; long data: URL specs hash with SHA-256 into compact keys.
   NSString *ka = mb_ios_nav_avatar_cache_key(40.0, 3.0, @"avatars:336699ff,A");
   NSString *ka2 = mb_ios_nav_avatar_cache_key(40.0, 3.0, @"avatars:336699ff,A");
