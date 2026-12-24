@@ -1727,8 +1727,8 @@ static void win_sync_fg_event_hook(void);
 static void win_unhook_fg_event_hook(void);
 static void win_sync_occ_event_hook(void);
 static void win_unhook_occ_event_hooks(void);
-static void embed_sync_restore_hook(void);
-static void embed_unhook_restore(void);
+static void embed_sync_host_window_hooks(void);
+static void embed_unhook_host_windows(void);
 static void embed_owed_told(int k);
 static void win_occlusion_schedule_check(void);
 static void win_occlusion_refresh_all(void);
@@ -2557,7 +2557,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         presented_retry_at = 0.0;
         mb_win_embed_on_timer_killed(&embed_sched);
         mb_win_embed_sched_reset(&embed_sched);
-        embed_unhook_restore();
+        embed_unhook_host_windows();
         InterlockedExchange(&embed_outside_wake_posted, 0);
         return 0;
     }
@@ -2996,7 +2996,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     // minimized or hidden: what drawing holds beyond its frames given back (glass's levels), made again as it draws
     case WM_SHOWWINDOW:
-      if (win_active >= 0) mb_views_window_visible(win_active, wp != 0 && !IsIconic(h) && !win_render_suspended());
+      if (win_active >= 0) mb_views_window_visible(win_active, wp != 0 && !win_hwnd_minimized(h) && !win_render_suspended());
       // WM_SHOWWINDOW(FALSE) arrives before Win32 clears WS_VISIBLE, so pass `h` explicitly so mb_render_trim_window
       // treats `h` as hidden immediately without waiting for WS_VISIBLE to clear.
       if (!wp) {
@@ -4035,39 +4035,51 @@ static void embed_owed_told(int k) {
   }
 }
 
-// A window of this process restored: those of its surfaces that owe a frame looked at now, and once more just after
-// (told as it is about to be restored; its root may be another thread's). The root asked of each surface as the event
-// comes: one put under another parent since is that one's.
-static HWINEVENTHOOK embed_restore_hook;
-static void CALLBACK embed_restore_proc(HWINEVENTHOOK hook, DWORD event, HWND root, LONG id_obj, LONG id_child,
-                                        DWORD event_thread, DWORD event_time) {
+// A window of this process minimized, restored, shown or hidden, an embedded surface in it (its root or any between):
+// a tick now, and one more just after, as a minimize or restore is told as it is about to be, and the root may be
+// another thread's. A tick tells the app what its windows are now (tell_state) and asks a frame owed where it is back:
+// Windows tells the surface itself none of this. The surface's windows asked as the event comes: one put under another
+// parent since is that one's.
+static HWINEVENTHOOK embed_minimize_hook, embed_show_hook;
+static double embed_state_look_at;  // (that second tick, ms; 0: none to come)
+static void CALLBACK embed_host_window_proc(HWINEVENTHOOK hook, DWORD event, HWND w, LONG id_obj, LONG id_child,
+                                            DWORD event_thread, DWORD event_time) {
   (void)hook, (void)event, (void)event_thread, (void)event_time;
-  if (!root || id_obj != OBJID_WINDOW || id_child != CHILDID_SELF) return;
+  if (!w || id_obj != OBJID_WINDOW || id_child != CHILDID_SELF) return;
   if (!embed_mode) return;
   int any = 0;
   for (int k = 1; k < MB_WINS; k++) {
     WinSlot *s = &win_slots[k];
-    if (!embed_owes(s) || GetAncestor(s->h, GA_ROOT) != root) continue;
-    s->owed_look_at = mb_now_ms() + MB_WIN_EMBED_OWED_SOON_MS;
+    if (!s->h || s->closing || !s->is_embedded_child || !IsChild(w, s->h)) continue;
     any = 1;
+    if (embed_owes(s)) s->owed_look_at = mb_now_ms() + MB_WIN_EMBED_OWED_SOON_MS;
   }
-  if (any) embed_schedule_wake();
+  if (!any) return;
+  embed_state_look_at = mb_now_ms() + MB_WIN_EMBED_OWED_SOON_MS;
+  embed_schedule_wake();
 }
-static void embed_unhook_restore(void) {
-  if (embed_restore_hook) UnhookWinEvent(embed_restore_hook);
-  embed_restore_hook = NULL;
+static void embed_unhook_host_windows(void) {
+  if (embed_minimize_hook) UnhookWinEvent(embed_minimize_hook);
+  if (embed_show_hook) UnhookWinEvent(embed_show_hook);
+  embed_minimize_hook = embed_show_hook = NULL;
+  embed_state_look_at = 0.0;
 }
-// The hook held while an embedded child window is open, let go of with the last (closed by the host's detach, or
+static HWINEVENTHOOK embed_hook_events(DWORD first, DWORD last) {
+  return SetWinEventHook(first, last, NULL, embed_host_window_proc, GetCurrentProcessId(), 0, WINEVENT_OUTOFCONTEXT);
+}
+// The hooks held while an embedded child window is open, let go of with the last (closed by the host's detach, or
 // destroyed with its parent). Told on this thread as it reads its messages; a host that drives the ticks itself has each
 // tick look instead.
-static void embed_sync_restore_hook(void) {
+static void embed_sync_host_window_hooks(void) {
   int need = 0;
   for (int k = 1; embed_mode && k < MB_WINS && !need; k++)
     need = win_slots[k].h && !win_slots[k].closing && win_slots[k].is_embedded_child;
-  if (!need) embed_unhook_restore();
-  else if (!embed_restore_hook)
-    embed_restore_hook = SetWinEventHook(EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZEEND, NULL, embed_restore_proc,
-                                         GetCurrentProcessId(), 0, WINEVENT_OUTOFCONTEXT);
+  if (!need) {
+    embed_unhook_host_windows();
+    return;
+  }
+  if (!embed_minimize_hook) embed_minimize_hook = embed_hook_events(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND);
+  if (!embed_show_hook) embed_show_hook = embed_hook_events(EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE);
 }
 
 static double embed_deadlines(int *slot_live, double *paced) {
@@ -4088,6 +4100,7 @@ static double embed_deadlines(int *slot_live, double *paced) {
     paced[k] = p;
   }
   double wake_at = mb_wake_slots_next(&wakes);
+  if (embed_state_look_at > 0.0 && (wake_at < 0.0 || embed_state_look_at < wake_at)) wake_at = embed_state_look_at;
   if (presented_retry_at > 0.0 && (wake_at < 0.0 || presented_retry_at < wake_at)) return presented_retry_at;
   return wake_at;
 }
@@ -4166,6 +4179,7 @@ static void embed_tick_internal(int from_host) {
   mb_wake_slots_due(&wakes, now, embed_wake_met, NULL);
   int any_pending_deadline = (mb_wake_slots_next(&wakes) >= 0.0) || mb_render_graves_kept();
   // (a receipt's word that could not be posted: tried again as this tick ends)
+  if (embed_state_look_at > 0.0 && now >= embed_state_look_at) embed_state_look_at = 0.0;
   if (presented_retry_at > 0.0) {
     if (now >= presented_retry_at) {
       presented_retry_at = 0.0;
@@ -4573,7 +4587,7 @@ int32_t mb_embed_attach_ex(void *parent_hwnd, int32_t clear_bg, int32_t flags) {
     return -1;
   }
   if (clear_bg) mb_render_set_clear(wid, 1);
-  embed_sync_restore_hook();
+  embed_sync_host_window_hooks();
   uint64_t attached_gen = w->live_gen;
   w->want_frame = 1;
   embed_schedule_wake();
@@ -5119,7 +5133,7 @@ static void win_closed(int wid) {
   win_slot_fresh(&win_slots[wid]);
   win_sync_fg_event_hook();
   win_sync_occ_event_hook();
-  embed_sync_restore_hook();
+  embed_sync_host_window_hooks();
   (void)win_sync_raw_mouse();
   if (embed_mode) {
     // If the host destroyed the parent/child HWND directly (not via mb_embed_detach),

@@ -7,6 +7,8 @@
 // being blind); the unbridged one must not, not one connection, while its own script, a blob: script, a blob: frame
 // and an about:srcdoc frame all run (its page reports them to its own scheme).
 //
+// After it, in the same WebKitGTK, a page's sound while its window is out of sight (live_page_sound).
+//
 // Included by linux_grab_page_test.c after its host stubs (it drives linux_views.c itself). Run in a child process so
 // nothing of WebKit's or GTK's is left to the deterministic tests after it. Where there is no libwebkitgtk-6.0.so.4
 // or no display it says so in one line ("live unbridged webkit probe: skipped (...)") and the tests go on.
@@ -359,6 +361,88 @@ static int live_run_site(const char *arg, int port, int full, int grace_ms, char
   return 1;
 }
 
+// What the page of live_page_sound last said: its audio clock and state, and when it came (us, monotonic; 0: nothing yet).
+typedef struct {
+  double clock;
+  int running;
+  gint64 at;
+} LiveSound;
+static void live_sound_pump(View *v, LiveSound *said, int ms) {
+  static const char page[] =
+      "<!doctype html><script>const c=new AudioContext(),o=c.createOscillator(),g=c.createGain();g.gain.value=0;"
+      "o.connect(g);g.connect(c.destination);o.start();"
+      "setInterval(()=>fetch('/sound?'+c.currentTime+','+(c.state=='running'?1:0)),100)</script>";
+  gint64 until = g_get_monotonic_time() + (gint64)ms * 1000;
+  while (g_get_monotonic_time() < until) {
+    while (g_main_context_iteration(NULL, FALSE)) {
+    }
+    while (!g_queue_is_empty(&v->said)) {
+      char *e = g_queue_pop_head(&v->said);
+      int rid = 0;
+      const char *pp = strstr(e, "\"path\":\"");
+      if (sscanf(e, "{\"req\":%d", &rid) == 1 && rid > 0 && pp) {
+        pp += 8;
+        Req *q = req_of(v, rid, 1);
+        if (q) {
+          LiveSound now = {0, 0, g_get_monotonic_time()};
+          if (sscanf(pp, "/sound?%lf,%d", &now.clock, &now.running) == 2) {
+            *said = now;
+            respond(q->request, 204, "text/plain", "", 0);
+          } else {
+            respond(q->request, 200, "text/html; charset=utf-8", page, strlen(page));
+          }
+          req_free(q);
+        }
+      }
+      g_free(e);
+    }
+    g_usleep(5000);
+  }
+}
+// A page's sound in a real WebKitGTK: out of sight with its window it plays on, not muted, its audio not stopped; put
+// away by the app, it is. (At no volume. Where nothing plays sound the clock may stand still even shown: said, and the
+// mute asked alone.)
+static int live_page_sound(GtkWidget *win) {
+  void *raw = NULL;
+  int32_t vid = mb_host_view_open(3, make_u16_str("/", &raw));
+  g_free(raw);
+  View *v = vid > 0 ? find(vid) : NULL;
+  if (!v) {
+    printf("live page sound: FAIL (the site was refused)\n");
+    return 0;
+  }
+  mb_host_view_place(vid, 0, 0, 480, 360, 0, 0, 480, 360, 0, 0, 0, 0, 1);
+  LiveSound s = {0, 0, 0};
+  for (int i = 0; i < 100 && !s.at; i++) live_sound_pump(v, &s, 100);
+  // (a page's sound starts at a press: what the host runs in it counts as one)
+  wk.webkit_web_view_evaluate_javascript(v->web, "c.resume()", -1, NULL, NULL, NULL, NULL, NULL);
+  for (int i = 0; i < 30 && !s.running; i++) live_sound_pump(v, &s, 100);
+  enum { SHOWN, WINDOW_AWAY, PUT_AWAY, BACK, CASES };
+  static const char *const said[] = {"shown", "window out of sight", "put away by the app", "shown again"};
+  int ok = 1, clocked = 0, runs = s.running;
+  for (int c = 0; c < CASES; c++) {
+    if (c == WINDOW_AWAY) gtk_widget_set_visible(win, FALSE);
+    if (c >= PUT_AWAY) mb_host_view_place(vid, 0, 0, 480, 360, 0, 0, 480, 360, 0, 0, 0, 0, c == BACK);
+    // (what it said before the change let past, then a second and a half of it: a hidden page's timer is one a second)
+    LiveSound from = {0, 0, 0}, to = {0, 0, 0};
+    live_sound_pump(v, &from, 300);
+    for (from.at = 0; !from.at;) {
+      live_sound_pump(v, &from, 100);
+      if (g_get_monotonic_time() - s.at > 30 * (gint64)G_USEC_PER_SEC) break;
+    }
+    live_sound_pump(v, &to, 1500);
+    double rate = from.at && to.at > from.at ? (to.clock - from.clock) / ((double)(to.at - from.at) / G_USEC_PER_SEC) : -1;
+    if (c == SHOWN) clocked = rate > 0.5;
+    int quiet = c == PUT_AWAY;
+    printf("live page sound: %s: clock %.2f, running %d, muted %d\n", said[c], rate, to.running, v->muted);
+    if (!to.at || (runs && to.running == quiet) || v->muted != quiet || (clocked && !quiet && rate <= 0.5)) ok = 0;
+    if (c == WINDOW_AWAY) gtk_window_present(GTK_WINDOW(win));
+  }
+  mb_host_view_close(vid);
+  printf("live page sound: %s%s\n", ok ? "ok" : "FAIL", clocked ? "" : " (no audio clock here: the mute alone asked)");
+  return ok;
+}
+
 static int live_probe_run(void) {
   const char *want = getenv("INVAR_LIVE_WEBKIT_PROBE");
   int must = want && !strcmp(want, "1");
@@ -432,6 +516,7 @@ static int live_probe_run(void) {
     live_free_listener(&l);
     g_free(report);
   }
+  if (!live_page_sound(win)) ok = 0;
   live_under = NULL;
   gtk_window_destroy(GTK_WINDOW(win));
   printf("live unbridged webkit probe: %s\n", ok ? "ok" : "FAILED");

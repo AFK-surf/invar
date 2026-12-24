@@ -904,11 +904,13 @@ fn site_start_ok(start : String) -> Bool {
 /// so apps do **not** need to resize it on Apple platforms. If a renderer or browser process exits while fullscreen,
 /// a single `false` exit notification is emitted while live; on explicit `close()`, no callback fires and the owner
 /// must restore its own layout.
-/// `background_playback`, when `true`, skips framework hide-muting and suspension while hidden: on Windows (WebView2)
-/// the controller stays hidden (`put_IsVisible(FALSE)`) without hide-muting or `TrySuspend`, and still
-/// creates/navigates/reports state when opened hidden; on Apple (`WKWebView`) in-app hiding skips
-/// `setAllMediaPlaybackSuspended` and hide-muting. This controls only framework-initiated pausing/muting and does not
-/// override OS or browser engine power/timer scheduling policies.
+/// A page the app puts away (its node not shown) is muted, its media stopped and its web view suspended where the host
+/// can. `background_playback`, when `true`, skips that: on Windows (WebView2) the controller stays hidden
+/// (`put_IsVisible(FALSE)`) without muting or `TrySuspend`, and still creates/navigates/reports state when opened
+/// hidden; on Apple (`WKWebView`) in-app hiding skips `setAllMediaPlaybackSuspended` and muting. A page only out of
+/// sight with its window (minimized, hidden, covered) keeps its sound on macOS, Windows and Linux with or without it,
+/// as in a browser: an app that wants silence there reads `app_visible` and calls `set_muted`. This controls only what
+/// the framework pauses and mutes and does not override OS or browser engine power/timer scheduling policies.
 /// `muted`, when `true`, sets the app-requested mute state before the first navigation; `NativeView::set_muted(Bool)`
 /// updates it independently from hide-muting (re-showing never clears app mute) and buffers calls before creation.
 /// `on_audio_playing`, where given, reports whether the view is playing audio on the UI thread, deduplicated, never
@@ -1539,7 +1541,7 @@ pub fn browser_background_playback_supported() -> Bool {
 }
 
 ///|
-/// Whether the active host supports per-view browser muting (`muted` / `set_muted`) and synchronous mute on `close()`.
+/// Whether the active host supports muting a web view (`muted` / `set_muted`) and synchronous mute on `close()`.
 /// Per-view `ICoreWebView2_8` query failures on Windows degrade to a no-op without failing view creation.
 pub fn browser_mute_supported() -> Bool {
   hostapi::browser_mute_supported()
@@ -2149,11 +2151,13 @@ fn browser_focus_let_go() -> Unit {
 }
 
 ///|
-/// Sets a browser view's app-requested mute state (`view_control` op `41`), kept separate from hide-muting so showing
-/// a hidden view never clears an app mute. Buffered if called before the underlying web view finishes creating, and
-/// applied before the first navigation on supported hosts (on iOS, `set_muted` is a no-op).
+/// Sets the app-requested mute state of a web view (a browser, a site or a page; `view_control` op `41`), kept separate
+/// from hide-muting so showing a hidden view never clears an app mute. Buffered if called before the underlying web view
+/// finishes creating, and applied before the first navigation. For macOS, Windows and Linux
+/// (`browser_mute_supported()`); elsewhere it does nothing. To have a page silent while its window is out of sight, call
+/// it as `app_visible` changes: a window minimized, hidden or covered stops no sound by itself.
 pub fn NativeView::set_muted(self : NativeView, muted : Bool) -> Unit {
-  if self.kind == 5 && self.id != 0 && !self.closed {
+  if (self.kind == 2 || self.kind == 3 || self.kind == 5) && self.id != 0 && !self.closed {
     h_view_control(self.id, hostapi::view_op_browser_mute, if muted { 1.0 } else { 0.0 })
   }
 }

@@ -20,6 +20,7 @@ typedef int (*init_fn)(void);
 typedef int (*attach_fn)(void *parent_view, const char *label, int clear_bg);
 typedef void (*detach_fn)(int wid);
 typedef void *(*view_fn)(int wid);
+typedef int (*frames_fn0)(void);
 typedef int (*frames_fn)(int wid);
 typedef int (*has_ime_fn)(int wid, const char *expected);
 typedef void (*focus_fn)(int wid, int on);
@@ -806,6 +807,48 @@ int main(int argc, const char **argv) {
       pump_runloop_ms(50);
       printf("Gate 4f present_now ok (invalid wids -> 0, warm-hidden orderOut -> 1, frames %d -> %d)\n",
              fB_pre, fB_post);
+    }
+
+    // Gate 4g: app_visible follows the host's window, as it does a window of the app's own: minimized, hidden, the
+    // surface's view hidden in it. Told with no word from the host, and drawn again once back.
+    {
+      frames_fn0 guest_app_visible = (frames_fn0)dlsym(lib, "guest_embed_app_visible");
+      if (!guest_app_visible) {
+        fprintf(stderr, "FAIL: Gate 4g — missing guest_embed_app_visible\n");
+        return 1;
+      }
+      [winA orderOut:nil];
+      winB.styleMask |= NSWindowStyleMaskMiniaturizable;
+      [winB makeKeyAndOrderFront:nil];
+      // (a screen locked or with no window shown on it says each window covered: only what hides it is asked then)
+      for (int i = 0; i < 100 && !(winB.occlusionState & NSWindowOcclusionStateVisible); i++) pump_runloop_ms(20);
+      int seen = (winB.occlusionState & NSWindowOcclusionStateVisible) != 0;
+      NSView *viewB = (__bridge NSView *)guest_view(widB);
+      const char *said[] = {"minimized", "hidden", "its view hidden"};
+      int bad = 0;
+      for (int c = 0; c < 3; c++) {
+        for (int i = 0; i < 100 && guest_app_visible() != seen; i++) pump_runloop_ms(20);
+        int before = guest_app_visible();
+        if (c == 0) [winB miniaturize:nil];
+        else if (c == 1) [winB orderOut:nil];
+        else viewB.hidden = YES;
+        for (int i = 0; i < 100 && guest_app_visible() != 0; i++) pump_runloop_ms(20);
+        int away = guest_app_visible(), f = guest_frames(widB);
+        if (c == 0) [winB deminiaturize:nil];
+        else if (c == 1) [winB orderFront:nil];
+        else viewB.hidden = NO;
+        for (int i = 0; i < 100 && (guest_app_visible() != seen || guest_frames(widB) <= f); i++) pump_runloop_ms(20);
+        int back = guest_app_visible();
+        printf("Gate 4g app_visible, window %s: %d -> %d -> %d (want %d, 0, %d), %d frame(s) once back\n", said[c], before,
+               away, back, seen, seen, guest_frames(widB) - f);
+        // (its view back in a window said covered all along: nothing changed for the app, no frame asked)
+        bad |= before != seen || away != 0 || back != seen || ((seen || c < 2) && guest_frames(widB) <= f);
+      }
+      if (bad) {
+        fprintf(stderr, "FAIL: Gate 4g — app_visible did not follow the host's window\n");
+        return 1;
+      }
+      [winA orderFront:nil];
     }
 
     // Gate 5: 100 consecutive attach/detach cycles in a loop (slot recycling + leak/crash check).

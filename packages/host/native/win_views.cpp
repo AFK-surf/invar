@@ -539,7 +539,7 @@ static void eval_page_audio(View *v, const wchar_t *mode) {
   v->web->ExecuteScript(js.c_str(), NULL);
 }
 
-// `mute`: nothing of it heard. `hold`: its page's own audio stopped too, as it is out of sight; the app's mute alone
+// `mute`: nothing of it heard. `hold`: its page's own audio stopped too, as it is put away; the app's mute alone
 // leaves that running (what a page times by its sound goes on, and it is still told as playing).
 static void sync_audio(View *v, bool mute, bool hold) {
   if (!v || !v->web) return;
@@ -552,6 +552,17 @@ static void sync_audio(View *v, bool mute, bool hold) {
     v->audio_held = hold;
     if (v->there && !v->suspended) eval_page_audio(v, hold ? L"suspend" : L"resume");
   }
+}
+
+// Whether the app has the view put away: not placed yet, placed not shown, or its window closed. That alone quiets a
+// page; one only out of sight with its window (minimized, hidden, covered, the display off) plays on, as a browser's
+// does, WebView2 told it is not visible (put_IsVisible) and it stopping its drawing and slowing its timers itself.
+static bool put_away(const View *v) { return v->wid < 0 || !v->shown || !v->placed; }
+// Whether the host holds the page still: put away, unless it asked to play on so (`background_playback`).
+static bool page_held(const View *v) { return put_away(v) && !(v->kind == 5 && v->opts.background_playback); }
+static void sync_view_audio(View *v) {
+  bool held = page_held(v);
+  sync_audio(v, v->user_muted || held, held);
 }
 
 // Its state for the app (host_native.pion's set_outside, kind 2): 1 ready (a page loaded), -1 failed, 0 waiting on the
@@ -1082,10 +1093,12 @@ static HWND browser_create_parent_hwnd(View *v) {
   return (HWND)mb_app_hwnd();
 }
 
-// Whether a hidden WebView2 controller is idle enough to suspend its renderer process (ICoreWebView2_3::TrySuspend).
+// Whether the WebView2 controller of a view put away is idle enough to suspend its renderer process
+// (ICoreWebView2_3::TrySuspend).
 static bool can_suspend(const View *v) {
   if (v->closed || !v->web || !v->ctl || should_be_visible(v)) return false;
-  if (v->kind == 5 && v->opts.background_playback) return false;
+  // (one only out of sight with its window is not: between two songs it plays nothing, and the next must start)
+  if (!page_held(v)) return false;
   if (!v->loaded || !v->told || v->loading || v->failed || v->snapping || v->still_state == 1) return false;
   if (!v->scripts.empty() || !v->reqs.empty()) return false;
   // Do not suspend a view that has not been placed yet while its window is still visible (it is about to appear).
@@ -1170,12 +1183,10 @@ static void apply_visibility(View *v) {
     return;
   }
   if (!v->ctl) return;
-  bool bg_play = v->kind == 5 && v->opts.background_playback;
-  bool user_mute = v->kind == 5 && v->user_muted;
-  bool audible = v->wid >= 0 && v->shown && v->placed && win_is_visible(v->wid);
+  bool on_screen = !put_away(v) && win_is_visible(v->wid);
   bool vis = should_be_visible(v);
   if (vis) {
-    if (v->hidden_parent_hwnd && audible) {
+    if (v->hidden_parent_hwnd && on_screen) {
       HWND target = (HWND)mb_app_hwnd_of(v->wid);
       if (!target || !IsWindow(target) || !IsWindowVisible(target) || FAILED(v->ctl->put_ParentWindow(target))) {
         // (kept in its hidden parent, unseen and without the focus, till a later try)
@@ -1184,19 +1195,19 @@ static void apply_visibility(View *v) {
           v->ctl->put_IsVisible(FALSE);
           v->is_visible = false;
         }
-        sync_audio(v, user_mute || !bg_play, !bg_play);
+        sync_view_audio(v);
         return;
       }
       destroy_hidden_parent(v);
     }
     resume_view(v);
-    if (!audible) clear_hover_view(v);
-    sync_audio(v, user_mute || (!bg_play && !audible), !bg_play && !audible);
+    if (!on_screen) clear_hover_view(v);
+    sync_view_audio(v);
     if (!v->is_visible) {
       v->ctl->put_IsVisible(TRUE);
       v->is_visible = true;
     }
-    if (audible) browser_try_apply_pending_focus(v);
+    if (on_screen) browser_try_apply_pending_focus(v);
     return;
   }
   if (v->placed && v->pending_focus) v->pending_focus = false;
@@ -1207,7 +1218,9 @@ static void apply_visibility(View *v) {
     captured = 0;
     ReleaseCapture();
   }
-  sync_audio(v, user_mute || !bg_play, !bg_play);
+  // (suspended while put away, and no longer, its window still out of sight: it plays on)
+  if (v->suspended && !page_held(v)) resume_view(v);
+  sync_view_audio(v);
   // A page waiting on kDrawn will draw no rAF frames while hidden: tell ready now so it does not stall.
   if (v->kind == 2 && v->loaded && !v->told) tell(v, 1);
   if (v->is_visible) {
@@ -5369,7 +5382,7 @@ extern "C" void mb_host_view_control(int32_t vid, int32_t op, double value) {
     }
     return;
   }
-  if (v->kind == 5 && op == 41) {
+  if (op == 41) {
     if (v->closed) return;
     v->user_muted = (value != 0.0);
     apply_visibility(v);

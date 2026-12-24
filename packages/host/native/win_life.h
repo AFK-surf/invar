@@ -536,9 +536,10 @@ static int state_told = -1;
 static unsigned long long windows_told = ~0ull;
 void mb_host_set_app_state(void (*f)(int32_t)) { state_cb = f; }
 // What the app is told of window `h` of the run (mb_host_windows' 8, tell_state): 1 while it is shown (not hidden,
-// minimized, nor display/session suspended), | 2 while it is also the foreground window (the one the keys go to).
+// minimized, itself or its root (win_hwnd_minimized), nor display/session suspended), | 2 while it is also the
+// foreground window (the one the keys go to).
 static int win_state_bits(HWND h) {
-  return mb_win_state_bits_for(h != NULL, h ? (IsWindowVisible(h) != 0) : 0, h ? (IsIconic(h) != 0) : 0,
+  return mb_win_state_bits_for(h != NULL, h ? (IsWindowVisible(h) != 0) : 0, h ? win_hwnd_minimized(h) : 0,
                                h ? (GetForegroundWindow() == h) : 0, win_render_suspended());
 }
 static int win_state_bits_slot(const WinSlot *s) {
@@ -559,7 +560,7 @@ static void tell_state(void) {
   for (int k = 0; k < MB_WINS; k++) {
     if (win_slots[k].h) {
       mb_views_window_visible(
-          k, !susp && IsWindowVisible(win_slots[k].h) && !IsIconic(win_slots[k].h) &&
+          k, !susp && IsWindowVisible(win_slots[k].h) && !win_hwnd_minimized(win_slots[k].h) &&
                  (looked_at_run() || win_slots[k].is_embedded_child || !win_slots[k].occluded));
     } else if (win_slots[k].is_embedded_texture) {
       mb_views_window_visible(k, !susp && win_slots[k].ext_visible != 0);

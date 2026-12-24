@@ -3300,6 +3300,78 @@ static void run_browser_focus_fullscreen_error(void) {
   mb_views_use(0);
 }
 
+// A page's number read from it (NAN: it said none in 5 s).
+static double page_number(MBNative *v, NSString *js) {
+  __block double got = NAN;
+  __block BOOL done = NO;
+  [v.web evaluateJavaScript:js completionHandler:^(id r, NSError *e) {
+    (void)e;
+    if ([r isKindOfClass:NSNumber.class]) got = [r doubleValue];
+    done = YES;
+  }];
+  for (int i = 0; i < 250 && !done; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  return got;
+}
+// A page's sound: out of sight with its window (minimized, hidden, the app hidden) it plays on, nothing muted, paused or
+// suspended; put away by the app, it is. (Its audio clock read, at no volume.)
+static void run_page_sound_out_of_sight(void) {
+  mb_views_forget(9);
+  NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 400, 300)
+                                            styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskMiniaturizable
+                                              backing:NSBackingStoreBuffered
+                                                defer:NO];
+  w.releasedWhenClosed = NO;
+  [w.contentView addSubview:mb_views_root_of(9, NSMakeRect(0, 0, 400, 300))];
+  mb_views_use(9);
+  [w orderFront:nil];
+  int port = dl_server();
+  NSString *site = [NSString stringWithFormat:@"http://127.0.0.1:%d/one", port];
+  const char *kinds[] = {"page", "browser"};
+  MBNative *v[2];
+  for (int k = 0; k < 2; k++) {
+    int32_t vid = k ? mb_host_view_open(5, u16(site)) : mb_host_view_open(2, u16(@"<!doctype html><title>s</title>"));
+    v[k] = views[@(vid)];
+    CHECK(v[k] != nil);
+    mb_host_view_place(vid, 160 * k, 0, 160, 240, 160 * k, 0, 160 * k + 160, 240, 0, 0, 0, 0, 1);
+    for (int i = 0; i < 500 && !v[k].there; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    CHECK(v[k].there);
+    page_number(v[k], @"window.c=new AudioContext();{const o=c.createOscillator(),g=c.createGain();g.gain.value=0;"
+                       "o.connect(g);g.connect(c.destination);o.start();c.resume();}0");
+    for (int i = 0; i < 100 && page_number(v[k], @"c.state=='running'?1:0") != 1; i++)
+      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  }
+  enum { SHOWN, MINIMIZED, HIDDEN, APP_HIDDEN, PUT_AWAY, BACK, CASES };
+  const char *said[] = {"shown", "window minimized", "window hidden", "app hidden", "put away by the app", "shown again"};
+  for (int c = 0; c < CASES; c++) {
+    if (c == MINIMIZED) [w miniaturize:nil];
+    if (c == HIDDEN) [w orderOut:nil];
+    if (c == MINIMIZED || c == HIDDEN) mb_views_set_window_visible(9, 0);
+    if (c == APP_HIDDEN) mb_views_set_app_hidden(1);
+    for (int k = 0; k < 2 && c >= PUT_AWAY; k++)
+      mb_host_view_place(v[k].vid, 160 * k, 0, 160, 240, 160 * k, 0, 160 * k + 160, 240, 0, 0, 0, 0, c == BACK);
+    // (how far each page's audio clock goes in as long of the machine's)
+    double at[2], t0[2];
+    for (int k = 0; k < 2; k++) at[k] = page_number(v[k], @"c.currentTime"), t0[k] = CFAbsoluteTimeGetCurrent();
+    while (CFAbsoluteTimeGetCurrent() - t0[1] < 0.5) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    for (int k = 0; k < 2; k++) {
+      double rate = (page_number(v[k], @"c.currentTime") - at[k]) / (CFAbsoluteTimeGetCurrent() - t0[k]);
+      fprintf(stderr, "page sound: %s, %s: clock %.2f, muted %d, suspended %d\n", kinds[k], said[c], rate,
+              v[k].effectiveMuted, v[k].mediaSuspended);
+      BOOL quiet = c == PUT_AWAY;
+      CHECK(quiet ? rate < 0.1 : rate > 0.5);
+      CHECK(v[k].effectiveMuted == quiet && v[k].mediaSuspended == quiet);
+    }
+    if (c == MINIMIZED) [w deminiaturize:nil];
+    if (c == HIDDEN) [w orderFront:nil];
+    if (c == MINIMIZED || c == HIDDEN) mb_views_set_window_visible(9, 1);
+    if (c == APP_HIDDEN) mb_views_set_app_hidden(0);
+  }
+  for (int k = 0; k < 2; k++) mb_host_view_close(v[k].vid);
+  [w close];
+  mb_views_forget(9);
+  mb_views_use(0);
+}
+
 static void run_browser_background_playback_mute(void) {
   mb_views_forget(9);
   int32_t caps = mb_host_browser_caps();
@@ -3451,6 +3523,7 @@ int main(void) {
     run_browser_address(YES);
     run_browser_fullscreen_windows();
     run_browser_background_playback_mute();
+    run_page_sound_out_of_sight();
     run_native_view_backing();
     run_browser_dialogs();
     run_site_media_and_input();

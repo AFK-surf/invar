@@ -143,6 +143,7 @@ static int go_back(int wid);
 @property(nonatomic) BOOL hoverSyncPending;
 // an embedded surface's: its window's `visible` is observed (viewWillMoveToWindow:)
 @property(nonatomic) BOOL watchesWindow;
+@property(nonatomic) BOOL embedSeenDue;  // (embedSeenSoon's telling to come)
 // what the app's input method is to be told of this window waits for the window's next frame (window ops 12, 13:
 // @hostapi.ime_owed): imeActive may be out of date till then (frameBeforeKey)
 @property(nonatomic) BOOL imeOwed;
@@ -1649,9 +1650,43 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
 - (void)viewWillMoveToWindow:(NSWindow *)w {
   if (!w) mac_pinch_cancel_view(self, view_wid(self));
   [super viewWillMoveToWindow:w];
-  if (self.watchesWindow) [self.window removeObserver:self forKeyPath:@"visible" context:window_visible_watched];
+  NSNotificationCenter *told = [NSNotificationCenter defaultCenter];
+  NSArray<NSNotificationName> *names = @[ NSWindowDidChangeOcclusionStateNotification,
+                                          NSWindowDidMiniaturizeNotification, NSWindowDidDeminiaturizeNotification ];
+  if (self.watchesWindow) {
+    [self.window removeObserver:self forKeyPath:@"visible" context:window_visible_watched];
+    for (NSNotificationName name in names) [told removeObserver:self name:name object:self.window];
+  }
   self.watchesWindow = w && embed_mode && win_slot_of(self.wid).embedded;
-  if (self.watchesWindow) [w addObserver:self forKeyPath:@"visible" options:0 context:window_visible_watched];
+  if (self.watchesWindow) {
+    [w addObserver:self forKeyPath:@"visible" options:0 context:window_visible_watched];
+    for (NSNotificationName name in names) [told addObserver:self selector:@selector(hostWindowTold:) name:name object:w];
+  }
+}
+
+// What an embedded surface's window or the views over it in the host do (minimized, covered, shown, hidden) changes
+// whether the surface is seen: its web views and the app told what it is now, once, just after the host's own step (it
+// may be moving its views about, and what is told runs the app).
+- (void)embedSeenSoon {
+  if (self.embedSeenDue || !embed_mode || self.wid <= 0) return;
+  self.embedSeenDue = YES;
+  __weak MBView *weak = self;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    MBView *v = weak;
+    if (!v) return;
+    v.embedSeenDue = NO;
+    MBWinSlot *slot = win_slot_of(v.wid);
+    if (!slot || !slot.embedded || slot.view != v) return;
+    NSWindow *w = v.window;
+    mb_views_set_window_visible(v.wid, w.isVisible && !w.isMiniaturized && !v.isHiddenOrHasHiddenAncestor ? 1 : 0);
+    tell_state();
+  });
+}
+
+- (void)hostWindowTold:(NSNotification *)n {
+  if (n.object != self.window) return;
+  if (self.window.occlusionState & NSWindowOcclusionStateVisible) [self requestFrame];
+  [self embedSeenSoon];
 }
 
 - (void)observeValueForKeyPath:(NSString *)path ofObject:(id)o change:(NSDictionary *)change context:(void *)ctx {
@@ -1659,7 +1694,14 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
     [super observeValueForKeyPath:path ofObject:o change:change context:ctx];
     return;
   }
-  if (o == self.window && self.window.visible) [self requestFrame];
+  if (o != self.window) return;
+  if (self.window.visible) [self requestFrame];
+  [self embedSeenSoon];
+}
+
+- (void)viewDidHide {
+  [super viewDidHide];
+  [self embedSeenSoon];
 }
 
 // (shown again, itself or an ancestor: an embedded view's receipt still asked has its frame asked, its frames while
@@ -1668,6 +1710,7 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
   [super viewDidUnhide];
   MBWinSlot *slot = embed_mode && self.wid > 0 ? win_slot_of(self.wid) : nil;
   if (slot && slot.view == self && slot->receipt.want) [self requestFrame];
+  [self embedSeenSoon];
 }
 
 - (void)viewDidMoveToWindow {
@@ -1685,6 +1728,7 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
   if (embed_mode && self.wid > 0) {
     MBWinSlot *slot = win_slot_of(self.wid);
     if (slot) slot.win = self.window;
+    [self embedSeenSoon];
   }
   if (!self.window) {
     self.canvasHovered = NO;
@@ -7180,6 +7224,12 @@ static int window_state_bits(NSWindow *w) {
   BOOL focused = (slot && slot.panel) ? w.isKeyWindow : (MB_APP_IS_ACTIVE() && w.isKeyWindow);
   return 1 | (focused ? 2 : 0);
 }
+// The same of slot `slot`'s: an embedded surface the host has hidden in its window (itself or a view it is in) is not
+// shown.
+static int slot_state_bits(MBWinSlot *slot) {
+  if (slot.embedded && slot.view.isHiddenOrHasHiddenAncestor) return 0;
+  return window_state_bits(slot.win);
+}
 
 static int32_t mac_focus_window_no_activate(MBWinSlot *slot) {
   if (!slot || !slot.win) return 0;
@@ -7309,7 +7359,7 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       // (| 4: the first closed by its person and put away, the app going on, not shown again since:
       // hostapi::window_state_id)
       if (!w) return 0;
-      int bits = window_state_bits(w);
+      int bits = slot ? slot_state_bits(slot) : window_state_bits(w);
       return 8 | bits | (wid == 0 && first_put_away && !(bits & 1) ? 4 : 0);
     }
     // (whether what the frame under way presents is dropped: mb_host_present's own test, its exemptions with it)
@@ -11539,13 +11589,17 @@ static void tell_state_with_rebind(BOOL already_rebound) {
   // (told only as it changes: the same said again tells the app nothing, and draws nothing; but for which of its
   // windows is shown or in front, each window's own (op 8): focus gone from the first to a window beside it, the app
   // as a whole still in front, is told too, the same said again)
-  int s = (shown ? 1 : 0) | (front ? 2 : 0);
   uint64_t each = 0;
+  int seen = 0;  // (a window shown whose one surface the host has hidden in it is none: slot_state_bits; what drawing
+                 // holds is kept for it all the same, `shown`)
   for (NSNumber *k in win_slots) {
     MBWinSlot *slot = win_slots[k];
     if (slot.overlay) continue;
-    if (k.intValue >= 0 && k.intValue < MB_WINS) each |= (uint64_t)window_state_bits(slot.win) << (2 * k.intValue);
+    int bits = slot_state_bits(slot);
+    if (bits & 1) seen = 1;
+    if (k.intValue >= 0 && k.intValue < MB_WINS) each |= (uint64_t)bits << (2 * k.intValue);
   }
+  int s = seen | (seen && front ? 2 : 0);
   // (and the first put away or brought back, op 8's | 4: seen shown again by any way, it is out)
   if (first_put_away && !first_putting_away && win_slot_of(0) && (window_state_bits(win_slot_of(0).win) & 1))
     first_put_away = 0;

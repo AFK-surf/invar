@@ -4237,11 +4237,15 @@ static void set_page_ignores_mouse_move(MBNative *v, BOOL ignore) {
 #endif
 }
 
+// A page the app has put away (not placed yet, placed not shown, or its window closed) is muted, its media and its own
+// audio stopped, unless it asked to play on (`background_playback`). One only out of sight with its window (minimized,
+// hidden, covered, the app hidden) plays on, as a browser's does: WebKit sees by itself that its view is not on the
+// screen, and stops its drawing and slows its timers.
 static void sync_page_media(MBNative *v) {
   if (!v || !is_page(v) || !v.web) return;
-  BOOL hidden = v.closed || !v.shown || !v.placed || !win_visible(v.wid);
-  BOOL suspend = v.closed || (!v.backgroundPlayback && hidden);
-  BOOL muted = v.closed || v.userMuted || (!v.backgroundPlayback && hidden);
+  BOOL putAway = !v.shown || !v.placed || v.wid < 0;
+  BOOL suspend = v.closed || (!v.backgroundPlayback && putAway);
+  BOOL muted = suspend || v.userMuted;
   if (v.effectiveMuted != muted) {
     v.effectiveMuted = muted;
     set_page_muted(v.web, muted);
@@ -4807,6 +4811,12 @@ void mb_host_view_control(int32_t vid, int32_t op, double value) {
     }
     return;
   }
+  if (v && is_page(v) && op == 41) {
+    if (v.closed) return;
+    v.userMuted = value != 0.0;
+    sync_page_media(v);
+    return;
+  }
   if (v && is_page(v) && op == 8) {
     // The page's own scale and the window's content zoom have already been composed by the UI.
     if (value > 0) {
@@ -4850,12 +4860,6 @@ void mb_host_view_control(int32_t vid, int32_t op, double value) {
             [v.web becomeFirstResponder];
           }
 #endif
-        }
-        break;
-      case 41:
-        if (v.kind == 5 && !v.closed) {
-          v.userMuted = (value != 0.0);
-          sync_page_media(v);
         }
         break;
     }
@@ -5562,7 +5566,6 @@ void mb_views_set_window_visible(int wid, int visible) {
   for (MBNative *v in views.allValues) {
     if (!is_page(v) || v.closed || v.wid != wid) continue;
     if (nowHidden) leave_page_hover(v, nil);
-    sync_page_media(v);
   }
 }
 
@@ -5573,7 +5576,6 @@ void mb_views_set_app_hidden(int hidden) {
   for (MBNative *v in views.allValues) {
     if (!is_page(v) || v.closed) continue;
     if (nowHidden) leave_page_hover(v, nil);
-    sync_page_media(v);
   }
 }
 #endif

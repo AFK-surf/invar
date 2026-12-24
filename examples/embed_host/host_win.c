@@ -183,13 +183,14 @@ static WINEVENTPROC sys_event_proc;
 static HWND sys_event_root;
 static int sys_event_mute, sys_events;
 static void CALLBACK sys_event(HWINEVENTHOOK hook, DWORD event, HWND h, LONG obj, LONG child, DWORD tid, DWORD at) {
-  if (h && h == sys_event_root && obj == OBJID_WINDOW && child == CHILDID_SELF) sys_events++;
+  if (event == EVENT_SYSTEM_MINIMIZEEND && h && h == sys_event_root && obj == OBJID_WINDOW && child == CHILDID_SELF)
+    sys_events++;
   if (!sys_event_mute && sys_event_proc) sys_event_proc(hook, event, h, obj, child, tid, at);
 }
 typedef HWINEVENTHOOK(WINAPI *set_event_hook_fn)(DWORD, DWORD, HMODULE, WINEVENTPROC, DWORD, DWORD, DWORD);
 static set_event_hook_fn sys_set_event_hook;
 static HWINEVENTHOOK WINAPI sys_hook(DWORD lo, DWORD hi, HMODULE m, WINEVENTPROC f, DWORD pid, DWORD tid, DWORD flags) {
-  if (lo == EVENT_SYSTEM_MINIMIZEEND && hi == EVENT_SYSTEM_MINIMIZEEND) {
+  if (lo == EVENT_SYSTEM_MINIMIZESTART && hi == EVENT_SYSTEM_MINIMIZEEND) {
     sys_event_proc = f;
     f = sys_event;
   }
@@ -1704,11 +1705,36 @@ int main(int argc, const char **argv) {
       return 1;
     }
 
+    // 10d: Minimize winV1, its only surface's root, and hide it: app_visible drops to 0 with no word from the host and
+    // nothing asked of the surface; brought back, it is 1 with a frame.
+    for (int round = 0; round < 4; round++) {
+      int hide = round & 1;
+      const char *how = hide ? "hidden" : "minimized";
+      DWORD v_t0 = GetTickCount();
+      ShowWindow(winV1, hide ? SW_HIDE : SW_MINIMIZE);
+      while (guest_app_visible() != 0 && GetTickCount() - v_t0 < 1000 && !g_quit_seen) pump_ms(5);
+      int vis_min = guest_app_visible();
+      DWORD v_t1 = GetTickCount();
+      pump_ms(200);
+      int fV1_d0 = guest_frames(widV1);
+      DWORD v_t2 = GetTickCount();
+      ShowWindow(winV1, hide ? SW_SHOW : SW_RESTORE);
+      while ((guest_app_visible() != 1 || guest_frames(widV1) <= fV1_d0) && GetTickCount() - v_t2 < 2000 && !g_quit_seen)
+        pump_ms(5);
+      printf("Gate 10d root %s: app_visible=%d after %lu ms; back: app_visible=%d, %d frame(s) after %lu ms\n",
+             how, vis_min, (unsigned long)(v_t1 - v_t0), guest_app_visible(), guest_frames(widV1) - fV1_d0,
+             (unsigned long)(GetTickCount() - v_t2));
+      if (vis_min != 0 || guest_app_visible() != 1 || guest_frames(widV1) <= fV1_d0) {
+        fprintf(stderr, "FAIL: Gate 10d app_visible did not follow the root window %s and back\n", how);
+        return 1;
+      }
+    }
+
     guest_detach(widV1);
     DestroyWindow(winV1);
     DestroyWindow(winV2);
     pump_ms(60);
-    printf("Gate 10 embed app_visible recovery ok (child ShowWindow, parent ShowWindow, SetWindowPos)\n");
+    printf("Gate 10 embed app_visible recovery ok (child ShowWindow, parent ShowWindow, SetWindowPos, root minimized)\n");
   }
 
   log_gate_ms("10", &gate_t0);
