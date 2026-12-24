@@ -22421,7 +22421,7 @@ void main() {
   function initGraphicsBackendAsync({ warmPipelines = false } = {}) {
     if (stopped) return Promise.resolve({ backend: 'none', fallbackReason: 'stopped' });
     if (activeInitPromise) {
-      if (!warmPipelines) return activeInitPromise;
+      if (warmPipelines !== true) return activeInitPromise;
       return activeInitPromise.then(async (res) => {
         if (stopped) return { backend: 'none', fallbackReason: 'stopped' };
         if (activeBackendKind === 'webgpu' && wgpuState && wgpuState.backend) {
@@ -22433,7 +22433,7 @@ void main() {
       });
     }
     if (activeBackendKind !== 'pending') {
-      if (warmPipelines && activeBackendKind === 'webgpu' && wgpuState && wgpuState.backend) {
+      if (warmPipelines === true && activeBackendKind === 'webgpu' && wgpuState && wgpuState.backend) {
         return wgpuState.backend.warmCorePipelines({ requireKind0: true }).then(() => (
           stopped
             ? { backend: 'none', fallbackReason: 'stopped' }
@@ -22625,9 +22625,9 @@ void main() {
       for (const s of streams.values()) {
         if (s.shown && !s.wgpuTex) uploadStream(s);
       }
-      if (warmPipelines) {
+      if (warmPipelines === true) {
         await backend.warmCorePipelines({ requireKind0: true });
-      } else {
+      } else if (warmPipelines !== 'none') {
         backend.warmCorePipelines({ requireKind0: false, minimal: true }).catch(() => {});
       }
       if (stopped) return { backend: 'none', fallbackReason: 'stopped' };
@@ -23471,7 +23471,7 @@ void main() {
     }
     markBackendReady(renderBackend.kind, null);
   };
-  H.renderInitAsync = async (w, h, scale) => {
+  H.renderInitAsync = async (w, h, scale, opts) => {
     rendering = true;
     canvas = document.getElementById('c');
     if (viewLayer && canvas && canvas.style) canvas.style.zIndex = '1';
@@ -23488,7 +23488,8 @@ void main() {
       wgpuWin.swapOk = false;
       lastKept = false;
     }
-    return initGraphicsBackendAsync({ warmPipelines: true });
+    const warmPipelines = (opts && opts.warmPipelines !== undefined) ? opts.warmPipelines : true;
+    return initGraphicsBackendAsync({ warmPipelines });
   };
   H.renderPixels = () => renderBackend.readCanvasRgba();
   H.renderPixelsAsync = async () => {

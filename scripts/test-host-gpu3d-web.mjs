@@ -378,14 +378,19 @@ const MAIN_HTML = `<!doctype html>
     }
     mark(mode + ':renderInit');
     try {
-      if (isWgpu) await H.renderInitAsync(CW, CH, 1);
-      else H.renderInit(CW, CH, 1);
+      if (isWgpu) {
+        await H.renderInitAsync(CW, CH, 1, { warmPipelines: 'none' });
+        if (H.backendKind() === 'webgpu') {
+          await waitUntil(() => (H.gpu3dCaps() & CAP_DEPTH_RESOLVE_4X) !== 0, 15000, 10);
+        }
+      } else {
+        H.renderInit(CW, CH, 1);
+      }
     } finally {
       if (typeof onInitDone === 'function') onInitDone();
     }
     const actualBackend = H.backendKind();
     if (isWgpu && actualBackend === 'webgpu') {
-      await waitUntil(() => (H.gpu3dCaps() & CAP_DEPTH_RESOLVE_4X) !== 0, 15000, 15);
       const capsAfterProbe = H.gpu3dCaps();
       const probeIntercepted = !!w.__probeIntercepted;
       capChecks.push({
@@ -466,9 +471,24 @@ const MAIN_HTML = `<!doctype html>
       for (let i = 0; i < lids.length; i++) {
         setLayerImage(inst, (i % GRID) * W, Math.floor(i / GRID) * Hpx, W, Hpx, lids[i], i * INST);
       }
-      H.present(inst, lids.length, 0, 0, 0);
-      if (stopGlTrack) trackGl = false;
-      const full = await readCanvas(H, isWgpu, CW, CH);
+      let full;
+      if (isWgpu) {
+        // Only 'deferred' (2D pipelines still compiling on first use) is submitted again; a submitted frame is read once.
+        const deadline = performance.now() + 15000;
+        let status = H.present(inst, lids.length, 0, 0, 0);
+        while (status === 'deferred' && H.backendKind() === 'webgpu' && performance.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 25));
+          status = H.present(inst, lids.length, 0, 0, 0);
+        }
+        const at = 'layers [' + lids.join(',') + '] present=' + status + ' backend=' + H.backendKind();
+        if (H.backendKind() !== 'webgpu' || (status !== 'presented' && status !== 'pending-scope')) throw new Error('not presented: ' + at);
+        full = await readCanvas(H, true, CW, CH);
+        if (!full) throw new Error('empty readback: ' + at);
+      } else {
+        H.present(inst, lids.length, 0, 0, 0);
+        if (stopGlTrack) trackGl = false;
+        full = await readCanvas(H, false, CW, CH);
+      }
       const out = new Map();
       for (let i = 0; i < lids.length; i++) out.set(lids[i], cropTile(full, i));
       return out;
@@ -2633,7 +2653,7 @@ void main() { gl_Position = vec4(a_pos, 1.0); v_col = a_col + b; }\`;
         setTimeout(() => { if (typeof w.__releaseProbe === 'function') w.__releaseProbe(); }, 20);
       }
     });
-    await H.renderInitAsync(64, 64, 1);
+    await H.renderInitAsync(64, 64, 1, { warmPipelines: 'none' });
     const actual = H.backendKind();
     let rejCheck;
     let nf32Check;
