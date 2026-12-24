@@ -1,0 +1,212 @@
+// What is about to be shown, built while the window is idle (when_idle), so the frame that shows it has less to do: a
+// list's rows near what it has in sight (keep_near), what opens over a page (rehearse).
+
+import "collections"
+import "signals"
+import "view"
+
+///|
+/// How many rows keep_near keeps built from the first in sight down where it is told no other: what a few flicks in a
+/// row pass over; and how many over it.
+pub let keep_near_under : Int = 24
+
+///|
+pub let keep_near_over : Int = 8
+
+///|
+/// The keys of the rows near what a list has in sight, for its `keep_alive`: each row built while the window is idle,
+/// one an idle moment, the nearest first, and kept built, so a row whose making costs more than a frame has room for
+/// scrolls in as one already drawn. Those left behind are let go of in the same moments. Nothing is built, nor
+/// anything of it worked out, on a frame that scrolls.
+///
+/// `place`: the list's own (its `place`), by which it is told what is in sight. `under`, `over`: how many rows from the
+/// first in sight down, and over it. `on`: none kept while it says no (a wide window, a page not shown). `anew`: what
+/// every row reads (the language, the theme): as it changes all kept are let go of, so that change builds no row out of
+/// sight, and are built again once idle. A row's `on_mount` and the like run as it is built, before it is seen.
+///
+///     let place = view::ListPlace::new()
+///     v.list_reused(keys, row, place~, keep_alive=ui::keep_near(v, keys, place))
+pub fn keep_near[K : collections::Hash + Eq + collections::MapKey](v : view::View, keys : () -> Array[K], place : view::ListPlace[K], under~ : Int = keep_near_under, over~ : Int = keep_near_over, on~ : () -> Bool = fn() { true }, anew~ : () -> String = fn() { "" }) -> () -> Array[K] {
+  let kept : signals::Signal[Array[K]] = signals::signal([])
+  let task : signals::Ref[Option[IdleTask]] = signals::ref_new(None)
+  // (which row was the first in sight as it was last looked for)
+  let was_at = signals::ref_new(0)
+  // (when the last row was built: one a frame, though a frame drawn over at its own time has idle moments of its own)
+  let last_ms = signals::ref_new(-1.0)
+  let stop = fn() {
+    match task.v {
+      Some(t) => t.cancel()
+      None => ()
+    }
+    task.v = None
+  }
+  // (one that waits already looks at the keys and the place as they are once it runs)
+  let start = fn() {
+    if !v.alive() || !signals::untracked(on) || task.v is Some(t) && t.waits() {
+      return
+    }
+    task.v = Some(when_idle(fn(_d) {
+      let now = clock_now()
+      if now <= last_ms.v {
+        return false
+      }
+      last_ms.v = now
+      let all = keys()
+      let have = kept.get()
+      let at = match place.sight_live() {
+        Some(s) => {
+          was_at.v = keep_near_at(all.length(), fn(i) { all[i] == s.first }, was_at.v)
+          was_at.v
+        }
+        // (nothing in sight: no rows, or not laid out yet, told as it is)
+        None => {
+          if all.is_empty() && !have.is_empty() {
+            kept.set([])
+          }
+          return true
+        }
+      }
+      let next = keep_near_next(all.length(), fn(i) { have.contains(all[i]) }, at, under, over)
+      let (from, to) = keep_near_span(all.length(), at, under, over)
+      let near : Array[K] = []
+      for i in from..<to {
+        if next == Some(i) || have.contains(all[i]) {
+          near.push(all[i])
+        }
+      }
+      // (none to add: those left behind let go of all the same)
+      if next is Some(_) || near.length() != have.length() {
+        kept.set(near)
+      }
+      next is None
+    }))
+  }
+  v.reacts(fn() { (on(), anew()) }, fn(_s) {
+    stop()
+    if !kept.untracked().is_empty() {
+      kept.set([])
+    }
+    start()
+  })
+  v.reacts(keys, fn(_k) { start() }, at_start=false)
+  place.on_sight(fn(_s) { start() }, owner=v)
+  let _ = v.owns(stop)
+  fn() { kept.get() }
+}
+
+///|
+/// Which of `n` rows is the one looked for, the first where none is: looked for from row `from` outwards, so as far
+/// down a long list as it is, one that has not gone far is found at once.
+fn keep_near_at(n : Int, is_it : (Int) -> Bool, from : Int) -> Int {
+  let mid = imax(imin(from, n - 1), 0)
+  for d in 0..<n {
+    if mid + d < n && is_it(mid + d) {
+      return mid + d
+    }
+    if d > 0 && mid - d >= 0 && is_it(mid - d) {
+      return mid - d
+    }
+  }
+  0
+}
+
+///|
+/// Of `n` rows, those near row `at`: from the first to before the second.
+fn keep_near_span(n : Int, at : Int, under : Int, over : Int) -> (Int, Int) {
+  (imax(at - imax(over, 0), 0), imin(at + imax(under, 0), n))
+}
+
+///|
+/// The next of `n` rows to build where row `at` is the first in sight: the nearest from it down not `kept`, else the
+/// nearest over it; none once all near it are.
+fn keep_near_next(n : Int, kept : (Int) -> Bool, at : Int, under : Int, over : Int) -> Option[Int] {
+  let (from, to) = keep_near_span(n, at, under, over)
+  for i in at..<to {
+    if !kept(i) {
+      return Some(i)
+    }
+  }
+  let mut i = at - 1
+  while i >= from {
+    if !kept(i) {
+      return Some(i)
+    }
+    i = i - 1
+  }
+  None
+}
+
+///|
+/// How long a page is shown before what opens over it is laid out unseen (rehearse), where it is told no other: past
+/// its own first frames and the first look at it.
+pub let rehearse_after_ms : Double = 1500.0
+
+///|
+/// How long what is rehearsed is there, unseen: past the frames that lay it out and ask for its glyphs.
+let rehearse_there_ms : Double = 64.0
+
+///|
+/// `body`, what opens over `parent` as it is asked for (a dialog, a drawer), built there once unseen while the window
+/// is idle and let go of a few frames after, whatever goes on by then: its words are measured and their glyphs handed to the host to draw in
+/// its idle time, so the frame it opens in finds them drawn (a browser takes far longer over a glyph it never drew).
+/// Build it standing where it lands: a glyph is drawn ahead for the very place it will be asked for.
+///
+/// It takes no press, no key and no focus and is not read out. Built `after` ms from when `parent` is made, and again
+/// as `of` says otherwise (another language's words); never while `open`, nor on a host that draws no glyph ahead.
+/// A `body`'s `on_mount` and the like run then too, before it is opened.
+pub fn rehearse(parent : view::View, of : () -> String, open : () -> Bool, body : (view::View) -> Unit, after~ : Double = rehearse_after_ms) -> Unit {
+  let there = signals::signal(false)
+  let task : signals::Ref[Option[IdleTask]] = signals::ref_new(None)
+  let wait : signals::Ref[Option[() -> Unit]] = signals::ref_new(None)
+  let stop = fn() {
+    match wait.v {
+      Some(f) => f()
+      None => ()
+    }
+    match task.v {
+      Some(t) => t.cancel()
+      None => ()
+    }
+    wait.v = None
+    task.v = None
+  }
+  parent.reacts(of, fn(_s) {
+    stop()
+    // (one laid out of the words before: let go of, though the idle moment that would have is cancelled)
+    there.set(false)
+    if !words_ahead_able() {
+      return
+    }
+    wait.v = Some(parent.at_moment(parent.cause_at() + after, fn() {
+      wait.v = None
+      task.v = Some(when_idle(fn(_d) {
+        if !signals::untracked(open) {
+          there.set(true)
+          wait.v = Some(parent.at_moment(parent.cause_at() + rehearse_there_ms, fn() {
+            wait.v = None
+            there.set(false)
+          }))
+        }
+        true
+      }))
+    }))
+  })
+  // (asked for meanwhile: what was laid out unseen makes way for it)
+  parent.reacts(open, fn(on : Bool) {
+    if on {
+      stop()
+      there.set(false)
+    }
+  }, at_start=false)
+  let _ = parent.owns(stop)
+  parent.show(fn() { there.get() }, fn(holder : view::View) {
+    holder
+    .over(true, edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+    .alpha(0.0)
+    .points(false)
+    .presses(false)
+    .hides(true)
+    |> ignore
+    holder.box(body)
+  }, at_once=true)
+}
