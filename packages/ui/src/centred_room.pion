@@ -44,11 +44,27 @@ struct CentreBook {
   // (by the node's index: the tree's layout, by view's Tree::layouts_run, it was last asked in with none of these kept of it.
   // Until another, nothing of its room can be new: it is asked no more. -1: ask it)
   asked : Array[Int]
+  // (by the node's index: how it was laid out and shown when last asked, where any of the tracks is of it)
+  kept : Array[Option[CentreShown]]
   mut laid : Int
   // (the window's tree while a frame of it is judged, none between)
   mut tree : Option[view::Tree]
   // (whose nodes these are: another tree's, the window's app put anew, have the same places)
   mut tree_id : Int
+}
+
+///|
+/// What a node's tracks go by: the layout (CentreBook's `laid`), the node and what it shows (CentreTrack's `gen` and `epoch`), and how
+/// big it (`sx`, `sy`) and what holds it (`hx`, `hy`) are drawn. `ways`: which it has, by Tree::centred_ways' bits.
+struct CentreShown {
+  mut ways : Int
+  mut laid : Int
+  mut gen : Int
+  mut epoch : Int
+  mut sx : Double
+  mut sy : Double
+  mut hx : Double
+  mut hy : Double
 }
 
 ///|
@@ -61,7 +77,7 @@ let centre_none : Double = 0.001
 
 ///|
 fn CentreBook::new() -> CentreBook {
-  CentreBook::{ lines: [], down: [], across: [], read: FixedArray::make(view::centred_len, 0.0), asked: [], laid: 0, tree: Option::None, tree_id: -1 }
+  CentreBook::{ lines: [], down: [], across: [], read: FixedArray::make(view::centred_len, 0.0), asked: [], kept: [], laid: 0, tree: Option::None, tree_id: -1 }
 }
 
 ///|
@@ -70,6 +86,7 @@ fn CentreBook::clear(self : CentreBook) -> Unit {
   self.down.clear()
   self.across.clear()
   self.asked.clear()
+  self.kept.clear()
 }
 
 ///|
@@ -212,21 +229,70 @@ fn CentreBook::due(self : CentreBook, at : Int) -> Bool {
 }
 
 ///|
+/// Whether node `at`, some of its room kept, is laid out and shown as when it was last asked: nothing of it can be new.
+fn CentreBook::as_it_was(self : CentreBook, at : Int, gen : Int, epoch : Int, sx : Double, sy : Double, hx : Double, hy : Double) -> Bool {
+  at < self.kept.length() &&
+  self.kept[at] is Some(k) &&
+  k.laid == self.laid &&
+  k.gen == gen &&
+  k.epoch == epoch &&
+  k.sx == sx &&
+  k.sy == sy &&
+  k.hx == hx &&
+  k.hy == hy
+}
+
+///|
 /// The room round what node `at` lays down its middle, and round itself, as laid out in the frame at `now` (drawn `sx`
 /// and `sy` as big, `hx` and `hy` what holds it).
 fn CentreBook::see(self : CentreBook, tr : view::Tree, at : Int, gen : Int, epoch : Int, sx : Double, sy : Double, hx : Double, hy : Double, now : Double) -> Unit {
-  let ways = tr.centred_ways(at, gen)
-  let line = if (ways & 1) != 0 { tr.centred_line(at, gen, self.read) } else { -1 }
-  self.keep(self.lines, at, gen, epoch, line >= 0, line == 1, if line == 1 { sy } else { sx }, now)
-  self.keep(self.down, at, gen, epoch, (ways & 2) != 0 && tr.centred_alone(at, gen, true, self.read), true, hy, now)
-  self.keep(self.across, at, gen, epoch, (ways & 4) != 0 && tr.centred_alone(at, gen, false, self.read), false, hx, now)
-  let none = centre_track(self.lines, at, gen) is Option::None &&
-  centre_track(self.down, at, gen) is Option::None &&
-  centre_track(self.across, at, gen) is Option::None
+  if self.as_it_was(at, gen, epoch, sx, sy, hx, hy) {
+    return
+  }
   while self.asked.length() <= at {
     self.asked.push(-1)
+    self.kept.push(Option::None)
   }
-  self.asked[at] = if none { self.laid } else { -1 }
+  let ways = tr.centred_ways(at, gen)
+  let had = match self.kept[at] {
+    Some(k) => k.ways
+    Option::None => 0
+  }
+  // (each way it may be in a middle now, and each it was: none for most nodes)
+  let asks = ways | had
+  if asks == 0 {
+    self.asked[at] = self.laid
+    return
+  }
+  let mut left = 0
+  if (asks & 1) != 0 {
+    let line = if (ways & 1) != 0 { tr.centred_line(at, gen, self.read) } else { -1 }
+    self.keep(self.lines, at, gen, epoch, line >= 0, line == 1, if line == 1 { sy } else { sx }, now)
+    if centre_track(self.lines, at, gen) is Some(_) { left = left | 1 }
+  }
+  if (asks & 2) != 0 {
+    self.keep(self.down, at, gen, epoch, (ways & 2) != 0 && tr.centred_alone(at, gen, true, self.read), true, hy, now)
+    if centre_track(self.down, at, gen) is Some(_) { left = left | 2 }
+  }
+  if (asks & 4) != 0 {
+    self.keep(self.across, at, gen, epoch, (ways & 4) != 0 && tr.centred_alone(at, gen, false, self.read), false, hx, now)
+    if centre_track(self.across, at, gen) is Some(_) { left = left | 4 }
+  }
+  self.asked[at] = if left == 0 { self.laid } else { -1 }
+  match self.kept[at] {
+    _ if left == 0 => self.kept[at] = Option::None
+    Some(k) => {
+      k.ways = left
+      k.laid = self.laid
+      k.gen = gen
+      k.epoch = epoch
+      k.sx = sx
+      k.sy = sy
+      k.hx = hx
+      k.hy = hy
+    }
+    Option::None => self.kept[at] = Some(CentreShown::{ ways: left, laid: self.laid, gen, epoch, sx, sy, hx, hy })
+  }
 }
 
 ///|

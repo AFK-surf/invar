@@ -687,18 +687,49 @@ test "centred room: its room asked again as a layout or another tree is, not in 
   size.set(120.0)
   t.frame()
   debug_assert(book.laid > was && book.asked[at] == book.laid, "asked again as laid out again")
-  // (some of its room kept: asked in every frame, for how big it is drawn may change with nothing laid out)
-  book.read[view::centred_lead] = 20.0
-  book.read[view::centred_room] = 100.0
-  book.read[view::centred_long] = 60.0
-  guard view_tree() is Some(tr) else { panic("a tree") }
-  book.keep(book.down, at, 0, 0, true, true, 1.0, 0.0)
-  book.see(tr, at, 0, 0, 1.0, 1.0, 1.0, 1.0, 1.0)
-  debug_assert(book.due(at), "asked again")
   // (another tree's: nothing kept)
   set_view_app(fn(root : view::View) { root.size(400.0, 400.0).ground(room_ink) |> ignore })
   t.frame()
   debug_assert(book.asked.length() <= at, "another tree, of fewer")
+  t.dispose()
+}
+
+test "centred room: drawn smaller with nothing laid out, its room is kept as big as it is drawn" {
+  if test_at_a_rate() { return }
+  let zoom = signals::signal(1.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.size(400.0, 400.0)
+    root.box(fn(page) {
+      page.size(400.0, 400.0).rigid().justify(view::Lies::Middle).scale(zoom)
+      page.box(fn(b) { b.width(100.0).height(300.0).ground(room_ink) })
+    })
+  }, w=400.0, h=400.0, transitions_only=false)
+  t.frame()
+  let book = sizes_steady.centres
+  let line = fn() -> Double {
+    for l in book.lines {
+      if l is Some(k) && k.goes_down { return k.lead[k.len - 1] }
+    }
+    -1.0
+  }
+  debug_assert(line() == 50.0, "in its middle: \{line()}")
+  let was = book.laid
+  // (some of its room kept: asked as well where it is shown otherwise)
+  let mut kept = 0
+  for at, k in book.kept {
+    guard k is Some(k) else { continue }
+    kept = kept + 1
+    let same = fn(gen : Int, epoch : Int, sx : Double, sy : Double, hx : Double, hy : Double) { book.as_it_was(at, k.gen + gen, k.epoch + epoch, sx, sy, hx, hy) }
+    debug_assert(same(0, 0, 1.0, 1.0, 1.0, 1.0), "shown as it was: asked no more")
+    debug_assert(!same(1, 0, 1.0, 1.0, 1.0, 1.0) && !same(0, 1, 1.0, 1.0, 1.0, 1.0), "another node, another key's")
+    debug_assert(!same(0, 0, 0.5, 1.0, 1.0, 1.0) && !same(0, 0, 1.0, 0.5, 1.0, 1.0), "drawn smaller")
+    debug_assert(!same(0, 0, 1.0, 1.0, 0.5, 1.0) && !same(0, 0, 1.0, 1.0, 1.0, 0.5), "what holds it drawn smaller")
+  }
+  debug_assert(kept > 0, "some of it kept")
+  zoom.set(0.96)
+  t.frame()
+  debug_assert(book.laid == was, "nothing laid out")
+  debug_assert((line() - 48.0).abs() < 1.0e-9, "as drawn: \{line()}")
   t.dispose()
 }
 
