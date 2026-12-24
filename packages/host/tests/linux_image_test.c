@@ -17,11 +17,27 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
+#include <glib.h>
+
+// Work off this thread is waited for by the wake it ends with, never by a count of naps: a slow machine is only slow.
+// The most any wait takes is there for a hang alone.
+#define HANG_US (30 * G_USEC_PER_SEC)
 static int wakes;
-void mb_app_wake(void) { __atomic_add_fetch(&wakes, 1, __ATOMIC_SEQ_CST); }
-static int wakes_now(void) { return __atomic_load_n(&wakes, __ATOMIC_SEQ_CST); }
+static GMutex wake_lock;
+static GCond wake_cond;
+void mb_app_wake(void) {
+  g_mutex_lock(&wake_lock);
+  wakes++;
+  g_cond_broadcast(&wake_cond);
+  g_mutex_unlock(&wake_lock);
+}
+static int wakes_now(void) {
+  g_mutex_lock(&wake_lock);
+  int n = wakes;
+  g_mutex_unlock(&wake_lock);
+  return n;
+}
 
 #include "linux_image.c"
 
@@ -53,6 +69,16 @@ static int failed;
     }                                                                 \
   } while (0)
 
+// the same for a state that was waited for (0: still not there as the wait gave up)
+#define CHECK_STATE(got, want)                                                                        \
+  do {                                                                                                \
+    int got_ = (got);                                                                                 \
+    if (got_ != (want)) {                                                                             \
+      fprintf(stderr, "%s:%d: failed: %s is %d, not %d\n", __FILE__, __LINE__, #got, got_, (int)(want)); \
+      failed++;                                                                                       \
+    }                                                                                                 \
+  } while (0)
+
 static int told, told_id, told_state;
 static void tell_cb(int32_t kind, int32_t id, int32_t state) {
   if (kind != MB_OUTSIDE_IMAGE) return;
@@ -69,13 +95,15 @@ static void marks_tell_cb(int32_t kind, int32_t id, int32_t state) {
   marks_told_state = state;
 }
 
+// the state marks_work ends with, waited for by its wake; 0 where none came. (It sets the state, then wakes: looked at
+// under the wake's lock, no wake falls between a look and its wait.)
 static int wait_marks_done(int32_t id) {
-  for (int i = 0; i < 500; i++) {
-    int st = mb_host_marks_state(id);
-    if (st != 0) return st;
-    usleep(5000);
-  }
-  return 0;
+  gint64 deadline = g_get_monotonic_time() + HANG_US;
+  g_mutex_lock(&wake_lock);
+  int st;
+  while ((st = mb_host_marks_state(id)) == 0 && g_cond_wait_until(&wake_cond, &wake_lock, deadline)) {}
+  g_mutex_unlock(&wake_lock);
+  return st;
 }
 
 static void put_le32(uint8_t *p, uint32_t v) {
@@ -124,13 +152,14 @@ static int pixels_are(int id, const uint8_t *want, size_t n) {
 
 // the pool's decodes waited for and their textures made, as frames would, until `id` is no longer 0
 static int settle(int id, double *out) {
-  for (int i = 0; i < 500; i++) {
-    mb_images_wait_decoded(10.0);
+  gint64 deadline = g_get_monotonic_time() + HANG_US;
+  for (;;) {
+    gint64 left = deadline - g_get_monotonic_time();
+    if (left > 0) mb_images_wait_decoded((double)left / 1000.0);
     mb_images_upload();
     int st = mb_host_image_info(id, out);
-    if (st != 0) return st;
+    if (st != 0 || left <= 0) return st;
   }
-  return 0;
 }
 
 static int check_ready_at_once(uint32_t w, uint32_t h, int max_px) {
@@ -170,7 +199,7 @@ static void check_async(uint32_t ow, uint32_t oh, int max_px, int w, int h) {
   int id = mb_host_image_load_raw_bytes(raw, len, max_px);
   double out[4] = {0, 0, 0, 0};
   CHECK(mb_host_image_info(id, out) == 0);
-  CHECK(settle(id, out) == 1);
+  CHECK_STATE(settle(id, out), 1);
   CHECK(out[0] == w && out[1] == h && out[2] == ow && out[3] == oh);
   CHECK(mb_image_tex(id) != 0);
   mb_images_tell(tell_cb);
@@ -202,7 +231,7 @@ int main(void) {
     int id = mb_host_image_load_raw_bytes(raw, len, 0);
     double out[4] = {0, 0, 0, 0};
     CHECK(mb_host_image_info(id, out) == 0);
-    CHECK(settle(id, out) == 1);
+    CHECK_STATE(settle(id, out), 1);
     CHECK(out[0] == 1 && out[1] == 4096 && out[2] == 1 && out[3] == 4096);
     mb_images_tell(tell_cb);
     CHECK(told == 1 && told_id == id);
@@ -296,8 +325,10 @@ int main(void) {
     told = 0;
     mb_images_lost();
     CHECK(mb_host_image_info(c, out) == 0 && mb_host_image_info(d, out) == 0);
-    CHECK(settle(c, out) == 1 && out[0] == 48 && out[1] == 40);
-    CHECK(settle(d, out) == 1 && out[0] == 48 && out[1] == 40);
+    CHECK_STATE(settle(c, out), 1);
+    CHECK(out[0] == 48 && out[1] == 40);
+    CHECK_STATE(settle(d, out), 1);
+    CHECK(out[0] == 48 && out[1] == 40);
     CHECK(mb_image_tex(c) != 0 && mb_image_tex(d) != 0);
     CHECK(pixels_are(d, raw + 16, 48u * 40u * 4u));
     CHECK(imgs[c].px == NULL && imgs[d].px == NULL);
@@ -334,7 +365,7 @@ int main(void) {
     marks_told = 0;
     int32_t mid1 = mb_marks_start_raw(src_png->data, src_png->len, spec, strlen(spec));
     CHECK(mid1 > 0);
-    CHECK(wait_marks_done(mid1) == 1);
+    CHECK_STATE(wait_marks_done(mid1), 1);
     mb_marks_tell(marks_tell_cb);
     CHECK(marks_told == 1 && marks_told_id == mid1 && marks_told_state == 1);
 
@@ -342,7 +373,7 @@ int main(void) {
     size_t out1_len = 0;
     CHECK(mb_marks_take_png_raw(mid1, &out1, &out1_len) == 1);
     CHECK(out1 != NULL && out1_len > 8);
-    CHECK(memcmp(out1, "\x89PNG\r\n\x1a\n", 8) == 0);
+    CHECK(out1 && out1_len > 8 && memcmp(out1, "\x89PNG\r\n\x1a\n", 8) == 0);
     CHECK(mb_host_marks_state(mid1) == -1);
     uint8_t *again = NULL;
     size_t again_len = 0;
@@ -350,7 +381,7 @@ int main(void) {
 
     // Decode output PNG and verify dimensions + modified pixels
     GdkPixbufLoader *dl = gdk_pixbuf_loader_new();
-    CHECK(gdk_pixbuf_loader_write(dl, out1, out1_len, NULL));
+    CHECK(out1 && gdk_pixbuf_loader_write(dl, out1, out1_len, NULL));
     CHECK(gdk_pixbuf_loader_close(dl, NULL));
     GdkPixbuf *dpb = gdk_pixbuf_loader_get_pixbuf(dl);
     CHECK(dpb != NULL);
@@ -375,25 +406,28 @@ int main(void) {
 
     // Determinism across two runs
     int32_t mid2 = mb_marks_start_raw(src_png->data, src_png->len, spec, strlen(spec));
-    CHECK(mid2 > 0 && wait_marks_done(mid2) == 1);
+    CHECK(mid2 > 0);
+    CHECK_STATE(wait_marks_done(mid2), 1);
     uint8_t *out2 = NULL;
     size_t out2_len = 0;
     CHECK(mb_marks_take_png_raw(mid2, &out2, &out2_len) == 1);
-    CHECK(out2_len == out1_len && memcmp(out1, out2, out1_len) == 0);
+    CHECK(out1 && out2 && out2_len == out1_len && memcmp(out1, out2, out1_len) == 0);
     free(out1);
     free(out2);
 
     // Invalid JSON -> fails (-1) and tells MB_OUTSIDE_MARKS
     marks_told = 0;
     int32_t bad_json = mb_marks_start_raw(src_png->data, src_png->len, "{not json", 9);
-    CHECK(bad_json > 0 && wait_marks_done(bad_json) == -1);
+    CHECK(bad_json > 0);
+    CHECK_STATE(wait_marks_done(bad_json), -1);
     mb_marks_tell(marks_tell_cb);
     CHECK(marks_told == 1 && marks_told_id == bad_json && marks_told_state == -1);
 
     // Invalid image bytes -> fails (-1)
     const uint8_t junk[8] = {1, 2, 3, 4, 5, 6, 7, 8};
     int32_t bad_img = mb_marks_start_raw(junk, sizeof junk, spec, strlen(spec));
-    CHECK(bad_img > 0 && wait_marks_done(bad_img) == -1);
+    CHECK(bad_img > 0);
+    CHECK_STATE(wait_marks_done(bad_img), -1);
 
     // Empty / invalid id guards
     CHECK(mb_marks_start_raw(NULL, 0, spec, strlen(spec)) == 0);
