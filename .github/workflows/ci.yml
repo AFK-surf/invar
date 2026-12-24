@@ -5460,22 +5460,25 @@ jobs:
               WEB_SHADER_TIMEOUT_MS=140000 node scripts/check-web-shaders.mjs & PIDS+=($!)
               WJ_FAIL=0
               # Every script still runs even after one fails; any failure fails the lane.
+              # The longest first, so that none of them is left to run alone at the end.
               printf '%s\n' \
                 scripts/test-wasm-delta.mjs \
+                scripts/test-host-webgpu-fallback.mjs \
                 scripts/test-web-shaders-retry.mjs \
+                scripts/test-host-take-parts-clip.mjs \
+                scripts/test-host-present.mjs \
+                scripts/test-host-shader-prewarm.mjs \
                 scripts/test-a11y-bridge.mjs \
                 scripts/test-host-ime.mjs \
                 scripts/test-host-shape.mjs \
                 scripts/test-host-web-perf.mjs \
                 scripts/test-host-raw-premul.mjs \
-                scripts/test-host-shader-prewarm.mjs \
                 scripts/test-host-circular-corners.mjs \
                 scripts/test-host-stream-error.mjs \
                 scripts/test-host-fonts.mjs \
                 scripts/test-host-bare-ink.mjs \
                 scripts/test-host-boot.mjs \
                 scripts/test-host-bridge-telemetry.mjs \
-                scripts/test-host-present.mjs \
                 scripts/test-host-frame-worker.mjs \
                 scripts/test-host-glass-capture.mjs \
                 scripts/test-host-backend-boundary.mjs \
@@ -5487,10 +5490,9 @@ jobs:
                 scripts/test-pick-web.mjs \
                 scripts/test-host-drop.mjs \
                 scripts/test-host-video-grab.mjs \
-                scripts/test-host-take-parts-clip.mjs \
                 scripts/test-web-rt-sync.mjs \
-                scripts/test-host-webgpu-fallback.mjs \
                 | xargs -P 2 -I{} sh -c 'node "$1" || { echo "FAILED: $1" >&2; exit 1; }' _ {} || WJ_FAIL=1
+              echo "web-js:queue ${SECONDS}s rc=$WJ_FAIL" >> "$RUNNER_TEMP/timings.txt" || true
               for p in "${PIDS[@]}"; do wait "$p" || WJ_FAIL=1; done
               exit "$WJ_FAIL"
             ) > "${{ runner.temp }}/ci-logs/web-js.log" 2>&1 &

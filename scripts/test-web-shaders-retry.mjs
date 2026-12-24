@@ -8,8 +8,8 @@
 // 5. A browser that loaded the page but never answered is not retried either: one launch, exit 1.
 // 6. Both launches draw on one budget: a silent launch then a hung one fail within it, not within twice it.
 // 7. The browser is launched with the container-safe startup flags.
-// 8. Once a signal starts closing, late /compact-check and /host-check requests get 503 or a closed server, never a
-//    new browser, and the gate still exits at once.
+// 8. Once a signal starts closing, late /compact-check, /liquid-check and /host-check requests get 503 or a closed server,
+//    never a new browser, and the gate still exits at once.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -231,7 +231,7 @@ test('closing: late delegated checks launch no browser and the gate still exits 
         const ask = p => fetch(new URL(p, url), { signal: AbortSignal.timeout(1000) })
           .then(res => res.status, err => err.cause?.code || err.name);
         late = new Promise(resolve => socket.once('close', resolve))
-          .then(() => Promise.all([ask('/compact-check'), ask('/host-check')]));
+          .then(() => Promise.all([ask('/compact-check'), ask('/liquid-check'), ask('/host-check')]));
       });
     assert.equal(r.code, 143, r.stderr);
     assert.equal(r.launches, 1, 'a late delegated check launched another browser');
