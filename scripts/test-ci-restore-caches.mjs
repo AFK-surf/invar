@@ -19,7 +19,7 @@ const put = (name, text) => {
   fs.writeFileSync(to, text);
 };
 const say = (name, value) => fs.appendFileSync(output, name + "<<ghadelimiter_1\\n" + value + "\\nghadelimiter_1\\n");
-say("cache-primary-key", key);
+if (key !== "renamed") say("cache-primary-key", key);
 if (!paths.startsWith(path.join(process.env.RUNNER_TEMP, "cas"))) throw new Error("the paths asked for changed: " + paths);
 if (key === "full") {
   put("cas/obj/a.o", "full"); put("cas/obj/b.o", "full"); say("cache-matched-key", key); say("cache-hit", "true");
@@ -29,6 +29,10 @@ if (key === "full") {
   put("cas/obj/half.o", "ha");
   require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "inherit" });
   setTimeout(() => {}, 60000);
+} else if (key === "elsewhere") {
+  say("cache-matched-key", key); say("cache-hit", "true");
+} else if (key === "blocked") {
+  put("cas/obj/a.o/b.o", "full"); say("cache-matched-key", key); say("cache-hit", "true");
 } else if (key === "crash") {
   put("cas/obj/half.o", "ha"); process.exitCode = 1;
 }
@@ -80,6 +84,19 @@ assert.ok(r.seconds < 15, `took ${r.seconds} s`);
 r = run(["crash"]);
 assert.deepEqual([r.files, r.matched], [{}, { c0: "" }]);
 assert.match(r.log, /c0 not restored::failed \(1\)/);
+
+// One said to be restored but not unpacked where expected, or whose outputs have other names, counts as not there.
+r = run(["elsewhere", "renamed", "stub"]);
+assert.deepEqual(r.files, { "b.o": "stub", "c.o": "stub" });
+assert.deepEqual([r.matched, r.exact], [{ c0: "", c1: "", c2: "y-" }, { c0: false, c1: false, c2: false }]);
+assert.match(r.log, /c0 not restored::restored from elsewhere, but not where expected/);
+assert.match(r.log, /c1 not restored::ended without the outputs expected/);
+
+// One that cannot be moved into place (a directory where a file is) is said so, and the job goes on.
+r = run(["full", "blocked"]);
+assert.deepEqual(r.files, { "a.o": "full", "b.o": "full" });
+assert.deepEqual(r.matched, { c0: "full", c1: "" });
+assert.match(r.log, /c1 not restored::E[A-Z]+/);
 
 // Without actions/cache the job goes on, and says why it is slow.
 r = run(["full"], { installed: false });

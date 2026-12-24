@@ -109,7 +109,18 @@ fn calculate_step(lo : Double, hi : Double, count : Int, allow_decimals : Bool, 
     }
   }
   if spans_zero {
-    return step_found(try_at(first_step_try(fn(correction) { !(try_at(correction) is StepTry::Wider) })))
+    // (each that ends is tried only where an earlier one may, so the last such is the first there is)
+    let mut found = StepTry::Wider
+    let _ = first_step_try(fn(correction) {
+      match try_at(correction) {
+        Wider => false
+        tried => {
+          found = tried
+          true
+        }
+      }
+    })
+    return step_found(found)
   }
   for correction in 0..<step_tries_most {
     match try_at(correction) {
@@ -152,12 +163,12 @@ fn first_step_try(ends : (Int) -> Bool) -> Int {
   // (`before` does not end; the first that does is at most `at`, or none does)
   let mut before = 0
   let mut at = 1
-  while at < step_tries_most - 1 && !ends(at) {
+  while !ends(at) {
+    if at == step_tries_most - 1 {
+      return at
+    }
     before = at
-    at = at * 2
-  }
-  if at > step_tries_most - 1 {
-    at = step_tries_most - 1
+    at = if at * 2 < step_tries_most { at * 2 } else { step_tries_most - 1 }
   }
   while at - before > 1 {
     let half = (before + at) / 2

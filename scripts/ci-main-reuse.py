@@ -171,7 +171,7 @@ JOB_INVALIDATE: dict[str, tuple[str, ...]] = {
         "examples/worker_app/**",
         "examples/templates/**",
         "scripts/test-invar-cli.sh",
-        "scripts/ci-macos-relevant.py", "scripts/ci-restore-caches/**",
+        "scripts/ci-macos-relevant.py", "scripts/ci-restore-caches/**", "scripts/test-ci-restore-caches.mjs",
     ),
     "macos-native": (
         "packages/hostapi/native/**",

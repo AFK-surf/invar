@@ -33,6 +33,10 @@ function merge(from, to) {
   }
 }
 
+function warn(id, why) {
+  console.log(`::warning title=Cache ${id} not restored::${why}; building without it`);
+}
+
 function restore(script, cache, stage, deadline) {
   const started = Date.now();
   // An archive names its files relative to the workspace (../../_temp/...), so a workspace of the same shape in
@@ -70,10 +74,21 @@ function restore(script, cache, stage, deadline) {
       clearTimeout(timer);
       const got = !late && code === 0 ? outputs(output) : {};
       const matched = got["cache-matched-key"] ?? "";
-      const how = matched ? `restored from ${matched}` : late ? "cut off at the deadline" : code === 0 ? "no such cache" : `failed (${code})`;
+      const unpacked = path.resolve(workspace, temp);
+      // (the key looked for is said on every run: without it the outputs are not those read here)
+      const wrong = late
+        ? "cut off at the deadline"
+        : code !== 0
+          ? `failed (${code})`
+          : !("cache-primary-key" in got)
+            ? "ended without the outputs expected"
+            : matched && !fs.existsSync(unpacked)
+              ? `restored from ${matched}, but not where expected`
+              : "";
+      const how = wrong || (matched ? `restored from ${matched}` : "no such cache");
       console.log(`${cache.id}: ${how}, ${((Date.now() - started) / 1000).toFixed(1)} s`);
-      if (late || code !== 0) console.log(`::warning title=Cache ${cache.id} not restored::${how}; building without it`);
-      resolve({ matched, exact: got["cache-hit"] === "true", unpacked: path.resolve(workspace, temp) });
+      if (wrong) warn(cache.id, how);
+      resolve({ matched: wrong ? "" : matched, exact: got["cache-hit"] === "true", unpacked });
     });
   });
 }
@@ -89,7 +104,12 @@ async function main() {
     const results = await Promise.all(caches.map((cache) => restore(script, cache, path.join(stages, cache.id), deadline)));
     caches.forEach(({ id }, i) => {
       if (!results[i].matched) return;
-      merge(results[i].unpacked, RUNNER_TEMP);
+      try {
+        merge(results[i].unpacked, RUNNER_TEMP);
+      } catch (error) {
+        warn(id, error.message);
+        return;
+      }
       matched[id] = results[i].matched;
       exact[id] = results[i].exact;
     });
