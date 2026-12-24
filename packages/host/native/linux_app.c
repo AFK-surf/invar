@@ -98,6 +98,7 @@ typedef struct WinSlot {
   } held_keys[32];
   int held_key_count;
   MBNonModKeys phys_non_mod_keys;
+  int ime_action;       // the kind of field taking the keys (hostapi ime_action_*, linux_device.h mb_host_ime_action)
   int key_catching;     // a key catcher's focus in this window (linux_device.h mb_host_key_catch)
   double caret[4];  // x, y, w, h in points, from set_ime
   char *ime_words;  // the field's words (UTF-8) and its selection's ends in them, for the input method
@@ -1131,9 +1132,10 @@ static gboolean on_key_here(GtkEventControllerKey *k, guint keyval, guint keycod
       case 'x': linux_emit_key(keycode, 14, mods); return TRUE;
       case 'v': {
         // files or a picture on it: the app's Ctrl+V (1000 + v), which reads the clipboard for it (@hostapi.clip_read),
-        // as a page's paste takes them as files; else its words
+        // as a page's paste takes them as files; so is HTML with Ctrl+V alone in a document that takes it; else its words
         GdkContentFormats *f = clip_formats();
-        int app = gdk_content_formats_contain_gtype(f, GDK_TYPE_FILE_LIST) ||
+        int app = (ws->ime_active && ws->ime_action == IME_ACTION_RICH && mods == 2 && clip_html_mime(f)) ||
+                  gdk_content_formats_contain_gtype(f, GDK_TYPE_FILE_LIST) ||
                   gdk_content_formats_contain_gtype(f, GDK_TYPE_TEXTURE);
         gdk_content_formats_unref(f);
         if (app) linux_emit_key(keycode, 1000 + 'v', mods);

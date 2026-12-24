@@ -350,6 +350,7 @@ pub struct Host {
   pub mut tm_mouse : (Int, Int, Int, Int, Int, Int, Int, Int, Int, Int) -> Bytes
   pub mut tm_close : (Int) -> Unit
   pub mut cl_text : (Int) -> String
+  pub mut cl_html : (Int) -> String
   pub mut cl_png : (Int) -> Bytes
   pub mut cl_files : (Int) -> Int
   pub mut cl_file_name : (Int, Int) -> String
@@ -795,6 +796,7 @@ pub fn Host::noop() -> Host {
     tm_mouse: fn(_, _, _, _, _, _, _, _, _, _) { Bytes::new(0) },
     tm_close: local_unit_int,
     cl_text: local_empty_int,
+    cl_html: local_empty_int,
     cl_png: local_bytes_int,
     cl_files: local_zero_int,
     cl_file_name: local_empty_int_int,
@@ -4239,6 +4241,11 @@ fn tm_close(id : Int) -> Unit {
 ///|
 fn cl_text(id : Int) -> String {
   (current.v.cl_text)(id)
+}
+
+///|
+fn cl_html(id : Int) -> String {
+  (current.v.cl_html)(id)
 }
 
 ///|

@@ -417,7 +417,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
     let mut enter_sends_auto = false
     match enter_sends {
       Some(sends) => st.enter_sends = sends
-      Option::None if ime_action != 0 || (max_lines_by is Option::None && max_lines <= 1) => st.enter_sends = true
+      Option::None if hostapi::ime_action_own_key(ime_action) || (max_lines_by is Option::None && max_lines <= 1) => st.enter_sends = true
       Option::None => {
         enter_sends_auto = true
         st.enter_sends = signals::untracked(fn() { enter_sends_by(most(), ime_action) })

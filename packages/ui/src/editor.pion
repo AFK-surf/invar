@@ -1822,7 +1822,7 @@ fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, remov
 /// line where there can be one and the keyboard has no key of its own for the field (a message's: Send is a button),
 /// else it is that key (a search's, an address's go) or the one line's end, giving them up.
 pub fn enter_sends_by(max_lines : Int, ime_action : Int) -> Bool {
-  pointing() is Pointing::Mouse || max_lines <= 1 || ime_action != 0
+  pointing() is Pointing::Mouse || max_lines <= 1 || hostapi::ime_action_own_key(ime_action)
 }
 
 ///|

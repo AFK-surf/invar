@@ -378,6 +378,7 @@ pub fn native_host() -> hostapi::Host {
   h.cl_state = cl_state
   h.cl_picture = cl_picture
   h.cl_text = cl_text
+  h.cl_html = cl_html
   h.cl_png = cl_png
   h.cl_files = cl_files
   h.cl_file_name = cl_file_name

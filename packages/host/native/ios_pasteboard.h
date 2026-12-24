@@ -237,6 +237,12 @@ static inline NSData *mb_ios_pasteboard_shadow_image_data(MBIosPasteboardWrite *
   return pending.imageData.length > 0 ? pending.imageData : nil;
 }
 
+static inline NSData *mb_ios_pasteboard_shadow_html_data(MBIosPasteboardWrite *pending) {
+  if (!pending || mb_ios_pasteboard_shadow_expired(pending)) return nil;
+  NSData *html = pending.items.firstObject[@"public.html"];
+  return html.length > 0 ? html : nil;
+}
+
 static inline BOOL mb_ios_pasteboard_shadow_has_pasteable(MBIosPasteboardWrite *pending) {
   return mb_ios_pasteboard_shadow_strings(pending) != nil || mb_ios_pasteboard_shadow_image_data(pending) != nil;
 }

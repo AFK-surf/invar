@@ -3,7 +3,8 @@
 
 static jclass device_cls;
 static jmethodID m_dv_catch, m_dv_inset, m_dv_copy_shown, m_dv_read, m_dv_state, m_dv_picture, m_dv_text, m_dv_png,
-    m_dv_end, m_dv_set, m_dv_awake, m_dv_haptic, m_dv_ime_action;
+    m_dv_end, m_dv_set, m_dv_awake, m_dv_haptic, m_dv_ime_action,
+    m_dv_html;  // (NULL with an app's Device from before it: no HTML)
 static jmethodID m_ime_field_session, m_ime_let_go;
 static jclass natives_cls;
 // (m_na_: android_host.c has m_nt_ for Notices; one file, a name of both was one variable, Natives' state called on Notices)
@@ -23,6 +24,8 @@ static void device_init(JNIEnv *env) {
   m_dv_set = (*env)->GetStaticMethodID(env, device_cls, "clipSet", "(Ljava/lang/String;[BLjava/lang/String;)V");
   m_dv_awake = (*env)->GetStaticMethodID(env, device_cls, "keepAwake", "(Z)V");
   m_dv_haptic = (*env)->GetStaticMethodID(env, device_cls, "haptic", "(I)V");
+  m_dv_html = (*env)->GetStaticMethodID(env, device_cls, "clipHtml", "(I)Ljava/lang/String;");
+  if (!m_dv_html && (*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
   m_dv_ime_action = (*env)->GetStaticMethodID(env, device_cls, "imeAction", "(I)V");
   m_ime_field_session = (*env)->GetStaticMethodID(env, host_cls, "imeFieldSession", "(I)V");
   m_ime_let_go = (*env)->GetStaticMethodID(env, host_cls, "imeLetGo", "()V");
@@ -66,6 +69,15 @@ int32_t mb_host_clip_picture(int32_t id) {
 moonbit_string_t mb_host_clip_text(int32_t id) {
   JNIEnv *env = env_();
   jstring s = (jstring)(*env)->CallStaticObjectMethod(env, device_cls, m_dv_text, id);
+  moonbit_string_t out = s ? mstr(env, s) : moonbit_make_string_raw(0);
+  if (s) (*env)->DeleteLocalRef(env, s);
+  return out;
+}
+
+moonbit_string_t mb_host_clip_html(int32_t id) {
+  if (!m_dv_html) return moonbit_make_string_raw(0);
+  JNIEnv *env = env_();
+  jstring s = (jstring)(*env)->CallStaticObjectMethod(env, device_cls, m_dv_html, id);
   moonbit_string_t out = s ? mstr(env, s) : moonbit_make_string_raw(0);
   if (s) (*env)->DeleteLocalRef(env, s);
   return out;

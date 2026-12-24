@@ -237,13 +237,31 @@ static int clip_make_png(NSData *src, NSData **out) {
   return kind;
 }
 
-static int32_t clip_read_finish(NSString *text, NSData *pic, NSArray<NSURL *> *urls) {
+// The clipboard's HTML as its bytes say it: UTF-8, or UTF-16 with its mark (some programs'); nil where it is neither,
+// or past clip_source_max. Never cleaned: the app's to read. (A NUL some programs end it with is not of it.)
+static NSString *clip_html_of(NSData *d) {
+  const unsigned char *b = d.bytes;
+  NSUInteger n = d.length;
+  if (n == 0 || n > clip_source_max) return nil;
+  if (n >= 2 && ((b[0] == 0xFF && b[1] == 0xFE) || (b[0] == 0xFE && b[1] == 0xFF))) {
+    NSStringEncoding enc = b[0] == 0xFF ? NSUTF16LittleEndianStringEncoding : NSUTF16BigEndianStringEncoding;
+    n -= n % 2;
+    while (n >= 4 && !b[n - 1] && !b[n - 2]) n -= 2;
+    return [[NSString alloc] initWithBytes:b + 2 length:n - 2 encoding:enc];
+  }
+  NSUInteger from = n >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF ? 3 : 0;
+  while (n > from && !b[n - 1]) n--;
+  return [[NSString alloc] initWithBytes:b + from length:n - from encoding:NSUTF8StringEncoding];
+}
+
+static int32_t clip_read_finish(NSString *text, NSData *html, NSData *pic, NSArray<NSURL *> *urls) {
   if (!clip_reads) clip_reads = [NSMutableDictionary new];
   int32_t id = clip_next++;
   clip_reads[@(id)] = @{@"state" : @0};
   NSString *textCopy = text ?: @"";
   NSArray<NSURL *> *urlsCopy = urls ?: @[];
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    NSString *page = clip_html_of(html);
     NSData *png = nil;
     int kind = pic ? clip_make_png(pic, &png) : CLIP_NONE;
     // each file read whole (one unreadable or past clip_file_max left out), a folder by its path alone
@@ -265,6 +283,7 @@ static int32_t clip_read_finish(NSString *text, NSData *pic, NSArray<NSURL *> *u
       clip_reads[@(id)] = @{
         @"state" : @1,
         @"text" : textCopy,
+        @"html" : page ?: @"",
         @"picture" : @(kind),
         @"png" : png ?: [NSData data],
         @"names" : names,
@@ -278,7 +297,7 @@ static int32_t clip_read_finish(NSString *text, NSData *pic, NSArray<NSURL *> *u
   return id;
 }
 
-// The pasteboard read now (its words, its picture's bytes as they are there, its files' URLs), the picture made a PNG
+// The pasteboard read now (its words, its HTML's bytes, its picture's bytes as they are there, its files' URLs), the picture made a PNG
 // and the files read off the main thread, then told (MB_OUTSIDE_CLIP).
 #if TARGET_OS_IPHONE
 static int32_t clip_read_of(UIPasteboard *pb) {
@@ -287,6 +306,7 @@ static int32_t clip_read_of(NSPasteboard *pb) {
 #endif
 #if TARGET_OS_IPHONE
   NSString *text = pb.hasStrings ? (pb.string ?: @"") : @"";
+  NSData *html = [pb containsPasteboardTypes:@[ @"public.html" ]] ? [pb dataForPasteboardType:@"public.html"] : nil;
   NSData *pic = nil;
   if (pb.hasImages) {
     pic = [pb dataForPasteboardType:@"public.png"];
@@ -298,6 +318,7 @@ static int32_t clip_read_of(NSPasteboard *pb) {
   NSArray<NSURL *> *urls = @[];
 #else
   NSString *text = [pb stringForType:NSPasteboardTypeString] ?: @"";
+  NSData *html = [pb dataForType:NSPasteboardTypeHTML];
   // files (copied in Finder, or by an app that copies a picture as its file): those, not the icon Finder puts beside
   NSArray<NSURL *> *urls = [pb readObjectsForClasses:@[ NSURL.class ]
                                              options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}] ?: @[];
@@ -312,14 +333,15 @@ static int32_t clip_read_of(NSPasteboard *pb) {
     }
   }
 #endif
-  return clip_read_finish(text, pic, urls);
+  return clip_read_finish(text, html, pic, urls);
 }
 
 int32_t mb_host_clip_read(void) {
 #if TARGET_OS_IPHONE
   MBIosPasteboardWrite *pending = nil;
   if ([mb_ios_pasteboard_shared() copyPendingWrite:&pending]) {
-    return clip_read_finish(mb_ios_pasteboard_shadow_strings(pending), mb_ios_pasteboard_shadow_image_data(pending), @[]);
+    return clip_read_finish(mb_ios_pasteboard_shadow_strings(pending), mb_ios_pasteboard_shadow_html_data(pending),
+                            mb_ios_pasteboard_shadow_image_data(pending), @[]);
   }
   return clip_read_of(UIPasteboard.generalPasteboard);
 #else
@@ -335,6 +357,8 @@ int32_t mb_host_clip_state(int32_t id) {
 int32_t mb_host_clip_picture(int32_t id) { return [clip_reads[@(id)][@"picture"] intValue]; }
 
 moonbit_string_t mb_host_clip_text(int32_t id) { return mb_string_from_ns(clip_reads[@(id)][@"text"] ?: @""); }
+
+moonbit_string_t mb_host_clip_html(int32_t id) { return mb_string_from_ns(clip_reads[@(id)][@"html"] ?: @""); }
 
 moonbit_bytes_t mb_host_clip_png(int32_t id) {
   NSData *d = clip_reads[@(id)][@"png"];
@@ -417,13 +441,19 @@ void mb_host_keep_awake(int32_t on) {
 }
 
 // device.pion's haptic_*: long press, context click, a handle moved, confirm, reject, a key tapped.
-// the input method's action for the field about to type (hostapi ime_action: 0 none, 1 search, 2 an address's, 3 a number's, 4 a secret's, 5 an email address's, 6 words taken as typed, 7 a number with a fraction's: the decimal pad): iOS's keyboard and return key
-// (ios_app.m returnKeyType), the keyboard told again as it changes; nothing on a Mac
+// the input method's action for the field about to type (hostapi ime_action: 0 none, 1 search, 2 an address's, 3 a number's, 4 a secret's, 5 an email address's, 6 words taken as typed, 7 a number with a fraction's: the decimal pad, 8 a document's whose paste takes HTML: the keyboard as 0's): iOS's keyboard and return key
+// (ios_app.m returnKeyType), the keyboard told again as it changes; on a Mac whether a paste takes HTML alone, each
+// window's own (as its key catcher)
+enum { IME_ACTION_RICH = 8 };
+#if TARGET_OS_IPHONE
 static int32_t ime_action_kind;
+// the kind the keyboard is asked for: a document's is a plain field's
+static int32_t ime_keyboard_kind(void) { return ime_action_kind == IME_ACTION_RICH ? 0 : ime_action_kind; }
 void mb_host_ime_action(int32_t kind) {
-  // (said before every set_ime, each frame a field is focused: only a change reloads the keyboard)
-  if (kind == ime_action_kind) return;
+  // (said before every set_ime, each frame a field is focused: only a change of the keyboard reloads it)
+  int32_t was = ime_keyboard_kind();
   ime_action_kind = kind;
+  if (ime_keyboard_kind() == was) return;
 #if TARGET_OS_IOS
   dispatch_async(dispatch_get_main_queue(), ^{
     // (ios_app.m's view, declared before it includes this)
@@ -431,6 +461,9 @@ void mb_host_ime_action(int32_t kind) {
   });
 #endif
 }
+#else
+void mb_host_ime_action(int32_t kind) { the_view.pasteTakesHtml = kind == IME_ACTION_RICH; }
+#endif
 
 #if TARGET_OS_IPHONE
 void mb_host_ime_field_session(int32_t session) {

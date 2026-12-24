@@ -63,3 +63,31 @@ static void test_clipboard_files(void) {
   CHECK(WideCharToMultiByte(CP_UTF8, 0, dir, -1, names, 4 * MAX_PATH, NULL, NULL));
   CHECK(!win_clip_drop(names));
 }
+
+#include "win_cf_html.h"
+// HTML as the host writes it, read back as it reads another program's (real blocks, no clipboard).
+static void test_clipboard_html(void) {
+  static const char html[] = "<b onclick=\"x()\">caf\xC3\xA9 \xE4\xBD\xA0\xF0\x9F\x98\x80</b>\r\n<!--EndFragment-->";
+  WCHAR want[128];
+  int n = MultiByteToWideChar(CP_UTF8, 0, html, -1, want, 128) - 1, len = -1;
+  HGLOBAL h = win_cf_html_block(html);
+  CHECK(h != NULL && n > 0);
+  if (!h) return;
+  WCHAR *got = win_cf_html_read(h, 1u << 20, &len);
+  CHECK(got && len == n && !memcmp(got, want, (size_t)n * sizeof(WCHAR)));
+  free(got);
+  // over what is read: none; no block: none
+  got = win_cf_html_read(h, 64, &len);
+  CHECK(!got && !len);
+  got = win_cf_html_read(NULL, 1u << 20, &len);
+  CHECK(!got && !len);
+  GlobalFree(h);
+  // no UTF-8, and nothing: none
+  static const char *const none[] = {"<b>\xC3", ""};
+  for (int i = 0; i < 2; i++) {
+    h = win_cf_html_block(none[i]);
+    got = win_cf_html_read(h, 1u << 20, &len);
+    CHECK(h && !got && !len);
+    if (h) GlobalFree(h);
+  }
+}

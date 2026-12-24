@@ -64,6 +64,25 @@ static void rules(void) {
   CHECK(is(say(0x25, CTRL | ALT, 1, 0, 1), 0, CTRL | ALT, 0));
 }
 
+// The clipboard's HTML is read for the app's own Ctrl+V alone, never for V typed with AltGr.
+static int reads_html(int32_t mods, int ralt, uint32_t types, int field, int kind, int has_html) {
+  MbWinKeySay s = say('V', mods, ralt, types, field);
+  return s.paste && mb_win_paste_reads_html(s.mods, field, kind, has_html);
+}
+
+static void paste_html(void) {
+  CHECK(reads_html(CTRL, 0, 0, 1, 8, 1));
+  CHECK(reads_html(CTRL, 0, '@', 1, 8, 1));                // (a layout that types @ with AltGr+V)
+  CHECK(!reads_html(CTRL | ALT, 1, '@', 1, 8, 1));         // AltGr+V: typed
+  CHECK(!reads_html(CTRL | ALT | SHIFT, 1, '@', 1, 8, 1));
+  CHECK(!reads_html(CTRL | ALT, 1, 0, 1, 8, 1));           // Ctrl+Alt+V where it types nothing: not Ctrl alone
+  CHECK(!reads_html(CTRL | ALT, 0, '@', 1, 8, 1));
+  CHECK(!reads_html(CTRL | SHIFT, 0, 0, 1, 8, 1));         // as plain text
+  CHECK(!reads_html(CTRL, 0, 0, 1, 8, 0));                 // no HTML there
+  CHECK(!reads_html(CTRL, 0, 0, 0, 8, 1));                 // no field
+  for (int kind = 0; kind < 8; kind++) CHECK(!reads_html(CTRL, 0, 0, 1, kind, 1));  // an ordinary field
+}
+
 static void chars(void) {
   const uint16_t brace[] = {'{'}, dead[] = {'~', '~'}, ctrl[] = {2}, del[] = {0x7F}, pair[] = {0xD83D, 0xDE00}, half[] = {0xDE00};
   CHECK(mb_win_typed_char(brace, 1) == '{');
@@ -260,6 +279,7 @@ static void sent(HKL cz, HKL pl, HKL de, HKL us) {
   if (cz) {
     ActivateKeyboardLayout(cz, 0);
     for (int i = 0; i < 40; i++) altgr_types("Czech AltGr+B", 'B', L'{', i & 1);
+    for (int i = 0; i < 2; i++) altgr_types("Czech AltGr+V", 'V', L'@', i);
   }
   if (pl) {
     ActivateKeyboardLayout(pl, 0);
@@ -285,6 +305,7 @@ static void sent(HKL cz, HKL pl, HKL de, HKL us) {
 
 int main(void) {
   rules();
+  paste_html();
   chars();
   told();
 #ifdef _WIN32

@@ -519,6 +519,7 @@ extern void mb_host_hotkey_clear(moonbit_string_t id);
 
 // device_native
 extern moonbit_string_t mb_host_clip_text(int32_t id);
+extern moonbit_string_t mb_host_clip_html(int32_t id);
 extern moonbit_bytes_t mb_host_clip_png(int32_t id);
 extern moonbit_string_t mb_host_clip_file_name(int32_t id, int32_t i);
 extern moonbit_bytes_t mb_host_clip_file(int32_t id, int32_t i);
@@ -2013,6 +2014,10 @@ void pion_host_hotkey_clear(const char *id, int64_t id_len) {
 
 void *pion_host_clip_text(int32_t id) {
   return mb_str_to_pion(mb_host_clip_text(id));
+}
+
+void *pion_host_clip_html(int32_t id) {
+  return mb_str_to_pion(mb_host_clip_html(id));
 }
 
 void *pion_host_clip_png(int32_t id) {

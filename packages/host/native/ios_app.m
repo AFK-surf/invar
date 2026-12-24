@@ -880,18 +880,26 @@ MB_TEXT_DOC_POSITIONS
 // scripted run's paste): what the field's menu offers (cut and copy over words picked, paste, select all), done as
 // Android's floating menu does them (MBView.textMenu): cut, copy and select all as the field's own keys, Select over
 // the caret the word there (select:, iOS's own), the clipboard's words pasted (text kind 8: put in as typed, a step of
-// its own to undo; a long paste is the app's to take: the editor's paste_limit). A picture on it (a screenshot copied) is the app's ⌘V (1000 + v) as the Mac's paste_now
+// its own to undo; a long paste is the app's to take: the editor's paste_limit). A picture on it (a screenshot copied) is the app's ⌘V (1000 + v) as the Mac's paste_from
 // sends it, read there and then (@hostapi.clip_read, within the paste the person chose: no "allow paste" asked) and
-// put in as a file where the field takes files. Nothing else of the system's (look up, translate, share…), which
+// put in as a file where the field takes files; so is HTML in a document that takes it (hostapi ime_action_rich), with
+// or without words beside it. Nothing else of the system's (look up, translate, share…), which
 // Android's menu has none of either.
+// (the types on it asked, never what it holds: no "allow paste")
+static BOOL ios_paste_reads_html(MBIosPasteboardWrite *pending) {
+  if (ime_action_kind != IME_ACTION_RICH) return NO;
+  if (pending) return mb_ios_pasteboard_shadow_html_data(pending) != nil;
+  return [UIPasteboard.generalPasteboard containsPasteboardTypes:@[ @"public.html" ]];
+}
 - (BOOL)canPerformAction:(SEL)action withSender:(id)sender {
   if (!self.imeActive || key_catching) return NO;
   if (action == @selector(paste:)) {
     MBIosPasteboardWrite *pending = nil;
     if ([mb_ios_pasteboard_shared() copyPendingWrite:&pending]) {
-      return mb_ios_pasteboard_shadow_has_pasteable(pending);
+      return mb_ios_pasteboard_shadow_has_pasteable(pending) || ios_paste_reads_html(pending);
     }
-    return UIPasteboard.generalPasteboard.hasStrings || UIPasteboard.generalPasteboard.hasImages;
+    return UIPasteboard.generalPasteboard.hasStrings || UIPasteboard.generalPasteboard.hasImages ||
+           ios_paste_reads_html(nil);
   }
   if (action == @selector(cut:)) return (menu_can & 1) != 0;
   if (action == @selector(copy:)) return (menu_can & 2) != 0;
@@ -904,7 +912,7 @@ MB_TEXT_DOC_POSITIONS
 - (void)paste:(id)sender {
   MBIosPasteboardWrite *pending = nil;
   if ([mb_ios_pasteboard_shared() copyPendingWrite:&pending]) {
-    if (mb_ios_pasteboard_shadow_image_data(pending)) {
+    if (mb_ios_pasteboard_shadow_image_data(pending) || ios_paste_reads_html(pending)) {
       ios_tap_key(1000 + 'v', 8);
       [self requestFrame];
       return;
@@ -914,7 +922,7 @@ MB_TEXT_DOC_POSITIONS
     return;
   }
   UIPasteboard *pb = UIPasteboard.generalPasteboard;
-  if (pb.hasImages) {
+  if (pb.hasImages || ios_paste_reads_html(nil)) {
     ios_tap_key(1000 + 'v', 8);
     [self requestFrame];
     return;
@@ -942,17 +950,17 @@ MB_TEXT_DOC_POSITIONS
 // for addresses and its go key, a number's digits and its done key, a number with a fraction's the decimal pad.
 - (UIKeyboardType)keyboardType {
   if (key_catching) return UIKeyboardTypeDefault;
-  return ime_action_kind == 2 ? UIKeyboardTypeURL : ime_action_kind == 3 ? UIKeyboardTypeNumbersAndPunctuation
+  return ime_keyboard_kind() == 2 ? UIKeyboardTypeURL : ime_action_kind == 3 ? UIKeyboardTypeNumbersAndPunctuation
     : ime_action_kind == 5 ? UIKeyboardTypeEmailAddress : ime_action_kind == 7 ? UIKeyboardTypeDecimalPad
     : UIKeyboardTypeDefault;
 }
 // (a secret's, hostapi ime_action 4, a token or a password; an email address's, 5; words taken as typed, 6; a number
 // with a fraction's, 7: no corrections nor spelling, nothing of it suggested)
 - (UITextAutocorrectionType)autocorrectionType {
-  return key_catching || ime_action_kind >= 4 ? UITextAutocorrectionTypeNo : UITextAutocorrectionTypeDefault;
+  return key_catching || ime_keyboard_kind() >= 4 ? UITextAutocorrectionTypeNo : UITextAutocorrectionTypeDefault;
 }
 - (UITextSpellCheckingType)spellCheckingType {
-  return key_catching || ime_action_kind >= 4 ? UITextSpellCheckingTypeNo : UITextSpellCheckingTypeDefault;
+  return key_catching || ime_keyboard_kind() >= 4 ? UITextSpellCheckingTypeNo : UITextSpellCheckingTypeDefault;
 }
 - (UITextAutocapitalizationType)autocapitalizationType { return UITextAutocapitalizationTypeNone; }
 - (UITextSmartQuotesType)smartQuotesType { return UITextSmartQuotesTypeNo; }

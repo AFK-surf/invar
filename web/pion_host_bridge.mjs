@@ -2702,6 +2702,10 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const H = host();
       return rt.mkCStr(H && H.clipText ? H.clipText(id | 0) : "");
     },
+    mb_web_cl_html(id) {
+      const H = host();
+      return rt.mkCStr(H && H.clipHtml ? H.clipHtml(id | 0) : "");
+    },
     mb_web_cl_png(id) {
       const H = host();
       return allocRawBytes(H && H.clipPng ? H.clipPng(id | 0) : new Uint8Array(0));

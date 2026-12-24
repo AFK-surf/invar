@@ -4740,6 +4740,14 @@ fn FakeHost::cl_text(self : FakeHost, id : Int) -> String {
 }
 
 ///|
+fn FakeHost::cl_html(self : FakeHost, id : Int) -> String {
+  match self.clip_given(id) {
+    Some(c) => c.html
+    Option::None => ""
+  }
+}
+
+///|
 fn FakeHost::cl_picture(self : FakeHost, id : Int) -> Int {
   match self.clip_given(id) {
     Option::Some(payload_1) if (match payload_1.picture { ClipPicture::Png(_) => true, _ => false }) => hostapi::clip_png
@@ -5372,7 +5380,7 @@ fn FakeHost::script_step(self : FakeHost, step : String, arg : String) -> String
     // (what the clipboard holds as the app next reads it: Tester::clipboard_gives)
     // (what the clipboard holds as the app next reads it: Tester::clipboard_gives)
     "clip" => {
-      fake_clip_give(self, Clipboard::{ text: arg, picture: ClipPicture::NoPicture, files: [], folders: [] })
+      fake_clip_give(self, Clipboard::{ text: arg, html: "", picture: ClipPicture::NoPicture, files: [], folders: [] })
       ""
     }
     "picks" => {
@@ -5843,6 +5851,7 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.cl_read = fn() { self.cl_read() }
   h.cl_state = fn(a0) { self.cl_state(a0) }
   h.cl_text = fn(a0) { self.cl_text(a0) }
+  h.cl_html = fn(a0) { self.cl_html(a0) }
   h.cl_picture = fn(a0) { self.cl_picture(a0) }
   h.cl_png = fn(a0) { self.cl_png(a0) }
   h.cl_files = fn(a0) { self.cl_files(a0) }
