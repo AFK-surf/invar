@@ -536,6 +536,10 @@ int mb_views_busy(void);       // one still opening, or its picture being taken
 void mb_views_snap_all(void);  // pictures taken anew before a snapshot
 // their pictures into w × h premultiplied BGRA (zeroed), for a snapshot
 void mb_views_draw_under(uint8_t *out, int w, int h, double scale);
+// Test-only UI-thread teardown of views and WebView2 COM objects before CoUninitialize().
+// Standalone quit ends via TerminateProcess (never running static destructors or risking hangs past the 2s failsafe).
+// Not called in production and not part of the embedded DLL public C ABI.
+void mb_views_shutdown(void);
 // streams' system video layers (win_stream.cpp): whether there are any here (a composition, the GPU's video side);
 // stream sid's put in a view's (kind 4: win_views.cpp) content visual (IDCompositionVisual *; NULL, taken off it as the
 // view closes), and that visual placed w × h device pixels at `scale` pixels a point (the views' commit, with the
