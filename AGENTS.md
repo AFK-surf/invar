@@ -112,7 +112,7 @@ PIONC=$PIONC bash scripts/check-linux-host.sh # Linux: compiles 11 EGL/GLES3+GTK
 PIONC=$PIONC bash scripts/bench.sh [--out bench.json] [--compare baseline.json] [--cpu-only] [--filter <substr>]
 ```
 
-> **Offscreen rendering (`packages/film`)**: supports **macOS Metal** and **Linux EGL/GLES3** (`llvmpipe`); omits OS `NativeView` (`site`/`page`/`video` — pages with WebViews/OS video need real-window recording).
+> **Offscreen rendering (`packages/film`)**: supports **macOS Metal** and **Linux EGL/GLES3** (`llvmpipe`); omits OS `NativeView` (`site`/`page`/`video` — pages with WebViews/OS video need real-window recording). An app that hands its bars to the system (`hostapi::nav_bar`) needs `nav_able=true` and its bars' room (a `system {"bars":{…}}` step in `prepare`; `preview`: in the script): they are drawn as a marked sketch, never the system's look; without it the picture shows the app's own bars.
 
 ---
 
