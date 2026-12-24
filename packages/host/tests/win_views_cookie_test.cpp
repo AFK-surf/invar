@@ -44,10 +44,16 @@ extern "C" {
 mb_callbacks mb_cb = {NULL, NULL, NULL, NULL, NULL};
 void mb_host_request_frame(void) {}
 void mb_app_sync_canvas_hover(int) {}
-int32_t mb_host_window_key(int32_t, int32_t) { return 0; }
+// (what the app was asked of a page's keys, `wid:code/mods` each, and whether it takes them)
+static std::string g_keys_asked;
+static int g_keys_take;
+int32_t mb_host_window_key(int32_t wid, int32_t code, int32_t mods) {
+  g_keys_asked += std::to_string(wid) + ":" + std::to_string(code) + "/" + std::to_string(mods) + " ";
+  return g_keys_take;
+}
 int32_t mb_host_mods_held(void) { return 0; }
 int mb_win_key_types(uint32_t, int32_t *mods) {
-  *mods = 0;
+  *mods = (GetKeyState(VK_SHIFT) < 0 ? 1 : 0) | (GetKeyState(VK_CONTROL) < 0 ? 2 : 0) | (GetKeyState(VK_MENU) < 0 ? 4 : 0);
   return 0;
 }
 void mb_win_log_utf8(const char *, size_t) {}
@@ -5300,6 +5306,139 @@ static void test_page_sound_out_of_sight(void) {
   g_stub_dcomp = g_stub_under = NULL;
 }
 
+// A real page with the keyboard, keys sent as the system's come: which of them the app is asked about first, and as
+// which window's, with another window in place as they come (win_app.c: the first is, between frames and input).
+static void press_key(WORD vk, int mods) {
+  static const struct { WORD vk; int bit; } held[] = {{VK_SHIFT, 1}, {VK_CONTROL, 2}, {VK_MENU, 4}};
+  std::vector<INPUT> in;
+  auto add = [&in](WORD k, bool up) {
+    INPUT i = {};
+    i.type = INPUT_KEYBOARD;
+    i.ki.wVk = k;
+    i.ki.wScan = (WORD)MapVirtualKeyW(k, MAPVK_VK_TO_VSC);
+    bool ext = (k >= VK_PRIOR && k <= VK_DOWN) || k == VK_INSERT || k == VK_DELETE;
+    i.ki.dwFlags = (up ? KEYEVENTF_KEYUP : 0) | (ext ? KEYEVENTF_EXTENDEDKEY : 0);
+    in.push_back(i);
+  };
+  for (auto &h : held) if (mods & h.bit) add(h.vk, false);
+  add(vk, false);
+  add(vk, true);
+  for (auto &h : held) if (mods & h.bit) add(h.vk, true);
+  CHECK(SendInput((UINT)in.size(), in.data(), sizeof(INPUT)) == in.size());
+}
+// `h` in front, where the system sends the keys: the system refuses a program that had no input last, so one empty mouse
+// input first (as win_fg_take.h's).
+static bool bring_front(HWND h) {
+  for (ULONGLONG t0 = GetTickCount64(); GetForegroundWindow() != h && GetTickCount64() - t0 < 10000; pump_for(20)) {
+    INPUT i = {};
+    i.type = INPUT_MOUSE;
+    SendInput(1, &i, sizeof i);
+    SetForegroundWindow(h);
+  }
+  return GetForegroundWindow() == h;
+}
+static void test_page_keys(void) {
+  if (!env) return;
+  printf("win_views_cookie_test: running live page keys...\n");
+  FakeDComp dcomp;
+  FakeVisual root, side;
+  g_stub_dcomp = &dcomp;
+  g_stub_under = static_cast<IDCompositionVisual *>(&root);
+  g_side_under = static_cast<IDCompositionVisual *>(&side);
+  int was_wid = g_stub_wid, saved_env_state = env_state;
+  HWND was[2] = {g_stub_hwnds[0], g_stub_hwnds[1]};
+  // (both there from the start: a web view is made in the first, then moved to its own)
+  for (HWND &h : g_stub_hwnds) {
+    h = CreateWindowExW(0, L"STATIC", L"keys", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 40, 40, 400, 300, NULL, NULL,
+                        GetModuleHandleW(NULL), NULL);
+    CHECK(h != NULL);
+  }
+  for (int wid = 0; wid < 2; wid++) {
+    HWND hw = g_stub_hwnds[wid];
+    g_stub_wid = wid;
+    mb_views_window_visible(wid, 1);
+    env_state = 1;
+    int32_t vid = mb_host_view_open(5, U16Arg(std::string("http://127.0.0.1:9/")).ptr());
+    env_state = saved_env_state;
+    View *v = find(vid);
+    mb_host_view_place(vid, 0, 0, 300, 200, 0, 0, 300, 200, 0, 0, 0, 0, 1);
+    make_web(v);
+    for (ULONGLONG t0 = GetTickCount64(); GetTickCount64() - t0 < 20000 && (!v->web || v->loading); Sleep(5))
+      drain_calls_and_messages();
+    CHECK(v->web != NULL);
+    if (!v->web) break;
+    // (what the page hears, kept in it; what it would do with a key not done)
+    bool ok = false;
+    page_number(v, L"window.heard='';addEventListener('keydown',e=>{heard+=e.key+' ';e.preventDefault()},true);1", &ok);
+    CHECK(ok);
+    CHECK(bring_front(hw));
+    mb_host_view_control(vid, 40, 0);
+    for (ULONGLONG t0 = GetTickCount64(); GetTickCount64() - t0 < 5000 && page_number(v, L"document.hasFocus()?1:0", &ok) != 1;)
+      pump_for(20);
+    CHECK(page_number(v, L"document.hasFocus()?1:0", &ok) == 1);
+    // (the other window in place: the first as the second's page has its keys)
+    g_stub_wid = 1 - wid;
+    // Each key, then a plain one the page alone hears: by then the key is dealt with.
+    auto sent = [&](WORD vk, int mods) {
+      g_keys_asked.clear();
+      page_number(v, L"heard='';1", &ok);
+      press_key(vk, mods);
+      press_key('Q', 0);
+      for (ULONGLONG t0 = GetTickCount64(); GetTickCount64() - t0 < 5000 && page_number(v, L"heard.endsWith('q ')?1:0", &ok) != 1;)
+        pump_for(5);
+    };
+    auto heard = [&](const wchar_t *what) {
+      std::wstring js = std::wstring(L"heard==='") + what + L"q '?1:0";
+      return page_number(v, js.c_str(), &ok) == 1;
+    };
+    struct { WORD vk; int mods, code; const wchar_t *page; } keys[] = {
+      {'L', 2, 1000 + 'l', L"Control l "},
+      {VK_ESCAPE, 0, 17, L"Escape "},
+      {VK_LEFT, 0, 3, L"ArrowLeft "},
+      {VK_HOME, 0, 8, L"Home "},
+      {VK_NEXT, 0, 16, L"PageDown "},
+      {VK_F2, 0, 43, L"F2 "},
+      {VK_F5, 0, 46, L"F5 "},
+      {VK_F9, 0, 50, L"F9 "},
+      {VK_END, 2, 9, L"Control End "},
+      {VK_PRIOR, 2, 15, L"Control PageUp "},
+      {VK_DELETE, 2, 2, L"Control Delete "},
+      {VK_TAB, 2, 18, L"Control Tab "},
+      {VK_F6, 4, 47, L"Alt F6 "},
+      {VK_TAB, 0, 0, L"Tab "},
+      {VK_RETURN, 0, 0, L"Enter "},
+      {VK_DELETE, 0, 0, L"Delete "},
+      {VK_BACK, 0, 0, L"Backspace "},
+      {'A', 0, 0, L"a "},
+    };
+    for (auto &k : keys) {
+      std::string want =
+          k.code ? std::to_string(wid) + ":" + std::to_string(k.code) + "/" + std::to_string(k.mods) + " " : "";
+      for (int take = 0; take < (k.code ? 2 : 1); take++) {
+        g_keys_take = take;
+        sent(k.vk, k.mods);
+        bool page_has = take ? page_number(v, L"heard.split(' ').length", &ok) == (k.mods ? 3 : 2) : heard(k.page);
+        if (g_keys_asked != want || !page_has) {
+          fprintf(stderr, "FAILED: page keys: window %d key 0x%x mods %d %s: asked \"%s\" (want \"%s\"), the page %s\n", wid,
+                  k.vk, k.mods, take ? "taken" : "left", g_keys_asked.c_str(), want.c_str(),
+                  page_has ? "as wanted" : "heard others");
+          g_failed++;
+        }
+      }
+    }
+    g_keys_take = 0;
+    mb_host_view_close(vid);
+    drain_calls_and_messages();
+  }
+  for (int wid = 0; wid < 2; wid++) {
+    DestroyWindow(g_stub_hwnds[wid]);
+    g_stub_hwnds[wid] = was[wid];
+  }
+  g_stub_wid = was_wid;
+  g_stub_dcomp = g_stub_under = NULL;
+  g_side_under = NULL;
+}
+
 static void test_browser_mute_order_and_parent_handoff(void) {
   struct MuteEventLog {
     std::vector<std::string> events;
@@ -6189,6 +6328,7 @@ int main(int argc, char **argv) {
   test_browser_mute_order_and_parent_handoff();
   test_live_secondary_window_webview_place();
   test_live_cookie_unsaid_and_ended();
+  test_page_keys();
   test_exit_shutdown_subprocesses();
   printf("win_views_cookie_test: Part 2 done (failed=%d), tearing down COM...\n", g_failed);
   // Test-only teardown before CoUninitialize() (standalone quit ends via TerminateProcess).

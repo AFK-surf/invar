@@ -1348,8 +1348,9 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
   if (v->zoom != 1) v->ctl->put_ZoomFactor(v->zoom);
   int vid = v->vid;
   EventRegistrationToken tok;
-  // A page can hold keyboard focus. Offer its accelerator keys to the app's window-wide handler first; other keys
-  // stay with the page. The app decides using the same configurable bindings as it uses over its own canvas.
+  // A page can hold keyboard focus. Offer its accelerator keys to the app's window-wide handler first, as the window's
+  // the page is in; other keys stay with the page. The app decides using the same configurable bindings as it uses over
+  // its own canvas.
   v->ctl->add_AcceleratorKeyPressed(
       Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>(
           [vid](ICoreWebView2Controller *, ICoreWebView2AcceleratorKeyPressedEventArgs *a) -> HRESULT {
@@ -1367,14 +1368,8 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
             // (a character the page is typed with AltGr: its own, no shortcut of the app's)
             int32_t mods = 0;
             if (mb_win_key_types(key, &mods)) return S_OK;
-            int code = key == VK_LEFT ? 3 : key == VK_RIGHT ? 4 : key == VK_UP ? 5 : key == VK_DOWN ? 6 :
-                       key == VK_RETURN ? 7 : key == VK_ESCAPE ? 17 : 0;
-            if (!code) {
-              UINT ch = MapVirtualKeyW(key, MAPVK_VK_TO_CHAR) & 0x7FFF;
-              if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
-              if (ch >= 32) code = 1000 + (int)ch;
-            }
-            if (code && mb_host_window_key(code, mods)) a->put_Handled(TRUE);
+            int32_t code = mb_win_page_key(key, mods, MapVirtualKeyW(key, MAPVK_VK_TO_CHAR));
+            if (code && mb_host_window_key(view->wid, code, mods)) a->put_Handled(TRUE);
             return S_OK;
           }).Get(),
       &tok);
