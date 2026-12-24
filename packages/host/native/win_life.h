@@ -60,7 +60,6 @@ static BOOL CALLBACK own_env_load(PINIT_ONCE once, PVOID arg, PVOID *ctx_out) {
   (void)arg;
   (void)ctx_out;
   HRSRC r = FindResourceW(NULL, L"INVAR_ENV", MAKEINTRESOURCEW(10));  // RT_RCDATA
-  if (!r) r = FindResourceW(NULL, INVAR_OLD_ENV_RESOURCE, MAKEINTRESOURCEW(10));  // its old name (invar_env.h)
   HGLOBAL g = r ? LoadResource(NULL, r) : NULL;
   const char *p = g ? (const char *)LockResource(g) : NULL;
   int n = r ? (int)SizeofResource(NULL, r) : 0;
@@ -83,17 +82,8 @@ static BOOL CALLBACK own_env_load(PINIT_ONCE once, PVOID arg, PVOID *ctx_out) {
   return TRUE;
 }
 
-static const WCHAR *own_env_get_one(const WCHAR *name);
-
-// NAME as the program's own embedded `INVAR_ENV` resource has it, else its old name (invar_env.h); NULL where absent
+// NAME as the program's own embedded `INVAR_ENV` resource has it; NULL where absent
 static const WCHAR *own_env_get(const WCHAR *name) {
-  const WCHAR *v = own_env_get_one(name);
-  WCHAR old[256];
-  if (!v && invar_wenv_old_name(name, old, sizeof old / sizeof old[0])) v = own_env_get_one(old);
-  return v;
-}
-
-static const WCHAR *own_env_get_one(const WCHAR *name) {
   own_env_read();
   for (int i = 0; i < own_env_n;) {
     const WCHAR *k = own_env + i;
@@ -116,19 +106,9 @@ typedef struct WinEnvSlot {
   DWORD dyn_cap;
 } WinEnvSlot;
 
-static const WCHAR *app_env_into_one(const WCHAR *name, WinEnvSlot *s);
-
 // Reads NAME from the Win32 PEB into `s` (growing s->dyn_buf when the value is >= MAX_PATH*2 WCHARs so long
-// variables such as PATH are never truncated or dropped), falling back to the embedded INVAR_ENV resource; neither
-// saying it, as both say its old name (invar_env.h).
+// variables such as PATH are never truncated or dropped), falling back to the embedded INVAR_ENV resource.
 static const WCHAR *app_env_into(const WCHAR *name, WinEnvSlot *s) {
-  const WCHAR *v = app_env_into_one(name, s);
-  WCHAR old[256];
-  if (!v && invar_wenv_old_name(name, old, sizeof old / sizeof old[0])) v = app_env_into_one(old, s);
-  return v;
-}
-
-static const WCHAR *app_env_into_one(const WCHAR *name, WinEnvSlot *s) {
   WCHAR *dst = s->dyn_buf ? s->dyn_buf : s->inline_buf;
   DWORD cap = s->dyn_buf ? s->dyn_cap : (DWORD)(MAX_PATH * 2);
   for (int tries = 0; tries < 4; tries++) {
@@ -140,7 +120,7 @@ static const WCHAR *app_env_into_one(const WCHAR *name, WinEnvSlot *s) {
         dst[0] = 0;
         return dst;
       }
-      return own_env_get_one(name);
+      return own_env_get(name);
     }
     DWORD want = n + 1;
     WCHAR *grown = (WCHAR *)realloc(s->dyn_buf, (size_t)want * sizeof(WCHAR));
@@ -1163,14 +1143,9 @@ static int life_started;
 // running none of the app's code (DESKTOP.md). The variable is anyone's to set: what it names is waited for only
 // where it is a process's handle, not this one's.
 static void relaunch_wait(void) {
-  WCHAR v[40], old[64];
-  invar_wenv_old_name(L"INVAR_RELAUNCH_WAIT", old, 64);
-  // (said by the program before, under its old name where that one was built before the new: invar_env.h)
-  SetLastError(ERROR_SUCCESS);
+  WCHAR v[40];
   DWORD n = GetEnvironmentVariableW(L"INVAR_RELAUNCH_WAIT", v, 40);
-  if (!n && GetLastError() == ERROR_ENVVAR_NOT_FOUND) n = GetEnvironmentVariableW(old, v, 40);  // (unset: not empty)
   SetEnvironmentVariableW(L"INVAR_RELAUNCH_WAIT", NULL);
-  SetEnvironmentVariableW(old, NULL);
   if (!n || n >= 40) return;
   HANDLE h = (HANDLE)(uintptr_t)wcstoull(v, NULL, 16);
   DWORD pid = h ? GetProcessId(h) : 0;

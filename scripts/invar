@@ -7140,34 +7140,17 @@ def _parse_shot_presets(text):
 _PREVIEW_SHOT_KEYS = frozenset("INVAR_SHOT_" + k for k in (
     "AUDIT", "CONTRAST", "DRIVE", "DRIVE_FILE", "FRAMES", "NAME", "OUT", "SCALE", "SIZES", "STRICT", "THEMES", "VIDEO",
     "UNIT_ONLY"))
-# Their old names, cleared too: INVAR_SHOT_NAME is also the native hosts' shot name, read under its old name.
-_PREVIEW_SHOT_OLD_KEYS = frozenset("MBUI_" + k[len("INVAR_"):] for k in _PREVIEW_SHOT_KEYS)
 
 
 def _clear_preview_shot_env(env):
-    """Drop film::preview's own INVAR_SHOT_* switches from `env`, and their old names: nothing else of the shell's."""
-    for k in [k for k in env if k in _PREVIEW_SHOT_KEYS or k in _PREVIEW_SHOT_OLD_KEYS]:
+    """Drop film::preview's own INVAR_SHOT_* switches from `env`: nothing else of the shell's."""
+    for k in [k for k in env if k in _PREVIEW_SHOT_KEYS]:
         env.pop(k, None)
 
 
-def _with_old_lg_names(env):
-    """`env` for a shot program, its INVAR_LG_* switches also said under their old names (MBUI_LG_*): a package built
-    on an Invar from before the new names reads only the old ones. One said only under its old name (inherited from
-    the shell) is kept and said under the new name too. TODO(remove after 2026-12-24): once no shot package pins an
-    Invar that old."""
-    out = dict(env)
-    for k, v in env.items():
-        if k.startswith("INVAR_LG_"):
-            out["MBUI_LG_" + k[len("INVAR_LG_"):]] = v
-        elif k.startswith("MBUI_LG_") and "INVAR_LG_" + k[len("MBUI_LG_"):] not in env:
-            out["INVAR_LG_" + k[len("MBUI_LG_"):]] = v
-    return out
-
-
 def _pop_lg(env, name):
-    """Drop switch INVAR_LG_<name> from `env`, its old name too (_with_old_lg_names)."""
+    """Drop switch INVAR_LG_<name> from `env`."""
     env.pop("INVAR_LG_" + name, None)
-    env.pop("MBUI_LG_" + name, None)
 
 
 def _shot_all(args, env, bin_path, out_dir, build_ms, pkg_dir="", backend=""):
@@ -7175,7 +7158,7 @@ def _shot_all(args, env, bin_path, out_dir, build_ms, pkg_dir="", backend=""):
     list_env = dict(env)
     list_env["INVAR_LG_LIST"] = "1"
     _pop_lg(list_env, "ONLY")
-    rc_l, out_l, err_l, list_ms = run_cmd([bin_path], cwd=INVAR_ROOT, env=_with_old_lg_names(list_env))
+    rc_l, out_l, err_l, list_ms = run_cmd([bin_path], cwd=INVAR_ROOT, env=list_env)
     list_out = (out_l + "\n" + err_l).strip()
     presets = _parse_shot_presets(list_out) if rc_l == 0 else None
     if not presets:
@@ -7231,7 +7214,7 @@ def _shot_all(args, env, bin_path, out_dir, build_ms, pkg_dir="", backend=""):
             run_env["INVAR_LG_OUT"] = preset_dir
             before_snap = _snapshot_media_dir(preset_dir)
             t_run_ns = time.time_ns()
-            rc, out, err, run_ms = run_cmd([bin_path], cwd=INVAR_ROOT, env=_with_old_lg_names(run_env))
+            rc, out, err, run_ms = run_cmd([bin_path], cwd=INVAR_ROOT, env=run_env)
             total_run_ms += run_ms
             combined = (out + "\n" + err).strip()
             pngs, mp4s = _collect_fresh_media(preset_dir, before_snap, t_run_ns)
@@ -7931,8 +7914,6 @@ def cmd_shot(args):
 
     # Isolate preview env from any stale INVAR_SHOT_* or INVAR_LG_LIST/ONLY inherited from the parent shell.
     # (only film::preview's own: the native hosts' INVAR_SHOT_DIR / _AT / _MS / _SCREEN pass through)
-    # (INVAR_SHOT_NAME is also the native hosts' shot name, read under its old name where unset: a stale one under
-    # that name must not name a preview's pictures either, so the old names of these go too)
     _clear_preview_shot_env(env)
     _pop_lg(env, "LIST")
     _pop_lg(env, "ONLY")
@@ -8028,7 +8009,7 @@ def cmd_shot(args):
             return _shot_all(args, env, bin_path, out_dir, build_ms, pkg_dir=pkg_dir, backend=backend)
         before_snap = _snapshot_media_dir(out_dir)
         t_run_ns = time.time_ns()
-        rc2, out2, err2, run_ms = run_cmd([bin_path], cwd=INVAR_ROOT, env=_with_old_lg_names(env))
+        rc2, out2, err2, run_ms = run_cmd([bin_path], cwd=INVAR_ROOT, env=env)
         combined = (out2 + "\n" + err2).strip()
         if getattr(args, "list", False):
             ok = (rc2 == 0) and ("shots presets:" in combined)

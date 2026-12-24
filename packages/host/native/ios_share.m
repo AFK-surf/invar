@@ -4,7 +4,7 @@
 // share-inbox/<when>/, share.json written last), and the person is told to open the app, which takes it the next
 // time it comes to the front (ios_app.m's shared_in) and shows it as Android's app shows what is shared to it. A share
 // extension cannot open its app itself; it says so in the app's own words (its Info.plist's InvarShareTaking,
-// InvarShareTaken, InvarShareFailed, InvarShareDone, or their old names: invar_env.h).
+// InvarShareTaken, InvarShareFailed, InvarShareDone: invar_env.h).
 #import <ImageIO/ImageIO.h>
 #import <UIKit/UIKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>

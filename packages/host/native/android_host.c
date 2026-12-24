@@ -2713,8 +2713,8 @@ static int prop_read(const char *name, char *out) {
 #endif
 }
 
-// Debug property `name` (debug.invar.<name>, else its old name: invar_env.h's invar_prop_said) into `out`: whether
-// either is set (set empty included).
+// Debug property `name` (debug.invar.<name>: invar_env.h's invar_prop_said) into `out`: whether it is set (set empty
+// included).
 static int switch_prop(const char *name, char out[PROP_VALUE_MAX]) { return invar_prop_said(name, out, prop_read); }
 
 // MainActivity sets the intent's `env` extras as the process's environment before the app starts. A release build

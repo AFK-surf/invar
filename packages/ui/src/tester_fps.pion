@@ -8,40 +8,15 @@ import "codec"
 import "halt"
 import "utf16"
 
-// Each switch also under its old name (`-D MBUI_TEST_FPS=120`), where its own is not given: what builds the tests may
-// still say that one. TODO(remove after 2026-12-24): the old names, once what builds the tests says the new ones.
-let test_fps_new : Option[String] = build_define("INVAR_TEST_FPS")
+let test_fps_defined : Option[String] = build_define("INVAR_TEST_FPS")
 
-let test_fps_old : Option[String] = build_define("MBUI_TEST_FPS")
+let test_motion_defined : Option[String] = build_define("INVAR_TEST_MOTION")
 
-let test_motion_new : Option[String] = build_define("INVAR_TEST_MOTION")
+let test_bars_defined : Option[String] = build_define("INVAR_TEST_BARS")
 
-let test_motion_old : Option[String] = build_define("MBUI_TEST_MOTION")
-
-let test_bars_new : Option[String] = build_define("INVAR_TEST_BARS")
-
-let test_bars_old : Option[String] = build_define("MBUI_TEST_BARS")
-
-let corners_look_new : Option[String] = build_define("INVAR_CORNERS_LOOK")
-
-let corners_look_old : Option[String] = build_define("MBUI_CORNERS_LOOK")
+let corners_look_defined : Option[String] = build_define("INVAR_CORNERS_LOOK")
 
 let looks_every_defined : Option[String] = build_define("INVAR_LOOKS_EVERY")
-
-let test_fps_defined : Option[String] = define_or_old(test_fps_new, test_fps_old)
-
-let test_motion_defined : Option[String] = define_or_old(test_motion_new, test_motion_old)
-
-let test_bars_defined : Option[String] = define_or_old(test_bars_new, test_bars_old)
-
-let corners_look_defined : Option[String] = define_or_old(corners_look_new, corners_look_old)
-
-fn define_or_old(given : Option[String], old : Option[String]) -> Option[String] {
-  match given {
-    Some(_) => given
-    None => old
-  }
-}
 
 fn parse_fps_between(fps : String) -> Double {
   match codec::parse_json(fps) {

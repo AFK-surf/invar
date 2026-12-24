@@ -37,109 +37,9 @@
       "why": "legal attribution to the historical framework at the commit THIRD_PARTY_NOTICES.md cites"
     },
     {
-      "file": "packages/hostapi/src/invar_ext.pion",
-      "text": "if name.starts_with(\"INVAR_\") { \"MBUI_\" + name.slice(6, name.length()) } else { \"\" }",
-      "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24) (Pion hostapi::env / process_env)"
-    },
-    {
-      "file": "web/host.js",
-      "text": "const legacy = 'MBUI_' + key.slice(6);",
-      "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24) (web query parameters)"
-    },
-    {
-      "file": "packages/ui/src/tester_fps.pion",
-      "text": "// Each switch also under its old name (`-D MBUI_TEST_FPS=120`), where its own is not given: what builds the tests may",
-      "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24) (pionc test -D build defines)"
-    },
-    {
-      "file": "packages/ui/src/tester_fps.pion",
-      "text": "let test_fps_old : Option[String] = build_define(\"MBUI_TEST_FPS\")",
-      "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24) (pionc test -D build defines)"
-    },
-    {
-      "file": "packages/ui/src/tester_fps.pion",
-      "text": "let test_motion_old : Option[String] = build_define(\"MBUI_TEST_MOTION\")",
-      "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24) (pionc test -D build defines)"
-    },
-    {
-      "file": "packages/ui/src/tester_fps.pion",
-      "text": "let test_bars_old : Option[String] = build_define(\"MBUI_TEST_BARS\")",
-      "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24) (pionc test -D build defines)"
-    },
-    {
-      "file": "packages/ui/src/tester_fps.pion",
-      "text": "let corners_look_old : Option[String] = build_define(\"MBUI_CORNERS_LOOK\")",
-      "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24) (pionc test -D build defines)"
-    },
-    {
-      "file": "scripts/invar",
-      "text": "\"\"\"`env` for a shot program, its INVAR_LG_* switches also said under their old names (MBUI_LG_*): a package built",
-      "why": "invar shot also says INVAR_LG_* under the old names for shot packages pinned to an Invar before the rename; TODO(remove after 2026-12-24)"
-    },
-    {
-      "file": "scripts/invar",
-      "text": "out[\"MBUI_LG_\" + k[len(\"INVAR_LG_\"):]] = v",
-      "why": "invar shot also says INVAR_LG_* under the old names for shot packages pinned to an Invar before the rename; TODO(remove after 2026-12-24)"
-    },
-    {
-      "file": "scripts/invar",
-      "text": "elif k.startswith(\"MBUI_LG_\") and \"INVAR_LG_\" + k[len(\"MBUI_LG_\"):] not in env:",
-      "why": "invar shot also says INVAR_LG_* under the old names for shot packages pinned to an Invar before the rename; TODO(remove after 2026-12-24)"
-    },
-    {
-      "file": "scripts/invar",
-      "text": "out[\"INVAR_LG_\" + k[len(\"MBUI_LG_\"):]] = v",
-      "why": "invar shot also says INVAR_LG_* under the old names for shot packages pinned to an Invar before the rename; TODO(remove after 2026-12-24)"
-    },
-    {
-      "file": "scripts/invar",
-      "text": "env.pop(\"MBUI_LG_\" + name, None)",
-      "why": "invar shot also says INVAR_LG_* under the old names for shot packages pinned to an Invar before the rename; TODO(remove after 2026-12-24)"
-    },
-    {
       "file": "scripts/invar",
       "text": "_STDERR_NOISE_RE = re.compile(r\"^(?:invar|mbui):\\s+program\\s+\\S+\\s+made on the GL thread\\b\")",
       "why": "the stderr noise filter also matches the old 'mbui:' log prefix of programs built on an older Invar"
-    },
-    {
-      "file": "packages/host/native/apple_text.m",
-      "text": "// (=mbui: =invar's old word, TODO(remove after 2026-12-24) as invar_env.h's old names)",
-      "why": "INVAR_AUTOSPACE's old value 'mbui' still accepted beside 'invar'; TODO(remove after 2026-12-24)"
-    },
-    {
-      "file": "packages/host/native/apple_text.m",
-      "text": "else env_said = (strcmp(v, \"off\") == 0 || strcmp(v, \"invar\") == 0 || strcmp(v, \"mbui\") == 0) ? 1 : 0;",
-      "why": "INVAR_AUTOSPACE's old value 'mbui' still accepted beside 'invar'; TODO(remove after 2026-12-24)"
-    },
-    {
-      "file": "packages/ui/src/00_init_order.pion",
-      "text": "on_message(\"mbui.drop\", said)",
-      "why": "files let go: a host may still post on the old channel; TODO(remove after 2026-12-24)"
-    },
-    {
-      "file": "web/pion_host_bridge.mjs",
-      "text": "// (`mbui.page.*`). TODO(remove after 2026-12-24): the old names, once no caller says them.",
-      "why": "old spelling of the page's app calls still accepted (invar.page.* is the current one); TODO(remove after 2026-12-24)"
-    },
-    {
-      "file": "web/pion_host_bridge.mjs",
-      "text": "return name.startsWith(\"mbui.page.\") ? \"invar.page.\" + name.slice(10) : name;",
-      "why": "old spelling of the page's app calls still accepted (invar.page.* is the current one); TODO(remove after 2026-12-24)"
-    },
-    {
-      "file": "packages/host/tests/linux_launch_test.c",
-      "text": "if (strcmp(name, \"MBUI_SCRIPT\") == 0) return g_env.old_script;",
-      "why": "test of the old-name fallback (invar_env.h)"
-    },
-    {
-      "file": "packages/host/tests/linux_launch_test.c",
-      "text": "CHECK(invar_env_old_name(\"INVAR_SCRIPT\", old, sizeof old) && strcmp(old, \"MBUI_SCRIPT\") == 0);",
-      "why": "test of the old-name fallback (invar_env.h)"
-    },
-    {
-      "file": "packages/host/tests/linux_launch_test.c",
-      "text": "CHECK(invar_prop_old_name(\"debug.invar.probe\", old, sizeof old) && strcmp(old, \"debug.mbui.probe\") == 0);",
-      "why": "test of the old-name fallback (invar_env.h)"
     },
     {
       "file": "android/app/src/main/java/dev/invar/NativeViews.java",
@@ -383,108 +283,13 @@
     },
     {
       "file": "packages/host/native/invar_env.h",
-      "text": "// it had before (MBUI_<NAME>, \"MBUI_ENV\", debug.mbui.<name>, MBUI<Name>): what starts a program, or packs an app,",
-      "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24)"
+      "text": "if (strcmp(name, \"INVAR_APP_ID\") == 0) return \"MBUI_APP_ID\";",
+      "why": "the app's identity on Linux under its old name, read only where the new one is not set: a build from before the rename that updates itself starts the new build with its own environment, which its launcher gave only the old names, so that first run would have no app id (the new installer rewrites the launcher for later runs); remove once no install updates straight from a build before 2026-12-16 (TODO in invar_env.h)"
     },
     {
       "file": "packages/host/native/invar_env.h",
-      "text": "#define INVAR_OLD_ENV_PREFIX \"MBUI_\"",
-      "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24)"
-    },
-    {
-      "file": "packages/host/native/invar_env.h",
-      "text": "#define INVAR_OLD_PROP_PREFIX \"debug.mbui.\"",
-      "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24)"
-    },
-    {
-      "file": "packages/host/native/invar_env.h",
-      "text": "// The old name of switch `name` (INVAR_<NAME>: MBUI_<NAME>) into `out`: 0 where `name` is no switch's or does not fit.",
-      "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24)"
-    },
-    {
-      "file": "packages/host/native/invar_env.h",
-      "text": "// The debug property of switch `name` (\"debug.invar.<name>\": \"debug.mbui.<name>\"), as invar_env_old_name.",
-      "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24)"
-    },
-    {
-      "file": "packages/host/native/invar_env.h",
-      "text": "// A page's way to the app is window.invarHost; its old name (mbuiHost) is one with it, read and set through it, so",
-      "why": "the page's old name for window.invarHost (mbuiHost), kept one with it, and hidden with it where a preload hides it; TODO(remove after 2026-12-24)"
-    },
-    {
-      "file": "packages/host/native/invar_env.h",
-      "text": "\"Object.defineProperty(window,'mbuiHost',{configurable:true,get:function(){return window.invarHost},\"              \\",
-      "why": "the page's old name for window.invarHost (mbuiHost), kept one with it, and hidden with it where a preload hides it; TODO(remove after 2026-12-24)"
-    },
-    {
-      "file": "packages/host/native/invar_env.h",
-      "text": "#define INVAR_PRELOAD_TAIL_JS \"\\n;if(!('mbuiHost' in window))delete window.invarHost;\"",
-      "why": "the page's old name for window.invarHost (mbuiHost), kept one with it, and hidden with it where a preload hides it; TODO(remove after 2026-12-24)"
-    },
-    {
-      "file": "packages/host/native/invar_env.h",
-      "text": "#define INVAR_OLD_ENV_RESOURCE L\"MBUI_ENV\"",
-      "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24)"
-    },
-    {
-      "file": "packages/host/native/invar_env.h",
-      "text": "// What Info.plist `info` says under key `key` (Invar<Name>), else under its old key (MBUI<Name>); nil where neither.",
-      "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24)"
-    },
-    {
-      "file": "packages/host/native/invar_env.h",
-      "text": "return info[[@\"MBUI\" stringByAppendingString:[key substringFromIndex:5]]];",
-      "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24)"
-    },
-    {
-      "file": "android/app/src/main/java/dev/invar/Env.java",
-      "text": "* under the name it had before (MBUI_NAME, debug.mbui.name): what starts the app may still say that one. Nothing",
-      "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24)"
-    },
-    {
-      "file": "android/app/src/main/java/dev/invar/Env.java",
-      "text": "static final String PREFIX = \"INVAR_\", OLD_PREFIX = \"MBUI_\";",
-      "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24)"
-    },
-    {
-      "file": "android/app/src/main/java/dev/invar/Env.java",
-      "text": "static final String PROP_PREFIX = \"debug.invar.\", OLD_PROP_PREFIX = \"debug.mbui.\";",
-      "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24)"
-    },
-    {
-      "file": "android/app/src/main/java/dev/invar/Env.java",
-      "text": "static final String HOST_OLD_NAME = \"mbuiHost\";",
-      "why": "the page's old name for window.invarHost (mbuiHost), kept one with it, and hidden with it where a preload hides it; TODO(remove after 2026-12-24)"
-    },
-    {
-      "file": "android/app/src/main/java/dev/invar/Env.java",
-      "text": "static final String HOST_OLD_NAME_JS = \"Object.defineProperty(window,'mbuiHost',{configurable:true,get:function(){return window.invarHost},\"",
-      "why": "the page's old name for window.invarHost (mbuiHost), kept one with it, and hidden with it where a preload hides it; TODO(remove after 2026-12-24)"
-    },
-    {
-      "file": "android/app/src/main/java/dev/invar/Env.java",
-      "text": "static final String PRELOAD_TAIL_JS = \"\\n;if(!('mbuiHost' in window))delete window.invarHost;\";",
-      "why": "the page's old name for window.invarHost (mbuiHost), kept one with it, and hidden with it where a preload hides it; TODO(remove after 2026-12-24)"
-    },
-    {
-      "file": "web/host.js",
-      "text": "\"Object.defineProperty(window,'mbuiHost',{configurable:true,get:function(){return window.invarHost},\" +",
-      "why": "the page's old name for window.invarHost (mbuiHost), kept one with it, and hidden with it where a preload hides it; TODO(remove after 2026-12-24)"
-    },
-    {
-      "file": "web/host.js",
-      "text": "// (window.mbuiHost, its old name, one with it for a page still saying that: TODO(remove after 2026-12-24))",
-      "why": "the page's old name for window.invarHost (mbuiHost), kept one with it, and hidden with it where a preload hides it; TODO(remove after 2026-12-24)"
-    },
-    {
-      "file": "scripts/ci-win-run.ps1",
-      "text": "MBUI_ATLAS_SIZE = $null  # (its old name too: the renderer still reads it where the new one is unset)",
-      "why": "the default-atlas pass clears the atlas switch under both names, the renderer still reading the old one where the new is unset; TODO(remove after 2026-12-24)"
-    },
-    {
-      "file": "scripts/invar",
-      "text": "_PREVIEW_SHOT_OLD_KEYS = frozenset(\"MBUI_\" + k[len(\"INVAR_\"):] for k in _PREVIEW_SHOT_KEYS)",
-      "why": "invar shot also clears the old names of film::preview's own switches (SHOT_NAME is read under it by the native hosts); TODO(remove after 2026-12-24)"
+      "text": "if (strcmp(name, \"INVAR_APP_NAME\") == 0) return \"MBUI_APP_NAME\";",
+      "why": "the app's identity on Linux under its old name, read only where the new one is not set: a build from before the rename that updates itself starts the new build with its own environment, which its launcher gave only the old names, so that first run would have no app id (the new installer rewrites the launcher for later runs); remove once no install updates straight from a build before 2026-12-16 (TODO in invar_env.h)"
     }
   ]
 }

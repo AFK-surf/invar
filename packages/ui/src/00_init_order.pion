@@ -2082,8 +2082,6 @@ let init_drop : Unit = {
     })
   }
   on_message("invar.drop", said)
-  // (a host may still post them under their old channel: TODO(remove after 2026-12-24), once none does)
-  on_message("mbui.drop", said)
 }
 
 // invar-process-global: process-wide app/message/event/fiber state

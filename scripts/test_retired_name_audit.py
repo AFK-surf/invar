@@ -142,23 +142,17 @@ class W005NoticeQuotes(unittest.TestCase):
 
 
 class ShotEnv(unittest.TestCase):
-    """What `invar shot` hands a shot program of the shell's switches, old names and new."""
+    """What `invar shot` hands a shot program of the shell's switches."""
 
     def test_preview_switches_cleared_others_pass(self):
-        old = OLD.upper() + "_"
-        env = {"INVAR_SHOT_NAME": "a", old + "SHOT_NAME": "b", "INVAR_SHOT_OUT": "c", "ACME_SHOT_NAME": "keep",
-               "INVAR_SHOT_DIR": "/d", old + "SHOT_DIR": "/e", "HOME": "/h"}
+        env = {"INVAR_SHOT_NAME": "a", "INVAR_SHOT_OUT": "c", "ACME_SHOT_NAME": "keep", "INVAR_SHOT_DIR": "/d", "HOME": "/h"}
         CLI._clear_preview_shot_env(env)
-        self.assertEqual(env, {"ACME_SHOT_NAME": "keep", "INVAR_SHOT_DIR": "/d", old + "SHOT_DIR": "/e", "HOME": "/h"})
+        self.assertEqual(env, {"ACME_SHOT_NAME": "keep", "INVAR_SHOT_DIR": "/d", "HOME": "/h"})
 
-    def test_lg_switches_said_under_both_names(self):
-        old = OLD.upper() + "_LG_"
-        out = CLI._with_old_lg_names({old + "FONT": "f.ttf", "INVAR_LG_OUT": "/o", old + "W": "1", "INVAR_LG_W": "2"})
-        self.assertEqual(out, {old + "FONT": "f.ttf", "INVAR_LG_FONT": "f.ttf", "INVAR_LG_OUT": "/o", old + "OUT": "/o",
-                               "INVAR_LG_W": "2", old + "W": "2"})
-        env = {"INVAR_LG_ONLY": "x", old + "ONLY": "y", "ACME_LG_ONLY": "z"}
+    def test_lg_switch_dropped(self):
+        env = {"INVAR_LG_ONLY": "x", "INVAR_LG_OUT": "/o", "ACME_LG_ONLY": "z"}
         CLI._pop_lg(env, "ONLY")
-        self.assertEqual(env, {"ACME_LG_ONLY": "z"})
+        self.assertEqual(env, {"INVAR_LG_OUT": "/o", "ACME_LG_ONLY": "z"})
 
 
 if __name__ == "__main__":

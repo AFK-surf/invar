@@ -2919,8 +2919,7 @@ pub fn display_hz() -> Double {
 
 ///|
 /// An environment variable ("" when unset; in a browser, the page's query
-/// parameter of that name). A switch (INVAR_NAME) not said is read under its old name (env_old_name) by the host
-/// itself, where it can tell a name unset from one said empty (native: invar_env.h; web: H.env; a Tester's FakeHost).
+/// parameter of that name).
 pub fn env(name : String) -> String {
   (current.v.env)(name)
 }

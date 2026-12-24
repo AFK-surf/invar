@@ -636,7 +636,6 @@ public final class NativeViews {
         void bridge(WebView w) {
             Bridge b = new Bridge();
             w.addJavascriptInterface(b, "invarHost");
-            w.addJavascriptInterface(b, Env.HOST_OLD_NAME);  // (its old name, for a page still saying it)
         }
 
         /** A new page started: scripts wait for it (main thread). */
@@ -3971,10 +3970,10 @@ public final class NativeViews {
                             pageSaid(message.getData(), sourceOrigin, isMainFrame);
                         });
                 androidx.webkit.WebViewCompat.addDocumentStartJavaScript(w,
-                        "window.invarHost={post:function(t){invarHostPort.postMessage(String(t))}};" + Env.HOST_OLD_NAME_JS, every);
+                        "window.invarHost={post:function(t){invarHostPort.postMessage(String(t))}};", every);
             }
             if (!settings.preload.isEmpty())
-                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(w, settings.preload + Env.PRELOAD_TAIL_JS, every);
+                androidx.webkit.WebViewCompat.addDocumentStartJavaScript(w, settings.preload, every);
             return true;
         }
 

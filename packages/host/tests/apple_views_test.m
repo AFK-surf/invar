@@ -2295,7 +2295,7 @@ static void run_browser_bridge(void) {
   MBNative *v = views[@(b)];
   CHECK(v && v.browserBridge && v.browserBridged && v.audioTok.length == 0);
   NSArray<WKUserScript *> *us = v.web.configuration.userContentController.userScripts;
-  CHECK(us.count == 2 && [us[0].source isEqualToString:kHostScript] && [us[1].source isEqualToString:[preload stringByAppendingString:@(INVAR_PRELOAD_TAIL_JS)]]);
+  CHECK(us.count == 2 && [us[0].source isEqualToString:kHostScript] && [us[1].source isEqualToString:preload]);
   CHECK(us.count == 2 && us[1].injectionTime == WKUserScriptInjectionTimeAtDocumentStart && !us[1].forMainFrameOnly);
   NSArray<NSDictionary *> *all = said_wait(v, 2, 20);
   NSDictionary *m = said_starting(all, @"main:"), *f = said_starting(all, @"frame:");

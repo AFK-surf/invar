@@ -2764,8 +2764,7 @@ static void make_web(View *v) {
   // (a browser's page, or an unbridged site's: nothing of the app's in it: no host script, no message handler, no audio hook)
   if (v->kind != 5 && !(v->kind == 3 && v->unbridged)) {
     void *host_script = wk.webkit_user_script_new(
-        "window.invarHost={post:function(t){window.webkit.messageHandlers.invar.postMessage(String(t))}};"
-        INVAR_HOST_OLD_NAME_JS, WK_TOP_FRAME,
+        "window.invarHost={post:function(t){window.webkit.messageHandlers.invar.postMessage(String(t))}};", WK_TOP_FRAME,
         WK_AT_DOCUMENT_START, NULL, NULL);
     wk.webkit_user_content_manager_add_script(ucm, host_script);
     wk.webkit_user_script_unref(host_script);
@@ -2788,7 +2787,7 @@ static void make_web(View *v) {
     g_strlcpy(v->bridge_tok, uuid, sizeof v->bridge_tok);
     g_free(uuid);
     char *js = g_strdup_printf("(function(h,k){window.invarHost={post:function(t){h.postMessage(k+String(t))}}})"
-                               "(window.webkit.messageHandlers.invar,'%s');" INVAR_HOST_OLD_NAME_JS,
+                               "(window.webkit.messageHandlers.invar,'%s');",
                                v->bridge_tok);
     void *host_script = wk.webkit_user_script_new(js, WK_TOP_FRAME, WK_AT_DOCUMENT_START, NULL, NULL);
     g_free(js);
@@ -2798,9 +2797,7 @@ static void make_web(View *v) {
     g_signal_connect(ucm, "script-message-received::invar", G_CALLBACK(on_said), GINT_TO_POINTER(v->vid));
   }
   if (v->kind == 5 && v->preload) {
-    char *pre_js = g_strconcat(v->preload, INVAR_PRELOAD_TAIL_JS, NULL);
-    void *pre = wk.webkit_user_script_new(pre_js, WK_ALL_FRAMES, WK_AT_DOCUMENT_START, NULL, NULL);
-    g_free(pre_js);
+    void *pre = wk.webkit_user_script_new(v->preload, WK_ALL_FRAMES, WK_AT_DOCUMENT_START, NULL, NULL);
     wk.webkit_user_content_manager_add_script(ucm, pre);
     wk.webkit_user_script_unref(pre);
   }
