@@ -13,6 +13,7 @@ from urllib.request import Request, urlopen
 
 REPO = "AFK-surf/invar"
 MAIN = "refs/heads/main"
+IDLE_RECHECK_S = 5.0
 TOOLS = ("pion-v7-linux-x86_64-", "pion-v7-macos-arm64-", "invar-pion-windows-x64-rt-v2-")
 WIN_BASE = "invar-pion-windows-x64-"
 SHA = r"[0-9a-f]{40}"
@@ -306,6 +307,8 @@ def run():
     dry = env.get("DRY_RUN") != "false"
     print(f"dry_run={dry} idle={allow_toolchains} main={len(rows)} eligible={len(ready)} "
           f"batch={len(selected)} bytes={sum(r['size_in_bytes'] for r in selected)}")
+    # Re-check runs_idle before the first toolchain delete (after snapshot) and then at most every IDLE_RECHECK_S.
+    last_idle_check = None
     for row in selected:
         print(f"Candidate {row['id']} {row['key']}")
         if dry:
@@ -314,10 +317,12 @@ def run():
             if not allow_toolchains:
                 print(f"Skipping toolchain {row['id']} while other runs are active")
                 continue
-            if not runs_idle(deadline, run_id):
-                allow_toolchains = False
-                print(f"Skipping toolchain {row['id']} while other runs are active")
-                continue
+            if last_idle_check is None or time.monotonic() - last_idle_check >= IDLE_RECHECK_S:
+                if not runs_idle(deadline, run_id):
+                    allow_toolchains = False
+                    print(f"Skipping toolchain {row['id']} while other runs are active")
+                    continue
+                last_idle_check = time.monotonic()
         if not verify_entry(row, deadline):
             continue
         if not main_unchanged(deadline, head):
