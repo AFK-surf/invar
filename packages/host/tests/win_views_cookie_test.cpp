@@ -3717,9 +3717,130 @@ static void test_cold_start_reentry_doubles(void) {
   if (!old_dev && g_bg_dev) { g_bg_dev->Release(); g_bg_dev = NULL; }
 }
 
+// A partition with nothing kept on the device is dropped without a tombstone, a folder or a deletion; one that has
+// something kept, or is about to, still has its tombstone written before anything of it is deleted.
+static void test_drop_nothing_kept(void) {
+  std::string tag = std::to_string((unsigned)GetCurrentProcessId());
+  auto there = [](const std::wstring &p) { return GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES; };
+  auto drop = [](const std::string &p) {
+    U16Arg u(p);
+    mb_host_browser_drop_partition(u.ptr());
+  };
+  auto gone = [&](const std::string &p) {  // (its deletion ended: tombstone and folder removed)
+    std::string hex = kept_hex(p);
+    for (int i = 0; i < 200 && kept_deleting.count(hex); i++) {
+      drain_calls_and_messages();
+      Sleep(10);
+    }
+    return !kept_deleting.count(hex) && !there(kept_dir_hex(hex)) && !there(kept_tomb(hex));
+  };
+  auto deleting = [&](const std::string &p) {  // (asked before anything is pumped: a deletion's end is told by a call)
+    std::string hex = kept_hex(p);
+    return kept_deleting.count(hex) && kept_deleting_now.count(hex) && there(kept_tomb(hex));
+  };
+  auto make_dir = [](const std::string &p) {
+    std::wstring dir = kept_dir(p);
+    int r = SHCreateDirectoryExW(NULL, dir.c_str(), NULL);
+    return r == ERROR_SUCCESS || r == ERROR_ALREADY_EXISTS || r == ERROR_FILE_EXISTS;
+  };
+  auto make_tomb = [](const std::string &p) {
+    HANDLE f = CreateFileW(kept_tomb(kept_hex(p)).c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+    return f != INVALID_HANDLE_VALUE;
+  };
+  auto ms = [] {
+    LARGE_INTEGER n, f;
+    QueryPerformanceCounter(&n);
+    QueryPerformanceFrequency(&f);
+    return (double)n.QuadPart * 1000 / (double)f.QuadPart;
+  };
+  auto old_make = win_test_create_env;
+  auto old_hook = g_pr1_env_hook;
+  bool old_swept = kept_swept;
+  win_test_create_env = pr1_dispatch_create_env;
+  ComPtr<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler> asked;
+  g_pr1_env_hook = [&](const wchar_t *, ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler *cb) {
+    asked = cb;
+    return S_OK;
+  };
+
+  // 1. Never kept: nothing written, nothing deleted; its data in this run's memory let go of all the same.
+  std::string p = "drop-none-" + tag, hex = kept_hex(p);
+  unsigned gen = browser_gen_of(p);
+  drop(p);
+  CHECK(!kept_deleting.count(hex) && !kept_deleting_now.count(hex) && !there(kept_tomb(hex)) && !there(kept_dir(p)));
+  CHECK(browser_gen_of(p) != gen);
+  CHECK(!kept_being_deleted(p));  // (kept from now on, where a browser of it asks)
+
+  // 2. The same name kept after: its environment being made (its folder there, no answer yet), then dropped.
+  ensure_kept_env(p);
+  CHECK(asked && kept_envs.count(p) && kept_envs[p].state == 1 && there(kept_dir(p)));
+  drop(p);
+  CHECK(deleting(p) && !kept_envs.count(p));
+  CHECK(gone(p));
+  asked.Reset();
+  // (being made, its folder taken away meanwhile: still about to be kept)
+  ensure_kept_env(p);
+  CHECK(asked && RemoveDirectoryW(kept_dir(p).c_str()));
+  drop(p);
+  CHECK(deleting(p));
+  // (and dropped again while being deleted, its tombstone not to be had: counted, the deletion done again)
+  unsigned drops = kept_drops[hex];
+  CHECK(DeleteFileW(kept_tomb(hex).c_str()));
+  drop(p);
+  CHECK(kept_drops[hex] == drops + 1);
+  CHECK(gone(p));
+  asked.Reset();
+
+  // 3. Kept by a run before, no browser of it opened in this one.
+  p = "drop-before-" + tag;
+  CHECK(make_dir(p));
+  drop(p);
+  CHECK(deleting(p));
+  CHECK(gone(p));
+
+  // 4. A deletion a run before did not finish, not swept yet: taken up by this drop.
+  p = "drop-unswept-" + tag;
+  CHECK(make_dir(p) && make_tomb(p));
+  kept_swept = false;
+  drop(p);
+  CHECK(deleting(p));
+  CHECK(gone(p));
+  // (its tombstone alone left, and one the sweep did not see)
+  CHECK(make_tomb(p));
+  CHECK(kept_swept);
+  drop(p);
+  CHECK(deleting(p));
+  CHECK(gone(p));
+
+  // What a drop takes of the main thread, told.
+  const int kTimes = 50;
+  double none = 0, kept = 0;
+  for (int i = 0; i < kTimes; i++) {
+    std::string q = "drop-time-" + std::to_string(i) + "-" + tag;
+    double t0 = ms();
+    drop(q);
+    none += ms() - t0;
+    CHECK(gone(q));
+    CHECK(make_dir(q));
+    t0 = ms();
+    drop(q);
+    kept += ms() - t0;
+    CHECK(gone(q));
+  }
+  printf("win_views_cookie_test: a partition dropped in %.3f ms with nothing kept, %.3f ms with a folder (mean of %d)\n",
+         none / kTimes, kept / kTimes, kTimes);
+
+  g_pr1_env_hook = old_hook;
+  win_test_create_env = old_make;
+  kept_swept = old_swept;
+}
+
 // Regression for persistent cold-start re-entry, unbridged re-entry, and default-env isolation.
 static void test_cold_start_reentry(void) {
   test_cold_start_reentry_doubles();
+  test_drop_nothing_kept();
   LPWSTR ver = NULL;
   HRESULT vhr = GetAvailableCoreWebView2BrowserVersionString(runtime_dir(), &ver);
   if (FAILED(vhr) || !ver || !*ver) {
