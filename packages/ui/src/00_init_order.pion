@@ -589,6 +589,10 @@ let desk : Desk = Desk::{
 // invar-process-global: process-wide shared runtime state
 let orphaned_pasting : Array[ClipboardRead] = []
 
+// invar-process-global: whether a window's desk may hold a clipboard read not answered yet, any window's
+// (tree_fields_pasting: which looks into the others only then)
+let pasting_waits : signals::Ref[Bool] = signals::ref_new(false)
+
 let mark_takes : Int = 1
 
 let mark_drags : Int = 2

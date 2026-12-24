@@ -208,3 +208,91 @@ test "tree_fields_pasting skips sibling reopened under the same wid without buil
   window_close_here(wid_a)
   t.dispose()
 }
+
+/// Two windows beside the first, a field in each window, `ask` of a window: a paste asked for in its field. What each
+/// field holds is given back by its window.
+fn pasting_windows() -> (Tester, Array[Int], (Int) -> Unit, (Int) -> String) {
+  let fields : collections::OrderedMap[Int, Field] = collections::ordered_map_new()
+  let nodes : collections::OrderedMap[Int, view::NodeId] = collections::ordered_map_new()
+  let page = fn(root : view::View) {
+    let wid = current_window_id()
+    let f = Field::new(text="")
+    root.fill().box(fn(b) {
+      let v = field(b, f, label="Field")
+      v.width(200.0).height(36.0) |> ignore
+      fields.set(wid, f)
+      nodes.set(wid, v.id())
+    })
+    |> ignore
+  }
+  let t = Tester::tree(page, w=400.0, h=300.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) { page })
+  t.draw()
+  let a = window_open_here("a")
+  let b = window_open_here("b")
+  t.draw()
+  let ask = fn(wid : Int) {
+    as_window(wid, fn() {
+      match (nodes.get(wid), clipboard_read()) {
+        (Some(id), Some(r)) => desk_start_pasting(tree_said_id(id), r)
+        _ => debug_assert(false, "no field or no clipboard")
+      }
+    })
+  }
+  let text = fn(wid : Int) -> String {
+    match fields.get(wid) {
+      Some(f) => f.text()
+      Option::None => ""
+    }
+  }
+  (t, [0, a, b], ask, text)
+}
+
+test "tree_fields_pasting puts no other window in place while no paste waits" {
+  let (t, wids, ask, text) = pasting_windows()
+  let taken = signals::ref_new(0)
+  let count = fn() -> (() -> Unit) {
+    taken.v = taken.v + 1
+    fn() { () }
+  }
+  window_kept(count, fn() { () })
+  tree_fields_pasting(view_moment())
+  debug_assert(taken.v == 0, "nothing waits: \{taken.v} windows put in place")
+  ask(wids[2])
+  taken.v = 0
+  tree_fields_pasting(view_moment())
+  tree_fields_pasting(view_moment())
+  debug_assert(taken.v > 0, "one waits: the others asked")
+  debug_assert(pasting_waits.v, "still waiting, not answered")
+  t.clipboard_gives("late")
+  t.draw()
+  debug_assert(text(wids[2]) == "late", "given once answered")
+  // (given in its own window's frame, which does not ask the first: the first's next frame finds none waits)
+  tree_fields_pasting(view_moment())
+  taken.v = 0
+  tree_fields_pasting(view_moment())
+  debug_assert(taken.v == 0, "answered: none put in place again")
+  let _ = windows_kept.pop()
+  t.dispose()
+}
+
+test "tree_fields_pasting gives a paste to the window that waits, whichever window it is told from" {
+  for waits in 0..<3 {
+    for from in 0..<3 {
+      let (t, wids, ask, text) = pasting_windows()
+      ask(wids[waits])
+      // (told of from another window before it is answered: it still waits)
+      as_window(wids[from], fn() { tree_fields_pasting(view_moment()) })
+      as_window(wids[from], fn() { tree_fields_pasting(view_moment()) })
+      t.clipboard_gives("p")
+      as_window(wids[from], fn() { tree_fields_pasting(view_moment()) })
+      t.draw()
+      for i in 0..<3 {
+        let want = if i == waits { "p" } else { "" }
+        debug_assert(text(wids[i]) == want, "window \{waits} waits, told from \{from}: window \{i} holds '\{text(wids[i])}'")
+      }
+      debug_assert(outside_tickets.is_empty(), "its ticket let go of")
+      t.dispose()
+    }
+  }
+}
