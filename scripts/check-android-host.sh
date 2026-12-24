@@ -264,6 +264,33 @@ if [ -n "$NDK_CC" ]; then
   fi
 fi
 
+# A library linked with the host package's [link.android] flags, its segments' alignment read back (--ci too: a few
+# lines of C of its own, nothing of the host compiled).
+if [ -n "$NDK_CC" ]; then
+  PAGES_TMP="$(mktemp -d /tmp/invar-android-pages.XXXXXX)"
+  TMP_DIRS+=("$PAGES_TMP")
+  LINK_FLAGS=()
+  while IFS= read -r f; do
+    if [ -n "$f" ]; then LINK_FLAGS+=("$f"); fi
+  done < <(python3 -c '
+import re
+s = open("packages/host/pion.toml", encoding="utf-8").read().split("[link.android]", 1)[1].split("\n[", 1)[0]
+m = re.search(r"^flags\s*=\s*\[(.*?)\]", s, re.M | re.S)
+print("\n".join(re.findall(r"\"([^\"]+)\"", m.group(1)) if m else []))')
+  echo 'int pages_probe = 1; int pages_get(void) { return pages_probe; }' > "$PAGES_TMP/pages.c"
+  "$NDK_CC" -O2 -fPIC -shared "$PAGES_TMP/pages.c" ${LINK_FLAGS[@]+"${LINK_FLAGS[@]}"} -o "$PAGES_TMP/pages.so"
+  "$PREBUILT/bin/llvm-readelf" -lW "$PAGES_TMP/pages.so" > "$PAGES_TMP/segments"
+  if ! awk '$1 == "LOAD" { n++; if ($NF != "0x4000") bad = 1 } END { exit !n || bad }' "$PAGES_TMP/segments"; then
+    echo "ERROR: a library linked with packages/host's [link.android] flags is not aligned to 16 KB pages:" >&2
+    cat "$PAGES_TMP/segments" >&2
+    exit 1
+  fi
+  echo "  OK   a library linked with [link.android] flags is aligned to 16 KB pages"
+elif [ "${CI:-}" = true ]; then
+  echo "ERROR: no NDK found on CI: [link.android]'s page size was not checked" >&2
+  exit 1
+fi
+
 if [ -z "$NDK_CC" ]; then
   echo "  NDK not found; skipping NDK checks"
 elif [ "$CI_FAST" -eq 0 ]; then
@@ -625,6 +652,12 @@ def read_toml_section(path, header):
 def toml_array_strings(section_text, key):
     m = re.search(rf'\b{re.escape(key)}\s*=\s*\[(.*?)\]', section_text, re.S)
     return re.findall(r'"([^"]+)"', m.group(1)) if m else []
+
+host_link = toml_array_strings(read_toml_section("packages/host/pion.toml", "link.android"), "flags")
+if "-Wl,-z,max-page-size=16384" not in host_link:
+    print("ERROR: packages/host/pion.toml [link.android] flags must include -Wl,-z,max-page-size=16384 (devices with 16 KB pages refuse a library aligned to 4 KB)", file=sys.stderr)
+    sys.exit(1)
+print("  OK   packages/host/pion.toml [link.android] links for 16 KB pages")
 
 link_android = read_toml_section("packages/film/pion.toml", "link.android")
 if "native/film_bridge.c" not in toml_array_strings(link_android, "c_sources"):
