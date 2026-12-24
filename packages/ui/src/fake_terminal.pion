@@ -137,8 +137,39 @@ fn fake_active_top(t : FakeTerminal) -> Int {
 }
 
 ///|
+/// The first row shown of the screen shown (the other screen has no history to scroll to).
+fn fake_shown_top(t : FakeTerminal) -> Int {
+  if t.alt_screen { 0 } else { t.vp_top }
+}
+
+///|
+/// The top `gone` rows of the screen shown are no more: what is selected goes up with its line, an end on one of them
+/// to the top left.
+fn fake_sel_up(t : FakeTerminal, gone : Int) -> Unit {
+  let up = fn(at : (Int, Int)) -> (Int, Int) { if at.1 >= gone { (at.0, at.1 - gone) } else { (0, 0) } }
+  t.sel = collections::opt_map(t.sel, fn(sel) { (up(sel.0), up(sel.1)) })
+  t.drag_anchor = collections::opt_map(t.drag_anchor, up)
+}
+
+///|
+/// The main screen kept to 4000 rows, its oldest let go.
+fn fake_cap_history(t : FakeTerminal) -> Unit {
+  let gone = t.grid.length() - (if t.rows > 4000 { t.rows } else { 4000 })
+  guard gone > 0 else { return }
+  for _ in 0..<gone {
+    collections::arr_remove(t.grid, 0)
+    collections::arr_remove(t.row_wrapped, 0)
+  }
+  t.vp_top = if t.vp_top > gone { t.vp_top - gone } else { 0 }
+  if !t.alt_screen {
+    fake_sel_up(t, gone)
+  }
+  t.dirty_all = true
+}
+
+///|
 fn fake_mark_row_dirty(t : FakeTerminal, abs_y : Int) -> Unit {
-  let vy = abs_y - t.vp_top
+  let vy = abs_y - fake_shown_top(t)
   if vy >= 0 && vy < t.rows {
     t.dirty_rows.insert(vy)
   }
@@ -399,13 +430,7 @@ fn fake_newline(t : FakeTerminal, soft_wrap : Bool) -> Unit {
   } else {
     t.grid.push(fake_make_row(t.cols))
     t.row_wrapped.push(false)
-    if t.grid.length() > 4000 {
-      collections::arr_remove(t.grid, 0)
-      collections::arr_remove(t.row_wrapped, 0)
-      if t.vp_top > 0 {
-        t.vp_top -= 1
-      }
-    }
+    fake_cap_history(t)
     if was_bottom {
       t.vp_top = fake_active_top(t)
       t.dirty_all = true
@@ -746,11 +771,40 @@ fn FakeHost::tm_write(_ : FakeHost, id : Int, data : Bytes) -> Unit {
 }
 
 ///|
+/// `grid`, whose last `was` rows are the screen, made `rows` tall as libghostty-vt does, the cursor staying on its line.
+/// Fewer rows: blank ones at the foot go first (none at `cy`, the cursor's row, or at or over `held`, the last row
+/// selected), then the top ones scroll off. More: the lines scrolled off come back only while the cursor is on the last
+/// row, else blank ones are added at the foot. The cursor's row then, or none where its line scrolled off.
+fn fake_fit_rows(grid : Array[Array[FakeCell]], wrapped : Array[Bool], cy : Int, held : Int, was : Int, rows : Int, cols : Int) -> Option[Int] {
+  let line = grid.length() - was + cy
+  let blank = fn(row : Array[FakeCell]) -> Bool {
+    for cell in row {
+      if cell.ch != "" { return false }
+    }
+    true
+  }
+  for _ in rows..<was {
+    let last = grid.length() - 1
+    if last <= line || last <= held || !blank(grid[last]) { break }
+    grid.pop()
+    wrapped.pop()
+  }
+  let more = if cy < was - 1 { rows - was } else { rows - grid.length() }
+  for _ in 0..<more {
+    grid.push(fake_make_row(cols))
+    wrapped.push(false)
+  }
+  let at = line - (grid.length() - rows)
+  if at >= 0 { Some(at) } else { None }
+}
+
+///|
 fn FakeHost::tm_resize(_ : FakeHost, id : Int, cols : Int, rows : Int, _cw : Int, _ch : Int) -> Unit {
   guard fake_terminals.get(id) is Some(t) else { return }
   let cols = if cols > 0 { cols } else { 1 }
   let rows = if rows > 0 { rows } else { 1 }
-  let was_bottom = t.vp_top >= fake_active_top(t)
+  // (the viewport is the main screen's, under the other screen too)
+  let was_bottom = t.vp_top >= t.grid.length() - t.rows
   let resize_row = fn(r : Array[FakeCell]) -> Array[FakeCell] {
     if r.length() == cols {
       r
@@ -758,6 +812,10 @@ fn FakeHost::tm_resize(_ : FakeHost, id : Int, cols : Int, rows : Int, _cw : Int
       let next : Array[FakeCell] = Array::with_capacity(cols)
       for k in 0..<cols {
         next.push(r[k])
+      }
+      // (a wide one cut in two goes whole)
+      if next[cols - 1].width == 2 {
+        next[cols - 1] = fake_blank_cell
       }
       next
     } else {
@@ -769,22 +827,52 @@ fn FakeHost::tm_resize(_ : FakeHost, id : Int, cols : Int, rows : Int, _cw : Int
     }
   }
   t.grid = collections::arr_map(t.grid, resize_row)
-  while t.grid.length() < rows {
-    t.grid.push(fake_make_row(cols))
-    t.row_wrapped.push(false)
+  let held = match t.sel {
+    Some(raw_sel) => fake_norm_sel(raw_sel).1.1
+    None => -1
   }
-  t.alt_grid = collections::arr_makei(rows, fn(i) {
-    if i < t.alt_grid.length() { resize_row(t.alt_grid[i]) } else { fake_make_row(cols) }
-  })
+  // (a cursor whose line scrolled off goes to the screen's top left)
+  if t.alt_screen {
+    match fake_fit_rows(t.grid, t.row_wrapped, t.saved_cy, -1, t.rows, rows, cols) {
+      Some(cy) => t.saved_cy = cy
+      None => {
+        t.saved_cx = 0
+        t.saved_cy = 0
+      }
+    }
+    t.alt_grid = collections::arr_map(t.alt_grid, resize_row)
+    match fake_fit_rows(t.alt_grid, Array::make(t.rows, false), t.cy, held, t.rows, rows, cols) {
+      Some(cy) => t.cy = cy
+      None => {
+        t.cx = 0
+        t.cy = 0
+      }
+    }
+    // (it keeps nothing that scrolls off)
+    let gone = t.alt_grid.length() - rows
+    for _ in 0..<gone {
+      collections::arr_remove(t.alt_grid, 0)
+    }
+    fake_sel_up(t, gone)
+  } else {
+    match fake_fit_rows(t.grid, t.row_wrapped, t.cy, held, t.rows, rows, cols) {
+      Some(cy) => t.cy = cy
+      None => {
+        t.cx = 0
+        t.cy = 0
+      }
+    }
+  }
   t.cols = cols
   t.rows = rows
-  t.cx = collections::int_clamp(t.cx, min=0, max=cols - 1)
-  t.cy = collections::int_clamp(t.cy, min=0, max=rows - 1)
-  if was_bottom {
-    t.vp_top = fake_active_top(t)
-  } else {
-    t.vp_top = collections::int_clamp(t.vp_top, min=0, max=fake_active_top(t))
-  }
+  let in_cols = fn(x : Int) -> Int { collections::int_clamp(x, min=0, max=cols - 1) }
+  t.cx = in_cols(t.cx)
+  t.saved_cx = in_cols(t.saved_cx)
+  t.sel = collections::opt_map(t.sel, fn(sel) { ((in_cols(sel.0.0), sel.0.1), (in_cols(sel.1.0), sel.1.1)) })
+  t.drag_anchor = collections::opt_map(t.drag_anchor, fn(at) { (in_cols(at.0), at.1) })
+  let bottom = t.grid.length() - rows
+  t.vp_top = if was_bottom { bottom } else { collections::int_clamp(t.vp_top, min=0, max=bottom) }
+  fake_cap_history(t)
   t.dirty_all = true
 }
 
@@ -833,7 +921,7 @@ fn fake_is_word_char(s : String) -> Bool {
 fn FakeHost::tm_select(_ : FakeHost, id : Int, kind : Int, x0 : Int, y0 : Int, x1 : Int, y1 : Int) -> Int {
   guard fake_terminals.get(id) is Some(t) else { return 0 }
   let g = fake_active_grid(t)
-  let top = if t.alt_screen { 0 } else { t.vp_top }
+  let top = fake_shown_top(t)
   match kind {
     0 => {
       if t.sel is Some(_) {
@@ -960,7 +1048,7 @@ fn FakeHost::tm_text(_ : FakeHost, id : Int, sel_only : Int) -> String {
     }
     return out.to_string()
   }
-  let top = if t.alt_screen { 0 } else { t.vp_top }
+  let top = fake_shown_top(t)
   let lines : Array[String] = []
   for r in 0..<t.rows {
     if top + r < g.length() {
@@ -1032,7 +1120,7 @@ fn FakeHost::tm_mouse(_ : FakeHost, id : Int, action : Int, button : Int, mods :
 fn FakeHost::tm_frame(_ : FakeHost, id : Int, flags : Int) -> Bytes {
   guard fake_terminals.get(id) is Some(t) else { return collections::bytes_make(0, 0.to_byte()) }
   let g = fake_active_grid(t)
-  let top = if t.alt_screen { 0 } else { t.vp_top }
+  let top = fake_shown_top(t)
   let force_full = (flags & 1) != 0 || t.dirty_all
   let dirty = if force_full { 2 } else if !t.dirty_rows.is_empty() { 1 } else { 0 }
 
