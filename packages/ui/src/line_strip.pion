@@ -1,0 +1,341 @@
+// A line of several pieces drawn so that no pixel of it is blended twice: each piece a quad cut where it meets the next,
+// the outside of a sharp turn and the line's two ends rounded by fans of quads (Ctx::emit_quad, kind 18). No two of
+// them lie over each other, so a translucent line needs no picture of itself, made anew at each change of it.
+
+///|
+/// How far, in pixels, a turn's outside or a round end may be from round.
+let strip_flat : Double = 0.08
+
+///|
+/// How much of a pixel a turn's corner may cover past round, left square.
+let strip_corner : Double = 0.15
+
+///|
+/// The quads of a line, each by its corners (x, y), clockwise, and which of its sides are the line's own edge.
+struct LineStrip {
+  quads : Array[Double]
+}
+
+///|
+/// Numbers a quad of a LineStrip takes.
+let strip_quad : Int = 9
+
+///|
+fn LineStrip::push(self : LineStrip, x0 : Double, y0 : Double, x1 : Double, y1 : Double, x2 : Double, y2 : Double, x3 : Double, y3 : Double, sides : Double) -> Unit {
+  let q = self.quads
+  q.push(x0)
+  q.push(y0)
+  q.push(x1)
+  q.push(y1)
+  q.push(x2)
+  q.push(y2)
+  q.push(x3)
+  q.push(y3)
+  q.push(sides)
+}
+
+///|
+/// The corners (x, y) of an arc about the origin, clockwise by `turn` from (`ax`, `ay`), in `n` chords: its two ends on
+/// the arc, the others as far past it as the middles of the chords are within.
+fn strip_arc(ax : Double, ay : Double, turn : Double, n : Int) -> Array[Double] {
+  let by = turn / n.to_double()
+  let c = dmath::cos(by)
+  let s = dmath::sin(by)
+  let past = 1.0 + by * by / 16.0
+  let mut px = ax
+  let mut py = ay
+  let out = [ax, ay]
+  for i in 1..<(n + 1) {
+    let x = px * c - py * s
+    py = px * s + py * c
+    px = x
+    let k = if i == n { 1.0 } else { past }
+    out.push(px * k)
+    out.push(py * k)
+  }
+  out
+}
+
+///|
+/// The fewest chords an arc of `turn` takes to be within strip_flat of round.
+fn strip_chords(turn : Double, r_px : Double) -> Int {
+  // (a chord of angle `a` is r a² / 8 within its arc; half of it is given to its ends)
+  let step = (16.0 * strip_flat / dmax(r_px, strip_flat)).sqrt()
+  imax(1, (turn / step).ceil().to_int())
+}
+
+///|
+/// The outside of a turn about (`x`, `y`), from (`ax`, `ay`) from there on, clockwise by `turn`, seen from (`ix`, `iy`).
+fn LineStrip::fan(self : LineStrip, ix : Double, iy : Double, x : Double, y : Double, ax : Double, ay : Double, turn : Double, r_px : Double) -> Unit {
+  // (two chords a quad)
+  let n = (strip_chords(turn, r_px) + 1) / 2 * 2
+  let p = strip_arc(ax, ay, turn, n)
+  for i in 0..<(n / 2) {
+    let k = 4 * i
+    self.push(ix, iy, x + p[k], y + p[k + 1], x + p[k + 2], y + p[k + 3], x + p[k + 4], y + p[k + 5], 6.0)
+  }
+}
+
+///|
+/// The half disc about (`x`, `y`) clockwise from (`ax`, `ay`) from there on, in slices along its straight side.
+fn LineStrip::cap(self : LineStrip, x : Double, y : Double, ax : Double, ay : Double, r_px : Double) -> Unit {
+  // (each slice takes a chord at either side, the last one the chord between too)
+  let n = imax(3, strip_chords(3.141592653589793, r_px) / 2 * 2 + 1)
+  let p = strip_arc(ax, ay, 3.141592653589793, n)
+  let m = (n - 1) / 2
+  for i in 0..<m {
+    let a = 2 * i
+    let b = 2 * (n - i)
+    self.push(x + p[a], y + p[a + 1], x + p[a + 2], y + p[a + 3], x + p[b - 2], y + p[b - 1], x + p[b], y + p[b + 1], if i + 1 == m { 7.0 } else { 5.0 })
+  }
+}
+
+///|
+/// The line through `run` (x, y in turn), `hw` to either side of it, `sc` pixels a point, its ends round; or None where
+/// it cannot be cut so: it lies over itself, turns back on itself, or a piece is too short for its turns.
+fn line_strip(run : Array[Double], hw : Double, sc : Double) -> Option[LineStrip] {
+  // (a point on the one before it, to a hundredth of a pixel, is none)
+  let least = 0.01 / sc
+  let xs : Array[Double] = []
+  let ys : Array[Double] = []
+  for i in 0..<(run.length() / 2) {
+    let x = run[2 * i]
+    let y = run[2 * i + 1]
+    let n = xs.length()
+    if n == 0 || (x - xs[n - 1]).abs() > least || (y - ys[n - 1]).abs() > least {
+      xs.push(x)
+      ys.push(y)
+    }
+  }
+  let mut n = xs.length()
+  if n < 2 { return Option::None }
+  let closed = n > 3 && (xs[0] - xs[n - 1]).abs() <= least && (ys[0] - ys[n - 1]).abs() <= least
+  if closed { n -= 1 }
+  // (a piece from each point to the next; closed, the last to the first)
+  let pieces = if closed { n } else { n - 1 }
+  let ux : Array[Double] = []
+  let uy : Array[Double] = []
+  let long : Array[Double] = []
+  // (whether each piece goes on to the right, to the left, down, up: a line that keeps to one never comes back over itself)
+  let mut ways = 15
+  let mut apart = false
+  for i in 0..<pieces {
+    let j = if i + 1 == n { 0 } else { i + 1 }
+    let dx = xs[j] - xs[i]
+    let dy = ys[j] - ys[i]
+    let d = (dx * dx + dy * dy).sqrt()
+    ux.push(dx / d)
+    uy.push(dy / d)
+    long.push(d)
+    let way = (if dx > 0.0 { 1 } else if dx < 0.0 { 2 } else { 0 }) + (if dy > 0.0 { 4 } else if dy < 0.0 { 8 } else { 0 })
+    ways = ways & way
+    if ways == 0 { apart = true }
+  }
+  let r_px = hw * sc
+  let out = LineStrip::{ quads: [] }
+  // where the piece begins: its left and right corners, and how much of its left and right sides the turn there took
+  let mut lx = 0.0
+  let mut ly = 0.0
+  let mut rx = 0.0
+  let mut ry = 0.0
+  let mut l_off = 0.0
+  let mut r_off = 0.0
+  let mut last_l = 0.0
+  let mut last_r = 0.0
+  // (closed: the turn into the first piece is worked out first, then again as the last piece's end)
+  let turns = if closed { pieces + 1 } else { pieces - 1 }
+  if !closed {
+    let nx = uy[0] * hw
+    let ny = -ux[0] * hw
+    lx = xs[0] + nx
+    ly = ys[0] + ny
+    rx = xs[0] - nx
+    ry = ys[0] - ny
+    out.cap(xs[0], ys[0], -nx, -ny, r_px)
+  }
+  for t in 0..<turns {
+    // (the turn at the end of piece `a`, into `b`)
+    let a = if closed { if t == 0 { pieces - 1 } else { t - 1 } } else { t }
+    let b = if a + 1 == pieces { 0 } else { a + 1 }
+    let draws = !closed || t > 0
+    let vx = xs[b]
+    let vy = ys[b]
+    let cross = ux[a] * uy[b] - uy[a] * ux[b]
+    let one = 1.0 + ux[a] * ux[b] + uy[a] * uy[b]
+    // (all but straight back)
+    if one < 1.0e-3 { return Option::None }
+    let took = hw * cross / one
+    // (where the two pieces' sides meet, to either side of the point)
+    let mx = (uy[a] + uy[b]) * hw / one
+    let my = -(ux[a] + ux[b]) * hw / one
+    // (left square, the corner is past round by about hw² tan³ / 3)
+    let tan = took.abs() / hw
+    let round = r_px * r_px * tan * tan * tan > 3.0 * strip_corner
+    // the corners the piece ends with, and the next begins with
+    let mut elx = vx + mx
+    let mut ely = vy + my
+    let mut erx = vx - mx
+    let mut ery = vy - my
+    let mut blx = elx
+    let mut bly = ely
+    let mut brx = erx
+    let mut bry = ery
+    if round {
+      if took > 0.0 {
+        elx = vx + uy[a] * hw
+        ely = vy - ux[a] * hw
+        blx = vx + uy[b] * hw
+        bly = vy - ux[b] * hw
+      } else {
+        erx = vx - uy[a] * hw
+        ery = vy + ux[a] * hw
+        brx = vx - uy[b] * hw
+        bry = vy + ux[b] * hw
+      }
+    }
+    let tl = if took < 0.0 { -took } else { 0.0 }
+    let tr = if took > 0.0 { took } else { 0.0 }
+    if draws {
+      // (what is left of each side goes on the way the piece goes)
+      if l_off + tl > long[a] - least || r_off + tr > long[a] - least { return Option::None }
+      out.push(lx, ly, elx, ely, erx, ery, rx, ry, 5.0)
+      if round {
+        let turn = 2.0 * dmath::atan2(took.abs(), hw)
+        if took > 0.0 {
+          out.fan(erx, ery, vx, vy, elx - vx, ely - vy, turn, r_px)
+        } else {
+          out.fan(elx, ely, vx, vy, brx - vx, bry - vy, turn, r_px)
+        }
+      }
+    }
+    lx = blx
+    ly = bly
+    rx = brx
+    ry = bry
+    l_off = tl
+    r_off = tr
+    last_l = tl
+    last_r = tr
+  }
+  if !closed {
+    let k = pieces - 1
+    if last_l > long[k] - least || last_r > long[k] - least { return Option::None }
+    let nx = uy[k] * hw
+    let ny = -ux[k] * hw
+    let vx = xs[n - 1]
+    let vy = ys[n - 1]
+    out.push(lx, ly, vx + nx, vy + ny, vx - nx, vy - ny, rx, ry, 5.0)
+    out.cap(vx, vy, nx, ny, r_px)
+  }
+  if apart && strip_overlaps(out.quads, 0.02 / sc) { return Option::None }
+  Some(out)
+}
+
+///|
+/// Whether two of `quads` lie over each other by more than `slack`; true too where telling would take long.
+fn strip_overlaps(quads : Array[Double], slack : Double) -> Bool {
+  let n = quads.length() / strip_quad
+  // (each by its box, in cells a few quads wide)
+  let x0 : Array[Double] = []
+  let y0 : Array[Double] = []
+  let x1 : Array[Double] = []
+  let y1 : Array[Double] = []
+  let mut left = 1.0e30
+  let mut top = 1.0e30
+  let mut right = -1.0e30
+  let mut bottom = -1.0e30
+  let mut sides = 0.0
+  for i in 0..<n {
+    let q = i * strip_quad
+    let a = dmin(dmin(quads[q], quads[q + 2]), dmin(quads[q + 4], quads[q + 6]))
+    let b = dmin(dmin(quads[q + 1], quads[q + 3]), dmin(quads[q + 5], quads[q + 7]))
+    let c = dmax(dmax(quads[q], quads[q + 2]), dmax(quads[q + 4], quads[q + 6]))
+    let d = dmax(dmax(quads[q + 1], quads[q + 3]), dmax(quads[q + 5], quads[q + 7]))
+    x0.push(a)
+    y0.push(b)
+    x1.push(c)
+    y1.push(d)
+    left = dmin(left, a)
+    top = dmin(top, b)
+    right = dmax(right, c)
+    bottom = dmax(bottom, d)
+    sides += c - a + d - b
+  }
+  let cell = dmax(sides / n.to_double(), dmax(right - left, bottom - top) / 128.0)
+  let across = ((right - left) / cell).floor().to_int() + 1
+  let down = ((bottom - top) / cell).floor().to_int() + 1
+  let first : FixedArray[Int] = FixedArray::make(across * down, -1)
+  let next : Array[Int] = []
+  let held : Array[Int] = []
+  let mut left_to_tell = 64 * n + 1024
+  for i in 0..<n {
+    let cx0 = ((x0[i] - left) / cell).floor().to_int()
+    let cx1 = ((x1[i] - left) / cell).floor().to_int()
+    let cy0 = ((y0[i] - top) / cell).floor().to_int()
+    let cy1 = ((y1[i] - top) / cell).floor().to_int()
+    for cy in cy0..<(cy1 + 1) {
+      for cx in cx0..<(cx1 + 1) {
+        let at = cy * across + cx
+        let mut e = first[at]
+        while e >= 0 {
+          left_to_tell -= 1
+          if left_to_tell < 0 { return true }
+          let j = held[e]
+          if x0[i] < x1[j] - slack && x0[j] < x1[i] - slack && y0[i] < y1[j] - slack && y0[j] < y1[i] - slack &&
+          !quads_apart(quads, i * strip_quad, j * strip_quad, slack) && !quads_apart(quads, j * strip_quad, i * strip_quad, slack) {
+            return true
+          }
+          e = next[e]
+        }
+        next.push(first[at])
+        held.push(i)
+        first[at] = held.length() - 1
+      }
+    }
+  }
+  false
+}
+
+///|
+/// Whether a side of the quad at `a` has all of the one at `b` past it, but for `slack`.
+fn quads_apart(quads : Array[Double], a : Int, b : Int, slack : Double) -> Bool {
+  for i in 0..<4 {
+    let j = (i + 1) % 4
+    let px = quads[a + 2 * i]
+    let py = quads[a + 2 * i + 1]
+    let ex = quads[a + 2 * j] - px
+    let ey = quads[a + 2 * j + 1] - py
+    let len = (ex * ex + ey * ey).sqrt()
+    if len < 1.0e-9 { continue }
+    let mut all = true
+    for k in 0..<4 {
+      if (quads[b + 2 * k] - px) * ey - (quads[b + 2 * k + 1] - py) * ex < -slack * len {
+        all = false
+        break
+      }
+    }
+    if all { return true }
+  }
+  false
+}
+
+///|
+/// The line through `run`, moved by (`ox`, `oy`), drawn so that no pixel of it is blended twice; false, and nothing
+/// drawn, where it cannot be cut into quads (line_strip).
+fn Ctx::emit_line_strip(self : Ctx, ox : Double, oy : Double, run : Array[Double], hw : Double, color : Int64, alpha : Double) -> Bool {
+  match line_strip(run, hw, self.scale) {
+    Some(strip) => {
+      // (a pixel whose middle is on the side two quads share is drawn by both: a line's points are often on whole and
+      // half pixels, so all of it is moved by less than a fiftieth of one)
+      let ox = ox + 0.0173 / self.scale
+      let oy = oy + 0.0119 / self.scale
+      let q = strip.quads
+      for i in 0..<(q.length() / strip_quad) {
+        let k = i * strip_quad
+        self.emit_quad(ox + q[k], oy + q[k + 1], ox + q[k + 2], oy + q[k + 3], ox + q[k + 4], oy + q[k + 5], ox + q[k + 6], oy + q[k + 7], q[k + 8].to_int(), color, alpha)
+      }
+      true
+    }
+    Option::None => false
+  }
+}
