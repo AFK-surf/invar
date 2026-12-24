@@ -40,6 +40,7 @@
 #include "egl_age.h"
 #include "gpu_tier.h"
 #include "layer_op_queue.h"
+#include "android_glsync_job.h"
 #include "android_corners.h"
 #include "android_sp_present.h"
 #include "locale_parse.h"
@@ -384,6 +385,8 @@ static int nimgs, img_cap;
 // it was freed (its texture let go as it comes, if after)
 static GLuint *img_texs;
 static int *img_mips;
+static int *img_w;
+static int *img_h;
 static uint8_t *img_gone;
 static int img_tex_cap;
 
@@ -412,18 +415,27 @@ static int img_texs_hold(int id) {
     cap *= 2;
   }
   // (never wrapped round where size_t is 32 bits)
-  if ((size_t)cap > SIZE_MAX / sizeof *img_texs || (size_t)cap > SIZE_MAX / sizeof *img_mips) return 0;
+  if ((size_t)cap > SIZE_MAX / sizeof *img_texs || (size_t)cap > SIZE_MAX / sizeof *img_mips ||
+      (size_t)cap > SIZE_MAX / sizeof *img_w || (size_t)cap > SIZE_MAX / sizeof *img_h) return 0;
   GLuint *texs = realloc(img_texs, (size_t)cap * sizeof *img_texs);
   if (!texs) return 0;
   img_texs = texs;
   int *mips = realloc(img_mips, (size_t)cap * sizeof *img_mips);
   if (!mips) return 0;
   img_mips = mips;
+  int *ws = realloc(img_w, (size_t)cap * sizeof *img_w);
+  if (!ws) return 0;
+  img_w = ws;
+  int *hs = realloc(img_h, (size_t)cap * sizeof *img_h);
+  if (!hs) return 0;
+  img_h = hs;
   uint8_t *gone = realloc(img_gone, (size_t)cap);
   if (!gone) return 0;
   img_gone = gone;
   memset(img_texs + img_tex_cap, 0, (size_t)(cap - img_tex_cap) * sizeof *img_texs);
   memset(img_mips + img_tex_cap, 0, (size_t)(cap - img_tex_cap) * sizeof *img_mips);
+  memset(img_w + img_tex_cap, 0, (size_t)(cap - img_tex_cap) * sizeof *img_w);
+  memset(img_h + img_tex_cap, 0, (size_t)(cap - img_tex_cap) * sizeof *img_h);
   memset(img_gone + img_tex_cap, 0, (size_t)(cap - img_tex_cap));
   img_tex_cap = cap;
   return 1;
@@ -506,6 +518,8 @@ static int images_lost(JNIEnv *env) {
   if (img_tex_cap) {
     memset(img_texs, 0, (size_t)img_tex_cap * sizeof *img_texs);
     memset(img_mips, 0, (size_t)img_tex_cap * sizeof *img_mips);
+    memset(img_w, 0, (size_t)img_tex_cap * sizeof *img_w);
+    memset(img_h, 0, (size_t)img_tex_cap * sizeof *img_h);
   }
   img_context++;
   white_tex = 0;
@@ -555,11 +569,20 @@ static int image_new(void) {
 static int image_mips(int id) {
   return (id > 0 && id <= MB_STREAM_TEX && id < img_tex_cap && img_texs[id] && img_mips[id] > 0) ? img_mips[id] : 1;
 }
+static int image_gl_dims(int id, int *w, int *h) {
+  if (id <= 0 || id >= img_tex_cap || !img_texs[id] || img_w[id] <= 0 || img_h[id] <= 0) return 0;
+  *w = img_w[id];
+  *h = img_h[id];
+  return 1;
+}
 
+static _Thread_local int gl_sync_last_started;
 static int32_t gl_sync(int kind, int id, const void *in, int32_t count, double r, double g, double b, double scale,
                        int32_t x, int32_t y, int32_t w, int32_t h, void *out);
 void mb_images_upload(void);
 #define MB_GL3D_IMAGES 1
+#define MB_GL3D_IMAGE_DIMS image_gl_dims
+#define MB_GL3D_LAST_STARTED() (gl_sync_last_started)
 #include "gles_render.h"
 // (frame_mail.h's, below: whether the surface shows the frame kept whole, told as it is drawn, made or sized anew)
 static void fm_shown(int ok);
@@ -1419,18 +1442,11 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_redraw(JNIEnv *env, jclass c, jint 
   fm_shown(!encode_missing);
 }
 
-// What the app's thread asks of the GL context and waits for (a read back), done there (Native.glSync, from
-// MBView.glSync: the frame pending taken first, as the one presented last) or here with both on one thread.
-static struct {
-  int kind, id;
-  const void *in;
-  int32_t count, x, y, w, h;
-  double r, g, b, scale;
-  void *out;
-  int32_t result;
-} sync_ask;
+// What the app's thread asks of the GL context and waits for (a read back or query), done there (Native.glSyncJob,
+// from MBView.glSyncJob: the frame pending taken first, as the one presented last) with owned per-call input/output
+// buffers so an aborted or timed-out waiter never aliases the GL thread, or inline with both on one thread.
 static jclass mbview_cls;
-static jmethodID m_gl_sync;
+static jmethodID m_gl_sync_job;
 static int32_t image_pixels_gl(int32_t id, int w, int h, moonbit_bytes_t out);
 
 typedef struct {
@@ -1449,82 +1465,331 @@ typedef struct {
 
 void mb_images_upload(void);
 
-static int32_t gl_sync_run(void) {
-  switch (sync_ask.kind) {
-    case 12: return gl3d_run((const GL3DRequest *)sync_ask.in);
-    case 1: return gles_drawn_pixels(sync_ask.x, sync_ask.y, sync_ask.w, sync_ask.h, sync_ask.out);
+typedef struct {
+  GL3DRequest req;
+  int32_t *ids_copy;
+  uint8_t *data_copy;
+} MBGl3dOwnedReq;
+
+static void gl3d_owned_req_free(void *ptr) {
+  MBGl3dOwnedReq *o = (MBGl3dOwnedReq *)ptr;
+  if (!o) return;
+  free(o->ids_copy);
+  free(o->data_copy);
+  free(o);
+}
+
+static MBGl3dOwnedReq *gl3d_owned_req_clone(const GL3DRequest *src, size_t *out_len) {
+  *out_len = 0;
+  if (!src) return NULL;
+  MBGl3dOwnedReq *o = (MBGl3dOwnedReq *)calloc(1, sizeof *o);
+  if (!o) return NULL;
+  o->req = *src;
+  o->req.ids = NULL;
+  o->req.data = NULL;
+  o->req.out = NULL;
+  switch (src->op) {
+    case G3_NAME:
+      if (src->w > 0 && src->out) *out_len = (size_t)src->w;
+      break;
+    case G3_MEMORY:
+      if (src->out) *out_len = sizeof(uint64_t);
+      break;
+    case G3_COUNTS:
+      if (src->out) *out_len = 5u * sizeof(int32_t);
+      break;
+    case G3_BUFFER:
+    case G3_UPDATE:
+    case G3_TEXTURE:
+    case G3_PIPE:
+    case G3_PASS:
+      if (src->len < 0 || (src->len > 0 && (uint64_t)src->len > SIZE_MAX)) goto fail;
+      if (src->len > 0 && src->data) {
+        o->data_copy = (uint8_t *)mb_glsync_memdup(src->data, (size_t)src->len);
+        if (!o->data_copy) goto fail;
+        o->req.data = o->data_copy;
+      }
+      break;
+    case G3_BATCH:
+      if (src->w < 0 || src->len < 0 || (src->len > 0 && (uint64_t)src->len > SIZE_MAX)) goto fail;
+      if (src->w > 0 && (size_t)src->w > SIZE_MAX / sizeof(int32_t)) goto fail;
+      if (src->w > 0 && src->ids) {
+        o->ids_copy = (int32_t *)mb_glsync_memdup(src->ids, (size_t)src->w * sizeof(int32_t));
+        if (!o->ids_copy) goto fail;
+        o->req.ids = o->ids_copy;
+      }
+      if (src->len > 0 && src->data) {
+        o->data_copy = (uint8_t *)mb_glsync_memdup(src->data, (size_t)src->len);
+        if (!o->data_copy) goto fail;
+        o->req.data = o->data_copy;
+      }
+      break;
+    default:
+      break;
+  }
+  return o;
+fail:
+  gl3d_owned_req_free(o);
+  return NULL;
+}
+
+static int32_t gl_sync_run_args(int kind, int id, const void *in, int32_t count,
+                                int32_t w, int32_t h, int32_t x, int32_t y,
+                                double r, double g, double b, double scale, void *out) {
+  switch (kind) {
+    case 12: return gl3d_run((const GL3DRequest *)in);
+    case 1: return gles_drawn_pixels(x, y, w, h, out);
     case 2: {
-      // The picture can place glyphs at its own scale before the app hands this frame to GL.
-      JNIEnv *env = env_();
-      (*env)->CallStaticVoidMethod(env, text_cls, m_flush);
-      return gles_pixels_of(sync_ask.in, sync_ask.count, sync_ask.r, sync_ask.g, sync_ask.b, sync_ask.scale, sync_ask.w,
-                            sync_ask.h, sync_ask.out);
+      // Only inline one-thread mode calls MBText.flush() here; two-thread mode snapshots and
+      // clears MBText.placed on the app thread before enqueuing so GL never races it.
+      if (one_thread) {
+        JNIEnv *env = env_();
+        (*env)->CallStaticVoidMethod(env, text_cls, m_flush);
+      }
+      return gles_pixels_of(in, count, r, g, b, scale, w, h, out);
     }
-    case 3: return image_pixels_gl(sync_ask.id, sync_ask.w, sync_ask.h, sync_ask.out);
+    case 3: return image_pixels_gl(id, w, h, out);
     case 6:
-      return gl_shader_create(sync_ask.id, (const char *)sync_ask.in);
+      return gl_shader_create(id, (const char *)in);
     case 7:
-      gl_shader_destroy(sync_ask.id);
+      gl_shader_destroy(id);
       return 1;
     case 8: {
-      const MBShaderRunArgs *a = (const MBShaderRunArgs *)sync_ask.in;
+      const MBShaderRunArgs *a = (const MBShaderRunArgs *)in;
       if (!a) return 0;
       if (a->n_tex > 0) mb_images_upload();
-      return gl_shader_run(sync_ask.id, a->target_layer_id, a->pw, a->ph, a->uniforms, a->n_uniforms, a->tex_ids,
+      return gl_shader_run(id, a->target_layer_id, a->pw, a->ph, a->uniforms, a->n_uniforms, a->tex_ids,
                            a->n_tex, a->flags);
     }
     case 9:
-      return gl_layer_read_rgba(sync_ask.id, (uint8_t *)sync_ask.out, sync_ask.count);
+      return gl_layer_read_rgba(id, (uint8_t *)out, count);
     case 11:
-      return gl_layer_upload_rgba(sync_ask.id, sync_ask.w, sync_ask.h, (const uint8_t *)sync_ask.in, sync_ask.count);
+      return gl_layer_upload_rgba(id, w, h, (const uint8_t *)in, count);
     case 10: {
-      const MBMeshDrawArgs *a = (const MBMeshDrawArgs *)sync_ask.in;
+      const MBMeshDrawArgs *a = (const MBMeshDrawArgs *)in;
       if (!a) return 0;
       if (a->n_cmds > 0) mb_images_upload();
-      return gl_mesh_draw_batch(sync_ask.id, a->pw, a->ph, a->clear, a->verts, a->n_verts,
+      return gl_mesh_draw_batch(id, a->pw, a->ph, a->clear, a->verts, a->n_verts,
                                 a->indices, a->n_indices, a->cmds, a->n_cmds);
     }
   }
   return 0;
 }
 
-JNIEXPORT void JNICALL Java_dev_invar_Native_glSync(JNIEnv *env, jclass c) {
-  surface_forget();
-  drain_layer_ops_up_to(env, UINT64_MAX, 1);
-  sync_ask.result = gl_sync_run();
+static int32_t gl_sync_run_job(MBGlSyncJob *j) {
+  switch (j->kind) {
+    case 12: {
+      MBGl3dOwnedReq *o = (MBGl3dOwnedReq *)j->owned_in;
+      if (!o) return 0;
+      o->req.out = j->owned_out;
+      return gl3d_run(&o->req);
+    }
+    case 8: {
+      const MBGlSyncShaderArgs *a = (const MBGlSyncShaderArgs *)j->owned_in;
+      if (!a) return 0;
+      if (a->n_tex > 0) mb_images_upload();
+      return gl_shader_run(j->id, a->target_layer_id, a->pw, a->ph, a->uniforms, a->n_uniforms, a->tex_ids,
+                           a->n_tex, a->flags);
+    }
+    case 10: {
+      const MBGlSyncMeshArgs *a = (const MBGlSyncMeshArgs *)j->owned_in;
+      if (!a) return 0;
+      if (a->n_cmds > 0) mb_images_upload();
+      return gl_mesh_draw_batch(j->id, a->pw, a->ph, a->clear, a->verts, a->n_verts,
+                                a->indices, a->n_indices, a->cmds, a->n_cmds);
+    }
+    default:
+      return gl_sync_run_args(j->kind, j->id, j->owned_in, j->count, j->w, j->h, j->x, j->y,
+                              j->r, j->g, j->b, j->scale, j->owned_out);
+  }
+}
+
+static MBGlSyncJob *gl_sync_build_job(int kind, int id, const void *in, int32_t count, double r, double g, double b,
+                                      double scale, int32_t x, int32_t y, int32_t w, int32_t h, const void *caller_out) {
+  void *owned_in = NULL;
+  void (*free_in)(void *) = NULL;
+  size_t out_len = 0;
+  switch (kind) {
+    case 1:
+    case 3:
+      if (!caller_out || w <= 0 || h <= 0 || (size_t)w > SIZE_MAX / 4u / (size_t)h) return NULL;
+      out_len = (size_t)w * (size_t)h * 4u;
+      break;
+    case 2:
+      if (!caller_out || count <= 0 || !in || w <= 0 || h <= 0 ||
+          (size_t)count > SIZE_MAX / ((size_t)MB_INST * sizeof(float)) ||
+          (size_t)w > SIZE_MAX / 4u / (size_t)h) return NULL;
+      owned_in = mb_glsync_memdup(in, (size_t)count * (size_t)MB_INST * sizeof(float));
+      if (!owned_in) return NULL;
+      free_in = free;
+      out_len = (size_t)w * (size_t)h * 4u;
+      break;
+    case 6:
+      if (!in) return NULL;
+      owned_in = mb_glsync_strdup((const char *)in);
+      if (!owned_in) return NULL;
+      free_in = free;
+      break;
+    case 7:
+      break;
+    case 8: {
+      const MBShaderRunArgs *a = (const MBShaderRunArgs *)in;
+      if (!a) return NULL;
+      MBGlSyncShaderArgs *copy = mb_glsync_shader_args_clone(
+          a->target_layer_id, a->pw, a->ph, a->uniforms, a->n_uniforms, a->tex_ids, a->n_tex, a->flags);
+      if (!copy) return NULL;
+      owned_in = copy;
+      free_in = mb_glsync_shader_args_free;
+      break;
+    }
+    case 9:
+      if (!caller_out || count <= 0) return NULL;
+      out_len = (size_t)count;
+      break;
+    case 10: {
+      const MBMeshDrawArgs *a = (const MBMeshDrawArgs *)in;
+      if (!a) return NULL;
+      MBGlSyncMeshArgs *copy = mb_glsync_mesh_args_clone(
+          a->pw, a->ph, a->clear, a->verts, a->n_verts, a->indices, a->n_indices, a->cmds, a->n_cmds);
+      if (!copy) return NULL;
+      owned_in = copy;
+      free_in = mb_glsync_mesh_args_free;
+      break;
+    }
+    case 11:
+      if (count < 0 || (count > 0 && !in)) return NULL;
+      if (count > 0) {
+        owned_in = mb_glsync_memdup(in, (size_t)count);
+        if (!owned_in) return NULL;
+        free_in = free;
+      }
+      break;
+    case 12: {
+      MBGl3dOwnedReq *copy = gl3d_owned_req_clone((const GL3DRequest *)in, &out_len);
+      if (!copy) return NULL;
+      owned_in = copy;
+      free_in = gl3d_owned_req_free;
+      break;
+    }
+    default:
+      return NULL;
+  }
+  return mb_glsync_job_new(kind, id, count, r, g, b, scale, x, y, w, h, owned_in, free_in, out_len);
+}
+
+// Note: layers written by aborted jobs (kinds 8, 10, 11) stay owned by the caller's ShaderTarget /
+// layer_destroy lifecycle (and GPU reset); undo only deletes newly allocated handles from kinds 6 and 12.
+static void gl_sync_undo_job(const MBGlSyncJob *j) {
+  if (!j || !j->result) return;
+  if (j->kind == 6) {
+    gl_shader_destroy(j->id);
+    return;
+  }
+  if (j->kind == 12) {
+    const MBGl3dOwnedReq *o = (const MBGl3dOwnedReq *)j->owned_in;
+    if (!o) return;
+    switch (o->req.op) {
+      case G3_BUFFER: gl3d_drop(G3_DROP_BUFFER, o->req.id); break;
+      case G3_TEXTURE: gl3d_drop(G3_DROP_TEXTURE, o->req.id); break;
+      case G3_SAMPLER: gl3d_drop(G3_DROP_SAMPLER, o->req.id); break;
+      case G3_PIPE: gl3d_drop(G3_DROP_PIPE, o->req.id); break;
+      case G3_BATCH:
+        if (o->ids_copy && o->req.w > 0) {
+          for (int i = 0; i < o->req.w; ++i) {
+            if (o->ids_copy[i] > 0) gl3d_drop(G3_DROP_PIPE, o->ids_copy[i]);
+          }
+        }
+        break;
+      default: break;
+    }
+  }
+}
+
+static void gl_sync_copy_out(const MBGlSyncJob *j, void *caller_out) {
+  if (j->kind == 9) {
+    mb_glsync_job_copy_out(j, caller_out, 1, 0);
+    return;
+  }
+  if (j->kind == 12) {
+    const MBGl3dOwnedReq *o = (const MBGl3dOwnedReq *)j->owned_in;
+    if (!o || !j->result) return;
+    if (o->req.op == G3_NAME) {
+      mb_glsync_job_copy_out(j, caller_out, 1, 1);
+    } else if (o->req.op == G3_MEMORY || o->req.op == G3_COUNTS) {
+      mb_glsync_job_copy_out(j, caller_out, 0, 0);
+    }
+    return;
+  }
+  mb_glsync_job_copy_out(j, caller_out, 0, 0);
+}
+
+JNIEXPORT void JNICALL Java_dev_invar_Native_glSyncRun(JNIEnv *env, jclass c, jlong job_ptr) {
+  (void)c;
+  MBGlSyncJob *j = (MBGlSyncJob *)(intptr_t)job_ptr;
+  if (!j) return;
+  if (!mb_glsync_job_cancelled(j)) {
+    surface_forget();
+    // Never call MBText.flush() from the GL thread; MBView.glSyncJob queued glyphs via glyphsOnly.
+    drain_layer_ops_up_to(env, UINT64_MAX, 0);
+    // Single CAS PENDING -> STARTED: cannot race with gl_sync's PENDING -> CANCELLED.
+    if (mb_glsync_job_try_start(j)) {
+      j->result = gl_sync_run_job(j);
+    }
+  }
+}
+
+JNIEXPORT void JNICALL Java_dev_invar_Native_glSyncFinish(JNIEnv *env, jclass c, jlong job_ptr, jboolean undo) {
+  (void)env;
+  (void)c;
+  MBGlSyncJob *j = (MBGlSyncJob *)(intptr_t)job_ptr;
+  if (!j) return;
+  if (undo && j->result) {
+    gl_sync_undo_job(j);
+  }
+  mb_glsync_job_release(j);
 }
 
 static int32_t gl_sync(int kind, int id, const void *in, int32_t count, double r, double g, double b, double scale,
                        int32_t x, int32_t y, int32_t w, int32_t h, void *out) {
-  sync_ask.kind = kind;
-  sync_ask.id = id;
-  sync_ask.in = in;
-  sync_ask.count = count;
-  sync_ask.r = r;
-  sync_ask.g = g;
-  sync_ask.b = b;
-  sync_ask.scale = scale;
-  sync_ask.x = x;
-  sync_ask.y = y;
-  sync_ask.w = w;
-  sync_ask.h = h;
-  sync_ask.out = out;
-  sync_ask.result = 0;
   int64_t t0 = android_monotonic_ns();
   int32_t res = 0;
+  gl_sync_last_started = 0;
   if (one_thread) {
-    res = gl_sync_run();
+    gl_sync_last_started = 1;
+    res = gl_sync_run_args(kind, id, in, count, w, h, x, y, r, g, b, scale, out);
   } else {
+    MBGlSyncJob *job = gl_sync_build_job(kind, id, in, count, r, g, b, scale, x, y, w, h, out);
+    if (!job) return 0;
     JNIEnv *env = env_();
     if (!mbview_cls) {
       jclass v = (*env)->FindClass(env, "dev/invar/MBView");
       mbview_cls = (*env)->NewGlobalRef(env, v);
       (*env)->DeleteLocalRef(env, v);
-      m_gl_sync = (*env)->GetStaticMethodID(env, mbview_cls, "glSync", "()Z");
+      m_gl_sync_job = (*env)->GetStaticMethodID(env, mbview_cls, "glSyncJob", "(J)I");
     }
-    jboolean ran = (*env)->CallStaticBooleanMethod(env, mbview_cls, m_gl_sync);
-    // (no GL thread to do it: the surface gone, its view paused)
-    res = ran ? sync_ask.result : 0;
+    jint status = (*env)->CallStaticIntMethod(env, mbview_cls, m_gl_sync_job, (jlong)(intptr_t)job);
+    if ((*env)->ExceptionCheck(env)) {
+      (*env)->ExceptionClear(env);
+      status = 0;
+    }
+    if (status == 1) {
+      gl_sync_last_started = mb_glsync_job_started(job);
+      res = job->result;
+      gl_sync_copy_out(job, out);
+      mb_glsync_job_release(job);
+    } else if (status == 0) {
+      // Not enqueued (paused/no surface): caller owns both refs.
+      (void)mb_glsync_job_try_cancel(job);
+      mb_glsync_job_release(job);
+      mb_glsync_job_release(job);
+      res = 0;
+    } else {
+      // Aborted or timed out after enqueue: single CAS PENDING -> CANCELLED decides ownership.
+      (void)mb_glsync_job_try_cancel(job);
+      gl_sync_last_started = mb_glsync_job_started(job);
+      mb_glsync_job_release(job);
+      res = 0;
+    }
   }
   int64_t elapsed_ns = android_monotonic_ns() - t0;
   if (elapsed_ns > 4000000LL) {
@@ -1534,15 +1799,15 @@ static int32_t gl_sync(int kind, int id, const void *in, int32_t count, double r
 }
 
 int32_t mb_render_drawn_pixels(int32_t x, int32_t y, int32_t w, int32_t h, moonbit_bytes_t out) {
-  if (w <= 0 || h <= 0 || x < 0 || y < 0) return 0;
-  if ((size_t)Moonbit_array_length(out) < (size_t)w * h * 4) return 0;
+  if (!out || w <= 0 || h <= 0 || x < 0 || y < 0 || (size_t)w > SIZE_MAX / 4u / (size_t)h) return 0;
+  if ((size_t)Moonbit_array_length(out) < (size_t)w * (size_t)h * 4u) return 0;
   return gl_sync(1, 0, NULL, 0, 0, 0, 0, 0, x, y, w, h, out);
 }
 
 int32_t mb_render_pixels_of(const float *inst, int32_t count, double r, double g, double b, double scale, int32_t w,
                             int32_t h, moonbit_bytes_t out) {
-  if (count <= 0 || !(scale > 0) || w <= 0 || h <= 0) return 0;
-  if ((size_t)Moonbit_array_length(out) < (size_t)w * h * 4) return 0;
+  if (!out || count <= 0 || !(scale > 0) || w <= 0 || h <= 0 || (size_t)w > SIZE_MAX / 4u / (size_t)h) return 0;
+  if ((size_t)Moonbit_array_length(out) < (size_t)w * (size_t)h * 4u) return 0;
   return gl_sync(2, 0, inst, count, r, g, b, scale, 0, 0, w, h, out);
 }
 
@@ -3273,6 +3538,8 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_imageGone(JNIEnv *env, jclass c, ji
   if (img_texs[id]) glDeleteTextures(1, &img_texs[id]);
   img_texs[id] = 0;
   img_mips[id] = 0;
+  img_w[id] = 0;
+  img_h[id] = 0;
   img_gone[id] = 1;
 }
 
@@ -3313,7 +3580,8 @@ int32_t mb_host_image_pixels(int32_t id, moonbit_bytes_t out) {
 // 1 kept (ready, or failed with no texture), 0 freed meanwhile or no image (not told), -1 no room to keep it (`tex`
 // let go, told as failed, so it never waits as decoding).
 enum { MB_IMAGE_DONE_FAILED = -1, MB_IMAGE_DONE_GONE = 0, MB_IMAGE_DONE_KEPT = 1 };
-JNIEXPORT jint JNICALL Java_dev_invar_Native_imageDone(JNIEnv *env, jclass c, jint id, jint tex, jint mips) {
+JNIEXPORT jint JNICALL Java_dev_invar_Native_imageDone(JNIEnv *env, jclass c, jint id, jint tex, jint mips,
+                                                        jint w, jint h) {
   GLuint t = (GLuint)tex;
   IMAGE_LOG("image_log: ms=%.2f image=%d uploaded ok=%d", image_log_ms(), id, t != 0);
   if (id <= 0) {
@@ -3331,6 +3599,8 @@ JNIEXPORT jint JNICALL Java_dev_invar_Native_imageDone(JNIEnv *env, jclass c, ji
   if (img_texs[id] && img_texs[id] != t) glDeleteTextures(1, &img_texs[id]);
   img_texs[id] = t;
   img_mips[id] = t ? (mips > 0 ? mips : 1) : 0;
+  img_w[id] = (t && w > 0) ? (int)w : 0;
+  img_h[id] = (t && h > 0) ? (int)h : 0;
   return MB_IMAGE_DONE_KEPT;
 }
 

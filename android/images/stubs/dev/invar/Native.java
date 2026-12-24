@@ -26,7 +26,7 @@ final class Native {
         gone.add(id);
     }
 
-    static int imageDone(int id, int tex, int mips) {
+    static int imageDone(int id, int tex, int mips, int w, int h) {
         if (gone.contains(id)) return ImageMips.DONE_GONE;
         if (tex != 0) textures.add(id);
         return ImageMips.DONE_KEPT;

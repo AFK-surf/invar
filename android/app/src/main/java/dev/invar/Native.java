@@ -75,8 +75,16 @@ public final class Native {
      * JNI also sets 4 (FramePacer.SolidWake.STARTED) only when a new 15-second window opens.
      * This bit schedules the app frames for entry and expiry. It carries no error information. */
     static native int takeGpuError();
-    /** What the app's thread waits for of the GL context done (GL thread: MBView.glSync). */
-    static native void glSync();
+    /**
+     * Runs a queued synchronous GL job (GL thread: MBView.glSyncJob) without releasing its native
+     * handle yet; {@link #glSyncFinish(long, boolean)} runs after commit/abort arbitration.
+     */
+    static native void glSyncRun(long job);
+    /**
+     * Releases the GL thread's reference on {@code job}. When {@code undo} is true (explicit abort
+     * won after GL work began), deletes any GL resource created by that job while context is current.
+     */
+    static native void glSyncFinish(long job, boolean undo);
     static native void pointer(int kind, float x, float y, double time);
     /** A touch screen's finger (kind 10 down, 11 moved, 12 up, 13 called off), by its pointer id, at its own time. */
     static native void touch(int kind, int id, float x, float y, double time);
@@ -129,7 +137,7 @@ public final class Native {
      * Image `id` uploaded as `tex` (0: not decoded) with `mips` mipmap levels, GL thread: ImageMips.DONE_KEPT,
      * DONE_GONE (freed meanwhile: not told) or DONE_FAILED (no room to keep it, `tex` let go: told as failed).
      */
-    static native int imageDone(int id, int tex, int mips);
+    static native int imageDone(int id, int tex, int mips, int w, int h);
     /** Image `id` decoded, its upload queued for the GL thread: on the log with INVAR_IMAGE_LOG=1 (any thread). */
     static native void imageQueued(int id);
     /** How many GL contexts lost the images' textures so far (GL thread). */

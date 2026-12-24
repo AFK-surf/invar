@@ -102,6 +102,7 @@ if [ -n "$JAVAC_BIN" ]; then
     android/app/src/main/java/dev/invar/ImeRequest.java \
     android/app/src/main/java/dev/invar/ImeSession.java \
     android/app/src/main/java/dev/invar/FrameMail.java \
+    android/app/src/main/java/dev/invar/GlSyncCoordinator.java \
     android/app/src/main/java/dev/invar/PresentTracker.java \
     android/app/src/main/java/dev/invar/ThermalState.java \
     android/app/src/main/java/dev/invar/TouchMoves.java \
@@ -691,6 +692,9 @@ if [ -n "$HOST_CC" ]; then
   "$HOST_CC" -std=c99 -Wall -Wextra -Werror -O2 -Ipackages/host/native \
     packages/host/tests/android_sp_present_test.c -o "$EGL_AGE_TMP/android_sp_present_test"
   "$EGL_AGE_TMP/android_sp_present_test"
+  "$HOST_CC" -std=c11 -Wall -Wextra -Werror -O1 -g -Ipackages/host/native \
+    packages/host/tests/android_glsync_job_test.c -o "$EGL_AGE_TMP/android_glsync_job_test" -lpthread
+  "$EGL_AGE_TMP/android_glsync_job_test"
 
   # android_host.c's image loads with Java's side faked: needs JNI's headers (the JDK's) and EGL's and GLES' (the NDK's,
   # else the system's), calls neither.
@@ -1044,6 +1048,8 @@ if grep -rnEi "$BAD_PATTERN" \
   packages/host/tests/android_corners_test.c \
   packages/host/native/android_sp_present.h \
   packages/host/tests/android_sp_present_test.c \
+  packages/host/native/android_glsync_job.h \
+  packages/host/tests/android_glsync_job_test.c \
   packages/host_web/ \
   web/pion_host_bridge.mjs; then
   echo "ERROR: Found forbidden brand/internal identifiers!" >&2

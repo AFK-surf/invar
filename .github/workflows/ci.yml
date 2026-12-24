@@ -5483,7 +5483,7 @@ jobs:
                 android/app/src/main/java/dev/invar/KeyTable.java android/app/src/main/java/dev/invar/ClusterKeys.java android/text/ClusterKeysTest.java \
                 android/app/src/main/java/dev/invar/UrlOpener.java android/url/UrlOpenerTest.java android/app/src/main/java/dev/invar/UrlParts.java android/app/src/main/java/dev/invar/BrowserSettings.java android/url/UrlPartsTest.java \
                 android/app/src/main/java/dev/invar/DownloadNames.java android/app/src/main/java/dev/invar/BrowserProfiles.java android/url/BrowserSettingsTest.java android/url/DownloadNamesTest.java android/url/BrowserProfilesTest.java \
-                android/app/src/main/java/dev/invar/FrameMail.java android/mail/FrameMailTest.java \
+                android/app/src/main/java/dev/invar/FrameMail.java android/app/src/main/java/dev/invar/GlSyncCoordinator.java android/mail/FrameMailTest.java \
                 android/app/src/main/java/dev/invar/UrlLaunchQueue.java android/url/UrlLaunchQueueTest.java \
                 android/app/src/main/java/dev/invar/OpenTabState.java android/url/OpenTabStateTest.java \
                 android/app/src/main/java/dev/invar/UpdatesQueue.java android/updates/UpdatesQueueTest.java \
