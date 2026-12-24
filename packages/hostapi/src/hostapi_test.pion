@@ -3399,3 +3399,68 @@ test "gpu3d_depth_constants_and_batch_pipeline_hooks" {
   restore_gpu3d_hooks()
   set_host_ext(prev)
 }
+
+test "gpu3d_texture_constants_validation_and_backend_name" {
+  let prev = host_ext()
+  save_gpu3d_hooks()
+  ha_assert(gpu3d_tex_base == 20971520, "gpu3d_tex_base == 5 << 22")
+  ha_assert(gpu3d_tex_base > layer_depth_tex_base, "gpu3d_tex_base disjoint from layer_depth_tex_base")
+  ha_assert(gpu3d_fmt_rgba8_unorm == 0, "rgba8_unorm == 0")
+  ha_assert(gpu3d_fmt_rgba8_unorm_srgb == 1, "rgba8_unorm_srgb == 1")
+  ha_assert(gpu3d_fmt_rg16_float == 2, "rg16_float == 2")
+  ha_assert(gpu3d_fmt_rgba16_float == 3, "rgba16_float == 3")
+  ha_assert(gpu3d_fmt_rgba32_float == 6, "rgba32_float == 6")
+
+  let created : Array[(Int, Int, Int, Int, Bool, Int)] = []
+  let destroyed : Array[Int] = []
+  set_gpu3d_hooks(
+    fn() { gpu3d_cap_supported },
+    fn(_, _, _) { true },
+    fn(_, _, _) { true },
+    fn(_) { () },
+    fn(_, _, _, _, _, _) { true },
+    fn(_) { () },
+    fn(_, _) { true },
+    fn(_) { () },
+    fn(_, _, _, _, _) { true },
+    fn() { () },
+    texture_create=Some(fn(id, w, h, fmt, mips, data) {
+      created.push((id, w, h, fmt, mips, data.length()))
+      true
+    }),
+    texture_destroy=Some(fn(id) { destroyed.push(id) }),
+    backend_name=Some(fn() { "metal" }),
+  )
+  ha_assert(gpu3d_backend_name() == "metal", "backend_name forwarded")
+  let px4 = Bytes::new(16)
+  let px8 = Bytes::new(32)
+  let px16 = Bytes::new(64)
+  ha_assert(gpu3d_texture_create(1, 2, 2, gpu3d_fmt_rgba8_unorm, false, px4), "rgba8 create")
+  ha_assert(gpu3d_texture_create(2, 2, 2, gpu3d_fmt_rgba8_unorm_srgb, true, px4), "srgb create")
+  ha_assert(gpu3d_texture_create(3, 2, 2, gpu3d_fmt_rg16_float, true, px4), "rg16f create")
+  ha_assert(gpu3d_texture_create(4, 2, 2, gpu3d_fmt_rgba16_float, true, px8), "rgba16f create")
+  ha_assert(gpu3d_texture_create(5, 2, 2, gpu3d_fmt_rgba32_float, false, px16), "rgba32f create")
+  ha_assert(!gpu3d_texture_create(6, 2, 2, gpu3d_fmt_rgba32_float, true, px16), "rgba32f mipmaps rejected")
+  ha_assert(!gpu3d_texture_create(0, 2, 2, gpu3d_fmt_rgba8_unorm, false, px4), "id 0 rejected")
+  ha_assert(!gpu3d_texture_create(4194304, 2, 2, gpu3d_fmt_rgba8_unorm, false, px4), "id >= 2^22 rejected")
+  ha_assert(!gpu3d_texture_create(7, 0, 2, gpu3d_fmt_rgba8_unorm, false, px4), "width 0 rejected")
+  ha_assert(!gpu3d_texture_create(7, 2, 2, 4, false, px4), "invalid fmt rejected")
+  ha_assert(!gpu3d_texture_create(7, 2, 2, gpu3d_fmt_rgba8_unorm, false, Bytes::new(15)), "bad length rejected")
+  ha_assert(!gpu3d_texture_create(7, 1000000, 1000000, gpu3d_fmt_rgba8_unorm, false, px4), "overflow dims rejected")
+  ha_assert(created.length() == 5, "only valid calls reach hook")
+  gpu3d_texture_destroy(4194304)
+  gpu3d_texture_destroy(0)
+  gpu3d_texture_destroy(3)
+  ha_assert(destroyed.length() == 1 && destroyed[0] == 3, "destroy validates id bounds")
+
+  save_gpu3d_hooks()
+  set_host_ext(HostExt::noop())
+  ha_assert(gpu3d_backend_name() == "", "set_host_ext clears backend_name")
+  ha_assert(!gpu3d_texture_create(1, 2, 2, gpu3d_fmt_rgba8_unorm, false, px4), "set_host_ext clears texture_create")
+  restore_gpu3d_hooks()
+  ha_assert(gpu3d_backend_name() == "metal", "restore restores backend_name")
+  reset_gpu3d_hooks()
+  ha_assert(gpu3d_backend_name() == "", "reset clears backend_name")
+  restore_gpu3d_hooks()
+  set_host_ext(prev)
+}

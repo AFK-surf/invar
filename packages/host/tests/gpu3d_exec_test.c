@@ -2656,6 +2656,151 @@ static void test_pipeline_v05_wgsl_strip(void) {
   printf("gpu3d_exec_test: pipeline_v05_wgsl_strip OK\n");
 }
 
+static const char *g_mock_backend_str = "mock";
+static const char *mock_backend_name_var(void) { return g_mock_backend_str; }
+static int64_t mock_tex_new(int64_t dev, int w, int h, int fmt, int mipmaps, const void *data, int64_t len,
+                            char **err) {
+  (void)dev;
+  (void)err;
+  CHECK(w > 0 && h > 0 && data != NULL && len > 0);
+  CHECK(mipmaps == 0 || mipmaps == 1);
+  CHECK(fmt != MB_GPU3D_FMT_RGBA32_FLOAT || mipmaps == 0);
+  return mock_flaky() ? -1 : mock_mk(5);
+}
+
+static void test_texture_and_backend_name(void) {
+  mock_reset_state();
+  mb_gpu3d_exec ex;
+  memset(&ex, 0, sizeof(ex));
+  char name_buf[32];
+  CHECK(mb_gpu3d_exec_backend_name(&ex, name_buf, (int32_t)sizeof(name_buf)) == 0);
+
+  int dummy_dev = 1;
+  mb_gpu3d_host_api api_no_texnew = MOCK_API;
+  CHECK(mb_gpu3d_api_valid(&api_no_texnew));
+  CHECK(mb_gpu3d_exec_init(&ex, &api_no_texnew, MB_GPU3D_HOST_METAL, &dummy_dev, NULL,
+                           MB_GPU3D_FMT_BGRA8_UNORM, 12582912));
+  uint8_t px4[16] = {255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255};
+  // Missing `texture_new` fails closed cleanly without crashing.
+  CHECK(!mb_gpu3d_exec_texture_create(&ex, 1, 2, 2, MB_GPU3D_FMT_RGBA8_UNORM, 0, px4, sizeof(px4)));
+  mb_gpu3d_exec_reset(&ex);
+
+  mb_gpu3d_host_api api = MOCK_API;
+  api.backend_name = mock_backend_name_var;
+  api.texture_new = mock_tex_new;
+  g_mock_backend_str = "MeTaL";
+  CHECK(mb_gpu3d_exec_init(&ex, &api, MB_GPU3D_HOST_METAL, &dummy_dev, NULL,
+                           MB_GPU3D_FMT_BGRA8_UNORM, 12582912));
+  CHECK(mb_gpu3d_exec_backend_name(&ex, name_buf, 1) == 0);
+  CHECK(mb_gpu3d_exec_backend_name(&ex, name_buf, 5) == 0);
+  CHECK(mb_gpu3d_exec_backend_name(&ex, name_buf, (int32_t)sizeof(name_buf)) == 5);
+  CHECK(strcmp(name_buf, "metal") == 0);
+
+  // All 5 formats valid (4 with mipmaps=1, RGBA32_FLOAT only with mipmaps=0).
+  uint8_t px8[32];
+  uint8_t px16[64];
+  memset(px8, 0, sizeof(px8));
+  memset(px16, 0, sizeof(px16));
+  CHECK(mb_gpu3d_exec_texture_create(&ex, 1, 2, 2, MB_GPU3D_FMT_RGBA8_UNORM, 0, px4, sizeof(px4)));
+  CHECK(mb_gpu3d_exec_texture_create(&ex, 2, 2, 2, MB_GPU3D_FMT_RGBA8_UNORM_SRGB, 1, px4, sizeof(px4)));
+  CHECK(mb_gpu3d_exec_texture_create(&ex, 3, 2, 2, MB_GPU3D_FMT_RG16_FLOAT, 1, px4, sizeof(px4)));
+  CHECK(mb_gpu3d_exec_texture_create(&ex, 4, 2, 2, MB_GPU3D_FMT_RGBA16_FLOAT, 1, px8, sizeof(px8)));
+  CHECK(mb_gpu3d_exec_texture_create(&ex, 5, 2, 2, MB_GPU3D_FMT_RGBA32_FLOAT, 0, px16, sizeof(px16)));
+  CHECK(mb_gpu3d_exec_live_counts(&ex).texs == 5);
+  CHECK(g_live[5] == 5);
+
+  // Invalid IDs, dims, formats, mipmaps, length, overflow, max_texture_dim.
+  CHECK(!mb_gpu3d_exec_texture_create(&ex, 0, 2, 2, MB_GPU3D_FMT_RGBA8_UNORM, 0, px4, sizeof(px4)));
+  CHECK(!mb_gpu3d_exec_texture_create(&ex, -1, 2, 2, MB_GPU3D_FMT_RGBA8_UNORM, 0, px4, sizeof(px4)));
+  CHECK(!mb_gpu3d_exec_texture_create(&ex, MB_GPU3D_TEX_MAX_ID + 1, 2, 2, MB_GPU3D_FMT_RGBA8_UNORM, 0, px4, sizeof(px4)));
+  CHECK(!mb_gpu3d_exec_texture_create(&ex, 10, 0, 2, MB_GPU3D_FMT_RGBA8_UNORM, 0, px4, sizeof(px4)));
+  CHECK(!mb_gpu3d_exec_texture_create(&ex, 10, 2, 2, MB_GPU3D_FMT_DEPTH32_FLOAT, 0, px4, sizeof(px4)));
+  CHECK(!mb_gpu3d_exec_texture_create(&ex, 10, 2, 2, MB_GPU3D_FMT_BGRA8_UNORM, 0, px4, sizeof(px4)));
+  CHECK(!mb_gpu3d_exec_texture_create(&ex, 10, 2, 2, MB_GPU3D_FMT_RGBA32_FLOAT, 1, px16, sizeof(px16)));
+  CHECK(!mb_gpu3d_exec_texture_create(&ex, 10, 2, 2, MB_GPU3D_FMT_RGBA8_UNORM, 2, px4, sizeof(px4)));
+  CHECK(!mb_gpu3d_exec_texture_create(&ex, 10, 2, 2, MB_GPU3D_FMT_RGBA8_UNORM, 0, px4, sizeof(px4) - 1));
+  CHECK(!mb_gpu3d_exec_texture_create(&ex, 10, 0x40000000, 4, MB_GPU3D_FMT_RGBA8_UNORM, 0, px4, sizeof(px4)));
+  CHECK(!mb_gpu3d_exec_texture_create(&ex, 10, ex.caps.max_texture_dim + 1, 1, MB_GPU3D_FMT_RGBA8_UNORM, 0, px4, sizeof(px4)));
+  CHECK(mb_gpu3d_exec_live_counts(&ex).texs == 5);
+
+  // Overwrite destroys old handle cleanly.
+  int64_t created_before = g_created[5];
+  int64_t destroyed_before = g_destroyed[5];
+  CHECK(mb_gpu3d_exec_texture_create(&ex, 1, 2, 2, MB_GPU3D_FMT_RGBA8_UNORM, 1, px4, sizeof(px4)));
+  CHECK(g_created[5] == created_before + 1 && g_destroyed[5] == destroyed_before + 1 && g_live[5] == 5);
+
+  // Owned wrap helper (rejects RGBA32_FLOAT levels != 1).
+  int dummy_tex = 1;
+  mb_gpu3d_host_texture ht = {(uint32_t)sizeof(ht), &dummy_tex, 2, 2, MB_GPU3D_FMT_RGBA32_FLOAT, 2};
+  CHECK(!mb_gpu3d_exec_texture_wrap_owned(&ex, 6, &ht));
+  ht.fmt = MB_GPU3D_FMT_RGBA8_UNORM_SRGB;
+  CHECK(mb_gpu3d_exec_texture_wrap_owned(&ex, 6, &ht));
+  CHECK(mb_gpu3d_exec_live_counts(&ex).texs == 6 && g_live[5] == 6);
+
+  // CPU mipmap downsample accuracy: linear vs sRGB and f16 round-trip.
+  CHECK(mb_gpu3d_mip_count(4, 2) == 3 && mb_gpu3d_mip_count(1, 1) == 1);
+  uint8_t srgb_src[16] = {255, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 255, 0, 0, 0, 0};
+  uint8_t unorm_dst[4] = {0}, srgb_dst[4] = {0};
+  CHECK(mb_gpu3d_downsample_mip(MB_GPU3D_FMT_RGBA8_UNORM, srgb_src, 2, 2, unorm_dst, 1, 1));
+  CHECK(mb_gpu3d_downsample_mip(MB_GPU3D_FMT_RGBA8_UNORM_SRGB, srgb_src, 2, 2, srgb_dst, 1, 1));
+  CHECK(unorm_dst[0] == 128 && unorm_dst[3] == 128);
+  CHECK(srgb_dst[0] >= 186 && srgb_dst[0] <= 190 && srgb_dst[3] == 128);
+  uint16_t h_one = mb_gpu3d_f32_to_f16(1.0f), h_three = mb_gpu3d_f32_to_f16(3.0f);
+  CHECK(fabsf(mb_gpu3d_f16_to_f32(mb_gpu3d_f32_to_f16(0.5f)) - 0.5f) < 1e-4f);
+  uint16_t rg_src[8] = {h_one, h_three, h_three, h_one, h_one, h_three, h_three, h_one};
+  uint16_t rg_dst[2] = {0};
+  CHECK(mb_gpu3d_downsample_mip(MB_GPU3D_FMT_RG16_FLOAT, (const uint8_t *)rg_src, 2, 2, (uint8_t *)rg_dst, 1, 1));
+  CHECK(fabsf(mb_gpu3d_f16_to_f32(rg_dst[0]) - 2.0f) < 1e-3f && fabsf(mb_gpu3d_f16_to_f32(rg_dst[1]) - 2.0f) < 1e-3f);
+
+  // `exec_pass` resolves MB_GPU3D_TEX_BASE + id even with lookup_tex == NULL and does NOT push into tmp_texs.
+  wbuf_t pd = {0};
+  w_full_pipe_v01(&pd, MB_GPU3D_FMT_RGBA8_UNORM, 1);
+  CHECK(mb_gpu3d_exec_pipeline_create(&ex, 1, pd.b, (int64_t)pd.n));
+  CHECK(mb_gpu3d_exec_buffer_create(&ex, 1, 0, px4, sizeof(px4)));
+  CHECK(mb_gpu3d_exec_sampler_create(&ex, 1, 0, 0, 0, 0, 0));
+  mb_gpu3d_host_texture tgt = {(uint32_t)sizeof(tgt), &dummy_dev, 8, 8, MB_GPU3D_FMT_BGRA8_UNORM, 1};
+  int32_t tids[3] = {MB_GPU3D_TEX_BASE + 1, MB_GPU3D_TEX_BASE, MB_GPU3D_TEX_BASE + MB_GPU3D_TEX_MAX_ID + 1};
+  for (int i = 0; i < 3; i++) {
+    wbuf_t pb = {0};
+    w_i32(&pb, 1); w_f32(&pb, 0); w_f32(&pb, 0); w_f32(&pb, 0); w_f32(&pb, 1);
+    w_i32(&pb, 0); w_f32(&pb, 1);
+    w_i32(&pb, 0); w_i32(&pb, 0); w_i32(&pb, 8); w_i32(&pb, 8);
+    w_i32(&pb, 1); w_i32(&pb, 1); w_i32(&pb, 1); w_i32(&pb, 1);
+    w_i32(&pb, 0); w_i32(&pb, 0); w_i32(&pb, 3); w_i32(&pb, 0); w_i32(&pb, 1);
+    w_i32(&pb, 0);
+    w_i32(&pb, 1); w_i32(&pb, 0); w_i32(&pb, 0); w_i32(&pb, tids[i]); w_i32(&pb, 1);
+    w_i32(&pb, 0); w_i32(&pb, 0); w_i32(&pb, 0); w_i32(&pb, 0); w_i32(&pb, 0);
+    int scan_ok = mb_gpu3d_pass_scan(pb.b, (int64_t)pb.n, 8, 8, MB_GPU3D_FMT_NONE, 1, 12582913, NULL, NULL, NULL);
+    int exec_ok = mb_gpu3d_exec_pass(&ex, 1, &tgt, 0, MB_GPU3D_FMT_NONE, 1, pb.b, (int64_t)pb.n, NULL, NULL, &dummy_dev);
+    CHECK(scan_ok == (i == 0));
+    CHECK(exec_ok == (i == 0));
+    CHECK(g_live[5] == 6);
+  }
+
+  // `tables_save` / `tables_restore` preserves textures map.
+  mb_gpu3d_tables_snapshot snap;
+  CHECK(mb_gpu3d_exec_tables_save(&ex, &snap));
+  CHECK(snap.textures.count == 6);
+  mb_gpu3d_exec_texture_destroy(&ex, 6);
+  CHECK(mb_gpu3d_exec_live_counts(&ex).texs == 5 && g_live[5] == 5);
+  mb_gpu3d_exec_tables_restore(&ex, &snap);
+  CHECK(mb_gpu3d_exec_live_counts(&ex).texs == 6);
+  // Restore removed the live pointer to id 6 without calling destroy; clear id 6 cleanly before exec_clear.
+  mb_gpu3d_map_del(&ex.textures, 6);
+  CHECK(mb_gpu3d_exec_live_counts(&ex).texs == 5);
+
+  mb_gpu3d_exec_clear(&ex);
+  CHECK(mb_gpu3d_exec_live_counts(&ex).texs == 0 && g_live[5] == 0);
+  CHECK(mb_gpu3d_exec_backend_name(&ex, name_buf, (int32_t)sizeof(name_buf)) == 5);
+
+  mb_gpu3d_exec_reset(&ex);
+  CHECK(mb_gpu3d_exec_backend_name(&ex, name_buf, (int32_t)sizeof(name_buf)) == 0);
+  for (int k = 1; k <= 5; k++) {
+    CHECK(g_live[k] == 0 && g_created[k] == g_destroyed[k]);
+  }
+  printf("gpu3d_exec_test: texture_and_backend_name OK\n");
+}
+
 int main(void) {
   test_hashmap_tombstones();
   test_pipeline_rgba8_bgra8_patch();
@@ -2669,6 +2814,7 @@ int main(void) {
   test_pass_scan_limit_edges();
   test_depth_sample_and_batch_pipelines();
   test_pipeline_v05_wgsl_strip();
+  test_texture_and_backend_name();
   double fuzz_secs = 10.0;
   const char *env = getenv("GPU3D_FUZZ_SECS");
   if (env && env[0]) fuzz_secs = atof(env);

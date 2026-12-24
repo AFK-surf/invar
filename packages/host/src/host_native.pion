@@ -280,9 +280,20 @@ extern "C" fn c_mesh_draw_batch(
 ) -> Int = "mb_host_mesh_draw_batch"
 extern "C" fn c_gpu3d_set_api(api : Ptr) -> Int = "mb_host_gpu3d_set_api"
 extern "C" fn c_gpu3d_caps() -> Int = "mb_host_gpu3d_caps"
+extern "C" fn c_gpu3d_backend_name(buf : Ptr, cap : Int) -> Int = "mb_host_gpu3d_backend_name"
 extern "C" fn c_gpu3d_buffer_create(id : Int, usage : Int, data : Ptr, len : Int64) -> Int = "mb_host_gpu3d_buffer_create"
 extern "C" fn c_gpu3d_buffer_update(id : Int, offset : Int64, data : Ptr, len : Int64) -> Int = "mb_host_gpu3d_buffer_update"
 extern "C" fn c_gpu3d_buffer_destroy(id : Int) -> Unit = "mb_host_gpu3d_buffer_destroy"
+extern "C" fn c_gpu3d_texture_create(
+  id : Int,
+  w : Int,
+  h : Int,
+  fmt : Int,
+  mipmaps : Int,
+  data : Ptr,
+  len : Int64,
+) -> Int = "mb_host_gpu3d_texture_create"
+extern "C" fn c_gpu3d_texture_destroy(id : Int) -> Unit = "mb_host_gpu3d_texture_destroy"
 extern "C" fn c_gpu3d_sampler_create(id : Int, ws : Int, wt : Int, mag : Int, min : Int, cmp : Int) -> Int = "mb_host_gpu3d_sampler_create"
 extern "C" fn c_gpu3d_sampler_destroy(id : Int) -> Unit = "mb_host_gpu3d_sampler_destroy"
 extern "C" fn c_gpu3d_pipeline_create(id : Int, desc : Ptr, len : Int64) -> Int = "mb_host_gpu3d_pipeline_create"
@@ -1295,6 +1306,45 @@ pub fn install_gpu3d_api(api : Ptr) -> Bool {
 /// Framework-internal entry point (`hostapi` / `film` hook); applications must use `ui::gpu3d_*`.
 pub fn gpu3d_caps() -> Int {
   c_gpu3d_caps()
+}
+
+/// Framework-internal entry point (`hostapi` / `film` hook); applications must use `ui::gpu3d_backend_name`.
+pub fn gpu3d_backend_name() -> String {
+  let buf = FixedArray::make(32, 0 as Byte)
+  let n = c_gpu3d_backend_name(array_data_ptr(buf), buf.length())
+  if n <= 0 || n >= buf.length() {
+    return ""
+  }
+  let s = bytes_from_ptr(array_data_ptr(buf), n).to_string()
+  let _ = buf.length()
+  s
+}
+
+/// Framework-internal entry point (`hostapi` / `film` hook); applications must use `ui::Gpu3dTexture`.
+pub fn gpu3d_texture_create(
+  id : Int,
+  width : Int,
+  height : Int,
+  fmt_code : Int,
+  mipmaps : Bool,
+  data : Bytes,
+) -> Bool {
+  let ok = c_gpu3d_texture_create(
+    id,
+    width,
+    height,
+    fmt_code,
+    if mipmaps { 1 } else { 0 },
+    bytes_data_ptr(data),
+    data.length().to_int64(),
+  ) != 0
+  let _ = data.length()
+  ok
+}
+
+/// Framework-internal entry point (`hostapi` / `film` hook); applications must use `ui::Gpu3dTexture`.
+pub fn gpu3d_texture_destroy(id : Int) -> Unit {
+  c_gpu3d_texture_destroy(id)
 }
 
 /// Framework-internal entry point (`hostapi` / `film` hook); applications must use `ui::Gpu3dBuffer`.

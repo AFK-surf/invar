@@ -4424,6 +4424,94 @@ int32_t mb_host_gpu3d_caps(void) {
   return mb_gpu3d_exec_caps_bits(&gpu3d_exec);
 }
 
+int32_t mb_host_gpu3d_backend_name(char *buf, int32_t cap) {
+  if (!apple_gpu3d_ensure_ready()) return 0;
+  return mb_gpu3d_exec_backend_name(&gpu3d_exec, buf, cap);
+}
+
+static MTLPixelFormat apple_gpu3d_mtl_fmt(int32_t fmt) {
+  switch (fmt) {
+    case MB_GPU3D_FMT_RGBA8_UNORM: return MTLPixelFormatRGBA8Unorm;
+    case MB_GPU3D_FMT_RGBA8_UNORM_SRGB: return MTLPixelFormatRGBA8Unorm_sRGB;
+    case MB_GPU3D_FMT_RG16_FLOAT: return MTLPixelFormatRG16Float;
+    case MB_GPU3D_FMT_RGBA16_FLOAT: return MTLPixelFormatRGBA16Float;
+    case MB_GPU3D_FMT_RGBA32_FLOAT: return MTLPixelFormatRGBA32Float;
+    default: return MTLPixelFormatInvalid;
+  }
+}
+
+int32_t mb_host_gpu3d_texture_create(int32_t tex_id, int32_t w, int32_t h, int32_t fmt, int32_t mipmaps,
+                                     const uint8_t *data, int64_t len) {
+  if (!apple_gpu3d_ensure_ready()) return 0;
+  if (!mb_gpu3d_validate_texture_args(&gpu3d_exec, tex_id, w, h, fmt, mipmaps, data, len)) return 0;
+  int levels = mipmaps ? mb_gpu3d_mip_count(w, h) : 1;
+  if (levels <= 1) {
+    // Adopted Metal devices reject `mipmaps != 0` in `texture_new`; a 1x1 texture only has 1 level.
+    return mb_gpu3d_exec_texture_create(&gpu3d_exec, tex_id, w, h, fmt, 0, data, len);
+  }
+  MTLPixelFormat pf = apple_gpu3d_mtl_fmt(fmt);
+  if (pf == MTLPixelFormatInvalid) return 0;
+  int bpp = mb_gpu3d_tex_fmt_bpp(fmt);
+  if (bpp <= 0) return 0;
+  @autoreleasepool {
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pf
+                                                                                  width:(NSUInteger)w
+                                                                                 height:(NSUInteger)h
+                                                                              mipmapped:YES];
+    td.mipmapLevelCount = (NSUInteger)levels;
+    td.usage = MTLTextureUsageShaderRead;
+#if TARGET_OS_OSX
+    td.storageMode = dev.hasUnifiedMemory ? MTLStorageModeShared : MTLStorageModeManaged;
+#else
+    td.storageMode = MTLStorageModeShared;
+#endif
+    id<MTLTexture> tex = [dev newTextureWithDescriptor:td];
+    if (!tex) return 0;
+    [tex replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)w, (NSUInteger)h)
+           mipmapLevel:0
+             withBytes:data
+           bytesPerRow:(NSUInteger)w * (NSUInteger)bpp];
+    int cw = w, ch = h;
+    uint8_t *prev = NULL;
+    uint8_t *cur = NULL;
+    for (int lv = 1; lv < levels; lv++) {
+      int dw = cw > 1 ? cw / 2 : 1;
+      int dh = ch > 1 ? ch / 2 : 1;
+      size_t dbytes = (size_t)dw * (size_t)dh * (size_t)bpp;
+      cur = (uint8_t *)malloc(dbytes);
+      if (!cur || !mb_gpu3d_downsample_mip(fmt, prev ? prev : data, cw, ch, cur, dw, dh)) {
+        free(cur);
+        free(prev);
+        return 0;
+      }
+      [tex replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)dw, (NSUInteger)dh)
+             mipmapLevel:(NSUInteger)lv
+               withBytes:cur
+             bytesPerRow:(NSUInteger)dw * (NSUInteger)bpp];
+      free(prev);
+      prev = cur;
+      cur = NULL;
+      cw = dw;
+      ch = dh;
+    }
+    free(prev);
+    mb_gpu3d_host_texture htex;
+    memset(&htex, 0, sizeof(htex));
+    htex.struct_size = (uint32_t)sizeof(htex);
+    htex.texture = (__bridge void *)tex;
+    htex.w = w;
+    htex.h = h;
+    htex.fmt = fmt;
+    htex.levels = levels;
+    return mb_gpu3d_exec_texture_wrap_owned(&gpu3d_exec, tex_id, &htex);
+  }
+}
+
+void mb_host_gpu3d_texture_destroy(int32_t tex_id) {
+  if (gpu3d_exec.dev <= 0) return;
+  mb_gpu3d_exec_texture_destroy(&gpu3d_exec, tex_id);
+}
+
 int32_t mb_host_gpu3d_buffer_create(int32_t id, int32_t usage, const uint8_t *data, int64_t len) {
   if (!apple_gpu3d_ensure_ready()) return 0;
   return mb_gpu3d_exec_buffer_create(&gpu3d_exec, id, usage, data, len);

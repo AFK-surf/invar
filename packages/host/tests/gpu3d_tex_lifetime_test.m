@@ -470,6 +470,251 @@ int main(void) {
       mb_gpu3d_exec_reset(&ex);
     }
 
+    // ---- Gap 1b: backend_name + standalone Gpu3dTexture (5 formats, CPU mipmaps, top-left, destroy/reset) ----
+    {
+      memset(&ex, 0, sizeof(ex));
+      assert(mb_gpu3d_exec_init(&ex, api, MB_GPU3D_HOST_METAL, (__bridge void *)dev, NULL,
+                                MB_GPU3D_FMT_BGRA8_UNORM, 12582912) == 1);
+      char bname[32] = {0};
+      int32_t bn = mb_gpu3d_exec_backend_name(&ex, bname, (int32_t)sizeof(bname));
+      assert(bn == 5 && strcmp(bname, "metal") == 0);
+      printf("gpu3d_tex_lifetime_test: backend_name=%s\n", bname);
+
+      static const char *kTexSampleMsl =
+          "#include <metal_stdlib>\n"
+          "using namespace metal;\n"
+          "struct VIn { float2 p [[attribute(0)]]; float2 uv [[attribute(1)]]; };\n"
+          "struct VOut { float4 pos [[position]]; float2 uv; };\n"
+          "vertex VOut vs(VIn in [[stage_in]]) {\n"
+          "  VOut o; o.pos = float4(in.p, 0.0, 1.0); o.uv = in.uv; return o;\n"
+          "}\n"
+          "fragment float4 fs(VOut in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) {\n"
+          "  return t.sample(s, in.uv);\n"
+          "}\n";
+      static const char *kTexMip1Msl =
+          "#include <metal_stdlib>\n"
+          "using namespace metal;\n"
+          "struct VIn { float2 p [[attribute(0)]]; float2 uv [[attribute(1)]]; };\n"
+          "struct VOut { float4 pos [[position]]; float2 uv; };\n"
+          "vertex VOut vs(VIn in [[stage_in]]) {\n"
+          "  VOut o; o.pos = float4(in.p, 0.0, 1.0); o.uv = in.uv; return o;\n"
+          "}\n"
+          "fragment float4 fs(VOut in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) {\n"
+          "  return t.sample(s, in.uv, level(1.0));\n"
+          "}\n";
+
+      mb_gpu3d_exec *ex_ptr = &ex;
+      NSData *(^make_uv_pipe)(const char *) = ^NSData *(const char *msl) {
+        uint8_t buf[2048];
+        size_t o = 0;
+        put_str(buf, &o, ""); put_str(buf, &o, "");
+        put_str(buf, &o, msl); put_str(buf, &o, "vs"); put_str(buf, &o, "fs");
+        put_i32(buf, &o, 0); // uniforms
+        put_i32(buf, &o, 1); put_i32(buf, &o, 0); put_i32(buf, &o, 0); put_str(buf, &o, "t");
+        put_i32(buf, &o, 16); // stride
+        put_i32(buf, &o, 2);
+        put_i32(buf, &o, 0); put_i32(buf, &o, 1 /* Float32x2 */); put_i32(buf, &o, 0);
+        put_i32(buf, &o, 1); put_i32(buf, &o, 1 /* Float32x2 */); put_i32(buf, &o, 8);
+        put_i32(buf, &o, MB_GPU3D_FMT_RGBA8_UNORM);
+        put_i32(buf, &o, 0); // has_depth
+        put_i32(buf, &o, 1); // samples
+        put_i32(buf, &o, 0); put_i32(buf, &o, 0); put_i32(buf, &o, 0);
+        put_i32(buf, &o, 0); put_i32(buf, &o, 0); put_i32(buf, &o, 0);
+        put_i32(buf, &o, 0); put_i32(buf, &o, 1); put_i32(buf, &o, 0); put_i32(buf, &o, 0);
+        put_i32(buf, &o, 1); put_i32(buf, &o, 0); put_i32(buf, &o, 0);
+        return [NSData dataWithBytes:buf length:o];
+      };
+      NSData *pd0 = make_uv_pipe(kTexSampleMsl);
+      NSData *pd1 = make_uv_pipe(kTexMip1Msl);
+      assert(mb_gpu3d_exec_pipeline_create(&ex, 1, pd0.bytes, (int64_t)pd0.length) == 1);
+      assert(mb_gpu3d_exec_pipeline_create(&ex, 2, pd1.bytes, (int64_t)pd1.length) == 1);
+
+      // Fullscreen quad: top-left (-1,+1) -> uv(0,0), bottom-right (+1,-1) -> uv(1,1).
+      float fsq[24] = {
+          -1.0f,  1.0f, 0.0f, 0.0f,  -1.0f, -1.0f, 0.0f, 1.0f,   1.0f, -1.0f, 1.0f, 1.0f,
+          -1.0f,  1.0f, 0.0f, 0.0f,   1.0f, -1.0f, 1.0f, 1.0f,   1.0f,  1.0f, 1.0f, 0.0f,
+      };
+      assert(mb_gpu3d_exec_buffer_create(&ex, 1, 0, fsq, sizeof(fsq)) == 1);
+      assert(mb_gpu3d_exec_sampler_create(&ex, 1, 0, 0, 0 /* nearest */, 0 /* nearest */, 0) == 1);
+      assert(mb_gpu3d_exec_sampler_create(&ex, 2, 0, 0, 1 /* linear */, 2 /* lin_mip_lin */, 0) == 1);
+
+      // Helper matching apple_render.m mipmapped upload path.
+      int (^create_tex_metal)(int32_t, int, int, int, int, const uint8_t *, int64_t) =
+          ^int(int32_t tex_id, int w, int h, int fmt, int mipmaps, const uint8_t *data, int64_t len) {
+        if (!mipmaps) return mb_gpu3d_exec_texture_create(ex_ptr, tex_id, w, h, fmt, 0, data, len);
+        if (!mb_gpu3d_validate_texture_args(ex_ptr, tex_id, w, h, fmt, 1, data, len)) return 0;
+        int levels = mb_gpu3d_mip_count(w, h);
+        int bpp = mb_gpu3d_tex_fmt_bpp(fmt);
+        MTLPixelFormat pf = fmt == 0 ? MTLPixelFormatRGBA8Unorm
+                          : fmt == 1 ? MTLPixelFormatRGBA8Unorm_sRGB
+                          : fmt == 2 ? MTLPixelFormatRG16Float
+                          : fmt == 3 ? MTLPixelFormatRGBA16Float
+                                     : MTLPixelFormatRGBA32Float;
+        MTLTextureDescriptor *mtd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pf
+                                                                                       width:(NSUInteger)w
+                                                                                      height:(NSUInteger)h
+                                                                                   mipmapped:YES];
+        mtd.mipmapLevelCount = (NSUInteger)levels;
+        mtd.usage = MTLTextureUsageShaderRead;
+        mtd.storageMode = MTLStorageModeShared;
+        id<MTLTexture> mt = [dev newTextureWithDescriptor:mtd];
+        assert(mt != nil);
+        [mt replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)w, (NSUInteger)h)
+              mipmapLevel:0 withBytes:data bytesPerRow:(NSUInteger)(w * bpp)];
+        int cw = w, ch = h;
+        uint8_t *prev = NULL;
+        for (int lv = 1; lv < levels; lv++) {
+          int dw = cw > 1 ? cw / 2 : 1;
+          int dh = ch > 1 ? ch / 2 : 1;
+          uint8_t *cur = (uint8_t *)malloc((size_t)(dw * dh * bpp));
+          assert(cur != NULL);
+          assert(mb_gpu3d_downsample_mip(fmt, prev ? prev : data, cw, ch, cur, dw, dh) == 1);
+          [mt replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)dw, (NSUInteger)dh)
+                mipmapLevel:(NSUInteger)lv withBytes:cur bytesPerRow:(NSUInteger)(dw * bpp)];
+          free(prev); prev = cur; cw = dw; ch = dh;
+        }
+        free(prev);
+        mb_gpu3d_host_texture ht = {(uint32_t)sizeof(ht), (__bridge void *)mt, w, h, fmt, levels};
+        return mb_gpu3d_exec_texture_wrap_owned(ex_ptr, tex_id, &ht);
+      };
+
+      const int TW = 32, TH = 32;
+      MTLTextureDescriptor *out_td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                        width:TW height:TH mipmapped:NO];
+      out_td.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+      out_td.storageMode = MTLStorageModePrivate;
+      id<MTLTexture> out_tex = [dev newTextureWithDescriptor:out_td];
+      mb_gpu3d_host_texture h_out = {(uint32_t)sizeof(h_out), (__bridge void *)out_tex, TW, TH, MB_GPU3D_FMT_BGRA8_UNORM, 1};
+
+      void (^sample_px)(int32_t, int32_t, int32_t, int, int, uint8_t[4]) =
+          ^(int32_t pipe_id, int32_t tex_id, int32_t samp_id, int px_x, int px_y, uint8_t rgba[4]) {
+        uint8_t pass[128];
+        memset(pass, 0, sizeof(pass));
+        size_t o = 0;
+        put_i32(pass, &o, 1); o += 16;
+        put_i32(pass, &o, 0); o += 4;
+        put_i32(pass, &o, 0); put_i32(pass, &o, 0); put_i32(pass, &o, TW); put_i32(pass, &o, TH);
+        put_i32(pass, &o, 1);
+        put_i32(pass, &o, pipe_id);
+        put_i32(pass, &o, 1); put_i32(pass, &o, 1);
+        put_i32(pass, &o, 0); put_i32(pass, &o, 0);
+        put_i32(pass, &o, 6); put_i32(pass, &o, 0); put_i32(pass, &o, 1);
+        put_i32(pass, &o, 0);
+        put_i32(pass, &o, 1);
+        put_i32(pass, &o, 0); put_i32(pass, &o, 0); put_i32(pass, &o, MB_GPU3D_TEX_BASE + tex_id); put_i32(pass, &o, samp_id);
+        put_i32(pass, &o, 0); o += 16;
+        id<MTLCommandBuffer> cb = [q commandBuffer];
+        assert(mb_gpu3d_exec_pass(ex_ptr, 1, &h_out, 0, MB_GPU3D_FMT_NONE, 1, pass, (int64_t)o, NULL, NULL, (__bridge void *)cb) == 1);
+        id<MTLBuffer> rb = [dev newBufferWithLength:(NSUInteger)(TW * TH * 4) options:MTLResourceStorageModeShared];
+        id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+        [bl copyFromTexture:out_tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                 sourceSize:MTLSizeMake(TW, TH, 1) toBuffer:rb destinationOffset:0
+           destinationBytesPerRow:(NSUInteger)(TW * 4) destinationBytesPerImage:(NSUInteger)(TW * TH * 4)];
+        [bl endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+        if (cb.status != MTLCommandBufferStatusCompleted) {
+          fprintf(stderr, "gpu3d_tex_lifetime_test: tex pass failed status=%ld err=%s\n",
+                  (long)cb.status, cb.error ? cb.error.localizedDescription.UTF8String : "none");
+          abort();
+        }
+        const uint8_t *bgra = (const uint8_t *)rb.contents + ((size_t)px_y * TW + (size_t)px_x) * 4;
+        rgba[0] = bgra[2]; rgba[1] = bgra[1]; rgba[2] = bgra[0]; rgba[3] = bgra[3];
+      };
+
+      // 1) Top-left orientation: row 0 = red, row 1 = blue (2x2 RGBA8_UNORM).
+      uint8_t tb[16] = {255, 0, 0, 255,  255, 0, 0, 255,  0, 0, 255, 255,  0, 0, 255, 255};
+      assert(create_tex_metal(1, 2, 2, MB_GPU3D_FMT_RGBA8_UNORM, 1, tb, sizeof(tb)) == 1);
+      uint8_t top[4], bot[4], mid[4];
+      sample_px(1, 1, 1, 16, 4, top);
+      sample_px(1, 1, 1, 16, 28, bot);
+      sample_px(2, 1, 2, 16, 16, mid);
+      assert(top[0] >= 250 && top[2] <= 5 && bot[2] >= 250 && bot[0] <= 5);
+      assert(mid[0] >= 122 && mid[0] <= 133 && mid[2] >= 122 && mid[2] <= 133);
+
+      // 2) sRGB decode + sRGB-space mip level 1 (128 -> ~55 linear; 255 & 0 -> 0.5 linear ~128!).
+      uint8_t srgb_gray[16] = {128, 128, 128, 255, 128, 128, 128, 255, 128, 128, 128, 255, 128, 128, 128, 255};
+      assert(create_tex_metal(2, 2, 2, MB_GPU3D_FMT_RGBA8_UNORM_SRGB, 0, srgb_gray, sizeof(srgb_gray)) == 1);
+      uint8_t sg[4];
+      sample_px(1, 2, 1, 16, 16, sg);
+      assert(sg[0] >= 48 && sg[0] <= 62 && sg[3] == 255);
+      uint8_t srgb_half[16] = {255, 0, 0, 255, 0, 0, 0, 255, 255, 0, 0, 255, 0, 0, 0, 255};
+      assert(create_tex_metal(3, 2, 2, MB_GPU3D_FMT_RGBA8_UNORM_SRGB, 1, srgb_half, sizeof(srgb_half)) == 1);
+      uint8_t sm[4];
+      sample_px(2, 3, 2, 16, 16, sm);
+      assert(sm[0] >= 120 && sm[0] <= 136);
+
+      // 3) RG16_FLOAT + mipmaps
+      uint16_t h05 = mb_gpu3d_f32_to_f16(0.5f), h075 = mb_gpu3d_f32_to_f16(0.75f);
+      uint16_t rg[8] = {h05, h075, h05, h075, h05, h075, h05, h075};
+      assert(create_tex_metal(4, 2, 2, MB_GPU3D_FMT_RG16_FLOAT, 1, (const uint8_t *)rg, sizeof(rg)) == 1);
+      uint8_t rgp[4];
+      sample_px(1, 4, 2, 16, 16, rgp);
+      assert(rgp[0] >= 122 && rgp[0] <= 133 && rgp[1] >= 186 && rgp[1] <= 196);
+
+      // 4) RGBA16_FLOAT + mipmaps
+      uint16_t h025 = mb_gpu3d_f32_to_f16(0.25f), h1 = mb_gpu3d_f32_to_f16(1.0f);
+      uint16_t f16[16] = {h025, h05, h075, h1, h025, h05, h075, h1, h025, h05, h075, h1, h025, h05, h075, h1};
+      assert(create_tex_metal(5, 2, 2, MB_GPU3D_FMT_RGBA16_FLOAT, 1, (const uint8_t *)f16, sizeof(f16)) == 1);
+      uint8_t f16p[4];
+      sample_px(1, 5, 2, 16, 16, f16p);
+      assert(f16p[0] >= 59 && f16p[0] <= 69 && f16p[1] >= 122 && f16p[1] <= 133 && f16p[2] >= 186 && f16p[2] <= 196);
+
+      // 5) RGBA32_FLOAT (mipmaps=0 + Nearest sampler; reject mipmaps=1 and Linear sampler!)
+      float f32[16] = {0.2f, 0.4f, 0.6f, 1.0f, 0.2f, 0.4f, 0.6f, 1.0f,
+                       0.2f, 0.4f, 0.6f, 1.0f, 0.2f, 0.4f, 0.6f, 1.0f};
+      assert(create_tex_metal(6, 2, 2, MB_GPU3D_FMT_RGBA32_FLOAT, 1, (const uint8_t *)f32, sizeof(f32)) == 0);
+      assert(create_tex_metal(6, 2, 2, MB_GPU3D_FMT_RGBA32_FLOAT, 0, (const uint8_t *)f32, sizeof(f32)) == 1);
+      uint8_t f32p[4];
+      sample_px(1, 6, 1 /* nearest */, 16, 16, f32p);
+      assert(f32p[0] >= 46 && f32p[0] <= 56 && f32p[1] >= 97 && f32p[1] <= 107 && f32p[2] >= 148 && f32p[2] <= 158);
+      {
+        uint8_t pass_lin[128];
+        memset(pass_lin, 0, sizeof(pass_lin));
+        size_t o = 0;
+        put_i32(pass_lin, &o, 1); o += 16;
+        put_i32(pass_lin, &o, 0); o += 4;
+        put_i32(pass_lin, &o, 0); put_i32(pass_lin, &o, 0); put_i32(pass_lin, &o, TW); put_i32(pass_lin, &o, TH);
+        put_i32(pass_lin, &o, 1); put_i32(pass_lin, &o, 1);
+        put_i32(pass_lin, &o, 1); put_i32(pass_lin, &o, 1);
+        put_i32(pass_lin, &o, 0); put_i32(pass_lin, &o, 0);
+        put_i32(pass_lin, &o, 6); put_i32(pass_lin, &o, 0); put_i32(pass_lin, &o, 1);
+        put_i32(pass_lin, &o, 0);
+        put_i32(pass_lin, &o, 1);
+        put_i32(pass_lin, &o, 0); put_i32(pass_lin, &o, 0); put_i32(pass_lin, &o, MB_GPU3D_TEX_BASE + 6); put_i32(pass_lin, &o, 2 /* linear */);
+        put_i32(pass_lin, &o, 0); o += 16;
+        id<MTLCommandBuffer> cb_bad = [q commandBuffer];
+        assert(mb_gpu3d_exec_pass(&ex, 1, &h_out, 0, MB_GPU3D_FMT_NONE, 1, pass_lin, (int64_t)o, NULL, NULL, (__bridge void *)cb_bad) == 0);
+      }
+
+      // Live counts + destroy fail-closed + reset clears textures.
+      assert(mb_gpu3d_exec_live_counts(&ex).texs == 6);
+      mb_gpu3d_exec_texture_destroy(&ex, 1);
+      assert(mb_gpu3d_exec_live_counts(&ex).texs == 5);
+      {
+        uint8_t pass_dead[128];
+        memset(pass_dead, 0, sizeof(pass_dead));
+        size_t o = 0;
+        put_i32(pass_dead, &o, 1); o += 16;
+        put_i32(pass_dead, &o, 0); o += 4;
+        put_i32(pass_dead, &o, 0); put_i32(pass_dead, &o, 0); put_i32(pass_dead, &o, TW); put_i32(pass_dead, &o, TH);
+        put_i32(pass_dead, &o, 1); put_i32(pass_dead, &o, 1);
+        put_i32(pass_dead, &o, 1); put_i32(pass_dead, &o, 1);
+        put_i32(pass_dead, &o, 0); put_i32(pass_dead, &o, 0);
+        put_i32(pass_dead, &o, 6); put_i32(pass_dead, &o, 0); put_i32(pass_dead, &o, 1);
+        put_i32(pass_dead, &o, 0);
+        put_i32(pass_dead, &o, 1);
+        put_i32(pass_dead, &o, 0); put_i32(pass_dead, &o, 0); put_i32(pass_dead, &o, MB_GPU3D_TEX_BASE + 1); put_i32(pass_dead, &o, 1);
+        put_i32(pass_dead, &o, 0); o += 16;
+        id<MTLCommandBuffer> cb_dead = [q commandBuffer];
+        assert(mb_gpu3d_exec_pass(&ex, 1, &h_out, 0, MB_GPU3D_FMT_NONE, 1, pass_dead, (int64_t)o, NULL, NULL, (__bridge void *)cb_dead) == 0);
+      }
+      mb_gpu3d_exec_reset(&ex);
+      assert(mb_gpu3d_exec_live_counts(&ex).texs == 0);
+      printf("gpu3d_tex_lifetime_test: gap1b_metal_textures OK (top=%u,%u,%u bot=%u,%u,%u srgb=%u srgb_m1=%u rg=%u,%u f16=%u,%u,%u f32=%u,%u,%u)\n",
+             top[0], top[1], top[2], bot[0], bot[1], bot[2], sg[0], sm[0], rgp[0], rgp[1], f16p[0], f16p[1], f16p[2], f32p[0], f32p[1], f32p[2]);
+    }
+
     printf("gpu3d_tex_lifetime_test: OK\n");
     return 0;
   }

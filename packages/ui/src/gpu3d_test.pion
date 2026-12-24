@@ -1016,3 +1016,154 @@ test "ui: gpu3d Gpu3dPipeline::new_batch byte budget splitting and rollback" {
 
   t.dispose()
 }
+
+test "ui: Gpu3dTexture lifecycle, validation, pass depth-gate isolation, and gpu3d_backend_name" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  hostapi::reset_gpu3d_hooks()
+  g3d_check(gpu3d_backend_name() == "", "backend_name empty when unsupported")
+  g3d_check(
+    Gpu3dTexture::new(2, 2, Gpu3dTextureFormat::Rgba8Unorm, Bytes::new(16)) is None,
+    "Gpu3dTexture::new fails when unsupported",
+  )
+
+  let tex_ops : Array[String] = []
+  hostapi::set_gpu3d_hooks(
+    fn() { hostapi::gpu3d_cap_supported }, // depth_sample intentionally FALSE
+    fn(_, _, _) { true },
+    fn(_, _, _) { true },
+    fn(_) { () },
+    fn(_, _, _, _, _, _) { true },
+    fn(_) { () },
+    fn(_, _) { true },
+    fn(_) { () },
+    fn(_, _, _, _, _) { true },
+    fn() { tex_ops.push("reset") },
+    texture_create=Some(fn(id, w, h, fmt, mips, data) {
+      tex_ops.push("tnew:\{id}:\{w}x\{h}:\{fmt}:\{mips}:\{data.length()}")
+      true
+    }),
+    texture_destroy=Some(fn(id) { tex_ops.push("tdel:\{id}") }),
+    backend_name=Some(fn() { "webgpu" }),
+  )
+  g3d_check(gpu3d_backend_name() == "webgpu", "backend_name returns webgpu")
+
+  let px4 = Bytes::new(16)
+  let px8 = Bytes::new(32)
+  let px16 = Bytes::new(64)
+  g3d_check(Gpu3dTexture::new(0, 2, Gpu3dTextureFormat::Rgba8Unorm, px4) is None, "w=0 rejected")
+  g3d_check(Gpu3dTexture::new(2, 2, Gpu3dTextureFormat::Rgba8Unorm, Bytes::new(12)) is None, "short bytes rejected")
+  g3d_check(Gpu3dTexture::new(1000000, 1000000, Gpu3dTextureFormat::Rgba8Unorm, px4) is None, "overflow rejected")
+  g3d_check(Gpu3dTexture::new(2, 2, Gpu3dTextureFormat::Rgba32Float, px16, mipmaps=true) is None, "rgba32f mipmaps rejected")
+
+  let tex = match Gpu3dTexture::new(2, 2, Gpu3dTextureFormat::Rgba8UnormSrgb, px4, mipmaps=true) {
+    Some(x) => x
+    None => panic("srgb texture create failed")
+  }
+  let tex_rg = match Gpu3dTexture::new(2, 2, Gpu3dTextureFormat::Rg16Float, px4) {
+    Some(x) => x
+    None => panic("rg16f texture create failed")
+  }
+  let tex_f16 = match Gpu3dTexture::new(2, 2, Gpu3dTextureFormat::Rgba16Float, px8) {
+    Some(x) => x
+    None => panic("rgba16f texture create failed")
+  }
+  let tex_f32 = match Gpu3dTexture::new(2, 2, Gpu3dTextureFormat::Rgba32Float, px16) {
+    Some(x) => x
+    None => panic("rgba32f texture create failed")
+  }
+  g3d_check(tex.id() > 0 && tex.id() < 4194304, "tex id in range")
+  g3d_check(tex.texture_id() == hostapi::gpu3d_tex_base + tex.id(), "texture_id uses gpu3d_tex_base")
+  g3d_check(tex.width() == 2 && tex.height() == 2, "width/height")
+  g3d_check(tex.format() == Gpu3dTextureFormat::Rgba8UnormSrgb && tex.has_mipmaps() && tex.is_alive(), "format/mipmaps/alive")
+  g3d_check(gpu3d_live_count() == 4, "4 live textures tracked")
+
+  // encode_gpu3d_pass allows gpu3d_tex_base even when depth_sample_ok=false, rejects depth/boundary ids.
+  let vb = match Gpu3dBuffer::new(Gpu3dBufferUsage::Vertex, Bytes::new(12)) {
+    Some(b) => b
+    None => panic("vb failed")
+  }
+  let samp = match Gpu3dSampler::new(Gpu3dSamplerDesc::{
+    wrap_s: Gpu3dAddressMode::ClampToEdge,
+    wrap_t: Gpu3dAddressMode::ClampToEdge,
+    mag_filter: Gpu3dFilterMode::Nearest,
+    min_filter: Gpu3dFilterMode::Nearest,
+    compare: Gpu3dCompareFunc::None,
+  }) {
+    Some(s) => s
+    None => panic("samp failed")
+  }
+  let pipe = match Gpu3dPipeline::new(Gpu3dPipelineDesc::{
+    ..Gpu3dPipelineDesc::default(),
+    shader: Gpu3dShaderSource::per_backend(wgsl="fn vs_main() {} fn fs_main() {}"),
+    vertex_layout: Gpu3dVertexLayout::{ stride: 12, attrs: [Gpu3dVertexAttr::{ location: 0, format: Gpu3dVertexFormat::Float32x3, offset: 0 }] },
+  }) {
+    Some(p) => p
+    None => panic("pipe failed")
+  }
+  let tgt = ShaderTarget::new(16, 16)
+  g3d_check(
+    tgt.draw_3d(Gpu3dPassDesc::{
+      ..Gpu3dPassDesc::default(),
+      clear_color: Some((0.0, 0.0, 0.0, 1.0)),
+      draws: [Gpu3dDrawCall::{
+        ..Gpu3dDrawCall::default(),
+        pipeline: pipe,
+        vertex_buffers: [vb],
+        count: 3,
+        textures: [(0, 0, tex.texture_id(), samp)],
+      }],
+    }),
+    "Gpu3dTexture passes when depth_sample is false",
+  )
+  g3d_check(
+    !tgt.draw_3d(Gpu3dPassDesc::{
+      ..Gpu3dPassDesc::default(),
+      clear_color: Some((0.0, 0.0, 0.0, 1.0)),
+      draws: [Gpu3dDrawCall::{
+        ..Gpu3dDrawCall::default(),
+        pipeline: pipe,
+        vertex_buffers: [vb],
+        count: 3,
+        textures: [(0, 0, hostapi::layer_depth_tex_base + 99, samp)],
+      }],
+    }),
+    "depth texture still rejected when depth_sample is false",
+  )
+  g3d_check(
+    !tgt.draw_3d(Gpu3dPassDesc::{
+      ..Gpu3dPassDesc::default(),
+      clear_color: Some((0.0, 0.0, 0.0, 1.0)),
+      draws: [Gpu3dDrawCall::{
+        ..Gpu3dDrawCall::default(),
+        pipeline: pipe,
+        vertex_buffers: [vb],
+        count: 3,
+        textures: [(0, 0, hostapi::gpu3d_tex_base, samp)],
+      }],
+    }),
+    "gpu3d_tex_base + 0 rejected",
+  )
+  g3d_check(
+    !tgt.draw_3d(Gpu3dPassDesc::{
+      ..Gpu3dPassDesc::default(),
+      clear_color: Some((0.0, 0.0, 0.0, 1.0)),
+      draws: [Gpu3dDrawCall::{
+        ..Gpu3dDrawCall::default(),
+        pipeline: pipe,
+        vertex_buffers: [vb],
+        count: 3,
+        textures: [(0, 0, hostapi::gpu3d_tex_base + 4194304, samp)],
+      }],
+    }),
+    "gpu3d_tex_base + 2^22 rejected",
+  )
+
+  tex.release()
+  tex.release()
+  g3d_check(!tex.is_alive() && tex.id() == 0 && tex.texture_id() == 0, "release zeroes handle")
+  gpu3d_on_gpu_reset()
+  g3d_check(!tex_rg.is_alive() && !tex_f16.is_alive() && !tex_f32.is_alive(), "gpu reset marks textures dead")
+  g3d_check(gpu3d_live_count() == 0, "live count 0 after gpu reset")
+  tgt.destroy()
+  t.dispose()
+}

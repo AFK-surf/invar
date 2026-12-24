@@ -7403,7 +7403,7 @@ static void win_mesh_resolve_srv(void *user, int32_t cmd, int32_t t0, int32_t t1
 }
 
 static int win_mesh_f32_exact_int(float f, int32_t *out) {
-  if (!(f == f) || f < -16777216.0f || f > 16777216.0f) return 0;
+  if (!(f == f) || f < -16777216.0f || f >= 16777216.0f) return 0;
   int32_t v = (int32_t)f;
   if ((float)v != f) return 0;
   *out = v;
@@ -7427,7 +7427,7 @@ extern "C" int32_t mb_host_mesh_draw_batch(int32_t target_layer_id, int32_t pw, 
         !win_mesh_f32_exact_int(c[2], &bv) || !win_mesh_f32_exact_int(c[3], &t0) ||
         !win_mesh_f32_exact_int(c[4], &t1) || !win_mesh_f32_exact_int(c[5], &bm) ||
         !win_mesh_f32_exact_int(c[6], &sm)) return 0;
-    if (t0 == target_tid || t1 == target_tid) return 0;
+    if (t0 == target_tid || t1 == target_tid || t0 >= MB_LAYER_DEPTH_TEX || t1 >= MB_LAYER_DEPTH_TEX) return 0;
     if (bm < 0 || bm > 6 || sm < 0 || sm > 2) return 0;
     if (ic < 3 || io < 0 || ic > n_indices - io || bv < 0 || bv >= n_verts) return 0;
     int32_t max_rel = n_verts - bv;
@@ -7862,6 +7862,98 @@ int32_t mb_host_gpu3d_caps(void) {
   win_gpu3d_caps_cached = caps;
   win_gpu3d_caps_gen = cur_gen;
   return caps;
+}
+
+int32_t mb_host_gpu3d_backend_name(char *buf, int32_t cap) {
+  if (!win_gpu3d_ensure_ready()) return 0;
+  return mb_gpu3d_exec_backend_name(&win_gpu3d_exec, buf, cap);
+}
+
+static DXGI_FORMAT win_gpu3d_dxgi_fmt(int32_t fmt) {
+  switch (fmt) {
+    case MB_GPU3D_FMT_RGBA8_UNORM: return DXGI_FORMAT_R8G8B8A8_UNORM;
+    case MB_GPU3D_FMT_RGBA8_UNORM_SRGB: return DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    case MB_GPU3D_FMT_RG16_FLOAT: return DXGI_FORMAT_R16G16_FLOAT;
+    case MB_GPU3D_FMT_RGBA16_FLOAT: return DXGI_FORMAT_R16G16B16A16_FLOAT;
+    case MB_GPU3D_FMT_RGBA32_FLOAT: return DXGI_FORMAT_R32G32B32A32_FLOAT;
+    default: return DXGI_FORMAT_UNKNOWN;
+  }
+}
+
+int32_t mb_host_gpu3d_texture_create(int32_t id, int32_t w, int32_t h, int32_t fmt, int32_t mipmaps,
+                                     const uint8_t *data, int64_t len) {
+  if (!win_gpu3d_ensure_ready()) return 0;
+  if (!mb_gpu3d_validate_texture_args(&win_gpu3d_exec, id, w, h, fmt, mipmaps, data, len)) return 0;
+  int levels = mipmaps ? mb_gpu3d_mip_count(w, h) : 1;
+  if (levels <= 1) {
+    // Adopted D3D11 devices reject `mipmaps != 0` in `texture_new`; a 1x1 texture only has 1 level.
+    return mb_gpu3d_exec_texture_create(&win_gpu3d_exec, id, w, h, fmt, 0, data, len);
+  }
+  if (levels > 32) return 0;
+  DXGI_FORMAT dxgi_fmt = win_gpu3d_dxgi_fmt(fmt);
+  int bpp = mb_gpu3d_tex_fmt_bpp(fmt);
+  if (dxgi_fmt == DXGI_FORMAT_UNKNOWN || bpp <= 0) return 0;
+
+  uint8_t *mip_bufs[32];
+  D3D11_SUBRESOURCE_DATA init[32];
+  memset(mip_bufs, 0, sizeof(mip_bufs));
+  memset(init, 0, sizeof(init));
+  init[0].pSysMem = data;
+  init[0].SysMemPitch = (UINT)w * (UINT)bpp;
+  int cw = w, ch = h;
+  const uint8_t *prev = data;
+  int ok = 0;
+  ID3D11Texture2D *tex = NULL;
+  for (int lv = 1; lv < levels; lv++) {
+    int dw = cw > 1 ? cw / 2 : 1;
+    int dh = ch > 1 ? ch / 2 : 1;
+    size_t dbytes = (size_t)dw * (size_t)dh * (size_t)bpp;
+    mip_bufs[lv] = (uint8_t *)malloc(dbytes);
+    if (!mip_bufs[lv] || !mb_gpu3d_downsample_mip(fmt, prev, cw, ch, mip_bufs[lv], dw, dh)) {
+      goto cleanup;
+    }
+    init[lv].pSysMem = mip_bufs[lv];
+    init[lv].SysMemPitch = (UINT)dw * (UINT)bpp;
+    prev = mip_bufs[lv];
+    cw = dw;
+    ch = dh;
+  }
+  {
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = (UINT)w;
+    td.Height = (UINT)h;
+    td.MipLevels = (UINT)levels;
+    td.ArraySize = 1;
+    td.Format = dxgi_fmt;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    HRESULT hr = dev->CreateTexture2D(&td, init, &tex);
+    if (FAILED(hr) || !tex) {
+      if (is_device_lost_hr(hr)) win_handle_device_lost();
+      goto cleanup;
+    }
+  }
+  {
+    mb_gpu3d_host_texture htex;
+    memset(&htex, 0, sizeof(htex));
+    htex.struct_size = (uint32_t)sizeof(htex);
+    htex.texture = (void *)tex;
+    htex.w = w;
+    htex.h = h;
+    htex.fmt = fmt;
+    htex.levels = levels;
+    ok = mb_gpu3d_exec_texture_wrap_owned(&win_gpu3d_exec, id, &htex);
+  }
+cleanup:
+  if (tex) tex->Release();
+  for (int lv = 1; lv < levels; lv++) free(mip_bufs[lv]);
+  return ok;
+}
+
+void mb_host_gpu3d_texture_destroy(int32_t id) {
+  if (win_gpu3d_exec.dev <= 0) return;
+  mb_gpu3d_exec_texture_destroy(&win_gpu3d_exec, id);
 }
 
 int32_t mb_host_gpu3d_buffer_create(int32_t id, int32_t usage, const uint8_t *data, int64_t len) {

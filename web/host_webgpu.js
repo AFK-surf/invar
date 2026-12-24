@@ -18,6 +18,8 @@
       INST,
       LAYER_TEX,
       LAYER_DEPTH_TEX,
+      GPU3D_TEX_BASE,
+      GPU3D_TEX_MAX_ID,
       GPU3D_CAP_SUPPORTED,
       GPU3D_CAP_MSAA_4X,
       GPU3D_CAP_FLOAT_TARGETS,
@@ -32,6 +34,9 @@
       parseGpu3dPipelineDesc,
       parseGpu3dBatchFrame,
       parseGpu3dPass,
+      gpu3dTexFormatInfo,
+      gpu3dValidateTexArgs,
+      gpu3dBuildMipChain,
       MB_BLUR_2D_PX,
       MB_BLUR_2D_SG,
       MB_BLUR_7X7_SG,
@@ -11726,7 +11731,9 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
     const wgpuGpu3dBuffers = new Map();
     const wgpuGpu3dSamplers = new Map();
     const wgpuGpu3dPipelines = new Map();
+    const wgpuGpu3dTextures = new Map();
     const wgpuGpu3dBatchGroups = new Map();
+    const hasFloat32Filterable = !!(device && device.features && typeof device.features.has === 'function' && device.features.has('float32-filterable'));
     let wgpuGpu3dActiveBatchGroup = 0;
     let wgpuDepthResolveBgl = null;
     let wgpuDepthResolvePipe = null;
@@ -11756,6 +11763,8 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
       wgpuGpu3dBuffers.clear();
       wgpuGpu3dSamplers.clear();
       wgpuGpu3dPipelines.clear();
+      for (const tx of wgpuGpu3dTextures.values()) { if (tx.tex) { try { tx.tex.destroy(); } catch {} } }
+      wgpuGpu3dTextures.clear();
       wgpuDepthResolveBgl = null;
       wgpuDepthResolvePipe = null;
       wgpuDepthResolveOk = null;
@@ -11954,6 +11963,88 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
 
     function wgpuGpu3dSamplerDestroy(id) {
       wgpuGpu3dSamplers.delete(id);
+    }
+
+    function wgpuGpu3dBackendName() {
+      return wgpuGpu3dCaps() !== 0 ? 'webgpu' : '';
+    }
+
+    function wgpuGpu3dTextureCreate(id, w, h, fmt, mipmaps, data) {
+      if (st.lost) return false;
+      const maxDim = (st.device && st.device.limits && st.device.limits.maxTextureDimension2D) || 8192;
+      const v = gpu3dValidateTexArgs(id, w, h, fmt, mipmaps, data, maxDim);
+      if (!v) return false;
+      const chain = gpu3dBuildMipChain(fmt, w, h, v.u8, v.wantMips);
+      if (!chain) return false;
+      let tex = null;
+      let view = null;
+      let scopesPushed = false;
+      let rec = null;
+      try {
+        pushScopes();
+        scopesPushed = customScopes;
+        tex = device.createTexture({
+          size: [w, h, 1],
+          mipLevelCount: chain.length,
+          format: v.info.wgpu,
+          usage: WGPU_TEX_BINDING | WGPU_TEX_COPY_DST,
+        });
+        for (let lv = 0; lv < chain.length; lv++) {
+          const m = chain[lv];
+          queue.writeTexture(
+            { texture: tex, mipLevel: lv },
+            m.data,
+            { bytesPerRow: m.w * v.info.bpp, rowsPerImage: m.h },
+            { width: m.w, height: m.h, depthOrArrayLayers: 1 },
+          );
+        }
+        view = tex.createView();
+        rec = {
+          tex, view, w, h, fmt, levels: chain.length,
+          failed: false, gen: B.deviceGen, resetGen: wgpuGpu3dResetGen,
+        };
+        const old = wgpuGpu3dTextures.get(id);
+        if (old && old.tex) { try { old.tex.destroy(); } catch {} }
+        wgpuGpu3dTextures.set(id, rec);
+        if (scopesPushed) {
+          const createdRec = rec;
+          const p = popScopesAll();
+          scopesPushed = false;
+          p.then((errs) => {
+            const hit = errs.find(Boolean);
+            if (hit && B.deviceGen === createdRec.gen && wgpuGpu3dResetGen === createdRec.resetGen) {
+              createdRec.failed = true;
+              if (wgpuGpu3dTextures.get(id) === createdRec) wgpuGpu3dTextures.delete(id);
+              try { createdRec.tex.destroy(); } catch {}
+              H.log('invar webgpu gpu3d texture scope error: ' + (hit.message || hit));
+            }
+          }, (err) => {
+            if (!st.lost && B.deviceGen === createdRec.gen && wgpuGpu3dResetGen === createdRec.resetGen) {
+              createdRec.failed = true;
+              if (wgpuGpu3dTextures.get(id) === createdRec) wgpuGpu3dTextures.delete(id);
+              try { createdRec.tex.destroy(); } catch {}
+              H.log('invar webgpu gpu3d texture scope rejected: ' + err);
+            }
+          });
+        }
+        return true;
+      } catch (err) {
+        if (tex) { try { tex.destroy(); } catch {} }
+        H.log('invar webgpu gpu3d texture create error: ' + err);
+        return false;
+      } finally {
+        if (scopesPushed) {
+          scopesPushed = false;
+          try { popScopesAll().catch(() => {}); } catch {}
+        }
+      }
+    }
+
+    function wgpuGpu3dTextureDestroy(id) {
+      const tx = wgpuGpu3dTextures.get(id);
+      if (!tx) return;
+      wgpuGpu3dTextures.delete(id);
+      if (tx.tex) { try { tx.tex.destroy(); } catch {} }
     }
 
     function stripWgslComments(src) {
@@ -12549,7 +12640,7 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
         pipeDesc.depthStencil = ds;
       }
 
-      const rec = { id: idForLabel, gen: B.deviceGen, resetGen: wgpuGpu3dResetGen, desc, bgl: null, pipe: null, failed: false, texSlots, sampSlots, uniformMinSizes, unverifiedUniform, batch: batch || null };
+      const rec = { id: idForLabel, gen: B.deviceGen, resetGen: wgpuGpu3dResetGen, desc, bgl: null, pipe: null, mod: null, pipeDescBase: null, failed: false, texSlots, sampSlots, uniformMinSizes, unverifiedUniform, batch: batch || null, variants: null };
       const onCompileFailure = (kind, msg) => {
         if (B.deviceGen !== rec.gen || wgpuGpu3dResetGen !== rec.resetGen) return;
         if (rec.batch) {
@@ -12571,6 +12662,8 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
         pipeDesc.vertex.module = mod;
         pipeDesc.fragment.module = mod;
         rec.bgl = bgl;
+        rec.mod = mod;
+        rec.pipeDescBase = pipeDesc;
         rec.pipe = device.createRenderPipeline(pipeDesc);
         if (typeof mod.getCompilationInfo === 'function') {
           if (batch) batch.pendingChecks++;
@@ -12793,10 +12886,13 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
         }
         const tMap = new Map();
         const sMap = new Map();
+        const sIdMap = new Map();
         for (const te of dr.textures) {
           const samp = wgpuGpu3dSamplers.get(te.sid);
           if (!samp || !samp.samp) return fail();
+          if (sIdMap.has(te.sslot) && sIdMap.get(te.sslot) !== te.sid) return fail();
           tMap.set(te.tslot, te);
+          sIdMap.set(te.sslot, te.sid);
           sMap.set(te.sslot, samp);
         }
         const bgPlan = [];
@@ -12818,14 +12914,34 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
           if (!samp) return fail();
           bgPlan.push({ kind: 'samp', binding: 32 + ss, samp: samp.samp });
         }
-        resolvedDraws.push({ dr, rec, vbs, ib, bgPlan });
+        resolvedDraws.push({ dr, rec, vbs, ib, bgPlan, sMap });
       }
 
       // Resolve sampled texture views (checking depth metadata & guarding against self-sampling).
       for (const rd of resolvedDraws) {
+        let unfiltMask = 0;
+        let nfSampMask = 0;
+        const sMap = rd.sMap;
         for (const entry of rd.bgPlan) {
           if (entry.kind !== 'tex') continue;
-          if (entry.tid >= LAYER_DEPTH_TEX) {
+          if (entry.tid >= GPU3D_TEX_BASE) {
+            if (entry.tid === GPU3D_TEX_BASE || entry.tid >= GPU3D_TEX_BASE + GPU3D_TEX_MAX_ID + 1) return fail();
+            const tx = wgpuGpu3dTextures.get(entry.tid - GPU3D_TEX_BASE);
+            if (!tx || tx.failed || !tx.view) return fail();
+            entry.view = tx.view;
+            if (tx.fmt === 6) {
+              const tslot = entry.binding - 16;
+              for (const tb of rd.rec.desc.textureBindings) {
+                if (tb.texSlot !== tslot) continue;
+                const samp = sMap.get(tb.sampSlot);
+                if (!samp || samp.compare || !samp.nearest) return fail();
+                if (!hasFloat32Filterable) {
+                  unfiltMask |= (1 << tb.texSlot);
+                  nfSampMask |= (1 << tb.sampSlot);
+                }
+              }
+            }
+          } else if (entry.tid >= LAYER_DEPTH_TEX) {
             const srcLid = entry.tid - LAYER_DEPTH_TEX;
             const srcL = layers.get(srcLid);
             const sg = srcL && srcL.gpu3dWgpu;
@@ -12845,6 +12961,71 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
             if (!src || !src.wgpuView || (L && src.wgpuTex && src.wgpuTex === L.wgpuTex)) return fail();
             entry.src = src;
           }
+        }
+        rd.bgl = rd.rec.bgl;
+        rd.pipe = rd.rec.pipe;
+        if (unfiltMask !== 0) {
+          for (const tb of rd.rec.desc.textureBindings) {
+            if ((nfSampMask & (1 << tb.sampSlot)) !== 0) {
+              const samp = sMap.get(tb.sampSlot);
+              if (!samp || samp.compare || !samp.nearest) return fail();
+            }
+          }
+          const key = unfiltMask + ':' + nfSampMask;
+          if (!rd.rec.variants) rd.rec.variants = new Map();
+          let v = rd.rec.variants.get(key);
+          if (!v) {
+            if (!rd.rec.mod || !rd.rec.pipeDescBase) return fail();
+            const vis = WGPU_STAGE_VERT | WGPU_STAGE_FRAG;
+            const entries = [];
+            for (const ub of rd.rec.desc.uniformBlocks) {
+              const minBytes = (rd.rec.uniformMinSizes && rd.rec.uniformMinSizes.get(ub.slot)) || 0;
+              if (minBytes > 0) {
+                entries.push({ binding: ub.slot, visibility: vis, buffer: { type: 'uniform', minBindingSize: Math.ceil(minBytes / 16) * 16 } });
+              } else {
+                entries.push({ binding: ub.slot, visibility: vis, buffer: { type: 'uniform' } });
+              }
+            }
+            for (const [ts, stype] of rd.rec.texSlots) {
+              const effType = ((unfiltMask & (1 << ts)) !== 0) ? 'unfilterable-float' : stype;
+              entries.push({ binding: 16 + ts, visibility: vis, texture: { sampleType: effType, viewDimension: '2d' } });
+            }
+            for (const [ss, sType] of rd.rec.sampSlots) {
+              const effSamp = ((nfSampMask & (1 << ss)) !== 0 && sType !== 'comparison') ? 'non-filtering' : sType;
+              entries.push({ binding: 32 + ss, visibility: vis, sampler: { type: effSamp } });
+            }
+            let vp = false;
+            v = { bgl: null, pipe: null, failed: false, gen: B.deviceGen, resetGen: wgpuGpu3dResetGen };
+            try {
+              pushScopes();
+              vp = customScopes;
+              v.bgl = device.createBindGroupLayout({ entries });
+              const layout = device.createPipelineLayout({ bindGroupLayouts: [v.bgl] });
+              const pdv = Object.assign({}, rd.rec.pipeDescBase, { layout });
+              v.pipe = device.createRenderPipeline(pdv);
+            } catch (err) {
+              v.failed = true;
+              H.log('invar webgpu gpu3d unfilterable variant error: ' + err);
+            }
+            if (vp) {
+              const vc = v;
+              popScopesAll().then((errs) => {
+                if (errs.find(Boolean) && B.deviceGen === vc.gen && wgpuGpu3dResetGen === vc.resetGen) {
+                  vc.failed = true;
+                  vc.pipe = null;
+                }
+              }, () => {
+                if (!st.lost && B.deviceGen === vc.gen && wgpuGpu3dResetGen === vc.resetGen) {
+                  vc.failed = true;
+                  vc.pipe = null;
+                }
+              });
+            }
+            rd.rec.variants.set(key, v);
+          }
+          if (!v || v.failed || !v.pipe || !v.bgl) return fail();
+          rd.bgl = v.bgl;
+          rd.pipe = v.pipe;
         }
       }
 
@@ -12940,7 +13121,7 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
             if (sx1 <= sx0 || sy1 <= sy0) continue;
           }
           rp.setScissorRect(sx0, sy0, sx1 - sx0, sy1 - sy0);
-          rp.setPipeline(rec.pipe);
+          rp.setPipeline(rd.pipe || rec.pipe);
           const entries = [];
           for (const e of bgPlan) {
             if (e.kind === 'buf') entries.push({ binding: e.binding, resource: { buffer: e.buf } });
@@ -12953,7 +13134,7 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
               }
             }
           }
-          const bg = device.createBindGroup({ layout: rec.bgl, entries });
+          const bg = device.createBindGroup({ layout: rd.bgl || rec.bgl, entries });
           rp.setBindGroup(0, bg);
           for (let s = 0; s < vbs.length; s++) rp.setVertexBuffer(s, vbs[s].buf);
           if (ib) {
@@ -13074,9 +13255,12 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
       shaderRun: wgpuShaderRun,
       shaderDestroy: wgpuShaderDestroy,
       gpu3dCaps: wgpuGpu3dCaps,
+      gpu3dBackendName: wgpuGpu3dBackendName,
       gpu3dBufferCreate: wgpuGpu3dBufferCreate,
       gpu3dBufferUpdate: wgpuGpu3dBufferUpdate,
       gpu3dBufferDestroy: wgpuGpu3dBufferDestroy,
+      gpu3dTextureCreate: wgpuGpu3dTextureCreate,
+      gpu3dTextureDestroy: wgpuGpu3dTextureDestroy,
       gpu3dSamplerCreate: wgpuGpu3dSamplerCreate,
       gpu3dSamplerDestroy: wgpuGpu3dSamplerDestroy,
       gpu3dPipelineCreate: wgpuGpu3dPipelineCreate,

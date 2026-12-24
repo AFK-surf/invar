@@ -2079,6 +2079,35 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const H = host();
       return H && H.gpu3dCaps ? (H.gpu3dCaps() | 0) : 0;
     },
+    mb_web_gpu3d_backend_name(outPtr, cap) {
+      const H = host();
+      const p = Number(outPtr), n = cap | 0;
+      if (!H || !H.gpu3dBackendName || !p || p < 0 || n <= 1) return 0;
+      const name = String(H.gpu3dBackendName() || '');
+      if (!name) return 0;
+      const enc = new TextEncoder().encode(name);
+      if (enc.byteLength <= 0 || enc.byteLength >= n) return 0;
+      const mem = rt.getMemory();
+      if (!mem || p > mem.buffer.byteLength || n > mem.buffer.byteLength - p) return 0;
+      const dst = new Uint8Array(mem.buffer, p, enc.byteLength + 1);
+      dst.set(enc, 0);
+      dst[enc.byteLength] = 0;
+      return enc.byteLength;
+    },
+    mb_web_gpu3d_texture_create(id, w, h, fmt, mipmaps, dataPtr, len) {
+      const H = host();
+      const tid = id | 0, tw = w | 0, th = h | 0, tfmt = fmt | 0, mips = mipmaps | 0;
+      const n = len | 0, p = Number(dataPtr);
+      if (!H || !H.gpu3dTextureCreate || tid <= 0 || tw <= 0 || th <= 0 || !p || p < 0 || n <= 0) return 0;
+      const mem = rt.getMemory();
+      if (!mem || p > mem.buffer.byteLength || n > mem.buffer.byteLength - p) return 0;
+      const data = new Uint8Array(mem.buffer, p, n);
+      return H.gpu3dTextureCreate(tid, tw, th, tfmt, mips !== 0, data) ? 1 : 0;
+    },
+    mb_web_gpu3d_texture_destroy(id) {
+      const H = host();
+      if (H && H.gpu3dTextureDestroy && (id | 0) > 0) H.gpu3dTextureDestroy(id | 0);
+    },
     mb_web_gpu3d_buffer_create(id, usage, dataPtr, len) {
       const H = host();
       const bid = id | 0, u = usage | 0, n = len | 0, p = Number(dataPtr);

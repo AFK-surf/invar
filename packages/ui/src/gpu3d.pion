@@ -33,6 +33,7 @@ enum Gpu3dResKind {
   Buffer
   Sampler
   Pipeline
+  Texture
 }
 
 struct Gpu3dLiveEntry {
@@ -43,6 +44,8 @@ struct Gpu3dLiveEntry {
 
 // invar-process-global: process-wide 3D GPU resource registry (disjoint from layer ids)
 let gpu3d_next_id : signals::Ref[Int] = signals::ref_new(1)
+// invar-process-global: standalone 3D texture id counter kept strictly within `1..4194303`
+let gpu3d_next_tex_id : signals::Ref[Int] = signals::ref_new(1)
 // invar-process-global: monotonic id for multi-chunk gpu3d pipeline batch groups
 let gpu3d_next_batch_group_id : signals::Ref[Int] = signals::ref_new(1)
 // invar-process-global: process-wide 3D GPU resource registry keyed by resource id
@@ -67,11 +70,25 @@ fn alloc_gpu3d_id() -> Int {
   0
 }
 
+fn alloc_gpu3d_tex_id() -> Int {
+  let mut tries = 0
+  while tries < 1000000 {
+    let id = gpu3d_next_tex_id.v
+    gpu3d_next_tex_id.v = if id >= 4194303 { 1 } else { id + 1 }
+    if !gpu3d_live.contains(id) {
+      return id
+    }
+    tries = tries + 1
+  }
+  0
+}
+
 fn gpu3d_destroy_native(kind : Gpu3dResKind, id : Int) -> Unit {
   match kind {
     Buffer => hostapi::gpu3d_buffer_destroy(id)
     Sampler => hostapi::gpu3d_sampler_destroy(id)
     Pipeline => hostapi::gpu3d_pipeline_destroy(id)
+    Texture => hostapi::gpu3d_texture_destroy(id)
   }
 }
 
@@ -91,6 +108,12 @@ pub fn gpu3d_supported() -> Bool {
   (hostapi::gpu3d_caps() & hostapi::gpu3d_cap_supported) != 0
 }
 
+/// Canonical lowercase name of the active 3D GPU backend (`"metal"`, `"d3d11"`,
+/// `"webgpu"`, `"webgl2"`), or `""` when 3D passes are unsupported.
+pub fn gpu3d_backend_name() -> String {
+  if gpu3d_supported() { hostapi::gpu3d_backend_name() } else { "" }
+}
+
 /// Queries fine-grained 3D pass capabilities of the active host backend.
 pub fn gpu3d_caps() -> Gpu3dCaps {
   let c = hostapi::gpu3d_caps()
@@ -105,7 +128,7 @@ pub fn gpu3d_caps() -> Gpu3dCaps {
   }
 }
 
-/// Total number of currently live 3D GPU buffers, samplers and pipelines (for leak checks).
+/// Total number of currently live 3D GPU buffers, samplers, pipelines and textures (for leak checks).
 pub fn gpu3d_live_count() -> Int {
   gpu3d_live.length()
 }
@@ -754,6 +777,162 @@ pub fn Gpu3dSampler::release(self : Gpu3dSampler) -> Unit {
   }
 }
 
+/// Pixel format for standalone immutable 3D textures (`Gpu3dTexture`).
+#derive(Eq)
+pub enum Gpu3dTextureFormat {
+  Rgba8Unorm
+  Rgba8UnormSrgb
+  Rg16Float
+  Rgba16Float
+  Rgba32Float
+}
+
+fn gpu3d_texture_format_code(f : Gpu3dTextureFormat) -> Int {
+  match f {
+    Rgba8Unorm => hostapi::gpu3d_fmt_rgba8_unorm
+    Rgba8UnormSrgb => hostapi::gpu3d_fmt_rgba8_unorm_srgb
+    Rg16Float => hostapi::gpu3d_fmt_rg16_float
+    Rgba16Float => hostapi::gpu3d_fmt_rgba16_float
+    Rgba32Float => hostapi::gpu3d_fmt_rgba32_float
+  }
+}
+
+fn gpu3d_texture_format_bpp(f : Gpu3dTextureFormat) -> Int {
+  match f {
+    Rgba8Unorm => 4
+    Rgba8UnormSrgb => 4
+    Rg16Float => 4
+    Rgba16Float => 8
+    Rgba32Float => 16
+  }
+}
+
+/// Standalone immutable 2D GPU texture for 3D render passes (`Gpu3dDrawCall.textures`).
+///
+/// Row 0 is the top edge (`v = 0` at the top across Metal, D3D11, WebGPU and WebGL2).
+/// `Rgba32Float` does not support mipmaps and requires a `Nearest` sampler.
+///
+/// Window ownership: every texture is owned by the window active when `Gpu3dTexture::new` is
+/// called and is automatically released when that window closes or on GPU reset.
+pub struct Gpu3dTexture {
+  priv mut rid : Int
+  priv w : Int
+  priv h : Int
+  priv fmt : Gpu3dTextureFormat
+  priv mipmaps : Bool
+  priv mut alive : Bool
+}
+
+/// Upload an immutable 2D texture from tightly packed top-to-bottom pixel bytes.
+/// Returns `None` if 3D passes are unsupported, dimensions/length/format are invalid,
+/// `Rgba32Float` requests mipmaps, or host texture creation fails.
+pub fn Gpu3dTexture::new(
+  width : Int,
+  height : Int,
+  format : Gpu3dTextureFormat,
+  data : Bytes,
+  mipmaps~ : Bool = false,
+) -> Option[Gpu3dTexture] {
+  if !gpu3d_supported() || width <= 0 || height <= 0 {
+    return Option::None
+  }
+  if format == Gpu3dTextureFormat::Rgba32Float && mipmaps {
+    return Option::None
+  }
+  let bpp = gpu3d_texture_format_bpp(format)
+  let len = data.length()
+  if len <= 0 || len % bpp != 0 {
+    return Option::None
+  }
+  let max_px = len / bpp
+  if max_px < height || max_px % height != 0 || max_px / height != width {
+    return Option::None
+  }
+  let id = alloc_gpu3d_tex_id()
+  if id <= 0 || id >= 4194304 {
+    return Option::None
+  }
+  let ok = hostapi::gpu3d_texture_create(
+    id,
+    width,
+    height,
+    gpu3d_texture_format_code(format),
+    mipmaps,
+    data,
+  )
+  if !ok {
+    return Option::None
+  }
+  let t = Gpu3dTexture::{
+    rid: id,
+    w: width,
+    h: height,
+    fmt: format,
+    mipmaps,
+    alive: true,
+  }
+  gpu3d_live.set(
+    id,
+    Gpu3dLiveEntry::{
+      kind: Gpu3dResKind::Texture,
+      owner_wid: window_now.now,
+      mark_dead: fn() {
+        t.alive = false
+        t.rid = 0
+      },
+    },
+  )
+  Some(t)
+}
+
+pub fn Gpu3dTexture::id(self : Gpu3dTexture) -> Int {
+  if self.alive { self.rid } else { 0 }
+}
+
+/// GPU texture id (`hostapi::gpu3d_tex_base + id`) for `Gpu3dDrawCall.textures`, or `0` if dead.
+pub fn Gpu3dTexture::texture_id(self : Gpu3dTexture) -> Int {
+  if self.alive && self.rid > 0 { hostapi::gpu3d_tex_base + self.rid } else { 0 }
+}
+
+pub fn Gpu3dTexture::width(self : Gpu3dTexture) -> Int {
+  self.w
+}
+
+pub fn Gpu3dTexture::height(self : Gpu3dTexture) -> Int {
+  self.h
+}
+
+pub fn Gpu3dTexture::format(self : Gpu3dTexture) -> Gpu3dTextureFormat {
+  self.fmt
+}
+
+pub fn Gpu3dTexture::has_mipmaps(self : Gpu3dTexture) -> Bool {
+  self.mipmaps
+}
+
+pub fn Gpu3dTexture::is_alive(self : Gpu3dTexture) -> Bool {
+  self.alive
+}
+
+/// Bind this texture's lifetime to `v` so it is released automatically when `v` unmounts.
+pub fn Gpu3dTexture::bind(self : Gpu3dTexture, v : view::View) -> Unit {
+  v.owns(fn() { self.release() })
+}
+
+/// Release the underlying GPU texture immediately (idempotent).
+pub fn Gpu3dTexture::release(self : Gpu3dTexture) -> Unit {
+  if !self.alive {
+    return
+  }
+  let id = self.rid
+  self.alive = false
+  self.rid = 0
+  if id > 0 {
+    gpu3d_live.remove(id)
+    hostapi::gpu3d_texture_destroy(id)
+  }
+}
+
 /// Compiled 3D GPU render pipeline handle.
 ///
 /// Window ownership: every pipeline is owned by the window active when `Gpu3dPipeline::new` is
@@ -1346,11 +1525,13 @@ fn encode_gpu3d_pass(
       tid == target_tid ||
       tid == target_depth_tid ||
       tid == hostapi::layer_depth_tex_base ||
+      tid == hostapi::gpu3d_tex_base ||
+      tid >= hostapi::gpu3d_tex_base + 4194304 ||
       !samp.alive ||
       samp.rid <= 0 {
         return Option::None
       }
-      if tid > hostapi::layer_depth_tex_base && !depth_sample_ok {
+      if tid > hostapi::layer_depth_tex_base && tid < hostapi::gpu3d_tex_base && !depth_sample_ok {
         return Option::None
       }
       e.i32(tslot)

@@ -9370,6 +9370,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // ---- offscreen physical-pixel tile layers (MB_LAYER_TEX + id) ----
   const LAYER_TEX = 12582912;
   const LAYER_DEPTH_TEX = 16777216;
+  const GPU3D_TEX_BASE = 20971520;
+  const GPU3D_TEX_MAX_ID = 4194303;
   const GPU3D_CAP_SUPPORTED = 1;
   const GPU3D_CAP_MSAA_4X = 2;
   const GPU3D_CAP_FLOAT_TARGETS = 4;
@@ -10585,14 +10587,18 @@ void main() {
       if (nT === null || nT < 0 || nT > GPU3D_MAX_BINDINGS) return null;
       const textures = [];
       let tMask = 0;
+      const sIds = new Map();
       for (let t = 0; t < nT; t++) {
         const tslot = r.i32(), sslot = r.i32(), tid = r.i32(), sid = r.i32();
         if (tslot === null || tslot < 0 || tslot >= GPU3D_MAX_BINDINGS) return null;
         if (sslot === null || sslot < 0 || sslot >= GPU3D_MAX_BINDINGS) return null;
         if ((tMask & (1 << tslot)) || tid === null || tid <= 0 || sid === null || sid <= 0) return null;
+        if (sIds.has(sslot) && sIds.get(sslot) !== sid) return null;
         if (tid === targetTid || tid === targetDepthTid || tid === LAYER_DEPTH_TEX) return null;
-        if (tid > LAYER_DEPTH_TEX && !depthSampleOk) return null;
+        if (tid === GPU3D_TEX_BASE || tid >= GPU3D_TEX_BASE + GPU3D_TEX_MAX_ID + 1) return null;
+        if (tid > LAYER_DEPTH_TEX && tid < GPU3D_TEX_BASE && !depthSampleOk) return null;
         tMask |= (1 << tslot);
+        sIds.set(sslot, sid);
         textures.push({ tslot, sslot, tid, sid });
       }
 
@@ -10605,6 +10611,151 @@ void main() {
     return { hasCc: hasCc === 1, cc, hasCd: hasCd === 1, cd, vx, vy, vw, vh, draws };
   }
 
+  function gpu3dTexFormatInfo(fmt) {
+    switch (fmt | 0) {
+      case 0: return { bpp: 4, wgpu: 'rgba8unorm', kind: 'u8' };
+      case 1: return { bpp: 4, wgpu: 'rgba8unorm-srgb', kind: 'srgb' };
+      case 2: return { bpp: 4, wgpu: 'rg16float', kind: 'f16x2' };
+      case 3: return { bpp: 8, wgpu: 'rgba16float', kind: 'f16x4' };
+      case 6: return { bpp: 16, wgpu: 'rgba32float', kind: 'f32x4' };
+      default: return null;
+    }
+  }
+
+  function gpu3dValidateTexArgs(id, w, h, fmt, mipmaps, data, maxDim) {
+    if (!Number.isInteger(id) || id <= 0 || id > GPU3D_TEX_MAX_ID) return null;
+    if (!Number.isInteger(w) || !Number.isInteger(h) || w <= 0 || h <= 0) return null;
+    if (maxDim > 0 && (w > maxDim || h > maxDim)) return null;
+    const info = gpu3dTexFormatInfo(fmt);
+    if (!info) return null;
+    const wantMips = !!mipmaps;
+    if (fmt === 6 && wantMips) return null;
+    if (!data || !(data.byteLength > 0)) return null;
+    const expected = w * h * info.bpp;
+    if (!Number.isSafeInteger(expected) || expected !== data.byteLength) return null;
+    const u8 = data instanceof Uint8Array
+      ? data
+      : new Uint8Array(data.buffer || data, data.byteOffset || 0, data.byteLength);
+    return { info, wantMips, u8 };
+  }
+
+  const _g3dF32 = new Float32Array(1);
+  const _g3dU32 = new Uint32Array(_g3dF32.buffer);
+  function gpu3dSrgbToLin(c) { return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); }
+  function gpu3dLinToSrgb(c) {
+    if (c <= 0) return 0;
+    if (c >= 1) return 1;
+    return c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+  }
+  function gpu3dU8Clamp(v) {
+    const s = v * 255 + 0.5;
+    return s <= 0 ? 0 : s >= 255 ? 255 : (s | 0);
+  }
+  function gpu3dF16ToF32(h) {
+    const sign = (h & 0x8000) << 16;
+    let exp = (h >> 10) & 0x1f;
+    let mant = h & 0x03ff;
+    let bits;
+    if (exp === 0) {
+      if (mant === 0) bits = sign;
+      else {
+        exp = 113;
+        while ((mant & 0x0400) === 0) { mant <<= 1; exp--; }
+        mant &= 0x03ff;
+        bits = sign | (exp << 23) | (mant << 13);
+      }
+    } else if (exp === 31) {
+      bits = sign | 0x7f800000 | (mant << 13);
+    } else {
+      bits = sign | ((exp + 112) << 23) | (mant << 13);
+    }
+    _g3dU32[0] = bits >>> 0;
+    return _g3dF32[0];
+  }
+  function gpu3dF32ToF16(f) {
+    _g3dF32[0] = f;
+    const bits = _g3dU32[0];
+    const sign = (bits >>> 16) & 0x8000;
+    const exp = ((bits >>> 23) & 0xff) - 127 + 15;
+    const mant = bits & 0x007fffff;
+    if (exp <= 0) {
+      if (exp < -10) return sign;
+      const full = mant | 0x00800000;
+      const shift = 14 - exp;
+      let hm = full >>> shift;
+      const rem = full & ((1 << shift) - 1);
+      const half = 1 << (shift - 1);
+      if (rem > half || (rem === half && (hm & 1))) hm++;
+      return sign | hm;
+    }
+    if (exp >= 31) return (exp === 143 && mant !== 0) ? (sign | 0x7e00) : (sign | 0x7c00);
+    let hb = sign | (exp << 10) | (mant >>> 13);
+    const rem = mant & 0x1fff;
+    if (rem > 0x1000 || (rem === 0x1000 && (hb & 1))) hb++;
+    return hb;
+  }
+
+  function gpu3dDownsampleMip(fmt, src, sw, sh, dw, dh) {
+    const info = gpu3dTexFormatInfo(fmt);
+    if (!info || fmt === 6) return null;
+    const bpp = info.bpp;
+    const dst = new Uint8Array(dw * dh * bpp);
+    const sDv = (fmt === 2 || fmt === 3) ? new DataView(src.buffer, src.byteOffset, src.byteLength) : null;
+    const dDv = (fmt === 2 || fmt === 3) ? new DataView(dst.buffer, dst.byteOffset, dst.byteLength) : null;
+    for (let dy = 0; dy < dh; dy++) {
+      const sy0 = Math.min(dy * 2, sh - 1);
+      const sy1 = Math.min(sy0 + 1, sh - 1);
+      for (let dx = 0; dx < dw; dx++) {
+        const sx0 = Math.min(dx * 2, sw - 1);
+        const sx1 = Math.min(sx0 + 1, sw - 1);
+        const o00 = (sy0 * sw + sx0) * bpp;
+        const o10 = (sy0 * sw + sx1) * bpp;
+        const o01 = (sy1 * sw + sx0) * bpp;
+        const o11 = (sy1 * sw + sx1) * bpp;
+        const doff = (dy * dw + dx) * bpp;
+        if (fmt === 0) {
+          for (let c = 0; c < 4; c++) {
+            dst[doff + c] = gpu3dU8Clamp((src[o00 + c] + src[o10 + c] + src[o01 + c] + src[o11 + c]) * (0.25 / 255));
+          }
+        } else if (fmt === 1) {
+          for (let c = 0; c < 3; c++) {
+            const avg = (gpu3dSrgbToLin(src[o00 + c] / 255) + gpu3dSrgbToLin(src[o10 + c] / 255) +
+                         gpu3dSrgbToLin(src[o01 + c] / 255) + gpu3dSrgbToLin(src[o11 + c] / 255)) * 0.25;
+            dst[doff + c] = gpu3dU8Clamp(gpu3dLinToSrgb(avg));
+          }
+          dst[doff + 3] = gpu3dU8Clamp((src[o00 + 3] + src[o10 + 3] + src[o01 + 3] + src[o11 + 3]) * (0.25 / 255));
+        } else {
+          const ch = fmt === 2 ? 2 : 4;
+          for (let c = 0; c < ch; c++) {
+            const avg = (gpu3dF16ToF32(sDv.getUint16(o00 + c * 2, true)) +
+                         gpu3dF16ToF32(sDv.getUint16(o10 + c * 2, true)) +
+                         gpu3dF16ToF32(sDv.getUint16(o01 + c * 2, true)) +
+                         gpu3dF16ToF32(sDv.getUint16(o11 + c * 2, true))) * 0.25;
+            dDv.setUint16(doff + c * 2, gpu3dF32ToF16(avg), true);
+          }
+        }
+      }
+    }
+    return dst;
+  }
+
+  function gpu3dBuildMipChain(fmt, w, h, level0, wantMips) {
+    const levels = [{ w, h, data: level0 }];
+    if (!wantMips || (w <= 1 && h <= 1)) return levels;
+    let cw = w, ch = h, prev = level0;
+    while (cw > 1 || ch > 1) {
+      const dw = cw > 1 ? (cw >> 1) : 1;
+      const dh = ch > 1 ? (ch >> 1) : 1;
+      const next = gpu3dDownsampleMip(fmt, prev, cw, ch, dw, dh);
+      if (!next) return null;
+      levels.push({ w: dw, h: dh, data: next });
+      prev = next;
+      cw = dw;
+      ch = dh;
+    }
+    return levels;
+  }
+
   let glGpu3dCtx = null;
   let glGpu3dClipCtrl = null;
   let glGpu3dMaxSamples = 0;
@@ -10615,11 +10766,13 @@ void main() {
   const glGpu3dBuffers = new Map();
   const glGpu3dSamplers = new Map();
   const glGpu3dPipelines = new Map();
+  const glGpu3dTextures = new Map();
 
   function glGpu3dResetStateOnly() {
     glGpu3dBuffers.clear();
     glGpu3dSamplers.clear();
     glGpu3dPipelines.clear();
+    glGpu3dTextures.clear();
     glGpu3dCtx = null;
     glGpu3dClipCtrl = null;
     glGpu3dMaxSamples = 0;
@@ -10653,6 +10806,7 @@ void main() {
       for (const b of glGpu3dBuffers.values()) { if (b.buf) gl.deleteBuffer(b.buf); }
       for (const s of glGpu3dSamplers.values()) { if (s.samp) gl.deleteSampler(s.samp); }
       for (const p of glGpu3dPipelines.values()) { if (p.prog) gl.deleteProgram(p.prog); }
+      for (const tx of glGpu3dTextures.values()) { if (tx.tex) gl.deleteTexture(tx.tex); }
       if (glGpu3dVao) gl.deleteVertexArray(glGpu3dVao);
     }
     glGpu3dResetStateOnly();
@@ -10888,7 +11042,8 @@ void main() {
     }
     const old = glGpu3dSamplers.get(id);
     if (old && old.samp) gl.deleteSampler(old.samp);
-    glGpu3dSamplers.set(id, { samp, compare: cmp !== 0, minFilter: min });
+    const nearest = (mag === 0 || mag === 3 || mag === 5) && (min === 0 || min === 3);
+    glGpu3dSamplers.set(id, { samp, compare: cmp !== 0, minFilter: min, nearest });
     return 1;
   }
 
@@ -10897,6 +11052,106 @@ void main() {
     if (!s) return;
     glGpu3dSamplers.delete(id);
     if (gl && gl === glGpu3dCtx && !(gl.isContextLost && gl.isContextLost()) && s.samp) gl.deleteSampler(s.samp);
+  }
+
+  function glGpu3dBackendName() {
+    return glGpu3dCaps() !== 0 ? 'webgl2' : '';
+  }
+
+  function glGpu3dTexUploadView(fmt, u8) {
+    if (fmt === 2 || fmt === 3) {
+      if ((u8.byteOffset & 1) === 0) return new Uint16Array(u8.buffer, u8.byteOffset, u8.byteLength >> 1);
+      const copy = u8.slice();
+      return new Uint16Array(copy.buffer, 0, copy.byteLength >> 1);
+    }
+    if (fmt === 6) {
+      if ((u8.byteOffset & 3) === 0) return new Float32Array(u8.buffer, u8.byteOffset, u8.byteLength >> 2);
+      const copy = u8.slice();
+      return new Float32Array(copy.buffer, 0, copy.byteLength >> 2);
+    }
+    return u8;
+  }
+
+  function glGpu3dTextureCreate(id, w, h, fmt, mipmaps, data) {
+    if (!glGpu3dEnsureCtx()) return 0;
+    const v = gpu3dValidateTexArgs(id, w, h, fmt, mipmaps, data, glMaxTex(gl));
+    if (!v) return 0;
+    const chain = gpu3dBuildMipChain(fmt, w, h, v.u8, v.wantMips);
+    if (!chain) return 0;
+    const internalFmt = fmt === 0 ? gl.RGBA8
+      : fmt === 1 ? gl.SRGB8_ALPHA8
+      : fmt === 2 ? gl.RG16F
+      : fmt === 3 ? gl.RGBA16F
+      : gl.RGBA32F;
+    const extFmt = fmt === 2 ? gl.RG : gl.RGBA;
+    const glType = (fmt === 2 || fmt === 3) ? gl.HALF_FLOAT : fmt === 6 ? gl.FLOAT : gl.UNSIGNED_BYTE;
+    const prevActive = gl.getParameter(gl.ACTIVE_TEXTURE);
+    const prevTex = gl.getParameter(gl.TEXTURE_BINDING_2D);
+    const prevAlign = gl.getParameter(gl.UNPACK_ALIGNMENT);
+    const prevFlip = gl.getParameter(gl.UNPACK_FLIP_Y_WEBGL);
+    const prevPremul = gl.getParameter(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL);
+    const prevCs = gl.getParameter(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL);
+    const prevRowLen = gl.getParameter(gl.UNPACK_ROW_LENGTH);
+    const prevSkipRows = gl.getParameter(gl.UNPACK_SKIP_ROWS);
+    const prevSkipPx = gl.getParameter(gl.UNPACK_SKIP_PIXELS);
+    const prevUnpackBuf = gl.getParameter(gl.PIXEL_UNPACK_BUFFER_BINDING);
+    let tex = null;
+    try {
+      glDrainError(gl);
+      tex = gl.createTexture();
+      if (!tex) return 0;
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+      gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+      gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+      gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
+      gl.texStorage2D(gl.TEXTURE_2D, chain.length, internalFmt, w, h);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_BASE_LEVEL, 0);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, chain.length - 1);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, fmt === 6 ? gl.NEAREST : gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, fmt === 6 ? gl.NEAREST : (chain.length > 1 ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR));
+      for (let lv = 0; lv < chain.length; lv++) {
+        const m = chain[lv];
+        gl.texSubImage2D(gl.TEXTURE_2D, lv, 0, 0, m.w, m.h, extFmt, glType, glGpu3dTexUploadView(fmt, m.data));
+      }
+      if (gl.getError() !== gl.NO_ERROR) {
+        while (gl.getError() !== gl.NO_ERROR) {}
+        gl.deleteTexture(tex);
+        return 0;
+      }
+    } catch {
+      if (tex) gl.deleteTexture(tex);
+      while (gl.getError() !== gl.NO_ERROR) {}
+      return 0;
+    } finally {
+      gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, prevUnpackBuf);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, prevAlign);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, !!prevFlip);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, !!prevPremul);
+      gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, prevCs);
+      gl.pixelStorei(gl.UNPACK_ROW_LENGTH, prevRowLen | 0);
+      gl.pixelStorei(gl.UNPACK_SKIP_ROWS, prevSkipRows | 0);
+      gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, prevSkipPx | 0);
+      gl.activeTexture(prevActive);
+      gl.bindTexture(gl.TEXTURE_2D, prevTex);
+    }
+    const old = glGpu3dTextures.get(id);
+    if (old && old.tex) gl.deleteTexture(old.tex);
+    glGpu3dTextures.set(id, { tex, w, h, fmt, levels: chain.length });
+    return 1;
+  }
+
+  function glGpu3dTextureDestroy(id) {
+    const tx = glGpu3dTextures.get(id);
+    if (!tx) return;
+    glGpu3dTextures.delete(id);
+    if (gl && gl === glGpu3dCtx && !(gl.isContextLost && gl.isContextLost()) && tx.tex) gl.deleteTexture(tx.tex);
   }
 
   function glGpu3dRemapDepthVs(src) {
@@ -11146,13 +11401,23 @@ void main() {
         ubs.push({ slot, buf });
       }
       const tMap = new Map();
+      const tFmtMap = new Map();
       const sMap = new Map();
+      const sIdMap = new Map();
       for (let t = 0; t < dr.textures.length; t++) {
         const te = dr.textures[t];
         const samp = glGpu3dSamplers.get(te.sid);
         if (!samp || !samp.samp) return fail();
+        if (sIdMap.has(te.sslot) && sIdMap.get(te.sslot) !== te.sid) return fail();
         let texObj = null;
-        if (te.tid >= LAYER_DEPTH_TEX) {
+        let texFmt = -1;
+        if (te.tid >= GPU3D_TEX_BASE) {
+          if (te.tid === GPU3D_TEX_BASE || te.tid >= GPU3D_TEX_BASE + GPU3D_TEX_MAX_ID + 1) return fail();
+          const tx = glGpu3dTextures.get(te.tid - GPU3D_TEX_BASE);
+          if (!tx || !tx.tex) return fail();
+          texObj = tx.tex;
+          texFmt = tx.fmt;
+        } else if (te.tid >= LAYER_DEPTH_TEX) {
           const srcLid = te.tid - LAYER_DEPTH_TEX;
           const srcL = layers.get(srcLid);
           const sg = srcL && srcL.gpu3dGl;
@@ -11173,15 +11438,18 @@ void main() {
           texObj = src.tex;
         }
         tMap.set(te.tslot, texObj);
-        sMap.set(te.sslot, samp.samp);
+        tFmtMap.set(te.tslot, texFmt);
+        sIdMap.set(te.sslot, te.sid);
+        sMap.set(te.sslot, samp);
       }
       const texs = [];
       for (let t = 0; t < pd.textureBindings.length; t++) {
         const tb = pd.textureBindings[t];
         const texObj = tMap.get(tb.texSlot);
-        const sampObj = sMap.get(tb.sampSlot);
-        if (!texObj || !sampObj) return fail();
-        texs.push({ tslot: tb.texSlot, tex: texObj, samp: sampObj });
+        const samp = sMap.get(tb.sampSlot);
+        if (!texObj || !samp || !samp.samp) return fail();
+        if (tFmtMap.get(tb.texSlot) === 6 && (samp.compare || !samp.nearest)) return fail();
+        texs.push({ tslot: tb.texSlot, tex: texObj, samp: samp.samp });
       }
       resolvedDraws.push({ dr, pipe, vbs, ib, ubs, texs });
     }
@@ -11533,6 +11801,29 @@ void main() {
     if (activeBackendKind === 'pending') return 0;
     return glGpu3dCaps() | 0;
   }) || 0;
+  H.gpu3dBackendName = () => inWin(0, () => {
+    if (activeBackendKind === 'webgpu') {
+      const b = wgpuGpu3dBackend();
+      return b && b.gpu3dBackendName ? b.gpu3dBackendName() : '';
+    }
+    if (activeBackendKind === 'pending') return '';
+    return glGpu3dBackendName();
+  }) || '';
+  H.gpu3dTextureCreate = (id, w, h, fmt, mipmaps, data) => inWin(0, () => {
+    if (activeBackendKind === 'webgpu') {
+      const b = wgpuGpu3dBackend();
+      return b && b.gpu3dTextureCreate ? (b.gpu3dTextureCreate(id | 0, w | 0, h | 0, fmt | 0, !!mipmaps, data) ? 1 : 0) : 0;
+    }
+    if (activeBackendKind === 'pending') return 0;
+    return glGpu3dTextureCreate(id | 0, w | 0, h | 0, fmt | 0, !!mipmaps, data) ? 1 : 0;
+  }) || 0;
+  H.gpu3dTextureDestroy = (id) => {
+    inWin(0, () => {
+      const b = wgpuGpu3dBackend();
+      if (b && b.gpu3dTextureDestroy) b.gpu3dTextureDestroy(id | 0);
+      glGpu3dTextureDestroy(id | 0);
+    });
+  };
   H.gpu3dBufferCreate = (id, usage, data) => inWin(0, () => {
     if (activeBackendKind === 'webgpu') {
       const b = wgpuGpu3dBackend();
@@ -21329,7 +21620,13 @@ void main() {
           }
           let device = null;
           try {
-            device = await adapter.requestDevice();
+            const reqFeatures = [];
+            if (adapter.features && typeof adapter.features.has === 'function' && adapter.features.has('float32-filterable')) {
+              reqFeatures.push('float32-filterable');
+            }
+            device = reqFeatures.length > 0
+              ? await adapter.requestDevice({ requiredFeatures: reqFeatures })
+              : await adapter.requestDevice();
           } catch {
             token.settle({ ok: false, reason: 'wgpu-device-error' });
             return;
@@ -21416,6 +21713,8 @@ void main() {
       INST,
       LAYER_TEX,
       LAYER_DEPTH_TEX,
+      GPU3D_TEX_BASE,
+      GPU3D_TEX_MAX_ID,
       GPU3D_CAP_SUPPORTED,
       GPU3D_CAP_MSAA_4X,
       GPU3D_CAP_FLOAT_TARGETS,
@@ -21430,6 +21729,9 @@ void main() {
       parseGpu3dPipelineDesc,
       parseGpu3dBatchFrame,
       parseGpu3dPass,
+      gpu3dTexFormatInfo,
+      gpu3dValidateTexArgs,
+      gpu3dBuildMipChain,
       MB_BLUR_2D_PX,
       MB_BLUR_2D_SG,
       MB_BLUR_7X7_SG,
