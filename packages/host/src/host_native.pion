@@ -874,7 +874,14 @@ fn non_mod_keys_held() -> Int { c_non_mod_keys_held() }
 fn non_mod_key_down_seq() -> Int { c_non_mod_key_down_seq() }
 fn pointer_lock(on : Bool) -> Unit { c_pointer_lock(if on { 1 } else { 0 }) }
 fn pointer_locked() -> Bool { c_pointer_locked() != 0 }
-fn pointer_delta(out : FixedArray[Double]) -> Unit { c_pointer_delta(array_data_ptr(out)) }
+// The host writes a fixed number of slots into `out` here and below (font_metrics, glyph, image_info, view_info,
+// view_read_next, pdf_page_size), and reads `count` instances of 64 floats where it draws: a shorter array is refused
+// before its raw pointer loses the length, as host_remote and host_web refuse it.
+fn pointer_delta(out : FixedArray[Double]) -> Unit {
+  if out.length() >= 2 {
+    c_pointer_delta(array_data_ptr(out))
+  }
+}
 fn gamepads(out : FixedArray[Double]) -> Int { c_gamepads(array_data_ptr(out)) }
 
 fn run(
@@ -990,11 +997,15 @@ fn frames_paced(hz : Double) -> Unit { c_frames_paced(hz) }
 fn wake_after(ms : Double) -> Unit { c_wake_after(ms) }
 
 fn font_metrics(size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Unit {
-  c_font_metrics(size, weight, style, array_data_ptr(out))
+  if out.length() >= 6 {
+    c_font_metrics(size, weight, style, array_data_ptr(out))
+  }
 }
 
 fn font_metrics_base(size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Unit {
-  c_font_metrics_base(size, weight, style, array_data_ptr(out))
+  if out.length() >= 6 {
+    c_font_metrics_base(size, weight, style, array_data_ptr(out))
+  }
 }
 
 fn font_cap_height(size : Double, weight : Int, style : Int) -> Double {
@@ -1029,7 +1040,11 @@ fn text_key(text : String, size : Double, weight : Int, style : Int) -> Int {
   c_text_key(str_data_ptr(text), text.length().to_int64(), size, weight, style)
 }
 
-fn glyph(key : Int, out : FixedArray[Double]) -> Unit { c_glyph(key, array_data_ptr(out)) }
+fn glyph(key : Int, out : FixedArray[Double]) -> Unit {
+  if out.length() >= 7 {
+    c_glyph(key, array_data_ptr(out))
+  }
+}
 fn glyph_put(key : Int, x : Int, y : Int) -> Unit { c_glyph_put(key, x, y) }
 
 fn glyph_picture(key : Int, out : FixedArray[Byte]) -> Bool {
@@ -1127,6 +1142,9 @@ let present_stages_buf : FixedArray[Double] = FixedArray::make(3, 0.0)
 let present_stages_from_ms : Double = 4.0
 
 fn present(buf : FixedArray[Float], count : Int, r : Double, g : Double, b : Double) -> Unit {
+  if count < 0 || count > buf.length() / 64 {
+    return
+  }
   let t0 = hostapi::work_began()
   c_present(array_data_ptr(buf), count, r, g, b)
   // (a journal listening: this present's parts taken from the host at once, before the journal's clock is asked again
@@ -1198,12 +1216,15 @@ fn group_way(id : Int, way : FixedArray[Double]) -> Unit {
 
 ///|
 fn self_drive(until : Double, inst : FixedArray[Float], n : Int) -> Unit {
-  let n = if n * 64 > inst.length() { inst.length() / 64 } else { n }
+  let most = inst.length() / 64
+  let n = if n < 0 { 0 } else if n > most { most } else { n }
   c_self_drive(until, array_data_ptr(inst), n)
 }
 
 fn group_set(id : Int, inst : FixedArray[Float], moves : FixedArray[Double], n : Int) -> Unit {
-  c_group_set(id, array_data_ptr(inst), array_data_ptr(moves), n)
+  if n >= 0 && n <= moves.length() && n <= inst.length() / 64 {
+    c_group_set(id, array_data_ptr(inst), array_data_ptr(moves), n)
+  }
 }
 
 fn group_drop(id : Int) -> Unit { c_group_drop(id) }
@@ -1220,7 +1241,7 @@ pub fn layer_render(
   inst : FixedArray[Float],
   count : Int,
 ) -> Bool {
-  if count < 0 || (count > 0 && inst.length() < count * 64) {
+  if count < 0 || count > inst.length() / 64 {
     return false
   }
   let ptr = if count == 0 { ptr_null() } else { array_data_ptr(inst) }
@@ -1246,7 +1267,7 @@ pub fn spin_layers_begin() -> Unit {
 ///|
 /// (@hostapi.spin_layers_put) Its rect, pivot, clip, period and scale handed as 12 numbers, in that order.
 pub fn spin_layers_put(l : hostapi::SpinLayer, inst : FixedArray[Float], count : Int) -> Bool {
-  if count <= 0 || inst.length() < count * 64 {
+  if count <= 0 || count > inst.length() / 64 {
     return false
   }
   let geo : FixedArray[Double] = [l.x, l.y, l.w, l.h, l.px, l.py, l.cx0, l.cy0, l.cx1, l.cy1, l.period_ms, l.scale]
@@ -1505,7 +1526,7 @@ pub fn gpu3d_last_error() -> Int {
 
 /// Framework-internal entry point (`hostapi` hook); drains async `(kind, id)` 3D failure pairs.
 pub fn gpu3d_take_failures(out_pairs : FixedArray[Int], max_pairs : Int) -> Int {
-  if max_pairs <= 0 || out_pairs.length() < max_pairs * 2 {
+  if max_pairs <= 0 || max_pairs > out_pairs.length() / 2 {
     return 0
   }
   c_gpu3d_take_failures(array_data_ptr(out_pairs), max_pairs)
@@ -1902,7 +1923,9 @@ fn image_load_bytes(data : Bytes, max_px : Int) -> Int {
   c_image_load_bytes(bytes_data_ptr(data), data.length().to_int64(), max_px)
 }
 
-fn image_info(id : Int, out : FixedArray[Double]) -> Int { c_image_info(id, array_data_ptr(out)) }
+fn image_info(id : Int, out : FixedArray[Double]) -> Int {
+  if out.length() < 4 { -1 } else { c_image_info(id, array_data_ptr(out)) }
+}
 fn image_free(id : Int) -> Unit { c_image_free(id) }
 
 fn image_pixels(id : Int, out : FixedArray[Byte]) -> Bool {
@@ -1924,6 +1947,9 @@ fn drawn_pixels_of(
   h : Int,
   out : FixedArray[Byte],
 ) -> Bool {
+  if count < 0 || count > inst.length() / 64 {
+    return false
+  }
   c_drawn_pixels_of(array_data_ptr(inst), count, r, g, b, scale, w, h, array_data_ptr(out), out.length()) == 1
 }
 
@@ -2093,15 +2119,23 @@ fn view_place(
 }
 fn view_close(id : Int) -> Unit { c_view_close(id) }
 fn view_control(id : Int, op : Int, value : Double) -> Unit { c_view_control(id, op, value) }
-fn view_info(id : Int, out : FixedArray[Double]) -> Int { c_view_info(id, array_data_ptr(out)) }
-fn view_read_next(id : Int, out : FixedArray[Double]) -> Int { c_view_read_next(id, array_data_ptr(out)) }
+fn view_info(id : Int, out : FixedArray[Double]) -> Int {
+  if out.length() < 10 { -1 } else { c_view_info(id, array_data_ptr(out)) }
+}
+fn view_read_next(id : Int, out : FixedArray[Double]) -> Int {
+  if out.length() < 2 { 0 } else { c_view_read_next(id, array_data_ptr(out)) }
+}
 fn view_read_answer(id : Int, req : Int, data : Bytes, total : Double, more : Bool) -> Unit {
   c_view_read_answer(id, req, bytes_data_ptr(data), data.length().to_int64(), total, if more { 1 } else { 0 })
 }
 
 fn pdf_open(data : Bytes) -> Int { c_pdf_open(bytes_data_ptr(data), data.length().to_int64()) }
 fn pdf_pages(doc : Int) -> Int { c_pdf_pages(doc) }
-fn pdf_page_size(doc : Int, page : Int, out : FixedArray[Double]) -> Unit { c_pdf_page_size(doc, page, array_data_ptr(out)) }
+fn pdf_page_size(doc : Int, page : Int, out : FixedArray[Double]) -> Unit {
+  if out.length() >= 2 {
+    c_pdf_page_size(doc, page, array_data_ptr(out))
+  }
+}
 fn pdf_page_load(doc : Int, page : Int, max_px : Int) -> Int { c_pdf_page_load(doc, page, max_px) }
 fn pdf_close(doc : Int) -> Unit { c_pdf_close(doc) }
 

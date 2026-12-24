@@ -46,6 +46,25 @@ test "view_info rejects short buffers before passing a pointer to JavaScript" {
   }
 }
 
+test "short output arrays are refused before passing a pointer to JavaScript" {
+  let h = web_host()
+  let short = fn(n : Int, ask : (FixedArray[Double]) -> Unit) -> Bool {
+    let out = FixedArray::make(n, -77.0)
+    ask(out)
+    let mut kept = true
+    for i in 0..<n {
+      kept = kept && out[i] == -77.0
+    }
+    kept
+  }
+  debug_assert(short(5, fn(out) { (h.font_metrics)(16.0, 400, 0, out) }), "font_metrics writes 6")
+  debug_assert(short(7, fn(out) { (h.glyph)(65, out) }), "glyph writes 8")
+  debug_assert(short(1, fn(out) { (h.pdf_page_size)(1, 0, out) }), "pdf_page_size writes 2")
+  debug_assert(short(1, fn(out) { (h.pointer_delta)(out) }), "pointer_delta writes 2")
+  debug_assert(short(1, fn(out) { debug_assert((h.view_read_next)(1, out) == 0, "no read told") }), "view_read_next writes 2")
+  debug_assert(short(3, fn(out) { debug_assert((h.image_info)(1, out) == -1, "short image info told apart") }), "image_info writes 4")
+}
+
 test "clipboard_set_then: each write's done told once by web_clipboard_set_done, then let go" {
   let told : Array[(String, Bool)] = []
   let before = clip_sets_waiting()
