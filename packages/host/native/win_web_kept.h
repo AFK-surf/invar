@@ -79,13 +79,17 @@ static std::wstring kept_norm(std::wstring p) {
   return p;
 }
 
+// Whether nothing is at `path`, for certain (one that cannot be asked about may be there).
+static bool path_none(const std::wstring &path) {
+  if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) return false;
+  DWORD e = GetLastError();
+  return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND;
+}
+
 // `path` and all in it deleted (a link in it, a junction, deleted itself, never followed): whether none of it is left.
 static bool rm_tree(const std::wstring &path) {
   DWORD a = GetFileAttributesW(path.c_str());
-  if (a == INVALID_FILE_ATTRIBUTES) {
-    DWORD e = GetLastError();
-    return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND;
-  }
+  if (a == INVALID_FILE_ATTRIBUTES) return path_none(path);
   if (a & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(path.c_str(), a & ~FILE_ATTRIBUTE_READONLY);
   if (!(a & FILE_ATTRIBUTE_DIRECTORY)) return DeleteFileW(path.c_str()) != 0;
   bool ok = true;
@@ -259,11 +263,24 @@ static bool kept_being_deleted(const std::string &partition) {
   return !tomb.empty() && GetFileAttributesW(tomb.c_str()) != INVALID_FILE_ATTRIBUTES;
 }
 
+// Whether nothing of `partition` is kept on the device nor about to be, so that there is nothing to delete: none being
+// deleted (this run, or one before: swept already), no environment of it asked for this run (its folder is made as one
+// is, before it is asked for: ensure_kept_env), and neither folder nor tombstone.
+static bool kept_none(const std::string &partition, const std::string &hex) {
+  if (kept_deleting.count(hex) || kept_envs.count(partition)) return false;
+  std::wstring dir = kept_dir_hex(hex);
+  return dir.empty() || (path_none(dir) && path_none(kept_tomb(hex)));
+}
+
 // `partition` dropped: being deleted from the device from now (its tombstone written), at once where no browser
-// keeping it is open.
+// keeping it is open. One never kept there (an InPrivate one's every drop) writes nothing and deletes nothing.
 static void kept_drop(const std::string &partition) {
   kept_sweep();
   std::string hex = kept_hex(partition);
+  if (kept_none(partition, hex)) {
+    win_cookie_finish_drain(hex);
+    return;
+  }
   kept_deleting.insert(hex);
   kept_drops[hex]++;
   std::wstring root = kept_root(), tomb = kept_tomb(hex);
