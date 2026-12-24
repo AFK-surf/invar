@@ -261,6 +261,7 @@ fn native_tester(
   list_motion_overlap_allowed~ : Bool = false,
   keeps_sources~ : Bool = false,
   p3~ : Bool = false,
+  nav_able~ : Bool = false,
   on_begun? : () -> Unit,
 ) -> ui::Tester {
   let keep = native_atlas_kept(scale)
@@ -287,6 +288,7 @@ fn native_tester(
       dark=dark,
       window_inset=inset,
       window_corner=window_corner,
+      nav_able=nav_able,
       // Screenshot/film preview renders are not interactive UI tests; skip test-only frame audits.
       corners_held=false,
       unnamed_press_held=false,
@@ -312,6 +314,7 @@ fn native_tester(
       dark=dark,
       window_inset=inset,
       window_corner=window_corner,
+      nav_able=nav_able,
       corners_held=false,
       unnamed_press_held=false,
       unseen_press_held=false,
@@ -457,10 +460,15 @@ fn snapshot_tester(
   path : String,
   transparent : Bool,
   async_write : Bool,
+  bars? : SystemBarSketch,
 ) -> Bool {
   let scene = snapshot_scene(t, w, h, scale)
   let (r, g, b) = clear_rgb_from_theme(dark, p3=scene.frame_p3)
-  let (inst, count) = prepare_metal_instances(scene)
+  let (app_inst, app_count) = prepare_metal_instances(scene)
+  let (inst, count) = match bars {
+    Some(b) => b.over(t, w, h, scale, dark, app_inst, app_count)
+    None => (app_inst, app_count)
+  }
   host::set_offscreen_gamut(Some(scene.frame_p3))
   let ok = save_snapshot_inst(inst, count, r, g, b, path, transparent=transparent, async_write=async_write)
   host::set_offscreen_gamut(None)
@@ -594,6 +602,10 @@ fn record_film_perf(
 /// With the default `scrolls_held=true`, a scroll fault in the captured frame prevents writing the PNG.
 /// With the default `faults_held=true`, any view fault raised during capture is logged and prevents writing the PNG;
 /// setting `faults_held=false` still logs every fault via `say(...)` without failing the capture.
+/// `nav_able=true` makes the host one that draws the app's bars itself (`hostapi::nav_bar`: an iPhone's tabs and
+/// actions). Set it for an app that hands its bars to the system, and give their room by a `system {"bars":{"top":…,
+/// "bottom":…,"left":…,"right":…}}` step in `prepare`: what was handed over is then drawn there as a sketch, marked as
+/// one. It reads what the picture's own host was handed: do not replace that host's `nv_bar`. Left `false`, `nav_bar` answers false and the picture shows the bars the app draws itself.
 pub fn picture(
   tree : (view::View) -> Unit,
   path~ : String,
@@ -621,6 +633,7 @@ pub fn picture(
   solid_glass~ : Bool = false,
   async_write~ : Bool = false,
   p3~ : Bool = false,
+  nav_able~ : Bool = false,
   perf_sidecar~ : Bool = true,
 ) -> Bool {
   if !is_supported() || path == "" || w <= 0.0 || h <= 0.0 || scale <= 0.0 ||
@@ -661,7 +674,7 @@ pub fn picture(
   let fault_scope = view::faults_enter()
   let eff_p3 = p3 && host_supports_offscreen_p3()
   host::set_offscreen_gamut(Some(eff_p3))
-  let t = native_tester(tree, w, h, scale, theme, transitions_only, platform, dark, inset, window_corner, p3=eff_p3)
+  let t = native_tester(tree, w, h, scale, theme, transitions_only, platform, dark, inset, window_corner, p3=eff_p3, nav_able=nav_able)
   t.set_frame_period(1000.0 / fps.to_double())
   let mut ok_drive = true
   if prepare != "" {
@@ -713,10 +726,12 @@ pub fn picture(
   if gates_ok && faults_held && fault_scope.faults().length() > 0 {
     gates_ok = false
   }
+  let bars = SystemBarSketch::new(nav_able)
   let (saved, scene_fault) = if gates_ok {
     let scene = snapshot_scene(t, w, h, scale)
     let (r, g, b) = clear_rgb_from_theme(dark, p3=scene.frame_p3)
-    let (inst, count) = prepare_metal_instances(scene)
+    let (app_inst, app_count) = prepare_metal_instances(scene)
+    let (inst, count) = bars.over(t, w, h, scale, dark, app_inst, app_count)
     if faults_held && fault_scope.faults().length() > 0 {
       (false, true)
     } else {
@@ -734,6 +749,7 @@ pub fn picture(
   let pic_sp = ui::perf_budget_surface_part()
   let pic_frames = t.frames_on()
   let pic_elapsed = now_ms() - t_perf_start
+  bars.release()
   dispose_keeping_atlas(t, scale)
   let ok_faults = view_faults_ok(fault_scope.exit(), "picture", faults_held)
   if saved && !ok_faults && !async_write {
@@ -787,6 +803,7 @@ pub fn picture_tree(
   solid_glass~ : Bool = false,
   async_write~ : Bool = false,
   p3~ : Bool = false,
+  nav_able~ : Bool = false,
   perf_sidecar~ : Bool = true,
 ) -> Bool {
   picture(
@@ -816,6 +833,7 @@ pub fn picture_tree(
     solid_glass=solid_glass,
     async_write=async_write,
     p3=p3,
+    nav_able=nav_able,
     perf_sidecar=perf_sidecar,
   )
 }
@@ -847,6 +865,7 @@ pub fn picture_bytes(
   transitions_only~ : Bool = true,
   solid_glass~ : Bool = false,
   p3~ : Bool = false,
+  nav_able~ : Bool = false,
 ) -> Option[Bytes] {
   picture_bytes_seq.v = picture_bytes_seq.v + 1
   let dir = run_dir()
@@ -873,6 +892,7 @@ pub fn picture_bytes(
     transitions_only=transitions_only,
     solid_glass=solid_glass,
     p3=p3,
+    nav_able=nav_able,
     perf_sidecar=false,
   )
   let res = if ok { read_file_bytes(tmp_path) } else { None }
@@ -884,6 +904,7 @@ pub fn picture_bytes(
 /// With the default `scrolls_held=true`, a scroll fault in the final frame prevents publishing the recording.
 /// With the default `faults_held=true`, any view fault raised during recording is logged and prevents publishing;
 /// setting `faults_held=false` still logs every fault via `say(...)` without failing the recording.
+/// `nav_able`: as `picture`'s.
 pub fn film(
   tree : (view::View) -> Unit,
   script~ : String,
@@ -908,6 +929,7 @@ pub fn film(
   theme? : () -> ui::Theme,
   transitions_only~ : Bool = true,
   p3~ : Bool = false,
+  nav_able~ : Bool = false,
   perf_sidecar~ : Bool = true,
 ) -> Bool {
   let _ = (copied, allow_incomplete)
@@ -942,7 +964,7 @@ pub fn film(
   let fault_scope = view::faults_enter()
   let eff_p3 = p3 && host_supports_offscreen_p3()
   host::set_offscreen_gamut(Some(eff_p3))
-  let t = native_tester(tree, w, h, scale, theme, transitions_only, platform, dark, inset, window_corner, list_motion_overlap_allowed=list_motion_overlap_allowed, p3=eff_p3)
+  let t = native_tester(tree, w, h, scale, theme, transitions_only, platform, dark, inset, window_corner, list_motion_overlap_allowed=list_motion_overlap_allowed, p3=eff_p3, nav_able=nav_able)
   t.set_frame_period(1000.0 / fps.to_double())
   if prepare != "" {
     let setup = t.drive(prepare, max=max)
@@ -976,11 +998,13 @@ pub fn film(
   let last_frame_p3 = ui::ref_new(false)
   film_frames_asked.v = 0
   film_frames_drawn.v = 0
+  let bars = SystemBarSketch::new(nav_able)
   let draw_frame = fn(t : ui::Tester) -> Bool {
     film_frames_asked.v = film_frames_asked.v + 1
     let scene = t.scene()
     let (r, g, b) = clear_rgb_from_theme(dark, p3=scene.frame_p3)
-    let (inst, count) = prepare_metal_instances(scene)
+    let (app_inst, app_count) = prepare_metal_instances(scene)
+    let (inst, count) = bars.over(t, w, h, scale, dark, app_inst, app_count)
     let prev_h = hostapi::host()
     hostapi::set_host(offscreen_native_host(prev_h))
     host::set_offscreen_gamut(Some(scene.frame_p3))
@@ -1051,7 +1075,7 @@ pub fn film(
   let ok_faults_live = !faults_held || fault_scope.faults().length() == 0
   let (ok_last, saved_last) = if ok_corners && ok_faults_live && last != "" {
     // (the last frame saved only when it was drawn: never a stale or empty framebuffer)
-    let saved = snapshot_tester(t, w, h, scale, dark, last, false, false)
+    let saved = snapshot_tester(t, w, h, scale, dark, last, false, false, bars=bars)
     (saved, saved)
   } else {
     (ok_corners, false)
@@ -1064,6 +1088,7 @@ pub fn film(
   let film_counts = ui::perf_budget_counts()
   let film_sp = ui::perf_budget_surface_part()
   let film_elapsed = now_ms() - t_perf_start
+  bars.release()
   dispose_keeping_atlas(t, scale)
   let ok_faults = view_faults_ok(fault_scope.exit(), "film", faults_held)
   if saved_last && !ok_faults {
@@ -1117,6 +1142,7 @@ pub fn film_tree(
   theme? : () -> ui::Theme,
   transitions_only~ : Bool = true,
   p3~ : Bool = false,
+  nav_able~ : Bool = false,
   perf_sidecar~ : Bool = true,
 ) -> Bool {
   film(
@@ -1143,6 +1169,7 @@ pub fn film_tree(
     theme?=theme,
     transitions_only=transitions_only,
     p3=p3,
+    nav_able=nav_able,
     perf_sidecar=perf_sidecar,
   )
 }
