@@ -44,6 +44,12 @@ void mb_render_set_panel_changed(int wid, void (*fn)(int wid));
 // whether the last encoded frame missed an image texture still decoding, and a GPU event-query wait before reveal
 int mb_render_pictures_missing(void);
 void mb_render_finish(void);
+// The device's work submitted so far waited for, `ms` at most (below 0: a second or so, as mb_render_finish): 1 done.
+int mb_render_finish_within(double ms);
+// Whether what window `wid`'s last frame drew is done on the device, never waited for.
+int mb_render_drawn_through(int wid);
+// What the first draw of a device makes and compiles, made ahead of it, once a device: nothing presented nor waited for.
+void mb_render_draw_ahead(void);
 // snapshot of a specific window `wid` as PNG (1 on success)
 int mb_render_snap_win(int wid, const wchar_t *path);
 // Internal BGRA8 texture upload & single-consumer layer-destroy hook for host display backdrop capture (win_render.cpp).

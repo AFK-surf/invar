@@ -28,6 +28,7 @@
 #include "frame_late.h"
 #include "frame_pace.h"
 #include "embed_receipt.h"
+#include "embed_prepare.h"
 #include "embed_flags.h"
 #include "win_reveal.h"
 #include "win_suspend.h"
@@ -344,6 +345,15 @@ typedef struct WinSlot {
   // it would be seen (win_receipt_shown) before a frame is drawn again (embed_tick_internal)
   double receipt_retry_at;
   int receipt_occluded;
+  // it made ready to be shown (mb_embed_prepare_show: embed_prepare.h), and what is drawn of it for that (mb_now_ms())
+  MbPrepare prepare;
+  MbPrepareDraw prepare_draws;
+  // Windows about to show it (its WM_SHOWWINDOW), its frame drawn first: what tell_state asks of the window is not so yet
+  int showing;
+  int show_drawn;  // drawn so for the showing under way (its position change yet to come)
+  // held to a point of itself meanwhile (embed_hold_shown), and the region the host had given it (NULL none)
+  int show_held;
+  HRGN show_rgn;
   // an embedded child off the screen that owes a frame (deferred_frame): when it is next looked at (mb_now_ms(); 0
   // none), should nothing tell that it is back (win_embed_sched.h mb_win_embed_owed_look)
   double owed_look_at;
@@ -408,6 +418,7 @@ static void win_bg_set(WinSlot *w, double r, double g, double b) {
 static uint64_t g_win_slot_gen = 1;
 static void win_slot_fresh(WinSlot *w) {
   if (w->backdrop_host) mb_win_panel_backdrop_release(w->h);
+  if (w->show_rgn) DeleteObject(w->show_rgn);  // (gone while it was held: its host's region, given back to nothing)
   win_bg_free(w);
   mb_win_tip_free(&w->tip);
   mb_hit_rects_free(&w->hit_rects);
@@ -605,6 +616,7 @@ static volatile LONG embed_rel_wake_posted;
 #define MB_EMBED_TIMER_ID 2
 // a receipt told by a timer of the embed message window where its message could not be posted (presented_post)
 #define MB_PRESENTED_TIMER_ID 3
+#define MB_PREPARE_TIMER_ID 5  // (4: MB_CLOAK_RETRY_TIMER_ID)
 static void embed_sync_timer(int force_rearm);
 static int embed_drain_deferred_releases(void);
 static void presented_tell(void);
@@ -650,7 +662,8 @@ enum { WM_MB_DRAG = WM_APP + 6, WM_MB_POSTED = WM_APP + 7, WM_MB_STREAMED = WM_A
        WM_MB_CAUGHT_KEY_UP = WM_APP + 13,
        WM_MB_RESIZE_PACE = WM_APP + 14,
        WM_MB_OCC_CHECK = WM_APP + 16, WM_MB_PANEL_SYNC = WM_APP + 17,
-       WM_MB_PRESENTED = WM_APP + 18, WM_MB_CAUGHT_PHYS = WM_APP + 19 };  // (win_life.h has 1 to 5 and 15, win.h 4)
+        WM_MB_PRESENTED = WM_APP + 18, WM_MB_CAUGHT_PHYS = WM_APP + 19,
+        WM_MB_PREPARE = WM_APP + 20 };  // (win_life.h has 1 to 5 and 15, win.h 4)
 #define WM_MB_CAUGHT_KEY_UP WM_MB_CAUGHT_KEY_UP
 static void mb_app_picked(void);  // a pick read on its thread: the app told between frames (WM_MB_PICKED)
 static int frames_drawn;
@@ -809,6 +822,11 @@ static int presented_posted;    // a receipt's message (or its timer) on its way
 // (a receipt's word neither posted nor set as a timer: tried again at this time by the embed timer, 0 none)
 static double presented_retry_at;
 static void presented_post(void);
+static void prepare_look(void);
+static void prepare_gone(int wid);
+static void prepare_drop_all(void);
+static void embed_draw_as_shown(int wid);
+static int embed_let_go_shown(int wid, int composed);
 
 static double win_scale(HWND h) {
   const char *s = invar_getenv("INVAR_SCALE");
@@ -1068,6 +1086,8 @@ static void draw_frame_here(void) {
     mb_cb.frame(win_active, ws->frame_w, ws->frame_h, ws->scale, mb_now_ms());
     if (--frame_depth == 0 && presented_deferred) presented_post();
     if (first) mb_text_window(NULL);
+    // (what a device's first draw makes and compiles made now, out of sight, not as the host shows it)
+    if (first && embedded) mb_render_draw_ahead();
     presenting = 1;
     after_first_frame();
     // (only that same window, still open: away again as it is now, or brought back by the app in it, win_suspend.h)
@@ -2582,6 +2602,10 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
           presented_tell();
           return 0;
         }
+        if (wp == MB_PREPARE_TIMER_ID) {
+          prepare_look();
+          return 0;
+        }
         if (wp == MB_CLOAK_RETRY_TIMER_ID) {
           embed_cloak_retry();
           return 0;
@@ -2610,6 +2634,9 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       case WM_MB_PRESENTED:
         presented_tell();
         return 0;
+      case WM_MB_PREPARE:
+        prepare_look();
+        return 0;
       case WM_MB_STATE:
         tell_state();
         return 0;
@@ -2618,6 +2645,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         KillTimer(h, MB_PRESENTED_TIMER_ID);
         KillTimer(h, MB_CLOAK_RETRY_TIMER_ID);
         embed_cloak_retry_ms = 0;
+        prepare_drop_all();
         presented_posted = 0;
         presented_deferred = 0;
         presented_retry_at = 0.0;
@@ -2897,6 +2925,8 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
           p->flags |= SWP_NOCOPYBITS;
         }
       }
+      // (shown by a position change, which brings no WM_SHOWWINDOW: drawn first here, at the size it has)
+      if ((p->flags & SWP_SHOWWINDOW) && !ws->show_drawn && win_active >= 0) embed_draw_as_shown(win_active);
       break;
     }
     // An inset window: its client area the whole window but the system's frame at its sides and foot (resized there,
@@ -3093,12 +3123,19 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         mb_win_restore_frame_on_show(&ws->want_frame, &ws->deferred_frame, 1);
         if (embed_mode) embed_schedule_wake();
         win_occlusion_schedule_check();
+        if (win_active >= 0) embed_draw_as_shown(win_active);
       } else {
         ws->occluded = 0;
         ws->deferred_frame = 1;
       }
       break;
     case WM_WINDOWPOSCHANGED:
+      // (its showing over, or it is let go of: what it was drawn for. Any other change is none of that, SetWindowRgn's
+      // own above all, sent back inside as it is taken hold of)
+      if (embed_let_go_shown(win_active, (((const WINDOWPOS *)lp)->flags & SWP_SHOWWINDOW) != 0) ||
+          (((const WINDOWPOS *)lp)->flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW))) {
+        ws->show_drawn = 0;
+      }
       win_occlusion_schedule_check();
       // (shown by a position change (SetWindowPos's SWP_SHOWWINDOW, which may bring no WM_SHOWWINDOW): what it put off
       // while away drawn now, as a showing does)
@@ -4251,6 +4288,8 @@ static void embed_tick_internal(int from_host) {
   // an ancestor HWND does not always send WM_SHOWWINDOW to WS_CHILD surfaces.
   tell_state();
   win_reconcile_backdrop_rects();
+  // (a showing Windows was kept from, so that no position change came of it)
+  for (int k = 1; k < MB_WINS; k++) embed_let_go_shown(k, 0);
   embed_drain_deferred_releases();
   // (what closed windows drew with let go of once the device is done with it: win_render.cpp mb_render_reap)
   mb_render_reap();
@@ -4492,7 +4531,10 @@ static int embed_present_now_drawn(int32_t wid) {
   return ok;
 }
 
-MB_EMBED_RECEIPT_API int32_t mb_embed_present_now_ex(int32_t wid, uint32_t flags) {
+// mb_embed_present_now_ex, its waits (the device, then the compositor) over `within_ms` after it began at most, the frame
+// presented all the same; 0: neither waited for; below 0: both, as long as they take.
+static int embed_present_within(int32_t wid, uint32_t flags, double within_ms) {
+  double from = mb_now_ms();
   if (!embed_mode || !render_ready || wid <= 0 || wid >= MB_WINS || win_render_suspended()) return 0;
   WinSlot *w = &win_slots[wid];
   if (!win_slot_live(w) || w->closing || !w->is_embedded_child || !w->h || IsIconic(w->h)) return 0;
@@ -4529,14 +4571,26 @@ MB_EMBED_RECEIPT_API int32_t mb_embed_present_now_ex(int32_t wid, uint32_t flags
   if (ok) {
     // (its GPU work done and its composition committed with its Present either way; the compositor's next composition
     // waited for only where asked: embed_flags.h)
-    mb_render_finish();
-    if (mb_embed_present_waits_compositor(flags)) (void)DwmFlush();
+    if (within_ms < 0.0) {
+      mb_render_finish();
+      if (mb_embed_present_waits_compositor(flags)) (void)DwmFlush();
+    } else if (within_ms > 0.0) {
+      // (the compositor's next composition cannot be waited for a while only: not begun without the time for it)
+      double left = from + within_ms - mb_now_ms();
+      if (left > 0.0 && mb_render_finish_within(left) && mb_embed_present_waits_compositor(flags) &&
+          from + within_ms - mb_now_ms() >= display_period())
+        (void)DwmFlush();
+    }
   }
   // (a receipt that came while it drew, and a frame asked meanwhile (deferred by the tick, never posted): as a tick's
   // end has them)
   if (presented_deferred) presented_post();
   embed_sync_timer(0);
   return ok ? 1 : 0;
+}
+
+MB_EMBED_RECEIPT_API int32_t mb_embed_present_now_ex(int32_t wid, uint32_t flags) {
+  return embed_present_within(wid, flags, -1.0);
 }
 
 // (win.h: mb_embed_present_now_ex with no flags, the compositor's next composition waited for)
@@ -4609,6 +4663,186 @@ static void presented_tell(void) {
     mb_embed_presented_fn fn = presented_fn;
     if (fn) fn((int32_t)k, t);
   }
+}
+
+// ---- a surface made ready to be shown (win.h mb_embed_prepare_show, embed_prepare.h) ----
+//
+// Looked at by a timer of the embed message window while any is, and as a page has drawn (mb_app_prepared_look). Each
+// look: its own frame drawn (never waited for), its pages', then its own once more over them, that one done on the
+// device and a composition past: ready. Nothing of it runs inside a frame or a tick; the next look has it.
+
+static mb_embed_prepared_fn prepared_fn;
+static uint64_t prepare_seq;
+static MbPrepareWords prepare_words;
+static int prepare_timer_set, prepare_posted, prepare_looking;
+
+static void prepare_timer_sync(void) {
+  int busy = prepare_words.n > 0;
+  for (int k = 1; k < MB_WINS && !busy; k++) busy = win_slots[k].prepare.phase != MB_PREPARE_NONE;
+  if (!embed_msg_hwnd) return;
+  if (busy && !prepare_timer_set) {
+    prepare_timer_set = SetTimer(embed_msg_hwnd, MB_PREPARE_TIMER_ID, MB_PREPARE_POLL_MS, NULL) != 0;
+  } else if (!busy && prepare_timer_set) {
+    KillTimer(embed_msg_hwnd, MB_PREPARE_TIMER_ID);
+    prepare_timer_set = 0;
+  }
+}
+void mb_app_prepared_look(void) {
+  if (embed_mode && embed_msg_hwnd && !prepare_posted) prepare_posted = PostMessageW(embed_msg_hwnd, WM_MB_PREPARE, 0, 0) != 0;
+}
+
+// The surface's own frame, drawn out of sight, its pages drawn before it or not.
+static void prepare_draw(int wid, int pages) {
+  WinSlot *s = &win_slots[wid];
+  uint64_t gen = s->live_gen, ticket = s->prepare.ticket;
+  int ok = embed_present_within(wid, MB_EMBED_PRESENT_NO_DWM_FLUSH, 0.0);
+  // (only where the surface, and what was asked of it, is still what it was)
+  if (s->live_gen == gen && s->prepare.ticket == ticket) mb_prepare_drew(&s->prepare_draws, pages, ok, mb_now_ms());
+}
+
+static void prepare_step(int wid, int shown, double now) {
+  WinSlot *s = &win_slots[wid];
+  int asked = s->prepare.phase == MB_PREPARE_ASKED;
+  if (shown) {
+    // (shown before it was ready: its frames are the loop's own, its pages' still waited for)
+    if (asked && mb_views_prepared(wid) && mb_render_drawn_through(wid)) mb_prepare_ready(&s->prepare, &prepare_words, wid, now);
+    return;
+  }
+  // (its pages asked to draw only once it has a frame of its own, which is where they are placed)
+  int pages = asked && s->prepare_draws.drawn && mb_views_prepared(wid);
+  switch (mb_prepare_next(&s->prepare_draws, asked, pages, s->want_frame || s->deferred_frame,
+                          mb_render_drawn_through(wid), display_period(), now)) {
+    case MB_PREPARE_DRAW: prepare_draw(wid, pages); break;
+    case MB_PREPARE_DONE: mb_prepare_ready(&s->prepare, &prepare_words, wid, now); break;
+    default: break;
+  }
+}
+
+static void prepare_tell(void) {
+  MbPrepareWord w;
+  // (those owed now: one its word asks for anew is the next look's)
+  for (int left = prepare_words.n; left > 0 && mb_prepare_take(&prepare_words, &w); left--) {
+    mb_embed_prepared_fn fn = prepared_fn;
+    if (fn) fn(w.wid, w.ticket, w.how);
+  }
+}
+
+static void prepare_look(void) {
+  prepare_posted = 0;
+  if (!embed_mode || prepare_looking || frame_depth > 0 || draw_depth > 0 || embed_sched.in_tick) return;
+  prepare_looking = 1;
+  int any = 0;
+  for (int k = 1; k < MB_WINS && !any; k++) any = win_slots[k].prepare.phase != MB_PREPARE_NONE;
+  if (any) tell_state();
+  for (int k = 1; k < MB_WINS && any; k++) {
+    WinSlot *s = &win_slots[k];
+    if (s->prepare.phase == MB_PREPARE_NONE) continue;
+    if (!win_slot_live(s) || s->closing) {
+      prepare_gone(k);
+      continue;
+    }
+    double now = mb_now_ms();
+    int shown = !win_slot_away(s);
+    if (mb_prepare_look(&s->prepare, &prepare_words, k, shown, now)) mb_views_prepare(k, 0);
+    else prepare_step(k, shown, now);
+  }
+  prepare_looking = 0;
+  prepare_tell();
+  prepare_timer_sync();
+}
+
+// Surface `wid` closing, or gone.
+static void prepare_gone(int wid) {
+  if (win_slots[wid].prepare.phase == MB_PREPARE_NONE) return;
+  mb_prepare_stop(&win_slots[wid].prepare, &prepare_words, wid, MB_EMBED_PREPARED_DETACHED);
+  mb_views_prepare(wid, 0);
+  mb_app_prepared_look();
+}
+// The embed message window gone, the embedding with it: nobody left to tell.
+static void prepare_drop_all(void) {
+  if (prepare_timer_set) KillTimer(embed_msg_hwnd, MB_PREPARE_TIMER_ID);
+  prepare_timer_set = prepare_posted = 0;
+  prepare_words.n = 0;
+  for (int k = 1; k < MB_WINS; k++) mb_prepare_end(&win_slots[k].prepare);
+}
+
+MB_EMBED_RECEIPT_API void mb_embed_set_prepared_callback(mb_embed_prepared_fn fn) { prepared_fn = fn; }
+
+MB_EMBED_RECEIPT_API uint64_t mb_embed_prepare_show(int32_t wid) {
+  if (!embed_mode || !embed_msg_hwnd || wid <= 0 || wid >= MB_WINS) return 0;
+  if (g_embed_ui_tid != 0 && GetCurrentThreadId() != g_embed_ui_tid) return 0;
+  WinSlot *s = &win_slots[wid];
+  if (!win_slot_live(s) || s->closing || !s->is_embedded_child || s->is_embedded_texture) return 0;
+  uint64_t before = s->prepare.ticket;
+  uint64_t t = mb_prepare_ask(&s->prepare, &prepare_words, MB_WINS, &prepare_seq, mb_now_ms());
+  if (!t || t == before) return t;
+  memset(&s->prepare_draws, 0, sizeof s->prepare_draws);
+  prepare_timer_sync();
+  mb_app_prepared_look();
+  mb_views_prepare(wid, 1);
+  return t;
+}
+
+MB_EMBED_RECEIPT_API void mb_embed_cancel_prepare(int32_t wid, uint64_t ticket) {
+  if (!embed_mode || wid <= 0 || wid >= MB_WINS) return;
+  if (g_embed_ui_tid != 0 && GetCurrentThreadId() != g_embed_ui_tid) return;
+  if (!mb_prepare_cancel(&win_slots[wid].prepare, &prepare_words, wid, ticket)) return;
+  mb_views_prepare(wid, 0);
+  mb_app_prepared_look();
+}
+
+// Surface `wid` about to be shown by Windows, by itself (its WM_SHOWWINDOW): its frame drawn and committed first, and
+// the window held to a point of itself till the compositor has it. What is committed to a window's visual is composed
+// with it only from the composition after the one it is first shown in: what is seen in that one is the child window's
+// own surface, which nothing paints (white). So it is let go of (embed_let_go_shown) one composition after it is shown,
+// and at once then: what is changed soon after a composition begins is all in the next one, but for some 1 show in 2000
+// (measured: the ground seen for a composition all the same; waiting longer first made it no rarer, letting go later more often).
+static void embed_hold_shown(WinSlot *s) {
+  if (s->show_held) return;
+  HRGN had = CreateRectRgn(0, 0, 0, 0), point = CreateRectRgn(0, 0, 1, 1);
+  if (had && GetWindowRgn(s->h, had) == ERROR) {
+    DeleteObject(had);
+    had = NULL;
+  }
+  // (the system's own once it is taken; its position change, sent back inside, is before it counts as held. What hears
+  // that may close the surface)
+  uint64_t gen = s->live_gen;
+  int took = point && SetWindowRgn(s->h, point, FALSE);
+  if (!took && point) DeleteObject(point);
+  if (!took || s->live_gen != gen) {
+    if (had) DeleteObject(had);
+    return;
+  }
+  s->show_held = 1;
+  s->show_rgn = had;
+}
+// Let go of, whatever became of the showing; `composed`: a composition waited for first, the window shown. 1 where it
+// was held.
+static int embed_let_go_shown(int wid, int composed) {
+  if (wid < 0 || !win_slots[wid].show_held) return 0;
+  WinSlot *s = &win_slots[wid];
+  HRGN had = s->show_rgn;
+  s->show_held = 0;
+  s->show_rgn = NULL;
+  if (composed) (void)DwmFlush();
+  if (!SetWindowRgn(s->h, had, FALSE) && had) DeleteObject(had);
+  return 1;
+}
+static void embed_draw_as_shown(int wid) {
+  WinSlot *s = &win_slots[wid];
+  if (!embed_mode || win_making >= 0 || !win_slot_live(s) || s->closing || !s->is_embedded_child || !s->h ||
+      IsWindowVisible(s->h)) {
+    return;
+  }
+  HWND parent = GetParent(s->h);
+  if (!parent || !IsWindowVisible(parent) || win_hwnd_minimized(s->h) || win_render_suspended()) return;
+  uint64_t gen = s->live_gen;
+  s->showing = 1;
+  int drawn = embed_present_within(wid, MB_EMBED_PRESENT_NO_DWM_FLUSH, MB_SHOW_WAIT_MS);
+  if (s->live_gen != gen) return;
+  s->showing = 0;
+  if (drawn) embed_hold_shown(s);
+  if (s->live_gen == gen) s->show_drawn = 1;
 }
 
 void mb_embed_set_host_pump(int active) {
@@ -5216,6 +5450,7 @@ static void win_closed(int wid) {
     win_slots[wid].backdrop_host = 0;
   }
   mb_capture_surface_closed(wid);
+  prepare_gone(wid);
   if (win_active == wid) win_use(0);
   if (closed_h) role_keep(&win_slots[wid], 0);
   drop_stop(wid);

@@ -123,6 +123,8 @@ int mb_render_views_retrying(int wid) { return wid == 1 && g_side_retrying; }
 void mb_render_commit(void) { g_commits++; }
 void mb_render_commit_with_frame(void) { g_frame_commits++; }
 void mb_render_commit_soon(void) {}
+static int g_prepared_looks;
+void mb_app_prepared_look(void) { g_prepared_looks++; }
 static void *g_stream_content;
 static double g_stream_w, g_stream_h, g_stream_scale;
 int mb_stream_layers_here(void) { return g_stub_dcomp != NULL; }
@@ -7014,6 +7016,91 @@ static void test_live_cookie_unsaid_and_ended(void) {
   printf("  SameSite left unsaid, browser process ended: %llu ms (failed=%d)\n", GetTickCount64() - t0, g_failed);
 }
 
+// A window out of sight made ready to be shown (mb_views_prepare): its page told it shows and drawn, drawn anew once it
+// has gone to another, not waited for once its browser process has ended, and out of sight again when told so.
+static void test_live_prepared(void) {
+  if (!env) return;
+  printf("win_views_cookie_test: running live pages made ready to be shown...\n");
+  ULONGLONG t0 = GetTickCount64();
+  WSADATA wsa;
+  CHECK(WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
+  SOCKET ls = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  sockaddr_in la = {};
+  la.sin_family = AF_INET;
+  la.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  int la_len = (int)sizeof la;
+  CHECK(bind(ls, (sockaddr *)&la, sizeof la) == 0 && listen(ls, 16) == 0 &&
+        getsockname(ls, (sockaddr *)&la, &la_len) == 0);
+  static const char kRedPage[] =
+      "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 29\r\nConnection: close\r\n\r\n"
+      "<body style='background:red'>";
+  std::thread server([ls] { answer_each(ls, kRedPage); });
+  std::string url = "http://127.0.0.1:" + std::to_string(ntohs(la.sin_port)) + "/";
+  FakeDComp dcomp;
+  FakeVisual root;
+  HWND hw = win_cookie_create_hidden_hwnd();
+  g_stub_dcomp = &dcomp;
+  g_stub_under = static_cast<IDCompositionVisual *>(&root);
+  g_stub_hwnds[0] = hw;
+  g_stub_wid = 0;
+  mb_views_window_visible(0, 0);
+  U16Arg u(url + "\n{\"partition\":\"win-prepared-" + std::to_string((unsigned)GetCurrentProcessId()) + "\"}");
+  View *v = find(mb_host_view_open(5, u.ptr()));
+  CHECK(v != NULL);
+  if (v) {
+    mb_host_view_place(v->vid, 0, 0, 200, 200, 0, 0, 200, 200, 0, 0, 0, 0, 1);
+    CHECK(download_wait([&] { return v->web && v->loaded && !v->loading; }, 30000));
+    CHECK(!v->is_visible);
+    auto said_visible = [&] { return devtools_now(v->web.Get(), L"Runtime.evaluate",
+                                                  L"{\"expression\":\"document.visibilityState\"}"); };
+    CHECK(said_visible().find("hidden") != std::string::npos);
+    // asked: drawn, and the app told so
+    int looks = g_prepared_looks;
+    mb_views_prepare(0, 1);
+    CHECK(v->is_visible);
+    CHECK(!mb_views_prepared(0));
+    CHECK(download_wait([&] { return mb_views_prepared(0) == 1; }, 5000));
+    CHECK(g_prepared_looks > looks);
+    CHECK(said_visible().find("visible") != std::string::npos);
+    // another size: still ready, nothing of it hidden meanwhile
+    mb_host_view_place(v->vid, 0, 0, 300, 260, 0, 0, 300, 260, 0, 0, 0, 0, 1);
+    mb_views_window_visible(0, 0);
+    CHECK(v->is_visible && mb_views_prepared(0) == 1);
+    // another page: not ready till that one has drawn
+    v->web->Navigate(uri_wide(url + "two").c_str());
+    CHECK(download_wait([&] { return mb_views_prepared(0) == 0; }, 5000));
+    CHECK(download_wait([&] { return !v->loading && mb_views_prepared(0) == 1; }, 10000));
+    // put back: out of sight again; asked again: drawn anew
+    mb_views_prepare(0, 0);
+    CHECK(!v->is_visible);
+    mb_views_prepare(0, 1);
+    CHECK(!mb_views_prepared(0));
+    CHECK(download_wait([&] { return mb_views_prepared(0) == 1; }, 5000));
+    // shown: it stays as it is once that is over
+    mb_views_window_visible(0, 1);
+    mb_views_prepare(0, 0);
+    CHECK(v->is_visible);
+    mb_views_window_visible(0, 0);
+    CHECK(!v->is_visible);
+    // its browser process ended while it is waited for: not waited for any more
+    mb_views_prepare(0, 1);
+    mb_views_prepared(0);
+    end_browser_process(v->web.Get());
+    CHECK(download_wait([&] { return v->browser_ended && mb_views_prepared(0) == 1; }, 10000));
+    mb_views_prepare(0, 0);
+    mb_host_view_close(v->vid);
+  }
+  mb_views_window_visible(0, 1);
+  pump_for(200);
+  closesocket(ls);
+  server.join();
+  WSACleanup();
+  g_stub_dcomp = g_stub_under = NULL;
+  g_stub_hwnds[0] = NULL;
+  DestroyWindow(hw);
+  printf("  pages made ready to be shown: %llu ms (failed=%d)\n", GetTickCount64() - t0, g_failed);
+}
+
 // Every test, in order, and the part it runs in: CI runs the parts beside each other (`--part=1` to `--part=3`), and with
 // no part said all run in one process. The keys sent to a page go to the window in front, one on the whole desktop: a
 // part of their own, which CI runs beside no other test that takes the front (Desktop in scripts/ci-win-run.ps1).
@@ -7045,6 +7132,7 @@ static const struct {
     TEST(test_browser_mute_order_and_parent_handoff, '2'),
     TEST(test_live_secondary_window_webview_place, '2'),
     TEST(test_live_cookie_unsaid_and_ended, '2'),
+    TEST(test_live_prepared, '2'),
     TEST(test_live_env, '3'),
     TEST(test_page_altgr, '3'),
     TEST(test_page_keys, '3'),

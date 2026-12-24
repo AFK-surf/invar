@@ -71,20 +71,25 @@ let made_by_wid : Map[Int, Int] = Map::new()
 let page_by_wid : Map[Int, ui::NativeView] = Map::new()
 let page_width_by_wid : Map[Int, Int] = Map::new()
 let page_said_by_wid : Map[Int, Int] = Map::new()
+// and whether its own bar moves for as long as it is so (guest_embed_page_busy)
+let busy_by_wid : Map[Int, signals::Signal[Bool]] = Map::new()
 let presents_by_wid : Map[Int, Int] = Map::new()
 let first_whole_by_wid : Map[Int, Bool] = Map::new()
 let dirty_whole : signals::Ref[Bool] = signals::ref_new(false)
 
 // (says its width as it is laid out and as that changes; `chat(ms)`: a word every 5 ms for so long, off a message
-// channel, whose turns a page out of sight has as often as one in sight, its timers held back)
+// channel, whose turns a page out of sight has as often as one in sight, its timers held back; `chat(-1)`,
+// `chat(-2)`: another colour. A word too whenever it is told it is seen, or no longer)
 let hidden_page_html : String =
-"<!doctype html><body>page<script>\n" +
+"<!doctype html><body style='background:#00a000'>page<script>\n" +
 "const say = t => invarHost.post(t), size = () => say(innerWidth);\n" +
 "addEventListener('resize', size); size();\n" +
 "const ch = new MessageChannel(); let until = 0, last = 0;\n" +
 "ch.port1.onmessage = () => { const n = performance.now(); if (n - last >= 5) { last = n; say('word'); }\n" +
 "  if (n < until) ch.port2.postMessage(0); };\n" +
-"window.chat = ms => { until = performance.now() + ms; ch.port2.postMessage(0); };\n" +
+"document.addEventListener('visibilitychange', () => say('word'));\n" +
+"window.chat = ms => { if (ms < 0) { document.body.style.background = ms == -1 ? '#0000a0' : '#a000a0'; return; }\n" +
+"  until = performance.now() + ms; ch.port2.postMessage(0); };\n" +
 "</script>"
 
 fn count_of(m : Map[Int, Int], wid : Int) -> Int {
@@ -232,10 +237,16 @@ fn ensure_started() -> Unit {
             if text != "word" { page_width_by_wid[wid] = digits(text) }
           })
           page_by_wid[wid] = page
+          let busy = signals::signal(false)
+          busy_by_wid[wid] = busy
           let _ = root.fill().box(fn(col : view::View) -> Unit {
             col.fill()
             let _ = col.box(fn(b : view::View) -> Unit {
               b.height(24.0).width(fn() { Some(40.0 + pokes.get().to_double() * 10.0) }).ground(ui::rgba(90, 160, 240, 255))
+              let _ = b.moved_by(
+                fn(_w : Double, _h : Double, now : Double) { (if busy.get() { now.to_int() % 60 } else { 0 }.to_double(), 0.0) },
+                fn(_w : Double, _h : Double) { if busy.get() { 1.0e15 } else { 0.0 } },
+              )
             })
             let _ = ui::native(col, page).fill()
           })
@@ -1127,6 +1138,7 @@ pub extern "C" fn guest_embed_detach(wid : Int) -> Unit {
   page_by_wid.remove(wid)
   page_width_by_wid.remove(wid)
   page_said_by_wid.remove(wid)
+  busy_by_wid.remove(wid)
   presents_by_wid.remove(wid)
   first_whole_by_wid.remove(wid)
   motion_at_by_wid.remove(wid)
@@ -1306,12 +1318,22 @@ pub extern "C" fn guest_embed_made(wid : Int) -> Int { count_of(made_by_wid, wid
 pub extern "C" fn guest_embed_page_width(wid : Int) -> Int { count_of(page_width_by_wid, wid) }
 pub extern "C" fn guest_embed_page_said(wid : Int) -> Int { count_of(page_said_by_wid, wid) }
 
-/// Its page told to say a word every 5 ms for `ms`.
+/// Its page told to say a word every 5 ms for `ms` (-1: to turn blue, -2: purple).
 pub extern "C" fn guest_embed_page_chat(wid : Int, ms : Int) -> Unit {
   match page_by_wid.get(wid) {
     Some(p) => p.script("chat(\{ms})")
     None => ()
   }
+}
+
+/// Its own bar moving without end (`on` nonzero), or still.
+pub extern "C" fn guest_embed_page_busy(wid : Int, on : Int) -> Unit {
+  ui::as_window(wid, fn() {
+    match busy_by_wid.get(wid) {
+      Some(b) => b.set(on != 0)
+      None => ()
+    }
+  })
 }
 
 extern "C" fn c_putenv(said : Ptr) -> Int = "putenv"

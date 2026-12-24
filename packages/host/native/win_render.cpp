@@ -6169,24 +6169,61 @@ extern "C" int mb_render_snap_win(int wid, const wchar_t *path) {
 extern "C" int mb_render_pictures_missing(void) { return pictures_missing; }
 
 // Waits for the GPU to finish queued work (e.g. a window's first frame before reveal) using a reusable event query.
-extern "C" void mb_render_finish(void) {
+extern "C" int mb_render_finish_within(double ms) {
   static HANDLE nap;
-  if (!dev || !ctx) return;
+  if (!dev || !ctx) return 0;
   if (finish_q && finish_q_dev != dev) finish_q->Release(), finish_q = NULL, finish_q_dev = NULL;
   if (!finish_q) {
     D3D11_QUERY_DESC qd = {D3D11_QUERY_EVENT, 0};
-    if (FAILED(dev->CreateQuery(&qd, &finish_q)) || !finish_q) return;
+    if (FAILED(dev->CreateQuery(&qd, &finish_q)) || !finish_q) return 0;
     finish_q_dev = dev;
   }
   if (!nap) nap = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
   ctx->End(finish_q);
   ctx->Flush();
-  for (int i = 0; i < 4000 && ctx->GetData(finish_q, NULL, 0, 0) == S_FALSE; i++) {
+  double from = win_now_qpc_ms();
+  for (int i = 0; ctx->GetData(finish_q, NULL, 0, 0) == S_FALSE; i++) {
+    if (ms >= 0.0 ? win_now_qpc_ms() - from >= ms : i >= 4000) return 0;
     LARGE_INTEGER due;
     due.QuadPart = -2500;  // 250 us
     if (nap && SetWaitableTimer(nap, &due, 0, NULL, NULL, FALSE)) WaitForSingleObject(nap, 5);
     else Sleep(0);
   }
+  return 1;
+}
+extern "C" void mb_render_finish(void) { (void)mb_render_finish_within(-1.0); }
+
+// (win_render.h) The fence its last frame was marked with (win_fence_mark), asked without waiting.
+extern "C" int mb_render_drawn_through(int wid) {
+  return wid >= 0 && wid < MB_WINS && win_fence_poll(&render_wins[wid]) <= 0;
+}
+
+// (win_render.h) One plain rect drawn as a frame is, into a target of its own let go of at once: what the first draw
+// makes and compiles is made and compiled by it, on the device's own time.
+extern "C" void mb_render_draw_ahead(void) {
+  static uint64_t done_gen;
+  if (!dev || !ctx || done_gen == mb_render_device_gen() + 1) return;
+  done_gen = mb_render_device_gen() + 1;
+  enum { SIDE = 32 };
+  float one[MB_INST] = {0};
+  one[2] = one[3] = (float)SIDE;
+  one[8] = one[9] = one[10] = one[11] = 1.0f;
+  one[16] = one[17] = -1e9f;
+  one[18] = one[19] = 1e9f;
+  float bg[3] = {0, 0, 0};
+  double kw = vw, kh = vh, ks = vscale;
+  int ad = d3d_passes.ad_mode;
+  vw = vh = SIDE;
+  vscale = 1.0;
+  d3d_passes.ad_mode = -1;
+  ID3D11Texture2D *drawn = fill_vbuf(one, 1) ? redrawn_of(SIDE, SIDE, 1, bg, one) : NULL;
+  d3d_passes.ad_mode = ad;
+  vw = kw;
+  vh = kh;
+  vscale = ks;
+  if (last_inst) fill_vbuf(last_inst, last_count, last_bg);
+  if (drawn) drawn->Release();
+  ctx->Flush();
 }
 
 // The offscreen target as its frames left it (not the last frame drawn again: what drawing only the parts that differ

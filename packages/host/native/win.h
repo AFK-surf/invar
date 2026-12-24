@@ -122,6 +122,42 @@ typedef void (*mb_embed_presented_fn)(int32_t wid, uint64_t ticket);
 void mb_embed_set_presented_callback(mb_embed_presented_fn fn);
 uint64_t mb_embed_request_presented(int32_t wid);
 void mb_embed_cancel_presented(int32_t wid, uint64_t ticket);
+// Makes embedded child surface `wid`, out of sight, ready to be shown: so that what is seen first is its content, not
+// the window's own white, a web page's backing or WebView2's default colour for a frame or two. For a surface with a web
+// page in it, asked before EVERY show, not only the first: a page out of sight draws nothing, so its frame is gone
+// whenever it was hidden. **Where the host shows its whole window (the surface shown with it, told nothing), this is the
+// only way**: a surface shown by itself (ShowWindow or SetWindowPos on mb_embed_view's window) at least has its own frame
+// drawn as it is shown (below).
+//   uint64_t t = mb_embed_prepare_show(wid);   // at once: a ticket (0: no such surface, or no memory)
+//   ... the callback's word for t, or the host's own patience (100 to 200 ms) ...
+//   ShowWindow(...);
+// Nothing is waited for in the call. From then on the surface's pages are told they show and draw, and so does the
+// surface, still out of sight. **A page then believes it is seen**: its animations and timers run, visibilitychange
+// says "visible", and it may start playing; what it plays is heard. So ask it just before showing, not as a way to keep
+// a hidden surface fresh.
+// mb_embed_prepared_fn(wid, ticket, how), on the UI thread, from a message or timer of the embed message window, never
+// inside a call of the host's nor the app's frame. Each ticket is told exactly one of the first four, whatever happens
+// (but where the embedding itself is over: nothing):
+//   READY      every page the surface shows has drawn, and the surface's frame of it is in the compositor. Kept so,
+//              what changes meanwhile drawn too (another size, another page), until it is shown or withdrawn
+//   TIMED_OUT  not so within 2 s (a first page still on its way): put back as it was out of sight
+//   CANCELLED  withdrawn by mb_embed_cancel_prepare before READY was told
+//   DETACHED   the surface was detached, or its window destroyed, before READY was told; `wid` may be another's by now
+// and after READY alone, at most once:
+//   LAPSED     neither shown nor withdrawn within 5 s: put back as it was out of sight, to be asked anew
+// Asked again before its word is told, the same ticket, told once; after it, a new one (whose word is told again, and
+// the old one never lapses). Showing the surface without waiting is always right: it is shown as if this had not been
+// asked, and the ticket is still told. Asked of a surface already seen: READY. A page whose process has ended is not
+// waited for. mb_embed_cancel_prepare(wid, ticket): as it was out of sight; a ticket not open does nothing.
+// (`how`: 1 READY, 2 TIMED_OUT, 3 CANCELLED, 4 DETACHED, 5 LAPSED; embed_prepare.h)
+typedef void (*mb_embed_prepared_fn)(int32_t wid, uint64_t ticket, int32_t how);
+void mb_embed_set_prepared_callback(mb_embed_prepared_fn fn);
+uint64_t mb_embed_prepare_show(int32_t wid);
+void mb_embed_cancel_prepare(int32_t wid, uint64_t ticket);
+// An embedded child surface shown by itself (its window's WM_SHOWWINDOW, its parents already shown) draws its frame then,
+// before Windows shows it, and is held to a point of itself (its window's region, a host's own put back after) for the
+// first composition it is in: the show takes that long (its drawing, at most 100 ms for the device to have done it, then
+// one composition), and is made whatever comes of it. Some 1 show in 2000 has the window's ground for a composition still.
 // Synchronously renders and commits one fresh frame for embedded child surface `wid`
 // (including hidden or DWM-cloaked surfaces), flushes GPU work and DWM composition, and
 // refreshes host visibility state. Returns 1 when a new frame was synchronously presented,
@@ -513,6 +549,15 @@ int mb_views_stream_of(int vid);
 void mb_views_forget(int wid);
 // window `wid` shown/hidden or minimized/restored: its views hidden and suspended while away
 void mb_views_window_visible(int wid, int visible);
+// window `wid`, out of sight, made ready to be shown (mb_embed_prepare_show): its web views told they show and drawing
+// as if it were seen, until told not to (`on` 0)
+void mb_views_prepare(int wid, int on);
+// 1 once each web view that window shows has drawn a frame of its page since mb_views_prepare (or since it went to
+// another); asked again and again, what is still to be asked of a page asked by it. One whose web view or page is gone
+// is waited for no more.
+int mb_views_prepared(int wid);
+// (win_app.c) a page mb_views_prepared waits for has drawn: to be asked again
+void mb_app_prepared_look(void);
 int mb_views_pass_through(double x, double y);
 // a mouse message (WM_*) handed to the web view under it: 1 when it took it
 int mb_views_input(unsigned msg, uintptr_t wp, intptr_t lp);

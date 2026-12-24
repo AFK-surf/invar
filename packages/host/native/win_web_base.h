@@ -276,6 +276,10 @@ struct WebView {
   int next_req = 0;
   double zoom = 1;
   bool snapping = false;
+  // its window being made ready to be shown (mb_views_prepare): a frame of its page asked for (1) and drawn (2) since,
+  // or since the document changed; which ask that is
+  int drawn_state = 0;
+  unsigned drawn_gen = 0;
   HCURSOR cursor = NULL;
   // a page's and a site's: the scripts the app sent (view_tell 1), waiting for the page there (loaded, or said
   // something since it started); who takes the mouse on it (view_tell 2); a page grabbed (PNG; still_state 1 grabbing,
